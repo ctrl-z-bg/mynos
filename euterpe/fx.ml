@@ -21,17 +21,30 @@
 (* ---- settings ---- *)
 
 type kind = Eq | Compressor | Limiter | Reverb | Delay | Chorus | Flanger | Gate | Width
+          | Plugin of string                 (* a CLAP plugin: FILE#ID (Euterpe's Clap runs it) *)
 
 let kinds = [ Eq; Compressor; Limiter; Reverb; Delay; Chorus; Flanger; Gate; Width ]
+
+(* a parameter: its name, its range, its default, its unit; stepped:
+   whole numbers only (a switch, a choice) *)
+type param = { pname : string; lo : float; hi : float; def : float; unit_ : string; log : bool; stepped : bool }
+
+(* the plugins found (Euterpe's Clap fills it): their names, parameters *)
+type plugin_info = { p_name : string; p_params : param list }
+let plugins : (string, plugin_info) Hashtbl.t = Hashtbl.create 8
 
 let name = function
   | Eq -> "EQ" | Compressor -> "Compressor" | Limiter -> "Limiter" | Reverb -> "Reverb"
   | Delay -> "Delay" | Chorus -> "Chorus" | Flanger -> "Flanger" | Gate -> "Gate" | Width -> "Width"
+  | Plugin k ->
+    (match Hashtbl.find_opt plugins k with
+     | Some i -> i.p_name
+     | None -> match String.rindex_opt k '#' with Some j -> String.sub k (j + 1) (String.length k - j - 1) | None -> k)
 
-(* a parameter: its name, its range, its default, its unit *)
-type param = { pname : string; lo : float; hi : float; def : float; unit_ : string; log : bool }
+(* how a project names it *)
+let key = function Plugin k -> "clap:" ^ k | k -> name k
 
-let p ?(log = false) pname lo hi def unit_ = { pname; lo; hi; def; unit_; log }
+let p ?(log = false) pname lo hi def unit_ = { pname; lo; hi; def; unit_; log; stepped = false }
 
 (* the EQ's bands: each its type (0 off, 1 low shelf, 2 peak, 3 high
    shelf, 4 high pass, 5 low pass), frequency, gain, Q *)
@@ -61,6 +74,7 @@ let params = function
   | Gate -> [ p "threshold" (-90.) 0. (-50.) "dB"; p ~log:true "attack" 0.1 50. 1. "ms"; p ~log:true "hold" 1. 500. 50. "ms";
               p ~log:true "release" 5. 2000. 100. "ms" ]
   | Width -> [ p "width" 0. 2. 1. "" ]
+  | Plugin k -> (match Hashtbl.find_opt plugins k with Some i -> i.p_params | None -> [])
 
 let defaults k = Array.of_list (List.map (fun q -> q.def) (params k))
 
@@ -132,11 +146,21 @@ type state =
   | S_delay of { dl : line * line; mutable lp_l : float; mutable lp_r : float }
   | S_mod of { ml : line * line; mutable phase : float; mutable fb_l : float; mutable fb_r : float }
   | S_gate of { mutable genv : float; mutable g : float; mutable held : int }
+  | S_plugin of handle option            (* None: it could not be started (the sound passes) *)
   | S_none
+
+(* a plugin running (Euterpe's Clap): [run a n values], [close] *)
+and handle = { run : float array -> int -> float array -> unit; close : unit -> unit }
+
+(* how a plugin is started for a mixing at a rate (Euterpe sets it) *)
+let plugin_open : (int -> string -> handle option) ref = ref (fun _ _ -> None)
+
+let close = function S_plugin (Some h) -> h.close () | _ -> ()
 
 let make rate k =
   let r = float rate in
   match k with
+  | Plugin key -> S_plugin (!plugin_open rate key)
   | Eq -> S_eq (Array.init eq_bands (fun _ -> bq ()), Array.init eq_bands (fun _ -> bq ()))
   | Compressor -> S_comp { env = 0.; gain_db = 0. }
   | Limiter -> let n = int_of_float (0.011 *. r) + 2 in
@@ -295,6 +319,7 @@ let process rate k (v : float array) s (a : float array) n =
       let mid = (l +. rr) *. 0.5 and side = (l -. rr) *. 0.5 *. wd in
       a.(2 * f) <- mid +. side; a.(2 * f + 1) <- mid -. side
     done
+  | Plugin _, S_plugin (Some h) -> h.run a n v
   | _ -> ()
 
 (* how much it takes away now, in dB (a compressor, a limiter, a gate) *)

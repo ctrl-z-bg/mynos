@@ -140,6 +140,8 @@ type st = {
   mutable rta_map : (int * int * float * float) array;     (* a pixel: its bins (first, last), its tilt, where between *)
   gr : (int, float) Hashtbl.t;                             (* the effects' gain reduction shown (dB), falling back *)
   ex : export;
+  mutable fx_plugins : string list;  (* the plugins in the + FX menu when it opened, their keys *)
+  mutable fx_page : int;             (* an effect's knobs: the page shown *)
   mutable press_proj : project;      (* the project when the mouse's button went down *)
   mutable press_seen : int;
   mutable was_down : bool;
@@ -372,7 +374,11 @@ let draw_inserts ui st x y w rows where (l : insert list) =
   if List.length l < rows || where = None then
     if button ui x yy w 16 "+ FX" then begin
       st.fx_menu_for <- Some where;
-      Gui.open_menu ui 4 (List.map Fx.name Fx.kinds @ "-" :: List.map (fun (n, _) -> n ^ " (chain)") presets); ui.clicked <- false
+      let found = Clap.plugins () in
+      st.fx_plugins <- List.map fst found;
+      Gui.open_menu ui 4 (List.map Fx.name Fx.kinds @ "-" :: List.map (fun (n, _) -> n ^ " (chain)") presets
+                          @ (if found = [] then [] else "-" :: List.map (fun (_, n) -> n ^ " (CLAP)") found));
+      ui.clicked <- false
     end
 
 (* a setting's slider: log or linear over its range *)
@@ -723,17 +729,44 @@ let draw_fx_panel ui st x0 x1 =
             [ 1; 2; 3 ]
         done
       end else begin
-        (* a knob a setting, in a row: its name over it, its value under it *)
+        (* a knob a setting: its name over it, its value under it; in a row,
+           or for a plugin with many, rows and pages *)
         let n = Array.length params in
-        let cw = min 96 ((w - 20) / max 1 n) in
-        Array.iteri (fun i q ->
-            let cx = x0 + 10 + i * cw + cw / 2 and ky = y + 92 in
-            centred g cx (y + 40) ~c:c_dim q.Fx.pname;
-            let v = e.values.(i) in
-            let v' = knob ui cx ky 24 q v in
-            if v' <> v then set i v';
-            centred g cx (ky + 28) (knob_text q v))
-          params;
+        if n = 0 then
+          text ~c:c_dim g (x0 + 10) (y + 40)
+            (match e.kind with Fx.Plugin _ -> "This plugin is not found now, or has no settings: its sound passes as it is."
+                             | _ -> "No settings")
+        else begin
+          let cw = if n <= 8 then min 96 ((w - 20) / n) else 96 in
+          let cols = max 1 ((w - 20) / cw) in
+          let gr = e.kind = Fx.Compressor || e.kind = Fx.Limiter || e.kind = Fx.Gate in
+          let rows = if gr || n <= cols then 1 else 2 in
+          let per = cols * rows in
+          let pages = (n + per - 1) / per in
+          if st.fx_page >= pages then st.fx_page <- 0;
+          if pages > 1 then begin
+            if button ui (x1 - 380) (y + 4) 24 20 "<" then st.fx_page <- (st.fx_page + pages - 1) mod pages;
+            text ~c:c_dim g (x1 - 350) (y + 6) (Printf.sprintf "%d / %d" (st.fx_page + 1) pages);
+            if button ui (x1 - 300) (y + 4) 24 20 ">" then st.fx_page <- (st.fx_page + 1) mod pages
+          end;
+          for k = 0 to per - 1 do
+            let i = st.fx_page * per + k in
+            if i < n then begin
+              let q = params.(i) in
+              let col = k mod cols and row = k / cols in
+              let cx = x0 + 10 + col * cw + cw / 2 and top = y + 34 + row * 122 in
+              let name = q.Fx.pname in
+              let name = if Gfx.cells name * Gfx.char_w > cw - 4 then String.sub name 0 (max 1 ((cw - 4) / Gfx.char_w)) else name in
+              centred g cx top ~c:c_dim name;
+              let v = e.values.(i) in
+              let ky = top + 50 in
+              let v' = knob ui cx ky 24 q v in
+              let v' = if q.Fx.stepped then Float.round v' else v' in
+              if v' <> v then set i v';
+              centred g cx (ky + 28) (if q.Fx.stepped then Printf.sprintf "%.0f" v else knob_text q v)
+            end
+          done
+        end;
         (* a compressor's, a limiter's, a gate's gain reduction: a meter, 0 to 24 dB *)
         if e.kind = Fx.Compressor || e.kind = Fx.Limiter || e.kind = Fx.Gate then begin
           let d = Option.value (Hashtbl.find_opt st.gr eid) ~default:0. in
@@ -1764,14 +1797,19 @@ let () =
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8;
-             press_proj = p; press_seen = 0; was_down = false;
+             fx_plugins = []; fx_page = 0; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
   let fitted = ref (args = [] || args = [ "--demo" ]) in
+  (* CLAP plugins: each run in claphost; those installed found in a thread *)
+  Random.self_init ();
+  Fx.plugin_open := Clap.open_handle;
+  ignore (Thread.create (fun () -> try Clap.scan () with e -> Clap.failed (Printexc.to_string e)) ());
   Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(960, 640) ~unsaved:(fun () -> project st != st.saved && (project st).tracks <> [])
     1360 840 st (fun ui st ->
       gesture_begin ui st;                    (* (before anything the press moves) *)
+      List.iter (fun f -> st.status <- f) (Clap.take_failures ());
       Gfx.fill ui.g 0 0 (Gui.width ui) (Gui.height ui) c_bg;
       (match st.splash with
        | Some (_, until) when Unix.gettimeofday () > until || ui.clicked || ui.keys <> [] -> st.splash <- None
@@ -1864,6 +1902,15 @@ let () =
          let p, eid = add_effect (project st) where kind in
          st.hist <- apply st.hist p;
          st.sel_fx <- Some eid;
+         st.fx_menu_for <- None
+       | Some i, Some where when i > List.length Fx.kinds + List.length presets + 1 ->
+         (* a plugin (after the chains and a line) *)
+         (match List.nth_opt st.fx_plugins (i - List.length Fx.kinds - List.length presets - 2) with
+          | Some key ->
+            let p, eid = add_effect (project st) where (Fx.Plugin key) in
+            st.hist <- apply st.hist p;
+            st.sel_fx <- Some eid; st.fx_page <- 0
+          | None -> ());
          st.fx_menu_for <- None
        | Some i, Some where ->
          (* a chain ready made (after the effects and a line) *)

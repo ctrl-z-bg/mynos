@@ -67,6 +67,7 @@ let start t ~(project : unit -> Edit.project) ~(read : Mix.reader) ~meter ~meter
            done
          with e -> t.failed <- Printexc.to_string e);
         (try Sound.stop st with _ -> ());
+        Mix.close fx_state;
         t.stream <- None;
         t.stop <- true in
       t.thread <- Some (Thread.create body ())

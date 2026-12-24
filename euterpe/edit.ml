@@ -281,8 +281,10 @@ let toggle_bypass p eid = map_effect p eid (fun e -> { e with bypass = not e.byp
 let set_param p eid i v =
   map_effect p eid (fun e ->
       let a = Array.copy e.values in
-      let q = List.nth (Fx.params e.kind) i in
-      a.(i) <- Float.max q.Fx.lo (Float.min q.Fx.hi v);
+      if i < Array.length a then
+        a.(i) <- (match List.nth_opt (Fx.params e.kind) i with
+            | Some q -> Float.max q.Fx.lo (Float.min q.Fx.hi v)
+            | None -> v);                       (* (a plugin not found now: as it is) *)
       { e with values = a })
 
 (* an effect moved within its chain, to be its [k]th *)

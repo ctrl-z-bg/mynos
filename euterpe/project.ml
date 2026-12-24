@@ -33,7 +33,7 @@ let to_string ?(master = 1.) (p : project) (sources : (int * string) list) =
   List.iter (fun (id, path) -> line "source %d %S" id path) sources;
   let inserts owner l =
     List.iter (fun e ->
-        line "insert %d %d %S %d %s" owner e.eid (Fx.name e.kind) (if e.bypass then 1 else 0)
+        line "insert %d %d %S %d %s" owner e.eid (Fx.key e.kind) (if e.bypass then 1 else 0)
           (String.concat " " (Array.to_list (Array.map f e.values)))) l in
   List.iter (fun t ->
       line "track %d %S %s %s %d %d %d" t.tid t.name (f t.volume) (f t.pan) (Bool.to_int t.mute) (Bool.to_int t.solo) (Bool.to_int t.bus);
@@ -52,6 +52,8 @@ let to_string ?(master = 1.) (p : project) (sources : (int * string) list) =
   Buffer.contents b
 
 let kind_of name =
+  if String.length name > 5 && String.sub name 0 5 = "clap:" then Fx.Plugin (String.sub name 5 (String.length name - 5))
+  else
   match List.find_opt (fun k -> Fx.name k = name) Fx.kinds with
   | Some k -> k
   | None -> raise (Bad ("an effect unknown: " ^ name))
@@ -87,7 +89,8 @@ let of_string s =
                 let kind = kind_of name in
                 let values = String.split_on_char ' ' (String.trim rest) |> List.filter (( <> ) "") |> List.map float_of_string |> Array.of_list in
                 let d = Fx.defaults kind in
-                let values = if Array.length values = Array.length d then values else d in
+                (* (a plugin not found now keeps its settings as they were) *)
+                let values = if Array.length values = Array.length d || (match kind with Fx.Plugin _ -> d = [||] | _ -> false) then values else d in
                 let e = { eid; kind; values; bypass = bypass = 1 } in
                 if owner = -1 then master_fx := !master_fx @ [ e ] else upd owner (fun t -> { t with fx = t.fx @ [ e ] }))
           | "send" ->

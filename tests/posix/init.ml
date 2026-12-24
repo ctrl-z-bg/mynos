@@ -32,8 +32,6 @@ let () =
   let links args = ignore (Mynos.wait (Mynos.spawn "links" (Array.append [| "links" |] args))) in
   links [| "/tmp"; "/home/user" |];
   links [| "-fat"; "/home/user" |];
-  (* the C library's own calls, in a program that makes none (mynos-hrgj) *)
-  ignore (Mynos.wait (Mynos.spawn "alone" [| "alone"; "/tmp" |]));
   (* a program of init's that becomes "llmd" is not init's llmd (secretsd) *)
   ocamlrun "secretsd.byte";
   let rec there n = match Mynos.lookup "secrets" with

@@ -142,6 +142,27 @@ let () =
      let q = set_point q t1 (Param (e, 2)) 0 3. in
      match find_track (remove_effect q e) t1 with Some t -> List.for_all (fun a -> a.target = Volume) t.auto | None -> false);
   check "automation: a lane emptied, gone" (match find_track (remove_point (set_point p t1 Pan 5 0.3) t1 Pan 5) t1 with Some t -> t.auto = [] | None -> false);
+  (* a plugin (as Euterpe's Clap runs one: here a handle that doubles the
+     sound and says it was closed); its settings, the project's key *)
+  let closed = ref 0 and seen = ref [||] in
+  Hashtbl.replace Fx.plugins "/x/t.clap#org.test.double"
+    { Fx.p_name = "Double"; p_params = [ { Fx.pname = "amount"; lo = 0.; hi = 4.; def = 2.; unit_ = ""; log = false; stepped = false } ] };
+  Fx.plugin_open := (fun _ _ -> Some { Fx.run = (fun a n v -> seen := Array.copy v; for i = 0 to 2 * n - 1 do a.(i) <- a.(i) *. v.(0) done);
+                                       close = (fun () -> incr closed) });
+  let q, pe = add_effect p (Some t1) (Fx.Plugin "/x/t.clap#org.test.double") in
+  Mix.render (toggle_solo q t1) read 0 1 out;
+  check (Printf.sprintf "a plugin in the chain (%.3f)" out.(0)) (near out.(0) 1.0 && !seen = [| 2. |]);
+  Mix.render_range (toggle_solo q t1) read 0 4 (fun _ _ -> ());
+  check "a plugin closed when the render ends" (!closed = 1);
+  check "a plugin's name" (Fx.name (Fx.Plugin "/x/t.clap#org.test.double") = "Double" && Fx.name (Fx.Plugin "/y/u.clap#org.other") = "org.other");
+  (match Project.of_string (Project.to_string (set_param q pe 0 3.) []) with
+   | r, _, _ -> check "a plugin in a project, read back" (r = set_param q pe 0 3.)
+   | exception Project.Bad e -> check ("a plugin in a project: " ^ e) false);
+  Hashtbl.reset Fx.plugins;
+  (match Project.of_string (Project.to_string (set_param q pe 0 3.) []) with
+   | r, _, _ -> check "a plugin not found: its settings kept" (match find_effect r pe with Some (_, e) -> e.values = [| 3. |] | None -> false)
+   | exception Project.Bad e -> check ("a plugin not found: " ^ e) false);
+  Fx.plugin_open := (fun _ _ -> None);
   (* effects reordered within their chain *)
   let q, ea = add_effect p (Some t1) Fx.Eq in
   let q, eb = add_effect q (Some t1) Fx.Compressor in
