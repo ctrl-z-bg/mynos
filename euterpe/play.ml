@@ -1,0 +1,83 @@
+(* Euterpe's playing (doc/decisions/daw.md): a thread renders the mix
+   (Mix.render: what a render writes) a block at a time, some 125 ms ahead
+   of the card, measures it (Meter), and writes it to a soundd stream at
+   the project's rate (soundd resamples to the card's). A knob turned is
+   heard after what is queued: a fraction of a second. The playhead is the
+   card's own count of frames played. *)
+
+type t = {
+  mutable stream : Sound.stream option;
+  mutable stop : bool;
+  mutable from : int;                  (* the timeline's frame where it began *)
+  mutable rendered : int;              (* frames written so far *)
+  mutable thread : Thread.t option;
+  mutable failed : string;
+}
+
+let make () = { stream = None; stop = false; from = 0; rendered = 0; thread = None; failed = "" }
+
+let playing t = t.thread <> None && not t.stop
+
+let block = 2048
+
+(* the mix as 16-bit stereo, clipped *)
+let to_pcm16 (a : float array) n =
+  let b = Bytes.create (4 * n) in
+  for i = 0 to 2 * n - 1 do
+    let v = a.(i) in
+    let v = if v > 1. then 1. else if v < -1. then -1. else v in
+    Bytes.set_int16_le b (2 * i) (int_of_float (v *. 32767.))
+  done;
+  Bytes.unsafe_to_string b
+
+(* playing from [from]: [project ()] read at every block (an edit heard at
+   once), [read] the sources, [meter] fed (under [meter_lock]) *)
+let start t ~(project : unit -> Edit.project) ~(read : Mix.reader) ~meter ~meter_lock ~master ~from =
+  (* (a playing that ended by itself: its thread joined first) *)
+  if t.stop then begin
+    (match t.thread with Some th -> Thread.join th | None -> ());
+    t.thread <- None
+  end;
+  if t.thread = None then begin
+    t.stop <- false; t.from <- from; t.rendered <- 0; t.failed <- "";
+    let rate = (project ()).Edit.rate in
+    match Sound.open_stream ~rate () with
+    | exception e -> t.failed <- "no sound: " ^ Printexc.to_string e
+    | st ->
+      t.stream <- Some st;
+      let buf = Array.make (2 * block) 0. in
+      let ahead = rate / 8 in
+      let body () =
+        (try
+           let finish = ref false in
+           while not t.stop && not !finish do
+             let _, queued = Sound.position st in
+             if queued < ahead then begin
+               let p = project () in
+               let pos = from + t.rendered in
+               if pos >= Edit.length p + rate then finish := true
+               else begin
+                 Mix.render ~master:(master ()) ~measure:true p read pos block buf;
+                 Mutex.protect meter_lock (fun () -> Meter.feed meter buf 0 block);
+                 Sound.write st (to_pcm16 buf block);
+                 t.rendered <- t.rendered + block
+               end
+             end else Thread.delay 0.01
+           done
+         with e -> t.failed <- Printexc.to_string e);
+        (try Sound.stop st with _ -> ());
+        t.stream <- None;
+        t.stop <- true in
+      t.thread <- Some (Thread.create body ())
+  end
+
+let stop t =
+  t.stop <- true;
+  (match t.thread with Some th -> Thread.join th | None -> ());
+  t.thread <- None
+
+(* where the sound heard now is on the timeline *)
+let position t =
+  match t.stream with
+  | Some st -> (try t.from + fst (Sound.position st) with _ -> t.from + t.rendered)
+  | None -> t.from + t.rendered

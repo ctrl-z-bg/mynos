@@ -1,0 +1,168 @@
+(* Euterpe's waveforms (doc/decisions/daw.md): a source's minimum and
+   maximum per block of frames, at three sizes (256, 4096, 65536 frames),
+   so a waveform is drawn at any zoom without reading the samples; and the
+   silence finder, which proposes where a gig's songs are. No input or
+   output here: Source feeds it the samples, saves and loads it. *)
+
+let block = 256                       (* the finest: 256 frames *)
+let factor = 16                       (* each level 16 times coarser *)
+let levels = 3
+
+(* a level: for each block, each channel's min and max, as float32 *)
+type level = (float, Bigarray.float32_elt, Bigarray.c_layout) Bigarray.Array1.t
+
+type t = {
+  channels : int;
+  frames : int;
+  data : level array;                 (* [levels] of them, the finest first *)
+}
+
+let blocks_of frames size = (frames + size - 1) / size
+let size_of k = block * int_of_float (float factor ** float k)
+
+(* ---- building, fed in order ---- *)
+
+type builder = {
+  bchannels : int;
+  bframes : int;
+  fine : level;
+  mutable nblock : int;               (* the block being filled *)
+  mutable in_block : int;             (* its frames so far *)
+  mins : float array; maxs : float array;
+}
+
+let builder ~channels ~frames =
+  let n = max 1 (blocks_of frames block) in
+  { bchannels = channels; bframes = frames;
+    fine = Bigarray.Array1.create Bigarray.float32 Bigarray.c_layout (n * channels * 2);
+    nblock = 0; in_block = 0; mins = Array.make channels infinity; maxs = Array.make channels neg_infinity }
+
+let flush b =
+  if b.in_block > 0 && b.nblock * b.bchannels * 2 < Bigarray.Array1.dim b.fine then begin
+    for c = 0 to b.bchannels - 1 do
+      b.fine.{(b.nblock * b.bchannels + c) * 2} <- b.mins.(c);
+      b.fine.{(b.nblock * b.bchannels + c) * 2 + 1} <- b.maxs.(c);
+      b.mins.(c) <- infinity; b.maxs.(c) <- neg_infinity
+    done;
+    b.nblock <- b.nblock + 1; b.in_block <- 0
+  end
+
+(* [n] frames of [a] (interleaved, [b.bchannels] channels, from [at]) *)
+let feed b (a : float array) at n =
+  for f = 0 to n - 1 do
+    for c = 0 to b.bchannels - 1 do
+      let v = a.(at + f * b.bchannels + c) in
+      if v < b.mins.(c) then b.mins.(c) <- v;
+      if v > b.maxs.(c) then b.maxs.(c) <- v
+    done;
+    b.in_block <- b.in_block + 1;
+    if b.in_block = block then flush b
+  done
+
+(* a level from the one finer: [factor] blocks into one *)
+let coarser channels (l : level) =
+  let n = Bigarray.Array1.dim l / (channels * 2) in
+  let m = max 1 (blocks_of n factor) in
+  let o = Bigarray.Array1.create Bigarray.float32 Bigarray.c_layout (m * channels * 2) in
+  for i = 0 to m - 1 do
+    for c = 0 to channels - 1 do
+      let lo = ref infinity and hi = ref neg_infinity in
+      for j = i * factor to min n ((i + 1) * factor) - 1 do
+        let a = l.{(j * channels + c) * 2} and b = l.{(j * channels + c) * 2 + 1} in
+        if a < !lo then lo := a;
+        if b > !hi then hi := b
+      done;
+      o.{(i * channels + c) * 2} <- (if !lo = infinity then 0. else !lo);
+      o.{(i * channels + c) * 2 + 1} <- (if !hi = neg_infinity then 0. else !hi)
+    done
+  done;
+  o
+
+let of_fine ~channels ~frames fine =
+  let data = Array.make levels fine in
+  for k = 1 to levels - 1 do data.(k) <- coarser channels data.(k - 1) done;
+  { channels; frames; data }
+
+let finish b = flush b; of_fine ~channels:b.bchannels ~frames:b.bframes b.fine
+
+(* ---- reading ---- *)
+
+(* channel [c]'s min and max over the frames [a, b): from the coarsest
+   level whose blocks fit (a pixel's span of frames) *)
+let range p c a b =
+  let a = max 0 a and b = min p.frames b in
+  if b <= a then (0., 0.)
+  else begin
+    let k = ref (levels - 1) in
+    while !k > 0 && size_of !k > b - a do decr k done;
+    let size = size_of !k and l = p.data.(!k) in
+    let n = Bigarray.Array1.dim l / (p.channels * 2) in
+    let lo = ref infinity and hi = ref neg_infinity in
+    for j = a / size to min (n - 1) ((b - 1) / size) do
+      let x = l.{(j * p.channels + c) * 2} and y = l.{(j * p.channels + c) * 2 + 1} in
+      if x < !lo then lo := x;
+      if y > !hi then hi := y
+    done;
+    if !lo = infinity then (0., 0.) else (!lo, !hi)
+  end
+
+(* the loudest sample over [a, b), every channel *)
+let peak p a b =
+  let m = ref 0. in
+  for c = 0 to p.channels - 1 do
+    let lo, hi = range p c a b in
+    m := Float.max !m (Float.max (Float.abs lo) (Float.abs hi))
+  done;
+  !m
+
+(* ---- the silence finder ---- *)
+
+(* the stretches of sound between silences: below [threshold] (linear)
+   for at least [gap] frames is a silence; the sounds shorter than [min]
+   frames are left out (a cough, a count-in), joined to none. In frames,
+   on 256-frame blocks *)
+let sounds ?(threshold = 10. ** (-45. /. 20.)) ~gap ~min:shortest p =
+  let n = blocks_of p.frames block in
+  let loud j = peak p (j * block) ((j + 1) * block) >= threshold in
+  let out = ref [] and start = ref (-1) and quiet = ref 0 in
+  let close_at j =
+    let a = !start * block and b = min p.frames ((j - !quiet) * block) in
+    if b - a >= shortest then out := (a, b) :: !out;
+    start := -1 in
+  for j = 0 to n - 1 do
+    if loud j then begin
+      if !start < 0 then start := j;
+      quiet := 0
+    end else if !start >= 0 then begin
+      incr quiet;
+      if !quiet * block >= gap then close_at (j + 1)
+    end
+  done;
+  if !start >= 0 then close_at n;
+  List.rev !out
+
+(* ---- saved and loaded: the finest level, after a header ---- *)
+
+let magic = "EUTPEAK1"
+
+let to_string p =
+  let l = p.data.(0) in
+  let n = Bigarray.Array1.dim l in
+  let b = Buffer.create (24 + 4 * n) in
+  Buffer.add_string b magic;
+  Buffer.add_int64_le b (Int64.of_int p.channels);
+  Buffer.add_int64_le b (Int64.of_int p.frames);
+  for i = 0 to n - 1 do Buffer.add_int32_le b (Int32.bits_of_float l.{i}) done;
+  Buffer.contents b
+
+let of_string s =
+  if String.length s < 24 || String.sub s 0 8 <> magic then None
+  else
+    let channels = Int64.to_int (String.get_int64_le s 8) and frames = Int64.to_int (String.get_int64_le s 16) in
+    let n = (String.length s - 24) / 4 in
+    if channels < 1 || n <> max 1 (blocks_of frames block) * channels * 2 then None
+    else begin
+      let l = Bigarray.Array1.create Bigarray.float32 Bigarray.c_layout n in
+      for i = 0 to n - 1 do l.{i} <- Int32.float_of_bits (String.get_int32_le s (24 + 4 * i)) done;
+      Some (of_fine ~channels ~frames l)
+    end

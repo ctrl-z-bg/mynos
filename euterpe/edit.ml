@@ -1,0 +1,225 @@
+(* Euterpe's project (doc/decisions/daw.md): tracks of clips over sources,
+   markers and regions; the editing operations, non-destructive; undo.
+   Immutable: an edit gives a new project, undo keeps the ones before. No
+   input or output here. Times are frames at the project's rate. *)
+
+type clip = {
+  cid : int;
+  source : int;            (* the source's number (Cache's) *)
+  src_start : int;         (* its first frame in the source *)
+  len : int;               (* frames *)
+  at : int;                (* where it starts on the timeline *)
+  gain : float;            (* linear *)
+  fade_in : int;           (* frames *)
+  fade_out : int;
+}
+
+type track = {
+  tid : int;
+  name : string;
+  clips : clip list;       (* by [at] *)
+  volume : float;          (* linear *)
+  pan : float;             (* -1 left .. 1 right *)
+  mute : bool;
+  solo : bool;
+}
+
+type region = { rid : int; rname : string; rstart : int; rend : int }   (* [rstart, rend) *)
+type marker = { mid : int; mname : string; mat : int }
+
+type project = {
+  rate : int;
+  tracks : track list;
+  regions : region list;   (* by [rstart] *)
+  markers : marker list;   (* by [mat] *)
+  next : int;              (* the next number for a clip, track, region, marker *)
+}
+
+let empty rate = { rate; tracks = []; regions = []; markers = []; next = 1 }
+
+let fresh p = (p.next, { p with next = p.next + 1 })
+
+let clip_end c = c.at + c.len
+
+let sort_clips l = List.sort (fun a b -> compare (a.at, a.cid) (b.at, b.cid)) l
+
+let map_track p tid f = { p with tracks = List.map (fun t -> if t.tid = tid then f t else t) p.tracks }
+
+let find_track p tid = List.find_opt (fun t -> t.tid = tid) p.tracks
+
+let length p =
+  List.fold_left (fun m t -> List.fold_left (fun m c -> max m (clip_end c)) m t.clips) 0 p.tracks
+
+(* ---- tracks ---- *)
+
+let add_track ?(name = "") p =
+  let tid, p = fresh p in
+  let name = if name = "" then Printf.sprintf "Track %d" (List.length p.tracks + 1) else name in
+  ({ p with tracks = p.tracks @ [ { tid; name; clips = []; volume = 1.; pan = 0.; mute = false; solo = false } ] }, tid)
+
+let remove_track p tid = { p with tracks = List.filter (fun t -> t.tid <> tid) p.tracks }
+
+let set_volume p tid v = map_track p tid (fun t -> { t with volume = Float.max 0. v })
+let set_pan p tid v = map_track p tid (fun t -> { t with pan = Float.max (-1.) (Float.min 1. v) })
+let toggle_mute p tid = map_track p tid (fun t -> { t with mute = not t.mute })
+let toggle_solo p tid = map_track p tid (fun t -> { t with solo = not t.solo })
+
+(* a source's whole length placed on a track at [at] *)
+let add_clip p tid ~source ~src_start ~len ~at =
+  let cid, p = fresh p in
+  let c = { cid; source; src_start; len; at; gain = 1.; fade_in = 0; fade_out = 0 } in
+  (map_track p tid (fun t -> { t with clips = sort_clips (c :: t.clips) }), cid)
+
+(* ---- the pieces of a clip ---- *)
+
+(* the part of [c] in [a, b) of the timeline, or None; its fades kept
+   where they still are *)
+let slice c a b =
+  let a = max a c.at and b = min b (clip_end c) in
+  if b <= a then None
+  else
+    let cut_left = a - c.at and cut_right = clip_end c - b in
+    Some { c with at = a; src_start = c.src_start + cut_left; len = b - a;
+                  fade_in = (if cut_left = 0 then min c.fade_in (b - a) else 0);
+                  fade_out = (if cut_right = 0 then min c.fade_out (b - a) else 0) }
+
+(* the clips of [l] with [a, b) taken out; those cut in two keep both
+   sides, the right one renumbered *)
+let carve p l a b =
+  List.fold_left (fun (p, acc) c ->
+      if clip_end c <= a || c.at >= b then (p, c :: acc)
+      else
+        let left = slice c c.at a and right = slice c b (clip_end c) in
+        let p, right = match right with
+          | Some r when left <> None -> let cid, p = fresh p in (p, Some { r with cid })
+          | r -> (p, r) in
+        (p, List.filter_map Fun.id [ right; left ] @ acc))
+    (p, []) l
+
+let split p tid t =
+  match find_track p tid with
+  | None -> p
+  | Some tr ->
+    let p, clips = List.fold_left (fun (p, acc) c ->
+        if t <= c.at || t >= clip_end c then (p, c :: acc)
+        else
+          let cid, p = fresh p in
+          match slice c c.at t, slice c t (clip_end c) with
+          | Some l, Some r -> (p, { r with cid } :: l :: acc)
+          | _ -> (p, c :: acc))
+        (p, []) tr.clips in
+    map_track p tid (fun tr -> { tr with clips = sort_clips clips })
+
+(* [a, b) taken out of the tracks [tids]: a gap left, or (ripple) what
+   follows moved back by its length *)
+let delete ?(ripple = false) p tids a b =
+  if b <= a then p
+  else
+    List.fold_left (fun p tid ->
+        match find_track p tid with
+        | None -> p
+        | Some tr ->
+          let p, clips = carve p tr.clips a b in
+          let clips = if ripple then List.map (fun c -> if c.at >= b then { c with at = c.at - (b - a) } else c) clips else clips in
+          map_track p tid (fun tr -> { tr with clips = sort_clips clips }))
+      p tids
+
+(* the copy of [a, b) of the tracks [tids]: for each, its clips relative
+   to [a] (pasted where the copy's first track goes) *)
+type clipboard = { span : int; parts : clip list list }
+
+let copy p tids a b =
+  let parts = List.map (fun tid ->
+      match find_track p tid with
+      | None -> []
+      | Some tr -> List.filter_map (fun c -> Option.map (fun s -> { s with at = s.at - a }) (slice c a b)) tr.clips)
+      tids in
+  { span = b - a; parts }
+
+(* the clipboard pasted at [at] over the tracks [tids] (the first part on
+   the first...): what was there replaced, or (ripple) moved on *)
+let paste ?(ripple = false) p tids at cb =
+  let rec go p tids parts =
+    match tids, parts with
+    | tid :: tids, part :: parts ->
+      let p = match find_track p tid with
+        | None -> p
+        | Some tr ->
+          let p, clips =
+            if ripple then (p, List.concat_map (fun c ->
+                if c.at >= at then [ { c with at = c.at + cb.span } ]
+                else if clip_end c > at then
+                  List.filter_map Fun.id [ slice c c.at at;
+                                           Option.map (fun r -> { r with at = r.at + cb.span }) (slice c at (clip_end c)) ]
+                else [ c ]) tr.clips)
+            else carve p tr.clips at (at + cb.span) in
+          (* (a cut clip's right side renumbered) *)
+          let p, clips = List.fold_left (fun (p, acc) c ->
+              if List.exists (fun d -> d.cid = c.cid) acc then let cid, p = fresh p in (p, { c with cid } :: acc)
+              else (p, c :: acc)) (p, []) clips in
+          let p, pasted = List.fold_left (fun (p, acc) c -> let cid, p = fresh p in (p, { c with cid; at = c.at + at } :: acc)) (p, []) part in
+          map_track p tid (fun tr -> { tr with clips = sort_clips (pasted @ clips) }) in
+      go p tids parts
+    | _ -> p in
+  go p tids cb.parts
+
+let find_clip p cid =
+  List.find_map (fun t -> Option.map (fun c -> (t.tid, c)) (List.find_opt (fun c -> c.cid = cid) t.clips)) p.tracks
+
+let update_clip p cid f =
+  { p with tracks = List.map (fun t -> { t with clips = sort_clips (List.map (fun c -> if c.cid = cid then f c else c) t.clips) }) p.tracks }
+
+(* a clip moved by [dt] (not before 0), onto track [to_tid] if given *)
+let move p cid ?to_tid dt =
+  match find_clip p cid with
+  | None -> p
+  | Some (tid, c) ->
+    let c = { c with at = max 0 (c.at + dt) } in
+    let dest = Option.value to_tid ~default:tid in
+    let p = map_track p tid (fun t -> { t with clips = List.filter (fun d -> d.cid <> cid) t.clips }) in
+    map_track p dest (fun t -> { t with clips = sort_clips (c :: t.clips) })
+
+(* a clip's edges moved: its start (the source's frames with it) and its
+   end, within its source's [0, source_len) *)
+let trim p cid ~source_len ~start_by ~end_by =
+  update_clip p cid (fun c ->
+      let start_by = max start_by (- c.src_start) in
+      let start_by = min start_by (c.len - 1) in
+      let c = { c with at = c.at + start_by; src_start = c.src_start + start_by; len = c.len - start_by } in
+      let len = max 1 (min (c.len + end_by) (source_len - c.src_start)) in
+      { c with len; fade_in = min c.fade_in len; fade_out = min c.fade_out len })
+
+let set_gain p cid g = update_clip p cid (fun c -> { c with gain = Float.max 0. g })
+
+let remove_clip p cid = { p with tracks = List.map (fun t -> { t with clips = List.filter (fun c -> c.cid <> cid) t.clips }) p.tracks }
+let set_fades p cid ~fade_in ~fade_out =
+  update_clip p cid (fun c -> { c with fade_in = max 0 (min fade_in c.len); fade_out = max 0 (min fade_out c.len) })
+
+(* normalize: the clip's gain such that its peak (as measured: [peak],
+   linear) reaches [target] (linear, 1.0 = 0 dBFS) *)
+let normalize p cid ~peak ~target = if peak <= 0. then p else set_gain p cid (target /. peak)
+
+(* ---- regions and markers ---- *)
+
+let add_region p ~name a b =
+  let rid, p = fresh p in
+  let a, b = (min a b, max a b) in
+  ({ p with regions = List.sort (fun x y -> compare x.rstart y.rstart) ({ rid; rname = name; rstart = a; rend = b } :: p.regions) }, rid)
+
+let remove_region p rid = { p with regions = List.filter (fun r -> r.rid <> rid) p.regions }
+let rename_region p rid name = { p with regions = List.map (fun r -> if r.rid = rid then { r with rname = name } else r) p.regions }
+
+let add_marker p ~name at =
+  let mid, p = fresh p in
+  ({ p with markers = List.sort (fun x y -> compare x.mat y.mat) ({ mid; mname = name; mat = at } :: p.markers) }, mid)
+
+let remove_marker p mid = { p with markers = List.filter (fun m -> m.mid <> mid) p.markers }
+
+(* ---- undo ---- *)
+
+type history = { now : project; before : project list; after : project list }
+
+let start p = { now = p; before = []; after = [] }
+let apply h p = if p == h.now then h else { now = p; before = h.now :: h.before; after = [] }
+let undo h = match h.before with p :: r -> { now = p; before = r; after = h.now :: h.after } | [] -> h
+let redo h = match h.after with p :: r -> { now = p; before = h.now :: h.before; after = r } | [] -> h
