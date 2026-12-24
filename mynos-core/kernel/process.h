@@ -148,6 +148,9 @@ struct cpu {
   uint32_t sync_wake;             /* its thread wakes one it will wait for (sched.c) */
   uint32_t depth;                 /* x86-64: its ways into the kernel now (the big lock) */
   volatile uint32_t flush;        /* x86-64: its TLB to flush (another processor asks) */
+  uint32_t went_idle;             /* its idle thread has just begun to run (sched.c) */
+  volatile uint32_t polling;      /* its idle thread looks at kicked, before it halts */
+  volatile uint32_t kicked;       /* a thread is ready for it; its sched() clears it */
 };
 extern struct cpu cpus[MAXCPUS];
 extern uint32_t ncpus;

@@ -472,7 +472,7 @@ void mynos_main(multiboot_info_t *boot_info) {
 
   // this is the idle process: wait for the next interrupt
   while(1) {
-    arch_wait_interrupt();
+    idle_wait();
     //printk("idle\n");
 #if 0
     // to try the softReset

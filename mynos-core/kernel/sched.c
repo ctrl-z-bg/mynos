@@ -39,6 +39,59 @@ static int another_idles(void) {
   return 0;
 }
 
+/* an idle processor polls a moment before it halts (mynos-er6r): a thread
+   made ready meanwhile starts there with no IPI and no way out of the halt,
+   which under KVM are the host's work and cost more than a message. Once
+   each time it goes idle, not after each tick of an idle machine.
+   idle_poll_cycles: how long, in kstat_now's counts, set where the other
+   processors start (arch smp.c); 0: never */
+uint64_t idle_poll_cycles;
+
+/* under the big lock: processor c, which idles, is told that a thread is
+   ready. 1: it polls and will see; 0: it needs an IPI. (The one writes
+   kicked and reads polling, the other clears polling and reads kicked:
+   in this order, one of the two sees the other's) */
+int idle_told(struct cpu * c) {
+  __atomic_store_n(&c->kicked, 1, __ATOMIC_SEQ_CST);
+  return __atomic_load_n(&c->polling, __ATOMIC_SEQ_CST);
+}
+
+/* the processor to give a ready thread to: one that idles, better if no
+   other thread was given to it since it last looked; NULL: none idles */
+struct cpu * idle_choose(void) {
+  struct cpu * me = arch_cpu(), * told = NULL;
+  uint32_t i;
+  for (i = 0; i < ncpus; i++) {
+    struct cpu * c = &cpus[i];
+    if (c == me || c->thread != c->idle) continue;
+    if (!c->kicked) return c;
+    if (!told) told = c;
+  }
+  return told;
+}
+
+/* the idle threads' body, for ever: until an interrupt, or a thread ready */
+void idle_wait(void) {
+  struct cpu * c = arch_cpu();
+  arch_irq_enable();
+  if (c->went_idle && ncpus > 1 && idle_poll_cycles) {
+    uint64_t t0 = kstat_now();
+    c->went_idle = 0;
+    __atomic_store_n(&c->polling, 1, __ATOMIC_SEQ_CST);
+    while (!c->kicked && kstat_now() - t0 < idle_poll_cycles) arch_pause();
+    __atomic_store_n(&c->polling, 0, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&c->kicked, __ATOMIC_SEQ_CST)) {
+      arch_irq_disable();
+      arch_boot_lock();
+      sched();
+      arch_cpu()->went_idle = 1;        /* (back here: idle again) */
+      arch_boot_unlock();
+      return;
+    }
+  }
+  arch_wait_interrupt();
+}
+
 void readyQueueInsert(tss_t * t) {
   struct cpu * c = arch_cpu();
   pqInsert(&readyQueue, t);
@@ -241,6 +294,7 @@ static void count_switch(tss_t * old, tss_t * new) {
   k->switches++;
   if (old == c->idle && k->idle_since) k->idle_cycles += now - k->idle_since;
   if (new == c->idle) {
+    c->went_idle = 1;
     k->to_idle++;
     k->idle_since = now;
     return;
@@ -266,7 +320,9 @@ static void count_switch(tss_t * old, tss_t * new) {
 void sched() {
   tss_t * oldThread = currThread;
   tss_t * awaken;
-  
+
+  arch_cpu()->kicked = 0;               /* (what is ready is looked at now) */
+
   // wake the timeout expired processes
   /* the first of them runs now, here: its time is up. Left to its turn in
      the round robin, a sleep of 10 ms lasted 35 on four busy processors

@@ -119,6 +119,7 @@ void arch_smp_start(void)
 {
   uint32_t n;
   uint64_t f = counter_freq();
+  idle_poll_cycles = f * IDLE_POLL_US / 1000000;
 #ifdef MYNOS_RASPI
   boot_enter();
   raspi_cpu_clock();                    /* the ARM at its full speed (raspi.c) */
@@ -195,7 +196,7 @@ void ap_main(uint64_t n)
   ap_timer_start();
   __atomic_store_n(&ap_started, 1, __ATOMIC_RELEASE);
   /* the idle loop: interrupts (its timer, an IPI) bring threads */
-  for (;;) __asm__ volatile ("msr daifclr, #2; wfi; msr daifset, #2");
+  for (;;) idle_wait();
 }
 
 /* a process ended by another processor while this one ran its thread:
@@ -213,14 +214,11 @@ void smp_leave_if_dead(void)
 /* a thread became ready: one processor that idles, woken */
 void arch_smp_kick(void)
 {
-  struct cpu * me = arch_cpu();
-  uint32_t i;
+  struct cpu * c;
   if (ncpus < 2) return;
-  for (i = 0; i < ncpus; i++)
-    if (&cpus[i] != me && cpus[i].thread == cpus[i].idle) {
-      { gic_sgi(i, 0); kstat.cpu[arch_cpu()->id].ipi_sent++; }
-      return;
-    }
+  if ((c = idle_choose()) == NULL || idle_told(c)) return;
+  gic_sgi(c->id, 0);
+  kstat.cpu[arch_cpu()->id].ipi_sent++;
 }
 
 void arch_smp_kick_cpu(uint32_t i)

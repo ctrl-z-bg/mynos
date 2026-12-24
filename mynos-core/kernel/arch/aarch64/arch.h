@@ -80,6 +80,8 @@ static inline void arch_irq_restore(unsigned long flags) {
 }
 
 static inline void arch_wait_interrupt(void) { __asm__ volatile ("wfi"); }
+/* in a loop that waits for another processor */
+static inline void arch_pause(void) { __asm__ volatile ("yield"); }
 
 static inline void arch_halt_forever(void) {
   __asm__ volatile ("msr daifset, #2");

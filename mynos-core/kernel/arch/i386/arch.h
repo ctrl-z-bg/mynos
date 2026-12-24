@@ -51,6 +51,8 @@ static inline void arch_irq_restore(unsigned int flags) {
 
 /* wait for the next interrupt (the idle loop) */
 static inline void arch_wait_interrupt(void) { __asm__ volatile ("hlt"); }
+/* in a loop that waits for another processor */
+static inline void arch_pause(void) { __asm__ volatile ("pause"); }
 
 /* stop the processor for good: interrupts off, halted */
 static inline void arch_halt_forever(void) {

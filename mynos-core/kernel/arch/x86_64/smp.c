@@ -33,6 +33,7 @@
 #include "idt.h"
 #include "mem/dynalloc.h"
 #include "kstat.h"
+#include "sched.h"
 
 extern paddr_t kernel_pml4;
 extern void ipi_entry(void), lapic_timer_entry(void);
@@ -240,15 +241,11 @@ void smp_tlb_shootdown_space(unsigned long cr3, unsigned long laddr)
 /* a thread became ready: one processor that idles, woken */
 void arch_smp_kick(void)
 {
-  struct cpu * me = arch_cpu();
-  uint32_t i;
+  struct cpu * c;
   if (ncpus < 2 || !lapic) return;
-  for (i = 0; i < ncpus; i++)
-    if (&cpus[i] != me && cpus[i].thread == cpus[i].idle) {
-      lapic_ipi(cpus[i].apic_id, VEC_IPI);
-      kstat.cpu[me->id].ipi_sent++;
-      return;
-    }
+  if ((c = idle_choose()) == NULL || idle_told(c)) return;
+  lapic_ipi(c->apic_id, VEC_IPI);
+  kstat.cpu[arch_cpu()->id].ipi_sent++;
 }
 
 void arch_smp_kick_cpu(uint32_t i)
@@ -448,12 +445,15 @@ void arch_smp_start(void)
 
   /* the local APIC timer's speed: counts in 10 ms, divided by 16 (where
      it gives processor 0's tick, measured then and running) */
-  if (!lapic_ticks) {
+  if (lapic_ticks) idle_poll_cycles = clock_tsc_hz / 1000000 * IDLE_POLL_US;
+  else {
+    uint64_t t0 = clock_tsc();
     lapic_write(LAPIC_TIMER_DIV, 0x3);
     lapic_write(LAPIC_TIMER, 1 << 16);            /* masked, one shot */
     lapic_write(LAPIC_TIMER_INIT, 0xFFFFFFFF);
     delay(10);
     lapic_10ms = 0xFFFFFFFF - lapic_read(LAPIC_TIMER_CUR);
+    idle_poll_cycles = (clock_tsc() - t0) / 10000 * IDLE_POLL_US;
     lapic_write(LAPIC_TIMER_INIT, 0);
   }
   set_vector(ipi_entry, VEC_IPI, D_INT + D_PRESENT);
@@ -548,5 +548,5 @@ void ap_main(uint64_t n)
   ap_started = 1;
 
   /* the idle loop: interrupts (its timer, an IPI) bring threads */
-  for (;;) __asm__ volatile ("sti; hlt; cli");
+  for (;;) idle_wait();
 }

@@ -33,6 +33,16 @@ void sched_wake_soon(tss_t * t);
 int sched_tick_wakee(void);
 void sched();
 
+/* idle processors (sched.c): how long one polls before it halts */
+#ifndef IDLE_POLL_US
+#define IDLE_POLL_US 50
+#endif
+extern uint64_t idle_poll_cycles;
+struct cpu;
+int idle_told(struct cpu * c);
+struct cpu * idle_choose(void);
+void idle_wait(void);
+
 // timer queue stuff
 void timerQueueInsert(tss_t * t, uint32_t msec);
 tss_t * timerQueueNext();
