@@ -103,7 +103,7 @@ BIN = ocamlrun kilo ../init/shutdown.byte ../init/reboot ../init/probation.byte 
 	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
 	../gui/tour.byte ../gui/screensaver.byte ../gui/copied.byte ../gui/settings.byte \
 	../trace/trace.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
-	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../usb/usb.byte ../mounts/mount.byte ../mounts/umount ../mounts/bind ../mounts/ns ../mounts/df ../screenshot/screenshot.byte ../displayinfo/displayinfo.byte \
+	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../encode/encode.byte ../usb/usb.byte ../mounts/mount.byte ../mounts/umount ../mounts/bind ../mounts/ns ../mounts/df ../screenshot/screenshot.byte ../displayinfo/displayinfo.byte \
 	../services/approvals/approve.byte ../services/agentd/agentbench.byte ../services/board/board.byte \
 	../services/pager/mapcat.byte ../editor/edit.byte ../sh/sh.byte ../shell/shell.byte \
 	../pkg/pkg.byte ../pkg/packages.byte ../pkg/apps.byte ocamlc.byte \
@@ -119,7 +119,7 @@ LIB = ../shell/shell.cmi ../mynos-lib/ocaml/mynos.cmi \
 	../graphics/graphics.cma ../graphics/graphics.cmi \
 	../mynos-runtime/primitives \
 	../mynos-lib/ocaml/mynos.cma ../mynos-lib/ocaml/block.cmi ../mynos-lib/ocaml/fs.cmi \
-	../mynos-lib/ocaml/console.cmi ../mynos-lib/ocaml/registry.cmi ../mynos-lib/ocaml/mount.cmi \
+	../mynos-lib/ocaml/console.cmi ../mynos-lib/ocaml/registry.cmi ../mynos-lib/ocaml/mount.cmi ../mynos-lib/ocaml/save.cmi \
 	../mynos-lib/ocaml/wire.cmi ../mynos-lib/ocaml/ipc.cmi ../mynos-lib/ocaml/net.cmi ../mynos-lib/ocaml/wifi.cmi ../mynos-lib/ocaml/usb.cmi \
 	../mynos-lib/ocaml/tracer.cmi ../mynos-lib/ocaml/json.cmi ../mynos-lib/ocaml/http.cmi \
 	../mynos-lib/ocaml/llm.cmi ../mynos-lib/ocaml/tools.cmi \

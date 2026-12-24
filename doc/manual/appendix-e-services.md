@@ -523,10 +523,15 @@ says which. It is mounted read only if the feature matters to a writer
 only. A number on the disk that makes no sense fails the request that met it
 (`invalid`, and a line in the log), not the service.
 
-**A disk that fails** a write, or a read in the middle of a change: the
-request is answered `io` (`EIO`), and from then on nothing is written, `EROFS`;
-files are still read. The disk is as a machine that stopped there would leave
-it, and is checked at the next start.
+**A disk that refuses a write** (`fatfs` does the same). A file's data: who
+writes is told (`io`, `EIO`), and the file is as long as it was. The file
+system's own tables and folders: they are kept, in order, and tried again
+every two seconds; meanwhile files are read, and whoever changes something, or
+asks with `fsync` that it is on the disk, has `EIO`. The log says when it
+begins (`the disk does not take what is written`) and when all of it is there.
+If the machine stops first, the disk is as after a power cut. (`Sectors`:
+`write_owing`, `settle`.) A read that fails in the middle of a change stops
+`ext2fs` from writing until the next start, and its check.
 
 **A disk that was not left clean** (the power went while it was written) is
 checked by `ext2fs` before it is mounted, and put right if what is wrong is
@@ -1045,6 +1050,19 @@ for tests and fuzzing. Protocol **media/1** (`mynos-lib/ocaml/media.ml`):
 | 9 | `wait` | `session:I` | the same, once ended or failed |
 | 10 | `close` | `session:I` | `U`: it ends, its sound at once |
 | 11 | `seek` | `(session:I,time:I)` (ms) | `I`: the byte offset to feed from next |
+| 24 | `encode_open` | `(((format:S,sample:S),(rate:I,channels:I)),((bitrate:I,quality:I),tags:L<(name:S,value:S)>))` | `(encoding:I,bytes:S)`: an encoding, the file's first bytes |
+| 25 | `encode` | `(encoding:I,samples:S)`, 1 MB at most | `S`: the file's next bytes |
+| 26 | `encode_end` | `encoding:I` | `(bytes:S,(offset:I,again:S))`: the last bytes, and those to write again at an offset |
+| 27 | `encode_close` | `encoding:I` | `U`: given up |
+
+(12 to 23 are Ariadne's and Orpheus's: `Ipc.describe "media"` says them.)
+
+`encode_open` to `encode_close` encode sound for a program that writes a
+file, in MP3, by LAME: samples `s16` or `f32`, 1 or 2 channels, a rate of
+MP3's, a constant `bitrate` in kbit/s, or 0 and a `quality` from 0 (the
+best) to 9. `Media.encoder` does the whole of it onto an `out_channel`;
+the command is `encode` (chapter 13). Each encoding has a thread of its
+own: what plays does not wait for it.
 
 A seek drops the sound queued and keeps the session playing or paused
 (an ended one paused). Its reply is the end of the bytes fed so far, or,

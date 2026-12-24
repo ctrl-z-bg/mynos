@@ -51,6 +51,16 @@ type _ request =
   | Camera_attach : int -> unit request
   | Vlayer : int * int -> unit request
       (** the camera's pictures (getUserMedia's video) *)
+  | Encode_open : (string * string) * (int * int) * (int * int) * (string * string) list
+      -> (int * string) request
+      (** [((format, sample), (rate, channels), (bitrate, quality), tags)]:
+          an encoding, and the file's first bytes; [encoder], below, does
+          it all *)
+  | Encode : int * string -> string request
+      (** [(encoding, samples)]: the file's next bytes *)
+  | Encode_end : int -> (string * (int * string)) request
+      (** the last bytes, and [(offset, bytes)] to write again *)
+  | Encode_close : int -> unit request   (** given up *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -203,3 +213,43 @@ val play_file : ?media:t -> ?start:float -> string -> unit
     [start] seconds (0): its bytes fed while it plays, from where mediad
     says after the seek; returns when it has played; [Failure] with
     mediad's reason if it cannot. *)
+
+(** {1 Encoding}
+
+    Sound written to a file, encoded by mediad: MP3 (LAME). Each encoding
+    has a thread of its own in mediad: what plays does not wait for it, and
+    a program may run several at once, one a processor. The samples are
+    encoded as given: a change of rate, or the dither from more bits to 16,
+    is the program's. *)
+
+type sample =
+  | S16  (** 16-bit integers, little-endian *)
+  | F32  (** 32-bit floats, little-endian, full scale 1.0 *)
+
+type quality =
+  | Variable of int  (** a variable bit rate, from 0 (the best, about 245 kbit/s) to 9 *)
+  | Constant of int  (** kbit/s: one of the format's *)
+
+type encoder
+
+val encoder :
+  ?media:t -> ?format:string -> ?tags:(string * string) list -> ?quality:quality ->
+  sample:sample -> rate:int -> channels:int -> out_channel -> encoder
+(** [encoder ~sample ~rate ~channels oc]: what is encoded goes to [oc]
+    (binary, and one that can seek), from its place now. [format]: ["mp3"].
+    [quality]: [Variable 2] (about 190 kbit/s). [tags], in UTF-8: title,
+    artist, album, album_artist, track, date, genre, composer, comment, and
+    cover (a JPEG, PNG or GIF file's bytes). MP3 has 1 or 2 channels and the
+    rates 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100 and 48000:
+    others are refused ([Ipc.Remote_error], with the reason). *)
+
+val encode : encoder -> string -> unit
+(** The next samples, the channels' one after the other; any number of
+    whole frames ([Invalid_argument] else). *)
+
+val encoder_end : encoder -> unit
+(** No more samples: the file completed (its length written near its
+    start), [oc] at its end, flushed, not closed. *)
+
+val encoder_close : encoder -> unit
+(** The encoding given up, the file as far as it got. *)

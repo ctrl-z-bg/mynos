@@ -21,6 +21,8 @@ type t = {
   tmask : int;
   tkey : int array;
   tslot : int array;
+  owed : (int * Bytes.t) Queue.t;        (* writes the disk did not take, oldest first *)
+  mutable why : string;
 }
 
 let make dev ~base =
@@ -31,7 +33,8 @@ let make dev ~base =
   let rec pow2 n = if n >= 2 * max then n else pow2 (2 * n) in
   let size = pow2 1 in
   { dev; base; max; chunks = Array.make (max / chunk_sectors) Bytes.empty; slot_lba = Array.make max (-1);
-    next_slot = 0; tmask = size - 1; tkey = Array.make size (-1); tslot = Array.make size 0 }
+    next_slot = 0; tmask = size - 1; tkey = Array.make size (-1); tslot = Array.make size 0;
+    owed = Queue.create (); why = "" }
 
 let kb c = c.max / 2
 
@@ -102,8 +105,37 @@ let read c lba n =
       done;
       i := !j
   done;
+  (* (what is owed is newer than the disk, and may have left the cache) *)
+  Queue.iter (fun (l, b) ->
+      let from = max lba l and upto = min (lba + n) (l + Bytes.length b / bps) in
+      if from < upto then Bytes.blit b ((from - l) * bps) out ((from - lba) * bps) ((upto - from) * bps)) c.owed;
   out
 
+let kept c lba b = for k = 0 to Bytes.length b / bps - 1 do put c (lba + k) b (k * bps) done
+let to_disk c lba b = Block.write c.dev (c.base + lba) (Bytes.to_string b)
+
+let owes c = Queue.length c.owed
+let why c = c.why
+
 let write c lba b =
-  Block.write c.dev (c.base + lba) (Bytes.to_string b);
-  for k = 0 to Bytes.length b / bps - 1 do put c (lba + k) b (k * bps) done
+  if owes c > 0 then failwith c.why;
+  to_disk c lba b;
+  kept c lba b
+
+let write_owing c lba b =
+  let owe () = Queue.add (lba, Bytes.copy b) c.owed in
+  if owes c > 0 then owe ()
+  else (try to_disk c lba b with
+      | Failure m -> c.why <- m; owe ()
+      | Mynos.Error (f, e) -> c.why <- Printf.sprintf "io: %s: %s" f (Mynos.error_name e); owe ());
+  kept c lba b
+
+let settle c =
+  try
+    while owes c > 0 do
+      let lba, b = Queue.peek c.owed in
+      to_disk c lba b;
+      ignore (Queue.pop c.owed)
+    done;
+    true
+  with Failure _ | Mynos.Error _ -> false

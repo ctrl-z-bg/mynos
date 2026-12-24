@@ -274,7 +274,7 @@ let count p machine u =
       Hashtbl.replace usage (key p machine) (plus (used (key p machine)) u);
       let lines = Hashtbl.fold (fun name u acc ->
           Printf.sprintf "%d %s %d %d %d %d\n" d name u.i u.o u.r u.w :: acc) usage [] in
-      try Out_channel.with_open_bin usage_path (fun oc ->
+      try Save.with_open_bin usage_path (fun oc ->
           List.iter (output_string oc) (List.sort compare lines))
       with Sys_error _ -> ())
 

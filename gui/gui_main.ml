@@ -89,7 +89,7 @@ let () =
              Printf.eprintf "gui: %dx%d: %s; the screen's own size, or 1024x768\n%!" w h m;
              start d));
        if keep then
-         (try Out_channel.with_open_bin saved (fun oc ->
+         (try Save.with_open_bin saved (fun oc ->
               Option.iter (fun (w, h) -> Printf.fprintf oc "%dx%d\n" w h) size)
           with Sys_error _ -> ());
        (* the workspaces chosen in Settings (mynos-3ko8): 4 when none *)

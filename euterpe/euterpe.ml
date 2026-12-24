@@ -5,6 +5,7 @@
      euterpe                 an empty project (File, Open audio)
      euterpe FILE ...        those files (WAV, FLAC; MP3, Ogg, Opus, AAC
                              through mediad), a track each
+     euterpe PROJECT.eut     a project saved before
      euterpe --demo          a made-up gig's waveform (no sound): the look
 
    Keys: Space plays and stops; Ctrl+Z undo, Ctrl+Y redo; Ctrl+X, Ctrl+C,
@@ -42,6 +43,7 @@ let c_play = 0xF29B38
 let c_region = [| 0x5B8C5A; 0x8C6B5B; 0x5B6F8C; 0x8C5B85; 0x7F8C5B |]
 let c_mute = 0xC9A227
 let c_solo = 0x3FA34D
+let c_auto = 0xE0A030                  (* automation: its lanes' lines *)
 let c_meter_ok = 0x3FA34D
 let c_meter_hot = 0xD9B23B
 let c_meter_clip = 0xD94B3B
@@ -54,6 +56,7 @@ type source = {
   sframes : int;
   peaks : Peaks.t;
   read : int -> int -> float array * int;
+  spath : string;                    (* the file (a project names it) *)
 }
 
 (* ---- a mouse drag on the tracks: what it does, decided where it began ---- *)
@@ -62,6 +65,7 @@ type drag =
   | Move of int                      (* a clip, by its header: in time, and to another track *)
   | Trim_left of int | Trim_right of int     (* its edges *)
   | Fade_in of int | Fade_out of int         (* the handles at its header's ends *)
+  | Point of int * target * int * bool       (* an automation point: its track, lane, frame; new *)
 
 (* ---- the window's state ---- *)
 type st = {
@@ -92,6 +96,27 @@ type st = {
   mutable sel_clip : int option;                           (* the clip chosen (its header clicked) *)
   mutable renaming : (int * string) option;                (* a region being renamed: its text *)
   mutable region_menu : int option;                        (* the region whose menu is open *)
+  mutable sel_fx : int option;                             (* the effect whose settings are shown *)
+  mutable fx_menu_for : int option option;                 (* "+ FX" opened: for a track, or the master *)
+  mutable sends_for : int option;                          (* the track whose sends are shown *)
+  mutable path : string option;                            (* the project's file *)
+  mutable saved : project;                                 (* as it was last saved (or opened) *)
+  mutable save_as : string option;                         (* the "save as" box: its name *)
+  mutable autosaved : project;
+  mutable autosave_at : float;
+  mutable reopening : (int * (Source.t, string) result) list;   (* a project's sources, opened by their numbers *)
+  mutable reopen_left : int;
+  mutable auto_shown : (int * target) list;                (* a track's automation shown: which lane *)
+  mutable auto_menu : (int * target list) option;          (* the lanes' menu: for a track *)
+  mutable eq_drag : (int * bool) option;                   (* an EQ band's dot dragged; its undo step taken *)
+  mutable eq_band : int;                                   (* the band chosen *)
+  mutable eq_presses : int;
+  mutable rta_on : bool;                                   (* the analyser behind the EQ's curve *)
+  mutable rta_pre : float array;                           (* its levels a pixel, falling *)
+  mutable rta_post : float array;
+  mutable rta_seen : int;
+  mutable rta_at : float;                                  (* when it last looked *)
+  mutable rta_map : (int * int * float * float) array;     (* a pixel: its bins (first, last), its tilt, where between *)
 }
 
 (* the splash: Euterpe with her double flute, red-figure (the owner's
@@ -139,7 +164,7 @@ let track_h_r = ref 84                (* the tracks' height: [ and ] *)
 let amp = ref 1.                      (* the waveforms' vertical zoom: Shift+wheel, Up, Down *)
 let scroll_h = 12                     (* the scroll bar under the tracks *)
 let status_h = 20
-let mixer_h = 250
+let mixer_h = 300
 let strip_w = 92
 let master_w = 230
 
@@ -271,6 +296,328 @@ let fader (ui : Gui.ui) x y h d =
     else d
   end else d
 
+let edit st f = st.hist <- apply st.hist (f (project st))
+
+(* ---- effects in the mixer: a strip's inserts, "+ FX", the chosen one's
+   settings in a panel ---- *)
+let draw_inserts ui st x y w rows where (l : insert list) =
+  let g = ui.Gui.g in
+  List.iteri (fun i e ->
+      if i < rows then begin
+        let yy = y + 16 * i in
+        let on = st.sel_fx = Some e.eid in
+        Gfx.fill g x yy w 15 (if on then c_clip_head else c_bg);
+        text ~c:(if e.bypass then c_dim else c_text) g (x + 4) (yy - 1) (Fx.name e.kind);
+        if ui.clicked && Gui.hovered ui x yy w 15 then (st.sel_fx <- (if on then None else Some e.eid); st.sends_for <- None)
+      end)
+    l;
+  let yy = y + 16 * min rows (List.length l) in
+  if List.length l < rows || where = None then
+    if button ui x yy w 16 "+ FX" then begin
+      st.fx_menu_for <- Some where;
+      Gui.open_menu ui 4 (List.map Fx.name Fx.kinds)
+    end
+
+(* a setting's slider: log or linear over its range *)
+let param_slider ui x y w (q : Fx.param) v =
+  let to_u v = if q.Fx.log then log (v /. q.Fx.lo) /. log (q.Fx.hi /. q.Fx.lo) else (v -. q.Fx.lo) /. (q.Fx.hi -. q.Fx.lo) in
+  let of_u u = if q.Fx.log then q.Fx.lo *. ((q.Fx.hi /. q.Fx.lo) ** u) else q.Fx.lo +. u *. (q.Fx.hi -. q.Fx.lo) in
+  let u = slider ui x y w ~lo:0. ~hi:1. ~centre:false (to_u v) in
+  if u <> to_u v then of_u u else v
+
+let value_text (q : Fx.param) v =
+  if q.Fx.unit_ = "Hz" && v >= 1000. then Printf.sprintf "%.1f kHz" (v /. 1000.)
+  else if q.Fx.unit_ = "" && q.Fx.hi <= 2. then Printf.sprintf "%.2f" v
+  else Printf.sprintf "%.1f %s" v q.Fx.unit_
+
+let draw_sends_panel ui st x0 x1 =
+  match st.sends_for with
+  | None -> ()
+  | Some tid ->
+    let p = project st in
+    match find_track p tid with
+    | None -> st.sends_for <- None
+    | Some tr ->
+      let g = ui.Gui.g and y = mixer_y ui + 6 and h = mixer_h - 12 in
+      let x0 = if x1 - x0 < 420 then max 6 (x1 - 520) else x0 in
+      let w = x1 - x0 in
+      Gfx.fill g x0 y w h c_panel_hi;
+      Gfx.rect g x0 y w h c_line;
+      text ~bold:true g (x0 + 10) (y + 6) ("Sends  -  " ^ tr.name);
+      if button ui (x1 - 64) (y + 4) 56 20 "Close" then st.sends_for <- None;
+      let buses = List.filter (fun t -> t.bus) p.tracks in
+      if buses = [] then text ~c:c_dim g (x0 + 10) (y + 40) "No buses: Mix, Add bus"
+      else
+        List.iteri (fun i b ->
+            let yy = y + 40 + 30 * i in
+            let cur = List.find_opt (fun s -> s.to_bus = b.tid) tr.sends in
+            let lvl = match cur with Some s -> s.level | None -> 0. and pre = match cur with Some s -> s.pre | None -> false in
+            text ~c:0xC9A8F0 g (x0 + 10) yy b.name;
+            let d = Float.max (-60.) (db_of lvl) in
+            let sw = w - 300 in
+            let d' = slider ui (x0 + 110) (yy + 3) sw ~lo:(-60.) ~hi:6. ~centre:false d in
+            if d' <> d then st.hist <- { st.hist with now = set_send ~pre st.hist.now tid b.tid (if d' <= -60. then 0. else gain_of_db d') };
+            text g (x0 + 118 + sw) yy (if lvl <= 0. then "off" else Printf.sprintf "%+.1f dB" d);
+            if button ~on:pre ui (x1 - 70) (yy - 2) 60 20 (if pre then "Pre" else "Post") && lvl > 0. then
+              edit st (fun p -> set_send ~pre:(not pre) p tid b.tid lvl))
+          buses
+
+let band_colours = [| 0xE8665E; 0xE8A23A; 0xD9CF45; 0x5CC27A; 0x58A9E8; 0xB57BE8 |]
+
+let disc g cx cy rad c =
+  for dy = - rad to rad do
+    let hw = int_of_float (sqrt (float (rad * rad - dy * dy))) in
+    Gfx.fill g (cx - hw) (cy + dy) (2 * hw + 1) 1 c
+  done
+
+let draw_fx_panel ui st x0 x1 =
+  (* the analyser listens to the EQ shown *)
+  Atomic.set Mix.tap_eid (match st.sel_fx with
+      | Some eid when st.rta_on -> (match find_effect (project st) eid with Some (_, e) when e.kind = Fx.Eq -> eid | _ -> -1)
+      | _ -> -1);
+  match st.sel_fx with
+  | None -> draw_sends_panel ui st x0 x1
+  | Some eid ->
+    match find_effect (project st) eid with
+    | None -> st.sel_fx <- None
+    | Some (where, e) ->
+      let g = ui.Gui.g and y = mixer_y ui + 6 and h = mixer_h - 12 in
+      let x0 = if x1 - x0 < 520 then max 6 (x1 - 620) else x0 in
+      let w = x1 - x0 in
+      Gfx.fill g x0 y w h c_panel_hi;
+      Gfx.rect g x0 y w h c_line;
+      let p = project st in
+      let owner = match where with None -> "Master" | Some tid -> (match find_track p tid with Some t -> t.name | None -> "") in
+      text ~bold:true g (x0 + 10) (y + 6) (Printf.sprintf "%s  -  %s" (Fx.name e.kind) owner);
+      if button ~on:e.bypass ~on_colour:c_mute ui (x1 - 236) (y + 4) 80 20 "Bypass" then edit st (fun p -> toggle_bypass p eid);
+      if button ui (x1 - 150) (y + 4) 80 20 "Remove" then (edit st (fun p -> remove_effect p eid); st.sel_fx <- None);
+      if button ui (x1 - 64) (y + 4) 56 20 "Close" then st.sel_fx <- None;
+      let params = Array.of_list (Fx.params e.kind) in
+      (* automated settings: their values at the playhead; one moved, a point there *)
+      let lanes = match where with Some tid -> (match find_track p tid with Some t -> t.auto | None -> []) | None -> [] in
+      let auto_of i = List.find_opt (fun a -> a.target = Param (eid, i)) lanes in
+      let e = { e with values = Array.mapi (fun i v -> match auto_of i with Some a -> value_at a.points st.playhead | None -> v) e.values } in
+      if List.exists (fun a -> match a.target with Param (x, _) -> x = eid | _ -> false) lanes then
+        text ~c:c_auto g (x1 - 420) (y + 6) "automated: at the playhead";
+      let set i v =
+        st.hist <- { st.hist with now = (match auto_of i, where with
+            | Some _, Some tid -> set_point st.hist.now tid (Param (eid, i)) st.playhead v
+            | _ -> set_param st.hist.now eid i v) } in
+      if e.kind = Fx.Eq then begin
+        let rate = float p.rate in
+        if button ~on:st.rta_on ui (x1 - 300) (y + 4) 56 20 "RTA" then st.rta_on <- not st.rta_on;
+        (* the graph: 20 Hz to 20 kHz across, -18 to +18 dB up; the bands' rows at its right *)
+        let rw = 476 in
+        let gx = x0 + 10 and gy = y + 30 and gw = max 280 (w - 30 - rw) and gh = h - 36 in
+        let fmin = 20. and fmax = 20000. in
+        let x_of_f f = gx + int_of_float (Float.log (f /. fmin) /. Float.log (fmax /. fmin) *. float (gw - 1)) in
+        let f_of_x x = fmin *. ((fmax /. fmin) ** Float.max 0. (Float.min 1. (float (x - gx) /. float (gw - 1)))) in
+        let half = gh / 2 - 8 in
+        let y_of_db d = gy + gh / 2 - int_of_float (Float.max (-18.) (Float.min 18. d) /. 18. *. float half) in
+        let db_of_y yy = Float.max (-18.) (Float.min 18. (float (gy + gh / 2 - yy) /. float half *. 18.)) in
+        Gfx.fill g gx gy gw gh 0x14171B;
+        (* the analyser: the EQ's output filled, its input a line; -90 to 0 dBFS
+           the height, tilted 4.5 dB an octave about 1 kHz (music about flat) *)
+        if st.rta_on then begin
+          if Array.length st.rta_post <> gw then (st.rta_post <- Array.make gw (-200.); st.rta_pre <- Array.make gw (-200.));
+          let nfft = 4096 in
+          if Array.length st.rta_map <> gw then
+            (* a pixel's bins: the strongest of those under it, or between two the line; tilted *)
+            st.rta_map <- Array.init gw (fun i ->
+                let f0 = f_of_x (gx + i) and f1 = f_of_x (gx + i + 1) in
+                let b0 = f0 *. float nfft /. rate and b1 = f1 *. float nfft /. rate in
+                let tilt = 4.5 *. Float.log2 (Float.sqrt (f0 *. f1) /. 1000.) in
+                if b1 -. b0 < 1. then (int_of_float b0, -1, tilt, b0 -. Float.of_int (int_of_float b0))
+                else (int_of_float b0, min (nfft / 2) (int_of_float b1), tilt, 0.));
+          (* (twelve times a second at most: between, as it was) *)
+          let now = Unix.gettimeofday () in
+          if now -. st.rta_at >= 0.08 then begin
+            let dt = Float.min 0.5 (now -. st.rta_at) in
+            st.rta_at <- now;
+            let pre = Array.make nfft 0. and post = Array.make nfft 0. in
+            let wr = Mix.tap_read nfft pre post in
+            let fresh = wr <> st.rta_seen in
+            st.rta_seen <- wr;
+            let d = Array.make (nfft / 2 + 1) (-200.) in
+            let fold shown x =
+              if fresh then Spectrum.db_into x d;
+              let fall = 20. *. dt in                      (* falling 20 dB a second *)
+              for i = 0 to gw - 1 do
+                let old = shown.(i) -. fall in
+                shown.(i) <-
+                  (if not fresh then old
+                   else begin
+                     let k0, k1, tilt, t = st.rta_map.(i) in
+                     let v =
+                       if k1 < 0 then (if k0 + 1 <= nfft / 2 then d.(k0) *. (1. -. t) +. d.(k0 + 1) *. t else -200.)
+                       else begin
+                         let m = ref (-200.) in
+                         for k = k0 to k1 do if d.(k) > !m then m := d.(k) done;
+                         !m
+                       end in
+                     Float.max (v +. tilt) old
+                   end)
+              done in
+            fold st.rta_pre pre;
+            fold st.rta_post post
+          end;
+          let y_rta v = gy + gh - 1 - int_of_float (Float.max 0. (Float.min 1. ((v +. 90.) /. 90.)) *. float (gh - 1)) in
+          let prev = ref (-1) in
+          for i = 0 to gw - 1 do
+            let yy = y_rta st.rta_post.(i) in
+            if yy < gy + gh - 1 then begin
+              Gfx.fill g (gx + i) yy 1 (gy + gh - yy) 0x1E3644;
+              Gfx.fill g (gx + i) yy 1 1 0x3E7590
+            end;
+            let yp = y_rta st.rta_pre.(i) in
+            if !prev >= 0 && yp < gy + gh - 1 then Gfx.line g (gx + i - 1) !prev (gx + i) yp 0x56606A;
+            prev := yp
+          done
+        end;
+        (* the grid *)
+        List.iter (fun db ->
+            let yy = y_of_db db in
+            Gfx.fill g gx yy gw 1 (if db = 0. then 0x4A525C else 0x2A3038);
+            if db <> 0. then text ~c:c_dim g (gx + 3) (yy - 15) (Printf.sprintf "%+.0f" db))
+          [ -12.; -6.; 0.; 6.; 12. ];
+        List.iter (fun (f, l) ->
+            let xx = x_of_f f in
+            Gfx.fill g xx gy 1 gh 0x2A3038;
+            text ~c:c_dim g (xx + 3) (gy + gh - 17) l)
+          [ (50., "50"); (100., "100"); (200., "200"); (500., "500"); (1000., "1k"); (2000., "2k"); (5000., "5k"); (10000., "10k") ];
+        Gfx.rect g gx gy gw gh c_line;
+        let qs = Array.init Fx.eq_bands (fun b ->
+            let q = Fx.bq () in
+            if e.values.(4 * b) >= 0.5 then Fx.design q rate e.values.(4 * b) e.values.(4 * b + 1) e.values.(4 * b + 2) e.values.(4 * b + 3);
+            q) in
+        (* the chosen band's own curve, faint; then all together *)
+        let sb = st.eq_band in
+        if e.values.(4 * sb) >= 0.5 then begin
+          let prev = ref None in
+          for i = 0 to gw - 1 do
+            let yy = y_of_db (Fx.response qs.(sb) rate (f_of_x (gx + i))) in
+            (match !prev with Some py -> Gfx.line g (gx + i - 1) py (gx + i) yy (band_colours.(sb) land 0x7F7F7F) | None -> ());
+            prev := Some yy
+          done
+        end;
+        let prev = ref None in
+        for i = 0 to gw - 1 do
+          let f = f_of_x (gx + i) in
+          let db = Array.fold_left (fun acc q -> acc +. Fx.response q rate f) 0. qs in
+          let yy = y_of_db db in
+          (match !prev with
+           | Some py -> Gfx.line g (gx + i - 1) py (gx + i) yy c_text; Gfx.line g (gx + i - 1) (py + 1) (gx + i) (yy + 1) c_text
+           | None -> ());
+          prev := Some yy
+        done;
+        (* the bands' dots: at their frequency and gain (the passes at 0 dB) *)
+        let dot b =
+          let t = e.values.(4 * b) in
+          if t < 0.5 then None
+          else Some (x_of_f e.values.(4 * b + 1), if t >= 3.5 then y_of_db 0. else y_of_db e.values.(4 * b + 2)) in
+        let near_dot mx my =
+          let best = ref None in
+          for b = 0 to Fx.eq_bands - 1 do
+            match dot b with
+            | Some (dx, dy) ->
+              let d2 = (dx - mx) * (dx - mx) + (dy - my) * (dy - my) in
+              (match !best with Some (_, d) when d <= d2 -> () | _ -> if d2 <= 100 then best := Some (b, d2))
+            | None -> ()
+          done;
+          Option.map fst !best in
+        let in_graph x yy = x >= gx && x < gx + gw && yy >= gy && yy < gy + gh in
+        let px, py = ui.press in
+        if ui.presses <> st.eq_presses then begin
+          st.eq_presses <- ui.presses;
+          if in_graph px py then
+            match near_dot px py with
+            | Some b -> st.eq_drag <- Some (b, false); st.eq_band <- b
+            | None when ui.clicks >= 2 ->
+              (* a double click: a band where it was (the first one off), a peak *)
+              (match List.find_opt (fun b -> e.values.(4 * b) < 0.5) (List.init Fx.eq_bands Fun.id) with
+               | Some b ->
+                 edit st (fun p -> set_param (set_param (set_param (set_param p eid (4 * b) 2.) eid (4 * b + 1) (f_of_x px)) eid (4 * b + 2) (db_of_y py)) eid (4 * b + 3) 1.);
+                 st.eq_band <- b
+               | None -> st.status <- "All six bands are in use")
+            | None -> ()
+        end;
+        (match st.eq_drag with
+         | Some (b, pushed) when ui.buttons land 1 <> 0 ->
+           if pushed || abs (ui.mx - px) > 1 || abs (ui.my - py) > 1 then begin
+             (* (one undo step the whole drag) *)
+             if not pushed then (st.hist <- apply st.hist { (project st) with next = (project st).next }; st.eq_drag <- Some (b, true));
+             set (4 * b + 1) (f_of_x ui.mx);
+             let t = e.values.(4 * b) in
+             if t >= 0.5 && t < 3.5 then set (4 * b + 2) (db_of_y ui.my)
+           end
+         | Some _ -> st.eq_drag <- None
+         | None -> ());
+        (* the wheel over the graph: the Q of the band under it (or the chosen one) *)
+        if ui.wheel <> 0 && in_graph ui.mx ui.my then begin
+          let b = match near_dot ui.mx ui.my with Some b -> b | None -> st.eq_band in
+          if e.values.(4 * b) >= 0.5 then begin
+            let q = params.(4 * b + 3) in
+            let v = Float.max q.Fx.lo (Float.min q.Fx.hi (e.values.(4 * b + 3) *. (1.15 ** float (- ui.wheel)))) in
+            edit st (fun p -> set_param p eid (4 * b + 3) v);
+            st.eq_band <- b
+          end;
+          ui.wheel <- 0
+        end;
+        let hovered = match st.eq_drag with Some (b, _) -> Some b | None -> if in_graph ui.mx ui.my then near_dot ui.mx ui.my else None in
+        for b = 0 to Fx.eq_bands - 1 do
+          match dot b with
+          | Some (dx, dy) ->
+            if b = st.eq_band || hovered = Some b then disc g dx dy 9 c_text;
+            disc g dx dy 7 band_colours.(b);
+            text ~bold:true ~c:0x101010 g (dx - Gfx.char_w / 2) (dy - Gfx.char_h / 2) (string_of_int (b + 1));
+            (* the right button on a dot: the band off *)
+            if Gui.right_clicked ui (dx - 8) (dy - 8) 17 17 then edit st (fun p -> set_param p eid (4 * b) 0.)
+          | None -> ()
+        done;
+        (* what the pointer is on, said in the graph's corner *)
+        let info = match hovered with
+          | Some b ->
+            let t = int_of_float e.values.(4 * b) in
+            Printf.sprintf "%d  %s  %s%s  Q %.2f" (b + 1) Fx.eq_band_types.(t) (value_text params.(4 * b + 1) e.values.(4 * b + 1))
+              (if t >= 4 then "" else "  " ^ value_text params.(4 * b + 2) e.values.(4 * b + 2)) e.values.(4 * b + 3)
+          | None -> "drag a dot; wheel: Q; double click: a band; right button: off" in
+        text ~c:(match hovered with Some b -> band_colours.(b) | None -> c_dim) g (gx + gw - 8 - Gfx.cells info * Gfx.char_w) (gy + 4) info;
+        (* the rows: a band each, its number (chosen), type (a click: the next), frequency, gain, Q *)
+        let bx = gx + gw + 10 in
+        let sw = max 40 ((x1 - bx - 128) / 3 - 62) in
+        for b = 0 to Fx.eq_bands - 1 do
+          let yy = y + 32 + b * ((h - 40) / Fx.eq_bands) in
+          let t = int_of_float e.values.(4 * b) in
+          if b = st.eq_band then Gfx.fill g (bx - 4) (yy - 3) (x1 - bx) 24 0x2E343C;
+          Gfx.fill g bx yy 18 18 (if t > 0 then band_colours.(b) else c_line);
+          text ~bold:true ~c:0x101010 g (bx + 5) (yy + 1) (string_of_int (b + 1));
+          if ui.clicked && Gui.hovered ui bx yy 18 18 then st.eq_band <- b;
+          if button ~on:(t > 0) ui (bx + 22) yy 84 18 Fx.eq_band_types.(t) then (set (4 * b) (float ((t + 1) mod 6)); st.eq_band <- b);
+          List.iteri (fun k off ->
+              let i = 4 * b + off in
+              let sx = bx + 114 + k * (sw + 62) in
+              let v = e.values.(i) in
+              let v' = param_slider ui sx (yy + 4) sw params.(i) v in
+              if v' <> v then (set i v'; st.eq_band <- b);
+              text ~c:c_dim g (sx + sw + 4) (yy + 1) (value_text params.(i) v))
+            [ 1; 2; 3 ]
+        done
+      end else begin
+        let n = Array.length params in
+        let cols = if n > 4 then 2 else 1 in
+        let cw = (w - 20) / cols in
+        Array.iteri (fun i q ->
+            let col = i mod cols and row = i / cols in
+            let cx = x0 + 10 + col * cw and cy = y + 40 + row * 34 in
+            text ~c:c_dim g cx cy q.Fx.pname;
+            let sw = cw - 210 in
+            let v = e.values.(i) in
+            let v' = param_slider ui (cx + 96) (cy + 3) sw q v in
+            if v' <> v then set i v';
+            text g (cx + 104 + sw) cy (value_text q v))
+          params
+      end
+
 (* ---- the mixer: a strip a track, the master's at the right ---- *)
 let draw_mixer ui st =
   let g = ui.Gui.g and w = Gui.width ui and y = mixer_y ui in
@@ -285,20 +632,33 @@ let draw_mixer ui st =
   List.iteri (fun i tr ->
       let x = 6 + i * (strip_w + 4) in
       if x + strip_w < w - master_w - 10 then begin
-        Gfx.fill g x (y + 6) strip_w (mixer_h - 12) c_panel;
-        Gfx.rect g x (y + 6) strip_w (mixer_h - 12) c_line;
-        Gfx.with_clip x (y + 6) strip_w 20 (fun () -> text ~bold:true g (x + 6) (y + 10) tr.name);
+        Gfx.fill g x (y + 6) strip_w (mixer_h - 12) (if tr.bus then 0x2A2433 else c_panel);
+        Gfx.rect g x (y + 6) strip_w (mixer_h - 12) (if st.sends_for = Some tr.tid then c_play else c_line);
+        Gfx.with_clip x (y + 6) strip_w 20 (fun () -> text ~bold:true ~c:(if tr.bus then 0xC9A8F0 else c_text) g (x + 6) (y + 10) tr.name);
+        (* its name clicked: its sends shown (a bus has none) *)
+        if not tr.bus && ui.clicked && Gui.hovered ui x (y + 6) strip_w 20 then
+          (st.sends_for <- (if st.sends_for = Some tr.tid then None else Some tr.tid); st.sel_fx <- None);
         let set p' = hist := apply !hist p' in
         if button ~on:tr.mute ~on_colour:c_mute ui (x + 6) (y + 30) 38 20 "M" then set (toggle_mute (!hist).now tr.tid);
         if button ~on:tr.solo ~on_colour:c_solo ui (x + 48) (y + 30) 38 20 "S" then set (toggle_solo (!hist).now tr.tid);
-        let pn = slider ui (x + 8) (y + 58) (strip_w - 16) ~lo:(-1.) ~hi:1. ~centre:true tr.pan in
-        if pn <> tr.pan then hist := { !hist with now = set_pan (!hist).now tr.tid (if Float.abs pn < 0.04 then 0. else pn) };
+        let auto_pan = lane_of tr Pan and auto_vol = lane_of tr Volume in
+        let pan_now = match auto_pan with Some a -> value_at a.points st.playhead | None -> tr.pan in
+        let pn = slider ui (x + 8) (y + 58) (strip_w - 16) ~lo:(-1.) ~hi:1. ~centre:true pan_now in
+        if pn <> pan_now then begin
+          let pn = if Float.abs pn < 0.04 then 0. else pn in
+          hist := { !hist with now = (if auto_pan <> None then set_point (!hist).now tr.tid Pan st.playhead pn else set_pan (!hist).now tr.tid pn) }
+        end;
+        let tr = { tr with pan = pan_now } in
         let pan_text = if Float.abs tr.pan < 0.01 then "C" else if tr.pan < 0. then Printf.sprintf "L%d" (int_of_float (-. tr.pan *. 100.)) else Printf.sprintf "R%d" (int_of_float (tr.pan *. 100.)) in
         text ~c:c_dim g (x + (strip_w - Gfx.cells pan_text * Gfx.char_w) / 2) (y + 70) pan_text;
-        let fy = y + 94 and fh = mixer_h - 132 in
-        let d = Float.max (-60.) (db_of tr.volume) in
+        draw_inserts ui st (x + 4) (y + 86) (strip_w - 8) 3 (Some tr.tid) tr.fx;
+        let fy = y + 156 and fh = mixer_h - 194 in
+        let d = match auto_vol with Some a -> Float.max (-60.) (value_at a.points st.playhead) | None -> Float.max (-60.) (db_of tr.volume) in
         let d' = fader ui (x + 14) fy fh d in
-        if d' <> d then hist := { !hist with now = set_volume (!hist).now tr.tid (if d' <= -60. then 0. else gain_of_db d') };
+        if d' <> d then
+          hist := { !hist with now = (if auto_vol <> None then set_point (!hist).now tr.tid Volume st.playhead d'
+                                      else set_volume (!hist).now tr.tid (if d' <= -60. then 0. else gain_of_db d')) };
+        if auto_vol <> None || auto_pan <> None then text ~bold:true ~c:c_auto g (x + strip_w - 16) (y + 10) "A";
         let l, r = Option.value (Hashtbl.find_opt st.strip_levels tr.tid) ~default:(0., 0.) in
         vmeter g (x + 52) fy fh l;
         vmeter g (x + 60) fy fh r;
@@ -317,9 +677,9 @@ let draw_mixer ui st =
   let d = db_of st.master in
   let d' = fader ui (x + 12) fy fh (Float.max (-60.) d) in
   if d' <> Float.max (-60.) d then st.master <- (if d' <= -60. then 0. else gain_of_db d');
-  let pl, pr, m, s_, i_, pk = Mutex.protect st.meter_lock (fun () ->
+  let pl, pr, m, s_, i_, pk, tp = Mutex.protect st.meter_lock (fun () ->
       let r = (st.meter.Meter.peak_l, st.meter.Meter.peak_r, Meter.momentary st.meter, Meter.short_term st.meter,
-               Meter.integrated st.meter, Meter.peak_db st.meter) in
+               Meter.integrated st.meter, Meter.peak_db st.meter, Meter.true_peak_db st.meter) in
       st.meter.Meter.peak_l <- st.meter.Meter.peak_l *. 0.85; st.meter.Meter.peak_r <- st.meter.Meter.peak_r *. 0.85;
       r) in
   vmeter g (x + 52) fy fh pl;
@@ -331,12 +691,15 @@ let draw_mixer ui st =
   text ~c:c_dim g lx ly "Loudness (LUFS)";
   let row k label v = text ~c:c_dim g lx (ly + 24 + 22 * k) label; text ~bold:true g (lx + 84) (ly + 24 + 22 * k) (fmt v) in
   row 0 "Momentary" m; row 1 "Short" s_; row 2 "Integrated" i_;
-  text ~c:c_dim g lx (ly + 106) "Peak (dB)";
-  text ~bold:true g (lx + 84) (ly + 106) (fmt pk)
+  text ~c:c_dim g lx (ly + 96) "Peak (dB)";
+  text ~bold:true g (lx + 84) (ly + 96) (fmt pk);
+  text ~c:c_dim g lx (ly + 118) "True peak";
+  text ~bold:true ~c:(if tp > -1. then c_meter_clip else c_text) g (lx + 84) (ly + 118) (fmt tp);
+  text ~c:c_dim g lx (ly + 146) "Effects";
+  draw_inserts ui st lx (ly + 166) 136 4 None p.master_fx;
+  draw_fx_panel ui st (6 + List.length p.tracks * (strip_w + 4) + 4) (x - 8)
 
 (* ---- the ruler and the regions ---- *)
-
-let edit st f = st.hist <- apply st.hist (f (project st))
 
 let draw_ruler ui st =
   let g = ui.Gui.g and w = Gui.width ui and y = timeline_y () in
@@ -433,6 +796,62 @@ let draw_waveform g st (src : source) (c : clip) x0 x1 top h selected_cols =
     if chans = 2 then Gfx.fill g x (top + lane_h) 1 1 c_clip_head
   done
 
+(* ---- automation: a lane's range, name, value as text ---- *)
+let insert_of tr eid = List.find_opt (fun e -> e.eid = eid) tr.fx
+
+let target_param tr = function
+  | Param (eid, i) -> (match insert_of tr eid with
+      | Some e -> (match List.nth_opt (Fx.params e.kind) i with Some q -> Some (e, q) | None -> None)
+      | None -> None)
+  | Volume | Pan -> None
+
+(* lo, hi, log *)
+let target_range tr t =
+  match t with
+  | Volume -> (-60., 6., false)
+  | Pan -> (-1., 1., false)
+  | Param _ -> (match target_param tr t with Some (_, q) -> (q.Fx.lo, q.Fx.hi, q.Fx.log) | None -> (0., 1., false))
+
+let target_name tr t =
+  match t with
+  | Volume -> "Volume"
+  | Pan -> "Pan"
+  | Param _ -> (match target_param tr t with Some (e, q) -> Fx.name e.kind ^ " " ^ q.Fx.pname | None -> "?")
+
+let target_text tr t v =
+  match t with
+  | Volume -> if v <= -60. then "-inf dB" else Printf.sprintf "%+.1f dB" v
+  | Pan -> if Float.abs v < 0.01 then "C" else if v < 0. then Printf.sprintf "L%d" (int_of_float (-. v *. 100.)) else Printf.sprintf "R%d" (int_of_float (v *. 100.))
+  | Param _ -> (match target_param tr t with Some (_, q) -> value_text q v | None -> "")
+
+(* its value with no lane: the setting's own *)
+let static_value tr t =
+  match t with
+  | Volume -> Float.max (-60.) (db_of tr.volume)
+  | Pan -> tr.pan
+  | Param (eid, i) -> (match insert_of tr eid with Some e when i < Array.length e.values -> e.values.(i) | _ -> 0.)
+
+let norm (lo, hi, log) v =
+  let v = Float.max lo (Float.min hi v) in
+  if log && lo > 0. then (Float.log v -. Float.log lo) /. (Float.log hi -. Float.log lo) else (v -. lo) /. (hi -. lo)
+
+let denorm (lo, hi, log) k =
+  let k = Float.max 0. (Float.min 1. k) in
+  if log && lo > 0. then Float.exp (Float.log lo +. k *. (Float.log hi -. Float.log lo)) else lo +. k *. (hi -. lo)
+
+(* every lane a track may have: volume, pan, its effects' settings *)
+let targets_of tr =
+  (* (not the EQ bands' types: steps, not lines) *)
+  Volume :: Pan :: List.concat_map (fun e ->
+      List.concat (List.mapi (fun i q -> if Filename.check_suffix q.Fx.pname "type" then [] else [ Param (e.eid, i) ]) (Fx.params e.kind))) tr.fx
+
+let shown_lane st tid = List.assoc_opt tid st.auto_shown
+
+(* a lane's area on its track: the y of a value, the value of a y *)
+let lane_box i = let y = tracks_y () + i * !track_h_r in (y + 3, !track_h_r - 7)
+let y_of_value i range v = let top, h = lane_box i in top + h - 1 - int_of_float (norm range v *. float (h - 1))
+let value_of_y i range y = let top, h = lane_box i in denorm range (float (top + h - 1 - y) /. float (h - 1))
+
 (* the track under a y, by its index, or None *)
 let track_at p y =
   let i = (y - tracks_y ()) / !track_h_r in
@@ -445,6 +864,13 @@ let source_len st c = match Hashtbl.find_opt st.sources c.source with Some s -> 
 let drag_at st p px py =
   match track_at p py with
   | None -> Select
+  | Some (i, tr) when shown_lane st tr.tid <> None ->
+    let target = Option.get (shown_lane st tr.tid) in
+    let range = target_range tr target in
+    let pts = match lane_of tr target with Some a -> a.points | None -> [] in
+    (match List.find_opt (fun (f, v) -> abs (x_of st f - px) <= 5 && abs (y_of_value i range v - py) <= 5) pts with
+     | Some (f, _) -> Point (tr.tid, target, f, false)
+     | None -> Point (tr.tid, target, max 0 (frame_at st px), true))
   | Some (i, tr) ->
     let y = tracks_y () + i * !track_h_r in
     let top = y + 3 in
@@ -478,6 +904,14 @@ let dragged st (ui : Gui.ui) p =
     | Trim_right cid -> (match find_clip p cid with Some (_, c) -> trim p cid ~source_len:(source_len st c) ~start_by:0 ~end_by:df | None -> p)
     | Fade_in cid -> (match find_clip p cid with Some (_, c) -> set_fades p cid ~fade_in:(c.fade_in + df) ~fade_out:c.fade_out | None -> p)
     | Fade_out cid -> (match find_clip p cid with Some (_, c) -> set_fades p cid ~fade_in:c.fade_in ~fade_out:(c.fade_out - df) | None -> p)
+    | Point (tid, target, f0, fresh) ->
+      (match List.find_index (fun t -> t.tid = tid) p.tracks with
+       | Some i ->
+         let tr = List.nth p.tracks i in
+         let v = value_of_y i (target_range tr target) ui.my in
+         let p = if fresh then set_point p tid target f0 v else p in
+         move_point p tid target f0 (max 0 (f0 + df)) v
+       | None -> p)
 
 let draw_tracks ui st =
   let g = ui.Gui.g and w = Gui.width ui in
@@ -504,6 +938,13 @@ let draw_tracks ui st =
          | Trim_left _ | Trim_right _ -> Printf.sprintf "Trimming %+.3f s" secs
          | Fade_in cid -> (match clip_of cid with Some c -> Printf.sprintf "Fade in %.2f s" (float c.fade_in /. float p.rate) | None -> "")
          | Fade_out cid -> (match clip_of cid with Some c -> Printf.sprintf "Fade out %.2f s" (float c.fade_out /. float p.rate) | None -> "")
+         | Point (tid, target, f0, _) ->
+           (match find_track vp tid with
+            | Some tr ->
+              let f = max 0 (f0 + int_of_float (float (ui.mx - px) *. st.zoom)) in
+              let v = match lane_of tr target with Some a -> value_at a.points f | None -> 0. in
+              Printf.sprintf "%s %s at %s" (target_name tr target) (target_text tr target v) (time_text p.rate f)
+            | None -> "")
          | Select -> "")
    | _ -> ());
   let hist = ref st.hist in
@@ -521,6 +962,21 @@ let draw_tracks ui st =
         if button ~on:tr.solo ~on_colour:c_solo ui 40 (y + 32) 26 22 "S" then set (toggle_solo (!hist).now tr.tid);
         let d = db_of tr.volume in
         text ~c:c_dim g 74 (y + 36) (if d = neg_infinity then "-inf" else Printf.sprintf "%+.1f dB" d);
+        let shown = shown_lane st tr.tid in
+        if button ~on:(shown <> None) ~on_colour:c_auto ui (header_w - 34) (y + 32) 26 22 "A" then
+          st.auto_shown <- (if shown <> None then List.remove_assoc tr.tid st.auto_shown else (tr.tid, Volume) :: st.auto_shown);
+        (match shown with
+         | Some target when !track_h_r >= 80 ->
+           let label = target_name tr target in
+           let label = if String.length label > 18 then String.sub label 0 18 else label in
+           if button ui 10 (y + 58) (header_w - 20) 20 label then begin
+             let ts = targets_of tr in
+             st.auto_menu <- Some (tr.tid, ts);
+             Gui.open_menu ui 6 (List.map (fun t ->
+                 let n = target_name tr t in
+                 if lane_of tr t <> None then n ^ "  *" else n) ts)
+           end
+         | _ -> ());
         (* its clips *)
         Gfx.with_clip header_w y (w - header_w) (!track_h_r - 1) (fun () ->
             List.iter (fun c ->
@@ -550,7 +1006,47 @@ let draw_tracks ui st =
                   end;
                   Gfx.rect g x0 top (x1 - x0) h c_line
                 end)
-              tr.clips)
+              tr.clips;
+            (* its automation shown: the lane's line over the clips, its points *)
+            match shown_lane st tr.tid with
+            | None -> ()
+            | Some target ->
+              let range = target_range tr target in
+              let top, h = lane_box i in
+              let yv v = y_of_value i range v in
+              (match lane_of tr target with
+               | None ->
+                 let yy = yv (static_value tr target) in
+                 let x = ref header_w in
+                 while !x < w do Gfx.fill g !x yy 6 1 c_auto; x := !x + 10 done
+               | Some a ->
+                 let pts = a.points in
+                 let (f0, v0) = List.hd pts and (fl, vl) = List.nth pts (List.length pts - 1) in
+                 let xa = x_of st f0 and xl = x_of st fl in
+                 if xa > header_w then Gfx.fill g header_w (yv v0) (min w xa - header_w) 2 c_auto;
+                 if xl < w then Gfx.fill g (max header_w xl) (yv vl) (w - max header_w xl) 2 c_auto;
+                 let rec segs = function
+                   | (fa, va) :: ((fb, vb) :: _ as rest) ->
+                     let x0 = x_of st fa and x1 = x_of st fb in
+                     if x1 >= header_w && x0 < w then begin
+                       Gfx.line g x0 (yv va) x1 (yv vb) c_auto;
+                       Gfx.line g x0 (yv va + 1) x1 (yv vb + 1) c_auto
+                     end;
+                     segs rest
+                   | _ -> () in
+                  segs pts;
+                 List.iter (fun (f, v) ->
+                     let x = x_of st f and yy = yv v in
+                     if x >= header_w - 4 && x < w + 4 then begin
+                       Gfx.fill g (x - 3) (yy - 3) 7 7 c_text;
+                       Gfx.rect g (x - 3) (yy - 3) 7 7 c_auto;
+                       (* the right button on a point: away *)
+                       if Gui.right_clicked ui (x - 5) (yy - 5) 11 11 then
+                         hist := apply !hist (remove_point (!hist).now tr.tid target f)
+                     end)
+                   pts);
+              let label = target_name tr target in
+              text ~c:c_auto g (header_w + 6) (top + h - 18) label)
       end)
     vp.tracks;
   st.hist <- !hist;
@@ -570,8 +1066,9 @@ let draw_tracks ui st =
        st.sel <- None; st.playhead <- max 0 (frame_at st px)
      end;
      st.drag <- None
-   | Some (_, px, py) when ui.buttons land 1 = 0 ->
-     if abs (ui.mx - px) > 1 || abs (ui.my - py) > 1 then st.hist <- apply st.hist (dragged st ui p);
+   | Some (d, px, py) when ui.buttons land 1 = 0 ->
+     let fresh = match d with Point (_, _, _, f) -> f | _ -> false in
+     if fresh || abs (ui.mx - px) > 1 || abs (ui.my - py) > 1 then st.hist <- apply st.hist (dragged st ui p);
      st.drag <- None
    | _ -> ());
   (match st.sel with Some (a, b) when b - a < 2 -> st.sel <- None | _ -> ());
@@ -632,7 +1129,7 @@ let demo_source ~rate ~secs =
     done
   done;
   let peaks = Peaks.of_fine ~channels:2 ~frames fine in
-  { sname = "gig-2026-11-28.wav"; schannels = 2; srate = rate; sframes = frames; peaks;
+  { sname = "gig-2026-11-28.wav"; schannels = 2; srate = rate; sframes = frames; peaks; spath = "";
     read = (fun _ n -> (Array.make (2 * n) 0., 2)) }
 
 let demo () =
@@ -651,7 +1148,7 @@ let demo () =
 (* ---- sources opened ---- *)
 let of_source (s : Source.t) =
   { sname = s.Source.name; schannels = s.Source.info.Wav.channels; srate = s.Source.info.Wav.rate;
-    sframes = s.Source.info.Wav.frames; peaks = s.Source.peaks; read = Source.read s }
+    sframes = s.Source.info.Wav.frames; peaks = s.Source.peaks; read = Source.read s; spath = s.Source.path }
 
 (* a file opened in a thread of its own (its waveform computed once) *)
 let open_file st path =
@@ -770,6 +1267,26 @@ let render_file st ~name a b k =
       k (float !doneb /. float (max 1 frames)));
   Out_channel.close oc
 
+(* the same, as an MP3 (mediad's encoder as it is: floats, the best
+   variable quality; [title] its tag). MP3 takes only its own rates *)
+let mp3_rates = [ 8000; 11025; 12000; 16000; 22050; 24000; 32000; 44100; 48000 ]
+
+let render_mp3 st ~name ~title a b k =
+  let p = project st and read = reader st in
+  let frames = b - a in
+  let oc = Out_channel.open_bin name in
+  Fun.protect ~finally:(fun () -> Out_channel.close oc) (fun () ->
+      let enc = Media.encoder ~format:"mp3" ~quality:(Media.Variable 0) ~tags:[ ("title", title) ]
+          ~sample:Media.F32 ~rate:p.rate ~channels:2 oc in
+      let doneb = ref 0 in
+      (try
+         Mix.render_range ~master:st.master p read a b (fun buf n ->
+             Media.encode enc (Wav.encode Wav.Float32 buf 0 (2 * n));
+             doneb := !doneb + n;
+             k (float !doneb /. float (max 1 frames)))
+       with e -> Media.encoder_close enc; raise e);
+      Media.encoder_end enc)
+
 let start_job st what work =
   match st.job with
   | Some _ -> st.status <- "Busy: wait for the render"
@@ -780,34 +1297,175 @@ let start_job st what work =
         (try work prog with e -> st.status <- what ^ ": " ^ Printexc.to_string e);
         finished := true) ())
 
+(* ---- loudness: the selection's (or all of it) through everything; a
+   clip normalized to a loudness ---- *)
+let measure_loudness st =
+  let p = project st in
+  let a, b = match st.sel with Some (a, b) -> (a, b) | None -> (0, length p) in
+  if b <= a then st.status <- "Nothing to measure"
+  else
+    start_job st "Measuring loudness" (fun prog ->
+        let m = Meter.create p.rate in
+        let read = reader st in
+        let doneb = ref 0 in
+        Mix.render_range ~master:st.master p read a b (fun buf n ->
+            Meter.feed m buf 0 n; doneb := !doneb + n; prog := float !doneb /. float (b - a));
+        st.status <- Printf.sprintf "%s: %.1f LUFS integrated, true peak %.1f dBTP, peak %.1f dB"
+            (if st.sel = None then "All" else "The selection") (Meter.integrated m) (Meter.true_peak_db m) (Meter.peak_db m))
+
+(* the chosen clip alone (its source through its fades, no effects) to
+   [target] LUFS: its gain *)
+let normalize_clip_lufs ?(target = -14.) st =
+  with_clip st (fun c ->
+      match Hashtbl.find_opt st.sources c.source with
+      | None -> ()
+      | Some src ->
+        start_job st "Measuring the clip" (fun prog ->
+            let m = Meter.create (project st).rate in
+            let block = 8192 in
+            let buf = Array.make (2 * block) 0. in
+            let k = ref 0 in
+            while !k < c.len do
+              let n = min block (c.len - !k) in
+              let s, ch = src.read (c.src_start + !k) n in
+              for f = 0 to n - 1 do
+                let g = Mix.clip_gain { c with gain = 1. } (!k + f) in
+                buf.(2 * f) <- s.(f * ch) *. g;
+                buf.(2 * f + 1) <- (if ch > 1 then s.(f * ch + 1) else s.(f * ch)) *. g
+              done;
+              Meter.feed m buf 0 n;
+              k := !k + n;
+              prog := float !k /. float c.len
+            done;
+            let l = Meter.integrated m in
+            if l = neg_infinity then st.status <- "The clip is silent"
+            else begin
+              let gain = gain_of_db (target -. l) in
+              edit st (fun p -> set_gain p c.cid gain);
+              st.status <- Printf.sprintf "The clip: %.1f LUFS, now %.1f LUFS (%+.1f dB); its true peak %.1f dBTP"
+                  l target (target -. l) (Meter.true_peak_db m +. (target -. l))
+            end))
+
 (* a file name FAT takes: none of FAT's forbidden characters, no spaces *)
 let safe_name s = String.map (fun c -> if String.contains "/\\:*?\"<>| " c then '-' else c) s
 
-let render_selection st =
+let mp3_ok st = List.mem (project st).rate mp3_rates ||
+                (st.status <- Printf.sprintf "MP3 takes 8, 11.025, 12, 16, 22.05, 24, 32, 44.1 or 48 kHz: this project is %d Hz" (project st).rate; false)
+
+let render_selection ?(mp3 = false) st =
   let p = project st in
   let a, b = match st.sel with Some (a, b) -> (a, b) | None -> (0, length p) in
   if b <= a then st.status <- "Nothing to render"
-  else begin
-    let name = Printf.sprintf "/home/user/euterpe-%s.wav" (safe_name (time_text p.rate a)) in
+  else if not mp3 || mp3_ok st then begin
+    let base = Printf.sprintf "/home/user/euterpe-%s" (safe_name (time_text p.rate a)) in
+    let name = base ^ (if mp3 then ".mp3" else ".wav") in
     start_job st ("Rendering " ^ Filename.basename name) (fun prog ->
-        render_file st ~name a b (fun f -> prog := f);
+        if mp3 then render_mp3 st ~name ~title:(Filename.basename base) a b (fun f -> prog := f)
+        else render_file st ~name a b (fun f -> prog := f);
         st.status <- "Rendered " ^ name)
   end
 
-let export_regions st =
+let export_regions ?(mp3 = false) st =
   let p = project st in
   match p.regions with
   | [] -> st.status <- "No regions: Regions, Find songs (or a region from the selection)"
+  | _ when mp3 && not (mp3_ok st) -> ()
   | rs ->
     let total = List.fold_left (fun n r -> n + r.rend - r.rstart) 0 rs in
     start_job st (Printf.sprintf "Exporting %d regions" (List.length rs)) (fun prog ->
         let before = ref 0 in
         List.iter (fun r ->
-            let name = Printf.sprintf "/home/user/%s.wav" (safe_name r.rname) in
-            render_file st ~name r.rstart r.rend (fun f -> prog := (float !before +. f *. float (r.rend - r.rstart)) /. float (max 1 total));
+            let name = Printf.sprintf "/home/user/%s.%s" (safe_name r.rname) (if mp3 then "mp3" else "wav") in
+            let k f = prog := (float !before +. f *. float (r.rend - r.rstart)) /. float (max 1 total) in
+            if mp3 then render_mp3 st ~name ~title:r.rname r.rstart r.rend k else render_file st ~name r.rstart r.rend k;
             before := !before + r.rend - r.rstart)
           rs;
         st.status <- Printf.sprintf "%d regions exported to /home/user" (List.length rs))
+
+(* ---- projects: saved, opened, saved by themselves ---- *)
+let sources_of st =
+  let p = project st in
+  let used = List.concat_map (fun t -> List.map (fun c -> c.source) t.clips) p.tracks |> List.sort_uniq compare in
+  List.filter_map (fun id -> match Hashtbl.find_opt st.sources id with
+      | Some s when s.spath <> "" -> Some (id, s.spath) | _ -> None) used
+
+let write_project st path =
+  let text = Project.to_string ~master:st.master (project st) (sources_of st) in
+  let tmp = path ^ ".part" in
+  Out_channel.with_open_bin tmp (fun oc -> output_string oc text);
+  Sys.rename tmp path
+
+let save_to st path =
+  match write_project st path with
+  | () -> st.path <- Some path; st.saved <- project st; st.status <- "Saved " ^ path
+  | exception Sys_error e -> st.status <- "Not saved: " ^ e
+
+let save st =
+  match st.path with
+  | Some path -> save_to st path
+  | None ->
+    let first = match (project st).tracks with t :: _ -> safe_name t.name | [] -> "project" in
+    st.save_as <- Some (Printf.sprintf "/home/user/%s.eut" first)
+
+let autosave st =
+  if (project st) != st.autosaved && Unix.gettimeofday () > st.autosave_at then begin
+    st.autosave_at <- Unix.gettimeofday () +. 120.;
+    st.autosaved <- project st;
+    (try
+       (try Unix.mkdir Source.cache_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+       write_project st (Source.cache_dir ^ "/autosave.eut")
+     with Sys_error _ | Unix.Unix_error _ -> ())
+  end
+
+(* a project opened: its sources opened again by their numbers, in threads *)
+let open_project st path =
+  match Project.of_string (In_channel.with_open_bin path In_channel.input_all) with
+  | exception Sys_error e -> st.status <- e
+  | exception Project.Bad e -> st.status <- Filename.basename path ^ ": " ^ e
+  | p, master, srcs ->
+    stop_play st;
+    Mutex.protect st.lock (fun () -> Hashtbl.reset st.sources);
+    st.hist <- start p; st.saved <- p; st.autosaved <- p; st.master <- master; st.path <- Some path;
+    st.sel <- None; st.sel_tracks <- []; st.sel_clip <- None; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0;
+    st.reopen_left <- List.length srcs;
+    st.status <- Printf.sprintf "Opening %s: %d sources" (Filename.basename path) (List.length srcs);
+    List.iter (fun (id, spath) ->
+        ignore (Thread.create (fun () ->
+            let r = Source.open_file ~rate:p.rate spath in
+            Mutex.protect st.lock (fun () -> st.reopening <- (id, r) :: st.reopening)) ())) srcs
+
+let take_reopened st =
+  let l = Mutex.protect st.lock (fun () -> let l = st.reopening in st.reopening <- []; l) in
+  List.iter (fun (id, r) ->
+      st.reopen_left <- st.reopen_left - 1;
+      match r with
+      | Ok s -> Mutex.protect st.lock (fun () -> Hashtbl.replace st.sources id (of_source s));
+        if st.reopen_left = 0 then st.status <- "Opened " ^ Option.value st.path ~default:""
+      | Error e -> st.status <- "A source not found: " ^ e)
+    l
+
+(* the "save as" box: a name, Save or Cancel *)
+let draw_save_as ui st =
+  match st.save_as with
+  | None -> ()
+  | Some name ->
+    let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
+    let bw = 560 and bh = 110 in
+    let x = (w - bw) / 2 and y = (h - bh) / 2 in
+    Gfx.fill g x y bw bh c_panel_hi;
+    Gfx.rect g x y bw bh c_text;
+    text ~bold:true g (x + 14) (y + 10) "Save the project as";
+    ui.field <- 60;
+    let name' = Gui.text_field ui 60 (x + 14) (y + 36) (bw - 28) name in
+    st.save_as <- Some name';
+    let go = button ui (x + bw - 196) (y + 72) 86 26 "Save" || List.mem "\r" ui.keys || List.mem "\n" ui.keys in
+    if button ui (x + bw - 100) (y + 72) 86 26 "Cancel" || List.mem "\027" ui.keys then st.save_as <- None
+    else if go && String.trim name' <> "" then begin
+      let path = String.trim name' in
+      let path = if Filename.check_suffix path ".eut" then path else path ^ ".eut" in
+      st.save_as <- None;
+      save_to st path
+    end
 
 (* ---- markers: added at the playhead; the playhead to the mark before or
    after (markers, regions' ends, the start, the end) ---- *)
@@ -826,11 +1484,15 @@ let jump st dir =
   | None -> ()
 
 (* ---- the window ---- *)
-let menus = [ ("File", [ "Open audio..."; "Render selection"; "Export regions"; "Quit" ]);
+let menus = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions"; "Quit"; "-";
+                         "Render selection as MP3"; "Export regions as MP3"; "-";
+                         "New project"; "Open project..."; "Save project  Ctrl+S"; "Save project as..." ]);
               ("Edit", [ "Undo  Ctrl+Z"; "Redo  Ctrl+Y"; "Cut  Ctrl+X"; "Copy  Ctrl+C"; "Paste  Ctrl+V"; "Delete"; "Split at playhead  S";
-                         "Normalize clip  N"; "Clip gain +1 dB  ."; "Clip gain -1 dB  ,"; "Remove clip" ]);
+                         "Normalize clip  N"; "Clip gain +1 dB  ."; "Clip gain -1 dB  ,"; "Remove clip"; "-";
+                         "Normalize clip to -14 LUFS"; "Measure loudness  L" ]);
               ("Regions", [ "Find songs  F"; "Region from selection"; "Clear regions"; "-"; "Add marker  M"; "Remove markers";
                             "Previous mark  PgUp"; "Next mark  PgDn" ]);
+              ("Mix", [ "Add bus"; "Remove the selected track or bus" ]);
               ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  [" ]) ]
 
 let fit ui st =
@@ -845,11 +1507,17 @@ let () =
              clipboard = None; lock = Mutex.create (); imported = []; importing = []; job = None;
              strip_levels = Hashtbl.create 16;
              splash = Option.map (fun i -> (i, Unix.gettimeofday () +. 3.5)) (load_splash ());
-             drag = None; presses = 0; sel_clip = None; renaming = None; region_menu = None } in
+             drag = None; presses = 0; sel_clip = None; renaming = None; region_menu = None;
+             sel_fx = None; fx_menu_for = None; sends_for = None; path = None; saved = p; save_as = None;
+             autosaved = p; autosave_at = Unix.gettimeofday () +. 120.; reopening = []; reopen_left = 0;
+             auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
+             rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
+             rta_at = 0.; rta_map = [||] } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
-  List.iter (fun a -> if a <> "--demo" then open_file st a) args;
+  List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
   let fitted = ref (args = [] || args = [ "--demo" ]) in
-  Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(960, 640) 1360 840 st (fun ui st ->
+  Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(960, 640) ~unsaved:(fun () -> project st != st.saved && (project st).tracks <> [])
+    1360 840 st (fun ui st ->
       Gfx.fill ui.g 0 0 (Gui.width ui) (Gui.height ui) c_bg;
       (match st.splash with
        | Some (_, until) when Unix.gettimeofday () > until || ui.clicked || ui.keys <> [] -> st.splash <- None
@@ -870,13 +1538,13 @@ let () =
       (match st.job with
        | Some (_, _, f) when !f -> st.job <- None
        | _ -> ());
-      if ui.wheel <> 0 then begin
+      if ui.wheel <> 0 && ui.my < transport_y ui then begin
         let shift, ctrl = Gui.modifiers ui in
         if ctrl then zoom_by st (if ui.wheel < 0 then 0.8 else 1.25) (frame_at st (max header_w ui.mx))
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && st.renaming = None then
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && st.renaming = None && st.save_as = None then
         List.iter (function
             | " " -> toggle_play st
             | "\026" -> st.hist <- undo st.hist
@@ -887,6 +1555,8 @@ let () =
             | "\027[3~" | "\127" | "\b" -> if st.sel = None && st.sel_clip <> None then remove_chosen st else delete_sel st
             | "n" | "N" -> normalize_clip st
             | "r" | "R" -> render_selection st
+            | "\019" -> save st
+            | "l" | "L" -> measure_loudness st
             | "m" | "M" -> add_marker_here st
             | "\027[5~" -> jump st (-1)
             | "\027[6~" -> jump st 1
@@ -919,6 +1589,27 @@ let () =
       (match Gui.file_picker ui 2 with
        | Some (Gui.Picked path) -> open_file st path
        | _ -> ());
+      (match Gui.file_picker ui 5 with
+       | Some (Gui.Picked path) -> open_project st path
+       | _ -> ());
+      take_reopened st;
+      autosave st;
+      draw_save_as ui st;
+      (match Gui.menu ui 6, st.auto_menu with
+       | Some i, Some (tid, ts) ->
+         (match List.nth_opt ts i with
+          | Some t -> st.auto_shown <- (tid, t) :: List.remove_assoc tid st.auto_shown
+          | None -> ());
+         st.auto_menu <- None
+       | _ -> ());
+      (match Gui.menu ui 4, st.fx_menu_for with
+       | Some i, Some where ->
+         let kind = List.nth Fx.kinds i in
+         let p, eid = add_effect (project st) where kind in
+         st.hist <- apply st.hist p;
+         st.sel_fx <- Some eid;
+         st.fx_menu_for <- None
+       | _ -> ());
       (match Gui.menu ui 3, st.region_menu with
        | Some i, Some rid ->
          (match List.find_opt (fun r -> r.rid = rid) (project st).regions with
@@ -941,6 +1632,19 @@ let () =
        | Some (0, 1) -> render_selection st
        | Some (0, 2) -> export_regions st
        | Some (0, 3) -> stop_play st; raise Gui.Quit
+       | Some (0, 5) -> render_selection ~mp3:true st
+       | Some (0, 6) -> export_regions ~mp3:true st
+       | Some (0, 8) ->
+         stop_play st;
+         let p = empty 48000 in
+         Mutex.protect st.lock (fun () -> Hashtbl.reset st.sources);
+         st.hist <- start p; st.saved <- p; st.autosaved <- p; st.path <- None; st.master <- 1.;
+         st.sel <- None; st.sel_clip <- None; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0
+       | Some (0, 9) -> Gui.open_file_picker ~title:"Open a project" ~dir:"/home/user" ~filter:(fun n -> Filename.check_suffix n ".eut") 5
+       | Some (0, 10) -> save st
+       | Some (0, 11) ->
+         st.save_as <- Some (match st.path with Some p -> p | None ->
+             Printf.sprintf "/home/user/%s.eut" (match (project st).tracks with t :: _ -> safe_name t.name | [] -> "project"))
        | Some (1, 0) -> st.hist <- undo st.hist
        | Some (1, 1) -> st.hist <- redo st.hist
        | Some (1, 2) -> cut st ~copy_only:false
@@ -952,6 +1656,8 @@ let () =
        | Some (1, 8) -> clip_gain st 1.
        | Some (1, 9) -> clip_gain st (-1.)
        | Some (1, 10) -> remove_chosen st
+       | Some (1, 12) -> normalize_clip_lufs st
+       | Some (1, 13) -> measure_loudness st
        | Some (2, 0) -> find_songs st
        | Some (2, 1) ->
          (match st.sel with
@@ -962,13 +1668,18 @@ let () =
        | Some (2, 5) -> edit st (fun p -> { p with markers = [] })
        | Some (2, 6) -> jump st (-1)
        | Some (2, 7) -> jump st 1
-       | Some (3, 0) -> zoom_by st 0.5 st.playhead
-       | Some (3, 1) -> zoom_by st 2. st.playhead
-       | Some (3, 2) -> fit ui st
-       | Some (3, 3) -> (match st.sel with Some (a, b) -> zoom_to st (Gui.width ui) a b | None -> st.status <- "Select a range first")
-       | Some (3, 4) -> amp_by 2.
-       | Some (3, 5) -> amp_by 0.5
-       | Some (3, 6) -> height_by 16
-       | Some (3, 7) -> height_by (-16)
+       | Some (3, 0) -> let p, b = add_bus (project st) in st.hist <- apply st.hist p; st.status <- "A bus: send to it from a strip (click its name)"; ignore b
+       | Some (3, 1) ->
+         (match st.sel_tracks with
+          | tid :: _ -> edit st (fun p -> remove_track p tid); st.sel_tracks <- []; st.sel <- None
+          | [] -> st.status <- "Select a range on the track first")
+       | Some (4, 0) -> zoom_by st 0.5 st.playhead
+       | Some (4, 1) -> zoom_by st 2. st.playhead
+       | Some (4, 2) -> fit ui st
+       | Some (4, 3) -> (match st.sel with Some (a, b) -> zoom_to st (Gui.width ui) a b | None -> st.status <- "Select a range first")
+       | Some (4, 4) -> amp_by 2.
+       | Some (4, 5) -> amp_by 0.5
+       | Some (4, 6) -> height_by 16
+       | Some (4, 7) -> height_by (-16)
        | Some (_, _) | None -> ());
       st)

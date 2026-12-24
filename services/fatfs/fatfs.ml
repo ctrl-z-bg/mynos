@@ -193,7 +193,11 @@ let () =
 
 let sectors = Sectors.make dev ~base
 let read_sectors = Sectors.read sectors
-let write_sectors = Sectors.write sectors
+(* the FAT, the directories: what the disk does not take is owed to it, and
+   nothing is changed meanwhile (the handler). A file's data: refused, and who
+   writes is told (write_file) *)
+let write_sectors = Sectors.write_owing sectors
+let write_data = Sectors.write sectors
 
 (* ---- the FAT ---- *)
 
@@ -763,12 +767,15 @@ let do_open r name =
         | None -> { fdir = d; fslot = e.slot; first = e.first; size = e.size; clusters = (-1, -1, [||]); locks = []; held = Fsguard.not_held (); ident = None } in
       if writable && r.(3) land o_trunc <> 0 && r.(3) land Fs.o_mapped <> 0 && Fsguard.held f.held then raise (Status mapped);
       if writable && r.(3) land o_trunc <> 0 && (f.size > 0 || f.first <> 0) then begin
-        free_chain f.first;
-        flush_fat ();
+        (* (the entry first: its clusters free on the disk while it still
+           names them would be another file's too, after a cut) *)
+        let was = f.first in
         f.first <- 0;
         f.size <- 0;
         touched f;
-        update_entry f
+        update_entry f;
+        free_chain was;
+        flush_fat ()
       end;
       f
     | None when r.(3) land o_creat <> 0 ->
@@ -845,9 +852,19 @@ let rec write_file d data =
         f.clusters <- (f.first, !fat_version, grown);
         grown
       end in
+    (* the disk did not take the data: the new clusters given back (the next
+       to write gets others: next_free is past them) *)
+    let refused () =
+      if old < needed then begin
+        for i = old to needed - 1 do free_cluster cl.(i) done;
+        if old = 0 then f.first <- 0 else (set_fat cl.(old - 1) eoc; if f.fslot < 0 then unname cl.(old - 1));
+        f.clusters <- (-1, -1, [||])
+      end;
+      raise (Status Fs.io) in
+    (try
     (* new clusters before the written range (after a seek past the end)
        hold zeros *)
-    for i = old to !(d.pos) / cluster_bytes - 1 do zero_cluster cl.(i) done;
+    for i = old to !(d.pos) / cluster_bytes - 1 do write_data (cluster_lba cl.(i)) (Bytes.make cluster_bytes '\000') done;
     let last = (!(d.pos) + n - 1) / cluster_bytes in
     let idx = ref (!(d.pos) / cluster_bytes) in
     while !idx <= last do
@@ -875,9 +892,10 @@ let rec write_file d data =
       if hi < b && (b - bps > a || a = lo) then keep (b - bps);
       let p = max a !(d.pos) and q = min b (!(d.pos) + n) in
       Bytes.blit_string data (p - !(d.pos)) buf (p - a) (q - p);
-      write_sectors (cluster_lba cl.(!idx) + (a - run) / bps) buf;
+      write_data (cluster_lba cl.(!idx) + (a - run) / bps) buf;
       idx := !j + 1
-    done;
+    done
+     with Failure _ | Mynos.Error _ -> refused ());
     d.pos := !(d.pos) + n;
     if !(d.pos) > f.size then f.size <- !(d.pos);
     touched f;
@@ -987,12 +1005,17 @@ let truncate d size =
   else if size < f.size then begin
     let cl = clusters_of f in
     let keep = (size + cluster_bytes - 1) / cluster_bytes in
+    (* (the entry first: see do_open's truncation) *)
+    let first = f.first in
+    f.size <- size;
+    if keep = 0 then f.first <- 0;
+    update_entry f;
+    f.first <- first;
     if keep < Array.length cl then begin
       if keep = 0 then f.first <- 0 else set_fat cl.(keep - 1) eoc;
       for i = keep to Array.length cl - 1 do free_cluster cl.(i) done;
       f.clusters <- (-1, -1, [||])
     end;
-    f.size <- size;
     touched f;
     if not (List.memq f !pending) then pending := f :: !pending;
     sync ()
@@ -1066,6 +1089,38 @@ let set d slot (c : Fs.change) =
     store_sector l off
   end
 
+(* what a request changes on the disk (an Open for writing alone, nothing) *)
+let changes (type a) (q : a Fs.request) = match q with
+  | Fs.Open (_, flags) -> flags land (Fs.o_creat lor Fs.o_trunc) <> 0
+  | Fs.Write _ | Fs.Truncate _ | Fs.Remove _ | Fs.Mkdir _ | Fs.Rmdir _ | Fs.Rename _ | Fs.Set _ -> true
+  | _ -> false
+
+(* whether who asks wants to know that it is on the disk: a change, a close,
+   an fsync (the root listed as "/": libmynos's, and our ticker) *)
+let answers_for (type a) (q : a Fs.request) = match q with
+  | Fs.Open _ -> false
+  | Fs.Close _ | Fs.List "/" -> true
+  | q -> changes q
+
+(* something is owed to the disk: tried again, every two seconds at most (one
+   that is gone takes its time to say so) *)
+let last_try = ref 0. and said = ref false
+let owing () =
+  let n = Sectors.owes sectors in
+  if n > 0 && not !said then begin
+    said := true;
+    Mynos.log (Printf.sprintf "%s: the disk does not take what is written (%s): nothing is changed till it does" service_name (Sectors.why sectors))
+  end;
+  if n > 0 && Mynos.uptime () -. !last_try > 2. then begin
+    ignore (Sectors.settle sectors);
+    last_try := Mynos.uptime ()
+  end;
+  if !said && Sectors.owes sectors = 0 then begin
+    said := false;
+    Mynos.log (Printf.sprintf "%s: the disk takes what is written again: all of it is there" service_name)
+  end;
+  Sectors.owes sectors > 0
+
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request) : a ->
     let me = caller.Ipc.pid in
     (* the internal functions take a request as an array: type, client, fd,
@@ -1075,7 +1130,8 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
        (mynos-ewyy.4) *)
     Fsguard.guard caller ~service:service_name q;
     if only = None then Fsguard.secrets caller ~service:service_name q;
-    try
+    if owing () && changes q then Fs.fail Fs.io;
+    let answer : a = try
       (match q with
        | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _
        | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
@@ -1164,7 +1220,9 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
         reply
     with
     | Status st -> Fs.fail st
-    | Invalid_argument e -> Mynos.log ("fatfs: " ^ e); Fs.fail Fs.invalid }
+    | Invalid_argument e -> Mynos.log ("fatfs: " ^ e); Fs.fail Fs.invalid in
+    if Sectors.owes sectors > 0 && (ignore (owing ()); answers_for q) then Fs.fail Fs.io;
+    answer }
 
 (* once a second while writes leave something to write: a request to
    ourselves (the root listed), which writes it before it is answered. A
@@ -1175,7 +1233,8 @@ let ticker () =
   let client = ref None in
   while true do
     Mynos.sleep 1.0;
-    if (!pending <> [] && Mynos.uptime () -. !last_sync >= 1.0)
+    if Sectors.owes sectors > 0
+    || (!pending <> [] && Mynos.uptime () -. !last_sync >= 1.0)
     || (!nameless_files <> [] && Mynos.uptime () -. !last_drop > 5.) then
       try
         let c = match !client with

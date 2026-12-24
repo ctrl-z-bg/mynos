@@ -18,10 +18,18 @@ let ocamlrun ?(io = false) a = Mynos.spawn ~io "ocamlrun" (Array.of_list ("ocaml
 
 type thing = File of Bytes.t ref | Dir | Link of string     (* (a ref: one for all the names of a file) *)
 let model : (string, thing) Hashtbl.t = Hashtbl.create 256
+let shaky = ref false
+let links = ref true                        (* (not on FAT) *)
 let top = ref ""
 let real p = !top ^ "/" ^ p
 let bad = ref 0
 let fail fmt = Printf.ksprintf (fun s -> incr bad; if !bad < 20 then say "ops: FAIL %s" s) fmt
+
+(* (Out_channel.with_open_bin forgets an error of its last write: it closes
+   with close_out_noerr) *)
+let save p f =
+  let oc = open_out_bin p in
+  match f oc; close_out oc with () -> () | exception e -> close_out_noerr oc; raise e
 
 let paths want = Hashtbl.fold (fun p t l -> if want t then p :: l else l) model [] |> List.sort compare |> Array.of_list
 let is_file = function File _ -> true | Dir | Link _ -> false
@@ -49,7 +57,7 @@ let step rnd ~told =
     let r = match Hashtbl.find model p with File r -> r | Dir | Link _ -> assert false in
     let old = !r in
     let fd = Unix.openfile (real p) [ Unix.O_RDWR ] 0 in
-    let b = f fd old in
+    let b = try f fd old with e -> (try Unix.close fd with _ -> ()); raise e in
     Unix.close fd;
     r := b;
     List.iter told (names r) in
@@ -62,7 +70,7 @@ let step rnd ~told =
      | Some (Dir | Link _) -> ()
      | was ->
        let b = bytes (size ()) in
-       Out_channel.with_open_bin (real p) (fun oc -> Out_channel.output_bytes oc b);
+       save (real p) (fun oc -> Out_channel.output_bytes oc b);
        (match was with
         | Some (File r) -> r := b; List.iter told (names r)
         | _ -> Hashtbl.replace model p (File (ref b)); told p))
@@ -86,13 +94,13 @@ let step rnd ~told =
     if Array.length a > 0 then (let p = pick a in Sys.remove (real p); Hashtbl.remove model p; told p)
   | 20 ->                                      (* a symbolic link: its text in the inode, or in a block *)
     let p = place () in
-    if not (Hashtbl.mem model p) then begin
+    if !links && not (Hashtbl.mem model p) then begin
       let text = if int 2 = 0 then name () else String.make (50 + int 20) 't' ^ "/../" ^ name () in
       Unix.symlink text (real p); Hashtbl.replace model p (Link text); told p
     end
   | 21 -> some_file (fun p ->                  (* a second name *)
       let q = place () in
-      if not (Hashtbl.mem model q) then (Unix.link (real p) (real q); Hashtbl.replace model q (Hashtbl.find model p); told q))
+      if !links && not (Hashtbl.mem model q) then (Unix.link (real p) (real q); Hashtbl.replace model q (Hashtbl.find model p); told q))
   | 22 -> some_file (fun p -> Unix.chmod (real p) (int 0o1000); Unix.utimes (real p) 1e9 1.1e9)
   | 16 ->
     let p = place () in
@@ -104,7 +112,7 @@ let step rnd ~told =
       let empty = Hashtbl.fold (fun q _ e -> e && not (below p q)) model true in
       match Sys.rmdir (real p) with
       | () -> if empty then (Hashtbl.remove model p; told p) else fail "%s: removed, and it was not empty" p
-      | exception Sys_error e -> if empty then fail "rmdir %s: %s" p e
+      | exception Sys_error e -> if empty then if !shaky then raise (Sys_error e) else fail "rmdir %s: %s" p e
     end
   | _ ->                                    (* renamed, over another file sometimes *)
     let a = paths (fun _ -> true) in
@@ -126,7 +134,7 @@ let step rnd ~told =
               Hashtbl.remove model x; Hashtbl.replace model y t) inside;
           told p; told q; List.iter (fun (x, _) -> told x; told (q ^ String.sub x (String.length p) (String.length x - String.length p))) inside
         end
-      | exception Sys_error e -> if may then fail "rename %s %s: %s" p q e
+      | exception Sys_error e -> if may then if !shaky then raise (Sys_error e) else fail "rename %s %s: %s" p q e
     end
 
 (* everything under the mount point, as the model has it *)
@@ -135,7 +143,7 @@ let compare_all () =
   let rec walk rel =
     Array.iter (fun n ->
         let p = if rel = "" then n else rel ^ "/" ^ n in
-        if p <> "lost+found" then begin
+        if p <> "lost+found" && p <> "sync" then begin
           incr seen;
           let st = Unix.lstat (real p) in
           match Hashtbl.find_opt model p, st.Unix.st_kind with
@@ -188,8 +196,8 @@ let full () =
   Sys.rmdir (real "room");
   !n
 
-let start name =
-  let pid = ocamlrun [ "ext2fs.byte"; name ] in
+let start ?(program = "ext2fs.byte") name =
+  let pid = ocamlrun [ program; name ] in
   let mounted () = match Mount.call Mount.List with
     | l -> List.exists (fun (e : Mount.entry) -> e.path = "/mnt/" ^ name || e.path = "mnt/" ^ name) l | exception _ -> false in
   ignore (wait_for mounted 200);
@@ -279,6 +287,102 @@ let () =
         | File { contents = b } -> say "model: F %s %d %s" p (Bytes.length b) (Digest.to_hex (Digest.bytes b))) model;
      say "ops: %d operations, %d things left, in %.1f s: %s" (int_of_string n) (Hashtbl.length model) (Mynos.uptime () -. t0)
        (if !bad = 0 then "ok" else "FAIL")
+   | [ "save"; program; d; dev ] ->               (* module Save (mynos-5vxi): a disk that fills *)
+     driver d dev;
+     ignore (start ~program dev);
+     let ext2 = program = "ext2fs.byte" in
+     let check what ok = say "ops: save: %s: %s: %s" !top what (if ok then "ok" else "FAIL") in
+     let told f = match f () with () -> false | exception Sys_error _ -> true in
+     let old = String.make 3000 'o' and long = String.make 60000 'n' in
+     let one () =
+       Save.text (real "new") "first"; check "a new file" (read "new" = "first");
+       Save.text (real "new") old; check "over it" (read "new" = old && not (Sys.file_exists (real "new.new~")));
+       if ext2 || !top = "/tmp" then begin
+         Unix.chmod (real "new") 0o750;
+         Save.text (real "new") old;
+         check "its mode kept" ((Unix.stat (real "new")).Unix.st_perm = 0o750);
+         Unix.symlink "new" (real "link"); Save.text (real "link") "by the link";
+         check "a link stays one" ((Unix.lstat (real "link")).Unix.st_kind = Unix.S_LNK && read "new" = "by the link");
+         Unix.link (real "new") (real "second"); Save.text (real "second") old;
+         check "two names stay one file" (read "new" = old && (Unix.stat (real "new")).Unix.st_nlink = 2);
+         Sys.remove (real "second"); Sys.remove (real "link")
+       end in
+     one ();
+     (* full, but for a little *)
+     let fd = Unix.openfile (real "all of it") [ Unix.O_WRONLY; Unix.O_CREAT ] 0o600 in
+     let b = Bytes.make 16384 'f' in
+     (try while true do ignore (Unix.single_write fd b 0 16384) done with Unix.Unix_error _ -> ());
+     (try while true do ignore (Unix.single_write fd b 0 512) done with Unix.Unix_error _ -> ());
+     Unix.close fd;
+     check "full: told, and the old one there"
+       (told (fun () -> Save.text (real "new") long) && read "new" = old && not (Sys.file_exists (real "new.new~")));
+     check "full: a new one told, and not there" (told (fun () -> Save.text (real "other") long) && not (Sys.file_exists (real "other")));
+     check "full: with_open_bin tells" (told (fun () -> Save.with_open_bin (real "third") (fun oc -> output_string oc long)));
+     check "(Out_channel's does not)" (not (told (fun () -> Out_channel.with_open_bin (real "fourth") (fun oc -> output_string oc long))));
+     Sys.remove (real "all of it");
+     Save.text (real "new") long; check "room again: saved" (read "new" = long);
+     top := "/tmp"; one ();
+     Mynos.sleep 3.
+   | [ "shaky"; program; seed; n; d; dev ] ->    (* the disk refuses some writes (run.sh) *)
+     driver d dev;
+     shaky := true;
+     links := program = "ext2fs.byte";
+     ignore (start ~program dev);
+     let rnd = Random.State.make [| int_of_string seed |] in
+     let on_disk () = match Unix.openfile (real "sync") [ Unix.O_WRONLY; Unix.O_CREAT ] 0o600 with
+       | fd ->
+         let ok = match Unix.fsync fd with () -> true | exception _ -> false in
+         (try Unix.close fd with _ -> ());
+         ok
+       | exception _ -> false in
+     let failed = ref 0 in
+     (* an operation that failed may be done or not, whole: what is there now
+        is the model from then on, if it is what it was but for that *)
+     let again () =
+       let was = Hashtbl.copy model and inodes = Hashtbl.create 64 in
+       Hashtbl.reset model;
+       let rec walk rel = Array.iter (fun n ->
+           let p = if rel = "" then n else rel ^ "/" ^ n in
+           if p <> "lost+found" && p <> "sync" then
+             let st = Unix.lstat (real p) in
+             match st.Unix.st_kind with
+             | Unix.S_DIR -> Hashtbl.replace model p Dir; walk p
+             | Unix.S_LNK -> Hashtbl.replace model p (Link (Unix.readlink (real p)))
+             | _ ->
+               let b = Bytes.of_string (read p) in
+               (* (two names of one file are one: its inode's; FAT has none) *)
+               let r = match Hashtbl.find_opt inodes st.Unix.st_ino with
+                 | Some r when !links -> r
+                 | _ -> let r = ref b in Hashtbl.replace inodes st.Unix.st_ino r; r in
+               Hashtbl.replace model p (File r)) (Sys.readdir (if rel = "" then !top else real rel)) in
+       walk "";
+       let text = function Some Dir -> "D" | Some (Link t) -> "L" ^ t | Some (File r) -> "F" ^ Digest.bytes !r | None -> "" in
+       let all = Hashtbl.create 64 in
+       Hashtbl.iter (fun p _ -> Hashtbl.replace all p ()) was; Hashtbl.iter (fun p _ -> Hashtbl.replace all p ()) model;
+       let differ = Hashtbl.fold (fun p () l -> if text (Hashtbl.find_opt was p) <> text (Hashtbl.find_opt model p) then p :: l else l) all [] in
+       (* (a folder moved: all that is in it) *)
+       let roots = List.filter (fun p -> not (List.exists (fun q -> below q p) differ)) differ in
+       if List.length roots > 2 then fail "after an operation that failed, %d things are others: %s" (List.length roots) (String.concat ", " roots) in
+     (try
+        for _ = 1 to int_of_string n do
+          match step rnd ~told:ignore with
+          | () -> ()
+          | exception ((Sys_error _ | Unix.Unix_error _) as e) ->
+            incr failed;
+            if !failed < 6 then say "ops: refused: %s" (Printexc.to_string e);
+            if !failed > 40 then raise Exit;
+            if wait_for on_disk 1200 then again () else raise Exit
+        done;
+        if on_disk () then compare_all ()
+      with Exit -> say "ops: the disk takes nothing more"
+         | e -> fail "%s" (Printexc.to_string e));
+     (try Sys.remove (real "sync") with _ -> ());
+     Mynos.sleep 4.;
+     Hashtbl.iter (fun p t -> match t with
+         | Dir -> say "model: D %s" p
+         | Link text -> say "model: L %s %s" p text
+         | File { contents = b } -> say "model: F %s %d %s" p (Bytes.length b) (Digest.to_hex (Digest.bytes b))) model;
+     say "ops: %d operations, %d refused, %d things left: %s" (int_of_string n) !failed (Hashtbl.length model) (if !bad = 0 then "ok" else "FAIL")
    | [ "cuts"; seed; n; d; dev ] ->
      driver d dev;
      let log = Block.connect ~service:dev () in

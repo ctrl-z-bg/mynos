@@ -46,7 +46,7 @@ let cat name =
   flush stdout
 
 let write file text =
-  Out_channel.with_open_bin file (fun oc -> output_string oc text)
+  Save.with_open_bin file (fun oc -> output_string oc text)
 
 let rm = Sys.remove
 

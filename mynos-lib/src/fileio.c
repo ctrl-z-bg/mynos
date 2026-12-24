@@ -3100,7 +3100,8 @@ ssize_t pwritev(int fd, const struct iovec * v, int n, off_t off)
 /* fsync, fdatasync: what was written, on the disk. The data are there
    already (fatfs writes them at once); the FAT and the file's entry go
    before fatfs answers any request but a read, a write or a seek: its
-   root listed, as its own ticker does */
+   root listed, as its own ticker does. As "/", not "" as opendir: so the
+   service answers "io" while something is owed to the disk (sectors.mli) */
 int fsync(int fd)
 {
   wire_writer w;
@@ -3113,8 +3114,14 @@ int fsync(int fd)
   else if (files[slot].ro || files[slot].pipe || files[slot].dev) return 0;
   else s = files[slot].service;
   fs_start(&w, FS_LIST);
-  wire_put_cstring(&w, "");
-  if (fs_request(s, &w, &r, &msg) < 0) return -1;
+  wire_put_cstring(&w, "/");
+  if (fs_request(s, &w, &r, &msg) < 0) {
+    if (errno != ENOENT) return -1;
+    /* (a tmpfs of before 2026-12-24, another machine's: "" only) */
+    fs_start(&w, FS_LIST);
+    wire_put_cstring(&w, "");
+    if (fs_request(s, &w, &r, &msg) < 0) return -1;
+  }
   mynos_freeMsg(&msg);
   return 0;
 }

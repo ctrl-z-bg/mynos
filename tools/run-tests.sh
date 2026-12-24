@@ -21,8 +21,8 @@
 #      a Pi 4: its GIC-400, SD card, power off; the USB (xHCI) on virt
 # Environment: WAIT seconds to let the system run (default 10); SHOTS a
 # directory where the graphical session's screens are kept; LANES the
-# lanes to run (default "a b c d e f g h i k", and j on AArch64: the checks
-# of the others fail);
+# lanes to run (default "a b c d e f g h i k", and j on AArch64): the checks
+# of the others that find nothing say "skip", and do not count;
 # KEEP keeps the temporary files (logs, screens) and says where
 set -eu
 
@@ -245,11 +245,11 @@ if [ -f tests/ext2/init.byte ]; then
     if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
-        for p in "1k disk posix fence held1" "2k refuse stick cuts2 links check0 refused1 unread" "4k broken0 write1 programs refused2"; do
+        for p in "1k disk posix fence held1" "2k refuse stick cuts2 links check0 unread" "4k broken0 write1 programs save savefat shaky"; do
             ( for i in $p; do OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true; done ) &
         done
         wait
-        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs check0 held1 refused1 refused2 unread; do cat "$tmp/ext2-$i" >> "$part"; done
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs check0 held1 unread shaky save savefat; do cat "$tmp/ext2-$i" >> "$part"; done
     fi
 fi
 }
@@ -3321,7 +3321,7 @@ s7_packages() {
     # (waited for up to 240 s: on the emulated i386 Ariadne's checks and
     # these took more than 90, and the boot ended before ringtest's and
     # the sound's)
-    shcmd "$ariadne_checks"'orpheus --check /home/user/media/video-vp9.webm; orpheus --check /home/user/media/tone-740.flac; orpheus --check /home/user/media/tags.mp3; /home/user/mediatool /home/user/media/tags.mp3; /home/user/mediatool /home/user/media/tags.ogg; /home/user/mediatool /home/user/media/tags.opus; /home/user/mediatool /home/user/media/tags.flac; /home/user/mediatool /home/user/media/tags.m4a; /home/user/mediatool /home/user/media/tags.webm; /home/user/mediatool /home/user/media/tags.wav; /home/user/mediatool /home/user/media/tone-500.mp3; /home/user/mediatool /home/user/media/tone-560.ogg; /home/user/mediatool /home/user/media/tone-620.opus; /home/user/mediatool /home/user/media/tone-740.flac; /home/user/mediatool /home/user/media/tone-800.m4a; /home/user/mediatool /home/user/media/tone-1000.webm; MEDIATOOL_LIVE=1 /home/user/mediatool /home/user/media/tone-chain.ogg; /home/user/mediatool /home/user/media/video-vp9.webm; /home/user/mediatool /home/user/media/video-vp8.webm; /home/user/mediatool /home/user/media/video-av1.webm; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/mediatool /home/user/media/mse-h264.mp4; /home/user/mediatool --mse video/webm /home/user/media/mse-vp9.webm audio/webm /home/user/media/mse-opus.webm; /home/user/mediatool --mse video/mp4 /home/user/media/mse-h264.mp4 audio/mp4 /home/user/media/mse-aac.mp4; /home/user/mediatool --mse video/mp4 /home/user/media/mse-av1.mp4 audio/mp4 /home/user/media/mse-opus.mp4; /home/user/watest; /home/user/vtest /home/user/media/video-vp9.webm; play check; play /home/user/a440.wav; play /home/user/a880.wav; /home/user/ringtest; play -t 1320 300; play /home/user/media/tone-500.mp3; play /home/user/media/tone-560.ogg; play /home/user/media/tone-620.opus; play /home/user/media/tone-740.flac; play /home/user/media/tone-800.m4a; play /home/user/media/tone-1000.webm' 240
+    shcmd "$ariadne_checks"'orpheus --check /home/user/media/video-vp9.webm; orpheus --check /home/user/media/tone-740.flac; orpheus --check /home/user/media/tags.mp3; /home/user/mediatool /home/user/media/tags.mp3; /home/user/mediatool /home/user/media/tags.ogg; /home/user/mediatool /home/user/media/tags.opus; /home/user/mediatool /home/user/media/tags.flac; /home/user/mediatool /home/user/media/tags.m4a; /home/user/mediatool /home/user/media/tags.webm; /home/user/mediatool /home/user/media/tags.wav; /home/user/mediatool /home/user/media/tone-500.mp3; /home/user/mediatool /home/user/media/tone-560.ogg; /home/user/mediatool /home/user/media/tone-620.opus; /home/user/mediatool /home/user/media/tone-740.flac; /home/user/mediatool /home/user/media/tone-800.m4a; /home/user/mediatool /home/user/media/tone-1000.webm; MEDIATOOL_LIVE=1 /home/user/mediatool /home/user/media/tone-chain.ogg; /home/user/mediatool /home/user/media/video-vp9.webm; /home/user/mediatool /home/user/media/video-vp8.webm; /home/user/mediatool /home/user/media/video-av1.webm; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/mediatool /home/user/media/mse-h264.mp4; /home/user/mediatool --mse video/webm /home/user/media/mse-vp9.webm audio/webm /home/user/media/mse-opus.webm; /home/user/mediatool --mse video/mp4 /home/user/media/mse-h264.mp4 audio/mp4 /home/user/media/mse-aac.mp4; /home/user/mediatool --mse video/mp4 /home/user/media/mse-av1.mp4 audio/mp4 /home/user/media/mse-opus.mp4; /home/user/watest; /home/user/vtest /home/user/media/video-vp9.webm; play check; encode -t "title=$(cat /home/user/utf8.txt)" -t artist=Euterpe -t album=Prove /home/user/a880.wav /tmp/vbr.mp3; encode -b 320 /home/user/a880.wav /tmp/cbr.mp3; /home/user/mediatool /tmp/vbr.mp3; /home/user/mediatool /tmp/cbr.mp3; encode -b 100 /home/user/a880.wav /tmp/no.mp3; ls /tmp/no.mp3; play /home/user/a440.wav; play /home/user/a880.wav; /home/user/ringtest; play -t 1320 300; play /home/user/media/tone-500.mp3; play /home/user/media/tone-560.ogg; play /home/user/media/tone-620.opus; play /home/user/media/tone-740.flac; play /home/user/media/tone-800.m4a; play /home/user/media/tone-1000.webm' 240
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -3424,14 +3424,33 @@ done
 lanes_ok=yes
 for p in $pids; do wait "$p" || lanes_ok=; done
 for f in "$tmp"/results-*; do [ -f "$f" ] && . "$f"; done
-cat "$tmp"/part-* >> "$log"
+# (lane a's first boot writes to $log itself)
+[ ! -f "$log" ] || { cat "$log" >> "$tmp/part-a"; rm -f "$log"; }
+cat "$tmp"/part-* > "$log"
 
 fail=0
+# of LANE: the checks from here to the next `of` are that lane's. When
+# LANES leaves it out, what is not found was not looked for: "skip", with
+# the lane to run, and not a failure (mynos-pj5q)
+of() { of=$1; }
+of=
+bad() {
+    # (without its lane said, it counts: a failure is never hidden)
+    case "$of: ${LANES:-$lanes_all} " in
+        [a-k]:*" $of "*|:*) printf 'FAIL  %s\n' "$1"; fail=1 ;;
+        [a-k]:*) printf 'skip  %s (lane %s)\n' "$1" "$of" ;;
+        *) printf 'FAIL  %s (of %s: no such lane)\n' "$1" "$of"; fail=1 ;;
+    esac
+}
 expect() {
     if grep -aqF -- "$1" "$log"; then
         printf 'ok    %s\n' "$1"
+        # (said by another lane, and its own ran)
+        if [ -f "$tmp/part-$of" ] && ! grep -aqF -- "$1" "$tmp/part-$of"; then
+            echo "note  found, but not in lane $of's log: that lane broke off, or its \`of\` is wrong"
+        fi
     else
-        printf 'FAIL  %s\n' "$1"; fail=1
+        bad "$1"
     fi
 }
 # a line of mediatool's: $1, then a tone within 1% of $2 Hz (its zero
@@ -3442,7 +3461,7 @@ expect_media() {
     if [ -n "$t" ] && [ $(( (t - $2) * (t - $2) * 10000 )) -le $(( $2 * $2 )) ]; then
         printf 'ok    %s, tone %s Hz\n' "$1" "$2"
     else
-        printf 'FAIL  %s, tone %s Hz (%s)\n' "$1" "$2" "${t:-no line}"; fail=1
+        bad "$1, tone $2 Hz (${t:-no line})"
     fi
 }
 if [ -z "$lanes_ok" ]; then
@@ -3454,6 +3473,7 @@ reject() {
     fi
 }
 
+of a
 expect "Hello from OCaml on MyNOS!"
 # MyNOX, where it is built (sec_mynox; x86-64, tools/build-mynox.sh)
 if [ -f systems/mynox/ramdisk.dsk ]; then
@@ -3500,18 +3520,23 @@ if [ -f tests/posix/ramdisk.dsk ]; then
     expect "posix: secrets: init's llmd 7, one that became llmd 8: ok"   # exec.md, 4
 fi
 if [ -f tests/posix/jobs.dsk ] && [ -f services/console/consoled ]; then
+    of b
     expect "console jobs: ended with 0"    # a Unix shell's, on the text console (groups.md)
 fi
 if [ -f tests/dyn/ramdisk.dsk ]; then
+    of a
     expect "dyn: all checks passed"        # ld-mynos, shared libraries, dlopen
 fi
 if [ -f tests/mounts/ramdisk.dsk ]; then
+    of a
     expect "mounts: all checks passed"     # mountd, namespaces (mynos-ewyy.1)
 fi
 if [ -f tests/stress/ramdisk.dsk ]; then
+    of b
     expect "stress: all checks passed"
 fi
 if [ -f tests/net/ramdisk.dsk ]; then
+    of e
     expect "net: all checks passed"
     expect "asked-ok"           # ask in sh: the proposed command ran
     expect "agent-ran"          # agent: the command it was allowed to run ran
@@ -3520,16 +3545,19 @@ if [ -f tests/net/ramdisk.dsk ]; then
     if [ -n "$net_fetched" ]; then
         echo "ok    the host fetched a page from a server in MyNOS"
     else
-        echo "FAIL  the host fetched a page from a server in MyNOS"; fail=1
+        bad "the host fetched a page from a server in MyNOS"
     fi
 fi
 if [ -f tests/effects/effects.byte ]; then
+    of a
     expect "effects ok"
 fi
 if [ -f tests/domains/domains.byte ]; then
+    of a
     expect "domains: all checks passed"
 fi
 if [ -f tests/fat/ramdisk.dsk ]; then
+    of k
     expect "ext2: 1k: 760 files and folders as they were made, ok"   # (mynos-8byl)
     expect "ext2: 2k: 760 files and folders as they were made, ok"
     expect "ext2: 4k: 759 files and folders as they were made, ok"
@@ -3545,14 +3573,18 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     # a host slow to write, a sector that cannot be written (mynos-mii0)
     expect "ext2: held: a write was: ok"
     expect "ext2: held, e2fsck finds nothing wrong: ok"
-    if grep -a '^ext2: held: .* operations, .*: ok' "$log" > /dev/null; then echo "ok    ext2: held: the driver waited"; else echo "FAIL  ext2: held: the driver waited"; fail=1; fi
+    if grep -a '^ext2: held: .* operations, .*: ok' "$log" > /dev/null; then echo "ok    ext2: held: the driver waited"; else bad "ext2: held: the driver waited"; fi
+    expect "ext2: save: 15 checks: ok"                               # (mynos-5vxi)
+    expect "ext2: savefat: 12 checks: ok"
     expect "ext2: a folder that cannot be read is an error, not empty: ok"
-    for i in "the program is told" "nothing more written" "put right by our check"; do
-        if [ "$(grep -ac "^ext2: refused: $i: ok" "$log")" = 2 ]; then echo "ok    ext2: refused: $i, twice"; else echo "FAIL  ext2: refused: $i, twice"; fail=1; fi
+    for i in "ext2, 9 writes refused from the 900-th" "ext2, all writes refused from the 700-th" "ext2, a sector never written" \
+             "fat16, 9 writes refused from the 425-th" "fat16, 9 writes refused from the 1301-th" "fat16, all writes refused from the 700-th" \
+             "fat16, a sector never written" "fat32, 9 writes refused from the 560-th"; do
+        expect "ext2: shaky: $i: ok"                                   # (mynos-tvzi)
     done
     expect "ext2: cuts: every disk repaired by ext2fs's own check, nothing lost: ok"
     if [ "$(grep -ac '^ext2: check: 400 disks broken at random: .*: ok' "$log")" = 4 ]; then echo "ok    ext2: check: 1600 disks broken at random refused untouched, or repaired"
-    else echo "FAIL  ext2: check: 1600 disks broken at random refused untouched, or repaired"; fail=1; fi
+    else bad "ext2: check: 1600 disks broken at random refused untouched, or repaired"; fi
     expect "ext2: posix: all checks passed"
     expect "ext2: posix: only blocks and counts to repair: ok"
     expect "ext2: written, e2fsck finds nothing wrong: ok"
@@ -3568,45 +3600,53 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     expect "ext2: programs: ls -l, cp -r, ln and the others, in /tmp: ok"
     expect "ext2: programs: e2fsck finds nothing wrong: ok"
     expect "0 ended, 0 without an answer: ok"                        # images broken at random
+    of a
     expect "fat (fat16): all checks passed"
     expect "fat (fat32): all checks passed"
     for c in fat16:fsck-ok fat32:fsck-ok fat16:mtools-ok fat32:mtools-ok \
              fat16:date-ok fat32:date-ok fat16:open-ok fat32:open-ok; do
         case " $fat_checks " in
             *" $c "*) echo "ok    host check $c" ;;
-            *) echo "FAIL  host check $c"; fail=1 ;;
+            *) bad "host check $c" ;;
         esac
     done
 fi
 if [ -f tests/storage/ramdisk.dsk ]; then
     if [ -n "$pc" ]; then expect "ata: disk of 2048 sectors"
-    else expect "vblkd: virtio disk, 2048 sectors"; fi
+    else of a; expect "vblkd: virtio disk, 2048 sectors"; fi
+    of a
     expect "storage: all checks passed"
     expect "storage: a write refused: told"               # a sector that cannot be written (mynos-mii0)
     if [ "$disk_written" = "WRITTEN BY MYNOS" ]; then
         echo "ok    the disk image holds what MyNOS wrote"
     else
-        echo "FAIL  the disk image holds what MyNOS wrote"; fail=1
+        bad "the disk image holds what MyNOS wrote"
     fi
 fi
 if [ -f tests/mynos-ocaml/mynos_test.byte ]; then
+    of b
     expect "mynos-ocaml: all checks passed"
 fi
 if [ -f tests/libs/ramdisk.dsk ]; then
+    of b
     expect "libs: all checks passed"
 fi
 if [ -f tests/ariadne/ramdisk.dsk ]; then
+    of b
     expect "ariadne: all checks passed"
 fi
 if [ -f tests/files/ramdisk.dsk ]; then
+    of b
     expect "files: all checks passed"
 fi
 if [ -f tests/spawn/ramdisk.dsk ]; then
+    of b
     expect "spawn child"
     expect "args [hello world]"
     expect "spawn: all checks passed"
 fi
 if [ -f system/ramdisk.dsk ]; then
+    of e
     expect "init: started consoled"
     expect "init: started sh.byte"
     expect "MyNOS shell. Type help ();; for help."
@@ -3622,23 +3662,26 @@ if [ -f system/ramdisk.dsk ]; then
        [ "$(grep -acx -- '- : int = 2' "$log7")" -ge 2 ]; then
         echo "ok    shell history (Up, Down)"
     else
-        echo "FAIL  shell history (Up, Down)"; fail=1
+        bad "shell history (Up, Down)"
     fi
     expect "init: started tmpfs.byte"
     expect "val t : int = 54"
     expect "t.ml"
     expect "- : int = 40000"
     expect "AUTOEXEC.BAT: Read-only file system"
+    of e
     expect "init: sh.byte -l (pid"                   # the console's login shell (sh -l)
+    of h
     if [ -n "$disk_reads" ]; then
         echo "ok    fatfs: reads in runs, then from the cache (READs, disk requests: $disk_reads)"
     else
-        echo "FAIL  fatfs: reads in runs, then from the cache"; fail=1
+        bad "fatfs: reads in runs, then from the cache"
     fi
+    of f
     if [ -n "$agent_marks" ]; then
         echo "ok    trace: the agent's steps marked in its recording"
     else
-        echo "FAIL  trace: the agent's steps marked in its recording"; fail=1
+        bad "trace: the agent's steps marked in its recording"
     fi
     expect "io  consoled        console"     # ps: a driver, its service
     expect "greeter         greeter"         # ps: the service the agent started
@@ -3649,8 +3692,10 @@ if [ -f system/ramdisk.dsk ]; then
     expect "kill: 1: not allowed (init, or a driver)"
     expect "no graphical session: start it with gui"  # a window, from text mode
     expect "st-130"                                    # Ctrl-C ended greeter
+    of h
     expect "init: restarting fatfs.byte"               # a killed service, back
     expect "fatfs-back"                                # and found again by sh
+    of f
     expect "from-a-thread"                             # threads, compiled in MyNOS
     expect "console-described"                         # consoled speaks console/1
     expect "stdio: all checks passed"                  # C stdio: fopen...
@@ -3667,6 +3712,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "wifi-1"                                    # ... its status
     expect "sh: usage: wifi [scan"                     # a wrong subcommand...
     expect "wifi-2"                                    # ... its status
+    of h
     expect "timed: the clock set by 10.0.2.2:47196: it was 8640"   # the network's time...
     expect "by 10.0.2.2:47196, "                       # date status
     # ... a day ahead (of when the suite began, if midnight came meanwhile)
@@ -3675,8 +3721,10 @@ if [ -f system/ramdisk.dsk ]; then
     expect "case-kept"                                 # mv to other letters
     expect "spaced-content"                            # Tab quoted a name
     expect "after-ctrlc"                               # Ctrl-C swallows nothing
+    of f
     expect "server: MyNOS httpd"                       # our own address...
     expect "404 Not Found"                             # ... and no llm.env
+    of g
     expect "pkg: packages/2048-1.0-000000000000.tar: not on the server, the index is older: reading it again"
     expect "pkg: 2048 1.0 installed (its bytecode): 2048"   # packages
     expect "pkg: windtree 1.0 installed (compiled from its sources): windtree"
@@ -3791,7 +3839,7 @@ if [ -f system/ramdisk.dsk ]; then
                awk '{ sum += $1 } $1 < 10 { low++ } END { exit !(NR == 4 && low >= 2 && sum >= 85 && sum <= 115) }'; then
             echo "ok    top: one processor's worth busy (on one or two), the others low"
         else
-            echo "FAIL  top: one processor's worth busy (on one or two), the others low"; fail=1
+            bad "top: one processor's worth busy (on one or two), the others low"
         fi ;;
     esac
     expect "  PID  PPID  %CPU    MEM  THR  FLT/s  NAME"  # htop's table
@@ -3807,7 +3855,9 @@ if [ -f system/ramdisk.dsk ]; then
     expect "mapcat: /home/user/mw.txt: changed in memory, not in the file"
     expect "HOWDY file to map"                          # the file, changed by the shared one
     expect "0 mappings, "                                # mapcat -s: all unmapped
+    of f
     expect "stdio: mmap MAP_SHARED: the change written to the file ok"  # C's mmap of a file
+    of g
     expect "pkg: gavml 1.3 installed"                 # GavML (GAV)...
     expect "gavml.byte: no graphical session"         # ... its pictures read first
     expect "pkg: ariadne $ariadne_version installed"                # Ariadne, a package
@@ -3844,6 +3894,12 @@ if [ -f system/ramdisk.dsk ]; then
     expect_media "flac flac 44100 Hz 2 ch, duration 22050, decoded 22050" 740
     expect_media "mp4 aac 44100 Hz 2 ch, duration 22050, decoded 22050" 800
     expect_media "webm opus 48000 Hz 2 ch, duration 24384, decoded 24000" 1000
+    # encode (mynos-103v): MP3 made by mediad, a variable and a constant bit
+    # rate, of the length and the tone they had; its tags; a rate refused
+    expect_media "mp3 mp3 44100 Hz 2 ch, duration 17640, decoded 17640" 880
+    expect "tags: mp3: È così: €5 / Euterpe / Prove"
+    expect "encode: /tmp/cbr.mp3: 0.4 s, "
+    expect "encode: not one of MP3's bit rates at this rate"
     # a live stream (A3): an Ogg chain played through its three links
     expect_media "ogg vorbis 44100 Hz 2 ch, duration -1, decoded 66240" 550
     # Web Audio's engine (A4): its graphs checked in MyNOS (watest)
@@ -3873,9 +3929,11 @@ if [ -f system/ramdisk.dsk ]; then
     expect "vtest: the picture kept in a new ring"    # (paused, a ring of a resized box)
     expect "vtest: in step"
     if command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
+        of h
         expect "record-check: ok"
     fi
     if wgnet_ok; then                                 # the MyNOS network (lane k)
+        of k
         expect "wg-join: ok   net join: an address"
         expect "wg-join: ok   b pings qemu by its name, through the hub"
         expect "wg-join: ok   ipc import b fatfs: b/fatfs here"
@@ -3884,6 +3942,7 @@ if [ -f system/ramdisk.dsk ]; then
         expect "wg-join: done 0 failed"
     fi
     if sshfs_ok; then                                 # sshfs from the host (lane k)
+        of k
         expect "sshfs: ok   sshfs mounts /home/user"
         expect "sshfs: ok   truncate -s 3"
         expect "sshfs: ok   rename over a file (an editor's save)"
@@ -3892,10 +3951,12 @@ if [ -f system/ramdisk.dsk ]; then
         expect "sshfs: done 0 failed"
     fi
     if [ -f tests/emu/emu.img ]; then                 # the Game Boy's link cable, two machines (lane k)
+        of k
         expect "gblink2: clock: got 0x99 from the other machine (0x99)  ok"
         expect "gblink2: answer: got 0x42 from the other machine (0x42)  ok"
     fi
     if pkgssh_ok; then                                # pkg over SSH (lane k)
+        of k
         expect "pkgssh: ok   sshd answers"
         expect "pkgssh: ok   a line begun while a program runs reaches sh"
         expect "pkgssh: ok   Ctrl-C through ssh: a handler of SIGINT ends its work"      # mynos-mirw
@@ -3910,10 +3971,13 @@ if [ -f system/ramdisk.dsk ]; then
     fi
     if [ -n "$pc" ] || [ -n "$vsound" ]; then        # (a Pi's: none yet)
     if [ -n "$vsound" ]; then
+        of h
         expect "soundd: virtio sound (stream 0 of"
     else
+        of g
         expect "soundd: Sound Blaster 16 (DSP 4.05)"
     fi
+    of g
     expect "play: soundd describes sound/1 as sound.ml does"
     expect "play: a stream's position follows the card"
     expect "ringtest: 19200 frames through a shared ring, played"
@@ -3922,112 +3986,122 @@ if [ -f system/ramdisk.dsk ]; then
     if [ -n "$sound_ok" ]; then
         echo "ok    sound: $played, as the card played them"
     else
-        echo "FAIL  sound: $played, as the card played them"; fail=1
+        bad "sound: $played, as the card played them"
     fi
-    else expect "soundd: no Sound Blaster at 0x220: no sound"; fi
+    else of f; expect "soundd: no Sound Blaster at 0x220: no sound"; fi
+    of f
     if [ -n "$httpd_private" ]; then
         echo "ok    httpd: serves /var/www, not its .env files"
     else
-        echo "FAIL  httpd: serves /var/www, not its .env files"; fail=1
+        bad "httpd: serves /var/www, not its .env files"
     fi
     if [ -n "$httpd_upload" ] && [ "$(grep -ac 'put-by-the-host' "$tmp/log7b")" -ge 2 ]; then
         echo "ok    httpd: receives files from the host (PUT, a form)"
     else
-        echo "FAIL  httpd: receives files from the host (PUT, a form)"; fail=1
+        bad "httpd: receives files from the host (PUT, a form)"
     fi
     if [ -n "$httpd_approvals" ]; then
         echo "ok    httpd: the agents' questions (/approvals): a key, a cookie, forms from here only"
     else
-        echo "FAIL  httpd: the agents' questions (/approvals): a key, a cookie, forms from here only"; fail=1
+        bad "httpd: the agents' questions (/approvals): a key, a cookie, forms from here only"
     fi
+    of h
     expect "Hello, reborn again, from MyNOS!"          # by an OCaml client too
+    of e
     if [ -n "$trace_calls" ]; then
         echo "ok    trace: sh -> fatfs -> $disk_drv, nested calls"
     else
-        echo "FAIL  trace: sh -> fatfs -> $disk_drv, nested calls"; fail=1
+        bad "trace: sh -> fatfs -> $disk_drv, nested calls"
     fi
     if [ -n "$trace_json" ]; then
         echo "ok    trace: a Perfetto file"
     else
-        echo "FAIL  trace: a Perfetto file"; fail=1
+        bad "trace: a Perfetto file"
     fi
     if grep -aqx 'completed by tab' "$log7"; then
         echo "ok    sh: Tab completes a command"
     else
-        echo "FAIL  sh: Tab completes a command"; fail=1
+        bad "sh: Tab completes a command"
     fi
     if [ -n "$sh_saved" ] || [ ! -f tests/fat/fat16.img ]; then
         echo "ok    sh: variables, redirections, a pipe, on /home/user"
     else
-        echo "FAIL  sh: variables, redirections, a pipe, on /home/user"; fail=1
+        bad "sh: variables, redirections, a pipe, on /home/user"
     fi
+    of f
     if [ -n "$log_shown" ]; then
         echo "ok    log: the kernel's log read inside MyNOS"
     else
-        echo "FAIL  log: the kernel's log read inside MyNOS"; fail=1
+        bad "log: the kernel's log read inside MyNOS"
     fi
+    of h
     if [ -n "$edit_utf8" ] || [ ! -f tests/fat/fat16.img ]; then
         echo "ok    edit: accented letters typed, erased, saved (UTF-8)"
     else
-        echo "FAIL  edit: accented letters typed, erased, saved (UTF-8)"; fail=1
+        bad "edit: accented letters typed, erased, saved (UTF-8)"
     fi
+    of e
     if [ -n "$edit_saved" ] || [ ! -f tests/fat/fat16.img ]; then
         echo "ok    edit (OCaml, Notty) saves a file on /home/user"
     else
-        echo "FAIL  edit (OCaml, Notty) saves a file on /home/user"; fail=1
+        bad "edit (OCaml, Notty) saves a file on /home/user"
     fi
     if [ -n "$kilo_saved" ] || [ ! -f tests/fat/fat16.img ]; then
         echo "ok    kilo (terminal: VT100, raw mode) saves a file on /home/user"
     else
-        echo "FAIL  kilo (terminal: VT100, raw mode) saves a file on /home/user"; fail=1
+        bad "kilo (terminal: VT100, raw mode) saves a file on /home/user"
     fi
     if grep -aqx '/home/user/src' "$log7"; then
         echo "ok    cd: a program compiled and run in /home/user/src"
     else
-        echo "FAIL  cd: a program compiled and run in /home/user/src"; fail=1
+        bad "cd: a program compiled and run in /home/user/src"
     fi
     if grep -aqx 'zzzzz' "$log7"; then
         echo "ok    compile links Str when the program names it"
     else
-        echo "FAIL  compile links Str when the program names it"; fail=1
+        bad "compile links Str when the program names it"
     fi
     if grep -aqx 'AAA' "$log7"; then
         echo "ok    a program compiled by ocamlc inside MyNOS runs"
     else
-        echo "FAIL  a program compiled by ocamlc inside MyNOS runs"; fail=1
+        bad "a program compiled by ocamlc inside MyNOS runs"
     fi
     if [ -n "$history_saved" ] || [ ! -f tests/fat/fat16.img ]; then
         echo "ok    the shell history is saved on /home/user"
     else
-        echo "FAIL  the shell history is saved on /home/user"; fail=1
+        bad "the shell history is saved on /home/user"
     fi
     expect "caffè perché a@b@"
     # VGA's text screen (the PC's): code page 437, the scrollback
     if [ -n "$pc" ]; then
-    python3 - "$tmp/screen1" "$tmp/screen2" <<'PY' && echo "ok    console: UTF-8 shown in code page 437 (È, €: redrawn glyphs)" || { echo "FAIL  console: UTF-8 shown in code page 437 (È, €: redrawn glyphs)"; fail=1; }
+    python3 - "$tmp/screen1" "$tmp/screen2" <<'PY' && echo "ok    console: UTF-8 shown in code page 437 (È, €: redrawn glyphs)" || { bad "console: UTF-8 shown in code page 437 (È, €: redrawn glyphs)"; }
 import sys
 s = open(sys.argv[1], "rb").read()
 assert b"caff\x8a perch\x82 a@b@" in s, "è é"
 assert b"\x9f cos\x8d: \xf95" in s, "È ì €"
 PY
-    python3 - "$tmp/screen2" <<'PY' && echo "ok    console: Shift+PgUp shows the scrollback" || { echo "FAIL  console: Shift+PgUp shows the scrollback"; fail=1; }
+    python3 - "$tmp/screen2" <<'PY' && echo "ok    console: Shift+PgUp shows the scrollback" || { bad "console: Shift+PgUp shows the scrollback"; }
 import re, sys
 s = open(sys.argv[1], "rb").read()
 assert re.search(rb"\[-\d+\]$", s[:80]), s[:80]
 PY
+    of c
     if [ -n "$nocom2" ]; then
         echo "ok    without COM2 (QEMU's window), the shell answers within seconds"
     else
-        echo "FAIL  without COM2 (QEMU's window), the shell answers within seconds"; fail=1
+        bad "without COM2 (QEMU's window), the shell answers within seconds"
     fi
     fi
+    of d
     if [ -n "$gui_ok" ]; then
         echo "ok    gui: a session, windows of programs, a click, back to text"
     else
-        echo "FAIL  gui: a session, windows of programs, a click, back to text"; fail=1
+        bad "gui: a session, windows of programs, a click, back to text"
     fi
     expect "gui: displayd describes display/1 as display.ml does"
+    of c
     expect "viewer: done 0 failed"                     # display/1's viewers, screenshot
+    of b
     expect "ipctest: done 0 failed"                    # typed IPC between machines (ipcd)
     expect "sshfs: /home/user at /net/self"            # sshfs over its own sshd (mynos-ewyy.3)
     expect "sftp-42"                                  # written there, read here
@@ -4065,7 +4139,7 @@ PY
     expect "resolve /net/self/disk/etc/ipc/hello.txt: self/fatfs"   # in a recording (mynos-ewyy.8; a mark is cut at the kernel's event size)
     expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }
     if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"
-    else echo "FAIL  fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fail=1; fi
+    else bad "fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fi
     expect "fsdirect: no disk"                         # confined (mynos-belk)
     expect "fsdirect: the disk's sectors: denied"      # and by the driver (mynos-bn4n)
     expect "fsdirect: the disk's sectors: 512 bytes"   # and not
@@ -4090,6 +4164,7 @@ PY
     expect "fsdirect: etc2/secrets/x: not_found"
     expect "fsdirect: /ETC/ -> etc3: denied"
     # WireGuard (sec_wg): netd's wg0 and tools/wg-peer.py
+    of c
     expect "wg: wg pubkey: Python's public key"         # X25519 in nettools
     expect "wg: wg genkey | wg pubkey: a key"
     expect "wg: wg: line 4: [Interface] has no ListenPorts"   # a bad configuration, its line
@@ -4106,6 +4181,7 @@ PY
     expect "wg: 10.77.0.1: timeout"                    # wg down: no tunnel
     reject "wg: wg-peer: data: refused"
     reject "wg: wg-peer: initiation: bad"
+    of h
     expect "ipcpair: ok fixed addresses (/etc/address)" # netd without DHCP
     expect "ipcpair: ok heard"                         # ipcd's announcement heard
     expect "ipcpair: ok refused until trusted"         # before the other trusts this one
@@ -4117,7 +4193,7 @@ PY
     if grep -aqE 'ipctrace: recording: /home/user/m\.trace \(b [0-9]+ events, a [0-9]+ events; [1-9][0-9]* messages' "$log"; then
         echo "ok    ipctrace: trace -m a, the machines joined by their messages"
     else
-        echo "FAIL  ipctrace: trace -m a, the machines joined by their messages"; fail=1
+        bad "ipctrace: trace -m a, the machines joined by their messages"
     fi
     expect "ipctrace: /home/user/m.json: open it in ui.perfetto.dev" # for Perfetto
     expect "ipctrace: == a: "                          # trace calls: A's part, placed
@@ -4135,7 +4211,8 @@ PY
         awk -v way="ipcagents: agentbench: $1," -v n="$2" -v pat="$3" \
             'index($0, way) == 1 { k++ } k == n && $0 ~ pat { print; exit }' "$log"
     }
-    okif() { if [ -n "$1" ]; then echo "ok    $2"; else echo "FAIL  $2"; fail=1; fi; }
+    okif() { if [ -n "$1" ]; then echo "ok    $2"; else bad "$2"; fi; }
+    of h
     okif "$([ "$(grep -ac 'ipcagents: agentbench: 4 done, 0 failed' "$log")" -ge 5 ] && echo y)" \
         "ipcagents: every part done in each way, and when A's agent fell"
     okif "$(bench_line delegate 1 '4 done, 0 failed, in [0-9.]+ s; a 2, b 2')" \
@@ -4171,9 +4248,11 @@ PY
     expect "ipcwin: ok key"                            #   A's key reached B's program
     expect "ipcwin: ok seen 20c030"                    #   B's green square, only what changed sent
     expect "ipcwin: ok gone"                           #   closed when B's program ended
+    of c
     expect "press: done 0 failed"                      # no program types as the person
     expect "rfbtest: done 0 failed"                    # vncd, an RFB client on the host
     expect "rfbtest-ws: done 0 failed"                 # the same through httpd's WebSocket
+    of i
     expect "graphics: all checks passed"
     expect "vlayer: no layer: no video layers here"     # (QEMU: no display controller for them)
     expect "typed-in-text"                             # Text saved a file
@@ -4184,6 +4263,7 @@ PY
     expect "keys: up x, held ESC[C"
     expect "keys: up ESC[C, held"
     expect "keys: up q, held"
+    of c
     expect "vblkd: virtio disk, 32768 sectors"
     expect "netd: virtio card, IRQ"
     expect "consoled: virtio keyboard, IRQ"
@@ -4191,114 +4271,125 @@ PY
     if [ -n "$virtio_gui" ]; then
         echo "ok    virtio: the graphical session on a virtio GPU, a click of a virtio tablet"
     else
-        echo "FAIL  virtio: the graphical session on a virtio GPU, a click of a virtio tablet"; fail=1
+        bad "virtio: the graphical session on a virtio GPU, a click of a virtio tablet"
     fi
     if [ -n "$virtio_net" ]; then
         echo "ok    virtio: netd on a virtio card, httpd reached by the host"
     else
-        echo "FAIL  virtio: netd on a virtio card, httpd reached by the host"; fail=1
+        bad "virtio: netd on a virtio card, httpd reached by the host"
     fi
     if [ -n "$virtio_disk" ]; then
         echo "ok    virtio: a file written on a virtio disk, read by the host"
     else
-        echo "FAIL  virtio: a file written on a virtio disk, read by the host"; fail=1
+        bad "virtio: a file written on a virtio disk, read by the host"
     fi
+    of d
     if [ -n "$files_ok" ]; then
         echo "ok    files: a file copied between services, a folder made; Ctrl-C and line editing in a terminal"
     else
-        echo "FAIL  files: a file copied between services, a folder made; Ctrl-C and line editing in a terminal"; fail=1
+        bad "files: a file copied between services, a folder made; Ctrl-C and line editing in a terminal"
     fi
+    of i
     if [ -n "$pkgsearch_ok" ]; then
         echo "ok    gui: the Packages window's search found windtree, Install installed it"
     else
-        echo "FAIL  gui: the Packages window's search found windtree, Install installed it"; fail=1
+        bad "gui: the Packages window's search found windtree, Install installed it"
     fi
     if [ -n "$ws_keys_ok" ]; then
         echo "ok    gui: workspaces by the keys, Ctrl+Alt+arrows, with Shift the window along"
     else
-        echo "FAIL  gui: workspaces by the keys, Ctrl+Alt+arrows, with Shift the window along"; fail=1
+        bad "gui: workspaces by the keys, Ctrl+Alt+arrows, with Shift the window along"
     fi
     if [ -n "$pkgwin_ok" ]; then
         echo "ok    gui: the Packages window read the index through pkg"
     else
-        echo "FAIL  gui: the Packages window read the index through pkg"; fail=1
+        bad "gui: the Packages window read the index through pkg"
     fi
+    of d
     if [ -n "$gui_hangup" ]; then
         echo "ok    gui: a terminal closed ends its sh (a hang-up)"
     else
-        echo "FAIL  gui: a terminal closed ends its sh (a hang-up)"; fail=1
+        bad "gui: a terminal closed ends its sh (a hang-up)"
     fi
     expect "init: shutdown asked by pid"
     if [ -n "$powered_off" ]; then
         echo "ok    shutdown: init turned the machine off (ACPI)"
     else
-        echo "FAIL  shutdown: init turned the machine off (ACPI)"; fail=1
+        bad "shutdown: init turned the machine off (ACPI)"
     fi
+    of c
     if [ -n "$reboots_ok" ]; then
         echo "ok    shutdown -r twice, reboot: four boots reach the shell"
     else
-        echo "FAIL  shutdown -r twice, reboot: four boots reach the shell"; fail=1
+        bad "shutdown -r twice, reboot: four boots reach the shell"
     fi
+    of i
     if [ -n "$saver_ok" ]; then
         echo "ok    screensaver: the Labyrinth, the screen off, back with the mouse or a key"
     else
-        echo "FAIL  screensaver: the Labyrinth, the screen off, back with the mouse or a key"; fail=1
+        bad "screensaver: the Labyrinth, the screen off, back with the mouse or a key"
     fi
     if [ -n "$bgsession_ok" ]; then
         echo "ok    a session sh does not wait for (gui &): it ends when asked, displayd and sh answer after it"
     else
-        echo "FAIL  a session sh does not wait for (gui &): it ends when asked, displayd and sh answer after it"; fail=1
+        bad "a session sh does not wait for (gui &): it ends when asked, displayd and sh answer after it"
     fi
     if [ -n "$filewin_ok" ]; then
         echo "ok    Files: folders copied from a window to another, deleted; what the clipboard keeps"
     else
-        echo "FAIL  Files: folders copied from a window to another, deleted; what the clipboard keeps"; fail=1
+        bad "Files: folders copied from a window to another, deleted; what the clipboard keeps"
     fi
+    of c
     if [ -n "$jobs_ok" ]; then
         echo "ok    sh: Ctrl-Z, fg, bg, Ctrl-C: a program, the toplevel, a script"
     else
-        echo "FAIL  sh: Ctrl-Z, fg, bg, Ctrl-C: a program, the toplevel, a script"; fail=1
+        bad "sh: Ctrl-Z, fg, bg, Ctrl-C: a program, the toplevel, a script"
     fi
     if [ -n "$script_ok" ]; then
         echo "ok    sh: scripts, as dash runs them; constructs at the prompt"
     else
-        echo "FAIL  sh: scripts, as dash runs them; constructs at the prompt"; fail=1
+        bad "sh: scripts, as dash runs them; constructs at the prompt"
     fi
     if [ -n "$rebooted" ]; then
         echo "ok    shutdown -r: init restarted the machine"
     else
-        echo "FAIL  shutdown -r: init restarted the machine"; fail=1
+        bad "shutdown -r: init restarted the machine"
     fi
+    of d
     expect "gui: the graphical session ended"
     expect "text-ok"
     expect "term-ok"
     expect "ahead-ok"           # typed in the Terminal window while a program ran
     expect "sel-pick-ok"                              # a word selected, pasted
     expect "agentwin-ok"        # the agent window: the command allowed by its button ran
+    of h
     expect "dal-seriale"
     expect "incollata-2"
     expect "still-seriale"
     if [ -n "$serial_same_sh" ]; then
         echo "ok    console: input from COM2 (a paste), the same shell goes on"
     else
-        echo "FAIL  console: input from COM2 (a paste), the same shell goes on"; fail=1
+        bad "console: input from COM2 (a paste), the same shell goes on"
     fi
+    of f
     expect "42-from-ocaml"
     expect "It does not compile"
+    of e
     expect "but an expression was expected of type"
     if [ "$(grep -ac 'MyNOS sh. help' "$log7")" -ge 3 ] &&
        grep -aqx -- 'restarted' "$log7"; then
         echo "ok    init restarts sh after exit"
     else
-        echo "FAIL  init restarts sh after exit"; fail=1
+        bad "init restarts sh after exit"
     fi
     if grep -aqx -- 'typed ahead' "$log7"; then
         echo "ok    console: a line begun while a program runs reaches sh"
     else
-        echo "FAIL  console: a line begun while a program runs reaches sh"; fail=1
+        bad "console: a line begun while a program runs reaches sh"
     fi
 fi
 if [ -f tests/console/echo.byte ] && [ -f services/console/consoled ]; then
+    of b
     expect 'console: line 1: "hi"'
     expect 'console: line 2: "OK"'
     expect 'console: line 3: "from serial \195\169"'
@@ -4307,19 +4398,20 @@ if [ -f tests/console/echo.byte ] && [ -f services/console/consoled ]; then
     expect "console: end of input after 5 lines"
 fi
 if [ -n "$raspi" ]; then
+    of j
     expect "Initializing a Raspberry Pi's interrupt controllers... (BCM2836 and BCM2835) done."
     expect "sdhcid: SDSC card, 65536 sectors, as sd0, on the SDHOST"   # (a Pi 3's: mynos-b66o.3)
     expect "raspi-ok"
     if [ -n "$raspi_fb" ]; then echo "ok    raspi: the console drawn on a Raspberry Pi's framebuffer"
-    else echo "FAIL  raspi: the console drawn on a Raspberry Pi's framebuffer"; fail=1; fi
+    else bad "raspi: the console drawn on a Raspberry Pi's framebuffer"; fi
     if [ -n "$raspi_gui" ]; then echo "ok    raspi: the graphical session on a Raspberry Pi's framebuffer"
-    else echo "FAIL  raspi: the graphical session on a Raspberry Pi's framebuffer"; fail=1; fi
+    else bad "raspi: the graphical session on a Raspberry Pi's framebuffer"; fi
     if [ -n "$raspi_text" ]; then echo "ok    raspi: the console drawn again after the session"
-    else echo "FAIL  raspi: the console drawn again after the session"; fail=1; fi
+    else bad "raspi: the console drawn again after the session"; fi
     if [ -n "$raspi_disk" ]; then echo "ok    raspi: a file written on an SD card's partition, read by the host"
-    else echo "FAIL  raspi: a file written on an SD card's partition, read by the host"; fail=1; fi
+    else bad "raspi: a file written on an SD card's partition, read by the host"; fi
     if [ -n "$raspi_off" ]; then echo "ok    raspi: turned off by the watchdog (QEMU ended)"
-    else echo "FAIL  raspi: turned off by the watchdog (QEMU ended)"; fail=1; fi
+    else bad "raspi: turned off by the watchdog (QEMU ended)"; fi
     expect "RAM (MB): 0-448, 448 MB in all"   # (QEMU's VideoCore keeps 64 MB, as gpu_mem=64)
     expect "raspi3ap-ok"
     expect "usbd: port 1.1: a keyboard"        # (raspi3ap's DWC2, behind QEMU's hub)
@@ -4329,35 +4421,42 @@ if [ -n "$raspi" ]; then
              "disk:a file written on its SD card, read by the host" \
              "off:turned off by the watchdog (QEMU ended)"; do
         if [ -n "$(eval echo "\$raspi3ap_${c%%:*}")" ]; then echo "ok    raspi3ap (512 MB): ${c#*:}"
-        else echo "FAIL  raspi3ap (512 MB): ${c#*:}"; fail=1; fi
+        else bad "raspi3ap (512 MB): ${c#*:}"; fi
     done
     expect "Initializing a Raspberry Pi's interrupt controllers... (GIC-400) done."
     expect "raspi4-ok"
     expect "sdhcid: SDSC card, 32768 sectors, as sd0, on the SDHCI"    # (QEMU's Pi 4: its Arasan)
     if [ -n "$raspi4_disk" ]; then echo "ok    raspi4: a file written on a Pi 4's SD card, read by the host"
-    else echo "FAIL  raspi4: a file written on a Pi 4's SD card, read by the host"; fail=1; fi
+    else bad "raspi4: a file written on a Pi 4's SD card, read by the host"; fi
     if [ -n "$raspi4_off" ]; then echo "ok    raspi4: turned off by the watchdog (QEMU ended)"
-    else echo "FAIL  raspi4: turned off by the watchdog (QEMU ended)"; fail=1; fi
+    else bad "raspi4: turned off by the watchdog (QEMU ended)"; fi
     expect "usbd: port 5: a hub, 8 ports"
     expect "usbd: port 5.1: a keyboard"
     expect "usbd: port 6: a mouse"
     expect "usbkeys-ok"
+    of c
     expect "devd: uaudiod started for"                  # a USB speaker (mynos-7xhb)
     expect ": a speaker, 48000 Hz, 16 bits, 2 channels"
     expect "soundd: the sound goes to process"
+    of j
     if [ -n "$usb_spoke" ]; then echo "ok    usb: a tone played through a USB speaker"
-    else echo "FAIL  usb: a tone played through a USB speaker"; fail=1; fi
+    else bad "usb: a tone played through a USB speaker"; fi
+    of c
     expect "soundd: the sound goes to nowhere (no card) again"   # unplugged
+    of j
     expect "devd: uaudiod stopped: its devices are gone"
+    of c
     expect "devd: umsd started for 46f4:0001 at 3"     # a stick put in: its driver started
     expect "fatfs: fatfs-usb0 mounted at /mnt/usb0"   # a stick put in (mynos-ewyy.3)
     expect "stick-read-0"
+    of j
     expect "fatfs: usb0 gone: /mnt/usb0 unmounted"     # and taken out
     expect "devd: umsd stopped: its devices are gone" # its driver too, 30 s after
     if [ -n "$usb_gui" ]; then echo "ok    usb: a USB mouse clicked the welcome window's Clock"
-    else echo "FAIL  usb: a USB mouse clicked the welcome window's Clock"; fail=1; fi
+    else bad "usb: a USB mouse clicked the welcome window's Clock"; fi
 fi
 if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # OHCI (mynos-gnfg)
+    of c
     expect "usbd: port 1.1: a full-speed device, handed to the companion"
     expect "usbd: port 2-1: a keyboard"
     expect "usbd: port 2-2: a mouse"
@@ -4367,6 +4466,7 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # OHCI (mynos-
 fi
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's device, borrowed (mynos-z9hq)
     for n in 1 ${pc:+2 3}; do
+        of c
         expect "usbdev $n: interrupt OUT and back: 40 of 40 ok"
         expect "usbdev $n: done"
     done
@@ -4375,17 +4475,18 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's de
         # EHCI's isochronous IN and OUT (iTDs), at high speed
         expect "usbdev 3: speaker: feedback 48.000 frames a ms ok"
         if grep -aq "^usbdev 3: microphone: .* ok" "$log"; then echo "ok    usbdev 3: EHCI: the microphone's samples in a row"
-        else echo "FAIL  usbdev 3: EHCI: the microphone's samples in a row"; fail=1; fi
+        else bad "usbdev 3: EHCI: the microphone's samples in a row"; fi
         if grep -aqE "^fakedev3 .* speaker: 48000 samples, [0-2] jumps" "$log"; then echo "ok    usbdev 3: EHCI: the speaker's samples in a row"
-        else echo "FAIL  usbdev 3: EHCI: the speaker's samples in a row"; fail=1; fi
+        else bad "usbdev 3: EHCI: the speaker's samples in a row"; fi
     fi
     expect "usbdev 1: speaker: feedback 48.000 frames a ms ok"
     if grep -aq "^usbdev 1: microphone: .* ok" "$log"; then echo "ok    usbdev 1: the microphone's samples in a row"
-    else echo "FAIL  usbdev 1: the microphone's samples in a row"; fail=1; fi
+    else bad "usbdev 1: the microphone's samples in a row"; fi
     if grep -aqE "^fakedev .* speaker: 48000 samples, [0-2] jumps" "$log"; then echo "ok    usbdev 1: the speaker's samples in a row"
-    else echo "FAIL  usbdev 1: the speaker's samples in a row"; fail=1; fi
+    else bad "usbdev 1: the speaker's samples in a row"; fi
 fi
 if [ -f tests/emu/emu.img ]; then
+    of c
     expect "zxspectrum: zx"
     expect "emu: screen_text: the ROM's message                             ok"
     expect "emu: keys: P 2 SS+K 2 ENTER, then 4 on the screen               ok"

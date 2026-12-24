@@ -5396,3 +5396,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `tools/bench-pipes.sh` measures them. Left: an idle processor woken at
   each byte on four (mynos-er6r), and 6 µs a request. The whole suite on the
   three architectures: 554, 556 and 577 checks, none failed.
+- **2026-12-24** — `fatfs` and `ext2fs` on a disk that refuses writes
+  (mynos-tvzi): their tables are owed to it and tried again, in order, and no
+  change begins meanwhile; a file's data are refused with `EIO`. `fatfs`
+  truncates in an order that a cut does not break. Lane k: `shaky`.
+- **2026-12-24** — module `Save` (mynos-5vxi): a program that saves on a full
+  disk, or one that refuses, is told, and the old file stays; OCaml's own
+  `with_open_bin` dropped the error. In all the system's programs; the
+  packages and Ariadne with their next versions.

@@ -1,7 +1,8 @@
 # mediad: the media service (doc/decisions/media.md): MP3 (minimp3), Vorbis
 # (libvorbis), Opus (libopus), FLAC (dr_flac), AAC (FAAD2), WAV; Ogg
 # (libogg), WebM and MP4 (its own readers); VP8 and VP9 video (libvpx,
-# V1), AV1 (dav1d), H.264 (openh264's decoder, C++: cxxrt.cpp). And
+# V1), AV1 (dav1d), H.264 (openh264's decoder, C++: cxxrt.cpp); MP3
+# encoded (LAME). And
 # mediatool, the same
 # decoding as a command: for the host's tools and tests (built with the
 # host's cc: make mediatool), and for MyNOS's tests (obj/mediatool, which
@@ -21,7 +22,7 @@ CFLAGS = -Wall -O2 -I../../mynos-lib/include -DMEDIA_PATENTED=$(MEDIA_PATENTED)
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 INCLUDES = -I$(TP)/minimp3 -I$(TP)/dr_flac -Iconfig -I$(TP)/libogg/include -I$(TP)/libvorbis/include \
 	-I$(TP)/opus/include -I$(TP)/faad2/include -I$(TP)/libvpx -I$(TP)/libvpx/config -I$(TP)/dav1d/include \
-	-I$(TP)/openh264/codec/api/wels
+	-I$(TP)/openh264/codec/api/wels -I$(TP)/lame/include
 
 # the libraries, unchanged, each built as its own build does, in plain C
 # (media.md, choice 2): libogg 1.3.6, libvorbis 1.3.7's decoder,
@@ -98,6 +99,19 @@ H264_NASM = $(if $(filter x86_64,$(call ARCH_KIND,$(1))),-DUNIX64,-DX86_32) -DHA
 # gives its new and delete); its plain C++, no assembly
 H264_SRC = $(wildcard $(TP)/openh264/codec/common/src/*.cpp) $(wildcard $(TP)/openh264/codec/decoder/core/src/*.cpp) \
 	$(TP)/openh264/codec/decoder/plus/src/welsDecoderExt.cpp
+# LAME 4.1's libmp3lame (encode.c; without its decoder), with its vector
+# routines, chosen at run time: SSE2, AVX2 and AVX-512 on the x86, NEON on
+# AArch64
+LAME_SRC = $(wildcard $(TP)/lame/libmp3lame/*.c)
+LAME_VEC_x86 = $(filter-out %/neon_choose_table.c,$(wildcard $(TP)/lame/libmp3lame/vector/*.c))
+LAME_VEC_x86_64 = $(LAME_VEC_x86)
+LAME_VEC_aarch64 = $(TP)/lame/libmp3lame/vector/neon_choose_table.c
+LAME_OBJ = $(patsubst $(TP)/%.c,$(1)/%.o,$(LAME_SRC) $(LAME_VEC_$(call ARCH_KIND,$(1))))
+LAME_DEFS_x86 = -DHAVE_SSE2_INTRINSICS -DHAVE_AVX2_INTRINSICS -DHAVE_AVX512_INTRINSICS
+LAME_DEFS_x86_64 = $(LAME_DEFS_x86)
+LAME_DEFS_aarch64 = -DHAVE_NEON_INTRINSICS
+LAME_FLAGS = -DHAVE_CONFIG_H -Iconfig/lame -I$(TP)/lame/include -I$(TP)/lame/libmp3lame
+
 CXX_MYNOS = REALGCC=$(MYNOS_GXX) $(CC)
 CXX_HOST = c++
 CXXFLAGS = -nostdinc++ -fno-exceptions -fno-rtti -fno-threadsafe-statics
@@ -122,7 +136,7 @@ FAAD_FLAGS = -DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1 -DHAVE_STRING_H=1 -DHAVE_STRING
 	-DHAVE_LRINTF=1 -ffloat-store -I$(TP)/faad2/libfaad -I$(TP)/faad2/include
 
 MEDIA_OBJ = media.o codec.o raw.o ogg.o mkv.o mp4.o mse.o decoders.o vcodec.o
-HEADERS = media.h webaudio.h camera.h ../rtc/rtc_ring.h ../rtc/rtc_vring.h ../../mynos-lib/include/mynos_camera.h
+HEADERS = media.h webaudio.h camera.h encode.h ../rtc/rtc_ring.h ../rtc/rtc_vring.h ../../mynos-lib/include/mynos_camera.h
 
 all: mediad obj/mediatool obj/watest obj/vtest
 
@@ -181,6 +195,11 @@ $(1)/openh264/%.o: $(TP)/openh264/%.S Makefile
 $(1)/openh264/%.asm.o: $(TP)/openh264/%.asm Makefile
 	@mkdir -p $$(dir $$@)
 	nasm $(call NASM_FMT,$(1)) $(call H264_NASM,$(1)) -I$(TP)/openh264/codec/common/x86/ $$< -o $$@
+$(1)/lame/%.o: $(TP)/lame/%.c config/lame/config.h Makefile
+	@mkdir -p $$(dir $$@)
+	$(2) $(LIBFLAGS) $(LAME_DEFS_$(call ARCH_KIND,$(1))) $(LAME_FLAGS) -c $$< -o $$@
+$(1)/liblame.a: $(call LAME_OBJ,$(1))
+	$(AR) rcs $$@ $$^
 $(1)/cxxrt.o: cxxrt.cpp Makefile
 	@mkdir -p $(1)
 	$(3) -O2 -Wall $(CXXFLAGS) -c $$< -o $$@
@@ -201,8 +220,9 @@ $(eval $(call LIBRARIES,host,cc,$(CXX_HOST)))
 
 # (and the Web Audio API's graph: webaudio.c, webaudio/1)
 # (and the camera: camera.c, camera/1's client)
-mediad: obj/mediad.o obj/webaudio.o obj/camera.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a
-	$(CC) obj/mediad.o obj/webaudio.o obj/camera.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a -o $@ -lm $(LDFLAGS)
+# (and the encoder: encode.c, LAME)
+mediad: obj/mediad.o obj/webaudio.o obj/camera.o obj/encode.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a obj/liblame.a ../../mynos-lib/lib/libmynos.a
+	$(CC) obj/mediad.o obj/webaudio.o obj/camera.o obj/encode.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a obj/liblame.a -o $@ -lm $(LDFLAGS)
 
 # a media decoded to a WAV file, as mediad decodes it: MyNOS's, the host's
 obj/mediatool: obj/mediatool.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a
