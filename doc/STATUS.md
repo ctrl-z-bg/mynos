@@ -5261,3 +5261,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   checks where one leads; Files, `pkg`, `httpd`, sftp and the walkers do not go
   through one. `ls -l` shows them, `cp -r` and `touch -d` are new in `sh`,
   `stat`, `ln`, `chmod` in the package utils (1.7, not published).
+- **2026-12-24** — ext2's step 3 (dates, permissions, links) checked: lanes a,
+  b, c, k on the three architectures, 190, 190 and 183 checks, ext2's 27 on
+  each. One failure, i386's `rfbtest`: `vncd` killed out of memory in the
+  256 MB machine of that test, one run in four, before this work as well
+  (mynos issue filed).

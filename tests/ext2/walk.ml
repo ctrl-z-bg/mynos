@@ -40,6 +40,10 @@ let rec walk f top rel =
   Array.iter (fun name ->
       let r = if rel = "" then name else rel ^ "/" ^ name in
       let path = top ^ "/" ^ r in
+      match (Unix.lstat path).Unix.st_kind with
+      | Unix.S_LNK -> f (Printf.sprintf "L %s -> %s" r (Unix.readlink path))
+      | exception Unix.Unix_error _ -> f ("L " ^ r)
+      | _ ->
       match Sys.is_directory path with
       | true -> f ("D " ^ r); walk f top r
       | false ->

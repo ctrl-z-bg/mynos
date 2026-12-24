@@ -144,6 +144,7 @@ static void reply_unit(int channel)
   send_reply(channel, &w);
 }
 
+#define FILE_INFO "((mode:I,uid:I,gid:I),(size:F,links:I,inode:I),(atime:F,mtime:F,ctime:F))"
 static const wire_request_doc requests[] = {
   { 0, "open", "(path:S,flags:I)", "I",
     "Open a file: its descriptor. flags: 1 write, 2 create, 4 truncate, 8 append "
@@ -192,6 +193,14 @@ static const wire_request_doc requests[] = {
     "mapped by who shares it: who opened it with flag 256 gets the error "
     "mapped from a read, a write or a truncation, and asks the pager for "
     "it." },
+  { 1, "stat", "(path:S,follow:B)", FILE_INFO,
+    "What a file or folder is (not this service: ext2, tmpfs, FAT)." },
+  { 1, "fstat", "fd:I", FILE_INFO, "The same of an open file (not this service)." },
+  { 0, "set", "((fd:I,path:S,follow:B),((mode:I,uid:I,gid:I),(atime:F,mtime:F)))", "U",
+    "Change the mode, the owner, the dates (not this service)." },
+  { 0, "link", "(from:S,to:S)", "U", "Give a file another name (not this service)." },
+  { 0, "symlink", "(text:S,path:S)", "U", "Make a symbolic link (not this service)." },
+  { 1, "readlink", "path:S", "S", "What a symbolic link says (not this service)." }
 };
 
 static void describe(int channel)
