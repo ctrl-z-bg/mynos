@@ -3515,3 +3515,21 @@ device the asker is usbd, and the program that gains is another.
 **Lesson.** A confirmation is worth what the check of who confirms is worth.
 And look at the ways in beside the door: any program can still type in a
 window through display/1 (mynos-ljp7).
+
+## 2026-12-24 — Ariadne's checks out of memory on x86-64, taken for slow ones
+
+**Symptom.** Merging next into ext2, lane b on x86-64: "ariadne: all checks
+passed" missing, 215 of 571 lines, the 70 s gone. It looked like a slow or
+hung check: the same place each time, also alone on an idle machine.
+**Diagnosis.** The same RAM disk stopped at the same line on the build of next
+before ext2's step 3. The last line of the console said the rest: `process 1
+killed: out of memory`. The section waits for Ariadne's own last words or a
+PANIC, not for that, so it waited its whole limit.
+**Cause.** Since 26a9b070 (mynos-y66b) the checks want more than 112 MB with
+words of 8 bytes, where 66 were enough on 2026-12-22; the test's machine had
+96. That commit adds a check of many restyles in a row and changes how the
+styles' tables are kept: which of the two takes the memory is not known yet
+(the next session compares the peak before and after it).
+**Fix.** Of the test only: 160 MB (128 are enough), and 120 s in place of 70:
+the i386 had passed at 67 under the lanes.
+**Lesson.** Read the console's last line before measuring times.

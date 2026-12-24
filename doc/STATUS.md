@@ -5266,3 +5266,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   each. One failure, i386's `rfbtest`: `vncd` killed out of memory in the
   256 MB machine of that test, one run in four, before this work as well
   (mynos issue filed).
+- **2026-12-24** — ext2's step 3 into `next` by the owner's decision, with
+  next's 80 commits of the day merged: the three builds, lanes a, b, k on the
+  three architectures (124, 123 and 126 checks, ext2's 27 on each). Lane b's
+  Ariadne ran out of memory on x86-64 since 26a9b070, on next as well: 160 MB
+  for that test, then lane b again on i386 and x86-64, clean. Why it wants
+  more is not known yet.
