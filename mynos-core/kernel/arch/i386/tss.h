@@ -110,6 +110,8 @@ typedef struct {
   /* the counters' (kstat.h, sched.c): when it was made ready, by which
      processor; the processor that ran it last (+ 1; 0: none yet) */
   uint64_t ks_ready;
+  uint64_t ks_start, ks_ran;      /* since when it runs; its turn so far (sched.c) */
+  uint64_t turn;                  /* how long it runs before it waits, of late */
   uint32_t ks_waker, ks_last_cpu, ks_kind;
   /* its processor time: the timer ticks that found it running, counted
      where its process's are (cpuTicks); and the name it gave itself

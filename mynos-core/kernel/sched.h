@@ -37,7 +37,11 @@ void sched();
 #ifndef IDLE_POLL_US
 #define IDLE_POLL_US 20
 #endif
-extern uint64_t idle_poll_cycles;
+/* and how short the turns are of a thread worth keeping where it was woken */
+#ifndef SHORT_TURN_US
+#define SHORT_TURN_US 50
+#endif
+extern uint64_t cycles_us;              /* kstat_now's counts in 1 us; 0: not known */
 struct cpu;
 int idle_told(struct cpu * c);
 struct cpu * idle_choose(void);

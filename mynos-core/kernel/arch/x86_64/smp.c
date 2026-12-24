@@ -453,7 +453,7 @@ void arch_smp_start(void)
 
   /* the local APIC timer's speed: counts in 10 ms, divided by 16 (where
      it gives processor 0's tick, measured then and running) */
-  if (lapic_ticks) idle_poll_cycles = clock_tsc_hz / 1000000 * IDLE_POLL_US;
+  if (lapic_ticks) cycles_us = clock_tsc_hz / 1000000;
   else {
     uint64_t t0 = clock_tsc();
     lapic_write(LAPIC_TIMER_DIV, 0x3);
@@ -461,7 +461,7 @@ void arch_smp_start(void)
     lapic_write(LAPIC_TIMER_INIT, 0xFFFFFFFF);
     delay(10);
     lapic_10ms = 0xFFFFFFFF - lapic_read(LAPIC_TIMER_CUR);
-    idle_poll_cycles = (clock_tsc() - t0) / 10000 * IDLE_POLL_US;
+    cycles_us = (clock_tsc() - t0) / 10000;
     lapic_write(LAPIC_TIMER_INIT, 0);
   }
   set_vector(ipi_entry, VEC_IPI, D_INT + D_PRESENT);

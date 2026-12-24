@@ -119,7 +119,7 @@ void arch_smp_start(void)
 {
   uint32_t n;
   uint64_t f = counter_freq();
-  idle_poll_cycles = f * IDLE_POLL_US / 1000000;
+  cycles_us = f / 1000000;
 #ifdef MYNOS_RASPI
   boot_enter();
   raspi_cpu_clock();                    /* the ARM at its full speed (raspi.c) */

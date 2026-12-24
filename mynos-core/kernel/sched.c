@@ -43,9 +43,8 @@ static int another_idles(void) {
    made ready meanwhile starts there with no IPI and no way out of the halt,
    which under KVM are the host's work and cost more than a message. Once
    each time it goes idle, not after each tick of an idle machine.
-   idle_poll_cycles: how long, in kstat_now's counts, set where the other
-   processors start (arch smp.c); 0: never */
-uint64_t idle_poll_cycles;
+   cycles_us: set where the other processors start (arch smp.c) */
+uint64_t cycles_us;
 
 /* under the big lock: processor c, which idles, is told that a thread is
    ready. 1: it polls and will see; 0: it needs an IPI. (The one writes
@@ -74,11 +73,11 @@ struct cpu * idle_choose(void) {
 void idle_wait(void) {
   struct cpu * c = arch_cpu();
   arch_irq_enable();
-  if (c->went_idle && ncpus > 1 && idle_poll_cycles) {
+  if (c->went_idle && ncpus > 1 && cycles_us) {
     uint64_t t0 = kstat_now();
     c->went_idle = 0;
     __atomic_store_n(&c->polling, 1, __ATOMIC_SEQ_CST);
-    while (!c->kicked && kstat_now() - t0 < idle_poll_cycles) arch_pause();
+    while (!c->kicked && kstat_now() - t0 < cycles_us * IDLE_POLL_US) arch_pause();
     __atomic_store_n(&c->polling, 0, __ATOMIC_SEQ_CST);
     if (__atomic_load_n(&c->kicked, __ATOMIC_SEQ_CST)) {
       arch_irq_disable();
@@ -112,9 +111,12 @@ void readyQueueInsert(tss_t * t) {
   }
 #ifndef WAKE_REMOTE
   /* a second one (a service that answers two: a pipe's writer and its
-     reader): in the queue, for this processor when it blocks, or for an
-     idle one at the next tick */
-  if (c->sync_wake && ncpus > 1 && c->thread != c->idle) return;
+     reader): if its turns are short (it reads a byte, and waits again), in
+     the queue, for this processor when it blocks, or for an idle one at the
+     next tick: to wake that one costs more than the turn. One that works at
+     each message goes to an idle processor at once: four such, told
+     together, took twice the time kept here */
+  if (c->sync_wake && ncpus > 1 && c->thread != c->idle && t->turn < cycles_us * SHORT_TURN_US) return;
 #endif
   arch_smp_kick();                /* a processor that idles: woken */
 }
@@ -316,6 +318,14 @@ static void count_switch(tss_t * old, tss_t * new) {
   struct kstat_cpu * k = &kstat.cpu[c->id];
   uint64_t now = kstat_now();
   k->switches++;
+  /* a thread's turn: from when it runs to when it waits, the times it was
+     put aside for another left out */
+  old->ks_ran += now - old->ks_start;
+  if (old->queue != &readyQueue) {
+    old->turn = (old->turn + old->ks_ran) / 2;
+    old->ks_ran = 0;
+  }
+  new->ks_start = now;
   if (old == c->idle && k->idle_since) k->idle_cycles += now - k->idle_since;
   if (new == c->idle) {
     c->went_idle = 1;
