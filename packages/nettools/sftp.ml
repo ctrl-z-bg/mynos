@@ -100,23 +100,26 @@ let take buf =
 
 (* {1 The server} *)
 
-let file_attrs path =
-  let st = try Some (Unix.stat path) with _ -> None in
-  let dir = try Sys.is_directory path with Sys_error _ -> false in
+(* follow: what a link leads to; else the link itself (lstat, a folder's list:
+   who copies a folder does not go out of it by one) *)
+let file_attrs ?(follow = true) path =
+  let st = try Some ((if follow then Unix.stat else Unix.lstat) path) with _ -> None in
+  let link = match st with Some { Unix.st_kind = Unix.S_LNK; _ } -> true | _ -> false in
+  let dir = not link && (try Sys.is_directory path with Sys_error _ -> false) in
   let size = if dir then 0 else
       (match st with Some s -> s.Unix.st_size
                    | None -> (try In_channel.with_open_bin path In_channel.length |> Int64.to_int
                               with Sys_error _ -> 0)) in
   let mtime = match st with Some s -> s.Unix.st_mtime | None -> 0. in
-  { size = Some size; perm = Some (if dir then 0o40755 else 0o100644);
+  { size = Some size; perm = Some (if link then 0o120777 else if dir then 0o40755 else 0o100644);
     mtime = Some mtime; atime = Some mtime }
 
 let longname n a =
-  let dir = match a.perm with Some p -> p land 0o40000 <> 0 | None -> false in
+  let kind k = match a.perm with Some p -> p land 0o170000 = k | None -> false in
   let tm = Unix.gmtime (Option.value a.mtime ~default:0.) in
   let months = [| "Jan"; "Feb"; "Mar"; "Apr"; "May"; "Jun"; "Jul"; "Aug"; "Sep"; "Oct"; "Nov"; "Dec" |] in
   Printf.sprintf "%s    1 mynos    mynos  %8d %s %2d %02d:%02d %s"
-    (if dir then "drwxr-xr-x" else "-rw-r--r--") (Option.value a.size ~default:0)
+    (if kind 0o40000 then "drwxr-xr-x" else if kind 0o120000 then "lrwxrwxrwx" else "-rw-r--r--") (Option.value a.size ~default:0)
     months.(tm.tm_mon) tm.tm_mday tm.tm_hour tm.tm_min n
 
 (* "." and ".." taken out; relative paths from [home] *)
@@ -247,7 +250,7 @@ let server ~home ~log ~(reply : string -> unit) =
         | 7 | 17 ->
           let f = path r in
           if not (Sys.file_exists f) then raise (Error (no_such_file, f));
-          reply (packet attrs_ (u32 id ^ put_attrs (file_attrs f)))
+          reply (packet attrs_ (u32 id ^ put_attrs (file_attrs ~follow:(typ <> 7) f)))
         | 8 ->
           (match find (get_str r) with
            | File { path; oc; _ } -> Option.iter flush oc; reply (packet attrs_ (u32 id ^ put_attrs (file_attrs path)))
@@ -287,7 +290,7 @@ let server ~home ~log ~(reply : string -> unit) =
                let now = List.filteri (fun i _ -> i < 64) !left in
                left := List.filteri (fun i _ -> i >= 64) !left;
                let entries = List.map (fun n ->
-                   let a = file_attrs (Filename.concat d n) in
+                   let a = file_attrs ~follow:false (Filename.concat d n) in
                    str n ^ str (longname n a) ^ put_attrs a) now in
                reply (packet name (u32 id ^ u32 (List.length now) ^ String.concat "" entries))
              end

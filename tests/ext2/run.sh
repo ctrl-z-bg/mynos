@@ -11,6 +11,8 @@
 #                  or 4 KB by N), judged by e2fsck and debugfs (judge.py)
 #   posix          tests/posix on it
 #   links          dates, permissions and links on it (links.c)
+#   programs       ls -l, cp -r, mv, touch -d, ln, chmod, stat, find... on it and in
+#                  /tmp (programs.sh), line by line as programs.out
 #   fence          a confined program does not get out by links
 #   cuts[N]        the disk as it was after any of its writes: a machine that
 #                  stops there (judge.py)
@@ -25,8 +27,8 @@ case $part in
     disk) images=; disk=$out/disk.img; cp $t/4k.img "$disk"
           if [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; then plan=disk:vblk0:vblkd; else plan=disk:ata0:ata; fi ;;
     stick) plan= images=; cp $t/mix.img "$out/stick.img"; cp tests/fat/fat16.img "$out/disk.img"; disk=$out/disk.img ;;
-    posix|links|fence|write*|cuts*)
-        n=${part#write}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n#fence}; n=${n:-1}; bs=$((1024 << (n % 3)))
+    posix|links|fence|programs|write*|cuts*)
+        n=${part#write}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n#fence}; n=${n#programs}; n=${n:-1}; bs=$((1024 << (n % 3)))
         dev=ata0 drv=ata; { [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; } && dev=vblk0 drv=vblkd
         first=ops.byte images=; disk=$out/disk.img
         case $part in
@@ -36,6 +38,9 @@ case $part in
             fence) mke2fs -q -F -t ext2 -b 1024 "$disk" 32M; plan="fence $drv $dev"
                    printf 'memrofs / ro\nbind /mnt/%s/in /p\nbind /mnt/%s/ro /r ro\nbind /tmp/in /q\nbind /tmp/ro /s ro\n' $dev $dev > "$out/profile"
                    work="etc/profiles/fence=$out/profile pagerd.byte=$root/services/pager/pagerd.byte" ;;
+            programs) mke2fs -q -F -t ext2 -b 1024 "$disk" 32M; plan="programs $drv $dev"; work="bin/sh.byte=$root/sh/sh.byte programs.sh=$root/$t/programs.sh"
+                   echo '#!/bin/utils.byte' > "$out/utils"; work="$work bin/utils.byte=$root/$t/utils.byte"
+                   for i in ln chmod stat find du tree grep; do work="$work bin/$i=$out/utils"; done ;;
             links) mke2fs -q -F -t ext2 -b 1024 "$disk" 32M; plan="links $drv $dev"
                    work="links=$root/tests/ext2/links" ;;
             cuts*) mke2fs -q -F -t ext2 -b $bs "$out/work.img" 12M; truncate -s 400M "$disk"; plan="cuts $n ${OPS:-300} $drv $dev"
@@ -92,6 +97,13 @@ case $part in
             ! grep -q 'not cleanly' "$out/fsck" && say "the stick written, and left clean:" ok || say "the stick written, and left clean:" FAIL ;;
     posix) tr -d '\r' < "$log" | grep -a '^posix: .*FAIL\|^posix: .*checks passed' | sed 's/^posix: /ext2: posix: /'
         $t/judge.py left "$disk" ;;
+    programs)
+        for i in "/mnt/" /tmp; do
+            tr -d '\r' < "$log" | sed -n "\\|^programs: in $i|,/^programs: ended/p" | sed "1d;/^process [0-9]* exited/d" > "$out/said"
+            if cmp -s "$out/said" $t/programs.out; then say "programs: ls -l, cp -r, ln and the others, in $i:" ok
+            else say "programs: ls -l, cp -r, ln and the others, in $i:" FAIL; diff "$out/said" $t/programs.out | head -n 20; fi
+        done
+        e2fsck -fn "$disk" > "$out/fsck" 2>&1 && say "programs: e2fsck finds nothing wrong:" ok || say "programs: e2fsck finds nothing wrong:" FAIL ;;
     fence) tr -d '\r' < "$log" | grep -a '^ops: fence: .*FAIL' | sed 's/^ops: /ext2: /' || true
         n=$(tr -d '\r' < "$log" | grep -ac '^ops: fence: .*: ok$'); [ "$n" = 64 ] && ! grep -aq '^ops: fence: .*FAIL' "$log" && say "fence: $n checks:" ok || say "fence: $n checks:" FAIL ;;
     links) debugfs -R 'stat /last' "$disk" 2>/dev/null > "$out/last"

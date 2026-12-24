@@ -67,8 +67,12 @@ Why not inside the service, which would be one request:
   A service that followed a link by itself would open a file outside the
   fence for a path inside it: mynos-ih0t again, by another road. Asked again
   by libmynos, the second path is checked as the first was, and refused.
-  pagerd maps what the program has open, so nothing changes there; its old
-  requests, by path, get the same treatment as any program's.
+  pagerd maps what the program has open, so nothing changes there; for its
+  requests by path it follows no link when it opens (it would have, by its own
+  libmynos: found while this was written), asks where the path leads, checks
+  that for the caller, and opens that.
+- `set` on an open file has no path to check: a confined program must have the
+  file open to write.
 
 **`..` after a link** is taken by text, as MyNOS takes every path today
 (`clean_path`, `Mount.clean`): `a/link/..` is `a`, not the folder above
@@ -131,7 +135,7 @@ libmynos; links; then the programs that show them.
 The checks: what Linux's tools see on the disk (`debugfs`, `e2fsck`) after
 MyNOS has set it, and the other way; tests/posix for each call; a link out
 of a confined program's folders refused, to read, to write, to create, by
-name and through pagerd; the cuts of step 2 with links among the
+name and through pagerd (`tests/ext2/run.sh fence`); the cuts of step 2 with links among the
 operations.
 
 ## Not here

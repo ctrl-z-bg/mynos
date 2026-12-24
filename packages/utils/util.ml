@@ -76,6 +76,11 @@ let lines ic =
 
 let is_dir p = try Sys.is_directory p with Sys_error _ -> false
 
+(* a symbolic link itself: who walks folders (find, du, tree, grep -r) does
+   not go through one it meets *)
+let is_link p = match (Unix.lstat p).Unix.st_kind with k -> k = Unix.S_LNK | exception Unix.Unix_error _ -> false
+let own_dir p = is_dir p && not (is_link p)
+
 (* the entries of a directory, sorted; [] if it cannot be read *)
 let children dir =
   match Sys.readdir dir with

@@ -13,7 +13,7 @@ pkgdb.cmo: pkgdb.ml $(MYNOS)
 	$(OCAMLC) -c pkgdb.ml
 
 pkg.byte: pkg.ml pkgdb.cmo
-	$(OCAMLC) mynos.cma pkgdb.cmo -o $@ pkg.ml
+	$(OCAMLC) -I +unix -noautolink mynos.cma unix.cma pkgdb.cmo -o $@ pkg.ml
 
 packages.byte: packages_window.ml pkgdb.cmo
 	$(OCAMLC) mynos.cma pkgdb.cmo -o $@ packages_window.ml

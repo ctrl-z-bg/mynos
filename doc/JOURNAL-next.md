@@ -3447,3 +3447,19 @@ open to write (`Fsguard.may_set`).
 that opens files for others. `tests/ext2/run.sh fence` has 64 checks of a
 confined program on ext2 and on tmpfs; with either defence taken out on
 purpose it fails, ten checks and four.
+
+## 2026-12-24 — With symbolic links, deleting a folder deleted another
+
+**Symptom.** Found by a test written for it: Files, deleting a folder that
+held a link to a second folder, emptied the second one. `pkg`'s `rm_rf` was
+the same; `ls` and `httpd` stopped at a link that leads nowhere.
+**Cause.** They walked down where `Sys.is_directory` says yes, and it says what
+a link leads to. Until today no file system of MyNOS had links, so the question
+"is it a folder?" had one meaning.
+**Fix.** What goes through folders asks `lstat`: Files (copies a link as a
+link, removes the link), `pkg`, `cp -r`, `find`, `du`, `tree`, `grep -r`,
+`scp -r` (leaves it out, and says so), sshd's sftp (lists a link as one, so a
+client's recursive copy does not go through it), `httpd` (404).
+**Lesson.** A new kind of thing in the file system is a change to every
+program that recurses: they were found by `grep readdir`, not by a failure.
+`tests/clipboard` has the case, and fails five checks with the old code.

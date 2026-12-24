@@ -493,14 +493,15 @@ second. In the graphical session only.
 
 ### CP
 
-**Purpose** Copies a file.
+**Purpose** Copies a file, or a directory.
 
-**Syntax** `cp SOURCE DESTINATION`
+**Syntax** `cp [-r] SOURCE DESTINATION`
 
 **Type** Built in.
 
 **Description** Copies one file. If `DESTINATION` is a directory, the
-copy keeps the source's name in it. Directories are not copied.
+copy keeps the source's name in it. With `-r` a directory is copied with
+all that is in it; a symbolic link inside is copied as a link.
 
 **Examples** `cp /sbin/init.rc /home/user/init.rc`, `cp notes.txt /tmp`
 
@@ -1029,10 +1030,13 @@ fatfs: FAT32, 129022 clusters of 512 bytes, service fs/1 as fatfs
 
 **Description** Lists the entries of each directory (the current one by
 default), sorted, directories followed by `/`; names starting with `.`
-are not shown. A file is listed by its name. With `-l`, each line starts
-with the size (in bytes below 10,000, else in KB, `397K`) or `dir`.
+are not shown. A file is listed by its name. With `-l`, each line has
+the kind (`d` a directory, `l` a symbolic link, `p` a pipe) and the
+permissions, how many names it has, the size (in bytes below 10,000, else in
+KB, `397K`) or `dir`, the date of the last change (UTC; `-` where none is
+kept), the name, and after `->` what a link says.
 On the terminal the names are coloured, as Linux's `ls` does:
-directories blue, programs green. Into a file, a pipe or `$(...)`, they
+directories blue, programs green, links cyan. Into a file, a pipe or `$(...)`, they
 are plain text.
 
 **Examples** `ls`, `ls -l /home/user`, `ls /*.cma`
@@ -1789,14 +1793,15 @@ it. **See also** EDIT, FILES; chapter 10, 10.9.
 
 ### TOUCH
 
-**Purpose** Creates empty files.
+**Purpose** Creates empty files, or changes files' dates.
 
-**Syntax** `touch FILE...`
+**Syntax** `touch [-d DATE] FILE...`
 
 **Type** Built in.
 
-**Description** Creates each file if it does not exist; an existing file
-is left as it is.
+**Description** Creates each file if it does not exist; one that exists
+gets the date of now. With `-d` the date given: `YYYY-MM-DD`, `YYYY-MM-DD
+HH:MM[:SS]` (UTC) or `@SECONDS` since 1970.
 
 ---
 

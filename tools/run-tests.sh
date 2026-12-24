@@ -235,11 +235,11 @@ if [ -f tests/ext2/init.byte ]; then
     if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
-        for p in "1k disk posix" "2k refuse stick cuts2" "4k broken0 write1"; do
+        for p in "1k disk posix fence" "2k refuse stick cuts2 links" "4k broken0 write1 programs"; do
             ( for i in $p; do OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true; done ) &
         done
         wait
-        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2; do cat "$tmp/ext2-$i" >> "$part"; done
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs; do cat "$tmp/ext2-$i" >> "$part"; done
     fi
 fi
 }
@@ -3557,7 +3557,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgnet does not provide display: display: not a service that a package may provide"
     expect "registry: name js is kept"                 # not for any program
     expect "kept-1"
-    expect "pkg: utils 1.6 installed (its bytecode): grep wc head tail sort uniq find du hexdump tree clip top htop"
+    expect "pkg: utils 1.7 installed (its bytecode): grep wc head tail sort uniq find du hexdump tree clip stat ln chmod top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"

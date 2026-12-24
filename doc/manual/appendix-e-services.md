@@ -342,6 +342,12 @@ without a leading slash; `""` is its root.
 | 16 | `identity` | `fd:I` | `(file:I,version:I)`: which file, and a number that is another after each write; neither used again while the service runs | yes |
 | 17 | `lend` | `fd:I` | `I`: another descriptor of the open file, the pager's (E.16) | |
 | 18 | `lent` | `(fd:I,hold:B)` | the pager's only: `(pid:I,writable:B)`, who lent it; with `hold` the file is mapped while it is open | |
+| 19 | `stat` | `(path:S,follow:B)` | `((mode:I,uid:I,gid:I),(size:F,links:I,inode:I),(atime:F,mtime:F,ctime:F))`: `mode` with the kind, as Unix's; the dates in seconds since 1970, 0 where none is kept; `follow`: a symbolic link at the end is an error `link` too | yes |
+| 20 | `fstat` | `fd:I` | the same, of an open file | yes |
+| 21 | `set` | `((fd:I,path:S,follow:B),((mode:I,uid:I,gid:I),(atime:F,mtime:F)))` | `U`: of an open file, or with fd -1 of a path; -1 as it is, a date -2 now | |
+| 22 | `link` | `(from:S,to:S)` | `U`: another name of a file | |
+| 23 | `symlink` | `(text:S,path:S)` | `U` | |
+| 24 | `readlink` | `path:S` | `S`: what the link says | yes |
 
 Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read), 128 a look
 (its close leaves the process's locks: `stat`'s), 256 the caller
@@ -358,15 +364,26 @@ libmynos makes of them (`status_errno`, `mynos-lib/src/fileio.c`):
 | `denied` | `EACCES` | | `not_empty` | `ENOTEMPTY` |
 | `not_open` | `EBADF` | | `exists` | `EEXIST` |
 | `invalid` | `EINVAL` | | `not_dir` | `ENOTDIR` |
-| `read_only` | `EROFS` | | anything else | `EINVAL` |
+| `read_only` | `EROFS` | | `link` | (followed) |
+| | | | anything else | `EINVAL` |
+
+**Symbolic links** (`doc/decisions/ext2.md`). A service that meets one on the
+way of a path, in any request, does not follow it: it answers the error
+`link: N TEXT`, the first N bytes of the path are a link that says TEXT.
+`libmynos` puts the text in the path and asks again, of whatever service that
+leads to, at most 40 times (`ELOOP`): so a confined program's second path is
+checked as its first. `pagerd`, which opens files for others, follows none: it
+asks where the path leads, checks that for its caller, and opens it. Who has a
+service without requests 19 to 24 (FAT has 19 to 21) gets `invalid`; `libmynos`
+then does as before (open, seek, close).
 
 **tmpfs** (`services/tmpfs/tmpfs.ml`, OCaml, no privilege) serves `/tmp`:
-one flat directory of files in memory, lost when the machine stops. The
-first service written in OCaml, 125 lines: a hash table of
-files, each a growing `Bytes` buffer, a table of descriptors (3 to 1,000,
+files and directories in memory, lost when the machine stops, with their
+dates, permissions, second names and symbolic links. The
+first service written in OCaml: a hash table of
+files by their whole path, each a growing `Bytes` buffer, a table of descriptors (3 to 1,000,
 reused in turn), and one polymorphic handler given to `Fs.serve`. A
-removed file stays readable through the descriptors still open on it;
-`mkdir` and `rmdir` answer `invalid`.
+removed file stays readable through the descriptors still open on it.
 
 **Pipes.** `tmpfs` also makes *pipes* (`Open` with `o_creat` and
 `o_mkpipe`), for `sh`'s `a | b`. A `Read` of one waits until something is
@@ -496,9 +513,10 @@ never one block in two files. Two seconds after the last write the disk says
 that it is clean: a stick pulled out then can be written again here; pulled
 out before, it is read only until `e2fsck`.
 
-Not yet (mynos-8byl.3): symbolic links are listed, renamed and removed, not
-followed; dates, owners and permissions are kept as they are on the disk and
-not told; new files belong to root, 0644. The index of a large directory
+Dates, owners, permissions, second names and symbolic links are told and
+changed (`stat`, `set`, `link`, `symlink`, `readlink`); permissions stop
+nobody, and the date of the last reading changes only when a program sets it.
+New files belong to root. The index of a large directory
 (`dir_index`) is dropped when the directory changes. On i386 a file has less
 than 1 GB: an OCaml integer has 31 bits there.
 

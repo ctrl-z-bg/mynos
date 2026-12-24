@@ -32,12 +32,12 @@ A mount read-only refuses writes (`EROFS`). Listing a folder shows its
 entries and, after them, the mount points in it (`tmp`, `home`, `var`,
 `usr`, `mnt` in `/`; `local` in `/usr`). Until `mountd` has started (the boots of
 the suite without it), `/` is the RAM disk and nothing else. Nothing
-else is shared: there are no owners, permissions or links, and a
-descriptor belongs to the process that opened it.
+else is shared: owners and permissions are kept by some services and
+stop nobody, and a descriptor belongs to the process that opened it.
 
 ## 18.2 fs/1
 
-Every file service answers the same eleven requests (`mynos-lib/ocaml/fs.mli`,
+Every file service answers the same requests (`mynos-lib/ocaml/fs.mli`,
 `mynos-lib/include/mynos_fs.h`):
 
 | Case | Request (`Fs`) | Reply |
@@ -468,8 +468,8 @@ has input, and kill its `Foreground` program on Ctrl-C, as
 
 ## 18.9 Known limits
 
-- memrofs is flat; tmpfs and fatfs have directories. No owners,
-  permissions, links or file locks.
+- memrofs is flat. Owners and permissions are kept by ext2fs and tmpfs, and
+  not enforced; links are theirs only.
 - A process has at most 64 open files; a path inside a service is at
   most 255 bytes (63 until December 2026); a name on the RAM disk, 63.
 - No pipes: `sh` runs a pipeline one command after the other, through

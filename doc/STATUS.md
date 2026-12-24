@@ -5255,3 +5255,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   decision. Lanes a, b, c, k on the three architectures (a and k again after
   two corrections: FAT's check of the old limit of 255 characters, and
   `createDisk`, static now, that the test container could not run for i386).
+- **2026-12-24** — Dates, permissions, second names, symbolic links
+  (mynos-8byl.3): fs/1's requests 19 to 24, in ext2fs and tmpfs, the dates in
+  fatfs too; libmynos follows links in the caller's own namespace, pagerd
+  checks where one leads; Files, `pkg`, `httpd`, sftp and the walkers do not go
+  through one. `ls -l` shows them, `cp -r` and `touch -d` are new in `sh`,
+  `stat`, `ln`, `chmod` in the package utils (1.7, not published).

@@ -597,8 +597,8 @@ A program linked with an older `libmynos` handles none, as before.
   sockets, `select`, `poll`, `epoll`, file locks and signals between
   programs are `libmynos`'s (14.2), before the kernel is asked: the kernel
   itself answers `-ENOSYS` to a program of another libc.
-- No symbolic links; a file's times cannot be set (`utimes` answers well and
-  does nothing); `readdir` does not give `.` and `..`.
+- Links, dates and permissions on ext2 and in `/tmp` only (E.9; of FAT, the
+  date); `..` after a symbolic link is taken by the text; `readdir` does not give `.` and `..`.
 - `pthread_cancel` fails (`ESRCH`).
 - The kernel's own file calls ignore their path: on a system without
   file services every `open` and `stat` finds module 1.

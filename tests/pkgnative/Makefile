@@ -18,7 +18,7 @@ pkg98.byte: $(P)/pkg.ml $(P)/pkgdb.ml ../../mynos-lib/ocaml/mynos.cma ../../myno
 	grep -q '^let generation = "98.0"$$' pkg98/pkgdb.ml
 	cp $(P)/pkg.ml pkg98/
 	cd pkg98 && ocamlc -use-prims ../../../mynos-runtime/primitives -I ../../../mynos-lib/ocaml \
-	  mynos.cma pkgdb.ml pkg.ml -o ../pkg98.byte
+	  -I +unix -noautolink mynos.cma unix.cma pkgdb.ml pkg.ml -o ../pkg98.byte
 
 jshold.byte: jshold.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
 	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma jshold.ml -o $@

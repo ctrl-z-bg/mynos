@@ -119,7 +119,7 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma caps.cmo display_buffers.cmo -o hwround.byte hwround.ml)
 (cd tests/clipboard && cp ../../services/clipboard/store.ml ../../gui/fileops.ml . &&
    ocamlc -use-prims ../../mynos-runtime/primitives \
-   -I ../../mynos-lib/ocaml mynos.cma -o clipfiles.byte store.ml fileops.ml cliptest.ml &&
+   -I ../../mynos-lib/ocaml -I +unix -noautolink mynos.cma unix.cma -o clipfiles.byte store.ml fileops.ml cliptest.ml &&
    rm -f store.ml fileops.ml)
 (cd tests/vnc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o cliptest.byte cliptest.ml)

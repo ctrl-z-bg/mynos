@@ -159,7 +159,8 @@ let files base rounds =
   Sys.mkdir (b / "in2") 0o755; write (a / "in2") "a file";
   check "a file over a folder" (fails (fun () -> Fileops.paste ~cut:false ~clash:`Replace [ a / "in2" ] b));
   check "one that is gone" (fails (fun () -> Fileops.paste ~cut:false ~clash:`Replace [ a / "none" ] b));
-  check "within" (Fileops.within "/home/user/a" "/home/user/A/b" && not (Fileops.within "/tmp/a" "/tmp/A/b") && not (Fileops.within "/home/user/a" "/home/user/ab"));
+  (* (on the host no mount table says which paths are FAT's) *)
+  if Lazy.force Fileops.fat_paths <> [] then check "within" (Fileops.within "/home/user/a" "/home/user/A/b" && not (Fileops.within "/tmp/a" "/tmp/A/b") && not (Fileops.within "/home/user/a" "/home/user/ab"));
   wipe base
 
 (* the folders of a file service: what is refused, a full one moved *)
@@ -202,6 +203,38 @@ let full base =
   check "full: no half file" (not (temps (base / "to")));
   wipe (base / "to")
 
+(* symbolic links: things of their own; a folder deleted, copied or moved
+   with one inside leaves what it leads to as it is (mynos-8byl.3) *)
+let links dir =
+  let j = Fileops.join in
+  let d = j dir "links" in
+  let write f s = Out_channel.with_open_bin f (fun oc -> output_string oc s) in
+  let read f = try In_channel.with_open_bin f In_channel.input_all with Sys_error _ -> "" in
+  let finish job = while job.Fileops.state = `Running do Fileops.step job done; job.Fileops.state in
+  Sys.mkdir d 0o755;
+  match Unix.symlink "x" (j d "try") with
+  | exception Unix.Unix_error (Unix.EPERM, _, _) -> Sys.rmdir d; print_endline "cliptest: no links on this disk"
+  | () ->
+    Sys.remove (j d "try");
+    List.iter (fun n -> Sys.mkdir (j d n) 0o755) [ "outside"; "a"; "to" ];
+    write (j d "outside/precious") "precious";
+    Unix.symlink "../outside" (j d "a/folder");
+    Unix.symlink "../outside/precious" (j d "a/file");
+    Unix.symlink "nowhere" (j d "a/lost");
+    write (j d "a/own") "own";
+    let safe () = read (j d "outside/precious") = "precious" && Sys.readdir (j d "outside") = [| "precious" |] in
+    let whole at = Fileops.link (j at "folder") = Some "../outside" && Fileops.link (j at "file") = Some "../outside/precious"
+                   && Fileops.link (j at "lost") = Some "nowhere" && read (j at "own") = "own" in
+    check "links: counted, not entered" (Fileops.count [ j d "a" ] = 5);
+    check "links: copied as links" (finish (Fileops.paste ~cut:false ~clash:`Keep_both [ j d "a" ] (j d "to")) = `Done && whole (j d "to/a") && whole (j d "a"));
+    check "links: a copy over the copy" (finish (Fileops.paste ~cut:false ~clash:`Replace [ j d "a" ] (j d "to")) = `Done && whole (j d "to/a") && safe ());
+    check "links: one alone, moved" (finish (Fileops.paste ~cut:true ~clash:`Keep_both [ j d "a/lost" ] (j d "to")) = `Done
+                                     && Fileops.link (j d "to/lost") = Some "nowhere" && not (Fileops.exists (j d "a/lost")));
+    check "links: a folder deleted with links inside, the rest as it was"
+      (finish (Fileops.delete [ j d "a"; j d "to" ]) = `Done && safe () && not (Sys.file_exists (j d "a")) && not (Sys.file_exists (j d "to")));
+    check "links: a link to a folder deleted" (Unix.symlink "outside" (j d "l"); finish (Fileops.delete [ j d "l" ]) = `Done && safe () && not (Fileops.exists (j d "l")));
+    ignore (finish (Fileops.delete [ d ]))
+
 (* inside MyNOS: the service itself *)
 let service () =
   let open Clipboard in
@@ -226,8 +259,8 @@ let () =
   Random.init 42;
   (match Array.to_list Sys.argv with
    | [ _; dir; "full"; _ ] -> full dir
-   | [ _; dir; "service" ] -> store (); folders dir; files (Fileops.join dir "ct") 3; service ()
-   | [ _; dir ] -> store (); files (Fileops.join dir "ct") 150
+   | [ _; dir; "service" ] -> store (); folders dir; links dir; files (Fileops.join dir "ct") 3; service ()
+   | [ _; dir ] -> store (); links dir; files (Fileops.join dir "ct") 150
    | _ -> prerr_endline "usage: cliptest DIR [service | full FILE]"; exit 2);
   Printf.printf "cliptest: done %d failed\n%!" !failed;
   exit (if !failed = 0 then 0 else 1)

@@ -16,10 +16,10 @@ let main () =
     let last = List.length cs - 1 in
     List.iteri (fun i c ->
         let p = Filename.concat path c in
-        let d = is_dir p in
+        let d = own_dir p in
         if d then incr ndirs else incr nfiles;
         print_endline (prefix ^ (if i = last then "\u{2514}\u{2500}\u{2500} " else "\u{251C}\u{2500}\u{2500} ")
-                       ^ c ^ (if d then "/" else ""));
+                       ^ c ^ (if d then "/" else if is_link p then " -> " ^ (try Unix.readlink p with Unix.Unix_error _ -> "?") else ""));
         if d && level < levels then
           walk p (prefix ^ (if i = last then "    " else "\u{2502}   ")) (level + 1)) cs in
   List.iter (fun d ->

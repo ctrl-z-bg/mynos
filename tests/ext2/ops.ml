@@ -339,6 +339,14 @@ let () =
     let how = Mynos.wait (Mynos.spawn "links" [| "links"; !top; "/tmp" |]) in
     Mynos.sleep 4.;
     say "ops: links there, 0 operations of ours: %s" (if how = Mynos.Exited 0 then "ok" else "FAIL")
+  | [ "programs"; d; dev ] ->                    (* the shell's and utils's commands (programs.sh) *)
+    driver d dev;
+    ignore (start dev);
+    List.iter (fun top ->
+        Sys.chdir top;
+        say "programs: in %s" top;
+        ignore (Mynos.wait (ocamlrun [ "/bin/sh.byte"; "/programs.sh" ]))) [ !top; "/tmp" ];
+    Mynos.sleep 4.
   | [ "fence"; d; dev ] ->                       (* a confined program, and links *)
     driver d dev;
     ignore (ocamlrun ~io:true [ "pagerd.byte" ]);
