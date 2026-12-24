@@ -467,7 +467,12 @@ let features (c : complex) (add : string -> int -> unit) =
         | Not l | Is l | Where l when List.for_all (fun (c : complex) -> Array.length c.comps = 1) l ->
           List.iter (fun (c : complex) ->
               let h = match compound_keys c.comps.(0) with [] -> h | ks -> (List.map key_name ks, hw) in
-              Array.iter (List.iter (simple h anywhere)) c.comps) l
+              (* (the same element's, as if in the compound itself: its
+                 place's bits; Gmail's .x:not([aria-...]) and the like, as
+                 anywhere, had their subtrees and later siblings' and
+                 subtrees rechecked at each change, 4,600 in three
+                 Composes, none changed) *)
+              Array.iter (List.iter (simple h w)) c.comps) l
         | Not l | Is l | Where l | Nth_child (_, _, Some l, _) ->
           List.iter (fun (c : complex) -> Array.iter (List.iter (simple ([ "" ], anywhere) anywhere)) c.comps) l
         | Has l ->

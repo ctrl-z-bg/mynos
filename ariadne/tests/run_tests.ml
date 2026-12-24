@@ -436,6 +436,15 @@ let sources () =
    run ~html "an attribute, a sibling within :is()" (":is([data-k] + p) b{padding:1px} " ^ sheet) k;
    run ~html "an attribute, a sibling within :not()" ("section:not([data-k] ~ *) p{padding:1px} " ^ sheet) k;
    run ~html "a class, a sibling after a sibling" (".on ~ ul + p{padding:2px} " ^ sheet) [ ([ ("class", "on") ], 20); ([ ("class", "") ], 20) ];
+   (* (in :not(), :is(), :where() of one compound: the same element's,
+      as in the compound itself) *)
+   run ~html "an attribute in :not(), the subjects below" ("div:not([data-k]) p{padding:3px} " ^ sheet) k;
+   run ~html "an attribute in :not(), its own value" ("div:not([data-k]){margin-top:3px} " ^ sheet) (k_most 2);
+   run ~html "an attribute in :not(), an inherited value" ("div:not([data-k]){color:red} " ^ sheet) k;
+   run ~html "an attribute in :is(), the next sibling" (":is([data-k], .zz) + p{padding:3px} " ^ sheet) (k_most 2);
+   run ~html "an attribute in :where(), later subtrees" (":where(div[data-k]) ~ section i{color:red} " ^ sheet) k;
+   run ~html "an attribute in :not() within :is()" (":is(div:not([data-k])) > p{padding:2px} " ^ sheet) k;
+   run ~html "an attribute in :not() of two compounds" (":not(body [data-k]) + p{padding:2px} " ^ sheet) k;
    run "an id, its subjects" ("#x p{padding:5px;color:red} " ^ sheet) [ ([ ("id", "x") ], 20); ([ ("id", "y") ], 20) ];
    run "an attribute, its subjects" ("[data-k=a] .k{padding:5px} [data-k=b] i{color:red} " ^ sheet)
      [ ([ ("data-k", "a") ], 20); ([ ("data-k", "b") ], 20); ([ ("data-k", "") ], 20) ]);
