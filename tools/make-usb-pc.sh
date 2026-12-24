@@ -59,7 +59,8 @@ w=tmp/usb-pc
 rm -rf "$w"; mkdir -p "$w" "$(dirname "$out")"
 # a hardware round (mynos-eblt), ROUND=1: tests/hwround's program, its
 # page and viewer.byte in /home/user, /etc/autostart running the program
-# at boot: the stick does the round by itself; ROUND_SWITCHES, files for
+# at boot (both named vncd: displayd gives the keys and the pointer to
+# that one only, mynos-ljp7): the stick does the round by itself; ROUND_SWITCHES, files for
 # /home/user (igfxwindows...) that the round wants from the first boot
 round=
 if [ "${ROUND:-0}" = 1 ]; then
@@ -68,7 +69,7 @@ if [ "${ROUND:-0}" = 1 ]; then
   done
   round=yes
   mkdir -p "$w/round"
-  printf '/home/user/hwround.byte\n' > "$w/round/autostart"
+  printf '/home/user/round/vncd.byte\n' > "$w/round/autostart"
   for s in ${ROUND_SWITCHES:-}; do : > "$w/round/$s"; done
 fi
 # Intel's Wi-Fi firmware for iwmd (mynos-gx3x.8: the Wireless-AC 3165's),
@@ -290,7 +291,10 @@ PY
   mcopy -i \$img $w/README.TXT ::/README.TXT
   if [ -n '$round' ]; then
     mcopy -i \$img $w/round/autostart ::/etc/autostart
-    mcopy -i \$img tests/hwround/hwround.byte tests/hwround/long2.html tests/viewer/viewer.byte ::/home/user/
+    mmd -i \$img ::/home/user/round ::/home/user/viewer
+    mcopy -i \$img tests/hwround/hwround.byte ::/home/user/round/vncd.byte
+    mcopy -i \$img tests/viewer/viewer.byte ::/home/user/viewer/vncd.byte
+    mcopy -i \$img tests/hwround/long2.html ::/home/user/
     for s in ${ROUND_SWITCHES:-}; do mcopy -i \$img $w/round/\$s ::/home/user/\$s; done
   fi
   if [ -n '$iwlfw$ralfw' ]; then

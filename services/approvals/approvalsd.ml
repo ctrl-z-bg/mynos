@@ -14,53 +14,14 @@
    An answer is taken from a person only (mynos-tvlq): from a program that
    shows the question to one ([answerers]), started from init, a person's
    shell or the session, with no other program among those that started it
-   ([links]). A program that asks (an agent, one that wants a USB device)
+   (module Person). A program that asks (an agent, one that wants a USB device)
    and runs "approve 1 y" itself, or by sh -c, is found among them. *)
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("approvalsd: " ^ s ^ "\n")) fmt
 
-(* the times a process has become another program (execve) *)
-external execs : int -> int = "caml_mynos_execs"
-
 (* who puts a question to a person and brings the answer: the command and
    the window; the page behind its key; the paired phone *)
 let answerers = [ "approve"; "approvals"; "httpd"; "telegramd" ]
-
-(* what may stand between them and init: the console's shell, the session
-   and the programs of it that start a terminal or the window, ssh's server.
-   Each runs only what its person types or clicks *)
-let links = [ "sh"; "gui"; "displayd"; "welcome"; "agents"; "terminal"; "nettools" ]
-
-(* init: this service's parent *)
-let init_pid =
-  let me = Mynos.getpid () in
-  match List.find_opt (fun (p : Mynos.process) -> p.p_pid = me) (Mynos.processes ()) with
-  | Some p -> p.parent
-  | None -> -1
-
-(* why process [pid] may not answer; None: it may. The names are the
-   kernel's, given by who started each; a program that became another
-   (execve) chose its own, and one whose parent has ended (parent 0) hides
-   who started it: neither may *)
-let refused pid =
-  let ps = Mynos.processes () in
-  let find p = List.find_opt (fun (x : Mynos.process) -> x.p_pid = p) ps in
-  let rec from_person pid depth =
-    if pid = init_pid then None
-    else if pid <= 0 then Some "a program that has ended"
-    else match find pid with
-      | None -> Some "a program that has ended"
-      | Some _ when depth > 64 -> Some "too many parents"
-      | Some p when execs pid <> 0 -> Some (p.name ^ ", which was another program")
-      | Some p when List.mem p.name links -> from_person p.parent (depth + 1)
-      | Some p -> Some p.name in
-  if pid = init_pid then None
-  else match find pid with
-    | None -> Some "a program that ended"
-    | Some p when execs pid <> 0 -> Some (p.name ^ ", which was another program")
-    | Some p when List.mem p.name answerers ->
-      Option.map (fun by -> Printf.sprintf "%s, started by %s" p.name by) (from_person p.parent 0)
-    | Some p -> Some p.name
 
 type waiting = {
   p : Approvals.pending;
@@ -163,7 +124,7 @@ let may_answer (caller : Ipc.caller) id =
         match with_lock (fun () -> find id) with
         | Some w when w.key = r.Ipc.key -> Some (r.Ipc.machine ^ ", which asks")
         | _ -> None
-    else refused caller.pid in
+    else Person.refused answerers caller.pid in
   Option.iter (fun who ->
       log "%d: an answer refused, from %s (pid %d)" id who caller.pid;
       failwith (Printf.sprintf "denied: only a person answers, with approve in a shell or the \
