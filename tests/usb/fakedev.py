@@ -78,9 +78,9 @@ class Device:
             t[epi(a)], itf[epi(a)], mps[epi(a)], iv[epi(a)] = type_, i, m, v
         ep(0, 0, 0, 64, 0); ep(0x80, 0, 0, 64, 0)
         ep(0x84, 3, 3, 64, 4); ep(0x04, 3, 3, 64, 4)
-        iv = 8 if HIGH else 1             # (QEMU's usb-redir takes it in microframes at high speed)
-        if self.alt.get(1): ep(0x81, 1, 1, 100, iv)
-        if self.alt.get(2): ep(0x02, 1, 2, 196, iv); ep(0x83, 1, 2, 3, iv)
+        n = 8 if HIGH else 1              # (QEMU's usb-redir takes it in microframes at high speed)
+        if self.alt.get(1): ep(0x81, 1, 1, 100, n)
+        if self.alt.get(2): ep(0x02, 1, 2, 196, n); ep(0x83, 1, 2, 3, n)
         self.put(EPS, bytes(t) + bytes(iv) + bytes(itf) + struct.pack('<32H', *mps))
     def connect(self):
         self.tell()
