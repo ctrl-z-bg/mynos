@@ -266,6 +266,7 @@ let call = I.call
 
 type handler = I.handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
 let serve name h = I.serve name h
+let serve_sessions ~spawn name h = I.serve_sessions ~spawn name h
 let decode = I.decode
 let reply = I.reply
 let error_reply = I.error_reply

@@ -627,7 +627,7 @@ http://localhost:8080/screen). Its client talks over a WebSocket to
 `httpd`, which joins it to `vncd`; start `vncd &` and `gui` first.
 Nothing to install, a phone will do. The page is allowed to whoever may
 write to the web server (QEMU's host; anyone, with `httpd -w`) and to
-MyNOS itself, so from another computer go through SSH:
+whoever comes through SSH, so from another computer:
 `ssh -L 8080:127.0.0.1:80 alice@MYNOS`, then http://localhost:8080/screen.
 Click the screen to type into it.
 
@@ -646,6 +646,13 @@ the page sends all of Unicode to MyNOS.
 **On a Raspberry Pi.** The same as step 3, from another computer on the
 LAN, with the Pi's address: `ssh -L 5900:127.0.0.1:5900 alice@PI`, then
 `vncviewer 127.0.0.1`. (Not yet tried on a Pi.)
+
+**Who gets the keyboard and the mouse.** Whoever drives the screen could
+press Allow in the Approvals window, so MyNOS gives them to people only.
+Start `vncd` yourself, from a shell or a terminal window: one started by an
+agent, or by another program, shows nothing. Of the programs on MyNOS
+itself, `vncd` lets in `ssh -L` and `httpd`'s page; another program that
+connects is refused, and `vncd` prints its name.
 
 **If something is wrong.** `vncd -v` prints each client and why it went;
 "refused: this machine only" means a direct connection without `-a` (use

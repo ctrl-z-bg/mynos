@@ -106,6 +106,9 @@ type _ request =
           when each has closed it *)
   | Has : int * int -> bool request
       (** whether a process has this socket of ours too *)
+  | Peers : int -> int list request
+      (** the processes at the other end of a connection, if that end is on
+          this machine; []: another machine's. An error if it has closed *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

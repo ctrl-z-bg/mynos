@@ -3566,3 +3566,50 @@ owner's decision; a Pi Zero 2 has as much).
 527 checks, none failed.
 **Lesson.** "Not found" of a file that exists is its loader. And two suites
 at once save ten minutes and cost the trust in what they say.
+
+## 2026-12-24 — A build from scratch on another machine stopped at its last step
+
+**Symptom.** On a PC with podman and nothing else, `build-x86_64.sh` and
+`build-aarch64.sh` built everything, then: "toolchain-to-disk.sh: it did not
+fit (34716 KB): a larger disk". The disk was large enough.
+**Cause.** Without mtools on the PC the scripts use the dev container's, but
+gave it the disk's path on the PC. The container sees the tree as `/mynos`
+only: no such file. The message guessed one reason for any failure.
+`grow-disk.sh` and `make-sd-raspi.sh` had the same lines, and the first also
+passed its files through `/tmp`, which the container does not see. Nobody had
+met it: the developers' machines have mtools.
+**Fix.** `tools/mtools.sh`, used by the three: the machine's program, else the
+container's with the paths as seen from the tree; a file outside the tree is
+an error. `MTOOLS=container` tries it on a machine that has mtools.
+**Lesson.** What is used only where something is missing is tried by
+nobody who has it: give it a switch.
+
+## 2026-12-24 — Who types for the person (mynos-ljp7)
+
+**Symptom.** An approval is a person's since this morning (mynos-tvlq), but
+any program could open a viewer of display/1 with input and press Allow.
+**The first answer was not enough.** Input to vncd only, started by a
+person: right, and then the owner asked "what about vnc though?". vncd takes
+connections from 127.0.0.1 with no password, SSH's login standing for it,
+and 127.0.0.1 is every local program's address too. httpd's `/screen/ws`
+joins to vncd, with the same trust. Three doors to the same room.
+**Fix.** One rule, in libmynos (`mynos_notPersons`, approvalsd's moved
+there), asked by displayd, vncd and httpd. For the last two the question is
+who is at the other end of a TCP connection: netd has both sockets when both
+are here, and says so (`peers`). The end that has closed is an error, not
+"another machine": else a program could send its clicks and close at once.
+**Lesson.** "From this machine" is not "from this machine's person".
+
+## 2026-12-24 — One question held every secret (mynos-ru0r)
+
+**Symptom.** An agent's question about a secret waiting for its yes, and a
+new ssh login got no answer, up to two minutes.
+**Cause.** secretsd answered one request at a time and asked the person
+inside the request. sshd's keys are secrets as well.
+**Fix.** A thread for each connection, as approvalsd has, and at most 8
+questions waiting: past them a confined program is refused, so one that asks
+without end does not fill the memory with threads. The test logs in by ssh
+while the question waits, and looks before answering: afterwards a login that
+had been held would pass too.
+**Lesson.** A service that waits for a person must wait beside its work, not
+in the middle of it.
