@@ -49,7 +49,7 @@ tools/in-container.sh dev sh -c "(mmd -i $rel/disk.img ::/etc/secrets/ssh 2>/dev
 tools/net-peer.py files "$files" tmp/packages > "$tmp/files.log" 2>&1 &
 server=$!
 : > "$tmp/log"
-NET=1 NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:$port-:22" DISK=$tmp/disk.img MEM=256 \
+NET=1 NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:$port-:22" DISK=$tmp/disk.img MEM=512 \
     tools/run-qemu.sh "$ocamlrun" services/registry/registry services/fs/memrofs/memrofsd \
     system/ramdisk.dsk \
     -- -display none -serial null -serial "file:$tmp/log" -monitor "unix:$tmp/mon,server,nowait" &
