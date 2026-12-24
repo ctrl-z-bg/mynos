@@ -1,0 +1,19 @@
+#!/bin/sh
+# A C compiler that compiles nothing (mynos-7wqy.3): configure's own work,
+# its processes and files, without a compiler's. Its programs exit 0.
+out= mode=link prev=
+for a; do
+  if [ "$prev" = -o ]; then out=$a; prev=; continue; fi
+  case $a in
+    -o) prev=-o ;;
+    -c) mode=c ;;
+    -E) mode=E ;;
+    -v|-V|--version|-qversion|-version) mode=v ;;
+  esac
+done
+case $mode in
+  v) case ${0##*/} in ld) echo "GNU ld (stub) 2.44" ;; *) echo "stubcc 1.0" ;; esac; exit 0 ;;
+  E) for a; do case $a in *.c) cat "$a" ;; esac; done; exit 0 ;;
+  c) for a; do case $a in *.c) b=${a##*/}; : > "${out:-${b%.c}.o}" ;; esac; done; exit 0 ;;
+esac
+printf '#!/bin/sh\nexit 0\n' > "${out:-a.out}"; chmod +x "${out:-a.out}"
