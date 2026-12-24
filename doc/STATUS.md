@@ -5251,3 +5251,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   after any of its writes, repaired without losing what had been written;
   tests/posix on it; on the three architectures (lane k). A disk not left
   clean is read only until `e2fsck`. Links, dates and permissions are step 3.
+- **2026-12-24** — ext2, reading and writing, into `next` by the owner's
+  decision. Lanes a, b, c, k on the three architectures (a and k again after
+  two corrections: FAT's check of the old limit of 255 characters, and
+  `createDisk`, static now, that the test container could not run for i386).
