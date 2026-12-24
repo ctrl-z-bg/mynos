@@ -3631,6 +3631,35 @@ second name for a secret refused (ext2 has links). `Fsguard.guard` compares a
 keeper is asked of the registry at each such request, no more remembered: its
 pid could become another program's.
 **Checks.** Lane b types them: by capitals, confined and not, by a rename of
-`etc` and of `/ETC/`.
+`etc` and of `/ETC/`. Run first on the code as it was: `cat /etc/SECRETS/x`
+printed the secret, a confined program opened it, and so did `etc2/secrets/x`
+after the rename.
 **Lesson.** A guard by name must compare names as the one that opens them
 does.
+
+## 2026-12-24 — ext2: our own check after a power cut (mynos-8byl.4)
+
+**Why.** A disk not left clean was read only until `e2fsck`, on a Linux
+machine: a nuisance for a stick, a machine that cannot save for the system's
+disk.
+**What.** `ext2check.ml` puts right what ext2fs's own order of writes can
+leave, and refuses the rest without touching it. It reads everything first
+and keeps what it would change; then writes, in the order ext2fs has. It knows
+a disk only as two functions, read and write: the same file runs in ext2fs and
+on the host on image files (`checkimg`), where thousands of disks take
+seconds, and no machine is started.
+**Found on the way.**
+- By breaking images at random: with the bit of a reserved inode clear in the
+  map, the check freed that inode's blocks (the ones kept for a larger table
+  of groups). Those are in use whatever the map says, now.
+- By reading: ext2fs wrote its tables of block numbers in no order. One new
+  table could be on the disk after the one that says where it is; a cut
+  between the two leaves random numbers inside a file. No recorded cut had
+  met it. The lowest go first, now.
+**Checks.** Lane k: every cut also repaired by ours, and `e2fsck` then finds
+nothing; the repair cut in the middle; 1,600 disks broken at random a run; a
+disk with leaked blocks and wrong counts put right by MyNOS and then written
+by 300 operations. A judge that never says no is no judge: given a check that
+lies, it failed as it should.
+**Lesson.** Code that repairs wants inputs nobody designed: the cuts, all
+ours, passed at the first try; random damage found the bug in a minute.

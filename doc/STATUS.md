@@ -5292,3 +5292,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   minutes (an hour here, one at a time); the machines are listed outside the
   repository's files. The first rounds there passed the very same checks as
   here: 499, 501, 527.
+- **2026-12-24** — ext2 as the system's disk, by choice (mynos-8byl.4): the
+  owner took the five proposals of `ext2-system-disk.md`. Steps 1 and 2 are
+  written on branch `ext2`: the guard of `etc/secrets` no longer passed by
+  capitals on FAT or by renaming `etc` (mynos-5nvd, seen in a machine before
+  the fix); and an ext2 disk not left clean is checked and put right by
+  ext2fs itself at its start.

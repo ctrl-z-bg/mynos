@@ -137,7 +137,14 @@ that ext2 cards are prepared on Linux.
    after all, not by the folder's inode: as FAT compares names, a second name
    (`link`) or another one (`rename`) for what is inside refused as opening it
    is, and `etc` itself never renamed. So the path is the only way there.
-2. The check after a cut, with its tests.
+2. The check after a cut: **done**, `services/ext2/ext2check.ml`, for any ext2
+   disk (a stick too). It runs before the disk is served, not beside it: a
+   disk of 32 GB with 20,000 files takes 0.4 s in the PC's bytecode, 2,700
+   reads. **On a Pi's card not measured yet.** A file with something in it and
+   without a name goes to `lost+found`; a folder moved half way stays where it
+   was. Checked on some 10,000 images: 3,100 cuts repaired and found right by
+   `e2fsck`, nothing promised lost, the repair cut in the middle too; and
+   disks broken at random, each refused without a byte changed or repaired.
 3. The word `disk`, `/boot`, and `ext2fs` as the system's.
 4. A QEMU image with an ext2 disk, and the whole suite on it, on the three
    architectures.

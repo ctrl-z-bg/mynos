@@ -499,19 +499,27 @@ It reads and writes disks of revision 0 and 1, blocks of 1, 2 and 4 KB,
 files with holes. A disk with a feature it does not know, of those a reader
 must know (ext4's extents, a journal to replay), is refused, and the log
 says which. It is mounted read only if the feature matters to a writer
-only, or if it was not left clean: `e2fsck` on a Linux machine puts it right
-(MyNOS has none yet, mynos-8byl.4). A number on the disk that makes no
-sense fails the request that met it (`invalid`, and a line in the log), not
-the service.
+only. A number on the disk that makes no sense fails the request that met it
+(`invalid`, and a line in the log), not the service.
+
+**A disk that was not left clean** (the power went while it was written) is
+checked by `ext2fs` before it is mounted, and put right if what is wrong is
+what a cut leaves: the log says how long it took and what it did (`it was not
+left clean: checked in 0.6 s: 40 blocks of nobody freed, 2 counts put
+right`). It reads the bitmaps, the inodes in use and the folders, not the
+files, so the time follows how many files there are. A file with something in
+it and no name goes to `lost+found`, as `#NUMBER`. If anything else is wrong
+(a block of two files, a number out of the disk) the check changes nothing:
+the disk is read only, the log says why, and `e2fsck` on a Linux machine is
+for it.
 
 **When what is written is on the disk.** A file's data at once; names and new
 files at once; a file's new size and blocks within a second, and before any
 request but a read, a write or a seek (`fsync` too). The writes are in such
 an order that a machine that stops between any two of them leaves blocks
-marked in use and nobody's, and wrong counts, which `e2fsck` puts right:
+marked in use and nobody's, and wrong counts, which the check puts right:
 never one block in two files. Two seconds after the last write the disk says
-that it is clean: a stick pulled out then can be written again here; pulled
-out before, it is read only until `e2fsck`.
+that it is clean; a stick pulled out before that is checked when it is back.
 
 Dates, owners, permissions, second names and symbolic links are told and
 changed (`stat`, `set`, `link`, `symlink`, `readlink`); permissions stop
