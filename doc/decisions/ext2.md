@@ -5,7 +5,8 @@
 - **Date:** 2026-12-24
 - **Status:** steps 1 and 2 (reading, writing) written, no choice of theirs
   here (appendix E.9, `services/ext2/ext2fs.ml`). Step 3, below: accepted
-  by the owner on 2026-12-24, links as in 3.A; not written yet
+  by the owner on 2026-12-24, links as in 3.A; written, on `next` the same
+  day. Step 4 has its own document, `ext2-system-disk.md`
 
 ## The question
 
@@ -143,3 +144,10 @@ operations.
 Enforcing permissions (it wants users first); extended attributes and ACLs
 (kept on the disk, not told); device files and sockets on the disk; dates
 under a second (ext2's own inodes have room, later).
+
+Pipes with a name (FIFOs) neither, for now: `mkfifo` on ext2 is refused
+(`EPERM`), as on FAT; they are tmpfs's, in `/tmp`. An inode would keep only
+the name, and ext2fs would need tmpfs's whole pipe beside it (who waits,
+who left, `poll`). A FIFO Linux left on the disk is listed and can be
+removed, not opened (`EINVAL`). If a program needs one in a home:
+mynos-8byl's issue for it.

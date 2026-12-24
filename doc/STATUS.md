@@ -5260,7 +5260,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   fatfs too; libmynos follows links in the caller's own namespace, pagerd
   checks where one leads; Files, `pkg`, `httpd`, sftp and the walkers do not go
   through one. `ls -l` shows them, `cp -r` and `touch -d` are new in `sh`,
-  `stat`, `ln`, `chmod` in the package utils (1.7, not published).
+  `stat`, `ln`, `chmod` in the package utils (1.7, published the same day).
 - **2026-12-24** — ext2's step 3 (dates, permissions, links) checked: lanes a,
   b, c, k on the three architectures, 190, 190 and 183 checks, ext2's 27 on
   each. One failure, i386's `rfbtest`: `vncd` killed out of memory in the
@@ -5280,6 +5280,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   two suites at once (JOURNAL-next). The whole-system boots of the tests have
   512 MB in place of 256 (mynos-g4hl: vncd does not leak). MyNOX, a Unix
   system as a second image, starts on branch `mynox` (mynos-7wqy).
+- **2026-12-24** — utils 1.7 published (mynos-packages 77d556a, index-2.1
+  only, nothing else changed), on the owner's go. On a 2.1 system older than
+  2026-12-23 `pkg` finds primitives its runtime lacks and tries the sources
+  (JOURNAL-apps).
 - **2026-12-24** — `tools/mtools.sh`: the disk scripts work on a PC without
   mtools too (a build from scratch stopped at its last step there,
   JOURNAL-next).
@@ -5288,3 +5292,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   minutes (an hour here, one at a time); the machines are listed outside the
   repository's files. The first rounds there passed the very same checks as
   here: 499, 501, 527.
+- **2026-12-24** — a contract net's parts spread evenly every time
+  (mynos-0ffz): a machine that declined as busy is asked again before one
+  that has more of the asker's tasks gets another, and a task is counted once
+  in a machine's load. None uneven in 256 rounds, 11 in 160 before.
+- **2026-12-24** — ext2 as the system's disk, by choice (mynos-8byl.4): the
+  owner took the five proposals of `ext2-system-disk.md`. Steps 1 and 2 are
+  on `next`: the guard of `etc/secrets` no longer passed by
+  capitals on FAT or by renaming `etc` (mynos-5nvd, seen in a machine before
+  the fix); and an ext2 disk not left clean is checked and put right by
+  ext2fs itself at its start.

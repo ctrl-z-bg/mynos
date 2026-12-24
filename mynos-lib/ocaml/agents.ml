@@ -334,20 +334,32 @@ let delegate ?(service = "agent") ?max_tokens ?max_cost ?profile ?lease ?depth ?
     delegate_to ?max_tokens ?max_cost ?profile ?lease ?depth ?on_event (name_of service) goal in
   (state, words)
 
-let accept ?(lease = 60.) ?(depth = 0) ?(on_event = fun _ -> ()) machine (o : offer) c =
+(* the tasks this program gave each machine against an offer, not
+   ended yet: counted with the machine's load when it chooses again, so
+   that parts called for together spread (mynos-hhmr.15: they all saw
+   the same loads, and went where the most memory was free). agentd
+   leaves them out of the load it says to this program, so that each is
+   counted once, started or not (mynos-0ffz) *)
+let pending : (string, int) Hashtbl.t = Hashtbl.create 8
+let pending_lock = Mutex.create ()
+
+let given m = Option.value (Hashtbl.find_opt pending m) ~default:0
+
+let count_given m = Mutex.protect pending_lock (fun () -> Hashtbl.replace pending m (given m + 1))
+
+let given_back m =
+  Mutex.protect pending_lock (fun () -> Hashtbl.replace pending m (max 0 (given m - 1)))
+
+(* the task given and followed, by who has counted it *)
+let accept_counted ?(lease = 60.) ?(depth = 0) ?(on_event = fun _ -> ()) machine (o : offer) c =
   let a = connect ~service:(service_of machine) () in
   let id = call a (Accept (o.offer_id, task_of ~max_tokens:c.budget_tokens
                                           ~max_cost:c.budget_cost ~lease ~depth c.need)) in
   follow a id on_event
 
-(* the tasks this program gave each machine against an offer, not
-   ended yet: counted with the machine's load when it chooses again, so
-   that parts called for together spread (mynos-hhmr.15: they all saw
-   the same loads, and went where the most memory was free) *)
-let pending : (string, int) Hashtbl.t = Hashtbl.create 8
-let pending_lock = Mutex.create ()
-
-let given m = Option.value (Hashtbl.find_opt pending m) ~default:0
+let accept ?lease ?depth ?on_event m o c =
+  count_given m;
+  Fun.protect ~finally:(fun () -> given_back m) (fun () -> accept_counted ?lease ?depth ?on_event m o c)
 
 (* the asker's choice among offers: the cheapest for the budget, then
    the least loaded (with what this program gave it already), then the
@@ -368,23 +380,45 @@ let take_best offers =
       | Some (m, _) as x -> Hashtbl.replace pending m (given m + 1); x
       | None -> None)
 
-let given_back m =
-  Mutex.protect pending_lock (fun () -> Hashtbl.replace pending m (max 0 (given m - 1)))
-
 let declines offers =
   String.concat "; " (List.filter_map (fun (m, b) -> match b with
       | Decline why -> Some (m ^ ": " ^ why) | Offer _ -> None) offers)
 
+(* a machine that declined as busy, asked again if the best offer comes
+   from one with more of this program's tasks. A machine holds no more
+   offers than the tasks it may run: of parts called for together the
+   last finds it full of offers for the others, most of them dropped a
+   moment later, and was left with the machine that had the most
+   (mynos-0ffz). Twice at most: it may be busy with others' work *)
+let ask_again c offers =
+  let rec go n offers =
+    let fewer = Mutex.protect pending_lock (fun () ->
+        match choose offers with
+        | None -> []
+        | Some (m, o) ->
+          List.filter_map (fun (x, b) -> match b with
+              | Decline why when String.starts_with ~prefix:"busy" why
+                              && given x < o.load + given m -> Some x
+              | _ -> None) offers) in
+    if n = 0 || fewer = [] then offers
+    else begin
+      Mynos.sleep 0.2;
+      let news = call_for_offers ~among:fewer c in
+      go (n - 1) (List.map (fun (m, b) -> (m, Option.value (List.assoc_opt m news) ~default:b)) offers)
+    end in
+  go 2 offers
+
 let announce ?among ?(sees = false) ?(max_tokens = 20000) ?(max_cost = 0.) ?lease ?depth
     ?(on_event = fun _ -> ()) goal =
   let c = { need = goal; sees; budget_tokens = max_tokens; budget_cost = max_cost } in
-  let offers = call_for_offers ?among c in
+  let offers = ask_again c (call_for_offers ?among c) in
   match take_best offers with
   | None -> failwith ("no offer: " ^ declines offers)
   | Some (m, o) ->
     reject_others ~keep:(m, o.offer_id) offers;
     let state, words, _ =
-      Fun.protect ~finally:(fun () -> given_back m) (fun () -> accept ?lease ?depth ~on_event m o c) in
+      Fun.protect ~finally:(fun () -> given_back m) (fun () ->
+          accept_counted ?lease ?depth ~on_event m o c) in
     (m, state, words)
 
 let stop ?(service = "agent") () =
@@ -408,7 +442,7 @@ let offer_text m (o : offer) =
     (if o.sees_pictures then " (sees)" else "")
     (if o.price > 0. then Printf.sprintf "the budget costs at most %g there" o.price
      else "no price said")
-    o.load o.memory
+    (o.load + Mutex.protect pending_lock (fun () -> given m)) o.memory
 
 let tools ?(depth = 0) ?(left = fun () -> max_int) () =
   (* tokens the tasks handed on used; those still running count for their
@@ -439,7 +473,7 @@ let tools ?(depth = 0) ?(left = fun () -> max_int) () =
     | state -> (Printf.sprintf "%s %s: %s" m (state_name state) words, true) in
   (* a task handed on: followed by a domain of its own (its lease
      renewed), its budget counted meanwhile, its result kept for results *)
-  let in_background m task budget id =
+  let in_background ?(ended_too = fun () -> ()) m task budget id =
     let result = ref None in
     add budget;
     Mutex.protect lock (fun () -> running := !running @ [ (m, task, result) ]);
@@ -448,6 +482,7 @@ let tools ?(depth = 0) ?(left = fun () -> max_int) () =
         let r = match follow (connect ~service:(service_of m) ()) id (fun _ -> ()) with
           | r -> add (- budget); ended m r     (* ended adds what it used *)
           | exception e -> add (- budget); (m ^ ": " ^ error_text e, true) in
+        ended_too ();
         Mutex.protect lock (fun () -> result := Some r; Condition.broadcast ended_note)));
     (Printf.sprintf "%s: task %d handed on (%d tokens); call results to wait for it." m id budget,
      false) in
@@ -539,13 +574,14 @@ let tools ?(depth = 0) ?(left = fun () -> max_int) () =
             else begin
               reject_others ~keep:(m, n) !round;
               round := []; round_call := None;
-              if arg input "wait" = "no" then
+              if arg input "wait" = "no" then begin
+                count_given m;
                 match call (connect ~service:(service_of m) ())
                         (Accept (o.offer_id, task_of ~max_tokens:c.budget_tokens
                                    ~max_cost:c.budget_cost ~depth:(depth + 1) c.need)) with
-                | id -> in_background m c.need c.budget_tokens id
-                | exception e -> (m ^ ": " ^ error_text e, true)
-              else
+                | id -> in_background ~ended_too:(fun () -> given_back m) m c.need c.budget_tokens id
+                | exception e -> given_back m; (m ^ ": " ^ error_text e, true)
+              end else
               match accept ~depth:(depth + 1) ~on_event:(fun e -> watch m e emit) m o c with
               | r -> ended m r
               | exception e -> (m ^ ": " ^ error_text e, true)
