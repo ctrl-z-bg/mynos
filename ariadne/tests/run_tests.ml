@@ -339,7 +339,7 @@ let sources () =
      element inherits by "inherit", a class changed with it, a rule that
      reads the style attribute *)
   (let html = {|<div id=r><p class=k><i class=k>c</i></p><section><p>a<b>b</b></p><p class=k><i class=k>c</i></p></section><ul><li>d</li><li>e</li></ul></div>|} in
-   let run name sheet steps =
+   let run ?(html = html) name sheet steps =
      let doc = Html.parse html in
      let css = Style.number (Style.parse_sheet_unnumbered sheet) in
      let t = Dom_api.create doc in
@@ -417,6 +417,25 @@ let sources () =
    run "a class shows a hidden subtree, subjects in it" ("section{display:none} .deep section{display:block} .deep section i{padding:3px} " ^ sheet)
      [ ([ ("class", "deep") ], 20); ([ ("class", "") ], 20); ([ ("class", "deep") ], 20) ];
    run "a class, subjects by type and class" (".on li{padding:5px} .on .k{margin-top:2px} " ^ sheet) (on "on");
+   (* (an attribute before + or ~: the later siblings the rules reach,
+      the k-th next or any; their subtrees, or the siblings alone, those
+      the rules' subjects may be; Selector.sibling_where. Gmail's had all
+      later siblings and their subtrees rechecked, none changed) *)
+   let html = {|<div id=r><p>in</p></div><p class=k>a<b>b</b></p><ul><li>d</li><li>e</li></ul><p>c<b>c</b></p><section><p class=k>q<i class=k>i</i></p><ul><li>f</li></ul></section>|} in
+   let k = [ ([ ("data-k", "a") ], 20); ([ ("data-k", "") ], 20) ] in
+   let k_most n = [ ([ ("data-k", "a") ], n); ([ ("data-k", "") ], n) ] in
+   run ~html "an attribute, the next sibling" ("[data-k] + p{padding:3px} " ^ sheet) (k_most 2);
+   run ~html "an attribute, the next sibling's inherited value" ("[data-k] + p{color:red} " ^ sheet) (k_most 4);
+   run ~html "an attribute, any later sibling" ("[data-k] ~ p{color:red} " ^ sheet) (k_most 6);
+   run ~html "an attribute, the second next sibling" ("[data-k] + p + ul{margin:2px} " ^ sheet) (k_most 3);
+   run ~html "an attribute, the second next sibling's subtree" ("[data-k] + * + ul li{color:blue} " ^ sheet) (k_most 4);
+   run ~html "an attribute, later siblings' subtrees" ("[data-k] ~ section p{padding:4px} [data-k] ~ section i{color:red} " ^ sheet) k;
+   run ~html "an attribute, the next sibling's ::before" ("[data-k] + p::before{content:'x'} " ^ sheet) (k_most 1);
+   run ~html "an attribute, any later sibling of any kind" ("[data-k] ~ *{margin-top:1px} " ^ sheet) (k_most 4);
+   run ~html "an attribute, the next sibling and later subtrees" ("[data-k] + p{padding:3px} [data-k] ~ section li{color:red} " ^ sheet) k;
+   run ~html "an attribute, a sibling within :is()" (":is([data-k] + p) b{padding:1px} " ^ sheet) k;
+   run ~html "an attribute, a sibling within :not()" ("section:not([data-k] ~ *) p{padding:1px} " ^ sheet) k;
+   run ~html "a class, a sibling after a sibling" (".on ~ ul + p{padding:2px} " ^ sheet) [ ([ ("class", "on") ], 20); ([ ("class", "") ], 20) ];
    run "an id, its subjects" ("#x p{padding:5px;color:red} " ^ sheet) [ ([ ("id", "x") ], 20); ([ ("id", "y") ], 20) ];
    run "an attribute, its subjects" ("[data-k=a] .k{padding:5px} [data-k=b] i{color:red} " ^ sheet)
      [ ([ ("data-k", "a") ], 20); ([ ("data-k", "b") ], 20); ([ ("data-k", "") ], 20) ]);
