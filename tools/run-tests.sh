@@ -81,6 +81,14 @@ with open(sys.argv[1], "wb") as f:
 import sys
 d = open(sys.argv[1], "rb").read()
 print(d[1000 * 512:1000 * 512 + 16].decode("latin-1"))' "$tmp/disk.img")
+    # and on a disk whose sector 1000 cannot be written: the driver says so
+    # (a refused write was taken for done, mynos-mii0)
+    printf '[inject-error]\nevent = "write_aio"\nerrno = "5"\nonce = "off"\nsector = "1000"\n' > "$tmp/bad-sector"
+    BLKDEBUG=$tmp/bad-sector DISK=$tmp/disk.img MEM=64 timeout "${WAIT:-10}" tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        tests/storage/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/log9b" || true
+    grep -a '^ata: write: ' "$tmp/log9b" | sed 's/^/storage: refused: /' >> "$part"
 fi
 }
 
@@ -1144,6 +1152,7 @@ fi
 if [ -f tests/storage/ramdisk.dsk ]; then
     expect "ata: disk of 2048 sectors"
     expect "storage: all checks passed"
+    expect "storage: refused: ata: write: error"          # a sector that cannot be written (mynos-mii0)
     if [ "$disk_written" = "WRITTEN BY MYNOS" ]; then
         echo "ok    the disk image holds what MyNOS wrote"
     else

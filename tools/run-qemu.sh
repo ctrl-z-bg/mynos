@@ -17,6 +17,8 @@
 #   CPU      QEMU's processor (default qemu32 with RDRAND and RDSEED, which
 #            seed the kernel's random numbers)
 #   DISK     a raw disk image, attached as the first IDE disk
+#   BLKDEBUG if set, DISK through QEMU's blkdebug: a file that says which of
+#            its requests fail, or empty: those the monitor holds (qemu-io)
 #   NET      if set, an NE2000 card (I/O 0x300) on QEMU's user network:
 #            MyNOS gets 10.0.2.15 by DHCP, the host is 10.0.2.2
 #   HTTP     with NET, a host port forwarded to MyNOS's port 80 (httpd)
@@ -61,7 +63,7 @@ esac
 set -- -kernel "$kernel" ${modules:+-initrd "$modules"} -m "${MEM:-32}" \
     -cpu "${CPU:-qemu32,+rdrand,+rdseed}" \
     ${VERBOSE:+-append verbose} ${KVM:+-accel kvm} \
-    ${DISK:+-drive file=$DISK,format=raw,if=ide,index=0} \
+    ${DISK:+-drive file=${BLKDEBUG+blkdebug:$BLKDEBUG:}$DISK,format=raw,if=ide,index=0} \
     ${NET:+-netdev user,id=n0${HTTP:+,hostfwd=tcp:127.0.0.1:$HTTP-:80}${UDP:+,hostfwd=udp::$UDP-:$UDP}} \
     ${NET:+-device ne2k_isa,netdev=n0,iobase=0x300,irq=9} $audio "$@"
 

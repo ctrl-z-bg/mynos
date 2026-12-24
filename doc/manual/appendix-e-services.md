@@ -322,6 +322,11 @@ The driver of the first ATA disk (`services/ata/ata.ml`, OCaml, a
 | 2 | `write` | `(lba:I,bytes:S)`, whole sectors, up to 32 | `U` | |
 | 3 | `flush` | `U`: the drive's cache to the disk | `U` | |
 
+A request that the drive refuses, or does not finish in 30 seconds, is asked
+again twice, after a reset of the drive; then it fails (`I/O error`, and a
+line in the log). The wait is by the clock: under QEMU the drive is a file of
+the host's, and a busy host keeps a write for many seconds.
+
 The disk is the master of the primary channel (ports `0x1F0`–`0x1F7`,
 `0x3F6`), addressed with 28-bit LBA, in PIO mode. The driver turns the
 controller's interrupts off and polls the status register: in PIO it

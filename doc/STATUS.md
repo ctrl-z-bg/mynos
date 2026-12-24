@@ -2073,3 +2073,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   into `v1.x`, which takes system fixes only; `v1.x` is merged into
   `tutorial` instead), saying to switch to that branch first
   (mynos-eq6p).
+- **2026-12-24** — `ata` looks at the outcome of every write (a refused one
+  was taken for done), waits for a slow drive 30 s by the clock, resets it and
+  asks again (mynos-mii0). Lane a: a disk with a sector that cannot be
+  written.
