@@ -8,7 +8,11 @@
 
    Keys: Space plays and stops; Ctrl+Z undo, Ctrl+Y redo; Ctrl+X, Ctrl+C,
    Ctrl+V cut, copy, paste (at the playhead); Delete; S splits at the
-   playhead; F finds the songs; Home to the start. *)
+   playhead; F finds the songs; Home to the start.
+   Zoom: time, Ctrl+wheel (at the pointer), + and - (at the playhead), Z
+   the selection, 0 all; amplitude, Shift+wheel, Up and Down; the tracks'
+   height, [ and ]. The wheel scrolls, as the scroll bar. Esc: no
+   selection. *)
 
 open Edit
 
@@ -111,7 +115,9 @@ let header_w = 170
 let transport_h = 44
 let ruler_h = 22
 let regions_h = 22
-let track_h = 84
+let track_h_r = ref 84                (* the tracks' height: [ and ] *)
+let amp = ref 1.                      (* the waveforms' vertical zoom: Shift+wheel, Up, Down *)
+let scroll_h = 12                     (* the scroll bar under the tracks *)
 let status_h = 20
 let mixer_h = 250
 let strip_w = 92
@@ -167,6 +173,25 @@ let slider (ui : Gui.ui) x y w ~lo ~hi ~centre v =
 let db_of g = if g <= 0. then neg_infinity else 20. *. log10 g
 let gain_of_db d = 10. ** (d /. 20.)
 
+let frame_at st x = st.first + int_of_float (float (x - header_w) *. st.zoom)
+let x_of st f = header_w + int_of_float (float (f - st.first) /. st.zoom)
+
+(* time zoomed by [k] (below 1: in), the frame [anchor] staying at its
+   pixel *)
+let zoom_by st k anchor =
+  let ax = x_of st anchor in
+  st.zoom <- Float.max 0.5 (Float.min 1e6 (st.zoom *. k));
+  st.first <- max 0 (anchor - int_of_float (float (ax - header_w) *. st.zoom))
+
+let zoom_to st w a b =
+  if b > a then begin
+    st.zoom <- Float.max 0.5 (float (b - a) /. float (max 100 (w - header_w - 20)));
+    st.first <- max 0 (a - int_of_float (10. *. st.zoom))
+  end
+
+let amp_by k = amp := Float.max 0.25 (Float.min 64. (!amp *. k))
+let height_by d = track_h_r := max 48 (min 320 (!track_h_r + d))
+
 (* ---- the transport, at the bottom ---- *)
 let draw_transport ui st =
   let g = ui.Gui.g and w = Gui.width ui and y = transport_y ui in
@@ -186,12 +211,15 @@ let draw_transport ui st =
    | None -> ());
   let zx = w - 130 in
   text ~c:c_dim g (zx - 46) (by + 7) "Zoom";
-  if button ui zx by 30 bh "-" then st.zoom <- Float.min 1e6 (st.zoom *. 2.);
-  if button ui (zx + 34) by 30 bh "+" then st.zoom <- Float.max 1. (st.zoom /. 2.);
-  if button ui (zx + 68) by 52 bh "Fit" then begin
-    let len = max 1 (length p) in
-    st.zoom <- float len /. float (max 100 (w - header_w - 20)); st.first <- 0
-  end
+  if button ui zx by 30 bh "-" then zoom_by st 2. st.playhead;
+  if button ui (zx + 34) by 30 bh "+" then zoom_by st 0.5 st.playhead;
+  if button ui (zx + 68) by 52 bh "Fit" then zoom_to st w 0 (max 1 (length p));
+  let ax = zx - 196 in
+  text ~c:c_dim g ax (by + 7) "Amp";
+  if button ui (ax + 34) by 30 bh "-" then amp_by 0.5;
+  if button ui (ax + 68) by 30 bh "+" then amp_by 2.;
+  let at = if !amp >= 1. then Printf.sprintf "x%g" !amp else Printf.sprintf "/%g" (1. /. !amp) in
+  text ~bold:true g (ax + 104) (by + 7) at
 
 (* a level meter, vertical: [v] linear, -60 to 0 dB, its colours by level *)
 let vmeter (g : Gfx.t) x y h v =
@@ -287,8 +315,6 @@ let draw_mixer ui st =
   text ~bold:true g (lx + 84) (ly + 106) (fmt pk)
 
 (* ---- the ruler and the regions ---- *)
-let frame_at st x = st.first + int_of_float (float (x - header_w) *. st.zoom)
-let x_of st f = header_w + int_of_float (float (f - st.first) /. st.zoom)
 
 let draw_ruler ui st =
   let g = ui.Gui.g and w = Gui.width ui and y = timeline_y () in
@@ -338,7 +364,7 @@ let draw_waveform g st (src : source) (c : clip) x0 x1 top h selected_cols =
     if sel then Gfx.fill g x top 1 h c_clip_sel;
     for ch = 0 to chans - 1 do
       let lo, hi = Peaks.range src.peaks ch a (max b (a + 1)) in
-      let lo = lo *. c.gain and hi = hi *. c.gain in
+      let lo = lo *. c.gain *. !amp and hi = hi *. c.gain *. !amp in
       let mid = top + ch * lane_h + lane_h / 2 and half = float (lane_h / 2 - 1) in
       let clampf v = Float.max (-1.) (Float.min 1. v) in
       let y0 = mid - int_of_float (clampf hi *. half) and y1 = mid - int_of_float (clampf lo *. half) in
@@ -351,29 +377,29 @@ let draw_tracks ui st =
   let g = ui.Gui.g and w = Gui.width ui and hgt = Gui.height ui in
   let p = project st in
   let y0 = tracks_y () in
-  let bottom = transport_y ui in
+  let bottom = transport_y ui - scroll_h in
   ignore hgt;
   let hist = ref st.hist in
   List.iteri (fun i tr ->
-      let y = y0 + i * track_h in
-      if y + track_h <= bottom then begin
-        Gfx.fill g header_w y (w - header_w) track_h (if i mod 2 = 0 then c_lane else c_lane_alt);
+      let y = y0 + i * !track_h_r in
+      if y + !track_h_r <= bottom then begin
+        Gfx.fill g header_w y (w - header_w) !track_h_r (if i mod 2 = 0 then c_lane else c_lane_alt);
         (* its header *)
-        Gfx.fill g 0 y header_w track_h c_panel;
-        Gfx.fill g (header_w - 1) y 1 track_h c_line;
-        Gfx.fill g 0 (y + track_h - 1) w 1 c_line;
-        Gfx.with_clip 0 y (header_w - 8) track_h (fun () -> text ~bold:true g 10 (y + 8) tr.name);
+        Gfx.fill g 0 y header_w !track_h_r c_panel;
+        Gfx.fill g (header_w - 1) y 1 !track_h_r c_line;
+        Gfx.fill g 0 (y + !track_h_r - 1) w 1 c_line;
+        Gfx.with_clip 0 y (header_w - 8) !track_h_r (fun () -> text ~bold:true g 10 (y + 8) tr.name);
         let set p' = hist := apply !hist p' in
         if button ~on:tr.mute ~on_colour:c_mute ui 10 (y + 32) 26 22 "M" then set (toggle_mute (!hist).now tr.tid);
         if button ~on:tr.solo ~on_colour:c_solo ui 40 (y + 32) 26 22 "S" then set (toggle_solo (!hist).now tr.tid);
         let d = db_of tr.volume in
         text ~c:c_dim g 74 (y + 36) (if d = neg_infinity then "-inf" else Printf.sprintf "%+.1f dB" d);
         (* its clips *)
-        Gfx.with_clip header_w y (w - header_w) (track_h - 1) (fun () ->
+        Gfx.with_clip header_w y (w - header_w) (!track_h_r - 1) (fun () ->
             List.iter (fun c ->
                 let x0 = max header_w (x_of st c.at) and x1 = min w (x_of st (clip_end c)) in
                 if x1 > x0 then begin
-                  let top = y + 3 and h = track_h - 7 in
+                  let top = y + 3 and h = !track_h_r - 7 in
                   Gfx.fill g x0 top (x1 - x0) h c_clip;
                   Gfx.fill g x0 top (x1 - x0) 14 c_clip_head;
                   (match Hashtbl.find_opt st.sources c.source with
@@ -393,10 +419,10 @@ let draw_tracks ui st =
   (* selecting: a drag across the tracks *)
   let n = List.length p.tracks in
   let px, py = ui.press in
-  let in_tracks x y = x >= header_w && y >= y0 && y < y0 + n * track_h in
+  let in_tracks x y = x >= header_w && y >= y0 && y < y0 + n * !track_h_r in
   if ui.buttons land 1 <> 0 && in_tracks px py then begin
     let a = max 0 (frame_at st px) and b = max 0 (frame_at st ui.mx) in
-    let t0 = (py - y0) / track_h and t1 = max 0 (min (n - 1) ((ui.my - y0) / track_h)) in
+    let t0 = (py - y0) / !track_h_r and t1 = max 0 (min (n - 1) ((ui.my - y0) / !track_h_r)) in
     let lo = min t0 t1 and hi = max t0 t1 in
     st.sel <- Some (min a b, max a b);
     st.sel_tracks <- List.filteri (fun i _ -> i >= lo && i <= hi) p.tracks |> List.map (fun t -> t.tid);
@@ -405,7 +431,20 @@ let draw_tracks ui st =
   (match st.sel with Some (a, b) when b - a < 2 -> st.sel <- None | _ -> ());
   (* the playhead *)
   let x = x_of st st.playhead in
-  if x >= header_w && x < w then Gfx.fill g x (timeline_y ()) 1 (bottom - timeline_y ()) c_play
+  if x >= header_w && x < w then Gfx.fill g x (timeline_y ()) 1 (bottom - timeline_y ()) c_play;
+  (* the scroll bar: the whole project, the part seen; dragged *)
+  let sy = bottom and sw = w - header_w in
+  Gfx.fill g 0 sy w scroll_h c_panel;
+  Gfx.fill g header_w (sy + 3) sw (scroll_h - 6) c_bg;
+  let total = max 1 (max (length p) (frame_at st w)) in
+  let seen = frame_at st w - st.first in
+  let tx = header_w + int_of_float (float st.first /. float total *. float sw) in
+  let tw = max 16 (int_of_float (float seen /. float total *. float sw)) in
+  Gfx.fill g tx (sy + 2) tw (scroll_h - 4) c_panel_hi;
+  Gfx.rect g tx (sy + 2) tw (scroll_h - 4) c_dim;
+  let px0, py0 = ui.press in
+  if ui.buttons land 1 <> 0 && py0 >= sy && py0 < sy + scroll_h && px0 >= header_w then
+    st.first <- max 0 (int_of_float (float (ui.mx - header_w - tw / 2) /. float sw *. float total))
 
 let draw_status ui st =
   let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
@@ -607,7 +646,7 @@ let export_regions st =
 let menus = [ ("File", [ "Open audio..."; "Render selection"; "Export regions"; "Quit" ]);
               ("Edit", [ "Undo  Ctrl+Z"; "Redo  Ctrl+Y"; "Cut  Ctrl+X"; "Copy  Ctrl+C"; "Paste  Ctrl+V"; "Delete"; "Split at playhead  S" ]);
               ("Regions", [ "Find songs"; "Region from selection"; "Clear regions" ]);
-              ("View", [ "Zoom in"; "Zoom out"; "Zoom to fit" ]) ]
+              ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  [" ]) ]
 
 let fit ui st =
   st.zoom <- float (max 1 (length (project st))) /. float (max 100 (Gui.width ui - header_w - 20)); st.first <- 0
@@ -647,11 +686,9 @@ let () =
        | _ -> ());
       if ui.wheel <> 0 then begin
         let shift, ctrl = Gui.modifiers ui in
-        if ctrl || shift then begin
-          let anchor = frame_at st ui.mx in
-          st.zoom <- (if ui.wheel < 0 then Float.max 1. (st.zoom /. 1.25) else Float.min 1e6 (st.zoom *. 1.25));
-          st.first <- max 0 (anchor - int_of_float (float (ui.mx - header_w) *. st.zoom))
-        end else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
+        if ctrl then zoom_by st (if ui.wheel < 0 then 0.8 else 1.25) (frame_at st (max header_w ui.mx))
+        else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
+        else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
       if not (Gui.menu_bar_open 1) then
         List.iter (function
@@ -664,6 +701,15 @@ let () =
             | "\027[3~" | "\127" | "\b" -> delete_sel st
             | "s" | "S" -> split_here st
             | "f" | "F" -> find_songs st
+            | "+" | "=" -> zoom_by st 0.5 st.playhead
+            | "-" | "_" -> zoom_by st 2. st.playhead
+            | "0" -> zoom_to st (Gui.width ui) 0 (max 1 (length (project st)))
+            | "z" | "Z" -> (match st.sel with Some (a, b) -> zoom_to st (Gui.width ui) a b | None -> ())
+            | "\027[A" -> amp_by 2.
+            | "\027[B" -> amp_by 0.5
+            | "\027" -> st.sel <- None; st.sel_tracks <- []
+            | "]" -> height_by 16
+            | "[" -> height_by (-16)
             | "\027[H" -> stop_play st; st.playhead <- 0
             | _ -> ()) ui.keys;
       draw_ruler ui st;
@@ -698,8 +744,13 @@ let () =
           | Some (a, b) -> edit st (fun p -> fst (add_region p ~name:(Printf.sprintf "Region %d" (List.length p.regions + 1)) a b))
           | None -> st.status <- "Select a range first")
        | Some (2, 2) -> edit st (fun p -> { p with regions = [] })
-       | Some (3, 0) -> st.zoom <- Float.max 1. (st.zoom /. 2.)
-       | Some (3, 1) -> st.zoom <- Float.min 1e6 (st.zoom *. 2.)
+       | Some (3, 0) -> zoom_by st 0.5 st.playhead
+       | Some (3, 1) -> zoom_by st 2. st.playhead
        | Some (3, 2) -> fit ui st
+       | Some (3, 3) -> (match st.sel with Some (a, b) -> zoom_to st (Gui.width ui) a b | None -> st.status <- "Select a range first")
+       | Some (3, 4) -> amp_by 2.
+       | Some (3, 5) -> amp_by 0.5
+       | Some (3, 6) -> height_by 16
+       | Some (3, 7) -> height_by (-16)
        | Some (_, _) | None -> ());
       st)
