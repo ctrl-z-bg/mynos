@@ -4,7 +4,7 @@ partition it started from (/boot), as a card for a Raspberry Pi has them
 (doc/decisions/ext2-system-disk.md, step 3). Commands typed in its shell; the
 power cut while it writes; started again.
 Lines "ext2: system: ... ok" or "FAIL". ARCH: as tools/run-qemu.sh."""
-import os, re, shutil, signal, subprocess, sys, tempfile, time
+import os, re, shutil, signal, struct, subprocess, sys, tempfile, time
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here)); os.chdir(root)
 os.environ["PATH"] += ":/usr/sbin:/sbin"
 D = os.environ.get("KEEPDIR") or tempfile.mkdtemp(); os.makedirs(D, exist_ok=True)
@@ -23,7 +23,11 @@ def disk():
     shutil.copy("tests/mounts/fsdirect.byte", r + "/home/user/fsdirect.byte")
     img = D + "/disk.img"
     with open(img, "wb") as f: f.truncate((2048 + FAT + EXT2) * 512)
-    run("sfdisk", "-q", img, input=("label: dos\nstart=2048, size=%d, type=c\nstart=%d, type=83\n" % (FAT, 2048 + FAT)).encode())
+    # (the MBR by hand: the tests' container has no sfdisk)
+    mbr = bytearray(512); mbr[510:512] = b"\x55\xaa"
+    for n, (kind, at, size) in enumerate(((0x0C, 2048, FAT), (0x83, 2048 + FAT, EXT2))):
+        mbr[446 + 16 * n:462 + 16 * n] = bytes([0, 254, 255, 255, kind, 254, 255, 255]) + struct.pack("<II", at, size)
+    with open(img, "r+b") as f: f.write(mbr)
     run("mkfs.fat", "-C", "-F", "16", "-n", "BOOT", D + "/boot.img", str(FAT // 2))
     open(D + "/wifi.env", "w").write("WIFI_SSID=probe\n"); open(D + "/config.txt", "w").write("gpu_mem=64\n")
     run("mcopy", "-i", D + "/boot.img", D + "/wifi.env", D + "/config.txt", "::")
