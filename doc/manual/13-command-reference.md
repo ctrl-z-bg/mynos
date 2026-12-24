@@ -191,8 +191,10 @@ that task, and the words after it are a note for the agent's model;
 `approve -w` shows each question as it comes and reads the answer (and a
 note) from the keyboard. `approvals` is the same in a window, with
 buttons. `httpd` serves them as a page, `/approvals`, once
-`/etc/secrets/approvals.key` holds a key. `-s` names another service: another
-machine's, imported through the IPC bridge (`approve -s pc/approvals`,
+`/etc/secrets/approvals.key` holds a key. An answer is refused (`denied: only
+a person answers`) when another program ran `approve`: an agent, a script's
+interpreter other than `sh`, an editor's shell. `-s` names another service:
+another machine's, imported through the IPC bridge (`approve -s pc/approvals`,
 or `agent -a pc/approvals` on the machine that asks). **See also**
 AGENT, IPC; chapter 12, 12.6.
 

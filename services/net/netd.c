@@ -12,7 +12,8 @@
 /*
  * netd: the network service. The TCP/IP stack is lwIP (third_party/lwip),
  * the card a virtio one (vnet.c), a Raspberry Pi 4's GENET (genet.c; a Pi
- * 5's GEM, gem.c, through the same calls), its Wi-Fi when no cable has a link at the start (wifinet.c: wifid's frames
+ * 5's GEM, gem.c, through the same calls), a PC's Realtek RTL8111/8168
+ * (rtl8168.c, polled), its Wi-Fi when no cable has a link at the start (wifinet.c: wifid's frames
  * over IPC; a cable plugged in later is taken while the Wi-Fi is not
  * connected) or an NE2000 (ne2k.c), all in this process: a frame is a function
  * call, not an IPC exchange. Programs talk to it over typed IPC, protocol
@@ -70,6 +71,7 @@
 #include "ne2k.h"
 #include "vnet.h"
 #include "genet.h"
+#include "rtl8168.h"
 #include "wifinet.h"
 #include "wg.h"
 
@@ -178,19 +180,21 @@ static const char * err_text(err_t e) {
 static struct netif netif;
 static unsigned char mac[6];
 
-/* the card: a virtio one if there is one, else a Pi 4's GENET, else the
-   NE2000 */
-enum { NE2K, VIRTIO, GENET, WIFI };
+/* the card: a virtio one if there is one, else a Pi 4's GENET, else a
+   PC's RTL8168, else the NE2000 */
+enum { NE2K, VIRTIO, GENET, WIFI, RTL };
 static int usbnet;                /* WIFI's link is a USB adapter's (ucdcd) */
 static int card = NE2K;
 static int card_send(const void * frame, unsigned int len) {
   return card == VIRTIO ? vnet_send(frame, len) :
          card == GENET ? genet_send(frame, len) :
+         card == RTL ? rtl_send(frame, len) :
          card == WIFI ? wifi_send(frame, len) : ne2k_send(frame, len);
 }
 static int card_recv(void * buf) {
   return card == VIRTIO ? vnet_recv(buf) :
          card == GENET ? genet_recv(buf) :
+         card == RTL ? rtl_recv(buf) :
          card == WIFI ? wifi_recv(buf) : ne2k_recv(buf);
 }
 
@@ -244,7 +248,7 @@ static void status_changed(struct netif * n) {
 static void check_address(void) {
   ip4_addr_t a, m, g, d;
   if (ready || sys_now() - started < DHCP_WAIT) return;
-  if (card == GENET || card == WIFI) return;   /* a real network: DHCP goes on trying */
+  if (card == GENET || card == WIFI || card == RTL) return;   /* a real network: DHCP goes on trying */
   mynos_log("netd: no DHCP answer, using 10.0.2.15\n");
   dhcp_release_and_stop(&netif);
   IP4_ADDR(&a, 10, 0, 2, 15);
@@ -345,10 +349,11 @@ static void check_wifi(void) {
   seen = up;
 }
 
-/* the GENET found at the start without a cable's link, the Wi-Fi taken
-   instead: its MAC address and interrupt line, for later */
-static int genet_ok, genet_irq;
-static unsigned char genet_mac[6];
+/* the GENET (or a PC's RTL8168) found at the start without a cable's
+   link, the Wi-Fi taken instead: its MAC address and interrupt line, for
+   later */
+static int genet_ok, genet_irq, rtl_ok;
+static unsigned char genet_mac[6], rtl_mac[6];
 static void * irq_thread(void * arg);
 static void * poll_thread(void * arg);
 
@@ -360,8 +365,25 @@ static void check_cable(void) {
   static u32_t last;
   pthread_t t;
   int n, sem;
-  if (card != WIFI || !genet_ok || wifi_link(&n) == 1 || sys_now() - last < 1000) return;
+  if (card != WIFI || !(genet_ok || rtl_ok) || wifi_link(&n) == 1 || sys_now() - last < 1000) return;
   last = sys_now();
+  if (rtl_ok) {                             /* (a PC's: polled) */
+    if (!rtl_check()) return;
+    card = RTL;
+    memcpy(mac, rtl_mac, 6);
+    memcpy(netif.hwaddr, rtl_mac, 6);
+    etharp_cleanup_netif(&netif);
+    netif_set_link_up(&netif);
+    mynos_log("netd: a cable's link: the Ethernet (RTL8168) from now on, %02x:%02x:%02x:xx:xx:xx\n",
+              mac[0], mac[1], mac[2]);
+    pthread_create(&t, NULL, poll_thread, NULL);
+    if (!fixed_on) {
+      new_network = 1;
+      netif_set_addr(&netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
+      dhcp_start(&netif);
+    }
+    return;
+  }
   if (!genet_check_link()) return;
   card = GENET;
   memcpy(mac, genet_mac, 6);
@@ -383,6 +405,19 @@ static void check_cable(void) {
     netif_set_addr(&netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
     dhcp_start(&netif);
   }
+}
+
+/* lwIP's thread: the RTL8168's link and state, every half second
+   (rtl8168.c's rtl_check); the link to lwIP: up, DHCP asked again (its
+   own doing: dhcp_network_changed) */
+static void check_rtl(void) {
+  static u32_t last;
+  int up;
+  if (card != RTL || sys_now() - last < 500) return;
+  last = sys_now();
+  up = rtl_check();
+  if (up && !netif_is_link_up(&netif)) netif_set_link_up(&netif);
+  else if (!up && netif_is_link_up(&netif)) netif_set_link_down(&netif);
 }
 
 /* lwIP's thread: the fixed address, if it changed */
@@ -889,11 +924,11 @@ static void do_config(int ch) {
 
 /* interface (15): the card, its link (the top bar's network icon) */
 static void do_interface(int ch) {
-  static const char * names[] = { "ne2k", "virtio", "genet", "wifi", "usb" };
+  static const char * names[] = { "ne2k", "virtio", "genet", "wifi", "rtl8168", "usb" };
   wire_writer w;
   wire_writer_init(&w);
   wire_reply_ok(&w);
-  wire_put_cstring(&w, names[card == WIFI && usbnet ? 4 : card]);
+  wire_put_cstring(&w, names[card == WIFI && usbnet ? 5 : card]);
   wire_put_int(&w, netif_is_link_up(&netif) ? 1 : 0);
   send_reply(ch, &w);
 }
@@ -1610,7 +1645,7 @@ static const wire_request_doc requests[] = {
     "timeout_ms (0: at once, negative: no limit): each one's flags, those "
     "and 4 the peer closed, 8 failed, 16 not a socket of ours." },
   { 1, "interface", "U", "(card:S,link:I)",
-    "The card netd drives (ne2k, virtio, genet or wifi) and whether its link is up (1)." },
+    "The card netd drives (ne2k, virtio, genet, rtl8168 or wifi) and whether its link is up (1)." },
   { 0, "shutdown", "socket:I", "U",
     "Send no more on a TCP socket: the peer gets the end after the data "
     "already sent; recv goes on until its end. Not on TLS." },
@@ -1752,13 +1787,14 @@ static void * irq_thread(void * arg) {
   return NULL;
 }
 
-/* a card without an interrupt (a Pi 5's GEM, its frames polled: 1 ms
-   while they come, then 5 ms): wake the main loop when a frame waits */
+/* a card without an interrupt (a Pi 5's GEM, a PC's RTL8168, its frames
+   polled: 1 ms while they come, then 5 ms): wake the main loop when a
+   frame waits */
 static void * poll_thread(void * arg) {
   int idle = 0;
   (void)arg;
   for (;;) {
-    if (genet_pending()) {
+    if (card == RTL ? rtl_pending() : genet_pending()) {
       idle = 0;
       pthread_mutex_lock(&lock);
       interrupted = 1;
@@ -1808,7 +1844,8 @@ static void * listener(void * arg) {
    3165), 1; an Atheros AR9003 (athd's, mynos-u03m: the AR9485 and the
    others ath9k's pci.c lists), 2; an Atheros AR5212-family PCI Express
    one (ath5kd's, mynos-4gob: the AR5007EG, 168c:001c, and the AR2417), 3;
-   its frames over IPC as wifid's on a Pi */
+   a Ralink RT5390 or RT3290 (rt2860d's, mynos-9a4o: the ASUS X501U's),
+   4; its frames over IPC as wifid's on a Pi */
 static int pc_wifi_card(void) {
 #if defined(__x86_64__) || defined(__i386__)
   int bus, dev, fn;
@@ -1821,6 +1858,9 @@ static int pc_wifi_card(void) {
         if ((id & 0xFFFF) == 0x168C && ((id >> 16) == 0x0030 || (id >> 16) == 0x0032 || (id >> 16) == 0x0033 ||
                                         (id >> 16) == 0x0034 || (id >> 16) == 0x0036 || (id >> 16) == 0x0037)) return 2;
         if ((id & 0xFFFF) == 0x168C && ((id >> 16) == 0x001c || (id >> 16) == 0x001d)) return 3;
+        if ((id & 0xFFFF) == 0x1814 && ((id >> 16) == 0x5390 || (id >> 16) == 0x5392 || (id >> 16) == 0x539a ||
+                                        (id >> 16) == 0x539b || (id >> 16) == 0x539f || (id >> 16) == 0x5360 ||
+                                        (id >> 16) == 0x5362 || (id >> 16) == 0x3290)) return 4;
         if (fn == 0 && !((pci_read32(bus, dev, 0, 12) >> 16) & 0x80)) break;
       }
 #endif
@@ -1851,10 +1891,22 @@ int main(void) {
     irq = genet_irq;
     mynos_log("netd: the Pi's Ethernet, %02x:%02x:%02x:%02x:%02x:%02x\n",
               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  } else if ((rtl_ok = rtl_init(rtl_mac) == 0) && (!registered || rtl_wait_link(4000))) {
+    /* a PC's RTL8168: taken at once, or, with a Wi-Fi beside it, if its
+       link comes in 4 s (autonegotiation: some 3 s) */
+    card = RTL;
+    memcpy(mac, rtl_mac, 6);
+    mynos_log("netd: Realtek RTL8168 Ethernet (polled), %02x:%02x:%02x:xx:xx:xx\n", mac[0], mac[1], mac[2]);
   } else if (registered && wifi_init(mac, 90, card_wake) == 0) {
-    card = WIFI;                  /* (no cable's link: the Wi-Fi, wifid's; a PC's, iwmd's, athd's or ath5kd's) */
-    mynos_log("netd: Wi-Fi (%s), %02x:%02x:%02x:%02x:%02x:%02x\n", pc_wifi == 3 ? "ath5kd" : pc_wifi == 2 ? "athd" : pc_wifi ? "iwmd" : "wifid",
-              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    card = WIFI;                  /* (no cable's link: the Wi-Fi, wifid's; a PC's, iwmd's, athd's, ath5kd's or rt2860d's) */
+    /* (the address by its maker's part only: the drivers' logging rule,
+       a hardware round's log goes onto the stick) */
+    mynos_log("netd: Wi-Fi (%s), %02x:%02x:%02x:xx:xx:xx\n", pc_wifi == 4 ? "rt2860d" : pc_wifi == 3 ? "ath5kd" : pc_wifi == 2 ? "athd" : pc_wifi ? "iwmd" : "wifid",
+              mac[0], mac[1], mac[2]);
+  } else if (rtl_ok) {            /* (an RTL8168 without a link, and no Wi-Fi after all) */
+    card = RTL;
+    memcpy(mac, rtl_mac, 6);
+    mynos_log("netd: Realtek RTL8168 Ethernet (polled), %02x:%02x:%02x:xx:xx:xx\n", mac[0], mac[1], mac[2]);
   } else if (ne2k_init(NE2K_IOBASE, mac) < 0) {
     /* a USB Ethernet adapter (ucdcd, its frames over IPC as wifid's: a
        PC without a card of its own, mynos-gx3x.3): if there is USB (usbd
@@ -1863,7 +1915,7 @@ int main(void) {
     for (i = 0; i < 50 && (usb = mynos_registryLookUp("usb")) < 0; i++) mynos_sleep(100000);
     wifi_services("usbnet", "usbnetrx");
     if (usb < 0 || wifi_init(mac, 20, card_wake) < 0) {
-      mynos_log("netd: no network card (virtio, NE2000 at 0x%x, a USB adapter)\n", NE2K_IOBASE);
+      mynos_log("netd: no network card (virtio, RTL8168, NE2000 at 0x%x, a USB adapter)\n", NE2K_IOBASE);
       return 0;                   /* nothing to serve: not a failure (init) */
     }
     card = WIFI;                  /* (the same link: frames over IPC) */
@@ -1886,11 +1938,12 @@ int main(void) {
   netif_set_status_callback(&netif, status_changed);
   netif_set_up(&netif);
   netif_set_link_up(&netif);
+  if (card == RTL && !rtl_check()) netif_set_link_down(&netif);   /* (DHCP at its link) */
   started = sys_now();
   dhcp_start(&netif);
   pthread_create(&t, NULL, address_reader, NULL);
 
-  if (card == GENET && irq < 0)
+  if ((card == GENET && irq < 0) || card == RTL)
     pthread_create(&t, NULL, poll_thread, NULL);
   else if (card != WIFI) {
     int sem = mynos_driverRegister(card == VIRTIO ? "virtio-net" : card == GENET ? "genet" : "ne2k",
@@ -1942,6 +1995,7 @@ int main(void) {
     apply_fixed();
     check_wifi();
     check_cable();
+    check_rtl();
     check_address();
     wg_boot();
     ping_timeouts();

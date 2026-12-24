@@ -261,6 +261,14 @@ tool's result, so that a person steers the agent without stopping it
 shows each question as it comes and reads a line: `y`, `n` or `a`, and a
 note after it. A question whose agent has ended goes away by itself.
 
+Only a person answers. approvalsd takes an answer from `approve`, the
+Approvals window, `httpd`'s page and the Telegram bot, started by `init`, by
+a shell of yours (the console's, a terminal window's, ssh's) or by the
+session; not if an agent, or any other program, is among those that started
+it: an agent that runs `approve 1 y` is refused, and the question waits on.
+This stops a program that says yes to itself, not one that has changed your
+own files (a script your shell reads) or that types in your windows.
+
 - **The Approvals window** (`approvals.byte`, from a terminal of the
   graphical session; `approvals.byte pc/approvals` for another machine's):
   the questions with Allow, Deny and Allow the task, and a field for the

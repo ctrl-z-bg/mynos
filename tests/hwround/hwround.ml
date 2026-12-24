@@ -9,21 +9,28 @@
      title bars, raised by clicks;
    - first, viewer.byte (display/1's viewers, buffers, layers), if it is
      there, alone on the screen;
-   - a video in Orpheus for some seconds, if the stick has both;
+   - a video in Orpheus for some seconds, if the stick has both; then
+     the whole of it, with mediad's figures at its end;
    - the screen dark, then a touch of the pointer: it comes back (the
      backlight with it);
    - where the display has the switch igfxflip (Gemini Lake): the same
      again in a second session with the screen in two buffers, the switch
      taken away after;
    - what the display says it shows (displayinfo's: the backend, each
-     window and layer) at each stage.
+     window and layer) at each stage;
+   - the network's speed: a 9.5 MB file fetched twice, timed; with athd,
+     its refinements one by one;
+   - vncd, and sshd (nettools) for the keys the stick has (a way in).
 
    Each step is a line "round: ..." in the kernel's log, which hwinfo
-   writes into /var/hwinfo/MACHINE/log.txt every 10 s, beside the
+   writes into /var/hwinfo/MACHINE/log.txt every 10 s (all of them
+   into round.txt: log.txt keeps the last 64 KB only), beside the
    drivers' own (igfx.txt): one stick, several machines, nothing to name
    by hand. At the end one question for the eyes (junk, flicker, a cut
    while things moved: Y or N), then the power button turns the machine
-   off (ACPI's, through acpid: a check of its own). *)
+   off (ACPI's, through acpid: a check of its own); with the switch
+   /home/user/roundauto, nothing to answer: the round turns the machine
+   off itself. *)
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("round: " ^ s ^ "\n")) fmt
 
@@ -37,6 +44,29 @@ let sh_spawn line =
 
 let sh_run line =
   match Mynos.wait (sh_spawn line) with
+  | Mynos.Exited c -> c
+  | _ -> -1
+
+(* the same within [secs]: past them the command is ended, its children
+   first (pkg's, fetch's: sh waits for them), and -2 returned. A network
+   that crawls (athd's refinements on the TravelMate, round 6) held the
+   round at the welcome window for good *)
+let sh_run_for secs line =
+  let pid = sh_spawn line in
+  let alive p = match Mynos.process_info p with Some i -> i.Mynos.alive | None -> false in
+  let until = Mynos.uptime () +. secs in
+  while alive pid && Mynos.uptime () < until do Mynos.sleep 0.5 done;
+  let timed_out = alive pid in
+  if timed_out then begin
+    let rec tree p =
+      List.iter (fun q -> if q.Mynos.parent = p then tree q.Mynos.p_pid)
+        (try Mynos.processes () with _ -> []);
+      (try Mynos.kill p with _ -> ())
+    in
+    tree pid
+  end;
+  match Mynos.wait pid with
+  | _ when timed_out -> -2
   | Mynos.Exited c -> c
   | _ -> -1
 
@@ -160,7 +190,18 @@ let network () =
       let c = Net.call (Net.connect ()) Net.Config in
       c.Net.address <> "" && c.Net.address <> "0.0.0.0"
     with _ -> false in
-  if wait_for "a network address" ~secs:60. up then (log "the network: up"; true) else false
+  if wait_for "a network address" ~secs:60. up then begin
+    log "the network: up";
+    (* the clock too: the Aspire One's CMOS battery is dead, its clock
+       starts in 2000 until timed's NTP sets it, and TLS refused every
+       certificate before (round 7: "validity starts in the future") *)
+    let set () = Mynos.time () > 1.75e9 in
+    if not (set ()) then begin
+      log "the clock: %.0f, not set yet: waiting for timed's NTP" (Mynos.time ());
+      if wait_for "the clock set" ~secs:60. set then log "the clock: set"
+    end;
+    true
+  end else false
 
 (* Ariadne's package is for 64-bit MyNOS (x86-64, AArch64): on an i386
    (the Aspire One, the N510) its steps are left out, and so they are
@@ -175,17 +216,51 @@ let install_ariadne () =
     else if k = 0 then log "Ariadne: not installed (no network?): its steps left out"
     else begin
       log "Ariadne: pkg install ariadne (try %d)" (7 - k);
-      ignore (sh_run "pkg install ariadne");
+      if sh_run_for 300. "pkg install ariadne" = -2 then log "Ariadne: pkg install: not in 5 minutes, ended";
       if not (exists ariadne_bin) then Mynos.sleep 10.;
       go (k - 1)
     end
   in
   go 6
 
+(* the network's speed, as a program sees it: a package of 9.5 MB
+   (Ariadne 0.17's archive) fetched from the packages' server into /tmp,
+   timed; the Wi-Fi drivers' refinements measured by it (mynos-u03m) *)
+let speed_url =
+  "https://raw.githubusercontent.com/ctrl-z-bg/mynos-packages/main/packages/ariadne-0.17-51eb84968426.tar"
+
+(* within [secs] (60): a fetch ended there says how far it got, which
+   is a speed too *)
+let speed ?(what = "") ?(secs = 60.) () =
+  let what = if what = "" then "" else " (" ^ what ^ ")" in
+  let up = try let c = Net.call (Net.connect ()) Net.Config in c.Net.address <> "" with _ -> false in
+  if not up then log "speed%s: no network: left out" what
+  else begin
+    let f = "/tmp/round-speed.bin" in
+    let t0 = Mynos.uptime () in
+    let out = "/tmp/round-fetch.txt" in
+    let code = sh_run_for secs (Printf.sprintf "fetch -o %s %s > %s 2>&1" f speed_url out) in
+    let dt = Mynos.uptime () -. t0 in
+    let size = try Int64.to_int (In_channel.with_open_bin f In_channel.length) with _ -> -1 in
+    (try Sys.remove f with Sys_error _ -> ());
+    let rate () = Printf.sprintf "%.2f MB/s (%.1f Mb/s)"
+        (float size /. dt /. 1e6) (float size *. 8. /. dt /. 1e6) in
+    if code = 0 && size > 0 then log "speed%s: %d bytes in %.1f s: %s" what size dt (rate ())
+    else if code = -2 && size > 0 then
+      log "speed%s: not done in %.0f s, %d bytes by then: %s" what secs size (rate ())
+    else begin
+      (* what fetch said: the Aspire One's failed in 0.4 s, round 6 *)
+      let said = try String.trim (In_channel.with_open_bin out In_channel.input_all) with _ -> "" in
+      log "speed%s: the fetch failed (%d, %d bytes in %.1f s): %s" what code size dt
+        (if said = "" then "(it said nothing)" else String.concat " / " (String.split_on_char '\n' said))
+    end;
+    (try Sys.remove out with Sys_error _ -> ())
+  end
+
 let ariadne_pid = ref None
 
 let ariadne stage =
-  if exists ariadne_bin && exists "/home/user/long2.html" then begin
+  if Sys.word_size = 64 && exists ariadne_bin && exists "/home/user/long2.html" then begin
     let is_ariadne t = contains t "Ariadne" || contains t "long" in
     if not (titled is_ariadne) then begin
       ariadne_pid := Some (sh_spawn "ariadne file:///home/user/long2.html");
@@ -271,6 +346,146 @@ let video () =
     log "Orpheus: closed"
   end
 
+(* the whole minute of the same video (640x360 VP9), Orpheus in its
+   window, and mediad's own figures at its end: pictures shown, dropped,
+   the decoding's and the conversion's time (the media session's
+   mynos-048l: the N510's scalar converter took 23.8 s of the 60 on
+   2026-12-18, 276 of 1800 dropped) *)
+let video_whole () =
+  let o = "/home/user/orpheus.byte" and v = "/home/user/video-small.webm" in
+  if exists o && exists v then begin
+    log "Orpheus: the whole video (a minute), for mediad's figures";
+    let from = Mynos.log_position () in
+    let mediad_lines () =
+      let b = Buffer.create 4096 in
+      let rec read pos =
+        let s = try Mynos.log_read pos 16384 with _ -> "" in
+        if s <> "" then (Buffer.add_string b s; read (pos + String.length s)) in
+      read from;
+      List.filter (fun l -> contains l "mediad: video ")
+        (String.split_on_char '\n' (Buffer.contents b)) in
+    (* its own end: "(ended)"; the 12-s video's line, "(closed)", comes
+       once mediad has closed that session, after this step started (the
+       ASUS X501U's, 2026-12-22: taken for this one's) *)
+    let ended () =
+      List.exists (fun l -> contains l "pictures shown" && contains l "(ended)") (mediad_lines ()) in
+    let p = Mynos.spawn "ocamlrun" [| "ocamlrun"; o; v |] in
+    let t0 = Mynos.uptime () in
+    while not (ended ()) && Mynos.uptime () -. t0 < 80. do Mynos.sleep 1. done;
+    let at_end = ended () in
+    (try Mynos.kill p with _ -> ());
+    ignore (Mynos.wait p);
+    if not at_end then Mynos.sleep 2.;
+    (match mediad_lines () with
+     | [] -> log "Orpheus: no figures from mediad in %.0f s" (Mynos.uptime () -. t0)
+     | ls -> List.iter (fun l -> log "Orpheus: %s" (String.trim l)) ls);
+    log "Orpheus: closed (%s)" (if at_end then "the video ended" else "not ended in 80 s")
+  end
+
+(* where displayd's frame time goes (the media session's, mynos-6hp8:
+   before a GPU's copy engine takes the copy into the screen): with
+   /home/user/displaytimes displayd logs every 10 s its frames, the time
+   composing and the time copying into the screen. For 30 s each: a
+   window dragged about, the video playing, a page scrolled; then 11 s
+   still and the pointer nudged, so the stage's last lines come out (they
+   come with a frame), each "displayd: times" line in round.txt under
+   its stage's name *)
+(* the kernel's log from a position: its lines with this text *)
+let log_lines_from from text =
+  let b = Buffer.create 4096 in
+  let rec read pos =
+    let s = try Mynos.log_read pos 16384 with _ -> "" in
+    if s <> "" then (Buffer.add_string b s; read (pos + String.length s)) in
+  read from;
+  List.filter (fun l -> contains l text) (String.split_on_char '\n' (Buffer.contents b))
+
+(* the media session's (mynos-6hp8): the memory types as the firmware left
+   them (the kernel's boot lines, before the 64 KB log goes round) and
+   displayd's memory bench (with displaytimes), into round.txt *)
+let memory_lines () =
+  List.iter (fun l -> log "memory: %s" (String.trim l))
+    (log_lines_from 0 "Memory types:" @ log_lines_from 0 "displayd: memory:")
+
+let display_times ?(label = "") () =
+  if exists "/home/user/displaytimes" then begin
+    let lines_since from =
+      let b = Buffer.create 4096 in
+      let rec read pos =
+        let s = try Mynos.log_read pos 16384 with _ -> "" in
+        if s <> "" then (Buffer.add_string b s; read (pos + String.length s)) in
+      read from;
+      List.filter (fun l -> contains l "displayd: times")
+        (String.split_on_char '\n' (Buffer.contents b)) in
+    let w, h = size () in
+    let measured name f =
+      let name = if label = "" then name else label ^ ", " ^ name in
+      let from = Mynos.log_position () in
+      let t0 = Mynos.uptime () in
+      (try f () with e -> log "[times: %s] stopped: %s" name (Printexc.to_string e));
+      let secs = Mynos.uptime () -. t0 in
+      Mynos.sleep 11.;
+      pointer (w / 2) (h / 2) 0; pointer (w / 2 + 10) (h / 2 + 10) 0;
+      Mynos.sleep 1.;
+      match lines_since from with
+      | [] -> log "[times: %s] %.0f s: no \"displayd: times\" lines" name secs
+      | ls -> List.iter (fun l -> log "[times: %s] %s" name (String.trim l)) ls in
+    log "displaytimes: displayd's frame times, four stages of 30 s%s" (if label = "" then "" else " (" ^ label ^ ")");
+    (* the drag's cost depends on what is under it (round 15 and the
+       QEMU checks: over Ariadne's alpha layers 5x what it is over the
+       desktop): measured both ways, the same in every session *)
+    let is_ariadne t = contains t "Ariadne" || contains t "long" in
+    let open_ariadne () =
+      if Sys.word_size = 64 && exists ariadne_bin && exists "/home/user/long2.html" && not (titled is_ariadne) then begin
+        ariadne_pid := Some (sh_spawn "ariadne file:///home/user/long2.html");
+        if wait_for "Ariadne's window" (fun () -> titled is_ariadne) then Mynos.sleep 6.
+      end in
+    let close_ariadne () =
+      (try List.iter (fun p -> if p.Mynos.name = "ariadne" then (try Mynos.kill p.Mynos.p_pid with _ -> ()))
+             (Mynos.processes ()) with _ -> ());
+      ariadne_pid := None;
+      ignore (wait_for "Ariadne's window gone" ~secs:10. (fun () -> not (titled is_ariadne))) in
+    let drag_about () =
+      let win = Display.window ~display:(disp ()) ~title:"Round times" 400 260 in
+      Gfx.fill win.Display.pixels 0 0 400 260 0x7A2EA0;
+      ignore (Gfx.text win.Display.pixels 10 10 "dragged about" 0xFFFFFF);
+      Display.damage win;
+      Display.move win 80 120;
+      Mynos.sleep 1.;
+      let t0 = Mynos.uptime () in
+      let k = ref 0 in
+      while Mynos.uptime () -. t0 < 30. do
+        (match find 0x7A2EA0 with
+         | Some (x, y, _, _) ->
+           let tx = x + 150 and ty = y - 11 in
+           let dx = if !k land 1 = 0 then 1 else -1 in
+           drag (tx, ty) (max 20 (min (w - 260) (tx + dx * (w / 3))), max 20 (min (h - 280) (ty + dx * (h / 4))))
+         | None -> Mynos.sleep 1.);
+        incr k
+      done;
+      Display.destroy win in
+    close_ariadne ();
+    measured "a window dragged over the desktop" drag_about;
+    if Sys.word_size = 64 && exists ariadne_bin && exists "/home/user/long2.html" then begin
+      open_ariadne ();
+      measured "a window dragged over Ariadne" drag_about
+    end;
+    let o = "/home/user/orpheus.byte" and v = "/home/user/video-small.webm" in
+    if exists o && exists v then
+      measured "the video" (fun () ->
+          let p = Mynos.spawn "ocamlrun" [| "ocamlrun"; o; v |] in
+          Mynos.sleep 30.;
+          (try Mynos.kill p with _ -> ());
+          ignore (Mynos.wait p));
+    if Sys.word_size = 64 && exists ariadne_bin && exists "/home/user/long2.html" then
+      measured "a page scrolled" (fun () ->
+          open_ariadne ();
+          let t0 = Mynos.uptime () in
+          while Mynos.uptime () -. t0 < 30. do
+            for _ = 1 to 20 do pointer ~wheel:(-1) (w / 2) (h / 2) 0; Mynos.sleep 0.05 done;
+            for _ = 1 to 20 do pointer ~wheel:1 (w / 2) (h / 2) 0; Mynos.sleep 0.05 done
+          done)
+  end
+
 let dark () =
   log "the screen dark for 8 s";
   (try Display.call (disp ()) Display.Screen_off with e -> log "screen_off: %s" (Printexc.to_string e));
@@ -303,10 +518,20 @@ let done_window () =
     match Display.next_event ~timeout:5. win with
     | Display.Key ("y" | "Y") -> "yes: junk, flicker or a cut seen"
     | Display.Key ("n" | "N") -> "no: all clean"
-    | Display.Tick when k > 120 -> "no answer in 10 minutes"
-    | _ -> answer (k + 1)
+    | Display.Tick -> if k >= 120 then "no answer in 10 minutes" else answer (k + 1)
+    | _ -> answer k   (* (only the 5 s ticks count: the pointer's moves
+                         ran the 120 out in seconds on the TravelMate,
+                         round 7, the question gone before it was read) *)
   in
   log "[eyes] %s" (answer 0);
+  (* the media session's (round 6, the TravelMate): a window leaving its
+     plane showed the screen's stale pixels; displayinfo's picture cannot
+     see that, eyes only *)
+  say [ (true, "And one more.");
+        (false, "Did the Welcome window flash junk as other");
+        (false, "windows opened, closed or took the focus?");
+        (true, "Press Y (yes) or N (no).") ];
+  log "[eyes, Welcome window] %s" (answer 0);
   say [ (true, "Thank you: the round's log is being written..."); ];
   Mynos.sleep 12.;                  (* (hwinfo writes log.txt every 10 s) *)
   say [ (true, "The round is done.");
@@ -330,14 +555,169 @@ let step name f =
       ignore (sh_spawn "gui")
     end
 
+(* athd's refinements, one by one (mynos-u03m): round 6 found the
+   TravelMate's network crawling with them all and fine with
+   /home/user/athlegacy (athd as it was: legacy rates, CCMP on the host).
+   On a machine whose Wi-Fi is athd's the round works with athlegacy
+   (Ariadne and nettools installed, the speed measured), then measures the
+   refinements all on, and some taken away alone (athnoqos,
+   athnoampdu: athd reads them at each join, wifi off and on),
+   each fetch within 45 s; at the end athlegacy again, which stays *)
+let athd_here () =
+  try List.exists (fun p -> p.Mynos.name = "athd") (Mynos.processes ()) with _ -> false
+
+let rejoin () =
+  ignore (sh_run "wifi off");
+  Mynos.sleep 2.;
+  ignore (sh_run "wifi on");
+  ignore (network ());
+  Mynos.sleep 5.
+
+let switches = [ "athlegacy"; "athnoht"; "athnosgi"; "athswccmp"; "athnoampdu"; "athlegacytx"; "athnoqos" ]
+let set_switches on =
+  List.iter (fun s ->
+      let f = "/home/user/" ^ s in
+      if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
+      else (try Sys.remove f with Sys_error _ -> ())) switches
+
+let athd_legacy () =
+  if athd_here () then begin
+    log "athd: athlegacy for the round's own downloads, the network joined again";
+    set_switches [ "athlegacy" ];
+    rejoin ()
+  end
+
+let athd_each () =
+  if athd_here () then begin
+    List.iter (fun (what, on) ->
+        log "athd: %s, the network joined again" what;
+        set_switches on;
+        rejoin ();
+        speed ~what ~secs:45. ())
+      (* round 7 found HT the cause (athnoht fine, the others not);
+         then: HT with athd's A-MSDUs and resets, without the block ack
+         sessions, and HT received but legacy rates sent *)
+      (* round 8: HT's reception failed with every variant; athd now
+         sends QoS data on HT links (athnoqos: plain data, as before) *)
+      [ "all the refinements", [];
+        "athnoqos", [ "athnoqos" ];
+        "athnoampdu", [ "athnoampdu" ] ];
+    log "athd: athlegacy again (it stays), the network joined again";
+    set_switches [ "athlegacy" ];
+    rejoin ();
+    speed ~what:"athlegacy" ()
+  end
+
+(* rt2860d's 802.11n (mynos-9a4o): round 13 found HT reception with the
+   block ack sessions declined 10 times slower than legacy (the access
+   point asked again every second); round 18 found rtba working (WMM) but
+   no faster than legacy, and rtht stalling (the access point's losses: it
+   answers nothing more, left out). Legacy is the driver's default; its
+   switches, read at each join: rtba (HT, block acks accepted: the chip's
+   block acks, sta.c's reordering) and rtnotune (the receiver's gain of
+   rounds 12-18, not Linux's link tuner). rtba and legacy alternate, the
+   old gain once on legacy, then none again (legacy, which stays) *)
+let rt_switches = [ "rtht"; "rtba"; "rtlegacy"; "rtnotune" ]
+let set_rt on =
+  List.iter (fun s ->
+      let f = "/home/user/" ^ s in
+      if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
+      else (try Sys.remove f with Sys_error _ -> ())) rt_switches
+
+let rt2860_each () =
+  if (try List.exists (fun p -> p.Mynos.name = "rt2860d") (Mynos.processes ()) with _ -> false) then begin
+    List.iter (fun (what, on) ->
+        log "rt2860d: %s, the network joined again" what;
+        set_rt on;
+        rejoin ();
+        speed ~what ~secs:60. ())
+      [ "rtba (HT, block acks accepted)", [ "rtba" ];
+        "rtnotune (legacy, the old receiver's gain)", [ "rtnotune" ];
+        "rtba again", [ "rtba" ];
+        "rtba, the old receiver's gain", [ "rtba"; "rtnotune" ] ];
+    log "rt2860d: legacy again (the default, it stays), the network joined again";
+    set_rt [];
+    rejoin ();
+    speed ~what:"legacy" ()
+  end
+
+(* a way in for the stick master (the owner's wish, round 6): vncd, and
+   sshd (package nettools), which lets in the keys of the stick's
+   /etc/secrets/ssh/authorized_keys (secretsd shows them to nettools, not
+   to the round: none there, sshd says so and does not start); the
+   address logged *)
+let remote () =
+  ignore (sh_spawn "vncd");
+  if not (network ()) then log "ssh: no network: no sshd"
+  else begin
+    if not (exists "/usr/local/bin/sshd") then begin
+      log "ssh: pkg install nettools";
+      if sh_run_for 180. "pkg install nettools" = -2 then log "ssh: pkg install nettools: not in 3 minutes, ended"
+    end;
+    if exists "/usr/local/bin/sshd" then begin
+      let out = "/tmp/round-sshd.txt" in
+      ignore (sh_run_for 20. ("service on sshd > " ^ out ^ " 2>&1; service start sshd >> " ^ out ^ " 2>&1"));
+      let said = try String.trim (In_channel.with_open_bin out In_channel.input_all) with _ -> "" in
+      (try Sys.remove out with Sys_error _ -> ());
+      let addr = try (Net.call (Net.connect ()) Net.Config).Net.address with _ -> "?" in
+      log "ssh: service on and start sshd, at %s: %s" addr (String.concat " / " (String.split_on_char '\n' said));
+      Mynos.sleep 3.;
+      ignore (sh_run_for 20. ("service log sshd > " ^ out ^ " 2>&1"));
+      let said = try String.trim (In_channel.with_open_bin out In_channel.input_all) with _ -> "" in
+      (try Sys.remove out with Sys_error _ -> ());
+      log "ssh: sshd's log: %s" (String.concat " / " (String.split_on_char '\n' said))
+    end else log "ssh: no sshd (nettools not installed)"
+  end
+
 let () =
   log "started (hwround, mynos-eblt)";
+  step "the memory types" memory_lines;
   step "viewer.byte" viewer_test;
   (* then gui's session, Ariadne installed while it opens *)
   ignore (sh_spawn "gui");
+  step "athd: athlegacy" athd_legacy;
   install_ariadne ();
+  step "remote access" remote;
+  step "the network's speed" (fun () -> speed (); speed ());
+  step "athd: each refinement" athd_each;
+  step "rt2860d: HT" rt2860_each;
   step "the first session" (fun () -> stage "first session");
   step "the video" video;
+  step "the whole video" video_whole;
+  step "displayd's frame times" (fun () -> display_times ());
+  step "displayd's memory bench" (fun () ->
+      List.iter (fun l -> log "memory: %s" (String.trim l)) (log_lines_from 0 "displayd: memory:"));
+  (* the media session's: displayd's frame times again in a second
+     session with a switch file (read at a session's start), then a
+     session without it: /home/user/dmaback (displayd's back buffer in
+     DMA memory: the ASUS's drag 5x faster with it, round 15), and the
+     Radeon's DMA engine (/home/user/radeondma: parked after round 15,
+     the engine never fetched and the display's updates stayed stuck;
+     only with /home/user/roundradeondma) *)
+  let again_with sw =
+    log "%s: on, a second session" sw;
+    Out_channel.with_open_bin ("/home/user/" ^ sw) (fun _ -> ());
+    close_viewer ();
+    (try Display.call (disp ()) Display.Stop with _ -> ());
+    Mynos.sleep 3.;
+    ignore (sh_spawn "gui");
+    step ("the session, " ^ sw) (fun () -> ignore (session ()); describe sw);
+    step ("displayd's frame times, " ^ sw) (fun () -> display_times ~label:sw ());
+    (try Sys.remove ("/home/user/" ^ sw) with Sys_error _ -> ());
+    log "%s: taken away, the session again" sw;
+    close_viewer ();
+    (try Display.call (disp ()) Display.Stop with _ -> ());
+    Mynos.sleep 3.;
+    ignore (sh_spawn "gui");
+    step ("the session, after " ^ sw) (fun () -> ignore (session ()); describe ("after " ^ sw)) in
+  let radeon = try let _, can, _ = Display.backend ~display:(disp ()) () in
+      List.exists (fun c -> contains c "mynos-6hp8") can with _ -> false in
+  if exists "/home/user/displaytimes" then begin
+    (* (the back buffer's memory: noise, the QEMU checks of 2026-12-23;
+       only with /home/user/roundbacks) *)
+    if exists "/home/user/roundbacks" then again_with "dmaback";
+    if radeon && exists "/home/user/roundradeondma" then again_with "radeondma"
+  end;
   step "the dark" (fun () -> dark (); describe "after the dark");
   let gemini = try let name, _, _ = Display.backend ~display:(disp ()) () in contains name "Gemini"
     with _ -> false in
@@ -353,6 +733,16 @@ let () =
     (try Sys.remove "/home/user/igfxflip" with Sys_error _ -> ());
     log "igfxflip: taken away (the next boot without it)"
   end;
-  log "done: the question, then the power button";
   close_viewer ();                  (* (the top bar no more REMOTE) *)
-  step "the question" done_window
+  if exists "/home/user/roundauto" then begin
+    (* the owner's (2026-12-22): a round with nothing to answer, which
+       turns the machine off by itself, as the menu's Shut down would *)
+    log "done: no questions (roundauto): the machine turned off by the round in 15 s";
+    Mynos.sleep 15.;                (* (hwinfo writes log.txt and round.txt every 10 s) *)
+    ignore (sh_run "shutdown");
+    Mynos.sleep 30.;
+    log "roundauto: shutdown came back: still on after 30 s"
+  end else begin
+    log "done: the question, then the power button";
+    step "the question" done_window
+  end

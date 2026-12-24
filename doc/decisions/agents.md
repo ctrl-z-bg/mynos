@@ -92,6 +92,23 @@ machine by name. Agents talking to agents is one more typed service.
   from this server only) answer them too. The asker says who it is
   (`agent (pid 14) on pi400`, from `/disk/ipc/name`): across machines
   this is its word until the bridge names remote callers (mynos-3vfk.4).
+- **Who may answer** (mynos-tvlq, 2026-12-24). Any caller could, the asker
+  too. Now approvalsd looks at who sent the answer, as secretsd does with a
+  key's reader: `approve`, `approvals`, `httpd` or `telegramd`, and every
+  process above it, up to init, a shell, ssh's server or a program of the
+  session that starts those. So `approve 1 y` run by an agent is refused
+  wherever it stands in the line; also a program that became `approve` by
+  execve, and one whose parent has ended (its parent is then 0, not init). From
+  another machine: the same four, as its bridge says, its key proved, and
+  never for a question that came from that machine. `result` and `withdraw`
+  are the asker's only. No request changed, and nothing to configure.
+  Considered: "never the asker or its children" alone, which leaves the
+  answer to a second program of the same author, and to usbd's borrower,
+  since usbd is the asker; a key typed at each answer, which people would
+  stop reading. What stays open: input typed through display/1
+  (mynos-ljp7), a process's name, which is what its spawner claims
+  (mynos-ga6n), a program that writes what a person's shell will run, and
+  `ssh` to this same machine, if its own key is among those let in.
 
 - **The Telegram bot** (.8): telegramd, started by init, ends at once
   without a token in `/disk/telegram.env`. It pairs with one chat by a

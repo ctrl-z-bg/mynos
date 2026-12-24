@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""A USB device made of nothing but this script, for QEMU's usb-redir
+(the usbredir protocol, 0.7): what QEMU's own devices lack for testing
+usbd and the QEMU port's usb-host (mynos-z9hq).
+
+  fakedev.py PORT|SOCKET [SECONDS] &      (a TCP port, or a Unix socket's path)
+  qemu... -device qemu-xhci -chardev socket,id=r,host=127.0.0.1,port=PORT
+          -device usb-redir,chardev=r
+
+Full speed, 1209:0001 "MyNOS test device":
+  interface 0, 1   a microphone: 48000 Hz, mono, 16 bits. Its samples
+                   count: 0, 1, 2... (mod 65536): a hole is seen at once
+  interface 2      a speaker: 48000 Hz, stereo, 16 bits, asynchronous, with
+                   a feedback endpoint that asks for 48.0 frames a ms.
+                   Played such a count (left: n, right: n), it says how many
+                   samples came, and how often the count jumped
+  interface 3      a HID of the vendor's: a 64-byte report sent (interrupt
+                   OUT 04) comes back (interrupt IN 84) with each byte + 1
+What happened is told on standard output, a line at a time.
+"""
+import socket, struct, sys, time, select
+
+HELLO, CONNECT, _, RESET, IFACES, EPS, SET_CONF, GET_CONF, CONF_ST, SET_ALT, GET_ALT, ALT_ST, \
+    ISO_START, ISO_STOP, ISO_ST, INT_START, INT_STOP, INT_ST = range(18)
+CANCEL, CONTROL, BULK, ISO, INT = 21, 100, 101, 102, 103
+
+def desc(*b): return bytes([len(b) + 1]) + bytes(b)
+def u16(v): return v & 255, v >> 8
+def rate(v): return v & 255, v >> 8 & 255, v >> 16
+
+def audio_stream(iface, terminal, channels, ep, attr, mps, sync):
+    d = desc(4, iface, 0, 0, 1, 2, 0, 0) + desc(4, iface, 1, 2 if sync else 1, 1, 2, 0, 0)
+    d += desc(0x24, 1, terminal, 1, 1, 0)                              # AS general: PCM
+    d += desc(0x24, 2, 1, channels, 2, 16, 1, *rate(48000))            # 16 bits, 48000 Hz
+    d += desc(5, ep, attr, *u16(mps), 1, 0, sync) + desc(0x25, 1, 0, 0, 0, 0)
+    return d + (desc(5, sync, 0x11, 3, 0, 1, 2, 0) if sync else b'')
+
+HID_REPORT = bytes([6, 0, 0xFF, 9, 1, 0xA1, 1, 0x15, 0, 0x26, 0xFF, 0, 0x75, 8, 0x95, 64,
+                    9, 1, 0x81, 2, 9, 1, 0x91, 2, 0xC0])
+ac = (desc(0x24, 2, 1, 1, 2, 0, 1, 0, 0, 0, 0) + desc(0x24, 3, 2, 1, 1, 0, 1, 0) +       # mic -> USB
+      desc(0x24, 2, 3, 1, 1, 0, 2, 3, 0, 0, 0) + desc(0x24, 3, 4, 1, 3, 0, 3, 0))        # USB -> speaker
+body = desc(4, 0, 0, 0, 1, 1, 0, 0) + desc(0x24, 1, 0, 1, *u16(10 + len(ac)), 2, 1, 2) + ac
+body += audio_stream(1, 2, 1, 0x81, 0x05, 100, 0) + audio_stream(2, 3, 2, 0x02, 0x05, 196, 0x83)
+body += desc(4, 3, 0, 2, 3, 0, 0, 0) + desc(0x21, 0x11, 1, 0, 1, 0x22, *u16(len(HID_REPORT)))
+body += desc(5, 0x84, 3, 64, 0, 4) + desc(5, 0x04, 3, 64, 0, 4)
+CONFIG = desc(2, *u16(9 + len(body)), 4, 1, 0, 0x80, 50) + body
+DEVICE = desc(1, 0, 2, 0, 0, 0, 64, *u16(0x1209), *u16(1), 0, 1, 1, 2, 0, 1)
+STRINGS = [None, 'MyNOS', 'MyNOS test device']
+
+def say(*a): print('%.3f' % (time.time() - t0), *a, flush=True)
+def epi(a): return (a & 0x80) >> 3 | a & 15
+
+class Device:
+    def __init__(self, s):
+        self.s, self.buf = s, b''
+        self.alt = {}
+        self.mic = self.fb = None           # when the next packet is due
+        self.n = 0                          # the microphone's count
+        self.want = None; self.got = self.jumps = self.packets = self.empty = self.quiet = self.holes = 0
+        self.back = []; self.asked = False; self.hid = 0
+        self.seq = 1
+        self.head = '<III'
+    def put(self, kind, body, ident=0):
+        self.s.sendall(struct.pack('<III' if kind == HELLO else '<IIQ', kind, len(body), ident) + body)
+    def hello(self):
+        self.put(HELLO, b'fakedev'.ljust(64, b'\0') + struct.pack('<I', 1 << 1 | 7 << 4))    # (QEMU's xHCI wants all of these; 64-bit ids after the hellos)
+    def tell(self):
+        n = 4
+        self.put(IFACES, struct.pack('<I', n) + bytes([0, 1, 2, 3]).ljust(32, b'\0') +
+                 bytes([1, 1, 1, 3]).ljust(32, b'\0') + bytes([1, 2, 2, 0]).ljust(32, b'\0') + bytes(32))
+        t, iv, itf, mps = [255] * 32, [0] * 32, [0] * 32, [0] * 32
+        def ep(a, type_, i, m, v):
+            t[epi(a)], itf[epi(a)], mps[epi(a)], iv[epi(a)] = type_, i, m, v
+        ep(0, 0, 0, 64, 0); ep(0x80, 0, 0, 64, 0)
+        ep(0x84, 3, 3, 64, 4); ep(0x04, 3, 3, 64, 4)
+        if self.alt.get(1): ep(0x81, 1, 1, 100, 1)
+        if self.alt.get(2): ep(0x02, 1, 2, 196, 1); ep(0x83, 1, 2, 3, 1)
+        self.put(EPS, bytes(t) + bytes(iv) + bytes(itf) + struct.pack('<32H', *mps))
+    def connect(self):
+        self.tell()
+        self.put(CONNECT, struct.pack('<BBBBHHH', 1, 0, 0, 0, 0x1209, 1, 0x100))
+    def control(self, ident, h, data):
+        ep, req, typ, st, val, idx, ln = h
+        out, st = b'', 0
+        if typ == 0x80 and req == 6:
+            k, i = val >> 8, val & 255
+            if k == 1: out = DEVICE
+            elif k == 2: out = CONFIG
+            elif k == 3: out = desc(3, 9, 4) if i == 0 else \
+                (lambda b: bytes([len(b) + 2, 3]) + b)(STRINGS[i].encode('utf-16le')) if i < len(STRINGS) else b''
+            if not out: st = 4                                          # stall
+        elif typ == 0x81 and req == 6 and val >> 8 == 0x22: out = HID_REPORT
+        elif typ & 0x60 == 0x20: out = bytes(ln) if typ & 0x80 else b''   # a class's: agreed to
+        elif typ in (0x80, 0x81, 0x82) and req == 0: out = b'\0\0'
+        elif typ in (0, 1, 2) and req in (1, 3): pass
+        else: st = 4
+        out = out[:ln]
+        n = len(out) if typ & 0x80 else ln
+        self.put(CONTROL, struct.pack('<BBBBHHH', ep, req, typ, st, val, idx, n) + out, ident)
+    def played(self, d):
+        self.packets += 1
+        if not d: self.empty += 1
+        for l, r in struct.iter_unpack('<HH', d[:len(d) & ~3]):
+            if l == 0 and r == 0 and self.want != 0: self.quiet += 1; continue
+            if self.want is not None: self.holes += self.quiet          # (silence before and after it: no hole)
+            self.quiet = 0
+            if self.want is not None and (l != self.want or r != l):
+                self.jumps += 1
+                if self.jumps < 6: say('speaker: jump: %d, wanted %d, at sample %d' % (l, self.want, self.got))
+            self.want = l + 1 & 0xFFFF
+            self.got += 1
+    def tally(self):
+        if self.packets:
+            say('speaker: %d samples, %d jumps, %d of silence between; %d packets, %d empty' %
+                (self.got, self.jumps, self.holes, self.packets, self.empty))
+        self.want = None; self.got = self.jumps = self.packets = self.empty = self.quiet = self.holes = 0
+    def message(self, kind, ident, b):
+        if kind == HELLO: self.connect()
+        elif kind == RESET: self.alt = {}; self.mic = self.fb = None; self.back = []; self.asked = False
+        elif kind == SET_CONF:
+            self.alt = {}; self.tell(); self.put(CONF_ST, bytes([0, b[0]]), ident)
+        elif kind == GET_CONF: self.put(CONF_ST, bytes([0, 1]), ident)
+        elif kind == SET_ALT:
+            i, a = b
+            if i == 2: self.tally()
+            self.alt[i] = a; say('interface %d: setting %d' % (i, a))
+            self.tell(); self.put(ALT_ST, bytes([0, i, a]), ident)
+        elif kind == GET_ALT: self.put(ALT_ST, bytes([0, b[0], self.alt.get(b[0], 0)]), ident)
+        elif kind == ISO_START:
+            if b[0] == 0x81: self.mic = time.time()
+            if b[0] == 0x83: self.fb = time.time()
+            self.put(ISO_ST, bytes([0, b[0]]), ident)
+        elif kind == ISO_STOP:
+            if b[0] == 0x81: self.mic = None
+            if b[0] == 0x83: self.fb = None
+            self.put(ISO_ST, bytes([0, b[0]]), ident)
+        elif kind in (INT_START, INT_STOP):
+            self.put(INT_ST, bytes([0, b[0]]), ident)
+            self.asked = kind == INT_START; self.reports()
+        elif kind == CONTROL: self.control(ident, struct.unpack('<BBBBHHH', b[:10]), b[10:])
+        elif kind == ISO and b[0] == 0x02: self.played(b[4:])
+        elif kind == INT and b[0] == 0x04:
+            d = b[4:]
+            self.hid += 1
+            if self.hid in (1, 50): say('hid: report %d came (%d bytes)' % (self.hid, len(d)))
+            self.put(INT, struct.pack('<BBH', 0x04, 0, len(d)), ident)
+            self.back.append(bytes(x + 1 & 255 for x in d)); self.reports()
+        elif kind == CANCEL: pass
+    # the reports back, kept until the host reads the endpoint, as a device
+    # does (QEMU drops one that comes before it has asked)
+    def reports(self):
+        while self.asked and self.back:
+            d = self.back.pop(0)
+            self.put(INT, struct.pack('<BBH', 0x84, 0, len(d)) + d, self.seq); self.seq += 1
+    def due(self):
+        now = time.time()
+        while self.mic is not None and self.mic <= now:
+            d = struct.pack('<48H', *((self.n + i) & 0xFFFF for i in range(48)))
+            self.n += 48; self.mic += 0.001
+            self.put(ISO, struct.pack('<BBH', 0x81, 0, 96) + d, self.seq); self.seq += 1
+        while self.fb is not None and self.fb <= now:
+            self.fb += 0.004
+            self.put(ISO, struct.pack('<BBH', 0x83, 0, 3) + (48 << 14).to_bytes(3, 'little'), self.seq); self.seq += 1
+    def run(self, end):
+        self.hello()
+        while time.time() < end:
+            busy = self.mic is not None or self.fb is not None
+            if select.select([self.s], [], [], 0.001 if busy else 0.2)[0]:
+                b = self.s.recv(65536)
+                if not b: return
+                self.buf += b
+                while len(self.buf) >= (h := struct.calcsize(self.head)):
+                    k, n, i = struct.unpack(self.head, self.buf[:h])
+                    if len(self.buf) < h + n: break
+                    m, self.buf = self.buf[h:h + n], self.buf[h + n:]
+                    if k == HELLO: self.head = '<IIQ'
+                    self.message(k, i, m)
+            self.due()
+
+t0 = time.time()
+end = t0 + float(sys.argv[2] if len(sys.argv) > 2 else 3600)
+if '/' in sys.argv[1]: srv = socket.create_server(sys.argv[1], family=socket.AF_UNIX)
+else: srv = socket.create_server(('127.0.0.1', int(sys.argv[1])))
+srv.settimeout(max(1, end - time.time()))
+c, _ = srv.accept()
+if c.family == socket.AF_INET: c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+d = Device(c)
+try: d.run(end)
+except ConnectionError: pass         # (QEMU ended)
+d.tally()

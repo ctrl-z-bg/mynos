@@ -67,16 +67,16 @@ let () =
       ignore (cascade ~parts:false docs.(0));
       let t_whole = now () -. t0 in
       let differ = ref 0 and missing = ref 0 in
-      Hashtbl.iter (fun id (a : Style.t) -> match Hashtbl.find_opt parted.Style.table id with
+      Style.ST.iter (fun id (a : Style.t) -> match Style.ST.find_opt parted.Style.table id with
           | Some b -> if a <> b then incr differ
           | None -> incr missing) whole.Style.table;
       let pd = ref 0 in
-      Hashtbl.iter (fun k (a, ta) -> match Hashtbl.find_opt parted.Style.pseudos k with
+      Style.SP.iter (fun k (a, ta) -> match Style.SP.find_opt parted.Style.pseudos k with
           | Some (b, tb) when a = b && ta = tb -> () | _ -> incr pd) whole.Style.pseudos;
       Printf.printf "  cascade in %d parts (%d workers): %.0f ms, whole %.0f ms; %d styles, %d differ, %d missing, %d extra; pseudos %d differ%s\n%!"
-        !Style.last_parts (Par.workers ()) (t_parted *. 1000.) (t_whole *. 1000.) (Hashtbl.length whole.Style.table) !differ !missing
-        (Hashtbl.length parted.Style.table - Hashtbl.length whole.Style.table) !pd
-        (if !differ + !missing + !pd = 0 && Hashtbl.length parted.Style.table = Hashtbl.length whole.Style.table then "" else "  MISMATCH");
+        !Style.last_parts (Par.workers ()) (t_parted *. 1000.) (t_whole *. 1000.) (Style.ST.length whole.Style.table) !differ !missing
+        (Style.ST.length parted.Style.table - Style.ST.length whole.Style.table) !pd
+        (if !differ + !missing + !pd = 0 && Style.ST.length parted.Style.table = Style.ST.length whole.Style.table then "" else "  MISMATCH");
       let image _ = Some (100, 100) in
       (* the layout with the worker domains (measuring ahead) against without *)
       let lay () = Layout.dump (Layout.layout ~image ~width:866 ~height:600 styles.(0) docs.(0)) in

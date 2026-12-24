@@ -67,7 +67,7 @@ type _ request =
   | Screen_close : int -> unit request
   | Own_pointer : int -> ((int * int) * string list) request
   | Fullscreen : int * bool -> unit request
-  | Pointer : int * int -> unit request   (** [(window, shape)]: 0 arrow, 1 hand, 2 text *)
+  | Pointer : int * int -> unit request   (** [(window, shape)]: 0 arrow, 1 hand, 2 text, 3 none *)
   | Remote_calls : bool -> unit request
       (** this machine's services called from another (ipcd): IPC in the
           top bar while on and the caller runs *)
@@ -158,11 +158,12 @@ val raw_keys : window -> bool -> unit
 (** [raw_keys w true]: {!Scan} events too, for every key pressed, repeated
     and released (an emulator's keyboard); its {!Key} and {!Key_up} come as
     before. *)
-type pointer = Arrow | Hand | Text
+type pointer = Arrow | Hand | Text | Hidden
 
 val set_pointer : window -> pointer -> unit
 (** The pointer's shape over the window's content (a hand over a link, an
-    I-beam over text); the arrow elsewhere. *)
+    I-beam over text, none where the window shows one of its own: [Hidden],
+    an arrow on a MyNOS from before 2026-12-24); the arrow elsewhere. *)
 
 val fullscreen : window -> bool -> unit
 (** [fullscreen w true]: the window has the whole screen, without the

@@ -151,6 +151,10 @@ driver athd
 # (ath5kd: Linux's ath5k; mynos-4gob): wifi/1 as athd's, netd's card;
 # without one it ends at once
 driver ath5kd
+# a PC's Ralink Wi-Fi, the RT5390 (the ASUS X501U's) and the RT3290
+# (rt2860d: OpenBSD's ral(4); mynos-9a4o): wifi/1 as athd's, netd's card;
+# its microcode from /usr/local/firmware/wifi; without one it ends at once
+driver rt2860d
 # what needs what (said when one is stopped or turned off; not an order)
 needs uvcd usbd
 needs hidpadd usbd
@@ -166,3 +170,4 @@ needs wifid netd
 needs iwmd netd
 needs athd netd
 needs ath5kd netd
+needs rt2860d netd

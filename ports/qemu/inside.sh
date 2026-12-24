@@ -107,5 +107,16 @@ for f in bios-256k.bin kvmvapic.bin linuxboot_dma.bin multiboot_dma.bin pvh.bin 
     cp $q/pc-bios/$f $stage/bios/
 done
 cp $q/pc-bios/keymaps/en-us $stage/bios/keymaps/
+# UEFI (edk2's OVMF, built by QEMU's authors), one flash of 4 MB: its variables'
+# store, blank (528 KB: QEMU has no file of it for x86-64 any more; its microvm
+# image begins with it, the same bytes as Debian's OVMF_VARS_4M.fd), then the code
+python3 - $q/pc-bios $stage/bios/uefi.fd <<'P'
+import bz2, sys
+f = lambda n: bz2.open(sys.argv[1] + '/edk2-x86_64-' + n + '.fd.bz2').read()
+v, c = f('microvm')[:540672], f('code')
+assert v[40:44] == b'_FVH' and len(v) + len(c) == 4 << 20
+open(sys.argv[2], 'wb').write(v + c)
+P
+cp $q/pc-bios/edk2-licenses.txt $stage/bios/uefi-licenses.txt
 cp $q/COPYING $stage/COPYING
 echo "inside.sh: qemu-system-x86_64, $(wc -c < $stage/bin/qemu-system-x86_64) bytes"

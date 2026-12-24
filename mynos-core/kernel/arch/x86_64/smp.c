@@ -474,7 +474,12 @@ void arch_smp_start(void)
     cpus[i].id = i;
     cpus[i].apic_id = ids[k];
     *AP_DATA(ap_cr3) = kernel_pml4;
-    *AP_DATA(ap_efer) = rdmsr(0xC0000080) & 0xFFFFFFFF;
+    /* EFER without LMA (bit 10, long mode active): the processor sets it
+       itself when paging comes on. Written by the trampoline with paging
+       off, Intel's ignore it; the ASUS X501U's AMD E-series faulted there
+       and, nothing to catch it yet, reset the machine right after "RAMDISK
+       found" (2026-12-22). Linux clears it too (trampoline_header->efer) */
+    *AP_DATA(ap_efer) = rdmsr(0xC0000080) & 0xFFFFFFFF & ~(1UL << 10);
     *AP_DATA(ap_stack) = (uint64_t)stack + KERNEL_STACK_NPAGES * PAGE_SIZE;
     *AP_DATA(ap_entry) = (uint64_t)ap_main;
     *AP_DATA(ap_arg) = i;

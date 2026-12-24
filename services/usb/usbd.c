@@ -977,11 +977,11 @@ static const wire_request_doc requests[] = {
     "An OUT endpoint's (-1 only): the caller puts each packet so, one is sent each interval, "
     "an empty one when the ring has none." },
   { 0, "bulk", "(id:I,interface:I,endpoint:I,data:S,length:I,timeout:I)", "S",
-    "A transfer on a bulk endpoint of a claimed interface: data sent (OUT), or up to length "
+    "A transfer on a bulk, or interrupt OUT, endpoint of a claimed interface: data sent (OUT), or up to length "
     "bytes read (IN), at most 64 KB, within timeout ms (up to 60000). A stall is an error "
     "\"stalled\", the endpoint cleared on both sides." },
   { 0, "clear", "(id:I,interface:I,endpoint:I)", "U",
-    "A bulk endpoint of a claimed interface made new, on the controller and on the device "
+    "A bulk, or interrupt OUT, endpoint of a claimed interface made new, on the controller and on the device "
     "(CLEAR_FEATURE ENDPOINT_HALT): after a class reset." },
   { 0, "reports", "(id:I,interface:I,size:I)", "U",
     "A claimed interface's interrupt IN endpoint (its setting 0's) read from now on, each "
@@ -1139,21 +1139,22 @@ static const char * set_interface(struct dev * d, int n, int alt)
   for (i = 0; i + 2 <= d->cfg_len && d->cfg[i] >= 2 && i + d->cfg[i] <= d->cfg_len; i += d->cfg[i]) {
     unsigned char * p = d->cfg + i;
     if (p[1] == 4 && p[0] >= 9) in = p[2] == n && p[3] == alt;
-    else if (p[1] == 5 && p[0] >= 7 && in && (p[3] & 3) == 2)
+    else if (p[1] == 5 && p[0] >= 7 && in && usb_waited(p))
       d->hc->close(d, p[2]);
   }
   return NULL;
 }
 
 
-/* ---- bulk transfers (usb/1's bulk and clear: a storage device's) ----
+/* ---- bulk transfers (usb/1's bulk and clear: a storage device's), and
+   interrupt OUT ones (usb_waited) ----
 
    One at a time, the lock held, through the controller's own DMA
    memory. */
 
 static unsigned char bulk_buf[BULK_MAX];
 
-/* the bulk endpoint [addr] of interface [n] (its setting now: 0, or the
+/* the bulk (or interrupt OUT) endpoint [addr] of interface [n] (its setting now: 0, or the
    one setting chose), its descriptor and its companion's max burst
    (SuperSpeed) */
 static unsigned char * bulk_endpoint(struct dev * d, int n, int addr, int * burst)
@@ -1164,7 +1165,7 @@ static unsigned char * bulk_endpoint(struct dev * d, int n, int addr, int * burs
   for (i = 0; i + 2 <= d->cfg_len && d->cfg[i] >= 2 && i + d->cfg[i] <= d->cfg_len; i += d->cfg[i]) {
     unsigned char * p = d->cfg + i;
     if (p[1] == 4 && p[0] >= 9) { if (e) break; in = p[2] == n && p[3] == d->alt[n]; }
-    else if (p[1] == 5 && p[0] >= 7 && in && !e && p[2] == addr && (p[3] & 3) == 2) e = p;
+    else if (p[1] == 5 && p[0] >= 7 && in && !e && p[2] == addr && usb_waited(p)) e = p;
     else if (p[1] == 0x30 && p[0] >= 6 && e) { *burst = p[2] & 15; break; }
     else if (p[1] == 5 && e) break;
   }
@@ -1177,7 +1178,7 @@ static int bulk_transfer(struct dev * d, int n, int addr, int len, int limit, co
 {
   int burst;
   unsigned char * e = bulk_endpoint(d, n, addr, &burst);
-  if (!e) { *why = "no such bulk endpoint in that interface"; return -1; }
+  if (!e) { *why = "no such bulk or interrupt OUT endpoint in that interface"; return -1; }
   return d->hc->bulk(d, addr, e, burst, bulk_buf, len, limit, why);
 }
 
@@ -1192,7 +1193,7 @@ static int replug(struct dev * d, int pid)
   d->lent = 0;
   for (i = 0; i < 32; i++) iface_quiet(d, i);
   for (i = 0; i + 2 <= d->cfg_len && d->cfg[i] >= 2 && i + d->cfg[i] <= d->cfg_len; i += d->cfg[i])
-    if (d->cfg[i + 1] == 5 && d->cfg[i] >= 7 && (d->cfg[i + 3] & 3) == 2) d->hc->close(d, d->cfg[i + 2]);
+    if (d->cfg[i + 1] == 5 && d->cfg[i] >= 7 && usb_waited(d->cfg + i)) d->hc->close(d, d->cfg[i + 2]);
   if (d->configured) control(d, 0x00, 9, 0, 0, 0);               /* SET_CONFIGURATION: none */
   d->configured = 0;
   memset(d->alt, 0, sizeof d->alt);
@@ -1494,7 +1495,7 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
       if (control(d, 0x80, 6, 0x200 | k, 0, len) < len) break;
       if (control(d, 0x00, 9, arg, 0, 0) < 0) break;               /* SET_CONFIGURATION */
       for (i = 0; i + 2 <= d->cfg_len && d->cfg[i] >= 2; i += d->cfg[i])   /* (configured anew) */
-        if (d->cfg[i + 1] == 5 && d->cfg[i] >= 7 && (d->cfg[i + 3] & 3) == 2) d->hc->close(d, d->cfg[i + 2]);
+        if (d->cfg[i + 1] == 5 && d->cfg[i] >= 7 && usb_waited(d->cfg + i)) d->hc->close(d, d->cfg[i + 2]);
       free(d->cfg);
       d->cfg = malloc(len);
       if (!d->cfg) { d->cfg_len = 0; break; }
@@ -1665,7 +1666,7 @@ static void handle(int ch, int caller, const void * msg, unsigned int len)
     unsigned char * e;
     END();
     e = bulk_endpoint(d, n, addr, &burst);
-    if (!e) { reply_error(ch, "no such bulk endpoint in that interface"); return; }
+    if (!e) { reply_error(ch, "no such bulk or interrupt OUT endpoint in that interface"); return; }
     if (d->hc->clear(d, e, burst) < 0) reply_error(ch, "the endpoint was not cleared");
     else reply_unit(ch);
     return;

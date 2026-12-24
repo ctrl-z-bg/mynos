@@ -96,6 +96,38 @@ if [ -n "$iwlfw" ]; then
 else
   echo "make-usb-pc.sh: no iwlwifi-7265D-29.ucode here (linux-firmware): no Wi-Fi for an Intel 3165" >&2
 fi
+# Ralink's Wi-Fi microcode for rt2860d (mynos-9a4o: the ASUS X501U's
+# RT5390, rt2860.bin; an RT3290's, rt3290.bin), linux-firmware's, from this
+# machine (RALINK_FW, a folder with them, or /lib/firmware, as they are or
+# compressed), with their licence (Ralink's: redistributed in binary form,
+# its notice beside them; not in MyNOS's repository nor its packages);
+# without them, no Wi-Fi on such a PC
+ralfw=
+for n in rt2860.bin rt3290.bin; do
+  for f in ${RALINK_FW:+$RALINK_FW/$n} /lib/firmware/$n /lib/firmware/$n.zst /lib/firmware/$n.xz; do
+    [ -f "$f" ] || continue
+    case $f in
+      *.zst) zstd -q -d -c < "$f" > "$w/$n" || continue ;;   # (stdin: zstd skips a link given by name)
+      *.xz) xz -d -c < "$f" > "$w/$n" || continue ;;
+      *) cp "$f" "$w/$n" ;;
+    esac
+    ralfw="$ralfw $n"
+    break
+  done
+done
+if [ -n "$ralfw" ]; then
+  lic=/usr/share/doc/linux-firmware-mediatek/copyright
+  [ -f "$lic" ] || lic=/usr/share/doc/linux-firmware/copyright
+  [ -n "${RALINK_FW:-}" ] && [ -f "$RALINK_FW/LICENCE.ralink-firmware.txt" ] && lic=$RALINK_FW/LICENCE.ralink-firmware.txt
+  case $lic in
+    *LICENCE.ralink-firmware.txt) cp "$lic" "$w/LICENCE.ralink-firmware.txt" ;;
+    *) awk '/^License: Redistributable-ralink-firmware$/{c++} c==2&&/^License:/&&!/ralink-firmware$/{exit} c==2' "$lic" \
+         2>/dev/null | sed 's/^ //; s/^\.$//' > "$w/LICENCE.ralink-firmware.txt" ;;
+  esac
+  [ -s "$w/LICENCE.ralink-firmware.txt" ] || printf 'Ralink firmware: see LICENCE.ralink-firmware.txt in linux-firmware.\n' > "$w/LICENCE.ralink-firmware.txt"
+else
+  echo "make-usb-pc.sh: no rt2860.bin here (linux-firmware): no Wi-Fi for a Ralink RT5390" >&2
+fi
 # GRUB's own configuration, built into BOOTX64.EFI: the partition with
 # MyNOS, then its grub.cfg (which can be edited on the stick)
 cat > "$w/embedded.cfg" <<'CFG'
@@ -261,9 +293,15 @@ PY
     mcopy -i \$img tests/hwround/hwround.byte tests/hwround/long2.html tests/viewer/viewer.byte ::/home/user/
     for s in ${ROUND_SWITCHES:-}; do mcopy -i \$img $w/round/\$s ::/home/user/\$s; done
   fi
-  if [ -n '$iwlfw' ]; then
+  if [ -n '$iwlfw$ralfw' ]; then
     mmd -i \$img ::/local/firmware ::/local/firmware/wifi
+  fi
+  if [ -n '$iwlfw' ]; then
     mcopy -i \$img $w/iwlwifi-7265D-29.ucode $w/LICENCE.iwlwifi.txt ::/local/firmware/wifi/
+  fi
+  for n in $ralfw; do mcopy -i \$img $w/\$n ::/local/firmware/wifi/; done
+  if [ -n '$ralfw' ]; then
+    mcopy -i \$img $w/LICENCE.ralink-firmware.txt ::/local/firmware/wifi/
   fi
 "
 rm -rf "$w"

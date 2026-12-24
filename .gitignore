@@ -101,6 +101,7 @@ services/wifi/mbedtls/
 services/iwm/mbedtls/
 services/ath/mbedtls/
 services/ath5k/mbedtls/
+services/rt2860/mbedtls/
 system/usbd
 system/uaudiod
 system/uvcd
@@ -118,6 +119,7 @@ services/ucdc/ucdcd
 services/iwm/iwmd
 services/ath/athd
 services/ath5k/ath5kd
+services/rt2860/rt2860d
 system/ahcid
 system/hwinfo
 system/i2chid
@@ -126,6 +128,7 @@ system/ucdcd
 system/iwmd
 system/athd
 system/ath5kd
+system/rt2860d
 services/net/netd
 tests/net/sockets
 tests/net/fdio
@@ -210,3 +213,4 @@ tests/dyn/ocamlrun
 *.so
 /tests/ext2/links
 /tests/ext2/utils.d
+tests/usb/usbdev

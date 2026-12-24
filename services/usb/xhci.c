@@ -87,10 +87,17 @@ static unsigned int max_slots, max_ports, ctx_size;
 #define ERSTBA      0x30
 #define ERDP        0x38
 
-static void w64(volatile unsigned int * base, int off, unsigned long v)
+/* what the controller reads and writes is of 64 bits on every machine,
+   its addresses too: never unsigned long, 4 bytes on the i386
+   (mynos-c8rf). A bus address of ours fits in one */
+typedef unsigned long long u64;
+
+static unsigned int high(u64 v) { return (unsigned int)(v >> 32); }
+
+static void w64(volatile unsigned int * base, int off, u64 v)
 {
   R32(base, off) = (unsigned int)v;
-  R32(base, off + 4) = (unsigned int)(v >> 32);
+  R32(base, off + 4) = high(v);
 }
 
 /* ---- DMA memory and the caches ---- */
@@ -135,7 +142,8 @@ static void * dma(int npages, unsigned long * bus)
 
 /* ---- TRBs and rings ---- */
 
-struct trb { unsigned long param; unsigned int status, control; };
+struct trb { u64 param; unsigned int status, control; };
+_Static_assert(sizeof(struct trb) == 16, "a TRB's size is the controller's");
 
 #define TRB_TYPE(T)       ((unsigned int)(T) << 10)
 #define TRB_GET_TYPE(C)   (((C) >> 10) & 0x3F)
@@ -198,7 +206,7 @@ static int ring_init(struct ring * r)
 
 /* a TRB on the ring (its cycle bit the ring's, written last): its bus
    address */
-static unsigned long ring_put(struct ring * r, unsigned long param, unsigned int status,
+static unsigned long ring_put(struct ring * r, u64 param, unsigned int status,
                               unsigned int control)
 {
   volatile struct trb * t = &r->t[r->i];
@@ -243,7 +251,7 @@ struct xdev {
   unsigned long in_bus, out_bus;
   struct ring ep0;
   struct ring ring[32];               /* an endpoint's, by its DCI */
-  int type[32];                       /* 0 none; 1 isochronous, 2 bulk, 3 interrupt */
+  int type[32];                       /* 0 none; 1 isochronous, 2 bulk or interrupt OUT, 3 interrupt IN */
   int ready[32];                      /* configured on the controller */
   unsigned char * buf[32];            /* an interrupt endpoint's: its report */
   unsigned long buf_bus[32];
@@ -251,7 +259,7 @@ struct xdev {
 };
 
 static struct xdev xdevs[MAXX];
-static unsigned long * dcbaa;
+static u64 * dcbaa;
 static struct usb_hc hc;
 /* the controllers (a Pi 5's RP1: two DWC3s), each its usb_hc; this file's
    state the selected one's (sel: swapped in at each call, all of them
@@ -300,7 +308,7 @@ static void slot_ctx(volatile unsigned int * c, struct dev * d, int entries)
 
 /* ---- events ---- */
 
-struct event { unsigned long param; unsigned int status, control; };
+struct event { u64 param; unsigned int status, control; };
 
 static void handle_transfer(struct event * e);
 
@@ -365,7 +373,7 @@ static int wait_command(unsigned long at, int * slot)
   return -1;
 }
 
-static int command(unsigned long param, unsigned int status, unsigned int control, int * slot)
+static int command(u64 param, unsigned int status, unsigned int control, int * slot)
 {
   unsigned long at = ring_put(&cmd, param, status, control);
   db[0] = 0;
@@ -448,12 +456,14 @@ static struct xstream xstreams[MAXSTREAM];
 
 #define XS(ST) ((struct xstream *)(ST)->x)
 
-static void iso_start(struct stream * st)
+/* packets queued as far ahead as they should be, and at least MORE new ones */
+static void iso_fill(struct stream * st, int more)
 {
   struct xstream * xs = (sel(st->d->hc), XS(st));
   int want = ((st->out ? OUT_AHEAD_MS : AHEAD_MS) * 8) >> st->interval;
-  if (want > ISO_RING - 4) want = ISO_RING - 4;
   if (want < 2) want = 2;
+  if (want < xs->queued + more) want = xs->queued + more;
+  if (want > ISO_RING - 4) want = ISO_RING - 4;
   if (xs->queued >= want) return;
   if (st->out) {
     for (; xs->queued < want; xs->queued++) {
@@ -484,6 +494,8 @@ static void iso_start(struct stream * st)
   db[X(st->d)->slot] = (unsigned int)xs->dci;
 }
 
+static void iso_start(struct stream * st) { iso_fill(st, 0); }
+
 /* an isochronous transfer's event. The controller says nothing of the
    packets it skipped: those before this one are lost */
 static void stream_event(struct xstream * xs, struct event * e)
@@ -491,11 +503,13 @@ static void stream_event(struct xstream * xs, struct event * e)
   struct stream * st = xs->st;
   int cc = e->status >> 24, i, len;
   if (!st->shm && !(st->fb_of && st->fb_of->shm)) return;
-  if (cc == 14 || cc == 15) {         /* the ring ran dry: queued again below */
+  /* the ring ran dry. This event may be an old one, behind the last
+     packet's, which has filled the ring by now: nothing queued is thrown
+     away (its events would come all the same, and be taken for others').
+     A few packets more instead: their events tell of any skipped */
+  if (cc == 14 || cc == 15) {
     mynos_log("usbd: port %s: a stream ran dry\n", st->d->loc);
-    xs->queued = 0;
-    xs->tail = xs->ring.i % (ISO_RING - 1);
-    iso_start(st);
+    iso_fill(st, 8);
     return;
   }
   if (cc == 23 || e->param < xs->ring.bus) return;   /* missed: the next one tells which */
@@ -547,7 +561,7 @@ static int iso_open(struct stream * st, const unsigned char * e, const char ** w
   c[1] = (st->out ? 1u : 5u) << 3 | (d->speed == 3 ? (unsigned int)(e[5] >> 3 & 3) << 8 : 0) |
          (unsigned int)(e[4] | (e[5] & 7) << 8) << 16;
   c[2] = (unsigned int)xs->ring.bus | 1;
-  c[3] = (unsigned int)(xs->ring.bus >> 32);
+  c[3] = high(xs->ring.bus);
   c[4] = (unsigned int)st->max | (unsigned int)st->max << 16;
   cc = configure(x);
   if (cc != 1) {
@@ -662,7 +676,7 @@ static int address(struct dev * d)
   c = ctx(x->in_ctx, 2);              /* endpoint 0: control, its first TRB */
   c[1] = 3u << 1 | 4u << 3 | (unsigned int)max_packet0(d->speed) << 16;
   c[2] = (unsigned int)x->ep0.bus | 1;
-  c[3] = (unsigned int)(x->ep0.bus >> 32);
+  c[3] = high(x->ep0.bus);
   c[4] = 8;
   cache_clean(x->in_ctx, PAGE);
   /* a transaction error (4: the device did not answer its SET_ADDRESS)
@@ -737,10 +751,8 @@ static int control(struct dev * d, int type, int req, int value, int index, int 
                    unsigned char * buf)
 {
   struct xdev * x = (sel(d->hc), X(d));
-  unsigned long setup = (unsigned long)(type & 0xFF) | (unsigned long)(req & 0xFF) << 8 |
-                        (unsigned long)(value & 0xFFFF) << 16 |
-                        (unsigned long)(index & 0xFFFF) << 32 |
-                        (unsigned long)(length & 0xFFFF) << 48;
+  u64 setup = (u64)(type & 0xFF) | (u64)(req & 0xFF) << 8 | (u64)(value & 0xFFFF) << 16 |
+              (u64)(index & 0xFFFF) << 32 | (u64)(length & 0xFFFF) << 48;
   int in = (type & 0x80) != 0, cc, residue = 0;
   unsigned long at;
   if (!x || length < 0 || length > PAGE) return -1;
@@ -774,19 +786,20 @@ static int open_ep(struct dev * d, const unsigned char * e, int burst, int drop_
 {
   struct xdev * x = (sel(d->hc), X(d));
   int dci = dci_of(e[2]), mps = e[4] | (e[5] & 7) << 8, bulk = (e[3] & 3) == 2, cc;
+  int waited = usb_waited(e);
   struct ring * r;
   volatile unsigned int * c;
   if (!x) return -1;
   r = &x->ring[dci];
   if (ring_init(r) < 0) return -1;
-  if (!bulk) {
-    if (mps < 1 || mps > PAGE) return -1;
+  if (!bulk && (mps < 1 || mps > PAGE)) return -1;
+  if (!waited) {
     if (!x->buf[dci]) x->buf[dci] = dma(1, &x->buf_bus[dci]);
     if (!x->buf[dci]) return -1;
     x->len[dci] = mps;
   }
   x->ready[dci] = 1;
-  x->type[dci] = bulk ? 2 : 3;
+  x->type[dci] = waited ? 2 : 3;
   memset(x->in_ctx, 0, PAGE);
   c = ctx(x->in_ctx, 0); c[0] = drop_it ? 1u << dci : 0; c[1] = 1u | 1u << dci;
   slot_ctx(ctx(x->in_ctx, 1), d, last_dci(x));
@@ -796,13 +809,13 @@ static int open_ep(struct dev * d, const unsigned char * e, int burst, int drop_
     c[1] = 3u << 1 | ((e[2] & 0x80) ? 6u : 2u) << 3 | (unsigned int)burst << 8 |
            (unsigned int)mps << 16;
     c[4] = 3072;                      /* the average TRB's length (xHCI 4.14.1.1) */
-  } else {                            /* interrupt IN (7), its interval */
+  } else {                            /* interrupt OUT (3) or IN (7), its interval */
     c[0] = (unsigned int)ep_interval(d->speed, e[6]) << 16;
-    c[1] = 3u << 1 | 7u << 3 | (unsigned int)mps << 16;
+    c[1] = 3u << 1 | ((e[2] & 0x80) ? 7u : 3u) << 3 | (unsigned int)mps << 16;
     c[4] = (unsigned int)mps | (unsigned int)mps << 16;
   }
   c[2] = (unsigned int)r->bus | 1;
-  c[3] = (unsigned int)(r->bus >> 32);
+  c[3] = high(r->bus);
   cc = configure(x);
   if (cc != 1) {
     x->ready[dci] = x->type[dci] = 0;
@@ -1116,7 +1129,14 @@ static int start_at(unsigned long bar, int dwc3);
 static int start(int bus, int dev, int fn)
 {
   unsigned long bar = pci_read32(bus, dev, fn, 0x10);
-  if ((bar & 6) == 4) bar |= (unsigned long)pci_read32(bus, dev, fn, 0x14) << 32;
+  if ((bar & 6) == 4) {
+    u64 all = bar | (u64)pci_read32(bus, dev, fn, 0x14) << 32;
+    bar = (unsigned long)all;
+    if (bar != all) {                 /* (the i386: no way to map it) */
+      mynos_log("usbd: the xHCI is above 4 GB, at %x%08x: out of reach here\n", high(all), (unsigned int)all);
+      return -1;
+    }
+  }
   bar = pci_cpu_address(bar & ~0xFUL);  /* (a Pi 4's: through its PCIe's window) */
   pci_write32(bus, dev, fn, 4, pci_read32(bus, dev, fn, 4) | 0x6);  /* memory, bus master */
   return start_at(bar, 0);
@@ -1209,7 +1229,7 @@ static void dwc3_host(unsigned long bar)
 static int start_at(unsigned long bar, int dwc3)
 {
   unsigned long dcbaa_bus, erst_bus;
-  unsigned long * erst;
+  u64 * erst;
   unsigned int caplen, scratch, i, ms;
   mmio_len = (dwc3 ? 64 : 16) * 4096UL;
   mmio = mynos_mapPhysical(bar, mmio_len / 4096);
@@ -1249,7 +1269,7 @@ static int start_at(unsigned long bar, int dwc3)
   if (!dcbaa) return -1;
   if (scratch) {
     unsigned long arr_bus, pg_bus;
-    unsigned long * arr = dma(1, &arr_bus);
+    u64 * arr = dma(1, &arr_bus);
     if (!arr || scratch > 256) return -1;
     for (i = 0; i < scratch; i++) {
       if (!dma(1, &pg_bus)) return -1;
@@ -1332,7 +1352,7 @@ static void sel(struct usb_hc * h)
 }
 
 /* a new controller's: this file's state as at its start, selected */
-static void fresh(int k)
+__attribute__((unused)) static void fresh(int k)   /* (a Pi 5's) */
 {
   if (k != xcur) {
     XSTATE(X_SAVE)
@@ -1353,6 +1373,7 @@ struct usb_hc * xhci_find(void)
   int bus, dev, fn;
   if (found) return given < nxhc ? &xhcs[given++] : NULL;
   found = 1;
+#ifdef __aarch64__
   if (mynos_piDevices() & MYNOS_PI_RP1) {
     static const unsigned long rp1[2] = { 0x1C00000000UL, 0x1F00000000UL };
     int b, k;
@@ -1382,6 +1403,7 @@ struct usb_hc * xhci_find(void)
     mynos_sleep(500000);              /* the ports' connections seen */
     return &xhcs[given++];
   }
+#endif
   if (find_xhci(&bus, &dev, &fn) < 0) return NULL;
   if (start(bus, dev, fn) < 0) return NULL;
   xhcs[0] = hc;

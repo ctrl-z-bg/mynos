@@ -36,6 +36,15 @@
 
 struct usb_hc;
 
+/* whether an endpoint's transfers go through bulk(), one at a time and
+   waited for: a bulk one's, and an interrupt OUT one's (on the wire the
+   same transaction; a device that is busy answers NAK to both). An
+   interrupt IN one's are queued (intr) */
+static inline int usb_waited(const unsigned char * ep)
+{
+  return (ep[3] & 3) == 2 || ((ep[3] & 3) == 3 && !(ep[2] & 0x80));
+}
+
 /* a device, on a root port or a hub's */
 struct dev {
   struct usb_hc * hc;                 /* its controller */
@@ -134,7 +143,7 @@ struct usb_hc {
   /* an interrupt IN transfer of len bytes queued: its end, later, through
      usb_intr_done */
   int (*intr)(struct dev * d, int addr, int len);
-  /* a bulk transfer, waited for [limit] ms: the bytes that went, or -1
+  /* a bulk (or interrupt OUT: usb_waited) transfer, waited for [limit] ms: the bytes that went, or -1
      (*why); the endpoint made new on both sides after a failure */
   int (*bulk)(struct dev * d, int addr, const unsigned char * ep, int burst,
               unsigned char * buf, int len, int limit, const char ** why);
