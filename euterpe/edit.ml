@@ -190,6 +190,8 @@ let trim p cid ~source_len ~start_by ~end_by =
       { c with len; fade_in = min c.fade_in len; fade_out = min c.fade_out len })
 
 let set_gain p cid g = update_clip p cid (fun c -> { c with gain = Float.max 0. g })
+
+let remove_clip p cid = { p with tracks = List.map (fun t -> { t with clips = List.filter (fun c -> c.cid <> cid) t.clips }) p.tracks }
 let set_fades p cid ~fade_in ~fade_out =
   update_clip p cid (fun c -> { c with fade_in = max 0 (min fade_in c.len); fade_out = max 0 (min fade_out c.len) })
 

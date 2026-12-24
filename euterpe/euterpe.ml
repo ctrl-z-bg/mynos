@@ -12,7 +12,11 @@
    Zoom: time, Ctrl+wheel (at the pointer), + and - (at the playhead), Z
    the selection, 0 all; amplitude, Shift+wheel, Up and Down; the tracks'
    height, [ and ]. The wheel scrolls, as the scroll bar. Esc: no
-   selection. *)
+   selection.
+   Clips: dragged by their header (in time, to another track), trimmed by
+   their edges, faded by the handles at their header's ends; a header
+   clicked chooses the clip: N normalizes it (-1 dBFS), . and , its gain,
+   Delete removes it. *)
 
 open Edit
 
@@ -48,6 +52,13 @@ type source = {
   read : int -> int -> float array * int;
 }
 
+(* ---- a mouse drag on the tracks: what it does, decided where it began ---- *)
+type drag =
+  | Select                           (* a range across tracks *)
+  | Move of int                      (* a clip, by its header: in time, and to another track *)
+  | Trim_left of int | Trim_right of int     (* its edges *)
+  | Fade_in of int | Fade_out of int         (* the handles at its header's ends *)
+
 (* ---- the window's state ---- *)
 type st = {
   mutable hist : history;
@@ -72,6 +83,9 @@ type st = {
   mutable job : (string * float ref * bool ref) option;   (* a render's: what, done, finished *)
   strip_levels : (int, float * float) Hashtbl.t;           (* each track's meter, falling back *)
   mutable splash : (Gfx.image * float) option;             (* shown until then, or a click or a key *)
+  mutable drag : (drag * int * int) option;                (* the drag going on, where it began *)
+  mutable presses : int;                                   (* the button's presses seen *)
+  mutable sel_clip : int option;                           (* the clip chosen (its header clicked) *)
 }
 
 (* the splash: Euterpe with her double flute, red-figure (the owner's
@@ -364,7 +378,9 @@ let draw_waveform g st (src : source) (c : clip) x0 x1 top h selected_cols =
     if sel then Gfx.fill g x top 1 h c_clip_sel;
     for ch = 0 to chans - 1 do
       let lo, hi = Peaks.range src.peaks ch a (max b (a + 1)) in
-      let lo = lo *. c.gain *. !amp and hi = hi *. c.gain *. !amp in
+      (* (the clip's gain through its fades, as the mix applies it) *)
+      let k = Mix.clip_gain c (max 0 (min (c.len - 1) (fa - c.at))) *. !amp in
+      let lo = lo *. k and hi = hi *. k in
       let mid = top + ch * lane_h + lane_h / 2 and half = float (lane_h / 2 - 1) in
       let clampf v = Float.max (-1.) (Float.min 1. v) in
       let y0 = mid - int_of_float (clampf hi *. half) and y1 = mid - int_of_float (clampf lo *. half) in
@@ -373,12 +389,79 @@ let draw_waveform g st (src : source) (c : clip) x0 x1 top h selected_cols =
     if chans = 2 then Gfx.fill g x (top + lane_h) 1 1 c_clip_head
   done
 
+(* the track under a y, by its index, or None *)
+let track_at p y =
+  let i = (y - tracks_y ()) / !track_h_r in
+  if y < tracks_y () || i < 0 || i >= List.length p.tracks then None else Some (i, List.nth p.tracks i)
+
+let source_len st c = match Hashtbl.find_opt st.sources c.source with Some s -> s.sframes | None -> c.src_start + c.len
+
+(* what a press at (px, py) begins: a clip's header moves it (its ends:
+   the fades' handles), its edges trim it, else a selection *)
+let drag_at st p px py =
+  match track_at p py with
+  | None -> Select
+  | Some (i, tr) ->
+    let y = tracks_y () + i * !track_h_r in
+    let top = y + 3 in
+    let hit = List.find_opt (fun c -> px >= x_of st c.at - 4 && px < x_of st (clip_end c) + 4) (List.rev tr.clips) in
+    match hit with
+    | None -> Select
+    | Some c ->
+      let x0 = x_of st c.at and x1 = x_of st (clip_end c) in
+      if py < top + 14 then begin
+        st.sel_clip <- Some c.cid;
+        if px < x0 + 10 + int_of_float (float c.fade_in /. st.zoom) && x1 - x0 > 40 then Fade_in c.cid
+        else if px >= x1 - 10 - int_of_float (float c.fade_out /. st.zoom) && x1 - x0 > 40 then Fade_out c.cid
+        else Move c.cid
+      end
+      else if abs (px - x0) <= 5 then Trim_left c.cid
+      else if abs (px - x1) <= 5 then Trim_right c.cid
+      else Select
+
+(* the project as the drag going on would leave it *)
+let dragged st (ui : Gui.ui) p =
+  match st.drag with
+  | None | Some (Select, _, _) -> p
+  | Some (d, px, _) ->
+    let df = int_of_float (float (ui.mx - px) *. st.zoom) in
+    match d with
+    | Select -> p
+    | Move cid ->
+      let to_tid = match track_at p ui.my with Some (_, t) -> Some t.tid | None -> None in
+      move p cid ?to_tid df
+    | Trim_left cid -> (match find_clip p cid with Some (_, c) -> trim p cid ~source_len:(source_len st c) ~start_by:df ~end_by:0 | None -> p)
+    | Trim_right cid -> (match find_clip p cid with Some (_, c) -> trim p cid ~source_len:(source_len st c) ~start_by:0 ~end_by:df | None -> p)
+    | Fade_in cid -> (match find_clip p cid with Some (_, c) -> set_fades p cid ~fade_in:(c.fade_in + df) ~fade_out:c.fade_out | None -> p)
+    | Fade_out cid -> (match find_clip p cid with Some (_, c) -> set_fades p cid ~fade_in:c.fade_in ~fade_out:(c.fade_out - df) | None -> p)
+
 let draw_tracks ui st =
-  let g = ui.Gui.g and w = Gui.width ui and hgt = Gui.height ui in
-  let p = project st in
+  let g = ui.Gui.g and w = Gui.width ui in
   let y0 = tracks_y () in
   let bottom = transport_y ui - scroll_h in
-  ignore hgt;
+  (* a press on the tracks: what it begins *)
+  let p = project st in
+  let px, py = ui.press in
+  if ui.presses <> st.presses then begin
+    st.presses <- ui.presses;
+    if px >= header_w && py >= y0 && py < bottom && not (Gui.menu_bar_open 1) then begin
+      st.sel_clip <- None;
+      st.drag <- Some (drag_at st p px py, px, py)
+    end else st.drag <- None
+  end;
+  let vp = dragged st ui p in
+  (* what the drag does, said while it goes on *)
+  (match st.drag with
+   | Some (d, px, _) when d <> Select && ui.buttons land 1 <> 0 ->
+     let secs = float (int_of_float (float (ui.mx - px) *. st.zoom)) /. float p.rate in
+     let clip_of cid = Option.map snd (find_clip vp cid) in
+     st.status <- (match d with
+         | Move _ -> Printf.sprintf "Moving %+.3f s" secs
+         | Trim_left _ | Trim_right _ -> Printf.sprintf "Trimming %+.3f s" secs
+         | Fade_in cid -> (match clip_of cid with Some c -> Printf.sprintf "Fade in %.2f s" (float c.fade_in /. float p.rate) | None -> "")
+         | Fade_out cid -> (match clip_of cid with Some c -> Printf.sprintf "Fade out %.2f s" (float c.fade_out /. float p.rate) | None -> "")
+         | Select -> "")
+   | _ -> ());
   let hist = ref st.hist in
   List.iteri (fun i tr ->
       let y = y0 + i * !track_h_r in
@@ -400,34 +483,53 @@ let draw_tracks ui st =
                 let x0 = max header_w (x_of st c.at) and x1 = min w (x_of st (clip_end c)) in
                 if x1 > x0 then begin
                   let top = y + 3 and h = !track_h_r - 7 in
+                  let chosen = st.sel_clip = Some c.cid in
                   Gfx.fill g x0 top (x1 - x0) h c_clip;
-                  Gfx.fill g x0 top (x1 - x0) 14 c_clip_head;
+                  Gfx.fill g x0 top (x1 - x0) 14 (if chosen then c_play else c_clip_head);
                   (match Hashtbl.find_opt st.sources c.source with
                    | Some src ->
-                     text g (x0 + 4) (top - 1) src.sname;
+                     let label = if Float.abs (c.gain -. 1.) > 0.001 then Printf.sprintf "%s  %+.1f dB" src.sname (db_of c.gain) else src.sname in
+                     text g (x0 + 12) (top - 1) label;
                      let selected x = match st.sel with
                        | Some (a, b) -> List.mem tr.tid st.sel_tracks && frame_at st x >= a && frame_at st x < b
                        | None -> false in
                      draw_waveform g st src c x0 x1 (top + 14) (h - 14) selected
                    | None -> ());
+                  (* the fades: their ramps over the waveform, their handles at the header's ends *)
+                  let fx0 = x_of st c.at and fx1 = x_of st (clip_end c) in
+                  let fi = int_of_float (float c.fade_in /. st.zoom) and fo = int_of_float (float c.fade_out /. st.zoom) in
+                  if fi > 0 then Gfx.line g fx0 (top + h - 1) (fx0 + fi) (top + 14) c_play;
+                  if fo > 0 then Gfx.line g (fx1 - fo) (top + 14) fx1 (top + h - 1) c_play;
+                  if fx1 - fx0 > 40 then begin
+                    Gfx.fill g (fx0 + fi) (top + 2) 8 10 c_text;
+                    Gfx.fill g (fx1 - fo - 8) (top + 2) 8 10 c_text
+                  end;
                   Gfx.rect g x0 top (x1 - x0) h c_line
                 end)
               tr.clips)
       end)
-    p.tracks;
+    vp.tracks;
   st.hist <- !hist;
-  (* selecting: a drag across the tracks *)
+  let p = project st in
+  (* the drag: a selection follows it; the others end in an edit (undone at once) *)
   let n = List.length p.tracks in
-  let px, py = ui.press in
-  let in_tracks x y = x >= header_w && y >= y0 && y < y0 + n * !track_h_r in
-  if ui.buttons land 1 <> 0 && in_tracks px py then begin
-    let a = max 0 (frame_at st px) and b = max 0 (frame_at st ui.mx) in
-    let t0 = (py - y0) / !track_h_r and t1 = max 0 (min (n - 1) ((ui.my - y0) / !track_h_r)) in
-    let lo = min t0 t1 and hi = max t0 t1 in
-    st.sel <- Some (min a b, max a b);
-    st.sel_tracks <- List.filteri (fun i _ -> i >= lo && i <= hi) p.tracks |> List.map (fun t -> t.tid);
-    st.playhead <- min a b
-  end;
+  (match st.drag with
+   | Some (Select, px, py) when ui.buttons land 1 <> 0 && abs (ui.mx - px) > 1 ->
+     let a = max 0 (frame_at st px) and b = max 0 (frame_at st ui.mx) in
+     let t0 = max 0 (min (n - 1) ((py - y0) / !track_h_r)) and t1 = max 0 (min (n - 1) ((ui.my - y0) / !track_h_r)) in
+     let lo = min t0 t1 and hi = max t0 t1 in
+     st.sel <- Some (min a b, max a b);
+     st.sel_tracks <- List.filteri (fun i _ -> i >= lo && i <= hi) p.tracks |> List.map (fun t -> t.tid);
+     st.playhead <- min a b
+   | Some (Select, px, _) when ui.buttons land 1 = 0 ->
+     if abs (ui.mx - px) <= 1 then begin            (* a click: the playhead there, no selection *)
+       st.sel <- None; st.playhead <- max 0 (frame_at st px)
+     end;
+     st.drag <- None
+   | Some (_, px, py) when ui.buttons land 1 = 0 ->
+     if abs (ui.mx - px) > 1 || abs (ui.my - py) > 1 then st.hist <- apply st.hist (dragged st ui p);
+     st.drag <- None
+   | _ -> ());
   (match st.sel with Some (a, b) when b - a < 2 -> st.sel <- None | _ -> ());
   (* the playhead *)
   let x = x_of st st.playhead in
@@ -566,6 +668,27 @@ let paste_at st =
     let tids, _ = sel_or_all st in
     edit st (fun p -> paste ~ripple:true p tids st.playhead cb)
 
+(* the chosen clip: normalized (its peak to -1 dBFS, a gain: the file
+   unchanged), its gain changed, removed *)
+let with_clip st f =
+  match st.sel_clip with
+  | None -> st.status <- "Choose a clip first: click its header"
+  | Some cid -> (match find_clip (project st) cid with Some (_, c) -> f c | None -> st.sel_clip <- None)
+
+let normalize_clip st =
+  with_clip st (fun c ->
+      match Hashtbl.find_opt st.sources c.source with
+      | None -> ()
+      | Some src ->
+        let peak = Peaks.peak src.peaks c.src_start (c.src_start + c.len) in
+        let target = 10. ** (-1. /. 20.) in
+        edit st (fun p -> normalize p c.cid ~peak ~target);
+        st.status <- Printf.sprintf "Normalized: its peak %.1f dBFS, %+.1f dB" (db_of peak) (db_of (target /. peak)))
+
+let clip_gain st db = with_clip st (fun c -> edit st (fun p -> set_gain p c.cid (c.gain *. gain_of_db db)))
+
+let remove_chosen st = with_clip st (fun c -> edit st (fun p -> remove_clip p c.cid); st.sel_clip <- None)
+
 let split_here st =
   let tids, _ = sel_or_all st in
   edit st (fun p -> List.fold_left (fun p tid -> split p tid st.playhead) p tids)
@@ -644,7 +767,8 @@ let export_regions st =
 
 (* ---- the window ---- *)
 let menus = [ ("File", [ "Open audio..."; "Render selection"; "Export regions"; "Quit" ]);
-              ("Edit", [ "Undo  Ctrl+Z"; "Redo  Ctrl+Y"; "Cut  Ctrl+X"; "Copy  Ctrl+C"; "Paste  Ctrl+V"; "Delete"; "Split at playhead  S" ]);
+              ("Edit", [ "Undo  Ctrl+Z"; "Redo  Ctrl+Y"; "Cut  Ctrl+X"; "Copy  Ctrl+C"; "Paste  Ctrl+V"; "Delete"; "Split at playhead  S";
+                         "Normalize clip  N"; "Clip gain +1 dB  ."; "Clip gain -1 dB  ,"; "Remove clip" ]);
               ("Regions", [ "Find songs"; "Region from selection"; "Clear regions" ]);
               ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  [" ]) ]
 
@@ -659,7 +783,8 @@ let () =
              meter = Meter.create p.rate; meter_lock = Mutex.create (); player = Play.make (); master = 1.;
              clipboard = None; lock = Mutex.create (); imported = []; importing = []; job = None;
              strip_levels = Hashtbl.create 16;
-             splash = Option.map (fun i -> (i, Unix.gettimeofday () +. 3.5)) (load_splash ()) } in
+             splash = Option.map (fun i -> (i, Unix.gettimeofday () +. 3.5)) (load_splash ());
+             drag = None; presses = 0; sel_clip = None } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a <> "--demo" then open_file st a) args;
   let fitted = ref (args = [] || args = [ "--demo" ]) in
@@ -698,7 +823,10 @@ let () =
             | "\024" -> cut st ~copy_only:false
             | "\003" -> cut st ~copy_only:true
             | "\022" -> paste_at st
-            | "\027[3~" | "\127" | "\b" -> delete_sel st
+            | "\027[3~" | "\127" | "\b" -> if st.sel = None && st.sel_clip <> None then remove_chosen st else delete_sel st
+            | "n" | "N" -> normalize_clip st
+            | "." | ">" -> clip_gain st 1.
+            | "," | "<" -> clip_gain st (-1.)
             | "s" | "S" -> split_here st
             | "f" | "F" -> find_songs st
             | "+" | "=" -> zoom_by st 0.5 st.playhead
@@ -738,6 +866,10 @@ let () =
        | Some (1, 4) -> paste_at st
        | Some (1, 5) -> delete_sel st
        | Some (1, 6) -> split_here st
+       | Some (1, 7) -> normalize_clip st
+       | Some (1, 8) -> clip_gain st 1.
+       | Some (1, 9) -> clip_gain st (-1.)
+       | Some (1, 10) -> remove_chosen st
        | Some (2, 0) -> find_songs st
        | Some (2, 1) ->
          (match st.sel with

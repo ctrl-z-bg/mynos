@@ -46,6 +46,7 @@ let () =
   check "paste to an empty track" (clips (paste p [ t2 ] 50 cb) t2 = [ (50, 100, 200) ]);
   check "move" (clips (move p c ~to_tid:t2 250) t2 = [ (250, 0, 1000) ] && clips (move p c ~to_tid:t2 250) t1 = []);
   check "move: not before 0" (clips (move p c (-50)) t1 = [ (0, 0, 1000) ]);
+  check "remove a clip" (clips (remove_clip p c) t1 = []);
   check "trim" (clips (trim p c ~source_len:1000 ~start_by:100 ~end_by:(-200)) t1 = [ (100, 100, 700) ]);
   check "trim: within the source" (clips (trim p c ~source_len:1000 ~start_by:(-50) ~end_by:500) t1 = [ (0, 0, 1000) ]);
   let n = normalize p c ~peak:0.5 ~target:1.0 in
