@@ -3623,7 +3623,19 @@ let sheet_facts (s : sheet) =
         f_hover_has = List.concat_map (fun (r : rule) ->
             List.filter (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.replace seen x (); true))
               (Selector.hover_has r.sel)) s.rules;
-        f_has_uses = List.concat_map (fun (r : rule) -> Selector.has_uses r.sel) s.rules;
+        (* (a ::before's or ::after's rule: its :has()s' subjects as
+           "!" keys, made again; one on its subject, 16: its anchor made
+           again, as an attribute's (indexes' features). Its pseudo-
+           element was kept as it was, its anchor's style the same) *)
+        f_has_uses = List.concat_map (fun (r : rule) ->
+            let us = Selector.has_uses r.sel in
+            match r.pseudo with
+            | Some ("before" | "after") ->
+              List.map (fun (u : Selector.has_use) ->
+                  { u with h_where = (if u.h_where land 1 <> 0 then u.h_where lor 16 else u.h_where);
+                           h_targets = Option.map (fun t ->
+                               let b = Hashtbl.create 4 in Hashtbl.iter (fun k () -> Hashtbl.replace b ("!" ^ k) ()) t; b) u.h_targets }) us
+            | _ -> us) s.rules;
         f_uses_has = List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules } in
       Mutex.protect facts_lock (fun () ->
           if Hashtbl.length facts_tbl >= 1000 then Hashtbl.reset facts_tbl;
@@ -4248,6 +4260,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
            then begin
              Hashtbl.replace applied (x.id, i) ();
              if u.h_where land 1 <> 0 then (Hashtbl.replace recheck x.id x; Hashtbl.replace own_check x.id ());
+             if u.h_where land 16 <> 0 then (Hashtbl.replace recheck x.id x; Hashtbl.replace remake_own x.id ());
              if u.h_where land 2 <> 0 then target_in roots u.h_targets x;
              if u.h_where land 4 <> 0 then begin
                let rec after (y : Dom.node option) = match y with
