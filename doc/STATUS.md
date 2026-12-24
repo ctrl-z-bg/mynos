@@ -5332,3 +5332,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   x86-64: keys, text, mouse, wheel, the whole screen, 640x480 enlarged, the
   clipboard, a tone by SDL 2's callback, testsprite2. i386 and AArch64
   built.
+- **2026-12-24** — ScummVM on SDL 2 (doc/decisions/scummvm.md, "On SDL 2"):
+  built on `ports/sdl2` (sdl2-compat over SDL 3) in place of SDL 1.2,
+  without its OpenGL output; `check.sh` passes on x86-64 (the three free
+  games started, drawn and heard), i386 and AArch64 built. Package revision
+  2, not published. DOSBox stays on SDL 1.2 (the owner's choice).
