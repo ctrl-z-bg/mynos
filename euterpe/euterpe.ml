@@ -2,8 +2,13 @@
    window. The core (Wav, Edit, Mix, Meter, Peaks) has no input or output;
    this draws the project and takes the user's hands on it.
 
-     euterpe                 a demo project (a gig's recording, made up)
-     euterpe FILE.wav ...    those files, a track each *)
+     euterpe                 an empty project (File, Open audio)
+     euterpe FILE.wav ...    those files, a track each
+     euterpe --demo          a made-up gig's waveform (no sound): the look
+
+   Keys: Space plays and stops; Ctrl+Z undo, Ctrl+Y redo; Ctrl+X, Ctrl+C,
+   Ctrl+V cut, copy, paste (at the playhead); Delete; S splits at the
+   playhead; F finds the songs; Home to the start. *)
 
 open Edit
 
@@ -53,20 +58,57 @@ type st = {
   mutable play_from : int;
   mutable status : string;
   meter : Meter.t;
+  meter_lock : Mutex.t;
+  player : Play.t;
+  mutable master : float;
+  mutable clipboard : clipboard option;
+  lock : Mutex.t;                    (* the sources' table and the queues below *)
+  mutable imported : (string * (Source.t, string) result) list;
+  mutable importing : (string * float ref) list;
+  mutable job : (string * float ref * bool ref) option;   (* a render's: what, done, finished *)
+  strip_levels : (int, float * float) Hashtbl.t;           (* each track's meter, falling back *)
 }
 
 let project st = st.hist.now
 
+(* the sources as the mix reads them (the player's thread too: under
+   [st.lock]) *)
+let reader st : Mix.reader = fun src start n ->
+  match Mutex.protect st.lock (fun () -> Hashtbl.find_opt st.sources src) with
+  | Some s -> s.read start n
+  | None -> (Array.make (2 * n) 0., 2)
+
+let stop_play st =
+  if Play.playing st.player then begin
+    let pos = Play.position st.player in
+    Play.stop st.player;
+    st.playhead <- pos
+  end
+
+let toggle_play st =
+  if Play.playing st.player then stop_play st
+  else begin
+    Mutex.protect st.meter_lock (fun () -> Meter.reset st.meter);
+    Play.start st.player ~project:(fun () -> st.hist.now) ~read:(reader st) ~meter:st.meter
+      ~meter_lock:st.meter_lock ~master:(fun () -> st.master) ~from:st.playhead;
+    if st.player.Play.failed <> "" then st.status <- st.player.Play.failed
+  end
+
 (* ---- layout ---- *)
-let header_w = 210
-let transport_h = 46
+let header_w = 170
+let transport_h = 44
 let ruler_h = 22
 let regions_h = 22
-let track_h = 104
+let track_h = 84
 let status_h = 20
+let mixer_h = 250
+let strip_w = 92
+let master_w = 230
 
-let timeline_y () = Gui.menu_bar_height + transport_h
+let timeline_y () = Gui.menu_bar_height
 let tracks_y () = timeline_y () + ruler_h + regions_h
+let transport_y (ui : Gui.ui) = Gui.height ui - status_h - mixer_h - transport_h
+let mixer_y (ui : Gui.ui) = transport_y ui + transport_h
 
 (* ---- times ---- *)
 let time_text rate f =
@@ -113,57 +155,124 @@ let slider (ui : Gui.ui) x y w ~lo ~hi ~centre v =
 let db_of g = if g <= 0. then neg_infinity else 20. *. log10 g
 let gain_of_db d = 10. ** (d /. 20.)
 
-(* ---- the transport and the meters ---- *)
+(* ---- the transport, at the bottom ---- *)
 let draw_transport ui st =
-  let g = ui.Gui.g and w = Gui.width ui and y = Gui.menu_bar_height in
+  let g = ui.Gui.g and w = Gui.width ui and y = transport_y ui in
   let p = project st in
   Gfx.fill g 0 y w transport_h c_panel;
+  Gfx.fill g 0 y w 1 c_line;
   Gfx.fill g 0 (y + transport_h - 1) w 1 c_line;
-  let by = y + 8 and bh = 30 in
-  if button ui 10 by 40 bh "|<" then (st.playhead <- 0; st.playing <- None);
-  let playing = st.playing <> None in
-  if button ~on:playing ~on_colour:c_solo ui 54 by 64 bh (if playing then "Stop" else "Play") then begin
-    if playing then st.playing <- None
-    else (st.playing <- Some (Unix.gettimeofday ()); st.play_from <- st.playhead)
-  end;
-  (* the time *)
+  let by = y + 7 and bh = 30 in
+  if button ui 10 by 40 bh "|<" then (if Play.playing st.player then (stop_play st; st.playhead <- 0; toggle_play st) else st.playhead <- 0);
+  let playing = Play.playing st.player in
+  if button ~on:playing ~on_colour:c_solo ui 54 by 64 bh (if playing then "Stop" else "Play") then toggle_play st;
   Gfx.fill g 128 by 150 bh c_bg;
   Gfx.rect g 128 by 150 bh c_line;
   text ~bold:true ~c:c_play g 140 (by + 7) (time_text p.rate st.playhead);
-  (* the zoom *)
-  if button ui 292 by 30 bh "-" then st.zoom <- Float.min 1e6 (st.zoom *. 2.);
-  if button ui 326 by 30 bh "+" then st.zoom <- Float.max 1. (st.zoom /. 2.);
-  if button ui 360 by 46 bh "Fit" then begin
+  (match st.sel with
+   | Some (a, b) -> text ~c:c_dim g 292 (by + 7) (Printf.sprintf "selection %s  (%s)" (time_text p.rate a) (time_text p.rate (b - a)))
+   | None -> ());
+  let zx = w - 130 in
+  text ~c:c_dim g (zx - 46) (by + 7) "Zoom";
+  if button ui zx by 30 bh "-" then st.zoom <- Float.min 1e6 (st.zoom *. 2.);
+  if button ui (zx + 34) by 30 bh "+" then st.zoom <- Float.max 1. (st.zoom /. 2.);
+  if button ui (zx + 68) by 52 bh "Fit" then begin
     let len = max 1 (length p) in
     st.zoom <- float len /. float (max 100 (w - header_w - 20)); st.first <- 0
-  end;
-  (* the master's meters: peak (L, R) and loudness *)
-  let mx = w - 470 in
-  let bar yy v =
-    let bw = 220 in
-    Gfx.fill g mx yy bw 8 c_bg;
-    let d = db_of v in
-    let frac = if d = neg_infinity then 0. else Float.max 0. (Float.min 1. ((d +. 60.) /. 60.)) in
-    let n = int_of_float (frac *. float bw) in
-    for i = 0 to n - 1 do
-      let di = -60. +. 60. *. float i /. float bw in
-      Gfx.fill g (mx + i) yy 1 8 (if di > -1. then c_meter_clip else if di > -9. then c_meter_hot else c_meter_ok)
-    done;
-    List.iter (fun db -> Gfx.fill g (mx + int_of_float ((db +. 60.) /. 60. *. float bw)) (yy - 2) 1 12 c_line) [ -48.; -36.; -24.; -18.; -12.; -6.; -3. ] in
-  text ~c:c_dim g (mx - 18) (by - 2) "L";
-  text ~c:c_dim g (mx - 18) (by + 14) "R";
-  bar (by + 2) st.meter.Meter.peak_l;
-  bar (by + 18) st.meter.Meter.peak_r;
-  let fmt v = if v = neg_infinity then "  -- " else Printf.sprintf "%5.1f" v in
-  let lx = mx + 234 in
-  text ~c:c_dim g lx (by - 2) "M";
-  text ~bold:true g (lx + 12) (by - 2) (fmt (Meter.momentary st.meter));
-  text ~c:c_dim g (lx + 70) (by - 2) "S";
-  text ~bold:true g (lx + 82) (by - 2) (fmt (Meter.short_term st.meter));
-  text ~c:c_dim g (lx + 140) (by - 2) "I";
-  text ~bold:true g (lx + 152) (by - 2) (fmt (Meter.integrated st.meter));
-  text ~c:c_dim g lx (by + 16) "LUFS";
-  text ~c:c_dim g (lx + 70) (by + 16) (Printf.sprintf "peak %s dB" (fmt (Meter.peak_db st.meter)))
+  end
+
+(* a level meter, vertical: [v] linear, -60 to 0 dB, its colours by level *)
+let vmeter (g : Gfx.t) x y h v =
+  Gfx.fill g x y 5 h c_bg;
+  let d = db_of v in
+  let frac = if d = neg_infinity then 0. else Float.max 0. (Float.min 1. ((d +. 60.) /. 60.)) in
+  let n = int_of_float (frac *. float h) in
+  for i = 0 to n - 1 do
+    let di = -60. +. 60. *. float i /. float h in
+    Gfx.fill g x (y + h - 1 - i) 5 1 (if di > -1. then c_meter_clip else if di > -9. then c_meter_hot else c_meter_ok)
+  done
+
+(* a fader: dB from -60 to +12 along [h] pixels (0 dB marked); dragged, or
+   a double click: 0 dB. The new value *)
+let fader (ui : Gui.ui) x y h d =
+  let g = ui.Gui.g in
+  let pos d = y + h - 1 - int_of_float ((Float.max (-60.) d +. 60.) /. 72. *. float (h - 1)) in
+  Gfx.fill g (x + 11) y 4 h c_line;
+  List.iter (fun m -> Gfx.fill g (x + 4) (pos m) 18 1 (if m = 0. then c_text else c_dim)) [ 12.; 6.; 0.; -6.; -12.; -24.; -48. ];
+  let ky = pos d in
+  Gfx.fill g x (ky - 6) 26 12 c_panel_hi;
+  Gfx.rect g x (ky - 6) 26 12 c_text;
+  Gfx.fill g (x + 3) ky 20 1 c_text;
+  let px, py = ui.Gui.press in
+  if px >= x - 6 && px < x + 32 && py >= y - 8 && py < y + h + 8 then begin
+    if ui.Gui.clicks = 2 && ui.Gui.clicked then 0.
+    else if ui.Gui.buttons land 1 <> 0 then
+      -60. +. 72. *. Float.max 0. (Float.min 1. (float (y + h - 1 - ui.Gui.my) /. float (h - 1)))
+    else d
+  end else d
+
+(* ---- the mixer: a strip a track, the master's at the right ---- *)
+let draw_mixer ui st =
+  let g = ui.Gui.g and w = Gui.width ui and y = mixer_y ui in
+  let p = project st in
+  Gfx.fill g 0 y w mixer_h c_bg;
+  (* the tracks' meters: their levels since the last frame, falling back *)
+  List.iter (fun (tid, (l, r)) ->
+      let l0, r0 = Option.value (Hashtbl.find_opt st.strip_levels tid) ~default:(0., 0.) in
+      Hashtbl.replace st.strip_levels tid (Float.max l l0, Float.max r r0))
+    (Mix.take_levels ());
+  let hist = ref st.hist in
+  List.iteri (fun i tr ->
+      let x = 6 + i * (strip_w + 4) in
+      if x + strip_w < w - master_w - 10 then begin
+        Gfx.fill g x (y + 6) strip_w (mixer_h - 12) c_panel;
+        Gfx.rect g x (y + 6) strip_w (mixer_h - 12) c_line;
+        Gfx.with_clip x (y + 6) strip_w 20 (fun () -> text ~bold:true g (x + 6) (y + 10) tr.name);
+        let set p' = hist := apply !hist p' in
+        if button ~on:tr.mute ~on_colour:c_mute ui (x + 6) (y + 30) 38 20 "M" then set (toggle_mute (!hist).now tr.tid);
+        if button ~on:tr.solo ~on_colour:c_solo ui (x + 48) (y + 30) 38 20 "S" then set (toggle_solo (!hist).now tr.tid);
+        let pn = slider ui (x + 8) (y + 58) (strip_w - 16) ~lo:(-1.) ~hi:1. ~centre:true tr.pan in
+        if pn <> tr.pan then hist := { !hist with now = set_pan (!hist).now tr.tid (if Float.abs pn < 0.04 then 0. else pn) };
+        let pan_text = if Float.abs tr.pan < 0.01 then "C" else if tr.pan < 0. then Printf.sprintf "L%d" (int_of_float (-. tr.pan *. 100.)) else Printf.sprintf "R%d" (int_of_float (tr.pan *. 100.)) in
+        text ~c:c_dim g (x + (strip_w - Gfx.cells pan_text * Gfx.char_w) / 2) (y + 70) pan_text;
+        let fy = y + 94 and fh = mixer_h - 132 in
+        let d = Float.max (-60.) (db_of tr.volume) in
+        let d' = fader ui (x + 14) fy fh d in
+        if d' <> d then hist := { !hist with now = set_volume (!hist).now tr.tid (if d' <= -60. then 0. else gain_of_db d') };
+        let l, r = Option.value (Hashtbl.find_opt st.strip_levels tr.tid) ~default:(0., 0.) in
+        vmeter g (x + 52) fy fh l;
+        vmeter g (x + 60) fy fh r;
+        Hashtbl.replace st.strip_levels tr.tid (l *. 0.85, r *. 0.85);
+        let dt = if d <= -60. then "-inf" else Printf.sprintf "%+.1f" d in
+        text ~c:c_text g (x + (strip_w - Gfx.cells dt * Gfx.char_w) / 2) (y + mixer_h - 30) dt
+      end)
+    p.tracks;
+  st.hist <- !hist;
+  (* the master *)
+  let x = w - master_w - 6 in
+  Gfx.fill g x (y + 6) master_w (mixer_h - 12) c_panel;
+  Gfx.rect g x (y + 6) master_w (mixer_h - 12) c_line;
+  text ~bold:true g (x + 8) (y + 10) "Master";
+  let fy = y + 34 and fh = mixer_h - 72 in
+  let d = db_of st.master in
+  let d' = fader ui (x + 12) fy fh (Float.max (-60.) d) in
+  if d' <> Float.max (-60.) d then st.master <- (if d' <= -60. then 0. else gain_of_db d');
+  let pl, pr, m, s_, i_, pk = Mutex.protect st.meter_lock (fun () ->
+      let r = (st.meter.Meter.peak_l, st.meter.Meter.peak_r, Meter.momentary st.meter, Meter.short_term st.meter,
+               Meter.integrated st.meter, Meter.peak_db st.meter) in
+      st.meter.Meter.peak_l <- st.meter.Meter.peak_l *. 0.85; st.meter.Meter.peak_r <- st.meter.Meter.peak_r *. 0.85;
+      r) in
+  vmeter g (x + 52) fy fh pl;
+  vmeter g (x + 60) fy fh pr;
+  let dt = if d = neg_infinity then "-inf" else Printf.sprintf "%+.1f" d in
+  text g (x + 10) (y + mixer_h - 30) dt;
+  let fmt v = if v = neg_infinity then "  --" else Printf.sprintf "%5.1f" v in
+  let lx = x + 84 and ly = y + 40 in
+  text ~c:c_dim g lx ly "Loudness (LUFS)";
+  let row k label v = text ~c:c_dim g lx (ly + 24 + 22 * k) label; text ~bold:true g (lx + 84) (ly + 24 + 22 * k) (fmt v) in
+  row 0 "Momentary" m; row 1 "Short" s_; row 2 "Integrated" i_;
+  text ~c:c_dim g lx (ly + 106) "Peak (dB)";
+  text ~bold:true g (lx + 84) (ly + 106) (fmt pk)
 
 (* ---- the ruler and the regions ---- *)
 let frame_at st x = st.first + int_of_float (float (x - header_w) *. st.zoom)
@@ -182,12 +291,16 @@ let draw_ruler ui st =
     let x = x_of st !f in
     if x >= header_w then begin
       Gfx.fill g x (y + 12) 1 (ruler_h - 12) c_dim;
-      text ~c:c_dim g (x + 3) (y + 3) (short_time p.rate !f)
+      let label = short_time p.rate !f in
+      if x + 3 + Gfx.cells label * Gfx.char_w <= w then text ~c:c_dim g (x + 3) (y + 3) label
     end;
     f := !f + step_f
   done;
   (* a click on the ruler: the playhead there *)
-  if ui.clicked && Gui.hovered ui header_w y (w - header_w) ruler_h then st.playhead <- max 0 (frame_at st ui.mx);
+  if ui.clicked && Gui.hovered ui header_w y (w - header_w) ruler_h then begin
+    let f = max 0 (frame_at st ui.mx) in
+    if Play.playing st.player then (stop_play st; st.playhead <- f; toggle_play st) else st.playhead <- f
+  end;
   (* the regions' lane *)
   let ry = y + ruler_h in
   Gfx.fill g 0 ry w regions_h c_lane_alt;
@@ -226,27 +339,23 @@ let draw_tracks ui st =
   let g = ui.Gui.g and w = Gui.width ui and hgt = Gui.height ui in
   let p = project st in
   let y0 = tracks_y () in
-  let bottom = hgt - status_h in
+  let bottom = transport_y ui in
+  ignore hgt;
   let hist = ref st.hist in
   List.iteri (fun i tr ->
       let y = y0 + i * track_h in
-      if y < bottom then begin
+      if y + track_h <= bottom then begin
         Gfx.fill g header_w y (w - header_w) track_h (if i mod 2 = 0 then c_lane else c_lane_alt);
         (* its header *)
         Gfx.fill g 0 y header_w track_h c_panel;
         Gfx.fill g (header_w - 1) y 1 track_h c_line;
         Gfx.fill g 0 (y + track_h - 1) w 1 c_line;
-        text ~bold:true g 10 (y + 8) tr.name;
+        Gfx.with_clip 0 y (header_w - 8) track_h (fun () -> text ~bold:true g 10 (y + 8) tr.name);
         let set p' = hist := apply !hist p' in
-        if button ~on:tr.mute ~on_colour:c_mute ui 10 (y + 30) 26 22 "M" then set (toggle_mute (!hist).now tr.tid);
-        if button ~on:tr.solo ~on_colour:c_solo ui 40 (y + 30) 26 22 "S" then set (toggle_solo (!hist).now tr.tid);
-        let d = Float.max (-60.) (db_of tr.volume) in
-        text ~c:c_dim g 74 (y + 34) (Printf.sprintf "%+5.1f dB" d);
-        let d' = slider ui 10 (y + 62) 186 ~lo:(-60.) ~hi:12. ~centre:false d in
-        if d' <> d then hist := { !hist with now = set_volume (!hist).now tr.tid (gain_of_db d') };
-        let pn = slider ui 10 (y + 82) 186 ~lo:(-1.) ~hi:1. ~centre:true tr.pan in
-        if pn <> tr.pan then hist := { !hist with now = set_pan (!hist).now tr.tid pn };
-        text ~c:c_dim g 150 (y + 34) (if Float.abs tr.pan < 0.01 then "C" else if tr.pan < 0. then Printf.sprintf "L%d" (int_of_float (-. tr.pan *. 100.)) else Printf.sprintf "R%d" (int_of_float (tr.pan *. 100.)));
+        if button ~on:tr.mute ~on_colour:c_mute ui 10 (y + 32) 26 22 "M" then set (toggle_mute (!hist).now tr.tid);
+        if button ~on:tr.solo ~on_colour:c_solo ui 40 (y + 32) 26 22 "S" then set (toggle_solo (!hist).now tr.tid);
+        let d = db_of tr.volume in
+        text ~c:c_dim g 74 (y + 36) (if d = neg_infinity then "-inf" else Printf.sprintf "%+.1f dB" d);
         (* its clips *)
         Gfx.with_clip header_w y (w - header_w) (track_h - 1) (fun () ->
             List.iter (fun c ->
@@ -342,22 +451,175 @@ let demo () =
   let p = List.fold_left (fun (p, i) (a, b) -> (fst (add_region p ~name:(Printf.sprintf "Song %d" i) a b), i + 1)) (p, 1) songs |> fst in
   (p, sources)
 
+(* ---- sources opened ---- *)
+let of_source (s : Source.t) =
+  { sname = s.Source.name; schannels = s.Source.info.Wav.channels; srate = s.Source.info.Wav.rate;
+    sframes = s.Source.info.Wav.frames; peaks = s.Source.peaks; read = Source.read s }
+
+(* a file opened in a thread of its own (its waveform computed once) *)
+let open_file st path =
+  let prog = ref 0. in
+  Mutex.protect st.lock (fun () -> st.importing <- (path, prog) :: st.importing);
+  ignore (Thread.create (fun () ->
+      let r = Source.open_wav ~progress:(fun f -> prog := f) path in
+      Mutex.protect st.lock (fun () ->
+          st.importing <- List.filter (fun (p, _) -> p <> path) st.importing;
+          st.imported <- st.imported @ [ (path, r) ])) ())
+
+(* those opened since the last frame: a track each *)
+let take_imports st =
+  let done_ = Mutex.protect st.lock (fun () -> let l = st.imported in st.imported <- []; l) in
+  List.iter (fun (path, r) ->
+      match r with
+      | Error e -> st.status <- e
+      | Ok s ->
+        let src = of_source s in
+        let p = project st in
+        let p = if p.tracks = [] then { p with rate = src.srate } else p in
+        let id, p = fresh p in
+        Mutex.protect st.lock (fun () -> Hashtbl.replace st.sources id src);
+        let p, tid = add_track ~name:(Filename.remove_extension src.sname) p in
+        let p, _ = add_clip p tid ~source:id ~src_start:0 ~len:src.sframes ~at:0 in
+        st.hist <- apply st.hist p;
+        if src.srate <> p.rate then
+          st.status <- Printf.sprintf "%s: %d Hz, the project %d Hz: played at the project's rate (not resampled yet)" src.sname src.srate p.rate
+        else st.status <- Printf.sprintf "%s: %s, %d Hz, %d channel%s" src.sname (time_text src.srate src.sframes) src.srate
+              src.schannels (if src.schannels = 1 then "" else "s");
+        ignore path)
+    done_
+
+(* ---- editing ---- *)
+let sel_or_all st =
+  let p = project st in
+  let tids = if st.sel_tracks <> [] then st.sel_tracks else List.map (fun t -> t.tid) p.tracks in
+  (tids, st.sel)
+
+let edit st f = st.hist <- apply st.hist (f (project st))
+
+let cut st ~copy_only =
+  match sel_or_all st with
+  | tids, Some (a, b) ->
+    st.clipboard <- Some (copy (project st) tids a b);
+    if not copy_only then (edit st (fun p -> delete ~ripple:true p tids a b); st.sel <- None; st.playhead <- a)
+  | _ -> st.status <- "Select a range first: drag across a track"
+
+let delete_sel st =
+  match sel_or_all st with
+  | tids, Some (a, b) -> edit st (fun p -> delete ~ripple:true p tids a b); st.sel <- None; st.playhead <- a
+  | _ -> ()
+
+let paste_at st =
+  match st.clipboard with
+  | None -> st.status <- "Nothing copied"
+  | Some cb ->
+    let tids, _ = sel_or_all st in
+    edit st (fun p -> paste ~ripple:true p tids st.playhead cb)
+
+let split_here st =
+  let tids, _ = sel_or_all st in
+  edit st (fun p -> List.fold_left (fun p tid -> split p tid st.playhead) p tids)
+
+(* the songs: the silence finder on each clip of the first track that has
+   clips, mapped to the timeline; the regions "Song n" before replaced *)
+let find_songs st =
+  let p = project st in
+  match List.find_opt (fun t -> t.clips <> []) p.tracks with
+  | None -> st.status <- "No audio to look at"
+  | Some tr ->
+    let spans = List.concat_map (fun c ->
+        match Hashtbl.find_opt st.sources c.source with
+        | None -> []
+        | Some src ->
+          Peaks.sounds ~gap:(p.rate * 3) ~min:(p.rate * 30) src.peaks
+          |> List.filter_map (fun (a, b) ->
+              let a = max a c.src_start and b = min b (c.src_start + c.len) in
+              if b > a then Some (c.at + a - c.src_start, c.at + b - c.src_start) else None))
+        tr.clips in
+    edit st (fun p ->
+        let p = List.fold_left (fun p r -> if String.length r.rname > 5 && String.sub r.rname 0 5 = "Song " then remove_region p r.rid else p) p p.regions in
+        fst (List.fold_left (fun (p, i) (a, b) -> (fst (add_region p ~name:(Printf.sprintf "Song %d" i) a b), i + 1)) (p, 1) spans));
+    st.status <- Printf.sprintf "%d songs found (silences of 3 s, songs of 30 s at least)" (List.length spans)
+
+(* ---- rendering: the mix of [a, b) to a WAV file, 24 bits, in a thread ---- *)
+let render_file st ~name a b k =
+  let p = project st and read = reader st in
+  let frames = b - a in
+  let oc = Out_channel.open_bin name in
+  output_string oc (Wav.header ~depth:Wav.Pcm24 ~channels:2 ~rate:p.rate ~frames);
+  let doneb = ref 0 in
+  Mix.render_range ~master:st.master p read a b (fun buf n ->
+      output_string oc (Wav.encode Wav.Pcm24 buf 0 (2 * n));
+      doneb := !doneb + n;
+      k (float !doneb /. float (max 1 frames)));
+  Out_channel.close oc
+
+let start_job st what work =
+  match st.job with
+  | Some _ -> st.status <- "Busy: wait for the render"
+  | None ->
+    let prog = ref 0. and finished = ref false in
+    st.job <- Some (what, prog, finished);
+    ignore (Thread.create (fun () ->
+        (try work prog with e -> st.status <- what ^ ": " ^ Printexc.to_string e);
+        finished := true) ())
+
+let safe_name s = String.map (fun c -> if c = '/' || c = ' ' then '-' else c) s
+
+let render_selection st =
+  let p = project st in
+  let a, b = match st.sel with Some (a, b) -> (a, b) | None -> (0, length p) in
+  if b <= a then st.status <- "Nothing to render"
+  else begin
+    let name = Printf.sprintf "/home/user/euterpe-%s.wav" (safe_name (time_text p.rate a)) in
+    start_job st ("Rendering " ^ Filename.basename name) (fun prog ->
+        render_file st ~name a b (fun f -> prog := f);
+        st.status <- "Rendered " ^ name)
+  end
+
+let export_regions st =
+  let p = project st in
+  match p.regions with
+  | [] -> st.status <- "No regions: Regions, Find songs (or a region from the selection)"
+  | rs ->
+    let total = List.fold_left (fun n r -> n + r.rend - r.rstart) 0 rs in
+    start_job st (Printf.sprintf "Exporting %d regions" (List.length rs)) (fun prog ->
+        let before = ref 0 in
+        List.iter (fun r ->
+            let name = Printf.sprintf "/home/user/%s.wav" (safe_name r.rname) in
+            render_file st ~name r.rstart r.rend (fun f -> prog := (float !before +. f *. float (r.rend - r.rstart)) /. float (max 1 total));
+            before := !before + r.rend - r.rstart)
+          rs;
+        st.status <- Printf.sprintf "%d regions exported to /home/user" (List.length rs))
+
 (* ---- the window ---- *)
-let menus = [ ("File", [ "Open audio..."; "Save project"; "Render selection..."; "Export regions..."; "Quit" ]);
-              ("Edit", [ "Undo"; "Redo"; "Cut"; "Copy"; "Paste"; "Delete"; "Split at playhead" ]);
+let menus = [ ("File", [ "Open audio..."; "Render selection"; "Export regions"; "Quit" ]);
+              ("Edit", [ "Undo  Ctrl+Z"; "Redo  Ctrl+Y"; "Cut  Ctrl+X"; "Copy  Ctrl+C"; "Paste  Ctrl+V"; "Delete"; "Split at playhead  S" ]);
               ("Regions", [ "Find songs"; "Region from selection"; "Clear regions" ]);
               ("View", [ "Zoom in"; "Zoom out"; "Zoom to fit" ]) ]
 
+let fit ui st =
+  st.zoom <- float (max 1 (length (project st))) /. float (max 100 (Gui.width ui - header_w - 20)); st.first <- 0
+
 let () =
-  let p, sources = demo () in
+  let args = List.tl (Array.to_list Sys.argv) in
+  let p, sources = if args = [ "--demo" ] then demo () else (empty 48000, Hashtbl.create 8) in
   let st = { hist = start p; sources; zoom = 1.; first = 0; sel = None; sel_tracks = []; selecting = None;
-             playhead = 0; playing = None; play_from = 0; status = "demo"; meter = Meter.create p.rate } in
-  st.zoom <- float (length p) /. 1050.;
-  Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(900, 520) 1280 720 st (fun ui st ->
+             playhead = 0; playing = None; play_from = 0; status = (if args = [ "--demo" ] then "demo: no sound" else "");
+             meter = Meter.create p.rate; meter_lock = Mutex.create (); player = Play.make (); master = 1.;
+             clipboard = None; lock = Mutex.create (); imported = []; importing = []; job = None;
+             strip_levels = Hashtbl.create 16 } in
+  st.zoom <- float (max 48000 (length p)) /. 1050.;
+  List.iter (fun a -> if a <> "--demo" then open_file st a) args;
+  let fitted = ref (args = [] || args = [ "--demo" ]) in
+  Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(960, 640) 1360 840 st (fun ui st ->
       Gfx.fill ui.g 0 0 (Gui.width ui) (Gui.height ui) c_bg;
-      (match st.playing with
-       | Some t0 -> st.playhead <- st.play_from + int_of_float ((Unix.gettimeofday () -. t0) *. float (project st).rate)
-       | None -> ());
+      take_imports st;
+      if not !fitted && Mutex.protect st.lock (fun () -> st.importing = []) && (project st).tracks <> [] then (fit ui st; fitted := true);
+      if Play.playing st.player then st.playhead <- Play.position st.player
+      else if st.player.Play.failed <> "" then (st.status <- st.player.Play.failed; st.player.Play.failed <- "");
+      (match st.job with
+       | Some (_, _, f) when !f -> st.job <- None
+       | _ -> ());
       if ui.wheel <> 0 then begin
         let shift, ctrl = Gui.modifiers ui in
         if ctrl || shift then begin
@@ -366,17 +628,53 @@ let () =
           st.first <- max 0 (anchor - int_of_float (float (ui.mx - header_w) *. st.zoom))
         end else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      draw_transport ui st;
+      if not (Gui.menu_bar_open 1) then
+        List.iter (function
+            | " " -> toggle_play st
+            | "\026" -> st.hist <- undo st.hist
+            | "\025" -> st.hist <- redo st.hist
+            | "\024" -> cut st ~copy_only:false
+            | "\003" -> cut st ~copy_only:true
+            | "\022" -> paste_at st
+            | "\027[3~" | "\127" | "\b" -> delete_sel st
+            | "s" | "S" -> split_here st
+            | "f" | "F" -> find_songs st
+            | "\027[H" -> stop_play st; st.playhead <- 0
+            | _ -> ()) ui.keys;
       draw_ruler ui st;
       draw_tracks ui st;
+      draw_transport ui st;
+      draw_mixer ui st;
       draw_status ui st;
+      (* opening, rendering: their progress over the status line *)
+      let busy = Mutex.protect st.lock (fun () -> st.importing) in
+      (match busy, st.job with
+       | (path, f) :: _, _ -> st.status <- Printf.sprintf "Opening %s: its waveform, %d%%" (Filename.basename path) (int_of_float (!f *. 100.))
+       | [], Some (what, f, _) -> st.status <- Printf.sprintf "%s: %d%%" what (int_of_float (!f *. 100.))
+       | _ -> ());
+      (match Gui.file_picker ui 2 with
+       | Some (Gui.Picked path) -> open_file st path
+       | _ -> ());
       (match Gui.menu_bar ui 1 menus with
-       | Some (0, 4) -> raise Gui.Quit
+       | Some (0, 0) -> Gui.open_file_picker ~title:"Open audio" ~dir:"/home/user" ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".wav") 2
+       | Some (0, 1) -> render_selection st
+       | Some (0, 2) -> export_regions st
+       | Some (0, 3) -> stop_play st; raise Gui.Quit
        | Some (1, 0) -> st.hist <- undo st.hist
        | Some (1, 1) -> st.hist <- redo st.hist
+       | Some (1, 2) -> cut st ~copy_only:false
+       | Some (1, 3) -> cut st ~copy_only:true
+       | Some (1, 4) -> paste_at st
+       | Some (1, 5) -> delete_sel st
+       | Some (1, 6) -> split_here st
+       | Some (2, 0) -> find_songs st
+       | Some (2, 1) ->
+         (match st.sel with
+          | Some (a, b) -> edit st (fun p -> fst (add_region p ~name:(Printf.sprintf "Region %d" (List.length p.regions + 1)) a b))
+          | None -> st.status <- "Select a range first")
+       | Some (2, 2) -> edit st (fun p -> { p with regions = [] })
        | Some (3, 0) -> st.zoom <- Float.max 1. (st.zoom /. 2.)
        | Some (3, 1) -> st.zoom <- Float.min 1e6 (st.zoom *. 2.)
-       | Some (3, 2) -> st.zoom <- float (max 1 (length (project st))) /. float (max 100 (Gui.width ui - header_w - 20)); st.first <- 0
-       | Some (_, _) -> st.status <- "not yet"
-       | None -> ());
+       | Some (3, 2) -> fit ui st
+       | Some (_, _) | None -> ());
       st)

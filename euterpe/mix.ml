@@ -25,13 +25,26 @@ let audible p =
   let solo = List.exists (fun t -> t.solo) p.tracks in
   List.filter (fun t -> not t.mute && (not solo || t.solo)) p.tracks
 
+(* the tracks' levels, for the mixer's meters: each track's loudest
+   sample (L, R) since its reader last took it *)
+let levels : (int, float * float) Hashtbl.t = Hashtbl.create 16
+let levels_lock = Mutex.create ()
+
+let take_levels () =
+  Mutex.protect levels_lock (fun () ->
+      let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) levels [] in
+      Hashtbl.reset levels; l)
+
 (* [n] frames of the timeline from [t] into [out] (2n floats, L R),
-   overwritten; [master]: the master's gain *)
-let render ?(master = 1.) p (read : reader) t n (out : float array) =
+   overwritten; [master]: the master's gain. Each track summed apart
+   first: its level measured (when [measure]) *)
+let render ?(master = 1.) ?(measure = false) p (read : reader) t n (out : float array) =
   Array.fill out 0 (2 * n) 0.;
+  let tb = Array.make (2 * n) 0. in              (* (each call its own: playing and a render at once) *)
   List.iter (fun tr ->
       let gl, gr = pan_gains tr.pan in
-      let gl = gl *. tr.volume *. master and gr = gr *. tr.volume *. master in
+      let gl = gl *. tr.volume and gr = gr *. tr.volume in
+      Array.fill tb 0 (2 * n) 0.;
       List.iter (fun c ->
           let a = max t c.at and b = min (t + n) (clip_end c) in
           if a < b then begin
@@ -41,11 +54,25 @@ let render ?(master = 1.) p (read : reader) t n (out : float array) =
               let l = s.(f * ch) in
               let r = if ch > 1 then s.(f * ch + 1) else l in
               let o = 2 * (a - t + f) in
-              out.(o) <- out.(o) +. l *. g *. gl;
-              out.(o + 1) <- out.(o + 1) +. r *. g *. gr
+              tb.(o) <- tb.(o) +. l *. g *. gl;
+              tb.(o + 1) <- tb.(o + 1) +. r *. g *. gr
             done
           end)
-        tr.clips)
+        tr.clips;
+      let pl = ref 0. and pr = ref 0. in
+      for f = 0 to n - 1 do
+        let l = tb.(2 * f) and r = tb.(2 * f + 1) in
+        if measure then begin
+          if Float.abs l > !pl then pl := Float.abs l;
+          if Float.abs r > !pr then pr := Float.abs r
+        end;
+        out.(2 * f) <- out.(2 * f) +. l *. master;
+        out.(2 * f + 1) <- out.(2 * f + 1) +. r *. master
+      done;
+      if measure then
+        Mutex.protect levels_lock (fun () ->
+            let l0, r0 = Option.value (Hashtbl.find_opt levels tr.tid) ~default:(0., 0.) in
+            Hashtbl.replace levels tr.tid (Float.max l0 !pl, Float.max r0 !pr)))
     (audible p)
 
 (* the timeline's [a, b) rendered in blocks, each given to [emit buf n] *)
