@@ -243,7 +243,7 @@ struct xdev {
   unsigned long in_bus, out_bus;
   struct ring ep0;
   struct ring ring[32];               /* an endpoint's, by its DCI */
-  int type[32];                       /* 0 none; 1 isochronous, 2 bulk, 3 interrupt */
+  int type[32];                       /* 0 none; 1 isochronous, 2 bulk or interrupt OUT, 3 interrupt IN */
   int ready[32];                      /* configured on the controller */
   unsigned char * buf[32];            /* an interrupt endpoint's: its report */
   unsigned long buf_bus[32];
@@ -774,19 +774,20 @@ static int open_ep(struct dev * d, const unsigned char * e, int burst, int drop_
 {
   struct xdev * x = (sel(d->hc), X(d));
   int dci = dci_of(e[2]), mps = e[4] | (e[5] & 7) << 8, bulk = (e[3] & 3) == 2, cc;
+  int waited = usb_waited(e);
   struct ring * r;
   volatile unsigned int * c;
   if (!x) return -1;
   r = &x->ring[dci];
   if (ring_init(r) < 0) return -1;
-  if (!bulk) {
-    if (mps < 1 || mps > PAGE) return -1;
+  if (!bulk && (mps < 1 || mps > PAGE)) return -1;
+  if (!waited) {
     if (!x->buf[dci]) x->buf[dci] = dma(1, &x->buf_bus[dci]);
     if (!x->buf[dci]) return -1;
     x->len[dci] = mps;
   }
   x->ready[dci] = 1;
-  x->type[dci] = bulk ? 2 : 3;
+  x->type[dci] = waited ? 2 : 3;
   memset(x->in_ctx, 0, PAGE);
   c = ctx(x->in_ctx, 0); c[0] = drop_it ? 1u << dci : 0; c[1] = 1u | 1u << dci;
   slot_ctx(ctx(x->in_ctx, 1), d, last_dci(x));
@@ -796,9 +797,9 @@ static int open_ep(struct dev * d, const unsigned char * e, int burst, int drop_
     c[1] = 3u << 1 | ((e[2] & 0x80) ? 6u : 2u) << 3 | (unsigned int)burst << 8 |
            (unsigned int)mps << 16;
     c[4] = 3072;                      /* the average TRB's length (xHCI 4.14.1.1) */
-  } else {                            /* interrupt IN (7), its interval */
+  } else {                            /* interrupt OUT (3) or IN (7), its interval */
     c[0] = (unsigned int)ep_interval(d->speed, e[6]) << 16;
-    c[1] = 3u << 1 | 7u << 3 | (unsigned int)mps << 16;
+    c[1] = 3u << 1 | ((e[2] & 0x80) ? 7u : 3u) << 3 | (unsigned int)mps << 16;
     c[4] = (unsigned int)mps | (unsigned int)mps << 16;
   }
   c[2] = (unsigned int)r->bus | 1;
