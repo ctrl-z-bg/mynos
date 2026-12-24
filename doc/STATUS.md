@@ -5375,6 +5375,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `task-offline` is `task` without the network. Before it all 30 services of
   a running system were reached from inside. The whole suite on the three
   architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-25** — MyNOX 0 tried (mynos-7wqy.3): half an hour of usual
+  work (what failed: mynos-7wqy.12 to .16, /proc .9); GNU hello's configure
+  5.4 s on MyNOX, 1.2 on Linux, nearly all of it forks (2.5-3 ms each;
+  `tools/configure-time.sh`, `systems/mynox/README.md`). libmynos takes the
+  current folder at start (env -i's child began at /). BusyBox's recipe
+  builds the same BusyBox for Linux too, to compare.
 - **2026-12-24** — SSH into MyNOX (mynos-7wqy.11): secretsd and nettools'
   sshd on its RAM disk; sshd runs the shell its SHELL names, with job control
   through its console (nettools 1.15); `tools/run-mynox.sh` forwards the

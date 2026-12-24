@@ -4141,3 +4141,31 @@ itself.
 **Lesson.** The second system's first login cost one fix, in a package:
 the kernel, libmynos and the services were already enough.
 
+## 2026-12-25 — env -i, and the child started at /
+
+**Symptom.** configure, started as `env -i PATH=... sh ./configure` in
+/tmp/hello-2.12.1 on MyNOX, said "can't open ./configure: no such file".
+
+**Diagnosis.** The same line without `env -i` worked; the program `env`
+started began in /.
+
+**Cause.** libmynos took the current folder from PWD lazily, at the first
+call that needed it. BusyBox's `env -i` empties the environment first, then
+execs: exec asked for the folder only then, found no PWD, and gave the new
+program /.
+
+**Fix.** The folder taken by a constructor, before main. A check in
+tests/posix (a program in /tmp that empties its environment still finds
+itself in /tmp) failed before and passes.
+
+**Lesson.** What a process inherits through its environment is read at its
+start, before the program can change the environment.
+
+## 2026-12-25 — MyNOX 0 tried: half an hour, and configure
+
+mynos-7wqy.3, in systems/mynox/README.md: half an hour of usual work in
+MyNOX (what failed filed, mynos-7wqy.12 to .16), and GNU hello's configure
+timed against Linux in a VM of the same size: 5.4 s against 1.2. Nearly
+all of it is the 2,460 processes: a fork in ash costs 2.5 to 3 ms on MyNOS,
+40 us on Linux; the files cost some 0.3 s in all. Noted on mynos-7upx.
+

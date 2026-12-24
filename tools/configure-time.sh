@@ -40,7 +40,8 @@ for i in \$(seq $runs); do
   echo \"cfg: run \$i: \$(grep '^real' /tmp/cfg.time) s, exit \$s\"
 done
 echo \"cfg: checks \$(grep -c '^checking' /tmp/cfg.out)\"
-[ \$s = 0 ] || tail -5 /tmp/cfg.out /tmp/cfg.time | sed 's/^/cfg: out: /'"
+[ \$s = 0 ] || tail -5 /tmp/cfg.out /tmp/cfg.time | sed 's/^/cfg: out: /'
+sh /home/user/micro.sh"
 
 pin=; [ -n "${TASKSET:-}" ] && pin="taskset -c $TASKSET"
 log=$W/$what.log; : > $log
@@ -50,11 +51,11 @@ mynox)
     [ -f $tree/systems/mynox/ramdisk.dsk ] || { echo "configure-time.sh: MyNOX's image first (tools/build-mynox.sh)" >&2; exit 1; }
     d=$W/mynox.img
     cp $tree/tests/fat/fat16.img $d
-    cp tests/configure/cc $W/cc
+    cp tests/configure/cc tests/configure/micro.sh $W/
     printf 'user configure\n' > $W/passwd
     tools/in-container.sh dev sh -c "cd $tree && mmd -i tmp/configure-time/mynox.img ::/etc/secrets ::/etc/secrets/ssh 2>/dev/null;
         mcopy -o -i tmp/configure-time/mynox.img tmp/configure-time/passwd ::/etc/secrets/ssh/passwd &&
-        mcopy -o -i tmp/configure-time/mynox.img tmp/configure-time/hello-$v.tar.gz tmp/configure-time/cc ::/home/user/ &&
+        mcopy -o -i tmp/configure-time/mynox.img tmp/configure-time/hello-$v.tar.gz tmp/configure-time/cc tmp/configure-time/micro.sh ::/home/user/ &&
         mcopy -o -i tmp/configure-time/mynox.img tmp/configure-time/cc ::/home/user/ld"
     (cd $tree && ARCH=x86_64 KVM=1 SMP=4 MEM=512 VIRTIO=1 NET=1 DISK=tmp/configure-time/mynox.img \
         NETDEV=user,id=n0,hostfwd=tcp:127.0.0.1:47624-:22 $pin tools/run-qemu.sh \
@@ -90,7 +91,7 @@ linux)
     for a in $(grep -v '^/linuxrc$' build/busybox-linux/busybox.links); do
         mkdir -p "$r$(dirname "$a")"; ln -sf /bin/busybox "$r$a"
     done
-    cp build/hello-$v.tar.gz tests/configure/cc $r/home/user/; cp tests/configure/cc $r/home/user/ld
+    cp build/hello-$v.tar.gz tests/configure/cc tests/configure/micro.sh $r/home/user/; cp tests/configure/cc $r/home/user/ld
     { printf '#!/bin/sh\nmount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev; mount -t tmpfs tmp /tmp\n'
       printf 'exec > /dev/ttyS1 2>&1\n%s\npoweroff -f\n' "$work"; } > $r/init
     chmod +x $r/init

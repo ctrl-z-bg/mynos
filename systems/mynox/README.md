@@ -44,3 +44,56 @@ the host, with and without a terminal).
   which logs the call to the console.
 - The kernel's and init's messages ("process N exited with code 1") go
   to the console, as in MyNOS.
+
+## MyNOX 0, tried (mynos-7wqy.3, 2026-12-25)
+
+**Half an hour of usual work**, scripted and run over SSH: files and
+folders, `find`, `grep -r`, `sed -i`, `awk`, `sort | uniq -c`, `diff` and
+`patch`, `tar` with `gzip`, checksums, `xargs`, `tee`, jobs and `kill`,
+`trap`, `timeout`, `vi -c`, `less`, `wget` over http, `nc`, `top`, `dmesg`,
+`mktemp`: they work. What did not:
+
+| | why | |
+|---|---|---|
+| `ps`, `df`, `free`, `mount`, `route` | no `/proc` | mynos-7wqy.9 |
+| `ln -s` | the FAT disk has no links | ext2 (mynos-8byl) |
+| `crontab`, `nslookup` | no `/etc/passwd`, `/etc/resolv.conf` | mynos-7wqy.12 |
+| `ssh`, `scp` from MyNOX | nettools' commands have no names | mynos-7wqy.13 |
+| `wget https://` | "Broken pipe" | mynos-7wqy.14 |
+| `sh -s` over ssh, no terminal | ash thinks it has one | mynos-7wqy.15 |
+| `ping`, `ip` | raw sockets, netlink | mynos-7wqy.16 |
+| `make`, `cc`, `git`, `python3`, `file`, `strace`, `man`, `zip`, `xz -z` | not there | MyNOX 1 (mynos-7wqy.4) |
+
+**What a configure script costs.** GNU hello 2.12.1's configure (25,000
+lines, 276 checks), with a compiler that compiles nothing
+(`tests/configure/cc`), so that what is measured is configure's own work:
+some 2,460 processes, 1,740 programs started, 3,900 opens, 3,900 stats,
+11,000 writes (strace on Linux). `tools/configure-time.sh`, on super6k,
+QEMU with KVM, four processors, 512 MB, the same BusyBox, in `/tmp`:
+
+| | configure (three runs) |
+|---|---|
+| Linux 6.12 (Debian's cloud kernel) | 1.17, 1.24, 1.21 s |
+| MyNOX, `next`'s kernel | 5.35, 5.44, 5.39 s |
+| MyNOX, the idlepoll prototype (mynos-er6r) | 4.84, 5.16, 5.15 s |
+
+Some 4.5 times Linux's. Where the time goes (`tests/configure/micro.sh`,
+each operation 500 times in ash; Linux's file operations are under its
+clock's 20 us step):
+
+| | Linux | MyNOX | idlepoll |
+|---|---|---|---|
+| a fork (a subshell) | 40 us | 2,980 us | 2,440 us |
+| fork and exec of `true` | 60 us | 3,200 us | 2,700 us |
+| a pipe of two programs | 100 us | 4,000 us | 5,000 us |
+| `sh -c :` | 40 us | 2,680 us | 2,080 us |
+| create, write, close | < 20 us | 40 us | 60 us |
+| stat | < 20 us | 20 us | 20 us |
+| open, read, close | < 20 us | 40 us | 80 us |
+
+The processes are nearly all of it: 2,460 of them at 2 to 3 ms are some 5
+s, the files some 0.3 s. In MyNOS `vfork` is `fork`, and a fork is not a
+program's start (0.4 ms, 0.2 with idlepoll): what a fork costs beyond
+that, and whether vfork could be lighter, is where configure would gain
+(mynos-7upx, its third point). Nothing decided.
+
