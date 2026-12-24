@@ -144,3 +144,10 @@ operations.
 Enforcing permissions (it wants users first); extended attributes and ACLs
 (kept on the disk, not told); device files and sockets on the disk; dates
 under a second (ext2's own inodes have room, later).
+
+Pipes with a name (FIFOs) neither, for now: `mkfifo` on ext2 is refused
+(`EPERM`), as on FAT; they are tmpfs's, in `/tmp`. An inode would keep only
+the name, and ext2fs would need tmpfs's whole pipe beside it (who waits,
+who left, `poll`). A FIFO Linux left on the disk is listed and can be
+removed, not opened (`EINVAL`). If a program needs one in a home:
+mynos-8byl's issue for it.
