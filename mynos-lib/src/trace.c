@@ -53,6 +53,11 @@ int mynos_namespace(int op, int a, int b) {
   return __mynos_syscall(47, op, a, b, 0, 0);
 }
 
+int mynos_fromSystem(int channel) {
+  int pid = mynos_channelPeer(channel);
+  return pid > 0 && mynos_namespace(MYNOS_NS_OF, pid, 0) == 0;
+}
+
 /* the parents before their children: a script ended or stopped does not go
    on to its next command. The list is read first: a process that ends
    leaves its children to nobody */

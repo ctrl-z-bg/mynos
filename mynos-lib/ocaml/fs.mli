@@ -159,6 +159,9 @@ val exists : int
 val not_dir : int
 val broken_pipe : int
 
+val io : int
+(** The disk did not answer, or said that it could not. *)
+
 val link : int
 (** A symbolic link is on the way (doc/decisions/ext2.md): the message goes on
     with how many bytes of the path lead to it, and what it says. *)
@@ -193,6 +196,11 @@ val call : client -> 'a request -> 'a
 type handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
 val serve : string -> handler -> 'b
 (** Register under this name and answer requests, one at a time. *)
+
+val serve_sessions : spawn:((unit -> unit) -> unit) -> string -> handler -> 'b
+(** The same, each connection served by a thread of its own: for a service
+    whose answer to one may wait while the others go on (secretsd, a
+    person's yes). [spawn]: {!Ipc.Make}'s. *)
 
 (** For a service that answers some later (tmpfs: a pipe's read), as
     {!Ipc.Make}'s. *)

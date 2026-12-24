@@ -337,7 +337,7 @@ The native calls:
 | 44 | `answers`: the kernel console's answers to a program's questions (`ESC [ 6n`, `ESC [ c`), owed to its input, taken (`consoled` only; chapter 18) | — |
 | 45 | `setTime`: the wall clock (`io` only: timed) | A.5 |
 | 46 | `signal`: a signal's default action on a process: ended, stopped, continued (Ctrl-C, Ctrl-Z, `fg`) | A.9 |
-| 47 | `namespace`: a process's namespace, its table's generation | E |
+| 47 | `namespace`: a process's namespace, its table's generation; a fence: who is confined, and the processes it may connect to | E |
 | 48 | `signals`: those the caller handles, ignores, has waiting | D |
 | 49 | `exec`: the caller becomes another program: prepare, become, drop; how many times a process has, count (`doc/decisions/exec.md`) | A.9 |
 | 50 | `group`: a process's group and session, two numbers, read or set; the kernel sends them nothing (`doc/decisions/groups.md`) | A.9 |

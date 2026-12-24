@@ -295,6 +295,8 @@ PY
     mcopy -i \$img tests/hwround/hwround.byte ::/home/user/round/vncd.byte
     mcopy -i \$img tests/viewer/viewer.byte ::/home/user/viewer/vncd.byte
     mcopy -i \$img tests/hwround/long2.html ::/home/user/
+    # (the camera's check: camwatch, the x86-64's, if built)
+    [ -f $t/tests/camera/camwatch ] && mcopy -i \$img $t/tests/camera/camwatch ::/home/user/camwatch
     for s in ${ROUND_SWITCHES:-}; do mcopy -i \$img $w/round/\$s ::/home/user/\$s; done
   fi
   if [ -n '$iwlfw$ralfw' ]; then

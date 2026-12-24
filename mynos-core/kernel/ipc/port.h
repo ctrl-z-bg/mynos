@@ -44,9 +44,13 @@ typedef struct {
   uint32_t wrP;
   uint32_t rdP;
   req_t * queue[MAXREQ];
+  uint32_t named;   // it has a name (the registry says it: MYNOS_NS_NAMED)
+  uint32_t fences;  // the fences it was granted to, by that name, a bit each (process.c)
 } port_t;
+void __OS_port_fenceGone(uint32_t k);   // fence k is another namespace's now
 
 void initPortTable();
+port_t * getPort(int32_t p);
 int32_t getFreePort();
 int32_t __OS_port_allocPort(void);
 void initPort(port_t * p, pid_t pid);
@@ -57,5 +61,6 @@ int32_t __OS_port_changeOwner(int32_t port, pid_t newpid);
 req_t * nextReq(port_t * port);
 int32_t __OS_port_connectToPort(int32_t p);
 int32_t __OS_port_listenPort(int32_t p);
+int fenceReaches(port_t * port);        // (process.c) may the current process connect to it?
 
 #endif

@@ -348,7 +348,10 @@ static void queue_report2(struct dev * d)
    speaker's) come from the ring, each whole after its 4-byte length, as
    a framed IN stream's; the controller takes them a few at a time. */
 
-#define MAXSTREAM 4
+/* (all controllers': a speaker and its feedback on two of them, as lane
+   c's script devices on xHCI and EHCI, already made four; each controller
+   keeps its own limit) */
+#define MAXSTREAM 8
 
 static struct stream streams[MAXSTREAM];
 

@@ -107,7 +107,7 @@ static long long confine(const char * profile, const char * var, const char * va
 }
 
 /* the confined child: a bit for each check that failed */
-static int child_confined(int port)
+static int child_confined(int port, int unnamed)
 {
   int bad = 0, c;
   mynos_msg_t * msg;
@@ -117,11 +117,26 @@ static int child_confined(int port)
   if (!can_open("/p/mounts")) bad |= 8;                     /* $PROJECT at /p */
   if (mreq(MOUNT_UMOUNT, "/etc/fstab", NULL, 0, NULL) == 0 || can_open("/etc/fstab")) bad |= 16;
   if (mreq(MOUNT_MOUNT, "/x", "memrofs", 1, NULL) == 0) bad |= 32;  /* asked: no approvalsd */
+  /* a service the profile names; and a port of the same kind, by its number,
+     that it does not (mynos-belk) */
+  if (mynos_registryLookUp("mounts-parent") != port) bad |= 256;
+  if (mynos_connectToPort(unnamed) >= 0 || mynos_registryLookUp("mounts-other") >= 0) bad |= 512;
   if ((c = mynos_connectToPort(port)) < 0) return 64 | bad;
   mynos_send(c, &bad, sizeof bad, 0);
   if (mynos_recv(c, &msg, 0, 0) >= 0) mynos_freeMsg(&msg);
   mynos_freeChannel(c);
-  return bad;
+  return bad ? 1 : 0;
+}
+
+/* a service of another process: its port said to back, then it waits */
+static int other(int back)
+{
+  int port = mynos_registryRegister("mounts-other"), c = mynos_connectToPort(back);
+  if (c < 0) return 1;
+  mynos_send(c, &port, sizeof port, 0);
+  mynos_freeChannel(c);
+  while ((c = mynos_listenPort(port)) >= 0) mynos_freeChannel(c);
+  return 0;
 }
 
 /* view: (pid, service) -> confined, the count of folders, one hidden */
@@ -199,7 +214,8 @@ int main(int argc, char ** argv)
 
   if (argc > 1 && !strcmp(argv[1], "inherit")) return inherit();
   if (argc > 2 && !strcmp(argv[1], "ns")) return child_ns(atoi(argv[2]));
-  if (argc > 2 && !strcmp(argv[1], "confine")) return child_confined(atoi(argv[2]));
+  if (argc > 3 && !strcmp(argv[1], "confine")) return child_confined(atoi(argv[2]), atoi(argv[3]));
+  if (argc > 2 && !strcmp(argv[1], "other")) return other(atoi(argv[2]));
 
   /* mountd up: the boot's order is not ours to know */
   for (fd = 0; fd < 300 && mynos_registryLookUp(MOUNT_SERVICE) < 0; fd++) mynos_sleep(10000);
@@ -255,11 +271,21 @@ int main(int argc, char ** argv)
 
   /* a child confined by a profile (mynos-ewyy.4) */
   {
-    int port = mynos_allocPort(), c, pid, status = -1, bad = -1, folders, hidden;
-    char p[16];
-    char * args[] = { "mounts", "confine", p, NULL };
+    int port = mynos_registryRegister("mounts-parent"), c, pid, status = -1, bad = -1, folders, hidden;
+    int back = mynos_allocPort(), unnamed = -1, opid;
+    char p[16], u[16];
+    char * args[] = { "mounts", "confine", p, u, NULL }, * oargs[] = { "mounts", "other", u, NULL };
     mynos_msg_t * msg;
+    /* another process's service, outside: it says its port and waits */
+    snprintf(u, sizeof u, "%d", back);
+    opid = mynos_spawn("mounts", oargs, NULL);
+    if ((c = mynos_listenPort(back)) >= 0) {
+      if (mynos_recv(c, &msg, 0, 10000) >= 0) { memcpy(&unnamed, msg->start, sizeof unnamed); mynos_freeMsg(&msg); }
+      mynos_freeChannel(c);
+    }
+    check("another service, outside", opid >= 0 && unnamed >= 0 && mynos_registryLookUp("mounts-other") == unnamed);
     snprintf(p, sizeof p, "%d", port);
+    snprintf(u, sizeof u, "%d", unnamed);
     pid = mynos_spawn("mounts", args, NULL);
     c = pid >= 0 ? mynos_listenPort(port) : -1;
     if (c >= 0 && mynos_recv(c, &msg, 0, 10000) >= 0) {
@@ -269,12 +295,16 @@ int main(int argc, char ** argv)
     check("confined (profile t): / read-only there, $PROJECT at /p", c >= 0 && !(bad & (1 | 2 | 8)));
     check("its /etc/fstab hidden, and kept hidden (no umount)", c >= 0 && !(bad & (4 | 16)));
     check("a mount there asked of a person: none, refused", c >= 0 && !(bad & 32));
+    check("a service its profile names", c >= 0 && !(bad & 256));
+    check("one it does not: not by its name, nor its port", c >= 0 && !(bad & 512));
+    if (opid >= 0) mynos_kill(opid);
     check("view: confined, memrofs's folders, one hidden",
           view_of(pid, "memrofs", &folders, &hidden) == 1 && folders >= 3 && hidden == 1);
     check("view: this namespace, not confined", view_of(getpid(), "memrofs", &folders, &hidden) == 0);
     if (c >= 0) { mynos_send(c, "x", 1, 0); mynos_freeChannel(c); }
     check("the confined child ended well",
           pid >= 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    check("view: of a process that ended: nothing is its", view_of(pid, "memrofs", &folders, &hidden) == 1 && folders == 0);
     mynos_freePort(port);
   }
 

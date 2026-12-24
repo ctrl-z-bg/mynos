@@ -127,6 +127,34 @@ audio device" and plays muted. On the owner's Pi 400 (the same
 program, on a card with the dosbox branch's AArch64 system: next and the
 raw keys) ScummVM works; frames and underruns were not measured.
 
+## On SDL 2 (2026-12-24, the owner's word)
+
+ScummVM moved from `ports/sdl`'s SDL 1.2 to `ports/sdl2` (sdl2-compat over
+SDL 3, doc/decisions/sdl3.md): the SDL2 driver choice 2 foresaw, written
+once for every SDL program. ScummVM's configure takes it through
+`sdl2-config` (`Backend... sdl (2.32.76)`); `--opengl-mode=none` keeps its
+OpenGL graphics manager out (MyNOS has no OpenGL). DOSBox stays on SDL 1.2:
+0.74-3 has no SDL 2 build, and the owner kept it rather than change DOSBox.
+
+What changes: its frames go through SDL 3's driver, in displayd's two
+buffers (no copy by displayd, paced by the display), with the clipboard,
+windows placed and real full-screen modes. Its whole screen
+(`SDL_WINDOW_FULLSCREEN_DESKTOP`: its picture, one texture, stretched by
+SDL_RenderCopy) is enlarged by the display, a layer, as SDL 1.2's small
+modes were: SDL 3's renderer gives such a frame to the driver
+(doc/decisions/sdl3.md, "A texture enlarged"). The owner caught this when
+it was not so, before the publish: "scaling is no longer HW? Why?". In a
+window ScummVM keeps its own 2x scaler (640 x 400), as on SDL 1.2; at 1x
+(mynos-ky7z) the display would enlarge its 320 x 200 in a window too.
+
+`ports/scummvm/check.sh` on x86-64 under KVM: the three free games added,
+listed in the launcher, Lure of the Temptress, Beneath a Steel Sky and
+Flight of the Amazon Queen started and drawn, their sound
+recorded from the emulated card; Lure on the whole screen by Alt+Enter, SDL's
+log saying `frames as a layer, 640x480 enlarged to 1024x768 at 0,0
+(nearest)`, and back in its window. i386 and AArch64 built. The program is
+12.8 MB on x86-64.
+
 ## Licences
 
 ScummVM: GPL v3 or later; SDL 1.2: LGPL 2.1; zlib's, libogg's and

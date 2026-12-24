@@ -150,7 +150,9 @@ What makes a driver useful is the protocol it serves. Typed IPC (chapter
 protocol's description, and `Ipc.Make (P).serve name handler`, which
 registers the name and answers one request at a time, forever. A block
 device need not even define its protocol: module `Block` is
-**block/1**, and `Block.serve name handler` serves it.
+**block/1**, and `Block.serve name handler` serves it, to the system's
+namespace only (a disk's sectors are all its files; a confined program is
+answered `denied`).
 
 The rules of every service apply (E.1): refuse a malformed request with
 an error reply and go on; check every argument before touching the

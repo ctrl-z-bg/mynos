@@ -5260,7 +5260,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   fatfs too; libmynos follows links in the caller's own namespace, pagerd
   checks where one leads; Files, `pkg`, `httpd`, sftp and the walkers do not go
   through one. `ls -l` shows them, `cp -r` and `touch -d` are new in `sh`,
-  `stat`, `ln`, `chmod` in the package utils (1.7, not published).
+  `stat`, `ln`, `chmod` in the package utils (1.7, published the same day).
 - **2026-12-24** — ext2's step 3 (dates, permissions, links) checked: lanes a,
   b, c, k on the three architectures, 190, 190 and 183 checks, ext2's 27 on
   each. One failure, i386's `rfbtest`: `vncd` killed out of memory in the
@@ -5280,6 +5280,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   two suites at once (JOURNAL-next). The whole-system boots of the tests have
   512 MB in place of 256 (mynos-g4hl: vncd does not leak). MyNOX, a Unix
   system as a second image, starts on branch `mynox` (mynos-7wqy).
+- **2026-12-24** — utils 1.7 published (mynos-packages 77d556a, index-2.1
+  only, nothing else changed), on the owner's go. On a 2.1 system older than
+  2026-12-23 `pkg` finds primitives its runtime lacks and tries the sources
+  (JOURNAL-apps).
 - **2026-12-24** — `tools/mtools.sh`: the disk scripts work on a PC without
   mtools too (a build from scratch stopped at its last step there,
   JOURNAL-next).
@@ -5298,3 +5302,81 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   owner's yes): musl's own with the time zone's offset, which musl's has
   not; BusyBox's `date-timezone` passes. run-qemu.sh starts the test
   container's QEMU on a machine without one, for the x86s as for AArch64.
+- **2026-12-24** — `tools/remote-suite.sh`: a branch's last commit built and
+  checked on a large machine, the three architectures at once, in some 13
+  minutes (an hour here, one at a time); the machines are listed outside the
+  repository's files. The first rounds there passed the very same checks as
+  here: 499, 501, 527.
+- **2026-12-24** — a contract net's parts spread evenly every time
+  (mynos-0ffz): a machine that declined as busy is asked again before one
+  that has more of the asker's tasks gets another, and a task is counted once
+  in a machine's load. None uneven in 256 rounds, 11 in 160 before.
+- **2026-12-24** — ext2 as the system's disk, by choice (mynos-8byl.4): the
+  owner took the five proposals of `ext2-system-disk.md`. Steps 1 and 2 are
+  on `next`: the guard of `etc/secrets` no longer passed by
+  capitals on FAT or by renaming `etc` (mynos-5nvd, seen in a machine before
+  the fix); and an ext2 disk not left clean is checked and put right by
+  ext2fs itself at its start.
+- **2026-12-24** — the disks' drivers answer only the system's namespace: a
+  confined program could read the raw disk, past every check on files
+  (mynos-bn4n). The whole suite on the three architectures: 1571 of 1572; the
+  one that failed (a page fetched by the host, x86-64) passed when run again.
+- **2026-12-24** — the suite's fetch of a page from MyNOS no longer fails now
+  and then (the client gave up an attempt that MyNOS then served,
+  JOURNAL-next); not netd's.
+- **2026-12-24** — `ata` looks at the outcome of every write (a refused one
+  was taken for done), waits for a slow drive 30 s by the clock, resets it and
+  asks again (mynos-mii0). Lane a: a disk with a sector that cannot be
+  written. (Merged from v1.x.)
+- **2026-12-24** — SDL 3 on MyNOS (mynos-ruu2, doc/decisions/sdl3.md):
+  `ports/sdl3` builds SDL 3.4.22 as a static library with drivers of
+  MyNOS's own (displayd windows, soundd's ring and the microphone), with
+  CMake in the mynos-dosbox container. `check.sh` passes on x86-64, i386 and
+  AArch64: keys, text, mouse, wheel, the whole screen, a tone, SDL's
+  testsprite. No kernel or service change. Wine was looked at first and set
+  aside (doc/decisions/wine.md, proposed only).
+- **2026-12-24** — SDL 3 uses all of display/1 (mynos-cf9q, the owner's
+  word): frames in displayd's two buffers, shown where they are (no copy,
+  paced by the display); a mode smaller than the screen as a layer enlarged
+  by the display, the mouse mapped back; windows placed by the program; the
+  clipboard service as SDL's clipboard; attach and damage only for an older
+  displayd. `check.sh` passes on the three architectures with the new steps
+  (640x480 on the whole screen, clicked in its middle: 320,240), and
+  `bench.sh` gives 2335-2410 frames a second at 1024x768 against 1929-2048
+  with the copy, x86-64 under KVM. A Pi's figures still to take.
+- **2026-12-24** — SDL 2 programs on MyNOS (mynos-cc9i, doc/decisions/sdl3.md
+  "SDL 2"): `ports/sdl2` builds sdl2-compat 2.32.76 static, over SDL 3
+  linked in under renamed names (no `dlopen`), with `sdl2-config`,
+  pkg-config's `sdl2` and CMake's `SDL2` for ports. `check.sh` passes on
+  x86-64: keys, text, mouse, wheel, the whole screen, 640x480 enlarged, the
+  clipboard, a tone by SDL 2's callback, testsprite2. i386 and AArch64
+  built.
+- **2026-12-24** — ScummVM on SDL 2 (doc/decisions/scummvm.md, "On SDL 2"):
+  built on `ports/sdl2` (sdl2-compat over SDL 3) in place of SDL 1.2,
+  without its OpenGL output; `check.sh` passes on x86-64 (the three free
+  games started, drawn and heard), i386 and AArch64 built. Package revision
+  2, not published. DOSBox stays on SDL 1.2 (the owner's choice).
+- **2026-12-24** — SDL 3's renderer gives a frame that is one texture
+  enlarged to the display (doc/decisions/sdl3.md, "A texture enlarged"; the
+  owner caught ScummVM's whole screen stretched in software on SDL 2): a
+  layer of the window, enlarged by displayd, in place of SDL's software
+  stretch. sdl3test --stretch and ScummVM's Lure on the whole screen
+  (640x480 to 1024x768 as a layer) checked on x86-64, with the rest of both
+  checks.
+- **2026-12-24** — ScummVM 2026.4.0-2 published for MyNOS 2.1 (mynos-packages
+  1d00d5e, from next d0ca5f52, the three architectures): on SDL 2, its whole
+  screen a layer enlarged by the display. Checked once more at that commit
+  (x86-64), then installed by pkg from the live repository in a VM. 2.0
+  keeps its ScummVM.
+- **2026-12-24** — the fence of a confined program holds the services too
+  (mynos-belk, `doc/decisions/fence-services.md`, the owner's three choices):
+  the profile names them, the kernel refuses the ports of the others, a
+  signal outside and the recorder. `/etc/fences` adds services to a profile;
+  `task-offline` is `task` without the network. Before it all 30 services of
+  a running system were reached from inside. The whole suite on the three
+  architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-24** — a disk that is slow or refuses a request (mynos-mii0): `ata`
+  waits 30 s by the clock, resets the drive and asks again, and looks at every
+  write's outcome (a refused one was taken for done); ext2fs writes nothing
+  more after a failed write; a folder that cannot be read is an error, not an
+  empty one; `EIO` for all of it. New in lane k: `held`, `refused`, `unread`.

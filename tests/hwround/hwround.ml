@@ -613,13 +613,13 @@ let athd_each () =
 
 (* rt2860d's 802.11n (mynos-9a4o): round 13 found HT reception with the
    block ack sessions declined 10 times slower than legacy (the access
-   point asked again every second); round 18 found rtba working (WMM) but
-   no faster than legacy, and rtht stalling (the access point's losses: it
-   answers nothing more, left out). Legacy is the driver's default; its
-   switches, read at each join: rtba (HT, block acks accepted: the chip's
-   block acks, sta.c's reordering) and rtnotune (the receiver's gain of
-   rounds 12-18, not Linux's link tuner). rtba and legacy alternate, the
-   old gain once on legacy, then none again (legacy, which stays) *)
+   point asked again every second); round 18 found rtba working (WMM);
+   round 20 found every mode at 15-17 Mb/s, the old receiver's gain
+   (rtnotune) no different. HT with block acks is the driver's default
+   now; its switches, read at each join: rtlegacy (a legacy station),
+   rtht (HT, the sessions declined: stalls, left out), rtnotune (the old
+   gain, removed here). Legacy once, then the default again, which
+   stays *)
 let rt_switches = [ "rtht"; "rtba"; "rtlegacy"; "rtnotune" ]
 let set_rt on =
   List.iter (fun s ->
@@ -634,15 +634,141 @@ let rt2860_each () =
         set_rt on;
         rejoin ();
         speed ~what ~secs:60. ())
-      [ "rtba (HT, block acks accepted)", [ "rtba" ];
-        "rtnotune (legacy, the old receiver's gain)", [ "rtnotune" ];
-        "rtba again", [ "rtba" ];
-        "rtba, the old receiver's gain", [ "rtba"; "rtnotune" ] ];
-    log "rt2860d: legacy again (the default, it stays), the network joined again";
-    set_rt [];
-    rejoin ();
-    speed ~what:"legacy" ()
+      [ "rtlegacy (a legacy station)", [ "rtlegacy" ];
+        "the default (HT, block acks accepted)", [] ];
+    log "rt2860d: the default (it stays): the network's cap measured on it";
+    set_rt []
   end
+
+(* the cap (mynos-thk3: 15-17 Mb/s in every mode on the ASUS, legacy and
+   HT alike): the round trips to the gateway and to the packages' server;
+   where the processors' time went during a fetch (idle, the busiest
+   programs); two fetches at once, whose sum says whether one
+   connection's window held it (more than one alone) or not (the
+   processor, the radio). No address logged *)
+let kill_tree pid =
+  let rec tree p =
+    List.iter (fun q -> if q.Mynos.parent = p then tree q.Mynos.p_pid)
+      (try Mynos.processes () with _ -> []);
+    (try Mynos.kill p with _ -> ())
+  in
+  tree pid
+
+let cap_rtts what addr =
+  let n = 10 in
+  let got = ref [] and lost = ref 0 in
+  (match Net.connect () with
+   | exception _ -> lost := n
+   | c ->
+     for i = 1 to n do
+       (match Net.call c (Net.Ping (addr, 2000)) with
+        | ms -> got := ms :: !got
+        | exception _ -> incr lost);
+       if i < n then Mynos.sleep 0.5
+     done);
+  match List.sort compare !got with
+  | [] -> log "cap: round trips to %s: %d sent, none answered" what n
+  | l ->
+    let k = List.length l in
+    log "cap: round trips to %s: min %d, median %d, max %d ms (%d of %d lost)"
+      what (List.hd l) (List.nth l (k / 2)) (List.nth l (k - 1)) !lost n
+
+let cap_fetch what n =
+  let files = List.init n (fun i -> Printf.sprintf "/tmp/round-cap%d.bin" i) in
+  let t0 = Mynos.uptime () in
+  let pids = List.map (fun f ->
+      sh_spawn (Printf.sprintf "fetch -o %s %s > %s.txt 2>&1" f speed_url f)) files in
+  let alive p = match Mynos.process_info p with Some i -> i.Mynos.alive | None -> false in
+  (* each process's ticks when first and last seen; the kernel's (pid 0)
+     are the processors' idle time *)
+  let seen = Hashtbl.create 32 in
+  let sample () =
+    List.iter (fun (pid, name) ->
+        match Mynos.process_stats pid with
+        | s -> (match Hashtbl.find_opt seen pid with
+            | Some (nm, a, _, c0, _) -> Hashtbl.replace seen pid (nm, a, s.Mynos.cpu_ticks, c0, s.Mynos.clock_ticks)
+            | None -> Hashtbl.replace seen pid (name, s.Mynos.cpu_ticks, s.Mynos.cpu_ticks, s.Mynos.clock_ticks, s.Mynos.clock_ticks))
+        | exception _ -> ())
+      ((0, "idle") :: List.map (fun p -> p.Mynos.p_pid, p.Mynos.name) (try Mynos.processes () with _ -> [])) in
+  sample ();
+  let until = t0 +. 90. in
+  while List.exists alive pids && Mynos.uptime () < until do Mynos.sleep 0.5; sample () done;
+  let dt = Mynos.uptime () -. t0 in
+  let late = List.exists alive pids in
+  List.iter (fun p -> if alive p then kill_tree p) pids;
+  List.iter (fun p -> ignore (try Mynos.wait p with _ -> Mynos.Exited (-1))) pids;
+  let sizes = List.map (fun f ->
+      let n = try Int64.to_int (In_channel.with_open_bin f In_channel.length) with _ -> 0 in
+      (try Sys.remove f with Sys_error _ -> ());
+      (try Sys.remove (f ^ ".txt") with Sys_error _ -> ());
+      n) files in
+  let total = List.fold_left ( + ) 0 sizes in
+  log "cap: %s: %s bytes in %.1f s%s: %.1f Mb/s in all" what
+    (String.concat " + " (List.map string_of_int sizes)) dt
+    (if late then " (not done in 90 s, ended)" else "")
+    (float total *. 8. /. dt /. 1e6);
+  let clock = match Hashtbl.find_opt seen 0 with Some (_, _, _, c0, c1) -> c1 - c0 | None -> 0 in
+  if clock > 0 then begin
+    let pct t = 100. *. float t /. float clock in
+    let d = Hashtbl.fold (fun pid (name, a, b, _, _) acc ->
+        if pid = 0 || b - a <= 0 then acc else (name, b - a) :: acc) seen [] in
+    let d = List.sort (fun (_, a) (_, b) -> compare b a) d in
+    let idle = match Hashtbl.find_opt seen 0 with Some (_, a, b, _, _) -> b - a | None -> 0 in
+    log "cap: %s: %d processors, idle %.0f%% (100%% = one processor), the busiest: %s" what
+      (Domain.recommended_domain_count ()) (pct idle)
+      (String.concat ", " (List.filteri (fun i _ -> i < 6) d
+                           |> List.map (fun (nm, t) -> Printf.sprintf "%s %.0f%%" nm (pct t))))
+  end
+
+(* the built-in camera (mynos-3a9g.116.3.1.1): every laptop of the
+   rounds has one, four of them on EHCI, whose isochronous transfers are
+   new. camwatch shows it through mediad for 30 s (no picture kept);
+   uvcd's, mediad's and usbd's new log lines say what came: pictures,
+   packets, lost ones, a stream run dry *)
+let camera () =
+  let logs = [ "uvcd"; "mediad"; "usbd" ] in
+  let file s = "/var/log/services/" ^ s ^ ".log" in
+  let size f = try Int64.to_int (In_channel.with_open_bin f In_channel.length) with _ -> 0 in
+  let uvcd = try List.exists (fun p -> p.Mynos.name = "uvcd") (Mynos.processes ()) with _ -> false in
+  if not uvcd then log "camera: no uvcd (no USB camera found)"
+  else if Sys.word_size <> 64 || not (exists "/home/user/camwatch") then log "camera: no camwatch here: left out"
+  else begin
+    let before = List.map (fun s -> s, size (file s)) logs in
+    log "camera: camwatch 30";
+    let pid = Mynos.spawn "/home/user/camwatch" [| "camwatch"; "30" |] in
+    let alive p = match Mynos.process_info p with Some i -> i.Mynos.alive | None -> false in
+    let until = Mynos.uptime () +. 60. in
+    while alive pid && Mynos.uptime () < until do Mynos.sleep 0.5 done;
+    if alive pid then (log "camera: camwatch not done in 60 s, ended"; kill_tree pid);
+    (match Mynos.wait pid with Mynos.Exited c -> log "camera: camwatch ended (%d)" c | _ -> log "camera: camwatch killed");
+    Mynos.sleep 4.;                     (* (mediad closes the camera 2 s after) *)
+    List.iter (fun (s, from) ->
+        let f = file s in
+        let now = size f in
+        if now > from then begin
+          let text = try In_channel.with_open_bin f (fun ic ->
+              In_channel.seek ic (Int64.of_int from); In_channel.input_all ic) with _ -> "" in
+          let wanted l = s <> "usbd" || List.exists (contains l)
+                           [ "isochronous"; "ran dry"; "FRINDEX"; "bandwidth"; "iTD"; "stream" ] in
+          String.split_on_char '\n' text
+          |> List.filter (fun l -> String.trim l <> "" && wanted l)
+          |> List.filteri (fun i _ -> i < 40)
+          |> List.iter (fun l -> log "camera: %s" (String.trim l))
+        end) before
+  end
+
+let net_cap () =
+  match Net.call (Net.connect ()) Net.Config with
+  | exception _ -> log "cap: no network: left out"
+  | c when c.Net.address = "" -> log "cap: no network: left out"
+  | c ->
+    if c.Net.gateway <> "" then cap_rtts "the gateway" c.Net.gateway;
+    (match Net.call (Net.connect ()) (Net.Resolve "raw.githubusercontent.com") with
+     | a -> cap_rtts "the packages' server" a
+     | exception _ -> log "cap: the packages' server: not resolved");
+    cap_fetch "one fetch" 1;
+    cap_fetch "two fetches at once" 2;
+    cap_fetch "one fetch again" 1
 
 (* a way in for the stick master (the owner's wish, round 6): vncd, and
    sshd (package nettools), which lets in the keys of the stick's
@@ -684,6 +810,8 @@ let () =
   step "the network's speed" (fun () -> speed (); speed ());
   step "athd: each refinement" athd_each;
   step "rt2860d: HT" rt2860_each;
+  step "the network's cap" net_cap;
+  step "the camera" camera;
   step "the first session" (fun () -> stage "first session");
   step "the video" video;
   step "the whole video" video_whole;

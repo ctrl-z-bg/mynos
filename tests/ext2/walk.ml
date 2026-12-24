@@ -73,10 +73,10 @@ let () =
       (match walk (fun l -> say "ext2 %s: %s" name l) ("/mnt/" ^ name) "" with
        | () ->
          say "ext2: %s: read in %.1f s" name (Mynos.uptime () -. t);
-         if name = "dirty" then
-           (match Out_channel.with_open_bin "/mnt/dirty/b" (fun oc -> output_string oc "b") with
-            | () -> say "ext2: dirty: written"
-            | exception Sys_error e -> say "ext2: dirty: not written: %s" e)
+         if name = "dirty" || name = "wrong" then
+           (match Out_channel.with_open_bin ("/mnt/" ^ name ^ "/b") (fun oc -> output_string oc "b") with
+            | () -> say "ext2: %s: written" name
+            | exception Sys_error e -> say "ext2: %s: not written: %s" name e)
        | exception e -> say "ext2: %s: FAIL %s" name (Printexc.to_string e)) in
   List.iter (fun what ->
       match String.split_on_char ':' what with

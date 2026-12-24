@@ -29,7 +29,7 @@
 #include "kutils.h"
 #ifdef MYNOS_RASPI
 extern int raspi_pcie_present, raspi_genet_present, raspi_wifi_present, raspi_usb_boot,
-           raspi_bcm2712d0;
+           raspi_bcm2712d0, raspi_tryboot;
 /* RAM's regions (raspi.c): a Pi 4's are several, around the VideoCore's
    memory and the peripherals (btq.13) */
 #define RASPI_RAM_MAX 8
@@ -132,6 +132,10 @@ static void read_fdt(const uint8_t * fdt, uint64_t * mem, uint64_t * rd_start,
          port's) */
       if (in_bootloader && streq(pname, "boot-mode") && len == 4)
         raspi_usb_boot = be32(v) == 4 || be32(v) == 5;
+      /* this boot the firmware's tryboot (tryboot.txt, once: pistatd
+         tryboot), for probation */
+      if (in_bootloader && streq(pname, "tryboot") && len == 4)
+        raspi_tryboot = be32(v) != 0;
 #endif
       if (in_chosen && streq(pname, "linux,initrd-start"))
         *rd_start = be_cells(v, len);

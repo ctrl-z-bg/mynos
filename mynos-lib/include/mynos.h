@@ -203,7 +203,23 @@ int mynos_signal(int pid, int sig);
 #define MYNOS_NS_SET        1
 #define MYNOS_NS_GENERATION 2
 #define MYNOS_NS_CHANGED    3
+/* a fence (doc/decisions/fence-services.md): MYNOS_NS_CONFINE: as SET, and
+   the process and its children are confined for good: they connect only to
+   the processes of their namespace and to those granted to it, signal only
+   their own, and do not record (MYNOS_PRIV_NS). MYNOS_NS_CONFINED: whether
+   a is (0: we are). MYNOS_NS_GRANT: who is confined in namespace a may
+   connect to port b, and to its process's ports that have no name;
+   MYNOS_NS_NAMED: port a has one (both MYNOS_PRIV_NS: the registry) */
+#define MYNOS_NS_CONFINE    4
+#define MYNOS_NS_CONFINED   5
+#define MYNOS_NS_GRANT      6
+#define MYNOS_NS_NAMED      7
 int mynos_namespace(int op, int a, int b);
+/* whether who called on this channel is of the system's namespace (and has
+   not ended): not an agent's task, nor any other confined program. For the
+   services that are under the ones with the checks: a disk's sectors
+   (block/1) are every file, whatever fatfs refuses (mynos-bn4n) */
+int mynos_fromSystem(int channel);
 /* a process's group and session (native 50, doc/decisions/groups.md):
    numbers, its parent's at spawn and fork, kept by exec. MYNOS_GROUP_OF,
    MYNOS_SESSION_OF: pid's (0: ours); MYNOS_GROUP_SET: ours or a child's (0:
@@ -481,13 +497,15 @@ int mynos_piFirmware(unsigned int * buf, int len);
    southbridge, left up by its firmware: its USB controllers at
    0x1C00200000 and 0x1C00300000, its Ethernet at 0x1C00100000),
    MYNOS_PI_BCM2712D0 (a Pi 500's or a later Pi 5's BCM2712, its pin
-   multiplexer laid out otherwise than the C0's); 0 elsewhere */
+   multiplexer laid out otherwise than the C0's), MYNOS_PI_TRYBOOT (this
+   boot the firmware's tryboot: tryboot.txt, once); 0 elsewhere */
 #define MYNOS_PI_PCIE  1
 #define MYNOS_PI_GENET 2
 #define MYNOS_PI_WIFI  4
 #define MYNOS_PI_USB_BOOT 8
 #define MYNOS_PI_RP1   16
 #define MYNOS_PI_BCM2712D0 32
+#define MYNOS_PI_TRYBOOT 64
 int mynos_piDevices(void);
 /* the DMA area: MYNOS_DMA_AREA_SIZE bytes of RAM below 16 MB, on a 64 KB
    boundary, chosen by the kernel at boot, for ISA DMA (a sound card's),

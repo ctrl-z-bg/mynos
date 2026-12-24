@@ -44,7 +44,25 @@ ssh-keygen -q -t ed25519 -N '' -C pkg-ssh-test -f "$tmp/key"
 cp tests/fat/fat32.img "$tmp/disk.img"
 printf 'http://10.0.2.2:%s/\n' "$files" > "$tmp/url"
 printf 'on sshd\n' > "$tmp/services"
-tools/in-container.sh dev sh -c "(mmd -i $rel/disk.img ::/etc/secrets/ssh 2>/dev/null || true) && (mmd -i $rel/disk.img ::/local/pkg 2>/dev/null || true) && mcopy -o -i $rel/disk.img $rel/key.pub ::/etc/secrets/ssh/authorized_keys && mcopy -o -i $rel/disk.img $rel/url ::/local/pkg/url && mcopy -o -i $rel/disk.img $rel/services ::/etc/services"
+# two programs for Ctrl-C: one whose handler of SIGINT takes a while, one that
+# ignores it
+cat > "$tmp/own.ml" <<'ML'
+let () =
+  Sys.set_signal Sys.sigint (Sys.Signal_handle (fun _ ->
+      print_endline "handler-began";
+      let t = Sys.time () in
+      while Sys.time () -. t < 0.5 do () done;
+      print_endline "handler-ended"; exit 7));
+  print_endline "own-runs";
+  while true do () done
+ML
+cat > "$tmp/deaf.ml" <<'ML'
+let () =
+  Sys.set_signal Sys.sigint Sys.Signal_ignore;
+  print_endline "deaf-runs";
+  while true do () done
+ML
+tools/in-container.sh dev sh -c "(mmd -i $rel/disk.img ::/etc/secrets/ssh 2>/dev/null || true) && (mmd -i $rel/disk.img ::/local/pkg 2>/dev/null || true) && mcopy -o -i $rel/disk.img $rel/key.pub ::/etc/secrets/ssh/authorized_keys && mcopy -o -i $rel/disk.img $rel/url ::/local/pkg/url && mcopy -o -i $rel/disk.img $rel/services ::/etc/services && mcopy -o -i $rel/disk.img $rel/own.ml $rel/deaf.ml ::/home/user/"
 
 tools/net-peer.py files "$files" tmp/packages > "$tmp/files.log" 2>&1 &
 server=$!
@@ -58,7 +76,7 @@ seen() { tr -d '\r' < "$tmp/log" | grep -aqE "$1"; }
 count() { tr -d '\r' < "$tmp/log" | grep -acE "$1" || true; }
 upto() { i=0; while [ $i -lt "$1" ] && ! seen "$2"; do sleep 1; i=$((i + 1)); done; }
 sshc() {
-    timeout "${2:-60}" ssh -p "$port" -o "IdentityFile=$tmp/key" -o StrictHostKeyChecking=no \
+    timeout "${2:-60}" ssh -F /dev/null -p "$port" -o "IdentityFile=$tmp/key" -o StrictHostKeyChecking=no \
         -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=10 \
         user@127.0.0.1 "$1"
 }
@@ -81,11 +99,24 @@ check "sshd answers" "answers 60"
 # a program runs and ended at the next prompt reaches sh whole
 { sleep 8; printf 'sleep 5\r'; sleep 2; printf 'echo typed-$((40 + 2))'; sleep 8
   printf '\r'; sleep 3; printf 'exit\r'; sleep 2; } |
-    timeout 60 ssh -tt -p "$port" -o "IdentityFile=$tmp/key" -o StrictHostKeyChecking=no \
+    timeout 60 ssh -F /dev/null -tt -p "$port" -o "IdentityFile=$tmp/key" -o StrictHostKeyChecking=no \
         -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=10 \
         user@127.0.0.1 > "$tmp/ahead.txt" 2>&1 || true
 check "a line begun while a program runs reaches sh (ssh with a terminal)" \
     "tr -d '\r' < '$tmp/ahead.txt' | grep -aqx 'typed-42'"
+
+# Ctrl-C (mynos-mirw), in a session with a terminal: a program that handles
+# SIGINT has the time to end by itself; one that ignores it is ended by a
+# second Ctrl-C at once, not by the first (tests/ssh/ctrlc.py)
+timeout 300 python3 tests/ssh/ctrlc.py ssh -F /dev/null -tt -p "$port" -o "IdentityFile=$tmp/key" \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR \
+    -o ConnectTimeout=10 user@127.0.0.1 > "$tmp/ctrlc.txt" 2>&1 || true
+grep -av '^ok ' "$tmp/ctrlc.txt" | sed 's/^/pkgssh: (ctrl-c) /' || true
+for what in 'a handler of SIGINT ends its work' 'one that ignores it goes on, a second at once ends it' \
+    "the toplevel's phrase ends, then its read, and it stays" 'a program without a handler ends'; do
+    if grep -aqxF "ok $what" "$tmp/ctrlc.txt"; then ok "Ctrl-C through ssh: $what"
+    else fail "Ctrl-C through ssh: $what"; fi
+done
 
 # the same package again, through a session of its sshd
 sshc 'pkg install nettools; echo pkg-done-$((1 + 1))' 180 > "$tmp/session.txt" 2>&1 || true

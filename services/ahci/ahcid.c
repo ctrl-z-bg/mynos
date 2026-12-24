@@ -249,6 +249,8 @@ int main(void)
       wire_reply_description(&w, PROTOCOL,
                              "A SATA disk through AHCI, read only: sectors of 512 bytes, numbered from 0 (LBA).",
                              docs, sizeof docs / sizeof docs[0]);
+    else if (!mynos_fromSystem(channel))       /* (under the files: mynos-bn4n) */
+      wire_reply_error(&w, "denied: a disk's sectors are not for a confined program");
     else if (!r.error && idlen == strlen(PROTOCOL) && !memcmp(id, PROTOCOL, idlen))
       serve(&r, &w);
     else

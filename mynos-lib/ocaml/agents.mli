@@ -68,7 +68,8 @@ type offer = {
   sees_pictures : bool;
   price : float;            (** the most the budget may cost there, from the profile's
                                 prices; 0. if they are not said *)
-  load : int;               (** its tasks running and offers held *)
+  load : int;               (** its tasks running and offers held, but those of the program that
+                                asks, given against an offer: it counts them itself ({!best}) *)
   memory : int;             (** MB free *)
   held : float;
 }
@@ -155,8 +156,8 @@ val call_for_offers : ?among:string list -> ?wait:float -> call -> (string * bid
 val best : (string * bid) list -> (string * offer) option
 (** The asker's rule: the cheapest offer for the budget, then the least
     loaded, then the one with the most free memory. A machine's load
-    counts the tasks this program gave it through {!announce} and that
-    have not ended: parts called for together spread over the machines
+    counts the tasks this program gave it against an offer ({!announce},
+    {!accept}) and that have not ended: parts called for together spread over the machines
     instead of all going where the most memory is free (mynos-hhmr.15). *)
 
 val accept :
@@ -172,8 +173,10 @@ val announce :
   ?among:string list -> ?sees:bool -> ?max_tokens:int -> ?max_cost:float -> ?lease:float ->
   ?depth:int -> ?on_event:(event -> unit) -> string -> string * state * string
 (** A contract net in one call: offers called for, the {!best} accepted,
-    the others rejected, the task followed to its end: the machine that
-    took it, its last state, its last words. [max_tokens]: 20000.
+    the others rejected, the task followed to its end. A machine that
+    declined as busy is asked again if the best offer comes from one that
+    has more of this program's tasks. The result: the machine that took
+    it, its last state, its last words. [max_tokens]: 20000.
     @raise Failure if no one offers (why each declined). *)
 
 val stop : ?service:string -> unit -> int

@@ -301,9 +301,23 @@ int sigaltstack(const stack_t * restrict s, stack_t * restrict old)
     old->ss_flags = in ? SS_ONSTACK : other.ss_sp ? 0 : SS_DISABLE;
   }
   if (s) {
-    if (s->ss_flags & SS_DISABLE) memset(&other, 0, sizeof other);
-    else { other = *s; other.ss_flags = 0; }
-    if (mynos_faultCall(MYNOS_FAULTS_STACK, (unsigned long)other.ss_sp, other.ss_size) < 0) { errno = EFAULT; return -1; }
+    static int without;                 /* a kernel from before native call 51 */
+    stack_t now;
+    memset(&now, 0, sizeof now);
+    if (!(s->ss_flags & SS_DISABLE)) { now = *s; now.ss_flags = 0; }
+    /* refused: the stack is not ours to use, or the kernel has no such call
+       ("none", refused too). That one tells no program of its faults, so the
+       stack is only remembered: each of OCaml 5's domains asks for one as it
+       starts, and ends the program if refused (mynos-8v7f) */
+    if (!without && mynos_faultCall(MYNOS_FAULTS_STACK, (unsigned long)now.ss_sp, now.ss_size) < 0) {
+      if (mynos_faultCall(MYNOS_FAULTS_STACK, 0, 0) == 0) {
+        mynos_faultCall(MYNOS_FAULTS_STACK, (unsigned long)other.ss_sp, other.ss_size);
+        errno = EFAULT;
+        return -1;
+      }
+      without = 1;
+    }
+    other = now;
   }
   return 0;
 }

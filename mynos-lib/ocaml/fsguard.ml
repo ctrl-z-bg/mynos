@@ -25,15 +25,26 @@ let seen pid service ns =
 
 let inside root name = root = "" || name = root || String.starts_with ~prefix:(root ^ "/") name
 
+(* FAT does not tell capitals: "etc/SECRETS" is "etc/secrets", and what is
+   hidden or read only there is so however it is written (mynos-5nvd). As
+   fatfs compares names (its [same]). Another machine's too: self/fatfs *)
+let one_case service =
+  let s = match String.rindex_opt service '/' with
+    | Some i -> String.sub service (i + 1) (String.length service - i - 1) | None -> service in
+  s = "fatfs" || String.starts_with ~prefix:"fatfs-" s
+
+let plain service = if one_case service then String.lowercase_ascii else Fun.id
+
 let check caller ~service name ~write =
   let pid = caller.Ipc.pid in
   let ns = ns_of pid in
   if ns > 0 then begin
     let confined, folders = seen pid service ns in
     if confined then begin
-      let name = clean name in
+      let plain = plain service in
+      let name = plain (clean name) in
       match List.fold_left (fun best ((root, _, _) as f) ->
-          if inside root name then
+          if inside (plain root) name then
             match best with
             | Some (r, _, _) when String.length r >= String.length root -> best
             | _ -> Some f
@@ -65,6 +76,26 @@ let guard (type a) caller ~service (r : a Fs.request) =
   | Fs.Rename (a, b) | Fs.Link (a, b) -> check caller ~service a ~write:true; check caller ~service b ~write:true
   | Fs.Stat (name, _) | Fs.Readlink name -> check caller ~service name ~write:false
   | Fs.Set ((-1, name, _), _) | Fs.Symlink (_, name) -> check caller ~service name ~write:true
+  | _ -> ()
+
+let keeper () =
+  match List.find_opt (fun (n, _, _) -> n = "secrets") (Mynos.registered ()) with
+  | Some (_, _, owner) -> owner | None -> -1 | exception _ -> -1
+
+(* (the keeper asked for each time: these requests are few, and a pid kept
+   could be another program's later) *)
+let secrets (type a) caller ~service (r : a Fs.request) =
+  let plain name = plain service (clean name) in
+  let refuse () = if caller.Ipc.pid <> keeper () then Fs.fail Fs.denied in
+  let check name = if inside "etc/secrets" (plain name) then refuse () in
+  match r with
+  | Fs.Open (name, _) | Fs.List name | Fs.Remove name | Fs.Mkdir name | Fs.Rmdir name
+  | Fs.Stat (name, _) | Fs.Readlink name | Fs.Set ((-1, name, _), _) | Fs.Symlink (_, name) -> check name
+  | Fs.Link (a, b) -> check a; check b
+  | Fs.Rename (a, b) ->
+    (* the folder above too, or the secrets would have another name *)
+    if plain a = "etc" then Fs.fail Fs.denied;
+    check a; check b
   | _ -> ()
 
 let child_of pid parent =

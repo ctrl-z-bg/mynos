@@ -98,7 +98,7 @@ SBIN = ../init/init.byte init.rc devices.rc ../services/dev/devd.byte mountd con
 	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/ata/ata.byte \
 	../services/fatfs/fatfs.byte ../services/ext2/ext2fs.byte ../services/secrets/secretsd.byte ../services/svcfs/svcfs.byte ../services/logd/logd.byte
 
-BIN = ocamlrun kilo ../init/shutdown.byte ../init/reboot \
+BIN = ocamlrun kilo ../init/shutdown.byte ../init/reboot ../init/probation.byte \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \
 	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
 	../gui/tour.byte ../gui/screensaver.byte ../gui/copied.byte ../gui/settings.byte \
@@ -141,7 +141,7 @@ FILES = $(SBIN) $(BIN) $(LIB) $(LOADER) $(SHARE) $(FONTS)
 
 # (/etc/fstab: a file in a folder, NAME=FILE: mynos-ewyy.1; each file in
 # its folder the same way: mynos-ewyy.9)
-ramdisk.dsk: $(FILES) fstab profiles/task
+ramdisk.dsk: $(FILES) fstab profiles/task profiles/task-offline
 	../services/fs/memrofs/tool/createDisk \
 	  $(foreach f,$(SBIN),sbin/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \
@@ -149,7 +149,7 @@ ramdisk.dsk: $(FILES) fstab profiles/task
 	  $(foreach f,$(LOADER),lib/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(SHARE),share/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(FONTS),share/fonts/$(notdir $(f))=$(f)) \
-	  etc/fstab=fstab etc/profiles/task=profiles/task >/dev/null
+	  etc/fstab=fstab etc/profiles/task=profiles/task etc/profiles/task-offline=profiles/task-offline >/dev/null
 
 # the disk of the demo, mounted at /mnt/disk0 (its folders: /etc, /home,
 # /var, /usr/local; tools/disk-folders.sh): made once, and kept (it holds
