@@ -46,6 +46,7 @@ let start t ~(project : unit -> Edit.project) ~(read : Mix.reader) ~meter ~meter
     | st ->
       t.stream <- Some st;
       let buf = Array.make (2 * block) 0. in
+      let fx_state = Mix.state rate in              (* (its effects' tails and memories, its own) *)
       let ahead = rate / 8 in
       let body () =
         (try
@@ -57,7 +58,7 @@ let start t ~(project : unit -> Edit.project) ~(read : Mix.reader) ~meter ~meter
                let pos = from + t.rendered in
                if pos >= Edit.length p + rate then finish := true
                else begin
-                 Mix.render ~master:(master ()) ~measure:true p read pos block buf;
+                 Mix.render ~master:(master ()) ~measure:true ~st:fx_state p read pos block buf;
                  Mutex.protect meter_lock (fun () -> Meter.feed meter buf 0 block);
                  Sound.write st (to_pcm16 buf block);
                  t.rendered <- t.rendered + block

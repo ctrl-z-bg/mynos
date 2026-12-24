@@ -1,7 +1,9 @@
 (* Euterpe's meters (doc/decisions/daw.md): sample peak, RMS, and loudness
    as ITU-R BS.1770-4 and EBU R128 say: the K-weighting (its two filters
    for any rate, as libebur128 computes them), momentary (400 ms),
-   short-term (3 s), integrated (gated at -70 LUFS and 10 LU below).
+   short-term (3 s), integrated (gated at -70 LUFS and 10 LU below);
+   true peak, the signal 4 times oversampled (a windowed sinc, 12 taps a
+   phase, as libebur128's), the overs between samples seen.
    Stereo, fed in blocks. No input or output here. *)
 
 type biquad = { b0 : float; b1 : float; b2 : float; a1 : float; a2 : float;
@@ -42,20 +44,40 @@ type t = {
   mutable nblocks : int;
   mutable peak_l : float; mutable peak_r : float;   (* since [reset_peaks] *)
   mutable sq : float; mutable sq_n : int;           (* RMS: since [reset_peaks] *)
+  hist_l : float array; hist_r : float array;       (* the last 12 samples, for true peak *)
+  mutable hw : int;
+  mutable tp : float;                               (* true peak, linear: since [reset_peaks] *)
 }
+
+(* the interpolator: 4 phases of 12 taps, a Hann-windowed sinc *)
+let taps = 12
+let phases = 4
+let interp =
+  let n = taps * phases in
+  Array.init phases (fun ph ->
+      Array.init taps (fun k ->
+          let i = k * phases + ph in
+          let x = float i -. float (n - 1) /. 2. in
+          let sinc = if Float.abs x < 1e-9 then 1. else sin (Float.pi *. x /. float phases) /. (Float.pi *. x /. float phases) in
+          let w = 0.5 *. (1. -. cos (2. *. Float.pi *. (float i +. 0.5) /. float n)) in
+          sinc *. w))
+(* each phase summing to 1: a DC level kept *)
+let () = Array.iter (fun c -> let s = Array.fold_left ( +. ) 0. c in Array.iteri (fun k v -> c.(k) <- v /. s) c) interp
 
 let create rate =
   { rate; sub = rate / 10; fl = k_filters rate; fr = k_filters rate; acc = 0.; acc_n = 0;
     ring = Array.make 30 0.; ring_n = 0; blocks = Array.make 1024 0.; nblocks = 0;
-    peak_l = 0.; peak_r = 0.; sq = 0.; sq_n = 0 }
+    peak_l = 0.; peak_r = 0.; sq = 0.; sq_n = 0;
+    hist_l = Array.make taps 0.; hist_r = Array.make taps 0.; hw = 0; tp = 0. }
 
 let reset m =
   let (a, b), (c, d) = (m.fl, m.fr) in
   List.iter (fun q -> q.x1 <- 0.; q.x2 <- 0.; q.y1 <- 0.; q.y2 <- 0.) [ a; b; c; d ];
   m.acc <- 0.; m.acc_n <- 0; m.ring_n <- 0; m.nblocks <- 0;
-  m.peak_l <- 0.; m.peak_r <- 0.; m.sq <- 0.; m.sq_n <- 0
+  m.peak_l <- 0.; m.peak_r <- 0.; m.sq <- 0.; m.sq_n <- 0;
+  Array.fill m.hist_l 0 taps 0.; Array.fill m.hist_r 0 taps 0.; m.tp <- 0.
 
-let reset_peaks m = m.peak_l <- 0.; m.peak_r <- 0.; m.sq <- 0.; m.sq_n <- 0
+let reset_peaks m = m.peak_l <- 0.; m.peak_r <- 0.; m.sq <- 0.; m.sq_n <- 0; m.tp <- 0.
 
 let mean_of_last m k =
   let k = min k m.ring_n in
@@ -89,6 +111,28 @@ let feed m (a : float array) at n =
     if ar > m.peak_r then m.peak_r <- ar;
     m.sq <- m.sq +. (l *. l +. r *. r) /. 2.;
     m.sq_n <- m.sq_n + 1;
+    (* true peak: the 4 interpolated points of this sample's span *)
+    m.hist_l.(m.hw) <- l; m.hist_r.(m.hw) <- r;
+    m.hw <- (m.hw + 1) mod taps;
+    (* (only near the true peak so far: between samples the signal rises
+       some 3 dB above them at most, so a sample and its neighbours more
+       than 3.5 dB below cannot make a new one) *)
+    let near = 1.5 *. Float.max (Float.max al ar)
+        (let j = (m.hw + taps - 7) mod taps in Float.max (Float.abs m.hist_l.(j)) (Float.abs m.hist_r.(j))) in
+    if near >= m.tp then
+    for ph = 0 to phases - 1 do
+      let c = interp.(ph) in
+      let yl = ref 0. and yr = ref 0. in
+      for k = 0 to taps - 1 do
+        let j = (m.hw + taps - 1 - k) mod taps in
+        yl := !yl +. c.(k) *. m.hist_l.(j);
+        yr := !yr +. c.(k) *. m.hist_r.(j)
+      done;
+      let v = Float.max (Float.abs !yl) (Float.abs !yr) in
+      if v > m.tp then m.tp <- v
+    done;
+    if al > m.tp then m.tp <- al;
+    if ar > m.tp then m.tp <- ar;
     let kl = step h1 (step s1 l) and kr = step h2 (step s2 r) in
     m.acc <- m.acc +. kl *. kl +. kr *. kr;
     m.acc_n <- m.acc_n + 1;
@@ -113,4 +157,5 @@ let integrated m =
 
 let db x = if x <= 0. then neg_infinity else 20. *. log10 x
 let peak_db m = db (Float.max m.peak_l m.peak_r)
+let true_peak_db m = db m.tp
 let rms_db m = if m.sq_n = 0 then neg_infinity else 10. *. log10 (m.sq /. float m.sq_n)
