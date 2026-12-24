@@ -322,7 +322,10 @@ static void count_switch(tss_t * old, tss_t * new) {
      put aside for another left out */
   old->ks_ran += now - old->ks_start;
   if (old->queue != &readyQueue) {
-    old->turn = (old->turn + old->ks_ran) / 2;
+    /* the longest of late, forgotten slowly: one that works, then asks a
+       service for something, waits some six times in between, a moment */
+    if (old->ks_ran >= old->turn) old->turn = old->ks_ran;
+    else old->turn -= old->turn / TURN_FORGET;
     old->ks_ran = 0;
   }
   new->ks_start = now;

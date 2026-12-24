@@ -41,6 +41,9 @@ void sched();
 #ifndef SHORT_TURN_US
 #define SHORT_TURN_US 50
 #endif
+#ifndef TURN_FORGET
+#define TURN_FORGET 16
+#endif
 extern uint64_t cycles_us;              /* kstat_now's counts in 1 us; 0: not known */
 struct cpu;
 int idle_told(struct cpu * c);
