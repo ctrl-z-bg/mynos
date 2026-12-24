@@ -383,7 +383,6 @@ static int send_frame(int ch, int len)
 /* a frame read into buf (FRAME bytes): its length, 0 if none, -1 (the
    first failures logged) */
 static int read_errors;
-static unsigned int rx_data;            /* data frames received (service_loop's pace) */
 static int read_frame(unsigned char * buf)
 {
   int len, chk, got = 64;
@@ -477,7 +476,6 @@ static int handle_frames(int want_id, unsigned char * out, int max, int * status
       } else {
         trace_frame('r', eth, n);
         rx_frame(eth, n);              /* to netd */
-        rx_data++;
       }
     } else {
       if (seen_other++ < 3)
@@ -1483,15 +1481,7 @@ static void service_loop(void)
       if (join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
       next_join = secs() + 20;
     }
-    /* the chip looked at again in 5 ms, or in 1 while data comes in: it
-       holds few frames, and a download's waited up to 5 ms there (the
-       Pi 500 received 3 MB/s, its round trip 8 ms idle, 50 under load,
-       its processors 9% busy; 2026-12-24) */
-    {
-      static unsigned int seen;
-      deadline(&t, rx_data != seen ? 1 : 5);
-      seen = rx_data;
-    }
+    deadline(&t, 5);
     pthread_mutex_lock(&qlock);
     if (!txq.n && op == OP_NONE) pthread_cond_timedwait(&work, &qlock, &t);
     pthread_mutex_unlock(&qlock);
