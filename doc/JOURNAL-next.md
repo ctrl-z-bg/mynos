@@ -3528,8 +3528,12 @@ PANIC, not for that, so it waited its whole limit.
 **Cause.** Since 26a9b070 (mynos-y66b) the checks want more than 112 MB with
 words of 8 bytes, where 66 were enough on 2026-12-22; the test's machine had
 96. That commit adds a check of many restyles in a row and changes how the
-styles' tables are kept: which of the two takes the memory is not known yet
-(the next session compares the peak before and after it).
+styles' tables are kept. Measured on the host, 64-bit words, the heap's top:
+46 MB before the commit, 111 after, 44 after it without that check. So it is
+the check, which keeps all 60 tables and what it looked up in each, to see
+at the end that they did not change. The browser keeps none: 4000 restyles
+of a page of 3000 paragraphs, only the last table kept, leave 25.7 MB alive
+before the commit and 26.6 after, and level off in both.
 **Fix.** Of the test only: 160 MB (128 are enough), and 120 s in place of 70:
 the i386 had passed at 67 under the lanes.
 **Lesson.** Read the console's last line before measuring times.

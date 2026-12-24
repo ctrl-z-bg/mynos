@@ -5270,5 +5270,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   next's 80 commits of the day merged: the three builds, lanes a, b, k on the
   three architectures (124, 123 and 126 checks, ext2's 27 on each). Lane b's
   Ariadne ran out of memory on x86-64 since 26a9b070, on next as well: 160 MB
-  for that test, then lane b again on i386 and x86-64, clean. Why it wants
-  more is not known yet.
+  for that test, then lane b again on i386 and x86-64, clean. The
+  memory is that commit's new check's own (it keeps 60 tables of styles),
+  not the browser's: measured before and after, JOURNAL-next.

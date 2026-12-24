@@ -400,8 +400,9 @@ sec_ariadne() {
 # WAIT's 15; the i386's 67 s of 70 under the lanes (2026-12-24), so 120 now.
 # 160 MB: with 64 the x86-64's ended out of memory or not, one boot from
 # the next (2026-12-22, 66 were enough); since 26a9b070 (mynos-y66b) more
-# than 112 there, 128 are enough (2026-12-24). Why so much more is not
-# known yet: the new check's own need, or tables Ariadne keeps alive
+# than 112 there, 128 are enough (2026-12-24). It is that commit's check
+# of 60 restyles, which keeps every table of styles and its lookups to
+# compare them at the end; Ariadne itself keeps no more than before
 if [ -f tests/ariadne/ramdisk.dsk ]; then
     MEM=160 timeout "${WAIT_ARIADNE:-120}" tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
