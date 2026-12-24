@@ -1,0 +1,99 @@
+diff -ru a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2026-12-01 01:09:21.000000000 +0100
++++ b/CMakeLists.txt	2026-12-24 17:12:36.258507267 +0100
+@@ -313,6 +313,7 @@
+ dep_option(SDL_DISKAUDIO           "Support the disk writer audio driver" ON "SDL_AUDIO" OFF)
+ dep_option(SDL_DUMMYAUDIO          "Support the dummy audio driver" ON "SDL_AUDIO" OFF)
+ dep_option(SDL_DUMMYVIDEO          "Use dummy video driver" ON "SDL_VIDEO" OFF)
++option(SDL_MYNOS                  "MyNOS's display and sound drivers (ports/sdl3)" OFF)
+ dep_option(SDL_IBUS                "Enable IBus support" ON "${UNIX_SYS}" OFF)
+ dep_option(SDL_OPENGL              "Include OpenGL support" ON "SDL_VIDEO;NOT IOS;NOT VISIONOS;NOT TVOS;NOT WATCHOS" OFF)
+ dep_option(SDL_OPENGLES            "Include OpenGL ES support" ON "SDL_VIDEO;NOT VISIONOS;NOT TVOS;NOT WATCHOS" OFF)
+@@ -1407,6 +1408,20 @@
+   endif()
+ endif()
+ 
++# MyNOS (ports/sdl3): its display (displayd windows) and sound (soundd)
++if(SDL_MYNOS)
++  if(SDL_VIDEO)
++    set(SDL_VIDEO_DRIVER_MYNOS 1)
++    sdl_glob_sources("${SDL3_SOURCE_DIR}/src/video/mynos/*.c")
++    set(HAVE_SDL_VIDEO TRUE)
++  endif()
++  if(SDL_AUDIO)
++    set(SDL_AUDIO_DRIVER_MYNOS 1)
++    sdl_glob_sources("${SDL3_SOURCE_DIR}/src/audio/mynos/*.c")
++    set(HAVE_SDL_AUDIO TRUE)
++  endif()
++endif()
++
+ # Platform-specific options and settings
+ if(ANDROID)
+   list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake/android")
+diff -ru a/include/build_config/SDL_build_config.h.cmake b/include/build_config/SDL_build_config.h.cmake
+--- a/include/build_config/SDL_build_config.h.cmake	2026-10-29 18:04:11.000000000 +0100
++++ b/include/build_config/SDL_build_config.h.cmake	2026-12-24 17:12:36.258767911 +0100
+@@ -275,6 +275,7 @@
+ #cmakedefine SDL_AUDIO_DRIVER_DISK 1
+ #cmakedefine SDL_AUDIO_DRIVER_DSOUND 1
+ #cmakedefine SDL_AUDIO_DRIVER_DUMMY 1
++#cmakedefine SDL_AUDIO_DRIVER_MYNOS 1
+ #cmakedefine SDL_AUDIO_DRIVER_EMSCRIPTEN 1
+ #cmakedefine SDL_AUDIO_DRIVER_HAIKU 1
+ #cmakedefine SDL_AUDIO_DRIVER_JACK 1
+@@ -401,6 +402,7 @@
+ #cmakedefine SDL_VIDEO_DRIVER_ANDROID 1
+ #cmakedefine SDL_VIDEO_DRIVER_COCOA 1
+ #cmakedefine SDL_VIDEO_DRIVER_DUMMY 1
++#cmakedefine SDL_VIDEO_DRIVER_MYNOS 1
+ #cmakedefine SDL_VIDEO_DRIVER_EMSCRIPTEN 1
+ #cmakedefine SDL_VIDEO_DRIVER_HAIKU 1
+ #cmakedefine SDL_VIDEO_DRIVER_KMSDRM 1
+diff -ru a/src/audio/SDL_audio.c b/src/audio/SDL_audio.c
+--- a/src/audio/SDL_audio.c	2026-11-12 17:56:16.000000000 +0100
++++ b/src/audio/SDL_audio.c	2026-12-24 17:12:36.259584566 +0100
+@@ -29,6 +29,9 @@
+ #ifdef SDL_AUDIO_DRIVER_PRIVATE
+     &PRIVATEAUDIO_bootstrap,
+ #endif
++#ifdef SDL_AUDIO_DRIVER_MYNOS
++    &MYNOSAUDIO_bootstrap,
++#endif
+ #ifdef SDL_AUDIO_DRIVER_PULSEAUDIO
+ #ifdef SDL_AUDIO_DRIVER_PIPEWIRE
+     &PIPEWIRE_PREFERRED_bootstrap,
+diff -ru a/src/audio/SDL_sysaudio.h b/src/audio/SDL_sysaudio.h
+--- a/src/audio/SDL_sysaudio.h	2026-11-12 17:56:16.000000000 +0100
++++ b/src/audio/SDL_sysaudio.h	2026-12-24 17:12:36.259823365 +0100
+@@ -369,6 +369,7 @@
+ 
+ // Not all of these are available in a given build. Use #ifdefs, etc.
+ extern AudioBootStrap PRIVATEAUDIO_bootstrap;
++extern AudioBootStrap MYNOSAUDIO_bootstrap;
+ extern AudioBootStrap PIPEWIRE_PREFERRED_bootstrap;
+ extern AudioBootStrap PIPEWIRE_bootstrap;
+ extern AudioBootStrap PULSEAUDIO_bootstrap;
+diff -ru a/src/video/SDL_sysvideo.h b/src/video/SDL_sysvideo.h
+--- a/src/video/SDL_sysvideo.h	2026-11-21 00:07:42.000000000 +0100
++++ b/src/video/SDL_sysvideo.h	2026-12-24 17:12:36.259747242 +0100
+@@ -533,6 +533,7 @@
+ 
+ // Not all of these are available in a given build. Use #ifdefs, etc.
+ extern VideoBootStrap PRIVATE_bootstrap;
++extern VideoBootStrap MYNOS_bootstrap;
+ extern VideoBootStrap COCOA_bootstrap;
+ extern VideoBootStrap X11_bootstrap;
+ extern VideoBootStrap WINDOWS_bootstrap;
+diff -ru a/src/video/SDL_video.c b/src/video/SDL_video.c
+--- a/src/video/SDL_video.c	2026-11-24 17:39:48.000000000 +0100
++++ b/src/video/SDL_video.c	2026-12-24 17:12:36.259257473 +0100
+@@ -89,6 +89,9 @@
+ #ifdef SDL_VIDEO_DRIVER_PRIVATE
+     &PRIVATE_bootstrap,
+ #endif
++#ifdef SDL_VIDEO_DRIVER_MYNOS
++    &MYNOS_bootstrap,
++#endif
+ #ifdef SDL_VIDEO_DRIVER_COCOA
+     &COCOA_bootstrap,
+ #endif

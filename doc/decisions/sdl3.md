@@ -1,0 +1,99 @@
+# Decision: SDL 3 on MyNOS
+
+- **Issue:** mynos-ruu2
+- **Date:** 2026-12-24
+- **Status:** asked for by the owner (2026-12-24: "go for sdl 3", after Wine
+  was set aside, wine.md); work on `next`, `ports/sdl3`.
+
+## The question
+
+MyNOS has SDL 1.2 (`ports/sdl`), for DOSBox and ScummVM. Most of the free
+programs of the last ten years (games and their engines, emulators,
+DOSBox Staging, today's ScummVM) are written for SDL 2 or SDL 3. SDL is
+not one more program: every port written for it is then a build and
+little else. What does SDL 3 need from MyNOS?
+
+Almost nothing new. SDL needs a window with pixels, keys, the mouse and a
+sound stream, and MyNOS has all of them already: display/1 and soundd, used
+in C by SDL 1.2's drivers and QEMU's display and sound. No kernel change
+and no new service.
+
+## The choices
+
+1. **SDL 3.4.22** (2026-12-01), the latest stable release, not the 3.5
+   previews. Its hash is fixed in `build.sh`.
+2. **Drivers of MyNOS's own**, about 900 lines:
+   - `SDL_mynosvideo.c`: each SDL window is a displayd window.
+   - `SDL_mynosaudio.c`: a soundd stream through its shared ring, plus the
+     microphone.
+
+   A small patch (`patches/`) puts them in SDL's build and its lists of
+   drivers. SDL's dummy drivers stay as a fallback.
+3. **The window's shared pixels are SDL's framebuffer.** SDL's software
+   renderer draws straight into the message displayd shows. A `damage`
+   request covering the changed rectangles shows it, and displayd copies
+   it, so the next frame can start at once. A resize (the user's grip,
+   the whole screen, the program's own) gives the window new pixels.
+4. **Keys as scan codes** (display/1's `raw_keys`), mapped to SDL's
+   scancodes. Text comes from the keymap, as SDL's text input. Key codes
+   are a US keyboard's for now (see below).
+5. **A wait in slices.** SDL's `WaitEvent` is display/1's `next_event`
+   with a timeout of 10 ms (on one window), so that another thread's
+   events are seen. An idle program costs about 100 requests a second, not
+   one every millisecond.
+6. **Static, like the other ports:** `libSDL3.a`, linked with libmynos at
+   0x40000000. `sdl3-flags` gives a port its flags.
+7. **Built with CMake** in the mynos-dosbox container (musl's GCC), CMake
+   installed there at build time, as QEMU installs meson.
+
+## Left out
+
+- OpenGL, Vulkan and SDL's GPU API: MyNOS has none of them. The software
+  renderer only.
+- A cursor made from a picture: it is shown as displayd's arrow.
+  displayd has four shapes (arrow, hand, I-beam, none), and SDL's system
+  cursors map onto them.
+- Relative mouse mode is the motion between two events. displayd has no
+  grab, so the pointer still stops at the edge of the screen (a game
+  played with the mouse may notice).
+- The keyboard's layout as SDL's keymap: key codes are US ones; typed text
+  follows the layout.
+- Joysticks: SDL's Linux backend finds no `/dev/input` and reports none
+  (mynos-e35k.8).
+- Clipboard, message boxes of the system's own, drag and drop.
+
+## Then
+
+sdl2-compat, so that SDL 2 programs run. It normally loads SDL 3 with
+`dlopen`, which MyNOS has (loader.md); a static build is tried first.
+After that, the first programs built on it.
+
+## As checked (2026-12-24)
+
+`ports/sdl3/check.sh` on the three architectures (x86-64 and i386 under KVM,
+AArch64 emulated), each on a MyNOS built from `next` that day. On each:
+
+- `sdl3test` reports `video mynos, audio mynos` and the software renderer.
+- A click, the wheel both ways, "Hi!" typed (Shift, the scancodes, and the
+  text "H", "i", "!"), the whole screen (1024x768) and back (480x300), and
+  Esc to end it.
+- The tone recorded from the emulated sound card: 1.00 s at 439 Hz (440
+  asked for).
+- SDL's `testsprite`: its sprites drawn in a MyNOS window.
+
+`libSDL3.a` is 4.4 MB on x86-64, and a program linked with it about 2.8 MB.
+No kernel, service or libmynos change was needed.
+
+### Faster, later (not measured yet)
+
+Two things display/1 already offers would spare work for the processor.
+They are to be measured on a Pi at full screen before they are written:
+
+- `buffers` and `show`, in place of `damage`: the program draws where the
+  display reads, so there is no copy of each frame, and `show`'s answer
+  paces frames to the screen;
+- `layer` and `layer_view` for a game drawn small and shown large, as SDL
+  1.2's driver does for DOSBox and ScummVM, and `video_layer` for SDL's
+  YUV textures (video players).
+
+OpenGL and Vulkan wait for the GPU's own service (mynos-rawl).

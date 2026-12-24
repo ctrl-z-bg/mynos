@@ -5309,3 +5309,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-24** — the suite's fetch of a page from MyNOS no longer fails now
   and then (the client gave up an attempt that MyNOS then served,
   JOURNAL-next); not netd's.
+- **2026-12-24** — SDL 3 on MyNOS (mynos-ruu2, doc/decisions/sdl3.md):
+  `ports/sdl3` builds SDL 3.4.22 as a static library with drivers of
+  MyNOS's own (displayd windows, soundd's ring and the microphone), with
+  CMake in the mynos-dosbox container. `check.sh` passes on x86-64, i386 and
+  AArch64: keys, text, mouse, wheel, the whole screen, a tone, SDL's
+  testsprite. No kernel or service change. Wine was looked at first and set
+  aside (doc/decisions/wine.md, proposed only).
