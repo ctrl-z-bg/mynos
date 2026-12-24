@@ -448,12 +448,14 @@ static struct xstream xstreams[MAXSTREAM];
 
 #define XS(ST) ((struct xstream *)(ST)->x)
 
-static void iso_start(struct stream * st)
+/* packets queued as far ahead as they should be, and at least MORE new ones */
+static void iso_fill(struct stream * st, int more)
 {
   struct xstream * xs = (sel(st->d->hc), XS(st));
   int want = ((st->out ? OUT_AHEAD_MS : AHEAD_MS) * 8) >> st->interval;
-  if (want > ISO_RING - 4) want = ISO_RING - 4;
   if (want < 2) want = 2;
+  if (want < xs->queued + more) want = xs->queued + more;
+  if (want > ISO_RING - 4) want = ISO_RING - 4;
   if (xs->queued >= want) return;
   if (st->out) {
     for (; xs->queued < want; xs->queued++) {
@@ -484,6 +486,8 @@ static void iso_start(struct stream * st)
   db[X(st->d)->slot] = (unsigned int)xs->dci;
 }
 
+static void iso_start(struct stream * st) { iso_fill(st, 0); }
+
 /* an isochronous transfer's event. The controller says nothing of the
    packets it skipped: those before this one are lost */
 static void stream_event(struct xstream * xs, struct event * e)
@@ -491,11 +495,13 @@ static void stream_event(struct xstream * xs, struct event * e)
   struct stream * st = xs->st;
   int cc = e->status >> 24, i, len;
   if (!st->shm && !(st->fb_of && st->fb_of->shm)) return;
-  if (cc == 14 || cc == 15) {         /* the ring ran dry: queued again below */
+  /* the ring ran dry. This event may be an old one, behind the last
+     packet's, which has filled the ring by now: nothing queued is thrown
+     away (its events would come all the same, and be taken for others').
+     A few packets more instead: their events tell of any skipped */
+  if (cc == 14 || cc == 15) {
     mynos_log("usbd: port %s: a stream ran dry\n", st->d->loc);
-    xs->queued = 0;
-    xs->tail = xs->ring.i % (ISO_RING - 1);
-    iso_start(st);
+    iso_fill(st, 8);
     return;
   }
   if (cc == 23 || e->param < xs->ring.bus) return;   /* missed: the next one tells which */
