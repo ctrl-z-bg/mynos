@@ -7,7 +7,8 @@
 # and its .config in /home/user/bb, which the plan copies to /tmp.
 #
 # Usage: ports/busybox/test.sh ARCH [PART...]   (all the parts; KVM=1 on the
-#        x86s; LIMIT seconds for each, 1800; MEM, 1024)
+#        x86s; LIMIT seconds for each, 1800; MEM, 1024; the parts run one
+#        after another: on a machine without KVM, one call for each part)
 # The logs: build/busybox-test-ARCH/PART.log; each test's line starts "bb: "
 set -eu
 cd "$(dirname "$0")/../.."

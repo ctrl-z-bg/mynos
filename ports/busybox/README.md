@@ -28,9 +28,11 @@ where links can be made, and runs it with BusyBox's `sh`, with
 `SKIP_KNOWN_BUGS=1` (the tests BusyBox itself says fail: three of `sed`, one
 of `cpio`).
 
-On x86-64, 2026-12-24: **991 passed, 38 failed, 13 not run** (big-endian
+Two parts, each a machine: `bc`, and the rest. On x86-64 with KVM,
+2026-12-24: **991 passed, 37 failed, 13 not run** (the rest in 5 minutes,
+`bc` in 15) (big-endian
 `od` and `hexdump`, NUL in `grep`'s files, two of `cpio` and `unzip` that
-want a feature left out). The 38, by cause:
+want a feature left out). The 37, by cause:
 
 | cause | tests |
 |---|---|
@@ -52,6 +54,15 @@ Calls of Linux's the kernel was asked for and has not (its log, once each):
 `sendfile` (40: `cp`, which then reads and writes), `fcntl` (72, musl's own
 in some function), and those of administration: `setgroups`, `chroot`,
 `mount`, `umount2`, `sched_setaffinity`.
+
+`bc`'s "printing of numbers" takes some 14 of those 15 minutes, 8 seconds on
+Linux with the same musl: BusyBox's `bc` flushes after each statement, 3.8
+million writes for 1.4 million lines (strace), and a write to a file of
+`/tmp` is a request to tmpfs and its answer, tens of microseconds where
+Linux's call takes two. Reading the same lines back, `bc` is as fast as on
+Linux. It is the cost the RFC names ("every file is a round of messages"),
+for mynos-7wqy.3 to measure. On an emulated processor `bc` wants hours: a
+limit of its own.
 
 The test machine has no console service: a program's first write to the
 console through stdio waits for it for a second (libmynos's lookup). Lines
