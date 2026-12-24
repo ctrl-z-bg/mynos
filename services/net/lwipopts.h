@@ -67,6 +67,9 @@
 #define TCP_MSS                 1460
 #define TCP_WND                 (176 * TCP_MSS)
 #define TCP_SND_BUF             (88 * TCP_MSS)
+/* (writable again with a quarter of it free: lwIP's default, half, is
+   past its 16-bit check) */
+#define TCP_SNDLOWAT            (22 * TCP_MSS)
 #define TCP_SND_QUEUELEN        (4 * TCP_SND_BUF / TCP_MSS)
 #define TCP_LISTEN_BACKLOG      1
 /* a listening socket's SOF_REUSEADDR (netd's do_listen, mynos-sybv) */
