@@ -3734,3 +3734,21 @@ that has no check: each must remember to have one. The other way round, a
 profile that says which services are there, is to be proposed.
 **Lesson.** A check on the front door is worth as much as the other doors:
 list all that lead to the same thing.
+
+## 2026-12-24 — Native OCaml programs that did not start on last week's kernel (mynos-8v7f)
+
+**Symptom.** Native Ariadne built from next, on a Pi 400 of some days before:
+`Fatal error: Failed to allocate signal stack for domain 0`, exit 134.
+**Cause.** The signals for a thread's own faults (mynos-tlvd) gave
+`sigaltstack` a kernel call, 51, and its error to the program. OCaml 5 asks
+for a stack for each domain as it starts, and a kernel without the call
+refuses. Such programs run without fault signals as they always had.
+**Fix.** Refused, `sigaltstack` asks for "no stack", which every kernel with
+the call grants: refused too, the kernel is an older one, and the stack is
+only remembered. Where the call is there, a stack that is not the program's
+is still EFAULT, and now the one before is kept.
+**Not reached.** 2.0.1 as released: it is of generation 2.0 and is not
+offered these packages. And no OCaml package published had the fault: all
+were built before the call.
+**Lesson.** A library linked into the programs meets older kernels than its
+own: a new call needs its answer for "not here" on the day it is added.
