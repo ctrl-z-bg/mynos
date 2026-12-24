@@ -19,12 +19,14 @@ runs a command and shows its output, `M-x compile` (`C-x C-e`) and
 `make` (`C-x m`) theirs, `M-x shell` gives MyNOS's shell in a buffer
 (`C-o` toggles between its input and moving in the buffer). QEmacs's own
 code, unchanged: `fork`, `setsid`, `posix_openpt`, `ptsname`, the
-terminal's path opened, `execv` of `$SHELL` or `/bin/sh`. Two upstream
-bugs patched (`patches/`): its shell mode read `TERM` without asking
-whether it is set (MyNOS's console sets none: the commands crashed), and
-it kept its descriptors' callbacks in a table of 256, while libmynos
-numbers a terminal's master from 340 (mynos-5brs: `M-x shell` got
-nothing).
+terminal's path opened, `execv` of `$SHELL` or `/bin/sh`. One upstream
+bug patched (`patches/`): its shell mode read `TERM` without asking
+whether it is set (MyNOS's console sets none: the commands crashed).
+Revision 8 also made its table of descriptors' callbacks (256) as large
+as select's sets, since libmynos then numbered a terminal's master from
+340. libmynos now gives the lowest number free, as POSIX asks
+(mynos-5brs), and QEmacs's table is enough: revision 9 drops that patch.
+libmynos is linked into `qe`, so this holds on any MyNOS 2.1 it runs on.
 
 `files/zeta.c` is MyNOS's own: Zeta's mode, from its lexer
 (packages/zeta/src/syntax.ml) and SPEC: comments, strings, characters,
@@ -41,3 +43,6 @@ Revision 8 checked 2026-12-23 (next 72d38e30) on the three architectures
 from-sh; ls /`, `M-x shell` with commands typed and `exit`, then `C-x
 C-c`, on MyNOS's console (no `TERM`); on i386 also `M-x compile`, and all
 of it again with the Terminal window's `TERM=xterm-256color`.
+Revision 9 checked 2026-12-24 (next 85c2e61e) the same way on the three
+architectures, without the table's patch: `M-!`, `M-x compile`, `M-x shell`,
+`exit`, `C-x C-c`; on i386 again with `TERM=xterm-256color`.
