@@ -132,6 +132,16 @@ let () =
   check (Printf.sprintf "short-term (%.2f), momentary (%.2f)" s mo) (near ~eps:0.1 s (-23.) && near ~eps:0.1 mo (-23.));
   check (Printf.sprintf "peak (%.2f dB)" (Meter.peak_db m)) (near ~eps:0.01 (Meter.peak_db m) (-23.));
   check (Printf.sprintf "rms (%.2f dB)" (Meter.rms_db m)) (near ~eps:0.01 (Meter.rms_db m) (-26.0103));
+  (* true peak: a sine at a quarter of the rate, 45 degrees off: its
+     samples at -3 dB, its peaks at 0 *)
+  let t = Meter.create rate in
+  let n = 48000 in
+  let a = Array.init (2 * n) (fun i -> sin (Float.pi /. 2. *. float (i / 2) +. Float.pi /. 4.)) in
+  Meter.feed t a 0 n;
+  check (Printf.sprintf "true peak: samples %.2f dB, true %.2f dBTP" (Meter.peak_db t) (Meter.true_peak_db t))
+    (Float.abs (Meter.peak_db t +. 3.01) < 0.05 && Float.abs (Meter.true_peak_db t) < 0.3);
+  check (Printf.sprintf "true peak: a 1 kHz sine the same as its samples (%.3f)" (Meter.true_peak_db m -. Meter.peak_db m))
+    (Float.abs (Meter.true_peak_db m -. Meter.peak_db m) < 0.05);
   let q = Meter.create rate in
   Meter.feed q (Array.make (2 * 48000) 0.) 0 48000;
   check "silence: gated out" (Meter.integrated q = neg_infinity)

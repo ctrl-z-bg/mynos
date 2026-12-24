@@ -423,9 +423,9 @@ let draw_mixer ui st =
   let d = db_of st.master in
   let d' = fader ui (x + 12) fy fh (Float.max (-60.) d) in
   if d' <> Float.max (-60.) d then st.master <- (if d' <= -60. then 0. else gain_of_db d');
-  let pl, pr, m, s_, i_, pk = Mutex.protect st.meter_lock (fun () ->
+  let pl, pr, m, s_, i_, pk, tp = Mutex.protect st.meter_lock (fun () ->
       let r = (st.meter.Meter.peak_l, st.meter.Meter.peak_r, Meter.momentary st.meter, Meter.short_term st.meter,
-               Meter.integrated st.meter, Meter.peak_db st.meter) in
+               Meter.integrated st.meter, Meter.peak_db st.meter, Meter.true_peak_db st.meter) in
       st.meter.Meter.peak_l <- st.meter.Meter.peak_l *. 0.85; st.meter.Meter.peak_r <- st.meter.Meter.peak_r *. 0.85;
       r) in
   vmeter g (x + 52) fy fh pl;
@@ -437,10 +437,12 @@ let draw_mixer ui st =
   text ~c:c_dim g lx ly "Loudness (LUFS)";
   let row k label v = text ~c:c_dim g lx (ly + 24 + 22 * k) label; text ~bold:true g (lx + 84) (ly + 24 + 22 * k) (fmt v) in
   row 0 "Momentary" m; row 1 "Short" s_; row 2 "Integrated" i_;
-  text ~c:c_dim g lx (ly + 106) "Peak (dB)";
-  text ~bold:true g (lx + 84) (ly + 106) (fmt pk);
-  text ~c:c_dim g lx (ly + 136) "Effects";
-  draw_inserts ui st lx (ly + 156) 136 4 None p.master_fx;
+  text ~c:c_dim g lx (ly + 96) "Peak (dB)";
+  text ~bold:true g (lx + 84) (ly + 96) (fmt pk);
+  text ~c:c_dim g lx (ly + 118) "True peak";
+  text ~bold:true ~c:(if tp > -1. then c_meter_clip else c_text) g (lx + 84) (ly + 118) (fmt tp);
+  text ~c:c_dim g lx (ly + 146) "Effects";
+  draw_inserts ui st lx (ly + 166) 136 4 None p.master_fx;
   draw_fx_panel ui st (6 + List.length p.tracks * (strip_w + 4) + 4) (x - 8)
 
 (* ---- the ruler and the regions ---- *)
@@ -907,6 +909,55 @@ let start_job st what work =
         (try work prog with e -> st.status <- what ^ ": " ^ Printexc.to_string e);
         finished := true) ())
 
+(* ---- loudness: the selection's (or all of it) through everything; a
+   clip normalized to a loudness ---- *)
+let measure_loudness st =
+  let p = project st in
+  let a, b = match st.sel with Some (a, b) -> (a, b) | None -> (0, length p) in
+  if b <= a then st.status <- "Nothing to measure"
+  else
+    start_job st "Measuring loudness" (fun prog ->
+        let m = Meter.create p.rate in
+        let read = reader st in
+        let doneb = ref 0 in
+        Mix.render_range ~master:st.master p read a b (fun buf n ->
+            Meter.feed m buf 0 n; doneb := !doneb + n; prog := float !doneb /. float (b - a));
+        st.status <- Printf.sprintf "%s: %.1f LUFS integrated, true peak %.1f dBTP, peak %.1f dB"
+            (if st.sel = None then "All" else "The selection") (Meter.integrated m) (Meter.true_peak_db m) (Meter.peak_db m))
+
+(* the chosen clip alone (its source through its fades, no effects) to
+   [target] LUFS: its gain *)
+let normalize_clip_lufs ?(target = -14.) st =
+  with_clip st (fun c ->
+      match Hashtbl.find_opt st.sources c.source with
+      | None -> ()
+      | Some src ->
+        start_job st "Measuring the clip" (fun prog ->
+            let m = Meter.create (project st).rate in
+            let block = 8192 in
+            let buf = Array.make (2 * block) 0. in
+            let k = ref 0 in
+            while !k < c.len do
+              let n = min block (c.len - !k) in
+              let s, ch = src.read (c.src_start + !k) n in
+              for f = 0 to n - 1 do
+                let g = Mix.clip_gain { c with gain = 1. } (!k + f) in
+                buf.(2 * f) <- s.(f * ch) *. g;
+                buf.(2 * f + 1) <- (if ch > 1 then s.(f * ch + 1) else s.(f * ch)) *. g
+              done;
+              Meter.feed m buf 0 n;
+              k := !k + n;
+              prog := float !k /. float c.len
+            done;
+            let l = Meter.integrated m in
+            if l = neg_infinity then st.status <- "The clip is silent"
+            else begin
+              let gain = gain_of_db (target -. l) in
+              edit st (fun p -> set_gain p c.cid gain);
+              st.status <- Printf.sprintf "The clip: %.1f LUFS, now %.1f LUFS (%+.1f dB); its true peak %.1f dBTP"
+                  l target (target -. l) (Meter.true_peak_db m +. (target -. l))
+            end))
+
 (* a file name FAT takes: none of FAT's forbidden characters, no spaces *)
 let safe_name s = String.map (fun c -> if String.contains "/\\:*?\"<>| " c then '-' else c) s
 
@@ -963,7 +1014,8 @@ let jump st dir =
 let menus = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions"; "Quit"; "-";
                          "Render selection as MP3"; "Export regions as MP3" ]);
               ("Edit", [ "Undo  Ctrl+Z"; "Redo  Ctrl+Y"; "Cut  Ctrl+X"; "Copy  Ctrl+C"; "Paste  Ctrl+V"; "Delete"; "Split at playhead  S";
-                         "Normalize clip  N"; "Clip gain +1 dB  ."; "Clip gain -1 dB  ,"; "Remove clip" ]);
+                         "Normalize clip  N"; "Clip gain +1 dB  ."; "Clip gain -1 dB  ,"; "Remove clip"; "-";
+                         "Normalize clip to -14 LUFS"; "Measure loudness  L" ]);
               ("Regions", [ "Find songs  F"; "Region from selection"; "Clear regions"; "-"; "Add marker  M"; "Remove markers";
                             "Previous mark  PgUp"; "Next mark  PgDn" ]);
               ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  [" ]) ]
@@ -1023,6 +1075,7 @@ let () =
             | "\027[3~" | "\127" | "\b" -> if st.sel = None && st.sel_clip <> None then remove_chosen st else delete_sel st
             | "n" | "N" -> normalize_clip st
             | "r" | "R" -> render_selection st
+            | "l" | "L" -> measure_loudness st
             | "m" | "M" -> add_marker_here st
             | "\027[5~" -> jump st (-1)
             | "\027[6~" -> jump st 1
@@ -1098,6 +1151,8 @@ let () =
        | Some (1, 8) -> clip_gain st 1.
        | Some (1, 9) -> clip_gain st (-1.)
        | Some (1, 10) -> remove_chosen st
+       | Some (1, 12) -> normalize_clip_lufs st
+       | Some (1, 13) -> measure_loudness st
        | Some (2, 0) -> find_songs st
        | Some (2, 1) ->
          (match st.sel with
