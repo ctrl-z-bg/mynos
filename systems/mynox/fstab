@@ -1,0 +1,9 @@
+# MyNOX's mount table: MyNOS's (system/fstab), less the secrets service
+memrofs  /           ro
+tmpfs    /tmp
+fatfs    /mnt/disk0
+bind /mnt/disk0/etc    /etc
+bind /mnt/disk0/home   /home
+bind /mnt/disk0/var    /var
+bind /mnt/disk0/local  /usr/local
+svcfs    /svc        ro

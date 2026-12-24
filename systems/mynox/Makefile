@@ -1,0 +1,52 @@
+# MyNOX's image (mynos-7wqy.2): a Unix system on MyNOS's microkernel. The
+# same kernel, init and services as MyNOS (system/), fewer of them, and
+# BusyBox for the commands: ash at the console, vi, and the rest. Its
+# disk is MyNOS's FAT disk, with the same fstab.
+#
+# BusyBox is not in the repository (GPL 2, ports/busybox/build.sh fetches
+# it and checks its hash): ports/busybox/build.sh ARCH first, then
+#   make -C systems/mynox BUSYBOX=$PWD/build/busybox-ARCH
+# from the tree that built the kernel (build/x86_64/tree for x86-64).
+# tools/build-mynox.sh does both. Only x86-64 for now.
+#
+# Every BusyBox command is a name of /bin/busybox on the RAM disk
+# (busybox.links, less init and linuxrc: the boot is init.byte's): the
+# names of one file share its contents (createDisk).
+
+STRIP ?= strip
+BUSYBOX ?= $(error BUSYBOX=the folder of ports/busybox/build.sh's busybox)
+T = ../..
+
+all: ramdisk.dsk
+
+ocamlrun: $(T)/mynos-runtime/ocamlrun
+	$(STRIP) -o $@ $<
+consoled: $(T)/services/console/consoled
+	$(STRIP) -o $@ $<
+netd: $(T)/services/net/netd
+	$(STRIP) -o $@ $<
+vblkd: $(T)/services/virtio/vblkd
+	$(STRIP) -o $@ $<
+mountd: $(T)/services/mount/mountd
+	$(STRIP) -o $@ $<
+
+SBIN = $(T)/init/init.byte init.rc mountd consoled netd vblkd \
+	$(T)/services/tmpfs/tmpfs.byte $(T)/services/pager/pagerd.byte \
+	$(T)/services/ata/ata.byte $(T)/services/fatfs/fatfs.byte \
+	$(T)/services/svcfs/svcfs.byte $(T)/services/logd/logd.byte \
+	$(T)/services/time/timed.byte
+BIN = ocamlrun $(T)/init/shutdown.byte $(T)/init/reboot
+
+# BusyBox's names: bin/ls=busybox, usr/bin/awk=busybox ...
+APPLETS = $(shell grep -v '^/linuxrc$$\|^/sbin/init$$' $(BUSYBOX)/busybox.links | sed 's,^/,,')
+
+ramdisk.dsk: $(SBIN) $(BIN) fstab $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
+	$(T)/services/fs/memrofs/tool/createDisk \
+	  $(foreach f,$(SBIN),sbin/$(notdir $(f))=$(f)) \
+	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \
+	  bin/busybox=$(BUSYBOX)/busybox \
+	  $(foreach a,$(APPLETS),$(a)=$(BUSYBOX)/busybox) \
+	  etc/fstab=fstab >/dev/null
+
+clean:
+	rm -f ocamlrun consoled netd vblkd mountd ramdisk.dsk

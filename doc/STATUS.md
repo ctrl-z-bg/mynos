@@ -5375,6 +5375,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `task-offline` is `task` without the network. Before it all 30 services of
   a running system were reached from inside. The whole suite on the three
   architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-24** — MyNOX's image (`systems/mynox`, mynos-7wqy.2; x86-64):
+  MyNOS's kernel, init and services, BusyBox's ash at the console in
+  /home/user, MyNOS's FAT disk and fstab. `tools/build-mynox.sh` (and
+  `build-x86_64.sh`, once `ports/busybox/build.sh x86_64` has run),
+  `tools/run-mynox.sh`; lane c's `sec_mynox` boots it where it is built.
+  For it, in both systems: `createDisk` shares the contents of one file's
+  names, init.rc's `env` lines (JOURNAL-next).
 - **2026-12-24** — libmynos's `writev`: up to PIPE_BUF bytes one write, so a
   pipe takes it whole (POSIX) and one request goes, not one a piece; a check
   in `tests/posix` (mynos-7wqy, JOURNAL-next).

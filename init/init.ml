@@ -44,7 +44,11 @@ type entry = {
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("init: " ^ s)) fmt
 
-type rc_line = Entry of entry | Await | Needs of string * string list
+type rc_line = Entry of entry | Await | Needs of string * string list | Env of string * string
+
+(* init.rc's env lines: NAME=VALUE in the environment of every program
+   init starts (MyNOX's PATH and HOME); none in MyNOS's *)
+let rc_env : (string * string) list ref = ref []
 
 let parse_line line =
   let words =
@@ -59,6 +63,9 @@ let parse_line line =
   | w :: _ when w.[0] = '#' -> None
   | [ "await"; "disk" ] -> Some Await
   | "needs" :: n :: (_ :: _ as these) -> Some (Needs (n, these))
+  | [ "env"; v ] when String.index_opt v '=' |> Option.fold ~none:false ~some:(fun i -> i > 0) ->
+    let i = String.index v '=' in
+    Some (Env (String.sub v 0 i, String.sub v (i + 1) (String.length v - i - 1)))
   | "start" :: rest -> entry rest
   | "manual" :: rest -> entry ~manual:true rest
   | "driver" :: rest -> entry ~io:true rest
@@ -69,7 +76,7 @@ let parse_line line =
 
 (* a file's entries, each with its phase (2 after "await disk"), and its
    needs lines *)
-let read_rc file =
+let read_rc ?(system = false) file =
   match In_channel.with_open_text file In_channel.input_lines with
   | exception Sys_error e -> log "%s" e; ([], [])
   | lines ->
@@ -79,6 +86,8 @@ let read_rc file =
         | Some (Entry e) -> Some { e with phase = !phase }
         | Some Await -> phase := 2; None
         | Some (Needs (n, l)) -> needs := (n, l) :: !needs; None
+        | Some (Env (n, v)) when system -> rc_env := (n, v) :: List.remove_assoc n !rc_env; None
+        | Some (Env _) -> log "%s: env is init.rc's alone" file; None
         | None -> None) lines in
     (entries, List.rev !needs)
 
@@ -120,7 +129,25 @@ let rec start e =
                                 (Array.to_list (Mynos.environment ()))))
               [| "MYNOS_SVCOUT=svcout" |])
     else None in
-  match Mynos.spawn ?env ~io:e.io ~ns:e.ns (List.hd argv) (Array.of_list argv) with
+  (* init.rc's env lines over it *)
+  let env =
+    if !rc_env = [] then env
+    else
+      let base = match env with Some a -> a | None -> Mynos.environment () in
+      let named v n = String.starts_with ~prefix:(n ^ "=") v in
+      Some (Array.append
+              (Array.of_list (List.filter (fun v -> not (List.exists (fun (n, _) -> named v n) !rc_env))
+                                (Array.to_list base)))
+              (Array.of_list (List.rev_map (fun (n, v) -> n ^ "=" ^ v) !rc_env))) in
+  (* the shell starts in HOME, when an env line gives one (a login's
+     folder; MyNOS's sh.byte goes there itself) *)
+  let home = match List.assoc_opt "HOME" !rc_env with
+    | Some h when is_shell e && Sys.file_exists h && Sys.is_directory h -> Some h
+    | _ -> None in
+  let back = Sys.getcwd () in
+  match Fun.protect ~finally:(fun () -> if home <> None then Sys.chdir back)
+          (fun () -> Option.iter Sys.chdir home;
+            Mynos.spawn ?env ~io:e.io ~ns:e.ns (List.hd argv) (Array.of_list argv)) with
   | pid ->
     log "started %s (pid %d)%s" (describe e) pid
       (match e.native with Some opt -> " as " ^ opt | None -> "");
@@ -875,7 +902,7 @@ let second_phase () =
 let () =
   ignore (Domain.spawn power_service);
   let entries, needs =
-    read_rc (if Sys.file_exists "/sbin/init.rc" then "/sbin/init.rc" else "init.rc") in
+    read_rc ~system:true (if Sys.file_exists "/sbin/init.rc" then "/sbin/init.rc" else "init.rc") in
   needs_table := needs;
   services := List.map (service "") entries;
   (* the names with providers: no other program may register one, between a

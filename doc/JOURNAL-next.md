@@ -3959,3 +3959,29 @@ piece, as before. The check passes.
 **Lesson.** A call made of others keeps their guarantees only if it is one
 of them when the standard says it is.
 
+## 2026-12-24 — MyNOX's image: what MyNOS's init and RAM disk needed
+
+**Context.** mynos-7wqy.2: a second image, `systems/mynox`, beside
+`system/` (moving `system/` would have touched every branch): MyNOS's
+kernel, init and services, BusyBox's ash at the console.
+
+**Two things the image needed, both small and for both systems.**
+- *400 names of one file.* BusyBox is one program with a name for each
+  command; the RAM disk had no links, and 400 copies of 1.3 MB would not
+  fit. `createDisk` now gives two names the same contents when they come
+  from the same file, as hard links do: the image is 7 MB. MyNOS's list has
+  no file twice, so its RAM disk is the same, byte for byte.
+- *A login's environment.* ash wants PATH, HOME and its folder from who
+  starts it; MyNOS's `sh.byte` sets its own. init.rc has `env NAME=VALUE`
+  lines now (init.rc's alone: a package's rc file cannot set them), for
+  every program init starts, and the shell starts in HOME. MyNOS's
+  init.rc has none: nothing changes there.
+
+**What showed at its console.** `cat` asks the kernel for `sendfile` and
+`id` for `getgroups` (mynos-7wqy.8, logged on the console); `ps`, `df`,
+`mount` and `free` want `/proc` (mynos-7wqy.9).
+
+**Lesson.** The second system cost two small changes to the first, and
+neither is MyNOX's alone: a tool that copies a file once per name, and
+an init that gives no environment, were limits of MyNOS too.
+

@@ -7,7 +7,7 @@
 #   a  the first boots: bytecode, effects, the ATA disk, FAT, domains
 #   b  the library, files, the kernel stress test, spawning, the console,
 #      Ariadne's core, typed IPC between machines (nettools' ipcd)
-#   c  without COM2, and restarting again and again
+#   c  without COM2, and restarting again and again; MyNOX, where built
 #   d  the graphical session: its windows, the recorder, Files, the Tour
 #   e  the network, then the whole system driven by the keyboard, in four
 #      parts that boot at once: e the shell, the toplevel and the editors;
@@ -579,6 +579,39 @@ sys.exit(0 if sys.argv[1].encode() in s else 1)' "$1"
         rebooted=yes
     fi
     wait $qemu || true
+fi
+}
+
+sec_mynox() {
+# MyNOX (systems/mynox, mynos-7wqy.2), where it is built (the x86-64's
+# tree, after tools/build-mynox.sh): it boots to BusyBox's ash in
+# /home/user, and commands typed at its console run: a pipe, awk, a file
+# on the FAT disk, a script, vi
+if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
+    cp tests/fat/fat16.img tests/fat/run-mynox.img
+    : > "$tmp/logmx"
+    MEM=512 VIRTIO=1 DISK=tests/fat/run-mynox.img tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        systems/mynox/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logmx" \
+        -monitor "unix:$tmp/mon-mx,server,nowait" &
+    qemu=$!
+    i=0
+    while [ $i -lt $((60 * slow)) ] && ! grep -aq '^~ # ' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # (the values only in the output: "mynox-$X" is typed, mynox-ok shown)
+    tools/type-keys.py "$tmp/mon-mx" 'X=ok; echo mynox-$X-$(pwd)\n'
+    tools/type-keys.py "$tmp/mon-mx" 'seq 1 100 | awk "{s+=\$1} END {print \"mynox-sum-\" s}"\n'
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-disk > /home/user/mx.txt; tr a-z A-Z < /home/user/mx.txt\n'
+    tools/type-keys.py "$tmp/mon-mx" 'echo "for i in 1 2 3; do printf \$i; done" > /tmp/s.sh; echo mynox-script-$(sh /tmp/s.sh)\n'
+    tools/type-keys.py "$tmp/mon-mx" 'echo abc > /tmp/v.txt; vi -c "s/b/Y/" -c wq /tmp/v.txt; echo mynox-vi-$(cat /tmp/v.txt)\n'
+    i=0
+    while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-vi-aYc' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1 || true
+    wait $qemu 2>/dev/null || true
+    # (the disk as the host reads it: the file written there)
+    mtype -i tests/fat/run-mynox.img ::/home/user/mx.txt 2>/dev/null | sed 's/^/mynox: on the disk: /' >> "$tmp/logmx"
+    sed 's/^/mynox-log: /' "$tmp/logmx" >> "$part"
+    rm -f tests/fat/run-mynox.img
 fi
 }
 
@@ -3366,7 +3399,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_mynox; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) timed sec_net; timed sec_seventh_a ;;
@@ -3418,6 +3451,16 @@ reject() {
 }
 
 expect "Hello from OCaml on MyNOS!"
+# MyNOX, where it is built (sec_mynox; x86-64, tools/build-mynox.sh)
+if [ -f systems/mynox/ramdisk.dsk ]; then
+    expect "mynox-log: init: started /bin/sh -l"
+    expect "mynox-log: mynox-ok-/home/user"
+    expect "mynox-log: mynox-sum-5050"
+    expect "mynox-log: MYNOX-DISK"
+    expect "mynox-log: mynox-script-123"
+    expect "mynox-log: mynox-vi-aYc"
+    expect "mynox-log: mynox: on the disk: mynox-disk"
+fi
 expect "5 * 5 = 25"
 if [ -n "$pc" ]; then
     expect "keyboardd: sem = "                      # the drivers got their IRQs
