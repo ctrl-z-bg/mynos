@@ -110,7 +110,7 @@ void readyQueueInsert(tss_t * t) {
     c->wakee_idle = 1;
     return;
   }
-#ifdef WAKE_LOCAL
+#ifndef WAKE_REMOTE
   /* a second one (a service that answers two: a pipe's writer and its
      reader): in the queue, for this processor when it blocks, or for an
      idle one at the next tick */
@@ -173,7 +173,7 @@ void sched_wake_soon(tss_t * t) {
   arch_cpu()->wakee_idle = 0;
 }
 
-#ifdef WAKE_LOCAL
+#ifndef WAKE_REMOTE
 /* a thread is ready and no processor runs it */
 static int one_waits(void) {
   list_elem_t * e;
@@ -196,7 +196,7 @@ static int one_waits(void) {
 int sched_tick_wakee(void) {
   uint32_t i;
   int mine = 0;
-#ifdef WAKE_LOCAL
+#ifndef WAKE_REMOTE
   if (one_waits() && another_idles()) arch_smp_kick();
 #endif
   for (i = 0; i < ncpus; i++) {

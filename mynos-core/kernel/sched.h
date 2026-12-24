@@ -35,7 +35,7 @@ void sched();
 
 /* idle processors (sched.c): how long one polls before it halts */
 #ifndef IDLE_POLL_US
-#define IDLE_POLL_US 50
+#define IDLE_POLL_US 20
 #endif
 extern uint64_t idle_poll_cycles;
 struct cpu;
