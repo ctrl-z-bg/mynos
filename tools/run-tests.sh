@@ -2033,6 +2033,17 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsmap.byte /home/user/proj/in.txt /home/user/ipctest.byte /home/user/proj/../ipctest.byte'
     ck '/home/user/proj/fsmap.byte /home/user/nettools.byte'
     ck '/home/user/proj/fsdirect.byte fatfs etc/secrets/x; echo confined-done'
+    # FAT does not tell capitals: another way to write the same names is no
+    # way round (mynos-5nvd); nor is the folder above under another name
+    ck 'cat /etc/SECRETS/x; echo upper-$?'
+    ck '/home/user/proj/fsdirect.byte fatfs ETC/Secrets/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/SECRETS/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs Home/User/PROJ/in.txt'
+    ck '/home/user/proj/fsdirect.byte fatfs etc mv etc2'
+    ck '/home/user/proj/fsdirect.byte fatfs etc2/secrets/x'
+    ck '/home/user/proj/fsdirect.byte fatfs etc2 mv etc'
+    ck '/home/user/proj/fsdirect.byte fatfs /ETC/ mv etc3'
+    ck '/home/user/proj/fsdirect.byte fatfs etc3 mv etc'
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipcd &\n'; sleep $((3 * slow))
     # (ipcd may not be ready yet on a loaded machine, or its line lost:
     # ipc says so, and both are typed again; a second ipcd ends at once)
@@ -2076,7 +2087,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
-    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|approvalsd: 4: an answer refused.*|self-[0-9]+$|own-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0 +-  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|upper-[0-9]+|approvalsd: 4: an answer refused.*|self-[0-9]+$|own-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0 +-  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
@@ -3957,6 +3968,13 @@ PY
     expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }
     if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"
     else echo "FAIL  fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fail=1; fi
+    expect "upper-1"                                   # /etc/SECRETS: the same folder (mynos-5nvd)
+    expect "fsdirect: ETC/Secrets/x: denied"
+    expect "fsdirect: etc/SECRETS/x: denied"           # confined
+    expect "fsdirect: Home/User/PROJ/in.txt: ok"       # confined: its project, in capitals
+    expect "fsdirect: etc -> etc2: denied"             # the folder above keeps its name
+    expect "fsdirect: etc2/secrets/x: not_found"
+    expect "fsdirect: /ETC/ -> etc3: denied"
     # WireGuard (sec_wg): netd's wg0 and tools/wg-peer.py
     expect "wg: wg pubkey: Python's public key"         # X25519 in nettools
     expect "wg: wg genkey | wg pubkey: a key"
