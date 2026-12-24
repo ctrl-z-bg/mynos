@@ -282,6 +282,22 @@ CAMLprim value caml_mynos_execs(value pid)
   return Val_int(mynos_execs(Int_val(pid)));
 }
 
+/* mynos_notPersons: None, a person's; Some who, not */
+CAMLprim value caml_mynos_not_persons(value pid, value programs)
+{
+  CAMLparam2(pid, programs);
+  CAMLlocal2(s, r);
+  char who[80];
+  char ** names = c_strings(programs);
+  int no = mynos_notPersons(Int_val(pid), (const char * const *)names, who, sizeof who);
+  free_strings(names);
+  if (!no) CAMLreturn(Val_int(0));
+  s = caml_copy_string(who);
+  r = caml_alloc_small(1, 0);
+  Field(r, 0) = s;
+  CAMLreturn(r);
+}
+
 /* env: None, the child gets ours; Some array, exactly that one (even
    empty). privs: MYNOS_PRIV_* (a bool until mynos-ewyy.1: true was 1,
    MYNOS_PRIV_IO, as it is now) */

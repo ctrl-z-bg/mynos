@@ -1947,7 +1947,9 @@ another computer.
 MyNOS itself (`127.0.0.1`): from another computer, through `ssh -L
 5900:127.0.0.1:5900` (chapter 10.16). The client sees the screen as
 composed (it waits for the session if none runs) and types and points as
-MyNOS's keyboard and mouse do; the top bar says REMOTE meanwhile. `-a`
+MyNOS's keyboard and mouse do; the top bar says REMOTE meanwhile. Of MyNOS's own
+programs only `ssh -L` and `httpd` may connect, and `vncd` itself must be
+started by a person: from a shell, not by another program. `-a`
 admits `ADDRESS` too, with no password: QEMU's host, `10.0.2.2`, through
 a forwarding of QEMU's. `-v` prints more. One client at a time, a new
 one taking the place of the one before; pixels raw, only those that

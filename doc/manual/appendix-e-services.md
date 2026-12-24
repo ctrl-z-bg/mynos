@@ -668,6 +668,7 @@ not connected. Protocol **net/1**
 | 14 | `poll` | `(sockets:L<(socket:I,events:I)>,timeout_ms:I)` | `L<I>`: each one's flags, once one is ready | |
 | 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet`, `rtl8168`, `wifi` or `usb`; 1 if its link is up | yes |
 | 16 | `shutdown` | `socket:I` | `U`: no more sends; the peer gets the end after the data sent, `recv` goes on until its end (not on TLS) | |
+| 24 | `peers` | `socket:I` | `L<pid:I>`: the processes at a connection's other end, if it is on this machine; empty: another machine's; an error once that end has closed (`vncd` and `httpd`'s `/screen` ask it) | yes |
 
 - *One thread runs lwIP* (its raw API, `NO_SYS`): the main loop, which
   wakes on a request, an interrupt or every 100 ms. A listener thread
@@ -796,7 +797,8 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
   `next_event` does, for the rectangles composed again since its last
   call (the first: the whole screen; 16 at most, else the whole screen),
   `frame` gives a rectangle's 32-bit pixels (0xRRGGBB, little-endian). A
-  viewer opened with `input` may also `inject_keys` (as the console gives
+  viewer opened with `input` (`vncd` only, started by a person; else
+  `denied`) may also `inject_keys` (as the console gives
   them in raw mode: releases and scan codes included) and
   `inject_pointer` (absolute). Four viewers at most, each its opener's;
   while one is open the top bar says SHARED (REMOTE with input); a

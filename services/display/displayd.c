@@ -35,7 +35,8 @@
  * Viewers (2026-12-01, mynos-c9g3.2): a program may read the screen as
  * composed (screen_open, changes, frame: vncd, screenshot) and, if it
  * opened its viewer with input, type keys and move the pointer as the
- * keyboard and the mouse do (inject_keys, inject_pointer). While a viewer
+ * keyboard and the mouse do (inject_keys, inject_pointer): vncd only,
+ * started by a person (mynos_notPersons, mynos-ljp7). While a viewer
  * is open the top bar says so (SHARED, or REMOTE with input).
  *
  * Threads: requests (listener), the mouse, the keys, a timer (ticks, the
@@ -6079,6 +6080,18 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   case 16: {                                       /* screen_open */
     int i, input = wire_get_bool(&r);
     END();
+    /* the keyboard and the mouse are a person's (mynos-ljp7): only to
+       vncd, started by one, never to a program that would press Allow */
+    if (input) {
+      static const char * const drivers[] = { "vncd", NULL };
+      char who[80], why[160];
+      if (mynos_notPersons(caller, drivers, who, sizeof who)) {
+        mynos_log("displayd: a viewer with input refused, from %s (process %d)\n", who, caller);
+        snprintf(why, sizeof why, "denied: only vncd, started by a person, types and points; this is %s", who);
+        reply_error(ch, why);
+        return;
+      }
+    }
     for (i = 0; i < MAXVIEW && views[i].used; i++) ;
     if (i == MAXVIEW) { reply_error(ch, "too many viewers"); return; }
     memset(&views[i], 0, sizeof views[i]);

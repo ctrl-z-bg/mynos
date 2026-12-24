@@ -11,6 +11,7 @@
                           MIN 0, none ("wintest: ok gone"), looked at
                           again every second for up to SECONDS
      wintest.byte key     on A: "x" typed into the focused window
+                          (run as vncd.byte: displayd takes keys from no other)
      wintest.byte peek    on B: A's screen read is refused (display is
                           exported for windows only)
 

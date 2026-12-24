@@ -3537,3 +3537,19 @@ before the commit and 26.6 after, and level off in both.
 **Fix.** Of the test only: 160 MB (128 are enough), and 120 s in place of 70:
 the i386 had passed at 67 under the lanes.
 **Lesson.** Read the console's last line before measuring times.
+
+## 2026-12-24 — Who types for the person (mynos-ljp7)
+
+**Symptom.** An approval is a person's since this morning (mynos-tvlq), but
+any program could open a viewer of display/1 with input and press Allow.
+**The first answer was not enough.** Input to vncd only, started by a
+person: right, and then the owner asked "what about vnc though?". vncd takes
+connections from 127.0.0.1 with no password, SSH's login standing for it,
+and 127.0.0.1 is every local program's address too. httpd's `/screen/ws`
+joins to vncd, with the same trust. Three doors to the same room.
+**Fix.** One rule, in libmynos (`mynos_notPersons`, approvalsd's moved
+there), asked by displayd, vncd and httpd. For the last two the question is
+who is at the other end of a TCP connection: netd has both sockets when both
+are here, and says so (`peers`). The end that has closed is an error, not
+"another machine": else a program could send its clicks and close at once.
+**Lesson.** "From this machine" is not "from this machine's person".
