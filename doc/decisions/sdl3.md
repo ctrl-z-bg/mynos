@@ -29,11 +29,10 @@ and no new service.
 
    A small patch (`patches/`) puts them in SDL's build and its lists of
    drivers. SDL's dummy drivers stay as a fallback.
-3. **The window's shared pixels are SDL's framebuffer.** SDL's software
-   renderer draws straight into the message displayd shows. A `damage`
-   request covering the changed rectangles shows it, and displayd copies
-   it, so the next frame can start at once. A resize (the user's grip,
-   the whole screen, the program's own) gives the window new pixels.
+3. **The window's pixels are SDL's framebuffer.** At first the window's
+   shared message, shown by `damage` (displayd copies what changed); since
+   the same day displayd's own buffers, shown where they are, and layers
+   for small modes ("All of display/1", below).
 4. **Keys as scan codes** (display/1's `raw_keys`), mapped to SDL's
    scancodes. Text comes from the keymap, as SDL's text input. Key codes
    are a US keyboard's for now (see below).
@@ -84,16 +83,48 @@ AArch64 emulated), each on a MyNOS built from `next` that day. On each:
 `libSDL3.a` is 4.4 MB on x86-64, and a program linked with it about 2.8 MB.
 No kernel, service or libmynos change was needed.
 
-### Faster, later (not measured yet)
+## All of display/1 (2026-12-24, the owner: "we certainly want #1, all the displayd capabilities available")
 
-Two things display/1 already offers would spare work for the processor.
-They are to be measured on a Pi at full screen before they are written:
+The driver now uses what displayd offers, the best first:
 
-- `buffers` and `show`, in place of `damage`: the program draws where the
-  display reads, so there is no copy of each frame, and `show`'s answer
-  paces frames to the screen;
-- `layer` and `layer_view` for a game drawn small and shown large, as SDL
-  1.2's driver does for DOSBox and ScummVM, and `video_layer` for SDL's
-  YUV textures (video players).
+- **buffers and show** for every window: SDL draws in one of displayd's
+  two buffers while the display reads the other, so no frame is copied.
+  `show` answers once the other buffer is free again, so frames go at the
+  display's pace (SDL's framebuffer vsync). After each `show` SDL's surface
+  points at the other buffer. A program on SDL's renderer redraws whole
+  frames (SDL says the back buffer is undefined after a present). A
+  program drawing on the surface itself gets the rectangles it changed
+  copied into the next buffer, so its picture stays whole.
+- **Modes smaller than the screen, enlarged by the display.** SDL emulates
+  the mode switch (`VIDEO_DEVICE_CAPS_MODE_SWITCHING_EMULATED`, as on
+  Wayland): a game asking for 640 x 480 keeps a 640 x 480 window. Its
+  frames are a double-buffered `layer` over the whole screen, enlarged with
+  `layer_view`: the nearest pixel by default, smooth with
+  `SDL_MYNOS_SMOOTH=1`, whole multiples only with `SDL_MYNOS_SCALE=integer`.
+  The image keeps its proportions, black around it. The mouse is mapped
+  back to the mode's pixels. The modes offered are displayd's `sizes` and
+  the usual ones up to the screen's.
+- **attach and damage** remain for a displayd without buffers
+  (`SDL_MYNOS_NO_BUFFERS=1` forces them, to compare).
+- Windows placed by the program (`move`). The clipboard is the clipboard
+  service's text (clipboard/1 `get` and `set`).
+
+Measured with `ports/sdl3/bench.sh`: sdl3test on the whole screen
+(1024x768), 600 frames without waits or vsync, the two ways in turns, three
+times each, in one boot of MyNOS x86-64 under KVM:
+
+| | frames a second |
+|---|---|
+| buffers and show | 2390, 2410, 2335 |
+| attach and damage | 2041, 2048, 1929 |
+
+That is QEMU, where displayd composes every frame; what it shows is the
+copy saved, about 18% here. On a Pi, where a buffer can be a plane of the
+display controller, and at 1920x1080, it is to be measured (mynos-cf9q).
+
+Not yet: SDL's YUV textures (video players) as a `video_layer`, which the
+Pi 5's controller converts and scales. They live in SDL's renderer, not
+in the video driver, so they need a renderer of MyNOS's own (mynos-cf9q's
+follow-up).
 
 OpenGL and Vulkan wait for the GPU's own service (mynos-rawl).

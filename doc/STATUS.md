@@ -5306,6 +5306,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   confined program could read the raw disk, past every check on files
   (mynos-bn4n). The whole suite on the three architectures: 1571 of 1572; the
   one that failed (a page fetched by the host, x86-64) passed when run again.
+- **2026-12-24** — the suite's fetch of a page from MyNOS no longer fails now
+  and then (the client gave up an attempt that MyNOS then served,
+  JOURNAL-next); not netd's.
 - **2026-12-24** — SDL 3 on MyNOS (mynos-ruu2, doc/decisions/sdl3.md):
   `ports/sdl3` builds SDL 3.4.22 as a static library with drivers of
   MyNOS's own (displayd windows, soundd's ring and the microphone), with
@@ -5313,3 +5316,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   AArch64: keys, text, mouse, wheel, the whole screen, a tone, SDL's
   testsprite. No kernel or service change. Wine was looked at first and set
   aside (doc/decisions/wine.md, proposed only).
+- **2026-12-24** — SDL 3 uses all of display/1 (mynos-cf9q, the owner's
+  word): frames in displayd's two buffers, shown where they are (no copy,
+  paced by the display); a mode smaller than the screen as a layer enlarged
+  by the display, the mouse mapped back; windows placed by the program; the
+  clipboard service as SDL's clipboard; attach and damage only for an older
+  displayd. `check.sh` passes on the three architectures with the new steps
+  (640x480 on the whole screen, clicked in its middle: 320,240), and
+  `bench.sh` gives 2335-2410 frames a second at 1024x768 against 1929-2048
+  with the copy, x86-64 under KVM. A Pi's figures still to take.

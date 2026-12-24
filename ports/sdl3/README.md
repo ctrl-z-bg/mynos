@@ -27,6 +27,10 @@ build can use the cross compiler of the mynos-dosbox container and
 `-DSDL3_DIR=build/sdl3-ARCH/inst/lib/cmake/SDL3`, with the same link flags.
 
 Only SDL's software renderer is there: no OpenGL, no Vulkan, no GPU API.
+Its frames reach the screen without a copy (displayd's buffers), and a game
+asking for a mode smaller than the screen (640 x 480) is enlarged by the
+display: `SDL_MYNOS_SMOOTH=1` for a smooth picture in place of crisp
+pixels, `SDL_MYNOS_SCALE=integer` for whole multiples only.
 
 ## Check
 
@@ -34,10 +38,14 @@ Only SDL's software renderer is there: no OpenGL, no Vulkan, no GPU API.
 
 MyNOS boots headless in QEMU on a disk of its own. In the graphical
 session, `sdl3test` plays a tone and is typed at, clicked, scrolled, put
-on the whole screen and back. Then SDL's `testsprite` runs. The screens,
+on the whole screen and back, copies to the clipboard, moves its window,
+goes to 640 x 480 on the whole screen; `sdl3test --surface` draws without
+a renderer. Then SDL's `testsprite` runs. `ports/sdl3/bench.sh` measures
+the frames a second with and without displayd's buffers. The screens,
 the recorded sound and sdl3test's log go to `build/sdl3-ARCH/shots`.
 
 In MyNOS itself, with the check programs copied to a folder: `./sdl3test
---tone` (T: a tone, F: the whole screen, Esc: the end), and SDL's
+--tone` (T: a tone, F: the whole screen, M: 640 x 480 on it, C: the
+clipboard, P: the window moved, Esc: the end), and SDL's
 `testsprite`, `testdraw`, `testwm`, `testkeys`, `testmouse`. Start these from
 their folder, where they find `icon.png`.

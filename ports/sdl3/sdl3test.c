@@ -1,14 +1,27 @@
 /*
  * sdl3test (ports/sdl3): SDL 3 on MyNOS, looked at.
  *
- * A resizable window drawn by SDL's renderer (software, on the window's
- * framebuffer): eight bars that move, a square that follows the pointer.
- * Every key (scancode and keycode), text typed, button, wheel and window
- * event is written to stdout and to the log, if one is given. A tone of
- * 440 Hz on SDL's audio stream at the start (--tone), and on T. F: the
- * whole screen and back. Esc, or the window's close: the end.
+ * A resizable window: eight bars that move and a square that follows the
+ * pointer, drawn by SDL's renderer (software, on the window's framebuffer);
+ * with --surface, drawn on the window's surface itself, the bars once and
+ * then only the square's rectangles each frame (what the driver must keep
+ * whole across its two buffers). Every key (scancode and keycode), text
+ * typed, button, wheel and window event is written to stdout and to the
+ * log, if one is given. Keys:
+ *   T  a tone of 440 Hz (also --tone, at the start)
+ *   F  the whole screen at the screen's size, and back
+ *   M  the whole screen at 640 x 480 (a mode, enlarged by the display), and back
+ *   C  the clipboard: a text copied, then read back
+ *   P  the window moved to 200, 150
+ *   Esc, or the window's close: the end
  *
- *   sdl3test [--frames N] [--log FILE] [--tone]
+ *   sdl3test [--frames N] [--log FILE] [--tone] [--surface]
+ *            [--fast] [--full] [--no-buffers]
+ *
+ * --fast: no wait between frames and no vsync, the frames a second said at
+ * the end (with --frames and --full: a measure); --no-buffers: the driver's
+ * older way, its pixels copied by displayd (SDL_MYNOS_NO_BUFFERS), to
+ * compare.
  *
  * MyNOS team, 2026. zlib licence, as SDL 3.
  */
@@ -49,15 +62,43 @@ static void tone(SDL_AudioStream *s)
     say("tone: 1 s queued");
 }
 
+static void bar_colour(int i, long n, Uint8 *r, Uint8 *g, Uint8 *b)
+{
+    *r = (Uint8)((i & 1) * 255 ^ (n & 255));
+    *g = (Uint8)((i & 2) * 127);
+    *b = (Uint8)((i & 4) * 63);
+}
+
+/* --surface: the bars on the window's surface, all of it */
+static void surface_bars(SDL_Window *win, long n)
+{
+    SDL_Surface *s = SDL_GetWindowSurface(win);
+    int i;
+    if (!s) {
+        say("surface: %s", SDL_GetError());
+        return;
+    }
+    for (i = 0; i < 8; i++) {
+        SDL_Rect r = { i * s->w / 8, 0, s->w / 8 + 1, s->h };
+        Uint8 cr, cg, cb;
+        bar_colour(i, n, &cr, &cg, &cb);
+        SDL_FillSurfaceRect(s, &r, SDL_MapSurfaceRGB(s, cr, cg, cb));
+    }
+    SDL_UpdateWindowSurface(win);
+}
+
 int main(int argc, char **argv)
 {
     SDL_Window *win;
-    SDL_Renderer *ren;
+    SDL_Renderer *ren = NULL;
     SDL_AudioStream *audio = NULL;
     SDL_AudioSpec spec = { SDL_AUDIO_F32, 1, 48000 };
     long frames = -1, n = 0;
-    int i, done = 0, want_tone = 0;
+    int i, done = 0, want_tone = 0, surface = 0, modes = 0, redraw = 1, fast = 0, full = 0;
+    Uint64 t0;
     float px = -100, py = -100;
+    SDL_Rect last = { 0, 0, 0, 0 };            /* --surface: the square's last place */
+    SDL_DisplayMode **list;
 
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc) {
@@ -66,6 +107,14 @@ int main(int argc, char **argv)
             logfile = fopen(argv[++i], "w");
         } else if (!strcmp(argv[i], "--tone")) {
             want_tone = 1;
+        } else if (!strcmp(argv[i], "--surface")) {
+            surface = 1;
+        } else if (!strcmp(argv[i], "--fast")) {
+            fast = 1;
+        } else if (!strcmp(argv[i], "--full")) {
+            full = 1;
+        } else if (!strcmp(argv[i], "--no-buffers")) {
+            SDL_setenv_unsafe("SDL_MYNOS_NO_BUFFERS", "1", 1);
         }
     }
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -75,11 +124,23 @@ int main(int argc, char **argv)
     }
     say("SDL %d.%d.%d, video %s, audio %s", SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_MICRO_VERSION,
         SDL_GetCurrentVideoDriver(), SDL_GetCurrentAudioDriver());
-    if (!SDL_CreateWindowAndRenderer("SDL 3 on MyNOS", 480, 300, SDL_WINDOW_RESIZABLE, &win, &ren)) {
-        say("window: %s", SDL_GetError());
-        return 1;
+    list = SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(), &modes);
+    say("%d modes, the largest %dx%d", modes, list && modes ? list[0]->w : 0, list && modes ? list[0]->h : 0);
+    SDL_free(list);
+    if (surface) {
+        win = SDL_CreateWindow("SDL 3 on MyNOS (surface)", 480, 300, SDL_WINDOW_RESIZABLE);
+        if (!win) {
+            say("window: %s", SDL_GetError());
+            return 1;
+        }
+    } else {
+        if (!SDL_CreateWindowAndRenderer("SDL 3 on MyNOS", 480, 300, SDL_WINDOW_RESIZABLE, &win, &ren)) {
+            say("window: %s", SDL_GetError());
+            return 1;
+        }
+        SDL_SetRenderVSync(ren, fast ? 0 : 1);
+        say("renderer %s", SDL_GetRendererName(ren));
     }
-    say("renderer %s", SDL_GetRendererName(ren));
     SDL_StartTextInput(win);
     audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
     if (audio) {
@@ -91,6 +152,10 @@ int main(int argc, char **argv)
     if (want_tone) {
         tone(audio);
     }
+    if (full) {
+        SDL_SetWindowFullscreen(win, true);
+    }
+    t0 = SDL_GetTicks();
 
     while (!done && (frames < 0 || n < frames)) {
         SDL_Event e;
@@ -106,12 +171,41 @@ int main(int argc, char **argv)
                 say("key %s %s (scancode %d, key %s)%s", e.type == SDL_EVENT_KEY_DOWN ? "down" : "up",
                     SDL_GetScancodeName(e.key.scancode), e.key.scancode, SDL_GetKeyName(e.key.key),
                     e.key.repeat ? " repeat" : "");
-                if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) {
+                if (e.type != SDL_EVENT_KEY_DOWN || e.key.repeat) {
+                    break;
+                }
+                if (e.key.key == SDLK_ESCAPE) {
                     done = 1;
-                } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_F && !e.key.repeat) {
+                } else if (e.key.key == SDLK_F) {
+                    SDL_SetWindowFullscreenMode(win, NULL);
                     SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN));
-                } else if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_T && !e.key.repeat) {
+                } else if (e.key.key == SDLK_M) {
+                    if (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) {
+                        SDL_SetWindowFullscreen(win, false);
+                        SDL_SetWindowFullscreenMode(win, NULL);
+                    } else {
+                        SDL_DisplayMode mode;
+                        if (SDL_GetClosestFullscreenDisplayMode(SDL_GetPrimaryDisplay(), 640, 480, 0, false, &mode)) {
+                            SDL_SetWindowFullscreenMode(win, &mode);
+                            SDL_SetWindowFullscreen(win, true);
+                            say("mode %dx%d", mode.w, mode.h);
+                        } else {
+                            say("mode: %s", SDL_GetError());
+                        }
+                    }
+                } else if (e.key.key == SDLK_T) {
                     tone(audio);
+                } else if (e.key.key == SDLK_C) {
+                    char *t;
+                    if (!SDL_SetClipboardText("copied by sdl3test")) {
+                        say("clipboard: %s", SDL_GetError());
+                    }
+                    t = SDL_GetClipboardText();
+                    say("clipboard \"%s\"", t ? t : "");
+                    SDL_free(t);
+                } else if (e.key.key == SDLK_P) {
+                    SDL_SetWindowPosition(win, 200, 150);
+                    say("moved to 200,150");
                 }
                 break;
             case SDL_EVENT_TEXT_INPUT:
@@ -131,6 +225,7 @@ int main(int argc, char **argv)
                 break;
             case SDL_EVENT_WINDOW_RESIZED:
                 say("resized %dx%d", e.window.data1, e.window.data2);
+                redraw = 1;
                 break;
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
                 say("focus gained");
@@ -144,27 +239,73 @@ int main(int argc, char **argv)
                 break;
             }
         }
-        SDL_GetRenderOutputSize(ren, &w, &h);
-        for (i = 0; i < 8; i++) {
-            SDL_FRect r = { (float)(i * w / 8), 0, (float)(w / 8 + 1), (float)h };
-            SDL_SetRenderDrawColor(ren, (Uint8)((i & 1) * 255 ^ (n & 255)), (Uint8)((i & 2) * 127),
-                                   (Uint8)((i & 4) * 63), 255);
-            SDL_RenderFillRect(ren, &r);
+        if (surface) {
+            /* the bars once (again after a resize), then only the square:
+               the rest of the picture must stay as it was */
+            SDL_Surface *s;
+            if (redraw) {
+                surface_bars(win, 0);
+                redraw = 0;
+                last.w = 0;
+            }
+            s = SDL_GetWindowSurface(win);
+            if (s) {
+                SDL_Rect r = { (int)px - 10, (int)py - 10, 20, 20 }, u[2];
+                int k = 0;
+                if (last.w) {                   /* (the old place: the bars it covered again) */
+                    int b;
+                    for (b = 0; b < 8; b++) {
+                        SDL_Rect bar = { b * s->w / 8, 0, s->w / 8 + 1, s->h }, part;
+                        Uint8 cr, cg, cb;
+                        if (SDL_GetRectIntersection(&bar, &last, &part)) {
+                            bar_colour(b, 0, &cr, &cg, &cb);
+                            SDL_FillSurfaceRect(s, &part, SDL_MapSurfaceRGB(s, cr, cg, cb));
+                        }
+                    }
+                    u[k++] = last;
+                }
+                SDL_FillSurfaceRect(s, &r, SDL_MapSurfaceRGB(s, 255, 255, 255));
+                u[k++] = r;
+                last = r;
+                SDL_UpdateWindowSurfaceRects(win, u, k);
+            }
+        } else {
+            SDL_GetRenderOutputSize(ren, &w, &h);
+            if (redraw) {
+                say("output %dx%d", w, h);
+                redraw = 0;
+            }
+            for (i = 0; i < 8; i++) {
+                SDL_FRect r = { (float)(i * w / 8), 0, (float)(w / 8 + 1), (float)h };
+                Uint8 cr, cg, cb;
+                bar_colour(i, n, &cr, &cg, &cb);
+                SDL_SetRenderDrawColor(ren, cr, cg, cb, 255);
+                SDL_RenderFillRect(ren, &r);
+            }
+            {
+                SDL_FRect r = { px - 10, py - 10, 20, 20 };
+                SDL_SetRenderDrawColor(ren, 255, 255, 255, 255);
+                SDL_RenderFillRect(ren, &r);
+            }
+            SDL_RenderPresent(ren);
         }
-        {
-            SDL_FRect r = { px - 10, py - 10, 20, 20 };
-            SDL_SetRenderDrawColor(ren, 255, 255, 255, 255);
-            SDL_RenderFillRect(ren, &r);
+        if (!fast) {
+            SDL_Delay(16);
         }
-        SDL_RenderPresent(ren);
-        SDL_Delay(16);
         n++;
     }
-    say("%ld frames", n);
+    if (fast) {
+        Uint64 ms = SDL_GetTicks() - t0;
+        say("%ld frames in %llu ms: %.1f a second", n, (unsigned long long)ms, ms ? n * 1000.0 / ms : 0.0);
+    } else {
+        say("%ld frames", n);
+    }
     if (audio) {
         SDL_DestroyAudioStream(audio);
     }
-    SDL_DestroyRenderer(ren);
+    if (ren) {
+        SDL_DestroyRenderer(ren);
+    }
     SDL_DestroyWindow(win);
     SDL_Quit();
     if (logfile) {

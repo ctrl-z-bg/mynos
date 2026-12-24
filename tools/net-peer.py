@@ -59,10 +59,15 @@ def echo(port):
 
 
 def fetch(port, out, seconds=60):
+    # QEMU takes the connection before MyNOS is there to, and hands it over
+    # later: waited for, not given up and made again. With 5 s an attempt,
+    # MyNOS's server, which serves one, now and then took one that had just
+    # been given up, and answered nobody (13 boots in 224, 2026-12-24)
     end = time.time() + seconds
     while time.time() < end:
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+            with socket.create_connection(("127.0.0.1", port),
+                                          timeout=max(1, end - time.time())) as s:
                 s.sendall(b"GET / HTTP/1.0\r\n\r\n")
                 answer = b""
                 while True:
