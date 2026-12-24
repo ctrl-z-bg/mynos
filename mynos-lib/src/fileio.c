@@ -2140,7 +2140,8 @@ int mkfifo(const char * path, mode_t mode)
   if (!files[fd - FD_BASE].pipe) { unlink(path); close(fd); errno = EPERM; return -1; }
   close(fd);
   mode &= ~__mynos_umask & 07777;
-  return mode == 0600 ? 0 : chmod(path, mode);
+  if (mode != 0600 && chmod(path, mode) < 0) { int e = errno; unlink(path); errno = e; return -1; }
+  return 0;
 }
 
 int pipe(int p[2])
