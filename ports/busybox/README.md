@@ -29,8 +29,10 @@ where links can be made, and runs it with BusyBox's `sh`, with
 of `cpio`).
 
 Two parts, each a machine: `bc`, and the rest. On x86-64 with KVM,
-2026-12-24: **991 passed, 37 failed, 13 not run** (the rest in 5 minutes,
-`bc` in 15) (big-endian
+2026-12-24: **978 passed, 37 failed, 13 not run** (the rest, 909 of them,
+in 3 to 5 minutes; `bc`, 69, in 15). The same 37 fail on i386 and AArch64;
+i386 does not run three more of `od`'s (64-bit `long`s), and its `bc` takes 7
+minutes. On an emulated processor (AArch64) the rest takes about an hour. (big-endian
 `od` and `hexdump`, NUL in `grep`'s files, two of `cpio` and `unzip` that
 want a feature left out). The 37, by cause:
 
