@@ -4007,3 +4007,21 @@ On `next` the system's was 65.9 million bytes; a small module in every program
 2 GB free above it.
 **Lesson.** A limit that the tree walks towards wants a check in the build, not
 a boot that says so and goes on without a disk.
+
+## 2026-12-24 — The whole system on ext2 (mynos-8byl.4, step 3)
+
+**What.** A card of two partitions, FAT for the firmware and ext2 for MyNOS,
+starts and lives: `/etc`, `/home`, `/var`, `/usr/local` on ext2, the boot files
+at `/boot`. By choice: the scripts make FAT disks as before.
+**How it is chosen.** One process looks for the disk, not two that agree:
+`fatfs` finds an ext2 volume and becomes `ext2fs` by `execv`. init sees the
+same service, with the same pid; a FAT disk has not a process more, and the
+others' pids are the same.
+**The name.** Six places knew the disk as `fatfs`. They ask the mount table
+now, where `fstab` says `disk` until the service that has it says its name.
+**Check.** Lane k, `system`: started; files of both partitions; `wifi.env`
+moved; the secrets refused by name and by a rename; ext2fs killed and back;
+the power cut while the shell writes, the disk checked at the start, and Linux
+finds nothing wrong.
+**Lesson.** execve, written for Unix's sake, was the simplest way for a service
+to turn out to be another.

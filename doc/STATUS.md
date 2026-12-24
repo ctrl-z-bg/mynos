@@ -5379,3 +5379,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   disk, or one that refuses, is told, and the old file stays; OCaml's own
   `with_open_bin` dropped the error. In all the system's programs; the
   packages and Ariadne with their next versions.
+- **2026-12-24** — ext2 as the system's disk, by choice, step 3
+  (mynos-8byl.4): a card with a FAT partition for the boot files (`/boot`) and
+  an ext2 one for the rest starts and works in QEMU (lane k, `system`). FAT
+  stays what the scripts make. Next: the whole suite on an ext2 disk, then the
+  scripts for real cards.
