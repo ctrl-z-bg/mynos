@@ -110,6 +110,12 @@ void readyQueueInsert(tss_t * t) {
     c->wakee_idle = 1;
     return;
   }
+#ifdef WAKE_LOCAL
+  /* a second one (a service that answers two: a pipe's writer and its
+     reader): in the queue, for this processor when it blocks, or for an
+     idle one at the next tick */
+  if (c->sync_wake && ncpus > 1 && c->thread != c->idle) return;
+#endif
   arch_smp_kick();                /* a processor that idles: woken */
 }
 
@@ -167,6 +173,21 @@ void sched_wake_soon(tss_t * t) {
   arch_cpu()->wakee_idle = 0;
 }
 
+#ifdef WAKE_LOCAL
+/* a thread is ready and no processor runs it */
+static int one_waits(void) {
+  list_elem_t * e;
+  uint32_t i;
+  for (e = readyQueue.head; e; e = e->next) {
+    tss_t * t = e->elem;
+    if (t->pid == 0 || stopped(t)) continue;
+    for (i = 0; i < ncpus && cpus[i].thread != t; i++) ;
+    if (i == ncpus) return 1;
+  }
+  return 0;
+}
+#endif
+
 /* at processor 0's tick (1 ms): a wake-up left pending since the last
    one runs now: a message's on a processor that idles, if one does (an
    IPI); else on its own processor: 1 if this one's, which then
@@ -175,6 +196,9 @@ void sched_wake_soon(tss_t * t) {
 int sched_tick_wakee(void) {
   uint32_t i;
   int mine = 0;
+#ifdef WAKE_LOCAL
+  if (one_waits() && another_idles()) arch_smp_kick();
+#endif
   for (i = 0; i < ncpus; i++) {
     struct cpu * c = &cpus[i];
     if (!c->wakee) continue;
