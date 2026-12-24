@@ -55,7 +55,7 @@ in one window, for old window managers and for tests.
 - **where a window is**, told when it moves: X programs place their menus
   by the screen's coordinates.
 - **a pointer's shape from pixels**; today four shapes.
-- **more than 32 windows.** One GTK program with menus open takes several.
+- more than 32 windows: done at once, for every program (mynos-uh08).
 - a window raised and focused at its program's request.
 
 ### 4. The keyboard, the clipboard

@@ -4032,3 +4032,13 @@ QEMU's words, which the suite prints.
 
 **Lesson.** A fixed port belongs below the ephemeral range, or reserved. And a
 test that waits for a program looks whether it is still alive.
+
+## 2026-12-25 — displayd's 32 windows (mynos-uh08)
+
+The owner, on reading the X server's plan: "Only 32 windows?? That's crazy".
+`displayd` had a table of 32, and one of 32 layers. A table that grows by
+moving would not do, since pointers into it are kept across requests: room for
+4096 windows (1024 layers) is reserved with `mmap`, memory comes with the
+first touch, and the loops go to the last one in use. The top bar's tabs
+shrank to nothing past some twenty: no narrower than 40 pixels now, a page
+of them with the focused window in it, and "+N" last, which a click follows.
