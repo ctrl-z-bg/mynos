@@ -301,6 +301,19 @@ let edit st f = st.hist <- apply st.hist (f (project st))
 
 (* ---- effects in the mixer: a strip's inserts, "+ FX", the chosen one's
    settings in a panel ---- *)
+(* chains ready made: effects with their settings (by number) *)
+let presets = [
+  ("Mastering", [ (Fx.Eq, [ (0, 4.); (1, 30.); (3, 0.7); (4, 0.); (8, 0.); (12, 0.); (16, 0.); (20, 0.) ]);
+                  (Fx.Compressor, [ (0, -14.); (1, 2.); (2, 6.); (3, 30.); (4, 200.); (6, 1.) ]);
+                  (Fx.Limiter, [ (0, -1.); (2, 80.); (3, 5.) ]) ]);
+  ("Vocal", [ (Fx.Eq, [ (0, 4.); (1, 90.); (3, 0.7); (4, 2.); (5, 300.); (6, -2.); (7, 1.2);
+                        (8, 2.); (9, 3000.); (10, 2.); (11, 1.); (12, 0.); (16, 0.); (20, 3.); (21, 10000.); (22, 2.) ]);
+              (Fx.Compressor, [ (0, -20.); (1, 3.); (2, 6.); (3, 5.); (4, 100.); (5, 3.) ]) ]);
+  ("Live recording", [ (Fx.Eq, [ (0, 4.); (1, 40.); (3, 0.7); (4, 2.); (5, 250.); (6, -1.5); (7, 1.);
+                                 (8, 0.); (12, 0.); (16, 0.); (20, 0.) ]);
+                       (Fx.Compressor, [ (0, -18.); (1, 1.5); (2, 10.); (3, 50.); (4, 400.); (6, 1.) ]);
+                       (Fx.Limiter, [ (0, -1.) ]) ]) ]
+
 let draw_inserts ui st x y w rows where (l : insert list) =
   let g = ui.Gui.g in
   List.iteri (fun i e ->
@@ -315,14 +328,26 @@ let draw_inserts ui st x y w rows where (l : insert list) =
            let bw = max 1 (int_of_float (Float.min 1. (d /. 12.) *. 30.)) in
            Gfx.fill g (x + w - 2 - bw) (yy + 4) bw 7 c_auto
          | _ -> ());
-        if ui.clicked && Gui.hovered ui x yy w 15 then (st.sel_fx <- (if on then None else Some e.eid); st.sends_for <- None)
+        (* a press on it: a click chooses it; dragged up or down, it moves in the chain *)
+        let px, py = ui.press in
+        let here = px >= x && px < x + w && py >= yy && py < yy + 15 in
+        let moved = abs (ui.my - py) > 5 in
+        let k = max 0 (min (min rows (List.length l) - 1) ((ui.my - y) / 16)) in
+        if here && moved && ui.buttons land 1 <> 0 then begin
+          Gfx.rect g x (y + 16 * k) w 15 c_auto;
+          Gfx.fill g x (if k > i then y + 16 * k + 14 else y + 16 * k) w 2 c_auto
+        end;
+        if here && ui.clicked then begin
+          if moved then (if k <> i then edit st (fun p -> move_effect p e.eid k))
+          else (st.sel_fx <- (if on then None else Some e.eid); st.sends_for <- None)
+        end
       end)
     l;
   let yy = y + 16 * min rows (List.length l) in
   if List.length l < rows || where = None then
     if button ui x yy w 16 "+ FX" then begin
       st.fx_menu_for <- Some where;
-      Gui.open_menu ui 4 (List.map Fx.name Fx.kinds); ui.clicked <- false
+      Gui.open_menu ui 4 (List.map Fx.name Fx.kinds @ "-" :: List.map (fun (n, _) -> n ^ " (chain)") presets); ui.clicked <- false
     end
 
 (* a setting's slider: log or linear over its range *)
@@ -1629,11 +1654,21 @@ let () =
          st.auto_menu <- None
        | _ -> ());
       (match Gui.menu ui 4, st.fx_menu_for with
-       | Some i, Some where ->
+       | Some i, Some where when i < List.length Fx.kinds ->
          let kind = List.nth Fx.kinds i in
          let p, eid = add_effect (project st) where kind in
          st.hist <- apply st.hist p;
          st.sel_fx <- Some eid;
+         st.fx_menu_for <- None
+       | Some i, Some where ->
+         (* a chain ready made (after the effects and a line) *)
+         (match List.nth_opt presets (i - List.length Fx.kinds - 1) with
+          | Some (name, chain) ->
+            let p, last = List.fold_left (fun (p, _) (k, set) -> let p, e = add_effect_with p where k set in (p, Some e)) (project st, None) chain in
+            st.hist <- apply st.hist p;
+            st.sel_fx <- last;
+            st.status <- name ^ ": " ^ String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain)
+          | None -> ());
          st.fx_menu_for <- None
        | _ -> ());
       (match Gui.menu ui 3, st.region_menu with
