@@ -844,11 +844,10 @@ sec_usbdev() {
 # A USB device made of a script (tests/usb/fakedev.py, QEMU's usb-redir),
 # borrowed from usbd by tests/usb/usbdev after a person's yes (mynos-z9hq):
 # interrupt OUT, and its reports back; on xHCI its microphone's and its
-# speaker's streams, sample by sample. The PCs: one on OHCI, the i386 only
-# that (mynos-c8rf: no xHCI there)
+# speaker's streams, sample by sample. The PCs: another on OHCI
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     : > "$tmp/logudev"; uhc= uds= udn=
-    case ${ARCH:-i386} in x86_64) uhcs="qemu-xhci pci-ohci" ;; aarch64) uhcs=qemu-xhci ;; *) uhcs=pci-ohci ;; esac
+    case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci" ;; esac
     cp tests/fat/fat16.img tests/fat/run-usbdev.img
     tools/in-container.sh dev mcopy -i tests/fat/run-usbdev.img tests/usb/usbdev ::/home/user/usbdev
     n=0
@@ -4187,19 +4186,16 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # OHCI (mynos-
     expect "ohci-stick-read-0"
 fi
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's device, borrowed (mynos-z9hq)
-    case ${ARCH:-i386} in x86_64) ux=1 uo=2 ;; aarch64) ux=1 uo= ;; *) ux= uo=1 ;; esac
-    for n in $ux $uo; do
+    for n in 1 ${pc:+2}; do
         expect "usbdev $n: interrupt OUT and back: 40 of 40 ok"
         expect "usbdev $n: done"
     done
-    if [ -n "$uo" ]; then expect "usbdev $uo: no streams: not yet on OHCI"; fi
-    if [ -n "$ux" ]; then
-        expect "usbdev 1: speaker: feedback 48.000 frames a ms ok"
-        if grep -aq "^usbdev 1: microphone: .* ok" "$log"; then echo "ok    usbdev 1: the microphone's samples in a row"
-        else echo "FAIL  usbdev 1: the microphone's samples in a row"; fail=1; fi
-        if grep -aqE "^fakedev .* speaker: 48000 samples, [0-2] jumps" "$log"; then echo "ok    usbdev 1: the speaker's samples in a row"
-        else echo "FAIL  usbdev 1: the speaker's samples in a row"; fail=1; fi
-    fi
+    if [ -n "$pc" ]; then expect "usbdev 2: no streams: not yet on OHCI"; fi
+    expect "usbdev 1: speaker: feedback 48.000 frames a ms ok"
+    if grep -aq "^usbdev 1: microphone: .* ok" "$log"; then echo "ok    usbdev 1: the microphone's samples in a row"
+    else echo "FAIL  usbdev 1: the microphone's samples in a row"; fail=1; fi
+    if grep -aqE "^fakedev .* speaker: 48000 samples, [0-2] jumps" "$log"; then echo "ok    usbdev 1: the speaker's samples in a row"
+    else echo "FAIL  usbdev 1: the speaker's samples in a row"; fail=1; fi
 fi
 if [ -f tests/emu/emu.img ]; then
     expect "zxspectrum: zx"

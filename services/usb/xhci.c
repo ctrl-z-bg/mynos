@@ -87,10 +87,17 @@ static unsigned int max_slots, max_ports, ctx_size;
 #define ERSTBA      0x30
 #define ERDP        0x38
 
-static void w64(volatile unsigned int * base, int off, unsigned long v)
+/* what the controller reads and writes is of 64 bits on every machine,
+   its addresses too: never unsigned long, 4 bytes on the i386
+   (mynos-c8rf). A bus address of ours fits in one */
+typedef unsigned long long u64;
+
+static unsigned int high(u64 v) { return (unsigned int)(v >> 32); }
+
+static void w64(volatile unsigned int * base, int off, u64 v)
 {
   R32(base, off) = (unsigned int)v;
-  R32(base, off + 4) = (unsigned int)(v >> 32);
+  R32(base, off + 4) = high(v);
 }
 
 /* ---- DMA memory and the caches ---- */
@@ -135,7 +142,8 @@ static void * dma(int npages, unsigned long * bus)
 
 /* ---- TRBs and rings ---- */
 
-struct trb { unsigned long param; unsigned int status, control; };
+struct trb { u64 param; unsigned int status, control; };
+_Static_assert(sizeof(struct trb) == 16, "a TRB's size is the controller's");
 
 #define TRB_TYPE(T)       ((unsigned int)(T) << 10)
 #define TRB_GET_TYPE(C)   (((C) >> 10) & 0x3F)
@@ -198,7 +206,7 @@ static int ring_init(struct ring * r)
 
 /* a TRB on the ring (its cycle bit the ring's, written last): its bus
    address */
-static unsigned long ring_put(struct ring * r, unsigned long param, unsigned int status,
+static unsigned long ring_put(struct ring * r, u64 param, unsigned int status,
                               unsigned int control)
 {
   volatile struct trb * t = &r->t[r->i];
@@ -251,7 +259,7 @@ struct xdev {
 };
 
 static struct xdev xdevs[MAXX];
-static unsigned long * dcbaa;
+static u64 * dcbaa;
 static struct usb_hc hc;
 /* the controllers (a Pi 5's RP1: two DWC3s), each its usb_hc; this file's
    state the selected one's (sel: swapped in at each call, all of them
@@ -300,7 +308,7 @@ static void slot_ctx(volatile unsigned int * c, struct dev * d, int entries)
 
 /* ---- events ---- */
 
-struct event { unsigned long param; unsigned int status, control; };
+struct event { u64 param; unsigned int status, control; };
 
 static void handle_transfer(struct event * e);
 
@@ -365,7 +373,7 @@ static int wait_command(unsigned long at, int * slot)
   return -1;
 }
 
-static int command(unsigned long param, unsigned int status, unsigned int control, int * slot)
+static int command(u64 param, unsigned int status, unsigned int control, int * slot)
 {
   unsigned long at = ring_put(&cmd, param, status, control);
   db[0] = 0;
@@ -553,7 +561,7 @@ static int iso_open(struct stream * st, const unsigned char * e, const char ** w
   c[1] = (st->out ? 1u : 5u) << 3 | (d->speed == 3 ? (unsigned int)(e[5] >> 3 & 3) << 8 : 0) |
          (unsigned int)(e[4] | (e[5] & 7) << 8) << 16;
   c[2] = (unsigned int)xs->ring.bus | 1;
-  c[3] = (unsigned int)(xs->ring.bus >> 32);
+  c[3] = high(xs->ring.bus);
   c[4] = (unsigned int)st->max | (unsigned int)st->max << 16;
   cc = configure(x);
   if (cc != 1) {
@@ -668,7 +676,7 @@ static int address(struct dev * d)
   c = ctx(x->in_ctx, 2);              /* endpoint 0: control, its first TRB */
   c[1] = 3u << 1 | 4u << 3 | (unsigned int)max_packet0(d->speed) << 16;
   c[2] = (unsigned int)x->ep0.bus | 1;
-  c[3] = (unsigned int)(x->ep0.bus >> 32);
+  c[3] = high(x->ep0.bus);
   c[4] = 8;
   cache_clean(x->in_ctx, PAGE);
   /* a transaction error (4: the device did not answer its SET_ADDRESS)
@@ -743,10 +751,8 @@ static int control(struct dev * d, int type, int req, int value, int index, int 
                    unsigned char * buf)
 {
   struct xdev * x = (sel(d->hc), X(d));
-  unsigned long setup = (unsigned long)(type & 0xFF) | (unsigned long)(req & 0xFF) << 8 |
-                        (unsigned long)(value & 0xFFFF) << 16 |
-                        (unsigned long)(index & 0xFFFF) << 32 |
-                        (unsigned long)(length & 0xFFFF) << 48;
+  u64 setup = (u64)(type & 0xFF) | (u64)(req & 0xFF) << 8 | (u64)(value & 0xFFFF) << 16 |
+              (u64)(index & 0xFFFF) << 32 | (u64)(length & 0xFFFF) << 48;
   int in = (type & 0x80) != 0, cc, residue = 0;
   unsigned long at;
   if (!x || length < 0 || length > PAGE) return -1;
@@ -809,7 +815,7 @@ static int open_ep(struct dev * d, const unsigned char * e, int burst, int drop_
     c[4] = (unsigned int)mps | (unsigned int)mps << 16;
   }
   c[2] = (unsigned int)r->bus | 1;
-  c[3] = (unsigned int)(r->bus >> 32);
+  c[3] = high(r->bus);
   cc = configure(x);
   if (cc != 1) {
     x->ready[dci] = x->type[dci] = 0;
@@ -1123,7 +1129,14 @@ static int start_at(unsigned long bar, int dwc3);
 static int start(int bus, int dev, int fn)
 {
   unsigned long bar = pci_read32(bus, dev, fn, 0x10);
-  if ((bar & 6) == 4) bar |= (unsigned long)pci_read32(bus, dev, fn, 0x14) << 32;
+  if ((bar & 6) == 4) {
+    u64 all = bar | (u64)pci_read32(bus, dev, fn, 0x14) << 32;
+    bar = (unsigned long)all;
+    if (bar != all) {                 /* (the i386: no way to map it) */
+      mynos_log("usbd: the xHCI is above 4 GB, at %x%08x: out of reach here\n", high(all), (unsigned int)all);
+      return -1;
+    }
+  }
   bar = pci_cpu_address(bar & ~0xFUL);  /* (a Pi 4's: through its PCIe's window) */
   pci_write32(bus, dev, fn, 4, pci_read32(bus, dev, fn, 4) | 0x6);  /* memory, bus master */
   return start_at(bar, 0);
@@ -1216,7 +1229,7 @@ static void dwc3_host(unsigned long bar)
 static int start_at(unsigned long bar, int dwc3)
 {
   unsigned long dcbaa_bus, erst_bus;
-  unsigned long * erst;
+  u64 * erst;
   unsigned int caplen, scratch, i, ms;
   mmio_len = (dwc3 ? 64 : 16) * 4096UL;
   mmio = mynos_mapPhysical(bar, mmio_len / 4096);
@@ -1256,7 +1269,7 @@ static int start_at(unsigned long bar, int dwc3)
   if (!dcbaa) return -1;
   if (scratch) {
     unsigned long arr_bus, pg_bus;
-    unsigned long * arr = dma(1, &arr_bus);
+    u64 * arr = dma(1, &arr_bus);
     if (!arr || scratch > 256) return -1;
     for (i = 0; i < scratch; i++) {
       if (!dma(1, &pg_bus)) return -1;
@@ -1339,7 +1352,7 @@ static void sel(struct usb_hc * h)
 }
 
 /* a new controller's: this file's state as at its start, selected */
-static void fresh(int k)
+__attribute__((unused)) static void fresh(int k)   /* (a Pi 5's) */
 {
   if (k != xcur) {
     XSTATE(X_SAVE)
@@ -1360,6 +1373,7 @@ struct usb_hc * xhci_find(void)
   int bus, dev, fn;
   if (found) return given < nxhc ? &xhcs[given++] : NULL;
   found = 1;
+#ifdef __aarch64__
   if (mynos_piDevices() & MYNOS_PI_RP1) {
     static const unsigned long rp1[2] = { 0x1C00000000UL, 0x1F00000000UL };
     int b, k;
@@ -1389,6 +1403,7 @@ struct usb_hc * xhci_find(void)
     mynos_sleep(500000);              /* the ports' connections seen */
     return &xhcs[given++];
   }
+#endif
   if (find_xhci(&bus, &dev, &fn) < 0) return NULL;
   if (start(bus, dev, fn) < 0) return NULL;
   xhcs[0] = hc;

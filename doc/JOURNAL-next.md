@@ -3452,8 +3452,11 @@ a second in place of 1,000, and later none. Now nothing queued is thrown
 away; a dry ring gets a few packets more, and their events tell of any that
 were skipped. 1,000 a second, with the machine at a load of 111.
 
-The i386 had never run an xHCI at all: the controller's tables are laid out
-with `unsigned long`, 4 bytes there, and no lane had tried (mynos-c8rf, open).
+The i386 had never run an xHCI at all: the controller's tables were laid out
+with `unsigned long`, 4 bytes there, and no lane had tried. Fixed the same
+day (mynos-c8rf): what the controller reads is `u64` everywhere, and the
+suite's scripted device is on an xHCI there too. The compiler had warned of
+it at each build (a shift by 32 in 32 bits).
 
 **Lesson.** A count of errors falls also when less is done. Beside "how many
 went wrong", ask how many there were, and how many there should have been.
