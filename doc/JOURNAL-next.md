@@ -3798,6 +3798,35 @@ stamp named an uncommitted tree; moved aside, built again, and only
 2026-12-23's: an older 2.1 lacks them, and `pkg` there goes by the sources,
 or says that a newer MyNOS is needed (not tried on such a system).
 
+## 2026-12-24 — mediad encodes MP3 (mynos-103v)
+
+The owner's: an MP3 encoder is needed, for Euterpe first. media/1 has
+`encode_open`, `encode`, `encode_end`, `encode_close` (media.md, choice 14):
+LAME 4.1 in `third_party/lame`, each encoding a thread of mediad's outside
+its lock; `Media.encoder` writes a file, the command `encode` makes an MP3 of
+a WAV.
+**Measured** (15 s of sound, the best quality): in QEMU with KVM 42 times
+as fast as it plays on x86-64, 43 on the i386 with the files in /tmp, 14 on
+AArch64 (a Raspberry Pi's KVM). On the i386's IDE disk 6: the time was the
+file's writing, not the encoding's; LAME alone takes 0.25 of the 2.7 s. A
+tone played while two files were encoded: whole, no period of it out of
+step, on the three. ffmpeg decodes each file to the frames it had.
+**Two races**, seen reading it over: a request that comes as soon as the one
+before is answered found it "not answered yet"; one that comes as the
+encoding ends would have waited for ever.
+
+## 2026-12-24 — run-tests.sh: the lanes not run are skipped, not failed (mynos-pj5q)
+
+`LANES=g` printed 376 FAIL, those of the other lanes, and mynos-5t3c was
+opened for checks that had not been run. Each check has its lane now (`of g`
+before the first of a group, placed from the lanes' own logs): not found
+and its lane not run, `skip ... (lane g)`, which does not count. A new check
+goes under the `of` of the lane that prints it; when that is wrong the
+suite says so (`note  found, but not in lane g's log`).
+**Lesson.** The first version said "skip" also of a check without a lane,
+and a full suite with 38 failures looked like one with 1. A check whose lane
+is not said counts as failed.
+
 ## 2026-12-24 — A fence that names what is inside, not what is out (mynos-belk)
 
 **Symptom.** After the raw disk (mynos-bn4n), the question was which other

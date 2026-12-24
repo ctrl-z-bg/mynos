@@ -1050,6 +1050,19 @@ for tests and fuzzing. Protocol **media/1** (`mynos-lib/ocaml/media.ml`):
 | 9 | `wait` | `session:I` | the same, once ended or failed |
 | 10 | `close` | `session:I` | `U`: it ends, its sound at once |
 | 11 | `seek` | `(session:I,time:I)` (ms) | `I`: the byte offset to feed from next |
+| 24 | `encode_open` | `(((format:S,sample:S),(rate:I,channels:I)),((bitrate:I,quality:I),tags:L<(name:S,value:S)>))` | `(encoding:I,bytes:S)`: an encoding, the file's first bytes |
+| 25 | `encode` | `(encoding:I,samples:S)`, 1 MB at most | `S`: the file's next bytes |
+| 26 | `encode_end` | `encoding:I` | `(bytes:S,(offset:I,again:S))`: the last bytes, and those to write again at an offset |
+| 27 | `encode_close` | `encoding:I` | `U`: given up |
+
+(12 to 23 are Ariadne's and Orpheus's: `Ipc.describe "media"` says them.)
+
+`encode_open` to `encode_close` encode sound for a program that writes a
+file, in MP3, by LAME: samples `s16` or `f32`, 1 or 2 channels, a rate of
+MP3's, a constant `bitrate` in kbit/s, or 0 and a `quality` from 0 (the
+best) to 9. `Media.encoder` does the whole of it onto an `out_channel`;
+the command is `encode` (chapter 13). Each encoding has a thread of its
+own: what plays does not wait for it.
 
 A seek drops the sound queued and keeps the session playing or paused
 (an ended one paused). Its reply is the end of the bytes fed so far, or,
