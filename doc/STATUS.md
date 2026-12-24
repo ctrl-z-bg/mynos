@@ -5306,3 +5306,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   confined program could read the raw disk, past every check on files
   (mynos-bn4n). The whole suite on the three architectures: 1571 of 1572; the
   one that failed (a page fetched by the host, x86-64) passed when run again.
+- **2026-12-24** — SDL 3 on MyNOS (mynos-ruu2, doc/decisions/sdl3.md):
+  `ports/sdl3` builds SDL 3.4.22 as a static library with drivers of
+  MyNOS's own (displayd windows, soundd's ring and the microphone), with
+  CMake in the mynos-dosbox container. `check.sh` passes on x86-64, i386 and
+  AArch64: keys, text, mouse, wheel, the whole screen, a tone, SDL's
+  testsprite. No kernel or service change. Wine was looked at first and set
+  aside (doc/decisions/wine.md, proposed only).
