@@ -2,8 +2,8 @@
 # ScummVM 2026.4.0 for MyNOS (ports/scummvm, doc/decisions/scummvm.md,
 # mynos-n34g): its sources, zlib's, libogg's and libvorbis's, fetched
 # (versions and hashes fixed here), built in the mynos-dosbox container
-# (musl's g++, static) on SDL 1.2.15 with MyNOS's drivers, ports/sdl's
-# (shared with DOSBox, built first: build/sdl-ARCH/inst), and linked with
+# (musl's g++, static) on SDL 2 (ports/sdl2: sdl2-compat on SDL 3 with
+# MyNOS's drivers, built first: build/sdl2-ARCH/inst), and linked with
 # libmynos at 0x40000000, as MyNOS's C programs.
 #
 # Usage: ports/scummvm/build.sh [ARCH]    (x86_64, the default; aarch64;
@@ -12,7 +12,7 @@
 # tools/build-aarch64.sh: libmynos and its headers). The work is in
 # build/scummvm-ARCH; the program and its data in build/scummvm-ARCH/stage.
 # (tools/build-all.sh for the i386, in the sources.)
-# FRESH=1 starts again from the tarballs (SDL's too).
+# FRESH=1 starts again from the tarballs.
 set -eu
 cd "$(dirname "$0")/../.."
 arch=${1:-x86_64}
@@ -64,8 +64,8 @@ if [ ! -d $w/$sv ]; then
         [ -f "$p" ] && patch -s -p1 -d $w/$sv < "$p"
     done
 fi
-# SDL with MyNOS's drivers: ports/sdl's (again only if they changed)
-ports/sdl/build.sh "$arch"
+# SDL 2 with MyNOS's drivers: ports/sdl2's (built if not there)
+[ -f build/sdl2-$arch/inst/lib/libSDL2.a ] || ports/sdl2/build.sh "$arch"
 podman image exists mynos-dosbox || tools/containers/build-image.sh dosbox
 tools/in-container.sh dosbox sh ports/scummvm/inside.sh "$arch" "$tree"
 ls -l $w/stage/scummvm
