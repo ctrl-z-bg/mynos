@@ -46,7 +46,7 @@ let start t ~(project : unit -> Edit.project) ~(read : Mix.reader) ~meter ~meter
     | st ->
       t.stream <- Some st;
       let buf = Array.make (2 * block) 0. in
-      let fx_state = Mix.state rate in              (* (its effects' tails and memories, its own) *)
+      let fx_state = Mix.state ~live:true rate in              (* (its effects' tails and memories, its own) *)
       let ahead = rate / 8 in
       let body () =
         (try

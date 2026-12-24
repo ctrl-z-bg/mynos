@@ -8,6 +8,15 @@ let peak a from = let m = ref 0. in Array.iteri (fun i v -> if i >= 2 * from the
 let db = Fx.to_db
 let run k v a = let s = Fx.make rate k in Fx.process rate k v s a (Array.length a / 2); a
 
+(* the analyser: a full-scale sine on a bin reads 0 dB there, far below elsewhere *)
+let () =
+  let n = 4096 in
+  let x = Array.init n (fun i -> sin (2. *. Float.pi *. 100. *. float i /. float n)) in
+  let d = Spectrum.db x in
+  Printf.printf "%s spectrum: a full-scale sine %.2f dB on its bin, %.1f dB 20 bins off\n"
+    (if Float.abs d.(100) < 0.05 && d.(120) < -100. then "ok  " else "FAIL") d.(100) d.(120);
+  if not (Float.abs d.(100) < 0.05 && d.(120) < -100.) then exit 1
+
 let () =
   (* EQ: a peak of +6 dB at 1 kHz *)
   let v = Fx.defaults Fx.Eq in

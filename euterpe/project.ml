@@ -13,6 +13,7 @@
      clip 3 5 1 0 8784000 0 1 0 0        track cid source src_start len at gain fade_in fade_out
      insert 3 9 "EQ" 0 1 80 0 0.9 ...    track (or -1: the master) eid kind bypass values
      send 3 7 0.5 0                      track bus level pre
+     auto 3 volume 0 -6 48000 0          track target (volume, pan, param:EID:I) frame value ...
      region 10 0 480000 "Song 1"
      marker 11 96000 "Marker 1" *)
 
@@ -39,7 +40,11 @@ let to_string ?(master = 1.) (p : project) (sources : (int * string) list) =
       List.iter (fun c ->
           line "clip %d %d %d %d %d %d %s %d %d" t.tid c.cid c.source c.src_start c.len c.at (f c.gain) c.fade_in c.fade_out) t.clips;
       inserts t.tid t.fx;
-      List.iter (fun s -> line "send %d %d %s %d" t.tid s.to_bus (f s.level) (Bool.to_int s.pre)) t.sends)
+      List.iter (fun s -> line "send %d %d %s %d" t.tid s.to_bus (f s.level) (Bool.to_int s.pre)) t.sends;
+      List.iter (fun a ->
+          let target = match a.target with Volume -> "volume" | Pan -> "pan" | Param (e, i) -> Printf.sprintf "param:%d:%d" e i in
+          line "auto %d %s %s" t.tid target (String.concat " " (List.map (fun (fr, v) -> Printf.sprintf "%d %s" fr (f v)) a.points)))
+        t.auto)
     p.tracks;
   inserts (-1) p.master_fx;
   List.iter (fun r -> line "region %d %d %d %S" r.rid r.rstart r.rend r.rname) p.regions;
@@ -73,7 +78,7 @@ let of_string s =
           | "track" ->
             Scanf.sscanf l "track %d %S %f %f %d %d %d" (fun tid name volume pan mute solo bus ->
                 tracks := !tracks @ [ { tid; name; clips = []; volume; pan; mute = mute = 1; solo = solo = 1; fx = [];
-                                        bus = bus = 1; sends = [] } ])
+                                        bus = bus = 1; sends = []; auto = [] } ])
           | "clip" ->
             Scanf.sscanf l "clip %d %d %d %d %d %d %f %d %d" (fun tid cid source src_start len at gain fade_in fade_out ->
                 upd tid (fun t -> { t with clips = t.clips @ [ { cid; source; src_start; len; at; gain; fade_in; fade_out } ] }))
@@ -88,6 +93,19 @@ let of_string s =
           | "send" ->
             Scanf.sscanf l "send %d %d %f %d" (fun tid to_bus level pre ->
                 upd tid (fun t -> { t with sends = t.sends @ [ { to_bus; level; pre = pre = 1 } ] }))
+          | "auto" ->
+            Scanf.sscanf l "auto %d %s %[^\n]" (fun tid target rest ->
+                let target = match String.split_on_char ':' target with
+                  | [ "volume" ] -> Volume
+                  | [ "pan" ] -> Pan
+                  | [ "param"; e; i ] -> Param (int_of_string e, int_of_string i)
+                  | _ -> fail () in
+                let rec pairs = function
+                  | fr :: v :: rest -> (int_of_string fr, float_of_string v) :: pairs rest
+                  | [] -> []
+                  | _ -> fail () in
+                let points = pairs (String.split_on_char ' ' (String.trim rest) |> List.filter (( <> ) "")) in
+                upd tid (fun t -> { t with auto = t.auto @ [ { target; points } ] }))
           | "region" -> Scanf.sscanf l "region %d %d %d %S" (fun rid rstart rend rname ->
               p := { !p with regions = !p.regions @ [ { rid; rname; rstart; rend } ] })
           | "marker" -> Scanf.sscanf l "marker %d %d %S" (fun mid mat mname ->
