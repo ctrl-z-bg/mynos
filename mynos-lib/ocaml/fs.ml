@@ -38,7 +38,7 @@ type _ request =
 
 let o_write = 1 and o_creat = 2 and o_trunc = 4 and o_append = 8
 and o_excl = 16 and o_pipe = 32 and o_mkpipe = 64 and o_look = 128
-and o_mapped = 256
+and o_mapped = 256 and o_keep = 512
 let lk_shared = 1 and lk_exclusive = 2 and lk_test = 4 and lk_process = 8 and lk_flock = 16
 let can_read = 1 and can_write = 2 and hung_up = 4
 let pipe_fd = 100000 and pipe_max = 65536

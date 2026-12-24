@@ -143,6 +143,28 @@ mode_t __mynos_umask = 022;
 
 mode_t umask(mode_t m) { return __atomic_exchange_n(&__mynos_umask, m & 0777, __ATOMIC_RELAXED); }
 
+/* a program started has its starter's umask, as POSIX has it: told in its
+   environment, MYNOS_UMASK, when it is not 022 (mynos-7wqy.1: `umask 0` and
+   then a program) */
+const char * __mynos_umask_var(char buf[24])
+{
+  mode_t m = __atomic_load_n(&__mynos_umask, __ATOMIC_RELAXED);
+  if (m == 022) return NULL;
+  snprintf(buf, 24, "MYNOS_UMASK=%o", (unsigned int)m);
+  return buf;
+}
+
+__attribute__((constructor)) static void take_umask(void)
+{
+  const char * v = getenv("MYNOS_UMASK");
+  char * end;
+  long m;
+  if (!v || getenv("MYNOS_EXEC")) return;            /* (ld-mynos: the program's) */
+  m = strtol(v, &end, 8);
+  if (!*end && m >= 0 && m <= 0777) __mynos_umask = m;
+  unsetenv("MYNOS_UMASK");              /* (the children's from umask) */
+}
+
 /* (-1, no change, is -1 here too: uid_t's is 2^32 - 1) */
 static long id(unsigned int i) { return i == (unsigned int)-1 ? -1 : (long)i; }
 
@@ -233,6 +255,27 @@ int mkdirat(int dir, const char * path, mode_t m)
 {
   char buf[PATH_MAX];
   return (path = from(dir, path, buf)) ? mkdir(path, m) : -1;
+}
+
+int mkfifoat(int dir, const char * path, mode_t m)
+{
+  char buf[PATH_MAX];
+  return (path = from(dir, path, buf)) ? mkfifo(path, m) : -1;
+}
+
+/* mknod: a pipe only (mkfifo's); MyNOS's devices are not made, they are
+   services (EPERM, as Linux to who may not) */
+int mknodat(int dir, const char * path, mode_t m, dev_t dev)
+{
+  (void)dev;
+  if (S_ISFIFO(m)) return mkfifoat(dir, path, m & 07777);
+  errno = EPERM;
+  return -1;
+}
+
+int mknod(const char * path, mode_t m, dev_t dev)
+{
+  return mknodat(AT_FDCWD, path, m, dev);
 }
 
 int renameat(int a, const char * old, int b, const char * new)

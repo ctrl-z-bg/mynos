@@ -3566,3 +3566,53 @@ owner's decision; a Pi Zero 2 has as much).
 527 checks, none failed.
 **Lesson.** "Not found" of a file that exists is its loader. And two suites
 at once save ten minutes and cost the trust in what they say.
+
+## 2026-12-24 — A Unix shell found no program in PATH
+
+**Symptom.** BusyBox's testsuite in MyNOS (mynos-7wqy.1): every `sed`,
+`grep`, `xargs` of its script said "Permission denied", though
+`/tmp/bin/sed`, a link to `/bin/busybox`, ran when named whole.
+**Diagnosis.** `stat` of `/bin/busybox` said `-r--r--r--`. BusyBox's ash
+runs a program it finds in PATH only if its mode has an x (`test_exec`),
+as dash and bash do; a path with a "/" it gives to `execve`, which does not
+look. MyNOS has no execute bit: `spawn` decides (`access` says so).
+**Cause.** What `stat` says of a file whose service keeps no modes:
+libmynos made 0444 for the RAM disk's and 0644 for the others', and fatfs
+said 0644 (ext2.md, 4). So no Unix shell found a program in `/bin` or in
+`/usr/local/bin` on FAT: dash in a Terminal no more than BusyBox in MyNOX.
+**Fix.** By the owner's word: the RAM disk's files 0555, FAT's 0755 (0555
+when read only), said and not kept, as Linux mounts a FAT; ext2.md's table
+says so.
+**Check.** tests/ext2/links.c: FAT's modes, and a file of the RAM disk
+0555. With it BusyBox's `sed`, a link in `/tmp/bin`, is found in PATH.
+**Lesson.** A system without permissions still has to say the ones Unix
+programs ask for: they decide by them.
+
+## 2026-12-24 — A FIFO gone with its maker, and a umask its child had not
+
+**Symptom.** BusyBox's testsuite (mynos-7wqy.1): `diff` of a folder with a
+FIFO in it saw no FIFO; `uuencode` of a standard input from `/dev/null`,
+after `umask 0`, wrote 644 for 666.
+**Diagnosis.** Three things, each by itself in a small plan. `mkfifo f` and
+then `ls`: nothing, and `ls -l f`, before, `prw-------` whatever the mode.
+`umask 027; sh -c umask`: 0022.
+**Cause.**
+- tmpfs swept a pipe with a name away once its maker had ended and nobody
+  had it open: right for a local socket's (posix.md, 9), whose server has
+  gone, wrong for mkfifo's, which POSIX keeps until it is removed. `mkfifo`
+  ended at once, and its FIFO with the next pipe made. tmpfs's `List` left
+  out all pipes, and `mkfifo` its mode.
+- `umask` was libmynos's alone, in each process: neither `posix_spawn` nor
+  `execve` passed it on, so every program started had 022.
+- `mknod` was musl's, a call MyNOS has not (the kernel's log: 133).
+**Fix.** fs/1's open has `FS_O_KEEP` (512): with `FS_O_MKPIPE`, a pipe that
+stays and is listed until it is removed; `mkfifo` asks for it and sets the
+mode asked for, less the umask. `mknod` and `mknodat` make a FIFO, and say
+EPERM of a device (MyNOS's are services); `mkfifoat` is libmynos's. The
+umask goes to a program started in its environment, `MYNOS_UMASK`, when it
+is not 022, as the descriptors do (`MYNOS_FDS`).
+**Check.** tests/posix: a FIFO whose maker ended is still there, with its
+mode, listed in `/tmp` and gone when removed; `mknod` of a pipe and of a
+device; a program's umask by `posix_spawn` and by `execve`.
+**Lesson.** A pipe's name and a FIFO looked like one thing in tmpfs; POSIX
+gives them two lives.

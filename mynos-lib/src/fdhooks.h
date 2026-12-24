@@ -155,6 +155,7 @@ extern int (*__mynos_pts_size)(const char * name, const void * winsize);
 /* how a program's file is run (posix_spawn.c): #!, /bin/sh; 0 or errno. argv
    has room for four more */
 int __mynos_command(char * path, int size, char ** argv, int depth);
+const char * __mynos_umask_var(char buf[24]);            /* names.c */
 /* become path's program (spawn.c), last called when nothing can fail: an
    errno value if it cannot be */
 int __mynos_become(const char * path, char ** argv, char ** envp, void (*last)(void));

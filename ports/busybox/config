@@ -1,0 +1,12 @@
+## BusyBox's configuration for MyNOS, over its defconfig (configure.sh).
+## A program of MyNOS's is static.
+CONFIG_STATIC=y
+## Linux's traffic control: its headers no longer have CBQ, and MyNOS's
+## network has no queues to set
+# CONFIG_TC is not set
+## A static program of MyNOS's is not told its own file (/proc/self/exe
+## answers only for one that ld-mynos started): BusyBox runs itself again
+## from here
+CONFIG_BUSYBOX_EXEC_PATH="/bin/busybox"
+## No set-user-ID programs in MyNOS (one user, root, until MyNOS has users)
+# CONFIG_FEATURE_SUID is not set

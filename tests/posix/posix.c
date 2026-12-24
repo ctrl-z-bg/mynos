@@ -30,6 +30,7 @@
 #include <limits.h>
 #include <fenv.h>
 #include <dirent.h>
+#include <sys/sysmacros.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <sys/signalfd.h>
@@ -652,6 +653,7 @@ static void locals(void)
   struct ucred who;
   socklen_t len;
   pid_t pid;
+  struct stat st;
   static char big[5000];
 
   check("socketpair", socketpair(AF_UNIX, SOCK_STREAM, 0, p) == 0);
@@ -743,6 +745,22 @@ static void locals(void)
   check("  read by its name", i >= 0 && read(i, b, sizeof b) == 4 && status_of(pid) == 0);
   close(i);
   unlink("/tmp/px-fifo");
+  /* (as POSIX: there until removed, listed, its mode; BusyBox's diff and
+     ls, mynos-7wqy.1) */
+  if ((pid = fork()) == 0) _exit(mkfifo("/tmp/px-fifo2", 0660) == 0 ? 0 : 1);
+  check("  one whose maker ended: still there", status_of(pid) == 0 && pipe(p) == 0 && close(p[0]) == 0 && close(p[1]) == 0
+        && stat("/tmp/px-fifo2", &st) == 0 && st.st_mode == (S_IFIFO | 0640));
+  {
+    DIR * d = opendir("/tmp");
+    struct dirent * e;
+    int n = 0;
+    while (d && (e = readdir(d))) n += !strcmp(e->d_name, "px-fifo2");
+    if (d) closedir(d);
+    check("  listed in its folder", n == 1);
+  }
+  check("  gone when removed", unlink("/tmp/px-fifo2") == 0 && stat("/tmp/px-fifo2", &st) == -1 && errno == ENOENT);
+  check("mknod: a pipe, not a device", mknod("/tmp/px-fifo3", S_IFIFO | 0600, 0) == 0 && unlink("/tmp/px-fifo3") == 0
+        && mknod("/tmp/px-dev", S_IFCHR | 0600, makedev(1, 3)) == -1 && errno == EPERM);
   /* a parent that ends as soon as it has forked: the child keeps the pipe */
   pipe(p);
   if ((pid = fork()) == 0) {
@@ -1639,6 +1657,7 @@ static int as_child(char ** argv)
     for (i = 0; i < 100 && getpgrp() != getpid(); i++) usleep(10000);
     return getpgrp() != getpid();
   }
+  if (!strcmp(argv[1], "--umask")) return (int)umask(0);
   if (!strcmp(argv[1], "--where")) { printf("%s %s", getcwd(b, sizeof b), argv[2]); return 0; }
   return 99;
 }
@@ -1694,6 +1713,13 @@ static void spawns(void)
         && status_of(pid) == 0 && holds(F("b"), "/tmp here"));
   posix_spawn_file_actions_destroy(&fa);
   check("  no such program: ENOENT", posix_spawn(&pid, "/none", NULL, NULL, none, NULL) == ENOENT);
+  /* (umask 0, then a program: BusyBox's uuencode, mynos-7wqy.1) */
+  umask(027);
+  check("  its starter's umask", started(NULL, "--umask", NULL, &pid) == 0 && status_of(pid) == 027);
+  if ((pid = fork()) == 0) { execl("/posix", "posix", "--umask", (char *)NULL); _exit(1); }
+  check("  execve: the same", status_of(pid) == 027);
+  umask(022);
+  check("  022: none told", started(NULL, "--umask", NULL, &pid) == 0 && status_of(pid) == 022);
 
   f = popen("echo one; echo two | cat", "r");
   check("popen: a command's output, and its children's", said(f, "one\ntwo\n"));

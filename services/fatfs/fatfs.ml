@@ -1041,11 +1041,12 @@ let elsewhere d = if d.mapped && Fsguard.held d.file.held then raise (Status map
 
 (* dates and permissions (doc/decisions/ext2.md, 4): FAT has the last change's
    date, the last reading's day, and one bit, "read only", which here stops
-   nobody. The rest is said, not kept *)
+   nobody. The rest is said, not kept: 0755, as Linux mounts a FAT (a Unix
+   shell runs from PATH only a file with an x; mynos-7wqy.1) *)
 let folder_info = { Fs.mode = 0o040755; uid = 0; gid = 0; size = 0.; links = 1; ino = 0; atime = 0.; mtime = 0.; ctime = 0. }
 let info d slot (f : file option) =
   if slot < 0 then
-    { folder_info with Fs.mode = 0o100644; links = 0; size = (match f with Some f -> float f.size | None -> 0.) }
+    { folder_info with Fs.mode = 0o100755; links = 0; size = (match f with Some f -> float f.size | None -> 0.) }
   else begin
     let l = load d in
     let b = l.data and off = 32 * slot in
@@ -1057,7 +1058,7 @@ let info d slot (f : file option) =
       | Some f -> float f.size
       | None -> float (u16 b (off + 30)) *. 65536. +. float (u16 b (off + 28)) in
     { folder_info with
-      Fs.mode = (if attr land attr_dir <> 0 then 0o040755 else 0o100644) land (if attr land 1 <> 0 then lnot 0o222 else -1);
+      Fs.mode = (if attr land attr_dir <> 0 then 0o040755 else 0o100755) land (if attr land 1 <> 0 then lnot 0o222 else -1);
       size = (if attr land attr_dir <> 0 then 0. else size);
       atime = of_fat (u16 b (off + 18)) 0; mtime; ctime = mtime }
   end

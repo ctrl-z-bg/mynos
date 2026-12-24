@@ -2130,14 +2130,17 @@ int __mynos_pipe_ready(int fd)
   return slot < 0 ? FS_HUNG_UP : pipe_ready(slot);
 }
 
-/* a pipe with a name: of /tmp (tmpfs), there as long as its maker lives or
-   somebody has it open */
+/* a pipe with a name: of /tmp (tmpfs), there until it is removed, as POSIX
+   has it (a socket's goes with its maker: __mynos_pipe); its mode the one
+   asked for, less umask's (mynos-7wqy.1) */
 int mkfifo(const char * path, mode_t mode)
 {
-  int fd = open_file(path, O_RDONLY | O_CREAT | O_EXCL, mode, FS_O_MKPIPE);
+  int fd = open_file(path, O_RDONLY | O_CREAT | O_EXCL, mode, FS_O_MKPIPE | FS_O_KEEP);
   if (fd < 0) return -1;
   if (!files[fd - FD_BASE].pipe) { unlink(path); close(fd); errno = EPERM; return -1; }
-  return close(fd);
+  close(fd);
+  mode &= ~__mynos_umask & 07777;
+  return mode == 0600 ? 0 : chmod(path, mode);
 }
 
 int pipe(int p[2])
@@ -3421,7 +3424,9 @@ int fstat(int fd, struct stat * st)
       if (cur < 0 || size < 0) return -1;
       lseek(fd, cur, SEEK_SET);
     }
-    st->st_mode = S_IFREG | (files[slot].mro ? 0444 : 0644);
+    /* (a service that says nothing: the RAM disk's 0555, another's 0755; a
+       Unix shell runs from PATH only a file with an x, mynos-7wqy.1) */
+    st->st_mode = S_IFREG | (files[slot].mro ? 0555 : 0755);
     st->st_dev = files[slot].dev_no;
     st->st_ino = files[slot].ino;
     st->st_nlink = 1;
@@ -3653,7 +3658,7 @@ static int stat_asked(const char * path, struct stat * st)
 /* access: MyNOS has no users and no permissions. A file can be read if it
    exists, and run (spawn decides, there is no execute bit); it can be
    written unless its service is read only, as stat's modes say (the RAM
-   disk's 0444 and 0555): EROFS, as Linux on a read-only mount. musl's
+   disk's 0555): EROFS, as Linux on a read-only mount. musl's
    would make a call the kernel does not have (access, faccessat on
    AArch64): ENOSYS, and programs that ask (ScummVM's files) take every
    file for unreadable. */

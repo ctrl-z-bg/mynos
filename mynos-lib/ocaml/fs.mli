@@ -103,6 +103,10 @@ val o_mapped : int
     that processes share in their memory go to the pager, which has the pages
     (doc/decisions/pager.md, "One file, written and mapped"). *)
 
+val o_keep : int
+(** tmpfs, with {!o_mkpipe}: a pipe that stays, and is listed, until it is
+    removed (mkfifo), not one that goes with its maker. *)
+
 (** {2 Pipes (tmpfs)}
 
     What is written into one waits there until it is read, by whoever reads:

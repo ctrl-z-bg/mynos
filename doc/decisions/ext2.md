@@ -112,9 +112,14 @@ danger away where it is, in what goes through folders by itself.
 |---|---|---|---|---|
 | ext2 | yes | yes | yes | yes |
 | tmpfs | yes | yes | yes | yes |
-| fatfs | the last change, by two seconds | write or not (FAT's own bit); the rest is said, not kept | no (`EPERM`) | no (`EPERM`) |
-| memrofs | the RAM disk's making | as today | no | no |
+| fatfs | the last change, by two seconds | write or not (FAT's own bit); the rest is said, not kept: 0755, or 0555 | no (`EPERM`) | no (`EPERM`) |
+| memrofs | the RAM disk's making | 0555 | no | no |
 | sshfs | what the other side says | the same | no | later |
+
+Files on FAT and on the RAM disk have an x (the owner's change, 2026-12-24,
+mynos-7wqy.1; they were 0644 and 0444): a Unix shell (BusyBox's ash, dash,
+bash) runs a program it finds in PATH only if `stat` says one, and so found
+none in `/bin` or `/usr/local/bin`. Linux mounts a FAT the same way, 0755.
 
 FAT writes local time and does not say which: MyNOS's has no time zone, and
 its clock is taken for UTC, as today when it writes them.

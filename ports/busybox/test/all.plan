@@ -1,0 +1,8 @@
+# BusyBox's own testsuite, every applet built (its runtest), in /tmp:
+# links there, which the FAT disk has not. runtest takes sed, grep, xargs
+# from PATH, as on the machine that built BusyBox: BusyBox's own, in
+# /tmp/bin. SKIP_KNOWN_BUGS: the tests BusyBox itself says fail
+sh /bin/busybox cp -a /home/user/bb /tmp/bb
+sh /bin/busybox mkdir /tmp/bin && /bin/busybox --install -s /tmp/bin
+cd /tmp/bb/testsuite
+sh PATH=/tmp/bin:$PATH SKIP_KNOWN_BUGS=1 ./runtest -v 2>&1 | /bin/busybox sed 's/^/bb: /'
