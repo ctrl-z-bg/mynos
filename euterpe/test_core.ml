@@ -118,6 +118,34 @@ let () =
   Meter.feed q (Array.make (2 * 48000) 0.) 0 48000;
   check "silence: gated out" (Meter.integrated q = neg_infinity)
 
+(* ---- Peaks ---- *)
+let () =
+  let rate = 1000 in
+  (* a gig: 10 s of sound, 3 s of silence, 0.5 s of a cough, 3 s of
+     silence, 20 s of sound, 3 s of silence, 15 s of sound *)
+  let parts = [ (10000, 0.5); (3000, 0.); (500, 0.3); (3000, 0.); (20000, 0.8); (3000, 0.); (15000, 0.4) ] in
+  let frames = List.fold_left (fun a (n, _) -> a + n) 0 parts in
+  let b = Peaks.builder ~channels:2 ~frames in
+  List.iter (fun (n, amp) ->
+      let a = Array.init (2 * n) (fun i -> if i mod 2 = 0 then amp else -. amp *. 0.5) in
+      Peaks.feed b a 0 n) parts;
+  let p = Peaks.finish b in
+  check "peaks: a range's min and max" (Peaks.range p 0 0 1000 = (0.5, 0.5) && Peaks.range p 1 0 1000 = (-0.25, -0.25));
+  check "peaks: coarse over the loud part" (Float.abs (Peaks.peak p 0 frames -. 0.8) < 1e-6);
+  check "peaks: silence" (Peaks.peak p 10500 12700 = 0.);
+  let songs = Peaks.sounds ~gap:(2 * rate) ~min:(5 * rate) p in
+  check (Printf.sprintf "silences: three songs, the cough left out (%s)"
+           (String.concat " " (List.map (fun (a, b) -> Printf.sprintf "%d-%d" a b) songs)))
+    (match songs with
+     | [ (a1, b1); (a2, b2); (a3, b3) ] ->
+       a1 = 0 && abs (b1 - 10000) <= 256 && abs (a2 - 16500) <= 256 && abs (b2 - 36500) <= 256
+       && abs (a3 - 39500) <= 256 && abs (b3 - frames) <= 256
+     | _ -> false);
+  (match Peaks.of_string (Peaks.to_string p) with
+   | Some q -> check "peaks: saved and loaded" (q.frames = frames && Peaks.range q 0 20000 20256 = Peaks.range p 0 20000 20256)
+   | None -> check "peaks: loaded" false);
+  check "peaks: not a peaks file" (Peaks.of_string "hello" = None)
+
 let () =
   if !failures = 0 then print_endline "euterpe core: all checks passed"
   else (Printf.printf "euterpe core: %d failed\n" !failures; exit 1)
