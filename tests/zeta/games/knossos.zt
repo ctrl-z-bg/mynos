@@ -881,6 +881,25 @@
 # expect scene: Daedalus
 # expect peek: g_room 21
 # expect no peek: f_Hero_up 7
+# scenario: larnaxmap
+# Room 11 (seed 1782's), its labrys on a larnax (cell 2, 2): Theseus put
+# south of it, a jump, the stick up: on its top (12), the labrys taken.
+# SPACE held there (500 to 560): no map (the owner's, 2026-12-24: from
+# the floor only; back from it he stood on the floor, inside the larnax),
+# the hold kept at 20; let go, the jump from the top (28 high).
+# frames: 600
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:11
+# poke: 366:f_Hero_wx:33
+# poke: 366:f_Hero_wy:49
+# poke: 366:f_Hero_look:0
+# poke: 366:f_Hero_shown:0
+# input: 60:SPACE 66: 386:SPACE 392: 420:UP 440: 500:SPACE 560:
+# expect peek: g_lab_room+2 255
+# expect peek: g_sp_t 20
+# expect peek: f_Hero_wz 28
 # scenario: crownfirst
 # The first of the two crown maidens in the dark met has Ariadne's crown (the
 # owner's: any of them may, the first met does): room 25's maiden met
