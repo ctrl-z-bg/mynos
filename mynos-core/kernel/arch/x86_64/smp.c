@@ -224,6 +224,14 @@ void smp_tlb_shootdown_space(unsigned long cr3, unsigned long laddr)
     if (c == me) continue;
     if (kernel_half || (c->thread && c->thread->cr3 == cr3)) {
       c->flush = 1;
+#ifndef SHOOT_IDLE
+      /* one that idles is not woken, nor waited for: it uses nothing that
+         changes (its stack, its struct cpu), and flushes at its next way
+         into the kernel, once it has the big lock (kernel_enter), which we
+         hold now. A program's start asked all of them some twelve times,
+         and its end (mynos-er6r) */
+      if (c->thread == c->idle) continue;
+#endif
       asked |= 1 << i;
       lapic_ipi(c->apic_id, VEC_IPI);
       kstat.cpu[me->id].ipi_tlb++;
