@@ -34,12 +34,26 @@
    MyNOS's sockets, no privileges, nothing to configure.
 
 7. **A real USB device** is borrowed from usbd (`host-mynos.c`, QEMU's
-   `usb-host`), a person asked each time: `usb.md`, choice 10. Control,
-   bulk and interrupt IN endpoints; not isochronous ones (sound, cameras),
-   nor interrupt OUT.
-8. **The microphone** is a recording of soundd's, begun when the guest
+   `usb-host`), a person asked each time: `usb.md`, choice 10. Every kind of
+   endpoint since revision 4 (mynos-z9hq): interrupt OUT as bulk, isochronous
+   ones (sound, cameras) through usbd's framed streams, so only behind an
+   xHCI. The guest asks for a packet each interval by its own clock, usbd by
+   the real one's, some at a time: 32 ms of packets are gathered before a
+   stream flows, and again whenever it runs dry; at most 200 ms wait. The
+   feedback endpoint of an asynchronous speaker is read by usbd; the guest
+   is given its last value.
+8. **One pointer over the picture** (mynos-m95r): with a USB tablet, or the
+   whole screen, MyNOS's arrow is hidden over it (display/1's `pointer`,
+   shape 3) and the guest's own is seen; with a plain mouse both, as they
+   may drift apart. An older MyNOS keeps its arrow.
+9. **The microphone** is a recording of soundd's, begun when the guest
    records and ended with it: what MyNOS says of who listens is true.
+10. **UEFI in the package** (mynos-spze), not apart: edk2's firmware as
+   QEMU's authors build it, 2.2 MB more to fetch. One file, `uefi.fd`, its
+   variables' store and its code, so that `-bios uefi.fd` is enough to start
+   a CD, and a copy of it as the flash (`if=pflash`) remembers boot entries.
+   Without Secure Boot (that build needs SMM: slower, and Microsoft's keys).
 
 ## Left out
 
-UEFI, a guest's pointer without MyNOS's arrow over it.
+A processor's own virtualization (mynos-th5x).
