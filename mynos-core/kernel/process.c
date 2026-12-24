@@ -126,6 +126,7 @@ static int makeProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
   {                                    /* the parent's namespace */
     process_descriptor_t * parent = proc(ppid);
     desc->ns = parent ? parent->ns : 0;
+    desc->confined = parent ? parent->confined : 0;
     desc->group = parent && parent->group ? parent->group : 1;
     desc->session = parent && parent->session ? parent->session : 1;
   }
@@ -271,6 +272,68 @@ static void dropPrepared(process_descriptor_t * self) {
   queueZombie(p, THREAD_SPACE(p->tss));
 }
 
+/* ---- fences (mynos-belk, doc/decisions/fence-services.md) ----
+   A confined process (an agent's task: mountd, MYNOS_NS_CONFINE; its
+   children too, and for ever) connects only to the ports of
+   - the processes of its own namespace;
+   - those granted to that namespace (MYNOS_NS_GRANT: the registry, when it
+     answers with the port of a service that the profile names);
+   - the registry itself (a well-known port).
+   To it the others are ports that do not exist: a number that was guessed
+   is no way in. By process, not by port: a service may hand out ports of
+   its own (soundd's streams). It signals only its own, and does not use the
+   recorder, which has everybody's messages. */
+#define FENCES 32                   /* (mountd has no more namespaces) */
+typedef struct {
+  uint32_t ns;                      /* 0: free */
+  uint32_t reached[(MAXPROCESSES + 31) / 32];     /* by the process's slot */
+} fence_t;
+static fence_t fences[FENCES];
+
+static fence_t * fenceOf(uint32_t ns, int make) {
+  fence_t * f = NULL;
+  uint32_t i, k;
+  for (k = 0; k < FENCES; k++)
+    if (fences[k].ns == ns) return &fences[k];
+  if (!make) return NULL;
+  for (k = 0; k < FENCES && f == NULL; k++) {
+    int lived = 0;                  /* (one nobody is in any more is free) */
+    for (i = 1; fences[k].ns && i < numProcess && !lived; i++)
+      lived = processTable[i] && processTable[i]->isAlive && processTable[i]->ns == fences[k].ns;
+    if (!lived) f = &fences[k];
+  }
+  if (f == NULL) return NULL;
+  kbzero(f, sizeof *f);
+  f->ns = ns;
+  return f;
+}
+
+/* a process ended: its slot is another's, later */
+static void fenceForget(pid_t pid) {
+  uint32_t k;
+  for (k = 0; k < FENCES; k++)
+    fences[k].reached[PSLOT(pid) / 32] &= ~(1u << PSLOT(pid) % 32);
+}
+
+/* may the current process connect to a port of this one? */
+int fenceReaches(pid_t owner) {
+  process_descriptor_t * self = processTable[currProcess], * p;
+  fence_t * f;
+  if (!self->confined) return 1;
+  if ((p = proc(owner)) != NULL && p->ns == self->ns) return 1;
+  f = fenceOf(self->ns, 0);
+  return f != NULL && (f->reached[PSLOT(owner) / 32] & (1u << PSLOT(owner) % 32)) != 0;
+}
+
+/* is p one of self's: of its namespace, or come from it (a child that made
+   a namespace of its own)? */
+static int ofFence(process_descriptor_t * self, process_descriptor_t * p) {
+  int n = 0;
+  for (; p != NULL && n < MAXPROCESSES; p = p->ppid > 0 ? proc(p->ppid) : NULL, n++)
+    if (p == self || p->ns == self->ns) return 1;
+  return 0;
+}
+
 /*
  * Ends a process: the current one (killProcess), or another (kill, native
  * call 34). It releases only what other processes can see (above) and
@@ -283,6 +346,7 @@ static void endProcess(process_descriptor_t * self, int status, paddr_t pgdir) {
 
   TRACE(TRACE_EXIT, self->pid, -1, -1, 0, status, NULL, 0);
   self->isAlive = 0;
+  fenceForget(self->pid);
   dropPrepared(self);
   releaseProgram(self);
 
@@ -478,6 +542,7 @@ int _mynos_syscall_signal(pid_t pid, int sig) {
   if (p == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
   if (PSLOT(pid) == 0 || pid == 1) return MYNOS_ERR_DENY;
   if (p->privileges & ~self->privileges) return MYNOS_ERR_DENY;
+  if (self->confined && !ofFence(self, p)) return MYNOS_ERR_DENY;
   if (sig < 1 || sig >= NSIGNALS) return MYNOS_ERR_INVALID;
   /* (stopped, it takes what is sent once it goes on) */
   if (sig != SIGCONT && postSignal(p, sig, CURRPID)) return 0;
@@ -647,7 +712,11 @@ int _mynos_syscall_group(int op, int pid, int group) {
      MYNOS_NS_GENERATION                   our namespace's generation
      MYNOS_NS_GENERATION ns 1              namespace ns's (a service's
                                            cache of what a caller sees)
-     MYNOS_NS_CHANGED ns                   one more for ns (MYNOS_PRIV_NS) */
+     MYNOS_NS_CHANGED ns                   one more for ns (MYNOS_PRIV_NS)
+     MYNOS_NS_CONFINE pid ns               as SET, and in a fence (below)
+     MYNOS_NS_CONFINED pid (0: the caller) whether it is in one
+     MYNOS_NS_GRANT ns pid                 who is in ns may connect to the
+                                           ports of pid (MYNOS_PRIV_NS) */
 #define NS_GENERATIONS 64
 static uint32_t ns_generation[NS_GENERATIONS];
 
@@ -664,6 +733,25 @@ int _mynos_syscall_namespace(int op, int a, int b) {
     if (b < 0 || (p = proc(a)) == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
     p->ns = (uint32_t)b;
     return 0;
+  case MYNOS_NS_CONFINE:
+    if (!priv) return MYNOS_ERR_DENY;
+    if (b <= 0 || (p = proc(a)) == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
+    if (fenceOf((uint32_t)b, 1) == NULL) return MYNOS_ERR_FULL;
+    p->ns = (uint32_t)b;
+    p->confined = 1;
+    return 0;
+  case MYNOS_NS_CONFINED:
+    p = a == 0 ? processTable[currProcess] : proc(a);
+    if (p == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
+    return (int)p->confined;
+  case MYNOS_NS_GRANT: {
+    fence_t * f;
+    if (!priv) return MYNOS_ERR_DENY;
+    if (a <= 0 || (p = proc(b)) == NULL || !p->isAlive || (f = fenceOf((uint32_t)a, 1)) == NULL)
+      return MYNOS_ERR_INVALID;
+    f->reached[PSLOT(b) / 32] |= 1u << PSLOT(b) % 32;
+    return 0;
+  }
   case MYNOS_NS_GENERATION:
     if (b == 1) {
       if (a < 0) return MYNOS_ERR_INVALID;

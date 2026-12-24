@@ -1,0 +1,21 @@
+# /etc/profiles/task-offline: task without the network (an agent's task that
+# is not to send anything out). The rest as in task (mynos-ewyy.4,
+# doc/decisions/filesystem.md, proposal A), for mountd's confine. Its
+# project's folder read-write, the system and what pkg installed
+# read-only, the configuration read-only, its secrets each asked of a
+# person (secretsd), a /tmp of its own: /tmp/$TASK at /tmp (without
+# TASK, the whole /tmp). More is a bind asked of a person.
+# $PROJECT: the task's folder; $TASK: its name (task-3), /tmp/$TASK made
+# before.
+memrofs  /           ro
+bind /etc            /etc          ro
+bind /etc/secrets    /etc/secrets  ro
+bind /usr/local      /usr/local    ro
+bind $PROJECT        $PROJECT
+tmpfs    /tmp
+bind /tmp/$TASK      /tmp
+# The services its programs may use, besides those of the folders above: no
+# other is there (doc/decisions/fence-services.md). Its console, files
+# mapped, questions to a person, the clock; no network.
+service $CONSOLE
+service mount pager approvals time

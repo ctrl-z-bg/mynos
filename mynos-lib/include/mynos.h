@@ -203,6 +203,15 @@ int mynos_signal(int pid, int sig);
 #define MYNOS_NS_SET        1
 #define MYNOS_NS_GENERATION 2
 #define MYNOS_NS_CHANGED    3
+/* a fence (doc/decisions/fence-services.md): MYNOS_NS_CONFINE: as SET, and
+   the process and its children are confined for good: they connect only to
+   the processes of their namespace and to those granted to it, signal only
+   their own, and do not record (MYNOS_PRIV_NS). MYNOS_NS_CONFINED: whether
+   a is (0: we are). MYNOS_NS_GRANT: who is confined in namespace a may
+   connect to process b's ports (MYNOS_PRIV_NS: the registry) */
+#define MYNOS_NS_CONFINE    4
+#define MYNOS_NS_CONFINED   5
+#define MYNOS_NS_GRANT      6
 int mynos_namespace(int op, int a, int b);
 /* whether who called on this channel is of the system's namespace (and has
    not ended): not an agent's task, nor any other confined program. For the

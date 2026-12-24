@@ -93,7 +93,10 @@ let run_confined profile args =
       vars ((String.sub a 0 i, String.sub a (i + 1) (String.length a - i - 1)) :: acc) rest
     | rest -> List.rev acc, rest in
   let vs, cmd = vars [] args in
-  run_in (call (Mount.Confine (profile, vs))) cmd
+  (* (its console, a terminal's window or the machine's: the profile's
+     "service $CONSOLE", mynos-belk) *)
+  let console = Option.value (Sys.getenv_opt "MYNOS_CONSOLE") ~default:"console" in
+  run_in (call (Mount.Confine (profile, vs @ [ "CONSOLE", console ]))) cmd
 
 let () =
   (* named after the command (umount, ns, df), not mount (mynos-32ji) *)

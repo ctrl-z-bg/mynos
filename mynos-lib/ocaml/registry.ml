@@ -6,8 +6,10 @@ type _ request =
   | List : (string * int * int) list request
   | Keep : string -> unit request
   | Unregister : string -> unit request
+  | Allow : int * string list -> unit request
 
 let name = Wire.(field "name" string)
+let fence = Wire.(pair (field "ns" int) (field "names" (list string)))
 let entries = Wire.(list (triple (field "name" string) (field "port" int) (field "owner" int)))
 
 module Protocol = struct
@@ -29,7 +31,11 @@ module Protocol = struct
         name Wire.unit;
       request 4 "unregister"
         "Give a name back: only the process that registered it; its port stays the \
-         caller's (to free)." name Wire.unit ]
+         caller's (to free)." name Wire.unit;
+      request 5 "allow"
+        "The services a confined namespace may look up: the others are not there for it, \
+         and the kernel refuses their ports. For mountd, which reads the profile."
+        fence Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -41,6 +47,7 @@ module Protocol = struct
     | List -> Wire.write w Wire.int 2; Wire.write w Wire.unit ()
     | Keep n -> Wire.write w Wire.int 3; Wire.write w name n
     | Unregister n -> Wire.write w Wire.int 4; Wire.write w name n
+    | Allow (ns, l) -> Wire.write w Wire.int 5; Wire.write w fence (ns, l)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -49,6 +56,7 @@ module Protocol = struct
     | 2 -> Wire.read r Wire.unit; Request List
     | 3 -> Request (Keep (Wire.read r name))
     | 4 -> Request (Unregister (Wire.read r name))
+    | 5 -> let ns, l = Wire.read r fence in Request (Allow (ns, l))
     | n -> raise (Wire.Error (Printf.sprintf "registry: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -57,6 +65,7 @@ module Protocol = struct
     | List -> entries
     | Keep _ -> Wire.unit
     | Unregister _ -> Wire.unit
+    | Allow _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

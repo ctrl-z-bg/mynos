@@ -2041,6 +2041,10 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # (fence-services.md, mynos-belk)
     ck '/home/user/proj/fencetry list /home/user/proj/services'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fencetry try /home/user/proj/services'
+    ck 'ns -p task-offline PROJECT=/home/user/proj /home/user/proj/fencetry offline /home/user/proj/services'
+    # and a fence in a fence is no wider: the whole /tmp, the network
+    ck 'echo out > /tmp/outside; mkdir /tmp/t1; ns -p task-offline PROJECT=/home/user/proj TASK=t1 ns -p task PROJECT=/home/user/proj cat /tmp/outside; echo wider-$?'
+    ck 'ns -p task-offline PROJECT=/home/user/proj ns -p task PROJECT=/home/user/proj /home/user/proj/fencetry nested /home/user/proj/services'
     ck 'cat /etc/SECRETS/x; echo upper-$?'
     ck '/home/user/proj/fsdirect.byte fatfs ETC/Secrets/x'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/SECRETS/x'
@@ -2093,7 +2097,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
-    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|upper-[0-9]+|approvalsd: 4: an answer refused.*|self-[0-9]+$|own-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0 +-  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|upper-[0-9]+|wider-[0-9]+|fence: .*|approvalsd: 4: an answer refused.*|self-[0-9]+$|own-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0 +-  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
@@ -3986,6 +3990,16 @@ PY
     else echo "FAIL  fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fail=1; fi
     expect "fsdirect: the disk's sectors: denied"      # confined (mynos-bn4n)
     expect "fsdirect: the disk's sectors: 512 bytes"   # and not
+    # what a fence has, and what it has not (mynos-belk)
+    for i in mount pager net tmpfs fatfs console approvals; do expect "fence: try: $i: name yes, port yes"; done
+    for i in power supervisor clipboard; do expect "fence: try: $i: name no, port no"; done
+    expect "fence: try: a signal outside: no"
+    expect "fence: try: a signal to itself: yes"
+    expect "fence: try: the kernel's recorder: no"
+    expect "fence: offline: net: name no, port no"
+    expect "fence: offline: tmpfs: name yes, port yes"
+    expect "fence: nested: net: name no, port no"
+    expect "wider-1"
     expect "upper-1"                                   # /etc/SECRETS: the same folder (mynos-5nvd)
     expect "fsdirect: ETC/Secrets/x: denied"
     expect "fsdirect: etc/SECRETS/x: denied"           # confined

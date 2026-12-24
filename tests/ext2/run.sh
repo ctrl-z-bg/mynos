@@ -47,7 +47,7 @@ case $part in
             posix) mke2fs -q -F -t ext2 -b 1024 "$disk" 32M; plan="posix $drv $dev"
                    work="posix=$root/tests/posix/posix pagerd.byte=$root/services/pager/pagerd.byte bin/sh.byte=$root/sh/sh.byte" ;;
             fence) mke2fs -q -F -t ext2 -b 1024 "$disk" 32M; plan="fence $drv $dev"
-                   printf 'memrofs / ro\nbind /mnt/%s/in /p\nbind /mnt/%s/ro /r ro\nbind /tmp/in /q\nbind /tmp/ro /s ro\n' $dev $dev > "$out/profile"
+                   printf 'memrofs / ro\nbind /mnt/%s/in /p\nbind /mnt/%s/ro /r ro\nbind /tmp/in /q\nbind /tmp/ro /s ro\nservice mount pager console\n' $dev $dev > "$out/profile"
                    work="etc/profiles/fence=$out/profile pagerd.byte=$root/services/pager/pagerd.byte" ;;
             programs) mke2fs -q -F -t ext2 -b 1024 "$disk" 32M; plan="programs $drv $dev"; work="bin/sh.byte=$root/sh/sh.byte programs.sh=$root/$t/programs.sh"
                    echo '#!/bin/utils.byte' > "$out/utils"; work="$work bin/utils.byte=$root/$t/utils.byte"

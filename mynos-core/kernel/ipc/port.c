@@ -179,6 +179,8 @@ int32_t __OS_port_connectToPort(int32_t p) {
   req_t * req;
 
   if (port == NULL) return MYNOS_ERR_INVALID;
+  /* (a fence: what is outside is not there; process.c) */
+  if (p >= MYNOS_FIRST_FREE_PORT && !fenceReaches(port->owner)) return MYNOS_ERR_INVALID;
   if (port->free == 0) return MYNOS_ERR_BUSY;
   
   req = kmalloc(sizeof(req_t));

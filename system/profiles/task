@@ -13,3 +13,8 @@ bind /usr/local      /usr/local    ro
 bind $PROJECT        $PROJECT
 tmpfs    /tmp
 bind /tmp/$TASK      /tmp
+# The services its programs may use, besides those of the folders above: no
+# other is there (doc/decisions/fence-services.md). Its console, files
+# mapped, questions to a person, the network, the clock.
+service $CONSOLE
+service mount pager approvals net time

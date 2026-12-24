@@ -103,6 +103,8 @@ static uint32_t strlen16(const char * s) {
 
 int _mynos_syscall_trace(uint32_t op, vaddr_t arg1, uint32_t arg2) {
   uint32_t i;
+  /* (the recorder has the messages of all: not for who is in a fence) */
+  if (op != TRACE_MARK_OP && processTable[currProcess]->confined) return MYNOS_ERR_DENY;
   switch (op) {
   case TRACE_START:
     if (someone_else_owns()) return MYNOS_ERR_BUSY;
