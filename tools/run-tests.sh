@@ -606,10 +606,14 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     tools/type-keys.py "$tmp/mon-mx" 'echo abc > /tmp/v.txt; vi -c "s/b/Y/" -c wq /tmp/v.txt; echo mynox-vi-$(cat /tmp/v.txt)\n'
     i=0
     while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-vi-aYc' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    sleep 2
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1 || true
     wait $qemu 2>/dev/null || true
-    # (the disk as the host reads it: the file written there)
-    mtype -i tests/fat/run-mynox.img ::/home/user/mx.txt 2>/dev/null | sed 's/^/mynox: on the disk: /' >> "$tmp/logmx"
+    # (the disk as the host reads it: the file written there; on a line of
+    # its own, the log ends with the prompt)
+    echo >> "$tmp/logmx"
+    tools/in-container.sh dev mtype -i tests/fat/run-mynox.img ::/home/user/mx.txt 2>&1 |
+        sed 's/^/mynox: on the disk: /' >> "$tmp/logmx"
     sed 's/^/mynox-log: /' "$tmp/logmx" >> "$part"
     rm -f tests/fat/run-mynox.img
 fi
