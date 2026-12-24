@@ -877,6 +877,26 @@ let render_file st ~name a b k =
       k (float !doneb /. float (max 1 frames)));
   Out_channel.close oc
 
+(* the same, as an MP3 (mediad's encoder as it is: floats, the best
+   variable quality; [title] its tag). MP3 takes only its own rates *)
+let mp3_rates = [ 8000; 11025; 12000; 16000; 22050; 24000; 32000; 44100; 48000 ]
+
+let render_mp3 st ~name ~title a b k =
+  let p = project st and read = reader st in
+  let frames = b - a in
+  let oc = Out_channel.open_bin name in
+  Fun.protect ~finally:(fun () -> Out_channel.close oc) (fun () ->
+      let enc = Media.encoder ~format:"mp3" ~quality:(Media.Variable 0) ~tags:[ ("title", title) ]
+          ~sample:Media.F32 ~rate:p.rate ~channels:2 oc in
+      let doneb = ref 0 in
+      (try
+         Mix.render_range ~master:st.master p read a b (fun buf n ->
+             Media.encode enc (Wav.encode Wav.Float32 buf 0 (2 * n));
+             doneb := !doneb + n;
+             k (float !doneb /. float (max 1 frames)))
+       with e -> Media.encoder_close enc; raise e);
+      Media.encoder_end enc)
+
 let start_job st what work =
   match st.job with
   | Some _ -> st.status <- "Busy: wait for the render"
@@ -890,28 +910,35 @@ let start_job st what work =
 (* a file name FAT takes: none of FAT's forbidden characters, no spaces *)
 let safe_name s = String.map (fun c -> if String.contains "/\\:*?\"<>| " c then '-' else c) s
 
-let render_selection st =
+let mp3_ok st = List.mem (project st).rate mp3_rates ||
+                (st.status <- Printf.sprintf "MP3 takes 8, 11.025, 12, 16, 22.05, 24, 32, 44.1 or 48 kHz: this project is %d Hz" (project st).rate; false)
+
+let render_selection ?(mp3 = false) st =
   let p = project st in
   let a, b = match st.sel with Some (a, b) -> (a, b) | None -> (0, length p) in
   if b <= a then st.status <- "Nothing to render"
-  else begin
-    let name = Printf.sprintf "/home/user/euterpe-%s.wav" (safe_name (time_text p.rate a)) in
+  else if not mp3 || mp3_ok st then begin
+    let base = Printf.sprintf "/home/user/euterpe-%s" (safe_name (time_text p.rate a)) in
+    let name = base ^ (if mp3 then ".mp3" else ".wav") in
     start_job st ("Rendering " ^ Filename.basename name) (fun prog ->
-        render_file st ~name a b (fun f -> prog := f);
+        if mp3 then render_mp3 st ~name ~title:(Filename.basename base) a b (fun f -> prog := f)
+        else render_file st ~name a b (fun f -> prog := f);
         st.status <- "Rendered " ^ name)
   end
 
-let export_regions st =
+let export_regions ?(mp3 = false) st =
   let p = project st in
   match p.regions with
   | [] -> st.status <- "No regions: Regions, Find songs (or a region from the selection)"
+  | _ when mp3 && not (mp3_ok st) -> ()
   | rs ->
     let total = List.fold_left (fun n r -> n + r.rend - r.rstart) 0 rs in
     start_job st (Printf.sprintf "Exporting %d regions" (List.length rs)) (fun prog ->
         let before = ref 0 in
         List.iter (fun r ->
-            let name = Printf.sprintf "/home/user/%s.wav" (safe_name r.rname) in
-            render_file st ~name r.rstart r.rend (fun f -> prog := (float !before +. f *. float (r.rend - r.rstart)) /. float (max 1 total));
+            let name = Printf.sprintf "/home/user/%s.%s" (safe_name r.rname) (if mp3 then "mp3" else "wav") in
+            let k f = prog := (float !before +. f *. float (r.rend - r.rstart)) /. float (max 1 total) in
+            if mp3 then render_mp3 st ~name ~title:r.rname r.rstart r.rend k else render_file st ~name r.rstart r.rend k;
             before := !before + r.rend - r.rstart)
           rs;
         st.status <- Printf.sprintf "%d regions exported to /home/user" (List.length rs))
@@ -933,7 +960,8 @@ let jump st dir =
   | None -> ()
 
 (* ---- the window ---- *)
-let menus = [ ("File", [ "Open audio..."; "Render selection"; "Export regions"; "Quit" ]);
+let menus = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions"; "Quit"; "-";
+                         "Render selection as MP3"; "Export regions as MP3" ]);
               ("Edit", [ "Undo  Ctrl+Z"; "Redo  Ctrl+Y"; "Cut  Ctrl+X"; "Copy  Ctrl+C"; "Paste  Ctrl+V"; "Delete"; "Split at playhead  S";
                          "Normalize clip  N"; "Clip gain +1 dB  ."; "Clip gain -1 dB  ,"; "Remove clip" ]);
               ("Regions", [ "Find songs  F"; "Region from selection"; "Clear regions"; "-"; "Add marker  M"; "Remove markers";
@@ -1057,6 +1085,8 @@ let () =
        | Some (0, 1) -> render_selection st
        | Some (0, 2) -> export_regions st
        | Some (0, 3) -> stop_play st; raise Gui.Quit
+       | Some (0, 5) -> render_selection ~mp3:true st
+       | Some (0, 6) -> export_regions ~mp3:true st
        | Some (1, 0) -> st.hist <- undo st.hist
        | Some (1, 1) -> st.hist <- redo st.hist
        | Some (1, 2) -> cut st ~copy_only:false
