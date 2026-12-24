@@ -12,6 +12,8 @@ driver pagerd.byte
 driver ata.byte
 driver vblkd
 start fatfs.byte
+# the keeper of /etc/secrets (sshd's keys and users: /etc/secrets/ssh)
+start secretsd.byte
 start svcfs.byte
 start logd.byte
 await disk
@@ -26,3 +28,7 @@ driver netd
 respawn /bin/sh -l
 driver timed.byte
 needs timed netd
+# SSH (nettools' sshd, port 22; its shell is SHELL's: ash): users in
+# /etc/secrets/ssh/passwd and authorized_keys (packages/nettools/README.md)
+start -n sshd nettools.byte sshd
+needs sshd netd

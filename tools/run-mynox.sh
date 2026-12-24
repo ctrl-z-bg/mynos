@@ -10,6 +10,8 @@
 #   SERIAL   set: this terminal is the console, no window
 #   KVM      set or not: as run-demo.sh, on where /dev/kvm can be used
 #   MEM      RAM in MB (512)
+#   SSHPORT  the host's port forwarded to MyNOX's sshd (2222: ssh -p 2222
+#            user@localhost, once /etc/secrets/ssh has a user; empty: none)
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 tree=$root/build/x86_64/tree
@@ -27,6 +29,8 @@ if [ -n "${SERIAL:-}" ]; then
         -serial chardev:term -mon chardev=term,mode=readline "$@"
     echo "run-mynox.sh: this terminal is MyNOX's console (Ctrl-A X stops QEMU)" >&2
 fi
+ssh=${SSHPORT-2222}
+[ -n "$ssh" ] && export NETDEV=user,id=n0,hostfwd=tcp:127.0.0.1:$ssh-:22
 ARCH=x86_64 DISK="$disk" VIRTIO=1 NET=1 MEM=${MEM:-512} exec tools/run-qemu.sh \
     "$(ARCH=x86_64 tools/ocamlrun-path.sh)" \
     services/registry/registry services/fs/memrofs/memrofsd \

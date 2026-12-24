@@ -29,12 +29,17 @@ vblkd: $(T)/services/virtio/vblkd
 	$(STRIP) -o $@ $<
 mountd: $(T)/services/mount/mountd
 	$(STRIP) -o $@ $<
+# SSH: nettools' sshd (mynos-7wqy.11), from the package the tree's build
+# made (tools/pkg-build.sh, tmp/packages)
+NETTOOLS = $(lastword $(sort $(wildcard $(T)/tmp/packages/packages/nettools-*.tar)))
+nettools.byte: $(NETTOOLS)
+	tar -xOf $< ./nettools.byte > $@
 
 SBIN = $(T)/init/init.byte init.rc mountd consoled netd vblkd \
 	$(T)/services/tmpfs/tmpfs.byte $(T)/services/pager/pagerd.byte \
 	$(T)/services/ata/ata.byte $(T)/services/fatfs/fatfs.byte \
 	$(T)/services/svcfs/svcfs.byte $(T)/services/logd/logd.byte \
-	$(T)/services/time/timed.byte
+	$(T)/services/time/timed.byte $(T)/services/secrets/secretsd.byte nettools.byte
 BIN = ocamlrun $(T)/init/shutdown.byte $(T)/init/reboot
 
 # BusyBox's names: bin/ls=busybox, usr/bin/awk=busybox ...
@@ -49,4 +54,4 @@ ramdisk.dsk: $(SBIN) $(BIN) fstab $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
 	  etc/fstab=fstab >/dev/null
 
 clean:
-	rm -f ocamlrun consoled netd vblkd mountd ramdisk.dsk
+	rm -f ocamlrun consoled netd vblkd mountd nettools.byte ramdisk.dsk

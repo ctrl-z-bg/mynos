@@ -586,11 +586,16 @@ sec_mynox() {
 # MyNOX (systems/mynox, mynos-7wqy.2), where it is built (the x86-64's
 # tree, after tools/build-mynox.sh): it boots to BusyBox's ash in
 # /home/user, and commands typed at its console run: a pipe, awk, a file
-# on the FAT disk, a script, vi
+# on the FAT disk, a script, vi; and the host logs in through SSH
+# (nettools' sshd, a password in /etc/secrets/ssh/passwd; host port 47622),
+# its command run by ash (mynos-7wqy.11)
 if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     cp tests/fat/fat16.img tests/fat/run-mynox.img
+    printf 'user mynox-pw\n' > "$tmp/mx-passwd"
+    tools/in-container.sh dev sh -c "mmd -i tests/fat/run-mynox.img ::/etc/secrets ::/etc/secrets/ssh 2>/dev/null; mcopy -o -i tests/fat/run-mynox.img $tmp/mx-passwd ::/etc/secrets/ssh/passwd"
     : > "$tmp/logmx"
-    MEM=512 VIRTIO=1 DISK=tests/fat/run-mynox.img tools/run-qemu.sh "$ocamlrun" \
+    MEM=512 VIRTIO=1 NET=1 NETDEV=user,id=n0,hostfwd=tcp:127.0.0.1:47622-:22 \
+        DISK=tests/fat/run-mynox.img tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         systems/mynox/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logmx" \
@@ -606,6 +611,28 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     tools/type-keys.py "$tmp/mon-mx" 'echo abc > /tmp/v.txt; vi -c "s/b/Y/" -c wq /tmp/v.txt; echo mynox-vi-$(cat /tmp/v.txt)\n'
     i=0
     while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-vi-aYc' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # SSH: the password given by SSH_ASKPASS, no terminal (sshd makes its
+    # host key at its first start: tried again until it answers)
+    printf '#!/bin/sh\necho mynox-pw\n' > "$tmp/mx-askpass"; chmod +x "$tmp/mx-askpass"
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-ssh-ok' "$tmp/logmx-ssh" 2>/dev/null; do
+        SSH_ASKPASS="$tmp/mx-askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
+            ssh -p 47622 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 \
+                'X=ok; echo mynox-ssh-$X $0 $(echo a b | wc -w)' < /dev/null >> "$tmp/logmx-ssh" 2>&1 || sleep 2
+        i=$((i + 3))
+    done
+    # and a session with a terminal: ash's prompt, Ctrl-C to its job (the
+    # foreground group, through sshd's console)
+    if grep -aq 'mynox-ssh-ok' "$tmp/logmx-ssh" 2>/dev/null; then
+        (sleep 3; printf 'sleep 30\r'; sleep 2; printf '\003'; sleep 2
+         printf 'echo mynox-int-$?\r'; sleep 2; printf 'exit\r'; sleep 1) |
+            SSH_ASKPASS="$tmp/mx-askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
+                ssh -tt -p 47622 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                    -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 2>&1 |
+            tr -d '\r' >> "$tmp/logmx-ssh" || true
+    fi
+    sed 's/^/mynox: ssh: /' "$tmp/logmx-ssh" >> "$part" 2>/dev/null || true
     sleep 2
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1 || true
     wait $qemu 2>/dev/null || true
@@ -3484,6 +3511,8 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     expect "mynox-log: mynox-script-123"
     expect "mynox-log: mynox-vi-aYc"
     expect "mynox-log: mynox: on the disk: mynox-disk"
+    expect "mynox: ssh: mynox-ssh-ok /bin/sh 2"
+    expect "mynox: ssh: mynox-int-130"
 fi
 expect "5 * 5 = 25"
 if [ -n "$pc" ]; then

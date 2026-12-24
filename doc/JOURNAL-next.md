@@ -4125,3 +4125,19 @@ On `next` the system's was 65.9 million bytes; a small module in every program
 2 GB free above it.
 **Lesson.** A limit that the tree walks towards wants a check in the build, not
 a boot that says so and goes on without a disk.
+
+## 2026-12-24 — SSH into MyNOX
+
+**What.** mynos-7wqy.11: MyNOX's image has secretsd and nettools' sshd
+(from the tree's package), its fstab the secrets line; init.rc starts
+sshd, which runs the shell SHELL names (nettools 1.15, JOURNAL-apps).
+
+**Found on the way.** Two `pkill -f` on super6k matched the ssh command
+that carried them and killed it, a second time: a pattern that is in the
+command line of the one who runs it finds that one too. Processes are
+stopped by their pid, or by a pattern built so that it does not match
+itself.
+
+**Lesson.** The second system's first login cost one fix, in a package:
+the kernel, libmynos and the services were already enough.
+

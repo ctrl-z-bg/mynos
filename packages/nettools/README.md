@@ -75,6 +75,12 @@ handles Ctrl-C (`SIGINT`) does what it does with it, and a second Ctrl-C
 within a second ends it (since 1.14; before, it was killed at the first).
 You get two minutes to log in, and six tries.
 
+The shell is `sh`, MyNOS's, unless `sshd`'s environment names another in
+`SHELL` (since 1.15): MyNOX's init gives `/bin/sh`, BusyBox's ash, and a
+session runs it (`-sh`, a login shell, or `sh -c COMMAND`) with the `PATH`
+`sshd` was given. Its job control works through the session's console: the
+foreground group it sets is who gets Ctrl-C and Ctrl-Z.
+
 ### Forwarding a port through SSH
 
 `sshd` forwards local ports, OpenSSH's `ssh -L` and `ssh -W`: a server
