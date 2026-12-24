@@ -192,6 +192,10 @@ module Make (P : PROTOCOL) : sig
   val error_reply : string -> string
   (** The reply message: Error and this message. *)
 
+  val answer_request : ?caller:caller -> handler -> 'a P.request -> string
+  (** The reply message to a request decoded already: the handler's value,
+      or its error. *)
+
   (** {2 Messages (for tests)} *)
 
   val request_message : 'a P.request -> string

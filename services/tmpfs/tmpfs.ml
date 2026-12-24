@@ -51,6 +51,7 @@ type pipe = {
   mutable size : int;
   mutable reads : waiting_read list;          (* the first come first *)
   mutable writes : (int * int * string) list; (* channel, descriptor, data *)
+  mutable fds : int list;                     (* its descriptors *)
 }
 and waiting_read = { ch : int; fd : int; max : int; all : bool }
 
@@ -131,11 +132,19 @@ let owned me fd =
 let alive pid = match Mynos.process_info pid with
   | Some { Mynos.alive; _ } -> alive | None -> false
 
+(* a pipe knows its descriptors: whether somebody reads it, or writes it, is
+   asked at each of its reads and writes, and every descriptor there is was
+   looked at, some times over (mynos-fv2x) *)
+let of_pipe node fd = match node with Pipe p -> p.fds <- fd :: p.fds | _ -> ()
+let not_of_pipe node fd = match node with Pipe p -> p.fds <- List.filter ((<>) fd) p.fds | _ -> ()
+
 (* the descriptors of processes that ended without closing them (killed),
    and the pipes they made *)
 let sweep () =
   let dead = Hashtbl.fold (fun fd d l -> if alive d.client then l else fd :: l) descs [] in
-  List.iter (Hashtbl.remove descs) dead;
+  List.iter (fun fd ->
+      Option.iter (fun d -> not_of_pipe d.node fd) (Hashtbl.find_opt descs fd);
+      Hashtbl.remove descs fd) dead;
   let used p = Hashtbl.fold (fun _ d u -> u || d.node == p) descs false in
   let gone = Hashtbl.fold (fun n f l -> match f with
       | Pipe p when not p.kept && (p.anonymous <> "" || not (alive p.maker)) && not (used f) -> n :: l
@@ -181,7 +190,7 @@ let do_open me name flags =
           pipes := true;
           Pipe { pabout = new_about 0o600; maker = me; anonymous = (if String.starts_with ~prefix:".pipe-" name then name else "");
                  kept = flags land Fs.o_keep <> 0;
-                 held = []; more = []; size = 0; reads = []; writes = [] }
+                 held = []; more = []; size = 0; reads = []; writes = []; fds = [] }
         end else begin
           if is_unnamed name then unnamed := true;
           File { about = { (new_about 0o644) with names = if is_unnamed name then 0 else 1 }; data = Bytes.create 256; size = 0; locks = []; held = Fsguard.not_held (); id = 0; version = 0;
@@ -200,14 +209,22 @@ let do_open me name flags =
     Hashtbl.replace descs fd
       { client = me; node; writable; knows; append = flags land Fs.o_append <> 0;
         look = flags land Fs.o_look <> 0; mapped = flags land Fs.o_mapped <> 0; lender = 0; holds = false; pos = ref 0; last = "" };
+    of_pipe node fd;
     fd
 
 (* ---- pipes ---- *)
 
 (* open for reading, or for writing, by a process that lives *)
-let opened p writable =
-  Hashtbl.fold (fun _ d yes ->
-      yes || (d.node == p && d.writable = writable && alive d.client)) descs false
+let opened node writable = match node with
+  | Pipe p ->
+    List.exists (fun fd -> match Hashtbl.find_opt descs fd with
+        | Some d -> d.node == node && d.writable = writable && alive d.client
+        | None -> false) p.fds
+  | _ -> false
+
+(* somebody waits at a pipe (the ticker's, below, which finds when nobody
+   does any more) *)
+let waited = ref false
 
 (* an answer sent; false if its program has ended *)
 let sent ch s =
@@ -255,6 +272,7 @@ let rec serve_pipe node p =
      else give_back p s                     (* its program has ended: for the next *)
    | _ -> ());
   if !again then serve_pipe node p
+  else if p.reads <> [] || p.writes <> [] then waited := true
 
 let pipe_read node p d ch fd max =
   let max = Stdlib.max 1 (min max Fs.io_max) in
@@ -290,6 +308,7 @@ let share me fd own =
   | Some n ->
     let n = if fd >= Fs.pipe_fd then Fs.pipe_fd + n else n in
     Hashtbl.replace descs n { d with last = ""; holds = false; pos = if own then ref !(d.pos) else d.pos };
+    of_pipe d.node n;
     n
 
 let take me fd pid =
@@ -431,10 +450,11 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Close fd ->
       let d = owned me fd in
       Hashtbl.remove descs fd;
+      not_of_pipe d.node fd;
       unlock me d;
       (match d.node with
        | Pipe p ->
-         if p.anonymous <> "" && not (Hashtbl.fold (fun _ o yes -> yes || o.node == d.node) descs false)
+         if p.anonymous <> "" && p.fds = []
          then Hashtbl.remove files p.anonymous;
          serve_pipe d.node p
        | File { unnamed = true; _ } -> sweep ()
@@ -606,7 +626,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
    request to ourselves ten times a second, at which the pipes are looked
    at again (a program that ends by itself closes its pipes: libmynos). While there
    are files without a name, one a second: a killed program's go *)
-let waited = ref false and look = ref false and due = ref false
+let look = ref false and due = ref false
 
 let ticker () =
   let client = ref None and ticks = ref 0 in
@@ -628,13 +648,12 @@ let look_again () =
   if !due then (due := false; sweep ());
   if !look then begin
     look := false;
+    waited := false;                         (* (serve_pipe says it again) *)
     let l = Hashtbl.fold (fun _ d l -> match d.node with
         | Pipe p when (p.reads <> [] || p.writes <> []) && not (List.memq d.node l) -> d.node :: l
         | _ -> l) descs [] in
     List.iter (function Pipe p as n -> serve_pipe n p | _ -> ()) l
-  end;
-  waited := !pipes && Hashtbl.fold (fun _ d yes -> yes || match d.node with
-      | Pipe p -> p.reads <> [] || p.writes <> [] | _ -> false) descs false
+  end
 
 (* a pipe's reads and writes keep their channel until they are answered;
    the rest is answered at once *)
@@ -645,13 +664,14 @@ let request ch msg =
     | Some ({ node = Pipe p; _ } as d) when d.client = caller.Ipc.pid && d.writable = writable ->
       f d.node p d; true
     | _ -> false in
-  let later = !pipes && match Fs.decode msg with
-    | Ok (Fs.Protocol.Request (Fs.Read (fd, max))) ->
-      pipe fd false (fun n p d -> pipe_read n p d ch fd max)
-    | Ok (Fs.Protocol.Request (Fs.Write (fd, data))) ->
-      pipe fd true (fun n p d -> pipe_write n p d ch fd data)
-    | _ -> false in
-  if not later then ignore (sent ch (Fs.answer caller handle msg))
+  match Fs.decode msg with
+  | Error reply -> ignore (sent ch reply)
+  | Ok (Fs.Protocol.Request r) ->
+    let later = !pipes && match r with
+      | Fs.Read (fd, max) -> pipe fd false (fun n p d -> pipe_read n p d ch fd max)
+      | Fs.Write (fd, data) -> pipe fd true (fun n p d -> pipe_write n p d ch fd data)
+      | _ -> false in
+    if not later then ignore (sent ch (Fs.answer_request caller handle r))
 
 let () =
   Mynos.log "tmpfs: service fs/1, as tmpfs";

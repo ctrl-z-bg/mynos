@@ -5390,3 +5390,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   write's outcome (a refused one was taken for done); ext2fs writes nothing
   more after a failed write; a folder that cannot be read is an error, not an
   empty one; `EIO` for all of it. New in lane k: `held`, `refused`, `unread`.
+- **2026-12-24** — small writes to a pipe (mynos-fv2x): tmpfs decoded every
+  request twice while a pipe was open, and looked at every descriptor at each
+  of a pipe's requests; 17% faster on one processor, 0 to 20% on four.
+  `tools/bench-pipes.sh` measures them. Left: an idle processor woken at
+  each byte on four (mynos-er6r), and 6 µs a request. The whole suite on the
+  three architectures: 554, 556 and 577 checks, none failed.

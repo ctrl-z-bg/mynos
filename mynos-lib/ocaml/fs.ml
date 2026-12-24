@@ -271,3 +271,4 @@ let decode = I.decode
 let reply = I.reply
 let error_reply = I.error_reply
 let answer caller h msg = I.answer ~caller h msg
+let answer_request caller h r = I.answer_request ~caller h r
