@@ -57,6 +57,8 @@ let report name n t0 =
   let dt = Float.max 0.001 (Mynos.uptime () -. t0) in
   Printf.printf "%-40s %10d bytes  %6.0f KB/s\n%!" name n (float n /. 1024. /. dt)
 
+let is_link p = match (Unix.lstat p).Unix.st_kind with k -> k = Unix.S_LNK | exception Unix.Unix_error _ -> false
+
 let rec put c ~recursive local target =
   if Sys.is_directory local then begin
     if not recursive then (prerr_endline ("scp: " ^ local ^ ": a directory (-r)"); false)
@@ -67,7 +69,11 @@ let rec put c ~recursive local target =
        | None -> Sftp.mkdir c target);
       let names = Sys.readdir local in
       Array.sort compare names;
-      Array.fold_left (fun ok n -> put c ~recursive (Filename.concat local n) (join target n) && ok) true names
+      Array.fold_left (fun ok n -> 
+          let l = Filename.concat local n in
+          (* (a link met inside is not followed: doc/decisions/ext2.md) *)
+          if is_link l then (prerr_endline ("scp: " ^ l ^ ": a symbolic link, left out"); ok)
+          else put c ~recursive l (join target n) && ok) true names
     end
   end else begin
     let t0 = Mynos.uptime () in

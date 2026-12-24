@@ -16,6 +16,7 @@
 #      then two machines finding and pairing each other (ipcd)
 #   i  the graphical session again: Graphics, keys, resizing, Packages,
 #      Text, Studio
+#   k  ext2 disks, WireGuard, pkg over SSH, two Game Boys
 #   j  (AArch64) a Raspberry Pi 3: its UART, SD card, screen, power off;
 #      a Pi 4: its GIC-400, SD card, power off; the USB (xHCI) on virt
 # Environment: WAIT seconds to let the system run (default 10); SHOTS a
@@ -97,6 +98,8 @@ log=$tmp/log1 log2=$tmp/log2 log3=$tmp/log3 log4=$tmp/log4 log5=$tmp/log5
 log6=$tmp/log6 log7=$tmp/log7 log8=$tmp/log8 log9=$tmp/log9 logf=$tmp/logf
 logs=$tmp/logs logn=$tmp/logn
 
+# A boot of the whole system has 512 MB (the owner, 2026-12-24), what the
+# smallest real machine has, a Pi Zero 2; the bare checks less (MEM=...).
 # The boots run in five lanes at once (they share nothing: each its own
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
@@ -222,6 +225,24 @@ if [ -f tests/fat/ramdisk.dsk ]; then
         fi
         rm -f tests/fat/run-$img.img
     done
+fi
+}
+
+sec_ext2() {
+# ext2fs (mynos-8byl): images made here from folders by mke2fs, read whole by
+# MyNOS and compared with the folder; disks to refuse, a USB stick, images
+# broken at random; written, judged by e2fsck and debugfs, and as they were
+# after any of the writes (a machine that stops). Each a boot (tests/ext2/run.sh), three at once
+if [ -f tests/ext2/init.byte ]; then
+    if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
+        echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
+    else
+        for p in "1k disk posix fence" "2k refuse stick cuts2 links" "4k broken0 write1 programs"; do
+            ( for i in $p; do OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true; done ) &
+        done
+        wait
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs; do cat "$tmp/ext2-$i" >> "$part"; done
+    fi
 fi
 }
 
@@ -378,16 +399,20 @@ sec_ariadne() {
 # RAM disk is the program make -C ariadne test runs on the host. Its own
 # limit, 40 s, waited for until its last line: on x86_64 its checks took
 # 13.9 s on an idle machine (2026-12-10), more under the lanes, past
-# WAIT's 15. 96 MB: with 64 the x86-64's ended out of memory or not, one
-# boot from the next (2026-12-22; 66 were enough)
+# WAIT's 15; the i386's 67 s of 70 under the lanes (2026-12-24), so 120 now.
+# 160 MB: with 64 the x86-64's ended out of memory or not, one boot from
+# the next (2026-12-22, 66 were enough); since 26a9b070 (mynos-y66b) more
+# than 112 there, 128 are enough (2026-12-24). It is that commit's check
+# of 60 restyles, which keeps every table of styles and its lookups to
+# compare them at the end; Ariadne itself keeps no more than before
 if [ -f tests/ariadne/ramdisk.dsk ]; then
-    MEM=96 timeout "${WAIT_ARIADNE:-70}" tools/run-qemu.sh "$ocamlrun" \
+    MEM=160 timeout "${WAIT_ARIADNE:-120}" tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/ariadne/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logar" &
     qemu=$!
     i=0
-    while [ $i -lt "${WAIT_ARIADNE:-70}" ] &&
+    while [ $i -lt "${WAIT_ARIADNE:-120}" ] &&
           ! grep -aq 'ariadne: all checks passed\|ariadne: FAIL\|PANIC' "$tmp/logar" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
@@ -513,7 +538,7 @@ sec_nocom2() {
 # within seconds (read from the screen, through QEMU's monitor)
 nocom2= rebooted=
 if [ -f system/ramdisk.dsk ]; then
-    MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -no-reboot -display none -serial null -monitor "unix:$tmp/mon-nc,server,nowait" &
@@ -563,7 +588,7 @@ virtio_disk= virtio_net= virtio_gui=
 if [ -f system/ramdisk.dsk ] && [ -f system/vblkd ] && [ -f tests/fat/fat16.img ]; then
     cp tests/fat/fat16.img tests/fat/run-virtio.img
     : > "$tmp/logv"
-    MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logv" \
@@ -791,7 +816,7 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
     : > "$tmp/logohci"
     cp tests/fat/fat16.img "$tmp/ohcidisk.img"
     cp tests/fat/fat16.img "$tmp/ohcistick.img"
-    DISK=$tmp/ohcidisk.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    DISK=$tmp/ohcidisk.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logohci" \
@@ -818,6 +843,48 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ohci" >/dev/null || true
     wait $qemu || true
     cat "$tmp/logohci" >> "$part"
+fi
+}
+
+sec_usbdev() {
+# A USB device made of a script (tests/usb/fakedev.py, QEMU's usb-redir),
+# borrowed from usbd by tests/usb/usbdev after a person's yes (mynos-z9hq):
+# interrupt OUT, and its reports back; on xHCI its microphone's and its
+# speaker's streams, sample by sample. The PCs: another on OHCI
+if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
+    : > "$tmp/logudev"; uhc= uds= udn=
+    case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci" ;; esac
+    cp tests/fat/fat16.img tests/fat/run-usbdev.img
+    tools/in-container.sh dev mcopy -i tests/fat/run-usbdev.img tests/usb/usbdev ::/home/user/usbdev
+    n=0
+    for c in $uhcs; do
+        n=$((n + 1)); rm -f "$tmp/udev$n"
+        python3 tests/usb/fakedev.py "$tmp/udev$n" 200 > "$tmp/udev$n.out" 2>&1 & uds="$uds $!"
+        udn="$udn $n"
+        uhc="$uhc -device $c,id=uhc$n -chardev socket,id=ur$n,path=$tmp/udev$n -device usb-redir,bus=uhc$n.0,chardev=ur$n"
+        i=0; while [ $i -lt 20 ] && [ ! -S "$tmp/udev$n" ]; do sleep 0.5; i=$((i + 1)); done
+    done
+    DISK=tests/fat/run-usbdev.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logudev" \
+           -monitor "unix:$tmp/mon-udev,server,nowait" \
+           $uhc &
+    qemu=$!
+    i=0
+    while [ $i -lt 90 ] && ! grep -aq 'mynos:/' "$tmp/logudev"; do sleep 1; i=$((i + 1)); done
+    sleep 3
+    for n in $udn; do
+        tools/type-keys.py "$tmp/mon-udev" "/home/user/usbdev $n &\n"; sleep 3
+        tools/type-keys.py "$tmp/mon-udev" "approve $n y\n"
+        i=0; while [ $i -lt 40 ] && ! grep -aq "usbdev $n: done" "$tmp/logudev"; do sleep 1; i=$((i + 1)); done
+    done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-udev" >/dev/null || true
+    wait $qemu || true
+    kill $uds 2>/dev/null || true
+    wait $uds 2>/dev/null || true
+    sed 's/^/fakedev /' "$tmp/udev1.out" >> "$tmp/logudev"
+    cat "$tmp/logudev" >> "$part"
 fi
 }
 
@@ -978,7 +1045,7 @@ if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
     fi
     : > "$tmp/logemu"
     # (NET: netd and its card, for the Game Boy's link cable over TCP)
-    DISK=$tmp/emu.img MEM=256 NET=1 tools/run-qemu.sh "$ocamlrun" \
+    DISK=$tmp/emu.img MEM=512 NET=1 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logemu" \
@@ -1081,7 +1148,7 @@ sec_reboots() {
 reboots_ok=
 if [ -f system/ramdisk.dsk ] && [ -f init/shutdown.byte ]; then
     : > "$tmp/logr"
-    MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logr" \
@@ -1115,7 +1182,7 @@ sec_jobs() {
 jobs_ok=
 if [ -f system/ramdisk.dsk ]; then
     : > "$tmp/logj"
-    MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logj" \
@@ -1181,7 +1248,7 @@ saver_ok= bgsession_ok=
 if [ -f gui/screensaver.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logsv"
     cp tests/fat/fat16.img tests/fat/run-saver.img
-    DISK=tests/fat/run-saver.img MEM=256 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/fat/run-saver.img MEM=512 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logsv" \
@@ -1274,7 +1341,7 @@ if [ -f tests/clipboard/clipfiles.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logfw"
     cp tests/fat/fat16.img tests/fat/run-files.img
     tools/in-container.sh dev sh -c "mcopy -i tests/fat/run-files.img tests/clipboard/clipfiles.byte ::/home/user/"
-    DISK=tests/fat/run-files.img MEM=256 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/fat/run-files.img MEM=512 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logfw" \
@@ -1352,7 +1419,7 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/
         tools/in-container.sh dev mcopy -i $sdisk "tests/sh/scripts/$n.sh" "::/home/user/$n.sh"
     done
     tools/in-container.sh dev mcopy -i $sdisk tests/sh/pipes.sh tests/ipc/late.byte ::/home/user/
-    MEM=256 DISK=$sdisk tools/run-qemu.sh "$ocamlrun" \
+    MEM=512 DISK=$sdisk tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logs" \
@@ -1427,9 +1494,9 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ]; then
     tools/net-peer.py files 47102 tmp/packages & filesg_pid=$!
     # (POINTER: on AArch64 a relative mouse, as the PC's PS/2 one: the
     # monitor's mouse_move moves it)
-    # (320 MB: with 256 the i386's session came down to 4 MB free, and now
-    # and then the kernel ended the largest program, 2026-12-22)
-    NET=1 DISK=$gdisk MEM=320 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    # (with 256 MB the i386's session came down to 4 MB free, and now and
+    # then the kernel ended the largest program, 2026-12-22)
+    NET=1 DISK=$gdisk MEM=512 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logg" \
@@ -1795,15 +1862,16 @@ sec_viewer() {
 # display/1's viewers (mynos-c9g3.2), a boot of its own (lane c):
 # tests/viewer opens the session and a window, reads the screen as vncd
 # does (changes, frame), injects keys and the pointer, runs screenshot;
-# its lines go to the log ("viewer: done 0 failed")
+# its lines go to the log ("viewer: done 0 failed"). It is named vncd
+# there: displayd gives the keys and the pointer to that one only
 if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logv"
     vdisk=tests/fat/run-viewer.img
     cp tests/fat/fat16.img "$vdisk"
-    tools/in-container.sh dev sh -c "mcopy -i $vdisk tests/viewer/viewer.byte ::/home/user/viewer.byte"
-    # (288 MB: the viewer holds 52 itself, and at 256 a system 2 MB larger
-    # than the day before was too much for it, on the i386, mynos-pfix)
-    DISK=$vdisk MEM=288 tools/run-qemu.sh "$ocamlrun" \
+    tools/in-container.sh dev sh -c "mcopy -i $vdisk tests/viewer/viewer.byte ::/home/user/vncd.byte"
+    # (the viewer holds 52 MB itself: at 256 a system 2 MB larger than the
+    # day before was too much for it, on the i386, mynos-pfix)
+    DISK=$vdisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logv" \
@@ -1815,7 +1883,7 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
     while [ $i -lt 60 ] && ! grep -aq 'mynos:/' "$tmp/logv" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
-    tools/type-keys.py "$tmp/mon-v2" '/home/user/viewer.byte\n'
+    tools/type-keys.py "$tmp/mon-v2" '/home/user/vncd.byte\n'
     # (120 s: its checks of the display's animations, kernels and present
     # wait for what the display does in time; 60 was passed at 64 on a
     # loaded test machine, mynos-ss2l)
@@ -1855,7 +1923,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         "$w/ipc/big.bin"
     cp tests/fat/fat16.img "$idisk"
     tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fsmap.byte tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
-    NET=1 DISK=$idisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    NET=1 DISK=$idisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logipc" \
@@ -1925,12 +1993,32 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     }
     ck 'echo s3cret-$((6 * 7)) > /etc/secrets/x; echo here > /home/user/proj/in.txt'
     # a confined read of a secret asks a person (secretsd, mynos-ewyy.7):
-    # yes, then no
-    asked 1 y sec-0 'ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?'
+    # yes; and while the question waits the others have theirs: a login
+    # by ssh, whose keys are secrets on both sides (mynos-ru0r)
+    tools/type-keys.py "$tmp/mon-ipc" '{ ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?; } &\n'
+    ipcsays 30 'approvalsd: 1: .* asks: '
+    tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ssh 127.0.0.1 echo meanwhile\n'
+    ipcsays 40 '^meanwhile$'
+    # (looked at before the answer, which would let a login held go on)
+    if tr -d '\r' < "$tmp/logipc" | grep -aqx 'meanwhile' &&
+       ! tr -d '\r' < "$tmp/logipc" | grep -aqE '(^|[$] )sec-0$'; then
+        echo "secretsd: a login while a question waits: ok" >> "$part"
+    fi
+    sleep $((3 * slow))    # (ssh, ending, may still read a key)
+    tools/type-keys.py "$tmp/mon-ipc" 'approve 1 y\n'
+    ipcsays 30 '(^|[$] )sec-0$'; sleep $((2 * slow))
+    # then no
     asked 2 n sec-1 'ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?'
     # a folder asked for from the fence, given on a yes (the guide
     # agent-fence.md, step 2)
     asked 3 y 'fence-[0-9]+' 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence.sh'
+    # an answer that is no person's (mynos-tvlq): from the fence, where the
+    # agent that asks may run approve too, refused; the question still waits
+    # for the person's, a no
+    tools/type-keys.py "$tmp/mon-ipc" '{ ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo own-$?; } &\n'
+    ipcsays 30 'approvalsd: 4: .* asks: '
+    ck 'ns -p task PROJECT=/home/user/proj approve 4 y; echo self-$?'
+    tools/type-keys.py "$tmp/mon-ipc" 'approve 4 n\n'; ipcsays 30 '(^|[$] )own-1$'
     ck 'ns -p task PROJECT=/home/user/proj cat /home/user/proj/in.txt; echo prj-$?'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/secrets/x'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/../../../etc/secrets/x'
@@ -1972,7 +2060,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     done
     # a fence and the imported disk (mynos-ma7e): a folder of it bound on
     # a yes, then fs/1 to the proxy directly: that folder only
-    asked 4 y fencenet-done 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence-net.sh'
+    asked 5 y fencenet-done 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence-net.sh'
     # every typed service a folder (svcfs, mynos-ewyy.6): mountd's; and a
     # path's resolution in a recording (mynos-ewyy.8)
     tools/type-keys.py "$tmp/mon-ipc" 'ls /svc/mount > /tmp/svc.txt; n=0; while read l; do n=$((n + 1)); done < /tmp/svc.txt; echo svc-entries-$n; cat /svc/mount/schema.json; ls -l /svc/mount; [ -d /svc/svcfs ] || echo svc-self-$((6 * 7)); echo svc-done\n'
@@ -1988,7 +2076,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
-    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|approvalsd: 4: an answer refused.*|self-[0-9]+$|own-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0 +-  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
@@ -2023,7 +2111,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/fat/fat16.img ]; then
     peer=$!
     cp tests/fat/fat16.img "$w.img"
     tools/in-container.sh dev sh -c "mcopy -i $w.img $w/nettools.byte ::/home/user/nettools.byte && mcopy -i $w.img $w/wg0.conf ::/etc/wg-test.conf && mcopy -i $w.img $w/bad.conf ::/home/user/bad.conf && mcopy -i $w.img $w/wg.key ::/etc/secrets/wg.key"
-    NET=1 DISK=$w.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    NET=1 DISK=$w.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logwg" \
@@ -2180,7 +2268,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         here a here a > "$w/plan.txt"
     printf 'AGENT_TASKS=3\nAGENT_LEND=all\nAGENT_BOARD=b/board\n' > "$w/a-board.env"
     printf 'AGENT_TASKS=3\nAGENT_LEND=all\nAGENT_BOARD=board\n' > "$w/b-board.env"
-    printf '%s\n' '/home/user/wintest.byte look c03020 10000 300' '/home/user/wintest.byte key' \
+    printf '%s\n' '/home/user/wintest.byte look c03020 10000 300' '/home/user/vncd.byte key' \
         '/home/user/wintest.byte look 20c030 1000 120' '/home/user/wintest.byte look c03020 0 120' \
         > "$w/wincheck.sh"
     printf 'a\n' > "$w/a/name"
@@ -2191,12 +2279,12 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf '10.0.9.1/24\n' > "$w/a.address"; printf '10.0.9.2/24\n' > "$w/b.address"
     for m in a b; do
         cp tests/fat/fat16.img "$w/$m.img"
-        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/etc/ipc && mcopy -i $w/$m.img $w/$m/* ::/etc/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/home/user/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/home/user/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/home/user/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/etc/address && mcopy -i $w/$m.img tests/ipc/fakellm.byte ::/home/user/fakellm.byte && mcopy -i $w/$m.img $w/llm.env ::/etc/secrets/ && mcopy -i $w/$m.img $w/agent.env ::/etc/ && mcopy -i $w/$m.img $w/plain.env $w/plan.txt ::/home/user/ && mcopy -i $w/$m.img $w/$m-board.env ::/etc/board.env"
+        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/etc/ipc && mcopy -i $w/$m.img $w/$m/* ::/etc/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/wintest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/vncd.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/home/user/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/home/user/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/home/user/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/etc/address && mcopy -i $w/$m.img tests/ipc/fakellm.byte ::/home/user/fakellm.byte && mcopy -i $w/$m.img $w/llm.env ::/etc/secrets/ && mcopy -i $w/$m.img $w/agent.env ::/etc/ && mcopy -i $w/$m.img $w/plain.env $w/plan.txt ::/home/user/ && mcopy -i $w/$m.img $w/$m-board.env ::/etc/board.env"
     done
     seg=230.0.0.1:47631
     # (512 MB on AArch64: with A's agents and recordings, 256 left the
     # virtio GPU no room for the screen once, "refused 1024x768")
-    pair_mem=256; [ "${ARCH:-i386}" = aarch64 ] && pair_mem=512
+    pair_mem=512
     qpids=
     for m in a b; do
         : > "$tmp/logipc-$m"
@@ -2421,8 +2509,8 @@ if [ -f system/ramdisk.dsk ] && [ -f vncd/vncd.byte ] && [ -f tests/keys/keys.by
     : > "$tmp/logvnc"
     ndisk=tests/fat/run-vnc.img
     cp tests/fat/fat16.img "$ndisk"
-    tools/in-container.sh dev sh -c "mcopy -i $ndisk tests/keys/keys.byte ::/home/user/keys.byte && mcopy -i $ndisk tests/vnc/cliptest.byte ::/home/user/cliptest.byte"
-    NET=1 HTTP=47595 DISK=$ndisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    tools/in-container.sh dev sh -c "mcopy -i $ndisk tests/keys/keys.byte ::/home/user/keys.byte && mcopy -i $ndisk tests/vnc/cliptest.byte ::/home/user/cliptest.byte && mcopy -i $ndisk tests/viewer/press.byte ::/home/user/press.byte && mmd -i $ndisk ::/home/user/as && mcopy -i $ndisk tests/viewer/press.byte ::/home/user/as/vncd.byte"
+    NET=1 HTTP=47595 DISK=$ndisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logvnc" \
@@ -2433,6 +2521,13 @@ if [ -f system/ramdisk.dsk ] && [ -f vncd/vncd.byte ] && [ -f tests/keys/keys.by
         sleep 1; i=$((i + 1))
     done
     tools/type-keys.py "$tmp/mon-vnc" 'vncd -a 10.0.2.2 &\n'; sleep $((3 * slow))
+    # a program that would type and click as the person: refused (mynos-ljp7)
+    tools/type-keys.py "$tmp/mon-vnc" '/home/user/press.byte\n'
+    i=0
+    while [ $i -lt $((40 * slow)) ] && ! grep -aq 'press: done' "$tmp/logvnc"; do
+        sleep 1; i=$((i + 1))
+    done
+    grep -a 'press: ' "$tmp/logvnc" >> "$part" || true
     tools/type-keys.py "$tmp/mon-vnc" 'gui\n'; sleep $((10 * slow))
     printf 'hostfwd_add n0 tcp:127.0.0.1:47593-:5900\n' | socat - "UNIX-CONNECT:$tmp/mon-vnc" >/dev/null
     sleep 1
@@ -2467,7 +2562,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     tools/net-peer.py files 47106 tmp/packages & filesg_pid=$!
     # (POINTER: on AArch64 a relative mouse, as the PC's PS/2 one: the
     # monitor's mouse_move moves it)
-    NET=1 DISK=$gdisk MEM=288 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    NET=1 DISK=$gdisk MEM=512 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logg2" \
@@ -2692,7 +2787,7 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
     # the sound card (a Sound Blaster 16, or virtio's), recorded into a WAV
     # file (mynos-7jn)
     NET=1 HTTP=$http_port DISK=$([ -f $img ] && echo $img) \
-    SOUND="wav:$wav" MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    SOUND="wav:$wav" MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null \
@@ -3227,14 +3322,14 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) timed sec_net; timed sec_seventh_a ;;
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -3308,6 +3403,8 @@ expect "abi: all checks passed"
 if [ -f tests/posix/ramdisk.dsk ]; then
     expect "posix: all checks passed (/tmp)"         # dup2, pipe, fork, locks,
     expect "posix: all checks passed (/home/user)"   # ucontext... (mynos-otuj.2)
+    expect "links: /tmp: all checks passed"          # dates, permissions, links (tests/ext2/links.c)
+    expect "links: FAT: all checks passed"
     expect "posix: fsck ok"
     expect "posix: secrets: init's llmd 7, one that became llmd 8: ok"   # exec.md, 4
 fi
@@ -3342,6 +3439,31 @@ if [ -f tests/domains/domains.byte ]; then
     expect "domains: all checks passed"
 fi
 if [ -f tests/fat/ramdisk.dsk ]; then
+    expect "ext2: 1k: 760 files and folders as they were made, ok"   # (mynos-8byl)
+    expect "ext2: 2k: 760 files and folders as they were made, ok"
+    expect "ext2: 4k: 759 files and folders as they were made, ok"
+    expect "ext2: disk: 759 files and folders as they were made, ok"   # by ata, or vblkd
+    expect "ext2: a disk of revision 0 read: ok"
+    expect "ext2: ext4 refused: ok"
+    expect "ext2: journal refused: ok"
+    expect "ext2: a USB stick at /mnt/usb0 by itself, a file read: ok"
+    expect "ext2: the stick written, and left clean: ok"
+    expect "ext2: a disk not left clean read, and not written: ok"
+    expect "ext2: posix: all checks passed"
+    expect "ext2: posix: only blocks and counts to repair: ok"
+    expect "ext2: written, e2fsck finds nothing wrong: ok"
+    expect "things read back by Linux's tools as they should be: ok"
+    expect "ext2: cuts: every disk repaired by e2fsck: ok"
+    expect "ext2: cuts: nothing lost of what was written: ok"
+    expect "ext2: cuts: only blocks and counts to repair: ok"
+    expect "ext2: links: all checks passed"                            # dates, permissions, links (mynos-8byl.3)
+    expect "ext2: links: mode, owner, dates as debugfs reads them: ok"
+    expect "ext2: links: e2fsck finds nothing wrong: ok"
+    expect "ext2: fence: 64 checks: ok"                                # a confined program does not get out by a link
+    expect "ext2: programs: ls -l, cp -r, ln and the others, in /mnt/: ok"
+    expect "ext2: programs: ls -l, cp -r, ln and the others, in /tmp: ok"
+    expect "ext2: programs: e2fsck finds nothing wrong: ok"
+    expect "0 ended, 0 without an answer: ok"                        # images broken at random
     expect "fat (fat16): all checks passed"
     expect "fat (fat32): all checks passed"
     for c in fat16:fsck-ok fat32:fsck-ok fat16:mtools-ok fat32:mtools-ok \
@@ -3520,7 +3642,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgnet does not provide display: display: not a service that a package may provide"
     expect "registry: name js is kept"                 # not for any program
     expect "kept-1"
-    expect "pkg: utils 1.6 installed (its bytecode): grep wc head tail sort uniq find du hexdump tree clip top htop"
+    expect "pkg: utils 1.7 installed (its bytecode): grep wc head tail sort uniq find du hexdump tree clip stat ln chmod top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"
@@ -3804,8 +3926,12 @@ PY
     # confined (ns -p task: an agent's task's namespace; mynos-ewyy.4)
     expect "s3cret-42"                                 # a person said yes (secretsd)
     expect "sec-0"
+    expect "secretsd: a login while a question waits: ok"
     expect "sec-1"                                     # then no
     expect "fence-0"                                   # a folder bound on a yes (agent-fence.md)
+    expect "approvalsd: 4: an answer refused, from approve, started by "   # only a person's (mynos-tvlq)
+    expect "self-1"
+    expect "own-1"                                     # the person's no, after it
     expect "Long names work."
     expect "fsdirect: home/user/docs/A long file name.txt: ok"   # the proxy: that folder (mynos-ma7e)
     expect "fsdirect: etc/ipc/hello.txt: denied"                 # and nothing else of it
@@ -3824,7 +3950,7 @@ PY
     expect "hello, ipc!"                               # an import mounted (mynos-ewyy.5)
     expect "net-ls-0"                                  # /net/self: disk and tmp
     expect "svc-entries-2"                             # /svc/mount: schema.json, list (svcfs, mynos-ewyy.6)
-    expect "0  list"                                   # a stat does not run a request (find / stuck once)
+    expect "0                -  list"                             # a stat does not run a request (find / stuck once)
     expect "svc-self-42"                               # svcfs not among its folders (it asked itself)
     expect '"mount/1"'                                 # its description, JSON
     expect "resolve /net/self/disk/etc/ipc/hello.txt: self/fatfs"   # in a recording (mynos-ewyy.8; a mark is cut at the kernel's event size)
@@ -3913,6 +4039,7 @@ PY
     expect "ipcwin: ok key"                            #   A's key reached B's program
     expect "ipcwin: ok seen 20c030"                    #   B's green square, only what changed sent
     expect "ipcwin: ok gone"                           #   closed when B's program ended
+    expect "press: done 0 failed"                      # no program types as the person
     expect "rfbtest: done 0 failed"                    # vncd, an RFB client on the host
     expect "rfbtest-ws: done 0 failed"                 # the same through httpd's WebSocket
     expect "graphics: all checks passed"
@@ -4105,6 +4232,18 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # OHCI (mynos-
     expect "ohcikeys-ok"
     expect "fatfs: fatfs-usb0 mounted at /mnt/usb0"
     expect "ohci-stick-read-0"
+fi
+if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's device, borrowed (mynos-z9hq)
+    for n in 1 ${pc:+2}; do
+        expect "usbdev $n: interrupt OUT and back: 40 of 40 ok"
+        expect "usbdev $n: done"
+    done
+    if [ -n "$pc" ]; then expect "usbdev 2: no streams: not yet on OHCI"; fi
+    expect "usbdev 1: speaker: feedback 48.000 frames a ms ok"
+    if grep -aq "^usbdev 1: microphone: .* ok" "$log"; then echo "ok    usbdev 1: the microphone's samples in a row"
+    else echo "FAIL  usbdev 1: the microphone's samples in a row"; fail=1; fi
+    if grep -aqE "^fakedev .* speaker: 48000 samples, [0-2] jumps" "$log"; then echo "ok    usbdev 1: the speaker's samples in a row"
+    else echo "FAIL  usbdev 1: the speaker's samples in a row"; fail=1; fi
 fi
 if [ -f tests/emu/emu.img ]; then
     expect "zxspectrum: zx"

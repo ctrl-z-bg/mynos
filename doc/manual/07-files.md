@@ -128,7 +128,7 @@ A short session, step by step, in `/home/user`:
   first line
   second line
   mynos:/home/user/notes$ ls -l
-        23  todo.txt
+-rw-r--r--  1      23 2026-12-24 09:30  todo.txt
   mynos:/home/user/notes$ cp todo.txt /tmp
   mynos:/home/user/notes$ mv /tmp/todo.txt /home/user/notes/copy.txt
   mynos:/home/user/notes$ rm copy.txt
@@ -136,18 +136,39 @@ A short session, step by step, in `/home/user`:
 
 | Command | What it does |
 |---|---|
-| `ls [-l] [-a] [PATH...]` | list a directory (`-l`: sizes, `dir` for a directory; `24K` for 24 kilobytes; `-a`: hidden files too, such as `.sh_history`; on the terminal, directories in blue and programs in green) |
+| `ls [-l] [-a] [PATH...]` | list a directory (`-l`: permissions, how many names, size (`dir` for a directory, `24K` for 24 kilobytes), the date of the last change (UTC), and where a symbolic link leads; `-a`: hidden files too, such as `.sh_history`; on the terminal, directories in blue and programs in green) |
 | `cat FILE...` | print files, one after the other |
-| `cp FROM TO` | copy a file; `TO` may be a directory |
+| `cp [-r] FROM TO` | copy a file; with `-r` a directory and what is in it; `TO` may be a directory |
 | `mv FROM TO` | rename or move a file; `TO` may be a directory |
 | `rm FILE...` | remove files |
 | `mkdir DIR...`, `rmdir DIR...` | make, remove directories (`rmdir`: only empty ones) |
-| `touch FILE...` | make an empty file, if it does not exist |
+| `touch [-d DATE] FILE...` | make an empty file, or give one that is there the date of now, or `DATE` (`2026-12-24 09:30`) |
 
-`cp` and `mv` take one file at a time; there is no copy of a whole
-directory. `mv` from one place to another, from `/tmp` to `/home/user`
+`cp` and `mv` take one file or directory at a time. `mv` from one place to another, from `/tmp` to `/home/user`
 for example, copies the file and removes the original, since the two
 places are two different services.
+
+**Links.** On an ext2 drive and in `/tmp` a file can have a second name,
+and a name can be a *symbolic link*, which says where to go on: `ln FILE
+NAME` and `ln -s PLACE NAME`, in the package `utils`, with `chmod` and
+`stat`. FAT, the system's disk, has neither.
+
+```
+  mynos:/tmp$ ln -s /home/user/notes n
+  mynos:/tmp$ ls -l
+lrwxrwxrwx  1      16 2026-12-24 09:31  n -> /home/user/notes
+  mynos:/tmp$ cat n/todo.txt
+```
+
+What goes through whole directories (`cp -r`, `find`, `du`, `grep -r`,
+Files when it copies or deletes) does not follow a link it meets: it copies
+or removes the link, and leaves the place it leads to. The web server does
+not follow one either.
+
+**Permissions** are kept and shown, and stop nobody: MyNOS has no users.
+FAT keeps one of them, whether a file may be written. **Dates**: ext2 and
+`/tmp` keep the last change and the last reading that a program sets; FAT
+the last change, by two seconds, and the day of the last reading.
 
 **Changing only the case of a name.** `mv Notes.txt notes.txt` on
 `/home/user` renames the file: the names are the same file to FAT, and the

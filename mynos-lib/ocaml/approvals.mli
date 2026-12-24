@@ -43,7 +43,9 @@ type _ request =
           that shows the requests as they come *)
   | Answer : int * answer * string -> unit request
       (** [(id, answer, note)]: a person's answer to question [id]; an error
-          if it is not waiting any more *)
+          if it is not waiting any more, or if the caller is not a program
+          that a person answers with ([approve], the Approvals window...),
+          started by a person's shell, the session or init *)
   | Post : string * string * string -> int request
       (** [(asker, task, action)]: a question asked without waiting: its id.
           For a program that also answers it itself (the agent window:
@@ -51,7 +53,8 @@ type _ request =
   | Result : int * float -> reply option request
       (** [(id, timeout)]: the answer to a question posted, as soon as it
           comes, or [None] after [timeout] seconds; once given, the
-          question is gone. An error for a question that is not there *)
+          question is gone. An error for a question that is not there, or
+          another program's *)
   | Withdraw : int -> unit request
       (** a question posted, taken back (its asker no longer needs it) *)
 

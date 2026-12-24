@@ -537,10 +537,29 @@ static void * buffer_thread(void * arg)
   const struct buffered * o = arg;
   short * pcm = malloc((size_t)o->frames * 4);
   int cur = 0;
+  /* how late the thread looked, while sound goes out: its longest gap
+     between two looks, in the log every 5 s when more than half a
+     buffer (a buffer's time and more: a refill missed, a buffer played
+     twice; the ASUS X501U's stutter) */
+  long last = now_ms(), window = last, gap_max = 0, buffer_ms = (long)o->frames * 1000 / RATE;
+  int missed = 0;
   if (!pcm) return NULL;
   for (;;) {
     int h;
+    long t;
     mynos_sleep(10000);
+    t = now_ms();
+    if (playing) {
+      if (t - last > gap_max) gap_max = t - last;
+      if (t - last > buffer_ms) missed++;
+    }
+    last = t;
+    if (t - window >= 5000) {
+      if (gap_max > buffer_ms / 2)
+        mynos_log("soundd: the buffers looked at late: at most %ld ms apart in the last 5 s (a buffer is %ld ms), %d buffers missed\n",
+                  gap_max, buffer_ms, missed);
+      window = t; gap_max = 0; missed = 0;
+    }
     if (o->tick) o->tick();
     h = o->current();
     if (h < 0 || h == cur) continue;

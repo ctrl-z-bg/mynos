@@ -11,7 +11,18 @@
 
 let join dir name = if dir = "/" then "/" ^ name else dir ^ "/" ^ name
 
-let is_dir path = try Sys.is_directory path with Sys_error _ -> false
+(* a symbolic link is a thing of its own, never what it leads to: a folder
+   deleted or copied with one inside leaves the other place as it is
+   (doc/decisions/ext2.md) *)
+let link path = match (Unix.lstat path).Unix.st_kind with
+  | Unix.S_LNK -> Some (Unix.readlink path)
+  | _ -> None
+  | exception Unix.Unix_error _ -> None
+
+let is_dir path = (try Sys.is_directory path with Sys_error _ -> false) && link path = None
+
+(* there, a link that leads nowhere too *)
+let exists path = Sys.file_exists path || link path <> None
 
 (* FAT knows no capitals: /home/user/A is /home/user/a, on every path
    fatfs serves (the mount table: /home, /etc, /var, /usr/local,
@@ -32,7 +43,7 @@ let within dir path =
 
 (* a name that is free in [dir]: "notes.txt", "notes 2.txt", "notes 3.txt" *)
 let free_name dir name =
-  if not (Sys.file_exists (join dir name)) then name
+  if not (exists (join dir name)) then name
   else
     let ext = Filename.extension name in
     let stem = Filename.remove_extension name in
@@ -40,7 +51,7 @@ let free_name dir name =
     let stem, ext = if stem = "" then (name, "") else (stem, ext) in
     let rec go n =
       let candidate = Printf.sprintf "%s %d%s" stem n ext in
-      if Sys.file_exists (join dir candidate) then go (n + 1) else candidate in
+      if exists (join dir candidate) then go (n + 1) else candidate in
     go 2
 
 (* ---- a job ---- *)
@@ -77,7 +88,7 @@ let refuse fmt = Printf.ksprintf (fun s -> raise (Refused s)) fmt
 
 (* the files whose names are already in [dir]: to ask about *)
 let clashes paths dir =
-  List.filter (fun p -> Filename.dirname p <> dir && Sys.file_exists (join dir (Filename.basename p))) paths
+  List.filter (fun p -> Filename.dirname p <> dir && exists (join dir (Filename.basename p))) paths
 
 (* [paths] into the folder [dir], with their names. [clash]: what becomes of
    a name that is there already. Copied where they are, they get another
@@ -87,7 +98,7 @@ let paste ~cut ~(clash : [ `Keep_both | `Replace ]) paths dir =
   let todo = List.filter_map (fun src ->
       let name = Filename.basename src in
       let here = Filename.dirname src = dir in
-      if not (Sys.file_exists src) then refuse "%s is no longer there" src;
+      if not (exists src) then refuse "%s is no longer there" src;
       if is_dir src && within src dir then refuse "the folder %s cannot go into itself" name;
       if cut && here then None
       else begin
@@ -98,9 +109,9 @@ let paste ~cut ~(clash : [ `Keep_both | `Replace ]) paths dir =
         if Hashtbl.mem targets key then refuse "two of them are called %s" name;
         Hashtbl.add targets key ();
         (* (a folder that holds the target replaced by it: lost) *)
-        if clash = `Replace && Sys.file_exists dst && within dst src then
+        if clash = `Replace && exists dst && within dst src then
           refuse "%s is inside what it would replace" name;
-        if Sys.file_exists dst && is_dir dst <> is_dir src then
+        if exists dst && is_dir dst <> is_dir src then
           refuse "%s: a folder and a file of the same name" name;
         Some (if cut then Move (src, dst) else Copy (src, dst))
       end) paths in
@@ -125,11 +136,22 @@ let temp_for dst =
   let dir = Filename.dirname dst in
   let rec go n =
     let t = join dir (Printf.sprintf "~copy%d.tmp" n) in
-    if Sys.file_exists t then go (n + 1) else t in
+    if exists t then go (n + 1) else t in
   go 1
 
+(* a link copied: another that says the same *)
+let copy_link job text src dst remove =
+  if exists dst then
+    if job.replace then Sys.remove dst else refuse "%s is already there" dst;
+  (match Unix.symlink text dst with
+   | () -> ()
+   | exception Unix.Unix_error (Unix.EPERM, _, _) -> refuse "%s is a link, and that disk has none" (Filename.basename src)
+   | exception Unix.Unix_error (e, _, _) -> refuse "%s: %s" dst (Unix.error_message e));
+  job.files <- job.files + 1;
+  if remove then Sys.remove src
+
 let start_copy job src dst remove =
-  if Sys.file_exists dst && not job.replace then refuse "%s is already there" dst;
+  if exists dst && not job.replace then refuse "%s is already there" dst;
   let ic = open_in_bin src in
   let temp = temp_for dst in
   match open_out_bin temp with
@@ -147,7 +169,7 @@ let finish job c =
     refuse "%s was not written whole" c.dst;
   (* the one it replaces steps aside, and comes back if this one cannot
      take its place (a rename onto a file: refused, or not, by the service) *)
-  let aside = if Sys.file_exists c.dst then Some (temp_for c.dst) else None in
+  let aside = if exists c.dst then Some (temp_for c.dst) else None in
   Option.iter (Sys.rename c.dst) aside;
   (match Sys.rename c.temp c.dst with
    | () -> ()
@@ -157,7 +179,7 @@ let finish job c =
   if c.remove then Sys.remove c.src
 
 let tree job src dst ~remove =
-  if not (Sys.file_exists dst) then Sys.mkdir dst 0o755;
+  if not (exists dst) then Sys.mkdir dst 0o755;
   let inside = List.map (fun n ->
       if remove then Move (join src n, join dst n) else Copy (join src n, join dst n)) (children src) in
   job.todo <- inside @ (if remove then [ Remove_dir src ] else []) @ job.todo
@@ -167,11 +189,14 @@ let act job = function
     let remove = match a with Move _ -> true | _ -> false in
     job.current <- src;
     let renamed =
-      remove && not (Sys.file_exists dst)
+      remove && not (exists dst)
       && (match Sys.rename src dst with () -> true | exception Sys_error _ -> false) in
     if renamed then job.files <- job.files + 1
     else if is_dir src then tree job src dst ~remove
-    else job.todo <- start_copy job src dst remove :: job.todo
+    else begin match link src with
+      | Some text -> copy_link job text src dst remove
+      | None -> job.todo <- start_copy job src dst remove :: job.todo
+    end
   | Chunk c ->
     (match input c.ic buffer 0 chunk with
      | 0 -> finish job c

@@ -9,7 +9,7 @@
 #
 # Usage: tools/make-iso.sh [OUT]   (default: tmp/mynos.iso; the disk:
 #                                   OUT without .iso, then -disk.img)
-#   qemu-system-i386 -boot d -cdrom tmp/mynos.iso -m 256 \
+#   qemu-system-i386 -boot d -cdrom tmp/mynos.iso -m 512 \
 #     -drive file=tmp/mynos-disk.img,format=raw,if=ide,index=0 \
 #     -netdev user,id=n0 -device ne2k_isa,netdev=n0,iobase=0x300,irq=9
 #   (-boot d: the BIOS would try the disk first, which is not bootable)

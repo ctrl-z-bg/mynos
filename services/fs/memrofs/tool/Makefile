@@ -18,20 +18,22 @@
 
 .PHONY  : all clean
 
-# createDisk runs on the build host, not on MyNOS
+# createDisk runs on the build host, not on MyNOS. (Static: the i386's too in
+# the test container, which has the libraries of 64 bits only)
 CC = gcc
 
 SRC     =       $(wildcard *.c)
 OFILES  =       $(SRC:%.c=%.o)
 
 CFLAGS = -O2 -I../../../../mynos-lib/include -I..
-LDFLAGS =
+LDFLAGS = -static
 
 DEPEND = Makefile.depend
 
 all: createDisk
 
-createDisk: $(OFILES)
+# (Makefile: linked again when how it is linked changes)
+createDisk: $(OFILES) Makefile
 	$(CC) $(OFILES) -o createDisk $(LDFLAGS)
 
 

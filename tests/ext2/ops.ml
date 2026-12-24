@@ -1,0 +1,376 @@
+(* The ext2 writer's test (mynos-8byl.2): init.byte of its boots.
+     posix DRIVER DEVICE   tests/posix on the machine's disk
+     write SEED OPERATIONS DRIVER DEVICE  operations at random on the machine's
+        disk, with a model of them in memory; then what the model has, one
+        line each, for the host to compare with what Linux's tools find
+     cuts SEED OPERATIONS DRIVER DEVICE   the file system on an image in
+        memory (/img/work), each write to it put down on the machine's disk,
+        in order (a sector: "WRITE lba sectors", then the data), and between
+        them what must be there from then on ("SAFE path size md5", "GONE
+        path"): the host makes the disk as it was after any of them *)
+
+let say fmt = Printf.printf (fmt ^^ "\n%!")
+let rec wait_for f n = f () || n > 0 && (Mynos.sleep 0.05; wait_for f (n - 1))
+let service n () = match Mynos.lookup n with _ -> true | exception Mynos.Error _ -> false
+let ocamlrun ?(io = false) a = Mynos.spawn ~io "ocamlrun" (Array.of_list ("ocamlrun" :: a))
+
+(* ---- the model: each path, a file's bytes or a folder ---- *)
+
+type thing = File of Bytes.t ref | Dir | Link of string     (* (a ref: one for all the names of a file) *)
+let model : (string, thing) Hashtbl.t = Hashtbl.create 256
+let top = ref ""
+let real p = !top ^ "/" ^ p
+let bad = ref 0
+let fail fmt = Printf.ksprintf (fun s -> incr bad; if !bad < 20 then say "ops: FAIL %s" s) fmt
+
+let paths want = Hashtbl.fold (fun p t l -> if want t then p :: l else l) model [] |> List.sort compare |> Array.of_list
+let is_file = function File _ -> true | Dir | Link _ -> false
+let names r = Hashtbl.fold (fun p t l -> match t with File x when x == r -> p :: l | _ -> l) model []
+let below d p = String.starts_with ~prefix:(d ^ "/") p
+let parent p = match String.rindex_opt p '/' with Some i -> String.sub p 0 i | None -> ""
+
+let read p = In_channel.with_open_bin (real p) In_channel.input_all
+let same p b = match read p with
+  | s -> if s <> Bytes.to_string b then fail "%s: %d bytes, not the %d written, or others" p (String.length s) (Bytes.length b)
+  | exception Sys_error e -> fail "%s" e
+
+(* one operation. told: what is so once it is done (cuts) *)
+let step rnd ~told =
+  let int = Random.State.int rnd in
+  let pick a = a.(int (Array.length a)) in
+  let bytes n = Bytes.init n (let s = int 1000 in fun i -> Char.unsafe_chr ((i * 7 + s + i lsr 8) land 255)) in
+  let folder () = let d = paths (fun t -> t = Dir) in if Array.length d = 0 || int 3 = 0 then "" else pick d in
+  let name () = (if int 12 = 0 then String.make (60 + int 190) 'n' else "") ^ Printf.sprintf "%c%d" (Char.chr (97 + int 26)) (int 400) in
+  let place () = let d = folder () in if d = "" then name () else d ^ "/" ^ name () in
+  let size () = match int 10 with 0 -> 0 | 1 | 2 | 3 -> int 300 | 4 | 5 | 6 -> int 9000 | 7 | 8 -> int 60000 | _ -> int 400000 in
+  let files () = paths is_file in
+  let some_file f = let a = files () in if Array.length a > 0 then f (pick a) in
+  let update p f =
+    let r = match Hashtbl.find model p with File r -> r | Dir | Link _ -> assert false in
+    let old = !r in
+    let fd = Unix.openfile (real p) [ Unix.O_RDWR ] 0 in
+    let b = f fd old in
+    Unix.close fd;
+    r := b;
+    List.iter told (names r) in
+  let write_all fd b = let n = Bytes.length b in
+    let rec go o = if o < n then go (o + Unix.write fd b o (n - o)) in go 0 in
+  match int 24 with
+  | 0 | 1 | 2 | 3 | 4 | 5 ->
+    let p = place () in
+    (match Hashtbl.find_opt model p with
+     | Some (Dir | Link _) -> ()
+     | was ->
+       let b = bytes (size ()) in
+       Out_channel.with_open_bin (real p) (fun oc -> Out_channel.output_bytes oc b);
+       (match was with
+        | Some (File r) -> r := b; List.iter told (names r)
+        | _ -> Hashtbl.replace model p (File (ref b)); told p))
+  | 6 | 7 | 8 -> some_file (fun p -> update p (fun fd old ->           (* somewhere in it, or past its end *)
+      let b = bytes (1 + int 20000) in
+      let at = int (Bytes.length old + 1 + (if int 4 = 0 then 200000 else 0)) in
+      ignore (Unix.lseek fd at Unix.SEEK_SET);
+      write_all fd b;
+      let n = max (Bytes.length old) (at + Bytes.length b) in
+      let r = Bytes.make n '\000' in
+      Bytes.blit old 0 r 0 (Bytes.length old); Bytes.blit b 0 r at (Bytes.length b); r))
+  | 9 | 10 -> some_file (fun p -> update p (fun fd old ->
+      let b = bytes (1 + int 5000) in
+      ignore (Unix.lseek fd 0 Unix.SEEK_END); write_all fd b; Bytes.cat old b))
+  | 11 | 12 -> some_file (fun p -> update p (fun fd old ->
+      let n = if int 5 = 0 then Bytes.length old + int 100000 else int (Bytes.length old + 1) in
+      Unix.ftruncate fd n;
+      let r = Bytes.make n '\000' in Bytes.blit old 0 r 0 (min n (Bytes.length old)); r))
+  | 13 | 14 | 15 ->
+    let a = paths (fun t -> t <> Dir) in
+    if Array.length a > 0 then (let p = pick a in Sys.remove (real p); Hashtbl.remove model p; told p)
+  | 20 ->                                      (* a symbolic link: its text in the inode, or in a block *)
+    let p = place () in
+    if not (Hashtbl.mem model p) then begin
+      let text = if int 2 = 0 then name () else String.make (50 + int 20) 't' ^ "/../" ^ name () in
+      Unix.symlink text (real p); Hashtbl.replace model p (Link text); told p
+    end
+  | 21 -> some_file (fun p ->                  (* a second name *)
+      let q = place () in
+      if not (Hashtbl.mem model q) then (Unix.link (real p) (real q); Hashtbl.replace model q (Hashtbl.find model p); told q))
+  | 22 -> some_file (fun p -> Unix.chmod (real p) (int 0o1000); Unix.utimes (real p) 1e9 1.1e9)
+  | 16 ->
+    let p = place () in
+    if not (Hashtbl.mem model p) then (Sys.mkdir (real p) 0o755; Hashtbl.replace model p Dir; told p)
+  | 17 ->
+    let d = paths (fun t -> t = Dir) in
+    if Array.length d > 0 then begin
+      let p = pick d in
+      let empty = Hashtbl.fold (fun q _ e -> e && not (below p q)) model true in
+      match Sys.rmdir (real p) with
+      | () -> if empty then (Hashtbl.remove model p; told p) else fail "%s: removed, and it was not empty" p
+      | exception Sys_error e -> if empty then fail "rmdir %s: %s" p e
+    end
+  | _ ->                                    (* renamed, over another file sometimes *)
+    let a = paths (fun _ -> true) in
+    if Array.length a > 0 then begin
+      let p = pick a in
+      let q = if int 3 = 0 && Array.length (files ()) > 0 then pick (files ()) else place () in
+      let t = Hashtbl.find model p in
+      let there = Hashtbl.find_opt model q in
+      let may = q <> p && not (below p q) && (match there with None -> true | Some Dir -> false | Some _ -> t <> Dir) in
+      let one = match t, there with File a, Some (File b) -> a == b | _ -> false in   (* two names of one file: both stay *)
+      match Sys.rename (real p) (real q) with
+      | () ->
+        if not may && q <> p then fail "rename %s %s: done, and it could not be" p q
+        else if q <> p && not one then begin
+          Hashtbl.remove model p; Hashtbl.replace model q t;
+          let inside = Hashtbl.fold (fun x t l -> if below p x then (x, t) :: l else l) model [] in
+          List.iter (fun (x, t) ->
+              let y = q ^ String.sub x (String.length p) (String.length x - String.length p) in
+              Hashtbl.remove model x; Hashtbl.replace model y t) inside;
+          told p; told q; List.iter (fun (x, _) -> told x; told (q ^ String.sub x (String.length p) (String.length x - String.length p))) inside
+        end
+      | exception Sys_error e -> if may then fail "rename %s %s: %s" p q e
+    end
+
+(* everything under the mount point, as the model has it *)
+let compare_all () =
+  let seen = ref 0 in
+  let rec walk rel =
+    Array.iter (fun n ->
+        let p = if rel = "" then n else rel ^ "/" ^ n in
+        if p <> "lost+found" then begin
+          incr seen;
+          let st = Unix.lstat (real p) in
+          match Hashtbl.find_opt model p, st.Unix.st_kind with
+          | Some Dir, Unix.S_DIR -> walk p
+          | Some (File r), Unix.S_REG ->
+            same p !r;
+            if st.Unix.st_nlink <> List.length (names r) then fail "%s: %d names, not %d" p st.Unix.st_nlink (List.length (names r))
+          | Some (Link text), Unix.S_LNK -> if Unix.readlink (real p) <> text then fail "%s: a link that says something else" p
+          | Some _, _ -> fail "%s: a file for a folder, or the other way" p
+          | None, _ -> fail "%s: there, and it should not be" p
+        end) (Sys.readdir (if rel = "" then !top else real rel)) in
+  walk "";
+  if !seen <> Hashtbl.length model then fail "%d things there, %d in the model" !seen (Hashtbl.length model)
+
+(* what a program can do to a file that is open: removed, replaced, held *)
+let open_ones () =
+  let p = "open one" in
+  Out_channel.with_open_bin (real p) (fun oc -> output_string oc (String.make 50000 'o'));
+  let ic = open_in_bin (real p) in
+  Sys.remove (real p);
+  let t = Sys.file_exists (real p) in
+  Out_channel.with_open_bin (real "another") (fun oc -> output_string oc (String.make 60000 'a'));
+  if t || really_input_string ic 50000 <> String.make 50000 'o' then fail "a file removed while open: not itself any more";
+  close_in ic;
+  let ic = open_in_bin (real "another") in
+  Out_channel.with_open_bin (real "new") (fun oc -> output_string oc "new");
+  Sys.rename (real "new") (real "another");
+  if really_input_string ic 60000 <> String.make 60000 'a' then fail "a file replaced while open: not itself any more";
+  close_in ic;
+  if read "another" <> "new" then fail "a file put in another's place: not there";
+  Sys.remove (real "another")
+
+(* the disk filled: the error, what was written before it, and room again once
+   the file is gone *)
+let full () =
+  let p = real "all of it" in
+  let fd = Unix.openfile p [ Unix.O_WRONLY; Unix.O_CREAT ] 0o600 in
+  let b = Bytes.make 16384 'f' and n = ref 0 in
+  (match while true do n := !n + Unix.single_write fd b 0 16384 done with
+   | () -> ()
+   | exception Unix.Unix_error (Unix.ENOSPC, _, _) -> ()
+   | exception e -> fail "a full disk: %s" (Printexc.to_string e));
+  (match Sys.mkdir (real "no room") 0o755 with
+   | () -> fail "a folder made on a full disk"
+   | exception Sys_error _ -> ());
+  if (Unix.fstat fd).Unix.st_size <> !n then fail "a full disk: %d bytes in the file, %d were written" (Unix.fstat fd).Unix.st_size !n;
+  Unix.close fd;
+  Sys.remove p;
+  Sys.mkdir (real "room") 0o755;
+  Sys.rmdir (real "room");
+  !n
+
+let start name =
+  let pid = ocamlrun [ "ext2fs.byte"; name ] in
+  let mounted () = match Mount.call Mount.List with
+    | l -> List.exists (fun (e : Mount.entry) -> e.path = "/mnt/" ^ name || e.path = "mnt/" ^ name) l | exception _ -> false in
+  ignore (wait_for mounted 200);
+  top := "/mnt/" ^ name;
+  pid
+
+let driver d dev =
+  (match d with "ata" -> ignore (ocamlrun ~io:true [ "ata.byte" ]) | d -> ignore (Mynos.spawn ~io:true d [| d |]));
+  ignore (wait_for (service dev) 200)
+
+(* the confined program: top's folder in is at p, ro at r, read only
+   (etc/profiles/fence); all else of the service is out of its reach, by any
+   name and any road, links it finds or makes among them *)
+let fenced top p r service =
+  ignore (Mount.call (Mount.Confine ("fence", [])));
+  let check what ok = say "ops: fence: %s: %s: %s" top what (if ok then "ok" else "FAIL") in
+  let no f = match f () with _ -> false | exception (Unix.Unix_error _ | Sys_error _ | Failure _ | Ipc.Remote_error _) -> true in
+  let refused f = match f () with
+    | _ -> false
+    | exception Ipc.Remote_error (_, m) -> List.mem (Fs.error_of m) [ Fs.denied; Fs.read_only; Fs.link ] in
+  let read f = In_channel.with_open_bin f In_channel.input_all in
+  let write f = Unix.close (Unix.openfile f [ Unix.O_WRONLY; Unix.O_CREAT ] 0o644) in
+  check "its own file, by a link" (read (p ^ "/good") = "mine");
+  List.iter (fun l -> check ("not read by the link " ^ l) (no (fun () -> read (p ^ l)))) [ "/l"; "/abs"; "/ld/secret" ];
+  List.iter (fun l -> check ("nothing made by the link " ^ l) (no (fun () -> write (p ^ l)))) [ "/ld/new"; "/abs"; "/ld/secret" ];
+  Unix.symlink (top ^ "/out/secret") (p ^ "/own");
+  check "a link it made" (no (fun () -> read (p ^ "/own")) && no (fun () -> read (top ^ "/out/secret")));
+  let c = Fs.connect service in
+  let ask what r = check ("asked of the service: " ^ what) (refused (fun () -> ignore (Fs.call c r))) in
+  ask "open by a link" (Fs.Open ("in/l", 0));
+  ask "open by a folder's" (Fs.Open ("in/ld/secret", 0));
+  ask "open" (Fs.Open ("out/secret", 0));
+  ask "open by .." (Fs.Open ("in/../out/secret", 0));
+  ask "create by a folder's" (Fs.Open ("in/ld/new", Fs.(o_write lor o_creat)));
+  ask "stat" (Fs.Stat ("out/secret", true));
+  ask "stat by a link" (Fs.Stat ("in/l", true));
+  ask "readlink" (Fs.Readlink "out/secret");
+  ask "a second name of it" (Fs.Link ("out/secret", "in/stolen"));
+  ask "a second name of what it only reads" (Fs.Link ("ro/shown", "in/stolen"));
+  ask "a name there" (Fs.Link ("in/mine", "out/mine"));
+  ask "a link there" (Fs.Symlink ("x", "out/x"));
+  ask "set" (Fs.Set ((-1, "out/secret", true), { Fs.no_change with Fs.to_mode = 0 }));
+  ask "set of what it only reads" (Fs.Set ((-1, "ro/shown", true), { Fs.no_change with Fs.to_mode = 0 }));
+  let fd = Fs.call c (Fs.Open ("ro/shown", 0)) in
+  ask "set of what it only reads, open" (Fs.Set ((fd, "", true), { Fs.no_change with Fs.to_mode = 0; to_mtime = 5. }));
+  check "chmod, utimes of what it only reads" (no (fun () -> Unix.chmod (r ^ "/shown") 0) && no (fun () -> Unix.utimes (r ^ "/shown") 5. 5.));
+  let pc = let module P = Ipc.Make (Pager.Protocol) in
+    let c = P.connect "pager" in fun mode path -> ignore (P.call c (Pager.Map_at ((path, 0, 4096), (mode, false, 0)))) in
+  check "mapped: its own file, by a link" (match pc Pager.Read_only (top ^ "/in/good") with () -> true | exception _ -> false);
+  List.iter (fun l ->
+      check ("not mapped: " ^ l) (no (fun () -> pc Pager.Read_only (top ^ l)) && no (fun () -> pc Pager.Shared (top ^ l))))
+    [ "/out/secret"; "/in/l"; "/in/abs"; "/in/ld/secret"; "/in/own" ];
+  check "mapped to read, not to write, by a link" (match pc Pager.Read_only (top ^ "/in/shown") with
+      | () -> no (fun () -> pc Pager.Shared (top ^ "/in/shown")) | exception _ -> false)
+
+let () =
+  match Array.to_list Sys.argv with
+  | [ _; "fenced"; top; p; r; service ] ->
+    (try fenced top p r service with e -> say "ops: fence: %s: FAIL %s" top (Printexc.to_string e));
+    exit 0
+  | _ -> ()
+
+let () =
+  ignore (Mynos.spawn ~ns:true "mountd" [| "mountd" |]);
+  ignore (wait_for (service "mount") 100);
+  ignore (ocamlrun [ "tmpfs.byte" ]);
+  let t0 = Mynos.uptime () in
+  (match String.split_on_char ' ' (String.trim (In_channel.with_open_text "/plan" In_channel.input_all)) with
+   | [ "write"; seed; n; d; dev ] ->
+     driver d dev;
+     ignore (start dev);
+     let rnd = Random.State.make [| int_of_string seed |] in
+     (try
+        for i = 1 to int_of_string n do
+          step rnd ~told:ignore;
+          if i mod 400 = 0 then compare_all ()
+        done;
+        open_ones ();
+        let n = full () in
+        say "ops: the disk filled with %d KB more, and room again" (n / 1024);
+        compare_all ()
+      with e -> fail "%s" (Printexc.to_string e));
+     Mynos.sleep 4.;                              (* the disk says that it is clean *)
+     Hashtbl.iter (fun p t -> match t with
+         | Dir -> say "model: D %s" p
+         | Link text -> say "model: L %s %s" p text
+        | File { contents = b } -> say "model: F %s %d %s" p (Bytes.length b) (Digest.to_hex (Digest.bytes b))) model;
+     say "ops: %d operations, %d things left, in %.1f s: %s" (int_of_string n) (Hashtbl.length model) (Mynos.uptime () -. t0)
+       (if !bad = 0 then "ok" else "FAIL")
+   | [ "cuts"; seed; n; d; dev ] ->
+     driver d dev;
+     let log = Block.connect ~service:dev () in
+     let at = ref 0 and lock = Mutex.create () in
+     let sectors s = let n = (String.length s + 511) / 512 * 512 in s ^ String.make (n - String.length s) '\000' in
+     let put s = Mutex.protect lock (fun () -> Block.write log !at s; at := !at + String.length s / 512) in
+     let image = Bytes.of_string (In_channel.with_open_bin "/img/work" In_channel.input_all) in
+     ignore (Thread.create (fun () ->
+         Block.serve "work0" { Block.handle = fun (type a) _ (r : a Block.request) : a ->
+             match r with
+             | Block.Info -> Bytes.length image / 512
+             | Block.Read (lba, n) -> Bytes.sub_string image (lba * 512) (n * 512)
+             | Block.Write (lba, s) ->
+               Bytes.blit_string s 0 image (lba * 512) (String.length s);
+               put (sectors (Printf.sprintf "WRITE %d %d\n" lba (String.length s / 512)) ^ s)
+             | Block.Flush -> () }) ());
+     ignore (wait_for (service "work0") 100);
+     ignore (start "work0");
+     let rnd = Random.State.make [| int_of_string seed |] in
+     let changed = Hashtbl.create 16 in
+     (try
+        for i = 1 to int_of_string n do
+          (* (what an operation touches is promised no more until it is told) *)
+          let touched = ref [] in
+          put (sectors (Printf.sprintf "BEGIN %d\n" i));
+          step rnd ~told:(fun p -> touched := p :: !touched);
+          List.iter (fun p -> Hashtbl.replace changed p ()) !touched;
+          put (sectors (Printf.sprintf "END %d\n" i));
+          List.iter (fun p -> put (sectors (Printf.sprintf "TOUCH %d %s\n" i p))) !touched;
+          (* what a program that asks for it has: on the disk now *)
+          if i mod 5 = 0 then begin
+            let fd = Unix.openfile (real "sync") [ Unix.O_WRONLY; Unix.O_CREAT ] 0o600 in
+            Unix.fsync fd; Unix.close fd;
+            Hashtbl.iter (fun p () -> put (sectors (match Hashtbl.find_opt model p with
+                | Some (File { contents = b }) -> Printf.sprintf "SAFE %d %s %s\n" (Bytes.length b) (Digest.to_hex (Digest.bytes b)) p
+                | Some (Link text) -> Printf.sprintf "SAFE link %s %s\n" text p
+                | Some Dir -> Printf.sprintf "SAFE dir - %s\n" p
+                | None -> Printf.sprintf "GONE - - %s\n" p))) changed;
+            Hashtbl.reset changed
+          end
+        done
+      with e -> fail "%s" (Printexc.to_string e));
+     put (sectors "THE END\n");
+     Mynos.sleep 1.;
+     say "ops: %d operations, %d KB of writes put down, in %.1f s: %s" (int_of_string n) (!at / 2) (Mynos.uptime () -. t0)
+       (if !bad = 0 then "ok" else "FAIL")
+   | [ "posix"; d; dev ] ->                       (* tests/posix's program there *)
+     driver d dev;
+     ignore (ocamlrun ~io:true [ "pagerd.byte" ]);
+     ignore (wait_for (service "pager") 200);
+     ignore (start dev);
+     let how = Mynos.wait (Mynos.spawn "posix" [| "posix"; !top |]) in
+     Mynos.sleep 4.;
+     say "ops: tests/posix there, 0 operations of ours: %s" (if how = Mynos.Exited 0 then "ok" else "FAIL")
+   | [ "links"; d; dev ] ->                       (* links.c there, then on /tmp *)
+    driver d dev;
+    ignore (start dev);
+    let how = Mynos.wait (Mynos.spawn "links" [| "links"; !top; "/tmp" |]) in
+    Mynos.sleep 4.;
+    say "ops: links there, 0 operations of ours: %s" (if how = Mynos.Exited 0 then "ok" else "FAIL")
+  | [ "programs"; d; dev ] ->                    (* the shell's and utils's commands (programs.sh) *)
+    driver d dev;
+    ignore (start dev);
+    List.iter (fun top ->
+        Sys.chdir top;
+        say "programs: in %s" top;
+        ignore (Mynos.wait (ocamlrun [ "/bin/sh.byte"; "/programs.sh" ]))) [ !top; "/tmp" ];
+    Mynos.sleep 4.
+  | [ "fence"; d; dev ] ->                       (* a confined program, and links *)
+    driver d dev;
+    ignore (ocamlrun ~io:true [ "pagerd.byte" ]);
+    ignore (wait_for (service "pager") 200);
+    ignore (start dev);
+    let disk = !top in
+    let make f s = Out_channel.with_open_bin f (fun oc -> output_string oc s) in
+    List.iter (fun top ->                        (* the disk, and /tmp *)
+        List.iter (fun d -> Unix.mkdir (top ^ d) 0o755) [ "/in"; "/out"; "/ro" ];
+        make (top ^ "/out/secret") "secret"; make (top ^ "/in/mine") "mine"; make (top ^ "/ro/shown") "shown";
+        Unix.symlink "mine" (top ^ "/in/good");
+        Unix.symlink "../out/secret" (top ^ "/in/l");
+        Unix.symlink "../out" (top ^ "/in/ld");
+        Unix.symlink (top ^ "/out/secret") (top ^ "/in/abs");
+        Unix.symlink "../ro/shown" (top ^ "/in/shown")) [ disk; "/tmp" ];
+    ignore (Mynos.wait (ocamlrun [ "init.byte"; "fenced"; disk; "/p"; "/r"; "ext2-" ^ dev ]));
+    ignore (Mynos.wait (ocamlrun [ "init.byte"; "fenced"; "/tmp"; "/q"; "/s"; "tmpfs" ]));
+    List.iter (fun top ->
+        let read f = In_channel.with_open_bin (top ^ f) In_channel.input_all in
+        let dir f = List.sort compare (Array.to_list (Sys.readdir (top ^ f))) in
+        let st = Unix.stat (top ^ "/ro/shown") in
+        say "ops: fence: %s: nothing outside changed: %s" top
+          (if read "/out/secret" = "secret" && dir "/out" = [ "secret" ] && dir "/ro" = [ "shown" ] && read "/ro/shown" = "shown"
+              && st.Unix.st_perm = 0o644 && st.Unix.st_mtime > 1e9 && (Unix.stat (top ^ "/out/secret")).Unix.st_nlink = 1 then "ok" else "FAIL"))
+      [ disk; "/tmp" ]
+  | _ -> say "ops: FAIL no such plan");
+  say "ops: ended"

@@ -51,6 +51,7 @@
 #   tests/vlayer/vlayer              a video layer's path (display/1, mynos-lm9z.11)
 #   tests/sound/ringtest             a stream through a ring shared with soundd
 #   tests/camera/testcam             a test camera (camera/1), a package's service
+#   tests/usb/usbdev                 a device of a script (fakedev.py), borrowed (usb/1)
 #   tests/stress/stress, ramdisk.dsk kernel stress test
 #   tests/pkgnative/pkghello         the native package of pkg's tests
 #                                    (tmp/packages: index-1.0.json, its
@@ -98,6 +99,7 @@ make -C tests/stdio
 make -C tests/vlayer
 make -C tests/sound
 make -C tests/camera
+make -C tests/usb
 make -C tests/stress
 make -C mynos-lib/ocaml
 make -C tests/mounts
@@ -115,11 +117,13 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma -o keys.byte keys.ml)
 (cd tests/viewer && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma caps.cmo display_buffers.cmo -o viewer.byte viewer.ml)
+(cd tests/viewer && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o press.byte press.ml)
 (cd tests/hwround && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma caps.cmo display_buffers.cmo -o hwround.byte hwround.ml)
 (cd tests/clipboard && cp ../../services/clipboard/store.ml ../../gui/fileops.ml . &&
    ocamlc -use-prims ../../mynos-runtime/primitives \
-   -I ../../mynos-lib/ocaml mynos.cma -o clipfiles.byte store.ml fileops.ml cliptest.ml &&
+   -I ../../mynos-lib/ocaml -I +unix -noautolink mynos.cma unix.cma -o clipfiles.byte store.ml fileops.ml cliptest.ml &&
    rm -f store.ml fileops.ml)
 (cd tests/vnc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o cliptest.byte cliptest.ml)
@@ -156,12 +160,14 @@ make -C services/pager
 make -C tests/libs
 make -C services/ata
 make -C services/fatfs
+make -C services/ext2
 make -C services/secrets
 make -C services/svcfs
 make -C services/logd
 make -C services/virtio
 make -C tests/storage
 make -C tests/fat
+make -C tests/ext2
 make -C tests/emu
 make -C services/net
 make -C httpd
@@ -207,6 +213,7 @@ make -C services/ucdc
 make -C services/iwm
 make -C services/ath
 make -C services/ath5k
+make -C services/rt2860
 make -C services/wifi
 make -C services/vc
 make -C gui

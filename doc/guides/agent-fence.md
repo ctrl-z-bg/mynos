@@ -118,6 +118,7 @@ this guide stops working, the suite says so.
 |---|---|
 | `bind` waits for ever | nobody answered: `approve` lists what waits; without approvalsd running, it is refused at once |
 | `denied: not allowed (approvals)` | the answer was no |
+| `denied: only a person answers` | `approve` was run by a program, inside the fence too: run it in a shell of yours, the Approvals window |
 | `not_found: no such profile` | the profile is not in `/etc/profiles` (the RAM disk's) |
 | `umount /etc/...` refused inside: `hidden by the namespace's profile` | a fence's hiding stays |
 | a program outside the fence gets `denied` on `/etc/secrets/...` | `secretsd`'s rules do not name it: `/etc/secrets/rules`, or run it from your shell |

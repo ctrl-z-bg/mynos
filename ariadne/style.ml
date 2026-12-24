@@ -2952,9 +2952,65 @@ let build_index ?(pseudo = false) ?into ~width ~height sheets =
                 | I_attr a -> add ix.by_attr a r) ks end) sh.rules) sheets;
   ix
 
+(* a table of styles shared with the one it was made from: its own
+   entries, those it took away (gone), and the rest its base's, a table
+   no one changes once shared. A restyle of a few elements made the next
+   styles' table a copy of the last one's, all of it: Gmail's Compose,
+   its ~4,000 entries copied at each of ~100 restyles, 0.07-0.26 s of its
+   0.8-1.0 s of restyling on a Pi 400 (mynos-y66b). The next one takes
+   this one's own and gone entries, while few; else all of it, once *)
+module Shared = struct
+  module H = Hashtbl
+  type ('k, 'v) t = { own : ('k, 'v) H.t; base : ('k, 'v) H.t; gone : ('k, unit) H.t; mutable n : int }
+  let create n = { own = H.create n; base = H.create 1; gone = H.create 1; n = 0 }
+  let find_opt t k = match H.find_opt t.own k with
+    | Some _ as r -> r
+    | None ->
+      if H.length t.base = 0 || (H.length t.gone > 0 && H.mem t.gone k) then None
+      else H.find_opt t.base k
+  let mem t k =
+    H.mem t.own k || (H.length t.base > 0 && not (H.length t.gone > 0 && H.mem t.gone k) && H.mem t.base k)
+  let replace t k v = match find_opt t k with
+    | Some w when w == v -> ()
+    | w ->
+      (match w with None -> t.n <- t.n + 1 | Some _ -> ());
+      H.replace t.own k v;
+      if H.length t.gone > 0 then H.remove t.gone k
+  let remove t k =
+    if mem t k then begin
+      t.n <- t.n - 1;
+      H.remove t.own k;
+      if H.length t.base > 0 && H.mem t.base k then H.replace t.gone k ()
+    end
+  let length t = t.n
+  let iter f t =
+    H.iter f t.own;
+    if H.length t.base > 0 then
+      H.iter (fun k v -> if not (H.mem t.own k || (H.length t.gone > 0 && H.mem t.gone k)) then f k v) t.base
+  (* the next styles' table, at first these entries: this one's own the
+     base (no one changes it after its restyle), or its own and gone
+     copied over the same base, or all of it in a new base when those
+     are an eighth of it (each copy the changes since the base, the whole
+     once in a while) *)
+  let derive t =
+    if H.length t.base = 0 then { own = H.create 64; base = t.own; gone = H.create 8; n = t.n }
+    else if H.length t.own + H.length t.gone <= max 256 (H.length t.base / 8) then
+      { own = H.copy t.own; base = t.base; gone = H.copy t.gone; n = t.n }
+    else begin
+      let all = H.create (t.n + 64) in
+      iter (H.replace all) t;
+      { own = H.create 64; base = all; gone = H.create 8; n = t.n }
+    end
+end
+module ST = Shared
+module SP = Shared
+
 type styles = {
-  table : (int, t) Hashtbl.t;
-  pseudos : (int * string, t * string) Hashtbl.t;    (* an element's ::before, ::after: style, text *)
+  table : (int, t) ST.t;
+  pseudos : (int * string, t * string) SP.t;                        (* an element's ::before, ::after: style, text *)
+  (* ::before's and ::after's boxes' styles a layout put (Layout.generated_node),
+     before the table: these styles' own, the table shared with others *)
+  boxes : (int, t) Hashtbl.t;
   root : t;
   stamp : int;                                        (* Dom.mutations when computed *)
   gen : int;                                          (* its own number, one no other styles have *)
@@ -2982,10 +3038,35 @@ let touched_since (st : styles) gen =
   | Some (g, l) when g = gen -> Some l
   | _ -> List.assoc_opt gen st.touched_back
 
-let get st (n : Dom.node) = Hashtbl.find_opt st.table n.id
+(* (the layout's most frequent call: its steps written out. A generated
+   box's id is below 0) *)
+let get_id st id =
+  if id < 0 && Hashtbl.length st.boxes > 0 && Hashtbl.mem st.boxes id then Hashtbl.find_opt st.boxes id
+  else
+    let t = st.table in
+    match Hashtbl.find_opt t.ST.own id with
+    | Some _ as r -> r
+    | None ->
+      if Hashtbl.length t.ST.base = 0 || (Hashtbl.length t.ST.gone > 0 && Hashtbl.mem t.ST.gone id) then None
+      else Hashtbl.find_opt t.ST.base id
+let get st (n : Dom.node) =
+  let id = n.id in
+  if id < 0 && Hashtbl.length st.boxes > 0 && Hashtbl.mem st.boxes id then Hashtbl.find_opt st.boxes id
+  else
+    let t = st.table in
+    match Hashtbl.find_opt t.ST.own id with
+    | Some _ as r -> r
+    | None ->
+      if Hashtbl.length t.ST.base = 0 || (Hashtbl.length t.ST.gone > 0 && Hashtbl.mem t.ST.gone id) then None
+      else Hashtbl.find_opt t.ST.base id
+(* a generated box's style, for the layout: these styles' alone *)
+let set_box st id s = Hashtbl.replace st.boxes id s
+(* the elements styled, as many as there are *)
+let count st = ST.length st.table
+let iter f st = ST.iter f st.table
 
 (* an element's ::before or ::after, if it has one: its style and its text *)
-let pseudo st (n : Dom.node) which = Hashtbl.find_opt st.pseudos (n.id, which)
+let pseudo st (n : Dom.node) which = SP.find_opt st.pseudos (n.id, which)
 
 let classes = Dom.classes
 
@@ -3623,7 +3704,19 @@ let sheet_facts (s : sheet) =
         f_hover_has = List.concat_map (fun (r : rule) ->
             List.filter (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.replace seen x (); true))
               (Selector.hover_has r.sel)) s.rules;
-        f_has_uses = List.concat_map (fun (r : rule) -> Selector.has_uses r.sel) s.rules;
+        (* (a ::before's or ::after's rule: its :has()s' subjects as
+           "!" keys, made again; one on its subject, 16: its anchor made
+           again, as an attribute's (indexes' features). Its pseudo-
+           element was kept as it was, its anchor's style the same) *)
+        f_has_uses = List.concat_map (fun (r : rule) ->
+            let us = Selector.has_uses r.sel in
+            match r.pseudo with
+            | Some ("before" | "after") ->
+              List.map (fun (u : Selector.has_use) ->
+                  { u with h_where = (if u.h_where land 1 <> 0 then u.h_where lor 16 else u.h_where);
+                           h_targets = Option.map (fun t ->
+                               let b = Hashtbl.create 4 in Hashtbl.iter (fun k () -> Hashtbl.replace b ("!" ^ k) ()) t; b) u.h_targets }) us
+            | _ -> us) s.rules;
         f_uses_has = List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules } in
       Mutex.protect facts_lock (fun () ->
           if Hashtbl.length facts_tbl >= 1000 then Hashtbl.reset facts_tbl;
@@ -3835,8 +3928,8 @@ let sheet_targets ?(styles : styles option) (was : sheet list) (now : sheet list
   let used = lazy (
     let t = Hashtbl.create 16 in
     Option.iter (fun (ps : styles) ->
-        Hashtbl.iter (fun _ (st : t) -> List.iter (fun n -> Hashtbl.replace t n ()) st.a_names) ps.table;
-        Hashtbl.iter (fun _ ((st : t), _) -> List.iter (fun n -> Hashtbl.replace t n ()) st.a_names) ps.pseudos) styles;
+        ST.iter (fun _ (st : t) -> List.iter (fun n -> Hashtbl.replace t n ()) st.a_names) ps.table;
+        SP.iter (fun _ ((st : t), _) -> List.iter (fun n -> Hashtbl.replace t n ()) st.a_names) ps.pseudos) styles;
     t) in
   let keyframes_unused ka kb =
     styles <> None
@@ -3971,7 +4064,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
   let p_recheck_n = ref 0 and p_recheck_t = ref 0. and p_pseudo_t = ref 0. in
   let has_pseudo = pix.any <> [] || Hashtbl.length pix.by_id > 0 || Hashtbl.length pix.by_class > 0
                    || Hashtbl.length pix.by_tag > 0 || Hashtbl.length pix.by_attr > 0 in
-  let table = Hashtbl.create 4096 and pseudos = Hashtbl.create 256 in
+  let table = ST.create 4096 and pseudos = SP.create 256 in
   (* a restyle of parts: not with :has() (the whole then) *)
   (* with :has(): a change's ancestors (and their earlier siblings) may
      match otherwise: theirs computed again too, their subtrees kept if
@@ -4108,10 +4201,34 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
                     let target = target_in roots f.targets in
                     if f.where land 2 <> 0 then target e;
                     if f.where land 4 <> 0 then begin
-                      let rec after (x : Dom.node option) = match x with
-                        | Some x -> target x; Hashtbl.replace recheck x.id x; after x.next
-                        | None -> () in
-                      after e.next
+                      (* (the later siblings the rules reach, any or the
+                         k-th next elements (Selector.sibling_where); with
+                         their subtrees, or alone: then those the rules'
+                         subjects may be rechecked, without a walk below,
+                         made again if a ::before's rule may be theirs) *)
+                      let any = f.where land 64 <> 0 and sub = f.where land 32 <> 0 in
+                      let far = if any then max_int
+                        else (let d = ref 0 in for k = 1 to 8 do if f.where land (1 lsl (7 + k)) <> 0 then d := k done; !d) in
+                      let ts = lazy (Option.map tsplit_for f.targets) in
+                      let self (x : Dom.node) = match Lazy.force ts with
+                        | None -> Hashtbl.replace recheck x.id x; Hashtbl.replace remake_own x.id ()
+                        | Some ts ->
+                          if ts.ts_other then (target x; Hashtbl.replace recheck x.id x)
+                          else begin
+                            if ts_hit ts.ts_keys x then Hashtbl.replace recheck x.id x;
+                            if ts_hit ts.ts_remake x then (Hashtbl.replace recheck x.id x; Hashtbl.replace remake_own x.id ())
+                          end in
+                      let rec after (x : Dom.node option) d = match x with
+                        | Some x when d < far ->
+                          (match x.kind with
+                           | Dom.Element _ ->
+                             let d = d + 1 in
+                             if any || f.where land (1 lsl (7 + d)) <> 0 then
+                               (if sub then (target x; Hashtbl.replace recheck x.id x) else self x);
+                             after x.next d
+                           | _ -> after x.next d)
+                        | _ -> () in
+                      after e.next 0
                     end) keys) l) changes;
       Some (ps, roots, checks)
     | None -> None in
@@ -4224,6 +4341,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
            then begin
              Hashtbl.replace applied (x.id, i) ();
              if u.h_where land 1 <> 0 then (Hashtbl.replace recheck x.id x; Hashtbl.replace own_check x.id ());
+             if u.h_where land 16 <> 0 then (Hashtbl.replace recheck x.id x; Hashtbl.replace remake_own x.id ());
              if u.h_where land 2 <> 0 then target_in roots u.h_targets x;
              if u.h_where land 4 <> 0 then begin
                let rec after (y : Dom.node option) = match y with
@@ -4234,12 +4352,18 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
              if u.h_where land 8 <> 0 then
                (match x.parent with Some p -> target_in roots u.h_targets p | None -> own_out x; Hashtbl.replace roots x.id x)
            end in
+         (* (the uses on any element, of them those this change may flip,
+            once for all its anchors: Gmail's, tried at each ancestor and
+            earlier sibling, were 98% of its tries, 83% of them not
+            flipped) *)
+         let any_up = List.filter (fun i -> flipped.(i)) any_anchor in
+         let any_sib = List.filter (fun i -> uses_a.(i).Selector.h_sib) any_up in
          let add ~ancestor (x : Dom.node) d =
            incr n_added;
            match x.kind with
            | Dom.Element _ ->
              List.iter (fun k -> List.iter (try_use ~ancestor x d) (Hashtbl.find_all by_anchor k)) (keys_of x);
-             List.iter (try_use ~ancestor x d) any_anchor
+             List.iter (try_use ~ancestor x d) (if ancestor then any_up else any_sib)
            | _ -> () in
          let rec before (x : Dom.node option) d = match x with
            | Some x -> add ~ancestor:false x d; before x.prev d
@@ -4266,7 +4390,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
   | Some ((ps : styles), roots, _) when Hashtbl.length roots = 0 && Hashtbl.length recheck = 0 && Hashtbl.length targeted = 0 ->
     (* changes no rule reads (a script's data- attribute...): the styles
        as they were, without a walk of the tree *)
-    last_counts := (Hashtbl.length ps.table, 0);
+    last_counts := (ST.length ps.table, 0);
     ps
   | _ ->
   (* the tree as it was when [prev] was computed (no node inserted or
@@ -4290,7 +4414,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
   let skip = match prev with
     | Some ((ps : styles), _, _) ->
       Hashtbl.length Nodes.shadows = 0
-      && (ps.stamp = stamp || (tracked && Hashtbl.length ps.table <= ps.full_n + ps.full_n / 4 + 256))
+      && (ps.stamp = stamp || (tracked && ST.length ps.table <= ps.full_n + ps.full_n / 4 + 256))
     | None -> false in
   last_skip := (match prev with
       | None -> "no last styles"
@@ -4325,7 +4449,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
        YouTube's hidden pages kept in its document: 1 s of scans in a
        search's restyles on an A72, 0.75 s of walk saved) *)
     let shown_before (e : Dom.node) = match prev with
-      | Some ((ps : styles), _, _) -> (match Hashtbl.find_opt ps.table e.id with Some st -> st.display <> None_ | None -> false)
+      | Some ((ps : styles), _, _) -> (match ST.find_opt ps.table e.id with Some st -> st.display <> None_ | None -> false)
       | None -> true in
     Hashtbl.iter (fun id (x : Dom.node) ->
         if Hashtbl.mem targeted id && not (under_targeted x) then begin
@@ -4347,7 +4471,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
   end;
   ph "scan";
   let table, pseudos = match prev with
-    | Some ((ps : styles), _, _) when skip -> (Hashtbl.copy ps.table, Hashtbl.copy ps.pseudos)
+    | Some ((ps : styles), _, _) when skip -> (ST.derive ps.table, SP.derive ps.pseudos)
     | _ -> (table, pseudos) in
   ph "copy";
   let same_style = equal in
@@ -4844,7 +4968,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
              let old_style = match prev with
                | Some ((ps : styles), _, _) ->
                  (* (one not rendered then, display: none, had no style to start from) *)
-                 (match Hashtbl.find_opt ps.table n.id with Some o when o.display <> None_ && s.display <> None_ -> Some o | _ -> None)
+                 (match ST.find_opt ps.table n.id with Some o when o.display <> None_ && s.display <> None_ -> Some o | _ -> None)
                | None -> None in
              (match Option.bind old_style (fun o -> before_value o prop) with
               | Some from ->
@@ -5134,7 +5258,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
       (* (0: none; 1: an own root; 2: a root of more, or new) *)
       let root_kind = match prev with
         | Some ((ps : styles), roots, _) ->
-          if not (Hashtbl.mem ps.table n.id) then 2
+          if not (ST.mem ps.table n.id) then 2
           else if Hashtbl.mem roots n.id then (if Hashtbl.mem own_t n.id then 1 else 2)
           else 0
         | None -> 0 in
@@ -5175,7 +5299,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
         || ((soft || (!dirty_depth = 0 && (is_target || Hashtbl.mem recheck n.id)))
             && (match prev with
                 | Some ((ps : styles), _, _) ->
-                  (match Hashtbl.find_opt ps.table n.id with
+                  (match ST.find_opt ps.table n.id with
                    (* (animated: made again; its ::before's or ::after's
                       animations too, made with it: Wikipedia's pulsating
                       dot, kept with its element, stayed at its first frame) *)
@@ -5246,21 +5370,21 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
         else (0, false) in
       marks := mark :: !marks;
       let kept = match prev with
-        | Some ((ps : styles), _, _) when !dirty_depth = 0 -> Hashtbl.find_opt ps.table n.id
+        | Some ((ps : styles), _, _) when !dirty_depth = 0 -> ST.find_opt ps.table n.id
         | _ -> None in
       begin match kept with
       | Some s ->
         (* not changed: its style, its pseudo-elements' as they were *)
         incr kept_n;
         (* (the tables the last ones' copies: there already) *)
-        if not copied then Hashtbl.replace table n.id s;
+        if not copied then ST.replace table n.id s;
         (match prev with
          | Some (ps, _, _) when not copied ->
            List.iter (fun w ->
-               Option.iter (Hashtbl.replace pseudos (n.id, w)) (Hashtbl.find_opt ps.pseudos (n.id, w));
+               Option.iter (SP.replace pseudos (n.id, w)) (SP.find_opt ps.pseudos (n.id, w));
                (* (its box's style too: an animation's sweep looks there) *)
                let g = Dom.generated_id n w in
-               Option.iter (Hashtbl.replace table g) (Hashtbl.find_opt ps.table g))
+               Option.iter (ST.replace table g) (ST.find_opt ps.table g))
              [ "before"; "after" ]
          | _ -> ());
         (match n.parent with Some { kind = Document _; _ } -> root_fs := s.font_size | _ -> ());
@@ -5293,14 +5417,14 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
         p_match := !p_match +. (q1 -. q0); p_cascade := !p_cascade +. (q2 -. q1);
         p_decls := !p_decls + List.length decls
       end;
-      Hashtbl.replace table n.id s;
+      ST.replace table n.id s;
       (* (the copied table: what a fresh one would not hold, out, its
          pseudo-elements' as they were, a hidden subtree's styles) *)
       if skip then begin
-        Hashtbl.remove pseudos (n.id, "before"); Hashtbl.remove pseudos (n.id, "after");
+        SP.remove pseudos (n.id, "before"); SP.remove pseudos (n.id, "after");
         if s.display = None_ then
           Nodes.flat_walk n ~enter:(fun x -> if x != n then begin
-              Hashtbl.remove table x.id; Hashtbl.remove pseudos (x.id, "before"); Hashtbl.remove pseudos (x.id, "after") end;
+              ST.remove table x.id; SP.remove pseudos (x.id, "before"); SP.remove pseudos (x.id, "after") end;
               true) ~leave:(fun _ -> ())
       end;
       (* its ::before and ::after *)
@@ -5314,9 +5438,9 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
               let ps = cascade ~pseudo_of:(n, which) ~item:true ~is_root:false s pdecls in
               match Option.bind ps.content (content_text n) with
               | Some text when ps.display <> None_ ->
-                Hashtbl.replace pseudos (n.id, which) (ps, text);
+                SP.replace pseudos (n.id, which) (ps, text);
                 (* (its box's style, here: the layout's domains only read) *)
-                Hashtbl.replace table (Dom.generated_id n which) ps
+                ST.replace table (Dom.generated_id n which) ps
               | _ -> ()) [ "before"; "after" ];
       (* (a pseudo-element gone or not shown: its animations end with the
          sweep below, its style not in the table) *)
@@ -5349,14 +5473,14 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
   ph "walk";
   (* the parts left, in the worker domains *)
   let parts = Par.map (fun g ->
-      let t = Hashtbl.create (g.g_size + 16) and p = Hashtbl.create 16 in
+      let t = ST.create (g.g_size + 16) and p = SP.create 16 in
       let enter, leave, kept, computed, _, tl =
         walker ~forking:false ~copied:false ~stack0:g.g_stack ~filter:g.g_filter ~marks0:g.g_marks ~depth0:g.g_depth ~hard0:g.g_hard
           ~active0:g.g_active ~table:t ~pseudos:p in
       Selector.with_has_memo (fun () -> List.iter (Nodes.flat_walk ~enter ~leave) (List.rev g.g_nodes));
       (t, p, !kept, !computed, !tl)) (List.rev !groups) in
   List.iter (fun (t, p, k, c, tl) ->
-      Hashtbl.iter (Hashtbl.replace table) t; Hashtbl.iter (Hashtbl.replace pseudos) p;
+      ST.iter (ST.replace table) t; SP.iter (SP.replace pseudos) p;
       kept_n := !kept_n + k; computed_n := !computed_n + c; touched := List.rev_append tl !touched) parts;
   ph "parts";
   (* animations and transitions of elements not displayed now, cancelled
@@ -5382,7 +5506,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
     (* (k: its id, or its ::before's or ::after's, whose style is under it) *)
     let state k (n : Dom.node) =
       if not (connected n) then `Gone
-      else match Hashtbl.find_opt table k with
+      else match ST.find_opt table k with
         | Some st when st.display <> None_ -> `Shown
         | Some _ -> `None_itself
         | None -> `Gone in
@@ -5444,8 +5568,8 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
     | _ -> None in
   let full_n = match prev with
     | Some ((ps : styles), _, _) when skip -> ps.full_n
-    | _ -> Hashtbl.length table in
-  { table; pseudos; root = root_style; stamp; gen = 1 + Atomic.fetch_and_add styles_gen 1; touched; touched_back; full_n; vgen }
+    | _ -> ST.length table in
+  { table; pseudos; boxes = Hashtbl.create 1; root = root_style; stamp; gen = 1 + Atomic.fetch_and_add styles_gen 1; touched; touched_back; full_n; vgen }
 
 (* ---- the style sheets of a document: <style> and <link rel=stylesheet> ---- *)
 

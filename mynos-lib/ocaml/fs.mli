@@ -11,6 +11,21 @@
     Paths are inside the service: ["docs/a.txt"], no leading slash. A
     descriptor belongs to the process that opened it. *)
 
+type info = {
+  mode : int;           (** the kind and the permissions, as Unix's [st_mode] *)
+  uid : int; gid : int;
+  size : float;         (** a float: more than an i386 [int] holds *)
+  links : int;          (** its names *)
+  ino : int;
+  atime : float; mtime : float; ctime : float;   (** seconds since 1970; 0: not kept *)
+}
+
+type change = {
+  to_mode : int; to_uid : int; to_gid : int;     (** -1: as it is *)
+  to_atime : float; to_mtime : float;            (** -1: as it is; -2: now *)
+}
+val no_change : change
+
 type _ request =
   | Open : string * int -> int request      (** path, flags: a descriptor *)
   | Close : int -> unit request
@@ -58,6 +73,15 @@ type _ request =
   | Lent : int * bool -> (int * bool) request
       (** the pager's only: who lent it a descriptor (0: nobody), whether it
           may write; with [true], while it is open the file is {!mapped} *)
+  | Stat : string * bool -> info request
+      (** path; [true]: a symbolic link at its end is an error {!link}, as one
+          on the way is always *)
+  | Fstat : int -> info request
+  | Set : (int * string * bool) * change -> unit request
+      (** (descriptor, path (used if it is -1), as [Stat]'s) *)
+  | Link : string * string -> unit request       (** a file's path, its new name *)
+  | Symlink : string * string -> unit request    (** what it says, its path *)
+  | Readlink : string -> string request
 
 (** Open flags *)
 
@@ -131,6 +155,12 @@ val exists : int
 val not_dir : int
 val broken_pipe : int
 
+val link : int
+(** A symbolic link is on the way (doc/decisions/ext2.md): the message goes on
+    with how many bytes of the path lead to it, and what it says. *)
+
+val fail_link : int -> string -> 'a
+
 val mapped : int
 (** The file is shared in processes' memory: the pager reads and writes it
     (told to who opened it with {!o_mapped} only). *)
@@ -159,6 +189,11 @@ val call : client -> 'a request -> 'a
 type handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
 val serve : string -> handler -> 'b
 (** Register under this name and answer requests, one at a time. *)
+
+val serve_sessions : spawn:((unit -> unit) -> unit) -> string -> handler -> 'b
+(** The same, each connection served by a thread of its own: for a service
+    whose answer to one may wait while the others go on (secretsd, a
+    person's yes). [spawn]: {!Ipc.Make}'s. *)
 
 (** For a service that answers some later (tmpfs: a pipe's read), as
     {!Ipc.Make}'s. *)

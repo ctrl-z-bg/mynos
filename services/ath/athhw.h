@@ -706,6 +706,10 @@ void ath9k_hw_setopmode(struct ath_hw *ah);
 void ath9k_hw_setmcastfilter(struct ath_hw *ah, u32 filter0, u32 filter1);
 void ath_hw_setbssidmask(struct ath_common *common);
 void ath9k_cmn_init_crypto(struct ath_hw *ah);
+bool ath_hw_keyreset(struct ath_hw *ah, u16 entry, u32 crypt_caps);
+bool ath_hw_keysetmac(struct ath_hw *ah, u16 entry, const u8 *mac);
+bool ath_hw_set_keycache_entry(struct ath_hw *ah, u16 entry,
+			       const u8 *kv_val, u32 keyType, const u8 *mac);
 
 /* ---- pci.c's and eeprom.c's (athd.c) ---- */
 

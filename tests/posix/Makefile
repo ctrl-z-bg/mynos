@@ -24,8 +24,11 @@ ocamlrun: ../../mynos-runtime/ocamlrun
 vblkd: ../../services/virtio/vblkd
 	$(STRIP) -o $@ $<
 
-ramdisk.dsk: init.byte ocamlrun posix vblkd ../../sh/sh.byte $(DRIVERS) ../../services/mount/mountd ../../system/fstab
-	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun posix vblkd \
+../ext2/links: ../ext2/links.c ../../mynos-lib/lib/libmynos.a
+	$(MAKE) -C ../ext2 links
+
+ramdisk.dsk: init.byte ocamlrun posix vblkd ../ext2/links ../../sh/sh.byte $(DRIVERS) ../../services/mount/mountd ../../system/fstab
+	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun posix vblkd ../ext2/links \
 	  bin/sh.byte=../../sh/sh.byte \
 	  $(DRIVERS) ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
 

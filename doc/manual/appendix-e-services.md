@@ -197,6 +197,7 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `ata0` | `services/ata/ata.ml` | OCaml | io | `driver` | block/1 |
 | `vblk0` | `services/virtio/vblkd.c` | C | io | `driver` | block/1 (a virtio disk, E.8) |
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |
+| `ext2-DEVICE` | `services/ext2/ext2fs.ml` | OCaml | — | fatfs, when an ext2 drive comes | fs/1 |
 | `pager` | `services/pager/pagerd.ml` | OCaml | io | `driver` | pager/1: files mapped and memory that may go to the swap, the external pager (E.16) |
 | `net` | `services/net/netd.c` | C | io | `driver` | net/1 |
 | `display` | `services/display/displayd.c` | C | io | `driver` | display/1 |
@@ -341,6 +342,12 @@ without a leading slash; `""` is its root.
 | 16 | `identity` | `fd:I` | `(file:I,version:I)`: which file, and a number that is another after each write; neither used again while the service runs | yes |
 | 17 | `lend` | `fd:I` | `I`: another descriptor of the open file, the pager's (E.16) | |
 | 18 | `lent` | `(fd:I,hold:B)` | the pager's only: `(pid:I,writable:B)`, who lent it; with `hold` the file is mapped while it is open | |
+| 19 | `stat` | `(path:S,follow:B)` | `((mode:I,uid:I,gid:I),(size:F,links:I,inode:I),(atime:F,mtime:F,ctime:F))`: `mode` with the kind, as Unix's; the dates in seconds since 1970, 0 where none is kept; `follow`: a symbolic link at the end is an error `link` too | yes |
+| 20 | `fstat` | `fd:I` | the same, of an open file | yes |
+| 21 | `set` | `((fd:I,path:S,follow:B),((mode:I,uid:I,gid:I),(atime:F,mtime:F)))` | `U`: of an open file, or with fd -1 of a path; -1 as it is, a date -2 now | |
+| 22 | `link` | `(from:S,to:S)` | `U`: another name of a file | |
+| 23 | `symlink` | `(text:S,path:S)` | `U` | |
+| 24 | `readlink` | `path:S` | `S`: what the link says | yes |
 
 Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read), 128 a look
 (its close leaves the process's locks: `stat`'s), 256 the caller
@@ -357,15 +364,26 @@ libmynos makes of them (`status_errno`, `mynos-lib/src/fileio.c`):
 | `denied` | `EACCES` | | `not_empty` | `ENOTEMPTY` |
 | `not_open` | `EBADF` | | `exists` | `EEXIST` |
 | `invalid` | `EINVAL` | | `not_dir` | `ENOTDIR` |
-| `read_only` | `EROFS` | | anything else | `EINVAL` |
+| `read_only` | `EROFS` | | `link` | (followed) |
+| | | | anything else | `EINVAL` |
+
+**Symbolic links** (`doc/decisions/ext2.md`). A service that meets one on the
+way of a path, in any request, does not follow it: it answers the error
+`link: N TEXT`, the first N bytes of the path are a link that says TEXT.
+`libmynos` puts the text in the path and asks again, of whatever service that
+leads to, at most 40 times (`ELOOP`): so a confined program's second path is
+checked as its first. `pagerd`, which opens files for others, follows none: it
+asks where the path leads, checks that for its caller, and opens it. Who has a
+service without requests 19 to 24 (FAT has 19 to 21) gets `invalid`; `libmynos`
+then does as before (open, seek, close).
 
 **tmpfs** (`services/tmpfs/tmpfs.ml`, OCaml, no privilege) serves `/tmp`:
-one flat directory of files in memory, lost when the machine stops. The
-first service written in OCaml, 125 lines: a hash table of
-files, each a growing `Bytes` buffer, a table of descriptors (3 to 1,000,
+files and directories in memory, lost when the machine stops, with their
+dates, permissions, second names and symbolic links. The
+first service written in OCaml: a hash table of
+files by their whole path, each a growing `Bytes` buffer, a table of descriptors (3 to 1,000,
 reused in turn), and one polymorphic handler given to `Fs.serve`. A
-removed file stays readable through the descriptors still open on it;
-`mkdir` and `rmdir` answer `invalid`.
+removed file stays readable through the descriptors still open on it.
 
 **Pipes.** `tmpfs` also makes *pipes* (`Open` with `o_creat` and
 `o_mkpipe`), for `sh`'s `a | b`. A `Read` of one waits until something is
@@ -469,6 +487,45 @@ code 0, and there is no `/home/user`.
 > Replace either with another program that speaks the same protocol, and
 > nothing above it changes.
 
+### ext2 drives
+
+`ext2fs.byte DEVICE` (`services/ext2/ext2fs.ml`, OCaml) serves the ext2
+file system of a block service as `ext2-DEVICE` and mounts it at
+`/mnt/DEVICE`. The disk's `fatfs` starts one for a USB drive or a second
+card with such a volume (the whole drive, or its first Linux partition), as
+it does for FAT.
+
+It reads and writes disks of revision 0 and 1, blocks of 1, 2 and 4 KB,
+files with holes. A disk with a feature it does not know, of those a reader
+must know (ext4's extents, a journal to replay), is refused, and the log
+says which. It is mounted read only if the feature matters to a writer
+only, or if it was not left clean: `e2fsck` on a Linux machine puts it right
+(MyNOS has none yet, mynos-8byl.4). A number on the disk that makes no
+sense fails the request that met it (`invalid`, and a line in the log), not
+the service.
+
+**When what is written is on the disk.** A file's data at once; names and new
+files at once; a file's new size and blocks within a second, and before any
+request but a read, a write or a seek (`fsync` too). The writes are in such
+an order that a machine that stops between any two of them leaves blocks
+marked in use and nobody's, and wrong counts, which `e2fsck` puts right:
+never one block in two files. Two seconds after the last write the disk says
+that it is clean: a stick pulled out then can be written again here; pulled
+out before, it is read only until `e2fsck`.
+
+Dates, owners, permissions, second names and symbolic links are told and
+changed (`stat`, `set`, `link`, `symlink`, `readlink`); permissions stop
+nobody, and the date of the last reading changes only when a program sets it.
+New files belong to root. The index of a large directory
+(`dir_index`) is dropped when the directory changes. On i386 a file has less
+than 1 GB: an OCaml integer has 31 bits there.
+
+It shares `fatfs`'s cache of sectors (`mynos-lib/ocaml/sectors.ml`), one
+each. Beside `fatfs` (KVM, the ATA driver, 2026-12-24): a large file as fast
+as the disk in both; a small file of a directory of 700 opened and read in
+0.9 ms the first time and 0.2 after, against 8; a small file made in 17 ms
+against 18, renamed in 6 against 81, removed in 9 against 29.
+
 ## E.10 How a program reaches files
 
 C programs and the OCaml runtime call `open`, `read`, `lseek`, `stat`,
@@ -488,8 +545,8 @@ these functions at link time and turns them into fs/1 requests:
   fd 20 in the program (libmynos's descriptors run from 20 to 83)
 ```
 
-- A path inside a service is at most 255 characters (`FS_NAMEMAX`, 256
-  with the final 0; 63 until December 2026). The RAM disk's names keep
+- A path inside a service is at most 1023 characters (`FS_NAMEMAX`, 1024
+  with the final 0; 255 until 24 December 2026). The RAM disk's names keep
   their 63 (`FILENAMEMAXLEN`, the format of its entries).
 - `read` and `write` go by requests of at most 16,384 bytes; `read`
   loops until it has all it asked for or the file ends, as on Linux.
@@ -582,7 +639,14 @@ message. The card is a virtio one if there is one (`vnet.c`, over
 offered, a transmit queue of 16, a shared PCI line), else a Raspberry
 Pi 4's or 400's GENET (`genet.c`: the UniMAC, its PHY by MDIO, a
 receive and a transmit ring of 256 frames, the board's MAC address from
-the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1**
+the firmware), else a PC's Realtek RTL8111/8168 (`rtl8168.c`: PCI
+`10ec:8168`, `8161`, `8136`, polled, a receive ring of 128 frames and a
+transmit ring of 64; the chip's version from its XID, the RTL8168E-VL's
+own settings as Linux's r8169 makes them; what one boot saw in
+`/var/hwinfo/<processor>/rtl8168.txt`), else an NE2000 (`ne2k.c`, port
+`0x300`, IRQ 9). On a PC with a Wi-Fi the RTL8168 is taken if its link
+comes in 4 s, else later when a cable is plugged in while the Wi-Fi is
+not connected. Protocol **net/1**
 (`mynos-lib/ocaml/net.ml`), whose case numbers netd follows:
 
 | Case | Request | Arguments | Reply | Safe |
@@ -602,8 +666,9 @@ the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1*
 | 12 | `send_to` | `((socket:I,address:S),(port:I,data:S))` | `I`: its size | |
 | 13 | `recv_from` | `(socket:I,max:I)` | `(address:S,port:I,data:S)` | |
 | 14 | `poll` | `(sockets:L<(socket:I,events:I)>,timeout_ms:I)` | `L<I>`: each one's flags, once one is ready | |
-| 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet` or `wifi`; 1 if its link is up | yes |
+| 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet`, `rtl8168`, `wifi` or `usb`; 1 if its link is up | yes |
 | 16 | `shutdown` | `socket:I` | `U`: no more sends; the peer gets the end after the data sent, `recv` goes on until its end (not on TLS) | |
+| 24 | `peers` | `socket:I` | `L<pid:I>`: the processes at a connection's other end, if it is on this machine; empty: another machine's; an error once that end has closed (`vncd` and `httpd`'s `/screen` ask it) | yes |
 
 - *One thread runs lwIP* (its raw API, `NO_SYS`): the main loop, which
   wakes on a request, an interrupt or every 100 ms. A listener thread
@@ -615,7 +680,7 @@ the firmware), else an NE2000 (`ne2k.c`, port `0x300`, IRQ 9). Protocol **net/1*
   and `connect_tls` (its handshake included) after 20 s.
 - *An address first.* DHCP; after 5 s without an answer, QEMU's user
   network (10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3), but on a
-  Pi's GENET, a real network, DHCP goes on trying. Requests wait
+  Pi's GENET or a PC's RTL8168, a real network, DHCP goes on trying. Requests wait
   in the queue until there is an address.
 - *Sockets have owners*: at most 64 (32 TCP or TLS connections);
   another process's gets `not your
@@ -715,7 +780,7 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 21 | `screen_close` | `viewer:I` | `U` |
 | 22 | `own_pointer` | `viewer:I` | `((width:I,height:I),rows:L<S>)`: the pointer's shape; the viewer's frames leave it out |
 | 23 | `fullscreen` | `(window:I,on:B)` | `U`: the window has the whole screen (no desktop, top bar or frame; keys and mouse to it), then a `resize` event; one at a time. A window zoomed (10.4) keeps its size instead: no `resize`, shown by the largest whole factor that fits, in the middle |
-| 24 | `pointer` | `(window:I,shape:I)` | `U`: the pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a text I-beam |
+| 24 | `pointer` | `(window:I,shape:I)` | `U`: the pointer's shape over the window's content: 0 an arrow, 1 a hand (a link), 2 a text I-beam, 3 none (the window shows one of its own) |
 | 25 | `remote_calls` | `on:B` | `U`: this machine's services are called from another (ipcd): IPC in the top bar while on and the caller runs |
 | 26 | `attach_copy` | `window:I` | `U`: pixels displayd keeps (white), not shared: a program of another machine |
 | 27 | `put` | `(window:I,tiles:L<((x:I,y:I),(width:I,height:I),pixels:S)>)` | `U`: an `attach_copy` window's rectangles, 32-bit pixels; shown at once |
@@ -732,7 +797,8 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
   `next_event` does, for the rectangles composed again since its last
   call (the first: the whole screen; 16 at most, else the whole screen),
   `frame` gives a rectangle's 32-bit pixels (0xRRGGBB, little-endian). A
-  viewer opened with `input` may also `inject_keys` (as the console gives
+  viewer opened with `input` (`vncd` only, started by a person; else
+  `denied`) may also `inject_keys` (as the console gives
   them in raw mode: releases and scan codes included) and
   `inject_pointer` (absolute). Four viewers at most, each its opener's;
   while one is open the top bar says SHARED (REMOTE with input); a

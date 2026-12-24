@@ -379,7 +379,9 @@ none), display/1 has viewers (mynos-c9g3.2):
   scan codes included: games and emulators get theirs); the keys
   thread's handling of one key is a function both use. `inject_pointer`
   places the pointer (absolute) as the mice do.
-- Anyone may open a viewer (vncd has no privilege): the top bar says so,
+- Anyone may open a viewer without input; one with input, vncd only,
+  started by a person (mynos-ljp7, 2026-12-24; until then anyone, and any
+  program could press Allow: agents.md, "Who may answer"). The top bar says so,
   SHARED, or REMOTE in red with input, while one is open. Four at most,
   each its opener's; the timer closes those of programs that ended.
 - `own_pointer` (2026-12-01): the viewer draws the pointer itself (a VNC
@@ -646,6 +648,40 @@ panel or outline is open, a window has the whole screen, a video plays
 (it has the planes), or displayd draws the pointer. Left out for now:
 Skylake-class PCs (mynos-7aji), layers and buffers on planes
 (mynos-tpsh), the Pi 3 (mynos-0j5b).
+
+**A Radeon's panel at its own mode (2026-12-22, mynos-6hp8; seen on
+the ASUS from its round 13, the scaler in its automatic mode).** The ASUS X501U's UEFI firmware gives 1024x768
+on its 1366x768 panel: its display controller (AMD's DCE 4.1, Palm)
+drives the panel at the panel's timing and its scaler stretches the
+picture. No mode set is needed for the panel's own mode: at a session's
+start `radeon.c` makes the surface the panel's size at the same place
+(the firmware's framebuffer, larger), the scaler off, and displayd's
+session that size; at its end the firmware's setup comes back, for the
+kernel's console. Only when the firmware left exactly that (one CRTC,
+the scaler at the ratios between the two sizes, a linear surface), each
+register written logged and checked a frame on, else undone. Programs
+see a screen of another size, nothing more: `display/1` unchanged. A
+real mode set (another timing: PLLs, encoders, AtomBIOS) is left out.
+
+**A Radeon's copy engine (2026-12-23, mynos-6hp8; with
+`/home/user/radeondma`).** DCE 4.1 has no overlay plane and no YUV
+formats (Linux's evergreen_reg.h): the display controller cannot take a
+window or a video off the processor, as the Pis' and Intel's planes do.
+The GPU's engines can. The first one used is the async DMA engine (no
+microcode): displayd's composed rows copied into the screen by it, a
+packet a row (Palm's engine copies linearly only), instead of the
+processor's `memcpy` through the aperture. It needs the GART (the GPU's
+VM context 0: a page table in video memory mapping system pages after the
+video memory's window); displayd's back buffer is then one physical piece
+of DMA memory, and the next frame waits for the last copies' fence. The
+memory controller is kept as the firmware set it; every GART and engine
+register is saved and given back at the session's end. The engine is in
+radeon.c, displayd's back end, for now: displayd's own copy to its own
+screen. When gpud comes (the GPU's engines for programs: mynos-rawl),
+the engines move to the GPU's owner and displayd asks it, with the same
+split decided for Intel (one PCI device, two protocols). Parked: on the
+ASUS (round 15) the engine's first write was never done, and the
+session after it could not set the panel's mode.
 
 ## Settings (2026-12-23, the owner's choices)
 

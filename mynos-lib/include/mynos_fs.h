@@ -42,9 +42,9 @@
 #define FATFS_SERVICE    "fatfs"
 /* (where each is mounted: the mount table, mountd's: mynos_mount.h) */
 
-#define FS_NAMEMAX  256      /* a path inside a service, including the final
-                                0: 255 characters, as Linux's names (63
-                                until 2026-12, the RAM disk's entries) */
+#define FS_NAMEMAX  1024     /* a path inside a service, including the final
+                                0. (256 until 2026-12-24: a name may have 255
+                                characters, and its folders come before it) */
 #define FS_IOMAX    16384    /* the largest Read or Write */
 
 /* the requests (case numbers), their arguments and replies (shapes in the
@@ -91,6 +91,14 @@
 #define FS_LENT     18 /* the pager's: (fd:I,hold:B) -> (pid:I,writable:B):
                           who lent it; hold: the file is mapped (FS_MAPPED)
                           while it is open. tmpfs, fatfs */
+#define FS_STAT     19 /* (path:S,follow:B) -> ((mode:I,uid:I,gid:I),
+                          (size:F,links:I,inode:I),(atime:F,mtime:F,ctime:F)) */
+#define FS_FSTAT    20 /* (fd:I) -> the same */
+#define FS_SET      21 /* ((fd:I,path:S,follow:B),((mode:I,uid:I,gid:I),
+                          (atime:F,mtime:F))): -1 as it is, a date -2 now */
+#define FS_LINK_    22 /* (from:S,to:S): another name of a file */
+#define FS_SYMLINK  23 /* (text:S,path:S) */
+#define FS_READLINK 24 /* (path:S) -> S. 19 to 24: ext2, tmpfs; FAT 19 to 21 */
 
 /* how: FS_LK_SHARED or FS_LK_EXCLUSIVE, neither: removed; and */
 #define FS_LK_SHARED    1
@@ -138,12 +146,14 @@
 #define FS_EXISTS    10
 #define FS_NOT_DIR   11
 #define FS_BROKEN_PIPE 12 /* writing on a pipe nobody reads */
+#define FS_LINK      14   /* a symbolic link on the way: "link: N TEXT", the first N
+                             bytes of the path are a link that says TEXT */
 #define FS_MAPPED    13   /* shared in processes' memory: ask the pager (FS_O_MAPPED) */
 
 #define FS_ERROR_NAMES { "ok", "not_found", "too_many", "denied", "not_open", \
                          "invalid", "read_only", "no_space", "is_dir",        \
                          "not_empty", "exists", "not_dir", "broken_pipe",     \
-                         "mapped" }
-#define FS_NERRORS 14
+                         "mapped", "link" }
+#define FS_NERRORS 15
 
 #endif

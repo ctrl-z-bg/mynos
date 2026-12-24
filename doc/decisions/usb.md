@@ -44,7 +44,9 @@ work, and nobody else should be able to read what is typed.
   class driver (choice 4).
 - `bulk`: one transfer on a bulk endpoint, up to 64 KB, with a time
   limit; a stall is the error "stalled", the endpoint already cleared on
-  both sides. `clear`: an endpoint made new on both sides (after a
+  both sides. An interrupt OUT endpoint too (a HID's output reports): on the
+  wire the same transaction, and the controllers that keep lists run it
+  from the bulk one. `clear`: an endpoint made new on both sides (after a
   class's reset). For storage (choice 6).
 - `reports`: a claimed interface's interrupt IN endpoint read from then
   on, each report into a ring shared with the driver (its length, a byte,
@@ -223,7 +225,8 @@ What the structure asks of a controller:
 - **an endpoint** opened from its descriptor, closed, and recovered after
   a failure (halted: the toggle kept, unless the device stalled);
 - **an interrupt IN transfer** queued, whose end comes later;
-- **a bulk transfer**, waited for, with a time limit;
+- **a bulk transfer**, or an interrupt OUT one, waited for, with a time
+  limit;
 - **an isochronous endpoint's packets**, kept queued ahead (choice 4);
 - **its events looked at** (every 5 ms, from the main loop), each
   finished transfer handed back to the common part with the device, the
@@ -331,11 +334,14 @@ time**.
   the configuration and the settings go through `configure` and `setting`,
   since the endpoints are usbd's.
 - **Not lent:** hubs, the keyboard and mouse usbd reads itself.
-- What this does not protect from: a program that answers its own
-  question (`approvals/1` takes an answer from any program). It stops
-  mistakes and surprises, as the agents' questions do, not an enemy.
+- The borrower cannot say yes to itself: approvalsd takes a person's
+  answer only (mynos-tvlq; agents.md, who may answer).
 
 ## Order of work, and how each step is tested
+
+`tests/usb/fakedev.py` is a USB device made of a script (QEMU's `usb-redir`):
+a microphone whose samples count, an asynchronous speaker that checks such
+a count, a HID with an interrupt OUT endpoint: what QEMU's own devices lack.
 
 1. `usb/1` without streams, and `usb`, a command that lists the devices.
    QEMU: keyboard and mouse as before (the suite's USB check), the list.

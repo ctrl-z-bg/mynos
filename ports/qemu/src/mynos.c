@@ -11,7 +11,9 @@
  *
  * Keys as they are (display/1's raw_keys: scan codes, set 1). The pointer:
  * where it is in the window, for a guest with a tablet (-device
- * usb-tablet); else how far it moved.
+ * usb-tablet); else how far it moved. With a tablet, or the whole screen,
+ * MyNOS's own arrow is hidden over the picture: the guest shows its
+ * pointer in the same place.
  *
  * The events are waited for by a thread of its own (next_event answers at
  * once when a key comes) and handled in the main loop by a bottom half: no
@@ -40,7 +42,7 @@
 
 enum { D_INFO = 0, D_CREATE = 1, D_ATTACH = 2, D_DAMAGE = 3, D_NEXT_EVENT = 4,
        D_DESTROY = 5, D_SET_TITLE = 6, D_RESIZE = 11, D_RAW_KEYS = 15,
-       D_FULLSCREEN = 23 };
+       D_FULLSCREEN = 23, D_POINTER = 24 };
 enum { E_KEY = 0, E_MOUSE = 1, E_CLOSE = 2, E_TICK = 3, E_FOCUS = 4,
        E_WHEEL = 5, E_KEY_UP = 6, E_RESIZE = 7, E_SCAN = 8 };
 
@@ -65,6 +67,7 @@ static struct {
     DisplaySurface *surface;
     int buttons, mx, my;
     bool have_pos;
+    bool hidden;                /* MyNOS's pointer, over the window */
     /* the thread's events, for the bottom half */
     QemuThread thread;
     QemuMutex lock;
@@ -392,9 +395,32 @@ static bool my_check_format(DisplayChangeListener *dcl, pixman_format_code_t f)
     return f == PIXMAN_x8r8g8b8 || f == PIXMAN_a8r8g8b8;
 }
 
+/* MyNOS's arrow or none over the window, as QEMU's other displays do: none
+   when the guest's pointer is where MyNOS's is (a tablet), or when it is
+   the only one meant (the whole screen). Not for a card that leaves its
+   pointer to the display to draw (virtio-vga): the arrow stands for it */
+static void set_pointer(void)
+{
+    QemuConsole *con = my.dcl.con;
+    bool hide = qemu_console_is_graphic(con) && !qemu_console_get_cursor(con) &&
+                !(my.opts->has_show_cursor && my.opts->show_cursor) &&
+                (my.fullscreen || qemu_input_is_absolute(con));
+    wire_writer w;
+
+    if (hide == my.hidden || my.window < 0) {
+        return;
+    }
+    my.hidden = hide;
+    start(&w, D_POINTER);
+    wire_put_int(&w, my.window);
+    wire_put_int(&w, hide ? 3 : 0);     /* (an older displayd: the arrow) */
+    simple(&w);
+}
+
 static void my_refresh(DisplayChangeListener *dcl)
 {
     qemu_console_hw_update(dcl->con);
+    set_pointer();
 }
 
 static const DisplayChangeListenerOps dcl_ops = {

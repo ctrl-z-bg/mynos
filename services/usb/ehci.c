@@ -438,7 +438,7 @@ static int open_ep(struct dev * d, const unsigned char * ep, int burst, int drop
   struct eqh * h;
   (void)burst;
   if (!X(d) || type == 1 || type == 0) return -1;              /* (isochronous: not yet) */
-  h = qh_of(e, X(d)->addr, ep[2], mps, type == 3);
+  h = qh_of(e, X(d)->addr, ep[2], mps, !usb_waited(ep));   /* (interrupt OUT: the asynchronous list) */
   if (!h) return -1;
   /* (ep[2] as the endpoint's number with its direction: IN and OUT apart) */
   h->q->chars = (h->q->chars & ~(0xFu << 8)) | (unsigned int)(ep[2] & 0xF) << 8;

@@ -12,18 +12,35 @@
 
 let max_open = 1000
 
+(* what is known of a file, a folder, a link, a pipe, whatever its names
+   (doc/decisions/ext2.md: kept and told, they stop nobody) *)
+type about = {
+  ino : int;
+  mutable perm : int; mutable uid : int; mutable gid : int;
+  mutable atime : float; mutable mtime : float; mutable ctime : float;
+  mutable names : int;                        (* (not a folder's: see info) *)
+}
+let last_ino = ref 1
+let now () = Float.trunc (Mynos.time ())
+let new_about perm =
+  incr last_ino;
+  let t = now () in
+  { ino = !last_ino; perm; uid = 0; gid = 0; atime = t; mtime = t; ctime = t; names = 1 }
+let changed a = let t = now () in a.mtime <- t; a.ctime <- t
+
 (* a file: its contents are data[0 .. size) *)
-type file = { mutable data : Bytes.t; mutable size : int; mutable locks : Fslock.t; held : Fsguard.held;
+type file = { about : about; mutable data : Bytes.t; mutable size : int; mutable locks : Fslock.t; held : Fsguard.held;
               mutable id : int; mutable version : int;    (* identity's; 0: not asked yet *)
               unnamed : bool }    (* memfd_create's, tmpfile's: it goes with its last descriptor *)
 
 let numbers = ref 0
 let new_number () = incr numbers; !numbers
-let touched f = if f.id <> 0 then f.version <- new_number ()
+let touched f = changed f.about; if f.id <> 0 then f.version <- new_number ()
 
 (* a pipe: what it holds, in order, and who waits. Open for reading, or for
    writing, as long as a process that lives has a descriptor of that kind *)
 type pipe = {
+  pabout : about;
   maker : int;
   anonymous : string;                         (* pipe()'s: its name, which goes
                                                  with its last descriptor; or "" *)
@@ -37,7 +54,8 @@ and waiting_read = { ch : int; fd : int; max : int; all : bool }
 
 type node = File of file | Pipe of pipe
           | Nowhere                 (* .null: sh's /dev/null *)
-          | Dir                     (* its entries: the names that start with its own *)
+          | Dir of about            (* its entries: the names that start with its own *)
+          | Link of about * string  (* a symbolic link: what it says *)
 
 (* an open file: its owner, its access and position *)
 type desc = {
@@ -70,12 +88,30 @@ let is_unnamed n =
 (* the directory of a path, "" the first one *)
 let parent n = match String.rindex_opt n '/' with Some i -> String.sub n 0 i | None -> ""
 
-let is_dir n = n = "" || Hashtbl.find_opt files n = Some Dir
+let top = new_about 0o1777                   (* /tmp itself *)
+let dir_about n = if n = "" then Some top else match Hashtbl.find_opt files n with Some (Dir a) -> Some a | _ -> None
+let is_dir n = dir_about n <> None
+
+(* an entry of n's folder made or gone *)
+let entry_changed n = Option.iter changed (dir_about (parent n))
+
+(* the way to a name: a symbolic link on it (or at its end, if it is to be
+   followed) is the caller's to follow (Fs.link); a file on it is an error *)
+let walk ?(follow = true) name =
+  let rec go i =
+    let stop = match String.index_from_opt name i '/' with Some j -> j | None -> String.length name in
+    let last = stop = String.length name in
+    (match Hashtbl.find_opt files (if last then name else String.sub name 0 stop) with
+     | Some (Link (_, text)) when follow || not last -> Fs.fail_link stop text
+     | Some (File _ | Pipe _ | Nowhere | Link _) when not last -> Fs.fail Fs.not_dir
+     | _ -> ());
+    if not last then go (stop + 1) in
+  if name <> "" then go 0
 
 (* a path that may be made: its parts are names, its directory is there *)
 let check_new n =
-  if n = "" || String.length n >= 256
-     || List.exists (fun p -> p = "" || p = "." || p = "..") (String.split_on_char '/' n)
+  if n = "" || String.length n >= 1024
+     || List.exists (fun p -> p = "" || String.length p > 255 || p = "." || p = "..") (String.split_on_char '/' n)
   then Fs.fail Fs.invalid;
   if not (is_dir (parent n)) then
     Fs.fail (if Hashtbl.mem files (parent n) then Fs.not_dir else Fs.not_found)
@@ -121,6 +157,7 @@ let new_fd () =
   | None -> None
 
 let do_open me name flags =
+  walk name;
   let writable = flags land Fs.o_write <> 0 in
   if is_dir name then Fs.fail Fs.is_dir;
   let node =
@@ -140,14 +177,15 @@ let do_open me name flags =
         if flags land Fs.o_mkpipe <> 0 then begin
           sweep ();
           pipes := true;
-          Pipe { maker = me; anonymous = (if String.starts_with ~prefix:".pipe-" name then name else "");
+          Pipe { pabout = new_about 0o600; maker = me; anonymous = (if String.starts_with ~prefix:".pipe-" name then name else "");
                  held = []; more = []; size = 0; reads = []; writes = [] }
         end else begin
           if is_unnamed name then unnamed := true;
-          File { data = Bytes.create 256; size = 0; locks = []; held = Fsguard.not_held (); id = 0; version = 0;
+          File { about = { (new_about 0o644) with names = if is_unnamed name then 0 else 1 }; data = Bytes.create 256; size = 0; locks = []; held = Fsguard.not_held (); id = 0; version = 0;
                  unnamed = is_unnamed name }
         end in
       Hashtbl.replace files name f;
+      entry_changed name;
       Some f
     | None -> None in
   match node, new_fd () with
@@ -265,7 +303,7 @@ let ready d = match d.node with
   | Pipe p ->
     let over = p.writes = [] && not (opened d.node true) in
     (if p.size > 0 then Fs.can_read else 0) + (if over then Fs.hung_up else 0)
-  | File _ | Nowhere | Dir -> Fs.can_read + Fs.can_write
+  | File _ | Nowhere | Dir _ | Link _ -> Fs.can_read + Fs.can_write
 
 (* ---- files ---- *)
 
@@ -281,8 +319,14 @@ let do_write d (f : file) data =
   if d.append then d.pos := f.size;
   let n = String.length data in
   let needed = !(d.pos) + n in
+  (* a file is one string: on an i386 at most Sys.max_string_length
+     (16 MB), where doubling an 8 MB file raised Invalid_argument (fetch
+     died at 8 MB on the Aspire One, round 7): grown up to that, then
+     no space *)
+  if needed > Sys.max_string_length then Fs.fail Fs.no_space;
   if needed > Bytes.length f.data then begin
-    let bigger = Bytes.make (Stdlib.max needed (2 * Bytes.length f.data)) '\000' in
+    let bigger = Bytes.make (Stdlib.min Sys.max_string_length
+                               (Stdlib.max needed (2 * Bytes.length f.data))) '\000' in
     Bytes.blit f.data 0 bigger 0 f.size;
     f.data <- bigger
   end;
@@ -336,7 +380,7 @@ let elsewhere d (f : file) = if d.mapped && Fsguard.held f.held then Fs.fail Fs.
 let lend me fd =
   let d = owned me fd in
   match d.node, Fsguard.pager () with
-  | (Pipe _ | Nowhere | Dir), _ | _, -1 -> Fs.fail Fs.invalid
+  | (Pipe _ | Nowhere | Dir _ | Link _), _ | _, -1 -> Fs.fail Fs.invalid
   | File _, client ->
     match new_fd () with
     | None -> Fs.fail Fs.too_many
@@ -350,8 +394,29 @@ let lent me fd hold =
   if me <> Fsguard.pager () then Fs.fail Fs.denied;
   (match d.node with
    | File f -> if hold && not d.holds then (d.holds <- true; Fsguard.hold f.held me)
-   | Pipe _ | Nowhere | Dir -> Fs.fail Fs.invalid);
+   | Pipe _ | Nowhere | Dir _ | Link _ -> Fs.fail Fs.invalid);
   (d.lender, d.writable)
+
+let about_of = function
+  | File f -> f.about | Pipe p -> p.pabout | Dir a | Link (a, _) -> a
+  | Nowhere -> Fs.fail Fs.denied
+
+let one_less n = match n with
+  | File _ | Link _ -> let a = about_of n in a.names <- a.names - 1; a.ctime <- now ()
+  | _ -> ()
+
+let info name n =
+  let say a kind size links =
+    { Fs.mode = kind lor a.perm; uid = a.uid; gid = a.gid; size = float size; links; ino = a.ino;
+      atime = a.atime; mtime = a.mtime; ctime = a.ctime } in
+  match n with
+  | File f -> say f.about 0o100000 f.size f.about.names
+  | Pipe p -> say p.pabout 0o010000 0 1
+  | Link (a, text) -> say a 0o120000 (String.length text) a.names
+  | Dir a ->
+    let inner = Hashtbl.fold (fun k f l -> match f with Dir _ when parent k = name -> l + 1 | _ -> l) files 0 in
+    say a 0o040000 0 (2 + inner)
+  | Nowhere -> { (say top 0o020000 0 1) with Fs.mode = 0o020666; ino = 0 }
 
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
     let me = caller.Ipc.pid in
@@ -374,75 +439,142 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Read (fd, max) ->
       let d = owned me fd in
       (match d.node with
-       | File f -> elsewhere d f; do_read d f max | Nowhere -> "" | Pipe _ | Dir -> Fs.fail Fs.invalid)
+       | File f -> elsewhere d f; do_read d f max | Nowhere -> "" | Pipe _ | Dir _ | Link _ -> Fs.fail Fs.invalid)
     | Fs.Write (fd, data) ->
       let d = owned me fd in
       (match d.node with
        | File f -> elsewhere d f; do_write d f data | Nowhere -> String.length data
-       | Pipe _ | Dir -> Fs.fail Fs.read_only)
+       | Pipe _ | Dir _ | Link _ -> Fs.fail Fs.read_only)
     | Fs.Seek (fd, offset, whence) ->
       let d = owned me fd in
       (match d.node with
        | File f -> do_seek d f offset whence
-       | Nowhere | Dir -> 0
+       | Nowhere | Dir _ | Link _ -> 0
        | Pipe p -> let n = pipe_seek p d offset whence in serve_pipe d.node p; n)
     | Fs.List dir ->
+      walk dir;
       if not (is_dir dir) then Fs.fail (if Hashtbl.mem files dir then Fs.not_dir else Fs.not_found);
       List.sort compare (Hashtbl.fold (fun n f acc ->
           if parent n <> dir then acc
           else match f with
             | File f -> (Filename.basename n, f.size) :: acc
-            | Dir -> (Filename.basename n, -1) :: acc
+            | Link (_, text) -> (Filename.basename n, String.length text) :: acc
+            | Dir _ -> (Filename.basename n, -1) :: acc
             | Pipe _ | Nowhere -> acc) files [])
     | Fs.Remove name ->
+      walk name ~follow:false;
       (* files still open stay readable through their descriptors *)
       (match Hashtbl.find_opt files name with
        | None -> Fs.fail (if name = "" then Fs.is_dir else Fs.not_found)
        | Some Nowhere -> Fs.fail Fs.denied
-       | Some Dir -> Fs.fail Fs.is_dir
-       | Some _ -> Hashtbl.remove files name)
+       | Some (Dir _) -> Fs.fail Fs.is_dir
+       | Some n -> Hashtbl.remove files name; one_less n; entry_changed name)
     | Fs.Rename (name, target) ->
+      walk name ~follow:false;
+      walk target ~follow:false;
       (match Hashtbl.find_opt files name with
        | None -> Fs.fail (if name = "" then Fs.invalid else Fs.not_found)
        | Some Nowhere -> Fs.fail Fs.denied
        | Some _ when target = name -> ()
        | Some f ->
          check_new target;
-         (match f, Hashtbl.find_opt files target with
+         let old = Hashtbl.find_opt files target in
+         (match f, old with
           | _, Some Nowhere -> Fs.fail Fs.denied
-          | Dir, _ when inside name target -> Fs.fail Fs.invalid      (* into itself *)
-          | Dir, Some Dir -> if below target <> [] then Fs.fail Fs.not_empty
-          | Dir, Some _ -> Fs.fail Fs.not_dir
-          | _, Some Dir -> Fs.fail Fs.is_dir
+          | Dir _, _ when inside name target -> Fs.fail Fs.invalid      (* into itself *)
+          | Dir _, Some (Dir _) -> if below target <> [] then Fs.fail Fs.not_empty
+          | Dir _, Some _ -> Fs.fail Fs.not_dir
+          | _, Some (Dir _) -> Fs.fail Fs.is_dir
           | _, (Some _ | None) -> ());
-         let moved = if f = Dir then below name else [] in
+         match f, old with
+         | File a, Some (File b) when a == b -> ()       (* two names of one file: both stay *)
+         | Link (a, _), Some (Link (b, _)) when a == b -> ()
+         | _ ->
+         let moved = match f with Dir _ -> below name | _ -> [] in
          Hashtbl.remove files name;
+         Option.iter one_less old;
          Hashtbl.replace files target f;          (* replaces an existing one *)
+         entry_changed name;
+         entry_changed target;
          let from = String.length name in
          List.iter (fun (n, _) -> Hashtbl.remove files n) moved;
          List.iter (fun (n, f) ->
              Hashtbl.replace files (target ^ String.sub n from (String.length n - from)) f) moved)
     | Fs.Mkdir name ->
+      walk name ~follow:false;
       if is_dir name || Hashtbl.mem files name then Fs.fail Fs.exists;
       check_new name;
-      Hashtbl.replace files name Dir
+      Hashtbl.replace files name (Dir (new_about 0o755));
+      entry_changed name
     | Fs.Rmdir name ->
       if name = "" then Fs.fail Fs.denied;
+      walk name ~follow:false;
       (match Hashtbl.find_opt files name with
        | None -> Fs.fail Fs.not_found
-       | Some Dir -> if below name <> [] then Fs.fail Fs.not_empty else Hashtbl.remove files name
+       | Some (Dir _) -> if below name <> [] then Fs.fail Fs.not_empty else (Hashtbl.remove files name; entry_changed name)
        | Some _ -> Fs.fail Fs.not_dir)
+    | Fs.Stat (name, follow) ->
+      walk name ~follow;
+      if name = "" then info name (Dir top)
+      else (match Hashtbl.find_opt files name with Some n -> info name n | None -> Fs.fail Fs.not_found)
+    | Fs.Fstat fd -> info "" (owned me fd).node
+    | Fs.Set ((fd, name, follow), c) ->
+      let a = about_of (
+          if fd >= 0 then begin
+            let d = owned me fd in
+            Fsguard.may_set caller ~service:"tmpfs" ~writable:d.writable;
+            d.node
+          end
+          else begin
+            walk name ~follow;
+            if name = "" then Dir top
+            else match Hashtbl.find_opt files name with Some n -> n | None -> Fs.fail Fs.not_found
+          end) in
+      if c.Fs.to_mode >= 0 then a.perm <- c.Fs.to_mode land 0o7777;
+      if c.Fs.to_uid >= 0 then a.uid <- c.Fs.to_uid;
+      if c.Fs.to_gid >= 0 then a.gid <- c.Fs.to_gid;
+      let date old t = if t = -2. then now () else if t >= 0. then t else old in
+      a.atime <- date a.atime c.Fs.to_atime;
+      a.mtime <- date a.mtime c.Fs.to_mtime;
+      a.ctime <- now ()
+    | Fs.Link (name, target) ->
+      walk name ~follow:false;
+      walk target ~follow:false;
+      (match Hashtbl.find_opt files name with
+       | None -> Fs.fail Fs.not_found
+       | Some (Dir _ | Pipe _ | Nowhere) -> Fs.fail Fs.denied
+       | Some (File _ | Link _ as n) ->
+         if is_dir target || Hashtbl.mem files target then Fs.fail Fs.exists;
+         check_new target;
+         let a = about_of n in
+         a.names <- a.names + 1;
+         a.ctime <- now ();
+         Hashtbl.replace files target n;
+         entry_changed target)
+    | Fs.Symlink (text, name) ->
+      walk name ~follow:false;
+      if text = "" || String.length text >= 1024 || String.contains text '\000' then Fs.fail Fs.invalid;
+      if is_dir name || Hashtbl.mem files name then Fs.fail Fs.exists;
+      check_new name;
+      Hashtbl.replace files name (Link (new_about 0o777, text));
+      entry_changed name
+    | Fs.Readlink name ->
+      walk name ~follow:false;
+      (match Hashtbl.find_opt files name with
+       | Some (Link (_, text)) -> text
+       | None when name <> "" -> Fs.fail Fs.not_found
+       | _ -> Fs.fail Fs.invalid)
     | Fs.Space ->
       (* in memory: what its files take, and the machine's free memory *)
       let used = Hashtbl.fold (fun _ f acc ->
-          acc + ((match f with File f -> f.size | Pipe p -> p.size | Nowhere | Dir -> 0) + 1023) / 1024)
+          acc + ((match f with File f -> f.size / Stdlib.max 1 f.about.names | Pipe p -> p.size | Nowhere | Dir _ | Link _ -> 0) + 1023) / 1024)
           files 0 in
       let free = try (Mynos.stats ()).Mynos.free_pages * 4 with _ -> 0 in
       (used + free, free)
     | Fs.Truncate (fd, size) ->
       let d = owned me fd in
       (match d.node with
-       | File f -> elsewhere d f; do_truncate d f size | Nowhere | Pipe _ | Dir -> Fs.fail Fs.invalid)
+       | File f -> elsewhere d f; do_truncate d f size | Nowhere | Pipe _ | Dir _ | Link _ -> Fs.fail Fs.invalid)
     | Fs.Ready fd -> ready (owned me fd)
     | Fs.Share (fd, own) -> share me fd own
     | Fs.Take (fd, pid) -> take me fd pid
@@ -455,7 +587,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
          elsewhere d f;
          if f.id = 0 then (f.id <- new_number (); f.version <- new_number ());
          (f.id, f.version)
-       | Nowhere | Pipe _ | Dir -> Fs.fail Fs.invalid)
+       | Nowhere | Pipe _ | Dir _ | Link _ -> Fs.fail Fs.invalid)
     | Fs.Lock (fd, how, bytes) ->
       let d = owned me fd in
       (match d.node with
@@ -463,7 +595,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
          let locks, reply = Fslock.ask f.locks ~alive:lock_alive ~pid:me ~opened:d.pos how bytes in
          Option.iter (fun l -> f.locks <- l) locks;
          reply
-       | Nowhere | Pipe _ | Dir -> Fs.fail Fs.invalid)
+       | Nowhere | Pipe _ | Dir _ | Link _ -> Fs.fail Fs.invalid)
   }
 
 (* a program killed says nothing to us: while some wait at a pipe, a

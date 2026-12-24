@@ -46,7 +46,7 @@ mkdir "$tmp/pkg" && tar -xf "$nt" -C "$tmp/pkg" ./nettools.byte
 tools/in-container.sh dev sh -c "(mmd -i $rel/disk.img ::/etc/secrets/ssh 2>/dev/null || true) && mcopy -o -i $rel/disk.img $rel/key.pub ::/etc/secrets/ssh/authorized_keys && mcopy -o -i $rel/disk.img $rel/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -o -i $rel/disk.img $rel/hello.txt ::/home/user/hello.txt"
 
 : > "$tmp/log"
-NET=1 NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:$port-:22" DISK=$tmp/disk.img MEM=256 \
+NET=1 NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:$port-:22" DISK=$tmp/disk.img MEM=512 \
     tools/run-qemu.sh "$ocamlrun" services/registry/registry services/fs/memrofs/memrofsd \
     system/ramdisk.dsk \
     -- -display none -serial null -serial "file:$tmp/log" -monitor "unix:$tmp/mon,server,nowait" &

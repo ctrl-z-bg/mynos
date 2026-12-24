@@ -34,7 +34,10 @@ you create a smaller one with its name.)
 Other options:
 
 - `-usb -device usb-tablet`: the guest's pointer follows yours exactly
-  (else they may drift apart), if the guest knows USB tablets.
+  (else they may drift apart), if the guest knows USB tablets. Then, and
+  with the whole screen, MyNOS's arrow is hidden over the guest's picture
+  (`-display mynos,show-cursor=on` keeps it; a MyNOS from before 2026-12-24
+  always does).
 - `-smp 2`: two processors.
 - `-audiodev mynos,id=a -device AC97,audiodev=a`: a sound card (`-device
   sb16,audiodev=a` for DOS: port 220, IRQ 5, DMA 1 and 5, playing only). The
@@ -46,8 +49,16 @@ Other options:
   the guest: the one MyNOS's `usb` shows at that place (or `vendorid=0x...,
   productid=0x...`). MyNOS asks you first, in the Approvals window or with
   `approve` in another terminal. To MyNOS it is then unplugged (a stick's
-  folder goes) until QEMU ends. Not for microphones, speakers and cameras,
-  nor for the keyboard and mouse MyNOS uses. MyNOS after 2026-12-22.
+  folder goes) until QEMU ends. Not for the keyboard and mouse MyNOS
+  uses. MyNOS after 2026-12-22. Microphones, speakers and cameras too, if
+  they are on a USB 3 controller (xHCI) and are not USB 3 devices
+  themselves; some devices take their orders by an endpoint that a MyNOS
+  from before 2026-12-24 does not serve.
+- `-bios uefi.fd`: a PC with UEFI in place of the BIOS. For a system that
+  is installed on a disk and must find its boot entry again, the firmware
+  needs a memory of its own, a copy of the file, one for each guest:
+  `cp /usr/local/pkg/qemu/bios/uefi.fd my-uefi.fd`, then `-drive
+  if=pflash,format=raw,file=my-uefi.fd` instead of `-bios`. No Secure Boot.
 - `-nic none`: no network. By default the guest has one, behind MyNOS's
   address: it reaches the network, nothing reaches it.
 - `-nographic`: no window, the guest's serial port in the terminal
@@ -61,10 +72,9 @@ Other options:
 ## What it does not do
 
 - No virtualization by the processor (KVM): only emulation.
-- No UEFI firmware (the PC's BIOS only).
 
 ## Where it comes from
 
-QEMU (GPL 2) with GLib, pixman, PCRE2, libffi, zlib and libslirp, and
+QEMU (GPL 2), edk2's UEFI firmware (BSD, `bios/uefi-licenses.txt`), with GLib, pixman, PCRE2, libffi, zlib and libslirp, and
 MyNOS's display and sound: `ports/qemu` in MyNOS's sources, which say where
 the sources come from.

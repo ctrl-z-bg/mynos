@@ -339,7 +339,7 @@ let sources () =
      element inherits by "inherit", a class changed with it, a rule that
      reads the style attribute *)
   (let html = {|<div id=r><p class=k><i class=k>c</i></p><section><p>a<b>b</b></p><p class=k><i class=k>c</i></p></section><ul><li>d</li><li>e</li></ul></div>|} in
-   let run name sheet steps =
+   let run ?(html = html) name sheet steps =
      let doc = Html.parse html in
      let css = Style.number (Style.parse_sheet_unnumbered sheet) in
      let t = Dom_api.create doc in
@@ -360,8 +360,8 @@ let sources () =
                | Some a, Some b -> if not (Style.equal a b) then same := false
                | None, None -> () | _ -> same := false) doc;
            (* (and the pseudo-elements') *)
-           let pseudos_in (a : Style.styles) (b : Style.styles) = Hashtbl.iter (fun k ((x : Style.t), xt) ->
-               match Hashtbl.find_opt b.Style.pseudos k with
+           let pseudos_in (a : Style.styles) (b : Style.styles) = Style.SP.iter (fun k ((x : Style.t), xt) ->
+               match Style.SP.find_opt b.Style.pseudos k with
                | Some (y, yt) when xt = yt && Style.equal x y -> ()
                | _ -> same := false) a.Style.pseudos in
            pseudos_in s1 full; pseudos_in full s1;
@@ -417,6 +417,51 @@ let sources () =
    run "a class shows a hidden subtree, subjects in it" ("section{display:none} .deep section{display:block} .deep section i{padding:3px} " ^ sheet)
      [ ([ ("class", "deep") ], 20); ([ ("class", "") ], 20); ([ ("class", "deep") ], 20) ];
    run "a class, subjects by type and class" (".on li{padding:5px} .on .k{margin-top:2px} " ^ sheet) (on "on");
+   (* (an attribute before + or ~: the later siblings the rules reach,
+      the k-th next or any; their subtrees, or the siblings alone, those
+      the rules' subjects may be; Selector.sibling_where. Gmail's had all
+      later siblings and their subtrees rechecked, none changed) *)
+   let html = {|<div id=r><p>in</p></div><p class=k>a<b>b</b></p><ul><li>d</li><li>e</li></ul><p>c<b>c</b></p><section><p class=k>q<i class=k>i</i></p><ul><li>f</li></ul></section>|} in
+   let k = [ ([ ("data-k", "a") ], 20); ([ ("data-k", "") ], 20) ] in
+   let k_most n = [ ([ ("data-k", "a") ], n); ([ ("data-k", "") ], n) ] in
+   run ~html "an attribute, the next sibling" ("[data-k] + p{padding:3px} " ^ sheet) (k_most 2);
+   run ~html "an attribute, the next sibling's inherited value" ("[data-k] + p{color:red} " ^ sheet) (k_most 4);
+   run ~html "an attribute, any later sibling" ("[data-k] ~ p{color:red} " ^ sheet) (k_most 6);
+   run ~html "an attribute, the second next sibling" ("[data-k] + p + ul{margin:2px} " ^ sheet) (k_most 3);
+   run ~html "an attribute, the second next sibling's subtree" ("[data-k] + * + ul li{color:blue} " ^ sheet) (k_most 4);
+   run ~html "an attribute, later siblings' subtrees" ("[data-k] ~ section p{padding:4px} [data-k] ~ section i{color:red} " ^ sheet) k;
+   run ~html "an attribute, the next sibling's ::before" ("[data-k] + p::before{content:'x'} " ^ sheet) (k_most 1);
+   run ~html "an attribute, any later sibling of any kind" ("[data-k] ~ *{margin-top:1px} " ^ sheet) (k_most 4);
+   run ~html "an attribute, the next sibling and later subtrees" ("[data-k] + p{padding:3px} [data-k] ~ section li{color:red} " ^ sheet) k;
+   run ~html "an attribute, a sibling within :is()" (":is([data-k] + p) b{padding:1px} " ^ sheet) k;
+   run ~html "an attribute, a sibling within :not()" ("section:not([data-k] ~ *) p{padding:1px} " ^ sheet) k;
+   run ~html "a class, a sibling after a sibling" (".on ~ ul + p{padding:2px} " ^ sheet) [ ([ ("class", "on") ], 20); ([ ("class", "") ], 20) ];
+   (* (in :not(), :is(), :where() of one compound: the same element's,
+      as in the compound itself) *)
+   run ~html "an attribute in :not(), the subjects below" ("div:not([data-k]) p{padding:3px} " ^ sheet) k;
+   run ~html "an attribute in :not(), its own value" ("div:not([data-k]){margin-top:3px} " ^ sheet) (k_most 2);
+   run ~html "an attribute in :not(), an inherited value" ("div:not([data-k]){color:red} " ^ sheet) k;
+   run ~html "an attribute in :is(), the next sibling" (":is([data-k], .zz) + p{padding:3px} " ^ sheet) (k_most 2);
+   run ~html "an attribute in :where(), later subtrees" (":where(div[data-k]) ~ section i{color:red} " ^ sheet) k;
+   run ~html "an attribute in :not() within :is()" (":is(div:not([data-k])) > p{padding:2px} " ^ sheet) k;
+   run ~html "an attribute in :not() of two compounds" (":not(body [data-k]) + p{padding:2px} " ^ sheet) k;
+   (* (in a :has()'s argument: its anchors restyled by the :has()'s own
+      sets, not the changed element's subtree and siblings) *)
+   run ~html "an attribute in :has(), the anchor above" ("body:has([data-k]){margin-top:2px} " ^ sheet) k;
+   run ~html "an attribute in :has(), the anchor's subtree" ("body:has([data-k]) p{padding:3px} " ^ sheet) k;
+   run ~html "an attribute in :has(), an inherited value below" ("body:has([data-k]){color:red} " ^ sheet) k;
+   run ~html "an attribute in :has(+), the earlier sibling" ("p:has(+ [data-k]){padding:2px} section:has(~ [data-k]){padding:1px} " ^ sheet) k;
+   run ~html "an attribute in :has(), the anchor's later siblings" ("body :has(> [data-k]) ~ *{padding:2px} :has(> [data-k]) + p{margin:1px} " ^ sheet) k;
+   run ~html "an attribute in :has() of :not()" ("body:has(:not(div[data-k])) section{padding:2px} body:not(:has([data-k])) ul{margin:3px} " ^ sheet) k;
+   run ~html "an attribute in :has(), the element itself not the anchor" ("[data-k]:has(p){padding:2px} :has([data-k]) [data-k]{margin:1px} " ^ sheet) k;
+   run ~html "a class in :has(), a ::before above" ("body:has(.on)::before{content:'x'} body:has(.on) section::after{content:'y'} " ^ sheet)
+     [ ([ ("class", "on") ], 20); ([ ("class", "") ], 20) ];
+   run ~html "an id in :has(), siblings' subtrees" ("body:has(#zz) section p{padding:2px} " ^ sheet) [ ([ ("id", "zz") ], 20); ([ ("id", "r") ], 20) ];
+   let html = {|<section><p>a<b>b</b></p><div id=r><p>in</p></div><p>c</p><ul><li>d</li></ul></section><p>after<b>e</b></p><ul><li>f</li></ul>|} in
+   run ~html "an attribute in :has(+), the earlier sibling, in the middle" ("p:has(+ [data-k]){padding:2px} p:has(~ ul [data-k]){margin:1px} " ^ sheet) k;
+   run ~html "an attribute in :has(>), the anchor's later siblings" ("section:has(> [data-k]) ~ p{padding:1px} section:has(> [data-k]) + p b{color:red} " ^ sheet) k;
+   run ~html "an attribute in :has(>), below the anchor" ("section:has(> [data-k]) > ul li{color:red} section:has(> [data-k]) p::before{content:'z'} " ^ sheet) k;
+   run ~html "an attribute in :has(), its parent's subtree" (":nth-child(2 of :has(> [data-k])) ~ *{padding:1px} " ^ sheet) k;
    run "an id, its subjects" ("#x p{padding:5px;color:red} " ^ sheet) [ ([ ("id", "x") ], 20); ([ ("id", "y") ], 20) ];
    run "an attribute, its subjects" ("[data-k=a] .k{padding:5px} [data-k=b] i{color:red} " ^ sheet)
      [ ([ ("data-k", "a") ], 20); ([ ("data-k", "b") ], 20); ([ ("data-k", "") ], 20) ]);
@@ -453,6 +498,68 @@ let sources () =
    let same2, _ = as_whole st in
    check "style: children appended one by one, one moved: restyled from the dirt as whole" same1;
    check "style: more appended after the cascade took the dirt: restyled as whole" same2);
+  (* restyles one after another, each table shared with the one before
+     (Style.Shared: its own entries over the last one's, all of it again
+     once those are many): each as a whole restyle makes it, its counts
+     too, and the styles before as they were, their entries the same
+     objects (the layout and the window keep using them). A class on one
+     of 300 paragraphs at a time, a section of 150 hidden and shown (more
+     entries gone than the copies keep: a new base), ::before and
+     ::after (mynos-y66b; fewer since: 60 rounds on 600 took the
+     emulated machines past the lane's limit, mynos-asob) *)
+  (let html = Buffer.create 40000 in
+   Buffer.add_string html "<div id=r>";
+   for i = 0 to 299 do Buffer.add_string html (Printf.sprintf "<p id=p%d>a<b>b</b></p>" i) done;
+   Buffer.add_string html "<section id=h>";
+   for i = 0 to 149 do Buffer.add_string html (Printf.sprintf "<i>%d<b>c</b></i>" i) done;
+   Buffer.add_string html "</section></div>";
+   let doc = Html.parse (Buffer.contents html) in
+   let css = Style.number (Style.parse_sheet_unnumbered
+                             ".on{color:red} .on b{padding:1px} .off{display:none} p::before{content:'x'} .on::after{content:'y'} .off2 i{margin:1px}") in
+   let t = Dom_api.create doc in
+   let call op args = Dom_api.call t op args in
+   let d = List.hd (call "document" []) in
+   let el id = List.hd (call "byId" [ d; id ]) in
+   let st = ref (Style.compute ~width:800 ~height:600 [ css ] doc) in
+   ignore (Dom_api.take_dirt t);
+   let nodes = ref [] in
+   Dom.iter (fun n -> nodes := n :: !nodes) doc;
+   let lookups (s : Style.styles) =
+     List.map (fun (n : Dom.node) -> (Style.get s n, Style.pseudo s n "before", Style.pseudo s n "after",
+                                       Style.get_id s (Dom.generated_id n "before"))) !nodes in
+   let kept = ref [ (!st, lookups !st, Style.count !st) ] in
+   let same_all = ref true and counts = ref true and steps = ref 0 in
+   for i = 1 to 24 do
+     let p = el (Printf.sprintf "p%d" (i * 37 mod 300)) in
+     ignore (call "setAttr" [ p; "class"; if i mod 4 = 0 then "" else "on" ]);
+     if i mod 10 = 5 then ignore (call "setAttr" [ el "h"; "class"; "off" ]);
+     if i mod 10 = 8 then ignore (call "setAttr" [ el "h"; "class"; if i mod 20 = 8 then "off2" else "" ]);
+     match Dom_api.take_dirt t with
+     | Some (roots, checks, changes) ->
+       let s1 = Style.compute ~prev:(!st, roots, checks, changes) ~own:(Dom_api.taken_own t) ~width:800 ~height:600 [ css ] doc in
+       let full = Style.compute ~width:800 ~height:600 [ css ] doc in
+       incr steps;
+       let eq a b = match a, b with
+         | Some a, Some b -> Style.equal a b | None, None -> true | _ -> false in
+       let eqp a b = match a, b with
+         | Some (a, x), Some (b, y) -> x = y && Style.equal a b | None, None -> true | _ -> false in
+       List.iter (fun (n : Dom.node) ->
+           if not (eq (Style.get s1 n) (Style.get full n) && eqp (Style.pseudo s1 n "before") (Style.pseudo full n "before")
+                   && eqp (Style.pseudo s1 n "after") (Style.pseudo full n "after")) then same_all := false) !nodes;
+       let iterated = ref 0 in
+       Style.iter (fun _ _ -> incr iterated) s1;
+       if Style.count s1 <> !iterated || Style.count s1 <> Style.count full then counts := false;
+       kept := (s1, lookups s1, Style.count s1) :: !kept;
+       st := s1
+     | None -> ()
+   done;
+   (* (the same objects: find_opt's option is new at each call) *)
+   let phys a b = match a, b with Some x, Some y -> x == y | None, None -> true | _ -> false in
+   let as_they_were = List.for_all (fun (s, l, c) ->
+       Style.count s = c && List.for_all2 (fun (a, b, c', g) (a', b', c'', g') -> phys a a' && phys b b' && phys c' c'' && phys g g') l (lookups s)) !kept in
+   check (Printf.sprintf "style: %d restyles one after another, tables shared: each as a whole restyle" !steps) (!same_all && !steps = 24);
+   check "style: restyles one after another, tables shared: their counts" !counts;
+   check "style: restyles one after another, tables shared: the styles before as they were" as_they_were);
   (* a sheet parsed rule by rule (its rules' parses kept): as parsed whole *)
   (let unit i = Printf.sprintf {|.r%d { color: red; content: "} {" } /* } { */
      @media (min-width: %dpx) { .m%d { margin: 1px } .n%d::before { content: '{' } }

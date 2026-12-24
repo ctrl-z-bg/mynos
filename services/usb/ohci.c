@@ -461,7 +461,7 @@ static int open_ep(struct dev * d, const unsigned char * ep, int burst, int drop
   struct oed * h;
   (void)burst;
   if (!X(d) || type == 1 || type == 0) return -1;              /* (isochronous: not yet) */
-  h = ed_of(o, X(d)->addr, ep[2], mps, X(d)->low, type == 3);
+  h = ed_of(o, X(d)->addr, ep[2], mps, X(d)->low, !usb_waited(ep));   /* (interrupt OUT: the bulk list) */
   if (!h) return -1;
   h->d = d;
   if (drop) ed_reset(o, h, 0);

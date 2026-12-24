@@ -7,7 +7,7 @@ open Util
 
 let main () =
   Util.name := "find";
-  let u = "[DIR...] [-name PATTERN] [-iname PATTERN] [-type f|d] [-maxdepth N]" in
+  let u = "[DIR...] [-name PATTERN] [-iname PATTERN] [-type f|d|l] [-maxdepth N]" in
   let rec go dirs tests = function
     | ("-name" | "-iname" as t) :: p :: rest -> go dirs ((t, p) :: tests) rest
     | ("-type" | "-maxdepth" as t) :: v :: rest -> go dirs ((t, v) :: tests) rest
@@ -26,13 +26,14 @@ let main () =
         | "-name" -> glob v base
         | "-iname" -> glob (String.lowercase_ascii v) (String.lowercase_ascii base)
         | "-type" -> (match v with
-            | "d" -> is_dir path
-            | "f" -> not (is_dir path)
+            | "d" -> own_dir path
+            | "l" -> is_link path
+            | "f" -> not (is_dir path) && not (is_link path)
             | _ -> usage u)
         | _ -> true) tests in
   let rec walk path depth =
     if ok path then print_endline path;
-    if depth < maxdepth && is_dir path then
+    if depth < maxdepth && (if depth = 0 then is_dir path else own_dir path) then
       List.iter (fun c ->
           walk (if path = "/" then "/" ^ c else Filename.concat path c) (depth + 1))
         (children path) in

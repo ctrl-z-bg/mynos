@@ -56,7 +56,8 @@ module Protocol = struct
          timeout seconds."
         wait_args (Wire.list pending_codec);
       request 3 "answer" "A person's answer (yes, no, all: yes to the rest of the task), \
-                          with a note for the asker (or nothing), to a question that waits."
+                          with a note for the asker (or nothing), to a question that waits. Taken \
+                          from what a person answers with only (approve, the Approvals window)."
         answer_args Wire.unit;
       request 4 "post" "A question asked without waiting: its id (then result)."
         post_args Wire.int;

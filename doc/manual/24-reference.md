@@ -918,7 +918,7 @@ content (a hand over a link, an I-beam over text); the arrow elsewhere.
 `screen_open` makes a viewer of the whole screen (`screenshot`, a VNC
 server): `changes` waits for what changed (the first time, all of it),
 `frame v x y w h` gives those pixels (32-bit, 0xRRGGBB, little-endian);
-with `~input:true`, `inject_keys` and `inject_pointer` type and point as
+with `~input:true` (`vncd` only, started by a person), `inject_keys` and `inject_pointer` type and point as
 the keyboard and the mouse do; `own_pointer` makes the viewer draw the
 pointer itself (its shape, rows of `X`, `.` and spaces), its frames then
 without it. The top bar says SHARED, or REMOTE, while a viewer is open.
@@ -1191,7 +1191,7 @@ address, or `NULL`.
 
 **NAME** — `mynos_spawn`, `mynos_spawnPriv`, `mynos_spawnImage`,
 `mynos_processInfo`, `mynos_execs`, `mynos_processes`, `mynos_kill`, `mynos_signal`,
-`mynos_signalTree`, `mynos_stats`:
+`mynos_signalTree`, `mynos_notPersons`, `mynos_stats`:
 processes.
 
 **SYNOPSIS**
@@ -1208,6 +1208,7 @@ int mynos_processes(mynos_process_t * buf, int max);
 int mynos_kill(int pid);
 int mynos_signal(int pid, int sig);
 int mynos_signalTree(int pid, int sig);
+int mynos_notPersons(int pid, const char * const * programs, char * who, unsigned int size);
 void mynos_stats(mynos_stats_t * st);
 ```
 
@@ -1222,6 +1223,11 @@ stopped. `processes` fills `buf` with the live
 processes (`MYNOS_PROC_BYTECODE` in `privileges` for OCaml programs).
 `execs` says how many times a process has become another program with
 `execve`: a service that remembers something by pid asks it.
+`notPersons` is for a service that takes something only from a person (an
+answer, the keyboard): 0 if `pid` is one of `programs` (names, NULL at
+the end) and every process above it is a shell, ssh's server or a program
+of the session; else 1, and who it is in `who`. In OCaml,
+`Person.refused`.
 `kill` ends a process as killed, not `init` and not one with privileges
 the caller lacks. `signal` does, with the same rules, what a signal does
 to a program that does not handle it: `SIGINT`, `SIGTERM`, `SIGKILL` end
