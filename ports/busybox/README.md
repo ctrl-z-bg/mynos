@@ -60,12 +60,12 @@ in some function), and those of administration: `setgroups`, `chroot`,
 
 `bc`'s "printing of numbers" takes some 14 of those 15 minutes, 8 seconds on
 Linux with the same musl: BusyBox's `bc` flushes after each statement, 3.8
-million writes for 1.4 million lines (strace), and a write to a file of
-`/tmp` is a request to tmpfs and its answer, tens of microseconds where
-Linux's call takes two. Reading the same lines back, `bc` is as fast as on
-Linux. It is the cost the RFC names ("every file is a round of messages"),
-for mynos-7wqy.3 to measure. On an emulated processor `bc` wants hours: a
-limit of its own.
+million writes for 1.4 million lines (strace), each into a pipe
+(`bc | bc | md5sum`) whose reader waits on tmpfs. Some 220 us a write,
+against about 23 us for a 1-byte write to a file of `/tmp` and about 80 us
+for one into a pipe with its reader waiting (`dd bs=1`, KVM): more than
+the design's price, and the `next` session is looking into it (2026-12-24).
+On an emulated processor `bc` wants hours: a limit of its own.
 
 The test machine has no console service: a program's first write to the
 console through stdio waits for it for a second (libmynos's lookup). Lines
