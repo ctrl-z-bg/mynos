@@ -28,7 +28,7 @@
 #include "wifinet.h"
 #include "ne2k.h"
 
-#define QLEN 256                         /* (as wifid's: 64 overflowed under a 256 KB window) */
+#define QLEN 64
 static unsigned char q[QLEN][NE2K_BUFSIZE];
 static int qlen[QLEN], qhead, qn;
 static pthread_mutex_t qlock = PTHREAD_MUTEX_INITIALIZER;

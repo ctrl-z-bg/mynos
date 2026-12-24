@@ -384,7 +384,6 @@ static int send_frame(int ch, int len)
    first failures logged) */
 static int read_errors;
 static unsigned int rx_data;            /* data frames received (service_loop's pace) */
-static unsigned int rx_dropped;         /* received, netd's queue full: dropped (under qlock) */
 static int read_frame(unsigned char * buf)
 {
   int len, chk, got = 64;
@@ -1066,10 +1065,7 @@ static void leave(void)
    4 and 8 with -1 (asked) as on "wifi". The main thread does them (an
    operation handed over under qlock), one at a time. */
 
-/* (256 frames, and netd's own 256 (wifinet.c): 64 overflowed under a 256 KB
-   TCP window, its frames dropped unsaid, the sender's retransmissions
-   holding the Pi 500 to 3 MB/s; 2026-12-24) */
-#define QLEN   256
+#define QLEN   64
 #define QFRAME 1600
 struct fq { unsigned char d[QLEN][QFRAME]; int len[QLEN], head, n; };
 static struct fq rxq, txq;
@@ -1155,10 +1151,7 @@ static void trace_dump(void)
 static void rx_frame(const unsigned char * eth, int n)
 {
   pthread_mutex_lock(&qlock);
-  if (rx_attached) {
-    if (fq_put(&rxq, eth, n) == 0) pthread_cond_signal(&rx_ready);
-    else rx_dropped++;                 /* (said every 10 s: service_loop) */
-  }
+  if (rx_attached && fq_put(&rxq, eth, n) == 0) pthread_cond_signal(&rx_ready);
   pthread_mutex_unlock(&qlock);
 }
 
@@ -1219,7 +1212,7 @@ static void serve(wire_reader * r, wire_writer * w)
     wire_reply_ok(w);
     wire_put_int(w, v);
   } else if (k == 3) {
-    static unsigned char out[65536], f[QFRAME];   /* (some 40 frames a reply: 16 KB held it to ~10) */
+    static unsigned char out[16384], f[QFRAME];
     struct timespec t;
     long long ms = wire_get_int(r);
     int used = 0, n;
@@ -1477,19 +1470,6 @@ static void service_loop(void)
         if (sdio_errors - hs_errors > 20) hs_fallback("over 20 SDIO errors in 10 s");
         hs_errors = sdio_errors;
         hs_check = secs();
-      }
-    }
-    {                                  /* frames dropped, said every 10 s */
-      static long drop_check;
-      static unsigned int said;
-      if (secs() - drop_check >= 10) {
-        unsigned int d;
-        pthread_mutex_lock(&qlock);
-        d = rx_dropped;
-        pthread_mutex_unlock(&qlock);
-        if (d != said) mynos_log("wifid: %u frames received dropped (netd's queue full), %u in all\n", d - said, d);
-        said = d;
-        drop_check = secs();
       }
     }
     /* the network remembered, not connected (the start's tries refused,
