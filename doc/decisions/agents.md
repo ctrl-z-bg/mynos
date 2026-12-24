@@ -105,8 +105,10 @@ machine by name. Agents talking to agents is one more typed service.
   Considered: "never the asker or its children" alone, which leaves the
   answer to a second program of the same author, and to usbd's borrower,
   since usbd is the asker; a key typed at each answer, which people would
-  stop reading. What stays open: input typed through display/1
-  (mynos-ljp7), a process's name, which is what its spawner claims
+  stop reading. Input typed through display/1 was the way
+  around (mynos-ljp7, the same day): displayd gives it to vncd only, vncd
+  to sshd and httpd only (remote-display.md), by the same rule, now
+  libmynos's `mynos_notPersons`. What stays open: a process's name, which is what its spawner claims
   (mynos-ga6n), a program that writes what a person's shell will run, and
   `ssh` to this same machine, if its own key is among those let in.
 

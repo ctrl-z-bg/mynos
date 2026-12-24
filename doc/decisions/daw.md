@@ -1,0 +1,105 @@
+# Decision: Euterpe, a digital audio workstation in OCaml
+
+- **Issues:** mynos-dchy (the epic): mynos-dchy.1 (its sources: WAV, FLAC; MP3 through mediad as it is), mynos-dchy.2 (milestone 1)
+- **Date:** 2026-12-24
+- **Status:** accepted (the owner, 2026-12-24: "YES")
+
+## What it is for
+
+The owner's own: mixing and mastering more than recording (for now).
+Audio processing (cut, copy, paste, normalize...), effects applied as it
+plays (EQ, pan, compression, reverb, modulation, limiter), automation,
+regions (a whole gig's recording cut into its songs), rendering; later
+perhaps plugins. Low-latency recording is not a goal unless it turns out
+impossible: it is not (below), only work in soundd.
+
+Named for the muse of music, as MyNOS's programs are for the myths
+(Orpheus, the media player; the Minotaur).
+
+## Written, not ported
+
+- **Ardour:** about a million lines of C++ on GTK2 (its own fork),
+  glibmm, cairo, pango, boost, the LV2 stack (lilv, serd, sord, suil),
+  Lua, fftw, rubberband, aubio, libsndfile, over JACK or ALSA. MyNOS has
+  no GTK, no X11-like layer for GDK to draw on, no JACK or ALSA: a
+  desktop stack to port before the first line of a DAW.
+- **LMMS:** smaller, and it can already play through SDL (ported:
+  DOSBox, ScummVM), but built on Qt5 Widgets: Qt for MyNOS first (a
+  platform plugin over display/1, fonts, threads, a large cross-build),
+  worth it only if more Qt programs were to follow. Its synths' plugins
+  (ZynAddSubFX on FLTK, Carla, LV2) mostly left out.
+- **Written in OCaml,** on what MyNOS has: soundd mixes streams through
+  shared rings (no copies), mediad decodes MP3, FLAC, Ogg, WAV, AAC; the
+  `Gui` library (Orpheus, Paint, Studio); native code by package (`pkg
+  optimize`, doc/decisions/ocaml-native.md) for the signal processing.
+  Tens of thousands of lines, all MyNOS's (an estimate, not measured).
+
+## The design
+
+- **An application, not a part of the system** (the owner,
+  2026-12-24): packages/euterpe, `pkg install euterpe`, as Orpheus. It
+  changes nothing in the system's services: it uses them as they are.
+- **Non-destructive editing.** A project is tracks of clips; a clip is a
+  range of a source (offset, length), a gain, fades. Cut, copy, paste,
+  split, move, trim change that list only, with unlimited undo.
+  Normalize is a clip's gain, from a scan of its peaks. What must change
+  the samples themselves writes a new source.
+- **Long recordings from the disk.** Two hours of stereo at 48 kHz are
+  1.4 GB in 16 bits, 2.8 GB as floats: no source is held in memory. Each
+  file is decoded once into a cache of samples on the disk (32-bit
+  floats, the file's rate and channels) and a peaks file (the waveform at
+  every zoom without reading the samples); playing reads ahead from the
+  disk in a thread of its own.
+- **Decoding: its own, mediad's as it is.** WAV read by Euterpe itself
+  (16, 24, 32-bit integers or floats, any channels: what recorders and
+  mixers write, a gig's whole length); FLAC by a decoder of its own in
+  OCaml (simple and documented). MP3, Ogg, AAC through mediad as it is:
+  Web Audio's decodeAudioData, a whole file in memory (256 MB at most,
+  some 20 minutes of stereo), enough for a song. A mediad request
+  streaming a file's samples was proposed and left out: the system is not
+  changed for an application.
+- **Effects as it plays,** in native OCaml on 64-bit floats, a block of
+  frames at a time: EQ (biquads), compressor, limiter (look-ahead, true
+  peak), reverb, delay, chorus, flanger, phaser, gate, stereo width; a
+  track's gain, pan, mute, solo; sends, buses, the master's chain.
+  Meters for mastering: peak and true peak, RMS, loudness (EBU R128:
+  momentary, short-term, integrated LUFS).
+- **Playing** through a shared-ring stream of soundd's at the project's
+  rate; soundd resamples to the card's (44.1 kHz, linear: for listening
+  only; a render is at the project's rate). A knob turned is heard a
+  fraction of a second later: soundd's periods (1024 frames, 23 ms) do
+  for mixing.
+- **Rendering** goes through the same code as playing, faster than real
+  time: what is rendered is what was heard. WAV first (16 or 24-bit,
+  32-bit float); FLAC once there is an encoder.
+- **Regions:** markers and named ranges; a silence finder that proposes
+  where a gig's songs start and end; "export each region", through the
+  master's chain, each to its own file, its loudness matched if wished.
+- **Automation** (later): a parameter's envelope, read every few dozen
+  frames.
+- **Plugins** (later): VST binaries are Windows', macOS' or a Linux
+  desktop's: not loadable without that desktop (or Wine,
+  doc/decisions/wine.md, only proposed). Open plugins compiled for
+  MyNOS can be: CLAP (MIT, a small C interface), each plugin a process of
+  its own with shared-memory buffers (a plugin that crashes does not take
+  the mix down).
+- **Recording** (later): needs soundd's input and output on one clock of
+  frames (a take placed where it was played against), and smaller
+  periods for monitoring; USB MIDI (none yet) for instruments.
+
+## Milestones
+
+1. **The gig, cut into songs:** WAV opened (then FLAC, and MP3 through
+   decodeAudioData), its cache and peaks; tracks and clips on a timeline,
+   waveforms; cut, copy, paste, split, move, undo; a track's gain, pan,
+   mute, solo, live; the master's meters (peak, LUFS); markers and
+   regions; a region rendered to WAV. Measured on the Pi 500: a full gig
+   loaded, split, each song exported.
+2. **Effects and the master's chain:** EQ, compressor, limiter, reverb,
+   delay, modulation; buses and sends; normalize to a loudness.
+3. **Automation**, then the silence finder and batch export polished.
+4. **Plugins (CLAP)**, if wanted.
+
+## Not now
+
+Recording with monitoring, MIDI, instruments and a piano roll, video.

@@ -3566,3 +3566,234 @@ owner's decision; a Pi Zero 2 has as much).
 527 checks, none failed.
 **Lesson.** "Not found" of a file that exists is its loader. And two suites
 at once save ten minutes and cost the trust in what they say.
+
+## 2026-12-24 — A build from scratch on another machine stopped at its last step
+
+**Symptom.** On a PC with podman and nothing else, `build-x86_64.sh` and
+`build-aarch64.sh` built everything, then: "toolchain-to-disk.sh: it did not
+fit (34716 KB): a larger disk". The disk was large enough.
+**Cause.** Without mtools on the PC the scripts use the dev container's, but
+gave it the disk's path on the PC. The container sees the tree as `/mynos`
+only: no such file. The message guessed one reason for any failure.
+`grow-disk.sh` and `make-sd-raspi.sh` had the same lines, and the first also
+passed its files through `/tmp`, which the container does not see. Nobody had
+met it: the developers' machines have mtools.
+**Fix.** `tools/mtools.sh`, used by the three: the machine's program, else the
+container's with the paths as seen from the tree; a file outside the tree is
+an error. `MTOOLS=container` tries it on a machine that has mtools.
+**Lesson.** What is used only where something is missing is tried by
+nobody who has it: give it a switch.
+
+## 2026-12-24 — Who types for the person (mynos-ljp7)
+
+**Symptom.** An approval is a person's since this morning (mynos-tvlq), but
+any program could open a viewer of display/1 with input and press Allow.
+**The first answer was not enough.** Input to vncd only, started by a
+person: right, and then the owner asked "what about vnc though?". vncd takes
+connections from 127.0.0.1 with no password, SSH's login standing for it,
+and 127.0.0.1 is every local program's address too. httpd's `/screen/ws`
+joins to vncd, with the same trust. Three doors to the same room.
+**Fix.** One rule, in libmynos (`mynos_notPersons`, approvalsd's moved
+there), asked by displayd, vncd and httpd. For the last two the question is
+who is at the other end of a TCP connection: netd has both sockets when both
+are here, and says so (`peers`). The end that has closed is an error, not
+"another machine": else a program could send its clicks and close at once.
+**Lesson.** "From this machine" is not "from this machine's person".
+
+## 2026-12-24 — One question held every secret (mynos-ru0r)
+
+**Symptom.** An agent's question about a secret waiting for its yes, and a
+new ssh login got no answer, up to two minutes.
+**Cause.** secretsd answered one request at a time and asked the person
+inside the request. sshd's keys are secrets as well.
+**Fix.** A thread for each connection, as approvalsd has, and at most 8
+questions waiting: past them a confined program is refused, so one that asks
+without end does not fill the memory with threads. The test logs in by ssh
+while the question waits, and looks before answering: afterwards a login that
+had been held would pass too.
+**Lesson.** A service that waits for a person must wait beside its work, not
+in the middle of it.
+
+## 2026-12-24 — A contract net gave three parts to one machine and one to the other
+
+**Symptom.** Lane h, now and then: four parts called for together, two
+machines alike, and "a 3, b 1" in place of two and two (mynos-0ffz, since
+12 December; any architecture). All the parts were done.
+**First diagnosis, wrong by half.** Read in the code: the asker adds to each
+offer's load the tasks it gave that machine (`given`), and agentd says as
+load the tasks running, that asker's too: counted twice. True, and mended;
+measured, 11 uneven in 160 before and 8 in 160 after: no difference. So the
+offers behind each choice were printed.
+**Cause.** Two, one behind the other. A machine holds as many offers as it
+may run tasks, three: of four calls that come together each machine declines
+one ("busy: 3 of 3"), though most of the offers held are dropped a moment
+later. In all 12 uneven rounds the last part had one offer only, from the
+machine with two parts already. Asking the other again was not enough: 21
+in 240. It answered now, with the part it was running in its load, counted by
+the asker as well: two against two, and the free memory chose the wrong
+one. The double count had been there all along, hidden by the refusal.
+**Fix.** Both. `Agents.announce` asks a machine that declined as busy again,
+twice at most, if the best offer comes from one with more of this program's
+tasks; agentd leaves out of the load it says to a program the tasks that
+program gave it against an offer, and every way of accepting one counts
+them (`accept`, the model's `accept_offer`), not `announce` only.
+**Check.** 256 rounds on 16 pairs of machines at once, none uneven (some 18
+were to be expected); a round takes 6.92 s on average, 6.86 before.
+**Lesson.** A cause read in the code is a guess until a count changes. And a
+fix that changes nothing may still be half of the right one.
+
+## 2026-12-24 — /etc/SECRETS: a guard by name, on a disk that ignores capitals (mynos-5nvd)
+
+**Symptom.** None seen: found by reading `fatfs`, while weighing ext2 as the
+system's disk.
+**Cause.** `fatfs` gives the disk's `etc/secrets` to secretsd alone, and knew
+it by its path as text. FAT finds a name however it is written, so
+`cat /etc/SECRETS/wifi.env` opened the file and the guard saw another folder.
+Renaming `etc` did as much: `etc2/secrets` is no guarded name. The check of
+confined programs (`Fsguard.guard`) compared text too, so what a profile hides
+or makes read only was neither under another case.
+**Fix.** One guard, `Fsguard.secrets`, for any service that has the system's
+disk: names compared as the file system compares them, `etc` never renamed, a
+second name for a secret refused (ext2 has links). `Fsguard.guard` compares a
+`fatfs`'s names without case, another machine's included (`self/fatfs`). The
+keeper is asked of the registry at each such request, no more remembered: its
+pid could become another program's.
+**Checks.** Lane b types them: by capitals, confined and not, by a rename of
+`etc` and of `/ETC/`. Run first on the code as it was: `cat /etc/SECRETS/x`
+printed the secret, a confined program opened it, and so did `etc2/secrets/x`
+after the rename.
+**Lesson.** A guard by name must compare names as the one that opens them
+does.
+
+## 2026-12-24 — ext2: our own check after a power cut (mynos-8byl.4)
+
+**Why.** A disk not left clean was read only until `e2fsck`, on a Linux
+machine: a nuisance for a stick, a machine that cannot save for the system's
+disk.
+**What.** `ext2check.ml` puts right what ext2fs's own order of writes can
+leave, and refuses the rest without touching it. It reads everything first
+and keeps what it would change; then writes, in the order ext2fs has. It knows
+a disk only as two functions, read and write: the same file runs in ext2fs and
+on the host on image files (`checkimg`), where thousands of disks take
+seconds, and no machine is started.
+**Found on the way.**
+- By breaking images at random: with the bit of a reserved inode clear in the
+  map, the check freed that inode's blocks (the ones kept for a larger table
+  of groups). Those are in use whatever the map says, now.
+- By reading: ext2fs wrote its tables of block numbers in no order. One new
+  table could be on the disk after the one that says where it is; a cut
+  between the two leaves random numbers inside a file. No recorded cut had
+  met it. The lowest go first, now.
+**Checks.** Lane k: every cut also repaired by ours, and `e2fsck` then finds
+nothing; the repair cut in the middle; 1,600 disks broken at random a run; a
+disk with leaked blocks and wrong counts put right by MyNOS and then written
+by 300 operations. A judge that never says no is no judge: given a check that
+lies, it failed as it should.
+**Lesson.** Code that repairs wants inputs nobody designed: the cuts, all
+ours, passed at the first try; random damage found the bug in a minute.
+
+## 2026-12-24 — The keys the tests lost never reached MyNOS (mynos-kd0d, mynos-l8wd)
+
+**Symptom.** Now and then, on a busy host, a check typed `[run_ocaml]` and
+the shell got `[run_OCAML}`, or `/home/user/th.ml` and got `/her/th.ml`. The
+same check passed when run again.
+**Diagnosis.** QEMU's own trace (`ps2_put_keycode`, `pckbd_kbd_read_data`)
+has every byte the keyboard sent and every byte consoled read. On a quiet
+host, and with 8 lanes at once, none was missing. With the VM's processors
+starved (nice, and 6 busy loops on their one CPU) 1 line in 8 arrived whole,
+and the missing bytes had been dropped by QEMU, before MyNOS could read them.
+**Cause.** QEMU's PS/2 keyboard holds 16 bytes: a letter with Shift is 6. A
+guest that does not run for 150 ms has it full, and what comes after is
+dropped, a release of Shift like any other. `tools/type-keys.py` typed a key
+every 50 ms whatever the machine did.
+**Fix.** It asks the monitor for the controller's status (port 0x64, whose
+bit 0 says that a byte waits; reading it changes nothing) and types the next
+key when the last has been read. Same starvation: 8 lines in 8. AArch64's
+machines have no such port and type as before.
+Another cause looked the same: on the Pi (KVM) the prompt came before the
+disk was mounted, and the agent, typed at once, found no settings
+(`0 tokens in`). The seventh boot waits for the disk too.
+**Lesson.** A test that types must wait for the machine, not for the clock.
+
+## 2026-12-24 — The fence had no back wall: a disk's sectors (mynos-bn4n)
+
+**Symptom.** Asked while closing `/etc/SECRETS`: what else leads to the same
+bytes? Tried in a machine: under `ns -p task` a program connected to `ata0`
+by name and got sector 0.
+**Cause.** The file services check who calls; the disks' drivers under them
+did not look. From the sectors one reads any file, the secrets too, and the
+same handler writes them.
+**Fix.** The five that serve block/1 (`ata`, `ahcid`, `vblkd`, `sdhcid`,
+`umsd`) refuse whoever is not of the system's namespace, one system call a
+request: in OCaml in `Block.serve`, so that a new driver has it; in C one
+line each (`mynos_fromSystem`). Stricter than the file services, which let an
+`ns new`, not confined, reach everything: nobody but them reads sectors, and
+a driver starts before `mountd`, whom it cannot ask.
+**Still open.** Any other service a confined program can call by name, and
+that has no check: each must remember to have one. The other way round, a
+profile that says which services are there, is to be proposed.
+**Lesson.** A check on the front door is worth as much as the other doors:
+list all that lead to the same thing.
+
+## 2026-12-24 — "The host fetched a page" failed now and then: MyNOS answered a caller who had left
+
+**Symptom.** Lane e on x86-64, on two machines: "the host fetched a page from
+a server in MyNOS" failed, every check of the guest passed, "a server: the
+host connects to port 80" among them. netd's TCP had just been changed.
+**Diagnosis.** That boot alone, up to the check, 112 times before the TCP
+change and 112 after, the client's attempts written down with their ports:
+6 failures and 7. The change has no part in it. In all 13 the guest says
+"connection from" the port of an attempt the client had given up 5 s after
+making it.
+**Cause.** QEMU takes the host's connection at once and hands it to the guest
+when there is one, trying again meanwhile. An attempt made while MyNOS
+starts may reach the server just after the client's 5 s; the guest's
+test serves one connection and closes: the page went to nobody, and the later
+attempts found no server.
+**Fix.** Of the test's client: it waits on its attempt for as long as it has.
+280 boots, none failed, each at the first attempt.
+**Lesson.** The change that came last is the first suspect, not the culprit:
+the same count before and after acquits it.
+
+## 2026-12-24 — Native OCaml programs that did not start on last week's kernel (mynos-8v7f)
+
+**Symptom.** Native Ariadne built from next, on a Pi 400 of some days before:
+`Fatal error: Failed to allocate signal stack for domain 0`, exit 134.
+**Cause.** The signals for a thread's own faults (mynos-tlvd) gave
+`sigaltstack` a kernel call, 51, and its error to the program. OCaml 5 asks
+for a stack for each domain as it starts, and a kernel without the call
+refuses. Such programs run without fault signals as they always had.
+**Fix.** Refused, `sigaltstack` asks for "no stack", which every kernel with
+the call grants: refused too, the kernel is an older one, and the stack is
+only remembered. Where the call is there, a stack that is not the program's
+is still EFAULT, and now the one before is kept.
+**Not reached.** 2.0.1 as released: it is of generation 2.0 and is not
+offered these packages. And no OCaml package published had the fault: all
+were built before the call.
+**Lesson.** A library linked into the programs meets older kernels than its
+own: a new call needs its answer for "not here" on the day it is added.
+
+## 2026-12-24 — Ctrl-C over ssh gives a program its time (mynos-mirw)
+
+**Symptom.** QEMU, which on Ctrl-C ends in order with 0 at the console,
+ended with 137 in a session of sshd's.
+**Cause.** sshd sent SIGINT and then killed at once whatever was still
+alive: right when no program handled the signal, before mynos-uqn.
+**Fix.** What consoled and the terminal window do: a program that handles
+SIGINT stays in front, its read ends (EINTR), and a second Ctrl-C within a
+second ends it. sshd counts that second from when the signal has been sent:
+it sends it by a `sh` of its own, which takes a while on a slow machine.
+tests/ssh/ctrlc.py, in the packages' test over ssh. nettools is 1.14.
+**Lesson.** The first "after" was the old sshd: the package's version in the
+log said so, and the index MyNOS reads is made by a later step of the build.
+And a test over ssh waits for what it is shown, as one at the keyboard does.
+
+## 2026-12-24 — nettools 1.14 published
+
+mynos-packages af9d75b, index-2.1 only, nothing else changed, on the
+owner's go: Ctrl-C over ssh (mynos-mirw), a line typed ahead (mynos-8nx6).
+Built at 3ee7e25f: `pkg-build.sh` had kept the archive of the tests, whose
+stamp named an uncommitted tree; moved aside, built again, and only
+`package.json` differs. As utils 1.7, it names primitives newer than
+2026-12-23's: an older 2.1 lacks them, and `pkg` there goes by the sources,
+or says that a newer MyNOS is needed (not tried on such a system).

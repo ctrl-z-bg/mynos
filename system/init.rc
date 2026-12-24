@@ -155,6 +155,10 @@ driver ath5kd
 # (rt2860d: OpenBSD's ral(4); mynos-9a4o): wifi/1 as athd's, netd's card;
 # its microcode from /usr/local/firmware/wifi; without one it ends at once
 driver rt2860d
+# a system tried once (a Pi's tryboot: pistatd tryboot) given back unless
+# confirmed (probation ok): on a tryboot boot a restart after 10 minutes,
+# the firmware's config.txt again (init/probation_main.ml); else it ends
+start probation.byte
 # what needs what (said when one is stopped or turned off; not an order)
 needs uvcd usbd
 needs hidpadd usbd

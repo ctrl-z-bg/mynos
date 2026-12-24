@@ -188,6 +188,8 @@ What differs from the proposal above:
 - **The console** knows a program that handles SIGINT by a bit of
   `processInfo` (`MYNOS_PROC_SIGINT`): it stays in the foreground, its read
   answered `interrupted`. The second Ctrl-C within a second is SIGKILL.
+  The same in sshd's sessions since nettools 1.14 (mynos-mirw): it killed
+  the program right after the SIGINT.
 - `sigwait`, `signalfd`, `timer_create` (also `SIGEV_THREAD`) came along.
 
 The kernel's part is about 90 lines, on the three architectures.

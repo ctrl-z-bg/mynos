@@ -75,6 +75,7 @@ type console = {
   mutable vmin : int;
   mutable vtime : int;
   mutable foreground : int;
+  mutable last_int : int * float;   (* the last Ctrl-C a program handled: pid, when *)
   mutable size : int * int;
   mutable pty : bool;
   mutable out : string -> unit;
@@ -146,14 +147,29 @@ let write c s = c.out (if c.pty then onlcr s else s)
 let keys c s =
   let n = String.length s in
   let i = ref 0 in
-  let kill_foreground () =
+  (* Ctrl-C, as consoled's and the terminal window's (doc/decisions/signals.md):
+     SIGINT to the program sh waits for and all it started. One that handles
+     it (the flag 0x800) goes on, still in the foreground, its reads ended
+     (EINTR); a second Ctrl-C within a second ends it. Where sh cannot send
+     it (has_jobs), they are ended *)
+  let interrupt_foreground () =
     let pid = c.foreground in
-    c.foreground <- 0; c.line <- ""; Buffer.clear c.input;
+    let own = Lazy.force has_jobs && Mynos.process_flags pid land 0x800 <> 0 in
+    let again = own && fst c.last_int = pid && Mynos.uptime () -. snd c.last_int < 1. in
+    if not own || again then c.foreground <- 0;
+    c.line <- ""; Buffer.clear c.input;
     write c "^C\n";
-    (* all it started too: a script's programs *)
     let t = tree pid in
-    signal "INT" t;
-    List.iter (fun p -> if alive p then try Mynos.kill p with Mynos.Error _ -> ()) t in
+    if again || not (Lazy.force has_jobs) then
+      List.iter (fun p -> try Mynos.kill p with Mynos.Error _ -> ()) t
+    else begin
+      if own then
+        c.pending <- List.filter (fun r ->
+            r.caller <> pid || (reply r.chn (Console.error_reply "interrupted"); false)) c.pending;
+      signal "INT" t;
+      (* (from here: to send it takes a while, a sh of its own) *)
+      if own then c.last_int <- (pid, Mynos.uptime ())
+    end in
   let stop_foreground () =
     let pid = c.foreground in
     let t = tree pid in
@@ -170,7 +186,7 @@ let keys c s =
   while !i < n do
     let ch = s.[!i] in
     incr i;
-    if c.pty && ch = '\003' && c.isig && c.foreground > 0 then kill_foreground ()
+    if c.pty && ch = '\003' && c.isig && c.foreground > 0 then interrupt_foreground ()
     else if c.pty && ch = '\026' && c.isig && c.foreground > 0 && Lazy.force has_jobs
     then stop_foreground ()
     else if not c.pty || not c.canon then begin
@@ -294,7 +310,7 @@ let take_console () =
       let name = Printf.sprintf "ssh%d.%d" (Mynos.getpid ()) (List.length !consoles) in
       let c = { name; port = Mynos.register name; busy = false; lock = Mutex.create ();
                 input = Buffer.create 256; line = ""; eof = false; closed = false; pending = []; stopped = [];
-                canon = true; echo = true; isig = true; vmin = 1; vtime = 0; foreground = 0;
+                canon = true; echo = true; isig = true; vmin = 1; vtime = 0; foreground = 0; last_int = (0, 0.);
                 size = (80, 24); pty = false; out = ignore } in
       consoles := c :: !consoles;
       ignore (Thread.create serve c);
@@ -307,7 +323,7 @@ let release c =
   Mutex.lock c.lock;
   List.iter (fun r -> reply r.chn (read_reply "")) c.pending;
   c.pending <- []; c.stopped <- []; Buffer.clear c.input; c.line <- ""; c.eof <- false; c.closed <- false;
-  c.foreground <- 0;
+  c.foreground <- 0; c.last_int <- (0, 0.);
   c.canon <- true; c.echo <- true; c.isig <- true; c.out <- ignore;
   Mutex.unlock c.lock;
   Mutex.lock consoles_lock; c.busy <- false; Mutex.unlock consoles_lock

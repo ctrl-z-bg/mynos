@@ -20,10 +20,7 @@ stage=$root/build/toolchain-$arch/stage/ocaml
 disk=${1:-$root/build/$arch/tree/system/disk.img}
 [ -d "$stage" ] || { echo "toolchain-to-disk.sh: no $stage: ARCH=$arch tools/build-toolchain-mynos.sh first" >&2; exit 1; }
 [ -f "$disk" ] || { echo "toolchain-to-disk.sh: no $disk" >&2; exit 1; }
-mt() {
-    if command -v mcopy >/dev/null; then "$@"
-    else "$root/tools/in-container.sh" dev "$@"; fi
-}
+mt() { "$root/tools/mtools.sh" "$@"; }
 # the compiler's sum: its files' names and contents
 sum=$(cd "$stage" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-64)
 if [ "$(mt mtype -i "$disk" ::/local/ocaml/.sum 2>/dev/null)" = "$sum" ]; then

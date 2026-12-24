@@ -5260,7 +5260,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   fatfs too; libmynos follows links in the caller's own namespace, pagerd
   checks where one leads; Files, `pkg`, `httpd`, sftp and the walkers do not go
   through one. `ls -l` shows them, `cp -r` and `touch -d` are new in `sh`,
-  `stat`, `ln`, `chmod` in the package utils (1.7, not published).
+  `stat`, `ln`, `chmod` in the package utils (1.7, published the same day).
 - **2026-12-24** — ext2's step 3 (dates, permissions, links) checked: lanes a,
   b, c, k on the three architectures, 190, 190 and 183 checks, ext2's 27 on
   each. One failure, i386's `rfbtest`: `vncd` killed out of memory in the
@@ -5280,3 +5280,55 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   two suites at once (JOURNAL-next). The whole-system boots of the tests have
   512 MB in place of 256 (mynos-g4hl: vncd does not leak). MyNOX, a Unix
   system as a second image, starts on branch `mynox` (mynos-7wqy).
+- **2026-12-24** — utils 1.7 published (mynos-packages 77d556a, index-2.1
+  only, nothing else changed), on the owner's go. On a 2.1 system older than
+  2026-12-23 `pkg` finds primitives its runtime lacks and tries the sources
+  (JOURNAL-apps).
+- **2026-12-24** — `tools/mtools.sh`: the disk scripts work on a PC without
+  mtools too (a build from scratch stopped at its last step there,
+  JOURNAL-next).
+- **2026-12-24** — `tools/remote-suite.sh`: a branch's last commit built and
+  checked on a large machine, the three architectures at once, in some 13
+  minutes (an hour here, one at a time); the machines are listed outside the
+  repository's files. The first rounds there passed the very same checks as
+  here: 499, 501, 527.
+- **2026-12-24** — a contract net's parts spread evenly every time
+  (mynos-0ffz): a machine that declined as busy is asked again before one
+  that has more of the asker's tasks gets another, and a task is counted once
+  in a machine's load. None uneven in 256 rounds, 11 in 160 before.
+- **2026-12-24** — ext2 as the system's disk, by choice (mynos-8byl.4): the
+  owner took the five proposals of `ext2-system-disk.md`. Steps 1 and 2 are
+  on `next`: the guard of `etc/secrets` no longer passed by
+  capitals on FAT or by renaming `etc` (mynos-5nvd, seen in a machine before
+  the fix); and an ext2 disk not left clean is checked and put right by
+  ext2fs itself at its start.
+- **2026-12-24** — the disks' drivers answer only the system's namespace: a
+  confined program could read the raw disk, past every check on files
+  (mynos-bn4n). The whole suite on the three architectures: 1571 of 1572; the
+  one that failed (a page fetched by the host, x86-64) passed when run again.
+- **2026-12-24** — the suite's fetch of a page from MyNOS no longer fails now
+  and then (the client gave up an attempt that MyNOS then served,
+  JOURNAL-next); not netd's.
+- **2026-12-24** — SDL 3 on MyNOS (mynos-ruu2, doc/decisions/sdl3.md):
+  `ports/sdl3` builds SDL 3.4.22 as a static library with drivers of
+  MyNOS's own (displayd windows, soundd's ring and the microphone), with
+  CMake in the mynos-dosbox container. `check.sh` passes on x86-64, i386 and
+  AArch64: keys, text, mouse, wheel, the whole screen, a tone, SDL's
+  testsprite. No kernel or service change. Wine was looked at first and set
+  aside (doc/decisions/wine.md, proposed only).
+- **2026-12-24** — SDL 3 uses all of display/1 (mynos-cf9q, the owner's
+  word): frames in displayd's two buffers, shown where they are (no copy,
+  paced by the display); a mode smaller than the screen as a layer enlarged
+  by the display, the mouse mapped back; windows placed by the program; the
+  clipboard service as SDL's clipboard; attach and damage only for an older
+  displayd. `check.sh` passes on the three architectures with the new steps
+  (640x480 on the whole screen, clicked in its middle: 320,240), and
+  `bench.sh` gives 2335-2410 frames a second at 1024x768 against 1929-2048
+  with the copy, x86-64 under KVM. A Pi's figures still to take.
+- **2026-12-24** — SDL 2 programs on MyNOS (mynos-cc9i, doc/decisions/sdl3.md
+  "SDL 2"): `ports/sdl2` builds sdl2-compat 2.32.76 static, over SDL 3
+  linked in under renamed names (no `dlopen`), with `sdl2-config`,
+  pkg-config's `sdl2` and CMake's `SDL2` for ports. `check.sh` passes on
+  x86-64: keys, text, mouse, wheel, the whole screen, 640x480 enlarged, the
+  clipboard, a tone by SDL 2's callback, testsprite2. i386 and AArch64
+  built.

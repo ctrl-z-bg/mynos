@@ -2670,8 +2670,10 @@ proc plan_key() -> u8 bank 0:
         cp 20
         ld a,0
         ret c
+        ld a,(f_Hero_wz)        ; (the owner's, 2026-12-24: the map from the floor only)
+        ld b,a                  ; (on top of something, as in the escape: back, he stood on the floor)
         ld a,({&escaping})      ; (the owner's: no map in the escape; held, the jump still as it is let go)
-        or a
+        or b
         jr z,.mp
         ld (hl),20
         xor a

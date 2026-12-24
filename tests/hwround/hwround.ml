@@ -1,5 +1,8 @@
 (* hwround: a hardware round, all by itself (mynos-eblt). On a test stick
-   (tools/make-usb-pc.sh with ROUND=1) /etc/autostart runs it at boot: the
+   (tools/make-usb-pc.sh with ROUND=1) /etc/autostart runs it at boot, as
+   round/vncd.byte: it types and points as a person, and displayd lets
+   only a program of that name (mynos-ljp7; copied elsewhere by hand, give
+   it that name too, and viewer.byte: viewer/vncd.byte). The
    owner plugs the stick in, boots, watches, and at the end presses the
    power button. It does what a round's checklist asked of him:
 
@@ -326,9 +329,9 @@ let viewer_test () =
   ignore (wait_for "the display service" ~secs:60.
             (fun () -> try ignore (Display.backend ~display:(disp ()) ()); true
               with _ -> forget (); false));
-  if exists "/home/user/viewer.byte" then begin
+  if exists "/home/user/viewer/vncd.byte" then begin
     log "viewer.byte: started";
-    let code = match Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/home/user/viewer.byte" |]) with
+    let code = match Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/home/user/viewer/vncd.byte" |]) with
       | Mynos.Exited c -> c | _ -> -1 in
     log "viewer.byte: ended (%d): its checks are its lines \"viewer: ...\"" code
   end

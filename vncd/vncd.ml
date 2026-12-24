@@ -12,6 +12,9 @@
    through SSH's forwarding, which gives the login and the encryption
    VNC's own lacks:
      ssh -L 5900:127.0.0.1:5900 alice@MYNOS       then: vncviewer 127.0.0.1
+   Of this machine's programs only nettools' (sshd) and httpd (its page
+   /screen), a person's: whoever connects has the keyboard and the mouse,
+   and a program could press Allow with them (mynos-ljp7).
    No VNC password, then (the security type "None"). -a lets ADDRESS
    connect too, with no password: QEMU's host, 10.0.2.2, reaching MyNOS
    through a forwarding of QEMU's (the tests). One client at a
@@ -671,6 +674,16 @@ let serve c =
        with e -> finish (); raise e);
       finish ())
 
+(* why the client on [sock], from [addr], is not let in; None: it is *)
+let refused net also sock addr =
+  match Net.call net (Net.Peers sock) with
+  | [] when List.mem addr also -> None
+  | [] -> Some "this machine only (use ssh -L)"
+  | pids ->
+    Option.map (fun who -> "only ssh -L and httpd's page, not " ^ who)
+      (List.find_map (Person.refused [ "nettools"; "httpd" ]) pids)
+  | exception e -> Some (Printexc.to_string e)
+
 let () =
   let port = ref 5900 and also = ref [] in
   let rec opts = function
@@ -689,11 +702,13 @@ let () =
   let current = ref None and cur_lock = Mutex.create () in
   while true do
     match Net.call net (Net.Accept ls) with
+    | exception e -> log ("accept: " ^ Printexc.to_string e); Mynos.sleep 1.0
     | (sock, addr, rport) ->
-      if addr <> "127.0.0.1" && not (List.mem addr !also) then begin
-        log (Printf.sprintf "%s:%d refused: this machine only (use ssh -L)" addr rport);
+      match refused net !also sock addr with
+      | Some why ->
+        log (Printf.sprintf "%s:%d refused: %s" addr rport why);
         (try Net.call net (Net.Close sock) with _ -> ())
-      end else begin
+      | None ->
         (* one at a time: the one before goes (closed: its serving ends),
            the new one is served once it has *)
         let before = Mutex.protect cur_lock (fun () -> !current) in
@@ -721,6 +736,4 @@ let () =
                 match !current with
                 | Some (s, _) when s = sock -> current := None
                 | _ -> ())))
-      end
-    | exception e -> log ("accept: " ^ Printexc.to_string e); Mynos.sleep 1.0
   done

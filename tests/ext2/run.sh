@@ -4,11 +4,14 @@
 #   1k, 2k, 4k     that image, served from the RAM disk: each file as in the
 #                  folder it was made from
 #   disk           the 4k image through the machine's disk driver
-#   refuse         old (revision 0: read), dirty (read only), ext4 and journal
-#                  (refused)
+#   refuse         old (revision 0: read), dirty (not left clean: checked at the
+#                  start, and written), wrong (nor that, and with a block of two
+#                  files: read only), ext4 and journal (refused)
 #   stick          the mix image on a USB stick, in the whole system
 #   write[N]       operations at random on the machine's disk (blocks of 1, 2
-#                  or 4 KB by N), judged by e2fsck and debugfs (judge.py)
+#                  or 4 KB by N), judged by e2fsck and debugfs (judge.py). The
+#                  disk is not left clean before, with blocks marked and of
+#                  nobody and wrong counts: ext2fs puts it right first
 #   posix          tests/posix on it
 #   links          dates, permissions and links on it (links.c)
 #   programs       ls -l, cp -r, mv, touch -d, ln, chmod, stat, find... on it and in
@@ -17,9 +20,14 @@
 #   cuts[N]        the disk as it was after any of its writes: a machine that
 #                  stops there (judge.py)
 #   broken[N]      forty images broken at random, from the N-th hundred
+#   check[N]       ext2fs's own check, on the host: hundreds of images broken
+#                  at random, from the N-th thousand (checkbroken.py)
 # ARCH, KVM: as tools/run-qemu.sh; OUT: where the log goes (else removed)
 set -eu
 cd "$(dirname "$0")/../.."
+case $1 in check*)
+    for i in 1k 2k 4k mix; do tests/ext2/checkbroken.py tests/ext2/$i.img ${1#check}000 ${COUNT:-400} & done; wait; exit 0 ;;
+esac
 part=$1 t=tests/ext2 disk= root=$PWD PATH=$PATH:/usr/sbin:/sbin
 out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
 case $part in
@@ -32,7 +40,10 @@ case $part in
         dev=ata0 drv=ata; { [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; } && dev=vblk0 drv=vblkd
         first=ops.byte images=; disk=$out/disk.img
         case $part in
-            write*) mke2fs -q -F -t ext2 -b $bs -g $((bs == 1024 ? 4096 : 8192)) "$disk" 40M; plan="write $n ${OPS:-1200} $drv $dev" ;;
+            write*) mke2fs -q -F -t ext2 -b $bs -g $((bs == 1024 ? 4096 : 8192)) "$disk" 40M
+                    printf 'setb 3000 40\nsif <11> links_count 7\nset_super_value free_blocks_count 99\nset_super_value state 0\n' | debugfs -w -f - "$disk" > /dev/null 2>&1
+                    e2fsck -fn "$disk" > /dev/null 2>&1 && { echo "ext2: the disk to put right is right: FAIL"; exit 0; }
+                    plan="write $n ${OPS:-1200} $drv $dev" ;;
             posix) mke2fs -q -F -t ext2 -b 1024 "$disk" 32M; plan="posix $drv $dev"
                    work="posix=$root/tests/posix/posix pagerd.byte=$root/services/pager/pagerd.byte bin/sh.byte=$root/sh/sh.byte" ;;
             fence) mke2fs -q -F -t ext2 -b 1024 "$disk" 32M; plan="fence $drv $dev"
@@ -46,7 +57,7 @@ case $part in
             cuts*) mke2fs -q -F -t ext2 -b $bs "$out/work.img" 12M; truncate -s 400M "$disk"; plan="cuts $n ${OPS:-300} $drv $dev"
                    work="img/work=$out/work.img" ;;
         esac ;;
-    refuse) plan="image:old image:dirty image:ext4 image:journal" images="old dirty ext4 journal" ;;
+    refuse) plan="image:old image:dirty image:wrong image:ext4 image:journal" images="old dirty wrong ext4 journal" ;;
     broken*) plan="broken:mix:${part#broken}00:40" images=mix ;;
     *) echo "run.sh: no part $part" >&2; exit 2 ;;
 esac
@@ -114,13 +125,16 @@ case $part in
         e2fsck -fn "$disk" > "$out/fsck" 2>&1 && ! grep -q 'not cleanly' "$out/fsck" && say "links: e2fsck finds nothing wrong:" ok ||
             { say "links: e2fsck finds nothing wrong:" FAIL; head -n 20 "$out/fsck"; } ;;
     write*) tr -d '\r' < "$log" | grep -a '^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: /ext2: written: /' | head -n 12
+        grep -a '^ext2fs: .*: it was not left clean: checked in .*40 blocks of nobody freed' "$log" && say "written on a disk put right at the start:" ok || say "written on a disk put right at the start:" FAIL
         tr -d '\r' < "$log" > "$out/said"; $t/judge.py write "$out/said" "$disk" ;;
     cuts*) tr -d '\r' < "$log" | grep -a '^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: /ext2: cuts: /' | head -n 12
         $t/judge.py cuts "$out/work.img" "$disk" ${POINTS:-200} ;;
     refuse)
         grep -aq '^ext2 old: F a.txt 6 ' "$log" && say "a disk of revision 0 read:" ok || say "a disk of revision 0 read:" FAIL
-        grep -aq '^ext2 dirty: F a.txt 6 ' "$log" && grep -aq '^ext2: dirty: not written: .*ead-only' "$log" &&
-            say "a disk not left clean read, and not written:" ok || say "a disk not left clean read, and not written:" FAIL
+        grep -aq '^ext2 dirty: F a.txt 6 ' "$log" && grep -aq '^ext2fs: dirty: it was not left clean: checked in ' "$log" && grep -aq '^ext2: dirty: written' "$log" &&
+            say "a disk not left clean checked, and written:" ok || say "a disk not left clean checked, and written:" FAIL
+        grep -aq '^ext2 wrong: F sub/f3 30000 ' "$log" && grep -a "^ext2fs: wrong: .*is somebody else's too" "$log" && grep -aq '^ext2: wrong: not written: .*ead-only' "$log" &&
+            say "one with a block of two files read, and not written:" ok || say "one with a block of two files read, and not written:" FAIL
         for i in ext4 journal; do
             grep -aq "^ext2: $i: not mounted" "$log" && grep -a "^ext2fs: $i: it has what" "$log" && say "$i refused:" ok || say "$i refused:" FAIL
         done ;;

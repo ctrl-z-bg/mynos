@@ -302,7 +302,9 @@ Phase 2: a window of B's program on A's screen, checked with a viewer.
   info, create, damage, next_event, destroy, set_title, move, resizable,
   sizes, raw_keys, fullscreen, pointer, attach_copy, put, resize_copy;
   not the viewers (screen_open, frame, inject_*: the screen read and
-  driven), not the session (start, stop). `full` allows them.
+  driven), not the session (start, stop). `full` allows them, but not a
+  viewer with input: since mynos-ljp7 that is vncd's, on its own machine.
+  To drive another machine's screen: ssh -L and its vncd.
 - **Windows closed when their program ends.** displayd's windows are the
   exporting ipcd's (its process calls), so displayd's own cleaning (a
   dead owner) never comes. The importing ipcd remembers the window of

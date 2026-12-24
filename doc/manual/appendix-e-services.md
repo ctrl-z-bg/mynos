@@ -426,6 +426,11 @@ The driver of the first ATA disk (`services/ata/ata.ml`, OCaml, a
 | 2 | `write` | `(lba:I,bytes:S)`, whole sectors, up to 32 | `U` | |
 | 3 | `flush` | `U`: the drive's cache to the disk | `U` | |
 
+Whoever serves block/1 answers only programs of the system's namespace: the
+sectors are all the files, also those that the file services do not show to a
+confined program (7.10), which is answered `denied`. In OCaml `Block.serve`
+sees to it, in C `mynos_fromSystem(channel)`.
+
 The disk is the master of the primary channel (ports `0x1F0`–`0x1F7`,
 `0x3F6`), addressed with 28-bit LBA, in PIO mode. The driver turns the
 controller's interrupts off and polls the status register: in PIO it
@@ -499,19 +504,27 @@ It reads and writes disks of revision 0 and 1, blocks of 1, 2 and 4 KB,
 files with holes. A disk with a feature it does not know, of those a reader
 must know (ext4's extents, a journal to replay), is refused, and the log
 says which. It is mounted read only if the feature matters to a writer
-only, or if it was not left clean: `e2fsck` on a Linux machine puts it right
-(MyNOS has none yet, mynos-8byl.4). A number on the disk that makes no
-sense fails the request that met it (`invalid`, and a line in the log), not
-the service.
+only. A number on the disk that makes no sense fails the request that met it
+(`invalid`, and a line in the log), not the service.
+
+**A disk that was not left clean** (the power went while it was written) is
+checked by `ext2fs` before it is mounted, and put right if what is wrong is
+what a cut leaves: the log says how long it took and what it did (`it was not
+left clean: checked in 0.6 s: 40 blocks of nobody freed, 2 counts put
+right`). It reads the bitmaps, the inodes in use and the folders, not the
+files, so the time follows how many files there are. A file with something in
+it and no name goes to `lost+found`, as `#NUMBER`. If anything else is wrong
+(a block of two files, a number out of the disk) the check changes nothing:
+the disk is read only, the log says why, and `e2fsck` on a Linux machine is
+for it.
 
 **When what is written is on the disk.** A file's data at once; names and new
 files at once; a file's new size and blocks within a second, and before any
 request but a read, a write or a seek (`fsync` too). The writes are in such
 an order that a machine that stops between any two of them leaves blocks
-marked in use and nobody's, and wrong counts, which `e2fsck` puts right:
+marked in use and nobody's, and wrong counts, which the check puts right:
 never one block in two files. Two seconds after the last write the disk says
-that it is clean: a stick pulled out then can be written again here; pulled
-out before, it is read only until `e2fsck`.
+that it is clean; a stick pulled out before that is checked when it is back.
 
 Dates, owners, permissions, second names and symbolic links are told and
 changed (`stat`, `set`, `link`, `symlink`, `readlink`); permissions stop
@@ -668,6 +681,7 @@ not connected. Protocol **net/1**
 | 14 | `poll` | `(sockets:L<(socket:I,events:I)>,timeout_ms:I)` | `L<I>`: each one's flags, once one is ready | |
 | 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet`, `rtl8168`, `wifi` or `usb`; 1 if its link is up | yes |
 | 16 | `shutdown` | `socket:I` | `U`: no more sends; the peer gets the end after the data sent, `recv` goes on until its end (not on TLS) | |
+| 24 | `peers` | `socket:I` | `L<pid:I>`: the processes at a connection's other end, if it is on this machine; empty: another machine's; an error once that end has closed (`vncd` and `httpd`'s `/screen` ask it) | yes |
 
 - *One thread runs lwIP* (its raw API, `NO_SYS`): the main loop, which
   wakes on a request, an interrupt or every 100 ms. A listener thread
@@ -796,7 +810,8 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
   `next_event` does, for the rectangles composed again since its last
   call (the first: the whole screen; 16 at most, else the whole screen),
   `frame` gives a rectangle's 32-bit pixels (0xRRGGBB, little-endian). A
-  viewer opened with `input` may also `inject_keys` (as the console gives
+  viewer opened with `input` (`vncd` only, started by a person; else
+  `denied`) may also `inject_keys` (as the console gives
   them in raw mode: releases and scan codes included) and
   `inject_pointer` (absolute). Four viewers at most, each its opener's;
   while one is open the top bar says SHARED (REMOTE with input); a

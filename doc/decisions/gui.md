@@ -379,7 +379,9 @@ none), display/1 has viewers (mynos-c9g3.2):
   scan codes included: games and emulators get theirs); the keys
   thread's handling of one key is a function both use. `inject_pointer`
   places the pointer (absolute) as the mice do.
-- Anyone may open a viewer (vncd has no privilege): the top bar says so,
+- Anyone may open a viewer without input; one with input, vncd only,
+  started by a person (mynos-ljp7, 2026-12-24; until then anyone, and any
+  program could press Allow: agents.md, "Who may answer"). The top bar says so,
   SHARED, or REMOTE in red with input, while one is open. Four at most,
   each its opener's; the timer closes those of programs that ended.
 - `own_pointer` (2026-12-01): the viewer draws the pointer itself (a VNC

@@ -18,8 +18,8 @@
    The graphical session's screen in a browser (mynos-c9g3.4): /screen is
    a page (/share/screen.html on the RAM disk) whose RFB client talks over a
    WebSocket, /screen/ws, which httpd joins to vncd (127.0.0.1:5900).
-   Allowed to whom may write (above), and to this machine (127.0.0.1: an
-   ssh -L to httpd); Host and Origin must name this server.
+   Allowed to whom may write (above), and to ssh -L to httpd, no other
+   program of this machine; Host and Origin must name this server.
 
    The agents' questions (mynos-hhmr.7): /approvals lists what agents ask
    approvalsd before they change things, with buttons and a note, for a
@@ -559,14 +559,21 @@ let rec ws_read c =
   | 10 -> ws_read c                                  (* a pong: nothing *)
   | op -> (op, Bytes.to_string payload)
 
-let may_see_screen n peer = peer = "127.0.0.1" || may_write n peer
+(* who drives the screen has the keyboard and the mouse: of this
+   machine's programs only nettools' (sshd: ssh -L), a person's
+   (mynos-ljp7; vncd does the same with who connects to it, us too) *)
+let may_see_screen n s peer =
+  match Net.call n (Net.Peers s) with
+  | [] -> may_write n peer
+  | pids -> List.for_all (fun p -> Person.refused [ "nettools" ] p = None) pids
+  | exception _ -> false
 
 (* /screen/ws: the handshake, then the browser's frames to vncd and
    vncd's bytes to the browser, until one side ends *)
 let screen_ws n s peer c r =
   let address = match config n with Some cfg -> cfg.Net.address | None -> "" in
-  if not (may_see_screen n peer) then
-    Some (text "403 Forbidden" "the screen: from this machine, QEMU's host, or with httpd -w")
+  if not (may_see_screen n s peer) then
+    Some (text "403 Forbidden" "the screen: through ssh -L, from QEMU's host, or with httpd -w")
   else if not (addressed_here r address) then
     Some (text "403 Forbidden" "Host or Origin is not this server")
   else match header r "sec-websocket-key" with

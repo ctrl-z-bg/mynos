@@ -110,6 +110,7 @@ extern int raspi_pcie_up;
 int raspi_genet_present;                  /* the device tree says so (dtb.c) */
 int raspi_wifi_present;                   /* (dtb.c) */
 int raspi_usb_boot;                       /* started from a USB drive (dtb.c) */
+int raspi_tryboot;                        /* this boot the firmware's tryboot (dtb.c) */
 extern int raspi_pcie_present;
 
 /* piDevices (106): what the firmware's device tree has, for drivers that
@@ -120,13 +121,14 @@ extern int raspi_pcie_present;
    firmware leaves up: config.txt's pciex4_reset=0, make-sd-raspi.sh's
    [pi5]; its peripherals at 0x1C_0000_0000, RAM at 0x10_0000_0000 for
    its DMA: pcie5_setup), 32 a BCM2712 D0 (a Pi 500's, a later Pi 5's:
-   its pin multiplexer laid out otherwise than the C0's) */
+   its pin multiplexer laid out otherwise than the C0's), 64 this boot
+   the firmware's tryboot (tryboot.txt, once) */
 int raspi_bcm2712d0;                      /* (dtb.c) */
 long raspi_devices_call(void)
 {
   return (raspi_pcie_present ? 1 : 0) | (raspi_genet_present ? 2 : 0) |
          (raspi_wifi_present ? 4 : 0) | (raspi_usb_boot ? 8 : 0) |
-         (raspi_pi5 ? 16 : 0) | (raspi_bcm2712d0 ? 32 : 0);
+         (raspi_pi5 ? 16 : 0) | (raspi_bcm2712d0 ? 32 : 0) | (raspi_tryboot ? 64 : 0);
 }
 /* ---- RAM: its regions (btq.13) ----
    The device tree's memory node (dtb.c): a Pi 3's one region (948 MB,

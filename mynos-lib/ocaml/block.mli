@@ -57,7 +57,10 @@ val write : t -> int -> string -> unit
 type handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
 
 val serve : string -> handler -> 'b
-(** Register a block service under this name and answer its requests. *)
+(** Register a block service under this name and answer its requests: those
+    of the system's namespace. A program in another one (an agent's task, any
+    confined program) is refused, ["denied: ..."]: the sectors are all the
+    files, also those the file services do not show it. *)
 
 val answer : ?caller:Ipc.caller -> handler -> string -> string
 (** For tests: the reply to a request message. *)

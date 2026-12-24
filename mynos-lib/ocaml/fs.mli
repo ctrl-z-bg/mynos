@@ -190,6 +190,11 @@ type handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
 val serve : string -> handler -> 'b
 (** Register under this name and answer requests, one at a time. *)
 
+val serve_sessions : spawn:((unit -> unit) -> unit) -> string -> handler -> 'b
+(** The same, each connection served by a thread of its own: for a service
+    whose answer to one may wait while the others go on (secretsd, a
+    person's yes). [spawn]: {!Ipc.Make}'s. *)
+
 (** For a service that answers some later (tmpfs: a pipe's read), as
     {!Ipc.Make}'s. *)
 

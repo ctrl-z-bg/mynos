@@ -39,6 +39,8 @@ type _ request =
           when each has closed it *)
   | Has : int * int -> bool request
       (* whether a process has this socket of ours too *)
+  | Peers : int -> int list request
+      (* the processes at a connection's other end, if on this machine *)
 
 let config_codec =
   Wire.(conv
@@ -152,7 +154,11 @@ module Protocol = struct
          closed when each has closed it."
         socket Wire.unit;
       request ~safe:true 23 "has" "Whether a process has this socket of ours too."
-        Wire.(pair socket (field "pid" int)) Wire.bool ]
+        Wire.(pair socket (field "pid" int)) Wire.bool;
+      request ~safe:true 24 "peers"
+        "The processes at the other end of a connection, if it is on this \
+         machine; empty: another machine's. An error if that end has closed."
+        socket Wire.(list (field "pid" int)) ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -185,6 +191,7 @@ module Protocol = struct
     | Wg_down -> case 21
     | Take s -> case 22; int s
     | Has (s, p) -> case 23; int s; int p
+    | Peers s -> case 24; int s
 
   let read_request r =
     let str () = Wire.read r Wire.string and int () = Wire.read r Wire.int in
@@ -215,6 +222,7 @@ module Protocol = struct
     | 21 -> Request Wg_down
     | 22 -> Request (Take (int ()))
     | 23 -> let s = int () in Request (Has (s, int ()))
+    | 24 -> Request (Peers (int ()))
     | n -> raise (Wire.Error (Printf.sprintf "net: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -242,6 +250,7 @@ module Protocol = struct
     | Wg_down -> Wire.unit
     | Take _ -> Wire.unit
     | Has _ -> Wire.bool
+    | Peers _ -> Wire.(list int)
 end
 
 module I = Ipc.Make (Protocol)

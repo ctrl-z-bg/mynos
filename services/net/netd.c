@@ -468,6 +468,11 @@ struct sock {
   int tls;                      /* TLS over TCP (Connect_tls) */
   char host[256];               /* Connect_tls: the server's name */
   struct pbuf * rx;             /* received, not read yet */
+  /* (more of it, chains in order after rx: a chain's length is 16 bits,
+     a window up to 256 KB: lwipopts.h) */
+#define RX_MORE 8
+  struct pbuf * rx_more[RX_MORE];
+  int rx_nmore;
   int eof;
   int tx_shut;                  /* Shutdown: no more Sends; the end after the data */
   err_t err;
@@ -573,6 +578,11 @@ static void serve_recv(struct sock * s) {
     if (buf == NULL) return;              /* try again later */
     pbuf_copy_partial(s->rx, buf, (u16_t)n, 0);
     s->rx = pbuf_free_header(s->rx, (u16_t)n);
+    if (!s->rx && s->rx_nmore > 0) {     /* (the next chain) */
+      s->rx = s->rx_more[0];
+      memmove(s->rx_more, s->rx_more + 1, (size_t)(s->rx_nmore - 1) * sizeof s->rx_more[0]);
+      s->rx_nmore--;
+    }
     if (s->pcb) altcp_recved(s->pcb, (u16_t)n);
     reply_string(s->rx_ch, buf, n);
     free(buf);
@@ -618,8 +628,15 @@ static err_t on_recv(void * arg, struct altcp_pcb * pcb, struct pbuf * p, err_t 
   (void)pcb;
   if (p == NULL) s->eof = 1;
   else if (err != ERR_OK) { pbuf_free(p); return err; }
-  else if (s->rx) pbuf_cat(s->rx, p);
-  else s->rx = p;
+  else if (s->rx) {
+    /* (onto the last chain while its 16-bit length holds it, else a chain
+       of its own; all taken (more than the window): lwIP keeps it and
+       gives it again) */
+    struct pbuf * last = s->rx_nmore > 0 ? s->rx_more[s->rx_nmore - 1] : s->rx;
+    if ((u32_t)last->tot_len + p->tot_len <= 0xFFFFu) pbuf_cat(last, p);
+    else if (s->rx_nmore < RX_MORE) s->rx_more[s->rx_nmore++] = p;
+    else return ERR_MEM;
+  } else s->rx = p;
   serve_recv(s);
   return ERR_OK;
 }
@@ -736,6 +753,9 @@ static void close_sock(struct sock * s) {
     free(d);
   }
   if (s->rx) pbuf_free(s->rx);
+  s->rx = NULL;
+  for (i = 0; i < s->rx_nmore; i++) pbuf_free(s->rx_more[i]);
+  s->rx_nmore = 0;
   if (s->rx_ch >= 0) reply_error(s->rx_ch, "socket closed");
   if (s->tx_ch >= 0) reply_error(s->tx_ch, "socket closed");
   free(s->tx);
@@ -1321,6 +1341,43 @@ static void do_has(int ch, long long id, long long pid) {
   send_reply(ch, &w);
 }
 
+/* the processes at the other end of a connection of the caller's, if that
+   end is on this machine: the socket whose addresses are this one's the
+   other way round. For a server that lets in some programs only (vncd) */
+static void do_peers(int ch, long long id) {
+  struct sock * s = get_sock(id, current_caller);
+  ip_addr_t here, there, a, b;
+  u16_t hport, tport, ap, bp;
+  wire_writer w;
+  int i, j;
+  if (s == NULL) { reply_error(ch, sock_error); return; }
+  if (s->state != S_OPEN || s->pcb == NULL
+      || altcp_get_tcp_addrinfo(s->pcb, 1, &here, &hport) != ERR_OK
+      || altcp_get_tcp_addrinfo(s->pcb, 0, &there, &tport) != ERR_OK) {
+    reply_error(ch, "not connected");
+    return;
+  }
+  for (i = 0; i < MAXSOCK; i++)
+    if (&socks[i] != s && (socks[i].state == S_OPEN || socks[i].state == S_CONNECTING) && socks[i].pcb
+        && altcp_get_tcp_addrinfo(socks[i].pcb, 1, &a, &ap) == ERR_OK
+        && altcp_get_tcp_addrinfo(socks[i].pcb, 0, &b, &bp) == ERR_OK
+        && ap == tport && bp == hport && ip_addr_cmp(&a, &there) && ip_addr_cmp(&b, &here))
+      break;
+  /* this machine's, and closed since: not taken for another machine's */
+  if (i == MAXSOCK && (ip_addr_isloopback(&there) || ip_addr_cmp(&there, &here))) {
+    reply_error(ch, "the other end, on this machine, has closed");
+    return;
+  }
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_int(&w, i == MAXSOCK ? 0 : 1 + socks[i].nalso);
+  if (i < MAXSOCK) {
+    wire_put_int(&w, socks[i].owner);
+    for (j = 0; j < socks[i].nalso; j++) wire_put_int(&w, socks[i].also[j]);
+  }
+  send_reply(ch, &w);
+}
+
 /* the pcb given back to lwIP, the socket kept (its data still to read):
    once both sides have ended (by the main loop, not inside lwIP's
    callbacks). lwIP frees a pcb that ends in TIME_WAIT by itself, telling
@@ -1671,6 +1728,9 @@ static const wire_request_doc requests[] = {
     "closed when each has closed it." },
   { 1, "has", "(socket:I,pid:I)", "B",
     "Whether a process has this socket of ours too." },
+  { 1, "peers", "socket:I", "L<pid:I>",
+    "The processes at the other end of a connection, if it is on this "
+    "machine; empty: another machine's. An error if that end has closed." },
 };
 
 static void describe(int ch) {
@@ -1744,6 +1804,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 21: END(); wg_down(); reply_unit(ch); break;
   case 22: x = wire_get_int(&r); END(); do_take(ch, x); break;
   case 23: x = wire_get_int(&r); y = wire_get_int(&r); END(); do_has(ch, x, y); break;
+  case 24: x = wire_get_int(&r); END(); do_peers(ch, x); break;
   default: reply_error(ch, "unknown request"); break;
   }
 #undef END

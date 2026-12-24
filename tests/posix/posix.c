@@ -1388,6 +1388,9 @@ static void wrong(void)
   s.ss_sp = other; s.ss_size = sizeof other; s.ss_flags = 0;
   check("  sigaltstack", sigaltstack(&s, &was) == 0 && (was.ss_flags & SS_DISABLE)
         && sigaltstack(NULL, &was) == 0 && was.ss_sp == other && was.ss_flags == 0);
+  was = s; was.ss_sp = (void *)16;
+  check("  one that is not ours: EFAULT, the one before kept", sigaltstack(&was, NULL) == -1 && errno == EFAULT
+        && sigaltstack(NULL, &was) == 0 && was.ss_sp == other);
   on_fault(SIGSEGV, leave_it, SA_ONSTACK);
   for (faults = i = 0; i < 3; i++) if (sigsetjmp(out, 1) == 0) deeper(0);
   check("  the stack's overflow, handled on another, 3 times", faults == 3 && depth > 1000);
