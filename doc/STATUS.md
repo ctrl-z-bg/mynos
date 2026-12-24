@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 
 ---
 
@@ -5231,9 +5231,27 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-sj4f, mynos-pfix). The whole suite: AArch64 491 checks, none
   failed; i386 and x86-64 whole, then the lanes of the corrections again
   until each check had passed; after merging the console's `O_NONBLOCK`,
+  the three builds and lanes a and b. Found on `next` and still open: a USB
+  keyboard behind OHCI stops now and then (mynos-qapq).
+- **2026-12-24** — ext2, step 1 (mynos-8byl.1): `services/ext2/ext2fs.ml`
+  reads ext2 drives, at `/mnt/DEVICE`, a USB stick by itself. Checked on
+  images of 1, 2 and 4 KB blocks against the folders they were made from,
+  on the three architectures (lane k, `tests/ext2`; the test container has
+  e2fsprogs now). `fatfs`'s cache of sectors is a module of its own,
+  `Sectors`. A path inside a service may have 1023 characters. FAT stays the
+  system's disk; writing: the next line.
   the three builds and lanes a and b. Found on `next`: a USB
   keyboard behind OHCI stops now and then (mynos-qapq, corrected
   below).
 - **2026-12-23** — A USB keyboard behind OHCI no longer stops (mynos-qapq):
   usbd's `ohci.c` queues a transfer by moving the queue's tail, not its head,
   which the controller writes back.
+- **2026-12-24** — ext2, step 2 (mynos-8byl.2): it writes. Thousands of
+  operations at random, judged by `e2fsck` and `debugfs`; the disk as it was
+  after any of its writes, repaired without losing what had been written;
+  tests/posix on it; on the three architectures (lane k). A disk not left
+  clean is read only until `e2fsck`. Links, dates and permissions are step 3.
+- **2026-12-24** — ext2, reading and writing, into `next` by the owner's
+  decision. Lanes a, b, c, k on the three architectures (a and k again after
+  two corrections: FAT's check of the old limit of 255 characters, and
+  `createDisk`, static now, that the test container could not run for i386).

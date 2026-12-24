@@ -86,7 +86,8 @@ let () =
   ok &&& check "rename to the same name in other letters"
     (read "/home/user/CASE.txt" = "kept" && Array.mem "CASE.txt" (Sys.readdir "/home/user"));
   (* a path of 178 characters inside /home/user (at most 63 until 2026-12,
-     mynos-qm03), also as the current directory; one past 255 is refused *)
+     mynos-qm03), also as the current directory; one of 332 (at most 255
+     until 2026-12-24); one past 1023 is refused, and says why *)
   let d1 = "/home/user/A directory with a rather long name, to make the path long" in
   let d2 = d1 ^ "/and another one inside it, again with a name of some length" in
   let name = "and finally the file itself, whose name is long as well.txt" in
@@ -99,8 +100,14 @@ let () =
   ok &&& check "the current directory there, a relative name"
     (Sys.getcwd () = d2 && read name = "deep\n");
   Sys.chdir "/";
-  ok &&& check "a path past 255 characters is refused"
-    (fails (fun () -> write (d2 ^ "/" ^ String.make 200 'x') "x"));
+  let x = String.make 200 'x' in
+  write (d2 ^ "/" ^ x) "far\n";
+  ok &&& check "a path past 255 characters" (read (d2 ^ "/" ^ x) = "far\n" && Array.length (Sys.readdir d2) = 2);
+  Sys.remove (d2 ^ "/" ^ x);
+  ok &&& check "a path past 1023 characters is refused"
+    (match write (String.concat "/" (d2 :: List.init 5 (fun _ -> x))) "x" with
+     | () -> false
+     | exception Sys_error e -> String.ends_with ~suffix:"too long" e);
   (* a file open twice (mynos-jk1q: a script's sh and its programs, all
      writing to sh's output): each had its own idea of the file's size and
      clusters, and wrote over the other; fsck.fat, after this, finds the

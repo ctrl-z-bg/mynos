@@ -3345,6 +3345,30 @@ started, or takes its place, does not find it set.
 that fails: the port was patched and the gap stayed unseen. What libmynos
 takes and ignores should be said where it does so, and on a list.
 
+## 2026-12-24 — ext2, read only: what there was to find
+
+A reader written from the format's documentation (mynos-8byl.1) read its
+first three images whole, each of its 760 files and folders as `mke2fs -d`
+had put them there, but one: a name of 255 characters. Not ext2's: libmynos
+kept a path inside a service in 256 bytes, folders included. FAT had the
+same limit. Now 1024.
+
+**A build that did not see a header.** The limit raised in `mynos_fs.h`, the
+name still failed: `mynos-lib/src`'s objects did not depend on the headers,
+and `make` left them as they were. They do now. Whoever changed a header
+there before got half of the change.
+
+**Broken disks.** Images with bytes changed at random in the superblock, the
+groups, the inodes and the directories, served to ext2fs by the test itself
+(a block service is a few lines): 240 of them in all, on the three
+architectures. It refused some, answered others with errors, and never
+ended nor stopped. What it needed: each number from the disk looked at
+before use, in one place (`read_blocks`), and an entry's length in a
+directory, which could be 0 and go on for ever.
+
+**Lesson.** A file system is a parser of what strangers wrote: a USB stick
+is data from outside.
+
 ## 2026-12-23 — A USB keyboard behind OHCI stopped for good
 
 **Symptom.** On i386 under KVM, in some boots (2 of 8, then 4 of 10) a USB
@@ -3371,3 +3395,32 @@ halted. Twenty boots, 790 lines typed, none lost.
 **Lesson.** In memory shared with a device each word has one writer. A write
 that works a thousand times a minute proves little: ask who else writes
 there, and when.
+
+## 2026-12-24 — ext2, written: how to know that a cut loses nothing
+
+**The question.** ext2 has no journal: a machine that stops in the middle of
+a write leaves a disk to repair. What can be promised is that `e2fsck`
+repairs it and that nothing a program had been told was written is lost. It
+depends on the order of the writes, and an order wrong by one shows once in
+a thousand cuts.
+
+**The test.** Not a machine stopped now and then: every write put down, in
+order, on a second disk, by the block service the test itself is
+(`tests/ext2/ops.ml`), with, between them, what must be there from then on.
+The host makes the disk as it was after any of them, or in the middle of one
+(`tests/ext2/judge.py`), runs `e2fsck` and reads the files back. Some
+thousands of cuts, a few tenths of a second each.
+
+**What it found, and what it did not.** The writer passed from the first run;
+the judge did not. With the order broken on purpose (inodes before bitmaps)
+it still said "ok": `e2fsck` marks such a block in use and goes on, and to it
+that is a repair as another. For us it is the one thing that must not be: a
+disk used so gives the block to a second file. Now it is looked for by name,
+and the broken order fails in 87 cuts of 600.
+
+**A leak.** tests/posix's own program, run there, found blocks never given
+back: a file removed while a child had it, the child ended, and at the last
+close its descriptor still counted. Only those of programs that live count.
+
+**Lesson.** A test that has never failed has not been tested: break the thing
+it guards and look.

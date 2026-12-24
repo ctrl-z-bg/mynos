@@ -1,0 +1,1148 @@
+(* ext2fs DEVICE: the ext2 file system of a block service (ata0, vblk0,
+   usb0...), as the service ext2-DEVICE at /mnt/DEVICE (mynos-8byl). It
+   speaks fs/1 (module Fs), as fatfs does, and reads and writes the disk
+   through the same cache (module Sectors).
+
+   Written from the format's documentation (Dave Poirier's "The Second
+   Extended File System", the layout the tools of e2fsprogs make), not from
+   an implementation.
+
+   The disk is an array of blocks (1, 2 or 4 KB), in groups. The superblock,
+   1024 bytes from the start, says how many; after it comes the table of the
+   groups: where each has its bitmaps (blocks and inodes in use) and its
+   inodes. An inode is a file but for its name: its kind, its size, the
+   numbers of its blocks: 12, then a block of numbers, a block of blocks of
+   numbers, and one level more. A number 0 is a hole: zeros. A directory is
+   a file of (inode, name).
+
+   What we do not know: a bit of "incompat" set means that the disk cannot
+   be read by who does not know it, and it is refused; one of "ro_compat",
+   that it can be read and not written: read only. So is a disk that was
+   not left clean, until e2fsck has looked at it: a block in use that its
+   bitmap says free would be given to another file.
+
+   THE ORDER OF THE WRITES. A machine may stop between any two of them, and
+   the disk must then be one that e2fsck repairs without losing what was
+   there: no block of two files, no name that leads to nothing old.
+   - A block or an inode is marked in its bitmap, on the disk, before
+     anything on the disk says that it is its own (flush_bitmaps).
+   - What is taken away goes the other way: the name first, then the inode,
+     then the bits, which may be late.
+   - Names and new inodes are written at once; the size and the blocks of a
+     file that grows, once a second and before any request but a read, a
+     write or a seek; its data at once.
+   So what a cut leaves is blocks marked and of nobody, and counts that are
+   wrong; and a file that was growing is as long as it was a second before.
+   The superblock says "in use" from the first write to two quiet seconds
+   after the last: a disk nobody was writing is found clean.
+
+   Symbolic links are listed, renamed and removed, and are not followed
+   (mynos-8byl.3): opening one fails, invalid. *)
+
+let device = if Array.length Sys.argv > 1 then Sys.argv.(1) else (prerr_endline "usage: ext2fs DEVICE"; exit 2)
+let service_name = "ext2-" ^ device
+let say fmt = Printf.ksprintf (fun s -> Mynos.log ("ext2fs: " ^ s ^ "\n")) fmt
+let give_up fmt = Printf.ksprintf (fun s -> Mynos.log (Printf.sprintf "ext2fs: %s: %s\n" device s); exit 0) fmt
+
+(* ---- little-endian fields ---- *)
+
+let set_u8 b i v = Bytes.set b i (Char.unsafe_chr (v land 0xFF))
+let set_u16 b i v = set_u8 b i v; set_u8 b (i + 1) (v lsr 8)
+let set_u32 b i v = set_u16 b i (v land 0xFFFF); set_u16 b (i + 2) (v lsr 16)
+(* seconds since 1970: 32 bits, that an int of i386 does not hold *)
+let set_time b i t =
+  let high = int_of_float (t /. 65536.) in
+  set_u16 b (i + 2) high; set_u16 b i (int_of_float (t -. float high *. 65536.))
+
+let u8 b i = Char.code (Bytes.get b i)
+let u16 b i = u8 b i lor (u8 b (i + 1) lsl 8)
+
+(* OCaml's integers have 31 bits on i386: a number that does not fit there
+   (a file of 1 GB and more, a block past the first 2^30) is no number to go
+   on with *)
+exception Too_large
+let u32 b i =
+  let high = u16 b (i + 2) in
+  if Sys.int_size < 32 && high >= 0x4000 then raise Too_large;
+  u16 b i lor (high lsl 16)
+
+(* ---- the volume ---- *)
+
+let dev = match Block.connect ~service:device () with
+  | d -> d
+  | exception _ -> give_up "no such block service"
+
+(* ext2's superblock, 1024 bytes from sector base *)
+let superblock_at base =
+  match Bytes.of_string (Block.read dev (base + 2) 2) with
+  | b when u16 b 56 = 0xEF53 -> Some b
+  | _ | exception _ -> None
+
+(* the whole disk, or its first Linux partition (an MBR's, type 0x83) *)
+let base, sb =
+  match superblock_at 0 with
+  | Some b -> 0, b
+  | None ->
+    let s0 = try Bytes.of_string (Block.read dev 0 1) with _ -> Bytes.make 512 '\000' in
+    let rec first i =
+      if i = 4 then give_up "no ext2 file system"
+      else
+        let e = 446 + 16 * i in
+        if u16 s0 510 = 0xAA55 && u8 s0 (e + 4) = 0x83 then
+          let at = try u32 s0 (e + 8) with Too_large -> -3 in
+          match superblock_at at with Some b -> at, b | None -> first (i + 1)
+        else first (i + 1) in
+    first 0
+
+let field i = try u32 sb i with Too_large -> give_up "too large for this machine"
+
+let inodes_count = field 0
+let blocks_count = field 4
+let free_blocks = ref (field 12)
+let free_inodes = ref (field 16)
+let first_data_block = field 20
+let log_block = field 24
+let blocks_per_group = field 32
+let inodes_per_group = field 40
+let clean = u16 sb 58 land 1 <> 0 && u16 sb 58 land 2 = 0
+let revision = field 76
+let first_inode = if revision = 0 then 11 else field 84
+let inode_size = if revision = 0 then 128 else u16 sb 88
+let features i = if revision = 0 then 0 else u16 sb i lor ((u16 sb (i + 2) land 0x3FFF) lsl 16)
+let incompat = features 96
+let ro_compat = features 100
+
+let block_size = 1024 lsl log_block
+let sectors_per_block = block_size / Block.sector
+
+(* incompat: 0x2, the kind of a file beside its name in the directory;
+   ro_compat: 0x1, copies of the superblock in some groups only; 0x2, files
+   of 2 GB and more *)
+let () =
+  let names l bits = String.concat ", " (List.filter_map (fun (b, n) -> if bits land b <> 0 then Some n else None) l) in
+  let unknown = incompat land lnot 0x2 in
+  if unknown <> 0 then
+    give_up "it has what this program does not know (%s: 0x%x), not mounted"
+      (names [ 0x1, "compression"; 0x4, "a journal to replay"; 0x8, "a journal's disk"; 0x10, "meta_bg"; 0x40, "extents";
+               0x80, "64bit"; 0x200, "flex_bg"; 0x1000, "large xattrs"; 0x8000, "inline data"; 0x10000, "encryption" ] unknown)
+      unknown;
+  if log_block > 2 || blocks_per_group = 0 || inodes_per_group = 0 || inode_size < 128 || inode_size > block_size
+     || inode_size land (inode_size - 1) <> 0 || blocks_per_group > 8 * block_size || inodes_per_group > 8 * block_size
+     || blocks_count <= first_data_block || first_data_block <> (if log_block = 0 then 1 else 0)
+     || inodes_count > inodes_per_group * ((blocks_count - first_data_block + blocks_per_group - 1) / blocks_per_group) then
+    give_up "a superblock that makes no sense";
+  if blocks_count > Block.sectors dev / sectors_per_block then
+    give_up "a file system larger than its disk";
+  if ro_compat land lnot 0x3 <> 0 then say "%s: features a writer should know (0x%x): read only" device ro_compat
+  else if not clean then say "%s: it was not left clean: read only, until e2fsck has looked at it" device
+
+let writable = ro_compat land lnot 0x3 = 0 && clean
+
+let sectors = Sectors.make dev ~base
+
+(* the disk says something impossible: that request fails, the others go on *)
+exception Broken of string
+let broken fmt = Printf.ksprintf (fun s -> raise (Broken s)) fmt
+
+let read_blocks b n =
+  if b < first_data_block || n < 1 || b > blocks_count - n then broken "block %d (%d of them), out of the disk" b n;
+  Sectors.read sectors (b * sectors_per_block) (n * sectors_per_block)
+
+let groups = (blocks_count - first_data_block + blocks_per_group - 1) / blocks_per_group
+
+(* the groups' table, kept whole: 32 bytes each, (blocks' bitmap, inodes'
+   bitmap, inodes; free blocks, free inodes, directories) *)
+let table_blocks = (32 * groups + block_size - 1) / block_size
+let group_table =
+  match read_blocks (first_data_block + 1) table_blocks with
+  | t -> t
+  | exception Broken s -> give_up "the groups' table: %s" s
+let group_field g i = try u32 group_table (32 * g + i) with Too_large -> give_up "too large for this machine"
+let inode_tables = Array.init groups (fun g -> group_field g 8)
+let inode_blocks = (inodes_per_group * inode_size + block_size - 1) / block_size
+
+(* ---- what is to be written ---- *)
+
+let now () = Unix.time ()
+let last_change = ref 0.                    (* (uptime) *)
+let groups_changed = ref false              (* the counts: the table's, the superblock's *)
+let in_use = ref false                      (* what the superblock says on the disk *)
+
+let write_blocks b data =
+  if b <= first_data_block || b > blocks_count - Bytes.length data / block_size then broken "block %d, written out of the disk" b;
+  (* only the sectors that are others than the disk's: a bit of a bitmap, an
+     entry of a directory are one of a block's eight *)
+  let lba = b * sectors_per_block and n = Bytes.length data / Block.sector in
+  let old = Sectors.read sectors lba n in
+  let same k = let at = k * Block.sector in
+    let rec go i = i = 64 || (Bytes.get_int64_ne data (at + 8 * i) = Bytes.get_int64_ne old (at + 8 * i) && go (i + 1)) in go 0 in
+  let rec go k =
+    if k < n then
+      if same k then go (k + 1)
+      else begin
+        let rec upto e = if e < n && not (same e) then upto (e + 1) else e in
+        let e = upto (k + 1) in
+        Sectors.write sectors (lba + k) (Bytes.sub data (k * Block.sector) ((e - k) * Block.sector));
+        go e
+      end in
+  go 0
+
+let write_super () =
+  set_u32 sb 12 !free_blocks;
+  set_u32 sb 16 !free_inodes;
+  set_time sb 48 (now ());
+  set_u16 sb 58 (if !in_use then u16 sb 58 land lnot 1 else u16 sb 58 lor 1);
+  Sectors.write sectors 2 sb
+
+(* before the first change, and any after a quiet while *)
+let changing () =
+  if not writable then Fs.fail Fs.read_only;
+  last_change := Mynos.uptime ();
+  if not !in_use then (in_use := true; write_super ())
+
+(* ---- the bitmaps ---- *)
+
+type bitmap = { at : int; bits : Bytes.t; mutable changed : bool }
+
+let bitmaps field = Array.init groups (fun g -> lazy (
+    let at = group_field g field in { at; bits = read_blocks at 1; changed = false }))
+let block_bitmaps = bitmaps 0 and inode_bitmaps = bitmaps 4
+
+let bit m i = u8 m.bits (i lsr 3) land (1 lsl (i land 7)) <> 0
+let set_bit m i = set_u8 m.bits (i lsr 3) (u8 m.bits (i lsr 3) lor (1 lsl (i land 7))); m.changed <- true
+let clear_bit m i = set_u8 m.bits (i lsr 3) (u8 m.bits (i lsr 3) land lnot (1 lsl (i land 7))); m.changed <- true
+
+(* the first free from i on, below limit, or -1 *)
+let rec free_from m i limit =
+  if i >= limit then -1
+  else if i land 7 = 0 && u8 m.bits (i lsr 3) = 0xFF then free_from m (i + 8) limit
+  else if bit m i then free_from m (i + 1) limit
+  else i
+
+let flush_bitmaps () =
+  let write m = if Lazy.is_val m then begin
+      let m = Lazy.force m in
+      if m.changed then (write_blocks m.at m.bits; m.changed <- false)
+    end in
+  Array.iter write block_bitmaps; Array.iter write inode_bitmaps
+
+(* a group's count (12: free blocks; 14: free inodes; 16: directories) *)
+let count g i d =
+  let at = 32 * g + i in
+  set_u16 group_table at (max 0 (u16 group_table at + d));
+  groups_changed := true
+
+let blocks_in g = min blocks_per_group (blocks_count - first_data_block - g * blocks_per_group)
+
+(* the file system's own blocks, whatever a bitmap says *)
+let bitmap_blocks = lazy (
+  let h = Hashtbl.create (2 * groups) in
+  for g = 0 to groups - 1 do Hashtbl.replace h (group_field g 0) (); Hashtbl.replace h (group_field g 4) () done;
+  h)
+let system_block b =
+  let g = (b - first_data_block) / blocks_per_group in
+  b <= first_data_block + table_blocks || (b >= inode_tables.(g) && b < inode_tables.(g) + inode_blocks)
+  || Hashtbl.mem (Lazy.force bitmap_blocks) b
+
+(* a free block, after goal if there is one: a file's follow each other *)
+let take_block goal =
+  let goal = if goal > first_data_block && goal < blocks_count then goal else first_data_block + 1 in
+  let g0 = (goal - first_data_block) / blocks_per_group in
+  let rec group k =
+    if k > groups then Fs.fail Fs.no_space
+    else
+      let g = (g0 + k) mod groups in
+      if u16 group_table (32 * g + 12) = 0 then group (k + 1)
+      else begin
+        let m = Lazy.force block_bitmaps.(g) in
+        let rec from i =
+          match free_from m i (blocks_in g) with
+          | -1 -> group (k + 1)
+          | i ->
+            let b = first_data_block + g * blocks_per_group + i in
+            set_bit m i;
+            if system_block b then (say "%s: block %d is the file system's own and its bitmap says free" device b; from (i + 1))
+            else begin
+              count g 12 (-1);
+              decr free_blocks;
+              b
+            end in
+        from (if k = 0 then (goal - first_data_block) mod blocks_per_group else 0)
+      end in
+  group 0
+
+let give_block b =
+  if b <= first_data_block || b >= blocks_count || system_block b then say "%s: block %d is no file's: not freed" device b
+  else begin
+    let g = (b - first_data_block) / blocks_per_group and i = (b - first_data_block) mod blocks_per_group in
+    let m = Lazy.force block_bitmaps.(g) in
+    if bit m i then (clear_bit m i; count g 12 1; incr free_blocks)
+    else say "%s: block %d was free already" device b
+  end
+
+(* ---- the inodes ---- *)
+
+type kind = File | Dir | Link | Other
+
+type inode = {
+  ino : int;
+  kind : kind;
+  mode : int;
+  blocks : Bytes.t;                        (* the 15 numbers *)
+  acl : int;                               (* its extended attributes' block, or 0 *)
+  mutable size : int;                      (* max_int: more than this machine counts *)
+  mutable links : int;                     (* its names; 0: it goes with its last descriptor *)
+  mutable used : int;                      (* sectors, the blocks of numbers too *)
+  mutable flags : int;                     (* the lower half: 0x1000, a directory with an index *)
+  mutable mtime : float option;            (* when we changed it *)
+  mutable last : int;                      (* the block it was given last *)
+  mutable locks : Fslock.t;
+  held : Fsguard.held;
+}
+
+let where ino =
+  if ino < 1 || ino > inodes_count then broken "inode %d of %d" ino inodes_count;
+  let g = (ino - 1) / inodes_per_group and i = (ino - 1) mod inodes_per_group in
+  if g >= groups then broken "inode %d, of no group" ino;
+  let at = i * inode_size in
+  let b = inode_tables.(g) + at / block_size in
+  if b <= first_data_block || b >= blocks_count then broken "inode %d: its table is out of the disk" ino;
+  (* (its first 128 bytes are in one sector) *)
+  b * sectors_per_block + at mod block_size / Block.sector, at mod Block.sector
+
+let read_inode ino =
+  let lba, at = where ino in
+  let b = Sectors.read sectors lba 1 in
+  let mode = u16 b at in
+  let kind = match mode lsr 12 with 8 -> File | 4 -> Dir | 10 -> Link | _ -> Other in
+  let size =
+    if kind = File && (u16 b (at + 108) <> 0 || u16 b (at + 110) <> 0) then
+      (* (4 GB and more: a file's upper half of the size) *)
+      (try if Sys.int_size < 40 then max_int else u32 b (at + 4) lor (u32 b (at + 108) lsl 32) with Too_large -> max_int)
+    else try u32 b (at + 4) with Too_large -> max_int in
+  { ino; kind; mode; size; blocks = Bytes.sub b (at + 40) 60; links = u16 b (at + 26); flags = u16 b (at + 32);
+    used = (try u32 b (at + 28) with Too_large -> 0); acl = (try u32 b (at + 104) with Too_large -> 0);
+    mtime = None; last = 0; locks = []; held = Fsguard.not_held () }
+
+(* on the disk, now. fresh: whatever was in its place goes; deleted: the time
+   of it, by which e2fsck knows *)
+let write_inode ?(fresh = false) ?(deleted = false) f =
+  let lba, at = where f.ino in
+  let b = Sectors.read sectors lba 1 in
+  let t = now () in
+  if fresh then begin
+    let n = max 1 (inode_size / Block.sector) in
+    if n > 1 then Sectors.write sectors lba (Bytes.make (n * Block.sector) '\000');
+    Bytes.fill b at (min inode_size Block.sector) '\000';
+    set_u16 b at f.mode;
+    List.iter (fun i -> set_time b (at + i) t) [ 8; 12; 16 ]
+  end;
+  set_u16 b (at + 4) (f.size land 0xFFFF);
+  set_u16 b (at + 6) (f.size lsr 16);
+  if f.kind = File && Sys.int_size > 32 then set_u32 b (at + 108) (f.size lsr 32);
+  set_u16 b (at + 26) f.links;
+  set_u32 b (at + 28) f.used;
+  set_u16 b (at + 32) f.flags;
+  Bytes.blit f.blocks 0 b (at + 40) 60;
+  set_time b (at + 12) t;
+  Option.iter (set_time b (at + 16)) f.mtime;
+  if deleted then set_time b (at + 20) t;
+  Sectors.write sectors lba b
+
+(* those read, a few hundred. One that is open, or to be written, stays: there
+   is one record of each *)
+let inodes : (int, inode) Hashtbl.t = Hashtbl.create 64
+let changed : (int, inode) Hashtbl.t = Hashtbl.create 16
+let is_open = ref (fun (_ : inode) -> false)
+
+let inode ino =
+  match Hashtbl.find_opt inodes ino with
+  | Some i -> i
+  | None ->
+    let i = read_inode ino in
+    if Hashtbl.length inodes > 512 then
+      Hashtbl.filter_map_inplace (fun ino i -> if Hashtbl.mem changed ino || !is_open i then Some i else None) inodes;
+    Hashtbl.replace inodes ino i;
+    i
+
+(* its contents changed: its entry is written at the next sync *)
+let touch f = f.mtime <- Some (now ()); Hashtbl.replace changed f.ino f
+
+(* which file, and which version of it (Fs.Identity): numbers of ours, an
+   inode's own is given again *)
+let counter = ref 0
+let new_number () = incr counter; !counter
+let idents : (int, int * int) Hashtbl.t = Hashtbl.create 16
+let new_version f = match Hashtbl.find_opt idents f.ino with
+  | Some (id, _) -> Hashtbl.replace idents f.ino (id, new_number ())
+  | None -> ()
+
+(* a free inode: a directory's in the group with the most room, a file's in
+   its directory's *)
+let take_inode parent dir =
+  let free g = u16 group_table (32 * g + 14) in
+  let g0 =
+    if dir then begin
+      let best = ref 0 in
+      for g = 1 to groups - 1 do
+        if free g > 0 && u16 group_table (32 * g + 12) > u16 group_table (32 * !best + 12) then best := g
+      done;
+      !best
+    end else (parent - 1) / inodes_per_group in
+  let rec group k =
+    if k >= groups then Fs.fail Fs.no_space
+    else
+      let g = (g0 + k) mod groups in
+      if free g = 0 then group (k + 1)
+      else
+        let m = Lazy.force inode_bitmaps.(g) in
+        match free_from m (if g = 0 then first_inode - 1 else 0) inodes_per_group with
+        | -1 -> group (k + 1)
+        | i ->
+          set_bit m i;
+          count g 14 (-1);
+          if dir then count g 16 1;
+          decr free_inodes;
+          g * inodes_per_group + i + 1 in
+  group 0
+
+let give_inode f =
+  let g = (f.ino - 1) / inodes_per_group and i = (f.ino - 1) mod inodes_per_group in
+  let m = Lazy.force inode_bitmaps.(g) in
+  if f.ino >= first_inode && bit m i then begin
+    clear_bit m i;
+    count g 14 1;
+    if f.kind = Dir then count g 16 (-1);
+    incr free_inodes
+  end
+
+(* ---- a file's blocks ---- *)
+
+let numbers = block_size / 4               (* in a block of them *)
+
+(* the blocks of numbers, those in use and those to be written: a file read in
+   order asks the same one again and again *)
+type table = { numbers : Bytes.t; mutable to_write : bool }
+let tables : (int, table) Hashtbl.t = Hashtbl.create 64
+
+let table b =
+  match Hashtbl.find_opt tables b with
+  | Some t -> t
+  | None ->
+    let t = { numbers = read_blocks b 1; to_write = false } in
+    if Hashtbl.length tables > 64 then Hashtbl.filter_map_inplace (fun _ t -> if t.to_write then Some t else None) tables;
+    Hashtbl.replace tables b t;
+    t
+
+let number b i = try u32 b (4 * i) with Too_large -> broken "a block's number past 2^30"
+
+(* where the number of the file's n-th block is: which of the inode's 15, then
+   the place in each block of numbers on the way *)
+let way f n =
+  if n < 12 then n, []
+  else
+    let n = n - 12 in
+    if n < numbers then 12, [ n ]
+    else
+      let n = n - numbers in
+      if n < numbers * numbers then 13, [ n / numbers; n mod numbers ]
+      else
+        let n = n - numbers * numbers in
+        let top = n / numbers / numbers in
+        if top >= numbers then broken "inode %d: a block past the largest file" f.ino;
+        14, [ top; n / numbers mod numbers; n mod numbers ]
+
+(* the disk's block that is the file's n-th; 0: a hole *)
+let block_of f n =
+  let first, rest = way f n in
+  List.fold_left (fun b i -> if b = 0 then 0 else number (table b).numbers i) (number f.blocks first) rest
+
+(* the same, given one if it is a hole; true if it is new: its bytes on the
+   disk are whatever was there *)
+let block_for f n =
+  let take more =
+    let b = take_block (if f.last > 0 then f.last + 1
+                        else first_data_block + (f.ino - 1) / inodes_per_group * blocks_per_group + 1) in
+    f.last <- b;
+    f.used <- f.used + sectors_per_block;
+    Hashtbl.replace changed f.ino f;
+    if more then Hashtbl.replace tables b { numbers = Bytes.make block_size '\000'; to_write = true };
+    b in
+  let first, rest = way f n in
+  let rec down b fresh = function
+    | [] -> b, fresh
+    | i :: rest ->
+      let t = table b in
+      match number t.numbers i with
+      | 0 ->
+        let c = take (rest <> []) in
+        set_u32 t.numbers (4 * i) c;
+        t.to_write <- true;
+        (* (it may have been put out of the table by take) *)
+        Hashtbl.replace tables b t;
+        down c true rest
+      | c -> down c false rest in
+  match number f.blocks first with
+  | 0 ->
+    let b = take (rest <> []) in
+    set_u32 f.blocks (4 * first) b;
+    down b true rest
+  | b -> down b false rest
+
+(* n bytes from pos (within the file): blocks that follow each other on the
+   disk in one read *)
+let read_at f pos n =
+  let out = Bytes.make n '\000' in
+  let rec go done_ =
+    if done_ < n then begin
+      let at = pos + done_ in
+      let first = at / block_size and off = at mod block_size in
+      let last = (pos + n - 1) / block_size in
+      let b = block_of f first in
+      let rec run k =
+        if first + k <= last && block_of f (first + k) = (if b = 0 then 0 else b + k) then run (k + 1) else k in
+      let k = run 1 in
+      let m = min (n - done_) (k * block_size - off) in
+      if b <> 0 then Bytes.blit (read_blocks b k) off out done_ m;
+      go (done_ + m)
+    end in
+  go 0;
+  out
+
+(* data at pos: how much of it (less, or no_space, when the disk is full).
+   Whole sectors go to the disk; a new block goes whole, zeros around the
+   data *)
+let write_at f pos data =
+  let n = String.length data in
+  let largest = (if Sys.int_size < 32 then 1 lsl 30 - 1 else (12 + numbers + numbers * numbers) * block_size + (1 lsl 40)) in
+  if pos > largest - n then Fs.fail Fs.no_space;
+  let first = pos / block_size and last = (pos + n - 1) / block_size in
+  let places = ref [] in
+  let full = (try for i = first to last do places := block_for f i :: !places done; false
+              with Failure _ when !places <> [] -> true) in
+  let places = Array.of_list (List.rev !places) in
+  let n = if full then min n (Array.length places * block_size - pos mod block_size) else n in
+  let count = Array.length places in
+  let rec go i =
+    if i < count then begin
+      let b, _ = places.(i) in
+      let rec run k = if i + k < count && fst places.(i + k) = b + k then run (k + 1) else k in
+      let k = run 1 in
+      (* the run's bytes of the file, and the data's among them *)
+      let start = (first + i) * block_size in
+      let lo = max pos start - start and hi = min (pos + n) (start + k * block_size) - start in
+      let fresh_head = snd places.(i) and fresh_tail = snd places.(i + k - 1) in
+      let sector = Block.sector in
+      let from = if fresh_head then 0 else lo / sector * sector in
+      let upto = if fresh_tail then k * block_size else (hi + sector - 1) / sector * sector in
+      let out = Bytes.make (upto - from) '\000' in
+      let old at = Bytes.blit (Sectors.read sectors (b * sectors_per_block + at / sector) 1) 0 out (at - from) sector in
+      if not fresh_head && lo <> from then old from;
+      if not fresh_tail && hi <> upto then old (upto - sector);
+      Bytes.blit_string data (start + lo - pos) out (lo - from) (hi - lo);
+      if b <= first_data_block || b > blocks_count - k || system_block b then broken "inode %d: block %d is not a file's" f.ino b;
+      Sectors.write sectors (b * sectors_per_block + from / sector) out;
+      go (i + k)
+    end in
+  go 0;
+  if pos + n > f.size then f.size <- pos + n;
+  touch f;
+  new_version f;
+  n
+
+(* ---- what waits, written ---- *)
+
+let last_sync = ref 0.
+
+let write_tables () =
+  Hashtbl.iter (fun b t -> if t.to_write then (write_blocks b t.numbers; t.to_write <- false)) tables
+
+let pending () = !groups_changed || Hashtbl.length changed > 0
+
+let sync () =
+  last_sync := Mynos.uptime ();
+  if pending () then begin
+    flush_bitmaps ();
+    write_tables ();
+    (* (a file of 2 GB: a disk that says it has such) *)
+    if Hashtbl.fold (fun _ f big -> big || (f.kind = File && f.size lsr 30 >= 2)) changed false && revision > 0 then
+      set_u16 sb 100 (u16 sb 100 lor 2);
+    Hashtbl.iter (fun _ f -> write_inode f) changed;
+    Hashtbl.reset changed;
+    if !groups_changed then begin
+      write_blocks (first_data_block + 1) group_table;
+      groups_changed := false
+    end;
+    write_super ()
+  end
+
+(* ---- blocks taken from a file ---- *)
+
+(* the numbers of the blocks from the file's keep-th on, taken out of the
+   inode and of its blocks of numbers (in memory: see truncate and destroy
+   for when what is written) *)
+let cut_blocks f keep =
+  let gone = ref [] in
+  let free b = gone := b :: !gone; f.used <- max 0 (f.used - sectors_per_block) in
+  (* the tree under b, of so many levels, whose first block is the file's
+     at-th: true if nothing of it is kept *)
+  let rec tree b level at =
+    if b < first_data_block || b >= blocks_count then broken "inode %d: block %d, out of the disk" f.ino b;
+    if level = 0 then (if at >= keep then (free b; true) else false)
+    else begin
+      let t = table b in
+      let span = if level = 1 then 1 else if level = 2 then numbers else numbers * numbers in
+      for i = 0 to numbers - 1 do
+        let first = at + i * span in
+        if first + span > keep then
+          match number t.numbers i with
+          | 0 -> ()
+          | c -> if tree c (level - 1) first then (set_u32 t.numbers (4 * i) 0; t.to_write <- true)
+      done;
+      if at >= keep then (free b; Hashtbl.remove tables b; true)
+      else (Hashtbl.replace tables b t; false)
+    end in
+  let top i level at = match number f.blocks i with
+    | 0 -> ()
+    | b -> if tree b level at then set_u32 f.blocks (4 * i) 0 in
+  for i = 0 to 11 do top i 0 i done;
+  top 12 1 12;
+  top 13 2 (12 + numbers);
+  top 14 3 (12 + numbers + numbers * numbers);
+  !gone
+
+let truncate f size =
+  if size < 0 || size = max_int || (Sys.int_size < 32 && size >= 1 lsl 30 - 1) then Fs.fail Fs.invalid;
+  if size < f.size then begin
+    (* what is after the new end in its last block: zeros, if the file is made
+       longer again *)
+    let off = size mod block_size in
+    if off <> 0 then begin
+      match block_of f (size / block_size) with
+      | 0 -> ()
+      | b -> let d = read_blocks b 1 in Bytes.fill d off (block_size - off) '\000'; write_blocks b d
+    end;
+    let gone = cut_blocks f ((size + block_size - 1) / block_size) in
+    f.size <- size;
+    f.last <- 0;
+    touch f;
+    sync ();                                (* nothing leads to them, then they are free *)
+    List.iter give_block gone
+  end else if size > f.size then (f.size <- size; touch f);
+  new_version f
+
+(* a file with no name and no descriptor: its inode, then its blocks *)
+let destroy f =
+  let gone =
+    match f.kind with
+    | File | Dir -> (try cut_blocks f 0 with Broken s -> say "%s: %s: its blocks stay marked" device s; [])
+    | Link when f.used > (if f.acl <> 0 then sectors_per_block else 0) ->
+      (match number f.blocks 0 with 0 -> [] | b -> set_u32 f.blocks 0 0; [ b ])
+    | Link | Other -> [] in
+  f.links <- 0;
+  f.size <- 0;
+  f.used <- 0;
+  if f.kind <> Other then Bytes.fill f.blocks 0 60 '\000';
+  Hashtbl.remove changed f.ino;
+  Hashtbl.remove inodes f.ino;
+  Hashtbl.remove idents f.ino;
+  write_inode ~deleted:true f;
+  List.iter give_block gone;
+  (* (its extended attributes, that files may share: a count of them) *)
+  if f.acl > first_data_block && f.acl < blocks_count then begin
+    let b = read_blocks f.acl 1 in
+    if u16 b 0 = 0 && u16 b 2 = 0xEA02 then
+      if u16 b 4 <= 1 && u16 b 6 = 0 then give_block f.acl
+      else (set_u32 b 4 (u32 b 4 - 1); write_blocks f.acl b)
+  end;
+  give_inode f
+
+(* ---- the directories ---- *)
+
+(* each block: f its number on the disk, its bytes; till f gives something *)
+let blocks_of d f =
+  if d.kind <> Dir then Fs.fail Fs.not_dir;
+  if d.size mod block_size <> 0 || d.size = max_int then broken "directory %d: a size of %d" d.ino d.size;
+  let rec go n =
+    if n * block_size >= d.size then None
+    else match block_of d n with
+      | 0 -> go (n + 1)
+      | b -> match f b (read_blocks b 1) with None -> go (n + 1) | some -> some in
+  go 0
+
+(* each entry of a block: f where it is, where the one before is (-1: it is
+   the first), its length, its inode (0: free), its name's length. (An index
+   of a large directory, dir_index, is hidden in entries that are free for
+   who does not know it) *)
+let entries_of d b f =
+  let rec go i before =
+    if i >= block_size then None
+    else begin
+      if i + 8 > block_size then broken "directory %d: an entry cut" d.ino;
+      let len = u16 b (i + 4) and name = u8 b (i + 6) in
+      let ino = try u32 b i with Too_large -> broken "directory %d: an inode past 2^30" d.ino in
+      if len < 8 || len land 3 <> 0 || i + len > block_size || name + 8 > len then
+        broken "directory %d: an entry of %d bytes at %d" d.ino len i;
+      match f i before len ino name with
+      | None -> go (i + len) i
+      | some -> some
+    end in
+  go 0 (-1)
+
+(* f inode name, till one is wanted *)
+let scan d f =
+  blocks_of d (fun _ b -> entries_of d b (fun i _ _ ino n -> if ino = 0 then None else f ino (Bytes.sub_string b (i + 8) n)))
+
+let root = 2
+
+(* the names found last, (directory, name) -> inode: a file is asked for
+   again and again (is it there, how large, open it), and a directory of a
+   thousand names is long to read. What changes a name changes it here *)
+let names : (int * string, int) Hashtbl.t = Hashtbl.create 256
+let remember d name ino =
+  if Hashtbl.length names > 2048 then Hashtbl.reset names;
+  Hashtbl.replace names (d.ino, name) ino
+
+let named d name =
+  match Hashtbl.find_opt names (d.ino, name) with
+  | Some ino -> Some ino
+  | None ->
+    let found = scan d (fun ino n -> if n = name then Some ino else None) in
+    Option.iter (remember d name) found;
+    found
+
+let step d name =
+  if d.kind = Link then Fs.fail Fs.invalid;       (* (not followed yet) *)
+  match named d name with
+  | Some ino -> inode ino
+  | None -> Fs.fail Fs.not_found
+
+let parts path = List.filter (( <> ) "") (String.split_on_char '/' (Mount.clean path))
+
+(* a path inside the volume: its inode *)
+let lookup path = List.fold_left step (inode root) (parts path)
+
+(* its directory, and its name there *)
+let parent path =
+  match List.rev (parts path) with
+  | [] -> Fs.fail Fs.is_dir
+  | name :: above ->
+    if String.length name > 255 then Fs.fail Fs.invalid;
+    let d = List.fold_left step (inode root) (List.rev above) in
+    if d.kind <> Dir then Fs.fail Fs.not_dir;
+    d, name
+
+let list path =
+  let l = ref [] in
+  ignore (scan (lookup path) (fun ino name ->
+      if name <> "." && name <> ".." then begin
+        let i = inode ino in
+        l := (name, if i.kind = Dir then -1 else i.size) :: !l
+      end;
+      None));
+  List.sort compare !l
+
+(* ---- the directories changed ---- *)
+
+let room n = (8 + n + 3) land lnot 3        (* an entry's, its name of n bytes *)
+
+(* the kind beside the name, if this disk has it there *)
+let kind_byte f =
+  if incompat land 0x2 = 0 then 0
+  else match f.mode lsr 12 with 8 -> 1 | 4 -> 2 | 2 -> 3 | 6 -> 4 | 1 -> 5 | 12 -> 6 | 10 -> 7 | _ -> 0
+
+let put_entry b i len f name =
+  set_u32 b i f.ino;
+  set_u16 b (i + 4) len;
+  set_u8 b (i + 6) (String.length name);
+  set_u8 b (i + 7) (kind_byte f);
+  Bytes.blit_string name 0 b (i + 8) (String.length name)
+
+(* we do not keep an index: the directory has none from now on (e2fsck -D
+   makes it again), and it is said before its blocks change *)
+let unindex d =
+  if d.flags land 0x1000 <> 0 then (d.flags <- d.flags land lnot 0x1000; write_inode d)
+
+(* the name on the disk at once. What it names is there already *)
+let add_name d name f =
+  unindex d;
+  let need = room (String.length name) in
+  let put = blocks_of d (fun at b ->
+      entries_of d b (fun i _ len ino n ->
+          let used = if ino = 0 then 0 else room n in
+          if len - used < need then None
+          else begin
+            put_entry b (i + used) (len - used) f name;
+            (* (the entry before is made shorter last: until then nothing
+               leads to the new one. Both may be in one sector) *)
+            if used > 0 then begin
+              if (i + 4) / Block.sector <> (i + used) / Block.sector
+              || (i + used + need - 1) / Block.sector <> (i + 4) / Block.sector then write_blocks at b;
+              set_u16 b (i + 4) used
+            end;
+            write_blocks at b;
+            Some ()
+          end)) in
+  (match put with
+   | Some () -> ()
+   | None ->
+     let at, _ = block_for d (d.size / block_size) in
+     let b = Bytes.make block_size '\000' in
+     put_entry b 0 block_size f name;
+     flush_bitmaps ();
+     write_blocks at b;
+     write_tables ();
+     d.size <- d.size + block_size;
+     write_inode d);
+  remember d name f.ino;
+  touch d
+
+(* f where the entry is: its block, its bytes, its place and the one before *)
+let at_name d name f =
+  match blocks_of d (fun at b ->
+      entries_of d b (fun i before len ino n ->
+          if ino <> 0 && n = String.length name && Bytes.sub_string b (i + 8) n = name then Some (at, b, i, before, len) else None)) with
+  | None -> Fs.fail Fs.not_found
+  | Some (at, b, i, before, len) -> f b i before len; write_blocks at b
+
+let take_name d name =
+  unindex d;
+  at_name d name (fun b i before len ->
+      if before >= 0 then set_u16 b (before + 4) (u16 b (before + 4) + len) else set_u32 b i 0);
+  Hashtbl.remove names (d.ino, name);
+  touch d
+
+(* the name is another file's from now on: one sector written, it is the old
+   one's or the new one's *)
+let give_name d name f =
+  at_name d name (fun b i _ _ -> set_u32 b i f.ino; set_u8 b (i + 7) (kind_byte f));
+  remember d name f.ino;
+  touch d
+
+(* files without a name that somebody has open: theirs till the last closes *)
+let nameless : inode list ref = ref []
+
+let one_link_less f =
+  f.links <- (if f.kind = Dir then 0 else max 0 (f.links - 1));
+  if f.links > 0 then (Hashtbl.replace changed f.ino f)
+  else if !is_open f then begin
+    (* (deleted, on the disk: a cut leaves its blocks marked, nothing more) *)
+    nameless := f :: !nameless;
+    write_inode ~deleted:true f
+  end else destroy f
+
+let make d name mode =
+  if name = "" || name = "." || name = ".." then Fs.fail Fs.invalid;
+  let dir = mode lsr 12 = 4 in
+  if dir && d.links >= 32000 then Fs.fail Fs.no_space;
+  let ino = take_inode d.ino dir in
+  let f = { ino; kind = (if dir then Dir else File); mode; blocks = Bytes.make 60 '\000'; acl = 0; size = 0;
+            links = (if dir then 2 else 1); used = 0; flags = 0; mtime = None; last = 0; locks = [];
+            held = Fsguard.not_held () } in
+  (try
+     if dir then begin
+       let at, _ = block_for f 0 in
+       let b = Bytes.make block_size '\000' in
+       put_entry b 0 12 f ".";
+       put_entry b 12 (block_size - 12) d "..";
+       flush_bitmaps ();
+       write_blocks at b;
+       f.size <- block_size
+     end else flush_bitmaps ();
+     Hashtbl.remove changed ino;
+     write_inode ~fresh:true f;
+     Hashtbl.replace inodes ino f;
+     add_name d name f
+   with e -> f.links <- 0; destroy f; raise e);
+  if dir then (d.links <- d.links + 1; write_inode d);
+  f
+
+let remove path ~want_dir =
+  let d, name = parent path in
+  let f = step d name in
+  if want_dir && f.kind <> Dir then Fs.fail Fs.not_dir;
+  if not want_dir && f.kind = Dir then Fs.fail Fs.is_dir;
+  if want_dir && scan f (fun _ n -> if n = "." || n = ".." then None else Some ()) <> None then Fs.fail Fs.not_empty;
+  changing ();
+  take_name d name;
+  one_link_less f;
+  if want_dir then begin
+    Hashtbl.filter_map_inplace (fun (i, _) x -> if i = f.ino then None else Some x) names;
+    d.links <- max 2 (d.links - 1);
+    write_inode d
+  end
+
+let rename path target =
+  let d, name = parent path and d2, name2 = parent target in
+  let f = step d name in
+  let there = match named d2 name2 with Some ino -> Some (inode ino) | None -> None in
+  match there with
+  | Some t when t == f -> ()                (* (itself, or another name of it: POSIX) *)
+  | _ ->
+    (* a directory inside itself, at any depth: nothing would lead to it *)
+    if f.kind = Dir then begin
+      let rec above d n =
+        if d == f || n > 1000 then Fs.fail Fs.invalid;
+        if d.ino <> root then above (step d "..") (n + 1) in
+      above d2 0
+    end;
+    (match there with
+     | Some t when t.kind = Dir -> Fs.fail Fs.is_dir
+     | Some _ when f.kind = Dir -> Fs.fail Fs.not_dir
+     | _ -> ());
+    changing ();
+    (* the new name first: two for a moment, never none *)
+    (match there with Some _ -> give_name d2 name2 f | None -> add_name d2 name2 f);
+    take_name d name;
+    if f.kind = Dir && d != d2 then begin
+      at_name f ".." (fun b i _ _ -> set_u32 b i d2.ino);
+      remember f ".." d2.ino;
+      d2.links <- d2.links + 1; write_inode d2;
+      d.links <- max 2 (d.links - 1); write_inode d
+    end;
+    Hashtbl.replace changed f.ino f;        (* (its ctime) *)
+    Option.iter one_link_less there
+
+(* ---- the service: fs/1 ---- *)
+
+type desc = {
+  client : int;
+  file : inode;
+  pos : int ref;                            (* one for those a fork shares *)
+  writes : bool;
+  append : bool;
+  look : bool;                              (* Fs.o_look *)
+  mapped : bool;                            (* Fs.o_mapped *)
+  lender : int;                             (* the pager's: who lent it *)
+  mutable holds : bool;                     (* the pager's: the file mapped *)
+}
+
+let descs : (int, desc) Hashtbl.t = Hashtbl.create 16
+let next_fd = ref 1
+
+let alive pid = match Mynos.process_info pid with
+  | Some { Mynos.alive; _ } -> alive | None -> false | exception Mynos.Error _ -> false
+
+let () = is_open := fun f -> Hashtbl.fold (fun _ d yes -> yes || d.file == f) descs false
+
+(* the files without a name that nobody has any more *)
+let drop_nameless () =
+  let keep, gone = List.partition !is_open !nameless in
+  nameless := keep;
+  List.iter destroy gone
+
+(* the descriptors of programs that ended without closing them *)
+let sweep () =
+  let dead = Hashtbl.fold (fun n d l -> if alive d.client then l else (n, d) :: l) descs [] in
+  List.iter (fun (n, d) -> Hashtbl.remove descs n; if d.holds then Fsguard.let_go d.file.held d.client) dead;
+  drop_nameless ()
+
+let new_desc d =
+  if Hashtbl.length descs >= 256 then sweep ();
+  let n = !next_fd in
+  incr next_fd;
+  Hashtbl.replace descs n d;
+  n
+
+let owned me fd = match Hashtbl.find_opt descs fd with
+  | None -> Fs.fail Fs.not_open
+  | Some d when d.client <> me -> Fs.fail Fs.denied
+  | Some d -> d
+
+let lock_alive = function
+  | Fslock.Process p -> alive p
+  | Fslock.Opened pos -> Hashtbl.fold (fun _ d yes -> yes || (d.pos == pos && alive d.client)) descs false
+
+let close me fd d =
+  Hashtbl.remove descs fd;
+  if d.holds then Fsguard.let_go d.file.held me;
+  if d.file.locks <> [] then begin
+    if not d.look then d.file.locks <- Fslock.drop d.file.locks (Fslock.Process me);
+    if not (lock_alive (Fslock.Opened d.pos)) then d.file.locks <- Fslock.drop d.file.locks (Fslock.Opened d.pos)
+  end;
+  (* (sweep: a child that ended had them too) *)
+  if !nameless <> [] then sweep ()
+
+(* a file that processes share in their memory: the pager reads and writes it
+   for who knows (doc/decisions/pager.md) *)
+let elsewhere d = if d.mapped && Fsguard.held d.file.held then Fs.fail Fs.mapped
+
+let open_ me name flags =
+  let has bit = flags land bit <> 0 in
+  let writes = has Fs.o_write in
+  if not writable && (writes || has Fs.o_creat || has Fs.o_trunc) then Fs.fail Fs.read_only;
+  let f =
+    match lookup name with
+    | f ->
+      (match f.kind with
+       | Dir -> Fs.fail Fs.is_dir
+       | Link | Other -> Fs.fail Fs.invalid
+       | File -> ());
+      if has Fs.o_creat && has Fs.o_excl then Fs.fail Fs.exists;
+      f
+    | exception Failure m when has Fs.o_creat && Fs.error_of m = Fs.not_found ->
+      let d, name = parent name in          (* (its directory must be there) *)
+      changing ();
+      make d name 0o100644 in
+  if f.size = max_int then begin
+    say "%s: %s is too large for this machine" device name;
+    Fs.fail Fs.invalid
+  end;
+  if writes && has Fs.o_trunc && f.size > 0 then begin
+    if has Fs.o_mapped && Fsguard.held f.held then Fs.fail Fs.mapped;
+    changing ();
+    truncate f 0
+  end;
+  new_desc { client = me; file = f; pos = ref 0; writes; append = has Fs.o_append; look = has Fs.o_look;
+             mapped = has Fs.o_mapped; lender = 0; holds = false }
+
+(* once a second (ticker): what waits is written; after two quiet seconds the
+   disk says that it is clean *)
+let tick () =
+  if !nameless <> [] then sweep ();
+  sync ();
+  if !in_use && !nameless = [] && Mynos.uptime () -. !last_change > 2. then begin
+    in_use := false;
+    write_super ()
+  end
+
+let self = Mynos.getpid ()
+
+let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
+    let me = caller.Ipc.pid in
+    Fsguard.guard caller ~service:service_name r;
+    let on_disk () = Fs.fail Fs.read_only in
+    try
+      (match r with
+       | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _ | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
+       | Fs.Lend _ | Fs.Lent _ -> ()
+       | _ -> sync ());
+      match r with
+      | Fs.Open (name, flags) -> open_ me name flags
+      | Fs.Close fd -> close me fd (owned me fd)
+      | Fs.Read (fd, max) ->
+        let d = owned me fd in
+        elsewhere d;
+        let n = Stdlib.max 0 (min (min max Fs.io_max) (d.file.size - !(d.pos))) in
+        let s = if n = 0 then "" else Bytes.unsafe_to_string (read_at d.file !(d.pos) n) in
+        d.pos := !(d.pos) + n;
+        s
+      | Fs.Write (fd, data) ->
+        let d = owned me fd in
+        if not d.writes then Fs.fail Fs.denied;
+        elsewhere d;
+        if data = "" then 0
+        else begin
+          changing ();
+          if d.append then d.pos := d.file.size;
+          let n = write_at d.file !(d.pos) data in
+          d.pos := !(d.pos) + n;
+          if Mynos.uptime () -. !last_sync >= 1. then sync ();
+          n
+        end
+      | Fs.Seek (fd, offset, whence) ->
+        let d = owned me fd in
+        let base = match whence with
+          | 0 -> 0 | 1 -> !(d.pos) | 2 -> d.file.size | _ -> Fs.fail Fs.invalid in
+        if base + offset < 0 then Fs.fail Fs.invalid;
+        d.pos := base + offset;
+        !(d.pos)
+      | Fs.List name -> if me = self then tick (); list name
+      | Fs.Space ->
+        if !nameless <> [] then sweep ();
+        let kb n = n * (block_size / 1024) in
+        (kb blocks_count, if writable then kb !free_blocks else 0)
+      | Fs.Ready fd ->
+        let d = owned me fd in
+        Fs.can_read + (if d.writes then Fs.can_write else 0)
+      | Fs.Share (fd, own) ->
+        let d = owned me fd in
+        new_desc { d with holds = false; pos = if own then ref !(d.pos) else d.pos }
+      | Fs.Take (fd, pid) ->
+        (match Hashtbl.find_opt descs fd with
+         | None -> Fs.fail Fs.not_open
+         | Some d -> Hashtbl.replace descs fd { d with client = Fsguard.heir ~caller:me ~owner:d.client pid })
+      | Fs.Lock (fd, how, bytes) ->
+        let d = owned me fd in
+        let locks, reply = Fslock.ask d.file.locks ~alive:lock_alive ~pid:me ~opened:d.pos how bytes in
+        Option.iter (fun l -> d.file.locks <- l) locks;
+        reply
+      | Fs.Identity fd ->
+        let d = owned me fd in
+        elsewhere d;
+        (match Hashtbl.find_opt idents d.file.ino with
+         | Some i -> i
+         | None -> let i = (new_number (), new_number ()) in Hashtbl.replace idents d.file.ino i; i)
+      | Fs.Lend fd ->
+        let d = owned me fd in
+        (match Fsguard.pager () with
+         | -1 -> Fs.fail Fs.invalid
+         | client -> new_desc { d with client; lender = me; mapped = false; append = false; look = true; holds = false;
+                                       pos = ref 0 })
+      | Fs.Lent (fd, hold) ->
+        let d = owned me fd in
+        if me <> Fsguard.pager () then Fs.fail Fs.denied;
+        if hold && not d.holds then (d.holds <- true; Fsguard.hold d.file.held me);
+        (d.lender, d.writes)
+      | Fs.Truncate (fd, size) ->
+        let d = owned me fd in
+        if not d.writes then Fs.fail Fs.denied;
+        elsewhere d;
+        changing ();
+        truncate d.file size
+      | Fs.Remove name -> if writable then remove name ~want_dir:false else on_disk ()
+      | Fs.Rmdir name -> if writable then remove name ~want_dir:true else on_disk ()
+      | Fs.Mkdir name ->
+        if not writable then on_disk ();
+        let d, last = parent name in
+        if named d last <> None then Fs.fail Fs.exists;
+        changing ();
+        ignore (make d last 0o040755)
+      | Fs.Rename (name, target) -> if writable then rename name target else on_disk ()
+    with
+    | Broken what -> say "%s: %s" device what; Fs.fail Fs.invalid
+    | Too_large -> say "%s: a number too large for this machine" device; Fs.fail Fs.invalid }
+
+let registered name = match Mynos.lookup name with _ -> true | exception Mynos.Error _ -> false
+
+(* a request to ourselves, once a second while there is something to write or
+   to say *)
+let ticker () =
+  let client = ref None in
+  while true do
+    Mynos.sleep 1.;
+    if pending () || !in_use || !nameless <> [] then
+      try
+        let c = match !client with Some c -> c | None -> let c = Fs.connect service_name in client := Some c; c in
+        ignore (Fs.call c (Fs.List "/"))
+      with _ -> client := None
+  done
+
+(* mounted once its name is registered; unmounted, and ended, when the drive
+   is gone (a USB stick's) *)
+let mount_and_watch () =
+  let at = "/mnt/" ^ device in
+  let rec wait n = if not (registered service_name) && n > 0 then (Mynos.sleep 0.05; wait (n - 1)) in
+  wait 200;
+  (match Mount.call (Mount.Mount (at, service_name, not writable)) with
+   | () -> say "%s mounted at %s%s" service_name at (if writable then "" else ", read only")
+   | exception e -> say "%s not mounted: %s" service_name (Printexc.to_string e));
+  if String.length device > 3 && String.sub device 0 3 = "usb" then begin
+    let rec gone n =
+      n = 0 || match Block.read dev 0 1 with _ -> false | exception _ -> Mynos.sleep 0.5; gone (n - 1) in
+    while not (gone 3) do Mynos.sleep 2. done;
+    (try Mount.call (Mount.Umount at) with _ -> ());
+    say "%s gone: %s unmounted" device at;
+    exit 0
+  end
+
+let () =
+  (match inode root with
+   | { kind = Dir; _ } -> ()
+   | _ -> give_up "its root is not a directory"
+   | exception Broken s -> give_up "its root: %s" s);
+  say "%s: ext2, %d blocks of %d bytes in %d groups, a cache of %d KB, service fs/1 as %s" device blocks_count block_size
+    groups (Sectors.kb sectors) service_name;
+  ignore (Thread.create mount_and_watch ());
+  if writable then ignore (Thread.create ticker ());
+  Fs.serve service_name handle
