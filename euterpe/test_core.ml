@@ -8,7 +8,7 @@ let () =
   let a = [| 0.; 0.5; -0.5; 1.; -1.; 0.25 |] in
   List.iter (fun (depth, name, eps) ->
       let body = Wav.encode ~dither:(fun () -> 0.5) depth a 0 6 in
-      let file = Wav.header ~depth ~channels:2 ~rate:48000 ~frames:3 ^ body in
+      let file = Wav.header ~depth ~channels:2 ~rate:48000 ~frames:3 () ^ body in
       let read o l = if o >= String.length file then "" else String.sub file o (min l (String.length file - o)) in
       match Wav.parse ~read ~size:(String.length file) with
       | Error e -> check (name ^ ": parsed (" ^ e ^ ")") false
@@ -19,13 +19,17 @@ let () =
         check (name ^ ": samples back") (Array.for_all2 (fun x y -> near ~eps x y) a out))
     [ (Wav.Pcm16, "16-bit", 1. /. 16000.); (Wav.Pcm24, "24-bit", 1. /. 4000000.); (Wav.Float32, "float", 0.) ];
   (* an RF64 header: its data size in ds64 *)
-  let h = Wav.header ~depth:Wav.Pcm24 ~channels:2 ~rate:48000 ~frames:800_000_000 in
+  let h = Wav.header ~depth:Wav.Pcm24 ~channels:2 ~rate:48000 ~frames:800_000_000 () in
   check "rf64: past 4 GB" (String.sub h 0 4 = "RF64");
   let read o l = if o >= String.length h then "" else String.sub h o (min l (String.length h - o)) in
   (match Wav.parse ~read ~size:(String.length h + 4_800_000_000) with
    | Ok i -> check "rf64: its frames from ds64" (i.frames = 800_000_000 && i.bits = 24)
    | Error e -> check ("rf64: parsed (" ^ e ^ ")") false);
-  check "not a wav" (Result.is_error (Wav.parse ~read:(fun _ _ -> "hello world!") ~size:12))
+  check "not a wav" (Result.is_error (Wav.parse ~read:(fun _ _ -> "hello world!") ~size:12));
+  let h = Wav.header ~rf64:true ~depth:Wav.Pcm16 ~channels:1 ~rate:8000 ~frames:4 () ^ "\001\000\002\000\003\000\004\000" in
+  check "rf64 forced: small, read" (String.sub h 0 4 = "RF64" &&
+    match Wav.parse ~read:(fun o l -> String.sub h o (min l (String.length h - o))) ~size:(String.length h) with
+    | Ok i -> i.frames = 4 | Error _ -> false)
 
 (* ---- Edit ---- *)
 let () =
@@ -124,7 +128,7 @@ let () =
   let n = 5000 in
   let rnd = Random.State.make [| 5 |] in
   let pcm = String.init (n * 6) (fun _ -> Char.chr (Random.State.int rnd 256)) in
-  let file = Wav.header ~depth:Wav.Pcm24 ~channels:2 ~rate:48000 ~frames:n ^ pcm in
+  let file = Wav.header ~depth:Wav.Pcm24 ~channels:2 ~rate:48000 ~frames:n () ^ pcm in
   let read o l = String.sub file o (min l (String.length file - o)) in
   match Wav.parse ~read ~size:(String.length file) with
   | Error e -> check ("unity: parsed " ^ e) false

@@ -101,12 +101,13 @@ type depth = Pcm16 | Pcm24 | Float32
 
 let depth_bits = function Pcm16 -> 16 | Pcm24 -> 24 | Float32 -> 32
 
-(* the header for [frames] frames (RF64 past 4 GB) *)
-let header ~depth ~channels ~rate ~frames =
+(* the header for [frames] frames (RF64 past 4 GB, or [rf64]: its length
+   not known yet, the header written again at the end the same size) *)
+let header ?(rf64 = false) ~depth ~channels ~rate ~frames () =
   let bits = depth_bits depth in
   let block = channels * bits / 8 in
   let data = frames * block in
-  let rf64 = data + 36 > 0xFFFFFFFF in
+  let rf64 = rf64 || data + 36 > 0xFFFFFFFF in
   let b = Buffer.create 80 in
   let add32 v = Buffer.add_int32_le b (Int32.of_int (v land 0xFFFFFFFF)) in
   let add16 v = Buffer.add_uint16_le b v in
@@ -131,21 +132,29 @@ let header ~depth ~channels ~rate ~frames =
    unity is the same bytes), clipped at the largest; 16 bits with
    triangular dither ([dither]: uniform numbers in 0 .. 1; none: 0.5) *)
 let encode ?(dither = fun () -> 0.5) depth (a : float array) at n =
-  let b = Buffer.create (n * 4) in
   let clip x = if x > 1. then 1. else if x < -1. then -1. else x in
-  (match depth with
-   | Pcm16 ->
-     for j = 0 to n - 1 do
-       let d = dither () -. dither () in
-       let v = int_of_float (Float.round (clip a.(at + j) *. 32768. +. d)) in
-       let v = if v > 32767 then 32767 else if v < -32768 then -32768 else v in
-       Buffer.add_uint16_le b (v land 0xFFFF)
-     done
-   | Pcm24 ->
-     for j = 0 to n - 1 do
-       let v = int_of_float (Float.round (clip a.(at + j) *. 8388608.)) in
-       let v = (if v > 8388607 then 8388607 else v) land 0xFFFFFF in
-       Buffer.add_uint8 b (v land 0xFF); Buffer.add_uint8 b ((v lsr 8) land 0xFF); Buffer.add_uint8 b (v lsr 16)
-     done
-   | Float32 -> for j = 0 to n - 1 do Buffer.add_int32_le b (Int32.bits_of_float a.(at + j)) done);
-  Buffer.contents b
+  match depth with
+  | Pcm16 ->
+    let b = Bytes.create (2 * n) in
+    for j = 0 to n - 1 do
+      let d = dither () -. dither () in
+      let v = int_of_float (Float.round (clip a.(at + j) *. 32768. +. d)) in
+      let v = if v > 32767 then 32767 else if v < -32768 then -32768 else v in
+      Bytes.set_int16_le b (2 * j) v
+    done;
+    Bytes.unsafe_to_string b
+  | Pcm24 ->
+    let b = Bytes.create (3 * n) in
+    for j = 0 to n - 1 do
+      let v = int_of_float (Float.round (clip a.(at + j) *. 8388608.)) in
+      let v = (if v > 8388607 then 8388607 else v) land 0xFFFFFF in
+      let o = 3 * j in
+      Bytes.unsafe_set b o (Char.unsafe_chr (v land 0xFF));
+      Bytes.unsafe_set b (o + 1) (Char.unsafe_chr ((v lsr 8) land 0xFF));
+      Bytes.unsafe_set b (o + 2) (Char.unsafe_chr (v lsr 16))
+    done;
+    Bytes.unsafe_to_string b
+  | Float32 ->
+    let b = Bytes.create (4 * n) in
+    for j = 0 to n - 1 do Bytes.set_int32_le b (4 * j) (Int32.bits_of_float a.(at + j)) done;
+    Bytes.unsafe_to_string b

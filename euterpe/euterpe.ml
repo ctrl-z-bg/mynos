@@ -3,7 +3,8 @@
    this draws the project and takes the user's hands on it.
 
      euterpe                 an empty project (File, Open audio)
-     euterpe FILE.wav ...    those files, a track each
+     euterpe FILE ...        those files (WAV, FLAC; MP3, Ogg, Opus, AAC
+                             through mediad), a track each
      euterpe --demo          a made-up gig's waveform (no sound): the look
 
    Keys: Space plays and stops; Ctrl+Z undo, Ctrl+Y redo; Ctrl+X, Ctrl+C,
@@ -657,7 +658,8 @@ let open_file st path =
   let prog = ref 0. in
   Mutex.protect st.lock (fun () -> st.importing <- (path, prog) :: st.importing);
   ignore (Thread.create (fun () ->
-      let r = Source.open_wav ~progress:(fun f -> prog := f) path in
+      let rate = (project st).rate in
+      let r = Source.open_file ~rate ~progress:(fun f -> prog := f) path in
       Mutex.protect st.lock (fun () ->
           st.importing <- List.filter (fun (p, _) -> p <> path) st.importing;
           st.imported <- st.imported @ [ (path, r) ])) ())
@@ -760,7 +762,7 @@ let render_file st ~name a b k =
   let p = project st and read = reader st in
   let frames = b - a in
   let oc = Out_channel.open_bin name in
-  output_string oc (Wav.header ~depth:Wav.Pcm24 ~channels:2 ~rate:p.rate ~frames);
+  output_string oc (Wav.header ~depth:Wav.Pcm24 ~channels:2 ~rate:p.rate ~frames ());
   let doneb = ref 0 in
   Mix.render_range ~master:st.master p read a b (fun buf n ->
       output_string oc (Wav.encode Wav.Pcm24 buf 0 (2 * n));
@@ -911,7 +913,7 @@ let () =
       (* opening, rendering: their progress over the status line *)
       let busy = Mutex.protect st.lock (fun () -> st.importing) in
       (match busy, st.job with
-       | (path, f) :: _, _ -> st.status <- Printf.sprintf "Opening %s: its waveform, %d%%" (Filename.basename path) (int_of_float (!f *. 100.))
+       | (path, f) :: _, _ -> st.status <- Printf.sprintf "Opening %s: %d%%" (Filename.basename path) (int_of_float (!f *. 100.))
        | [], Some (what, f, _) -> st.status <- Printf.sprintf "%s: %d%%" what (int_of_float (!f *. 100.))
        | _ -> ());
       (match Gui.file_picker ui 2 with
@@ -935,7 +937,7 @@ let () =
          st.region_menu <- None
        | _ -> ());
       (match Gui.menu_bar ui 1 menus with
-       | Some (0, 0) -> Gui.open_file_picker ~title:"Open audio" ~dir:"/home/user" ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".wav") 2
+       | Some (0, 0) -> Gui.open_file_picker ~title:"Open audio" ~dir:"/home/user" ~filter:(fun n -> let l = String.lowercase_ascii n in Filename.check_suffix l ".wav" || Filename.check_suffix l ".flac" || Source.is_compressed n) 2
        | Some (0, 1) -> render_selection st
        | Some (0, 2) -> export_regions st
        | Some (0, 3) -> stop_play st; raise Gui.Quit

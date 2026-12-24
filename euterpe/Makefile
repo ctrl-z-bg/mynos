@@ -6,7 +6,7 @@
 #                   64-bit OCaml (a gig's offsets pass 2^30: the dev-x86_64
 #                   container)
 
-CORE = wav.ml edit.ml mix.ml meter.ml peaks.ml
+CORE = wav.ml edit.ml mix.ml meter.ml peaks.ml flac.ml
 OCAMLC = ocamlc -use-prims ../mynos-runtime/primitives -I ../mynos-lib/ocaml -I +unix -I +threads -noautolink
 MYNOS = ../mynos-lib/ocaml/mynos.cmi ../mynos-lib/ocaml/mynos.cma ../mynos-runtime/primitives
 
@@ -23,4 +23,11 @@ test: $(CORE) test_core.ml
 clean:
 	rm -rf *.cm[iox] *.o euterpe.byte host
 
-.PHONY: all test clean
+# the FLAC decoder against the reference encoder's files: DIR holds X.wav
+# and X-*.flac (flac -0, -8, --lax -l 32, -b 192, -m, from the WAVs)
+test-flac: wav.ml flac.ml test_flac.ml
+	mkdir -p host
+	cp wav.ml flac.ml test_flac.ml host/
+	cd host && ocamlc -o test_flac wav.ml flac.ml test_flac.ml && ./test_flac $(DIR)
+
+.PHONY: all test test-flac clean

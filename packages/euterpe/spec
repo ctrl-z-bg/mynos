@@ -4,7 +4,7 @@
 # system's services as they are (soundd to play, imaged for its splash).
 NAME=euterpe
 VERSION=0.1
-DESCRIPTION='Euterpe, a digital audio workstation: WAV recordings on a timeline, non-destructive editing (cut, copy, paste, split, undo), a mixer (faders, pan, mute, solo, meters), loudness meters (LUFS), regions (a gig cut into its songs), rendering to WAV'
+DESCRIPTION='Euterpe, a digital audio workstation: WAV and FLAC recordings on a timeline, non-destructive editing (cut, copy, paste, split, undo), a mixer (faders, pan, mute, solo, meters), loudness meters (LUFS), regions (a gig cut into its songs), rendering to WAV'
 CATEGORY=multimedia
 LICENSE=MIT
 LIBRARIES=threads
@@ -12,7 +12,7 @@ PRIMITIVES=tree
 # a gig's offsets pass 2^30: 64-bit OCaml only
 WORD_SIZE=64
 SRC=euterpe
-SOURCES='wav.ml edit.ml mix.ml meter.ml peaks.ml source.ml play.ml euterpe.ml'
+SOURCES='wav.ml edit.ml mix.ml meter.ml peaks.ml flac.ml source.ml play.ml euterpe.ml'
 RUN=euterpe
 DOC=packages/euterpe/README.md
 EXTRA=packages/euterpe/splash.jpg:splash.jpg
