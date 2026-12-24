@@ -3613,3 +3613,29 @@ while the question waits, and looks before answering: afterwards a login that
 had been held would pass too.
 **Lesson.** A service that waits for a person must wait beside its work, not
 in the middle of it.
+
+## 2026-12-24 — A contract net gave three parts to one machine and one to the other
+
+**Symptom.** Lane h, now and then: four parts called for together, two
+machines alike, and "a 3, b 1" in place of two and two (mynos-0ffz, since
+12 December; any architecture). All the parts were done.
+**First diagnosis, wrong by half.** Read in the code: the asker adds to each
+offer's load the tasks it gave that machine (`given`), and agentd says as
+load the tasks running, that asker's too: counted twice. True, and mended;
+measured, 11 uneven in 160 before and 8 in 160 after: no difference. So the
+offers behind each choice were printed.
+**Cause.** Two, one behind the other. A machine holds as many offers as it
+may run tasks, three: of four calls that come together each machine declines
+one ("busy: 3 of 3"), though most of the offers held are dropped a moment
+later. In all 12 uneven rounds the last part had one offer only, from the
+machine with two parts already. Asking the other again was not enough: 21
+in 240. It answered now, with the part it was running in its load, counted by
+the asker as well: two against two, and the free memory chose the wrong
+one. The double count had been there all along, hidden by the refusal.
+**Fix.** Both. `Agents.announce` asks a machine that declined as busy again,
+twice at most, if the best offer comes from one with more of this program's
+tasks; agentd leaves out of the load it says to a program the tasks that
+program gave it against an offer, and every way of accepting one counts
+them (`accept`, the model's `accept_offer`), not `announce` only.
+**Lesson.** A cause read in the code is a guess until a count changes. And a
+fix that changes nothing may still be half of the right one.
