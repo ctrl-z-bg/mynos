@@ -94,6 +94,7 @@ type st = {
   mutable region_menu : int option;                        (* the region whose menu is open *)
   mutable sel_fx : int option;                             (* the effect whose settings are shown *)
   mutable fx_menu_for : int option option;                 (* "+ FX" opened: for a track, or the master *)
+  mutable sends_for : int option;                          (* the track whose sends are shown *)
 }
 
 (* the splash: Euterpe with her double flute, red-figure (the owner's
@@ -285,7 +286,7 @@ let draw_inserts ui st x y w rows where (l : insert list) =
         let on = st.sel_fx = Some e.eid in
         Gfx.fill g x yy w 15 (if on then c_clip_head else c_bg);
         text ~c:(if e.bypass then c_dim else c_text) g (x + 4) (yy - 1) (Fx.name e.kind);
-        if ui.clicked && Gui.hovered ui x yy w 15 then st.sel_fx <- (if on then None else Some e.eid)
+        if ui.clicked && Gui.hovered ui x yy w 15 then (st.sel_fx <- (if on then None else Some e.eid); st.sends_for <- None)
       end)
     l;
   let yy = y + 16 * min rows (List.length l) in
@@ -307,9 +308,41 @@ let value_text (q : Fx.param) v =
   else if q.Fx.unit_ = "" && q.Fx.hi <= 2. then Printf.sprintf "%.2f" v
   else Printf.sprintf "%.1f %s" v q.Fx.unit_
 
+let draw_sends_panel ui st x0 x1 =
+  match st.sends_for with
+  | None -> ()
+  | Some tid ->
+    let p = project st in
+    match find_track p tid with
+    | None -> st.sends_for <- None
+    | Some tr ->
+      let g = ui.Gui.g and y = mixer_y ui + 6 and h = mixer_h - 12 in
+      let x0 = if x1 - x0 < 420 then max 6 (x1 - 520) else x0 in
+      let w = x1 - x0 in
+      Gfx.fill g x0 y w h c_panel_hi;
+      Gfx.rect g x0 y w h c_line;
+      text ~bold:true g (x0 + 10) (y + 6) ("Sends  -  " ^ tr.name);
+      if button ui (x1 - 64) (y + 4) 56 20 "Close" then st.sends_for <- None;
+      let buses = List.filter (fun t -> t.bus) p.tracks in
+      if buses = [] then text ~c:c_dim g (x0 + 10) (y + 40) "No buses: Mix, Add bus"
+      else
+        List.iteri (fun i b ->
+            let yy = y + 40 + 30 * i in
+            let cur = List.find_opt (fun s -> s.to_bus = b.tid) tr.sends in
+            let lvl = match cur with Some s -> s.level | None -> 0. and pre = match cur with Some s -> s.pre | None -> false in
+            text ~c:0xC9A8F0 g (x0 + 10) yy b.name;
+            let d = Float.max (-60.) (db_of lvl) in
+            let sw = w - 300 in
+            let d' = slider ui (x0 + 110) (yy + 3) sw ~lo:(-60.) ~hi:6. ~centre:false d in
+            if d' <> d then st.hist <- { st.hist with now = set_send ~pre st.hist.now tid b.tid (if d' <= -60. then 0. else gain_of_db d') };
+            text g (x0 + 118 + sw) yy (if lvl <= 0. then "off" else Printf.sprintf "%+.1f dB" d);
+            if button ~on:pre ui (x1 - 70) (yy - 2) 60 20 (if pre then "Pre" else "Post") && lvl > 0. then
+              edit st (fun p -> set_send ~pre:(not pre) p tid b.tid lvl))
+          buses
+
 let draw_fx_panel ui st x0 x1 =
   match st.sel_fx with
-  | None -> ()
+  | None -> draw_sends_panel ui st x0 x1
   | Some eid ->
     match find_effect (project st) eid with
     | None -> st.sel_fx <- None
@@ -390,9 +423,12 @@ let draw_mixer ui st =
   List.iteri (fun i tr ->
       let x = 6 + i * (strip_w + 4) in
       if x + strip_w < w - master_w - 10 then begin
-        Gfx.fill g x (y + 6) strip_w (mixer_h - 12) c_panel;
-        Gfx.rect g x (y + 6) strip_w (mixer_h - 12) c_line;
-        Gfx.with_clip x (y + 6) strip_w 20 (fun () -> text ~bold:true g (x + 6) (y + 10) tr.name);
+        Gfx.fill g x (y + 6) strip_w (mixer_h - 12) (if tr.bus then 0x2A2433 else c_panel);
+        Gfx.rect g x (y + 6) strip_w (mixer_h - 12) (if st.sends_for = Some tr.tid then c_play else c_line);
+        Gfx.with_clip x (y + 6) strip_w 20 (fun () -> text ~bold:true ~c:(if tr.bus then 0xC9A8F0 else c_text) g (x + 6) (y + 10) tr.name);
+        (* its name clicked: its sends shown (a bus has none) *)
+        if not tr.bus && ui.clicked && Gui.hovered ui x (y + 6) strip_w 20 then
+          (st.sends_for <- (if st.sends_for = Some tr.tid then None else Some tr.tid); st.sel_fx <- None);
         let set p' = hist := apply !hist p' in
         if button ~on:tr.mute ~on_colour:c_mute ui (x + 6) (y + 30) 38 20 "M" then set (toggle_mute (!hist).now tr.tid);
         if button ~on:tr.solo ~on_colour:c_solo ui (x + 48) (y + 30) 38 20 "S" then set (toggle_solo (!hist).now tr.tid);
@@ -1018,6 +1054,7 @@ let menus = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions
                          "Normalize clip to -14 LUFS"; "Measure loudness  L" ]);
               ("Regions", [ "Find songs  F"; "Region from selection"; "Clear regions"; "-"; "Add marker  M"; "Remove markers";
                             "Previous mark  PgUp"; "Next mark  PgDn" ]);
+              ("Mix", [ "Add bus"; "Remove the selected track or bus" ]);
               ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  [" ]) ]
 
 let fit ui st =
@@ -1033,7 +1070,7 @@ let () =
              strip_levels = Hashtbl.create 16;
              splash = Option.map (fun i -> (i, Unix.gettimeofday () +. 3.5)) (load_splash ());
              drag = None; presses = 0; sel_clip = None; renaming = None; region_menu = None;
-             sel_fx = None; fx_menu_for = None } in
+             sel_fx = None; fx_menu_for = None; sends_for = None } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a <> "--demo" then open_file st a) args;
   let fitted = ref (args = [] || args = [ "--demo" ]) in
@@ -1163,13 +1200,18 @@ let () =
        | Some (2, 5) -> edit st (fun p -> { p with markers = [] })
        | Some (2, 6) -> jump st (-1)
        | Some (2, 7) -> jump st 1
-       | Some (3, 0) -> zoom_by st 0.5 st.playhead
-       | Some (3, 1) -> zoom_by st 2. st.playhead
-       | Some (3, 2) -> fit ui st
-       | Some (3, 3) -> (match st.sel with Some (a, b) -> zoom_to st (Gui.width ui) a b | None -> st.status <- "Select a range first")
-       | Some (3, 4) -> amp_by 2.
-       | Some (3, 5) -> amp_by 0.5
-       | Some (3, 6) -> height_by 16
-       | Some (3, 7) -> height_by (-16)
+       | Some (3, 0) -> let p, b = add_bus (project st) in st.hist <- apply st.hist p; st.status <- "A bus: send to it from a strip (click its name)"; ignore b
+       | Some (3, 1) ->
+         (match st.sel_tracks with
+          | tid :: _ -> edit st (fun p -> remove_track p tid); st.sel_tracks <- []; st.sel <- None
+          | [] -> st.status <- "Select a range on the track first")
+       | Some (4, 0) -> zoom_by st 0.5 st.playhead
+       | Some (4, 1) -> zoom_by st 2. st.playhead
+       | Some (4, 2) -> fit ui st
+       | Some (4, 3) -> (match st.sel with Some (a, b) -> zoom_to st (Gui.width ui) a b | None -> st.status <- "Select a range first")
+       | Some (4, 4) -> amp_by 2.
+       | Some (4, 5) -> amp_by 0.5
+       | Some (4, 6) -> height_by 16
+       | Some (4, 7) -> height_by (-16)
        | Some (_, _) | None -> ());
       st)

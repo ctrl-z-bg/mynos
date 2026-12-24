@@ -27,7 +27,11 @@ type track = {
   mute : bool;
   solo : bool;
   fx : insert list;        (* its inserts, in order, before its fader *)
+  bus : bool;              (* a bus: no clips of its own, what tracks send it *)
+  sends : send list;       (* to buses *)
 }
+
+and send = { to_bus : int; level : float; pre : bool }   (* linear; before the fader or after *)
 
 type region = { rid : int; rname : string; rstart : int; rend : int }   (* [rstart, rend) *)
 type marker = { mid : int; mname : string; mat : int }
@@ -61,9 +65,23 @@ let length p =
 let add_track ?(name = "") p =
   let tid, p = fresh p in
   let name = if name = "" then Printf.sprintf "Track %d" (List.length p.tracks + 1) else name in
-  ({ p with tracks = p.tracks @ [ { tid; name; clips = []; volume = 1.; pan = 0.; mute = false; solo = false; fx = [] } ] }, tid)
+  ({ p with tracks = p.tracks @ [ { tid; name; clips = []; volume = 1.; pan = 0.; mute = false; solo = false; fx = [];
+                                    bus = false; sends = [] } ] }, tid)
 
-let remove_track p tid = { p with tracks = List.filter (fun t -> t.tid <> tid) p.tracks }
+(* a bus: a track that only gathers what is sent to it *)
+let add_bus ?(name = "") p =
+  let name = if name = "" then Printf.sprintf "Bus %d" (1 + List.length (List.filter (fun t -> t.bus) p.tracks)) else name in
+  let p, tid = add_track ~name p in
+  (map_track p tid (fun t -> { t with bus = true }), tid)
+
+(* a track's send to a bus: its level (0: none, taken away) *)
+let set_send ?(pre = false) p tid bus level =
+  map_track p tid (fun t ->
+      let others = List.filter (fun s -> s.to_bus <> bus) t.sends in
+      { t with sends = (if level <= 0. then others else others @ [ { to_bus = bus; level; pre } ]) })
+
+let remove_track p tid =
+  { p with tracks = List.filter_map (fun t -> if t.tid = tid then None else Some { t with sends = List.filter (fun s -> s.to_bus <> tid) t.sends }) p.tracks }
 
 let set_volume p tid v = map_track p tid (fun t -> { t with volume = Float.max 0. v })
 let set_pan p tid v = map_track p tid (fun t -> { t with pan = Float.max (-1.) (Float.min 1. v) })

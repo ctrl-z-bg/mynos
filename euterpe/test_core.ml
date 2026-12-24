@@ -106,6 +106,19 @@ let () =
   check "the master's effect: under its ceiling" (Array.for_all (fun v -> Float.abs v <= Fx.db_to (-6.) +. 1e-12) buf);
   check "bypassed: heard without it" (let q = toggle_bypass q lim in Mix.render q read 6 1 out; near out.(0) 0.75);
   check "an effect removed" (let q = remove_effect q lim in q.master_fx = []);
+  (* buses: track 1 (mono 0.5) sends -6 dB post-fader to a bus; the bus
+     heard, its own fader too; the track muted: nothing sent *)
+  let q, bus = add_bus p in
+  let q = set_send q t1 bus 0.5 in
+  Mix.render q read 0 1 out;
+  check (Printf.sprintf "a bus: the track and its send (%.3f)" out.(0)) (near out.(0) 0.75);
+  Mix.render (set_volume q bus 0.) read 0 1 out;
+  check "a bus's fader" (near out.(0) 0.5);
+  Mix.render (set_volume q t1 0.) read 0 1 out;
+  check "post-fader: the track's fader down, nothing sent" (near out.(0) 0.);
+  Mix.render (set_volume (set_send ~pre:true q t1 bus 0.5) t1 0.) read 0 1 out;
+  check "pre-fader: sent with its fader down" (near out.(0) 0.25);
+  check "a bus removed: the sends to it too" (match find_track (remove_track q bus) t1 with Some t -> t.sends = [] | None -> false);
   let total = ref 0 in
   Mix.render_range ~block:3 p read 0 10 (fun _ n -> total := !total + n);
   check "render_range: every frame" (!total = 10)

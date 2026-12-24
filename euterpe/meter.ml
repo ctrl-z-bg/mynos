@@ -114,6 +114,12 @@ let feed m (a : float array) at n =
     (* true peak: the 4 interpolated points of this sample's span *)
     m.hist_l.(m.hw) <- l; m.hist_r.(m.hw) <- r;
     m.hw <- (m.hw + 1) mod taps;
+    (* (only near the true peak so far: between samples the signal rises
+       some 3 dB above them at most, so a sample and its neighbours more
+       than 3.5 dB below cannot make a new one) *)
+    let near = 1.5 *. Float.max (Float.max al ar)
+        (let j = (m.hw + taps - 7) mod taps in Float.max (Float.abs m.hist_l.(j)) (Float.abs m.hist_r.(j))) in
+    if near >= m.tp then
     for ph = 0 to phases - 1 do
       let c = interp.(ph) in
       let yl = ref 0. and yr = ref 0. in
