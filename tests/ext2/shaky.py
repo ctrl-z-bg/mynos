@@ -7,7 +7,7 @@ at the end be what MyNOS says is there: e2fsck or fsck.fat finds nothing, each
 file its bytes. For ever: what is on the disk is what a cut leaves (ext2:
 ext2fs's own check puts it right; FAT: nothing in two files).
 Lines "ext2: shaky: ... ok" or "FAIL". ARCH: as tools/run-qemu.sh."""
-import hashlib, os, re, shutil, subprocess, sys, tempfile, time
+import hashlib, os, re, shutil, signal, subprocess, sys, tempfile, time
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
 os.environ["PATH"] += ":/usr/sbin:/sbin"
 kind, bad, at, count = sys.argv[1], sys.argv[2] == "bad", int(sys.argv[2].replace("bad", "1")), int(sys.argv[3]); seed = sys.argv[4] if len(sys.argv) > 4 else "1"
@@ -45,13 +45,17 @@ log = D + "/log"; open(log, "w").close()
 env = dict(os.environ, DISK=img, BLKDEBUG=D + "/rules", MEM="256")
 q = subprocess.Popen(["tools/run-qemu.sh", subprocess.check_output(["tools/ocamlrun-path.sh"], cwd=root, text=True).strip(),
                       "services/registry/registry", "services/fs/memrofs/memrofsd", D + "/ramdisk.dsk", "--", "-display", "none",
-                      "-serial", "null", "-serial", "file:" + log], env=env, cwd=root, stdout=open(D + "/qemu", "w"), stderr=subprocess.STDOUT)
+                      "-serial", "null", "-serial", "file:" + log], env=env, cwd=root, stdout=open(D + "/qemu", "w"), stderr=subprocess.STDOUT, start_new_session=True)
 end = time.time() + float(os.environ.get("LIMIT", "240"))
 while time.time() < end and q.poll() is None:
     time.sleep(0.3)
     L = open(log, errors="replace").read()
     if re.search(r"^ops: ended|PANIC|^process 1 ", L, re.M): break
-q.terminate(); q.wait()
+# (its whole group: run-qemu.sh, where it waits for QEMU, does not end before it)
+try: os.killpg(q.pid, signal.SIGTERM)
+except ProcessLookupError: pass
+try: q.wait(10)
+except subprocess.TimeoutExpired: os.killpg(q.pid, signal.SIGKILL); q.wait()
 L = open(log, errors="replace").read().replace("\r", "")
 wrong = re.findall(r"^ops: FAIL.*$", L, re.M)
 if not re.search(r"^ops: ended", L, re.M): wrong.append("the boot did not come to its end")
