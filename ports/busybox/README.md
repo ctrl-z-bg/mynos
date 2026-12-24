@@ -58,13 +58,15 @@ Calls of Linux's the kernel was asked for and has not (its log, once each):
 in some function), and those of administration: `setgroups`, `chroot`,
 `mount`, `umount2`, `sched_setaffinity`.
 
-`bc`'s "printing of numbers" takes some 14 of those 15 minutes, 8 seconds on
-Linux with the same musl: BusyBox's `bc` flushes after each statement, 3.8
-million writes for 1.4 million lines (strace), each into a pipe
-(`bc | bc | md5sum`) whose reader waits on tmpfs. Some 220 us a write,
-against about 23 us for a 1-byte write to a file of `/tmp` and about 80 us
-for one into a pipe with its reader waiting (`dd bs=1`, KVM): more than
-the design's price, and the `next` session is looking into it (2026-12-24).
+Two of `bc`'s tests are all of those 15 minutes: "parsing of numbers"
+(667 s, 15 s on Linux with the same musl) and "printing of numbers" (254 s,
+4 s), measured each by itself with KVM and four processors. Each pipes
+some millions of short lines (`bc | bc | md5sum`): BusyBox's `bc` flushes
+after each statement, and each write goes into a pipe whose reader waits
+on tmpfs. The printing test alone, in a machine of its own, takes 86 s on
+one processor and 115 s on four: inside runtest, after the tests before
+it, twice that. The other 67 tests take under 10 s together. The `next`
+session found two defects of tmpfs in this (66e7275e, 2026-12-24).
 On an emulated processor `bc` wants hours: a limit of its own.
 
 The test machine has no console service: a program's first write to the

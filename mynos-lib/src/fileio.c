@@ -42,6 +42,7 @@
 #include <sys/select.h>
 #include <sys/resource.h>
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -3043,11 +3044,22 @@ ssize_t readv(int fd, const struct iovec * v, int n)
   return done;
 }
 
+/* writev: up to PIPE_BUF bytes in all, the pieces gathered and sent as one
+   write, which a pipe takes whole (POSIX: no other writer's bytes among
+   them); one request, not one a piece (musl's stdio writes its buffer and
+   the new bytes with one writev). More than that, a write a piece */
 ssize_t writev(int fd, const struct iovec * v, int n)
 {
-  size_t done = 0;
-  int i;
+  size_t done = 0, all = 0;
+  int i, some = 0;
   if (n < 0 || n > 1024) { errno = EINVAL; return -1; }
+  for (i = 0; i < n && all <= PIPE_BUF; i++)
+    if (v[i].iov_len) { all += v[i].iov_len > PIPE_BUF ? PIPE_BUF + 1 : v[i].iov_len; some++; }
+  if (some > 1 && all <= PIPE_BUF) {
+    char b[PIPE_BUF];
+    for (i = 0; i < n; i++) { memcpy(b + done, v[i].iov_base, v[i].iov_len); done += v[i].iov_len; }
+    return write(fd, b, done);
+  }
   for (i = 0; i < n; i++) {
     ssize_t r;
     if (v[i].iov_len == 0) continue;

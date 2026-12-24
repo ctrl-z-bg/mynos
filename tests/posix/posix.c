@@ -37,6 +37,7 @@
 #include <sys/time.h>
 #include <pty.h>
 #include <sys/ioctl.h>
+#include <sys/uio.h>
 #include <termios.h>
 #include <utmp.h>
 #include <mynos.h>
@@ -321,6 +322,40 @@ static void pipes(void)
   check("a writer killed: the end", read(p[0], b, 1) == 0 && ms_now() - t0 < 5000);
   waitpid(-1, NULL, 0); waitpid(-1, NULL, 0);
   close(p[0]);
+
+  /* writev into a pipe, up to PIPE_BUF, is one write: two writers' pieces
+     never mix (musl's stdio writes its buffer and the new bytes with one
+     writev; libmynos sent one request for each piece) */
+  {
+    enum { PIECE = 40, TIMES = 200 };
+    pid_t w[2];
+    int k, mixed = 0, total = 0, got = 0;
+    char rec[3 * PIECE];
+    pipe(p);
+    for (k = 0; k < 2; k++)
+      if ((w[k] = fork()) == 0) {
+        char a[PIECE], c[PIECE], d[PIECE];
+        struct iovec v[3] = { { a, PIECE }, { c, PIECE }, { d, PIECE } };
+        memset(a, 'A' + k, PIECE); memset(c, 'A' + k, PIECE); memset(d, 'A' + k, PIECE);
+        close(p[0]);
+        for (i = 0; i < TIMES; i++)
+          if (writev(p[1], v, 3) != 3 * PIECE) _exit(1);
+        _exit(0);
+      }
+    close(p[1]);
+    while ((n = (int)read(p[0], b, sizeof b)) > 0)
+      for (i = 0; i < n; i++) {
+        rec[got++] = b[i]; total++;
+        if (got == 3 * PIECE) {
+          for (k = 1; k < 3 * PIECE; k++) if (rec[k] != rec[0]) { mixed++; break; }
+          got = 0;
+        }
+      }
+    close(p[0]);
+    check("writev into a pipe: one write, the writers' pieces not mixed",
+          total == 2 * TIMES * 3 * PIECE && !mixed
+          && status_of(w[0]) == 0 && status_of(w[1]) == 0);
+  }
 }
 
 static void files(void)

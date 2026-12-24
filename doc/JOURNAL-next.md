@@ -3937,3 +3937,25 @@ took 35 and 38 s in place of 13.
 **Lesson.** A limit counted in turns is a limit in seconds that nobody chose.
 And an error that is dropped at one level is a wrong disk two levels up: try
 each driver with a drive that says no.
+
+## 2026-12-24 — writev into a pipe: two writers' bytes mixed
+
+**Symptom.** None seen; found while looking at `bc`'s slow writes
+(mynos-7wqy.1): libmynos's `writev` sent one write request for each piece.
+
+**Diagnosis.** A check in `tests/posix` (two processes, 200 `writev`s each of
+three 40-byte pieces into one pipe, the reader looking at every 120 bytes)
+failed on /tmp and on the FAT disk with the old libmynos.
+
+**Cause.** `writev` was a loop of `write`s. POSIX wants a write of up to
+PIPE_BUF bytes into a pipe whole, with no other writer's bytes among them;
+musl's stdio writes its buffer and the new bytes with one `writev`, so a
+line from two processes could be split by the other's.
+
+**Fix.** Up to PIPE_BUF bytes in all, the pieces gathered on the stack and
+sent as one write (one request, not one a piece); more than that, a write a
+piece, as before. The check passes.
+
+**Lesson.** A call made of others keeps their guarantees only if it is one
+of them when the standard says it is.
+
