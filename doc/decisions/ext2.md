@@ -5,7 +5,8 @@
 - **Date:** 2026-12-24
 - **Status:** steps 1 and 2 (reading, writing) written, no choice of theirs
   here (appendix E.9, `services/ext2/ext2fs.ml`). Step 3, below: accepted
-  by the owner on 2026-12-24, links as in 3.A; not written yet
+  by the owner on 2026-12-24, links as in 3.A; written, on `next` the same
+  day. Step 4 has its own document, `ext2-system-disk.md`
 
 ## The question
 
