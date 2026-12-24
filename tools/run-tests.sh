@@ -3816,6 +3816,10 @@ if [ -f system/ramdisk.dsk ]; then
     if pkgssh_ok; then                                # pkg over SSH (lane k)
         expect "pkgssh: ok   sshd answers"
         expect "pkgssh: ok   a line begun while a program runs reaches sh"
+        expect "pkgssh: ok   Ctrl-C through ssh: a handler of SIGINT ends its work"      # mynos-mirw
+        expect "pkgssh: ok   Ctrl-C through ssh: one that ignores it goes on, a second at once ends it"
+        expect "pkgssh: ok   Ctrl-C through ssh: the toplevel's phrase ends, then its read, and it stays"
+        expect "pkgssh: ok   Ctrl-C through ssh: a program without a handler ends"
         expect "pkgssh: ok   pkg install nettools through ssh: its files written before the restarts"
         expect "pkgssh: ok   sshd answers after it (restarted at the end)"
         expect "pkgssh: ok   nettools whole: installed, its program and sshd's .rc"

@@ -70,8 +70,10 @@ login and session. A session runs `sh` (or `sh -c COMMAND`) with a
 console of its own, as a terminal window does. With a terminal (what
 `ssh` asks for when given no command), the line is edited as in the
 window, Ctrl-C ends the program `sh` waits for and Ctrl-Z stops it (`fg`
-goes on with it; since 1.10, on a MyNOS after 1.0.1). You get two minutes
-to log in, and six tries.
+goes on with it; since 1.10, on a MyNOS after 1.0.1). A program that
+handles Ctrl-C (`SIGINT`) does what it does with it, and a second Ctrl-C
+within a second ends it (since 1.14; before, it was killed at the first).
+You get two minutes to log in, and six tries.
 
 ### Forwarding a port through SSH
 

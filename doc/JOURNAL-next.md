@@ -3772,3 +3772,18 @@ offered these packages. And no OCaml package published had the fault: all
 were built before the call.
 **Lesson.** A library linked into the programs meets older kernels than its
 own: a new call needs its answer for "not here" on the day it is added.
+
+## 2026-12-24 — Ctrl-C over ssh gives a program its time (mynos-mirw)
+
+**Symptom.** QEMU, which on Ctrl-C ends in order with 0 at the console,
+ended with 137 in a session of sshd's.
+**Cause.** sshd sent SIGINT and then killed at once whatever was still
+alive: right when no program handled the signal, before mynos-uqn.
+**Fix.** What consoled and the terminal window do: a program that handles
+SIGINT stays in front, its read ends (EINTR), and a second Ctrl-C within a
+second ends it. sshd counts that second from when the signal has been sent:
+it sends it by a `sh` of its own, which takes a while on a slow machine.
+tests/ssh/ctrlc.py, in the packages' test over ssh. nettools is 1.14.
+**Lesson.** The first "after" was the old sshd: the package's version in the
+log said so, and the index MyNOS reads is made by a later step of the build.
+And a test over ssh waits for what it is shown, as one at the keyboard does.
