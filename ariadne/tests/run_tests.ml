@@ -503,14 +503,15 @@ let sources () =
      once those are many): each as a whole restyle makes it, its counts
      too, and the styles before as they were, their entries the same
      objects (the layout and the window keep using them). A class on one
-     of 600 paragraphs at a time, a section of 300 hidden and shown (more
+     of 300 paragraphs at a time, a section of 150 hidden and shown (more
      entries gone than the copies keep: a new base), ::before and
-     ::after (mynos-y66b) *)
+     ::after (mynos-y66b; fewer since: 60 rounds on 600 took the
+     emulated machines past the lane's limit, mynos-asob) *)
   (let html = Buffer.create 40000 in
    Buffer.add_string html "<div id=r>";
-   for i = 0 to 599 do Buffer.add_string html (Printf.sprintf "<p id=p%d>a<b>b</b></p>" i) done;
+   for i = 0 to 299 do Buffer.add_string html (Printf.sprintf "<p id=p%d>a<b>b</b></p>" i) done;
    Buffer.add_string html "<section id=h>";
-   for i = 0 to 299 do Buffer.add_string html (Printf.sprintf "<i>%d<b>c</b></i>" i) done;
+   for i = 0 to 149 do Buffer.add_string html (Printf.sprintf "<i>%d<b>c</b></i>" i) done;
    Buffer.add_string html "</section></div>";
    let doc = Html.parse (Buffer.contents html) in
    let css = Style.number (Style.parse_sheet_unnumbered
@@ -528,8 +529,8 @@ let sources () =
                                        Style.get_id s (Dom.generated_id n "before"))) !nodes in
    let kept = ref [ (!st, lookups !st, Style.count !st) ] in
    let same_all = ref true and counts = ref true and steps = ref 0 in
-   for i = 1 to 60 do
-     let p = el (Printf.sprintf "p%d" (i * 37 mod 600)) in
+   for i = 1 to 24 do
+     let p = el (Printf.sprintf "p%d" (i * 37 mod 300)) in
      ignore (call "setAttr" [ p; "class"; if i mod 4 = 0 then "" else "on" ]);
      if i mod 10 = 5 then ignore (call "setAttr" [ el "h"; "class"; "off" ]);
      if i mod 10 = 8 then ignore (call "setAttr" [ el "h"; "class"; if i mod 20 = 8 then "off2" else "" ]);
@@ -556,7 +557,7 @@ let sources () =
    let phys a b = match a, b with Some x, Some y -> x == y | None, None -> true | _ -> false in
    let as_they_were = List.for_all (fun (s, l, c) ->
        Style.count s = c && List.for_all2 (fun (a, b, c', g) (a', b', c'', g') -> phys a a' && phys b b' && phys c' c'' && phys g g') l (lookups s)) !kept in
-   check (Printf.sprintf "style: %d restyles one after another, tables shared: each as a whole restyle" !steps) (!same_all && !steps = 60);
+   check (Printf.sprintf "style: %d restyles one after another, tables shared: each as a whole restyle" !steps) (!same_all && !steps = 24);
    check "style: restyles one after another, tables shared: their counts" !counts;
    check "style: restyles one after another, tables shared: the styles before as they were" as_they_were);
   (* a sheet parsed rule by rule (its rules' parses kept): as parsed whole *)
