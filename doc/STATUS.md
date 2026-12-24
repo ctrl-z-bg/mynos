@@ -5304,4 +5304,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   ext2fs itself at its start.
 - **2026-12-24** — the disks' drivers answer only the system's namespace: a
   confined program could read the raw disk, past every check on files
-  (mynos-bn4n). On branch `ext2`, being checked.
+  (mynos-bn4n). The whole suite on the three architectures: 1571 of 1572; the
+  one that failed (a page fetched by the host, x86-64) passed when run again.
