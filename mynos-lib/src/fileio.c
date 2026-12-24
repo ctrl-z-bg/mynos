@@ -687,6 +687,14 @@ const char * mynos_cwd(void)
   return cwd;
 }
 
+/* taken at the start, before main: a program may empty its environment
+   before it first asks (BusyBox's env -i, then exec: its child started at
+   /, mynos-7wqy.3) */
+__attribute__((constructor)) static void cwd_start(void)
+{
+  cwd_init();
+}
+
 /* a path made absolute (against the current directory) and clean, without
    its leading "/"; -1 (errno set) if too long */
 static int absolute(const char * path, char * out, int size)

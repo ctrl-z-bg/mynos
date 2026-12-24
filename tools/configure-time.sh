@@ -39,7 +39,8 @@ for i in \$(seq $runs); do
     CC=/home/user/cc LD=/home/user/ld > /tmp/cfg.out 2> /tmp/cfg.time; s=\$?
   echo \"cfg: run \$i: \$(grep '^real' /tmp/cfg.time) s, exit \$s\"
 done
-echo \"cfg: checks \$(grep -c '^checking' /tmp/cfg.out)\""
+echo \"cfg: checks \$(grep -c '^checking' /tmp/cfg.out)\"
+[ \$s = 0 ] || tail -5 /tmp/cfg.out /tmp/cfg.time | sed 's/^/cfg: out: /'"
 
 pin=; [ -n "${TASKSET:-}" ] && pin="taskset -c $TASKSET"
 log=$W/$what.log; : > $log
@@ -60,6 +61,7 @@ mynox)
         "$(tools/ocamlrun-path.sh)" services/registry/registry services/fs/memrofs/memrofsd \
         systems/mynox/ramdisk.dsk -- -display none -serial null -serial file:tmp/configure-time/mynox.serial \
         -monitor unix:$root/$W/mon,server,nowait) > $W/mynox.qemu 2>&1 &
+    qemu=$!
     printf '#!/bin/sh\necho configure\n' > $W/askpass; chmod +x $W/askpass
     i=0
     until SSH_ASKPASS=$root/$W/askpass SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
@@ -69,8 +71,8 @@ mynox)
         i=$((i + 1)); [ $i -lt 30 ] || { echo "configure-time.sh: no SSH into MyNOX" >&2; break; }
         sleep 2
     done
-    printf 'quit\n' | socat - UNIX-CONNECT:$W/mon > /dev/null 2>&1 || true
-    wait ;;
+    printf 'quit\n' | socat - UNIX-CONNECT:$W/mon > /dev/null 2>&1 || kill $qemu 2>/dev/null || true
+    wait $qemu 2>/dev/null || true ;;
 linux)
     [ -x build/busybox-linux/busybox ] || ports/busybox/build.sh linux
     k=$(ls $W/vmlinuz-* 2>/dev/null | head -1)

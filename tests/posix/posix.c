@@ -1708,6 +1708,12 @@ static int as_child(char ** argv)
     return getpgrp() != getpid();
   }
   if (!strcmp(argv[1], "--umask")) return (int)umask(0);
+  /* (its folder, after its environment is emptied: BusyBox's env -i) */
+  if (!strcmp(argv[1], "--cwd")) {
+    char here[256];
+    clearenv();
+    return getcwd(here, sizeof here) && !strcmp(here, "/tmp") ? 7 : 1;
+  }
   if (!strcmp(argv[1], "--where")) { printf("%s %s", getcwd(b, sizeof b), argv[2]); return 0; }
   return 99;
 }
@@ -1770,6 +1776,15 @@ static void spawns(void)
   check("  execve: the same", status_of(pid) == 027);
   umask(022);
   check("  022: none told", started(NULL, "--umask", NULL, &pid) == 0 && status_of(pid) == 022);
+  /* the folder a program starts in, kept when it empties its environment */
+  {
+    char back[256];
+    if (getcwd(back, sizeof back) && chdir("/tmp") == 0) {
+      check("a program's folder, its environment emptied",
+            started(NULL, "--cwd", NULL, &pid) == 0 && status_of(pid) == 7);
+      chdir(back);
+    }
+  }
 
   f = popen("echo one; echo two | cat", "r");
   check("popen: a command's output, and its children's", said(f, "one\ntwo\n"));
