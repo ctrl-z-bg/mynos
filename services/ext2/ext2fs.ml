@@ -121,6 +121,31 @@ let () =
 
 let sectors = Sectors.make dev ~base
 
+(* THE DISK THAT FAILS. A request in the middle of its writes cannot go on,
+   nor go back: what is in memory is no more what is on the disk. Nothing is
+   written from then on: the disk stays as a machine that stopped there would
+   leave it, not clean, and the check puts it right at the next start. Files
+   are still read. (It went on writing, and broke what a cut would not have:
+   mynos-mii0) *)
+exception Io of string
+let stopped = ref false
+let stop why =
+  if not !stopped then begin
+    stopped := true;
+    say "%s: %s: nothing more is written to it; it is checked at the next start" device why
+  end
+module Sectors = struct
+  let failed = function
+    | Failure m -> m
+    | Mynos.Error (f, c) -> f ^ ": " ^ Mynos.error_name c
+    | e -> raise e
+  let kb = Sectors.kb
+  let read c lba n = try Sectors.read c lba n with (Failure _ | Mynos.Error _) as e -> raise (Io (failed e))
+  let write c lba b =
+    if not !stopped then
+      try Sectors.write c lba b with (Failure _ | Mynos.Error _) as e -> let m = failed e in stop m; raise (Io m)
+end
+
 (* data at a block, only the sectors that are others than the disk's: a bit of
    a bitmap, an entry of a directory are one of a block's eight *)
 let write_changed b data =
@@ -204,9 +229,13 @@ let write_super () =
   set_u16 sb 58 (if !in_use then u16 sb 58 land lnot 1 else u16 sb 58 lor 1);
   Sectors.write sectors 2 sb
 
+(* a request that has begun to change something (its end: the handler) *)
+let began = ref false
+
 (* before the first change, and any after a quiet while *)
 let changing () =
-  if not writable then Fs.fail Fs.read_only;
+  if not writable || !stopped then Fs.fail Fs.read_only;
+  began := true;
   last_change := Mynos.uptime ();
   if not !in_use then (in_use := true; write_super ())
 
@@ -600,7 +629,8 @@ let pending () = !groups_changed || Hashtbl.length changed > 0
 
 let sync () =
   last_sync := Mynos.uptime ();
-  if pending () then begin
+  if pending () && not !stopped then begin
+    began := true;
     flush_bitmaps ();
     write_tables ();
     (* (a file of 2 GB: a disk that says it has such) *)
@@ -1089,7 +1119,7 @@ let open_ me name flags =
 let tick () =
   if !nameless <> [] then sweep ();
   sync ();
-  if !in_use && !nameless = [] && Mynos.uptime () -. !last_change > 2. then begin
+  if !in_use && not !stopped && !nameless = [] && Mynos.uptime () -. !last_change > 2. then begin
     in_use := false;
     write_super ()
   end
@@ -1100,6 +1130,8 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     let me = caller.Ipc.pid in
     Fsguard.guard caller ~service:service_name r;
     let on_disk () = Fs.fail Fs.read_only in
+    let writable = writable && not !stopped in
+    began := false;
     try
       (match r with
        | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _ | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
@@ -1206,7 +1238,11 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
         if f.kind = Link then text_of f else Fs.fail Fs.invalid
     with
     | Broken what -> say "%s: %s" device what; Fs.fail Fs.invalid
-    | Too_large -> say "%s: a number too large for this machine" device; Fs.fail Fs.invalid }
+    | Too_large -> say "%s: a number too large for this machine" device; Fs.fail Fs.invalid
+    | Io what ->
+      (* (a read that fails while something changes leaves it half done too) *)
+      if !began then stop what else say "%s: %s" device what;
+      Fs.fail Fs.io }
 
 let registered name = match Mynos.lookup name with _ -> true | exception Mynos.Error _ -> false
 

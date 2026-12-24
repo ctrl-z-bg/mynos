@@ -155,6 +155,9 @@ val exists : int
 val not_dir : int
 val broken_pipe : int
 
+val io : int
+(** The disk did not answer, or said that it could not. *)
+
 val link : int
 (** A symbolic link is on the way (doc/decisions/ext2.md): the message goes on
     with how many bytes of the path lead to it, and what it says. *)

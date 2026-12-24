@@ -44,18 +44,34 @@ and cmd_identify = 0xEC and cmd_write_multiple = 0xC5 and cmd_set_multiple = 0xC
    sectors made a write 25 times slower than a read). 1: one at a time *)
 let multiple = ref 1
 
+(* a request that failed; its message says how *)
 exception Device of string
 
 (* the 400 ns the controller needs after a command: four status reads *)
 let delay () = for _ = 1 to 4 do ignore (Mynos.inb (control ())) done
 
+(* how long a drive may be busy: 30 s, by the clock. A disk that spins up
+   takes some 20; under QEMU the drive is a file of the host's, and a host
+   whose own disk is busy kept one write waiting for more than the 10 million
+   reads of the status there were here (8 s or so): the write failed in the
+   middle of a rename, and the file system was broken (mynos-mii0).
+   [patience]: less while looking for drives, where there may be none *)
+let patience = ref 30.
+
 let wait_not_busy () =
-  let rec loop n =
+  let rec loop n until =
     let s = Mynos.inb (command ()) in
     if s land st_bsy = 0 then s
-    else if n = 0 then raise (Device "timeout (busy)")
-    else loop (n - 1) in
-  loop 10_000_000
+    else if n land 1023 <> 0 then loop (n + 1) until
+    else begin
+      let now = Mynos.uptime () in
+      let until = if n = 0 then now +. !patience else until in
+      if now > until then raise (Device "timeout (busy)");
+      (* (long already: the processor to the others) *)
+      if n > 20_000 then Mynos.sleep 0.01;
+      loop (n + 1) until
+    end in
+  loop 0 0.
 
 (* wait until the controller wants data (DRQ), or fails *)
 let wait_data () =
@@ -63,6 +79,12 @@ let wait_data () =
   if s land (st_err lor st_df) <> 0 then
     raise (Device (Printf.sprintf "error %02x" (Mynos.inb (error ()))))
   else if s land st_drq = 0 then raise (Device "no data")
+
+(* the end of a command: the drive ready, and what it says of it *)
+let finished () =
+  let s = wait_not_busy () in
+  if s land (st_err lor st_df) <> 0 then
+    raise (Device (Printf.sprintf "error %02x" (Mynos.inb (error ()))))
 
 let select lba count =
   ignore (wait_not_busy ());
@@ -91,7 +113,9 @@ let write_sectors lba count bytes =
     Mynos.outsw (data ()) (String.sub bytes (512 * !i) (512 * k));
     i := !i + k
   done;
-  ignore (wait_not_busy ())
+  (* (the last block's outcome: until 2026-12-24 it was not looked at, and a
+     write that the drive refused was taken for done; mynos-mii0) *)
+  finished ()
 
 (* the drive's cache to the disk: when the drive is ready, its result
    checked *)
@@ -99,9 +123,38 @@ let flush_cache () =
   ignore (wait_not_busy ());
   Mynos.outb (command ()) cmd_flush;
   delay ();
+  finished ()
+
+let set_multiple most =
+  ignore (wait_not_busy ());
+  Mynos.outb (drive ()) (0xE0 lor !dev);
+  Mynos.outb (sector_count ()) most;
+  Mynos.outb (command ()) cmd_set_multiple;
+  delay ();
   let s = wait_not_busy () in
-  if s land (st_err lor st_df) <> 0 then
-    raise (Device (Printf.sprintf "flush: error %02x" (Mynos.inb (error ()))))
+  s land (st_err lor st_df) = 0
+
+(* a request that failed leaves the drive nobody knows where, in the middle
+   of a command: reset (both of the channel's drives), and asked again, twice.
+   The same sectors with the same bytes: once more does no harm *)
+let reset () =
+  Mynos.outb (control ()) 0x06;                         (* SRST, no interrupts *)
+  Mynos.sleep 0.001;
+  Mynos.outb (control ()) 0x02;
+  Mynos.sleep 0.01;
+  Mynos.outb (drive ()) (0xE0 lor !dev);
+  delay ();
+  ignore (wait_not_busy ());
+  (* (the reset may forget it) *)
+  if !multiple > 1 && not (set_multiple !multiple) then multiple := 1
+
+let again what f =
+  let rec go n =
+    try f () with Device e when n < 3 ->
+      Mynos.log (Printf.sprintf "ata: %s: %s; the drive reset, and asked again" what e);
+      (try reset () with Device e -> Mynos.log ("ata: reset: " ^ e));
+      go (n + 1) in
+  go 1
 
 (* the ports belong to one domain at a time: the requests' and the
    flusher's. [dirty]: written since the last flush *)
@@ -110,8 +163,8 @@ let dirty = ref false and last_write = ref 0.
 
 let flush_now () =
   if !dirty then begin
-    dirty := false;
-    flush_cache ()
+    again "flush" flush_cache;
+    dirty := false
   end
 
 (* half a second without writes: the cache flushed *)
@@ -120,7 +173,9 @@ let flusher () =
     Mynos.sleep 0.2;
     Mutex.protect lock (fun () ->
         if !dirty && Mynos.uptime () -. !last_write >= 0.5 then
-          try flush_now () with Device e -> Mynos.log ("ata: flush: " ^ e))
+          try flush_now () with Device e ->
+            Mynos.log ("ata: flush: " ^ e);
+            last_write := Mynos.uptime () +. 5.)        (* (again, not at once) *)
   done
 
 (* the number of sectors, or None if there is no ATA disk *)
@@ -142,15 +197,7 @@ let identify () =
       let word n = Char.code id.[2 * n] lor (Char.code id.[2 * n + 1] lsl 8) in
       (* the largest block WRITE MULTIPLE takes (word 47), up to 16 *)
       let most = min 16 (word 47 land 0xFF) in
-      if most >= 2 then begin
-        ignore (wait_not_busy ());
-        Mynos.outb (drive ()) (0xE0 lor !dev);
-        Mynos.outb (sector_count ()) most;
-        Mynos.outb (command ()) cmd_set_multiple;
-        delay ();
-        let s = wait_not_busy () in
-        if s land (st_err lor st_df) = 0 then multiple := most
-      end;
+      if most >= 2 && set_multiple most then multiple := most;
       Some (word 60 lor (word 61 lsl 16))           (* LBA28 sectors *)
     end
   end
@@ -176,13 +223,13 @@ let handle sectors : Block.handler = {
     | Block.Flush -> device "flush" flush_now
     | Block.Read (lba, count) ->
       check lba count;
-      device "read" (fun () -> read_sectors lba count)
+      device "read" (fun () -> again "read" (fun () -> read_sectors lba count))
     | Block.Write (lba, bytes) ->
       if String.length bytes mod Block.sector <> 0 then
         invalid_arg "write: not a whole number of sectors";
       let count = String.length bytes / Block.sector in
       check lba count;
-      device "write" (fun () -> write_sectors lba count bytes);
+      device "write" (fun () -> again "write" (fun () -> write_sectors lba count bytes));
       dirty := true;
       last_write := Mynos.uptime ()
 }
@@ -200,11 +247,13 @@ let () =
                  (0x1F0, 0x3F6, 0x10, "the primary channel's slave");
                  (0x170, 0x376, 0, "the secondary channel's master");
                  (0x170, 0x376, 0x10, "the secondary channel's slave") ] in
+  patience := 10.;
   let found = List.find_map (fun (b, c, d, where) ->
       base := b; ctl := c; dev := d;
       match (try identify () with Device _ -> None) with
       | Some sectors -> Some (sectors, where)
       | None -> None) places in
+  patience := 30.;
   match found with
   | None -> Mynos.log "ata: no ATA disk on the primary or the secondary channel"; exit Supervisor.exit_no_device
   | Some (sectors, where) ->

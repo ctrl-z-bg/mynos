@@ -150,10 +150,12 @@
                              bytes of the path are a link that says TEXT */
 #define FS_MAPPED    13   /* shared in processes' memory: ask the pager (FS_O_MAPPED) */
 
+#define FS_IO        15   /* the disk did not answer, or said that it could not */
+
 #define FS_ERROR_NAMES { "ok", "not_found", "too_many", "denied", "not_open", \
                          "invalid", "read_only", "no_space", "is_dir",        \
                          "not_empty", "exists", "not_dir", "broken_pipe",     \
-                         "mapped", "link" }
-#define FS_NERRORS 15
+                         "mapped", "link", "io" }
+#define FS_NERRORS 16
 
 #endif

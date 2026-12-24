@@ -3800,3 +3800,42 @@ service written tomorrow is outside until a profile names it.
 **Lesson.** "Whoever is not forbidden may" needs every author to remember;
 "whoever is named may" needs one. And an unknown caller is a stranger, not
 the system.
+
+## 2026-12-24 — A disk the host held for ten seconds, and a broken file system (mynos-mii0)
+
+**Symptom.** Beside other work the ext2 test "written" failed twice: on i386
+the program found an empty disk that was right; on x86-64 a rename was refused
+with `EINVAL`, half done, and `e2fsck` found errors. Alone, it passed.
+**What it was not.** A machine starved of processor (eight on one: slow, and
+right), a service's one second for a caller to speak (no such line in the log
+after 800 pauses), a clock measured badly at boot. And not the new check of
+ext2fs, suspected for being new.
+**Cause.** `EINVAL` was ext2fs's own answer: something under it had failed.
+`ata` waited for the drive by counting, 10 million reads of its status, some
+8 seconds. Under QEMU the drive is a file: a host whose disk is busy holds a
+write longer. Holding one for 12 s gave the x86-64 failure at the first try.
+**Four faults, one under the other.**
+- `ata` gave up by a count, not by the clock, and left the drive in the
+  middle of a command. Now 30 s, a reset, and the same request twice more.
+- `ata` did not look at the outcome of a write's last block: a write of up to
+  16 sectors that the drive *refused* was taken for done. Found with a bad
+  sector (QEMU's blkdebug) that nobody complained about.
+- ext2fs went on writing after a write that failed, with a memory that was no
+  more the disk's. Now it stops there: the disk is what a cut leaves, and the
+  check of the next start is for that.
+- `opendir` did not read the folder; `readdir` did, and gave its error as an
+  end. OCaml's `Sys.readdir` does not look: a folder that cannot be read was
+  an empty one. That was i386's.
+And a disk's error had no name in fs/1, so programs were told `EINVAL`: `io`,
+`EIO`.
+**Checks.** Lane k: `held` (a write held 12 s by QEMU's monitor; the old
+driver fails it), `refused` (a sector that cannot be written: the program is
+told, nothing more is written, our check puts the disk right), `unread` (a
+folder that cannot be read; the old library showed it empty). By hand, a hold
+of 45 s: reset, asked again, all there.
+**Not known.** Whether that host held its disk that long: the logs of the two
+failures were not kept. Both symptoms come from such a hold, and their runs
+took 35 and 38 s in place of 13.
+**Lesson.** A limit counted in turns is a limit in seconds that nobody chose.
+And an error that is dropped at one level is a wrong disk two levels up: try
+each driver with a drive that says no.

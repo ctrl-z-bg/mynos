@@ -12,6 +12,12 @@
 #                  or 4 KB by N), judged by e2fsck and debugfs (judge.py). The
 #                  disk is not left clean before, with blocks marked and of
 #                  nobody and wrong counts: ext2fs puts it right first
+#   held           the same, and the host holds one write for 12 s: the driver
+#                  waits (mynos-mii0)
+#   refused        the same, on a disk with a sector that cannot be written:
+#                  nothing more is written, and ext2fs's check puts it right
+#   unread         the 4k image, a folder of it on a sector that cannot be read:
+#                  an error, not an empty folder
 #   posix          tests/posix on it
 #   links          dates, permissions and links on it (links.c)
 #   programs       ls -l, cp -r, mv, touch -d, ln, chmod, stat, find... on it and in
@@ -34,12 +40,21 @@ case $part in
     1k|2k|4k) plan="image:$part" images=$part ;;
     disk) images=; disk=$out/disk.img; cp $t/4k.img "$disk"
           if [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; then plan=disk:vblk0:vblkd; else plan=disk:ata0:ata; fi ;;
+    unread) images=; disk=$out/disk.img; cp $t/4k.img "$disk"; dev=ata0 drv=ata
+          { [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; } && dev=vblk0 drv=vblkd
+          bad=$(debugfs -R 'bmap /many 0' "$disk" 2> /dev/null); plan="disk:$dev:$drv"
+          printf '[inject-error]\nevent = "read_aio"\nerrno = "5"\nonce = "off"\nsector = "%s"\n' $((bad * 8)) > "$out/bad"; export BLKDEBUG="$out/bad" ;;
     stick) plan= images=; cp $t/mix.img "$out/stick.img"; cp tests/fat/fat16.img "$out/disk.img"; disk=$out/disk.img ;;
-    posix|links|fence|programs|write*|cuts*)
-        n=${part#write}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n#fence}; n=${n#programs}; n=${n:-1}; bs=$((1024 << (n % 3)))
+    posix|links|fence|programs|write*|cuts*|held*|refused*)
+        n=${part#write}; n=${n#held}; n=${n#refused}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n#fence}; n=${n#programs}; n=${n:-1}; bs=$((1024 << (n % 3)))
         dev=ata0 drv=ata; { [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; } && dev=vblk0 drv=vblkd
         first=ops.byte images=; disk=$out/disk.img
         case $part in
+            held*) mke2fs -q -F -t ext2 -b $bs "$disk" 40M; plan="write $n ${OPS:-300} $drv $dev"; export BLKDEBUG=; hold=ide0-hd0; [ $dev = vblk0 ] && hold=vd ;;
+            refused*) mke2fs -q -F -t ext2 -b $bs "$disk" 40M; plan="write $n ${OPS:-300} $drv $dev"
+                # (a block still free, that some file will have)
+                bad=$(($(dumpe2fs "$disk" 2>/dev/null | sed -n 's/^  Free blocks: \([0-9]*\)-.*/\1/p' | head -n 1) + 60))
+                printf '[inject-error]\nevent = "write_aio"\nerrno = "5"\nonce = "off"\nsector = "%s"\n' $((bad * bs / 512)) > "$out/bad"; export BLKDEBUG="$out/bad" ;;
             write*) mke2fs -q -F -t ext2 -b $bs -g $((bs == 1024 ? 4096 : 8192)) "$disk" 40M
                     printf 'setb 3000 40\nsif <11> links_count 7\nset_super_value free_blocks_count 99\nset_super_value state 0\n' | debugfs -w -f - "$disk" > /dev/null 2>&1
                     e2fsck -fn "$disk" > /dev/null 2>&1 && { echo "ext2: the disk to put right is right: FAIL"; exit 0; }
@@ -87,7 +102,13 @@ if [ $part = stick ]; then
 else
 MEM=${MEM:-256} timeout "${LIMIT:-240}" tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
     services/registry/registry services/fs/memrofs/memrofsd "$out/ramdisk.dsk" \
-    -- -display none -serial null -serial "file:$log" > "$out/qemu" 2>&1 & q=$!
+    -- -display none -serial null -serial "file:$log" ${hold:+-monitor "unix:$out/mon,server,nowait"} > "$out/qemu" 2>&1 & q=$!
+if [ -n "${hold:-}" ]; then
+    i=0; while [ $i -lt 600 ] && kill -0 $q 2>/dev/null && ! grep -aq 'mounted at' "$log"; do sleep 0.1; i=$((i + 1)); done
+    sleep 2
+    tell() { printf 'qemu-io %s "%s"\n' $hold "$1" | socat -t 1 - "UNIX-CONNECT:$out/mon" >> "$out/told" 2>&1 || true; }
+    tell "break write_aio A"; sleep 12; tell "resume A"
+fi
 while kill -0 $q 2>/dev/null && ! grep -aq '^ext2: ended\|^ops: ended\|PANIC\|^process 1 ' "$log"; do sleep 0.3; done
 fi
 kill $q 2>/dev/null || true; wait $q 2>/dev/null || true
@@ -101,6 +122,8 @@ case $part in
         if cmp -s "$out/found" $t/tree-$k.list; then say "$part: $(grep -c . "$out/found") files and folders as they were made," ok
         else say "$part: files and folders as they were made" FAIL; diff "$out/found" $t/tree-$k.list | head -8; fi
         grep -a "^ext2: $name: read in" "$log" || true ;;
+    unread) grep -a '^ext2: .*: FAIL .*I/O error' "$log" > /dev/null && say "a folder that cannot be read is an error, not empty:" ok ||
+            { say "a folder that cannot be read is an error, not empty:" FAIL; grep -a '^ext2: ' "$log" | tail -n 3; } ;;
     stick)
         tr -d '\r' < "$log" > "$out/said"
         grep -aqx 'words on a stick' "$out/said" && say "a USB stick at /mnt/usb0 by itself, a file read:" ok || say "a USB stick at /mnt/usb0 by itself, a file read:" FAIL
@@ -127,6 +150,14 @@ case $part in
     write*) tr -d '\r' < "$log" | grep -a '^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: /ext2: written: /' | head -n 12
         grep -a '^ext2fs: .*: it was not left clean: checked in .*40 blocks of nobody freed' "$log" && say "written on a disk put right at the start:" ok || say "written on a disk put right at the start:" FAIL
         tr -d '\r' < "$log" > "$out/said"; $t/judge.py write "$out/said" "$disk" ;;
+    held*) tr -d '\r' < "$log" | grep -a '^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: /ext2: held: /' | head -n 12
+        grep -q 'Could not resume' "$out/told" && say "held: a write was:" FAIL || say "held: a write was:" ok
+        tr -d '\r' < "$log" > "$out/said"; $t/judge.py write "$out/said" "$disk" | sed 's/^ext2: written/ext2: held/' ;;
+    refused*) grep -aq '^ops: FAIL.*\(EIO\|EROFS\|I/O error\|Read-only\)' "$log" && ! grep -aq '^ops: FAIL.*\(EINVAL\|Invalid\)' "$log" && say "refused: the program is told:" ok ||
+            { say "refused: the program is told:" FAIL; grep -a '^ops: FAIL' "$log" | head -n 3; }
+        grep -a '^ext2fs: .*: nothing more is written to it' "$log" && say "refused: nothing more written:" ok || say "refused: nothing more written:" FAIL
+        $t/checkimg "$disk" > "$out/checked"; e2fsck -fn "$disk" > "$out/fsck" 2>&1 && grep -q ': repaired: ' "$out/checked" && say "refused: put right by our check:" ok ||
+            { say "refused: put right by our check:" FAIL; cat "$out/checked"; head -n 12 "$out/fsck"; } ;;
     cuts*) tr -d '\r' < "$log" | grep -a '^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: /ext2: cuts: /' | head -n 12
         $t/judge.py cuts "$out/work.img" "$disk" ${POINTS:-200} ;;
     refuse)

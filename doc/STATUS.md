@@ -5332,3 +5332,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `task-offline` is `task` without the network. Before it all 30 services of
   a running system were reached from inside. The whole suite on the three
   architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-24** — a disk that is slow or refuses a request (mynos-mii0): `ata`
+  waits 30 s by the clock, resets the drive and asks again, and looks at every
+  write's outcome (a refused one was taken for done); ext2fs writes nothing
+  more after a failed write; a folder that cannot be read is an error, not an
+  empty one; `EIO` for all of it. New in lane k: `held`, `refused`, `unread`.
