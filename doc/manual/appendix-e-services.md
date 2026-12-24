@@ -431,6 +431,11 @@ sectors are all the files, also those that the file services do not show to a
 confined program (7.10), which is answered `denied`. In OCaml `Block.serve`
 sees to it, in C `mynos_fromSystem(channel)`.
 
+A request that the drive refuses, or does not finish in 30 seconds, is asked
+again twice, after a reset of the drive; then it fails (`I/O error`, and a
+line in the log). The wait is by the clock: under QEMU the drive is a file of
+the host's, and a busy host keeps a write for many seconds.
+
 The disk is the master of the primary channel (ports `0x1F0`–`0x1F7`,
 `0x3F6`), addressed with 28-bit LBA, in PIO mode. The driver turns the
 controller's interrupts off and polls the status register: in PIO it

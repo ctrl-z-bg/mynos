@@ -188,6 +188,14 @@ with open(sys.argv[1], "wb") as f:
 import sys
 d = open(sys.argv[1], "rb").read()
 print(d[1000 * 512:1000 * 512 + 16].decode("latin-1"))' "$tmp/disk.img")
+    # and on a disk whose sector 1000 cannot be written: the program is told
+    # (ata took a refused write for done, mynos-mii0; AArch64: vblkd)
+    printf '[inject-error]\nevent = "write_aio"\nerrno = "5"\nonce = "off"\nsector = "1000"\n' > "$tmp/bad-sector"
+    BLKDEBUG=$tmp/bad-sector DISK=$tmp/disk.img MEM=64 timeout "${WAIT:-10}" tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        tests/storage/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/log9b" || true
+    if grep -aq 'exception.*Block: [a-z0-9]*: ' "$tmp/log9b"; then echo "storage: a write refused: told" >> "$part"; fi
 fi
 }
 
@@ -3501,6 +3509,7 @@ if [ -f tests/storage/ramdisk.dsk ]; then
     if [ -n "$pc" ]; then expect "ata: disk of 2048 sectors"
     else expect "vblkd: virtio disk, 2048 sectors"; fi
     expect "storage: all checks passed"
+    expect "storage: a write refused: told"               # a sector that cannot be written (mynos-mii0)
     if [ "$disk_written" = "WRITTEN BY MYNOS" ]; then
         echo "ok    the disk image holds what MyNOS wrote"
     else
