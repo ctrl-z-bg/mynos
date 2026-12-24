@@ -47,7 +47,7 @@ tools/in-container.sh dev sh -c "mcopy -i $w/disk.img $w/nettools.byte ::/home/u
 tools/net-peer.py ntp 47197 0 > "$w/ntp.out" 2>&1 &
 ntp_pid=$!
 qemu_a() {    # MyNOS qemu; $1: QEMU's options more (its clock)
-    NET=1 DISK=$w/disk.img MEM=256 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
+    NET=1 DISK=$w/disk.img MEM=512 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
         services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$w/log" \
            -monitor "unix:$w/mon,server,nowait" ${1:-} > "$w/qemu.out" 2>&1 &
@@ -92,7 +92,7 @@ code_b=$(tr -d '\r' < "$w/log" | sed -n 's/.*on the other machine, net join \([0
 cp tests/fat/fat16.img "$w/diskb.img"
 echo b > "$w/nameb"
 tools/in-container.sh dev sh -c "mcopy -i $w/diskb.img $w/nettools.byte ::/home/user/nettools.byte && mmd -i $w/diskb.img ::/etc/ipc && mcopy -i $w/diskb.img $w/nameb ::/etc/ipc/name"
-NET=1 DISK=$w/diskb.img MEM=256 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
+NET=1 DISK=$w/diskb.img MEM=512 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
     services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
     -- -machine vmport=off -display none -serial null -serial "file:$w/logb" \
        -monitor "unix:$w/monb,server,nowait" > "$w/qemub.out" 2>&1 &

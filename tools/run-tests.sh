@@ -98,6 +98,8 @@ log=$tmp/log1 log2=$tmp/log2 log3=$tmp/log3 log4=$tmp/log4 log5=$tmp/log5
 log6=$tmp/log6 log7=$tmp/log7 log8=$tmp/log8 log9=$tmp/log9 logf=$tmp/logf
 logs=$tmp/logs logn=$tmp/logn
 
+# A boot of the whole system has 512 MB (the owner, 2026-12-24), what the
+# smallest real machine has, a Pi Zero 2; the bare checks less (MEM=...).
 # The boots run in five lanes at once (they share nothing: each its own
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
@@ -536,7 +538,7 @@ sec_nocom2() {
 # within seconds (read from the screen, through QEMU's monitor)
 nocom2= rebooted=
 if [ -f system/ramdisk.dsk ]; then
-    MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -no-reboot -display none -serial null -monitor "unix:$tmp/mon-nc,server,nowait" &
@@ -586,7 +588,7 @@ virtio_disk= virtio_net= virtio_gui=
 if [ -f system/ramdisk.dsk ] && [ -f system/vblkd ] && [ -f tests/fat/fat16.img ]; then
     cp tests/fat/fat16.img tests/fat/run-virtio.img
     : > "$tmp/logv"
-    MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logv" \
@@ -814,7 +816,7 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
     : > "$tmp/logohci"
     cp tests/fat/fat16.img "$tmp/ohcidisk.img"
     cp tests/fat/fat16.img "$tmp/ohcistick.img"
-    DISK=$tmp/ohcidisk.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    DISK=$tmp/ohcidisk.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logohci" \
@@ -862,7 +864,7 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
         uhc="$uhc -device $c,id=uhc$n -chardev socket,id=ur$n,path=$tmp/udev$n -device usb-redir,bus=uhc$n.0,chardev=ur$n"
         i=0; while [ $i -lt 20 ] && [ ! -S "$tmp/udev$n" ]; do sleep 0.5; i=$((i + 1)); done
     done
-    DISK=tests/fat/run-usbdev.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/fat/run-usbdev.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logudev" \
@@ -1043,7 +1045,7 @@ if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
     fi
     : > "$tmp/logemu"
     # (NET: netd and its card, for the Game Boy's link cable over TCP)
-    DISK=$tmp/emu.img MEM=256 NET=1 tools/run-qemu.sh "$ocamlrun" \
+    DISK=$tmp/emu.img MEM=512 NET=1 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logemu" \
@@ -1146,7 +1148,7 @@ sec_reboots() {
 reboots_ok=
 if [ -f system/ramdisk.dsk ] && [ -f init/shutdown.byte ]; then
     : > "$tmp/logr"
-    MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logr" \
@@ -1180,7 +1182,7 @@ sec_jobs() {
 jobs_ok=
 if [ -f system/ramdisk.dsk ]; then
     : > "$tmp/logj"
-    MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logj" \
@@ -1246,7 +1248,7 @@ saver_ok= bgsession_ok=
 if [ -f gui/screensaver.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logsv"
     cp tests/fat/fat16.img tests/fat/run-saver.img
-    DISK=tests/fat/run-saver.img MEM=256 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/fat/run-saver.img MEM=512 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logsv" \
@@ -1339,7 +1341,7 @@ if [ -f tests/clipboard/clipfiles.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logfw"
     cp tests/fat/fat16.img tests/fat/run-files.img
     tools/in-container.sh dev sh -c "mcopy -i tests/fat/run-files.img tests/clipboard/clipfiles.byte ::/home/user/"
-    DISK=tests/fat/run-files.img MEM=256 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/fat/run-files.img MEM=512 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logfw" \
@@ -1417,7 +1419,7 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/
         tools/in-container.sh dev mcopy -i $sdisk "tests/sh/scripts/$n.sh" "::/home/user/$n.sh"
     done
     tools/in-container.sh dev mcopy -i $sdisk tests/sh/pipes.sh tests/ipc/late.byte ::/home/user/
-    MEM=256 DISK=$sdisk tools/run-qemu.sh "$ocamlrun" \
+    MEM=512 DISK=$sdisk tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logs" \
@@ -1492,9 +1494,9 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ]; then
     tools/net-peer.py files 47102 tmp/packages & filesg_pid=$!
     # (POINTER: on AArch64 a relative mouse, as the PC's PS/2 one: the
     # monitor's mouse_move moves it)
-    # (320 MB: with 256 the i386's session came down to 4 MB free, and now
-    # and then the kernel ended the largest program, 2026-12-22)
-    NET=1 DISK=$gdisk MEM=320 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    # (with 256 MB the i386's session came down to 4 MB free, and now and
+    # then the kernel ended the largest program, 2026-12-22)
+    NET=1 DISK=$gdisk MEM=512 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logg" \
@@ -1867,9 +1869,9 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
     vdisk=tests/fat/run-viewer.img
     cp tests/fat/fat16.img "$vdisk"
     tools/in-container.sh dev sh -c "mcopy -i $vdisk tests/viewer/viewer.byte ::/home/user/vncd.byte"
-    # (288 MB: the viewer holds 52 itself, and at 256 a system 2 MB larger
-    # than the day before was too much for it, on the i386, mynos-pfix)
-    DISK=$vdisk MEM=288 tools/run-qemu.sh "$ocamlrun" \
+    # (the viewer holds 52 MB itself: at 256 a system 2 MB larger than the
+    # day before was too much for it, on the i386, mynos-pfix)
+    DISK=$vdisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logv" \
@@ -1921,7 +1923,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         "$w/ipc/big.bin"
     cp tests/fat/fat16.img "$idisk"
     tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fsmap.byte tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
-    NET=1 DISK=$idisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    NET=1 DISK=$idisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logipc" \
@@ -2096,7 +2098,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/fat/fat16.img ]; then
     peer=$!
     cp tests/fat/fat16.img "$w.img"
     tools/in-container.sh dev sh -c "mcopy -i $w.img $w/nettools.byte ::/home/user/nettools.byte && mcopy -i $w.img $w/wg0.conf ::/etc/wg-test.conf && mcopy -i $w.img $w/bad.conf ::/home/user/bad.conf && mcopy -i $w.img $w/wg.key ::/etc/secrets/wg.key"
-    NET=1 DISK=$w.img MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    NET=1 DISK=$w.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logwg" \
@@ -2269,7 +2271,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     seg=230.0.0.1:47631
     # (512 MB on AArch64: with A's agents and recordings, 256 left the
     # virtio GPU no room for the screen once, "refused 1024x768")
-    pair_mem=256; [ "${ARCH:-i386}" = aarch64 ] && pair_mem=512
+    pair_mem=512
     qpids=
     for m in a b; do
         : > "$tmp/logipc-$m"
@@ -2495,7 +2497,7 @@ if [ -f system/ramdisk.dsk ] && [ -f vncd/vncd.byte ] && [ -f tests/keys/keys.by
     ndisk=tests/fat/run-vnc.img
     cp tests/fat/fat16.img "$ndisk"
     tools/in-container.sh dev sh -c "mcopy -i $ndisk tests/keys/keys.byte ::/home/user/keys.byte && mcopy -i $ndisk tests/vnc/cliptest.byte ::/home/user/cliptest.byte && mcopy -i $ndisk tests/viewer/press.byte ::/home/user/press.byte && mmd -i $ndisk ::/home/user/as && mcopy -i $ndisk tests/viewer/press.byte ::/home/user/as/vncd.byte"
-    NET=1 HTTP=47595 DISK=$ndisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    NET=1 HTTP=47595 DISK=$ndisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logvnc" \
@@ -2547,7 +2549,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     tools/net-peer.py files 47106 tmp/packages & filesg_pid=$!
     # (POINTER: on AArch64 a relative mouse, as the PC's PS/2 one: the
     # monitor's mouse_move moves it)
-    NET=1 DISK=$gdisk MEM=288 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    NET=1 DISK=$gdisk MEM=512 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logg2" \
@@ -2772,7 +2774,7 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
     # the sound card (a Sound Blaster 16, or virtio's), recorded into a WAV
     # file (mynos-7jn)
     NET=1 HTTP=$http_port DISK=$([ -f $img ] && echo $img) \
-    SOUND="wav:$wav" MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    SOUND="wav:$wav" MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -display none -serial null \

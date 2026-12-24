@@ -8,6 +8,9 @@
 # tools/build-x86_64.sh). Each suite's output goes to tmp/tests-ARCH.log;
 # a summary is printed at the end; exit status 0 if all passed.
 #
+# Two at once load a machine of 16 processors enough for checks with a time
+# limit to fail (2026-12-24): before a merge into main, one ARCH a call.
+#
 # Usage: tools/run-tests-all.sh [ARCH...]     (default: i386 x86_64;
 #                                             also aarch64)
 # Environment: LANES, WAIT, SMP, KEEP as for tools/run-tests.sh; SHOTS=DIR

@@ -36,7 +36,7 @@ tools/in-container.sh dev sh -c "
 
 boot() {   # DISK
     rm -f "$w/log" "$w/mon"
-    NET=1 DISK=$1 MEM=256 \
+    NET=1 DISK=$1 MEM=512 \
     tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
         services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$w/log" \

@@ -60,7 +60,7 @@ tools/net-peer.py files $port tmp/packages >/dev/null 2>&1 & files=$!
 # the host's processor when it can (the builds inside MyNOS are faster)
 KVM=
 [ -r /dev/kvm ] && [ -w /dev/kvm ] && KVM=1
-KVM=$KVM NET=1 DISK=$w/disk.img MEM=256 SOUND=wav:$w/sound.wav \
+KVM=$KVM NET=1 DISK=$w/disk.img MEM=512 SOUND=wav:$w/sound.wav \
 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \
     services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
     -- -machine vmport=off -display none -serial null -serial "file:$w/log" \
