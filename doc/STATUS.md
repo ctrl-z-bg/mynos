@@ -5309,6 +5309,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-24** — the suite's fetch of a page from MyNOS no longer fails now
   and then (the client gave up an attempt that MyNOS then served,
   JOURNAL-next); not netd's.
+- **2026-12-24** — `ata` looks at the outcome of every write (a refused one
+  was taken for done), waits for a slow drive 30 s by the clock, resets it and
+  asks again (mynos-mii0). Lane a: a disk with a sector that cannot be
+  written. (Merged from v1.x.)
 - **2026-12-24** — SDL 3 on MyNOS (mynos-ruu2, doc/decisions/sdl3.md):
   `ports/sdl3` builds SDL 3.4.22 as a static library with drivers of
   MyNOS's own (displayd windows, soundd's ring and the microphone), with
