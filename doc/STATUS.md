@@ -5283,3 +5283,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-24** — `tools/mtools.sh`: the disk scripts work on a PC without
   mtools too (a build from scratch stopped at its last step there,
   JOURNAL-next).
+- **2026-12-24** — `tools/remote-suite.sh`: a branch's last commit built and
+  checked on a large machine, the three architectures at once, in some 13
+  minutes (an hour here, one at a time); the machines are listed outside the
+  repository's files. The first rounds there passed the very same checks as
+  here: 499, 501, 527.
