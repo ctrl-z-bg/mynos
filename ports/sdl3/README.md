@@ -30,7 +30,10 @@ Only SDL's software renderer is there: no OpenGL, no Vulkan, no GPU API.
 Its frames reach the screen without a copy (displayd's buffers), and a game
 asking for a mode smaller than the screen (640 x 480) is enlarged by the
 display: `SDL_MYNOS_SMOOTH=1` for a smooth picture in place of crisp
-pixels, `SDL_MYNOS_SCALE=integer` for whole multiples only.
+pixels, `SDL_MYNOS_SCALE=integer` for whole multiples only. A program
+stretching one texture to its window or the whole desktop (an emulator's
+picture, ScummVM's) has it enlarged by the display too, a layer, in place
+of SDL's software stretch (`SDL_MYNOS_NO_STRETCH=1`: never).
 
 ## Check
 
@@ -40,7 +43,8 @@ MyNOS boots headless in QEMU on a disk of its own. In the graphical
 session, `sdl3test` plays a tone and is typed at, clicked, scrolled, put
 on the whole screen and back, copies to the clipboard, moves its window,
 goes to 640 x 480 on the whole screen; `sdl3test --surface` draws without
-a renderer. Then SDL's `testsprite` runs. `ports/sdl3/bench.sh` measures
+a renderer; `sdl3test --stretch` enlarges a 320 x 200 texture (in its
+window, then on the whole screen: the display's layer, its log says). Then SDL's `testsprite` runs. `ports/sdl3/bench.sh` measures
 the frames a second with and without displayd's buffers. The screens,
 the recorded sound and sdl3test's log go to `build/sdl3-ARCH/shots`.
 

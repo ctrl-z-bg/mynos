@@ -1,0 +1,46 @@
+--- a/src/render/software/SDL_render_sw.c	2026-12-24 19:50:49.243533620 +0100
++++ b/src/render/software/SDL_render_sw.c	2026-12-24 19:50:49.362543493 +0100
+@@ -38,6 +38,13 @@
+ 
+ // SDL surface based renderer implementation
+ 
++#ifdef SDL_VIDEO_DRIVER_MYNOS
++/* MyNOS (ports/sdl3): a frame that is one texture enlarged goes to a layer
++   of the window, enlarged by the display (SDL_mynosvideo.c) */
++extern bool MYNOS_RenderBatch(SDL_Window *window, SDL_RenderCommand *cmd, void *vertices, SDL_Surface *surface);
++extern int MYNOS_RenderPresent(SDL_Window *window);
++#endif
++
+ typedef struct
+ {
+     const SDL_Rect *viewport;
+@@ -717,6 +724,14 @@
+         return false;
+     }
+ 
++#ifdef SDL_VIDEO_DRIVER_MYNOS
++    if (renderer->window && SDL_strcmp(SDL_GetCurrentVideoDriver(), "mynos") == 0 &&
++        surface == ((SW_RenderData *)renderer->internal)->window &&
++        MYNOS_RenderBatch(renderer->window, cmd, vertices, surface)) {
++        return true;
++    }
++#endif
++
+     drawstate.viewport = NULL;
+     drawstate.cliprect = NULL;
+     drawstate.surface_cliprect_dirty = true;
+@@ -1032,6 +1047,14 @@
+     if (!window) {
+         return false;
+     }
++#ifdef SDL_VIDEO_DRIVER_MYNOS
++    if (SDL_strcmp(SDL_GetCurrentVideoDriver(), "mynos") == 0) {
++        const int done = MYNOS_RenderPresent(window);
++        if (done >= 0) {
++            return done != 0;
++        }
++    }
++#endif
+     return SDL_UpdateWindowSurface(window);
+ }
+ 

@@ -5337,3 +5337,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   without its OpenGL output; `check.sh` passes on x86-64 (the three free
   games started, drawn and heard), i386 and AArch64 built. Package revision
   2, not published. DOSBox stays on SDL 1.2 (the owner's choice).
+- **2026-12-24** — SDL 3's renderer gives a frame that is one texture
+  enlarged to the display (doc/decisions/sdl3.md, "A texture enlarged"; the
+  owner caught ScummVM's whole screen stretched in software on SDL 2): a
+  layer of the window, enlarged by displayd, in place of SDL's software
+  stretch. sdl3test --stretch and ScummVM's Lure on the whole screen
+  (640x480 to 1024x768 as a layer) checked on x86-64, with the rest of both
+  checks.

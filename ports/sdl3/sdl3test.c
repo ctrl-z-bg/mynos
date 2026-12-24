@@ -5,7 +5,9 @@
  * pointer, drawn by SDL's renderer (software, on the window's framebuffer);
  * with --surface, drawn on the window's surface itself, the bars once and
  * then only the square's rectangles each frame (what the driver must keep
- * whole across its two buffers). Every key (scancode and keycode), text
+ * whole across its two buffers); with --stretch, drawn in a texture of 320 x
+ * 200 enlarged to the window, black around it, as emulators draw (the driver
+ * gives it to the display as a layer: SDL's video log, in the log, says so). Every key (scancode and keycode), text
  * typed, button, wheel and window event is written to stdout and to the
  * log, if one is given. Keys:
  *   T  a tone of 440 Hz (also --tone, at the start)
@@ -15,7 +17,7 @@
  *   P  the window moved to 200, 150
  *   Esc, or the window's close: the end
  *
- *   sdl3test [--frames N] [--log FILE] [--tone] [--surface]
+ *   sdl3test [--frames N] [--log FILE] [--tone] [--surface] [--stretch]
  *            [--fast] [--full] [--no-buffers]
  *
  * --fast: no wait between frames and no vsync, the frames a second said at
@@ -32,6 +34,19 @@
 #include <string.h>
 
 static FILE *logfile;
+
+/* SDL's own log lines, to the log too */
+static void SDLCALL sdl_log(void *unused, int category, SDL_LogPriority priority, const char *message)
+{
+    (void)unused;
+    (void)category;
+    (void)priority;
+    printf("SDL: %s\n", message);
+    if (logfile) {
+        fprintf(logfile, "SDL: %s\n", message);
+        fflush(logfile);
+    }
+}
 
 static void say(const char *fmt, ...)
 {
@@ -94,7 +109,8 @@ int main(int argc, char **argv)
     SDL_AudioStream *audio = NULL;
     SDL_AudioSpec spec = { SDL_AUDIO_F32, 1, 48000 };
     long frames = -1, n = 0;
-    int i, done = 0, want_tone = 0, surface = 0, modes = 0, redraw = 1, fast = 0, full = 0;
+    int i, done = 0, want_tone = 0, surface = 0, modes = 0, redraw = 1, fast = 0, full = 0, stretch = 0;
+    SDL_Texture *tex = NULL;
     Uint64 t0;
     float px = -100, py = -100;
     SDL_Rect last = { 0, 0, 0, 0 };            /* --surface: the square's last place */
@@ -109,6 +125,8 @@ int main(int argc, char **argv)
             want_tone = 1;
         } else if (!strcmp(argv[i], "--surface")) {
             surface = 1;
+        } else if (!strcmp(argv[i], "--stretch")) {
+            stretch = 1;
         } else if (!strcmp(argv[i], "--fast")) {
             fast = 1;
         } else if (!strcmp(argv[i], "--full")) {
@@ -118,6 +136,8 @@ int main(int argc, char **argv)
         }
     }
     setvbuf(stdout, NULL, _IONBF, 0);
+    SDL_SetLogOutputFunction(sdl_log, NULL);
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_VIDEO, SDL_LOG_PRIORITY_DEBUG);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
         say("init: %s", SDL_GetError());
         return 1;
@@ -140,6 +160,14 @@ int main(int argc, char **argv)
         }
         SDL_SetRenderVSync(ren, fast ? 0 : 1);
         say("renderer %s", SDL_GetRendererName(ren));
+        if (stretch) {
+            tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, 320, 200);
+            if (!tex) {
+                say("texture: %s", SDL_GetError());
+                return 1;
+            }
+            SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_NEAREST);
+        }
     }
     SDL_StartTextInput(win);
     audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
@@ -269,6 +297,43 @@ int main(int argc, char **argv)
                 last = r;
                 SDL_UpdateWindowSurfaceRects(win, u, k);
             }
+        } else if (stretch) {
+            /* the picture in the texture, 320 x 200; on the window, as large
+               as fits at 16:10, black around it */
+            SDL_FRect dst;
+            void *pix;
+            int tp;
+            SDL_GetRenderOutputSize(ren, &w, &h);
+            if ((Sint64)w * 200 <= (Sint64)h * 320) {
+                dst.w = (float)w;
+                dst.h = (float)(w * 200 / 320);
+            } else {
+                dst.h = (float)h;
+                dst.w = (float)(h * 320 / 200);
+            }
+            dst.x = (float)(int)((w - dst.w) / 2);
+            dst.y = (float)(int)((h - dst.h) / 2);
+            if (redraw) {
+                say("output %dx%d, the picture %.0fx%.0f at %.0f,%.0f", w, h, dst.w, dst.h, dst.x, dst.y);
+                redraw = 0;
+            }
+            if (SDL_LockTexture(tex, NULL, &pix, &tp)) {
+                int y, x, sx = (int)((px - dst.x) * 320 / dst.w), sy = (int)((py - dst.y) * 200 / dst.h);
+                for (y = 0; y < 200; y++) {
+                    Uint32 *row = (Uint32 *)((Uint8 *)pix + (size_t)y * tp);
+                    for (x = 0; x < 320; x++) {
+                        Uint8 cr, cg, cb;
+                        bar_colour(x / 40, n, &cr, &cg, &cb);
+                        row[x] = (x >= sx - 3 && x < sx + 3 && y >= sy - 3 && y < sy + 3) ? 0xFFFFFF
+                                 : ((Uint32)cr << 16 | (Uint32)cg << 8 | cb);
+                    }
+                }
+                SDL_UnlockTexture(tex);
+            }
+            SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+            SDL_RenderClear(ren);
+            SDL_RenderTexture(ren, tex, NULL, &dst);
+            SDL_RenderPresent(ren);
         } else {
             SDL_GetRenderOutputSize(ren, &w, &h);
             if (redraw) {
@@ -302,6 +367,9 @@ int main(int argc, char **argv)
     }
     if (audio) {
         SDL_DestroyAudioStream(audio);
+    }
+    if (tex) {
+        SDL_DestroyTexture(tex);
     }
     if (ren) {
         SDL_DestroyRenderer(ren);

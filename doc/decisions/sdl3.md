@@ -122,6 +122,40 @@ That is QEMU, where displayd composes every frame; what it shows is the
 copy saved, about 18% here. On a Pi, where a buffer can be a plane of the
 display controller, and at 1920x1080, it is to be measured (mynos-cf9q).
 
+## A texture enlarged (2026-12-24, the owner: "I thought we had put into SDL all that displayd could do")
+
+The video driver alone did not reach the commonest way of scaling: a
+program on SDL's renderer (SDL 2's RenderCopy, SDL 3's RenderTexture)
+stretching its picture, one texture, to the window or the whole desktop:
+emulators, ScummVM, games with a logical size. SDL's software renderer
+stretched it before the driver saw a pixel. ScummVM on SDL 2 showed it:
+SDL 1.2's driver had its small modes enlarged by the display, SDL 2's
+whole screen was stretched in software.
+
+Now SDL's software renderer asks the driver first (a patch of 21 lines,
+`patches/sdl3-mynos-render.patch`: `MYNOS_RenderBatch` before it runs a
+batch of commands for the window, `MYNOS_RenderPresent` at a present). A
+frame of one batch made of viewports, clip rectangles, colours, a clear,
+then a single copy of a texture, opaque (no blending, or a format without
+alpha), unmodulated, enlarged or shrunk, wholly inside the window and its
+clip, is the driver's: the texture's rectangle converted into a
+double-buffered layer of the window (`layer`, `layer_show`), placed where
+the frame put it and enlarged by the display (`layer_view`: the nearest
+pixel for a texture whose scale mode is nearest, else smooth). The first
+such frame, and one whose place, size or clear changes, is also drawn by
+the renderer, so that the window behind the layer has the clear around
+the picture; the frames after it are only the conversion (640 x 480 for
+ScummVM) and a `layer_show`, paced by the display. Any other frame drops
+the layer after the window is shown again. A target texture's batches
+are not looked at. Where displayd has no layers, software as before.
+`SDL_MYNOS_NO_STRETCH=1` turns it off, to compare.
+
+Checked on x86-64: `sdl3test --stretch` (320 x 200 enlarged to its window,
+480 x 300, then to 1024 x 640 on the whole screen, black above and below;
+the pointer's square where the pointer is) and ScummVM's Lure on the whole
+screen (`frames as a layer, 640x480 enlarged to 1024x768 at 0,0
+(nearest)`); the rest of both checks as before.
+
 Not yet: SDL's YUV textures (video players) as a `video_layer`, which the
 Pi 5's controller converts and scales. They live in SDL's renderer, not
 in the video driver, so they need a renderer of MyNOS's own (mynos-cf9q's

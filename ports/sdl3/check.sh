@@ -7,9 +7,11 @@
 # typed at, clicked, scrolled, put on the whole screen and back, its text
 # copied, the window moved, the whole screen at 640 x 480 (enlarged by the
 # display) clicked in its middle, ended with Esc; sdl3test --surface (no
-# renderer: only a square redrawn, the rest kept); then SDL's testsprite.
-# Their logs (/home/user/sdl3/log.txt, surface.txt) are read back from the
-# disk. The screens go to build/sdl3-ARCH/shots (PNG), the sound
+# renderer: only a square redrawn, the rest kept); sdl3test --stretch (a
+# 320 x 200 texture enlarged, in its window and on the whole screen: the
+# display's layer, SDL's log says); then SDL's testsprite.
+# Their logs (/home/user/sdl3/log.txt, surface.txt, stretch.txt) are read
+# back from the disk. The screens go to build/sdl3-ARCH/shots (PNG), the sound
 # to build/sdl3-ARCH/shots/sound.wav.
 # Usage: ports/sdl3/check.sh [ARCH]   (x86_64, the default; aarch64: QEMU's
 # virt, emulated, every wait SLOW times longer, 3 by default; i386)
@@ -102,13 +104,22 @@ if [ -n "$xy" ]; then
 fi
 shot surface
 mon "sendkey esc"; z 3
+# a texture enlarged: in the window, then on the whole screen
+keys '/home/user/sdl3/sdl3test --stretch --log /home/user/sdl3/stretch.txt\n'; z 5
+shot stretch
+mon "sendkey f"; z 3
+to 600 300; z 1
+shot stretchfull
+mon "sendkey f"; z 3
+mon "sendkey esc"; z 3
 # (SDL's tests find their pictures in the folder they are started from)
 keys 'cd /home/user/sdl3; ./testsprite --renderer software\n'; z 8
 shot testsprite
 close; z 3; close; z 2
 mon quit; qemu=; sleep 2
 cd "$root"
-tools/in-container.sh dev sh -c "mcopy -o -i $rel/disk.img ::/home/user/sdl3/log.txt build/sdl3-$arch/shots/log.txt; mcopy -o -i $rel/disk.img ::/home/user/sdl3/surface.txt build/sdl3-$arch/shots/surface.txt" || true
+tools/in-container.sh dev sh -c "mcopy -o -i $rel/disk.img ::/home/user/sdl3/log.txt build/sdl3-$arch/shots/log.txt; mcopy -o -i $rel/disk.img ::/home/user/sdl3/surface.txt build/sdl3-$arch/shots/surface.txt; mcopy -o -i $rel/disk.img ::/home/user/sdl3/stretch.txt build/sdl3-$arch/shots/stretch.txt" || true
 echo "---- sdl3test's log"; cat "$out/log.txt" 2>/dev/null || echo "(none)"
 echo "---- sdl3test --surface's log"; cat "$out/surface.txt" 2>/dev/null || echo "(none)"
+echo "---- sdl3test --stretch's log"; cat "$out/stretch.txt" 2>/dev/null || echo "(none)"
 ls -l "$out"
