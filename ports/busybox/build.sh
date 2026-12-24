@@ -42,14 +42,17 @@ tools/in-container.sh $image sh -euc "
   mkdir -p \$W/.tools
   printf '%s\\n' '#!/bin/sh' 'exec python3 -c \"import bz2, sys; sys.stdout.buffer.write(bz2.compress(sys.stdin.buffer.read()))\"' > \$W/.tools/bzip2
   chmod +x \$W/.tools/bzip2; PATH=\$W/.tools:\$PATH
+  # (BusyBox's own tools, built for the container: in the i386's, with
+  # large files, else a disk of large inode numbers stops them, EOVERFLOW)
+  H=-D_FILE_OFFSET_BITS=64
   cd \$S
-  make -s O=\$W defconfig > /dev/null
+  make -s O=\$W HOSTCFLAGS=\$H defconfig > /dev/null
   cd \$W
   sh /mynos/ports/busybox/configure.sh .config /mynos/ports/busybox/config
-  yes '' | make -s oldconfig > /dev/null
+  yes '' | make -s HOSTCFLAGS=\$H oldconfig > /dev/null
   # (linked again each time: its Makefile does not know libmynos changed)
   rm -f busybox busybox_unstripped
-  make -j6 CC=\"\$TARGET_CC\" STRIP=\$TARGET_STRIP EXTRA_CFLAGS=\"\$TARGET_CPPFLAGS\" \
+  make -j6 HOSTCFLAGS=\$H CC=\"\$TARGET_CC\" STRIP=\$TARGET_STRIP EXTRA_CFLAGS=\"\$TARGET_CPPFLAGS\" \
     EXTRA_LDFLAGS=\"\$TARGET_LDFLAGS\" CONFIG_EXTRA_LDLIBS=\"\${TARGET_LIBS#-l}\" busybox busybox.links" > $w.log 2>&1 ||
     { grep -a 'error\|Error' $w.log | head -40; exit 1; }
 ls -l $w/busybox
