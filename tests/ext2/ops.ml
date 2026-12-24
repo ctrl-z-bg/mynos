@@ -287,6 +287,42 @@ let () =
         | File { contents = b } -> say "model: F %s %d %s" p (Bytes.length b) (Digest.to_hex (Digest.bytes b))) model;
      say "ops: %d operations, %d things left, in %.1f s: %s" (int_of_string n) (Hashtbl.length model) (Mynos.uptime () -. t0)
        (if !bad = 0 then "ok" else "FAIL")
+   | [ "save"; program; d; dev ] ->               (* module Save (mynos-5vxi): a disk that fills *)
+     driver d dev;
+     ignore (start ~program dev);
+     let ext2 = program = "ext2fs.byte" in
+     let check what ok = say "ops: save: %s: %s: %s" !top what (if ok then "ok" else "FAIL") in
+     let told f = match f () with () -> false | exception Sys_error _ -> true in
+     let old = String.make 3000 'o' and long = String.make 60000 'n' in
+     let one () =
+       Save.text (real "new") "first"; check "a new file" (read "new" = "first");
+       Save.text (real "new") old; check "over it" (read "new" = old && not (Sys.file_exists (real "new.new~")));
+       if ext2 || !top = "/tmp" then begin
+         Unix.chmod (real "new") 0o750;
+         Save.text (real "new") old;
+         check "its mode kept" ((Unix.stat (real "new")).Unix.st_perm = 0o750);
+         Unix.symlink "new" (real "link"); Save.text (real "link") "by the link";
+         check "a link stays one" ((Unix.lstat (real "link")).Unix.st_kind = Unix.S_LNK && read "new" = "by the link");
+         Unix.link (real "new") (real "second"); Save.text (real "second") old;
+         check "two names stay one file" (read "new" = old && (Unix.stat (real "new")).Unix.st_nlink = 2);
+         Sys.remove (real "second"); Sys.remove (real "link")
+       end in
+     one ();
+     (* full, but for a little *)
+     let fd = Unix.openfile (real "all of it") [ Unix.O_WRONLY; Unix.O_CREAT ] 0o600 in
+     let b = Bytes.make 16384 'f' in
+     (try while true do ignore (Unix.single_write fd b 0 16384) done with Unix.Unix_error _ -> ());
+     (try while true do ignore (Unix.single_write fd b 0 512) done with Unix.Unix_error _ -> ());
+     Unix.close fd;
+     check "full: told, and the old one there"
+       (told (fun () -> Save.text (real "new") long) && read "new" = old && not (Sys.file_exists (real "new.new~")));
+     check "full: a new one told, and not there" (told (fun () -> Save.text (real "other") long) && not (Sys.file_exists (real "other")));
+     check "full: with_open_bin tells" (told (fun () -> Save.with_open_bin (real "third") (fun oc -> output_string oc long)));
+     check "(Out_channel's does not)" (not (told (fun () -> Out_channel.with_open_bin (real "fourth") (fun oc -> output_string oc long))));
+     Sys.remove (real "all of it");
+     Save.text (real "new") long; check "room again: saved" (read "new" = long);
+     top := "/tmp"; one ();
+     Mynos.sleep 3.
    | [ "shaky"; program; seed; n; d; dev ] ->    (* the disk refuses some writes (run.sh) *)
      driver d dev;
      shaky := true;

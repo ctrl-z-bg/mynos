@@ -63,7 +63,7 @@ let info () =
 let magic = "MYNOSTR1"
 
 let save file ~raw i =
-  Out_channel.with_open_bin file (fun oc ->
+  Save.with_open_bin file (fun oc ->
       output_string oc magic;
       let b = Bytes.create 12 in
       Bytes.set_int64_le b 0 (Int64.bits_of_float i.khz);

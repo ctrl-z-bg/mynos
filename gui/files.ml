@@ -328,7 +328,7 @@ let paste_files st paths cut clash =
 let write_new st name data =
   match
     let name = Fileops.free_name st.dir name in
-    Out_channel.with_open_bin (path_of st name) (fun oc -> output_string oc data); name
+    Save.with_open_bin (path_of st name) (fun oc -> output_string oc data); name
   with
   | name -> no_search st; refresh st; choose st [ name ]; st.message <- "pasted as " ^ name
   | exception e -> st.message <- reason e

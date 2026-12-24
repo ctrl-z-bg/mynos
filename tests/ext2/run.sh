@@ -14,6 +14,7 @@
 #                  nobody and wrong counts: ext2fs puts it right first
 #   held           the same, and the host holds one write for 12 s: the driver
 #                  waits (mynos-mii0)
+#   save, savefat  module Save on a disk that fills, ext2 and FAT, and in /tmp
 #   shaky          ext2 and FAT on disks that refuse some writes, all from one on,
 #                  or a sector (shaky.py)
 #   unread         the 4k image, a folder of it on a sector that cannot be read:
@@ -48,12 +49,14 @@ case $part in
           bad=$(debugfs -R 'bmap /many 0' "$disk" 2> /dev/null); plan="disk:$dev:$drv"
           printf '[inject-error]\nevent = "read_aio"\nerrno = "5"\nonce = "off"\nsector = "%s"\n' $((bad * 8)) > "$out/bad"; export BLKDEBUG="$out/bad" ;;
     stick) plan= images=; cp $t/mix.img "$out/stick.img"; cp tests/fat/fat16.img "$out/disk.img"; disk=$out/disk.img ;;
-    posix|links|fence|programs|write*|cuts*|held*)
-        n=${part#write}; n=${n#held}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n#fence}; n=${n#programs}; n=${n:-1}; bs=$((1024 << (n % 3)))
+    posix|links|fence|programs|write*|cuts*|held*|savefat|save)
+        n=${part#write}; n=${n#held}; n=${n#savefat}; n=${n#save}; n=${n#cuts}; n=${n#posix}; n=${n#links}; n=${n#fence}; n=${n#programs}; n=${n:-1}; bs=$((1024 << (n % 3)))
         dev=ata0 drv=ata; { [ "${ARCH:-i386}" = aarch64 ] || [ -n "${VIRTIO:-}" ]; } && dev=vblk0 drv=vblkd
         first=ops.byte images=; disk=$out/disk.img
         case $part in
             held*) mke2fs -q -F -t ext2 -b $bs "$disk" 40M; plan="write $n ${OPS:-300} $drv $dev"; export BLKDEBUG=; hold=ide0-hd0; [ $dev = vblk0 ] && hold=vd ;;
+            save) mke2fs -q -F -t ext2 -b 1024 "$disk" 4M; plan="save ext2fs.byte $drv $dev" ;;
+            savefat) mkfs.fat -C -F 16 -s 1 "$disk" 4600 > /dev/null; plan="save fatfs.byte $drv $dev"; work="fatfs.byte=$root/services/fatfs/fatfs.byte" ;;
             write*) mke2fs -q -F -t ext2 -b $bs -g $((bs == 1024 ? 4096 : 8192)) "$disk" 40M
                     printf 'setb 3000 40\nsif <11> links_count 7\nset_super_value free_blocks_count 99\nset_super_value state 0\n' | debugfs -w -f - "$disk" > /dev/null 2>&1
                     e2fsck -fn "$disk" > /dev/null 2>&1 && { echo "ext2: the disk to put right is right: FAIL"; exit 0; }
@@ -152,6 +155,9 @@ case $part in
     held*) tr -d '\r' < "$log" | grep -a '^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: /ext2: held: /' | head -n 12
         grep -q 'Could not resume' "$out/told" && say "held: a write was:" FAIL || say "held: a write was:" ok
         tr -d '\r' < "$log" > "$out/said"; $t/judge.py write "$out/said" "$disk" | sed 's/^ext2: written/ext2: held/' ;;
+    save*) tr -d '\r' < "$log" | grep -a '^ops: .*FAIL' | sed 's/^ops: /ext2: /' || true
+        n=$(tr -d '\r' < "$log" | grep -ac '^ops: save: .*: ok$'); want=15; [ $part = savefat ] && want=12
+        [ "$n" = $want ] && say "$part: $n checks:" ok || say "$part: $n checks, not $want:" FAIL ;;
     cuts*) tr -d '\r' < "$log" | grep -a '^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: /ext2: cuts: /' | head -n 12
         $t/judge.py cuts "$out/work.img" "$disk" ${POINTS:-200} ;;
     refuse)

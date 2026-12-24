@@ -309,7 +309,7 @@ let load_history () =
   lines_pos := !lines_count
 
 let append_history s =
-  try Out_channel.with_open_gen [ Open_wronly; Open_append; Open_creat ] 0o644
+  try Save.with_open_gen [ Open_wronly; Open_append; Open_creat ] 0o644
         history_file (fun oc -> output_string oc (s ^ "\n"))
   with Sys_error _ -> ()
 

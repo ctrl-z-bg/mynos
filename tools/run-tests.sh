@@ -245,11 +245,11 @@ if [ -f tests/ext2/init.byte ]; then
     if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
-        for p in "1k disk posix fence held1" "2k refuse stick cuts2 links check0 unread" "4k broken0 write1 programs shaky"; do
+        for p in "1k disk posix fence held1" "2k refuse stick cuts2 links check0 unread" "4k broken0 write1 programs save savefat shaky"; do
             ( for i in $p; do OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true; done ) &
         done
         wait
-        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs check0 held1 unread shaky; do cat "$tmp/ext2-$i" >> "$part"; done
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs check0 held1 unread shaky save savefat; do cat "$tmp/ext2-$i" >> "$part"; done
     fi
 fi
 }
@@ -3499,6 +3499,8 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     expect "ext2: held: a write was: ok"
     expect "ext2: held, e2fsck finds nothing wrong: ok"
     if grep -a '^ext2: held: .* operations, .*: ok' "$log" > /dev/null; then echo "ok    ext2: held: the driver waited"; else echo "FAIL  ext2: held: the driver waited"; fail=1; fi
+    expect "ext2: save: 15 checks: ok"                               # (mynos-5vxi)
+    expect "ext2: savefat: 12 checks: ok"
     expect "ext2: a folder that cannot be read is an error, not empty: ok"
     for i in "ext2, 9 writes refused from the 900-th" "ext2, all writes refused from the 700-th" "ext2, a sector never written" \
              "fat16, 9 writes refused from the 425-th" "fat16, 9 writes refused from the 1301-th" "fat16, all writes refused from the 700-th" \

@@ -48,7 +48,7 @@ let saver_read () =
       | _ -> Some (10., 20.))
 
 let saver_write v =
-  try Out_channel.with_open_bin saver_file (fun oc ->
+  try Save.file saver_file (fun oc ->
       match v with
       | None -> output_string oc "off\n"
       | Some (x, y) -> Printf.fprintf oc "%g %g\n" x y)
@@ -121,7 +121,7 @@ let () =
           if Gui.list_item ui cx cy 180 ~selected:(s = st.size) label && s <> st.size then begin
             match Display.set_size ~display:d (fst s) (snd s) with
             | () ->
-              (try Out_channel.with_open_bin display_file (fun oc -> Printf.fprintf oc "%s\n" (size_text s))
+              (try Save.file display_file (fun oc -> Printf.fprintf oc "%s\n" (size_text s))
                with Sys_error _ -> ());
               st.message <- Printf.sprintf "The screen is %s now, and will be at the next sessions" (size_text s);
               look d st
@@ -137,7 +137,7 @@ let () =
                                (match c + 1 with 1 -> "st" | 2 -> "nd" | 3 -> "rd" | _ -> "th"));
          let set n' =
            (match Display.set_workspaces ~display:d n' with
-            | () -> (try Out_channel.with_open_bin desks_file (fun oc -> Printf.fprintf oc "%d\n" n') with Sys_error _ -> ());
+            | () -> (try Save.file desks_file (fun oc -> Printf.fprintf oc "%d\n" n') with Sys_error _ -> ());
               st.message <- ""
             | exception e -> st.message <- "Workspaces: " ^ reason e);
            look d st in
@@ -175,7 +175,7 @@ let () =
           let path = "/home/user/" ^ f in
           let on = exists path in
           if Gui.button ~h:22 ui 16 (!y - 3) 50 (if on then "On" else "Off") then begin
-            (try if on then Sys.remove path else Out_channel.with_open_bin path (fun _ -> ())
+            (try if on then Sys.remove path else Save.with_open_bin path (fun _ -> ())
              with Sys_error _ -> ());
             st.message <- Printf.sprintf "%s %s: at the next session's start" f (if on then "off" else "on")
           end;

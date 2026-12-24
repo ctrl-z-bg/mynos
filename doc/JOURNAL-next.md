@@ -3899,3 +3899,24 @@ disk was full. 99 uses in MyNOS: its own issue.
 it; a check at the start would.
 **Lesson.** A failure that may pass wants patience, not a verdict; one just has
 to keep what is owed, in order, and promise nothing new.
+
+## 2026-12-24 — "saved", on a full disk (mynos-5vxi)
+
+**Symptom.** A test that wrote on a disk that refuses was never told
+(mynos-tvzi).
+**Cause.** Not MyNOS's: OCaml's `Out_channel.with_open_bin` closes with
+`close_out_noerr`. A channel keeps 64 KB, so a small file is written only by
+that close, and its error is dropped. The editor said "saved" on a full disk,
+and had emptied the file before: the old text gone, the new one too.
+**Fix.** Module `Save` (mynos-lib). `with_open_*`, the same but for that error,
+in 27 files of the system. `Save.file` for what a person would miss (the
+editor, the text window, Settings, what starts at boot, sh's history): the new
+file is written beside and takes the old one's place only when it is whole. Links,
+files of two names and `/etc/secrets` are written in their place, as before.
+**Left.** The packages (paint, studio, basic, nettools...) and Ariadne: 45
+uses, to change with their next versions.
+**Check.** Lane k, `save` and `savefat`: a disk filled to the last sector, the
+old file still there, the new one not; `/tmp` too. The test also shows that
+`Out_channel`'s says nothing.
+**Lesson.** The most used way to write a file may be the one that cannot say
+no.

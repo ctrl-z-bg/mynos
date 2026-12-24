@@ -300,6 +300,7 @@ interface (`.mli`) for each module. Its modules, in link order:
 | `Wire` | the wire format of typed IPC: codecs that write and check values (zigzag LEB128 integers, length-prefixed strings, variants by case number) |
 | `Ipc` | typed IPC: a protocol is a GADT of requests indexed by their reply's type; `Ipc.Make` gives a typed `call` and a `serve` loop |
 | `Block` | `block/1`: sectors of a block device, such as the `ata` driver |
+| `Save` | files written so that a failure is known: `with_open_bin` & co. as `Out_channel`'s, but for the error of the close; `file`, `text`: written beside, then put in the old one's place |
 | `Fs` | `fs/1`: the file services (memrofs, tmpfs, fatfs), spoken directly |
 | `Console` | `console/1`: the console services, text console and terminal windows |
 | `Registry` | `registry/1`: the name registry, described and spoken typed |

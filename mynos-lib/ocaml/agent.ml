@@ -150,8 +150,8 @@ let capture ?confine ?(input = "") argv =
   let argv = match confine with Some c -> c.prefix @ argv | None -> argv in
   let out, out_there = temp_in confine ".out" in
   let inp = out ^ ".in" and inp_there = out_there ^ ".in" in
-  Out_channel.with_open_bin inp (fun oc -> output_string oc input);
-  Out_channel.with_open_bin out (fun _ -> ());
+  Save.with_open_bin inp (fun oc -> output_string oc input);
+  Save.with_open_bin out (fun _ -> ());
   let env = Array.of_list (
       List.filter (fun kv ->
           not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
@@ -230,7 +230,7 @@ let run_ocaml ?confine ~emit ~confirm code =
   let src, src_there = temp_in confine ".ml" in
   let exe = Filename.chop_suffix src ".ml" ^ ".byte"
   and exe_there = Filename.chop_suffix src_there ".ml" ^ ".byte" in
-  Out_channel.with_open_bin src (fun oc -> output_string oc code);
+  Save.with_open_bin src (fun oc -> output_string oc code);
   let cleanup () =
     List.iter (fun f -> try Sys.remove f with Sys_error _ -> ())
       [ src; exe; Filename.chop_suffix src ".ml" ^ ".cmi";
@@ -267,7 +267,7 @@ let build_ocaml ?confine ~emit ~confirm code output =
     else begin
       check_path confine output ~write:true;
       check_path confine src ~write:true;
-      Out_channel.with_open_bin (outside confine src) (fun oc -> output_string oc code);
+      Save.with_open_bin (outside confine src) (fun oc -> output_string oc code);
       emit (Action (Printf.sprintf "compile %s" src));
       let result = capture ?confine ([ "/bin/ocamlc.byte"; "-use-prims"; "/lib/ocaml/primitives" ]
                             @ ocamlc_libraries code @ [ "-o"; output; src ]) in
@@ -452,7 +452,7 @@ let execute ?confine ~emit ~confirm ~sees ~pictures ?(package_tools = []) ?(extr
     let p = arg input "path" and content = arg input "content" in
     check_path confine p ~write:true;
     if confirm (Printf.sprintf "write %s (%d bytes)" p (String.length content)) then begin
-      Out_channel.with_open_bin (outside confine p) (fun oc -> output_string oc content);
+      Save.with_open_bin (outside confine p) (fun oc -> output_string oc content);
       (Printf.sprintf "%d bytes written to %s" (String.length content) p, false)
     end else ("The user did not allow writing this file.", true)
   | "list_directory" ->

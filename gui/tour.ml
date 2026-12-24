@@ -32,8 +32,8 @@ let run st (l : Lesson.t) =
   ignore (Domain.spawn (fun () ->
       let result =
         try
-          Out_channel.with_open_bin lesson (fun oc -> output_string oc (Lesson.to_string l));
-          Out_channel.with_open_bin out (fun _ -> ());
+          Save.with_open_bin lesson (fun oc -> output_string oc (Lesson.to_string l));
+          Save.with_open_bin out (fun _ -> ());
           let env = Array.append
               (Array.of_list (List.filter (fun kv ->
                    not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)

@@ -93,7 +93,7 @@ let load file =
 
 let save e =
   match
-    Out_channel.with_open_bin e.file (fun oc ->
+    Save.file e.file (fun oc ->
         Dynarray.iter (fun l -> output_string oc l; output_char oc '\n') e.lines)
   with
   | () ->
