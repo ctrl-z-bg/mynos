@@ -27,7 +27,9 @@
                     another program, an agent's)
 
    A confined process (an agent's task, mynos-ewyy.4) asks a person
-   instead (approvalsd), each time. *)
+   instead (approvalsd), each time. Each connection has a thread of its
+   own: the others' secrets do not wait for the person (sshd's keys did,
+   and no login was answered: mynos-ru0r). *)
 
 let fatfs () = Fs.connect "fatfs"
 let on_disk name = if name = "" then "etc/secrets" else "etc/secrets/" ^ name
@@ -117,7 +119,19 @@ let confined pid =
   | c, _ -> c
   | exception _ -> false
 
+(* the questions waiting for a person, at most [max_asking]: a confined
+   program that asks without end takes no more threads than these; past
+   them it is refused, not kept *)
+let max_asking = 8
+let asking = Atomic.make 0
+
 let ask pid secret what =
+  let n = Atomic.fetch_and_add asking 1 in
+  Fun.protect ~finally:(fun () -> Atomic.decr asking) @@ fun () ->
+  if n >= max_asking then begin
+    log (Printf.sprintf "%d questions wait already: pid %d's not asked" max_asking pid);
+    false
+  end else
   match Approvals.call (Approvals.connect ())
           (Approvals.Ask (Printf.sprintf "a confined program (pid %d)" pid, "a secret",
                           Printf.sprintf "%s /etc/secrets/%s" what secret, 120.)) with
@@ -182,4 +196,4 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
 
 let () =
   log "service fs/1 as secrets: /etc/secrets";
-  Fs.serve "secrets" handle
+  Fs.serve_sessions ~spawn:(fun f -> ignore (Thread.create f ())) "secrets" handle

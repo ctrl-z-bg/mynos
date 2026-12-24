@@ -3599,3 +3599,17 @@ who is at the other end of a TCP connection: netd has both sockets when both
 are here, and says so (`peers`). The end that has closed is an error, not
 "another machine": else a program could send its clicks and close at once.
 **Lesson.** "From this machine" is not "from this machine's person".
+
+## 2026-12-24 — One question held every secret (mynos-ru0r)
+
+**Symptom.** An agent's question about a secret waiting for its yes, and a
+new ssh login got no answer, up to two minutes.
+**Cause.** secretsd answered one request at a time and asked the person
+inside the request. sshd's keys are secrets as well.
+**Fix.** A thread for each connection, as approvalsd has, and at most 8
+questions waiting: past them a confined program is refused, so one that asks
+without end does not fill the memory with threads. The test logs in by ssh
+while the question waits, and looks before answering: afterwards a login that
+had been held would pass too.
+**Lesson.** A service that waits for a person must wait beside its work, not
+in the middle of it.

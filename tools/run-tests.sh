@@ -1993,8 +1993,21 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     }
     ck 'echo s3cret-$((6 * 7)) > /etc/secrets/x; echo here > /home/user/proj/in.txt'
     # a confined read of a secret asks a person (secretsd, mynos-ewyy.7):
-    # yes, then no
-    asked 1 y sec-0 'ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?'
+    # yes; and while the question waits the others have theirs: a login
+    # by ssh, whose keys are secrets on both sides (mynos-ru0r)
+    tools/type-keys.py "$tmp/mon-ipc" '{ ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?; } &\n'
+    ipcsays 30 'approvalsd: 1: .* asks: '
+    tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ssh 127.0.0.1 echo meanwhile\n'
+    ipcsays 40 '^meanwhile$'
+    # (looked at before the answer, which would let a login held go on)
+    if tr -d '\r' < "$tmp/logipc" | grep -aqx 'meanwhile' &&
+       ! tr -d '\r' < "$tmp/logipc" | grep -aqE '(^|[$] )sec-0$'; then
+        echo "secretsd: a login while a question waits: ok" >> "$part"
+    fi
+    sleep $((3 * slow))    # (ssh, ending, may still read a key)
+    tools/type-keys.py "$tmp/mon-ipc" 'approve 1 y\n'
+    ipcsays 30 '(^|[$] )sec-0$'; sleep $((2 * slow))
+    # then no
     asked 2 n sec-1 'ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo sec-$?'
     # a folder asked for from the fence, given on a yes (the guide
     # agent-fence.md, step 2)
@@ -3913,6 +3926,7 @@ PY
     # confined (ns -p task: an agent's task's namespace; mynos-ewyy.4)
     expect "s3cret-42"                                 # a person said yes (secretsd)
     expect "sec-0"
+    expect "secretsd: a login while a question waits: ok"
     expect "sec-1"                                     # then no
     expect "fence-0"                                   # a folder bound on a yes (agent-fence.md)
     expect "approvalsd: 4: an answer refused, from approve, started by "   # only a person's (mynos-tvlq)

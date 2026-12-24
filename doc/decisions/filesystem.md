@@ -315,7 +315,9 @@ to fatfs by name); the services check their callers.
   and to the shells those start).
   Identity is the kernel's name of the caller and, with `@init`, its
   parent being init: a program that only names itself llmd is not
-  llmd@init. A confined caller asks a person, each time.
+  llmd@init. A confined caller asks a person, each time; the others do
+  not wait for that answer (mynos-ru0r, 2026-12-24: a thread for each
+  connection; at most 8 questions at once, past them refused).
 - **E. The recorder** (mynos-ewyy.8): libmynos marks each open's
   resolution ("resolve PATH: SERVICE NAME", a system call that does
   nothing unless recording), mountd each change of a table; `trace
