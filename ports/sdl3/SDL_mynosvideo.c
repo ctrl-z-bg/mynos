@@ -18,6 +18,15 @@
  *   buffered, enlarged to the screen by the display (layer_view: the
  *   nearest pixel, or smooth with SDL_MYNOS_SMOOTH=1; SDL_MYNOS_SCALE=integer
  *   for whole multiples only), the rest black. The mouse is mapped back.
+ * - a layer for a renderer's frame that is one texture enlarged (an emulator's
+ *   or ScummVM's picture stretched to the window or the whole desktop, SDL
+ *   2's RenderCopy, SDL 3's RenderTexture, a clear around it): the texture's
+ *   pixels go to a double-buffered layer of the window, placed where the
+ *   frame put them and enlarged by the display (layer_view: the nearest
+ *   pixel, or smooth for a texture whose scale mode is not nearest), in
+ *   place of SDL's software stretch. SDL's software renderer asks
+ *   (SDL_render_sw.c, patched: MYNOS_RenderBatch, MYNOS_RenderPresent);
+ *   any other frame is drawn by it as before. SDL_MYNOS_NO_STRETCH=1: never.
  * - attach and damage, for a displayd without buffers: the window's pixels
  *   a message shared with displayd, which copies what changed.
  *
@@ -50,6 +59,7 @@
 #include "../../events/SDL_mouse_c.h"
 #include "../../events/SDL_windowevents_c.h"
 #include "../../events/scancodes_linux.h"
+#include "../../render/SDL_sysrender.h"
 
 #include <mynos.h>
 #include <mynos_wire.h>
@@ -108,6 +118,19 @@ struct SDL_WindowData
     bool scaled;                    /* the whole screen at a smaller mode: a layer */
     int layer;                      /* its id, -1 none */
     int lx, ly, lw, lh;             /* its place in the window */
+
+    /* a renderer's frame that is one texture enlarged: a layer of its own */
+    int sl;                         /* its id; -1 none; -2 displayd gives none */
+    mynos_msg_t *sbuf[2];
+    int spitch, sback;
+    int sbw, sbh;                   /* its buffers' size: the texture's rectangle */
+    SDL_Rect sdst;                  /* its place in the window */
+    int sfilter;                    /* layer_view's: 0 the nearest pixel, 1 smooth */
+    bool sclear;                    /* the frame clears the window first */
+    Uint32 sclear_rgb;              /*   to this */
+    int batches;                    /* the renderer's batches in this frame */
+    bool sframe;                    /* this frame is the layer's */
+    bool ssw;                       /* SDL's software drew this frame in the window too */
 };
 
 struct SDL_CursorData
@@ -401,6 +424,286 @@ static void *back_pixels(SDL_WindowData *data)
         return data->buf[data->back]->start;
     }
     return data->pixels;
+}
+
+/* ---- a renderer's frame that is one texture enlarged: a layer ---- */
+
+static void drop_stretch(SDL_WindowData *data)
+{
+    int k;
+    if (data->sl >= 0) {
+        if (!data->gone) {
+            wire_writer w;
+            start(&w, D_LAYER_DROP);
+            wire_put_int(&w, data->sl);
+            simple(&w);
+        }
+        for (k = 0; k < 2; k++) {
+            if (data->sbuf[k]) {
+                mynos_freeMsg(&data->sbuf[k]);
+            }
+        }
+        data->sl = -1;
+    }
+    data->sframe = false;
+}
+
+static bool open_stretch(SDL_WindowData *data, int bw, int bh, const SDL_Rect *dst, int filter)
+{
+    wire_writer w;
+    wire_reader r;
+    mynos_msg_t *msg;
+    int id, count, pitch;
+    start(&w, D_LAYER);
+    wire_put_int(&w, data->id);
+    wire_put_int(&w, dst->x);
+    wire_put_int(&w, dst->y);
+    wire_put_int(&w, dst->w);
+    wire_put_int(&w, dst->h);
+    wire_put_int(&w, bw);
+    wire_put_int(&w, bh);
+    wire_put_int(&w, 2);
+    wire_put_int(&w, 0);                        /* opaque */
+    if (!request_at(display_port, &w, NULL, 0, &r, &msg, data->sbuf, 2)) {
+        data->sl = -2;                          /* (no layers here: software from now on) */
+        return false;
+    }
+    id = (int)wire_get_int(&r);
+    count = (int)wire_get_int(&r);
+    pitch = (int)wire_get_int(&r);
+    mynos_freeMsg(&msg);
+    data->sl = id;
+    if (count != 2 || pitch < bw) {
+        drop_stretch(data);
+        data->sl = -2;
+        return false;
+    }
+    start(&w, D_LAYER_VIEW);                    /* the whole buffer, enlarged */
+    wire_put_int(&w, id);
+    wire_put_int(&w, bw);
+    wire_put_int(&w, bh);
+    wire_put_int(&w, filter);
+    if (!simple(&w)) {
+        drop_stretch(data);
+        data->sl = -2;
+        return false;
+    }
+    SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO, "mynos: frames as a layer, %dx%d enlarged to %dx%d at %d,%d (%s)",
+                 bw, bh, dst->w, dst->h, dst->x, dst->y, filter ? "smooth" : "nearest");
+    data->spitch = pitch;
+    data->sback = 0;
+    data->sbw = bw;
+    data->sbh = bh;
+    data->sdst = *dst;
+    data->sfilter = filter;
+    return true;
+}
+
+/* the layer's frame drawn by software into the window after all (a second
+   batch came in the same frame) */
+static void stretch_in_software(SDL_WindowData *data, SDL_Surface *surface)
+{
+    SDL_Surface *b;
+    if (data->ssw) {
+        return;                                 /* (it drew it itself) */
+    }
+    SDL_SetSurfaceClipRect(surface, NULL);
+    if (data->sclear) {
+        SDL_FillSurfaceRect(surface, NULL, SDL_MapSurfaceRGB(surface, (Uint8)(data->sclear_rgb >> 16),
+                                                             (Uint8)(data->sclear_rgb >> 8),
+                                                             (Uint8)data->sclear_rgb));
+    }
+    b = SDL_CreateSurfaceFrom(data->sbw, data->sbh, SDL_PIXELFORMAT_XRGB8888,
+                              data->sbuf[data->sback]->start, data->spitch * 4);
+    if (b) {
+        SDL_BlitSurfaceScaled(b, NULL, surface, &data->sdst,
+                              data->sfilter ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+        SDL_DestroySurface(b);
+    }
+    data->ssw = true;
+}
+
+static Uint8 colour_byte(float c, float scale)
+{
+    return (Uint8)SDL_roundf(SDL_clamp(c * scale, 0.0f, 1.0f) * 255.0f);
+}
+
+/* SDL's software renderer, a batch of its commands for the window (not a
+   target texture): true if the layer takes it, and the renderer then draws
+   nothing. One per frame: some viewports, clip rectangles, colours and a
+   clear, then one copy of a texture, opaque, unmodulated, enlarged or
+   shrunk, inside the window (SW_QueueCopy's two rectangles: source and
+   destination) */
+bool MYNOS_RenderBatch(SDL_Window *window, SDL_RenderCommand *cmd, void *vertices, SDL_Surface *surface)
+{
+    SDL_WindowData *data = window->internal;
+    SDL_RenderCommand *c, *copy = NULL;
+    SDL_Rect vp = { 0, 0, surface->w, surface->h }, clip = { 0, 0, 0, 0 }, src, dst, in;
+    bool clipped = false, white = true, white_at_copy = false, cleared = false, changed, ok;
+    Uint32 clear = 0;
+    SDL_Surface *s;
+    int filter;
+    const char *no;
+
+    if (!data) {
+        return false;
+    }
+    no = SDL_getenv("SDL_MYNOS_NO_STRETCH");
+    ok = data->way == F_BUFFERS && !data->gone && data->sl != -2 && data->batches == 0 &&
+         !(no && *no == '1');
+    data->batches++;
+    for (c = cmd; ok && c; c = c->next) {
+        switch (c->command) {
+        case SDL_RENDERCMD_NO_OP:
+            break;
+        case SDL_RENDERCMD_SETVIEWPORT:
+            vp = c->data.viewport.rect;
+            ok = !copy;
+            break;
+        case SDL_RENDERCMD_SETCLIPRECT:
+            clipped = c->data.cliprect.enabled;
+            clip = c->data.cliprect.rect;
+            ok = !copy;
+            break;
+        case SDL_RENDERCMD_SETDRAWCOLOR:
+            white = colour_byte(c->data.color.color.r, c->data.color.color_scale) == 255 &&
+                    colour_byte(c->data.color.color.g, c->data.color.color_scale) == 255 &&
+                    colour_byte(c->data.color.color.b, c->data.color.color_scale) == 255 &&
+                    colour_byte(c->data.color.color.a, 1.0f) == 255;
+            break;
+        case SDL_RENDERCMD_CLEAR:
+            cleared = true;
+            clear = (Uint32)colour_byte(c->data.color.color.r, c->data.color.color_scale) << 16 |
+                    (Uint32)colour_byte(c->data.color.color.g, c->data.color.color_scale) << 8 |
+                    colour_byte(c->data.color.color.b, c->data.color.color_scale);
+            ok = !copy;
+            break;
+        case SDL_RENDERCMD_COPY:
+            ok = !copy;
+            copy = c;
+            white_at_copy = white;
+            break;
+        default:
+            ok = false;
+            break;
+        }
+    }
+    if (ok && copy) {
+        SDL_Rect *verts = (SDL_Rect *)((Uint8 *)vertices + copy->data.draw.first);
+        s = (SDL_Surface *)copy->data.draw.texture->internal;
+        src = verts[0];
+        dst = verts[1];
+        dst.x += vp.x;
+        dst.y += vp.y;
+        ok = white_at_copy && s && s->pixels &&
+             !SDL_ISPIXELFORMAT_INDEXED(s->format) && !SDL_ISPIXELFORMAT_FOURCC(s->format) &&
+             (copy->data.draw.blend == SDL_BLENDMODE_NONE ||
+              (copy->data.draw.blend == SDL_BLENDMODE_BLEND && !SDL_ISPIXELFORMAT_ALPHA(s->format))) &&
+             src.w > 0 && src.h > 0 && src.x >= 0 && src.y >= 0 && src.x + src.w <= s->w && src.y + src.h <= s->h &&
+             (src.w != dst.w || src.h != dst.h) && dst.w > 0 && dst.h > 0 &&
+             dst.x >= 0 && dst.y >= 0 && dst.x + dst.w <= surface->w && dst.y + dst.h <= surface->h;
+        /* inside the viewport and the clip rectangle */
+        if (ok) {
+            ok = SDL_GetRectIntersection(&dst, &vp, &in) && in.w == dst.w && in.h == dst.h;
+        }
+        if (ok && clipped) {
+            SDL_Rect cr = { clip.x + vp.x, clip.y + vp.y, clip.w, clip.h };
+            ok = SDL_GetRectIntersection(&dst, &cr, &in) && in.w == dst.w && in.h == dst.h;
+        }
+    } else {
+        ok = false;
+    }
+    if (!ok) {
+        if (data->sframe) {                     /* (the frame's first batch, in software after all) */
+            stretch_in_software(data, surface);
+            data->sframe = false;
+        }
+        return false;
+    }
+
+    filter = copy->data.draw.texture_scale_mode == SDL_SCALEMODE_NEAREST ? 0 : 1;
+    changed = false;
+    if (data->sl < 0 || data->sbw != src.w || data->sbh != src.h || data->sfilter != filter ||
+        data->sdst.x != dst.x || data->sdst.y != dst.y || data->sdst.w != dst.w || data->sdst.h != dst.h) {
+        drop_stretch(data);
+        if (!open_stretch(data, src.w, src.h, &dst, filter)) {
+            return false;
+        }
+        changed = true;
+    }
+    if (cleared != data->sclear || clear != data->sclear_rgb) {
+        changed = true;
+    }
+    data->sclear = cleared;
+    data->sclear_rgb = clear;
+    {
+        bool locked = SDL_MUSTLOCK(s) && SDL_LockSurface(s);
+        const Uint8 *from = (const Uint8 *)s->pixels + (size_t)src.y * s->pitch +
+                            (size_t)src.x * SDL_BYTESPERPIXEL(s->format);
+        bool done = SDL_ConvertPixels(src.w, src.h, s->format, from, s->pitch, SDL_PIXELFORMAT_XRGB8888,
+                                      data->sbuf[data->sback]->start, data->spitch * 4);
+        if (locked) {
+            SDL_UnlockSurface(s);
+        }
+        if (!done) {
+            return false;
+        }
+    }
+    data->sframe = true;
+    if (changed) {
+        /* the window behind it drawn by software this once (the clear
+           around the picture) */
+        data->ssw = true;
+        return false;
+    }
+    data->ssw = false;
+    return true;
+}
+
+/* SDL's software renderer, at a present: 1 or 0 if done here (shown by
+   the layer, or the layer dropped after the window was shown), -1 for the
+   renderer's own present */
+int MYNOS_RenderPresent(SDL_Window *window)
+{
+    SDL_WindowData *data = window->internal;
+    int batches;
+    if (!data) {
+        return -1;
+    }
+    batches = data->batches;
+    data->batches = 0;
+    if (data->sframe) {
+        wire_writer w;
+        bool ok = true;
+        data->sframe = false;
+        if (data->ssw) {
+            data->ssw = false;
+            ok = SDL_UpdateWindowSurface(window);
+        }
+        start(&w, D_LAYER_SHOW);
+        wire_put_int(&w, data->sl);
+        wire_put_int(&w, data->sback);
+        wire_put_int(&w, 0);
+        wire_put_int(&w, 0);
+        wire_put_int(&w, 0);
+        wire_put_int(&w, 0);
+        wire_put_int(&w, data->sbw);
+        wire_put_int(&w, data->sbh);
+        ok = simple(&w) && ok;
+        data->sback ^= 1;
+        return ok ? 1 : 0;
+    }
+    data->ssw = false;
+    if (data->sl >= 0) {
+        bool ok;
+        if (batches == 0) {
+            return 1;                           /* (nothing drawn: the layer stays) */
+        }
+        ok = SDL_UpdateWindowSurface(window);   /* (the window first, then no layer over it) */
+        drop_stretch(data);
+        return ok ? 1 : 0;
+    }
+    return -1;
 }
 
 /* ---- keys: scan codes (set 1) as SDL's scancodes ---- */
@@ -768,6 +1071,7 @@ static bool MYNOS_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_P
     data->window = window;
     data->pointer = -1;
     data->layer = -1;
+    data->sl = -1;
     data->ww = ww;
     data->wh = hh;
     window->internal = data;
@@ -859,6 +1163,7 @@ static void MYNOS_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
     if (!data) {
         return;
     }
+    drop_stretch(data);
     drop_layer(data);
     free_buffers(data);
     if (!data->gone) {
@@ -886,6 +1191,9 @@ static bool MYNOS_CreateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *wi
     SDL_GetWindowSizeInPixels(window, &w, &h);
     w = SDL_max(w, MIN_SIDE);
     h = SDL_max(h, MIN_SIDE);
+    if (data->sl >= 0) {
+        drop_stretch(data);                     /* (placed for the window as it was) */
+    }
 
     if (data->scaled) {
         /* the window: the screen, black; the frames: an enlarged layer */

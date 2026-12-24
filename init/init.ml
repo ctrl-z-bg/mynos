@@ -323,6 +323,9 @@ type service = {
   mutable unfit : bool;           (* a provider that failed: passed over until
                                      it is asked for, or the next boot *)
   mutable restarted : int;        (* started again after it ended, this boot *)
+  mutable asked : bool;           (* started at a request (devd's for a device,
+                                     service start), this boot: the choices
+                                     of a disk that came late leave it be *)
 }
 
 let services : service list ref = ref []
@@ -341,7 +344,7 @@ let service package entry =
     entry; package; pid = 0;
     (* (a package's provider: started if it is the one chosen, by settle) *)
     wanted = entry.provides = "" || package = ""; stopped = false; starting = false; since = 0.;
-    last = None; restarts = []; unfit = false; restarted = 0 }
+    last = None; restarts = []; unfit = false; restarted = 0; asked = false }
 
 let launch s =
   let started = locked (fun () ->
@@ -729,6 +732,7 @@ let supervisor () =
       | Supervisor.Start n ->
         let ss = named n in
         asked "start" n;
+        locked (fun () -> List.iter (fun s -> s.asked <- true) ss);
         (match provided ss with
          | Some name -> again ss; settle name; providers name
          | None -> List.iter start_ready ss; infos ss)
@@ -737,6 +741,7 @@ let supervisor () =
         List.iter (fun s -> if essential s then
                       failf "%s: an essential service of the system: it can be restarted, not stopped" s.name) ss;
         asked "stop" n;
+        locked (fun () -> List.iter (fun s -> s.asked <- false) ss);
         (match provided ss with
          | Some name ->
            (* it steps aside: the next one serves *)
@@ -821,17 +826,24 @@ let disk_ready seconds =
 
 (* the choices applied once the disk came late (the second phase started
    as the defaults said): what is off is not started again, and stopped if
-   it runs; said in the log *)
+   it runs; said in the log. Not one started at a request meanwhile: devd
+   starts uvcd for a camera it finds, off at boot as it is, and the
+   rounds' laptops saw it stopped as their stick's disk came (round 21 on
+   the ASUS: no camera to show) *)
 let apply_late () =
   let c = read_choices_file () in
   let off = locked (fun () ->
       choices := c;
       List.filter (fun s -> s.package = "" && s.entry.phase = 2 && not (at_boot s)) !services) in
   List.iter (fun s ->
-      let running = locked (fun () -> s.wanted <- false; s.pid <> 0) in
+      let running, asked = locked (fun () ->
+          let asked = s.asked && s.pid <> 0 in
+          if not asked then s.wanted <- false;
+          s.pid <> 0, asked) in
       log "%s: off at boot (/etc/services)%s" s.name
-        (if running then ", stopped: the disk came late" else "");
-      if running then try stop s with Failure m -> log "%s" m) off;
+        (if asked then ", kept: started at a request"
+         else if running then ", stopped: the disk came late" else "");
+      if running && not asked then try stop s with Failure m -> log "%s" m) off;
   (* and what is on, not started as the defaults said: started now *)
   let on = locked (fun () ->
       List.filter (fun s -> s.package = "" && s.entry.phase = 2 && at_boot s && s.pid = 0 && not s.wanted)

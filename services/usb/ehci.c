@@ -32,7 +32,10 @@
  * endpoints' queue heads (each looked at every frame: a hub's changes, a
  * keyboard's keys), each with one qTD of its own, polled by events(). A
  * queue head taken out or changed with its schedule stopped meanwhile.
- * Isochronous endpoints: not yet. The wait for a transfer: a spin of 3 ms
+ * Isochronous endpoints (a camera's, a high-speed speaker's): iTDs at the
+ * head of each frame's entry, before those queue heads, 96 ms of them
+ * queued, looked at by events() too (below, "isochronous streams"); a
+ * full-speed device's siTDs not yet. The wait for a transfer: a spin of 3 ms
  * by the clock first (USB 2 moves 16 KB in a fraction of one), then
  * sleeps.
  */
@@ -130,6 +133,9 @@ struct ehc {
   struct eqh qhs[NQH];
   int nused;                           /* queue heads made (their slots) */
   unsigned char used_addr[128];
+  long long fr_abs;                    /* FRINDEX counted from the start (microframes) */
+  long fr_t;                           /* when read (us; 0: never) */
+  unsigned int fr_last;                /* its last value */
 };
 
 /* a device's own: its address */
@@ -419,11 +425,15 @@ static struct eqh * find_qh(struct dev * d, int ep, int periodic)
   return NULL;
 }
 
+static void iso_close(struct stream * st, int gone);
+static void iso_drop_all(struct dev * d);
+
 static void forget(struct dev * d)
 {
   struct ehc * e = E(d->hc);
   int i;
   if (!X(d)) return;
+  iso_drop_all(d);
   for (i = 0; i < NQH; i++)
     if (e->qhs[i].used && e->qhs[i].addr == X(d)->addr) qh_drop(e, &e->qhs[i]);
   e->used_addr[X(d)->addr] = 0;
@@ -478,10 +488,13 @@ static int intr(struct dev * d, int addr, int len)
 }
 
 /* the interrupt endpoints' transfers: each that ended, told */
+static void iso_events(struct ehc * e);
+
 static void events(struct usb_hc * hc)
 {
   struct ehc * e = E(hc);
   int i;
+  iso_events(e);
   for (i = 0; i < NQH; i++) {
     struct eqh * h = &e->qhs[i];
     unsigned int t;
@@ -544,14 +557,291 @@ static int clear(struct dev * d, const unsigned char * ep, int burst)
   return control(d, 0x02, 1, 0, ep[2], 0, none) < 0 ? -1 : 0;
 }
 
+/* ---- isochronous streams (doc/decisions/usb.md, choice 4) ----
+
+   A high-speed endpoint's packets in isochronous transfer descriptors
+   (iTDs: EHCI 1.0's 3.3 and 4.7, with appendix B's high halves, as the
+   other structures), each a frame's: up to eight transactions, one a
+   microframe at most, each up to three of wMaxPacketSize (Mult: a
+   camera's 3 x 1024), the endpoint's bInterval apart (a packet every
+   2^n microframes; past a frame, an iTD every 2^(n-3) frames). Each iTD
+   is put at the head of its frame's entry in the frame list, before the
+   interrupt endpoints' queue heads, AHEAD_MS of them queued (a speaker's
+   OUT_AHEAD_MS), at least ISO_MARGIN frames ahead of the controller
+   (its isochronous scheduling threshold: one frame cached at most).
+
+   Nothing interrupts: events() looks at FRINDEX, and an iTD whose frame
+   is two behind it is done; each transaction with its error bits
+   (buffer, babble, transaction) or still active (its frame went by
+   before it was queued, or the schedule was stopped meanwhile) is a
+   packet lost, the others' bytes handed over; the iTD out of its frame,
+   then filled again further on. Queued too late (usbd held up longer than
+   the queue): the frames between are lost packets, "ran dry" in the
+   log, as on xHCI.
+
+   The bandwidth is the controller's to keep (EHCI checks none): the
+   streams' bytes a microframe at most ISO_BUDGET (USB 2's 80% of a
+   microframe for periodic transfers, less the interrupt endpoints'). A
+   full-speed device's packets (siTDs, through a hub's transaction
+   translator) are not here: such a device is not addressed on EHCI yet
+   (address()). OpenBSD's ehci.c (ISC) read for the layout and the order
+   of the steps; the code is ours. */
+
+#define MAXSTREAM  4
+#define NITD       128                 /* a stream's iTDs: 128 frames at most */
+#define ITD_BUF    (8 * ISO_MAX)       /* an iTD's buffer: 6 pages, 8 transactions of up to 3072 */
+#define AHEAD_MS   96
+#define OUT_AHEAD_MS 24
+#define ISO_MARGIN 4                   /* frames: the nearest an iTD is put before the controller */
+#define ISO_BUDGET 6000                /* bytes a microframe, all streams */
+#define FRINDEX    0x0C
+
+#define ITD_ACTIVE (1u << 31)
+#define ITD_ERRS   (7u << 28)          /* data buffer, babble, transaction */
+
+struct itd { volatile unsigned int next, ctl[8], buf[7], buf_hi[7]; unsigned int pad[9]; };   /* 128 */
+_Static_assert(sizeof(struct itd) == 128, "an iTD, 32-byte aligned");
+
+struct estream {
+  int used;
+  struct ehc * e;
+  struct stream * st;
+  int per, shift, step;                /* packets an iTD, 2^shift microframes apart; frames between iTDs */
+  int load;                            /* its bytes a microframe */
+  struct itd * itds;                   /* NITD, then their buffers (ITD_BUF each) */
+  unsigned long itds_bus;
+  unsigned char * buf;
+  unsigned long buf_bus;
+  long long frame[NITD];               /* a queued iTD's frame (counted as frames()) */
+  int tail, queued;                    /* the oldest queued, how many */
+  long long next;                      /* the next one's frame (0: none queued yet) */
+  int started, dry;
+};
+static struct estream estreams[MAXSTREAM];
+
+#define ES(ST) ((struct estream *)(ST)->x)
+#define ISO_PAGES ((NITD * (int)sizeof(struct itd) + NITD * ITD_BUF) / PAGE)
+
+/* the controller's frame now, counted from its start (FRINDEX's 14 bits
+   go round every 2048 ms: usbd away longer, the clock says how often
+   it went round; a clock that says more than a minute, or less than
+   nothing, is not believed: the first QEMU run took a clock's jump for
+   20 years of frames) */
+static long long frames(struct ehc * e)
+{
+  unsigned int fr = OP(e, FRINDEX) & 0x3FFF;
+  long t = now_us();
+  long long d, by;
+  if (!e->fr_t) { e->fr_abs = fr; e->fr_last = fr; e->fr_t = t ? t : 1; return e->fr_abs >> 3; }
+  d = (long long)((fr - e->fr_last) & 0x3FFF);
+  by = (long long)(t - e->fr_t) / 125;             /* (microframes, by the clock) */
+  if (by > d + 8192) {
+    mynos_log("usbd: EHCI: %lld ms since FRINDEX was read (%lld by it)%s\n", by / 8, d / 8,
+              by < 60 * 8000 ? "" : ": the clock not believed");
+    if (by < 60 * 8000) d += (by - d + 8192) / 16384 * 16384;
+  }
+  e->fr_abs += d; e->fr_last = fr; e->fr_t = t ? t : 1;
+  return e->fr_abs >> 3;
+}
+
+/* the iTD at a bus address, any stream's of this controller (or NULL) */
+static struct itd * itd_at(struct ehc * e, unsigned long bus)
+{
+  int i;
+  for (i = 0; i < MAXSTREAM; i++) {
+    struct estream * s = &estreams[i];
+    if (s->used && s->e == e && bus >= s->itds_bus && bus < s->itds_bus + NITD * sizeof(struct itd))
+      return &s->itds[(bus - s->itds_bus) / sizeof(struct itd)];
+  }
+  return NULL;
+}
+
+/* iTD k out of its frame's entry: the controller is past that frame, or
+   the iTD inactive (another stream's iTDs before it, then the queue heads) */
+static void itd_unlink(struct estream * s, int k)
+{
+  struct ehc * e = s->e;
+  unsigned long bus = s->itds_bus + (unsigned long)k * sizeof(struct itd);
+  volatile unsigned int * p = &e->frames[s->frame[k] & 1023];
+  int guard;
+  for (guard = 0; guard < 2 * MAXSTREAM + 2; guard++) {
+    unsigned int l = *p;
+    struct itd * y;
+    if ((l & LINK_T) || (l & 6)) break;           /* (the end, or the queue heads: not there) */
+    if ((l & ~0x1Fu) == bus) { *p = s->itds[k].next; return; }
+    if (!(y = itd_at(e, l & ~0x1Fu))) break;
+    p = &y->next;
+  }
+  mynos_log("usbd: EHCI: an iTD not found in its frame (%d)\n", (int)(s->frame[k] & 1023));
+}
+
+/* the iTDs done handed back: each packet's bytes, or lost; an OUT one's
+   sent or not */
+static void iso_reap(struct estream * s, long long now)
+{
+  struct stream * st = s->st;
+  while (s->queued > 0) {
+    int k = s->tail, n;
+    struct itd * t = &s->itds[k];
+    if (now < s->frame[k] + 2) break;
+    itd_unlink(s, k);
+    for (n = 0; n < s->per; n++) {
+      unsigned int c = t->ctl[n << s->shift];
+      int bad = (c & (ITD_ACTIVE | ITD_ERRS)) != 0, len = (int)((c >> 16) & 0xFFF);
+      if (st->out) usb_iso_sent(st, !bad);
+      else if (bad || len > st->max) usb_iso_lost(st);
+      else usb_iso_packet(st, s->buf + (size_t)k * ITD_BUF + (size_t)n * st->max, len);
+      t->ctl[n << s->shift] = 0;
+    }
+    s->tail = (s->tail + 1) % NITD;
+    s->queued--;
+  }
+}
+
+/* iTDs queued as far ahead as they should be */
+static void iso_fill(struct estream * s, long long now)
+{
+  struct stream * st = s->st;
+  struct ehc * e = s->e;
+  int want = ((st->out ? OUT_AHEAD_MS : AHEAD_MS) + s->step - 1) / s->step, n;
+  if (want < 2) want = 2;
+  if (want > NITD - 1) want = NITD - 1;
+  if (want * s->step > 512) want = 512 / s->step;
+  while (s->queued < want) {
+    int k = (s->tail + s->queued) % NITD;
+    struct itd * t = &s->itds[k];
+    unsigned char * b = s->buf + (size_t)k * ITD_BUF;
+    long long f = s->next;
+    unsigned int fi;
+    if (f < now + ISO_MARGIN) {                    /* (the first; or too late: the frames between lost) */
+      long long nf = now + ISO_MARGIN;
+      if (f) {
+        long long gone = (nf - f + s->step - 1) / s->step * s->per, i;
+        if (s->dry++ < 20) mynos_log("usbd: port %s: a stream ran dry (%d ms)\n", st->d->loc, (int)(nf - f));
+        for (i = 0; i < gone && i < (long long)want * s->per; i++)
+          if (st->out) usb_iso_sent(st, 0); else usb_iso_lost(st);
+      }
+      f = nf;
+    }
+    for (n = 0; n < 8; n++) t->ctl[n] = 0;
+    for (n = 0; n < s->per; n++) {
+      int off = n * st->max, len = st->max;
+      if (st->out && (len = st->shm ? usb_iso_next(st, b + off) : -1) < 0) len = 0;   /* (none: an empty one) */
+      t->ctl[n << s->shift] = ITD_ACTIVE | (unsigned int)len << 16 | (unsigned int)(off >> 12) << 12 |
+                              (unsigned int)(off & 0xFFF);
+    }
+    s->frame[k] = f;
+    s->next = f + s->step;
+    fi = (unsigned int)(f & 1023);
+    t->next = e->frames[fi];
+    barrier();
+    e->frames[fi] = (unsigned int)(s->itds_bus + (unsigned long)k * sizeof(struct itd));
+    s->queued++;
+  }
+}
+
+/* this controller's streams: those done handed back, more queued */
+static void iso_events(struct ehc * e)
+{
+  long long now = -1;
+  int i;
+  for (i = 0; i < MAXSTREAM; i++) {
+    struct estream * s = &estreams[i];
+    if (!s->used || s->e != e || !s->started) continue;
+    if (now < 0) now = frames(e);
+    iso_reap(s, now);
+    iso_fill(s, now);
+  }
+}
+
 static int iso_open(struct stream * st, const unsigned char * ep, const char ** why)
 {
-  (void)st; (void)ep;
-  *why = "not yet on EHCI";
-  return -1;
+  struct dev * d = st->d;
+  struct ehc * e = E(d->hc);
+  struct estream * s;
+  int i, k, mps = ep[4] | (ep[5] & 7) << 8, mult = 1 + (ep[5] >> 3 & 3), load = 0;
+  if (!X(d)) { *why = "the device went"; return -1; }
+  if (d->speed != 3) { *why = "a full-speed stream: not yet on EHCI (split transactions)"; return -1; }
+  if (mps < 1 || mps > 1024 || mult > 3) { *why = "packets too large"; return -1; }
+  for (i = 0; i < MAXSTREAM; i++) if (estreams[i].used && estreams[i].e == e) load += estreams[i].load;
+  if (load + st->max > ISO_BUDGET) {
+    mynos_log("usbd: port %s: %d bytes a microframe asked, %d of %d in use\n", d->loc, st->max, load, ISO_BUDGET);
+    *why = "not enough bandwidth left on the controller";
+    return -1;
+  }
+  for (i = 0; i < MAXSTREAM && estreams[i].used; i++) ;
+  if (i == MAXSTREAM) { *why = "too many streams"; return -1; }
+  s = &estreams[i];
+  if (!s->itds) {                                  /* (kept for the next stream once made) */
+    unsigned long bus;
+    unsigned char * m = mynos_dmaAlloc(ISO_PAGES, &bus);
+    if (!m || bus + (unsigned long)ISO_PAGES * PAGE > 0xFFFFFFFFul) { *why = "no DMA memory under 4 GB"; return -1; }
+    s->itds = (struct itd *)m; s->itds_bus = bus;
+    s->buf = m + NITD * sizeof(struct itd); s->buf_bus = bus + NITD * sizeof(struct itd);
+  }
+  s->e = e;
+  s->st = st;
+  s->shift = st->interval < 3 ? st->interval : 3;
+  s->per = 8 >> s->shift;
+  s->step = st->interval > 3 ? 1 << (st->interval - 3) : 1;
+  s->load = st->max;
+  s->tail = s->queued = 0;
+  s->next = 0;
+  s->started = s->dry = 0;
+  memset(s->itds, 0, NITD * sizeof(struct itd));
+  for (k = 0; k < NITD; k++) {                     /* (the endpoint's, the pages: never change) */
+    struct itd * t = &s->itds[k];
+    unsigned long b = s->buf_bus + (unsigned long)k * ITD_BUF;
+    int p;
+    t->next = LINK_T;
+    for (p = 0; p < 7; p++) t->buf[p] = (unsigned int)(b + (unsigned long)p * PAGE);
+    t->buf[0] |= (unsigned int)X(d)->addr | (unsigned int)(ep[2] & 0xF) << 8;
+    t->buf[1] |= (ep[2] & 0x80 ? 1u << 11 : 0) | (unsigned int)mps;
+    t->buf[2] |= (unsigned int)mult;
+  }
+  s->used = 1;
+  st->x = s;
+  mynos_log("usbd: port %s: isochronous %s %02x on EHCI: %d x %d bytes, every %d microframes\n", d->loc,
+            st->out ? "OUT" : "IN", ep[2], mult, mps, 1 << st->interval);
+  return 0;
 }
-static void iso_start(struct stream * st) { (void)st; }
-static void iso_close(struct stream * st, int gone) { (void)st; (void)gone; }
+
+/* a device's streams closed (unplugged: usbd ends them before, this in case) */
+static void iso_drop_all(struct dev * d)
+{
+  int i;
+  for (i = 0; i < MAXSTREAM; i++)
+    if (estreams[i].used && estreams[i].st->d == d) iso_close(estreams[i].st, 1);
+}
+
+static void iso_start(struct stream * st)
+{
+  struct estream * s = ES(st);
+  if (!s || s->started) return;
+  s->started = 1;
+  iso_fill(s, frames(s->e));
+}
+
+/* its iTDs inactive, out of the frame list (the controller may be in
+   one's frame now: it goes on to the next one through it, and the iTD is
+   used again only ISO_MARGIN frames on, at the earliest) */
+static void iso_close(struct stream * st, int gone)
+{
+  struct estream * s = ES(st);
+  (void)gone;
+  if (!s) return;
+  while (s->queued > 0) {
+    int k = s->tail, n;
+    for (n = 0; n < 8; n++) s->itds[k].ctl[n] &= ~ITD_ACTIVE;
+    itd_unlink(s, k);
+    s->tail = (s->tail + 1) % NITD;
+    s->queued--;
+  }
+  if (s->dry) mynos_log("usbd: port %s: the stream ran dry %d times\n", st->d->loc, s->dry);
+  s->used = 0;
+  st->x = NULL;
+  mynos_sleep(2000);                               /* (the controller past the frame it was in) */
+}
 
 /* ---- the root ports ---- */
 
