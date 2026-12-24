@@ -16,7 +16,10 @@
    Clips: dragged by their header (in time, to another track), trimmed by
    their edges, faded by the handles at their header's ends; a header
    clicked chooses the clip: N normalizes it (-1 dBFS), . and , its gain,
-   Delete removes it. R renders the selection (or all). *)
+   Delete removes it. R renders the selection (or all).
+   Regions: a click chooses one, a double click renames it, the right
+   button its menu (rename, play, export it, delete). M adds a marker;
+   PgUp and PgDn go to the mark before and after. *)
 
 open Edit
 
@@ -86,6 +89,8 @@ type st = {
   mutable drag : (drag * int * int) option;                (* the drag going on, where it began *)
   mutable presses : int;                                   (* the button's presses seen *)
   mutable sel_clip : int option;                           (* the clip chosen (its header clicked) *)
+  mutable renaming : (int * string) option;                (* a region being renamed: its text *)
+  mutable region_menu : int option;                        (* the region whose menu is open *)
 }
 
 (* the splash: Euterpe with her double flute, red-figure (the owner's
@@ -330,6 +335,8 @@ let draw_mixer ui st =
 
 (* ---- the ruler and the regions ---- *)
 
+let edit st f = st.hist <- apply st.hist (f (project st))
+
 let draw_ruler ui st =
   let g = ui.Gui.g and w = Gui.width ui and y = timeline_y () in
   let p = project st in
@@ -362,10 +369,46 @@ let draw_ruler ui st =
       let x0 = max header_w (x_of st r.rstart) and x1 = min w (x_of st r.rend) in
       if x1 > x0 then begin
         let c = c_region.(i mod Array.length c_region) in
+        let chosen = st.sel = Some (r.rstart, r.rend) in
         Gfx.fill g x0 (ry + 2) (x1 - x0) (regions_h - 4) c;
-        Gfx.with_clip x0 ry (x1 - x0) regions_h (fun () -> text ~bold:true g (x0 + 5) (ry + 3) r.rname)
+        if chosen then Gfx.rect g x0 (ry + 1) (x1 - x0) (regions_h - 2) c_text;
+        (match st.renaming with
+         | Some (rid, t) when rid = r.rid ->
+           let t' = Gui.text_field ui 50 (x0 + 2) (ry + 2) (max 120 (x1 - x0 - 4)) t in
+           st.renaming <- Some (rid, t');
+           if List.mem "\r" ui.keys || List.mem "\n" ui.keys then begin
+             if String.trim t' <> "" then edit st (fun p -> rename_region p rid (String.trim t'));
+             st.renaming <- None
+           end else if List.mem "\027" ui.keys then st.renaming <- None
+         | _ ->
+           Gfx.with_clip x0 ry (x1 - x0) regions_h (fun () -> text ~bold:true g (x0 + 5) (ry + 3) r.rname);
+           (* a click chooses it (its range on every track), a double
+              click renames it, the right button opens its menu *)
+           if Gui.right_clicked ui x0 ry (x1 - x0) regions_h then begin
+             st.region_menu <- Some r.rid;
+             Gui.open_menu ui 3 [ "Rename"; "Play"; "Export this region"; "-"; "Delete" ]
+           end else if ui.clicked && Gui.hovered ui x0 ry (x1 - x0) regions_h && st.renaming = None then begin
+             if ui.clicks >= 2 then (st.renaming <- Some (r.rid, r.rname); ui.field <- 50)   (* (the keys its field's) *)
+             else begin
+               st.sel <- Some (r.rstart, r.rend);
+               st.sel_tracks <- List.map (fun t -> t.tid) p.tracks;
+               st.playhead <- r.rstart
+             end
+           end)
       end)
-    p.regions
+    p.regions;
+  (* the markers: flags on the ruler, a line down the tracks *)
+  List.iter (fun m ->
+      let x = x_of st m.mat in
+      if x >= header_w && x < w then begin
+        Gfx.fill g x y 1 ruler_h c_play;
+        Gfx.fill g x y 7 7 c_play;
+        let tw = Gfx.cells m.mname * Gfx.char_w + 6 in
+        Gfx.with_clip x y (min (tw + 9) (w - x)) ruler_h (fun () ->
+            Gfx.fill g (x + 7) (y + 1) tw (ruler_h - 3) c_bg;
+            text ~c:c_play g (x + 10) (y + 3) m.mname)
+      end)
+    p.markers
 
 (* ---- the tracks ---- *)
 let draw_waveform g st (src : source) (c : clip) x0 x1 top h selected_cols =
@@ -647,8 +690,6 @@ let sel_or_all st =
   let tids = if st.sel_tracks <> [] then st.sel_tracks else List.map (fun t -> t.tid) p.tracks in
   (tids, st.sel)
 
-let edit st f = st.hist <- apply st.hist (f (project st))
-
 let cut st ~copy_only =
   match sel_or_all st with
   | tids, Some (a, b) ->
@@ -766,11 +807,28 @@ let export_regions st =
           rs;
         st.status <- Printf.sprintf "%d regions exported to /home/user" (List.length rs))
 
+(* ---- markers: added at the playhead; the playhead to the mark before or
+   after (markers, regions' ends, the start, the end) ---- *)
+let add_marker_here st =
+  edit st (fun p -> fst (add_marker p ~name:(Printf.sprintf "Marker %d" (List.length p.markers + 1)) st.playhead))
+
+let jump st dir =
+  let p = project st in
+  let marks = List.sort_uniq compare
+      (0 :: length p :: List.map (fun m -> m.mat) p.markers @ List.concat_map (fun r -> [ r.rstart; r.rend ]) p.regions) in
+  let target =
+    if dir < 0 then List.fold_left (fun acc m -> if m < st.playhead - p.rate / 10 then Some m else acc) None marks
+    else List.find_opt (fun m -> m > st.playhead) marks in
+  match target with
+  | Some f -> if Play.playing st.player then (stop_play st; st.playhead <- f; toggle_play st) else st.playhead <- f
+  | None -> ()
+
 (* ---- the window ---- *)
 let menus = [ ("File", [ "Open audio..."; "Render selection"; "Export regions"; "Quit" ]);
               ("Edit", [ "Undo  Ctrl+Z"; "Redo  Ctrl+Y"; "Cut  Ctrl+X"; "Copy  Ctrl+C"; "Paste  Ctrl+V"; "Delete"; "Split at playhead  S";
                          "Normalize clip  N"; "Clip gain +1 dB  ."; "Clip gain -1 dB  ,"; "Remove clip" ]);
-              ("Regions", [ "Find songs"; "Region from selection"; "Clear regions" ]);
+              ("Regions", [ "Find songs  F"; "Region from selection"; "Clear regions"; "-"; "Add marker  M"; "Remove markers";
+                            "Previous mark  PgUp"; "Next mark  PgDn" ]);
               ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  [" ]) ]
 
 let fit ui st =
@@ -785,7 +843,7 @@ let () =
              clipboard = None; lock = Mutex.create (); imported = []; importing = []; job = None;
              strip_levels = Hashtbl.create 16;
              splash = Option.map (fun i -> (i, Unix.gettimeofday () +. 3.5)) (load_splash ());
-             drag = None; presses = 0; sel_clip = None } in
+             drag = None; presses = 0; sel_clip = None; renaming = None; region_menu = None } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a <> "--demo" then open_file st a) args;
   let fitted = ref (args = [] || args = [ "--demo" ]) in
@@ -816,7 +874,7 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) then
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && st.renaming = None then
         List.iter (function
             | " " -> toggle_play st
             | "\026" -> st.hist <- undo st.hist
@@ -827,6 +885,9 @@ let () =
             | "\027[3~" | "\127" | "\b" -> if st.sel = None && st.sel_clip <> None then remove_chosen st else delete_sel st
             | "n" | "N" -> normalize_clip st
             | "r" | "R" -> render_selection st
+            | "m" | "M" -> add_marker_here st
+            | "\027[5~" -> jump st (-1)
+            | "\027[6~" -> jump st 1
             | "." | ">" -> clip_gain st 1.
             | "," | "<" -> clip_gain st (-1.)
             | "s" | "S" -> split_here st
@@ -856,6 +917,23 @@ let () =
       (match Gui.file_picker ui 2 with
        | Some (Gui.Picked path) -> open_file st path
        | _ -> ());
+      (match Gui.menu ui 3, st.region_menu with
+       | Some i, Some rid ->
+         (match List.find_opt (fun r -> r.rid = rid) (project st).regions with
+          | None -> ()
+          | Some r ->
+            (match i with
+             | 0 -> st.renaming <- Some (r.rid, r.rname); ui.field <- 50
+             | 1 -> stop_play st; st.sel <- Some (r.rstart, r.rend); st.playhead <- r.rstart; toggle_play st
+             | 2 ->
+               let name = Printf.sprintf "/home/user/%s.wav" (safe_name r.rname) in
+               start_job st ("Exporting " ^ r.rname) (fun prog ->
+                   render_file st ~name r.rstart r.rend (fun f -> prog := f);
+                   st.status <- "Exported " ^ name)
+             | 4 -> edit st (fun p -> remove_region p r.rid)
+             | _ -> ()));
+         st.region_menu <- None
+       | _ -> ());
       (match Gui.menu_bar ui 1 menus with
        | Some (0, 0) -> Gui.open_file_picker ~title:"Open audio" ~dir:"/home/user" ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".wav") 2
        | Some (0, 1) -> render_selection st
@@ -878,6 +956,10 @@ let () =
           | Some (a, b) -> edit st (fun p -> fst (add_region p ~name:(Printf.sprintf "Region %d" (List.length p.regions + 1)) a b))
           | None -> st.status <- "Select a range first")
        | Some (2, 2) -> edit st (fun p -> { p with regions = [] })
+       | Some (2, 4) -> add_marker_here st
+       | Some (2, 5) -> edit st (fun p -> { p with markers = [] })
+       | Some (2, 6) -> jump st (-1)
+       | Some (2, 7) -> jump st 1
        | Some (3, 0) -> zoom_by st 0.5 st.playhead
        | Some (3, 1) -> zoom_by st 2. st.playhead
        | Some (3, 2) -> fit ui st
