@@ -59,7 +59,9 @@ let guard (type a) caller ~service (r : a Fs.request) =
   | Fs.Open (name, flags) -> check caller ~service name ~write:(flags land changes <> 0)
   | Fs.List name -> check caller ~service name ~write:false
   | Fs.Remove name | Fs.Mkdir name | Fs.Rmdir name -> check caller ~service name ~write:true
-  | Fs.Rename (a, b) -> check caller ~service a ~write:true; check caller ~service b ~write:true
+  | Fs.Rename (a, b) | Fs.Link (a, b) -> check caller ~service a ~write:true; check caller ~service b ~write:true
+  | Fs.Stat (name, _) | Fs.Readlink name -> check caller ~service name ~write:false
+  | Fs.Set ((-1, name, _), _) | Fs.Symlink (_, name) -> check caller ~service name ~write:true
   | _ -> ()
 
 let child_of pid parent =

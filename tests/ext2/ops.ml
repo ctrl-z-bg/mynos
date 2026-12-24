@@ -258,5 +258,11 @@ let () =
      let how = Mynos.wait (Mynos.spawn "posix" [| "posix"; !top |]) in
      Mynos.sleep 4.;
      say "ops: tests/posix there, 0 operations of ours: %s" (if how = Mynos.Exited 0 then "ok" else "FAIL")
-   | _ -> say "ops: FAIL no such plan");
+   | [ "links"; d; dev ] ->                       (* links.c there, then on /tmp *)
+    driver d dev;
+    ignore (start dev);
+    let how = Mynos.wait (Mynos.spawn "links" [| "links"; !top; "/tmp" |]) in
+    Mynos.sleep 4.;
+    say "ops: links there, 0 operations of ours: %s" (if how = Mynos.Exited 0 then "ok" else "FAIL")
+  | _ -> say "ops: FAIL no such plan");
   say "ops: ended"

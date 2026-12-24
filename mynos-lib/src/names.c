@@ -124,25 +124,52 @@ int fstatvfs(int fd, struct statvfs * v) { return space(NULL, fd, v); }
 int statfs(const char * path, struct statfs * s) { struct statvfs v; return as_statfs(space(path, -1, &v), &v, s); }
 int fstatfs(int fd, struct statfs * s) { struct statvfs v; return as_statfs(space(NULL, fd, &v), &v, s); }
 
-/* ---- what a file has not ---- */
+/* ---- permissions, owners, dates: kept where the file is kept by a service
+   that has room for them (ext2, tmpfs; FAT some). They stop nobody. To a
+   service that has none the call is made well and does nothing ---- */
 
 static int there(const char * path) { struct stat st; return stat(path, &st); }
 static int opened(int fd) { return fcntl(fd, F_GETFL) < 0 ? -1 : 0; }
 
-mode_t umask(mode_t m)
+int __mynos_set(int fd, const char * path, int follow, long mode, long uid, long gid, double at, double mt);   /* fileio.c */
+
+static int set(int fd, const char * path, int follow, long mode, long uid, long gid, double at, double mt)
 {
-  static mode_t mask = 022;               /* (kept, for who asks; no use of it) */
-  return __atomic_exchange_n(&mask, m & 0777, __ATOMIC_RELAXED);
+  if (__mynos_set(fd, path, follow, mode, uid, gid, at, mt) == 0) return 0;
+  return errno != ENOSYS ? -1 : path ? there(path) : opened(fd);
 }
 
-int chmod(const char * path, mode_t m) { (void)m; return there(path); }
-int fchmod(int fd, mode_t m) { (void)m; return opened(fd); }
-int chown(const char * path, uid_t u, gid_t g) { (void)u; (void)g; return there(path); }
-int lchown(const char * path, uid_t u, gid_t g) { (void)u; (void)g; return there(path); }
-int fchown(int fd, uid_t u, gid_t g) { (void)u; (void)g; return opened(fd); }
-int futimens(int fd, const struct timespec t[2]) { (void)t; return opened(fd); }
-int utimes(const char * path, const struct timeval t[2]) { (void)t; return there(path); }
-int utime(const char * path, const struct utimbuf * t) { (void)t; return there(path); }
+mode_t __mynos_umask = 022;
+
+mode_t umask(mode_t m) { return __atomic_exchange_n(&__mynos_umask, m & 0777, __ATOMIC_RELAXED); }
+
+/* (-1, no change, is -1 here too: uid_t's is 2^32 - 1) */
+static long id(unsigned int i) { return i == (unsigned int)-1 ? -1 : (long)i; }
+
+int chmod(const char * path, mode_t m) { return set(-1, path, 1, m & 07777, -1, -1, -1, -1); }
+int fchmod(int fd, mode_t m) { return set(fd, NULL, 1, m & 07777, -1, -1, -1, -1); }
+int chown(const char * path, uid_t u, gid_t g) { return set(-1, path, 1, -1, id(u), id(g), -1, -1); }
+int lchown(const char * path, uid_t u, gid_t g) { return set(-1, path, 0, -1, id(u), id(g), -1, -1); }
+int fchown(int fd, uid_t u, gid_t g) { return set(fd, NULL, 1, -1, id(u), id(g), -1, -1); }
+
+static double date(const struct timespec * t)
+{
+  return t->tv_nsec == UTIME_NOW ? -2 : t->tv_nsec == UTIME_OMIT ? -1 : (double)t->tv_sec;
+}
+int futimens(int fd, const struct timespec t[2])
+{
+  return set(fd, NULL, 1, -1, -1, -1, t ? date(&t[0]) : -2, t ? date(&t[1]) : -2);
+}
+int utimes(const char * path, const struct timeval t[2])
+{
+  return set(-1, path, 1, -1, -1, -1, t ? (double)t[0].tv_sec : -2, t ? (double)t[1].tv_sec : -2);
+}
+int utime(const char * path, const struct utimbuf * t)
+{
+  return set(-1, path, 1, -1, -1, -1, t ? (double)t->actime : -2, t ? (double)t->modtime : -2);
+}
+
+ssize_t __mynos_readlink(const char * path, char * buf, size_t n);                  /* fileio.c */
 
 ssize_t readlink(const char * restrict path, char * restrict buf, size_t n)
 {
@@ -155,14 +182,8 @@ ssize_t readlink(const char * restrict path, char * restrict buf, size_t n)
     memcpy(buf, exe, len);
     return len;
   }
-  (void)buf; (void)n;
-  if (there(path) < 0) return -1;
-  errno = EINVAL;                         /* (not a link: realpath goes on) */
-  return -1;
+  return __mynos_readlink(path, buf, n);
 }
-
-int symlink(const char * to, const char * path) { (void)to; (void)path; errno = EPERM; return -1; }
-int link(const char * from, const char * to) { (void)from; (void)to; errno = EPERM; return -1; }
 
 /* ---- from a directory: the current one's, one that is open, or a whole
    path ---- */
@@ -198,7 +219,8 @@ int fstatat(int dir, const char * restrict path, struct stat * restrict st, int 
   char buf[PATH_MAX];
   const char * p;
   if (!path[0] && (flags & AT_EMPTY_PATH)) return fstat(dir, st);
-  return (p = from(dir, path, buf)) ? stat(p, st) : -1;
+  if (!(p = from(dir, path, buf))) return -1;
+  return flags & AT_SYMLINK_NOFOLLOW ? lstat(p, st) : stat(p, st);
 }
 
 int unlinkat(int dir, const char * path, int flags)
@@ -236,16 +258,17 @@ int fchmodat(int dir, const char * path, mode_t m, int flags)
 int fchownat(int dir, const char * path, uid_t u, gid_t g, int flags)
 {
   char buf[PATH_MAX];
-  (void)flags;
-  return (path = from(dir, path, buf)) ? chown(path, u, g) : -1;
+  if (!path[0] && (flags & AT_EMPTY_PATH)) return fchown(dir, u, g);
+  if (!(path = from(dir, path, buf))) return -1;
+  return flags & AT_SYMLINK_NOFOLLOW ? lchown(path, u, g) : chown(path, u, g);
 }
 
 int utimensat(int dir, const char * path, const struct timespec t[2], int flags)
 {
   char buf[PATH_MAX];
-  (void)t; (void)flags;
-  if (!path) return opened(dir);
-  return (path = from(dir, path, buf)) ? there(path) : -1;
+  if (!path) return futimens(dir, t);
+  if (!(path = from(dir, path, buf))) return -1;
+  return set(-1, path, !(flags & AT_SYMLINK_NOFOLLOW), -1, -1, -1, t ? date(&t[0]) : -2, t ? date(&t[1]) : -2);
 }
 
 ssize_t readlinkat(int dir, const char * restrict path, char * restrict buf, size_t n)
@@ -253,4 +276,17 @@ ssize_t readlinkat(int dir, const char * restrict path, char * restrict buf, siz
   char whole[PATH_MAX];
   const char * p = from(dir, path, whole);
   return p ? readlink(p, buf, n) : -1;
+}
+
+int symlinkat(const char * text, int dir, const char * path)
+{
+  char buf[PATH_MAX];
+  return (path = from(dir, path, buf)) ? symlink(text, path) : -1;
+}
+
+int linkat(int a, const char * old, int b, const char * new, int flags)
+{
+  char one[PATH_MAX], two[PATH_MAX];
+  (void)flags;
+  return (old = from(a, old, one)) && (new = from(b, new, two)) ? link(old, new) : -1;
 }
