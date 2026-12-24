@@ -291,9 +291,16 @@ let power_service () =
       ignore (Domain.spawn (fun () ->
           Mynos.sleep 0.2;
           (* the disk's cache, written before the power goes *)
-          List.iter (fun service ->
-              try Block.flush (Block.connect ~service ()) with _ -> ())
-            [ "ata0"; "vblk0" ];
+          (* (40 s at most: a disk that does not answer does not keep the
+             machine on; mynos-mii0) *)
+          let written = Atomic.make false in
+          ignore (Domain.spawn (fun () ->
+              List.iter (fun service ->
+                  try Block.flush (Block.connect ~service ()) with _ -> ())
+                [ "ata0"; "vblk0" ];
+              Atomic.set written true));
+          let rec wait n = Atomic.get written || (n > 0 && (Mynos.sleep 0.05; wait (n - 1))) in
+          if not (wait 800) then log "the disk did not write its cache: going on";
           act ()));
       match r with Power.Shutdown -> () | Power.Reboot -> () }
 

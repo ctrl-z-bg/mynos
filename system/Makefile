@@ -141,7 +141,7 @@ FILES = $(SBIN) $(BIN) $(LIB) $(LOADER) $(SHARE) $(FONTS)
 
 # (/etc/fstab: a file in a folder, NAME=FILE: mynos-ewyy.1; each file in
 # its folder the same way: mynos-ewyy.9)
-ramdisk.dsk: $(FILES) fstab profiles/task
+ramdisk.dsk: $(FILES) fstab profiles/task profiles/task-offline
 	../services/fs/memrofs/tool/createDisk \
 	  $(foreach f,$(SBIN),sbin/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \
@@ -149,7 +149,7 @@ ramdisk.dsk: $(FILES) fstab profiles/task
 	  $(foreach f,$(LOADER),lib/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(SHARE),share/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(FONTS),share/fonts/$(notdir $(f))=$(f)) \
-	  etc/fstab=fstab etc/profiles/task=profiles/task >/dev/null
+	  etc/fstab=fstab etc/profiles/task=profiles/task etc/profiles/task-offline=profiles/task-offline >/dev/null
 
 # the disk of the demo, mounted at /mnt/disk0 (its folders: /etc, /home,
 # /var, /usr/local; tools/disk-folders.sh): made once, and kept (it holds

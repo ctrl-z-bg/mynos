@@ -257,6 +257,8 @@ with `allocPortP`). Protocol **registry/1**
 | 1 | `lookup` | `name:S` | `I`: the name's port | yes |
 | 2 | `list` | `U` | `L<(name:S,port:I,owner:I)>` | yes |
 | 3 | `keep` | `name:S` | `U`: only the caller's children register it from now on | |
+| 4 | `unregister` | `name:S` | `U`: the caller's name given back | |
+| 5 | `allow` | `(ns:I,names:L<S>)` | `U`: the services a confined namespace may look up (`mountd`'s, with `MYNOS_PRIV_NS`) | |
 
 `keep` is for a process with the `io` privilege: `init` keeps the names of
 the services that a package may provide (`js`), so that no other program
@@ -276,6 +278,15 @@ of remote IPC, `classroom-pi-12/fatfs`).
   The 2004 version started a thread per request, whose stacks leaked.
 - *It is in its own table*, as `registry`, to be described like any
   service.
+
+*Fences* (mynos-belk, `doc/decisions/fence-services.md`). A confined
+process finds and lists only the names `allow` gave its namespace, and
+those of its own; for the others the answer is `not_found`, and a line in
+the log. With the answer the registry *grants* the service
+(`MYNOS_NS_GRANT`): the kernel lets a confined process connect only to
+the ports granted to its namespace, to those without a name of the same
+processes (a stream of soundd's), to the processes of its namespace and to
+the registry; any other port, looked up or guessed, is `invalid`.
 
 *Names per namespace* (mynos-ewyy.1, E.19). The registry records the
 namespace of the process that registers a name (the kernel says it:
@@ -431,6 +442,11 @@ sectors are all the files, also those that the file services do not show to a
 confined program (7.10), which is answered `denied`. In OCaml `Block.serve`
 sees to it, in C `mynos_fromSystem(channel)`.
 
+A request that the drive refuses, or does not finish in 30 seconds, is asked
+again twice, after a reset of the drive; then it fails (`I/O error`, and a
+line in the log). The wait is by the clock: under QEMU the drive is a file of
+the host's, and a busy host keeps a write for many seconds.
+
 The disk is the master of the primary channel (ports `0x1F0`–`0x1F7`,
 `0x3F6`), addressed with 28-bit LBA, in PIO mode. The driver turns the
 controller's interrupts off and polls the status register: in PIO it
@@ -506,6 +522,11 @@ must know (ext4's extents, a journal to replay), is refused, and the log
 says which. It is mounted read only if the feature matters to a writer
 only. A number on the disk that makes no sense fails the request that met it
 (`invalid`, and a line in the log), not the service.
+
+**A disk that fails** a write, or a read in the middle of a change: the
+request is answered `io` (`EIO`), and from then on nothing is written, `EROFS`;
+files are still read. The disk is as a machine that stopped there would leave
+it, and is checked at the next start.
 
 **A disk that was not left clean** (the power went while it was written) is
 checked by `ext2fs` before it is mounted, and put right if what is wrong is
@@ -1197,7 +1218,8 @@ Where a path lives (mynos-ewyy.1, doc/decisions/filesystem.md):
   `/mnt/usb0`). A mount read-only is enforced by libmynos (`EROFS`).
 - *One request at a time*, as the registry's. If `mountd` ends, `init`
   starts it again and it reads `/etc/fstab` again: the namespaces of
-  their own are lost (their processes get the system's table).
+  their own are lost (their processes get the system's table; the
+  confined ones, nothing).
 
 | 6 | `confine` | `(profile:S,vars:L<(name:S,value:S)>)` | `I`: the caller confined | |
 | 7 | `view` | `(pid:I,service:S)` | `(confined:B,L<(root:S,ro:B,hidden:B)>)` | yes |
@@ -1209,6 +1231,14 @@ Where a path lives (mynos-ewyy.1, doc/decisions/filesystem.md):
   hide stays. tmpfs, fatfs and sshfs check each request that names a
   file against `view` (module `Fsguard`), cached by the namespace's
   generation (`MYNOS_NS_GENERATION ns 1`).
+- *Their services* (mynos-belk): `service NAME...` in the profile, besides
+  those mounted; `mountd` tells the registry (`allow`, E.5) and
+  puts the process in the fence (`MYNOS_NS_CONFINE`), which is for good and
+  its children's too: the kernel refuses the other ports, a signal to who is
+  outside, and the recorder. `$CONSOLE` is the console of who makes the
+  fence, `$SERVICES` what `/etc/fences` adds. A fence made inside a fence
+  has nothing the first has not. If `mountd` ends, the confined processes
+  have no table and no file, not the system's.
 
 The commands `mount`, `umount`, `bind`, `ns` (`ns -p`) and `df` speak it
 (7.10, `mounts/mount_main.ml`). Each change of a table is a mark of the

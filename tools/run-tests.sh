@@ -188,6 +188,14 @@ with open(sys.argv[1], "wb") as f:
 import sys
 d = open(sys.argv[1], "rb").read()
 print(d[1000 * 512:1000 * 512 + 16].decode("latin-1"))' "$tmp/disk.img")
+    # and on a disk whose sector 1000 cannot be written: the program is told
+    # (ata took a refused write for done, mynos-mii0; AArch64: vblkd)
+    printf '[inject-error]\nevent = "write_aio"\nerrno = "5"\nonce = "off"\nsector = "1000"\n' > "$tmp/bad-sector"
+    BLKDEBUG=$tmp/bad-sector DISK=$tmp/disk.img MEM=64 timeout "${WAIT:-10}" tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        tests/storage/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/log9b" || true
+    if grep -aq 'exception.*Block: [a-z0-9]*: ' "$tmp/log9b"; then echo "storage: a write refused: told" >> "$part"; fi
 fi
 }
 
@@ -237,11 +245,11 @@ if [ -f tests/ext2/init.byte ]; then
     if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
-        for p in "1k disk posix fence" "2k refuse stick cuts2 links check0" "4k broken0 write1 programs"; do
+        for p in "1k disk posix fence held1" "2k refuse stick cuts2 links check0 refused1 unread" "4k broken0 write1 programs refused2"; do
             ( for i in $p; do OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true; done ) &
         done
         wait
-        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs check0; do cat "$tmp/ext2-$i" >> "$part"; done
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs check0 held1 refused1 refused2 unread; do cat "$tmp/ext2-$i" >> "$part"; done
     fi
 fi
 }
@@ -1925,7 +1933,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
         "$w/ipc/big.bin"
     cp tests/fat/fat16.img "$idisk"
-    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fsmap.byte tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
+    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fsmap.byte tests/mounts/fencetry tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
     NET=1 DISK=$idisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -2039,8 +2047,22 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # FAT does not tell capitals: another way to write the same names is no
     # way round (mynos-5nvd); nor is the folder above under another name
     # nor is what is under the files: the disk's sectors (mynos-bn4n)
+    # (not there at all; and named in /etc/fences, its driver still refuses)
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte sectors'
+    ck 'echo "task ata0 vblk0" > /etc/fences; ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte sectors; rm /etc/fences'
     ck '/home/user/proj/fsdirect.byte sectors'
+    # which services are there, by their names and by their ports' numbers
+    # (fence-services.md, mynos-belk)
+    ck '/home/user/proj/fencetry list /home/user/proj/services'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fencetry try /home/user/proj/services'
+    ck 'ns -p task-offline PROJECT=/home/user/proj /home/user/proj/fencetry offline /home/user/proj/services'
+    # one more, that the owner adds
+    ck 'echo "task-offline clipboard # mine" > /etc/fences'
+    ck 'ns -p task-offline PROJECT=/home/user/proj /home/user/proj/fencetry added /home/user/proj/services; rm /etc/fences'
+    # and a fence in a fence is no wider: the whole /tmp, the network
+    ck 'echo out > /tmp/outside; mkdir /tmp/t1; ns -p task-offline PROJECT=/home/user/proj TASK=t1 ns -p task PROJECT=/home/user/proj cat /tmp/outside; echo wider-$?'
+    ck 'ns -p task-offline PROJECT=/home/user/proj ns -p task PROJECT=/home/user/proj /home/user/proj/fencetry nested /home/user/proj/services'
+    ck 'log | grep "clipboard: not for namespace" | head -n 1'
     ck 'cat /etc/SECRETS/x; echo upper-$?'
     ck '/home/user/proj/fsdirect.byte fatfs ETC/Secrets/x'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/SECRETS/x'
@@ -2093,7 +2115,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
-    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|upper-[0-9]+|approvalsd: 4: an answer refused.*|self-[0-9]+$|own-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0 +-  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|upper-[0-9]+|wider-[0-9]+|fence: .*|registry: .*|approvalsd: 4: an answer refused.*|self-[0-9]+$|own-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0 +-  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
@@ -3386,9 +3408,9 @@ bad() {
 expect() {
     if grep -aqF -- "$1" "$log"; then
         printf 'ok    %s\n' "$1"
-        # its lane ran and has it not: its `of` names the wrong one
+        # (said by another lane, and its own ran)
         if [ -f "$tmp/part-$of" ] && ! grep -aqF -- "$1" "$tmp/part-$of"; then
-            echo "note  not in lane $of's log: which lane's is it? (of, in run-tests.sh)"
+            echo "note  found, but not in lane $of's log: that lane broke off, or its \`of\` is wrong"
         fi
     else
         bad "$1"
@@ -3501,6 +3523,14 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     expect "ext2: a disk not left clean checked, and written: ok"      # ext2fs's own check (mynos-8byl.4)
     expect "ext2: one with a block of two files read, and not written: ok"
     expect "ext2: written on a disk put right at the start: ok"
+    # a host slow to write, a sector that cannot be written (mynos-mii0)
+    expect "ext2: held: a write was: ok"
+    expect "ext2: held, e2fsck finds nothing wrong: ok"
+    if grep -a '^ext2: held: .* operations, .*: ok' "$log" > /dev/null; then echo "ok    ext2: held: the driver waited"; else bad "ext2: held: the driver waited"; fi
+    expect "ext2: a folder that cannot be read is an error, not empty: ok"
+    for i in "the program is told" "nothing more written" "put right by our check"; do
+        if [ "$(grep -ac "^ext2: refused: $i: ok" "$log")" = 2 ]; then echo "ok    ext2: refused: $i, twice"; else bad "ext2: refused: $i, twice"; fi
+    done
     expect "ext2: cuts: every disk repaired by ext2fs's own check, nothing lost: ok"
     if [ "$(grep -ac '^ext2: check: 400 disks broken at random: .*: ok' "$log")" = 4 ]; then echo "ok    ext2: check: 1600 disks broken at random refused untouched, or repaired"
     else bad "ext2: check: 1600 disks broken at random refused untouched, or repaired"; fi
@@ -3535,6 +3565,7 @@ if [ -f tests/storage/ramdisk.dsk ]; then
     else of a; expect "vblkd: virtio disk, 2048 sectors"; fi
     of a
     expect "storage: all checks passed"
+    expect "storage: a write refused: told"               # a sector that cannot be written (mynos-mii0)
     if [ "$disk_written" = "WRITTEN BY MYNOS" ]; then
         echo "ok    the disk image holds what MyNOS wrote"
     else
@@ -4058,8 +4089,22 @@ PY
     expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }
     if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"
     else bad "fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fi
-    expect "fsdirect: the disk's sectors: denied"      # confined (mynos-bn4n)
+    expect "fsdirect: no disk"                         # confined (mynos-belk)
+    expect "fsdirect: the disk's sectors: denied"      # and by the driver (mynos-bn4n)
     expect "fsdirect: the disk's sectors: 512 bytes"   # and not
+    # what a fence has, and what it has not (mynos-belk)
+    for i in mount pager net tmpfs fatfs console approvals; do expect "fence: try: $i: name yes, port yes"; done
+    for i in power supervisor clipboard display keys; do expect "fence: try: $i: name no, port no"; done
+    expect "fence: try: a signal outside: no"
+    expect "fence: try: a signal to itself: yes"
+    expect "fence: try: the kernel's recorder: no"
+    expect "fence: offline: net: name no, port no"
+    expect "fence: offline: tmpfs: name yes, port yes"
+    expect "fence: added: clipboard: name yes, port yes"        # /etc/fences
+    expect "fence: added: supervisor: name no, port no"
+    expect "fence: nested: net: name no, port no"
+    expect "wider-1"
+    expect "registry: clipboard: not for namespace "        # said in the log
     expect "upper-1"                                   # /etc/SECRETS: the same folder (mynos-5nvd)
     expect "fsdirect: ETC/Secrets/x: denied"
     expect "fsdirect: etc/SECRETS/x: denied"           # confined

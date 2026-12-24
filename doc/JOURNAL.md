@@ -5487,3 +5487,20 @@ The manual's SCREENSHOT says it. Tried on the owner's Pi 500.
 **Lesson.** A key the console did not know was not dead: it typed
 something else. Give it a meaning where one is wanted, and leave the
 others' as it was.
+
+## 2026-12-24 — ata: a refused write taken for done, a slow one given up (mynos-mii0)
+
+**Symptom.** On `next`, beside other work, a file system came out wrong; the
+driver is the same here since 2026-11.
+**Cause.** Two. After a write's last block the driver waited for the drive and
+did not look at what it said: a write of up to 16 sectors that the drive
+refused was a success. And it waited by counting, 10 million reads of the
+status, some 8 seconds: a host whose own disk is busy holds a write longer, and
+the request failed, the drive left in the middle of a command.
+**Fix.** The outcome of every write is looked at. The wait is 30 s, by the
+clock, sleeping after the first moments; then the drive is reset and the
+request made again, twice; a flush that failed is tried again later. After
+three failures the wait is 1 s, until the drive answers.
+**Check.** tests/storage a second time, on a disk whose sector 1000 QEMU's
+blkdebug refuses to write (`BLKDEBUG` of run-qemu.sh).
+**Lesson.** Try each driver with a drive that says no.

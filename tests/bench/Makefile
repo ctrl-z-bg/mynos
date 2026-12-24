@@ -10,7 +10,7 @@ bench: bench.o ../../mynos-lib/lib/libmynos.a
 	$(CC) bench.o -o bench $(LDFLAGS)
 
 clean:
-	rm -f *~ *.o *.cm[io] *.byte bench maps ramdisk.dsk maps.dsk lib.so ocamlrun vblkd
+	rm -f *~ *.o *.cm[io] *.byte bench maps pipes ramdisk.dsk maps.dsk pipes.dsk lib.so ocamlrun vblkd
 
 # a RAM disk with bench itself, for its spawn's measure (run as a module
 # beside it: tools/run-qemu.sh services/registry/registry
@@ -43,6 +43,19 @@ lib.so:
 
 maps.dsk: init.byte ocamlrun maps vblkd lib.so $(SERVICES) ../../services/mount/mountd ../../system/fstab
 	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun maps vblkd lib.so $(SERVICES) \
+	  ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
+	mv ramdisk.dsk $@
+	$(MAKE) ramdisk.dsk
+
+# small writes, to a file and to a pipe (mynos-fv2x): tools/bench-pipes.sh
+pipes: pipes.o ../../mynos-lib/lib/libmynos.a
+	$(CC) pipes.o -o pipes $(LDFLAGS)
+
+pipes.byte: pipesinit.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
+	$(OCAMLC) mynos.cma -o $@ pipesinit.ml
+
+pipes.dsk: pipes.byte ocamlrun pipes ../../services/tmpfs/tmpfs.byte ../../services/mount/mountd ../../system/fstab
+	../../services/fs/memrofs/tool/createDisk init.byte=pipes.byte ocamlrun pipes ../../services/tmpfs/tmpfs.byte \
 	  ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
 	mv ramdisk.dsk $@
 	$(MAKE) ramdisk.dsk

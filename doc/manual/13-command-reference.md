@@ -1162,8 +1162,9 @@ K, M, G). `ns` prints the namespace's number and its table; `ns new`
 runs COMMAND (a shell without one) in a namespace of its own, a copy of
 this one: what it mounts, binds or registers stays there. `ns -p` runs
 it confined, in a namespace made from `/etc/profiles/PROFILE` whose
-folders the file services hold it to; a mount or a bind there is asked
-of you (`approve`). The system's table comes from `/etc/fstab` at
+folders the file services hold it to, and whose services are the only
+ones it reaches, with those `/etc/fences` adds (7.10); a mount or a bind
+there is asked of you (`approve`). The system's table comes from `/etc/fstab` at
 boot.
 
 **Examples** `mount -r memrofs /system`, `umount /system`,

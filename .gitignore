@@ -47,6 +47,7 @@ tests/pkgnative/pkg98/
 tests/pkgnative/*.cm[io]
 tests/bench/bench
 tests/bench/maps
+tests/bench/pipes
 tests/bench/ocamlrun
 tests/bench/vblkd
 tests/bench/lib.so
@@ -216,3 +217,4 @@ tests/dyn/ocamlrun
 /tests/ext2/links
 /tests/ext2/utils.d
 tests/usb/usbdev
+/tests/mounts/fencetry

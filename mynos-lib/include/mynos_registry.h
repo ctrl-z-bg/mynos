@@ -27,6 +27,10 @@
                                  caller's children only (init's, for a name
                                  with more than one provider:
                                  doc/decisions/service-providers.md)         */
+#define REGISTRY_ALLOW    5   /* (ns:I, names:L<S>) -> U: the services a confined
+                                 namespace may look up, whole: the others are
+                                 not there for it (mountd, from the profile;
+                                 with MYNOS_PRIV_NS; mynos-belk)              */
 #define REGISTRY_UNREGISTER 4 /* (name:S) -> U: the name given back, by the
                                  process that registered it (ipc unimport,
                                  mynos-txii); its port is the caller's to free */

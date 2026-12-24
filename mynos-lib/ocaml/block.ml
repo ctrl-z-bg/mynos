@@ -72,7 +72,7 @@ let sectors d = d.size
 
 (* the convenience functions keep the old errors: Failure *)
 let checked f =
-  try f () with Ipc.Remote_error (s, m) -> failwith (Printf.sprintf "Block: %s: %s" s m)
+  try f () with Ipc.Remote_error (s, m) -> failwith (Printf.sprintf "io: Block: %s: %s" s m)   (* (Fs.io, if a file service passes it on) *)
 
 let read d lba count =
   let buf = Buffer.create (count * sector) in

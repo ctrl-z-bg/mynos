@@ -1005,6 +1005,7 @@ static int status_errno(int status)
   case FS_EXISTS:    return EEXIST;
   case FS_NOT_DIR:   return ENOTDIR;
   case FS_BROKEN_PIPE: return EPIPE;
+  case FS_IO:        return EIO;
   case FS_LINK:      return ELNRNG;       /* (between us: followed) */
   case FS_MAPPED:    return ESTALE;       /* (between us: by_pager answers it) */
   default:           return EINVAL;
@@ -3690,6 +3691,8 @@ struct __dirstream {
   struct dirent entry;
 };
 
+static int dir_load(DIR * d);
+
 DIR * opendir(const char * path)
 {
   char name[FS_NAMEMAX], clean[CWD_MAX];
@@ -3713,6 +3716,15 @@ DIR * opendir(const char * path)
   d->service = s;
   strcpy(d->name, name);
   strcpy(d->path, clean);
+  /* the entries now: a disk that cannot read the folder says it here. From
+     readdir it came as an end, which few look at (OCaml's Sys.readdir does
+     not): the folder seemed empty (mynos-mii0) */
+  if (dir_load(d) < 0 && errno == EIO) {
+    free(d);
+    errno = EIO;
+    return NULL;
+  }
+  if (!d->names) d->loaded = 0;           /* (another error: readdir's to say) */
   return d;
 }
 

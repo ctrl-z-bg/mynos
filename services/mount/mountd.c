@@ -49,11 +49,17 @@ struct entry {
    task), the file services let its processes reach only what its table
    shows (view), and a mount or a bind in it is asked of a person
    (approvalsd) */
+#define SERVICES 24
 struct ns {
   int id, used, n;
   int confined;
   char profile[32];
   struct entry e[MOUNT_MAX];
+  /* the services its processes may connect to, besides those of its table
+     (the profile's "service NAME"): the registry has the list, and the
+     kernel refuses the rest (mynos-belk, doc/decisions/fence-services.md) */
+  int nservices;
+  char service[SERVICES][64];
 };
 
 /* the requests are served one at a time; an approval waited for in a
@@ -134,13 +140,33 @@ static struct ns * find_ns(int id)
   return NULL;
 }
 
-/* the namespace of a caller: its own, or the system's if mountd has none
-   by that number (none should: only mountd gives them) */
+/* a fence with nothing in it */
+static struct ns nothing = { .id = -1, .used = 1, .confined = 1 };
+
+/* the namespace of a caller: its own. One that mountd does not know (it
+   ended, and was started again: the tables are lost): the system's, but
+   for who is confined, who has nothing then; nor has a process that has
+   ended (a service that asked about it keeps the answer for all its
+   namespace: "not confined" opened the fence; mynos-belk) */
 static struct ns * ns_of(int pid)
 {
   int id = mynos_namespace(MYNOS_NS_OF, pid, 0);
   struct ns * s = id > 0 ? find_ns(id) : NULL;
-  return s ? s : &spaces[0];
+  if (s) return s;
+  return id < 0 || (id > 0 && mynos_namespace(MYNOS_NS_CONFINED, pid, 0) != 0) ? &nothing : &spaces[0];
+}
+
+/* the first number no process is in: after a mountd that ended, its
+   namespaces' numbers are not given again */
+static int first_id(void)
+{
+  static mynos_process_t ps[1024];
+  int n = mynos_processes(ps, 1024), i, top = 0;
+  for (i = 0; i < n; i++) {
+    int id = mynos_namespace(MYNOS_NS_OF, ps[i].pid, 0);
+    if (id > top) top = id;
+  }
+  return top + 1;
 }
 
 /* the namespaces no live process is in, given back */
@@ -171,9 +197,56 @@ static struct ns * new_ns(struct ns * from)
   return &spaces[k];
 }
 
+static int names_service(struct ns * s, const char * name)
+{
+  int i;
+  for (i = 0; i < s->nservices; i++) if (!strcmp(s->service[i], name)) return 1;
+  return 0;
+}
+
+/* the registry told what is in a fence: 0, or -1 (then nothing is) */
+static int publish(struct ns * s)
+{
+  const char * names[SERVICES + MOUNT_MAX];
+  wire_writer w;
+  mynos_msg_t * msg;
+  int i, k, n = 0, c, ok = -1;
+  for (i = 0; i < s->nservices; i++) names[n++] = s->service[i];
+  for (i = 0; i < s->n; i++) {
+    if (s->e[i].hidden) continue;
+    for (k = 0; k < n && strcmp(names[k], s->e[i].service); k++) ;
+    if (k == n) names[n++] = s->e[i].service;
+  }
+  if ((c = mynos_connectToPort(MYNOS_PORT_REGISTRY)) < 0) return -1;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, REGISTRY_PROTOCOL);
+  wire_put_int(&w, REGISTRY_ALLOW);
+  wire_put_int(&w, s->id);
+  wire_put_int(&w, n);
+  for (i = 0; i < n; i++) wire_put_cstring(&w, names[i]);
+  if (!w.error && mynos_send(c, w.buf, w.len, 0) >= 0 && mynos_recv(c, &msg, 0, 0) >= 0) {
+    wire_reader r;
+    wire_reader_init(&r, msg->start, msg->size);
+    if (wire_get_int(&r) == 0) ok = 0;
+    mynos_freeMsg(&msg);
+  }
+  wire_writer_free(&w);
+  mynos_freeChannel(c);
+  if (ok < 0) mynos_log("mountd: namespace %d: the registry did not take its services\n", s->id);
+  return ok;
+}
+
+/* process pid in namespace s; confined, it is so for good (the kernel's) */
+static int enter(int pid, struct ns * s)
+{
+  if (s->confined && publish(s) < 0) return -1;
+  return mynos_namespace(s->confined ? MYNOS_NS_CONFINE : MYNOS_NS_SET, pid, s->id);
+}
+
 /* namespace s's table changed: its processes read it again */
 static void changed(struct ns * s)
 {
+  if (s->confined) publish(s);
   mynos_namespace(MYNOS_NS_CHANGED, s->id, 0);
 }
 
@@ -249,8 +322,14 @@ static const char * do_umount(struct ns * s, const char * path)
     if (!strcmp(s->e[i].path, p)) {
       /* a confined namespace's hide stays: without it, what it hides
          would show (/etc/secrets under /etc) */
+      struct entry was = s->e[i], * under;
       if (s->confined && s->e[i].hidden) return "denied: hidden by the namespace's profile";
       s->e[i] = s->e[--s->n];
+      /* nor does what is read-only uncover a folder it may write */
+      if (s->confined && was.ro && (under = longest(s, p)) != NULL && !under->ro && !under->hidden) {
+        s->e[s->n++] = was;
+        return "denied: read-only by the namespace's profile";
+      }
       return "";
     }
   return "not_found: nothing mounted there";
@@ -301,7 +380,11 @@ static void read_fstab(void)
    agent's task). $NAME in a line is a variable the request gives
    (PROJECT, TASK). A bind's FROM is looked up in the asker's table: a
    confined namespace confines further only. A line with a $NAME the
-   request does not give is left out. */
+   request does not give is left out.
+   And "service NAME...": the services, other than those mounted, that its
+   programs may connect to (fence-services.md); $CONSOLE is the asker's
+   console, $SERVICES those /etc/fences adds, with commas (both ns -p's).
+   What is not named is not there for them. */
 
 #define PROFILES 16
 #define PROFILE_MAX 2048
@@ -368,14 +451,15 @@ static const char * build(struct ns * t, struct ns * s, const char * name, struc
   if (k == nprofiles) return "not_found: no such profile (/etc/profiles)";
   strcpy(text, profiles[k].text);
   t->n = 0;
+  t->nservices = 0;
   t->confined = 1;
   snprintf(t->profile, sizeof t->profile, "%s", name);
   for (line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
-    char * w[4], x[4][MOUNT_PATHMAX];
+    char * w[8], x[8][MOUNT_PATHMAX];
     int n = 0, i;
     const char * err = "";
     char * p = line;
-    while (n < 4) {
+    while (n < 8) {
       while (*p == ' ' || *p == '\t' || *p == '\r') p++;
       if (!*p || *p == '#') break;
       w[n++] = p;
@@ -398,8 +482,25 @@ static const char * build(struct ns * t, struct ns * s, const char * name, struc
       char h[MOUNT_PATHMAX];
       if (clean(x[1], h, sizeof h) < 0) return "invalid: a path too long";
       err = hide(t, h);
+    } else if (!strcmp(x[0], "service") && n >= 2) {
+      for (i = 1; i < n; i++) {
+        /* (a word may be more names, with commas: $SERVICES) */
+        char * one, * rest;
+        for (one = strtok_r(x[i], ",", &rest); one; one = strtok_r(NULL, ",", &rest)) {
+          if (names_service(t, one) || (s->confined && !names_service(s, one))) continue;
+          if (t->nservices == SERVICES || strlen(one) >= sizeof t->service[0]) return "invalid: too many services, or a name too long";
+          strcpy(t->service[t->nservices++], one);
+        }
+      }
     } else if (n >= 2 && x[1][0] == '/' && (n == 2 || (n == 3 && !strcmp(x[2], "ro")))) {
-      err = do_mount(t, x[1], x[0], n == 3);
+      int ro = n == 3;
+      if (s->confined) {
+        /* (a whole service, for who has only a folder of it: no wider) */
+        for (i = 0; i < s->n && (s->e[i].hidden || s->e[i].root[0] || strcmp(s->e[i].service, x[0])); i++) ;
+        if (i == s->n) continue;
+        ro |= s->e[i].ro;
+      }
+      err = do_mount(t, x[1], x[0], ro);
     } else err = "invalid: a line of the profile";
     if (err[0]) return err;
   }
@@ -660,11 +761,11 @@ static void serve(int channel)
     break;
   }
   case MOUNT_UNSHARE: {
-    struct ns * t = new_ns(s);
+    struct ns * t = s == &nothing ? NULL : new_ns(s);
     if (!t) { reply_error(channel, "invalid: too many namespaces"); break; }
-    if (mynos_namespace(MYNOS_NS_SET, peer, t->id) < 0) {
+    if (enter(peer, t) < 0) {
       t->used = 0;
-      reply_error(channel, "denied: mountd cannot change namespaces (no MYNOS_PRIV_NS)");
+      reply_error(channel, "denied: mountd cannot change namespaces (no MYNOS_PRIV_NS, or too many)");
       break;
     }
     changed(t);                  /* (a number used before: its old readers) */
@@ -689,9 +790,9 @@ static void serve(int channel)
     {
       struct ns * u = new_ns(&t);
       if (!u) { reply_error(channel, "invalid: too many namespaces"); break; }
-      if (mynos_namespace(MYNOS_NS_SET, peer, u->id) < 0) {
+      if (enter(peer, u) < 0) {
         u->used = 0;
-        reply_error(channel, "denied: mountd cannot change namespaces (no MYNOS_PRIV_NS)");
+        reply_error(channel, "denied: mountd cannot change namespaces (no MYNOS_PRIV_NS, or too many)");
         break;
       }
       changed(u);
@@ -727,6 +828,7 @@ int main(void)
 
   spaces[0].used = 1;
   spaces[0].id = 0;
+  next_id = first_id();
   /* the table first: until the name is registered, libmynos takes / for
      the RAM disk, where /etc/fstab is */
   read_fstab();

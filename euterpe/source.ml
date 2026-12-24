@@ -1,0 +1,232 @@
+(* Euterpe's sources (doc/decisions/daw.md): audio files read where they
+   are (a WAV is never copied: a gig's 1.4 GB stay on the disk once), their
+   waveforms computed once in a pass and kept in /home/user/.euterpe, read
+   back at the next opening. *)
+
+type t = {
+  path : string;
+  name : string;
+  info : Wav.info;
+  peaks : Peaks.t;
+  ic : In_channel.t;
+  lock : Mutex.t;
+}
+
+let cache_dir = "/home/user/.euterpe"
+
+let file_size path = try (Unix.stat path).Unix.st_size with Unix.Unix_error _ -> -1
+let mtime path = try int_of_float (Unix.stat path).Unix.st_mtime with Unix.Unix_error _ -> 0
+
+(* a file's mark for the cache: its size, its time, and a digest of its
+   first and last 64 KB (MyNOS's FAT says no times: 0; an edited file of
+   the same size is told apart by its ends) *)
+let mark path =
+  let size = file_size path in
+  let ends = try
+      In_channel.with_open_bin path (fun ic ->
+          let get off = In_channel.seek ic (Int64.of_int off); Option.value (In_channel.really_input_string ic (min 65536 (size - off))) ~default:"" in
+          get 0 ^ get (max 0 (size - 65536)))
+    with Sys_error _ -> "" in
+  Printf.sprintf "%d.%d.%s" size (mtime path) (String.sub (Digest.to_hex (Digest.string ends)) 0 12)
+
+(* the waveform's file: by the source's name and mark *)
+let peaks_path path = Printf.sprintf "%s/%s.%s.peaks" cache_dir (Filename.basename path) (mark path)
+
+let read_at ic off len =
+  In_channel.seek ic (Int64.of_int off);
+  match In_channel.really_input_string ic len with
+  | Some s -> s
+  | None -> (In_channel.seek ic (Int64.of_int off); In_channel.input_all ic |> fun s -> if String.length s > len then String.sub s 0 len else s)
+
+(* [n] frames from [start]: interleaved floats and the channels; past the
+   end, zeros *)
+let read s start n =
+  let ch = s.info.Wav.channels in
+  let out = Array.make (n * ch) 0. in
+  let a = max 0 start and b = min s.info.Wav.frames (start + n) in
+  if b > a then begin
+    let bpf = Wav.bytes_per_frame s.info in
+    let bytes = Mutex.protect s.lock (fun () -> read_at s.ic (s.info.Wav.data_offset + a * bpf) ((b - a) * bpf)) in
+    let got = String.length bytes / bpf in
+    Wav.decode s.info bytes 0 got out ((a - start) * ch)
+  end;
+  (out, ch)
+
+(* the waveform computed: the whole file read once, [progress] told the
+   fraction done *)
+let compute_peaks ic info progress =
+  let b = Peaks.builder ~channels:info.Wav.channels ~frames:info.Wav.frames in
+  let chunk = 1 lsl 16 in
+  let bpf = Wav.bytes_per_frame info in
+  let buf = Array.make (chunk * info.Wav.channels) 0. in
+  let rec go f =
+    if f < info.Wav.frames then begin
+      let n = min chunk (info.Wav.frames - f) in
+      let bytes = read_at ic (info.Wav.data_offset + f * bpf) (n * bpf) in
+      let n = String.length bytes / bpf in
+      if n > 0 then begin
+        Wav.decode info bytes 0 n buf 0;
+        Peaks.feed b buf 0 n;
+        progress (float (f + n) /. float info.Wav.frames);
+        go (f + n)
+      end
+    end in
+  go 0;
+  Peaks.finish b
+
+(* a WAV file opened: its waveform from the cache, else computed and kept *)
+let open_wav ?(progress = fun _ -> ()) path =
+  match In_channel.open_bin path with
+  | exception Sys_error e -> Error e
+  | ic ->
+    let size = file_size path in
+    match Wav.parse ~read:(read_at ic) ~size with
+    | Error e -> In_channel.close ic; Error (Filename.basename path ^ ": " ^ e)
+    | Ok info ->
+      let pp = peaks_path path in
+      let cached = match In_channel.with_open_bin pp In_channel.input_all with
+        | s -> (match Peaks.of_string s with
+            | Some p when p.Peaks.frames = info.Wav.frames && p.Peaks.channels = info.Wav.channels -> Some p
+            | _ -> None)
+        | exception Sys_error _ -> None in
+      let peaks = match cached with
+        | Some p -> p
+        | None ->
+          let p = compute_peaks ic info progress in
+          (try
+             (try Unix.mkdir cache_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+             Out_channel.with_open_bin pp (fun oc -> output_string oc (Peaks.to_string p))
+           with Sys_error _ | Unix.Unix_error _ -> ());
+          p in
+      Ok { path; name = Filename.basename path; info; peaks; ic; lock = Mutex.create () }
+
+(* a FLAC file: decoded once into a WAV in the cache (16 or 24 bits, as
+   its stream; 32: floats), then opened as one; [progress] told the
+   fraction decoded, then the waveform's *)
+let flac_cache path = Printf.sprintf "%s/%s.%s.wav" cache_dir (Filename.basename path) (mark path)
+
+let open_flac ?(progress = fun _ -> ()) path =
+  let cached = flac_cache path in
+  let decode () =
+    (try Unix.mkdir cache_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+    let tmp = cached ^ ".part" in
+    let ic = In_channel.open_bin path and oc = Out_channel.open_bin tmp in
+    let depth = ref Wav.Pcm16 and frames = ref 0 and total = ref 0 and info = ref None and rf64 = ref false in
+    let header () = match !info with
+      | Some i -> Wav.header ~rf64:!rf64 ~depth:!depth ~channels:i.Flac.channels ~rate:i.Flac.rate ~frames:!frames ()
+      | None -> "" in
+    Fun.protect ~finally:(fun () -> In_channel.close ic; Out_channel.close oc) (fun () ->
+        let i = Flac.decode ~on_info:(fun i ->
+            info := Some i; total := i.Flac.total;
+            depth := (if i.Flac.bps <= 16 then Wav.Pcm16 else if i.Flac.bps <= 24 then Wav.Pcm24 else Wav.Float32);
+            (* (its length not said, or past 4 GB: RF64 from the start, the
+               header the same size at the end) *)
+            rf64 := i.Flac.total = 0 || i.Flac.total * i.Flac.channels * 4 > 0xFFFFFF00;
+            output_string oc (header ()))
+            (fun b o l -> In_channel.input ic b o l)
+            (fun chans n ->
+               let i = Option.get !info in
+               let nch = i.Flac.channels in
+               let b = Buffer.create (n * nch * 3) in
+               (match !depth with
+                | Wav.Pcm16 -> let sh = 16 - i.Flac.bps in
+                  for k = 0 to n - 1 do for c = 0 to nch - 1 do Buffer.add_uint16_le b ((chans.(c).(k) lsl sh) land 0xFFFF) done done
+                | Wav.Pcm24 -> let sh = 24 - i.Flac.bps in
+                  for k = 0 to n - 1 do for c = 0 to nch - 1 do
+                      let v = (chans.(c).(k) lsl sh) land 0xFFFFFF in
+                      Buffer.add_uint8 b (v land 0xFF); Buffer.add_uint8 b ((v lsr 8) land 0xFF); Buffer.add_uint8 b (v lsr 16)
+                    done done
+                | Wav.Float32 ->
+                  for k = 0 to n - 1 do for c = 0 to nch - 1 do
+                      Buffer.add_int32_le b (Int32.bits_of_float (float chans.(c).(k) /. 2147483648.))
+                    done done);
+               Out_channel.output_string oc (Buffer.contents b);
+               frames := !frames + n;
+               if !total > 0 then progress (0.5 *. float !frames /. float !total)) in
+        ignore i;
+        (* the header again, with the frames counted *)
+        Out_channel.seek oc 0L;
+        output_string oc (header ()));
+    Sys.rename tmp cached in
+  match (if Sys.file_exists cached then Ok () else (try decode (); Ok () with Flac.Bad e -> Error (Filename.basename path ^ ": " ^ e) | Sys_error e -> Error e)) with
+  | Error e -> Error e
+  | Ok () ->
+    match open_wav ~progress:(fun f -> progress (0.5 +. 0.5 *. f)) cached with
+    | Ok s -> Ok { s with name = Filename.basename path }
+    | Error e -> Error e
+
+(* ---- the compressed ones mediad reads (MP3, Ogg, Opus, AAC): through its
+   webaudio/1 as it is (decodeAudioData's "decode": the whole file, every
+   channel as floats, resampled to [rate]: 256 MB of samples at most),
+   into a float WAV in the cache ---- *)
+let webaudio op nums blobs =
+  let ch = Mynos.connect (Mynos.lookup "media") in
+  Fun.protect ~finally:(fun () -> Mynos.free_channel ch) (fun () ->
+      let w = Wire.writer () in
+      Wire.write w Wire.string "webaudio/1";
+      Wire.write w Wire.int 0;
+      Wire.write w Wire.string op;
+      Wire.write w Wire.int 1;
+      Wire.write w Wire.int (List.length nums);
+      List.iter (Wire.write w Wire.float) nums;
+      Wire.write w Wire.int (List.length blobs);
+      List.iter (Wire.write w Wire.string) blobs;
+      Mynos.send ch (Wire.contents w);
+      let r = Wire.reader (Mynos.recv ~timeout:600. ch) in
+      if Wire.read r Wire.int <> 0 then failwith (Wire.read r Wire.string);
+      let nn = Wire.read r Wire.int in
+      let nums = List.init nn (fun _ -> Wire.read r Wire.float) in
+      let nb = Wire.read r Wire.int in
+      (nums, List.init nb (fun _ -> Wire.read r Wire.string)))
+
+let compressed = [ ".mp3"; ".ogg"; ".oga"; ".opus"; ".m4a"; ".aac" ]
+let is_compressed path = List.exists (Filename.check_suffix (String.lowercase_ascii path)) compressed
+
+let open_decoded ?(progress = fun _ -> ()) ~rate path =
+  let cached = Printf.sprintf "%s/%s.%s.%d.wav" cache_dir (Filename.basename path) (mark path) rate in
+  let decode () =
+    (try Unix.mkdir cache_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+    let data = In_channel.with_open_bin path In_channel.input_all in
+    progress 0.05;
+    let id = match webaudio "decode" [ float rate ] [ data ] with (n :: _, _) -> n | _ -> failwith "no buffer" in
+    Fun.protect ~finally:(fun () -> try ignore (webaudio "buffer.free" [ id ] []) with _ -> ()) (fun () ->
+        let channels, frames, brate = match webaudio "buffer.info" [ id ] [] with
+          | (c :: l :: r :: _, _) -> (int_of_float c, int_of_float l, int_of_float r)
+          | _ -> failwith "no buffer's info" in
+        let tmp = cached ^ ".part" in
+        let oc = Out_channel.open_bin tmp in
+        Fun.protect ~finally:(fun () -> Out_channel.close oc) (fun () ->
+            output_string oc (Wav.header ~depth:Wav.Float32 ~channels ~rate:brate ~frames ());
+            let chunk = 1 lsl 16 in
+            let f = ref 0 in
+            while !f < frames do
+              let n = min chunk (frames - !f) in
+              (* each channel's Float32 samples, interleaved into the file's *)
+              let chans = Array.init channels (fun c ->
+                  match webaudio "buffer.read" [ id; float c; float !f; float n ] [] with
+                  | (_, b :: _) -> b | _ -> failwith "no samples") in
+              let b = Bytes.create (n * channels * 4) in
+              for k = 0 to n - 1 do
+                for c = 0 to channels - 1 do
+                  Bytes.blit_string chans.(c) (4 * k) b (4 * (k * channels + c)) 4
+                done
+              done;
+              Out_channel.output_bytes oc b;
+              f := !f + n;
+              progress (0.05 +. 0.45 *. float !f /. float (max 1 frames))
+            done);
+        Sys.rename tmp cached) in
+  match (if Sys.file_exists cached then Ok () else (try decode (); Ok () with Failure e | Sys_error e -> Error (Filename.basename path ^ ": " ^ e)
+                                                                     | Mynos.Error _ -> Error "no media service (mediad)")) with
+  | Error e -> Error e
+  | Ok () ->
+    match open_wav ~progress:(fun f -> progress (0.5 +. 0.5 *. f)) cached with
+    | Ok s -> Ok { s with name = Filename.basename path }
+    | Error e -> Error e
+
+(* a file by its kind; the compressed ones resampled to [rate] *)
+let open_file ?progress ?(rate = 48000) path =
+  if Filename.check_suffix (String.lowercase_ascii path) ".flac" then open_flac ?progress path
+  else if is_compressed path then open_decoded ?progress ~rate path
+  else open_wav ?progress path
+

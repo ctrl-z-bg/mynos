@@ -47,11 +47,11 @@ let io_max = 16384
 let ok = 0 and not_found = 1 and too_many = 2 and denied = 3 and not_open = 4
 and invalid = 5 and read_only = 6 and no_space = 7 and is_dir = 8
 and not_empty = 9 and exists = 10 and not_dir = 11 and broken_pipe = 12 and mapped = 13
-and link = 14
+and link = 14 and io = 15
 
 let error_names = [| "ok"; "not_found"; "too_many"; "denied"; "not_open"; "invalid";
                      "read_only"; "no_space"; "is_dir"; "not_empty"; "exists"; "not_dir";
-                     "broken_pipe"; "mapped"; "link" |]
+                     "broken_pipe"; "mapped"; "link"; "io" |]
 
 let error_name code =
   if code >= 0 && code < Array.length error_names then error_names.(code) else "invalid"
@@ -271,3 +271,4 @@ let decode = I.decode
 let reply = I.reply
 let error_reply = I.error_reply
 let answer caller h msg = I.answer ~caller h msg
+let answer_request caller h r = I.answer_request ~caller h r

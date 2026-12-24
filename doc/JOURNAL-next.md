@@ -3822,7 +3822,124 @@ opened for checks that had not been run. Each check has its lane now (`of g`
 before the first of a group, placed from the lanes' own logs): not found
 and its lane not run, `skip ... (lane g)`, which does not count. A new check
 goes under the `of` of the lane that prints it; when that is wrong the
-suite says so (`note  not in lane g's log`).
+suite says so (`note  found, but not in lane g's log`).
 **Lesson.** The first version said "skip" also of a check without a lane,
 and a full suite with 38 failures looked like one with 1. A check whose lane
 is not said counts as failed.
+
+## 2026-12-24 — A fence that names what is inside, not what is out (mynos-belk)
+
+**Symptom.** After the raw disk (mynos-bn4n), the question was which other
+services an agent's task reaches. Nearly all: each had to remember to look at
+who calls, and `power/1`, `supervisor/1`, `clipboard/1` did not. The
+recorder, a kernel's call, was open too: everybody's messages.
+**Fix.** The profile names the services (`service NAME`); the registry
+answers only for those, and the kernel refuses the ports of the others. A
+service written tomorrow is outside until a profile names it.
+**Found on the way.**
+- A program that confines itself has the ports of its services in its memory
+  and never asks the registry again: tests/ext2's fence got `EIO` from its
+  own disk. The services that are there are granted when the fence is made.
+- mountd answered "not confined" for a process that had ended. `Fsguard`
+  keeps the answer by namespace: a child of a task that asked for a file and
+  was killed at the right moment would have opened the file services to the
+  whole task. Read, not reproduced.
+- mountd started again gave its confined processes the system's table, and
+  the old namespaces' numbers to new ones.
+- `ns -p task` inside a fence had the whole `/tmp`, where the task had a
+  folder of it: a profile's lines that mount a whole service were not held
+  to what the asker had.
+- A test's child reported to its parent through a port with no name, and
+  the fence stopped it: right, and the test names its service now.
+**Lesson.** "Whoever is not forbidden may" needs every author to remember;
+"whoever is named may" needs one. And an unknown caller is a stranger, not
+the system.
+
+## 2026-12-24 — A disk the host held for ten seconds, and a broken file system (mynos-mii0)
+
+**Symptom.** Beside other work the ext2 test "written" failed twice: on i386
+the program found an empty disk that was right; on x86-64 a rename was refused
+with `EINVAL`, half done, and `e2fsck` found errors. Alone, it passed.
+**What it was not.** A machine starved of processor (eight on one: slow, and
+right), a service's one second for a caller to speak (no such line in the log
+after 800 pauses), a clock measured badly at boot. And not the new check of
+ext2fs, suspected for being new.
+**Cause.** `EINVAL` was ext2fs's own answer: something under it had failed.
+`ata` waited for the drive by counting, 10 million reads of its status, some
+8 seconds. Under QEMU the drive is a file: a host whose disk is busy holds a
+write longer. Holding one for 12 s gave the x86-64 failure at the first try.
+**Four faults, one under the other.**
+- `ata` gave up by a count, not by the clock, and left the drive in the
+  middle of a command. Now 30 s, a reset, and the same request twice more.
+- `ata` did not look at the outcome of a write's last block: a write of up to
+  16 sectors that the drive *refused* was taken for done. Found with a bad
+  sector (QEMU's blkdebug) that nobody complained about.
+- ext2fs went on writing after a write that failed, with a memory that was no
+  more the disk's. Now it stops there: the disk is what a cut leaves, and the
+  check of the next start is for that.
+- `opendir` did not read the folder; `readdir` did, and gave its error as an
+  end. OCaml's `Sys.readdir` does not look: a folder that cannot be read was
+  an empty one. That was i386's.
+And a disk's error had no name in fs/1, so programs were told `EINVAL`: `io`,
+`EIO`.
+**Checks.** Lane k: `held` (a write held 12 s by QEMU's monitor; the old
+driver fails it), `refused` (a sector that cannot be written: the program is
+told, nothing more is written, our check puts the disk right), `unread` (a
+folder that cannot be read; the old library showed it empty). By hand, a hold
+of 45 s: reset, asked again, all there.
+**Who waits.** No client of block/1 gives up: typed calls and libmynos wait
+for the answer, and init does not judge a driver that is silent (looked at in
+the code). So a drive that is gone would cost each request minutes: after one
+that failed three times the wait is 1 s, until the drive answers again; and
+init waits for the disk's cache 40 s at most before the power goes.
+**Not known.** Whether that host held its disk that long: the logs of the two
+failures were not kept. Both symptoms come from such a hold, and their runs
+took 35 and 38 s in place of 13.
+**Lesson.** A limit counted in turns is a limit in seconds that nobody chose.
+And an error that is dropped at one level is a wrong disk two levels up: try
+each driver with a drive that says no.
+
+## 2026-12-24 — What a small write to a pipe costs (mynos-fv2x)
+
+**Symptom.** BusyBox's test "bc printing of numbers" (`bc | bc | md5sum`,
+3.8 million writes of a few bytes, bc flushes at each) takes 8 seconds on
+Linux. In MyNOS under KVM it was thought to take 14 minutes: that was the time
+of bc's 69 tests together, never taken test by test. Alone it takes 87 s on
+one processor, 115 on four.
+
+**Diagnosis.** The same pipeline in a machine with only mountd and tmpfs
+(x86-64, KVM): 87 s on one processor, none of it idle, and tmpfs took 70% of
+it. Its requests, one byte each: 6 to 7 µs to a file, whatever they
+ask.
+
+**Cause.** Three things done at each request, needed at few. With a pipe
+anywhere in the system, every request was decoded twice (once to see whether
+it was a pipe's, once to answer it), a file's too. Whether a pipe still has a
+reader, or a writer, was asked of all the descriptors of all the programs, up
+to four times a request. And after each request all of them again, to see
+whether somebody waits.
+
+**Fix.** One decoding (`Ipc.answer_request`, for a request decoded already);
+a pipe has the list of its descriptors; who waits is noted where it starts to
+wait, and the ticker finds when nobody does.
+
+**Measured** (seven times each, the median; the same output, Linux's):
+
+| | one processor | four |
+|---|---|---|
+| `bc \| bc \| md5sum`, shortened | 2.26 to 1.88 s | 3.06 to 3.02 |
+| `seq \| dd bs=1 \| wc` | 1.05 to 0.87 s | 1.48 to 1.18 |
+
+The whole test on one processor: 87 to 69 s. What stays is the design's: a
+write is a connection, a message and its answer, some 6 µs where Linux's call
+takes two; and on four processors a pipe costs up to 1.6 times one
+processor's: tmpfs answers the writer and the reader together, the second on
+an idle processor that an IPI wakes from `hlt`.
+
+**Lesson.** Time the thing complained of by itself before looking for its
+cause. And two of my own measures were wrong first. The benchmark's reader
+printed a line at its end, and a first word to a console that is not there
+waits a second: 50 µs an operation that did not exist. And one run each on
+four processors said "45% faster": the same program differs by as much from
+one run to the next. Repeat, and compare a program with itself before with
+another. `tools/bench-pipes.sh` has the measure.

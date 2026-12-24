@@ -5309,6 +5309,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-24** — the suite's fetch of a page from MyNOS no longer fails now
   and then (the client gave up an attempt that MyNOS then served,
   JOURNAL-next); not netd's.
+- **2026-12-24** — `ata` looks at the outcome of every write (a refused one
+  was taken for done), waits for a slow drive 30 s by the clock, resets it and
+  asks again (mynos-mii0). Lane a: a disk with a sector that cannot be
+  written. (Merged from v1.x.)
 - **2026-12-24** — SDL 3 on MyNOS (mynos-ruu2, doc/decisions/sdl3.md):
   `ports/sdl3` builds SDL 3.4.22 as a static library with drivers of
   MyNOS's own (displayd windows, soundd's ring and the microphone), with
@@ -5349,3 +5353,21 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   screen a layer enlarged by the display. Checked once more at that commit
   (x86-64), then installed by pkg from the live repository in a VM. 2.0
   keeps its ScummVM.
+- **2026-12-24** — the fence of a confined program holds the services too
+  (mynos-belk, `doc/decisions/fence-services.md`, the owner's three choices):
+  the profile names them, the kernel refuses the ports of the others, a
+  signal outside and the recorder. `/etc/fences` adds services to a profile;
+  `task-offline` is `task` without the network. Before it all 30 services of
+  a running system were reached from inside. The whole suite on the three
+  architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-24** — a disk that is slow or refuses a request (mynos-mii0): `ata`
+  waits 30 s by the clock, resets the drive and asks again, and looks at every
+  write's outcome (a refused one was taken for done); ext2fs writes nothing
+  more after a failed write; a folder that cannot be read is an error, not an
+  empty one; `EIO` for all of it. New in lane k: `held`, `refused`, `unread`.
+- **2026-12-24** — small writes to a pipe (mynos-fv2x): tmpfs decoded every
+  request twice while a pipe was open, and looked at every descriptor at each
+  of a pipe's requests; 17% faster on one processor, 0 to 20% on four.
+  `tools/bench-pipes.sh` measures them. Left: an idle processor woken at
+  each byte on four (mynos-er6r), and 6 µs a request. The whole suite on the
+  three architectures: 554, 556 and 577 checks, none failed.
