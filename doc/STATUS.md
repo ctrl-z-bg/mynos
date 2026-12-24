@@ -5325,3 +5325,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (640x480 on the whole screen, clicked in its middle: 320,240), and
   `bench.sh` gives 2335-2410 frames a second at 1024x768 against 1929-2048
   with the copy, x86-64 under KVM. A Pi's figures still to take.
+- **2026-12-24** — the fence of a confined program holds the services too
+  (mynos-belk, `doc/decisions/fence-services.md`, the owner's three choices):
+  the profile names them, the kernel refuses the ports of the others, a
+  signal outside and the recorder. `/etc/fences` adds services to a profile;
+  `task-offline` is `task` without the network. On branch `ext2`, being
+  checked.

@@ -280,10 +280,12 @@ static void dropPrepared(process_descriptor_t * self) {
      answers with the port of a service that the profile names);
    - the registry itself (a well-known port).
    To it the others are ports that do not exist: a number that was guessed
-   is no way in. By process, not by port: a service may hand out ports of
-   its own (soundd's streams). It signals only its own, and does not use the
+   is no way in. A process granted by one name is reached by that port and by
+   those of its that have no name (soundd hands out one for each stream), not
+   by the port of another name of its (the registry says which have one:
+   MYNOS_NS_NAMED). It signals only its own, and does not use the
    recorder, which has everybody's messages. */
-#define FENCES 32                   /* (mountd has no more namespaces) */
+#define FENCES 32                   /* (mountd has no more namespaces; port.h: a bit each) */
 typedef struct {
   uint32_t ns;                      /* 0: free */
   uint32_t reached[(MAXPROCESSES + 31) / 32];     /* by the process's slot */
@@ -303,6 +305,7 @@ static fence_t * fenceOf(uint32_t ns, int make) {
     if (!lived) f = &fences[k];
   }
   if (f == NULL) return NULL;
+  if (f->ns) __OS_port_fenceGone(f - fences);
   kbzero(f, sizeof *f);
   f->ns = ns;
   return f;
@@ -315,14 +318,15 @@ static void fenceForget(pid_t pid) {
     fences[k].reached[PSLOT(pid) / 32] &= ~(1u << PSLOT(pid) % 32);
 }
 
-/* may the current process connect to a port of this one? */
-int fenceReaches(pid_t owner) {
+/* may the current process connect to this port? */
+int fenceReaches(port_t * port) {
   process_descriptor_t * self = processTable[currProcess], * p;
   fence_t * f;
   if (!self->confined) return 1;
-  if ((p = proc(owner)) != NULL && p->ns == self->ns) return 1;
-  f = fenceOf(self->ns, 0);
-  return f != NULL && (f->reached[PSLOT(owner) / 32] & (1u << PSLOT(owner) % 32)) != 0;
+  if ((p = proc(port->owner)) != NULL && p->ns == self->ns) return 1;
+  if ((f = fenceOf(self->ns, 0)) == NULL) return 0;
+  if (port->named) return (port->fences >> (f - fences)) & 1;
+  return (f->reached[PSLOT(port->owner) / 32] >> PSLOT(port->owner) % 32) & 1;
 }
 
 /* is p one of self's: of its namespace, or come from it (a child that made
@@ -715,8 +719,10 @@ int _mynos_syscall_group(int op, int pid, int group) {
      MYNOS_NS_CHANGED ns                   one more for ns (MYNOS_PRIV_NS)
      MYNOS_NS_CONFINE pid ns               as SET, and in a fence (below)
      MYNOS_NS_CONFINED pid (0: the caller) whether it is in one
-     MYNOS_NS_GRANT ns pid                 who is in ns may connect to the
-                                           ports of pid (MYNOS_PRIV_NS) */
+     MYNOS_NS_NAMED port                   it has a name (MYNOS_PRIV_NS)
+     MYNOS_NS_GRANT ns port                who is in ns may connect to it, and
+                                           to its process's ports that have no
+                                           name (MYNOS_PRIV_NS) */
 #define NS_GENERATIONS 64
 static uint32_t ns_generation[NS_GENERATIONS];
 
@@ -744,12 +750,20 @@ int _mynos_syscall_namespace(int op, int a, int b) {
     p = a == 0 ? processTable[currProcess] : proc(a);
     if (p == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
     return (int)p->confined;
+  case MYNOS_NS_NAMED: {
+    port_t * port = getPort(a);
+    if (!priv) return MYNOS_ERR_DENY;
+    if (port == NULL) return MYNOS_ERR_INVALID;
+    port->named = 1;
+    return 0;
+  }
   case MYNOS_NS_GRANT: {
     fence_t * f;
+    port_t * port = getPort(b);
     if (!priv) return MYNOS_ERR_DENY;
-    if (a <= 0 || (p = proc(b)) == NULL || !p->isAlive || (f = fenceOf((uint32_t)a, 1)) == NULL)
-      return MYNOS_ERR_INVALID;
-    f->reached[PSLOT(b) / 32] |= 1u << PSLOT(b) % 32;
+    if (a <= 0 || port == NULL || (f = fenceOf((uint32_t)a, 1)) == NULL) return MYNOS_ERR_INVALID;
+    port->fences |= 1u << (f - fences);
+    f->reached[PSLOT(port->owner) / 32] |= 1u << PSLOT(port->owner) % 32;
     return 0;
   }
   case MYNOS_NS_GENERATION:

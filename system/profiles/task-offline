@@ -19,3 +19,5 @@ bind /tmp/$TASK      /tmp
 # mapped, questions to a person, the clock; no network.
 service $CONSOLE
 service mount pager approvals time
+# (and those that /etc/fences on the disk adds: "task-offline SERVICE...")
+service $SERVICES

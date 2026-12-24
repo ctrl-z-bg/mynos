@@ -96,7 +96,19 @@ let run_confined profile args =
   (* (its console, a terminal's window or the machine's: the profile's
      "service $CONSOLE", mynos-belk) *)
   let console = Option.value (Sys.getenv_opt "MYNOS_CONSOLE") ~default:"console" in
-  run_in (call (Mount.Confine (profile, vs @ [ "CONSOLE", console ]))) cmd
+  (* what the machine's owner adds to a profile's services: /etc/fences, a
+     line each: PROFILE SERVICE... *)
+  let added = match In_channel.with_open_text "/etc/fences" In_channel.input_all with
+    | exception Sys_error _ -> []
+    | text ->
+      List.concat_map (fun l ->
+          let l = match String.index_opt l '#' with Some i -> String.sub l 0 i | None -> l in
+          match List.filter (( <> ) "") (String.split_on_char ' ' (String.trim l)) with
+          | p :: services when p = profile -> services
+          | _ -> []) (String.split_on_char '\n' text) in
+  let services = if added = [] then [] else [ "SERVICES", String.concat "," added ] in
+  let given (n, _) = not (List.mem_assoc n vs) in
+  run_in (call (Mount.Confine (profile, vs @ List.filter given (("CONSOLE", console) :: services)))) cmd
 
 let () =
   (* named after the command (umount, ns, df), not mount (mynos-32ji) *)

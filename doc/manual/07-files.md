@@ -391,7 +391,11 @@ services keep too: a program that asks fatfs for a file by name, not by
 path, gets only what the namespace shows. agentd's tasks run so
 (profile `task`: their folder `/home/user/agents/task-N` read-write, the
 system and `/etc` read-only); a `mount` or a `bind` there is asked of
-you (`approve`, the Approvals window, Telegram).
+you (`approve`, the Approvals window, Telegram). The other services too
+are only those the profile names (`service NAME`): the clipboard, the
+power, the display are not there, and the kernel refuses their ports. A
+line of `/etc/fences`, `task clipboard`, adds one; the profile
+`task-offline` is `task` without the network.
 
 ```
   mynos:/home/user$ ns -p task PROJECT=/home/user/proj cat /home/user/notes.txt

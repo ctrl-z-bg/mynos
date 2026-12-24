@@ -3754,3 +3754,31 @@ attempts found no server.
 280 boots, none failed, each at the first attempt.
 **Lesson.** The change that came last is the first suspect, not the culprit:
 the same count before and after acquits it.
+
+## 2026-12-24 — A fence that names what is inside, not what is out (mynos-belk)
+
+**Symptom.** After the raw disk (mynos-bn4n), the question was which other
+services an agent's task reaches. Nearly all: each had to remember to look at
+who calls, and `power/1`, `supervisor/1`, `clipboard/1` did not. The
+recorder, a kernel's call, was open too: everybody's messages.
+**Fix.** The profile names the services (`service NAME`); the registry
+answers only for those, and the kernel refuses the ports of the others. A
+service written tomorrow is outside until a profile names it.
+**Found on the way.**
+- A program that confines itself has the ports of its services in its memory
+  and never asks the registry again: tests/ext2's fence got `EIO` from its
+  own disk. The services that are there are granted when the fence is made.
+- mountd answered "not confined" for a process that had ended. `Fsguard`
+  keeps the answer by namespace: a child of a task that asked for a file and
+  was killed at the right moment would have opened the file services to the
+  whole task. Read, not reproduced.
+- mountd started again gave its confined processes the system's table, and
+  the old namespaces' numbers to new ones.
+- `ns -p task` inside a fence had the whole `/tmp`, where the task had a
+  folder of it: a profile's lines that mount a whole service were not held
+  to what the asker had.
+- A test's child reported to its parent through a port with no name, and
+  the fence stopped it: right, and the test names its service now.
+**Lesson.** "Whoever is not forbidden may" needs every author to remember;
+"whoever is named may" needs one. And an unknown caller is a stranger, not
+the system.

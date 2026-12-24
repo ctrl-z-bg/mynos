@@ -18,3 +18,5 @@ bind /tmp/$TASK      /tmp
 # mapped, questions to a person, the network, the clock.
 service $CONSOLE
 service mount pager approvals net time
+# (and those that /etc/fences on the disk adds: "task SERVICE...")
+service $SERVICES

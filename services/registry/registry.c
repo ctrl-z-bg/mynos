@@ -159,7 +159,7 @@ static int parentOf(int pid) {
    The services a confined namespace may look up, as mountd says them
    (its profile's, and those its folders are of). The answer to such a
    lookup is also the grant: the kernel lets that namespace connect to that
-   process. The other names are not there, and the log says who asked for
+   port. The other names are not there, and the log says who asked for
    one, once a name. Names registered inside the namespace are its own */
 #define FENCES 32
 #define FENCED 48
@@ -216,21 +216,21 @@ static void refused(int ns, const char * name, int pid)
   mynos_log("registry: %s: not for namespace %d (pid %d): its profile does not name it\n", name, ns, pid);
 }
 
-/* the process that has the name seen from ns, -1 if none; *own: it is of
-   that namespace itself */
+/* the port of the name seen from ns, -1 if none; *own: it is of that
+   namespace itself */
 static int holder(const char * name, int ns, int * own)
 {
   struct table_entry_s * e;
-  int pid = -1;
+  int port = -1;
   *own = 0;
   mynos_P(registry.sem);
   for (e = registry.head; e != NULL; e = e->next)
-    if (!strcmp(e->name, name) && (e->ns == ns || (e->ns == 0 && pid < 0))) {
-      pid = e->owner;
+    if (!strcmp(e->name, name) && (e->ns == ns || (e->ns == 0 && port < 0))) {
+      port = e->port;
       if (e->ns == ns) { *own = 1; break; }
     }
   mynos_V(registry.sem);
-  return pid;
+  return port;
 }
 
 /* ---- registry/1 (mynos_registry.h): typed IPC ---- */
@@ -371,8 +371,8 @@ static void serve(int channel) {
         /* (those that are there, at once: a program that confines itself
            has their ports already, and does not ask again) */
         for (k = 0; k < f->n; k++) {
-          int own, pid = holder(f->name[k], of, &own);
-          if (pid >= 0 && !own) mynos_namespace(MYNOS_NS_GRANT, of, pid);
+          int own, port = holder(f->name[k], of, &own);
+          if (port >= 0 && !own) mynos_namespace(MYNOS_NS_GRANT, of, port);
         }
         wire_writer_init(&w);
         if (r.error) wire_reply_error(&w, "invalid: a name of 63 bytes at most"); else wire_reply_ok(&w);
@@ -396,8 +396,9 @@ static void serve(int channel) {
       } else if (kind == REGISTRY_LOOKUP) {
         int port = registryLookUp(name, ns), peer = mynos_channelPeer(channel);
         if (port >= 0 && confined(peer)) {
-          int own, pid = holder(name, ns, &own);
-          if (!own && (!in_fence(fence_of(ns), name) || mynos_namespace(MYNOS_NS_GRANT, ns, pid) < 0)) {
+          int own;
+          holder(name, ns, &own);
+          if (!own && (!in_fence(fence_of(ns), name) || mynos_namespace(MYNOS_NS_GRANT, ns, port) < 0)) {
             refused(ns, name, peer);
             port = -1;
           }
@@ -438,6 +439,7 @@ static void serve(int channel) {
           if (port >= 0) mynos_freePort(port);
           reply_error(channel, "invalid: no port");
         } else {
+          mynos_namespace(MYNOS_NS_NAMED, port, 0);
           mynos_changePortOwner(port, owner);
           insertIntoRegistry(name, port, owner, ns);
           reply_int(channel, port);

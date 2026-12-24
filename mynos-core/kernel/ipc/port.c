@@ -74,6 +74,12 @@ int32_t getFreePort() {
   return MYNOS_ERR_FULL;
 }
 
+void __OS_port_fenceGone(uint32_t k) {
+  uint32_t i;
+  for (i = 0; i < MAXPORTS; i++)
+    if (pTable.table[i]) pTable.table[i]->fences &= ~(1u << k);
+}
+
 static int32_t newPort(uint32_t slot) {
   port_t * p = kmalloc(sizeof(port_t));
   if (p == NULL) return MYNOS_ERR_FULL;
@@ -108,6 +114,7 @@ void initPort(port_t * p, pid_t pid) {
   p->sem = __OS_sem_allocateSemaphore(0);
   p->free = MAXREQ;
   p->wrP = p->rdP = 0;
+  p->named = p->fences = 0;
   kbzero(p->queue, MAXREQ * sizeof(req_t*));
 }
 
@@ -180,7 +187,7 @@ int32_t __OS_port_connectToPort(int32_t p) {
 
   if (port == NULL) return MYNOS_ERR_INVALID;
   /* (a fence: what is outside is not there; process.c) */
-  if (p >= MYNOS_FIRST_FREE_PORT && !fenceReaches(port->owner)) return MYNOS_ERR_INVALID;
+  if (p >= MYNOS_FIRST_FREE_PORT && !fenceReaches(port)) return MYNOS_ERR_INVALID;
   if (port->free == 0) return MYNOS_ERR_BUSY;
   
   req = kmalloc(sizeof(req_t));

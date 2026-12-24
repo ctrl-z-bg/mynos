@@ -304,6 +304,7 @@ int main(int argc, char ** argv)
     if (c >= 0) { mynos_send(c, "x", 1, 0); mynos_freeChannel(c); }
     check("the confined child ended well",
           pid >= 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    check("view: of a process that ended: nothing is its", view_of(pid, "memrofs", &folders, &hidden) == 1 && folders == 0);
     mynos_freePort(port);
   }
 

@@ -2035,16 +2035,22 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # FAT does not tell capitals: another way to write the same names is no
     # way round (mynos-5nvd); nor is the folder above under another name
     # nor is what is under the files: the disk's sectors (mynos-bn4n)
+    # (not there at all; and named in /etc/fences, its driver still refuses)
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte sectors'
+    ck 'echo "task ata0 vblk0" > /etc/fences; ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte sectors; rm /etc/fences'
     ck '/home/user/proj/fsdirect.byte sectors'
     # which services are there, by their names and by their ports' numbers
     # (fence-services.md, mynos-belk)
     ck '/home/user/proj/fencetry list /home/user/proj/services'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fencetry try /home/user/proj/services'
     ck 'ns -p task-offline PROJECT=/home/user/proj /home/user/proj/fencetry offline /home/user/proj/services'
+    # one more, that the owner adds
+    ck 'echo "task-offline clipboard # mine" > /etc/fences'
+    ck 'ns -p task-offline PROJECT=/home/user/proj /home/user/proj/fencetry added /home/user/proj/services; rm /etc/fences'
     # and a fence in a fence is no wider: the whole /tmp, the network
     ck 'echo out > /tmp/outside; mkdir /tmp/t1; ns -p task-offline PROJECT=/home/user/proj TASK=t1 ns -p task PROJECT=/home/user/proj cat /tmp/outside; echo wider-$?'
     ck 'ns -p task-offline PROJECT=/home/user/proj ns -p task PROJECT=/home/user/proj /home/user/proj/fencetry nested /home/user/proj/services'
+    ck 'log | grep "clipboard: not for namespace" | head -n 1'
     ck 'cat /etc/SECRETS/x; echo upper-$?'
     ck '/home/user/proj/fsdirect.byte fatfs ETC/Secrets/x'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/SECRETS/x'
@@ -2097,7 +2103,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
-    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|upper-[0-9]+|wider-[0-9]+|fence: .*|approvalsd: 4: an answer refused.*|self-[0-9]+$|own-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0 +-  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|upper-[0-9]+|wider-[0-9]+|fence: .*|registry: .*|approvalsd: 4: an answer refused.*|self-[0-9]+$|own-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0 +-  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
@@ -3988,18 +3994,22 @@ PY
     expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }
     if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"
     else echo "FAIL  fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fail=1; fi
-    expect "fsdirect: the disk's sectors: denied"      # confined (mynos-bn4n)
+    expect "fsdirect: no disk"                         # confined (mynos-belk)
+    expect "fsdirect: the disk's sectors: denied"      # and by the driver (mynos-bn4n)
     expect "fsdirect: the disk's sectors: 512 bytes"   # and not
     # what a fence has, and what it has not (mynos-belk)
     for i in mount pager net tmpfs fatfs console approvals; do expect "fence: try: $i: name yes, port yes"; done
-    for i in power supervisor clipboard; do expect "fence: try: $i: name no, port no"; done
+    for i in power supervisor clipboard display keys; do expect "fence: try: $i: name no, port no"; done
     expect "fence: try: a signal outside: no"
     expect "fence: try: a signal to itself: yes"
     expect "fence: try: the kernel's recorder: no"
     expect "fence: offline: net: name no, port no"
     expect "fence: offline: tmpfs: name yes, port yes"
+    expect "fence: added: clipboard: name yes, port yes"        # /etc/fences
+    expect "fence: added: supervisor: name no, port no"
     expect "fence: nested: net: name no, port no"
     expect "wider-1"
+    expect "registry: clipboard: not for namespace "        # said in the log
     expect "upper-1"                                   # /etc/SECRETS: the same folder (mynos-5nvd)
     expect "fsdirect: ETC/Secrets/x: denied"
     expect "fsdirect: etc/SECRETS/x: denied"           # confined

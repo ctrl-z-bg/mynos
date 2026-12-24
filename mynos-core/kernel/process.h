@@ -194,7 +194,7 @@ int createProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
 		  pid_t ppid, uint32_t privileges,
 		  int user);
 void killProcess(int status);
-int fenceReaches(pid_t owner);        /* a fence (mynos-belk): may the current process connect to it? */
+
 int _mynos_syscall_kill(pid_t pid);
 int _mynos_syscall_signal(pid_t pid, int sig);
 int _mynos_syscall_signals(uint32_t op, long a, long b);
