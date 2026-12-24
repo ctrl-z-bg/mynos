@@ -65,7 +65,7 @@ and no new service.
 
 sdl2-compat, so that SDL 2 programs run. It normally loads SDL 3 with
 `dlopen`, which MyNOS has (loader.md); a static build is tried first.
-After that, the first programs built on it.
+After that, the first programs built on it. (Done: "SDL 2", below.)
 
 ## As checked (2026-12-24)
 
@@ -128,3 +128,39 @@ in the video driver, so they need a renderer of MyNOS's own (mynos-cf9q's
 follow-up).
 
 OpenGL and Vulkan wait for the GPU's own service (mynos-rawl).
+
+## SDL 2 (2026-12-24, mynos-cc9i)
+
+`ports/sdl2`: sdl2-compat 2.32.76, SDL 2's interface over SDL 3, static as
+the rest. sdl2-compat finds SDL 3 with `dlopen` and every function by
+`dlsym`, into a table of pointers; the two libraries cannot simply be linked
+together, since both define `SDL_Init`, `SDL_CreateWindow` and the rest.
+So the build makes one object of `libSDL3.a` (`ld -r`), renames its names
+`SDL_x` to `SDL3R_x`, makes local what SDL 3 keeps hidden, and archives it
+again (`libSDL3-for-sdl2.a`); it then checks that no name is defined in
+both. A patch of some 20 lines has sdl2-compat fill its table from `SDL3R_x`
+when built with `SDL2COMPAT_STATIC_SDL3`: no `dlopen`, no lookup at start,
+and the compiler checks each function's type against sdl2-compat's list.
+
+Why not the dynamic way: it works (loader.md), but each SDL 2 program
+would then be the only dynamic one among MyNOS's programs, with
+`libSDL3.so` to ship beside it, for nothing a static program lacks.
+
+`ports/sdl2/check.sh` on x86-64 under KVM (the owner's rule of the day:
+tests on x86-64 only; i386 and AArch64 built):
+
+- `sdl2test` reports SDL 2.32.76, `video mynos, audio mynos`, the software
+  renderer, 8 modes up to 1024x768.
+- A click, the wheel both ways, "Hi!" typed (keys and text), the whole
+  screen (`SDL_WINDOW_FULLSCREEN_DESKTOP`, 1024x768) and back, the clipboard
+  ("copied by sdl2test" read back), the window moved, 640x480 by
+  `SDL_SetWindowDisplayMode` on the whole screen with a click in its middle
+  at 320,240, Esc.
+- The tone through SDL 2's audio callback, recorded from the sound card:
+  1.00 s at 439 Hz.
+- `sdl2test --surface` (`SDL_GetWindowSurface`) and sdl2-compat's
+  `testsprite2` drawn in MyNOS windows.
+
+`libSDL2.a` is 0.9 MB on x86-64; a program with SDL 2 and SDL 3 is about
+3 MB. Nothing in MyNOS or SDL 3's drivers changed.
+

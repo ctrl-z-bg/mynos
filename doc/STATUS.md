@@ -5325,3 +5325,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (640x480 on the whole screen, clicked in its middle: 320,240), and
   `bench.sh` gives 2335-2410 frames a second at 1024x768 against 1929-2048
   with the copy, x86-64 under KVM. A Pi's figures still to take.
+- **2026-12-24** — SDL 2 programs on MyNOS (mynos-cc9i, doc/decisions/sdl3.md
+  "SDL 2"): `ports/sdl2` builds sdl2-compat 2.32.76 static, over SDL 3
+  linked in under renamed names (no `dlopen`), with `sdl2-config`,
+  pkg-config's `sdl2` and CMake's `SDL2` for ports. `check.sh` passes on
+  x86-64: keys, text, mouse, wheel, the whole screen, 640x480 enlarged, the
+  clipboard, a tone by SDL 2's callback, testsprite2. i386 and AArch64
+  built.
