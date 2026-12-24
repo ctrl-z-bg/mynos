@@ -150,10 +150,17 @@ let reset () =
 
 let again what f =
   let rec go n =
-    try f () with Device e when n < 3 ->
+    match f () with
+    | x -> patience := 30.; x
+    | exception Device e when n < 3 ->
       Mynos.log (Printf.sprintf "ata: %s: %s; the drive reset, and asked again" what e);
       (try reset () with Device e -> Mynos.log ("ata: reset: " ^ e));
-      go (n + 1) in
+      go (n + 1)
+    | exception e ->
+      (* (a drive that is gone: the next requests, and there is one a second,
+         do not wait minutes each; one that answers has its 30 s again) *)
+      patience := 1.;
+      raise e in
   go 1
 
 (* the ports belong to one domain at a time: the requests' and the

@@ -3833,6 +3833,11 @@ driver fails it), `refused` (a sector that cannot be written: the program is
 told, nothing more is written, our check puts the disk right), `unread` (a
 folder that cannot be read; the old library showed it empty). By hand, a hold
 of 45 s: reset, asked again, all there.
+**Who waits.** No client of block/1 gives up: typed calls and libmynos wait
+for the answer, and init does not judge a driver that is silent (looked at in
+the code). So a drive that is gone would cost each request minutes: after one
+that failed three times the wait is 1 s, until the drive answers again; and
+init waits for the disk's cache 40 s at most before the power goes.
 **Not known.** Whether that host held its disk that long: the logs of the two
 failures were not kept. Both symptoms come from such a hold, and their runs
 took 35 and 38 s in place of 13.
