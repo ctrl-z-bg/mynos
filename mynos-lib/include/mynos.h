@@ -481,13 +481,15 @@ int mynos_piFirmware(unsigned int * buf, int len);
    southbridge, left up by its firmware: its USB controllers at
    0x1C00200000 and 0x1C00300000, its Ethernet at 0x1C00100000),
    MYNOS_PI_BCM2712D0 (a Pi 500's or a later Pi 5's BCM2712, its pin
-   multiplexer laid out otherwise than the C0's); 0 elsewhere */
+   multiplexer laid out otherwise than the C0's), MYNOS_PI_TRYBOOT (this
+   boot the firmware's tryboot: tryboot.txt, once); 0 elsewhere */
 #define MYNOS_PI_PCIE  1
 #define MYNOS_PI_GENET 2
 #define MYNOS_PI_WIFI  4
 #define MYNOS_PI_USB_BOOT 8
 #define MYNOS_PI_RP1   16
 #define MYNOS_PI_BCM2712D0 32
+#define MYNOS_PI_TRYBOOT 64
 int mynos_piDevices(void);
 /* the DMA area: MYNOS_DMA_AREA_SIZE bytes of RAM below 16 MB, on a 64 KB
    boundary, chosen by the kernel at boot, for ISA DMA (a sound card's),

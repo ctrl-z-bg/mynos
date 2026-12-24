@@ -22,6 +22,8 @@
  * capped, 2 throttled, 3 the soft temperature limit; bits 16-19 the same,
  * since boot.
  *
+ *   pistatd tryboot    the next restart once from tryboot.txt
+ *
  * A Pi 5's real-time clock too (mynos-lm9z.13; the firmware's RTC
  * registers, as Linux's rtc-rpi: 0x00030087 to read, 0x00038087 to write,
  * register 0 the seconds since 1970): read by timed at boot, and the clock
@@ -37,6 +39,20 @@
 
 #define SERVICE "pistat"
 #define PROTOCOL "pistat/1"
+
+/* the next restart once from tryboot.txt (the firmware's SET_REBOOT_FLAGS,
+   0x00038064, flag 1, as Linux's reboot "0 tryboot"): a new system tried
+   once, the one before back at the restart after (the Pi 500, reached
+   over Wi-Fi only: a system that does not come up is not kept). 0, or -1 */
+static int tryboot(void)
+{
+  unsigned int b[8] __attribute__((aligned(16)));
+  b[0] = sizeof b; b[1] = 0;
+  b[2] = 0x00038064; b[3] = 4; b[4] = 0;
+  b[5] = 1;
+  b[6] = 0; b[7] = 0;
+  return mynos_piFirmware(b, sizeof b) == 0 && (b[4] & 0x80000000u) ? 0 : -1;
+}
 
 /* one property tag of one value (and an id): its answer, or -1 */
 static long long tag(unsigned int code, unsigned int id)
@@ -101,6 +117,10 @@ static const wire_request_doc docs[] = {
     "The real-time clock (a Pi 5's), in seconds since 1970; -1 without one." },
   { 0, "save_clock", "U", "B",
     "The clock now saved into the real-time clock (timed, once NTP set it): whether it was." },
+  { 0, "tryboot", "U", "B",
+    "The next restart once from the firmware's tryboot.txt (a Pi's one-shot boot: a new system tried, the one before back at the restart after): whether the firmware took it." },
+  { 1, "on_trial", "U", "B",
+    "Whether this boot is the firmware's tryboot (tryboot.txt, once): a system on trial (probation)." },
 };
 
 static void serve(int port)
@@ -122,7 +142,7 @@ static void serve(int port)
       wire_reply_description(&w, PROTOCOL, "A Raspberry Pi's clock, temperature and throttling (pistatd).",
                              docs, sizeof docs / sizeof docs[0]);
     else if (!r.error && idlen == strlen(PROTOCOL) && !memcmp(id, PROTOCOL, idlen) &&
-             (n = wire_get_int(&r)) >= 0 && n <= 2 && wire_at_end(&r) && !r.error) {
+             (n = wire_get_int(&r)) >= 0 && n <= 4 && wire_at_end(&r) && !r.error) {
       wire_reply_ok(&w);
       if (n == 0) {
         struct status s;
@@ -135,8 +155,15 @@ static void serve(int port)
         wire_put_int(&w, s.throttled);
       } else if (n == 1)
         wire_put_int(&w, rtc());
-      else
+      else if (n == 2)
         wire_put_bool(&w, save_clock() == 0);
+      else if (n == 4)
+        wire_put_bool(&w, (mynos_piDevices() & MYNOS_PI_TRYBOOT) != 0);
+      else {
+        int ok = tryboot() == 0;
+        mynos_log("pistatd: the next restart once from tryboot.txt%s\n", ok ? "" : ": refused by the firmware");
+        wire_put_bool(&w, ok);
+      }
     } else
       wire_reply_error(&w, "invalid: " SERVICE " speaks " PROTOCOL);
     if (!w.error) mynos_send(ch, w.buf, w.len, 0);
@@ -207,6 +234,19 @@ int main(int argc, char ** argv)
 {
   int port;
   if (argc > 1 && !strcmp(argv[1], "show")) return show();
+  if (argc > 1 && !strcmp(argv[1], "tryboot")) {     /* (asks the service) */
+    int p = mynos_registryLookUp(SERVICE);
+    wire_reader r;
+    mynos_msg_t * m;
+    int ok;
+    if (p < 0) { fprintf(stderr, "pistatd: no pistat service (not a Raspberry Pi?)\n"); return 1; }
+    if (!(m = ask(p, 3, &r))) { fprintf(stderr, "pistatd: no answer\n"); return 1; }
+    ok = wire_get_bool(&r);
+    mynos_freeMsg(&m);
+    printf(ok ? "pistatd: the next restart once from tryboot.txt; the one after from config.txt\n"
+              : "pistatd: the firmware refused tryboot\n");
+    return ok ? 0 : 1;
+  }
   if (tag(0x00030002, 3) <= 0) return MYNOS_EXIT_NO_DEVICE;   /* not a Pi (or no answer): by choice */
   port = mynos_registryRegister(SERVICE);
   if (port < 0) { mynos_log("pistatd: cannot register (%d)\n", port); return 1; }

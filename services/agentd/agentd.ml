@@ -67,11 +67,15 @@ type job = {
   mutable tokens : int * int;
   inbox : string Queue.t;                (* messages for it, under the lock *)
   board_id : int;                        (* its task on the board; 0: none *)
+  counted_by : (string * int) option;    (* given against an offer: the asker and its
+                                            process, which count it themselves *)
 }
 
 type held = {
   oid : int;
   for_asker : string;
+  for_pid : int;                         (* its process; 0 from another machine, whose asker
+                                            says the program, and the pid is the bridge's *)
   call : Agents.call;
   profile : string;
   until : float;
@@ -316,14 +320,14 @@ let rec start ?held (caller : Ipc.caller) (t : Agents.task) =
         | Ok ((m, _) :: _) -> { t with profile = m.Llm.name }
         | Ok [] -> t
         | Error why -> failwith why in
-  (launch ~asker ~machine t).jid
+  (launch ?counted_by:(Option.map (fun h -> (h.for_asker, h.for_pid)) held) ~asker ~machine t).jid
 
-and launch ?(board_id = 0) ~asker ~machine (t : Agents.task) =
+and launch ?(board_id = 0) ?counted_by ~asker ~machine (t : Agents.task) =
   let j = with_lock (fun () ->
       let j = { jid = !next; task = { t with lease = (if t.lease > 0. then t.lease else 60.) };
                 asker; events = Dynarray.create (); state = Agents.Running;
                 renewed = Mynos.uptime (); cancelled = false; tokens = (0, 0);
-                inbox = Queue.create (); board_id } in
+                inbox = Queue.create (); board_id; counted_by } in
       incr next;
       jobs := j :: !jobs;
       j) in
@@ -341,6 +345,7 @@ let call_offer caller (c : Agents.call) =
   | exception Failure m -> Agents.Decline m
   | asker, machine ->
     let tasks, _ = policy () in
+    let its = (asker, if machine = "" then caller.Ipc.pid else 0) in
     if c.budget_tokens <= 0 && c.budget_cost <= 0. then Agents.Decline "no budget"
     else match quiet () with
       | Some why -> Agents.Decline why
@@ -356,20 +361,23 @@ let call_offer caller (c : Agents.call) =
                offers than AGENT_TASKS while each looked (mynos-hhmr.14) *)
             let now = Mynos.uptime () in
             match with_lock (fun () ->
-                let running = List.length (List.filter (fun j -> j.state = Agents.Running) !jobs) in
+                let running = List.filter (fun j -> j.state = Agents.Running) !jobs in
                 let held = List.filter (fun o -> o.until > now) !offers in
-                let n = running + List.length held in
+                let n = List.length running + List.length held in
                 if n >= tasks then Error n
                 else begin
-                  let o = { oid = !next_offer; for_asker = asker; call = c; profile = m.Llm.name;
+                  let o = { oid = !next_offer; for_asker = asker; for_pid = snd its; call = c; profile = m.Llm.name;
                             until = now +. hold_time } in
                   incr next_offer;
                   offers := o :: !offers;
-                  (* the load said: the tasks running and the offers held
-                     for others; this asker's own it counts itself
-                     (Agents.best), and they came in a random order when
-                     it called for parts together (mynos-hhmr.15) *)
-                  Ok (o, running + List.length (List.filter (fun x -> x.for_asker <> asker) held))
+                  (* the load said: the tasks running and the offers held, but
+                     this program's own against an offer, which it counts
+                     itself (Agents.best). Its offers came in a random order
+                     when it called for parts together (mynos-hhmr.15); its
+                     tasks already started were counted twice, by it and
+                     here, and the next part went elsewhere (mynos-0ffz) *)
+                  Ok (o, List.length (List.filter (fun j -> j.counted_by <> Some its) running)
+                         + List.length (List.filter (fun x -> (x.for_asker, x.for_pid) <> its) held))
                 end) with
             | Error n -> Agents.Decline (Printf.sprintf "busy: %d of %d" n tasks)
             | Ok (o, n) ->

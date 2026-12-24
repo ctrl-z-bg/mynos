@@ -468,6 +468,11 @@ struct sock {
   int tls;                      /* TLS over TCP (Connect_tls) */
   char host[256];               /* Connect_tls: the server's name */
   struct pbuf * rx;             /* received, not read yet */
+  /* (more of it, chains in order after rx: a chain's length is 16 bits,
+     a window up to 256 KB: lwipopts.h) */
+#define RX_MORE 8
+  struct pbuf * rx_more[RX_MORE];
+  int rx_nmore;
   int eof;
   int tx_shut;                  /* Shutdown: no more Sends; the end after the data */
   err_t err;
@@ -573,6 +578,11 @@ static void serve_recv(struct sock * s) {
     if (buf == NULL) return;              /* try again later */
     pbuf_copy_partial(s->rx, buf, (u16_t)n, 0);
     s->rx = pbuf_free_header(s->rx, (u16_t)n);
+    if (!s->rx && s->rx_nmore > 0) {     /* (the next chain) */
+      s->rx = s->rx_more[0];
+      memmove(s->rx_more, s->rx_more + 1, (size_t)(s->rx_nmore - 1) * sizeof s->rx_more[0]);
+      s->rx_nmore--;
+    }
     if (s->pcb) altcp_recved(s->pcb, (u16_t)n);
     reply_string(s->rx_ch, buf, n);
     free(buf);
@@ -618,8 +628,15 @@ static err_t on_recv(void * arg, struct altcp_pcb * pcb, struct pbuf * p, err_t 
   (void)pcb;
   if (p == NULL) s->eof = 1;
   else if (err != ERR_OK) { pbuf_free(p); return err; }
-  else if (s->rx) pbuf_cat(s->rx, p);
-  else s->rx = p;
+  else if (s->rx) {
+    /* (onto the last chain while its 16-bit length holds it, else a chain
+       of its own; all taken (more than the window): lwIP keeps it and
+       gives it again) */
+    struct pbuf * last = s->rx_nmore > 0 ? s->rx_more[s->rx_nmore - 1] : s->rx;
+    if ((u32_t)last->tot_len + p->tot_len <= 0xFFFFu) pbuf_cat(last, p);
+    else if (s->rx_nmore < RX_MORE) s->rx_more[s->rx_nmore++] = p;
+    else return ERR_MEM;
+  } else s->rx = p;
   serve_recv(s);
   return ERR_OK;
 }
@@ -736,6 +753,9 @@ static void close_sock(struct sock * s) {
     free(d);
   }
   if (s->rx) pbuf_free(s->rx);
+  s->rx = NULL;
+  for (i = 0; i < s->rx_nmore; i++) pbuf_free(s->rx_more[i]);
+  s->rx_nmore = 0;
   if (s->rx_ch >= 0) reply_error(s->rx_ch, "socket closed");
   if (s->tx_ch >= 0) reply_error(s->tx_ch, "socket closed");
   free(s->tx);

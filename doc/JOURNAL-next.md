@@ -3614,6 +3614,84 @@ had been held would pass too.
 **Lesson.** A service that waits for a person must wait beside its work, not
 in the middle of it.
 
+## 2026-12-24 — A contract net gave three parts to one machine and one to the other
+
+**Symptom.** Lane h, now and then: four parts called for together, two
+machines alike, and "a 3, b 1" in place of two and two (mynos-0ffz, since
+12 December; any architecture). All the parts were done.
+**First diagnosis, wrong by half.** Read in the code: the asker adds to each
+offer's load the tasks it gave that machine (`given`), and agentd says as
+load the tasks running, that asker's too: counted twice. True, and mended;
+measured, 11 uneven in 160 before and 8 in 160 after: no difference. So the
+offers behind each choice were printed.
+**Cause.** Two, one behind the other. A machine holds as many offers as it
+may run tasks, three: of four calls that come together each machine declines
+one ("busy: 3 of 3"), though most of the offers held are dropped a moment
+later. In all 12 uneven rounds the last part had one offer only, from the
+machine with two parts already. Asking the other again was not enough: 21
+in 240. It answered now, with the part it was running in its load, counted by
+the asker as well: two against two, and the free memory chose the wrong
+one. The double count had been there all along, hidden by the refusal.
+**Fix.** Both. `Agents.announce` asks a machine that declined as busy again,
+twice at most, if the best offer comes from one with more of this program's
+tasks; agentd leaves out of the load it says to a program the tasks that
+program gave it against an offer, and every way of accepting one counts
+them (`accept`, the model's `accept_offer`), not `announce` only.
+**Check.** 256 rounds on 16 pairs of machines at once, none uneven (some 18
+were to be expected); a round takes 6.92 s on average, 6.86 before.
+**Lesson.** A cause read in the code is a guess until a count changes. And a
+fix that changes nothing may still be half of the right one.
+
+## 2026-12-24 — /etc/SECRETS: a guard by name, on a disk that ignores capitals (mynos-5nvd)
+
+**Symptom.** None seen: found by reading `fatfs`, while weighing ext2 as the
+system's disk.
+**Cause.** `fatfs` gives the disk's `etc/secrets` to secretsd alone, and knew
+it by its path as text. FAT finds a name however it is written, so
+`cat /etc/SECRETS/wifi.env` opened the file and the guard saw another folder.
+Renaming `etc` did as much: `etc2/secrets` is no guarded name. The check of
+confined programs (`Fsguard.guard`) compared text too, so what a profile hides
+or makes read only was neither under another case.
+**Fix.** One guard, `Fsguard.secrets`, for any service that has the system's
+disk: names compared as the file system compares them, `etc` never renamed, a
+second name for a secret refused (ext2 has links). `Fsguard.guard` compares a
+`fatfs`'s names without case, another machine's included (`self/fatfs`). The
+keeper is asked of the registry at each such request, no more remembered: its
+pid could become another program's.
+**Checks.** Lane b types them: by capitals, confined and not, by a rename of
+`etc` and of `/ETC/`. Run first on the code as it was: `cat /etc/SECRETS/x`
+printed the secret, a confined program opened it, and so did `etc2/secrets/x`
+after the rename.
+**Lesson.** A guard by name must compare names as the one that opens them
+does.
+
+## 2026-12-24 — ext2: our own check after a power cut (mynos-8byl.4)
+
+**Why.** A disk not left clean was read only until `e2fsck`, on a Linux
+machine: a nuisance for a stick, a machine that cannot save for the system's
+disk.
+**What.** `ext2check.ml` puts right what ext2fs's own order of writes can
+leave, and refuses the rest without touching it. It reads everything first
+and keeps what it would change; then writes, in the order ext2fs has. It knows
+a disk only as two functions, read and write: the same file runs in ext2fs and
+on the host on image files (`checkimg`), where thousands of disks take
+seconds, and no machine is started.
+**Found on the way.**
+- By breaking images at random: with the bit of a reserved inode clear in the
+  map, the check freed that inode's blocks (the ones kept for a larger table
+  of groups). Those are in use whatever the map says, now.
+- By reading: ext2fs wrote its tables of block numbers in no order. One new
+  table could be on the disk after the one that says where it is; a cut
+  between the two leaves random numbers inside a file. No recorded cut had
+  met it. The lowest go first, now.
+**Checks.** Lane k: every cut also repaired by ours, and `e2fsck` then finds
+nothing; the repair cut in the middle; 1,600 disks broken at random a run; a
+disk with leaked blocks and wrong counts put right by MyNOS and then written
+by 300 operations. A judge that never says no is no judge: given a check that
+lies, it failed as it should.
+**Lesson.** Code that repairs wants inputs nobody designed: the cuts, all
+ours, passed at the first try; random damage found the bug in a minute.
+
 ## 2026-12-24 — The keys the tests lost never reached MyNOS (mynos-kd0d, mynos-l8wd)
 
 **Symptom.** Now and then, on a busy host, a check typed `[run_ocaml]` and

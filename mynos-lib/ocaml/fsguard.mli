@@ -19,8 +19,17 @@ val may_set : Ipc.caller -> service:string -> writable:bool -> unit
 
 val guard : Ipc.caller -> service:string -> 'a Fs.request -> unit
 (** Returns if the request may go on.
+    Of a [fatfs] the names are compared as FAT does, capitals or not.
     @raise the reply [denied] (a name the namespace does not show, or
     hides), [read_only] (a change where it is read-only) *)
+
+val secrets : Ipc.caller -> service:string -> 'a Fs.request -> unit
+(** The system's disk: its [etc/secrets] is secretsd's alone (mynos-ewyy.7),
+    the process registered as ["secrets"], which serves it at [/etc/secrets]
+    to the programs its rules name. Returns if the request may go on; to
+    anyone else, ipcd's bridge too, what names it is refused, and to
+    everyone renaming [etc].
+    @raise the reply [denied] *)
 
 val reaches : int -> service:string -> bool
 (** Whether process [pid] reaches the service at all: not confined, or its

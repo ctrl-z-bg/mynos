@@ -2,7 +2,8 @@
 # This tree's last commit built and checked on another machine: the three
 # architectures at once, some 13 minutes where this PC takes an hour. The
 # sources go there by git, so what is not committed does not (nor keys,
-# llm.env, disks). Results and logs come back to tmp/remote/HOST/.
+# llm.env, disks). Results and logs come back to
+# tmp/remote/HOST/NAME/.
 #
 # Usage: tools/remote-suite.sh [-m HOST] [-n NAME] [ARCH...]
 #   -m HOST   that machine only (default: the first in the list that answers)
@@ -56,7 +57,7 @@ until $ssh "$to" "sleep 5; while tmux has-session -t '=$session' 2>/dev/null; do
     tries=$((tries + 1)); [ $tries -lt 20 ] || { echo "remote-suite.sh: $host lost; its logs are in $logs there" >&2; exit 1; }
     sleep 30
 done
-out=tmp/remote/$host; rm -rf "$out"; mkdir -p "$out"
+out=tmp/remote/$host/$name; rm -rf "$out"; mkdir -p "$out"
 $ssh "$to" "tar -C '$logs' -cf - ." </dev/null | tar -C "$out" -xf -
 cat "$out/round.txt"
 grep -a '^FAIL' "$out"/tests-*.log | sed 's@.*/tests-@@' || true
