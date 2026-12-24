@@ -21,13 +21,11 @@ have=$(( $(stat -c %s "$disk") / 1048576 ))
 if pgrep -f "qemu-system.*$(basename "$disk")" >/dev/null 2>&1; then
     echo "grow-disk.sh: a QEMU seems to use $disk: stop MyNOS first" >&2; exit 1
 fi
-# mtools and mkfs.fat: the host's, else the dev container's (whose /tmp
-# and this tree it sees at the same paths)
-mt() {
-    if command -v mcopy >/dev/null && command -v mkfs.fat >/dev/null; then "$@"
-    else "$root/tools/in-container.sh" dev "$@"; fi
-}
-work=$(mktemp -d "${TMPDIR:-/tmp}/grow-disk.XXXXXX")
+# mtools and mkfs.fat: the host's, else the dev container's, which sees this
+# tree only: the files go through the tree's tmp/
+mt() { "$root/tools/mtools.sh" "$@"; }
+mkdir -p "$root/tmp"
+work=$(mktemp -d "$root/tmp/grow-disk.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 new=$disk.new
 rm -f "$new"

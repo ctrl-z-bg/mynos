@@ -5280,6 +5280,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   two suites at once (JOURNAL-next). The whole-system boots of the tests have
   512 MB in place of 256 (mynos-g4hl: vncd does not leak). MyNOX, a Unix
   system as a second image, starts on branch `mynox` (mynos-7wqy).
+- **2026-12-24** — `tools/mtools.sh`: the disk scripts work on a PC without
+  mtools too (a build from scratch stopped at its last step there,
+  JOURNAL-next).
 - **2026-12-24** — BusyBox 1.38.0 for MyNOS, as released (`ports/busybox`,
   mynos-7wqy.1, MyNOX 0's first step): built on x86-64 with libmynos, tc
   left out; its own testsuite in a virtual machine, 991 passed and 38 failed,

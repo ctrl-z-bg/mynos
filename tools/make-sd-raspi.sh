@@ -259,8 +259,7 @@ fi
 # 0x0C) from 1 MB to the end, formatted in place (mkfs.fat --offset; the
 # image is sparse: nothing of its 2 GB copied); mtools reach it at 1 MB
 size_mb=${SIZE_MB:-2048}
-mt() { if command -v mcopy >/dev/null && command -v mkfs.fat >/dev/null; then "$@" </dev/null
-       else "$root/tools/in-container.sh" dev "$@" </dev/null; fi; }
+mt() { "$root/tools/mtools.sh" "$@" </dev/null; }
 mkdir -p "$(dirname "$out")"
 rm -f "$out"
 python3 - "$out" "$size_mb" <<'PY'

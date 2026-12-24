@@ -1321,6 +1321,43 @@ static void do_has(int ch, long long id, long long pid) {
   send_reply(ch, &w);
 }
 
+/* the processes at the other end of a connection of the caller's, if that
+   end is on this machine: the socket whose addresses are this one's the
+   other way round. For a server that lets in some programs only (vncd) */
+static void do_peers(int ch, long long id) {
+  struct sock * s = get_sock(id, current_caller);
+  ip_addr_t here, there, a, b;
+  u16_t hport, tport, ap, bp;
+  wire_writer w;
+  int i, j;
+  if (s == NULL) { reply_error(ch, sock_error); return; }
+  if (s->state != S_OPEN || s->pcb == NULL
+      || altcp_get_tcp_addrinfo(s->pcb, 1, &here, &hport) != ERR_OK
+      || altcp_get_tcp_addrinfo(s->pcb, 0, &there, &tport) != ERR_OK) {
+    reply_error(ch, "not connected");
+    return;
+  }
+  for (i = 0; i < MAXSOCK; i++)
+    if (&socks[i] != s && (socks[i].state == S_OPEN || socks[i].state == S_CONNECTING) && socks[i].pcb
+        && altcp_get_tcp_addrinfo(socks[i].pcb, 1, &a, &ap) == ERR_OK
+        && altcp_get_tcp_addrinfo(socks[i].pcb, 0, &b, &bp) == ERR_OK
+        && ap == tport && bp == hport && ip_addr_cmp(&a, &there) && ip_addr_cmp(&b, &here))
+      break;
+  /* this machine's, and closed since: not taken for another machine's */
+  if (i == MAXSOCK && (ip_addr_isloopback(&there) || ip_addr_cmp(&there, &here))) {
+    reply_error(ch, "the other end, on this machine, has closed");
+    return;
+  }
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_int(&w, i == MAXSOCK ? 0 : 1 + socks[i].nalso);
+  if (i < MAXSOCK) {
+    wire_put_int(&w, socks[i].owner);
+    for (j = 0; j < socks[i].nalso; j++) wire_put_int(&w, socks[i].also[j]);
+  }
+  send_reply(ch, &w);
+}
+
 /* the pcb given back to lwIP, the socket kept (its data still to read):
    once both sides have ended (by the main loop, not inside lwIP's
    callbacks). lwIP frees a pcb that ends in TIME_WAIT by itself, telling
@@ -1671,6 +1708,9 @@ static const wire_request_doc requests[] = {
     "closed when each has closed it." },
   { 1, "has", "(socket:I,pid:I)", "B",
     "Whether a process has this socket of ours too." },
+  { 1, "peers", "socket:I", "L<pid:I>",
+    "The processes at the other end of a connection, if it is on this "
+    "machine; empty: another machine's. An error if that end has closed." },
 };
 
 static void describe(int ch) {
@@ -1744,6 +1784,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 21: END(); wg_down(); reply_unit(ch); break;
   case 22: x = wire_get_int(&r); END(); do_take(ch, x); break;
   case 23: x = wire_get_int(&r); y = wire_get_int(&r); END(); do_has(ch, x, y); break;
+  case 24: x = wire_get_int(&r); END(); do_peers(ch, x); break;
   default: reply_error(ch, "unknown request"); break;
   }
 #undef END

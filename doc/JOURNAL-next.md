@@ -3567,6 +3567,39 @@ owner's decision; a Pi Zero 2 has as much).
 **Lesson.** "Not found" of a file that exists is its loader. And two suites
 at once save ten minutes and cost the trust in what they say.
 
+## 2026-12-24 — A build from scratch on another machine stopped at its last step
+
+**Symptom.** On a PC with podman and nothing else, `build-x86_64.sh` and
+`build-aarch64.sh` built everything, then: "toolchain-to-disk.sh: it did not
+fit (34716 KB): a larger disk". The disk was large enough.
+**Cause.** Without mtools on the PC the scripts use the dev container's, but
+gave it the disk's path on the PC. The container sees the tree as `/mynos`
+only: no such file. The message guessed one reason for any failure.
+`grow-disk.sh` and `make-sd-raspi.sh` had the same lines, and the first also
+passed its files through `/tmp`, which the container does not see. Nobody had
+met it: the developers' machines have mtools.
+**Fix.** `tools/mtools.sh`, used by the three: the machine's program, else the
+container's with the paths as seen from the tree; a file outside the tree is
+an error. `MTOOLS=container` tries it on a machine that has mtools.
+**Lesson.** What is used only where something is missing is tried by
+nobody who has it: give it a switch.
+
+## 2026-12-24 — Who types for the person (mynos-ljp7)
+
+**Symptom.** An approval is a person's since this morning (mynos-tvlq), but
+any program could open a viewer of display/1 with input and press Allow.
+**The first answer was not enough.** Input to vncd only, started by a
+person: right, and then the owner asked "what about vnc though?". vncd takes
+connections from 127.0.0.1 with no password, SSH's login standing for it,
+and 127.0.0.1 is every local program's address too. httpd's `/screen/ws`
+joins to vncd, with the same trust. Three doors to the same room.
+**Fix.** One rule, in libmynos (`mynos_notPersons`, approvalsd's moved
+there), asked by displayd, vncd and httpd. For the last two the question is
+who is at the other end of a TCP connection: netd has both sockets when both
+are here, and says so (`peers`). The end that has closed is an error, not
+"another machine": else a program could send its clicks and close at once.
+**Lesson.** "From this machine" is not "from this machine's person".
+
 ## 2026-12-24 — A Unix shell found no program in PATH
 
 **Symptom.** BusyBox's testsuite in MyNOS (mynos-7wqy.1): every `sed`,

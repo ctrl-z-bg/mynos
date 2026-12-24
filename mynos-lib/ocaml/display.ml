@@ -230,7 +230,7 @@ module Protocol = struct
         raw_keys_args Wire.unit;
       request 16 "screen_open"
         "A viewer of the screen as composed (a screenshot, vncd): its number. With input, \
-         it may also type keys and move the pointer. While one is open the top bar says \
+         it may also type keys and move the pointer (only vncd, started by a person). While one is open the top bar says \
          SHARED (REMOTE with input). Its first changes is the whole screen."
         (Wire.field "input" Wire.bool) Wire.int;
       request 17 "changes"

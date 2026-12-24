@@ -171,6 +171,15 @@ int mynos_processes(mynos_process_t * buf, int max);
 /* whether pid is a child of our own parent: for a service that init
    started, whether pid is another of init's */
 int mynos_isSibling(int pid);
+/* whether pid is NOT a person's: 0 if it is one of programs (names, NULL
+   at the end) and a person started it: every process above it, up to
+   init, is a shell, ssh's server or a program of the session that starts
+   what its person types or clicks; or if it is init. Else 1, and who it
+   is in who (at most size bytes), for the refusal and the log. For a
+   service that takes something only from a person: an answer (approvalsd),
+   the keyboard and the mouse (displayd, vncd). The names are the
+   kernel's, as each one's spawner gave them */
+int mynos_notPersons(int pid, const char * const * programs, char * who, unsigned int size);
 
 /* end a process (native 34), as killed (SIGKILL): not init, not one with
    privileges the caller lacks; 0 or an error */

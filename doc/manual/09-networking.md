@@ -595,7 +595,8 @@ as they are on one: they go by value, only the 16 x 16 squares that
 changed since the last `damage`, so a window that changes little is
 quick and a film is not. `windows` lets the other machine open and
 drive its own windows, nothing else: it cannot read the screen nor type
-into other windows (`full` would allow that, as vncd does). When the
+into other windows (`full` lets it read the screen; to type and point
+there, use `vncd`, 10.16). When the
 program ends, or its machine goes, its windows close.
 
 While another machine calls this one's services, the top bar says

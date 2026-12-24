@@ -48,9 +48,17 @@ QEMU monitor takes them.
   None. `-a ADDRESS` admits one more address with no password, for QEMU's
   host (10.0.2.2, through QEMU's forwarding: the tests). A password for
   the local network (VNC authentication) is for later.
+- **Not any program of this machine** (mynos-ljp7, 2026-12-24). 127.0.0.1
+  is every local program's address too: one could connect, or ask httpd's
+  `/screen/ws`, and press Allow in the Approvals window. netd knows both
+  ends of such a connection: `peers` (net/1, 24) gives the processes at the
+  other one. vncd takes nettools (sshd) and httpd, httpd takes nettools, a
+  person's (`mynos_notPersons`). Considered: a password kept in a file, which the
+  same programs could read, or people would have to type.
 - **displayd gives viewers** (display/1, cases 16-21, doc/decisions/
   gui.md): the composed picture by rectangles that changed, keys in the
-  console's raw format, the pointer absolute. Anyone may open one; the
+  console's raw format, the pointer absolute. Anyone may open one to
+  look; with input, vncd only, started by a person (mynos-ljp7); the
   top bar says SHARED or REMOTE.
 - **Keys as MyNOS's keyboard types them.** X11's keysyms become what
   consoled sends in raw mode: the scan code (set 1, US positions; the

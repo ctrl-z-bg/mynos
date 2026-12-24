@@ -1862,12 +1862,13 @@ sec_viewer() {
 # display/1's viewers (mynos-c9g3.2), a boot of its own (lane c):
 # tests/viewer opens the session and a window, reads the screen as vncd
 # does (changes, frame), injects keys and the pointer, runs screenshot;
-# its lines go to the log ("viewer: done 0 failed")
+# its lines go to the log ("viewer: done 0 failed"). It is named vncd
+# there: displayd gives the keys and the pointer to that one only
 if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logv"
     vdisk=tests/fat/run-viewer.img
     cp tests/fat/fat16.img "$vdisk"
-    tools/in-container.sh dev sh -c "mcopy -i $vdisk tests/viewer/viewer.byte ::/home/user/viewer.byte"
+    tools/in-container.sh dev sh -c "mcopy -i $vdisk tests/viewer/viewer.byte ::/home/user/vncd.byte"
     # (the viewer holds 52 MB itself: at 256 a system 2 MB larger than the
     # day before was too much for it, on the i386, mynos-pfix)
     DISK=$vdisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
@@ -1882,7 +1883,7 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
     while [ $i -lt 60 ] && ! grep -aq 'mynos:/' "$tmp/logv" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
-    tools/type-keys.py "$tmp/mon-v2" '/home/user/viewer.byte\n'
+    tools/type-keys.py "$tmp/mon-v2" '/home/user/vncd.byte\n'
     # (120 s: its checks of the display's animations, kernels and present
     # wait for what the display does in time; 60 was passed at 64 on a
     # loaded test machine, mynos-ss2l)
@@ -2254,7 +2255,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         here a here a > "$w/plan.txt"
     printf 'AGENT_TASKS=3\nAGENT_LEND=all\nAGENT_BOARD=b/board\n' > "$w/a-board.env"
     printf 'AGENT_TASKS=3\nAGENT_LEND=all\nAGENT_BOARD=board\n' > "$w/b-board.env"
-    printf '%s\n' '/home/user/wintest.byte look c03020 10000 300' '/home/user/wintest.byte key' \
+    printf '%s\n' '/home/user/wintest.byte look c03020 10000 300' '/home/user/vncd.byte key' \
         '/home/user/wintest.byte look 20c030 1000 120' '/home/user/wintest.byte look c03020 0 120' \
         > "$w/wincheck.sh"
     printf 'a\n' > "$w/a/name"
@@ -2265,7 +2266,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf '10.0.9.1/24\n' > "$w/a.address"; printf '10.0.9.2/24\n' > "$w/b.address"
     for m in a b; do
         cp tests/fat/fat16.img "$w/$m.img"
-        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/etc/ipc && mcopy -i $w/$m.img $w/$m/* ::/etc/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/wintest.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/home/user/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/home/user/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/home/user/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/etc/address && mcopy -i $w/$m.img tests/ipc/fakellm.byte ::/home/user/fakellm.byte && mcopy -i $w/$m.img $w/llm.env ::/etc/secrets/ && mcopy -i $w/$m.img $w/agent.env ::/etc/ && mcopy -i $w/$m.img $w/plain.env $w/plan.txt ::/home/user/ && mcopy -i $w/$m.img $w/$m-board.env ::/etc/board.env"
+        tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/etc/ipc && mcopy -i $w/$m.img $w/$m/* ::/etc/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/wintest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/vncd.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/home/user/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/home/user/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/home/user/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/etc/address && mcopy -i $w/$m.img tests/ipc/fakellm.byte ::/home/user/fakellm.byte && mcopy -i $w/$m.img $w/llm.env ::/etc/secrets/ && mcopy -i $w/$m.img $w/agent.env ::/etc/ && mcopy -i $w/$m.img $w/plain.env $w/plan.txt ::/home/user/ && mcopy -i $w/$m.img $w/$m-board.env ::/etc/board.env"
     done
     seg=230.0.0.1:47631
     # (512 MB on AArch64: with A's agents and recordings, 256 left the
@@ -2495,7 +2496,7 @@ if [ -f system/ramdisk.dsk ] && [ -f vncd/vncd.byte ] && [ -f tests/keys/keys.by
     : > "$tmp/logvnc"
     ndisk=tests/fat/run-vnc.img
     cp tests/fat/fat16.img "$ndisk"
-    tools/in-container.sh dev sh -c "mcopy -i $ndisk tests/keys/keys.byte ::/home/user/keys.byte && mcopy -i $ndisk tests/vnc/cliptest.byte ::/home/user/cliptest.byte"
+    tools/in-container.sh dev sh -c "mcopy -i $ndisk tests/keys/keys.byte ::/home/user/keys.byte && mcopy -i $ndisk tests/vnc/cliptest.byte ::/home/user/cliptest.byte && mcopy -i $ndisk tests/viewer/press.byte ::/home/user/press.byte && mmd -i $ndisk ::/home/user/as && mcopy -i $ndisk tests/viewer/press.byte ::/home/user/as/vncd.byte"
     NET=1 HTTP=47595 DISK=$ndisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -2507,6 +2508,13 @@ if [ -f system/ramdisk.dsk ] && [ -f vncd/vncd.byte ] && [ -f tests/keys/keys.by
         sleep 1; i=$((i + 1))
     done
     tools/type-keys.py "$tmp/mon-vnc" 'vncd -a 10.0.2.2 &\n'; sleep $((3 * slow))
+    # a program that would type and click as the person: refused (mynos-ljp7)
+    tools/type-keys.py "$tmp/mon-vnc" '/home/user/press.byte\n'
+    i=0
+    while [ $i -lt $((40 * slow)) ] && ! grep -aq 'press: done' "$tmp/logvnc"; do
+        sleep 1; i=$((i + 1))
+    done
+    grep -a 'press: ' "$tmp/logvnc" >> "$part" || true
     tools/type-keys.py "$tmp/mon-vnc" 'gui\n'; sleep $((10 * slow))
     printf 'hostfwd_add n0 tcp:127.0.0.1:47593-:5900\n' | socat - "UNIX-CONNECT:$tmp/mon-vnc" >/dev/null
     sleep 1
@@ -4017,6 +4025,7 @@ PY
     expect "ipcwin: ok key"                            #   A's key reached B's program
     expect "ipcwin: ok seen 20c030"                    #   B's green square, only what changed sent
     expect "ipcwin: ok gone"                           #   closed when B's program ended
+    expect "press: done 0 failed"                      # no program types as the person
     expect "rfbtest: done 0 failed"                    # vncd, an RFB client on the host
     expect "rfbtest-ws: done 0 failed"                 # the same through httpd's WebSocket
     expect "graphics: all checks passed"
