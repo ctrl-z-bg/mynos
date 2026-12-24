@@ -34,6 +34,9 @@
 #include <sys/resource.h>
 #include <sys/sysinfo.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <fcntl.h>
 #include <elf.h>
 #include <limits.h>
 #include <stddef.h>
@@ -48,6 +51,43 @@
    every program, whatever --gc-sections and strip take away. 2.1: the
    hierarchy without /disk, and libmynos's mount table, mynos-ewyy.10) */
 const char __mynos_linux_calls[] = "MyNOS native generation 2.1";
+
+/* Calls that functions of musl's make for the program: getpwnam and syslog a
+   socket, realpath a readlink, wordexp an execve. libmynos has been searched
+   by the time the linker meets them in the C library, and a program that
+   names none of them itself got musl's own, Linux's calls that nobody
+   answers. Named here, the objects that have them are taken with this one;
+   what a program does not reach is left out again (--gc-sections: nothing
+   names this table). mynos-hrgj */
+static const void * const for_the_c_library[] __attribute__((used)) = {
+  (const void *)socket, (const void *)readlink, (const void *)execve,
+};
+
+/* ---- a file in memory, for musl: time zones, locales, catalogs ---- */
+
+/* (musl's opens and closes it with Linux's calls themselves, not with
+   functions that could be ours: TZ=:/a/file was UTC. Read into memory of its
+   own: they are small, and a mapped file wants the pager's service. musl
+   gives it back with munmap) */
+const unsigned char * __map_file(const char * path, size_t * size)
+{
+  struct stat st;
+  unsigned char * p = MAP_FAILED;
+  size_t n = 0;
+  ssize_t r = 0;
+  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  if (fd < 0) return NULL;
+  if (fstat(fd, &st) == 0 && st.st_size > 0)
+    p = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p != MAP_FAILED) {
+    while (n < (size_t)st.st_size && (r = read(fd, p + n, st.st_size - n)) > 0) n += r;
+    if (n < (size_t)st.st_size) { munmap(p, st.st_size); p = MAP_FAILED; }
+  }
+  close(fd);
+  if (p == MAP_FAILED) return NULL;
+  *size = n;
+  return p;
+}
 
 /* ---- sysinfo: the memory, the processes, the time since boot ---- */
 

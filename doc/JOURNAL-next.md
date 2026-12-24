@@ -3943,3 +3943,23 @@ waits a second: 50 µs an operation that did not exist. And one run each on
 four processors said "45% faster": the same program differs by as much from
 one run to the next. Repeat, and compare a program with itself before with
 another. `tools/bench-pipes.sh` has the measure.
+
+## 2026-12-24 — What the C library calls for a program (mynos-hrgj)
+
+**Symptom.** DOSBox's `realpath` failed: a program that names no `readlink`
+itself got musl's, a Linux call nobody answers. libmynos comes before the C
+library in the link and is not searched again.
+**How many.** Each of musl's 1300 functions linked alone, on the three
+architectures, and the objects of musl's that libmynos replaces looked for in
+the map. `readlink` came right by now, by accident (libmynos's files follow
+links since ext2). Left: sockets for 36 functions (`getpwnam`, `syslog`,
+`if_nametoindex`), `execve` for `wordexp`, and 30 (time zones, locales,
+catalogs) through `__map_file`, which makes Linux's calls itself.
+**Cure**, in `linux.c`, the object every program takes: a table that names
+`socket`, `readlink` and `execve`, so that their objects come with it, and
+that `--gc-sections` drops with what is not reached; and a `__map_file` of
+ours. A `GROUP` of the two libraries would not do: the linker finishes the C
+library, musl's `readlink` in it, before it turns back.
+`tests/posix/alone.c` is a program that calls none of them itself.
+**Left as they are.** `pthread_cancel` and `setuid`'s family use musl's own
+signals inside.
