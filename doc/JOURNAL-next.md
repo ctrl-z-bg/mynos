@@ -3787,3 +3787,13 @@ tests/ssh/ctrlc.py, in the packages' test over ssh. nettools is 1.14.
 **Lesson.** The first "after" was the old sshd: the package's version in the
 log said so, and the index MyNOS reads is made by a later step of the build.
 And a test over ssh waits for what it is shown, as one at the keyboard does.
+
+## 2026-12-24 — nettools 1.14 published
+
+mynos-packages af9d75b, index-2.1 only, nothing else changed, on the
+owner's go: Ctrl-C over ssh (mynos-mirw), a line typed ahead (mynos-8nx6).
+Built at 3ee7e25f: `pkg-build.sh` had kept the archive of the tests, whose
+stamp named an uncommitted tree; moved aside, built again, and only
+`package.json` differs. As utils 1.7, it names primitives newer than
+2026-12-23's: an older 2.1 lacks them, and `pkg` there goes by the sources,
+or says that a newer MyNOS is needed (not tried on such a system).
