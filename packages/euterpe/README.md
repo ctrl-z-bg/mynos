@@ -7,30 +7,46 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     pkg optimize euterpe         its signal processing as native code
     euterpe                      an empty project (File, Open audio)
     euterpe gig.wav ...          those files, a track each
+    euterpe song.eut             a project saved before
 
 ## What it does (version 0.1)
 
-- **WAV recordings** of any length (RF64 past 4 GB), 16, 24, 32-bit or
-  float, any channels: read where they are, never copied; their
-  waveforms computed once and kept in /home/user/.euterpe.
-- **A timeline:** tracks of clips, their waveforms at any zoom (the
-  wheel scrolls, Ctrl and the wheel zooms), a selection dragged across
-  tracks. Editing never changes the files: cut, copy, paste, delete,
-  split, with undo and redo.
-- **A mixer** under the transport: a strip a track (mute, solo, pan, a
-  fader in dB, a double click for 0 dB, its meter) and the master's
-  (fader, peak meters, loudness: momentary, short-term, integrated LUFS,
-  as EBU R128 measures it).
+- **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
+  float, any channels) read where they are, never copied; FLAC decoded
+  once; MP3, Ogg, Opus, AAC through mediad. Their waveforms computed
+  once and kept in /home/user/.euterpe.
+- **A timeline:** tracks of clips, zoomed in time and amplitude, a
+  selection dragged across tracks. Editing never changes the files:
+  cut, copy, paste, delete, split, move, trim, fades, clip gain,
+  normalize (peak or -14 LUFS), with undo and redo (a slider's or a
+  fader's whole gesture one step).
+- **A mixer** under the transport: a strip a track (mute, solo, pan,
+  fader, meter, its effects, its sends), buses, and the master (fader,
+  its effects, peak, true peak, momentary, short-term and integrated
+  LUFS as EBU R 128 measures them).
+- **Effects** on tracks, buses and the master, heard as they are
+  changed, rendered the same: a six-band EQ (its graph: a dot a band,
+  dragged for frequency and gain, the wheel for Q, an analyser behind
+  it), compressor, look-ahead limiter, reverb, delay, chorus, flanger,
+  gate, stereo width; their gain reduction shown; dragged to reorder;
+  ready-made chains (Mastering, Vocal, Live recording).
+- **Automation:** a track's volume, pan or any effect setting drawn as
+  points over the track (its A button), read every 64 frames.
 - **Regions:** Find songs (F) proposes where a gig's songs are, from its
-  silences; Export regions writes each to its own WAV in /home/user.
-- **Rendering** the selection (or everything) to a 24-bit WAV, through
-  the same mix that plays.
+  silences; Export regions writes the chosen ones each to its own file:
+  WAV 24 or 16 bits (dithered), 32-bit float or MP3, each brought to a
+  loudness if wished (-14, -16, -23 LUFS; true peak at -1 dBTP at most).
+- **Projects** saved and opened (File; Ctrl+S), saved by themselves
+  every two minutes; Measure loudness (L) through everything.
 
 ## Keys
 
 Space plays and stops; Home goes to the start; Ctrl+Z, Ctrl+Y undo and
 redo; Ctrl+X, Ctrl+C, Ctrl+V cut, copy, paste (at the playhead); Delete;
-S splits at the playhead; F finds the songs.
+S splits at the playhead; F finds the songs; Ctrl+S saves; R renders
+the selection; L measures its loudness; M adds a marker, PgUp and PgDn
+go to the marks; N normalizes the chosen clip, . and , its gain; + - 0
+Z zoom, Up and Down the amplitude, [ and ] the tracks' height.
 
 ## The splash
 

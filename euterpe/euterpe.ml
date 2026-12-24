@@ -21,7 +21,14 @@
    Delete removes it. R renders the selection (or all).
    Regions: a click chooses one, a double click renames it, the right
    button its menu (rename, play, export it, delete). M adds a marker;
-   PgUp and PgDn go to the mark before and after. *)
+   PgUp and PgDn go to the mark before and after.
+   Effects: + FX in a strip (or a chain ready made), a click shows its
+   settings, dragged up or down it moves. The EQ: a dot a band, dragged;
+   the wheel its Q; the right button off; a double click a new band.
+   Automation: a track's A shows a lane over it (the button under it
+   chooses which): a click adds a point, a drag moves it, the right
+   button removes it. A strip's name: its sends. Ctrl+S saves; L
+   measures the loudness. *)
 
 open Edit
 
