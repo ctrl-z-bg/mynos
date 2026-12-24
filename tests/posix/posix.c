@@ -851,6 +851,18 @@ static void others(void)
         && fstat(n, &st) == 0 && S_ISCHR(st.st_mode) && stat("/dev/null", &st) == 0 && S_ISCHR(st.st_mode));
   check("  /dev/urandom, /dev/full", read(r, b, 16) == 16 && read(r, c, 16) == 16 && memcmp(b, c, 16)
         && (a = open("/dev/full", O_WRONLY)) >= 0 && write(a, "x", 1) == -1 && errno == ENOSPC && close(a) == 0);
+  {                                     /* (musl's has no %z: mynos-7wqy.10) */
+    struct tm tm;
+    const char * e;
+    memset(&tm, 0, sizeof tm);
+    e = strptime("1999-1-2 3:4:5Z", "%Y-%m-%d %T%z", &tm);
+    check("strptime: %z, Z", e && !*e && tm.tm_year == 99 && tm.tm_mday == 2 && tm.tm_sec == 5 && tm.tm_gmtoff == 0);
+    tm.tm_gmtoff = 1;
+    check("  +0130, -01:30, +02", (e = strptime("+0130", "%z", &tm)) && !*e && tm.tm_gmtoff == 5400
+          && (e = strptime("-01:30", "%z", &tm)) && !*e && tm.tm_gmtoff == -5400
+          && (e = strptime("+02", "%z", &tm)) && !*e && tm.tm_gmtoff == 7200
+          && !strptime("x", "%z", &tm) && (e = strptime("12 Mar", "%d %b", &tm)) && !*e && tm.tm_mon == 2);
+  }
   check("  /dev/tty, /dev/fd/N", (t = open("/dev/tty", O_RDWR)) >= 0 && isatty(t) && close(t) == 0
         && (snprintf(b, sizeof b, "/dev/fd/%d", z), t = open(b, O_RDONLY)) >= 0 && read(t, b, 4) == 4 && close(t) == 0);
   close(n); close(z); close(r);

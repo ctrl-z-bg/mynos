@@ -34,10 +34,13 @@ want a feature left out). The 38, by cause:
 
 | cause | tests |
 |---|---|
-| musl's | `awk gsub erroneous word start match` (its regex's `\<`); `date-timezone` (its `strptime` has no `%z`) |
+| musl's | `awk gsub erroneous word start match` (its regex's `\<` on an empty match: left to musl) |
 | the test machine's | `date-works-1` (it compares with `/bin/date`), `cpio -p with absolute paths` (`/usr/bin`), `which-uses-default-path` (no `ls` in `/bin`), `unzip (subdir only)` (it makes its archive with `zip`), `hostname-d-works` (no name for the machine), `wget` 4 (the Internet) |
 | Linux's, not MyNOS's | `mdev` 13, `makedevs`, `mount` 3, `taskset` |
 | no `/proc` in MyNOS | `pidof` 2, `start-stop-daemon` 7 |
+
+`date-timezone` failed too until libmynos had its own `strptime` with `%z`,
+which musl's has not (mynos-7wqy.10).
 
 It found four defects of MyNOS's, fixed for MyNOS and MyNOX alike
 (doc/JOURNAL-next.md, 2026-12-24): files on FAT and on the RAM disk had no

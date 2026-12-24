@@ -5294,3 +5294,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (ext2.md's table changed, by the owner's word); a FIFO stays until removed,
   is listed, has its mode (fs/1's `FS_O_KEEP`); `mknod` of a FIFO; a
   program's umask passed on (`MYNOS_UMASK`). JOURNAL-next.
+- **2026-12-24** — libmynos's `strptime` with `%z` (mynos-7wqy.10, the
+  owner's yes): musl's own with the time zone's offset, which musl's has
+  not; BusyBox's `date-timezone` passes. run-qemu.sh starts the test
+  container's QEMU on a machine without one, for the x86s as for AArch64.

@@ -3649,3 +3649,21 @@ mode, listed in `/tmp` and gone when removed; `mknod` of a pipe and of a
 device; a program's umask by `posix_spawn` and by `execve`.
 **Lesson.** A pipe's name and a FIFO looked like one thing in tmpfs; POSIX
 gives them two lives.
+
+## 2026-12-24 — strptime without %z
+
+**Symptom.** BusyBox's `date -d '1999-1-2 3:4:5Z'`: "invalid date"; its
+testsuite's `date-timezone` failed.
+**Cause.** musl 1.2.5's `strptime` knows no `%z`, and BusyBox's list of
+date formats asks for it (`%Y-%m-%d %T %z`). Any program that reads a date
+with its zone meets the same.
+**Fix.** By the owner's word, libmynos's `strptime` (`mynos-lib/src/
+strptime.c`): musl's own, line for line, under its MIT notice, with `%z`:
+`Z`, `+hh`, `+hhmm`, `+hh:mm`, in `tm_gmtoff`. libmynos is first on the link
+line, and the shared libc leaves musl's object out (posix.md, 5), so every
+program has it. musl's regex, the other limit BusyBox's tests show (`\<`
+on an empty match), stays: a whole engine, for a corner.
+**Check.** tests/posix: `%z` of `Z`, `+0130`, `-01:30`, `+02`, a refusal,
+and a format without it. BusyBox: `Z` is 03:04:05 UTC, `+0100` 02:04:05.
+**Lesson.** A file the 64-bit build should see must be in git: its tree is a
+copy of what git tracks, and `strptime.c`, new, was not there.
