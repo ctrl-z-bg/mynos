@@ -3,11 +3,13 @@
 (the usbredir protocol, 0.7): what QEMU's own devices lack for testing
 usbd and the QEMU port's usb-host (mynos-z9hq).
 
-  fakedev.py PORT|SOCKET [SECONDS] &      (a TCP port, or a Unix socket's path)
+  fakedev.py PORT|SOCKET [SECONDS [high]] &      (a TCP port, or a Unix socket's path)
   qemu... -device qemu-xhci -chardev socket,id=r,host=127.0.0.1,port=PORT
           -device usb-redir,chardev=r
 
-Full speed, 1209:0001 "MyNOS test device":
+Full speed, 1209:0001 "MyNOS test device"; with "high", high speed,
+1209:0002, the same packets (one a millisecond: bInterval 4), for EHCI,
+whose own ports take no full-speed device (mynos-3a9g.116.3.1.1):
   interface 0, 1   a microphone: 48000 Hz, mono, 16 bits. Its samples
                    count: 0, 1, 2... (mod 65536): a hole is seen at once
   interface 2      a speaker: 48000 Hz, stereo, 16 bits, asynchronous, with
@@ -19,6 +21,9 @@ Full speed, 1209:0001 "MyNOS test device":
 What happened is told on standard output, a line at a time.
 """
 import socket, struct, sys, time, select
+
+HIGH = len(sys.argv) > 3 and sys.argv[3] == 'high'
+IV = 4 if HIGH else 1                   # an isochronous endpoint's bInterval: a packet a ms
 
 HELLO, CONNECT, _, RESET, IFACES, EPS, SET_CONF, GET_CONF, CONF_ST, SET_ALT, GET_ALT, ALT_ST, \
     ISO_START, ISO_STOP, ISO_ST, INT_START, INT_STOP, INT_ST = range(18)
@@ -32,8 +37,8 @@ def audio_stream(iface, terminal, channels, ep, attr, mps, sync):
     d = desc(4, iface, 0, 0, 1, 2, 0, 0) + desc(4, iface, 1, 2 if sync else 1, 1, 2, 0, 0)
     d += desc(0x24, 1, terminal, 1, 1, 0)                              # AS general: PCM
     d += desc(0x24, 2, 1, channels, 2, 16, 1, *rate(48000))            # 16 bits, 48000 Hz
-    d += desc(5, ep, attr, *u16(mps), 1, 0, sync) + desc(0x25, 1, 0, 0, 0, 0)
-    return d + (desc(5, sync, 0x11, 3, 0, 1, 2, 0) if sync else b'')
+    d += desc(5, ep, attr, *u16(mps), IV, 0, sync) + desc(0x25, 1, 0, 0, 0, 0)
+    return d + (desc(5, sync, 0x11, 3, 0, IV, 2, 0) if sync else b'')   # (high speed too: 10.14, a ms's)
 
 HID_REPORT = bytes([6, 0, 0xFF, 9, 1, 0xA1, 1, 0x15, 0, 0x26, 0xFF, 0, 0x75, 8, 0x95, 64,
                     9, 1, 0x81, 2, 9, 1, 0x91, 2, 0xC0])
@@ -44,8 +49,8 @@ body += audio_stream(1, 2, 1, 0x81, 0x05, 100, 0) + audio_stream(2, 3, 2, 0x02, 
 body += desc(4, 3, 0, 2, 3, 0, 0, 0) + desc(0x21, 0x11, 1, 0, 1, 0x22, *u16(len(HID_REPORT)))
 body += desc(5, 0x84, 3, 64, 0, 4) + desc(5, 0x04, 3, 64, 0, 4)
 CONFIG = desc(2, *u16(9 + len(body)), 4, 1, 0, 0x80, 50) + body
-DEVICE = desc(1, 0, 2, 0, 0, 0, 64, *u16(0x1209), *u16(1), 0, 1, 1, 2, 0, 1)
-STRINGS = [None, 'MyNOS', 'MyNOS test device']
+DEVICE = desc(1, 0, 2, 0, 0, 0, 64, *u16(0x1209), *u16(2 if HIGH else 1), 0, 1, 1, 2, 0, 1)
+STRINGS = [None, 'MyNOS', 'MyNOS test device' + (' (high speed)' if HIGH else '')]
 
 def say(*a): print('%.3f' % (time.time() - t0), *a, flush=True)
 def epi(a): return (a & 0x80) >> 3 | a & 15
@@ -73,12 +78,13 @@ class Device:
             t[epi(a)], itf[epi(a)], mps[epi(a)], iv[epi(a)] = type_, i, m, v
         ep(0, 0, 0, 64, 0); ep(0x80, 0, 0, 64, 0)
         ep(0x84, 3, 3, 64, 4); ep(0x04, 3, 3, 64, 4)
-        if self.alt.get(1): ep(0x81, 1, 1, 100, 1)
-        if self.alt.get(2): ep(0x02, 1, 2, 196, 1); ep(0x83, 1, 2, 3, 1)
+        iv = 8 if HIGH else 1             # (QEMU's usb-redir takes it in microframes at high speed)
+        if self.alt.get(1): ep(0x81, 1, 1, 100, iv)
+        if self.alt.get(2): ep(0x02, 1, 2, 196, iv); ep(0x83, 1, 2, 3, iv)
         self.put(EPS, bytes(t) + bytes(iv) + bytes(itf) + struct.pack('<32H', *mps))
     def connect(self):
         self.tell()
-        self.put(CONNECT, struct.pack('<BBBBHHH', 1, 0, 0, 0, 0x1209, 1, 0x100))
+        self.put(CONNECT, struct.pack('<BBBBHHH', 2 if HIGH else 1, 0, 0, 0, 0x1209, 2 if HIGH else 1, 0x100))
     def control(self, ident, h, data):
         ep, req, typ, st, val, idx, ln = h
         out, st = b'', 0

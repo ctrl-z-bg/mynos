@@ -850,16 +850,18 @@ sec_usbdev() {
 # A USB device made of a script (tests/usb/fakedev.py, QEMU's usb-redir),
 # borrowed from usbd by tests/usb/usbdev after a person's yes (mynos-z9hq):
 # interrupt OUT, and its reports back; on xHCI its microphone's and its
-# speaker's streams, sample by sample. The PCs: another on OHCI
+# speaker's streams, sample by sample. The PCs: another on OHCI, and a
+# high-speed one on EHCI (its streams in iTDs, mynos-3a9g.116.3.1.1)
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     : > "$tmp/logudev"; uhc= uds= udn=
-    case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci" ;; esac
+    case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci usb-ehci" ;; esac
     cp tests/fat/fat16.img tests/fat/run-usbdev.img
     tools/in-container.sh dev mcopy -i tests/fat/run-usbdev.img tests/usb/usbdev ::/home/user/usbdev
     n=0
     for c in $uhcs; do
         n=$((n + 1)); rm -f "$tmp/udev$n"
-        python3 tests/usb/fakedev.py "$tmp/udev$n" 200 > "$tmp/udev$n.out" 2>&1 & uds="$uds $!"
+        ufast=; [ "$c" = usb-ehci ] && ufast=high
+        python3 tests/usb/fakedev.py "$tmp/udev$n" 200 $ufast > "$tmp/udev$n.out" 2>&1 & uds="$uds $!"
         udn="$udn $n"
         uhc="$uhc -device $c,id=uhc$n -chardev socket,id=ur$n,path=$tmp/udev$n -device usb-redir,bus=uhc$n.0,chardev=ur$n"
         i=0; while [ $i -lt 20 ] && [ ! -S "$tmp/udev$n" ]; do sleep 0.5; i=$((i + 1)); done
@@ -875,7 +877,8 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     while [ $i -lt 90 ] && ! grep -aq 'mynos:/' "$tmp/logudev"; do sleep 1; i=$((i + 1)); done
     sleep 3
     for n in $udn; do
-        tools/type-keys.py "$tmp/mon-udev" "/home/user/usbdev $n &\n"; sleep 3
+        uprod=; [ $n = 3 ] && uprod=" 2"                 # (EHCI's: fakedev.py's high-speed one)
+        tools/type-keys.py "$tmp/mon-udev" "/home/user/usbdev $n$uprod &\n"; sleep 3
         tools/type-keys.py "$tmp/mon-udev" "approve $n y\n"
         i=0; while [ $i -lt 40 ] && ! grep -aq "usbdev $n: done" "$tmp/logudev"; do sleep 1; i=$((i + 1)); done
     done
@@ -884,6 +887,7 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     kill $uds 2>/dev/null || true
     wait $uds 2>/dev/null || true
     sed 's/^/fakedev /' "$tmp/udev1.out" >> "$tmp/logudev"
+    [ -f "$tmp/udev3.out" ] && sed 's/^/fakedev3 /' "$tmp/udev3.out" >> "$tmp/logudev"
     cat "$tmp/logudev" >> "$part"
 fi
 }
@@ -4211,11 +4215,19 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # OHCI (mynos-
     expect "ohci-stick-read-0"
 fi
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's device, borrowed (mynos-z9hq)
-    for n in 1 ${pc:+2}; do
+    for n in 1 ${pc:+2 3}; do
         expect "usbdev $n: interrupt OUT and back: 40 of 40 ok"
         expect "usbdev $n: done"
     done
-    if [ -n "$pc" ]; then expect "usbdev 2: no streams: not yet on OHCI"; fi
+    if [ -n "$pc" ]; then
+        expect "usbdev 2: no streams: not yet on OHCI"
+        # EHCI's isochronous IN and OUT (iTDs), at high speed
+        expect "usbdev 3: speaker: feedback 48.000 frames a ms ok"
+        if grep -aq "^usbdev 3: microphone: .* ok" "$log"; then echo "ok    usbdev 3: EHCI: the microphone's samples in a row"
+        else echo "FAIL  usbdev 3: EHCI: the microphone's samples in a row"; fail=1; fi
+        if grep -aqE "^fakedev3 .* speaker: 48000 samples, [0-2] jumps" "$log"; then echo "ok    usbdev 3: EHCI: the speaker's samples in a row"
+        else echo "FAIL  usbdev 3: EHCI: the speaker's samples in a row"; fail=1; fi
+    fi
     expect "usbdev 1: speaker: feedback 48.000 frames a ms ok"
     if grep -aq "^usbdev 1: microphone: .* ok" "$log"; then echo "ok    usbdev 1: the microphone's samples in a row"
     else echo "FAIL  usbdev 1: the microphone's samples in a row"; fail=1; fi
