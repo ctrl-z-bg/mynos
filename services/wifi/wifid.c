@@ -401,14 +401,18 @@ static int read_frame(unsigned char * buf)
     wr(sdc->base + SDIO_TOSBMAILBOX, 1);   /* (a NAK: the firmware sends it again) */
     return -1;
   }
-  while (got < len) {
+  /* the rest in one command, as brcmfmac: up to a block in bytes, longer
+     in whole 512-byte blocks (the padding past the frame the chip's own;
+     buf holds FRAME + 512). In pieces of 512 bytes, a full-size frame was
+     four commands, and receiving stalled at 3 MB/s on the Pi 500 with the
+     processors 9% busy (2026-12-24) */
+  if (got < len) {
     int n = (len - got + 3) & ~3;
-    if (n > 512) n = 512;
+    if (n > 512) n = (n + 511) & ~511;
     if (sdio_ext(0, 2, F2_ADDR, buf + got, n) < 0) {
       if (read_errors++ < 10) mynos_log("wifid: a frame of %d bytes: read failed at %d\n", len, got);
       return -1;
     }
-    got += n;
   }
   tx_max = buf[9];
   return len;
