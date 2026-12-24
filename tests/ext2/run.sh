@@ -110,7 +110,7 @@ case $part in
         grep -q 'Mode:  0751' "$out/last" && grep -q 'User:  1234   Group: 70000' "$out/last" && grep -q 'atime: 0x4190ab00' "$out/last" &&
             grep -q 'mtime: 0x47868c00' "$out/last" && say "links: mode, owner, dates as debugfs reads them:" ok ||
             { say "links: mode, owner, dates as debugfs reads them:" FAIL; cat "$out/last"; }
-        tr -d '\r' < "$log" | grep -a '^links: .*FAIL\|^links: .*checks passed' | sed 's/^links: /ext2: links: /'
+        tr -d '\r' < "$log" | grep -a '^links: .*FAIL\|^links: .*checks passed' | sed 's/^links: /ext2: links: /; s|links: /mnt/[a-z0-9]*: all|links: all|'
         e2fsck -fn "$disk" > "$out/fsck" 2>&1 && ! grep -q 'not cleanly' "$out/fsck" && say "links: e2fsck finds nothing wrong:" ok ||
             { say "links: e2fsck finds nothing wrong:" FAIL; head -n 20 "$out/fsck"; } ;;
     write*) tr -d '\r' < "$log" | grep -a '^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: /ext2: written: /' | head -n 12

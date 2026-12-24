@@ -3327,6 +3327,8 @@ expect "abi: all checks passed"
 if [ -f tests/posix/ramdisk.dsk ]; then
     expect "posix: all checks passed (/tmp)"         # dup2, pipe, fork, locks,
     expect "posix: all checks passed (/home/user)"   # ucontext... (mynos-otuj.2)
+    expect "links: /tmp: all checks passed"          # dates, permissions, links (tests/ext2/links.c)
+    expect "links: FAT: all checks passed"
     expect "posix: fsck ok"
     expect "posix: secrets: init's llmd 7, one that became llmd 8: ok"   # exec.md, 4
 fi
@@ -3378,6 +3380,13 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     expect "ext2: cuts: every disk repaired by e2fsck: ok"
     expect "ext2: cuts: nothing lost of what was written: ok"
     expect "ext2: cuts: only blocks and counts to repair: ok"
+    expect "ext2: links: all checks passed"                            # dates, permissions, links (mynos-8byl.3)
+    expect "ext2: links: mode, owner, dates as debugfs reads them: ok"
+    expect "ext2: links: e2fsck finds nothing wrong: ok"
+    expect "ext2: fence: 64 checks: ok"                                # a confined program does not get out by a link
+    expect "ext2: programs: ls -l, cp -r, ln and the others, in /mnt/: ok"
+    expect "ext2: programs: ls -l, cp -r, ln and the others, in /tmp: ok"
+    expect "ext2: programs: e2fsck finds nothing wrong: ok"
     expect "0 ended, 0 without an answer: ok"                        # images broken at random
     expect "fat (fat16): all checks passed"
     expect "fat (fat32): all checks passed"
