@@ -285,6 +285,25 @@ let set_param p eid i v =
       a.(i) <- Float.max q.Fx.lo (Float.min q.Fx.hi v);
       { e with values = a })
 
+(* an effect moved within its chain, to be its [k]th *)
+let move_effect p eid k =
+  let g l =
+    match List.find_opt (fun e -> e.eid = eid) l with
+    | None -> l
+    | Some e ->
+      let rest = List.filter (fun x -> x.eid <> eid) l in
+      let k = max 0 (min (List.length rest) k) in
+      List.filteri (fun i _ -> i < k) rest @ [ e ] @ List.filteri (fun i _ -> i >= k) rest in
+  { p with master_fx = g p.master_fx; tracks = List.map (fun t -> { t with fx = g t.fx }) p.tracks }
+
+(* an effect added with some settings of its own (the others its defaults) *)
+let add_effect_with p where kind settings =
+  let p, eid = add_effect p where kind in
+  (map_effect p eid (fun e ->
+       let v = Array.copy e.values in
+       List.iter (fun (i, x) -> if i < Array.length v then v.(i) <- x) settings;
+       { e with values = v }), eid)
+
 let find_effect p eid =
   match List.find_opt (fun e -> e.eid = eid) p.master_fx with
   | Some e -> Some (None, e)

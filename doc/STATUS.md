@@ -5379,6 +5379,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   disk, or one that refuses, is told, and the old file stays; OCaml's own
   `with_open_bin` dropped the error. In all the system's programs; the
   packages and Ariadne with their next versions.
+- **2026-12-24** — `next` at ecd2114c, the whole suite: 565 and 567 checks
+  clean on i386 and x86-64; on AArch64 577 and `pkgssh`'s eleven failed, clean
+  when repeated twice: most likely its port taken by another connection. The
+  tests' ports are reserved in their container now, and the test says why QEMU
+  ended.
 - **2026-12-24** — ext2 as the system's disk, by choice, step 3
   (mynos-8byl.4): a card with a FAT partition for the boot files (`/boot`) and
   an ext2 one for the rest starts and works in QEMU (lane k, `system`). FAT

@@ -3914,6 +3914,7 @@ if [ -f system/ramdisk.dsk ]; then
     fi
     if pkgssh_ok; then                                # pkg over SSH (lane k)
         of k
+        grep -aE '^pkgssh: (FAIL|\(boot\))' "$log" | sed 's/^/note  /' || true     # (why, if it says)
         expect "pkgssh: ok   sshd answers"
         expect "pkgssh: ok   a line begun while a program runs reaches sh"
         expect "pkgssh: ok   Ctrl-C through ssh: a handler of SIGINT ends its work"      # mynos-mirw

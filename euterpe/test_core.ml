@@ -142,6 +142,14 @@ let () =
      let q = set_point q t1 (Param (e, 2)) 0 3. in
      match find_track (remove_effect q e) t1 with Some t -> List.for_all (fun a -> a.target = Volume) t.auto | None -> false);
   check "automation: a lane emptied, gone" (match find_track (remove_point (set_point p t1 Pan 5 0.3) t1 Pan 5) t1 with Some t -> t.auto = [] | None -> false);
+  (* effects reordered within their chain *)
+  let q, ea = add_effect p (Some t1) Fx.Eq in
+  let q, eb = add_effect q (Some t1) Fx.Compressor in
+  let q, ec = add_effect_with q (Some t1) Fx.Limiter [ (0, -3.) ] in
+  let order q = match find_track q t1 with Some t -> List.map (fun e -> e.eid) t.fx | None -> [] in
+  check "effects: reordered" (order (move_effect q ec 0) = [ ec; ea; eb ] && order (move_effect q ea 2) = [ eb; ec; ea ]
+                             && order (move_effect q eb 1) = [ ea; eb; ec ]);
+  check "effects: added with settings" (match find_effect q ec with Some (_, e) -> e.values.(0) = -3. && e.values.(1) = 0. | None -> false);
   let total = ref 0 in
   Mix.render_range ~block:3 p read 0 10 (fun _ n -> total := !total + n);
   check "render_range: every frame" (!total = 10)
