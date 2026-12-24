@@ -35,5 +35,6 @@ S splits at the playhead; F finds the songs.
 ## The splash
 
 Euterpe playing the double flute (aulos), in the manner of an Attic
-red-figure vase: the owner's image, cropped; the title set in DejaVu
+red-figure vase: a generated image (no license applies), from the
+owner, cropped; the title set in DejaVu
 Serif.
