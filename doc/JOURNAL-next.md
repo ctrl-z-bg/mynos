@@ -3613,3 +3613,26 @@ while the question waits, and looks before answering: afterwards a login that
 had been held would pass too.
 **Lesson.** A service that waits for a person must wait beside its work, not
 in the middle of it.
+
+## 2026-12-24 — The keys the tests lost never reached MyNOS (mynos-kd0d, mynos-l8wd)
+
+**Symptom.** Now and then, on a busy host, a check typed `[run_ocaml]` and
+the shell got `[run_OCAML}`, or `/home/user/th.ml` and got `/her/th.ml`. The
+same check passed when run again.
+**Diagnosis.** QEMU's own trace (`ps2_put_keycode`, `pckbd_kbd_read_data`)
+has every byte the keyboard sent and every byte consoled read. On a quiet
+host, and with 8 lanes at once, none was missing. With the VM's processors
+starved (nice, and 6 busy loops on their one CPU) 1 line in 8 arrived whole,
+and the missing bytes had been dropped by QEMU, before MyNOS could read them.
+**Cause.** QEMU's PS/2 keyboard holds 16 bytes: a letter with Shift is 6. A
+guest that does not run for 150 ms has it full, and what comes after is
+dropped, a release of Shift like any other. `tools/type-keys.py` typed a key
+every 50 ms whatever the machine did.
+**Fix.** It asks the monitor for the controller's status (port 0x64, whose
+bit 0 says that a byte waits; reading it changes nothing) and types the next
+key when the last has been read. Same starvation: 8 lines in 8. AArch64's
+machines have no such port and type as before.
+Another cause looked the same: on the Pi (KVM) the prompt came before the
+disk was mounted, and the agent, typed at once, found no settings
+(`0 tokens in`). The seventh boot waits for the disk too.
+**Lesson.** A test that types must wait for the machine, not for the clock.
