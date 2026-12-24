@@ -131,7 +131,8 @@ int main(int argc, char ** argv)
   check("a thread, with its own", pthread_create(&t, NULL, thread, NULL) == 0 && pthread_join(t, &r) == 0 && r != NULL && mine == 7);
   { char * m = malloc(3 << 20); check("malloc", m != NULL); if (m) { memset(m, 1, 3 << 20); free(m); } }
 
-  up = pthread_create(&t, NULL, waiting, NULL) != 0;
+  /* (the thread sets up: its 1 is not to be written over with the call's 0) */
+  if (pthread_create(&t, NULL, waiting, NULL) != 0) up = 1;
   while (!up) usleep(1000);
   h = dlopen("libmore.so", RTLD_NOW);
   if (!h) printf("dyn: %s\n", dlerror());
