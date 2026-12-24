@@ -5344,3 +5344,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   stretch. sdl3test --stretch and ScummVM's Lure on the whole screen
   (640x480 to 1024x768 as a layer) checked on x86-64, with the rest of both
   checks.
+- **2026-12-24** — ScummVM 2026.4.0-2 published for MyNOS 2.1 (mynos-packages
+  1d00d5e, from next d0ca5f52, the three architectures): on SDL 2, its whole
+  screen a layer enlarged by the display. Checked once more at that commit
+  (x86-64), then installed by pkg from the live repository in a VM. 2.0
+  keeps its ScummVM.
