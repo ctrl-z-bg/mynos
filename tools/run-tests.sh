@@ -3618,7 +3618,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "t.ml"
     expect "- : int = 40000"
     expect "AUTOEXEC.BAT: Read-only file system"
-    of c
+    of e
     expect "init: sh.byte -l (pid"                   # the console's login shell (sh -l)
     of h
     if [ -n "$disk_reads" ]; then
