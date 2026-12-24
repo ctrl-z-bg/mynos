@@ -5306,3 +5306,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   confined program could read the raw disk, past every check on files
   (mynos-bn4n). The whole suite on the three architectures: 1571 of 1572; the
   one that failed (a page fetched by the host, x86-64) passed when run again.
+- **2026-12-24** — the suite's fetch of a page from MyNOS no longer fails now
+  and then (the client gave up an attempt that MyNOS then served,
+  JOURNAL-next); not netd's.

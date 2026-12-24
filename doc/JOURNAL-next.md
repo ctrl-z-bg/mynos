@@ -3734,3 +3734,23 @@ that has no check: each must remember to have one. The other way round, a
 profile that says which services are there, is to be proposed.
 **Lesson.** A check on the front door is worth as much as the other doors:
 list all that lead to the same thing.
+
+## 2026-12-24 — "The host fetched a page" failed now and then: MyNOS answered a caller who had left
+
+**Symptom.** Lane e on x86-64, on two machines: "the host fetched a page from
+a server in MyNOS" failed, every check of the guest passed, "a server: the
+host connects to port 80" among them. netd's TCP had just been changed.
+**Diagnosis.** That boot alone, up to the check, 112 times before the TCP
+change and 112 after, the client's attempts written down with their ports:
+6 failures and 7. The change has no part in it. In all 13 the guest says
+"connection from" the port of an attempt the client had given up 5 s after
+making it.
+**Cause.** QEMU takes the host's connection at once and hands it to the guest
+when there is one, trying again meanwhile. An attempt made while MyNOS
+starts may reach the server just after the client's 5 s; the guest's
+test serves one connection and closes: the page went to nobody, and the later
+attempts found no server.
+**Fix.** Of the test's client: it waits on its attempt for as long as it has.
+280 boots, none failed, each at the first attempt.
+**Lesson.** The change that came last is the first suspect, not the culprit:
+the same count before and after acquits it.
