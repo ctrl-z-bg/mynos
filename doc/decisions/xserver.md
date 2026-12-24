@@ -1,6 +1,6 @@
 # Decision: X11 programs on MyNOS's display, then Wayland's
 
-- **Issues:** Warning: auto-export: git add failed: exit status 1 (the epic), mynos-coe7 (CLAP plugins' windows, which waits)
+- **Issues:** mynos-1vvg (the epic, a child for each phase), mynos-coe7 (CLAP plugins' windows, which waits)
 - **Date:** 2026-12-25
 - **Status:** proposed to the owner, not accepted. Nothing built: the
   figures come from reading xorg-server 26.1.0's sources and MyNOS's.
