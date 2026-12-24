@@ -5,7 +5,10 @@
 judge.py cuts IMAGE DISK [N]     the disk as it was after N of the writes that
                                  MyNOS put down on DISK (from IMAGE): each
                                  repaired by e2fsck without losing what a
-                                 program had been told was written
+                                 program had been told was written; and by
+                                 ext2fs's own check (checkimg), after which
+                                 e2fsck finds nothing, also when the repair
+                                 was cut itself
 Lines "ext2: ... ok" or "FAIL"."""
 import concurrent.futures, hashlib, os, random, re, shutil, subprocess, sys, tempfile
 os.environ["PATH"] += ":/usr/sbin:/sbin"
@@ -68,6 +71,8 @@ if sys.argv[1] == "left":               # a disk left with a file open and witho
     sys.exit()
 
 image, disk = sys.argv[2:4]
+CHECK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "checkimg")
+if os.environ.get("KEEP_CUTS"): shutil.copy(image, os.environ["KEEP_CUTS"] + ".image"); run("cp", "--sparse=always", disk, os.environ["KEEP_CUTS"] + ".disk")
 points = int(sys.argv[4]) if len(sys.argv) > 4 else 200
 base = open(image, "rb").read()
 log = open(disk, "rb").read()
@@ -102,6 +107,23 @@ def promised(k, torn):
         elif e[1] == "GONE": p[e[4]] = None
     return p
 
+def ours(k, torn, b, t):
+    """the same disk repaired by ext2fs's own check: what is wrong, or None"""
+    if b[1024 + 58] & 1: return None        # (left clean: not looked at)
+    name = t + "/ours"
+    for cut in (None, random.Random(k + 1).randrange(12)):
+        open(name, "wb").write(b)
+        said = ""
+        if cut is not None: said = run(CHECK, "-cut", str(cut), name)[1]
+        said += run(CHECK, name)[1]
+        if ": repaired: " not in said.splitlines()[-1]: return said
+        code, text = run("e2fsck", "-fn", name)
+        if code or "not cleanly" in text: return said + text
+        there = found(name, t + "/o%s" % cut)
+        wrong = [(p, there.get(p), v) for p, v in promised(k, torn).items() if there.get(p) != v]
+        if wrong: return said + "lost: %s" % wrong[:3]
+    return None
+
 def one(k):
     # (half of the cuts are inside a write of several sectors, which go in
     # order: some of them are there)
@@ -120,7 +142,7 @@ def one(k):
         # (an inode without a name yet, or any more, goes to lost+found or is
         # cleared: what a cut in the middle of a creation or a removal leaves)
         serious = serious_in(text)
-        return k, code, code2, wrong, len(promised(k, n > 0)), sorted(set(serious)), text
+        return k, code, code2, wrong, len(promised(k, n > 0)), sorted(set(serious)), text, ours(k, n > 0, b, t)
 
 rnd = random.Random(1)
 ks = sorted(rnd.sample(range(len(writes) + 1), min(points, len(writes) + 1)))
@@ -135,3 +157,6 @@ say("cuts: every disk repaired by e2fsck:", not beyond, "after %s writes:\n%s" %
 say("cuts: nothing lost of what was written:", not lost, "%d disks; after %s writes: %s" % (len(lost), lost[0][0], lost[0][3][:3]) if lost else "")
 say("cuts: only blocks and counts to repair:", not serious,
     "%d disks; after %d writes: %s\n%s" % (len(serious), serious[0][0], serious[0][5], serious[0][6][:1200]) if serious else "")
+bad = [r for r in results if r[7]]
+say("cuts: every disk repaired by ext2fs's own check, nothing lost:", not bad,
+    "%d disks; after %d writes: %s" % (len(bad), bad[0][0], bad[0][7][:1500]) if bad else "")

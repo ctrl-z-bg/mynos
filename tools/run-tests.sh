@@ -237,11 +237,11 @@ if [ -f tests/ext2/init.byte ]; then
     if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
-        for p in "1k disk posix fence" "2k refuse stick cuts2 links" "4k broken0 write1 programs"; do
+        for p in "1k disk posix fence" "2k refuse stick cuts2 links check0" "4k broken0 write1 programs"; do
             ( for i in $p; do OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true; done ) &
         done
         wait
-        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs; do cat "$tmp/ext2-$i" >> "$part"; done
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs check0; do cat "$tmp/ext2-$i" >> "$part"; done
     fi
 fi
 }
@@ -3459,7 +3459,12 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     expect "ext2: journal refused: ok"
     expect "ext2: a USB stick at /mnt/usb0 by itself, a file read: ok"
     expect "ext2: the stick written, and left clean: ok"
-    expect "ext2: a disk not left clean read, and not written: ok"
+    expect "ext2: a disk not left clean checked, and written: ok"      # ext2fs's own check (mynos-8byl.4)
+    expect "ext2: one with a block of two files read, and not written: ok"
+    expect "ext2: written on a disk put right at the start: ok"
+    expect "ext2: cuts: every disk repaired by ext2fs's own check, nothing lost: ok"
+    if [ "$(grep -ac '^ext2: check: 400 disks broken at random: .*: ok' "$log")" = 4 ]; then echo "ok    ext2: check: 1600 disks broken at random refused untouched, or repaired"
+    else echo "FAIL  ext2: check: 1600 disks broken at random refused untouched, or repaired"; fail=1; fi
     expect "ext2: posix: all checks passed"
     expect "ext2: posix: only blocks and counts to repair: ok"
     expect "ext2: written, e2fsck finds nothing wrong: ok"

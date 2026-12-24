@@ -19,7 +19,14 @@ utils.byte: $(UTILS) $(MYNOS)
 	  mynos.cma unix.cma str.cma -o ../$@ $(notdir $(UTILS))
 	rm -rf utils.d
 
-all: init.byte ops.byte utils.byte links ocamlrun vblkd
+all: init.byte ops.byte utils.byte links ocamlrun vblkd checkimg
+
+# ext2fs's own check on image files, for judge.py and checkbroken.py: a
+# program of the host's (its OCaml runtime in it, static)
+checkimg: ../../services/ext2/ext2check.ml checkimg.ml
+	rm -rf check.d; mkdir check.d; cp $^ check.d
+	cd check.d; ocamlc -custom -I +unix unix.cma -ccopt -static -cclib -lm -o ../$@ ext2check.ml checkimg.ml 2> log || { cat log; exit 1; }
+	rm -rf check.d
 
 links: links.o ../../mynos-lib/lib/libmynos.a
 	$(CC) links.o -o $@ $(LDFLAGS)
@@ -37,4 +44,4 @@ vblkd: ../../services/virtio/vblkd
 	$(STRIP) -o $@ $<
 
 clean:
-	rm -rf *.cm[io] *.o links *.byte ocamlrun vblkd utils.d *.img *.fsck tree-* run-*
+	rm -rf *.cm[io] *.o links *.byte ocamlrun vblkd checkimg check.d utils.d *.img *.fsck tree-* run-*

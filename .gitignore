@@ -144,6 +144,8 @@ tests/libs/ocamlrun
 tests/fat/content/
 tests/ext2/ocamlrun
 tests/ext2/vblkd
+tests/ext2/checkimg
+/tests/ext2/check.d
 tests/ext2/tree-*
 *.img
 system/ocamlc.byte

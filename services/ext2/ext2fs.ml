@@ -18,8 +18,9 @@
    What we do not know: a bit of "incompat" set means that the disk cannot
    be read by who does not know it, and it is refused; one of "ro_compat",
    that it can be read and not written: read only. So is a disk that was
-   not left clean, until e2fsck has looked at it: a block in use that its
-   bitmap says free would be given to another file.
+   not left clean (a block in use that its bitmap says free would be given to
+   another file), unless our own check, at the start, finds in it only what a
+   cut leaves, and puts it right (ext2check.ml).
 
    THE ORDER OF THE WRITES. A machine may stop between any two of them, and
    the disk must then be one that e2fsck repairs without losing what was
@@ -48,28 +49,9 @@ let give_up fmt = Printf.ksprintf (fun s -> Mynos.log (Printf.sprintf "ext2fs: %
 
 (* ---- little-endian fields ---- *)
 
-let u16_at b i = Char.code (Bytes.get b i) lor (Char.code (Bytes.get b (i + 1)) lsl 8)
-let set_u8 b i v = Bytes.set b i (Char.unsafe_chr (v land 0xFF))
-let set_u16 b i v = set_u8 b i v; set_u8 b (i + 1) (v lsr 8)
-let set_u32 b i v = set_u16 b i (v land 0xFFFF); set_u16 b (i + 2) (v lsr 16)
-(* seconds since 1970: 32 bits, that an int of i386 does not hold *)
-let set_time b i t =
-  let high = int_of_float (t /. 65536.) in
-  set_u16 b (i + 2) high; set_u16 b i (int_of_float (t -. float high *. 65536.))
+open Ext2check.Le
 
-let time b i = float (u16_at b (i + 2)) *. 65536. +. float (u16_at b i)
-
-let u8 b i = Char.code (Bytes.get b i)
-let u16 b i = u8 b i lor (u8 b (i + 1) lsl 8)
-
-(* OCaml's integers have 31 bits on i386: a number that does not fit there
-   (a file of 1 GB and more, a block past the first 2^30) is no number to go
-   on with *)
-exception Too_large
-let u32 b i =
-  let high = u16 b (i + 2) in
-  if Sys.int_size < 32 && high >= 0x4000 then raise Too_large;
-  u16 b i lor (high lsl 16)
+let time b i = float (u16 b (i + 2)) *. 65536. +. float (u16 b i)
 
 (* ---- the volume ---- *)
 
@@ -103,13 +85,10 @@ let field i = try u32 sb i with Too_large -> give_up "too large for this machine
 
 let inodes_count = field 0
 let blocks_count = field 4
-let free_blocks = ref (field 12)
-let free_inodes = ref (field 16)
 let first_data_block = field 20
 let log_block = field 24
 let blocks_per_group = field 32
 let inodes_per_group = field 40
-let clean = u16 sb 58 land 1 <> 0 && u16 sb 58 land 2 = 0
 let revision = field 76
 let first_inode = if revision = 0 then 11 else field 84
 let inode_size = if revision = 0 then 128 else u16 sb 88
@@ -139,11 +118,52 @@ let () =
   if blocks_count > Block.sectors dev / sectors_per_block then
     give_up "a file system larger than its disk";
   if ro_compat land lnot 0x3 <> 0 then say "%s: features a writer should know (0x%x): read only" device ro_compat
-  else if not clean then say "%s: it was not left clean: read only, until e2fsck has looked at it" device
-
-let writable = ro_compat land lnot 0x3 = 0 && clean
 
 let sectors = Sectors.make dev ~base
+
+(* data at a block, only the sectors that are others than the disk's: a bit of
+   a bitmap, an entry of a directory are one of a block's eight *)
+let write_changed b data =
+  let lba = b * sectors_per_block and n = Bytes.length data / Block.sector in
+  let old = Sectors.read sectors lba n in
+  let same k = let at = k * Block.sector in
+    let rec go i = i = 64 || (Bytes.get_int64_ne data (at + 8 * i) = Bytes.get_int64_ne old (at + 8 * i) && go (i + 1)) in go 0 in
+  let rec go k =
+    if k < n then
+      if same k then go (k + 1)
+      else begin
+        let rec upto e = if e < n && not (same e) then upto (e + 1) else e in
+        let e = upto (k + 1) in
+        Sectors.write sectors (lba + k) (Bytes.sub data (k * Block.sector) ((e - k) * Block.sector));
+        go e
+      end in
+  go 0
+
+(* not left clean: looked at first, by our own check, before anything is
+   served (it may change what is read below). One that Linux says has errors
+   is for e2fsck *)
+let clean =
+  if ro_compat land lnot 0x3 <> 0 then false
+  else if u16 sb 58 land 2 <> 0 then (say "%s: it says that it has errors: read only, until e2fsck has looked at it" device; false)
+  else if u16 sb 58 land 1 <> 0 then true
+  else begin
+    let start = Mynos.uptime () in
+    let read b n = Sectors.read sectors (b * sectors_per_block) (n * sectors_per_block) in
+    match Ext2check.run sb ~now:(Unix.time ()) ~read ~write:write_changed ~write_super:(Sectors.write sectors 2) with
+    | Repaired what ->
+      say "%s: it was not left clean: checked in %.1f s%s" device (Mynos.uptime () -. start) (if what = "" then ", nothing wrong" else ": " ^ what);
+      true
+    | Left why ->
+      say "%s: it was not left clean, and the check leaves it as it is (%s): read only, until e2fsck has looked at it" device why;
+      false
+    | exception e ->
+      say "%s: it was not left clean, and the check failed (%s): read only" device (Printexc.to_string e);
+      false
+  end
+
+let writable = clean
+let free_blocks = ref (field 12)
+let free_inodes = ref (field 16)
 
 (* the disk says something impossible: that request fails, the others go on *)
 exception Broken of string
@@ -175,22 +195,7 @@ let in_use = ref false                      (* what the superblock says on the d
 
 let write_blocks b data =
   if b <= first_data_block || b > blocks_count - Bytes.length data / block_size then broken "block %d, written out of the disk" b;
-  (* only the sectors that are others than the disk's: a bit of a bitmap, an
-     entry of a directory are one of a block's eight *)
-  let lba = b * sectors_per_block and n = Bytes.length data / Block.sector in
-  let old = Sectors.read sectors lba n in
-  let same k = let at = k * Block.sector in
-    let rec go i = i = 64 || (Bytes.get_int64_ne data (at + 8 * i) = Bytes.get_int64_ne old (at + 8 * i) && go (i + 1)) in go 0 in
-  let rec go k =
-    if k < n then
-      if same k then go (k + 1)
-      else begin
-        let rec upto e = if e < n && not (same e) then upto (e + 1) else e in
-        let e = upto (k + 1) in
-        Sectors.write sectors (lba + k) (Bytes.sub data (k * Block.sector) ((e - k) * Block.sector));
-        go e
-      end in
-  go 0
+  write_changed b data
 
 let write_super () =
   set_u32 sb 12 !free_blocks;
@@ -449,14 +454,15 @@ let numbers = block_size / 4               (* in a block of them *)
 
 (* the blocks of numbers, those in use and those to be written: a file read in
    order asks the same one again and again *)
-type table = { numbers : Bytes.t; mutable to_write : bool }
+type table = { numbers : Bytes.t; mutable to_write : bool;
+               mutable level : int }        (* 1: the file's blocks; 2, 3: other tables *)
 let tables : (int, table) Hashtbl.t = Hashtbl.create 64
 
 let table b =
   match Hashtbl.find_opt tables b with
   | Some t -> t
   | None ->
-    let t = { numbers = read_blocks b 1; to_write = false } in
+    let t = { numbers = read_blocks b 1; to_write = false; level = 1 } in
     if Hashtbl.length tables > 64 then Hashtbl.filter_map_inplace (fun _ t -> if t.to_write then Some t else None) tables;
     Hashtbl.replace tables b t;
     t
@@ -487,13 +493,14 @@ let block_of f n =
 (* the same, given one if it is a hole; true if it is new: its bytes on the
    disk are whatever was there *)
 let block_for f n =
-  let take more =
+  let take rest =
     let b = take_block (if f.last > 0 then f.last + 1
                         else first_data_block + (f.ino - 1) / inodes_per_group * blocks_per_group + 1) in
     f.last <- b;
     f.used <- f.used + sectors_per_block;
     Hashtbl.replace changed f.ino f;
-    if more then Hashtbl.replace tables b { numbers = Bytes.make block_size '\000'; to_write = true };
+    if rest <> [] then
+      Hashtbl.replace tables b { numbers = Bytes.make block_size '\000'; to_write = true; level = List.length rest };
     b in
   let first, rest = way f n in
   let rec down b fresh = function
@@ -502,16 +509,17 @@ let block_for f n =
       let t = table b in
       match number t.numbers i with
       | 0 ->
-        let c = take (rest <> []) in
+        let c = take rest in
         set_u32 t.numbers (4 * i) c;
         t.to_write <- true;
+        t.level <- 1 + List.length rest;
         (* (it may have been put out of the table by take) *)
         Hashtbl.replace tables b t;
         down c true rest
       | c -> down c false rest in
   match number f.blocks first with
   | 0 ->
-    let b = take (rest <> []) in
+    let b = take rest in
     set_u32 f.blocks (4 * first) b;
     down b true rest
   | b -> down b false rest
@@ -581,8 +589,12 @@ let write_at f pos data =
 
 let last_sync = ref 0.
 
+(* (the lowest first: a table is on the disk before the one that says where
+   it is, or a cut between the two would leave whatever was in its place) *)
 let write_tables () =
-  Hashtbl.iter (fun b t -> if t.to_write then (write_blocks b t.numbers; t.to_write <- false)) tables
+  Hashtbl.fold (fun b t l -> if t.to_write then (t.level, b, t) :: l else l) tables []
+  |> List.sort (fun (l, b, _) (l', b', _) -> compare (l, b) (l', b'))
+  |> List.iter (fun (_, b, t) -> write_blocks b t.numbers; t.to_write <- false)
 
 let pending () = !groups_changed || Hashtbl.length changed > 0
 
