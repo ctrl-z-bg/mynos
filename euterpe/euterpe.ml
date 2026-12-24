@@ -67,7 +67,19 @@ type st = {
   mutable importing : (string * float ref) list;
   mutable job : (string * float ref * bool ref) option;   (* a render's: what, done, finished *)
   strip_levels : (int, float * float) Hashtbl.t;           (* each track's meter, falling back *)
+  mutable splash : (Gfx.image * float) option;             (* shown until then, or a click or a key *)
 }
+
+(* the splash: Euterpe's statue (the Vatican Museums', photographed by
+   Daderot, CC0: packages/euterpe/README.md), from the package's folder *)
+let load_splash () =
+  let places = [ "/usr/local/pkg/euterpe/splash.jpg";
+                 Filename.concat (Filename.dirname Sys.executable_name) "splash.jpg";
+                 "/home/user/splash.jpg" ] in
+  List.find_map (fun f ->
+      match In_channel.with_open_bin f In_channel.input_all with
+      | data -> (try Some (Images.decode data).Images.image with _ -> None)
+      | exception Sys_error _ -> None) places
 
 let project st = st.hist.now
 
@@ -291,7 +303,7 @@ let draw_ruler ui st =
     let x = x_of st !f in
     if x >= header_w then begin
       Gfx.fill g x (y + 12) 1 (ruler_h - 12) c_dim;
-      let label = short_time p.rate !f in
+      let label = if step < 1. then Printf.sprintf "%s.%d" (short_time p.rate !f) (!f mod p.rate * 10 / p.rate) else short_time p.rate !f in
       if x + 3 + Gfx.cells label * Gfx.char_w <= w then text ~c:c_dim g (x + 3) (y + 3) label
     end;
     f := !f + step_f
@@ -607,12 +619,25 @@ let () =
              playhead = 0; playing = None; play_from = 0; status = (if args = [ "--demo" ] then "demo: no sound" else "");
              meter = Meter.create p.rate; meter_lock = Mutex.create (); player = Play.make (); master = 1.;
              clipboard = None; lock = Mutex.create (); imported = []; importing = []; job = None;
-             strip_levels = Hashtbl.create 16 } in
+             strip_levels = Hashtbl.create 16;
+             splash = Option.map (fun i -> (i, Unix.gettimeofday () +. 3.5)) (load_splash ()) } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a <> "--demo" then open_file st a) args;
   let fitted = ref (args = [] || args = [ "--demo" ]) in
   Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(960, 640) 1360 840 st (fun ui st ->
       Gfx.fill ui.g 0 0 (Gui.width ui) (Gui.height ui) c_bg;
+      (match st.splash with
+       | Some (_, until) when Unix.gettimeofday () > until || ui.clicked || ui.keys <> [] -> st.splash <- None
+       | _ -> ());
+      match st.splash with
+      | Some (img, _) ->
+        (* only the splash, centred, while it is shown (the files open
+           behind it) *)
+        take_imports st;
+        let w = Gui.width ui and h = Gui.height ui in
+        Picture.draw ui.g ((w - img.Gfx.image_width) / 2) ((h - img.Gfx.image_height) / 2) img;
+        st
+      | None ->
       take_imports st;
       if not !fitted && Mutex.protect st.lock (fun () -> st.importing = []) && (project st).tracks <> [] then (fit ui st; fitted := true);
       if Play.playing st.player then st.playhead <- Play.position st.player
