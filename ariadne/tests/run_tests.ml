@@ -445,6 +445,23 @@ let sources () =
    run ~html "an attribute in :where(), later subtrees" (":where(div[data-k]) ~ section i{color:red} " ^ sheet) k;
    run ~html "an attribute in :not() within :is()" (":is(div:not([data-k])) > p{padding:2px} " ^ sheet) k;
    run ~html "an attribute in :not() of two compounds" (":not(body [data-k]) + p{padding:2px} " ^ sheet) k;
+   (* (in a :has()'s argument: its anchors restyled by the :has()'s own
+      sets, not the changed element's subtree and siblings) *)
+   run ~html "an attribute in :has(), the anchor above" ("body:has([data-k]){margin-top:2px} " ^ sheet) k;
+   run ~html "an attribute in :has(), the anchor's subtree" ("body:has([data-k]) p{padding:3px} " ^ sheet) k;
+   run ~html "an attribute in :has(), an inherited value below" ("body:has([data-k]){color:red} " ^ sheet) k;
+   run ~html "an attribute in :has(+), the earlier sibling" ("p:has(+ [data-k]){padding:2px} section:has(~ [data-k]){padding:1px} " ^ sheet) k;
+   run ~html "an attribute in :has(), the anchor's later siblings" ("body :has(> [data-k]) ~ *{padding:2px} :has(> [data-k]) + p{margin:1px} " ^ sheet) k;
+   run ~html "an attribute in :has() of :not()" ("body:has(:not(div[data-k])) section{padding:2px} body:not(:has([data-k])) ul{margin:3px} " ^ sheet) k;
+   run ~html "an attribute in :has(), the element itself not the anchor" ("[data-k]:has(p){padding:2px} :has([data-k]) [data-k]{margin:1px} " ^ sheet) k;
+   run ~html "a class in :has(), a ::before above" ("body:has(.on)::before{content:'x'} body:has(.on) section::after{content:'y'} " ^ sheet)
+     [ ([ ("class", "on") ], 20); ([ ("class", "") ], 20) ];
+   run ~html "an id in :has(), siblings' subtrees" ("body:has(#zz) section p{padding:2px} " ^ sheet) [ ([ ("id", "zz") ], 20); ([ ("id", "r") ], 20) ];
+   let html = {|<section><p>a<b>b</b></p><div id=r><p>in</p></div><p>c</p><ul><li>d</li></ul></section><p>after<b>e</b></p><ul><li>f</li></ul>|} in
+   run ~html "an attribute in :has(+), the earlier sibling, in the middle" ("p:has(+ [data-k]){padding:2px} p:has(~ ul [data-k]){margin:1px} " ^ sheet) k;
+   run ~html "an attribute in :has(>), the anchor's later siblings" ("section:has(> [data-k]) ~ p{padding:1px} section:has(> [data-k]) + p b{color:red} " ^ sheet) k;
+   run ~html "an attribute in :has(>), below the anchor" ("section:has(> [data-k]) > ul li{color:red} section:has(> [data-k]) p::before{content:'z'} " ^ sheet) k;
+   run ~html "an attribute in :has(), its parent's subtree" (":nth-child(2 of :has(> [data-k])) ~ *{padding:1px} " ^ sheet) k;
    run "an id, its subjects" ("#x p{padding:5px;color:red} " ^ sheet) [ ([ ("id", "x") ], 20); ([ ("id", "y") ], 20) ];
    run "an attribute, its subjects" ("[data-k=a] .k{padding:5px} [data-k=b] i{color:red} " ^ sheet)
      [ ([ ("data-k", "a") ], 20); ([ ("data-k", "b") ], 20); ([ ("data-k", "") ], 20) ]);
