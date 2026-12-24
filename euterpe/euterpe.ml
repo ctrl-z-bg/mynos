@@ -70,8 +70,8 @@ type st = {
   mutable splash : (Gfx.image * float) option;             (* shown until then, or a click or a key *)
 }
 
-(* the splash: Euterpe's statue (the Vatican Museums', photographed by
-   Daderot, CC0: packages/euterpe/README.md), from the package's folder *)
+(* the splash: Euterpe with her double flute, red-figure (the owner's
+   image: packages/euterpe/README.md), from the package's folder *)
 let load_splash () =
   let places = [ "/usr/local/pkg/euterpe/splash.jpg";
                  Filename.concat (Filename.dirname Sys.executable_name) "splash.jpg";

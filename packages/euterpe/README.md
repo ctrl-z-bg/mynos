@@ -34,7 +34,6 @@ S splits at the playhead; F finds the songs.
 
 ## The splash
 
-Euterpe, a Roman marble statue in the Museo Chiaramonti, Vatican
-Museums; photograph by Daderot, released into the public domain (CC0 1.0):
-https://commons.wikimedia.org/wiki/File:Euterpe_-_Museo_Chiaramonti_-_Vatican_Museums_-_DSC00889.jpg
-The title set in DejaVu Serif.
+Euterpe playing the double flute (aulos), in the manner of an Attic
+red-figure vase: the owner's image, cropped; the title set in DejaVu
+Serif.
