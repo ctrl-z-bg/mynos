@@ -3814,3 +3814,15 @@ step, on the three. ffmpeg decodes each file to the frames it had.
 **Two races**, seen reading it over: a request that comes as soon as the one
 before is answered found it "not answered yet"; one that comes as the
 encoding ends would have waited for ever.
+
+## 2026-12-24 — run-tests.sh: the lanes not run are skipped, not failed (mynos-pj5q)
+
+`LANES=g` printed 376 FAIL, those of the other lanes, and mynos-5t3c was
+opened for checks that had not been run. Each check has its lane now (`of g`
+before the first of a group, placed from the lanes' own logs): not found
+and its lane not run, `skip ... (lane g)`, which does not count. A new check
+goes under the `of` of the lane that prints it; when that is wrong the
+suite says so (`note  not in lane g's log`).
+**Lesson.** The first version said "skip" also of a check without a lane,
+and a full suite with 38 failures looked like one with 1. A check whose lane
+is not said counts as failed.
