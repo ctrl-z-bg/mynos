@@ -96,7 +96,7 @@ SBIN = ../init/init.byte init.rc devices.rc ../services/dev/devd.byte mountd con
 	../httpd/httpd.byte ../trace/traced.byte ../vncd/vncd.byte \
 	../services/llm/llmd.byte ../services/approvals/approvalsd.byte ../services/telegram/telegramd.byte ../services/time/timed.byte ../services/agentd/agentd.byte ../services/board/boardd.byte \
 	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/ata/ata.byte \
-	../services/fatfs/fatfs.byte ../services/secrets/secretsd.byte ../services/svcfs/svcfs.byte ../services/logd/logd.byte
+	../services/fatfs/fatfs.byte ../services/ext2/ext2fs.byte ../services/secrets/secretsd.byte ../services/svcfs/svcfs.byte ../services/logd/logd.byte
 
 BIN = ocamlrun kilo ../init/shutdown.byte ../init/reboot \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \

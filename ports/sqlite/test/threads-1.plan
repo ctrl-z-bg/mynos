@@ -1,0 +1,5 @@
+# needs: threadtest3
+cd /tmp
+/sq/threadtest3 walthread1
+/sq/threadtest3 walthread2
+/sq/threadtest3 walthread3

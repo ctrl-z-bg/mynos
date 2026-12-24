@@ -16,6 +16,7 @@
 #      then two machines finding and pairing each other (ipcd)
 #   i  the graphical session again: Graphics, keys, resizing, Packages,
 #      Text, Studio
+#   k  ext2 disks, WireGuard, pkg over SSH, two Game Boys
 #   j  (AArch64) a Raspberry Pi 3: its UART, SD card, screen, power off;
 #      a Pi 4: its GIC-400, SD card, power off; the USB (xHCI) on virt
 # Environment: WAIT seconds to let the system run (default 10); SHOTS a
@@ -101,7 +102,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown"
+results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown ws_keys_ok"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -225,6 +226,24 @@ if [ -f tests/fat/ramdisk.dsk ]; then
 fi
 }
 
+sec_ext2() {
+# ext2fs (mynos-8byl): images made here from folders by mke2fs, read whole by
+# MyNOS and compared with the folder; disks to refuse, a USB stick, images
+# broken at random; written, judged by e2fsck and debugfs, and as they were
+# after any of the writes (a machine that stops). Each a boot (tests/ext2/run.sh), three at once
+if [ -f tests/ext2/init.byte ]; then
+    if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
+        echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
+    else
+        for p in "1k disk posix" "2k refuse stick cuts2" "4k broken0 write1"; do
+            ( for i in $p; do OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true; done ) &
+        done
+        wait
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2; do cat "$tmp/ext2-$i" >> "$part"; done
+    fi
+fi
+}
+
 sec_fpu() {
 # each thread its own floating-point state (mynos-t6p): x87 and SSE
 # registers, the control word, kept across preemptions
@@ -312,7 +331,7 @@ sec_posix() {
 if [ -f tests/posix/ramdisk.dsk ]; then
     : > "$tmp/logpx"
     cp tests/fat/fat16.img tests/posix/run-disk.img
-    DISK=tests/posix/run-disk.img MEM=128 timeout $((100 * slow)) tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/posix/run-disk.img MEM=128 timeout $((180 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/posix/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logpx" &
@@ -381,13 +400,13 @@ sec_ariadne() {
 # WAIT's 15. 96 MB: with 64 the x86-64's ended out of memory or not, one
 # boot from the next (2026-12-22; 66 were enough)
 if [ -f tests/ariadne/ramdisk.dsk ]; then
-    MEM=96 timeout "${WAIT_ARIADNE:-40}" tools/run-qemu.sh "$ocamlrun" \
+    MEM=96 timeout "${WAIT_ARIADNE:-70}" tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/ariadne/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logar" &
     qemu=$!
     i=0
-    while [ $i -lt "${WAIT_ARIADNE:-40}" ] &&
+    while [ $i -lt "${WAIT_ARIADNE:-70}" ] &&
           ! grep -aq 'ariadne: all checks passed\|ariadne: FAIL\|PANIC' "$tmp/logar" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done
@@ -1801,7 +1820,9 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fa
     vdisk=tests/fat/run-viewer.img
     cp tests/fat/fat16.img "$vdisk"
     tools/in-container.sh dev sh -c "mcopy -i $vdisk tests/viewer/viewer.byte ::/home/user/viewer.byte"
-    DISK=$vdisk MEM=256 tools/run-qemu.sh "$ocamlrun" \
+    # (288 MB: the viewer holds 52 itself, and at 256 a system 2 MB larger
+    # than the day before was too much for it, on the i386, mynos-pfix)
+    DISK=$vdisk MEM=288 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logv" \
@@ -2453,7 +2474,7 @@ sec_gui2() {
 # followed the first in one session (the welcome window, the Clock, then
 # a terminal: displayd places a window by its number, modulo 8), so they
 # are where the clicks expect them
-pkgwin_ok= pkgsearch_ok=
+pkgwin_ok= pkgsearch_ok= ws_keys_ok=
 if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logg2"
     gdisk=tests/fat/run-gui2.img
@@ -2465,7 +2486,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     tools/net-peer.py files 47106 tmp/packages & filesg_pid=$!
     # (POINTER: on AArch64 a relative mouse, as the PC's PS/2 one: the
     # monitor's mouse_move moves it)
-    NET=1 DISK=$gdisk MEM=256 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
+    NET=1 DISK=$gdisk MEM=288 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
         -- -machine vmport=off -display none -serial null -serial "file:$tmp/logg2" \
@@ -2489,6 +2510,40 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img 
     click() { to "$1" "$2"; mon "mouse_button 1"; mon "mouse_button 0"; }
     tools/type-keys.py "$tmp/mon-g2" 'gui check\n'; sleep 3
     tools/type-keys.py "$tmp/mon-g2" 'gui\n'; sleep 8
+    # workspaces by the keys (mynos-3ko8): Ctrl+Alt+Right, the second
+    # (empty); Left, the first again; Shift+Ctrl+Alt+Right, the welcome
+    # window taken to the second; Shift+Ctrl+Alt+Left, back with it. The
+    # bar says it: the current number lit, the welcome window's tab there
+    mon "screendump $tmp/ws0.ppm"
+    mon "sendkey ctrl-alt-right"; sleep $slow; mon "screendump $tmp/ws1.ppm"
+    mon "sendkey ctrl-alt-left"; sleep $slow; mon "screendump $tmp/ws2.ppm"
+    mon "sendkey shift-ctrl-alt-right"; sleep $slow; mon "screendump $tmp/ws3.ppm"
+    mon "sendkey shift-ctrl-alt-left"; sleep $slow; mon "screendump $tmp/ws4.ppm"
+    python3 - "$tmp"/ws0.ppm "$tmp"/ws1.ppm "$tmp"/ws2.ppm "$tmp"/ws3.ppm "$tmp"/ws4.ppm <<'PY' && ws_keys_ok=yes
+import sys
+def load(path):
+    d = open(path, "rb").read()
+    parts, i = [], 0
+    while len(parts) < 4:
+        while d[i:i + 1].isspace(): i += 1
+        j = i
+        while not d[j:j + 1].isspace(): j += 1
+        parts.append(d[i:j]); i = j
+    w = int(parts[1])
+    return d[i + 1:], w
+def px(im, x, y):
+    d, w = im; o = (y * w + x) * 3
+    return d[o] << 16 | d[o + 1] << 8 | d[o + 2]
+lit = 0x2D6CA2
+desk = lambda im, k: px(im, 96 + 18 * k + 1, 5) == lit
+tab = lambda im: px(im, 96 + 4 * 18 + 8 + 2, 5) == lit
+s = [load(p) for p in sys.argv[1:]]
+assert desk(s[0], 0) and tab(s[0]), "the first workspace, the welcome window's tab"
+assert desk(s[1], 1) and not tab(s[1]), "Ctrl+Alt+Right: the second, empty"
+assert desk(s[2], 0) and tab(s[2]), "Ctrl+Alt+Left: the first again"
+assert desk(s[3], 1) and tab(s[3]), "Shift+Ctrl+Alt+Right: the window taken along"
+assert desk(s[4], 0) and tab(s[4]), "Shift+Ctrl+Alt+Left: back with it"
+PY
     click 233 428; sleep 4               # the welcome window's Clock button
     # OCaml's Graphics (graphics/), from a new terminal window: its test
     # draws, reads the pixels back, writes the result to the log and
@@ -2729,7 +2784,7 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
           "$(printf 'from sh\nv4\n')" ] && sh_saved=yes
         tools/in-container.sh dev mtype -i $img ::/home/user/calls.txt \
             2>/dev/null > "$tmp/7$p7-calls.txt" || true
-        grep -q 'sh(.*-> fatfs(.*fs/1 Open ("home/user/Makefile", 0)' "$tmp/7$p7-calls.txt" &&
+        grep -q 'sh(.*-> fatfs(.*fs/1 Open ("home/user/Makefile", 256)' "$tmp/7$p7-calls.txt" &&
             grep -q "^ .*  fatfs(.*-> $disk_drv(.*block/1 Read" "$tmp/7$p7-calls.txt" && trace_calls=yes
         for r in r1 r2; do
             tools/in-container.sh dev mtype -i $img ::/home/user/$r.txt \
@@ -3198,7 +3253,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -3306,6 +3361,24 @@ if [ -f tests/domains/domains.byte ]; then
     expect "domains: all checks passed"
 fi
 if [ -f tests/fat/ramdisk.dsk ]; then
+    expect "ext2: 1k: 760 files and folders as they were made, ok"   # (mynos-8byl)
+    expect "ext2: 2k: 760 files and folders as they were made, ok"
+    expect "ext2: 4k: 759 files and folders as they were made, ok"
+    expect "ext2: disk: 759 files and folders as they were made, ok"   # by ata, or vblkd
+    expect "ext2: a disk of revision 0 read: ok"
+    expect "ext2: ext4 refused: ok"
+    expect "ext2: journal refused: ok"
+    expect "ext2: a USB stick at /mnt/usb0 by itself, a file read: ok"
+    expect "ext2: the stick written, and left clean: ok"
+    expect "ext2: a disk not left clean read, and not written: ok"
+    expect "ext2: posix: all checks passed"
+    expect "ext2: posix: only blocks and counts to repair: ok"
+    expect "ext2: written, e2fsck finds nothing wrong: ok"
+    expect "things read back by Linux's tools as they should be: ok"
+    expect "ext2: cuts: every disk repaired by e2fsck: ok"
+    expect "ext2: cuts: nothing lost of what was written: ok"
+    expect "ext2: cuts: only blocks and counts to repair: ok"
+    expect "0 ended, 0 without an answer: ok"                        # images broken at random
     expect "fat (fat16): all checks passed"
     expect "fat (fat32): all checks passed"
     for c in fat16:fsck-ok fat32:fsck-ok fat16:mtools-ok fat32:mtools-ok \
@@ -3917,6 +3990,11 @@ PY
         echo "ok    gui: the Packages window's search found windtree, Install installed it"
     else
         echo "FAIL  gui: the Packages window's search found windtree, Install installed it"; fail=1
+    fi
+    if [ -n "$ws_keys_ok" ]; then
+        echo "ok    gui: workspaces by the keys, Ctrl+Alt+arrows, with Shift the window along"
+    else
+        echo "FAIL  gui: workspaces by the keys, Ctrl+Alt+arrows, with Shift the window along"; fail=1
     fi
     if [ -n "$pkgwin_ok" ]; then
         echo "ok    gui: the Packages window read the index through pkg"

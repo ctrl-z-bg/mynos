@@ -1,0 +1,8 @@
+# needs: threadtest3
+cd /tmp
+/sq/threadtest3 walthread4
+/sq/threadtest3 walthread5
+/sq/threadtest3 cgt_pager_1
+/sq/threadtest3 dynamic_triggers
+/sq/threadtest3 checkpoint_starvation_1
+/sq/threadtest3 checkpoint_starvation_2

@@ -611,7 +611,14 @@ static void raw_key(unsigned int c)
     queue_input(s, n, 0);
     return;
   }
-  if (c & CTRL_ALT) {                 /* as xterm: the modifier 7 */
+  if (c & CTRL_ALT) {                 /* as xterm: the modifier 7 (8 with Shift) */
+    unsigned int k = c & ~(CTRL_ALT | SHIFTED);
+    char a = k == KEY_UP ? 'A' : k == KEY_DOWN ? 'B' : k == KEY_RIGHT ? 'C' : k == KEY_LEFT ? 'D' : 0;
+    if (a) {
+      char s[7] = { '\033', '[', '1', ';', (c & SHIFTED) ? '8' : '7', a, 0 };
+      queue_input(s, 6, 0);
+      return;
+    }
     if ((c & ~CTRL_ALT) == KEY_END) queue_input("\033[1;7F", 6, 0);
     /* Page Up / Down: a window's zoom in displayd (mynos-1jx1) */
     if ((c & ~CTRL_ALT) == KEY_PGUP) queue_input("\033[5;7~", 6, 0);
@@ -722,7 +729,10 @@ static void release_key(unsigned int c)
     return;
   }
   if (c & CTRL_ALT) {
-    if ((c & ~CTRL_ALT) == KEY_END) queue_release_mod(1, 7, 'F');
+    unsigned int k = c & ~(CTRL_ALT | SHIFTED);
+    char a = k == KEY_UP ? 'A' : k == KEY_DOWN ? 'B' : k == KEY_RIGHT ? 'C' : k == KEY_LEFT ? 'D' : 0;
+    if (a) queue_release_mod(1, (c & SHIFTED) ? 8 : 7, a);
+    else if ((c & ~CTRL_ALT) == KEY_END) queue_release_mod(1, 7, 'F');
     return;
   }
   if (c & CTRLED) {
@@ -1042,7 +1052,12 @@ static void scancode(unsigned int key)
     c = keymap_translate(key);
   ext = extended;
   extended = 0;
-  if ((control_keys & CK_SHIFT) && (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT ||
+  /* Ctrl+Alt+arrows, with Shift or not (xterm's modifiers 7 and 8):
+     displayd's workspaces, a laptop's backlight (mynos-3ko8) */
+  if ((control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT) &&
+      (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT || c == KEY_RIGHT))
+    c |= CTRL_ALT | ((control_keys & CK_SHIFT) ? SHIFTED : 0);
+  else if ((control_keys & CK_SHIFT) && (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT ||
 				    c == KEY_RIGHT || c == KEY_HOME || c == KEY_END || (c & FKEY)))
     c |= SHIFTED;
   else if ((control_keys & (CK_CTRL | CK_ALT | CK_SHIFT)) == CK_CTRL &&

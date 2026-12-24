@@ -24,7 +24,7 @@ and o_excl = 16
 
 let ok = 0 and not_found = 1 and too_many = 2 and denied = 3
 and not_open = 4 and invalid = 5 and no_space = 7 and is_dir = 8
-and not_empty = 9 and exists = 10 and not_dir = 11
+and not_empty = 9 and exists = 10 and not_dir = 11 and mapped = 13
 
 let io_max = 16384
 
@@ -188,113 +188,12 @@ let () =
   if bps <> 512 || spc = 0 || clusters < 4085 then
     failwith "fatfs: not a FAT16 or FAT32 volume of 512-byte sectors"
 
-(* ---- the sectors, through a cache ----
+(* ---- the sectors, through a cache (Sectors: a 128th of the RAM, written
+   through) ---- *)
 
-   Sectors read are kept (a 128th of the RAM, 2 MB to 64 MB; the oldest
-   go first), so that a file read twice, a directory looked up at every
-   command (PATH) or two readers of one file read the disk once: a
-   program started again is not read again (2 MB, all machines' before,
-   was less than one of them: the Pi 500 read its 2.4 MB bench from the
-   card at each start, mynos-yd80). Writes go to the disk at once
-   (write-through) and to the cache. Missing sectors are read in runs:
-   one request for consecutive sectors, not one per sector. *)
-
-let chunk_sectors = 2048                               (* 1 MB *)
-let cache_max =
-  let ram_sectors = try (Mynos.process_stats 0).Mynos.resident * 8 with _ -> 0 in
-  let n = max 4096 (min 131072 (ram_sectors / 128)) in
-  (n + chunk_sectors - 1) / chunk_sectors * chunk_sectors
-let cache_hits = ref 0 and cache_misses = ref 0
-
-(* The cache's sectors in slots of 1 MB buffers (made as they fill), not
-   one OCaml block each: 64 MB of sectors, each with its table's and its
-   queue's blocks, were 400000 blocks for the GC, and the Pi 500 read
-   1 MB from the cache at 115 MB/s, not 135 (mynos-yd80). The slots are
-   taken in turn (the oldest sector goes); slot_lba says which sector a
-   slot holds (-1: none); a sector's slot is found in a table of ints
-   (open addressing, twice the slots: never full) *)
-let chunks = Array.make (cache_max / chunk_sectors) Bytes.empty
-let slot_lba = Array.make cache_max (-1)
-let next_slot = ref 0
-let tmask =
-  let rec pow2 n = if n >= 2 * cache_max then n else pow2 (2 * n) in
-  pow2 1 - 1
-let tkey = Array.make (tmask + 1) (-1) and tslot = Array.make (tmask + 1) 0
-let home lba = (lba * 0x9E3779B) land tmask       (* (fits the i386's 31-bit ints) *)
-
-(* the sector's slot, or -1 *)
-let cache_find lba =
-  let rec go i = let k = tkey.(i) in
-    if k = lba then tslot.(i) else if k < 0 then -1 else go ((i + 1) land tmask) in
-  go (home lba)
-
-(* a sector's entry taken out of the table; those after it, in the same
-   run, moved back where a search finds them *)
-let cache_forget lba =
-  let rec at i = let k = tkey.(i) in
-    if k = lba then i else if k < 0 then -1 else at ((i + 1) land tmask) in
-  let i = at (home lba) in
-  if i >= 0 then begin
-    tkey.(i) <- -1;
-    let hole = ref i and j = ref ((i + 1) land tmask) in
-    while tkey.(!j) >= 0 do
-      let h = home tkey.(!j) in
-      (* stays if its home is in (hole, j], going round *)
-      let stays = if !hole <= !j then h > !hole && h <= !j else h > !hole || h <= !j in
-      if not stays then begin
-        tkey.(!hole) <- tkey.(!j); tslot.(!hole) <- tslot.(!j); tkey.(!j) <- -1; hole := !j
-      end;
-      j := (!j + 1) land tmask
-    done
-  end
-
-let chunk s =
-  let c = s / chunk_sectors in
-  if chunks.(c) == Bytes.empty then chunks.(c) <- Bytes.create (chunk_sectors * bps);
-  chunks.(c)
-
-(* a copy of sector lba (bps bytes of b from off) kept *)
-let cache_put lba b off =
-  let s = match cache_find lba with
-    | -1 ->
-      let s = !next_slot in
-      next_slot := (s + 1) mod cache_max;
-      if slot_lba.(s) >= 0 then cache_forget slot_lba.(s);
-      slot_lba.(s) <- lba;
-      let rec put i = if tkey.(i) < 0 then (tkey.(i) <- lba; tslot.(i) <- s)
-        else put ((i + 1) land tmask) in
-      put (home lba);
-      s
-    | s -> s in
-  Bytes.blit b off (chunk s) (s mod chunk_sectors * bps) bps
-
-(* n sectors from lba: a fresh buffer (the cache keeps its own copies) *)
-let read_sectors lba n =
-  let out = Bytes.create (n * bps) in
-  let i = ref 0 in
-  while !i < n do
-    match cache_find (lba + !i) with
-    | s when s >= 0 ->
-      incr cache_hits;
-      Bytes.blit (chunk s) (s mod chunk_sectors * bps) out (!i * bps) bps;
-      incr i
-    | _ ->
-      (* the run of missing sectors from here: one request *)
-      let j = ref (!i + 1) in
-      while !j < n && !j - !i < 64 && cache_find (lba + !j) < 0 do incr j done;
-      let data = Bytes.unsafe_of_string (Block.read dev (base + lba + !i) (!j - !i)) in
-      cache_misses := !cache_misses + (!j - !i);
-      for k = !i to !j - 1 do
-        cache_put (lba + k) data ((k - !i) * bps);
-        Bytes.blit data ((k - !i) * bps) out (k * bps) bps
-      done;
-      i := !j
-  done;
-  out
-
-let write_sectors lba b =
-  Block.write dev (base + lba) (Bytes.to_string b);
-  for k = 0 to Bytes.length b / bps - 1 do cache_put (lba + k) b (k * bps) done
+let sectors = Sectors.make dev ~base
+let read_sectors = Sectors.read sectors
+let write_sectors = Sectors.write sectors
 
 (* ---- the FAT ---- *)
 
@@ -708,6 +607,7 @@ type file = {
   mutable first : int;
   mutable size : int;
   mutable clusters : int * int * int array;   (* first, FAT version, its clusters *)
+  held : Fsguard.held;                        (* (the same) *)
   mutable locks : Fslock.t;                   (* (while it is open: with the record) *)
   mutable ident : ident option;               (* (a nameless file's) *)
 }
@@ -718,6 +618,10 @@ type desc = {
   pos : int ref;            (* one for those a fork shares *)
   writable : bool;
   append : bool;
+  look : bool;              (* Fs.o_look: closed, the locks stay *)
+  mapped : bool;            (* Fs.o_mapped *)
+  lender : int;             (* the pager's: who lent it *)
+  mutable holds : bool;     (* the pager's: the file mapped *)
 }
 
 (* a file's clusters, kept while the FAT does not change: not walked again
@@ -842,7 +746,8 @@ let do_open r name =
     | Some e ->
       let f = match opened d e.slot with
         | Some f -> f
-        | None -> { fdir = d; fslot = e.slot; first = e.first; size = e.size; clusters = (-1, -1, [||]); locks = []; ident = None } in
+        | None -> { fdir = d; fslot = e.slot; first = e.first; size = e.size; clusters = (-1, -1, [||]); locks = []; held = Fsguard.not_held (); ident = None } in
+      if writable && r.(3) land o_trunc <> 0 && r.(3) land Fs.o_mapped <> 0 && Fsguard.held f.held then raise (Status mapped);
       if writable && r.(3) land o_trunc <> 0 && (f.size > 0 || f.first <> 0) then begin
         free_chain f.first;
         flush_fat ();
@@ -854,9 +759,10 @@ let do_open r name =
       f
     | None when r.(3) land o_creat <> 0 ->
       let slot = add_entry d last 0x20 0 in
-      { fdir = d; fslot = slot; first = 0; size = 0; clusters = (-1, -1, [||]); locks = []; ident = None }
+      { fdir = d; fslot = slot; first = 0; size = 0; clusters = (-1, -1, [||]); locks = []; held = Fsguard.not_held (); ident = None }
     | None -> raise (Status not_found) in
-  let f = { client = r.(1); file; pos = ref 0; writable; append = r.(3) land o_append <> 0 } in
+  let f = { client = r.(1); file; pos = ref 0; writable; append = r.(3) land o_append <> 0;
+            look = r.(3) land Fs.o_look <> 0; mapped = r.(3) land Fs.o_mapped <> 0; lender = 0; holds = false } in
   let fd = !next_fd in
   incr next_fd;
   Hashtbl.replace descs fd f;
@@ -1108,11 +1014,15 @@ let lock_alive = function
 let close me fd d =
   Hashtbl.remove descs fd;
   let f = d.file in
+  if d.holds then Fsguard.let_go f.held d.client;
   if f.locks <> [] then begin
-    f.locks <- Fslock.drop f.locks (Fslock.Process me);
+    if not d.look then f.locks <- Fslock.drop f.locks (Fslock.Process me);
     if not (lock_alive (Fslock.Opened d.pos)) then f.locks <- Fslock.drop f.locks (Fslock.Opened d.pos)
   end;
   if f.fslot < 0 then drop_nameless ()
+
+(* as tmpfs's *)
+let elsewhere d = if d.mapped && Fsguard.held d.file.held then raise (Status mapped)
 
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request) : a ->
     let me = caller.Ipc.pid in
@@ -1126,17 +1036,19 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     try
       (match q with
        | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _
-       | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _ -> ()
+       | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
+       | Fs.Lend _ | Fs.Lent _ -> ()
        | _ ->
          if !pending <> [] || !dirty_list <> [] then sync ();
          if !nameless_files <> [] && ((match q with Fs.Space -> true | _ -> false) || Mynos.uptime () -. !last_drop > 2.) then drop_nameless ());
       match q with
       | Fs.Open (name, flags) -> do_open (r ~a1:flags ()) name
       | Fs.Close fd -> close me fd (owned (r ~fd ()))
-      | Fs.Read (fd, n) -> read_file (owned (r ~fd ())) (min n io_max)
+      | Fs.Read (fd, n) -> let f = owned (r ~fd ()) in elsewhere f; read_file f (min n io_max)
       | Fs.Write (fd, data) ->
         let f = owned (r ~fd ()) in
         if not f.writable then raise (Status denied);
+        elsewhere f;
         write_file f data
       | Fs.Seek (fd, offset, whence) ->
         let f = owned (r ~fd ()) in
@@ -1160,13 +1072,14 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
       | Fs.Truncate (fd, size) ->
         let f = owned (r ~fd ()) in
         if not f.writable then raise (Status denied);
+        elsewhere f;
         truncate f size
       | Fs.Ready fd -> ignore (owned (r ~fd ())); Fs.can_read + Fs.can_write
       | Fs.Share (fd, own) ->
         let f = owned (r ~fd ()) in
         let n = !next_fd in
         incr next_fd;
-        Hashtbl.replace descs n { f with pos = if own then ref !(f.pos) else f.pos };
+        Hashtbl.replace descs n { f with holds = false; pos = if own then ref !(f.pos) else f.pos };
         n
       | Fs.Take (fd, pid) ->
         (match Hashtbl.find_opt descs fd with
@@ -1175,8 +1088,24 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
            let client = Fsguard.heir ~caller:me ~owner:f.client pid in
            Hashtbl.replace descs fd { f with client })
       | Fs.Identity fd ->
-        let i = ident_of (owned (r ~fd ())).file in
+        let f = owned (r ~fd ()) in
+        elsewhere f;
+        let i = ident_of f.file in
         (i.id, i.version)
+      | Fs.Lend fd ->
+        let f = owned (r ~fd ()) in
+        let client = Fsguard.pager () in
+        if client < 0 then raise (Status invalid);
+        let n = !next_fd in
+        incr next_fd;
+        Hashtbl.replace descs n { f with client; lender = me; mapped = false; append = false; look = true;
+                                         holds = false; pos = ref 0 };
+        n
+      | Fs.Lent (fd, hold) ->
+        let f = owned (r ~fd ()) in
+        if me <> Fsguard.pager () then raise (Status denied);
+        if hold && not f.holds then (f.holds <- true; Fsguard.hold f.file.held me);
+        (f.lender, f.writable)
       | Fs.Lock (fd, how, bytes) ->
         let d = owned (r ~fd ()) in
         let locks, reply = Fslock.ask d.file.locks ~alive:lock_alive ~pid:me ~opened:d.pos how bytes in
@@ -1218,22 +1147,42 @@ let others = [ "usb0"; "usb1"; "usb2"; "usb3"; "sd1" ]
 
 let registered name = match Mynos.lookup name with _ -> true | exception Mynos.Error _ -> false
 
+(* an ext2 file system that ext2fs knows (services/ext2: its magic number, no
+   "incompat" feature but the one it has), on the whole drive or on its first
+   Linux partition. A drive of another kind (ext4) is left alone: ext2fs
+   would refuse it each time *)
+let has_ext2 d =
+  let known at =
+    let b = Bytes.of_string (Block.read d (at + 2) 1) in
+    u16 b 56 = 0xEF53 && u16 b 96 land lnot 0x2 = 0 && u16 b 98 = 0 in
+  try
+    known 0 ||
+    (let s0 = Bytes.of_string (Block.read d 0 1) in
+     u16 s0 510 = 0xAA55
+     && (match List.find_opt (fun i -> u8 s0 (446 + 16 * i + 4) = 0x83) [ 0; 1; 2; 3 ] with
+         | Some i -> let e = 446 + 16 * i + 8 in u16 s0 (e + 2) < 0x4000 && known (u32 s0 e)
+         | None -> false))
+  with _ -> false
+
 let watch_others () =
   let started = Hashtbl.create 4 in
   while true do
     Mynos.sleep 2.;
     List.iter (fun s ->
-        if s <> !taken && registered s && not (registered ("fatfs-" ^ s))
+        if s <> !taken && registered s && not (registered ("fatfs-" ^ s)) && not (registered ("ext2-" ^ s))
            && (match Hashtbl.find_opt started s with
-               | Some t -> Mynos.uptime () -. t > 30. | None -> true)
-           && (match Block.connect ~service:s () with
-               | d -> has_fat d
-               | exception _ -> false) then begin   (* (gone: umsd's own error, not Mynos.Error) *)
-          Hashtbl.replace started s (Mynos.uptime ());
-          match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sbin/fatfs.byte"; s |] with
-          | pid -> Mynos.log (Printf.sprintf "fatfs: %s, a FAT volume: fatfs-%s (pid %d) at /mnt/%s" s s pid s)
-          | exception Mynos.Error (_, c) -> Mynos.log ("fatfs: " ^ s ^ ": not started: " ^ Mynos.error_name c)
-        end) others
+               | Some t -> Mynos.uptime () -. t > 30. | None -> true) then
+          match (match Block.connect ~service:s () with
+              | d -> if has_fat d then Some ("fatfs", "FAT") else if has_ext2 d then Some ("ext2fs", "ext2") else None
+              | exception _ -> None) with        (* (gone: umsd's own error, not Mynos.Error) *)
+          | None -> ()
+          | Some (program, kind) ->
+            Hashtbl.replace started s (Mynos.uptime ());
+            let name = (if kind = "FAT" then "fatfs-" else "ext2-") ^ s in
+            match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sbin/" ^ program ^ ".byte"; s |] with
+            | pid -> Mynos.log (Printf.sprintf "fatfs: %s, %s %s volume: %s (pid %d) at /mnt/%s\n" s
+                                  (if kind = "FAT" then "a" else "an") kind name pid s)
+            | exception Mynos.Error (_, c) -> Mynos.log ("fatfs: " ^ s ^ ": not started: " ^ Mynos.error_name c)) others
   done
 
 (* this drive's fatfs: mounted once its name is registered, unmounted and
@@ -1259,7 +1208,7 @@ let mount_and_watch dev_name =
 let () =
   ignore (Thread.create ticker ());
   Mynos.log (Printf.sprintf "fatfs: FAT%d, %d clusters of %d bytes, a cache of %d KB, service fs/1 as %s"
-               (if fat32 then 32 else 16) clusters cluster_bytes (cache_max / 2) service_name);
+               (if fat32 then 32 else 16) clusters cluster_bytes (Sectors.kb sectors) service_name);
   ignore (Domain.spawn (fun () ->
       match only with
       | None -> watch_others ()

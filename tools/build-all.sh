@@ -156,12 +156,14 @@ make -C services/pager
 make -C tests/libs
 make -C services/ata
 make -C services/fatfs
+make -C services/ext2
 make -C services/secrets
 make -C services/svcfs
 make -C services/logd
 make -C services/virtio
 make -C tests/storage
 make -C tests/fat
+make -C tests/ext2
 make -C tests/emu
 make -C services/net
 make -C httpd

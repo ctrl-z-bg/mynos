@@ -51,6 +51,13 @@ type _ request =
           while the service runs; one started again counts anew. A service
           that answers [invalid] (or knows no such request): what is read of
           its files is not to be kept *)
+  | Lend : int -> int request
+      (** a descriptor: another of the same open file, the pager's (the
+          process registered as ["pager"]), which may do with the file what
+          the caller may *)
+  | Lent : int * bool -> (int * bool) request
+      (** the pager's only: who lent it a descriptor (0: nobody), whether it
+          may write; with [true], while it is open the file is {!mapped} *)
 
 (** Open flags *)
 
@@ -60,6 +67,17 @@ val o_trunc : int
 val o_append : int
 val o_excl : int
 (** With [o_creat]: the open fails ([exists]) if the file is there. *)
+
+val o_look : int
+(** Opened by the library for a moment, not by its program ([stat], [access],
+    [truncate] of a path): closing it does not take away the process's locks
+    on the file, as closing any other descriptor of it does (POSIX). A service
+    built before it takes no notice. *)
+
+val o_mapped : int
+(** The caller understands the error {!mapped}: its reads and writes of a file
+    that processes share in their memory go to the pager, which has the pages
+    (doc/decisions/pager.md, "One file, written and mapped"). *)
 
 (** {2 Pipes (tmpfs)}
 
@@ -112,6 +130,10 @@ val not_empty : int
 val exists : int
 val not_dir : int
 val broken_pipe : int
+
+val mapped : int
+(** The file is shared in processes' memory: the pager reads and writes it
+    (told to who opened it with {!o_mapped} only). *)
 
 val error_name : int -> string
 val error_of : string -> int

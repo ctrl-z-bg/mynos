@@ -1,0 +1,6 @@
+# needs: killtest
+/sq/killtest /tmp/k1.db wal 60
+/sq/killtest /tmp/k2.db delete 60
+/sq/killtest /home/user/k3.db wal 40
+/sq/killtest /home/user/k4.db delete 40
+/sq/killtest /home/user/k5.db truncate 40

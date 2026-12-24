@@ -1,0 +1,3 @@
+# needs: mptester sources/mptest/config01.test sources/mptest/config02.test sources/mptest/crash01.test sources/mptest/crash02.subtest sources/mptest/multiwrite01.test
+cd /home/user
+/sq/mptester m6.db /t/config02.test

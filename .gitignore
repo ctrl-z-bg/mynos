@@ -142,6 +142,9 @@ tests/storage/vblkd
 tests/fat/vblkd
 tests/libs/ocamlrun
 tests/fat/content/
+tests/ext2/ocamlrun
+tests/ext2/vblkd
+tests/ext2/tree-*
 *.img
 system/ocamlc.byte
 third_party/kilo/kilo

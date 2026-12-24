@@ -1,0 +1,5 @@
+# needs: killtest
+/sq/killtest /tmp/k1.db wal 60 100000000
+/sq/killtest /tmp/k2.db delete 60 100000000
+/sq/killtest /home/user/k3.db wal 40 100000000
+/sq/killtest /home/user/k4.db delete 40 100000000

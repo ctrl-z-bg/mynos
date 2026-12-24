@@ -4240,7 +4240,14 @@ static int desk_switch(int n)
   desk_focus[cur_desk] = focus;
   cur_desk = n;
   fullscreen = desk_fs[n] >= 0 && win[desk_fs[n]].used && win[desk_fs[n]].desk == n ? desk_fs[n] : -1;
-  for (i = 0; i < MAXWIN; i++) if (win[i].used) win[i].shown = win[i].drawn && win[i].desk == n;
+  for (i = 0; i < MAXWIN; i++)
+    if (win[i].used) {
+      win[i].shown = win[i].drawn && win[i].desk == n;
+      /* (its element's frame drawn whole again: hidden, its content's
+         draws drew the frame too, unfocused, its signature unchanged;
+         back, the Pi 400 showed it grey, focused) */
+      if (win[i].shown) win[i].eb_sig = 0;
+    }
   dragging = resizing = closing = -1;
   menu_open = volume_open = net_open = 0;
   if (bat_open == 1) bat_open = 0;
@@ -5432,7 +5439,10 @@ static void * keys_thread(void * arg)
         break;
       }
       waits = 0;
-      if (deliver_key(buf + i, len)) break;
+      /* (only the session's end stops the keys read: with no window
+         focused, a key's scan codes came first and the Ctrl+Alt+Left
+         after them was lost, on an empty workspace, mynos-3ko8) */
+      if (deliver_key(buf + i, len) == 1) break;
       i += len;
     }
     pthread_mutex_unlock(&lock);
@@ -6160,7 +6170,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     reply_unit(ch);
     while (i < kn) {
       int len = key_length(k + i, kn - i);
-      if (deliver_key(k + i, len)) break;
+      if (deliver_key(k + i, len) == 1) break;
       i += len;
     }
     break;

@@ -197,6 +197,7 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `ata0` | `services/ata/ata.ml` | OCaml | io | `driver` | block/1 |
 | `vblk0` | `services/virtio/vblkd.c` | C | io | `driver` | block/1 (a virtio disk, E.8) |
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |
+| `ext2-DEVICE` | `services/ext2/ext2fs.ml` | OCaml | — | fatfs, when an ext2 drive comes | fs/1 |
 | `pager` | `services/pager/pagerd.ml` | OCaml | io | `driver` | pager/1: files mapped and memory that may go to the swap, the external pager (E.16) |
 | `net` | `services/net/netd.c` | C | io | `driver` | net/1 |
 | `display` | `services/display/displayd.c` | C | io | `driver` | display/1 |
@@ -339,8 +340,13 @@ without a leading slash; `""` is its root.
 | 14 | `take` | `(fd:I,pid:I)`: a descriptor of the caller's parent (pid 0), or the caller's | `U`: it is the caller's, or its child's (pid) | |
 | 15 | `lock` | `(fd:I,how:I,bytes:(first:F,last:F))` | `(pid:I,how:I,bytes:(first:F,last:F))`: pid 0, done; else what is in the way | |
 | 16 | `identity` | `fd:I` | `(file:I,version:I)`: which file, and a number that is another after each write; neither used again while the service runs | yes |
+| 17 | `lend` | `fd:I` | `I`: another descriptor of the open file, the pager's (E.16) | |
+| 18 | `lent` | `(fd:I,hold:B)` | the pager's only: `(pid:I,writable:B)`, who lent it; with `hold` the file is mapped while it is open | |
 
-Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read). `whence`:
+Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read), 128 a look
+(its close leaves the process's locks: `stat`'s), 256 the caller
+understands `mapped`: processes share the file in their memory, and the
+pager reads and writes it (E.16). `whence`:
 0 from the start, 1 from the position, 2 from the end. A descriptor of
 another process gets `denied`. The error names, and the `errno`
 libmynos makes of them (`status_errno`, `mynos-lib/src/fileio.c`):
@@ -464,6 +470,44 @@ code 0, and there is no `/home/user`.
 > Replace either with another program that speaks the same protocol, and
 > nothing above it changes.
 
+### ext2 drives
+
+`ext2fs.byte DEVICE` (`services/ext2/ext2fs.ml`, OCaml) serves the ext2
+file system of a block service as `ext2-DEVICE` and mounts it at
+`/mnt/DEVICE`. The disk's `fatfs` starts one for a USB drive or a second
+card with such a volume (the whole drive, or its first Linux partition), as
+it does for FAT.
+
+It reads and writes disks of revision 0 and 1, blocks of 1, 2 and 4 KB,
+files with holes. A disk with a feature it does not know, of those a reader
+must know (ext4's extents, a journal to replay), is refused, and the log
+says which. It is mounted read only if the feature matters to a writer
+only, or if it was not left clean: `e2fsck` on a Linux machine puts it right
+(MyNOS has none yet, mynos-8byl.4). A number on the disk that makes no
+sense fails the request that met it (`invalid`, and a line in the log), not
+the service.
+
+**When what is written is on the disk.** A file's data at once; names and new
+files at once; a file's new size and blocks within a second, and before any
+request but a read, a write or a seek (`fsync` too). The writes are in such
+an order that a machine that stops between any two of them leaves blocks
+marked in use and nobody's, and wrong counts, which `e2fsck` puts right:
+never one block in two files. Two seconds after the last write the disk says
+that it is clean: a stick pulled out then can be written again here; pulled
+out before, it is read only until `e2fsck`.
+
+Not yet (mynos-8byl.3): symbolic links are listed, renamed and removed, not
+followed; dates, owners and permissions are kept as they are on the disk and
+not told; new files belong to root, 0644. The index of a large directory
+(`dir_index`) is dropped when the directory changes. On i386 a file has less
+than 1 GB: an OCaml integer has 31 bits there.
+
+It shares `fatfs`'s cache of sectors (`mynos-lib/ocaml/sectors.ml`), one
+each. Beside `fatfs` (KVM, the ATA driver, 2026-12-24): a large file as fast
+as the disk in both; a small file of a directory of 700 opened and read in
+0.9 ms the first time and 0.2 after, against 8; a small file made in 17 ms
+against 18, renamed in 6 against 81, removed in 9 against 29.
+
 ## E.10 How a program reaches files
 
 C programs and the OCaml runtime call `open`, `read`, `lseek`, `stat`,
@@ -483,8 +527,8 @@ these functions at link time and turns them into fs/1 requests:
   fd 20 in the program (libmynos's descriptors run from 20 to 83)
 ```
 
-- A path inside a service is at most 255 characters (`FS_NAMEMAX`, 256
-  with the final 0; 63 until December 2026). The RAM disk's names keep
+- A path inside a service is at most 1023 characters (`FS_NAMEMAX`, 1024
+  with the final 0; 255 until 24 December 2026). The RAM disk's names keep
   their 63 (`FILENAMEMAXLEN`, the format of its entries).
 - `read` and `write` go by requests of at most 16,384 bytes; `read`
   loops until it has all it asked for or the file ends, as on Linux.
@@ -985,6 +1029,14 @@ A region's place is a page number (OCaml's integers have 31 bits, an
 address 32). `stats` gives the regions open, the pages given and
 refused, those in memory and the budget, the pages swapped out and in,
 and those written back to their files.
+
+**A file that processes share in their memory** is read and written by
+`pagerd` for all, so that `write`, `read` and the mappings show one thing:
+its service answers `mapped`, and `libmynos` asks `pagerd` instead
+(requests 9 to 13: `map_lent`, `read_at`, `write_at`, `cut`, `give_back`), of
+a descriptor the service has lent it, with the program's rights and no
+more. Programs linked before December 2026 do not take part
+(`doc/decisions/pager.md`, "One file, written and mapped").
 
 Two threads: one serves pager/1; the other waits for faults
 (`Pager.wait`), makes room if the budget is reached (the clock of B.14:

@@ -1227,7 +1227,6 @@ stays in the code the next machine runs. And an option that is never
 checked end to end may never have worked: the first try of a new one
 found an old one broken.
 
-
 ## 2026-11-29 — A thread switch three times slower than 1.0.1's, and a wake-up deferred by one tick
 
 **Symptom.** bench 1.1 compared across the architectures (QEMU with KVM,
@@ -2408,7 +2407,6 @@ guess at the board: read its source before believing either. Whether the
 SDHOST holds on a real card (its timings, the FIFO's thresholds) only the
 Zero will say.
 
-
 ## 2026-12-10 — usbd apart from its xHCI, and a Pi 3's DWC2 under it
 
 **Symptom.** None: a Zero 2 W's (and a Pi 3's) USB is a Synopsys DWC2, and
@@ -3101,6 +3099,96 @@ first drawing is 18 times slower at 1920x1080 and its memory there twice.
 **Lesson.** Taking a name away frees nothing while somebody holds the file:
 look for who does, dead ones too.
 
+## 2026-12-23 — SQLite's databases were corrupted: `stat` dropped the locks
+
+**Symptom.** SQLite, ported to try the POSIX layer (mynos-sj4f), passed
+everything one process at a time. With several writing in rollback mode,
+sums were wrong within a second and the database soon malformed; "disk I/O
+error" now and then where a lock is lowered, which cannot fail. In WAL mode
+all was well.
+
+**Cause.** By POSIX a process loses all its locks on a file when it closes
+any descriptor of it. Our `stat` and `access` open the file, ask its size and
+close it. SQLite asks `stat` of its database in each rollback transaction,
+to see that it is still there: it lost its lock in the middle of writing.
+`truncate` of a path did the same.
+
+**Fix.** An open flag of fs/1, 128 (`o_look`): opened by the library for a
+moment, its close leaves the locks. Older services take no notice.
+
+**Lesson.** What a library does under a call's name must not be seen by the
+program: an open and a close are not nothing.
+
+## 2026-12-23 — A read gave what was in the file before
+
+**Symptom.** With the locks right, SQLite's databases were still corrupted,
+less often, by processes and by threads alike.
+
+**Cause.** libmynos kept bytes of each open file to save requests (the ld of
+2026-11-28), and forgot them only when the same descriptor wrote. "What
+another process writes into the bytes kept meanwhile is not seen until they
+are read again", said the comment. SQLite reads the first page again at each
+transaction to learn whether the file has changed, and was told it had not.
+
+**Fix.** Of a file open for writing nothing is kept. A file open to read
+keeps its blocks, and before one is given again the service is asked for the
+file's version (fs/1's `identity`): 8 us against 0.05, and against 36 for
+the 16 KB. ld's 10 000 reads pay a tenth of a second.
+
+**Lesson.** A shortcut whose comment says when it is wrong is a defect with
+its report already written.
+
+## 2026-12-23 — A file made longer while it was mapped
+
+**Symptom.** Programs killed for a bad access in the last page of a mapping,
+once SQLite's log grew past 4000 pages.
+
+**Cause.** pagerd kept the size a file had when it was first mapped. SQLite
+makes its `-shm` file longer and maps the new part: past the end, for pagerd.
+
+**Fix.** The size is asked again when a file already mapped is mapped once
+more, and when a page past the end is wanted. The old last page's bytes past
+the old end are read too: they were zeros here, and would have been written
+over the new ones.
+
+## 2026-12-23 — Two threads, one descriptor
+
+**Symptom.** Four opens in a minute failed, of many thousands, in a program
+with a dozen threads.
+
+**Cause.** The table of open files had no guard: two threads that opened at
+once could be given one slot. And `close` marked the slot free, then used
+it: another thread's new file could be closed in the place of the old.
+
+**Fix.** A slot is taken with one atomic exchange and given back when the
+close is whole. Also a service being looked up for the first time by one
+thread was "not there" for another.
+
+## 2026-12-23 — The eleventh in the queue got an I/O error
+
+**Symptom.** On a slow disk, with a dozen processes, `EIO` from a lock and
+from a `close`; in a test of 24 threads, from nearly all.
+
+**Cause.** Ten requests may wait at a port. The kernel tells the next one
+"busy" at once; libmynos took it for a service that has gone, looked it up,
+found the same port and gave up. The browser had met it (mynos-lqqb) and
+gone round it in its own code.
+
+**Fix.** `mynos_connectToPort` waits its turn: nothing was delivered, so
+asking again is safe. One place, for C and OCaml.
+
+**Lesson.** A workaround in one program is a report about the layer below.
+
+## 2026-12-23 — The disk was not there, for pagerd only
+
+**Symptom.** The first `mmap` of a file on the disk failed with `EINVAL`
+when a program started within two seconds of the boot.
+
+**Cause.** A service not found was looked up again only after 2 s. pagerd
+had looked for fatfs a moment before it registered.
+
+**Fix.** 50 ms.
+
 ## 2026-12-23 — Process groups: two numbers in the kernel
 
 **What.** `setpgid`, `setsid`, `killpg`, `tcsetpgrp` and `waitpid` of a group
@@ -3188,6 +3276,58 @@ MyNOS accepts and ignores; the mask is libmynos's.
 first way: a guess, wrong for a deeper fault. The mask is the standard's
 answer, and looking for how it comes back showed that it did not.
 
+## 2026-12-23 — A file written and mapped was two files
+
+**Symptom.** With `PRAGMA mmap_size` SQLite's databases were corrupted as
+soon as two processes used them (its `config01`, `config02` scripts).
+
+**Cause.** Known and written down: `write` went to the file's service, the
+mapped pages were pagerd's, and neither told the other (pager.md, "Left
+out").
+
+**Fix.** While processes share a file in their memory pagerd reads and
+writes it for all; its service sends them there (pager.md, "One file,
+written and mapped"). A file not mapped pays nothing.
+
+**Found on the way.** pagerd opened files with its own rights (above): the
+descriptor lent instead of a path came from that. And a file open only to
+read could be mapped to write.
+
+**Lesson.** "Left out" was right while nothing needed it. The first real
+database did.
+
+## 2026-12-23 — A new flag went to another machine
+
+**Symptom.** With the two new open flags (128, `stat`'s look; 256, `mapped`), a
+trusted machine's exported disk no longer came at `/net/NAME`, and an import
+could not be read: two checks of the suite, on i386 and x86-64.
+
+**Cause.** ipcd, exporting a file service read-only, lets pass an `open` whose
+flags are 0 and refuses any other as "for writing". The new flags say
+something else, but an older MyNOS at the other end could never know.
+
+**Fix.** The two flags are between a program, the services and the pager of
+one machine: libmynos does not send them to a service of another
+(`NAME/service`), nor lends its files to the pager here.
+
+**Lesson.** A protocol that crosses machines has readers of every age: what
+is added to a request must be left out where it means nothing.
+
+## 2026-12-23 — Two megabytes too many for a test
+
+**Symptom.** On i386 the viewer's test was killed, "out of memory", and
+Studio's program did not run; both passed the day before.
+
+**Cause.** Not a leak: these boots have 256 MB, nearly all in use, and
+libmynos's new code is some 9 KB in each native program, 2 MB in the whole
+system. next without it fails the same with 252 MB, and this passes with
+260.
+
+**Fix.** 288 MB for the two boots.
+
+**Lesson.** Before looking for a leak, move the limit on the version that
+works: it said in a minute what the memory of each process did not.
+
 ## 2026-12-23 — `O_NONBLOCK` taken, and not done
 
 **Symptom.** JOE, unpatched, never drew: it looks for a key typed ahead with
@@ -3204,3 +3344,83 @@ started, or takes its place, does not find it set.
 **Lesson.** A call that succeeds without doing its work is worse than one
 that fails: the port was patched and the gap stayed unseen. What libmynos
 takes and ignores should be said where it does so, and on a list.
+
+## 2026-12-24 — ext2, read only: what there was to find
+
+A reader written from the format's documentation (mynos-8byl.1) read its
+first three images whole, each of its 760 files and folders as `mke2fs -d`
+had put them there, but one: a name of 255 characters. Not ext2's: libmynos
+kept a path inside a service in 256 bytes, folders included. FAT had the
+same limit. Now 1024.
+
+**A build that did not see a header.** The limit raised in `mynos_fs.h`, the
+name still failed: `mynos-lib/src`'s objects did not depend on the headers,
+and `make` left them as they were. They do now. Whoever changed a header
+there before got half of the change.
+
+**Broken disks.** Images with bytes changed at random in the superblock, the
+groups, the inodes and the directories, served to ext2fs by the test itself
+(a block service is a few lines): 240 of them in all, on the three
+architectures. It refused some, answered others with errors, and never
+ended nor stopped. What it needed: each number from the disk looked at
+before use, in one place (`read_blocks`), and an entry's length in a
+directory, which could be 0 and go on for ever.
+
+**Lesson.** A file system is a parser of what strangers wrote: a USB stick
+is data from outside.
+
+## 2026-12-23 — A USB keyboard behind OHCI stopped for good
+
+**Symptom.** On i386 under KVM, in some boots (2 of 8, then 4 of 10) a USB
+1.1 keyboard typed on without pause stopped half way through a line, and no
+key came any more. The rest of the system went on (mynos-qapq).
+
+**Diagnosis.** A usbd that logged an endpoint waiting for a transfer the
+controller did not have: each boot that stopped, and none of the others,
+had the endpoint's head back on its empty TD and the transfer's TD never
+accessed.
+
+**Cause.** `ohci.c` queued a transfer by writing the endpoint descriptor's
+head. On a live endpoint that word is the controller's: QEMU reads it and
+writes it back every frame, an idle endpoint's too. A head written between
+the two was lost, and usbd waited for ever. The control and bulk transfers
+were queued in the same way; there the lost one would have been taken for a
+short one that ended well (from the code: not seen happen).
+
+**Fix.** As the specification says: each endpoint has an empty TD of its own
+at the end of its queue, a transfer fills it, and only the tail, which is
+the driver's, is moved. The head is written only on an endpoint skipped or
+halted. Twenty boots, 790 lines typed, none lost.
+
+**Lesson.** In memory shared with a device each word has one writer. A write
+that works a thousand times a minute proves little: ask who else writes
+there, and when.
+
+## 2026-12-24 — ext2, written: how to know that a cut loses nothing
+
+**The question.** ext2 has no journal: a machine that stops in the middle of
+a write leaves a disk to repair. What can be promised is that `e2fsck`
+repairs it and that nothing a program had been told was written is lost. It
+depends on the order of the writes, and an order wrong by one shows once in
+a thousand cuts.
+
+**The test.** Not a machine stopped now and then: every write put down, in
+order, on a second disk, by the block service the test itself is
+(`tests/ext2/ops.ml`), with, between them, what must be there from then on.
+The host makes the disk as it was after any of them, or in the middle of one
+(`tests/ext2/judge.py`), runs `e2fsck` and reads the files back. Some
+thousands of cuts, a few tenths of a second each.
+
+**What it found, and what it did not.** The writer passed from the first run;
+the judge did not. With the order broken on purpose (inodes before bitmaps)
+it still said "ok": `e2fsck` marks such a block in use and goes on, and to it
+that is a repair as another. For us it is the one thing that must not be: a
+disk used so gives the block to a second file. Now it is looked for by name,
+and the broken order fails in 87 cuts of 600.
+
+**A leak.** tests/posix's own program, run there, found blocks never given
+back: a file removed while a child had it, the child ended, and at the last
+close its descriptor still counted. Only those of programs that live count.
+
+**Lesson.** A test that has never failed has not been tested: break the thing
+it guards and look.

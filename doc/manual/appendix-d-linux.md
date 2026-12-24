@@ -265,7 +265,15 @@ to the kernel:
   `libmynos` keeps, for each, the service and the service's
   own descriptor. A `read` loops until it has everything asked for, as a
   regular file on Linux does: the OCaml runtime reads whole bytecode
-  sections in one call and calls a short read a truncated file.
+  sections in one call and calls a short read a truncated file. A file
+  open only to read is read in blocks of 16 KB, which are kept; before one
+  is given again the service is asked whether the file has changed, so a
+  read sees every write that was finished before it, whoever made it.
+- **Directories** are opened to read only (`O_DIRECTORY` or not): the
+  descriptor stands for a path, for `fsync`, `fstat`, `fchdir`,
+  `fdopendir` and the calls that start from a directory (`openat`,
+  `fstatat`, `renameat`, `unlinkat` and their kin). It is not passed to a
+  program started by this one.
 - **Standard input** (descriptor 0) is read from the console service
   (`console`, or the one named by `MYNOS_CONSOLE` in a terminal window).
 - **Standard output and error** go to the kernel's `write` (D.3), which
@@ -279,7 +287,8 @@ to the kernel:
 
 Services are found by name in the registry and the port is cached; a
 service that ends (init restarts it, with a new port) is looked up again
-at the next request.
+at the next request, one that is not there every 50 ms. A request to a
+service with ten waiting already waits its turn (C.2).
 
 **stdio** needs one more step. musl's `FILE` functions do their I/O
 through five internal functions that call the kernel directly, not

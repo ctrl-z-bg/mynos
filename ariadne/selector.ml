@@ -431,10 +431,41 @@ and focus_simple = function
    elements whose :has() matches otherwise, hover_has below), with the
    compound's key as for :hover ("a::has-hover@c:menu" for
    .menu:has(.x:hover) .y); one within :is(), :not()...: ":hover-has" *)
+(* Before a sibling combinator, 4 with what of the later siblings: 32
+   their subtrees too (a descendant or child combinator after it), else
+   the siblings themselves alone; 64 any later sibling (a ~ in the
+   siblings' run that follows), else bit 7 + k for the k-th next element
+   sibling alone (k + in a row, k at most 8: these bits or'ed, one rule's
+   and another's, are the distances any of them reach). Gmail's attributes
+   before + or ~ had all later siblings and their subtrees rechecked: 3,600
+   rechecks in three Composes, none changed. Within :is(), :not(), :has()
+   and the like: anywhere, all of it ([anywhere]) *)
+let anywhere = 7 lor 32 lor 64
+let sibling_where (c : complex) i =
+  let n = Array.length c.comps in
+  let rec run j k any = if j < n - 1 && (c.combs.(j) = Next || c.combs.(j) = Subsequent) then run (j + 1) (k + 1) (any || c.combs.(j) = Subsequent) else (k, any) in
+  let k, any = run i 0 false in
+  let sub = ref false in
+  for j = i to n - 2 do if c.combs.(j) = Descendant || c.combs.(j) = Child then sub := true done;
+  4 lor (if !sub then 32 else 0) lor (if any || k > 8 then 64 else 1 lsl (7 + k))
 let features (c : complex) (add : string -> int -> unit) =
+  (* (in a :has()'s argument, a class, an id, an attribute, the focus:
+     not told. Their changes reach the :has() through its own sets, the
+     elements whose attributes changed with their keys (Style.compute's
+     has_src, the uses that read them), which restyle its anchors as its
+     place says; as anywhere here they had the changed element's subtree
+     and later siblings rechecked, never an anchor: Gmail's 3,900 rechecks
+     in three Composes, one changed. :empty, :hover and the like: told,
+     as before) *)
+  let in_has = ref 0 in
+  let add k w =
+    let told = !in_has = 0 || String.length k < 2 || k.[1] <> ':'
+               || (k.[0] = 'a' && String.length k > 2 && k.[2] = ':' && k <> "a::focus" && k <> "a::focus-within")
+               || (k.[0] <> 'c' && k.[0] <> 'i' && k.[0] <> 'a') in
+    if told then add k w in
   let n = Array.length c.comps in
   Array.iteri (fun i comp ->
-      let where = if i = n - 1 then 1 else (match c.combs.(i) with Descendant | Child -> 2 | Next | Subsequent -> 4) in
+      let where = if i = n - 1 then 1 else (match c.combs.(i) with Descendant | Child -> 2 | Next | Subsequent -> sibling_where c i) in
       (* (the compound's keys for its :hover; [""]: none) *)
       let keys_of comp = match compound_keys comp with [] -> [ "" ] | ks -> List.map key_name ks in
       let anchor = keys_of comp in
@@ -450,16 +481,23 @@ let features (c : complex) (add : string -> int -> unit) =
         | Not l | Is l | Where l when List.for_all (fun (c : complex) -> Array.length c.comps = 1) l ->
           List.iter (fun (c : complex) ->
               let h = match compound_keys c.comps.(0) with [] -> h | ks -> (List.map key_name ks, hw) in
-              Array.iter (List.iter (simple h 7)) c.comps) l
+              (* (the same element's, as if in the compound itself: its
+                 place's bits; Gmail's .x:not([aria-...]) and the like, as
+                 anywhere, had their subtrees and later siblings' and
+                 subtrees rechecked at each change, 4,600 in three
+                 Composes, none changed) *)
+              Array.iter (List.iter (simple h w)) c.comps) l
         | Not l | Is l | Where l | Nth_child (_, _, Some l, _) ->
-          List.iter (fun (c : complex) -> Array.iter (List.iter (simple ([ "" ], 7) 7)) c.comps) l
+          List.iter (fun (c : complex) -> Array.iter (List.iter (simple ([ "" ], anywhere) anywhere)) c.comps) l
         | Has l ->
-          if List.exists (fun (_, c) -> focus_in c) l then add "a::focus-has" 7;
+          if List.exists (fun (_, c) -> focus_in c) l then add "a::focus-has" anywhere;
           let hov = List.exists (fun (_, c) -> hover_in c) l in
           if hov && top then List.iter (fun a -> add ("a::has-hover@" ^ a) where) anchor
-          else if hov then add "a::hover-has" 7;
+          else if hov then add "a::hover-has" anywhere;
           (* (its :hover's: the anchors' told, ":has-hover") *)
-          List.iter (fun (_, (c : complex)) -> Array.iter (List.iter (simple ([ "" ], if top then 0 else 7) 7)) c.comps) l
+          incr in_has;
+          List.iter (fun (_, (c : complex)) -> Array.iter (List.iter (simple ([ "" ], if top then 0 else anywhere) anywhere)) c.comps) l;
+          decr in_has
         | _ -> () in
       List.iter (simple ~top:true (anchor, where) where) comp) c.comps
 

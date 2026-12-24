@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 
 ---
 
@@ -5214,3 +5214,44 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   system's through pagerd, which opens what it maps with its own rights:
   pagerd now holds its caller to what its namespace shows, as the file
   services do (mynos-ih0t). Lane b asks for it (`tests/mounts/fsmap.ml`).
+- **2026-12-23** — SQLite 3.55.0 as released (`ports/sqlite`, mynos-sj4f; no
+  package), a trial of the POSIX layer, and what it found, corrected in
+  libmynos and the services: `stat` dropped a process's locks; a read could
+  give old bytes; a mapped file made longer; threads and the table of open
+  files; an I/O error for the eleventh request waiting at a service; a
+  service not found for 2 s (JOURNAL-next). Directories open to read,
+  `openat` and its kin from them. On i386 its tests that write more than 8 MB
+  in one file of `/tmp` fail: mynos-wwiw.
+- **2026-12-23** — A file written and mapped is one file (mynos-pfix;
+  `doc/decisions/pager.md`): while processes share it in their memory pagerd
+  reads and writes it for all, of a descriptor lent by who has it open
+  (fs/1's `lend` and `lent`, pager/1's 9 to 13). A program built before does
+  not take part. No kernel change.
+- **2026-12-23** — The two entries above into `next`, by the owner's decision
+  (mynos-sj4f, mynos-pfix). The whole suite: AArch64 491 checks, none
+  failed; i386 and x86-64 whole, then the lanes of the corrections again
+  until each check had passed; after merging the console's `O_NONBLOCK`,
+  the three builds and lanes a and b. Found on `next` and still open: a USB
+  keyboard behind OHCI stops now and then (mynos-qapq).
+- **2026-12-24** — ext2, step 1 (mynos-8byl.1): `services/ext2/ext2fs.ml`
+  reads ext2 drives, at `/mnt/DEVICE`, a USB stick by itself. Checked on
+  images of 1, 2 and 4 KB blocks against the folders they were made from,
+  on the three architectures (lane k, `tests/ext2`; the test container has
+  e2fsprogs now). `fatfs`'s cache of sectors is a module of its own,
+  `Sectors`. A path inside a service may have 1023 characters. FAT stays the
+  system's disk; writing: the next line.
+  the three builds and lanes a and b. Found on `next`: a USB
+  keyboard behind OHCI stops now and then (mynos-qapq, corrected
+  below).
+- **2026-12-23** — A USB keyboard behind OHCI no longer stops (mynos-qapq):
+  usbd's `ohci.c` queues a transfer by moving the queue's tail, not its head,
+  which the controller writes back.
+- **2026-12-24** — ext2, step 2 (mynos-8byl.2): it writes. Thousands of
+  operations at random, judged by `e2fsck` and `debugfs`; the disk as it was
+  after any of its writes, repaired without losing what had been written;
+  tests/posix on it; on the three architectures (lane k). A disk not left
+  clean is read only until `e2fsck`. Links, dates and permissions are step 3.
+- **2026-12-24** — ext2, reading and writing, into `next` by the owner's
+  decision. Lanes a, b, c, k on the three architectures (a and k again after
+  two corrections: FAT's check of the old limit of 255 characters, and
+  `createDisk`, static now, that the test container could not run for i386).

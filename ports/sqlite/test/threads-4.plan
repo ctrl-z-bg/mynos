@@ -1,0 +1,3 @@
+# needs: threadtest3
+cd /tmp
+/sq/threadtest3 stress2

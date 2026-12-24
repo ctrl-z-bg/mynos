@@ -30,10 +30,18 @@ int mynos_channelPeer(int channel) {
   return __mynos_syscall(26, channel, 0, 0, 0, 0);
 }
 
+/* Ten requests may wait at a port (MAXREQ); the kernel answers one more with
+   MYNOS_ERR_BUSY at once. That is no error of the service's, nor was
+   anything asked of it: here it waits its turn, as the ten do. (Given to the
+   program it became an I/O error of a disk that had none, when many
+   processes used a slow one) */
 int mynos_connectToPort(int port) {
-  int ret;
-  ret = __mynos_syscall(22, (long)port, 0, 0, 0, 0);
-  return ret;    
+  int ret, nap = 1;
+  while ((ret = __mynos_syscall(22, (long)port, 0, 0, 0, 0)) == MYNOS_ERR_BUSY) {
+    mynos_sleep(nap * 1000);
+    if (nap < 16) nap *= 2;
+  }
+  return ret;
 }
 
 int mynos_listenPort(int port) {

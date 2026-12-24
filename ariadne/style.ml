@@ -3623,7 +3623,19 @@ let sheet_facts (s : sheet) =
         f_hover_has = List.concat_map (fun (r : rule) ->
             List.filter (fun x -> if Hashtbl.mem seen x then false else (Hashtbl.replace seen x (); true))
               (Selector.hover_has r.sel)) s.rules;
-        f_has_uses = List.concat_map (fun (r : rule) -> Selector.has_uses r.sel) s.rules;
+        (* (a ::before's or ::after's rule: its :has()s' subjects as
+           "!" keys, made again; one on its subject, 16: its anchor made
+           again, as an attribute's (indexes' features). Its pseudo-
+           element was kept as it was, its anchor's style the same) *)
+        f_has_uses = List.concat_map (fun (r : rule) ->
+            let us = Selector.has_uses r.sel in
+            match r.pseudo with
+            | Some ("before" | "after") ->
+              List.map (fun (u : Selector.has_use) ->
+                  { u with h_where = (if u.h_where land 1 <> 0 then u.h_where lor 16 else u.h_where);
+                           h_targets = Option.map (fun t ->
+                               let b = Hashtbl.create 4 in Hashtbl.iter (fun k () -> Hashtbl.replace b ("!" ^ k) ()) t; b) u.h_targets }) us
+            | _ -> us) s.rules;
         f_uses_has = List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules } in
       Mutex.protect facts_lock (fun () ->
           if Hashtbl.length facts_tbl >= 1000 then Hashtbl.reset facts_tbl;
@@ -4108,10 +4120,34 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
                     let target = target_in roots f.targets in
                     if f.where land 2 <> 0 then target e;
                     if f.where land 4 <> 0 then begin
-                      let rec after (x : Dom.node option) = match x with
-                        | Some x -> target x; Hashtbl.replace recheck x.id x; after x.next
-                        | None -> () in
-                      after e.next
+                      (* (the later siblings the rules reach, any or the
+                         k-th next elements (Selector.sibling_where); with
+                         their subtrees, or alone: then those the rules'
+                         subjects may be rechecked, without a walk below,
+                         made again if a ::before's rule may be theirs) *)
+                      let any = f.where land 64 <> 0 and sub = f.where land 32 <> 0 in
+                      let far = if any then max_int
+                        else (let d = ref 0 in for k = 1 to 8 do if f.where land (1 lsl (7 + k)) <> 0 then d := k done; !d) in
+                      let ts = lazy (Option.map tsplit_for f.targets) in
+                      let self (x : Dom.node) = match Lazy.force ts with
+                        | None -> Hashtbl.replace recheck x.id x; Hashtbl.replace remake_own x.id ()
+                        | Some ts ->
+                          if ts.ts_other then (target x; Hashtbl.replace recheck x.id x)
+                          else begin
+                            if ts_hit ts.ts_keys x then Hashtbl.replace recheck x.id x;
+                            if ts_hit ts.ts_remake x then (Hashtbl.replace recheck x.id x; Hashtbl.replace remake_own x.id ())
+                          end in
+                      let rec after (x : Dom.node option) d = match x with
+                        | Some x when d < far ->
+                          (match x.kind with
+                           | Dom.Element _ ->
+                             let d = d + 1 in
+                             if any || f.where land (1 lsl (7 + d)) <> 0 then
+                               (if sub then (target x; Hashtbl.replace recheck x.id x) else self x);
+                             after x.next d
+                           | _ -> after x.next d)
+                        | _ -> () in
+                      after e.next 0
                     end) keys) l) changes;
       Some (ps, roots, checks)
     | None -> None in
@@ -4224,6 +4260,7 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
            then begin
              Hashtbl.replace applied (x.id, i) ();
              if u.h_where land 1 <> 0 then (Hashtbl.replace recheck x.id x; Hashtbl.replace own_check x.id ());
+             if u.h_where land 16 <> 0 then (Hashtbl.replace recheck x.id x; Hashtbl.replace remake_own x.id ());
              if u.h_where land 2 <> 0 then target_in roots u.h_targets x;
              if u.h_where land 4 <> 0 then begin
                let rec after (y : Dom.node option) = match y with
@@ -4234,12 +4271,18 @@ let compute ?prev ?animated ?own ?targets ?(tracked = false) ~width ~height shee
              if u.h_where land 8 <> 0 then
                (match x.parent with Some p -> target_in roots u.h_targets p | None -> own_out x; Hashtbl.replace roots x.id x)
            end in
+         (* (the uses on any element, of them those this change may flip,
+            once for all its anchors: Gmail's, tried at each ancestor and
+            earlier sibling, were 98% of its tries, 83% of them not
+            flipped) *)
+         let any_up = List.filter (fun i -> flipped.(i)) any_anchor in
+         let any_sib = List.filter (fun i -> uses_a.(i).Selector.h_sib) any_up in
          let add ~ancestor (x : Dom.node) d =
            incr n_added;
            match x.kind with
            | Dom.Element _ ->
              List.iter (fun k -> List.iter (try_use ~ancestor x d) (Hashtbl.find_all by_anchor k)) (keys_of x);
-             List.iter (try_use ~ancestor x d) any_anchor
+             List.iter (try_use ~ancestor x d) (if ancestor then any_up else any_sib)
            | _ -> () in
          let rec before (x : Dom.node option) d = match x with
            | Some x -> add ~ancestor:false x d; before x.prev d

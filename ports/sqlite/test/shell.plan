@@ -1,0 +1,6 @@
+# needs: sqlite3 own/basic.sql dyn/sqlite3 dyn/libsqlite3.so.0 dyn/series.so lib
+sh /sq/sqlite3 -bail /tmp/a.db ".read /t/basic.sql"
+sh /sq/sqlite3 -bail /home/user/a.db ".read /t/basic.sql"
+sh /sq/dyn/sqlite3 -bail /tmp/b.db ".read /t/basic.sql"
+sh /sq/dyn/sqlite3 -bail /tmp/b.db ".load /sq/dyn/series" "SELECT 'extension: ' || sum(value) FROM generate_series(1,100)"
+sh /sq/sqlite3 -bail /tmp/b.db "SELECT 'the other one reads it: ' || count(*) FROM t"

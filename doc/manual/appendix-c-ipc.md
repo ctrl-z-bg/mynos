@@ -76,7 +76,8 @@ client then waited for ever (JOURNAL, "The stress test that hung").
 **Connect and listen.** `connectToPort` puts a request (the caller's pid,
 its thread's private semaphore, where to write the answer) in the port's
 ring, `V`s the port's semaphore, and sleeps; with 10 requests already
-waiting it returns `MYNOS_ERR_BUSY` at once. `listenPort` locks the port
+waiting it returns `MYNOS_ERR_BUSY` at once, and `libmynos`'s wrapper (so
+OCaml's `Mynos.connect` too) asks again until there is room. `listenPort` locks the port
 (one listener at a time: a second gets `MYNOS_ERR_BUSY`), `P`s the
 semaphore, takes the oldest request, makes a channel between the two
 processes, writes the connector's end into its thread, and wakes it.
