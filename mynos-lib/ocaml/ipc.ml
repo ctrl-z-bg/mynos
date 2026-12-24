@@ -181,6 +181,13 @@ module Make (P : PROTOCOL) = struct
     | Failure m | Invalid_argument m | Sys_error m -> m
     | e -> Printexc.to_string e
 
+  let answer_request (type a) ?(caller = nobody) h (req : a P.request) =
+    match h.handle caller req with
+    | v ->
+      (try Wire.to_string (reply_codec req) (Ok v)
+       with e -> error ("cannot encode the reply: " ^ message e))
+    | exception e -> error (message e)
+
   let answer ?(caller = nobody) h msg =
     match
       let r = Wire.reader msg in
@@ -192,11 +199,7 @@ module Make (P : PROTOCOL) = struct
       else match P.read_request r with
         | P.Request req ->
           if not (Wire.at_end r) then Error "bytes left over in the request"
-          else Ok (match h.handle caller req with
-              | v ->
-                (try Wire.to_string (reply_codec req) (Ok v)
-                 with e -> error ("cannot encode the reply: " ^ message e))
-              | exception e -> error (message e))
+          else Ok (answer_request ~caller h req)
     with
     | Ok reply -> reply
     | Error m -> error m

@@ -205,3 +205,4 @@ val decode : string -> (Protocol.packed, string) result
 val reply : 'a request -> 'a -> string
 val error_reply : string -> string
 val answer : Ipc.caller -> handler -> string -> string
+val answer_request : Ipc.caller -> handler -> 'a request -> string

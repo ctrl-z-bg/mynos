@@ -3869,3 +3869,46 @@ took 35 and 38 s in place of 13.
 **Lesson.** A limit counted in turns is a limit in seconds that nobody chose.
 And an error that is dropped at one level is a wrong disk two levels up: try
 each driver with a drive that says no.
+
+## 2026-12-24 — What a small write to a pipe costs (mynos-fv2x)
+
+**Symptom.** BusyBox's test "bc printing of numbers" (`bc | bc | md5sum`,
+3.8 million writes of a few bytes, bc flushes at each) took 14 minutes in
+MyNOS under KVM, 8 seconds on Linux.
+
+**Diagnosis.** The same pipeline in a machine with only mountd and tmpfs
+(x86-64, KVM): 87 s on one processor, not 14 minutes (what the rest is, in
+that test's own machine, is still open); no processor idle, and tmpfs took
+70% of it. Its requests, one byte each: 6 to 7 µs to a file, whatever they
+ask.
+
+**Cause.** Three things done at each request, needed at few. With a pipe
+anywhere in the system, every request was decoded twice (once to see whether
+it was a pipe's, once to answer it), a file's too. Whether a pipe still has a
+reader, or a writer, was asked of all the descriptors of all the programs, up
+to four times a request. And after each request all of them again, to see
+whether somebody waits.
+
+**Fix.** One decoding (`Ipc.answer_request`, for a request decoded already);
+a pipe has the list of its descriptors; who waits is noted where it starts to
+wait, and the ticker finds when nobody does.
+
+**Measured** (seven times each, the median; the same output, Linux's):
+
+| | one processor | four |
+|---|---|---|
+| `bc \| bc \| md5sum`, shortened | 2.26 to 1.88 s | 3.06 to 3.02 |
+| `seq \| dd bs=1 \| wc` | 1.05 to 0.87 s | 1.48 to 1.18 |
+
+The whole test on one processor: 87 to 69 s. What stays is the design's: a
+write is a connection, a message and its answer, some 6 µs where Linux's call
+takes two; and on four processors a pipe costs up to 1.6 times one
+processor's: tmpfs answers the writer and the reader together, the second on
+an idle processor that an IPI wakes from `hlt`.
+
+**Lesson.** Two of my own measures were wrong first. The benchmark's reader
+printed a line at its end, and a first word to a console that is not there
+waits a second: 50 µs an operation that did not exist. And one run each on
+four processors said "45% faster": the same program differs by as much from
+one run to the next. Repeat, and compare a program with itself before with
+another. `tools/bench-pipes.sh` has the measure.
