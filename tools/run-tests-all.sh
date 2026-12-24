@@ -36,7 +36,11 @@ suite() {   # ARCH
         x86_64|aarch64) dir=$root/build/$1/tree ;;
         *) echo "run-tests-all.sh: no architecture $1" >&2; return 2 ;;
     esac
+    # (the tests' ports, 47000 to 47999, are in the range that Linux gives to
+    # any connection: one of theirs held one, and a QEMU that wanted it ended
+    # at once. Kept for the tests)
     podman run --rm --platform linux/amd64 -v "$dir:/mynos:Z" -w /mynos \
+        --sysctl net.ipv4.ip_local_reserved_ports=47000-47999 \
         -e ARCH="$1" ${LANES:+-e LANES="$LANES"} ${WAIT:+-e WAIT="$WAIT"} ${SMP:+-e SMP="$SMP"} \
         ${SHOTS:+-e SHOTS="$SHOTS"} ${KEEP:+-e KEEP="$KEEP"} \
         mynos-test tools/run-tests.sh > "tmp/tests-$1.log" 2>&1

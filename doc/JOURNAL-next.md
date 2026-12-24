@@ -4009,3 +4009,26 @@ On `next` the system's was 65.9 million bytes; a small module in every program
 2 GB free above it.
 **Lesson.** A limit that the tree walks towards wants a check in the build, not
 a boot that says so and goes on without a disk.
+
+## 2026-12-24 — A test that waited 90 seconds for a QEMU that had ended
+
+**Symptom.** One whole round in several: on AArch64 `pkgssh`'s eleven checks
+failed together ("sshd answers" the first), its section 90 s long; the same
+lane passed twice on two machines at once after.
+
+**Diagnosis.** 90 s is what the script gives the boot. 936 boots of the same
+machine all reached the prompt, in 2 or 3 s: not the system. The script did
+not look whether QEMU was there, and said nothing.
+
+**Cause (likely: that round's log was not kept).** Its fixed port, 47232, is
+in the range Linux gives to any connection (32768 to 60999), as all the
+tests' ports are (47000 to 47999). With a connection of the container's own on
+it, QEMU ends at once ("Could not set up host forwarding rule") and the
+section fails in the same way, in the same 90 s.
+
+**Fix.** The tests' container keeps those ports out of the range
+(`ip_local_reserved_ports`); the script stops when QEMU has ended, with
+QEMU's words, which the suite prints.
+
+**Lesson.** A fixed port belongs below the ephemeral range, or reserved. And a
+test that waits for a program looks whether it is still alive.
