@@ -16,7 +16,7 @@ let ocamlrun ?(io = false) a = Mynos.spawn ~io "ocamlrun" (Array.of_list ("ocaml
 
 (* ---- the model: each path, a file's bytes or a folder ---- *)
 
-type thing = File of Bytes.t | Dir
+type thing = File of Bytes.t ref | Dir | Link of string     (* (a ref: one for all the names of a file) *)
 let model : (string, thing) Hashtbl.t = Hashtbl.create 256
 let top = ref ""
 let real p = !top ^ "/" ^ p
@@ -24,7 +24,8 @@ let bad = ref 0
 let fail fmt = Printf.ksprintf (fun s -> incr bad; if !bad < 20 then say "ops: FAIL %s" s) fmt
 
 let paths want = Hashtbl.fold (fun p t l -> if want t then p :: l else l) model [] |> List.sort compare |> Array.of_list
-let is_file = function File _ -> true | Dir -> false
+let is_file = function File _ -> true | Dir | Link _ -> false
+let names r = Hashtbl.fold (fun p t l -> match t with File x when x == r -> p :: l | _ -> l) model []
 let below d p = String.starts_with ~prefix:(d ^ "/") p
 let parent p = match String.rindex_opt p '/' with Some i -> String.sub p 0 i | None -> ""
 
@@ -38,31 +39,33 @@ let step rnd ~told =
   let int = Random.State.int rnd in
   let pick a = a.(int (Array.length a)) in
   let bytes n = Bytes.init n (let s = int 1000 in fun i -> Char.unsafe_chr ((i * 7 + s + i lsr 8) land 255)) in
-  let folder () = let d = paths (fun t -> not (is_file t)) in if Array.length d = 0 || int 3 = 0 then "" else pick d in
+  let folder () = let d = paths (fun t -> t = Dir) in if Array.length d = 0 || int 3 = 0 then "" else pick d in
   let name () = (if int 12 = 0 then String.make (60 + int 190) 'n' else "") ^ Printf.sprintf "%c%d" (Char.chr (97 + int 26)) (int 400) in
   let place () = let d = folder () in if d = "" then name () else d ^ "/" ^ name () in
   let size () = match int 10 with 0 -> 0 | 1 | 2 | 3 -> int 300 | 4 | 5 | 6 -> int 9000 | 7 | 8 -> int 60000 | _ -> int 400000 in
   let files () = paths is_file in
   let some_file f = let a = files () in if Array.length a > 0 then f (pick a) in
   let update p f =
-    let old = match Hashtbl.find model p with File b -> b | Dir -> assert false in
+    let r = match Hashtbl.find model p with File r -> r | Dir | Link _ -> assert false in
+    let old = !r in
     let fd = Unix.openfile (real p) [ Unix.O_RDWR ] 0 in
     let b = f fd old in
     Unix.close fd;
-    Hashtbl.replace model p (File b);
-    told p in
+    r := b;
+    List.iter told (names r) in
   let write_all fd b = let n = Bytes.length b in
     let rec go o = if o < n then go (o + Unix.write fd b o (n - o)) in go 0 in
-  match int 20 with
+  match int 24 with
   | 0 | 1 | 2 | 3 | 4 | 5 ->
     let p = place () in
     (match Hashtbl.find_opt model p with
-     | Some Dir -> ()
-     | _ ->
+     | Some (Dir | Link _) -> ()
+     | was ->
        let b = bytes (size ()) in
        Out_channel.with_open_bin (real p) (fun oc -> Out_channel.output_bytes oc b);
-       Hashtbl.replace model p (File b);
-       told p)
+       (match was with
+        | Some (File r) -> r := b; List.iter told (names r)
+        | _ -> Hashtbl.replace model p (File (ref b)); told p))
   | 6 | 7 | 8 -> some_file (fun p -> update p (fun fd old ->           (* somewhere in it, or past its end *)
       let b = bytes (1 + int 20000) in
       let at = int (Bytes.length old + 1 + (if int 4 = 0 then 200000 else 0)) in
@@ -78,7 +81,19 @@ let step rnd ~told =
       let n = if int 5 = 0 then Bytes.length old + int 100000 else int (Bytes.length old + 1) in
       Unix.ftruncate fd n;
       let r = Bytes.make n '\000' in Bytes.blit old 0 r 0 (min n (Bytes.length old)); r))
-  | 13 | 14 | 15 -> some_file (fun p -> Sys.remove (real p); Hashtbl.remove model p; told p)
+  | 13 | 14 | 15 ->
+    let a = paths (fun t -> t <> Dir) in
+    if Array.length a > 0 then (let p = pick a in Sys.remove (real p); Hashtbl.remove model p; told p)
+  | 20 ->                                      (* a symbolic link: its text in the inode, or in a block *)
+    let p = place () in
+    if not (Hashtbl.mem model p) then begin
+      let text = if int 2 = 0 then name () else String.make (50 + int 20) 't' ^ "/../" ^ name () in
+      Unix.symlink text (real p); Hashtbl.replace model p (Link text); told p
+    end
+  | 21 -> some_file (fun p ->                  (* a second name *)
+      let q = place () in
+      if not (Hashtbl.mem model q) then (Unix.link (real p) (real q); Hashtbl.replace model q (Hashtbl.find model p); told q))
+  | 22 -> some_file (fun p -> Unix.chmod (real p) (int 0o1000); Unix.utimes (real p) 1e9 1.1e9)
   | 16 ->
     let p = place () in
     if not (Hashtbl.mem model p) then (Sys.mkdir (real p) 0o755; Hashtbl.replace model p Dir; told p)
@@ -97,11 +112,13 @@ let step rnd ~told =
       let p = pick a in
       let q = if int 3 = 0 && Array.length (files ()) > 0 then pick (files ()) else place () in
       let t = Hashtbl.find model p in
-      let may = q <> p && not (below p q) && (match Hashtbl.find_opt model q with None -> true | Some Dir -> false | Some (File _) -> is_file t) in
+      let there = Hashtbl.find_opt model q in
+      let may = q <> p && not (below p q) && (match there with None -> true | Some Dir -> false | Some _ -> t <> Dir) in
+      let one = match t, there with File a, Some (File b) -> a == b | _ -> false in   (* two names of one file: both stay *)
       match Sys.rename (real p) (real q) with
       | () ->
         if not may && q <> p then fail "rename %s %s: done, and it could not be" p q
-        else if q <> p then begin
+        else if q <> p && not one then begin
           Hashtbl.remove model p; Hashtbl.replace model q t;
           let inside = Hashtbl.fold (fun x t l -> if below p x then (x, t) :: l else l) model [] in
           List.iter (fun (x, t) ->
@@ -120,9 +137,13 @@ let compare_all () =
         let p = if rel = "" then n else rel ^ "/" ^ n in
         if p <> "lost+found" then begin
           incr seen;
-          match Hashtbl.find_opt model p, Sys.is_directory (real p) with
-          | Some Dir, true -> walk p
-          | Some (File b), false -> same p b
+          let st = Unix.lstat (real p) in
+          match Hashtbl.find_opt model p, st.Unix.st_kind with
+          | Some Dir, Unix.S_DIR -> walk p
+          | Some (File r), Unix.S_REG ->
+            same p !r;
+            if st.Unix.st_nlink <> List.length (names r) then fail "%s: %d names, not %d" p st.Unix.st_nlink (List.length (names r))
+          | Some (Link text), Unix.S_LNK -> if Unix.readlink (real p) <> text then fail "%s: a link that says something else" p
           | Some _, _ -> fail "%s: a file for a folder, or the other way" p
           | None, _ -> fail "%s: there, and it should not be" p
         end) (Sys.readdir (if rel = "" then !top else real rel)) in
@@ -254,7 +275,8 @@ let () =
      Mynos.sleep 4.;                              (* the disk says that it is clean *)
      Hashtbl.iter (fun p t -> match t with
          | Dir -> say "model: D %s" p
-         | File b -> say "model: F %s %d %s" p (Bytes.length b) (Digest.to_hex (Digest.bytes b))) model;
+         | Link text -> say "model: L %s %s" p text
+        | File { contents = b } -> say "model: F %s %d %s" p (Bytes.length b) (Digest.to_hex (Digest.bytes b))) model;
      say "ops: %d operations, %d things left, in %.1f s: %s" (int_of_string n) (Hashtbl.length model) (Mynos.uptime () -. t0)
        (if !bad = 0 then "ok" else "FAIL")
    | [ "cuts"; seed; n; d; dev ] ->
@@ -291,7 +313,8 @@ let () =
             let fd = Unix.openfile (real "sync") [ Unix.O_WRONLY; Unix.O_CREAT ] 0o600 in
             Unix.fsync fd; Unix.close fd;
             Hashtbl.iter (fun p () -> put (sectors (match Hashtbl.find_opt model p with
-                | Some (File b) -> Printf.sprintf "SAFE %d %s %s\n" (Bytes.length b) (Digest.to_hex (Digest.bytes b)) p
+                | Some (File { contents = b }) -> Printf.sprintf "SAFE %d %s %s\n" (Bytes.length b) (Digest.to_hex (Digest.bytes b)) p
+                | Some (Link text) -> Printf.sprintf "SAFE link %s %s\n" text p
                 | Some Dir -> Printf.sprintf "SAFE dir - %s\n" p
                 | None -> Printf.sprintf "GONE - - %s\n" p))) changed;
             Hashtbl.reset changed

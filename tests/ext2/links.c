@@ -252,6 +252,10 @@ int main(int argc, char ** argv)
   names();
   symbolic();
   if (other) elsewhere();
+  put(F("last"), "x");                    /* (for debugfs: run.sh) */
+  chmod(F("last"), 0751);
+  chown(F("last"), 1234, 70000);
+  utime(F("last"), &(struct utimbuf){ 1100000000, 1200000000 });
   if (failures) printf("links: %d checks FAIL\n", failures);
   else printf("links: %s: all checks passed\n", dir);
   return failures != 0;

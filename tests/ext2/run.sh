@@ -94,7 +94,11 @@ case $part in
         $t/judge.py left "$disk" ;;
     fence) tr -d '\r' < "$log" | grep -a '^ops: fence: .*FAIL' | sed 's/^ops: /ext2: /' || true
         n=$(tr -d '\r' < "$log" | grep -ac '^ops: fence: .*: ok$'); [ "$n" = 64 ] && ! grep -aq '^ops: fence: .*FAIL' "$log" && say "fence: $n checks:" ok || say "fence: $n checks:" FAIL ;;
-    links) tr -d '\r' < "$log" | grep -a '^links: .*FAIL\|^links: .*checks passed' | sed 's/^links: /ext2: links: /'
+    links) debugfs -R 'stat /last' "$disk" 2>/dev/null > "$out/last"
+        grep -q 'Mode:  0751' "$out/last" && grep -q 'User:  1234   Group: 70000' "$out/last" && grep -q 'atime: 0x4190ab00' "$out/last" &&
+            grep -q 'mtime: 0x47868c00' "$out/last" && say "links: mode, owner, dates as debugfs reads them:" ok ||
+            { say "links: mode, owner, dates as debugfs reads them:" FAIL; cat "$out/last"; }
+        tr -d '\r' < "$log" | grep -a '^links: .*FAIL\|^links: .*checks passed' | sed 's/^links: /ext2: links: /'
         e2fsck -fn "$disk" > "$out/fsck" 2>&1 && ! grep -q 'not cleanly' "$out/fsck" && say "links: e2fsck finds nothing wrong:" ok ||
             { say "links: e2fsck finds nothing wrong:" FAIL; head -n 20 "$out/fsck"; } ;;
     write*) tr -d '\r' < "$log" | grep -a '^ops: .*[0-9] operations\|^ops: FAIL' | sed 's/^ops: /ext2: written: /' | head -n 12
