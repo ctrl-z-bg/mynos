@@ -20,6 +20,8 @@ w=build/busybox-$arch
 t=build/busybox-test-$arch
 [ -x $w/busybox ] || { echo "test.sh: ports/busybox/build.sh $arch first" >&2; exit 1; }
 mkdir -p $t
+# (the 64-bit tree gets the scripts as they are now, as run-tests-all.sh does)
+[ $arch = i386 ] || git ls-files -z tools | rsync -a --from0 --files-from=- ./ "$tree/"
 [ $arch = aarch64 ] && strip=aarch64-linux-gnu-strip || strip=strip
 rel=${tree#$root}; rel=.$rel
 # (the init, the runtime, the disk's driver; the disk: a FAT of 256 MB with
