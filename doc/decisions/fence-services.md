@@ -3,7 +3,8 @@
 - **Issues:** mynos-belk; found with mynos-bn4n (the raw disk)
 - **Date:** 2026-12-24
 - **Status:** accepted: the three choices as proposed (the owner, 2026-12-24).
-  Being written, in the order at the end
+  Written, and checked by the whole suite; the kernel's part is to be read by
+  Alessandro
 - **Before it:** `filesystem.md`, *Step 4 as built* (the fence of an agent's task)
 
 ## The question
@@ -14,7 +15,9 @@ calls. A program may connect to any service whose name it knows, so a service
 that does not look is a hole. The disks' drivers did not (mynos-bn4n, closed).
 Who else?
 
-Read in the code on 2026-12-24, **not tried in a machine**:
+Read in the code on 2026-12-24, then tried in a machine (`fencetry`, below):
+all the 30 services of a running system answered, by name and by port, a
+signal went to a process outside, and the recorder started.
 
 | A confined program can | because |
 |---|---|
