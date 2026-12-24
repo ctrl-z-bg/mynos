@@ -360,8 +360,8 @@ let sources () =
                | Some a, Some b -> if not (Style.equal a b) then same := false
                | None, None -> () | _ -> same := false) doc;
            (* (and the pseudo-elements') *)
-           let pseudos_in (a : Style.styles) (b : Style.styles) = Hashtbl.iter (fun k ((x : Style.t), xt) ->
-               match Hashtbl.find_opt b.Style.pseudos k with
+           let pseudos_in (a : Style.styles) (b : Style.styles) = Style.SP.iter (fun k ((x : Style.t), xt) ->
+               match Style.SP.find_opt b.Style.pseudos k with
                | Some (y, yt) when xt = yt && Style.equal x y -> ()
                | _ -> same := false) a.Style.pseudos in
            pseudos_in s1 full; pseudos_in full s1;
@@ -498,6 +498,67 @@ let sources () =
    let same2, _ = as_whole st in
    check "style: children appended one by one, one moved: restyled from the dirt as whole" same1;
    check "style: more appended after the cascade took the dirt: restyled as whole" same2);
+  (* restyles one after another, each table shared with the one before
+     (Style.Shared: its own entries over the last one's, all of it again
+     once those are many): each as a whole restyle makes it, its counts
+     too, and the styles before as they were, their entries the same
+     objects (the layout and the window keep using them). A class on one
+     of 600 paragraphs at a time, a section of 300 hidden and shown (more
+     entries gone than the copies keep: a new base), ::before and
+     ::after (mynos-y66b) *)
+  (let html = Buffer.create 40000 in
+   Buffer.add_string html "<div id=r>";
+   for i = 0 to 599 do Buffer.add_string html (Printf.sprintf "<p id=p%d>a<b>b</b></p>" i) done;
+   Buffer.add_string html "<section id=h>";
+   for i = 0 to 299 do Buffer.add_string html (Printf.sprintf "<i>%d<b>c</b></i>" i) done;
+   Buffer.add_string html "</section></div>";
+   let doc = Html.parse (Buffer.contents html) in
+   let css = Style.number (Style.parse_sheet_unnumbered
+                             ".on{color:red} .on b{padding:1px} .off{display:none} p::before{content:'x'} .on::after{content:'y'} .off2 i{margin:1px}") in
+   let t = Dom_api.create doc in
+   let call op args = Dom_api.call t op args in
+   let d = List.hd (call "document" []) in
+   let el id = List.hd (call "byId" [ d; id ]) in
+   let st = ref (Style.compute ~width:800 ~height:600 [ css ] doc) in
+   ignore (Dom_api.take_dirt t);
+   let nodes = ref [] in
+   Dom.iter (fun n -> nodes := n :: !nodes) doc;
+   let lookups (s : Style.styles) =
+     List.map (fun (n : Dom.node) -> (Style.get s n, Style.pseudo s n "before", Style.pseudo s n "after",
+                                       Style.get_id s (Dom.generated_id n "before"))) !nodes in
+   let kept = ref [ (!st, lookups !st, Style.count !st) ] in
+   let same_all = ref true and counts = ref true and steps = ref 0 in
+   for i = 1 to 60 do
+     let p = el (Printf.sprintf "p%d" (i * 37 mod 600)) in
+     ignore (call "setAttr" [ p; "class"; if i mod 4 = 0 then "" else "on" ]);
+     if i mod 10 = 5 then ignore (call "setAttr" [ el "h"; "class"; "off" ]);
+     if i mod 10 = 8 then ignore (call "setAttr" [ el "h"; "class"; if i mod 20 = 8 then "off2" else "" ]);
+     match Dom_api.take_dirt t with
+     | Some (roots, checks, changes) ->
+       let s1 = Style.compute ~prev:(!st, roots, checks, changes) ~own:(Dom_api.taken_own t) ~width:800 ~height:600 [ css ] doc in
+       let full = Style.compute ~width:800 ~height:600 [ css ] doc in
+       incr steps;
+       let eq a b = match a, b with
+         | Some a, Some b -> Style.equal a b | None, None -> true | _ -> false in
+       let eqp a b = match a, b with
+         | Some (a, x), Some (b, y) -> x = y && Style.equal a b | None, None -> true | _ -> false in
+       List.iter (fun (n : Dom.node) ->
+           if not (eq (Style.get s1 n) (Style.get full n) && eqp (Style.pseudo s1 n "before") (Style.pseudo full n "before")
+                   && eqp (Style.pseudo s1 n "after") (Style.pseudo full n "after")) then same_all := false) !nodes;
+       let iterated = ref 0 in
+       Style.iter (fun _ _ -> incr iterated) s1;
+       if Style.count s1 <> !iterated || Style.count s1 <> Style.count full then counts := false;
+       kept := (s1, lookups s1, Style.count s1) :: !kept;
+       st := s1
+     | None -> ()
+   done;
+   (* (the same objects: find_opt's option is new at each call) *)
+   let phys a b = match a, b with Some x, Some y -> x == y | None, None -> true | _ -> false in
+   let as_they_were = List.for_all (fun (s, l, c) ->
+       Style.count s = c && List.for_all2 (fun (a, b, c', g) (a', b', c'', g') -> phys a a' && phys b b' && phys c' c'' && phys g g') l (lookups s)) !kept in
+   check (Printf.sprintf "style: %d restyles one after another, tables shared: each as a whole restyle" !steps) (!same_all && !steps = 60);
+   check "style: restyles one after another, tables shared: their counts" !counts;
+   check "style: restyles one after another, tables shared: the styles before as they were" as_they_were);
   (* a sheet parsed rule by rule (its rules' parses kept): as parsed whole *)
   (let unit i = Printf.sprintf {|.r%d { color: red; content: "} {" } /* } { */
      @media (min-width: %dpx) { .m%d { margin: 1px } .n%d::before { content: '{' } }

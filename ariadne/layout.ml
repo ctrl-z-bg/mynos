@@ -2230,9 +2230,9 @@ let replaced o (n : Dom.node) (st : Style.t) ~cw =
    looked for (the cascade put it there) *)
 let generated_node o (n : Dom.node) which ps text =
   let b = Dom.generated_box n which text in
-  (match Hashtbl.find_opt o.styles.Style.table b.id with
+  (match Style.get_id o.styles b.id with
    | Some s when s == ps -> ()
-   | _ -> Hashtbl.replace o.styles.Style.table b.id ps);
+   | _ -> Style.set_box o.styles b.id ps);
   b
 
 (* a list item's marker: its symbol or its number's text *)
@@ -6915,7 +6915,7 @@ let anchor_suppressed (was : Style.styles) (now : Style.styles) (n : Dom.node) =
        | _ -> false)
       || (match Nodes.flat_parent x with Some p -> path p | None -> false) in
     let out (st : Style.t) = st.position = Style.Absolute || st.position = Style.Fixed in
-    let moved id (b : Style.t) = match Hashtbl.find_opt was.table id with
+    let moved id (b : Style.t) = match Style.get_id was id with
       | Some a -> a != b && out a <> out b
       | None -> false in
     path (match n.kind with Dom.Text _ -> Option.value (Nodes.flat_parent n) ~default:n | _ -> n)
@@ -6923,7 +6923,7 @@ let anchor_suppressed (was : Style.styles) (now : Style.styles) (n : Dom.node) =
         | Some nodes ->
           List.exists (fun (x : Dom.node) -> match Style.get now x with Some b -> moved x.id b | None -> false) nodes
         | _ ->
-          try Hashtbl.iter (fun id b -> if moved id b then raise Exit) now.table; false with Exit -> true)
+          try Style.iter (fun id b -> if moved id b then raise Exit) now; false with Exit -> true)
   end
 
 let rec anchor_connected (doc : Dom.node) (n : Dom.node) =
