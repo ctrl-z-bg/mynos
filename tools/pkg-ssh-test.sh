@@ -76,7 +76,7 @@ seen() { tr -d '\r' < "$tmp/log" | grep -aqE "$1"; }
 count() { tr -d '\r' < "$tmp/log" | grep -acE "$1" || true; }
 upto() { i=0; while [ $i -lt "$1" ] && ! seen "$2"; do sleep 1; i=$((i + 1)); done; }
 sshc() {
-    timeout "${2:-60}" ssh -p "$port" -o "IdentityFile=$tmp/key" -o StrictHostKeyChecking=no \
+    timeout "${2:-60}" ssh -F /dev/null -p "$port" -o "IdentityFile=$tmp/key" -o StrictHostKeyChecking=no \
         -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=10 \
         user@127.0.0.1 "$1"
 }
@@ -99,7 +99,7 @@ check "sshd answers" "answers 60"
 # a program runs and ended at the next prompt reaches sh whole
 { sleep 8; printf 'sleep 5\r'; sleep 2; printf 'echo typed-$((40 + 2))'; sleep 8
   printf '\r'; sleep 3; printf 'exit\r'; sleep 2; } |
-    timeout 60 ssh -tt -p "$port" -o "IdentityFile=$tmp/key" -o StrictHostKeyChecking=no \
+    timeout 60 ssh -F /dev/null -tt -p "$port" -o "IdentityFile=$tmp/key" -o StrictHostKeyChecking=no \
         -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR -o ConnectTimeout=10 \
         user@127.0.0.1 > "$tmp/ahead.txt" 2>&1 || true
 check "a line begun while a program runs reaches sh (ssh with a terminal)" \
@@ -108,7 +108,7 @@ check "a line begun while a program runs reaches sh (ssh with a terminal)" \
 # Ctrl-C (mynos-mirw), in a session with a terminal: a program that handles
 # SIGINT has the time to end by itself; one that ignores it is ended by a
 # second Ctrl-C at once, not by the first (tests/ssh/ctrlc.py)
-timeout 300 python3 tests/ssh/ctrlc.py ssh -tt -p "$port" -o "IdentityFile=$tmp/key" \
+timeout 300 python3 tests/ssh/ctrlc.py ssh -F /dev/null -tt -p "$port" -o "IdentityFile=$tmp/key" \
     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR \
     -o ConnectTimeout=10 user@127.0.0.1 > "$tmp/ctrlc.txt" 2>&1 || true
 grep -av '^ok ' "$tmp/ctrlc.txt" | sed 's/^/pkgssh: (ctrl-c) /' || true
