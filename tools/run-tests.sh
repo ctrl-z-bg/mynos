@@ -1921,7 +1921,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
         "$w/ipc/big.bin"
     cp tests/fat/fat16.img "$idisk"
-    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fsmap.byte tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
+    tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fsmap.byte tests/mounts/fencetry tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
     NET=1 DISK=$idisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -2037,6 +2037,10 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # nor is what is under the files: the disk's sectors (mynos-bn4n)
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte sectors'
     ck '/home/user/proj/fsdirect.byte sectors'
+    # which services are there, by their names and by their ports' numbers
+    # (fence-services.md, mynos-belk)
+    ck '/home/user/proj/fencetry list /home/user/proj/services'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fencetry try /home/user/proj/services'
     ck 'cat /etc/SECRETS/x; echo upper-$?'
     ck '/home/user/proj/fsdirect.byte fatfs ETC/Secrets/x'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/SECRETS/x'

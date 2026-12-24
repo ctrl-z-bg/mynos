@@ -2,7 +2,8 @@
 
 - **Issues:** mynos-belk; found with mynos-bn4n (the raw disk)
 - **Date:** 2026-12-24
-- **Status:** proposed; three choices for the owner. Nothing written yet
+- **Status:** accepted: the three choices as proposed (the owner, 2026-12-24).
+  Being written, in the order at the end
 - **Before it:** `filesystem.md`, *Step 4 as built* (the fence of an agent's task)
 
 ## The question
@@ -25,7 +26,7 @@ Read in the code on 2026-12-24, **not tried in a machine**:
 The network is another matter: the owner never said that a task has none, and
 an agent uses it.
 
-## Proposed: the profile names the services
+## The profile names the services
 
 A profile (`/etc/profiles/task`) says what a program sees of the files. It
 would say what it sees of the services too, one word a line:
@@ -63,15 +64,15 @@ one by one, a package's service that does not know the helper is open, and
 
 ## The choices
 
-1. **The network.** *Proposed:* as today, there for a task, as a line of the
+1. **The network.** *Chosen:* as today, there for a task, as a line of the
    profile that can be taken away; and a second profile, `task-offline`,
    without it. A task that reads the files of its project and has the network
    can send them out: that is so today.
-2. **What is not in the profile: refused, or asked of a person?** *Proposed:*
+2. **What is not in the profile: refused, or asked of a person?** *Chosen:*
    refused, and a line in the log with the service's name. A question for each
    service that a program tries (the display, the sound) would teach people to
    say yes.
-3. **When.** *Proposed:* before ext2's step 3: this is a fence that is said to
+3. **When.** *Chosen:* before ext2's step 3: this is a fence that is said to
    hold, and does not. The kernel's part is small (connect, signal, a table),
    but it is the kernel, so Alessandro should read it.
 

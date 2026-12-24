@@ -6,16 +6,20 @@ CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-all: mounts ramdisk.dsk fsdirect.byte fsmap.byte
+all: mounts ramdisk.dsk fsdirect.byte fsmap.byte fencetry
 
 mounts: mounts.o ../../mynos-lib/lib/libmynos.a
 	$(CC) mounts.o -o mounts $(LDFLAGS)
+
+# (what a confined program reaches: the services, a signal, the recorder)
+fencetry: fencetry.o ../../mynos-lib/lib/libmynos.a
+	$(CC) fencetry.o -o fencetry $(LDFLAGS)
 
 ramdisk.dsk: mounts fstab profile-t
 	../../services/fs/memrofs/tool/createDisk mounts etc/fstab=fstab etc/profiles/t=profile-t >/dev/null
 
 clean:
-	rm -f *~ *.o mounts ramdisk.dsk *.cm[io] fsdirect.byte fsmap.byte
+	rm -f *~ *.o mounts ramdisk.dsk *.cm[io] fsdirect.byte fsmap.byte fencetry
 
 # a program that speaks fs/1 to a file service directly (the suite runs it
 # confined: the service's own check)
