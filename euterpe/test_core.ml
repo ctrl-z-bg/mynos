@@ -1,0 +1,178 @@
+(* Euterpe's core, checked on the host (make test): Wav, Edit, Mix, Meter *)
+let failures = ref 0
+let check name ok = if not ok then begin incr failures; Printf.printf "FAIL %s\n%!" name end
+let near ?(eps = 1e-6) a b = Float.abs (a -. b) <= eps
+
+(* ---- Wav ---- *)
+let () =
+  let a = [| 0.; 0.5; -0.5; 1.; -1.; 0.25 |] in
+  List.iter (fun (depth, name, eps) ->
+      let body = Wav.encode ~dither:(fun () -> 0.5) depth a 0 6 in
+      let file = Wav.header ~depth ~channels:2 ~rate:48000 ~frames:3 () ^ body in
+      let read o l = if o >= String.length file then "" else String.sub file o (min l (String.length file - o)) in
+      match Wav.parse ~read ~size:(String.length file) with
+      | Error e -> check (name ^ ": parsed (" ^ e ^ ")") false
+      | Ok i ->
+        check (name ^ ": channels, rate, frames") (i.channels = 2 && i.rate = 48000 && i.frames = 3);
+        let out = Array.make 6 9. in
+        Wav.decode i file i.data_offset 3 out 0;
+        check (name ^ ": samples back") (Array.for_all2 (fun x y -> near ~eps x y) a out))
+    [ (Wav.Pcm16, "16-bit", 1. /. 16000.); (Wav.Pcm24, "24-bit", 1. /. 4000000.); (Wav.Float32, "float", 0.) ];
+  (* an RF64 header: its data size in ds64 *)
+  let h = Wav.header ~depth:Wav.Pcm24 ~channels:2 ~rate:48000 ~frames:800_000_000 () in
+  check "rf64: past 4 GB" (String.sub h 0 4 = "RF64");
+  let read o l = if o >= String.length h then "" else String.sub h o (min l (String.length h - o)) in
+  (match Wav.parse ~read ~size:(String.length h + 4_800_000_000) with
+   | Ok i -> check "rf64: its frames from ds64" (i.frames = 800_000_000 && i.bits = 24)
+   | Error e -> check ("rf64: parsed (" ^ e ^ ")") false);
+  check "not a wav" (Result.is_error (Wav.parse ~read:(fun _ _ -> "hello world!") ~size:12));
+  let h = Wav.header ~rf64:true ~depth:Wav.Pcm16 ~channels:1 ~rate:8000 ~frames:4 () ^ "\001\000\002\000\003\000\004\000" in
+  check "rf64 forced: small, read" (String.sub h 0 4 = "RF64" &&
+    match Wav.parse ~read:(fun o l -> String.sub h o (min l (String.length h - o))) ~size:(String.length h) with
+    | Ok i -> i.frames = 4 | Error _ -> false)
+
+(* ---- Edit ---- *)
+let () =
+  let open Edit in
+  let p = empty 48000 in
+  let p, t1 = add_track p in
+  let p, t2 = add_track p in
+  let p, c = add_clip p t1 ~source:7 ~src_start:0 ~len:1000 ~at:0 in
+  let clips p tid = match find_track p tid with Some t -> List.map (fun c -> (c.at, c.src_start, c.len)) t.clips | None -> [] in
+  let q = split p t1 400 in
+  check "split" (clips q t1 = [ (0, 0, 400); (400, 400, 600) ]);
+  check "delete: a gap" (clips (delete q [ t1 ] 100 200) t1 = [ (0, 0, 100); (200, 200, 200); (400, 400, 600) ]);
+  check "delete: ripple" (clips (delete ~ripple:true p [ t1 ] 100 200) t1 = [ (0, 0, 100); (100, 200, 800) ]);
+  let cb = copy p [ t1 ] 100 300 in
+  check "copy" (cb.span = 200 && List.map (List.map (fun c -> (c.at, c.src_start, c.len))) cb.parts = [ [ (0, 100, 200) ] ]);
+  check "paste over" (clips (paste p [ t1 ] 500 cb) t1 = [ (0, 0, 500); (500, 100, 200); (700, 700, 300) ]);
+  check "paste ripple" (clips (paste ~ripple:true p [ t1 ] 500 cb) t1 = [ (0, 0, 500); (500, 100, 200); (700, 500, 500) ]);
+  check "paste to an empty track" (clips (paste p [ t2 ] 50 cb) t2 = [ (50, 100, 200) ]);
+  check "move" (clips (move p c ~to_tid:t2 250) t2 = [ (250, 0, 1000) ] && clips (move p c ~to_tid:t2 250) t1 = []);
+  check "move: not before 0" (clips (move p c (-50)) t1 = [ (0, 0, 1000) ]);
+  check "remove a clip" (clips (remove_clip p c) t1 = []);
+  check "trim" (clips (trim p c ~source_len:1000 ~start_by:100 ~end_by:(-200)) t1 = [ (100, 100, 700) ]);
+  check "trim: within the source" (clips (trim p c ~source_len:1000 ~start_by:(-50) ~end_by:500) t1 = [ (0, 0, 1000) ]);
+  let n = normalize p c ~peak:0.5 ~target:1.0 in
+  check "normalize" (match find_clip n c with Some (_, c) -> near c.gain 2. | None -> false);
+  let ids = List.concat_map (fun t -> List.map (fun c -> c.cid) t.clips) (split q t1 700).tracks in
+  check "clips' numbers unique" (List.length ids = List.length (List.sort_uniq compare ids));
+  let p2, _ = add_region p ~name:"Song 1" 900 100 in
+  check "region: its ends in order" (match p2.regions with [ r ] -> r.rstart = 100 && r.rend = 900 | _ -> false);
+  let h = start p in
+  let h = apply h q in
+  let h = apply h (delete h.now [ t1 ] 0 100) in
+  check "undo" ((undo h).now == q && (undo (undo h)).now == p);
+  check "redo" ((redo (undo h)).now == h.now);
+  check "undo then an edit: no redo" ((apply (undo h) p2).after = [])
+
+(* ---- Mix ---- *)
+let () =
+  let open Edit in
+  let p = empty 1000 in
+  let p, t1 = add_track p in
+  let p, t2 = add_track p in
+  let p, _ = add_clip p t1 ~source:1 ~src_start:0 ~len:10 ~at:0 in      (* mono, 0.5 *)
+  let p, c2 = add_clip p t2 ~source:2 ~src_start:0 ~len:10 ~at:5 in     (* stereo, 0.25 / -0.25 *)
+  let read src _ n = if src = 1 then (Array.make n 0.5, 1) else (Array.init (2 * n) (fun i -> if i mod 2 = 0 then 0.25 else -0.25), 2) in
+  let out = Array.make 40 0. in
+  Mix.render p read 0 20 out;
+  check "mix: mono both sides" (near out.(0) 0.5 && near out.(1) 0.5);
+  check "mix: summed" (near out.(10) 0.75 && near out.(11) 0.25);
+  check "mix: after the clips" (near out.(30) 0. && near out.(31) 0.);
+  Mix.render (set_pan p t1 (-1.)) read 0 1 out;
+  check "pan: left" (near out.(0) 0.5 && near out.(1) 0.);
+  Mix.render (set_pan p t1 0.5) read 0 1 out;
+  check "pan: balance" (near out.(0) 0.25 && near out.(1) 0.5);
+  Mix.render (toggle_mute p t1) read 0 1 out;
+  check "mute" (near out.(0) 0.);
+  Mix.render (toggle_solo p t2) read 5 1 out;
+  check "solo" (near out.(0) 0.25 && near out.(1) (-0.25));
+  Mix.render (set_volume p t1 0.5) read 0 1 out;
+  check "volume" (near out.(0) 0.25);
+  let f = set_fades p c2 ~fade_in:4 ~fade_out:0 in
+  Mix.render (toggle_solo f t2) read 5 4 out;
+  check "fade in" (near out.(0) 0. && near out.(2) 0.0625 && near out.(6) 0.1875);
+  let total = ref 0 in
+  Mix.render_range ~block:3 p read 0 10 (fun _ n -> total := !total + n);
+  check "render_range: every frame" (!total = 10)
+
+(* ---- Meter ---- *)
+let () =
+  let rate = 48000 in
+  let m = Meter.create rate in
+  let amp = 10. ** (-23. /. 20.) in
+  let secs = 20 in
+  let n = rate * secs in
+  let buf = Array.make (2 * 4800) 0. in
+  let t = ref 0 in
+  while !t < n do
+    for f = 0 to 4799 do
+      let v = amp *. sin (2. *. Float.pi *. 1000. *. float (!t + f) /. float rate) in
+      buf.(2 * f) <- v; buf.(2 * f + 1) <- v
+    done;
+    Meter.feed m buf 0 4800;
+    t := !t + 4800
+  done;
+  let i = Meter.integrated m and s = Meter.short_term m and mo = Meter.momentary m in
+  check (Printf.sprintf "EBU: a 1 kHz stereo sine at -23 dBFS is -23 LUFS integrated (%.2f)" i) (near ~eps:0.1 i (-23.));
+  check (Printf.sprintf "short-term (%.2f), momentary (%.2f)" s mo) (near ~eps:0.1 s (-23.) && near ~eps:0.1 mo (-23.));
+  check (Printf.sprintf "peak (%.2f dB)" (Meter.peak_db m)) (near ~eps:0.01 (Meter.peak_db m) (-23.));
+  check (Printf.sprintf "rms (%.2f dB)" (Meter.rms_db m)) (near ~eps:0.01 (Meter.rms_db m) (-26.0103));
+  let q = Meter.create rate in
+  Meter.feed q (Array.make (2 * 48000) 0.) 0 48000;
+  check "silence: gated out" (Meter.integrated q = neg_infinity)
+
+(* ---- a render at unity: the same bytes ---- *)
+let () =
+  let n = 5000 in
+  let rnd = Random.State.make [| 5 |] in
+  let pcm = String.init (n * 6) (fun _ -> Char.chr (Random.State.int rnd 256)) in
+  let file = Wav.header ~depth:Wav.Pcm24 ~channels:2 ~rate:48000 ~frames:n () ^ pcm in
+  let read o l = String.sub file o (min l (String.length file - o)) in
+  match Wav.parse ~read ~size:(String.length file) with
+  | Error e -> check ("unity: parsed " ^ e) false
+  | Ok i ->
+    let src = Array.make (2 * n) 0. in
+    Wav.decode i file i.data_offset n src 0;
+    let p = Edit.empty 48000 in
+    let p, t = Edit.add_track p in
+    let p, _ = Edit.add_clip p t ~source:1 ~src_start:0 ~len:n ~at:0 in
+    let reader _ start k = (Array.init (2 * k) (fun j -> let f = start + j / 2 in if f < n then src.(2 * f + j mod 2) else 0.), 2) in
+    let b = Buffer.create (n * 6) in
+    Mix.render_range ~block:777 p reader 0 n (fun buf k -> Buffer.add_string b (Wav.encode Wav.Pcm24 buf 0 (2 * k)));
+    check "a 24-bit file rendered at unity: the same bytes" (Buffer.contents b = pcm);
+    let w16 = Wav.encode ~dither:(fun () -> 0.5) Wav.Pcm16 [| -1.; 0.5; 32767. /. 32768. |] 0 3 in
+    check "16 bits: -1, 0.5, the largest" (w16 = "\000\128\000\064\255\127")
+
+(* ---- Peaks ---- *)
+let () =
+  let rate = 1000 in
+  (* a gig: 10 s of sound, 3 s of silence, 0.5 s of a cough, 3 s of
+     silence, 20 s of sound, 3 s of silence, 15 s of sound *)
+  let parts = [ (10000, 0.5); (3000, 0.); (500, 0.3); (3000, 0.); (20000, 0.8); (3000, 0.); (15000, 0.4) ] in
+  let frames = List.fold_left (fun a (n, _) -> a + n) 0 parts in
+  let b = Peaks.builder ~channels:2 ~frames in
+  List.iter (fun (n, amp) ->
+      let a = Array.init (2 * n) (fun i -> if i mod 2 = 0 then amp else -. amp *. 0.5) in
+      Peaks.feed b a 0 n) parts;
+  let p = Peaks.finish b in
+  check "peaks: a range's min and max" (Peaks.range p 0 0 1000 = (0.5, 0.5) && Peaks.range p 1 0 1000 = (-0.25, -0.25));
+  check "peaks: coarse over the loud part" (Float.abs (Peaks.peak p 0 frames -. 0.8) < 1e-6);
+  check "peaks: silence" (Peaks.peak p 10500 12700 = 0.);
+  let songs = Peaks.sounds ~gap:(2 * rate) ~min:(5 * rate) p in
+  check (Printf.sprintf "silences: three songs, the cough left out (%s)"
+           (String.concat " " (List.map (fun (a, b) -> Printf.sprintf "%d-%d" a b) songs)))
+    (match songs with
+     | [ (a1, b1); (a2, b2); (a3, b3) ] ->
+       a1 = 0 && abs (b1 - 10000) <= 256 && abs (a2 - 16500) <= 256 && abs (b2 - 36500) <= 256
+       && abs (a3 - 39500) <= 256 && abs (b3 - frames) <= 256
+     | _ -> false);
+  (match Peaks.of_string (Peaks.to_string p) with
+   | Some q -> check "peaks: saved and loaded" (q.frames = frames && Peaks.range q 0 20000 20256 = Peaks.range p 0 20000 20256)
+   | None -> check "peaks: loaded" false);
+  check "peaks: not a peaks file" (Peaks.of_string "hello" = None)
+
+let () =
+  if !failures = 0 then print_endline "euterpe core: all checks passed"
+  else (Printf.printf "euterpe core: %d failed\n" !failures; exit 1)
