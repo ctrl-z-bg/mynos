@@ -1,5 +1,5 @@
 /* Dates, permissions, links (doc/decisions/ext2.md, 3; mynos-8byl.3), in the
-   directory given: links DIR [OTHER]. OTHER: a directory of another service,
+   directory given: links DIR [OTHER]; links -fat DIR: what FAT has of them. OTHER: a directory of another service,
    that links of DIR lead to. "links: ... ok" or FAIL for each check; exits 0
    if all passed. */
 #define _GNU_SOURCE
@@ -202,13 +202,49 @@ static void elsewhere(void)
   check("rename across the two", fails(rename(F("far/a"), F("near")), EXDEV) && rename(F("far/a"), F("far/b")) == 0);
   check("link across the two", fails(link(F("far/b"), F("near")), EXDEV));
   check("removed there", unlink(F("far/b")) == 0 && unlink(F("far")) == 0 && rmdir(there) == 0);
-  check("one to the read-only root", symlink("/etc/fstab", F("etc")) == 0 && access(F("etc"), R_OK) == 0 && fails(access(F("etc"), W_OK), EROFS) &&
+  check("one to the read-only root", symlink("/init.byte", F("etc")) == 0 && access(F("etc"), R_OK) == 0 && fails(access(F("etc"), W_OK), EROFS) &&
         fails(open(F("etc"), O_WRONLY), EROFS));
   check("one to /dev/null", symlink("/dev/null", F("null")) == 0 && put(F("null"), "x") == 0);
 }
 
+static void fat(void)
+{
+  struct stat st;
+  struct utimbuf u = { 1100000000, 1200000001 };
+  time_t now = time(NULL);
+  int fd;
+
+  check("a file written, its date is now", put(F("Links.txt"), "words\n") == 0 && stat(F("Links.txt"), &st) == 0 &&
+        st.st_mtime >= now - 4 && st.st_mtime <= time(NULL) + 3 && st.st_size == 6 && st.st_mode == (S_IFREG | 0644));
+  check("utime, by two seconds", utime(F("Links.txt"), &u) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mtime == 1200000000);
+  check("the last reading, by a day", st.st_atime == 1100000000 / 86400 * 86400);
+  fd = open(F("Links.txt"), O_WRONLY | O_APPEND);
+  check("written, not closed: now", fd >= 0 && write(fd, "x", 1) == 1 && fstat(fd, &st) == 0 && st.st_size == 7 && st.st_mtime >= now - 4);
+  check("futimens after a write, kept at the close", futimens(fd, (struct timespec[2]){ { 0, UTIME_OMIT }, { 1000000000, 0 } }) == 0 &&
+        close(fd) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mtime == 1000000000);
+  check("before 1980: 1980", utime(F("Links.txt"), &(struct utimbuf){ 0, 5 }) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mtime == 315532800);
+  check("a leap day", utime(F("Links.txt"), &(struct utimbuf){ 0, 1709210096 }) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mtime == 1709210096);
+  check("chmod: write or not", chmod(F("Links.txt"), 0400) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mode == (S_IFREG | 0444));
+  check("it stops nobody", access(F("Links.txt"), W_OK) == 0 && put(F("Links.txt"), "more\n") == 0 && holds(F("Links.txt"), "more\n"));
+  check("chmod back", chmod(F("Links.txt"), 0600) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mode == (S_IFREG | 0644));
+  check("no second names", fails(link(F("Links.txt"), F("two")), EPERM) && fails(access(F("two"), F_OK), ENOENT));
+  check("no symbolic links", fails(symlink("Links.txt", F("s")), EPERM) && fails(access(F("s"), F_OK), ENOENT));
+  check("readlink", fails(readlink(F("Links.txt"), (char[9]){ 0 }, 9), EINVAL) && fails(readlink(F("s"), (char[9]){ 0 }, 9), ENOENT));
+  check("a folder", mkdir(F("Links"), 0755) == 0 && stat(F("Links"), &st) == 0 && st.st_mode == (S_IFDIR | 0755) && st.st_mtime >= now - 4 && rmdir(F("Links")) == 0);
+  check("a file on the way", fails(open(F("Links.txt/x"), O_RDONLY), ENOTDIR));
+  check("the volume's own folder", stat(dir, &st) == 0 && S_ISDIR(st.st_mode));
+  check("removed while open, its size", (fd = open(F("Links.txt"), O_RDWR)) >= 0 && unlink(F("Links.txt")) == 0 && write(fd, "abcdefg", 7) == 7 &&
+        fstat(fd, &st) == 0 && st.st_size == 7 && close(fd) == 0);
+}
+
 int main(int argc, char ** argv)
 {
+  if (argc > 2 && !strcmp(argv[1], "-fat")) {
+    dir = argv[2];
+    fat();
+    printf(failures ? "links: FAT: checks FAIL\n" : "links: FAT: all checks passed\n");
+    return failures != 0;
+  }
   dir = argc > 1 ? argv[1] : "/tmp";
   other = argc > 2 ? argv[2] : NULL;
   dates();

@@ -28,6 +28,10 @@ let () =
   ignore (try Mynos.lookup "pager" with Mynos.Error _ -> Mynos.sleep 1.; 0);
   let a = run "/tmp" in
   let b = if wait_for "/home/user" 100 then run "/home/user" else 98 in
+  (* dates, permissions, links (tests/ext2/links.c), each service its own *)
+  let links args = ignore (Mynos.wait (Mynos.spawn "links" (Array.append [| "links" |] args))) in
+  links [| "/tmp"; "/home/user" |];
+  links [| "-fat"; "/home/user" |];
   (* a program of init's that becomes "llmd" is not init's llmd (secretsd) *)
   ocamlrun "secretsd.byte";
   let rec there n = match Mynos.lookup "secrets" with

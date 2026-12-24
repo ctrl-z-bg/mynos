@@ -3255,6 +3255,14 @@ int symlink(const char * text, const char * path)
   return followed(path, symlink_here, (void *)text);
 }
 
+/* of a service without links: there, and not one; or not there */
+static int no_link(const char * path)
+{
+  struct stat st;
+  if (stat(path, &st) == 0) errno = EINVAL;
+  return -1;
+}
+
 struct reading { char * buf; size_t n; };
 static int readlink_here(const char * path, void * arg)
 {
@@ -3267,10 +3275,10 @@ static int readlink_here(const char * path, void * arg)
   mynos_msg_t * msg;
   int s;
   if ((s = resolve(path, name)) < 0) return -1;
-  if (is_memrofs(s) || fservices[s].plain || !name[0]) { struct stat st; if (stat(path, &st) == 0) errno = EINVAL; return -1; }
+  if (is_memrofs(s) || fservices[s].plain || !name[0]) return no_link(path);
   fs_start(&w, FS_READLINK);
   wire_put_cstring(&w, name);
-  if (fs_request(s, &w, &r, &msg) < 0) return -1;
+  if (fs_request(s, &w, &r, &msg) < 0) return errno == EINVAL && !fservices[s].inodes ? no_link(path) : -1;
   text = wire_get_string(&r, &len);
   if (r.error) { mynos_freeMsg(&msg); errno = EIO; return -1; }
   if (len > a->n) len = a->n;
