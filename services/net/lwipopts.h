@@ -51,15 +51,25 @@
    memory" */
 #define MEMP_NUM_ALTCP_PCB      (2 * MEMP_NUM_TCP_PCB)
 #define MEMP_NUM_TCP_PCB_LISTEN 8
-#define MEMP_NUM_TCP_SEG        512
-#define PBUF_POOL_SIZE          256
+#define MEMP_NUM_TCP_SEG        1024
+/* (the cards' frames: a 256 KB window's worth and more) */
+#define PBUF_POOL_SIZE          512
 
-/* the windows, both ways, as large as TCP allows without window scaling
-   (64 KB): a connection moves at most a window a round trip, and Wi-Fi's
-   is some 6 ms (8 segments sent were 1.85 MB/s at most; mynos-lm9z.14) */
+/* the windows: a connection moves at most a window a round trip. 64 KB
+   (the most without window scaling) held the Pi 500's Wi-Fi to 2.7 MB/s
+   in, 4.4 out: under load its round trip is 18 to 33 ms, not the 6 ms
+   idle (2026-12-24; the ASUS's 16 Mb/s, mynos-thk3). With window scaling
+   (RFC 7323, a shift of 2), 256 KB in, 128 KB out; a peer without it
+   gets 64 KB as before. (A socket's unread data: chains of 64 KB at
+   most, netd.c's rx_more) */
+#define LWIP_WND_SCALE          1
+#define TCP_RCV_SCALE           2
 #define TCP_MSS                 1460
-#define TCP_WND                 (44 * TCP_MSS)
-#define TCP_SND_BUF             (44 * TCP_MSS)
+#define TCP_WND                 (176 * TCP_MSS)
+#define TCP_SND_BUF             (88 * TCP_MSS)
+/* (writable again with a quarter of it free: lwIP's default, half, is
+   past its 16-bit check) */
+#define TCP_SNDLOWAT            (22 * TCP_MSS)
 #define TCP_SND_QUEUELEN        (4 * TCP_SND_BUF / TCP_MSS)
 #define TCP_LISTEN_BACKLOG      1
 /* a listening socket's SOF_REUSEADDR (netd's do_listen, mynos-sybv) */

@@ -479,9 +479,8 @@ if [ -f tests/console/echo.byte ] && [ -f services/console/consoled ]; then
     tools/serial-peer.py "$tmp/com2" "$log4" "$tmp/com2.in" & peer=$!
     sleep 4
     keys() {
-        for k in "$@"; do printf 'sendkey %s\n' "$k"; done |
-            socat - "UNIX-CONNECT:$tmp/mon" >/dev/null
-        sleep 0.5
+        typed=; for k in "$@"; do typed="$typed{$k}"; done
+        tools/type-keys.py "$tmp/mon" "$typed"; sleep 0.5
     }
     keys h i ret
     keys shift-o shift-k x backspace ret
@@ -2814,6 +2813,11 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
     tools/serial-peer.py "$com2" "$log7" "$com2in" & peer7=$!
     i=0
     while [ $i -lt 60 ] && ! grep -aq 'mynos:/' "$log7" 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    # and the disk: a fast machine's prompt can come before it is mounted,
+    # and the agent's settings are there (mynos-kd0d)
+    while [ -f $img ] && [ $i -lt 60 ] && ! grep -aq 'service fs/1 as fatfs' "$log7"; do
         sleep 1; i=$((i + 1))
     done
     # the toplevel's prompts: each phrase waits for the next one (a new
