@@ -1,6 +1,6 @@
 # Decision: Euterpe, a digital audio workstation in OCaml
 
-- **Issues:** mynos-dchy (the epic): mynos-dchy.1 (mediad's samples), mynos-dchy.2 (milestone 1)
+- **Issues:** mynos-dchy (the epic): mynos-dchy.1 (its sources: WAV, FLAC; MP3 through mediad as it is), mynos-dchy.2 (milestone 1)
 - **Date:** 2026-12-24
 - **Status:** accepted (the owner, 2026-12-24: "YES")
 
@@ -36,9 +36,9 @@ Named for the muse of music, as MyNOS's programs are for the myths
 
 ## The design
 
-- **A package, not a system service** (the owner, 2026-12-24):
-  packages/euterpe, `pkg install euterpe`, as Orpheus. The system gets
-  only what any program may use: mediad's decoding to samples (below).
+- **An application, not a part of the system** (the owner,
+  2026-12-24): packages/euterpe, `pkg install euterpe`, as Orpheus. It
+  changes nothing in the system's services: it uses them as they are.
 - **Non-destructive editing.** A project is tracks of clips; a clip is a
   range of a source (offset, length), a gain, fades. Cut, copy, paste,
   split, move, trim change that list only, with unlimited undo.
@@ -50,12 +50,14 @@ Named for the muse of music, as MyNOS's programs are for the myths
   floats, the file's rate and channels) and a peaks file (the waveform at
   every zoom without reading the samples); playing reads ahead from the
   disk in a thread of its own.
-- **Decoding: mediad's.** mediad decodes for players (stereo 16-bit, in
-  time, to soundd) and for Web Audio's decodeAudioData (floats, a whole
-  file in memory, 256 MB at most). Euterpe needs a third use: a file's
-  samples to a program, every channel as floats at the file's own rate,
-  streamed, as fast as it reads them. That is mediad's (the OS provides
-  the fast path: any program may use it), not Euterpe's own decoders.
+- **Decoding: its own, mediad's as it is.** WAV read by Euterpe itself
+  (16, 24, 32-bit integers or floats, any channels: what recorders and
+  mixers write, a gig's whole length); FLAC by a decoder of its own in
+  OCaml (simple and documented). MP3, Ogg, AAC through mediad as it is:
+  Web Audio's decodeAudioData, a whole file in memory (256 MB at most,
+  some 20 minutes of stereo), enough for a song. A mediad request
+  streaming a file's samples was proposed and left out: the system is not
+  changed for an application.
 - **Effects as it plays,** in native OCaml on 64-bit floats, a block of
   frames at a time: EQ (biquads), compressor, limiter (look-ahead, true
   peak), reverb, delay, chorus, flanger, phaser, gate, stereo width; a
@@ -87,8 +89,8 @@ Named for the muse of music, as MyNOS's programs are for the myths
 
 ## Milestones
 
-1. **The gig, cut into songs:** WAV, FLAC, MP3 opened (mediad's decoding
-   to samples, the cache and peaks); tracks and clips on a timeline,
+1. **The gig, cut into songs:** WAV opened (then FLAC, and MP3 through
+   decodeAudioData), its cache and peaks; tracks and clips on a timeline,
    waveforms; cut, copy, paste, split, move, undo; a track's gain, pan,
    mute, solo, live; the master's meters (peak, LUFS); markers and
    regions; a region rendered to WAV. Measured on the Pi 500: a full gig
