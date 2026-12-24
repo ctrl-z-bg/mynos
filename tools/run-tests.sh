@@ -479,9 +479,8 @@ if [ -f tests/console/echo.byte ] && [ -f services/console/consoled ]; then
     tools/serial-peer.py "$tmp/com2" "$log4" "$tmp/com2.in" & peer=$!
     sleep 4
     keys() {
-        for k in "$@"; do printf 'sendkey %s\n' "$k"; done |
-            socat - "UNIX-CONNECT:$tmp/mon" >/dev/null
-        sleep 0.5
+        typed=; for k in "$@"; do typed="$typed{$k}"; done
+        tools/type-keys.py "$tmp/mon" "$typed"; sleep 0.5
     }
     keys h i ret
     keys shift-o shift-k x backspace ret
@@ -2035,6 +2034,9 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     ck '/home/user/proj/fsdirect.byte fatfs etc/secrets/x; echo confined-done'
     # FAT does not tell capitals: another way to write the same names is no
     # way round (mynos-5nvd); nor is the folder above under another name
+    # nor is what is under the files: the disk's sectors (mynos-bn4n)
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte sectors'
+    ck '/home/user/proj/fsdirect.byte sectors'
     ck 'cat /etc/SECRETS/x; echo upper-$?'
     ck '/home/user/proj/fsdirect.byte fatfs ETC/Secrets/x'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/SECRETS/x'
@@ -2811,6 +2813,11 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
     tools/serial-peer.py "$com2" "$log7" "$com2in" & peer7=$!
     i=0
     while [ $i -lt 60 ] && ! grep -aq 'mynos:/' "$log7" 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    # and the disk: a fast machine's prompt can come before it is mounted,
+    # and the agent's settings are there (mynos-kd0d)
+    while [ -f $img ] && [ $i -lt 60 ] && ! grep -aq 'service fs/1 as fatfs' "$log7"; do
         sleep 1; i=$((i + 1))
     done
     # the toplevel's prompts: each phrase waits for the next one (a new
@@ -3973,6 +3980,8 @@ PY
     expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }
     if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"
     else echo "FAIL  fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fail=1; fi
+    expect "fsdirect: the disk's sectors: denied"      # confined (mynos-bn4n)
+    expect "fsdirect: the disk's sectors: 512 bytes"   # and not
     expect "upper-1"                                   # /etc/SECRETS: the same folder (mynos-5nvd)
     expect "fsdirect: ETC/Secrets/x: denied"
     expect "fsdirect: etc/SECRETS/x: denied"           # confined

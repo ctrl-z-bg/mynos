@@ -98,7 +98,14 @@ let write d lba bytes =
 
 type handler = I.handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
 
-let serve = I.serve
+(* a disk's sectors are every file of it, whatever the file services refuse:
+   only for the system's namespace (C's mynos_fromSystem; mynos-bn4n) *)
+external namespace_raw : int -> int -> int -> int = "caml_mynos_namespace"
+
+let serve name h =
+  I.serve name { handle = fun caller r ->
+      if namespace_raw 0 caller.Ipc.pid 0 <> 0 then failwith "denied: a disk's sectors are not for a confined program";
+      h.handle caller r }
 let answer = I.answer
 let request_message = I.request_message
 let read_reply = I.read_reply

@@ -3691,3 +3691,66 @@ by 300 operations. A judge that never says no is no judge: given a check that
 lies, it failed as it should.
 **Lesson.** Code that repairs wants inputs nobody designed: the cuts, all
 ours, passed at the first try; random damage found the bug in a minute.
+
+## 2026-12-24 — The keys the tests lost never reached MyNOS (mynos-kd0d, mynos-l8wd)
+
+**Symptom.** Now and then, on a busy host, a check typed `[run_ocaml]` and
+the shell got `[run_OCAML}`, or `/home/user/th.ml` and got `/her/th.ml`. The
+same check passed when run again.
+**Diagnosis.** QEMU's own trace (`ps2_put_keycode`, `pckbd_kbd_read_data`)
+has every byte the keyboard sent and every byte consoled read. On a quiet
+host, and with 8 lanes at once, none was missing. With the VM's processors
+starved (nice, and 6 busy loops on their one CPU) 1 line in 8 arrived whole,
+and the missing bytes had been dropped by QEMU, before MyNOS could read them.
+**Cause.** QEMU's PS/2 keyboard holds 16 bytes: a letter with Shift is 6. A
+guest that does not run for 150 ms has it full, and what comes after is
+dropped, a release of Shift like any other. `tools/type-keys.py` typed a key
+every 50 ms whatever the machine did.
+**Fix.** It asks the monitor for the controller's status (port 0x64, whose
+bit 0 says that a byte waits; reading it changes nothing) and types the next
+key when the last has been read. Same starvation: 8 lines in 8. AArch64's
+machines have no such port and type as before.
+Another cause looked the same: on the Pi (KVM) the prompt came before the
+disk was mounted, and the agent, typed at once, found no settings
+(`0 tokens in`). The seventh boot waits for the disk too.
+**Lesson.** A test that types must wait for the machine, not for the clock.
+
+## 2026-12-24 — The fence had no back wall: a disk's sectors (mynos-bn4n)
+
+**Symptom.** Asked while closing `/etc/SECRETS`: what else leads to the same
+bytes? Tried in a machine: under `ns -p task` a program connected to `ata0`
+by name and got sector 0.
+**Cause.** The file services check who calls; the disks' drivers under them
+did not look. From the sectors one reads any file, the secrets too, and the
+same handler writes them.
+**Fix.** The five that serve block/1 (`ata`, `ahcid`, `vblkd`, `sdhcid`,
+`umsd`) refuse whoever is not of the system's namespace, one system call a
+request: in OCaml in `Block.serve`, so that a new driver has it; in C one
+line each (`mynos_fromSystem`). Stricter than the file services, which let an
+`ns new`, not confined, reach everything: nobody but them reads sectors, and
+a driver starts before `mountd`, whom it cannot ask.
+**Still open.** Any other service a confined program can call by name, and
+that has no check: each must remember to have one. The other way round, a
+profile that says which services are there, is to be proposed.
+**Lesson.** A check on the front door is worth as much as the other doors:
+list all that lead to the same thing.
+
+## 2026-12-24 — "The host fetched a page" failed now and then: MyNOS answered a caller who had left
+
+**Symptom.** Lane e on x86-64, on two machines: "the host fetched a page from
+a server in MyNOS" failed, every check of the guest passed, "a server: the
+host connects to port 80" among them. netd's TCP had just been changed.
+**Diagnosis.** That boot alone, up to the check, 112 times before the TCP
+change and 112 after, the client's attempts written down with their ports:
+6 failures and 7. The change has no part in it. In all 13 the guest says
+"connection from" the port of an attempt the client had given up 5 s after
+making it.
+**Cause.** QEMU takes the host's connection at once and hands it to the guest
+when there is one, trying again meanwhile. An attempt made while MyNOS
+starts may reach the server just after the client's 5 s; the guest's
+test serves one connection and closes: the page went to nobody, and the later
+attempts found no server.
+**Fix.** Of the test's client: it waits on its attempt for as long as it has.
+280 boots, none failed, each at the first attempt.
+**Lesson.** The change that came last is the first suspect, not the culprit:
+the same count before and after acquits it.
