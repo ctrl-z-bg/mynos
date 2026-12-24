@@ -126,9 +126,10 @@ let header ~depth ~channels ~rate ~frames =
   Buffer.add_string b "data"; add32 (if rf64 then 0xFFFFFFFF else data);
   Buffer.contents b
 
-(* [n] interleaved samples of [a] (from [at]) encoded; clipped to -1 .. 1
-   for integers (with triangular dither for 16 bits: [dither] gives
-   uniform numbers in 0 .. 1) *)
+(* [n] interleaved samples of [a] (from [at]) encoded; for integers on the
+   scale decoding uses (x 32768, x 8388608: a file read and written at
+   unity is the same bytes), clipped at the largest; 16 bits with
+   triangular dither ([dither]: uniform numbers in 0 .. 1; none: 0.5) *)
 let encode ?(dither = fun () -> 0.5) depth (a : float array) at n =
   let b = Buffer.create (n * 4) in
   let clip x = if x > 1. then 1. else if x < -1. then -1. else x in
@@ -136,13 +137,14 @@ let encode ?(dither = fun () -> 0.5) depth (a : float array) at n =
    | Pcm16 ->
      for j = 0 to n - 1 do
        let d = dither () -. dither () in
-       let v = int_of_float (Float.round (clip a.(at + j) *. 32767. +. d)) in
+       let v = int_of_float (Float.round (clip a.(at + j) *. 32768. +. d)) in
        let v = if v > 32767 then 32767 else if v < -32768 then -32768 else v in
        Buffer.add_uint16_le b (v land 0xFFFF)
      done
    | Pcm24 ->
      for j = 0 to n - 1 do
-       let v = int_of_float (Float.round (clip a.(at + j) *. 8388607.)) land 0xFFFFFF in
+       let v = int_of_float (Float.round (clip a.(at + j) *. 8388608.)) in
+       let v = (if v > 8388607 then 8388607 else v) land 0xFFFFFF in
        Buffer.add_uint8 b (v land 0xFF); Buffer.add_uint8 b ((v lsr 8) land 0xFF); Buffer.add_uint8 b (v lsr 16)
      done
    | Float32 -> for j = 0 to n - 1 do Buffer.add_int32_le b (Int32.bits_of_float a.(at + j)) done);

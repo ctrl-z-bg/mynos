@@ -119,6 +119,28 @@ let () =
   Meter.feed q (Array.make (2 * 48000) 0.) 0 48000;
   check "silence: gated out" (Meter.integrated q = neg_infinity)
 
+(* ---- a render at unity: the same bytes ---- *)
+let () =
+  let n = 5000 in
+  let rnd = Random.State.make [| 5 |] in
+  let pcm = String.init (n * 6) (fun _ -> Char.chr (Random.State.int rnd 256)) in
+  let file = Wav.header ~depth:Wav.Pcm24 ~channels:2 ~rate:48000 ~frames:n ^ pcm in
+  let read o l = String.sub file o (min l (String.length file - o)) in
+  match Wav.parse ~read ~size:(String.length file) with
+  | Error e -> check ("unity: parsed " ^ e) false
+  | Ok i ->
+    let src = Array.make (2 * n) 0. in
+    Wav.decode i file i.data_offset n src 0;
+    let p = Edit.empty 48000 in
+    let p, t = Edit.add_track p in
+    let p, _ = Edit.add_clip p t ~source:1 ~src_start:0 ~len:n ~at:0 in
+    let reader _ start k = (Array.init (2 * k) (fun j -> let f = start + j / 2 in if f < n then src.(2 * f + j mod 2) else 0.), 2) in
+    let b = Buffer.create (n * 6) in
+    Mix.render_range ~block:777 p reader 0 n (fun buf k -> Buffer.add_string b (Wav.encode Wav.Pcm24 buf 0 (2 * k)));
+    check "a 24-bit file rendered at unity: the same bytes" (Buffer.contents b = pcm);
+    let w16 = Wav.encode ~dither:(fun () -> 0.5) Wav.Pcm16 [| -1.; 0.5; 32767. /. 32768. |] 0 3 in
+    check "16 bits: -1, 0.5, the largest" (w16 = "\000\128\000\064\255\127")
+
 (* ---- Peaks ---- *)
 let () =
   let rate = 1000 in

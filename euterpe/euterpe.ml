@@ -16,7 +16,7 @@
    Clips: dragged by their header (in time, to another track), trimmed by
    their edges, faded by the handles at their header's ends; a header
    clicked chooses the clip: N normalizes it (-1 dBFS), . and , its gain,
-   Delete removes it. *)
+   Delete removes it. R renders the selection (or all). *)
 
 open Edit
 
@@ -737,7 +737,8 @@ let start_job st what work =
         (try work prog with e -> st.status <- what ^ ": " ^ Printexc.to_string e);
         finished := true) ())
 
-let safe_name s = String.map (fun c -> if c = '/' || c = ' ' then '-' else c) s
+(* a file name FAT takes: none of FAT's forbidden characters, no spaces *)
+let safe_name s = String.map (fun c -> if String.contains "/\\:*?\"<>| " c then '-' else c) s
 
 let render_selection st =
   let p = project st in
@@ -825,6 +826,7 @@ let () =
             | "\022" -> paste_at st
             | "\027[3~" | "\127" | "\b" -> if st.sel = None && st.sel_clip <> None then remove_chosen st else delete_sel st
             | "n" | "N" -> normalize_clip st
+            | "r" | "R" -> render_selection st
             | "." | ">" -> clip_gain st 1.
             | "," | "<" -> clip_gain st (-1.)
             | "s" | "S" -> split_here st
