@@ -93,6 +93,19 @@ let () =
   let f = set_fades p c2 ~fade_in:4 ~fade_out:0 in
   Mix.render (toggle_solo f t2) read 5 4 out;
   check "fade in" (near out.(0) 0. && near out.(2) 0.0625 && near out.(6) 0.1875);
+  (* effects: a track's (width 0: its stereo clip mono) and the master's (a
+     limiter's ceiling) *)
+  let q, _ = add_effect p (Some t2) Fx.Width in
+  let q = match find_track q t2 with Some tr -> (match tr.fx with [ e ] -> set_param q e.eid 0 0. | _ -> q) | None -> q in
+  Mix.render (toggle_solo q t2) read 5 1 out;
+  check "a track's effect: width 0, mono" (near out.(0) 0. && near out.(1) 0.);
+  let q, lim = add_effect p None Fx.Limiter in
+  let q = set_param q lim 0 (-6.) in
+  let buf = Array.make 40 0. in
+  Mix.render ~st:(Mix.state 1000) q read 0 20 buf;
+  check "the master's effect: under its ceiling" (Array.for_all (fun v -> Float.abs v <= Fx.db_to (-6.) +. 1e-12) buf);
+  check "bypassed: heard without it" (let q = toggle_bypass q lim in Mix.render q read 6 1 out; near out.(0) 0.75);
+  check "an effect removed" (let q = remove_effect q lim in q.master_fx = []);
   let total = ref 0 in
   Mix.render_range ~block:3 p read 0 10 (fun _ n -> total := !total + n);
   check "render_range: every frame" (!total = 10)

@@ -14,6 +14,10 @@ type clip = {
   fade_out : int;
 }
 
+(* an effect in a chain: its kind and settings (Fx's); bypassed: heard
+   without it. Its state is the mixing's (Mix.state), by [eid] *)
+type insert = { eid : int; kind : Fx.kind; values : float array; bypass : bool }
+
 type track = {
   tid : int;
   name : string;
@@ -22,6 +26,7 @@ type track = {
   pan : float;             (* -1 left .. 1 right *)
   mute : bool;
   solo : bool;
+  fx : insert list;        (* its inserts, in order, before its fader *)
 }
 
 type region = { rid : int; rname : string; rstart : int; rend : int }   (* [rstart, rend) *)
@@ -32,10 +37,11 @@ type project = {
   tracks : track list;
   regions : region list;   (* by [rstart] *)
   markers : marker list;   (* by [mat] *)
-  next : int;              (* the next number for a clip, track, region, marker *)
+  master_fx : insert list; (* the master's chain, before its fader *)
+  next : int;              (* the next number for a clip, track, region, marker, effect *)
 }
 
-let empty rate = { rate; tracks = []; regions = []; markers = []; next = 1 }
+let empty rate = { rate; tracks = []; regions = []; markers = []; master_fx = []; next = 1 }
 
 let fresh p = (p.next, { p with next = p.next + 1 })
 
@@ -55,7 +61,7 @@ let length p =
 let add_track ?(name = "") p =
   let tid, p = fresh p in
   let name = if name = "" then Printf.sprintf "Track %d" (List.length p.tracks + 1) else name in
-  ({ p with tracks = p.tracks @ [ { tid; name; clips = []; volume = 1.; pan = 0.; mute = false; solo = false } ] }, tid)
+  ({ p with tracks = p.tracks @ [ { tid; name; clips = []; volume = 1.; pan = 0.; mute = false; solo = false; fx = [] } ] }, tid)
 
 let remove_track p tid = { p with tracks = List.filter (fun t -> t.tid <> tid) p.tracks }
 
@@ -223,3 +229,38 @@ let start p = { now = p; before = []; after = [] }
 let apply h p = if p == h.now then h else { now = p; before = h.now :: h.before; after = [] }
 let undo h = match h.before with p :: r -> { now = p; before = r; after = h.now :: h.after } | [] -> h
 let redo h = match h.after with p :: r -> { now = p; before = h.now :: h.before; after = r } | [] -> h
+
+(* ---- effects: a track's chain (Some tid) or the master's (None) ---- *)
+
+let map_chain p where f =
+  match where with
+  | None -> { p with master_fx = f p.master_fx }
+  | Some tid -> map_track p tid (fun t -> { t with fx = f t.fx })
+
+let add_effect p where kind =
+  let eid, p = fresh p in
+  (map_chain p where (fun l -> l @ [ { eid; kind; values = Fx.defaults kind; bypass = false } ]), eid)
+
+let map_effect p eid f =
+  let g l = List.map (fun e -> if e.eid = eid then f e else e) l in
+  { p with master_fx = g p.master_fx; tracks = List.map (fun t -> { t with fx = g t.fx }) p.tracks }
+
+let remove_effect p eid =
+  let g l = List.filter (fun e -> e.eid <> eid) l in
+  { p with master_fx = g p.master_fx; tracks = List.map (fun t -> { t with fx = g t.fx }) p.tracks }
+
+let toggle_bypass p eid = map_effect p eid (fun e -> { e with bypass = not e.bypass })
+
+(* one setting changed: a new array (the project before keeps its own) *)
+let set_param p eid i v =
+  map_effect p eid (fun e ->
+      let a = Array.copy e.values in
+      let q = List.nth (Fx.params e.kind) i in
+      a.(i) <- Float.max q.Fx.lo (Float.min q.Fx.hi v);
+      { e with values = a })
+
+let find_effect p eid =
+  match List.find_opt (fun e -> e.eid = eid) p.master_fx with
+  | Some e -> Some (None, e)
+  | None -> List.find_map (fun t -> Option.map (fun e -> (Some t.tid, e)) (List.find_opt (fun e -> e.eid = eid) t.fx)) p.tracks
+

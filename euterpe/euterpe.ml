@@ -92,6 +92,8 @@ type st = {
   mutable sel_clip : int option;                           (* the clip chosen (its header clicked) *)
   mutable renaming : (int * string) option;                (* a region being renamed: its text *)
   mutable region_menu : int option;                        (* the region whose menu is open *)
+  mutable sel_fx : int option;                             (* the effect whose settings are shown *)
+  mutable fx_menu_for : int option option;                 (* "+ FX" opened: for a track, or the master *)
 }
 
 (* the splash: Euterpe with her double flute, red-figure (the owner's
@@ -139,7 +141,7 @@ let track_h_r = ref 84                (* the tracks' height: [ and ] *)
 let amp = ref 1.                      (* the waveforms' vertical zoom: Shift+wheel, Up, Down *)
 let scroll_h = 12                     (* the scroll bar under the tracks *)
 let status_h = 20
-let mixer_h = 250
+let mixer_h = 300
 let strip_w = 92
 let master_w = 230
 
@@ -271,6 +273,109 @@ let fader (ui : Gui.ui) x y h d =
     else d
   end else d
 
+let edit st f = st.hist <- apply st.hist (f (project st))
+
+(* ---- effects in the mixer: a strip's inserts, "+ FX", the chosen one's
+   settings in a panel ---- *)
+let draw_inserts ui st x y w rows where (l : insert list) =
+  let g = ui.Gui.g in
+  List.iteri (fun i e ->
+      if i < rows then begin
+        let yy = y + 16 * i in
+        let on = st.sel_fx = Some e.eid in
+        Gfx.fill g x yy w 15 (if on then c_clip_head else c_bg);
+        text ~c:(if e.bypass then c_dim else c_text) g (x + 4) (yy - 1) (Fx.name e.kind);
+        if ui.clicked && Gui.hovered ui x yy w 15 then st.sel_fx <- (if on then None else Some e.eid)
+      end)
+    l;
+  let yy = y + 16 * min rows (List.length l) in
+  if List.length l < rows || where = None then
+    if button ui x yy w 16 "+ FX" then begin
+      st.fx_menu_for <- Some where;
+      Gui.open_menu ui 4 (List.map Fx.name Fx.kinds)
+    end
+
+(* a setting's slider: log or linear over its range *)
+let param_slider ui x y w (q : Fx.param) v =
+  let to_u v = if q.Fx.log then log (v /. q.Fx.lo) /. log (q.Fx.hi /. q.Fx.lo) else (v -. q.Fx.lo) /. (q.Fx.hi -. q.Fx.lo) in
+  let of_u u = if q.Fx.log then q.Fx.lo *. ((q.Fx.hi /. q.Fx.lo) ** u) else q.Fx.lo +. u *. (q.Fx.hi -. q.Fx.lo) in
+  let u = slider ui x y w ~lo:0. ~hi:1. ~centre:false (to_u v) in
+  if u <> to_u v then of_u u else v
+
+let value_text (q : Fx.param) v =
+  if q.Fx.unit_ = "Hz" && v >= 1000. then Printf.sprintf "%.1f kHz" (v /. 1000.)
+  else if q.Fx.unit_ = "" && q.Fx.hi <= 2. then Printf.sprintf "%.2f" v
+  else Printf.sprintf "%.1f %s" v q.Fx.unit_
+
+let draw_fx_panel ui st x0 x1 =
+  match st.sel_fx with
+  | None -> ()
+  | Some eid ->
+    match find_effect (project st) eid with
+    | None -> st.sel_fx <- None
+    | Some (where, e) ->
+      let g = ui.Gui.g and y = mixer_y ui + 6 and h = mixer_h - 12 in
+      let x0 = if x1 - x0 < 520 then max 6 (x1 - 620) else x0 in
+      let w = x1 - x0 in
+      Gfx.fill g x0 y w h c_panel_hi;
+      Gfx.rect g x0 y w h c_line;
+      let p = project st in
+      let owner = match where with None -> "Master" | Some tid -> (match find_track p tid with Some t -> t.name | None -> "") in
+      text ~bold:true g (x0 + 10) (y + 6) (Printf.sprintf "%s  -  %s" (Fx.name e.kind) owner);
+      if button ~on:e.bypass ~on_colour:c_mute ui (x1 - 236) (y + 4) 80 20 "Bypass" then edit st (fun p -> toggle_bypass p eid);
+      if button ui (x1 - 150) (y + 4) 80 20 "Remove" then (edit st (fun p -> remove_effect p eid); st.sel_fx <- None);
+      if button ui (x1 - 64) (y + 4) 56 20 "Close" then st.sel_fx <- None;
+      let params = Array.of_list (Fx.params e.kind) in
+      let set i v = st.hist <- { st.hist with now = set_param st.hist.now eid i v } in
+      if e.kind = Fx.Eq then begin
+        (* the curve: the bands together, 20 Hz to 20 kHz, -18 to +18 dB *)
+        let gx = x0 + 10 and gy = y + 32 and gw = min 300 (w / 2 - 20) and gh = h - 44 in
+        Gfx.fill g gx gy gw gh c_bg;
+        List.iter (fun db -> let yy = gy + gh / 2 - int_of_float (db /. 18. *. float (gh / 2)) in Gfx.fill g gx yy gw 1 (if db = 0. then c_dim else c_line)) [ -12.; -6.; 0.; 6.; 12. ];
+        let qs = Array.init Fx.eq_bands (fun b ->
+            let q = Fx.bq () in
+            if e.values.(4 * b) >= 0.5 then Fx.design q (float p.rate) e.values.(4 * b) e.values.(4 * b + 1) e.values.(4 * b + 2) e.values.(4 * b + 3);
+            q) in
+        let prev = ref None in
+        for i = 0 to gw - 1 do
+          let f = 20. *. (1000. ** (float i /. float (gw - 1))) in
+          let db = Array.fold_left (fun acc q -> acc +. Fx.response q (float p.rate) f) 0. qs in
+          let yy = gy + gh / 2 - int_of_float (Float.max (-18.) (Float.min 18. db) /. 18. *. float (gh / 2)) in
+          (match !prev with Some py -> Gfx.line g (gx + i - 1) py (gx + i) yy c_play | None -> ());
+          prev := Some yy
+        done;
+        (* a band a row: its type (a click: the next), frequency, gain, Q *)
+        let bx = gx + gw + 14 in
+        let sw = max 60 ((x1 - bx - 120) / 3 - 60) in
+        for b = 0 to Fx.eq_bands - 1 do
+          let yy = y + 32 + b * ((h - 40) / Fx.eq_bands) in
+          let t = int_of_float e.values.(4 * b) in
+          if button ~on:(t > 0) ui bx yy 96 18 Fx.eq_band_types.(t) then set (4 * b) (float ((t + 1) mod 6));
+          List.iteri (fun k off ->
+              let i = 4 * b + off in
+              let sx = bx + 104 + k * (sw + 64) in
+              let v = e.values.(i) in
+              let v' = param_slider ui sx (yy + 4) sw params.(i) v in
+              if v' <> v then set i v';
+              text ~c:c_dim g (sx + sw + 4) (yy + 1) (value_text params.(i) v))
+            [ 1; 2; 3 ]
+        done
+      end else begin
+        let n = Array.length params in
+        let cols = if n > 4 then 2 else 1 in
+        let cw = (w - 20) / cols in
+        Array.iteri (fun i q ->
+            let col = i mod cols and row = i / cols in
+            let cx = x0 + 10 + col * cw and cy = y + 40 + row * 34 in
+            text ~c:c_dim g cx cy q.Fx.pname;
+            let sw = cw - 210 in
+            let v = e.values.(i) in
+            let v' = param_slider ui (cx + 96) (cy + 3) sw q v in
+            if v' <> v then set i v';
+            text g (cx + 104 + sw) cy (value_text q v))
+          params
+      end
+
 (* ---- the mixer: a strip a track, the master's at the right ---- *)
 let draw_mixer ui st =
   let g = ui.Gui.g and w = Gui.width ui and y = mixer_y ui in
@@ -295,7 +400,8 @@ let draw_mixer ui st =
         if pn <> tr.pan then hist := { !hist with now = set_pan (!hist).now tr.tid (if Float.abs pn < 0.04 then 0. else pn) };
         let pan_text = if Float.abs tr.pan < 0.01 then "C" else if tr.pan < 0. then Printf.sprintf "L%d" (int_of_float (-. tr.pan *. 100.)) else Printf.sprintf "R%d" (int_of_float (tr.pan *. 100.)) in
         text ~c:c_dim g (x + (strip_w - Gfx.cells pan_text * Gfx.char_w) / 2) (y + 70) pan_text;
-        let fy = y + 94 and fh = mixer_h - 132 in
+        draw_inserts ui st (x + 4) (y + 86) (strip_w - 8) 3 (Some tr.tid) tr.fx;
+        let fy = y + 156 and fh = mixer_h - 194 in
         let d = Float.max (-60.) (db_of tr.volume) in
         let d' = fader ui (x + 14) fy fh d in
         if d' <> d then hist := { !hist with now = set_volume (!hist).now tr.tid (if d' <= -60. then 0. else gain_of_db d') };
@@ -332,11 +438,12 @@ let draw_mixer ui st =
   let row k label v = text ~c:c_dim g lx (ly + 24 + 22 * k) label; text ~bold:true g (lx + 84) (ly + 24 + 22 * k) (fmt v) in
   row 0 "Momentary" m; row 1 "Short" s_; row 2 "Integrated" i_;
   text ~c:c_dim g lx (ly + 106) "Peak (dB)";
-  text ~bold:true g (lx + 84) (ly + 106) (fmt pk)
+  text ~bold:true g (lx + 84) (ly + 106) (fmt pk);
+  text ~c:c_dim g lx (ly + 136) "Effects";
+  draw_inserts ui st lx (ly + 156) 136 4 None p.master_fx;
+  draw_fx_panel ui st (6 + List.length p.tracks * (strip_w + 4) + 4) (x - 8)
 
 (* ---- the ruler and the regions ---- *)
-
-let edit st f = st.hist <- apply st.hist (f (project st))
 
 let draw_ruler ui st =
   let g = ui.Gui.g and w = Gui.width ui and y = timeline_y () in
@@ -845,7 +952,8 @@ let () =
              clipboard = None; lock = Mutex.create (); imported = []; importing = []; job = None;
              strip_levels = Hashtbl.create 16;
              splash = Option.map (fun i -> (i, Unix.gettimeofday () +. 3.5)) (load_splash ());
-             drag = None; presses = 0; sel_clip = None; renaming = None; region_menu = None } in
+             drag = None; presses = 0; sel_clip = None; renaming = None; region_menu = None;
+             sel_fx = None; fx_menu_for = None } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a <> "--demo" then open_file st a) args;
   let fitted = ref (args = [] || args = [ "--demo" ]) in
@@ -876,7 +984,7 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && st.renaming = None then
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && st.renaming = None then
         List.iter (function
             | " " -> toggle_play st
             | "\026" -> st.hist <- undo st.hist
@@ -918,6 +1026,14 @@ let () =
        | _ -> ());
       (match Gui.file_picker ui 2 with
        | Some (Gui.Picked path) -> open_file st path
+       | _ -> ());
+      (match Gui.menu ui 4, st.fx_menu_for with
+       | Some i, Some where ->
+         let kind = List.nth Fx.kinds i in
+         let p, eid = add_effect (project st) where kind in
+         st.hist <- apply st.hist p;
+         st.sel_fx <- Some eid;
+         st.fx_menu_for <- None
        | _ -> ());
       (match Gui.menu ui 3, st.region_menu with
        | Some i, Some rid ->
