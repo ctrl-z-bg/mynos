@@ -119,6 +119,8 @@ static const wire_request_doc docs[] = {
     "The clock now saved into the real-time clock (timed, once NTP set it): whether it was." },
   { 0, "tryboot", "U", "B",
     "The next restart once from the firmware's tryboot.txt (a Pi's one-shot boot: a new system tried, the one before back at the restart after): whether the firmware took it." },
+  { 1, "on_trial", "U", "B",
+    "Whether this boot is the firmware's tryboot (tryboot.txt, once): a system on trial (probation)." },
 };
 
 static void serve(int port)
@@ -140,7 +142,7 @@ static void serve(int port)
       wire_reply_description(&w, PROTOCOL, "A Raspberry Pi's clock, temperature and throttling (pistatd).",
                              docs, sizeof docs / sizeof docs[0]);
     else if (!r.error && idlen == strlen(PROTOCOL) && !memcmp(id, PROTOCOL, idlen) &&
-             (n = wire_get_int(&r)) >= 0 && n <= 3 && wire_at_end(&r) && !r.error) {
+             (n = wire_get_int(&r)) >= 0 && n <= 4 && wire_at_end(&r) && !r.error) {
       wire_reply_ok(&w);
       if (n == 0) {
         struct status s;
@@ -155,6 +157,8 @@ static void serve(int port)
         wire_put_int(&w, rtc());
       else if (n == 2)
         wire_put_bool(&w, save_clock() == 0);
+      else if (n == 4)
+        wire_put_bool(&w, (mynos_piDevices() & MYNOS_PI_TRYBOOT) != 0);
       else {
         int ok = tryboot() == 0;
         mynos_log("pistatd: the next restart once from tryboot.txt%s\n", ok ? "" : ": refused by the firmware");

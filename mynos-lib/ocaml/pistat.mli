@@ -18,6 +18,7 @@ type _ request =
   | Rtc : int request            (** seconds since 1970; -1: no real-time clock *)
   | Save_clock : bool request    (** the clock now into the real-time clock *)
   | Tryboot : bool request       (** the next restart once from tryboot.txt *)
+  | On_trial : bool request      (** this boot the firmware's tryboot *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -37,6 +38,10 @@ val tryboot : unit -> bool
 (** The next restart once from the firmware's tryboot.txt (a new system
     tried; the restart after, config.txt's again): whether the firmware
     took it. *)
+
+val on_trial : unit -> bool option
+(** Whether this boot is the firmware's tryboot (a system on trial:
+    probation); [None] without the service. *)
 
 val describe : status -> string * bool
 (** ["ARM 1800 MHz of 1800 · 54.0 C · no throttling"], and whether

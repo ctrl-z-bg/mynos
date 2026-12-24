@@ -1,37 +1,51 @@
 (* probation: a system tried once (a Pi's tryboot: pistatd tryboot) given
    back unless confirmed, for a board reached only over the network (the
-   Pi 500, Wi-Fi only): if its network or its sshd do not come up, nobody
-   can confirm it, and the restart brings back the one before (the
-   firmware's config.txt).
+   Pi 500, Wi-Fi only; the owner away): if its network, its sshd or even
+   its disk do not come up, nobody can confirm it, and the restart brings
+   back the one before (the firmware's config.txt).
 
-   /mnt/disk0/probation holds "VERSION MINUTES" (the version as `version`
-   says it, without "MyNOS "). This system, if it is that version, waits
-   that long; if the file is still there, it removes it and restarts.
-   Removing the file (over ssh, once the new system answers) confirms it.
+     probation        (init, at every boot, last) on a tryboot boot, a
+                      restart after 10 minutes unless confirmed; else it
+                      ends at once
+     probation ok     confirm this system (over ssh, once it answers)
 
-   Started by init at every boot, last; the disk comes late, so the file is
-   looked for during 3 minutes. Another version, or no file: it ends. *)
+   On trial: the firmware says so (its device tree's
+   /chosen/bootloader/tryboot, through pistatd's on_trial). The
+   confirmation is a file in /tmp, in memory: nothing on the disk is
+   needed either way. The minutes: /mnt/disk0/probation, if it is there
+   and holds a number from 2 to 60. *)
 
-let file = "/mnt/disk0/probation"
+let ok_file = "/tmp/probation.ok"
 
 let say fmt = Printf.ksprintf (fun s -> print_endline ("probation: " ^ s)) fmt
 
-let rec look n =
-  if Sys.file_exists file then true
-  else if n <= 0 then false
-  else (Mynos.sleep 5.; look (n - 1))
+(* (pistatd starts last too: asked during a minute) *)
+let rec on_trial n =
+  match Pistat.on_trial () with
+  | Some b -> b
+  | None -> if n <= 0 then false else (Mynos.sleep 2.; on_trial (n - 1))
+
+let minutes () =
+  match In_channel.with_open_bin "/mnt/disk0/probation" In_channel.input_all with
+  | s -> (match int_of_string_opt (String.trim s) with Some k when k >= 2 && k <= 60 -> k | _ -> 10)
+  | exception Sys_error _ -> 10
 
 let () =
-  if look 36 then
-    match String.split_on_char ' ' (String.trim (In_channel.with_open_bin file In_channel.input_all)) with
-    | [ v; m ] when v = Mynos.version () ->
-      let minutes = match int_of_string_opt m with Some k when k >= 2 && k <= 60 -> k | _ -> 10 in
-      say "this system (%s) is on trial: back to the one before in %d minutes unless %s is removed" v minutes file;
-      let until = Mynos.time () +. 60. *. float minutes in
-      while Sys.file_exists file && Mynos.time () < until do Mynos.sleep 10. done;
-      if Sys.file_exists file then begin
-        say "not confirmed: %s removed, restarting (the firmware's config.txt: the system before)" file;
-        (try Sys.remove file with Sys_error _ -> ());
+  match Array.to_list Sys.argv with
+  | [ _; "ok" ] ->
+    Out_channel.with_open_bin ok_file (fun oc -> output_string oc "ok\n");
+    say "this system (%s) confirmed: no restart" (Mynos.version ())
+  | [ _ ] ->
+    if on_trial 30 then begin
+      let m = minutes () in
+      say "this system (%s) is on trial (the firmware's tryboot): back to the one before in %d minutes unless confirmed (probation ok)"
+        (Mynos.version ()) m;
+      let until = Mynos.time () +. 60. *. float m in
+      while not (Sys.file_exists ok_file) && Mynos.time () < until do Mynos.sleep 5. done;
+      if Sys.file_exists ok_file then say "confirmed"
+      else begin
+        say "not confirmed in %d minutes: restarting (the firmware's config.txt: the system before)" m;
         Power.reboot ()
-      end else say "confirmed: %s removed" file
-    | _ -> ()
+      end
+    end
+  | _ -> prerr_endline "usage: probation [ok]"; exit 2
