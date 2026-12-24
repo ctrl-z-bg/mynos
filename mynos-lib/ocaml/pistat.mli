@@ -17,6 +17,7 @@ type _ request =
   | Status : status request
   | Rtc : int request            (** seconds since 1970; -1: no real-time clock *)
   | Save_clock : bool request    (** the clock now into the real-time clock *)
+  | Tryboot : bool request       (** the next restart once from tryboot.txt *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -31,6 +32,11 @@ val save_clock : unit -> bool
 (** The clock now saved into the real-time clock (timed's, once NTP set
     it; pistatd writes its own clock, never a number given): whether it
     was. *)
+
+val tryboot : unit -> bool
+(** The next restart once from the firmware's tryboot.txt (a new system
+    tried; the restart after, config.txt's again): whether the firmware
+    took it. *)
 
 val describe : status -> string * bool
 (** ["ARM 1800 MHz of 1800 · 54.0 C · no throttling"], and whether

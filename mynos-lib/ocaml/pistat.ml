@@ -8,6 +8,7 @@ type _ request =
   | Status : status request
   | Rtc : int request
   | Save_clock : bool request
+  | Tryboot : bool request
 
 let status_codec =
   Wire.(conv
@@ -32,22 +33,27 @@ module Protocol = struct
         Wire.unit Wire.int;
       request 2 "save_clock"
         "The clock now saved into the real-time clock (timed, once NTP set it): whether it was."
+        Wire.unit Wire.bool;
+      request 3 "tryboot"
+        "The next restart once from the firmware's tryboot.txt (a Pi's one-shot boot: a new system tried, the one before back at the restart after): whether the firmware took it."
         Wire.unit Wire.bool ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
   let write_request (type a) w (r : a request) =
-    Wire.write w Wire.int (match r with Status -> 0 | Rtc -> 1 | Save_clock -> 2)
+    Wire.write w Wire.int (match r with Status -> 0 | Rtc -> 1 | Save_clock -> 2 | Tryboot -> 3)
   let read_request r =
     match Wire.read r Wire.int with
     | 0 -> Request Status
     | 1 -> Request Rtc
     | 2 -> Request Save_clock
+    | 3 -> Request Tryboot
     | n -> raise (Wire.Error (Printf.sprintf "pistat: unknown request %d" n))
   let reply : type a. a request -> a Wire.t = function
     | Status -> status_codec
     | Rtc -> Wire.int
     | Save_clock -> Wire.bool
+    | Tryboot -> Wire.bool
 end
 
 module I = Ipc.Make (Protocol)
@@ -59,6 +65,8 @@ let rtc () = match I.call (I.connect "pistat") Rtc with t when t >= 0 -> Some t 
 
 (* the clock now into the real-time clock: whether it was saved *)
 let save_clock () = try I.call (I.connect "pistat") Save_clock with _ -> false
+
+let tryboot () = try I.call (I.connect "pistat") Tryboot with _ -> false
 
 let describe s =
   let mhz h = h / 1000000 in

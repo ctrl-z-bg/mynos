@@ -151,6 +151,10 @@ driver athd
 # (ath5kd: Linux's ath5k; mynos-4gob): wifi/1 as athd's, netd's card;
 # without one it ends at once
 driver ath5kd
+# a system tried once (a Pi's tryboot) given back unless confirmed: with
+# /mnt/disk0/probation naming this version, a restart after its minutes
+# if the file is still there (init/probation_main.ml); else it ends
+start probation.byte
 # what needs what (said when one is stopped or turned off; not an order)
 needs uvcd usbd
 needs hidpadd usbd

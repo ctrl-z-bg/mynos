@@ -96,7 +96,7 @@ SBIN = ../init/init.byte init.rc devices.rc ../services/dev/devd.byte mountd con
 	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/ata/ata.byte \
 	../services/fatfs/fatfs.byte ../services/secrets/secretsd.byte ../services/svcfs/svcfs.byte ../services/logd/logd.byte
 
-BIN = ocamlrun kilo ../init/shutdown.byte ../init/reboot \
+BIN = ocamlrun kilo ../init/shutdown.byte ../init/reboot ../init/probation.byte \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \
 	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
 	../gui/tour.byte ../gui/screensaver.byte ../gui/copied.byte ../gui/settings.byte \
