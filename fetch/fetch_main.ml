@@ -46,7 +46,7 @@ let () =
       print_newline ()
     end;
     (match !out with
-     | Some f -> Out_channel.with_open_bin f (fun oc -> output_string oc r.body)
+     | Some f -> Save.with_open_bin f (fun oc -> output_string oc r.body)
      | None -> print_string r.body; flush stdout);
     if r.status >= 400 then exit 1
   | exception Http.Error m -> prerr_endline ("fetch: " ^ m); exit 1

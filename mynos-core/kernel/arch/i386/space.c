@@ -81,7 +81,7 @@ extern uint32_t ramdisk_present;
    copy-on-write, and the tables are never freed with a process
    (isRamdiskPT). It was in every process, right after a 4 MB program. */
 #define RAMDISK_FIRST_PDE 704   /* 0xB0000000 */
-#define RAMDISK_MAXPTS 16   /* 64 MB */
+#define RAMDISK_MAXPTS 32   /* 128 MB (64 until 2026-12-24: the system passed it) */
 static uint32_t * ramdiskPTs[RAMDISK_MAXPTS];
 static uint32_t ramdiskPTframes[RAMDISK_MAXPTS];   /* physical page numbers */
 static uint32_t ramdiskNPTs = 0;

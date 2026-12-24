@@ -3931,8 +3931,10 @@ wait, and the ticker finds when nobody does.
 | `seq \| dd bs=1 \| wc` | 1.05 to 0.87 s | 1.48 to 1.18 |
 
 The whole test on one processor: 87 to 69 s. What stays is the design's: a
-write is a connection, a message and its answer, some 6 µs where Linux's call
-takes two; and on four processors a pipe costs up to 1.6 times one
+write is a connection, a message and its answer, some 7 µs where Linux's call
+takes about 0.3 (measured later on the same machine, Linux not in a VM: the
+same BusyBox writes bc's lines to a file 24 times faster; it computes, and
+compresses files, 1.1 times faster); and on four processors a pipe costs up to 1.6 times one
 processor's: tmpfs answers the writer and the reader together, the second on
 an idle processor that an IPI wakes from `hlt`.
 
@@ -3968,3 +3970,90 @@ start. `getpwnam`, `syslog` and `if_nametoindex` have nobody to ask here
 either way.
 **Left as they are.** `pthread_cancel` and `setuid`'s family use musl's own
 signals inside.
+
+## 2026-12-24 — A file system in debt: what the disk refuses is owed to it (mynos-tvzi)
+
+**Symptom.** After mynos-mii0: what does `fatfs` do when a write fails in the
+middle of a change? Tried with a disk that refuses nine writes from a chosen
+one on: mostly nothing bad, since its FAT is whole in memory and goes to the
+disk again; at 4 points of 23 a wrong disk, once a file of 155 KB that had
+become empty.
+**Choice.** ext2fs, that morning, had been made to stop at the first refusal
+until the next start. For the system's disk that is a machine that cannot save
+because a host was busy; and FAT has no check at the start. So neither stops:
+tables and folders are never refused, but *owed*, in order, and tried again
+every two seconds; while something is owed no change begins, and `fsync` and
+`close` say `EIO`. A file's data are refused at once, their clusters given
+back. It is in `Sectors`, for both.
+**Also.** Truncating, `fatfs` freed the clusters before the entry stopped
+naming them: a cut between the two left them to two files. The entry goes
+first now.
+**Checks.** Lane k, `shaky`: random operations on ext2, FAT16, FAT32, with
+nine writes refused, all from one on, or one sector for ever; what is on the
+disk must be what MyNOS says is there, and `e2fsck` or `fsck.fat` agree. By
+hand, some 130 points more.
+**Found by the test.** OCaml's `Out_channel.with_open_*` drops the error of its
+last write (`close_out_noerr`): a program that saves so does not know that the
+disk was full. 99 uses in MyNOS: its own issue.
+**Not solved.** FAT after a power cut in a `rename`: two names of one file,
+"share clusters" for `fsck.fat`. There is no order of FAT's writes that avoids
+it; a check at the start would.
+**Lesson.** A failure that may pass wants patience, not a verdict; one just has
+to keep what is owed, in order, and promise nothing new.
+
+## 2026-12-24 — "saved", on a full disk (mynos-5vxi)
+
+**Symptom.** A test that wrote on a disk that refuses was never told
+(mynos-tvzi).
+**Cause.** Not MyNOS's: OCaml's `Out_channel.with_open_bin` closes with
+`close_out_noerr`. A channel keeps 64 KB, so a small file is written only by
+that close, and its error is dropped. The editor said "saved" on a full disk,
+and had emptied the file before: the old text gone, the new one too.
+**Fix.** Module `Save` (mynos-lib). `with_open_*`, the same but for that error,
+in 27 files of the system. `Save.file` for what a person would miss (the
+editor, the text window, Settings, what starts at boot, sh's history): the new
+file is written beside and takes the old one's place only when it is whole. Links,
+files of two names and `/etc/secrets` are written in their place, as before.
+**Left.** The packages (paint, studio, basic, nettools...) and Ariadne: 54
+uses, to change with their next versions.
+**Check.** Lane k, `save` and `savefat`: a disk filled to the last sector, the
+old file still there, the new one not; `/tmp` too. The test also shows that
+`Out_channel`'s says nothing.
+**Lesson.** The most used way to write a file may be the one that cannot say
+no.
+
+## 2026-12-24 — The i386 did not start: a RAM disk of 64 MB and 90 KB
+
+**Symptom.** The whole suite on i386 stood still for half an hour, three lanes
+waiting for a shell; the other two architectures were clean. In the boots' log:
+"RAM disk too large, not mapped".
+**Cause.** The i386 kernel maps the RAM disk by at most 16 page tables, 64 MB.
+On `next` the system's was 65.9 million bytes; a small module in every program
+(`Save`) took it to 67.2, past 67.1.
+**Fix.** 32 page tables, 128 MB: it is in memrofsd's address space alone, with
+2 GB free above it.
+**Lesson.** A limit that the tree walks towards wants a check in the build, not
+a boot that says so and goes on without a disk.
+
+## 2026-12-24 — A test that waited 90 seconds for a QEMU that had ended
+
+**Symptom.** One whole round in several: on AArch64 `pkgssh`'s eleven checks
+failed together ("sshd answers" the first), its section 90 s long; the same
+lane passed twice on two machines at once after.
+
+**Diagnosis.** 90 s is what the script gives the boot. 936 boots of the same
+machine all reached the prompt, in 2 or 3 s: not the system. The script did
+not look whether QEMU was there, and said nothing.
+
+**Cause (likely: that round's log was not kept).** Its fixed port, 47232, is
+in the range Linux gives to any connection (32768 to 60999), as all the
+tests' ports are (47000 to 47999). With a connection of the container's own on
+it, QEMU ends at once ("Could not set up host forwarding rule") and the
+section fails in the same way, in the same 90 s.
+
+**Fix.** The tests' container keeps those ports out of the range
+(`ip_local_reserved_ports`); the script stops when QEMU has ended, with
+QEMU's words, which the suite prints.
+
+**Lesson.** A fixed port belongs below the ephemeral range, or reserved. And a
+test that waits for a program looks whether it is still alive.

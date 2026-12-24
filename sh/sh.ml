@@ -165,7 +165,7 @@ let environment env (io : Script.io) argv =
       (* what is left of it: read (the built-in) took the start *)
       let t = Lazy.force r.text in
       let f = Script.hooks.temp () in
-      Out_channel.with_open_bin f (fun oc ->
+      Save.with_open_bin f (fun oc ->
           output_string oc (String.sub t r.pos (String.length t - r.pos)));
       temp := Some f;
       r.pos <- String.length t;
@@ -404,7 +404,7 @@ let copy src dst =
   (* 64 KB at a time, not the whole file in a string: on the i386 a string
      holds 16 MB at most (cp of a 55 MB file failed: input_all) *)
   In_channel.with_open_bin src (fun ic ->
-      Out_channel.with_open_bin dst (fun oc ->
+      Save.with_open_bin dst (fun oc ->
           let buf = Bytes.create 65536 in
           let rec go () =
             let n = input ic buf 0 65536 in
@@ -1141,7 +1141,7 @@ let run_text ?(background = false) ~io text =
     run ("-c" :: text :: args)
   else begin
     let f = Script.hooks.temp () in
-    Out_channel.with_open_bin f (fun oc ->
+    Save.with_open_bin f (fun oc ->
         List.iter (fun (k, v) ->
             if Syntax.is_name k then Printf.fprintf oc "%s=%s\n" k (quote v)) all;
         output_string oc ("set --" ^ String.concat "" (List.map (fun a -> " " ^ quote a)
@@ -1324,7 +1324,7 @@ let history_load () =
     (* the file is appended to at every line: it is cut back to what is
        kept once it holds twice as much *)
     if n > 2 * history_max then
-      (try Out_channel.with_open_bin history_file (fun oc ->
+      (try Save.file history_file (fun oc ->
            List.iter (fun l -> output_string oc (l ^ "\n")) kept)
        with Sys_error _ -> ())
   | exception Sys_error _ -> ()
@@ -1333,7 +1333,7 @@ let history_add line =
   if line <> "" && (match !history with l :: _ -> l <> line | [] -> true) then begin
     history := line :: !history;
     (try
-       Out_channel.with_open_gen [ Open_wronly; Open_creat; Open_append; Open_binary ]
+       Save.with_open_gen [ Open_wronly; Open_creat; Open_append; Open_binary ]
          0o644 history_file (fun oc -> output_string oc (line ^ "\n"))
      with Sys_error _ -> ())
   end

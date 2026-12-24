@@ -71,8 +71,8 @@ let set_mode () =
     let block = [ mark; "[all]"; "hdmi_group=2"; "hdmi_mode=87";
                   Printf.sprintf "hdmi_cvt=%d %d %d %d 0 0 0" w h hz (aspect own);
                   "hdmi_drive=2"; mark_end ] in
-    Out_channel.with_open_bin "/mnt/disk0/config.prev" (fun oc -> output_string oc old);
-    Out_channel.with_open_bin "/mnt/disk0/config.new" (fun oc ->
+    Save.with_open_bin "/mnt/disk0/config.prev" (fun oc -> output_string oc old);
+    Save.with_open_bin "/mnt/disk0/config.new" (fun oc ->
         output_string oc (String.concat "\n" (kept @ block) ^ "\n"));
     Sys.rename "/mnt/disk0/config.new" config;
     Printf.printf "displayinfo: %s: the screen's own mode, %s at %d Hz, from the next start \

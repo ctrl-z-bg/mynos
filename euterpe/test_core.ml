@@ -93,6 +93,63 @@ let () =
   let f = set_fades p c2 ~fade_in:4 ~fade_out:0 in
   Mix.render (toggle_solo f t2) read 5 4 out;
   check "fade in" (near out.(0) 0. && near out.(2) 0.0625 && near out.(6) 0.1875);
+  (* effects: a track's (width 0: its stereo clip mono) and the master's (a
+     limiter's ceiling) *)
+  let q, _ = add_effect p (Some t2) Fx.Width in
+  let q = match find_track q t2 with Some tr -> (match tr.fx with [ e ] -> set_param q e.eid 0 0. | _ -> q) | None -> q in
+  Mix.render (toggle_solo q t2) read 5 1 out;
+  check "a track's effect: width 0, mono" (near out.(0) 0. && near out.(1) 0.);
+  let q, lim = add_effect p None Fx.Limiter in
+  let q = set_param q lim 0 (-6.) in
+  let buf = Array.make 40 0. in
+  Mix.render ~st:(Mix.state 1000) q read 0 20 buf;
+  check "the master's effect: under its ceiling" (Array.for_all (fun v -> Float.abs v <= Fx.db_to (-6.) +. 1e-12) buf);
+  check "bypassed: heard without it" (let q = toggle_bypass q lim in Mix.render q read 6 1 out; near out.(0) 0.75);
+  check "an effect removed" (let q = remove_effect q lim in q.master_fx = []);
+  (* buses: track 1 (mono 0.5) sends -6 dB post-fader to a bus; the bus
+     heard, its own fader too; the track muted: nothing sent *)
+  let q, bus = add_bus p in
+  let q = set_send q t1 bus 0.5 in
+  Mix.render q read 0 1 out;
+  check (Printf.sprintf "a bus: the track and its send (%.3f)" out.(0)) (near out.(0) 0.75);
+  Mix.render (set_volume q bus 0.) read 0 1 out;
+  check "a bus's fader" (near out.(0) 0.5);
+  Mix.render (set_volume q t1 0.) read 0 1 out;
+  check "post-fader: the track's fader down, nothing sent" (near out.(0) 0.);
+  Mix.render (set_volume (set_send ~pre:true q t1 bus 0.5) t1 0.) read 0 1 out;
+  check "pre-fader: sent with its fader down" (near out.(0) 0.25);
+  check "a bus removed: the sends to it too" (match find_track (remove_track q bus) t1 with Some t -> t.sends = [] | None -> false);
+  (* automation: the volume from silent to 0 dB over 128 frames, read
+     every 64 frames on the timeline; any blocks, the same samples *)
+  let a0, ta = add_track (empty 1000) in
+  let a0, _ = add_clip a0 ta ~source:1 ~src_start:0 ~len:1000 ~at:0 in
+  let q = set_point (set_point a0 ta Volume 0 (-60.)) ta Volume 128 0. in
+  check "automation: the value between points" (near (value_at [ (0, -60.); (128, 0.) ] 64) (-30.));
+  check "automation: before and after the points" (value_at [ (10, 1.); (20, 2.) ] 0 = 1. && value_at [ (10, 1.); (20, 2.) ] 99 = 2.);
+  let whole = Array.make 600 0. in
+  Mix.render q read 0 300 whole;
+  check "automation: silent at first" (whole.(0) = 0. && whole.(2 * 63) = 0.);
+  check (Printf.sprintf "automation: -30 dB from 64 (%.4f)" whole.(2 * 64)) (near whole.(2 * 64) (0.5 *. 10. ** (-1.5)));
+  check "automation: 0 dB from 128" (near whole.(2 * 200) 0.5);
+  let pieces = Array.make 600 0. in
+  List.iter (fun (a, n) -> let o = Array.make (2 * n) 0. in Mix.render ~st:(Mix.state 1000) q read a n o; Array.blit o 0 pieces (2 * a) (2 * n))
+    [ (0, 37); (37, 50); (87, 1); (88, 100); (188, 112) ];
+  let first_diff = let r = ref (-1) in Array.iteri (fun i v -> if !r < 0 && v <> whole.(i) then r := i) pieces; !r in
+  check (Printf.sprintf "automation: rendered in other blocks, the same (%d: %g %g)" first_diff
+           (if first_diff >= 0 then pieces.(first_diff) else 0.) (if first_diff >= 0 then whole.(first_diff) else 0.)) (first_diff < 0);
+  check "automation: an effect removed, its lanes too"
+    (let q, e = add_effect q (Some t1) Fx.Eq in
+     let q = set_point q t1 (Param (e, 2)) 0 3. in
+     match find_track (remove_effect q e) t1 with Some t -> List.for_all (fun a -> a.target = Volume) t.auto | None -> false);
+  check "automation: a lane emptied, gone" (match find_track (remove_point (set_point p t1 Pan 5 0.3) t1 Pan 5) t1 with Some t -> t.auto = [] | None -> false);
+  (* effects reordered within their chain *)
+  let q, ea = add_effect p (Some t1) Fx.Eq in
+  let q, eb = add_effect q (Some t1) Fx.Compressor in
+  let q, ec = add_effect_with q (Some t1) Fx.Limiter [ (0, -3.) ] in
+  let order q = match find_track q t1 with Some t -> List.map (fun e -> e.eid) t.fx | None -> [] in
+  check "effects: reordered" (order (move_effect q ec 0) = [ ec; ea; eb ] && order (move_effect q ea 2) = [ eb; ec; ea ]
+                             && order (move_effect q eb 1) = [ ea; eb; ec ]);
+  check "effects: added with settings" (match find_effect q ec with Some (_, e) -> e.values.(0) = -3. && e.values.(1) = 0. | None -> false);
   let total = ref 0 in
   Mix.render_range ~block:3 p read 0 10 (fun _ n -> total := !total + n);
   check "render_range: every frame" (!total = 10)
@@ -119,6 +176,16 @@ let () =
   check (Printf.sprintf "short-term (%.2f), momentary (%.2f)" s mo) (near ~eps:0.1 s (-23.) && near ~eps:0.1 mo (-23.));
   check (Printf.sprintf "peak (%.2f dB)" (Meter.peak_db m)) (near ~eps:0.01 (Meter.peak_db m) (-23.));
   check (Printf.sprintf "rms (%.2f dB)" (Meter.rms_db m)) (near ~eps:0.01 (Meter.rms_db m) (-26.0103));
+  (* true peak: a sine at a quarter of the rate, 45 degrees off: its
+     samples at -3 dB, its peaks at 0 *)
+  let t = Meter.create rate in
+  let n = 48000 in
+  let a = Array.init (2 * n) (fun i -> sin (Float.pi /. 2. *. float (i / 2) +. Float.pi /. 4.)) in
+  Meter.feed t a 0 n;
+  check (Printf.sprintf "true peak: samples %.2f dB, true %.2f dBTP" (Meter.peak_db t) (Meter.true_peak_db t))
+    (Float.abs (Meter.peak_db t +. 3.01) < 0.05 && Float.abs (Meter.true_peak_db t) < 0.3);
+  check (Printf.sprintf "true peak: a 1 kHz sine the same as its samples (%.3f)" (Meter.true_peak_db m -. Meter.peak_db m))
+    (Float.abs (Meter.true_peak_db m -. Meter.peak_db m) < 0.05);
   let q = Meter.create rate in
   Meter.feed q (Array.make (2 * 48000) 0.) 0 48000;
   check "silence: gated out" (Meter.integrated q = neg_infinity)
@@ -144,6 +211,36 @@ let () =
     check "a 24-bit file rendered at unity: the same bytes" (Buffer.contents b = pcm);
     let w16 = Wav.encode ~dither:(fun () -> 0.5) Wav.Pcm16 [| -1.; 0.5; 32767. /. 32768. |] 0 3 in
     check "16 bits: -1, 0.5, the largest" (w16 = "\000\128\000\064\255\127")
+
+(* ---- a project saved and read back: the same ---- *)
+let () =
+  let open Edit in
+  let p = empty 44100 in
+  let p, t1 = add_track ~name:"Lead \"vox\"" p in
+  let p, bus = add_bus p in
+  let p, c = add_clip p t1 ~source:3 ~src_start:100 ~len:5000 ~at:250 in
+  let p = set_gain p c 0.7123456789012345 in
+  let p = set_fades p c ~fade_in:44 ~fade_out:99 in
+  let p = set_pan (set_volume p t1 0.5) t1 (-0.25) in
+  let p, e = add_effect p (Some t1) Fx.Eq in
+  let p = set_param p e 2 4.5 in
+  let p, l = add_effect p None Fx.Limiter in
+  let p = toggle_bypass p l in
+  let p = set_send ~pre:true p t1 bus 0.3 in
+  let p, _ = add_region p ~name:"Song 1" 0 4000 in
+  let p, _ = add_marker p ~name:"drop" 1234 in
+  let p = toggle_mute p bus in
+  let p = set_point (set_point p t1 Volume 0 (-6.)) t1 Volume 4410 0.5 in
+  let p = set_point p t1 (Param (e, 2)) 100 (-3.) in
+  let sources = [ (3, "/home/user/my gig.wav") ] in
+  let text = Project.to_string ~master:0.8 p sources in
+  (match Project.of_string text with
+   | q, m, srcs ->
+     check "project: read back the same" (q = p);
+     check "project: the master's gain, the sources" (m = 0.8 && srcs = sources);
+     check "project: written again the same text" (Project.to_string ~master:m q srcs = text)
+   | exception Project.Bad e -> check ("project: read back (" ^ e ^ ")") false);
+  check "project: not one" (match Project.of_string "hello" with _ -> false | exception Project.Bad _ -> true)
 
 (* ---- Peaks ---- *)
 let () =

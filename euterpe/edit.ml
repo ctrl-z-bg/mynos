@@ -14,6 +14,10 @@ type clip = {
   fade_out : int;
 }
 
+(* an effect in a chain: its kind and settings (Fx's); bypassed: heard
+   without it. Its state is the mixing's (Mix.state), by [eid] *)
+type insert = { eid : int; kind : Fx.kind; values : float array; bypass : bool }
+
 type track = {
   tid : int;
   name : string;
@@ -22,7 +26,19 @@ type track = {
   pan : float;             (* -1 left .. 1 right *)
   mute : bool;
   solo : bool;
+  fx : insert list;        (* its inserts, in order, before its fader *)
+  bus : bool;              (* a bus: no clips of its own, what tracks send it *)
+  sends : send list;       (* to buses *)
+  auto : lane list;        (* its automation: a lane a setting *)
 }
+
+and send = { to_bus : int; level : float; pre : bool }   (* linear; before the fader or after *)
+
+(* automation: what a lane drives (its values: dB for the volume, -60 or
+   less silent; -1 .. 1 for the pan; an effect setting in its own unit),
+   its points by frame, the value between two read on the line *)
+and target = Volume | Pan | Param of int * int          (* an insert's number, its setting *)
+and lane = { target : target; points : (int * float) list }
 
 type region = { rid : int; rname : string; rstart : int; rend : int }   (* [rstart, rend) *)
 type marker = { mid : int; mname : string; mat : int }
@@ -32,10 +48,11 @@ type project = {
   tracks : track list;
   regions : region list;   (* by [rstart] *)
   markers : marker list;   (* by [mat] *)
-  next : int;              (* the next number for a clip, track, region, marker *)
+  master_fx : insert list; (* the master's chain, before its fader *)
+  next : int;              (* the next number for a clip, track, region, marker, effect *)
 }
 
-let empty rate = { rate; tracks = []; regions = []; markers = []; next = 1 }
+let empty rate = { rate; tracks = []; regions = []; markers = []; master_fx = []; next = 1 }
 
 let fresh p = (p.next, { p with next = p.next + 1 })
 
@@ -55,9 +72,23 @@ let length p =
 let add_track ?(name = "") p =
   let tid, p = fresh p in
   let name = if name = "" then Printf.sprintf "Track %d" (List.length p.tracks + 1) else name in
-  ({ p with tracks = p.tracks @ [ { tid; name; clips = []; volume = 1.; pan = 0.; mute = false; solo = false } ] }, tid)
+  ({ p with tracks = p.tracks @ [ { tid; name; clips = []; volume = 1.; pan = 0.; mute = false; solo = false; fx = [];
+                                    bus = false; sends = []; auto = [] } ] }, tid)
 
-let remove_track p tid = { p with tracks = List.filter (fun t -> t.tid <> tid) p.tracks }
+(* a bus: a track that only gathers what is sent to it *)
+let add_bus ?(name = "") p =
+  let name = if name = "" then Printf.sprintf "Bus %d" (1 + List.length (List.filter (fun t -> t.bus) p.tracks)) else name in
+  let p, tid = add_track ~name p in
+  (map_track p tid (fun t -> { t with bus = true }), tid)
+
+(* a track's send to a bus: its level (0: none, taken away) *)
+let set_send ?(pre = false) p tid bus level =
+  map_track p tid (fun t ->
+      let others = List.filter (fun s -> s.to_bus <> bus) t.sends in
+      { t with sends = (if level <= 0. then others else others @ [ { to_bus = bus; level; pre } ]) })
+
+let remove_track p tid =
+  { p with tracks = List.filter_map (fun t -> if t.tid = tid then None else Some { t with sends = List.filter (fun s -> s.to_bus <> tid) t.sends }) p.tracks }
 
 let set_volume p tid v = map_track p tid (fun t -> { t with volume = Float.max 0. v })
 let set_pan p tid v = map_track p tid (fun t -> { t with pan = Float.max (-1.) (Float.min 1. v) })
@@ -223,3 +254,113 @@ let start p = { now = p; before = []; after = [] }
 let apply h p = if p == h.now then h else { now = p; before = h.now :: h.before; after = [] }
 let undo h = match h.before with p :: r -> { now = p; before = r; after = h.now :: h.after } | [] -> h
 let redo h = match h.after with p :: r -> { now = p; before = h.now :: h.before; after = r } | [] -> h
+
+(* ---- effects: a track's chain (Some tid) or the master's (None) ---- *)
+
+let map_chain p where f =
+  match where with
+  | None -> { p with master_fx = f p.master_fx }
+  | Some tid -> map_track p tid (fun t -> { t with fx = f t.fx })
+
+let add_effect p where kind =
+  let eid, p = fresh p in
+  (map_chain p where (fun l -> l @ [ { eid; kind; values = Fx.defaults kind; bypass = false } ]), eid)
+
+let map_effect p eid f =
+  let g l = List.map (fun e -> if e.eid = eid then f e else e) l in
+  { p with master_fx = g p.master_fx; tracks = List.map (fun t -> { t with fx = g t.fx }) p.tracks }
+
+let remove_effect p eid =
+  let g l = List.filter (fun e -> e.eid <> eid) l in
+  let lanes l = List.filter (fun a -> match a.target with Param (e, _) -> e <> eid | _ -> true) l in
+  { p with master_fx = g p.master_fx; tracks = List.map (fun t -> { t with fx = g t.fx; auto = lanes t.auto }) p.tracks }
+
+let toggle_bypass p eid = map_effect p eid (fun e -> { e with bypass = not e.bypass })
+
+(* one setting changed: a new array (the project before keeps its own) *)
+let set_param p eid i v =
+  map_effect p eid (fun e ->
+      let a = Array.copy e.values in
+      let q = List.nth (Fx.params e.kind) i in
+      a.(i) <- Float.max q.Fx.lo (Float.min q.Fx.hi v);
+      { e with values = a })
+
+(* an effect moved within its chain, to be its [k]th *)
+let move_effect p eid k =
+  let g l =
+    match List.find_opt (fun e -> e.eid = eid) l with
+    | None -> l
+    | Some e ->
+      let rest = List.filter (fun x -> x.eid <> eid) l in
+      let k = max 0 (min (List.length rest) k) in
+      List.filteri (fun i _ -> i < k) rest @ [ e ] @ List.filteri (fun i _ -> i >= k) rest in
+  { p with master_fx = g p.master_fx; tracks = List.map (fun t -> { t with fx = g t.fx }) p.tracks }
+
+(* an effect added with some settings of its own (the others its defaults) *)
+let add_effect_with p where kind settings =
+  let p, eid = add_effect p where kind in
+  (map_effect p eid (fun e ->
+       let v = Array.copy e.values in
+       List.iter (fun (i, x) -> if i < Array.length v then v.(i) <- x) settings;
+       { e with values = v }), eid)
+
+let find_effect p eid =
+  match List.find_opt (fun e -> e.eid = eid) p.master_fx with
+  | Some e -> Some (None, e)
+  | None -> List.find_map (fun t -> Option.map (fun e -> (Some t.tid, e)) (List.find_opt (fun e -> e.eid = eid) t.fx)) p.tracks
+
+
+(* ---- automation ---- *)
+
+(* a lane's value at frame [t]: the line through its points; before the
+   first and after the last, theirs *)
+let value_at points t =
+  let rec go = function
+    | [] -> 0.
+    | [ (_, v) ] -> v
+    | (f0, v0) :: ((f1, v1) :: _ as rest) ->
+      if t <= f0 then v0
+      else if t < f1 then v0 +. (v1 -. v0) *. float (t - f0) /. float (f1 - f0)
+      else go rest in
+  go points
+
+let lane_of tr target = List.find_opt (fun a -> a.target = target) tr.auto
+
+let map_lane p tid target f =
+  map_track p tid (fun t ->
+      let pts = match lane_of t target with Some a -> a.points | None -> [] in
+      let pts = List.sort (fun (a, _) (b, _) -> compare a b) (f pts) in
+      let others = List.filter (fun a -> a.target <> target) t.auto in
+      { t with auto = (if pts = [] then others else others @ [ { target; points = pts } ]) })
+
+(* a point at frame [f] (one already there: replaced) *)
+let set_point p tid target f v = map_lane p tid target (fun pts -> (max 0 f, v) :: List.filter (fun (g, _) -> g <> max 0 f) pts)
+
+let remove_point p tid target f = map_lane p tid target (List.filter (fun (g, _) -> g <> f))
+
+(* the point at [f] moved to [f'] with [v] *)
+let move_point p tid target f f' v = set_point (remove_point p tid target f) tid target f' v
+
+let clear_lane p tid target = map_lane p tid target (fun _ -> [])
+
+let automated p = List.exists (fun t -> t.auto <> []) p.tracks
+
+(* the project as its automation makes it at frame [t]: the settings the
+   lanes drive set to their values *)
+let at_time p t =
+  if not (automated p) then p
+  else
+    { p with tracks = List.map (fun tr ->
+          if tr.auto = [] then tr
+          else
+            List.fold_left (fun tr a ->
+                let v = value_at a.points t in
+                match a.target with
+                | Volume -> { tr with volume = (if v <= -60. then 0. else 10. ** (v /. 20.)) }
+                | Pan -> { tr with pan = Float.max (-1.) (Float.min 1. v) }
+                | Param (eid, i) ->
+                  { tr with fx = List.map (fun e ->
+                        if e.eid = eid && i < Array.length e.values then begin
+                          let vs = Array.copy e.values in vs.(i) <- v; { e with values = vs }
+                        end else e) tr.fx })
+              tr tr.auto) p.tracks }

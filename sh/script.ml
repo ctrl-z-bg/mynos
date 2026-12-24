@@ -612,7 +612,7 @@ and substitute io p =
   let s = !starting and l = !later in
   starting := None; later := None;
   Fun.protect ~finally:(fun () -> starting := s; later := l; try Sys.remove f with Sys_error _ -> ()) (fun () ->
-      Out_channel.with_open_bin f ignore;
+      Save.with_open_bin f ignore;
       let o = { name = f; ch = None; live = false } in
       last_status := subshell { io with out = Path o } p;
       substituted := Some !last_status;
@@ -686,7 +686,7 @@ and pipeline io p =
                    end in
                  let out = if i = count - 1 then io.out else begin
                      let f = List.nth files i in
-                     Out_channel.with_open_bin f ignore; Path { name = f; ch = None; live = false }
+                     Save.with_open_bin f ignore; Path { name = f; ch = None; live = false }
                    end in
                  let io = { io with inp = from; out } in
                  last_status := part io c;
@@ -757,7 +757,7 @@ and command ?(background = false) io c =
 and redirected io redirs f =
   let opened = ref [] in
   let file name append =
-    if not append then Out_channel.with_open_bin name ignore;
+    if not append then Save.with_open_bin name ignore;
     let o = Path { name; ch = None; live = false } in
     opened := o :: !opened; o in
   let one_name io w = match expand io w with [ s ] -> s | l -> String.concat " " l in
@@ -779,7 +779,7 @@ and redirected io redirs f =
       let f = hooks.temp () in
       here := f :: !here;
       let t = text io !w in
-      Out_channel.with_open_bin f (fun c -> output_string c t);
+      Save.with_open_bin f (fun c -> output_string c t);
       { io with inp = File { path = f; text = lazy t; pos = 0 } }
     | To w ->
       let path = one_name io w in

@@ -472,6 +472,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
        | Nowhere | Dir _ | Link _ -> 0
        | Pipe p -> let n = pipe_seek p d offset whence in serve_pipe d.node p; n)
     | Fs.List dir ->
+      let dir = if dir = "/" then "" else dir in        (* (libmynos's fsync) *)
       walk dir;
       if not (is_dir dir) then Fs.fail (if Hashtbl.mem files dir then Fs.not_dir else Fs.not_found);
       List.sort compare (Hashtbl.fold (fun n f acc ->

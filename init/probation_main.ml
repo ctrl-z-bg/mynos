@@ -33,7 +33,7 @@ let minutes () =
 let () =
   match Array.to_list Sys.argv with
   | [ _; "ok" ] ->
-    Out_channel.with_open_bin ok_file (fun oc -> output_string oc "ok\n");
+    Save.with_open_bin ok_file (fun oc -> output_string oc "ok\n");
     say "this system (%s) confirmed: no restart" (Mynos.version ())
   | [ _ ] ->
     if on_trial 30 then begin

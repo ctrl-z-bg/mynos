@@ -35,7 +35,7 @@ let load st path =
   | exception Sys_error e -> st.message <- e
 
 let save st path =
-  match Out_channel.with_open_bin path (fun oc -> output_string oc (Textarea.text st.area)) with
+  match Save.text path (Textarea.text st.area) with
   | () ->
     let was = st.path in
     st.path <- Some path; Textarea.set_modified st.area false;

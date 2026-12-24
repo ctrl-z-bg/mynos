@@ -115,5 +115,5 @@ let () =
       | exception Ipc.Remote_error (_, m) -> prerr_endline ("screenshot: " ^ m); exit 1
       | exception Mynos.Error _ -> prerr_endline "screenshot: no clipboard service"; exit 1
     else
-    Out_channel.with_open_bin !file (fun oc -> output_string oc data);
+    Save.with_open_bin !file (fun oc -> output_string oc data);
     Printf.printf "%s: %dx%d\n" !file c.width c.height

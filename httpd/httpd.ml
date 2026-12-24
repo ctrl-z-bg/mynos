@@ -187,7 +187,7 @@ let save file chunks =
   mkdirs dir;
   let part = Filename.concat dir (".upload-" ^ Filename.basename file) in
   let written = ref 0 in
-  (match Out_channel.with_open_bin part (fun oc ->
+  (match Save.with_open_bin part (fun oc ->
        let rec go () =
          match chunks () with
          | "" -> ()
