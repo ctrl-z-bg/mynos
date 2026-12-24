@@ -9,6 +9,7 @@ let commands : (string * (unit -> unit)) list = [
   "grep", Grep.main; "wc", Wc.main; "head", Head.main; "tail", Tail.main;
   "sort", Sort.main; "uniq", Uniq.main; "find", Find.main; "du", Du.main;
   "hexdump", Hexdump.main; "tree", Tree.main; "clip", Clip.main;
+  "stat", Stat.main; "ln", Ln.main; "chmod", Chmod.main;
   "top", Top.main; "htop", Htop.main;
 ]
 

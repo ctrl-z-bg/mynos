@@ -3425,6 +3425,45 @@ close its descriptor still counted. Only those of programs that live count.
 **Lesson.** A test that has never failed has not been tested: break the thing
 it guards and look.
 
+## 2026-12-24 — A symbolic link took a confined program out of its folders, through pagerd (never on next)
+
+**Symptom.** None: found by reading, before any test, while the symbolic
+links of ext2 and tmpfs were being written (mynos-8byl.3).
+**Diagnosis.** A service does not follow a link: it answers what the link
+says, and the caller's libmynos asks again, so that Fsguard sees the second
+path as it saw the first. pagerd opens files for others: it looks at the path
+it is given (`permit`, mynos-ih0t), then opens it, and *its* libmynos followed
+the link. A confined program could make `l -> /home/user/secret` in its own
+folder and map `l`.
+**Cause.** A check on a name and an open of the same name are two walks; with
+links they can end in two places.
+**Fix.** In pagerd libmynos follows no link when it opens (`ELOOP`); pagerd
+then asks where the path leads (`realpath`), checks that one, and opens it,
+again without following. The second hole of the same day: `set` on an open
+file has no path for Fsguard to look at, so a confined program could change
+the dates and the mode of what it sees read only; it must now have the file
+open to write (`Fsguard.may_set`).
+**Lesson.** Each new way to name a file is a question to ask of every program
+that opens files for others. `tests/ext2/run.sh fence` has 64 checks of a
+confined program on ext2 and on tmpfs; with either defence taken out on
+purpose it fails, ten checks and four.
+
+## 2026-12-24 — With symbolic links, deleting a folder deleted another
+
+**Symptom.** Found by a test written for it: Files, deleting a folder that
+held a link to a second folder, emptied the second one. `pkg`'s `rm_rf` was
+the same; `ls` and `httpd` stopped at a link that leads nowhere.
+**Cause.** They walked down where `Sys.is_directory` says yes, and it says what
+a link leads to. Until today no file system of MyNOS had links, so the question
+"is it a folder?" had one meaning.
+**Fix.** What goes through folders asks `lstat`: Files (copies a link as a
+link, removes the link), `pkg`, `cp -r`, `find`, `du`, `tree`, `grep -r`,
+`scp -r` (leaves it out, and says so), sshd's sftp (lists a link as one, so a
+client's recursive copy does not go through it), `httpd` (404).
+**Lesson.** A new kind of thing in the file system is a change to every
+program that recurses: they were found by `grep readdir`, not by a failure.
+`tests/clipboard` has the case, and fails five checks with the old code.
+
 ## 2026-12-24 — QEMU's guests: a USB microphone, and a speaker that went quiet
 
 **What was missing.** A USB device lent to a guest worked if its transfers
@@ -3460,3 +3499,70 @@ it at each build (a shift by 32 in 32 bits).
 
 **Lesson.** A count of errors falls also when less is done. Beside "how many
 went wrong", ask how many there were, and how many there should have been.
+
+## 2026-12-24 — A program that said yes to itself
+
+**What was wrong.** approvalsd asks a person before an agent changes things,
+or before a program takes a USB device. It took the answer from whoever
+called: the asker could run `approve 1 y`.
+
+**What to look at.** Not the program that answers, which is the same `approve`
+in both cases, but who started it. The kernel knows the line of processes up
+to init: a person's shell has only shells, a terminal and the session above
+it; an agent's has the agent. "Never the asker" was not enough: for a USB
+device the asker is usbd, and the program that gains is another.
+
+**Lesson.** A confirmation is worth what the check of who confirms is worth.
+And look at the ways in beside the door: any program can still type in a
+window through display/1 (mynos-ljp7).
+
+## 2026-12-24 — Ariadne's checks out of memory on x86-64, taken for slow ones
+
+**Symptom.** Merging next into ext2, lane b on x86-64: "ariadne: all checks
+passed" missing, 215 of 571 lines, the 70 s gone. It looked like a slow or
+hung check: the same place each time, also alone on an idle machine.
+**Diagnosis.** The same RAM disk stopped at the same line on the build of next
+before ext2's step 3. The last line of the console said the rest: `process 1
+killed: out of memory`. The section waits for Ariadne's own last words or a
+PANIC, not for that, so it waited its whole limit.
+**Cause.** Since 26a9b070 (mynos-y66b) the checks want more than 112 MB with
+words of 8 bytes, where 66 were enough on 2026-12-22; the test's machine had
+96. That commit adds a check of many restyles in a row and changes how the
+styles' tables are kept. Measured on the host, 64-bit words, the heap's top:
+46 MB before the commit, 111 after, 44 after it without that check. So it is
+the check, which keeps all 60 tables and what it looked up in each, to see
+at the end that they did not change. The browser keeps none: 4000 restyles
+of a page of 3000 paragraphs, only the last table kept, leave 25.7 MB alive
+before the commit and 26.6 after, and level off in both.
+**Fix.** Of the test only: 160 MB (128 are enough), and 120 s in place of 70:
+the i386 had passed at 67 under the lanes.
+**Lesson.** Read the console's last line before measuring times.
+
+## 2026-12-24 — next's whole suite: 29 failures, none of them the system's
+
+**Symptom.** The whole suite on next with ext2's step 3: AArch64 clean, one
+failure on x86-64 (`dyn` stopped after its `malloc` line, no error), 28 on
+i386: ext2's 25, Ariadne's, one of the `js` providers', the graphical
+session's.
+**Causes.** Four, each to itself:
+- ext2 on i386: `createDisk: not found`, of a file that was there. It was the
+  one built on 12 December, dynamic, whose loader the test container lacks;
+  it is linked statically since 4b8faa55, but the Makefile's own change was
+  no reason for `make` to link again. A fresh tree never showed it.
+- `dyn`: the test wrote `up = pthread_create(...) != 0` while the new thread
+  sets `up = 1`. When the thread is quicker the 1 is written over with a 0,
+  and the test waits for ever. Seen once.
+- the other three on i386: the load. i386 and x86-64 ran at once, ten lanes
+  each on 16 processors; Ariadne's checks were at 268 lines when their 120 s
+  ended. Alone, all three pass.
+- `vncd` out of memory in 256 MB (mynos-g4hl, seen by agent1, not in this
+  run): not a leak. 32 clients one after another, half of them changing the
+  pixel format, leave 36 to 45 MB free from the third to the last, and 292 to
+  299 MB in a machine of 512. 256 MB had become too few for the session.
+**Fix.** `createDisk` depends on its Makefile; the test sets `up` only when
+the thread was not made; every boot of the whole system has 512 MB (the
+owner's decision; a Pi Zero 2 has as much).
+**Check.** The whole suite again, one architecture at a time: 499, 501 and
+527 checks, none failed.
+**Lesson.** "Not found" of a file that exists is its loader. And two suites
+at once save ten minutes and cost the trust in what they say.

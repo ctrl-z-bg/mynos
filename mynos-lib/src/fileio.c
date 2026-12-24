@@ -605,7 +605,7 @@ int stat(const char * path, struct stat * st);
 /* the file services the mount table names, by name: a number here for
    each (s), its port looked up once (service_port) */
 #define FSERVICES 32
-static struct { char name[64]; struct svc cache; } fservices[FSERVICES];
+static struct { char name[64]; struct svc cache; int plain, inodes; } fservices[FSERVICES];   /* (plain: it does not know FS_STAT; inodes: it has them, and links) */
 static int nfservices;
 
 static int service(int s)
@@ -1005,6 +1005,7 @@ static int status_errno(int status)
   case FS_EXISTS:    return EEXIST;
   case FS_NOT_DIR:   return ENOTDIR;
   case FS_BROKEN_PIPE: return EPIPE;
+  case FS_LINK:      return ELNRNG;       /* (between us: followed) */
   case FS_MAPPED:    return ESTALE;       /* (between us: by_pager answers it) */
   default:           return EINVAL;
   }
@@ -1030,6 +1031,21 @@ static void fs_start(wire_writer * w, int kind)
   wire_put_int(w, kind);
 }
 
+/* the symbolic link a service met on the way of a path of this thread's: how
+   many bytes of the path lead to it, what it says */
+static __thread struct { int behind; char text[FS_NAMEMAX]; } met;
+
+static void met_link(const char * m, unsigned int len)       /* "link: N TEXT" */
+{
+  unsigned int i = 6;
+  met.behind = 0;
+  for (; i < len && m[i] >= '0' && m[i] <= '9'; i++) met.behind = met.behind * 10 + (m[i] - '0');
+  if (i < len) i++;
+  if (len - i >= sizeof met.text) { errno = ENAMETOOLONG; return; }
+  memcpy(met.text, m + i, len - i);
+  met.text[len - i] = 0;
+}
+
 /* send a request to service s; on Ok, *msg holds the reply and r reads its
    value (the caller frees *msg). -1 with errno otherwise. A service that
    ended is looked up again (init restarts it) and the request sent to the
@@ -1051,6 +1067,7 @@ static int fs_request(int s, wire_writer * w, wire_reader * r, mynos_msg_t ** ms
     unsigned int len;
     const char * m = wire_get_string(r, &len);
     errno = r->error ? EIO : status_errno(error_status(m, len));
+    if (errno == ELNRNG) met_link(m, len);
     mynos_freeMsg(msg);
     return -1;
   }
@@ -1070,8 +1087,54 @@ static long long fs_simple(int s, wire_writer * w, int has_value)
   return v;
 }
 
+/* ---- symbolic links (doc/decisions/ext2.md, 3) ----
+
+   A service that meets one does not follow it: it says so (met), and we put
+   its text in the path and ask again, wherever that leads in our own mount
+   table; so the service that has the file checks, as for any path, that we
+   may have it. */
+
+/* clean (absolute's: no leading "/") with the link met in place of itself */
+static int onto(char * clean)
+{
+  char made[2 * CWD_MAX + FS_NAMEMAX + 4];
+  int i, l, root, end, start;
+  pthread_mutex_lock(&mtab_lock);
+  mtab_load();
+  i = mtab_find(clean);
+  l = i < 0 ? 0 : strlen(mtab[i].path);
+  root = i < 0 ? 0 : strlen(mtab[i].root);
+  pthread_mutex_unlock(&mtab_lock);
+  end = met.behind - (root ? root + 1 : 0);
+  /* (a link in the folder a mount shows as its root: not ours to change) */
+  if (i < 0 || end <= 0 || (end += l + (l > 0)) > (int)strlen(clean)) { errno = ELOOP; return -1; }
+  for (start = end; start > 0 && clean[start - 1] != '/'; start--) ;
+  snprintf(made, sizeof made, "%.*s%s%s", met.text[0] == '/' ? 0 : start, clean, met.text, clean + end);
+  if (clean_path(made, clean, CWD_MAX) < 0) { errno = ENAMETOOLONG; return -1; }
+  return 0;
+}
+
+/* op on path, and on where its links lead */
+static int followed(const char * path, int (*op)(const char * path, void * arg), void * arg)
+{
+  char at[CWD_MAX + 1];
+  int hops, r = op(path, arg);
+  if (r >= 0 || errno != ELNRNG) return r;
+  at[0] = '/';
+  if (absolute(path, at + 1, CWD_MAX) < 0) return -1;
+  for (hops = 0; hops < 40; hops++) {
+    if (onto(at + 1) < 0) return -1;
+    if ((r = op(at, arg)) >= 0 || errno != ELNRNG) return r;
+  }
+  errno = ELOOP;
+  return -1;
+}
+
+static int name_here(const char * path, void * type);
+static int name_call(const char * path, int type) { return followed(path, name_here, &type); }
+
 /* a request on a name (REMOVE, MKDIR, RMDIR): 0 or -1 with errno */
-static int name_call(const char * path, int type)
+static int name_here(const char * path, void * type)
 {
   char name[FS_NAMEMAX];
   wire_writer w;
@@ -1081,7 +1144,7 @@ static int name_call(const char * path, int type)
   if (service(s) < 0) { errno = ENOENT; return -1; }
   if (ro) { errno = EROFS; return -1; }
   if (!name[0]) { errno = EBUSY; return -1; }
-  fs_start(&w, type);
+  fs_start(&w, *(int *)type);
   wire_put_cstring(&w, name);
   return fs_simple(s, &w, 0) < 0 ? -1 : 0;
 }
@@ -1666,6 +1729,9 @@ static int sync_pos(int slot);
 /* ---- the replaced functions ---- */
 
 static int open_file(const char * path, int flags, int mode, int f);
+static int say_stat(int s, wire_writer * w, struct stat * st, int ro);
+extern mode_t __mynos_umask;           /* names.c */
+int __mynos_set(int fd, const char * path, int follow, long mode, long uid, long gid, double at, double mt);
 
 /* a file's number (stat's st_ino), which the services do not have: made of
    its service's name and its own there, so one for each path, and the same
@@ -1707,7 +1773,6 @@ static int device(const char * path, int * n)
 
 static int free_slot(void);
 static void give_back(int slot);
-extern int __mynos_is_pager;          /* trace.c */
 
 static int open_device(int dev, const char * path, int flags)
 {
@@ -1783,15 +1848,56 @@ int open(const char * path, int flags, ...)
     int fd, n, dev = device(path, &n);
     if (dev == DEV_NUMBER) return dup_from(0, n, (flags & O_CLOEXEC) != 0);
     if (!dev && (fd = __mynos_pts_open(path, flags)) != -2) return fd;
+    /* a new file's permissions: 0644 without asking; others asked for, once
+       it is known that it is new */
+    mode &= ~__mynos_umask & 07777;
+    if ((flags & O_CREAT) && mode != 0644) {
+      int made = -1;
+      if (!(flags & O_EXCL) && ((made = open_named(path, flags & ~O_CREAT, 0)) >= 0 || errno != ENOENT)) return __mynos_number(made);
+      made = open_named(path, flags | O_EXCL, mode);
+      if (made < 0 && errno == EEXIST && !(flags & O_EXCL)) {
+        /* another made it meanwhile; or a link that leads to nothing: made there */
+        made = open_named(path, flags & ~O_CREAT, 0);
+        if (made >= 0 || errno != ENOENT) return __mynos_number(made);
+        made = open_named(path, flags, mode);
+      }
+      if (made >= FD_BASE) { int e = errno; __mynos_set(made, NULL, 1, mode, -1, -1, -1, -1); errno = e; }
+      return __mynos_number(made);
+    }
     return __mynos_number(open_named(path, flags, mode));
   }
 }
 
 /* a file or one of /dev's, its name (a redirection's: no number of the
    program's; /dev/stderr and the like are one of 0-2) */
+extern int __mynos_is_pager;          /* trace.c */
+struct opening { int flags, mode, look; };
+static int open_here(const char * path, void * arg);
+
+/* pagerd opens files for others, and looks at the path they give (permit):
+   to it a link is an error (ELOOP), so that what it opens is what it looked
+   at (mynos-ih0t) */
+static int open_followed(const char * path, struct opening * o)
+{
+  int r;
+  if (!__mynos_is_pager) return followed(path, open_here, o);
+  r = open_here(path, o);
+  if (r < 0 && errno == ELNRNG) errno = ELOOP;
+  return r;
+}
+
 static int open_named(const char * path, int flags, int mode)
 {
+  struct opening o = { flags, mode, 0 };
+  return open_followed(path, &o);
+}
+
+static int open_here(const char * path, void * arg)
+{
+  const struct opening * o = arg;
+  const int flags = o->flags, mode = o->mode;
   int fd, n, dev = device(path, &n);
+  if (o->look && !dev) return open_file(path, flags, 0, FS_O_LOOK);
   if (dev == DEV_NUMBER) { if (n <= 2) return n; errno = ENOENT; return -1; }
   if (dev) {
     if ((fd = open_device(dev, path, flags)) >= 0) __mynos_cloexec[fd] = (flags & O_CLOEXEC) != 0;
@@ -1882,6 +1988,10 @@ static int open_file(const char * path, int flags, int mode, int f)
   if ((fd = fs_simple(s, &w, 1)) < 0) {
     if (is_memrofs(s) && errno == ENOENT && !strcmp(name, KERNEL_BYTECODE))
       return result(sys3(NR_open, (long)path, flags, 0));
+    if (errno == ELNRNG && met.behind == (int)strlen(name)) {        /* the file itself is a link */
+      if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) errno = EEXIST;
+      else if (flags & O_NOFOLLOW) errno = ELOOP;
+    }
     if (errno == ESTALE && (flags & O_TRUNC)) {
       /* emptied by the pager, which has its pages */
       int o = open_file(path, flags & ~O_TRUNC, mode, given);
@@ -3080,8 +3190,8 @@ int unlink(const char * path)
   return name_call(path, FS_REMOVE);
 }
 
-/* rename: within one service */
-int rename(const char * from, const char * to)
+/* two names of one service (rename, link) */
+static int two_names(int type, const char * from, const char * to)
 {
   char name[FS_NAMEMAX], newname[FS_NAMEMAX];
   wire_writer w;
@@ -3093,10 +3203,106 @@ int rename(const char * from, const char * to)
   if (service(s) < 0) { errno = ENOENT; return -1; }
   if (ro || ro2) { errno = EROFS; return -1; }
   if (!name[0] || !newname[0]) { errno = EBUSY; return -1; }
-  fs_start(&w, FS_RENAME);
+  fs_start(&w, type);
   wire_put_cstring(&w, name);
   wire_put_cstring(&w, newname);
   return fs_simple(s, &w, 0) < 0 ? -1 : 0;
+}
+
+struct statting { struct stat * st; int follow; char at[CWD_MAX + 1]; };
+static int stat_here(const char * path, void * arg);
+
+/* a path without links on its way (the last name may be one, or not be) */
+static void settled(const char * path, struct statting * a)
+{
+  struct stat st;
+  a->st = &st;
+  a->follow = 0;
+  a->at[0] = 0;
+  followed(path, stat_here, a);
+}
+
+static int two_followed(int type, const char * from, const char * to)
+{
+  struct statting a, b;
+  int r = two_names(type, from, to);
+  if (r >= 0 || (errno != ELNRNG && errno != EXDEV)) return r;
+  settled(from, &a);                    /* (which of the two, and where: both) */
+  settled(to, &b);
+  if (!a.at[0] || !b.at[0]) return -1;
+  r = two_names(type, a.at, b.at);
+  if (r < 0 && errno == ELNRNG) errno = ELOOP;
+  return r;
+}
+
+int rename(const char * from, const char * to) { return two_followed(FS_RENAME, from, to); }
+
+int link(const char * from, const char * to)
+{
+  int r = two_followed(FS_LINK_, from, to);
+  if (r < 0 && (errno == EINVAL || errno == EACCES)) errno = EPERM;      /* (a folder; a service without) */
+  return r;
+}
+
+static int symlink_here(const char * path, void * text)
+{
+  char name[FS_NAMEMAX];
+  wire_writer w;
+  int s, ro;
+  if ((s = resolve_ro(path, name, &ro)) < 0) return -1;
+  if (service(s) < 0) { errno = ENOENT; return -1; }
+  if (ro) { errno = EROFS; return -1; }
+  if (!name[0]) { errno = EEXIST; return -1; }
+  fs_start(&w, FS_SYMLINK);
+  wire_put_cstring(&w, text);
+  wire_put_cstring(&w, name);
+  if (fs_simple(s, &w, 0) >= 0) return 0;
+  if (errno == EINVAL && !fservices[s].inodes) errno = EPERM;            /* (a service without) */
+  return -1;
+}
+
+int symlink(const char * text, const char * path)
+{
+  if (!text[0]) { errno = ENOENT; return -1; }
+  return followed(path, symlink_here, (void *)text);
+}
+
+/* of a service without links: there, and not one; or not there */
+static int no_link(const char * path)
+{
+  struct stat st;
+  if (stat(path, &st) == 0) errno = EINVAL;
+  return -1;
+}
+
+struct reading { char * buf; size_t n; };
+static int readlink_here(const char * path, void * arg)
+{
+  struct reading * a = arg;
+  char name[FS_NAMEMAX];
+  const char * text;
+  unsigned int len;
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int s;
+  if ((s = resolve(path, name)) < 0) return -1;
+  if (is_memrofs(s) || fservices[s].plain || !name[0]) return no_link(path);
+  fs_start(&w, FS_READLINK);
+  wire_put_cstring(&w, name);
+  if (fs_request(s, &w, &r, &msg) < 0) return errno == EINVAL && !fservices[s].inodes ? no_link(path) : -1;
+  text = wire_get_string(&r, &len);
+  if (r.error) { mynos_freeMsg(&msg); errno = EIO; return -1; }
+  if (len > a->n) len = a->n;
+  memcpy(a->buf, text, len);
+  mynos_freeMsg(&msg);
+  return len;
+}
+
+ssize_t __mynos_readlink(const char * path, char * buf, size_t n)
+{
+  struct reading a = { buf, n };
+  return followed(path, readlink_here, &a);
 }
 
 /* mkdir: what exists already is EEXIST, before anything else, as on
@@ -3108,9 +3314,14 @@ int mkdir(const char * path, mode_t mode)
 {
   struct stat st;
 
-  (void)mode;
   if (stat(path, &st) == 0) { errno = EEXIST; return -1; }
-  return name_call(path, FS_MKDIR);
+  if (name_call(path, FS_MKDIR) < 0) return -1;
+  if ((mode &= ~__mynos_umask & 07777) != 0755) {
+    int e = errno;
+    __mynos_set(-1, path, 1, mode, -1, -1, -1, -1);
+    errno = e;
+  }
+  return 0;
 }
 
 int rmdir(const char * path)
@@ -3188,6 +3399,19 @@ int fstat(int fd, struct stat * st)
       st->st_nlink = 1;
       st->st_blksize = 4096;
       return 0;
+    }
+    if (!is_memrofs(files[slot].service) && !fservices[files[slot].service].plain) {
+      wire_writer w;
+      fs_start(&w, FS_FSTAT);
+      wire_put_int(&w, files[slot].fd);
+      if (say_stat(files[slot].service, &w, st, files[slot].mro) == 0) {
+        st->st_dev = files[slot].dev_no;
+        if (!st->st_ino) st->st_ino = files[slot].ino;
+        return 0;
+      }
+      if (errno != EINVAL || fservices[files[slot].service].inodes) return -1;
+      fservices[files[slot].service].plain = 1;
+      memset(st, 0, sizeof *st);
     }
     if (files[slot].track || files[slot].shared) {
       if ((size = file_size(slot)) < 0) return -1;
@@ -3273,10 +3497,126 @@ static int file_identity(int slot, long long id[2])
 int __mynos_open_look(const char * path, int flags)
 {
   int n;
-  return device(path, &n) ? open(path, flags) : open_file(path, flags, 0, FS_O_LOOK);
+  struct opening o = { flags, 0, 1 };
+  return device(path, &n) ? open(path, flags) : open_followed(path, &o);
+}
+
+/* what a service that knows FS_STAT says of a file: 0, or -1 */
+static int say_stat(int s, wire_writer * w, struct stat * st, int ro)
+{
+  wire_reader r;
+  mynos_msg_t * msg;
+  double size, at, mt, ct;
+  if (fs_request(s, w, &r, &msg) < 0) return -1;
+  memset(st, 0, sizeof *st);
+  st->st_mode = (mode_t)wire_get_int(&r);
+  st->st_uid = (uid_t)wire_get_int(&r);
+  st->st_gid = (gid_t)wire_get_int(&r);
+  size = wire_get_float(&r);
+  st->st_nlink = wire_get_int(&r);
+  st->st_ino = wire_get_int(&r);
+  at = wire_get_float(&r); mt = wire_get_float(&r); ct = wire_get_float(&r);
+  mynos_freeMsg(&msg);
+  if (r.error) { errno = EIO; return -1; }
+  if (ro) st->st_mode &= ~0222;
+  if (st->st_ino) fservices[s].inodes = 1;
+  st->st_size = (off_t)size;
+  st->st_blksize = 4096;
+  st->st_blocks = (st->st_size + 511) / 512;
+  st->st_atim.tv_sec = (time_t)at;
+  st->st_mtim.tv_sec = (time_t)mt;
+  st->st_ctim.tv_sec = (time_t)ct;
+  return 0;
+}
+
+static int stat_asked(const char * path, struct stat * st);
+
+static int stat_here(const char * path, void * arg)
+{
+  struct statting * a = arg;
+  char name[FS_NAMEMAX], clean[CWD_MAX];
+  struct stat number;
+  wire_writer w;
+  int n, s, ro, dev = device(path, &n);
+  if (strlen(path) < sizeof a->at) strcpy(a->at, path);
+  if (dev) return dev == DEV_NUMBER ? fstat(n, a->st) : device_stat(dev, a->st);
+  if ((s = resolve_ro(path, name, &ro)) < 0) return -1;
+  if (is_memrofs(s) || fservices[s].plain || service(s) < 0) return stat_asked(path, a->st);
+  fs_start(&w, FS_STAT);
+  wire_put_cstring(&w, name);
+  wire_put_bool(&w, a->follow);
+  if (say_stat(s, &w, a->st, ro) == 0) {
+    file_number(&number, s, name);
+    a->st->st_dev = number.st_dev;
+    if (!a->st->st_ino) a->st->st_ino = number.st_ino;
+    return 0;
+  }
+  if (errno == EINVAL && !fservices[s].inodes) {      /* (built before it) */
+    fservices[s].plain = 1;
+    return stat_asked(path, a->st);
+  }
+  /* a folder only by the mount points in it (/mnt of /mnt/usb0) */
+  if (errno == ENOENT && absolute(path, clean, sizeof clean) == 0 && above_mount(clean)) {
+    dir_stat(a->st, 0);
+    return 0;
+  }
+  return -1;
 }
 
 int stat(const char * path, struct stat * st)
+{
+  struct statting a = { st, 1, "" };
+  return followed(path, stat_here, &a);
+}
+
+int lstat(const char * path, struct stat * st)
+{
+  struct statting a = { st, 0, "" };
+  return followed(path, stat_here, &a);
+}
+
+/* mode, owner, dates (seconds) of an open file, or of a path (fd < 0): -1 as it
+   is, a date -2 now. 0; or -1: ENOSYS, a service that keeps none */
+struct setting { int follow; long mode, uid, gid; double at, mt; };
+static int set_asked(int s, int fd, const char * name, const struct setting * a)
+{
+  wire_writer w;
+  fs_start(&w, FS_SET);
+  wire_put_int(&w, fd);
+  wire_put_cstring(&w, name);
+  wire_put_bool(&w, a->follow);
+  wire_put_int(&w, a->mode); wire_put_int(&w, a->uid); wire_put_int(&w, a->gid);
+  wire_put_float(&w, a->at); wire_put_float(&w, a->mt);
+  if (fs_simple(s, &w, 0) >= 0) return 0;
+  if (errno == EINVAL && !fservices[s].inodes) errno = ENOSYS;
+  return -1;
+}
+static int set_here(const char * path, void * arg)
+{
+  char name[FS_NAMEMAX];
+  int s, ro;
+  if ((s = resolve_ro(path, name, &ro)) < 0) return -1;
+  if (is_memrofs(s) || fservices[s].plain || service(s) < 0) { errno = ENOSYS; return -1; }
+  if (ro) { errno = EROFS; return -1; }
+  return set_asked(s, -1, name, arg);
+}
+int __mynos_set(int fd, const char * path, int follow, long mode, long uid, long gid, double at, double mt)
+{
+  struct setting a = { follow, mode, uid, gid, at, mt };
+  int slot;
+  if (path) return followed(path, set_here, &a);
+  slot = file_slot(std_fd(fd));
+  if (slot >= 0 && files[slot].mro) { errno = EROFS; return -1; }
+  if (slot >= 0 && files[slot].dev == DEV_DIR) return followed(files[slot].path, set_here, &a);
+  if (slot < 0 || files[slot].dev || files[slot].pipe || is_memrofs(files[slot].service) || fservices[files[slot].service].plain) {
+    if (slot >= 0 || fcntl(fd, F_GETFL) >= 0) errno = ENOSYS;
+    return -1;
+  }
+  return set_asked(files[slot].service, files[slot].fd, "", &a);
+}
+
+/* the same of a service that does not: the file opened, its size asked */
+static int stat_asked(const char * path, struct stat * st)
 {
   {
     int n, dev = device(path, &n);
@@ -3310,11 +3650,6 @@ int stat(const char * path, struct stat * st)
   return ret;
 }
 
-int lstat(const char * path, struct stat * st)
-{
-  return stat(path, st);
-}
-
 /* access: MyNOS has no users and no permissions. A file can be read if it
    exists, and run (spawn decides, there is no execute bit); it can be
    written unless its service is read only, as stat's modes say (the RAM
@@ -3325,10 +3660,17 @@ int lstat(const char * path, struct stat * st)
 int access(const char * path, int mode)
 {
   struct stat st;
+  struct statting a = { &st, 1, "" };           /* (at: where its links lead) */
 
   if (mode & ~(R_OK | W_OK | X_OK)) { errno = EINVAL; return -1; }
-  if (stat(path, &st) < 0) return -1;
-  if ((mode & W_OK) && !(st.st_mode & S_IWUSR)) { errno = EROFS; return -1; }
+  if (followed(path, stat_here, &a) < 0) return -1;
+  if (a.at[0]) path = a.at;
+  /* (a file's own permissions stop nobody: doc/decisions/ext2.md, 2) */
+  if ((mode & W_OK) && !(st.st_mode & S_IWUSR)) {
+    char name[FS_NAMEMAX];
+    int n, ro = 1, s = device(path, &n) ? -1 : resolve_ro(path, name, &ro);
+    if (s < 0 || ro || is_memrofs(s) || fservices[s].plain) { errno = EROFS; return -1; }
+  }
   return 0;
 }
 
@@ -3361,8 +3703,11 @@ DIR * opendir(const char * path)
   }
   if (name[0]) {
     struct stat st;
-    if (stat(path, &st) < 0) return NULL;
+    struct statting a = { &st, 1, "" };
+    if (followed(path, stat_here, &a) < 0) return NULL;
     if (!S_ISDIR(st.st_mode)) { errno = ENOTDIR; return NULL; }
+    /* (where its links led) */
+    if (a.at[0] && ((s = resolve(a.at, name)) < 0 || absolute(a.at, clean, sizeof clean) < 0)) return NULL;
   }
   if ((d = calloc(1, sizeof(*d))) == NULL) { errno = ENOMEM; return NULL; }
   d->service = s;
@@ -3389,7 +3734,7 @@ static struct dirent * dir_entry(DIR * d, const char * name, int len,
   d->entry.d_ino = d->index + 1;
   d->entry.d_reclen = sizeof(d->entry);
 #ifdef _DIRENT_HAVE_D_TYPE
-  d->entry.d_type = is_dir ? DT_DIR : DT_REG;
+  d->entry.d_type = is_dir == 1 ? DT_DIR : is_dir ? DT_UNKNOWN : DT_REG;
 #else
   (void)is_dir;
 #endif
@@ -3459,7 +3804,7 @@ static int dir_load(DIR * d)
     memcpy(d->names + used, name, len);
     d->names[used + len] = 0;
     used += len + 1;
-    d->dirs[i] = size == -1;
+    d->dirs[i] = size == -1 ? 1 : fservices[d->service].inodes ? 2 : 0;   /* (2: a file, or a link) */
   }
   d->count = r.error ? (int)i : (int)n;
   mynos_freeMsg(&msg);

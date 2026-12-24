@@ -36,8 +36,10 @@
    The superblock says "in use" from the first write to two quiet seconds
    after the last: a disk nobody was writing is found clean.
 
-   Symbolic links are listed, renamed and removed, and are not followed
-   (mynos-8byl.3): opening one fails, invalid. *)
+   A symbolic link on the way of a path, or at the end of one that is to be
+   opened, is not followed here: who asked is told what it says, and asks
+   again, wherever it leads (doc/decisions/ext2.md). Modes and owners are
+   kept and told, and stop nobody. *)
 
 let device = if Array.length Sys.argv > 1 then Sys.argv.(1) else (prerr_endline "usage: ext2fs DEVICE"; exit 2)
 let service_name = "ext2-" ^ device
@@ -46,6 +48,7 @@ let give_up fmt = Printf.ksprintf (fun s -> Mynos.log (Printf.sprintf "ext2fs: %
 
 (* ---- little-endian fields ---- *)
 
+let u16_at b i = Char.code (Bytes.get b i) lor (Char.code (Bytes.get b (i + 1)) lsl 8)
 let set_u8 b i v = Bytes.set b i (Char.unsafe_chr (v land 0xFF))
 let set_u16 b i v = set_u8 b i v; set_u8 b (i + 1) (v lsr 8)
 let set_u32 b i v = set_u16 b i (v land 0xFFFF); set_u16 b (i + 2) (v lsr 16)
@@ -53,6 +56,8 @@ let set_u32 b i v = set_u16 b i (v land 0xFFFF); set_u16 b (i + 2) (v lsr 16)
 let set_time b i t =
   let high = int_of_float (t /. 65536.) in
   set_u16 b (i + 2) high; set_u16 b i (int_of_float (t -. float high *. 65536.))
+
+let time b i = float (u16_at b (i + 2)) *. 65536. +. float (u16_at b i)
 
 let u8 b i = Char.code (Bytes.get b i)
 let u16 b i = u8 b i lor (u8 b (i + 1) lsl 8)
@@ -287,7 +292,7 @@ type kind = File | Dir | Link | Other
 type inode = {
   ino : int;
   kind : kind;
-  mode : int;
+  mutable mode : int;
   blocks : Bytes.t;                        (* the 15 numbers *)
   acl : int;                               (* its extended attributes' block, or 0 *)
   mutable size : int;                      (* max_int: more than this machine counts *)
@@ -347,6 +352,28 @@ let write_inode ?(fresh = false) ?(deleted = false) f =
   set_time b (at + 12) t;
   Option.iter (set_time b (at + 16)) f.mtime;
   if deleted then set_time b (at + 20) t;
+  Sectors.write sectors lba b
+
+(* what the disk has of it, and what we have not written yet *)
+let info f =
+  let lba, at = where f.ino in
+  let b = Sectors.read sectors lba 1 in
+  { Fs.mode = f.mode; uid = u16 b (at + 2) lor (u16 b (at + 120) lsl 16); gid = u16 b (at + 24) lor (u16 b (at + 122) lsl 16);
+    size = float f.size; links = f.links; ino = f.ino; atime = time b (at + 8); ctime = time b (at + 12);
+    mtime = (match f.mtime with Some t -> t | None -> time b (at + 16)) }
+
+let set f (c : Fs.change) =
+  let lba, at = where f.ino in
+  let b = Sectors.read sectors lba 1 in
+  if c.to_mode >= 0 then (f.mode <- f.mode land 0xF000 lor (c.to_mode land 0xFFF); set_u16 b at f.mode);
+  let id low high v = if v >= 0 then (set_u16 b (at + low) v; set_u16 b (at + high) (v lsr 16)) in
+  id 2 120 c.to_uid;
+  id 24 122 c.to_gid;
+  let date i t = if t >= 0. || t = -2. then set_time b (at + i) (if t = -2. then now () else t) in
+  date 8 c.to_atime;
+  if c.to_mtime <> -1. then f.mtime <- None;      (* (this one, not that of its last write) *)
+  date 16 c.to_mtime;
+  set_time b (at + 12) (now ());
   Sectors.write sectors lba b
 
 (* those read, a few hundred. One that is open, or to be written, stays: there
@@ -712,15 +739,32 @@ let named d name =
     found
 
 let step d name =
-  if d.kind = Link then Fs.fail Fs.invalid;       (* (not followed yet) *)
   match named d name with
   | Some ino -> inode ino
   | None -> Fs.fail Fs.not_found
 
 let parts path = List.filter (( <> ) "") (String.split_on_char '/' (Mount.clean path))
 
-(* a path inside the volume: its inode *)
-let lookup path = List.fold_left step (inode root) (parts path)
+(* what a symbolic link says: in the inode itself if it is short *)
+let text_of f =
+  if f.size < 60 && f.used <= (if f.acl <> 0 then sectors_per_block else 0) then Bytes.sub_string f.blocks 0 f.size
+  else if f.size > block_size then broken "inode %d: a link of %d bytes" f.ino f.size
+  else Bytes.to_string (read_at f 0 f.size)
+
+(* a path inside the volume: its inode. A link on the way, or at the end if
+   it is to be followed, is an error that says how much of the path is behind
+   (as Mount.clean has it) and what the link says *)
+let walk names ~follow =
+  let rec go d behind = function
+    | [] -> d
+    | name :: rest ->
+      let f = step d name in
+      let behind = behind + String.length name + (if behind > 0 then 1 else 0) in
+      if f.kind = Link && (follow || rest <> []) then Fs.fail_link behind (text_of f)
+      else go f behind rest in
+  go (inode root) 0 names
+
+let lookup ?(follow = true) path = walk (parts path) ~follow
 
 (* its directory, and its name there *)
 let parent path =
@@ -728,7 +772,7 @@ let parent path =
   | [] -> Fs.fail Fs.is_dir
   | name :: above ->
     if String.length name > 255 then Fs.fail Fs.invalid;
-    let d = List.fold_left step (inode root) (List.rev above) in
+    let d = walk (List.rev above) ~follow:true in
     if d.kind <> Dir then Fs.fail Fs.not_dir;
     d, name
 
@@ -831,12 +875,12 @@ let one_link_less f =
     write_inode ~deleted:true f
   end else destroy f
 
-let make d name mode =
+let make ?(text = "") d name mode =
   if name = "" || name = "." || name = ".." then Fs.fail Fs.invalid;
   let dir = mode lsr 12 = 4 in
   if dir && d.links >= 32000 then Fs.fail Fs.no_space;
   let ino = take_inode d.ino dir in
-  let f = { ino; kind = (if dir then Dir else File); mode; blocks = Bytes.make 60 '\000'; acl = 0; size = 0;
+  let f = { ino; kind = (match mode lsr 12 with 4 -> Dir | 10 -> Link | _ -> File); mode; blocks = Bytes.make 60 '\000'; acl = 0; size = 0;
             links = (if dir then 2 else 1); used = 0; flags = 0; mtime = None; last = 0; locks = [];
             held = Fsguard.not_held () } in
   (try
@@ -848,7 +892,17 @@ let make d name mode =
        flush_bitmaps ();
        write_blocks at b;
        f.size <- block_size
-     end else flush_bitmaps ();
+     end else begin
+       let n = String.length text in
+       if n >= 60 then begin
+         let at, _ = block_for f 0 in
+         let b = Bytes.make block_size '\000' in
+         Bytes.blit_string text 0 b 0 n;
+         flush_bitmaps ();
+         write_blocks at b
+       end else (Bytes.blit_string text 0 f.blocks 0 n; flush_bitmaps ());
+       f.size <- n
+     end;
      Hashtbl.remove changed ino;
      write_inode ~fresh:true f;
      Hashtbl.replace inodes ino f;
@@ -871,6 +925,28 @@ let remove path ~want_dir =
     d.links <- max 2 (d.links - 1);
     write_inode d
   end
+
+let link path target =
+  let f = lookup path ~follow:false in
+  if f.kind = Dir then Fs.fail Fs.denied;
+  let d, name = parent target in
+  if named d name <> None then Fs.fail Fs.exists;
+  if f.links >= 32000 then Fs.fail Fs.no_space;
+  changing ();
+  (* (counted first: a count too high keeps a file too long, one too low
+     frees it with a name) *)
+  f.links <- f.links + 1;
+  write_inode f;
+  match add_name d name f with
+  | () -> ()
+  | exception e -> f.links <- f.links - 1; write_inode f; raise e
+
+let symlink text path =
+  if text = "" || String.length text >= block_size || String.contains text '\000' then Fs.fail Fs.invalid;
+  let d, name = parent path in
+  if named d name <> None then Fs.fail Fs.exists;
+  changing ();
+  ignore (make d name 0o120777 ~text)
 
 let rename path target =
   let d, name = parent path and d2, name2 = parent target in
@@ -1015,7 +1091,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     try
       (match r with
        | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _ | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
-       | Fs.Lend _ | Fs.Lent _ -> ()
+       | Fs.Lend _ | Fs.Lent _ | Fs.Stat _ | Fs.Fstat _ | Fs.Readlink _ -> ()
        | _ -> sync ());
       match r with
       | Fs.Open (name, flags) -> open_ me name flags
@@ -1099,6 +1175,23 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
         changing ();
         ignore (make d last 0o040755)
       | Fs.Rename (name, target) -> if writable then rename name target else on_disk ()
+      | Fs.Stat (name, follow) -> info (lookup name ~follow)
+      | Fs.Fstat fd -> info (owned me fd).file
+      | Fs.Set ((fd, name, follow), change) ->
+        let f =
+          if fd >= 0 then begin
+            let d = owned me fd in
+            Fsguard.may_set caller ~service:service_name ~writable:d.writes;
+            d.file
+          end else lookup name ~follow in
+        if not writable then on_disk ();
+        changing ();
+        set f change
+      | Fs.Link (name, target) -> if writable then link name target else on_disk ()
+      | Fs.Symlink (text, name) -> if writable then symlink text name else on_disk ()
+      | Fs.Readlink name ->
+        let f = lookup name ~follow:false in
+        if f.kind = Link then text_of f else Fs.fail Fs.invalid
     with
     | Broken what -> say "%s: %s" device what; Fs.fail Fs.invalid
     | Too_large -> say "%s: a number too large for this machine" device; Fs.fail Fs.invalid }

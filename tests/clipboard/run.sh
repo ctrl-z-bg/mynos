@@ -8,7 +8,7 @@ set -eu
 cd "$(dirname "$0")"
 w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
 lib=$(ocamlc -where)
-nm "$lib/libcamlrun.a" 2>/dev/null | awk '$2 == "T" { print $3 }' | sort -u > "$w/have"
+nm "$lib/libcamlrun.a" "$lib/libunixbyt.a" 2>/dev/null | awk '$2 == "T" { print $3 }' | sort -u > "$w/have"
 sort -u ../../mynos-runtime/primitives | comm -23 - "$w/have" > "$w/missing"
 {
     echo '#include <caml/mlvalues.h>'
@@ -18,7 +18,7 @@ sort -u ../../mynos-runtime/primitives | comm -23 - "$w/have" > "$w/missing"
 cp ../../services/clipboard/store.ml ../../gui/fileops.ml cliptest.ml "$w"
 lib_ml=$(cd ../../mynos-lib/ocaml && pwd)
 cd "$w"
-ocamlc -custom -I "$lib_ml" mynos.cma stubs.c store.ml fileops.ml cliptest.ml -o cliptest 2>&1 | grep -v '^$' || true
+ocamlc -custom -I "$lib_ml" -I +unix mynos.cma unix.cma stubs.c store.ml fileops.ml cliptest.ml -o cliptest 2>&1 | grep -v '^$' || true
 mkdir d
 ./cliptest "$w/d"
 head -c 300000 /dev/urandom > big.bin

@@ -1,0 +1,49 @@
+-- ls -l
+-rwxr-x---  2       4 2001-02-03 04:05  a
+-rwxr-x---  2       4 2001-02-03 04:05  b
+-rwx------  1       9 2008-01-10 21:20  out/file
+-- the links
+lrwxrwxrwx 1 6 folder -> ../out
+lrwxrwxrwx 1 11 link -> ../out/file
+lrwxrwxrwx 1 7 lost -> nowhere
+-- through them
+precious
+file
+-- stat
+in/a: file
+  changed 2001-02-03 04:05:06, read 2001-02-03 04:05:06
+in/link: symbolic link to ../out/file
+  changed 2008-01-10 21:20:00, read 2008-01-10 21:20:00
+-- find, du, tree, grep -r
+in
+in/a
+in/b
+in/folder
+in/link
+in/lost
+in/folder
+in/link
+in/lost
+in
+in
+├── a
+├── b
+├── folder -> ../out
+├── link -> ../out/file
+└── lost -> nowhere
+
+0 directories, 5 files
+precious
+-- cp -r, and the copy goes
+copy/link: symbolic link to ../out/file
+one
+sh: cp: in: into itself
+file
+-- mv of a link, ln's refusals
+moved: symbolic link to ../out/file
+ln: in/b: already there
+ln: in: a directory (-s makes a symbolic link)
+[1;36min/lost[0m
+sh: touch: not a date: yesterday (YYYY-MM-DD HH:MM:SS, or @SECONDS)
+precious
+programs: ended

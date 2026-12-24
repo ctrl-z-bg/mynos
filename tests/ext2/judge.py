@@ -22,8 +22,10 @@ def found(image, folder):
     for d, dirs, files in os.walk(folder):
         for x in dirs + files:
             path = os.path.join(d, x)
-            if os.path.isdir(path): out[os.path.relpath(path, folder)] = ("D",)
+            if os.path.islink(path): out[os.path.relpath(path, folder)] = ("L", os.readlink(path))
+            elif os.path.isdir(path): out[os.path.relpath(path, folder)] = ("D",)
             else:
+                os.chmod(path, 0o600)       # (rdump gives it its own)
                 data = open(path, "rb").read()
                 out[os.path.relpath(path, folder)] = ("F", len(data), hashlib.md5(data).hexdigest())
     out.pop("lost+found", None)
@@ -46,6 +48,8 @@ if sys.argv[1] == "write":
         line = line.rstrip("\r\n")
         m = re.match(r"model: D (.*)$", line)
         if m: model[m[1]] = ("D",)
+        m = re.match(r"model: L (.*) (\S+)$", line)
+        if m: model[m[1]] = ("L", m[2])
         m = re.match(r"model: F (.*) (\d+) ([0-9a-f]{32})$", line)
         if m: model[m[1]] = ("F", int(m[2]), m[3])
     code, text = run("e2fsck", "-fn", disk)
@@ -94,7 +98,7 @@ def promised(k, torn):
         if e[0] > k: break
         if e[1] == "BEGIN" and (e[0] < k or torn or k == len(writes)):
             for x in touched.get(e[2], []): p.pop(x, None)
-        elif e[1] == "SAFE": p[e[4]] = ("D",) if e[2] == "dir" else ("F", int(e[2]), e[3])
+        elif e[1] == "SAFE": p[e[4]] = ("D",) if e[2] == "dir" else ("L", e[3]) if e[2] == "link" else ("F", int(e[2]), e[3])
         elif e[1] == "GONE": p[e[4]] = None
     return p
 

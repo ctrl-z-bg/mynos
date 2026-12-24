@@ -47,7 +47,7 @@ The OCaml runtime gets the same functions, so the standard library's
 |---|---|---|
 | The C library | strings, `malloc` (on `mmap`), `printf`, maths, `time`, `getenv` | musl, unchanged |
 | stdio | `fopen`, `fprintf`, `fgets`, `fseek`, `fclose`, `stdin`, `stdout` | musl, with its five I/O functions and `fopen` taken from `libmynos` (`mynos-lib/src/stdio.c`) |
-| Files | `open`, `read`, `write`, `lseek`, `close`, `stat`, `fstat`, `lstat`, `unlink`, `rename`, `mkdir`, `rmdir`, `opendir`, `readdir`, `rewinddir`, `closedir`, `chdir`, `getcwd`; `mmap`, `msync`, `munmap` of a file (read-only, `MAP_SHARED`, `MAP_PRIVATE`); `ftruncate`, `remove`, `tmpfile` | `libmynos` (`fileio.c`), over the file services (chapter 18) and the external pager (B.14) |
+| Files | `open`, `read`, `write`, `lseek`, `close`, `stat`, `fstat`, `lstat`, `unlink`, `rename`, `link`, `symlink`, `readlink`, `chmod`, `chown`, `utimensat`, `mkdir`, `rmdir`, `opendir`, `readdir`, `rewinddir`, `closedir`, `chdir`, `getcwd`; `mmap`, `msync`, `munmap` of a file (read-only, `MAP_SHARED`, `MAP_PRIVATE`); `ftruncate`, `remove`, `tmpfile` | `libmynos` (`fileio.c`), over the file services (chapter 18) and the external pager (B.14) |
 | Descriptors | `dup`, `dup2`, `dup3`, `pipe`, `pipe2`, `eventfd`, `poll`, `select`; locks: `fcntl` (`F_SETLK`, `F_OFD_SETLK`), `flock` | `libmynos`; pipes are tmpfs's, locks the file's service's (E.7) |
 | Signals | `sigaction`, `signal`, `sigprocmask`, `kill`, `raise`, `sigwait`, `signalfd`, `pause`, `alarm`, `setitimer`, `timer_create` | `libmynos` (`signals.c`; D.8) |
 | Waiting | `epoll` (over `poll`: no faster), `timerfd` | `libmynos` (`event.c`) |
@@ -65,9 +65,13 @@ The OCaml runtime gets the same functions, so the standard library's
 `execve` and its kin are there (15.1), though `posix_spawn` costs less.
 So are handlers for `SIGSEGV` and the other
 signals of the processor, with `sigaltstack` (D.8). What is not there: a directory as a descriptor
-(`openat` and its kin know `AT_FDCWD` and whole paths). MyNOS's files have
-no links, owners, permissions nor dates to set: `chmod`, `chown` and
-`utime` do nothing. `/dev` has `null`, `zero`, `full`, `random`,
+(`openat` and its kin know `AT_FDCWD` and whole paths). Links, owners,
+permissions and dates are kept where the file system has them (E.7, E.9: ext2 and
+tmpfs all, FAT the date and whether a file may be written): elsewhere
+`chmod`, `chown` and `utime` do nothing and `link` and `symlink` fail
+(`EPERM`). Permissions and owners stop nobody. A symbolic link is followed by
+`libmynos`, not by the service; `..` after one is taken by the text
+(`a/link/..` is `a`), unlike on Unix. `/dev` has `null`, `zero`, `full`, `random`,
 `urandom`, `tty`, `stdin`, `stdout`, `stderr` and `fd/N`, for programs
 that open them: no directory shows them. `tools/posix-gaps.py` lists
 musl's functions whose Linux calls MyNOS does not have

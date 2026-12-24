@@ -7,7 +7,7 @@ MYNOS = ../mynos-lib/ocaml/mynos.cmi ../mynos-lib/ocaml/mynos.cma \
 all: httpd.byte
 
 httpd.byte: httpd.ml $(MYNOS)
-	$(OCAMLC) mynos.cma -o $@ httpd.ml
+	$(OCAMLC) -I +unix -noautolink mynos.cma unix.cma -o $@ httpd.ml
 
 clean:
 	rm -f *.cm[io] *.byte

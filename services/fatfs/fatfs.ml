@@ -293,11 +293,11 @@ let () =
 
 (* ---- time ---- *)
 
-(* FAT date and time of now (UTC) *)
-let fat_now () =
+(* FAT date and time (UTC), by two seconds, from 1980 to 2107 *)
+let fat_time t =
   (* the seconds since 1970 do not fit an OCaml int on i386 (31 bits):
      split them into days and seconds while still a float *)
-  let t = Mynos.time () in
+  let t = Float.min (Float.max t 315532800.) 4354819198. in
   let days = int_of_float (t /. 86400.) in
   let secs = int_of_float (t -. Float.of_int days *. 86400.) in
   (* days since 1970-01-01 to a civil date (Howard Hinnant's algorithm) *)
@@ -313,6 +313,20 @@ let fat_now () =
   let date = ((max 0 (y - 1980)) lsl 9) lor (m lsl 5) lor d in
   let time = ((secs / 3600) lsl 11) lor ((secs / 60 mod 60) lsl 5) lor (secs mod 60 / 2) in
   (date, time)
+let fat_now () = fat_time (Mynos.time ())
+
+(* and back: seconds since 1970; 0 if there is none *)
+let of_fat date time =
+  if date = 0 then 0.
+  else begin
+    let y = 1980 + date lsr 9 and m = (date lsr 5) land 15 and d = date land 31 in
+    let y = if m <= 2 then y - 1 else y in
+    let era = y / 400 in
+    let yoe = y - era * 400 in
+    let doy = (153 * (if m > 2 then m - 3 else m + 9) + 2) / 5 + d - 1 in
+    let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468 in
+    float days *. 86400. +. float ((time lsr 11) * 3600 + ((time lsr 5) land 63) * 60 + (time land 31) * 2)
+  end
 
 (* ---- directories ---- *)
 
@@ -980,7 +994,8 @@ let secrets_check (caller : Ipc.caller) name =
 
 let secrets_guard (type a) caller (r : a Fs.request) =
   match r with
-  | Fs.Open (name, _) | Fs.List name | Fs.Remove name | Fs.Mkdir name | Fs.Rmdir name ->
+  | Fs.Open (name, _) | Fs.List name | Fs.Remove name | Fs.Mkdir name | Fs.Rmdir name
+  | Fs.Stat (name, _) | Fs.Set ((-1, name, _), _) ->
     secrets_check caller name
   | Fs.Rename (a, b) -> secrets_check caller a; secrets_check caller b
   | _ -> ()
@@ -1024,6 +1039,55 @@ let close me fd d =
 (* as tmpfs's *)
 let elsewhere d = if d.mapped && Fsguard.held d.file.held then raise (Status mapped)
 
+(* dates and permissions (doc/decisions/ext2.md, 4): FAT has the last change's
+   date, the last reading's day, and one bit, "read only", which here stops
+   nobody. The rest is said, not kept *)
+let folder_info = { Fs.mode = 0o040755; uid = 0; gid = 0; size = 0.; links = 1; ino = 0; atime = 0.; mtime = 0.; ctime = 0. }
+let info d slot (f : file option) =
+  if slot < 0 then
+    { folder_info with Fs.mode = 0o100644; links = 0; size = (match f with Some f -> float f.size | None -> 0.) }
+  else begin
+    let l = load d in
+    let b = l.data and off = 32 * slot in
+    let mtime =
+      if (match f with Some f -> List.memq f !pending | None -> false) then Float.trunc (Mynos.time ())
+      else of_fat (u16 b (off + 24)) (u16 b (off + 22)) in
+    let attr = u8 b (off + 11) in
+    let size = match f with
+      | Some f -> float f.size
+      | None -> float (u16 b (off + 30)) *. 65536. +. float (u16 b (off + 28)) in
+    { folder_info with
+      Fs.mode = (if attr land attr_dir <> 0 then 0o040755 else 0o100644) land (if attr land 1 <> 0 then lnot 0o222 else -1);
+      size = (if attr land attr_dir <> 0 then 0. else size);
+      atime = of_fat (u16 b (off + 18)) 0; mtime; ctime = mtime }
+  end
+
+(* where a name is: None, the volume's own folder *)
+let entry_of path =
+  if List.for_all (fun p -> p = "") (String.split_on_char '/' path) then None
+  else begin
+    let d, name = parent path in
+    match find (load d) name with
+    | Some e -> Some (d, e.slot)
+    | None -> raise (Status not_found)
+  end
+
+let set d slot (c : Fs.change) =
+  if slot >= 0 then begin
+    let l = load d in
+    let b = l.data and off = 32 * slot in
+    if c.Fs.to_mode >= 0 && u8 b (off + 11) land attr_dir = 0 then
+      set_u8 b (off + 11) (u8 b (off + 11) land lnot 1 lor (if c.Fs.to_mode land 0o222 = 0 then 1 else 0));
+    let at v = fat_time (if v = -2. then Mynos.time () else v) in
+    if c.Fs.to_atime <> -1. then set_u16 b (off + 18) (fst (at c.Fs.to_atime));
+    if c.Fs.to_mtime <> -1. then begin
+      let date, time = at c.Fs.to_mtime in
+      set_u16 b (off + 22) time;
+      set_u16 b (off + 24) date
+    end;
+    store_sector l off
+  end
+
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request) : a ->
     let me = caller.Ipc.pid in
     (* the internal functions take a request as an array: type, client, fd,
@@ -1037,7 +1101,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
       (match q with
        | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _
        | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
-       | Fs.Lend _ | Fs.Lent _ -> ()
+       | Fs.Lend _ | Fs.Lent _ | Fs.Fstat _ -> ()
        | _ ->
          if !pending <> [] || !dirty_list <> [] then sync ();
          if !nameless_files <> [] && ((match q with Fs.Space -> true | _ -> false) || Mynos.uptime () -. !last_drop > 2.) then drop_nameless ());
@@ -1092,6 +1156,15 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
         elsewhere f;
         let i = ident_of f.file in
         (i.id, i.version)
+      | Fs.Stat (name, _) ->
+        (match entry_of name with None -> folder_info | Some (d, slot) -> info d slot None)
+      | Fs.Fstat fd -> let f = (owned (r ~fd ())).file in info f.fdir f.fslot (Some f)
+      | Fs.Set ((-1, name, _), c) -> Option.iter (fun (d, slot) -> set d slot c) (entry_of name)
+      | Fs.Set ((fd, _, _), c) -> 
+        let d = owned (r ~fd ()) in
+        Fsguard.may_set caller ~service:service_name ~writable:d.writable;
+        set d.file.fdir d.file.fslot c
+      | Fs.Link _ | Fs.Symlink _ | Fs.Readlink _ -> raise (Status invalid)
       | Fs.Lend fd ->
         let f = owned (r ~fd ()) in
         let client = Fsguard.pager () in

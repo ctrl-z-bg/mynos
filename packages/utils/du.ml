@@ -14,14 +14,14 @@ let main () =
       else string_of_int ((n + 1023) / 1024) in
     Printf.printf "%-7s %s\n" s path in
   let rec walk top path =
-    if is_dir path then begin
+    if (if top then is_dir path else own_dir path) then begin
       let total = List.fold_left (fun acc c ->
           acc + walk false (if path = "/" then "/" ^ c else Filename.concat path c))
           0 (children path) in
       if top || not (flag set 's') then show total path;
       total
     end else begin
-      let n = size path in
+      let n = if not top && is_link path then 0 else size path in
       let n = if flag set 'b' then n else (n + 1023) / 1024 * 1024 in
       if top then show n path;
       n

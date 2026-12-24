@@ -180,7 +180,7 @@ connection: close
 server: cloudflare
 ...
 mynos:/home/user$ ls -l /tmp
-     577  ex.html
+-rw-r--r--  1     577 2026-12-24 09:32  ex.html
 ```
 
 Header names are shown in lower case. The body is decoded from

@@ -65,7 +65,7 @@ with open(top + ".list", "w") as out:
         for x in dirs + files:
             path = os.path.join(d, x)
             rel = os.path.relpath(path, top)
-            if os.path.islink(path): lines.append("L " + rel)
+            if os.path.islink(path): lines.append("L %s -> %s" % (rel, os.readlink(path)))
             elif os.path.isdir(path): lines.append("D " + rel)
             else:
                 size = os.path.getsize(path)

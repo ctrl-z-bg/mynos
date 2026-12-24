@@ -211,4 +211,6 @@ tests/dyn/dyn
 tests/dyn/plain
 tests/dyn/ocamlrun
 *.so
+/tests/ext2/links
+/tests/ext2/utils.d
 tests/usb/usbdev

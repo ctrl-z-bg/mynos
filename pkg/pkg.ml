@@ -82,7 +82,9 @@ let remove_file f =
   go 10
 
 let rec rm_rf p =
-  if Sys.is_directory p then begin
+  (* (a symbolic link: it goes, what it leads to stays) *)
+  let link = match (Unix.lstat p).Unix.st_kind with k -> k = Unix.S_LNK | exception Unix.Unix_error _ -> false in
+  if not link && Sys.is_directory p then begin
     Array.iter (fun n -> rm_rf (Filename.concat p n)) (Sys.readdir p);
     Sys.rmdir p
   end else remove_file p

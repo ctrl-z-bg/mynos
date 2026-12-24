@@ -14,11 +14,11 @@ trap 'rm -rf "$tmp"' EXIT
 port=$((27000 + $$ % 1000))             # (runs side by side: each its own)
 cp tests/emu/emu.img "$tmp/a.img"; cp tests/emu/emu.img "$tmp/b.img"
 : > "$tmp/loga"; : > "$tmp/logb"
-DISK=$tmp/a.img MEM=256 NET=1 NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:$port-:7174" tools/run-qemu.sh "$ocamlrun" \
+DISK=$tmp/a.img MEM=512 NET=1 NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:$port-:7174" tools/run-qemu.sh "$ocamlrun" \
     services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
     -- -display none -serial null -serial "file:$tmp/loga" -monitor "unix:$tmp/mona,server,nowait" &
 qa=$!
-DISK=$tmp/b.img MEM=256 NET=1 tools/run-qemu.sh "$ocamlrun" \
+DISK=$tmp/b.img MEM=512 NET=1 tools/run-qemu.sh "$ocamlrun" \
     services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
     -- -display none -serial null -serial "file:$tmp/logb" -monitor "unix:$tmp/monb,server,nowait" &
 qb=$!

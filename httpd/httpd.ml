@@ -83,7 +83,7 @@ let listing ~upload path dir =
               |> List.filter (fun n -> not (private_name n)) |> Array.of_list in
   Array.sort compare names;
   let link n =
-    let d = Sys.is_directory (Filename.concat dir n) in
+    let d = try Sys.is_directory (Filename.concat dir n) with Sys_error _ -> false in    (* (a link to nothing) *)
     Printf.sprintf "<li><a href=\"%s%s\">%s%s</a></li>\n"
       (html_escape n) (if d then "/" else "") (html_escape n) (if d then "/" else "") in
   Printf.sprintf
@@ -165,7 +165,13 @@ let resolve target =
   let parts = List.filter (fun p -> p <> "" && p <> ".") (String.split_on_char '/' path) in
   if List.mem ".." parts then Error (text "403 Forbidden" "forbidden")
   else if List.exists private_name parts then Error (text "404 Not Found" "not found")
-  else Ok (path, List.fold_left Filename.concat root parts)
+  else begin
+    (* a symbolic link in the folder served is not followed: who puts one
+       there does not publish the place it leads to (doc/decisions/ext2.md) *)
+    let link p = match (Unix.lstat p).Unix.st_kind with k -> k = Unix.S_LNK | exception Unix.Unix_error _ -> false in
+    let file, out = List.fold_left (fun (at, out) n -> let p = Filename.concat at n in p, out || link p) (root, false) parts in
+    if out then Error (text "404 Not Found" "not found") else Ok (path, file)
+  end
 
 let rec mkdirs d =
   if not (Sys.file_exists d) then begin

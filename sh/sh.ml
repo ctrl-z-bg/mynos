@@ -357,22 +357,39 @@ let ls ?(colour = false) out args =
   let all = List.exists (fun o -> String.contains o 'a') opts in
   let paths = if paths = [] then [ "." ] else paths in
   let status = ref 0 in
+  let lstat p = try Some (Unix.lstat p) with Unix.Unix_error _ -> None in
   let show dir f =
     let p = if dir = "" then f else Filename.concat dir f in
-    let d = Sys.is_directory p in
+    let st = lstat p in
+    let kind = match st with Some s -> s.Unix.st_kind | None -> Unix.S_REG in
+    let d = kind = Unix.S_DIR in
     let name = f ^ (if d then "/" else "") in
     let name =
       if not colour then name
+      else if kind = Unix.S_LNK then "\027[1;36m" ^ name ^ "\027[0m"
       else if d then "\027[1;34m" ^ name ^ "\027[0m"
       else if (Filename.check_suffix f ".byte" || Filename.check_suffix f ".opt"
                || not (String.contains f '.')) && is_command p
       then "\027[1;32m" ^ name ^ "\027[0m"
       else name in
-    if long then Printf.fprintf out "%8s  %s\n" (if d then "dir" else human (size p)) name
+    if long then begin
+      match st with
+      | None -> Printf.fprintf out "?%27s  %s\n" "" name
+      | Some s ->
+        let bits = String.init 9 (fun i -> if s.Unix.st_perm land (0o400 lsr i) <> 0 then "rwxrwxrwx".[i] else '-') in
+        let date =
+          if s.Unix.st_mtime <= 0. then "-"        (* (a service that keeps none) *)
+          else let t = Unix.gmtime s.Unix.st_mtime in
+            Printf.sprintf "%04d-%02d-%02d %02d:%02d" (t.Unix.tm_year + 1900) (t.Unix.tm_mon + 1) t.Unix.tm_mday t.Unix.tm_hour t.Unix.tm_min in
+        let kind_letter = match kind with Unix.S_DIR -> 'd' | Unix.S_LNK -> 'l' | Unix.S_FIFO -> 'p' | Unix.S_CHR -> 'c' | _ -> '-' in
+        Printf.fprintf out "%c%s %2d %7s %16s  %s%s\n" kind_letter bits s.Unix.st_nlink
+          (if d then "dir" else human s.Unix.st_size) date name
+          (if kind = Unix.S_LNK then " -> " ^ (try Unix.readlink p with Unix.Unix_error _ -> "?") else "")
+    end
     else Printf.fprintf out "%s\n" name in
   List.iter (fun p ->
-      if not (Sys.file_exists p) then (error "ls: %s: no such file" p; status := 1)
-      else if Sys.is_directory p then begin
+      if lstat p = None && not (Sys.file_exists p) then (error "ls: %s: no such file" p; status := 1)
+      else if (try Sys.is_directory p with Sys_error _ -> false) then begin
         if List.length paths > 1 then Printf.fprintf out "%s:\n" p;
         let names = Sys.readdir p in
         Array.sort compare names;
@@ -394,10 +411,53 @@ let copy src dst =
             if n > 0 then (output oc buf 0 n; go ()) in
           go ()))
 
+(* cp -r: a folder and what is in it. A symbolic link met inside is copied
+   as a link, not followed (doc/decisions/ext2.md) *)
+let rec copy_tree src dst =
+  let put = function
+    | Unix.S_LNK ->
+      (try Unix.symlink (Unix.readlink src) dst
+       with Unix.Unix_error (e, _, _) -> raise (Sys_error (Printf.sprintf "%s: a symbolic link: %s" src (Unix.error_message e))))
+    | Unix.S_DIR ->
+      if not (Sys.file_exists dst) then Sys.mkdir dst 0o755;
+      let names = Sys.readdir src in
+      Array.sort compare names;
+      Array.iter (fun n -> copy_tree (Filename.concat src n) (Filename.concat dst n)) names
+    | _ -> copy src dst in
+  match (Unix.lstat src).Unix.st_kind with
+  | kind -> put kind
+  | exception Unix.Unix_error (e, _, _) -> raise (Sys_error (src ^ ": " ^ Unix.error_message e))
+
+(* the folder's own place, its links followed: a copy into itself has no end *)
+let inside dst src =
+  let real p = try Unix.realpath p with Unix.Unix_error _ -> p in
+  let s = real src and d = real (if Sys.file_exists dst then dst else Filename.dirname dst) in
+  d = s || String.starts_with ~prefix:(if s = "/" then s else s ^ "/") d
+
+(* touch's -d: YYYY-MM-DD [HH:MM[:SS]], UTC, or @SECONDS *)
+let date_of text =
+  let whole y m d hh mm ss =
+    if m < 1 || m > 12 || d < 1 || d > 31 || hh > 23 || mm > 59 || ss > 60 then None
+    else begin
+      let y = if m <= 2 then y - 1 else y in
+      let era = y / 400 in
+      let yoe = y - era * 400 in
+      let doy = (153 * (if m > 2 then m - 3 else m + 9) + 2) / 5 + d - 1 in
+      let days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468 in
+      Some (float days *. 86400. +. float (hh * 3600 + mm * 60 + ss))
+    end in
+  let scan fmt f = try Some (Scanf.sscanf text fmt f) with Scanf.Scan_failure _ | Failure _ | End_of_file -> None in
+  let first l = List.fold_left (fun r f -> match r with Some _ -> r | None -> f ()) None l in
+  Option.join (first [
+      (fun () -> scan "@%f%!" (fun t -> Some t));
+      (fun () -> scan "%4d-%2d-%2d%_[ T]%2d:%2d:%2d%!" whole);
+      (fun () -> scan "%4d-%2d-%2d%_[ T]%2d:%2d%!" (fun y m d hh mm -> whole y m d hh mm 0));
+      (fun () -> scan "%4d-%2d-%2d%!" (fun y m d -> whole y m d 0 0 0)) ])
+
 let help out =
   output_string out
-    "MyNOS sh. Built in: cd pwd echo cat head tail [-n N] ls [-l] [-a] cp mv rm\n\
-     mkdir rmdir touch md5sum \
+    "MyNOS sh. Built in: cd pwd echo cat head tail [-n N] ls [-l] [-a] cp [-r] mv rm\n\
+     mkdir rmdir touch [-d DATE] md5sum \
      export unset env which source free nproc ps kill clear help exit version;\n\
      Ctrl-C ends the program running, Ctrl-Z stops it: fg goes on with it, bg\n\
      too, in the background, as PROGRAM & starts one ($! its pid); jobs: them;\n\
@@ -722,6 +782,15 @@ let rec builtin name args (io : Script.io) out =
      let colour = (match io.out with Script.Out -> true | _ -> false)
                   && Sys.getenv_opt "MYNOS_STDOUT" = None in
      ok := ls ~colour out args
+   | "cp", ("-r" | "-R" | "-a") :: rest ->
+     (match rest with
+      | [ s; d ] ->
+        (try
+           let d' = if Sys.file_exists d && Sys.is_directory d then Filename.concat d (Filename.basename s) else d in
+           if Sys.is_directory s && inside d' s then raise (Sys_error (s ^ ": into itself"));
+           copy_tree s d'
+         with Sys_error e -> fail "cp: %s" e)
+      | _ -> fail "usage: cp [-r] FROM TO")
    | "cp", [ s; d ] -> (try copy s d with Sys_error e -> fail "cp: %s" e)
    | "mv", [ s; d ] ->
      let d = if Sys.file_exists d && Sys.is_directory d
@@ -736,19 +805,29 @@ let rec builtin name args (io : Script.io) out =
        at 0 in
      (try Sys.rename s d
       with Sys_error e when cross e ->
-        (try copy s d; Sys.remove s with Sys_error e -> fail "mv: %s" e)
+        (try
+           (match Unix.readlink s with
+            | text -> (try Unix.symlink text d with Unix.Unix_error (e, _, _) -> raise (Sys_error (d ^ ": " ^ Unix.error_message e)))
+            | exception Unix.Unix_error _ -> copy s d);
+           Sys.remove s with Sys_error e -> fail "mv: %s" e)
          | Sys_error e -> fail "mv: %s" e)
    | "rm", _ -> each Sys.remove
    | "mkdir", _ ->
-     each (fun d ->
-         try Sys.mkdir d 0o755
-         with Sys_error _ when
-             (let a = if Filename.is_relative d then Filename.concat (Sys.getcwd ()) d else d in
-              String.starts_with ~prefix:"/tmp/" a) ->
-           raise (Sys_error (d ^ ": /tmp has no directories (one flat list of files)")))
+     each (fun d -> Sys.mkdir d 0o755)
    | "rmdir", _ -> each Sys.rmdir
    | "touch", _ ->
-     each (fun f -> close_out (open_out_gen [ Open_wronly; Open_creat; Open_append ] 0o644 f))
+     let date, each = match args with
+       | "-d" :: text :: (_ :: _ as files) ->
+         (match date_of text with
+          | Some t -> t, (fun f -> List.iter (fun p -> try f p with Sys_error e -> fail "touch: %s" e) files)
+          | None -> 0., (fun _ -> fail "touch: not a date: %s (YYYY-MM-DD HH:MM:SS, or @SECONDS)" text))
+       | _ -> 0., each in
+     each (fun f ->
+         if date <> 0. && not (Sys.file_exists f) then
+           close_out (open_out_gen [ Open_wronly; Open_creat; Open_append ] 0o644 f);
+         if Sys.file_exists f then
+           (try Unix.utimes f date date with Unix.Unix_error (e, _, _) -> raise (Sys_error (f ^ ": " ^ Unix.error_message e)))
+         else close_out (open_out_gen [ Open_wronly; Open_creat; Open_append ] 0o644 f))
    | "md5sum", _ :: _ ->
      (* each file's MD5, as Linux's md5sum prints it ("HASH  FILE"):
         a copy checked against its original, on another machine too

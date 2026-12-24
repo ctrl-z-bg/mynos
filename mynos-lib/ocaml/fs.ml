@@ -1,5 +1,14 @@
 (* fs/1, the protocol of the file services: see fs.mli. *)
 
+type info = {
+  mode : int; uid : int; gid : int;
+  size : float; links : int; ino : int;
+  atime : float; mtime : float; ctime : float;
+}
+
+type change = { to_mode : int; to_uid : int; to_gid : int; to_atime : float; to_mtime : float }
+let no_change = { to_mode = -1; to_uid = -1; to_gid = -1; to_atime = -1.; to_mtime = -1. }
+
 type _ request =
   | Open : string * int -> int request
   | Close : int -> unit request
@@ -20,6 +29,12 @@ type _ request =
   | Identity : int -> (int * int) request
   | Lend : int -> int request
   | Lent : int * bool -> (int * bool) request
+  | Stat : string * bool -> info request
+  | Fstat : int -> info request
+  | Set : (int * string * bool) * change -> unit request
+  | Link : string * string -> unit request
+  | Symlink : string * string -> unit request
+  | Readlink : string -> string request
 
 let o_write = 1 and o_creat = 2 and o_trunc = 4 and o_append = 8
 and o_excl = 16 and o_pipe = 32 and o_mkpipe = 64 and o_look = 128
@@ -32,15 +47,17 @@ let io_max = 16384
 let ok = 0 and not_found = 1 and too_many = 2 and denied = 3 and not_open = 4
 and invalid = 5 and read_only = 6 and no_space = 7 and is_dir = 8
 and not_empty = 9 and exists = 10 and not_dir = 11 and broken_pipe = 12 and mapped = 13
+and link = 14
 
 let error_names = [| "ok"; "not_found"; "too_many"; "denied"; "not_open"; "invalid";
                      "read_only"; "no_space"; "is_dir"; "not_empty"; "exists"; "not_dir";
-                     "broken_pipe"; "mapped" |]
+                     "broken_pipe"; "mapped"; "link" |]
 
 let error_name code =
   if code >= 0 && code < Array.length error_names then error_names.(code) else "invalid"
 
 let fail code = failwith (error_name code)
+let fail_link walked text = failwith (Printf.sprintf "link: %d %s" walked text)
 
 let error_of message =
   let word = match String.index_opt message ':' with
@@ -62,6 +79,21 @@ let take_args = Wire.(pair fd (field "pid" int))
 let identity = Wire.(pair (field "file" int) (field "version" int))
 let lent_args = Wire.(pair fd (field "hold" bool))
 let lent = Wire.(pair (field "pid" int) (field "writable" bool))
+let info =
+  Wire.(conv (fun i -> ((i.mode, i.uid, i.gid), (i.size, i.links, i.ino), (i.atime, i.mtime, i.ctime)))
+          (fun ((mode, uid, gid), (size, links, ino), (atime, mtime, ctime)) ->
+             { mode; uid; gid; size; links; ino; atime; mtime; ctime })
+          (triple (triple (field "mode" int) (field "uid" int) (field "gid" int))
+             (triple (field "size" float) (field "links" int) (field "inode" int))
+             (triple (field "atime" float) (field "mtime" float) (field "ctime" float))))
+let stat_args = Wire.(pair path (field "follow" bool))
+let set_args =
+  Wire.(pair (triple fd path (field "follow" bool))
+          (conv (fun c -> ((c.to_mode, c.to_uid, c.to_gid), (c.to_atime, c.to_mtime)))
+             (fun ((to_mode, to_uid, to_gid), (to_atime, to_mtime)) -> { to_mode; to_uid; to_gid; to_atime; to_mtime })
+             (pair (triple (field "mode" int) (field "uid" int) (field "gid" int))
+                (pair (field "atime" float) (field "mtime" float)))))
+let symlink_args = Wire.(pair (field "text" string) path)
 let lock_bytes = Wire.(field "bytes" (pair (field "first" float) (field "last" float)))
 let lock_args = Wire.(triple fd (field "how" int) lock_bytes)
 let lock_reply = Wire.(triple (field "pid" int) (field "how" int) lock_bytes)
@@ -123,7 +155,19 @@ module Protocol = struct
         "The pager's: who lent it this descriptor (0: nobody, it opened it), and whether \
          it may write. With hold, while it is open the file is mapped by who shares it: \
          who opened it with flag 256 gets the error mapped from a read, a write or a \
-         truncation, and asks the pager for it." lent_args lent ]
+         truncation, and asks the pager for it." lent_args lent;
+      request ~safe:true 19 "stat"
+        "What a file or folder is: its mode (the kind too, as Unix's st_mode), owner, \
+         size, names, inode, and its dates in seconds since 1970. follow: if it is a \
+         symbolic link, the error link, as any on the way of a path: link: N TEXT, the \
+         first N bytes of the path are a link that says TEXT." stat_args info;
+      request ~safe:true 20 "fstat" "The same of an open file." fd info;
+      request 21 "set"
+        "Change the mode, the owner, the dates of an open file, or, with fd -1, of a \
+         path. -1: as it is; a date -2: now." set_args Wire.unit;
+      request 22 "link" "Give a file another name, in the same service." rename_args Wire.unit;
+      request 23 "symlink" "Make a symbolic link that says text." symlink_args Wire.unit;
+      request ~safe:true 24 "readlink" "What a symbolic link says." path Wire.string ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -150,6 +194,12 @@ module Protocol = struct
     | Identity d -> case 16; Wire.write w fd d
     | Lend d -> case 17; Wire.write w fd d
     | Lent (d, h) -> case 18; Wire.write w lent_args (d, h)
+    | Stat (p, f) -> case 19; Wire.write w stat_args (p, f)
+    | Fstat d -> case 20; Wire.write w fd d
+    | Set (f, c) -> case 21; Wire.write w set_args (f, c)
+    | Link (a, b) -> case 22; Wire.write w rename_args (a, b)
+    | Symlink (t, p) -> case 23; Wire.write w symlink_args (t, p)
+    | Readlink p -> case 24; Wire.write w path p
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -172,6 +222,12 @@ module Protocol = struct
     | 16 -> Request (Identity (Wire.read r fd))
     | 17 -> Request (Lend (Wire.read r fd))
     | 18 -> let d, h = Wire.read r lent_args in Request (Lent (d, h))
+    | 19 -> let p, f = Wire.read r stat_args in Request (Stat (p, f))
+    | 20 -> Request (Fstat (Wire.read r fd))
+    | 21 -> let f, c = Wire.read r set_args in Request (Set (f, c))
+    | 22 -> let a, b = Wire.read r rename_args in Request (Link (a, b))
+    | 23 -> let t, p = Wire.read r symlink_args in Request (Symlink (t, p))
+    | 24 -> Request (Readlink (Wire.read r path))
     | n -> raise (Wire.Error (Printf.sprintf "fs: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -194,6 +250,12 @@ module Protocol = struct
     | Identity _ -> identity
     | Lend _ -> Wire.int
     | Lent _ -> lent
+    | Stat _ -> info
+    | Fstat _ -> info
+    | Set _ -> Wire.unit
+    | Link _ -> Wire.unit
+    | Symlink _ -> Wire.unit
+    | Readlink _ -> Wire.string
 end
 
 module I = Ipc.Make (Protocol)

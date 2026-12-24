@@ -17,11 +17,12 @@ let main () =
     (try ignore (Str.search_forward re l 0); true with Not_found -> false)
     <> flag set 'v' in
   (* -r: the files under the directories *)
-  let rec expand f =
-    if flag set 'r' && is_dir f then
-      List.concat_map (fun c -> expand (Filename.concat f c)) (children f)
+  let rec expand ~top f =
+    if not top && is_link f then []        (* (one met inside: not followed) *)
+    else if flag set 'r' && is_dir f then
+      List.concat_map (fun c -> expand ~top:false (Filename.concat f c)) (children f)
     else [ f ] in
-  let files = List.concat_map expand files in
+  let files = List.concat_map (expand ~top:true) files in
   let label = (List.length files > 1 || flag set 'r') && not (flag set 'h') in
   let found = ref false in
   each_input files (fun file ic ->

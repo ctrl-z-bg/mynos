@@ -51,6 +51,7 @@
 #   tests/vlayer/vlayer              a video layer's path (display/1, mynos-lm9z.11)
 #   tests/sound/ringtest             a stream through a ring shared with soundd
 #   tests/camera/testcam             a test camera (camera/1), a package's service
+#   tests/camera/camwatch            the camera shown through mediad a while (its logs count)
 #   tests/usb/usbdev                 a device of a script (fakedev.py), borrowed (usb/1)
 #   tests/stress/stress, ramdisk.dsk kernel stress test
 #   tests/pkgnative/pkghello         the native package of pkg's tests
@@ -121,7 +122,7 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma caps.cmo display_buffers.cmo -o hwround.byte hwround.ml)
 (cd tests/clipboard && cp ../../services/clipboard/store.ml ../../gui/fileops.ml . &&
    ocamlc -use-prims ../../mynos-runtime/primitives \
-   -I ../../mynos-lib/ocaml mynos.cma -o clipfiles.byte store.ml fileops.ml cliptest.ml &&
+   -I ../../mynos-lib/ocaml -I +unix -noautolink mynos.cma unix.cma -o clipfiles.byte store.ml fileops.ml cliptest.ml &&
    rm -f store.ml fileops.ml)
 (cd tests/vnc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o cliptest.byte cliptest.ml)

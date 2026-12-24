@@ -5255,3 +5255,28 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   decision. Lanes a, b, c, k on the three architectures (a and k again after
   two corrections: FAT's check of the old limit of 255 characters, and
   `createDisk`, static now, that the test container could not run for i386).
+- **2026-12-24** — Dates, permissions, second names, symbolic links
+  (mynos-8byl.3): fs/1's requests 19 to 24, in ext2fs and tmpfs, the dates in
+  fatfs too; libmynos follows links in the caller's own namespace, pagerd
+  checks where one leads; Files, `pkg`, `httpd`, sftp and the walkers do not go
+  through one. `ls -l` shows them, `cp -r` and `touch -d` are new in `sh`,
+  `stat`, `ln`, `chmod` in the package utils (1.7, not published).
+- **2026-12-24** — ext2's step 3 (dates, permissions, links) checked: lanes a,
+  b, c, k on the three architectures, 190, 190 and 183 checks, ext2's 27 on
+  each. One failure, i386's `rfbtest`: `vncd` killed out of memory in the
+  256 MB machine of that test, one run in four, before this work as well
+  (mynos issue filed).
+- **2026-12-24** — ext2's step 3 into `next` by the owner's decision, with
+  next's 80 commits of the day merged: the three builds, lanes a, b, k on the
+  three architectures (124, 123 and 126 checks, ext2's 27 on each). Lane b's
+  Ariadne ran out of memory on x86-64 since 26a9b070, on next as well: 160 MB
+  for that test, then lane b again on i386 and x86-64, clean. The
+  memory is that commit's new check's own (it keeps 60 tables of styles),
+  not the browser's: measured before and after, JOURNAL-next.
+- **2026-12-24** — next's whole suite on the three architectures, one at a
+  time, with ext2's steps 1 to 3 and Alessandro's hardware work of the days
+  before: 499 checks on i386, 501 on x86-64, 527 on AArch64, none failed. The
+  first round's 29 failures were an old `createDisk`, a race in tests/dyn and
+  two suites at once (JOURNAL-next). The whole-system boots of the tests have
+  512 MB in place of 256 (mynos-g4hl: vncd does not leak). MyNOX, a Unix
+  system as a second image, starts on branch `mynox` (mynos-7wqy).

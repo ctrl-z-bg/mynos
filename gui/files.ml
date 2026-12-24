@@ -124,6 +124,19 @@ let entries dir =
     | l -> List.map (fun (name, size) -> { Gui.name; is_dir = size < 0; size = max 0 size }) l
     | exception _ -> Gui.entries dir
 
+(* what a symbolic link says; asked once for each name shown, of the services
+   that have links *)
+let links : (string, string option) Hashtbl.t = Hashtbl.create 64
+let link_at dir (e : Gui.entry) =
+  if e.is_dir then None
+  else match (entry_of dir).service with
+    | "fatfs" | "memrofs" -> None
+    | _ ->
+      let path = Fileops.join dir e.name in
+      match Hashtbl.find_opt links path with
+      | Some l -> l
+      | None -> let l = Fileops.link path in Hashtbl.replace links path l; l
+
 let kind_name (e : Gui.entry) = if e.is_dir then "folder" else fst (Kinds.of_name e.name)
 
 let sorted st l =
@@ -156,6 +169,7 @@ let choose st names =
 
 (* the folder read again; what is gone is no longer chosen *)
 let refresh st =
+  Hashtbl.reset links;
   st.listing <- sorted st (entries st.dir);
   if st.found = None then begin
     let there = Names.of_list (List.map (fun (e : Gui.entry) -> e.name) st.listing) in
@@ -238,7 +252,8 @@ let view_picture st path =
 
 let open_entry st (e : Gui.entry) =
   let path = path_of st e.name in
-  if e.is_dir then go st path
+  (* (a link to a folder: opened, it is that folder) *)
+  if e.is_dir || (try Sys.is_directory path with Sys_error _ -> false) then go st path
   else match snd (Kinds.of_name e.name) with
     | Kinds.Run -> Gui.spawn path; st.message <- "started " ^ path
     | Recordings ->
@@ -558,7 +573,9 @@ let draw_entries ui st list_w list_h modifiers =
             Gfx.rect g (x + 7) (y + 5) 12 12 pale;
             if selected then Gfx.fill g (x + 10) (y + 8) 6 6 0xFFFFFF;
             ignore (Gfx.text ~max:((kind_x - x - 40) / 8) g (x + 31) (y + 3)
-                      (if e.is_dir then e.name ^ "/" else e.name) ink);
+                      (if e.is_dir then e.name ^ "/" else match link_at st.dir e with
+                         | Some text -> e.name ^ " \u{2192} " ^ text
+                         | None -> e.name) ink);
             ignore (Gfx.text ~max:15 g (kind_x + 8) (y + 3) (kind_name e) pale);
             if not e.is_dir then begin
               let s = Gui.size_text e.size in

@@ -289,12 +289,24 @@ let permit (caller : Ipc.caller) path mode =
     Fsguard.guard caller ~service (Fs.Open (name, if mode = Pager.Shared then Fs.o_write else 0))
   end
 
+(* opened by name: by us no link is followed (libmynos: ELOOP). Where one
+   leads is asked for as the path was, and opened as it is then: a link in a
+   confined program's folder does not take it out of there *)
+let of_file caller path mode =
+  let opened path = Cache.of_file path ~writable:(mode = Pager.Shared) ~shared:(mode <> Pager.Private) in
+  try
+    try opened path
+    with Unix.Unix_error (Unix.ELOOP, _, _) ->
+      let real = Unix.realpath path in
+      permit caller real mode;
+      opened real
+  with Unix.Unix_error (e, _, _) -> failwith (Unix.error_message e)
+
 let map caller path offset length mode =
   permit caller path mode;
   if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
   Mutex.protect lock (fun () ->
-      let o = try Cache.of_file path ~writable:(mode = Pager.Shared) ~shared:(mode <> Pager.Private)
-        with Unix.Unix_error (e, _, _) -> failwith (Unix.error_message e) in
+      let o = of_file caller path mode in
       let size = Cache.size o in
       let length = if length <= 0 then size - offset else min length (size - offset) in
       if length <= 0 then (Cache.leave o; failwith "nothing to map there");
@@ -307,8 +319,7 @@ let map_at caller (path, offset, length) (mode, exec, at) =
   if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
   if length <= 0 || at < 0 then failwith "nothing to map there";
   Mutex.protect lock (fun () ->
-      let o = try Cache.of_file path ~writable:(mode = Pager.Shared) ~shared:(mode <> Pager.Private)
-        with Unix.Unix_error (e, _, _) -> failwith (Unix.error_message e) in
+      let o = of_file caller path mode in
       match new_region ~exec ~at caller ((length + 4095) / 4096)
               (Kept { o; first = offset / 4096; mode }) with
       | page -> page
