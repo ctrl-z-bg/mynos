@@ -1992,6 +1992,13 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # a folder asked for from the fence, given on a yes (the guide
     # agent-fence.md, step 2)
     asked 3 y 'fence-[0-9]+' 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence.sh'
+    # an answer that is no person's (mynos-tvlq): from the fence, where the
+    # agent that asks may run approve too, refused; the question still waits
+    # for the person's, a no
+    tools/type-keys.py "$tmp/mon-ipc" '{ ns -p task PROJECT=/home/user/proj cat /etc/secrets/x; echo own-$?; } &\n'
+    ipcsays 30 'approvalsd: 4: .* asks: '
+    ck 'ns -p task PROJECT=/home/user/proj approve 4 y; echo self-$?'
+    tools/type-keys.py "$tmp/mon-ipc" 'approve 4 n\n'; ipcsays 30 '(^|[$] )own-1$'
     ck 'ns -p task PROJECT=/home/user/proj cat /home/user/proj/in.txt; echo prj-$?'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/secrets/x'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/../../../etc/secrets/x'
@@ -2033,7 +2040,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     done
     # a fence and the imported disk (mynos-ma7e): a folder of it bound on
     # a yes, then fs/1 to the proxy directly: that folder only
-    asked 4 y fencenet-done 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence-net.sh'
+    asked 5 y fencenet-done 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence-net.sh'
     # every typed service a folder (svcfs, mynos-ewyy.6): mountd's; and a
     # path's resolution in a recording (mynos-ewyy.8)
     tools/type-keys.py "$tmp/mon-ipc" 'ls /svc/mount > /tmp/svc.txt; n=0; while read l; do n=$((n + 1)); done < /tmp/svc.txt; echo svc-entries-$n; cat /svc/mount/schema.json; ls -l /svc/mount; [ -d /svc/svcfs ] || echo svc-self-$((6 * 7)); echo svc-done\n'
@@ -2049,7 +2056,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-ipc" >/dev/null || true
     wait $qemu || true
     tr -d '\r' < "$tmp/logipc" | grep -ao 'ipctest: .*' >> "$part"
-    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
+    tr -d '\r' < "$tmp/logipc" | grep -aoE 'sshfs: .*|sftp-42|unmounted-42|sec-[0-9]+|approvalsd: 4: an answer refused.*|self-[0-9]+$|own-[0-9]+|prj-[0-9]+|fsdirect: .*|fsmap: .*|hello, ipc!|net-ls-[0-9]+|s3cret-42|fence-[0-9]+|Long names work.|svc-entries-[0-9]+|svc-self-42| +0  list|"mount/1"|resolve /net/self[^ ]* [^ ]*' >> "$part"
     # (when it did not finish: the console's last lines, to see why)
     grep -aq 'ipctest: done' "$tmp/logipc" ||
         tr -d '\r' < "$tmp/logipc" | grep -av "$(printf '\033')\\[K" | tail -30 | sed 's/^/ipc-log: /' >> "$part"
@@ -3885,6 +3892,9 @@ PY
     expect "sec-0"
     expect "sec-1"                                     # then no
     expect "fence-0"                                   # a folder bound on a yes (agent-fence.md)
+    expect "approvalsd: 4: an answer refused, from approve, started by "   # only a person's (mynos-tvlq)
+    expect "self-1"
+    expect "own-1"                                     # the person's no, after it
     expect "Long names work."
     expect "fsdirect: home/user/docs/A long file name.txt: ok"   # the proxy: that folder (mynos-ma7e)
     expect "fsdirect: etc/ipc/hello.txt: denied"                 # and nothing else of it

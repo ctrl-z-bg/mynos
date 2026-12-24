@@ -334,9 +334,8 @@ time**.
   the configuration and the settings go through `configure` and `setting`,
   since the endpoints are usbd's.
 - **Not lent:** hubs, the keyboard and mouse usbd reads itself.
-- What this does not protect from: a program that answers its own
-  question (`approvals/1` takes an answer from any program). It stops
-  mistakes and surprises, as the agents' questions do, not an enemy.
+- The borrower cannot say yes to itself: approvalsd takes a person's
+  answer only (mynos-tvlq; agents.md, who may answer).
 
 ## Order of work, and how each step is tested
 

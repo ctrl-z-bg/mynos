@@ -3460,3 +3460,19 @@ it at each build (a shift by 32 in 32 bits).
 
 **Lesson.** A count of errors falls also when less is done. Beside "how many
 went wrong", ask how many there were, and how many there should have been.
+
+## 2026-12-24 — A program that said yes to itself
+
+**What was wrong.** approvalsd asks a person before an agent changes things,
+or before a program takes a USB device. It took the answer from whoever
+called: the asker could run `approve 1 y`.
+
+**What to look at.** Not the program that answers, which is the same `approve`
+in both cases, but who started it. The kernel knows the line of processes up
+to init: a person's shell has only shells, a terminal and the session above
+it; an agent's has the agent. "Never the asker" was not enough: for a USB
+device the asker is usbd, and the program that gains is another.
+
+**Lesson.** A confirmation is worth what the check of who confirms is worth.
+And look at the ways in beside the door: any program can still type in a
+window through display/1 (mynos-ljp7).
