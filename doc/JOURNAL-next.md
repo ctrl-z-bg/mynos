@@ -3913,7 +3913,7 @@ in 27 files of the system. `Save.file` for what a person would miss (the
 editor, the text window, Settings, what starts at boot, sh's history): the new
 file is written beside and takes the old one's place only when it is whole. Links,
 files of two names and `/etc/secrets` are written in their place, as before.
-**Left.** The packages (paint, studio, basic, nettools...) and Ariadne: 45
+**Left.** The packages (paint, studio, basic, nettools...) and Ariadne: 54
 uses, to change with their next versions.
 **Check.** Lane k, `save` and `savefat`: a disk filled to the last sector, the
 old file still there, the new one not; `/tmp` too. The test also shows that
