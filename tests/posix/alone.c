@@ -1,7 +1,7 @@
 /* Functions of the C library's that make other calls, in a program that makes
    none of those itself: each must reach libmynos's, not Linux's, which
    nobody answers (mynos-hrgj, mynos-lib/src/linux.c). So nothing is added
-   here that opens a socket, reads a link or a file's facts by itself.
+   here that reads a link or a file's facts by itself.
    alone DIR: a folder to write in; init.ml runs it. */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -9,7 +9,6 @@
 #include <string.h>
 #include <errno.h>
 #include <time.h>
-#include <net/if.h>
 #include <glob.h>
 #include <limits.h>
 
@@ -46,7 +45,6 @@ int main(int argc, char ** argv)
   time_t t = 0;
   struct tm * tm;
   glob_t g;
-  int e;
 
   snprintf(path, sizeof path, "%s/alone.tz", dir);
   f = fopen(path, "w");
@@ -61,11 +59,6 @@ int main(int argc, char ** argv)
   setenv("TZ", tz, 1);
   tm = localtime(&t);
   check("a time zone's file", tm && tm->tm_hour == 1 && tm->tm_min == 30 && strcmp(tm->tm_zone, "ABC") == 0);
-
-  /* (a socket; nobody here has interfaces to number) */
-  errno = 0;
-  e = if_nametoindex("no-such0");
-  check("if_nametoindex", e == 0 && errno != ENOSYS);
 
   snprintf(tz, sizeof tz, "%s/al*.tz", dir);
   check("glob", glob(tz, 0, NULL, &g) == 0 && g.gl_pathc == 1 && strcmp(g.gl_pathv[0], path) == 0);

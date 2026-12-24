@@ -34,7 +34,6 @@
 #include <sys/resource.h>
 #include <sys/sysinfo.h>
 #include <sys/mman.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <elf.h>
@@ -52,15 +51,17 @@
    hierarchy without /disk, and libmynos's mount table, mynos-ewyy.10) */
 const char __mynos_linux_calls[] = "MyNOS native generation 2.1";
 
-/* Calls that functions of musl's make for the program: getpwnam and syslog a
-   socket, realpath a readlink, wordexp an execve. libmynos has been searched
-   by the time the linker meets them in the C library, and a program that
-   names none of them itself got musl's own, Linux's calls that nobody
-   answers. Named here, the objects that have them are taken with this one;
-   what a program does not reach is left out again (--gc-sections: nothing
-   names this table). mynos-hrgj */
+/* Calls that functions of musl's make for the program: realpath a readlink,
+   wordexp an execve. libmynos has been searched by the time the linker meets
+   them in the C library, and a program that names none of them itself got
+   musl's own, Linux's calls that nobody answers. Named here, the objects
+   that have them are taken with this one; what a program does not reach is
+   left out again (--gc-sections: nothing names this table). Not socket: its
+   object has a constructor, which nothing leaves out, 21 KB in each program;
+   syslog, getpwnam and if_nametoindex find nobody here either way
+   (mynos-hrgj) */
 static const void * const for_the_c_library[] __attribute__((used)) = {
-  (const void *)socket, (const void *)readlink, (const void *)execve,
+  (const void *)readlink, (const void *)execve,
 };
 
 /* ---- a file in memory, for musl: time zones, locales, catalogs ---- */
