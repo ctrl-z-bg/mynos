@@ -387,6 +387,72 @@ let value_text (q : Fx.param) v =
   else if q.Fx.unit_ = "" && q.Fx.hi <= 2. then Printf.sprintf "%.2f" v
   else Printf.sprintf "%.1f %s" v q.Fx.unit_
 
+let band_colours = [| 0xE8665E; 0xE8A23A; 0xD9CF45; 0x5CC27A; 0x58A9E8; 0xB57BE8 |]
+
+let disc g cx cy rad c =
+  for dy = - rad to rad do
+    let hw = int_of_float (sqrt (float (rad * rad - dy * dy))) in
+    Gfx.fill g (cx - hw) (cy + dy) (2 * hw + 1) 1 c
+  done
+
+(* a knob (an encoder): a setting on a 270-degree arc, from its centre
+   when it goes both ways (a gain); dragged up or down (200 pixels its
+   range, Shift ten times finer), the wheel, a double click its default *)
+let knob_drag : (int * int * int * float) option ref = ref None    (* x, y, the press, where it began *)
+
+let knob (ui : Gui.ui) cx cy rad ?(colour = c_play) (q : Fx.param) v =
+  let g = ui.Gui.g in
+  let to_u v = Float.max 0. (Float.min 1. (if q.Fx.log then log (v /. q.Fx.lo) /. log (q.Fx.hi /. q.Fx.lo) else (v -. q.Fx.lo) /. (q.Fx.hi -. q.Fx.lo))) in
+  let of_u u = let u = Float.max 0. (Float.min 1. u) in if q.Fx.log then q.Fx.lo *. ((q.Fx.hi /. q.Fx.lo) ** u) else q.Fx.lo +. u *. (q.Fx.hi -. q.Fx.lo) in
+  let u = to_u v in
+  let ang u = Float.pi *. (1.25 -. 1.5 *. u) in                  (* 225 degrees (lowest) to -45 (highest) *)
+  let pt a rr = (cx + int_of_float (Float.round (rr *. cos a)), cy - int_of_float (Float.round (rr *. sin a))) in
+  disc g cx cy rad 0x14171B;
+  let arc u0 u1 c =
+    let steps = max 2 (int_of_float (Float.abs (u1 -. u0) *. 40.)) in
+    for k = 0 to steps - 1 do
+      let a0 = ang (u0 +. (u1 -. u0) *. float k /. float steps) and a1 = ang (u0 +. (u1 -. u0) *. float (k + 1) /. float steps) in
+      List.iter (fun rr ->
+          let x0, y0 = pt a0 rr and x1, y1 = pt a1 rr in Gfx.line g x0 y0 x1 y1 c)
+        [ float rad -. 1.; float rad -. 2.; float rad -. 3. ]
+    done in
+  arc 0. 1. 0x3A424C;
+  let bipolar = (not q.Fx.log) && q.Fx.lo < 0. && q.Fx.hi > 0. in
+  let u0 = if bipolar then to_u 0. else 0. in
+  if Float.abs (u -. u0) > 0.002 then arc (Float.min u0 u) (Float.max u0 u) colour;
+  let px, py = pt (ang u) (float rad -. 5.) in
+  Gfx.line g cx cy px py c_text;
+  Gfx.line g (cx + 1) cy (px + 1) py c_text;
+  let hov = Gui.hovered ui (cx - rad) (cy - rad) (2 * rad) (2 * rad) in
+  let (bx, by) = ui.press in
+  let pressed_here = abs (bx - cx) <= rad && abs (by - cy) <= rad in
+  if hov && ui.clicked && ui.clicks >= 2 then q.Fx.def
+  else if ui.buttons land 1 <> 0 && pressed_here then begin
+    let start = match !knob_drag with
+      | Some (kx, ky, pr, u0) when kx = cx && ky = cy && pr = ui.presses -> u0
+      | _ -> knob_drag := Some (cx, cy, ui.presses, u); u in
+    let shift, _ = Gui.modifiers ui in
+    let k = if shift then 2000. else 200. in
+    let u' = start +. float (by - ui.my) /. k in
+    if Float.abs (u' -. u) > 1e-9 then of_u u' else v
+  end
+  else if hov && ui.wheel <> 0 then begin
+    let u' = u -. float ui.wheel *. 0.02 in
+    ui.wheel <- 0;
+    of_u u'
+  end
+  else v
+
+(* a setting's value, short (under a knob) *)
+let knob_text (q : Fx.param) v =
+  if q.Fx.unit_ = "Hz" then (if v >= 1000. then Printf.sprintf "%.1fk" (v /. 1000.) else Printf.sprintf "%.0f Hz" v)
+  else if q.Fx.unit_ = "dB" then Printf.sprintf "%+.1f dB" v
+  else if q.Fx.unit_ = "ms" then (if v >= 100. then Printf.sprintf "%.0f ms" v else Printf.sprintf "%.1f ms" v)
+  else if q.Fx.unit_ = "" && q.Fx.hi <= 2. then Printf.sprintf "%.2f" v
+  else Printf.sprintf "%.1f%s" v q.Fx.unit_
+
+let centred g cx y ?(c = c_text) s = text ~c g (cx - Gfx.cells s * Gfx.char_w / 2) y s
+
 let draw_sends_panel ui st x0 x1 =
   match st.sends_for with
   | None -> ()
@@ -418,14 +484,6 @@ let draw_sends_panel ui st x0 x1 =
             if button ~on:pre ui (x1 - 70) (yy - 2) 60 20 (if pre then "Pre" else "Post") && lvl > 0. then
               edit st (fun p -> set_send ~pre:(not pre) p tid b.tid lvl))
           buses
-
-let band_colours = [| 0xE8665E; 0xE8A23A; 0xD9CF45; 0x5CC27A; 0x58A9E8; 0xB57BE8 |]
-
-let disc g cx cy rad c =
-  for dy = - rad to rad do
-    let hw = int_of_float (sqrt (float (rad * rad - dy * dy))) in
-    Gfx.fill g (cx - hw) (cy + dy) (2 * hw + 1) 1 c
-  done
 
 let draw_fx_panel ui st x0 x1 =
   (* the analyser listens to the EQ shown *)
@@ -464,7 +522,7 @@ let draw_fx_panel ui st x0 x1 =
         let rate = float p.rate in
         if button ~on:st.rta_on ui (x1 - 300) (y + 4) 56 20 "RTA" then st.rta_on <- not st.rta_on;
         (* the graph: 20 Hz to 20 kHz across, -18 to +18 dB up; the bands' rows at its right *)
-        let rw = 476 in
+        let rw = 6 * 70 + 6 in
         let gx = x0 + 10 and gy = y + 30 and gw = max 280 (w - 30 - rw) and gh = h - 36 in
         let fmin = 20. and fmax = 20000. in
         let x_of_f f = gx + int_of_float (Float.log (f /. fmin) /. Float.log (fmax /. fmin) *. float (gw - 1)) in
@@ -640,38 +698,41 @@ let draw_fx_panel ui st x0 x1 =
           | None -> "drag a dot; wheel: Q; double click: a band; right button: off" in
         text ~c:(match hovered with Some b -> band_colours.(b) | None -> c_dim) g (gx + gw - 8 - Gfx.cells info * Gfx.char_w) (gy + 4) info;
         (* the rows: a band each, its number (chosen), type (a click: the next), frequency, gain, Q *)
-        let bx = gx + gw + 10 in
-        let sw = max 40 ((x1 - bx - 128) / 3 - 62) in
+        (* a band a column: its number (a click chooses it), its type (a
+           click: the next), then knobs: frequency, gain, Q *)
+        let bx = gx + gw + 8 in
+        let short = [| "off"; "lo shelf"; "peak"; "hi shelf"; "hi pass"; "lo pass" |] in
         for b = 0 to Fx.eq_bands - 1 do
-          let yy = y + 32 + b * ((h - 40) / Fx.eq_bands) in
+          let cx0 = bx + b * 70 in
+          let cx = cx0 + 34 in
           let t = int_of_float e.values.(4 * b) in
-          if b = st.eq_band then Gfx.fill g (bx - 4) (yy - 3) (x1 - bx) 24 0x2E343C;
-          Gfx.fill g bx yy 18 18 (if t > 0 then band_colours.(b) else c_line);
-          text ~bold:true ~c:0x101010 g (bx + 5) (yy + 1) (string_of_int (b + 1));
-          if ui.clicked && Gui.hovered ui bx yy 18 18 then st.eq_band <- b;
-          if button ~on:(t > 0) ui (bx + 22) yy 84 18 Fx.eq_band_types.(t) then (set (4 * b) (float ((t + 1) mod 6)); st.eq_band <- b);
+          if b = st.eq_band then Gfx.fill g cx0 (y + 26) 68 (h - 28) 0x2E343C;
+          Gfx.fill g (cx0 + 2) (y + 30) 64 14 (if t > 0 then band_colours.(b) else c_line);
+          centred g cx (y + 29) ~c:0x101010 (string_of_int (b + 1));
+          if ui.clicked && Gui.hovered ui (cx0 + 2) (y + 30) 64 14 then st.eq_band <- b;
+          if button ~on:(t > 0) ui (cx0 + 2) (y + 48) 64 18 short.(t) then (set (4 * b) (float ((t + 1) mod 6)); st.eq_band <- b);
           List.iteri (fun k off ->
               let i = 4 * b + off in
-              let sx = bx + 114 + k * (sw + 62) in
+              let ky = y + 92 + k * 64 in
               let v = e.values.(i) in
-              let v' = param_slider ui sx (yy + 4) sw params.(i) v in
+              let active = t > 0 && not (off = 2 && t >= 4) in
+              let v' = knob ui cx ky 18 ~colour:(if active then band_colours.(b) else c_dim) params.(i) v in
               if v' <> v then (set i v'; st.eq_band <- b);
-              text ~c:c_dim g (sx + sw + 4) (yy + 1) (value_text params.(i) v))
+              let label = if off = 3 then "Q " ^ knob_text params.(i) v else knob_text params.(i) v in
+              centred g cx (ky + 20) ~c:(if active then c_text else c_dim) label)
             [ 1; 2; 3 ]
         done
       end else begin
+        (* a knob a setting, in a row: its name over it, its value under it *)
         let n = Array.length params in
-        let cols = if n > 4 then 2 else 1 in
-        let cw = (w - 20) / cols in
+        let cw = min 96 ((w - 20) / max 1 n) in
         Array.iteri (fun i q ->
-            let col = i mod cols and row = i / cols in
-            let cx = x0 + 10 + col * cw and cy = y + 40 + row * 34 in
-            text ~c:c_dim g cx cy q.Fx.pname;
-            let sw = cw - 210 in
+            let cx = x0 + 10 + i * cw + cw / 2 and ky = y + 92 in
+            centred g cx (y + 40) ~c:c_dim q.Fx.pname;
             let v = e.values.(i) in
-            let v' = param_slider ui (cx + 96) (cy + 3) sw q v in
+            let v' = knob ui cx ky 24 q v in
             if v' <> v then set i v';
-            text g (cx + 104 + sw) cy (value_text q v))
+            centred g cx (ky + 28) (knob_text q v))
           params;
         (* a compressor's, a limiter's, a gate's gain reduction: a meter, 0 to 24 dB *)
         if e.kind = Fx.Compressor || e.kind = Fx.Limiter || e.kind = Fx.Gate then begin
