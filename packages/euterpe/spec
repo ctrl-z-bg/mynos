@@ -12,7 +12,7 @@ PRIMITIVES=tree
 # a gig's offsets pass 2^30: 64-bit OCaml only
 WORD_SIZE=64
 SRC=euterpe
-SOURCES='wav.ml fx.ml edit.ml mix.ml meter.ml peaks.ml flac.ml source.ml play.ml euterpe.ml'
+SOURCES='wav.ml fx.ml edit.ml mix.ml meter.ml peaks.ml flac.ml project.ml source.ml play.ml euterpe.ml'
 RUN=euterpe
 DOC=packages/euterpe/README.md
 EXTRA=packages/euterpe/splash.jpg:splash.jpg

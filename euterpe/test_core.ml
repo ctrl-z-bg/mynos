@@ -181,6 +181,34 @@ let () =
     let w16 = Wav.encode ~dither:(fun () -> 0.5) Wav.Pcm16 [| -1.; 0.5; 32767. /. 32768. |] 0 3 in
     check "16 bits: -1, 0.5, the largest" (w16 = "\000\128\000\064\255\127")
 
+(* ---- a project saved and read back: the same ---- *)
+let () =
+  let open Edit in
+  let p = empty 44100 in
+  let p, t1 = add_track ~name:"Lead \"vox\"" p in
+  let p, bus = add_bus p in
+  let p, c = add_clip p t1 ~source:3 ~src_start:100 ~len:5000 ~at:250 in
+  let p = set_gain p c 0.7123456789012345 in
+  let p = set_fades p c ~fade_in:44 ~fade_out:99 in
+  let p = set_pan (set_volume p t1 0.5) t1 (-0.25) in
+  let p, e = add_effect p (Some t1) Fx.Eq in
+  let p = set_param p e 2 4.5 in
+  let p, l = add_effect p None Fx.Limiter in
+  let p = toggle_bypass p l in
+  let p = set_send ~pre:true p t1 bus 0.3 in
+  let p, _ = add_region p ~name:"Song 1" 0 4000 in
+  let p, _ = add_marker p ~name:"drop" 1234 in
+  let p = toggle_mute p bus in
+  let sources = [ (3, "/home/user/my gig.wav") ] in
+  let text = Project.to_string ~master:0.8 p sources in
+  (match Project.of_string text with
+   | q, m, srcs ->
+     check "project: read back the same" (q = p);
+     check "project: the master's gain, the sources" (m = 0.8 && srcs = sources);
+     check "project: written again the same text" (Project.to_string ~master:m q srcs = text)
+   | exception Project.Bad e -> check ("project: read back (" ^ e ^ ")") false);
+  check "project: not one" (match Project.of_string "hello" with _ -> false | exception Project.Bad _ -> true)
+
 (* ---- Peaks ---- *)
 let () =
   let rate = 1000 in

@@ -5,6 +5,7 @@
      euterpe                 an empty project (File, Open audio)
      euterpe FILE ...        those files (WAV, FLAC; MP3, Ogg, Opus, AAC
                              through mediad), a track each
+     euterpe PROJECT.eut     a project saved before
      euterpe --demo          a made-up gig's waveform (no sound): the look
 
    Keys: Space plays and stops; Ctrl+Z undo, Ctrl+Y redo; Ctrl+X, Ctrl+C,
@@ -54,6 +55,7 @@ type source = {
   sframes : int;
   peaks : Peaks.t;
   read : int -> int -> float array * int;
+  spath : string;                    (* the file (a project names it) *)
 }
 
 (* ---- a mouse drag on the tracks: what it does, decided where it began ---- *)
@@ -95,6 +97,13 @@ type st = {
   mutable sel_fx : int option;                             (* the effect whose settings are shown *)
   mutable fx_menu_for : int option option;                 (* "+ FX" opened: for a track, or the master *)
   mutable sends_for : int option;                          (* the track whose sends are shown *)
+  mutable path : string option;                            (* the project's file *)
+  mutable saved : project;                                 (* as it was last saved (or opened) *)
+  mutable save_as : string option;                         (* the "save as" box: its name *)
+  mutable autosaved : project;
+  mutable autosave_at : float;
+  mutable reopening : (int * (Source.t, string) result) list;   (* a project's sources, opened by their numbers *)
+  mutable reopen_left : int;
 }
 
 (* the splash: Euterpe with her double flute, red-figure (the owner's
@@ -777,7 +786,7 @@ let demo_source ~rate ~secs =
     done
   done;
   let peaks = Peaks.of_fine ~channels:2 ~frames fine in
-  { sname = "gig-2026-11-28.wav"; schannels = 2; srate = rate; sframes = frames; peaks;
+  { sname = "gig-2026-11-28.wav"; schannels = 2; srate = rate; sframes = frames; peaks; spath = "";
     read = (fun _ n -> (Array.make (2 * n) 0., 2)) }
 
 let demo () =
@@ -796,7 +805,7 @@ let demo () =
 (* ---- sources opened ---- *)
 let of_source (s : Source.t) =
   { sname = s.Source.name; schannels = s.Source.info.Wav.channels; srate = s.Source.info.Wav.rate;
-    sframes = s.Source.info.Wav.frames; peaks = s.Source.peaks; read = Source.read s }
+    sframes = s.Source.info.Wav.frames; peaks = s.Source.peaks; read = Source.read s; spath = s.Source.path }
 
 (* a file opened in a thread of its own (its waveform computed once) *)
 let open_file st path =
@@ -1030,6 +1039,91 @@ let export_regions ?(mp3 = false) st =
           rs;
         st.status <- Printf.sprintf "%d regions exported to /home/user" (List.length rs))
 
+(* ---- projects: saved, opened, saved by themselves ---- *)
+let sources_of st =
+  let p = project st in
+  let used = List.concat_map (fun t -> List.map (fun c -> c.source) t.clips) p.tracks |> List.sort_uniq compare in
+  List.filter_map (fun id -> match Hashtbl.find_opt st.sources id with
+      | Some s when s.spath <> "" -> Some (id, s.spath) | _ -> None) used
+
+let write_project st path =
+  let text = Project.to_string ~master:st.master (project st) (sources_of st) in
+  let tmp = path ^ ".part" in
+  Out_channel.with_open_bin tmp (fun oc -> output_string oc text);
+  Sys.rename tmp path
+
+let save_to st path =
+  match write_project st path with
+  | () -> st.path <- Some path; st.saved <- project st; st.status <- "Saved " ^ path
+  | exception Sys_error e -> st.status <- "Not saved: " ^ e
+
+let save st =
+  match st.path with
+  | Some path -> save_to st path
+  | None ->
+    let first = match (project st).tracks with t :: _ -> safe_name t.name | [] -> "project" in
+    st.save_as <- Some (Printf.sprintf "/home/user/%s.eut" first)
+
+let autosave st =
+  if (project st) != st.autosaved && Unix.gettimeofday () > st.autosave_at then begin
+    st.autosave_at <- Unix.gettimeofday () +. 120.;
+    st.autosaved <- project st;
+    (try
+       (try Unix.mkdir Source.cache_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+       write_project st (Source.cache_dir ^ "/autosave.eut")
+     with Sys_error _ | Unix.Unix_error _ -> ())
+  end
+
+(* a project opened: its sources opened again by their numbers, in threads *)
+let open_project st path =
+  match Project.of_string (In_channel.with_open_bin path In_channel.input_all) with
+  | exception Sys_error e -> st.status <- e
+  | exception Project.Bad e -> st.status <- Filename.basename path ^ ": " ^ e
+  | p, master, srcs ->
+    stop_play st;
+    Mutex.protect st.lock (fun () -> Hashtbl.reset st.sources);
+    st.hist <- start p; st.saved <- p; st.autosaved <- p; st.master <- master; st.path <- Some path;
+    st.sel <- None; st.sel_tracks <- []; st.sel_clip <- None; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0;
+    st.reopen_left <- List.length srcs;
+    st.status <- Printf.sprintf "Opening %s: %d sources" (Filename.basename path) (List.length srcs);
+    List.iter (fun (id, spath) ->
+        ignore (Thread.create (fun () ->
+            let r = Source.open_file ~rate:p.rate spath in
+            Mutex.protect st.lock (fun () -> st.reopening <- (id, r) :: st.reopening)) ())) srcs
+
+let take_reopened st =
+  let l = Mutex.protect st.lock (fun () -> let l = st.reopening in st.reopening <- []; l) in
+  List.iter (fun (id, r) ->
+      st.reopen_left <- st.reopen_left - 1;
+      match r with
+      | Ok s -> Mutex.protect st.lock (fun () -> Hashtbl.replace st.sources id (of_source s));
+        if st.reopen_left = 0 then st.status <- "Opened " ^ Option.value st.path ~default:""
+      | Error e -> st.status <- "A source not found: " ^ e)
+    l
+
+(* the "save as" box: a name, Save or Cancel *)
+let draw_save_as ui st =
+  match st.save_as with
+  | None -> ()
+  | Some name ->
+    let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
+    let bw = 560 and bh = 110 in
+    let x = (w - bw) / 2 and y = (h - bh) / 2 in
+    Gfx.fill g x y bw bh c_panel_hi;
+    Gfx.rect g x y bw bh c_text;
+    text ~bold:true g (x + 14) (y + 10) "Save the project as";
+    ui.field <- 60;
+    let name' = Gui.text_field ui 60 (x + 14) (y + 36) (bw - 28) name in
+    st.save_as <- Some name';
+    let go = button ui (x + bw - 196) (y + 72) 86 26 "Save" || List.mem "\r" ui.keys || List.mem "\n" ui.keys in
+    if button ui (x + bw - 100) (y + 72) 86 26 "Cancel" || List.mem "\027" ui.keys then st.save_as <- None
+    else if go && String.trim name' <> "" then begin
+      let path = String.trim name' in
+      let path = if Filename.check_suffix path ".eut" then path else path ^ ".eut" in
+      st.save_as <- None;
+      save_to st path
+    end
+
 (* ---- markers: added at the playhead; the playhead to the mark before or
    after (markers, regions' ends, the start, the end) ---- *)
 let add_marker_here st =
@@ -1048,7 +1142,8 @@ let jump st dir =
 
 (* ---- the window ---- *)
 let menus = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions"; "Quit"; "-";
-                         "Render selection as MP3"; "Export regions as MP3" ]);
+                         "Render selection as MP3"; "Export regions as MP3"; "-";
+                         "New project"; "Open project..."; "Save project  Ctrl+S"; "Save project as..." ]);
               ("Edit", [ "Undo  Ctrl+Z"; "Redo  Ctrl+Y"; "Cut  Ctrl+X"; "Copy  Ctrl+C"; "Paste  Ctrl+V"; "Delete"; "Split at playhead  S";
                          "Normalize clip  N"; "Clip gain +1 dB  ."; "Clip gain -1 dB  ,"; "Remove clip"; "-";
                          "Normalize clip to -14 LUFS"; "Measure loudness  L" ]);
@@ -1070,11 +1165,13 @@ let () =
              strip_levels = Hashtbl.create 16;
              splash = Option.map (fun i -> (i, Unix.gettimeofday () +. 3.5)) (load_splash ());
              drag = None; presses = 0; sel_clip = None; renaming = None; region_menu = None;
-             sel_fx = None; fx_menu_for = None; sends_for = None } in
+             sel_fx = None; fx_menu_for = None; sends_for = None; path = None; saved = p; save_as = None;
+             autosaved = p; autosave_at = Unix.gettimeofday () +. 120.; reopening = []; reopen_left = 0 } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
-  List.iter (fun a -> if a <> "--demo" then open_file st a) args;
+  List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
   let fitted = ref (args = [] || args = [ "--demo" ]) in
-  Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(960, 640) 1360 840 st (fun ui st ->
+  Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(960, 640) ~unsaved:(fun () -> project st != st.saved && (project st).tracks <> [])
+    1360 840 st (fun ui st ->
       Gfx.fill ui.g 0 0 (Gui.width ui) (Gui.height ui) c_bg;
       (match st.splash with
        | Some (_, until) when Unix.gettimeofday () > until || ui.clicked || ui.keys <> [] -> st.splash <- None
@@ -1101,7 +1198,7 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && st.renaming = None then
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && st.renaming = None && st.save_as = None then
         List.iter (function
             | " " -> toggle_play st
             | "\026" -> st.hist <- undo st.hist
@@ -1112,6 +1209,7 @@ let () =
             | "\027[3~" | "\127" | "\b" -> if st.sel = None && st.sel_clip <> None then remove_chosen st else delete_sel st
             | "n" | "N" -> normalize_clip st
             | "r" | "R" -> render_selection st
+            | "\019" -> save st
             | "l" | "L" -> measure_loudness st
             | "m" | "M" -> add_marker_here st
             | "\027[5~" -> jump st (-1)
@@ -1145,6 +1243,12 @@ let () =
       (match Gui.file_picker ui 2 with
        | Some (Gui.Picked path) -> open_file st path
        | _ -> ());
+      (match Gui.file_picker ui 5 with
+       | Some (Gui.Picked path) -> open_project st path
+       | _ -> ());
+      take_reopened st;
+      autosave st;
+      draw_save_as ui st;
       (match Gui.menu ui 4, st.fx_menu_for with
        | Some i, Some where ->
          let kind = List.nth Fx.kinds i in
@@ -1177,6 +1281,17 @@ let () =
        | Some (0, 3) -> stop_play st; raise Gui.Quit
        | Some (0, 5) -> render_selection ~mp3:true st
        | Some (0, 6) -> export_regions ~mp3:true st
+       | Some (0, 8) ->
+         stop_play st;
+         let p = empty 48000 in
+         Mutex.protect st.lock (fun () -> Hashtbl.reset st.sources);
+         st.hist <- start p; st.saved <- p; st.autosaved <- p; st.path <- None; st.master <- 1.;
+         st.sel <- None; st.sel_clip <- None; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0
+       | Some (0, 9) -> Gui.open_file_picker ~title:"Open a project" ~dir:"/home/user" ~filter:(fun n -> Filename.check_suffix n ".eut") 5
+       | Some (0, 10) -> save st
+       | Some (0, 11) ->
+         st.save_as <- Some (match st.path with Some p -> p | None ->
+             Printf.sprintf "/home/user/%s.eut" (match (project st).tracks with t :: _ -> safe_name t.name | [] -> "project"))
        | Some (1, 0) -> st.hist <- undo st.hist
        | Some (1, 1) -> st.hist <- redo st.hist
        | Some (1, 2) -> cut st ~copy_only:false
