@@ -2,7 +2,8 @@
 
 - **Issues:** mynos-8byl.4 (this step of the epic mynos-8byl)
 - **Date:** 2026-12-24
-- **Status:** proposed; five choices for the owner, below. Nothing written yet
+- **Status:** accepted: the five choices as proposed (the owner, 2026-12-24).
+  Being written, in the order at the end; step 1 is done
 - **Before it:** `ext2.md` (dates, permissions, links), `filesystem.md` (the
   hierarchy)
 
@@ -29,9 +30,9 @@ made beside the old one, and the old one is not written.
   nettools does: `fatfs read-only` is a line of `/etc/ipc/exports`, on
   machines already paired.
 - `/etc/secrets` is guarded by `fatfs`, which gives the folder to secretsd
-  only. **`ext2fs` has no such guard.** And `fatfs`'s compares the path as
-  text: read in the code, not tried yet, another case (`/etc/SECRETS`) or the
-  folder `etc` renamed gets past it. It is a bug of today (mynos-5nvd).
+  only. **`ext2fs` has no such guard.** And `fatfs`'s compared the path as
+  text: another case (`/etc/SECRETS`) or the folder `etc` renamed got past it
+  (mynos-5nvd, closed by step 1).
 - An ext2 disk that was not left clean is read only until `e2fsck`, on a Linux
   machine. For a stick it is a nuisance. For the system's disk it is a machine
   that cannot save after a power cut.
@@ -48,7 +49,7 @@ both services read. It matters for a PC's internal disk, which is Alessandro's
 work (mynos-gx3x.4) and is read only for now. When it comes, finding the
 partition should be one module that both services use.
 
-**Choice 1.** *Proposed:* two partitions, `/boot`. The other way is the FAT
+**Choice 1.** *Chosen:* two partitions, `/boot`. The other way is the FAT
 partition left as it is, with an ext2 image inside a file: no partitions to
 make, but each write goes through two file systems, and FAT's limit of 4 GB a
 file is the disk's.
@@ -63,7 +64,7 @@ The service is called what it is, `ext2`. The word `disk` in `/etc/fstab`
 stands for whichever of the two has the system's disk; init, secretsd and Files
 ask the mount table who serves `/mnt/disk0` instead of naming `fatfs`.
 
-**Choice 2.** *Proposed:* that. The other way is `ext2fs` registering as
+**Choice 2.** *Chosen:* that. The other way is `ext2fs` registering as
 `fatfs`: nothing to change and paired machines go on, but `ps`, the log and
 `ipc exports` would say a thing that is not so. With the proposal nettools
 needs a new version to export an ext2 disk; a FAT one is exported as before.
@@ -77,7 +78,7 @@ the middle leaves two names and a count of one. Removing one name would then
 free a file that the other still names. So the disk cannot simply be written
 again; it has to be looked at first.
 
-**Choice 3.** *Proposed: a check of our own, in `ext2fs`, at boot, only when
+**Choice 3.** *Chosen: a check of our own, in `ext2fs`, at boot, only when
 the disk was not left clean.* It walks the folders, counts each inode's names
 and blocks, then puts right the counts and the bitmaps. If it meets anything
 our writes cannot leave (a block of two files, a number out of the disk), it
@@ -103,7 +104,7 @@ MyNOS has no users and makes files that belong to root. On a Linux machine, a
 card in a reader shows them, and only root can change them: editing
 `etc/secrets/wifi.env` on the card would need `sudo`.
 
-**Choice 4.** *Proposed:* on the system's disk new files belong to user and
+**Choice 4.** *Chosen:* on the system's disk new files belong to user and
 group 1000, the first user of most Linux machines. MyNOS shows the number and
 does nothing else with it.
 
@@ -112,7 +113,7 @@ does nothing else with it.
 Windows and macOS do not read ext2. Who prepares a card there writes
 `wifi.env` on it today, and could not any more.
 
-**Choice 5.** *Proposed:* a `wifi.env` found in `/boot` at start is moved into
+**Choice 5.** *Chosen:* a `wifi.env` found in `/boot` at start is moved into
 `/etc/secrets`, and removed from the FAT partition only once it is written and
 read back. The partition `/boot` can be read by any program, so the password
 is exposed there until the first start. The other way is to say in the guide
@@ -131,9 +132,11 @@ that ext2 cards are prepared on Linux.
 
 ## The order of the work
 
-1. The guard of `etc/secrets`, in `fatfs` (the bug) and in `ext2fs`, by the
-   folder itself (its cluster, its inode) and not by its path: hard links and
-   renames are then covered.
+1. The guard of `etc/secrets`: **done**, `Fsguard.secrets`, for both services
+   (`ext2fs` calls it when it serves the system's disk, step 3). By the path
+   after all, not by the folder's inode: as FAT compares names, a second name
+   (`link`) or another one (`rename`) for what is inside refused as opening it
+   is, and `etc` itself never renamed. So the path is the only way there.
 2. The check after a cut, with its tests.
 3. The word `disk`, `/boot`, and `ext2fs` as the system's.
 4. A QEMU image with an ext2 disk, and the whole suite on it, on the three

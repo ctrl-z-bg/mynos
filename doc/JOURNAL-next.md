@@ -3613,3 +3613,24 @@ while the question waits, and looks before answering: afterwards a login that
 had been held would pass too.
 **Lesson.** A service that waits for a person must wait beside its work, not
 in the middle of it.
+
+## 2026-12-24 — /etc/SECRETS: a guard by name, on a disk that ignores capitals (mynos-5nvd)
+
+**Symptom.** None seen: found by reading `fatfs`, while weighing ext2 as the
+system's disk.
+**Cause.** `fatfs` gives the disk's `etc/secrets` to secretsd alone, and knew
+it by its path as text. FAT finds a name however it is written, so
+`cat /etc/SECRETS/wifi.env` opened the file and the guard saw another folder.
+Renaming `etc` did as much: `etc2/secrets` is no guarded name. The check of
+confined programs (`Fsguard.guard`) compared text too, so what a profile hides
+or makes read only was neither under another case.
+**Fix.** One guard, `Fsguard.secrets`, for any service that has the system's
+disk: names compared as the file system compares them, `etc` never renamed, a
+second name for a secret refused (ext2 has links). `Fsguard.guard` compares a
+`fatfs`'s names without case, another machine's included (`self/fatfs`). The
+keeper is asked of the registry at each such request, no more remembered: its
+pid could become another program's.
+**Checks.** Lane b types them: by capitals, confined and not, by a rename of
+`etc` and of `/ETC/`.
+**Lesson.** A guard by name must compare names as the one that opens them
+does.
