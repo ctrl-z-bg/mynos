@@ -4156,3 +4156,21 @@ nobody takes on MyNOS: the program ends.
 the one there is, or EINVAL. tests/posix has it, with a second thread alive.
 
 **Lesson.** A child's exit status first: two guesses cost more than asking it.
+
+## 2026-12-25 — MyNOS's windows on a Linux desktop (mynos-1vvg.9)
+
+**Goal.** `ssh -X mynos files` from Linux. The design is in
+`doc/decisions/xserver.md`, The bridge. What went wrong on the way:
+
+- **Each session took a new display number.** The thread that accepts was to be
+  woken by a connection closed at once; MyNOS's `accept` passes over who has
+  gone already (Linux's gives it). Kept open until the thread has ended.
+- **White windows after a resize**, for 2 s: raw pixels through a bytecode
+  cipher. Fills and bitmaps, and the old picture kept meanwhile.
+- **Another layout not seen.** A client that uses XKEYBOARD (here for a held
+  key's repeats) is told of layouts by its events, never by MappingNotify.
+- **ssh did not end after the last window.** The bridge had the session's
+  console, which ends with the shell: its next line of log waited for ever.
+  Its console is sshd's now.
+
+**Lesson.** What outlives a session must take nothing of it, its console first.

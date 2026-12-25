@@ -6,6 +6,7 @@
 
 let commands : (string * (string list -> unit)) list = [
   "ssh", Ssh_main.main; "scp", Scp_main.main; "sshfs", Sshfs_main.main; "sshd", Sshd.main;
+  "xbridge", Xbridge.main;
   "ssh-keygen", Keygen.main;
   "nc", Netutils.nc; "dig", Netutils.dig; "sntp", Netutils.sntp;
   "whois", Netutils.whois; "portscan", Netutils.portscan;

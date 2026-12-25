@@ -642,6 +642,11 @@ end
 
 module I = Ipc.Make (Protocol)
 
+let window_requests =
+  [ "info"; "create"; "damage"; "next_event"; "destroy"; "set_title"; "move";
+    "resizable"; "sizes"; "raw_keys"; "fullscreen"; "pointer";
+    "attach_copy"; "put"; "resize_copy" ]
+
 type t = I.client
 
 (* the display: "display", or MYNOS_DISPLAY's name, another machine's

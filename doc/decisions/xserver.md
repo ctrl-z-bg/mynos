@@ -2,7 +2,7 @@
 
 - **Issues:** mynos-1vvg (the epic, a child for each phase), mynos-coe7 (CLAP plugins' windows, which waits)
 - **Date:** 2026-12-25
-- **Status:** accepted by the owner (2026-12-25); phases 0, 1 and 2 done
+- **Status:** accepted by the owner (2026-12-25); phases 0, 1 and 2 done; the bridge (the other way) done
   the same day (its results at the end). The other figures come from reading xorg-server 26.1.0's sources and MyNOS's.
 
 ## The question
@@ -68,9 +68,9 @@ selection by the mouse (PRIMARY) stays among X programs.
 
 - **`ssh -X`:** `x11-req` with a made-up cookie; the "x11" channels the
   server opens go to the X server here, the cookie put right.
-- **sshd:** listens at 127.0.0.1:6010 and up, sets `DISPLAY` and the
-  cookie, opens an "x11" channel for each connection: a program of MyNOS's
-  on the screen of who connected. Of use once there are such programs.
+- **sshd:** a display for the session, `DISPLAY` and the cookie, an "x11"
+  channel for each connection: a program of MyNOS's on the screen of who
+  connected (below, The bridge).
 
 ### 6. Security
 
@@ -192,3 +192,39 @@ xterm, two at once from a shell left with `exit`, GIMP.
 - **Found on the way:** `seteuid` in a program with threads ended it: musl
   tells every thread by a signal of its own, which MyNOS does not deliver.
   libmynos answers it now (MyNOS has one user, 0).
+
+## The bridge: MyNOS's programs on another X screen (2026-12-25, mynos-1vvg.9)
+
+`ssh -X mynos` from Linux, `files`: its window on the Linux desktop. The
+owner's idea: a program that MyNOS's speak to as if it were displayd, and that
+speaks X on the outside; displayd untouched.
+
+- **The way of ipcd's** (remote-ipc.md), at the owner's request: a bridge in
+  user space, under a name of its own (`x10/display`), with `MYNOS_DISPLAY`,
+  the pixels by value, only the changed tiles, and only the requests of a
+  program's own windows: `Display.window_requests`, one list for both. A dead
+  program's windows are closed; the X side gone, who waits gets an error that
+  names it; nothing is sent twice.
+- **Three pieces.** `sshd_x11.ml` forwards X, and knows nothing of windows
+  (xeyes works through it); `xclient.ml` is the X protocol that is needed, no
+  Xlib; `xbridge.ml` the service. It reads `DISPLAY` as any X program: tried on
+  OpenSSH's forwarding and, with no ssh, on Xmynos.
+- **Not in ipcd:** that one carries messages as they are, this one translates.
+- **Whose it is.** An import is the machine's; this display is one session's:
+  a caller must descend from the session's shell (the kernel's table of
+  processes), and once let in stays so (the shell may end first).
+- **A local socket, not 127.0.0.1:6010** as first written: `/tmp/.X11-unix/X10`,
+  no port of the network's.
+- **Off until allowed:** `X11Forwarding yes` in `/etc/ssh/sshd_config`, or `-X`.
+- **The window's content is a pixmap on the X side:** a part uncovered is copied
+  from there, nothing is sent again.
+- **Pixels sent small.** A whole window raw was 2 s at bytecode ssh's speed, and
+  white meanwhile. In blocks of 16 x 16: one colour, a filled rectangle; two, a
+  bitmap, a bit a pixel; else pixels. A window of text: 32 KB instead of 1000.
+  After a resize the old picture stays until the new one comes.
+- **Connected only while there are windows** (2 s more), or ssh would never end.
+- **Key to screen:** 35 ms at most in 20 keys, 20 of them the look at the screen
+  itself.
+- **Not there:** C programs (they look up `display`, not `MYNOS_DISPLAY`; the same
+  on another MyNOS's screen), the clipboard, the sound, dead keys, X servers not
+  of 24 bits.

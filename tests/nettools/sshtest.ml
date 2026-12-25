@@ -32,12 +32,13 @@ let backend = {
   failed = (fun () -> ());
   log = (fun m -> Printf.printf "     server: %s\n%!" m);
   forward = (fun ~user:_ ~host:_ ~port:_ -> Error (1, "no forwarding here"));
+  x11 = (fun ~user:_ ~proto:_ ~cookie:_ ~single:_ ~opened:_ -> Error "none here");
   subsystem = (fun ~user:_ name ~output ~exited ->
       if name <> "sftp" then None
       else
         let input, stop = Sftp.server ~home:!sftp_home ~log:print_endline ~reply:output in
         Some (Ssh_server.threaded ~input ~input_eof:(fun () -> stop (); exited 0) ~stop));
-  start = (fun ~user:_ ~pty ~command ~output ~errors ~exited ->
+  start = (fun ~user:_ ~env:_ ~pty ~command ~output ~errors ~exited ->
       match command with
       | Some c ->
         output ("ran " ^ c ^ "\n"); errors "to stderr\n"; exited 3;

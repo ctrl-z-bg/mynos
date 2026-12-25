@@ -7,7 +7,8 @@ OpenSSH, their keys, and small tools for TCP, DNS, the time and domains.
 |---|---|
 | `ssh [-X] [-p PORT] [-l USER] [-i KEY] [-t\|-T] [USER@]HOST [COMMAND...]` | logs in to an SSH server: a shell, or a command |
 | `scp [-P PORT] [-i KEY] [-r] SOURCE... TARGET` | copies files to or from another machine (one side `[USER@]HOST:PATH`) |
-| `sshd [-p PORT] [-F] [-v]` | the SSH server: others log in to MyNOS, and copy files with scp or sftp |
+| `xbridge [-n NAME] [-s PID] [-v]` | MyNOS's programs on an X screen (`sshd` starts it for `ssh -X`) |
+| `sshd [-p PORT] [-F] [-X] [-v]` | the SSH server: others log in to MyNOS, and copy files with scp or sftp |
 | `ssh-keygen [-f FILE] [-C COMMENT]` | a new Ed25519 key (`-y`: its public line, `-l`: its fingerprint) |
 | `nc HOST PORT`, `nc -l PORT` | a TCP connection, typed into and printed |
 | `dig NAME [TYPE] [@SERVER]` | a DNS question: A, AAAA, MX, TXT, NS, CNAME, SOA, PTR, ANY |
@@ -146,6 +147,35 @@ the windows still open; Ctrl-C closes them.
 
 Programs that send many pictures go about seven times faster with nettools
 compiled for the processor: `pkg optimize nettools` (64-bit machines).
+
+### MyNOS's windows on another machine: ssh -X to MyNOS
+
+From a Linux machine (or any with an X server):
+
+```
+ssh -X alice@MYNOS                 then: files &, text notes.txt &
+ssh -X alice@MYNOS terminal
+```
+
+MyNOS's programs open their windows there, one X window each. It is off
+until you allow it, as in OpenSSH: a line `X11Forwarding yes` in
+`/etc/ssh/sshd_config` (looked at for each login), or `sshd -X`. MyNOS needs
+no graphical session, nor the package `xserver`.
+
+How: `sshd` gives the session an X display (`DISPLAY`, `:10` and up), and
+starts `xbridge`, a service that takes windows as MyNOS's display does and
+makes them X windows; `MYNOS_DISPLAY` names it. Only that session's programs
+may use it. After `exit`, ssh waits for the windows still open.
+
+- The programs are those that `MYNOS_DISPLAY` works for: written in OCaml, as
+  MyNOS's own. Those in C (DOSBox, ScummVM, NetSurf) open on MyNOS's screen.
+- The sound stays on MyNOS, and so does what is copied; a dead key (an
+  accent, then its letter) types nothing.
+- Flat colours and plain text are sent small, pictures as they are: about 1
+  MB/s, faster after `pkg optimize nettools`.
+
+With an X server of this machine: `xbridge &`, with `DISPLAY` set, then
+`export MYNOS_DISPLAY=x0/display` for display `:0`.
 
 ### Copying files: scp
 

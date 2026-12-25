@@ -120,6 +120,11 @@ type _ request =
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
+val window_requests : string list
+(** The requests (their names) of a program's own windows, their pixels by
+    value: what a display that is not this machine's displayd takes (ipcd's
+    [windows], nettools' xbridge), and no other. *)
+
 type t
 
 val connect : unit -> t

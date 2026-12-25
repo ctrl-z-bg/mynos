@@ -7,7 +7,7 @@
 # hostsshd.byte for interop.sh. Num's C is
 # built in (-custom). The container is i386's (linux/386): ints of 31
 # bits, as in MyNOS, where the same vectors are `ssh-keygen --selftest`.
-# x11test.ml: ssh -X's cookies.
+# x11test.ml: ssh -X's cookies, and both its sides, client and server.
 #   tests/nettools/run.sh [--time]
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -25,7 +25,7 @@ cp $n/int_misc.mli $n/int_misc.ml $n/nat.mli $n/nat.ml $n/big_int.mli $n/big_int
    $n/nat_stubs.c $n/bng.c $n/bng.h $n/bng_digit.c $n/nat.h \
    $p/sha2.ml $p/chacha20.ml $p/poly1305.ml $p/curve25519.ml \
    $p/ssh_wire.ml $p/selftest.ml $p/ssh_keys.ml $p/ssh_transport.ml $p/ssh_chan.ml $p/ssh_server.ml $p/ssh_client.ml $p/sftp.ml \
-   $p/ipc_disc.ml cryptotest.ml sshtest.ml hostsshd.ml disctest.ml $p/ssh_x11.ml x11test.ml _t/
+   $p/ipc_disc.ml cryptotest.ml sshtest.ml hostsshd.ml disctest.ml $p/ssh_x11.ml $p/sshd_x11.ml $p/xclient.ml x11test.ml _t/
 cp net_io_host.ml _t/net_io.ml
 cd _t
 NUM="nat_stubs.c bng.c int_misc.mli int_misc.ml nat.mli nat.ml big_int.mli big_int.ml"
@@ -38,7 +38,7 @@ ocamlc -w -a -custom -I +unix -I +threads unix.cma threads.cma $NUM $CRYPTO \
 ocamlc -w +a-4-9-40-41-42-44-45-70 -custom -I +unix unix.cma $NUM $CRYPTO \
   ssh_wire.ml ssh_keys.ml ipc_disc.ml disctest.ml -o disctest.byte
 ocamlc -w +a-4-9-40-41-42-44-45-70 -custom -I +unix -I +threads unix.cma threads.cma $NUM $CRYPTO \
-  ssh_wire.ml ssh_keys.ml ssh_transport.ml ssh_chan.ml ssh_client.ml net_io.ml ssh_x11.ml x11test.ml -o x11test.byte
+  ssh_wire.ml ssh_keys.ml ssh_transport.ml ssh_chan.ml ssh_server.ml ssh_client.ml net_io.ml ssh_x11.ml sshd_x11.ml xclient.ml x11test.ml -o x11test.byte
 ./cryptotest.byte "$@"
 ./x11test.byte
 ./disctest.byte
