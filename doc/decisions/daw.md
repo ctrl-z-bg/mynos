@@ -119,7 +119,13 @@ Named for the muse of music, as MyNOS's programs are for the myths
   - **In the mix:** an insert like the others: its settings the plugin's
     parameters by number (in the project, its file and id: `clap:FILE#ID`),
     automated alike; each mixing (playing, a render) its own instance.
-    Not yet: latency compensation, notes and instruments.
+    Latency compensated (mynos-dchy.11): a plugin's latency as its host
+    reports it (asked once it is active), the limiter's look-ahead; each
+    bus waits for its slowest sender, the master for its slowest path, and
+    the sources are read that far ahead, so what is heard is the timeline
+    where the playhead is. A plugin's own state is kept in the project
+    (base64 of its host's bytes; LV2's through lilv: mynos-dchy.10). Not
+    yet: notes and instruments.
   - **C++ plugins** (2026-12-25): built with musl's g++ (the mynos-dosbox
     container's cross compilers), libstdc++.so.6 and libgcc_s.so.1
     shipped beside them; their libc.so is the libc running (musl's

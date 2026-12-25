@@ -45,9 +45,29 @@ let take_levels () =
 
 (* the effects' states, by their number: the mixing's own (playing and a
    render each theirs), made as they are first met *)
-type state = { rate : int; fx : (int, Fx.state) Hashtbl.t; live : bool }   (* live: played (an analyser may listen) *)
+type state = { rate : int; fx : (int, Fx.state) Hashtbl.t; live : bool;   (* live: played (an analyser may listen) *)
+               delays : (int * int, delay) Hashtbl.t;     (* the paths made to wait (latency compensation) *)
+               mutable lead : int }                       (* how far ahead the sources are read: the most latency *)
+and delay = { mutable d : int; mutable buf : float array; mutable pos : int }
 
-let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live }
+let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live; delays = Hashtbl.create 8; lead = 0 }
+
+(* [a] (n frames, L R) made [d] frames late, in place; [key] its path's own
+   line (a change of [d] starts it again, silent) *)
+let delay st key d a n =
+  if d > 0 then begin
+    let dl = match Hashtbl.find_opt st.delays key with
+      | Some dl -> dl
+      | None -> let dl = { d = 0; buf = [||]; pos = 0 } in Hashtbl.replace st.delays key dl; dl in
+    if dl.d <> d then (dl.d <- d; dl.buf <- Array.make (2 * d) 0.; dl.pos <- 0);
+    let b = dl.buf in
+    for f = 0 to n - 1 do
+      let l = a.(2 * f) and r = a.(2 * f + 1) and p = 2 * dl.pos in
+      a.(2 * f) <- b.(p); a.(2 * f + 1) <- b.(p + 1);
+      b.(p) <- l; b.(p + 1) <- r;
+      dl.pos <- (if dl.pos + 1 = d then 0 else dl.pos + 1)
+    done
+  end
 
 (* the plugins' processes of a mixing ended (a render done, playing stopped) *)
 let close st = Hashtbl.iter (fun _ s -> Fx.close s) st.fx; Hashtbl.reset st.fx
@@ -75,12 +95,18 @@ let tap_read k pre post =
       done;
       w)
 
+let fx_state st e = match Hashtbl.find_opt st.fx e.eid with
+  | Some s -> s
+  | None -> let s = Fx.make ~eid:e.eid st.rate e.kind in Hashtbl.replace st.fx e.eid s; s
+
+(* a chain's latency: its inserts' (those on) *)
+let chain_latency st (l : insert list) =
+  List.fold_left (fun acc e -> if e.bypass then acc else acc + Fx.latency st.rate e.kind e.values (fx_state st e)) 0 l
+
 let chain st (l : insert list) (a : float array) n =
   List.iter (fun e ->
       if not e.bypass then begin
-        let s = match Hashtbl.find_opt st.fx e.eid with
-          | Some s -> s
-          | None -> let s = Fx.make ~eid:e.eid st.rate e.kind in Hashtbl.replace st.fx e.eid s; s in
+        let s = fx_state st e in
         let tapped = st.live && e.eid = Atomic.get tap_eid in
         if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_pre !tap_w a n);
         Fx.process st.rate e.kind e.values s a n;
@@ -101,12 +127,44 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
   Array.fill out 0 (2 * n) 0.;
   let tb = Array.make (2 * n) 0. in              (* (each call its own: playing and a render at once) *)
   let aud = audible p in
+  (* latency compensation (mynos-dchy.11): each path's latency; a bus
+     waits for its slowest sender, the master for its slowest path; the
+     sources read that far ahead, so that what comes out is the timeline
+     at [t] *)
+  let lat_of tr = if tr.fx_off then 0 else chain_latency st tr.fx in
+  let lat = Hashtbl.create 8 in
+  List.iter (fun tr -> if not tr.bus then Hashtbl.replace lat tr.tid (lat_of tr)) aud;
+  let bus_wait = Hashtbl.create 4 in
+  List.iter (fun tr -> if tr.bus then
+      Hashtbl.replace bus_wait tr.tid
+        (List.fold_left (fun m s -> match Hashtbl.find_opt lat s.tid with
+             | Some l when List.exists (fun x -> x.to_bus = tr.tid) s.sends -> max m l
+             | _ -> m) 0 aud)) aud;
+  List.iter (fun tr -> if tr.bus then Hashtbl.replace lat tr.tid (Hashtbl.find bus_wait tr.tid + lat_of tr)) aud;
+  let lead = Hashtbl.fold (fun _ l m -> max l m) lat 0 in
+  st.lead <- lead;
+  let t = t + lead in
   (* the buses' inputs, gathered from the tracks' sends *)
   let bus_in = Hashtbl.create 4 in
   List.iter (fun tr -> if tr.bus then Hashtbl.replace bus_in tr.tid (Array.make (2 * n) 0.)) p.tracks;
+  let sb = Array.make (2 * n) 0. in
   let out_track tr =
     let gl, gr = pan_gains tr.pan in
     let gl = gl *. tr.volume and gr = gr *. tr.volume in
+    let my_lat = Option.value (Hashtbl.find_opt lat tr.tid) ~default:0 in
+    (* its sends: before its fader (its inserts' output) or after, each
+       made to wait for the bus's slowest sender *)
+    List.iter (fun s ->
+        match Hashtbl.find_opt bus_in s.to_bus with
+        | Some bi when s.to_bus <> tr.tid ->
+          let kl, kr = if s.pre then (s.level, s.level) else (s.level *. gl, s.level *. gr) in
+          for f = 0 to n - 1 do sb.(2 * f) <- tb.(2 * f) *. kl; sb.(2 * f + 1) <- tb.(2 * f + 1) *. kr done;
+          delay st (tr.tid, s.to_bus) (Option.value (Hashtbl.find_opt bus_wait s.to_bus) ~default:0 - my_lat) sb n;
+          for f = 0 to 2 * n - 1 do bi.(f) <- bi.(f) +. sb.(f) done
+        | _ -> ())
+      tr.sends;
+    (* to the master: waiting for its slowest path *)
+    delay st (tr.tid, -1) (lead - my_lat) tb n;
     let pl = ref 0. and pr = ref 0. in
     for f = 0 to n - 1 do
       let l = tb.(2 * f) *. gl and r = tb.(2 * f + 1) *. gr in
@@ -117,17 +175,6 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
       out.(2 * f) <- out.(2 * f) +. l;
       out.(2 * f + 1) <- out.(2 * f + 1) +. r
     done;
-    (* its sends: before its fader (its inserts' output) or after *)
-    List.iter (fun s ->
-        match Hashtbl.find_opt bus_in s.to_bus with
-        | Some bi when s.to_bus <> tr.tid ->
-          let kl, kr = if s.pre then (s.level, s.level) else (s.level *. gl, s.level *. gr) in
-          for f = 0 to n - 1 do
-            bi.(2 * f) <- bi.(2 * f) +. tb.(2 * f) *. kl;
-            bi.(2 * f + 1) <- bi.(2 * f + 1) +. tb.(2 * f + 1) *. kr
-          done
-        | _ -> ())
-      tr.sends;
     if measure then
       Mutex.protect levels_lock (fun () ->
           let l0, r0 = Option.value (Hashtbl.find_opt levels tr.tid) ~default:(0., 0.) in
@@ -182,7 +229,9 @@ let render ?(master = 1.) ?(measure = false) ?st (p : Edit.project) (read : read
     while !k < n do
       let t' = t + !k in
       let m = min (n - !k) (auto_step - t' mod auto_step) in
-      render_plain ~master ~measure st (Edit.at_time p (t' - t' mod auto_step)) read t' m tmp;
+      (* (the automation where the sources are read: [lead] ahead) *)
+      let ta = t' + st.lead in
+      render_plain ~master ~measure st (Edit.at_time p (ta - ta mod auto_step)) read t' m tmp;
       Array.blit tmp 0 out (2 * !k) (2 * m);
       k := !k + m
     done
