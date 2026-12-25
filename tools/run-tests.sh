@@ -646,6 +646,10 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     tools/type-keys.py "$tmp/mon-mx" 'sleep 30 & echo mynox-proc-$(pidof -s init)-$(pidof sleep | grep -cw $!)-$(ps -o args | grep -c "^sleep 30")-$(env -i /usr/bin/readlink /proc/self/exe)\n'
     i=0
     while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-keygen-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # (/proc's line written, before anything else is typed: its echo is
+    # not to fall inside the line)
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-proc-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
     # git clone over https, the certificate checked: by tests/mynox's CA,
     # yes; by Mozilla's (/share/cacert.pem, curl's own), no; for another
     # name, no. Then over ssh (nettools' ssh, -o as OpenSSH's), to MyNOX's
@@ -3411,6 +3415,9 @@ s7_packages() {
     # whom, its help, then q twice (out of the help, out of htop)
     tools/type-keys.py "$mon7" 'htop -s pid\n'; sleep 5
     tools/type-keys.py "$mon7" 't'; sleep 3
+    # (its end: the last child's "`- ", which a long list of init's children
+    # puts below the screen)
+    tools/type-keys.py "$mon7" '{end}'; sleep 2
     tools/type-keys.py "$mon7" 'h'; sleep 2
     tools/type-keys.py "$mon7" 'qq'; sleep 2
     shcmd 'echo htop-$?' 15
