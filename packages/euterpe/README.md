@@ -34,10 +34,14 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   the channel's name clicked, shows them as tabs) and an FX bank: Mix,
   Add FX return (Hall, Plate, Room, Cathedral by convolution, Delay,
   Chorus...); each channel's page has a send knob for each return.
-- **A convolution reverb** of its own: spaces made (hall, room, plate,
-  chamber, cathedral) or a WAV file's impulse response, with no latency.
+- **A convolution reverb** of its own, with no latency: spaces made
+  (hall, room, plate, chamber, cathedral), real spaces that come with it
+  (York Minster, Hamilton Mausoleum, Elveden Hall, a typing room, from
+  OpenAIR, CC BY 4.0; Aula Carolina, a lecture room, a meeting room, an
+  office, a stairway, from RWTH Aachen's AIR database, MIT: irs/CREDITS.txt),
+  or your own WAV or FLAC impulse responses (in /home/user/.euterpe/irs).
 - **Plugins:** CLAP and LV2 plugins built for MyNOS, yours in
-  /home/user/.clap and /home/user/.lv2, or packages' (guitarix-lv2:
+  /home/user/.euterpe/clap and .euterpe/lv2, or packages' (guitarix-lv2:
   guitarix's effects); each in a process of its own (claphost, lv2host,
   in this package): one that crashes stops only itself.
 - **Automation:** a track's volume, pan or any effect setting drawn as

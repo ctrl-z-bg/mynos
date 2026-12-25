@@ -100,9 +100,11 @@ Named for the muse of music, as MyNOS's programs are for the myths
   - **No plugin windows:** CLAP's GUIs are X11's, Cocoa's or Win32's;
     Euterpe draws a plugin's parameters as knobs (the params extension),
     as it does its own effects'.
-  - **Where plugins are:** /home/user/.clap and the packages'
+  - **Where plugins are:** /home/user/.euterpe/clap and the packages'
     /usr/local/pkg/NAME/clap (a plugin collection is a native package of
     its own, its own license); found when Euterpe starts, in a thread.
+    Everything of Euterpe's in the user's home is in /home/user/.euterpe
+    (the owner's, 2026-12-25): its cache, autosave, clap/, lv2/, irs/.
   - **In the mix:** an insert like the others: its settings the plugin's
     parameters by number (in the project, its file and id: `clap:FILE#ID`),
     automated alike; each mixing (playing, a render) its own instance.
@@ -119,7 +121,7 @@ Named for the muse of music, as MyNOS's programs are for the myths
   libraries: the DSP alone is loaded, its control ports become knobs.
   The features guitarix's plugins ask for are given: URID map, options,
   bounded block length, worker (impulse responses loaded off the audio
-  path), log. Bundles from /home/user/.lv2 and the packages'
+  path), log. Bundles from /home/user/.euterpe/lv2 and the packages'
   /usr/local/pkg/NAME/lv2. Guitarix's set built for MyNOS (its Faust-
   generated C++, zita-convolver and zita-resampler, fftw3 under them) is
   a native package of its own (GPL).
