@@ -18,6 +18,8 @@ type t = {
   mem : floats;            (* the header (16 words), then 16 input and 16 output periods *)
   period : int;
   rate : int;
+  mutable next : int;      (* the next output period not written *)
+  mutable cur : int;       (* the one being written *)
 }
 
 let slots = 16
@@ -38,10 +40,24 @@ let xruns d = load d w_xruns
 (* where input period i's frames are, and the output slot for it (stereo,
    interleaved: 2 period floats) *)
 let input_at d i = header + (i mod slots) * d.period * 2
-let output_at d i = header + slots * d.period * 2 + ((i + lead d) mod slots) * d.period * 2
+let out_slot d p = header + slots * d.period * 2 + (p mod slots) * d.period * 2
+
+(* the output for input period i: period i + the lead. A lead that rose
+   since the last leaves periods nobody writes: silent, not what their
+   slots held 16 periods before *)
+let output_at d i =
+  let t = i + lead d in
+  if t - d.next > slots then d.next <- t - slots;
+  for p = d.next to t - 1 do
+    Bigarray.Array1.fill (Bigarray.Array1.sub d.mem (out_slot d p) (d.period * 2)) 0.
+  done;
+  d.cur <- t;
+  out_slot d t
 
 (* the output for input period i written *)
-let answer d i = store d w_answered ((i + lead d + 1) land 0xFFFFFFFF)
+let answer d _i =
+  d.next <- d.cur + 1;
+  store d w_answered ((d.cur + 1) land 0xFFFFFFFF)
 
 let open_ ~period =
   if not (available ()) then Error "this MyNOS records with no duplex stream (an older system)"
@@ -67,7 +83,7 @@ let open_ ~period =
           let stream = Wire.read r Wire.int in
           let rate = Wire.read r Wire.int in
           ignore (Wire.read r Wire.int);
-          Ok { ch; port; stream; mem; period; rate }
+          Ok { ch; port; stream; mem; period; rate; next = 0; cur = 0 }
         end else begin
           let why = try Wire.read r Wire.string with _ -> "refused" in
           (try Mynos.free_channel ch with _ -> ());

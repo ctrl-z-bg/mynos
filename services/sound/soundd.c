@@ -654,6 +654,10 @@ static unsigned long rec_blocks;
 /* the duplex stream (sound.md's 9): one at a time, a virtio card's both ways */
 #define DUPLEX_PERIODS 2                   /* periods with the card each way */
 #define DUPLEX_LEAD (DUPLEX_PERIODS + 1)   /* output slot = input period + lead */
+#define USB_AHEAD 8                        /* a USB sink's driver: its packets (a ms each) ahead of usbd */
+#define USB_DRIVER_MS (USB_AHEAD + 2)      /* what it may take at once, and its turn (a ms) */
+#define USB_QUEUE_MS 24                    /* usbd's output queue on xHCI (xhci.c's OUT_AHEAD_MS) */
+#define USB_MIC_MS 3                       /* the microphone's driver: its turn of 5 ms, half on average */
 static struct {
   int used, id, owner, ch;
   int period;
@@ -662,6 +666,13 @@ static struct {
   float * in, * out;
   unsigned int in_count, out_next;
   short * mixbuf;                          /* the other streams' mix, added */
+  int usb;                                 /* a USB interface's (its source and sink), not the card's */
+  struct source * src;
+  struct sink * snk;
+  short * inbuf;                           /* (USB) an input period, as its source's ring holds it */
+  int started;                             /* (USB) its input began: the periods counted from there */
+  unsigned int hidden;                     /* frames of the round trip past the lead's: queues
+                                              soundd does not see (USB: the sink's, uaudiod's, usbd's) */
 } dx;
 
 /* a read's answer: [n] frames, the oldest, and those lost before them */
@@ -862,7 +873,8 @@ static void * out_thread(void * arg)
     if (++turns % 200 == 0) sink_choose();       /* (every second: its process there?) */
     k = active_sink;
     if (k != was) { t0 = now_ms(); done = 0; was = k; }
-    if (k) {
+    if (k && dx.used && dx.usb && dx.snk == k) ;   /* (the duplex stream fills it) */
+    else if (k) {
       unsigned int w = k->hdr->written, held = w - __atomic_load_n(&k->hdr->read, __ATOMIC_ACQUIRE);
       int want = held > (unsigned int)k->cap ? 0 : SINK_AHEAD - (int)held;
       while (want > 0) {
@@ -908,6 +920,7 @@ static void periods_back(void)
   playing = 0;
 }
 
+static void sink_rate(struct sink * k, unsigned int rate);
 static void duplex_end(const char * why)
 {
   if (!dx.used) return;
@@ -919,6 +932,13 @@ static void duplex_end(const char * why)
   if (dx.shm) mynos_freeMsg(&dx.shm);
   dx.shm = NULL; dx.hdr = NULL;
   free(dx.mixbuf); dx.mixbuf = NULL;
+  free(dx.inbuf); dx.inbuf = NULL;
+  if (dx.usb) {                                    /* the sink at soundd's mix again; the microphone off */
+    if (dx.snk && dx.snk->used) { sink_rate(dx.snk, 0); __atomic_store_n(&dx.snk->hdr->ahead, 0, __ATOMIC_RELEASE); }
+    if (dx.src && dx.src->used) source_want(dx.src, 0);
+    dx.usb = 0; dx.src = NULL; dx.snk = NULL;
+    return;
+  }
   periods_back();
 }
 
@@ -930,8 +950,8 @@ static void duplex_fill(short * out, int frames)
   int f, any;
   if ((int)(answered - o) > 0) {
     const float * q = dx.out + (o % MYNOS_SOUND_DUPLEX_SLOTS) * (unsigned int)dx.period * 2;
-    for (f = 0; f < 2 * frames; f++) {
-      float v = q[f] * 32767.f;
+    for (f = 0; f < 2 * frames; f++) {        /* (x 32768: what came in goes out the same) */
+      float v = q[f] * 32768.f;
       out[f] = v > 32767.f ? 32767 : v < -32768.f ? -32768 : (short)v;
     }
   } else {
@@ -942,11 +962,11 @@ static void duplex_fill(short * out, int frames)
          one period more, as far as the rings allow; the round trip with it) */
       if (dx.hdr->lead < MYNOS_SOUND_DUPLEX_SLOTS - 2 && answered != 0) {
         __atomic_store_n(&dx.hdr->lead, dx.hdr->lead + 1, __ATOMIC_RELEASE);
-        dx.hdr->round_trip = dx.hdr->lead * (unsigned int)dx.period;
+        dx.hdr->round_trip = dx.hdr->lead * (unsigned int)dx.period + dx.hidden;
       }
     }
   }
-  any = mix_frames(dx.mixbuf, frames);
+  any = dx.usb ? 0 : mix_frames(dx.mixbuf, frames);   /* (a USB device's rate is not the mix's) */
   if (any)
     for (f = 0; f < 2 * frames; f++) {
       int v = out[f] + dx.mixbuf[f];
@@ -970,7 +990,7 @@ static void duplex_take(const short * in, int frames)
     unsigned int need = dx.out_next - dx.in_count;
     if ((int)need > (int)dx.hdr->lead && need < MYNOS_SOUND_DUPLEX_SLOTS - 1) {
       __atomic_store_n(&dx.hdr->lead, need, __ATOMIC_RELEASE);
-      dx.hdr->round_trip = need * (unsigned int)dx.period;
+      dx.hdr->round_trip = need * (unsigned int)dx.period + dx.hidden;
     }
   }
   dx.in_count++;
@@ -983,6 +1003,92 @@ static void duplex_take(const short * in, int frames)
     return;
   }
   if (dx.in_count % 64 == 0 && !owner_alive(dx.owner)) duplex_end("its program ended");
+}
+
+/* a duplex stream over a USB interface (sound.md's 9): every millisecond,
+   the input periods its source's ring holds taken, and the sink kept
+   DUPLEX_PERIODS periods ahead of its driver, as the card's queue: a
+   period when it falls below, the program's if answered, else silence
+   (an xrun, the lead raised) */
+/* the sink's frames from those written next at that rate (0: soundd's mix) */
+static void sink_rate(struct sink * k, unsigned int rate)
+{
+  __atomic_store_n(&k->hdr->rate_from, k->hdr->written, __ATOMIC_RELEASE);
+  __atomic_store_n(&k->hdr->rate, rate, __ATOMIC_RELEASE);
+}
+
+static void sink_put(struct sink * k, const short * frames, int n)
+{
+  unsigned int w = k->hdr->written;
+  int f;
+  for (f = 0; f < n; f++) {
+    unsigned int at = (w + (unsigned int)f) % (unsigned int)k->cap;
+    k->q[2 * at] = frames[2 * f];
+    k->q[2 * at + 1] = frames[2 * f + 1];
+  }
+  __atomic_store_n(&k->hdr->written, w + (unsigned int)n, __ATOMIC_RELEASE);
+}
+
+static void * usb_duplex_thread(void * arg)
+{
+  int id = (int)(long)arg;
+  pthread_mutex_lock(&lock);
+  while (dx.used && dx.usb && dx.id == id) {
+    struct source * s = dx.src;
+    struct sink * k = dx.snk;
+    unsigned int held, kheld;
+    if (!s->used || !k->used) { duplex_end("its device is gone"); break; }
+    held = __atomic_load_n(&s->hdr->written, __ATOMIC_ACQUIRE) - s->hdr->read;
+    if (held > (unsigned int)s->cap) { s->hdr->read += held - (unsigned int)s->cap; held = (unsigned int)s->cap; }
+    /* (the microphone takes a while to start: until its first period, the
+       sink gets silence, not the stream's periods, so that both count from
+       the same moment) */
+    if (!dx.started && held >= (unsigned int)dx.period) dx.started = 1;
+    /* (an input period handed on only while its answer lands on a slot
+       played after the ones not played yet: early input, a burst, waits in
+       the source's ring; what is played where follows from the counts) */
+    while (held >= (unsigned int)dx.period && dx.used &&
+           (int)(dx.in_count + dx.hdr->lead - dx.out_next) < MYNOS_SOUND_DUPLEX_SLOTS - 2) {
+      int f;
+      for (f = 0; f < dx.period; f++) {
+        unsigned int at = (s->hdr->read + (unsigned int)f) % (unsigned int)s->cap;
+        dx.inbuf[2 * f] = s->q[2 * at];
+        dx.inbuf[2 * f + 1] = s->q[2 * at + 1];
+      }
+      __atomic_store_n(&s->hdr->read, s->hdr->read + (unsigned int)dx.period, __ATOMIC_RELEASE);
+      held -= (unsigned int)dx.period;
+      duplex_take(dx.inbuf, dx.period);
+    }
+    if (!dx.used || !dx.usb || dx.id != id) break;
+    kheld = k->hdr->written - __atomic_load_n(&k->hdr->read, __ATOMIC_ACQUIRE);
+    /* (two periods, and what its driver takes at once: a few packets of a
+       millisecond, every 2 ms: else it sends empty ones, and the device's
+       clock no longer paces the output) */
+    while (kheld < (unsigned int)(DUPLEX_PERIODS * dx.period) + (unsigned int)dx.src->rate * USB_DRIVER_MS / 1000 && dx.used) {
+      if (!dx.started) memset(dx.mixbuf, 0, (size_t)dx.period * 4);
+      else duplex_fill(dx.mixbuf, dx.period);
+      sink_put(k, dx.mixbuf, dx.period);
+      kheld += (unsigned int)dx.period;
+    }
+    pthread_mutex_unlock(&lock);
+    mynos_sleep(1000);
+    pthread_mutex_lock(&lock);
+  }
+  pthread_mutex_unlock(&lock);
+  return NULL;
+}
+
+/* a USB interface that records and plays on one clock: the active sink and
+   a source of the same device, at the same rate; or NULL */
+static struct source * usb_pair(void)
+{
+  int i;
+  if (!active_sink || !active_sink->hdr->device) return NULL;
+  for (i = 0; i < MAXSOURCE; i++)
+    if (sources[i].used && sources[i].hdr->device == active_sink->hdr->device &&
+        (unsigned int)sources[i].rate == active_sink->hdr->out_rate)
+      return &sources[i];
+  return NULL;
 }
 
 /* the input's periods that the card has filled: taken, offered again; with
@@ -1240,7 +1346,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int period = wire_get_int(&r), did;
     unsigned int got, need;
     END();
-    if (!vsnd || !vsnd_has_input()) { reply_error(ch, "no card that records and plays on one clock"); return; }
+    if ((!vsnd || !vsnd_has_input()) && !usb_pair()) { reply_error(ch, "no card or USB interface that records and plays on one clock"); return; }
     if (period < 64 || period > 1024 || (period & (period - 1))) { reply_error(ch, "a period of 64 to 1024 frames, a power of 2"); return; }
     if (dx.used) {
       if (!owner_alive(dx.owner)) duplex_end("its program ended");
@@ -1270,7 +1376,50 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     dx.hdr->period = (unsigned int)period;
     dx.hdr->slots = MYNOS_SOUND_DUPLEX_SLOTS;
     dx.hdr->rate = RATE;
+    dx.usb = 0;
+    if (!(vsnd && vsnd_has_input()) && (dx.src = usb_pair()) && (dx.inbuf = malloc((size_t)period * 4))) {
+      /* a USB interface: its microphone on, its speaker at its own rate and
+         few packets ahead; two silent periods first */
+      pthread_t t;
+      dx.usb = 1;
+      dx.snk = active_sink;
+      dx.hdr->rate = (unsigned int)dx.src->rate;
+      dx.hdr->lead = DUPLEX_LEAD;
+      /* (the lead finds what is late in soundd, as on the card; the queues
+         after the sink are known only by their sizes: an estimate, until a
+         loopback measures them, mynos-nxp9.2) */
+      dx.hidden = (unsigned int)(DUPLEX_PERIODS * period) +
+                  (unsigned int)dx.src->rate * (USB_DRIVER_MS + USB_AHEAD + USB_QUEUE_MS + USB_MIC_MS) / 1000;
+      dx.hdr->round_trip = (unsigned int)(DUPLEX_LEAD * period) + dx.hidden;
+      dx.hdr->xruns = 0;
+      __atomic_store_n(&dx.hdr->recorded, 0, __ATOMIC_RELEASE);
+      dx.in_count = 0;
+      dx.out_next = 0;
+      sink_rate(dx.snk, (unsigned int)dx.src->rate);
+      __atomic_store_n(&dx.snk->hdr->ahead, USB_AHEAD, __ATOMIC_RELEASE);
+      dx.src->hdr->read = __atomic_load_n(&dx.src->hdr->written, __ATOMIC_ACQUIRE);
+      dx.started = 0;
+      source_want(dx.src, 1);
+      dx.out_next = DUPLEX_PERIODS;                /* (its first periods silent, as the card's) */
+      if (pthread_create(&t, NULL, usb_duplex_thread, (void *)(long)did) != 0) {
+        duplex_end("no thread"); reply_error(ch, "duplex: no thread"); return;
+      }
+      pthread_detach(t);
+      {
+        wire_writer w;
+        wire_writer_init(&w);
+        wire_reply_ok(&w);
+        wire_put_int(&w, did);
+        wire_put_int(&w, dx.src->rate);
+        wire_put_int(&w, (int)dx.hdr->round_trip);
+        mynos_send(ch, w.buf, w.len, 0);
+        wire_writer_free(&w);
+      }
+      dx.ch = ch;
+      break;
+    }
     dx.hdr->lead = DUPLEX_LEAD;
+    dx.hidden = 0;
     dx.hdr->round_trip = (unsigned int)(DUPLEX_LEAD * period);
     dx.hdr->xruns = 0;
     __atomic_store_n(&dx.hdr->recorded, 0, __ATOMIC_RELEASE);

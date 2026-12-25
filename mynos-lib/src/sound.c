@@ -315,14 +315,24 @@ const float * mynos_sound_duplex_input(mynos_sound_duplex * d, unsigned int i)
   return d->in + (i % d->slots) * d->period * 2;
 }
 
+/* the output period for input period i: i + the lead. A lead that rose
+   since the last leaves periods nobody writes: silent, not what their
+   slots held 16 periods before */
 float * mynos_sound_duplex_output(mynos_sound_duplex * d, unsigned int i)
 {
-  return d->out + ((i + d->h->lead) % d->slots) * d->period * 2;
+  unsigned int t = i + __atomic_load_n(&d->h->lead, __ATOMIC_ACQUIRE), p;
+  if ((int)(t - d->next) > (int)d->slots) d->next = t - d->slots;
+  for (p = d->next; (int)(t - p) > 0; p++)
+    memset(d->out + (p % d->slots) * d->period * 2, 0, d->period * 2 * sizeof(float));
+  d->cur = t;
+  return d->out + (t % d->slots) * d->period * 2;
 }
 
 void mynos_sound_duplex_answer(mynos_sound_duplex * d, unsigned int i)
 {
-  __atomic_store_n(&d->h->answered, i + d->h->lead + 1, __ATOMIC_RELEASE);
+  (void)i;
+  d->next = d->cur + 1;
+  __atomic_store_n(&d->h->answered, d->cur + 1, __ATOMIC_RELEASE);
 }
 
 int mynos_sound_duplex_close(mynos_sound_duplex * d)

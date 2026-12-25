@@ -142,7 +142,7 @@ type recording = {
   path : string;                   (* the take: a float WAV *)
   oc : out_channel;
   mutable i0 : int option;         (* the input period it began with (after the pre-roll) *)
-  mutable lead0 : int;             (* the lead then: the take's first lead0 periods are before rstart *)
+  mutable trip0 : int;             (* the round trip then, frames: the take's first ones are before rec_at *)
   mutable frames : int;            (* frames written *)
   mutable pos : int;               (* the timeline's frame heard now *)
   mutable stopping : bool;
@@ -288,7 +288,7 @@ let record_loop st (rc : recording) =
       | Some k ->
         while !seen < k do
           let i = !seen in
-          (match rc.i0 with None when i >= rec_preroll -> rc.i0 <- Some i; rc.lead0 <- Duplex.lead d | _ -> ());
+          (match rc.i0 with None when i >= rec_preroll -> rc.i0 <- Some i; rc.trip0 <- Duplex.round_trip d | _ -> ());
           let o = Duplex.output_at d i in
           (match rc.i0 with
            | None -> for f = 0 to 2 * per - 1 do Bigarray.Array1.unsafe_set d.Duplex.mem (o + f) 0. done
@@ -343,7 +343,7 @@ let record_start st =
       | oc ->
         output_string oc (Wav.header ~depth:Wav.Float32 ~channels:2 ~rate:d.Duplex.rate ~frames:0 ());
         let rc = { d; rec_at = st.playhead; tids = List.filter (fun tid -> find_track p tid <> None) st.armed; path; oc;
-                   i0 = None; lead0 = 0; frames = 0; pos = st.playhead; stopping = false; failed = ""; thread = None } in
+                   i0 = None; trip0 = 0; frames = 0; pos = st.playhead; stopping = false; failed = ""; thread = None } in
         st.recording <- Some rc;
         rc.thread <- Some (Thread.create (fun () -> record_loop st rc) ());
         st.status <- Printf.sprintf "Recording into %d track%s (round trip %.1f ms)" (List.length rc.tids)
@@ -365,7 +365,7 @@ let record_stop st =
     Out_channel.close rc.oc;
     st.recording <- None;
     st.playhead <- rc.rec_at;
-    let skip = rc.lead0 * rc.d.Duplex.period in
+    let skip = rc.trip0 in
     if rc.failed <> "" then st.status <- "Recording stopped: " ^ rc.failed
     else st.status <- Printf.sprintf "Recorded %.1f s (%d xruns): placing it" (float (max 0 (rc.frames - skip)) /. float rate) (Duplex.xruns rc.d);
     let prate = (project st).rate in

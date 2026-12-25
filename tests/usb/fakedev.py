@@ -62,6 +62,7 @@ class Device:
         self.mic = self.fb = None           # when the next packet is due
         self.n = 0                          # the microphone's count
         self.want = None; self.got = self.jumps = self.packets = self.empty = self.quiet = self.holes = 0
+        self.sizes = {}; self.where = []; self.trips = []
         self.back = []; self.asked = False; self.hid = 0
         self.seq = 1
         self.head = '<III'
@@ -106,19 +107,34 @@ class Device:
     def played(self, d):
         self.packets += 1
         if not d: self.empty += 1
+        elif self.mic is not None:          # (looped back by the host: how long its samples took)
+            l = struct.unpack('<H', d[:2])[0]
+            if l: self.trips.append((self.n - l) & 0xFFFF)
         for l, r in struct.iter_unpack('<HH', d[:len(d) & ~3]):
             if l == 0 and r == 0 and self.want != 0: self.quiet += 1; continue
             if self.want is not None: self.holes += self.quiet          # (silence before and after it: no hole)
             self.quiet = 0
             if self.want is not None and (l != self.want or r != l):
                 self.jumps += 1
+                self.sizes[(l - self.want) & 0xFFFF] = self.sizes.get((l - self.want) & 0xFFFF, 0) + 1
+                if (l - self.want) & 0xFFFF == 0xFFFF and len(self.where) < 8: self.where.append((self.got, self.packets, len(d) // 4))
                 if self.jumps < 6: say('speaker: jump: %d, wanted %d, at sample %d' % (l, self.want, self.got))
             self.want = l + 1 & 0xFFFF
             self.got += 1
+    def trip_tally(self):                   # (the microphone stopped: its samples' way back)
+        t = sorted(self.trips[len(self.trips) // 4:])        # (the first quarter: settling)
+        if t: say('speaker: the microphone\'s samples back after %d / %d / %d samples (least, median, most)' %
+                  (t[0], t[len(t) // 2], t[-1]))
+        self.trips = []
     def tally(self):
         if self.packets:
             say('speaker: %d samples, %d jumps, %d of silence between; %d packets, %d empty' %
                 (self.got, self.jumps, self.holes, self.packets, self.empty))
+            if self.sizes:
+                say('speaker: the jumps, by size: ' + ', '.join('%+d x %d' % (k if k < 32768 else k - 65536, v)
+                    for k, v in sorted(self.sizes.items(), key=lambda kv: -kv[1])[:6]))
+            if self.where: say('speaker: a sample again at (sample, packet, its frames): %s' % self.where)
+        self.sizes = {}; self.where = []; self.trips = []
         self.want = None; self.got = self.jumps = self.packets = self.empty = self.quiet = self.holes = 0
     def message(self, kind, ident, b):
         if kind == HELLO: self.connect()
@@ -130,6 +146,7 @@ class Device:
             i, a = b
             if i == 2: self.tally()
             self.alt[i] = a; say('interface %d: setting %d' % (i, a))
+            if i == 1 and a == 0: self.trip_tally()
             self.tell(); self.put(ALT_ST, bytes([0, i, a]), ident)
         elif kind == GET_ALT: self.put(ALT_ST, bytes([0, b[0], self.alt.get(b[0], 0)]), ident)
         elif kind == ISO_START:

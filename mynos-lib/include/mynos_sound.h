@@ -41,8 +41,16 @@
 struct mynos_sound_ring_header {
   unsigned int written;          /* frames the client has put, mod 2^32 */
   unsigned int frames;           /* the ring's size, in frames */
-  unsigned int rate;             /* the stream's rate */
-  unsigned int pad0[5];
+  unsigned int rate;             /* the stream's rate (a sink's: of the frames soundd
+                                    writes, 0 for soundd's mix rate) */
+  unsigned int device;           /* a source's and a sink's (uaudiod's): the same
+                                    number for one device's (sound.md's 9) */
+  unsigned int ahead;            /* a sink's: packets its driver keeps ahead, 0
+                                    for its own choice (a duplex stream asks few) */
+  unsigned int out_rate;         /* a sink's: its device's rate */
+  unsigned int rate_from;        /* a sink's: the frame (written's count) from which
+                                    rate holds; the frames before at the last rate */
+  unsigned int pad0;
   unsigned int read;             /* frames soundd has taken, mod 2^32 */
   unsigned int wanted;           /* a source's (a USB microphone's): 1 while
                                     soundd wants its frames */
@@ -113,6 +121,7 @@ typedef struct {
   struct mynos_sound_duplex_header * h;
   float * in, * out;
   unsigned int period, slots;
+  unsigned int next, cur;      /* the next output period not written; the one being written */
 } mynos_sound_duplex;
 
 /* a duplex stream of [period] frames (64 to 1024, a power of 2): 0, or -1
@@ -120,7 +129,8 @@ typedef struct {
 int mynos_sound_duplex_open(mynos_sound_duplex * d, int period, char * why, unsigned int why_size);
 /* waits for the next input period: the periods recorded so far, or -1 (it ended) */
 int mynos_sound_duplex_wait(mynos_sound_duplex * d);
-/* input period i's frames; the output slot for input period i */
+/* input period i's frames; the output slot for input period i (the
+   periods skipped since the last, when the lead rose, made silent) */
 const float * mynos_sound_duplex_input(mynos_sound_duplex * d, unsigned int i);
 float * mynos_sound_duplex_output(mynos_sound_duplex * d, unsigned int i);
 /* the output for input period i written (answered past i + lead) */
