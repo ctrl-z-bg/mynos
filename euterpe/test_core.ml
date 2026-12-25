@@ -31,6 +31,18 @@ let () =
     match Wav.parse ~read:(fun o l -> String.sub h o (min l (String.length h - o))) ~size:(String.length h) with
     | Ok i -> i.frames = 4 | Error _ -> false)
 
+(* ---- plugins' states in projects (base64) ---- *)
+let () =
+  let bytes = String.init 1000 (fun i -> Char.chr ((i * 7919) land 255)) in
+  List.iter (fun s -> check (Printf.sprintf "base64: %d bytes back" (String.length s)) (Project.of_base64 (Project.to_base64 s) = s))
+    [ ""; "a"; "ab"; "abc"; "abcd"; bytes ];
+  let p = Edit.empty 48000 in
+  let p, t = Edit.add_track p in
+  let p, eid = Edit.add_effect p (Some t) (Fx.Plugin "/x.clap#id") in
+  let text = Project.to_string ~states:(fun e -> if e = eid then Some bytes else None) p [] in
+  check "a plugin's state saved and read back" (Project.states_of_string text = [ (eid, bytes) ]);
+  check "a project with states still reads" (match Project.of_string text with (q, _, _) -> List.length q.tracks = 1)
+
 (* ---- Edit ---- *)
 let () =
   let open Edit in
@@ -167,7 +179,7 @@ let () =
   let closed = ref 0 and seen = ref [||] in
   Hashtbl.replace Fx.plugins "/x/t.clap#org.test.double"
     { Fx.p_name = "Double"; p_params = [ { Fx.pname = "amount"; lo = 0.; hi = 4.; def = 2.; unit_ = ""; log = false; stepped = false } ] };
-  Fx.plugin_open := (fun _ _ -> Some { Fx.run = (fun a n v -> seen := Array.copy v; for i = 0 to 2 * n - 1 do a.(i) <- a.(i) *. v.(0) done);
+  Fx.plugin_open := (fun _ _ _ -> Some { Fx.run = (fun a n v -> seen := Array.copy v; for i = 0 to 2 * n - 1 do a.(i) <- a.(i) *. v.(0) done);
                                        close = (fun () -> incr closed) });
   let q, pe = add_effect p (Some t1) (Fx.Plugin "/x/t.clap#org.test.double") in
   Mix.render (toggle_solo q t1) read 0 1 out;
@@ -201,7 +213,7 @@ let () =
    | exception Project.Bad e -> check ("A/B in a project: " ^ e) false);
   ignore e1;
   Hashtbl.reset Fx.plugins;
-  Fx.plugin_open := (fun _ _ -> None);
+  Fx.plugin_open := (fun _ _ _ -> None);
   (* effects reordered within their chain *)
   let q, ea = add_effect p (Some t1) Fx.Eq in
   let q, eb = add_effect q (Some t1) Fx.Compressor in

@@ -80,7 +80,7 @@ let chain st (l : insert list) (a : float array) n =
       if not e.bypass then begin
         let s = match Hashtbl.find_opt st.fx e.eid with
           | Some s -> s
-          | None -> let s = Fx.make st.rate e.kind in Hashtbl.replace st.fx e.eid s; s in
+          | None -> let s = Fx.make ~eid:e.eid st.rate e.kind in Hashtbl.replace st.fx e.eid s; s in
         let tapped = st.live && e.eid = Atomic.get tap_eid in
         if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_pre !tap_w a n);
         Fx.process st.rate e.kind e.values s a n;

@@ -2284,7 +2284,7 @@ let sources_of st =
       | Some s when s.spath <> "" -> Some (id, s.spath) | _ -> None) used
 
 let write_project st path =
-  let text = Project.to_string ~master:st.master (project st) (sources_of st) in
+  let text = Project.to_string ~master:st.master ~states:Clap.current_state (project st) (sources_of st) in
   let tmp = path ^ ".part" in
   Out_channel.with_open_bin tmp (fun oc -> output_string oc text);
   Sys.rename tmp path
@@ -2313,11 +2313,13 @@ let autosave st =
 
 (* a project opened: its sources opened again by their numbers, in threads *)
 let open_project st path =
+  let data = try In_channel.with_open_bin path In_channel.input_all with Sys_error _ -> "" in
   match Project.of_string (In_channel.with_open_bin path In_channel.input_all) with
   | exception Sys_error e -> st.status <- e
   | exception Project.Bad e -> st.status <- Filename.basename path ^ ": " ^ e
   | p, master, srcs ->
     stop_play st;
+    Clap.reset_states (Project.states_of_string data);
     Mutex.protect st.lock (fun () -> Hashtbl.reset st.sources);
     st.hist <- start p; st.saved <- p; st.autosaved <- p; st.master <- master; st.path <- Some path;
     st.sel <- None; st.sel_tracks <- []; st.sel_clips <- []; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0;
@@ -2590,6 +2592,7 @@ let () =
          stop_play st;
          let p = empty 48000 in
          Mutex.protect st.lock (fun () -> Hashtbl.reset st.sources);
+         Clap.reset_states [];
          st.hist <- start p; st.saved <- p; st.autosaved <- p; st.path <- None; st.master <- 1.;
          st.sel <- None; st.sel_clips <- []; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0
        | Some (0, 9) -> Gui.open_file_picker ~title:"Open a project" ~dir:"/home/user" ~filter:(fun n -> Filename.check_suffix n ".eut") 5

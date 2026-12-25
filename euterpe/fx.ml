@@ -166,8 +166,9 @@ type state =
 (* a plugin running (Euterpe's Clap): [run a n values], [close] *)
 and handle = { run : float array -> int -> float array -> unit; close : unit -> unit }
 
-(* how a plugin is started for a mixing at a rate (Euterpe sets it) *)
-let plugin_open : (int -> string -> handle option) ref = ref (fun _ _ -> None)
+(* how a plugin is started for a mixing at a rate, its insert's number
+   given (its saved state: Euterpe sets it) *)
+let plugin_open : (int -> int -> string -> handle option) ref = ref (fun _ _ _ -> None)
 
 let close = function S_plugin (Some h) -> h.close () | _ -> ()
 
@@ -175,10 +176,10 @@ let close = function S_plugin (Some h) -> h.close () | _ -> ()
 let ir_file : (string -> int -> (float array * float array) option) ref = ref (fun _ _ -> None)
 let ir_failed : (string -> unit) ref = ref (fun _ -> ())
 
-let make rate k =
+let make ?(eid = -1) rate k =
   let r = float rate in
   match k with
-  | Plugin key -> S_plugin (!plugin_open rate key)
+  | Plugin key -> S_plugin (!plugin_open rate eid key)
   | Eq -> S_eq (Array.init eq_bands (fun _ -> bq ()), Array.init eq_bands (fun _ -> bq ()))
   | Compressor -> S_comp { env = 0.; gain_db = 0. }
   | Limiter -> let n = int_of_float (0.011 *. r) + 2 in

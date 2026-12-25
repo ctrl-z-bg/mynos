@@ -44,6 +44,7 @@
 #include <lv2/worker/worker.h>
 #include <lv2/log/log.h>
 #include <lv2/atom/atom.h>
+#include <lv2/state/state.h>
 #include <lv2/parameters/parameters.h>
 #include <lv2/port-props/port-props.h>
 #include <lv2/ui/ui.h>
@@ -329,6 +330,8 @@ static void atoms_ready(void)
   }
 }
 
+static void restore_pending(void);
+
 static void activate(in_t * r, out_t * w)
 {
   rate = get32(r);
@@ -348,6 +351,7 @@ static void activate(in_t * r, out_t * w)
   worker = lilv_instance_get_extension_data(instance, LV2_WORKER__interface);
   atoms_ready();
   connect_all();
+  restore_pending();                    /* (its state, given before: mynos-dchy.10) */
   lilv_instance_activate(instance);
   put8(w, 0);
 }
@@ -478,6 +482,79 @@ static void ui_tick(void)
   if (xwin_poll()) { ui_close(); ui_closed = 1; }
 }
 
+/* ---- its state (LV2's state extension, through lilv: mynos-dchy.10): its
+   control ports and whatever it keeps of its own, as Turtle text ---- */
+static const void * port_value(const char * symbol, void * data, uint32_t * size, uint32_t * type)
+{
+  (void)data;
+  LilvNode * sym = lilv_new_string(world, symbol);
+  const LilvPort * p = lilv_plugin_get_port_by_symbol(plugin, sym);
+  lilv_node_free(sym);
+  if (!p) return NULL;
+  uint32_t i = lilv_port_get_index(plugin, p);
+  if (i >= nports || kind[i] != 3) return NULL;
+  *size = sizeof(float);
+  *type = urid_map(NULL, LV2_ATOM__Float);
+  return &control[i];
+}
+
+static void set_port(const char * symbol, void * data, const void * value, uint32_t size, uint32_t type)
+{
+  (void)data;
+  LilvNode * sym = lilv_new_string(world, symbol);
+  const LilvPort * p = lilv_plugin_get_port_by_symbol(plugin, sym);
+  lilv_node_free(sym);
+  if (!p || size != sizeof(float) || type != urid_map(NULL, LV2_ATOM__Float)) return;
+  uint32_t i = lilv_port_get_index(plugin, p);
+  if (i < nports && kind[i] == 3) memcpy(&control[i], value, sizeof(float));
+}
+
+/* the state last given (L): restored into each instance made (activate
+   makes a new one) */
+static char * pending_state;
+static void restore_pending(void)
+{
+  if (!pending_state || !instance) return;
+  LilvState * st = lilv_state_new_from_string(world, &map, pending_state);
+  if (st) { lilv_state_restore(st, instance, set_port, NULL, 0, features); lilv_state_free(st); }
+}
+
+static void state_save(out_t * w)
+{
+  if (!plugin) { fail(w, "no plugin"); return; }
+  /* (a window's instance is never activated: one made for this) */
+  if (!instance) {
+    instance = lilv_plugin_instantiate(plugin, rate > 0 ? rate : 48000, features);
+    if (!instance) { fail(w, "the plugin could not be instantiated"); return; }
+    restore_pending();
+  }
+  LilvState * st = lilv_state_new_from_instance(plugin, instance, &map, NULL, NULL, NULL, NULL,
+                                                port_value, NULL, LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE, features);
+  if (!st) { fail(w, "no state to save"); return; }
+  char * txt = lilv_state_to_string(world, &map, &unmap, st, "urn:mynos:euterpe:state", NULL);
+  lilv_state_free(st);
+  if (!txt) { fail(w, "the state not written"); return; }
+  put8(w, 0);
+  put(w, txt, strlen(txt));
+  lilv_free(txt);
+}
+
+static void state_load(in_t * r, out_t * w)
+{
+  if (!plugin) { fail(w, "no plugin"); return; }
+  uint32_t n = r->n - r->at;
+  char * txt = malloc(n + 1);
+  if (!txt) { fail(w, "out of memory"); return; }
+  memcpy(txt, r->p + r->at, n); txt[n] = 0;
+  LilvState * st = lilv_state_new_from_string(world, &map, txt);
+  if (!st) { free(txt); fail(w, "the state not read"); return; }
+  lilv_state_free(st);
+  free(pending_state);
+  pending_state = txt;
+  restore_pending();                    /* (now if there is an instance; else when one is made) */
+  put8(w, 0);
+}
+
 static void no_denormals(void)
 {
 #if defined(__x86_64__) || defined(__i386__)
@@ -536,7 +613,8 @@ int main(int argc, char ** argv)
       case 'I': info(&w); break;
       case 'A': activate(&r, &w); break;
       case 'P': process(&r, &w); break;
-      case 'S': case 'L': fail(&w, "no state for LV2 plugins yet"); break;
+      case 'S': state_save(&w); break;
+      case 'L': state_load(&r, &w); break;
       case 'G': ui_open_req(&w); break;
       case 'E': ui_exchange(&r, &w); break;
       case 'H': ui_close(); put8(&w, 0); break;
