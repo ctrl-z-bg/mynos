@@ -5357,6 +5357,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   for MyNOS 2.1 (mynos-packages 9712f1f; xserver from 2.0.1+1663 on: displayd's
   popups and frames). Installed from the repository and `ssh -X` tried on
   x86-64, from a copy of it on i386; xeyes alone on AArch64 (mynos-1vvg.3).
+- **2026-12-25** — nettools 1.16 published for MyNOS 2.1 (mynos-packages
+  a083258, from next 40833b6d): `ssh -X` to MyNOS, its programs' windows on the
+  other machine's X screen (sshd's X11 forwarding, `xbridge`; mynos-1vvg.9).
+  Installed from the live repository and tried with OpenSSH on x86-64.
 - **2026-12-24** — the fence of a confined program holds the services too
   (mynos-belk, `doc/decisions/fence-services.md`, the owner's three choices):
   the profile names them, the kernel refuses the ports of the others, a
