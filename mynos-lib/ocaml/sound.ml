@@ -27,6 +27,7 @@ type _ request =
   | Pass : string request
   | Open_pass : string * int -> int request
   | Pass_over : string -> unit request
+  | Duplex : int -> (int * int * int) request
 
 let stream_f = Wire.(field "stream" int)
 let info_codec = Wire.(pair (field "rate" int) (field "channels" int))
@@ -46,6 +47,8 @@ let source_f = Wire.(field "source" int)
 let pass_f = Wire.(field "pass" string)
 let open_pass_args = Wire.(pair pass_f rate_f)
 let wanted_args = Wire.(pair source_f (field "known" int))
+let period_f = Wire.(field "period" int)
+let duplex_codec = Wire.(triple stream_f rate_f (field "round_trip" int))
 
 module Protocol = struct
   let id = "sound/1"
@@ -136,7 +139,14 @@ module Protocol = struct
         "open_at's, for who has another program's pass: its number. The stream opened with it before, \
          if there still, ends at once."
         open_pass_args Wire.int;
-      request 24 "pass_over" "The pass is no more, nor its stream." pass_f Wire.unit ]
+      request 24 "pass_over" "The pass is no more, nor its stream." pass_f Wire.unit;
+      request 25 "duplex"
+        "A low-latency stream both ways on the card's clock (sound.md's 9), one program at a \
+         time, no recording meanwhile: periods of that many frames (64 to 1024, a power of 2). \
+         The same connection then carries the shared rings (mynos_sound.h's duplex header, then \
+         16 input and 16 output periods, stereo float32), and stays: soundd sends a word on it \
+         for each input period. stop ends it."
+        period_f duplex_codec ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -169,6 +179,7 @@ module Protocol = struct
     | Pass -> case 22
     | Open_pass (p, r) -> case 23; Wire.write w open_pass_args (p, r)
     | Pass_over p -> case 24; Wire.write w pass_f p
+    | Duplex p -> case 25; Wire.write w period_f p
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -197,6 +208,7 @@ module Protocol = struct
     | 22 -> Request Pass
     | 23 -> let p, rate = Wire.read r open_pass_args in Request (Open_pass (p, rate))
     | 24 -> Request (Pass_over (Wire.read r pass_f))
+    | 25 -> Request (Duplex (Wire.read r period_f))
     | n -> raise (Wire.Error (Printf.sprintf "sound: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -225,6 +237,7 @@ module Protocol = struct
     | Pass -> Wire.string
     | Open_pass _ -> Wire.int
     | Pass_over _ -> Wire.unit
+    | Duplex _ -> duplex_codec
 end
 
 module I = Ipc.Make (Protocol)

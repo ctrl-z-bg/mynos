@@ -134,6 +134,22 @@ let export_targets = [| (None, "as mixed"); (Some (-14.), "-14 LUFS (streaming)"
                         (Some (-23.), "-23 LUFS (EBU R 128)") |]
 
 (* ---- the window's state ---- *)
+(* a recording going on (mynos-nxp9.3): soundd's duplex stream, the take *)
+type recording = {
+  d : Duplex.t;
+  rec_at : int;                    (* the timeline's frame where it began *)
+  tids : int list;                 (* the armed tracks it records into *)
+  path : string;                   (* the take: a float WAV *)
+  oc : out_channel;
+  mutable i0 : int option;         (* the input period it began with (after the pre-roll) *)
+  mutable lead0 : int;             (* the lead then: the take's first lead0 periods are before rstart *)
+  mutable frames : int;            (* frames written *)
+  mutable pos : int;               (* the timeline's frame heard now *)
+  mutable stopping : bool;
+  mutable failed : string;
+  mutable thread : Thread.t option;
+}
+
 type st = {
   mutable hist : history;
   sources : (int, source) Hashtbl.t;
@@ -169,6 +185,10 @@ type st = {
   mutable snap_clips : bool;
   mutable snap_marks : bool;
   mutable snap_playhead : bool;
+  mutable armed : int list;                                (* tracks armed to record *)
+  mutable monitor : bool;                                  (* armed tracks heard through their chains *)
+  mutable recording : recording option;
+  mutable takes_done : (string * (Source.t, string) result * int list * int * int) list;
   mutable tempo_text : string;                             (* its fields *)
   mutable meter_text : string;
   mutable ruler_drag : (rdrag * int) option;               (* a marker or region dragged, where it began *)
@@ -244,6 +264,114 @@ let toggle_play st =
       ~meter_lock:st.meter_lock ~master:(fun () -> st.master) ~from:st.playhead;
     if st.player.Play.failed <> "" then st.status <- st.player.Play.failed
   end
+
+(* ---- recording (mynos-nxp9.3): soundd's duplex stream; the timeline
+   played through it, the armed tracks' input written to a take and heard
+   through their chains; the take placed by the round trip ---- *)
+let rec_period = 256
+let rec_preroll = 20                       (* periods while the lead settles: silence *)
+
+let write_floats oc (m : Duplex.floats) at n =
+  let b = Bytes.create (4 * n) in
+  for k = 0 to n - 1 do Bytes.set_int32_le b (4 * k) (Int32.bits_of_float (Bigarray.Array1.unsafe_get m (at + k))) done;
+  output_bytes oc b
+
+let record_loop st (rc : recording) =
+  let d = rc.d and per = rc.d.Duplex.period in
+  let out = Array.make (2 * per) 0. and mon = Array.make (2 * per) 0. in
+  let mixst = Mix.state ~live:true (project st).rate and monst = Mix.state (project st).rate in
+  let seen = ref 0 in
+  let rec go () =
+    if not rc.stopping then
+      match Duplex.wait d with
+      | None -> rc.failed <- "the sound stream ended"
+      | Some k ->
+        while !seen < k do
+          let i = !seen in
+          (match rc.i0 with None when i >= rec_preroll -> rc.i0 <- Some i; rc.lead0 <- Duplex.lead d | _ -> ());
+          let o = Duplex.output_at d i in
+          (match rc.i0 with
+           | None -> for f = 0 to 2 * per - 1 do Bigarray.Array1.unsafe_set d.Duplex.mem (o + f) 0. done
+           | Some i0 ->
+             let ia = Duplex.input_at d i in
+             write_floats rc.oc d.Duplex.mem ia (2 * per);
+             rc.frames <- rc.frames + per;
+             let p = project st in
+             (* (output slot i + lead plays the timeline from rstart + (i - i0) periods) *)
+             let t = rc.rec_at + (i - i0) * per in
+             Mix.render ~master:st.master ~st:mixst p (reader st) t per out;
+             if st.monitor then
+               List.iter (fun tid -> match find_track p tid with
+                   | Some tr when not tr.mute ->
+                     for f = 0 to 2 * per - 1 do mon.(f) <- Bigarray.Array1.unsafe_get d.Duplex.mem (ia + f) done;
+                     if not tr.fx_off then Mix.chain monst tr.fx mon per;
+                     let gl, gr = Mix.pan_gains tr.pan in
+                     for f = 0 to per - 1 do
+                       out.(2 * f) <- out.(2 * f) +. mon.(2 * f) *. gl *. tr.volume;
+                       out.(2 * f + 1) <- out.(2 * f + 1) +. mon.(2 * f + 1) *. gr *. tr.volume
+                     done
+                   | _ -> ()) rc.tids;
+             for f = 0 to 2 * per - 1 do Bigarray.Array1.unsafe_set d.Duplex.mem (o + f) out.(f) done;
+             rc.pos <- rc.rec_at + (i - i0 - Duplex.lead d) * per);
+          Duplex.answer d i;
+          incr seen
+        done;
+        go () in
+  (try go () with e -> rc.failed <- Printexc.to_string e);
+  Mix.close mixst; Mix.close monst
+
+let takes_dir st = match st.path with Some p -> Filename.dirname p | None -> Source.cache_dir ^ "/takes"
+
+let record_start st =
+  let p = project st in
+  if st.recording <> None then ()
+  else if List.filter (fun tid -> find_track p tid <> None) st.armed = [] then st.status <- "Arm a track first: its R (or Mix, Add track)"
+  else begin
+    if Play.playing st.player then stop_play st;
+    match Duplex.open_ ~period:rec_period with
+    | Error e -> st.status <- "Not recording: " ^ e
+    | Ok d when d.Duplex.rate <> p.rate ->
+      Duplex.close d;
+      st.status <- Printf.sprintf "Not recording: the card plays at %d Hz, the project is at %d Hz" d.Duplex.rate p.rate
+    | Ok d ->
+      let dir = takes_dir st in
+      (try Unix.mkdir Source.cache_dir 0o755 with _ -> ());
+      (try Unix.mkdir dir 0o755 with _ -> ());
+      let path = Printf.sprintf "%s/take-%d.wav" dir (int_of_float (Unix.gettimeofday ())) in
+      match Out_channel.open_bin path with
+      | exception Sys_error e -> Duplex.close d; st.status <- "Not recording: " ^ e
+      | oc ->
+        output_string oc (Wav.header ~depth:Wav.Float32 ~channels:2 ~rate:d.Duplex.rate ~frames:0 ());
+        let rc = { d; rec_at = st.playhead; tids = List.filter (fun tid -> find_track p tid <> None) st.armed; path; oc;
+                   i0 = None; lead0 = 0; frames = 0; pos = st.playhead; stopping = false; failed = ""; thread = None } in
+        st.recording <- Some rc;
+        rc.thread <- Some (Thread.create (fun () -> record_loop st rc) ());
+        st.status <- Printf.sprintf "Recording into %d track%s (round trip %.1f ms)" (List.length rc.tids)
+            (if List.length rc.tids = 1 then "" else "s") (float (Duplex.round_trip d) *. 1000. /. float d.Duplex.rate)
+  end
+
+(* the end: the take's header made right, the take opened (its waveform)
+   in a thread, then placed on the armed tracks *)
+let record_stop st =
+  match st.recording with
+  | None -> ()
+  | Some rc ->
+    rc.stopping <- true;
+    (match rc.thread with Some t -> Thread.join t | None -> ());
+    Duplex.close rc.d;
+    let rate = rc.d.Duplex.rate in
+    Out_channel.seek rc.oc 0L;
+    output_string rc.oc (Wav.header ~depth:Wav.Float32 ~channels:2 ~rate ~frames:rc.frames ());
+    Out_channel.close rc.oc;
+    st.recording <- None;
+    st.playhead <- rc.rec_at;
+    let skip = rc.lead0 * rc.d.Duplex.period in
+    if rc.failed <> "" then st.status <- "Recording stopped: " ^ rc.failed
+    else st.status <- Printf.sprintf "Recorded %.1f s (%d xruns): placing it" (float (max 0 (rc.frames - skip)) /. float rate) (Duplex.xruns rc.d);
+    let prate = (project st).rate in
+    ignore (Thread.create (fun () ->
+        let r = Source.open_file ~rate:prate rc.path in
+        Mutex.protect st.lock (fun () -> st.takes_done <- st.takes_done @ [ (rc.path, r, rc.tids, rc.rec_at, skip) ])) ())
 
 (* ---- layout ---- *)
 let header_w = 170
@@ -348,8 +476,12 @@ let draw_transport ui st =
   Gfx.fill g 128 by 150 bh c_bg;
   Gfx.rect g 128 by 150 bh c_line;
   text ~bold:true ~c:c_play g 140 (by + 7) (time_text p.rate st.playhead);
+  (* recording (Shift+R): red while it goes on *)
+  let recording = st.recording <> None in
+  if button ~on:recording ~on_colour:c_meter_clip ui 286 by 48 bh "Rec" then
+    (if recording then record_stop st else record_start st);
   (match st.sel with
-   | Some (a, b) -> text ~c:c_dim g 292 (by + 7) (Printf.sprintf "selection %s  (%s)" (time_text p.rate a) (time_text p.rate (b - a)))
+   | Some (a, b) -> text ~c:c_dim g 344 (by + 7) (Printf.sprintf "selection %s  (%s)" (time_text p.rate a) (time_text p.rate (b - a)))
    | None -> ());
   let zx = w - 130 in
   text ~c:c_dim g (zx - 46) (by + 7) "Zoom";
@@ -1636,7 +1768,11 @@ let draw_tracks ui st =
         if button ~on:tr.mute ~on_colour:c_mute ui 10 (y + 32) 26 22 "M" then set (toggle_mute (!hist).now tr.tid);
         if button ~on:tr.solo ~on_colour:c_solo ui 40 (y + 32) 26 22 "S" then set (toggle_solo (!hist).now tr.tid);
         let d = db_of tr.volume in
-        text ~c:c_dim g 74 (y + 36) (if d = neg_infinity then "-inf" else Printf.sprintf "%+.1f dB" d);
+        text ~c:c_dim g 72 (y + 36) (if d = neg_infinity then "-inf" else Printf.sprintf "%+.1f" d);
+        (* armed to record (R) *)
+        let armed = List.mem tr.tid st.armed in
+        if button ~on:armed ~on_colour:c_meter_clip ui (header_w - 62) (y + 32) 26 22 "R" then
+          st.armed <- (if armed then List.filter (( <> ) tr.tid) st.armed else tr.tid :: st.armed);
         let shown = shown_lane st tr.tid in
         if button ~on:(shown <> None) ~on_colour:c_auto ui (header_w - 34) (y + 32) 26 22 "A" then
           st.auto_shown <- (if shown <> None then List.remove_assoc tr.tid st.auto_shown else (tr.tid, Volume) :: st.auto_shown);
@@ -1919,6 +2055,25 @@ let take_imports st =
               src.schannels (if src.schannels = 1 then "" else "s");
         ignore path)
     done_
+
+(* the takes opened since the last frame: a clip on each armed track, from
+   the timeline's frame the recording began at (what came before it, the
+   round trip, left out) *)
+let take_takes st =
+  let l = Mutex.protect st.lock (fun () -> let l = st.takes_done in st.takes_done <- []; l) in
+  List.iter (fun (_, r, tids, at, skip) ->
+      match r with
+      | Error e -> st.status <- "The take: " ^ e
+      | Ok s ->
+        let src = of_source s in
+        let p = project st in
+        let id, p = fresh p in
+        Mutex.protect st.lock (fun () -> Hashtbl.replace st.sources id src);
+        let skip = min skip (src.sframes - 1) in
+        let p = List.fold_left (fun p tid -> fst (add_clip p tid ~source:id ~src_start:skip ~len:(src.sframes - skip) ~at)) p tids in
+        st.hist <- apply st.hist p;
+        st.status <- Printf.sprintf "The take placed on %d track%s" (List.length tids) (if List.length tids = 1 then "" else "s"))
+    l
 
 (* ---- editing ---- *)
 let sel_or_all st =
@@ -2569,7 +2724,8 @@ let options_menu st =
     mark st.snap_grid "Snap to the grid"; mark st.snap_clips "Snap to clips' edges";
     mark st.snap_marks "Snap to markers and regions"; mark st.snap_playhead "Snap to the playhead"; "-";
     mark st.grid "Show the grid  Shift+G"; "     Tempo and meter..."; "-";
-    mark st.ripple "Ripple"; mark (st.ripple && st.ripple_all) "Ripple on all tracks" ]
+    mark st.ripple "Ripple"; mark (st.ripple && st.ripple_all) "Ripple on all tracks"; "-";
+    mark st.monitor "Hear armed tracks while recording" ]
 
 let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions..."; "Quit"; "-";
                          "Render selection as MP3"; "Export regions as MP3..."; "-";
@@ -2579,7 +2735,7 @@ let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export 
                          "Normalize clip to -14 LUFS"; "Measure loudness  L" ]);
               ("Regions", [ "Find songs  F"; "Region from selection"; "Clear regions"; "-"; "Add marker  M"; "Remove markers";
                             "Previous mark  PgUp"; "Next mark  PgDn" ]);
-              ("Mix", [ "Add FX return..."; "Add bus"; "Remove the selected track or bus" ]);
+              ("Mix", [ "Add FX return..."; "Add bus"; "Remove the selected track or bus"; "Add track" ]);
               ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  [" ]) ]
 
 let menus st = menus_static @ [ ("Options", options_menu st) ]
@@ -2597,7 +2753,7 @@ let () =
              clipboard = None; lock = Mutex.create (); imported = []; importing = []; job = None;
              strip_levels = Hashtbl.create 16;
              splash = Option.map (fun i -> (i, Unix.gettimeofday () +. 3.5)) (load_splash ());
-             drag = None; presses = 0; sel_clips = []; snap = true; snap_line = None; ripple = true; ripple_all = false; grid = false; snap_grid = true; snap_clips = true; snap_marks = true; snap_playhead = true; tempo_text = ""; meter_text = ""; ruler_drag = None; ruler_presses = 0; renaming = None; region_menu = None;
+             drag = None; presses = 0; sel_clips = []; snap = true; snap_line = None; ripple = true; ripple_all = false; grid = false; snap_grid = true; snap_clips = true; snap_marks = true; snap_playhead = true; armed = []; monitor = true; recording = None; takes_done = []; tempo_text = ""; meter_text = ""; ruler_drag = None; ruler_presses = 0; renaming = None; region_menu = None;
              sel_fx = None; fx_menu_for = None; sends_for = None; path = None; saved = p; save_as = None;
              autosaved = p; autosave_at = Unix.gettimeofday () +. 120.; reopening = []; reopen_left = 0;
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
@@ -2653,6 +2809,12 @@ let () =
         st
       | None ->
       take_imports st;
+      take_takes st;
+      (match st.recording with
+       | Some rc ->
+         st.playhead <- max rc.rec_at rc.pos;
+         if rc.failed <> "" then record_stop st
+       | None -> ());
       if not !fitted && Mutex.protect st.lock (fun () -> st.importing = []) && (project st).tracks <> [] then (fit ui st; fitted := true);
       if Play.playing st.player then st.playhead <- Play.position st.player
       else if st.player.Play.failed <> "" then (st.status <- st.player.Play.failed; st.player.Play.failed <- "");
@@ -2680,7 +2842,8 @@ let () =
             | "g" -> st.snap <- not st.snap; st.status <- (if st.snap then "Snapping on" else "Snapping off")
             | "G" -> st.grid <- not st.grid; st.status <- (if st.grid then "The grid: bars and beats" else "The grid off")
             | "n" | "N" -> normalize_clip st
-            | "r" | "R" -> render_selection st
+            | "r" -> render_selection st
+            | "R" -> if st.recording <> None then record_stop st else record_start st
             | "b" -> (match st.sel_fx with
                 | Some eid -> edit st (fun p -> toggle_bypass p eid);
                   st.status <- (match find_effect (project st) eid with Some (_, e) -> Fx.name e.kind ^ (if e.bypass then ": bypassed" else ": on") | None -> "")
@@ -2822,6 +2985,9 @@ let () =
        | Some (2, 7) -> jump st 1
        | Some (3, 0) -> Gui.open_menu ui 8 (List.map fst returns); ui.clicked <- false
        | Some (3, 1) -> let p, b = add_bus (project st) in st.hist <- apply st.hist p; st.status <- "A bus: send to it from a strip (click its name)"; ignore b
+       | Some (3, 3) ->
+         let p, t = add_track ~name:(Printf.sprintf "Track %d" (List.length (project st).tracks + 1)) (project st) in
+         st.hist <- apply st.hist p; st.armed <- [ t ]; st.status <- "A track, armed to record (Rec, or Shift+R)"
        | Some (3, 2) ->
          (match st.sel_tracks with
           | tid :: _ -> edit st (fun p -> remove_track p tid); st.sel_tracks <- []; st.sel <- None
@@ -2845,6 +3011,7 @@ let () =
           | 8 -> st.grid <- true; ui.field <- 61; st.status <- "The tempo (BPM) and the meter, beside Grid; Enter sets them"
           | 10 -> st.ripple <- not st.ripple
           | 11 -> st.ripple_all <- not st.ripple_all; if st.ripple_all then st.ripple <- true
+          | 13 -> st.monitor <- not st.monitor
           | _ -> ())
        | Some (_, _) | None -> ());
       (* the options kept when changed (the menu, the buttons, the keys) *)

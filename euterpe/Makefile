@@ -12,8 +12,8 @@ MYNOS = ../mynos-lib/ocaml/mynos.cmi ../mynos-lib/ocaml/mynos.cma ../mynos-runti
 
 all: euterpe.byte
 
-euterpe.byte: $(CORE) source.ml play.ml clap.ml euterpe.ml $(MYNOS)
-	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ $(CORE) source.ml play.ml clap.ml euterpe.ml
+euterpe.byte: $(CORE) source.ml play.ml clap.ml duplex.ml euterpe.ml $(MYNOS)
+	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ $(CORE) source.ml play.ml clap.ml duplex.ml euterpe.ml
 
 test: $(CORE) test_core.ml test_fx.ml
 	mkdir -p host
