@@ -170,6 +170,7 @@ type st = {
   mutable fx_page : int;             (* an effect's knobs: the page shown *)
   mutable ir_for : int option;       (* the convolution a response file is being chosen for *)
   mutable ir_pick : ir_picker option; (* the responses' picker, open: for a convolution *)
+  mutable win_quiet : float;         (* when a plugin's window last changed a setting *)
   mutable press_proj : project;      (* the project when the mouse's button went down *)
   mutable press_seen : int;
   mutable was_down : bool;
@@ -780,8 +781,23 @@ let draw_fx_panel ui st x0 x1 =
         | Fx.Eq -> 304
         | Fx.Convolution "" -> 424
         | Fx.Convolution _ -> 566
+        | Fx.Plugin _ -> if List.length (Fx.params e.kind) > 8 then 470 else 330
         | _ -> if List.length (Fx.params e.kind) > 8 then 384 else 240 in
       draw_chain_bar ~right ui st x0 x1 y where (Some eid);
+      (* a plugin's own window (through X: claphost and lv2host, mynos-coe7) *)
+      (match e.kind with
+       | Fx.Plugin key ->
+         let on = Clap.window_is_open eid in
+         if button ~on ui (x1 - 326) (y + 4) 84 20 (if on then "Window x" else "Window") then begin
+           if on then (Clap.window_close eid; st.status <- Fx.name e.kind ^ ": its window closed")
+           else begin
+             st.status <- Fx.name e.kind ^ ": opening its window...";
+             match Clap.window_open eid key e.values with
+             | Ok () -> st.status <- Fx.name e.kind ^ ": its window open"
+             | Error why -> st.status <- Fx.name e.kind ^ ": " ^ why
+           end
+         end
+       | _ -> ());
       if button ~on:e.bypass ~on_colour:c_mute ui (x1 - 236) (y + 4) 80 20 "Bypass" then edit st (fun p -> toggle_bypass p eid);
       if button ui (x1 - 150) (y + 4) 80 20 "Remove" then (edit st (fun p -> remove_effect p eid); st.sel_fx <- None);
       if button ui (x1 - 64) (y + 4) 56 20 "Close" then st.sel_fx <- None;
@@ -1037,7 +1053,7 @@ let draw_fx_panel ui st x0 x1 =
               let name = q.Fx.pname in
               let name = if Gfx.cells name * Gfx.char_w > cw - 4 then String.sub name 0 (max 1 ((cw - 4) / Gfx.char_w)) else name in
               centred g cx top ~c:c_dim name;
-              let v = e.values.(i) in
+              let v = if i < Array.length e.values then e.values.(i) else q.Fx.def in
               let ky = top + 50 in
               let v' = knob ui cx ky 24 q v in
               let v' = if q.Fx.stepped then Float.round v' else v' in
@@ -2276,7 +2292,7 @@ let () =
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8;
-             fx_plugins = []; picker = None; fx_page = 0; ir_for = None; ir_pick = None; press_proj = p; press_seen = 0; was_down = false;
+             fx_plugins = []; picker = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
@@ -2298,6 +2314,19 @@ let () =
         ui.mx <- -10000; ui.my <- -10000; ui.press <- (-1, -1); ui.clicked <- false; ui.wheel <- 0
       end;
       List.iter (fun f -> st.status <- f) (Clap.take_failures ());
+      (let p = project st in let p' = fit_plugins p in if p' != p then st.hist <- { st.hist with now = p' });
+      (* the plugins' windows: what was turned there, into the project (an
+         undo step for the first change after a quiet second) *)
+      if Hashtbl.length Clap.windows > 0 then begin
+        let values eid = match find_effect (project st) eid with Some (_, e) -> Some e.values | None -> None in
+        let changes, closed = Clap.windows_sync values in
+        if changes <> [] then begin
+          if Unix.gettimeofday () -. st.win_quiet > 1. then st.hist <- apply st.hist { (project st) with next = (project st).next };
+          st.win_quiet <- Unix.gettimeofday ();
+          st.hist <- { st.hist with now = List.fold_left (fun p (eid, i, v) -> set_param p eid i v) st.hist.now changes }
+        end;
+        if closed <> [] then st.status <- "A plugin's window closed"
+      end;
       Gfx.fill ui.g 0 0 (Gui.width ui) (Gui.height ui) c_bg;
       (match st.splash with
        | Some (_, until) when Unix.gettimeofday () > until || ui.clicked || ui.keys <> [] -> st.splash <- None

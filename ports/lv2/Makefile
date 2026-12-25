@@ -25,9 +25,10 @@ obj/%.o: $(E)/%.c
 	@mkdir -p $(dir $@)
 	$(DYN_CC) $(CFLAGS_LV2) -c $< -o $@
 
-lv2host: host/lv2host.c $(OBJ) $(DYN)/libc.mynos.2.so
+lv2host: host/lv2host.c ../clap/host/xwin.c $(OBJ) $(DYN)/libc.mynos.2.so
 	$(DYN_CC) $(DYN_CFLAGS) -Wall $(INC) -DZIX_STATIC -DSERD_STATIC -DSORD_STATIC -DSRATOM_STATIC -DLILV_STATIC -c host/lv2host.c -o lv2host.o
-	$(DYN_CC) $(DYN_LDFLAGS) -Wl,--export-dynamic -o $@ $(DYN_START) lv2host.o $(OBJ) $(DYN_END)
+	$(DYN_CC) $(DYN_CFLAGS) -Wall -c ../clap/host/xwin.c -o xwin.o
+	$(DYN_CC) $(DYN_LDFLAGS) -Wl,--export-dynamic -o $@ $(DYN_START) lv2host.o xwin.o $(OBJ) $(DYN_END)
 	$(STRIP) $@
 
 clean:

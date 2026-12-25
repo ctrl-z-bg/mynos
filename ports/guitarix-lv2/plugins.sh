@@ -62,5 +62,49 @@ for d in $plugins; do
     echo "FAIL $d: $(grep -m1 -E 'error|undefined' $top/$d.err)"
   fi
 done
+# ---- their windows (each plugin's UI, an X11UI library, xputty's: cairo on
+# Xlib), when X's libraries for MyNOS are built (ports/xlibs) ----
+xl=/mynos/build/xlibs-$arch/deps
+if [ -f $xl/lib/libcairo.so ]; then
+  cd $top/guitarix/trunk/src/LV2/xputty
+  # its pictures, objects of their own (ld -r -b binary), and their list
+  ( cd resources && rm -f xresources.h && for p in *.png; do
+      n=${p%.png}; $arch-linux-musl-ld -r -b binary -z noexecstack -o $n.o $p && echo "EXTLD(${n}_png)" >> xresources.h
+    done ) || { echo "FAIL xputty's pictures"; exit 1; }
+  rm -rf $top/xputty-obj; mkdir -p $top/xputty-obj
+  xinc="-I. -Iheader -Iheader/widgets -Iheader/dialogs -Iresources -Ixdgmime -I$xl/include -I$xl/include/cairo"
+  ok=1
+  for f in $(ls *.cpp widgets/*.cpp dialogs/*.cpp 2>/dev/null | grep -v mswin); do
+    $cxx -O2 -fPIC -fvisibility=hidden $xinc -c $f -o $top/xputty-obj/$(echo $f | tr / _).o 2>> $top/xputty.err || { ok=0; echo "FAIL xputty $f: $(grep -m1 error $top/xputty.err)"; }
+  done
+  for f in xdgmime/*.c; do
+    $cc -O2 -fPIC -fvisibility=hidden $xinc -c $f -o $top/xputty-obj/$(basename $f .c).o 2>> $top/xputty.err || { ok=0; echo "FAIL xputty $f"; }
+  done
+  cp resources/*.o $top/xputty-obj/
+  rm -f $top/libxcairo.a; $arch-linux-musl-ar rcs $top/libxcairo.a $top/xputty-obj/*.o
+  cd $top/guitarix/trunk/src/LV2
+  for d in $plugins; do
+    [ -d $top/stage/lv2/$d ] || continue
+    b=$(grep -m1 -E "^ *lv2_base *=" $d/wscript | sed "s/.*= *'\([^']*\)'.*/\1/")
+    [ -n "$b" ] || b=$(basename $d .lv2)
+    # (the UI's sources: the wscript's second source line, lv2_gui's)
+    usrc=$(grep -E "^ *source *=" $d/wscript | sed -n 2p | sed "s/.*= *//; s/[][',]/ /g")
+    [ -n "$usrc" ] || { echo "noui $d"; continue; }
+    files=""; for f in $usrc; do files="$files $d/$f"; done
+    if $cxx -O2 -fPIC -shared -fvisibility=hidden -I$d -Ixputty/header -Ixputty/header/widgets -Ixputty/header/dialogs -Ixputty/resources \
+         -Ixputty/lv2_plugin -Ixputty -IDSP -I$lv2 -I$lv2/lv2/core -I$top/lv2compat -I$xl/include -I$xl/include/cairo \
+         -Wl,-rpath,/usr/local/pkg/xlibs/lib -Wl,-rpath,'$ORIGIN/..' -Wl,-rpath-link,$xl/lib -Wl,--exclude-libs,ALL -Wl,--no-undefined \
+         -o $top/stage/lv2/$d/${b}_gui.so $files $top/libxcairo.a -L$xl/lib -lcairo -lX11 -lstdc++ -lm 2> $top/$d.ui.err; then
+      $strip --strip-unneeded $top/stage/lv2/$d/${b}_gui.so
+      echo "ui   $d $(stat -c %s $top/stage/lv2/$d/${b}_gui.so)"
+    else
+      rm -f $top/stage/lv2/$d/${b}_gui.so
+      echo "FAILUI $d: $(grep -m1 -E 'error|undefined' $top/$d.ui.err)"
+    fi
+  done
+  cd $top
+else
+  echo "note: no X libraries (ports/xlibs): the plugins without their windows"
+fi
 cp /opt/cross/$arch-linux-musl/lib/libstdc++.so.6 /opt/cross/$arch-linux-musl/lib/libgcc_s.so.1 $top/stage/lv2/
 $strip --strip-unneeded $top/stage/lv2/libstdc++.so.6 $top/stage/lv2/libgcc_s.so.1

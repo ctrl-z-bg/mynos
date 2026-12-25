@@ -323,6 +323,21 @@ let add_effect_with p where kind settings =
        List.iter (fun (i, x) -> if i < Array.length v then v.(i) <- x) settings;
        { e with values = v }), eid)
 
+(* plugins' settings fitted to what they are now (a project opened before
+   the plugins were looked at, or a plugin changed since): those it had kept,
+   its defaults for the rest; [p] itself when nothing is to fit *)
+let fit_plugins p =
+  let fit e = match e.kind with
+    | Fx.Plugin _ ->
+      let d = Fx.defaults e.kind in
+      if d = [||] || Array.length d = Array.length e.values then e
+      else { e with values = Array.mapi (fun i x -> if i < Array.length e.values then e.values.(i) else x) d }
+    | _ -> e in
+  let changed = ref false in
+  let fitl l = List.map (fun e -> let e' = fit e in if e' != e then changed := true; e') l in
+  let p' = { p with master_fx = fitl p.master_fx; tracks = List.map (fun t -> { t with fx = fitl t.fx }) p.tracks } in
+  if !changed then p' else p
+
 let find_effect p eid =
   match List.find_opt (fun e -> e.eid = eid) p.master_fx with
   | Some e -> Some (None, e)
