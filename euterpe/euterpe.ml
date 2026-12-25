@@ -76,6 +76,20 @@ type drag =
   | Fade_in of int | Fade_out of int         (* the handles at its header's ends *)
   | Point of int * target * int * bool       (* an automation point: its track, lane, frame; new *)
 
+(* ---- the effect picker: what it lists, how it filters ---- *)
+type pick_kind = P_builtin of Fx.kind | P_chain of int | P_plugin of string
+type pick = { pk : pick_kind; pname : string; pcat : string; pvendor : string; pformat : string; pch : string }
+type picker = {
+  pwhere : int option;               (* the chain: a track's, or the master's (None) *)
+  mutable q : string;                (* the search *)
+  mutable f_format : string;         (* "" all, else "Built-in", "Chain", "CLAP", "LV2" *)
+  mutable f_cat : string;
+  mutable f_ch : string;             (* "" any, "stereo", "mono" *)
+  mutable f_vendor : string;
+  mutable psel : int;                (* the row chosen, among those shown *)
+  mutable ptop : int;                (* the first row shown *)
+}
+
 (* ---- the export box's settings (kept from one opening to the next) ---- *)
 type export = {
   mutable fmt : int;                 (* 0 WAV 24 bits, 1 WAV 16 bits (dithered), 2 WAV floats, 3 MP3 *)
@@ -142,7 +156,8 @@ type st = {
   mutable rta_map : (int * int * float * float) array;     (* a pixel: its bins (first, last), its tilt, where between *)
   gr : (int, float) Hashtbl.t;                             (* the effects' gain reduction shown (dB), falling back *)
   ex : export;
-  mutable fx_plugins : string list;  (* the plugins in the + FX menu when it opened, their keys *)
+  mutable fx_plugins : string list;  (* (unused since the picker) *)
+  mutable picker : picker option;    (* the effect picker, open: for a chain *)
   mutable fx_page : int;             (* an effect's knobs: the page shown *)
   mutable ir_for : int option;       (* the convolution a response file is being chosen for *)
   mutable press_proj : project;      (* the project when the mouse's button went down *)
@@ -371,11 +386,8 @@ let returns = [
   ("Return", []) ]
 
 let open_fx_menu (ui : Gui.ui) st where =
-  st.fx_menu_for <- Some where;
-  let found = Clap.plugins () in
-  st.fx_plugins <- List.map fst found;
-  Gui.open_menu ui 4 (List.map Fx.name Fx.kinds @ "-" :: List.map (fun (n, _) -> n ^ " (chain)") presets
-                      @ (if found = [] then [] else "-" :: List.map (fun (k, n) -> n ^ (if Clap.is_lv2 (fst (Clap.split k)) then " (LV2)" else " (CLAP)")) found));
+  st.picker <- Some { pwhere = where; q = ""; f_format = ""; f_cat = ""; f_ch = ""; f_vendor = ""; psel = 0; ptop = 0 };
+  ui.field <- 80;
   ui.clicked <- false
 
 (* a chain's inserts in a strip: as many as [rows] (past them, a row that
@@ -1711,6 +1723,146 @@ let export_with st =
             (if !capped > 0 then Printf.sprintf " (%d short of the target: true peak kept at -1 dBTP)" !capped else ""))
   end
 
+(* ---- the effect picker ---- *)
+let builtin_cat = function
+  | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Limiter | Fx.Gate -> "Dynamics"
+  | Fx.Reverb | Fx.Convolution _ -> "Reverb" | Fx.Delay -> "Delay"
+  | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width -> "Utility" | Fx.Plugin _ -> "Other"
+
+let all_picks () =
+  List.map (fun k -> { pk = P_builtin k; pname = Fx.name k; pcat = builtin_cat k; pvendor = "Euterpe"; pformat = "Built-in"; pch = "stereo" }) Fx.kinds
+  @ List.mapi (fun i (n, chain) ->
+      { pk = P_chain i; pname = n ^ " chain"; pcat = "Chain"; pvendor = "Euterpe";
+        pformat = "Chain"; pch = String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain) }) presets
+  @ List.map (fun (e : Clap.entry) ->
+      { pk = P_plugin e.key; pname = e.name; pcat = e.category; pvendor = e.vendor;
+        pformat = (if e.lv2 then "LV2" else "CLAP");
+        pch = (match e.ins, e.outs with
+            | 2, 2 -> "stereo" | 1, 1 -> "mono" | 1, 2 -> "mono > stereo" | 0, _ -> "generator"
+            | i, o -> Printf.sprintf "%d > %d" i o) })
+    (Clap.plugins ())
+
+let lower = String.lowercase_ascii
+let contains hay needle =
+  let n = String.length needle and m = String.length hay in
+  n = 0 || (let rec go i = i + n <= m && (String.sub hay i n = needle || go (i + 1)) in go 0)
+
+let picks_shown pk all =
+  let q = lower (String.trim pk.q) in
+  List.filter (fun p ->
+      (pk.f_format = "" || p.pformat = pk.f_format)
+      && (pk.f_cat = "" || p.pcat = pk.f_cat)
+      && (pk.f_ch = "" || (pk.f_ch = "stereo" && p.pch = "stereo") || (pk.f_ch = "mono" && String.length p.pch >= 4 && String.sub p.pch 0 4 = "mono"))
+      && (pk.f_vendor = "" || p.pvendor = pk.f_vendor)
+      && contains (lower (p.pname ^ " " ^ p.pvendor ^ " " ^ p.pcat ^ " " ^ p.pformat)) q)
+    all
+
+(* what a pick adds to the chain *)
+let add_pick st where p =
+  match p.pk with
+  | P_builtin kind ->
+    let pr, eid = add_effect (project st) where kind in
+    st.hist <- apply st.hist pr; st.sel_fx <- Some eid; st.sends_for <- None
+  | P_plugin key ->
+    let pr, eid = add_effect (project st) where (Fx.Plugin key) in
+    st.hist <- apply st.hist pr; st.sel_fx <- Some eid; st.fx_page <- 0; st.sends_for <- None
+  | P_chain i ->
+    (match List.nth_opt presets i with
+     | Some (name, chain) ->
+       let pr, last = List.fold_left (fun (pr, _) (k, set) -> let pr, e = add_effect_with pr where k set in (pr, Some e)) (project st, None) chain in
+       st.hist <- apply st.hist pr; st.sel_fx <- last; st.sends_for <- None;
+       st.status <- name ^ ": " ^ String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain)
+     | None -> ())
+
+(* chips: a row of choices, one on ("" : All) *)
+let chips ui x y label (choices : (string * string) list) cur =
+  let g = ui.Gui.g in
+  text ~c:c_dim g x (y + 3) label;
+  let cx = ref (x + 86) and pick = ref cur in
+  List.iter (fun (v, shown) ->
+      let w = Gfx.cells shown * Gfx.char_w + 16 in
+      if button ~on:(cur = v) ui !cx y w 20 shown then pick := v;
+      cx := !cx + w + 4) (("", "All") :: choices);
+  !pick
+
+let draw_picker ui st =
+  match st.picker with
+  | None -> ()
+  | Some pk ->
+    let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
+    let bw = min (w - 40) 860 and bh = min (h - 40) 640 in
+    let x = (w - bw) / 2 and y = (h - bh) / 2 in
+    Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
+    Gfx.fill g x y bw bh c_panel_hi;
+    Gfx.rect g x y bw bh c_text;
+    let p = project st in
+    let owner = match pk.pwhere with None -> "the master" | Some tid -> (match find_track p tid with Some t -> t.name | None -> "") in
+    text ~bold:true g (x + 14) (y + 10) ("Add an effect to " ^ owner);
+    let all = all_picks () in
+    (* the search: what is typed goes there *)
+    ui.field <- 80;
+    let q = Gui.text_field ui 80 (x + 100) (y + 36) (bw - 114) pk.q in
+    text ~c:c_dim g (x + 14) (y + 39) "Search";
+    if q <> pk.q then (pk.q <- q; pk.psel <- 0; pk.ptop <- 0);
+    let changed v f = if v <> f then (pk.psel <- 0; pk.ptop <- 0) in
+    let v = chips ui (x + 14) (y + 66) "Format" [ ("Built-in", "Built-in"); ("Chain", "Chains"); ("CLAP", "CLAP"); ("LV2", "LV2") ] pk.f_format in
+    changed v pk.f_format; pk.f_format <- v;
+    let v = chips ui (x + 14) (y + 92) "Kind"
+        (List.map (fun c -> (c, c)) [ "EQ"; "Dynamics"; "Reverb"; "Delay"; "Modulation"; "Distortion/Amp"; "Utility"; "Other" ]) pk.f_cat in
+    changed v pk.f_cat; pk.f_cat <- v;
+    let v = chips ui (x + 14) (y + 118) "Channels" [ ("stereo", "Stereo"); ("mono", "Mono") ] pk.f_ch in
+    changed v pk.f_ch; pk.f_ch <- v;
+    let vendors = List.sort_uniq compare (List.filter (( <> ) "") (List.map (fun p -> p.pvendor) all)) in
+    let vendors = List.filteri (fun i _ -> i < 7) vendors in
+    let v = chips ui (x + 14) (y + 144) "From" (List.map (fun v -> (v, if String.length v > 16 then String.sub v 0 15 ^ "." else v)) vendors) pk.f_vendor in
+    changed v pk.f_vendor; pk.f_vendor <- v;
+    (* the list *)
+    let shown = Array.of_list (picks_shown pk all) in
+    let n = Array.length shown in
+    let ly = y + 178 and rowh = 22 in
+    let rows = max 1 ((bh - 178 - 50) / rowh) in
+    let cols = [| 12; 330; 480; 640; 720 |] in
+    Array.iteri (fun i hd -> text ~c:c_dim g (x + cols.(i)) (ly - 2) hd) [| "Name"; "Kind"; "From"; "Format"; "Channels" |];
+    let ly = ly + 18 in
+    Gfx.fill g (x + 8) ly (bw - 16) (rows * rowh) c_bg;
+    (* the keys: Up, Down, Page Up/Down; Enter adds; Esc closes *)
+    List.iter (function
+        | "\027[A" -> pk.psel <- max 0 (pk.psel - 1)
+        | "\027[B" -> pk.psel <- min (n - 1) (pk.psel + 1)
+        | "\027[5~" -> pk.psel <- max 0 (pk.psel - rows)
+        | "\027[6~" -> pk.psel <- min (n - 1) (pk.psel + rows)
+        | _ -> ()) ui.keys;
+    if Gui.hovered ui (x + 8) ly (bw - 16) (rows * rowh) && ui.wheel <> 0 then
+      (pk.ptop <- max 0 (min (n - rows) (pk.ptop + ui.wheel * 3)); ui.wheel <- 0);
+    if pk.psel < pk.ptop then pk.ptop <- pk.psel;
+    if pk.psel >= pk.ptop + rows then pk.ptop <- pk.psel - rows + 1;
+    let add = ref None in
+    for r = 0 to rows - 1 do
+      let i = pk.ptop + r in
+      if i < n then begin
+        let it = shown.(i) and ry = ly + r * rowh in
+        if i = pk.psel then Gfx.fill g (x + 8) ry (bw - 16) rowh c_clip_head;
+        let cell k s c = Gfx.with_clip (x + cols.(k)) ry ((if k + 1 < Array.length cols then cols.(k + 1) else bw - 10) - cols.(k) - 8) rowh
+            (fun () -> text ~c g (x + cols.(k)) (ry + 2) s) in
+        cell 0 it.pname c_text; cell 1 it.pcat c_dim; cell 2 it.pvendor c_dim;
+        cell 3 it.pformat (match it.pformat with "LV2" -> 0x9FD37A | "CLAP" -> 0xC9A8F0 | "Chain" -> c_auto | _ -> c_dim);
+        cell 4 it.pch c_dim;
+        if clicked_in ui (x + 8) ry (bw - 16) rowh then begin
+          if ui.clicks >= 2 && pk.psel = i then add := Some it;
+          pk.psel <- i
+        end
+      end
+    done;
+    let by = y + bh - 36 in
+    text ~c:c_dim g (x + 14) (by + 4)
+      (Printf.sprintf "%d of %d   Up/Down, Enter adds, a double click too; Esc closes" n (List.length all));
+    if (button ui (x + bw - 196) by 86 26 "Add" || List.mem "\r" ui.keys || List.mem "\n" ui.keys) && n > 0 then
+      add := Some shown.(max 0 (min (n - 1) pk.psel));
+    if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.picker <- None; ui.field <- 0)
+    else match !add with
+      | Some it -> st.picker <- None; ui.field <- 0; add_pick st pk.pwhere it
+      | None -> ()
+
 (* a gesture one undo step: sliders, faders, knobs change the project as
    they move (no step each move); when the button comes up, a change no
    step was taken for gets one, back to how it was at the press *)
@@ -1953,7 +2105,7 @@ let () =
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8;
-             fx_plugins = []; fx_page = 0; ir_for = None; press_proj = p; press_seen = 0; was_down = false;
+             fx_plugins = []; picker = None; fx_page = 0; ir_for = None; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
@@ -1967,6 +2119,13 @@ let () =
   Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(960, 640) ~unsaved:(fun () -> project st != st.saved && (project st).tracks <> [])
     1360 840 st (fun ui st ->
       gesture_begin ui st;                    (* (before anything the press moves) *)
+      (* a box of ours open (the picker, export, save as): the mouse is its
+         alone; what is drawn under it does not see it *)
+      let boxed = st.picker <> None || st.ex.shown || st.save_as <> None in
+      let mouse = (ui.mx, ui.my, ui.press, ui.clicked, ui.wheel) in
+      if boxed then begin
+        ui.mx <- -10000; ui.my <- -10000; ui.press <- (-1, -1); ui.clicked <- false; ui.wheel <- 0
+      end;
       List.iter (fun f -> st.status <- f) (Clap.take_failures ());
       Gfx.fill ui.g 0 0 (Gui.width ui) (Gui.height ui) c_bg;
       (match st.splash with
@@ -1994,7 +2153,7 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && st.renaming = None && st.save_as = None && not st.ex.shown then
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None then
         List.iter (function
             | " " -> toggle_play st
             | "\026" -> st.hist <- undo st.hist
@@ -2059,8 +2218,13 @@ let () =
        | None, _ -> ());
       take_reopened st;
       autosave st;
+      if boxed then begin
+        let mx, my, press, clicked, wheel = mouse in
+        ui.mx <- mx; ui.my <- my; ui.press <- press; ui.clicked <- clicked; ui.wheel <- wheel
+      end;
       draw_save_as ui st;
       draw_export_box ui st;
+      draw_picker ui st;
       gesture_undo ui st;
       (match Gui.menu ui 6, st.auto_menu with
        | Some i, Some (tid, ts) ->
@@ -2079,33 +2243,6 @@ let () =
             st.status <- Printf.sprintf "FX return %s: a channel sends it some from its page (click the channel's name, Sends)" name
           | None -> ())
        | None -> ());
-      (match Gui.menu ui 4, st.fx_menu_for with
-       | Some i, Some where when i < List.length Fx.kinds ->
-         let kind = List.nth Fx.kinds i in
-         let p, eid = add_effect (project st) where kind in
-         st.hist <- apply st.hist p;
-         st.sel_fx <- Some eid;
-         st.fx_menu_for <- None
-       | Some i, Some where when i > List.length Fx.kinds + List.length presets + 1 ->
-         (* a plugin (after the chains and a line) *)
-         (match List.nth_opt st.fx_plugins (i - List.length Fx.kinds - List.length presets - 2) with
-          | Some key ->
-            let p, eid = add_effect (project st) where (Fx.Plugin key) in
-            st.hist <- apply st.hist p;
-            st.sel_fx <- Some eid; st.fx_page <- 0
-          | None -> ());
-         st.fx_menu_for <- None
-       | Some i, Some where ->
-         (* a chain ready made (after the effects and a line) *)
-         (match List.nth_opt presets (i - List.length Fx.kinds - 1) with
-          | Some (name, chain) ->
-            let p, last = List.fold_left (fun (p, _) (k, set) -> let p, e = add_effect_with p where k set in (p, Some e)) (project st, None) chain in
-            st.hist <- apply st.hist p;
-            st.sel_fx <- last;
-            st.status <- name ^ ": " ^ String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain)
-          | None -> ());
-         st.fx_menu_for <- None
-       | _ -> ());
       (match Gui.menu ui 3, st.region_menu with
        | Some i, Some rid ->
          (match List.find_opt (fun r -> r.rid = rid) (project st).regions with

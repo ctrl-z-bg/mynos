@@ -180,7 +180,27 @@ let open_handle rate key =
         close = (fun () -> quit c) }
 
 (* ---- the plugins found: their names and parameters into Fx.plugins ---- *)
-let found : (string * string) list ref = ref []        (* key, name: the menu's *)
+(* a plugin found, as the effect picker shows it *)
+type entry = { key : string; name : string; vendor : string; lv2 : bool; ins : int; outs : int; category : string }
+
+(* its category, from its CLAP features or its LV2 class's label *)
+let category_of feats =
+  let has l = List.exists (fun f -> List.mem (String.lowercase_ascii f) l) feats in
+  let any_sub l = List.exists (fun f -> let f = String.lowercase_ascii f in List.exists (fun w ->
+      let n = String.length w and m = String.length f in
+      let rec go i = i + n <= m && (String.sub f i n = w || go (i + 1)) in go 0) l) feats in
+  if has [ "equalizer"; "eq" ] || any_sub [ "equali"; "parametric"; "filter" ] then "EQ"
+  else if has [ "compressor"; "limiter"; "gate"; "expander"; "transient-shaper"; "dynamics" ] || any_sub [ "compress"; "limit"; "gate"; "dynamic"; "expander" ] then "Dynamics"
+  else if has [ "reverb" ] || any_sub [ "reverb" ] then "Reverb"
+  else if has [ "delay" ] || any_sub [ "delay"; "echo" ] then "Delay"
+  else if has [ "chorus"; "flanger"; "phaser"; "tremolo"; "vibrato"; "rotary-speaker"; "ring-modulator"; "pitch-shifter"; "frequency-shifter" ]
+       || any_sub [ "chorus"; "flang"; "phas"; "tremol"; "modulat"; "vibrato" ] then "Modulation"
+  else if has [ "distortion"; "amp" ] || any_sub [ "distort"; "waveshap"; "amplifier"; "overdrive"; "fuzz"; "simulator";
+                                                     "screamer"; "boost"; "drive"; "muff"; "tube"; "valve"; "preamp"; "amp" ] then "Distortion/Amp"
+  else if has [ "utility"; "mixing"; "analyzer"; "surround"; "mono"; "stereo"; "glitch" ] || any_sub [ "utility"; "mixer"; "analy"; "spatial" ] then "Utility"
+  else "Other"
+
+let found : entry list ref = ref []
 let found_lock = Mutex.create ()
 
 let scan () =
@@ -211,9 +231,12 @@ let scan () =
                 let ps = Array.to_list inf.params |> List.map (fun p ->
                     { Fx.pname = (if p.pmodule = "" then p.pname else p.pmodule ^ " " ^ p.pname);
                       lo = p.lo; hi = p.hi; def = p.value; unit_ = ""; log = false; stepped = stepped p }) in
+                let e = { key; name = d.name; vendor = d.vendor; lv2 = is_lv2 file; ins = inf.ins; outs = inf.outs;
+                          category = category_of (d.name :: d.features) } in
                 Mutex.protect found_lock (fun () ->
                     Hashtbl.replace Fx.plugins key { Fx.p_name = d.name; p_params = ps };
-                    found := List.sort (fun (_, a) (_, b) -> compare a b) ((key, d.name) :: List.remove_assoc key !found)))
+                    found := List.sort (fun a b -> compare (String.lowercase_ascii a.name) (String.lowercase_ascii b.name))
+                        (e :: List.filter (fun x -> x.key <> key) !found)))
           ds)
     files
 
