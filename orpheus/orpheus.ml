@@ -68,6 +68,9 @@ let state_text = function
 
 (* ---- the window ---- *)
 
+(* (another machine's screen: its pictures are seen later) *)
+let far = Display.name () <> "display"
+
 let frame ui st =
   let g = ui.Gui.g in
   let w = Gui.width ui and h = Gui.height ui in
@@ -103,6 +106,7 @@ let frame ui st =
          picture went; one in the ring, the layer having failed, drawn) *)
       (match Player.picture p ~w:fw ~h:fh with
        | Some (ring, row, rw, rh, _) when not (layered && Player.picture_in_layer p) ->
+         if far then Media.vring_drawn ring;
          Gfx.blit ring 0 row g (lx + x) y (min rw fw) (min rh fh)
        | _ -> ());
       if layered && Player.picture_in_layer p then in_layer := true
@@ -292,5 +296,6 @@ let () =
        if st.items = [] && (try Sys.is_directory "/usr/local/pkg/orpheus/samples" with Sys_error _ -> false) then
          load_folder st "/usr/local/pkg/orpheus/samples"
      | _ -> prerr_endline "usage: orpheus [FILE | FOLDER] | orpheus --check FILE"; exit 2);
+    if far then Gui.frame_hook := Some (fun _ _ shown -> Media.vrings_seen shown);
     Gui.run ~title:"Orpheus" ~tick:0.25 ~resizable:(460, 260) width height st frame;
     Player.close p

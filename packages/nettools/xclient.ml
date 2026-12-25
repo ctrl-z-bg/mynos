@@ -37,6 +37,7 @@ type t = {
   painting : Mutex.t;
   mutable cursors : int array;          (* display/1's shapes *)
   mutable buffered : string;            (* read, not taken yet *)
+  mutable gone : bool;                 (* nobody reads: no reply will come *)
   asked : (int, string option -> unit) Hashtbl.t;   (* replies awaited, by their request's number *)
   mutable mail : int;                   (* a window never shown: the selections' *)
 }
@@ -75,6 +76,7 @@ let request ?reply t op data body =
   let n = String.length body / 4 + 1 in
   Mutex.lock t.m;
   Fun.protect ~finally:(fun () -> Mutex.unlock t.m) (fun () ->
+      if t.gone then raise (Closed "disconnected");
       t.seq <- t.seq + 1;
       Option.iter (Hashtbl.replace t.asked (t.seq land 0xFFFF)) reply;
       try Ssh_x11.write_all t.fd (b8 op ^ b8 data ^ b16 n ^ body)
@@ -128,7 +130,7 @@ let connect path (proto, data) =
     let t0 = { fd; m = Mutex.create (); seq = 0; free_id = 0; id_step = 1; root = 0; width = 0; height = 0;
                max = 0; swap = false; bitmap_pad = 32; bitmap_msb = false; first_key = 8; last_key = 255; keys = [||]; xkb_event = 0; atoms = Hashtbl.create 8;
                gc = 0; paint = 0; painting = Mutex.create (); cursors = [||]; buffered = "";
-               asked = Hashtbl.create 8; mail = 0 } in
+               asked = Hashtbl.create 8; gone = false; mail = 0 } in
     let h = read_n t0 8 in
     let rest = read_n t0 (4 * u16 h 6) in
     if u8 h 0 <> 1 then
@@ -202,6 +204,22 @@ let connect path (proto, data) =
 (* the thread that reads sees the end, and closes *)
 let shut t = try Unix.shutdown t.fd Unix.SHUTDOWN_ALL with Unix.Unix_error _ -> ()
 
+(* returns once the server has done all it was asked so far, or is gone
+   ([disconnected]) *)
+let wait_done t =
+  let m = Mutex.create () and c = Condition.create () and over = ref false in
+  request t 43 0 "" ~reply:(fun _ -> Mutex.protect m (fun () -> over := true; Condition.signal c));
+  Mutex.protect m (fun () -> while not !over do Condition.wait c m done)
+
+(* by the thread that read, at its end: nobody waits for a reply any more *)
+let disconnected t =
+  Mutex.lock t.m;
+  t.gone <- true;
+  let waiting = List.of_seq (Hashtbl.to_seq_values t.asked) in
+  Hashtbl.reset t.asked;
+  Mutex.unlock t.m;
+  List.iter (fun f -> f None) waiting
+
 let property t win name kind format data =
   let n = String.length data / (format / 8) in
   request t 18 0 (b32 win ^ b32 name ^ b32 kind ^ b8 format ^ "\000\000\000" ^ b32 n ^ data)
@@ -269,8 +287,11 @@ let pieces (w, h) pixels =
     let a = at x0 y0 in
     let b = ref a in
     (try
+       (* (a row as the first: none new) *)
+       let row y = String.sub pixels (4 * (y * w + x0)) (4 * bw) in
+       let first = row y0 in
        for y = y0 to y0 + bh - 1 do
-         for x = x0 to x0 + bw - 1 do
+         if y = y0 || row y <> first then for x = x0 to x0 + bw - 1 do
            let c = at x y in
            if c <> a && c <> !b then if !b = a then b := c else raise Exit
          done

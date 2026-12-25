@@ -791,6 +791,10 @@ static void * player(void * arg)
                                     (vlayer: its pixels not in the ring); 0:
                                     in the ring (none, or the layer failed:
                                     the owner draws it again) */
+#define VR_LEAD     10           /* (the owner's) ms from a picture shown here to
+                                    its being seen, on a display far away
+                                    (ssh -X, ipcd): shown that much earlier */
+#define VR_AT       11           /* when it was shown: ms since boot, 24 bits */
 #define VR_WORDS    16
 #define VR_ROWS(w)  ((VR_WORDS + (w) - 1) / (w))
 #define VR_SLOTS    3
@@ -1192,9 +1196,19 @@ static void vring_show(struct session * s, int slot, long long pts_us, int pw, i
   h[VR_PIC_W] = (unsigned int)pw;
   h[VR_PIC_H] = (unsigned int)ph;
   h[VR_SLOT] = (unsigned int)slot;
+  h[VR_AT] = (unsigned int)(now_us() / 1000 & 0xFFFFFF);
   h[VR_SHOWN] = (unsigned int)(++s->vshown & 0xFFFFFF);
   __sync_synchronize();
   h[VR_SEQ] = (h[VR_SEQ] + 1) & 0xFFFFFF;
+}
+
+/* the media's time when a picture shown now is seen */
+#define LEAD_MAX_MS 500
+
+static long long seen_us(struct session * s)
+{
+  unsigned int lead = s->vhdr && s->state == S_PLAYING ? s->vhdr[VR_LEAD] : 0;
+  return media_us(s) + (lead > LEAD_MAX_MS ? LEAD_MAX_MS : lead) * 1000LL;
 }
 
 static void * video_thread(void * arg)
@@ -1275,7 +1289,7 @@ static void * video_thread(void * arg)
       last_pts = pic.pts;
       if (target >= 0 && pic.pts + frame_us <= target) continue;   /* (before a seek's place) */
       /* late by more than a frame: not shown (but the first) */
-      if (!s->m.live && s->vstarted && s->state == S_PLAYING && media_us(s) - pic.pts > frame_us) {
+      if (!s->m.live && s->vstarted && s->state == S_PLAYING && seen_us(s) - pic.pts > frame_us) {
         s->vdropped++;
         if (s->vhdr) s->vhdr[VR_DROPPED] = (unsigned int)(s->vdropped & 0xFFFFFF);
         continue;
@@ -1309,7 +1323,7 @@ static void * video_thread(void * arg)
         while (!s->m.live && !s->vstop && gen == s->vgen && s->vstarted) {
           long long due;
           if (s->state != S_PLAYING) { timed_wait(&vwake, 50000); continue; }
-          due = pic.pts - media_us(s);
+          due = pic.pts - seen_us(s);
           if (due <= 1000) break;
           timed_wait(&vwake, due > 20000 ? 20000 : due);
         }
@@ -1358,7 +1372,7 @@ static void * video_thread(void * arg)
       while (!s->m.live && !s->vstop && gen == s->vgen && s->vstarted) {
         long long due;
         if (s->state != S_PLAYING) { timed_wait(&vwake, 50000); continue; }
-        due = pic.pts - media_us(s);
+        due = pic.pts - seen_us(s);
         if (due <= 1000) break;
         timed_wait(&vwake, due > 20000 ? 20000 : due);
       }

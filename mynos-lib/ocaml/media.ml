@@ -352,6 +352,35 @@ let vring s ring ~width ~height ~slots =
 
 let vring_rows width = (16 + width - 1) / width
 
+(* {2 A display far away} what its pictures take from mediad's showing them
+   to their being seen (the window's frame, its pixels' way there): told
+   to mediad, which shows them that much earlier *)
+
+let lead = ref 0
+let took = ref []                     (* the last ones', ms *)
+let drawn = ref []                    (* this frame's: the ring, its picture's number and time *)
+let seen_last : (Gfx.t * int) list ref = ref []
+
+let vring_drawn (g : Gfx.t) =
+  let word = Bigarray.Array1.get g.pixels in
+  let seq = Int32.to_int (word 0) and at = Int32.to_int (word 11) in
+  if Int32.to_int (word 10) <> !lead then Bigarray.Array1.set g.pixels 10 (Int32.of_int !lead);
+  (* (0: a mediad that does not say) *)
+  if at <> 0 && not (List.exists (fun (r, n) -> r == g && n = seq) !seen_last) then drawn := (g, seq, at) :: !drawn
+
+let vrings_seen now =
+  if !drawn <> [] then begin
+    let now = int_of_float (Float.rem (now *. 1000.) 16777216.) in
+    List.iter (fun (_, _, at) ->
+        let ms = (now - at) land 0xFFFFFF in
+        took := List.filteri (fun i _ -> i < 9) (min ms 500 :: !took)) !drawn;
+    (* (the median: a frame that also laid a page out says nothing of the next) *)
+    lead := List.nth (List.sort compare !took) (List.length !took / 2);
+    let others = List.filter (fun (r, _) -> not (List.exists (fun (g, _, _) -> g == r) !drawn)) !seen_last in
+    seen_last := List.map (fun (g, n, _) -> (g, n)) !drawn @ List.filteri (fun i _ -> i < 3) others;
+    drawn := []
+  end
+
 type info = {
   container : string;
   codec : string;

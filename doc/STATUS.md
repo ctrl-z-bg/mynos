@@ -5448,7 +5448,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-x2j0, a reproduction kept). Antialiased TrueType text (Liberation Mono)
   for every program through Gui and for displayd's titles and bar, in the same
   cells (mynos-uqow, step 1). Euterpe: snapping, ripple on/off, ripple across all
-  tracks, several clips at once (mynos-dchy.9).
+  tracks, several clips at once (mynos-dchy.9). Published: euterpe 0.1c and
+  mda-vst3 3.8.1 (mynos-packages 68b1936).
 - **2026-12-25** — `tests/viewer`: the title bar's check reads a pixel without
   letters (it fell on the antialiased title, mynos-uqow).
 - **2026-12-25** — Lane h's two machines: recordings removed once measured (they
