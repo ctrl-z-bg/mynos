@@ -1769,7 +1769,17 @@ static int as_child(char ** argv)
     n = fd < 0 ? -1 : read(fd, stat, sizeof stat - 1);
     if (fd >= 0) close(fd);
     snprintf(start, sizeof start, "%d (posix) ", (int)getpid());
-    return n > 0 && !strncmp(stat, start, strlen(start)) ? 9 : 2;
+    if (n <= 0 || strncmp(stat, start, strlen(start))) return 2;
+    /* the kernel's call into a buffer the program may not write: an
+       error, and the program goes on (MYNOS_EXEC_ARGS's copy_to_user) */
+    {
+      char * ro = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      char one[1];
+      if (ro == MAP_FAILED || ro[0] != 0) return 3;
+      if (mynos_args(getpid(), ro, 64) >= 0) return 4;
+      if (mynos_args(getpid(), one, 1) != (int)sizeof want || one[0] != 'p') return 5;
+    }
+    return 9;
   }
   if (!strcmp(argv[1], "--where")) { printf("%s %s", getcwd(b, sizeof b), argv[2]); return 0; }
   return 99;

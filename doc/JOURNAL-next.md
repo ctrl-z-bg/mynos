@@ -4518,6 +4518,16 @@ read `/proc`, which MyNOS did not have. The design is in
   stayed the copy made by hand, so the kernel's arguments came back as the
   name alone. They looked like a kernel bug for a while.
 
+- **The copy out could read freed memory** (next's review, before any
+  round). The first version checked the caller's buffer and then copied
+  the arguments into it directly. If the buffer's page had to come from
+  the pager, the copy waited, and meanwhile the process could end or
+  exec, which freed its arguments. A read-only buffer would also have
+  ended the caller. Now the copy goes in pieces through the kernel's
+  stack, and the process is looked up again for each piece. The copy
+  being made at spawn belongs to the caller until it is done. lane a
+  checks the read-only buffer.
+
 **Lesson.** A new file of a build is not part of it until git knows it.
 Check that the program that ran is the one just written before blaming
 the code under it.

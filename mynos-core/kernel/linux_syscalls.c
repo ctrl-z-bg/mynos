@@ -574,6 +574,7 @@ int _linux_syscall_fork() {
 
   /* the parent's arguments, the child's too (/proc's cmdline, as Linux's) */
   keptArgsHeld(processTable[PSLOT(new_pid)]->args);
+  processTable[PSLOT(new_pid)]->argsInFlight = NULL;
 
   /* the parent's regions (kmalloc failing: the child gets none, its
      faults end it; the system goes on) */

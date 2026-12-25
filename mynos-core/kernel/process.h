@@ -95,6 +95,10 @@ typedef struct {
      ARGS_KEPT bytes, shared with the children a fork makes; NULL if there
      was no memory for them (the process is made all the same) */
   struct kept_args * args;
+  /* a copy being made for a child of this process (keepArgs): the
+     caller's while reading its strings may wait for a page, so that it is
+     freed with the caller if the caller ends meanwhile */
+  struct kept_args * argsInFlight;
   uint32_t privileges;        /* MYNOS_PRIV_* */
   /* its namespace (mynos-ewyy.1, doc/decisions/filesystem.md): a number
      mountd gives, its mount table there; the parent's, at spawn and fork.

@@ -56,6 +56,21 @@ It is read with a new operation of the exec call (49), MYNOS_EXEC_ARGS,
 `mynos_args()` in libmynos. No new system call number was needed, so the
 three architectures' tables did not change.
 
+**Copying it out** (found by the next session, by reading). A copy into
+the caller's memory may wait for a page from the pager, and meanwhile the
+process read may end or exec, which frees its arguments. Also, a
+read-only buffer must give an error, not end the caller. So the kernel
+copies in pieces of 256 bytes: each goes first to the kernel's stack,
+then to the caller with copy_to_user. Before each piece it looks the
+process up again, checks that it has not exec'd, and checks again that
+the caller may read it. Nothing of the process is held across a wait.
+
+**Making the copy** reads the caller's strings, and that may wait for a
+page too. Until the copy is done, the block belongs to the caller
+(`argsInFlight`), so it is freed with the caller if the caller ends
+meanwhile. A second copy made at the same time by another of the
+caller's threads is skipped: that child has no arguments.
+
 The alternative, B, was in user space: each program registers its own
 arguments with procfs at its start. It was not taken. It costs one more
 message at every start, and it is wrong after a fork.
