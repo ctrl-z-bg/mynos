@@ -94,8 +94,10 @@ print(" ".join(busy))')
     fi
 fi
 tmp=$(mktemp -d)
-# (Ariadne's package version, its spec's: it changes often)
-ariadne_version=$(sed -n "s/^VERSION=['\"]*\([^'\"]*\).*/\1/p" packages/ariadne/spec 2>/dev/null)
+# (a package's version, its spec's: written here, a check fails at the
+# next version of the package)
+pkg_version() { sed -n "s/^VERSION=['\"]*\([^'\"]*\).*/\1/p" "packages/$1/spec" 2>/dev/null; }
+ariadne_version=$(pkg_version ariadne)
 if [ -n "${KEEP:-}" ]; then echo "run-tests.sh: files kept in $tmp" >&2
 else trap 'rm -rf "$tmp"' EXIT; fi
 
@@ -3323,7 +3325,7 @@ s7_packages() {
     # media player (packages/orpheus), on every architecture: its --check
     # plays a video and a FLAC file through mediad, without a window
     tools/type-keys.py "$mon7" 'pkg install orpheus\n'
-    waitfor "pkg: orpheus 0.4 installed" 120
+    waitfor "pkg: orpheus $(pkg_version orpheus) installed" 120
     tools/type-keys.py "$mon7" 'pkg install ariadne\n'
     # (WAIT_ARIADNE: longer, for a package of another word size, which
     # pkg compiles here: mynos-nqm5)
@@ -3804,7 +3806,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgnet does not provide display: display: not a service that a package may provide"
     expect "registry: name js is kept"                 # not for any program
     expect "kept-1"
-    expect "pkg: utils 1.7 installed (its bytecode): grep wc head tail sort uniq find du hexdump tree clip stat ln chmod top htop"
+    expect "pkg: utils $(pkg_version utils) installed (its bytecode): grep wc head tail sort uniq find du hexdump tree clip stat ln chmod top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"
@@ -3867,7 +3869,7 @@ if [ -f system/ramdisk.dsk ]; then
     of f
     expect "stdio: mmap MAP_SHARED: the change written to the file ok"  # C's mmap of a file
     of g
-    expect "pkg: gavml 1.3 installed"                 # GavML (GAV)...
+    expect "pkg: gavml $(pkg_version gavml) installed"                 # GavML (GAV)...
     expect "gavml.byte: no graphical session"         # ... its pictures read first
     expect "pkg: ariadne $ariadne_version installed"                # Ariadne, a package
     expect "ariadne: imaged: all checks passed"        # pictures: imaged, from Ariadne
@@ -3877,7 +3879,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "ariadne: media: all checks passed"         # <audio>: mediad, from Ariadne
     # Orpheus, the media player (mynos-gyzz.9): a package, its --check
     # through mediad: a video's format, its first picture in the ring, its end
-    expect "pkg: orpheus 0.4 installed"
+    expect "pkg: orpheus $(pkg_version orpheus) installed"
     expect "orpheus: video-vp9.webm: opus 48000 Hz, 2 channels, 1.01 s"
     expect "orpheus: video vp9 160x120"
     expect "orpheus: a picture shown (160x120)"
