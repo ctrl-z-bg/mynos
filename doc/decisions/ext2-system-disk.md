@@ -183,8 +183,8 @@ faster and roughly by how much, not for the digits.
 4. A QEMU image with an ext2 disk (`tools/ext2-disk.py make`), and the whole
    suite on it: `EXT2DISK=1` for `run-tests-all.sh` and `remote-suite.sh`.
    **Done**, 2026-12-25: 574, 572 and 595 checks right (x86-64, i386, AArch64),
-   one wrong on each, the test's own 16 MB image being full; right with 4 MB
-   more. Nothing of the system was found that counted on FAT, but nettools.
+   one wrong on each, two test machines' 16 MB images being full; right with
+   4 MB more. Nothing of the system was found that counted on FAT, but nettools.
    What the suite had to be told: the service's name, and that `ETC/Secrets`
    is no file there.
 5. `make-sd-raspi.sh` and `make-usb-pc.sh` with `EXT2=1`, for new cards and

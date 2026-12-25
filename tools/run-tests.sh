@@ -102,15 +102,16 @@ else trap 'rm -rf "$tmp"' EXIT; fi
 # the system's disk in the checks: the images, the service that has it, its
 # process; with an ext2 one, mtools' names do the same on it
 # (tools/ext2-disk.py), here and in the scripts called
-disk16=tests/fat/fat16.img disk32=tests/fat/fat32.img diskemu=tests/emu/emu.img fs=fatfs fsp=fatfs
+disk16=tests/fat/fat16.img disk32=tests/fat/fat32.img diskemu=tests/emu/emu.img diskpair=tests/fat/fat16.img fs=fatfs fsp=fatfs
 if [ -n "${EXT2DISK:-}" ]; then
     [ -n "${MYNOS_TEST_CONTAINER:-}" ] || { echo "run-tests.sh: EXT2DISK=1 only in the test container (tools/run-tests-all.sh)" >&2; exit 2; }
-    # (4 MB more than the FAT one: a 16 MB ext2 has 1 MB of inodes, and the
-    # two machines' recordings, lane h, filled the rest)
     for i in 16 32 emu; do
         eval "from=\$disk$i"
-        [ ! -f "$from" ] || { tools/ext2-disk.py make "$tmp/ext2-$i.img" $(($(stat -c %s "$from") / 1048576 + 4)) "$from"; eval "disk$i=$tmp/ext2-$i.img"; }
+        [ ! -f "$from" ] || { tools/ext2-disk.py make "$tmp/ext2-$i.img" $(($(stat -c %s "$from") / 1048576)) "$from"; eval "disk$i=$tmp/ext2-$i.img"; }
     done
+    # (the two machines' of lane h 4 MB larger: a 16 MB ext2 has 1 MB of
+    # inodes, and their recordings filled the rest)
+    [ ! -f tests/fat/fat16.img ] || { diskpair=$tmp/ext2-pair.img; tools/ext2-disk.py make "$diskpair" 20 tests/fat/fat16.img; }
     fs=ext2 fsp=ext2fs
     tools/ext2-disk.py shims "$tmp/shims"; PATH=$tmp/shims:$PATH
 fi
@@ -2338,7 +2339,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'b\n' > "$w/b/name"
     printf '10.0.9.1/24\n' > "$w/a.address"; printf '10.0.9.2/24\n' > "$w/b.address"
     for m in a b; do
-        cp $disk16 "$w/$m.img"
+        cp $diskpair "$w/$m.img"
         tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/etc/ipc && mcopy -i $w/$m.img $w/$m/* ::/etc/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/wintest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/vncd.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/home/user/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/home/user/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/home/user/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/etc/address && mcopy -i $w/$m.img tests/ipc/fakellm.byte ::/home/user/fakellm.byte && mcopy -i $w/$m.img $w/llm.env ::/etc/secrets/ && mcopy -i $w/$m.img $w/agent.env ::/etc/ && mcopy -i $w/$m.img $w/plain.env $w/plan.txt ::/home/user/ && mcopy -i $w/$m.img $w/$m-board.env ::/etc/board.env"
     done
     seg=230.0.0.1:47631
