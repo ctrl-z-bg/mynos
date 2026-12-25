@@ -27,7 +27,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   and on all tracks at once. Clips that overlap crossfade (equal power)
   over the overlap, an X shows where. A grid of bars and beats (Grid,
   or Shift+G: its tempo and meter, Enter sets them) on the ruler and
-  behind the clips, its beats snapping targets; markers dragged by their
+  over the clips, its beats snapping targets; markers dragged by their
   flags, regions by their edges or whole, snapping too.
 - **A mixer** under the transport: a strip a track (mute, solo, pan,
   fader, meter, its effects, its sends), buses, and the master (fader,

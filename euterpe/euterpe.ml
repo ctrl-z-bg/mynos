@@ -1617,18 +1617,6 @@ let draw_tracks ui st =
       let y = y0 + i * !track_h_r in
       if y + !track_h_r <= bottom then begin
         Gfx.fill g header_w y (w - header_w) !track_h_r (if i mod 2 = 0 then c_lane else c_lane_alt);
-        (* the grid's lines, behind the clips: bars, and beats when they are far enough apart *)
-        if st.grid then begin
-          let b = beat_frames p and per = max 1 (fst p.meter) in
-          let beats = b /. st.zoom >= 12. in
-          let k = ref (int_of_float (float st.first /. b)) in
-          while x_of st (int_of_float (float !k *. b)) < w do
-            let x = x_of st (int_of_float (float !k *. b)) in
-            if x >= header_w then
-              Gfx.fill g x y 1 !track_h_r (if !k mod per = 0 then 0x39424C else 0x2A3138);
-            k := !k + (if beats then 1 else per)
-          done
-        end;
         (* its header *)
         Gfx.fill g 0 y header_w !track_h_r c_panel;
         Gfx.fill g (header_w - 1) y 1 !track_h_r c_line;
@@ -1687,6 +1675,24 @@ let draw_tracks ui st =
                   Gfx.rect g x0 top (x1 - x0) h c_line
                 end)
               tr.clips;
+            (* the grid's lines, over the clips (the owner's): bars solid,
+               beats dotted when they are far enough apart *)
+            if st.grid then begin
+              let b = beat_frames p and per = max 1 (fst p.meter) in
+              let beats = b /. st.zoom >= 12. in
+              let k = ref (max 0 (int_of_float (float st.first /. b))) in
+              while x_of st (int_of_float (float !k *. b)) < w do
+                let x = x_of st (int_of_float (float !k *. b)) in
+                if x >= header_w then begin
+                  if !k mod per = 0 then Gfx.fill g x y 1 (!track_h_r - 1) 0x8A96A3
+                  else begin
+                    let yy = ref (y + 1) in
+                    while !yy < y + !track_h_r - 1 do Gfx.fill g x !yy 1 1 0x5E6975; yy := !yy + 3 done
+                  end
+                end;
+                k := !k + (if beats then 1 else per)
+              done
+            end;
             (* the crossfades where clips overlap: an X over each *)
             if List.length tr.clips > 1 then
               List.iter (fun (f0, f1, _, _) ->
