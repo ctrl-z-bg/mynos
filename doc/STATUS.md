@@ -5507,8 +5507,18 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   sound, pause, seek, two sounds at once, on PulseAudio and PipeWire; the
   picture about 90 ms after its sound. Found there: a session's second sound,
   begun while another plays, was silent (every stream had PulseAudio's sync id
-  0; mynos-loie; in nettools 1.17 and 1.18), fixed for nettools 1.19. None of
-  the three published yet.
+  0; mynos-loie; in nettools 1.17 and 1.18), fixed for nettools 1.19.
+- **2026-12-25** — nettools 1.19, ariadne 0.19, orpheus 0.5 published for MyNOS
+  2.1 (mynos-packages 6b2c629, from next f302b97b; Orpheus native too for
+  x86-64 and AArch64, new): sound where the window is, two at once, and over
+  `ssh -X` a video in step with its sound (mynos-tuot). A video that moves fell
+  behind by 30 ms more each second, its pictures queued in ssh: now Ariadne
+  about 45 ms, Orpheus 20 to 70, where a local ffplay is 15 by the same
+  measure. That needs a mediad from 2d976802 on; with an older one the
+  packages alone hold it steady, about 90 and 130 ms. Tried on x86-64, i386,
+  AArch64 (the Pi helper). Orpheus's bytecode now needs the runtime Ariadne's
+  does. Left: a slow link (4 MB/s) carries 4 pictures of 640x360 a second
+  (mynos-v86i).
 - **2026-12-25** — VST3 plugins in Euterpe (mynos-lggz): `ports/vst3`, vst3host
   on the VST3 SDK 3.8.1 (MIT), the SDK's mda set as a package spec (mda-vst3, not
   published). Plugin windows proven for CLAP and VST3 too, with DPF's cairo
@@ -5517,4 +5527,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-x2j0, a reproduction kept). Antialiased TrueType text (Liberation Mono)
   for every program through Gui and for displayd's titles and bar, in the same
   cells (mynos-uqow, step 1). Euterpe: snapping, ripple on/off, ripple across all
-  tracks, several clips at once (mynos-dchy.9).
+  tracks, several clips at once (mynos-dchy.9). Published: euterpe 0.1c and
+  mda-vst3 3.8.1 (mynos-packages 68b1936).
+- **2026-12-25** — `tests/viewer`: the title bar's check reads a pixel without
+  letters (it fell on the antialiased title, mynos-uqow).
+- **2026-12-25** — Lane h's two machines: recordings removed once measured (they
+  filled the disk), a machine's tasks counted before the command that gives them.

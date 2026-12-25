@@ -13,13 +13,14 @@
  * vtest: a video played by mediad as Ariadne plays one (media/1: open,
  * feed, vring, play), its pictures read from the ring as they are shown:
  *
- *   vtest FILE.webm
+ *   vtest FILE.webm [LEAD]
  *
  * The test videos (tests/media/video-*.webm) are runs of solid colours;
  * for each run, its colour, its picture's time, and the media's time
  * (status: the sound's clock) when the picture was seen. Prints
  * "vtest: in step" when every run shows in its order within 60 ms of
- * its time (polled each 5 ms), the media ending. Lane g (tools/
+ * its time (polled each 5 ms), the media ending; with LEAD, that many ms
+ * before it (the ring's word 10: a display far away). Lane g (tools/
  * run-tests.sh), in MyNOS; doc/decisions/media.md, V1.
  */
 
@@ -133,7 +134,7 @@ int main(int argc, char ** argv)
   mynos_msg_t * m;
   const char * run = NULL;
   long long t0;
-  int sid, st = 0, runs = 0, bad = 0, ch;
+  int sid, st = 0, runs = 0, bad = 0, ch, lead = argc > 2 ? atoi(argv[2]) : 0;
   char codec[16];
   if (argc < 2) { fprintf(stderr, "usage: vtest FILE.webm\n"); return 2; }
   if ((port = mynos_registryLookUp("media")) < 0) { printf("vtest: no mediad\n"); return 1; }
@@ -199,6 +200,7 @@ int main(int argc, char ** argv)
     printf("vtest: %s\n", ring2[0] ? "the picture kept in a new ring" : "no picture in a new ring");
     ring = ring2;
   }
+  ring[10] = (unsigned int)lead;
   simple(5, sid);                                  /* play */
   /* its pictures as they are shown */
   for (t0 = now_ms(); now_ms() - t0 < 5000; ) {
@@ -209,11 +211,13 @@ int main(int argc, char ** argv)
       long long pts = (long long)ring[2] | (long long)ring[3] << 24;
       const char * name;
       seq = ring[0];
+      /* (word 11: when it was shown) */
+      if (pts > 0 && ((now_ms() - ring[11]) & 0xFFFFFF) > 60) { printf("vtest: shown %lld ms ago?\n", (now_ms() - ring[11]) & 0xFFFFFF); bad = 1; }
       __sync_synchronize();
       c = ring[(ROWS + slot * H + H / 2) * W + W / 2] & 0xFFFFFF;
       name = colour(c);
       if (name != run) {
-        int late = (int)(t - pts);
+        int late = (int)(t - pts) + (pts > 0 ? lead : 0);
         printf("vtest: %s at %lld ms, seen at %lld ms (%+d)\n", name, pts, t, late);
         if (runs >= 4 || strcmp(name, order[runs]) || late < -60 || late > 60) bad = 1;
         run = name;
@@ -225,7 +229,9 @@ int main(int argc, char ** argv)
   }
   printf("vtest: %u shown, %u dropped, state %d\n", ring[4], ring[5], st);
   simple(10, sid);                                 /* close */
-  if (runs == 4 && !bad && st == 3) printf("vtest: in step\n");
+  if (runs == 4 && !bad && st == 3) {
+    if (lead) printf("vtest: in step, %d ms ahead\n", lead); else printf("vtest: in step\n");
+  }
   else printf("vtest: not in step (%d runs)\n", runs);
   return 0;
 }
