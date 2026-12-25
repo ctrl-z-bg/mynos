@@ -4278,6 +4278,48 @@ What was built, and why: `doc/decisions/media.md`, choice 15.
 **Lesson.** A protocol made for the same machine shows its cost only when an
 answer takes time: try each new one through ipcd, too.
 
+## 2026-12-25 — The viewer's check of a title bar failed: a letter on its pixel (mynos-uqow)
+
+**Symptom.** After a23b912f (antialiased titles) lane c failed on the three
+architectures: `viewer: FAIL frame: a title bar`. Seen in mynox's round, with
+next merged in it, by agent2's session.
+
+**Cause.** The check read one pixel, (310, 190), and wanted the bar's blue
+exactly. The window's title begins two pixels before: Terminus's "O" of
+"Owner" left that pixel empty, Liberation Mono's covers it. The display was
+right.
+
+**Fix.** The pixel is now (400, 190), between the title and the zoom's button.
+
+**Lesson.** A colour checked at a point is checked where nothing is written.
+A change to how all text looks touches every lane that reads the screen, c
+too.
+
+## 2026-12-25 — Two machines' agents: two failures, two defects of the test (mynos-b4mg's speed)
+
+**Symptom.** Lane h, once each, in whole rounds: on AArch64 (next, 3d3dd68f)
+"trace measure, the tasks on both machines ..."; on i386 (mynox with next
+merged) "delegation gives a fallen machine's parts to another". Alone, lane h
+passed three times on i386.
+
+**Causes.**
+- **AArch64:** `trace: No space left on device`, then "a recording cut short".
+  B's disk is 16 MB, and the test left on it seven recordings, up to 34000
+  events each.
+- **i386:** A's agent has to be killed while it works. The test typed the
+  command, then counted the tasks A had begun, then waited for one more. Since
+  net/1's `nodelay` a call to the other machine takes 2 ms, not 300 to 600: a
+  task may have begun before the count, which then waits for one more that
+  never comes. The parts all ended (4 done in 4.35 s, two on each machine)
+  before A's agent was killed. This one is read from the log and the script;
+  not reproduced on purpose.
+
+**Fix.** A recording is removed once measured (KEEP=1 keeps them all); the
+tasks are counted before the command is typed.
+
+**Lesson.** "One more than now" is counted before the cause, never after. A
+faster system finds the tests that leaned on its slowness.
+
 ## 2026-12-25 — Pictures and their sound over ssh -X (mynos-tuot)
 
 What was built, and why: `doc/decisions/media.md`, choice 15.
