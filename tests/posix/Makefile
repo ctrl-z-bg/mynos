@@ -10,10 +10,13 @@ DRIVERS = ../../services/ata/ata.byte ../../services/fatfs/fatfs.byte ../../serv
 	../../services/pager/pagerd.byte ../../services/secrets/secretsd.byte
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml
 
-all: posix ramdisk.dsk jobs.dsk
+all: posix alone ramdisk.dsk jobs.dsk
 
 posix: posix.o ../../mynos-lib/lib/libmynos.a
 	$(CC) posix.o -o posix $(LDFLAGS)
+
+alone: alone.o ../../mynos-lib/lib/libmynos.a
+	$(CC) alone.o -o alone $(LDFLAGS)
 
 init.byte: init.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitives
 	$(OCAMLC) mynos.cma -o $@ init.ml
@@ -27,8 +30,8 @@ vblkd: ../../services/virtio/vblkd
 ../ext2/links: ../ext2/links.c ../../mynos-lib/lib/libmynos.a
 	$(MAKE) -C ../ext2 links
 
-ramdisk.dsk: init.byte ocamlrun posix vblkd ../ext2/links ../../sh/sh.byte $(DRIVERS) ../../services/mount/mountd ../../system/fstab
-	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun posix vblkd ../ext2/links \
+ramdisk.dsk: init.byte ocamlrun posix alone vblkd ../ext2/links ../../sh/sh.byte $(DRIVERS) ../../services/mount/mountd ../../system/fstab
+	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun posix alone vblkd ../ext2/links \
 	  bin/sh.byte=../../sh/sh.byte \
 	  $(DRIVERS) ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
 
@@ -43,4 +46,4 @@ jobs.dsk: jobs.byte ocamlrun posix
 	mv jobs.d/ramdisk.dsk $@; rmdir jobs.d
 
 clean:
-	rm -f *~ *.o *.cm[io] *.byte posix ocamlrun vblkd ramdisk.dsk jobs.dsk run-*.img
+	rm -f *~ *.o *.cm[io] *.byte posix alone ocamlrun vblkd ramdisk.dsk jobs.dsk run-*.img

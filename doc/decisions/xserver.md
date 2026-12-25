@@ -2,7 +2,7 @@
 
 - **Issues:** mynos-1vvg (the epic, a child for each phase), mynos-coe7 (CLAP plugins' windows, which waits)
 - **Date:** 2026-12-25
-- **Status:** accepted by the owner (2026-12-25); phase 0 done
+- **Status:** accepted by the owner (2026-12-25); phases 0, 1 and 2 done; the bridge (the other way) done
   the same day (its results at the end). The other figures come from reading xorg-server 26.1.0's sources and MyNOS's.
 
 ## The question
@@ -68,9 +68,9 @@ selection by the mouse (PRIMARY) stays among X programs.
 
 - **`ssh -X`:** `x11-req` with a made-up cookie; the "x11" channels the
   server opens go to the X server here, the cookie put right.
-- **sshd:** listens at 127.0.0.1:6010 and up, sets `DISPLAY` and the
-  cookie, opens an "x11" channel for each connection: a program of MyNOS's
-  on the screen of who connected. Of use once there are such programs.
+- **sshd:** a display for the session, `DISPLAY` and the cookie, an "x11"
+  channel for each connection: a program of MyNOS's on the screen of who
+  connected (below, The bridge).
 
 ### 6. Security
 
@@ -131,3 +131,125 @@ the pointer goes; from a Linux PC over the test's own forwarded port, `xterm`
   says so and draws by itself); no MIT-SHM; no clipboard; no window manager,
   so windows have no title and cannot be moved. Only the x86-64 is built and
   tried.
+
+## Phase 1: a window each (2026-12-25)
+
+`-rooted` keeps phase 0's one window; without it each X window is one of
+MyNOS's. Tried in QEMU under KVM, the programs on a Linux PC over the test's
+own port: a GTK 3 program (menus, a dialog, a list, resizing, moving, the
+menus in their places after it), a Qt 5 one (submenus, the whole screen and
+back, maximized, closed by its button), GIMP 3.2 (an image made and painted
+on, its brush as the pointer), VLC, xfig (its menus by press and drag), zenity (it draws its own title),
+xterm; 150
+windows opened, sized and closed at random.
+
+- **`src/windows.c`**, in the server: each window's pixmap is memory shared
+  with displayd. What displayd knows is made what X has once before each wait,
+  not in the middle of X's work: many changes in a request are one.
+- **`src/wm.c`**, the window manager: a client of the server, on a thread of
+  its own, over a socket pair. A client, because what programs ask of a window
+  manager is told by the protocol to a client; in the process, because it dies
+  with the server and needs no program more. The clipboard is there too, and X
+  programs get MyNOS's only while an X window has the keys.
+- **displayd says what is over what.** X does not know MyNOS's own windows:
+  which X window the pointer is over is displayd's word, not X's stacking.
+- **A menu's press outside.** X's menus close at a press anywhere, by a grab
+  of the pointer. displayd tells the topmost popup of a press outside its
+  program's windows; X takes it only while a program holds the pointer.
+- **The keyboard** is MyNOS's console's (us, it) unless `-layout` says.
+- **displayd's fonts**: the bold one, of the titles, has its characters in
+  another order than the plain one: "—" was "Ú" in every program's title.
+
+- **Key to screen:** 21 to 23 ms, the medians of three runs of 20 with `xterm`, as
+  in phase 0 (21).
+
+**Limits.** A program cannot move the pointer (X's warp); the X screen keeps
+the size it had when the server started; a window not a rectangle has white
+corners; a window is sized by its lower right corner only; X's old bitmap fonts
+are not there but `fixed` (xfig says so; mynos-1vvg.7). The pointer's
+picture in Intel's and Radeon's hardware cursor is written, not tried on them.
+Only the x86-64 is built.
+
+## Phase 2: `ssh -X` (2026-12-25)
+
+`packages/nettools/ssh_x11.ml` (nettools 1.15), and Ssh_client.run that takes
+the channels a server opens. Tried in QEMU with OpenSSH's sshd of a Linux PC:
+xterm, two at once from a shell left with `exit`, GIMP.
+
+- **An X server for each connection**, not one for all (a choice more than in
+  5): the programs of a far machine cannot read those of another. It starts
+  at the first X program, on a free number, and ends when ssh does, however
+  that is: it holds the other end of its input (`-lifeline`). With `DISPLAY`
+  set, the server it names.
+- **The cookies:** the far machine has a made-up one; a program that does not
+  give it is refused; the X server gets its own, never sent.
+- **After `exit`** ssh waits for the windows still open, as OpenSSH.
+- **Key to screen:** 22 ms (median of 100), as without ssh.
+- **Throughput:** 0.86 MB/s in bytecode, as nettools is published; 5.7 and
+  6.8 native (`pkg optimize nettools`, 64-bit machines), the PC to its own
+  QEMU. A program that sends whole pictures is slow in bytecode; the
+  ciphers in C: mynos-rcry.
+- **Found on the way:** `seteuid` in a program with threads ended it: musl
+  tells every thread by a signal of its own, which MyNOS does not deliver.
+  libmynos answers it now (MyNOS has one user, 0).
+
+## The bridge: MyNOS's programs on another X screen (2026-12-25, mynos-1vvg.9)
+
+`ssh -X mynos` from Linux, `files`: its window on the Linux desktop. The
+owner's idea: a program that MyNOS's speak to as if it were displayd, and that
+speaks X on the outside; displayd untouched.
+
+- **The way of ipcd's** (remote-ipc.md), at the owner's request: a bridge in
+  user space, under a name of its own (`x10/display`), with `MYNOS_DISPLAY`,
+  the pixels by value, only the changed tiles, and only the requests of a
+  program's own windows: `Display.window_requests`, one list for both. A dead
+  program's windows are closed; the X side gone, who waits gets an error that
+  names it; nothing is sent twice.
+- **Three pieces.** `sshd_x11.ml` forwards X, and knows nothing of windows
+  (xeyes works through it); `xclient.ml` is the X protocol that is needed, no
+  Xlib; `xbridge.ml` the service. It reads `DISPLAY` as any X program: tried on
+  OpenSSH's forwarding and, with no ssh, on Xmynos.
+- **Not in ipcd:** that one carries messages as they are, this one translates.
+- **Whose it is.** An import is the machine's; this display is one session's:
+  a caller must descend from the session's shell (the kernel's table of
+  processes), and once let in stays so (the shell may end first).
+- **A local socket, not 127.0.0.1:6010** as first written: `/tmp/.X11-unix/X10`,
+  no port of the network's.
+- **Off until allowed:** `X11Forwarding yes` in `/etc/ssh/sshd_config`, or `-X`.
+- **The window's content is a pixmap on the X side:** a part uncovered is copied
+  from there, nothing is sent again.
+- **Pixels sent small.** A whole window raw was 2 s at bytecode ssh's speed, and
+  white meanwhile. In blocks of 16 x 16: one colour, a filled rectangle; two, a
+  bitmap, a bit a pixel; else pixels. A window of text: 32 KB instead of 1000.
+  After a resize the old picture stays until the new one comes.
+- **Connected only while there are windows** (2 s more), or ssh would never end.
+- **Key to screen:** 35 ms at most in 20 keys, 20 of them the look at the screen
+  itself.
+- **Not there:** C programs (they look up `display`, not `MYNOS_DISPLAY`; the same
+  on another MyNOS's screen), X servers not of 24 bits.
+
+### The rest of it: clipboard, sound, dead keys, speed (mynos-1vvg.10)
+
+- **A name for each session** (`x10-3f9a1c/display`): the display's number alone
+  was taken again by the next session while the last one's bridge was ending, and
+  the new programs were refused (1.16).
+- **Two more names beside the display's:** `x10/clipboard` and `x10/sound`,
+  that `MYNOS_CLIPBOARD` and `MYNOS_SOUND` tell module `Clipboard` and module
+  `Sound`, as `MYNOS_DISPLAY` module `Display`. Both held to the session.
+- **Clipboard** (`xclip.ml`): what is copied here makes the bridge the owner of
+  X's CLIPBOARD; what is copied there is fetched when a program here pastes, not
+  before. The connection stays while something copied is asked of it, and ends
+  with the session.
+- **Sound** (`xsound.ml`, `pulse.ml`): X has none. The way is ssh's own `-R`, a
+  local socket that leads to the far PulseAudio's or PipeWire's: sshd learnt it
+  for any socket, and one called for pulse is told to the session by
+  `PULSE_SERVER`, in a place of its own, so that two sessions do not collide.
+  The far person's consent is again a word of theirs on ssh's line. The server
+  holds 150 ms, the rest waits here.
+- **Not mediad's sound:** it writes to soundd by itself.
+- **Speed:** the cipher was the limit. ChaCha20 and Poly1305 in C in the OCaml
+  runtime (`crypto_stubs.c`), as gzip: 32-bit words, which bytecode on 31-bit
+  ints must halve. ssh from 0.9 to 20 MB/s, a picture of 1000 x 700 from 3 s to
+  0.14. They are called by name (the runtime's capabilities) and are not in the
+  list of primitives, so that a program linked here starts on an older MyNOS
+  too, and there uses OCaml's, which stay and are tested against them.

@@ -34,6 +34,9 @@
 #include <sys/resource.h>
 #include <sys/sysinfo.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <grp.h>
 #include <elf.h>
 #include <limits.h>
 #include <stddef.h>
@@ -48,6 +51,74 @@
    every program, whatever --gc-sections and strip take away. 2.1: the
    hierarchy without /disk, and libmynos's mount table, mynos-ewyy.10) */
 const char __mynos_linux_calls[] = "MyNOS native generation 2.1";
+
+/* Calls that functions of musl's make for the program: realpath a readlink,
+   wordexp an execve. libmynos has been searched by the time the linker meets
+   them in the C library, and a program that names none of them itself got
+   musl's own, Linux's calls that nobody answers. Named here, the objects
+   that have them are taken with this one; what a program does not reach is
+   left out again (--gc-sections: nothing names this table). Not socket: its
+   object has a constructor, which nothing leaves out, 21 KB in each program;
+   syslog, getpwnam and if_nametoindex find nobody here either way
+   (mynos-hrgj) */
+static const void * const for_the_c_library[] __attribute__((used)) = {
+  (const void *)readlink, (const void *)execve,
+};
+
+/* ---- users ----
+   MyNOS has one, 0 (getuid). To become it again is done; another does not
+   exist, which Linux too calls EINVAL. musl's go to every thread by a
+   signal of its own (34), which here ended the program: X.Org's server
+   reading its cookies (mynos-seas) */
+
+static int one_user(uid_t a, uid_t b, uid_t c)   /* (-1: left as it is) */
+{
+  if ((a == 0 || a == (uid_t)-1) && (b == 0 || b == (uid_t)-1) && (c == 0 || c == (uid_t)-1)) return 0;
+  errno = EINVAL;
+  return -1;
+}
+
+int setuid(uid_t u) { return one_user(u, u, u); }
+int setgid(gid_t g) { return one_user(g, g, g); }
+int seteuid(uid_t u) { return one_user(u, u, u); }
+int setegid(gid_t g) { return one_user(g, g, g); }
+int setreuid(uid_t r, uid_t e) { return one_user(r, e, e); }
+int setregid(gid_t r, gid_t e) { return one_user(r, e, e); }
+int setresuid(uid_t r, uid_t e, uid_t s) { return one_user(r, e, s); }
+int setresgid(gid_t r, gid_t e, gid_t s) { return one_user(r, e, s); }
+
+int setgroups(size_t n, const gid_t * list)
+{
+  size_t i;
+  for (i = 0; i < n; i++) if (one_user(list[i], 0, 0) < 0) return -1;
+  return 0;
+}
+
+/* ---- a file in memory, for musl: time zones, locales, catalogs ---- */
+
+/* (musl's opens and closes it with Linux's calls themselves, not with
+   functions that could be ours: TZ=:/a/file was UTC. Read into memory of its
+   own: they are small, and a mapped file wants the pager's service. musl
+   gives it back with munmap) */
+const unsigned char * __map_file(const char * path, size_t * size)
+{
+  struct stat st;
+  unsigned char * p = MAP_FAILED;
+  size_t n = 0;
+  ssize_t r = 0;
+  int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+  if (fd < 0) return NULL;
+  if (fstat(fd, &st) == 0 && st.st_size > 0)
+    p = mmap(NULL, st.st_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (p != MAP_FAILED) {
+    while (n < (size_t)st.st_size && (r = read(fd, p + n, st.st_size - n)) > 0) n += r;
+    if (n < (size_t)st.st_size) { munmap(p, st.st_size); p = MAP_FAILED; }
+  }
+  close(fd);
+  if (p == MAP_FAILED) return NULL;
+  *size = n;
+  return p;
+}
 
 /* ---- sysinfo: the memory, the processes, the time since boot ---- */
 

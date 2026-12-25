@@ -69,7 +69,7 @@ let send_data ?(stderr = false) ch s =
 let received ch n =
   let give = locked ch (fun () ->
       ch.consumed <- ch.consumed + n;
-      if ch.consumed >= our_window / 2 then (let g = ch.consumed in ch.consumed <- 0; g) else 0) in
+      if ch.consumed >= our_window / 2 && not ch.closed then (let g = ch.consumed in ch.consumed <- 0; g) else 0) in
   if give > 0 then Ssh_transport.send ch.tr (byte window_adjust ^ u32 ch.peer ^ u32 give)
 
 let send_eof ch =

@@ -54,6 +54,9 @@ module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
 type t
 
+val name : unit -> string
+(** The service: ["sound"], or what [MYNOS_SOUND] says. *)
+
 val connect : unit -> t
 (** The sound service; [Mynos.Error] if there is none (no sound card). *)
 

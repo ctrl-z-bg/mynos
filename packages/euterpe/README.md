@@ -9,7 +9,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe gig.wav ...          those files, a track each
     euterpe song.eut             a project saved before
 
-## What it does (version 0.1)
+## What it does (version 0.1a)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
@@ -34,10 +34,16 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   the channel's name clicked, shows them as tabs) and an FX bank: Mix,
   Add FX return (Hall, Plate, Room, Cathedral by convolution, Delay,
   Chorus...); each channel's page has a send knob for each return.
-- **A convolution reverb** of its own: spaces made (hall, room, plate,
-  chamber, cathedral) or a WAV file's impulse response, with no latency.
-- **CLAP plugins** built for MyNOS (the euterpe-clap package), each in
-  a process of its own: one that crashes stops only itself.
+- **A convolution reverb** of its own, with no latency: spaces made
+  (hall, room, plate, chamber, cathedral), real spaces that come with it
+  (York Minster, Hamilton Mausoleum, Elveden Hall, a typing room, from
+  OpenAIR, CC BY 4.0; Aula Carolina, a lecture room, a meeting room, an
+  office, a stairway, from RWTH Aachen's AIR database, MIT: irs/CREDITS.txt),
+  or your own WAV or FLAC impulse responses (in /home/user/.euterpe/irs).
+- **Plugins:** CLAP and LV2 plugins built for MyNOS, yours in
+  /home/user/.euterpe/clap and .euterpe/lv2, or packages' (guitarix-lv2:
+  guitarix's effects); each in a process of its own (claphost, lv2host,
+  in this package): one that crashes stops only itself.
 - **Automation:** a track's volume, pan or any effect setting drawn as
   points over the track (its A button), read every 64 frames.
 - **Regions:** Find songs (F) proposes where a gig's songs are, from its
@@ -53,7 +59,8 @@ Space plays and stops; Home goes to the start; Ctrl+Z, Ctrl+Y undo and
 redo; Ctrl+X, Ctrl+C, Ctrl+V cut, copy, paste (at the playhead); Delete;
 S splits at the playhead; F finds the songs; Ctrl+S saves; R renders
 the selection; L measures its loudness; M adds a marker, PgUp and PgDn
-go to the marks; N normalizes the chosen clip, . and , its gain; + - 0
+go to the marks; B bypasses the effect shown, Shift+B its whole chain
+(A/B); N normalizes the chosen clip, . and , its gain; + - 0
 Z zoom, Up and Down the amplitude, [ and ] the tracks' height.
 
 ## The splash

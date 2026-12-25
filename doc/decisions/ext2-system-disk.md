@@ -129,7 +129,7 @@ that ext2 cards are prepared on Linux.
   `tools/ext2-disk.py` does the same on an ext2 image (`debugfs`), under the
   same names. `grow-disk.sh` still makes FAT disks only.
 - What remote IPC shares is said by the service's name: `ext2 read-only` in
-  `/etc/ipc/exports`, where a FAT disk has `fatfs read-only` (nettools 1.15).
+  `/etc/ipc/exports`, where a FAT disk has `fatfs read-only` (nettools 1.18).
 
 ### Speed
 

@@ -93,7 +93,18 @@ module I = Ipc.Make (Protocol)
 type handler = I.handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
 let serve = I.serve
 
-let call r = I.call (I.connect "clipboard") r
+(* another's clipboard, as MYNOS_DISPLAY another's display: that of the X
+   screen xbridge shows the windows on *)
+let name () =
+  match Sys.getenv_opt "MYNOS_CLIPBOARD" with Some n when n <> "" -> n | _ -> "clipboard"
+
+(* (a bridge may be starting still, with the session) *)
+let rec connect tries =
+  match I.connect (name ()) with
+  | c -> c
+  | exception Mynos.Error _ when tries > 0 && name () <> "clipboard" -> Mynos.sleep 0.1; connect (tries - 1)
+
+let call r = I.call (connect 10) r
 
 let get () = try call Get with _ -> ""
 let set s = try call (Set s) with _ -> ()

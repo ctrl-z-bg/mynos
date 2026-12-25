@@ -11,7 +11,7 @@ let check name ok =
 
 let () =
   let a = Ssh_keys.generate ~comment:"a" and b = Ssh_keys.generate ~comment:"b" in
-  let d = { Ipc_disc.kind = Ipc_disc.Here; name = "pi400"; ssh_port = 22; pub = a.pub } in
+  let d = { Ipc_disc.kind = Ipc_disc.Here; name = "pi400"; ssh_port = 22; pub = a.pub; files = [] } in
   let enc ?(group = None) ?(seed = a.seed) d = Ipc_disc.encode ~group ~seed d in
   check "round trip" (Ipc_disc.decode ~group:None (enc d) = Ok d);
   let p = { d with kind = Ipc_disc.Pair; ssh_port = 2222 } in

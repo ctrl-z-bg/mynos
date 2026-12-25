@@ -1252,6 +1252,12 @@ let intersects r (n : Dom.node) =
 let forget_also : ((int -> bool) -> unit) list ref = ref []
 let forget (doc : Dom.node) =
   Dom.forget_lost doc;
+  (* (its templates' inert document: not in its tree, so not one of its
+     nodes below; kept, it kept its lost parents (Dom.lost), and through
+     their templates the whole page: 5.5 MB a load of YouTube, mynos-mmew) *)
+  (match Hashtbl.find_opt inert doc.id with
+   | Some i -> Dom.forget_lost i; Hashtbl.remove inert i.id; Hashtbl.remove inert doc.id
+   | None -> ());
   let ids = Hashtbl.create 1024 in
   let rec walk (n : Dom.node) =
     Hashtbl.replace ids n.id ();

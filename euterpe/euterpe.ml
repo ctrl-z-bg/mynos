@@ -27,7 +27,9 @@
    the wheel its Q; the right button off; a double click a new band.
    Automation: a track's A shows a lane over it (the button under it
    chooses which): a click adds a point, a drag moves it, the right
-   button removes it. A strip's name: its sends. Ctrl+S saves; L
+   button removes it. A strip's name: its page (its chain, its sends).
+   A/B: an insert's dot (in its tab, in the strip) bypasses it, B the
+   one shown; the chain's A/B button, or Shift+B, bypasses it whole. Ctrl+S saves; L
    measures the loudness. *)
 
 open Edit
@@ -73,6 +75,29 @@ type drag =
   | Trim_left of int | Trim_right of int     (* its edges *)
   | Fade_in of int | Fade_out of int         (* the handles at its header's ends *)
   | Point of int * target * int * bool       (* an automation point: its track, lane, frame; new *)
+
+(* ---- the effect picker: what it lists, how it filters ---- *)
+type pick_kind = P_builtin of Fx.kind | P_chain of int | P_plugin of string
+type pick = { pk : pick_kind; pname : string; pcat : string; pvendor : string; pformat : string; pch : string }
+type picker = {
+  pwhere : int option;               (* the chain: a track's, or the master's (None) *)
+  mutable q : string;                (* the search *)
+  mutable f_format : string;         (* "" all, else "Built-in", "Chain", "CLAP", "LV2" *)
+  mutable f_cat : string;
+  mutable f_ch : string;             (* "" any, "stereo", "mono" *)
+  mutable f_vendor : string;
+  mutable psel : int;                (* the row chosen, among those shown *)
+  mutable ptop : int;                (* the first row shown *)
+}
+
+(* ---- the impulse responses' picker ---- *)
+type ir_entry = {
+  ipath : string;                    (* "": a space made *)
+  imade : int;                       (* that space's number, else -1 *)
+  iname : string; ikind : string; isource : string;
+  ilen : float;                      (* seconds; 0: not known *)
+}
+type ir_picker = { ieid : int; mutable iq : string; mutable isel : int; mutable itop : int; mutable ilist : ir_entry list }
 
 (* ---- the export box's settings (kept from one opening to the next) ---- *)
 type export = {
@@ -140,9 +165,11 @@ type st = {
   mutable rta_map : (int * int * float * float) array;     (* a pixel: its bins (first, last), its tilt, where between *)
   gr : (int, float) Hashtbl.t;                             (* the effects' gain reduction shown (dB), falling back *)
   ex : export;
-  mutable fx_plugins : string list;  (* the plugins in the + FX menu when it opened, their keys *)
+  mutable fx_plugins : string list;  (* (unused since the picker) *)
+  mutable picker : picker option;    (* the effect picker, open: for a chain *)
   mutable fx_page : int;             (* an effect's knobs: the page shown *)
   mutable ir_for : int option;       (* the convolution a response file is being chosen for *)
+  mutable ir_pick : ir_picker option; (* the responses' picker, open: for a convolution *)
   mutable press_proj : project;      (* the project when the mouse's button went down *)
   mutable press_seen : int;
   mutable was_down : bool;
@@ -223,6 +250,12 @@ let ruler_step rate zoom =
 (* ---- drawing helpers ---- *)
 let text ?(bold = false) ?(c = c_text) (g : Gfx.t) x y s = ignore (Gfx.text ~bold g x y s c)
 
+(* a click on a rectangle: released over it, and pressed in it too (a
+   knob dragged and let go over a button does not press the button) *)
+let clicked_in (ui : Gui.ui) x y w h =
+  let px, py = ui.press in
+  ui.clicked && Gui.hovered ui x y w h && px >= x && px < x + w && py >= y && py < y + h
+
 (* a flat button of ours: [true] when clicked *)
 let button ?(on = false) ?(on_colour = c_clip_head) (ui : Gui.ui) x y w h label =
   let hov = Gui.hovered ui x y w h in
@@ -230,7 +263,7 @@ let button ?(on = false) ?(on_colour = c_clip_head) (ui : Gui.ui) x y w h label 
   Gfx.rect ui.g x y w h c_line;
   let tw = Gfx.cells label * Gfx.char_w in
   text ~bold:on ui.g (x + (w - tw) / 2) (y + (h - Gfx.char_h) / 2) label;
-  hov && ui.clicked
+  clicked_in ui x y w h
 
 (* a horizontal slider: its value in [lo, hi], changed while dragged *)
 let slider (ui : Gui.ui) x y w ~lo ~hi ~centre v =
@@ -343,6 +376,14 @@ let presets = [
                        (Fx.Limiter, [ (0, -1.) ]) ]) ]
 
 (* the + FX menu, for a chain (a track's, or the master's) *)
+let band_colours = [| 0xE8665E; 0xE8A23A; 0xD9CF45; 0x5CC27A; 0x58A9E8; 0xB57BE8 |]
+
+let disc g cx cy rad c =
+  for dy = - rad to rad do
+    let hw = int_of_float (sqrt (float (rad * rad - dy * dy))) in
+    Gfx.fill g (cx - hw) (cy + dy) (2 * hw + 1) 1 c
+  done
+
 (* the FX bank's returns ready made: a bus each, its effect wet only *)
 let returns = [
   ("Hall", [ (Fx.Convolution "", [ (0, 0.); (7, 1.) ]) ]);
@@ -355,11 +396,8 @@ let returns = [
   ("Return", []) ]
 
 let open_fx_menu (ui : Gui.ui) st where =
-  st.fx_menu_for <- Some where;
-  let found = Clap.plugins () in
-  st.fx_plugins <- List.map fst found;
-  Gui.open_menu ui 4 (List.map Fx.name Fx.kinds @ "-" :: List.map (fun (n, _) -> n ^ " (chain)") presets
-                      @ (if found = [] then [] else "-" :: List.map (fun (_, n) -> n ^ " (CLAP)") found));
+  st.picker <- Some { pwhere = where; q = ""; f_format = ""; f_cat = ""; f_ch = ""; f_vendor = ""; psel = 0; ptop = 0 };
+  ui.field <- 80;
   ui.clicked <- false
 
 (* a chain's inserts in a strip: as many as [rows] (past them, a row that
@@ -372,8 +410,14 @@ let draw_inserts ui st x y w rows where (l : insert list) =
       if i < shown then begin
         let yy = y + 16 * i in
         let on = st.sel_fx = Some e.eid in
+        let off = e.bypass || (match where with Some tid -> (match find_track (project st) tid with Some t -> t.fx_off | None -> false)
+                                                | None -> (project st).master_fx_off) in
         Gfx.fill g x yy w 15 (if on then c_clip_head else c_bg);
-        Gfx.with_clip x yy (w - 4) 15 (fun () -> text ~c:(if e.bypass then c_dim else c_text) g (x + 4) (yy - 1) (Fx.name e.kind));
+        disc g (x + 6) (yy + 7) 3 (if off then 0x4A525C else c_solo);
+        Gfx.with_clip x yy (w - 4) 15 (fun () -> text ~c:(if off then c_dim else c_text) g (x + 13) (yy - 1) (Fx.name e.kind));
+        (* (its dot clicked: bypassed or back) *)
+        let dot = ui.clicked && Gui.hovered ui x yy 12 15 && (let px, py = ui.press in px >= x && px < x + 12 && py >= yy && py < yy + 15) in
+        if dot then edit st (fun p -> toggle_bypass p e.eid);
         (* what it takes away, a bar at the row's right (12 dB the most) *)
         (match Hashtbl.find_opt st.gr e.eid with
          | Some d when d > 0.1 && not e.bypass ->
@@ -389,7 +433,7 @@ let draw_inserts ui st x y w rows where (l : insert list) =
           Gfx.rect g x (y + 16 * k) w 15 c_auto;
           Gfx.fill g x (if k > i then y + 16 * k + 14 else y + 16 * k) w 2 c_auto
         end;
-        if here && ui.clicked then begin
+        if here && ui.clicked && not dot then begin
           if moved then (if k <> i then edit st (fun p -> move_effect p e.eid k))
           else (st.sel_fx <- (if on then None else Some e.eid); st.sends_for <- None)
         end
@@ -418,14 +462,6 @@ let value_text (q : Fx.param) v =
   if q.Fx.unit_ = "Hz" && v >= 1000. then Printf.sprintf "%.1f kHz" (v /. 1000.)
   else if q.Fx.unit_ = "" && q.Fx.hi <= 2. then Printf.sprintf "%.2f" v
   else Printf.sprintf "%.1f %s" v q.Fx.unit_
-
-let band_colours = [| 0xE8665E; 0xE8A23A; 0xD9CF45; 0x5CC27A; 0x58A9E8; 0xB57BE8 |]
-
-let disc g cx cy rad c =
-  for dy = - rad to rad do
-    let hw = int_of_float (sqrt (float (rad * rad - dy * dy))) in
-    Gfx.fill g (cx - hw) (cy + dy) (2 * hw + 1) 1 c
-  done
 
 (* a knob (an encoder): a setting on a 270-degree arc, from its centre
    when it goes both ways (a gain); dragged up or down (200 pixels its
@@ -496,10 +532,11 @@ let draw_chain_bar ?(right = 72) ui st x0 x1 y where current =
   text ~bold:true g (x0 + 10) (y + 6) (owner ^ ":");
   let start_x = x0 + 18 + Gfx.cells (owner ^ ":") * Gfx.char_w in
   (* room: up to the page's own buttons, less + and Sends *)
-  let limit = x1 - right - 40 - (if has_sends then 80 else 0) in
+  let limit = x1 - right - 40 - 100 - (if has_sends then 80 else 0) in
   let label ie = let nm = Fx.name ie.kind in if String.length nm > 12 then String.sub nm 0 11 ^ "." else nm in
   let items = Array.of_list chain in
-  let width i = Gfx.cells (label items.(i)) * Gfx.char_w + 12 + 16 in
+  let width i = Gfx.cells (label items.(i)) * Gfx.char_w + 12 + 16 + 14 in
+  let off = chain_off p where in
   let n = Array.length items in
   (* the tabs shown: from [first], so that the one shown on the page is among them *)
   let cur_i = match current with Some e -> (let r = ref 0 in Array.iteri (fun i ie -> if ie.eid = e then r := i) items; !r) | None -> 0 in
@@ -513,18 +550,30 @@ let draw_chain_bar ?(right = 72) ui st x0 x1 y where current =
     if !last = i - 1 && !cx + width i <= limit then begin
       let ie = items.(i) in
       let nm = label ie in
-      let bw = Gfx.cells nm * Gfx.char_w + 12 in
+      let bw = Gfx.cells nm * Gfx.char_w + 12 + 14 in
       if i > !first then text ~c:c_dim g (!cx - 12) (y + 6) ">";
-      if button ~on:(current = Some ie.eid) ui !cx (y + 4) bw 20 nm && current <> Some ie.eid then
-        (st.sel_fx <- Some ie.eid; st.fx_page <- 0; st.sends_for <- None);
+      (* its dot: on (green) or bypassed (grey), a click on it switches; the
+         rest of the tab shows it *)
+      let on_dot = Gui.hovered ui !cx (y + 4) 16 20 in
+      let hov = Gui.hovered ui !cx (y + 4) bw 20 in
+      let chosen = current = Some ie.eid in
+      Gfx.fill g !cx (y + 4) bw 20 (if chosen then c_clip_head else if hov then c_panel_hi else c_panel);
+      Gfx.rect g !cx (y + 4) bw 20 c_line;
+      disc g (!cx + 9) (y + 14) 4 (if ie.bypass || off then 0x4A525C else c_solo);
+      text ~bold:chosen ~c:(if ie.bypass || off then c_dim else c_text) g (!cx + 18) (y + 6) nm;
+      if on_dot && clicked_in ui !cx (y + 4) 16 20 then edit st (fun p -> toggle_bypass p ie.eid)
+      else if hov && clicked_in ui !cx (y + 4) bw 20 && not chosen then (st.sel_fx <- Some ie.eid; st.fx_page <- 0; st.sends_for <- None);
       cx := !cx + bw + 16;
       last := i
     end
   done;
   if !last < n - 1 then (text ~c:c_dim g (!cx - 6) (y + 6) (Printf.sprintf "+%d" (n - 1 - !last)); cx := !cx + 24);
   if button ui !cx (y + 4) 24 20 "+" then open_fx_menu ui st where;
+  (* A/B: the whole chain bypassed (Shift+B), each insert keeping its own *)
+  if chain <> [] && button ~on:off ~on_colour:c_mute ui (!cx + 34) (y + 4) 88 20 (if off then "B: all off" else "A/B") then
+    edit st (fun p -> toggle_chain p where);
   if has_sends then
-    if button ~on:(current = None) ui (!cx + 40) (y + 4) 64 20 "Sends" && current <> None then
+    if button ~on:(current = None) ui (!cx + 134) (y + 4) 64 20 "Sends" && current <> None then
       (st.sends_for <- where; st.sel_fx <- None)
 
 (* a channel's page with no insert shown: its chain, its send knobs (a
@@ -570,6 +619,144 @@ let draw_sends_panel ui st x0 x1 =
             end)
           returns
       end
+
+let lower = String.lowercase_ascii
+let contains hay needle =
+  let n = String.length needle and m = String.length hay in
+  n = 0 || (let rec go i = i + n <= m && (String.sub hay i n = needle || go (i + 1)) in go 0)
+
+(* ---- impulse responses: the made spaces, those that come with Euterpe
+   (its package's irs/, CREDITS.txt naming each: file|name|kind|author|
+   licence), the user's (/home/user/.euterpe/irs) ---- *)
+let ir_bundled_dirs = [ "/usr/local/pkg/euterpe/irs" ]
+let ir_user_dir = "/home/user/.euterpe/irs"
+
+(* an IR file's length in seconds, from its header (WAV or FLAC) *)
+let ir_length path =
+  try
+    In_channel.with_open_bin path (fun ic ->
+        let head = really_input_string ic (min 65536 (in_channel_length ic)) in
+        let b i = Char.code head.[i] in
+        if String.length head > 26 && String.sub head 0 4 = "fLaC" then begin
+          let rate = (b 18 lsl 12) lor (b 19 lsl 4) lor (b 20 lsr 4) in
+          let total = ((b 21 land 0xF) lsl 32) lor (b 22 lsl 24) lor (b 23 lsl 16) lor (b 24 lsl 8) lor b 25 in
+          if rate > 0 then float total /. float rate else 0.
+        end else
+          let size = in_channel_length ic in
+          let read o n = if o >= String.length head then "" else String.sub head o (min n (String.length head - o)) in
+          match Wav.parse ~read ~size with
+          | Ok i when i.Wav.rate > 0 -> float i.Wav.frames /. float i.Wav.rate
+          | _ -> 0.)
+  with _ -> 0.
+
+let is_ir_file f = let l = String.lowercase_ascii f in Filename.check_suffix l ".wav" || Filename.check_suffix l ".flac"
+
+let ir_library () =
+  let made = Array.to_list (Array.mapi (fun i n ->
+      { ipath = ""; imade = i; iname = n; ikind = "Made"; isource = "Euterpe (made, any size)"; ilen = 0. }) Conv.spaces) in
+  let bundled = List.concat_map (fun d ->
+      let credits = try In_channel.with_open_text (Filename.concat d "CREDITS.txt") In_channel.input_all
+                        |> String.split_on_char '\n'
+                        |> List.filter_map (fun l -> match String.split_on_char '|' l with
+                            | f :: name :: kind :: author :: lic :: _ when String.length f > 0 && f.[0] <> '#' ->
+                              Some (String.trim f, (String.trim name, String.trim kind, String.trim lic ^ " - " ^ String.trim author))
+                            | _ -> None)
+        with Sys_error _ -> [] in
+      try Array.to_list (Sys.readdir d) |> List.sort compare |> List.filter is_ir_file |> List.map (fun f ->
+          let path = Filename.concat d f in
+          let name, kind, src = match List.assoc_opt f credits with
+            | Some c -> c | None -> (Filename.remove_extension f, "", "Euterpe") in
+          { ipath = path; imade = -1; iname = name; ikind = kind; isource = src; ilen = ir_length path })
+      with Sys_error _ -> []) ir_bundled_dirs in
+  let yours = try Array.to_list (Sys.readdir ir_user_dir) |> List.sort compare |> List.filter is_ir_file |> List.map (fun f ->
+      let path = Filename.concat ir_user_dir f in
+      { ipath = path; imade = -1; iname = Filename.remove_extension f; ikind = "Yours"; isource = path; ilen = ir_length path })
+    with Sys_error _ -> [] in
+  made @ bundled @ yours
+
+let open_ir_picker (ui : Gui.ui) st eid =
+  st.ir_pick <- Some { ieid = eid; iq = ""; isel = 0; itop = 0; ilist = ir_library () };
+  ui.field <- 81;
+  ui.clicked <- false
+
+(* what a convolution's response is now, said *)
+let ir_now st eid =
+  match find_effect (project st) eid with
+  | Some (_, { kind = Fx.Convolution ""; values; _ }) ->
+    Conv.spaces.(max 0 (min (Array.length Conv.spaces - 1) (int_of_float (Float.round values.(0))))) ^ " (made)"
+  | Some (_, { kind = Fx.Convolution f; _ }) ->
+    (match List.find_opt (fun e -> e.ipath = f) (ir_library ()) with
+     | Some e -> e.iname | None -> Filename.remove_extension (Filename.basename f))
+  | _ -> ""
+
+let draw_ir_picker ui st =
+  match st.ir_pick with
+  | None -> ()
+  | Some pk ->
+    let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
+    let bw = min (w - 40) 860 and bh = min (h - 40) 560 in
+    let x = (w - bw) / 2 and y = (h - bh) / 2 in
+    Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
+    Gfx.fill g x y bw bh c_panel_hi;
+    Gfx.rect g x y bw bh c_text;
+    text ~bold:true g (x + 14) (y + 10) "A space for the convolution reverb";
+    ui.field <- 81;
+    text ~c:c_dim g (x + 14) (y + 39) "Search";
+    let q = Gui.text_field ui 81 (x + 100) (y + 36) (bw - 114) pk.iq in
+    if q <> pk.iq then (pk.iq <- q; pk.isel <- 0; pk.itop <- 0);
+    let ql = lower (String.trim pk.iq) in
+    let shown = Array.of_list (List.filter (fun e -> contains (lower (e.iname ^ " " ^ e.ikind ^ " " ^ e.isource)) ql) pk.ilist) in
+    let n = Array.length shown + 1 in                         (* (the last row: another file) *)
+    let ly = y + 68 and rowh = 22 in
+    let rows = max 1 ((bh - 68 - 70) / rowh) in
+    let cols = [| 12; 330; 450; 770 |] in
+    Array.iteri (fun i hd -> text ~c:c_dim g (x + cols.(i)) ly hd) [| "Name"; "Kind"; "From (licence)"; "Length" |];
+    let ly = ly + 20 in
+    Gfx.fill g (x + 8) ly (bw - 16) (rows * rowh) c_bg;
+    List.iter (function
+        | "\027[A" -> pk.isel <- max 0 (pk.isel - 1)
+        | "\027[B" -> pk.isel <- min (n - 1) (pk.isel + 1)
+        | _ -> ()) ui.keys;
+    if Gui.hovered ui (x + 8) ly (bw - 16) (rows * rowh) && ui.wheel <> 0 then
+      (pk.itop <- max 0 (min (n - rows) (pk.itop + ui.wheel * 3)); ui.wheel <- 0);
+    if pk.isel < pk.itop then pk.itop <- pk.isel;
+    if pk.isel >= pk.itop + rows then pk.itop <- pk.isel - rows + 1;
+    let chosen = ref None in
+    for r = 0 to rows - 1 do
+      let i = pk.itop + r in
+      if i < n then begin
+        let ry = ly + r * rowh in
+        if i = pk.isel then Gfx.fill g (x + 8) ry (bw - 16) rowh c_clip_head;
+        let cell k s c = Gfx.with_clip (x + cols.(k)) ry ((if k + 1 < Array.length cols then cols.(k + 1) else bw - 10) - cols.(k) - 8) rowh
+            (fun () -> text ~c g (x + cols.(k)) (ry + 2) s) in
+        if i < Array.length shown then begin
+          let e = shown.(i) in
+          cell 0 e.iname c_text; cell 1 e.ikind (if e.ikind = "Made" then c_auto else c_dim); cell 2 e.isource c_dim;
+          cell 3 (if e.ilen > 0. then Printf.sprintf "%.1f s" e.ilen else "") c_dim
+        end else cell 0 "Another file..." c_dim;
+        if clicked_in ui (x + 8) ry (bw - 16) rowh then begin
+          if ui.clicks >= 2 && pk.isel = i then chosen := Some i;
+          pk.isel <- i
+        end
+      end
+    done;
+    let by = y + bh - 36 in
+    text ~c:c_dim g (x + 14) (by - 22) ("Your own: WAV or FLAC files in " ^ ir_user_dir ^ " (or another file, anywhere)");
+    if (button ui (x + bw - 196) by 86 26 "Use" || List.mem "\r" ui.keys || List.mem "\n" ui.keys) then chosen := Some pk.isel;
+    if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.ir_pick <- None; ui.field <- 0)
+    else match !chosen with
+      | Some i when i < Array.length shown ->
+        let e = shown.(i) in
+        st.ir_pick <- None; ui.field <- 0;
+        edit st (fun p ->
+            if e.ipath = "" then set_param (set_kind p pk.ieid (Fx.Convolution "")) pk.ieid 0 (float e.imade)
+            else set_kind p pk.ieid (Fx.Convolution e.ipath));
+        st.status <- "The reverb's space: " ^ e.iname
+      | Some _ ->
+        st.ir_pick <- None; ui.field <- 0;
+        st.ir_for <- Some pk.ieid;
+        Gui.open_file_picker ~title:"An impulse response (WAV, FLAC)" ~dir:"/home/user" ~filter:is_ir_file 7
+      | None -> ()
 
 let draw_fx_panel ui st x0 x1 =
   (* the analyser listens to the EQ shown *)
@@ -817,12 +1004,9 @@ let draw_fx_panel ui st x0 x1 =
         (* a convolution: its response a space made, or a file's *)
         (match e.kind with
          | Fx.Convolution f ->
-           if button ui (x1 - 420) (y + 4) 150 20 "Response file..." then begin
-             st.ir_for <- Some eid;
-             Gui.open_file_picker ~title:"An impulse response (WAV)" ~dir:"/home/user"
-               ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".wav") 7
-           end;
-           if f <> "" && button ui (x1 - 560) (y + 4) 130 20 "A space made" then edit st (fun p -> set_kind p eid (Fx.Convolution ""))
+           ignore f;
+           if button ui (x1 - 420) (y + 4) 150 20 "Space..." then open_ir_picker ui st eid;
+           text ~c:c_auto g (x0 + 10) (y + h - 26) ("Space: " ^ ir_now st eid)
          | _ -> ());
         (* a knob a setting: its name over it, its value under it; in a row,
            or for a plugin with many, rows and pages *)
@@ -1684,6 +1868,142 @@ let export_with st =
             (if !capped > 0 then Printf.sprintf " (%d short of the target: true peak kept at -1 dBTP)" !capped else ""))
   end
 
+(* ---- the effect picker ---- *)
+let builtin_cat = function
+  | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Limiter | Fx.Gate -> "Dynamics"
+  | Fx.Reverb | Fx.Convolution _ -> "Reverb" | Fx.Delay -> "Delay"
+  | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width -> "Utility" | Fx.Plugin _ -> "Other"
+
+let all_picks () =
+  List.map (fun k -> { pk = P_builtin k; pname = Fx.name k; pcat = builtin_cat k; pvendor = "Euterpe"; pformat = "Built-in"; pch = "stereo" }) Fx.kinds
+  @ List.mapi (fun i (n, chain) ->
+      { pk = P_chain i; pname = n ^ " chain"; pcat = "Chain"; pvendor = "Euterpe";
+        pformat = "Chain"; pch = String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain) }) presets
+  @ List.map (fun (e : Clap.entry) ->
+      { pk = P_plugin e.key; pname = e.name; pcat = e.category; pvendor = e.vendor;
+        pformat = (if e.lv2 then "LV2" else "CLAP");
+        pch = (match e.ins, e.outs with
+            | 2, 2 -> "stereo" | 1, 1 -> "mono" | 1, 2 -> "mono > stereo" | 0, _ -> "generator"
+            | i, o -> Printf.sprintf "%d > %d" i o) })
+    (Clap.plugins ())
+
+
+let picks_shown pk all =
+  let q = lower (String.trim pk.q) in
+  List.filter (fun p ->
+      (pk.f_format = "" || p.pformat = pk.f_format)
+      && (pk.f_cat = "" || p.pcat = pk.f_cat)
+      && (pk.f_ch = "" || (pk.f_ch = "stereo" && p.pch = "stereo") || (pk.f_ch = "mono" && String.length p.pch >= 4 && String.sub p.pch 0 4 = "mono"))
+      && (pk.f_vendor = "" || p.pvendor = pk.f_vendor)
+      && contains (lower (p.pname ^ " " ^ p.pvendor ^ " " ^ p.pcat ^ " " ^ p.pformat)) q)
+    all
+
+(* what a pick adds to the chain *)
+let add_pick st where p =
+  match p.pk with
+  | P_builtin kind ->
+    let pr, eid = add_effect (project st) where kind in
+    st.hist <- apply st.hist pr; st.sel_fx <- Some eid; st.sends_for <- None
+  | P_plugin key ->
+    let pr, eid = add_effect (project st) where (Fx.Plugin key) in
+    st.hist <- apply st.hist pr; st.sel_fx <- Some eid; st.fx_page <- 0; st.sends_for <- None
+  | P_chain i ->
+    (match List.nth_opt presets i with
+     | Some (name, chain) ->
+       let pr, last = List.fold_left (fun (pr, _) (k, set) -> let pr, e = add_effect_with pr where k set in (pr, Some e)) (project st, None) chain in
+       st.hist <- apply st.hist pr; st.sel_fx <- last; st.sends_for <- None;
+       st.status <- name ^ ": " ^ String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain)
+     | None -> ())
+
+(* chips: a row of choices, one on ("" : All) *)
+let chips ui x y label (choices : (string * string) list) cur =
+  let g = ui.Gui.g in
+  text ~c:c_dim g x (y + 3) label;
+  let cx = ref (x + 86) and pick = ref cur in
+  List.iter (fun (v, shown) ->
+      let w = Gfx.cells shown * Gfx.char_w + 16 in
+      if button ~on:(cur = v) ui !cx y w 20 shown then pick := v;
+      cx := !cx + w + 4) (("", "All") :: choices);
+  !pick
+
+let draw_picker ui st =
+  match st.picker with
+  | None -> ()
+  | Some pk ->
+    let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
+    let bw = min (w - 40) 860 and bh = min (h - 40) 640 in
+    let x = (w - bw) / 2 and y = (h - bh) / 2 in
+    Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
+    Gfx.fill g x y bw bh c_panel_hi;
+    Gfx.rect g x y bw bh c_text;
+    let p = project st in
+    let owner = match pk.pwhere with None -> "the master" | Some tid -> (match find_track p tid with Some t -> t.name | None -> "") in
+    text ~bold:true g (x + 14) (y + 10) ("Add an effect to " ^ owner);
+    let all = all_picks () in
+    (* the search: what is typed goes there *)
+    ui.field <- 80;
+    let q = Gui.text_field ui 80 (x + 100) (y + 36) (bw - 114) pk.q in
+    text ~c:c_dim g (x + 14) (y + 39) "Search";
+    if q <> pk.q then (pk.q <- q; pk.psel <- 0; pk.ptop <- 0);
+    let changed v f = if v <> f then (pk.psel <- 0; pk.ptop <- 0) in
+    let v = chips ui (x + 14) (y + 66) "Format" [ ("Built-in", "Built-in"); ("Chain", "Chains"); ("CLAP", "CLAP"); ("LV2", "LV2") ] pk.f_format in
+    changed v pk.f_format; pk.f_format <- v;
+    let v = chips ui (x + 14) (y + 92) "Kind"
+        (List.map (fun c -> (c, c)) [ "EQ"; "Dynamics"; "Reverb"; "Delay"; "Modulation"; "Distortion/Amp"; "Utility"; "Other" ]) pk.f_cat in
+    changed v pk.f_cat; pk.f_cat <- v;
+    let v = chips ui (x + 14) (y + 118) "Channels" [ ("stereo", "Stereo"); ("mono", "Mono") ] pk.f_ch in
+    changed v pk.f_ch; pk.f_ch <- v;
+    let vendors = List.sort_uniq compare (List.filter (( <> ) "") (List.map (fun p -> p.pvendor) all)) in
+    let vendors = List.filteri (fun i _ -> i < 7) vendors in
+    let v = chips ui (x + 14) (y + 144) "From" (List.map (fun v -> (v, if String.length v > 16 then String.sub v 0 15 ^ "." else v)) vendors) pk.f_vendor in
+    changed v pk.f_vendor; pk.f_vendor <- v;
+    (* the list *)
+    let shown = Array.of_list (picks_shown pk all) in
+    let n = Array.length shown in
+    let ly = y + 178 and rowh = 22 in
+    let rows = max 1 ((bh - 178 - 50) / rowh) in
+    let cols = [| 12; 330; 480; 640; 720 |] in
+    Array.iteri (fun i hd -> text ~c:c_dim g (x + cols.(i)) (ly - 2) hd) [| "Name"; "Kind"; "From"; "Format"; "Channels" |];
+    let ly = ly + 18 in
+    Gfx.fill g (x + 8) ly (bw - 16) (rows * rowh) c_bg;
+    (* the keys: Up, Down, Page Up/Down; Enter adds; Esc closes *)
+    List.iter (function
+        | "\027[A" -> pk.psel <- max 0 (pk.psel - 1)
+        | "\027[B" -> pk.psel <- min (n - 1) (pk.psel + 1)
+        | "\027[5~" -> pk.psel <- max 0 (pk.psel - rows)
+        | "\027[6~" -> pk.psel <- min (n - 1) (pk.psel + rows)
+        | _ -> ()) ui.keys;
+    if Gui.hovered ui (x + 8) ly (bw - 16) (rows * rowh) && ui.wheel <> 0 then
+      (pk.ptop <- max 0 (min (n - rows) (pk.ptop + ui.wheel * 3)); ui.wheel <- 0);
+    if pk.psel < pk.ptop then pk.ptop <- pk.psel;
+    if pk.psel >= pk.ptop + rows then pk.ptop <- pk.psel - rows + 1;
+    let add = ref None in
+    for r = 0 to rows - 1 do
+      let i = pk.ptop + r in
+      if i < n then begin
+        let it = shown.(i) and ry = ly + r * rowh in
+        if i = pk.psel then Gfx.fill g (x + 8) ry (bw - 16) rowh c_clip_head;
+        let cell k s c = Gfx.with_clip (x + cols.(k)) ry ((if k + 1 < Array.length cols then cols.(k + 1) else bw - 10) - cols.(k) - 8) rowh
+            (fun () -> text ~c g (x + cols.(k)) (ry + 2) s) in
+        cell 0 it.pname c_text; cell 1 it.pcat c_dim; cell 2 it.pvendor c_dim;
+        cell 3 it.pformat (match it.pformat with "LV2" -> 0x9FD37A | "CLAP" -> 0xC9A8F0 | "Chain" -> c_auto | _ -> c_dim);
+        cell 4 it.pch c_dim;
+        if clicked_in ui (x + 8) ry (bw - 16) rowh then begin
+          if ui.clicks >= 2 && pk.psel = i then add := Some it;
+          pk.psel <- i
+        end
+      end
+    done;
+    let by = y + bh - 36 in
+    text ~c:c_dim g (x + 14) (by + 4)
+      (Printf.sprintf "%d of %d   Up/Down, Enter adds, a double click too; Esc closes" n (List.length all));
+    if (button ui (x + bw - 196) by 86 26 "Add" || List.mem "\r" ui.keys || List.mem "\n" ui.keys) && n > 0 then
+      add := Some shown.(max 0 (min (n - 1) pk.psel));
+    if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.picker <- None; ui.field <- 0)
+    else match !add with
+      | Some it -> st.picker <- None; ui.field <- 0; add_pick st pk.pwhere it
+      | None -> ()
+
 (* a gesture one undo step: sliders, faders, knobs change the project as
    they move (no step each move); when the button comes up, a change no
    step was taken for gets one, back to how it was at the press *)
@@ -1771,6 +2091,36 @@ let open_export ?(mp3 = false) st =
    most; mono: the same both sides ---- *)
 let read_ir path rate =
   try
+    if Filename.check_suffix (String.lowercase_ascii path) ".flac" then begin
+      (* a FLAC's, decoded whole (12 s at most), its samples scaled to -1 .. 1 *)
+      let l = ref [] and r = ref [] and info = ref None in
+      let inf = In_channel.with_open_bin path (fun ic ->
+          Flac.decode ~on_info:(fun i -> info := Some i) (In_channel.input ic) (fun chans n ->
+              match !info with
+              | Some i ->
+                let k = 1. /. float (1 lsl (i.Flac.bps - 1)) in
+                let c1 = if Array.length chans > 1 then chans.(1) else chans.(0) in
+                l := Array.init n (fun f -> float chans.(0).(f) *. k) :: !l;
+                r := Array.init n (fun f -> float c1.(f) *. k) :: !r
+              | None -> ())) in
+      let cat x = Array.concat (List.rev !x) in
+      let cap = inf.Flac.rate * 12 in
+      let trim a = if Array.length a > cap then Array.sub a 0 cap else a in
+      let resample x =
+        let frames = Array.length x in
+        if inf.Flac.rate = rate then x
+        else begin
+          let nn = int_of_float (float frames *. float rate /. float inf.Flac.rate) in
+          let at q = if q < 0 || q >= frames then 0. else x.(q) in
+          Array.init nn (fun j ->
+              let t = float j *. float inf.Flac.rate /. float rate in
+              let k = int_of_float t in
+              let u = t -. float k in
+              let p0 = at (k - 1) and p1 = at k and p2 = at (k + 1) and p3 = at (k + 2) in
+              p1 +. 0.5 *. u *. (p2 -. p0 +. u *. (2. *. p0 -. 5. *. p1 +. 4. *. p2 -. p3 +. u *. (3. *. (p1 -. p2) +. p3 -. p0))))
+        end in
+      Some (resample (trim (cat l)), resample (trim (cat r)))
+    end else
     let s = In_channel.with_open_bin path In_channel.input_all in
     let read o n = if o >= String.length s then "" else String.sub s o (min n (String.length s - o)) in
     match Wav.parse ~read ~size:(String.length s) with
@@ -1926,7 +2276,7 @@ let () =
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8;
-             fx_plugins = []; fx_page = 0; ir_for = None; press_proj = p; press_seen = 0; was_down = false;
+             fx_plugins = []; picker = None; fx_page = 0; ir_for = None; ir_pick = None; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
@@ -1940,6 +2290,13 @@ let () =
   Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(960, 640) ~unsaved:(fun () -> project st != st.saved && (project st).tracks <> [])
     1360 840 st (fun ui st ->
       gesture_begin ui st;                    (* (before anything the press moves) *)
+      (* a box of ours open (the picker, export, save as): the mouse is its
+         alone; what is drawn under it does not see it *)
+      let boxed = st.picker <> None || st.ir_pick <> None || st.ex.shown || st.save_as <> None in
+      let mouse = (ui.mx, ui.my, ui.press, ui.clicked, ui.wheel) in
+      if boxed then begin
+        ui.mx <- -10000; ui.my <- -10000; ui.press <- (-1, -1); ui.clicked <- false; ui.wheel <- 0
+      end;
       List.iter (fun f -> st.status <- f) (Clap.take_failures ());
       Gfx.fill ui.g 0 0 (Gui.width ui) (Gui.height ui) c_bg;
       (match st.splash with
@@ -1967,7 +2324,7 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && st.renaming = None && st.save_as = None && not st.ex.shown then
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None then
         List.iter (function
             | " " -> toggle_play st
             | "\026" -> st.hist <- undo st.hist
@@ -1978,6 +2335,17 @@ let () =
             | "\027[3~" | "\127" | "\b" -> if st.sel = None && st.sel_clip <> None then remove_chosen st else delete_sel st
             | "n" | "N" -> normalize_clip st
             | "r" | "R" -> render_selection st
+            | "b" -> (match st.sel_fx with
+                | Some eid -> edit st (fun p -> toggle_bypass p eid);
+                  st.status <- (match find_effect (project st) eid with Some (_, e) -> Fx.name e.kind ^ (if e.bypass then ": bypassed" else ": on") | None -> "")
+                | None -> st.status <- "Show an effect first (a click on it in a strip)")
+            | "B" ->
+              let where = match st.sel_fx with
+                | Some eid -> (match find_effect (project st) eid with Some (w, _) -> Some w | None -> None)
+                | None -> (match st.sends_for with Some tid -> Some (Some tid) | None -> None) in
+              (match where with
+               | Some w -> edit st (fun p -> toggle_chain p w); st.status <- (if chain_off (project st) w then "B: the chain bypassed" else "A: the chain on")
+               | None -> st.status <- "Show a channel's page first (a click on its name)")
             | "\019" -> save st
             | "l" | "L" -> measure_loudness st
             | "m" | "M" -> add_marker_here st
@@ -2021,8 +2389,14 @@ let () =
        | None, _ -> ());
       take_reopened st;
       autosave st;
+      if boxed then begin
+        let mx, my, press, clicked, wheel = mouse in
+        ui.mx <- mx; ui.my <- my; ui.press <- press; ui.clicked <- clicked; ui.wheel <- wheel
+      end;
       draw_save_as ui st;
       draw_export_box ui st;
+      draw_picker ui st;
+      draw_ir_picker ui st;
       gesture_undo ui st;
       (match Gui.menu ui 6, st.auto_menu with
        | Some i, Some (tid, ts) ->
@@ -2041,33 +2415,6 @@ let () =
             st.status <- Printf.sprintf "FX return %s: a channel sends it some from its page (click the channel's name, Sends)" name
           | None -> ())
        | None -> ());
-      (match Gui.menu ui 4, st.fx_menu_for with
-       | Some i, Some where when i < List.length Fx.kinds ->
-         let kind = List.nth Fx.kinds i in
-         let p, eid = add_effect (project st) where kind in
-         st.hist <- apply st.hist p;
-         st.sel_fx <- Some eid;
-         st.fx_menu_for <- None
-       | Some i, Some where when i > List.length Fx.kinds + List.length presets + 1 ->
-         (* a plugin (after the chains and a line) *)
-         (match List.nth_opt st.fx_plugins (i - List.length Fx.kinds - List.length presets - 2) with
-          | Some key ->
-            let p, eid = add_effect (project st) where (Fx.Plugin key) in
-            st.hist <- apply st.hist p;
-            st.sel_fx <- Some eid; st.fx_page <- 0
-          | None -> ());
-         st.fx_menu_for <- None
-       | Some i, Some where ->
-         (* a chain ready made (after the effects and a line) *)
-         (match List.nth_opt presets (i - List.length Fx.kinds - 1) with
-          | Some (name, chain) ->
-            let p, last = List.fold_left (fun (p, _) (k, set) -> let p, e = add_effect_with p where k set in (p, Some e)) (project st, None) chain in
-            st.hist <- apply st.hist p;
-            st.sel_fx <- last;
-            st.status <- name ^ ": " ^ String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain)
-          | None -> ());
-         st.fx_menu_for <- None
-       | _ -> ());
       (match Gui.menu ui 3, st.region_menu with
        | Some i, Some rid ->
          (match List.find_opt (fun r -> r.rid = rid) (project st).regions with

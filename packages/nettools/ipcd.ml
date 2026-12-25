@@ -64,11 +64,6 @@ type mode = Full | Read_only | Windows
 
 let mode_name = function Full -> "full" | Read_only -> "read-only" | Windows -> "windows"
 
-let window_requests =
-  [ "info"; "create"; "damage"; "next_event"; "destroy"; "set_title"; "move";
-    "resizable"; "sizes"; "raw_keys"; "fullscreen"; "pointer";
-    "attach_copy"; "put"; "resize_copy" ]
-
 (* the lines of a file, without comments, split into words *)
 let lines f =
   match In_channel.with_open_bin f In_channel.input_all with
@@ -481,7 +476,7 @@ let refusal e msg =
           else match List.find_opt (fun (q : Ipc.request_doc) -> q.case = case) d.requests with
             | None -> Some "invalid: no such request"
             | Some q when e.mode = Windows ->
-              if id = "display/1" && List.mem q.name window_requests then None
+              if id = "display/1" && List.mem q.name Display.window_requests then None
               else Some (Printf.sprintf "denied: %s is exported for windows only; not %s"
                            e.service q.name)
             | Some q when q.safe -> None

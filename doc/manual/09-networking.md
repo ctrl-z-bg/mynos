@@ -484,6 +484,32 @@ lets it go anywhere MyNOS reaches.
 | `whois NAME` | who holds a domain |
 | `portscan HOST [PORTS]` | which TCP ports answer: `portscan 10.0.2.2 1-1024` |
 
+### Windows of another machine — `ssh -X`
+
+With the package `xserver` too, X11 programs of a Linux machine show their
+windows in MyNOS:
+
+```
+ssh -X alice@example.org gimp
+```
+
+Each is a window as the others, with its menus, and what is copied goes both
+ways. nettools' own page (`man nettools`) says what the other machine needs.
+
+The other way too: allow it on MyNOS, and from Linux MyNOS's own programs open
+their windows there, one each, as if they were Linux's:
+
+```
+(on MyNOS)   echo "X11Forwarding yes" >> /etc/ssh/sshd_config
+(on Linux)   ssh -X alice@mynos files
+```
+
+MyNOS's screen has no part in it: a machine without one will do. `sshd` starts
+`xbridge`, a service that programs talk to as they do to `displayd`
+(`MYNOS_DISPLAY`, as for another MyNOS's screen: 9.10), and that talks X to
+the other machine. What is copied goes both ways, and with `ssh -R` the sound
+too (`man nettools`). For the whole screen, instead, there is `vncd` (10.16).
+
 ## 9.10 Services of another machine — `ipcd`, `ipc` (package nettools)
 
 Every MyNOS service speaks a typed protocol (chapter 16). (A guide, step

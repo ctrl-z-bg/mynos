@@ -12,6 +12,7 @@ type event =
   | Resize of int * int
   | Scan of int
   | Animation_ended of int * int
+  | Moved of int * int
 
 type changes = {
   active : bool;
@@ -78,6 +79,12 @@ type _ request =
   | Workspaces : (int * int) request
   | Set_workspace : int -> unit request
   | Set_workspaces : int -> unit request
+  | Popup : (int * int * int) * (int * int) -> int request
+  | Frame_shown : int * bool -> unit request
+  | Place : int * bool -> (int * int) request
+  | Pointer_image : (int * int * int) * ((int * int) * string) -> unit request
+  | Raise : int * bool -> unit request
+  | Drag : int * bool -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -157,7 +164,17 @@ let event_codec =
         (function Resize (w, h) -> Some (w, h) | _ -> None);
       case ~name:"scan" 8 int (fun c -> Scan c) (function Scan c -> Some c | _ -> None);
       case ~name:"animation_ended" 9 (pair (field "layer" int) (field "iterations" int))
-        (fun (l, i) -> Animation_ended (l, i)) (function Animation_ended (l, i) -> Some (l, i) | _ -> None) ])
+        (fun (l, i) -> Animation_ended (l, i)) (function Animation_ended (l, i) -> Some (l, i) | _ -> None);
+      case ~name:"moved" 10 (pair (field "x" int) (field "y" int))
+        (fun (x, y) -> Moved (x, y)) (function Moved (x, y) -> Some (x, y) | _ -> None) ])
+
+let on_args = Wire.(pair window_f (field "on" bool))
+let popup_args = Wire.(pair (triple window_f (field "x" int) (field "y" int)) size_codec)
+let place_r = Wire.(pair (field "x" int) (field "y" int))
+let pointer_image_args =
+  Wire.(pair (triple window_f (field "x" int) (field "y" int)) (pair size_codec (field "pixels" string)))
+let raise_args = Wire.(pair window_f (field "focus" bool))
+let drag_args = Wire.(pair window_f (field "resize" bool))
 
 let raw_keys_args = Wire.(pair window_f (field "on" bool))
 let fullscreen_args = Wire.(pair window_f (field "on" bool))
@@ -197,7 +214,8 @@ module Protocol = struct
          mouse in the window (buttons: 1 left, 2 right, 4 middle), close, focus, the \
          wheel over it (its notches, positive towards the user: down), resize (the size \
          the user asked for: answer with resize), scan (a key's scan code, set 1: \
-         0x80 on its release, 0xE000 + the grey keys', after raw_keys); tick when none \
+         0x80 on its release, 0xE000 + the grey keys', after raw_keys), moved (where its \
+         content is on the screen, after place); tick when none \
          came within timeout_ms (0: wait forever; negative: do not wait). Waits."
         event_args event_codec;
       request 5 "destroy" "Close a window." window_f Wire.unit;
@@ -381,7 +399,41 @@ module Protocol = struct
         Wire.(field "workspace" int) Wire.unit;
       request 56 "set_workspaces"
         "How many workspaces (1 to 8); the windows on those gone moved to the last one left."
-        Wire.(field "count" int) Wire.unit ]
+        Wire.(field "count" int) Wire.unit;
+      request 57 "popup"
+        "A window for a menu, a tooltip, a list that drops down: no frame, no place in the bar, \
+         never the focus (the keys go where they went). It belongs to the window given: above \
+         it, at x, y in its pixels, from its content's corner (anywhere on the screen), moving \
+         with it, as large, gone with it; window 0: to none, at x, y on the screen. Its number: \
+         then as a window's (attach, next_event, move, resize, destroy). Over it the pointer is \
+         told as place's windows are. A press in no window of the program is told to the topmost \
+         popup as well, and what follows until the button is let go (x, y outside it): a menu \
+         closes."
+        popup_args Wire.int;
+      request 58 "window_frame"
+        "A window's frame (its title bar, its border), or none: a program that draws its own \
+         (drag)."
+        on_args Wire.unit;
+      request 59 "place"
+        "Where the window's content is on the screen; and, on, a moved event from now on each \
+         time it changes. Such a window is told of the pointer whenever it is over it, focused \
+         or not, and of all it does while a button pressed in it is held, wherever it goes."
+        on_args place_r;
+      request 60 "pointer_image"
+        "The pointer over the window's content is this picture, x, y its hot spot: width x \
+         height (64 at most, 0: none) 32-bit little-endian pixels, 0xAARRGGBB, premultiplied, \
+         row after row. With the whole screen too. pointer goes back to a shape."
+        pointer_image_args Wire.unit;
+      request 61 "raise"
+        "The window above the others and, focus, the keys to it: when the focused window is the \
+         caller's too, or none is. Else the keys stay with the program the user is in, and the \
+         window's tab in the bar is lit until it is chosen."
+        raise_args Wire.unit;
+      request 62 "drag"
+        "The user drags the window from where the pointer is (resize: its corner), as by its \
+         title or its grip: a press in a part of the window that the program draws as its title. \
+         Nothing if no button is held."
+        drag_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -446,6 +498,12 @@ module Protocol = struct
     | Workspaces -> case 54
     | Set_workspace n -> case 55; Wire.write w Wire.(field "workspace" int) n
     | Set_workspaces n -> case 56; Wire.write w Wire.(field "count" int) n
+    | Popup (a, b) -> case 57; Wire.write w popup_args (a, b)
+    | Frame_shown (i, b) -> case 58; Wire.write w on_args (i, b)
+    | Place (i, b) -> case 59; Wire.write w on_args (i, b)
+    | Pointer_image (a, b) -> case 60; Wire.write w pointer_image_args (a, b)
+    | Raise (i, b) -> case 61; Wire.write w raise_args (i, b)
+    | Drag (i, b) -> case 62; Wire.write w drag_args (i, b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -508,6 +566,12 @@ module Protocol = struct
     | 54 -> Request Workspaces
     | 55 -> Request (Set_workspace (Wire.read r Wire.(field "workspace" int)))
     | 56 -> Request (Set_workspaces (Wire.read r Wire.(field "count" int)))
+    | 57 -> let a, b = Wire.read r popup_args in Request (Popup (a, b))
+    | 58 -> let i, b = Wire.read r on_args in Request (Frame_shown (i, b))
+    | 59 -> let i, b = Wire.read r on_args in Request (Place (i, b))
+    | 60 -> let a, b = Wire.read r pointer_image_args in Request (Pointer_image (a, b))
+    | 61 -> let i, b = Wire.read r raise_args in Request (Raise (i, b))
+    | 62 -> let i, b = Wire.read r drag_args in Request (Drag (i, b))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -568,9 +632,20 @@ module Protocol = struct
     | Workspaces -> workspaces_r
     | Set_workspace _ -> Wire.unit
     | Set_workspaces _ -> Wire.unit
+    | Popup _ -> Wire.int
+    | Frame_shown _ -> Wire.unit
+    | Place _ -> place_r
+    | Pointer_image _ -> Wire.unit
+    | Raise _ -> Wire.unit
+    | Drag _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
+
+let window_requests =
+  [ "info"; "create"; "damage"; "next_event"; "destroy"; "set_title"; "move";
+    "resizable"; "sizes"; "raw_keys"; "fullscreen"; "pointer";
+    "attach_copy"; "put"; "resize_copy" ]
 
 type t = I.client
 
@@ -606,9 +681,7 @@ let set_shadow id s = Mutex.protect shadows_lock (fun () ->
     match s with Some g -> Hashtbl.replace shadows id g | None -> Hashtbl.remove shadows id)
 let remote d = I.service d <> "display"
 
-let window ?display ?(title = "") w h =
-  let d = match display with Some d -> d | None -> connect () in
-  let id = call d (Create (title, w, h)) in
+let attached d id w h =
   let pixels = Gfx.create w h in
   if remote d then begin
     call d (Attach_copy id);
@@ -625,6 +698,22 @@ let window ?display ?(title = "") w h =
          Mynos.recv ch) in
   I.read_reply answer (Attach id);
   { display = d; id; pixels }
+
+let window ?display ?(title = "") w h =
+  let d = match display with Some d -> d | None -> connect () in
+  attached d (call d (Create (title, w, h))) w h
+
+let popup win ~x ~y w h = attached win.display (call win.display (Popup ((win.id, x, y), (w, h)))) w h
+let set_frame win on = call win.display (Frame_shown (win.id, on))
+let place win = call win.display (Place (win.id, true))
+let raise_window ?(focus = true) win = call win.display (Raise (win.id, focus))
+let drag ?(resize = false) win = call win.display (Drag (win.id, resize))
+
+let set_pointer_image win ~hot:(x, y) w h argb =
+  if Array.length argb <> w * h then invalid_arg "Display.set_pointer_image: w x h pixels";
+  let b = Bytes.create (w * h * 4) in
+  Array.iteri (fun i v -> Bytes.set_int32_le b (4 * i) v) argb;
+  call win.display (Pointer_image ((win.id, x, y), ((w, h), Bytes.unsafe_to_string b)))
 
 (* how a picture displayd shares is received (recv ch width pitch height):
    Display_buffers sets it, a primitive of the runtime newer than 2.0's;

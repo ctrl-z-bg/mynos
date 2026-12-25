@@ -5353,6 +5353,29 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   screen a layer enlarged by the display. Checked once more at that commit
   (x86-64), then installed by pkg from the live repository in a VM. 2.0
   keeps its ScummVM.
+- **2026-12-25** — nettools 1.15 (`ssh -X`) and xserver 26.1.0-1, new, published
+  for MyNOS 2.1 (mynos-packages 9712f1f; xserver from 2.0.1+1663 on: displayd's
+  popups and frames). Installed from the repository and `ssh -X` tried on
+  x86-64, from a copy of it on i386; xeyes alone on AArch64 (mynos-1vvg.3).
+- **2026-12-25** — Ariadne 0.18 published for MyNOS 2.1 (mynos-packages
+  ca454e2, from next 355b4846): the fonts' reads checked (the 0.17 crash at
+  start on two Intel laptops, mynos-n487), restyles by what a change reaches
+  (mynos-x90v), videos in layers of their own (mynos-b9xa.9), a closed page's
+  documents and caches let go (mynos-mmew). Installed from a test copy on
+  x86-64, i386 and AArch64, then from the live repository on x86-64 and i386.
+  The bytecode names this tree's primitives (PRIMITIVES=tree): an i386 2.1
+  system built before 2026-12-24 does not start it.
+- **2026-12-25** — nettools 1.16 published for MyNOS 2.1 (mynos-packages
+  a083258, from next 40833b6d): `ssh -X` to MyNOS, its programs' windows on the
+  other machine's X screen (sshd's X11 forwarding, `xbridge`; mynos-1vvg.9).
+  Installed from the live repository and tried with OpenSSH on x86-64.
+- **2026-12-25** — nettools 1.17 published for MyNOS 2.1 (mynos-packages
+  7903cc6, from next 3e4df011): `ssh -X` to MyNOS with the clipboard, the sound
+  (`ssh -R` of the other side's PulseAudio socket) and dead keys; ssh at 20 MB/s
+  where the runtime has the cipher in C (mynos-1vvg.10). Two faults of 1.16's
+  fixed: colours mixed by programs drawing at once, a session begun right after
+  another refused. Packages that use the clipboard or the sound follow the
+  screen once rebuilt.
 - **2026-12-24** — the fence of a confined program holds the services too
   (mynos-belk, `doc/decisions/fence-services.md`, the owner's three choices):
   the profile names them, the kernel refuses the ports of the others, a

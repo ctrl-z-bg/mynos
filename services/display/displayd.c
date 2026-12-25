@@ -504,7 +504,7 @@ static int pifb16, pifb_stride;
 /* ---- the font (PSF 1, with a Unicode table) ---- */
 
 static unsigned char glyphs[2][512 * 16];
-static unsigned short glyph_of[65536];   /* 0xFFFF: none */
+static unsigned short glyph_of[2][65536];  /* 0xFFFF: none; each font its own order */
 static int font_ok = 0;
 
 static void load_font(int which, const char * path)
@@ -519,7 +519,7 @@ static void load_font(int which, const char * path)
   height = data[3];
   if (height != 16 || n < 4 + nglyphs * 16) return;
   memcpy(glyphs[which], data + 4, nglyphs * 16);
-  if (which == 0 && (data[2] & 2)) {
+  if (data[2] & 2) {
     i = 4 + nglyphs * 16;
     for (g = 0; g < nglyphs && i + 1 < n; g++) {
       for (;;) {
@@ -530,7 +530,7 @@ static void load_font(int which, const char * path)
 	  while (i + 1 < n && (data[i] | (data[i + 1] << 8)) != 0xFFFF) i += 2;
 	  continue;
 	}
-	if (glyph_of[u] == 0xFFFF) glyph_of[u] = g;
+	if (glyph_of[which][u] == 0xFFFF) glyph_of[which][u] = g;
       }
     }
   }
@@ -597,11 +597,12 @@ static void fill(int x0, int y0, int x1, int y1, unsigned int c)
   }
 }
 
-static int glyph_index(unsigned int u)
+static int glyph_index(unsigned int u, int bold)
 {
-  if (u < 65536 && glyph_of[u] != 0xFFFF) return glyph_of[u];
-  if (glyph_of[0xFFFD] != 0xFFFF) return glyph_of[0xFFFD];
-  return glyph_of['?'] != 0xFFFF ? glyph_of['?'] : '?';
+  const unsigned short * of = glyph_of[bold];
+  if (u < 65536 && of[u] != 0xFFFF) return of[u];
+  if (of[0xFFFD] != 0xFFFF) return of[0xFFFD];
+  return of['?'] != 0xFFFF ? of['?'] : '?';
 }
 
 static void draw_glyph(int x, int y, int g, unsigned int c, int bold)
@@ -633,7 +634,7 @@ static int text(int x, int y, const char * s, int max, unsigned int c, int bold)
       u &= 0x3F >> more;
       while (more-- && (*p & 0xC0) == 0x80) u = (u << 6) | (*p++ & 0x3F);
     }
-    draw_glyph(x + 8 * cells, y, glyph_index(u), c, bold);
+    draw_glyph(x + 8 * cells, y, glyph_index(u, bold != 0), c, bold);
     cells++;
   }
   return cells;
@@ -641,12 +642,12 @@ static int text(int x, int y, const char * s, int max, unsigned int c, int bold)
 
 /* ---- windows, events ---- */
 
-enum { EV_KEY, EV_MOUSE, EV_CLOSE, EV_TICK, EV_FOCUS, EV_WHEEL, EV_KEY_UP, EV_RESIZE, EV_SCAN, EV_ANIM_END };
+enum { EV_KEY, EV_MOUSE, EV_CLOSE, EV_TICK, EV_FOCUS, EV_WHEEL, EV_KEY_UP, EV_RESIZE, EV_SCAN, EV_ANIM_END, EV_MOVED };
 
 struct event {
   int kind;
   char text[32];                       /* EV_KEY, EV_KEY_UP */
-  int x, y, buttons;                   /* EV_MOUSE, EV_RESIZE's size; x: EV_FOCUS's bool,
+  int x, y, buttons;                   /* EV_MOUSE, EV_RESIZE's size, EV_MOVED's place; x: EV_FOCUS's bool,
                                           EV_SCAN's scan code */
 };
 
@@ -727,7 +728,26 @@ struct window {
   int how_was;
   unsigned int show_seq;
   long show_until;
+  /* (mynos-1vvg.2) bare: no frame (a program that draws its own title);
+     popup: a menu's or a tooltip's window, bare, above its parent (a slot,
+     -1: none), at rel_x, rel_y in the parent's pixels (none: the
+     screen's), never focused, not in the bar; follow: its program is told
+     where it is (told_x, told_y: the last said), and gets the pointer over
+     it without the focus; pimg: the pointer's picture over it; asks: its
+     program asked for the focus and may not take it */
+  int bare, popup, parent, rel_x, rel_y;
+  int follow, told_x, told_y;
+  struct pimage * pimg;
+  int asks;
 };
+
+/* a pointer's picture: 32 bits a pixel, premultiplied alpha; its hot
+   spot; a number of its own (the hardware cursors' image is changed when
+   it differs) */
+#define PMAX 64
+struct pimage { int w, h, hx, hy, serial; unsigned int px[]; };
+
+#define TT(w) ((w)->bare ? 0 : TITLE)  /* its title bar's height */
 
 #define ZK(w) ((w)->zoom > 1 ? (w)->zoom : 1)
 #define SW(w) ((w)->w * ZK(w))         /* its content's size on the screen */
@@ -927,7 +947,8 @@ static const struct menu_item menu[] = {
 
 /* the pointer's shapes, which a window asks for over itself (the request
    pointer): an arrow, a hand (links), a text I-beam, none. Each is PW x PH, its
-   hot spot (where the pointer is) at column PHX of row 0 */
+   hot spot (where the pointer is) at column PHX of row 0. A window may give a
+   picture of its own too (pointer_image) */
 static const char * pointer_shapes[][18] = {
   { "    X           ", "    XX          ", "    X.X         ", "    X..X        ",
     "    X...X       ", "    X....X      ", "    X.....X     ", "    X......X    ",
@@ -965,9 +986,13 @@ static const char * pointer_shapes[][18] = {
 #define PHX 4
 /* what the pointer covers, as composed under it: for the viewers that
    draw the pointer themselves (own_pointer: a VNC client's cursor) */
-static unsigned int under[PH][PW];
-/* the shape drawn last (pointer_shapes), for those viewers' frames */
-static int drawn_shape;
+static unsigned int under[PMAX][PMAX];
+/* where it was drawn, for those viewers' frames: its pixels there (drawn_w
+   0: a hardware cursor, not in the picture) */
+static unsigned char drawn_at[PMAX][PMAX];
+static int drawn_x, drawn_y, drawn_w, drawn_h;
+/* the rectangle that may hold it on the screen, to compose when it moves */
+static int prect[4];
 
 /* the top bar's tabs: the shown windows, in the order they were made */
 #define DESKS_X 96
@@ -1063,7 +1088,7 @@ static int tabs(int * slots, int * more, int * next)
   if (room > TABS) room = TABS;
   if (room < 2) room = 2;
   for (i = 0; i < nwin; i++)
-    if (win[i].used && win[i].shown) {
+    if (win[i].used && win[i].shown && !win[i].popup) {
       for (j = n; j > 0 && win[all[j - 1]].id > win[i].id; j--) all[j] = all[j - 1];
       all[j] = i;
       n++;
@@ -1335,7 +1360,7 @@ static void draw_desktop(void)
     for (k = 0; k < n; k++) {
       struct window * t = &win[slots[k]];
       tab_rect(k, more ? n + 1 : n, &x0, &x1);
-      fill(x0, 3, x1 - 4, TOP - 4, slots[k] == focus ? C_TITLE_ON : 0x26313B);
+      fill(x0, 3, x1 - 4, TOP - 4, slots[k] == focus ? C_TITLE_ON : t->asks ? 0x8A5A1C : 0x26313B);
       text(x0 + 6, 4, t->title, (x1 - x0 - 14) / 8, slots[k] == focus ? 0xFFFFFF : 0xB8C2CC,
 	   slots[k] == focus);
     }
@@ -1655,7 +1680,7 @@ static void video_sync(void);
 static int lift_busy, lift_again;
 static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole)
 {
-  int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1, ex = w->x - 1, ey = w->y - TITLE - 1;
+  int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1, ex = w->x - 1, ey = w->y - TT(w) - 1;
   long long st0 = stats_us();
   /* (two buffers: a window lifted onto an Intel plane, or an element of
      the Pis' whose content displayd composes into it (attach and damage:
@@ -1727,6 +1752,7 @@ static unsigned int eb_signature(const struct window * w)
   h = (h ^ (unsigned)SW(w)) * 16777619u;
   h = (h ^ (unsigned)SH(w)) * 16777619u;
   h = (h ^ (unsigned)w->resizable) * 16777619u;
+  h = (h ^ (unsigned)w->bare) * 16777619u;
   for (t = w->title; *t; t++) h = (h ^ (unsigned char)*t) * 16777619u;
   return h | 1;
 }
@@ -1735,7 +1761,7 @@ static unsigned int eb_signature(const struct window * w)
    changed: 0, or -1 (no DMA memory) */
 static int eb_ready(struct window * w)
 {
-  int ew = SW(w) + 6, eh = SH(w) + TITLE + 6, es = (ew + 15) & ~15;
+  int ew = SW(w) + 6, eh = SH(w) + TT(w) + 6, es = (ew + 15) & ~15;
   unsigned int sig = eb_signature(w);
   if (!w->eb || w->eb_w != ew || w->eb_h != eh) {
     int pages = (es * eh * 4 + 4095) / 4096;
@@ -1746,7 +1772,7 @@ static int eb_ready(struct window * w)
   }
   if (sig != w->eb_sig) {
     w->eb_sig = sig;                     /* (said before: eb_draw may come back here) */
-    eb_draw(w, w->x - 1, w->y - TITLE - 1, w->x - 1 + ew, w->y - TITLE - 1 + eh, 1);
+    eb_draw(w, w->x - 1, w->y - TT(w) - 1, w->x - 1 + ew, w->y - TT(w) - 1 + eh, 1);
   }
   return 0;
 }
@@ -1802,7 +1828,7 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
     if (!full) {
       if (eb_ready(w) < 0) return -2;
       ws[n].phys = w->eb_phys; ws[n].pitch = w->eb_s * 4;
-      ws[n].w = w->eb_w; ws[n].h = w->eb_h; ws[n].x = w->x - 1; ws[n].y = w->y - TITLE - 1;
+      ws[n].w = w->eb_w; ws[n].h = w->eb_h; ws[n].x = w->x - 1; ws[n].y = w->y - TT(w) - 1;
       ws[n].alpha = w->op;
       (*planes)++;
       if (content && ZK(w) == 1 && !(closing >= 0 && w == &win[closing])) {
@@ -2029,10 +2055,11 @@ static void lift_sync(void)
     if (!w->used || !w->shown) continue;
     if (closing >= 0 && w == &win[closing]) break;
     if (vl_lift_opaque() && w->op < 255) break;   /* (planes without alpha: no fade there) */
+    if (vl_lift_opaque() && w->bare) break;       /* (nor the room of a frame that is not drawn) */
     if (f) {                             /* (its frame and shadow, 16 pixels round, against f's) */
       int fx1 = f->x + f->w * ZK(f) + 16, fy1 = f->y + f->h * ZK(f) + 16;
       int wx1 = w->x + SW(w) + 16, wy1 = w->y + SH(w) + 16;
-      if (w->x - 17 < fx1 && f->x - 17 < wx1 && w->y - TITLE - 17 < fy1 && f->y - TITLE - 17 < wy1) break;
+      if (w->x - 17 < fx1 && f->x - 17 < wx1 && w->y - TT(w) - 17 < fy1 && f->y - TT(f) - 17 < wy1) break;
     }
     if (eb_ready(w) < 0) break;
     cand[n++] = w;
@@ -2056,7 +2083,7 @@ static void lift_sync(void)
   for (k = 0; k < n; k++) {
     struct window * w = cand[k];
     if (!w->lifted) {
-      eb_draw(w, w->x - 1, w->y - TITLE - 1, w->x - 1 + w->eb_w, w->y - TITLE - 1 + w->eb_h, 1);
+      eb_draw(w, w->x - 1, w->y - TT(w) - 1, w->x - 1 + w->eb_w, w->y - TT(w) - 1 + w->eb_h, 1);
       drawn[w - win] = 1;
     }
   }
@@ -2066,8 +2093,8 @@ static void lift_sync(void)
       struct window * w = cand[n - 1 - k];
       memset(&all[k], 0, sizeof all[k]);
       all[k].phys = w->eb_phys; all[k].pitch = w->eb_s * 4; all[k].w = w->eb_w; all[k].h = w->eb_h;
-      all[k].x = w->x - 1; all[k].y = w->y - TITLE - 1; all[k].alpha = w->op; all[k].video = -1;
-      if (vl_lift_opaque()) { all[k].w = SW(w) + 2; all[k].h = SH(w) + TITLE + 2; }
+      all[k].x = w->x - 1; all[k].y = w->y - TT(w) - 1; all[k].alpha = w->op; all[k].video = -1;
+      if (vl_lift_opaque()) { all[k].w = SW(w) + 2; all[k].h = SH(w) + TT(w) + 2; }
     }
     for (k = 0; k < parts; k++) all[n + k] = ws[k];
     took = vl_lift(n + parts ? all : NULL, n + parts);
@@ -2086,7 +2113,7 @@ static void lift_sync(void)
       w->lifted = now;
       /* (lifted: its buffer drawn whole, it may be old; the screen
          composed without it, or, set down, with it) */
-      if (now && !drawn[i]) eb_draw(w, w->x - 1, w->y - TITLE - 1, w->x - 1 + w->eb_w, w->y - TITLE - 1 + w->eb_h, 1);
+      if (now && !drawn[i]) eb_draw(w, w->x - 1, w->y - TT(w) - 1, w->x - 1 + w->eb_w, w->y - TT(w) - 1 + w->eb_h, 1);
       if (w->shown) compose_window(w);
     } else w->lifted = now;
     if (w->used && w->clifted != cnow) {
@@ -2109,7 +2136,7 @@ static void lifted_fill(unsigned int * rect, int x, int y, int fw, int fh)
   int i, row, col, x0, y0, x1, y1;
   for (i = 0; i < norder; i++) {
     struct window * w = &win[order[i]];
-    int ex = w->x - 1, ey = w->y - TITLE - 1, x0, y0, x1, y1;
+    int ex = w->x - 1, ey = w->y - TT(w) - 1, x0, y0, x1, y1;
     if (!w->used || !w->shown || !w->lifted || !w->eb) continue;
     x0 = ex > x ? ex : x; y0 = ey > y ? ey : y;
     x1 = ex + w->eb_w < x + fw ? ex + w->eb_w : x + fw;
@@ -2365,7 +2392,7 @@ static void windows_fill(unsigned int * rect, int x, int y, int fw, int fh)
   for (row = 0; row < fh; row++) memcpy(t + (size_t)row * fw, dbuf + (size_t)(y + row) * dbuf_s + x, (size_t)fw * 4);
   for (i = 0; i < norder; i++) {
     struct window * w = &win[order[i]];
-    int ex = w->x - 1, ey = w->y - TITLE - 1, x0, y0, x1, y1;
+    int ex = w->x - 1, ey = w->y - TT(w) - 1, x0, y0, x1, y1;
     unsigned int * saved = NULL;
     if (!w->used || !w->shown || !w->eb || w->op <= 0) continue;
     if (w->op < 255 && (saved = malloc((size_t)fw * fh * 4))) memcpy(saved, t, (size_t)fw * fh * 4);
@@ -2781,7 +2808,7 @@ static int zoom_box_x(struct window * w) { return w->x + SW(w) - 24 - ZB_W; }
    content opaque: Ivy Bridge's sprite), as draw_window draws it */
 static void draw_shadow(struct window * w)
 {
-  int fx0 = w->x - 1, fy0 = w->y - TITLE - 1, fx1 = w->x + SW(w) + 1, fy1 = w->y + SH(w) + 1;
+  int fx0 = w->x - 1, fy0 = w->y - TT(w) - 1, fx1 = w->x + SW(w) + 1, fy1 = w->y + SH(w) + 1;
   fill(fx0 + 4, fy1, fx1 + 4, fy1 + 4, 0x05080B);
   fill(fx1, fy0 + 4, fx1 + 4, fy1, 0x05080B);
 }
@@ -2789,31 +2816,32 @@ static void draw_shadow(struct window * w)
 static void draw_window(struct window * w, int focused)
 {
   int k = ZK(w), sw = SW(w), sh = SH(w);
-  int fx0 = w->x - 1, fy0 = w->y - TITLE - 1, fx1 = w->x + sw + 1, fy1 = w->y + sh + 1;
+  int fx0 = w->x - 1, fy0 = w->y - TT(w) - 1, fx1 = w->x + sw + 1, fy1 = w->y + sh + 1;
   int y, ix0, ix1;
   if (fx1 <= cx0 || fx0 >= cx1 || fy1 <= cy0 || fy0 >= cy1) return;
+  if (w->bare) goto content;
   /* a shadow, the border, the title bar, the zoom's button, the close box */
   fill(fx0 + 4, fy1, fx1 + 4, fy1 + 4, 0x05080B);
   fill(fx1, fy0 + 4, fx1 + 4, fy1, 0x05080B);
   fill(fx0, fy0, fx1, fy1, C_BORDER);
-  fill(w->x, w->y - TITLE, w->x + sw, w->y, focused ? C_TITLE_ON : C_TITLE_OFF);
-  text(w->x + 8, w->y - TITLE + 3, w->title, (sw - 40 - ZB_W) / 8, 0xFFFFFF, focused);
+  fill(w->x, w->y - TT(w), w->x + sw, w->y, focused ? C_TITLE_ON : C_TITLE_OFF);
+  text(w->x + 8, w->y - TT(w) + 3, w->title, (sw - 40 - ZB_W) / 8, 0xFFFFFF, focused);
   if (sw >= 80) {
     char z[3] = { (char)('0' + k), 'x', 0 };
     int bx = zoom_box_x(w);
-    fill(bx, w->y - TITLE + 4, bx + ZB_W, w->y - 4, k > 1 ? C_ACCENT : focused ? 0x5A6B7C : 0x4A5560);
-    text(bx + 3, w->y - TITLE + 3, z, 2, 0xFFFFFF, k > 1);
+    fill(bx, w->y - TT(w) + 4, bx + ZB_W, w->y - 4, k > 1 ? C_ACCENT : focused ? 0x5A6B7C : 0x4A5560);
+    text(bx + 3, w->y - TT(w) + 3, z, 2, 0xFFFFFF, k > 1);
   }
-  fill(w->x + sw - 20, w->y - TITLE + 4, w->x + sw - 6, w->y - 4,
+  fill(w->x + sw - 20, w->y - TT(w) + 4, w->x + sw - 6, w->y - 4,
        closing >= 0 && w == &win[closing] ? 0x9A2A26 : focused ? 0xD9534F : 0x7A8590);
   {                                    /* × */
-    int i, bx = w->x + sw - 17, by = w->y - TITLE + 7;
+    int i, bx = w->x + sw - 17, by = w->y - TT(w) + 7;
     for (i = 0; i < 8; i++) {
       fill(bx + i, by + i, bx + i + 2, by + i + 1, 0xFFFFFF);
       fill(bx + 7 - i, by + i, bx + 9 - i, by + i + 1, 0xFFFFFF);
     }
   }
-  /* the content: each pixel k x k (the nearest one) */
+content:                                 /* each pixel k x k (the nearest one) */
   ix0 = w->x > cx0 ? w->x : cx0;
   ix1 = w->x + sw < cx1 ? w->x + sw : cx1;
   if (ix1 <= ix0) return;
@@ -2837,7 +2865,7 @@ static void draw_window(struct window * w, int focused)
   }
   video_holes(w, w->x, w->y, k);
   layers_draw(w, w->x, w->y, k, tgt && tgt == w->eb ? 1 : 0);   /* (an element's own not in its frame's) */
-  if (w->resizable) {                  /* the grip: three short diagonals */
+  if (w->resizable && !w->bare) {      /* the grip: three short diagonals */
     int i, gx = w->x + sw, gy = w->y + sh;
     for (i = 0; i < GRIP - 2; i++) {
       fill(gx - 2 - i, gy - GRIP + 1 + i, gx - 1 - i, gy - GRIP + 2 + i, 0x7F8C98);
@@ -3104,16 +3132,16 @@ static void anim_set(struct window * w, struct dlayer * l, int flags, int x, int
 {
   if (!l) {
     int ox = w->x, oy = w->y, ow = SW(w), oh = SH(w);
-    if (flags & 1) { w->x = x; w->y = y < TOP + TITLE ? TOP + TITLE : y; }
+    if (flags & 1) { w->x = x; w->y = y < TOP + TT(w) ? TOP + TT(w) : y; }
     if (flags & 2) w->op = op;
     if (!w->shown) return;
     if ((emode() || w->lifted) && w->eb && w->eb_sig) {
-      if (ox != w->x || oy != w->y) { compose(ox - 1, oy - TITLE - 1, ox + ow + 5, oy + oh + 5); compose_window(w); }
+      if (ox != w->x || oy != w->y) { compose(ox - 1, oy - TT(w) - 1, ox + ow + 5, oy + oh + 5); compose_window(w); }
       video_sync();
-      viewers_damage(ox - 1, oy - TITLE - 1, ox + ow + 5, oy + oh + 5);
-      viewers_damage(w->x - 1, w->y - TITLE - 1, w->x + SW(w) + 5, w->y + SH(w) + 5);
+      viewers_damage(ox - 1, oy - TT(w) - 1, ox + ow + 5, oy + oh + 5);
+      viewers_damage(w->x - 1, w->y - TT(w) - 1, w->x + SW(w) + 5, w->y + SH(w) + 5);
     } else {
-      compose(ox - 1, oy - TITLE - 1, ox + ow + 5, oy + oh + 5);
+      compose(ox - 1, oy - TT(w) - 1, ox + ow + 5, oy + oh + 5);
       compose_window(w);
     }
   } else {
@@ -3339,7 +3367,7 @@ static void kf_stop(int slot, int lid)
    over a copy of what is under it, that blended back by its opacity */
 static void draw_window_faded(struct window * w, int focused)
 {
-  int x0 = w->x - 1 > cx0 ? w->x - 1 : cx0, y0 = w->y - TITLE - 1 > cy0 ? w->y - TITLE - 1 : cy0;
+  int x0 = w->x - 1 > cx0 ? w->x - 1 : cx0, y0 = w->y - TT(w) - 1 > cy0 ? w->y - TT(w) - 1 : cy0;
   int x1 = w->x + SW(w) + 5 < cx1 ? w->x + SW(w) + 5 : cx1, y1 = w->y + SH(w) + 5 < cy1 ? w->y + SH(w) + 5 : cy1;
   int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1, x, y, rw = x1 - x0;
   unsigned int * t, a = (unsigned)w->op;
@@ -3369,6 +3397,7 @@ static void draw_window_faded(struct window * w, int focused)
 static void appear(struct window * w)
 {
   int i;
+  if (w->popup) return;                  /* (a menu: at once) */
   if (emode() && vl_has_shown()) {
     w->op = 0;
     anim_start(w, NULL, 2, 0, 0, 255, 150);
@@ -3385,7 +3414,7 @@ static void appear(struct window * w)
 static void draw_outline(void)
 {
   struct window * w = &win[resizing];
-  int x0 = w->x - 1, y0 = w->y - TITLE - 1, x1 = w->x + rs_w + 1, y1 = w->y + rs_h + 1;
+  int x0 = w->x - 1, y0 = w->y - TT(w) - 1, x1 = w->x + rs_w + 1, y1 = w->y + rs_h + 1;
   fill(x0, y0, x1, y0 + 2, C_ACCENT);
   fill(x0, y1 - 2, x1, y1, C_ACCENT);
   fill(x0, y0, x0 + 2, y1, C_ACCENT);
@@ -3411,36 +3440,117 @@ static void draw_menu(void)
 
 static int window_at(int x, int y);
 
-/* the shape: the one the window under the pointer asked for, over its
-   content; else the arrow */
-static int pointer_kind(void)
+static int in_content(const struct window * w, int x, int y)
 {
-  int i = window_at(px, py);
-  if (resizing >= 0) return POINTER_RESIZE;
+  return x >= w->x && x < w->x + SW(w) && y >= w->y && y < w->y + SH(w);
+}
+
+/* the window under a point; with one on the whole screen, that one or a
+   popup of its own */
+static int pointer_over(int x, int y)
+{
+  int i;
+  if (!(fullscreen >= 0 && win[fullscreen].used)) return window_at(x, y);
+  for (i = norder - 1; i >= 0; i--) {
+    struct window * w = &win[order[i]];
+    if (w->used && w->shown && w->popup && w->parent == fullscreen && in_content(w, x, y)) return order[i];
+  }
+  return fullscreen;
+}
+
+/* the pointer's picture: the one the window under it asked for, over its
+   content; else the arrow */
+static int next_picture = 1;
+static struct pimage * pointer_now(void)
+{
+  static struct pimage * shapes[POINTER_RESIZE + 1];
+  int i, r, c, k = 0;
+  if (!shapes[0])                        /* (the shapes above, as pictures: once) */
+    for (i = 0; i <= POINTER_RESIZE; i++) {
+      static struct { struct pimage p; unsigned int px[PW * PH]; } mem[POINTER_RESIZE + 1];
+      struct pimage * p = &mem[i].p;
+      p->w = PW; p->h = PH; p->hx = PHX; p->hy = 0; p->serial = next_picture++;
+      for (r = 0; r < PH; r++)
+        for (c = 0; c < PW; c++) {
+          char v = pointer_shapes[i][r][c];
+          p->px[r * PW + c] = v == ' ' ? 0 : v == 'X' ? 0xFF000000u : 0xFFFFFFFFu;
+        }
+      shapes[i] = p;
+    }
+  if (resizing >= 0) return shapes[POINTER_RESIZE];
+  i = pointer_over(px, py);
   if (i >= 0 && !menu_open) {
     struct window * w = &win[i];
-    if (w->resizable && px >= w->x + SW(w) - GRIP && py >= w->y + SH(w) - GRIP &&
-        px < w->x + SW(w) && py < w->y + SH(w)) return POINTER_RESIZE;   /* (its grip) */
-    if (px >= w->x && px < w->x + SW(w) && py >= w->y && py < w->y + SH(w)) return w->pointer;
+    if (i == fullscreen) return w->pimg ? w->pimg : shapes[w->pointer];
+    if (w->resizable && !w->bare && in_content(w, px, py) && px >= w->x + SW(w) - GRIP && py >= w->y + SH(w) - GRIP)
+      k = POINTER_RESIZE;                /* (its grip) */
+    else if (in_content(w, px, py)) {
+      if (w->pimg) return w->pimg;
+      k = w->pointer;
+    }
   }
-  return 0;
+  return shapes[k];
+}
+
+/* the hardware's cursor, if it is the pointer */
+static int pointer_hard(const struct pimage * p)
+{
+  igfx_cursor(px - p->hx, py - p->hy, p->serial, p->px, p->w, p->h);    /* (Intel's) */
+  radeon_cursor(px - p->hx, py - p->hy, p->serial, p->px, p->w, p->h);  /* (a Radeon's) */
+  if (!igfx_cursor_live() && !radeon_cursor_live()) return 0;
+  drawn_w = 0;
+  return 1;
 }
 
 static void draw_pointer(void)
 {
-  int r, c, k0 = pointer_kind();
-  drawn_shape = k0;
-  igfx_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH);   /* (Intel's) */
-  radeon_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH); /* (a Radeon's) */
-  if (igfx_cursor_live() || radeon_cursor_live()) return;      /* (the hardware's is the pointer) */
-  for (r = 0; r < PH; r++)
-    for (c = 0; c < PW; c++) {
-      char k = pointer_shapes[k0][r][c];
-      int x = px - PHX + c, y = py + r;
-      if (k == ' ' || x < cx0 || x >= cx1 || y < cy0 || y >= cy1) continue;
-      under[r][c] = back[y * W + x];
-      back[y * W + x] = k == 'X' ? 0x000000 : 0xFFFFFF;
+  const struct pimage * p = pointer_now();
+  int r, c, x0 = px - p->hx, y0 = py - p->hy;
+  if (pointer_hard(p)) return;
+  drawn_x = x0; drawn_y = y0; drawn_w = p->w; drawn_h = p->h;
+  /* (drawn before it was told to move: that place is to compose too) */
+  if (prect[0] >= prect[2]) { prect[0] = x0; prect[1] = y0; prect[2] = x0 + p->w; prect[3] = y0 + p->h; }
+  else {
+    if (x0 < prect[0]) prect[0] = x0;
+    if (y0 < prect[1]) prect[1] = y0;
+    if (x0 + p->w > prect[2]) prect[2] = x0 + p->w;
+    if (y0 + p->h > prect[3]) prect[3] = y0 + p->h;
+  }
+  for (r = 0; r < p->h; r++)
+    for (c = 0; c < p->w; c++) {
+      unsigned int v = p->px[r * p->w + c], a = v >> 24, * d, q;
+      int x = x0 + c, y = y0 + r;
+      drawn_at[r][c] = a != 0;
+      if (!a || x < cx0 || x >= cx1 || y < cy0 || y >= cy1) continue;
+      d = &back[y * W + x];
+      q = under[r][c] = *d;
+      if (a == 255) *d = v & 0xFFFFFFu;
+      else if (q == WHOLE || q == HOLE) {
+        /* (what is under it is the controller's: a pixel is the
+           pointer's or it is not) */
+        if (a >= 128)
+          *d = ((v >> 16 & 255) * 255 / a) << 16 | ((v >> 8 & 255) * 255 / a) << 8 | (v & 255) * 255 / a;
+      } else {
+        unsigned int n = 255 - a;
+        unsigned int cr = (v >> 16 & 255) + (q >> 16 & 255) * n / 255, cg = (v >> 8 & 255) + (q >> 8 & 255) * n / 255;
+        unsigned int cb = (v & 255) + (q & 255) * n / 255;
+        *d = (cr > 255 ? 255 : cr) << 16 | (cg > 255 ? 255 : cg) << 8 | (cb > 255 ? 255 : cb);
+      }
     }
+}
+
+/* the pointer moved, or its picture changed: shown where it is */
+static void compose(int x0, int y0, int x1, int y1);
+static void pointer_redraw(void)
+{
+  const struct pimage * p = pointer_now();
+  int o[4];
+  if (pointer_hard(p)) return;           /* (a register: no redraw) */
+  memcpy(o, prect, sizeof o);
+  prect[0] = px - p->hx; prect[1] = py - p->hy;
+  prect[2] = prect[0] + p->w; prect[3] = prect[1] + p->h;
+  if (o[0] < o[2]) compose(o[0], o[1], o[2], o[3]);
+  compose(prect[0], prect[1], prect[2], prect[3]);
 }
 
 /* the window that has the whole screen: its zoom and where its pixels
@@ -3469,7 +3579,8 @@ static int top_full_was, ptr_was[4];
 static void compose_top(int x0, int y0, int x1, int y1)
 {
   int full = menu_open || volume_open || net_open || bat_open || resizing >= 0;
-  int p0 = px - PHX, p1 = py, p2 = px - PHX + PW, p3 = py + PH;
+  const struct pimage * pi = pointer_now();
+  int p0 = px - pi->hx, p1 = py - pi->hy, p2 = p0 + pi->w, p3 = p1 + pi->h;
   int bx1 = x1 < W ? x1 : W, by1 = y1 < TOP ? y1 : TOP;
   if (x0 < bx1 && y0 < by1) compose_inner(x0, y0, bx1, by1);
   if (full || top_full_was) compose_inner(x0, y0, x1, y1);
@@ -3581,8 +3692,10 @@ static void compose_inner(int x0, int y0, int x1, int y1)
     struct window * w = &win[fullscreen];
     unsigned int * src = w->copy ? w->copy : w->pix;
     int k, ox, oy;
-    igfx_cursor_hide();                  /* (its own pointer, if any) */
-    radeon_cursor_hide();
+    if (!w->pimg) {                      /* (its own pointer, if any) */
+      igfx_cursor_hide();
+      radeon_cursor_hide();
+    }
     full_geometry(w, &k, &ox, &oy);
     /* its pixels where it has them (it may still be smaller than the
        screen, before it answers the resize; or zoomed to fit), black
@@ -3615,6 +3728,10 @@ static void compose_inner(int x0, int y0, int x1, int y1)
     }
     video_holes(w, ox, oy, k);
     layers_draw(w, ox, oy, k, 0);
+    for (i = 0; i < norder; i++) {       /* (its menus) */
+      struct window * m = &win[order[i]];
+      if (m->used && m->shown && m->popup && m->parent == fullscreen) draw_window(m, 0);
+    }
     /* the top bar is gone, its warning is not: the screen read, or
        driven, from elsewhere shows over the window's top right corner */
     if (viewers_open()) {
@@ -3627,6 +3744,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
       fill(right - 36, 3, right, TOP - 4, 0x2F7F4F);
       text(right - 30, 4, "IPC", 3, 0xFFFFFF, 1);
     }
+    if (w->pimg) draw_pointer();         /* (a window that gives displayd its pointer) */
   } else if (emode()) {
     /* (element mode: the desktop and the windows are the controller's
        elements; here only what is over them, the rest transparent) */
@@ -3776,7 +3894,7 @@ static void input_seen(void)
 static void compose_window(struct window * w)
 {
   if (w->drawn && !w->shown) return;   /* (on another workspace) */
-  compose(w->x - 1, w->y - TITLE - 1, w->x + SW(w) + 5, w->y + SH(w) + 5);
+  compose(w->x - 1, w->y - TT(w) - 1, w->x + SW(w) + 5, w->y + SH(w) + 5);
 }
 
 /* a rectangle of a window's content (its own coordinates), composed
@@ -3941,7 +4059,7 @@ static void reply_event(int ch, const struct event * e)
     wire_put_int(&w, e->buttons);
     break;
   case EV_FOCUS: wire_put_bool(&w, e->x); break;
-  case EV_RESIZE:
+  case EV_RESIZE: case EV_MOVED:
     wire_put_int(&w, e->x);
     wire_put_int(&w, e->y);
     break;
@@ -3965,6 +4083,10 @@ static void post(struct window * w, const struct event * e)
   if (e->kind == EV_MOUSE && w->qn > 0) {   /* moves: only the last one */
     struct event * last = &w->q[(w->qh + w->qn - 1) % MAXEV];
     if (last->kind == EV_MOUSE && last->buttons == e->buttons) { *last = *e; return; }
+  }
+  if (e->kind == EV_MOVED && w->qn > 0 && w->q[(w->qh + w->qn - 1) % MAXEV].kind == EV_MOVED) {
+    w->q[(w->qh + w->qn - 1) % MAXEV] = *e;
+    return;
   }
   if (w->qn == MAXEV) {                /* full: a key or a click lost */
     if (e->kind == EV_MOUSE) return;
@@ -4211,6 +4333,23 @@ static int deliver_key(const unsigned char * k, int len)
 
 /* ---- the window stack ---- */
 
+/* popups above their parents, in the order they are in; those of no
+   window above all */
+static void popups_up(void)
+{
+  static int was[MAXWIN];
+  int i, j, n = 0, any = 0;
+  for (i = 0; i < norder; i++) any |= win[order[i]].popup;
+  if (!any) return;
+  memcpy(was, order, norder * sizeof was[0]);
+  for (i = 0; i < norder; i++) {
+    if (win[was[i]].popup) continue;
+    order[n++] = was[i];
+    for (j = 0; j < norder; j++) if (win[was[j]].popup && win[was[j]].parent == was[i]) order[n++] = was[j];
+  }
+  for (j = 0; j < norder; j++) if (win[was[j]].popup && win[was[j]].parent < 0) order[n++] = was[j];
+}
+
 static void raise_window(int slot)
 {
   int i, j;
@@ -4218,6 +4357,7 @@ static void raise_window(int slot)
   if (i == norder) return;
   for (j = i; j < norder - 1; j++) order[j] = order[j + 1];
   order[norder - 1] = slot;
+  popups_up();
 }
 
 static void set_focus(int slot)
@@ -4225,6 +4365,7 @@ static void set_focus(int slot)
   int old = focus;
   if (slot == focus) return;
   if (slot >= 0 && win[slot].drawn && !win[slot].shown) return;   /* (on another workspace) */
+  if (slot >= 0 && win[slot].popup) return;   /* (the keys stay where they are) */
   focus = slot;                        /* first: the old one is drawn without */
   if (old >= 0 && win[old].used) {
     post_kind(&win[old], EV_FOCUS, 0);
@@ -4232,6 +4373,7 @@ static void set_focus(int slot)
   }
   if (slot >= 0) {
     raise_window(slot);
+    win[slot].asks = 0;
     post_kind(&win[slot], EV_FOCUS, 1);
     compose_window(&win[slot]);
   }
@@ -4248,17 +4390,18 @@ static void cycle_focus(int back)
   if (fullscreen >= 0 || norder == 0) return;
   if (back) {
     for (i = 0; i < norder; i++)
-      if (win[order[i]].shown) { set_focus(order[i]); return; }
+      if (win[order[i]].shown && !win[order[i]].popup) { set_focus(order[i]); return; }
     return;
   }
-  down = order[norder - 1];
+  for (i = norder - 1; i > 0 && win[order[i]].popup; i--) ;
+  down = order[i];
   for (n = 0; n < norder; n++) {
     top = order[norder - 1];
     for (i = norder - 1; i > 0; i--) order[i] = order[i - 1];
     order[0] = top;
-    if (win[order[norder - 1]].shown) break;
+    if (win[order[norder - 1]].shown && !win[order[norder - 1]].popup && order[norder - 1] != down) break;
   }
-  if (order[norder - 1] == down) return;   /* one window shown: itself */
+  if (n == norder) { popups_up(); return; }   /* one window shown: itself */
   set_focus(order[norder - 1]);
   if (win[down].used && win[down].shown) compose_window(&win[down]);   /* now under the others */
 }
@@ -4289,7 +4432,7 @@ static int desk_switch(int n)
   f = desk_focus[n];
   if (fullscreen >= 0) f = fullscreen;
   if (f < 0 || !win[f].used || !win[f].shown)
-    for (f = -1, i = norder - 1; i >= 0 && f < 0; i--) if (win[order[i]].used && win[order[i]].shown) f = order[i];
+    for (f = -1, i = norder - 1; i >= 0 && f < 0; i--) if (win[order[i]].used && win[order[i]].shown && !win[order[i]].popup) f = order[i];
   if (focus >= 0 && win[focus].used) post_kind(&win[focus], EV_FOCUS, 0);
   focus = -1;
   if (f >= 0) set_focus(f);
@@ -4339,11 +4482,18 @@ static int desk_count(int n)
   return 0;
 }
 
+/* (popups, and windows that follow their place: mynos-1vvg.2) the window
+   told that the pointer is over it; the one a button was pressed in, told
+   all of it until it is let go; the popup told of a press elsewhere, and
+   of what follows until it is let go. Slots, or -1 */
+static int over = -1, held = -1, outside = -1;
+
 static void remove_window(int slot)
 {
   struct window * w = &win[slot];
   int i, j;
   if (!w->used) return;
+  for (i = 0; i < nwin; i++) if (win[i].used && win[i].popup && win[i].parent == slot) remove_window(i);
   if (w->waiting >= 0) {
     struct event e;
     memset(&e, 0, sizeof e);
@@ -4354,6 +4504,8 @@ static void remove_window(int slot)
   w->used = 0;
   if (w->msg) mynos_freeMsg(&w->msg);
   w->msg = NULL;
+  free(w->pimg);
+  w->pimg = NULL;
   buffers_free(w);
   for (i = 0; i < nlay; i++) if (lay[i].used && lay[i].win == slot) layer_free(&lay[i]);
   w->pix = NULL;
@@ -4369,16 +4521,19 @@ static void remove_window(int slot)
   if (focus == slot) {
     focus = -1;
     for (i = norder - 1; i >= 0; i--)
-      if (win[order[i]].used && (win[order[i]].shown || !win[order[i]].drawn)) { set_focus(order[i]); break; }
+      if (win[order[i]].used && !win[order[i]].popup && (win[order[i]].shown || !win[order[i]].drawn)) { set_focus(order[i]); break; }
   }
   if (dragging == slot) dragging = -1;
   if (closing == slot) closing = -1;
   if (resizing == slot) resizing = -1;
+  if (over == slot) over = -1;
+  if (held == slot) held = -1;
+  if (outside == slot) outside = -1;
   if (fullscreen == slot) {            /* the desktop again, all of it */
     fullscreen = -1;
     compose(0, 0, W, H);
   }
-  compose(w->x - 1, w->y - TITLE - 1, w->x + SW(w) + 5, w->y + SH(w) + 5);
+  compose(w->x - 1, w->y - TT(w) - 1, w->x + SW(w) + 5, w->y + SH(w) + 5);
   BAR_CHANGED();
 }
 
@@ -4388,8 +4543,9 @@ static int window_at(int x, int y)
   int i;
   for (i = norder - 1; i >= 0; i--) {
     struct window * w = &win[order[i]];
-    if (w->used && w->shown && x >= w->x - 1 && x < w->x + SW(w) + 1 &&
-	y >= w->y - TITLE - 1 && y < w->y + SH(w) + 1)
+    int b = !w->bare;                    /* (its border) */
+    if (w->used && w->shown && x >= w->x - b && x < w->x + SW(w) + b &&
+	y >= w->y - TT(w) - b && y < w->y + SH(w) + b)
       return order[i];
   }
   return -1;
@@ -4742,16 +4898,16 @@ static void toggle_maximize(struct window * w)
   if (!w->maximized) {
     w->rx = w->x; w->ry = w->y; w->rw = w->w; w->rh = w->h;
     w->x = 1;
-    w->y = TOP + TITLE + 1;
+    w->y = TOP + TT(w) + 1;
     w->maximized = 1;
-    post_resize(w, (W - 2) / ZK(w), (H - TOP - TITLE - 2) / ZK(w));
+    post_resize(w, (W - 2) / ZK(w), (H - TOP - TT(w) - 2) / ZK(w));
   } else {
     w->x = w->rx;
     w->y = w->ry;
     w->maximized = 0;
     post_resize(w, w->rw, w->rh);
   }
-  compose(ox - 1, oy - TITLE - 1, ox + SW(w) + 5, oy + SH(w) + 5);
+  compose(ox - 1, oy - TT(w) - 1, ox + SW(w) + 5, oy + SH(w) + 5);
   compose_window(w);
 }
 
@@ -4787,13 +4943,13 @@ static const char * set_size(int nw, int nh)
     if (!w->used) continue;
     if (fullscreen == i) post_resize(w, W, H);
     else if (w->maximized) {
-      w->x = 1; w->y = TOP + TITLE + 1;
-      post_resize(w, (W - 2) / ZK(w), (H - TOP - TITLE - 2) / ZK(w));
+      w->x = 1; w->y = TOP + TT(w) + 1;
+      post_resize(w, (W - 2) / ZK(w), (H - TOP - TT(w) - 2) / ZK(w));
     } else {
       if (w->x + SW(w) > W - 1) w->x = W - 1 - SW(w);
       if (w->y + SH(w) > H - 1) w->y = H - 1 - SH(w);
       if (w->x < 1) w->x = 1;
-      if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
+      if (w->y < TOP + TT(w) + 1) w->y = TOP + TT(w) + 1;
     }
   }
   BAR_CHANGED();
@@ -4809,7 +4965,7 @@ static const char * set_size(int nw, int nh)
 static void set_zoom(struct window * w, int k)
 {
   int ox = w->x, oy = w->y, ow = SW(w), oh = SH(w), most;
-  int room_w = W - 2, room_h = H - TOP - TITLE - 2;
+  int room_w = W - 2, room_h = H - TOP - TT(w) - 2;
   for (most = ZOOM_MAX; most > 1 && (w->w * most > room_w || w->h * most > room_h); most--) ;
   if (k == 0) k = ZK(w) + 1 > most ? 1 : ZK(w) + 1;
   else if (k == -1) k = ZK(w) - 1;
@@ -4822,8 +4978,8 @@ static void set_zoom(struct window * w, int k)
   if (w->x + SW(w) > W - 1) w->x = W - 1 - SW(w);
   if (w->y + SH(w) > H - 1) w->y = H - 1 - SH(w);
   if (w->x < 1) w->x = 1;
-  if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
-  compose(ox - 1, oy - TITLE - 1, ox + ow + 5, oy + oh + 5);
+  if (w->y < TOP + TT(w) + 1) w->y = TOP + TT(w) + 1;
+  compose(ox - 1, oy - TT(w) - 1, ox + ow + 5, oy + oh + 5);
   compose_window(w);
 }
 
@@ -4858,11 +5014,113 @@ static void volume_key(int k)
   VOLUME_CHANGED();
 }
 
+/* popups where their parents are now, and as large; and the windows that
+   follow their place told of it. After whatever may have moved one (under
+   the lock) */
+static void settle(void)
+{
+  int i;
+  if (!active) return;
+  for (i = 0; i < nwin; i++) {
+    struct window * w = &win[i];
+    if (!w->used) continue;
+    if (w->popup) {
+      struct window * p = w->parent >= 0 ? &win[w->parent] : NULL;
+      int k = 1, ox = 0, oy = 0, nx, ny, shown;
+      if (p && fullscreen == w->parent) full_geometry(p, &k, &ox, &oy);
+      else if (p) { k = ZK(p); ox = p->x; oy = p->y; }
+      nx = ox + w->rel_x * k; ny = oy + w->rel_y * k;
+      if (p) w->desk = p->desk;
+      shown = w->drawn && w->desk == cur_desk;
+      if (nx != w->x || ny != w->y || k != ZK(w) || shown != w->shown) {
+        int x0 = w->x, y0 = w->y, x1 = w->x + SW(w), y1 = w->y + SH(w), was = w->shown;
+        w->x = nx; w->y = ny; w->zoom = k; w->shown = shown;
+        if (was) compose(x0 - 1, y0 - 1, x1 + 5, y1 + 5);
+        if (shown) compose_window(w);
+      }
+    } else if (w->follow && (w->x != w->told_x || w->y != w->told_y)) {
+      struct event e;
+      memset(&e, 0, sizeof e);
+      e.kind = EV_MOVED;
+      e.x = w->told_x = w->x;
+      e.y = w->told_y = w->y;
+      post(w, &e);
+    }
+  }
+}
+
 /* ---- the pointer ---- */
 
+/* the pointer for a window, in its own pixels (zoomed: the screen's / k;
+   outside, below 0 or past its size) */
+static void mouse_tell(int slot, int x, int y, int buttons)
+{
+  struct window * w = &win[slot];
+  struct event e;
+  int k = ZK(w), ox = w->x, oy = w->y;
+  if (slot == fullscreen) full_geometry(w, &k, &ox, &oy);
+  memset(&e, 0, sizeof e);
+  e.kind = EV_MOUSE;
+  e.x = x >= ox ? (x - ox) / k : x - ox;
+  e.y = y >= oy ? (y - oy) / k : y - oy;
+  e.buttons = buttons;
+  post(w, &e);
+}
+
+/* the pointer for popups and windows that follow: the one under it, with
+   the focus or without; while a button is held, the one it was pressed in.
+   1 if it was for one of them */
+static int mouse_route(int x, int y, int buttons, int changed)
+{
+  int in = pointer_over(x, y);
+  if (in >= 0 && in != fullscreen && !in_content(&win[in], x, y)) in = -1;
+  if (held >= 0) {
+    mouse_tell(held, x, y, buttons);
+    over = held;
+    if (!buttons) held = -1;
+    return 1;
+  }
+  if (over >= 0 && over != in) {         /* (left) */
+    mouse_tell(over, x, y, buttons);
+    over = -1;
+  }
+  if (in < 0 || !(win[in].follow || win[in].popup)) return 0;
+  if (in == outside) return 1;           /* (told already) */
+  over = in;
+  mouse_tell(in, x, y, buttons);
+  if (changed && buttons) held = in;
+  return 1;
+}
+
+/* a press that is not in a window of the program whose popup is open: told
+   to the popup too, so that a menu closes */
+static void mouse_outside(int x, int y, int buttons, int changed)
+{
+  int i, u;
+  if (outside >= 0) {
+    mouse_tell(outside, x, y, buttons);
+    if (!buttons) outside = -1;
+    return;
+  }
+  if (!(changed & buttons)) return;
+  for (i = norder - 1; i >= 0 && !(win[order[i]].popup && win[order[i]].shown); i--) ;
+  if (i < 0) return;
+  u = pointer_over(x, y);
+  if (u >= 0 && win[u].owner == win[order[i]].owner && (u == fullscreen || in_content(&win[u], x, y))) return;
+  outside = order[i];
+  mouse_tell(outside, x, y, buttons);
+}
+
+static void pointer_move(int x, int y, int buttons);
 static void pointer_to(int x, int y, int buttons)
 {
-  int ox = px, oy = py, changed = buttons ^ pbuttons, slot;
+  pointer_move(x, y, buttons);
+  settle();
+}
+
+static void pointer_move(int x, int y, int buttons)
+{
+  int oy = py, changed = buttons ^ pbuttons, slot;
   if (active && (x != px || y != py || changed)) input_seen();
   if (x < 0) x = 0;
   if (y < 0) y = 0;
@@ -4870,9 +5128,14 @@ static void pointer_to(int x, int y, int buttons)
   if (y > H - 1) y = H - 1;
   px = x; py = y; pbuttons = buttons;
   if (!active) return;
+  mouse_outside(x, y, buttons, changed);
   if (fullscreen >= 0 && win[fullscreen].used) {   /* all to that window */
     struct event e;
     int k, fox, foy;
+    if (mouse_route(x, y, buttons, changed)) {
+      if (win[fullscreen].pimg) pointer_redraw();
+      return;
+    }
     full_geometry(&win[fullscreen], &k, &fox, &foy);
     memset(&e, 0, sizeof e);
     e.kind = EV_MOUSE;
@@ -4881,18 +5144,18 @@ static void pointer_to(int x, int y, int buttons)
     if (y < foy) e.y = -1;
     e.buttons = buttons;
     post(&win[fullscreen], &e);
-    (void)ox; (void)oy; (void)changed; (void)slot;
+    if (win[fullscreen].pimg) pointer_redraw();
     return;
   }
 
   if (dragging >= 0 && (buttons & 1)) {           /* moving a window */
     struct window * w = &win[dragging];
     int nx = x - drag_dx, ny = y - drag_dy;
-    if (ny < TOP + TITLE) ny = TOP + TITLE;
+    if (ny < TOP + TT(w)) ny = TOP + TT(w);
     if (nx != w->x || ny != w->y) {
       int ax0 = w->x, ay0 = w->y;
       w->x = nx; w->y = ny;
-      compose((ax0 < nx ? ax0 : nx) - 1, (ay0 < ny ? ay0 : ny) - TITLE - 1,
+      compose((ax0 < nx ? ax0 : nx) - 1, (ay0 < ny ? ay0 : ny) - TT(w) - 1,
 	      (ax0 > nx ? ax0 : nx) + SW(w) + 5, (ay0 > ny ? ay0 : ny) + SH(w) + 5);
     }
   } else if (dragging >= 0)
@@ -4910,7 +5173,7 @@ static void pointer_to(int x, int y, int buttons)
       if (rs_h > max_h(w)) rs_h = max_h(w);
       if (rs_w != ow || rs_h != oh) {
         int bw = (rs_w > ow ? rs_w : ow), bh = (rs_h > oh ? rs_h : oh);
-        compose(w->x - 1, w->y - TITLE - 1, w->x + bw + 5, w->y + bh + 5);
+        compose(w->x - 1, w->y - TT(w) - 1, w->x + bw + 5, w->y + bh + 5);
       }
     } else {                                       /* let go: the program is told */
       int k = ZK(w);                               /* (its size: the screen's / k) */
@@ -4919,7 +5182,7 @@ static void pointer_to(int x, int y, int buttons)
         w->maximized = 0;
         post_resize(w, rs_w / k, rs_h / k);
       }
-      compose(w->x - 1, w->y - TITLE - 1, w->x + (rs_w > SW(w) ? rs_w : SW(w)) + 5,
+      compose(w->x - 1, w->y - TT(w) - 1, w->x + (rs_w > SW(w) ? rs_w : SW(w)) + 5,
               w->y + (rs_h > SH(w) ? rs_h : SH(w)) + 5);
     }
   }
@@ -5021,7 +5284,7 @@ static void pointer_to(int x, int y, int buttons)
       if (y < w->y) {                              /* the title bar */
 	if (x >= w->x + SW(w) - 20) {              /* the close box: held */
 	  closing = slot;
-	  compose(w->x + SW(w) - 20, w->y - TITLE, w->x + SW(w), w->y);
+	  compose(w->x + SW(w) - 20, w->y - TT(w), w->x + SW(w), w->y);
 	} else if (SW(w) >= 80 && x >= zoom_box_x(w) && x < zoom_box_x(w) + ZB_W) {
 	  set_zoom(w, 0);                          /* the zoom's button */
 	} else if (w->resizable && now_ms() - w->title_click < 400) {
@@ -5031,7 +5294,7 @@ static void pointer_to(int x, int y, int buttons)
 	  w->title_click = now_ms();
 	  dragging = slot; drag_dx = x - w->x; drag_dy = y - w->y;
 	}
-      } else if (w->resizable && x >= w->x + SW(w) - GRIP && y >= w->y + SH(w) - GRIP &&
+      } else if (w->resizable && !w->bare && x >= w->x + SW(w) - GRIP && y >= w->y + SH(w) - GRIP &&
 		 x < w->x + SW(w) && y < w->y + SH(w)) { /* the grip */
 	resizing = slot;
 	rs_w = SW(w); rs_h = SH(w);
@@ -5043,40 +5306,27 @@ static void pointer_to(int x, int y, int buttons)
   if ((changed & 1) && !(buttons & 1) && closing >= 0) {   /* released */
     struct window * w = &win[closing];
     closing = -1;
-    compose(w->x + SW(w) - 20, w->y - TITLE, w->x + SW(w), w->y);
+    compose(w->x + SW(w) - 20, w->y - TT(w), w->x + SW(w), w->y);
     /* closed only if released on the close box: a slip is not a close */
-    if (w->used && x >= w->x + SW(w) - 20 && x < w->x + SW(w) && y >= w->y - TITLE && y < w->y)
+    if (w->used && x >= w->x + SW(w) - 20 && x < w->x + SW(w) && y >= w->y - TT(w) && y < w->y)
       post_kind(w, EV_CLOSE, 0);
   }
-  /* the focused window's: clicks in it, and moves over it (and the one
-     that leaves it, so that it stops showing what is under the pointer) */
-  if (focus >= 0 && dragging < 0 && resizing < 0) {
+  /* popups' and following windows'; else the focused window's: clicks in
+     it, and moves over it (and the one that leaves it, so that it stops
+     showing what is under the pointer) */
+  if (dragging < 0 && resizing < 0) {
     static int was_inside = 0;
-    struct window * w = &win[focus];
-    int inside = x >= w->x && y >= w->y && x < w->x + SW(w) && y < w->y + SH(w);
-    if ((changed && inside) || (!changed && (inside || was_inside)) ||
-	(changed && !(buttons & 1) && was_inside)) {
-      struct event e;
-      memset(&e, 0, sizeof e);
-      e.kind = EV_MOUSE;
-      /* in its own pixels (zoomed: the screen's / k; outside, below 0) */
-      e.x = x >= w->x ? (x - w->x) / ZK(w) : x - w->x;
-      e.y = y >= w->y ? (y - w->y) / ZK(w) : y - w->y;
-      e.buttons = buttons;
-      post(w, &e);
-    }
-    was_inside = inside;
+    int routed = mouse_route(x, y, buttons, changed);
+    if (focus >= 0 && !win[focus].follow) {
+      int inside = !routed && in_content(&win[focus], x, y);
+      if ((changed && inside) || (!changed && (inside || was_inside)) ||
+          (changed && !(buttons & 1) && was_inside))
+        mouse_tell(focus, x, y, buttons);
+      was_inside = inside;
+    } else was_inside = 0;
   }
   if (menu_open) compose(MENU_X, TOP, MENU_X + MENU_W, TOP + NMENU * MENU_ITEM + 10);
-  if (igfx_cursor_live() || radeon_cursor_live()) {   /* a move: the cursor's register, no redraw */
-    int k0 = pointer_kind();
-    drawn_shape = k0;
-    igfx_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH);
-    radeon_cursor(px - PHX, py, k0, pointer_shapes[k0], PW, PH);
-    return;
-  }
-  compose(ox - PHX, oy, ox - PHX + PW, oy + PH);
-  compose(px - PHX, py, px - PHX + PW, py + PH);
+  pointer_redraw();
 }
 
 /* the wheel: to the window under the pointer (positive: down); over the
@@ -5097,7 +5347,7 @@ static void wheel(int dz)
     VOLUME_CHANGED();
     return;
   }
-  slot = window_at(px, py);
+  slot = pointer_over(px, py);
   if (slot >= 0) {
     struct event e;
     memset(&e, 0, sizeof e);
@@ -5537,6 +5787,7 @@ static void * timer_thread(void * arg)
     /* a window with the whole screen (a video, a game) is looked at */
     anims_tick(now);
     kfs_tick(now);
+    settle();
     /* (window elements refused: tried again when due, composing by
        displayd asking for no sync meanwhile) */
     if (!wplanes && wplanes_session && active && now_ms() >= wplanes_retry) video_sync();
@@ -5613,13 +5864,14 @@ static const wire_request_doc requests[] = {
     "A part of the window's pixels changed: it is shown again." },
   { 0, "next_event", "(window:I,timeout_ms:I)",
     "V(0:key=S,1:mouse=(x:I,y:I,buttons:I),2:close=U,3:tick=U,4:focus=B,5:wheel=I,"
-    "6:key_up=S,7:resize=(width:I,height:I),8:scan=I,9:animation_ended=(layer:I,iterations:I))",
+    "6:key_up=S,7:resize=(width:I,height:I),8:scan=I,9:animation_ended=(layer:I,iterations:I),10:moved=(x:I,y:I))",
     "The window's next event: keys (UTF-8, VT100 sequences for the others) and their "
     "releases (key_up: the same text), the "
     "mouse in the window (buttons: 1 left, 2 right, 4 middle), close, focus, the "
     "wheel over it (its notches, positive towards the user: down), resize (the size "
     "the user asked for: answer with resize), scan (a key's scan code, set 1: "
-    "0x80 on its release, 0xE000 + the grey keys', after raw_keys); tick when none "
+    "0x80 on its release, 0xE000 + the grey keys', after raw_keys), moved (where its "
+    "content is on the screen, after place); tick when none "
     "came within timeout_ms (0: wait forever; negative: do not wait). Waits." },
   { 0, "destroy", "window:I", "U", "Close a window." },
   { 0, "set_title", "(window:I,title:S)", "U", "A window's title." },
@@ -5796,6 +6048,32 @@ static const wire_request_doc requests[] = {
     "Workspace n (from 0) the current one: its windows shown, its focus back." },
   { 0, "set_workspaces", "count:I", "U",
     "How many workspaces (1 to 8); the windows on those gone moved to the last one left." },
+  { 0, "popup", "((window:I,x:I,y:I),(width:I,height:I))", "I",
+    "A window for a menu, a tooltip, a list that drops down: no frame, no place in the bar, never "
+    "the focus (the keys go where they went). It belongs to the window given: above it, at x, y in "
+    "its pixels, from its content's corner (anywhere on the screen), moving with it, as large, gone "
+    "with it; window 0: to none, at x, y on the screen. Its number: then as a window's (attach, "
+    "next_event, move, resize, destroy). Over it the pointer is told as place's windows are. A press "
+    "in no window of the program is told to the topmost popup as well, and what follows until the "
+    "button is let go (x, y outside it): a menu closes." },
+  { 0, "window_frame", "(window:I,on:B)", "U",
+    "A window's frame (its title bar, its border), or none: a program that draws its own (drag)." },
+  { 0, "place", "(window:I,on:B)", "(x:I,y:I)",
+    "Where the window's content is on the screen; and, on, a moved event from now on each time it "
+    "changes. Such a window is told of the pointer whenever it is over it, focused or not, and of "
+    "all it does while a button pressed in it is held, wherever it goes." },
+  { 0, "pointer_image", "((window:I,x:I,y:I),((width:I,height:I),pixels:S))", "U",
+    "The pointer over the window's content is this picture, x, y its hot spot: width x height (64 "
+    "at most, 0: none) 32-bit little-endian pixels, 0xAARRGGBB, premultiplied, row after row. "
+    "With the whole screen too. pointer goes back to a shape." },
+  { 0, "raise", "(window:I,focus:B)", "U",
+    "The window above the others and, focus, the keys to it: when the focused window is the "
+    "caller's too, or none is. Else the keys stay with the program the user is in, and the "
+    "window's tab in the bar is lit until it is chosen." },
+  { 0, "drag", "(window:I,resize:B)", "U",
+    "The user drags the window from where the pointer is (resize: its corner), as by its title or "
+    "its grip: a press in a part of the window that the program draws as its title. Nothing if no "
+    "button is held." },
 };
 
 static void describe(int ch)
@@ -5809,11 +6087,40 @@ static void describe(int ch)
   send_reply(ch, &w);
 }
 
+#define POPUP_MAX 8192
+
 static struct window * owned(int ch, int id, int caller)
 {
   struct window * w = find(id);
   if (!w) { reply_error(ch, "no such window"); return NULL; }
   if (w->owner != caller) { reply_error(ch, "not your window"); return NULL; }
+  return w;
+}
+
+/* a window made, of ww x hh, its caller's: or NULL (answered) */
+static struct window * new_window(int ch, int caller, int ww, int hh)
+{
+  int i;
+  struct window * w;
+  for (i = 0; i < nwin && win[i].used; i++) ;
+  if (i == MAXWIN) { reply_error(ch, "too many windows"); return NULL; }
+  if (i == nwin) nwin++;
+  w = &win[i];
+  memset(w, 0, sizeof *w);
+  w->used = 1;
+  w->id = next_id++;
+  w->video = -1;
+  w->copy_blk = -1;
+  w->eb_blk = -1;
+  w->buf_blk[0] = w->buf_blk[1] = -1;
+  w->show_ch = -1;
+  w->op = 255;
+  w->owner = caller;
+  w->w = ww; w->h = hh;
+  w->waiting = -1;
+  w->parent = -1;
+  w->desk = cur_desk; w->drawn = 0;
+  order[norder++] = i;
   return w;
 }
 
@@ -5849,7 +6156,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     break;
   }
   case 1: {                                        /* create */
-    int i, ww, hh;
+    int ww, hh;
     wire_get_cstring(&r, title, sizeof title);
     ww = wire_get_int(&r);
     hh = wire_get_int(&r);
@@ -5860,32 +6167,15 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (ww < 16 || hh < 16 || ww > WIN_MAX_W || hh > WIN_MAX_H) {
       reply_error(ch, "bad size"); return;
     }
-    for (i = 0; i < nwin && win[i].used; i++) ;
-    if (i == MAXWIN) { reply_error(ch, "too many windows"); return; }
-    if (i == nwin) nwin++;
-    w = &win[i];
-    memset(w, 0, sizeof *w);
-    w->used = 1;
-    w->id = next_id++;
-    w->video = -1;
-    w->copy_blk = -1;
-    w->eb_blk = -1;
-    w->buf_blk[0] = w->buf_blk[1] = -1;
-    w->show_ch = -1;
-    w->op = 255;
-    w->owner = caller;
-    w->w = ww; w->h = hh;
+    if (!(w = new_window(ch, caller, ww, hh))) return;
     /* a cascade from the top left */
     w->x = 40 + (w->id % 8) * 32;
-    w->y = TOP + TITLE + 24 + (w->id % 8) * 28;
+    w->y = TOP + TT(w) + 24 + (w->id % 8) * 28;
     if (w->x + ww > W - 4) w->x = W - 4 - ww;
     if (w->y + hh > H - 4) w->y = H - 4 - hh;
     if (w->x < 1) w->x = 1;
-    if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
+    if (w->y < TOP + TT(w) + 1) w->y = TOP + TT(w) + 1;
     strcpy(w->title, title);
-    w->waiting = -1;
-    w->desk = cur_desk; w->drawn = 0;
-    order[norder++] = i;
     reply_int(ch, w->id);
     break;
   }
@@ -5984,7 +6274,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!(w = owned(ch, wid, caller))) return;
     strcpy(w->title, title);
     reply_unit(ch);
-    compose(w->x, w->y - TITLE, w->x + SW(w), w->y);
+    compose(w->x, w->y - TT(w), w->x + SW(w), w->y);
     BAR_CHANGED();
     break;
   }
@@ -6062,7 +6352,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if (!(w = owned(ch, wid, caller))) return;
     full = fullscreen >= 0 && w == &win[fullscreen];
-    if (ww < 16 || hh < 16 || ww > (full ? W : WIN_MAX_W) || hh > (full ? H : WIN_MAX_H)) {
+    if (w->popup ? ww < 1 || hh < 1 || ww > POPUP_MAX || hh > POPUP_MAX :
+        ww < 16 || hh < 16 || ww > (full ? W : WIN_MAX_W) || hh > (full ? H : WIN_MAX_H)) {
       reply_error(ch, "bad size"); return;
     }
     /* the pixels of the new size: the next message, shared */
@@ -6085,16 +6376,16 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     take_copy(w);
     /* on the screen whole: moved up and left if it grew past its edge */
     if (full) { w->x = 0; w->y = 0; }
-    else {
+    else if (!w->popup) {
       /* zoomed: as much as still fits */
-      while (ZK(w) > 1 && (SW(w) > W - 2 || SH(w) > H - TOP - TITLE - 2)) w->zoom--;
+      while (ZK(w) > 1 && (SW(w) > W - 2 || SH(w) > H - TOP - TT(w) - 2)) w->zoom--;
       if (w->x + SW(w) > W - 1) w->x = W - 1 - SW(w);
       if (w->y + SH(w) > H - 1) w->y = H - 1 - SH(w);
       if (w->x < 1) w->x = 1;
-      if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
+      if (w->y < TOP + TT(w) + 1) w->y = TOP + TT(w) + 1;
     }
     reply_unit(ch);
-    compose(ox - 1, oy - TITLE - 1, ox + ow + 5, oy + oh + 5);
+    compose(ox - 1, oy - TT(w) - 1, ox + ow + 5, oy + oh + 5);
     compose_window(w);
     BAR_CHANGED();
     break;
@@ -6171,12 +6462,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         memcpy(rect + row * fw, back + (y + row) * W + x, (size_t)fw * 4);
       /* what the pointer covers, instead of it (not drawn while a
          window has the whole screen: nothing to take away) */
-      if (v->own_pointer && !(fullscreen >= 0 && win[fullscreen].used)) {
+      if (v->own_pointer && !(fullscreen >= 0 && win[fullscreen].used && !win[fullscreen].pimg)) {
         int pr, pc;
-        for (pr = 0; pr < PH; pr++)
-          for (pc = 0; pc < PW; pc++) {
-            int sx = px - PHX + pc, sy = py + pr;
-            if (pointer_shapes[drawn_shape][pr][pc] == ' ' || sx < x || sx >= x + fw || sy < y || sy >= y + fh)
+        for (pr = 0; pr < drawn_h; pr++)
+          for (pc = 0; pc < drawn_w; pc++) {
+            int sx = drawn_x + pc, sy = drawn_y + pr;
+            if (!drawn_at[pr][pc] || sx < x || sx >= x + fw || sy < y || sy >= y + fh)
               continue;
             rect[(sy - y) * fw + (sx - x)] = under[pr][pc];
           }
@@ -6399,14 +6690,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (full) { w->x = 0; w->y = 0; }
     else {
       /* zoomed: as much as still fits */
-      while (ZK(w) > 1 && (SW(w) > W - 2 || SH(w) > H - TOP - TITLE - 2)) w->zoom--;
+      while (ZK(w) > 1 && (SW(w) > W - 2 || SH(w) > H - TOP - TT(w) - 2)) w->zoom--;
       if (w->x + SW(w) > W - 1) w->x = W - 1 - SW(w);
       if (w->y + SH(w) > H - 1) w->y = H - 1 - SH(w);
       if (w->x < 1) w->x = 1;
-      if (w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
+      if (w->y < TOP + TT(w) + 1) w->y = TOP + TT(w) + 1;
     }
     reply_unit(ch);
-    compose(ox - 1, oy - TITLE - 1, ox + ow + 5, oy + oh + 5);
+    compose(ox - 1, oy - TT(w) - 1, ox + ow + 5, oy + oh + 5);
     compose_window(w);
     BAR_CHANGED();
     break;
@@ -7065,12 +7356,109 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int ox, oy;
     END();
     if (!(w = owned(ch, wid, caller))) return;
+    if (w->popup) { w->rel_x = x; w->rel_y = y; reply_unit(ch); break; }   /* (settle's) */
     ox = w->x; oy = w->y;
     w->x = x;
-    w->y = y < TOP + TITLE ? TOP + TITLE : y;
+    w->y = y < TOP + TT(w) ? TOP + TT(w) : y;
     reply_unit(ch);
-    compose(ox - 1, oy - TITLE - 1, ox + SW(w) + 5, oy + SH(w) + 5);
+    compose(ox - 1, oy - TT(w) - 1, ox + SW(w) + 5, oy + SH(w) + 5);
     compose_window(w);
+    break;
+  }
+  case 57: {                                       /* popup */
+    int wid = wire_get_int(&r), x = wire_get_int(&r), y = wire_get_int(&r);
+    int ww = wire_get_int(&r), hh = wire_get_int(&r), up = -1;
+    END();
+    if (!active) { reply_error(ch, "no graphical session: start it with gui"); return; }
+    if (wid) {
+      if (!(w = owned(ch, wid, caller))) return;
+      up = (int)(w - win);
+      if (w->popup) { x += w->rel_x; y += w->rel_y; up = w->parent; }   /* (a menu's menu: its window's) */
+    }
+    if (ww < 1 || hh < 1 || ww > POPUP_MAX || hh > POPUP_MAX) { reply_error(ch, "bad size"); return; }
+    if (!(w = new_window(ch, caller, ww, hh))) return;
+    w->bare = w->popup = 1;
+    w->parent = up;
+    w->rel_x = x; w->rel_y = y;
+    popups_up();
+    reply_int(ch, w->id);                /* (its place: settle's) */
+    break;
+  }
+  case 58: {                                       /* frame */
+    int wid = wire_get_int(&r), on = wire_get_bool(&r), was;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    reply_unit(ch);
+    if (w->popup || w->bare == !on) break;
+    was = w->bare;
+    w->bare = 0;                         /* (the larger of the two composed) */
+    if (was && w->y < TOP + TITLE + 1) w->y = TOP + TITLE + 1;
+    w->bare = !on;
+    if (w->shown) compose(w->x - 1, w->y - TITLE - 1, w->x + SW(w) + 5, w->y + SH(w) + 5);
+    break;
+  }
+  case 59: {                                       /* place */
+    int wid = wire_get_int(&r), on = wire_get_bool(&r);
+    wire_writer o;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    w->follow = on;
+    w->told_x = w->x; w->told_y = w->y;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, w->x);
+    wire_put_int(&o, w->y);
+    send_reply(ch, &o);
+    break;
+  }
+  case 60: {                                       /* pointer_image */
+    int wid = wire_get_int(&r), hx = wire_get_int(&r), hy = wire_get_int(&r);
+    int pw = wire_get_int(&r), ph = wire_get_int(&r);
+    unsigned int pn;
+    const char * pixels = wire_get_string(&r, &pn);
+    struct pimage * p;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    if (pw < 0 || ph < 0 || pw > PMAX || ph > PMAX || pn != (unsigned)(pw * ph * 4)) {
+      reply_error(ch, "a picture of 64 x 64 at most, 4 bytes a pixel"); return;
+    }
+    if (hx < 0 || hy < 0 || hx >= PMAX || hy >= PMAX) { reply_error(ch, "a hot spot out of the picture"); return; }
+    if (!(p = malloc(sizeof *p + pn))) { reply_error(ch, "displayd: out of memory"); return; }
+    p->w = pw; p->h = ph; p->hx = hx; p->hy = hy; p->serial = next_picture++;
+    if (pn) memcpy(p->px, pixels, pn);
+    free(w->pimg);
+    w->pimg = p;
+    reply_unit(ch);
+    pointer_redraw();
+    break;
+  }
+  case 61: {                                       /* raise */
+    int wid = wire_get_int(&r), keys = wire_get_bool(&r), slot;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    reply_unit(ch);
+    slot = (int)(w - win);
+    if (w->popup || slot == focus) break;
+    if (w->shown && fullscreen < 0 && (focus < 0 || win[focus].owner == caller)) {
+      if (keys) set_focus(slot);
+      else { raise_window(slot); compose_window(w); }
+    } else if (!w->asks) { w->asks = 1; BAR_CHANGED(); }
+    break;
+  }
+  case 62: {                                       /* drag */
+    int wid = wire_get_int(&r), size = wire_get_bool(&r), slot;
+    END();
+    if (!(w = owned(ch, wid, caller))) return;
+    reply_unit(ch);
+    slot = (int)(w - win);
+    if (w->popup || !w->shown || !(pbuttons & 1) || fullscreen >= 0 || dragging >= 0 || resizing >= 0) break;
+    if (!size) { dragging = slot; drag_dx = px - w->x; drag_dy = py - w->y; }
+    else if (w->resizable) {
+      resizing = slot;
+      rs_w = SW(w); rs_h = SH(w);
+      rs_dx = w->x + SW(w) - px;
+      rs_dy = w->y + SH(w) - py;
+    }
     break;
   }
   case 24: {                                       /* pointer */
@@ -7079,9 +7467,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!(w = owned(ch, wid, caller))) return;
     if (shape < 0 || shape >= NPOINTERS) shape = 0;
     reply_unit(ch);
-    if (w->pointer != shape) {
+    if (w->pointer != shape || w->pimg) {
+      free(w->pimg);
+      w->pimg = NULL;
       w->pointer = shape;
-      compose(px - PHX, py, px - PHX + PW, py + PH);
+      pointer_redraw();
     }
     break;
   }
@@ -7205,7 +7595,7 @@ int main(void)
   win = mmap(NULL, MAXWIN * sizeof *win, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   lay = mmap(NULL, MAXLAYERS * sizeof *lay, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (win == MAP_FAILED || lay == MAP_FAILED) { mynos_log("displayd: no memory for its windows\n"); return 1; }
-  for (i = 0; i < 65536; i++) glyph_of[i] = 0xFFFF;
+  for (i = 0; i < 65536; i++) glyph_of[0][i] = glyph_of[1][i] = 0xFFFF;
   load_font(0, FONT);
   load_font(1, FONT_BOLD);
   load_logo();
@@ -7315,6 +7705,7 @@ int main(void)
     caller = mynos_channelPeer(ch);
     pthread_mutex_lock(&lock);
     handle(ch, caller, m->start, m->size);
+    settle();
     pthread_mutex_unlock(&lock);
     mynos_freeMsg(&m);
   }

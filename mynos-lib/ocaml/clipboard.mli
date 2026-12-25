@@ -37,6 +37,10 @@ type handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
 val serve : string -> handler -> 'b
 (** The service's side (services/clipboard). *)
 
+val name : unit -> string
+(** The service: ["clipboard"], or what [MYNOS_CLIPBOARD] says (the
+    clipboard of the screen that [MYNOS_DISPLAY]'s windows are on). *)
+
 val call : 'a request -> 'a
 (** @raise Ipc.Remote_error (too large, no such number), [Mynos.Error]
     without the service. *)

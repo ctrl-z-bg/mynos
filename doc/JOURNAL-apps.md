@@ -4647,7 +4647,7 @@ run.
 **Lesson.** Run `DRY_RUN=1` and read all it would do, not only the entry
 one came for.
 
-## 2026-12-25 — nettools 1.15: a disk that is not fatfs's (mynos-8byl.4)
+## 2026-12-25 — nettools 1.18: a disk that is not fatfs's (mynos-8byl.4)
 
 - **Symptom:** on a machine with an ext2 disk, the network window shared
   `fatfs`, which is not there; `ext2`, exported by hand and imported by another

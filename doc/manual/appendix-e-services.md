@@ -840,6 +840,14 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 28 | `resize_copy` | `(window:I,width:I,height:I)` | `U`: an `attach_copy` window's new size, white again |
 | 29 | `wait_idle` | `seconds:I` | `B`: true once no key was pressed and the pointer did not move for so long (a full-screen window counts as somebody there); false if the session ended, or another program waits instead |
 | 30 | `screen_off` | `U` | `U`: the screen off, until a key, the pointer or the wheel |
+| 57 | `popup` | `((window:I,x:I,y:I),(width:I,height:I))` | `I`: a window for a menu, a tooltip, a list that drops down: no frame, not in the bar, never the focus. It belongs to the window given: above it, at x, y from its content's corner, moving with it, gone with it; window 0: to none, at x, y on the screen |
+| 58 | `window_frame` | `(window:I,on:B)` | `U`: its title bar and border, or none |
+| 59 | `place` | `(window:I,on:B)` | `(x:I,y:I)`: where its content is on the screen; on: `moved` events from now on (`10:moved=(x:I,y:I)`), the pointer told whenever it is over the window, focused or not, and wherever it goes while a button pressed in it is held |
+| 60 | `pointer_image` | `((window:I,x:I,y:I),((width:I,height:I),pixels:S))` | `U`: the pointer over its content is this picture, x, y its hot spot (64 × 64 at most, 0xAARRGGBB, premultiplied) |
+| 61 | `raise` | `(window:I,focus:B)` | `U`: above the others, and the keys to it if the caller's own window has them, or nobody; else its tab in the bar is lit |
+| 62 | `drag` | `(window:I,resize:B)` | `U`: the user drags it from where the pointer is, as by its title (resize: its grip) |
+
+The service's own description (`describe`) has the rest, 31 to 56.
 
 - *Pixels are shared, not sent.* After `attach` the same connection
   carries one more message, sent with `MYNOS_IPC_SHARED`: the window's

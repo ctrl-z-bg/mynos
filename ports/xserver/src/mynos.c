@@ -2,14 +2,15 @@
  * The X server's display part for MyNOS (ports/xserver,
  * doc/decisions/xserver.md): "hw/mynos" of X.Org's sources.
  *
- * Phase 0, the whole X screen in one window of displayd's (display/1): fb
- * draws in the window's pixels, shared with displayd, and what changed
- * (the root window's damage) is told before each wait. The pointer is
- * displayd's arrow, whatever the X program asks for: X draws none.
+ * Each X window is a window of displayd's (display/1): windows.c, with the
+ * window manager of wm.c. With -rooted, the whole X screen in one window
+ * instead: fb draws in the window's pixels, shared with displayd, and what
+ * changed (the root window's damage) is told before each wait; the pointer
+ * is then displayd's arrow, X draws none.
  *
- * A thread waits for the window's events (next_event) and writes them to a
- * pipe, which the server's loop watches with its clients: only the loop
- * touches X's state.
+ * A thread for each window waits for its events (next_event) and writes
+ * them to a pipe, which the server's loop watches with its clients: only
+ * the loop touches X's state.
  *
  * Keys come as scan codes (raw_keys), set 1, which up to F12 are Linux's
  * key codes; X's are those plus 8, as with evdev. The layout is one of the
@@ -51,22 +52,15 @@
 #include "randrstr.h"
 #include "glx_extinit.h"
 
-#include <mynos.h>
-#include <mynos_wire.h>
 #include <mynos_registry.h>
+#include "xmynos.h"
 
 #define PROTOCOL "display/1"
-enum { D_INFO = 0, D_CREATE = 1, D_ATTACH = 2, D_DAMAGE = 3, D_NEXT_EVENT = 4,
-       D_RAW_KEYS = 15 };
-enum { E_KEY = 0, E_MOUSE = 1, E_CLOSE = 2, E_TICK = 3, E_FOCUS = 4,
-       E_WHEEL = 5, E_KEY_UP = 6, E_RESIZE = 7, E_SCAN = 8 };
 
-/* an event as the thread passes it on */
-struct ev { int kind, a, b, c; };
-
-static int port = -1;                  /* displayd's */
-static int win = -1;                   /* its window */
-static int width = 1024, height = 700;
+int d_port = -1;                       /* displayd's */
+int screen_w = 1024, screen_h = 700;   /* X's screen: displayd's; -rooted: the window's */
+static int rooted;
+static int win = -1;                   /* -rooted: the X screen's window */
 static uint32_t *pixels;
 static int pipe_fd[2] = { -1, -1 };
 static DamagePtr damage;
@@ -74,14 +68,17 @@ static DeviceIntPtr mouse, keyboard;
 static CloseScreenProcPtr close_screen;
 static unsigned char down[256];        /* X's key codes held */
 static int buttons;                    /* display/1's */
+static int watched;
 
 /* xkb/ddxLoad.c's: the compiled keymap's name */
 extern const char *mynos_layout;
+static int layout_given;
+static int lifeline;                   /* ends with who started it */
 
 /* ---- requests ---- */
 
-static void
-start(wire_writer *w, int kind)
+void
+d_start(wire_writer *w, int kind)
 {
     wire_writer_init(w);
     wire_put_cstring(w, PROTOCOL);
@@ -90,10 +87,10 @@ start(wire_writer *w, int kind)
 
 /* w sent (and size bytes of pixels after it, shared): the reply in *msg, r
    reading its value; 0, or -1 */
-static int
-request(wire_writer *w, void *pix, size_t size, wire_reader *r, mynos_msg_t **msg)
+int
+d_request(wire_writer *w, void *pix, size_t size, wire_reader *r, mynos_msg_t **msg)
 {
-    int ch = mynos_connectToPort(port), res = -1;
+    int ch = mynos_connectToPort(d_port), res = -1;
 
     if (ch >= 0 && mynos_send(ch, w->buf, w->len, 0) >= 0 &&
         (!pix || mynos_send(ch, pix, size, MYNOS_IPC_SHARED) >= 0) &&
@@ -114,34 +111,58 @@ request(wire_writer *w, void *pix, size_t size, wire_reader *r, mynos_msg_t **ms
     return res;
 }
 
-static int
-simple(wire_writer *w, void *pix, size_t size)
+int
+d_simple(wire_writer *w, void *pix, size_t size)
 {
     wire_reader r;
     mynos_msg_t *msg;
 
-    if (request(w, pix, size, &r, &msg) < 0)
+    if (d_request(w, pix, size, &r, &msg) < 0)
         return -1;
     mynos_freeMsg(&msg);
     return 0;
 }
 
-/* ---- the window ---- */
+int
+d_two(int kind, int id, int v)
+{
+    wire_writer w;
+
+    d_start(&w, kind);
+    wire_put_int(&w, id);
+    wire_put_int(&w, v);
+    return d_simple(&w, NULL, 0);
+}
+
+int
+d_bool(int kind, int id, int on)
+{
+    wire_writer w;
+
+    d_start(&w, kind);
+    wire_put_int(&w, id);
+    wire_put_bool(&w, on);
+    return d_simple(&w, NULL, 0);
+}
+
+/* ---- a window's events ---- */
 
 static void *
 events(void *arg)
 {
+    int id = (int) (intptr_t) arg;
+
     for (;;) {
         wire_writer w;
         wire_reader r;
         mynos_msg_t *msg;
-        struct ev e = { 0, 0, 0, 0 };
+        struct ev e = { id, 0, 0, 0, 0 };
 
-        start(&w, D_NEXT_EVENT);
-        wire_put_int(&w, win);
+        d_start(&w, D_NEXT_EVENT);
+        wire_put_int(&w, id);
         wire_put_int(&w, 60000);
-        if (request(&w, NULL, 0, &r, &msg) < 0)
-            e.kind = E_CLOSE;           /* displayd or the session ended */
+        if (d_request(&w, NULL, 0, &r, &msg) < 0)
+            e.kind = E_GONE;            /* destroyed, or displayd's session ended */
         else {
             e.kind = (int) wire_get_int(&r);
             switch (e.kind) {
@@ -149,6 +170,11 @@ events(void *arg)
                 e.a = (int) wire_get_int(&r);
                 e.b = (int) wire_get_int(&r);
                 e.c = (int) wire_get_int(&r);
+                break;
+            case E_RESIZE:
+            case E_MOVED:
+                e.a = (int) wire_get_int(&r);
+                e.b = (int) wire_get_int(&r);
                 break;
             case E_WHEEL:
             case E_SCAN:
@@ -162,11 +188,49 @@ events(void *arg)
         }
         if (e.kind != E_TICK && write(pipe_fd[1], &e, sizeof e) != sizeof e)
             break;
-        if (e.kind == E_CLOSE)
+        if (e.kind == E_GONE)
             break;
     }
     return NULL;
 }
+
+int
+d_watch(int id)
+{
+    pthread_t t;
+    pthread_attr_t a;
+    int r;
+
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&a, 65536);
+    r = pthread_create(&t, &a, events, (void *) (intptr_t) id);
+    pthread_attr_destroy(&a);
+    return r ? -1 : 0;
+}
+
+/* displayd found, and its screen's size (0), or said why not */
+static int
+find_display(int *w, int *h)
+{
+    wire_writer o;
+    wire_reader r;
+    mynos_msg_t *msg;
+
+    if (d_port < 0 && (d_port = mynos_registryLookUp((char *) "display")) < 0) {
+        ErrorF("Xmynos: no display service\n");
+        return -1;
+    }
+    d_start(&o, D_INFO);
+    if (d_request(&o, NULL, 0, &r, &msg) < 0)
+        return -1;
+    *w = (int) wire_get_int(&r);
+    *h = (int) wire_get_int(&r);
+    mynos_freeMsg(&msg);
+    return 0;
+}
+
+/* ---- -rooted: the one window ---- */
 
 static Bool
 open_window(void)
@@ -174,35 +238,31 @@ open_window(void)
     wire_writer w;
     wire_reader r;
     mynos_msg_t *msg;
-    size_t size = ((size_t) width * height * 4 + 4095) & ~(size_t) 4095;
+    size_t size = ((size_t) screen_w * screen_h * 4 + 4095) & ~(size_t) 4095;
     char title[32];
 
     if (win >= 0)
         return TRUE;                    /* (the server's reset: the same) */
-    if ((port = mynos_registryLookUp((char *) "display")) < 0) {
-        ErrorF("Xmynos: no display service\n");
-        return FALSE;
-    }
     pixels = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (pixels == MAP_FAILED)
         return FALSE;
     snprintf(title, sizeof title, "X :%s", display);
-    start(&w, D_CREATE);
+    d_start(&w, D_CREATE);
     wire_put_cstring(&w, title);
-    wire_put_int(&w, width);
-    wire_put_int(&w, height);
-    if (request(&w, NULL, 0, &r, &msg) < 0)
+    wire_put_int(&w, screen_w);
+    wire_put_int(&w, screen_h);
+    if (d_request(&w, NULL, 0, &r, &msg) < 0)
         return FALSE;
     win = (int) wire_get_int(&r);
     mynos_freeMsg(&msg);
-    start(&w, D_ATTACH);
+    d_start(&w, D_ATTACH);
     wire_put_int(&w, win);
-    if (simple(&w, pixels, (size_t) width * height * 4) < 0)
+    if (d_simple(&w, pixels, (size_t) screen_w * screen_h * 4) < 0)
         return FALSE;
-    start(&w, D_RAW_KEYS);
+    d_start(&w, D_RAW_KEYS);
     wire_put_int(&w, win);
     wire_put_bool(&w, 1);
-    simple(&w, NULL, 0);
+    d_simple(&w, NULL, 0);
     return TRUE;
 }
 
@@ -215,6 +275,11 @@ block_handler(void *data, void *timeout)
     BoxPtr b;
     int n;
 
+    if (!rooted) {
+        windows_sync();
+        return;
+    }
+
     if (!region || !RegionNotEmpty(region))
         return;
     n = RegionNumRects(region);
@@ -226,13 +291,13 @@ block_handler(void *data, void *timeout)
     for (; n > 0; n--, b++) {
         wire_writer w;
 
-        start(&w, D_DAMAGE);
+        d_start(&w, D_DAMAGE);
         wire_put_int(&w, win);
         wire_put_int(&w, b->x1);
         wire_put_int(&w, b->y1);
         wire_put_int(&w, b->x2 - b->x1);
         wire_put_int(&w, b->y2 - b->y1);
-        simple(&w, NULL, 0);
+        d_simple(&w, NULL, 0);
     }
     DamageEmpty(damage);
 }
@@ -262,8 +327,8 @@ extended(int b)
     return 0;
 }
 
-static void
-key(int code)
+void
+in_key(int code)
 {
     int b = code & 0x7F, k = code & 0xE000 ? extended(b) : b <= 0x58 ? b : 0;
 
@@ -292,13 +357,66 @@ button(int b, Bool press)
     QueuePointerEvents(mouse, press ? ButtonPress : ButtonRelease, b, 0, &mask);
 }
 
-static void
-set_buttons(int now)
+int
+in_buttons_now(void)
+{
+    return buttons;
+}
+
+int
+in_grabbed(void)
+{
+    DeviceIntPtr m = mouse ? GetMaster(mouse, MASTER_POINTER) : NULL;
+
+    return m && m->deviceGrab.grab != NULL;
+}
+
+void
+in_motion(int x, int y)
+{
+    ValuatorMask mask;
+
+    if (!mouse)
+        return;
+    valuator_mask_zero(&mask);
+    valuator_mask_set(&mask, 0, x);
+    valuator_mask_set(&mask, 1, y);
+    QueuePointerEvents(mouse, MotionNotify, 0, POINTER_ABSOLUTE | POINTER_SCREEN, &mask);
+}
+
+void
+in_wheel(int notches)                  /* down positive */
+{
+    int k;
+
+    for (k = abs(notches); k > 0 && mouse; k--) {
+        button(notches > 0 ? 5 : 4, TRUE);
+        button(notches > 0 ? 5 : 4, FALSE);
+    }
+}
+
+void
+in_release_all(void)
+{
+    int k;
+
+    for (k = 8; k < 256; k++)
+        if (down[k] && keyboard) {
+            QueueKeyboardEvents(keyboard, KeyRelease, k);
+            down[k] = 0;
+        }
+    in_buttons(0);
+}
+
+void
+in_buttons(int now)
 {
     /* display/1: 1 left, 2 right, 4 middle; X: 1 left, 2 middle, 3 right */
     static const int xb[3] = { 1, 3, 2 };
     int i;
 
+    if (!mouse)
+        return;
     for (i = 0; i < 3; i++)
         if ((now ^ buttons) & 1 << i)
             button(xb[i], now >> i & 1);
@@ -310,46 +428,34 @@ input_ready(int fd, int ready, void *data)
 {
     struct ev e[64];
     ssize_t n = read(fd, e, sizeof e);
-    int i, k;
+    int i;
 
-    for (i = 0; i < n / (ssize_t) sizeof e[0]; i++)
+    for (i = 0; i < n / (ssize_t) sizeof e[0]; i++) {
+        if (!rooted) {
+            windows_event(&e[i]);
+            continue;
+        }
         switch (e[i].kind) {
         case E_MOUSE:
-            if (mouse) {
-                ValuatorMask mask;
-
-                valuator_mask_zero(&mask);
-                valuator_mask_set(&mask, 0, e[i].a);
-                valuator_mask_set(&mask, 1, e[i].b);
-                QueuePointerEvents(mouse, MotionNotify, 0,
-                                   POINTER_ABSOLUTE | POINTER_SCREEN, &mask);
-                set_buttons(e[i].c);
-            }
+            in_motion(e[i].a, e[i].b);
+            in_buttons(e[i].c);
             break;
-        case E_WHEEL:                  /* notches, down positive */
-            for (k = abs(e[i].a); k > 0 && mouse; k--) {
-                button(e[i].a > 0 ? 5 : 4, TRUE);
-                button(e[i].a > 0 ? 5 : 4, FALSE);
-            }
+        case E_WHEEL:
+            in_wheel(e[i].a);
             break;
         case E_SCAN:
-            key(e[i].a);
+            in_key(e[i].a);
             break;
         case E_FOCUS:
-            if (!e[i].a) {             /* what is held is let go elsewhere */
-                for (k = 8; k < 256; k++)
-                    if (down[k] && keyboard) {
-                        QueueKeyboardEvents(keyboard, KeyRelease, k);
-                        down[k] = 0;
-                    }
-                if (mouse)
-                    set_buttons(0);
-            }
+            if (!e[i].a)               /* what is held is let go elsewhere */
+                in_release_all();
             break;
         case E_CLOSE:
+        case E_GONE:
             GiveUp(0);
             break;
         }
+    }
 }
 
 void
@@ -417,6 +523,17 @@ mouse_proc(DeviceIntPtr dev, int what)
     return Success;
 }
 
+/* -lifeline: who started the server holds the other end of its input, and
+   however it ends the server does too (ssh -X's) */
+static void
+input_ended(int fd, int ready, void *data)
+{
+    char b[64];
+
+    if (read(fd, b, sizeof b) <= 0)
+        GiveUp(0);
+}
+
 void
 InitInput(int argc, char *argv[])
 {
@@ -426,10 +543,11 @@ InitInput(int argc, char *argv[])
     AssignTypeAndName(keyboard, MakeAtom(XI_KEYBOARD, sizeof(XI_KEYBOARD) - 1, TRUE),
                       "MyNOS keyboard");
     (void) mieqInit();
-    if (pipe_fd[0] < 0) {
-        pthread_t t;
-
-        if (pipe(pipe_fd) < 0 || pthread_create(&t, NULL, events, NULL) != 0)
+    if (lifeline)
+        SetNotifyFd(0, input_ended, X_NOTIFY_READ, NULL);
+    if (rooted && !watched) {
+        watched = 1;
+        if (d_watch(win) < 0)
             FatalError("Xmynos: no thread for the window's events\n");
     }
     SetNotifyFd(pipe_fd[0], input_ready, X_NOTIFY_READ, NULL);
@@ -459,7 +577,8 @@ cross_screen(ScreenPtr screen, Bool entering)
 {
 }
 
-/* X's cursor is not drawn (displayd's arrow is there) */
+/* X draws no cursor: displayd's arrow is there, or the window's own
+   picture (windows.c) */
 static Bool
 cursor_ok(DeviceIntPtr dev, ScreenPtr screen, CursorPtr cursor)
 {
@@ -469,6 +588,8 @@ cursor_ok(DeviceIntPtr dev, ScreenPtr screen, CursorPtr cursor)
 static void
 set_cursor(DeviceIntPtr dev, ScreenPtr screen, CursorPtr cursor, int x, int y)
 {
+    if (!rooted)
+        windows_cursor(cursor);
 }
 
 static void
@@ -527,11 +648,11 @@ randr(ScreenPtr screen)
     if (!RRScreenInit(screen))
         return FALSE;
     rrGetScrPriv(screen)->rrGetInfo = rr_get_info;
-    RRScreenSetSizeRange(screen, width, height, width, height);
-    snprintf(name, sizeof name, "%dx%d", width, height);
+    RRScreenSetSizeRange(screen, screen_w, screen_h, screen_w, screen_h);
+    snprintf(name, sizeof name, "%dx%d", screen_w, screen_h);
     memset(&info, 0, sizeof info);
-    info.width = width;
-    info.height = height;
+    info.width = screen_w;
+    info.height = screen_h;
     info.nameLength = strlen(name);
     return (mode = RRModeGet(&info, name)) &&
         (crtc = RRCrtcCreate(screen, NULL)) &&
@@ -553,6 +674,8 @@ resources(ScreenPtr screen)
     screen->CreateScreenResources = create_resources;
     if (!(*screen->CreateScreenResources) (screen))
         return FALSE;
+    if (!rooted)
+        return TRUE;
     damage = DamageCreate(NULL, NULL, DamageReportNone, TRUE, screen, NULL);
     if (!damage)
         return FALSE;
@@ -560,16 +683,30 @@ resources(ScreenPtr screen)
     return TRUE;
 }
 
+/* the root window's pixels when no window shows it: read (a new window's
+   first content is copied from there), never written: zeros, taken from
+   the system page by page if they are */
+static Bool
+root_pixels(void)
+{
+    if (!pixels)
+        pixels = mmap(NULL, (size_t) screen_w * screen_h * 4, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pixels == MAP_FAILED)
+        pixels = NULL;
+    return pixels != NULL;
+}
+
 static Bool
 screen_init(ScreenPtr screen, int argc, char **argv)
 {
-    if (!open_window())
+    if (rooted ? !open_window() : !root_pixels())
         return FALSE;
     miSetVisualTypesAndMasks(24, (1 << TrueColor) | (1 << DirectColor), 8, TrueColor,
                              0xff0000, 0x00ff00, 0x0000ff);
     miSetPixmapDepths();
-    if (!fbScreenInit(screen, pixels, width, height, monitorResolution, monitorResolution,
-                      width, 32) ||
+    if (!fbScreenInit(screen, pixels, screen_w, screen_h, monitorResolution, monitorResolution,
+                      screen_w, 32) ||
         !fbPictureInit(screen, 0, 0))
         return FALSE;
     if (!randr(screen))
@@ -582,11 +719,54 @@ screen_init(ScreenPtr screen, int argc, char **argv)
         return FALSE;
     if (!DamageSetup(screen))
         return FALSE;
+    if (!rooted && !windows_init(screen))
+        return FALSE;
     create_resources = screen->CreateScreenResources;
     screen->CreateScreenResources = resources;
     close_screen = screen->CloseScreen;
     screen->CloseScreen = screen_closed;
     return RegisterBlockAndWakeupHandlers(block_handler, wakeup_handler, NULL);
+}
+
+/* without -layout: the one of MyNOS's console (console/1's keymap, asked
+   with -1: not changed) */
+static void
+system_layout(void)
+{
+    static const char *const names[] = { "us", "it" };
+    wire_writer w;
+    wire_reader r;
+    mynos_msg_t *msg;
+    int port = mynos_registryLookUp((char *) "console"), ch, l;
+
+    if (port < 0 || (ch = mynos_connectToPort(port)) < 0)
+        return;
+    wire_writer_init(&w);
+    wire_put_cstring(&w, "console/1");
+    wire_put_int(&w, 2 /* keymap */);
+    wire_put_int(&w, -1);
+    if (mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, &msg, 0, 2000) >= 0) {
+        wire_reader_init(&r, msg->start, msg->size);
+        if (wire_get_int(&r) == 0 && (l = (int) wire_get_int(&r)) >= 0 && l < 2 && !r.error)
+            mynos_layout = names[l];
+        mynos_freeMsg(&msg);
+    }
+    wire_writer_free(&w);
+    mynos_freeChannel(ch);
+}
+
+/* the layout chosen before any keyboard is made (the server keeps the
+   first one's map), and named to the programs that ask */
+static void
+choose_layout(void)
+{
+    XkbRMLVOSet set;
+
+    if (!layout_given)
+        system_layout();
+    memset(&set, 0, sizeof set);
+    set.layout = (char *) mynos_layout;
+    XkbSetRulesDflts(&set);
 }
 
 void
@@ -609,6 +789,19 @@ InitOutput(ScreenInfo *info, int argc, char **argv)
     info->bitmapScanlinePad = BITMAP_SCANLINE_PAD;
     info->bitmapBitOrder = BITMAP_BIT_ORDER;
     xorgGlxCreateVendor();
+    choose_layout();
+    if (pipe_fd[0] < 0) {
+        int w, h;
+
+        if (pipe(pipe_fd) < 0)
+            FatalError("Xmynos: no pipe\n");
+        if (find_display(&w, &h) < 0)
+            FatalError("Xmynos: no display (is the graphical session on?)\n");
+        if (!rooted) {
+            screen_w = w;
+            screen_h = h;
+        }
+    }
     if (AddScreen(screen_init, argc, argv) < 0)
         FatalError("Xmynos: no window (is the graphical session on?)\n");
 }
@@ -623,15 +816,24 @@ ddxProcessArgument(int argc, char *argv[], int i)
 
         if (sscanf(argv[i + 1], "%dx%d", &w, &h) == 2 && w >= 64 && h >= 64 &&
             w <= 8192 && h <= 8192) {
-            width = w;
-            height = h;
+            screen_w = w;
+            screen_h = h;
         }
         else
             FatalError("Xmynos: -geometry WIDTHxHEIGHT\n");
         return 2;
     }
+    if (strcmp(argv[i], "-rooted") == 0) {
+        rooted = 1;
+        return 1;
+    }
+    if (strcmp(argv[i], "-lifeline") == 0) {
+        lifeline = 1;
+        return 1;
+    }
     if (strcmp(argv[i], "-layout") == 0 && i + 1 < argc) {
         mynos_layout = argv[i + 1];
+        layout_given = 1;
         return 2;
     }
     return 0;
@@ -640,7 +842,9 @@ ddxProcessArgument(int argc, char *argv[], int i)
 void
 ddxUseMsg(void)
 {
-    ErrorF("-geometry WxH          the X screen's size\n");
+    ErrorF("-rooted                the whole X screen in one window\n");
+    ErrorF("-lifeline              the server ends when its standard input does\n");
+    ErrorF("-geometry WxH          its size\n");
     ErrorF("-layout NAME           the keyboard's (us, it, ...)\n");
 }
 
