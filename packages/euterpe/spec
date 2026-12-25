@@ -3,8 +3,8 @@
 # are euterpe/, as Orpheus's are orpheus/. An application: it uses the
 # system's services as they are (soundd to play, imaged for its splash).
 NAME=euterpe
-VERSION=0.1a
-DESCRIPTION='Euterpe, a digital audio workstation for mixing and mastering: WAV, FLAC, MP3 and other recordings on a timeline, non-destructive editing with undo, a mixer with buses, FX returns and send knobs, effects in chains (a parametric EQ with an analyser, compressor, limiter, gate, reverbs including a convolution reverb, delay, modulation), automation, CLAP and LV2 plugins (each in a process of its own), loudness meters (LUFS, true peak), regions (a gig cut into its songs), projects, export to WAV or MP3 brought to a loudness'
+VERSION=0.1b
+DESCRIPTION='Euterpe, a digital audio workstation for mixing and mastering: WAV, FLAC, MP3 and other recordings on a timeline, non-destructive editing with undo, a mixer with buses, FX returns and send knobs, effects in chains (a parametric EQ with an analyser, compressor, limiter, gate, reverbs including a convolution reverb with real spaces or your own impulse responses, delay, modulation), automation, CLAP and LV2 plugins (each in a process of its own, their own windows through X), loudness meters (LUFS, true peak), regions (a gig cut into its songs), projects, export to WAV or MP3 brought to a loudness'
 CATEGORY=multimedia
 LICENSE=MIT
 LIBRARIES=threads
