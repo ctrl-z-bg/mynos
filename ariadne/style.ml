@@ -5648,4 +5648,8 @@ let () = Nodes.forget_also := (fun mine ->
         anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running);
     Mutex.protect overrides_lock (fun () -> drop overrides; drop override_rules; drop adopted);
     Mutex.protect faces_lock (fun () -> drop faces_by_scope);
-    Mutex.protect sources_lock (fun () -> drop sources_memo)) :: !Nodes.forget_also
+    Mutex.protect sources_lock (fun () -> drop sources_memo);
+    (* (its documents' matched-properties caches: their sheets and up to
+       4096 elements' styles each, kept for good: Ariadne's live data from
+       ~250 to ~970 MB in an hour of sites in one tab, mynos-mmew) *)
+    Mutex.protect mpc_lock (fun () -> drop mpc_states)) :: !Nodes.forget_also
