@@ -5440,3 +5440,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   begun while another plays, was silent (every stream had PulseAudio's sync id
   0; mynos-loie; in nettools 1.17 and 1.18), fixed for nettools 1.19. None of
   the three published yet.
+- **2026-12-25** — VST3 plugins in Euterpe (mynos-lggz): `ports/vst3`, vst3host
+  on the VST3 SDK 3.8.1 (MIT), the SDK's mda set as a package spec (mda-vst3, not
+  published). Plugin windows proven for CLAP and VST3 too, with DPF's cairo
+  example (mynos-coe7 closed). Meters coloured as meters are, the master's Peak
+  held. A loader bug found: a library failing with EINVAL by the program's layout
+  (mynos-x2j0, a reproduction kept). Antialiased TrueType text (Liberation Mono)
+  for every program through Gui and for displayd's titles and bar, in the same
+  cells (mynos-uqow, step 1). Euterpe: snapping, ripple on/off, ripple across all
+  tracks, several clips at once (mynos-dchy.9).
