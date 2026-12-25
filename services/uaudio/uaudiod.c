@@ -451,6 +451,7 @@ static int speak(struct mic * m, struct mynos_sound_ring_header * mix, const sho
   unsigned int usize = MYNOS_USB_RING_HEADER + USB_RING, turns = 0, fb = (unsigned int)(m->ochannels * m->obytes);
   unsigned int step = (unsigned int)(((unsigned long long)MIX_RATE << 16) / (unsigned int)m->orate), pos = 0;
   unsigned int most = AHEAD_PACKETS * (4 + ((unsigned int)m->orate / 1000 + 1) * fb), acc = 0, under = 0;
+  unsigned int in_rate = MIX_RATE, ahead = AHEAD_PACKETS;
   unsigned int seen = 0, per_ms = 0, facc = 0, fbs = 0;   /* the feedback: frames a ms, 16.16 */
   struct mynos_usb_ring_header * out = pages(usize);
   unsigned char * data = (unsigned char *)out + MYNOS_USB_RING_HEADER, rate[3];
@@ -489,6 +490,18 @@ static int speak(struct mic * m, struct mynos_sound_ring_header * mix, const sho
       }
       for (;;) {
         unsigned int nf = (unsigned int)m->orate / 1000, len, at, i, need;
+        /* soundd's frames at another rate (its duplex stream's: the device's
+           own, so none resampled), and fewer packets ahead (sound.md's 9) */
+        {
+          unsigned int r = __atomic_load_n(&mix->rate, __ATOMIC_ACQUIRE), a = __atomic_load_n(&mix->ahead, __ATOMIC_ACQUIRE);
+          unsigned int from = __atomic_load_n(&mix->rate_from, __ATOMIC_ACQUIRE);
+          if (!r) r = MIX_RATE;
+          if (!a) a = AHEAD_PACKETS;
+          if (r != in_rate && (int)(mix->read + (pos >> 16) - from) >= 0) {   /* (from its first frame at that rate) */
+            in_rate = r; step = (unsigned int)(((unsigned long long)r << 16) / (unsigned int)m->orate); pos = 0;
+          }
+          if (a != ahead) { ahead = a; most = ahead * (4 + ((unsigned int)m->orate / 1000 + 1) * fb); }
+        }
         held = __atomic_load_n(&out->written, __ATOMIC_ACQUIRE) - __atomic_load_n(&out->read, __ATOMIC_ACQUIRE);
         if (per_ms) nf = (facc + per_ms) >> 16;   /* the device's pace */
         else if (acc + (unsigned int)m->orate % 1000 >= 1000) nf++;
@@ -519,7 +532,7 @@ static int speak(struct mic * m, struct mynos_sound_ring_header * mix, const sho
         pos &= 0xFFFF;
         __atomic_store_n(&out->written, at, __ATOMIC_RELEASE);
       }
-      mynos_sleep(2000);
+      mynos_sleep(ahead < AHEAD_PACKETS ? 1000 : 2000);   /* (few ahead: a duplex stream's) */
     }
     mynos_log("uaudiod: %s: %u packets played, %u failed, %u bytes dropped, the mix late %u times, "
               "%u values of its clock\n", m->name, out->packets, out->lost, out->dropped, under, fbs);
@@ -543,6 +556,8 @@ static void * speaker_thread(void * arg)
     if (sound < 0) { mynos_sleep(1000000); continue; }
     mix = pages(size);
     if (!mix) break;
+    mix->device = (unsigned int)m->id + 1;        /* the device, as its source says (soundd's duplex) */
+    mix->out_rate = (unsigned int)m->orate;         /* its output's rate */
     begin(&w, "sound/1", 21);                      /* sink */
     wire_put_int(&w, SINK_FRAMES);
     id = call_int(sound, &w, mix, size, why, NULL);
@@ -597,6 +612,7 @@ static void * mic_thread(void * arg)
     if (!out) break;
     out->frames = FRAMES;
     out->rate = m->rate;
+    out->device = (unsigned int)m->id + 1;        /* the device (its sink says the same: sound.md's 9) */
     begin(&w, "sound/1", 17);                      /* source */
     wire_put_int(&w, m->rate);
     wire_put_int(&w, m->channels);
