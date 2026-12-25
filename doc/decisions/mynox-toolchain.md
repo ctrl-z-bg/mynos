@@ -76,9 +76,9 @@ first (cross), x86-64 first, then the i386 and AArch64 if there is time.
    - **The size:** MyNOX's RAM disk goes from 21.6 to 28.2 MB.
      `git-remote-https`, `-http`, `-ftp` and `-ftps` are hard links
      (4.6 MB once); curl is 1.8 MB; `git-http-fetch` is left out.
-   - **wget:** BusyBox's `wget https://` still fails (mynos-7wqy.14). Its
-     TLS never checks the server's certificate anyway, so curl is the
-     client for https.
+   - **wget:** BusyBox's `wget https://` works with BusyBox's own TLS
+     (mynos-7wqy.14). That TLS never checks the server's certificate, and
+     says so, so curl is the client for https.
 
 ## What is built where
 

@@ -4773,3 +4773,30 @@ What was built, and why: `doc/decisions/media.md`, choice 15.
   640x360; whole rows are compared first now.
 
 **Lesson.** Test a video with a picture that moves.
+
+## 2026-12-25 — wget https: a vfork that is a fork (mynos-7wqy.14)
+
+**Symptom.** In MyNOX, `wget https://...` ended with "Broken pipe" (or
+"Invalid argument"). A child process exited 1 without a word.
+
+**Diagnosis.** At first it looked like BusyBox's TLS failing in a forked
+child. Every piece of that worked alone: socketpair, fork, dup2, a socket
+shared after fork, poll, even the child using the socket while the parent
+closed its copy. The clue was a line that never came: "note: TLS
+certificate validation not implemented", which wget prints before its
+own TLS starts. wget was not using its own TLS at all.
+
+**Cause.** With FEATURE_WGET_OPENSSL on, wget first runs `openssl
+s_client` in a vfork'd child. If the exec fails, the child sets a
+`volatile int child_failed` and exits. Under a real vfork the parent sees
+that variable and falls back to BusyBox's TLS. libmynos's vfork is a fork:
+the memory is copied, not lent. So the parent never saw the failure, and
+talked to a child that had already gone.
+
+**Fix.** FEATURE_WGET_OPENSSL off in ports/busybox/config: wget uses
+BusyBox's TLS directly, and https works. Lane c fetches from its own
+server. That TLS checks no certificate (it prints so); curl does.
+
+**Lesson.** A message that should have come and did not tells which path
+really ran. And a program that relies on vfork sharing memory breaks on
+MyNOS: grep a port for `vfork` and a variable set in the child.

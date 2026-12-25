@@ -75,8 +75,8 @@ The server's certificate is checked against Mozilla's authorities
 `--cacert FILE` (curl). Over ssh, a server not met before is asked about
 on a terminal only: in a script, `ssh` to it once by hand, or set
 `GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new"`. BusyBox's
-`wget` does not check certificates (and its https fails, mynos-7wqy.14):
-use curl.
+`wget` fetches over https too, but checks no certificate (it says so):
+for anything that matters, use curl.
 
 ## X (MyNOX 2, mynos-7wqy.5)
 
@@ -121,7 +121,7 @@ folders, `find`, `grep -r`, `sed -i`, `awk`, `sort | uniq -c`, `diff` and
 |---|---|---|
 | `ps`, `df`, `free`, `mount`, `route` | no `/proc` | mynos-7wqy.9 |
 | `ln -s` | the FAT disk has no links | ext2 (mynos-8byl) |
-| `wget https://` | "Broken pipe" | mynos-7wqy.14 |
+| `wget https://` | "Broken pipe" (works since, BusyBox's own TLS) | mynos-7wqy.14 |
 | `ip`, `route` | netlink, `/proc/net` (`ping` works since: an ICMP echo socket) | mynos-7wqy.16 |
 | `python3`, `perl`, `file`, `strace`, `man`, `zip`, `xz -z`; git over http | not there | later |
 

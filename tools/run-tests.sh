@@ -679,9 +679,9 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     # name, no. Then over ssh (nettools' ssh, -o as OpenSSH's), to MyNOX's
     # own sshd with the key just made, and a push back (mynos-7wqy.17)
     if [ -n "$gs" ]; then
-        tools/type-keys.py "$tmp/mon-mx" 'cd /tmp; GIT_SSL_CAINFO=/home/user/ca.pem git clone -q https://10.0.2.2:47643/r.git hr; echo mynox-https-$?-$(cat hr/README); git clone -q https://10.0.2.2:47643/r.git h2 2>/dev/null; echo mynox-untrusted-$?; GIT_SSL_CAINFO=/home/user/ca.pem git clone -q https://10.0.2.2:47644/r.git h3 2>/dev/null; echo mynox-wrongname-$?; cd\n'
+        tools/type-keys.py "$tmp/mon-mx" 'cd /tmp; GIT_SSL_CAINFO=/home/user/ca.pem git clone -q https://10.0.2.2:47643/r.git hr; echo mynox-https-$?-$(cat hr/README); git clone -q https://10.0.2.2:47643/r.git h2 2>/dev/null; echo mynox-untrusted-$?; GIT_SSL_CAINFO=/home/user/ca.pem git clone -q https://10.0.2.2:47644/r.git h3 2>/dev/null; echo mynox-wrongname-$?; wget -q -O /tmp/wr https://10.0.2.2:47643/r.git/HEAD 2>/dev/null; echo mynox-wget-$?-$(cut -c1-9 /tmp/wr); cd\n'
         i=0
-        while [ $i -lt $((60 * slow)) ] && ! grep -aq 'mynox-wrongname-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+        while [ $i -lt $((60 * slow)) ] && ! grep -aq 'mynox-wget-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
         tools/type-keys.py "$tmp/mon-mx" 'ssh-keygen -y >> /etc/secrets/ssh/authorized_keys; cd /tmp; GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new" git clone -q user@localhost:/tmp/hr sr && cd sr && echo three > c && git add c && git -c user.name=M -c user.email=m@l commit -qm three && git push -q origin HEAD:refs/heads/pushed; echo mynox-gitssh-$?-$(git -C /tmp/hr branch | grep -c pushed); cd\n'
         i=0
         while [ $i -lt $((60 * slow)) ] && ! grep -aq 'mynox-gitssh-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
@@ -3703,6 +3703,7 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
         expect "mynox-log: mynox-https-0-mynox-https-42"      # git clone https, our CA (mynos-7wqy.17)
         expect "mynox-log: mynox-untrusted-128"               # not a CA of Mozilla's: refused
         expect "mynox-log: mynox-wrongname-128"               # a certificate for another name: refused
+        expect "mynox-log: mynox-wget-0-ref: refs"            # BusyBox's wget over https (mynos-7wqy.14; it checks no certificate)
         expect "mynox-log: mynox-gitssh-0-1"                  # clone and push over ssh
     fi
 fi
