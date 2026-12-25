@@ -183,7 +183,32 @@ int __stdio_close(FILE * f)
   return r;
 }
 
-/* fopen: libmynos's open, then musl's fdopen */
+/* fdopen: musl's (__fdopen), its own Linux calls done here first: "e"
+   (close-on-exec) and "a" (append) are fcntl's, which musl makes to the
+   kernel itself, and MyNOS's has none: libmynos keeps the descriptors
+   (mynos-7wqy.8: the kernel's "syscall 72" lines of fopen(.., "re")) */
+FILE * __fdopen(int fd, const char * mode);
+FILE * fdopen(int fd, const char * mode)
+{
+  char m[8];
+  size_t i, k = 0;
+  if (!mode || !strchr("rwa", *mode)) { errno = EINVAL; return NULL; }
+  if (fcntl(fd, F_GETFD) < 0) return NULL;        /* (EBADF) */
+  if (strchr(mode, 'e')) fcntl(fd, F_SETFD, FD_CLOEXEC);
+  for (i = 0; mode[i] && k < sizeof m - 1; i++)
+    if (mode[i] != 'e') m[k++] = mode[i];
+  m[k] = 0;
+  if (*m == 'a') {
+    /* (appended where the file ends: libmynos's open with O_APPEND does
+       it at each write; else from where it ends now) */
+    int fl = fcntl(fd, F_GETFL);
+    if (fl >= 0 && !(fl & O_APPEND)) lseek(fd, 0, SEEK_END);
+    m[0] = 'w';
+  }
+  return __fdopen(fd, m);
+}
+
+/* fopen: libmynos's open, then fdopen */
 FILE * fopen(const char * restrict name, const char * restrict mode)
 {
   if (!name) { errno = EFAULT; return NULL; }   /* (a NULL path, as Linux: EFAULT) */

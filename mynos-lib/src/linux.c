@@ -32,6 +32,8 @@
 #include <sched.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/wait.h>
+#include <sys/sendfile.h>
 #include <sys/sysinfo.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -535,3 +537,95 @@ int membarrier(int cmd, int flags)
   return -1;
 }
 #endif
+
+/* ---- small calls of Linux's, answered here (mynos-7wqy.8) ---- */
+
+/* the supplementary groups: none but the user's, 0 (MyNOS has one user) */
+int getgroups(int size, gid_t list[])
+{
+  if (size < 0) { errno = EINVAL; return -1; }
+  if (size == 0) return 1;
+  list[0] = 0;
+  return 1;
+}
+
+/* sendfile: read and written here (BusyBox's cat, copies): from the
+   file's position, or from *offset without moving it */
+ssize_t sendfile(int out, int in, off_t * offset, size_t count)
+{
+  char buf[16384];
+  size_t done = 0;
+  off_t at = offset ? *offset : 0;
+  while (done < count) {
+    size_t want = count - done < sizeof buf ? count - done : sizeof buf;
+    ssize_t n = offset ? pread(in, buf, want, at) : read(in, buf, want), w = 0;
+    if (n < 0) { if (done) break; return -1; }
+    if (n == 0) break;
+    while (w < n) {
+      ssize_t k = write(out, buf + w, n - w);
+      if (k < 0) {
+        if (offset) *offset = at + w;
+        if (done + w) return done + w;
+        return -1;
+      }
+      w += k;
+    }
+    done += n;
+    at += n;
+  }
+  if (offset) *offset = at;
+  return done;
+}
+ssize_t sendfile64(int out, int in, off_t * offset, size_t count) __attribute__((alias("sendfile")));
+
+/* getrusage: this process's processor time, the kernel's (its clock's
+   ticks of 10 ms that found it running: native 38), all as user time;
+   its children's not kept (0), nor the rest */
+int getrusage(int who, struct rusage * ru)
+{
+  unsigned int st[6];
+  if (!ru) { errno = EFAULT; return -1; }
+  memset(ru, 0, sizeof *ru);
+  if (who == RUSAGE_SELF || who == RUSAGE_THREAD) {
+    if (mynos_procstat(getpid(), st) == 0) {
+      ru->ru_utime.tv_sec = st[0] / 100;
+      ru->ru_utime.tv_usec = (st[0] % 100) * 10000;
+      ru->ru_minflt = st[1] + st[2];
+      ru->ru_maxrss = (long)st[3] * 4;
+    }
+    return 0;
+  }
+  if (who == RUSAGE_CHILDREN) return 0;
+  errno = EINVAL;
+  return -1;
+}
+
+/* setrlimit, prlimit: taken, not enforced (no limits but those getrlimit
+   tells, fileio.c: the descriptors, the stack); a limit above them is
+   refused, as Linux's for a hard limit raised */
+int setrlimit(int resource, const struct rlimit * rl)
+{
+  struct rlimit now;
+  if (!rl) { errno = EFAULT; return -1; }
+  if (rl->rlim_cur > rl->rlim_max || getrlimit(resource, &now) < 0) { errno = EINVAL; return -1; }
+  if (rl->rlim_max > now.rlim_max) { errno = EPERM; return -1; }
+  return 0;
+}
+
+int prlimit(pid_t pid, int resource, const struct rlimit * new, struct rlimit * old)
+{
+  if (pid != 0 && pid != getpid()) { errno = EPERM; return -1; }
+  if (old && getrlimit(resource, old) < 0) return -1;
+  return new ? setrlimit(resource, new) : 0;
+}
+
+/* wait4 (wait3 is musl's over it): waitpid's, the child's use not kept by
+   the kernel: 0, not what the stack held (BusyBox's time printed
+   hundreds of thousands of hours) */
+pid_t wait4(pid_t pid, int * status, int options, struct rusage * ru)
+{
+  pid_t r;
+  if (ru) memset(ru, 0, sizeof *ru);
+  r = waitpid(pid, status, options);
+  return r;
+}

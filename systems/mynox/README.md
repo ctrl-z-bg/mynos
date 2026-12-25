@@ -120,8 +120,6 @@ then turns the machine off or restarts it.
 
 ## Not yet
 
-- `sendfile` and `getgroups` (mynos-7wqy.8): `cat` and `id` ask the kernel,
-  which logs the call to the console; so do some `fcntl`s of curl and git.
 - The kernel's and init's messages ("process N exited with code 1") go
   to the console, as in MyNOS.
 

@@ -26,6 +26,8 @@
 #include <sys/file.h>
 #include <ucontext.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/sendfile.h>
 #include <sys/statvfs.h>
 #include <utime.h>
 #include <limits.h>
@@ -884,6 +886,59 @@ static void waits(void)
 static int null_failed;
 #define NUL(call) do { errno = 0; if (!((call) == -1 && errno == EFAULT)) { null_failed++; \
       printf("posix:   NULL path, not EFAULT: %s\n", #call); } } while (0)
+/* Linux's small calls that musl made to the kernel, which has none of
+   them: libmynos answers them (mynos-7wqy.8) */
+static void small_calls(void)
+{
+  gid_t g[4];
+  struct rusage ru;
+  struct rlimit rl, more;
+  int fd, in, st, i;
+  volatile unsigned long spin = 0;
+  char b[32];
+  off_t at = 2;
+  pid_t pid;
+  FILE * f;
+  check("getgroups: the user's group alone, 0", getgroups(0, NULL) == 1 && getgroups(4, g) == 1 && g[0] == 0);
+  /* sendfile: from the file's position, and from an offset left as it was */
+  fd = open("/tmp/sf-in", O_CREAT | O_TRUNC | O_RDWR, 0644);
+  write(fd, "sendfile!", 9);
+  close(fd);
+  in = open("/tmp/sf-in", O_RDONLY);
+  fd = open("/tmp/sf-out", O_CREAT | O_TRUNC | O_RDWR, 0644);
+  i = (int)sendfile(fd, in, &at, 4);
+  check("sendfile: 4 bytes from an offset, which moves", i == 4 && at == 6 && lseek(in, 0, SEEK_CUR) == 0);
+  check("sendfile: the rest from the file's position", sendfile(fd, in, NULL, 100) == 9);
+  close(in);
+  lseek(fd, 0, SEEK_SET);
+  memset(b, 0, sizeof b);
+  read(fd, b, sizeof b - 1);
+  close(fd);
+  check("sendfile: what was sent", !strcmp(b, "ndfisendfile!"));
+  for (i = 0; i < 30000000; i++) spin += i;
+  check("getrusage: its own processor time", getrusage(RUSAGE_SELF, &ru) == 0 &&
+        ru.ru_utime.tv_sec * 1000000 + ru.ru_utime.tv_usec > 0);
+  check("setrlimit: the limit it has, taken", getrlimit(RLIMIT_NOFILE, &rl) == 0 && setrlimit(RLIMIT_NOFILE, &rl) == 0);
+  more = rl;
+  more.rlim_max = more.rlim_cur = rl.rlim_max + 100;
+  check("  more than it has, refused", rl.rlim_max == RLIM_INFINITY || (setrlimit(RLIMIT_NOFILE, &more) < 0 && errno == EPERM));
+  /* fopen's "e" and "a": close-on-exec and appending, libmynos's (musl's
+     fdopen asked the kernel's fcntl) */
+  f = fopen("/tmp/sf-out", "ae");
+  check("fopen(\"ae\"): close-on-exec set", f && (fcntl(fileno(f), F_GETFD) & FD_CLOEXEC));
+  if (f) { fputs("+", f); fclose(f); }
+  fd = open("/tmp/sf-out", O_RDONLY);
+  memset(b, 0, sizeof b);
+  read(fd, b, sizeof b - 1);
+  close(fd);
+  check("  and appended", !strcmp(b, "ndfisendfile!+"));
+  /* wait4: no garbage for the child's use */
+  memset(&ru, 0x55, sizeof ru);
+  if ((pid = fork()) == 0) _exit(3);
+  check("wait4: the child's status, its use 0", wait4(pid, &st, 0, &ru) == pid && WEXITSTATUS(st) == 3 &&
+        ru.ru_utime.tv_sec == 0 && ru.ru_stime.tv_sec == 0);
+}
+
 static void null_paths(void)
 {
   const char * volatile none = NULL;
@@ -910,6 +965,7 @@ static void others(void)
   struct statvfs v;
   char b[PATH_MAX], c[16];
   null_paths();
+  small_calls();
   int n = open("/dev/null", O_RDWR), z = open("/dev/zero", O_RDONLY), r = open("/dev/urandom", O_RDONLY), t, a, saved;
   FILE * f;
   check("/dev/null, /dev/zero", write(n, "x", 1) == 1 && read(n, b, 1) == 0 && (b[0] = 1, read(z, b, 8) == 8) && b[0] == 0
