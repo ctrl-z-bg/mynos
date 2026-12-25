@@ -66,11 +66,11 @@ lib ncurses --without-shared --without-debug --without-cxx --without-cxx-binding
     --without-ada --without-progs --without-tests --without-manpages --disable-db-install \
     --with-fallbacks=xterm,xterm-256color,vt100 --with-termlib
 
-app() {     # FOLDER PROGRAM [configure's arguments]: the program, stripped, in usr/bin
+app() {     # FOLDER PROGRAM (its path there) [configure's arguments]: the program, stripped, in usr/bin
     d=$1 p=$2; shift 2
     cd $w/$d && { [ -f Makefile ] || ./configure --host=$t --prefix=/usr \
         --datarootdir=/usr/share --sysconfdir=/etc "$@" LDFLAGS="$ldflags"; } &&
-    rm -f $p && make -j$jobs && $t-strip -o $root/usr/bin/$p $p
+    rm -f $p && make -j$jobs && $t-strip -o $root/usr/bin/${p##*/} $p
 }
 run xterm app xterm xterm --disable-setuid --disable-setgid --without-utempter \
     --without-xft --disable-freetype --without-xpm --disable-luit --disable-imake \
@@ -81,7 +81,7 @@ mkdir -p $root/usr/share/X11/app-defaults
 for a in XTerm UXTerm XTerm-color; do
     [ ! -f $w/xterm/$a.ad ] || cp $w/xterm/$a.ad $root/usr/share/X11/app-defaults/$a
 done
-run twm app twm twm YACC="bison -y"
+run twm app twm src/twm YACC="bison -y"
 mkdir -p $root/usr/share/X11/twm
 cp $w/twm/src/system.twmrc $root/usr/share/X11/twm/system.twmrc
 run xclock app xclock xclock --without-xft --without-xkb
