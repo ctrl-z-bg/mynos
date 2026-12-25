@@ -39,7 +39,7 @@ podman run -d --name "$ct" --device /dev/net/tun --cap-add NET_ADMIN \
 sleep 3
 code=$(podman exec "$ct" python3 -I /t/mynos-hubd invite)
 
-cp tests/fat/fat16.img "$w/disk.img"
+cp ${disk16:-tests/fat/fat16.img} "$w/disk.img"
 tar -xf "$nt" -C "$w" ./nettools.byte
 echo qemu > "$w/name"
 echo "10.0.2.2:47197   # net-peer.py ntp: the right time" > "$w/ntp"
@@ -89,7 +89,7 @@ check "net invite: a code from a member" console 'for 10 minutes, once'
 check "the hub has the member" sh -c "podman exec $ct python3 -I /t/mynos-hubd members | grep -q 'qemu'"
 # a second MyNOS, b, joins with the code qemu gave; the two talk through the hub
 code_b=$(tr -d '\r' < "$w/log" | sed -n 's/.*on the other machine, net join \([0-9A-Z-]*\).*/\1/p' | tail -1)
-cp tests/fat/fat16.img "$w/diskb.img"
+cp ${disk16:-tests/fat/fat16.img} "$w/diskb.img"
 echo b > "$w/nameb"
 tools/in-container.sh dev sh -c "mcopy -i $w/diskb.img $w/nettools.byte ::/home/user/nettools.byte && mmd -i $w/diskb.img ::/etc/ipc && mcopy -i $w/diskb.img $w/nameb ::/etc/ipc/name"
 NET=1 DISK=$w/diskb.img MEM=512 tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" \

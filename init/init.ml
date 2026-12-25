@@ -155,6 +155,17 @@ let clean_end = function
 
 (* ---- the power (Power, "power/1"): any process may ask ---- *)
 
+(* the disks' own caches, written before the power goes; S seconds at most: a
+   disk that does not answer does not keep the machine on (mynos-mii0) *)
+let flush_disks s =
+  let written = Atomic.make false in
+  ignore (Domain.spawn (fun () ->
+      List.iter (fun service -> try Block.flush (Block.connect ~service ()) with _ -> ()) [ "ata0"; "vblk0" ];
+      Atomic.set written true));
+  let until = Mynos.uptime () +. s in
+  let rec wait () = Atomic.get written || (Mynos.uptime () < until && (Mynos.sleep 0.05; wait ())) in
+  if not (wait ()) then log "the disk did not write its cache: going on"
+
 let power_off () =
   (* the graphical session first: the text console is back *)
   (* (not waited for without end: a display service that does not answer
@@ -169,10 +180,12 @@ let power_off () =
      if not (wait 100) then log "the graphical session does not end: going on without it"
    | exception Mynos.Error _ -> ());
   (* each disk asked something (the system's at /mnt/disk0, a stick's at
-     /mnt/usb0): its fatfs writes what writes left (the FAT, the files'
-     entries) before it answers *)
+     /mnt/usb0): its service writes what writes left (the FAT, the files'
+     entries; ext2fs then says that the disk is clean) before it answers;
+     then the drives' caches, which have these last writes too *)
   (try Array.iter (fun d -> try ignore (Sys.readdir ("/mnt/" ^ d)) with _ -> ())
          (Sys.readdir "/mnt") with _ -> ());
+  flush_disks 10.;
   Mynos.sleep 0.3
 
 (* ACPI's soft off (sleep state 5) as the firmware's tables say it
@@ -290,17 +303,7 @@ let power_service () =
         caller.Ipc.pid;
       ignore (Domain.spawn (fun () ->
           Mynos.sleep 0.2;
-          (* the disk's cache, written before the power goes *)
-          (* (40 s at most: a disk that does not answer does not keep the
-             machine on; mynos-mii0) *)
-          let written = Atomic.make false in
-          ignore (Domain.spawn (fun () ->
-              List.iter (fun service ->
-                  try Block.flush (Block.connect ~service ()) with _ -> ())
-                [ "ata0"; "vblk0" ];
-              Atomic.set written true));
-          let rec wait n = Atomic.get written || (n > 0 && (Mynos.sleep 0.05; wait (n - 1))) in
-          if not (wait 800) then log "the disk did not write its cache: going on";
+          flush_disks 40.;
           act ()));
       match r with Power.Shutdown -> () | Power.Reboot -> () }
 

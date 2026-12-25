@@ -92,6 +92,15 @@ let base =
 let boot = Bytes.of_string (Block.read dev base 1)
 let bps = u16 boot 11
 let spc = u8 boot 13
+
+(* a partition whose table says FAT and which holds something else, or was
+   never formatted: said, and no disk (not an error of ours, which init would
+   start again five times) *)
+let not_fat () =
+  Mynos.log (Printf.sprintf "fatfs: %s: no FAT16 or FAT32 file system of 512-byte sectors on it, though its partition says so: not mounted\n" taken);
+  exit 0
+let () = if bps <> 512 || spc = 0 then not_fat ()
+
 let reserved = u16 boot 14
 let nfats = u8 boot 16
 let root_entries = u16 boot 17
@@ -105,9 +114,7 @@ let fat32 = clusters >= 65525
 let root_cluster = if fat32 then u32 boot 44 else 0
 let cluster_bytes = spc * bps
 
-let () =
-  if bps <> 512 || spc = 0 || clusters < 4085 then
-    failwith "fatfs: not a FAT16 or FAT32 volume of 512-byte sectors"
+let () = if clusters < 4085 then not_fat ()
 
 (* ---- the sectors, through a cache (Sectors: a 128th of the RAM, written
    through) ---- *)

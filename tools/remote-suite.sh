@@ -10,6 +10,7 @@
 #   -n NAME   the tree's name there (default: the branch's); each branch
 #             its own, so that several run at once without waiting
 #   LANES="a k"   some lanes only
+#   EXT2DISK=1    the system's disk an ext2 one (tools/run-tests.sh)
 #
 # The machines are listed in mynos-remotes in the repository's .git folder
 # (all the worktrees see it, git never takes it): NAME USER@ADDRESS FOLDER a
@@ -50,7 +51,7 @@ $ssh "$to" "[ -d '$tree/.git' ] || { git init -q '$tree' && cd '$tree' &&
 GIT_SSH_COMMAND=$ssh git push -q "$to:$tree" +HEAD:refs/heads/work --tags
 echo "remote-suite.sh: $(git log -1 --format='%h %s' | cut -c1-60) on $host, $($ssh "$to" uptime </dev/null | sed 's/.*load/load/')"
 $ssh "$to" "mkdir -p '$logs' && rm -f '$logs'/* && cd '$tree' &&
-    tmux new-session -d -s '$session' \"env PATH='$dir/bin':\$PATH LANES='${LANES:-}' tools/remote-round.sh '$logs' $*\"" </dev/null
+    tmux new-session -d -s '$session' \"env PATH='$dir/bin':\$PATH LANES='${LANES:-}' EXT2DISK='${EXT2DISK:-}' tools/remote-round.sh '$logs' $*\"" </dev/null
 # (a line that falls does not end the round there: asked again)
 tries=0
 until $ssh "$to" "sleep 5; while tmux has-session -t '=$session' 2>/dev/null; do sleep 10; done" </dev/null; do
