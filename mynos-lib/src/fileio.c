@@ -1176,13 +1176,40 @@ static int name_here(const char * path, void * type)
    eighth of them open and closes the rest; with no limit it kept all
    its inputs open and ran out (camlboy's 79 objects, mynos-ejb8). The
    main thread's stack: the kernel's 8 MB. The other limits: none. */
+/* setrlimit (prlimit, ulimit) keeps what it is told, and getrlimit gives
+   it back; nothing enforces it (mynos-7wqy.8, posix.md): a limit lowered
+   is said, not kept to. A hard limit raised above what MyNOS has is
+   refused (EPERM), as Linux's for a hard limit raised */
+static struct rlimit rlimits_set[RLIM_NLIMITS];
+static unsigned char rlimit_was_set[RLIM_NLIMITS];
+
 int getrlimit(int resource, struct rlimit * rl)
 {
   if (!rl) { errno = EFAULT; return -1; }
+  if (resource < 0 || resource >= RLIM_NLIMITS) { errno = EINVAL; return -1; }
+  if (rlimit_was_set[resource]) { *rl = rlimits_set[resource]; return 0; }
   rl->rlim_cur = rl->rlim_max =
     resource == RLIMIT_NOFILE ? (rlim_t)(FD_MAX - 3) :
     resource == RLIMIT_STACK ? (rlim_t)MYNOS_STACK_BYTES : RLIM_INFINITY;
   return 0;
+}
+
+int setrlimit(int resource, const struct rlimit * rl)
+{
+  struct rlimit now;
+  if (!rl) { errno = EFAULT; return -1; }
+  if (getrlimit(resource, &now) < 0 || rl->rlim_cur > rl->rlim_max) { errno = EINVAL; return -1; }
+  if (rl->rlim_max > now.rlim_max) { errno = EPERM; return -1; }
+  rlimits_set[resource] = *rl;
+  rlimit_was_set[resource] = 1;
+  return 0;
+}
+
+int prlimit(pid_t pid, int resource, const struct rlimit * new, struct rlimit * old)
+{
+  if (pid != 0 && pid != getpid()) { errno = EPERM; return -1; }
+  if (old && getrlimit(resource, old) < 0) return -1;
+  return new ? setrlimit(resource, new) : 0;
 }
 
 /* ---- redirections of fds 0-2 ----

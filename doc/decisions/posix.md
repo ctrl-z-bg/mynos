@@ -154,6 +154,24 @@ no longer closes them. `execve` names them to the next program
 (`MYNOS_FDS`) before the numbers. `RLIMIT_NOFILE` still says 253, the files
 open at once.
 
+### Linux's small calls (2026-12-25, mynos-7wqy.8)
+
+musl makes some Linux calls to the kernel itself, which MyNOS's does not
+have; libmynos answers them in the program:
+
+- **fopen's "e" and "a":** musl's fdopen sets close-on-exec and appending
+  with the kernel's fcntl. libmynos's fopen sets them with its own and
+  gives musl's fdopen the mode without them.
+- **sendfile:** read and written in the program.
+- **getgroups:** the user's group alone, 0.
+- **getrusage:** the process's own processor time, from the kernel's
+  ticks, all of it counted as user time. Its children's is 0.
+- **wait4:** gives a zeroed rusage. The kernel keeps no child's use.
+- **setrlimit, prlimit, ulimit:** the limits are kept and getrlimit gives
+  them back, but **nothing enforces them**. A limit lowered is only said.
+  A hard limit raised above what MyNOS has (`RLIMIT_NOFILE`'s 253, the
+  stack's 8 MB) is refused with EPERM.
+
 ## The phases
 
 0. This decision, the measure, the sizes, the libc's overlay.

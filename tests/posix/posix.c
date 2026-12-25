@@ -922,6 +922,11 @@ static void small_calls(void)
   more = rl;
   more.rlim_max = more.rlim_cur = rl.rlim_max + 100;
   check("  more than it has, refused", rl.rlim_max == RLIM_INFINITY || (setrlimit(RLIMIT_NOFILE, &more) < 0 && errno == EPERM));
+  more = rl;
+  more.rlim_cur = 64;
+  check("  lowered, getrlimit says so (kept, not enforced)", setrlimit(RLIMIT_NOFILE, &more) == 0 &&
+        getrlimit(RLIMIT_NOFILE, &more) == 0 && more.rlim_cur == 64 && more.rlim_max == rl.rlim_max);
+  setrlimit(RLIMIT_NOFILE, &rl);
   /* fopen's "e" and "a": close-on-exec and appending, libmynos's (musl's
      fdopen asked the kernel's fcntl) */
   f = fopen("/tmp/sf-out", "ae");

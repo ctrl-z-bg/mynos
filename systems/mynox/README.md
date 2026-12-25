@@ -112,6 +112,12 @@ ioctls. Setting an address or a route is refused ("Operation not
 permitted"): the configuration is netd's, by DHCP. `ip` is left out:
 it speaks netlink, which MyNOS has not.
 
+## Limits
+
+`ulimit` and setrlimit are taken and told back by getrlimit, but not
+enforced: a limit lowered is not kept to. More descriptors than MyNOS has
+(253) are refused (`doc/decisions/posix.md`).
+
 ## Turning it off
 
 `poweroff`, `halt`, `reboot`, `shutdown -h now` (or `-r`, `+M`, `HH:MM`),

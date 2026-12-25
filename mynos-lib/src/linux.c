@@ -600,25 +600,6 @@ int getrusage(int who, struct rusage * ru)
   return -1;
 }
 
-/* setrlimit, prlimit: taken, not enforced (no limits but those getrlimit
-   tells, fileio.c: the descriptors, the stack); a limit above them is
-   refused, as Linux's for a hard limit raised */
-int setrlimit(int resource, const struct rlimit * rl)
-{
-  struct rlimit now;
-  if (!rl) { errno = EFAULT; return -1; }
-  if (rl->rlim_cur > rl->rlim_max || getrlimit(resource, &now) < 0) { errno = EINVAL; return -1; }
-  if (rl->rlim_max > now.rlim_max) { errno = EPERM; return -1; }
-  return 0;
-}
-
-int prlimit(pid_t pid, int resource, const struct rlimit * new, struct rlimit * old)
-{
-  if (pid != 0 && pid != getpid()) { errno = EPERM; return -1; }
-  if (old && getrlimit(resource, old) < 0) return -1;
-  return new ? setrlimit(resource, new) : 0;
-}
-
 /* wait4 (wait3 is musl's over it): waitpid's, the child's use not kept by
    the kernel: 0, not what the stack held (BusyBox's time printed
    hundreds of thousands of hours) */

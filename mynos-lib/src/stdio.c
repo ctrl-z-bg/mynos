@@ -183,29 +183,21 @@ int __stdio_close(FILE * f)
   return r;
 }
 
-/* fdopen: musl's (__fdopen), its own Linux calls done here first: "e"
-   (close-on-exec) and "a" (append) are fcntl's, which musl makes to the
-   kernel itself, and MyNOS's has none: libmynos keeps the descriptors
-   (mynos-7wqy.8: the kernel's "syscall 72" lines of fopen(.., "re")) */
-FILE * __fdopen(int fd, const char * mode);
-FILE * fdopen(int fd, const char * mode)
+/* musl's fdopen makes Linux's fcntl itself for "e" (close-on-exec) and
+   "a" (append), and MyNOS's kernel has none (its "syscall 72" lines,
+   mynos-7wqy.8): fopen does them with libmynos's, then gives musl's
+   fdopen the mode without them ("a": its file opened with O_APPEND,
+   which libmynos's writes keep) */
+static FILE * fdopen_here(int fd, const char * mode)
 {
   char m[8];
   size_t i, k = 0;
-  if (!mode || !strchr("rwa", *mode)) { errno = EINVAL; return NULL; }
-  if (fcntl(fd, F_GETFD) < 0) return NULL;        /* (EBADF) */
   if (strchr(mode, 'e')) fcntl(fd, F_SETFD, FD_CLOEXEC);
   for (i = 0; mode[i] && k < sizeof m - 1; i++)
     if (mode[i] != 'e') m[k++] = mode[i];
   m[k] = 0;
-  if (*m == 'a') {
-    /* (appended where the file ends: libmynos's open with O_APPEND does
-       it at each write; else from where it ends now) */
-    int fl = fcntl(fd, F_GETFL);
-    if (fl >= 0 && !(fl & O_APPEND)) lseek(fd, 0, SEEK_END);
-    m[0] = 'w';
-  }
-  return __fdopen(fd, m);
+  if (*m == 'a') m[0] = 'w';
+  return fdopen(fd, m);
 }
 
 /* fopen: libmynos's open, then fdopen */
@@ -224,7 +216,7 @@ FILE * fopen(const char * restrict name, const char * restrict mode)
   if (*mode == 'a') flags |= O_APPEND;
   if (strchr(mode, 'x')) flags |= O_EXCL;
   if ((fd = open(name, flags, 0666)) < 0) return 0;
-  if ((f = fdopen(fd, mode)) == NULL) {
+  if ((f = fdopen_here(fd, mode)) == NULL) {
     close(fd);
     return 0;
   }
