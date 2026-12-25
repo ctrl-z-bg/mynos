@@ -53,7 +53,7 @@ ends, the text console comes back.
 - **The pointer in tests:** QEMU's monitor does not move it
   (`mouse_move`, with vmmouse as the active mouse), so the suite types
   into the first xterm, which `startx` puts under the pointer's first
-  place. A person's mouse is displayd's, as in MyNOS: tried by Cesare.
+  place. A person's mouse is displayd's, as in MyNOS: for Cesare to try.
 - **Not there:** FreeType and fontconfig (xterm without Xft), xinit's
   own programs, xrandr, a display manager; only the x86-64 is built.
 
