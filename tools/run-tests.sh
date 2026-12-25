@@ -634,7 +634,7 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
         services/registry/registry services/fs/memrofs/memrofsd \
         systems/mynox/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logmx" \
-        -monitor "unix:$tmp/mon-mx,server,nowait" &
+        -monitor "unix:$tmp/mon-mx,server,nowait" -machine vmport=off &
     qemu=$!
     i=0
     while [ $i -lt $((60 * slow)) ] && ! grep -aq '^~ # ' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
@@ -740,9 +740,16 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
         tools/type-keys.py "$tmp/mon-mx" '(startx > /tmp/sx.log 2>&1 &)\n'
         sleep $((15 * slow))
         [ -z "${SHOTS:-}" ] || printf 'screendump %s/mynox-x.ppm\n' "$SHOTS" | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1 || true
+        # the pointer (the PS/2 mouse: QEMU's vmmouse off, -machine
+        # vmport=off, which the monitor's mouse_move does not move) off the
+        # xterm: what is typed is not its (twm's focus follows the pointer);
+        # back on it, it is
+        printf 'mouse_move 400 300\n' | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1; sleep 1
+        tools/type-keys.py "$tmp/mon-mx" 'echo mynox-nofocus > /home/user/nf.txt\n'; sleep 1
+        printf 'mouse_move -500 -200\n' | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1; sleep 1
         tools/type-keys.py "$tmp/mon-mx" 'echo mynox-x-$((6 * 7)) > /home/user/x.txt; exit\n'
         sleep $((6 * slow))
-        tools/type-keys.py "$tmp/mon-mx" 'echo mynox-after-x-$(cat /home/user/x.txt)\n'
+        tools/type-keys.py "$tmp/mon-mx" 'echo mynox-after-x-$(cat /home/user/x.txt)-$(ls /home/user/nf.txt 2>/dev/null | wc -l)\n'
         i=0
         while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-after-x-' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
     fi
@@ -3689,7 +3696,7 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     fi
     [ -x build/mynox-tools/usr/bin/git ] && expect "mynox: ssh: mynox-git-2-1"
     [ -x build/mynox-tools/usr/bin/Xmynos ] &&
-        expect "mynox-log: mynox-after-x-mynox-x-42"         # X: startx, xterm, exit (mynos-7wqy.5)
+        expect "mynox-log: mynox-after-x-mynox-x-42-0"       # X: startx, the pointer moved off and on the xterm, exit (mynos-7wqy.5)
     if [ -x build/mynox-tools/usr/libexec/git-core/git-remote-https ]; then
         expect "mynox-log: mynox-https-0-mynox-https-42"      # git clone https, our CA (mynos-7wqy.17)
         expect "mynox-log: mynox-untrusted-128"               # not a CA of Mozilla's: refused

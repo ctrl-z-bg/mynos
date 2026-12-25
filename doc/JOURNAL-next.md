@@ -4686,6 +4686,11 @@ Alessandro's server (ports/xserver, unchanged). The design is in
 
 **Size.** MyNOX's RAM disk goes from 28.2 to 42.7 MB.
 
+**Later the same day:** with vmmouse off (`-machine vmport=off`) the
+monitor's `mouse_move` drives the PS/2 mouse, and the pointer moves. Lane
+c now moves it off the xterm, checks that what it types there is lost,
+moves it back, and types the command.
+
 **Lesson.** A test harness's way in (here, the pointer) can differ from a
 person's. Find out which input really arrives before blaming the program.
 
