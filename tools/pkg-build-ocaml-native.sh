@@ -17,7 +17,11 @@
 # dev-x86_64's, in build/x86_64/tree):
 #   tools/pkg-build-ocaml-native.sh OUTDIR NAME...
 # (OUTDIR/native/*.tar.gz, OUTDIR/native.json: tools/pkg-publish.sh
-# CLONE OUTDIR publishes them). The program finds its files as its
+# CLONE OUTDIR publishes them). NATIVE_EXTRA in its spec: files for this
+# processor only, SOURCE:PATH, SOURCE in this tree (a tree is one
+# processor's: Euterpe's plugin hosts, ports/clap/claphost and
+# ports/lv2/lv2host, built there by ports/clap/build.sh and
+# ports/lv2/build.sh). The program finds its files as its
 # bytecode did (beside it, else in /usr/local/pkg/NAME): installed in
 # /usr/local/pkg/NAME/bin, it finds them in /usr/local/pkg/NAME. Its commands are
 # given the script's path, as the bytecode's were (SCRIPT_COMMANDS: #!).
@@ -105,6 +109,13 @@ PY
         first=${first:-$prog}
     done
     for m in $NATIVE_LINKS; do rm -f "$st/src/$m.ml"; done
+    # its files for this processor (NATIVE_EXTRA): this tree's
+    NATIVE_EXTRA=$(NATIVE_EXTRA=; . "./packages/$name/spec"; printf '%s' "$NATIVE_EXTRA")
+    for f in $NATIVE_EXTRA; do
+        src=${f%%:*} dst=${f#*:}
+        [ -f "$root/$src" ] || { echo "pkg-build-ocaml-native: $name: no $src (NATIVE_EXTRA)" >&2; exit 1; }
+        mkdir -p "$st/$(dirname "$dst")" && cp "$root/$src" "$st/$dst"
+    done
     rm -f "$st/package.json"
     # its commands: the program, or (several commands) the program given
     # each script's path

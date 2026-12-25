@@ -1,0 +1,16 @@
+# Guitarix's LV2 plugins' native package (tools/pkg-build-native.sh,
+# doc/decisions/binary-packages.md): ports/guitarix-lv2/build.sh ARCH
+# first, for each processor. Euterpe finds them in its lv2/ folder and
+# runs each in lv2host (in Euterpe's own package).
+NAME=guitarix-lv2
+VERSION=0.47.0
+REVISION=1
+DESCRIPTION="Guitarix's effects for Euterpe: amps (GX Amplifier, JCM800 and studio preamps, metal amp and head), the cabinet, pedals (Tube Screamer, fuzzes, overdrives, boosters, wahs), delays, reverbs, chorus, flanger, phaser, tremolos, multiband dynamics, tape, a tuner: guitarix's LV2 set, their sound without their windows"
+CATEGORY=multimedia
+LICENSE=GPL-2.0-or-later
+ARCHS='x86_64 aarch64'
+MIN_MYNOS=2.0.1+1296              # (a5675f58: the dynamic loader, which lv2host and the plugins need)
+DEPENDS=euterpe                   # (lv2host, in Euterpe's native package, runs them)
+TREES='build/guitarix-lv2-$ARCH/stage/lv2:lv2'
+DOC=ports/guitarix-lv2/README.md
+SOURCE="guitarix, commit c18479644306d148985196336f1c291bcfaac632: https://github.com/brummer10/guitarix/archive/c18479644306d148985196336f1c291bcfaac632.tar.gz (sha256 296b78bd8ddbdb11e3c5306d5f479637bd9f0c03ed332896b140d99a12e6a458); FFTW 3.3.11 (GPL): https://www.fftw.org/fftw-3.3.11.tar.gz (sha256 5630c24cdeb33b131612f7eb4b1a9934234754f9f388ff8617458d0be6f239a1); Eigen 3.4.0 (MPL 2.0, headers): https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz (sha256 8586084f71f9bde545ee7fa6d00288b264a2b7ac3607b974e54d13e7162c1c72); libstdc++ and libgcc_s (GCC 14.2, GPL with the runtime exception); the build: ports/guitarix-lv2 in MyNOS (https://github.com/ctrl-z-bg/mynos)"

@@ -3,7 +3,7 @@
 # are euterpe/, as Orpheus's are orpheus/. An application: it uses the
 # system's services as they are (soundd to play, imaged for its splash).
 NAME=euterpe
-VERSION=0.1
+VERSION=0.1a
 DESCRIPTION='Euterpe, a digital audio workstation: WAV and FLAC recordings on a timeline, non-destructive editing (cut, copy, paste, split, undo), a mixer (faders, pan, mute, solo, meters), loudness meters (LUFS), regions (a gig cut into its songs), rendering to WAV'
 CATEGORY=multimedia
 LICENSE=MIT
@@ -16,3 +16,6 @@ SOURCES='wav.ml spectrum.ml conv.ml fx.ml edit.ml mix.ml meter.ml peaks.ml flac.
 RUN=euterpe
 DOC=packages/euterpe/README.md
 EXTRA=packages/euterpe/splash.jpg:splash.jpg
+# its plugin hosts, in its native packages (doc/decisions/daw.md, Plugins):
+# built in the tree by ports/clap/build.sh and ports/lv2/build.sh ARCH first
+NATIVE_EXTRA='ports/clap/claphost:bin/claphost ports/lv2/lv2host:bin/lv2host'

@@ -9,7 +9,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe gig.wav ...          those files, a track each
     euterpe song.eut             a project saved before
 
-## What it does (version 0.1)
+## What it does (version 0.1a)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
@@ -36,8 +36,10 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   Chorus...); each channel's page has a send knob for each return.
 - **A convolution reverb** of its own: spaces made (hall, room, plate,
   chamber, cathedral) or a WAV file's impulse response, with no latency.
-- **CLAP plugins** built for MyNOS (the euterpe-clap package), each in
-  a process of its own: one that crashes stops only itself.
+- **Plugins:** CLAP and LV2 plugins built for MyNOS, yours in
+  /home/user/.clap and /home/user/.lv2, or packages' (guitarix-lv2:
+  guitarix's effects); each in a process of its own (claphost, lv2host,
+  in this package): one that crashes stops only itself.
 - **Automation:** a track's volume, pan or any effect setting drawn as
   points over the track (its A button), read every 64 frames.
 - **Regions:** Find songs (F) proposes where a gig's songs are, from its

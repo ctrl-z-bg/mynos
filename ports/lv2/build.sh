@@ -6,8 +6,9 @@
 #
 # Usage: ports/lv2/build.sh [ARCH]     (x86_64, the default; aarch64)
 # Needs that architecture's MyNOS built first (its loader). What goes on
-# MyNOS: build/lv2-ARCH/stage/usr/local/pkg/euterpe-clap/bin/lv2host
-# (euterpe-clap's package carries both hosts).
+# MyNOS: lv2host, built in the tree (ports/lv2/lv2host, which Euterpe's
+# native package takes: packages/euterpe/spec, NATIVE_EXTRA); a copy in
+# build/lv2-ARCH.
 set -eu
 cd "$(dirname "$0")/../.."
 arch=${1:-x86_64}
@@ -31,8 +32,8 @@ grep -v '^#' ports/lv2/sources | while read -r name repo commit sha; do
     mv $tree/ports/lv2/ext/$name-$commit $tree/ports/lv2/ext/$name
 done
 w=build/lv2-$arch
-rm -rf $w; mkdir -p $w/stage/usr/local/pkg/euterpe-clap/bin
+rm -rf $w; mkdir -p $w
 tools/in-container.sh $image sh -c "cd $tree/ports/lv2 && make clean >/dev/null && make -j8 STRIP=$strip" > $w/make.log 2>&1 ||
     { grep -E 'error|Error' $w/make.log | head -20; tail -5 $w/make.log; exit 1; }
-cp $tree/ports/lv2/lv2host $w/stage/usr/local/pkg/euterpe-clap/bin/lv2host
-ls -l $w/stage/usr/local/pkg/euterpe-clap/bin/
+cp $tree/ports/lv2/lv2host $w/lv2host
+ls -l $w/lv2host

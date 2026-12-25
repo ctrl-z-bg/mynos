@@ -195,6 +195,7 @@ static union { LV2_Atom_Sequence seq; unsigned char room[8192]; } atom_in[16], a
 
 static float abuf_in[2][MAX_FRAMES], abuf_out[2][MAX_FRAMES];
 
+static LilvNode * n_type;
 static LilvNode * n_audio, * n_control, * n_input, * n_output, * n_atom, * n_integer, * n_toggled, * n_enum, * n_instrument, * n_optional;
 
 /* ---- the requests ---- */
@@ -205,11 +206,20 @@ static void list(out_t * w)
   LILV_FOREACH (plugins, i, plugins) {
     const LilvPlugin * p = lilv_plugins_get(plugins, i);
     LilvNode * name = lilv_plugin_get_name(p), * author = lilv_plugin_get_author_name(p);
-    const LilvPluginClass * cls = lilv_plugin_get_class(p);
-    const char * label = cls ? lilv_node_as_string(lilv_plugin_class_get_label(cls)) : "";
-    const char * curi = cls ? lilv_node_as_uri(lilv_plugin_class_get_uri(cls)) : "";
-    char feats[256];
-    snprintf(feats, sizeof feats, "%s%s", curi && strstr(curi, "InstrumentPlugin") ? "instrument," : "", label ? label : "");
+    /* its types as its Turtle says them (a lv2:DistortionPlugin...): the
+       part after #, "instrument" for an instrument (lilv knows LV2's class
+       tree only from LV2's own Turtle, not loaded here) */
+    char feats[512] = "";
+    LilvNodes * types = lilv_plugin_get_value(p, n_type);
+    LILV_FOREACH (nodes, t, types) {
+      const char * u = lilv_node_as_uri(lilv_nodes_get(types, t));
+      const char * h = u ? strrchr(u, '#') : NULL;
+      if (!h || !strcmp(h + 1, "Plugin")) continue;
+      if (!strcmp(h + 1, "InstrumentPlugin")) strncat(feats, "instrument,", sizeof feats - strlen(feats) - 1);
+      strncat(feats, h + 1, sizeof feats - strlen(feats) - 1);
+      strncat(feats, ",", sizeof feats - strlen(feats) - 1);
+    }
+    lilv_nodes_free(types);
     putstr(w, lilv_node_as_uri(lilv_plugin_get_uri(p)));
     putstr(w, name ? lilv_node_as_string(name) : "");
     putstr(w, author ? lilv_node_as_string(author) : "");
@@ -381,6 +391,7 @@ int main(int argc, char ** argv)
   if (argc < 3) { fprintf(stderr, "usage: lv2host BUNDLE NAME\n"); return 2; }
   no_denormals();
   world = lilv_world_new();
+  n_type = lilv_new_uri(world, "http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
   n_audio = lilv_new_uri(world, LV2_CORE__AudioPort);
   n_control = lilv_new_uri(world, LV2_CORE__ControlPort);
   n_input = lilv_new_uri(world, LV2_CORE__InputPort);
