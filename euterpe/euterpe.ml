@@ -261,7 +261,8 @@ let ruler_step rate zoom =
   match List.find_opt (fun s -> px s >= 90.) steps with Some s -> s | None -> 3600.
 
 (* ---- drawing helpers ---- *)
-let text ?(bold = false) ?(c = c_text) (g : Gfx.t) x y s = ignore (Gfx.text ~bold g x y s c)
+(* (a label: Liberation Sans when Gui has it, mynos-uqow step 2) *)
+let text ?(bold = false) ?(c = c_text) (g : Gfx.t) x y s = ignore (Gfx.label ~bold g x y s c)
 
 (* a click on a rectangle: released over it, and pressed in it too (a
    knob dragged and let go over a button does not press the button) *)
@@ -274,7 +275,7 @@ let button ?(on = false) ?(on_colour = c_clip_head) (ui : Gui.ui) x y w h label 
   let hov = Gui.hovered ui x y w h in
   Gfx.fill ui.g x y w h (if on then on_colour else if hov then c_panel_hi else c_panel);
   Gfx.rect ui.g x y w h c_line;
-  let tw = Gfx.cells label * Gfx.char_w in
+  let tw = Gfx.label_width ~bold:on label in
   text ~bold:on ui.g (x + (w - tw) / 2) (y + (h - Gfx.char_h) / 2) label;
   clicked_in ui x y w h
 
@@ -551,7 +552,7 @@ let knob_text (q : Fx.param) v =
   else if q.Fx.unit_ = "" && q.Fx.hi <= 2. then Printf.sprintf "%.2f" v
   else Printf.sprintf "%.1f%s" v q.Fx.unit_
 
-let centred g cx y ?(c = c_text) s = text ~c g (cx - Gfx.cells s * Gfx.char_w / 2) y s
+let centred g cx y ?(c = c_text) s = text ~c g (cx - Gfx.label_width s / 2) y s
 
 (* a channel's page's title: its name, its insert chain (a tab each: a
    click shows it), + to add one, and Sends (a track's: its send knobs).
@@ -562,12 +563,12 @@ let draw_chain_bar ?(right = 72) ui st x0 x1 y where current =
     | None -> ("Master", p.master_fx, false)
     | Some tid -> (match find_track p tid with Some t -> (t.name, t.fx, not t.bus) | None -> ("", [], false)) in
   text ~bold:true g (x0 + 10) (y + 6) (owner ^ ":");
-  let start_x = x0 + 18 + Gfx.cells (owner ^ ":") * Gfx.char_w in
+  let start_x = x0 + 18 + Gfx.label_width (owner ^ ":") in
   (* room: up to the page's own buttons, less + and Sends *)
   let limit = x1 - right - 40 - 100 - (if has_sends then 80 else 0) in
   let label ie = let nm = Fx.name ie.kind in if String.length nm > 12 then String.sub nm 0 11 ^ "." else nm in
   let items = Array.of_list chain in
-  let width i = Gfx.cells (label items.(i)) * Gfx.char_w + 12 + 16 + 14 in
+  let width i = Gfx.label_width (label items.(i)) + 12 + 16 + 14 in
   let off = chain_off p where in
   let n = Array.length items in
   (* the tabs shown: from [first], so that the one shown on the page is among them *)
@@ -582,7 +583,7 @@ let draw_chain_bar ?(right = 72) ui st x0 x1 y where current =
     if !last = i - 1 && !cx + width i <= limit then begin
       let ie = items.(i) in
       let nm = label ie in
-      let bw = Gfx.cells nm * Gfx.char_w + 12 + 14 in
+      let bw = Gfx.label_width nm + 12 + 14 in
       if i > !first then text ~c:c_dim g (!cx - 12) (y + 6) ">";
       (* its dot: on (green) or bypassed (grey), a click on it switches; the
          rest of the tab shows it *)
@@ -638,7 +639,7 @@ let draw_sends_panel ui st x0 x1 =
               let lvl = match cur with Some sd -> sd.level | None -> 0. and pre = match cur with Some sd -> sd.pre | None -> false in
               let colour = band_colours.(k mod Array.length band_colours) in
               let top = y + 60 in
-              let nm = if Gfx.cells b.name * Gfx.char_w > cw - 6 then String.sub b.name 0 ((cw - 6) / Gfx.char_w) else b.name in
+              let nm = if Gfx.label_width b.name > cw - 6 then String.sub b.name 0 ((cw - 6) / Gfx.char_w) else b.name in
               centred g cx top ~c:colour nm;
               let d = Float.max (-60.) (db_of lvl) in
               let q = { Fx.pname = "send"; lo = -60.; hi = 6.; def = 0.; unit_ = "dB"; log = false; stepped = false } in
@@ -1021,7 +1022,7 @@ let draw_fx_panel ui st x0 x1 =
             Printf.sprintf "%d  %s  %s%s  Q %.2f" (b + 1) Fx.eq_band_types.(t) (value_text params.(4 * b + 1) e.values.(4 * b + 1))
               (if t >= 4 then "" else "  " ^ value_text params.(4 * b + 2) e.values.(4 * b + 2)) e.values.(4 * b + 3)
           | None -> "drag a dot; wheel: Q; double click: a band; right button: off" in
-        text ~c:(match hovered with Some b -> band_colours.(b) | None -> c_dim) g (gx + gw - 8 - Gfx.cells info * Gfx.char_w) (gy + 4) info;
+        text ~c:(match hovered with Some b -> band_colours.(b) | None -> c_dim) g (gx + gw - 8 - Gfx.label_width info) (gy + 4) info;
         (* the rows: a band each, its number (chosen), type (a click: the next), frequency, gain, Q *)
         (* a band a column: its number (a click chooses it), its type (a
            click: the next), then knobs: frequency, gain, Q *)
@@ -1082,7 +1083,7 @@ let draw_fx_panel ui st x0 x1 =
               let col = k mod cols and row = k / cols in
               let cx = x0 + 10 + col * cw + cw / 2 and top = y + 34 + row * 122 in
               let name = q.Fx.pname in
-              let name = if Gfx.cells name * Gfx.char_w > cw - 4 then String.sub name 0 (max 1 ((cw - 4) / Gfx.char_w)) else name in
+              let name = if Gfx.label_width name > cw - 4 then String.sub name 0 (max 1 ((cw - 4) / Gfx.char_w)) else name in
               centred g cx top ~c:c_dim name;
               let v = if i < Array.length e.values then e.values.(i) else q.Fx.def in
               let ky = top + 50 in
@@ -1147,7 +1148,7 @@ let draw_mixer ui st =
         end;
         let tr = { tr with pan = pan_now } in
         let pan_text = if Float.abs tr.pan < 0.01 then "C" else if tr.pan < 0. then Printf.sprintf "L%d" (int_of_float (-. tr.pan *. 100.)) else Printf.sprintf "R%d" (int_of_float (tr.pan *. 100.)) in
-        text ~c:c_dim g (x + (strip_w - Gfx.cells pan_text * Gfx.char_w) / 2) (y + 70) pan_text;
+        text ~c:c_dim g (x + (strip_w - Gfx.label_width pan_text) / 2) (y + 70) pan_text;
         draw_inserts ui st (x + 4) (y + 82) (strip_w - 8) 2 (Some tr.tid) tr.fx;
         let fy = y + 150 in
         let fh = mixer_h - 34 - (fy - y) in
@@ -1162,7 +1163,7 @@ let draw_mixer ui st =
         vmeter g (x + 60) fy fh r;
         Hashtbl.replace st.strip_levels tr.tid (l *. 0.85, r *. 0.85);
         let dt = if d <= -60. then "-inf" else Printf.sprintf "%+.1f" d in
-        text ~c:c_text g (x + (strip_w - Gfx.cells dt * Gfx.char_w) / 2) (y + mixer_h - 30) dt
+        text ~c:c_text g (x + (strip_w - Gfx.label_width dt) / 2) (y + mixer_h - 30) dt
       end)
     p.tracks;
   st.hist <- !hist;
@@ -1184,15 +1185,18 @@ let draw_mixer ui st =
   vmeter g (x + 60) fy fh pr;
   let dt = if d = neg_infinity then "-inf" else Printf.sprintf "%+.1f" d in
   text g (x + 10) (y + mixer_h - 30) dt;
-  let fmt v = if v = neg_infinity then "  --" else Printf.sprintf "%5.1f" v in
+  (* (the numbers right-aligned: a proportional face's spaces are not its digits) *)
+  let fmt v = if v = neg_infinity then "--" else Printf.sprintf "%.1f" v in
+  let lx_r = x + 84 + 134 in
+  let num ?(c = c_text) y v = let s = fmt v in text ~bold:true ~c g (lx_r - Gfx.label_width ~bold:true s) y s in
   let lx = x + 84 and ly = y + 40 in
   text ~c:c_dim g lx ly "Loudness (LUFS)";
-  let row k label v = text ~c:c_dim g lx (ly + 24 + 22 * k) label; text ~bold:true g (lx + 94) (ly + 24 + 22 * k) (fmt v) in
+  let row k label v = text ~c:c_dim g lx (ly + 24 + 22 * k) label; num (ly + 24 + 22 * k) v in
   row 0 "Momentary" m; row 1 "Short" s_; row 2 "Integrated" i_;
   text ~c:c_dim g lx (ly + 96) "Peak (dB)";
-  text ~bold:true g (lx + 94) (ly + 96) (fmt pk);
+  num (ly + 96) pk;
   text ~c:c_dim g lx (ly + 118) "True peak";
-  text ~bold:true ~c:(if tp > -1. then c_meter_clip else c_text) g (lx + 94) (ly + 118) (fmt tp);
+  num ~c:(if tp > -1. then c_meter_clip else c_text) (ly + 118) tp;
   text ~c:c_dim g lx (ly + 146) "Effects";
   draw_inserts ui st lx (ly + 166) 136 4 None p.master_fx;
   draw_fx_panel ui st (6 + List.length p.tracks * (strip_w + 4) + 4) (x - 8)
@@ -1213,7 +1217,7 @@ let draw_ruler ui st =
     if x >= header_w then begin
       Gfx.fill g x (y + 12) 1 (ruler_h - 12) c_dim;
       let label = if step < 1. then Printf.sprintf "%s.%d" (short_time p.rate !f) (!f mod p.rate * 10 / p.rate) else short_time p.rate !f in
-      if x + 3 + Gfx.cells label * Gfx.char_w <= w then text ~c:c_dim g (x + 3) (y + 3) label
+      if x + 3 + Gfx.label_width label <= w then text ~c:c_dim g (x + 3) (y + 3) label
     end;
     f := !f + step_f
   done;
@@ -1265,7 +1269,7 @@ let draw_ruler ui st =
       if x >= header_w && x < w then begin
         Gfx.fill g x y 1 ruler_h c_play;
         Gfx.fill g x y 7 7 c_play;
-        let tw = Gfx.cells m.mname * Gfx.char_w + 6 in
+        let tw = Gfx.label_width m.mname + 6 in
         Gfx.with_clip x y (min (tw + 9) (w - x)) ruler_h (fun () ->
             Gfx.fill g (x + 7) (y + 1) tw (ruler_h - 3) c_bg;
             text ~c:c_play g (x + 10) (y + 3) m.mname)
@@ -1672,7 +1676,7 @@ let draw_status ui st =
     | None -> "No selection: drag across a track" in
   text ~c:c_dim g 10 (h - status_h + 2) sel;
   let right = Printf.sprintf "%d Hz  %d tracks  %s" p.rate (List.length p.tracks) (if st.status = "" then "" else "  " ^ st.status) in
-  text ~c:c_dim g (w - 10 - Gfx.cells right * Gfx.char_w) (h - status_h + 2) right
+  text ~c:c_dim g (w - 10 - Gfx.label_width right) (h - status_h + 2) right
 
 (* ---- the demo: a gig made up (its waveform only: no sound yet) ---- *)
 let demo_source ~rate ~secs =
@@ -2048,7 +2052,7 @@ let chips ui x y label (choices : (string * string) list) cur =
   text ~c:c_dim g x (y + 3) label;
   let cx = ref (x + 86) and pick = ref cur in
   List.iter (fun (v, shown) ->
-      let w = Gfx.cells shown * Gfx.char_w + 16 in
+      let w = Gfx.label_width shown + 16 in
       if button ~on:(cur = v) ui !cx y w 20 shown then pick := v;
       cx := !cx + w + 4) (("", "All") :: choices);
   !pick
