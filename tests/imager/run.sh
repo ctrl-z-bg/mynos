@@ -118,17 +118,19 @@ raspi)
     check "a Pi's card: its name, the Wi-Fi's wifi.env" \
         '[ "$(mt mtype -i "$I" ::/etc/ipc/name)" = imagertest ] && mt mtype -i "$I" ::/etc/secrets/wifi.env | grep -q "^SSID=TestNet$"'
     mt mcopy -n -i "$I" ::/kernel8.img "$T/kernel8.img"; mt mcopy -n -i "$I" ::/mynos.mod "$T/mynos.mod"
-    : > "$T/sp"
+    : > "$T/sp"; : > "$T/sp0"
     qemu-system-aarch64 -M raspi3b -m 1G -kernel "$T/kernel8.img" \
         -device "loader,file=$T/mynos.mod,addr=0x04000000,force-raw=on" \
         -drive file="$img",format=raw,if=sd -display none -monitor "unix:$T/mon,server,nowait" \
-        -serial null -serial file:"$T/sp" >/dev/null 2>&1 &
+        -serial file:"$T/sp0" -serial file:"$T/sp" >/dev/null 2>&1 &
     q=$!
-    i=0; while [ $i -lt 150 ] && ! grep -aq "pkg: the first boot" "$T/sp"; do sleep 2; i=$((i + 1)); done
+    i=0; while [ $i -lt 150 ] && ! grep -aq "pkg: the first boot" "$T/sp" "$T/sp0"; do sleep 2; i=$((i + 1)); done
     sleep 5
     printf 'quit\n' | socat - "UNIX-CONNECT:$T/mon" >/dev/null 2>&1; wait $q 2>/dev/null; q=
     check "a Pi's first boot: zork1 and zmachine installed from the card" \
-        'grep -aq "pkg: the first boot: 1 package from the card, installed" "$T/sp"'
+        'grep -aq "pkg: the first boot: 1 package from the card, installed" "$T/sp" "$T/sp0" ||
+         for f in $(mt mdir -b -i "$I" ::/var/log/services); do mt mtype -i "$I" "$f"; done |
+           grep -aq "pkg: the first boot: 1 package from the card, installed"'
     check "a Pi's card after: the packages there, its repository gone" \
         'mt mdir -b -i "$I" ::/local/pkg | grep -q zmachine && ! mt mdir -b -i "$I" ::/local/pkg | grep -q firstboot'
     rm -f "$img"
