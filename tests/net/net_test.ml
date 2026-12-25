@@ -411,8 +411,14 @@ let () =
        Printf.printf "net: 20 small messages in %.0f ms\n%!" (1000. *. t);
        right && refused && t < 1.5
      with r -> r | exception e -> print_endline (error e); false);
-  ok &&& check "tools: 33 requests of 2 services, as tools"
-    (List.length tools = 33
+  ok &&& check "interfaces: lo and eth0, eth0's address netd's, its traffic counted"
+    (match Net.call n Net.Interfaces with
+     | l -> List.exists (fun (i : Net.iface) -> i.name = "lo" && i.inet = "127.0.0.1") l
+            && List.exists (fun (i : Net.iface) -> i.name = "eth0" && i.inet = "10.0.2.15" && i.up
+                                                   && i.rx_packets > 0. && i.tx_packets > 0.) l
+     | exception e -> print_endline (error e); false);
+  ok &&& check "tools: 34 requests of 2 services, as tools"
+    (List.length tools = 34
      && (Tools.find tools "net_ping").tool.Llm.schema
         = {|{"type":"object","properties":{"address":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["address","timeout_ms"]}|});
   ok &&& check "tools: net_config from JSON"
