@@ -2480,12 +2480,16 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     if seen a 'does not trust this machine yet'; then
         echo "ipcpair: FAIL b refuses a's link (does not trust this machine yet): the rest skipped" >> "$part"
     else
+    # a recording measured is no longer needed: together they filled B's
+    # disk (the last one "cut short", 2026-12-25). KEEP=1: all kept
+    measured() { [ -n "${KEEP:-}" ] || tk b "rm /home/user/$1.trace\\n"; }
     bench() {   # FILE WAY [TASK]: B gives the task, recorded with A, measured
         tk b "trace -m a -o /home/user/$1.trace agentbench.byte -m here,a $2 ${3:-[read_file] /etc/ipc/name}\\n"
         upto b 240 "^recording: /home/user/$1\\.trace"
         # (its end by a line of its own: an earlier bench's "balance:"
         # was enough for upto, and the next command was typed into this one)
         tk b "trace measure /home/user/$1.trace; echo measured-$1\\n"; upto b 60 "^measured-$1\$"
+        measured "$1"
         sleep $((2 * slow))
     }
     bench d delegate; bench c contract; bench n model @/home/user/plan.txt
@@ -2494,21 +2498,26 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # A's agent falls while it runs a part from the board (once its log
     # has one more task than before)
     tasks_on_a() { tr -d '\r' < "$tmp/logipc-a" | grep -acE "$1"; }
-    new_task() {   # PATTERN: within 60 s, a's agentd starts one more task
-        n0=$(tasks_on_a "$1"); i=0
+    # PATTERN N: within 60 s, a's agentd has started more than N tasks. N is
+    # counted before the command that gives them: counted after it, a quick
+    # task was among them already, and A's agent was killed too late
+    new_task() {
+        n0=$2; i=0
         while [ $i -lt $((60 * slow)) ] && [ "$(tasks_on_a "$1")" -le "$n0" ]; do
             sleep 1; i=$((i + 1))
         done
     }
+    n=$(tasks_on_a 'agentd: task [0-9]+, for board #')
     tk b "trace -m a -o /home/user/f.trace agentbench.byte board [read_file] /etc/ipc/name\\n"
-    new_task 'agentd: task [0-9]+, for board #'; tk a 'kill agent\n'
+    new_task 'agentd: task [0-9]+, for board #' "$n"; tk a 'kill agent\n'
     upto b 240 '^recording: /home/user/f\.trace'
-    tk b 'trace measure /home/user/f.trace; echo measured-f\n'; upto b 60 '^measured-f$'; sleep $((2 * slow))
+    tk b 'trace measure /home/user/f.trace; echo measured-f\n'; upto b 60 '^measured-f$'; measured f; sleep $((2 * slow))
     # and while it runs a part delegated
     for m in a b; do start_on $m 'cp /home/user/plain.env /etc/agent.env; echo rules-plain\n' 'rules-plain$'; done
     start_on a 'agentd.byte &\n' 'agentd: service agent'
+    n=$(tasks_on_a 'agentd: task [0-9]+, for b ')
     tk b "trace -m a -o /home/user/g.trace agentbench.byte -m here,a delegate [read_file] /etc/ipc/name\\n"
-    new_task 'agentd: task [0-9]+, for b '; tk a 'kill agent\n'
+    new_task 'agentd: task [0-9]+, for b ' "$n"; tk a 'kill agent\n'
     upto b 240 '^recording: /home/user/g\.trace'
     tk b 'trace measure /home/user/g.trace; echo measured-g\n'; upto b 60 '^measured-g$'; sleep $((2 * slow))
     # phase 3: who calls, as A's services see B (whoami, approvalsd), and

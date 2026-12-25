@@ -5451,3 +5451,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   tracks, several clips at once (mynos-dchy.9).
 - **2026-12-25** — `tests/viewer`: the title bar's check reads a pixel without
   letters (it fell on the antialiased title, mynos-uqow).
+- **2026-12-25** — Lane h's two machines: recordings removed once measured (they
+  filled the disk), a machine's tasks counted before the command that gives them.

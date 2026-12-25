@@ -4294,3 +4294,28 @@ right.
 **Lesson.** A colour checked at a point is checked where nothing is written.
 A change to how all text looks touches every lane that reads the screen, c
 too.
+
+## 2026-12-25 — Two machines' agents: two failures, two defects of the test (mynos-b4mg's speed)
+
+**Symptom.** Lane h, once each, in whole rounds: on AArch64 (next, 3d3dd68f)
+"trace measure, the tasks on both machines ..."; on i386 (mynox with next
+merged) "delegation gives a fallen machine's parts to another". Alone, lane h
+passed three times on i386.
+
+**Causes.**
+- **AArch64:** `trace: No space left on device`, then "a recording cut short".
+  B's disk is 16 MB, and the test left on it seven recordings, up to 34000
+  events each.
+- **i386:** A's agent has to be killed while it works. The test typed the
+  command, then counted the tasks A had begun, then waited for one more. Since
+  net/1's `nodelay` a call to the other machine takes 2 ms, not 300 to 600: a
+  task may have begun before the count, which then waits for one more that
+  never comes. The parts all ended (4 done in 4.35 s, two on each machine)
+  before A's agent was killed. This one is read from the log and the script;
+  not reproduced on purpose.
+
+**Fix.** A recording is removed once measured (KEEP=1 keeps them all); the
+tasks are counted before the command is typed.
+
+**Lesson.** "One more than now" is counted before the cause, never after. A
+faster system finds the tests that leaned on its slowness.
