@@ -8,6 +8,41 @@ let peak a from = let m = ref 0. in Array.iteri (fun i v -> if i >= 2 * from the
 let db = Fx.to_db
 let run k v a = let s = Fx.make rate k in Fx.process rate k v s a (Array.length a / 2); a
 
+(* the convolution: against the sum itself, responses of several lengths
+   (within the head, at its end, into each FFT level, past them) *)
+let () =
+  Random.init 11;
+  let worst = ref 0. in
+  List.iter (fun len ->
+      let hl = Array.init len (fun _ -> Random.float 2. -. 1.) and hr = Array.init len (fun _ -> Random.float 2. -. 1.) in
+      let n = 9000 in
+      let x = Array.init n (fun _ -> Random.float 2. -. 1.) in
+      let c = Conv.create hl hr in
+      for t = 0 to n - 1 do
+        Conv.run c x.(t);
+        let el = ref 0. and er = ref 0. in
+        for k = 0 to min t (len - 1) do el := !el +. x.(t - k) *. hl.(k); er := !er +. x.(t - k) *. hr.(k) done;
+        worst := Float.max !worst (Float.max (Float.abs (c.Conv.out_l -. !el)) (Float.abs (c.Conv.out_r -. !er)))
+      done)
+    [ 1; 100; 128; 129; 300; 2048; 2049; 5000 ];
+  (* by blocks of many sizes, the same *)
+  let hl = Array.init 5000 (fun _ -> Random.float 2. -. 1.) and hr = Array.init 5000 (fun _ -> Random.float 2. -. 1.) in
+  let x = Array.init 9000 (fun _ -> Random.float 2. -. 1.) in
+  let c1 = Conv.create hl hr and c2 = Conv.create hl hr in
+  let t = ref 0 and sz = ref 1 in
+  while !t < 9000 do
+    let n = min !sz (9000 - !t) in
+    let ol = Array.make n 0. and orr = Array.make n 0. in
+    Conv.process c2 (Array.sub x !t n) ol orr n;
+    for f = 0 to n - 1 do
+      Conv.run c1 x.(!t + f);
+      worst := Float.max !worst (Float.max (Float.abs (c1.Conv.out_l -. ol.(f))) (Float.abs (c1.Conv.out_r -. orr.(f))))
+    done;
+    t := !t + n; sz := (!sz * 7 + 3) mod 3001 + 1
+  done;
+  Printf.printf "%s convolution: the sum itself within %.2e (lengths 1 to 5000, 9000 frames; by blocks too)\n" (if !worst < 1e-9 then "ok  " else "FAIL") !worst;
+  if !worst >= 1e-9 then exit 1
+
 (* the analyser: a full-scale sine on a bin reads 0 dB there, far below elsewhere *)
 let () =
   let n = 4096 in
@@ -16,6 +51,47 @@ let () =
   Printf.printf "%s spectrum: a full-scale sine %.2f dB on its bin, %.1f dB 20 bins off\n"
     (if Float.abs d.(100) < 0.05 && d.(120) < -100. then "ok  " else "FAIL") d.(100) d.(120);
   if not (Float.abs d.(100) < 0.05 && d.(120) < -100.) then exit 1
+
+(* the convolution reverb: dry alone at mix 0; at mix 1 about as loud as
+   its input; a cathedral's tail longer than a room's; a response from a
+   file used, and when it cannot be read, a space made instead *)
+let () =
+  let k = Fx.Convolution "" in
+  let v = Fx.defaults k in
+  let x = sine ~amp:0.5 440. 4800 in
+  let dry = Array.copy x in
+  let v0 = Array.copy v in v0.(7) <- 0.;
+  check "convolution: mix 0, the dry sound" (run k v0 x = dry);
+  Random.init 5;
+  (* (the same on both sides: a stereo input is heard summed to mono) *)
+  let noise = let m = Array.init 96000 (fun _ -> Random.float 1. -. 0.5) in Array.init (2 * 96000) (fun i -> m.(i / 2)) in
+  let rms a from = let s = ref 0. and c = ref 0 in Array.iteri (fun i y -> if i >= 2 * from then (s := !s +. y *. y; incr c)) a; sqrt (!s /. float !c) in
+  let v1 = Array.copy v in v1.(7) <- 1.; v1.(4) <- 20.; v1.(5) <- 20000.;
+  let wet = run k v1 (Array.copy noise) in
+  let d = db (rms wet 48000 /. rms noise 48000) in
+  Printf.printf "%s convolution: noise through the hall at mix 1, %+.1f dB\n" (if d > -3. && d < 3. then "ok  " else "FAIL") d;
+  check "convolution: about as loud as its input" (d > -3. && d < 3.);
+  let tail space =
+    let v2 = Array.copy v1 in v2.(0) <- float space; v2.(3) <- 0.;
+    let imp = Array.make (2 * 96000) 0. in imp.(0) <- 1.; imp.(1) <- 1.;
+    let out = run k v2 imp in
+    let e from upto = let s = ref 0. in for i = 2 * from to 2 * upto - 1 do s := !s +. out.(i) *. out.(i) done; !s in
+    e 48000 96000 /. e 0 48000 in
+  let room = tail 1 and cath = tail 4 in
+  check (Printf.sprintf "convolution: a cathedral's second second (%.3f) more than a room's (%.6f)" cath room) (cath > 0.02 && room < 0.001);
+  let asked = ref "" in
+  Fx.ir_file := (fun f _ -> asked := f; Some ([| 1.; 0.5 |], [| 1.; 0.5 |]));
+  let kf = Fx.Convolution "/home/user/ir.wav" in
+  let vf = Array.copy v1 in vf.(3) <- 0.; vf.(6) <- 1.;
+  let imp = Array.make 64 0. in imp.(0) <- 1.; imp.(1) <- 1.;
+  let out = run kf vf imp in
+  check (Printf.sprintf "convolution: a file's response (%s; %.3f %.3f)" !asked out.(0) out.(2))
+    (!asked = "/home/user/ir.wav" && Float.abs (out.(2) /. out.(0) -. 0.5) < 0.15);
+  let failed = ref "" in
+  Fx.ir_file := (fun _ _ -> None);
+  Fx.ir_failed := (fun f -> failed := f);
+  ignore (run kf vf (Array.make 64 0.));
+  check "convolution: a file not read, said, a space made" (!failed = "/home/user/ir.wav")
 
 let () =
   (* EQ: a peak of +6 dB at 1 kHz *)

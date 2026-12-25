@@ -30,6 +30,14 @@ let audible p =
 let levels : (int, float * float) Hashtbl.t = Hashtbl.create 16
 let levels_lock = Mutex.create ()
 
+(* the effects' gain reductions (dB) since the window last took them, as played *)
+let reductions : (int, float) Hashtbl.t = Hashtbl.create 8
+
+let take_reductions () =
+  Mutex.protect levels_lock (fun () ->
+      let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) reductions [] in
+      Hashtbl.reset reductions; l)
+
 let take_levels () =
   Mutex.protect levels_lock (fun () ->
       let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) levels [] in
@@ -40,6 +48,9 @@ let take_levels () =
 type state = { rate : int; fx : (int, Fx.state) Hashtbl.t; live : bool }   (* live: played (an analyser may listen) *)
 
 let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live }
+
+(* the plugins' processes of a mixing ended (a render done, playing stopped) *)
+let close st = Hashtbl.iter (fun _ s -> Fx.close s) st.fx; Hashtbl.reset st.fx
 
 (* the analyser's tap: one insert's input and output (mono), as played,
    the last [tap_n] frames; the window reads them *)
@@ -73,7 +84,12 @@ let chain st (l : insert list) (a : float array) n =
         let tapped = st.live && e.eid = Atomic.get tap_eid in
         if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_pre !tap_w a n);
         Fx.process st.rate e.kind e.values s a n;
-        if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_post !tap_w a n; tap_w := !tap_w + n)
+        if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_post !tap_w a n; tap_w := !tap_w + n);
+        if st.live then
+          match Fx.reduction s with
+          | Some r -> Mutex.protect levels_lock (fun () ->
+              Hashtbl.replace reductions e.eid (Float.max r (Option.value (Hashtbl.find_opt reductions e.eid) ~default:0.)))
+          | None -> ()
       end) l
 
 (* [n] frames of the timeline from [t] into [out] (2n floats, L R),
@@ -183,4 +199,4 @@ let render_range ?master ?(block = 4096) (p : Edit.project) read a b emit =
       emit buf n;
       go (t + n)
     end in
-  go a
+  Fun.protect ~finally:(fun () -> close st) (fun () -> go a)

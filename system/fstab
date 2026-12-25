@@ -3,12 +3,13 @@
 #   SERVICE PATH [ro]         the file service's root at PATH, read-only
 #                             if ro (any service that speaks fs/1)
 #   bind FROM TO [ro]         TO is what FROM is (a folder of a service)
-# The disk (fatfs) whole at /mnt/disk0, its folders in the hierarchy
+# The disk whole at /mnt/disk0, its folders in the hierarchy
 # (mynos-ewyy.2): its etc hides the RAM disk's /etc, this file's, once
-# read.
+# read. "disk" stands for the service that has it, fatfs or ext2, which
+# mounts itself there (doc/decisions/ext2-system-disk.md)
 memrofs  /           ro
 tmpfs    /tmp
-fatfs    /mnt/disk0
+disk     /mnt/disk0
 bind /mnt/disk0/etc    /etc
 bind /mnt/disk0/home   /home
 bind /mnt/disk0/var    /var

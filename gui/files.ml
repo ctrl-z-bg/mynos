@@ -106,6 +106,8 @@ let served st dir =
   | "tmpfs" -> place ^ ": in memory, lost at shutdown. Served by " ^ who service ^ "."
   | "fatfs" -> place ^ ": on the FAT disk, kept across boots. Served by " ^ who service
                ^ "; its blocks come from " ^ who "ata0" ^ "."
+  | "ext2" -> place ^ ": on the ext2 disk, kept across boots. Served by " ^ who service
+              ^ "; its blocks come from " ^ who "ata0" ^ "."
   | "memrofs" -> place ^ ": the RAM disk, read-only, loaded at boot. Served by " ^ who service ^ "."
   | _ -> place ^ ": served by " ^ who service ^ "."
 

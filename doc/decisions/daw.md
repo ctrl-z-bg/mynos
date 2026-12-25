@@ -77,12 +77,36 @@ Named for the muse of music, as MyNOS's programs are for the myths
   master's chain, each to its own file, its loudness matched if wished.
 - **Automation** (later): a parameter's envelope, read every few dozen
   frames.
-- **Plugins** (later): VST binaries are Windows', macOS' or a Linux
-  desktop's: not loadable without that desktop (or Wine,
-  doc/decisions/wine.md, only proposed). Open plugins compiled for
-  MyNOS can be: CLAP (MIT, a small C interface), each plugin a process of
-  its own with shared-memory buffers (a plugin that crashes does not take
-  the mix down).
+- **A channel's effects** (the owner's, 2026-12-25): a chain of inserts,
+  any number, in order; and an FX bank: FX returns (buses, their effects
+  wet only: a hall, a plate, a room, a cathedral by convolution, a delay,
+  a chorus...), each channel choosing which of them it feeds and how much
+  (a send knob a return, before or after its fader). Any effect is both:
+  an insert in a chain, or a return's. A channel's page (its name
+  clicked) shows its chain as tabs and its send knobs.
+- **Plugins (CLAP)** (the owner's, 2026-12-25: "Clap plugin!"): VST
+  binaries are Windows', macOS' or a Linux desktop's: not loadable without
+  that desktop (or Wine, doc/decisions/wine.md, only proposed). Open
+  plugins compiled for MyNOS can be: CLAP (MIT, a small C interface;
+  ports/clap carries its headers, 1.2.11).
+  - **A process a plugin:** `claphost FILE NAME` (ports/clap, C, a
+    dynamic program: loader.md's dlopen) loads the plugin, registers NAME
+    and serves Euterpe on one channel kept open: a list of what the file
+    holds, a plugin created, its parameters, audio processed a block at a
+    time (float stereo; parameter changes as CLAP events), its state saved
+    and loaded. A plugin that crashes takes its process down, not the
+    mix: Euterpe passes the sound through that insert and says so. Euterpe
+    gone, the channel breaks and claphost ends.
+  - **No plugin windows:** CLAP's GUIs are X11's, Cocoa's or Win32's;
+    Euterpe draws a plugin's parameters as knobs (the params extension),
+    as it does its own effects'.
+  - **Where plugins are:** /home/user/.clap and the packages'
+    /usr/local/pkg/NAME/clap (a plugin collection is a native package of
+    its own, its own license); found when Euterpe starts, in a thread.
+  - **In the mix:** an insert like the others: its settings the plugin's
+    parameters by number (in the project, its file and id: `clap:FILE#ID`),
+    automated alike; each mixing (playing, a render) its own instance.
+    Not yet: latency compensation, notes and instruments.
 - **Recording** (later): needs soundd's input and output on one clock of
   frames (a take placed where it was played against), and smaller
   periods for monitoring; USB MIDI (none yet) for instruments.
@@ -98,7 +122,8 @@ Named for the muse of music, as MyNOS's programs are for the myths
 2. **Effects and the master's chain:** EQ, compressor, limiter, reverb,
    delay, modulation; buses and sends; normalize to a loudness.
 3. **Automation**, then the silence finder and batch export polished.
-4. **Plugins (CLAP)**, if wanted.
+4. **Plugins (CLAP)** (wanted: 2026-12-25), then effects of our own
+   (convolution).
 
 ## Not now
 

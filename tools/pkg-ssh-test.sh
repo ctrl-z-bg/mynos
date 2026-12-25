@@ -70,7 +70,7 @@ server=$!
 NET=1 NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:$port-:22" DISK=$tmp/disk.img MEM=512 \
     tools/run-qemu.sh "$ocamlrun" services/registry/registry services/fs/memrofs/memrofsd \
     system/ramdisk.dsk \
-    -- -display none -serial null -serial "file:$tmp/log" -monitor "unix:$tmp/mon,server,nowait" &
+    -- -display none -serial null -serial "file:$tmp/log" -monitor "unix:$tmp/mon,server,nowait" 2> "$tmp/qemu.log" &
 qemu=$!
 seen() { tr -d '\r' < "$tmp/log" | grep -aqE "$1"; }
 count() { tr -d '\r' < "$tmp/log" | grep -acE "$1" || true; }
@@ -88,7 +88,15 @@ answers() {   # sshd lets us in and runs a command, within $1 seconds
     done
     return 1
 }
-upto 90 'mynos:/'
+i=0
+while [ $i -lt 90 ] && ! seen 'mynos:/' && kill -0 "$qemu" 2>/dev/null; do sleep 1; i=$((i + 1)); done
+if ! seen 'mynos:/'; then
+    # (it waited 90 s for a QEMU that had ended, and ended without a word)
+    if kill -0 "$qemu" 2>/dev/null; then fail "no prompt in 90 s; its last lines:"
+    else fail "QEMU ended: $(tail -n 1 "$tmp/qemu.log" | cut -c1-200)"; fi
+    tr -d '\r' < "$tmp/log" | tail -n 8 | sed 's/^/pkgssh: (boot) /'
+    exit 1
+fi
 # nettools installed from the console, its sshd started (on at boot)
 tools/type-keys.py "$tmp/mon" 'pkg install nettools\n'
 upto 120 'pkg: nettools [0-9.]+ installed'

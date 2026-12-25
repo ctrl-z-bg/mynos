@@ -4234,3 +4234,69 @@ and the file whole on the disk.
 **Lesson.** Turning off is the first thing a person tries and the last
 one a test does: now the test does it too.
 
+
+## 2026-12-24 — A test that waited 90 seconds for a QEMU that had ended
+
+**Symptom.** One whole round in several: on AArch64 `pkgssh`'s eleven checks
+failed together ("sshd answers" the first), its section 90 s long; the same
+lane passed twice on two machines at once after.
+
+**Diagnosis.** 90 s is what the script gives the boot. 936 boots of the same
+machine all reached the prompt, in 2 or 3 s: not the system. The script did
+not look whether QEMU was there, and said nothing.
+
+**Cause (likely: that round's log was not kept).** Its fixed port, 47232, is
+in the range Linux gives to any connection (32768 to 60999), as all the
+tests' ports are (47000 to 47999). With a connection of the container's own on
+it, QEMU ends at once ("Could not set up host forwarding rule") and the
+section fails in the same way, in the same 90 s.
+
+**Fix.** The tests' container keeps those ports out of the range
+(`ip_local_reserved_ports`); the script stops when QEMU has ended, with
+QEMU's words, which the suite prints.
+
+**Lesson.** A fixed port belongs below the ephemeral range, or reserved. And a
+test that waits for a program looks whether it is still alive.
+
+## 2026-12-25 — displayd's 32 windows (mynos-uh08)
+
+The owner, on reading the X server's plan: "Only 32 windows?? That's crazy".
+`displayd` had a table of 32, and one of 32 layers. A table that grows by
+moving would not do, since pointers into it are kept across requests: room for
+4096 windows (1024 layers) is reserved with `mmap`, memory comes with the
+first touch, and the loops go to the last one in use. The top bar's tabs
+shrank to nothing past some twenty: no narrower than 40 pixels now, a page
+of them with the focused window in it, and "+N" last, which a click follows.
+
+## 2026-12-25 — X.Org's server in a window, xeyes on it (mynos-1vvg.1)
+
+The owner: "I want to see xeyes on mynos". `ports/xserver`: X.Org's
+server and its libraries, static, with a display part of ours on display/1.
+It started the first time; what went wrong was around it: meson looks for
+static libraries only where the compiler does (`libmd` "not found", though
+built), and the disk's `/local` is `/usr/local`, so that the first try
+found no program. X hides its pointer over an empty root window: displayd's
+arrow is left there instead. Results in doc/decisions/xserver.md.
+
+The Pi's lane c, not run since the lanes were told apart (mynos-pj5q),
+said FAIL of a USB stick that lane j puts in: three checks had the wrong tag.
+It also met a boot that never reached the shell: every OCaml program started
+after `jsd` silent, the C services well; not again in 76 boots (mynos-nzhr).
+
+## 2026-12-24 — The whole system on ext2 (mynos-8byl.4, step 3)
+
+**What.** A card of two partitions, FAT for the firmware and ext2 for MyNOS,
+starts and lives: `/etc`, `/home`, `/var`, `/usr/local` on ext2, the boot files
+at `/boot`. By choice: the scripts make FAT disks as before.
+**How it is chosen.** One process looks for the disk, not two that agree:
+`fatfs` finds an ext2 volume and becomes `ext2fs` by `execv`. init sees the
+same service, with the same pid; a FAT disk has not a process more, and the
+others' pids are the same.
+**The name.** Six places knew the disk as `fatfs`. They ask the mount table
+now, where `fstab` says `disk` until the service that has it says its name.
+**Check.** Lane k, `system`: started; files of both partitions; `wifi.env`
+moved; the secrets refused by name and by a rename; ext2fs killed and back;
+the power cut while the shell writes, the disk checked at the start, and Linux
+finds nothing wrong.
+**Lesson.** execve, written for Unix's sake, was the simplest way for a service
+to turn out to be another.

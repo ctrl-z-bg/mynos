@@ -21,17 +21,33 @@
 (* ---- settings ---- *)
 
 type kind = Eq | Compressor | Limiter | Reverb | Delay | Chorus | Flanger | Gate | Width
+          | Plugin of string                 (* a CLAP plugin: FILE#ID (Euterpe's Clap runs it) *)
+          | Convolution of string            (* a reverb by convolution: its response's file, "" a space made *)
 
-let kinds = [ Eq; Compressor; Limiter; Reverb; Delay; Chorus; Flanger; Gate; Width ]
+let kinds = [ Eq; Compressor; Limiter; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; Width ]
+
+(* a parameter: its name, its range, its default, its unit; stepped:
+   whole numbers only (a switch, a choice) *)
+type param = { pname : string; lo : float; hi : float; def : float; unit_ : string; log : bool; stepped : bool }
+
+(* the plugins found (Euterpe's Clap fills it): their names, parameters *)
+type plugin_info = { p_name : string; p_params : param list }
+let plugins : (string, plugin_info) Hashtbl.t = Hashtbl.create 8
 
 let name = function
   | Eq -> "EQ" | Compressor -> "Compressor" | Limiter -> "Limiter" | Reverb -> "Reverb"
   | Delay -> "Delay" | Chorus -> "Chorus" | Flanger -> "Flanger" | Gate -> "Gate" | Width -> "Width"
+  | Convolution "" -> "Convolution"
+  | Convolution f -> "Conv " ^ Filename.remove_extension (Filename.basename f)
+  | Plugin k ->
+    (match Hashtbl.find_opt plugins k with
+     | Some i -> i.p_name
+     | None -> match String.rindex_opt k '#' with Some j -> String.sub k (j + 1) (String.length k - j - 1) | None -> k)
 
-(* a parameter: its name, its range, its default, its unit *)
-type param = { pname : string; lo : float; hi : float; def : float; unit_ : string; log : bool }
+(* how a project names it *)
+let key = function Plugin k -> "clap:" ^ k | Convolution f -> "conv:" ^ f | k -> name k
 
-let p ?(log = false) pname lo hi def unit_ = { pname; lo; hi; def; unit_; log }
+let p ?(log = false) pname lo hi def unit_ = { pname; lo; hi; def; unit_; log; stepped = false }
 
 (* the EQ's bands: each its type (0 off, 1 low shelf, 2 peak, 3 high
    shelf, 4 high pass, 5 low pass), frequency, gain, Q *)
@@ -61,6 +77,12 @@ let params = function
   | Gate -> [ p "threshold" (-90.) 0. (-50.) "dB"; p ~log:true "attack" 0.1 50. 1. "ms"; p ~log:true "hold" 1. 500. 50. "ms";
               p ~log:true "release" 5. 2000. 100. "ms" ]
   | Width -> [ p "width" 0. 2. 1. "" ]
+  | Convolution _ ->
+    [ { (p "space" 0. (float (Array.length Conv.spaces - 1)) 0. "") with stepped = true };
+      p "size" 0.5 2. 1. "x"; p "damping" 0. 1. 0.4 ""; p "pre-delay" 0. 200. 10. "ms";
+      p ~log:true "low cut" 20. 1000. 80. "Hz"; p ~log:true "high cut" 1000. 20000. 12000. "Hz";
+      p "width" 0. 2. 1. ""; p "mix" 0. 1. 0.25 "" ]
+  | Plugin k -> (match Hashtbl.find_opt plugins k with Some i -> i.p_params | None -> [])
 
 let defaults k = Array.of_list (List.map (fun q -> q.def) (params k))
 
@@ -124,19 +146,43 @@ let spread = 23
 type state =
   | S_eq of bq array * bq array                    (* L, R: a biquad a band *)
   | S_comp of { mutable env : float; mutable gain_db : float }
-  | S_lim of { la : line * line; peaks : float array; mutable pw : int; mutable g : float }
+  | S_lim of { la : line * line; mutable g : float;
+               (* the look-ahead's loudest, kept as a queue of falling peaks:
+                  their values and frames, its head and length; the frame now *)
+               qv : float array; qi : int array; mutable qh : int; mutable qn : int; mutable t : int }
   | S_rev of { combs : comb array * comb array; aps : line array * line array }
   | S_delay of { dl : line * line; mutable lp_l : float; mutable lp_r : float }
   | S_mod of { ml : line * line; mutable phase : float; mutable fb_l : float; mutable fb_r : float }
   | S_gate of { mutable genv : float; mutable g : float; mutable held : int }
+  | S_plugin of handle option            (* None: it could not be started (the sound passes) *)
+  | S_conv of { mutable ckey : string * int * float * float;   (* the response it has: file, space, size, damping *)
+                mutable eng : Conv.t option;
+                pbuf : float array; mutable pw : int;         (* the pre-delay *)
+                mutable xs : float array; mutable wl : float array; mutable wr : float array;
+                mutable hp_l : float; mutable hp_r : float; mutable hx_l : float; mutable hx_r : float;
+                mutable lp_l : float; mutable lp_r : float }
   | S_none
+
+(* a plugin running (Euterpe's Clap): [run a n values], [close] *)
+and handle = { run : float array -> int -> float array -> unit; close : unit -> unit }
+
+(* how a plugin is started for a mixing at a rate (Euterpe sets it) *)
+let plugin_open : (int -> string -> handle option) ref = ref (fun _ _ -> None)
+
+let close = function S_plugin (Some h) -> h.close () | _ -> ()
+
+(* a response read from a file, at a rate: left and right (Euterpe sets it) *)
+let ir_file : (string -> int -> (float array * float array) option) ref = ref (fun _ _ -> None)
+let ir_failed : (string -> unit) ref = ref (fun _ -> ())
 
 let make rate k =
   let r = float rate in
   match k with
+  | Plugin key -> S_plugin (!plugin_open rate key)
   | Eq -> S_eq (Array.init eq_bands (fun _ -> bq ()), Array.init eq_bands (fun _ -> bq ()))
   | Compressor -> S_comp { env = 0.; gain_db = 0. }
-  | Limiter -> let n = int_of_float (0.011 *. r) + 2 in S_lim { la = (line n, line n); peaks = Array.make n 0.; pw = 0; g = 1. }
+  | Limiter -> let n = int_of_float (0.011 *. r) + 2 in
+    S_lim { la = (line n, line n); g = 1.; qv = Array.make n 0.; qi = Array.make n 0; qh = 0; qn = 0; t = 0 }
   | Reverb ->
     let sc = r /. 44100. in
     let comb_of t = { cl = line (int_of_float (float t *. sc)); store = 0. } in
@@ -146,6 +192,9 @@ let make rate k =
   | Delay -> let n = int_of_float (2.1 *. r) in S_delay { dl = (line n, line n); lp_l = 0.; lp_r = 0. }
   | Chorus | Flanger -> let n = int_of_float (0.05 *. r) in S_mod { ml = (line n, line n); phase = 0.; fb_l = 0.; fb_r = 0. }
   | Gate -> S_gate { genv = 0.; g = 0.; held = 0 }
+  | Convolution _ -> S_conv { ckey = ("", -1, 0., 0.); eng = None; pbuf = Array.make (int_of_float (0.21 *. r) + 2) 0.; pw = 0;
+                              xs = [||]; wl = [||]; wr = [||];
+                              hp_l = 0.; hp_r = 0.; hx_l = 0.; hx_r = 0.; lp_l = 0.; lp_r = 0. }
   | Width -> S_none
 
 let db_to x = 10. ** (x /. 20.)
@@ -194,17 +243,23 @@ let process rate k (v : float array) s (a : float array) n =
     let ceiling = db_to v.(0) and pre = db_to v.(1) and rel = coef rate v.(2) in
     let la = max 1 (int_of_float (v.(3) *. 0.001 *. r)) in
     let ll, lr = lm.la in
-    let np = Array.length lm.peaks in
+    let np = Array.length lm.qv in
+    let la = min la (np - 2) in
     for f = 0 to n - 1 do
       let l = a.(2 * f) *. pre and rr = a.(2 * f + 1) *. pre in
       push ll l; push lr rr;
-      lm.peaks.(lm.pw) <- Float.max (Float.abs l) (Float.abs rr);
-      lm.pw <- (lm.pw + 1) mod np;
-      (* the loudest of the look-ahead's window: the gain it needs, at
-         once; then back up slowly *)
-      let m = ref 0. in
-      for j = 0 to la do let v = lm.peaks.(((lm.pw - 1 - j) mod np + np) mod np) in if v > !m then m := v done;
-      let need = if !m > ceiling then ceiling /. !m else 1. in
+      (* the loudest of the last la+1 frames (the look-ahead's window): a
+         queue of peaks each louder than those after it; the new one
+         drops the quieter at the back, the old leave at the front *)
+      let x = Float.max (Float.abs l) (Float.abs rr) in
+      while lm.qn > 0 && lm.qv.((lm.qh + lm.qn - 1) mod np) <= x do lm.qn <- lm.qn - 1 done;
+      let back = (lm.qh + lm.qn) mod np in
+      lm.qv.(back) <- x; lm.qi.(back) <- lm.t; lm.qn <- lm.qn + 1;
+      while lm.qi.(lm.qh) < lm.t - la do lm.qh <- (lm.qh + 1) mod np; lm.qn <- lm.qn - 1 done;
+      lm.t <- lm.t + 1;
+      let m = lm.qv.(lm.qh) in
+      (* the gain it needs, at once; then back up slowly *)
+      let need = if m > ceiling then ceiling /. m else 1. in
       lm.g <- (if need < lm.g then need else rel *. lm.g +. (1. -. rel) *. need);
       let g = Float.min lm.g need in
       let dl = tap ll (float la) and dr = tap lr (float la) in
@@ -278,6 +333,48 @@ let process rate k (v : float array) s (a : float array) n =
       gt.g <- k *. gt.g +. (1. -. k) *. target;
       a.(2 * f) <- l *. gt.g; a.(2 * f + 1) <- rr *. gt.g
     done
+  | Convolution file, S_conv c ->
+    (* its response: made again only when the space, its size or damping, or the file change *)
+    let space = int_of_float (Float.round v.(0)) in
+    let key = (file, space, (if file = "" then v.(1) else 0.), (if file = "" then v.(2) else 0.)) in
+    if key <> c.ckey then begin
+      c.ckey <- key;
+      let made () = let l, rr = Conv.generate rate space v.(1) v.(2) in Conv.normalize l rr in
+      let l, rr =
+        if file = "" then made ()
+        else match !ir_file file rate with
+          | Some (l, rr) when Array.length l > 0 -> Conv.normalize l rr
+          | _ -> !ir_failed file; made () in
+      c.eng <- Some (Conv.create l rr)
+    end;
+    (match c.eng with
+     | None -> ()
+     | Some eng ->
+       if Array.length c.xs < n then (c.xs <- Array.make n 0.; c.wl <- Array.make n 0.; c.wr <- Array.make n 0.);
+       (* the input, mono, through the pre-delay (whole frames) *)
+       let np = Array.length c.pbuf in
+       let pd = max 0 (min (np - 1) (int_of_float (Float.round (v.(3) *. 0.001 *. r)))) in
+       for f = 0 to n - 1 do
+         let x = 0.5 *. (a.(2 * f) +. a.(2 * f + 1)) in
+         c.pbuf.(c.pw) <- x;
+         c.xs.(f) <- c.pbuf.((c.pw - pd + np) mod np);
+         c.pw <- (c.pw + 1) mod np
+       done;
+       Conv.process eng c.xs c.wl c.wr n;
+       let k_hp = exp (-2. *. Float.pi *. v.(4) /. r) and k_lp = exp (-2. *. Float.pi *. v.(5) /. r) in
+       let wd = v.(6) and mix = v.(7) in
+       for f = 0 to n - 1 do
+         let l = a.(2 * f) and rr = a.(2 * f + 1) in
+         let wl = c.wl.(f) and wr = c.wr.(f) in
+         (* the low cut (a one-pole high pass), the high cut (a one-pole low pass) *)
+         let hl = k_hp *. (c.hp_l +. wl -. c.hx_l) and hr = k_hp *. (c.hp_r +. wr -. c.hx_r) in
+         c.hx_l <- wl; c.hx_r <- wr; c.hp_l <- hl; c.hp_r <- hr;
+         c.lp_l <- k_lp *. c.lp_l +. (1. -. k_lp) *. hl;
+         c.lp_r <- k_lp *. c.lp_r +. (1. -. k_lp) *. hr;
+         let m = 0.5 *. (c.lp_l +. c.lp_r) and s = 0.5 *. (c.lp_l -. c.lp_r) *. wd in
+         a.(2 * f) <- l *. (1. -. mix) +. (m +. s) *. mix;
+         a.(2 * f + 1) <- rr *. (1. -. mix) +. (m -. s) *. mix
+       done)
   | Width, _ ->
     let wd = v.(0) in
     for f = 0 to n - 1 do
@@ -285,4 +382,12 @@ let process rate k (v : float array) s (a : float array) n =
       let mid = (l +. rr) *. 0.5 and side = (l -. rr) *. 0.5 *. wd in
       a.(2 * f) <- mid +. side; a.(2 * f + 1) <- mid -. side
     done
+  | Plugin _, S_plugin (Some h) -> h.run a n v
   | _ -> ()
+
+(* how much it takes away now, in dB (a compressor, a limiter, a gate) *)
+let reduction = function
+  | S_comp c -> Some (Float.max 0. (-. c.gain_db))
+  | S_lim lm -> Some (if lm.g >= 1. then 0. else -20. *. log10 (Float.max 1e-6 lm.g))
+  | S_gate gt -> Some (Float.min 60. (if gt.g >= 1. then 0. else -20. *. log10 (Float.max 1e-6 gt.g)))
+  | _ -> None
