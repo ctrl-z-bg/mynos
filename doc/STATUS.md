@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 ---
 
