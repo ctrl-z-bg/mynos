@@ -5357,6 +5357,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   for MyNOS 2.1 (mynos-packages 9712f1f; xserver from 2.0.1+1663 on: displayd's
   popups and frames). Installed from the repository and `ssh -X` tried on
   x86-64, from a copy of it on i386; xeyes alone on AArch64 (mynos-1vvg.3).
+- **2026-12-25** — Ariadne 0.18 published for MyNOS 2.1 (mynos-packages
+  ca454e2, from next 355b4846): the fonts' reads checked (the 0.17 crash at
+  start on two Intel laptops, mynos-n487), restyles by what a change reaches
+  (mynos-x90v), videos in layers of their own (mynos-b9xa.9), a closed page's
+  documents and caches let go (mynos-mmew). Installed from a test copy on
+  x86-64, i386 and AArch64, then from the live repository on x86-64 and i386.
+  The bytecode names this tree's primitives (PRIMITIVES=tree): an i386 2.1
+  system built before 2026-12-24 does not start it.
 - **2026-12-25** — nettools 1.16 published for MyNOS 2.1 (mynos-packages
   a083258, from next 40833b6d): `ssh -X` to MyNOS, its programs' windows on the
   other machine's X screen (sshd's X11 forwarding, `xbridge`; mynos-1vvg.9).
