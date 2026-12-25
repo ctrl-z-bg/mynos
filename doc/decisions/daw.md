@@ -77,6 +77,13 @@ Named for the muse of music, as MyNOS's programs are for the myths
   master's chain, each to its own file, its loudness matched if wished.
 - **Automation** (later): a parameter's envelope, read every few dozen
   frames.
+- **A channel's effects** (the owner's, 2026-12-25): a chain of inserts,
+  any number, in order; and an FX bank: FX returns (buses, their effects
+  wet only: a hall, a plate, a room, a cathedral by convolution, a delay,
+  a chorus...), each channel choosing which of them it feeds and how much
+  (a send knob a return, before or after its fader). Any effect is both:
+  an insert in a chain, or a return's. A channel's page (its name
+  clicked) shows its chain as tabs and its send knobs.
 - **Plugins (CLAP)** (the owner's, 2026-12-25: "Clap plugin!"): VST
   binaries are Windows', macOS' or a Linux desktop's: not loadable without
   that desktop (or Wine, doc/decisions/wine.md, only proposed). Open
