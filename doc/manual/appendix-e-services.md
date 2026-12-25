@@ -866,7 +866,7 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 - *The text console survives*: the picture starts 256 KB into the card's
   memory, after VGA's text-mode memory, and the VGA registers are put
   back after the session.
-- At most 32 windows, each its creator's (`not your window`); a timer
+- At most 4096 windows (memory for those there are), each its creator's (`not your window`); a timer
   thread removes those of programs that have ended.
 - *Resizing*: a window made `resizable` gets a grip; displayd draws an
   outline while it is dragged, and on release sends the program `resize`

@@ -4033,6 +4033,31 @@ QEMU's words, which the suite prints.
 **Lesson.** A fixed port belongs below the ephemeral range, or reserved. And a
 test that waits for a program looks whether it is still alive.
 
+## 2026-12-25 — displayd's 32 windows (mynos-uh08)
+
+The owner, on reading the X server's plan: "Only 32 windows?? That's crazy".
+`displayd` had a table of 32, and one of 32 layers. A table that grows by
+moving would not do, since pointers into it are kept across requests: room for
+4096 windows (1024 layers) is reserved with `mmap`, memory comes with the
+first touch, and the loops go to the last one in use. The top bar's tabs
+shrank to nothing past some twenty: no narrower than 40 pixels now, a page
+of them with the focused window in it, and "+N" last, which a click follows.
+
+## 2026-12-25 — X.Org's server in a window, xeyes on it (mynos-1vvg.1)
+
+The owner: "I want to see xeyes on mynos". `ports/xserver`: X.Org's
+server and its libraries, static, with a display part of ours on display/1.
+It started the first time; what went wrong was around it: meson looks for
+static libraries only where the compiler does (`libmd` "not found", though
+built), and the disk's `/local` is `/usr/local`, so that the first try
+found no program. X hides its pointer over an empty root window: displayd's
+arrow is left there instead. Results in doc/decisions/xserver.md.
+
+The Pi's lane c, not run since the lanes were told apart (mynos-pj5q),
+said FAIL of a USB stick that lane j puts in: three checks had the wrong tag.
+It also met a boot that never reached the shell: every OCaml program started
+after `jsd` silent, the C services well; not again in 76 boots (mynos-nzhr).
+
 ## 2026-12-24 — The whole system on ext2 (mynos-8byl.4, step 3)
 
 **What.** A card of two partitions, FAT for the firmware and ext2 for MyNOS,

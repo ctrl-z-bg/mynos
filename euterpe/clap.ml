@@ -1,0 +1,214 @@
+(* Euterpe's CLAP plugins (doc/decisions/daw.md, Plugins): each in a
+   process of its own, claphost (ports/clap), spoken to on one channel
+   kept open; its messages are claphost.c's. A plugin that fails (its
+   process crashed, a reply late) is passed through from then on, and
+   said in [failures]. *)
+
+exception Failed of string
+
+(* where claphost is: its package's, or beside Euterpe for tests *)
+let host_paths = [ "/usr/local/pkg/euterpe-clap/bin/claphost"; "/home/user/claphost" ]
+let host () = List.find_opt Sys.file_exists host_paths
+
+(* where plugins are: the user's, the packages' *)
+let plugin_dirs () =
+  let pkg = "/usr/local/pkg" in
+  let pkgs = try Array.to_list (Sys.readdir pkg) |> List.sort compare |> List.map (fun d -> Filename.concat (Filename.concat pkg d) "clap")
+    with Sys_error _ -> [] in
+  "/home/user/.clap" :: "/home/user/clap" :: pkgs
+
+let failures = ref []
+let failures_lock = Mutex.create ()
+let failed what = Mutex.protect failures_lock (fun () -> failures := what :: !failures)
+let take_failures () = Mutex.protect failures_lock (fun () -> let l = List.rev !failures in failures := []; l)
+
+(* ---- the messages ---- *)
+let u32 b v = Buffer.add_int32_le b (Int32.of_int v)
+let f64 b v = Buffer.add_int64_le b (Int64.bits_of_float v)
+let str b s = Buffer.add_uint16_le b (min 65535 (String.length s)); Buffer.add_string b s
+
+let get_u32 s o = Int32.to_int (String.get_int32_le s o) land 0xFFFFFFFF
+let get_f64 s o = Int64.float_of_bits (String.get_int64_le s o)
+let get_f32 s o = Int32.float_of_bits (String.get_int32_le s o)
+let get_str s o = let n = String.get_uint16_le s o in (String.sub s (o + 2) n, o + 2 + n)
+
+type conn = { pid : int; ch : int; mutable gone : bool }
+
+let counter = ref 0
+
+(* claphost started on FILE, and our channel to it *)
+let start file =
+  match host () with
+  | None -> raise (Failed "claphost is not installed (the euterpe-clap package)")
+  | Some h ->
+    incr counter;
+    let name = Printf.sprintf "euterpe-clap-%d-%d" (Random.bits ()) !counter in
+    let pid = try Mynos.spawn h [| "claphost"; file; name |] with e -> raise (Failed (Printexc.to_string e)) in
+    let t0 = Unix.gettimeofday () in
+    let rec wait () =
+      match (try Mynos.lookup name with _ -> -1) with
+      | p when p >= 0 -> p
+      | _ ->
+        (match Mynos.process_info pid with
+         | Some { Mynos.alive = true; _ } -> ()
+         | _ -> raise (Failed (Filename.basename file ^ ": claphost could not load it")));
+        if Unix.gettimeofday () -. t0 > 10. then raise (Failed (Filename.basename file ^ ": claphost did not answer"));
+        Thread.delay 0.01;
+        wait () in
+    let port = wait () in
+    { pid; ch = Mynos.connect port; gone = false }
+
+(* a request, its reply (past the byte that says it went well) *)
+let call ?(timeout = 5.) c msg =
+  if c.gone then raise (Failed "the plugin's process is gone");
+  let r = try Mynos.send c.ch msg; Mynos.recv ~timeout c.ch
+    with e ->
+      c.gone <- true;
+      let alive = match Mynos.process_info c.pid with Some { Mynos.alive = true; _ } -> true | _ -> false in
+      raise (Failed (if alive then "it did not answer in time (" ^ Printexc.to_string e ^ ")" else "its process ended (it crashed)")) in
+  if String.length r = 0 then raise (Failed "an empty reply")
+  else if r.[0] <> '\000' then raise (Failed (if String.length r >= 3 then fst (get_str r 1) else "refused"))
+  else r
+
+let quit c =
+  if not c.gone then begin
+    (try ignore (call ~timeout:1. c "Q") with _ -> ());
+    c.gone <- true;
+    (try Mynos.free_channel c.ch with _ -> ())
+  end
+
+type descriptor = { id : string; name : string; vendor : string; version : string; description : string; features : string list }
+
+let list c =
+  let r = call c "D" in
+  let n = get_u32 r 1 in
+  let o = ref 5 in
+  List.init n (fun _ ->
+      let id, o1 = get_str r !o in let name, o2 = get_str r o1 in let vendor, o3 = get_str r o2 in
+      let version, o4 = get_str r o3 in let description, o5 = get_str r o4 in let feats, o6 = get_str r o5 in
+      o := o6;
+      { id; name; vendor; version; description; features = String.split_on_char ',' feats })
+
+let create c id = let b = Buffer.create 64 in Buffer.add_char b 'C'; str b id; ignore (call c (Buffer.contents b))
+
+type param = { pid : int; flags : int; lo : float; hi : float; def : float; value : float; pname : string; pmodule : string }
+type info = { params : param array; ins : int; outs : int; latency : int }
+
+let stepped p = p.flags land 1 <> 0             (* CLAP_PARAM_IS_STEPPED *)
+let hidden p = p.flags land (1 lsl 4) <> 0      (* CLAP_PARAM_IS_HIDDEN *)
+
+let info c =
+  let r = call c "I" in
+  let n = get_u32 r 1 in
+  let o = ref 5 in
+  let params = Array.init n (fun _ ->
+      let pid = get_u32 r !o and flags = get_u32 r (!o + 4) in
+      let lo = get_f64 r (!o + 8) and hi = get_f64 r (!o + 16) and def = get_f64 r (!o + 24) and value = get_f64 r (!o + 32) in
+      let pname, o1 = get_str r (!o + 40) in
+      let pmodule, o2 = get_str r o1 in
+      o := o2;
+      { pid; flags; lo; hi; def; value; pname; pmodule }) in
+  { params; ins = get_u32 r !o; outs = get_u32 r (!o + 4); latency = get_u32 r (!o + 8) }
+
+let block = 2048
+
+let activate c rate =
+  let b = Buffer.create 16 in Buffer.add_char b 'A'; u32 b rate; u32 b block; ignore (call c (Buffer.contents b))
+
+(* [n] frames (at most [block]) of [a] from frame [at], through it, in
+   place; [changes]: (index, value) *)
+let process c a at n changes =
+  let k = List.length changes in
+  let msg = Bytes.create (9 + 16 * k + 8 * n) in
+  Bytes.set msg 0 'P';
+  Bytes.set_int32_le msg 1 (Int32.of_int n);
+  Bytes.set_int32_le msg 5 (Int32.of_int k);
+  List.iteri (fun j (i, v) ->
+      let o = 9 + 16 * j in
+      Bytes.set_int32_le msg o (Int32.of_int i);
+      Bytes.set_int32_le msg (o + 4) 0l;
+      Bytes.set_int64_le msg (o + 8) (Int64.bits_of_float v))
+    changes;
+  let o = 9 + 16 * k in
+  for i = 0 to 2 * n - 1 do Bytes.set_int32_le msg (o + 4 * i) (Int32.bits_of_float a.(2 * at + i)) done;
+  let r = call ~timeout:2. c (Bytes.unsafe_to_string msg) in
+  if String.length r < 1 + 8 * n then raise (Failed "a short reply");
+  for i = 0 to 2 * n - 1 do a.(2 * at + i) <- get_f32 r (1 + 4 * i) done
+
+(* ---- in the mix: a handle for Fx (Fx.plugin_open) ---- *)
+let split key = match String.rindex_opt key '#' with
+  | Some j -> (String.sub key 0 j, String.sub key (j + 1) (String.length key - j - 1))
+  | None -> (key, "")
+
+let open_handle rate key =
+  let file, id = split key in
+  let label = Fx.name (Fx.Plugin key) in
+  match
+    let c = start file in
+    (try create c id; let inf = info c in activate c rate; (c, inf) with e -> quit c; raise e)
+  with
+  | exception Failed why -> failed (label ^ ": " ^ why); None
+  | exception e -> failed (label ^ ": " ^ Printexc.to_string e); None
+  | c, inf ->
+    let sent = Array.map (fun p -> p.value) inf.params in
+    let step = Array.map stepped inf.params in
+    let dead = ref false in
+    Some { Fx.run = (fun a n v ->
+        if not !dead then
+          try
+            let k = ref 0 in
+            while !k < n do
+              let m = min block (n - !k) in
+              let changes = ref [] in
+              Array.iteri (fun i x ->
+                  if i < Array.length sent then begin
+                    let x = if step.(i) then Float.round x else x in
+                    if x <> sent.(i) then (changes := (i, x) :: !changes; sent.(i) <- x)
+                  end) v;
+              process c a !k m (List.rev !changes);
+              k := !k + m
+            done
+          with e ->
+            dead := true;
+            failed (label ^ ": " ^ (match e with Failed w -> w | e -> Printexc.to_string e) ^ "; its sound passes as it is"));
+        close = (fun () -> quit c) }
+
+(* ---- the plugins found: their names and parameters into Fx.plugins ---- *)
+let found : (string * string) list ref = ref []        (* key, name: the menu's *)
+let found_lock = Mutex.create ()
+
+let scan () =
+  let files = List.concat_map (fun d ->
+      try Array.to_list (Sys.readdir d) |> List.sort compare
+          |> List.filter (fun f -> Filename.check_suffix f ".clap") |> List.map (Filename.concat d)
+      with Sys_error _ -> []) (plugin_dirs ()) in
+  List.iter (fun file ->
+      match
+        let c = start file in
+        Fun.protect ~finally:(fun () -> quit c) (fun () -> list c)
+      with
+      | exception Failed why -> failed why
+      | exception e -> failed (Filename.basename file ^ ": " ^ Printexc.to_string e)
+      | ds ->
+        List.iter (fun d ->
+            (* effects only (no instruments yet): each created once to learn its parameters *)
+            if not (List.mem "instrument" d.features) then
+              match
+                let c = start file in
+                Fun.protect ~finally:(fun () -> quit c) (fun () -> create c d.id; info c)
+              with
+              | exception Failed why -> failed (d.name ^ ": " ^ why)
+              | exception e -> failed (d.name ^ ": " ^ Printexc.to_string e)
+              | inf when inf.outs = 0 -> ()
+              | inf ->
+                let key = file ^ "#" ^ d.id in
+                let ps = Array.to_list inf.params |> List.map (fun p ->
+                    { Fx.pname = (if p.pmodule = "" then p.pname else p.pmodule ^ " " ^ p.pname);
+                      lo = p.lo; hi = p.hi; def = p.value; unit_ = ""; log = false; stepped = stepped p }) in
+                Mutex.protect found_lock (fun () ->
+                    Hashtbl.replace Fx.plugins key { Fx.p_name = d.name; p_params = ps };
+                    found := List.sort (fun (_, a) (_, b) -> compare a b) ((key, d.name) :: List.remove_assoc key !found)))
+          ds)
+    files
+
+let plugins () = Mutex.protect found_lock (fun () -> !found)

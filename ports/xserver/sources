@@ -1,0 +1,23 @@
+# the X server's sources: folder, URL (XORG: X.Org's archive), sha256
+libfontenc XORG/lib/libfontenc-1.1.10.tar.xz daa186a49e3cc2b6fc585ca09971351e6f010f618abc6a164eda82e42e4aa4d6
+libICE XORG/lib/libICE-1.1.2.tar.xz 974e4ed414225eb3c716985df9709f4da8d22a67a2890066bc6dfc89ad298625
+libmd https://archive.hadrons.org/software/libmd/libmd-1.1.0.tar.xz 1bd6aa42275313af3141c7cf2e5b964e8b1fd488025caf2f971f43b00776b332
+libSM XORG/lib/libSM-1.2.6.tar.xz be7c0abdb15cbfd29ac62573c1c82e877f9d4047ad15321e7ea97d1e43d835be
+libX11 XORG/lib/libX11-1.8.14.tar.xz bbc78c46217174655c2b32b138ad119f3ac15f50808b4d0b3a2677a4b1afc950
+libXau XORG/lib/libXau-1.0.12.tar.xz 74d0e4dfa3d39ad8939e99bda37f5967aba528211076828464d2777d477fc0fb
+libxcb XORG/lib/libxcb-1.17.0.tar.xz 599ebf9996710fea71622e6e184f3a8ad5b43d0e5fa8c4e407123c88a59a6d55
+libXext XORG/lib/libXext-1.3.7.tar.xz 6c643c7035cdacf67afd68f25d01b90ef889d546c9fcd7c0adf7c2cf91e3a32d
+libXfixes XORG/lib/libXfixes-6.0.2.tar.xz 39f115d72d9c5f8111e4684164d3d68cc1fd21f9b27ff2401b08fddfc0f409ba
+libXfont2 XORG/lib/libXfont2-2.0.10.tar.xz cef1f4ad9cd69f439bb1ac484bdc8f9d7f8e70215b92d8ca86b96e31513e5f9c
+libXi XORG/lib/libXi-1.8.4.tar.xz ddd6057b89a91903bc2f884d55c8467440906945e482c36547260dff28661afc
+libxkbfile XORG/lib/libxkbfile-1.2.0.tar.xz 7f71884e5faf56fb0e823f3848599cf9b5a9afce51c90982baeb64f635233ebf
+libXmu XORG/lib/libXmu-1.3.1.tar.xz 81a99e94c4501e81c427cbaa4a11748b584933e94b7a156830c3621256857bc4
+libXrender XORG/lib/libXrender-0.9.13.tar.xz 3fe88c609df6782e1e7af2e4de36b2563d70cd70ff7dcb1cda561ad64912bb64
+libXt XORG/lib/libXt-1.3.1.tar.xz e0a774b33324f4d4c05b199ea45050f87206586d81655f8bef4dba434d931288
+pixman https://cairographics.org/releases/pixman-0.46.4.tar.gz d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c
+xcb-proto XORG/proto/xcb-proto-1.17.0.tar.xz 2c1bacd2110f4799f74de6ebb714b94cf6f80fb112316b1219480fd22562148c
+xeyes XORG/app/xeyes-1.3.1.tar.xz 5608d76b7b1aac5ed7f22f1b6b5ad74ef98c8693220f32b4b87dccee4a956eaa
+xorgproto XORG/proto/xorgproto-2026.1.tar.xz f9bfe4a9ed8c8ab9d2a3b0d49797f046052dadd06b7a8b45dbffaffb137e8290
+xserver XORG/xserver/xorg-server-26.1.0.tar.xz c6733ccc95bef576112c8df23ad76284352e339fefbdf60758376522db835f1c
+xtrans XORG/lib/xtrans-1.6.0.tar.xz faafea166bf2451a173d9d593352940ec6404145c5d1da5c213423ce4d359e92
+zlib https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23

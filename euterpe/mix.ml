@@ -49,6 +49,9 @@ type state = { rate : int; fx : (int, Fx.state) Hashtbl.t; live : bool }   (* li
 
 let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live }
 
+(* the plugins' processes of a mixing ended (a render done, playing stopped) *)
+let close st = Hashtbl.iter (fun _ s -> Fx.close s) st.fx; Hashtbl.reset st.fx
+
 (* the analyser's tap: one insert's input and output (mono), as played,
    the last [tap_n] frames; the window reads them *)
 let tap_eid = Atomic.make (-1)
@@ -196,4 +199,4 @@ let render_range ?master ?(block = 4096) (p : Edit.project) read a b emit =
       emit buf n;
       go (t + n)
     end in
-  go a
+  Fun.protect ~finally:(fun () -> close st) (fun () -> go a)
