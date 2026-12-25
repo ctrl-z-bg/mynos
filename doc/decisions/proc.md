@@ -69,7 +69,9 @@ the caller may read it. Nothing of the process is held across a wait.
 page too. Until the copy is done, the block belongs to the caller
 (`argsInFlight`), so it is freed with the caller if the caller ends
 meanwhile. A second copy made at the same time by another of the
-caller's threads is skipped: that child has no arguments.
+caller's threads is skipped: that child has no arguments. tests/posix checks the read-only
+buffer. A buffer on a pager's page, read while the other process ends, is
+not checked: there is no way yet to make that race happen every time.
 
 The alternative, B, was in user space: each program registers its own
 arguments with procfs at its start. It was not taken. It costs one more
