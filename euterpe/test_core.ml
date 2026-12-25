@@ -64,6 +64,26 @@ let () =
   check (Printf.sprintf "resample: 96 to 48 kHz, 5 kHz kept (%.2f dB)" (20. *. log10 (rms out 2000 46000 /. 0.7071)))
     (Float.abs (20. *. log10 (rms out 2000 46000 /. 0.7071)) < 0.1)
 
+(* ---- crossfades where clips overlap (mynos-dchy.13) ---- *)
+let () =
+  let open Edit in
+  let ones _ _ n = (Array.make (2 * n) 1., 2) in
+  let level q f = let o = Array.make 2 0. in Mix.render q ones f 1 o; o.(0) in
+  let p, t = add_track (empty 48000) in
+  let p1, _ = add_clip p t ~source:1 ~src_start:0 ~len:1000 ~at:0 in
+  let p1, _ = add_clip p1 t ~source:1 ~src_start:0 ~len:1000 ~at:600 in
+  check (Printf.sprintf "crossfade: the first alone before (%.3f)" (level p1 300)) (near (level p1 300) 1.);
+  check (Printf.sprintf "crossfade: its start, the first (%.3f)" (level p1 600)) (near (level p1 600) 1.);
+  check (Printf.sprintf "crossfade: half way, equal power (%.3f)" (level p1 800)) (Float.abs (level p1 800 -. sqrt 2.) < 0.01);
+  check (Printf.sprintf "crossfade: after, the second alone (%.3f)" (level p1 1200)) (near (level p1 1200) 1.);
+  (* one within another: 10 ms (480 frames) each way at its ends, the outer silent between *)
+  let p2, _ = add_clip p t ~source:1 ~src_start:0 ~len:3000 ~at:0 in
+  let p2, _ = add_clip p2 t ~source:1 ~src_start:0 ~len:1500 ~at:500 in
+  check (Printf.sprintf "crossfade within: the inner alone (%.3f)" (level p2 1200)) (near (level p2 1200) 1.);
+  check (Printf.sprintf "crossfade within: the outer back after (%.3f)" (level p2 2500)) (near (level p2 2500) 1.);
+  check (Printf.sprintf "crossfade within: half way in (%.3f)" (level p2 740)) (Float.abs (level p2 740 -. sqrt 2.) < 0.02);
+  check "crossfade: none without overlap" (Mix.crossfades 48000 [] = [])
+
 (* ---- plugins' states in projects (base64) ---- *)
 let () =
   let bytes = String.init 1000 (fun i -> Char.chr ((i * 7919) land 255)) in

@@ -21,6 +21,47 @@ let clip_gain c k =
   let from_end = c.len - k in
   if c.fade_out > 0 && from_end <= c.fade_out then g *. float (from_end - 1) /. float c.fade_out else g
 
+(* ---- crossfades where clips overlap on a track (mynos-dchy.13), equal
+   power: the earlier fading out as the later fades in, over the overlap;
+   a clip within another: 10 ms each way at its ends, the outer one silent
+   between ---- *)
+
+(* each crossfade as (from, to, clip fading out, clip fading in) *)
+let crossfades rate (clips : clip list) =
+  let short = max 1 (rate / 100) in
+  let sorted = List.sort (fun a b -> compare (a.at, a.cid) (b.at, b.cid)) clips in
+  let rec pairs acc = function
+    | [] -> acc
+    | a :: rest ->
+      let acc = List.fold_left (fun acc b ->
+          if b.at >= clip_end a then acc
+          else if clip_end a <= clip_end b then (b.at, clip_end a, a.cid, b.cid) :: acc
+          else begin
+            let l = min short (b.len / 2) in
+            (clip_end b - l, clip_end b, b.cid, a.cid) :: (b.at, b.at + l, a.cid, b.cid) :: acc
+          end) acc rest in
+      pairs acc rest in
+  pairs [] sorted
+
+(* clip [cid]'s transitions, in order: (from, to, fading in) *)
+let transitions xs cid =
+  List.sort compare (List.filter_map (fun (x0, x1, o, i) ->
+      if o = cid then Some (x0, x1, false) else if i = cid then Some (x0, x1, true) else None) xs)
+
+(* its crossfade gain at timeline frame [t]: before its first transition,
+   heard unless that one brings it in; then as the last one begun says *)
+let xfade_gain trs t =
+  match trs with
+  | [] -> 1.
+  | (_, _, first_in) :: _ ->
+    match List.fold_left (fun acc ((x0, _, _) as tr) -> if x0 <= t then Some tr else acc) None trs with
+    | None -> if first_in then 0. else 1.
+    | Some (x0, x1, inn) ->
+      if t >= x1 then (if inn then 1. else 0.)
+      else
+        let x = 0.5 *. Float.pi *. float (t - x0) /. float (max 1 (x1 - x0)) in
+        if inn then sin x else cos x
+
 let audible p =
   let solo = List.exists (fun t -> t.solo) p.tracks in
   List.filter (fun t -> not t.mute && (not solo || t.solo)) p.tracks
@@ -184,12 +225,15 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
       if not tr.bus then begin
         Array.fill tb 0 (2 * n) 0.;
         let any = List.exists (fun c -> c.at < t + n && clip_end c > t) tr.clips in
+        let xs = if List.length tr.clips > 1 then crossfades st.rate tr.clips else [] in
         List.iter (fun c ->
             let a = max t c.at and b = min (t + n) (clip_end c) in
             if a < b then begin
               let s, ch = read c.source (c.src_start + (a - c.at)) (b - a) in
+              let trs = transitions xs c.cid in
               for f = 0 to b - a - 1 do
                 let g = clip_gain c (a - c.at + f) in
+                let g = if trs = [] then g else g *. xfade_gain trs (a + f) in
                 let l = s.(f * ch) in
                 let r = if ch > 1 then s.(f * ch + 1) else l in
                 let o = 2 * (a - t + f) in

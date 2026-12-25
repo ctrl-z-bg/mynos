@@ -1566,6 +1566,16 @@ let draw_tracks ui st =
                   Gfx.rect g x0 top (x1 - x0) h c_line
                 end)
               tr.clips;
+            (* the crossfades where clips overlap: an X over each *)
+            if List.length tr.clips > 1 then
+              List.iter (fun (f0, f1, _, _) ->
+                  let xa = x_of st f0 and xb = x_of st f1 and top = y + 17 and bot = y + !track_h_r - 5 in
+                  if xb > header_w && xa < w then begin
+                    Gfx.fill g xa top (max 1 (xb - xa)) (bot - top) 0x3A2F14;
+                    Gfx.line g xa top xb bot 0xF2B33D;
+                    Gfx.line g xa bot xb top 0xF2B33D
+                  end)
+                (Mix.crossfades p.rate tr.clips);
             (* its automation shown: the lane's line over the clips, its points *)
             match shown_lane st tr.tid with
             | None -> ()
