@@ -169,27 +169,38 @@ let sheet_touched n = if in_style n || holds_sheet n then sheets_changed ()
    page closed, its nodes not kept); more than 1024 for a document: all
    its own forgotten, [lost_gen] moved on *)
 let lost_lock = Mutex.create ()
-let lost : (int, (int, node) Hashtbl.t) Hashtbl.t = Hashtbl.create 8
+(* (by the document itself, weakly: an entry goes with its document. By
+   its number, the documents no page closes (a template's content's, one a
+   script made, a frame's) kept their lost parents, and through them their
+   whole trees, for good: 4 500 documents after 16 loads of YouTube, the
+   live data growing 12 MB a load, mynos-mmew) *)
+module Lost = Ephemeron.K1.Make (struct type t = node let equal = ( == ) let hash (n : node) = Hashtbl.hash n.id end)
+let lost : (int, node) Hashtbl.t Lost.t = Lost.create 8
 let lost_gen = Atomic.make 0
+let lost_added = ref 0
 let note_lost p =
   match node_document p with
   | None -> ()
   | Some d ->
     Mutex.protect lost_lock (fun () ->
-        let t = match Hashtbl.find_opt lost d.id with
+        let t = match Lost.find_opt lost d with
           | Some t -> t
-          | None -> let t = Hashtbl.create 16 in Hashtbl.replace lost d.id t; t in
+          | None ->
+            let t = Hashtbl.create 16 in
+            (* (the dead documents' entries taken out now and then) *)
+            incr lost_added; if !lost_added mod 64 = 0 then Lost.clean lost;
+            Lost.replace lost d t; t in
         if Hashtbl.length t >= 1024 then (Hashtbl.reset t; Atomic.incr lost_gen);
         Hashtbl.replace t p.id p)
 let take_lost doc keep =
   Mutex.protect lost_lock (fun () ->
-      match Hashtbl.find_opt lost doc.id with
+      match Lost.find_opt lost doc with
       | None -> []
       | Some t ->
         let l = Hashtbl.fold (fun _ p acc -> if keep p then p :: acc else acc) t [] in
         List.iter (fun (p : node) -> Hashtbl.remove t p.id) l;
         l)
-let forget_lost doc = Mutex.protect lost_lock (fun () -> Hashtbl.remove lost doc.id)
+let forget_lost doc = Mutex.protect lost_lock (fun () -> Lost.remove lost doc)
 
 let remove n =
   (match n.parent with
