@@ -18,3 +18,9 @@ CONFIG_BUSYBOX_EXEC_PATH="/bin/busybox"
 # CONFIG_INIT is not set
 CONFIG_FEATURE_CALL_TELINIT=y
 CONFIG_TELINIT_PATH="/sbin/telinit"
+## wget's https through BusyBox's own TLS, not through `openssl s_client`
+## first (mynos-7wqy.14): MyNOX has no openssl, and the fallback learns of
+## the failed exec from a variable the vfork'd child sets, which MyNOS's
+## vfork (a fork: memory copied) never shows the parent. BusyBox's TLS
+## does not check certificates (it says so); curl does
+# CONFIG_FEATURE_WGET_OPENSSL is not set
