@@ -76,7 +76,7 @@ run xterm app xterm xterm --disable-setuid --disable-setgid --without-utempter \
     --without-xft --disable-freetype --without-xpm --disable-luit --disable-imake \
     --disable-desktop --with-app-defaults=/usr/share/X11/app-defaults \
     --with-icondir=/usr/share/icons --with-pixmapdir=/usr/share/pixmaps \
-    LIBS="-ltinfo"
+    LIBS="-ltinfow"
 mkdir -p $root/usr/share/X11/app-defaults
 for a in XTerm UXTerm XTerm-color; do
     [ ! -f $w/xterm/$a.ad ] || cp $w/xterm/$a.ad $root/usr/share/X11/app-defaults/$a
