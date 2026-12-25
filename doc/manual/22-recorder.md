@@ -170,7 +170,7 @@ let r = Tracer.of_raw ~raw info in   (* or, later: Tracer.load "/tmp/t.trc" *)
 
 `Tracer.info ()` returns `{ recording; pending; dropped_now; khz }`: on
 or off, events waiting, events lost so far, and the processor's clock
-rate in kHz, measured since `start`, which turns the events' time stamps
+rate in kHz, as the kernel measured it at boot, which turns the events' time stamps
 into milliseconds. `save` writes the recording file of appendix G.10
 (`.trc` by convention), which `trace calls`, `trace json`, the
 Recordings window and the System window all read; `load` reads one back

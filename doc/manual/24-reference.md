@@ -1326,7 +1326,8 @@ int mynos_trace(int op, void * arg1, unsigned int arg2);
 
 **DESCRIPTION** — `START` begins a recording; `STOP` ends it; `READ`
 copies at most `arg2` events into the buffer `arg1` and removes them;
-`INFO` writes 9 words to `arg1`; `FREE` releases the kernel's buffer;
+`INFO` writes 9 words to `arg1` (10 if `arg2` is 10: the last, the cycle
+counter's rate in kHz); `FREE` releases the kernel's buffer;
 `MARK` records the label `arg1` of `arg2` bytes (56 kept). The layout of
 an event and of `INFO`'s words is in appendix G.3 and G.5.
 

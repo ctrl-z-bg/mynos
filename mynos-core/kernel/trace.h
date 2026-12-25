@@ -52,7 +52,9 @@ enum {
 #define TRACE_STOP  1
 #define TRACE_READ  2   /* arg1: buffer, arg2: events: how many were copied */
 #define TRACE_INFO  3   /* arg1: 9 words: recording, pending, dropped,
-			   tsc and timer ticks at the start (3 words), now (3) */
+			   tsc and timer ticks at the start (3 words), now (3);
+			   arg2 10 or more: a tenth, the tsc's rate in kHz
+			   as measured at boot, 0 if not known */
 #define TRACE_FREE_BUFFER 4
 #define TRACE_MARK_OP 5 /* arg1: a label, arg2: its length (at most 56 kept) */
 #define TRACE_COUNTERS 6 /* arg1: a buffer, arg2: its size: the kernel's counters

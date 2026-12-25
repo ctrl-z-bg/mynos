@@ -83,10 +83,23 @@ let () =
         check "placed" (there.within < 1000.)
           (fun () -> Printf.sprintf "give or take %g ms (by the messages: %b)" there.within
               there.by_messages);
+        (* the suite's two machines run on one processor: one rate. Each was
+           off by one tick, 10 ms, over the whole recording (mynos-odrx) *)
+        let khz p = p.Tracing.info.Tracer.khz and long p =
+          Array.fold_left (fun m (e : Tracer.event) -> Float.max m e.time) 0.
+            p.Tracing.recording.events -. p.offset in
+        let rates = Printf.sprintf "%.0f and %.0f kHz, over %.1f and %.1f ms" (khz here) (khz there)
+            (long here) (long there) in
+        Printf.printf "tracetest: note clocks at %s\n%!" rates;
+        check "the same clock's rate on both" (Float.abs (khz here /. khz there -. 1.) < 0.002)
+          (fun () -> rates);
         let late = List.filter (fun (_, (s : Tracer.event), _, (r : Tracer.event)) ->
             r.time < s.time -. 0.001) t.arrows in
         check "every message received after it was sent" (late = [])
-          (fun () -> Printf.sprintf "%d before" (List.length late));
+          (fun () -> Printf.sprintf "%d before, by %g ms at most, of %d; %s" (List.length late)
+              (List.fold_left (fun m (_, (s : Tracer.event), _, (r : Tracer.event)) ->
+                   Float.max m (s.time -. r.time)) 0. late)
+              (List.length t.arrows) rates);
         (match Tracing.save "/tmp/tracetest.trace" t; Tracing.load "/tmp/tracetest.trace" with
          | t' ->
            check "saved and loaded" (Tracing.is_joined "/tmp/tracetest.trace"

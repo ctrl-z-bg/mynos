@@ -994,11 +994,11 @@ CAMLprim value caml_mynos_pager_unmap(value page, value npages)
   return Val_unit;
 }
 
-/* the recorder's state: 9 words, as a 36-byte string */
+/* the recorder's state: 10 words, as a 40-byte string */
 CAMLprim value caml_mynos_trace_info(value unit)
 {
-  unsigned int w[9];
-  int ret = mynos_trace(MYNOS_TRACE_INFO, w, 0);
+  unsigned int w[10] = { 0 };   /* (the tenth stays 0 with a kernel of before) */
+  int ret = mynos_trace(MYNOS_TRACE_INFO, w, 10);
   if (ret < 0) mynos_error("trace", ret);
   return caml_alloc_initialized_string(sizeof w, (char *)w);
 }

@@ -1896,7 +1896,9 @@ PY
     # (a click places the field's cursor: End first, then erase)
     click 850 12; sleep 2; click 100 119; sleep 1
     tools/type-keys.py "$tmp/mon-g" '{end}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}/home/user/old-boot.trc'
-    click 364 117; sleep 5
+    click 364 117
+    # (the ghost waited for, not 5 s: once missing in a whole suite, mynos-uru0)
+    waitpx 30 'count(0xF1F2F3, 132, 270, 1010, 322, 2) > 300'; sleep 1
     mon "screendump $tmp/gui17.ppm"
     # Files (the menu's eighth item, at 40,70): /tmp (the third place),
     # aw.txt (the agent's), Copy; Home (the first: /home/user), Paste, Open
@@ -2095,6 +2097,8 @@ assert px(g22, 850, 104) == 0x2D6CA2, "the Agents window: Stop everything"
 assert count(g22, 0xFFFFFF, 30, 472, 510, 725) > 20000 and count(g22, 0xFFFFFF, 526, 472, 1004, 725) > 20000, \
     "the Agents window: the board, what changed"
 PY
+    # (failed: the screens left in tmp/, remote-round.sh takes them along)
+    [ -n "$gui_ok" ] || { mkdir -p tmp; tar -C "$tmp" -czf tmp/screens-gui.tgz $(cd "$tmp" && ls gui*.ppm w.ppm) || true; }
 fi
 }
 

@@ -55,8 +55,12 @@ let info () =
   let word n = u32 w (4 * n) in
   let tsc0 = word 3 +. word 4 *. 4294967296. and tsc1 = word 6 +. word 7 *. 4294967296. in
   let ticks = word 8 -. word 5 in
-  (* the timer runs at 100 Hz: 10 ms a tick *)
-  let khz = if ticks > 0. then (tsc1 -. tsc0) /. (ticks *. 10.) else 1e6 in
+  (* the counter's rate as the kernel measured it at boot; if it does not
+     know, by the recording's ticks, 10 ms each: off by up to one, 10% of a
+     recording of 100 ms (mynos-odrx) *)
+  let measured = if String.length w >= 40 then word 9 else 0. in
+  let khz = if measured > 0. then measured
+    else if ticks > 0. then (tsc1 -. tsc0) /. (ticks *. 10.) else 1e6 in
   { recording = word 0 <> 0.; pending = int_of_float (word 1);
     dropped_now = int_of_float (word 2); khz }
 

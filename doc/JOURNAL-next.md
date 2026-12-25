@@ -4823,6 +4823,53 @@ check passes.
 the usual value: print the value on both before looking for what the branch
 changed.
 
+## 2026-12-25 — A ghost missing from one picture in a whole suite (mynos-uru0)
+
+**Symptom.** In the whole suite of d27c0efb, on the i386 only, "gui: a session,
+windows of programs" failed: "another boot's service, a ghost". The System
+window, given a recording of another boot, did not show the box of a server
+that is no longer there. The lane alone, four times at once: clean.
+
+**Diagnosis.** Not finished: the picture was taken 5 fixed seconds after the
+click, and was not kept. The machine was hardly loaded, so "it was slow" is a
+guess, as is a key lost while the path was typed.
+
+**Change (not a fix of a known cause).** The test waits for the ghost, up to 30
+s, and says so in the log if it never comes; a failed gui check leaves its
+screens in `tmp/screens-gui.tgz`, which `remote-round.sh` brings back with the
+logs.
+
+**Lesson.** A check that looks at pictures keeps them when it fails: without
+them a failure seen once cannot be explained.
+
+## 2026-12-25 — A message received before it was sent: a recording's clock off by 20% (mynos-odrx)
+
+**Symptom.** `ipctrace: every message received after it was sent: 2 before`, on
+the i386, twice in some twenty runs of lane h, since net/1's `nodelay` made a
+call between two machines take 2 ms instead of 300 to 600.
+
+**Diagnosis.** The first guess was two machines' clocks a little apart, over
+seconds. The test made to print each recording's clock rate showed something
+else: two QEMU machines on one processor, one clock, and 4550 MHz on one, 3545
+on the other, over 60 ms (four runs: from 3.5 to 4.5 GHz).
+
+**Cause.** The recorder said it did not know the cycle counter's rate, and the
+reader computed it from the timer's ticks at the recording's start and end, in
+units of 10 ms: one more or less is 20% of 50 ms. Every time in a short
+recording was wrong by as much, on one machine too (`trace`, the Recordings
+window); joining two only made it visible. And the kernel did know the rate:
+since mynos-rver it measures it at boot (AArch64's processor says it).
+
+**Fix.** The recorder's `INFO` gives the rate in kHz, a tenth word for who asks
+for ten (programs of before still get nine); `Tracer.info` uses it, and the
+ticks only where the rate is not known. Checks: the two machines' rates agree
+within 0.2% (it failed four times out of four before), the tenth word in
+tests/abi.
+
+**Lesson.** When a check says how many are wrong, make it say by how much,
+and print what it computes from. And a comment that says "not known" may have
+been true only when it was written.
+
 ## 2026-12-25 — X as the only view in MyNOX: Xmynos -fullscreen (mynos-7wqy.5)
 
 **Symptom.** Cesare, trying `startx`: the mouse works, but X is a window

@@ -114,12 +114,13 @@ When no recording is on, the cost is one test of a global flag
 (`trace_on`) at each hook: the `TRACE` macro in `trace.h`.
 
 **Time.** Events are stamped with the time-stamp counter, which counts
-processor cycles. Its rate is unknown to the kernel, so it also notes the
-timer's tick count when the recording starts; the reader compares both at
-the end (G.5, operation 3) and computes the counter's rate in kHz from
-the elapsed ticks, which the kernel reports at 100 Hz (in 10 ms
-units, whatever the timer's rate). Times in recordings are milliseconds since
-the first event.
+processor cycles. The kernel measures its rate at boot (on AArch64 the
+processor says it) and gives it in kHz to the reader (G.5, operation 3).
+Where it is not known (an old PC, whose counter changes speed), the reader
+computes it from the counter and the timer's ticks at the recording's start
+and end; the ticks are reported in 10 ms units, so that rate is rough for a
+recording of a fraction of a second. Times in recordings are milliseconds
+since the first event.
 
 ## G.5 The system calls
 
@@ -132,7 +133,7 @@ wraps it as `mynos_trace`, with the operations as `MYNOS_TRACE_*` in
 | 0 | start | allocate the buffer if needed, empty it, note the counter and the ticks, turn recording on, and write one `Process` event per live process: who was there |
 | 1 | stop | turn recording off; the events stay in the buffer |
 | 2 | read | copy at most `arg2` events into the caller's buffer `arg1` (checked to be the caller's memory), remove them from the buffer; returns how many |
-| 3 | info | 9 words into `arg1`: on or off, events waiting, events dropped, the counter (2 words) and the ticks at start, the counter (2) and the ticks now |
+| 3 | info | 9 words into `arg1`: on or off, events waiting, events dropped, the counter (2 words) and the ticks at start, the counter (2) and the ticks now; with `arg2` 10, a tenth word: the counter's rate in kHz, 0 if not known |
 | 4 | free | stop, and give the buffer back to the kernel heap |
 | 5 | mark | an event `Mark` of the caller with the label `arg1`, of length `arg2` (at most 56 bytes kept), if a recording is on |
 

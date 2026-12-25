@@ -26,9 +26,11 @@ done
 wait
 if grep -q '^build.* exit [1-9]' "$r"; then echo "finished: a build failed" >> "$r"; exit 1; fi
 for a in "$@"; do
-    rm -f "tmp/tests-$a.log"
+    case $a in i386) t=tmp ;; *) t=build/$a/tree/tmp ;; esac
+    rm -f "tmp/tests-$a.log" "$t/screens-gui.tgz"
     { one "suite-$a" tools/run-tests-all.sh "$a"
       cp "tmp/tests-$a.log" "$L/"
+      [ ! -f "$t/screens-gui.tgz" ] || cp "$t/screens-gui.tgz" "$L/screens-gui-$a.tgz"
       echo "$a: $(grep -ac '^ok ' "tmp/tests-$a.log") ok, $(grep -ac '^FAIL' "tmp/tests-$a.log") FAIL" >> "$r"; } &
 done
 wait
