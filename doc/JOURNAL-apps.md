@@ -4646,3 +4646,14 @@ only the new index-2.1.json and utils's archive were taken from its dry
 run.
 **Lesson.** Run `DRY_RUN=1` and read all it would do, not only the entry
 one came for.
+
+## 2026-12-25 — nettools 1.15: a disk that is not fatfs's (mynos-8byl.4)
+
+- **Symptom:** on a machine with an ext2 disk, the network window shared
+  `fatfs`, which is not there; `ext2`, exported by hand and imported by another
+  machine, was a service there but no folder of `/net`.
+- **Cause:** ipcd had the list of the file services twice, and the disk's name
+  in both; the window had it written.
+- **Fix:** one list, with `ext2` in it, whose folder is `disk` too; the window
+  asks mountd who has `/mnt/disk0`.
+- **Not published** yet.

@@ -199,6 +199,11 @@ def card(source, img, mb=None):
         try:
             os.mkdir(t + "/boot"); os.mkdir(t + "/r")
             from_fat(fat, [n for n in names if n not in disk], t + "/boot"); from_fat(fat, disk, t + "/r")
+            # (what remote IPC shares says the disk's service by name: the same share, on the new one)
+            e = t + "/r/etc/ipc/exports"
+            if os.path.isfile(e):
+                old = open(e, "rb").read(); new = re.sub(rb"(?m)^(\s*)fatfs(?=\s|$)", rb"\1ext2", old)
+                if new != old: open(e, "wb").write(new); print("ext2-disk.py: etc/ipc/exports: fatfs is ext2 on the new disk")
             used = sum(os.path.getsize(os.path.join(top, n)) for top, _, fs in os.walk(t + "/boot") for n in fs) >> 20
             boot = max(128, (2 * used + 63) // 64 * 64)                 # (room for the next kernel beside this one)
             if mb < 1 + boot + 64: die("%d MB are too few: %d for /boot alone" % (mb, boot))

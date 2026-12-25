@@ -5389,3 +5389,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   an ext2 one for the rest starts and works in QEMU (lane k, `system`). FAT
   stays what the scripts make. Next: the whole suite on an ext2 disk, then the
   scripts for real cards.
+- **2026-12-25** — ext2 as the system's disk, by choice (mynos-8byl.4), steps 4
+  and 5: the suite runs on an ext2 disk too (`EXT2DISK=1`), images and cards
+  are made with `tools/ext2-disk.py` and `EXT2=1` in the scripts for cards and
+  sticks, a card in use is copied into a new one, and FAT and ext2 are measured
+  side by side (`tools/bench-disk.py`). FAT is still the default. nettools
+  1.15 (not published) shares an ext2 disk. Left: a card tried on a Pi.

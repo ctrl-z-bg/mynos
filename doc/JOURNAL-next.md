@@ -16,6 +16,31 @@ work).
 ---
 
 
+
+## 2026-12-25 — The whole suite on an ext2 disk, and what it found (mynos-8byl.4)
+
+- **Done:** `EXT2DISK=1` gives the suite's machines an ext2 system disk where
+  they have a FAT one. The first run: 15 checks of some 575 wrong on the PCs,
+  18 on AArch64.
+- **The tests' own:** the name `fatfs` written in them; `ETC/Secrets/x`
+  expected refused, where on ext2 it is a file that is not there; a FAT
+  partition's type on an ext2 volume (the Pi 3's card); recordings that filled
+  a 16 MB image, which on ext2 has 1 MB of inode tables. The last one said only
+  "trace measure" wrong: the suite now keeps `trace`'s own errors, and the
+  second run said "No space left on device".
+- **Ours, nettools:** the disk was shared and mounted by the name `fatfs`: an
+  ext2 disk could be exported, but never came at `/net/NAME/disk`. 1.15, not
+  published.
+- **Ours, fatfs:** a partition that the table calls FAT and that is not (never
+  formatted, or something else) ended it with `Division_by_zero`, and init
+  started it again, five times. It says so now, and ends without a disk.
+- **Speed:** `tools/bench-disk.py`; ext2 faster in seven things of nine, slower
+  in listing a folder and in an `fsync` a file (the table in
+  doc/decisions/ext2-system-disk.md). FAT's `stat` in a folder of 400 files
+  takes 18 ms each: it walks the folder's names every time.
+- **Lesson:** a check that only looks for a good line should keep the bad one
+  too.
+
 ## 2026-12-25 — An ext2 disk image without mounting it, and mtools' commands on it (mynos-8byl.4)
 
 - **Wanted:** the suite on an ext2 disk. It makes and reads its disks with

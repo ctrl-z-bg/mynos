@@ -105,9 +105,11 @@ else trap 'rm -rf "$tmp"' EXIT; fi
 disk16=tests/fat/fat16.img disk32=tests/fat/fat32.img diskemu=tests/emu/emu.img fs=fatfs fsp=fatfs
 if [ -n "${EXT2DISK:-}" ]; then
     [ -n "${MYNOS_TEST_CONTAINER:-}" ] || { echo "run-tests.sh: EXT2DISK=1 only in the test container (tools/run-tests-all.sh)" >&2; exit 2; }
+    # (4 MB more than the FAT one: a 16 MB ext2 has 1 MB of inodes, and the
+    # two machines' recordings, lane h, filled the rest)
     for i in 16 32 emu; do
         eval "from=\$disk$i"
-        [ ! -f "$from" ] || { tools/ext2-disk.py make "$tmp/ext2-$i.img" $(($(stat -c %s "$from") / 1048576)) "$from"; eval "disk$i=$tmp/ext2-$i.img"; }
+        [ ! -f "$from" ] || { tools/ext2-disk.py make "$tmp/ext2-$i.img" $(($(stat -c %s "$from") / 1048576 + 4)) "$from"; eval "disk$i=$tmp/ext2-$i.img"; }
     done
     fs=ext2 fsp=ext2fs
     tools/ext2-disk.py shims "$tmp/shims"; PATH=$tmp/shims:$PATH
