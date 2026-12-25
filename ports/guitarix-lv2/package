@@ -5,7 +5,7 @@
 NAME=guitarix-lv2
 VERSION=0.47.0
 REVISION=1
-DESCRIPTION="Guitarix's effects for Euterpe: amps (GX Amplifier, JCM800 and studio preamps, metal amp and head), the cabinet, pedals (Tube Screamer, fuzzes, overdrives, boosters, wahs), delays, reverbs, chorus, flanger, phaser, tremolos, multiband dynamics, tape, a tuner: guitarix's LV2 set, their sound without their windows"
+DESCRIPTION="Guitarix's effects for Euterpe: amps (GX Amplifier, JCM800 and studio preamps, metal amp and head), the cabinet, pedals (Tube Screamer, fuzzes, overdrives, boosters, wahs), delays, reverbs, chorus, flanger, phaser, tremolos, multiband dynamics, tape: guitarix's LV2 set, their sound without their windows"
 CATEGORY=multimedia
 LICENSE=GPL-2.0-or-later
 ARCHS='x86_64 aarch64'
