@@ -15,7 +15,7 @@ SRC=euterpe
 SOURCES='wav.ml spectrum.ml conv.ml fx.ml edit.ml mix.ml meter.ml peaks.ml flac.ml project.ml source.ml play.ml clap.ml euterpe.ml'
 RUN=euterpe
 DOC=packages/euterpe/README.md
-EXTRA=packages/euterpe/splash.jpg:splash.jpg
+EXTRA='packages/euterpe/splash.jpg:splash.jpg packages/euterpe/irs/CREDITS.txt:irs/CREDITS.txt packages/euterpe/irs/LICENSE-AACHEN-AIR.txt:irs/LICENSE-AACHEN-AIR.txt packages/euterpe/irs/aachen-aula-carolina.flac:irs/aachen-aula-carolina.flac packages/euterpe/irs/aachen-lecture-room.flac:irs/aachen-lecture-room.flac packages/euterpe/irs/aachen-meeting-room.flac:irs/aachen-meeting-room.flac packages/euterpe/irs/aachen-office.flac:irs/aachen-office.flac packages/euterpe/irs/aachen-stairway.flac:irs/aachen-stairway.flac packages/euterpe/irs/elveden-marble-hall.flac:irs/elveden-marble-hall.flac packages/euterpe/irs/hamilton-mausoleum.flac:irs/hamilton-mausoleum.flac packages/euterpe/irs/terrys-typing-room.flac:irs/terrys-typing-room.flac packages/euterpe/irs/york-minster.flac:irs/york-minster.flac'
 # its plugin hosts, in its native packages (doc/decisions/daw.md, Plugins):
 # built in the tree by ports/clap/build.sh and ports/lv2/build.sh ARCH first
 NATIVE_EXTRA='ports/clap/claphost:bin/claphost ports/lv2/lv2host:bin/lv2host'

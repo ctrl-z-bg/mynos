@@ -8,12 +8,12 @@ exception Failed of string
 
 (* the hosts: claphost for a .clap, lv2host for an LV2 bundle (a folder
    NAME.lv2; doc/decisions/daw.md, LV2 plugins); in Euterpe's own native
-   package (beside it), or in /home/user for tests. Both speak the same
-   messages *)
+   package (beside it), or in /home/user/.euterpe/bin for tests. Both
+   speak the same messages *)
 let is_lv2 file = Filename.check_suffix file ".lv2"
 let host_for file =
   let name = if is_lv2 file then "lv2host" else "claphost" in
-  List.find_opt Sys.file_exists [ "/usr/local/pkg/euterpe/bin/" ^ name; "/home/user/" ^ name ]
+  List.find_opt Sys.file_exists [ "/usr/local/pkg/euterpe/bin/" ^ name; "/home/user/.euterpe/bin/" ^ name ]
 
 (* where plugins are: the user's, the packages' (clap/ and lv2/) *)
 let plugin_dirs () =
@@ -21,7 +21,8 @@ let plugin_dirs () =
   let pkgs = try Array.to_list (Sys.readdir pkg) |> List.sort compare
                  |> List.concat_map (fun d -> [ Filename.concat (Filename.concat pkg d) "clap"; Filename.concat (Filename.concat pkg d) "lv2" ])
     with Sys_error _ -> [] in
-  "/home/user/.clap" :: "/home/user/clap" :: "/home/user/.lv2" :: "/home/user/lv2" :: pkgs
+  (* (the user's: Euterpe's own folder, /home/user/.euterpe) *)
+  "/home/user/.euterpe/clap" :: "/home/user/.euterpe/lv2" :: pkgs
 
 let failures = ref []
 let failures_lock = Mutex.create ()

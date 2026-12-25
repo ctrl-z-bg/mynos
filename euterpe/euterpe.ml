@@ -90,6 +90,15 @@ type picker = {
   mutable ptop : int;                (* the first row shown *)
 }
 
+(* ---- the impulse responses' picker ---- *)
+type ir_entry = {
+  ipath : string;                    (* "": a space made *)
+  imade : int;                       (* that space's number, else -1 *)
+  iname : string; ikind : string; isource : string;
+  ilen : float;                      (* seconds; 0: not known *)
+}
+type ir_picker = { ieid : int; mutable iq : string; mutable isel : int; mutable itop : int; mutable ilist : ir_entry list }
+
 (* ---- the export box's settings (kept from one opening to the next) ---- *)
 type export = {
   mutable fmt : int;                 (* 0 WAV 24 bits, 1 WAV 16 bits (dithered), 2 WAV floats, 3 MP3 *)
@@ -160,6 +169,7 @@ type st = {
   mutable picker : picker option;    (* the effect picker, open: for a chain *)
   mutable fx_page : int;             (* an effect's knobs: the page shown *)
   mutable ir_for : int option;       (* the convolution a response file is being chosen for *)
+  mutable ir_pick : ir_picker option; (* the responses' picker, open: for a convolution *)
   mutable press_proj : project;      (* the project when the mouse's button went down *)
   mutable press_seen : int;
   mutable was_down : bool;
@@ -610,6 +620,144 @@ let draw_sends_panel ui st x0 x1 =
           returns
       end
 
+let lower = String.lowercase_ascii
+let contains hay needle =
+  let n = String.length needle and m = String.length hay in
+  n = 0 || (let rec go i = i + n <= m && (String.sub hay i n = needle || go (i + 1)) in go 0)
+
+(* ---- impulse responses: the made spaces, those that come with Euterpe
+   (its package's irs/, CREDITS.txt naming each: file|name|kind|author|
+   licence), the user's (/home/user/.euterpe/irs) ---- *)
+let ir_bundled_dirs = [ "/usr/local/pkg/euterpe/irs" ]
+let ir_user_dir = "/home/user/.euterpe/irs"
+
+(* an IR file's length in seconds, from its header (WAV or FLAC) *)
+let ir_length path =
+  try
+    In_channel.with_open_bin path (fun ic ->
+        let head = really_input_string ic (min 65536 (in_channel_length ic)) in
+        let b i = Char.code head.[i] in
+        if String.length head > 26 && String.sub head 0 4 = "fLaC" then begin
+          let rate = (b 18 lsl 12) lor (b 19 lsl 4) lor (b 20 lsr 4) in
+          let total = ((b 21 land 0xF) lsl 32) lor (b 22 lsl 24) lor (b 23 lsl 16) lor (b 24 lsl 8) lor b 25 in
+          if rate > 0 then float total /. float rate else 0.
+        end else
+          let size = in_channel_length ic in
+          let read o n = if o >= String.length head then "" else String.sub head o (min n (String.length head - o)) in
+          match Wav.parse ~read ~size with
+          | Ok i when i.Wav.rate > 0 -> float i.Wav.frames /. float i.Wav.rate
+          | _ -> 0.)
+  with _ -> 0.
+
+let is_ir_file f = let l = String.lowercase_ascii f in Filename.check_suffix l ".wav" || Filename.check_suffix l ".flac"
+
+let ir_library () =
+  let made = Array.to_list (Array.mapi (fun i n ->
+      { ipath = ""; imade = i; iname = n; ikind = "Made"; isource = "Euterpe (made, any size)"; ilen = 0. }) Conv.spaces) in
+  let bundled = List.concat_map (fun d ->
+      let credits = try In_channel.with_open_text (Filename.concat d "CREDITS.txt") In_channel.input_all
+                        |> String.split_on_char '\n'
+                        |> List.filter_map (fun l -> match String.split_on_char '|' l with
+                            | f :: name :: kind :: author :: lic :: _ when String.length f > 0 && f.[0] <> '#' ->
+                              Some (String.trim f, (String.trim name, String.trim kind, String.trim lic ^ " - " ^ String.trim author))
+                            | _ -> None)
+        with Sys_error _ -> [] in
+      try Array.to_list (Sys.readdir d) |> List.sort compare |> List.filter is_ir_file |> List.map (fun f ->
+          let path = Filename.concat d f in
+          let name, kind, src = match List.assoc_opt f credits with
+            | Some c -> c | None -> (Filename.remove_extension f, "", "Euterpe") in
+          { ipath = path; imade = -1; iname = name; ikind = kind; isource = src; ilen = ir_length path })
+      with Sys_error _ -> []) ir_bundled_dirs in
+  let yours = try Array.to_list (Sys.readdir ir_user_dir) |> List.sort compare |> List.filter is_ir_file |> List.map (fun f ->
+      let path = Filename.concat ir_user_dir f in
+      { ipath = path; imade = -1; iname = Filename.remove_extension f; ikind = "Yours"; isource = path; ilen = ir_length path })
+    with Sys_error _ -> [] in
+  made @ bundled @ yours
+
+let open_ir_picker (ui : Gui.ui) st eid =
+  st.ir_pick <- Some { ieid = eid; iq = ""; isel = 0; itop = 0; ilist = ir_library () };
+  ui.field <- 81;
+  ui.clicked <- false
+
+(* what a convolution's response is now, said *)
+let ir_now st eid =
+  match find_effect (project st) eid with
+  | Some (_, { kind = Fx.Convolution ""; values; _ }) ->
+    Conv.spaces.(max 0 (min (Array.length Conv.spaces - 1) (int_of_float (Float.round values.(0))))) ^ " (made)"
+  | Some (_, { kind = Fx.Convolution f; _ }) ->
+    (match List.find_opt (fun e -> e.ipath = f) (ir_library ()) with
+     | Some e -> e.iname | None -> Filename.remove_extension (Filename.basename f))
+  | _ -> ""
+
+let draw_ir_picker ui st =
+  match st.ir_pick with
+  | None -> ()
+  | Some pk ->
+    let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
+    let bw = min (w - 40) 860 and bh = min (h - 40) 560 in
+    let x = (w - bw) / 2 and y = (h - bh) / 2 in
+    Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
+    Gfx.fill g x y bw bh c_panel_hi;
+    Gfx.rect g x y bw bh c_text;
+    text ~bold:true g (x + 14) (y + 10) "A space for the convolution reverb";
+    ui.field <- 81;
+    text ~c:c_dim g (x + 14) (y + 39) "Search";
+    let q = Gui.text_field ui 81 (x + 100) (y + 36) (bw - 114) pk.iq in
+    if q <> pk.iq then (pk.iq <- q; pk.isel <- 0; pk.itop <- 0);
+    let ql = lower (String.trim pk.iq) in
+    let shown = Array.of_list (List.filter (fun e -> contains (lower (e.iname ^ " " ^ e.ikind ^ " " ^ e.isource)) ql) pk.ilist) in
+    let n = Array.length shown + 1 in                         (* (the last row: another file) *)
+    let ly = y + 68 and rowh = 22 in
+    let rows = max 1 ((bh - 68 - 70) / rowh) in
+    let cols = [| 12; 330; 450; 770 |] in
+    Array.iteri (fun i hd -> text ~c:c_dim g (x + cols.(i)) ly hd) [| "Name"; "Kind"; "From (licence)"; "Length" |];
+    let ly = ly + 20 in
+    Gfx.fill g (x + 8) ly (bw - 16) (rows * rowh) c_bg;
+    List.iter (function
+        | "\027[A" -> pk.isel <- max 0 (pk.isel - 1)
+        | "\027[B" -> pk.isel <- min (n - 1) (pk.isel + 1)
+        | _ -> ()) ui.keys;
+    if Gui.hovered ui (x + 8) ly (bw - 16) (rows * rowh) && ui.wheel <> 0 then
+      (pk.itop <- max 0 (min (n - rows) (pk.itop + ui.wheel * 3)); ui.wheel <- 0);
+    if pk.isel < pk.itop then pk.itop <- pk.isel;
+    if pk.isel >= pk.itop + rows then pk.itop <- pk.isel - rows + 1;
+    let chosen = ref None in
+    for r = 0 to rows - 1 do
+      let i = pk.itop + r in
+      if i < n then begin
+        let ry = ly + r * rowh in
+        if i = pk.isel then Gfx.fill g (x + 8) ry (bw - 16) rowh c_clip_head;
+        let cell k s c = Gfx.with_clip (x + cols.(k)) ry ((if k + 1 < Array.length cols then cols.(k + 1) else bw - 10) - cols.(k) - 8) rowh
+            (fun () -> text ~c g (x + cols.(k)) (ry + 2) s) in
+        if i < Array.length shown then begin
+          let e = shown.(i) in
+          cell 0 e.iname c_text; cell 1 e.ikind (if e.ikind = "Made" then c_auto else c_dim); cell 2 e.isource c_dim;
+          cell 3 (if e.ilen > 0. then Printf.sprintf "%.1f s" e.ilen else "") c_dim
+        end else cell 0 "Another file..." c_dim;
+        if clicked_in ui (x + 8) ry (bw - 16) rowh then begin
+          if ui.clicks >= 2 && pk.isel = i then chosen := Some i;
+          pk.isel <- i
+        end
+      end
+    done;
+    let by = y + bh - 36 in
+    text ~c:c_dim g (x + 14) (by - 22) ("Your own: WAV or FLAC files in " ^ ir_user_dir ^ " (or another file, anywhere)");
+    if (button ui (x + bw - 196) by 86 26 "Use" || List.mem "\r" ui.keys || List.mem "\n" ui.keys) then chosen := Some pk.isel;
+    if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.ir_pick <- None; ui.field <- 0)
+    else match !chosen with
+      | Some i when i < Array.length shown ->
+        let e = shown.(i) in
+        st.ir_pick <- None; ui.field <- 0;
+        edit st (fun p ->
+            if e.ipath = "" then set_param (set_kind p pk.ieid (Fx.Convolution "")) pk.ieid 0 (float e.imade)
+            else set_kind p pk.ieid (Fx.Convolution e.ipath));
+        st.status <- "The reverb's space: " ^ e.iname
+      | Some _ ->
+        st.ir_pick <- None; ui.field <- 0;
+        st.ir_for <- Some pk.ieid;
+        Gui.open_file_picker ~title:"An impulse response (WAV, FLAC)" ~dir:"/home/user" ~filter:is_ir_file 7
+      | None -> ()
+
 let draw_fx_panel ui st x0 x1 =
   (* the analyser listens to the EQ shown *)
   Atomic.set Mix.tap_eid (match st.sel_fx with
@@ -856,12 +1004,9 @@ let draw_fx_panel ui st x0 x1 =
         (* a convolution: its response a space made, or a file's *)
         (match e.kind with
          | Fx.Convolution f ->
-           if button ui (x1 - 420) (y + 4) 150 20 "Response file..." then begin
-             st.ir_for <- Some eid;
-             Gui.open_file_picker ~title:"An impulse response (WAV)" ~dir:"/home/user"
-               ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".wav") 7
-           end;
-           if f <> "" && button ui (x1 - 560) (y + 4) 130 20 "A space made" then edit st (fun p -> set_kind p eid (Fx.Convolution ""))
+           ignore f;
+           if button ui (x1 - 420) (y + 4) 150 20 "Space..." then open_ir_picker ui st eid;
+           text ~c:c_auto g (x0 + 10) (y + h - 26) ("Space: " ^ ir_now st eid)
          | _ -> ());
         (* a knob a setting: its name over it, its value under it; in a row,
            or for a plugin with many, rows and pages *)
@@ -1742,10 +1887,6 @@ let all_picks () =
             | i, o -> Printf.sprintf "%d > %d" i o) })
     (Clap.plugins ())
 
-let lower = String.lowercase_ascii
-let contains hay needle =
-  let n = String.length needle and m = String.length hay in
-  n = 0 || (let rec go i = i + n <= m && (String.sub hay i n = needle || go (i + 1)) in go 0)
 
 let picks_shown pk all =
   let q = lower (String.trim pk.q) in
@@ -1950,6 +2091,36 @@ let open_export ?(mp3 = false) st =
    most; mono: the same both sides ---- *)
 let read_ir path rate =
   try
+    if Filename.check_suffix (String.lowercase_ascii path) ".flac" then begin
+      (* a FLAC's, decoded whole (12 s at most), its samples scaled to -1 .. 1 *)
+      let l = ref [] and r = ref [] and info = ref None in
+      let inf = In_channel.with_open_bin path (fun ic ->
+          Flac.decode ~on_info:(fun i -> info := Some i) (In_channel.input ic) (fun chans n ->
+              match !info with
+              | Some i ->
+                let k = 1. /. float (1 lsl (i.Flac.bps - 1)) in
+                let c1 = if Array.length chans > 1 then chans.(1) else chans.(0) in
+                l := Array.init n (fun f -> float chans.(0).(f) *. k) :: !l;
+                r := Array.init n (fun f -> float c1.(f) *. k) :: !r
+              | None -> ())) in
+      let cat x = Array.concat (List.rev !x) in
+      let cap = inf.Flac.rate * 12 in
+      let trim a = if Array.length a > cap then Array.sub a 0 cap else a in
+      let resample x =
+        let frames = Array.length x in
+        if inf.Flac.rate = rate then x
+        else begin
+          let nn = int_of_float (float frames *. float rate /. float inf.Flac.rate) in
+          let at q = if q < 0 || q >= frames then 0. else x.(q) in
+          Array.init nn (fun j ->
+              let t = float j *. float inf.Flac.rate /. float rate in
+              let k = int_of_float t in
+              let u = t -. float k in
+              let p0 = at (k - 1) and p1 = at k and p2 = at (k + 1) and p3 = at (k + 2) in
+              p1 +. 0.5 *. u *. (p2 -. p0 +. u *. (2. *. p0 -. 5. *. p1 +. 4. *. p2 -. p3 +. u *. (3. *. (p1 -. p2) +. p3 -. p0))))
+        end in
+      Some (resample (trim (cat l)), resample (trim (cat r)))
+    end else
     let s = In_channel.with_open_bin path In_channel.input_all in
     let read o n = if o >= String.length s then "" else String.sub s o (min n (String.length s - o)) in
     match Wav.parse ~read ~size:(String.length s) with
@@ -2105,7 +2276,7 @@ let () =
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8;
-             fx_plugins = []; picker = None; fx_page = 0; ir_for = None; press_proj = p; press_seen = 0; was_down = false;
+             fx_plugins = []; picker = None; fx_page = 0; ir_for = None; ir_pick = None; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
@@ -2121,7 +2292,7 @@ let () =
       gesture_begin ui st;                    (* (before anything the press moves) *)
       (* a box of ours open (the picker, export, save as): the mouse is its
          alone; what is drawn under it does not see it *)
-      let boxed = st.picker <> None || st.ex.shown || st.save_as <> None in
+      let boxed = st.picker <> None || st.ir_pick <> None || st.ex.shown || st.save_as <> None in
       let mouse = (ui.mx, ui.my, ui.press, ui.clicked, ui.wheel) in
       if boxed then begin
         ui.mx <- -10000; ui.my <- -10000; ui.press <- (-1, -1); ui.clicked <- false; ui.wheel <- 0
@@ -2153,7 +2324,7 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None then
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None then
         List.iter (function
             | " " -> toggle_play st
             | "\026" -> st.hist <- undo st.hist
@@ -2225,6 +2396,7 @@ let () =
       draw_save_as ui st;
       draw_export_box ui st;
       draw_picker ui st;
+      draw_ir_picker ui st;
       gesture_undo ui st;
       (match Gui.menu ui 6, st.auto_menu with
        | Some i, Some (tid, ts) ->

@@ -1,0 +1,22 @@
+# Euterpe's impulse responses (its convolution reverb's spaces): file |
+# name | kind | author | licence. Each converted to 48 kHz, 24-bit, stereo
+# FLAC (its start's silence cut, at most 12 s, a 50 ms fade at its end).
+# OpenAIR (www.openairlib.net, Audiolab, University of York): CC BY 4.0,
+# https://creativecommons.org/licenses/by/4.0/ ; the licence as its pages
+# said it (archived: York Minster web.archive.org/web/20251212210806/
+# https://www.openair.hosted.york.ac.uk/?page_id=797 , Hamilton Mausoleum
+# .../20260213050848/...?page_id=502 , Elveden Hall ?page_id=459 snapshot
+# 2026-01-25, Terry's Typing Room ?page_id=740); files from
+# https://webfiles.york.ac.uk/OPENAIR/IRs/ .
+# Aachen Impulse Response Database 1.4 (RWTH Aachen University, IND, Marco
+# Jeub): MIT licence, LICENSE-AACHEN-AIR.txt beside this file; binaural, the
+# two ears as left and right.
+york-minster.flac|York Minster|Cathedral|www.openairlib.net; Audiolab, University of York; Damian T. Murphy|CC BY 4.0
+hamilton-mausoleum.flac|Hamilton Mausoleum|Very long|www.openairlib.net; Audiolab, University of York; Damian T. Murphy|CC BY 4.0
+elveden-marble-hall.flac|Elveden Hall, Marble Hall|Hall|Matt Rogalsky (OpenAIR, www.openairlib.net)|CC BY 4.0
+terrys-typing-room.flac|Terry's Typing Room|Room|www.openairlib.net; Audiolab, University of York; Dr. Damian T. Murphy|CC BY 4.0
+aachen-aula-carolina.flac|Aula Carolina, Aachen (a former church)|Church|RWTH Aachen University, IND (AIR database)|MIT
+aachen-lecture-room.flac|Lecture room, Aachen|Room|RWTH Aachen University, IND (AIR database)|MIT
+aachen-meeting-room.flac|Meeting room, Aachen|Small room|RWTH Aachen University, IND (AIR database)|MIT
+aachen-office.flac|Office, Aachen|Small room|RWTH Aachen University, IND (AIR database)|MIT
+aachen-stairway.flac|Stairway, Aachen|Stairway|RWTH Aachen University, IND (AIR database)|MIT
