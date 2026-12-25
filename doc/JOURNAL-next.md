@@ -4591,7 +4591,10 @@ oldest protocol needs only files and a hash.
   only because the https clone it starts from was not there.
 
 **Fix.** `tools/build-mynox.sh` builds a port again (tcc, make, curl,
-git) when the tree's libmynos is newer than it.
+git) when the tree's libmynos is newer than it. That covers all of MyNOX's
+static tools. BusyBox was never stale: build-mynox.sh runs its recipe every
+time, and the recipe relinks it with the tree's libmynos. ports/mynox-x
+(X's programs) is not covered yet: it is built by hand.
 
 **Lesson.** A static program carries the library it was linked with.
 Build the tools after the library, not before.
