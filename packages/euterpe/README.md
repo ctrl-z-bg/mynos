@@ -19,7 +19,11 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   selection dragged across tracks. Editing never changes the files:
   cut, copy, paste, delete, split, move, trim, fades, clip gain,
   normalize (peak or -14 LUFS), with undo and redo (a slider's or a
-  fader's whole gesture one step).
+  fader's whole gesture one step). Several clips chosen at once
+  (Shift/Ctrl+click, Ctrl+drag) move, nudge, normalize and go together;
+  Snap (G) brings moves, trims and selections onto clips' edges, markers
+  and the playhead; Ripple on or off (a gap, or what follows moved back),
+  and on all tracks at once.
 - **A mixer** under the transport: a strip a track (mute, solo, pan,
   fader, meter, its effects, its sends), buses, and the master (fader,
   its effects, peak, true peak, momentary, short-term and integrated
@@ -63,7 +67,9 @@ redo; Ctrl+X, Ctrl+C, Ctrl+V cut, copy, paste (at the playhead); Delete;
 S splits at the playhead; F finds the songs; Ctrl+S saves; R renders
 the selection; L measures its loudness; M adds a marker, PgUp and PgDn
 go to the marks; B bypasses the effect shown, Shift+B its whole chain
-(A/B); N normalizes the chosen clip, . and , its gain; + - 0
+(A/B); N normalizes the chosen clips, . and , their gain, Left and
+Right nudge them; G turns snapping on and off (Ctrl held while dragging:
+none for that drag); + - 0
 Z zoom, Up and Down the amplitude, [ and ] the tracks' height.
 
 ## The splash
