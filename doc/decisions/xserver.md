@@ -246,7 +246,8 @@ speaks X on the outside; displayd untouched.
   `PULSE_SERVER`, in a place of its own, so that two sessions do not collide.
   The far person's consent is again a word of theirs on ssh's line. The server
   holds 150 ms, the rest waits here.
-- **Not mediad's sound:** it writes to soundd by itself.
+- **mediad's sound too** (mynos-b4mg): with a pass its program asks the bridge;
+  media.md, choice 15.
 - **Speed:** the cipher was the limit. ChaCha20 and Poly1305 in C in the OCaml
   runtime (`crypto_stubs.c`), as gzip: 32-bit words, which bytecode on 31-bit
   ints must halve. ssh from 0.9 to 20 MB/s, a picture of 1000 x 700 from 3 s to

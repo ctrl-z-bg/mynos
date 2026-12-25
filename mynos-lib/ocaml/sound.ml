@@ -24,6 +24,9 @@ type _ request =
   | Withdraw : int -> unit request
   | Input_volume : int -> int request
   | Sink : int -> int request
+  | Pass : string request
+  | Open_pass : string * int -> int request
+  | Pass_over : string -> unit request
 
 let stream_f = Wire.(field "stream" int)
 let info_codec = Wire.(pair (field "rate" int) (field "channels" int))
@@ -40,6 +43,8 @@ let input_codec = Wire.(triple (field "rate" int) (field "channels" int) (field 
 let read_codec = Wire.(pair (field "samples" string) (field "lost" int))
 let source_args = Wire.(triple (field "rate" int) (field "channels" int) (field "frames" int))
 let source_f = Wire.(field "source" int)
+let pass_f = Wire.(field "pass" string)
+let open_pass_args = Wire.(pair pass_f rate_f)
 let wanted_args = Wire.(pair source_f (field "known" int))
 
 module Protocol = struct
@@ -122,7 +127,16 @@ module Protocol = struct
          the card's rate, a power of 2 of them, 4096 or more) that soundd fills with the mix and \
          the caller empties at its device's pace; the last offered plays, the card is silent \
          meanwhile. Its number."
-        Wire.(field "frames" int) Wire.int ]
+        Wire.(field "frames" int) Wire.int;
+      request 22 "pass"
+        "A pass, for a service that plays on the caller's behalf (mediad): who first shows it opens \
+         streams with it, one at a time. It ends with the caller, or by pass_over."
+        Wire.unit Wire.string;
+      request 23 "open_pass"
+        "open_at's, for who has another program's pass: its number. The stream opened with it before, \
+         if there still, ends at once."
+        open_pass_args Wire.int;
+      request 24 "pass_over" "The pass is no more, nor its stream." pass_f Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -152,6 +166,9 @@ module Protocol = struct
     | Withdraw s -> case 19; Wire.write w source_f s
     | Input_volume v -> case 20; Wire.write w level_f v
     | Sink f -> case 21; Wire.write w Wire.(field "frames" int) f
+    | Pass -> case 22
+    | Open_pass (p, r) -> case 23; Wire.write w open_pass_args (p, r)
+    | Pass_over p -> case 24; Wire.write w pass_f p
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -177,6 +194,9 @@ module Protocol = struct
     | 19 -> Request (Withdraw (Wire.read r source_f))
     | 20 -> Request (Input_volume (Wire.read r level_f))
     | 21 -> Request (Sink (Wire.read r Wire.(field "frames" int)))
+    | 22 -> Request Pass
+    | 23 -> let p, rate = Wire.read r open_pass_args in Request (Open_pass (p, rate))
+    | 24 -> Request (Pass_over (Wire.read r pass_f))
     | n -> raise (Wire.Error (Printf.sprintf "sound: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -202,6 +222,9 @@ module Protocol = struct
     | Withdraw _ -> Wire.unit
     | Input_volume _ -> Wire.int
     | Sink _ -> Wire.int
+    | Pass -> Wire.string
+    | Open_pass _ -> Wire.int
+    | Pass_over _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

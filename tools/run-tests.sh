@@ -3979,6 +3979,7 @@ if [ -f system/ramdisk.dsk ]; then
     of g
     expect "play: soundd describes sound/1 as sound.ml does"
     expect "play: a stream's position follows the card"
+    expect "play: mediad plays on the service of a pass"
     expect "ringtest: 19200 frames through a shared ring, played"
     played="WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), a video's sound"
     [ "${ARCH:-i386}" = i386 ] || played="$played, and a page's Web Audio"

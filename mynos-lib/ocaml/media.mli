@@ -61,6 +61,9 @@ type _ request =
   | Encode_end : int -> (string * (int * string)) request
       (** the last bytes, and [(offset, bytes)] to write again *)
   | Encode_close : int -> unit request   (** given up *)
+  | Play_on : int * (string * string) -> unit request
+      (** [(session, (service, pass))]: its sound on that sound service
+          ({!Sound.Pass}); {!open_session} asks it, with [MYNOS_SOUND] *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

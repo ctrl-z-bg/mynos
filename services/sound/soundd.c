@@ -80,6 +80,7 @@
 #include <string.h>
 #include <pthread.h>
 #include <time.h>
+#include <sys/random.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include <mynos_sound.h>
@@ -174,6 +175,7 @@ static void dma16_program(unsigned long phys, int bytes)
 
 struct stream {
   int used, id, owner, closing;
+  int granter;                     /* a pass's: the program it plays for (0: none) */
   int paused;                      /* not mixed: its position stays */
   int rate, vol;                   /* its frames a second; its volume, 0 to 100 */
   short * q;                       /* stereo frames, a ring of cap frames: soundd's
@@ -197,6 +199,17 @@ struct stream {
 /* a tone's phase: a cycle is 65536, it moves by step a sample (the
    frequency stays exact, not rounded to whole samples a period) */
 struct tone { int used, step, left, phase; };
+
+/* a pass: what a program gives a service that plays on its behalf (mediad)
+   for this one to know who let it. Bound to who first shows it */
+#define MAXPASS 64
+static struct pass {
+  char key[33];                    /* 16 random bytes, in hexadecimal; "" free */
+  int granter, bearer;             /* bearer 0: not shown yet */
+  int stream;                      /* the last one opened with it, 0 none */
+  unsigned int age;
+} passes[MAXPASS];
+static unsigned int pass_age;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct stream streams[MAXSTREAM];
@@ -414,7 +427,7 @@ static int mix_frames(short * out, int frames)
                        __ATOMIC_RELEASE);
     feed(s);
     if (s->closing && held(s) == 0 && s->waiting < 0) drop(s);
-    else if (blocks % 22 == 0 && !owner_alive(s->owner)) drop(s);
+    else if (blocks % 22 == 0 && (!owner_alive(s->owner) || (s->granter && !owner_alive(s->granter)))) drop(s);
   }
   blocks++;
   return any;
@@ -971,6 +984,13 @@ static const wire_request_doc requests[] = {
     "the card's rate, a power of 2 of them, 4096 or more) that soundd fills with the mix and "
     "the caller empties at its device's pace; the last offered plays, the card is silent "
     "meanwhile. Its number." },
+  { 0, "pass", "U", "S",
+    "A pass, for a service that plays on the caller's behalf (mediad): who first shows it opens "
+    "streams with it, one at a time. It ends with the caller, or by pass_over." },
+  { 0, "open_pass", "(pass:S,rate:I)", "I",
+    "open_at's, for who has another program's pass: its number. The stream opened with it before, "
+    "if there still, ends at once." },
+  { 0, "pass_over", "pass:S", "U", "The pass is no more, nor its stream." },
 };
 
 static void describe(int ch)
@@ -995,6 +1015,40 @@ static struct stream * owned(int ch, int id, int caller)
     }
   reply_error(ch, "no such stream");
   return NULL;
+}
+
+/* a free pass: one whose program ended, else the oldest without a stream
+   (a program that asks for more than it uses) */
+static struct pass * new_pass(void)
+{
+  struct pass * p, * best = NULL;
+  int i;
+  for (p = passes; p < passes + MAXPASS; p++) {
+    if (p->key[0] && !owner_alive(p->granter)) p->key[0] = 0;
+    if (!p->key[0]) return p;
+    for (i = 0; i < MAXSTREAM && !(p->stream && streams[i].used && streams[i].id == p->stream); i++) ;
+    if (i == MAXSTREAM && (!best || p->age < best->age)) best = p;
+  }
+  return best;
+}
+
+/* the pass that the caller shows, or shows first; NULL: an error replied */
+static struct pass * pass_of(int ch, const char * key, unsigned int len, int caller)
+{
+  struct pass * p;
+  for (p = passes; key && len == 32 && p < passes + MAXPASS; p++)
+    if (p->key[0] && !memcmp(p->key, key, 32) && owner_alive(p->granter) &&
+        (!p->bearer || p->bearer == caller || p->granter == caller)) return p;
+  reply_error(ch, "no such pass");
+  return NULL;
+}
+
+static void end_pass_stream(struct pass * p)
+{
+  int i;
+  for (i = 0; i < MAXSTREAM; i++)
+    if (p->stream && streams[i].used && streams[i].id == p->stream) drop(&streams[i]);
+  p->stream = 0;
 }
 
 /* a request (under the lock); a write that waits keeps its channel */
@@ -1029,11 +1083,21 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     break;
   }
   case 1:                                          /* open */
-  case 7: {                                        /* open_at */
+  case 7:                                          /* open_at */
+  case 23: {                                       /* open_pass */
     int rate = OPEN_RATE;
-    if (kind == 7) rate = wire_get_int(&r);
+    struct pass * p = NULL;
+    const char * key = NULL;
+    unsigned int klen = 0;
+    if (kind == 23) key = wire_get_string(&r, &klen);
+    if (kind != 1) rate = wire_get_int(&r);
     END();
     if (rate < MIN_RATE || rate > MAX_RATE) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
+    if (kind == 23) {
+      if (!(p = pass_of(ch, key, klen, caller))) return;
+      p->bearer = caller;
+      end_pass_stream(p);
+    }
     for (i = 0; i < MAXSTREAM && streams[i].used; i++) ;
     if (i == MAXSTREAM) { reply_error(ch, "too many streams"); return; }
     s = &streams[i];
@@ -1048,6 +1112,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     s->closing = 0;
     s->paused = 0;
     s->rate = rate;
+    s->granter = p ? p->granter : 0;
+    if (p) p->stream = s->id;
     s->vol = 100;
     s->step = (unsigned int)(((unsigned long long)rate << 16) / RATE);
     s->frac = 0;
@@ -1058,6 +1124,32 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     s->closer = -1;
     s->rest = NULL;
     reply_int(ch, s->id);
+    break;
+  }
+  case 22: {                                       /* pass */
+    unsigned char b[16];
+    struct pass * p;
+    wire_writer w;
+    END();
+    if (!(p = new_pass()) || getrandom(b, sizeof b, 0) != sizeof b) { reply_error(ch, "no pass now"); return; }
+    for (i = 0; i < 16; i++) snprintf(p->key + 2 * i, 3, "%02x", b[i]);
+    p->granter = caller;
+    p->bearer = p->stream = 0;
+    p->age = ++pass_age;
+    wire_writer_init(&w);
+    wire_reply_ok(&w);
+    wire_put_cstring(&w, p->key);
+    send_reply(ch, &w);
+    break;
+  }
+  case 24: {                                       /* pass_over */
+    struct pass * p;
+    const char * key = wire_get_string(&r, &n);
+    END();
+    if (!(p = pass_of(ch, key, n, caller))) return;
+    end_pass_stream(p);
+    p->key[0] = 0;
+    reply_unit(ch);
     break;
   }
   case 2: {                                        /* write */
@@ -1158,6 +1250,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     s = &streams[i];
     s->used = 1;
     s->owner = caller;
+    s->granter = 0;
     s->id = sid = next_id++;
     s->shm = NULL;
     s->q = NULL;

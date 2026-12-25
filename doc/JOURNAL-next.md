@@ -4254,3 +4254,26 @@ the one there is, or EINVAL. tests/posix has it, with a second thread alive.
   loses the same. PipeWire plays all of it.
 
 **Lesson.** Two of whatever is shared, at once, belong in the first test.
+
+## 2026-12-25 — mediad's sound on another machine (mynos-b4mg)
+
+What was built, and why: `doc/decisions/media.md`, choice 15.
+
+- **Half a second of sound, then silence,** only through ipcd; soundd with a
+  pass was right, and so was PipeWire over `ssh -X`. A call took 300 to 600 ms
+  there (a write of 9 KB, 2 ms): Nagle's algorithm holding each small packet
+  until the last was acknowledged, lwIP's acknowledgement put off 250 ms. The
+  clock asked its position and got it after the half second sent ahead had
+  played. net/1's `nodelay`, for nettools' connections; and the sender now
+  writes all there is room for, not 50 ms a call. Every call of ipcd's was
+  that slow since it exists. (`socket.c` takes TCP_NODELAY and does nothing:
+  mynos-0gia.)
+- **170 ms missing at the start on PulseAudio,** always the same: not how the
+  first bytes were sent, as I thought first, but `play`'s trial stream, opened
+  and closed just before to see whether the server was there. Asking for the
+  pass checks that now.
+- **Lost ends that were not:** three times a recording of mine was too short
+  for the program's start plus the sound. Measure with room, then judge.
+
+**Lesson.** A protocol made for the same machine shows its cost only when an
+answer takes time: try each new one through ipcd, too.
