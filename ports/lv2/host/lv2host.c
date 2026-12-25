@@ -17,6 +17,11 @@
      P ...    as claphost's: the changes set before the block (LV2's
               controls are a block's), the block run, the worker's jobs
               done after it, their answers given before the next
+     G        its UI opened (an X11UI, its library loaded, in a top-level X
+              window: ../clap/host/xwin.c)
+     E k changes   Euterpe's values to the UI (index u32, value f64) ->
+              closed u8, count u32, the UI's own changes (index, value)
+     H        its UI closed
      Q        the end
 
    The DSP alone: an LV2 plugin's UI is a library of its own, not loaded.
@@ -41,6 +46,9 @@
 #include <lv2/atom/atom.h>
 #include <lv2/parameters/parameters.h>
 #include <lv2/port-props/port-props.h>
+#include <lv2/ui/ui.h>
+#include <dlfcn.h>
+#include "../../clap/host/xwin.h"
 
 #define MAX_FRAMES 4096
 #define MAX_PORTS 512
@@ -371,6 +379,105 @@ static void process(in_t * r, out_t * w)
   put32(w, 0);
 }
 
+/* ---- its UI (an X11UI library), which speaks to the plugin by its ports ---- */
+static const LV2UI_Descriptor * uidesc;
+static LV2UI_Handle uih;
+static const LV2UI_Idle_Interface * uiidle;
+static int ui_open, ui_closed;
+static uint32_t ui_changes[MAX_PORTS];
+static double ui_values[MAX_PORTS];
+static uint32_t nui;
+static LilvNode * n_x11ui;
+
+static void ui_write(LV2UI_Controller c, uint32_t port, uint32_t size, uint32_t protocol, const void * buf)
+{
+  (void)c;
+  if (protocol != 0 || size != sizeof(float) || port >= nports || kind[port] != 3) return;
+  float v; memcpy(&v, buf, sizeof v);
+  control[port] = v;
+  for (uint32_t k = 0; k < nparams; k++)
+    if (params[k] == port) {
+      uint32_t j = 0;
+      while (j < nui && ui_changes[j] != k) j++;
+      ui_changes[j] = k; ui_values[j] = v;
+      if (j == nui) nui++;
+    }
+}
+static int ui_resize_cb(LV2UI_Feature_Handle h, int w, int hh) { (void)h; xwin_resize(w, hh); return 0; }
+static LV2UI_Resize ui_resize = { NULL, ui_resize_cb };
+
+static void ui_open_req(out_t * w)
+{
+  char why[512];
+  if (!plugin) { fail(w, "no plugin"); return; }
+  if (ui_open) { put8(w, 0); return; }
+  const LilvUI * ui = NULL;
+  LilvUIs * uis = lilv_plugin_get_uis(plugin);
+  LILV_FOREACH (uis, i, uis) { const LilvUI * u = lilv_uis_get(uis, i); if (lilv_ui_is_a(u, n_x11ui)) { ui = u; break; } }
+  if (!ui) { lilv_uis_free(uis); fail(w, "it has no X11 window of its own"); return; }
+  char * bin = lilv_file_uri_parse(lilv_node_as_uri(lilv_ui_get_binary_uri(ui)), NULL);
+  char * bundle = lilv_file_uri_parse(lilv_node_as_uri(lilv_ui_get_bundle_uri(ui)), NULL);
+  const char * uri = lilv_node_as_uri(lilv_ui_get_uri(ui));
+  void * lib = bin ? dlopen(bin, RTLD_NOW | RTLD_LOCAL) : NULL;
+  if (!lib) { snprintf(why, sizeof why, "its window's library: %s", dlerror()); lilv_free(bin); lilv_free(bundle); lilv_uis_free(uis); fail(w, why); return; }
+  LV2UI_DescriptorFunction df = (LV2UI_DescriptorFunction)dlsym(lib, "lv2ui_descriptor");
+  uidesc = NULL;
+  for (uint32_t i = 0; df && (uidesc = df(i)); i++) if (!strcmp(uidesc->URI, uri)) break;
+  if (!uidesc) { lilv_free(bin); lilv_free(bundle); lilv_uis_free(uis); fail(w, "its window's library has not its UI"); return; }
+  LilvNode * name = lilv_plugin_get_name(plugin);
+  if (!xwin_open(name ? lilv_node_as_string(name) : "plugin", 400, 300, why, sizeof why)) {
+    lilv_node_free(name); lilv_free(bin); lilv_free(bundle); lilv_uis_free(uis); fail(w, why); return;
+  }
+  lilv_node_free(name);
+  LV2_Feature f_parent = { LV2_UI__parent, (void *)(uintptr_t)xwin_id() };
+  LV2_Feature f_resize = { LV2_UI__resize, &ui_resize };
+  LV2_Feature f_idle = { LV2_UI__idleInterface, NULL };
+  const LV2_Feature * uif[] = { &f_parent, &f_resize, &f_idle, &f_map, &f_unmap, &f_log, &f_options, NULL };
+  LV2UI_Widget widget = NULL;
+  uih = uidesc->instantiate(uidesc, lilv_node_as_uri(lilv_plugin_get_uri(plugin)), bundle, ui_write, NULL, &widget, uif);
+  lilv_free(bin); lilv_free(bundle); lilv_uis_free(uis);
+  if (!uih) { xwin_close(); fail(w, "its window could not be made"); return; }
+  uiidle = uidesc->extension_data ? uidesc->extension_data(LV2_UI__idleInterface) : NULL;
+  /* the controls as they are, told to it */
+  if (uidesc->port_event)
+    for (uint32_t k = 0; k < nparams; k++) uidesc->port_event(uih, params[k], sizeof(float), 0, &control[params[k]]);
+  ui_open = 1; ui_closed = 0; nui = 0;
+  put8(w, 0);
+}
+
+static void ui_close(void)
+{
+  if (!ui_open) return;
+  if (uidesc->cleanup) uidesc->cleanup(uih);
+  xwin_close();
+  ui_open = 0; uih = NULL;
+}
+
+static void ui_exchange(in_t * r, out_t * w)
+{
+  uint32_t k = get32(r);
+  for (uint32_t i = 0; i < k; i++) {
+    uint32_t idx = get32(r); double v = getf64(r);
+    if (idx < nparams && !r->err) {
+      float f = (float)v;
+      control[params[idx]] = f;
+      if (ui_open && uidesc->port_event) uidesc->port_event(uih, params[idx], sizeof f, 0, &f);
+    }
+  }
+  if (r->err) { fail(w, "exchange: short"); return; }
+  put8(w, 0);
+  put8(w, ui_closed ? 1 : 0);
+  put32(w, nui);
+  for (uint32_t i = 0; i < nui; i++) { put32(w, ui_changes[i]); putf64(w, ui_values[i]); }
+  nui = 0;
+}
+
+static void ui_tick(void)
+{
+  if (uiidle && uiidle->idle(uih)) { ui_close(); ui_closed = 1; return; }
+  if (xwin_poll()) { ui_close(); ui_closed = 1; }
+}
+
 static void no_denormals(void)
 {
 #if defined(__x86_64__) || defined(__i386__)
@@ -402,6 +509,7 @@ int main(int argc, char ** argv)
   n_enum = lilv_new_uri(world, LV2_CORE__enumeration);
   n_optional = lilv_new_uri(world, LV2_CORE__connectionOptional);
   n_instrument = lilv_new_uri(world, LV2_CORE__InstrumentPlugin);
+  n_x11ui = lilv_new_uri(world, LV2_UI__X11UI);
   char path[2048];
   snprintf(path, sizeof path, "%s%s", argv[1], argv[1][strlen(argv[1]) - 1] == '/' ? "" : "/");
   LilvNode * bundle = lilv_new_file_uri(world, NULL, path);
@@ -416,8 +524,8 @@ int main(int argc, char ** argv)
   out_t w = { 0 };
   for (;;) {
     mynos_msg_t * m;
-    int e = mynos_recv(ch, &m, 0, 2000);
-    if (e == MYNOS_ERR_EXPIRED) continue;
+    int e = mynos_recv(ch, &m, 0, ui_open ? 15 : 2000);
+    if (e == MYNOS_ERR_EXPIRED) { if (ui_open) ui_tick(); continue; }
     if (e < 0) break;
     in_t r = { m->start, m->size, 1, 0 };
     char op = m->size ? ((const char *)m->start)[0] : 0;
@@ -429,12 +537,16 @@ int main(int argc, char ** argv)
       case 'A': activate(&r, &w); break;
       case 'P': process(&r, &w); break;
       case 'S': case 'L': fail(&w, "no state for LV2 plugins yet"); break;
+      case 'G': ui_open_req(&w); break;
+      case 'E': ui_exchange(&r, &w); break;
+      case 'H': ui_close(); put8(&w, 0); break;
       case 'Q': put8(&w, 0); break;
       default: fail(&w, "a request unknown");
     }
     mynos_freeMsg(&m);
     if (mynos_send(ch, w.b, w.n, 0) < 0 || op == 'Q') break;
   }
+  ui_close();
   if (instance) { lilv_instance_deactivate(instance); lilv_instance_free(instance); }
   return 0;
 }

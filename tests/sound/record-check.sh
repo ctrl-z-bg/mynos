@@ -28,7 +28,8 @@ pulseaudio -n --daemonize=no --exit-idle-time=-1 --use-pid-file=no --disallow-ex
 pulse=$!
 i=0; while [ $i -lt 20 ] && ! pactl info >/dev/null 2>&1; do sleep 0.5; i=$((i + 1)); done
 paplay --device=mic "$d/tone.wav" & mic=$!
-truncate -s 64M "$d/disk.img" && mkfs.fat -F 16 "$d/disk.img" >/dev/null && tools/disk-folders.sh "$d/disk.img"
+if [ -n "${EXT2DISK:-}" ]; then tools/ext2-disk.py make "$d/disk.img" 64
+else truncate -s 64M "$d/disk.img" && mkfs.fat -F 16 "$d/disk.img" >/dev/null && tools/disk-folders.sh "$d/disk.img"; fi
 SOUND=alsa,in.dev=pulse,out.dev=pulse MIC=1 SOUNDCARD=virtio VIRTIO=1 DISK="$d/disk.img" MEM=256 \
   tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
   -- -display none -serial null -serial "file:$d/log" -monitor "unix:$d/mon,server,nowait" > "$d/qemu.out" 2>&1 &

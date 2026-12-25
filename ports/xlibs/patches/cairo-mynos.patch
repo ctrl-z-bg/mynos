@@ -1,0 +1,30 @@
+cairo 1.18.6 without fontconfig: its Xlib backend still names fontconfig's
+hinting, subpixel and LCD filter constants; older cairos defined them here
+when fontconfig was absent (fontconfig's values). MyNOS: ports/xlibs.
+--- a/src/cairo-fontconfig-private.h
++++ b/src/cairo-fontconfig-private.h
+@@ -47,6 +47,24 @@
+ #if CAIRO_HAS_FC_FONT
+ #include <fontconfig/fontconfig.h>
+ #include <fontconfig/fcfreetype.h>
++#else
++/* fontconfigs values, for the Xlib backends settings without it */
++#define FC_RGBA_UNKNOWN 0
++#define FC_RGBA_RGB 1
++#define FC_RGBA_BGR 2
++#define FC_RGBA_VRGB 3
++#define FC_RGBA_VBGR 4
++#define FC_RGBA_NONE 5
++
++#define FC_HINT_NONE 0
++#define FC_HINT_SLIGHT 1
++#define FC_HINT_MEDIUM 2
++#define FC_HINT_FULL 3
++
++#define FC_LCD_NONE 0
++#define FC_LCD_DEFAULT 1
++#define FC_LCD_LIGHT 2
++#define FC_LCD_LEGACY 3
+ #endif
+ 
+ #endif /* _CAIRO_FONTCONFIG_PRIVATE_H */

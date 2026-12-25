@@ -13,7 +13,7 @@
 #
 # Usage: tools/run-tests-all.sh [ARCH...]     (default: i386 x86_64;
 #                                             also aarch64)
-# Environment: LANES, WAIT, SMP, KEEP as for tools/run-tests.sh; SHOTS=DIR
+# Environment: LANES, WAIT, SMP, KEEP, EXT2DISK as for tools/run-tests.sh; SHOTS=DIR
 # keeps the screens, DIR relative to the tree the suite runs in (the
 # worktree for i386, build/ARCH/tree for the others)
 set -eu
@@ -41,7 +41,7 @@ suite() {   # ARCH
     # at once. Kept for the tests)
     podman run --rm --platform linux/amd64 -v "$dir:/mynos:Z" -w /mynos \
         --sysctl net.ipv4.ip_local_reserved_ports=47000-47999 \
-        -e ARCH="$1" ${LANES:+-e LANES="$LANES"} ${WAIT:+-e WAIT="$WAIT"} ${SMP:+-e SMP="$SMP"} \
+        -e ARCH="$1" ${LANES:+-e LANES="$LANES"} ${EXT2DISK:+-e EXT2DISK="$EXT2DISK"} ${WAIT:+-e WAIT="$WAIT"} ${SMP:+-e SMP="$SMP"} \
         ${SHOTS:+-e SHOTS="$SHOTS"} ${KEEP:+-e KEEP="$KEEP"} \
         mynos-test tools/run-tests.sh > "tmp/tests-$1.log" 2>&1
 }

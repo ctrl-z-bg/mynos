@@ -35,8 +35,11 @@ let has s p =
   let rec go i = i + n <= String.length s && (String.sub s i n = p || go (i + 1)) in
   go 0
 
+(* the disk's service: fatfs, or ext2; the machines of a test have the same *)
+let the_disk = match Mount.call (Mount.Resolve "/mnt/disk0") with "ext2", _, _ -> "/ext2" | _ | exception _ -> "/fatfs"
+
 let work machine =
-  let c = Fs.connect (machine ^ "/fatfs") in
+  let c = Fs.connect (machine ^ the_disk) in
   ignore (Fs.call c (Fs.List "etc/ipc"));
   let fd = Fs.call c (Fs.Open ("etc/ipc/hello.txt", 0)) in
   ignore (Fs.call c (Fs.Read (fd, 100)));
@@ -49,7 +52,7 @@ let bridge_marks (r : Tracer.recording) =
 let () =
   let machine = Sys.argv.(1) in
   if Array.length Sys.argv > 2 && Sys.argv.(2) = "list" then begin
-    (match Fs.call (Fs.connect (machine ^ "/fatfs")) (Fs.List "etc/ipc") with
+    (match Fs.call (Fs.connect (machine ^ the_disk)) (Fs.List "etc/ipc") with
      | l -> Printf.printf "tracetest: %d files on %s\n%!" (List.length l) machine
      | exception e -> Printf.printf "tracetest: list: %s\n%!" (message e));
     (match work machine with

@@ -58,6 +58,8 @@ for d in $w/lv2/include/lv2/*/; do
     n=$(basename $d)
     if [ $n = core ]; then t=$w/lv2compat/lv2/lv2plug.in/ns/lv2core; else t=$w/lv2compat/lv2/lv2plug.in/ns/ext/$n; fi
     mkdir -p $t && cp -r $d. $t/
+    # (ui and units were under ns/extensions/)
+    case $n in ui|units) mkdir -p $w/lv2compat/lv2/lv2plug.in/ns/extensions/$n && cp -r $d. $w/lv2compat/lv2/lv2plug.in/ns/extensions/$n/ ;; esac
 done
 : > $w/guitarix/trunk/config.h          # (gx_convolver.h asks for waf's; nothing in it is needed)
 cp ports/guitarix-lv2/plugins.sh $w/

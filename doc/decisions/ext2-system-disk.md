@@ -3,7 +3,8 @@
 - **Issues:** mynos-8byl.4 (this step of the epic mynos-8byl)
 - **Date:** 2026-12-24
 - **Status:** accepted: the five choices as proposed (the owner, 2026-12-24).
-  Being written, in the order at the end; step 1 is done
+  Steps 1 to 5 of the order at the end are written; the last is the owner's,
+  on a Raspberry Pi
 - **Before it:** `ext2.md` (dates, permissions, links), `filesystem.md` (the
   hierarchy)
 
@@ -124,11 +125,36 @@ that ext2 cards are prepared on Linux.
 - **Case matters.** On FAT `README.TXT` and `readme.txt` are one file; on ext2
   two. A program that relied on it stops finding its file. The suite run on an
   ext2 disk is what finds ours; it cannot find what is in people's own files.
-- The scripts that put files on a disk image use mtools, FAT only
-  (`toolchain-to-disk.sh`, `grow-disk.sh`, some tests). They need one helper
-  that writes to either (`mtools`, or `debugfs -w`).
-- Speed: **not measured** against FAT on the system's disk. To be done before
-  this is offered to anybody.
+- The scripts that put files on a disk image use mtools, FAT only.
+  `tools/ext2-disk.py` does the same on an ext2 image (`debugfs`), under the
+  same names. `grow-disk.sh` still makes FAT disks only.
+- What remote IPC shares is said by the service's name: `ext2 read-only` in
+  `/etc/ipc/exports`, where a FAT disk has `fatfs read-only` (nettools 1.18).
+
+### Speed
+
+`tools/bench-disk.py`, 2026-12-25: the same program (`tests/bench/disk.c`) on
+a disk of 256 MB of each kind, i386, a virtio disk in QEMU with KVM on the PC;
+the reading after a restart. Milliseconds, the median of three:
+
+| | FAT32 | ext2 |
+|---|---:|---:|
+| a file of 24 MB written, `fsync` | 6856 | 2883 |
+| 400 files of 3 KB written, one `fsync` at the end | 11097 | 6063 |
+| 40 files of 3 KB, an `fsync` each | 459 | 572 |
+| the 24 MB read | 3244 | 2931 |
+| the folder of 400 files listed | 55 | 134 |
+| 400 `stat` | 7261 | 900 |
+| the 400 files read | 10783 | 1140 |
+| all of them removed | 10982 | 4269 |
+
+The drive had fewer writes with ext2: 5611 against 9654 while writing, 2812
+against 12009 while removing. It had more reads (273 against 34 while writing),
+since FAT keeps its whole table in memory. **A PC's memory is behind that
+drive, not a card:** what a request costs on a Pi's card is not in these
+times, and is still to be measured there. The single runs differ by up to a
+third, and one FAT `stat` run took 17 s against 7: read the table for which is
+faster and roughly by how much, not for the digits.
 
 ## The order of the work
 
@@ -153,11 +179,19 @@ that ext2 cards are prepared on Linux.
    `fatfs` still). The service that has the disk mounts itself at
    `/mnt/disk0`, and mountd puts its name wherever `fstab` said `disk`. The
    FAT partition of the same drive is `fatfs-boot`, at `/boot`, mounted
-   first. secretsd moves `wifi.env`. Not yet: nettools' `exports`.
-4. A QEMU image with an ext2 disk, and the whole suite on it, on the three
-   architectures.
+   first. secretsd moves `wifi.env`.
+4. A QEMU image with an ext2 disk (`tools/ext2-disk.py make`), and the whole
+   suite on it: `EXT2DISK=1` for `run-tests-all.sh` and `remote-suite.sh`.
+   **Done**, 2026-12-25: 574, 572 and 595 checks right (x86-64, i386, AArch64),
+   one wrong on each, two test machines' 16 MB images being full; right with
+   4 MB more. Nothing of the system was found that counted on FAT, but nettools.
+   What the suite had to be told: the service's name, and that `ETC/Secrets`
+   is no file there.
 5. `make-sd-raspi.sh` and `make-usb-pc.sh` with `EXT2=1`, for new cards and
-   sticks. A script that copies a FAT disk's files into a new ext2 image.
+   sticks: **done**. They make their FAT image as before, then
+   `tools/ext2-disk.py card` makes the card of two partitions from it. The
+   same command copies a card already in use into a new image, and only reads
+   the old one.
 6. The owner tries a card on a Pi, power cuts included.
 
 Each step goes to `next` by itself, and none changes anything for a FAT disk

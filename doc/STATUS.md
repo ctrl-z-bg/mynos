@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 ---
 
@@ -5412,3 +5412,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   an ext2 one for the rest starts and works in QEMU (lane k, `system`). FAT
   stays what the scripts make. Next: the whole suite on an ext2 disk, then the
   scripts for real cards.
+- **2026-12-25** — ext2 as the system's disk, by choice (mynos-8byl.4), steps 4
+  and 5: the suite runs on an ext2 disk too (`EXT2DISK=1`), images and cards
+  are made with `tools/ext2-disk.py` and `EXT2=1` in the scripts for cards and
+  sticks, a card in use is copied into a new one, and FAT and ext2 are measured
+  side by side (`tools/bench-disk.py`). FAT is still the default. nettools
+  1.15 (not published) shares an ext2 disk. Left: a card tried on a Pi.
+- **2026-12-25** — Plugin windows and X's client libraries (mynos-coe7,
+  mynos-1vvg.4): `ports/xlibs` (libX11, libxcb, libXau, libXext, libXrender,
+  cairo, pixman, libpng, zlib, shared, reached by rpath), claphost and lv2host
+  open a plugin's own window through Xmynos, Euterpe's Window button keeps its
+  settings and the window's the same both ways, guitarix's 67 UIs built.
+  Published (mynos-packages b436664): euterpe 0.1b (also the convolution's nine
+  real spaces and your own impulse responses), guitarix-lv2 0.47.0-2, xlibs 1.0
+  (new). Next: VST3 plugins (mynos-lggz).

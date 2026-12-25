@@ -29,13 +29,16 @@ let message = function
 
 let starts p s = String.length s >= String.length p && String.sub s 0 (String.length p) = p
 
+(* the disk's service: fatfs, or ext2; the machines of a test have the same *)
+let the_disk = match Mount.call (Mount.Resolve "/mnt/disk0") with "ext2", _, _ -> "/ext2" | _ | exception _ -> "/fatfs"
+
 (* the call's error message, or "" if it succeeded *)
 let refused f = match f () with _ -> "" | exception e -> message e
 
 (* ipctest.byte MACHINE down: the machine has stopped; a call through its
    proxy fails with an error that names it *)
 let down machine =
-  let m = refused (fun () -> Fs.call (Fs.connect (machine ^ "/fatfs")) (Fs.List "")) in
+  let m = refused (fun () -> Fs.call (Fs.connect (machine ^ the_disk)) (Fs.List "")) in
   check "machine down" (starts (machine ^ ":") m) (fun () -> if m = "" then "it answered" else m);
   Printf.printf "ipctest: done %d failed\n%!" !failed;
   exit 0
@@ -44,7 +47,7 @@ let down machine =
    not trust it yet (phase 1b): a call is refused, and says what to do.
    One line, no "done" *)
 let untrusted machine =
-  let m = refused (fun () -> Fs.call (Fs.connect (machine ^ "/fatfs")) (Fs.List "")) in
+  let m = refused (fun () -> Fs.call (Fs.connect (machine ^ the_disk)) (Fs.List "")) in
   let has p = let n = String.length p in
     let rec go i = i + n <= String.length m && (String.sub m i n = p || go (i + 1)) in go 0 in
   check "refused until trusted" (has "does not trust this machine yet")
@@ -55,7 +58,7 @@ let () =
   let machine = Sys.argv.(1) in
   if Array.length Sys.argv > 2 && Sys.argv.(2) = "down" then down machine;
   if Array.length Sys.argv > 2 && Sys.argv.(2) = "untrusted" then untrusted machine;
-  let fatfs = machine ^ "/fatfs" and tmpfs = machine ^ "/tmpfs" in
+  let fatfs = machine ^ the_disk and tmpfs = machine ^ "/tmpfs" in
   (match Ipc.describe ~timeout:30.0 fatfs with
    | d -> check "describe" (d.Ipc.protocol = "fs/1") (fun () -> d.Ipc.protocol)
    | exception e -> check "describe" false (fun () -> message e));

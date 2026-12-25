@@ -43,14 +43,35 @@ type conn = { pid : int; ch : int; mutable gone : bool }
 
 let counter = ref 0
 
-(* claphost started on FILE, and our channel to it *)
-let start file =
+(* ---- an X server for plugins' windows: the one of DISPLAY, else Xmynos :1
+   (the xserver package), started if not there ---- *)
+let xmynos = "/usr/local/pkg/xserver/bin/Xmynos"
+let display () =
+  match Sys.getenv_opt "DISPLAY" with
+  | Some d when d <> "" -> Ok d
+  | _ ->
+    if Sys.file_exists "/tmp/.X11-unix/X1" then Ok ":1"
+    else if not (Sys.file_exists xmynos) then Error "no X server for its window: pkg install xserver (and xlibs)"
+    else begin
+      (try ignore (Mynos.spawn xmynos [| "Xmynos"; ":1" |]) with _ -> ());
+      let t0 = Unix.gettimeofday () in
+      while not (Sys.file_exists "/tmp/.X11-unix/X1") && Unix.gettimeofday () -. t0 < 10. do Thread.delay 0.1 done;
+      if Sys.file_exists "/tmp/.X11-unix/X1" then Ok ":1" else Error "Xmynos did not start"
+    end
+
+(* claphost started on FILE, and our channel to it (with [display]: its
+   DISPLAY, for a window) *)
+let start ?display file =
   match host_for file with
   | None -> raise (Failed ((if is_lv2 file then "lv2host" else "claphost") ^ " is not here (Euterpe's native package carries it)"))
   | Some h ->
     incr counter;
     let name = Printf.sprintf "euterpe-clap-%d-%d" (Random.bits ()) !counter in
-    let pid = try Mynos.spawn h [| Filename.basename h; file; name |] with e -> raise (Failed (Printexc.to_string e)) in
+    let env = match display with
+      | Some d -> Some (Array.append (Array.of_list (List.filter (fun v -> not (String.starts_with ~prefix:"DISPLAY=" v))
+                                                       (Array.to_list (Unix.environment ())))) [| "DISPLAY=" ^ d |])
+      | None -> None in
+    let pid = try Mynos.spawn ?env h [| Filename.basename h; file; name |] with e -> raise (Failed (Printexc.to_string e)) in
     let t0 = Unix.gettimeofday () in
     let rec wait () =
       match (try Mynos.lookup name with _ -> -1) with
@@ -243,3 +264,58 @@ let scan () =
     files
 
 let plugins () = Mutex.protect found_lock (fun () -> !found)
+
+(* ---- a plugin's window: an instance of its own, without sound; its
+   settings and Euterpe's kept the same both ways ---- *)
+type window = { wc : conn; mutable sent : float array }
+let windows : (int, window) Hashtbl.t = Hashtbl.create 4
+
+let window_open eid key (values : float array) =
+  if Hashtbl.mem windows eid then Ok ()
+  else
+    match display () with
+    | Error e -> Error e
+    | Ok d ->
+      let file, id = split key in
+      match
+        let c = start ~display:d file in
+        (try create c id; ignore (call ~timeout:20. c "G"); c with e -> quit c; raise e)
+      with
+      | c -> Hashtbl.replace windows eid { wc = c; sent = Array.make (Array.length values) nan }; Ok ()
+      | exception Failed why -> Error why
+      | exception e -> Error (Printexc.to_string e)
+
+let window_close eid =
+  match Hashtbl.find_opt windows eid with
+  | Some w -> (try ignore (call ~timeout:2. w.wc "H") with _ -> ()); quit w.wc; Hashtbl.remove windows eid
+  | None -> ()
+
+let window_is_open eid = Hashtbl.mem windows eid
+
+(* once a frame: [values eid] Euterpe's settings now (None: the effect gone);
+   the windows' own changes back, [(eid, index, value)], and those closed *)
+let windows_sync values =
+  let changes = ref [] and closed = ref [] in
+  Hashtbl.iter (fun eid w ->
+      match values eid with
+      | None -> closed := eid :: !closed
+      | Some (v : float array) ->
+        let b = Buffer.create 64 in
+        Buffer.add_char b 'E';
+        let diffs = ref [] in
+        Array.iteri (fun i x -> if i < Array.length w.sent && x <> w.sent.(i) then (diffs := (i, x) :: !diffs; w.sent.(i) <- x)) v;
+        u32 b (List.length !diffs);
+        List.iter (fun (i, x) -> u32 b i; f64 b x) (List.rev !diffs);
+        match call ~timeout:2. w.wc (Buffer.contents b) with
+        | r ->
+          let n = get_u32 r 2 in
+          for k = 0 to n - 1 do
+            let i = get_u32 r (6 + 12 * k) and x = get_f64 r (10 + 12 * k) in
+            if i < Array.length w.sent then w.sent.(i) <- x;
+            changes := (eid, i, x) :: !changes
+          done;
+          if r.[1] <> '\000' then closed := eid :: !closed
+        | exception _ -> closed := eid :: !closed)
+    windows;
+  List.iter (fun eid -> (match Hashtbl.find_opt windows eid with Some w -> quit w.wc | None -> ()); Hashtbl.remove windows eid) !closed;
+  (List.rev !changes, !closed)

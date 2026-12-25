@@ -15,6 +15,64 @@ work).
 
 ---
 
+
+
+
+## 2026-12-25 — An ext2 disk not clean after an orderly power-off (mynos-8byl.4)
+
+- **Symptom:** a stick made with `EXT2=1`, started, turned off with
+  `shutdown`: at the next start "it was not left clean: checked in 0.1 s,
+  nothing wrong". The images of a Pi and of a PC both.
+- **Cause:** ext2fs says that the disk is clean two quiet seconds after the
+  last write, and a `shutdown` typed in the shell comes right after the shell
+  wrote its history. Also, init asked the drives to write their caches before
+  the file services' last writes, not after.
+- **Fix:** init lists the root of each disk when the power is about to go:
+  for ext2fs that is the end, written and clean. Then the drives' caches, 10 s
+  at most.
+- **Checked:** `tests/ext2/system.py` turns the machine off just after it wrote
+  a file, and looks at the superblock from Linux.
+- **Images tried:** the Pi's card in QEMU's Raspberry Pi 3; the PC's stick
+  over USB, with a BIOS and with UEFI. Not on real machines.
+
+## 2026-12-25 — The whole suite on an ext2 disk, and what it found (mynos-8byl.4)
+
+- **Done:** `EXT2DISK=1` gives the suite's machines an ext2 system disk where
+  they have a FAT one. The first run: 15 checks of some 575 wrong on the PCs,
+  18 on AArch64.
+- **The tests' own:** the name `fatfs` written in them; `ETC/Secrets/x`
+  expected refused, where on ext2 it is a file that is not there; a FAT
+  partition's type on an ext2 volume (the Pi 3's card); recordings that filled
+  a 16 MB image, which on ext2 has 1 MB of inode tables. The last one said only
+  "trace measure" wrong: the suite now keeps `trace`'s own errors, and the
+  second run said "No space left on device".
+- **Ours, nettools:** the disk was shared and mounted by the name `fatfs`: an
+  ext2 disk could be exported, but never came at `/net/NAME/disk`. 1.15, not
+  published.
+- **Ours, fatfs:** a partition that the table calls FAT and that is not (never
+  formatted, or something else) ended it with `Division_by_zero`, and init
+  started it again, five times. It says so now, and ends without a disk.
+- **Speed:** `tools/bench-disk.py`; ext2 faster in seven things of nine, slower
+  in listing a folder and in an `fsync` a file (the table in
+  doc/decisions/ext2-system-disk.md). FAT's `stat` in a folder of 400 files
+  takes 18 ms each: it walks the folder's names every time.
+- **Lesson:** a check that only looks for a good line should keep the bad one
+  too.
+
+## 2026-12-25 — An ext2 disk image without mounting it, and mtools' commands on it (mynos-8byl.4)
+
+- **Wanted:** the suite on an ext2 disk. It makes and reads its disks with
+  mtools, in some sixty places, and mtools knows FAT only.
+- **Done:** `tools/ext2-disk.py`. `make IMG MB [FROM]` makes a volume labelled
+  MYNOS with the folders of a MyNOS disk, from a folder (modes and links kept)
+  or from a FAT image's files. Called by the name `mcopy`, `mmd`, `mtype`,
+  `mdir`, `mdel`, `mdeltree` or `fsck.fat` it does the same on an ext2 image,
+  and gives any other image to the program itself: with its links first in
+  PATH a script written for FAT works on both. It uses `mke2fs -d` and
+  `debugfs`: nothing mounted, no root.
+- **Beware:** `debugfs` always ends with 0. What it says on stderr is the only
+  sign of a failure: the tool ends with 1 when there is anything there.
+
 ## 2026-11-24 — dmaAlloc zeroed its own page table
 
 **Symptom.** In the suite's virtio boot (256 MB, a disk, a network card,

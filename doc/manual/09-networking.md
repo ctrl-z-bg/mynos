@@ -531,6 +531,9 @@ mynos:/home/user$ sshd &
 mynos:/home/user$ ipcd &
 ```
 
+(On a machine whose disk is ext2 the service is `ext2`, not `fatfs`:
+`echo ext2 read-only`, and `ipc import NAME ext2`.)
+
 Nothing else is reachable (the modes: `full`, `read-only`, and
 `windows` for `display`, below). A `read-only` service lets through only the
 requests its description marks safe (they change nothing): from `fatfs`,

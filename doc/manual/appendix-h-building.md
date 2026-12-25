@@ -245,6 +245,26 @@ Pi's firmware (downloaded once, at a fixed version, checked), its
 also `/home/user`. Written to a card (`dd`), it boots on the Pi; its terminal
 is the UART on GPIO 14 (TX) and 15 (RX), 115200 baud, 3.3 V.
 
+**A card or a stick with an ext2 disk.** `EXT2=1` before
+`tools/make-sd-raspi.sh` or `tools/make-usb-pc.sh` makes two partitions
+in place of one: a small FAT one, `BOOT`, with what the machine starts
+from (MyNOS shows it at `/boot`), and an ext2 one, `MYNOS`, for `/etc`,
+`/home`, `/var` and `/usr/local`. There files have permissions, links
+and exact dates, `README` and `readme` are two names, and after a power
+cut MyNOS checks the disk by itself at the next start. FAT is still what
+the scripts make without `EXT2=1`. Linux reads and writes both partitions;
+Windows and macOS see `BOOT` only: a `wifi.env` left there is moved into
+`/etc/secrets` at the first start. A card already in use can be copied into
+a new image of this kind (the card itself is only read):
+
+```
+sudo dd if=/dev/sdX of=old.img bs=4M
+tools/ext2-disk.py card old.img new.img        # MB after it: another size
+```
+
+`tools/ext2-disk.py make disk.img 256` makes a disk for QEMU
+(`DISK=disk.img`). These commands need e2fsprogs, dosfstools and mtools.
+
 **Native OCaml.** The dev-aarch64 container has a cross `ocamlopt`
 (`MYNOS_OCAMLOPT`): the build makes `mynos.cmxa`, `nums.cmxa` and their
 stubs (`mynos-runtime/libmynosrt.a`), and `tools/ocamlopt-mynos.sh`
@@ -469,6 +489,7 @@ recording of appendix G.10.
 
 | Variable | Effect |
 |---|---|
+| `EXT2DISK` | `1`: the system's disk an ext2 one in every check that has a FAT one (`tools/run-tests-all.sh`: the test container has the tools) |
 | `LANES` | the lanes to run (default `a b c d e f g h i`); the checks of the others then fail, so read only those of the lanes run |
 | `KEEP` | keep the temporary directory (logs, screens, monitor sockets) and print its name |
 | `SHOTS` | a directory where lane d's screens are copied (PPM) |

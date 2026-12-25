@@ -24,6 +24,13 @@
                             count u32, each index u32, value f64
      S                      its state saved: the bytes
      L bytes                its state loaded
+     G                      its window opened (embedded in a top-level X
+                            window, a MyNOS window through Xmynos: xwin.c)
+     E k u32 changes        Euterpe's values to its window (index u32, value
+                            f64) -> closed u8 (its window closed by the
+                            user), count u32, the window's own changes
+                            (index u32, value f64)
+     H                      its window closed
      Q                      the end
    Each reply begins with a byte: 0 done (what follows), 1 not (a string:
    why). One thread: the plugin's main thread and its audio thread are
@@ -36,7 +43,9 @@
 #include <dlfcn.h>
 #include <mynos.h>
 #include <mynos_registry.h>
+#include <time.h>
 #include <clap/clap.h>
+#include "xwin.h"
 
 #define MAX_FRAMES 4096
 #define MAX_EVENTS 512
@@ -48,6 +57,10 @@ static const clap_plugin_params_t * params;
 static const clap_plugin_audio_ports_t * aports;
 static const clap_plugin_state_t * state;
 static const clap_plugin_latency_t * latency;
+static const clap_plugin_gui_t * gui;
+static const clap_plugin_timer_support_t * ptimer;
+static const clap_plugin_posix_fd_support_t * pfd;
+static int gui_open, gui_closed, want_flush;
 static uint32_t nparams;
 static clap_id * param_ids;
 static uint32_t in_ch = 2, out_ch = 2;
@@ -118,7 +131,7 @@ static bool yes(const clap_host_t * h) { (void)h; return true; }
 static const clap_host_thread_check_t host_thread_check = { yes, yes };
 static void params_rescan(const clap_host_t * h, clap_param_rescan_flags f) { (void)h; (void)f; }
 static void params_clear(const clap_host_t * h, clap_id id, clap_param_clear_flags f) { (void)h; (void)id; (void)f; }
-static void params_flush(const clap_host_t * h) { (void)h; }
+static void params_flush(const clap_host_t * h) { (void)h; want_flush = 1; }
 static const clap_host_params_t host_params = { params_rescan, params_clear, params_flush };
 static void state_dirty(const clap_host_t * h) { (void)h; }
 static const clap_host_state_t host_state = { state_dirty };
@@ -128,9 +141,49 @@ static bool ports_supported(const clap_host_t * h, uint32_t f) { (void)h; (void)
 static void ports_rescan(const clap_host_t * h, uint32_t f) { (void)h; (void)f; }
 static const clap_host_audio_ports_t host_audio_ports = { ports_supported, ports_rescan };
 
+/* ---- the window's needs: its size asked, timers, its X connection's fd ---- */
+static void gui_hints(const clap_host_t * h) { (void)h; }
+static bool gui_request_resize(const clap_host_t * h, uint32_t w, uint32_t hh) { (void)h; xwin_resize(w, hh); return true; }
+static bool gui_request_show(const clap_host_t * h) { (void)h; return true; }
+static bool gui_request_hide(const clap_host_t * h) { (void)h; return true; }
+static void gui_closed_cb(const clap_host_t * h, bool destroyed) { (void)h; (void)destroyed; gui_closed = 1; }
+static const clap_host_gui_t host_gui = { gui_hints, gui_request_resize, gui_request_show, gui_request_hide, gui_closed_cb };
+
+#define TIMERS 16
+static struct { clap_id id; uint32_t period; double due; int on; } timers[TIMERS];
+static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+static bool timer_register(const clap_host_t * h, uint32_t period, clap_id * id)
+{
+  (void)h;
+  for (int i = 0; i < TIMERS; i++)
+    if (!timers[i].on) { timers[i].on = 1; timers[i].id = i; timers[i].period = period ? period : 30; timers[i].due = now_ms() + timers[i].period; *id = i; return true; }
+  return false;
+}
+static bool timer_unregister(const clap_host_t * h, clap_id id) { (void)h; if (id < TIMERS) timers[id].on = 0; return true; }
+static const clap_host_timer_support_t host_timer = { timer_register, timer_unregister };
+
+/* (its fds: offered to it as ready at each tick, as a poll would; it reads them
+   without waiting, as X programs do) */
+#define FDS 8
+static struct { int fd; clap_posix_fd_flags_t flags; int on; } fds[FDS];
+static bool fd_register(const clap_host_t * h, int fd, clap_posix_fd_flags_t f)
+{
+  (void)h;
+  for (int i = 0; i < FDS; i++) if (!fds[i].on) { fds[i].on = 1; fds[i].fd = fd; fds[i].flags = f; return true; }
+  return false;
+}
+static bool fd_modify(const clap_host_t * h, int fd, clap_posix_fd_flags_t f)
+{ (void)h; for (int i = 0; i < FDS; i++) if (fds[i].on && fds[i].fd == fd) { fds[i].flags = f; return true; } return false; }
+static bool fd_unregister(const clap_host_t * h, int fd)
+{ (void)h; for (int i = 0; i < FDS; i++) if (fds[i].on && fds[i].fd == fd) fds[i].on = 0; return true; }
+static const clap_host_posix_fd_support_t host_fd = { fd_register, fd_modify, fd_unregister };
+
 static const void * host_get_extension(const clap_host_t * h, const char * id)
 {
   (void)h;
+  if (!strcmp(id, CLAP_EXT_GUI)) return &host_gui;
+  if (!strcmp(id, CLAP_EXT_TIMER_SUPPORT)) return &host_timer;
+  if (!strcmp(id, CLAP_EXT_POSIX_FD_SUPPORT)) return &host_fd;
   if (!strcmp(id, CLAP_EXT_LOG)) return &host_log;
   if (!strcmp(id, CLAP_EXT_THREAD_CHECK)) return &host_thread_check;
   if (!strcmp(id, CLAP_EXT_PARAMS)) return &host_params;
@@ -358,8 +411,116 @@ static void load(in_t * r, out_t * w)
   put8(w, 0);
 }
 
+/* ---- its window ---- */
+static uint32_t win_changes[MAX_EVENTS];
+static double win_values[MAX_EVENTS];
+static uint32_t nwin;
+
+static bool win_push(const clap_output_events_t * l, const clap_event_header_t * e)
+{
+  (void)l;
+  if (e->space_id == CLAP_CORE_EVENT_SPACE_ID && e->type == CLAP_EVENT_PARAM_VALUE && nwin < MAX_EVENTS) {
+    const clap_event_param_value_t * pv = (const clap_event_param_value_t *)e;
+    uint32_t i = index_of(pv->param_id);
+    if (i != UINT32_MAX) {
+      uint32_t k = 0;
+      while (k < nwin && win_changes[k] != i) k++;
+      win_changes[k] = i; win_values[k] = pv->value;
+      if (k == nwin) nwin++;
+    }
+  }
+  return true;
+}
+static const clap_output_events_t win_out = { NULL, win_push };
+
+static void win_flush(void)
+{
+  if (params && params->flush) params->flush(plugin, &in_events, &win_out);
+  nevs = 0;
+}
+
+static void gui_open_req(out_t * w)
+{
+  char why[256];
+  if (!plugin) { fail(w, "no plugin"); return; }
+  if (gui_open) { put8(w, 0); return; }
+  gui = plugin->get_extension(plugin, CLAP_EXT_GUI);
+  ptimer = plugin->get_extension(plugin, CLAP_EXT_TIMER_SUPPORT);
+  pfd = plugin->get_extension(plugin, CLAP_EXT_POSIX_FD_SUPPORT);
+  if (!gui) { fail(w, "it has no window of its own"); return; }
+  int floating = 0;
+  if (!gui->is_api_supported(plugin, CLAP_WINDOW_API_X11, false)) {
+    if (!gui->is_api_supported(plugin, CLAP_WINDOW_API_X11, true)) { fail(w, "its window is not an X11 one"); return; }
+    floating = 1;
+  }
+  if (!gui->create(plugin, CLAP_WINDOW_API_X11, floating)) { fail(w, "its window could not be made"); return; }
+  gui->set_scale(plugin, 1.0);
+  uint32_t ww = 400, hh = 300;
+  gui->get_size(plugin, &ww, &hh);
+  if (!floating) {
+    if (!xwin_open(plugin->desc->name, ww, hh, why, sizeof why)) { gui->destroy(plugin); fail(w, why); return; }
+    clap_window_t cw = { CLAP_WINDOW_API_X11, { .x11 = xwin_id() } };
+    if (!gui->set_parent(plugin, &cw)) { gui->destroy(plugin); xwin_close(); fail(w, "it did not take its window"); return; }
+  }
+  gui->show(plugin);
+  gui_open = 1; gui_closed = 0;
+  callbacks();
+  put8(w, 0);
+}
+
+static void gui_close(void)
+{
+  if (!gui_open) return;
+  gui->hide(plugin);
+  gui->destroy(plugin);
+  xwin_close();
+  gui_open = 0;
+  for (int i = 0; i < TIMERS; i++) timers[i].on = 0;
+  for (int i = 0; i < FDS; i++) fds[i].on = 0;
+}
+
+/* Euterpe's values in, the window's changes out */
+static void exchange(in_t * r, out_t * w)
+{
+  uint32_t k = get32(r);
+  nevs = 0;
+  for (uint32_t i = 0; i < k; i++) {
+    uint32_t idx = get32(r); double v = getf64(r);
+    if (idx < nparams && nevs < MAX_EVENTS) {
+      clap_event_param_value_t * e = &evs[nevs++];
+      memset(e, 0, sizeof *e);
+      e->header.size = sizeof *e; e->header.space_id = CLAP_CORE_EVENT_SPACE_ID; e->header.type = CLAP_EVENT_PARAM_VALUE;
+      e->param_id = param_ids[idx]; e->note_id = -1; e->port_index = -1; e->channel = -1; e->key = -1; e->value = v;
+    }
+  }
+  if (r->err) { fail(w, "exchange: short"); return; }
+  if (nevs || want_flush) { want_flush = 0; win_flush(); }
+  put8(w, 0);
+  put8(w, gui_closed ? 1 : 0);
+  put32(w, nwin);
+  for (uint32_t i = 0; i < nwin; i++) { put32(w, win_changes[i]); putf64(w, win_values[i]); }
+  nwin = 0;
+}
+
+/* between requests, the window kept alive: its timers, its fds, its X window */
+static void tick(void)
+{
+  double t = now_ms();
+  for (int i = 0; i < TIMERS; i++)
+    if (timers[i].on && t >= timers[i].due) {
+      timers[i].due = t + timers[i].period;
+      if (ptimer) ptimer->on_timer(plugin, timers[i].id);
+    }
+  for (int i = 0; i < FDS; i++)
+    if (fds[i].on && pfd) pfd->on_fd(plugin, fds[i].fd, fds[i].flags & (CLAP_POSIX_FD_READ | CLAP_POSIX_FD_WRITE));
+  if (want_flush) { want_flush = 0; win_flush(); }
+  if (xwin_poll()) { gui_close(); gui_closed = 1; }
+  callbacks();
+}
+
 static void finish(void)
 {
+  gui_close();
   if (plugin) {
     if (processing) plugin->stop_processing(plugin);
     if (active) plugin->deactivate(plugin);
@@ -404,8 +565,8 @@ int main(int argc, char ** argv)
   out_t w = { 0 };
   for (;;) {
     mynos_msg_t * m;
-    int e = mynos_recv(ch, &m, 0, 2000);
-    if (e == MYNOS_ERR_EXPIRED) continue;
+    int e = mynos_recv(ch, &m, 0, gui_open ? 15 : 2000);
+    if (e == MYNOS_ERR_EXPIRED) { if (gui_open) tick(); continue; }
     if (e < 0) break;                              /* the client gone */
     in_t r = { m->start, m->size, 1, 0 };
     char op = m->size ? ((const char *)m->start)[0] : 0;
@@ -418,6 +579,9 @@ int main(int argc, char ** argv)
       case 'P': process(&r, &w); break;
       case 'S': save(&w); break;
       case 'L': load(&r, &w); break;
+      case 'G': gui_open_req(&w); break;
+      case 'E': exchange(&r, &w); break;
+      case 'H': gui_close(); put8(&w, 0); break;
       case 'Q': put8(&w, 0); break;
       default: fail(&w, "a request unknown");
     }
