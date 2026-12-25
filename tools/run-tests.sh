@@ -611,6 +611,19 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     tools/type-keys.py "$tmp/mon-mx" 'echo abc > /tmp/v.txt; vi -c "s/b/Y/" -c wq /tmp/v.txt; echo mynox-vi-$(cat /tmp/v.txt)\n'
     i=0
     while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-vi-aYc' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # vi by hand: without a file (it opened NULL, and fell), then a file
+    # typed into and written; ping (an ICMP echo through netd: QEMU's
+    # network answers its own address)
+    tools/type-keys.py "$tmp/mon-mx" 'vi\n'; sleep $((2 * slow))
+    tools/type-keys.py "$tmp/mon-mx" ':q!\n'; sleep 1
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-vi-none-$?\n'; sleep 1
+    tools/type-keys.py "$tmp/mon-mx" 'vi /tmp/k.txt\n'; sleep $((2 * slow))
+    tools/type-keys.py "$tmp/mon-mx" 'imynox-kb{esc}'; sleep 1
+    tools/type-keys.py "$tmp/mon-mx" ':wq\n'; sleep 1
+    tools/type-keys.py "$tmp/mon-mx" 'tr a-z A-Z < /tmp/k.txt\n'; sleep 1
+    tools/type-keys.py "$tmp/mon-mx" 'ping -c 2 10.0.2.2 > /tmp/p.txt; echo mynox-ping-$? $(grep -c "bytes from" /tmp/p.txt)\n'
+    i=0
+    while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-ping-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
     # SSH: the password given by SSH_ASKPASS, no terminal (sshd makes its
     # host key at its first start: tried again until it answers)
     printf '#!/bin/sh\necho mynox-pw\n' > "$tmp/mx-askpass"; chmod +x "$tmp/mx-askpass"
@@ -3510,6 +3523,9 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     expect "mynox-log: MYNOX-DISK"
     expect "mynox-log: mynox-script-123"
     expect "mynox-log: mynox-vi-aYc"
+    expect "mynox-log: mynox-vi-none-0"
+    expect "mynox-log: MYNOX-KB"
+    expect "mynox-log: mynox-ping-0 2"
     expect "mynox-log: mynox: on the disk: mynox-disk"
     expect "mynox: ssh: mynox-ssh-ok /bin/sh 2"
     expect "mynox: ssh: mynox-int-130"

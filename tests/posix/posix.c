@@ -875,11 +875,37 @@ static void waits(void)
   close(q[0]); close(q[1]); close(tm); close(ep);
 }
 
+/* a NULL path: EFAULT, as Linux gives (BusyBox's vi calls open(NULL) when
+   it has no file, and took the crash for its own: mynos-7wqy) */
+static int null_failed;
+#define NUL(call) do { errno = 0; if (!((call) == -1 && errno == EFAULT)) { null_failed++; \
+      printf("posix:   NULL path, not EFAULT: %s\n", #call); } } while (0)
+static void null_paths(void)
+{
+  const char * volatile none = NULL;
+  struct stat st;
+  struct statvfs v;
+  char b[16];
+  NUL(open(none, O_RDONLY)); NUL(openat(AT_FDCWD, none, O_RDONLY)); NUL(stat(none, &st));
+  NUL(lstat(none, &st)); NUL(fstatat(AT_FDCWD, none, &st, 0)); NUL(access(none, F_OK));
+  NUL(chdir(none)); NUL(mkdir(none, 0700)); NUL(rmdir(none)); NUL(unlink(none));
+  NUL(unlinkat(AT_FDCWD, none, 0)); NUL(rename(none, "x")); NUL(rename("x", none));
+  NUL(link(none, "x")); NUL(symlink("x", none)); NUL(readlink(none, b, sizeof b));
+  NUL(chmod(none, 0600)); NUL(chown(none, 0, 0)); NUL(truncate(none, 0));
+  NUL(utime(none, NULL)); NUL(statvfs(none, &v)); NUL(mkfifo(none, 0600));
+  errno = 0;
+  if (!(opendir(none) == NULL && errno == EFAULT)) { null_failed++; printf("posix:   NULL path: opendir\n"); }
+  errno = 0;
+  if (!(fopen(none, "r") == NULL && errno == EFAULT)) { null_failed++; printf("posix:   NULL path: fopen\n"); }
+  check("a NULL path: EFAULT, every call that takes one", null_failed == 0);
+}
+
 static void others(void)
 {
   struct stat st;
   struct statvfs v;
   char b[PATH_MAX], c[16];
+  null_paths();
   int n = open("/dev/null", O_RDWR), z = open("/dev/zero", O_RDONLY), r = open("/dev/urandom", O_RDONLY), t, a, saved;
   FILE * f;
   check("/dev/null, /dev/zero", write(n, "x", 1) == 1 && read(n, b, 1) == 0 && (b[0] = 1, read(z, b, 8) == 8) && b[0] == 0

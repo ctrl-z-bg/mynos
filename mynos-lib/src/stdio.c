@@ -186,6 +186,7 @@ int __stdio_close(FILE * f)
 /* fopen: libmynos's open, then musl's fdopen */
 FILE * fopen(const char * restrict name, const char * restrict mode)
 {
+  if (!name) { errno = EFAULT; return NULL; }   /* (a NULL path, as Linux: EFAULT) */
   int flags, fd;
   FILE * f;
   if (!strchr("rwa", *mode)) {
@@ -212,6 +213,7 @@ FILE * fopen(const char * restrict name, const char * restrict mode)
 
 FILE * fopen64(const char * restrict name, const char * restrict mode)
 {
+  if (!name) { errno = EFAULT; return NULL; }   /* (a NULL path, as Linux: EFAULT) */
   return fopen(name, mode);
 }
 

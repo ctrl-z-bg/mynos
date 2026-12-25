@@ -273,6 +273,7 @@ static int spawn_file(const char * path, char ** argv, char ** envp,
 
 int mynos_spawn(const char * path, char ** argv, char ** envp)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   return spawn_file(path, argv, envp, 0, NULL);
 }
 

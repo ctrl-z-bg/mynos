@@ -47,6 +47,7 @@ pid_t vfork(void)
 
 int remove(const char * path)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   struct stat st;
   if (stat(path, &st) < 0) return -1;
   return S_ISDIR(st.st_mode) ? rmdir(path) : unlink(path);
@@ -79,6 +80,7 @@ int __mynos_open_look(const char * path, int flags);      /* fileio.c */
 
 int truncate(const char * path, off_t size)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   int fd = __mynos_open_look(path, O_WRONLY), r, e;
   if (fd < 0) return -1;
   r = ftruncate(fd, size);
@@ -119,9 +121,9 @@ static int as_statfs(int r, const struct statvfs * v, struct statfs * s)
   return 0;
 }
 
-int statvfs(const char * restrict path, struct statvfs * restrict v) { return space(path, -1, v); }
+int statvfs(const char * restrict path, struct statvfs * restrict v) { if (!path) { errno = EFAULT; return -1; } return space(path, -1, v); }
 int fstatvfs(int fd, struct statvfs * v) { return space(NULL, fd, v); }
-int statfs(const char * path, struct statfs * s) { struct statvfs v; return as_statfs(space(path, -1, &v), &v, s); }
+int statfs(const char * path, struct statfs * s) { struct statvfs v; if (!path) { errno = EFAULT; return -1; } return as_statfs(space(path, -1, &v), &v, s); }
 int fstatfs(int fd, struct statfs * s) { struct statvfs v; return as_statfs(space(NULL, fd, &v), &v, s); }
 
 /* ---- permissions, owners, dates: kept where the file is kept by a service
@@ -168,10 +170,10 @@ __attribute__((constructor)) static void take_umask(void)
 /* (-1, no change, is -1 here too: uid_t's is 2^32 - 1) */
 static long id(unsigned int i) { return i == (unsigned int)-1 ? -1 : (long)i; }
 
-int chmod(const char * path, mode_t m) { return set(-1, path, 1, m & 07777, -1, -1, -1, -1); }
+int chmod(const char * path, mode_t m) { if (!path) { errno = EFAULT; return -1; } return set(-1, path, 1, m & 07777, -1, -1, -1, -1); }
 int fchmod(int fd, mode_t m) { return set(fd, NULL, 1, m & 07777, -1, -1, -1, -1); }
-int chown(const char * path, uid_t u, gid_t g) { return set(-1, path, 1, -1, id(u), id(g), -1, -1); }
-int lchown(const char * path, uid_t u, gid_t g) { return set(-1, path, 0, -1, id(u), id(g), -1, -1); }
+int chown(const char * path, uid_t u, gid_t g) { if (!path) { errno = EFAULT; return -1; } return set(-1, path, 1, -1, id(u), id(g), -1, -1); }
+int lchown(const char * path, uid_t u, gid_t g) { if (!path) { errno = EFAULT; return -1; } return set(-1, path, 0, -1, id(u), id(g), -1, -1); }
 int fchown(int fd, uid_t u, gid_t g) { return set(fd, NULL, 1, -1, id(u), id(g), -1, -1); }
 
 static double date(const struct timespec * t)
@@ -184,10 +186,12 @@ int futimens(int fd, const struct timespec t[2])
 }
 int utimes(const char * path, const struct timeval t[2])
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   return set(-1, path, 1, -1, -1, -1, t ? (double)t[0].tv_sec : -2, t ? (double)t[1].tv_sec : -2);
 }
 int utime(const char * path, const struct utimbuf * t)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   return set(-1, path, 1, -1, -1, -1, t ? (double)t->actime : -2, t ? (double)t->modtime : -2);
 }
 
@@ -195,6 +199,7 @@ ssize_t __mynos_readlink(const char * path, char * buf, size_t n);              
 
 ssize_t readlink(const char * restrict path, char * restrict buf, size_t n)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   /* the program's own file, if ld-mynos started it (it says which: AT_EXECFN) */
   if (!strcmp(path, "/proc/self/exe")) {
     const char * exe = (const char *)getauxval(AT_EXECFN);
@@ -225,6 +230,7 @@ static const char * from(int dir, const char * path, char buf[PATH_MAX])
 
 int openat(int dir, const char * path, int flags, ...)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   int mode = 0;
   char buf[PATH_MAX];
   if (flags & O_CREAT) {
@@ -238,6 +244,7 @@ int openat(int dir, const char * path, int flags, ...)
 
 int fstatat(int dir, const char * restrict path, struct stat * restrict st, int flags)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char buf[PATH_MAX];
   const char * p;
   if (!path[0] && (flags & AT_EMPTY_PATH)) return fstat(dir, st);
@@ -247,18 +254,21 @@ int fstatat(int dir, const char * restrict path, struct stat * restrict st, int 
 
 int unlinkat(int dir, const char * path, int flags)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char buf[PATH_MAX];
   return !(path = from(dir, path, buf)) ? -1 : flags & AT_REMOVEDIR ? rmdir(path) : unlink(path);
 }
 
 int mkdirat(int dir, const char * path, mode_t m)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char buf[PATH_MAX];
   return (path = from(dir, path, buf)) ? mkdir(path, m) : -1;
 }
 
 int mkfifoat(int dir, const char * path, mode_t m)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char buf[PATH_MAX];
   return (path = from(dir, path, buf)) ? mkfifo(path, m) : -1;
 }
@@ -267,6 +277,7 @@ int mkfifoat(int dir, const char * path, mode_t m)
    services (EPERM, as Linux to who may not) */
 int mknodat(int dir, const char * path, mode_t m, dev_t dev)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   (void)dev;
   if (S_ISFIFO(m)) return mkfifoat(dir, path, m & 07777);
   errno = EPERM;
@@ -275,17 +286,20 @@ int mknodat(int dir, const char * path, mode_t m, dev_t dev)
 
 int mknod(const char * path, mode_t m, dev_t dev)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   return mknodat(AT_FDCWD, path, m, dev);
 }
 
 int renameat(int a, const char * old, int b, const char * new)
 {
+  if (!old || !new) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char one[PATH_MAX], two[PATH_MAX];
   return (old = from(a, old, one)) && (new = from(b, new, two)) ? rename(old, new) : -1;
 }
 
 int faccessat(int dir, const char * path, int how, int flags)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char buf[PATH_MAX];
   (void)flags;
   return (path = from(dir, path, buf)) ? access(path, how) : -1;
@@ -293,6 +307,7 @@ int faccessat(int dir, const char * path, int how, int flags)
 
 int fchmodat(int dir, const char * path, mode_t m, int flags)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char buf[PATH_MAX];
   (void)flags;
   return (path = from(dir, path, buf)) ? chmod(path, m) : -1;
@@ -300,6 +315,7 @@ int fchmodat(int dir, const char * path, mode_t m, int flags)
 
 int fchownat(int dir, const char * path, uid_t u, gid_t g, int flags)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char buf[PATH_MAX];
   if (!path[0] && (flags & AT_EMPTY_PATH)) return fchown(dir, u, g);
   if (!(path = from(dir, path, buf))) return -1;
@@ -316,6 +332,7 @@ int utimensat(int dir, const char * path, const struct timespec t[2], int flags)
 
 ssize_t readlinkat(int dir, const char * restrict path, char * restrict buf, size_t n)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char whole[PATH_MAX];
   const char * p = from(dir, path, whole);
   return p ? readlink(p, buf, n) : -1;
@@ -323,12 +340,14 @@ ssize_t readlinkat(int dir, const char * restrict path, char * restrict buf, siz
 
 int symlinkat(const char * text, int dir, const char * path)
 {
+  if (!text || !path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char buf[PATH_MAX];
   return (path = from(dir, path, buf)) ? symlink(text, path) : -1;
 }
 
 int linkat(int a, const char * old, int b, const char * new, int flags)
 {
+  if (!old || !new) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char one[PATH_MAX], two[PATH_MAX];
   (void)flags;
   return (old = from(a, old, one)) && (new = from(b, new, two)) ? link(old, new) : -1;

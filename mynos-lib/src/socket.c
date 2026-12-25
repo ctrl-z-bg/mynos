@@ -34,6 +34,12 @@
  * shutdown(SHUT_WR) is netd's Shutdown: the peer gets the end after the
  * data sent, and reads go on until its own end (a half close).
  *
+ * ICMP's echo, for ping (socket(AF_INET, SOCK_RAW, IPPROTO_ICMP), BusyBox's):
+ * not a raw socket. An echo request sent is netd's Ping, answered when the
+ * reply came (or not: its timeout); the reply is made here, the IP header
+ * and the ICMP echo reply with the request's id, sequence and data, and
+ * read by recvfrom. Nothing else goes through it.
+ *
  * Not here: options other than the timeouts (others are accepted and do nothing); a
  * bind to one address (a socket listens on all). Sockets belong to the
  * process that made them: a child after fork cannot use its parent's.
@@ -65,7 +71,7 @@
 enum { N_CONFIG = 0, N_RESOLVE = 2, N_CONNECT = 3, N_LISTEN = 4,
        N_ACCEPT = 5, N_SEND = 6, N_RECV = 7, N_CLOSE = 8, N_TIMEOUT = 9,
        N_UDP_BIND = 11, N_SEND_TO = 12, N_RECV_FROM = 13, N_POLL = 14,
-       N_SHUTDOWN = 16, N_TAKE = 22, N_HAS = 23 };
+       N_SHUTDOWN = 16, N_TAKE = 22, N_HAS = 23, N_PING = 1 };
 
 /* netd's Poll flags */
 #define P_IN   1
@@ -697,6 +703,14 @@ int socket(int domain, int type, int protocol)
     return __mynos_number(fd);
   }
   if (domain != AF_INET) { errno = EAFNOSUPPORT; return -1; }
+  if (t == SOCK_RAW && protocol != IPPROTO_ICMP) { errno = EPROTONOSUPPORT; return -1; }
+  if (t == SOCK_RAW) {                  /* ICMP's echo only (above) */
+    if ((fd = new_sock(SOCK_RAW, -1)) >= 0) {
+      socks[fd - SOCK_FD_BASE].nonblock = (type & SOCK_NONBLOCK) != 0;
+      __mynos_cloexec[fd] = (type & SOCK_CLOEXEC) != 0;
+    }
+    return __mynos_number(fd);
+  }
   if (t != SOCK_STREAM && t != SOCK_DGRAM) { errno = ESOCKTNOSUPPORT; return -1; }
   if (protocol != 0 &&
       protocol != (t == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP)) {
@@ -925,6 +939,84 @@ static ssize_t udp_send(struct msock * s, const char * buf, size_t len,
   return net_int(&w);
 }
 
+/* ---- ICMP's echo (ping) ---- */
+
+static unsigned short ip_sum(const unsigned char * p, size_t n)
+{
+  unsigned long sum = 0;
+  for (; n > 1; p += 2, n -= 2) sum += (p[0] << 8) | p[1];
+  if (n) sum += p[0] << 8;
+  while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16);
+  return (unsigned short)~sum;
+}
+
+/* an echo request: netd's Ping; its reply, if it came, kept for recvfrom
+   (s->peeked: replies one after the other, each its length first) */
+static ssize_t icmp_send(struct msock * s, const unsigned char * buf, size_t len,
+                         const struct sockaddr_in * to)
+{
+  wire_writer w;
+  char host[16];
+  unsigned char * p;
+  size_t n = 20 + len;
+  long long ms;
+  if (len < 8 || buf[0] != 8) { errno = EINVAL; return -1; }   /* an echo request only */
+  if (len > 1472) { errno = EMSGSIZE; return -1; }
+  inet_ntop(AF_INET, &to->sin_addr, host, sizeof host);
+  net_start(&w, N_PING);
+  wire_put_cstring(&w, host);
+  wire_put_int(&w, s->timeout_ms > 0 ? s->timeout_ms : 1000);
+  ms = net_int(&w);
+  if (ms < 0) return errno == ETIMEDOUT ? (ssize_t)len : -1;   /* no answer: as lost on the way */
+  pthread_mutex_lock(&lock);
+  p = realloc(s->peeked, s->npeeked + 2 + n);
+  if (p) {
+    unsigned char * q = p + s->npeeked;
+    unsigned short sum;
+    s->peeked = (char *)p;
+    q[0] = n >> 8; q[1] = n & 0xFF; q += 2;
+    memset(q, 0, 20);                   /* IPv4: from the host asked, to us */
+    q[0] = 0x45; q[2] = n >> 8; q[3] = n & 0xFF; q[8] = 64; q[9] = IPPROTO_ICMP;
+    memcpy(q + 12, &to->sin_addr, 4);
+    sum = ip_sum(q, 20); q[10] = sum >> 8; q[11] = sum & 0xFF;
+    memcpy(q + 20, buf, len);           /* the echo, answered */
+    q[20] = 0; q[22] = q[23] = 0;
+    sum = ip_sum(q + 20, len); q[22] = sum >> 8; q[23] = sum & 0xFF;
+    s->npeeked += 2 + n;
+  }
+  pthread_mutex_unlock(&lock);
+  return len;
+}
+
+/* the next reply, waited for (a signal's handler may send meanwhile:
+   BusyBox's ping sends from SIGALRM's) */
+static ssize_t icmp_recv(struct msock * s, unsigned char * buf, size_t len, int flags,
+                         struct sockaddr * a, socklen_t * alen)
+{
+  struct sockaddr_in from;
+  size_t n;
+  long waited = 0;
+  for (;;) {
+    pthread_mutex_lock(&lock);
+    if (s->npeeked >= 2) break;
+    pthread_mutex_unlock(&lock);
+    if (s->nonblock || (flags & MSG_DONTWAIT)) { errno = EAGAIN; return -1; }
+    if (s->timeout_ms > 0 && waited >= s->timeout_ms) { errno = EAGAIN; return -1; }
+    if (usleep(10000) < 0) return -1;   /* EINTR: a signal */
+    waited += 10;
+  }
+  n = ((unsigned char)s->peeked[0] << 8) | (unsigned char)s->peeked[1];
+  memcpy(buf, s->peeked + 2, n < len ? n : len);
+  memset(&from, 0, sizeof from);
+  from.sin_family = AF_INET;
+  memcpy(&from.sin_addr, s->peeked + 2 + 12, 4);
+  memmove(s->peeked, s->peeked + 2 + n, s->npeeked - 2 - n);
+  s->npeeked -= 2 + n;
+  pthread_mutex_unlock(&lock);
+  put_sin(a, alen, &from);
+  return n < len ? n : len;
+}
+
 static ssize_t to_sock(struct msock * s, const void * buf, size_t len, int flags,
                        const struct sockaddr * a, socklen_t alen)
 {
@@ -945,6 +1037,7 @@ static ssize_t to_sock(struct msock * s, const void * buf, size_t len, int flags
     errno = EDESTADDRREQ;
     return -1;
   }
+  if (s->type == SOCK_RAW) return icmp_send(s, buf, len, &to);
   return udp_send(s, buf, len, &to);
 }
 
@@ -1018,6 +1111,7 @@ static ssize_t from_sock(struct msock * s, void * buf, size_t len, int flags,
     if (a && alen) *alen = 0;
     return local_recv(s, buf, len, flags);
   }
+  if (s->type == SOCK_RAW) return icmp_recv(s, buf, len, flags, a, alen);
   if (s->type == SOCK_STREAM) {
     size_t done = 0;
     ssize_t n;
@@ -1186,7 +1280,7 @@ static int s_poll(const int * fds, const short * events, int n,
     }
     else if (s->npeeked || s->rd_shut) revents[i] = POLLIN | POLLRDNORM;
     else if (s->id < 0)                   /* not connected, or unbound UDP */
-      revents[i] = s->type == SOCK_DGRAM ? POLLOUT | POLLWRNORM : POLLOUT | POLLHUP;
+      revents[i] = s->type != SOCK_STREAM ? POLLOUT | POLLWRNORM : POLLOUT | POLLHUP;
     else if (k < (int)(sizeof ids / sizeof ids[0])) {
       ids[k] = s->id;
       want[k] = ((events[i] & (POLLIN | POLLRDNORM)) ? P_IN : 0) |

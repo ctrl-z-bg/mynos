@@ -730,6 +730,7 @@ char * getcwd(char * buf, size_t size)
 
 int chdir(const char * path)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char clean[CWD_MAX];
   struct stat st;
   if (absolute(path, clean, sizeof(clean)) < 0) return -1;
@@ -1847,6 +1848,7 @@ int fchdir(int fd)
 
 int open(const char * path, int flags, ...)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   int mode = 0;
   if (flags & O_CREAT) {
     va_list ap;
@@ -2145,6 +2147,7 @@ int __mynos_pipe_ready(int fd)
    asked for, less umask's (mynos-7wqy.1) */
 int mkfifo(const char * path, mode_t mode)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   int fd = open_file(path, O_RDONLY | O_CREAT | O_EXCL, mode, FS_O_MKPIPE | FS_O_KEEP);
   if (fd < 0) return -1;
   if (!files[fd - FD_BASE].pipe) { unlink(path); close(fd); errno = EPERM; return -1; }
@@ -3219,6 +3222,7 @@ off_t lseek(int fd, off_t offset, int whence)
 
 int unlink(const char * path)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   return name_call(path, FS_REMOVE);
 }
 
@@ -3267,10 +3271,15 @@ static int two_followed(int type, const char * from, const char * to)
   return r;
 }
 
-int rename(const char * from, const char * to) { return two_followed(FS_RENAME, from, to); }
+int rename(const char * from, const char * to)
+{
+  if (!from || !to) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
+  return two_followed(FS_RENAME, from, to);
+}
 
 int link(const char * from, const char * to)
 {
+  if (!from || !to) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   int r = two_followed(FS_LINK_, from, to);
   if (r < 0 && (errno == EINVAL || errno == EACCES)) errno = EPERM;      /* (a folder; a service without) */
   return r;
@@ -3295,6 +3304,7 @@ static int symlink_here(const char * path, void * text)
 
 int symlink(const char * text, const char * path)
 {
+  if (!text || !path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   if (!text[0]) { errno = ENOENT; return -1; }
   return followed(path, symlink_here, (void *)text);
 }
@@ -3344,6 +3354,7 @@ ssize_t __mynos_readlink(const char * path, char * buf, size_t n)
    $HOME/.config/scummvm), stopped at /home/user. */
 int mkdir(const char * path, mode_t mode)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   struct stat st;
 
   if (stat(path, &st) == 0) { errno = EEXIST; return -1; }
@@ -3358,6 +3369,7 @@ int mkdir(const char * path, mode_t mode)
 
 int rmdir(const char * path)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   return name_call(path, FS_RMDIR);
 }
 
@@ -3599,12 +3611,14 @@ static int stat_here(const char * path, void * arg)
 
 int stat(const char * path, struct stat * st)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   struct statting a = { st, 1, "" };
   return followed(path, stat_here, &a);
 }
 
 int lstat(const char * path, struct stat * st)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   struct statting a = { st, 0, "" };
   return followed(path, stat_here, &a);
 }
@@ -3693,6 +3707,7 @@ static int stat_asked(const char * path, struct stat * st)
    file for unreadable. */
 int access(const char * path, int mode)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   struct stat st;
   struct statting a = { &st, 1, "" };           /* (at: where its links lead) */
 
@@ -3728,6 +3743,7 @@ static int dir_load(DIR * d);
 
 DIR * opendir(const char * path)
 {
+  if (!path) { errno = EFAULT; return NULL; }   /* (a NULL path, as Linux: EFAULT) */
   char name[FS_NAMEMAX], clean[CWD_MAX];
   int s;
   DIR * d;
@@ -4240,12 +4256,14 @@ char * __shm_mapname(const char * name, char * buf)
 
 int shm_open(const char * name, int flags, mode_t mode)
 {
+  if (!name) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char path[265];
   return __shm_mapname(name, path) ? open(path, flags, mode) : -1;
 }
 
 int shm_unlink(const char * name)
 {
+  if (!name) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char path[265];
   return __shm_mapname(name, path) ? unlink(path) : -1;
 }
