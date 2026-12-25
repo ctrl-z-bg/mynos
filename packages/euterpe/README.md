@@ -28,7 +28,10 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   over the overlap, an X shows where. A grid of bars and beats (Grid,
   or Shift+G: its tempo and meter, Enter sets them) on the ruler and
   over the clips, its beats snapping targets; markers dragged by their
-  flags, regions by their edges or whole, snapping too.
+  flags, regions by their edges or whole, snapping too. The Options menu
+  says what snaps to what (the grid, clips' edges, markers and regions,
+  the playhead), shows the grid, sets ripple; kept from one session to
+  the next (/home/user/.euterpe/options).
 - **A mixer** under the transport: a strip a track (mute, solo, pan,
   fader, meter, its effects, its sends), buses, and the master (fader,
   its effects, peak, true peak, momentary, short-term and integrated
