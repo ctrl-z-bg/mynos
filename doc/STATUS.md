@@ -5468,3 +5468,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   specs, as Ariadne's: lane g failed on "orpheus 0.4 installed" after 0.5.
 - **2026-12-25** — `vtest` compares a picture's age with its own last look at the
   ring, no longer with 60 ms (it took 60 to 62 on the i386 in whole rounds).
+- **2026-12-25** — Labels in Liberation Sans (Gfx.label, Gui's widgets, Euterpe;
+  mynos-uqow step 2). Euterpe's next release, on next: plugins' own state saved in
+  projects for CLAP, VST3 and LV2 (mynos-dchy.10), latency compensation
+  (mynos-dchy.11), sources resampled to the project's rate (mynos-dchy.12),
+  crossfades where clips overlap (mynos-dchy.13), a grid of bars and beats and
+  markers and regions dragged with snapping (mynos-dchy.14). Not published.
