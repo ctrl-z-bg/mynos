@@ -4991,3 +4991,19 @@ writes without a pause: six of six were not clean before.
 
 **Lesson.** A check that passes many times at the same moment has been tried once:
 move the moment.
+
+## 2026-12-25 — next's whole suite did not check MyNOX
+
+**Symptom.** x86-64 had 581 checks before MyNOX came into next and 581 after.
+`sec_mynox` took 0 s.
+
+**Cause.** The section runs where MyNOX's image is, and the image is made where
+BusyBox is built (`ports/busybox/build.sh`, sources fetched). next's tree on
+super6k had none of MyNOX's programs: the section ended at once and said
+nothing. agent2's rounds in the mynox tree did check it.
+
+**Fix.** The programs built in next's tree there; `remote-round.sh` writes "MyNOX
+NOT BUILT here, not checked" in the round's summary where they are not.
+
+**Lesson.** A section that skips itself must say so where the result is read. And
+new checks should make the count grow: look at it.
