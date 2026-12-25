@@ -21,7 +21,8 @@ a **profile**.
 **How long:** a minute, after the build.
 
 Why it works this way: the epic mynos-36y6 in beads, and
-`tools/imager/imager.py`'s first lines.
+`tools/imager/imager.py`'s first lines. `tests/imager/run.sh` runs this
+guide's steps on a PC's stick and a Pi's card under QEMU.
 
 ## 1. The profile
 

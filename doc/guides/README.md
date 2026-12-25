@@ -13,6 +13,6 @@ it says so: the suite keeps it true.
 | [A MyNOS network between houses](mynos-network.md) | MyNOS machines in different houses reaching each other by name over WireGuard, joined with a code (a hub, `net join`, the MyNOS network window); `tools/wg-join-test.sh` runs its steps against a hub in a container |
 | [Mounting a stick or another machine](mounts.md) | a USB stick at `/mnt/usb0`, another computer's folder at `/net/NAME` (sshfs), another MyNOS's disk at `/net/NAME/disk`; the suite's lanes b and j run its steps |
 | [An agent in its fence](agent-fence.md) | an agent's task that sees only its folder; a folder or a key given when you say yes (`ns -p`, `bind`, `approve`, secretsd's rules); the suite's lane b runs its steps |
-| [A card ready to start: the MyNOS Imager](imager.md) | a Pi's card or a PC's stick that starts set up (name, keyboard, Wi-Fi, ssh keys, packages, services) from a profile of a few lines (`tools/mynos-imager.sh`) |
+| [A card ready to start: the MyNOS Imager](imager.md) | a Pi's card or a PC's stick that starts set up (name, keyboard, Wi-Fi, ssh keys, packages, services) from a profile of a few lines (`tools/mynos-imager.sh`); `tests/imager/run.sh` runs its steps |
 | [Moving a MyNOS to the new hierarchy](new-hierarchy.md) | an old disk, a Pi's card, converted to `/etc`, `/home/user`, `/var`, `/usr/local` (`tools/disk-convert.sh`), the packages again for generation 2.1; `tests/diskconvert/run.sh` runs its steps |
 
