@@ -742,6 +742,18 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
         tools/type-keys.py "$tmp/mon-mx" '(startx > /tmp/sx.log 2>&1 &)\n'
         sleep $((15 * slow))
         [ -z "${SHOTS:-}" ] || printf 'screendump %s/mynox-x.ppm\n' "$SHOTS" | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1 || true
+        # X as the only view (Xmynos -rooted -fullscreen): no top bar of
+        # displayd's, the screen's top rows X's own (its root, black)
+        printf 'screendump %s/mx-x.ppm\n' "$tmp" | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1; sleep 1
+        python3 - "$tmp/mx-x.ppm" >> "$part" 2>/dev/null <<'PY' || true
+import sys
+d = open(sys.argv[1], 'rb').read()
+f = d.split(b'\n', 3)                       # P6, size, max, pixels
+w, h = map(int, f[1].split())
+px = f[3]
+row = [px[(4 * w + x) * 3:(4 * w + x) * 3 + 3] for x in range(300, 700)]
+print('mynox: x: the top rows X\'s, no top bar' if all(p == b'\0\0\0' for p in row) else 'mynox: x: a top bar at the top')
+PY
         # the pointer (the PS/2 mouse: QEMU's vmmouse off, -machine
         # vmport=off, which the monitor's mouse_move does not move) off the
         # xterm: what is typed is not its (twm's focus follows the pointer);
@@ -3697,8 +3709,10 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
         expect "mynox: ssh: mynox-make-42"
     fi
     [ -x build/mynox-tools/usr/bin/git ] && expect "mynox: ssh: mynox-git-2-1"
-    [ -x build/mynox-tools/usr/bin/Xmynos ] &&
+    if [ -x build/mynox-tools/usr/bin/Xmynos ]; then
         expect "mynox-log: mynox-after-x-mynox-x-42-0"       # X: startx, the pointer moved off and on the xterm, exit (mynos-7wqy.5)
+        expect "mynox: x: the top rows X's, no top bar"     # X as the only view (Xmynos -fullscreen)
+    fi
     if [ -x build/mynox-tools/usr/libexec/git-core/git-remote-https ]; then
         expect "mynox-log: mynox-https-0-mynox-https-42"      # git clone https, our CA (mynos-7wqy.17)
         expect "mynox-log: mynox-untrusted-128"               # not a CA of Mozilla's: refused
