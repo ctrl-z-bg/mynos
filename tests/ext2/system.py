@@ -95,9 +95,10 @@ linux(part); r = run("e2fsck", "-fn", part)
 say("e2fsck finds nothing wrong", r.returncode == 0, r.stdout.decode())
 t = out("debugfs", "-R", "stat /home/user/made.txt", part)
 say("its files are of user 1000", re.search(r"User: +1000 +Group: +1000", t) is not None, t)
-# the machine turned off as it should be, just after a file was written
+# the machine turned off as it should be, just after a file was written, with a
+# program that writes until the end (logd did, now and then)
 m = Machine(img, 3)
-run("tools/type-keys.py", m.mon, "cat made.txt; echo late > late.txt; shutdown\\n")
+run("tools/type-keys.py", m.mon, "cat made.txt; while true; do echo x > w.txt; done & echo late > late.txt; shutdown\\n")
 try: m.q.wait(30 * slow); off = True
 except subprocess.TimeoutExpired: off = False
 m.cut(); linux(part)

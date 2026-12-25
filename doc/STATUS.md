@@ -5581,3 +5581,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   floats (called by name), Euterpe's arm buttons, Rec, monitoring through the
   chains, takes placed by the round trip. Next: USB audio playback (mynos-7xhb)
   for real interfaces both ways.
+- **2026-12-25** — ext2fs refuses changes once init has closed the disk for the
+  power-off (fs/1's new request `finish`): logd's lines left it "in use" one time in five soon after a start
+  (mynos-8byl.4).

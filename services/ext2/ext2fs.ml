@@ -258,9 +258,13 @@ let owing () =
 (* a request that has begun to change something (its end: the handler) *)
 let began = ref false
 
+(* the power is about to go (init's Finish, below): nothing changes until
+   then, half a minute at most (a machine that did not turn off goes on) *)
+let ended_until = ref 0.
+
 (* before the first change, and any after a quiet while *)
 let changing () =
-  if not writable || !stopped then Fs.fail Fs.read_only;
+  if not writable || !stopped || Mynos.uptime () < !ended_until then Fs.fail Fs.read_only;
   if owing () then Fs.fail Fs.io;
   began := true;
   last_change := Mynos.uptime ();
@@ -1182,11 +1186,15 @@ let tick () =
   sync ();
   if Mynos.uptime () -. !last_change > 2. then say_clean ()
 
-(* init lists the root of each disk when the power is about to go (its
-   power_off): there are no two quiet seconds then, the shell has just written
-   its history. Written, and clean; wrong only for a moment if something still
-   writes, which says "in use" again first *)
+(* Finish, init's when the power is about to go (its power_off): there are no
+   two quiet seconds then, the shell has just written its history. Written,
+   clean, and read only from here: logd writes the services' lines every
+   second, and did it after this one time in five, soon after a start
+   (mynos-8byl.4) *)
 let init = 1
+let the_end () =
+  say_clean ();
+  if not !in_use then ended_until := Mynos.uptime () +. 30.
 
 let self = Mynos.getpid ()
 
@@ -1232,7 +1240,8 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
         if base + offset < 0 then Fs.fail Fs.invalid;
         d.pos := base + offset;
         !(d.pos)
-      | Fs.List name -> if me = self then tick () else if me = init && parts name = [] then say_clean (); list name
+      | Fs.List name -> if me = self then tick (); list name
+      | Fs.Finish -> if me <> init then Fs.fail Fs.denied; the_end ()
       | Fs.Space ->
         if !nameless <> [] then sweep ();
         let kb n = n * (block_size / 1024) in

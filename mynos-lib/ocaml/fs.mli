@@ -82,6 +82,9 @@ type _ request =
   | Link : string * string -> unit request       (** a file's path, its new name *)
   | Symlink : string * string -> unit request    (** what it says, its path *)
   | Readlink : string -> string request
+  | Finish : unit request
+      (** init's alone, before the power goes: all is written to the disk,
+          and (ext2) nothing changes from here, for half a minute at most *)
 
 (** Open flags *)
 

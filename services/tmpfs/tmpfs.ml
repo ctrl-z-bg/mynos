@@ -603,6 +603,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Ready fd -> ready (owned me fd)
     | Fs.Share (fd, own) -> share me fd own
     | Fs.Take (fd, pid) -> take me fd pid
+    | Fs.Finish -> Fs.fail Fs.invalid
     | Fs.Lend fd -> lend me fd
     | Fs.Lent (fd, hold) -> lent me fd hold
     | Fs.Identity fd ->

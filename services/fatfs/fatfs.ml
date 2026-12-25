@@ -1127,6 +1127,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
         Fsguard.may_set caller ~service:service_name ~writable:d.writable;
         set d.file.fdir d.file.fslot c
       | Fs.Link _ | Fs.Symlink _ | Fs.Readlink _ -> raise (Status invalid)
+      | Fs.Finish -> if me <> 1 then raise (Status denied)     (* (written above) *)
       | Fs.Lend fd ->
         let f = owned (r ~fd ()) in
         let client = Fsguard.pager () in
