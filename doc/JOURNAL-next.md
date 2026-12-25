@@ -4929,3 +4929,38 @@ traffic: lwIP's statistics are off.
 
 **Lesson.** Look at what the command reads before believing an issue that
 says it works.
+
+## 2026-12-25 — Linux's small calls musl made to the kernel (mynos-7wqy.8)
+
+**Symptom.** In MyNOX the console showed "Linux syscall N not
+implemented":
+- 40 (sendfile) from `cat`;
+- 115 (getgroups) from `id`, which then failed;
+- 72 (fcntl) from curl and git;
+- 302 (prlimit64) from `ulimit -n`, which then killed the shell with signal
+  34.
+
+`time` printed hundreds of thousands of hours.
+
+**Causes.**
+- musl makes these calls to the kernel itself, in functions libmynos had
+  not replaced: sendfile, getgroups, setrlimit (whose signal 34 reaches
+  every thread), and fdopen's "e" and "a" (fcntl).
+- libmynos's own fopen ended in musl's fdopen.
+- wait4's rusage was never written by the kernel, so the stack's bytes
+  came back.
+
+**Fix.**
+- libmynos answers each in the program: sendfile reads and writes;
+  getgroups gives group 0; getrusage gives the process's own ticks.
+- wait4 gives a zeroed rusage.
+- setrlimit and prlimit keep the limits, getrlimit gives them back, and
+  nothing enforces them (posix.md, README). A hard limit above MyNOS's is
+  refused.
+- fopen sets close-on-exec and append itself and gives musl's fdopen the
+  mode without them. Replacing fdopen instead broke the shared libc
+  (libc.mynos.2.so), where musl's `__fdopen` is hidden.
+- tests/posix checks each one.
+
+**Lesson.** A kernel line that says "not implemented" names a function
+libmynos has not replaced yet: find which of musl's makes the call.
