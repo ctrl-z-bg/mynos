@@ -169,11 +169,16 @@ Named for the muse of music, as MyNOS's programs are for the myths
   (its waveform) and placed on each armed track at the frame the
   recording began, its first lead periods (the round trip) left out, so
   what was played lands where it was heard. The card's rate must be the
-  project's (no resampling in the loop). Euterpe reaches the stream
+  project's (no resampling in the loop). Options: a metronome (clicks of
+  20 ms on the tempo's beats, mixed into what plays, never into the take),
+  a bar counted in (the timeline played from a bar earlier, clicks
+  before the start), punch in and out on the selection (from a bar before
+  it when the playhead is past its start; the take placed on the
+  selection alone; stopped when what is heard passes its end). Euterpe reaches the stream
   through runtime primitives called by name (Caps' way): on an older
-  MyNOS it says it cannot record. Not yet: a USB interface (mynos-7xhb),
-  the card's own latency measured and corrected, punch in and out, a
-  metronome, inputs chosen per track; USB MIDI for instruments.
+  MyNOS it says it cannot record. USB interfaces too (sound.md's 9). Not
+  yet: the device's own latency measured by a loopback and corrected,
+  inputs chosen per track; USB MIDI for instruments.
 
 ## Milestones
 
