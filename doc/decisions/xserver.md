@@ -185,9 +185,10 @@ xterm, two at once from a shell left with `exit`, GIMP.
   give it is refused; the X server gets its own, never sent.
 - **After `exit`** ssh waits for the windows still open, as OpenSSH.
 - **Key to screen:** 22 ms (median of 100), as without ssh.
-- **Throughput:** 0.86 MB/s in bytecode, 5.7 and 6.8 native (what 64-bit
-  machines install), the PC to its own QEMU. A program that sends whole
-  pictures is slow on the i386; the ciphers in C: mynos-rcry.
+- **Throughput:** 0.86 MB/s in bytecode, as nettools is published; 5.7 and
+  6.8 native (`pkg optimize nettools`, 64-bit machines), the PC to its own
+  QEMU. A program that sends whole pictures is slow in bytecode; the
+  ciphers in C: mynos-rcry.
 - **Found on the way:** `seteuid` in a program with threads ended it: musl
   tells every thread by a signal of its own, which MyNOS does not deliver.
   libmynos answers it now (MyNOS has one user, 0).

@@ -144,6 +144,9 @@ its own, started at the first program and ended with it; if `DISPLAY` is set
 machine can read each other's windows and keys. After `exit`, `ssh` waits for
 the windows still open; Ctrl-C closes them.
 
+Programs that send many pictures go about seven times faster with nettools
+compiled for the processor: `pkg optimize nettools` (64-bit machines).
+
 ### Copying files: scp
 
 OpenSSH's `scp` has spoken SFTP since version 9.0, and so does MyNOS's,
