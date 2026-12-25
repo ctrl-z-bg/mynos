@@ -36,6 +36,12 @@ the host, with and without a terminal).
   `/mnt/disk0`, its `etc`, `home`, `var` and `local` at `/etc`, `/home`,
   `/var`, `/usr/local`. A MyNOS disk is a MyNOX disk.
 
+## Turning it off
+
+`poweroff`, `halt`, `reboot`, `shutdown -h now` (or `-r`, `+M`, `HH:MM`),
+from the console or an SSH session: init's power service writes the disks,
+then turns the machine off or restarts it.
+
 ## Not yet
 
 - `/proc` (mynos-7wqy.9): `ps`, `df`, `mount`, `free` and `top` have
@@ -61,7 +67,7 @@ folders, `find`, `grep -r`, `sed -i`, `awk`, `sort | uniq -c`, `diff` and
 | `ssh`, `scp` from MyNOX | nettools' commands have no names | mynos-7wqy.13 |
 | `wget https://` | "Broken pipe" | mynos-7wqy.14 |
 | `sh -s` over ssh, no terminal | ash thinks it has one | mynos-7wqy.15 |
-| `ping`, `ip` | raw sockets, netlink | mynos-7wqy.16 |
+| `ip`, `route` | netlink, `/proc/net` (`ping` works since: an ICMP echo socket) | mynos-7wqy.16 |
 | `make`, `cc`, `git`, `python3`, `file`, `strace`, `man`, `zip`, `xz -z` | not there | MyNOX 1 (mynos-7wqy.4) |
 
 **What a configure script costs.** GNU hello 2.12.1's configure (25,000

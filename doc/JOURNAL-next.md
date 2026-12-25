@@ -4169,3 +4169,68 @@ timed against Linux in a VM of the same size: 5.4 s against 1.2. Nearly
 all of it is the 2,460 processes: a fork in ash costs 2.5 to 3 ms on MyNOS,
 40 us on Linux; the files cost some 0.3 s in all. Noted on mynos-7upx.
 
+## 2026-12-25 — vi without a file fell: open(NULL) (mynos-ma4h)
+
+**Symptom.** In MyNOX, `vi` and `vi -c q` ended with a segmentation fault;
+`vi FILE` worked. The same BusyBox on Linux is fine (Cesare's first try).
+
+**Diagnosis.** The `next` session found it: BusyBox's vi opens its file
+with `open(NULL)` when it has none (file_insert from init_text_buffer) and
+expects EFAULT. libmynos's open looked at the path at once (device(): a
+strncmp at address 0).
+
+**Cause.** No call of libmynos that takes a path asked whether it had one:
+Linux answers EFAULT, the kernel's own check of the address.
+
+**Fix.** Every call that takes a path gives EFAULT for NULL: open, openat,
+the stats, access, chdir, mkdir, rmdir, unlink, rename, link, symlink,
+readlink, chmod, chown, truncate, utime, statfs, mkfifo, mknod, opendir,
+fopen, remove, shm_open and the rest (`utimensat(fd, NULL)` stays
+futimens, `freopen(NULL)` legal). tests/posix calls each with NULL;
+sec_mynox opens vi by hand, without a file and with one, and types into it.
+
+**Lesson.** A program's mistakes Linux answers with an error are part of
+the interface: a program may count on them.
+
+## 2026-12-25 — ping: an ICMP echo socket over netd's Ping
+
+**Symptom.** `ping www.repubblica.it` resolved the name, then "can't create
+raw socket: Socket type not supported".
+
+**Cause.** BusyBox's ping wants `socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)`;
+libmynos has TCP and UDP only, and netd offers no raw sockets.
+
+**Fix.** That socket is now an ICMP echo socket and nothing more: an echo
+request sent is netd's Ping (the one MyNOS's own ping asks), and its reply,
+when it comes, is made in libmynos (an IPv4 header, the echo reply with
+the request's id, sequence and data) for recvfrom, which waits and lets a
+signal through (BusyBox sends from SIGALRM's handler). Any other protocol
+on SOCK_RAW is refused. sec_mynox: `ping -c 2 10.0.2.2`.
+
+**Lesson.** One use of a general interface can be given whole without
+giving the interface: the program cannot tell.
+
+## 2026-12-25 — "I don't even know how to shut it down"
+
+**Symptom.** In MyNOX `poweroff` and `halt` said "can't open '/proc'" and
+the kernel logged Linux's sync; `poweroff -f` got "Function not
+implemented" (reboot); MyNOS's `/bin/reboot` and `shutdown.byte` did
+nothing there, or were not found.
+
+**Cause.** BusyBox's halt, poweroff and reboot without -f look for init by
+its name in /proc, then signal pid 1 (MyNOS's pid 1 is not init); with -f
+they call sync() and reboot(), which the kernel has not.
+
+**Fix.** libmynos's reboot() asks init's power service (any process may,
+init's rule), which has the disks write what they keep and then turns the
+machine off or restarts it; sync() asks each file service of /mnt
+something, which makes fatfs write what its writes left, as init does.
+BusyBox is configured to call telinit without -f (its own init left out),
+and MyNOX's `/sbin/telinit` and `/sbin/shutdown` (-h, -r, now, +M, HH:MM)
+are small scripts over poweroff -f and reboot -f. sec_mynox ends with
+`poweroff`, a file written just before it, and finds QEMU ended by itself
+and the file whole on the disk.
+
+**Lesson.** Turning off is the first thing a person tries and the last
+one a test does: now the test does it too.
+

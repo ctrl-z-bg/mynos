@@ -5375,6 +5375,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `task-offline` is `task` without the network. Before it all 30 services of
   a running system were reached from inside. The whole suite on the three
   architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-25** — What Cesare met first in MyNOX, fixed for both systems:
+  a NULL path is EFAULT in every call of libmynos that takes one (vi without
+  a file fell: mynos-ma4h); `socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)` is an
+  ICMP echo socket over netd's Ping (BusyBox's ping); reboot() asks init's
+  power service and sync() has the file services write, so `poweroff`,
+  `halt`, `reboot` and MyNOX's `shutdown` work (JOURNAL-next).
 - **2026-12-25** — MyNOX 0 tried (mynos-7wqy.3): half an hour of usual
   work (what failed: mynos-7wqy.12 to .16, /proc .9); GNU hello's configure
   5.4 s on MyNOX, 1.2 on Linux, nearly all of it forks (2.5-3 ms each;
