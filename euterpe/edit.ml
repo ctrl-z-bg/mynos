@@ -52,9 +52,23 @@ type project = {
   master_fx : insert list; (* the master's chain, before its fader *)
   master_fx_off : bool;    (* the master's chain bypassed (A/B) *)
   next : int;              (* the next number for a clip, track, region, marker, effect *)
+  tempo : float;           (* beats a minute (the grid: mynos-dchy.14) *)
+  meter : int * int;       (* beats a bar, the note a beat *)
 }
 
-let empty rate = { rate; tracks = []; regions = []; markers = []; master_fx = []; master_fx_off = false; next = 1 }
+let empty rate = { rate; tracks = []; regions = []; markers = []; master_fx = []; master_fx_off = false; next = 1;
+                   tempo = 120.; meter = (4, 4) }
+
+(* ---- the grid: bars and beats from the tempo and meter ---- *)
+let beat_frames p = float p.rate *. 60. /. Float.max 1. p.tempo *. 4. /. float (max 1 (snd p.meter))
+let bar_frames p = beat_frames p *. float (max 1 (fst p.meter))
+(* the beat nearest frame [f] *)
+let nearest_beat p f = let b = beat_frames p in int_of_float (Float.round (float f /. b) *. b)
+(* bar.beat (from 1) of frame [f] *)
+let bar_beat p f =
+  let b = beat_frames p in
+  let k = int_of_float (Float.floor (float f /. b +. 1e-9)) in
+  (k / max 1 (fst p.meter) + 1, k mod max 1 (fst p.meter) + 1)
 
 let fresh p = (p.next, { p with next = p.next + 1 })
 
@@ -295,6 +309,15 @@ let add_marker p ~name at =
   ({ p with markers = List.sort (fun x y -> compare x.mat y.mat) ({ mid; mname = name; mat = at } :: p.markers) }, mid)
 
 let remove_marker p mid = { p with markers = List.filter (fun m -> m.mid <> mid) p.markers }
+let move_marker p mid at =
+  { p with markers = List.sort (fun x y -> compare x.mat y.mat)
+               (List.map (fun m -> if m.mid = mid then { m with mat = max 0 at } else m) p.markers) }
+(* a region's edges set (kept in order, at least a frame long) *)
+let set_region p rid a b =
+  let a = max 0 a and b = max 0 b in
+  let a, b = (min a b, max (max a b) (min a b + 1)) in
+  { p with regions = List.sort (fun x y -> compare x.rstart y.rstart)
+               (List.map (fun r -> if r.rid = rid then { r with rstart = a; rend = b } else r) p.regions) }
 
 (* ---- undo ---- *)
 

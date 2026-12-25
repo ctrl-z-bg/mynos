@@ -64,6 +64,26 @@ let () =
   check (Printf.sprintf "resample: 96 to 48 kHz, 5 kHz kept (%.2f dB)" (20. *. log10 (rms out 2000 46000 /. 0.7071)))
     (Float.abs (20. *. log10 (rms out 2000 46000 /. 0.7071)) < 0.1)
 
+(* ---- the grid, markers and regions moved (mynos-dchy.14) ---- *)
+let () =
+  let open Edit in
+  let p = empty 48000 in
+  check "grid: a beat at 120 BPM is 24000 frames" (near (beat_frames p) 24000.);
+  check "grid: frame 96000 is bar 2, beat 1 (4/4)" (bar_beat p 96000 = (2, 1));
+  check "grid: frame 120000 is bar 2, beat 2" (bar_beat p 120000 = (2, 2));
+  check "grid: the nearest beat" (nearest_beat p 35000 = 24000 && nearest_beat p 37000 = 48000);
+  let p68 = { p with meter = (6, 8) } in
+  check "grid: 6/8, an eighth a beat, six a bar" (near (beat_frames p68) 12000. && near (bar_frames p68) 72000.);
+  let q, m = add_marker p ~name:"m" 1000 in
+  check "a marker moved" (List.map (fun m -> m.mat) (move_marker q m 5000).markers = [ 5000 ]);
+  let q, r = add_region q ~name:"r" 100 900 in
+  let reg q = List.map (fun r -> (r.rstart, r.rend)) q.regions in
+  check "a region's edges set" (reg (set_region q r 200 800) = [ (200, 800) ]);
+  check "a region's edges kept in order" (reg (set_region q r 900 100) = [ (100, 900) ]);
+  let q = { q with tempo = 97.5; meter = (3, 4) } in
+  check "tempo and meter in a project"
+    (match Project.of_string (Project.to_string q []) with (r, _, _) -> r.tempo = 97.5 && r.meter = (3, 4))
+
 (* ---- crossfades where clips overlap (mynos-dchy.13) ---- *)
 let () =
   let open Edit in

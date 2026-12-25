@@ -58,6 +58,7 @@ let to_string ?(master = 1.) ?(states = fun _ -> None) (p : project) (sources : 
   line "rate %d" p.rate;
   line "next %d" p.next;
   line "master %s" (f master);
+  line "tempo %s %d %d" (f p.tempo) (fst p.meter) (snd p.meter);
   List.iter (fun (id, path) -> line "source %d %S" id path) sources;
   let inserts owner l =
     List.iter (fun e ->
@@ -116,6 +117,7 @@ let of_string s =
         try
           match List.hd (String.split_on_char ' ' l) with
           | "rate" -> Scanf.sscanf l "rate %d" (fun r -> p := { !p with rate = r })
+          | "tempo" -> Scanf.sscanf l "tempo %f %d %d" (fun t a b -> p := { !p with tempo = t; meter = (a, b) })
           | "next" -> Scanf.sscanf l "next %d" (fun n -> p := { !p with next = n })
           | "master" -> Scanf.sscanf l "master %f" (fun g -> master := g)
           | "source" -> Scanf.sscanf l "source %d %S" (fun id path -> sources := !sources @ [ (id, path) ])

@@ -25,7 +25,10 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   Snap (G) brings moves, trims and selections onto clips' edges, markers
   and the playhead; Ripple on or off (a gap, or what follows moved back),
   and on all tracks at once. Clips that overlap crossfade (equal power)
-  over the overlap, an X shows where.
+  over the overlap, an X shows where. A grid of bars and beats (Grid,
+  or Shift+G: its tempo and meter, Enter sets them) on the ruler and
+  behind the clips, its beats snapping targets; markers dragged by their
+  flags, regions by their edges or whole, snapping too.
 - **A mixer** under the transport: a strip a track (mute, solo, pan,
   fader, meter, its effects, its sends), buses, and the master (fader,
   its effects, peak, true peak, momentary, short-term and integrated
@@ -71,7 +74,7 @@ the selection; L measures its loudness; M adds a marker, PgUp and PgDn
 go to the marks; B bypasses the effect shown, Shift+B its whole chain
 (A/B); N normalizes the chosen clips, . and , their gain, Left and
 Right nudge them; G turns snapping on and off (Ctrl held while dragging:
-none for that drag); + - 0
+none for that drag), Shift+G the grid of bars and beats; + - 0
 Z zoom, Up and Down the amplitude, [ and ] the tracks' height.
 
 ## The splash
