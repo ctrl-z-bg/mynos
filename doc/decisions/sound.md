@@ -261,8 +261,10 @@ Euterpe, "any ASIO card"). What ASIO and JACK give a DAW, in sound/1's way:
   - the client skips no slot: a lead that rose leaves periods nobody
     writes, made silent by the client libraries (else 16 periods old).
   The round trip adds what soundd cannot see, by the queues' sizes (the
-  sink's, uaudiod's, usbd's 24 ms on xHCI, the microphone driver's turn):
-  an estimate, to be measured by a loopback on the device.
+  sink's, uaudiod's, usbd's, the microphone driver's turn): an estimate,
+  to be measured by a loopback on the device. usbd's output queue is 12
+  ms instead of 24 meanwhile (uaudiod asks it in the ring's `ahead_ms`;
+  4 and 8 ran dry: usb.md's 4).
 - **Measured over USB** (QEMU x86-64, `tests/usb/fakedev.py` on qemu-xhci:
   its microphone counts samples, its speaker checks the count and how long
   each took to come back; duptest's loopback, 8 s each): at 256 and 128
@@ -271,9 +273,10 @@ Euterpe, "any ASIO card"). What ASIO and JACK give a DAW, in sound/1's way:
   the 32-packet bursts). The device saw its samples back after 132, 126
   and 120 ms (256, 128, 64 frames), flat; the estimate said 77, 64 and
   61 ms: about 55 ms more, in queues not counted (QEMU's usb-redir
-  buffers isochronous streams; on a real controller, to be seen). usbd's
-  24 ms of output queued is the largest part soundd knows: a shorter one
-  for a duplex stream is the next step (mynos-nxp9.5).
+  buffers isochronous streams; on a real controller, to be seen). With
+  usbd's queue at 12 ms: 125, 111 and 101 ms seen (estimate 65, 60, 54),
+  still in order at 256 and 128 frames. A real interface measured by a
+  cable loop is what is left (mynos-nxp9.2).
 - **Where:** first the virtio card in QEMU (both ways on one clock); then a
   PC's HD Audio (mynos-gx3x.13) and USB audio interfaces both ways
   (above). HDMI out with a USB microphone are two clocks: refused for

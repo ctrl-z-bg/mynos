@@ -656,7 +656,7 @@ static unsigned long rec_blocks;
 #define DUPLEX_LEAD (DUPLEX_PERIODS + 1)   /* output slot = input period + lead */
 #define USB_AHEAD 8                        /* a USB sink's driver: its packets (a ms each) ahead of usbd */
 #define USB_DRIVER_MS (USB_AHEAD + 2)      /* what it may take at once, and its turn (a ms) */
-#define USB_QUEUE_MS 24                    /* usbd's output queue on xHCI (xhci.c's OUT_AHEAD_MS) */
+#define USB_QUEUE_MS 12                    /* usbd's output queue then (uaudiod's DUPLEX_QUEUE_MS) */
 #define USB_MIC_MS 3                       /* the microphone's driver: its turn of 5 ms, half on average */
 static struct {
   int used, id, owner, ch;

@@ -54,6 +54,8 @@
 #define SINK_FRAMES 8192            /* soundd's mix for a speaker: 0.19 s at 44100 Hz */
 #define MIX_RATE 44100              /* soundd's */
 #define AHEAD_PACKETS 32            /* a speaker's packets ahead of usbd's, in its ring */
+#define DUPLEX_QUEUE_MS 12          /* usbd's queue to the controller when soundd asks few
+                                       (its duplex stream): 24 ms otherwise */
 
 struct mic {
   int used, id;                     /* the device's number at usbd */
@@ -500,7 +502,10 @@ static int speak(struct mic * m, struct mynos_sound_ring_header * mix, const sho
           if (r != in_rate && (int)(mix->read + (pos >> 16) - from) >= 0) {   /* (from its first frame at that rate) */
             in_rate = r; step = (unsigned int)(((unsigned long long)r << 16) / (unsigned int)m->orate); pos = 0;
           }
-          if (a != ahead) { ahead = a; most = ahead * (4 + ((unsigned int)m->orate / 1000 + 1) * fb); }
+          if (a != ahead) {                       /* (few: usbd's queue short too) */
+            ahead = a; most = ahead * (4 + ((unsigned int)m->orate / 1000 + 1) * fb);
+            __atomic_store_n(&out->ahead_ms, ahead < AHEAD_PACKETS ? DUPLEX_QUEUE_MS : 0, __ATOMIC_RELEASE);
+          }
         }
         held = __atomic_load_n(&out->written, __ATOMIC_ACQUIRE) - __atomic_load_n(&out->read, __ATOMIC_ACQUIRE);
         if (per_ms) nf = (facc + per_ms) >> 16;   /* the device's pace */

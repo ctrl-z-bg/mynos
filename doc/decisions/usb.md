@@ -82,6 +82,14 @@ lost (a busy machine: a call's encoding, a page's scripts, starved it of
 lost or failed are counted in the ring's header, and a recording's are
 replaced with silence, so that time does not slip.
 
+A speaker's (an OUT endpoint's) packets are queued 24 ms ahead: each one
+queued is that much later heard. Its class driver may ask fewer, in its
+ring header's `ahead_ms` (mynos_usb.h; 2 at least, never more than 24),
+read at each refill: uaudiod asks 12 while soundd's duplex stream plays
+through it (mynos-nxp9.5). Not fewer: usbd's look every 5 ms, and a
+wake now and then 10 ms late, ran a queue of 4 or 8 dry (QEMU, fakedev
+at 128 and 64 frames: empty packets, the device's clock lost).
+
 A camera's packets cannot run together so: each begins with a header of
 its own (UVC's: which picture, its end, an error). A stream asked for
 with `packet` -1 is *framed*: each packet goes into the ring whole, after

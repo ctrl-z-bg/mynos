@@ -703,7 +703,7 @@ static void iso_fill(struct estream * s, long long now)
 {
   struct stream * st = s->st;
   struct ehc * e = s->e;
-  int want = ((st->out ? OUT_AHEAD_MS : AHEAD_MS) + s->step - 1) / s->step, n;
+  int want = ((st->out ? usb_out_ahead_ms(st, OUT_AHEAD_MS) : AHEAD_MS) + s->step - 1) / s->step, n;
   if (want < 2) want = 2;
   if (want > NITD - 1) want = NITD - 1;
   if (want * s->step > 512) want = 512 / s->step;

@@ -51,7 +51,10 @@ struct mynos_usb_ring_header {
                                     as the device sent it (little-endian, 3 or 4 bytes) */
   unsigned int feedback_info;    /* its bytes (bits 0-3), and how many came (8-31) */
   unsigned int read;             /* bytes taken, mod 2^32 */
-  unsigned int pad1[7];
+  unsigned int ahead_ms;         /* an OUT stream's: milliseconds of packets usbd keeps
+                                    queued to its controller, 0 for its own (24); fewer
+                                    for low latency (soundd's duplex stream), 2 at least */
+  unsigned int pad1[6];
 };
 
 #endif

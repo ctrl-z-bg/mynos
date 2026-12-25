@@ -177,6 +177,9 @@ void usb_iso_lost(struct stream * st);
    most st->max bytes): its length, or -1 if the ring has none; one sent
    (ok) or failed */
 int usb_iso_next(struct stream * st, unsigned char * buf);
+/* an OUT stream's packets to keep queued, in milliseconds: its class
+   driver's choice (its ring header's ahead_ms), else DEFAULT */
+int usb_out_ahead_ms(struct stream * st, int dflt);
 void usb_iso_sent(struct stream * st, int ok);
 /* a wait, every controller's events served meanwhile */
 void usb_nap(long usec);
