@@ -225,6 +225,12 @@ let ruler_step rate zoom =
 (* ---- drawing helpers ---- *)
 let text ?(bold = false) ?(c = c_text) (g : Gfx.t) x y s = ignore (Gfx.text ~bold g x y s c)
 
+(* a click on a rectangle: released over it, and pressed in it too (a
+   knob dragged and let go over a button does not press the button) *)
+let clicked_in (ui : Gui.ui) x y w h =
+  let px, py = ui.press in
+  ui.clicked && Gui.hovered ui x y w h && px >= x && px < x + w && py >= y && py < y + h
+
 (* a flat button of ours: [true] when clicked *)
 let button ?(on = false) ?(on_colour = c_clip_head) (ui : Gui.ui) x y w h label =
   let hov = Gui.hovered ui x y w h in
@@ -232,7 +238,7 @@ let button ?(on = false) ?(on_colour = c_clip_head) (ui : Gui.ui) x y w h label 
   Gfx.rect ui.g x y w h c_line;
   let tw = Gfx.cells label * Gfx.char_w in
   text ~bold:on ui.g (x + (w - tw) / 2) (y + (h - Gfx.char_h) / 2) label;
-  hov && ui.clicked
+  clicked_in ui x y w h
 
 (* a horizontal slider: its value in [lo, hi], changed while dragged *)
 let slider (ui : Gui.ui) x y w ~lo ~hi ~centre v =
@@ -369,7 +375,7 @@ let open_fx_menu (ui : Gui.ui) st where =
   let found = Clap.plugins () in
   st.fx_plugins <- List.map fst found;
   Gui.open_menu ui 4 (List.map Fx.name Fx.kinds @ "-" :: List.map (fun (n, _) -> n ^ " (chain)") presets
-                      @ (if found = [] then [] else "-" :: List.map (fun (_, n) -> n ^ " (CLAP)") found));
+                      @ (if found = [] then [] else "-" :: List.map (fun (k, n) -> n ^ (if Clap.is_lv2 (fst (Clap.split k)) then " (LV2)" else " (CLAP)")) found));
   ui.clicked <- false
 
 (* a chain's inserts in a strip: as many as [rows] (past them, a row that
@@ -533,8 +539,8 @@ let draw_chain_bar ?(right = 72) ui st x0 x1 y where current =
       Gfx.rect g !cx (y + 4) bw 20 c_line;
       disc g (!cx + 9) (y + 14) 4 (if ie.bypass || off then 0x4A525C else c_solo);
       text ~bold:chosen ~c:(if ie.bypass || off then c_dim else c_text) g (!cx + 18) (y + 6) nm;
-      if ui.clicked && on_dot then edit st (fun p -> toggle_bypass p ie.eid)
-      else if ui.clicked && hov && not chosen then (st.sel_fx <- Some ie.eid; st.fx_page <- 0; st.sends_for <- None);
+      if on_dot && clicked_in ui !cx (y + 4) 16 20 then edit st (fun p -> toggle_bypass p ie.eid)
+      else if hov && clicked_in ui !cx (y + 4) bw 20 && not chosen then (st.sel_fx <- Some ie.eid; st.fx_page <- 0; st.sends_for <- None);
       cx := !cx + bw + 16;
       last := i
     end

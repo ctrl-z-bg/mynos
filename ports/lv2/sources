@@ -1,0 +1,8 @@
+# The LV2 libraries lv2host is built with (ISC licences): name, GitHub
+# repository, commit, the archive's sha256. Read by ports/lv2/build.sh.
+lv2    lv2/lv2        0bcde338db1c63bbc503b4d1f6d7b55ed43154af 38d515cf1cb95d6f7d0191b8e383cbd95975a1ccec082d4e729eece7ec6a0c3e
+zix    drobilla/zix   96163e9e071548df1bc2fb3b373c573246e9c5f7 0f68d5397be71cca5f95499dd5333b3f3d1bb4a69640f450b9d0e4d18622c58f
+serd   drobilla/serd  849b9ecd8d6c87da79f14e2630daa084002d7555 1c48b9a9a6b9d9b2797234307ca5db92e66d45fd98e3b2a246d911c184370018
+sord   drobilla/sord  5ab719fdae9b6db1204974f749dc64e62d2029af 2e2bf51c89fa69afeb3693839f5469f4c5308c57d7faf07fbba755f1c6c4d1c1
+sratom lv2/sratom     68bd465f0de009d58ae39e89eb029c728e74751f b5648649ec9046306f6077bb95d790d09118e4cfc2e63a45f019f1b367fe59a3
+lilv   lv2/lilv       2feec6a15d3300db3ac0337bafb863308a03cab6 a5f96b25bf49a1556981d440a95f4caf29f081caa7662c7f9e90823d092d20e3

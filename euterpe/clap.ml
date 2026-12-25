@@ -6,16 +6,21 @@
 
 exception Failed of string
 
-(* where claphost is: its package's, or beside Euterpe for tests *)
-let host_paths = [ "/usr/local/pkg/euterpe-clap/bin/claphost"; "/home/user/claphost" ]
-let host () = List.find_opt Sys.file_exists host_paths
+(* the hosts: claphost for a .clap, lv2host for an LV2 bundle (a folder
+   NAME.lv2; doc/decisions/daw.md, LV2 plugins); their package's, or
+   beside Euterpe for tests. Both speak the same messages *)
+let is_lv2 file = Filename.check_suffix file ".lv2"
+let host_for file =
+  let name = if is_lv2 file then "lv2host" else "claphost" in
+  List.find_opt Sys.file_exists [ "/usr/local/pkg/euterpe-clap/bin/" ^ name; "/home/user/" ^ name ]
 
-(* where plugins are: the user's, the packages' *)
+(* where plugins are: the user's, the packages' (clap/ and lv2/) *)
 let plugin_dirs () =
   let pkg = "/usr/local/pkg" in
-  let pkgs = try Array.to_list (Sys.readdir pkg) |> List.sort compare |> List.map (fun d -> Filename.concat (Filename.concat pkg d) "clap")
+  let pkgs = try Array.to_list (Sys.readdir pkg) |> List.sort compare
+                 |> List.concat_map (fun d -> [ Filename.concat (Filename.concat pkg d) "clap"; Filename.concat (Filename.concat pkg d) "lv2" ])
     with Sys_error _ -> [] in
-  "/home/user/.clap" :: "/home/user/clap" :: pkgs
+  "/home/user/.clap" :: "/home/user/clap" :: "/home/user/.lv2" :: "/home/user/lv2" :: pkgs
 
 let failures = ref []
 let failures_lock = Mutex.create ()
@@ -38,12 +43,12 @@ let counter = ref 0
 
 (* claphost started on FILE, and our channel to it *)
 let start file =
-  match host () with
-  | None -> raise (Failed "claphost is not installed (the euterpe-clap package)")
+  match host_for file with
+  | None -> raise (Failed ((if is_lv2 file then "lv2host" else "claphost") ^ " is not installed (the euterpe-clap package)"))
   | Some h ->
     incr counter;
     let name = Printf.sprintf "euterpe-clap-%d-%d" (Random.bits ()) !counter in
-    let pid = try Mynos.spawn h [| "claphost"; file; name |] with e -> raise (Failed (Printexc.to_string e)) in
+    let pid = try Mynos.spawn h [| Filename.basename h; file; name |] with e -> raise (Failed (Printexc.to_string e)) in
     let t0 = Unix.gettimeofday () in
     let rec wait () =
       match (try Mynos.lookup name with _ -> -1) with
@@ -51,7 +56,7 @@ let start file =
       | _ ->
         (match Mynos.process_info pid with
          | Some { Mynos.alive = true; _ } -> ()
-         | _ -> raise (Failed (Filename.basename file ^ ": claphost could not load it")));
+         | _ -> raise (Failed (Filename.basename file ^ ": " ^ Filename.basename h ^ " could not load it")));
         if Unix.gettimeofday () -. t0 > 10. then raise (Failed (Filename.basename file ^ ": claphost did not answer"));
         Thread.delay 0.01;
         wait () in
@@ -136,7 +141,8 @@ let process c a at n changes =
   for i = 0 to 2 * n - 1 do a.(2 * at + i) <- get_f32 r (1 + 4 * i) done
 
 (* ---- in the mix: a handle for Fx (Fx.plugin_open) ---- *)
-let split key = match String.rindex_opt key '#' with
+(* (at the first #: an LV2 plugin's URI may have its own) *)
+let split key = match String.index_opt key '#' with
   | Some j -> (String.sub key 0 j, String.sub key (j + 1) (String.length key - j - 1))
   | None -> (key, "")
 
@@ -180,7 +186,7 @@ let found_lock = Mutex.create ()
 let scan () =
   let files = List.concat_map (fun d ->
       try Array.to_list (Sys.readdir d) |> List.sort compare
-          |> List.filter (fun f -> Filename.check_suffix f ".clap") |> List.map (Filename.concat d)
+          |> List.filter (fun f -> Filename.check_suffix f ".clap" || is_lv2 f) |> List.map (Filename.concat d)
       with Sys_error _ -> []) (plugin_dirs ()) in
   List.iter (fun file ->
       match

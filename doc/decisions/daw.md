@@ -107,6 +107,22 @@ Named for the muse of music, as MyNOS's programs are for the myths
     parameters by number (in the project, its file and id: `clap:FILE#ID`),
     automated alike; each mixing (playing, a render) its own instance.
     Not yet: latency compensation, notes and instruments.
+  - **C++ plugins** (2026-12-25): built with musl's g++ (the mynos-dosbox
+    container's cross compilers), libstdc++.so.6 and libgcc_s.so.1
+    shipped beside them; their libc.so is the libc running (musl's
+    loader). Proven on x86_64 (QEMU) and the Pi 500.
+- **LV2 plugins** (the owner's, 2026-12-25: Guitarix's effects, which
+  Reaper shows from guitarix's LV2 set): `lv2host`, built as claphost
+  is and speaking its messages, so Euterpe treats both alike; lilv and
+  its libraries (serd, sord, sratom, zix; ISC) inside it to read the
+  bundles' Turtle. LV2 keeps a plugin's DSP and its UI in separate
+  libraries: the DSP alone is loaded, its control ports become knobs.
+  The features guitarix's plugins ask for are given: URID map, options,
+  bounded block length, worker (impulse responses loaded off the audio
+  path), log. Bundles from /home/user/.lv2 and the packages'
+  /usr/local/pkg/NAME/lv2. Guitarix's set built for MyNOS (its Faust-
+  generated C++, zita-convolver and zita-resampler, fftw3 under them) is
+  a native package of its own (GPL).
 - **Recording** (later): needs soundd's input and output on one clock of
   frames (a take placed where it was played against), and smaller
   periods for monitoring; USB MIDI (none yet) for instruments.
