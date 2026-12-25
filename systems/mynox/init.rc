@@ -26,6 +26,9 @@ env USER=user
 env SHELL=/bin/sh
 env TERM=linux
 driver netd
+# the screen's server (displayd: text mode until startx turns its graphical
+# session on, for X; mynos-7wqy.5)
+driver displayd
 # /etc's passwd, group, shells (where missing) and resolv.conf (DHCP's name
 # server), for Unix's programs: once, then it ends
 start mynox-etc

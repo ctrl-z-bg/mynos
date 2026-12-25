@@ -31,6 +31,9 @@ mountd: $(T)/services/mount/mountd
 	$(STRIP) -o $@ $<
 # /etc's passwd, group, shells and resolv.conf (mynos-7wqy.12)
 include $(T)/mynos.mk
+displayctl: displayctl.c $(T)/mynos-lib/lib/libmynos.a
+	$(MYNOS_CC) -Wall -O2 -I$(T)/mynos-lib/include displayctl.c -o $@ -L$(T)/mynos-lib/lib -lmynos $(MYNOS_LDFLAGS)
+
 mynox-etc: etc.c $(T)/mynos-lib/lib/libmynos.a
 	$(MYNOS_CC) -Wall -O2 -I$(T)/mynos-lib/include etc.c -o $@ -L$(T)/mynos-lib/lib -lmynos $(MYNOS_LDFLAGS)
 	$(STRIP) $@
@@ -45,7 +48,7 @@ SBIN = $(T)/init/init.byte init.rc mountd consoled netd vblkd \
 	$(T)/services/ata/ata.byte $(T)/services/fatfs/fatfs.byte $(T)/services/ext2/ext2fs.byte \
 	$(T)/services/svcfs/svcfs.byte $(T)/services/procfs/procfs.byte $(T)/services/logd/logd.byte \
 	$(T)/services/time/timed.byte $(T)/services/secrets/secretsd.byte nettools.byte \
-	telinit shutdown mynox-etc
+	telinit shutdown mynox-etc $(T)/services/display/displayd
 BIN = ocamlrun
 
 # BusyBox's names: bin/ls=busybox, usr/bin/awk=busybox ... (poweroff, halt
@@ -62,7 +65,7 @@ NETTOOLS_COMMANDS = ssh scp sshfs ssh-keygen dig sntp portscan ipc wg net
 TOOLS = $(T)/build/mynox-tools
 TOOLS_FILES = $(if $(wildcard $(TOOLS)/usr),$(shell cd $(TOOLS) && find . -type f | sed 's,^\./,,'))
 
-ramdisk.dsk: $(SBIN) $(BIN) fstab telinit shutdown nettool $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
+ramdisk.dsk: $(SBIN) $(BIN) fstab telinit shutdown nettool displayctl startx $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
 	$(T)/services/fs/memrofs/tool/createDisk \
 	  $(foreach f,$(SBIN),sbin/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \
@@ -72,7 +75,12 @@ ramdisk.dsk: $(SBIN) $(BIN) fstab telinit shutdown nettool $(BUSYBOX)/busybox $(
 	  $(if $(wildcard $(TOOLS)/usr/bin/tcc),usr/bin/cc=$(TOOLS)/usr/bin/tcc) \
 	  $(foreach a,$(APPLETS),$(a)=$(BUSYBOX)/busybox) \
 	  share/cacert.pem=$(T)/third_party/ca-certificates/cacert.pem \
+	  share/fonts/terminus16.psf=$(T)/third_party/fonts/terminus16.psf \
+	  share/fonts/terminus16-bold.psf=$(T)/third_party/fonts/terminus16-bold.psf \
+	  share/mynos-logo-2x.pgm=$(T)/gui/mynos-logo-2x.pgm \
+	  usr/bin/displayctl=displayctl \
+	  $(if $(wildcard $(TOOLS)/usr/bin/Xmynos),usr/bin/startx=startx) \
 	  etc/fstab=fstab >/dev/null
 
 clean:
-	rm -f ocamlrun consoled netd vblkd mountd nettools.byte mynox-etc ramdisk.dsk
+	rm -f ocamlrun consoled netd vblkd mountd nettools.byte mynox-etc displayctl ramdisk.dsk
