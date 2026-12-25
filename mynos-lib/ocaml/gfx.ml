@@ -89,6 +89,10 @@ let text ?(bold = false) ?(max = max_int / 2) g x y s colour =
   | Some f -> f g x y s colour bold max
   | None -> text_raw g x y s colour bold max
 
+(* labels: text measured, in a proportional face when one is installed
+   (Uifont's, by Gui.run: mynos-uqow step 2), else in the cells *)
+let label_hook : ((t -> int -> int -> string -> int -> bool -> int -> int) * (string -> bool -> int)) option ref = ref None
+
 let cells s =
   String.fold_left (fun n c -> if Char.code c land 0xC0 = 0x80 then n else n + 1) 0
     (expand_tabs s)
@@ -143,3 +147,13 @@ let draw_mask ?(opacity = 255) g x y m colour =
 type image = { image_width : int; image_height : int; bgra : string }
 
 (* (drawn by Picture.draw: a module of its own, see picture.mli) *)
+
+let label_width ?(bold = false) s =
+  match !label_hook with
+  | Some (_, w) -> w s bold
+  | None -> cells s * char_w
+
+let label ?(bold = false) ?(max_w = max_int / 2) g x y s colour =
+  match !label_hook with
+  | Some (d, _) -> d g x y s colour bold max_w
+  | None -> char_w * text ~bold ~max:(max_w / char_w) g x y s colour
