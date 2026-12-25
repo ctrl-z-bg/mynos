@@ -25,4 +25,13 @@ tools/in-container.sh $image sh -c "cd $tree/ports/clap && make clean >/dev/null
     { tail -30 $w/make.log; exit 1; }
 cp $tree/ports/clap/claphost $w/stage/usr/local/pkg/euterpe-clap/bin/claphost
 cp $tree/ports/clap/mynos-test.clap $w/mynos-test.clap
+# C++ plugins: built with musl's g++ (the mynos-dosbox container's cross
+# compilers), libstdc++ and libgcc_s shared beside them ($ORIGIN); their
+# libc.so is MyNOS's (musl's loader takes it for the libc running). The
+# test one, not packaged: mynos-test-cpp.clap and the two libraries.
+tools/in-container.sh dosbox sh -c "cd $w && $arch-linux-musl-g++ -O2 -fPIC -shared -I/mynos/ports/clap/include -Wall \
+    -Wl,-rpath,'\$ORIGIN' -Wl,--hash-style=gnu -Wl,-z,max-page-size=4096 -o mynos-test-cpp.clap /mynos/ports/clap/plugins/mynos-test-cpp.cpp &&
+  cp /opt/cross/$arch-linux-musl/lib/libstdc++.so.6 /opt/cross/$arch-linux-musl/lib/libgcc_s.so.1 . &&
+  $arch-linux-musl-strip --strip-unneeded mynos-test-cpp.clap libstdc++.so.6 libgcc_s.so.1" >> $w/make.log 2>&1 ||
+    { tail -20 $w/make.log; exit 1; }
 ls -l $w/stage/usr/local/pkg/euterpe-clap/bin/
