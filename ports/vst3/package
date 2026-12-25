@@ -1,0 +1,18 @@
+# mda's VST3 plugins' native package (tools/pkg-build-native.sh,
+# doc/decisions/binary-packages.md, mynos-lggz): ports/vst3/build.sh ARCH
+# first, for each processor. The VST3 SDK's mda-vst3 example: Paul
+# Kellett's mda plug-ins, MIT, as Steinberg ported them. Euterpe finds the
+# bundle in its vst3/ folder and runs each plugin in vst3host (in Euterpe's
+# own package).
+NAME=mda-vst3
+VERSION=3.8.1
+REVISION=1
+DESCRIPTION="mda's classic effects for Euterpe, as VST3 plugins: Ambience, Bandisto, BeatBox, Combo, De-esser, Degrade, Delay, Detune, Dither, Dub Delay, Dynamics, Image, Leslie, Limiter, Loudness, Multiband, Overdrive, RePsycho!, RezFilter, Ring Mod, Round Panner, Shepard, Splitter, Stereo Simulator, Sub-Bass, TalkBox, Thru-Zero Flanger, Tracker (its instruments, DX10, JX10, Piano and EPiano, for later)"
+CATEGORY=multimedia
+LICENSE=MIT
+ARCHS='x86_64 aarch64'
+MIN_MYNOS=2.0.1+1296              # (a5675f58: the dynamic loader)
+DEPENDS=euterpe                   # (vst3host, in Euterpe's native package, runs them)
+TREES='build/vst3-$ARCH/mda:vst3'
+DOC=ports/vst3/README.md
+SOURCE="The VST3 SDK 3.8.1 (MIT), tag v3.8.1_build_84: https://github.com/steinbergmedia/vst3sdk (commits in ports/vst3/sources), its samples/vst/mda-vst3; libstdc++ and libgcc_s from GCC 14.2 come with Euterpe; the build: ports/vst3 in MyNOS (https://github.com/ctrl-z-bg/mynos)"

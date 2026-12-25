@@ -138,6 +138,19 @@ Named for the muse of music, as MyNOS's programs are for the myths
   generated C++, zita-convolver and zita-resampler, fftw3 under them) is
   a native package of its own (GPL), their windows too (xputty, cairo on
   Xlib, built against xlibs).
+- **VST3 plugins** (the owner's, 2026-12-25, mynos-lggz): `vst3host`, a
+  third host speaking claphost's messages, on the VST3 SDK 3.8.1 (MIT
+  since 3.8): its hosting classes (PlugProvider: component and controller
+  connected, the processor's state told to the controller), parameters in
+  their plain values (normalizedParamToPlain), Euterpe's changes as each
+  parameter's queue, states saved as the component's and the controller's,
+  windows as IPlugView X11 embedded views with the run loop they ask for.
+  VST2 has no SDK any more: none. Linux VST3 downloads are glibc programs:
+  plugins are built from source with musl's g++, as C++ plugins are;
+  vst3host links MyNOS's libc and carries libstdc++/libgcc_s beside it,
+  which the plugins share. The SDK's mda set is a package (mda-vst3, MIT).
+  Not yet: windows of a real plugin (VSTGUI needs more X libraries and
+  fonts; JUCE ones too), instruments.
 - **Recording** (later): needs soundd's input and output on one clock of
   frames (a take placed where it was played against), and smaller
   periods for monitoring; USB MIDI (none yet) for instruments.

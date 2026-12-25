@@ -53,9 +53,9 @@ let c_region = [| 0x5B8C5A; 0x8C6B5B; 0x5B6F8C; 0x8C5B85; 0x7F8C5B |]
 let c_mute = 0xC9A227
 let c_solo = 0x3FA34D
 let c_auto = 0xE0A030                  (* automation: its lanes' lines *)
-let c_meter_ok = 0x3FA34D
-let c_meter_hot = 0xD9B23B
-let c_meter_clip = 0xD94B3B
+let c_meter_ok = 0x3FC14F
+let c_meter_hot = 0xE8C53A
+let c_meter_clip = 0xE5432F
 
 (* ---- sources: what the clips read ---- *)
 type source = {
@@ -82,7 +82,7 @@ type pick = { pk : pick_kind; pname : string; pcat : string; pvendor : string; p
 type picker = {
   pwhere : int option;               (* the chain: a track's, or the master's (None) *)
   mutable q : string;                (* the search *)
-  mutable f_format : string;         (* "" all, else "Built-in", "Chain", "CLAP", "LV2" *)
+  mutable f_format : string;         (* "" all, else "Built-in", "Chain", "CLAP", "LV2", "VST3" *)
   mutable f_cat : string;
   mutable f_ch : string;             (* "" any, "stereo", "mono" *)
   mutable f_vendor : string;
@@ -329,16 +329,29 @@ let draw_transport ui st =
   let at = if !amp >= 1. then Printf.sprintf "x%g" !amp else Printf.sprintf "/%g" (1. /. !amp) in
   text ~bold:true g (ax + 104) (by + 7) at
 
-(* a level meter, vertical: [v] linear, -60 to 0 dB, its colours by level *)
+(* a level meter, vertical: [v] linear, -60 to 0 dB, coloured as meters
+   are: green, yellow from -12 dB, red from -3 dB; the zones always shown,
+   dim where unlit; the highest level of the last 1.5 s held as a line
+   (each meter's own, by where it is drawn) *)
+let meter_holds : (int * int, float * float) Hashtbl.t = Hashtbl.create 32
+let dim c = let f k = ((c lsr k) land 0xFF) * 30 / 100 in (f 16 lsl 16) lor (f 8 lsl 8) lor f 0
 let vmeter (g : Gfx.t) x y h v =
-  Gfx.fill g x y 5 h c_bg;
+  let frac_of d = if d = neg_infinity then 0. else Float.max 0. (Float.min 1. ((d +. 60.) /. 60.)) in
+  let colour di = if di >= -3. then c_meter_clip else if di >= -12. then c_meter_hot else c_meter_ok in
   let d = db_of v in
-  let frac = if d = neg_infinity then 0. else Float.max 0. (Float.min 1. ((d +. 60.) /. 60.)) in
-  let n = int_of_float (frac *. float h) in
-  for i = 0 to n - 1 do
+  let n = int_of_float (frac_of d *. float h) in
+  for i = 0 to h - 1 do
     let di = -60. +. 60. *. float i /. float h in
-    Gfx.fill g x (y + h - 1 - i) 5 1 (if di > -1. then c_meter_clip else if di > -9. then c_meter_hot else c_meter_ok)
-  done
+    Gfx.fill g x (y + h - 1 - i) 5 1 (if i < n then colour di else dim (colour di))
+  done;
+  let now = Unix.gettimeofday () in
+  let held, at = Option.value (Hashtbl.find_opt meter_holds (x, y)) ~default:(neg_infinity, 0.) in
+  let held, at = if d >= held || now -. at > 1.5 then (d, now) else (held, at) in
+  Hashtbl.replace meter_holds (x, y) (held, at);
+  if held > -60. then begin
+    let i = min (h - 1) (int_of_float (frac_of held *. float h)) in
+    Gfx.fill g x (y + h - 1 - i) 5 2 (colour (-60. +. 60. *. float i /. float h))
+  end
 
 (* a fader: dB from -60 to +12 along [h] pixels (0 dB marked); dragged, or
    a double click: 0 dB. The new value *)
@@ -1897,7 +1910,7 @@ let all_picks () =
         pformat = "Chain"; pch = String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain) }) presets
   @ List.map (fun (e : Clap.entry) ->
       { pk = P_plugin e.key; pname = e.name; pcat = e.category; pvendor = e.vendor;
-        pformat = (if e.lv2 then "LV2" else "CLAP");
+        pformat = e.format;
         pch = (match e.ins, e.outs with
             | 2, 2 -> "stereo" | 1, 1 -> "mono" | 1, 2 -> "mono > stereo" | 0, _ -> "generator"
             | i, o -> Printf.sprintf "%d > %d" i o) })
@@ -1962,7 +1975,7 @@ let draw_picker ui st =
     text ~c:c_dim g (x + 14) (y + 39) "Search";
     if q <> pk.q then (pk.q <- q; pk.psel <- 0; pk.ptop <- 0);
     let changed v f = if v <> f then (pk.psel <- 0; pk.ptop <- 0) in
-    let v = chips ui (x + 14) (y + 66) "Format" [ ("Built-in", "Built-in"); ("Chain", "Chains"); ("CLAP", "CLAP"); ("LV2", "LV2") ] pk.f_format in
+    let v = chips ui (x + 14) (y + 66) "Format" [ ("Built-in", "Built-in"); ("Chain", "Chains"); ("CLAP", "CLAP"); ("LV2", "LV2"); ("VST3", "VST3") ] pk.f_format in
     changed v pk.f_format; pk.f_format <- v;
     let v = chips ui (x + 14) (y + 92) "Kind"
         (List.map (fun c -> (c, c)) [ "EQ"; "Dynamics"; "Reverb"; "Delay"; "Modulation"; "Distortion/Amp"; "Utility"; "Other" ]) pk.f_cat in
@@ -2002,7 +2015,7 @@ let draw_picker ui st =
         let cell k s c = Gfx.with_clip (x + cols.(k)) ry ((if k + 1 < Array.length cols then cols.(k + 1) else bw - 10) - cols.(k) - 8) rowh
             (fun () -> text ~c g (x + cols.(k)) (ry + 2) s) in
         cell 0 it.pname c_text; cell 1 it.pcat c_dim; cell 2 it.pvendor c_dim;
-        cell 3 it.pformat (match it.pformat with "LV2" -> 0x9FD37A | "CLAP" -> 0xC9A8F0 | "Chain" -> c_auto | _ -> c_dim);
+        cell 3 it.pformat (match it.pformat with "LV2" -> 0x9FD37A | "CLAP" -> 0xC9A8F0 | "VST3" -> 0x7FC4E8 | "Chain" -> c_auto | _ -> c_dim);
         cell 4 it.pch c_dim;
         if clicked_in ui (x + 8) ry (bw - 16) rowh then begin
           if ui.clicks >= 2 && pk.psel = i then add := Some it;
