@@ -245,6 +245,17 @@ Pi's firmware (downloaded once, at a fixed version, checked), its
 also `/home/user`. Written to a card (`dd`), it boots on the Pi; its terminal
 is the UART on GPIO 14 (TX) and 15 (RX), 115200 baud, 3.3 V.
 
+**A card set up, from a profile: the imager.** `tools/mynos-imager.sh
+PROFILE OUT` makes the same card or stick with its settings already on
+it: the machine's name, the keyboard, the Wi-Fi, ssh keys, `llm.env`,
+packages (installed at the first boot from the card itself, no network
+needed) and the services on or off. PROFILE is a text file of a few lines
+without secrets (each secret named by the host file that holds it), OUT a
+removable device (written whole, then read back and compared), an
+`.img` (without the secrets unless `--with-secrets`), or a Pi's card
+mounted (brought up to date). `-n` shows the plan only. The profile's
+words and the machines: `doc/guides/imager.md`, `tools/imager/machines`.
+
 **A card or a stick with an ext2 disk.** `EXT2=1` before
 `tools/make-sd-raspi.sh` or `tools/make-usb-pc.sh` makes two partitions
 in place of one: a small FAT one, `BOOT`, with what the machine starts
