@@ -97,9 +97,20 @@ Named for the muse of music, as MyNOS's programs are for the myths
     and loaded. A plugin that crashes takes its process down, not the
     mix: Euterpe passes the sound through that insert and says so. Euterpe
     gone, the channel breaks and claphost ends.
-  - **No plugin windows:** CLAP's GUIs are X11's, Cocoa's or Win32's;
-    Euterpe draws a plugin's parameters as knobs (the params extension),
-    as it does its own effects'.
+  - **Plugin windows** (2026-12-25, mynos-coe7): Euterpe draws a
+    plugin's parameters as knobs (the params extension), as it does its
+    own effects'; a plugin's own window, X11's (CLAP's gui extension,
+    embedded; LV2's X11UI with ui:parent), opens by the panel's Window
+    button through the X server (the xserver package's Xmynos, started on
+    :1 if no DISPLAY) and the xlibs package. It is another instance of
+    the plugin in a host of its own, without sound: its host makes a
+    top-level X window (`ports/clap/host/xwin.c`, libxcb loaded only
+    then, so the hosts run without X) and keeps the plugin's timers, fds
+    and idle going between requests. Settings go both ways once a frame
+    (requests G, E, H): what is turned in the window becomes an edit of
+    the project (one undo step per burst), so it is saved, undone and
+    automated as Euterpe's knobs are; Euterpe's knobs and automation move
+    the window's. Win32's and Cocoa's windows: none.
   - **Where plugins are:** /home/user/.euterpe/clap and the packages'
     /usr/local/pkg/NAME/clap (a plugin collection is a native package of
     its own, its own license); found when Euterpe starts, in a thread.
@@ -118,13 +129,28 @@ Named for the muse of music, as MyNOS's programs are for the myths
   is and speaking its messages, so Euterpe treats both alike; lilv and
   its libraries (serd, sord, sratom, zix; ISC) inside it to read the
   bundles' Turtle. LV2 keeps a plugin's DSP and its UI in separate
-  libraries: the DSP alone is loaded, its control ports become knobs.
+  libraries: the DSP alone is loaded for the sound, its control ports
+  become knobs; the UI library only for its window (above).
   The features guitarix's plugins ask for are given: URID map, options,
   bounded block length, worker (impulse responses loaded off the audio
   path), log. Bundles from /home/user/.euterpe/lv2 and the packages'
   /usr/local/pkg/NAME/lv2. Guitarix's set built for MyNOS (its Faust-
   generated C++, zita-convolver and zita-resampler, fftw3 under them) is
-  a native package of its own (GPL).
+  a native package of its own (GPL), their windows too (xputty, cairo on
+  Xlib, built against xlibs).
+- **VST3 plugins** (the owner's, 2026-12-25, mynos-lggz): `vst3host`, a
+  third host speaking claphost's messages, on the VST3 SDK 3.8.1 (MIT
+  since 3.8): its hosting classes (PlugProvider: component and controller
+  connected, the processor's state told to the controller), parameters in
+  their plain values (normalizedParamToPlain), Euterpe's changes as each
+  parameter's queue, states saved as the component's and the controller's,
+  windows as IPlugView X11 embedded views with the run loop they ask for.
+  VST2 has no SDK any more: none. Linux VST3 downloads are glibc programs:
+  plugins are built from source with musl's g++, as C++ plugins are;
+  vst3host links MyNOS's libc and carries libstdc++/libgcc_s beside it,
+  which the plugins share. The SDK's mda set is a package (mda-vst3, MIT).
+  Not yet: windows of a real plugin (VSTGUI needs more X libraries and
+  fonts; JUCE ones too), instruments.
 - **Recording** (later): needs soundd's input and output on one clock of
   frames (a take placed where it was played against), and smaller
   periods for monitoring; USB MIDI (none yet) for instruments.

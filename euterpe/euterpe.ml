@@ -17,8 +17,14 @@
    selection.
    Clips: dragged by their header (in time, to another track), trimmed by
    their edges, faded by the handles at their header's ends; a header
-   clicked chooses the clip: N normalizes it (-1 dBFS), . and , its gain,
-   Delete removes it. R renders the selection (or all).
+   clicked chooses the clip (Shift or Ctrl: several; Ctrl and a drag over
+   the lanes: those within): N normalizes them (-1 dBFS), . and , their
+   gain, Left and Right nudge them 10 ms, Delete removes them; dragged, the
+   chosen move together. Snap (G): moves, trims, selections and the
+   playhead snap to clips' edges, markers, regions and the playhead (Ctrl
+   held while dragging: not). Ripple: cut, delete and paste move what
+   follows (off: a gap, an overwrite); All tracks: on every track, with
+   markers, regions and automation. R renders the selection (or all).
    Regions: a click chooses one, a double click renames it, the right
    button its menu (rename, play, export it, delete). M adds a marker;
    PgUp and PgDn go to the mark before and after.
@@ -53,9 +59,9 @@ let c_region = [| 0x5B8C5A; 0x8C6B5B; 0x5B6F8C; 0x8C5B85; 0x7F8C5B |]
 let c_mute = 0xC9A227
 let c_solo = 0x3FA34D
 let c_auto = 0xE0A030                  (* automation: its lanes' lines *)
-let c_meter_ok = 0x3FA34D
-let c_meter_hot = 0xD9B23B
-let c_meter_clip = 0xD94B3B
+let c_meter_ok = 0x3FC14F
+let c_meter_hot = 0xE8C53A
+let c_meter_clip = 0xE5432F
 
 (* ---- sources: what the clips read ---- *)
 type source = {
@@ -71,6 +77,8 @@ type source = {
 (* ---- a mouse drag on the tracks: what it does, decided where it began ---- *)
 type drag =
   | Select                           (* a range across tracks *)
+  | Box                              (* Ctrl and a drag: the clips within, chosen *)
+  | Nothing                          (* a clip let go from the chosen (Shift or Ctrl and a click) *)
   | Move of int                      (* a clip, by its header: in time, and to another track *)
   | Trim_left of int | Trim_right of int     (* its edges *)
   | Fade_in of int | Fade_out of int         (* the handles at its header's ends *)
@@ -82,7 +90,7 @@ type pick = { pk : pick_kind; pname : string; pcat : string; pvendor : string; p
 type picker = {
   pwhere : int option;               (* the chain: a track's, or the master's (None) *)
   mutable q : string;                (* the search *)
-  mutable f_format : string;         (* "" all, else "Built-in", "Chain", "CLAP", "LV2" *)
+  mutable f_format : string;         (* "" all, else "Built-in", "Chain", "CLAP", "LV2", "VST3" *)
   mutable f_cat : string;
   mutable f_ch : string;             (* "" any, "stereo", "mono" *)
   mutable f_vendor : string;
@@ -139,7 +147,11 @@ type st = {
   mutable splash : (Gfx.image * float) option;             (* shown until then, or a click or a key *)
   mutable drag : (drag * int * int) option;                (* the drag going on, where it began *)
   mutable presses : int;                                   (* the button's presses seen *)
-  mutable sel_clip : int option;                           (* the clip chosen (its header clicked) *)
+  mutable sel_clips : int list;                            (* the clips chosen (a header clicked; Shift/Ctrl: several) *)
+  mutable snap : bool;                                     (* moves, trims, selections snap to edges and marks *)
+  mutable snap_line : int option;                          (* where the drag going on snapped *)
+  mutable ripple : bool;                                   (* cut, delete, paste move what follows *)
+  mutable ripple_all : bool;                               (* ... on every track *)
   mutable renaming : (int * string) option;                (* a region being renamed: its text *)
   mutable region_menu : int option;                        (* the region whose menu is open *)
   mutable sel_fx : int option;                             (* the effect whose settings are shown *)
@@ -170,6 +182,7 @@ type st = {
   mutable fx_page : int;             (* an effect's knobs: the page shown *)
   mutable ir_for : int option;       (* the convolution a response file is being chosen for *)
   mutable ir_pick : ir_picker option; (* the responses' picker, open: for a convolution *)
+  mutable win_quiet : float;         (* when a plugin's window last changed a setting *)
   mutable press_proj : project;      (* the project when the mouse's button went down *)
   mutable press_seen : int;
   mutable was_down : bool;
@@ -322,22 +335,41 @@ let draw_transport ui st =
   if button ui (zx + 34) by 30 bh "+" then zoom_by st 0.5 st.playhead;
   if button ui (zx + 68) by 52 bh "Fit" then zoom_to st w 0 (max 1 (length p));
   let ax = zx - 196 in
+  (* snapping, ripple, ripple across all tracks *)
+  let ex = ax - 236 in
+  if button ~on:st.snap ui ex by 52 bh "Snap" then st.snap <- not st.snap;
+  if button ~on:st.ripple ui (ex + 56) by 64 bh "Ripple" then st.ripple <- not st.ripple;
+  if button ~on:(st.ripple && st.ripple_all) ui (ex + 124) by 96 bh "All tracks" then
+    (st.ripple_all <- not st.ripple_all; if st.ripple_all then st.ripple <- true);
   text ~c:c_dim g ax (by + 7) "Amp";
   if button ui (ax + 34) by 30 bh "-" then amp_by 0.5;
   if button ui (ax + 68) by 30 bh "+" then amp_by 2.;
   let at = if !amp >= 1. then Printf.sprintf "x%g" !amp else Printf.sprintf "/%g" (1. /. !amp) in
   text ~bold:true g (ax + 104) (by + 7) at
 
-(* a level meter, vertical: [v] linear, -60 to 0 dB, its colours by level *)
+(* a level meter, vertical: [v] linear, -60 to 0 dB, coloured as meters
+   are: green, yellow from -12 dB, red from -3 dB; the zones always shown,
+   dim where unlit; the highest level of the last 1.5 s held as a line
+   (each meter's own, by where it is drawn) *)
+let meter_holds : (int * int, float * float) Hashtbl.t = Hashtbl.create 32
+let dim c = let f k = ((c lsr k) land 0xFF) * 30 / 100 in (f 16 lsl 16) lor (f 8 lsl 8) lor f 0
 let vmeter (g : Gfx.t) x y h v =
-  Gfx.fill g x y 5 h c_bg;
+  let frac_of d = if d = neg_infinity then 0. else Float.max 0. (Float.min 1. ((d +. 60.) /. 60.)) in
+  let colour di = if di >= -3. then c_meter_clip else if di >= -12. then c_meter_hot else c_meter_ok in
   let d = db_of v in
-  let frac = if d = neg_infinity then 0. else Float.max 0. (Float.min 1. ((d +. 60.) /. 60.)) in
-  let n = int_of_float (frac *. float h) in
-  for i = 0 to n - 1 do
+  let n = int_of_float (frac_of d *. float h) in
+  for i = 0 to h - 1 do
     let di = -60. +. 60. *. float i /. float h in
-    Gfx.fill g x (y + h - 1 - i) 5 1 (if di > -1. then c_meter_clip else if di > -9. then c_meter_hot else c_meter_ok)
-  done
+    Gfx.fill g x (y + h - 1 - i) 5 1 (if i < n then colour di else dim (colour di))
+  done;
+  let now = Unix.gettimeofday () in
+  let held, at = Option.value (Hashtbl.find_opt meter_holds (x, y)) ~default:(neg_infinity, 0.) in
+  let held, at = if d >= held || now -. at > 1.5 then (d, now) else (held, at) in
+  Hashtbl.replace meter_holds (x, y) (held, at);
+  if held > -60. then begin
+    let i = min (h - 1) (int_of_float (frac_of held *. float h)) in
+    Gfx.fill g x (y + h - 1 - i) 5 2 (colour (-60. +. 60. *. float i /. float h))
+  end
 
 (* a fader: dB from -60 to +12 along [h] pixels (0 dB marked); dragged, or
    a double click: 0 dB. The new value *)
@@ -780,8 +812,23 @@ let draw_fx_panel ui st x0 x1 =
         | Fx.Eq -> 304
         | Fx.Convolution "" -> 424
         | Fx.Convolution _ -> 566
+        | Fx.Plugin _ -> if List.length (Fx.params e.kind) > 8 then 470 else 330
         | _ -> if List.length (Fx.params e.kind) > 8 then 384 else 240 in
       draw_chain_bar ~right ui st x0 x1 y where (Some eid);
+      (* a plugin's own window (through X: claphost and lv2host, mynos-coe7) *)
+      (match e.kind with
+       | Fx.Plugin key ->
+         let on = Clap.window_is_open eid in
+         if button ~on ui (x1 - 326) (y + 4) 84 20 (if on then "Window x" else "Window") then begin
+           if on then (Clap.window_close eid; st.status <- Fx.name e.kind ^ ": its window closed")
+           else begin
+             st.status <- Fx.name e.kind ^ ": opening its window...";
+             match Clap.window_open eid key e.values with
+             | Ok () -> st.status <- Fx.name e.kind ^ ": its window open"
+             | Error why -> st.status <- Fx.name e.kind ^ ": " ^ why
+           end
+         end
+       | _ -> ());
       if button ~on:e.bypass ~on_colour:c_mute ui (x1 - 236) (y + 4) 80 20 "Bypass" then edit st (fun p -> toggle_bypass p eid);
       if button ui (x1 - 150) (y + 4) 80 20 "Remove" then (edit st (fun p -> remove_effect p eid); st.sel_fx <- None);
       if button ui (x1 - 64) (y + 4) 56 20 "Close" then st.sel_fx <- None;
@@ -1037,7 +1084,7 @@ let draw_fx_panel ui st x0 x1 =
               let name = q.Fx.pname in
               let name = if Gfx.cells name * Gfx.char_w > cw - 4 then String.sub name 0 (max 1 ((cw - 4) / Gfx.char_w)) else name in
               centred g cx top ~c:c_dim name;
-              let v = e.values.(i) in
+              let v = if i < Array.length e.values then e.values.(i) else q.Fx.def in
               let ky = top + 50 in
               let v' = knob ui cx ky 24 q v in
               let v' = if q.Fx.stepped then Float.round v' else v' in
@@ -1312,7 +1359,7 @@ let source_len st c = match Hashtbl.find_opt st.sources c.source with Some s -> 
 
 (* what a press at (px, py) begins: a clip's header moves it (its ends:
    the fades' handles), its edges trim it, else a selection *)
-let drag_at st p px py =
+let drag_at st (ui : Gui.ui) p px py =
   match track_at p py with
   | None -> Select
   | Some (i, tr) when shown_lane st tr.tid <> None ->
@@ -1331,28 +1378,79 @@ let drag_at st p px py =
     | Some c ->
       let x0 = x_of st c.at and x1 = x_of st (clip_end c) in
       if py < top + 14 then begin
-        st.sel_clip <- Some c.cid;
-        if px < x0 + 10 + int_of_float (float c.fade_in /. st.zoom) && x1 - x0 > 40 then Fade_in c.cid
-        else if px >= x1 - 10 - int_of_float (float c.fade_out /. st.zoom) && x1 - x0 > 40 then Fade_out c.cid
-        else Move c.cid
+        let several = let sh, ct = Gui.modifiers ui in sh || ct in
+        if px < x0 + 10 + int_of_float (float c.fade_in /. st.zoom) && x1 - x0 > 40 && not several then (st.sel_clips <- [ c.cid ]; Fade_in c.cid)
+        else if px >= x1 - 10 - int_of_float (float c.fade_out /. st.zoom) && x1 - x0 > 40 && not several then (st.sel_clips <- [ c.cid ]; Fade_out c.cid)
+        else if several then begin
+          if List.mem c.cid st.sel_clips then (st.sel_clips <- List.filter (( <> ) c.cid) st.sel_clips; Nothing)
+          else (st.sel_clips <- st.sel_clips @ [ c.cid ]; Move c.cid)
+        end
+        else begin
+          if not (List.mem c.cid st.sel_clips) then st.sel_clips <- [ c.cid ];
+          Move c.cid
+        end
       end
-      else if abs (px - x0) <= 5 then Trim_left c.cid
-      else if abs (px - x1) <= 5 then Trim_right c.cid
+      else if abs (px - x0) <= 5 then (st.sel_clips <- [ c.cid ]; Trim_left c.cid)
+      else if abs (px - x1) <= 5 then (st.sel_clips <- [ c.cid ]; Trim_right c.cid)
       else Select
+
+(* ---- snapping: to clips' edges (but those moved), markers, regions'
+   edges, the playhead, the start; within 8 pixels; Ctrl held: none ---- *)
+let snap_targets st p ~exclude =
+  let l = ref [ 0; st.playhead ] in
+  List.iter (fun t -> List.iter (fun c -> if not (List.mem c.cid exclude) then l := c.at :: clip_end c :: !l) t.clips) p.tracks;
+  List.iter (fun m -> l := m.mat :: !l) p.markers;
+  List.iter (fun r -> l := r.rstart :: r.rend :: !l) p.regions;
+  !l
+
+let snapping st (ui : Gui.ui) = st.snap && not (snd (Gui.modifiers ui))
+
+(* the correction bringing one of [edges] onto a target, if one is near *)
+let snap_by st targets edges =
+  let reach = int_of_float (8. *. st.zoom) in
+  List.fold_left (fun best e ->
+      List.fold_left (fun best t ->
+          let d = t - e in
+          match best with
+          | Some (bd, _) when abs bd <= abs d -> best
+          | _ -> if abs d <= reach then Some (d, t) else best) best targets) None edges
+
+let snap_frame st ui p f =
+  st.snap_line <- None;
+  if not (snapping st ui) then f
+  else match snap_by st (snap_targets st p ~exclude:[]) [ f ] with
+    | Some (d, t) -> st.snap_line <- Some t; f + d
+    | None -> f
 
 (* the project as the drag going on would leave it *)
 let dragged st (ui : Gui.ui) p =
+  st.snap_line <- None;
   match st.drag with
-  | None | Some (Select, _, _) -> p
-  | Some (d, px, _) ->
+  | None | Some ((Select | Box | Nothing), _, _) -> p
+  | Some (d, px, py) ->
     let df = int_of_float (float (ui.mx - px) *. st.zoom) in
+    let snapped exclude edges df =
+      if not (snapping st ui) then df
+      else match snap_by st (snap_targets st p ~exclude) (List.map (fun e -> e + df) edges) with
+        | Some (d, t) -> st.snap_line <- Some t; df + d
+        | None -> df in
     match d with
-    | Select -> p
+    | Select | Box | Nothing -> p
     | Move cid ->
-      let to_tid = match track_at p ui.my with Some (_, t) -> Some t.tid | None -> None in
-      move p cid ?to_tid df
-    | Trim_left cid -> (match find_clip p cid with Some (_, c) -> trim p cid ~source_len:(source_len st c) ~start_by:df ~end_by:0 | None -> p)
-    | Trim_right cid -> (match find_clip p cid with Some (_, c) -> trim p cid ~source_len:(source_len st c) ~start_by:0 ~end_by:df | None -> p)
+      let cids = if List.mem cid st.sel_clips then st.sel_clips else [ cid ] in
+      let edges = List.concat_map (fun id -> match find_clip p id with Some (_, c) -> [ c.at; clip_end c ] | None -> []) cids in
+      let df = snapped cids edges df in
+      let dtrack = match track_at p ui.my, track_at p py with Some (i, _), Some (j, _) -> i - j | _ -> 0 in
+      if List.length cids = 1 then
+        let to_tid = match track_at p ui.my with Some (_, t) -> Some t.tid | None -> None in
+        move p cid ?to_tid df
+      else move_many p cids ~dtrack df
+    | Trim_left cid -> (match find_clip p cid with
+        | Some (_, c) -> let df = snapped [ cid ] [ c.at ] df in trim p cid ~source_len:(source_len st c) ~start_by:df ~end_by:0
+        | None -> p)
+    | Trim_right cid -> (match find_clip p cid with
+        | Some (_, c) -> let df = snapped [ cid ] [ clip_end c ] df in trim p cid ~source_len:(source_len st c) ~start_by:0 ~end_by:df
+        | None -> p)
     | Fade_in cid -> (match find_clip p cid with Some (_, c) -> set_fades p cid ~fade_in:(c.fade_in + df) ~fade_out:c.fade_out | None -> p)
     | Fade_out cid -> (match find_clip p cid with Some (_, c) -> set_fades p cid ~fade_in:c.fade_in ~fade_out:(c.fade_out - df) | None -> p)
     | Point (tid, target, f0, fresh) ->
@@ -1374,18 +1472,21 @@ let draw_tracks ui st =
   if ui.presses <> st.presses then begin
     st.presses <- ui.presses;
     if px >= header_w && py >= y0 && py < bottom && not (Gui.menu_bar_open 1) then begin
-      st.sel_clip <- None;
-      st.drag <- Some (drag_at st p px py, px, py)
+      let d = drag_at st ui p px py in
+      (* (on no clip: Ctrl and a drag chooses clips; else the chosen are let go) *)
+      let d = if d = Select && snd (Gui.modifiers ui) then Box else d in
+      if d = Select then st.sel_clips <- [];
+      st.drag <- Some (d, px, py)
     end else st.drag <- None
   end;
   let vp = dragged st ui p in
   (* what the drag does, said while it goes on *)
   (match st.drag with
-   | Some (d, px, _) when d <> Select && ui.buttons land 1 <> 0 ->
+   | Some (d, px, _) when d <> Select && d <> Box && d <> Nothing && ui.buttons land 1 <> 0 ->
      let secs = float (int_of_float (float (ui.mx - px) *. st.zoom)) /. float p.rate in
      let clip_of cid = Option.map snd (find_clip vp cid) in
      st.status <- (match d with
-         | Move _ -> Printf.sprintf "Moving %+.3f s" secs
+         | Move _ -> Printf.sprintf "Moving %+.3f s%s" secs (if List.length st.sel_clips > 1 then Printf.sprintf " (%d clips)" (List.length st.sel_clips) else "")
          | Trim_left _ | Trim_right _ -> Printf.sprintf "Trimming %+.3f s" secs
          | Fade_in cid -> (match clip_of cid with Some c -> Printf.sprintf "Fade in %.2f s" (float c.fade_in /. float p.rate) | None -> "")
          | Fade_out cid -> (match clip_of cid with Some c -> Printf.sprintf "Fade out %.2f s" (float c.fade_out /. float p.rate) | None -> "")
@@ -1396,7 +1497,7 @@ let draw_tracks ui st =
               let v = match lane_of tr target with Some a -> value_at a.points f | None -> 0. in
               Printf.sprintf "%s %s at %s" (target_name tr target) (target_text tr target v) (time_text p.rate f)
             | None -> "")
-         | Select -> "")
+         | Select | Box | Nothing -> "")
    | _ -> ());
   let hist = ref st.hist in
   List.iteri (fun i tr ->
@@ -1437,13 +1538,13 @@ let draw_tracks ui st =
                 let x0 = max header_w (x_of st c.at) and x1 = min w (x_of st (clip_end c)) in
                 if x1 > x0 then begin
                   let top = y + 3 and h = !track_h_r - 7 in
-                  let chosen = st.sel_clip = Some c.cid in
+                  let chosen = List.mem c.cid st.sel_clips in
                   Gfx.fill g x0 top (x1 - x0) h c_clip;
                   Gfx.fill g x0 top (x1 - x0) 14 (if chosen then c_play else c_clip_head);
                   (match Hashtbl.find_opt st.sources c.source with
                    | Some src ->
                      let label = if Float.abs (c.gain -. 1.) > 0.001 then Printf.sprintf "%s  %+.1f dB" src.sname (db_of c.gain) else src.sname in
-                     text g (x0 + 12) (top - 1) label;
+                     Gfx.with_clip x0 top (max 0 (x1 - x0 - 10)) 14 (fun () -> text g (x0 + 12) (top - 1) label);
                      let selected x = match st.sel with
                        | Some (a, b) -> List.mem tr.tid st.sel_tracks && frame_at st x >= a && frame_at st x < b
                        | None -> false in
@@ -1508,8 +1609,19 @@ let draw_tracks ui st =
   (* the drag: a selection follows it; the others end in an edit (undone at once) *)
   let n = List.length p.tracks in
   (match st.drag with
+   | Some (Box, px, py) when ui.buttons land 1 <> 0 ->
+     let x0 = min px ui.mx and x1 = max px ui.mx and yt = min py ui.my and yb = max py ui.my in
+     Gfx.rect g x0 yt (max 1 (x1 - x0)) (max 1 (yb - yt)) c_play
+   | Some (Box, px, py) when ui.buttons land 1 = 0 ->
+     let a = frame_at st (min px ui.mx) and b = frame_at st (max px ui.mx) in
+     let t0 = max 0 (min (n - 1) ((min py ui.my - y0) / !track_h_r)) and t1 = max 0 (min (n - 1) ((max py ui.my - y0) / !track_h_r)) in
+     st.sel_clips <- List.concat (List.filteri (fun i _ -> i >= t0 && i <= t1) p.tracks
+                                  |> List.map (fun t -> List.filter_map (fun c -> if c.at < b && clip_end c > a then Some c.cid else None) t.clips));
+     st.status <- Printf.sprintf "%d clip%s chosen" (List.length st.sel_clips) (if List.length st.sel_clips = 1 then "" else "s");
+     st.drag <- None
    | Some (Select, px, py) when ui.buttons land 1 <> 0 && abs (ui.mx - px) > 1 ->
-     let a = max 0 (frame_at st px) and b = max 0 (frame_at st ui.mx) in
+     let a = snap_frame st ui p (max 0 (frame_at st px)) in
+     let b = snap_frame st ui p (max 0 (frame_at st ui.mx)) in
      let t0 = max 0 (min (n - 1) ((py - y0) / !track_h_r)) and t1 = max 0 (min (n - 1) ((ui.my - y0) / !track_h_r)) in
      let lo = min t0 t1 and hi = max t0 t1 in
      st.sel <- Some (min a b, max a b);
@@ -1517,7 +1629,7 @@ let draw_tracks ui st =
      st.playhead <- min a b
    | Some (Select, px, _) when ui.buttons land 1 = 0 ->
      if abs (ui.mx - px) <= 1 then begin            (* a click: the playhead there, no selection *)
-       st.sel <- None; st.playhead <- max 0 (frame_at st px)
+       st.sel <- None; st.playhead <- snap_frame st ui p (max 0 (frame_at st px)); st.snap_line <- None
      end;
      st.drag <- None
    | Some (d, px, py) when ui.buttons land 1 = 0 ->
@@ -1525,7 +1637,14 @@ let draw_tracks ui st =
      if fresh || abs (ui.mx - px) > 1 || abs (ui.my - py) > 1 then st.hist <- apply st.hist (dragged st ui p);
      st.drag <- None
    | _ -> ());
+  (match st.drag with Some ((Nothing), _, _) when ui.buttons land 1 = 0 -> st.drag <- None | _ -> ());
   (match st.sel with Some (a, b) when b - a < 2 -> st.sel <- None | _ -> ());
+  (* where the drag snapped: a line *)
+  (match st.snap_line with
+   | Some f when st.drag <> None ->
+     let x = x_of st f in
+     if x >= header_w && x < w then Gfx.fill g x (timeline_y ()) 1 (bottom - timeline_y ()) 0xFFD54A
+   | _ -> ());
   (* the playhead *)
   let x = x_of st st.playhead in
   if x >= header_w && x < w then Gfx.fill g x (timeline_y ()) 1 (bottom - timeline_y ()) c_play;
@@ -1647,12 +1766,12 @@ let cut st ~copy_only =
   match sel_or_all st with
   | tids, Some (a, b) ->
     st.clipboard <- Some (copy (project st) tids a b);
-    if not copy_only then (edit st (fun p -> delete ~ripple:true p tids a b); st.sel <- None; st.playhead <- a)
+    if not copy_only then (edit st (fun p -> delete ~ripple:st.ripple ~all:(st.ripple && st.ripple_all) p tids a b); st.sel <- None; st.playhead <- a)
   | _ -> st.status <- "Select a range first: drag across a track"
 
 let delete_sel st =
   match sel_or_all st with
-  | tids, Some (a, b) -> edit st (fun p -> delete ~ripple:true p tids a b); st.sel <- None; st.playhead <- a
+  | tids, Some (a, b) -> edit st (fun p -> delete ~ripple:st.ripple ~all:(st.ripple && st.ripple_all) p tids a b); st.sel <- None; st.playhead <- a
   | _ -> ()
 
 let paste_at st =
@@ -1660,28 +1779,36 @@ let paste_at st =
   | None -> st.status <- "Nothing copied"
   | Some cb ->
     let tids, _ = sel_or_all st in
-    edit st (fun p -> paste ~ripple:true p tids st.playhead cb)
+    edit st (fun p -> paste ~ripple:st.ripple ~all:(st.ripple && st.ripple_all) p tids st.playhead cb)
 
 (* the chosen clip: normalized (its peak to -1 dBFS, a gain: the file
    unchanged), its gain changed, removed *)
-let with_clip st f =
-  match st.sel_clip with
-  | None -> st.status <- "Choose a clip first: click its header"
-  | Some cid -> (match find_clip (project st) cid with Some (_, c) -> f c | None -> st.sel_clip <- None)
+let with_clips st f =
+  match List.filter_map (fun cid -> Option.map snd (find_clip (project st) cid)) st.sel_clips with
+  | [] -> st.sel_clips <- []; st.status <- "Choose a clip first: click its header (Shift or Ctrl: several)"
+  | cs -> f cs
 
 let normalize_clip st =
-  with_clip st (fun c ->
-      match Hashtbl.find_opt st.sources c.source with
-      | None -> ()
-      | Some src ->
-        let peak = Peaks.peak src.peaks c.src_start (c.src_start + c.len) in
-        let target = 10. ** (-1. /. 20.) in
-        edit st (fun p -> normalize p c.cid ~peak ~target);
-        st.status <- Printf.sprintf "Normalized: its peak %.1f dBFS, %+.1f dB" (db_of peak) (db_of (target /. peak)))
+  with_clips st (fun cs ->
+      let target = 10. ** (-1. /. 20.) in
+      edit st (fun p -> List.fold_left (fun p c ->
+          match Hashtbl.find_opt st.sources c.source with
+          | Some src -> normalize p c.cid ~peak:(Peaks.peak src.peaks c.src_start (c.src_start + c.len)) ~target
+          | None -> p) p cs);
+      st.status <- Printf.sprintf "Normalized: %d clip%s, peaks to -1 dBFS" (List.length cs) (if List.length cs = 1 then "" else "s"))
 
-let clip_gain st db = with_clip st (fun c -> edit st (fun p -> set_gain p c.cid (c.gain *. gain_of_db db)))
+let clip_gain st db = with_clips st (fun cs -> edit st (fun p -> List.fold_left (fun p c -> set_gain p c.cid (c.gain *. gain_of_db db)) p cs))
 
-let remove_chosen st = with_clip st (fun c -> edit st (fun p -> remove_clip p c.cid); st.sel_clip <- None)
+let remove_chosen st = with_clips st (fun cs -> edit st (fun p -> List.fold_left (fun p c -> remove_clip p c.cid) p cs); st.sel_clips <- [])
+
+(* the first chosen clip alone *)
+let with_clip st f = with_clips st (fun cs -> f (List.hd cs))
+
+(* the chosen clips nudged by 10 ms *)
+let nudge st dir =
+  with_clips st (fun cs ->
+      let dt = dir * (project st).rate / 100 in
+      edit st (fun p -> move_many p (List.map (fun c -> c.cid) cs) dt))
 
 let split_here st =
   let tids, _ = sel_or_all st in
@@ -1881,7 +2008,7 @@ let all_picks () =
         pformat = "Chain"; pch = String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain) }) presets
   @ List.map (fun (e : Clap.entry) ->
       { pk = P_plugin e.key; pname = e.name; pcat = e.category; pvendor = e.vendor;
-        pformat = (if e.lv2 then "LV2" else "CLAP");
+        pformat = e.format;
         pch = (match e.ins, e.outs with
             | 2, 2 -> "stereo" | 1, 1 -> "mono" | 1, 2 -> "mono > stereo" | 0, _ -> "generator"
             | i, o -> Printf.sprintf "%d > %d" i o) })
@@ -1946,7 +2073,7 @@ let draw_picker ui st =
     text ~c:c_dim g (x + 14) (y + 39) "Search";
     if q <> pk.q then (pk.q <- q; pk.psel <- 0; pk.ptop <- 0);
     let changed v f = if v <> f then (pk.psel <- 0; pk.ptop <- 0) in
-    let v = chips ui (x + 14) (y + 66) "Format" [ ("Built-in", "Built-in"); ("Chain", "Chains"); ("CLAP", "CLAP"); ("LV2", "LV2") ] pk.f_format in
+    let v = chips ui (x + 14) (y + 66) "Format" [ ("Built-in", "Built-in"); ("Chain", "Chains"); ("CLAP", "CLAP"); ("LV2", "LV2"); ("VST3", "VST3") ] pk.f_format in
     changed v pk.f_format; pk.f_format <- v;
     let v = chips ui (x + 14) (y + 92) "Kind"
         (List.map (fun c -> (c, c)) [ "EQ"; "Dynamics"; "Reverb"; "Delay"; "Modulation"; "Distortion/Amp"; "Utility"; "Other" ]) pk.f_cat in
@@ -1986,7 +2113,7 @@ let draw_picker ui st =
         let cell k s c = Gfx.with_clip (x + cols.(k)) ry ((if k + 1 < Array.length cols then cols.(k + 1) else bw - 10) - cols.(k) - 8) rowh
             (fun () -> text ~c g (x + cols.(k)) (ry + 2) s) in
         cell 0 it.pname c_text; cell 1 it.pcat c_dim; cell 2 it.pvendor c_dim;
-        cell 3 it.pformat (match it.pformat with "LV2" -> 0x9FD37A | "CLAP" -> 0xC9A8F0 | "Chain" -> c_auto | _ -> c_dim);
+        cell 3 it.pformat (match it.pformat with "LV2" -> 0x9FD37A | "CLAP" -> 0xC9A8F0 | "VST3" -> 0x7FC4E8 | "Chain" -> c_auto | _ -> c_dim);
         cell 4 it.pch c_dim;
         if clicked_in ui (x + 8) ry (bw - 16) rowh then begin
           if ui.clicks >= 2 && pk.psel = i then add := Some it;
@@ -2189,7 +2316,7 @@ let open_project st path =
     stop_play st;
     Mutex.protect st.lock (fun () -> Hashtbl.reset st.sources);
     st.hist <- start p; st.saved <- p; st.autosaved <- p; st.master <- master; st.path <- Some path;
-    st.sel <- None; st.sel_tracks <- []; st.sel_clip <- None; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0;
+    st.sel <- None; st.sel_tracks <- []; st.sel_clips <- []; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0;
     st.reopen_left <- List.length srcs;
     st.status <- Printf.sprintf "Opening %s: %d sources" (Filename.basename path) (List.length srcs);
     List.iter (fun (id, spath) ->
@@ -2270,13 +2397,13 @@ let () =
              clipboard = None; lock = Mutex.create (); imported = []; importing = []; job = None;
              strip_levels = Hashtbl.create 16;
              splash = Option.map (fun i -> (i, Unix.gettimeofday () +. 3.5)) (load_splash ());
-             drag = None; presses = 0; sel_clip = None; renaming = None; region_menu = None;
+             drag = None; presses = 0; sel_clips = []; snap = true; snap_line = None; ripple = true; ripple_all = false; renaming = None; region_menu = None;
              sel_fx = None; fx_menu_for = None; sends_for = None; path = None; saved = p; save_as = None;
              autosaved = p; autosave_at = Unix.gettimeofday () +. 120.; reopening = []; reopen_left = 0;
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8;
-             fx_plugins = []; picker = None; fx_page = 0; ir_for = None; ir_pick = None; press_proj = p; press_seen = 0; was_down = false;
+             fx_plugins = []; picker = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
@@ -2298,6 +2425,19 @@ let () =
         ui.mx <- -10000; ui.my <- -10000; ui.press <- (-1, -1); ui.clicked <- false; ui.wheel <- 0
       end;
       List.iter (fun f -> st.status <- f) (Clap.take_failures ());
+      (let p = project st in let p' = fit_plugins p in if p' != p then st.hist <- { st.hist with now = p' });
+      (* the plugins' windows: what was turned there, into the project (an
+         undo step for the first change after a quiet second) *)
+      if Hashtbl.length Clap.windows > 0 then begin
+        let values eid = match find_effect (project st) eid with Some (_, e) -> Some e.values | None -> None in
+        let changes, closed = Clap.windows_sync values in
+        if changes <> [] then begin
+          if Unix.gettimeofday () -. st.win_quiet > 1. then st.hist <- apply st.hist { (project st) with next = (project st).next };
+          st.win_quiet <- Unix.gettimeofday ();
+          st.hist <- { st.hist with now = List.fold_left (fun p (eid, i, v) -> set_param p eid i v) st.hist.now changes }
+        end;
+        if closed <> [] then st.status <- "A plugin's window closed"
+      end;
       Gfx.fill ui.g 0 0 (Gui.width ui) (Gui.height ui) c_bg;
       (match st.splash with
        | Some (_, until) when Unix.gettimeofday () > until || ui.clicked || ui.keys <> [] -> st.splash <- None
@@ -2332,7 +2472,10 @@ let () =
             | "\024" -> cut st ~copy_only:false
             | "\003" -> cut st ~copy_only:true
             | "\022" -> paste_at st
-            | "\027[3~" | "\127" | "\b" -> if st.sel = None && st.sel_clip <> None then remove_chosen st else delete_sel st
+            | "\027[3~" | "\127" | "\b" -> if st.sel = None && st.sel_clips <> [] then remove_chosen st else delete_sel st
+            | "\027[D" -> nudge st (-1)
+            | "\027[C" -> nudge st 1
+            | "g" | "G" -> st.snap <- not st.snap; st.status <- (if st.snap then "Snapping on" else "Snapping off")
             | "n" | "N" -> normalize_clip st
             | "r" | "R" -> render_selection st
             | "b" -> (match st.sel_fx with
@@ -2444,7 +2587,7 @@ let () =
          let p = empty 48000 in
          Mutex.protect st.lock (fun () -> Hashtbl.reset st.sources);
          st.hist <- start p; st.saved <- p; st.autosaved <- p; st.path <- None; st.master <- 1.;
-         st.sel <- None; st.sel_clip <- None; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0
+         st.sel <- None; st.sel_clips <- []; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0
        | Some (0, 9) -> Gui.open_file_picker ~title:"Open a project" ~dir:"/home/user" ~filter:(fun n -> Filename.check_suffix n ".eut") 5
        | Some (0, 10) -> save st
        | Some (0, 11) ->

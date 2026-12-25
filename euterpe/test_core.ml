@@ -48,6 +48,26 @@ let () =
   check "paste over" (clips (paste p [ t1 ] 500 cb) t1 = [ (0, 0, 500); (500, 100, 200); (700, 700, 300) ]);
   check "paste ripple" (clips (paste ~ripple:true p [ t1 ] 500 cb) t1 = [ (0, 0, 500); (500, 100, 200); (700, 500, 500) ]);
   check "paste to an empty track" (clips (paste p [ t2 ] 50 cb) t2 = [ (50, 100, 200) ]);
+  (* ripple across all tracks: the other track's clip after the cut moved
+     back, a marker and a region with it; automation of the cut track too *)
+  let pa, c2 = add_clip p t2 ~source:8 ~src_start:0 ~len:100 ~at:600 in
+  ignore c2;
+  let pa, _ = add_marker pa ~name:"m" 700 in
+  let pa = set_point pa t1 Volume 500 (-6.) in
+  let pa = set_point pa t1 Volume 150 (-3.) in
+  let d = delete ~all:true pa [ t1 ] 100 200 in
+  check "delete: ripple all tracks" (clips d t1 = [ (0, 0, 100); (100, 200, 800) ] && clips d t2 = [ (500, 0, 100) ]
+                                     && List.map (fun m -> m.mat) d.markers = [ 600 ]);
+  check "delete: ripple moves automation" (match find_track d t1 with
+      | Some t -> (match t.auto with [ l ] -> l.points = [ (400, -6.) ] | _ -> false) | None -> false);
+  check "delete: ripple off leaves the other track" (clips (delete ~ripple:true pa [ t1 ] 100 200) t2 = [ (600, 0, 100) ]);
+  let pp = paste ~all:true pa [ t1 ] 500 cb in
+  check "paste: ripple all tracks" (clips pp t1 = [ (0, 0, 500); (500, 100, 200); (700, 500, 500) ] && clips pp t2 = [ (800, 0, 100) ]
+                                    && List.map (fun m -> m.mat) pp.markers = [ 900 ]);
+  (* several clips moved together, one track down, none before 0 *)
+  let pm, c3 = add_clip p t1 ~source:9 ~src_start:0 ~len:50 ~at:2000 in
+  let mm = move_many pm [ c; c3 ] ~dtrack:1 (-100) in
+  check "move several: together, a track down, not before 0" (clips mm t1 = [] && clips mm t2 = [ (0, 0, 1000); (2000, 0, 50) ]);
   check "move" (clips (move p c ~to_tid:t2 250) t2 = [ (250, 0, 1000) ] && clips (move p c ~to_tid:t2 250) t1 = []);
   check "move: not before 0" (clips (move p c (-50)) t1 = [ (0, 0, 1000) ]);
   check "remove a clip" (clips (remove_clip p c) t1 = []);

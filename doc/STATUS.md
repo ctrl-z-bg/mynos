@@ -5481,3 +5481,40 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   an ext2 one for the rest starts and works in QEMU (lane k, `system`). FAT
   stays what the scripts make. Next: the whole suite on an ext2 disk, then the
   scripts for real cards.
+- **2026-12-25** — ext2 as the system's disk, by choice (mynos-8byl.4), steps 4
+  and 5: the suite runs on an ext2 disk too (`EXT2DISK=1`), images and cards
+  are made with `tools/ext2-disk.py` and `EXT2=1` in the scripts for cards and
+  sticks, a card in use is copied into a new one, and FAT and ext2 are measured
+  side by side (`tools/bench-disk.py`). FAT is still the default. nettools
+  1.15 (not published) shares an ext2 disk. Left: a card tried on a Pi.
+- **2026-12-25** — Plugin windows and X's client libraries (mynos-coe7,
+  mynos-1vvg.4): `ports/xlibs` (libX11, libxcb, libXau, libXext, libXrender,
+  cairo, pixman, libpng, zlib, shared, reached by rpath), claphost and lv2host
+  open a plugin's own window through Xmynos, Euterpe's Window button keeps its
+  settings and the window's the same both ways, guitarix's 67 UIs built.
+  Published (mynos-packages b436664): euterpe 0.1b (also the convolution's nine
+  real spaces and your own impulse responses), guitarix-lv2 0.47.0-2, xlibs 1.0
+  (new). Next: VST3 plugins (mynos-lggz).
+- **2026-12-25** — nettools 1.18 published for MyNOS 2.1 (mynos-packages
+  0d78304, from next 86c0121e): over `ssh -X` and `ipcd`, what mediad decodes
+  sounds where its program's window is (mynos-b4mg; it needs a system from
+  86c0121e on: on an older one files other than WAV get an error, as with
+  1.17); small calls through ipcd take 2 ms, not 300-600; an ext2 disk is
+  shared. Left: Ariadne and Orpheus rebuilt for it, Web Audio, the microphone;
+  TCP_NODELAY for C programs (mynos-0gia).
+- **2026-12-25** — Ariadne and Orpheus tried over `ssh -X` with today's
+  libraries (mynos-4pmn; rebuilt only, no source changed): videos with their
+  sound, pause, seek, two sounds at once, on PulseAudio and PipeWire; the
+  picture about 90 ms after its sound. Found there: a session's second sound,
+  begun while another plays, was silent (every stream had PulseAudio's sync id
+  0; mynos-loie; in nettools 1.17 and 1.18), fixed for nettools 1.19. None of
+  the three published yet.
+- **2026-12-25** — VST3 plugins in Euterpe (mynos-lggz): `ports/vst3`, vst3host
+  on the VST3 SDK 3.8.1 (MIT), the SDK's mda set as a package spec (mda-vst3, not
+  published). Plugin windows proven for CLAP and VST3 too, with DPF's cairo
+  example (mynos-coe7 closed). Meters coloured as meters are, the master's Peak
+  held. A loader bug found: a library failing with EINVAL by the program's layout
+  (mynos-x2j0, a reproduction kept). Antialiased TrueType text (Liberation Mono)
+  for every program through Gui and for displayd's titles and bar, in the same
+  cells (mynos-uqow, step 1). Euterpe: snapping, ripple on/off, ripple across all
+  tracks, several clips at once (mynos-dchy.9).

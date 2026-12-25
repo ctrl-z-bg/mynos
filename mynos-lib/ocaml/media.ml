@@ -30,6 +30,7 @@ type _ request =
   | Encode : int * string -> string request
   | Encode_end : int -> (string * (int * string)) request
   | Encode_close : int -> unit request
+  | Play_on : int * (string * string) -> unit request
 
 let session_f = Wire.(field "session" int)
 let feed_args = Wire.(pair session_f (field "bytes" string))
@@ -48,6 +49,8 @@ let vinfo_codec = Wire.(triple (field "codec" string) (field "width" int) (field
 let rtc_args = Wire.(pair session_f (field "token" int))
 let vring_args =
   Wire.(pair (pair session_f (field "width" int)) (pair (field "height" int) (field "slots" int)))
+
+let play_on_args = Wire.(pair session_f (pair (field "service" string) (field "pass" string)))
 
 let encoding_f = Wire.(field "encoding" int)
 let encode_open_args =
@@ -168,7 +171,12 @@ module Protocol = struct
         "No more samples: the file's last bytes, and those to write again at an offset of it, once \
          it is written (its length, for players: \"\" none). The encoding is over."
         encoding_f encode_end_codec;
-      request 27 "encode_close" "The encoding given up." encoding_f Wire.unit ]
+      request 27 "encode_close" "The encoding given up." encoding_f Wire.unit;
+      request 28 "play_on"
+        "The session's sound on another sound service than this machine's (sound/1: an X screen's, \
+         another machine's), before it plays, with a pass its program asked it (sound/1's pass). That \
+         service lost, the media goes on silently."
+        play_on_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -204,6 +212,7 @@ module Protocol = struct
     | Encode (e, b) -> case 25; Wire.write w encode_args (e, b)
     | Encode_end e -> case 26; Wire.write w encoding_f e
     | Encode_close e -> case 27; Wire.write w encoding_f e
+    | Play_on (s, on) -> case 28; Wire.write w play_on_args (s, on)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -235,6 +244,7 @@ module Protocol = struct
     | 25 -> let e, b = Wire.read r encode_args in Request (Encode (e, b))
     | 26 -> Request (Encode_end (Wire.read r encoding_f))
     | 27 -> Request (Encode_close (Wire.read r encoding_f))
+    | 28 -> let s, on = Wire.read r play_on_args in Request (Play_on (s, on))
     | n -> raise (Wire.Error (Printf.sprintf "media: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -266,6 +276,7 @@ module Protocol = struct
     | Encode _ -> Wire.string
     | Encode_end _ -> encode_end_codec
     | Encode_close _ -> Wire.unit
+    | Play_on _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -294,9 +305,24 @@ let type_of_name name =
 
 type session = { media : t; id : int }
 
+(* where this program's sound goes (MYNOS_SOUND), if not to this machine's
+   soundd: mediad is given a pass for it. Asked once: a service not there
+   is not waited for at every session *)
+let there = lazy (
+  if Sound.name () = "sound" then None
+  else try Some (Sound.connect ()) with Mynos.Error _ -> None)
+let there_lock = Mutex.create ()
+
 let open_session ?media ?(hint = "") () =
   let m = get media in
-  { media = m; id = call m (Open hint) }
+  let s = { media = m; id = call m (Open hint) } in
+  (match Mutex.protect there_lock (fun () -> Lazy.force there) with
+   | None -> ()
+   | Some sound ->
+     (* (a service, or a mediad, of before passes: the sound stays here) *)
+     try call m (Play_on (s.id, (Sound.name (), Sound.call sound Sound.Pass)))
+     with Mynos.Error _ | Ipc.Remote_error _ -> ());
+  s
 
 let feed s b = call s.media (Feed (s.id, b))
 let room s ~length = call s.media (Room (s.id, length))

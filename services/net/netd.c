@@ -1405,6 +1405,19 @@ static void do_alpn(int ch, long long id) {
   reply_string(ch, p ? p : "", p ? (unsigned int)strlen(p) : 0);
 }
 
+/* Nagle's algorithm off (or on again): with it a small request waits for
+   the acknowledgement of the bytes before it, which the other end may
+   put off for a quarter of a second (a call through ipcd took 300 ms) */
+static void do_nodelay(int ch, long long id, int on) {
+  struct sock * s = get_sock(id, current_caller);
+  if (s == NULL) { reply_error(ch, sock_error); return; }
+  if (s->state != S_OPEN) { reply_error(ch, "not a connected socket"); return; }
+  if (s->pcb != NULL) {
+    if (on) altcp_nagle_disable(s->pcb); else altcp_nagle_enable(s->pcb);
+  }
+  reply_unit(ch);
+}
+
 static void do_shutdown(int ch, long long id) {
   struct sock * s = get_sock(id, current_caller);
   err_t e;
@@ -1731,6 +1744,10 @@ static const wire_request_doc requests[] = {
   { 1, "peers", "socket:I", "L<pid:I>",
     "The processes at the other end of a connection, if it is on this "
     "machine; empty: another machine's. An error if that end has closed." },
+  { 0, "nodelay", "(socket:I,on:I)", "U",
+    "A TCP socket's small sends go at once (1), for programs that wait for "
+    "an answer to each, or (0, a socket's way at first) wait for the bytes "
+    "sent before to be acknowledged, to go together." },
 };
 
 static void describe(int ch) {
@@ -1805,6 +1822,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 22: x = wire_get_int(&r); END(); do_take(ch, x); break;
   case 23: x = wire_get_int(&r); y = wire_get_int(&r); END(); do_has(ch, x, y); break;
   case 24: x = wire_get_int(&r); END(); do_peers(ch, x); break;
+  case 25: x = wire_get_int(&r); y = wire_get_int(&r); END(); do_nodelay(ch, x, y != 0); break;
   default: reply_error(ch, "unknown request"); break;
   }
 #undef END

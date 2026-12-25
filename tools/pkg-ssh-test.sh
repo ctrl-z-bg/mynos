@@ -41,7 +41,7 @@ check() { if eval "$2"; then ok "$1"; else fail "$1"; fi; }
 
 # the disk: the key, the packages' server (the host's), sshd on at boot
 ssh-keygen -q -t ed25519 -N '' -C pkg-ssh-test -f "$tmp/key"
-cp tests/fat/fat32.img "$tmp/disk.img"
+cp ${disk32:-tests/fat/fat32.img} "$tmp/disk.img"
 printf 'http://10.0.2.2:%s/\n' "$files" > "$tmp/url"
 printf 'on sshd\n' > "$tmp/services"
 # two programs for Ctrl-C: one whose handler of SIGINT takes a while, one that

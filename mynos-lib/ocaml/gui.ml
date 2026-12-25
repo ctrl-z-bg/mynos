@@ -724,6 +724,8 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
   (* (~settle: the tick as spaced after frames that showed nothing new,
      0. when not; an event since the last frame) *)
   let spaced = ref 0. and stirred = ref false in
+  (* (its text in an antialiased face, when fontd is there: mynos-uqow) *)
+  Uifont.install ();
   let tick () = match !tick_asked with Some t -> t | None -> if !spaced > 0. then !spaced else tick0 in
   let window =
     try Display.window ~title w h with

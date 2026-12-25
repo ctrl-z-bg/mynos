@@ -26,6 +26,8 @@ let connect host port = call (Net.Connect (resolve host, port))
 let io sock =
   let r = Net.connect () and w = Net.connect () in
   let closed = Atomic.make false in
+  (* (keys, and ipcd's calls, wait for an answer each; an older netd has it not) *)
+  (try Net.call r (Net.Nodelay (sock, true)) with _ -> ());
   { Ssh_transport.read = (fun () ->
         if Atomic.get closed then ""
         else try Net.call r (Net.Recv (sock, 16384)) with _ -> "");

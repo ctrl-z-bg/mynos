@@ -109,6 +109,10 @@ type _ request =
   | Peers : int -> int list request
       (** the processes at the other end of a connection, if that end is on
           this machine; []: another machine's. An error if it has closed *)
+  | Nodelay : int * bool -> unit request
+      (** [(socket, on)]: a TCP socket's small sends go at once, not once
+          the bytes before them are acknowledged (TCP_NODELAY): for a
+          program that waits for an answer to each *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

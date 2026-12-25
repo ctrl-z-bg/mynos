@@ -230,6 +230,12 @@ fontd.cmi: fontd.mli ipc.cmi
 fontd.cmo: fontd.ml fontd.cmi
 	$(OCAMLC) -c fontd.ml
 
+uifont.cmi: uifont.mli
+	$(OCAMLC) -c uifont.mli
+
+uifont.cmo: uifont.ml uifont.cmi fontd.cmi gfx.cmi
+	$(OCAMLC) -c uifont.ml
+
 js.cmi: js.mli ipc.cmi
 	$(OCAMLC) -c js.mli
 
@@ -245,7 +251,7 @@ textarea.cmo: textarea.ml textarea.cmi
 gui.cmi: gui.mli display.cmi clipboard.cmi
 	$(OCAMLC) -c gui.mli
 
-gui.cmo: gui.ml gui.cmi
+gui.cmo: gui.ml gui.cmi uifont.cmi
 	$(OCAMLC) -c gui.ml
 
 # (not in mynos.cma: linked by the system's programs only, its primitive
@@ -334,7 +340,7 @@ keysym.cmi: keysym.mli
 keysym.cmo: keysym.ml keysym.cmi
 	$(OCAMLC) -c keysym.ml
 
-MODULES = mynos.cmo person.cmo machine.cmo cpus.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo sectors.cmo fs.cmo console.cmo registry.cmo mount.cmo save.cmo fsguard.cmo fslock.cmo net.cmo wifi.cmo usb.cmo gamepad.cmo pistat.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo keysym.cmo clipboard.cmo gui.cmo textarea.cmo power.cmo acpi.cmo supervisor.cmo svclog.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo fontd.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
+MODULES = mynos.cmo person.cmo machine.cmo cpus.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo sectors.cmo fs.cmo console.cmo registry.cmo mount.cmo save.cmo fsguard.cmo fslock.cmo net.cmo wifi.cmo usb.cmo gamepad.cmo pistat.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo keysym.cmo clipboard.cmo fontd.cmo uifont.cmo gui.cmo textarea.cmo power.cmo acpi.cmo supervisor.cmo svclog.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi

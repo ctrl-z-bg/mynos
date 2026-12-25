@@ -200,9 +200,10 @@ may use it. After `exit`, ssh waits for the windows still open.
       RemoteForward /tmp/pulse ${XDG_RUNTIME_DIR}/pulse/native
   ```
 
-  Without it, programs play on MyNOS. With it, what they play themselves goes
-  there (`MYNOS_SOUND`): tones, WAV files, the emulators, Euterpe; not what
-  `mediad` decodes (`play` of an MP3, Ariadne's videos), nor a microphone.
+  Without it, programs play on MyNOS. With it, what they play goes there
+  (`MYNOS_SOUND`): tones, the emulators, Euterpe, and what `mediad` decodes
+  for them (`play` of an MP3, Orpheus, Ariadne's videos: with a MyNOS from
+  mediad's `play_on` on); not a page's Web Audio, nor a microphone.
 - Clipboard and sound are for programs built with a MyNOS from 2026-12-25 on;
   an older one uses MyNOS's own.
 - Flat colours and plain text are sent small, pictures as they are: a window
@@ -282,6 +283,8 @@ user `ipc`, only to reach ipcd (no shell, no files). `/etc/ipc/group`
 (`NAME SECRET`) keeps to one group's machines (an HMAC on each
 announcement).
 
+(A machine whose disk is ext2 has `ext2` where the others have `fatfs`, in
+`exports` and `import`; since 1.18. Its place is `/net/NAME/disk` all the same.)
 Then `ipc list NAME`, `ipc import NAME fatfs`: the name `NAME/fatfs` is
 now in this machine's registry, and a program connecting to it is served
 by the other's fatfs. `/etc/ipc/imports` (lines `MACHINE SERVICE`)

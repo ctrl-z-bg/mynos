@@ -4693,3 +4693,14 @@ over ssh work in MyNOX, and lane c checks them.
 
 **Lesson.** A client that other programs run must keep stdin and stdout
 for the data. Questions belong to the terminal.
+
+## 2026-12-25 — nettools 1.18: a disk that is not fatfs's (mynos-8byl.4)
+
+- **Symptom:** on a machine with an ext2 disk, the network window shared
+  `fatfs`, which is not there; `ext2`, exported by hand and imported by another
+  machine, was a service there but no folder of `/net`.
+- **Cause:** ipcd had the list of the file services twice, and the disk's name
+  in both; the window had it written.
+- **Fix:** one list, with `ext2` in it, whose folder is `disk` too; the window
+  asks mountd who has `/mnt/disk0`.
+- **Not published** yet.

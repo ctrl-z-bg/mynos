@@ -94,7 +94,35 @@ let main () =
     (match r with
      | Ok t when t >= 0.15 -> print_endline "play: a stream's position follows the card"
      | Ok t -> Printf.printf "play: a stream's position ran ahead of the card (%.3f s)\n" t; exit 1
-     | Error m -> Printf.printf "play: a stream's position: %s\n" m; exit 1)
+     | Error m -> Printf.printf "play: a stream's position: %s\n" m; exit 1);
+    (* passes (another machine's sound, mynos-b4mg): one stream at a time,
+       no more once over; and mediad through one, here to soundd: a fifth of
+       a second of silence, its end at the card's pace *)
+    let sd = sound () in
+    let refused r = match Sound.call sd r with _ -> false | exception Ipc.Remote_error _ -> true in
+    let pass = Sound.call sd Sound.Pass in
+    let a = Sound.call sd (Sound.Open_pass (pass, 48000)) in
+    let b = Sound.call sd (Sound.Open_pass (pass, 48000)) in
+    let one = refused (Sound.Position a) && not (refused (Sound.Position b)) in
+    Sound.call sd (Sound.Pass_over pass);
+    if not (one && refused (Sound.Position b) && refused (Sound.Open_pass (pass, 48000))
+            && refused (Sound.Open_pass (String.make 32 '0', 48000)))
+    then (print_endline "play: soundd's passes are wrong"; exit 1);
+    let quiet = Bytes.make 3244 '\x80' in
+    Bytes.blit wav 0 quiet 0 44;
+    Bytes.set_int32_le quiet 4 3236l; Bytes.set_int32_le quiet 40 3200l;
+    let media = Media.connect () in
+    let m = Media.call media (Media.Open "audio/wav") in
+    Media.call media (Media.Play_on (m, ("sound", Sound.call sd Sound.Pass)));
+    Media.call media (Media.Feed (m, Bytes.to_string quiet));
+    Media.call media (Media.End m);
+    let t0 = Mynos.uptime () in
+    Media.call media (Media.Play m);
+    let st, ms, _ = Media.call media (Media.Wait m) in
+    let t = Mynos.uptime () -. t0 in
+    Media.call media (Media.Close m);
+    if st = 3 && ms = 400 && t >= 0.35 then print_endline "play: mediad plays on the service of a pass"
+    else (Printf.printf "play: mediad with a pass: state %d, %d ms, after %.3f s\n" st ms t; exit 1)
   | [ "-t"; hz ] -> Sound.tone ~sound:(sound ()) (int hz) 200; Mynos.sleep 0.2
   | [ "-t"; hz; ms ] ->
     Sound.tone ~sound:(sound ()) (int hz) (int ms); Mynos.sleep (float (int ms) /. 1000.)
@@ -106,11 +134,19 @@ let main () =
       | _ -> 0. in
     let there = sound () in
     if Sound.name () <> "sound" then begin
-      (* another machine's (MYNOS_SOUND): mediad plays on this one's *)
-      match Sound.play_file ~sound:there file with
-      | () -> exit 0
-      | exception (Failure m | Sys_error m | Ipc.Remote_error (_, m)) ->
-        prerr_endline ("play: " ^ file ^ ": " ^ m ^ " (" ^ Sound.name () ^ ": WAV files only)"); exit 1
+      (* another machine's (MYNOS_SOUND): mediad plays there with a pass
+         (Media.open_session); refused one, as nettools 1.17's xbridge
+         does, a WAV file by ourselves, or why it is not possible *)
+      let failed m = prerr_endline ("play: " ^ file ^ ": " ^ m ^ " (" ^ Sound.name () ^ ")"); exit 1 in
+      match Sound.call there Sound.Pass with
+      | pass -> Sound.call there (Sound.Pass_over pass)
+      | exception Ipc.Remote_error (_, why) ->
+        match Sound.play_file ~sound:there file with
+        | () -> exit 0
+        | exception Failure _ when String.ends_with ~suffix:"unknown request 22" why ->
+          failed "WAV files only there: its nettools is older than 1.18"
+        | exception (Failure _ | Ipc.Remote_error _) -> failed why
+        | exception Sys_error m -> failed m
     end;
     let media = try Media.connect () with Mynos.Error _ ->
       prerr_endline "play: no media service (mediad)"; exit 1 in

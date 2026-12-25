@@ -82,6 +82,7 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 
 #define FONT "/share/fonts/terminus16.psf"
 #define FONT_BOLD "/share/fonts/terminus16-bold.psf"
+#include "aafont.h"
 
 #define ARG(i) ((void *)(long)(i))
 #define IDX(p) ((int)(long)(p))
@@ -621,6 +622,35 @@ static void draw_glyph(int x, int y, int g, unsigned int c, int bold)
   }
 }
 
+/* a character in the antialiased face (aafont.c), blended into its cell
+   (baseline 12 from its top, as Terminus's); 0: not in that face */
+static int aa_ok;
+static int draw_aa(int x, int y, unsigned int u, unsigned int c, int bold)
+{
+  int w, h, left, top, i, j;
+  const unsigned char * m;
+  if (!aa_ok) return 0;
+  m = aa_glyph(u, bold, &w, &h, &left, &top);
+  if (w < 0) return 0;
+  if (!m) return 1;                     /* (a space) */
+  int gx = x + left, gy = y + 12 - top;
+  unsigned int cr = (c >> 16) & 255, cg = (c >> 8) & 255, cb = c & 255;
+  for (j = 0; j < h; j++) {
+    int yy = gy + j;
+    if (yy < cy0 || yy >= cy1) continue;
+    for (i = 0; i < w; i++) {
+      int xx = gx + i, a = m[j * w + i];
+      if (!a || xx < cx0 || xx >= cx1) continue;
+      unsigned int * p = tpx(xx, yy), d = *p;
+      unsigned int r = (cr * a + ((d >> 16) & 255) * (255 - a)) / 255;
+      unsigned int g = (cg * a + ((d >> 8) & 255) * (255 - a)) / 255;
+      unsigned int b = (cb * a + (d & 255) * (255 - a)) / 255;
+      *p = (r << 16) | (g << 8) | b | tgt_a;
+    }
+  }
+  return 1;
+}
+
 /* UTF-8 text, at most max cells: the cells drawn */
 static int text(int x, int y, const char * s, int max, unsigned int c, int bold)
 {
@@ -634,7 +664,8 @@ static int text(int x, int y, const char * s, int max, unsigned int c, int bold)
       u &= 0x3F >> more;
       while (more-- && (*p & 0xC0) == 0x80) u = (u << 6) | (*p++ & 0x3F);
     }
-    draw_glyph(x + 8 * cells, y, glyph_index(u, bold != 0), c, bold);
+    if (!draw_aa(x + 8 * cells, y, u, c, bold != 0))
+      draw_glyph(x + 8 * cells, y, glyph_index(u, bold != 0), c, bold);
     cells++;
   }
   return cells;
@@ -7598,6 +7629,8 @@ int main(void)
   for (i = 0; i < 65536; i++) glyph_of[0][i] = glyph_of[1][i] = 0xFFFF;
   load_font(0, FONT);
   load_font(1, FONT_BOLD);
+  /* (titles and the bar in the programs' face: mynos-uqow) */
+  aa_ok = aa_load("/share/fonts/LiberationMono-Regular.ttf", "/share/fonts/LiberationMono-Bold.ttf");
   load_logo();
   fkms_probe();
 

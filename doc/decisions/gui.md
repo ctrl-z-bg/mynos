@@ -88,6 +88,20 @@ PSF form, from Debian's console-setup; SIL Open Font License), in
 `third_party/fonts/`: Latin, Greek, Cyrillic, box drawing. Characters
 without a glyph show as a box. Larger fonts or TrueType can come later.
 
+**TrueType, antialiased** (the owner's, 2026-12-25, mynos-uqow: "the font
+is pretty ugly"; for all programs, through Gui): the same 8x16 cells, so
+that no program's layout moves, each character drawn in Liberation Mono
+(`/share/fonts`, SIL OFL) at 13 pixels to the em (its advance, 0.6 em,
+fills a cell), its baseline 12 pixels down as Terminus's. In the programs,
+`Gfx.text` calls a drawer installed by `Gui.run` (`Uifont`): the glyphs
+come from fontd, asked for in batches and kept by the program, and are
+drawn as Gfx's masks (fontd's coverage and Gfx's masks read alike: no new
+primitive). displayd draws its titles and its bar with the same face,
+rasterized by stb_truetype at its start for Latin and some punctuation
+(`aafont.c`, nothing to lock). Terminus stays: for characters the face has
+not, when fontd or the faces are missing, and with MYNOS_BITMAP_FONT=1. A
+proportional face for labels (with text measured) is a further step.
+
 ### 8. Tests
 
 The drawing primitives are tested in MyNOS (pixels read back). The

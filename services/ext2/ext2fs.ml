@@ -35,7 +35,8 @@
    So what a cut leaves is blocks marked and of nobody, and counts that are
    wrong; and a file that was growing is as long as it was a second before.
    The superblock says "in use" from the first write to two quiet seconds
-   after the last: a disk nobody was writing is found clean.
+   after the last, or to the machine's orderly end: a disk nobody was writing
+   is found clean.
 
    A symbolic link on the way of a path, or at the end of one that is to be
    opened, is not followed here: who asked is told what it says, and asks
@@ -1171,13 +1172,21 @@ let open_ me name flags =
 
 (* once a second (ticker): what waits is written; after two quiet seconds the
    disk says that it is clean *)
-let tick () =
-  if !nameless <> [] then sweep ();
-  sync ();
-  if !in_use && not !stopped && not (owing ()) && !nameless = [] && Mynos.uptime () -. !last_change > 2. then begin
+let say_clean () =
+  if !in_use && not !stopped && not (owing ()) && !nameless = [] then begin
     in_use := false;
     write_super ()
   end
+let tick () =
+  if !nameless <> [] then sweep ();
+  sync ();
+  if Mynos.uptime () -. !last_change > 2. then say_clean ()
+
+(* init lists the root of each disk when the power is about to go (its
+   power_off): there are no two quiet seconds then, the shell has just written
+   its history. Written, and clean; wrong only for a moment if something still
+   writes, which says "in use" again first *)
+let init = 1
 
 let self = Mynos.getpid ()
 
@@ -1223,7 +1232,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
         if base + offset < 0 then Fs.fail Fs.invalid;
         d.pos := base + offset;
         !(d.pos)
-      | Fs.List name -> if me = self then tick (); list name
+      | Fs.List name -> if me = self then tick () else if me = init && parts name = [] then say_clean (); list name
       | Fs.Space ->
         if !nameless <> [] then sweep ();
         let kb n = n * (block_size / 1024) in

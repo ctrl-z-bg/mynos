@@ -143,19 +143,45 @@ let split p tid t =
         (p, []) tr.clips in
     map_track p tid (fun tr -> { tr with clips = sort_clips clips })
 
+(* ---- ripple: what follows a point moved with an edit ---- *)
+
+(* automation points of track [tid]: those in [a, b) dropped, those from
+   [from] on moved by [by] *)
+let shift_lanes tr ?(drop = (0, 0)) from by =
+  let a, b = drop in
+  { tr with auto = List.map (fun l ->
+        { l with points = List.filter_map (fun (f, v) ->
+              if f >= a && f < b then None else if f >= from then Some (max 0 (f + by), v) else Some (f, v)) l.points }) tr.auto }
+
+(* the tracks not in [tids]: their clips that start from [from] on moved by
+   [by], and markers and regions (ripple across all tracks) *)
+let shift_others p tids from by =
+  let p = { p with tracks = List.map (fun t ->
+      if List.mem t.tid tids then t
+      else shift_lanes { t with clips = sort_clips (List.map (fun c -> if c.at >= from then { c with at = max 0 (c.at + by) } else c) t.clips) } from by)
+      p.tracks } in
+  let mv f = if f >= from then max 0 (f + by) else f in
+  { p with markers = List.map (fun m -> { m with mat = mv m.mat }) p.markers;
+           regions = List.map (fun r -> { r with rstart = mv r.rstart; rend = (if r.rend >= from then max 0 (r.rend + by) else r.rend) }) p.regions }
+
 (* [a, b) taken out of the tracks [tids]: a gap left, or (ripple) what
-   follows moved back by its length *)
-let delete ?(ripple = false) p tids a b =
+   follows moved back by its length, their automation too; ~all: on every
+   track, with markers and regions *)
+let delete ?(ripple = false) ?(all = false) p tids a b =
   if b <= a then p
   else
-    List.fold_left (fun p tid ->
+    let ripple = ripple || all in
+    let p = List.fold_left (fun p tid ->
         match find_track p tid with
         | None -> p
         | Some tr ->
           let p, clips = carve p tr.clips a b in
           let clips = if ripple then List.map (fun c -> if c.at >= b then { c with at = c.at - (b - a) } else c) clips else clips in
-          map_track p tid (fun tr -> { tr with clips = sort_clips clips }))
-      p tids
+          map_track p tid (fun tr ->
+              let tr = { tr with clips = sort_clips clips } in
+              if ripple then shift_lanes tr ~drop:(a, b) b (a - b) else tr))
+        p tids in
+    if all then shift_others p tids b (a - b) else p
 
 (* the copy of [a, b) of the tracks [tids]: for each, its clips relative
    to [a] (pasted where the copy's first track goes) *)
@@ -170,8 +196,16 @@ let copy p tids a b =
   { span = b - a; parts }
 
 (* the clipboard pasted at [at] over the tracks [tids] (the first part on
-   the first...): what was there replaced, or (ripple) moved on *)
-let paste ?(ripple = false) p tids at cb =
+   the first...): what was there replaced, or (ripple) moved on; ~all:
+   every track moved on, with markers and regions *)
+let rec paste ?(ripple = false) ?(all = false) p tids at cb =
+  if all then begin
+    let used = List.filteri (fun i _ -> i < List.length cb.parts) tids in
+    let p = paste ~ripple:true p tids at cb in
+    shift_others p used at cb.span
+  end else
+  let p = if ripple then { p with tracks = List.map (fun t ->
+      if List.mem t.tid (List.filteri (fun i _ -> i < List.length cb.parts) tids) then shift_lanes t at cb.span else t) p.tracks } else p in
   let rec go p tids parts =
     match tids, parts with
     | tid :: tids, part :: parts ->
@@ -211,6 +245,20 @@ let move p cid ?to_tid dt =
     let dest = Option.value to_tid ~default:tid in
     let p = map_track p tid (fun t -> { t with clips = List.filter (fun d -> d.cid <> cid) t.clips }) in
     map_track p dest (fun t -> { t with clips = sort_clips (c :: t.clips) })
+
+(* clips moved together by [dt] (none before 0), each [dtrack] tracks down
+   (one that would leave the tracks stays on its own) *)
+let move_many p cids ?(dtrack = 0) dt =
+  let found = List.filter_map (fun cid -> Option.map (fun (tid, c) -> (tid, c)) (find_clip p cid)) cids in
+  let dt = List.fold_left (fun dt (_, c) -> max dt (- c.at)) dt found in
+  let index tid = Option.value (List.find_index (fun t -> t.tid = tid) p.tracks) ~default:0 in
+  let n = List.length p.tracks in
+  let p = { p with tracks = List.map (fun t -> { t with clips = List.filter (fun c -> not (List.mem c.cid cids)) t.clips }) p.tracks } in
+  List.fold_left (fun p (tid, c) ->
+      let i = index tid + dtrack in
+      let dest = if i >= 0 && i < n then (List.nth p.tracks i).tid else tid in
+      map_track p dest (fun t -> { t with clips = sort_clips ({ c with at = c.at + dt } :: t.clips) }))
+    p found
 
 (* a clip's edges moved: its start (the source's frames with it) and its
    end, within its source's [0, source_len) *)
@@ -322,6 +370,21 @@ let add_effect_with p where kind settings =
        let v = Array.copy e.values in
        List.iter (fun (i, x) -> if i < Array.length v then v.(i) <- x) settings;
        { e with values = v }), eid)
+
+(* plugins' settings fitted to what they are now (a project opened before
+   the plugins were looked at, or a plugin changed since): those it had kept,
+   its defaults for the rest; [p] itself when nothing is to fit *)
+let fit_plugins p =
+  let fit e = match e.kind with
+    | Fx.Plugin _ ->
+      let d = Fx.defaults e.kind in
+      if d = [||] || Array.length d = Array.length e.values then e
+      else { e with values = Array.mapi (fun i x -> if i < Array.length e.values then e.values.(i) else x) d }
+    | _ -> e in
+  let changed = ref false in
+  let fitl l = List.map (fun e -> let e' = fit e in if e' != e then changed := true; e') l in
+  let p' = { p with master_fx = fitl p.master_fx; tracks = List.map (fun t -> { t with fx = fitl t.fx }) p.tracks } in
+  if !changed then p' else p
 
 let find_effect p eid =
   match List.find_opt (fun e -> e.eid = eid) p.master_fx with

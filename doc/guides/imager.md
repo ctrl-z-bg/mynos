@@ -1,0 +1,150 @@
+# A card ready to start: the MyNOS Imager
+
+**What you get:** an SD card for a Raspberry Pi, or a USB stick for a PC,
+that starts MyNOS already set up: the machine's name, its keyboard, the
+Wi-Fi joined, your ssh key let in, the language models' keys, the
+packages you chose installed, the services you want on. The same card
+again at each new version, with one command, from a file of a few lines:
+a **profile**.
+
+**What you need:**
+
+- this repository, built for the machine (`tools/build-aarch64.sh` for a
+  Pi, `tools/build-x86_64.sh` for a PC; `tools/build-all.sh` too for an
+  i386 PC). The imager makes the card from this build;
+- Linux, with `python3`, `mtools`, `lsblk` and `pkexec` (to write the
+  card; the desktop asks for your password);
+- the network, the first time, to download the packages (they are kept in
+  `build/imager-cache` for the next cards);
+- for `filesystem ext2`: e2fsprogs.
+
+**How long:** a minute, after the build.
+
+Why it works this way: the epic mynos-36y6 in beads, and
+`tools/imager/imager.py`'s first lines. `tests/imager/run.sh` runs this
+guide's steps on a PC's stick and a Pi's card under QEMU.
+
+## 1. The profile
+
+A text file, one setting a line; `#` starts a comment line. No secret is
+written in it: a secret is named by the host file that holds it, and read
+when the card is written. `tools/imager/example.profile` is one to copy.
+
+```
+machine pi400
+name study
+keymap it
+wifi-ssid MyNetwork
+wifi-passphrase ~/.config/mynos/wifi-passphrase
+ssh-key ~/.ssh/id_ed25519.pub
+package nettools ariadne
+service on sshd
+```
+
+| Word | What it gives the card |
+|---|---|
+| `machine NAME` | the board (required): one of `tools/imager/machines` (`pi3`, `pi3plus`, `pizero2w`, `pi4`, `pi400`, `pi5`, `pi500`, `pc`) |
+| `name NAME` | the machine's name for remote IPC and the MyNOS network (`/etc/ipc/name`, manual 9) |
+| `keymap us` or `it` | the keyboard's layout (`/etc/keymap`) |
+| `wifi-ssid NAME` | the Wi-Fi network to join (spaces allowed) |
+| `wifi-passphrase FILE` | its passphrase: FILE's first line. Without it, the imager asks when it writes a card (not shown) |
+| `wifi-env FILE` | instead of the two: a `wifi.env` as MyNOS writes it (`SSID=`, `PASSPHRASE=`), e.g. from another card |
+| `llm FILE` | the language models' profiles (`llm.env`, manual 5.7) |
+| `telegram FILE` | Telegram's token file (`telegram.env`, manual 12) |
+| `ssh-key FILE` | a public key let in by ssh (`authorized_keys`); one line each, as many as you like |
+| `ssh-host-key FILE` | the machine's own host key (FILE and FILE.pub, `ssh-keygen -t ed25519`): the same fingerprint at every new card |
+| `package NAME...` | packages to install, with those they need (manual 11) |
+| `packages-from URL` or `FOLDER` | another repository than the published one (a folder: `tmp/packages` of a build) |
+| `service on NAME` or `off NAME` | a service on or off at boot (`/etc/services`, manual 13, `service`) |
+| `ntp SERVER` | a time server instead of pool.ntp.org's (`/etc/ntp`) |
+| `host ADDRESS NAME...` | a line of `/etc/hosts` |
+| `file FILE PATH` | a file of yours, put at PATH (in `/etc`, `/home`, `/var` or `/usr/local`) |
+| `secret FILE PATH` | the same, a secret, in `/etc/secrets` |
+| `size MB` | the image's size (a Pi's 2048, a PC's 512 by default); the card may be bigger |
+| `filesystem fat` or `ext2` | MyNOS's disk FAT (the default) or ext2 (doc/decisions/ext2-system-disk.md) |
+| `verbose yes` | the kernel's and the services' messages on the screen while it starts |
+| `ocaml-native yes` | a Pi: OCaml's native compiler on the card (`pkg optimize`; 35 MB) |
+
+## 2. The plan, first
+
+```
+$ tools/mynos-imager.sh -n study.profile /dev/sdX
+mynos-imager: pi400 (Raspberry Pi 400) onto /dev/sdX
+mynos-imager: its name study; keymap it; Wi-Fi on; ssh keys 1; services on sshd; filesystem fat
+mynos-imager: packages: nettools ariadne (with what they need: ariadne nettools), 15602 KB to put on the card
+```
+
+`-n` checks the profile and reads the package index; it builds and
+writes nothing. It refuses, with the reason:
+
+- a board with no Ethernet (the Zero 2 W) and no Wi-Fi in the profile;
+- a package that is not in the index, or has nothing for the board's
+  processor (a native package for x86-64 only, on a Pi);
+- packages bigger than the card (when it is made).
+
+## 3. The card
+
+Put the card (or the stick) in, find its name with `lsblk` (it says
+`usb`, or `mmcblk`), then:
+
+```
+$ tools/mynos-imager.sh study.profile /dev/sdX
+...
+mynos-imager: /dev/sdX: SanDisk, 30436 MB: written whole, all it holds lost
+mynos-imager: type its name (sdX) to write it: sdX
+mynos-imager: /dev/sdX: written and read back the same; it can be taken out
+```
+
+The imager writes only a removable device (USB, an SD card), never one
+holding this machine's system; it asks you to type the device's name
+(`--yes`: not asked); then `pkexec` asks for your password. The card is
+read back and compared with the image: a cheap card that misplaces
+blocks is found now, not at the first boot.
+
+Other places it can make the card:
+
+- `FILE.img`: an image, for `dd` or another computer. **Without the
+  secrets** (the Wi-Fi's passphrase, keys, host key): it says which it
+  left out. `--with-secrets` puts them in, with a warning: never share
+  such an image, nor a card written from it;
+- a folder: a Pi's card made before, its partition mounted (the desktop
+  mounts it at `/run/media/$USER/MYNOS`): MyNOS brought up to date, the
+  card's own files kept, the profile's put on it.
+
+## 4. The first boot
+
+Put the card in the board and start it. At the first boot MyNOS installs
+the packages from the card itself (no network needed): the imager put
+them there as a repository of its own, `/usr/local/pkg/firstboot`, and
+`pkg boot` installs them as `pkg install` does, then removes that folder.
+The log says, a few seconds after the prompt:
+
+```
+pkg: nettools 1.18 installed (its bytecode): net nc ...
+pkg: the first boot: 2 packages from the card, installed
+```
+
+## Checking it worked
+
+```
+mynos:/home/user$ cat /etc/ipc/name
+study
+mynos:/home/user$ pkg list -i
+mynos:/home/user$ wifi
+```
+
+From the PC, if the profile let your key in and turned sshd on:
+`ssh user@study` (or its address, `ifconfig` on the board).
+
+## When it did not
+
+- **"no build for ... here"**: build the machine's MyNOS first (What you need).
+- **"not removable"**: the imager will not write that device. Check `lsblk`:
+  a card reader inside a laptop may show as `mmcblk`, a USB reader as `usb`.
+- **"does not read back as the image"**: the card is faulty, or was taken
+  out. Try another.
+- **"not installed: NAME (pkg install them)"** in the log: a package could
+  not be installed at the first boot (its reason is on the line before).
+  With the network up, `pkg install NAME`.
+- **No Wi-Fi**: `wifi` on the board says why; the passphrase file's first
+  line is the passphrase, nothing else.

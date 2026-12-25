@@ -1,0 +1,17 @@
+# X's client libraries' native package (tools/pkg-build-native.sh,
+# doc/decisions/binary-packages.md, mynos-1vvg.4): ports/xlibs/build.sh ARCH
+# first, for each processor. Programs reach them by an rpath to
+# /usr/local/pkg/xlibs/lib (MyNOS's loader takes no LD_LIBRARY_PATH:
+# loader.md); claphost and lv2host load libxcb from there for plugins'
+# windows.
+NAME=xlibs
+VERSION=1.0
+REVISION=1
+DESCRIPTION="X's client libraries, for X11 programs and plugins' windows on MyNOS (with the xserver package): libX11, libxcb, libXau, libXext, libXrender, and cairo with pixman, libpng and zlib"
+CATEGORY=system
+LICENSE="MIT AND X11 AND (LGPL-2.1-only OR MPL-1.1) AND libpng-2.0 AND Zlib"
+ARCHS='x86_64 aarch64'
+MIN_MYNOS=2.0.1+1296              # (a5675f58: the dynamic loader)
+TREES='build/xlibs-$ARCH/stage/lib:lib'
+DOC=ports/xlibs/README.md
+SOURCE="X.Org's libX11 1.8.14, libxcb 1.17.0 (with xcb-proto), libXau 1.0.12, libXext 1.3.7, libXrender 0.9.13 (MIT/X11): https://xorg.freedesktop.org/archive/individual/lib/ (hashes in ports/xserver/sources); pixman 0.46.4 (MIT) and cairo 1.18.6 (LGPL 2.1 or MPL 1.1): https://cairographics.org/releases/ (cairo sha256 1c767308174337a74694da0f3ec069c271452163a1ef4540964c50c301f157d4); libpng 1.6.59 (sha256 d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389); zlib 1.3.1; the build: ports/xlibs in MyNOS (https://github.com/ctrl-z-bg/mynos)"

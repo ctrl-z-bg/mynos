@@ -77,8 +77,17 @@ let expand_tabs s =
     Buffer.contents b
   end
 
+(* the drawer of text: Terminus's bitmaps (in C), or one installed (Uifont's
+   antialiased TrueType glyphs, by Gui.run: mynos-uqow), the same cells *)
+let text_hook : (t -> int -> int -> string -> int -> bool -> int -> int) option ref = ref None
+
+let bitmap_text ?(bold = false) ?(max = max_int / 2) g x y s colour = text_raw g x y s colour bold max
+
 let text ?(bold = false) ?(max = max_int / 2) g x y s colour =
-  text_raw g x y (expand_tabs s) colour bold max
+  let s = expand_tabs s in
+  match !text_hook with
+  | Some f -> f g x y s colour bold max
+  | None -> text_raw g x y s colour bold max
 
 let cells s =
   String.fold_left (fun n c -> if Char.code c land 0xC0 = 0x80 then n else n + 1) 0

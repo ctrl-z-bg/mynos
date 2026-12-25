@@ -26,7 +26,9 @@
      pkg check NAME            whether an installed package's native programs
                                are for this MyNOS; if not, it says so (sh
                                asks when one has crashed)
-     pkg boot                  pkg upgrade if /usr/local/pkg/autoupgrade is there
+     pkg boot                  at the first boot of a card the imager made, the
+                               packages it put on the card (/usr/local/pkg/firstboot);
+                               pkg upgrade if /usr/local/pkg/autoupgrade is there
                                (init.rc; PKG=local tools/run-demo.sh)
 
    The index (index-1.0.json, else index.json) and the packages (tar
@@ -120,7 +122,16 @@ exception Gone
 
 (* [url]'s body; with [progress] (a name, the size expected), its
    progress shown as it comes; an archive missing, Gone *)
-let download ?progress url =
+let rec download ?progress url =
+  if local_repository url then
+    (* a card's own repository (the imager's): a file of the disk *)
+    match read url with
+    | data -> data
+    | exception Sys_error _ when progress <> None -> raise Gone
+    | exception Sys_error m -> fail "%s" m
+  else download_web ?progress url
+
+and download_web ?progress url =
   let file = progress_file () and console = on_console () in
   let shown = ref (-1) and drawn = ref false in
   let report name total got =
@@ -167,6 +178,11 @@ let download ?progress url =
 let update () =
   let url, text =
     let url2 = base () ^ index_name in
+    if local_repository url2 then
+      (match read url2 with
+       | text -> url2, text
+       | exception Sys_error _ -> let url = base () ^ "index.json" in url, download url)
+    else
     match Http.get ~timeout:60000 url2 with
     | { Http.status = 200; body; _ } -> url2, body
     | { Http.status = 404; _ } -> let url = base () ^ "index.json" in url, download url
@@ -748,7 +764,9 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
         say "pkg: %s needs %s\n%!" name d;
         install ~source ~chain:(name :: chain) ~why:`Needed d) e.depends;
   let get e =
-    say "pkg: %s %s: downloading %d bytes\n%!" e.name e.version e.size;
+    if local_repository (base ()) then
+      say "pkg: %s %s: %d bytes, from %s\n%!" e.name e.version e.size (base ())
+    else say "pkg: %s %s: downloading %d bytes\n%!" e.name e.version e.size;
     let url = if String.starts_with ~prefix:"http://" e.archive
               || String.starts_with ~prefix:"https://" e.archive then e.archive
       else base () ^ e.archive in
@@ -994,8 +1012,42 @@ let upgrade () =
 (* at boot (init.rc): pkg upgrade, if /usr/local/pkg/autoupgrade is there
    (PKG=local tools/run-demo.sh puts it, with a repository on the host);
    the network may take a few seconds to come up *)
+(* the first boot of a card the imager made (mynos-36y6): the packages
+   its profile named, installed from the card's own folder, as pkg install
+   would from the web (their scripts, services, native programs, sources
+   compiled if their bytecode does not run here), without the network;
+   then the folder goes, and the index with it: the next pkg reads the
+   web's. A stick's disk can come after init's wait for it (a PC's USB):
+   pkg boot waits for it a while (/home/user is the disk's) *)
+let first_boot () =
+  let rec wait n =
+    if not (Sys.file_exists "/home/user") && n > 0 then (Mynos.sleep 1.; wait (n - 1)) in
+  wait 120;
+  if Sys.file_exists firstboot_list then begin
+    let names = List.filter (( <> ) "")
+        (List.map String.trim (String.split_on_char '\n' (read firstboot_list))) in
+    base_override := Some firstboot_dir;
+    let failed = ref [] in
+    (try update () with Fail m -> say "pkg: the first boot's index: %s\n" m);
+    List.iter (fun n ->
+        match installed n with
+        | Some _ -> ()
+        | None ->
+          try install ~source:false n
+          with Fail m | Sys_error m -> say "pkg: %s: %s\n%!" n m; failed := n :: !failed) names;
+    base_override := None;
+    remove_file index_file;
+    rm_rf firstboot_dir;
+    say "pkg: the first boot: %d package%s from the card%s\n%!" (List.length names)
+      (if List.length names = 1 then "" else "s")
+      (match !failed with
+       | [] -> ", installed"
+       | f -> Printf.sprintf ", not installed: %s (pkg install them)" (String.concat " " (List.rev f)))
+  end
+
 let boot () =
   quiet := true;
+  first_boot ();
   if Sys.file_exists (root ^ "/autoupgrade") then begin
     let rec go n =
       match upgrade () with

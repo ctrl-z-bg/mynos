@@ -9,7 +9,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe gig.wav ...          those files, a track each
     euterpe song.eut             a project saved before
 
-## What it does (version 0.1a)
+## What it does (version 0.1b)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
@@ -19,7 +19,11 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   selection dragged across tracks. Editing never changes the files:
   cut, copy, paste, delete, split, move, trim, fades, clip gain,
   normalize (peak or -14 LUFS), with undo and redo (a slider's or a
-  fader's whole gesture one step).
+  fader's whole gesture one step). Several clips chosen at once
+  (Shift/Ctrl+click, Ctrl+drag) move, nudge, normalize and go together;
+  Snap (G) brings moves, trims and selections onto clips' edges, markers
+  and the playhead; Ripple on or off (a gap, or what follows moved back),
+  and on all tracks at once.
 - **A mixer** under the transport: a strip a track (mute, solo, pan,
   fader, meter, its effects, its sends), buses, and the master (fader,
   its effects, peak, true peak, momentary, short-term and integrated
@@ -40,10 +44,13 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   OpenAIR, CC BY 4.0; Aula Carolina, a lecture room, a meeting room, an
   office, a stairway, from RWTH Aachen's AIR database, MIT: irs/CREDITS.txt),
   or your own WAV or FLAC impulse responses (in /home/user/.euterpe/irs).
-- **Plugins:** CLAP and LV2 plugins built for MyNOS, yours in
-  /home/user/.euterpe/clap and .euterpe/lv2, or packages' (guitarix-lv2:
-  guitarix's effects); each in a process of its own (claphost, lv2host,
-  in this package): one that crashes stops only itself.
+- **Plugins:** CLAP, LV2 and VST3 plugins built for MyNOS, yours in
+  /home/user/.euterpe/clap, .euterpe/lv2 and .euterpe/vst3, or packages'
+  (guitarix-lv2: guitarix's effects; mda-vst3: mda's); each in a process
+  of its own (claphost, lv2host, vst3host, in this package): one that crashes stops only itself. A plugin's own
+  window opens from its panel's Window button (with the xserver and
+  xlibs packages): what is turned there is part of the project (undo,
+  saving, automation), and Euterpe's knobs move it.
 - **Automation:** a track's volume, pan or any effect setting drawn as
   points over the track (its A button), read every 64 frames.
 - **Regions:** Find songs (F) proposes where a gig's songs are, from its
@@ -60,7 +67,9 @@ redo; Ctrl+X, Ctrl+C, Ctrl+V cut, copy, paste (at the playhead); Delete;
 S splits at the playhead; F finds the songs; Ctrl+S saves; R renders
 the selection; L measures its loudness; M adds a marker, PgUp and PgDn
 go to the marks; B bypasses the effect shown, Shift+B its whole chain
-(A/B); N normalizes the chosen clip, . and , its gain; + - 0
+(A/B); N normalizes the chosen clips, . and , their gain, Left and
+Right nudge them; G turns snapping on and off (Ctrl held while dragging:
+none for that drag); + - 0
 Z zoom, Up and Down the amplitude, [ and ] the tracks' height.
 
 ## The splash
