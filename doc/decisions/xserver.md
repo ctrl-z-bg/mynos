@@ -139,7 +139,8 @@ MyNOS's. Tried in QEMU under KVM, the programs on a Linux PC over the test's
 own port: a GTK 3 program (menus, a dialog, a list, resizing, moving, the
 menus in their places after it), a Qt 5 one (submenus, the whole screen and
 back, maximized, closed by its button), GIMP 3.2 (an image made and painted
-on, its brush as the pointer), VLC, zenity (it draws its own title), xterm; 150
+on, its brush as the pointer), VLC, xfig (its menus by press and drag), zenity (it draws its own title),
+xterm; 150
 windows opened, sized and closed at random.
 
 - **`src/windows.c`**, in the server: each window's pixmap is memory shared
@@ -164,6 +165,7 @@ windows opened, sized and closed at random.
 
 **Limits.** A program cannot move the pointer (X's warp); the X screen keeps
 the size it had when the server started; a window not a rectangle has white
-corners; a window is sized by its lower right corner only. The pointer's
+corners; a window is sized by its lower right corner only; X's old bitmap fonts
+are not there but `fixed` (xfig says so; mynos-1vvg.7). The pointer's
 picture in Intel's and Radeon's hardware cursor is written, not tried on them.
 Only the x86-64 is built.

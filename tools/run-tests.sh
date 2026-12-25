@@ -3473,6 +3473,7 @@ expect "abi: all checks passed"
 if [ -f tests/posix/ramdisk.dsk ]; then
     expect "posix: all checks passed (/tmp)"         # dup2, pipe, fork, locks,
     expect "posix: all checks passed (/home/user)"   # ucontext... (mynos-otuj.2)
+    expect "alone: all checks passed"                # musl's own calls reach libmynos (mynos-hrgj)
     expect "links: /tmp: all checks passed"          # dates, permissions, links (tests/ext2/links.c)
     expect "links: FAT: all checks passed"
     expect "posix: fsck ok"
