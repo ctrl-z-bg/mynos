@@ -25,7 +25,7 @@ if [ -f "$HOME/.xinitrc" ]; then
 else
     twm &
     xclock -geometry 120x120-10+10 &
-    xterm -geometry 80x30+20+20
+    xterm -geometry 100x40+20+20
 fi
 kill $x 2>/dev/null
 wait $x 2>/dev/null
