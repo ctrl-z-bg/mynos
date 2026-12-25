@@ -4839,5 +4839,13 @@ default, in a commit of its own, for Alessandro to find. startx uses it.
 The session now ends with twm's Exit too, not only with the first xterm.
 Lane c checks that the screen's top rows are X's.
 
+**Then the pointer was gone** (Cesare, the same evening). displayd draws
+no pointer over a window that has the whole screen unless the window gives
+one, as games do; Xmynos -rooted gave none, relying on displayd's arrow.
+With -fullscreen it now sends X's current cursor as the window's pointer
+picture (the code it already had for its windows one by one), so the
+pointer shows, and as X's shapes: a cross on the background, an I-beam in
+xterm.
+
 **Lesson.** "In one window" and "the only view" read alike in a note.
 Ask which one when the screen is the point.
