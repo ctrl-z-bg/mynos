@@ -4093,3 +4093,20 @@ displayd is left as it is.
 
 **Fix.** The test types it again while the session lasts, as it did already
 for `shutdown`. In 14 loaded machines it was needed twice.
+
+## 2026-12-25 — X11 programs, a MyNOS window each (mynos-1vvg.2)
+
+**Goal.** Phase 1 of `doc/decisions/xserver.md`: GTK's and Qt's programs in
+windows of MyNOS's, their menus and dialogs in their places.
+
+**displayd** has six requests more, for every program: `popup`,
+`window_frame`, `place` (and the event `moved`), `pointer_image`, `raise`,
+`drag`. tests/viewer tries them.
+
+**The server** (`ports/xserver/src`): `windows.c`, X's windows and
+displayd's; `wm.c`, the window manager and the clipboard. The decision's page
+says how and what was tried; GIMP is painted in.
+
+**Found on the way.** The titles' bold font read by the plain font's table of
+characters: "—" was drawn "Ú". The keyboard's layout asked in InitInput was too
+late: the server had made its first keyboard, and keeps that one's map.

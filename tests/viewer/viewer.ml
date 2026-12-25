@@ -439,6 +439,82 @@ let () =
    Mynos.sleep 0.4;
    check "many windows: closed, a new one shown" (seen again 0x654321 = 60 * 40);
    Display.destroy again);
+  (* popups, a window's place, its frame, the pointer's picture, raise and
+     drag (mynos-1vvg.2): what a program with its own menus needs *)
+  (let fill w c = Gfx.fill w.Display.pixels 0 0 w.Display.pixels.Gfx.width w.Display.pixels.Gfx.height c; Display.damage w in
+   let rec drained w = if Display.poll w <> Display.Tick then drained w in
+   let at x y c = Mynos.sleep 0.15; px (Display.frame v x y 1 1) 1 0 0 = c in
+   let point x y b = Display.inject_pointer v x y b in
+   let a = Display.window ~display:d ~title:"Owner" 200 120 in
+   fill a 0x204060;
+   Display.move a 300 200;
+   check "place: where the window is" (Display.place a = (300, 200));
+   drained a;
+   Display.move a 320 220;
+   check "place: told when it moves" (event_until a (function Display.Moved (320, 220) -> true | _ -> false) <> None);
+   let m = Display.popup a ~x:150 ~y:100 80 60 in
+   fill m 0xC08040;
+   check "popup: at its place, over its window and past it"
+     (at 470 320 0xC08040 && at 549 379 0xC08040 && at 469 319 0x204060);
+   check "popup: no focus taken" (event_until ~tries:2 a (function Display.Focus false -> true | _ -> false) = None);
+   Display.inject_keys v "k";
+   check "popup: the keys to its window" (event_until a (( = ) (Display.Key "k")) <> None);
+   drained m;
+   point 480 330 0;
+   check "popup: the pointer over it" (event_until m (function Display.Mouse { x = 10; y = 10; buttons = 0 } -> true | _ -> false) <> None);
+   point 700 600 0;
+   drained m;
+   point 700 600 1; point 700 600 0;
+   check "popup: a press elsewhere told, then its release"
+     (event_until m (function Display.Mouse { x = 230; y = 280; buttons = 1 } -> true | _ -> false) <> None
+      && event_until m (function Display.Mouse { buttons = 0; _ } -> true | _ -> false) <> None);
+   Display.move a 300 200;
+   check "popup: moves with its window" (at 455 305 0xC08040 && at 529 359 0xC08040);
+   Display.move m 0 0;
+   check "popup: moved by its program" (at 305 205 0xC08040);
+   (* another program is a window that did not ask for its place: no
+      pointer without the focus; this one is told *)
+   drained a;
+   let b = Display.window ~display:d ~title:"Second" 100 80 in
+   fill b 0x406020;
+   Display.move b 600 400;
+   check "raise: the second window has the focus" (event_until b (( = ) (Display.Focus true)) <> None);
+   drained a;
+   point 480 310 0;
+   check "place: the pointer without the focus" (event_until a (function Display.Mouse { x = 180; y = 110; _ } -> true | _ -> false) <> None);
+   Display.raise_window a;
+   check "raise: the focus, the first window's again" (event_until a (( = ) (Display.Focus true)) <> None);
+   (* held: the pointer wherever it goes *)
+   point 480 310 1;
+   point 40 500 1;
+   check "place: while a button is held, the pointer outside"
+     (event_until a (function Display.Mouse { x = -260; y = 300; buttons = 1 } -> true | _ -> false) <> None);
+   point 40 500 0;
+   (* no frame, and dragged by its content *)
+   check "frame: a title bar" (at 310 190 0x2D6CA2);
+   Display.set_frame a false;
+   check "frame: none" (not (at 310 190 0x2D6CA2));
+   point 480 310 1;
+   Display.drag a;
+   point 500 340 1;
+   check "drag: the window follows the pointer" (event_until a (function Display.Moved (320, 230) -> true | _ -> false) <> None);
+   point 500 340 0;
+   check "drag: until it is let go" (point 520 360 0; Display.place a = (320, 230));
+   Display.set_frame a true;
+   (* a picture for the pointer: 40 x 40, its left half half clear *)
+   Display.set_pointer_image a ~hot:(20, 20) 40 40
+     (Array.init 1600 (fun i -> if i mod 40 < 20 then 0x80800000l else 0xFF00FF00l));
+   point 480 330 0;
+   check "pointer_image: opaque, half clear, and gone where it was"
+     (at 490 335 0x00FF00 && (let c = Display.frame v 470 335 1 1 in Char.code c.[2] > 0x80 && Char.code c.[0] > 0x20 && Char.code c.[0] < 0x40)
+      && (point 420 250 0; at 490 335 0x204060));
+   check "pointer_image: too large, refused"
+     (match Display.set_pointer_image a ~hot:(0, 0) 65 10 (Array.make 650 0l) with
+      | () -> false | exception Ipc.Remote_error _ -> true);
+   Display.set_pointer a Display.Arrow;
+   Display.destroy a;
+   check "popup: gone with its window" (match Display.damage m with () -> false | exception Ipc.Remote_error _ -> true);
+   Display.destroy b);
   let ro = Display.screen_open ~display:d () in
   check "a viewer without input may not inject"
     (match Display.inject_keys ro "x" with

@@ -2,7 +2,7 @@
 
 - **Issues:** mynos-1vvg (the epic, a child for each phase), mynos-coe7 (CLAP plugins' windows, which waits)
 - **Date:** 2026-12-25
-- **Status:** accepted by the owner (2026-12-25); phase 0 done
+- **Status:** accepted by the owner (2026-12-25); phases 0 and 1 done (x86-64)
   the same day (its results at the end). The other figures come from reading xorg-server 26.1.0's sources and MyNOS's.
 
 ## The question
@@ -131,3 +131,39 @@ the pointer goes; from a Linux PC over the test's own forwarded port, `xterm`
   says so and draws by itself); no MIT-SHM; no clipboard; no window manager,
   so windows have no title and cannot be moved. Only the x86-64 is built and
   tried.
+
+## Phase 1: a window each (2026-12-25)
+
+`-rooted` keeps phase 0's one window; without it each X window is one of
+MyNOS's. Tried in QEMU under KVM, the programs on a Linux PC over the test's
+own port: a GTK 3 program (menus, a dialog, a list, resizing, moving, the
+menus in their places after it), a Qt 5 one (submenus, the whole screen and
+back, maximized, closed by its button), GIMP 3.2 (an image made and painted
+on, its brush as the pointer), VLC, zenity (it draws its own title), xterm; 150
+windows opened, sized and closed at random.
+
+- **`src/windows.c`**, in the server: each window's pixmap is memory shared
+  with displayd. What displayd knows is made what X has once before each wait,
+  not in the middle of X's work: many changes in a request are one.
+- **`src/wm.c`**, the window manager: a client of the server, on a thread of
+  its own, over a socket pair. A client, because what programs ask of a window
+  manager is told by the protocol to a client; in the process, because it dies
+  with the server and needs no program more. The clipboard is there too, and X
+  programs get MyNOS's only while an X window has the keys.
+- **displayd says what is over what.** X does not know MyNOS's own windows:
+  which X window the pointer is over is displayd's word, not X's stacking.
+- **A menu's press outside.** X's menus close at a press anywhere, by a grab
+  of the pointer. displayd tells the topmost popup of a press outside its
+  program's windows; X takes it only while a program holds the pointer.
+- **The keyboard** is MyNOS's console's (us, it) unless `-layout` says.
+- **displayd's fonts**: the bold one, of the titles, has its characters in
+  another order than the plain one: "—" was "Ú" in every program's title.
+
+- **Key to screen:** 21 to 23 ms, the medians of three runs of 20 with `xterm`, as
+  in phase 0 (21).
+
+**Limits.** A program cannot move the pointer (X's warp); the X screen keeps
+the size it had when the server started; a window not a rectangle has white
+corners; a window is sized by its lower right corner only. The pointer's
+picture in Intel's and Radeon's hardware cursor is written, not tried on them.
+Only the x86-64 is built.

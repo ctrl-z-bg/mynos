@@ -1056,22 +1056,19 @@ void radeon_dma_wait(void)
 
 /* ---- the cursor ---- */
 
-void radeon_cursor(int x, int y, int kind, const char * const * rows, int pw, int ph)
+void radeon_cursor(int x, int y, int serial, const unsigned int * px, int pw, int ph)
 {
   unsigned int o, xo = 0, yo = 0;
   if (!native || !cur_ok || !cur_wanted) return;
   o = crtc_off[cand];
-  if (kind != cur_kind) {                       /* its image: black outline, white inside */
+  if (serial != cur_kind) {                     /* its image, premultiplied (CURSOR_MODE_24_8_PRE_MULT) */
     volatile unsigned int * img = vram + cur_at / 4;
     int r, c;
     for (r = 0; r < 64; r++)
-      for (c = 0; c < 64; c++) {
-        char k = r < ph && c < pw ? rows[r][c] : ' ';
-        img[r * 64 + c] = k == ' ' ? 0 : k == 'X' ? 0xFF000000u : 0xFFFFFFFFu;
-      }
+      for (c = 0; c < 64; c++) img[r * 64 + c] = r < ph && c < pw ? px[r * pw + c] : 0;
     __sync_synchronize();
     (void)img[0];
-    cur_kind = kind;
+    cur_kind = serial;
   }
   if (!cur_set) {                               /* (its registers as found: given back at the end) */
     int i;
@@ -1140,8 +1137,8 @@ int radeon_up(unsigned long phys, unsigned long pitch, int fw, int fh, int * w, 
 int radeon_native(void) { return 0; }
 void radeon_surface(unsigned long * out) { (void)out; }
 void radeon_down(void) { }
-void radeon_cursor(int x, int y, int kind, const char * const * rows, int pw, int ph)
-{ (void)x; (void)y; (void)kind; (void)rows; (void)pw; (void)ph; }
+void radeon_cursor(int x, int y, int serial, const unsigned int * px, int pw, int ph)
+{ (void)x; (void)y; (void)serial; (void)px; (void)pw; (void)ph; }
 void radeon_cursor_hide(void) { }
 int radeon_cursor_live(void) { return 0; }
 int radeon_dma_wanted(void) { return 0; }

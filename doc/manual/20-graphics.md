@@ -65,6 +65,7 @@ unless `gui WxH` chose another size.
 | `Mouse { x; y; buttons }` | the pointer moved or a button changed, in window coordinates; `buttons`: 1 left, 2 right, 4 middle |
 | `Key_up s` | the key whose `Key s` came was let go (several may be held at once) |
 | `Resize (w, h)` | the user asked for this size (a resizable window): answer with `Display.resize` |
+| `Moved (x, y)` | its content is now at x, y on the screen (after `Display.place w true`) |
 | `Wheel n` | the wheel over the window: `n` notches, positive downwards |
 | `Focus b` | the window got (`true`) or lost the focus |
 | `Close` | its close box was clicked, or the session ended |

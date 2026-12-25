@@ -12,7 +12,7 @@ int igfx_init(int w, int h);
 
 /* the cursor at (x, y) (its top left), shape kind (rows: ph strings of
    pw characters, ' ' clear, 'X' its outline, others its inside) */
-void igfx_cursor(int x, int y, int kind, const char * const * rows, int pw, int ph);
+void igfx_cursor(int x, int y, int serial, const unsigned int * px, int pw, int ph);
 void igfx_cursor_hide(void);
 
 /* the hardware cursor is the pointer (checked at its first showing): the

@@ -251,21 +251,18 @@ static int cursor_init(void)
   return 0;
 }
 
-void igfx_cursor(int x, int y, int kind, const char * const * rows, int pw, int ph)
+void igfx_cursor(int x, int y, int serial, const unsigned int * px, int pw, int ph)
 {
   unsigned int pos;
   if (!cur_ok) return;
-  if (kind != cur_kind) {                     /* its image: red outline, white inside */
+  if (serial != cur_kind) {                   /* its image, premultiplied as the plane reads it */
     int r, c;
     memset(cur_img, 0, 64 * 64 * 4);
     for (r = 0; r < ph && r < 64; r++)
-      for (c = 0; c < pw && c < 64; c++) {
-        char k = rows[r][c];
-        if (k != ' ') cur_img[r * 64 + c] = k == 'X' ? 0xFF000000 : 0xFFFFFFFF;
-      }
+      for (c = 0; c < pw && c < 64; c++) cur_img[r * 64 + c] = px[r * pw + c];
     for (r = 0; r < 64 * 64 * 4; r += 64) __builtin_ia32_clflush((char *)cur_img + r);
     __builtin_ia32_mfence();
-    cur_kind = kind;
+    cur_kind = serial;
   }
   pos = (x < 0 ? 0x8000u | (unsigned int)(-x) : (unsigned int)x) |
         (y < 0 ? 0x8000u | (unsigned int)(-y) : (unsigned int)y) << 16;
@@ -1846,8 +1843,8 @@ void igfx_session(void) { }
 
 int igfx_init(int w, int h) { (void)w; (void)h; return -1; }
 int igfx_cursor_live(void) { return 0; }
-void igfx_cursor(int x, int y, int kind, const char * const * rows, int pw, int ph)
-{ (void)x; (void)y; (void)kind; (void)rows; (void)pw; (void)ph; }
+void igfx_cursor(int x, int y, int serial, const unsigned int * px, int pw, int ph)
+{ (void)x; (void)y; (void)serial; (void)px; (void)pw; (void)ph; }
 void igfx_cursor_hide(void) { }
 int igfx_backlight(int step) { (void)step; return -1; }
 
