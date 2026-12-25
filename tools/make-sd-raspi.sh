@@ -30,7 +30,15 @@
 # Never the developer's system/disk.img (it holds llm.env): the card's
 # MyNOS folders start empty but for these files.
 #
-# Usage: [SIZE_MB=N] [VERBOSE=1] [TOOLCHAIN=0] [PKGS="name..."] tools/make-sd-raspi.sh [OUT]
+# EXT2=1: a card of two partitions (doc/decisions/ext2-system-disk.md): the
+#   Pi's files on a small FAT one, BOOT (/boot in MyNOS); MyNOS's own disk
+#   ext2, MYNOS: names, modes and links as Unix has them, and no file lost
+#   in a power cut. Linux reads and writes it; Windows and macOS do not: there
+#   wifi.env goes on BOOT, and MyNOS takes it in at the first start. Needs
+#   e2fsprogs. A card already in use, made into one of these:
+#   tools/ext2-disk.py card.
+#
+# Usage: [SIZE_MB=N] [EXT2=1] [VERBOSE=1] [TOOLCHAIN=0] [PKGS="name..."] tools/make-sd-raspi.sh [OUT]
 # PKGS: packages installed on the card already, as pkg install would (an
 #   OUT directory too: each replaced by this build's)
 #   (/usr/local/pkg/NAME with its "installed" record, its programs in /usr/local/bin),
@@ -51,7 +59,9 @@
 # Or OUT a directory: a card made so once, its partition mounted (the
 # desktop mounts it at /run/media/$USER/MYNOS): only what changed is
 # copied there (kernel8.img, mynos.mod, config.txt; the firmware if
-# missing), in seconds, and MyNOS's other files are kept.
+# missing), in seconds, and MyNOS's other files are kept. Of an EXT2=1
+# card OUT is BOOT; its other partition, MYNOS, mounted beside it, gets the
+# rest (without it, only BOOT's files are brought up to date).
 # The console: the screen (HDMI), and the UART (GPIO 14 TX, 15 RX,
 # 115200 8N1, 3.3 V). The keyboard: the UART's terminal; on a Pi 4 or 400
 # also a USB keyboard and mouse (usbd, behind the kernel's PCIe: btq.8.1-3,
@@ -231,23 +241,33 @@ disk_folders="etc etc/secrets home home/user var var/log var/trace var/cache loc
 if [ -d "$out" ]; then
     [ -f "$out/start4.elf" ] || [ -f "$out/kernel8.img" ] ||
         { echo "make-sd-raspi.sh: $out is not a MyNOS card's partition" >&2; exit 1; }
+    # (an EXT2=1 card: no etc beside the kernel; MyNOS's disk is the other one)
+    disk=$out
+    if [ ! -d "$out/etc" ]; then
+        disk=$(dirname "$out")/MYNOS
+        if [ ! -d "$disk/etc" ]; then
+            disk=; echo "make-sd-raspi.sh: $out is a card's BOOT and its MYNOS is not mounted beside it: only BOOT's files" >&2
+        fi
+    fi
     mkdir -p "$out/overlays"
     for f in $files; do [ -f "$out/$f" ] || cp "$fw/$f" "$out/$f"; done
-    for d in $disk_folders local/firmware/wifi; do mkdir -p "$out/$d"; done
-    for f in $wifi_files; do
-        cmp -s "$wifi/$f" "$out/local/firmware/wifi/$f" || cp "$wifi/$f" "$out/local/firmware/wifi/$f"
-    done
+    if [ -n "$disk" ]; then
+        for d in $disk_folders local/firmware/wifi; do mkdir -p "$disk/$d"; done
+        for f in $wifi_files; do
+            cmp -s "$wifi/$f" "$disk/local/firmware/wifi/$f" || cp "$wifi/$f" "$disk/local/firmware/wifi/$f"
+        done
+    fi
     cp "$tree/build/aarch64/kernel8.img" "$out/kernel8.img"
     cp "$w/mynos.mod" "$w/config.txt" "$w/README.TXT" "$out/"
     # (PKGS: each package replaced by this build's, as pkg install would)
-    if [ -n "$pkgs_ready" ]; then
-        for n in $PKGS; do rm -rf "$out/local/pkg/$n"; done
-        cp -r "$w/pkgs/pkg/." "$out/local/pkg/"
-        cp "$w/pkgs/bin/"* "$out/local/bin/"
+    if [ -n "$pkgs_ready" ] && [ -n "$disk" ]; then
+        for n in $PKGS; do rm -rf "$disk/local/pkg/$n"; done
+        cp -r "$w/pkgs/pkg/." "$disk/local/pkg/"
+        cp "$w/pkgs/bin/"* "$disk/local/bin/"
     fi
-    if [ -n "$toolchain" ]; then        # only the files that changed
-        mkdir -p "$out/local/ocaml"
-        rsync -r --checksum --no-perms --no-owner --no-group "$toolchain/" "$out/local/ocaml/"
+    if [ -n "$toolchain" ] && [ -n "$disk" ]; then        # only the files that changed
+        mkdir -p "$disk/local/ocaml"
+        rsync -r --checksum --no-perms --no-owner --no-group "$toolchain/" "$disk/local/ocaml/"
     fi
     sync
     echo "make-sd-raspi.sh: $out updated: $(cat "$tree/VERSION")${VERBOSE:+, verbose}; unmount it before taking the card out"
@@ -284,4 +304,9 @@ mt mcopy -i "$img" "$tree/build/aarch64/kernel8.img" ::/kernel8.img
 mt mcopy -i "$img" "$w/mynos.mod" "$w/config.txt" "$w/README.TXT" ::/
 [ -z "$toolchain" ] || mt mcopy -s -i "$img" "$toolchain" ::/local/ocaml
 [ -z "$pkgs_ready" ] || mt mcopy -s -o -i "$img" "$w/pkgs/pkg" "$w/pkgs/bin" ::/local/
+if [ -n "${EXT2:-}" ]; then
+    mv "$out" "$out.fat"
+    "$root/tools/ext2-disk.py" card "$out.fat" "$out" || { rm -f "$out.fat"; exit 1; }
+    rm -f "$out.fat"
+fi
 echo "make-sd-raspi.sh: $out ($(du -h --apparent-size "$out" | cut -f1)): firmware $FW_TAG, $(cat "$tree/VERSION")"

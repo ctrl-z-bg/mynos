@@ -18,6 +18,10 @@
 # (tests/hwround/hwround.ml; ROUND_SWITCHES="igfxwindows ..." for
 # /home/user): build with tools/build-all.sh first.
 #
+# EXT2=1: two partitions (doc/decisions/ext2-system-disk.md): GRUB and the
+# kernels on a small FAT one, BOOT; MyNOS's own disk ext2, MYNOS. Needs
+# e2fsprogs here; a stick already in use: tools/ext2-disk.py card.
+#
 # Usage: tools/make-usb-pc.sh [OUT [SIZE_MB]]   (tmp/mynos-pc.img, 512)
 #   dd if=tmp/mynos-pc.img of=/dev/sdX bs=4M conv=fsync   (the whole stick)
 # Tried in QEMU with UEFI (OVMF), the image as a USB stick:
@@ -310,5 +314,10 @@ PY
     mcopy -i \$img $w/LICENCE.ralink-firmware.txt ::/local/firmware/wifi/
   fi
 "
+if [ -n "${EXT2:-}" ]; then
+    mv "$out" "$out.fat"
+    tools/ext2-disk.py card "$out.fat" "$out" || { rm -f "$out.fat"; exit 1; }
+    rm -f "$out.fat"
+fi
 rm -rf "$w"
 echo "make-usb-pc.sh: $out (${size} MB): dd if=$out of=/dev/sdX bs=4M conv=fsync"

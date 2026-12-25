@@ -5,6 +5,11 @@
   tools/ext2-disk.py make IMG MB [FROM]    a new ext2 volume labelled MYNOS,
         with the folders of a MyNOS disk; FROM: a folder, or a FAT disk image,
         whose files it starts with (FROM is only read)
+  tools/ext2-disk.py card FROM TO [MB]     a card or a stick whose one FAT
+        partition is MyNOS's disk too (FROM: its image, or its device; only
+        read), as a new image TO of two: what the machine starts from stays
+        on FAT, labelled BOOT (/boot in MyNOS); etc, home, var and local go to
+        an ext2 one, labelled MYNOS. MB: the new image's size (FROM's)
   tools/ext2-disk.py mcopy|mmd|mtype|mdir|mdel|mdeltree|fsck.fat ARGUMENTS
         as the program of that name, on an image that is ext2; on any other
         the program itself. -i IMG, IMG@@1M too
@@ -157,21 +162,70 @@ def mtools(name, args):
                         disk.read(s, t + "/f"); sys.stdout.buffer.write(open(t + "/f", "rb").read())
                 else: get(disk, s, os.path.join(dst, os.path.basename(s)) if os.path.isdir(dst) else dst)
 
+def program(path):                                  # FAT keeps no x bit: from what is in it
+    with open(path, "rb") as f:
+        if f.read(4)[:2] == b"#!": return True
+        f.seek(0)
+        if f.read(4) == b"\x7fELF": return True
+        f.seek(0, 2)
+        if f.tell() < 12: return False
+        f.seek(-12, 2); return f.read(8) == b"Caml1999"         # (bytecode: its last 12 bytes)
+
+def from_fat(source, names, to):                    # a FAT image's files, bytes and times
+    if names: subprocess.run(["mcopy", "-s", "-n", "-m", "-i", source] + ["::/" + n for n in names] + [to + "/"], check=True, stdin=subprocess.DEVNULL)
+    for top, _, fs in os.walk(to):
+        for n in fs: os.chmod(os.path.join(top, n), 0o755 if program(os.path.join(top, n)) else 0o644)
+
+def format(img, at, kb, r):                         # an ext2 volume with R's files, AT bytes into IMG
+    for d in FOLDERS: os.makedirs(os.path.join(r, d), exist_ok=True)
+    p = subprocess.run(["mke2fs", "-q", "-F", "-t", "ext2", "-b", "4096", "-m", "0", "-L", "MYNOS",
+                        "-E", "root_owner=1000:1000" + (",offset=%d" % at if at else ""), "-d", r, img, "%dk" % kb], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if p.returncode: die("mke2fs: " + p.stdout.decode("utf-8", "replace"))
+    Disk("%s@@%d" % (img, at)).do(*[c for top, ds, fs in os.walk(r) for n in ds + fs for c in mine("/" + os.path.relpath(os.path.join(top, n), r))])
+
+def card(source, img, mb=None):
+    if os.path.exists(img): die("%s is there: not written over" % img)
+    with open(source, "rb") as f:
+        gap = bytearray(f.read(1 << 20)); f.seek(0, 2); mb = mb or f.tell() >> 20
+    kind, start = gap[450], struct.unpack("<I", gap[454:458])[0]
+    if gap[510:512] != b"\x55\xaa" or kind not in (0x0B, 0x0C) or start != 2048 or any(gap[462:510]): die(source + ": not a card with one FAT32 partition from 1 MB")
+    fat = source + "@@1M"
+    names = subprocess.run(["mdir", "-b", "-i", fat, "::/"], check=True, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL).stdout.decode().splitlines()
+    names = [n[2:].strip("/") for n in names]
+    disk = [n for n in names if n.lower() in ("etc", "home", "var", "local", "lost+found")]
+    if "etc" not in [n.lower() for n in disk]: die(source + ": no etc: not MyNOS's disk")
+    done = False
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(img))) as t:
+        try:
+            os.mkdir(t + "/boot"); os.mkdir(t + "/r")
+            from_fat(fat, [n for n in names if n not in disk], t + "/boot"); from_fat(fat, disk, t + "/r")
+            used = sum(os.path.getsize(os.path.join(top, n)) for top, _, fs in os.walk(t + "/boot") for n in fs) >> 20
+            boot = max(128, (2 * used + 63) // 64 * 64)                 # (room for the next kernel beside this one)
+            if mb < 1 + boot + 64: die("%d MB are too few: %d for /boot alone" % (mb, boot))
+            second = 1 + boot
+            entry = lambda b, kind, at, n: struct.pack("<B3sB3sII", b, b"\xfe\xff\xff", kind, b"\xfe\xff\xff", at * 2048, n * 2048)
+            gap[446:478] = entry(gap[446], 0x0C, 1, boot) + entry(0, 0x83, second, mb - second)
+            with open(img, "wb") as f: f.write(gap); f.truncate(mb << 20)
+            # (1 KB clusters: with mkfs.fat's own 2 KB a small one has too few to be FAT32 by the rule, and a
+            # firmware that counts them reads it as FAT16)
+            p = subprocess.run(["mkfs.fat", "-F", "32", "-s", "2", "-n", "BOOT", "--offset", "2048", img, str(boot * 1024)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if p.returncode or b"less th" in p.stdout: die("mkfs.fat: " + p.stdout.decode("utf-8", "replace"))
+            subprocess.run(["mcopy", "-s", "-m", "-i", img + "@@1M"] + [os.path.join(t, "boot", n) for n in sorted(os.listdir(t + "/boot"))] + ["::/"], check=True, stdin=subprocess.DEVNULL)
+            format(img, second << 20, (mb - second) * 1024, t + "/r")
+            done = True
+        finally:
+            if not done and os.path.exists(img): os.remove(img)
+    print("ext2-disk.py: %s: %d MB, /boot %d MB (FAT, BOOT), MyNOS's disk %d MB (ext2, MYNOS)" % (img, mb, boot, mb - second))
+
 def make(img, mb, source=None):
     if os.path.exists(img): die("%s is there: not written over" % img)
     with tempfile.TemporaryDirectory(dir=os.path.dirname(os.path.abspath(img))) as t:
         r = t + "/r"; os.mkdir(r)
         if source and os.path.isdir(source): shutil.copytree(source, r, dirs_exist_ok=True, symlinks=True)
         elif source:                                # (a FAT image: mtools', bytes and times as they are)
-            subprocess.run(["mcopy", "-s", "-n", "-m", "-i", source, "::/*", r + "/"], check=True, stdin=subprocess.DEVNULL)
-        for d in FOLDERS: os.makedirs(os.path.join(r, d), exist_ok=True)
-        part = t + "/img"
-        p = subprocess.run(["mke2fs", "-q", "-F", "-t", "ext2", "-b", "4096", "-m", "0", "-L", "MYNOS", "-E", "root_owner=1000:1000", "-d", r,
-                            part, "%dk" % (mb * 1024)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if p.returncode: die("mke2fs: " + p.stdout.decode("utf-8", "replace"))
-        owners = [c for top, ds, fs in os.walk(r) for n in ds + fs for c in mine("/" + os.path.relpath(os.path.join(top, n), r))]
-        Disk(part).do(*owners)
-        os.rename(part, img)
+            from_fat(source, ["*"], r)
+        format(t + "/img", 0, mb * 1024, r)
+        os.rename(t + "/img", img)
 
 if __name__ == "__main__":
     name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
@@ -180,6 +234,7 @@ if __name__ == "__main__":
         name, args = args[0], args[1:]
     if name in NAMES: mtools(name, args)
     elif name == "make" and len(args) in (2, 3): make(args[0], int(args[1]), *args[2:])
+    elif name == "card" and len(args) in (2, 3): card(args[0], args[1], *map(int, args[2:]))
     elif name == "shims" and len(args) == 1:
         os.makedirs(args[0], exist_ok=True)
         for n in NAMES: os.symlink(me, os.path.join(args[0], n))
