@@ -811,22 +811,24 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && [ -x build/
    command -v mke2fs >/dev/null 2>&1 && command -v e2fsck >/dev/null 2>&1; then
     mx2=$tmp/mx-ext2.img
     tools/ext2-disk.py make "$mx2" 64 tests/fat/fat16.img > "$tmp/mx2-make.txt" 2>&1
-    : > "$tmp/logmx2"
+    # (a log for each start: QEMU's serial file begins anew at each)
     mx2_boot() {
+        mx2log=$tmp/logmx2-$1
+        : > "$mx2log"
         MEM=512 VIRTIO=1 NET=1 DISK=$mx2 tools/run-qemu.sh "$ocamlrun" \
             services/registry/registry services/fs/memrofs/memrofsd systems/mynox/ramdisk.dsk \
-            -- -display none -serial null -serial "file:$tmp/logmx2" \
+            -- -display none -serial null -serial "file:$mx2log" \
             -monitor "unix:$tmp/mon-mx2,server,nowait" &
         qemu=$!
         i=0
-        while [ $i -lt $((60 * slow)) ] && [ "$(grep -ac '# $' "$tmp/logmx2")" -lt "$1" ]; do sleep 1; i=$((i + 1)); done
+        while [ $i -lt $((60 * slow)) ] && ! grep -aq '# $' "$mx2log"; do sleep 1; i=$((i + 1)); done
         sleep 3
     }
     # COMMAND WAITED-FOR: typed at the console, its line awaited
     mx2_say() {
         tools/type-keys.py "$tmp/mon-mx2" "$1\\n"
         i=0
-        while [ $i -lt $((60 * slow)) ] && ! grep -aq "$2" "$tmp/logmx2"; do sleep 1; i=$((i + 1)); done
+        while [ $i -lt $((60 * slow)) ] && ! grep -aq "$2" "$mx2log"; do sleep 1; i=$((i + 1)); done
     }
     mx2_boot 1
     mx2_say 'cd /home/user; ln -s /etc/passwd pw; echo x > a; ln a b; echo "#!/bin/sh" > s.sh; echo "echo hi" >> s.sh; chmod 755 s.sh; touch Ab ab; echo mx2-fs-$(readlink pw)-$(stat -c %h a)-$(./s.sh)-$(stat -c %a s.sh)-$(ls | grep -ic "^ab$")' 'mx2-fs-[^$]'
@@ -845,7 +847,10 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && [ -x build/
     kill -0 $qemu 2>/dev/null && printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-mx2" >/dev/null 2>&1
     wait $qemu 2>/dev/null || true
     e2fsck -fn "$mx2" > "$tmp/mx2-fsck2.txt" 2>&1; echo "mynox-ext2: e2fsck after poweroff: $?" >> "$part"
-    tr -d '\r' < "$tmp/logmx2" | grep -aoE 'mx2-(fs|git|make|uid|back)-[^ ]*' | sed 's/^/mynox-ext2: /' >> "$part"
+    # (and the superblock marked clean: s_state, byte 1082, bit 0; init's
+    # fs/1 finish before the power goes)
+    python3 -c 'import sys; d = open(sys.argv[1], "rb").read(1084); print("mynox-ext2: the superblock clean after poweroff: " + ("yes" if d[1082] & 1 else "no"))' "$mx2" >> "$part" 2>/dev/null || true
+    cat "$tmp/logmx2-1" "$tmp/logmx2-2" | tr -d '\r' | grep -aoE 'mx2-(fs|git|make|uid|back)-[^ ]*' | sed 's/^/mynox-ext2: /' >> "$part"
     rm -f "$mx2"
 fi
 }
@@ -3772,6 +3777,7 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
         expect "mynox-ext2: e2fsck after a stop with no warning: 0"
         expect "mynox-ext2: mx2-back-kept-also-one"              # both files at the next start
         expect "mynox-ext2: e2fsck after poweroff: 0"
+        expect "mynox-ext2: the superblock clean after poweroff: yes"
     fi
     expect "mynox: poweroff: QEMU ended by itself"
     expect "mynox: poweroff: on the disk: mynox-off"
