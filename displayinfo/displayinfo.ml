@@ -14,9 +14,7 @@
                             card's config.txt, used from the next start
                             (mynos-1fj6) *)
 
-(* (beside an ext2 disk the boot files are in /boot) *)
-let boot = if Sys.file_exists "/boot/config.txt" then "/boot" else "/mnt/disk0"
-let config = boot ^ "/config.txt"
+let config = "/mnt/disk0/config.txt"
 let mark = "# MyNOS: the screen's own mode (displayinfo mode)"
 let mark_end = "# (end of the screen's own mode)"
 
@@ -73,12 +71,12 @@ let set_mode () =
     let block = [ mark; "[all]"; "hdmi_group=2"; "hdmi_mode=87";
                   Printf.sprintf "hdmi_cvt=%d %d %d %d 0 0 0" w h hz (aspect own);
                   "hdmi_drive=2"; mark_end ] in
-    Save.with_open_bin (boot ^ "/config.prev") (fun oc -> output_string oc old);
-    Save.with_open_bin (boot ^ "/config.new") (fun oc ->
+    Save.with_open_bin "/mnt/disk0/config.prev" (fun oc -> output_string oc old);
+    Save.with_open_bin "/mnt/disk0/config.new" (fun oc ->
         output_string oc (String.concat "\n" (kept @ block) ^ "\n"));
-    Sys.rename (boot ^ "/config.new") config;
+    Sys.rename "/mnt/disk0/config.new" config;
     Printf.printf "displayinfo: %s: the screen's own mode, %s at %d Hz, from the next start \
-                   (the old one in %s/config.prev)\n" config (size own) hz boot
+                   (the old one in /mnt/disk0/config.prev)\n" config (size own) hz
 
 let () =
   if Array.length Sys.argv > 1 then begin

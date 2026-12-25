@@ -42,11 +42,8 @@
    again, wherever it leads (doc/decisions/ext2.md). Modes and owners are
    kept and told, and stop nobody. *)
 
-let device = if Array.length Sys.argv > 1 then Sys.argv.(1) else (prerr_endline "usage: ext2fs DEVICE [system]"; exit 2)
-(* the system's own disk (fatfs found it, and became this): the service
-   "ext2", at /mnt/disk0 *)
-let system = Array.length Sys.argv > 2 && Sys.argv.(2) = "system"
-let service_name = if system then "ext2" else "ext2-" ^ device
+let device = if Array.length Sys.argv > 1 then Sys.argv.(1) else (prerr_endline "usage: ext2fs DEVICE"; exit 2)
+let service_name = "ext2-" ^ device
 let say fmt = Printf.ksprintf (fun s -> Mynos.log ("ext2fs: " ^ s ^ "\n")) fmt
 let give_up fmt = Printf.ksprintf (fun s -> Mynos.log (Printf.sprintf "ext2fs: %s: %s\n" device s); exit 0) fmt
 
@@ -400,10 +397,6 @@ let write_inode ?(fresh = false) ?(deleted = false) f =
     if n > 1 then Sectors.write_owing sectors lba (Bytes.make (n * Block.sector) '\000');
     Bytes.fill b at (min inode_size Block.sector) '\000';
     set_u16 b at f.mode;
-    (* (MyNOS has no users: on the system's disk what it makes belongs to the
-       first one of most Linux machines, who can then change it there, the
-       card in a reader; doc/decisions/ext2-system-disk.md, 4) *)
-    if system then (set_u16 b (at + 2) 1000; set_u16 b (at + 24) 1000);
     List.iter (fun i -> set_time b (at + i) t) [ 8; 12; 16 ]
   end;
   set_u16 b (at + 4) (f.size land 0xFFFF);
@@ -1184,7 +1177,6 @@ let self = Mynos.getpid ()
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
     let me = caller.Ipc.pid in
     Fsguard.guard caller ~service:service_name r;
-    if system then Fsguard.secrets caller ~service:service_name r;
     let on_disk () = Fs.fail Fs.read_only in
     let writable = writable && not !stopped in
     began := false;
@@ -1306,6 +1298,8 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     && (ignore (owing ()); match r with Fs.Open _ -> false | Fs.Close _ | Fs.List "/" -> true | _ -> !began) then Fs.fail Fs.io;
     answer }
 
+let registered name = match Mynos.lookup name with _ -> true | exception Mynos.Error _ -> false
+
 (* a request to ourselves, once a second while there is something to write or
    to say *)
 let ticker () =
@@ -1321,34 +1315,13 @@ let ticker () =
 
 (* mounted once its name is registered; unmounted, and ended, when the drive
    is gone (a USB stick's) *)
-(* the FAT partition beside the system's (the boot files of a Pi, a PC): a
-   fatfs for it, at /boot, started again if it breaks. True once it is there *)
-let boot_partition () =
-  Drives.has_fat dev && begin
-    (* (there already: this ext2fs was started again) *)
-    if not (Drives.registered "fatfs-boot") then ignore (Thread.create (fun () ->
-        let rec run n =
-          match Mynos.wait (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sbin/fatfs.byte"; device; "boot" |]) with
-          | Mynos.Exited 0 -> ()
-          | _ when n > 0 -> Mynos.sleep 1.; run (n - 1)
-          | _ | exception _ -> say "%s: no /boot" device in
-        run 5) ());
-    let there () = match Mount.call Mount.List with
-      | l -> List.exists (fun (e : Mount.entry) -> e.path = "/boot" || e.path = "boot") l | exception _ -> false in
-    let rec wait n = there () || (n > 0 && (Mynos.sleep 0.05; wait (n - 1))) in
-    wait 100
-  end
-
 let mount_and_watch () =
-  let log = say "%s" in
-  if system then begin
-    (* (/boot first: who waits for the disk finds both) *)
-    ignore (boot_partition ());
-    Drives.mount ~say:log "/mnt/disk0" service_name ~ro:(not writable);
-    Drives.watch ~say:log ~taken:device
-  end;
   let at = "/mnt/" ^ device in
-  Drives.mount ~say:log at service_name ~ro:(not writable);
+  let rec wait n = if not (registered service_name) && n > 0 then (Mynos.sleep 0.05; wait (n - 1)) in
+  wait 200;
+  (match Mount.call (Mount.Mount (at, service_name, not writable)) with
+   | () -> say "%s mounted at %s%s" service_name at (if writable then "" else ", read only")
+   | exception e -> say "%s not mounted: %s" service_name (Printexc.to_string e));
   if String.length device > 3 && String.sub device 0 3 = "usb" then begin
     let rec gone n =
       n = 0 || match Block.read dev 0 1 with _ -> false | exception _ -> Mynos.sleep 0.5; gone (n - 1) in

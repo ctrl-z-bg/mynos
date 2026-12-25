@@ -269,7 +269,7 @@ let cstring s off =
     | Some e -> String.sub s off (e - off)
     | None -> String.sub s off (String.length s - off) ^ "…"
 
-let fs_service = function "memrofsd" | "tmpfs" | "fatfs" | "ext2fs" -> true | _ -> false
+let fs_service = function "memrofsd" | "tmpfs" | "fatfs" -> true | _ -> false
 
 let fs_request d =
   let w i = if String.length d >= i + 4 then i32 d i else 0 in

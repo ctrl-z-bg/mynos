@@ -101,7 +101,7 @@ let () =
            (Printf.sprintf "Its own mode: %s at %d Hz%s" (size_text o) hz (if name = "" then "" else " (" ^ name ^ ")"));
          y := !y + 18;
          (match driven with
-          | Some dr when dr <> o && (exists "/mnt/disk0/config.txt" || exists "/boot/config.txt") ->
+          | Some dr when dr <> o && exists "/mnt/disk0/config.txt" ->
             if Gui.button ~h:24 ui 16 !y 300 "Use its own mode from the next start" then begin
               Gui.spawn ~args:[ "mode" ] "/bin/displayinfo.byte";
               st.message <- "Its own mode written into config.txt (the old one kept as config.prev): restart MyNOS to use it"

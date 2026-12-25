@@ -29,7 +29,7 @@ let exists path = Sys.file_exists path || link path <> None
    /mnt/disk0; mynos-ewyy.2) *)
 let fat_paths = lazy (
   match Mount.call Mount.List with
-  | l -> List.filter_map (fun (e : Mount.entry) -> if e.service = "fatfs" || String.starts_with ~prefix:"fatfs-" e.service then Some e.path else None) l
+  | l -> List.filter_map (fun (e : Mount.entry) -> if e.service = "fatfs" then Some e.path else None) l
   | exception _ -> [])
 
 let same_case path =

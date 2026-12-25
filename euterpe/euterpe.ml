@@ -27,7 +27,9 @@
    the wheel its Q; the right button off; a double click a new band.
    Automation: a track's A shows a lane over it (the button under it
    chooses which): a click adds a point, a drag moves it, the right
-   button removes it. A strip's name: its sends. Ctrl+S saves; L
+   button removes it. A strip's name: its page (its chain, its sends).
+   A/B: an insert's dot (in its tab, in the strip) bypasses it, B the
+   one shown; the chain's A/B button, or Shift+B, bypasses it whole. Ctrl+S saves; L
    measures the loudness. *)
 
 open Edit
@@ -343,6 +345,14 @@ let presets = [
                        (Fx.Limiter, [ (0, -1.) ]) ]) ]
 
 (* the + FX menu, for a chain (a track's, or the master's) *)
+let band_colours = [| 0xE8665E; 0xE8A23A; 0xD9CF45; 0x5CC27A; 0x58A9E8; 0xB57BE8 |]
+
+let disc g cx cy rad c =
+  for dy = - rad to rad do
+    let hw = int_of_float (sqrt (float (rad * rad - dy * dy))) in
+    Gfx.fill g (cx - hw) (cy + dy) (2 * hw + 1) 1 c
+  done
+
 (* the FX bank's returns ready made: a bus each, its effect wet only *)
 let returns = [
   ("Hall", [ (Fx.Convolution "", [ (0, 0.); (7, 1.) ]) ]);
@@ -372,8 +382,14 @@ let draw_inserts ui st x y w rows where (l : insert list) =
       if i < shown then begin
         let yy = y + 16 * i in
         let on = st.sel_fx = Some e.eid in
+        let off = e.bypass || (match where with Some tid -> (match find_track (project st) tid with Some t -> t.fx_off | None -> false)
+                                                | None -> (project st).master_fx_off) in
         Gfx.fill g x yy w 15 (if on then c_clip_head else c_bg);
-        Gfx.with_clip x yy (w - 4) 15 (fun () -> text ~c:(if e.bypass then c_dim else c_text) g (x + 4) (yy - 1) (Fx.name e.kind));
+        disc g (x + 6) (yy + 7) 3 (if off then 0x4A525C else c_solo);
+        Gfx.with_clip x yy (w - 4) 15 (fun () -> text ~c:(if off then c_dim else c_text) g (x + 13) (yy - 1) (Fx.name e.kind));
+        (* (its dot clicked: bypassed or back) *)
+        let dot = ui.clicked && Gui.hovered ui x yy 12 15 && (let px, py = ui.press in px >= x && px < x + 12 && py >= yy && py < yy + 15) in
+        if dot then edit st (fun p -> toggle_bypass p e.eid);
         (* what it takes away, a bar at the row's right (12 dB the most) *)
         (match Hashtbl.find_opt st.gr e.eid with
          | Some d when d > 0.1 && not e.bypass ->
@@ -389,7 +405,7 @@ let draw_inserts ui st x y w rows where (l : insert list) =
           Gfx.rect g x (y + 16 * k) w 15 c_auto;
           Gfx.fill g x (if k > i then y + 16 * k + 14 else y + 16 * k) w 2 c_auto
         end;
-        if here && ui.clicked then begin
+        if here && ui.clicked && not dot then begin
           if moved then (if k <> i then edit st (fun p -> move_effect p e.eid k))
           else (st.sel_fx <- (if on then None else Some e.eid); st.sends_for <- None)
         end
@@ -418,14 +434,6 @@ let value_text (q : Fx.param) v =
   if q.Fx.unit_ = "Hz" && v >= 1000. then Printf.sprintf "%.1f kHz" (v /. 1000.)
   else if q.Fx.unit_ = "" && q.Fx.hi <= 2. then Printf.sprintf "%.2f" v
   else Printf.sprintf "%.1f %s" v q.Fx.unit_
-
-let band_colours = [| 0xE8665E; 0xE8A23A; 0xD9CF45; 0x5CC27A; 0x58A9E8; 0xB57BE8 |]
-
-let disc g cx cy rad c =
-  for dy = - rad to rad do
-    let hw = int_of_float (sqrt (float (rad * rad - dy * dy))) in
-    Gfx.fill g (cx - hw) (cy + dy) (2 * hw + 1) 1 c
-  done
 
 (* a knob (an encoder): a setting on a 270-degree arc, from its centre
    when it goes both ways (a gain); dragged up or down (200 pixels its
@@ -496,10 +504,11 @@ let draw_chain_bar ?(right = 72) ui st x0 x1 y where current =
   text ~bold:true g (x0 + 10) (y + 6) (owner ^ ":");
   let start_x = x0 + 18 + Gfx.cells (owner ^ ":") * Gfx.char_w in
   (* room: up to the page's own buttons, less + and Sends *)
-  let limit = x1 - right - 40 - (if has_sends then 80 else 0) in
+  let limit = x1 - right - 40 - 100 - (if has_sends then 80 else 0) in
   let label ie = let nm = Fx.name ie.kind in if String.length nm > 12 then String.sub nm 0 11 ^ "." else nm in
   let items = Array.of_list chain in
-  let width i = Gfx.cells (label items.(i)) * Gfx.char_w + 12 + 16 in
+  let width i = Gfx.cells (label items.(i)) * Gfx.char_w + 12 + 16 + 14 in
+  let off = chain_off p where in
   let n = Array.length items in
   (* the tabs shown: from [first], so that the one shown on the page is among them *)
   let cur_i = match current with Some e -> (let r = ref 0 in Array.iteri (fun i ie -> if ie.eid = e then r := i) items; !r) | None -> 0 in
@@ -513,18 +522,30 @@ let draw_chain_bar ?(right = 72) ui st x0 x1 y where current =
     if !last = i - 1 && !cx + width i <= limit then begin
       let ie = items.(i) in
       let nm = label ie in
-      let bw = Gfx.cells nm * Gfx.char_w + 12 in
+      let bw = Gfx.cells nm * Gfx.char_w + 12 + 14 in
       if i > !first then text ~c:c_dim g (!cx - 12) (y + 6) ">";
-      if button ~on:(current = Some ie.eid) ui !cx (y + 4) bw 20 nm && current <> Some ie.eid then
-        (st.sel_fx <- Some ie.eid; st.fx_page <- 0; st.sends_for <- None);
+      (* its dot: on (green) or bypassed (grey), a click on it switches; the
+         rest of the tab shows it *)
+      let on_dot = Gui.hovered ui !cx (y + 4) 16 20 in
+      let hov = Gui.hovered ui !cx (y + 4) bw 20 in
+      let chosen = current = Some ie.eid in
+      Gfx.fill g !cx (y + 4) bw 20 (if chosen then c_clip_head else if hov then c_panel_hi else c_panel);
+      Gfx.rect g !cx (y + 4) bw 20 c_line;
+      disc g (!cx + 9) (y + 14) 4 (if ie.bypass || off then 0x4A525C else c_solo);
+      text ~bold:chosen ~c:(if ie.bypass || off then c_dim else c_text) g (!cx + 18) (y + 6) nm;
+      if ui.clicked && on_dot then edit st (fun p -> toggle_bypass p ie.eid)
+      else if ui.clicked && hov && not chosen then (st.sel_fx <- Some ie.eid; st.fx_page <- 0; st.sends_for <- None);
       cx := !cx + bw + 16;
       last := i
     end
   done;
   if !last < n - 1 then (text ~c:c_dim g (!cx - 6) (y + 6) (Printf.sprintf "+%d" (n - 1 - !last)); cx := !cx + 24);
   if button ui !cx (y + 4) 24 20 "+" then open_fx_menu ui st where;
+  (* A/B: the whole chain bypassed (Shift+B), each insert keeping its own *)
+  if chain <> [] && button ~on:off ~on_colour:c_mute ui (!cx + 34) (y + 4) 88 20 (if off then "B: all off" else "A/B") then
+    edit st (fun p -> toggle_chain p where);
   if has_sends then
-    if button ~on:(current = None) ui (!cx + 40) (y + 4) 64 20 "Sends" && current <> None then
+    if button ~on:(current = None) ui (!cx + 134) (y + 4) 64 20 "Sends" && current <> None then
       (st.sends_for <- where; st.sel_fx <- None)
 
 (* a channel's page with no insert shown: its chain, its send knobs (a
@@ -1978,6 +1999,17 @@ let () =
             | "\027[3~" | "\127" | "\b" -> if st.sel = None && st.sel_clip <> None then remove_chosen st else delete_sel st
             | "n" | "N" -> normalize_clip st
             | "r" | "R" -> render_selection st
+            | "b" -> (match st.sel_fx with
+                | Some eid -> edit st (fun p -> toggle_bypass p eid);
+                  st.status <- (match find_effect (project st) eid with Some (_, e) -> Fx.name e.kind ^ (if e.bypass then ": bypassed" else ": on") | None -> "")
+                | None -> st.status <- "Show an effect first (a click on it in a strip)")
+            | "B" ->
+              let where = match st.sel_fx with
+                | Some eid -> (match find_effect (project st) eid with Some (w, _) -> Some w | None -> None)
+                | None -> (match st.sends_for with Some tid -> Some (Some tid) | None -> None) in
+              (match where with
+               | Some w -> edit st (fun p -> toggle_chain p w); st.status <- (if chain_off (project st) w then "B: the chain bypassed" else "A: the chain on")
+               | None -> st.status <- "Show a channel's page first (a click on its name)")
             | "\019" -> save st
             | "l" | "L" -> measure_loudness st
             | "m" | "M" -> add_marker_here st

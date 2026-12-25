@@ -1,8 +1,7 @@
 (* secretsd: the keeper of /etc/secrets (mynos-ewyy.7,
    doc/decisions/filesystem.md, proposal D). Keys and passwords
    (llm.env, wifi.env, telegram.env, wg.key, approvals.key, ssh/) are
-   files of the disk's etc/secrets, which the disk's service (fatfs, or
-   ext2) gives to no one but this
+   files of the disk's etc/secrets, which fatfs gives to no one but this
    service (nor to ipcd's bridge: never exported); secretsd serves them,
    fs/1, mounted at /etc/secrets (/etc/fstab), to the programs its rules
    name. A rule is a secret (a file, or a folder with its "/") and who
@@ -32,51 +31,10 @@
    own: the others' secrets do not wait for the person (sshd's keys did,
    and no login was answered: mynos-ru0r). *)
 
-(* the service that has the system's disk: the mount table's ("disk" until it
-   is there) *)
-let rec the_disk tries =
-  match Mount.call (Mount.Resolve "/mnt/disk0") with
-  | service, _, _ when service <> "disk" -> service
-  | _ | exception _ ->
-    if tries = 0 then Fs.fail Fs.not_found else (Mynos.sleep 0.1; the_disk (tries - 1))
-
+let fatfs () = Fs.connect "fatfs"
 let on_disk name = if name = "" then "etc/secrets" else "etc/secrets/" ^ name
 
 let log m = Mynos.log ("secretsd: " ^ m)
-
-(* an ext2 card is not written on Windows or a Mac: who prepares one there
-   leaves wifi.env on its FAT partition, /boot. It comes here at the first
-   start, and goes from there, where any program reads it, once it is here and
-   read back (doc/decisions/ext2-system-disk.md, 5) *)
-let from_boot c =
-  let there = "/boot/wifi.env" in
-  match In_channel.with_open_bin there In_channel.input_all with
-  | exception Sys_error _ -> ()
-  | text ->
-    try
-      (try Fs.call c (Fs.Mkdir (on_disk "")) with Ipc.Remote_error _ -> ());
-      let fd = Fs.call c (Fs.Open (on_disk "wifi.env", Fs.(o_write lor o_creat lor o_trunc))) in
-      let rec put i = if i < String.length text then
-          put (i + Fs.call c (Fs.Write (fd, String.sub text i (min Fs.io_max (String.length text - i))))) in
-      put 0;
-      Fs.call c (Fs.Close fd);
-      let fd = Fs.call c (Fs.Open (on_disk "wifi.env", 0)) in
-      let b = Buffer.create 256 in
-      let rec get () = match Fs.call c (Fs.Read (fd, Fs.io_max)) with "" -> () | d -> Buffer.add_string b d; get () in
-      get ();
-      Fs.call c (Fs.Close fd);
-      if Buffer.contents b <> text then failwith "read back, it is not the same";
-      ignore (Fs.call c (Fs.List "/"));           (* (on the disk now, or an error) *)
-      Sys.remove there;
-      log "wifi.env: from /boot to /etc/secrets"
-    with e -> log ("wifi.env: left in /boot: " ^ Printexc.to_string e)
-
-let first = Mutex.create () and looked = ref false
-let disk () =
-  let c = Fs.connect (the_disk 50) in
-  if not !looked then Mutex.protect first (fun () ->
-      if not !looked then (from_boot c; looked := true));
-  c
 
 let default_rules = [
   "llm.env", [ "llmd@init" ];
@@ -92,7 +50,7 @@ let default_rules = [
 (* /etc/secrets/rules, read at each check (small; the user may change it) *)
 let rules () =
   match
-    let c = disk () in
+    let c = fatfs () in
     let fd = Fs.call c (Fs.Open (on_disk "rules", 0)) in
     let b = Buffer.create 512 in
     let rec go () = match Fs.call c (Fs.Read (fd, Fs.io_max)) with
@@ -210,7 +168,7 @@ let changes = Fs.(o_write lor o_creat lor o_trunc lor o_append)
 let relay f = try f () with Ipc.Remote_error (_, m) -> Fs.fail (Fs.error_of m)
 
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
-    let c = disk () in
+    let c = fatfs () in
     relay @@ fun () : a ->
     match r with
     | Fs.Open (name, flags) ->

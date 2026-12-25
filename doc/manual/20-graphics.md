@@ -657,7 +657,6 @@ and `windtree` runs it.
 
 - One font (Terminus 8 × 16); the screen's size is chosen when the
   session starts (`gui WxH`).
-- At most 64 events waiting in each window's queue. (Windows: 4096, as
-  memory allows; 32 until December 2026.)
+- At most 32 windows, 64 events waiting in each window's queue.
 - `Gui` handles one event per frame: a frame sees at most one key.
 - No drawing of images other than grey masks (PGM); no alpha in `fill`.

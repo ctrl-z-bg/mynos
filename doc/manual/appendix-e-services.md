@@ -508,20 +508,6 @@ code 0, and there is no `/home/user`.
 > Replace either with another program that speaks the same protocol, and
 > nothing above it changes.
 
-### ext2 as the system's disk
-
-By choice (FAT is what the scripts make). `fatfs`, looking for the system's
-disk, takes the first drive with a volume labelled `MYNOS`, FAT or ext2; for an
-ext2 one the process becomes `ext2fs`, the service `ext2`, with all that the
-system's disk has: `/etc/secrets` for `secretsd` only, the other drives
-started as they come. A FAT partition on the same drive (the boot files of a
-Raspberry Pi or a PC) is at `/boot`, the service `fatfs-boot`. In `/etc/fstab`
-the word `disk` stands for whichever service has it: it mounts itself at
-`/mnt/disk0`, and `mountd` puts its name in the folders bound from there. What
-MyNOS makes on it belongs to user and group 1000, so that who has the card in
-a Linux machine may change it. `wifi.env` found in `/boot` goes to
-`/etc/secrets` at the start (`doc/decisions/ext2-system-disk.md`).
-
 ### ext2 drives
 
 `ext2fs.byte DEVICE` (`services/ext2/ext2fs.ml`, OCaml) serves the ext2
@@ -866,7 +852,7 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 - *The text console survives*: the picture starts 256 KB into the card's
   memory, after VGA's text-mode memory, and the VGA registers are put
   back after the session.
-- At most 4096 windows (memory for those there are), each its creator's (`not your window`); a timer
+- At most 32 windows, each its creator's (`not your window`); a timer
   thread removes those of programs that have ended.
 - *Resizing*: a window made `resizable` gets a grip; displayd draws an
   outline while it is dragged, and on release sends the program `resize`

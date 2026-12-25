@@ -67,9 +67,7 @@ static unsigned int * vram_base;
 static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #define TOP 24                         /* the top bar */
 #define TITLE 22                       /* a window's title bar */
-/* the windows' table: room reserved for so many (main), a page of it taken
-   when a window first needs it (mynos-uh08; 32 were too few) */
-#define MAXWIN 4096
+#define MAXWIN 32
 #define MAXEV 64
 #define FB_SKIP (256 * 1024)           /* VGA's text-mode memory: kept */
 #include "igfx.h"
@@ -739,8 +737,7 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 /* the last time a window asked to wait less than the timer's period: the
    timer then checks every 10 ms (the kernel's resolution), for 2 s */
 static long fast_until = 0;
-static struct window * win;            /* MAXWIN, never moved: pointers into it are kept */
-static int nwin = 0;                   /* those after it are not in use, and were not looked at */
+static struct window win[MAXWIN];
 
 /* a window's layers (display/1's layer, mynos-irm1): a rectangle of the
    window (x, y, w x h of its content; w or h 0: hidden) showing its own
@@ -750,7 +747,7 @@ static int nwin = 0;                   /* those after it are not in use, and wer
    controller's element now (else drawn by displayd); rx..rh: the
    rectangle shown last (its lines written back from the caches again);
    show_ch..show_until: a show's answer held, as a window's */
-#define MAXLAYERS 1024                 /* (room reserved, as the windows') */
+#define MAXLAYERS 32
 struct dlayer {
   int used, id, win, x, y, w, h, bw, bh, pitch, n, shown, ox, oy, alpha, elem, elem_try, op;
   /* its view in its buffer from the offset, vw x vh (0: w x h, not
@@ -777,8 +774,7 @@ struct dlayer {
   unsigned int show_seq;
   long show_until;
 };
-static struct dlayer * lay;
-static int nlay = 0;                   /* those after it were never used */
+static struct dlayer lay[MAXLAYERS];
 static int next_layer_id = 1;
 
 /* displayd's own animations (display/1's animate, mynos-fvpy): a window
@@ -794,7 +790,7 @@ static struct anim { int used, win, lid, flags, fx, fy, fo, tx, ty, to, lift; lo
 static int layers_of(const struct window * w, struct dlayer ** ls)
 {
   int i, j, n = 0, slot = (int)(w - win);
-  for (i = 0; i < nlay; i++) {
+  for (i = 0; i < MAXLAYERS; i++) {
     struct dlayer * l = &lay[i];
     if (!l->used || l->win != slot || l->shown < 0 || l->w <= 0 || l->h <= 0) continue;
     for (j = n++; j > 0 && ls[j - 1]->id > l->id; j--) ls[j] = ls[j - 1];
@@ -877,7 +873,7 @@ static long now_s(void)
 static struct window * find(int id)
 {
   int i;
-  for (i = 0; i < nwin; i++)
+  for (i = 0; i < MAXWIN; i++)
     if (win[i].used && win[i].id == id) return &win[i];
   return NULL;
 }
@@ -1051,40 +1047,22 @@ static void compose(int x0, int y0, int x1, int y1);
 static int alpha_screen(void);
 static void viewers_damage(int x0, int y0, int x1, int y1);
 #define NET_CHANGED() compose(NP_X < NET_X ? NP_X : NET_X, 0, NET_X + NET_W + 1, TOP + NP_H + 2)
-/* the top bar's tabs, a window each, by age. No narrower than TAB_MIN: of
-   more windows than fit, a run with the focused one in it, and in the last
-   place how many are left out (*more), which a click goes on to (*next) */
-#define TAB_MIN 40
-#define TABS 256
-static int tabs(int * slots, int * more, int * next)
+static int tabs(int * slots)
 {
-  static int all[MAXWIN];
-  int n = 0, i, j, at = 0, from, room = (TABS_END - TABS_X) / TAB_MIN;
-  if (room > TABS) room = TABS;
-  if (room < 2) room = 2;
-  for (i = 0; i < nwin; i++)
+  int n = 0, i, j;
+  for (i = 0; i < MAXWIN; i++)
     if (win[i].used && win[i].shown) {
-      for (j = n; j > 0 && win[all[j - 1]].id > win[i].id; j--) all[j] = all[j - 1];
-      all[j] = i;
+      for (j = n; j > 0 && win[slots[j - 1]].id > win[i].id; j--) slots[j] = slots[j - 1];
+      slots[j] = i;
       n++;
     }
-  *more = 0; *next = -1;
-  if (n <= room) { memcpy(slots, all, n * sizeof slots[0]); return n; }
-  room--;                                /* (the last place: how many more) */
-  for (i = 0; i < n; i++) if (all[i] == focus) at = i;
-  from = at / room * room;               /* by pages: tabs do not run under the pointer */
-  j = n - from < room ? n - from : room;
-  memcpy(slots, all + from, j * sizeof slots[0]);
-  *more = n - j;
-  *next = all[(from + j) % n];
-  return j;
+  return n;
 }
 
 static void tab_rect(int k, int n, int * x0, int * x1)
 {
   int w = (TABS_END - TABS_X) / (n > 0 ? n : 1);
   if (w > 170) w = 170;
-  if (w < TAB_MIN) w = TAB_MIN;
   *x0 = TABS_X + k * w;
   *x1 = *x0 + w;
 }
@@ -1325,16 +1303,11 @@ static void draw_desktop(void)
     }
   }
   {                                    /* a tab for each window */
-    int slots[TABS], more, next, n = tabs(slots, &more, &next), k, x0, x1;
-    if (more) {
-      char m[16];
-      snprintf(m, sizeof m, "+%d", more);
-      tab_rect(n, n + 1, &x0, &x1);
-      text(x0 + 6, 4, m, 5, C_BAR_TEXT, 1);
-    }
+    int slots[MAXWIN], n = tabs(slots), k;
     for (k = 0; k < n; k++) {
       struct window * t = &win[slots[k]];
-      tab_rect(k, more ? n + 1 : n, &x0, &x1);
+      int x0, x1;
+      tab_rect(k, n, &x0, &x1);
       fill(x0, 3, x1 - 4, TOP - 4, slots[k] == focus ? C_TITLE_ON : 0x26313B);
       text(x0 + 6, 4, t->title, (x1 - x0 - 14) / 8, slots[k] == focus ? 0xFFFFFF : 0xB8C2CC,
 	   slots[k] == focus);
@@ -1793,7 +1766,7 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
     struct window * w = &win[order[i]];
     if (!w->used || !w->shown) continue;
     w->celem_try = 0;
-    for (k = 0; k < nlay; k++) if (lay[k].used && lay[k].win == (int)(w - win)) lay[k].elem_try = 0;
+    for (k = 0; k < MAXLAYERS; k++) if (lay[k].used && lay[k].win == (int)(w - win)) lay[k].elem_try = 0;
     left--;
     if (full && w != &win[fullscreen]) continue;
     if (n == VL_WINDOWS) return -1;
@@ -1900,10 +1873,10 @@ static int windows_sync(void)
     } else if (!refused) contents_why[0] = 0;
     told = !refused;
   }
-  for (i = 0; i < nwin; i++) {
+  for (i = 0; i < MAXWIN; i++) {
     struct window * w = &win[i];
     int now = !refused && w->used && w->shown && w->celem_try, lost = w->celem && !now, k;
-    for (k = 0; k < nlay; k++) {
+    for (k = 0; k < MAXLAYERS; k++) {
       struct dlayer * l = &lay[k];
       int lnow;
       if (!l->used || l->win != i) continue;
@@ -1961,11 +1934,10 @@ static void lift_sync(void)
   struct vl_window ws[8];
   struct window * cand[8];
   struct window * f = NULL;
-  static char drawn[MAXWIN];           /* (drawn before the planes changed) */
+  char drawn[MAXWIN] = { 0 };          /* (drawn before the planes changed) */
   static int never, asked;
   int n = 0, i, k, took, ok, room, parts = 0;
   if (busy || never || !vl_has_lift()) return;
-  memset(drawn, 0, nwin);
   /* (busy all through: eb_ready and eb_draw below may come back here, a
      lifted window drawn: the TravelMate 2026-12-21, displayd's stack
      overflowed, lift_sync -> eb_ready -> eb_draw -> lift_sync ...) */
@@ -2041,7 +2013,7 @@ static void lift_sync(void)
      their planes still cover them: set down after the planes changed, the
      screen showed what was under them meanwhile (the TravelMate's Welcome
      window, junk at each focus change, the hardware round of 2026-12-22) */
-  for (i = 0; i < nwin; i++) {
+  for (i = 0; i < MAXWIN; i++) {
     struct window * w = &win[i];
     int stays = 0;
     if (!w->used || !w->shown) continue;
@@ -2078,7 +2050,7 @@ static void lift_sync(void)
     took = 0;
     lift_no_parts = 1;
   }
-  for (i = 0; i < nwin; i++) {
+  for (i = 0; i < MAXWIN; i++) {
     struct window * w = &win[i];
     int now = 0, cnow = w == f;
     for (k = 0; k < took - parts && k < n; k++) if (cand[k] == w) now = 1;
@@ -2617,7 +2589,7 @@ static void shows_answer(int all)
   unsigned int asked, now = vl_shown(&asked);
   long t = now_ms();
   int i;
-  for (i = 0; i < nwin && shows_out > 0; i++) {
+  for (i = 0; i < MAXWIN && shows_out > 0; i++) {
     struct window * w = &win[i];
     if (!w->used || w->show_ch < 0) continue;
     if (all || (int)(now - w->show_seq) >= 0 || t >= w->show_until) {
@@ -2627,7 +2599,7 @@ static void shows_answer(int all)
       shows_out--;
     }
   }
-  for (i = 0; i < nlay && shows_out > 0; i++) {
+  for (i = 0; i < MAXLAYERS && shows_out > 0; i++) {
     struct dlayer * l = &lay[i];
     if (!l->used || l->show_ch < 0) continue;
     if (all || (int)(now - l->show_seq) >= 0 || t >= l->show_until) {
@@ -3151,7 +3123,7 @@ static void anims_tick(long now)
     int k;
     if (!a->used) continue;
     w = &win[a->win];
-    if (a->lid) for (k = 0; k < nlay && !l; k++) if (lay[k].used && lay[k].id == a->lid) l = &lay[k];
+    if (a->lid) for (k = 0; k < MAXLAYERS && !l; k++) if (lay[k].used && lay[k].id == a->lid) l = &lay[k];
     if (!w->used || (a->lid && !l)) { a->used = 0; continue; }
     if (a->lift && !w->lifted && !emode() && now - a->t0 > 40) {   /* (not on a plane: at once) */
       anim_set(w, l, a->flags, a->tx, a->ty, a->to);
@@ -3291,7 +3263,7 @@ static void kfs_tick(long now)
     int x, y, o, done = 0, fl = a->fill;
     if (!a->used) continue;
     w = &win[a->win];
-    if (a->lid) for (k = 0; k < nlay && !l; k++) if (lay[k].used && lay[k].id == a->lid) l = &lay[k];
+    if (a->lid) for (k = 0; k < MAXLAYERS && !l; k++) if (lay[k].used && lay[k].id == a->lid) l = &lay[k];
     if (!w->used || (a->lid && !l)) { a->used = 0; continue; }
     for (k = 0; k < a->nseg; k++) d += a->seg[k].ms;
     t = now - a->t0 - a->delay;
@@ -3870,7 +3842,7 @@ static int how_code(struct window * w)
 static void how_log(void)
 {
   int i;
-  for (i = 0; i < nwin; i++) {
+  for (i = 0; i < MAXWIN; i++) {
     struct window * w = &win[i];
     int c;
     if (!w->used || !w->shown) continue;
@@ -4275,7 +4247,7 @@ static int desk_switch(int n)
   desk_focus[cur_desk] = focus;
   cur_desk = n;
   fullscreen = desk_fs[n] >= 0 && win[desk_fs[n]].used && win[desk_fs[n]].desk == n ? desk_fs[n] : -1;
-  for (i = 0; i < nwin; i++)
+  for (i = 0; i < MAXWIN; i++)
     if (win[i].used) {
       win[i].shown = win[i].drawn && win[i].desk == n;
       /* (its element's frame drawn whole again: hidden, its content's
@@ -4326,7 +4298,7 @@ static int desk_count(int n)
   int i;
   if (n < 1 || n > MAXDESKS) return -1;
   if (cur_desk >= n) desk_switch(n - 1);
-  for (i = 0; i < nwin; i++)
+  for (i = 0; i < MAXWIN; i++)
     if (win[i].used && win[i].desk >= n) {
       for (int k = n; k < MAXDESKS; k++) if (desk_fs[k] == i) { desk_fs[k] = -1; if (desk_fs[n - 1] < 0) desk_fs[n - 1] = i; }
       win[i].desk = n - 1;
@@ -4355,13 +4327,12 @@ static void remove_window(int slot)
   if (w->msg) mynos_freeMsg(&w->msg);
   w->msg = NULL;
   buffers_free(w);
-  for (i = 0; i < nlay; i++) if (lay[i].used && lay[i].win == slot) layer_free(&lay[i]);
+  for (i = 0; i < MAXLAYERS; i++) if (lay[i].used && lay[i].win == slot) layer_free(&lay[i]);
   w->pix = NULL;
   copy_free(w);
   eb_free(w);
   for (i = j = 0; i < norder; i++) if (order[i] != slot) order[j++] = order[i];
   norder = j;
-  while (nwin > 0 && !win[nwin - 1].used) nwin--;
   for (i = 0; i < MAXDESKS; i++) {
     if (desk_fs[i] == slot) desk_fs[i] = -1;
     if (desk_focus[i] == slot) desk_focus[i] = -1;
@@ -4696,7 +4667,7 @@ static void end_session(void)
 {
   int i;
   if (!active) return;
-  for (i = 0; i < nwin; i++) if (win[i].used) remove_window(i);
+  for (i = 0; i < MAXWIN; i++) if (win[i].used) remove_window(i);
   fullscreen = -1;
   cur_desk = 0; ndesks = 4;            /* (the next session's: gui sets Settings' number) */
   for (i = 0; i < MAXDESKS; i++) desk_fs[i] = desk_focus[i] = -1;
@@ -4782,7 +4753,7 @@ static const char * set_size(int nw, int nh)
       return "the display refused it, and the size before too: the session ended";
     }
   } else why = NULL;
-  for (i = 0; i < nwin; i++) {
+  for (i = 0; i < MAXWIN; i++) {
     struct window * w = &win[i];
     if (!w->used) continue;
     if (fullscreen == i) post_resize(w, W, H);
@@ -5004,13 +4975,10 @@ static void pointer_to(int x, int y, int buttons)
       desk_switch((x - DESKS_X) / 18);
       return;
     } else if (y < TOP) {                          /* a window's tab */
-      int slots[TABS], more, next, n = tabs(slots, &more, &next), k, x0, x1;
-      if (more) {
-	tab_rect(n, n + 1, &x0, &x1);
-	if (x >= x0 && x < x1) set_focus(next);
-      }
+      int slots[MAXWIN], n = tabs(slots), k;
       for (k = 0; k < n; k++) {
-	tab_rect(k, more ? n + 1 : n, &x0, &x1);
+	int x0, x1;
+	tab_rect(k, n, &x0, &x1);
 	if (x >= x0 && x < x1 - 4) set_focus(slots[k]);
       }
     }
@@ -5524,7 +5492,7 @@ static void * timer_thread(void * arg)
     mynos_sleep(now_ms() < fast_until ? 10000 : 100000);
     pthread_mutex_lock(&lock);
     now = now_ms();
-    for (i = 0; i < nwin; i++) {
+    for (i = 0; i < MAXWIN; i++) {
       struct window * w = &win[i];
       if (w->used && w->waiting >= 0 && w->deadline && now >= w->deadline) {
 	struct event e;
@@ -5547,7 +5515,7 @@ static void * timer_thread(void * arg)
         reply_changes(&views[i]);
     if (time(NULL) % 60 != last_second) {
       last_second = time(NULL) % 60;
-      for (i = 0; i < nwin; i++) {
+      for (i = 0; i < MAXWIN; i++) {
 	int info;
 	if (!win[i].used) continue;
 	info = mynos_processInfo(win[i].owner);
@@ -5860,9 +5828,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (ww < 16 || hh < 16 || ww > WIN_MAX_W || hh > WIN_MAX_H) {
       reply_error(ch, "bad size"); return;
     }
-    for (i = 0; i < nwin && win[i].used; i++) ;
+    for (i = 0; i < MAXWIN && win[i].used; i++) ;
     if (i == MAXWIN) { reply_error(ch, "too many windows"); return; }
-    if (i == nwin) nwin++;
     w = &win[i];
     memset(w, 0, sizeof *w);
     w->used = 1;
@@ -6712,8 +6679,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         count < 1 || count > 2) { reply_error(ch, "layer: bad size or count"); return; }
     pitch = (bw + 15) & ~15;             /* (64-byte rows: what display controllers read) */
     if ((long long)pitch * bh * 4 > 16LL << 20) { reply_error(ch, "layer: a buffer of more than 16 MB"); return; }
-    for (i = 0; i < nlay && !l; i++) if (!lay[i].used) l = &lay[i];
-    if (!l && nlay < MAXLAYERS) l = &lay[nlay++];
+    for (i = 0; i < MAXLAYERS && !l; i++) if (!lay[i].used) l = &lay[i];
     if (!l) { reply_error(ch, "layer: too many layers"); return; }
     memset(l, 0, sizeof *l);
     pages = (int)(((long long)pitch * bh * 4 + 4095) / 4096);
@@ -6754,7 +6720,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       for (i = 0; i < kn; i++) { int v = wire_get_int(&r); if (i < 16) kw[i] = v; }
     }
     END();
-    for (i = 0; i < nlay && !l; i++) if (lay[i].used && lay[i].id == lid) l = &lay[i];
+    for (i = 0; i < MAXLAYERS && !l; i++) if (lay[i].used && lay[i].id == lid) l = &lay[i];
     if (!l) { reply_error(ch, "no such layer"); return; }
     if (!(w = owned(ch, win[l->win].id, caller))) return;
     /* (the rectangle it covered: drawn again where it no longer is) */
@@ -6885,7 +6851,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       int ns = 0, q;
       for (i = 0; i < n; i++) {
         struct dlayer * l = NULL;
-        for (j = 0; j < nlay && !l; j++) if (lay[j].used && lay[j].id == e[i].id && lay[j].win == slot) l = &lay[j];
+        for (j = 0; j < MAXLAYERS && !l; j++) if (lay[j].used && lay[j].id == e[i].id && lay[j].win == slot) l = &lay[j];
         if (!l) { reply_error(ch, "present: no such layer of that window"); return; }
         if (l->show_ch >= 0) { reply_error(ch, "present: a layer's show not answered yet"); return; }
         if (e[i].kind == 0) {
@@ -7002,7 +6968,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if (!(w = owned(ch, wid, caller))) return;
     if (lid) {
-      for (i = 0; i < nlay && !l; i++) if (lay[i].used && lay[i].id == lid && lay[i].win == (int)(w - win)) l = &lay[i];
+      for (i = 0; i < MAXLAYERS && !l; i++) if (lay[i].used && lay[i].id == lid && lay[i].win == (int)(w - win)) l = &lay[i];
       if (!l) { reply_error(ch, "animate: no such layer of that window"); return; }
     }
     if ((flags & 3) == 0 || ms < 0 || ms > 60000) { reply_error(ch, "animate: nothing to change, or too long"); return; }
@@ -7034,7 +7000,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!(w = owned(ch, wid, caller))) return;
     slot = (int)(w - win);
     if (lid) {
-      for (i = 0; i < nlay && !l; i++) if (lay[i].used && lay[i].id == lid && lay[i].win == slot) l = &lay[i];
+      for (i = 0; i < MAXLAYERS && !l; i++) if (lay[i].used && lay[i].id == lid && lay[i].win == slot) l = &lay[i];
       if (!l) { reply_error(ch, "keyframes: no such layer of that window"); return; }
     }
     if (iters < 0 || dir < 0 || dir > 3 || fill < 0 || fill > 3) { reply_error(ch, "keyframes: bad iterations, direction or fill"); return; }
@@ -7202,9 +7168,6 @@ int main(void)
   int port, sem, i;
   pthread_t t;
 
-  win = mmap(NULL, MAXWIN * sizeof *win, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  lay = mmap(NULL, MAXLAYERS * sizeof *lay, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (win == MAP_FAILED || lay == MAP_FAILED) { mynos_log("displayd: no memory for its windows\n"); return 1; }
   for (i = 0; i < 65536; i++) glyph_of[i] = 0xFFFF;
   load_font(0, FONT);
   load_font(1, FONT_BOLD);

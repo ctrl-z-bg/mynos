@@ -816,23 +816,13 @@ let ended s pid status =
 
 (* ---- the second phase: after the disk (init.rc's "await disk") ---- *)
 
-(* the service of the system's disk, once it is there: fatfs or ext2, which
-   names itself to mountd ("disk" in /etc/fstab till then) *)
-let the_disk () =
-  match Mount.call Mount.List with
-  | exception _ -> None
-  | l -> Option.bind (List.find_opt (fun (e : Mount.entry) -> e.path = "/mnt/disk0") l) (fun (e : Mount.entry) ->
-      if e.service = "disk" then None
-      else match Mynos.lookup e.service with _ -> Some e.service | exception Mynos.Error _ -> None)
-
-(* the disk there, or none (fatfs ended), within [seconds]; an ext2 one that
-   was not left clean is checked first: waited for, a minute at most *)
+(* the disk there (fatfs serves), or none (fatfs ended), within [seconds] *)
 let disk_ready seconds =
   let fatfs_ended () =
     locked (fun () -> List.exists (fun s -> s.name = "fatfs" && s.pid = 0 && s.last <> None) !services) in
-  let settled () = the_disk () <> None || fatfs_ended () in
-  wait_for seconds settled
-  || (List.exists (fun p -> p.Mynos.name = "ext2fs") (try Mynos.processes () with _ -> []) && wait_for 60. settled)
+  wait_for seconds (fun () ->
+      (match Mynos.lookup "fatfs" with _ -> true | exception Mynos.Error _ -> false)
+      || fatfs_ended ())
 
 (* the choices applied once the disk came late (the second phase started
    as the defaults said): what is off is not started again, and stopped if

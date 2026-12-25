@@ -404,41 +404,6 @@ let () =
        Display.layer_drop l;
        check "layer_drop: gone" (look 0xFFFF00 = 0 && look 0x00FFFF = 200 * 100));
   Display.destroy lw;
-  (* many windows (mynos-uh08; 32 at most, once): each its own pixels, the
-     top bar's tabs with how many are left out; all closed, a new one opens *)
-  (let n = 150 in
-   let many = List.init n (fun i ->
-       let m = Display.window ~display:d ~title:(Printf.sprintf "Many %d" i) 60 40 in
-       Gfx.fill m.Display.pixels 0 0 60 40 (0x102030 + i);
-       Display.damage m; m) in
-   Mynos.sleep 0.4;
-   let last = List.nth many (n - 1) in
-   let seen m c =
-     Display.move m 300 300;
-     Mynos.sleep 0.1;
-     count (Display.frame v 300 300 60 40) 60 40 c in
-   check (Printf.sprintf "%d windows: the last one on the screen" n) (seen last (0x102030 + n - 1) = 60 * 40);
-   check "many windows: the last has the focus"
-     (event_until last (function Display.Focus true -> true | _ -> false) <> None);
-   (* the focused window's tab is lit, "+N" after it (the last window's page
-      ends with it): a click there goes on to the oldest windows' page *)
-   let lit () =
-     let bar = Display.frame v 0 0 w 24 and x = ref (-1) in
-     for i = 0 to w - 1 do if px bar w i 3 = 0x2D6CA2 then x := i done; !x in
-   let was = lit () in
-   check "many windows: the last one's tab lit in the bar" (was > 0);
-   Display.inject_pointer v (was + 14) 12 1;
-   Display.inject_pointer v (was + 14) 12 0;
-   check "many windows: a click on how many more goes on to others"
-     (event_until last (function Display.Focus false -> true | _ -> false) <> None
-      && (let now = lit () in now > 0 && now <> was));
-   List.iter Display.destroy many;
-   let again = Display.window ~display:d ~title:"After" 60 40 in
-   Gfx.fill again.Display.pixels 0 0 60 40 0x654321;
-   Display.damage again;
-   Mynos.sleep 0.4;
-   check "many windows: closed, a new one shown" (seen again 0x654321 = 60 * 40);
-   Display.destroy again);
   let ro = Display.screen_open ~display:d () in
   check "a viewer without input may not inject"
     (match Display.inject_keys ro "x" with

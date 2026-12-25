@@ -162,6 +162,25 @@ let () =
   (match Project.of_string (Project.to_string (set_param q pe 0 3.) []) with
    | r, _, _ -> check "a plugin not found: its settings kept" (match find_effect r pe with Some (_, e) -> e.values = [| 3. |] | None -> false)
    | exception Project.Bad e -> check ("a plugin not found: " ^ e) false);
+  (* A/B: a chain bypassed whole (its inserts' own bypass kept), back *)
+  Hashtbl.replace Fx.plugins "/x/t.clap#org.test.double"
+    { Fx.p_name = "Double"; p_params = [ { Fx.pname = "amount"; lo = 0.; hi = 4.; def = 2.; unit_ = ""; log = false; stepped = false } ] };
+  let q2, e1 = add_effect p (Some t1) (Fx.Plugin "/x/t.clap#org.test.double") in
+  let q2, e2 = add_effect q2 (Some t1) (Fx.Plugin "/x/t.clap#org.test.double") in
+  let q2 = toggle_solo (toggle_bypass q2 e2) t1 in
+  let level q = Mix.render q read 0 1 out; out.(0) in
+  check (Printf.sprintf "A/B: one insert on (%.2f)" (level q2)) (near (level q2) 1.0);
+  let off = toggle_chain q2 (Some t1) in
+  check "A/B: the chain off" (near (level off) 0.5 && chain_off off (Some t1));
+  let back = toggle_chain off (Some t1) in
+  check "A/B: back, its insert's bypass as it was" (near (level back) 1.0 && (match find_effect back e2 with Some (_, e) -> e.bypass | None -> false));
+  let mq, _ = add_effect q2 None (Fx.Plugin "/x/t.clap#org.test.double") in
+  check "A/B: the master's chain off" (near (level mq) 2.0 && near (level (toggle_chain mq None)) 1.0);
+  (match Project.of_string (Project.to_string (toggle_chain (toggle_chain mq None) (Some t1)) []) with
+   | r, _, _ -> check "A/B: in a project" (r = toggle_chain (toggle_chain mq None) (Some t1))
+   | exception Project.Bad e -> check ("A/B in a project: " ^ e) false);
+  ignore e1;
+  Hashtbl.reset Fx.plugins;
   Fx.plugin_open := (fun _ _ -> None);
   (* effects reordered within their chain *)
   let q, ea = add_effect p (Some t1) Fx.Eq in

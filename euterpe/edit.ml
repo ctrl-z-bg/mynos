@@ -30,6 +30,7 @@ type track = {
   bus : bool;              (* a bus: no clips of its own, what tracks send it *)
   sends : send list;       (* to buses *)
   auto : lane list;        (* its automation: a lane a setting *)
+  fx_off : bool;           (* its whole chain bypassed (A/B), each insert's own bypass kept *)
 }
 
 and send = { to_bus : int; level : float; pre : bool }   (* linear; before the fader or after *)
@@ -49,10 +50,11 @@ type project = {
   regions : region list;   (* by [rstart] *)
   markers : marker list;   (* by [mat] *)
   master_fx : insert list; (* the master's chain, before its fader *)
+  master_fx_off : bool;    (* the master's chain bypassed (A/B) *)
   next : int;              (* the next number for a clip, track, region, marker, effect *)
 }
 
-let empty rate = { rate; tracks = []; regions = []; markers = []; master_fx = []; next = 1 }
+let empty rate = { rate; tracks = []; regions = []; markers = []; master_fx = []; master_fx_off = false; next = 1 }
 
 let fresh p = (p.next, { p with next = p.next + 1 })
 
@@ -73,7 +75,7 @@ let add_track ?(name = "") p =
   let tid, p = fresh p in
   let name = if name = "" then Printf.sprintf "Track %d" (List.length p.tracks + 1) else name in
   ({ p with tracks = p.tracks @ [ { tid; name; clips = []; volume = 1.; pan = 0.; mute = false; solo = false; fx = [];
-                                    bus = false; sends = []; auto = [] } ] }, tid)
+                                    bus = false; sends = []; auto = []; fx_off = false } ] }, tid)
 
 (* a bus: a track that only gathers what is sent to it *)
 let add_bus ?(name = "") p =
@@ -276,6 +278,18 @@ let remove_effect p eid =
   { p with master_fx = g p.master_fx; tracks = List.map (fun t -> { t with fx = g t.fx; auto = lanes t.auto }) p.tracks }
 
 let toggle_bypass p eid = map_effect p eid (fun e -> { e with bypass = not e.bypass })
+
+(* a whole chain bypassed or back (a track's, or the master's: None),
+   each insert keeping its own bypass *)
+let toggle_chain p where =
+  match where with
+  | None -> { p with master_fx_off = not p.master_fx_off }
+  | Some tid -> map_track p tid (fun t -> { t with fx_off = not t.fx_off })
+
+let chain_off p where =
+  match where with
+  | None -> p.master_fx_off
+  | Some tid -> (match find_track p tid with Some t -> t.fx_off | None -> false)
 
 (* one setting changed: a new array (the project before keeps its own) *)
 let set_param p eid i v =

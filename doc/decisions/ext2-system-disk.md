@@ -145,15 +145,7 @@ that ext2 cards are prepared on Linux.
    was. Checked on some 10,000 images: 3,100 cuts repaired and found right by
    `e2fsck`, nothing promised lost, the repair cut in the middle too; and
    disks broken at random, each refused without a byte changed or repaired.
-3. The word `disk`, `/boot`, and `ext2fs` as the system's: **done**. Which
-   drive has the disk is one module of the two services (`services/fs/
-   drives.ml`). `fatfs` looks, as before; if it is an ext2 volume labelled
-   `MYNOS` the process *becomes* `ext2fs` (`execv`): on a FAT disk there is no
-   process more, and init has the same service to start again (it calls it
-   `fatfs` still). The service that has the disk mounts itself at
-   `/mnt/disk0`, and mountd puts its name wherever `fstab` said `disk`. The
-   FAT partition of the same drive is `fatfs-boot`, at `/boot`, mounted
-   first. secretsd moves `wifi.env`. Not yet: nettools' `exports`.
+3. The word `disk`, `/boot`, and `ext2fs` as the system's.
 4. A QEMU image with an ext2 disk, and the whole suite on it, on the three
    architectures.
 5. `make-sd-raspi.sh` and `make-usb-pc.sh` with `EXT2=1`, for new cards and

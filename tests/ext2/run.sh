@@ -17,7 +17,6 @@
 #   save, savefat  module Save on a disk that fills, ext2 and FAT, and in /tmp
 #   shaky          ext2 and FAT on disks that refuse some writes, all from one on,
 #                  or a sector (shaky.py)
-#   system         the whole system on an ext2 disk, /boot beside it (system.py)
 #   unread         the 4k image, a folder of it on a sector that cannot be read:
 #                  an error, not an empty folder
 #   posix          tests/posix on it
@@ -35,7 +34,6 @@ set -eu
 cd "$(dirname "$0")/../.."
 case $1 in check*)
     for i in 1k 2k 4k mix; do tests/ext2/checkbroken.py tests/ext2/$i.img ${1#check}000 ${COUNT:-400} & done; wait; exit 0 ;;
-system) python3 tests/ext2/system.py; exit 0 ;;
 shaky)
     for i in "ext2 900 9" "ext2 700 0" "ext2 bad 1" "fat16 425 9" "fat16 1301 9 6" "fat16 700 0" "fat16 bad 1" "fat32 560 9"; do echo "$i"; done |
         xargs -P 3 -I{} sh -c 'python3 tests/ext2/shaky.py {}'; exit 0 ;;
