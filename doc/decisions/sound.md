@@ -187,3 +187,41 @@ lets it play once its ring holds a quarter of a second.
   `run-qemu.sh`, only when asked.
 - **The command:** `record FILE.wav [SECONDS]`; the file's header is kept
   right as it goes, so one interrupted still plays.
+
+### 9. A low-latency duplex stream, for recording against what plays (mynos-nxp9, 2026-12-25)
+
+**Status:** proposed and being built (the owner: recording in Euterpe, "any
+ASIO card"). What ASIO and JACK give a DAW, in sound/1's way:
+
+- **One stream, both ways, on the card's clock.** `duplex` opens it: the
+  card's rate as it is (no resampling), stereo in and out, a **period**
+  the program asks for (64 to 1024 frames; the card may round it), and a
+  **ring** shared with the program (one shared message, as `open_shared`'s):
+  a 64-byte header, then R input periods and R output periods, float32
+  interleaved. The header's counters, each written by one side with
+  release and read with acquire: periods recorded (soundd's), periods
+  answered (the program's), periods the card wanted and found unanswered
+  (xruns), and the **round trip** in frames.
+- **A wake each period.** When the card hands soundd an input period k,
+  soundd writes it to the ring and sends the program a word on the
+  stream's channel; the program reads period k, writes output period
+  k + L (L periods ahead, 2 by default), counts it answered. When the card
+  wants output period j, soundd takes it from the ring if it was
+  answered, else plays silence and counts an xrun. No request and no copy
+  between the program and soundd per period: a word and a ring.
+- **Exclusive, as recording is:** one duplex stream at a time, and no
+  `record` meanwhile (one answer to "who hears me"). The other streams
+  are still mixed into what it plays (a notification is heard), after it.
+- **The round trip:** L periods, the card's queued periods out and in,
+  plus what the card says of itself (virtio: nothing; USB: its descriptors'
+  delays); then measured with a loopback (mynos-nxp9.2) and corrected. A
+  DAW places a take that many frames earlier.
+- **The card's period changed for it:** virtio's set again (SET_PARAMS) to
+  the stream's period on `duplex`, and back to 1024 frames when it ends.
+- **Real time:** soundd's card thread and the program's audio thread must
+  wake within a period; what MyNOS's scheduler gives, and whether a
+  priority is needed, is what the measures will say (no promise before).
+- **Where:** first the virtio card in QEMU (both ways on one clock); then a
+  PC's HD Audio (mynos-gx3x.13) and USB audio interfaces both ways
+  (mynos-7xhb's playing first). HDMI out with a USB microphone are two
+  clocks: refused for `duplex` until a drift follower is worth it.
