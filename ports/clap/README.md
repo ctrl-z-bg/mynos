@@ -14,4 +14,6 @@ stops only itself, and Euterpe passes its sound through
 
 `include/clap`: CLAP 1.2.11's headers (MIT, their LICENSE beside them).
 `plugins/mynos-test.c`: test plugins (a gain, a tremolo, one that
-crashes), not packaged.
+crashes), not packaged. `plugins/mynos-test-cpp.cpp`: a C++ one (an
+echo), built with musl's g++ and shipped with libstdc++.so.6 and
+libgcc_s.so.1 beside it: how C++ plugins come to MyNOS.

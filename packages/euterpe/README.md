@@ -53,7 +53,8 @@ Space plays and stops; Home goes to the start; Ctrl+Z, Ctrl+Y undo and
 redo; Ctrl+X, Ctrl+C, Ctrl+V cut, copy, paste (at the playhead); Delete;
 S splits at the playhead; F finds the songs; Ctrl+S saves; R renders
 the selection; L measures its loudness; M adds a marker, PgUp and PgDn
-go to the marks; N normalizes the chosen clip, . and , its gain; + - 0
+go to the marks; B bypasses the effect shown, Shift+B its whole chain
+(A/B); N normalizes the chosen clip, . and , its gain; + - 0
 Z zoom, Up and Down the amplitude, [ and ] the tracks' height.
 
 ## The splash
