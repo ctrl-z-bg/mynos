@@ -1091,3 +1091,42 @@ CAMLprim value caml_mynos_call_primitive4(value name, value a, value b, value c,
 {
   return ((value (*)(value, value, value, value))cap_need(name))(a, b, c, d);
 }
+
+/* ---- floats shared with a service (soundd's duplex rings, sound.md's 9):
+   a float32 Bigarray in whole pages, sent as a shared message, and its
+   first words read and written as counters (acquire, release). Called by
+   name (Caps), so packages linked for an older release start without them */
+
+CAMLprim value caml_mynos_floats_shared(value vn)
+{
+  long n = Long_val(vn);
+  size_t bytes = ((size_t)n * 4 + 4095) / 4096 * 4096;
+  void * p;
+  if (n <= 0 || !(p = aligned_alloc(4096, bytes))) caml_failwith("floats_shared: no memory");
+  memset(p, 0, bytes);
+  return caml_ba_alloc_dims(CAML_BA_FLOAT32 | CAML_BA_C_LAYOUT | CAML_BA_MANAGED, 1, p, (intnat)n);
+}
+
+CAMLprim value caml_mynos_floats_send_shared(value ch, value ba)
+{
+  CAMLparam2(ch, ba);
+  size_t bytes = ((size_t)Caml_ba_array_val(ba)->dim[0] * 4 + 4095) / 4096 * 4096;
+  int ret;
+  caml_enter_blocking_section();
+  ret = mynos_send(Int_val(ch), Caml_ba_data_val(ba), (unsigned int)bytes, MYNOS_IPC_SHARED);
+  caml_leave_blocking_section();
+  CAMLreturn(Val_int(ret));
+}
+
+CAMLprim value caml_mynos_floats_load32(value ba, value i)
+{
+  uint32_t * w = (uint32_t *)Caml_ba_data_val(ba);
+  return Val_long((long)__atomic_load_n(&w[Long_val(i)], __ATOMIC_ACQUIRE));
+}
+
+CAMLprim value caml_mynos_floats_store32(value ba, value i, value v)
+{
+  uint32_t * w = (uint32_t *)Caml_ba_data_val(ba);
+  __atomic_store_n(&w[Long_val(i)], (uint32_t)Long_val(v), __ATOMIC_RELEASE);
+  return Val_unit;
+}

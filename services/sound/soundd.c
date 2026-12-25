@@ -651,6 +651,19 @@ static struct {
 static int rec_free[VSND_PERIODS], rec_nfree;  /* the input's periods not with the card */
 static unsigned long rec_blocks;
 
+/* the duplex stream (sound.md's 9): one at a time, a virtio card's both ways */
+#define DUPLEX_PERIODS 2                   /* periods with the card each way */
+#define DUPLEX_LEAD (DUPLEX_PERIODS + 1)   /* output slot = input period + lead */
+static struct {
+  int used, id, owner, ch;
+  int period;
+  mynos_msg_t * shm;
+  struct mynos_sound_duplex_header * hdr;
+  float * in, * out;
+  unsigned int in_count, out_next;
+  short * mixbuf;                          /* the other streams' mix, added */
+} dx;
+
 /* a read's answer: [n] frames, the oldest, and those lost before them */
 static void reply_frames(int ch, int n)
 {
@@ -884,12 +897,101 @@ static void out_start(void)
   if (!out_started && pthread_create(&t, NULL, out_thread, NULL) == 0) out_started = 1;
 }
 
+/* the card's periods as they were (VSND_FRAMES, VSND_PERIODS), all of them
+   free: after a duplex stream */
+static void periods_back(void)
+{
+  int i;
+  vsnd_set_period(VSND_FRAMES, VSND_PERIODS);
+  vsnd_nfree = rec_nfree = 0;
+  for (i = 0; i < VSND_PERIODS; i++) vsnd_free[vsnd_nfree++] = rec_free[rec_nfree++] = i;
+  playing = 0;
+}
+
+static void duplex_end(const char * why)
+{
+  if (!dx.used) return;
+  mynos_log("soundd: the duplex stream of process %d ends (%s): %u periods, %u xruns, lead %u\n",
+            dx.owner, why, dx.in_count, dx.hdr ? dx.hdr->xruns : 0, dx.hdr ? dx.hdr->lead : 0);
+  dx.used = 0;
+  if (dx.ch >= 0) mynos_freeChannel(dx.ch);
+  dx.ch = -1;
+  if (dx.shm) mynos_freeMsg(&dx.shm);
+  dx.shm = NULL; dx.hdr = NULL;
+  free(dx.mixbuf); dx.mixbuf = NULL;
+  periods_back();
+}
+
+/* an output period of the duplex stream: its slot, if the program answered
+   it in time (else silence, an xrun), with the other streams' mix added */
+static void duplex_fill(short * out, int frames)
+{
+  unsigned int o = dx.out_next++, answered = __atomic_load_n(&dx.hdr->answered, __ATOMIC_ACQUIRE);
+  int f, any;
+  if ((int)(answered - o) > 0) {
+    const float * q = dx.out + (o % MYNOS_SOUND_DUPLEX_SLOTS) * (unsigned int)dx.period * 2;
+    for (f = 0; f < 2 * frames; f++) {
+      float v = q[f] * 32767.f;
+      out[f] = v > 32767.f ? 32767 : v < -32768.f ? -32768 : (short)v;
+    }
+  } else {
+    memset(out, 0, (size_t)frames * 4);
+    if (o >= dx.hdr->lead) {
+      __atomic_store_n(&dx.hdr->xruns, dx.hdr->xruns + 1, __ATOMIC_RELEASE);
+      /* (the card's output runs further ahead of its input than the lead:
+         one period more, as far as the rings allow; the round trip with it) */
+      if (dx.hdr->lead < MYNOS_SOUND_DUPLEX_SLOTS - 2 && answered != 0) {
+        __atomic_store_n(&dx.hdr->lead, dx.hdr->lead + 1, __ATOMIC_RELEASE);
+        dx.hdr->round_trip = dx.hdr->lead * (unsigned int)dx.period;
+      }
+    }
+  }
+  any = mix_frames(dx.mixbuf, frames);
+  if (any)
+    for (f = 0; f < 2 * frames; f++) {
+      int v = out[f] + dx.mixbuf[f];
+      out[f] = v > 32767 ? 32767 : v < -32768 ? -32768 : (short)v;
+    }
+}
+
+/* an input period of the duplex stream: into its slot, counted, the
+   program woken (a word on its channel); a program gone ends it */
+static void duplex_take(const short * in, int frames)
+{
+  float * q = dx.in + (dx.in_count % MYNOS_SOUND_DUPLEX_SLOTS) * (unsigned int)dx.period * 2;
+  unsigned int word;
+  int f;
+  for (f = 0; f < 2 * frames; f++) q[f] = in[f] * (1.f / 32768.f);
+  for (; f < 2 * dx.period; f++) q[f] = 0.f;
+  /* the lead the card's queue needs: its next output period is out_next,
+     the program answers this input period's into slot in_count + lead (a
+     card that takes output further ahead than thought: more, at once) */
+  {
+    unsigned int need = dx.out_next - dx.in_count;
+    if ((int)need > (int)dx.hdr->lead && need < MYNOS_SOUND_DUPLEX_SLOTS - 1) {
+      __atomic_store_n(&dx.hdr->lead, need, __ATOMIC_RELEASE);
+      dx.hdr->round_trip = need * (unsigned int)dx.period;
+    }
+  }
+  dx.in_count++;
+  __atomic_store_n(&dx.hdr->recorded, dx.in_count, __ATOMIC_RELEASE);
+  word = dx.in_count;
+  /* (not waited for: a send waits for its receiver otherwise, and the
+     card's thread must never wait for a program) */
+  if (mynos_send(dx.ch, &word, sizeof word, MYNOS_IPC_NONBLOCK) < 0 && !owner_alive(dx.owner)) {
+    duplex_end("its program is gone");
+    return;
+  }
+  if (dx.in_count % 64 == 0 && !owner_alive(dx.owner)) duplex_end("its program ended");
+}
+
 /* the input's periods that the card has filled: taken, offered again; with
    nobody recording, kept for the next recording, what they hold unread */
 static void rec_interrupt(void)
 {
   int p, frames;
   while ((p = vsnd_recorded(&frames)) >= 0) {
+    if (dx.used) { duplex_take(vsnd_rec_period(p), frames); if (dx.used) vsnd_rec_offer(p); continue; }
     if (!rec.used || rec.src) { rec_free[rec_nfree++] = p; continue; }
     if (rec.skip > 0) rec.skip--;
     else rec_take(vsnd_rec_period(p), frames);
@@ -909,6 +1011,7 @@ static void * vsnd_thread(void * arg)
     vsnd_ack();
     while ((p = vsnd_played()) >= 0) {
       half_began = now_ms();
+      if (dx.used) { duplex_fill(vsnd_period(p), vsnd_frames()); vsnd_offer(p); continue; }
       if (!playing) { vsnd_free[vsnd_nfree++] = p; continue; }
       if (mix_into(vsnd_period(p), VSND_FRAMES)) idle = 0;
       else if (++idle >= IDLE_BLOCKS * FRAMES / VSND_FRAMES) {
@@ -991,6 +1094,12 @@ static const wire_request_doc requests[] = {
     "open_at's, for who has another program's pass: its number. The stream opened with it before, "
     "if there still, ends at once." },
   { 0, "pass_over", "pass:S", "U", "The pass is no more, nor its stream." },
+  { 0, "duplex", "period:I", "(stream:I,rate:I,round_trip:I)",
+    "A low-latency stream both ways on the card's clock (sound.md's 9), one program at a "
+    "time, no recording meanwhile: periods of that many frames (64 to 1024, a power of 2). "
+    "The same connection then carries the shared rings (mynos_sound.h's duplex header, then "
+    "16 input and 16 output periods, stereo float32), and stays: soundd sends a word on it "
+    "for each input period. stop ends it." },
 };
 
 static void describe(int ch)
@@ -1126,6 +1235,75 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     reply_int(ch, s->id);
     break;
   }
+  case 25: {                                       /* duplex */
+    mynos_msg_t * m = NULL;
+    int period = wire_get_int(&r), did;
+    unsigned int got, need;
+    END();
+    if (!vsnd || !vsnd_has_input()) { reply_error(ch, "no card that records and plays on one clock"); return; }
+    if (period < 64 || period > 1024 || (period & (period - 1))) { reply_error(ch, "a period of 64 to 1024 frames, a power of 2"); return; }
+    if (dx.used) {
+      if (!owner_alive(dx.owner)) duplex_end("its program ended");
+      else { char t[64]; snprintf(t, sizeof t, "process %d has the duplex stream", dx.owner); reply_error(ch, t); return; }
+    }
+    if (recording()) { char t[64]; snprintf(t, sizeof t, "process %d is recording", rec.owner); reply_error(ch, t); return; }
+    dx.used = 1;
+    dx.owner = caller;
+    dx.id = did = next_id++;
+    dx.ch = -1;
+    dx.period = period;
+    need = MYNOS_SOUND_RING_HEADER + 2 * MYNOS_SOUND_DUPLEX_SLOTS * (unsigned int)period * 2 * sizeof(float);
+    pthread_mutex_unlock(&lock);                   /* (as open_shared) */
+    got = mynos_recv(ch, &m, 0, 2000);
+    pthread_mutex_lock(&lock);
+    if ((int)got < 0 || !m || m->size < need || !dx.used || dx.id != did ||
+        !(dx.mixbuf = malloc((size_t)period * 4))) {
+      if (m) mynos_freeMsg(&m);
+      if (dx.used && dx.id == did) dx.used = 0;
+      reply_error(ch, "duplex: no rings of that size");
+      return;
+    }
+    dx.shm = m;
+    dx.hdr = (struct mynos_sound_duplex_header *)m->start;
+    dx.in = (float *)((char *)m->start + MYNOS_SOUND_RING_HEADER);
+    dx.out = dx.in + MYNOS_SOUND_DUPLEX_SLOTS * period * 2;
+    dx.hdr->period = (unsigned int)period;
+    dx.hdr->slots = MYNOS_SOUND_DUPLEX_SLOTS;
+    dx.hdr->rate = RATE;
+    dx.hdr->lead = DUPLEX_LEAD;
+    dx.hdr->round_trip = (unsigned int)(DUPLEX_LEAD * period);
+    dx.hdr->xruns = 0;
+    __atomic_store_n(&dx.hdr->recorded, 0, __ATOMIC_RELEASE);
+    dx.in_count = 0;
+    /* the card at the stream's period, both ways; its first output periods silent */
+    if (vsnd_set_period(period, DUPLEX_PERIODS) < 0) {
+      dx.used = 0; mynos_freeMsg(&dx.shm); free(dx.mixbuf); dx.mixbuf = NULL; periods_back();
+      reply_error(ch, "the card refuses that period");
+      return;
+    }
+    vsnd_nfree = rec_nfree = 0;
+    for (i = 0; i < DUPLEX_PERIODS; i++) {
+      memset(vsnd_period(i), 0, (size_t)period * 4);
+      vsnd_offer(i);
+      vsnd_rec_offer(i);
+    }
+    dx.out_next = DUPLEX_PERIODS;
+    vsnd_start();
+    vsnd_rec_start();
+    playing = 1;
+    {                                              /* the reply; the channel stays the stream's */
+      wire_writer w;
+      wire_writer_init(&w);
+      wire_reply_ok(&w);
+      wire_put_int(&w, did);
+      wire_put_int(&w, RATE);
+      wire_put_int(&w, (int)dx.hdr->round_trip);
+      mynos_send(ch, w.buf, w.len, 0);
+      wire_writer_free(&w);
+    }
+    dx.ch = ch;
+    break;
+  }
   case 22: {                                       /* pass */
     unsigned char b[16];
     struct pass * p;
@@ -1178,6 +1356,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   case 4: {                                        /* stop */
     int sid = wire_get_int(&r);
     END();
+    if (dx.used && dx.id == sid) {
+      if (dx.owner != caller) { reply_error(ch, "not your stream"); return; }
+      duplex_end("stopped");
+      reply_unit(ch);
+      return;
+    }
     if (rec.used && rec.id == sid) {
       if (rec.owner != caller) { reply_error(ch, "not your stream"); return; }
       rec_end();
@@ -1327,6 +1511,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (rate < MIN_RATE || rate > MAX_RATE) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
     src = source();
     if (!src && (!vsnd || !vsnd_has_input())) { reply_error(ch, "no microphone"); return; }
+    if (dx.used && owner_alive(dx.owner)) {
+      char m[64];
+      snprintf(m, sizeof m, "process %d has the duplex stream", dx.owner);
+      reply_error(ch, m);
+      return;
+    }
     if (recording()) {
       char m[64];
       snprintf(m, sizeof m, "process %d is recording", rec.owner);

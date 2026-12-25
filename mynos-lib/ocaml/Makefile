@@ -209,7 +209,7 @@ sound.cmo: sound.ml sound.cmi
 media.cmi: media.mli ipc.cmi gfx.cmi display.cmi
 	$(OCAMLC) -c media.mli
 
-media.cmo: media.ml media.cmi gfx.cmi display.cmi wire.cmi ipc.cmi
+media.cmo: media.ml media.cmi gfx.cmi display.cmi wire.cmi ipc.cmi sound.cmi
 	$(OCAMLC) -c media.ml
 
 images.cmi: images.mli ipc.cmi gfx.cmi

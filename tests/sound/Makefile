@@ -4,7 +4,7 @@ CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-all: ringtest tonemic
+all: ringtest tonemic duptest
 
 ringtest: ringtest.o ../../mynos-lib/lib/libmynos.a
 	$(CC) ringtest.o -o ringtest $(LDFLAGS)
@@ -14,5 +14,9 @@ ringtest: ringtest.o ../../mynos-lib/lib/libmynos.a
 tonemic: tonemic.o ../../mynos-lib/lib/libmynos.a
 	$(CC) tonemic.o -o tonemic -lm $(LDFLAGS)
 
+# soundd's duplex stream measured (sound.md's 9)
+duptest: duptest.o ../../mynos-lib/lib/libmynos.a
+	$(CC) duptest.o -o duptest $(LDFLAGS)
+
 clean:
-	rm -f *~ *.o ringtest tonemic
+	rm -f *~ *.o ringtest tonemic duptest

@@ -5566,3 +5566,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-25** — A short recording's times were off by up to 20%: the recorder
   now gives the cycle counter's rate as the kernel measured it at boot
   (mynos-odrx), not computed from the recording's 10 ms ticks.
+- **2026-12-25** — Recording (mynos-nxp9): soundd's low-latency duplex stream
+  (sound.md 9: the virtio card both ways on its clock, rings, the round trip found
+  and reported; 7-17 ms in QEMU at 64-256 frames), runtime primitives for shared
+  floats (called by name), Euterpe's arm buttons, Rec, monitoring through the
+  chains, takes placed by the round trip. Next: USB audio playback (mynos-7xhb)
+  for real interfaces both ways.

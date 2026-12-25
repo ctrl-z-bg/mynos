@@ -38,6 +38,7 @@
 #define R_PCM_INFO       0x0100
 #define R_PCM_SET_PARAMS 0x0101
 #define R_PCM_PREPARE    0x0102
+#define R_PCM_RELEASE    0x0103
 #define R_PCM_START      0x0104
 #define R_PCM_STOP       0x0105
 #define S_OK             0x8000
@@ -49,7 +50,11 @@
 #define INFO_SIZE   32                  /* struct virtio_snd_pcm_info */
 #define MAXSTREAMS  16
 
-#define PERIOD_BYTES (VSND_FRAMES * 4)
+/* the periods now: VSND_FRAMES and VSND_PERIODS, or a duplex stream's
+   (vsnd_set_period: sound.md's 9) */
+static unsigned int period_bytes = VSND_FRAMES * 4, periods = VSND_PERIODS;
+static int tx_flight, rx_flight;        /* requests with the card */
+#define PERIOD_BYTES period_bytes
 
 static virtio_dev_t dev;
 static virtq_t ctlq, evq, txq, rxq;
@@ -104,7 +109,7 @@ static int pcm_setup(int id)
   memset(ctl, 0, 24);
   put32(ctl, R_PCM_SET_PARAMS);
   put32(ctl + 4, (unsigned int)id);
-  put32(ctl + 8, VSND_PERIODS * PERIOD_BYTES);
+  put32(ctl + 8, periods * PERIOD_BYTES);
   put32(ctl + 12, PERIOD_BYTES);
   ctl[20] = 2; ctl[21] = FMT_S16; ctl[22] = RATE_44100;
   return control(24, 4) == S_OK ? pcm_simple(R_PCM_PREPARE, id) : -1;
@@ -185,13 +190,16 @@ void vsnd_offer(int p)
   b[2].phys = per_phys + p * 8192 + 4096 + 64; b[2].len = 8; b[2].write = 1;  /* its status */
   if ((id = virtq_add(&txq, b, 3)) < 0) return;
   period_of[id] = p;
+  tx_flight++;
   virtq_kick(&txq);
 }
 
 int vsnd_played(void)
 {
   int id = virtq_get(&txq, NULL);
-  return id < 0 ? -1 : period_of[id];
+  if (id < 0) return -1;
+  tx_flight--;
+  return period_of[id];
 }
 
 int vsnd_has_input(void) { return in_id >= 0; }
@@ -209,6 +217,7 @@ void vsnd_rec_offer(int p)
   b[2].phys = rec_phys + p * 8192 + 4096 + 64; b[2].len = 8; b[2].write = 1;  /* its status */
   if ((id = virtq_add(&rxq, b, 3)) < 0) return;
   rec_of[id] = p;
+  rx_flight++;
   virtq_kick(&rxq);
 }
 
@@ -217,12 +226,42 @@ int vsnd_recorded(int * frames)
   unsigned int len = 0;
   int id = in_id < 0 ? -1 : virtq_get(&rxq, &len), p;
   if (id < 0) return -1;
+  rx_flight--;
   p = rec_of[id];
   /* (what the card wrote: the samples and the status) */
   *frames = get32(rec + p * 8192 + 4096 + 64) != S_OK || len < 8 ? 0 : (int)((len - 8) / 4);
-  if (*frames > VSND_FRAMES) *frames = VSND_FRAMES;
+  if (*frames > (int)(period_bytes / 4)) *frames = (int)(period_bytes / 4);
   return p;
 }
+
+/* both streams set to [n] periods of [frames] (a duplex stream's, or back
+   to VSND_FRAMES, VSND_PERIODS): stopped, released (the card gives back
+   every request, waited for and dropped), set, prepared; the caller offers
+   all periods again. 0, or -1 */
+int vsnd_set_period(int frames, int n)
+{
+  int k, ok;
+  if (frames < 32 || frames > 2048 || n < 2 || n > VSND_PERIODS) return -1;
+  pcm_simple(R_PCM_STOP, stream_id);
+  if (in_id >= 0) pcm_simple(R_PCM_STOP, in_id);
+  pcm_simple(R_PCM_RELEASE, stream_id);
+  if (in_id >= 0) pcm_simple(R_PCM_RELEASE, in_id);
+  for (k = 0; k < 1000 && (tx_flight > 0 || rx_flight > 0); k++) {
+    int f;
+    while (vsnd_played() >= 0) ;
+    while (in_id >= 0 && vsnd_recorded(&f) >= 0) ;
+    if (tx_flight > 0 || rx_flight > 0) mynos_sleep(1000);
+  }
+  tx_flight = rx_flight = 0;
+  period_bytes = (unsigned int)frames * 4;
+  periods = (unsigned int)n;
+  ok = pcm_setup(stream_id);
+  if (in_id >= 0 && pcm_setup(in_id) < 0) ok = -1;
+  return ok;
+}
+
+int vsnd_frames(void) { return (int)(period_bytes / 4); }
+int vsnd_nperiods(void) { return (int)periods; }
 
 void vsnd_ack(void)
 {

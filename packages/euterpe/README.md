@@ -59,6 +59,11 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   window opens from its panel's Window button (with the xserver and
   xlibs packages): what is turned there is part of the project (undo,
   saving, automation), and Euterpe's knobs move it.
+- **Recording** (a card that records and plays on one clock: soundd's
+  duplex stream): a track's R arms it, Rec (or Shift+R) records from the
+  playhead while the project plays, the armed tracks heard through their
+  effects; the take is placed where it was played, the round trip
+  taken into account. Mix, Add track gives an empty track, armed.
 - **Automation:** a track's volume, pan or any effect setting drawn as
   points over the track (its A button), read every 64 frames.
 - **Regions:** Find songs (F) proposes where a gig's songs are, from its

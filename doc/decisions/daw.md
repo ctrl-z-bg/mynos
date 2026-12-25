@@ -157,9 +157,23 @@ Named for the muse of music, as MyNOS's programs are for the myths
   which the plugins share. The SDK's mda set is a package (mda-vst3, MIT).
   Not yet: windows of a real plugin (VSTGUI needs more X libraries and
   fonts; JUCE ones too), instruments.
-- **Recording** (later): needs soundd's input and output on one clock of
-  frames (a take placed where it was played against), and smaller
-  periods for monitoring; USB MIDI (none yet) for instruments.
+- **Recording** (mynos-nxp9, 2026-12-25): on soundd's duplex stream
+  (sound.md's 9: the card's input and output on its clock, periods of 256
+  frames, rings shared with soundd, its round trip known). A track is
+  armed (its R); Rec (Shift+R) opens the stream, plays silence for a
+  pre-roll of 20 periods (the stream's lead settles), then plays the
+  timeline through it from the playhead and writes the input to a take
+  (a float WAV beside the project, or in /home/user/.euterpe/takes);
+  armed tracks are heard through their own inserts, fader and pan
+  meanwhile (Options: hear armed tracks). Stopped, the take is opened
+  (its waveform) and placed on each armed track at the frame the
+  recording began, its first lead periods (the round trip) left out, so
+  what was played lands where it was heard. The card's rate must be the
+  project's (no resampling in the loop). Euterpe reaches the stream
+  through runtime primitives called by name (Caps' way): on an older
+  MyNOS it says it cannot record. Not yet: a USB interface (mynos-7xhb),
+  the card's own latency measured and corrected, punch in and out, a
+  metronome, inputs chosen per track; USB MIDI for instruments.
 
 ## Milestones
 
