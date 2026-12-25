@@ -4135,3 +4135,24 @@ says how and what was tried; GIMP is painted in.
 **Found on the way.** The titles' bold font read by the plain font's table of
 characters: "—" was drawn "Ú". The keyboard's layout asked in InitInput was too
 late: the server had made its first keyboard, and keeps that one's map.
+
+## 2026-12-25 — `ssh -X`, and a program killed by seteuid (mynos-1vvg.3, mynos-seas)
+
+**Goal.** Phase 2 of `doc/decisions/xserver.md`: a far machine's X programs in
+MyNOS's windows, through nettools' ssh.
+
+**Symptom.** The channel opened, and xterm said "Can't open display". The X
+server answered nothing.
+
+**Wrong turns.** That its input was closed at its start (it is not); that its
+cookie file was removed too early (true, X reads it again for each program,
+but not this). Its exit status said it: signal 34.
+
+**Cause.** X.Org's server calls `seteuid` round its reading of the cookies. In
+a program with threads musl makes every thread do it, by signal 34, which
+nobody takes on MyNOS: the program ends.
+
+**Cure.** `setuid`, `setgroups` and their kind in libmynos's `linux.c`: user 0,
+the one there is, or EINVAL. tests/posix has it, with a second thread alive.
+
+**Lesson.** A child's exit status first: two guesses cost more than asking it.

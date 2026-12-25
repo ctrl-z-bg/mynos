@@ -2,7 +2,7 @@
 
 - **Issues:** mynos-1vvg (the epic, a child for each phase), mynos-coe7 (CLAP plugins' windows, which waits)
 - **Date:** 2026-12-25
-- **Status:** accepted by the owner (2026-12-25); phases 0 and 1 done (x86-64)
+- **Status:** accepted by the owner (2026-12-25); phases 0, 1 and 2 done
   the same day (its results at the end). The other figures come from reading xorg-server 26.1.0's sources and MyNOS's.
 
 ## The question
@@ -169,3 +169,26 @@ corners; a window is sized by its lower right corner only; X's old bitmap fonts
 are not there but `fixed` (xfig says so; mynos-1vvg.7). The pointer's
 picture in Intel's and Radeon's hardware cursor is written, not tried on them.
 Only the x86-64 is built.
+
+## Phase 2: `ssh -X` (2026-12-25)
+
+`packages/nettools/ssh_x11.ml` (nettools 1.15), and Ssh_client.run that takes
+the channels a server opens. Tried in QEMU with OpenSSH's sshd of a Linux PC:
+xterm, two at once from a shell left with `exit`, GIMP.
+
+- **An X server for each connection**, not one for all (a choice more than in
+  5): the programs of a far machine cannot read those of another. It starts
+  at the first X program, on a free number, and ends when ssh does, however
+  that is: it holds the other end of its input (`-lifeline`). With `DISPLAY`
+  set, the server it names.
+- **The cookies:** the far machine has a made-up one; a program that does not
+  give it is refused; the X server gets its own, never sent.
+- **After `exit`** ssh waits for the windows still open, as OpenSSH.
+- **Key to screen:** 22 ms (median of 100), as without ssh.
+- **Throughput:** 0.86 MB/s in bytecode, as nettools is published; 5.7 and
+  6.8 native (`pkg optimize nettools`, 64-bit machines), the PC to its own
+  QEMU. A program that sends whole pictures is slow in bytecode; the
+  ciphers in C: mynos-rcry.
+- **Found on the way:** `seteuid` in a program with threads ended it: musl
+  tells every thread by a signal of its own, which MyNOS does not deliver.
+  libmynos answers it now (MyNOS has one user, 0).

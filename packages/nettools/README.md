@@ -5,7 +5,7 @@ OpenSSH, their keys, and small tools for TCP, DNS, the time and domains.
 
 | Command | What it does |
 |---|---|
-| `ssh [-p PORT] [-l USER] [-i KEY] [-t\|-T] [USER@]HOST [COMMAND...]` | logs in to an SSH server: a shell, or a command |
+| `ssh [-X] [-p PORT] [-l USER] [-i KEY] [-t\|-T] [USER@]HOST [COMMAND...]` | logs in to an SSH server: a shell, or a command |
 | `scp [-P PORT] [-i KEY] [-r] SOURCE... TARGET` | copies files to or from another machine (one side `[USER@]HOST:PATH`) |
 | `sshd [-p PORT] [-F] [-v]` | the SSH server: others log in to MyNOS, and copy files with scp or sftp |
 | `ssh-keygen [-f FILE] [-C COMMENT]` | a new Ed25519 key (`-y`: its public line, `-l`: its fingerprint) |
@@ -129,6 +129,23 @@ for the password. The first time it meets a server, it shows the server's
 key and asks whether to trust it. If you answer yes, the key goes into
 `/etc/secrets/ssh/known_hosts`. A server whose key has changed is refused. In a
 shell, `~.` at the start of a line closes the connection.
+
+### Windows of another machine: ssh -X
+
+```
+ssh -X alice@example.org gimp      its windows are MyNOS's
+```
+
+The X11 programs started there show their windows here. The package
+`xserver` is needed (`pkg install xserver`), and on the other machine an
+`sshd` with `X11Forwarding yes` and `xauth`. Each `ssh -X` has an X server of
+its own, started at the first program and ended with it; if `DISPLAY` is set
+(`:0`), the server it names. `-X` is never on by itself: the programs of that
+machine can read each other's windows and keys. After `exit`, `ssh` waits for
+the windows still open; Ctrl-C closes them.
+
+Programs that send many pictures go about seven times faster with nettools
+compiled for the processor: `pkg optimize nettools` (64-bit machines).
 
 ### Copying files: scp
 

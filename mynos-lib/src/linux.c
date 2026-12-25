@@ -36,6 +36,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <elf.h>
 #include <limits.h>
 #include <stddef.h>
@@ -63,6 +64,35 @@ const char __mynos_linux_calls[] = "MyNOS native generation 2.1";
 static const void * const for_the_c_library[] __attribute__((used)) = {
   (const void *)readlink, (const void *)execve,
 };
+
+/* ---- users ----
+   MyNOS has one, 0 (getuid). To become it again is done; another does not
+   exist, which Linux too calls EINVAL. musl's go to every thread by a
+   signal of its own (34), which here ended the program: X.Org's server
+   reading its cookies (mynos-seas) */
+
+static int one_user(uid_t a, uid_t b, uid_t c)   /* (-1: left as it is) */
+{
+  if ((a == 0 || a == (uid_t)-1) && (b == 0 || b == (uid_t)-1) && (c == 0 || c == (uid_t)-1)) return 0;
+  errno = EINVAL;
+  return -1;
+}
+
+int setuid(uid_t u) { return one_user(u, u, u); }
+int setgid(gid_t g) { return one_user(g, g, g); }
+int seteuid(uid_t u) { return one_user(u, u, u); }
+int setegid(gid_t g) { return one_user(g, g, g); }
+int setreuid(uid_t r, uid_t e) { return one_user(r, e, e); }
+int setregid(gid_t r, gid_t e) { return one_user(r, e, e); }
+int setresuid(uid_t r, uid_t e, uid_t s) { return one_user(r, e, s); }
+int setresgid(gid_t r, gid_t e, gid_t s) { return one_user(r, e, s); }
+
+int setgroups(size_t n, const gid_t * list)
+{
+  size_t i;
+  for (i = 0; i < n; i++) if (one_user(list[i], 0, 0) < 0) return -1;
+  return 0;
+}
 
 /* ---- a file in memory, for musl: time zones, locales, catalogs ---- */
 

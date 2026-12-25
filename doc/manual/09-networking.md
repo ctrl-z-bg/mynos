@@ -484,6 +484,18 @@ lets it go anywhere MyNOS reaches.
 | `whois NAME` | who holds a domain |
 | `portscan HOST [PORTS]` | which TCP ports answer: `portscan 10.0.2.2 1-1024` |
 
+### Windows of another machine — `ssh -X`
+
+With the package `xserver` too, X11 programs of a Linux machine show their
+windows in MyNOS:
+
+```
+ssh -X alice@example.org gimp
+```
+
+Each is a window as the others, with its menus, and what is copied goes both
+ways. nettools' own page (`man nettools`) says what the other machine needs.
+
 ## 9.10 Services of another machine — `ipcd`, `ipc` (package nettools)
 
 Every MyNOS service speaks a typed protocol (chapter 16). (A guide, step
