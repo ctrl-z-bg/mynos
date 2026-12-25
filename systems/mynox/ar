@@ -1,0 +1,4 @@
+#!/bin/sh
+# ar for MyNOX's programs (mynos-7wqy.4): TinyCC's own (tcc -ar: r, c, s, t, x, v),
+# which Makefiles and configure scripts call as ar
+exec tcc -ar "$@"

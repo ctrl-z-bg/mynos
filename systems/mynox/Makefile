@@ -65,14 +65,14 @@ NETTOOLS_COMMANDS = ssh scp sshfs ssh-keygen dig sntp portscan ipc wg net
 TOOLS = $(T)/build/mynox-tools
 TOOLS_FILES = $(if $(wildcard $(TOOLS)/usr),$(shell cd $(TOOLS) && find . -type f | sed 's,^\./,,'))
 
-ramdisk.dsk: $(SBIN) $(BIN) fstab telinit shutdown nettool displayctl startx $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
+ramdisk.dsk: $(SBIN) $(BIN) fstab telinit shutdown nettool displayctl startx ar ranlib ld config.site $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
 	$(T)/services/fs/memrofs/tool/createDisk \
 	  $(foreach f,$(SBIN),sbin/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \
 	  bin/busybox=$(BUSYBOX)/busybox \
 	  $(foreach c,$(NETTOOLS_COMMANDS),usr/bin/$(c)=nettool) \
 	  $(foreach f,$(TOOLS_FILES),$(f)=$(TOOLS)/$(f)) \
-	  $(if $(wildcard $(TOOLS)/usr/bin/tcc),usr/bin/cc=$(TOOLS)/usr/bin/tcc) \
+	  $(if $(wildcard $(TOOLS)/usr/bin/tcc),usr/bin/cc=$(TOOLS)/usr/bin/tcc usr/bin/ar=ar usr/bin/ranlib=ranlib usr/bin/ld=ld usr/share/config.site=config.site) \
 	  $(foreach a,$(APPLETS),$(a)=$(BUSYBOX)/busybox) \
 	  share/cacert.pem=$(T)/third_party/ca-certificates/cacert.pem \
 	  share/fonts/terminus16.psf=$(T)/third_party/fonts/terminus16.psf \

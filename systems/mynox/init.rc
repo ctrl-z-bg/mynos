@@ -25,6 +25,7 @@ env HOME=/home/user
 env USER=user
 env SHELL=/bin/sh
 env TERM=linux
+env CONFIG_SITE=/usr/share/config.site
 driver netd
 # the screen's server (displayd: text mode until startx turns its graphical
 # session on, for X; mynos-7wqy.5)
