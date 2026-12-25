@@ -665,19 +665,20 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     # commands by name (ssh-keygen)
     tools/type-keys.py "$tmp/mon-mx" 'echo mynox-etc-$(whoami)-$(grep -c ^nameserver /etc/resolv.conf)\n'
     tools/type-keys.py "$tmp/mon-mx" 'ssh-keygen > /tmp/kg.txt 2>&1; echo mynox-keygen-$?\n'
-    # /proc (procfs, mynos-7wqy.9): pidof finds init and the shell, ps shows
-    # the arguments, a static program its own file (env -i too)
-    tools/type-keys.py "$tmp/mon-mx" 'sleep 30 & echo mynox-proc-$(pidof -s init)-$(pidof sleep | grep -cw $!)-$(ps -o args | grep -c "^sleep 30")-$(env -i /usr/bin/readlink /proc/self/exe)\n'
     i=0
     while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-keygen-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # /proc (procfs, mynos-7wqy.9): pidof finds init and the shell, ps shows
+    # the arguments, a static program its own file (env -i too); typed once
+    # ssh-keygen is done (typed while it ran, its echo fell into its line)
+    tools/type-keys.py "$tmp/mon-mx" 'sleep 30 & echo mynox-proc-$(pidof -s init)-$(pidof sleep | grep -cw $!)-$(ps -o args | grep -c "^sleep 30")-$(env -i /usr/bin/readlink /proc/self/exe)\n'
     # (/proc's line written, before anything else is typed: its echo is
     # not to fall inside the line)
     i=0
     while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-proc-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
     # the network as ifconfig and route see it (netd's interfaces,
-    # mynos-7wqy.16; typed once ssh-keygen and /proc's line are done, which took what was typed while they ran): eth0's address the one netd got (mynox-etc's
-    # resolv.conf is from the same answer), the default route its gateway,
-    # setting refused
+    # mynos-7wqy.16): eth0's address the one netd got, the default route
+    # its gateway, setting refused (typed once ssh-keygen and /proc's line
+    # are done: what is typed while a program runs is its own)
     tools/type-keys.py "$tmp/mon-mx" 'echo mynox-if-$(ifconfig eth0 | grep -o "inet addr:[0-9.]*" | cut -d: -f2)-$(route -n | grep -c "^0.0.0.0 *10.0.2.2 ")-$(grep -c "eth0:" /proc/net/dev)-$(ifconfig eth0 10.9.9.9 2>&1 | grep -c "not permitted")\n'
     i=0
     while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-if-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
