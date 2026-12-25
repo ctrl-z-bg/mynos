@@ -7,12 +7,13 @@
 exception Failed of string
 
 (* the hosts: claphost for a .clap, lv2host for an LV2 bundle (a folder
-   NAME.lv2; doc/decisions/daw.md, LV2 plugins); their package's, or
-   beside Euterpe for tests. Both speak the same messages *)
+   NAME.lv2; doc/decisions/daw.md, LV2 plugins); in Euterpe's own native
+   package (beside it), or in /home/user for tests. Both speak the same
+   messages *)
 let is_lv2 file = Filename.check_suffix file ".lv2"
 let host_for file =
   let name = if is_lv2 file then "lv2host" else "claphost" in
-  List.find_opt Sys.file_exists [ "/usr/local/pkg/euterpe-clap/bin/" ^ name; "/home/user/" ^ name ]
+  List.find_opt Sys.file_exists [ "/usr/local/pkg/euterpe/bin/" ^ name; "/home/user/" ^ name ]
 
 (* where plugins are: the user's, the packages' (clap/ and lv2/) *)
 let plugin_dirs () =
@@ -44,7 +45,7 @@ let counter = ref 0
 (* claphost started on FILE, and our channel to it *)
 let start file =
   match host_for file with
-  | None -> raise (Failed ((if is_lv2 file then "lv2host" else "claphost") ^ " is not installed (the euterpe-clap package)"))
+  | None -> raise (Failed ((if is_lv2 file then "lv2host" else "claphost") ^ " is not here (Euterpe's native package carries it)"))
   | Some h ->
     incr counter;
     let name = Printf.sprintf "euterpe-clap-%d-%d" (Random.bits ()) !counter in
@@ -189,14 +190,14 @@ let category_of feats =
   let any_sub l = List.exists (fun f -> let f = String.lowercase_ascii f in List.exists (fun w ->
       let n = String.length w and m = String.length f in
       let rec go i = i + n <= m && (String.sub f i n = w || go (i + 1)) in go 0) l) feats in
-  if has [ "equalizer"; "eq" ] || any_sub [ "equali"; "parametric"; "filter" ] then "EQ"
+  if has [ "equalizer"; "eq"; "eqplugin"; "paraeqplugin"; "multieqplugin" ] || any_sub [ "equali"; "parametric"; "filter" ] then "EQ"
   else if has [ "compressor"; "limiter"; "gate"; "expander"; "transient-shaper"; "dynamics" ] || any_sub [ "compress"; "limit"; "gate"; "dynamic"; "expander" ] then "Dynamics"
   else if has [ "reverb" ] || any_sub [ "reverb" ] then "Reverb"
   else if has [ "delay" ] || any_sub [ "delay"; "echo" ] then "Delay"
   else if has [ "chorus"; "flanger"; "phaser"; "tremolo"; "vibrato"; "rotary-speaker"; "ring-modulator"; "pitch-shifter"; "frequency-shifter" ]
-       || any_sub [ "chorus"; "flang"; "phas"; "tremol"; "modulat"; "vibrato" ] then "Modulation"
+       || any_sub [ "chorus"; "flang"; "phas"; "tremol"; "modulat"; "vibrato"; "wah"; "vibe"; "detune" ] then "Modulation"
   else if has [ "distortion"; "amp" ] || any_sub [ "distort"; "waveshap"; "amplifier"; "overdrive"; "fuzz"; "simulator";
-                                                     "screamer"; "boost"; "drive"; "muff"; "tube"; "valve"; "preamp"; "amp" ] then "Distortion/Amp"
+                                                     "screamer"; "boost"; "drive"; "muff"; "tube"; "valve"; "preamp"; "amp"; "cabinet"; "clipper"; "ds1"; "dist" ] then "Distortion/Amp"
   else if has [ "utility"; "mixing"; "analyzer"; "surround"; "mono"; "stereo"; "glitch" ] || any_sub [ "utility"; "mixer"; "analy"; "spatial" ] then "Utility"
   else "Other"
 
