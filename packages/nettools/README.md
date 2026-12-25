@@ -83,6 +83,9 @@ of MyNOS's that listens on its own address (a VNC server, `httpd`) is
 reached from the other machine through the SSH connection, encrypted.
 From the other machine:
 
+`ssh -R PATH:PATH` too (since 1.17), for local sockets only: a socket here
+that leads to one of the machine that logs in.
+
 ```
 ssh -L 8080:127.0.0.1:80 alice@MYNOS      then http://127.0.0.1:8080
 ssh -W 127.0.0.1:80 alice@MYNOS           stdin and stdout to MyNOS's port 80
@@ -169,13 +172,33 @@ may use it. After `exit`, ssh waits for the windows still open.
 
 - The programs are those that `MYNOS_DISPLAY` works for: written in OCaml, as
   MyNOS's own. Those in C (DOSBox, ScummVM, NetSurf) open on MyNOS's screen.
-- The sound stays on MyNOS, and so does what is copied; a dead key (an
-  accent, then its letter) types nothing.
-- Flat colours and plain text are sent small, pictures as they are: about 1
-  MB/s, faster after `pkg optimize nettools`.
+- Copy and paste go both ways: texts (1 MB at most), and PNG pictures (4).
+  The programs know by `MYNOS_CLIPBOARD`.
+- The sound: X has none, so it needs a way of its own, to the PulseAudio or
+  PipeWire of the Linux machine:
+
+  ```
+  ssh -X -R /tmp/pulse:$XDG_RUNTIME_DIR/pulse/native alice@MYNOS
+  ```
+
+  or, once for all, in `~/.ssh/config` there (OpenSSH 8.4 or later):
+
+  ```
+  Host mynos
+      ForwardX11 yes
+      RemoteForward /tmp/pulse ${XDG_RUNTIME_DIR}/pulse/native
+  ```
+
+  Without it, programs play on MyNOS. With it, what they play themselves goes
+  there (`MYNOS_SOUND`): tones, WAV files, the emulators, Euterpe; not what
+  `mediad` decodes (`play` of an MP3, Ariadne's videos), nor a microphone.
+- Clipboard and sound are for programs built with a MyNOS from 2026-12-25 on;
+  an older one uses MyNOS's own.
+- Flat colours and plain text are sent small, pictures as they are: a window
+  of 1000 x 700 in 0.14 s on a PC.
 
 With an X server of this machine: `xbridge &`, with `DISPLAY` set, then
-`export MYNOS_DISPLAY=x0/display` for display `:0`.
+the `export` lines it prints (`MYNOS_DISPLAY=x0/display` for display `:0`).
 
 ### Copying files: scp
 
@@ -321,7 +344,8 @@ the whole way; `doc/decisions/wireguard.md` ("Phase 2") the protocol.
 
 In QEMU with KVM on a PC, a key exchange takes a few milliseconds and a
 whole `ssh` command 0.1 s (0.3 on a Raspberry Pi 4). Files go at about
-0.9 MB/s on the PC and 0.15 on the Pi 4, both ways: nearly all of it is
-the encryption, in OCaml's bytecode. Where there is the native compiler,
-`pkg optimize nettools` makes that 6.5 and 1.2 MB/s (start `sshd` again
+20 MB/s on the PC, both ways, where MyNOS's runtime has the cipher in C
+(from 2026-12-25; since 1.17). On an older one, with the cipher in OCaml's
+bytecode, 0.9 MB/s, and 0.15 on the Pi 4; `pkg optimize nettools`, where
+there is the native compiler, makes those 6.5 and 1.2 (start `sshd` again
 after it). Over a slow network (a Pi 400's Wi-Fi), less.

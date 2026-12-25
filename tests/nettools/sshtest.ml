@@ -33,6 +33,7 @@ let backend = {
   log = (fun m -> Printf.printf "     server: %s\n%!" m);
   forward = (fun ~user:_ ~host:_ ~port:_ -> Error (1, "no forwarding here"));
   x11 = (fun ~user:_ ~proto:_ ~cookie:_ ~single:_ ~opened:_ -> Error "none here");
+  listen = (fun ~user:_ _ ~opened:_ -> Error "no");
   subsystem = (fun ~user:_ name ~output ~exited ->
       if name <> "sftp" then None
       else

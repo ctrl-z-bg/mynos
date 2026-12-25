@@ -21,6 +21,10 @@ OCAML_RUNTIME_LIB ?= /opt/ocaml-runtime-musl
 CFLAGS = -Wall -O2 -I$(OCAML_RUNTIME_LIB) -I../mynos-lib/include
 
 STUBS = mynos_stubs.c gfx_stubs.c gzip_stubs.c
+# called by name only (caml_mynos_call_primitiveN), so not in `primitives`:
+# a bytecode program names all of that list, and one linked with it would
+# not start on a MyNOS without these
+CAP_STUBS = crypto_stubs.c
 
 all: ocamlrun $(if $(MYNOS_OCAMLOPT),libmynosrt.a)
 
@@ -56,13 +60,13 @@ LIB_OBJ = $(UNIX_OBJ) $(THREADS_OBJ) $(STR_OBJ) $(NUM_OBJ)
 # the archive's tool: the target's (an AArch64 archive's index needs it)
 MYNOS_AR ?= $(if $(filter aarch64,$(MYNOS_ARCH)),aarch64-linux-gnu-ar,ar)
 
-libmynosrt.a: mynos_stubs.o gfx_stubs.o gzip_stubs.o caps.o $(NUM_OBJ)
+libmynosrt.a: mynos_stubs.o gfx_stubs.o gzip_stubs.o crypto_stubs.o caps.o $(NUM_OBJ)
 	rm -f $@
-	$(MYNOS_AR) rcs $@ mynos_stubs.o gfx_stubs.o gzip_stubs.o caps.o $(NUM_OBJ)
+	$(MYNOS_AR) rcs $@ mynos_stubs.o gfx_stubs.o gzip_stubs.o crypto_stubs.o caps.o $(NUM_OBJ)
 
 # the table of MyNOS's own primitives by name (the runtime's capabilities)
-caps.c: gen_caps.sh $(STUBS)
-	./gen_caps.sh $(STUBS)
+caps.c: gen_caps.sh $(STUBS) $(CAP_STUBS)
+	./gen_caps.sh $(STUBS) $(CAP_STUBS)
 
 caps.o: caps.c
 	$(CC) $(CFLAGS) -c caps.c
@@ -90,9 +94,9 @@ primitives prims.c: gen_prims.sh $(STUBS) $(OCAML_RUNTIME_LIB)/primitives $(NUM_
 prims.o: prims.c
 	$(CC) $(CFLAGS) -c prims.c
 
-ocamlrun: main.o mynos_stubs.o gfx_stubs.o gzip_stubs.o caps.o prims.o $(LIB_OBJ) \
+ocamlrun: main.o mynos_stubs.o gfx_stubs.o gzip_stubs.o crypto_stubs.o caps.o prims.o $(LIB_OBJ) \
           $(OCAML_RUNTIME_LIB)/libcamlrun.a ../mynos-lib/lib/libmynos.a
-	$(CC) -o $@ main.o mynos_stubs.o gfx_stubs.o gzip_stubs.o caps.o prims.o $(LIB_OBJ) \
+	$(CC) -o $@ main.o mynos_stubs.o gfx_stubs.o gzip_stubs.o crypto_stubs.o caps.o prims.o $(LIB_OBJ) \
 	  $(OCAML_RUNTIME_LIB)/libcamlrun.a -L../mynos-lib/lib -lmynos \
 	  -lm -lpthread $(MYNOS_LDFLAGS)
 

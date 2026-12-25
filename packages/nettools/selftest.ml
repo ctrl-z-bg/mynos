@@ -31,6 +31,21 @@ let checks () = [
   "poly1305", (fun () -> hex (Poly1305.mac ~key:pk msg)), "548a79af28bb57723a6b6158f18e7354";
   "poly1305 rfc8439", (fun () -> hex (Poly1305.mac ~key:pk "Cryptographic Forum Research Group")),
   "a8061dc1305136c6c22b8baf0c0127a9";
+  (* the C's (Cipher), where the runtime has it, against OCaml's: of every
+     length up to three blocks, and a packet's *)
+  "chacha20 and poly1305, C and OCaml", (fun () ->
+      let iv = unhex "feffffff000000000102030405060708" in
+      let long = String.init 5000 (fun i -> Char.chr ((i * i + i / 7) land 255)) in
+      let same n =
+        let s = String.sub long 0 n in
+        let c = Chacha20.create ~key:pk ~iv and o = Chacha20.Ocaml.create ~key:pk ~iv in
+        let first = Chacha20.xor c s = Chacha20.Ocaml.xor o s in
+        first && Chacha20.xor c s = Chacha20.Ocaml.xor o s
+        && Poly1305.mac ~key:pk s = Poly1305.mac_ocaml ~key:pk s
+        (* the number's limbs all ones: the last subtraction *)
+        && (let f = String.make n '\255' and key = "\002" ^ String.make 15 '\000' ^ String.make 16 '\255' in
+            Poly1305.mac ~key f = Poly1305.mac_ocaml ~key f) in
+      string_of_bool (List.for_all same (5000 :: List.init 193 Fun.id))), "true";
   "x25519 public", (fun () -> hex (Curve25519.x25519_public xa)),
   "55026bed7aaa75017d5b31546bfd657fe2b685aa4eb38b1d76bbcbce9b81d511";
   "x25519 shared", (fun () ->

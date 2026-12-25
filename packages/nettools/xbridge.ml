@@ -11,6 +11,10 @@
    DISPLAY names: a far one's through ssh -X, or Xmynos. displayd has no
    part in it, nor need it be running.
 
+   With it that screen's clipboard, x10/clipboard (MYNOS_CLIPBOARD:
+   xclip.ml), and, with PULSE_SERVER, its sound, x10/sound (MYNOS_SOUND:
+   xsound.ml).
+
    sshd starts one for each session that has X11 forwarding (-s, its
    shell) and sets MYNOS_DISPLAY; by hand: "xbridge &", then export
    MYNOS_DISPLAY.
@@ -28,6 +32,7 @@
 module X = Xclient
 module D = Display
 module I = Ipc.Make (Display.Protocol)
+module Clip_service = Ipc.Make (Clipboard.Protocol)
 
 let verbose = ref false
 let log m = if !verbose then prerr_endline ("xbridge: " ^ m)
@@ -49,6 +54,7 @@ type window = {
   mutable xh : int;
   mutable told : int * int;              (* the last resize event's *)
   mutable buttons : int;
+  dead : int ref;                        (* the accent typed, its letter not yet *)
   held : (int, int option * string option) Hashtbl.t;   (* keys down: scan code, text *)
   events : D.event Queue.t;              (* under [m]; a byte in the pipe while not empty *)
   rd : Unix.file_descr;
@@ -139,9 +145,14 @@ let release w (scan, text) =
   Option.iter (fun s -> push w (D.Key_up s)) text
 
 let key x w code state =
-  let scan, text = Keysym.press (mods state) (X.keysym x code state) in
-  let scan = match X.scan x code with Some s -> Some s | None -> scan in
-  let text = Option.map fst text in
+  let ks = X.keysym x code state in
+  let press k = let _, text = Keysym.press (mods state) k in Option.map fst text in
+  let scan = match X.scan x code with Some s -> Some s | None -> fst (Keysym.press (mods state) ks) in
+  (* (an accent that its letter does not take is typed before it) *)
+  let text = match Keysym.accented w.dead ks with
+    | [] -> None
+    | [ k ] -> press k
+    | accent :: k :: _ -> Option.iter (fun s -> push w (D.Key s); push w (D.Key_up s)) (press accent); press k in
   Hashtbl.replace w.held code (scan, text);
   if w.raw then Option.iter (fun s -> push w (D.Scan s)) scan;
   Option.iter (fun s -> push w (D.Key s)) text
@@ -153,8 +164,8 @@ let expose x w (px, py) size =
 let event x e =
   let win i f = Option.iter f (of_xid (X.u32 e i)) in
   match X.u8 e 0 land 127 with
-  | 0 -> log (Printf.sprintf "X error %d, request %d" (X.u8 e 1) (X.u8 e 10))
-  | 1 -> X.set_keys x e                          (* the only reply asked for later *)
+  | 0 -> log (Printf.sprintf "X error %d, request %d" (X.u8 e 1) (X.u8 e 10)); X.answer x e
+  | 1 -> X.answer x e
   | 2 -> win 12 (fun w -> key x w (X.u8 e 1) (X.u16 e 28))
   | 3 ->
     (* a key held, from a server that says releases between: not one *)
@@ -182,7 +193,8 @@ let event x e =
           if kind = 10 then begin
             (* their releases will go to another window *)
             Hashtbl.iter (fun _ k -> release w k) w.held;
-            Hashtbl.reset w.held
+            Hashtbl.reset w.held;
+            w.dead := 0
           end;
           push w (D.Focus (kind = 9)))
   | 12 -> win 4 (fun w -> expose x w (X.u16 e 8, X.u16 e 10) (X.u16 e 12, X.u16 e 14))
@@ -195,6 +207,7 @@ let event x e =
            whole lines), and a window manager may not grant it *)
         if size = (w.w, w.h) then w.told <- size
         else if size <> w.told then begin w.told <- size; push w (D.Resize (fst size, snd size)) end)
+  | 28 | 29 | 30 | 31 -> Xclip.event x e
   | 33 -> if X.u32 e 8 = X.atom x "WM_PROTOCOLS" && X.u32 e 12 = X.atom x "WM_DELETE_WINDOW" then
       win 4 (fun w -> push w D.Close)
   | 34 -> if X.u8 e 4 <> 2 then X.ask_keys x
@@ -204,6 +217,7 @@ let event x e =
 (* {1 The connection} *)
 
 let ended x why =
+  Xclip.disconnected ();
   locked (fun () ->
       if (match !server with Some y -> y == x | None -> false) then server := None;
       List.iter (fun w -> forget w (!name ^ ": disconnected: " ^ why)) (List.of_seq (Hashtbl.to_seq_values windows)))
@@ -331,7 +345,7 @@ let create (c : Ipc.caller) title w h =
   locked (fun () ->
       incr last_id;
       let win = { id = !last_id; pid = c.pid; xid; w; h; pixmap = 0; stale = false; least = None; place = None; full = false;
-                  raw = false; xw = w; xh = h; told = (w, h); buttons = 0; held = Hashtbl.create 4;
+                  raw = false; xw = w; xh = h; told = (w, h); buttons = 0; dead = ref 0; held = Hashtbl.create 4;
                   events = Queue.create (); rd; wr; waiting = 0; gone = None } in
       Hashtbl.replace windows win.id win;
       win.id)
@@ -384,15 +398,26 @@ let rec tidy ~bound =
   let idle = locked (fun () ->
       List.iter (fun p -> if not (alive p) then Hashtbl.remove let_in p) (List.of_seq (Hashtbl.to_seq_keys let_in));
       if Hashtbl.length windows > 0 then begin used := Unix.gettimeofday (); None end
-      else if Unix.gettimeofday () -. !used > 2.0 then begin
+      (* (what was copied is asked of us: as long as the session) *)
+      else if Unix.gettimeofday () -. !used > 2.0 && not (Xclip.owned () && (not bound || alive !session)) then begin
         let x = !server in server := None; x
       end else None) in
   Option.iter (fun x -> log "no windows: disconnected"; X.shut x) idle;
-  if bound && not (alive !session)
+  Xsound.tidy alive;
+  if bound && not (alive !session) && Xsound.idle ()
      && locked (fun () -> Hashtbl.length windows = 0 && Hashtbl.length let_in = 0 && !server = None) then exit 0;
   tidy ~bound
 
 let service_name n = "x" ^ n ^ "/display"
+
+(* beside a display's name, those of its clipboard and its sound *)
+let beside name what =
+  (match String.rindex_opt name '/' with Some i -> String.sub name 0 i | None -> name) ^ "/" ^ what
+
+(* what the programs of a session with that display are to have *)
+let environment name ~sound =
+  [ "MYNOS_DISPLAY", name; "MYNOS_CLIPBOARD", beside name "clipboard" ]
+  @ (if sound then [ "MYNOS_SOUND", beside name "sound" ] else [])
 
 let main args =
   let bound = ref false in
@@ -408,9 +433,25 @@ let main args =
   (try if !name = "" then name := service_name (display_number ())
    with Failure e -> prerr_endline ("xbridge: " ^ e); exit 1);
   if !name = "display" then (prerr_endline "xbridge: display is displayd's name"; exit 2);
-  let port = try Mynos.register !name
-    with e -> prerr_endline ("xbridge: " ^ !name ^ ": " ^ Net_io.error e); exit 1 in
-  if not !bound then Printf.printf "export MYNOS_DISPLAY=%s\n%!" !name;
+  let register name = try Mynos.register name
+    with e -> prerr_endline ("xbridge: " ^ name ^ ": " ^ Net_io.error e); exit 1 in
+  let port = register !name in
+  let sound = match Sys.getenv_opt "PULSE_SERVER" with None | Some "" -> false | Some _ -> true in
+  if not !bound then
+    List.iter (fun (k, v) -> Printf.printf "export %s=%s\n%!" k v) (environment !name ~sound);
+  let spawn f = ignore (Thread.create f ()) in
+  let allowed what (c : Ipc.caller) =
+    if not (ours c.pid) then failwith ("denied: " ^ beside !name what ^ " is another session's") in
+  let clip = register (beside !name "clipboard") in
+  let clip_handler = { Clip_service.handle = fun c req ->
+      allowed "clipboard" c;
+      try Xclip.handle xserver req with X.Closed why -> failwith ("disconnected: " ^ why) } in
+  spawn (fun () -> Clip_service.serve_sessions_port ~spawn clip clip_handler);
+  if sound then begin
+    let port = register (beside !name "sound") in
+    spawn (fun () -> Xsound.I.serve_sessions_port ~spawn port
+              { Xsound.I.handle = fun c req -> allowed "sound" c; Xsound.handle c.pid req })
+  end;
   let bound = !bound in
   ignore (Thread.create (fun () -> tidy ~bound) ());
-  I.serve_sessions_port ~spawn:(fun f -> ignore (Thread.create f ())) port handler
+  I.serve_sessions_port ~spawn port handler

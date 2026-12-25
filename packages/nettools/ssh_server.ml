@@ -3,7 +3,8 @@
    the session channels (RFC 4254: pty-req, shell, exec, window-change,
    exit-status), local port forwarding (direct-tcpip: OpenSSH's
    ssh -L and -W) and X11's (x11-req, ssh -X: the channels are opened
-   from here, one for each X program of the session). What a session runs, and where a forwarded channel
+   from here, one for each X program of the session), and of a local
+   socket the other way (ssh -R PATH:PATH). What a session runs, and where a forwarded channel
    may go, is the backend's: in MyNOS sh and netd (sshd.ml), in the
    host's test something else. *)
 
@@ -45,6 +46,9 @@ type backend = {
   x11 : user:string -> proto:string -> cookie:string -> single:bool ->
     opened:(forwarded -> unit) -> (x11, string) result;
                                           (* a display: [opened], each program's connection *)
+  listen : user:string -> string -> opened:(forwarded -> unit) -> (x11, string) result;
+                                          (* ssh -R's: a local socket of that path here; what the
+                                             sessions' environment gets by it, and its end *)
   log : string -> unit;
 }
 
@@ -170,12 +174,21 @@ and serve_ ~authenticated tr b =
     let c = Hashtbl.find_opt opening n in
     Hashtbl.remove opening n;
     Mutex.unlock lock; c in
-  let open_x11 f =
+  let open_channel kind about f =
     let n = number () in
     Mutex.lock lock; Hashtbl.replace opening n (C.create tr n, f); Mutex.unlock lock;
-    try send (byte C.channel_open ^ str "x11" ^ u32 n ^ u32 C.our_window ^ u32 C.our_max
-              ^ str "127.0.0.1" ^ u32 0)
+    try send (byte C.channel_open ^ str kind ^ u32 n ^ u32 C.our_window ^ u32 C.our_max ^ about)
     with _ -> Option.iter (fun (_, f) -> f.close ()) (answered n) in
+  let open_x11 = open_channel "x11" (str "127.0.0.1" ^ u32 0) in
+  (* ssh -R's sockets, by the path asked for *)
+  let sockets : (string, x11) Hashtbl.t = Hashtbl.create 2 in
+  let close_socket path =
+    Mutex.lock lock;
+    let s = Hashtbl.find_opt sockets path in
+    Hashtbl.remove sockets path;
+    Mutex.unlock lock;
+    Option.iter (fun (s : x11) -> s.stop ()) s;
+    s <> None in
   let reply want ok n = if want then send (byte (if ok then C.success else C.failure) ^ u32 n) in
   let start c ~command want =
     if c.session <> None then reply want false c.ch.peer else begin
@@ -186,7 +199,8 @@ and serve_ ~authenticated tr b =
            C.send_eof ch
          with _ -> ());
         C.send_close ch in
-      match b.start ~user ~env:(match c.x11 with Some x -> x.env | None -> []) ~pty:c.pty ~command
+      match b.start ~user ~env:((match c.x11 with Some x -> x.env | None -> [])
+                              @ Hashtbl.fold (fun _ (s : x11) l -> s.env @ l) sockets []) ~pty:c.pty ~command
               ~output:(fun s -> ignore (C.send_data ch s))
               ~errors:(fun s -> ignore (C.send_data ~stderr:true ch s)) ~exited with
       | s -> c.session <- Some s; reply want true ch.peer
@@ -304,12 +318,26 @@ and serve_ ~authenticated tr b =
        let k = get_u32 r in
        Option.iter (fun c -> C.adjust c.ch k) (find n)
      | 80 ->
-       let _name = get_str r in
-       if get_bool r then send (byte C.request_failure)
+       let name = get_str r in
+       let want = get_bool r in
+       let ok = match name with
+         | "streamlocal-forward@openssh.com" ->
+           let path = get_str r in
+           (match if Hashtbl.mem sockets path then Error "asked twice"
+              else b.listen ~user path
+                  ~opened:(open_channel "forwarded-streamlocal@openssh.com" (str path ^ str "")) with
+            | Ok s ->
+              b.log (user ^ ": listening for " ^ path);
+              Mutex.lock lock; Hashtbl.replace sockets path s; Mutex.unlock lock; true
+            | Error why -> b.log (Printf.sprintf "%s: not listening for %s: %s" user path why); false)
+         | "cancel-streamlocal-forward@openssh.com" -> close_socket (get_str r)
+         | _ -> false in
+       if want then send (byte (if ok then C.request_success else C.request_failure))
      | _ -> ());
     loop () in
   let finish () =
     finish ();
+    List.iter (fun p -> ignore (close_socket p)) (List.of_seq (Hashtbl.to_seq_keys sockets));
     Mutex.lock lock;
     let waiting = Hashtbl.fold (fun _ (_, f) l -> f :: l) opening [] in
     Hashtbl.reset opening;

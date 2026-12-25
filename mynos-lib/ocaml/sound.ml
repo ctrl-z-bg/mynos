@@ -208,7 +208,18 @@ module I = Ipc.Make (Protocol)
 
 type t = I.client
 
-let connect () = I.connect "sound"
+(* another's sound, as MYNOS_DISPLAY another's display *)
+let name () =
+  match Sys.getenv_opt "MYNOS_SOUND" with Some n when n <> "" -> n | _ -> "sound"
+
+(* (a bridge may be starting still, with the session) *)
+let connect () =
+  let name = name () in
+  let rec go tries =
+    match I.connect name with
+    | c -> c
+    | exception Mynos.Error _ when tries > 0 && name <> "sound" -> Mynos.sleep 0.1; go (tries - 1) in
+  go 10
 let call = I.call
 let rate = 22050
 

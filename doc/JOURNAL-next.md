@@ -4174,3 +4174,21 @@ the one there is, or EINVAL. tests/posix has it, with a second thread alive.
   Its console is sshd's now.
 
 **Lesson.** What outlives a session must take nothing of it, its console first.
+
+## 2026-12-25 — The bridge's clipboard, sound, accents, speed (mynos-1vvg.10)
+
+**Goal.** What `ssh -X` to MyNOS still lacked. The design is in
+`doc/decisions/xserver.md`, "The rest of it". What went wrong:
+
+- **Patches of one window's colours in another**, with two programs drawing at
+  once (in the published 1.16 too): all windows used one X graphics context, its
+  colour set by one request and used by the next, each window put by a thread of
+  its own. Now one step under a lock. The tests had one program at a time.
+- **The last chunk of a sound lost:** counted as sent when taken from the queue,
+  not when written, so "drain" could go before it.
+- **A tone cut when `play` ended:** a stream is its program's; soundd's tones are
+  nobody's.
+- **60 ms missing from PulseAudio's tone** were PulseAudio's: its own `pacat`
+  loses the same. PipeWire plays all of it.
+
+**Lesson.** Two of whatever is shared, at once, belong in the first test.

@@ -507,7 +507,8 @@ their windows there, one each, as if they were Linux's:
 MyNOS's screen has no part in it: a machine without one will do. `sshd` starts
 `xbridge`, a service that programs talk to as they do to `displayd`
 (`MYNOS_DISPLAY`, as for another MyNOS's screen: 9.10), and that talks X to
-the other machine. For the whole screen, instead, there is `vncd` (10.16).
+the other machine. What is copied goes both ways, and with `ssh -R` the sound
+too (`man nettools`). For the whole screen, instead, there is `vncd` (10.16).
 
 ## 9.10 Services of another machine — `ipcd`, `ipc` (package nettools)
 

@@ -3,7 +3,13 @@
    MyNOS's 31-bit ints on i386. Words 12 to 15 of the state are given as
    16 bytes: OpenSSH's chacha20-poly1305 has a 64-bit counter and a
    64-bit nonce there, RFC 8439 a 32-bit counter and a 96-bit nonce; the
-   counter (word 12, carrying into 13) goes up by one a block. *)
+   counter (word 12, carrying into 13) goes up by one a block.
+
+   That is [Ocaml], for a MyNOS whose runtime has not the same in C
+   (mynos-runtime/crypto_stubs.c, some hundreds of times faster); [create],
+   [xor] and [stream] use the C where it is. *)
+
+module Ocaml = struct
 
 let sigma = "expand 32-byte k"
 
@@ -88,6 +94,23 @@ let xor t s =
     i := !i + m
   done;
   Bytes.unsafe_to_string out
+end
+
+let name = "caml_mynos_chacha20"
+let in_c = Cipher.has name
+
+type t =
+  | C of string * Bytes.t                       (* the key; words 12-15, that the C moves on *)
+  | O of Ocaml.t
+
+let create ~key ~iv =
+  if String.length key <> 32 || String.length iv <> 16 then invalid_arg "Chacha20.create";
+  if in_c then C (key, Bytes.of_string iv) else O (Ocaml.create ~key ~iv)
+
+let xor t s = match t with
+  | C (key, iv) -> (Cipher.call3 name key iv s : string)
+  | O t -> Ocaml.xor t s
+
 
 (* the key stream's next [n] bytes *)
 let stream t n = xor t (String.make n '\000')

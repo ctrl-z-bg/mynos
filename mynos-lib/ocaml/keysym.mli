@@ -14,3 +14,10 @@ val scan_seq : ?release:bool -> int -> string
 
 val utf8 : int -> string
 (** A code point. *)
+
+val accented : int ref -> int -> int list
+(** Dead keys (X11's 0xFE50 on: an accent, then its letter). The accent
+    held (0: none) and a keysym pressed: the keysyms it types, for
+    {!press}. None for an accent; then the letter with it, or both if there
+    is no such letter; a space or the accent again, the accent alone;
+    BackSpace and Escape take it back. *)
