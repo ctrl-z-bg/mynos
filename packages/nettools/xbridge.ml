@@ -452,7 +452,7 @@ let main args =
   if sound then begin
     let port = register (beside !name "sound") in
     spawn (fun () -> Xsound.I.serve_sessions_port ~spawn port
-              { Xsound.I.handle = fun c req -> allowed "sound" c; Xsound.handle c.pid req })
+              { Xsound.I.handle = fun c req -> if not (Xsound.guest req) then allowed "sound" c; Xsound.handle c.pid req })
   end;
   let bound = !bound in
   ignore (Thread.create (fun () -> tidy ~bound) ());

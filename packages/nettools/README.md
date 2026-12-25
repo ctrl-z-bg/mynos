@@ -189,9 +189,10 @@ may use it. After `exit`, ssh waits for the windows still open.
       RemoteForward /tmp/pulse ${XDG_RUNTIME_DIR}/pulse/native
   ```
 
-  Without it, programs play on MyNOS. With it, what they play themselves goes
-  there (`MYNOS_SOUND`): tones, WAV files, the emulators, Euterpe; not what
-  `mediad` decodes (`play` of an MP3, Ariadne's videos), nor a microphone.
+  Without it, programs play on MyNOS. With it, what they play goes there
+  (`MYNOS_SOUND`): tones, the emulators, Euterpe, and what `mediad` decodes
+  for them (`play` of an MP3, Orpheus, Ariadne's videos: with a MyNOS from
+  mediad's `play_on` on); not a page's Web Audio, nor a microphone.
 - Clipboard and sound are for programs built with a MyNOS from 2026-12-25 on;
   an older one uses MyNOS's own.
 - Flat colours and plain text are sent small, pictures as they are: a window
