@@ -4188,6 +4188,10 @@ the one there is, or EINVAL. tests/posix has it, with a second thread alive.
   not when written, so "drain" could go before it.
 - **A tone cut when `play` ended:** a stream is its program's; soundd's tones are
   nobody's.
+- **The first paste of a session empty**, once, in the package's install test:
+  the session before had just ended, its display's number was free, its bridge
+  still there under the same name, and refused (1.16's windows too). A name for
+  each session now. Found because the test runs sessions one after the other.
 - **60 ms missing from PulseAudio's tone** were PulseAudio's: its own `pacat`
   loses the same. PipeWire plays all of it.
 
