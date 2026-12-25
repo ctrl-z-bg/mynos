@@ -287,6 +287,9 @@ let set_param p eid i v =
             | None -> v);                       (* (a plugin not found now: as it is) *)
       { e with values = a })
 
+(* an effect's kind changed, its settings kept (a convolution's response) *)
+let set_kind p eid kind = map_effect p eid (fun e -> { e with kind })
+
 (* an effect moved within its chain, to be its [k]th *)
 let move_effect p eid k =
   let g l =

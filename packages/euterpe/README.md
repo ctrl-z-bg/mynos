@@ -30,6 +30,14 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   it), compressor, look-ahead limiter, reverb, delay, chorus, flanger,
   gate, stereo width; their gain reduction shown; dragged to reorder;
   ready-made chains (Mastering, Vocal, Live recording).
+- **A channel's effects:** a chain of inserts (any number; its page,
+  the channel's name clicked, shows them as tabs) and an FX bank: Mix,
+  Add FX return (Hall, Plate, Room, Cathedral by convolution, Delay,
+  Chorus...); each channel's page has a send knob for each return.
+- **A convolution reverb** of its own: spaces made (hall, room, plate,
+  chamber, cathedral) or a WAV file's impulse response, with no latency.
+- **CLAP plugins** built for MyNOS (the euterpe-clap package), each in
+  a process of its own: one that crashes stops only itself.
 - **Automation:** a track's volume, pan or any effect setting drawn as
   points over the track (its A button), read every 64 frames.
 - **Regions:** Find songs (F) proposes where a gig's songs are, from its
