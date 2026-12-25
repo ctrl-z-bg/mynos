@@ -4,8 +4,8 @@
  *   /etc/resolv.conf  the name server netd got by DHCP (nslookup, and any
  *                     program with a resolver of its own), written each
  *                     boot: the network may change
- *   /etc/passwd, /etc/group, /etc/shells  made only where missing (a
- *                     person may edit them): MyNOS has one user, uid 0,
+ *   /etc/passwd, /etc/group, /etc/shells, /etc/gitconfig  made only where
+ *                     missing (a person may edit them): MyNOS has one user, uid 0,
  *                     named user (and root, the name programs look for),
  *                     its home /home/user, its shell /bin/sh
  * /etc is the disk's, MyNOS's too, which reads none of these.
@@ -69,6 +69,10 @@ int main(void)
                   "root:x:0:0:root:/home/user:/bin/sh\n");
   made_if_missing("/etc/group", "user:x:0:\nroot:x:0:\n");
   made_if_missing("/etc/shells", "/bin/sh\n/bin/ash\n");
+  /* git: an ext2 disk's files are its maker's, uid 1000 (tools/ext2-disk.py),
+     and the one user here is uid 0: git took every repository for another
+     person's ("dubious ownership"). One user: all of them are hers */
+  made_if_missing("/etc/gitconfig", "[safe]\n\tdirectory = *\n");
   /* the name server: once DHCP has answered (a minute at most) */
   for (i = 0; i < 120; i++) {
     dns_server(dns, sizeof dns);
