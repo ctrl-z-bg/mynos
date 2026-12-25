@@ -9,7 +9,7 @@
 # fetched (ports/mynox-x/sources, hashes checked), never kept here.
 # At run time it apt-installs into the throwaway container: pkg-config,
 # xz-utils, bison, flex, xfonts-utils (bdftopcf, mkfontdir), ncurses-bin
-# (tic for ncurses's compiled-in entries); for mynos-dosbox when it is
+# (tic for ncurses's compiled-in entries), gettext (libXpm's sxpm); for mynos-dosbox when it is
 # built again (mynos-xfme).
 #
 # Usage: ports/mynox-x/build.sh [ARCH]     (x86_64, the default)

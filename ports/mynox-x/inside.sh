@@ -31,7 +31,7 @@ tools() {
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq &&
     apt-get install -y -qq --no-install-recommends pkg-config xz-utils bison flex \
-        xfonts-utils ncurses-bin
+        xfonts-utils ncurses-bin gettext
 }
 run tools tools
 
