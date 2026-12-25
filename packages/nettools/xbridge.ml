@@ -399,7 +399,9 @@ let rec tidy ~bound =
       List.iter (fun p -> if not (alive p) then Hashtbl.remove let_in p) (List.of_seq (Hashtbl.to_seq_keys let_in));
       if Hashtbl.length windows > 0 then begin used := Unix.gettimeofday (); None end
       (* (what was copied is asked of us: as long as the session) *)
-      else if Unix.gettimeofday () -. !used > 2.0 && not (Xclip.owned () && (not bound || alive !session)) then begin
+      else if (Unix.gettimeofday () -. !used > 2.0
+               (* (nobody left who may open another) *)
+               || (bound && Hashtbl.length let_in = 0 && not (alive !session))) && not (Xclip.owned () && (not bound || alive !session)) then begin
         let x = !server in server := None; x
       end else None) in
   Option.iter (fun x -> log "no windows: disconnected"; X.shut x) idle;

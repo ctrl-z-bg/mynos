@@ -376,7 +376,9 @@ let start ~user ~env:more ~pty ~command ~output ~errors:_ ~exited =
            (Array.to_list (Mynos.environment ()))))
       [| "MYNOS_CONSOLE=" ^ c.name; "PATH=/usr/local/bin:/bin:/sbin"; "HOME=/home/user"; "OCAMLLIB=/lib/ocaml"; "USER=" ^ user |] in
   let x11 = more in
-  let display = Option.map Xbridge.service_name
+  (* (a name of this session's only: the display's number is free again,
+     and taken, while the last one's bridge is still ending) *)
+  let display = Option.map (fun n -> Xbridge.service_name (n ^ "-" ^ Ssh_x11.hex (Ssh_wire.random 3)))
       (Option.bind (List.assoc_opt "DISPLAY" more) Ssh_x11.number) in
   let more = match display with
     | Some d -> Xbridge.environment d ~sound:(List.mem_assoc "PULSE_SERVER" more) @ more

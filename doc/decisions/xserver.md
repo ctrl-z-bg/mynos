@@ -230,6 +230,9 @@ speaks X on the outside; displayd untouched.
 
 ### The rest of it: clipboard, sound, dead keys, speed (mynos-1vvg.10)
 
+- **A name for each session** (`x10-3f9a1c/display`): the display's number alone
+  was taken again by the next session while the last one's bridge was ending, and
+  the new programs were refused (1.16).
 - **Two more names beside the display's:** `x10/clipboard` and `x10/sound`,
   that `MYNOS_CLIPBOARD` and `MYNOS_SOUND` tell module `Clipboard` and module
   `Sound`, as `MYNOS_DISPLAY` module `Display`. Both held to the session.
