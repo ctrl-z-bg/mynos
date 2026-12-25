@@ -439,6 +439,28 @@ static void win_flush(void)
   nevs = 0;
 }
 
+/* the window's instance run on silence, a short block at each tick: some
+   plugins (DPF's) give their window's changes only from process() */
+static float (*silence)[64], (*wsink)[64];
+static void win_process(void)
+{
+  if (!active) return;
+  if (!silence) { silence = calloc(2, sizeof *silence); wsink = calloc(2, sizeof *wsink); if (!silence || !wsink) return; }
+  if (!processing) processing = plugin->start_processing(plugin);
+  float * ins[2] = { silence[0], silence[1] }, * outs[2] = { wsink[0], wsink[1] };
+  clap_audio_buffer_t ain = { ins, NULL, in_ch > 2 ? 2 : in_ch, 0, 0 };
+  clap_audio_buffer_t aout = { outs, NULL, out_ch > 2 ? 2 : out_ch, 0, 0 };
+  clap_process_t pr;
+  memset(&pr, 0, sizeof pr);
+  pr.steady_time = steady; pr.frames_count = 64;
+  pr.audio_inputs = &ain; pr.audio_inputs_count = in_ch ? 1 : 0;
+  pr.audio_outputs = &aout; pr.audio_outputs_count = 1;
+  pr.in_events = &in_events; pr.out_events = &win_out;
+  plugin->process(plugin, &pr);
+  steady += 64;
+  nevs = 0;
+}
+
 static void gui_open_req(out_t * w)
 {
   char why[256];
@@ -463,6 +485,8 @@ static void gui_open_req(out_t * w)
     if (!gui->set_parent(plugin, &cw)) { gui->destroy(plugin); xwin_close(); fail(w, "it did not take its window"); return; }
   }
   gui->show(plugin);
+  /* (activated, for win_process: a window's instance is otherwise never) */
+  if (!active && plugin->activate(plugin, rate, 1, 64)) { active = 1; processing = plugin->start_processing(plugin); }
   gui_open = 1; gui_closed = 0;
   callbacks();
   put8(w, 0);
@@ -494,7 +518,7 @@ static void exchange(in_t * r, out_t * w)
     }
   }
   if (r->err) { fail(w, "exchange: short"); return; }
-  if (nevs || want_flush) { want_flush = 0; win_flush(); }
+  if (nevs || want_flush) { want_flush = 0; if (active) win_process(); else win_flush(); }
   put8(w, 0);
   put8(w, gui_closed ? 1 : 0);
   put32(w, nwin);
@@ -513,7 +537,10 @@ static void tick(void)
     }
   for (int i = 0; i < FDS; i++)
     if (fds[i].on && pfd) pfd->on_fd(plugin, fds[i].fd, fds[i].flags & (CLAP_POSIX_FD_READ | CLAP_POSIX_FD_WRITE));
-  if (want_flush) { want_flush = 0; win_flush(); }
+  /* (flushed at each tick, asked or not: some plugins, DPF's, queue their
+     window's changes until the host flushes, and never ask) */
+  want_flush = 0;
+  if (active) win_process(); else win_flush();
   if (xwin_poll()) { gui_close(); gui_closed = 1; }
   callbacks();
 }

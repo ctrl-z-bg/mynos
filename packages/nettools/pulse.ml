@@ -193,12 +193,16 @@ let sender t s =
     | None -> () in
   try go () with Error _ -> ()
 
+(* a number for each stream: those with the same one the server keeps in
+   step, and it refuses to join a new one to one that plays *)
+let sync = Atomic.make 0
+
 let open_stream t ~rate ~level =
   let ms n = 4 * (rate * n / 1000) in
   let r = command t 3
       ("a\003\002" ^ be32 rate ^ "m\002\001\002" ^ u32 (-1) ^ null ^ u32 (-1) ^ bool false
        (* it plays from the first frame, and again so after a silence *)
-       ^ u32 (ms ahead) ^ u32 4 ^ u32 (ms 20) ^ u32 0 ^ volume level
+       ^ u32 (ms ahead) ^ u32 4 ^ u32 (ms 20) ^ u32 (Atomic.fetch_and_add sync 1) ^ volume level
        ^ String.concat "" (List.init 7 (fun _ -> bool false))
        ^ bool false ^ bool true ^ props [ "media.name", "MyNOS" ]) in
   match r with

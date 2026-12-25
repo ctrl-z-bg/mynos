@@ -256,7 +256,10 @@ let scan () =
               | inf ->
                 let key = file ^ "#" ^ d.id in
                 let ps = Array.to_list inf.params |> List.map (fun p ->
-                    { Fx.pname = (if p.pmodule = "" then p.pname else p.pmodule ^ " " ^ p.pname);
+                    (* (its module before its name, unless it only repeats it: DPF puts the symbol there) *)
+                    let lc = String.lowercase_ascii in
+                    let same = lc p.pmodule = lc p.pname || String.starts_with ~prefix:(lc p.pmodule) (lc p.pname) in
+                    { Fx.pname = (if p.pmodule = "" || same then p.pname else p.pmodule ^ " " ^ p.pname);
                       lo = p.lo; hi = p.hi; def = p.value; unit_ = ""; log = false; stepped = stepped p }) in
                 let e = { key; name = d.name; vendor = d.vendor; format = format_of file; ins = inf.ins; outs = inf.outs;
                           category = category_of (d.name :: d.features) } in

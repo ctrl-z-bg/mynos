@@ -1892,7 +1892,9 @@ assert count(g17, 0xF1F2F3, 132, 270, 1010, 322) > 300, "another boot's service,
 # viewed (its words, and the Back button)
 assert px(g18, 500, 59) == 0x2D6CA2, "the Files window, focused"
 assert px(g18, 340, 80) == 0x1B3A57, "the Files window's header"
-assert count(g19, 0x1A2228, 230, 180, 900, 220, 1) > 40, "a text viewed"
+# (its ink: dark pixels, not one colour: text is antialiased, mynos-uqow)
+assert sum(1 for x in range(230, 900) for y in range(180, 220)
+           if sum((px(g19, x, y) >> s) & 255 for s in (0, 8, 16)) < 0x120) > 40, "a text viewed"
 assert px(g19, 820, 161) == 0x2D6CA2, "the viewer's Back button"
 # the tour: its window, then a lesson in the System window, at the birth
 # of hello: the green arrow, the processes taking no part faint
