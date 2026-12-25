@@ -200,7 +200,10 @@ static const wire_request_doc requests[] = {
     "Change the mode, the owner, the dates (not this service)." },
   { 0, "link", "(from:S,to:S)", "U", "Give a file another name (not this service)." },
   { 0, "symlink", "(text:S,path:S)", "U", "Make a symbolic link (not this service)." },
-  { 1, "readlink", "path:S", "S", "What a symbolic link says (not this service)." }
+  { 1, "readlink", "path:S", "S", "What a symbolic link says (not this service)." },
+  { 0, "finish", "U", "U",
+    "init's alone, before the power goes: all is written (not this service: "
+    "nothing is)." }
 };
 
 static void describe(int channel)

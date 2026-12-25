@@ -359,6 +359,7 @@ without a leading slash; `""` is its root.
 | 22 | `link` | `(from:S,to:S)` | `U`: another name of a file | |
 | 23 | `symlink` | `(text:S,path:S)` | `U` | |
 | 24 | `readlink` | `path:S` | `S`: what the link says | yes |
+| 25 | `finish` | nothing | nothing: init's alone, before the power goes; all is on the disk, and (ext2) no change is taken for 30 s at most | |
 
 Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read), 128 a look
 (its close leaves the process's locks: `stat`'s), 256 the caller

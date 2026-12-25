@@ -206,12 +206,16 @@ let power_off () =
      let rec wait n = Atomic.get ended || (n > 0 && (Mynos.sleep 0.05; wait (n - 1))) in
      if not (wait 100) then log "the graphical session does not end: going on without it"
    | exception Mynos.Error _ -> ());
-  (* each disk asked something (the system's at /mnt/disk0, a stick's at
-     /mnt/usb0): its service writes what writes left (the FAT, the files'
-     entries; ext2fs then says that the disk is clean) before it answers;
-     then the drives' caches, which have these last writes too *)
-  (try Array.iter (fun d -> try ignore (Sys.readdir ("/mnt/" ^ d)) with _ -> ())
-         (Sys.readdir "/mnt") with _ -> ());
+  (* each disk's service told (the system's at /mnt/disk0, a stick's at
+     /mnt/usb0): it writes what writes left (the FAT, the files' entries;
+     ext2fs then says that the disk is clean, and takes no more changes)
+     before it answers; then the drives' caches, which have these last
+     writes too *)
+  (try Array.iter (fun d ->
+       try
+         let service, _, _ = Mount.call (Mount.Resolve ("/mnt/" ^ d)) in
+         Fs.call (Fs.connect service) Fs.Finish
+       with _ -> ()) (Sys.readdir "/mnt") with _ -> ());
   flush_disks 10.;
   Mynos.sleep 0.3
 

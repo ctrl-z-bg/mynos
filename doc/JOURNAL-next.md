@@ -4964,3 +4964,30 @@ implemented":
 
 **Lesson.** A kernel line that says "not implemented" names a function
 libmynos has not replaced yet: find which of musl's makes the call.
+
+## 2026-12-25 — An ext2 disk not clean after a power-off, again: logd's last lines (mynos-8byl.4)
+
+**Symptom.** In the whole suite of 7ece8d30, on the i386: "turned off just after
+a file was written: there, and the disk clean" failed; the file was there, the
+disk was not clean.
+
+**Diagnosis.** 72 machines started and turned off at once were all clean: the
+moment was the same in each. With the power-off at a random moment in the first
+seconds, 44 of 200 were not, and debugfs said who wrote last: `netd.log` and
+`httpd.log`, in the second of the superblock's last write.
+
+**Cause.** init's last look makes ext2fs write what waits and say that the disk is
+clean, but the services go on until the power goes, some tenths of a second
+later. logd writes their lines once a second; a write says "in use" again, and
+nothing says "clean" after it.
+
+**Fix.** init says it is the end with a request of its own, fs/1's `finish` (25):
+the service writes everything, and ext2fs refuses changes from there, as Linux
+does (the disk read only before the power goes); for 30 s at most, so that a
+machine that did not turn off goes on. A first try kept the old sign, process 1
+listing the disk's root: the tests' machines have the test itself as process 1,
+which lists the root and goes on writing, and three checks failed. `tests/ext2/system.py` turns the machine off with a program that
+writes without a pause: six of six were not clean before.
+
+**Lesson.** A check that passes many times at the same moment has been tried once:
+move the moment.

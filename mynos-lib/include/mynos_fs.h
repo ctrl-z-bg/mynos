@@ -99,6 +99,7 @@
 #define FS_LINK_    22 /* (from:S,to:S): another name of a file */
 #define FS_SYMLINK  23 /* (text:S,path:S) */
 #define FS_READLINK 24 /* (path:S) -> S. 19 to 24: ext2, tmpfs; FAT 19 to 21 */
+#define FS_FINISH   25 /* () -> (): init's, before the power goes (ext2, FAT) */
 
 /* how: FS_LK_SHARED or FS_LK_EXCLUSIVE, neither: removed; and */
 #define FS_LK_SHARED    1

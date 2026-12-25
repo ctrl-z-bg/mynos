@@ -234,7 +234,8 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Truncate (fd, n) -> owned caller fd; Fs.call c (Fs.Truncate (fd, n))
     | Fs.Ready fd -> owned caller fd; Fs.call c (Fs.Ready fd)
     | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
-    | Fs.Lend _ | Fs.Lent _ | Fs.Stat _ | Fs.Fstat _ | Fs.Set _ | Fs.Link _ | Fs.Symlink _ | Fs.Readlink _ -> Fs.fail Fs.invalid }
+    | Fs.Lend _ | Fs.Lent _ | Fs.Stat _ | Fs.Fstat _ | Fs.Set _ | Fs.Link _ | Fs.Symlink _ | Fs.Readlink _
+    | Fs.Finish -> Fs.fail Fs.invalid }
 
 let () =
   log "service fs/1 as secrets: /etc/secrets";
