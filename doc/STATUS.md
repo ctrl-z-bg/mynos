@@ -5398,6 +5398,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `task-offline` is `task` without the network. Before it all 30 services of
   a running system were reached from inside. The whole suite on the three
   architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-25** — MyNOX 2, X (mynos-7wqy.5): `startx` gives an X session in
+  one window of displayd's (Alessandro's Xmynos `-rooted`), with twm, xterm,
+  xclock and X's bitmap fonts (`ports/mynox-x`, static). displayd runs in
+  MyNOX now; `displayctl` turns its session on and off. Lane c types a command
+  into the xterm and ends the session. RAM disk 28.2 to 42.7 MB.
 - **2026-12-25** — MyNOX: git clone, fetch and push over https (libcurl
   8.24 over mbedTLS 3.6.8, the certificate checked against Mozilla's
   authorities in `/share/cacert.pem`) and over ssh (nettools' ssh, which now

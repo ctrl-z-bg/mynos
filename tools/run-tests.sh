@@ -710,6 +710,20 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
             < /dev/null >> "$tmp/logmx-ssh" 2>&1 || true
     fi
     sed 's/^/mynox: ssh: /' "$tmp/logmx-ssh" >> "$part" 2>/dev/null || true
+    # X, where built (ports/mynox-x, mynos-7wqy.5): startx (displayd's
+    # session, Xmynos -rooted, twm, xclock, an xterm under the pointer); a
+    # command typed in the xterm writes a file; exit ends the session; the
+    # console, back, reads the file
+    if [ -x build/mynox-tools/usr/bin/Xmynos ]; then
+        tools/type-keys.py "$tmp/mon-mx" '(startx > /tmp/sx.log 2>&1 &)\n'
+        sleep $((15 * slow))
+        [ -z "${SHOTS:-}" ] || printf 'screendump %s/mynox-x.ppm\n' "$SHOTS" | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1 || true
+        tools/type-keys.py "$tmp/mon-mx" 'echo mynox-x-$((6 * 7)) > /home/user/x.txt; exit\n'
+        sleep $((6 * slow))
+        tools/type-keys.py "$tmp/mon-mx" 'echo mynox-after-x-$(cat /home/user/x.txt)\n'
+        i=0
+        while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-after-x-' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    fi
     # off, as a person does: poweroff (init's power service, the disk
     # written first), a file written just before; QEMU ends by itself
     tools/type-keys.py "$tmp/mon-mx" 'echo mynox-off > /home/user/off.txt; poweroff\n'
@@ -3641,6 +3655,8 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
         expect "mynox: ssh: mynox-make-42"
     fi
     [ -x build/mynox-tools/usr/bin/git ] && expect "mynox: ssh: mynox-git-2-1"
+    [ -x build/mynox-tools/usr/bin/Xmynos ] &&
+        expect "mynox-log: mynox-after-x-mynox-x-42"         # X: startx, xterm, exit (mynos-7wqy.5)
     if [ -x build/mynox-tools/usr/libexec/git-core/git-remote-https ]; then
         expect "mynox-log: mynox-https-0-mynox-https-42"      # git clone https, our CA (mynos-7wqy.17)
         expect "mynox-log: mynox-untrusted-128"               # not a CA of Mozilla's: refused

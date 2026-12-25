@@ -1,6 +1,7 @@
 # MyNOX 2: X in MyNOX
 
-Status: under way (agent2, mynos-7wqy.5, 2026-12-25), on Cesare's order
+Status: works on x86-64 (agent2, mynos-7wqy.5, 2026-12-25; lane c checks
+startx, a command typed in xterm, and the way back), on Cesare's order
 "/proc, git, X". Built on Alessandro's X server (ports/xserver,
 doc/decisions/xserver.md); ports/xserver itself is not changed.
 
@@ -44,6 +45,17 @@ ends, the text console comes back.
    Xmynos `-rooted` at 1016x696 (`GEOMETRY`), then `~/.xinitrc`, or twm,
    xclock and an xterm. When the xterm (or the `.xinitrc`) ends, X is
    stopped and `displayctl stop` gives the console back.
+
+## What it costs, what is missing
+
+- **Size:** MyNOX's RAM disk goes from 28.2 to 42.7 MB. The five programs
+  are static, about 2 to 3 MB each, and the fonts are about 1 MB.
+- **The pointer in tests:** QEMU's monitor does not move it
+  (`mouse_move`, with vmmouse as the active mouse), so the suite types
+  into the first xterm, which `startx` puts under the pointer's first
+  place. A person's mouse is displayd's, as in MyNOS: tried by Cesare.
+- **Not there:** FreeType and fontconfig (xterm without Xft), xinit's
+  own programs, xrandr, a display manager; only the x86-64 is built.
 
 ## Licences
 

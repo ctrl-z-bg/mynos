@@ -4598,3 +4598,35 @@ time, and the recipe relinks it with the tree's libmynos. ports/mynox-x
 
 **Lesson.** A static program carries the library it was linked with.
 Build the tools after the library, not before.
+
+## 2026-12-25 — X in MyNOX: startx, twm, xterm (mynos-7wqy.5)
+
+**Goal.** One command at MyNOX's console gives an X session, on
+Alessandro's server (ports/xserver, unchanged). The design is in
+`doc/decisions/mynox-x.md`.
+
+**What was found.**
+
+- **MyNOX had no screen server.** Xmynos is displayd's client. MyNOX now
+  starts displayd as MyNOS does: it stays in text mode until `displayctl
+  start`, a small C program that sends display/1's request 7, as `gui`
+  does.
+- **xterm's configure links X without pkg-config.** The static libX11
+  then wants libxcb and libXau, which xterm did not name. Its LIBS now
+  take pkg-config's static list. ncurses 6.6 installs only its wide
+  libraries (libtinfow, include/ncursesw).
+- **libXpm's demo needs gettext**, which the dosbox image lacks. The
+  recipe installs it with apt, with the other packages it lists for the
+  image's next build (mynos-xfme).
+- **The pointer did not move from QEMU's monitor.** vmmouse is the active
+  mouse there, and `mouse_move` did nothing. twm gives the keys to the
+  window under the pointer, so nothing typed arrived. The first xterm now
+  covers the pointer's first place, and the suite types into it.
+- **The heavy part ran on super6k:** the image copied there
+  (`podman save | load`, into the working folder's store), the builds and
+  the tries in containers, screenshots from a second monitor.
+
+**Size.** MyNOX's RAM disk goes from 28.2 to 42.7 MB.
+
+**Lesson.** A test harness's way in (here, the pointer) can differ from a
+person's. Find out which input really arrives before blaming the program.

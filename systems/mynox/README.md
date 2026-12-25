@@ -78,6 +78,17 @@ on a terminal only: in a script, `ssh` to it once by hand, or set
 `wget` does not check certificates (and its https fails, mynos-7wqy.14):
 use curl.
 
+## X (MyNOX 2, mynos-7wqy.5)
+
+Where `ports/mynox-x/build.sh x86_64` was built (it builds ports/xserver
+first), `startx` at the console gives an X session: all of X in one
+window of displayd's (Xmynos `-rooted`), twm, an xclock and an xterm.
+`exit` in the xterm (or twm's menu, Exit) ends it and the text console
+comes back. `~/.xinitrc`, if there, is run instead of the three.
+`GEOMETRY=WxH` sets X's screen, `XARGS="-layout it"` the keyboard.
+X's bitmap fonts (`fixed`, `6x13`, `9x15`, `10x20`...) are there, nothing
+of FreeType. `doc/decisions/mynox-x.md`.
+
 ## The processes: /proc (mynos-7wqy.9)
 
 `ps`, `top`, `pidof`, `free`, `start-stop-daemon` and `mount` read
