@@ -5549,3 +5549,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   crossfades where clips overlap (mynos-dchy.13), a grid of bars and beats and
   markers and regions dragged with snapping (mynos-dchy.14), an Options menu.
   Published as euterpe 0.1d (mynos-packages 440e18b).
+- **2026-12-25** — MyNOX in next (d27c0efb). The whole suite on it: x86-64 581 ok,
+  AArch64 602 ok, i386 578 ok and one FAIL, a picture of the System window
+  without its ghost (mynos-uru0: cause not known; the test now waits for it and
+  keeps the screens of a failure).

@@ -4822,3 +4822,22 @@ check passes.
 **Lesson.** A check that fails on one branch only may still be a limit next to
 the usual value: print the value on both before looking for what the branch
 changed.
+
+## 2026-12-25 — A ghost missing from one picture in a whole suite (mynos-uru0)
+
+**Symptom.** In the whole suite of d27c0efb, on the i386 only, "gui: a session,
+windows of programs" failed: "another boot's service, a ghost". The System
+window, given a recording of another boot, did not show the box of a server
+that is no longer there. The lane alone, four times at once: clean.
+
+**Diagnosis.** Not finished: the picture was taken 5 fixed seconds after the
+click, and was not kept. The machine was hardly loaded, so "it was slow" is a
+guess, as is a key lost while the path was typed.
+
+**Change (not a fix of a known cause).** The test waits for the ghost, up to 30
+s, and says so in the log if it never comes; a failed gui check leaves its
+screens in `tmp/screens-gui.tgz`, which `remote-round.sh` brings back with the
+logs.
+
+**Lesson.** A check that looks at pictures keeps them when it fails: without
+them a failure seen once cannot be explained.
