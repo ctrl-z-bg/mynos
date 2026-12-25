@@ -3940,6 +3940,8 @@ if [ -f system/ramdisk.dsk ]; then
     expect "vtest: the picture kept in a new ring"    # (paused, a ring of a resized box)
     expect "vtest: in step"
     expect "vtest: in step, 100 ms ahead"             # (a display far away)
+    # (its times, to compare when it fails one day)
+    grep -aE '^vtest: (play answered|[0-9]+ shown)' "$log" | tr -d '\r' | sed 's/^/note  /'
     if command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
         of h
         expect "record-check: ok"

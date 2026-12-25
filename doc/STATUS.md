@@ -5466,3 +5466,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   filled the disk), a machine's tasks counted before the command that gives them.
 - **2026-12-25** — The suite reads Orpheus's, GavML's and utils' versions in their
   specs, as Ariadne's: lane g failed on "orpheus 0.4 installed" after 0.5.
+- **2026-12-25** — `vtest` compares a picture's age with its own last look at the
+  ring, no longer with 60 ms (it took 60 to 62 on the i386 in whole rounds).
