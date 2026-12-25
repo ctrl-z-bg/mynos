@@ -58,6 +58,8 @@ its headers (`doc/decisions/mynox-toolchain.md`):
     git init; git add .; git commit -m first; git log
 
 A program `cc` makes is a MyNOS program like any other (static, libmynos's).
+On an ext2 system disk (fstab's `disk`: fatfs becomes ext2fs) git has links,
+modes and names that differ in case; on FAT it works without them.
 
 ## Turning it off
 

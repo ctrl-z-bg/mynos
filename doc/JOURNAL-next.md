@@ -4355,6 +4355,14 @@ a tcc built for the container linking a hello for MyNOS, ran at once.
   it, and I tested the old image for a while. A port a VM forwards is
   checked free first, or the VM stopped by its pid.
 
+- On an ext2 system disk (agent1's tools/ext2-disk.py) links, modes and
+  names that differ in case work for make and git; git refused every
+  repository ("dubious ownership"): ext2's files are uid 1000's (Cesare's
+  choice, so that a card opened on Linux is its first user's), MyNOS's one
+  user is uid 0 (mynos-goer, his to decide). mynox-etc's /etc/gitconfig
+  trusts every repository meanwhile.
+- poweroff, timed from the keys typed to QEMU's end: 1.1 s.
+
 **Lesson.** The first program built inside is the system's test of its
 own ABI: tcc's hello ran because MyNOS's programs are ordinary static
 ELF, and the C library is libmynos then musl, in that order, every time.
