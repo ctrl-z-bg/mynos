@@ -910,6 +910,18 @@ the service there has to know who let it in.
   waited for the acknowledgement of the one before (Nagle's algorithm against
   a delayed ACK). net/1 has `nodelay` now, which nettools' connections ask:
   2 ms.
+- **The pictures shown early** (mynos-tuot). The clock is the sound's as heard
+  there; a picture is seen later than mediad shows it, by the program's frame
+  and the pixels' way (50 to 100 ms over `ssh -X`, more on a slow network). The
+  ring's header has two words for it: when mediad showed the picture, and,
+  written by the program, what its pictures take, the median of the last nine
+  (`Media.vring_drawn`, `vrings_seen`). mediad shows them that much earlier,
+  half a second at most; never on this machine's display. The sound's position
+  is not touched, so `currentTime` stays true. xbridge answers a large `put`
+  only when the X server has drawn it: before, a video's pictures queued in
+  ssh, each seen later than the last (400 ms after 12 seconds), and nobody
+  could know. In a video that mostly stands still the median is a small
+  picture's, and a sudden whole one comes some 50 ms late.
 - **Not in it:** a page's Web Audio, the microphone (mediad's one graph for all
   pages: its own ring stays soundd's).
 

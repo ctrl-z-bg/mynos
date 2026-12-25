@@ -129,10 +129,20 @@ val vring : session -> Gfx.t -> width:int -> height:int -> slots:int -> unit
     picture shown, 1 its slot, 2 and 3 its time in ms (low 24 bits,
     high), 4 the pictures shown, 5 dropped, 6 and 7 the picture's own
     size; 8 the owner's: the pictures mirrored (1 left to right, 2 top
-    to bottom); slot [k] from row [vring_rows width + k * height]. mediad
+    to bottom), 10 the owner's: ms its pictures take to be seen, 11 when
+    this one was shown (ms since boot); slot [k] from row [vring_rows width + k * height]. mediad
     shows each picture at its time. *)
 
 val vring_rows : int -> int
+
+val vring_drawn : Gfx.t -> unit
+(** On a display far away ([Display.name () <> "display"]) pictures are
+    seen after mediad has shown them, by what the way there takes. A
+    program says that the ring's picture is drawn in this frame, ... *)
+
+val vrings_seen : float -> unit
+(** ... and when the frame was shown ({!Mynos.uptime}; {!Gui.frame_hook}):
+    mediad is told what they take, and shows them that much earlier. *)
 
 val mse_attach : session -> int -> unit
 (** The session plays MediaSource [source] (a page's, made through mse/1

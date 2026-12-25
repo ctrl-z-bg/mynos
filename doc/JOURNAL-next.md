@@ -4277,3 +4277,18 @@ What was built, and why: `doc/decisions/media.md`, choice 15.
 
 **Lesson.** A protocol made for the same machine shows its cost only when an
 answer takes time: try each new one through ipcd, too.
+
+## 2026-12-25 — Pictures and their sound over ssh -X (mynos-tuot)
+
+What was built, and why: `doc/decisions/media.md`, choice 15.
+
+- **"A steady 90 ms late" was the test clip's figure.** It stood still between
+  its flashes. With a clip that moves everywhere the picture fell behind the
+  sound by 30 ms more each second: 1 MB a picture, written into ssh faster than
+  the X server had it, and nothing said so. Now about 45 ms, where a local
+  ffplay is 15 by the same measure, and it stays there.
+- **A flat picture cost more than a busy one:** the bridge looks for blocks of
+  one or two colours pixel by pixel, and stops at the third. 17 ms for a white
+  640x360; whole rows are compared first now.
+
+**Lesson.** Test a video with a picture that moves.
