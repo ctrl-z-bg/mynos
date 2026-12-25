@@ -51,18 +51,47 @@ first (cross), x86-64 first, then the i386 and AArch64 if there is time.
    links' contents too).
 6. **ext2:** the system's disk on ext2 is agent1's (mynos-8byl.4); git
    works on FAT, without links and modes, meanwhile.
+7. **git over the network** (mynos-7wqy.17, 2026-12-25, agent2's on
+   Cesare's word "vai con proc e git clone"): clone, fetch and push.
+   - **https:** through libcurl (`ports/curl/build.sh`: curl 8.24.0, its
+     signature checked once and its hash kept in the recipe; curl's
+     licence, MIT-like) over **mbedTLS 3.6.8**.
+   - **Why mbedTLS:** it is already in the repository
+     (`third_party/mbedtls`, Apache 2.0) and in use by netd and
+     services/js, so there is one TLS library to keep up to date, not
+     two. It is small, written for systems like this one, and curl
+     supports it. OpenSSL would be a second, much larger library, fetched
+     and built for this alone. BearSSL is smaller still, but it has had
+     no release since 2018 and curl no longer supports it.
+   - **Certificates:** the server's certificate is checked against
+     Mozilla's authorities, `third_party/ca-certificates`, on the RAM disk
+     as `/share/cacert.pem`. That is the file netd reads, so the two
+     systems share one bundle, updated by the same recipe. Another
+     authority is given with `GIT_SSL_CAINFO` or `curl --cacert`.
+   - **ssh:** git runs nettools' own ssh. ssh now takes OpenSSH's `-o`
+     (`SendEnv`, which git passes, among them). It asks its questions
+     (a new server's key, the password) only on a terminal: under git,
+     a new key is refused unless `-o StrictHostKeyChecking=accept-new`.
+   - **The curl command** comes with it: 1.8 MB.
+   - **The size:** MyNOX's RAM disk goes from 21.6 to 28.2 MB.
+     `git-remote-https`, `-http`, `-ftp` and `-ftps` are hard links
+     (4.6 MB once); curl is 1.8 MB; `git-http-fetch` is left out.
+   - **wget:** BusyBox's `wget https://` still fails (mynos-7wqy.14). Its
+     TLS never checks the server's certificate anyway, so curl is the
+     client for https.
 
 ## What is built where
 
 On the PC, in the dev containers: tcc (twice: once for the container,
 which makes its generated header and its runtime `libtcc1.a`, once for
-MyNOS with MyNOS's compiler), git. Inside MyNOX: whatever a person writes.
+MyNOS with MyNOS's compiler), git, curl (and mbedTLS for it). Inside MyNOX: whatever a person writes.
 `tools/build-mynox.sh` puts what is built (`build/tcc-ARCH/root`) on the
 RAM disk; MyNOX's image without it is as before.
 
 ## Licences
 
-tcc LGPL 2.1, git GPL 2, BusyBox GPL 2, musl MIT: sources fetched by their
+tcc LGPL 2.1, git GPL 2, BusyBox GPL 2, musl MIT, curl's own (MIT-like),
+mbedTLS Apache 2.0 (in the repository already): sources fetched by their
 recipes with a hash, not kept in this repository; binaries on MyNOX's RAM
 disk, which is built, not published. Publishing an image with them would
 need their sources offered alongside (Cesare's decision, later).

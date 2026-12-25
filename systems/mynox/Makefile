@@ -43,7 +43,7 @@ nettools.byte: $(NETTOOLS)
 SBIN = $(T)/init/init.byte init.rc mountd consoled netd vblkd \
 	$(T)/services/tmpfs/tmpfs.byte $(T)/services/pager/pagerd.byte \
 	$(T)/services/ata/ata.byte $(T)/services/fatfs/fatfs.byte $(T)/services/ext2/ext2fs.byte \
-	$(T)/services/svcfs/svcfs.byte $(T)/services/logd/logd.byte \
+	$(T)/services/svcfs/svcfs.byte $(T)/services/procfs/procfs.byte $(T)/services/logd/logd.byte \
 	$(T)/services/time/timed.byte $(T)/services/secrets/secretsd.byte nettools.byte \
 	telinit shutdown mynox-etc
 BIN = ocamlrun
@@ -71,6 +71,7 @@ ramdisk.dsk: $(SBIN) $(BIN) fstab telinit shutdown nettool $(BUSYBOX)/busybox $(
 	  $(foreach f,$(TOOLS_FILES),$(f)=$(TOOLS)/$(f)) \
 	  $(if $(wildcard $(TOOLS)/usr/bin/tcc),usr/bin/cc=$(TOOLS)/usr/bin/tcc) \
 	  $(foreach a,$(APPLETS),$(a)=$(BUSYBOX)/busybox) \
+	  share/cacert.pem=$(T)/third_party/ca-certificates/cacert.pem \
 	  etc/fstab=fstab >/dev/null
 
 clean:

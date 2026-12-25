@@ -19,10 +19,10 @@ ports/busybox/build.sh $arch > /dev/null
 # (BusyBox into the tree, where its container sees it)
 mkdir -p $tree/build/busybox-$arch
 cp build/busybox-$arch/busybox build/busybox-$arch/busybox.links $tree/build/busybox-$arch/
-# (MyNOX 1's tools, those built: ports/tcc, ports/make, ports/git, each its
+# (MyNOX 1's tools, those built: ports/tcc, ports/make, ports/curl, ports/git, each its
 # build/NAME-ARCH/root; together into the tree, where its RAM disk takes them)
 rm -rf $tree/build/mynox-tools; mkdir -p $tree/build/mynox-tools
-for t in tcc make git; do
+for t in tcc make curl git; do
     [ -d build/$t-$arch/root ] && cp -a build/$t-$arch/root/. $tree/build/mynox-tools/
 done
 # (the C library tcc links with: the tree's libmynos and its headers, as

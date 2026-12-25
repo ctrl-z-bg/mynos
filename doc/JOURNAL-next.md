@@ -4488,3 +4488,74 @@ the one there is, or EINVAL. tests/posix has it, with a second thread alive.
   loses the same. PipeWire plays all of it.
 
 **Lesson.** Two of whatever is shared, at once, belong in the first test.
+
+## 2026-12-25 — /proc, and the arguments the kernel did not keep (mynos-7wqy.9)
+
+**Goal.** `ps`, `top`, `pidof` and `start-stop-daemon` in MyNOX: BusyBox's
+read `/proc`, which MyNOS did not have. The design is in
+`doc/decisions/proc.md`.
+
+**What was found on the way.**
+
+- **The arguments were nowhere.** The kernel keeps a process's name (15
+  characters, from its first arguments), not the arguments. `pidof
+  pidof.tests` needs the script's name, which is the second argument. Two
+  ways were weighed: a copy kept by the kernel, or each program telling
+  procfs at its start. Cesare chose the kernel's copy: it is made where the
+  arguments already are, and it stays right after a fork. Measured: 300
+  fork-and-execs, 1.92–2.01 s against 2.07–2.18 s before, so within the
+  noise; 3 kB for 119 processes.
+- **init was `ocamlrun`.** The boot module is ocamlrun, which loads
+  init.byte itself, so the kernel names pid 1 after it. `pidof init` and
+  BusyBox's tests read `/proc/1/comm`. init now names its main thread
+  `init`, which is what ps and top show anyway.
+- **`env -i` crashed every program it ran.** musl's `clearenv` sets
+  `environ` to NULL, and libmynos's execve read `environ[i]` to pass on
+  the sockets. This was older than /proc: next asked whether
+  `/proc/self/exe` survives `env -i`, and the check found it.
+- **procfs's first copy stayed in the build.** The x86-64 build copies
+  into its tree only the files git knows. A new folder not yet `git add`ed
+  stayed the copy made by hand, so the kernel's arguments came back as the
+  name alone. They looked like a kernel bug for a while.
+
+**Lesson.** A new file of a build is not part of it until git knows it.
+Check that the program that ran is the one just written before blaming
+the code under it.
+
+## 2026-12-25 — git clone over https and ssh in MyNOX (mynos-7wqy.17)
+
+**Goal.** `git clone`, fetch and push over https, with the server's
+certificate checked, and over ssh with MyNOS's own client. The choices
+are in `doc/decisions/mynox-toolchain.md`, item 7.
+
+**What was found.**
+
+- **libtool drops `-static`.** curl's own link gave a dynamic program.
+  Against musl's libc.so, libmynos's `malloc` (safe_alloc.c, which calls
+  `__libc_malloc`) did not link: that symbol is not exported by the
+  shared library. libtool's flag for a static program is `-all-static`.
+- **mbedTLS as it is.** Its default configuration builds for MyNOS
+  unchanged: files and sockets through libmynos, entropy through
+  getrandom, which the kernel serves. curl checks the name and the chain:
+  `wrong.host`, `self-signed` and `expired.badssl.com` are refused, and
+  so are the suite's two wrong certificates.
+- **ssh under git.** git runs `ssh -o SendEnv=GIT_PROTOCOL host
+  git-upload-pack 'path'`. Our ssh refused `-o`, and asked "Trust it
+  (yes/no)?" on standard output, which under git is the protocol's
+  stream. Now it takes OpenSSH's `-o` and asks only on a terminal; with
+  no terminal, a new key is refused with a message saying what to do.
+- **The test's server, without git or openssl in the test container.**
+  tests/mynox/gitserve.py writes the repository's three objects itself
+  and serves git's dumb HTTP protocol (plain files) with Python's ssl.
+  The certificates are made once, valid for a hundred years, and kept in
+  tests/mynox.
+- **wget https** (mynos-7wqy.14) is not fixed. Every part of what its
+  child process does works on its own in MyNOX, and its `ssl_client`
+  works when exec'd. The bead has the details. BusyBox's TLS does not
+  check certificates anyway.
+
+**Size.** MyNOX's RAM disk goes from 21.6 to 28.2 MB: git's https
+helper (one file under four hard links) and curl.
+
+**Lesson.** The test server can be built to fit the container: git's
+oldest protocol needs only files and a hash.

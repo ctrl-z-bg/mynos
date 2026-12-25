@@ -98,6 +98,51 @@ int allocPid(void) {
  * process read: mynos_spawn). user: argv and envp are a process's, not the
  * kernel's (initstack.h). Returns its pid, or a MYNOS_ERR_* code.
  */
+/* ---- the arguments kept (mynos-7wqy.9) ----
+   What a program was started with, for /proc/PID/cmdline: Linux reads it
+   in the process's memory, which here is the process's to change and to
+   unmap; so a copy, made at spawn and exec when the kernel has the
+   arguments anyway, bounded (ARGS_KEPT bytes a process, as many as Linux's
+   ps shows of most), counted (argsKeptBytes, MYNOS_EXEC_ARGS of pid 0),
+   shared by the processes a fork makes, freed with the last of them. Who
+   may read it: MYNOS_EXEC_ARGS. */
+#define ARGS_KEPT 4096
+struct kept_args { uint32_t holders, len; char bytes[]; };
+static uint32_t argsKeptBytes;
+
+void keptArgsHeld(struct kept_args * a) { if (a) a->holders++; }
+
+void keptArgsDrop(struct kept_args * a) {
+  if (a == NULL || --a->holders > 0) return;
+  argsKeptBytes -= sizeof *a + a->len;
+  kfree(a);
+}
+
+/* a copy of argv's strings, at most ARGS_KEPT bytes; NULL if there are
+   none, or no memory: never a reason for the spawn to fail */
+static struct kept_args * keepArgs(char ** argv, int user) {
+  struct kept_args * a;
+  uint32_t total = 0, n, i;
+  const char * s;
+  for (i = 0; argv && total < ARGS_KEPT && (s = vectorString(argv, i, user, &n)) != NULL; i++)
+    total += n;
+  if (total == 0) return NULL;
+  if (total > ARGS_KEPT) total = ARGS_KEPT;
+  if ((a = kmalloc(sizeof *a + total)) == NULL) return NULL;
+  a->holders = 1;
+  a->len = 0;
+  /* (again: the strings are the caller's, and may have changed since) */
+  for (i = 0; a->len < total && (s = vectorString(argv, i, user, &n)) != NULL; i++) {
+    if (n > total - a->len) n = total - a->len;
+    kmemcpy(a->bytes + a->len, (void *)s, n);
+    a->len += n;
+    a->bytes[a->len - 1] = 0;
+  }
+  if (a->len == 0) { kfree(a); return NULL; }
+  argsKeptBytes += sizeof *a + a->len;
+  return a;
+}
+
 static int makeProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
 		       pid_t ppid, uint32_t privileges, int user) {
   /* the first two arguments, for the name: the kernel's own copies (one
@@ -136,10 +181,12 @@ static int makeProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
     for (; *a; a++) if (*a == '/') base = a + 1;
     desc->bytecode = !kmemcmp((char *)base, "ocamlrun", 9);
   }
+  desc->args = keepArgs(argv, user);
   if (spawnProcess(desc, elf, len, argv, envp, user) == NULL) {
     /* a bad image fails before allocating; out of memory, after: the
        64-bit kernels give back what they took (program-memory.md, step
        4), the i386 checks the free frames first */
+    keptArgsDrop(desc->args);
     kfree(desc);
     return MYNOS_ERR_INVALID;
   }
@@ -431,6 +478,7 @@ static int execBecome(process_descriptor_t * self) {
   EXCHANGE(rgmap_t, regions);
   EXCHANGE(void *, ptsMirror);
   EXCHANGE(int, childSem);             /* (the old one's is freed) */
+  EXCHANGE(struct kept_args *, args);  /* (the old ones go with p) */
 #undef EXCHANGE
   self->tss->pid = self->tss->tid = pid;
   kmemcpy(self->name, p->name, sizeof self->name);
@@ -458,6 +506,25 @@ int _mynos_syscall_exec(uint32_t op, uint32_t * elf, uint32_t len,
   case MYNOS_EXEC_COUNT: {
     process_descriptor_t * p = proc((pid_t)(long)elf);
     return p && p->isAlive ? (int)p->execs : MYNOS_ERR_INVALID;
+  }
+  case MYNOS_EXEC_ARGS: {
+    /* pid len buf: that process's arguments (as they were given to it,
+       each ended by a NUL; the first ARGS_KEPT bytes), len bytes at most
+       copied to buf; their length. Every process's, as on Unix, but for a
+       confined caller (an agent's task, mynos-belk): its own namespace's
+       only. pid 0: the bytes the kernel keeps for all */
+    pid_t pid = (pid_t)(long)elf;
+    char * buf = (char *)argv;
+    process_descriptor_t * p;
+    uint32_t n;
+    if (pid == 0) return (int)argsKeptBytes;
+    if ((p = proc(pid)) == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
+    if (self->confined && p->ns != self->ns) return MYNOS_ERR_DENY;
+    if (p->args == NULL) return 0;
+    n = len < p->args->len ? len : p->args->len;
+    if (n > 0 && !__mem_userArea(buf, n)) return MYNOS_ERR_INVALID;
+    kmemcpy(buf, p->args->bytes, n);
+    return (int)p->args->len;
   }
   }
   return MYNOS_ERR_INVALID;
@@ -624,6 +691,7 @@ int oomKillLargest(void) {
 void freeProcessDescriptor(pid_t pid) {
   uint32_t slot = PSLOT(pid);
   if (slot == 0 || proc(pid) == NULL) return;
+  keptArgsDrop(processTable[slot]->args);
   kfree(processTable[slot]);
   processTable[slot] = NULL;
   generation[slot] = (generation[slot] + 1) % PID_GENERATIONS;

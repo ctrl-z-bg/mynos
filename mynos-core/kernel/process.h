@@ -90,6 +90,11 @@ typedef struct {
 
   /* the program's name, for the event recorder (trace.c) */
   char name[16];
+  /* its arguments as spawn or exec gave them, each ended by a NUL, for
+     /proc/PID/cmdline (mynos-7wqy.9; MYNOS_EXEC_ARGS): the first
+     ARGS_KEPT bytes, shared with the children a fork makes; NULL if there
+     was no memory for them (the process is made all the same) */
+  struct kept_args * args;
   uint32_t privileges;        /* MYNOS_PRIV_* */
   /* its namespace (mynos-ewyy.1, doc/decisions/filesystem.md): a number
      mountd gives, its mount table there; the parent's, at spawn and fork.
@@ -200,6 +205,9 @@ int _mynos_syscall_signal(pid_t pid, int sig);
 int _mynos_syscall_signals(uint32_t op, long a, long b);
 void initSignals(process_descriptor_t * p);
 int _mynos_syscall_namespace(int op, int a, int b);
+/* a process's arguments: one more holder (a fork), one less (its end) */
+void keptArgsHeld(struct kept_args * a);
+void keptArgsDrop(struct kept_args * a);
 int _mynos_syscall_group(int op, int pid, int group);
 int _mynos_syscall_exec(uint32_t op, uint32_t * elf, uint32_t len,
 			char ** argv, char ** envp);

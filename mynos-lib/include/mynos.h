@@ -450,10 +450,17 @@ int mynos_spawnPriv(const char * path, char ** argv, char ** envp,
 #define MYNOS_EXEC_BECOME  1
 #define MYNOS_EXEC_DROP    2
 #define MYNOS_EXEC_COUNT   3   /* pid: mynos_execs */
+#define MYNOS_EXEC_ARGS    4   /* pid len buf: mynos_args */
 /* how many times a process has become another program (execve), its pid
    kept: for a service that remembers something of a pid's program. An error
    if there is no such process */
 int mynos_execs(int pid);
+/* process pid's arguments as it was started with them (spawn, exec), each
+   ended by a NUL, the first 4 KB: at most len bytes in buf; their length,
+   or an error (MYNOS_ERR_DENY: a confined caller, a process outside its
+   namespace). pid 0: the bytes the kernel keeps for all
+   (/proc/PID/cmdline, mynos-7wqy.9) */
+int mynos_args(int pid, char * buf, unsigned int len);
 /* a process's privileges, | MYNOS_PROC_ALIVE while it runs; an error if
    there is no such pid (pids are not reused: a slot's next process gets
    another one) */

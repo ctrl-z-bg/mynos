@@ -61,6 +61,30 @@ A program `cc` makes is a MyNOS program like any other (static, libmynos's).
 On an ext2 system disk (fstab's `disk`: fatfs becomes ext2fs) git has links,
 modes and names that differ in case; on FAT it works without them.
 
+## git over the network, curl (mynos-7wqy.17)
+
+Where `ports/curl/build.sh x86_64` was built before git, git clones,
+fetches and pushes over https and over ssh, and `curl` is there too:
+
+    git clone https://github.com/octocat/Hello-World.git
+    git clone user@host:/path/repo.git        (nettools' ssh)
+    curl -O https://example.com/file
+
+The server's certificate is checked against Mozilla's authorities
+(`/share/cacert.pem`); another one with `GIT_SSL_CAINFO=FILE` (git) or
+`--cacert FILE` (curl). Over ssh, a server not met before is asked about
+on a terminal only: in a script, `ssh` to it once by hand, or set
+`GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new"`. BusyBox's
+`wget` does not check certificates (and its https fails, mynos-7wqy.14):
+use curl.
+
+## The processes: /proc (mynos-7wqy.9)
+
+`ps`, `top`, `pidof`, `free`, `start-stop-daemon` and `mount` read
+`/proc` (procfs, `doc/decisions/proc.md`). Any program may read any
+other's arguments (`/proc/PID/cmdline`), as on Unix: give no password as
+an argument.
+
 ## Turning it off
 
 `poweroff`, `halt`, `reboot`, `shutdown -h now` (or `-r`, `+M`, `HH:MM`),
@@ -69,10 +93,8 @@ then turns the machine off or restarts it.
 
 ## Not yet
 
-- `/proc` (mynos-7wqy.9): `ps`, `df`, `mount`, `free` and `top` have
-  nothing to read.
 - `sendfile` and `getgroups` (mynos-7wqy.8): `cat` and `id` ask the kernel,
-  which logs the call to the console.
+  which logs the call to the console; so do some `fcntl`s of curl and git.
 - The kernel's and init's messages ("process N exited with code 1") go
   to the console, as in MyNOS.
 

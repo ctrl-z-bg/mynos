@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 ---
 
@@ -5398,6 +5398,20 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `task-offline` is `task` without the network. Before it all 30 services of
   a running system were reached from inside. The whole suite on the three
   architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-25** — MyNOX: git clone, fetch and push over https (libcurl
+  8.24 over mbedTLS 3.6.8, the certificate checked against Mozilla's
+  authorities in `/share/cacert.pem`) and over ssh (nettools' ssh, which now
+  takes OpenSSH's `-o` and asks only on a terminal), and the curl command
+  (mynos-7wqy.17). Lane c checks both against a server of its own, wrong
+  certificates refused. RAM disk 21.6 to 28.2 MB.
+- **2026-12-25** — `/proc` for both systems (mynos-7wqy.9,
+  `doc/decisions/proc.md`): procfs, a file service over the kernel's process
+  list (stat, status, comm, cmdline, self, uptime, meminfo, stat, loadavg,
+  mounts). The kernel now keeps each process's arguments: 4 KB at most, shared
+  after a fork, read with MYNOS_EXEC_ARGS, a confined caller limited to its
+  own namespace. A static program knows its own file (`/proc/self/exe`).
+  BusyBox's ps, top, free, pidof and start-stop-daemon work in MyNOX.
+  `env -i` no longer crashes the program it runs.
 - **2026-12-25** — MyNOX 1 on x86-64 (mynos-7wqy.4): TinyCC, GNU make and
   git built for MyNOS (`ports/tcc`, `ports/make`, `ports/git`) and on
   MyNOX's RAM disk; hello.c compiled and run, a project made, commits

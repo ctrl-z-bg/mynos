@@ -9,3 +9,4 @@ bind /mnt/disk0/var    /var
 bind /mnt/disk0/local  /usr/local
 secrets  /etc/secrets
 svcfs    /svc        ro
+procfs   /proc       ro

@@ -1286,6 +1286,15 @@ first read (a stat does not make it; its size is 0 until then; an answer
 waited for 10 s at most). svcfs itself is not among them: describing
 itself while it answers would wait on itself.
 
+**procfs** (`services/procfs/procfs.ml`, mynos-7wqy.9) serves fs/1 as
+`procfs`, at `/proc`, read-only: a folder for each process, with `stat`,
+`status`, `comm` and `cmdline` as Linux's, `self` a symbolic link to the
+caller's, and `uptime`, `meminfo`, `stat`, `loadavg`, `mounts`. Over the
+kernel's process list and statistics, and the arguments the kernel keeps
+of each process (MYNOS_EXEC_ARGS, 4 KB at most); no environment and no
+open files. The load average is the processors' busy share, damped as
+Linux's. `doc/decisions/proc.md`.
+
 ## E.20 2002 and 2026
 
 The last commit of the original project (tag `legacy-2008`) had four

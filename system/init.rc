@@ -59,6 +59,8 @@ start secretsd.byte
 # every typed service a folder, /svc (svcfs: schema.json, a request as a
 # file; mynos-ewyy.6)
 start svcfs.byte
+# the processes as files, /proc (procfs: stat, status, comm; mynos-7wqy.9)
+start procfs.byte
 # each service's output (logd: svcout, the console of the second phase's
 # services and the packages'; their lines by svclog/1, and in
 # /var/log/services; doc/decisions/service-management.md)

@@ -1744,6 +1744,33 @@ static int as_child(char ** argv)
     clearenv();
     return getcwd(here, sizeof here) && !strcmp(here, "/tmp") ? 7 : 1;
   }
+  /* its environment emptied, it runs itself again (env -i: execve with
+     environ NULL, mynos-7wqy.9) */
+  if (!strcmp(argv[1], "--bare")) {
+    clearenv();
+    execl("/posix", "posix", "--self", (char *)NULL);
+    return 1;
+  }
+  /* a static program knows its own file (/proc/self/exe: spawn says it,
+     MYNOS_SELF, which it does not keep) */
+  if (!strcmp(argv[1], "--self")) {
+    char exe[64];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe);
+    return n == 6 && !memcmp(exe, "/posix", 6) && !getenv("MYNOS_SELF") ? 8 : 1;
+  }
+  /* its arguments in /proc (the kernel's copy: procfs, MYNOS_EXEC_ARGS) */
+  if (!strcmp(argv[1], "--args")) {
+    static const char want[] = "posix\0--args\0x y";
+    char got[64], stat[64], start[32];
+    int fd = open("/proc/self/cmdline", O_RDONLY), n = fd < 0 ? -1 : read(fd, got, sizeof got);
+    if (fd >= 0) close(fd);
+    if (n != sizeof want || memcmp(got, want, n)) return 1;
+    fd = open("/proc/self/stat", O_RDONLY);
+    n = fd < 0 ? -1 : read(fd, stat, sizeof stat - 1);
+    if (fd >= 0) close(fd);
+    snprintf(start, sizeof start, "%d (posix) ", (int)getpid());
+    return n > 0 && !strncmp(stat, start, strlen(start)) ? 9 : 2;
+  }
   if (!strcmp(argv[1], "--where")) { printf("%s %s", getcwd(b, sizeof b), argv[2]); return 0; }
   return 99;
 }
@@ -1815,6 +1842,13 @@ static void spawns(void)
       chdir(back);
     }
   }
+  check("a static program's own file (/proc/self/exe)",
+        started(NULL, "--self", NULL, &pid) == 0 && status_of(pid) == 8);
+  check("  after an exec, its environment emptied (env -i)",
+        started(NULL, "--bare", NULL, &pid) == 0 && status_of(pid) == 8);
+  if (access("/proc/self", F_OK) == 0)
+    check("its arguments and stat in /proc",
+          started(NULL, "--args", "x y", &pid) == 0 && status_of(pid) == 9);
 
   f = popen("echo one; echo two | cat", "r");
   check("popen: a command's output, and its children's", said(f, "one\ntwo\n"));

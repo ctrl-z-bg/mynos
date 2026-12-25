@@ -82,7 +82,8 @@ int execve(const char * path, char * const argv[], char * const envp[])
   /* (a program without sockets of its own passes on those it was told of) */
   if (x.socks) ev[k++] = x.socks;
   else if (!__mynos_sock_ops)
-    for (i = 0; environ[i]; i++) if (!strncmp(environ[i], "MYNOS_SOCKS=", 12)) ev[k++] = environ[i];
+    for (i = 0; environ && environ[i]; i++)   /* (NULL after clearenv: env -i) */
+      if (!strncmp(environ[i], "MYNOS_SOCKS=", 12)) ev[k++] = environ[i];
   e = __mynos_become(prog, av, ev, __mynos_exec_close);
 out:
   __mynos_exec_undo(&x);

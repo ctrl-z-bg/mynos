@@ -572,6 +572,9 @@ int _linux_syscall_fork() {
 	  processTable[currProcess],
 	  sizeof(process_descriptor_t));
 
+  /* the parent's arguments, the child's too (/proc's cmdline, as Linux's) */
+  keptArgsHeld(processTable[PSLOT(new_pid)]->args);
+
   /* the parent's regions (kmalloc failing: the child gets none, its
      faults end it; the system goes on) */
   rg_copy(&processTable[PSLOT(new_pid)]->regions, &processTable[currProcess]->regions);

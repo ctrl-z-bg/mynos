@@ -593,6 +593,19 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     cp tests/fat/fat16.img tests/fat/run-mynox.img
     printf 'user mynox-pw\n' > "$tmp/mx-passwd"
     tools/in-container.sh dev sh -c "mmd -i tests/fat/run-mynox.img ::/etc/secrets ::/etc/secrets/ssh 2>/dev/null; mcopy -o -i tests/fat/run-mynox.img $tmp/mx-passwd ::/etc/secrets/ssh/passwd"
+    # git over the network (mynos-7wqy.17), where git has https: a server of
+    # our own on the host, no internet (tests/mynox/gitserve.py: one commit,
+    # git's dumb HTTP; 47643 a certificate for 10.0.2.2 from tests/mynox's
+    # CA, which MyNOX is given in /home/user/ca.pem; 47644 one for another
+    # name)
+    gs=
+    if [ -x build/mynox-tools/usr/libexec/git-core/git-remote-https ]; then
+        tools/in-container.sh dev sh -c "mmd -i tests/fat/run-mynox.img ::/home ::/home/user 2>/dev/null; mcopy -o -i tests/fat/run-mynox.img tests/mynox/ca.pem ::/home/user/ca.pem"
+        mkdir -p "$tmp/gitserve"
+        python3 tests/mynox/gitserve.py "$tmp/gitserve" 47643 tests/mynox/server.pem tests/mynox/server.key \
+            47644 tests/mynox/wrong.pem tests/mynox/wrong.key > "$tmp/gitserve.log" 2>&1 &
+        gs=$!
+    fi
     : > "$tmp/logmx"
     MEM=512 VIRTIO=1 NET=1 NETDEV=user,id=n0,hostfwd=tcp:127.0.0.1:47622-:22 \
         DISK=tests/fat/run-mynox.img tools/run-qemu.sh "$ocamlrun" \
@@ -628,8 +641,23 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     # commands by name (ssh-keygen)
     tools/type-keys.py "$tmp/mon-mx" 'echo mynox-etc-$(whoami)-$(grep -c ^nameserver /etc/resolv.conf)\n'
     tools/type-keys.py "$tmp/mon-mx" 'ssh-keygen > /tmp/kg.txt 2>&1; echo mynox-keygen-$?\n'
+    # /proc (procfs, mynos-7wqy.9): pidof finds init and the shell, ps shows
+    # the arguments, a static program its own file (env -i too)
+    tools/type-keys.py "$tmp/mon-mx" 'sleep 30 & echo mynox-proc-$(pidof -s init)-$(pidof sleep | grep -cw $!)-$(ps -o args | grep -c "^sleep 30")-$(env -i /usr/bin/readlink /proc/self/exe)\n'
     i=0
     while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-keygen-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # git clone over https, the certificate checked: by tests/mynox's CA,
+    # yes; by Mozilla's (/share/cacert.pem, curl's own), no; for another
+    # name, no. Then over ssh (nettools' ssh, -o as OpenSSH's), to MyNOX's
+    # own sshd with the key just made, and a push back (mynos-7wqy.17)
+    if [ -n "$gs" ]; then
+        tools/type-keys.py "$tmp/mon-mx" 'cd /tmp; GIT_SSL_CAINFO=/home/user/ca.pem git clone -q https://10.0.2.2:47643/r.git hr; echo mynox-https-$?-$(cat hr/README); git clone -q https://10.0.2.2:47643/r.git h2 2>/dev/null; echo mynox-untrusted-$?; GIT_SSL_CAINFO=/home/user/ca.pem git clone -q https://10.0.2.2:47644/r.git h3 2>/dev/null; echo mynox-wrongname-$?; cd\n'
+        i=0
+        while [ $i -lt $((60 * slow)) ] && ! grep -aq 'mynox-wrongname-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+        tools/type-keys.py "$tmp/mon-mx" 'ssh-keygen -y >> /etc/secrets/ssh/authorized_keys; cd /tmp; GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new" git clone -q user@localhost:/tmp/hr sr && cd sr && echo three > c && git add c && git -c user.name=M -c user.email=m@l commit -qm three && git push -q origin HEAD:refs/heads/pushed; echo mynox-gitssh-$?-$(git -C /tmp/hr branch | grep -c pushed); cd\n'
+        i=0
+        while [ $i -lt $((60 * slow)) ] && ! grep -aq 'mynox-gitssh-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    fi
     # SSH: the password given by SSH_ASKPASS, no terminal (sshd makes its
     # host key at its first start: tried again until it answers)
     printf '#!/bin/sh\necho mynox-pw\n' > "$tmp/mx-askpass"; chmod +x "$tmp/mx-askpass"
@@ -689,6 +717,7 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
         echo "mynox: poweroff: QEMU ended by itself" >> "$part"
     fi
     wait $qemu 2>/dev/null || true
+    [ -z "$gs" ] || kill $gs 2>/dev/null || true
     tools/in-container.sh dev mtype -i tests/fat/run-mynox.img ::/home/user/off.txt 2>&1 |
         sed 's/^/mynox: poweroff: on the disk: /' >> "$part"
     # (the disk as the host reads it: the file written there; on a line of
@@ -2174,6 +2203,10 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/new.txt w'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/new.conf w'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/ipctest.byte'
+    # the arguments of a process (/proc's cmdline, mynos-7wqy.9): of its own,
+    # yes; of one outside its namespace (init), not to a confined program
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte args self'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte args 1'
     # the same files asked of pagerd, which opens them itself (mynos-ih0t);
     # pagerd has one of them mapped already, and its pages, for another
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/proj/fsmap.byte -hold 60 /home/user/ipctest.byte &\n'
@@ -3588,6 +3621,7 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     expect "mynox-log: mynox-ping-0 2"
     expect "mynox-log: mynox-etc-user-1"
     expect "mynox-log: mynox-keygen-0"
+    expect "mynox-log: mynox-proc-1-1-1-/usr/bin/readlink"    # /proc: pidof, ps's args, exe (mynos-7wqy.9)
     expect "mynox: poweroff: QEMU ended by itself"
     expect "mynox: poweroff: on the disk: mynox-off"
     expect "mynox-log: mynox: on the disk: mynox-disk"
@@ -3600,6 +3634,12 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
         expect "mynox: ssh: mynox-make-42"
     fi
     [ -x build/mynox-tools/usr/bin/git ] && expect "mynox: ssh: mynox-git-2-1"
+    if [ -x build/mynox-tools/usr/libexec/git-core/git-remote-https ]; then
+        expect "mynox-log: mynox-https-0-mynox-https-42"      # git clone https, our CA (mynos-7wqy.17)
+        expect "mynox-log: mynox-untrusted-128"               # not a CA of Mozilla's: refused
+        expect "mynox-log: mynox-wrongname-128"               # a certificate for another name: refused
+        expect "mynox-log: mynox-gitssh-0-1"                  # clone and push over ssh
+    fi
 fi
 expect "5 * 5 = 25"
 if [ -n "$pc" ]; then
@@ -4247,6 +4287,9 @@ PY
     expect "fsdirect: home/user/proj/new.txt: ok"      # written there
     expect "fsdirect: etc/new.conf: read_only"         # /etc read-only for it
     expect "fsdirect: home/user/ipctest.byte: denied"  # outside its project
+    if grep -aqE "fsdirect: args of self: [1-9][0-9]* bytes" "$log"; then echo "ok    fsdirect: a confined program's own arguments (mynos-7wqy.9)"
+    else bad "fsdirect: a confined program's own arguments (mynos-7wqy.9)"; fi
+    expect "fsdirect: args of 1: denied"               # not init's, outside its namespace
     expect "fsmap: /home/user/proj/in.txt: read ok ok, write ok ok"    # through pagerd: the same
     expect "fsmap: /home/user/ipctest.byte: read ok ok, write ok ok"   # (not confined, held mapped)
     expect "fsmap: /home/user/ipctest.byte: read denied denied, write denied denied"

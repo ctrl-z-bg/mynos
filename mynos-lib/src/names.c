@@ -197,12 +197,35 @@ int utime(const char * path, const struct utimbuf * t)
 
 ssize_t __mynos_readlink(const char * path, char * buf, size_t n);                  /* fileio.c */
 
+/* the program's own file, a static one's: spawn says it (MYNOS_SELF), and
+   the variable is not its children's */
+static char * self_file;
+
+__attribute__((constructor)) static void take_self(void)
+{
+  const char * v = getenv("MYNOS_SELF");
+  if (!v || getenv("MYNOS_EXEC")) return;            /* (ld-mynos: the program's) */
+  self_file = strdup(v);
+  unsetenv("MYNOS_SELF");
+}
+
+/* /proc/self/exe, /proc/PID/exe of our own pid */
+static int is_own_exe(const char * path)
+{
+  char own[32];
+  if (!strcmp(path, "/proc/self/exe")) return 1;
+  snprintf(own, sizeof own, "/proc/%d/exe", (int)getpid());
+  return !strcmp(path, own);
+}
+
 ssize_t readlink(const char * restrict path, char * restrict buf, size_t n)
 {
   if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
-  /* the program's own file, if ld-mynos started it (it says which: AT_EXECFN) */
-  if (!strcmp(path, "/proc/self/exe")) {
+  /* the program's own file: ld-mynos says which (AT_EXECFN), spawn to a
+     static one (MYNOS_SELF). Another's is not told (procfs) */
+  if (!strncmp(path, "/proc/", 6) && is_own_exe(path)) {
     const char * exe = (const char *)getauxval(AT_EXECFN);
+    if (!exe || exe[0] != '/') exe = self_file;
     size_t len = exe && exe[0] == '/' ? strlen(exe) : 0;
     if (len == 0) { errno = ENOENT; return -1; }
     if (len > n) len = n;

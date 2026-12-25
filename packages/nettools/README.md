@@ -135,7 +135,12 @@ ssh -p 2222 alice@10.0.2.2 ls      a command
 ```
 
 `ssh` tries `/etc/secrets/ssh/id_ed25519` and the keys given with `-i`, then asks
-for the password. The first time it meets a server, it shows the server's
+for the password. It takes OpenSSH's `-o NAME=VALUE` for the programs that run
+it (git's `SendEnv`): `Port`, `User`, `IdentityFile`, `BatchMode` and
+`StrictHostKeyChecking` (`accept-new`: a new server's key taken without
+asking) are used, the others ignored. It asks only on a terminal: run by a
+program (git over ssh), a new server is refused unless `accept-new` says
+otherwise, and there is no password. The first time it meets a server, it shows the server's
 key and asks whether to trust it. If you answer yes, the key goes into
 `/etc/secrets/ssh/known_hosts`. A server whose key has changed is refused. In a
 shell, `~.` at the start of a line closes the connection.

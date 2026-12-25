@@ -4675,3 +4675,21 @@ with and without a terminal, and interrupts a job (`sec_mynox`).
 **Lesson.** A protocol answered for one client knows that client's
 habits: the second client found the refusals the first never met.
 
+
+## 2026-12-25 — nettools' ssh under git (mynos-7wqy.17)
+
+**Symptom.** In MyNOX, `git clone user@host:repo` failed at once: ssh
+printed its usage line.
+
+**Cause.** git runs `ssh -o SendEnv=GIT_PROTOCOL host git-upload-pack
+'repo'`, and our ssh knew no `-o`. Past that, its question about a new
+server's key went to standard output and its answer came from standard
+input. Under git, both are the protocol's pipe.
+
+**Fix.** ssh takes OpenSSH's `-o` (Port, User, IdentityFile, BatchMode,
+StrictHostKeyChecking; the rest ignored). It writes its questions to
+stderr and asks only when standard input is a terminal. Clone and push
+over ssh work in MyNOX, and lane c checks them.
+
+**Lesson.** A client that other programs run must keep stdin and stdout
+for the data. Questions belong to the terminal.

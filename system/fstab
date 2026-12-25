@@ -18,3 +18,5 @@ bind /mnt/disk0/local  /usr/local
 secrets  /etc/secrets
 # every typed service a folder (svcfs: mynos-ewyy.6)
 svcfs    /svc        ro
+# the processes as files (procfs: mynos-7wqy.9)
+procfs   /proc       ro

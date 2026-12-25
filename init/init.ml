@@ -910,6 +910,9 @@ let second_phase () =
   boot_packages ()
 
 let () =
+  (* our name, as ps, top and /proc/1/comm show it: the kernel's is the
+     boot module's, ocamlrun (pidof init: BusyBox's, mynos-7wqy.9) *)
+  (try Thread_info.set_name "init" with _ -> ());
   ignore (Domain.spawn power_service);
   let entries, needs =
     read_rc ~system:true (if Sys.file_exists "/sbin/init.rc" then "/sbin/init.rc" else "init.rc") in
