@@ -764,7 +764,9 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
         say "pkg: %s needs %s\n%!" name d;
         install ~source ~chain:(name :: chain) ~why:`Needed d) e.depends;
   let get e =
-    say "pkg: %s %s: downloading %d bytes\n%!" e.name e.version e.size;
+    if local_repository (base ()) then
+      say "pkg: %s %s: %d bytes, from %s\n%!" e.name e.version e.size (base ())
+    else say "pkg: %s %s: downloading %d bytes\n%!" e.name e.version e.size;
     let url = if String.starts_with ~prefix:"http://" e.archive
               || String.starts_with ~prefix:"https://" e.archive then e.archive
       else base () ^ e.archive in
