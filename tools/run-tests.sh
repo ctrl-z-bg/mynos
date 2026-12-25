@@ -796,6 +796,58 @@ PY
 fi
 }
 
+sec_mynox_ext2() {
+# MyNOX on an ext2 system disk, by choice (FAT stays the default; fstab's
+# disk: fatfs hands an ext2 volume to ext2fs): what a person does there,
+# as on FAT and more: a symbolic and a hard link, a script's mode,
+# names that differ in case, git, make; then the machine stopped with no
+# warning (QEMU's quit) after one file written and synced and one not:
+# e2fsck must find the volume consistent, and both files there at the
+# next start; an orderly poweroff after, e2fsck again. The files' owner
+# (uid 1000 against getuid's 0, mynos-goer) is written down, not judged
+if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && [ -x build/mynox-tools/usr/bin/git ] &&
+   command -v mke2fs >/dev/null 2>&1 && command -v e2fsck >/dev/null 2>&1; then
+    mx2=$tmp/mx-ext2.img
+    tools/ext2-disk.py make "$mx2" 64 tests/fat/fat16.img > "$tmp/mx2-make.txt" 2>&1
+    : > "$tmp/logmx2"
+    mx2_boot() {
+        MEM=512 VIRTIO=1 NET=1 DISK=$mx2 tools/run-qemu.sh "$ocamlrun" \
+            services/registry/registry services/fs/memrofs/memrofsd systems/mynox/ramdisk.dsk \
+            -- -display none -serial null -serial "file:$tmp/logmx2" \
+            -monitor "unix:$tmp/mon-mx2,server,nowait" &
+        qemu=$!
+        i=0
+        while [ $i -lt $((60 * slow)) ] && [ "$(grep -ac '# $' "$tmp/logmx2")" -lt "$1" ]; do sleep 1; i=$((i + 1)); done
+        sleep 3
+    }
+    # COMMAND WAITED-FOR: typed at the console, its line awaited
+    mx2_say() {
+        tools/type-keys.py "$tmp/mon-mx2" "$1\\n"
+        i=0
+        while [ $i -lt $((60 * slow)) ] && ! grep -aq "$2" "$tmp/logmx2"; do sleep 1; i=$((i + 1)); done
+    }
+    mx2_boot 1
+    mx2_say 'cd /home/user; ln -s /etc/passwd pw; echo x > a; ln a b; printf "#!/bin/sh\\necho hi\\n" > s.sh; chmod 755 s.sh; touch Ab ab; echo mx2-fs-$(readlink pw)-$(stat -c %h a)-$(./s.sh)-$(stat -c %a s.sh)-$(ls | grep -ic "^ab$")' 'mx2-fs-[^$]'
+    mx2_say 'mkdir g; cd g; git init -q; echo one > f; git add f; git -c user.name=M -c user.email=m@l commit -qm one; echo mx2-git-$(git rev-list --count HEAD)-$(git status --short | wc -l); cd /home/user' 'mx2-git-[0-9]'
+    mx2_say 'mkdir p; cd p; printf "int main(void){return 42;}\\n" > m.c; printf "m: m.c\\n\\tcc -o m m.c\\n" > Makefile; make > /dev/null; ./m; echo mx2-make-$?; cd /home/user' 'mx2-make-[0-9]'
+    mx2_say 'echo mx2-uid-$(stat -c %u /home/user/a)-$(id -u)' 'mx2-uid-[0-9]'
+    mx2_say 'echo kept > before.txt; sync; echo also > after.txt; echo mx2-writ$((0))ten' 'mx2-writ0ten'
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-mx2" >/dev/null 2>&1
+    wait $qemu 2>/dev/null || true
+    e2fsck -fn "$mx2" > "$tmp/mx2-fsck1.txt" 2>&1; echo "mynox-ext2: e2fsck after a stop with no warning: $?" >> "$part"
+    mx2_boot 2
+    mx2_say 'echo mx2-back-$(cat /home/user/before.txt)-$(cat /home/user/after.txt)-$(cat /home/user/g/f)' 'mx2-back-[a-z]'
+    tools/type-keys.py "$tmp/mon-mx2" 'poweroff\n'
+    i=0
+    while [ $i -lt $((40 * slow)) ] && kill -0 $qemu 2>/dev/null; do sleep 1; i=$((i + 1)); done
+    kill -0 $qemu 2>/dev/null && printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-mx2" >/dev/null 2>&1
+    wait $qemu 2>/dev/null || true
+    e2fsck -fn "$mx2" > "$tmp/mx2-fsck2.txt" 2>&1; echo "mynox-ext2: e2fsck after poweroff: $?" >> "$part"
+    tr -d '\r' < "$tmp/logmx2" | grep -aoE 'mx2-(fs|git|make|uid|back)-[^ ]*' | sed 's/^/mynox-ext2: /' >> "$part"
+    rm -f "$mx2"
+fi
+}
+
 sec_virtio() {
 # virtio devices only (mynos-btq.2): a keyboard (the PC's controller is
 # off: every key typed here comes through consoled's virtio driver), a
@@ -3620,7 +3672,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_mynox; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) timed sec_net; timed sec_seventh_a ;;
@@ -3708,6 +3760,14 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     expect "mynox-log: mynox-keygen-0"
     expect "mynox-log: mynox-proc-1-1-1-/usr/bin/readlink"    # /proc: pidof, ps's args, exe (mynos-7wqy.9)
     expect "mynox-log: mynox-if-10.0.2.15-1-1-1"              # ifconfig, route -n, /proc/net/dev, setting refused (mynos-7wqy.16)
+    if [ -x build/mynox-tools/usr/bin/git ] && command -v mke2fs >/dev/null 2>&1; then
+        expect "mynox-ext2: mx2-fs-/etc/passwd-2-hi-755-2"        # ext2: links, a mode, names by case
+        expect "mynox-ext2: mx2-git-1-0"                         # git there
+        expect "mynox-ext2: mx2-make-42"                         # make and cc there
+        expect "mynox-ext2: e2fsck after a stop with no warning: 0"
+        expect "mynox-ext2: mx2-back-kept-also-one"              # both files at the next start
+        expect "mynox-ext2: e2fsck after poweroff: 0"
+    fi
     expect "mynox: poweroff: QEMU ended by itself"
     expect "mynox: poweroff: on the disk: mynox-off"
     expect "mynox-log: mynox: on the disk: mynox-disk"
