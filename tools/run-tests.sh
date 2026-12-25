@@ -3699,7 +3699,8 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     expect "mynox-log: mynox-sum-5050"
     expect "mynox-log: MYNOX-DISK"
     expect "mynox-log: mynox-script-123"
-    expect "mynox-log: mynox-vi-aYc"
+    # (vi's screen may end where the next line's output begins: anywhere in the line)
+    if grep -aq "mynox-vi-aYc" "$log"; then echo "ok    mynox-log: mynox-vi-aYc"; else bad "mynox-log: mynox-vi-aYc"; fi
     expect "mynox-log: mynox-vi-none-0"
     expect "mynox-log: MYNOX-KB"
     expect "mynox-log: mynox-ping-0 2"
