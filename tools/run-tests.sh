@@ -667,11 +667,6 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     tools/type-keys.py "$tmp/mon-mx" 'ssh-keygen > /tmp/kg.txt 2>&1; echo mynox-keygen-$?\n'
     # /proc (procfs, mynos-7wqy.9): pidof finds init and the shell, ps shows
     # the arguments, a static program its own file (env -i too)
-    # the network as ifconfig and route see it (netd's interfaces,
-    # mynos-7wqy.16): eth0's address the one netd got (mynox-etc's
-    # resolv.conf is from the same answer), the default route its gateway,
-    # setting refused
-    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-if-$(ifconfig eth0 | grep -o "inet addr:[0-9.]*" | cut -d: -f2)-$(route -n | grep -c "^0.0.0.0 *10.0.2.2 ")-$(grep -c "eth0:" /proc/net/dev)-$(ifconfig eth0 10.9.9.9 2>&1 | grep -c "not permitted")\n'
     tools/type-keys.py "$tmp/mon-mx" 'sleep 30 & echo mynox-proc-$(pidof -s init)-$(pidof sleep | grep -cw $!)-$(ps -o args | grep -c "^sleep 30")-$(env -i /usr/bin/readlink /proc/self/exe)\n'
     i=0
     while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-keygen-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
@@ -679,6 +674,13 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     # not to fall inside the line)
     i=0
     while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-proc-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # the network as ifconfig and route see it (netd's interfaces,
+    # mynos-7wqy.16; typed once ssh-keygen and /proc's line are done, which took what was typed while they ran): eth0's address the one netd got (mynox-etc's
+    # resolv.conf is from the same answer), the default route its gateway,
+    # setting refused
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-if-$(ifconfig eth0 | grep -o "inet addr:[0-9.]*" | cut -d: -f2)-$(route -n | grep -c "^0.0.0.0 *10.0.2.2 ")-$(grep -c "eth0:" /proc/net/dev)-$(ifconfig eth0 10.9.9.9 2>&1 | grep -c "not permitted")\n'
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-if-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
     # git clone over https, the certificate checked: by tests/mynox's CA,
     # yes; by Mozilla's (/share/cacert.pem, curl's own), no; for another
     # name, no. Then over ssh (nettools' ssh, -o as OpenSSH's), to MyNOX's
@@ -827,9 +829,9 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && [ -x build/
         while [ $i -lt $((60 * slow)) ] && ! grep -aq "$2" "$tmp/logmx2"; do sleep 1; i=$((i + 1)); done
     }
     mx2_boot 1
-    mx2_say 'cd /home/user; ln -s /etc/passwd pw; echo x > a; ln a b; printf "#!/bin/sh\\necho hi\\n" > s.sh; chmod 755 s.sh; touch Ab ab; echo mx2-fs-$(readlink pw)-$(stat -c %h a)-$(./s.sh)-$(stat -c %a s.sh)-$(ls | grep -ic "^ab$")' 'mx2-fs-[^$]'
+    mx2_say 'cd /home/user; ln -s /etc/passwd pw; echo x > a; ln a b; echo "#!/bin/sh" > s.sh; echo "echo hi" >> s.sh; chmod 755 s.sh; touch Ab ab; echo mx2-fs-$(readlink pw)-$(stat -c %h a)-$(./s.sh)-$(stat -c %a s.sh)-$(ls | grep -ic "^ab$")' 'mx2-fs-[^$]'
     mx2_say 'mkdir g; cd g; git init -q; echo one > f; git add f; git -c user.name=M -c user.email=m@l commit -qm one; echo mx2-git-$(git rev-list --count HEAD)-$(git status --short | wc -l); cd /home/user' 'mx2-git-[0-9]'
-    mx2_say 'mkdir p; cd p; printf "int main(void){return 42;}\\n" > m.c; printf "m: m.c\\n\\tcc -o m m.c\\n" > Makefile; make > /dev/null; ./m; echo mx2-make-$?; cd /home/user' 'mx2-make-[0-9]'
+    mx2_say 'mkdir p; cd p; echo "int main(void) { return 42; }" > m.c; echo "m: m.c" > Makefile; printf "\tcc -o m m.c" >> Makefile; echo >> Makefile; make > /dev/null; ./m; echo mx2-make-$?; cd /home/user' 'mx2-make-[0-9]'
     mx2_say 'echo mx2-uid-$(stat -c %u /home/user/a)-$(id -u)' 'mx2-uid-[0-9]'
     mx2_say 'echo kept > before.txt; sync; echo also > after.txt; echo mx2-writ$((0))ten' 'mx2-writ0ten'
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-mx2" >/dev/null 2>&1
@@ -3744,7 +3746,10 @@ reject() {
 
 of a
 expect "Hello from OCaml on MyNOS!"
-# MyNOX, where it is built (sec_mynox; x86-64, tools/build-mynox.sh)
+# MyNOX, where it is built (sec_mynox; x86-64, tools/build-mynox.sh): lane
+# c's (until 2026-12-25 it stood under lane a's mark, and in a lane c alone
+# its failures were reported as skipped)
+of c
 if [ -f systems/mynox/ramdisk.dsk ]; then
     expect "mynox-log: init: started /bin/sh -l"
     expect "mynox-log: mynox-ok-/home/user"
@@ -3792,6 +3797,7 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
         expect "mynox-log: mynox-gitssh-0-1"                  # clone and push over ssh
     fi
 fi
+of a
 expect "5 * 5 = 25"
 if [ -n "$pc" ]; then
     expect "keyboardd: sem = "                      # the drivers got their IRQs
