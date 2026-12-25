@@ -31,6 +31,39 @@ let () =
     match Wav.parse ~read:(fun o l -> String.sub h o (min l (String.length h - o))) ~size:(String.length h) with
     | Ok i -> i.frames = 4 | Error _ -> false)
 
+(* ---- resampling (mynos-dchy.12) ---- *)
+let () =
+  let sine rate hz n = Array.init n (fun i -> sin (2. *. Float.pi *. hz *. float i /. float rate)) in
+  let through from_rate to_rate inp =
+    let r = Resample.make ~from_rate ~to_rate in
+    let total = Resample.frames_out ~from_rate ~to_rate (Array.length inp) in
+    (* in blocks, as Source does *)
+    let out = Array.make total 0. in
+    let o = ref 0 in
+    while !o < total do
+      let n = min 1000 (total - !o) in
+      let a, k = Resample.needs r !o n in
+      let part = Array.init k (fun i -> let j = a + i in if j >= 0 && j < Array.length inp then inp.(j) else 0.) in
+      Array.blit (Resample.run r ~ch:1 ~inp:part ~in_start:a !o n) 0 out !o n;
+      o := !o + n
+    done;
+    out in
+  let rms a lo hi = sqrt (Array.fold_left ( +. ) 0. (Array.map (fun x -> x *. x) (Array.sub a lo (hi - lo))) /. float (hi - lo)) in
+  (* 1 kHz from 44.1 to 48 kHz: its level, and the sine it should be *)
+  let out = through 44100 48000 (sine 44100 1000. 44100) in
+  check (Printf.sprintf "resample: 44.1 to 48 kHz, %d frames" (Array.length out)) (Array.length out = 48000);
+  let want = sine 48000 1000. 48000 in
+  let err = Array.mapi (fun i x -> x -. want.(i)) out in
+  check (Printf.sprintf "resample: the same sine (error %.1f dB)" (20. *. log10 (rms err 2000 46000)))
+    (20. *. log10 (rms err 2000 46000) < -60.);
+  (* 30 kHz at 96 kHz, down to 48 kHz: gone, not folded to 18 kHz *)
+  let out = through 96000 48000 (sine 96000 30000. 96000) in
+  check (Printf.sprintf "resample: 96 to 48 kHz, 30 kHz filtered out (%.1f dB)" (20. *. log10 (rms out 2000 46000 /. 0.7071)))
+    (20. *. log10 (rms out 2000 46000 /. 0.7071) < -60.);
+  let out = through 96000 48000 (sine 96000 5000. 96000) in
+  check (Printf.sprintf "resample: 96 to 48 kHz, 5 kHz kept (%.2f dB)" (20. *. log10 (rms out 2000 46000 /. 0.7071)))
+    (Float.abs (20. *. log10 (rms out 2000 46000 /. 0.7071)) < 0.1)
+
 (* ---- plugins' states in projects (base64) ---- *)
 let () =
   let bytes = String.init 1000 (fun i -> Char.chr ((i * 7919) land 255)) in

@@ -1732,8 +1732,9 @@ let open_file st path =
   let prog = ref 0. in
   Mutex.protect st.lock (fun () -> st.importing <- (path, prog) :: st.importing);
   ignore (Thread.create (fun () ->
-      let rate = (project st).rate in
-      let r = Source.open_file ~rate ~progress:(fun f -> prog := f) path in
+      (* (the first file gives the project its rate; the others resampled to it) *)
+      let rate = if (project st).tracks = [] then None else Some (project st).rate in
+      let r = Source.open_file ?rate ~progress:(fun f -> prog := f) path in
       Mutex.protect st.lock (fun () ->
           st.importing <- List.filter (fun (p, _) -> p <> path) st.importing;
           st.imported <- st.imported @ [ (path, r) ])) ())
@@ -1744,6 +1745,18 @@ let take_imports st =
   List.iter (fun (path, r) ->
       match r with
       | Error e -> st.status <- e
+      | Ok s when (project st).tracks <> [] && s.Source.info.Wav.rate <> (project st).rate ->
+        (* (at another rate than the project's: resampled first, in a thread,
+           then here again: mynos-dchy.12) *)
+        let rate = (project st).rate and prog = ref 0. in
+        let label = path ^ " (resampled)" in
+        Mutex.protect st.lock (fun () -> st.importing <- (label, prog) :: st.importing);
+        st.status <- Printf.sprintf "%s: %d Hz, resampled to the project's %d Hz" s.Source.name s.Source.info.Wav.rate rate;
+        ignore (Thread.create (fun () ->
+            let r = Source.resampled ~progress:(fun f -> prog := f) s rate in
+            Mutex.protect st.lock (fun () ->
+                st.importing <- List.filter (fun (p, _) -> p <> label) st.importing;
+                st.imported <- st.imported @ [ (path, r) ])) ())
       | Ok s ->
         let src = of_source s in
         let p = project st in
@@ -1754,7 +1767,7 @@ let take_imports st =
         let p, _ = add_clip p tid ~source:id ~src_start:0 ~len:src.sframes ~at:0 in
         st.hist <- apply st.hist p;
         if src.srate <> p.rate then
-          st.status <- Printf.sprintf "%s: %d Hz, the project %d Hz: played at the project's rate (not resampled yet)" src.sname src.srate p.rate
+          st.status <- Printf.sprintf "%s: %d Hz, the project %d Hz: not resampled" src.sname src.srate p.rate
         else st.status <- Printf.sprintf "%s: %s, %d Hz, %d channel%s" src.sname (time_text src.srate src.sframes) src.srate
               src.schannels (if src.schannels = 1 then "" else "s");
         ignore path)

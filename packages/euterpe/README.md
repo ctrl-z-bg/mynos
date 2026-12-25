@@ -14,7 +14,8 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
   once; MP3, Ogg, Opus, AAC through mediad. Their waveforms computed
-  once and kept in /home/user/.euterpe.
+  once and kept in /home/user/.euterpe. A file at another rate than the
+  project's (the first file's) resampled to it once, kept there too.
 - **A timeline:** tracks of clips, zoomed in time and amplitude, a
   selection dragged across tracks. Editing never changes the files:
   cut, copy, paste, delete, split, move, trim, fades, clip gain,
