@@ -88,3 +88,57 @@ let scan_seq ?(release = false) sc =
   let v = if sc >= 0xE000 then 0xE000 + ((sc land 0xFF) lor (if release then 0x80 else 0))
     else sc lor (if release then 0x80 else 0) in
   Printf.sprintf "\027[>%dk" v
+
+(* {1 Dead keys} *)
+
+(* by keysym, 0xFE50 on: the accent by itself, then each letter and the
+   letter with it *)
+let accents = [|
+  "`", "aàeèiìoòuùnǹwẁyỳAÀEÈIÌOÒUÙNǸWẀYỲ";
+  "´", "aáeéiíoóuúyýcćlĺnńrŕsśzźgǵwẃæǽøǿAÁEÉIÍOÓUÚYÝCĆLĹNŃRŔSŚZŹGǴWẂÆǼØǾ";
+  "^", "aâeêiîoôuûcĉgĝhĥjĵsŝwŵyŷzẑAÂEÊIÎOÔUÛCĈGĜHĤJĴSŜWŴYŶZẐ";
+  "~", "aãnñoõiĩuũeẽyỹAÃNÑOÕIĨUŨEẼYỸ";
+  "¯", "aāeēiīoōuūyȳAĀEĒIĪOŌUŪYȲ";
+  "˘", "aăeĕgğiĭoŏuŭAĂEĔGĞIĬOŎUŬ";
+  "˙", "cċeėgġzżaȧoȯnṅsṡCĊEĖGĠIİZŻAȦOȮNṄSṠ";
+  "¨", "aäeëiïoöuüyÿwẅAÄEËIÏOÖUÜYŸWẄ";
+  "°", "aåuůAÅUŮ";
+  "˝", "oőuűOŐUŰ";
+  "ˇ", "cčdďeělľnňrřsštťzžaǎgǧCČDĎEĚLĽNŇRŘSŠTŤZŽAǍGǦ";
+  "¸", "cçgģkķlļnņrŗsştţeȩCÇGĢKĶLĻNŅRŖSŞTŢEȨ";
+  "˛", "aąeęiįuųoǫAĄEĘIĮUŲOǪ" |]
+
+let points s =
+  let rec go i = if i >= String.length s then [] else
+      let d = String.get_utf_8_uchar s i in
+      Uchar.to_int (Uchar.utf_decode_uchar d) :: go (i + Uchar.utf_decode_length d) in
+  go 0
+
+let of_point cp = if cp < 0x100 then cp else 0x01000000 + cp
+
+let is_dead ks = ks >= 0xFE50 && ks < 0xFE50 + Array.length accents
+let alone d = of_point (List.hd (points (fst accents.(d - 0xFE50))))
+
+let compose d ks =
+  let cp = if ks >= 0x01000000 then ks land 0xFFFFFF else ks in
+  let rec find = function
+    | base :: whole :: rest -> if base = cp then Some (of_point whole) else find rest
+    | _ -> None in
+  find (points (snd accents.(d - 0xFE50)))
+
+let accented held ks =
+  let d = !held in
+  if is_dead ks then
+    if d = 0 then begin held := ks; [] end
+    else if d = ks then begin held := 0; [ alone d ] end
+    else begin held := ks; [ alone d ] end
+  else if d = 0 || ks = 0 || (ks >= 0xFFE1 && ks <= 0xFFEE) || (ks >= 0xFE01 && ks <= 0xFE0F) || ks = 0xFF7E
+  then [ ks ]                                      (* (Shift for the letter: not yet) *)
+  else begin
+    held := 0;
+    match ks with
+    | 0x20 -> [ alone d ]
+    | 0xFF08 | 0xFF1B -> []                        (* BackSpace, Escape: the accent taken back *)
+    | k when k > 0xFF00 && k < 0x10000 -> [ k ]
+    | k -> match compose d k with Some c -> [ c ] | None -> [ alone d; k ]
+  end

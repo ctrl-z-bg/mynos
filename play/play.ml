@@ -22,7 +22,7 @@ let sound () =
 
 let int s = match int_of_string_opt s with Some n -> n | None -> usage ()
 
-let () =
+let main () =
   match List.tl (Array.to_list Sys.argv) with
   | [ "check" ] ->
     let shape (rs : Ipc.request_doc list) =
@@ -104,10 +104,20 @@ let () =
     let start = match args with
       | [ _; sec; _ ] -> (match float_of_string_opt sec with Some f when f >= 0. -> f | _ -> usage ())
       | _ -> 0. in
-    ignore (sound ());
+    let there = sound () in
+    if Sound.name () <> "sound" then begin
+      (* another machine's (MYNOS_SOUND): mediad plays on this one's *)
+      match Sound.play_file ~sound:there file with
+      | () -> exit 0
+      | exception (Failure m | Sys_error m | Ipc.Remote_error (_, m)) ->
+        prerr_endline ("play: " ^ file ^ ": " ^ m ^ " (" ^ Sound.name () ^ ": WAV files only)"); exit 1
+    end;
     let media = try Media.connect () with Mynos.Error _ ->
       prerr_endline "play: no media service (mediad)"; exit 1 in
     (match Media.play_file ~media ~start file with
      | () -> ()
      | exception (Failure m | Sys_error m) -> prerr_endline ("play: " ^ file ^ ": " ^ m); exit 1)
   | _ -> usage ()
+
+let () = try main () with Ipc.Remote_error (service, m) ->
+  prerr_endline (Printf.sprintf "play: %s: %s" service m); exit 1

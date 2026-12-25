@@ -20,7 +20,8 @@
    side closes it.
 
    X11 forwarding (ssh -X, sshd_x11.ml): with -X, or "X11Forwarding yes"
-   in /etc/ssh/sshd_config. *)
+   in /etc/ssh/sshd_config. A local socket here that leads to one there
+   (ssh -R PATH:PATH); one called for PulseAudio carries the sound. *)
 
 let verbose = ref false
 let forward_anywhere = ref false
@@ -371,13 +372,15 @@ let start ~user ~env:more ~pty ~command ~output ~errors:_ ~exited =
       (Array.of_list (List.filter (fun kv ->
            not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
                   [ "MYNOS_CONSOLE"; "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR"; "USER";
-                    "DISPLAY"; "XAUTHORITY"; "MYNOS_DISPLAY" ]))
+                    "DISPLAY"; "XAUTHORITY"; "PULSE_SERVER"; "MYNOS_DISPLAY"; "MYNOS_CLIPBOARD"; "MYNOS_SOUND" ]))
            (Array.to_list (Mynos.environment ()))))
       [| "MYNOS_CONSOLE=" ^ c.name; "PATH=/usr/local/bin:/bin:/sbin"; "HOME=/home/user"; "OCAMLLIB=/lib/ocaml"; "USER=" ^ user |] in
   let x11 = more in
   let display = Option.map Xbridge.service_name
       (Option.bind (List.assoc_opt "DISPLAY" more) Ssh_x11.number) in
-  let more = match display with Some d -> ("MYNOS_DISPLAY", d) :: more | None -> more in
+  let more = match display with
+    | Some d -> Xbridge.environment d ~sound:(List.mem_assoc "PULSE_SERVER" more) @ more
+    | None -> more in
   let env = Array.append env (Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) more)) in
   let argv = match command with
     | None -> [| "ocamlrun"; "/bin/sh.byte" |]
@@ -430,6 +433,13 @@ let x11_display ~user ~proto ~cookie ~single ~opened =
     | x -> if !verbose then log (user ^ ": X programs on display " ^ List.assoc "DISPLAY" x.Ssh_server.env); Ok x
     | exception e -> Error (Net_io.error e)
 
+(* ssh -R PATH:THEIRS *)
+let listen ~user path ~opened =
+  if user = ipc_user then Error "the user ipc reaches ipcd only"
+  else match Sshd_x11.local_socket path ~opened with
+    | s -> Ok s
+    | exception e -> Error (Net_io.error e)
+
 let backend = {
   Ssh_server.password = (fun ~user pw ->
       user <> ipc_user && List.exists (fun (u, p) -> u = user && same p pw) (passwords ()));
@@ -441,6 +451,7 @@ let backend = {
   subsystem;
   forward;
   x11 = x11_display;
+  listen;
   log = (fun m -> if !verbose then log m);
 }
 

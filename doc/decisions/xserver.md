@@ -226,5 +226,27 @@ speaks X on the outside; displayd untouched.
 - **Key to screen:** 35 ms at most in 20 keys, 20 of them the look at the screen
   itself.
 - **Not there:** C programs (they look up `display`, not `MYNOS_DISPLAY`; the same
-  on another MyNOS's screen), the clipboard, the sound, dead keys, X servers not
-  of 24 bits.
+  on another MyNOS's screen), X servers not of 24 bits.
+
+### The rest of it: clipboard, sound, dead keys, speed (mynos-1vvg.10)
+
+- **Two more names beside the display's:** `x10/clipboard` and `x10/sound`,
+  that `MYNOS_CLIPBOARD` and `MYNOS_SOUND` tell module `Clipboard` and module
+  `Sound`, as `MYNOS_DISPLAY` module `Display`. Both held to the session.
+- **Clipboard** (`xclip.ml`): what is copied here makes the bridge the owner of
+  X's CLIPBOARD; what is copied there is fetched when a program here pastes, not
+  before. The connection stays while something copied is asked of it, and ends
+  with the session.
+- **Sound** (`xsound.ml`, `pulse.ml`): X has none. The way is ssh's own `-R`, a
+  local socket that leads to the far PulseAudio's or PipeWire's: sshd learnt it
+  for any socket, and one called for pulse is told to the session by
+  `PULSE_SERVER`, in a place of its own, so that two sessions do not collide.
+  The far person's consent is again a word of theirs on ssh's line. The server
+  holds 150 ms, the rest waits here.
+- **Not mediad's sound:** it writes to soundd by itself.
+- **Speed:** the cipher was the limit. ChaCha20 and Poly1305 in C in the OCaml
+  runtime (`crypto_stubs.c`), as gzip: 32-bit words, which bytecode on 31-bit
+  ints must halve. ssh from 0.9 to 20 MB/s, a picture of 1000 x 700 from 3 s to
+  0.14. They are called by name (the runtime's capabilities) and are not in the
+  list of primitives, so that a program linked here starts on an older MyNOS
+  too, and there uses OCaml's, which stay and are tested against them.

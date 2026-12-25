@@ -84,6 +84,8 @@ let forwarding () =
     Ssh_server.password = (fun ~user:_ pw -> pw = "x"); key = (fun ~user:_ _ -> false);
     failed = ignore; log = (fun m -> Printf.printf "     server: %s\n%!" m);
     forward = (fun ~user:_ ~host:_ ~port:_ -> Error (1, "no"));
+    listen = (fun ~user:_ path ~opened ->
+        try Ok (Sshd_x11.local_socket path ~opened) with Failure m -> Error m | Unix.Unix_error _ -> Error "no");
     subsystem = (fun ~user:_ _ ~output:_ ~exited:_ -> None);
     x11 = (fun ~user:_ ~proto ~cookie ~single ~opened ->
         try Ok (Sshd_x11.start ~proto ~cookie ~single ~opened) with Failure m -> Error m);
@@ -116,6 +118,86 @@ let forwarding () =
   check "forwarding: no socket and no cookie left"
     (not (Sys.file_exists (Ssh_x11.socket_of n)) && not (Sys.file_exists (List.assoc "XAUTHORITY" !env)));
   Sys.remove path
+
+(* two programs drawing at once: each request that draws has, just before
+   it, its own colours (a connection that goes to a file) *)
+let two_at_once () =
+  let f = Filename.temp_file "xreq" "" in
+  let fd = Unix.openfile f [ Unix.O_RDWR; Unix.O_TRUNC ] 0o600 in
+  let t = { Xclient.fd; m = Mutex.create (); seq = 0; free_id = 1; id_step = 1; root = 1; width = 1; height = 1;
+            max = 65536; swap = false; bitmap_pad = 32; bitmap_msb = false; first_key = 8; last_key = 9; keys = [||];
+            xkb_event = 0; atoms = Hashtbl.create 1; gc = 2; paint = 3; painting = Mutex.create (); cursors = [||];
+            buffered = ""; asked = Hashtbl.create 1; mail = 0 } in
+  (* window 100 is of colour 1 and 100's text of 1 and 3; 200's of 2 and 4 *)
+  let picture c = String.concat "" (List.init 1024 (fun i ->
+      Xclient.b32 (if i < 512 || i land 1 = 0 then c else c + 2))) in
+  let draw win c = Thread.create (fun () ->
+      for _ = 1 to 400 do Xclient.put t win (0, 0) (32, 32) (picture c); Thread.yield () done) () in
+  List.iter Thread.join [ draw 100 1; draw 200 2 ];
+  Unix.close fd;
+  let s = In_channel.with_open_bin f In_channel.input_all in
+  Sys.remove f;
+  let n = ref 0 and wrong = ref 0 and colour = ref 0 in
+  let rec go i = if i < String.length s then begin
+      let op = Char.code s.[i] and len = 4 * String.get_uint16_le s (i + 2) in
+      if op = 56 then colour := Xclient.u32 s (i + len - 4)
+      else begin incr n; if !colour land 1 <> (Xclient.u32 s (i + 4) / 100) land 1 then incr wrong end;
+      go (i + len) end in
+  go 0;
+  check (Printf.sprintf "pictures: two programs at once, %d drawings each in its colours" !n) (!n >= 1600 && !wrong = 0)
+
+(* ssh -R PATH:PATH: a socket's place, its end *)
+let sockets () =
+  let dir = Filename.temp_file "rsock" "" in
+  Sys.remove dir; Unix.mkdir dir 0o700;
+  let echo (f : Ssh_server.forwarded) = ignore (Thread.create (fun () ->
+      let rec go () = match f.read () with "" -> f.close () | d -> f.write d; go () in go ()) ()) in
+  let says path = match connect path with
+    | exception Unix.Unix_error _ -> false
+    | fd -> Ssh_x11.write_all fd "abc"; let r = read_n fd 3 in Unix.close fd; r = "abc" in
+  let refused path = match Sshd_x11.local_socket path ~opened:echo with
+    | exception _ -> true | s -> s.stop (); false in
+  let at = Filename.concat dir "s" in
+  let s = Sshd_x11.local_socket at ~opened:echo in
+  check "-R: a socket at its place" (s.env = [] && says at);
+  check "-R: taken: refused" (refused at && says at);
+  s.stop (); Thread.delay 0.2;
+  check "-R: ended: no socket left" (not (Sys.file_exists at));
+  let left = Unix.socket Unix.PF_UNIX Unix.SOCK_STREAM 0 in
+  Unix.bind left (Unix.ADDR_UNIX at); Unix.close left;
+  let s = Sshd_x11.local_socket at ~opened:echo in
+  check "-R: one left by who has ended: taken over" (says at);
+  s.stop (); Thread.delay 0.2;
+  Out_channel.with_open_bin at (fun oc -> output_string oc "mine");
+  check "-R: a file there: refused, and kept"
+    (refused at && In_channel.with_open_bin at In_channel.input_all = "mine");
+  Sys.remove at;
+  check "-R: not a whole path: refused" (refused "s");
+  let server (s : Ssh_server.x11) =
+    let v = List.assoc "PULSE_SERVER" s.env in String.sub v 5 (String.length v - 5) in
+  let a = Sshd_x11.local_socket "/tmp/pulse" ~opened:echo and b = Sshd_x11.local_socket "/tmp/pulse" ~opened:echo in
+  check "-R: the sound's, two at once, each its own"
+    (server a <> server b && says (server a) && says (server b));
+  a.stop (); b.stop ();
+  Unix.rmdir dir
+
+(* dead keys (mynos-lib/ocaml/keysym.ml) *)
+let accents () =
+  let typed l =
+    let held = ref 0 in
+    String.concat "" (List.map (fun k -> match snd (Keysym.press { shift = false; ctrl = false; alt = false } k) with
+        | Some (t, _) -> t | None -> "") (List.concat_map (Keysym.accented held) l)) in
+  let grave = 0xFE50 and acute = 0xFE51 and circ = 0xFE52 and caron = 0xFE5A in
+  let e = Char.code 'e' and shift = 0xFFE1 in
+  List.iter (fun (what, keys, want) -> check ("dead keys: " ^ what) (typed keys = want)) [
+    "a letter with it", [ grave; e; e ], "èe";
+    "with Shift between", [ circ; shift; Char.code 'E' ], "Ê";
+    "beyond Latin-1", [ caron; Char.code 's' ], "š";
+    "a space: the accent", [ circ; 0x20; e ], "^e";
+    "twice: the accent", [ acute; acute; e ], "´e";
+    "no such letter: both", [ acute; Char.code 'q' ], "´q";
+    "another accent", [ grave; acute; e ], "`é";
+    "BackSpace takes it back", [ grave; 0xFF08; e ], "e" ]
 
 (* xbridge's pictures (xclient.ml): the pieces, drawn as an X server
    would, are the picture *)
@@ -192,6 +274,9 @@ let () =
   Sys.remove f;
   check "sshd_config: none, no" (not (Sshd_x11.allowed ~file:f ()));
   forwarding ();
+  sockets ();
+  accents ();
+  two_at_once ();
   pictures ();
   Printf.printf "x11: %d failed\n" !failed;
   exit (min 1 !failed)

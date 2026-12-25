@@ -70,6 +70,36 @@ let forwarded fd =
   { Ssh_server.read; write = Ssh_x11.write_all fd; close;
     write_eof = (fun () -> try Unix.shutdown fd Unix.SHUTDOWN_SEND with Unix.Unix_error _ -> ()) }
 
+(* what connects to [fd], listening at [path], given to [opened] by a
+   thread ([single]: the first only); then its end *)
+let serve fd path ~single ~opened =
+  let m = Mutex.create () and over = ref false in
+  let ended () = Mutex.lock m; let o = !over in Mutex.unlock m; o in
+  let rec accept () =
+    match Unix.accept ~cloexec:true fd with
+    | c, _ when ended () -> Unix.close c
+    | c, _ ->
+      opened (forwarded c);
+      if not single then accept ()
+    | exception Unix.Unix_error (Unix.EINTR, _, _) -> accept () in
+  let accepting = Thread.create (fun () ->
+      (try accept () with _ -> ());
+      Unix.close fd;
+      (try Unix.unlink path with Unix.Unix_error _ -> ())) () in
+  fun () ->
+    Mutex.lock m;
+    let was = !over in
+    over := true;
+    Mutex.unlock m;
+    if not was then
+      (* a connection of our own wakes the thread that accepts; open
+         until it has (MyNOS's accept passes over who has gone already) *)
+      ignore (Thread.create (fun () ->
+          let c = Unix.socket ~cloexec:true Unix.PF_UNIX Unix.SOCK_STREAM 0 in
+          (try Unix.connect c (Unix.ADDR_UNIX path); Thread.join accepting
+           with Unix.Unix_error _ -> ());
+          Unix.close c) ())
+
 (* the session's display: its environment, and its end. [opened] is given
    each program that connects ([single]: the first only) *)
 let start ~proto ~cookie ~single ~opened =
@@ -79,33 +109,35 @@ let start ~proto ~cookie ~single ~opened =
   | Some data ->
     let fd, path, n = listen () in
     let file = Printf.sprintf "/tmp/.sshd-x11-%s-%s" n (Ssh_x11.hex (Ssh_wire.random 4)) in
-    let m = Mutex.create () and over = ref false in
-    let ended () = Mutex.lock m; let o = !over in Mutex.unlock m; o in
     (try Ssh_x11.write_cookie file n data with e -> Unix.close fd; raise e);
-    let rec accept () =
-      match Unix.accept ~cloexec:true fd with
-      | c, _ when ended () -> Unix.close c
-      | c, _ ->
-        opened (forwarded c);
-        if not single then accept ()
-      | exception Unix.Unix_error (Unix.EINTR, _, _) -> accept () in
-    let accepting = Thread.create (fun () ->
-        (try accept () with _ -> ());
-        Unix.close fd;
-        (try Unix.unlink path with Unix.Unix_error _ -> ())) () in
-    let stop () =
-      Mutex.lock m;
-      let was = !over in
-      over := true;
-      Mutex.unlock m;
-      if not was then begin
-        (try Sys.remove file with Sys_error _ -> ());
-        (* a connection of our own wakes the thread that accepts; open
-           until it has (MyNOS's accept passes over who has gone already) *)
-        ignore (Thread.create (fun () ->
-            let c = Unix.socket ~cloexec:true Unix.PF_UNIX Unix.SOCK_STREAM 0 in
-            (try Unix.connect c (Unix.ADDR_UNIX path); Thread.join accepting
-             with Unix.Unix_error _ -> ());
-            Unix.close c) ())
-      end in
+    let stop = serve fd path ~single ~opened in
+    let stop () = (try Sys.remove file with Sys_error _ -> ()); stop () in
     { Ssh_server.env = [ "DISPLAY", ":" ^ n; "XAUTHORITY", file ]; stop }
+
+(* ssh -R PATH:THEIRS: a socket here that leads to one of theirs. One
+   called for PulseAudio (pulse in its name) is the way the session's sound
+   goes (xbridge): told by PULSE_SERVER, so in a place of its own, for two
+   sessions that ask for the same *)
+let local_socket path ~opened =
+  if Filename.is_relative path || String.contains path '\000' then failwith "not a whole path";
+  let name = Filename.basename path in
+  let has sub = let n = String.length sub in
+    List.exists (fun i -> String.sub name i n = sub) (List.init (max 0 (String.length name - n + 1)) Fun.id) in
+  let pulse = has "pulse" || Filename.basename (Filename.dirname path) = "pulse" in
+  let at = if pulse then "/tmp/.sshd-pulse-" ^ Ssh_x11.hex (Ssh_wire.random 6) else path in
+  let connects () =
+    let c = Unix.socket ~cloexec:true Unix.PF_UNIX Unix.SOCK_STREAM 0 in
+    let r = match Unix.connect c (Unix.ADDR_UNIX at) with () -> true | exception Unix.Unix_error _ -> false in
+    Unix.close c; r in
+  let rec bind again =
+    let fd = Unix.socket ~cloexec:true Unix.PF_UNIX Unix.SOCK_STREAM 0 in
+    match Unix.bind fd (Unix.ADDR_UNIX at); Unix.listen fd 16 with
+    | () -> fd
+    (* (a socket left by who has ended; never another file) *)
+    | exception Unix.Unix_error (Unix.EADDRINUSE, _, _)
+      when again && (try (Unix.lstat at).st_kind = Unix.S_SOCK with Unix.Unix_error _ -> false)
+           && not (connects ()) ->
+      Unix.close fd; Unix.unlink at; bind false
+    | exception e -> Unix.close fd; raise e in
+  let stop = serve (bind true) at ~single:false ~opened in
+  { Ssh_server.env = (if pulse then [ "PULSE_SERVER", "unix:" ^ at ] else []); stop }

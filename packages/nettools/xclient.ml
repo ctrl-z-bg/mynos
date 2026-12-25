@@ -33,9 +33,12 @@ type t = {
   mutable xkb_event : int;              (* XKEYBOARD's events' number; 0: none *)
   atoms : (string, int) Hashtbl.t;
   mutable gc : int;                     (* white; copies *)
-  mutable paint : int;                  (* put's: its colours change *)
+  mutable paint : int;                  (* put's: its colours change, under [painting] *)
+  painting : Mutex.t;
   mutable cursors : int array;          (* display/1's shapes *)
   mutable buffered : string;            (* read, not taken yet *)
+  asked : (int, string option -> unit) Hashtbl.t;   (* replies awaited, by their request's number *)
+  mutable mail : int;                   (* a window never shown: the selections' *)
 }
 
 let read_n t n =
@@ -65,13 +68,15 @@ let rec more t secs =
       | _ -> false
       | exception Unix.Unix_error _ -> false)
 
-(* a request: its number, the byte after it, the rest (padded here) *)
-let request t op data body =
+(* a request: its number, the byte after it, the rest (padded here);
+   [reply] is given its reply by the thread that reads, or None *)
+let request ?reply t op data body =
   let body = pad body in
   let n = String.length body / 4 + 1 in
   Mutex.lock t.m;
   Fun.protect ~finally:(fun () -> Mutex.unlock t.m) (fun () ->
       t.seq <- t.seq + 1;
+      Option.iter (Hashtbl.replace t.asked (t.seq land 0xFFFF)) reply;
       try Ssh_x11.write_all t.fd (b8 op ^ b8 data ^ b16 n ^ body)
       with Unix.Unix_error (e, _, _) -> raise (Closed (Unix.error_message e)))
 
@@ -79,6 +84,15 @@ let request t op data body =
 let next t =
   let h = read_n t 32 in
   if u8 h 0 = 1 then h ^ read_n t (4 * u32 h 4) else h
+
+(* a reply or an error that came: to who asked *)
+let answer t msg =
+  let n = u16 msg 2 in
+  Mutex.lock t.m;
+  let f = Hashtbl.find_opt t.asked n in
+  Hashtbl.remove t.asked n;
+  Mutex.unlock t.m;
+  Option.iter (fun f -> f (if u8 msg 0 = 1 then Some msg else None)) f
 
 (* a reply, while the connection is being made: nothing else is awaited *)
 let rec reply t = let m = next t in match u8 m 0 with
@@ -90,15 +104,17 @@ let new_id t =
   t.free_id <- id + t.id_step;
   Mutex.unlock t.m; id
 
-let ask_keys t = request t 101 0 (b8 t.first_key ^ b8 (t.last_key - t.first_key + 1))
 let set_keys t m =
   let per = u8 m 1 in
   t.keys <- Array.init (t.last_key - t.first_key + 1) (fun k ->
       Array.init per (fun i -> u32 m (32 + 4 * (k * per + i))))
+let which_keys t = b8 t.first_key ^ b8 (t.last_key - t.first_key + 1)
+let ask_keys t = request t 101 0 (which_keys t) ~reply:(Option.iter (set_keys t))
 
 let atom t name = Hashtbl.find t.atoms name
 let names = [ "WM_PROTOCOLS"; "WM_DELETE_WINDOW"; "UTF8_STRING"; "_NET_WM_NAME"; "_NET_WM_STATE";
-              "_NET_WM_STATE_FULLSCREEN" ]
+              "_NET_WM_STATE_FULLSCREEN"; "CLIPBOARD"; "TARGETS"; "INCR"; "TEXT"; "text/plain";
+              "text/plain;charset=utf-8"; "image/png"; "MYNOS_SELECTION" ]
 
 (* the shapes' pictures in X's font of cursors: an arrow, a hand, an I-beam *)
 let glyphs = [| 68; 60; 152 |]
@@ -111,7 +127,8 @@ let connect path (proto, data) =
                           ^ b16 (String.length data) ^ b16 0 ^ pad proto ^ pad data);
     let t0 = { fd; m = Mutex.create (); seq = 0; free_id = 0; id_step = 1; root = 0; width = 0; height = 0;
                max = 0; swap = false; bitmap_pad = 32; bitmap_msb = false; first_key = 8; last_key = 255; keys = [||]; xkb_event = 0; atoms = Hashtbl.create 8;
-               gc = 0; paint = 0; cursors = [||]; buffered = "" } in
+               gc = 0; paint = 0; painting = Mutex.create (); cursors = [||]; buffered = "";
+               asked = Hashtbl.create 8; mail = 0 } in
     let h = read_n t0 8 in
     let rest = read_n t0 (4 * u16 h 6) in
     if u8 h 0 <> 1 then
@@ -135,7 +152,7 @@ let connect path (proto, data) =
     List.iter (fun n -> match reply t with
         | Some m -> Hashtbl.replace t.atoms n (u32 m 8)
         | None -> raise (Closed "no atoms")) names;
-    ask_keys t;
+    request t 101 0 (which_keys t);
     Option.iter (set_keys t) (reply t);
     (* a key held says itself again without releases in between, if the
        server has XKEYBOARD (else xbridge sorts them out) *)
@@ -173,6 +190,9 @@ let connect path (proto, data) =
     request t 70 0 (b32 p ^ b32 g ^ b16 0 ^ b16 0 ^ b16 1 ^ b16 1);
     request t 93 0 (b32 none ^ b32 p ^ b32 p ^ String.make 12 '\000' ^ b16 0 ^ b16 0);
     t.cursors <- Array.append shapes [| none |];
+    t.mail <- new_id t;
+    request t 1 0 (b32 t.mail ^ b32 t.root ^ b16 0 ^ b16 0 ^ b16 1 ^ b16 1 ^ b16 0 ^ b16 1 ^ b32 0
+                   ^ b32 0x800 ^ b32 0x400000);
     t
   with
   | Unix.Unix_error (e, _, _) -> Unix.close fd; raise (Closed (Unix.error_message e))
@@ -312,13 +332,19 @@ let put t dst (x, y) (w, h) pixels =
   let image format depth (px, py, pw, ph) data =
     request t 72 format (b32 dst ^ b32 t.paint ^ b16 pw ^ b16 ph ^ b16 (x + px) ^ b16 (y + py)
                          ^ b8 0 ^ b8 depth ^ b16 0 ^ data) in
+  (* the colours, then what is drawn with them: windows are put by a
+     thread each, and none may change them in between *)
+  let coloured f = Mutex.lock t.painting; Fun.protect ~finally:(fun () -> Mutex.unlock t.painting) f in
   List.iter (function
       | Fill (c, (px, py, pw, ph)) ->
-        request t 56 0 (b32 t.paint ^ b32 4 ^ b32 c);
-        request t 70 0 (b32 dst ^ b32 t.paint ^ b16 (x + px) ^ b16 (y + py) ^ b16 pw ^ b16 ph)
+        coloured (fun () ->
+            request t 56 0 (b32 t.paint ^ b32 4 ^ b32 c);
+            request t 70 0 (b32 dst ^ b32 t.paint ^ b16 (x + px) ^ b16 (y + py) ^ b16 pw ^ b16 ph))
       | Bits (a, b, r) when t.swap = t.bitmap_msb ->
-        request t 56 0 (b32 t.paint ^ b32 12 ^ b32 b ^ b32 a);
-        image 0 1 r (bitmap (w, h) pixels b r ~unit:t.bitmap_pad ~msb:t.bitmap_msb)
+        let bits = bitmap (w, h) pixels b r ~unit:t.bitmap_pad ~msb:t.bitmap_msb in
+        coloured (fun () ->
+            request t 56 0 (b32 t.paint ^ b32 12 ^ b32 b ^ b32 a);
+            image 0 1 r bits)
       (* (a bitmap whose bytes and bits go opposite ways: as pixels) *)
       | Bits (_, _, (px, py, pw, ph)) | Pixels (px, py, pw, ph) ->
         (* as many rows as a request holds *)

@@ -33,6 +33,7 @@ let () =
     log = (fun m -> Printf.printf "server: %s\n%!" m);
     (* forwarding: to 127.0.0.1 only, as MyNOS's sshd by default *)
     x11 = (fun ~user:_ ~proto:_ ~cookie:_ ~single:_ ~opened:_ -> Error "none here");
+    listen = (fun ~user:_ _ ~opened:_ -> Error "no");
     forward = (fun ~user:_ ~host ~port ->
         if not (Ssh_server.local host) then Error (1, "this machine only")
         else
