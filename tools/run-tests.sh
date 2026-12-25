@@ -4399,11 +4399,9 @@ if [ -n "$raspi" ]; then
     expect "soundd: the sound goes to nowhere (no card) again"   # unplugged
     of j
     expect "devd: uaudiod stopped: its devices are gone"
-    of c
     expect "devd: umsd started for 46f4:0001 at 3"     # a stick put in: its driver started
     expect "fatfs: fatfs-usb0 mounted at /mnt/usb0"   # a stick put in (mynos-ewyy.3)
     expect "stick-read-0"
-    of j
     expect "fatfs: usb0 gone: /mnt/usb0 unmounted"     # and taken out
     expect "devd: umsd stopped: its devices are gone" # its driver too, 30 s after
     if [ -n "$usb_gui" ]; then echo "ok    usb: a USB mouse clicked the welcome window's Clock"

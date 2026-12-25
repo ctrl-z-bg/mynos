@@ -2,8 +2,8 @@
 
 - **Issues:** mynos-1vvg (the epic, a child for each phase), mynos-coe7 (CLAP plugins' windows, which waits)
 - **Date:** 2026-12-25
-- **Status:** proposed to the owner, not accepted. Nothing built: the
-  figures come from reading xorg-server 26.1.0's sources and MyNOS's.
+- **Status:** accepted by the owner (2026-12-25); phase 0 done
+  the same day (its results at the end). The other figures come from reading xorg-server 26.1.0's sources and MyNOS's.
 
 ## The question
 
@@ -108,3 +108,26 @@ well (wine.md, 3): made once, in libmynos and the services.
 
 The network's port 6000, XDMCP, several screens, DRI and the GPU
 (mynos-rawl first), printing.
+
+## Phase 0: what it showed (2026-12-25)
+
+`ports/xserver` (`build.sh`, then `try.sh`) builds Xmynos for the x86-64, the
+X screen in one window. In QEMU under KVM: `xeyes`, built with it, looks where
+the pointer goes; from a Linux PC over the test's own forwarded port, `xterm`
+(typed in, its text back) and a GTK 4 window (zenity's calendar).
+
+- **MyNOS needed no change.** The one Linux call not answered is
+  `clock_getres`, asked once: the server takes the finer clock. `getifaddrs`
+  has no answer either: a line in the log.
+- **Changed in X.Org's sources:** 99 lines of patch, for the keymaps, plus our
+  `src/mynos.c`. The server starts `xkbcomp` through a shell: ours reads the
+  layouts compiled when the package is built (`-layout it`).
+- **Size:** the server 3.1 MB, `xeyes` 1.8 MB (static, Xt and Xlib in it), 13
+  layouts 0.15 MB; 1.9 MB packed (xz).
+- **Key to screen:** 21 ms, the median of 20 (15 to 30), from the key's press
+  in QEMU to the letter in the screen's pixels: through X to the PC's `xterm`
+  and back. A screen read by the test takes 6 of them.
+- **Not there yet:** the pointer is always displayd's arrow; no GLX (GTK 4
+  says so and draws by itself); no MIT-SHM; no clipboard; no window manager,
+  so windows have no title and cannot be moved. Only the x86-64 is built and
+  tried.

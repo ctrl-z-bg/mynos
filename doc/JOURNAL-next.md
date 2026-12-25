@@ -4042,3 +4042,16 @@ moving would not do, since pointers into it are kept across requests: room for
 first touch, and the loops go to the last one in use. The top bar's tabs
 shrank to nothing past some twenty: no narrower than 40 pixels now, a page
 of them with the focused window in it, and "+N" last, which a click follows.
+
+## 2026-12-25 — X.Org's server in a window, xeyes on it (mynos-1vvg.1)
+
+The owner: "I want to see xeyes on mynos". `ports/xserver`: X.Org's
+server and its libraries, static, with a display part of ours on display/1.
+It started the first time; what went wrong was around it: meson looks for
+static libraries only where the compiler does (`libmd` "not found", though
+built), and the disk's `/local` is `/usr/local`, so that the first try
+found no program. X hides its pointer over an empty root window: displayd's
+arrow is left there instead. Results in doc/decisions/xserver.md.
+
+The Pi's lane c, not run since the lanes were told apart (mynos-pj5q),
+said FAIL of a USB stick that lane j puts in: three checks had the wrong tag.
