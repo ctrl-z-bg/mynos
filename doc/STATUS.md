@@ -5418,3 +5418,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   sticks, a card in use is copied into a new one, and FAT and ext2 are measured
   side by side (`tools/bench-disk.py`). FAT is still the default. nettools
   1.15 (not published) shares an ext2 disk. Left: a card tried on a Pi.
+- **2026-12-25** — Plugin windows and X's client libraries (mynos-coe7,
+  mynos-1vvg.4): `ports/xlibs` (libX11, libxcb, libXau, libXext, libXrender,
+  cairo, pixman, libpng, zlib, shared, reached by rpath), claphost and lv2host
+  open a plugin's own window through Xmynos, Euterpe's Window button keeps its
+  settings and the window's the same both ways, guitarix's 67 UIs built.
+  Published (mynos-packages b436664): euterpe 0.1b (also the convolution's nine
+  real spaces and your own impulse responses), guitarix-lv2 0.47.0-2, xlibs 1.0
+  (new). Next: VST3 plugins (mynos-lggz).
