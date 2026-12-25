@@ -199,6 +199,8 @@ let open_handle rate eid key =
   | exception Failed why -> failed (label ^ ": " ^ why); None
   | exception e -> failed (label ^ ": " ^ Printexc.to_string e); None
   | c, inf ->
+    (* (its latency asked again, active: CLAP's is known only then) *)
+    let latency = try (info c).latency with _ -> inf.latency in
     let sent = Array.map (fun p -> p.value) inf.params in
     let step = Array.map stepped inf.params in
     let dead = ref false in
@@ -220,7 +222,7 @@ let open_handle rate eid key =
           with e ->
             dead := true;
             failed (label ^ ": " ^ (match e with Failed w -> w | e -> Printexc.to_string e) ^ "; its sound passes as it is"));
-        close = (fun () -> quit c) }
+        close = (fun () -> quit c); latency }
 
 (* ---- the plugins found: their names and parameters into Fx.plugins ---- *)
 (* a plugin found, as the effect picker shows it *)

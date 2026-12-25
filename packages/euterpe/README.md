@@ -14,7 +14,8 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
   once; MP3, Ogg, Opus, AAC through mediad. Their waveforms computed
-  once and kept in /home/user/.euterpe.
+  once and kept in /home/user/.euterpe. A file at another rate than the
+  project's (the first file's) resampled to it once, kept there too.
 - **A timeline:** tracks of clips, zoomed in time and amplitude, a
   selection dragged across tracks. Editing never changes the files:
   cut, copy, paste, delete, split, move, trim, fades, clip gain,
@@ -23,7 +24,8 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   (Shift/Ctrl+click, Ctrl+drag) move, nudge, normalize and go together;
   Snap (G) brings moves, trims and selections onto clips' edges, markers
   and the playhead; Ripple on or off (a gap, or what follows moved back),
-  and on all tracks at once.
+  and on all tracks at once. Clips that overlap crossfade (equal power)
+  over the overlap, an X shows where.
 - **A mixer** under the transport: a strip a track (mute, solo, pan,
   fader, meter, its effects, its sends), buses, and the master (fader,
   its effects, peak, true peak, momentary, short-term and integrated

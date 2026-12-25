@@ -224,9 +224,49 @@ let open_decoded ?(progress = fun _ -> ()) ~rate path =
     | Ok s -> Ok { s with name = Filename.basename path }
     | Error e -> Error e
 
-(* a file by its kind; the compressed ones resampled to [rate] *)
-let open_file ?progress ?(rate = 48000) path =
-  if Filename.check_suffix (String.lowercase_ascii path) ".flac" then open_flac ?progress path
-  else if is_compressed path then open_decoded ?progress ~rate path
-  else open_wav ?progress path
+(* a source at another rate than [rate] resampled into the cache once (a
+   float WAV at [rate]), then opened as one (mynos-dchy.12); [progress]
+   told the fraction resampled, then the waveform's *)
+let resampled ?(progress = fun _ -> ()) (s : t) rate =
+  let from_rate = s.info.Wav.rate and ch = s.info.Wav.channels and frames = s.info.Wav.frames in
+  let cached = Printf.sprintf "%s/%s.%s.r%d.wav" cache_dir (Filename.basename s.path) (mark s.path) rate in
+  let make () =
+    (try Unix.mkdir cache_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+    let r = Resample.make ~from_rate ~to_rate:rate in
+    let total = Resample.frames_out ~from_rate ~to_rate:rate frames in
+    let tmp = cached ^ ".part" in
+    let oc = Out_channel.open_bin tmp in
+    Fun.protect ~finally:(fun () -> Out_channel.close oc) (fun () ->
+        output_string oc (Wav.header ~rf64:(total * ch * 4 > 0xFFFF0000) ~depth:Wav.Float32 ~channels:ch ~rate ~frames:total ());
+        let block = 8192 in
+        let o = ref 0 in
+        while !o < total do
+          let n = min block (total - !o) in
+          let a, k = Resample.needs r !o n in
+          let inp, _ = read s a k in
+          let out = Resample.run r ~ch ~inp ~in_start:a !o n in
+          let b = Bytes.create (n * ch * 4) in
+          Array.iteri (fun i v -> Bytes.set_int32_le b (4 * i) (Int32.bits_of_float v)) out;
+          Out_channel.output_bytes oc b;
+          o := !o + n;
+          progress (0.6 *. float !o /. float (max 1 total))
+        done);
+    Sys.rename tmp cached in
+  match (if Sys.file_exists cached then Ok () else (try make (); Ok () with Sys_error e -> Error (s.name ^ ": " ^ e))) with
+  | Error e -> Error e
+  | Ok () ->
+    match open_wav ~progress:(fun f -> progress (0.6 +. 0.4 *. f)) cached with
+    | Ok r -> Ok { r with name = s.name }
+    | Error e -> Error e
+
+(* a file by its kind; the compressed ones decoded at [rate], the others
+   resampled to it when at another (no [rate]: as they are) *)
+let open_file ?progress ?rate path =
+  let opened =
+    if Filename.check_suffix (String.lowercase_ascii path) ".flac" then open_flac ?progress path
+    else if is_compressed path then open_decoded ?progress ~rate:(Option.value rate ~default:48000) path
+    else open_wav ?progress path in
+  match opened, rate with
+  | Ok s, Some r when s.info.Wav.rate <> r -> resampled ?progress s r
+  | o, _ -> o
 

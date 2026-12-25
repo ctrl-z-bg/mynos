@@ -164,13 +164,24 @@ type state =
   | S_none
 
 (* a plugin running (Euterpe's Clap): [run a n values], [close] *)
-and handle = { run : float array -> int -> float array -> unit; close : unit -> unit }
+and handle = { run : float array -> int -> float array -> unit; close : unit -> unit;
+               latency : int }                   (* frames its output lags its input *)
 
 (* how a plugin is started for a mixing at a rate, its insert's number
    given (its saved state: Euterpe sets it) *)
 let plugin_open : (int -> int -> string -> handle option) ref = ref (fun _ _ _ -> None)
 
 let close = function S_plugin (Some h) -> h.close () | _ -> ()
+
+(* the frames an effect's output lags its input (the mixer makes the other
+   paths wait as long: mynos-dchy.11): a plugin's, as it says; the
+   limiter's look-ahead *)
+let latency rate k (v : float array) s =
+  match k, s with
+  | Plugin _, S_plugin (Some h) -> max 0 h.latency
+  | Limiter, S_lim lm when Array.length v > 3 ->
+    min (max 1 (int_of_float (v.(3) *. 0.001 *. float rate))) (Array.length lm.qv - 2)
+  | _ -> 0
 
 (* a response read from a file, at a rate: left and right (Euterpe sets it) *)
 let ir_file : (string -> int -> (float array * float array) option) ref = ref (fun _ _ -> None)
