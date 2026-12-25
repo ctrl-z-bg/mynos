@@ -5,7 +5,7 @@
    Ctrl-U, Ctrl-D; Ctrl-C ends the program sh waits for, Ctrl-Z stops it) and turns "\n"
    into "\r\n"; without one, bytes go through as they are.
 
-     sshd [-p PORT] [-F] [-v]
+     sshd [-p PORT] [-F] [-X] [-v]
 
    Who may log in: /etc/secrets/ssh/passwd, lines "USER PASSWORD" (in clear, for
    now), and /etc/secrets/ssh/authorized_keys, OpenSSH's lines of public keys
@@ -17,10 +17,15 @@
    Local port forwarding (ssh -L, ssh -W): to this machine's servers only
    (127.0.0.1, localhost), unless -F (anywhere). MyNOS's sockets have no
    half close: the client's EOF leaves the connection open until either
-   side closes it. *)
+   side closes it.
+
+   X11 forwarding (ssh -X, sshd_x11.ml): with -X, or "X11Forwarding yes"
+   in /etc/ssh/sshd_config. A local socket here that leads to one there
+   (ssh -R PATH:PATH); one called for PulseAudio carries the sound. *)
 
 let verbose = ref false
 let forward_anywhere = ref false
+let x11 = ref false
 let log m = Printf.printf "sshd: %s\n%!" m
 
 let host_key_file = Filename.concat Net_io.ssh_dir "ssh_host_ed25519_key"
@@ -376,7 +381,24 @@ let kill_tree pid =
    shell, no command, no files *)
 let ipc_user = "ipc"
 
-let start ~user ~pty ~command ~output ~errors:_ ~exited =
+(* the session's X display for MyNOS's own programs too: xbridge, a
+   service as displayd's, named in MYNOS_DISPLAY; their Display waits for
+   it while it starts. Its console is sshd's: the session's goes with its
+   shell, before the last window may *)
+let bridge ~x11 name shell =
+  let mine = List.filter (fun kv -> not (List.exists (fun (k, _) -> String.starts_with ~prefix:(k ^ "=") kv) x11))
+      (Array.to_list (Mynos.environment ())) in
+  let env = Array.of_list (mine @ List.map (fun (k, v) -> k ^ "=" ^ v) x11) in
+  let args = [ "xbridge"; "-n"; name; "-s"; string_of_int shell ] @ (if !verbose then [ "-v" ] else []) in
+  let pkg = "/usr/local/bin/nettools.byte" in
+  let self = if Sys.file_exists pkg then pkg else Sys.executable_name in
+  let elf = try In_channel.with_open_bin self (fun ic -> really_input_string ic 4 = "\x7fELF") with _ -> false in
+  match if elf then Mynos.spawn ~env self (Array.of_list (self :: args))
+    else Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: self :: args)) with
+  | pid -> ignore (Thread.create (fun () -> try ignore (Mynos.wait pid) with Mynos.Error _ -> ()) ())
+  | exception e -> log ("xbridge: " ^ Net_io.error e)
+
+let start ~user ~env:more ~pty ~command ~output ~errors:_ ~exited =
   if user = ipc_user then failwith "the user ipc has no shell";
   let c = take_console () in
   Mutex.lock c.lock;
@@ -387,7 +409,8 @@ let start ~user ~pty ~command ~output ~errors:_ ~exited =
   let env = Array.append
       (Array.of_list (List.filter (fun kv ->
            not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
-                  ([ "MYNOS_CONSOLE"; "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR"; "USER" ]
+                  ([ "MYNOS_CONSOLE"; "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR"; "USER";
+                     "DISPLAY"; "XAUTHORITY"; "PULSE_SERVER"; "MYNOS_DISPLAY"; "MYNOS_CLIPBOARD"; "MYNOS_SOUND" ]
                    @ if Lazy.force native_shell <> None then [ "PATH"; "HOME" ] else [])))
            (Array.to_list (Mynos.environment ()))))
       (Array.append
@@ -396,12 +419,22 @@ let start ~user ~pty ~command ~output ~errors:_ ~exited =
          (match Lazy.force native_shell, Sys.getenv_opt "PATH" with
           | Some _, Some p -> [| "PATH=" ^ p |]
           | _ -> [| "PATH=/usr/local/bin:/bin:/sbin" |])) in
+  let x11 = more in
+  (* (a name of this session's only: the display's number is free again,
+     and taken, while the last one's bridge is still ending) *)
+  let display = Option.map (fun n -> Xbridge.service_name (n ^ "-" ^ Ssh_x11.hex (Ssh_wire.random 3)))
+      (Option.bind (List.assoc_opt "DISPLAY" more) Ssh_x11.number) in
+  let more = match display with
+    | Some d -> Xbridge.environment d ~sound:(List.mem_assoc "PULSE_SERVER" more) @ more
+    | None -> more in
+  let env = Array.append env (Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) more)) in
   let prog, argv = match Lazy.force native_shell, command with
     | Some sh, None -> sh, [| "-sh" |]
     | Some sh, Some cmd -> sh, [| sh; "-c"; cmd |]
     | None, None -> "ocamlrun", [| "ocamlrun"; "/bin/sh.byte" |]
     | None, Some cmd -> "ocamlrun", [| "ocamlrun"; "/bin/sh.byte"; "-c"; cmd |] in
   let pid = try Mynos.spawn ~env prog argv with e -> release c; raise e in
+  Option.iter (fun d -> bridge ~x11 d pid) display;
   if !verbose then log (Printf.sprintf "%s: session %s, sh %d" user c.name pid);
   let stopped = ref false in
   ignore (Thread.create (fun () ->
@@ -439,6 +472,22 @@ let forward ~user ~host ~port =
       Ok { Ssh_server.read = io.read; write = io.write; write_eof; close = io.close }
     | exception e -> Error (2, Net_io.error e)
 
+(* ssh -X: a display for the session's X programs *)
+let x11_display ~user ~proto ~cookie ~single ~opened =
+  if user = ipc_user then Error "the user ipc has no programs"
+  else if not (!x11 || Sshd_x11.allowed ()) then
+    Error ("not allowed (X11Forwarding yes in " ^ Sshd_x11.config ^ ", or sshd -X)")
+  else match Sshd_x11.start ~proto ~cookie ~single ~opened with
+    | x -> if !verbose then log (user ^ ": X programs on display " ^ List.assoc "DISPLAY" x.Ssh_server.env); Ok x
+    | exception e -> Error (Net_io.error e)
+
+(* ssh -R PATH:THEIRS *)
+let listen ~user path ~opened =
+  if user = ipc_user then Error "the user ipc reaches ipcd only"
+  else match Sshd_x11.local_socket path ~opened with
+    | s -> Ok s
+    | exception e -> Error (Net_io.error e)
+
 let backend = {
   Ssh_server.password = (fun ~user pw ->
       user <> ipc_user && List.exists (fun (u, p) -> u = user && same p pw) (passwords ()));
@@ -449,6 +498,8 @@ let backend = {
   start;
   subsystem;
   forward;
+  x11 = x11_display;
+  listen;
   log = (fun m -> if !verbose then log m);
 }
 
@@ -457,9 +508,10 @@ let main args =
   let rec opts = function
     | "-p" :: p :: rest -> port := int_of_string p; opts rest
     | "-v" :: rest -> verbose := true; opts rest
+    | "-X" :: rest -> x11 := true; opts rest
     | "-F" :: rest -> forward_anywhere := true; opts rest
     | [] -> ()
-    | _ -> prerr_endline "usage: sshd [-p PORT] [-F] [-v]"; exit 2 in
+    | _ -> prerr_endline "usage: sshd [-p PORT] [-F] [-X] [-v]"; exit 2 in
   opts args;
   let key = host_key () in
   (* (a machine that exports services: other MyNOS, once trusted) *)

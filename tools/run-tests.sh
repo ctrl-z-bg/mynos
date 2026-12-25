@@ -1746,7 +1746,19 @@ PY
     # mark drawn where it was clicked)
     click 262 230; sleep 2; to 736 693; sleep 1
     mon "screendump $tmp/gui10.ppm"
-    click 219 177; sleep 3; click 400 233; sleep 3
+    # (the first call: rows of marks, which are not chosen, may come before
+    # it, netd's among them if it looks a name up just then)
+    click 219 177; sleep 3; mon "screendump $tmp/gui9.ppm"; sleep 0.5
+    row=$(python3 - "$tmp/gui9.ppm" <<'PY' || echo 233
+import sys
+d = open(sys.argv[1], "rb").read()
+parts = d.split(b"\n", 3)
+w, h = map(int, parts[1].split())
+print(next(y for y in range(233, 520, 22)
+           if parts[3][(y * w + 985) * 3:(y * w + 985) * 3 + 3] != bytes((0xFF, 0xF4, 0xE0))))
+PY
+)
+    click 400 "$row"; sleep 3
     mon "screendump $tmp/gui9.ppm"
     # the System window (the menu's seventh item, at 20,64): the system
     # live; the agent's recording replayed on it, three steps; then a new
@@ -1943,7 +1955,7 @@ assert len(m10) >= 2 and m10[0][1] <= 2 and m10[1][0] - m10[0][0] > 600, \
     "a mark clicked: its step fills the timeline: %s, before %s" % (m10, m8)
 # (the row's blue, not one pixel of it: a letter may be there, the call's
 # text is indented by its depth)
-assert sum(1 for x in range(90, 990) if px(g9, x, 233) == 0x2D6CA2) > 600, "a call selected in the list"
+assert any(sum(1 for x in range(90, 990) if px(g9, x, y) == 0x2D6CA2) > 600 for y in range(233, 520, 22)), "a call selected in the list"
 assert sum(1 for x in range(98, 900) if px(g9, x, 606) == 0x1A2228) > 20, "its details"
 # the System window (content at 20,64): its layers, live
 def count(img, colour, x0, y0, x1, y1, step=2):
@@ -3618,6 +3630,7 @@ expect "abi: all checks passed"
 if [ -f tests/posix/ramdisk.dsk ]; then
     expect "posix: all checks passed (/tmp)"         # dup2, pipe, fork, locks,
     expect "posix: all checks passed (/home/user)"   # ucontext... (mynos-otuj.2)
+    expect "alone: all checks passed"                # musl's own calls reach libmynos (mynos-hrgj)
     expect "links: /tmp: all checks passed"          # dates, permissions, links (tests/ext2/links.c)
     expect "links: FAT: all checks passed"
     expect "posix: fsck ok"

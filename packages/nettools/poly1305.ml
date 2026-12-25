@@ -1,5 +1,6 @@
 (* Poly1305 (RFC 8439): a one-time authenticator, with Num's big integers
-   (their arithmetic is C, in MyNOS's runtime). *)
+   (their arithmetic is C, in MyNOS's runtime); all of it in C where the
+   runtime has it (mynos-runtime/crypto_stubs.c). *)
 
 open Big_int
 
@@ -24,8 +25,7 @@ let to_le x n =
 
 let clamp = le "\xff\xff\xff\x0f\xfc\xff\xff\x0f\xfc\xff\xff\x0f\xfc\xff\xff\x0f" 0 16
 
-(* the tag (16 bytes) of [msg] with the key (32 bytes) *)
-let mac ~key msg =
+let mac_ocaml ~key msg =
   if String.length key <> 32 then invalid_arg "Poly1305.mac";
   let r = and_big_int (le key 0 16) clamp and s = le key 16 16 in
   let h = ref zero_big_int in
@@ -38,6 +38,12 @@ let mac ~key msg =
     i := !i + m
   done;
   to_le (mod_big_int (add_big_int !h s) two128) 16
+
+let name = "caml_mynos_poly1305"
+let in_c = Cipher.has name
+
+(* the tag (16 bytes) of [msg] with the key (32 bytes) *)
+let mac ~key msg = if in_c then (Cipher.call2 name key msg : string) else mac_ocaml ~key msg
 
 (* the tags compared in a time that does not depend on where they differ *)
 let equal a b =

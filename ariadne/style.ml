@@ -3686,15 +3686,23 @@ type facts = {
   f_uses_has : bool;            (* Selector.uses_has, one rule's at least *)
 }
 let facts_lock = Mutex.create ()
-(* (by the sheet's number, its rules' [sheet]: a sheet numbered again,
-   [number], is another; a thousand at most, then begun again) *)
-let facts_tbl : (int, facts) Hashtbl.t = Hashtbl.create 64
+(* (by the sheet's first rule, weakly: a sheet's facts live as long as the
+   sheet. Kept by its number, they held every rule of every sheet of the
+   last thousand, each page's sheets numbered anew: half of Ariadne's
+   live data after 25 minutes of sites in one tab, 245 MB, mynos-mmew) *)
+module Facts_tbl = Ephemeron.K1.Make (struct
+    type t = rule
+    let equal = ( == )
+    let hash (r : rule) = Hashtbl.hash r.sheet
+  end)
+let facts_tbl : facts Facts_tbl.t = Facts_tbl.create 64
+let facts_added = ref 0
 let no_facts = { f_rules = []; f_hover = 0; f_hover_has = []; f_has_uses = []; f_uses_has = false }
 let sheet_facts (s : sheet) =
   match s.rules with
   | [] -> no_facts
   | r :: _ ->
-    match Mutex.protect facts_lock (fun () -> Hashtbl.find_opt facts_tbl r.sheet) with
+    match Mutex.protect facts_lock (fun () -> Facts_tbl.find_opt facts_tbl r) with
     | Some f when f.f_rules == s.rules -> f
     | _ ->
       let seen = Hashtbl.create 8 in
@@ -3719,8 +3727,10 @@ let sheet_facts (s : sheet) =
             | _ -> us) s.rules;
         f_uses_has = List.exists (fun (r : rule) -> Selector.uses_has r.sel) s.rules } in
       Mutex.protect facts_lock (fun () ->
-          if Hashtbl.length facts_tbl >= 1000 then Hashtbl.reset facts_tbl;
-          Hashtbl.replace facts_tbl r.sheet f);
+          (* (the dead sheets' entries taken out now and then) *)
+          incr facts_added;
+          if !facts_added mod 256 = 0 then Facts_tbl.clean facts_tbl;
+          Facts_tbl.replace facts_tbl r f);
       f
 
 (* a value of a list of sheets, from their facts: kept for the last four
@@ -5638,4 +5648,8 @@ let () = Nodes.forget_also := (fun mine ->
         anim_state_n := Hashtbl.length anim_starts + Hashtbl.length trans_seen + Hashtbl.length trans_running);
     Mutex.protect overrides_lock (fun () -> drop overrides; drop override_rules; drop adopted);
     Mutex.protect faces_lock (fun () -> drop faces_by_scope);
-    Mutex.protect sources_lock (fun () -> drop sources_memo)) :: !Nodes.forget_also
+    Mutex.protect sources_lock (fun () -> drop sources_memo);
+    (* (its documents' matched-properties caches: their sheets and up to
+       4096 elements' styles each, kept for good: Ariadne's live data from
+       ~250 to ~970 MB in an hour of sites in one tab, mynos-mmew) *)
+    Mutex.protect mpc_lock (fun () -> drop mpc_states)) :: !Nodes.forget_also

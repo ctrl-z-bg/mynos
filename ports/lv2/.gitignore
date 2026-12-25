@@ -1,0 +1,4 @@
+ext/
+obj/
+lv2host
+*.o

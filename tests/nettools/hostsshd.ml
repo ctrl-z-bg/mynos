@@ -32,6 +32,8 @@ let () =
     failed = ignore;
     log = (fun m -> Printf.printf "server: %s\n%!" m);
     (* forwarding: to 127.0.0.1 only, as MyNOS's sshd by default *)
+    x11 = (fun ~user:_ ~proto:_ ~cookie:_ ~single:_ ~opened:_ -> Error "none here");
+    listen = (fun ~user:_ _ ~opened:_ -> Error "no");
     forward = (fun ~user:_ ~host ~port ->
         if not (Ssh_server.local host) then Error (1, "this machine only")
         else
@@ -67,7 +69,7 @@ let () =
           | None ->
             let input, stop = Sftp.server ~home ~log:print_endline ~reply:output in
             Some (Ssh_server.threaded ~input ~input_eof:(fun () -> stop (); exited 0) ~stop));
-    start = (fun ~user:_ ~pty ~command ~output ~errors:_ ~exited ->
+    start = (fun ~user:_ ~env:_ ~pty ~command ~output ~errors:_ ~exited ->
         match command with
         | Some "big" ->
           (* a megabyte: with RekeyLimit, OpenSSH rekeys in the middle *)

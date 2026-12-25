@@ -40,7 +40,7 @@ grep -v '^#' ports/xserver/sources | sed "s|XORG|$x|" | while read -r dir url sh
     }
 done
 mkdir -p $w/xserver/hw/mynos
-for f in mynos.c meson.build; do
+for f in mynos.c xmynos.h windows.c wm.c meson.build; do
     cmp -s ports/xserver/src/$f $w/xserver/hw/mynos/$f || cp ports/xserver/src/$f $w/xserver/hw/mynos/
 done
 tools/in-container.sh dosbox sh ports/xserver/inside.sh "$arch" "$tree"

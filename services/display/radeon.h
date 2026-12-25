@@ -40,7 +40,7 @@ void radeon_down(void);
    up): as igfx's (igfx.h), at (x, y) its top left, shape kind (rows: ph
    strings of pw characters, ' ' clear, 'X' its outline, others its
    inside) */
-void radeon_cursor(int x, int y, int kind, const char * const * rows, int pw, int ph);
+void radeon_cursor(int x, int y, int serial, const unsigned int * px, int pw, int ph);
 void radeon_cursor_hide(void);
 /* the hardware cursor is the pointer: displayd draws none */
 int radeon_cursor_live(void);

@@ -93,24 +93,31 @@ let open_channel tr kind fields =
   opened ();
   ch
 
-let open_session ?subsystem tr ~pty ~command =
+(* [x11] (ssh -X): the kind and the bytes (in hexadecimal) of the cookie
+   that the far machine's X programs are to use, and what to do if the
+   server has none of it *)
+let open_session ?subsystem ?x11 tr ~pty ~command =
   let send = Ssh_transport.send tr in
   let ch = open_channel tr "session" "" in
   let request kind rest = send (byte C.request ^ u32 ch.peer ^ str kind ^ bool true ^ rest) in
-  let rec replied what =
+  let rec granted () =
     let p = Ssh_transport.recv tr in
     let r = reader ~pos:1 p in
     match Ssh_transport.msg_type p with
-    | 99 -> ()
-    | 100 -> raise (Failed ("the server refused " ^ what))
-    | 93 -> let _ = get_u32 r in C.adjust ch (get_u32 r); replied what
-    | 80 -> let _ = get_str r in if get_bool r then send (byte C.request_failure); replied what
-    | _ -> replied what in
+    | 99 -> true
+    | 100 -> false
+    | 93 -> let _ = get_u32 r in C.adjust ch (get_u32 r); granted ()
+    | 80 -> let _ = get_str r in if get_bool r then send (byte C.request_failure); granted ()
+    | _ -> granted () in
+  let replied what = if not (granted ()) then raise (Failed ("the server refused " ^ what)) in
   (match pty with
    | Some (term, cols, rows) ->
      request "pty-req" (str term ^ u32 cols ^ u32 rows ^ u32 0 ^ u32 0 ^ str "\000");
      replied "a terminal"
    | None -> ());
+  Option.iter (fun ((proto, cookie), refused) ->
+      request "x11-req" (bool false ^ str proto ^ str cookie ^ u32 0);
+      if not (granted ()) then refused ()) x11;
   (* the reply comes in [run]: the command's output may come first; a
      subsystem's is waited for (it says nothing before it is asked) *)
   (match subsystem, command with
@@ -134,15 +141,58 @@ let resize s cols rows =
     (byte C.request ^ u32 s.ch.peer ^ str "window-change" ^ bool false
      ^ u32 cols ^ u32 rows ^ u32 0 ^ u32 0)
 
+(* where the data of a channel that the server opened goes: neither call
+   may wait, every channel's messages come by the same reader *)
+type sink = { data : string -> unit; ended : unit -> unit }
+
 (* the session's messages until it closes: its output to [output] and
-   [errors]; the command's exit status (255 if the server gave none) *)
-let run s ~output ~errors =
+   [errors]; the command's exit status (255 if the server gave none).
+   [accept kind]: what to do with a channel of that kind (x11) that the
+   server opens, or None, refused; the session over ([over] called), those
+   still open are waited for, as OpenSSH does *)
+let run ?(accept = fun _ -> None) ?(over = ignore) s ~output ~errors =
   let tr = s.ch.tr in
   let send = Ssh_transport.send tr in
+  let others : (int, C.t * sink) Hashtbl.t = Hashtbl.create 4 in
+  let last = ref 0 in
+  let ended = ref false in
+  let opened r =
+    let kind = get_str r in
+    let peer = get_u32 r in
+    let window = get_u32 r in
+    let max = get_u32 r in
+    match if !ended then None else accept kind with
+    | None -> send (byte C.open_failure ^ u32 peer ^ u32 1 ^ str (kind ^ ": not allowed") ^ str "")
+    | Some make ->
+      incr last;
+      let ch = C.create tr !last in
+      C.set_peer ch ~peer ~window ~max;
+      send (byte C.open_confirmation ^ u32 peer ^ u32 ch.ours ^ u32 C.our_window ^ u32 C.our_max);
+      Hashtbl.replace others ch.ours (ch, make ch) in
+  (* a message of one of those: [n] its channel *)
+  let other n kind r =
+    match Hashtbl.find_opt others n with
+    | None -> ()
+    | Some (ch, sink) ->
+      match kind with
+      | 94 -> sink.data (get_str r)
+      | 95 -> let _ = get_u32 r in C.received ch (String.length (get_str r))
+      | 93 -> C.adjust ch (get_u32 r)
+      | 96 -> sink.ended ()
+      | 97 -> Hashtbl.remove others n; C.send_close ch; C.gone ch; sink.ended ()
+      | 98 -> let _ = get_str r in if get_bool r then send (byte C.failure ^ u32 ch.peer)
+      | _ -> () in
   let rec loop () =
     let p = Ssh_transport.recv tr in
     let r = reader ~pos:1 p in
-    match Ssh_transport.msg_type p with
+    let kind = Ssh_transport.msg_type p in
+    let n = if kind >= 93 && kind <= 100 then get_u32 (reader ~pos:1 p) else 0 in
+    match kind with
+    | 90 -> opened r; loop ()
+    | _ when n <> 0 ->
+      let _ = get_u32 r in
+      other n kind r;
+      if not (!ended && Hashtbl.length others = 0) then loop ()
     | 94 -> let _ = get_u32 r in let d = get_str r in
       output d; C.received s.ch (String.length d); loop ()
     | 95 -> let _ = get_u32 r in let _ = get_u32 r in let d = get_str r in
@@ -158,9 +208,14 @@ let run s ~output ~errors =
       loop ()
     | 96 | 99 -> loop ()
     | 100 -> C.gone s.ch; raise (Failed "the server refused the shell or the command")
-    | 97 -> C.send_close s.ch; C.gone s.ch
+    | 97 ->
+      C.send_close s.ch; C.gone s.ch;
+      ended := true;
+      over ();
+      if Hashtbl.length others > 0 then loop ()
     | 80 -> let _ = get_str r in if get_bool r then send (byte C.request_failure); loop ()
     | _ -> loop () in
-  (try loop () with Ssh_transport.Disconnected _ when s.exit <> None -> ());
+  Fun.protect ~finally:(fun () -> Hashtbl.iter (fun _ (ch, sink) -> C.gone ch; sink.ended ()) others)
+    (fun () -> try loop () with Ssh_transport.Disconnected _ when s.exit <> None -> ());
   C.gone s.ch;
   Option.value s.exit ~default:255

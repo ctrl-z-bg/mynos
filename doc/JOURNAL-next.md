@@ -4062,6 +4062,31 @@ four processors said "45% faster": the same program differs by as much from
 one run to the next. Repeat, and compare a program with itself before with
 another. `tools/bench-pipes.sh` has the measure.
 
+## 2026-12-24 — What the C library calls for a program (mynos-hrgj)
+
+**Symptom.** DOSBox's `realpath` failed: a program that names no `readlink`
+itself got musl's, a Linux call nobody answers. libmynos comes before the C
+library in the link and is not searched again.
+**How many.** Each of musl's 1300 functions linked alone, on the three
+architectures, and the objects of musl's that libmynos replaces looked for in
+the map. `readlink` came right by now, by accident (libmynos's files follow
+links since ext2). Left: `execve` for `wordexp`, sockets for 36 functions,
+and 30 (time zones, locales, catalogs) through `__map_file`, which makes
+Linux's calls itself: `TZ=:/a/file` was UTC.
+**Cure**, in `linux.c`, the object every program takes: a table that names
+`readlink` and `execve`, so that their objects come with it, and that
+`--gc-sections` drops with what is not reached; and a `__map_file` of ours. A
+`GROUP` of the two libraries would not do: the linker finishes the C library,
+musl's `readlink` in it, before it turns back.
+`tests/posix/alone.c` is a program that calls none of them itself.
+**Not sockets.** `socket` was in the table first. Its object has a
+constructor (sockets inherited), so nothing of it was dropped: 21 KB more in
+every program, and the i386's RAM disk past its 64 MB, a system that did not
+start. `getpwnam`, `syslog` and `if_nametoindex` have nobody to ask here
+either way.
+**Left as they are.** `pthread_cancel` and `setuid`'s family use musl's own
+signals inside.
+
 ## 2026-12-24 — A file system in debt: what the disk refuses is owed to it (mynos-tvzi)
 
 **Symptom.** After mynos-mii0: what does `fatfs` do when a write fails in the
@@ -4385,3 +4410,81 @@ displayd is left as it is.
 
 **Fix.** The test types it again while the session lasts, as it did already
 for `shutdown`. In 14 loaded machines it was needed twice.
+
+## 2026-12-25 — X11 programs, a MyNOS window each (mynos-1vvg.2)
+
+**Goal.** Phase 1 of `doc/decisions/xserver.md`: GTK's and Qt's programs in
+windows of MyNOS's, their menus and dialogs in their places.
+
+**displayd** has six requests more, for every program: `popup`,
+`window_frame`, `place` (and the event `moved`), `pointer_image`, `raise`,
+`drag`. tests/viewer tries them.
+
+**The server** (`ports/xserver/src`): `windows.c`, X's windows and
+displayd's; `wm.c`, the window manager and the clipboard. The decision's page
+says how and what was tried; GIMP is painted in.
+
+**Found on the way.** The titles' bold font read by the plain font's table of
+characters: "—" was drawn "Ú". The keyboard's layout asked in InitInput was too
+late: the server had made its first keyboard, and keeps that one's map.
+
+## 2026-12-25 — `ssh -X`, and a program killed by seteuid (mynos-1vvg.3, mynos-seas)
+
+**Goal.** Phase 2 of `doc/decisions/xserver.md`: a far machine's X programs in
+MyNOS's windows, through nettools' ssh.
+
+**Symptom.** The channel opened, and xterm said "Can't open display". The X
+server answered nothing.
+
+**Wrong turns.** That its input was closed at its start (it is not); that its
+cookie file was removed too early (true, X reads it again for each program,
+but not this). Its exit status said it: signal 34.
+
+**Cause.** X.Org's server calls `seteuid` round its reading of the cookies. In
+a program with threads musl makes every thread do it, by signal 34, which
+nobody takes on MyNOS: the program ends.
+
+**Cure.** `setuid`, `setgroups` and their kind in libmynos's `linux.c`: user 0,
+the one there is, or EINVAL. tests/posix has it, with a second thread alive.
+
+**Lesson.** A child's exit status first: two guesses cost more than asking it.
+
+## 2026-12-25 — MyNOS's windows on a Linux desktop (mynos-1vvg.9)
+
+**Goal.** `ssh -X mynos files` from Linux. The design is in
+`doc/decisions/xserver.md`, The bridge. What went wrong on the way:
+
+- **Each session took a new display number.** The thread that accepts was to be
+  woken by a connection closed at once; MyNOS's `accept` passes over who has
+  gone already (Linux's gives it). Kept open until the thread has ended.
+- **White windows after a resize**, for 2 s: raw pixels through a bytecode
+  cipher. Fills and bitmaps, and the old picture kept meanwhile.
+- **Another layout not seen.** A client that uses XKEYBOARD (here for a held
+  key's repeats) is told of layouts by its events, never by MappingNotify.
+- **ssh did not end after the last window.** The bridge had the session's
+  console, which ends with the shell: its next line of log waited for ever.
+  Its console is sshd's now.
+
+**Lesson.** What outlives a session must take nothing of it, its console first.
+
+## 2026-12-25 — The bridge's clipboard, sound, accents, speed (mynos-1vvg.10)
+
+**Goal.** What `ssh -X` to MyNOS still lacked. The design is in
+`doc/decisions/xserver.md`, "The rest of it". What went wrong:
+
+- **Patches of one window's colours in another**, with two programs drawing at
+  once (in the published 1.16 too): all windows used one X graphics context, its
+  colour set by one request and used by the next, each window put by a thread of
+  its own. Now one step under a lock. The tests had one program at a time.
+- **The last chunk of a sound lost:** counted as sent when taken from the queue,
+  not when written, so "drain" could go before it.
+- **A tone cut when `play` ended:** a stream is its program's; soundd's tones are
+  nobody's.
+- **The first paste of a session empty**, once, in the package's install test:
+  the session before had just ended, its display's number was free, its bridge
+  still there under the same name, and refused (1.16's windows too). A name for
+  each session now. Found because the test runs sessions one after the other.
+- **60 ms missing from PulseAudio's tone** were PulseAudio's: its own `pacat`
+  loses the same. PipeWire plays all of it.
+
+**Lesson.** Two of whatever is shared, at once, belong in the first test.

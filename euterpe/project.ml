@@ -14,6 +14,7 @@
      insert 3 9 "EQ" 0 1 80 0 0.9 ...    track (or -1: the master) eid kind bypass values
      send 3 7 0.5 0                      track bus level pre
      auto 3 volume 0 -6 48000 0          track target (volume, pan, param:EID:I) frame value ...
+     bypass 3                            a chain bypassed (A/B): its track (-1: the master's)
      region 10 0 480000 "Song 1"
      marker 11 96000 "Marker 1" *)
 
@@ -47,6 +48,8 @@ let to_string ?(master = 1.) (p : project) (sources : (int * string) list) =
         t.auto)
     p.tracks;
   inserts (-1) p.master_fx;
+  List.iter (fun t -> if t.fx_off then line "bypass %d" t.tid) p.tracks;
+  if p.master_fx_off then line "bypass -1";
   List.iter (fun r -> line "region %d %d %d %S" r.rid r.rstart r.rend r.rname) p.regions;
   List.iter (fun m -> line "marker %d %d %S" m.mid m.mat m.mname) p.markers;
   Buffer.contents b
@@ -81,7 +84,7 @@ let of_string s =
           | "track" ->
             Scanf.sscanf l "track %d %S %f %f %d %d %d" (fun tid name volume pan mute solo bus ->
                 tracks := !tracks @ [ { tid; name; clips = []; volume; pan; mute = mute = 1; solo = solo = 1; fx = [];
-                                        bus = bus = 1; sends = []; auto = [] } ])
+                                        bus = bus = 1; sends = []; auto = []; fx_off = false } ])
           | "clip" ->
             Scanf.sscanf l "clip %d %d %d %d %d %d %f %d %d" (fun tid cid source src_start len at gain fade_in fade_out ->
                 upd tid (fun t -> { t with clips = t.clips @ [ { cid; source; src_start; len; at; gain; fade_in; fade_out } ] }))
@@ -110,6 +113,9 @@ let of_string s =
                   | _ -> fail () in
                 let points = pairs (String.split_on_char ' ' (String.trim rest) |> List.filter (( <> ) "")) in
                 upd tid (fun t -> { t with auto = t.auto @ [ { target; points } ] }))
+          | "bypass" ->
+            Scanf.sscanf l "bypass %d" (fun tid ->
+                if tid = -1 then p := { !p with master_fx_off = true } else upd tid (fun t -> { t with fx_off = true }))
           | "region" -> Scanf.sscanf l "region %d %d %d %S" (fun rid rstart rend rname ->
               p := { !p with regions = !p.regions @ [ { rid; rname; rstart; rend } ] })
           | "marker" -> Scanf.sscanf l "marker %d %d %S" (fun mid mat mname ->

@@ -882,7 +882,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
           | exception (Ipc.Remote_error _ | Mynos.Error _) -> ());
          loop state
        | Display.Scan c -> scan_code c; loop state        (* (asked for by modifiers) *)
-       | Display.Animation_ended _ -> loop state         (* (a program's keyframes: its own business) *)
+       | Display.Moved _ | Display.Animation_ended _ -> loop state         (* (a program's keyframes: its own business) *)
        | exception Ipc.Remote_error _ -> ()
        (* a channel to displayd broken now and then (a long run of pages,
           Ariadne's): asked again; failing on, the display is gone *)

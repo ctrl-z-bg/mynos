@@ -15,7 +15,7 @@ w=build/xserver-$arch/vm s=build/xserver-$arch/stage
 mkdir -p $w; rm -f $w/disk.img
 cat > $w/x.sh <<'X'
 P=/usr/local/pkg/xserver
-$P/bin/Xmynos :0 -ac $XARGS -geometry 800x560 > /home/user/x.log 2>&1 &
+$P/bin/Xmynos :0 -ac $XARGS > /home/user/x.log 2>&1 &
 sleep 3
 DISPLAY=:0 $P/bin/xeyes -geometry 300x200+60+60 > /home/user/xeyes.log 2>&1
 X

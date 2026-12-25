@@ -152,7 +152,7 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
             end)
           tr.clips;
         (* (its effects, also where it has no clip now: a reverb's tail) *)
-        if tr.fx <> [] || any then chain st tr.fx tb n;
+        if (tr.fx <> [] || any) && not tr.fx_off then chain st tr.fx tb n;
         out_track tr
       end)
     aud;
@@ -162,11 +162,11 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
         (match Hashtbl.find_opt bus_in tr.tid with
          | Some bi -> Array.blit bi 0 tb 0 (2 * n)
          | None -> Array.fill tb 0 (2 * n) 0.);
-        chain st tr.fx tb n;
+        if not tr.fx_off then chain st tr.fx tb n;
         out_track tr
       end)
     aud;
-  chain st p.master_fx out n;
+  if not p.master_fx_off then chain st p.master_fx out n;
   if master <> 1. then for i = 0 to 2 * n - 1 do out.(i) <- out.(i) *. master done
 
 (* automation read every [auto_step] frames, on the timeline's multiples
