@@ -4055,3 +4055,5 @@ arrow is left there instead. Results in doc/decisions/xserver.md.
 
 The Pi's lane c, not run since the lanes were told apart (mynos-pj5q),
 said FAIL of a USB stick that lane j puts in: three checks had the wrong tag.
+It also met a boot that never reached the shell: every OCaml program started
+after `jsd` silent, the C services well; not again in 76 boots (mynos-nzhr).
