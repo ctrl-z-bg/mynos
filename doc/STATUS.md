@@ -5553,3 +5553,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   AArch64 602 ok, i386 578 ok and one FAIL, a picture of the System window
   without its ghost (mynos-uru0: cause not known; the test now waits for it and
   keeps the screens of a failure).
+- **2026-12-25** — A short recording's times were off by up to 20%: the recorder
+  now gives the cycle counter's rate as the kernel measured it at boot
+  (mynos-odrx), not computed from the recording's 10 ms ticks.

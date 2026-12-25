@@ -144,7 +144,9 @@ int _mynos_syscall_trace(uint32_t op, vaddr_t arg1, uint32_t arg2) {
   }
   case TRACE_INFO: {
     uint32_t * w = (uint32_t *)arg1;
-    if (!__mem_userArea(w, 9 * sizeof(uint32_t))) return MYNOS_ERR_INVALID;
+    /* (a program of before says 0: it has room for 9 words) */
+    uint32_t words = arg2 >= 10 ? 10 : 9;
+    if (!__mem_userArea(w, words * sizeof(uint32_t))) return MYNOS_ERR_INVALID;
     w[0] = trace_on;
     w[1] = count;
     w[2] = dropped;
@@ -153,6 +155,7 @@ int _mynos_syscall_trace(uint32_t op, vaddr_t arg1, uint32_t arg2) {
     w[5] = USER_TICKS(start_ticks);
     rdtsc(&w[6], &w[7]);
     w[8] = USER_TICKS(timerTicks);
+    if (words == 10) w[9] = timer_cycles() * (PIT_FREQ / 100) / 10;   /* kHz */
     return 0;
   }
   case TRACE_MARK_OP: {
