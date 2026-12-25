@@ -4964,3 +4964,37 @@ implemented":
 
 **Lesson.** A kernel line that says "not implemented" names a function
 libmynos has not replaced yet: find which of musl's makes the call.
+
+## 2026-12-25 — MyNOX on an ext2 disk, and a real configure script
+
+**Goal.** MyNOX on an ext2 system disk, by choice, tried as a person would,
+on fresh images on super6k. A check goes into the suite.
+
+**What works as it is.** fstab's `disk` finds the ext2 volume, and fatfs
+hands it to ext2fs. On it: symbolic and hard links, modes, names that
+differ only in case, git, make. After a stop with no warning (QEMU's quit)
+e2fsck found the volume consistent, and both files were there, the one
+synced and the one not.
+
+**What did not, until fixed.** GNU hello 2.12.1's `./configure && make`:
+- **"cannot guess build type".** config.guess knows no system called
+  MyNOS, which is what `uname -s` says. MyNOX now has
+  /usr/share/config.site (CONFIG_SITE, from init.rc), which sets the build
+  to `uname -m`-pc-linux-musl. The kernel's uname is left as it is.
+- **"no acceptable ld found", then `ar: not found`.** TinyCC links and
+  archives itself. MyNOX now has `ld` (tcc), `ar` (tcc -ar) and `ranlib`
+  as scripts.
+- **The link then found no symbols in the archive.** ranlib as
+  `tcc -ar s ARCHIVE` made the archive anew, and empty. Now ar always
+  writes the index, and ranlib does nothing.
+
+configure then takes about a minute and a half, and hello says
+"Hello, world!".
+
+**mynos-goer, written down, not decided.** The files ext2fs makes belong
+to uid 1000, while `id -u` is 0; git needs `safe.directory = *`, which
+`/etc/gitconfig` gives. Lane c prints the pair.
+
+**Lesson.** A configure script asks for the whole classic toolchain by
+name: ld, ar, ranlib, a known `uname`. A compiler that does it all must
+answer to each name.

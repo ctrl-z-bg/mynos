@@ -58,8 +58,23 @@ its headers (`doc/decisions/mynox-toolchain.md`):
     git init; git add .; git commit -m first; git log
 
 A program `cc` makes is a MyNOS program like any other (static, libmynos's).
-On an ext2 system disk (fstab's `disk`: fatfs becomes ext2fs) git has links,
-modes and names that differ in case; on FAT it works without them.
+`ar`, `ranlib` and `ld` are TinyCC's too, and `/usr/share/config.site`
+(CONFIG_SITE) tells configure scripts the build, which config.guess
+cannot guess from `uname -s` (MyNOS): GNU hello 2.12.1's `./configure &&
+make` works, in about a minute and a half.
+
+## ext2 as MyNOX's disk (by choice)
+
+FAT stays the default. An ext2 disk, made on the PC with
+`tools/ext2-disk.py make DISK.img MB [FROM]`, works as the system's disk
+as it is: fstab's `disk` finds it, and fatfs hands it to ext2fs. On it
+there are symbolic and hard links, modes (a script with `chmod 755`
+runs), and names that differ only in case; git, make, cc and GNU hello's
+configure and build work. Stopped with no warning, the volume was found
+consistent by e2fsck, and the files were there at the next start (lane c
+checks it). The files belong to uid 1000 while `id -u` says 0
+(mynos-goer, not decided: git is told `safe.directory = *` by
+`/etc/gitconfig` meanwhile).
 
 ## git over the network, curl (mynos-7wqy.17)
 

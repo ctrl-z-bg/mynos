@@ -5398,6 +5398,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `task-offline` is `task` without the network. Before it all 30 services of
   a running system were reached from inside. The whole suite on the three
   architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-25** — MyNOX on an ext2 system disk, by choice: links, modes,
+  case, git, make, and a stop with no warning that e2fsck finds consistent
+  (lane c). GNU hello's `./configure && make` works in MyNOX: `ar`, `ranlib`
+  and `ld` over TinyCC, and a config.site for the build config.guess cannot
+  guess. The files' uid 1000 against getuid's 0 written down (mynos-goer).
 - **2026-12-25** — Linux's small calls in libmynos (mynos-7wqy.8): fopen's
   "e" and "a", sendfile, getgroups, getrusage, wait4's rusage, setrlimit and
   prlimit (kept, told back, not enforced). No more "Linux syscall N not
