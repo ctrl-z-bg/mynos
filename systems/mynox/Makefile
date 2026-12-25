@@ -39,13 +39,16 @@ SBIN = $(T)/init/init.byte init.rc mountd consoled netd vblkd \
 	$(T)/services/tmpfs/tmpfs.byte $(T)/services/pager/pagerd.byte \
 	$(T)/services/ata/ata.byte $(T)/services/fatfs/fatfs.byte \
 	$(T)/services/svcfs/svcfs.byte $(T)/services/logd/logd.byte \
-	$(T)/services/time/timed.byte $(T)/services/secrets/secretsd.byte nettools.byte
-BIN = ocamlrun $(T)/init/shutdown.byte $(T)/init/reboot
+	$(T)/services/time/timed.byte $(T)/services/secrets/secretsd.byte nettools.byte \
+	telinit shutdown
+BIN = ocamlrun
 
-# BusyBox's names: bin/ls=busybox, usr/bin/awk=busybox ...
+# BusyBox's names: bin/ls=busybox, usr/bin/awk=busybox ... (poweroff, halt
+# and reboot among them: libmynos's reboot asks init; shutdown and telinit
+# are scripts of ours, for them)
 APPLETS = $(shell grep -v '^/linuxrc$$\|^/sbin/init$$' $(BUSYBOX)/busybox.links | sed 's,^/,,')
 
-ramdisk.dsk: $(SBIN) $(BIN) fstab $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
+ramdisk.dsk: $(SBIN) $(BIN) fstab telinit shutdown $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
 	$(T)/services/fs/memrofs/tool/createDisk \
 	  $(foreach f,$(SBIN),sbin/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \

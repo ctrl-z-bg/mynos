@@ -10,3 +10,9 @@ CONFIG_STATIC=y
 CONFIG_BUSYBOX_EXEC_PATH="/bin/busybox"
 ## No set-user-ID programs in MyNOS (one user, root, until MyNOS has users)
 # CONFIG_FEATURE_SUID is not set
+# halt, poweroff and reboot without -f: through telinit (MyNOX's, which
+# asks init's power service), not a signal to pid 1 (MyNOS's pid 1 is not
+# init); no linuxrc to look for (it wants /proc)
+# CONFIG_LINUXRC is not set
+CONFIG_FEATURE_CALL_TELINIT=y
+CONFIG_TELINIT_PATH="/sbin/telinit"

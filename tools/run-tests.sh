@@ -646,9 +646,19 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
             tr -d '\r' >> "$tmp/logmx-ssh" || true
     fi
     sed 's/^/mynox: ssh: /' "$tmp/logmx-ssh" >> "$part" 2>/dev/null || true
-    sleep 2
-    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1 || true
+    # off, as a person does: poweroff (init's power service, the disk
+    # written first), a file written just before; QEMU ends by itself
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-off > /home/user/off.txt; poweroff\n'
+    i=0
+    while [ $i -lt $((40 * slow)) ] && kill -0 $qemu 2>/dev/null; do sleep 1; i=$((i + 1)); done
+    if kill -0 $qemu 2>/dev/null; then
+        printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1 || true
+    else
+        echo "mynox: poweroff: QEMU ended by itself" >> "$part"
+    fi
     wait $qemu 2>/dev/null || true
+    tools/in-container.sh dev mtype -i tests/fat/run-mynox.img ::/home/user/off.txt 2>&1 |
+        sed 's/^/mynox: poweroff: on the disk: /' >> "$part"
     # (the disk as the host reads it: the file written there; on a line of
     # its own, the log ends with the prompt)
     echo >> "$tmp/logmx"
@@ -3526,6 +3536,8 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     expect "mynox-log: mynox-vi-none-0"
     expect "mynox-log: MYNOX-KB"
     expect "mynox-log: mynox-ping-0 2"
+    expect "mynox: poweroff: QEMU ended by itself"
+    expect "mynox: poweroff: on the disk: mynox-off"
     expect "mynox-log: mynox: on the disk: mynox-disk"
     expect "mynox: ssh: mynox-ssh-ok /bin/sh 2"
     expect "mynox: ssh: mynox-int-130"
