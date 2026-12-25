@@ -153,7 +153,7 @@ void mynos_log(const char * fmt, ...);
 #define MYNOS_TRACE_START 0
 #define MYNOS_TRACE_STOP  1
 #define MYNOS_TRACE_READ  2   /* arg1: buffer, arg2: events -> how many */
-#define MYNOS_TRACE_INFO  3   /* arg1: 9 words */
+#define MYNOS_TRACE_INFO  3   /* arg1: 9 words; arg2 10: 10 words */
 #define MYNOS_TRACE_FREE  4
 #define MYNOS_TRACE_MARK  5   /* arg1: a label, arg2: its length */
 #define MYNOS_TRACE_COUNTERS 6 /* arg1: a buffer, arg2: its size -> the

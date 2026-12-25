@@ -81,11 +81,16 @@ for anything that matters, use curl.
 ## X (MyNOX 2, mynos-7wqy.5)
 
 Where `ports/mynox-x/build.sh x86_64` was built (it builds ports/xserver
-first), `startx` at the console gives an X session: all of X in one
-window of displayd's (Xmynos `-rooted`), twm, an xclock and an xterm.
-`exit` in the xterm (or twm's menu, Exit) ends it and the text console
-comes back. `~/.xinitrc`, if there, is run instead of the three.
-`GEOMETRY=WxH` sets X's screen, `XARGS="-layout it"` the keyboard.
+first), `startx` at the console gives an X session, X as the only view:
+the whole screen is X's (Xmynos `-rooted -fullscreen`), with twm, an
+xclock and an xterm; no MyNOS top bar or menu. `~/.xinitrc`, if there, is
+run instead of the three. `XARGS="-layout it"` sets the keyboard;
+`WINDOW=1 startx` puts X in a window of displayd's instead, with its top
+bar (`GEOMETRY=WxH` its size).
+
+**To leave:** `exit` in the first xterm, or twm's menu (the left button on
+the background) and Exit, or Ctrl-Alt-End. The text console comes back;
+it does too if X or twm ends by itself.
 X's bitmap fonts (`fixed`, `6x13`, `9x15`, `10x20`...) are there, nothing
 of FreeType. `doc/decisions/mynox-x.md`.
 

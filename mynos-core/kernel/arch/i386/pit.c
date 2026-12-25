@@ -66,6 +66,11 @@ uint32_t timer_now(void) {
   return latest;
 }
 
+/* the cycle counter's counts in a tick, measured at boot; 0: not known */
+uint32_t timer_cycles(void) {
+  return (uint32_t)tsc_tick;
+}
+
 void pit_handler() {
   static uint32_t round;                /* the last one, in SCHED_TICKS */
   uint32_t n = pcclock_ticks();         /* the time gone by, not one a tick */

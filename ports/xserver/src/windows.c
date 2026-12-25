@@ -555,8 +555,9 @@ give_picture(struct xw *x)
     d_simple(&w, NULL, 0);
 }
 
-void
-windows_cursor(CursorPtr c)
+/* the cursor's picture, in picture[] */
+static void
+make_picture(CursorPtr c)
 {
     int cw = c ? c->bits->width : 0, ch = c ? c->bits->height : 0, dx = 0, dy = 0, i, j;
 
@@ -587,7 +588,36 @@ windows_cursor(CursorPtr c)
             picture[j * pic_w + i] = v;
         }
     pic_serial++;
+}
+
+void
+windows_cursor(CursorPtr c)
+{
+    make_picture(c);
     give_picture(over);
+}
+
+/* -rooted -fullscreen: X's cursor as displayd's pointer over its one
+   window, which displayd draws no other pointer over (a window with the
+   whole screen gives its own, as a game's) */
+void
+windows_cursor_to(int id, CursorPtr c)
+{
+    wire_writer w;
+
+    if (!c || id < 0)
+        return;
+    make_picture(c);
+    if (pic_w <= 0 || pic_h <= 0)
+        return;
+    d_start(&w, D_POINTER_IMAGE);
+    wire_put_int(&w, id);
+    wire_put_int(&w, pic_x);
+    wire_put_int(&w, pic_y);
+    wire_put_int(&w, pic_w);
+    wire_put_int(&w, pic_h);
+    wire_put_string(&w, picture, (unsigned) pic_w * pic_h * 4);
+    d_simple(&w, NULL, 0);
 }
 
 /* ---- displayd's events ---- */

@@ -5398,6 +5398,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `task-offline` is `task` without the network. Before it all 30 services of
   a running system were reached from inside. The whole suite on the three
   architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-25** — MyNOX's X as the only view: `Xmynos -rooted -fullscreen`
+  (an option of ours in ports/xserver, off by default) gives X the whole
+  screen, without MyNOS's top bar and menu; startx uses it, `WINDOW=1` keeps a
+  window. The session ends with twm's Exit, the first xterm, or X.
 - **2026-12-25** — MyNOX into `next` (Cesare's yes): /proc and the kernel's
   copy of the arguments (mynos-7wqy.9), git over https and ssh with curl and
   mbedTLS (mynos-7wqy.17), X in MyNOX (mynos-7wqy.5; the mouse tried by
@@ -5549,3 +5553,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   crossfades where clips overlap (mynos-dchy.13), a grid of bars and beats and
   markers and regions dragged with snapping (mynos-dchy.14), an Options menu.
   Published as euterpe 0.1d (mynos-packages 440e18b).
+- **2026-12-25** — MyNOX in next (d27c0efb). The whole suite on it: x86-64 581 ok,
+  AArch64 602 ok, i386 578 ok and one FAIL, a picture of the System window
+  without its ghost (mynos-uru0: cause not known; the test now waits for it and
+  keeps the screens of a failure).
+- **2026-12-25** — A short recording's times were off by up to 20%: the recorder
+  now gives the cycle counter's rate as the kernel measured it at boot
+  (mynos-odrx), not computed from the recording's 10 ms ticks.
