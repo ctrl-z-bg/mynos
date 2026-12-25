@@ -11,6 +11,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <string.h>
+#include <stdio.h>
 #include <unistd.h>
 #include <dirent.h>
 #include <sys/reboot.h>
@@ -35,6 +36,13 @@ static int power_call(int kind)
   if (!ok) { errno = EIO; return -1; }
   wire_reader_init(&r, msg->start, msg->size);
   ok = wire_get_int(&r) == 0 && !r.error;
+  if (!ok) {                            /* init said why: its log has it */
+    unsigned int n = 0;
+    const char * m = wire_get_string(&r, &n);
+    char line[160];
+    snprintf(line, sizeof line, "reboot: init's power service: %.*s", r.error ? 0 : (int)(n < 120 ? n : 120), m ? m : "");
+    mynos_log("%s", line);
+  }
   mynos_freeMsg(&msg);
   if (!ok) { errno = EPERM; return -1; }
   return 0;
