@@ -73,6 +73,7 @@ static int watched;
 /* xkb/ddxLoad.c's: the compiled keymap's name */
 extern const char *mynos_layout;
 static int layout_given;
+static int lifeline;                   /* ends with who started it */
 
 /* ---- requests ---- */
 
@@ -522,6 +523,17 @@ mouse_proc(DeviceIntPtr dev, int what)
     return Success;
 }
 
+/* -lifeline: who started the server holds the other end of its input, and
+   however it ends the server does too (ssh -X's) */
+static void
+input_ended(int fd, int ready, void *data)
+{
+    char b[64];
+
+    if (read(fd, b, sizeof b) <= 0)
+        GiveUp(0);
+}
+
 void
 InitInput(int argc, char *argv[])
 {
@@ -531,6 +543,8 @@ InitInput(int argc, char *argv[])
     AssignTypeAndName(keyboard, MakeAtom(XI_KEYBOARD, sizeof(XI_KEYBOARD) - 1, TRUE),
                       "MyNOS keyboard");
     (void) mieqInit();
+    if (lifeline)
+        SetNotifyFd(0, input_ended, X_NOTIFY_READ, NULL);
     if (rooted && !watched) {
         watched = 1;
         if (d_watch(win) < 0)
@@ -813,6 +827,10 @@ ddxProcessArgument(int argc, char *argv[], int i)
         rooted = 1;
         return 1;
     }
+    if (strcmp(argv[i], "-lifeline") == 0) {
+        lifeline = 1;
+        return 1;
+    }
     if (strcmp(argv[i], "-layout") == 0 && i + 1 < argc) {
         mynos_layout = argv[i + 1];
         layout_given = 1;
@@ -825,6 +843,7 @@ void
 ddxUseMsg(void)
 {
     ErrorF("-rooted                the whole X screen in one window\n");
+    ErrorF("-lifeline              the server ends when its standard input does\n");
     ErrorF("-geometry WxH          its size\n");
     ErrorF("-layout NAME           the keyboard's (us, it, ...)\n");
 }

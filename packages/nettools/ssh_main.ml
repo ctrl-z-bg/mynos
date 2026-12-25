@@ -1,13 +1,14 @@
 (* ssh: MyNOS's SSH client.
 
-     ssh [-p PORT] [-l USER] [-i KEYFILE] [-t|-T] [USER@]HOST [COMMAND...]
+     ssh [-X] [-p PORT] [-l USER] [-i KEYFILE] [-t|-T] [USER@]HOST [COMMAND...]
 
    Keys: /etc/secrets/ssh/id_ed25519 (ssh-keygen makes it) and those of -i, in
    OpenSSH's format, not encrypted; then the password, asked. The
    servers' keys: /etc/secrets/ssh/known_hosts, written the first time (after a
    yes), checked every other: a changed key is refused. Without a command,
    a shell with a terminal ("vt100", the window's size), in raw mode; ~.
-   at the start of a line disconnects. *)
+   at the start of a line disconnects. -X: the X programs started there
+   show their windows here (ssh_x11.ml). *)
 
 let known_file = Filename.concat Net_io.ssh_dir "known_hosts"
 let id_file = Filename.concat Net_io.ssh_dir "id_ed25519"
@@ -99,27 +100,34 @@ let login ~host ~port ~user ~key_files =
   tr, io
 
 let main args =
-  let port = ref 22 and user = ref None and keys = ref [] and tty = ref None in
+  let port = ref 22 and user = ref None and keys = ref [] and tty = ref None and x = ref false in
   let rec opts = function
     | "-p" :: p :: rest -> port := (try int_of_string p with _ -> die "bad port"); opts rest
     | "-l" :: u :: rest -> user := Some u; opts rest
     | "-i" :: f :: rest -> keys := f :: !keys; opts rest
+    | ("-X" | "-Y") :: rest -> x := true; opts rest
     | "-t" :: rest -> tty := Some true; opts rest
     | "-T" :: rest -> tty := Some false; opts rest
     | dest :: rest when dest <> "" && dest.[0] <> '-' -> dest, rest
-    | _ -> prerr_endline "usage: ssh [-p PORT] [-l USER] [-i KEYFILE] [-t|-T] [USER@]HOST [COMMAND...]";
+    | _ -> prerr_endline "usage: ssh [-X] [-p PORT] [-l USER] [-i KEYFILE] [-t|-T] [USER@]HOST [COMMAND...]";
       exit 2 in
   let dest, command = opts args in
   let user, host = split_dest ?user:!user dest in
   let command = match command with [] -> None | l -> Some (String.concat " " l) in
   let pty = Option.value !tty ~default:(command = None) in
   let io = ref None in
+  (* (in a raw terminal a line begins where the last one ended) *)
+  let warn m = prerr_string ("ssh: " ^ m ^ (if pty then "\r\n" else "\n")); flush stderr in
+  let x11 = if !x then Ssh_x11.create ~warn else None in
   let code =
     try
       let tr, conn = login ~host ~port:!port ~user ~key_files:(List.rev !keys) in
       io := Some conn;
       let size = Console.size () in
+      let granted = ref (x11 <> None) in
       let s = Ssh_client.open_session tr ~command
+          ?x11:(Option.map (fun x -> Ssh_x11.request x, (fun () ->
+              granted := false; warn "the server does not forward X (its X11Forwarding, its xauth)")) x11)
           ~pty:(if pty then Some ("vt100", fst size, snd size) else None) in
       if pty then console_mode ~raw:true;
       let finished = ref false in
@@ -164,6 +172,11 @@ let main args =
             end
           done) ());
       let code = Ssh_client.run s
+          ~accept:(fun kind -> match x11 with
+              | Some x when kind = "x11" && !granted -> Some (Ssh_x11.channel x)
+              | _ -> None)
+          (* (its X programs may go on: Ctrl-C ends them with ssh) *)
+          ~over:(fun () -> finished := true; if pty then console_mode ~raw:false)
           ~output:(fun d -> print_string d; flush stdout)
           ~errors:(fun d -> prerr_string d; flush stderr) in
       finished := true;
@@ -173,5 +186,6 @@ let main args =
     | Ssh_transport.Disconnected m -> console_mode ~raw:false; prerr_endline ("\nssh: " ^ m); 255
     | Ssh_client.Failed m -> console_mode ~raw:false; prerr_endline ("ssh: " ^ m); 255 in
   if pty then console_mode ~raw:false;
+  Option.iter Ssh_x11.stop x11;
   Option.iter (fun (io : Ssh_transport.io) -> io.close ()) !io;
   exit code
