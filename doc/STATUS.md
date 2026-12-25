@@ -5464,3 +5464,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   letters (it fell on the antialiased title, mynos-uqow).
 - **2026-12-25** — Lane h's two machines: recordings removed once measured (they
   filled the disk), a machine's tasks counted before the command that gives them.
+- **2026-12-25** — The suite reads Orpheus's, GavML's and utils' versions in their
+  specs, as Ariadne's: lane g failed on "orpheus 0.4 installed" after 0.5.
