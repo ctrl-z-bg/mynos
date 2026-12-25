@@ -3946,6 +3946,31 @@ four processors said "45% faster": the same program differs by as much from
 one run to the next. Repeat, and compare a program with itself before with
 another. `tools/bench-pipes.sh` has the measure.
 
+## 2026-12-24 — What the C library calls for a program (mynos-hrgj)
+
+**Symptom.** DOSBox's `realpath` failed: a program that names no `readlink`
+itself got musl's, a Linux call nobody answers. libmynos comes before the C
+library in the link and is not searched again.
+**How many.** Each of musl's 1300 functions linked alone, on the three
+architectures, and the objects of musl's that libmynos replaces looked for in
+the map. `readlink` came right by now, by accident (libmynos's files follow
+links since ext2). Left: `execve` for `wordexp`, sockets for 36 functions,
+and 30 (time zones, locales, catalogs) through `__map_file`, which makes
+Linux's calls itself: `TZ=:/a/file` was UTC.
+**Cure**, in `linux.c`, the object every program takes: a table that names
+`readlink` and `execve`, so that their objects come with it, and that
+`--gc-sections` drops with what is not reached; and a `__map_file` of ours. A
+`GROUP` of the two libraries would not do: the linker finishes the C library,
+musl's `readlink` in it, before it turns back.
+`tests/posix/alone.c` is a program that calls none of them itself.
+**Not sockets.** `socket` was in the table first. Its object has a
+constructor (sockets inherited), so nothing of it was dropped: 21 KB more in
+every program, and the i386's RAM disk past its 64 MB, a system that did not
+start. `getpwnam`, `syslog` and `if_nametoindex` have nobody to ask here
+either way.
+**Left as they are.** `pthread_cancel` and `setuid`'s family use musl's own
+signals inside.
+
 ## 2026-12-24 — A file system in debt: what the disk refuses is owed to it (mynos-tvzi)
 
 **Symptom.** After mynos-mii0: what does `fatfs` do when a write fails in the
@@ -4032,3 +4057,81 @@ QEMU's words, which the suite prints.
 
 **Lesson.** A fixed port belongs below the ephemeral range, or reserved. And a
 test that waits for a program looks whether it is still alive.
+
+## 2026-12-25 — displayd's 32 windows (mynos-uh08)
+
+The owner, on reading the X server's plan: "Only 32 windows?? That's crazy".
+`displayd` had a table of 32, and one of 32 layers. A table that grows by
+moving would not do, since pointers into it are kept across requests: room for
+4096 windows (1024 layers) is reserved with `mmap`, memory comes with the
+first touch, and the loops go to the last one in use. The top bar's tabs
+shrank to nothing past some twenty: no narrower than 40 pixels now, a page
+of them with the focused window in it, and "+N" last, which a click follows.
+
+## 2026-12-25 — X.Org's server in a window, xeyes on it (mynos-1vvg.1)
+
+The owner: "I want to see xeyes on mynos". `ports/xserver`: X.Org's
+server and its libraries, static, with a display part of ours on display/1.
+It started the first time; what went wrong was around it: meson looks for
+static libraries only where the compiler does (`libmd` "not found", though
+built), and the disk's `/local` is `/usr/local`, so that the first try
+found no program. X hides its pointer over an empty root window: displayd's
+arrow is left there instead. Results in doc/decisions/xserver.md.
+
+The Pi's lane c, not run since the lanes were told apart (mynos-pj5q),
+said FAIL of a USB stick that lane j puts in: three checks had the wrong tag.
+It also met a boot that never reached the shell: every OCaml program started
+after `jsd` silent, the C services well; not again in 76 boots (mynos-nzhr).
+
+## 2026-12-24 — The whole system on ext2 (mynos-8byl.4, step 3)
+
+**What.** A card of two partitions, FAT for the firmware and ext2 for MyNOS,
+starts and lives: `/etc`, `/home`, `/var`, `/usr/local` on ext2, the boot files
+at `/boot`. By choice: the scripts make FAT disks as before.
+**How it is chosen.** One process looks for the disk, not two that agree:
+`fatfs` finds an ext2 volume and becomes `ext2fs` by `execv`. init sees the
+same service, with the same pid; a FAT disk has not a process more, and the
+others' pids are the same.
+**The name.** Six places knew the disk as `fatfs`. They ask the mount table
+now, where `fstab` says `disk` until the service that has it says its name.
+**Check.** Lane k, `system`: started; files of both partitions; `wifi.env`
+moved; the secrets refused by name and by a rename; ext2fs killed and back;
+the power cut while the shell writes, the disk checked at the start, and Linux
+finds nothing wrong.
+**Lesson.** execve, written for Unix's sake, was the simplest way for a service
+to turn out to be another.
+
+## 2026-12-25 — Ctrl-Alt-End that did not end the session, now and then (mynos-6rmr)
+
+**Symptom.** Twice in two days, AArch64, QEMU's Pi 3: the graphical session
+went on after Ctrl-Alt-End typed from the UART, and the `shutdown` typed after
+it went to the session; two checks failed together.
+
+**Diagnosis.** Eight such machines on four processors: one in eight fails, its
+screen a session that is well. With the processors free, none.
+
+**Cause.** The key is a sequence, ESC `[1;7F`, a byte at a time through an
+emulated UART. displayd holds a lone ESC for 0.3 s, then it is the key Escape.
+On a machine with much else to do the rest came later. ESC sent 0.7 s before
+the rest, on purpose, does the same. A real line's bytes are 0.1 ms apart:
+displayd is left as it is.
+
+**Fix.** The test types it again while the session lasts, as it did already
+for `shutdown`. In 14 loaded machines it was needed twice.
+
+## 2026-12-25 — X11 programs, a MyNOS window each (mynos-1vvg.2)
+
+**Goal.** Phase 1 of `doc/decisions/xserver.md`: GTK's and Qt's programs in
+windows of MyNOS's, their menus and dialogs in their places.
+
+**displayd** has six requests more, for every program: `popup`,
+`window_frame`, `place` (and the event `moved`), `pointer_image`, `raise`,
+`drag`. tests/viewer tries them.
+
+**The server** (`ports/xserver/src`): `windows.c`, X's windows and
+displayd's; `wm.c`, the window manager and the clipboard. The decision's page
+says how and what was tried; GIMP is painted in.
+
+**Found on the way.** The titles' bold font read by the plain font's table of
+characters: "—" was drawn "Ú". The keyboard's layout asked in InitInput was too
+late: the server had made its first keyboard, and keeps that one's map.

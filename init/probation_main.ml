@@ -12,7 +12,7 @@
    On trial: the firmware says so (its device tree's
    /chosen/bootloader/tryboot, through pistatd's on_trial). The
    confirmation is a file in /tmp, in memory: nothing on the disk is
-   needed either way. The minutes: /mnt/disk0/probation, if it is there
+   needed either way. The minutes: /mnt/disk0/probation (or /boot's), if it is there
    and holds a number from 2 to 60. *)
 
 let ok_file = "/tmp/probation.ok"
@@ -26,7 +26,8 @@ let rec on_trial n =
   | None -> if n <= 0 then false else (Mynos.sleep 2.; on_trial (n - 1))
 
 let minutes () =
-  match In_channel.with_open_bin "/mnt/disk0/probation" In_channel.input_all with
+  let f = if Sys.file_exists "/boot/probation" then "/boot/probation" else "/mnt/disk0/probation" in
+  match In_channel.with_open_bin f In_channel.input_all with
   | s -> (match int_of_string_opt (String.trim s) with Some k when k >= 2 && k <= 60 -> k | _ -> 10)
   | exception Sys_error _ -> 10
 

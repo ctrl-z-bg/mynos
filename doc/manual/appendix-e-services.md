@@ -508,6 +508,20 @@ code 0, and there is no `/home/user`.
 > Replace either with another program that speaks the same protocol, and
 > nothing above it changes.
 
+### ext2 as the system's disk
+
+By choice (FAT is what the scripts make). `fatfs`, looking for the system's
+disk, takes the first drive with a volume labelled `MYNOS`, FAT or ext2; for an
+ext2 one the process becomes `ext2fs`, the service `ext2`, with all that the
+system's disk has: `/etc/secrets` for `secretsd` only, the other drives
+started as they come. A FAT partition on the same drive (the boot files of a
+Raspberry Pi or a PC) is at `/boot`, the service `fatfs-boot`. In `/etc/fstab`
+the word `disk` stands for whichever service has it: it mounts itself at
+`/mnt/disk0`, and `mountd` puts its name in the folders bound from there. What
+MyNOS makes on it belongs to user and group 1000, so that who has the card in
+a Linux machine may change it. `wifi.env` found in `/boot` goes to
+`/etc/secrets` at the start (`doc/decisions/ext2-system-disk.md`).
+
 ### ext2 drives
 
 `ext2fs.byte DEVICE` (`services/ext2/ext2fs.ml`, OCaml) serves the ext2
@@ -826,6 +840,14 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 28 | `resize_copy` | `(window:I,width:I,height:I)` | `U`: an `attach_copy` window's new size, white again |
 | 29 | `wait_idle` | `seconds:I` | `B`: true once no key was pressed and the pointer did not move for so long (a full-screen window counts as somebody there); false if the session ended, or another program waits instead |
 | 30 | `screen_off` | `U` | `U`: the screen off, until a key, the pointer or the wheel |
+| 57 | `popup` | `((window:I,x:I,y:I),(width:I,height:I))` | `I`: a window for a menu, a tooltip, a list that drops down: no frame, not in the bar, never the focus. It belongs to the window given: above it, at x, y from its content's corner, moving with it, gone with it; window 0: to none, at x, y on the screen |
+| 58 | `window_frame` | `(window:I,on:B)` | `U`: its title bar and border, or none |
+| 59 | `place` | `(window:I,on:B)` | `(x:I,y:I)`: where its content is on the screen; on: `moved` events from now on (`10:moved=(x:I,y:I)`), the pointer told whenever it is over the window, focused or not, and wherever it goes while a button pressed in it is held |
+| 60 | `pointer_image` | `((window:I,x:I,y:I),((width:I,height:I),pixels:S))` | `U`: the pointer over its content is this picture, x, y its hot spot (64 × 64 at most, 0xAARRGGBB, premultiplied) |
+| 61 | `raise` | `(window:I,focus:B)` | `U`: above the others, and the keys to it if the caller's own window has them, or nobody; else its tab in the bar is lit |
+| 62 | `drag` | `(window:I,resize:B)` | `U`: the user drags it from where the pointer is, as by its title (resize: its grip) |
+
+The service's own description (`describe`) has the rest, 31 to 56.
 
 - *Pixels are shared, not sent.* After `attach` the same connection
   carries one more message, sent with `MYNOS_IPC_SHARED`: the window's
@@ -852,7 +874,7 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 - *The text console survives*: the picture starts 256 KB into the card's
   memory, after VGA's text-mode memory, and the VGA registers are put
   back after the session.
-- At most 32 windows, each its creator's (`not your window`); a timer
+- At most 4096 windows (memory for those there are), each its creator's (`not your window`); a timer
   thread removes those of programs that have ended.
 - *Resizing*: a window made `resizable` gets a grip; displayd draws an
   outline while it is dragged, and on release sends the program `resize`

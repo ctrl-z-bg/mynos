@@ -33,6 +33,8 @@ type event =
   | Animation_ended of int * int
       (** a {!keyframes}'s end, asked with [~notify]: the layer's id (0:
           the window's), its iterations in thousandths *)
+  | Moved of int * int
+      (** where the window's content is on the screen, after {!place} *)
 
 (** What the screen changed, for a viewer ({!changes}). *)
 type changes = {
@@ -109,6 +111,12 @@ type _ request =
   | Set_workspace : int -> unit request
   | Set_workspaces : int -> unit request
       (** the screen on again (a laptop's lid opened: acpid) *)
+  | Popup : (int * int * int) * (int * int) -> int request
+  | Frame_shown : int * bool -> unit request
+  | Place : int * bool -> (int * int) request
+  | Pointer_image : (int * int * int) * ((int * int) * string) -> unit request
+  | Raise : int * bool -> unit request
+  | Drag : int * bool -> unit request
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -164,6 +172,37 @@ val set_pointer : window -> pointer -> unit
 (** The pointer's shape over the window's content (a hand over a link, an
     I-beam over text, none where the window shows one of its own: [Hidden],
     an arrow on a MyNOS from before 2026-12-24); the arrow elsewhere. *)
+
+val set_pointer_image : window -> hot:int * int -> int -> int -> int32 array -> unit
+(** [set_pointer_image win ~hot w h argb]: the pointer over the window's
+    content is this picture, 64 x 64 at most, 0xAARRGGBB, premultiplied;
+    [hot], where it points. {!set_pointer} goes back to a shape. *)
+
+val popup : window -> x:int -> y:int -> int -> int -> window
+(** [popup win ~x ~y w h]: a window for a menu, a tooltip or a list that
+    drops down: no frame, never the focus, above [win], at [x], [y] from
+    its content's corner (anywhere on the screen), moving and gone with it.
+    A press that is in no window of the program comes to the topmost popup
+    too ([Mouse] outside it), so that a menu closes. (mynos-1vvg.2) *)
+
+val set_frame : window -> bool -> unit
+(** The window with its frame, or without: a program that draws its own
+    title, and has the user {!drag} it. *)
+
+val drag : ?resize:bool -> window -> unit
+(** On a press in what the program draws as its title: the user drags the
+    window from there, or, [resize], its corner, until the button is let
+    go. *)
+
+val place : window -> int * int
+(** Where its content is on the screen; {!Moved} from now on when that
+    changes. The window is told of the pointer over it without the focus
+    too, and of all it does while a button pressed in it is held. *)
+
+val raise_window : ?focus:bool -> window -> unit
+(** Above the others and, [focus] (the default), with the keys: if the
+    focused window is this program's or none is; else its tab in the top
+    bar is lit, and the user chooses. *)
 
 val fullscreen : window -> bool -> unit
 (** [fullscreen w true]: the window has the whole screen, without the

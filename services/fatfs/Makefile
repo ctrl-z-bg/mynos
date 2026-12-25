@@ -8,8 +8,12 @@ MYNOS = ../../mynos-lib/ocaml/mynos.cmi ../../mynos-lib/ocaml/mynos.cma \
 
 all: fatfs.byte
 
-fatfs.byte: fatfs.ml $(MYNOS)
-	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ fatfs.ml
+fatfs.byte: drives.ml fatfs.ml $(MYNOS)
+	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ drives.ml fatfs.ml
+
+# (shared by the two: which drive has the system's disk)
+drives.ml: ../fs/drives.ml
+	cp $< $@
 
 clean:
-	rm -f *.cm[io] *.byte
+	rm -f *.cm[io] *.byte drives.ml

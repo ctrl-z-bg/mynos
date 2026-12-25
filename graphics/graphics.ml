@@ -474,7 +474,7 @@ let handle s = function
     s.mx <- x; s.my <- gy s y; s.buttons <- buttons
   | Display.Close -> close_graph (); exit 0
   | Display.Tick | Display.Focus _ | Display.Wheel _ | Display.Key_up _ | Display.Resize _
-  | Display.Scan _ | Display.Animation_ended _ -> ()
+  | Display.Scan _ | Display.Animation_ended _ | Display.Moved _ -> ()
 
 (* the events waiting, without waiting *)
 let drain s =

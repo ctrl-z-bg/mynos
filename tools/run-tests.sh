@@ -245,11 +245,11 @@ if [ -f tests/ext2/init.byte ]; then
     if ! tests/ext2/mkimage.sh > "$tmp/ext2-images" 2>&1; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
-        for p in "1k disk posix fence held1" "2k refuse stick cuts2 links check0 unread" "4k broken0 write1 programs save savefat shaky"; do
+        for p in "1k disk posix fence held1 system" "2k refuse stick cuts2 links check0 unread" "4k broken0 write1 programs save savefat shaky"; do
             ( for i in $p; do OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true; done ) &
         done
         wait
-        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs check0 held1 unread shaky save savefat; do cat "$tmp/ext2-$i" >> "$part"; done
+        for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs check0 held1 unread shaky save savefat system; do cat "$tmp/ext2-$i" >> "$part"; done
     fi
 fi
 }
@@ -744,9 +744,15 @@ PY
     i=0
     while [ $i -lt 30 ]; do sleep 3; rshot gui && { p_gui=yes; break; }; i=$((i + 1)); done
     sleep 3
-    rtype '\e[1;7F'                # Ctrl-Alt-End, a terminal's: the session ends
+    # Ctrl-Alt-End, a terminal's: the session ends. Typed again if it goes on
+    # after 20 s or so: on processors with much else to do the sequence's bytes
+    # reach displayd more than 0.3 s apart, an Escape and some text (one in
+    # eight, eight machines on four processors: mynos-6rmr)
     i=0
-    while [ $i -lt 20 ]; do sleep 3; rshot text && { p_text=yes; break; }; i=$((i + 1)); done
+    while [ $i -lt 20 ]; do
+        [ $((i % 5)) -eq 0 ] && { rtype '\e[1;7F'; [ $i -gt 0 ] && echo "note: Ctrl-Alt-End typed again" >> "$part"; }
+        sleep 3; rshot text && { p_text=yes; break; }; i=$((i + 1))
+    done
     # (typed again until QEMU ends: a line typed as the session ends may
     # still go to displayd's keys)
     i=0
@@ -3467,6 +3473,7 @@ expect "abi: all checks passed"
 if [ -f tests/posix/ramdisk.dsk ]; then
     expect "posix: all checks passed (/tmp)"         # dup2, pipe, fork, locks,
     expect "posix: all checks passed (/home/user)"   # ucontext... (mynos-otuj.2)
+    expect "alone: all checks passed"                # musl's own calls reach libmynos (mynos-hrgj)
     expect "links: /tmp: all checks passed"          # dates, permissions, links (tests/ext2/links.c)
     expect "links: FAT: all checks passed"
     expect "posix: fsck ok"
@@ -3527,6 +3534,10 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     expect "ext2: held: a write was: ok"
     expect "ext2: held, e2fsck finds nothing wrong: ok"
     if grep -a '^ext2: held: .* operations, .*: ok' "$log" > /dev/null; then echo "ok    ext2: held: the driver waited"; else bad "ext2: held: the driver waited"; fi
+    for i in "started, /boot beside it" "files of both" "wifi.env from /boot to the secrets" "the secrets are secretsd's" \
+             "ext2fs ended, started again" "the power cut while it wrote: checked, and it goes on" "e2fsck finds nothing wrong" "its files are of user 1000"; do
+        expect "ext2: system: $i: ok"                                  # the system's own disk (mynos-8byl.4)
+    done
     expect "ext2: save: 15 checks: ok"                               # (mynos-5vxi)
     expect "ext2: savefat: 12 checks: ok"
     expect "ext2: a folder that cannot be read is an error, not empty: ok"
@@ -4399,11 +4410,9 @@ if [ -n "$raspi" ]; then
     expect "soundd: the sound goes to nowhere (no card) again"   # unplugged
     of j
     expect "devd: uaudiod stopped: its devices are gone"
-    of c
     expect "devd: umsd started for 46f4:0001 at 3"     # a stick put in: its driver started
     expect "fatfs: fatfs-usb0 mounted at /mnt/usb0"   # a stick put in (mynos-ewyy.3)
     expect "stick-read-0"
-    of j
     expect "fatfs: usb0 gone: /mnt/usb0 unmounted"     # and taken out
     expect "devd: umsd stopped: its devices are gone" # its driver too, 30 s after
     if [ -n "$usb_gui" ]; then echo "ok    usb: a USB mouse clicked the welcome window's Clock"

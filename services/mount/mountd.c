@@ -288,10 +288,39 @@ static const char * hide(struct ns * s, const char * path)
   return "";
 }
 
+/* "disk" in /etc/fstab: the service that has the system's disk, not known
+   when the table is read (fatfs or ext2, which looks for it). It mounts
+   itself where the table says "disk", and the name goes everywhere: what was
+   bound from there, in every namespace. ro: a disk it cannot write */
+#define THE_DISK "disk"
+static void the_disk_is(const char * service, int ro)
+{
+  int i, k;
+  for (k = 0; k < NAMESPACES; k++) {
+    int n = 0;
+    if (!spaces[k].used) continue;
+    for (i = 0; i < spaces[k].n; i++)
+      if (!strcmp(spaces[k].e[i].service, THE_DISK)) {
+        strcpy(spaces[k].e[i].service, service);
+        spaces[k].e[i].ro |= ro;
+        n++;
+      }
+    if (n) changed(&spaces[k]);
+  }
+  mynos_log("mountd: the system's disk is %s's%s\n", service, ro ? ", read only" : "");
+}
+
 static const char * do_mount(struct ns * s, const char * path, const char * service, int ro)
 {
   char p[MOUNT_PATHMAX];
+  struct entry * e;
   if (clean(path, p, sizeof p) < 0) return "invalid: the path is too long";
+  e = longest(s, p);
+  if (s == &spaces[0] && e && !strcmp(e->path, p) && !strcmp(e->service, THE_DISK) &&
+      service[0] && strcmp(service, THE_DISK) && strlen(service) < sizeof e->service) {
+    the_disk_is(service, ro);
+    return "";
+  }
   return add(s, p, service, "", ro);
 }
 
@@ -833,6 +862,9 @@ int main(void)
      the RAM disk, where /etc/fstab is */
   read_fstab();
   read_profiles();
+  /* (started again: the disk's service is there already) */
+  if (mynos_registryLookUp("ext2") >= 0) the_disk_is("ext2", 0);
+  else if (mynos_registryLookUp("fatfs") >= 0) the_disk_is("fatfs", 0);
   if ((port = mynos_registryRegister(MOUNT_SERVICE)) < 0) {
     mynos_log("mountd: cannot register %s: %d\n", MOUNT_SERVICE, port);
     return 1;

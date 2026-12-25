@@ -5384,3 +5384,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   when repeated twice: most likely its port taken by another connection. The
   tests' ports are reserved in their container now, and the test says why QEMU
   ended.
+- **2026-12-24** — ext2 as the system's disk, by choice, step 3
+  (mynos-8byl.4): a card with a FAT partition for the boot files (`/boot`) and
+  an ext2 one for the rest starts and works in QEMU (lane k, `system`). FAT
+  stays what the scripts make. Next: the whole suite on an ext2 disk, then the
+  scripts for real cards.
