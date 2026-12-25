@@ -595,6 +595,8 @@ set_cursor(DeviceIntPtr dev, ScreenPtr screen, CursorPtr cursor, int x, int y)
 {
     if (!rooted)
         windows_cursor(cursor);
+    else if (full_screen)
+        windows_cursor_to(win, cursor);
 }
 
 static void
