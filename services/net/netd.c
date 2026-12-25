@@ -198,10 +198,16 @@ static int card_recv(void * buf) {
          card == WIFI ? wifi_recv(buf) : ne2k_recv(buf);
 }
 
+/* the card's traffic (net/1's interfaces), counted by netd's one lwIP
+   thread (frames out here, in at poll_card) */
+static struct if_counts eth_counts;
+
 static err_t linkoutput(struct netif * n, struct pbuf * p) {
   static unsigned char frame[NE2K_BUFSIZE];
   (void)n;
   if (p->tot_len > NE2K_MAXFRAME) return ERR_IF;
+  eth_counts.tx_bytes += p->tot_len;
+  eth_counts.tx_packets++;
   pbuf_copy_partial(p, frame, p->tot_len, 0);
   return card_send(frame, p->tot_len) ? ERR_IF : ERR_OK;
 }
@@ -228,6 +234,8 @@ static void poll_card(void) {
     p = pbuf_alloc(PBUF_RAW, (u16_t)len, PBUF_POOL);
     if (p == NULL) continue;
     pbuf_take(p, frame, (u16_t)len);
+    eth_counts.rx_bytes += len;
+    eth_counts.rx_packets++;
     if (netif.input(p, &netif) != ERR_OK) pbuf_free(p);
   }
 }
@@ -950,6 +958,55 @@ static void do_interface(int ch) {
   wire_reply_ok(&w);
   wire_put_cstring(&w, names[card == WIFI && usbnet ? 5 : card]);
   wire_put_int(&w, netif_is_link_up(&netif) ? 1 : 0);
+  send_reply(ch, &w);
+}
+
+/* interfaces (26, mynos-7wqy.16): lo, the card as eth0, wg0 when it is
+   up; each one's card, link, MAC, address, netmask, gateway, MTU and the
+   bytes and packets in and out that netd counted since it started (lo's:
+   lwIP's own, not counted: 0). For ifconfig and route (libmynos's
+   SIOCGIF* ioctls, procfs's /proc/net/dev and route) */
+static void put_iface(wire_writer * w, const char * name, const char * cardname, int up, const char * m,
+                      const char * address, const char * netmask, const char * gateway, int mtu,
+                      const struct if_counts * c) {
+  wire_put_cstring(w, name);
+  wire_put_cstring(w, cardname);
+  wire_put_bool(w, up);
+  wire_put_cstring(w, m);
+  wire_put_cstring(w, address);
+  wire_put_cstring(w, netmask);
+  wire_put_cstring(w, gateway);
+  wire_put_int(w, mtu);
+  wire_put_float(w, c ? (double)c->rx_bytes : 0);
+  wire_put_float(w, c ? (double)c->rx_packets : 0);
+  wire_put_float(w, c ? (double)c->tx_bytes : 0);
+  wire_put_float(w, c ? (double)c->tx_packets : 0);
+}
+
+static void do_interfaces(int ch) {
+  static const char * names[] = { "ne2k", "virtio", "genet", "wifi", "rtl8168", "usb" };
+  wire_writer w;
+  char m[18], a[16], nm[16], gw[16];
+  int up = wg_is_up();
+  sprintf(m, "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_int(&w, up ? 3 : 2);
+  put_iface(&w, "lo", "loopback", 1, "00:00:00:00:00:00", "127.0.0.1", "255.0.0.0", "0.0.0.0", 65536, NULL);
+  snprintf(a, sizeof a, "%s", ip4addr_ntoa(netif_ip4_addr(&netif)));
+  snprintf(nm, sizeof nm, "%s", ip4addr_ntoa(netif_ip4_netmask(&netif)));
+  snprintf(gw, sizeof gw, "%s", ip4addr_ntoa(netif_ip4_gw(&netif)));
+  put_iface(&w, "eth0", names[card == WIFI && usbnet ? 5 : card], netif_is_link_up(&netif) && netif_is_up(&netif),
+            m, a, nm, gw, netif.mtu, &eth_counts);
+  if (up) {
+    unsigned int wa, wn;
+    int wm;
+    ip4_addr_t x;
+    wg_address(&wa, &wn, &wm);
+    ip4_addr_set_u32(&x, wa); snprintf(a, sizeof a, "%s", ip4addr_ntoa(&x));
+    ip4_addr_set_u32(&x, wn); snprintf(nm, sizeof nm, "%s", ip4addr_ntoa(&x));
+    put_iface(&w, "wg0", "wireguard", 1, "00:00:00:00:00:00", a, nm, "0.0.0.0", wm, &wg_counts);
+  }
   send_reply(ch, &w);
 }
 
@@ -1748,6 +1805,13 @@ static const wire_request_doc requests[] = {
     "A TCP socket's small sends go at once (1), for programs that wait for "
     "an answer to each, or (0, a socket's way at first) wait for the bytes "
     "sent before to be acknowledged, to go together." },
+  { 1, "interfaces", "U",
+    "L<((name:S,card:S,up:B),(mac:S,address:S,netmask:S),(gateway:S,mtu:I,"
+    "(rx_bytes:F,rx_packets:F,(tx_bytes:F,tx_packets:F))))>",
+    "The network's interfaces: lo, the card as eth0, wg0 when it is up; "
+    "each one's card, whether it is up, MAC, address, netmask, gateway, MTU, "
+    "and the bytes and packets received and sent since netd started (lo's "
+    "not counted: 0)." },
 };
 
 static void describe(int ch) {
@@ -1823,6 +1887,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 23: x = wire_get_int(&r); y = wire_get_int(&r); END(); do_has(ch, x, y); break;
   case 24: x = wire_get_int(&r); END(); do_peers(ch, x); break;
   case 25: x = wire_get_int(&r); y = wire_get_int(&r); END(); do_nodelay(ch, x, y != 0); break;
+  case 26: END(); do_interfaces(ch); break;
   default: reply_error(ch, "unknown request"); break;
   }
 #undef END

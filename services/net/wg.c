@@ -140,6 +140,7 @@ struct peer {
 };
 
 static int up;
+struct if_counts wg_counts;
 static uint8_t priv[KEY], pub[KEY];
 static uint8_t mac1_key[KEY];  /* HASH(LABEL_MAC1 || our public key) */
 static uint8_t init_chain[KEY], init_hash[KEY];   /* HASH(CONSTRUCTION), its mix */
@@ -617,7 +618,15 @@ static void drop_staged(struct peer * p) {
 }
 
 /* lwIP's output for wg0 */
+void wg_address(unsigned int * address, unsigned int * netmask, int * m) {
+  *address = ip4_addr_get_u32(netif_ip4_addr(&wgif));
+  *netmask = ip4_addr_get_u32(netif_ip4_netmask(&wgif));
+  *m = wgif.mtu;
+}
+
 static err_t wg_output(struct netif * n, struct pbuf * packet, const ip4_addr_t * dest) {
+  wg_counts.tx_bytes += packet->tot_len;
+  wg_counts.tx_packets++;
   struct peer * p = peer_for(ip4_addr_get_u32(dest));
   (void)n;
   if (p == NULL) return ERR_RTE;
@@ -882,8 +891,11 @@ static err_t wgif_setup(struct netif * n) {
 void wg_poll(void) {
   u32_t now = sys_now();
   int i;
-  for (i = 0; i < ninbound; i++)
+  for (i = 0; i < ninbound; i++) {
+    wg_counts.rx_bytes += inbound[i]->tot_len;
+    wg_counts.rx_packets++;
     if (wgif.input(inbound[i], &wgif) != ERR_OK) pbuf_free(inbound[i]);
+  }
   ninbound = 0;
   if (!up) return;
   for (i = 0; i < MAXPEERS; i++) {

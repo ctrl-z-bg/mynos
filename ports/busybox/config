@@ -24,3 +24,13 @@ CONFIG_TELINIT_PATH="/sbin/telinit"
 ## vfork (a fork: memory copied) never shows the parent. BusyBox's TLS
 ## does not check certificates (it says so); curl does
 # CONFIG_FEATURE_WGET_OPENSSL is not set
+## no ip: it speaks netlink to the kernel, which MyNOS has not (the
+## network is netd's); ifconfig and route read netd's interfaces
+## (mynos-7wqy.16)
+# CONFIG_IP is not set
+# CONFIG_IPADDR is not set
+# CONFIG_IPLINK is not set
+# CONFIG_IPROUTE is not set
+# CONFIG_IPTUNNEL is not set
+# CONFIG_IPRULE is not set
+# CONFIG_IPNEIGH is not set

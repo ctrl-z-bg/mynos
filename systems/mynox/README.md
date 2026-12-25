@@ -101,6 +101,17 @@ of FreeType. `doc/decisions/mynox-x.md`.
 other's arguments (`/proc/PID/cmdline`), as on Unix: give no password as
 an argument.
 
+## The network: ifconfig, route
+
+`ifconfig` and `route -n` show netd's interfaces (net/1's `interfaces`):
+`lo`, the card as `eth0`, `wg0` when WireGuard is up, with their
+addresses, MAC, MTU and the bytes and packets netd counted since it
+started (`lo`'s are not counted: 0; errors, drops and collisions: 0).
+They come from `/proc/net/dev`, `/proc/net/route` and the `SIOCGIF*`
+ioctls. Setting an address or a route is refused ("Operation not
+permitted"): the configuration is netd's, by DHCP. `ip` is left out:
+it speaks netlink, which MyNOS has not.
+
 ## Turning it off
 
 `poweroff`, `halt`, `reboot`, `shutdown -h now` (or `-r`, `+M`, `HH:MM`),
@@ -127,7 +138,7 @@ folders, `find`, `grep -r`, `sed -i`, `awk`, `sort | uniq -c`, `diff` and
 | `ps`, `df`, `free`, `mount`, `route` | no `/proc` | mynos-7wqy.9 |
 | `ln -s` | the FAT disk has no links | ext2 (mynos-8byl) |
 | `wget https://` | "Broken pipe" (works since, BusyBox's own TLS) | mynos-7wqy.14 |
-| `ip`, `route` | netlink, `/proc/net` (`ping` works since: an ICMP echo socket) | mynos-7wqy.16 |
+| `ip`, `route` | netlink, `/proc/net` (since: `ping`, an ICMP echo socket; `ifconfig` and `route -n`, netd's interfaces; `ip` left out) | mynos-7wqy.16 |
 | `python3`, `perl`, `file`, `strace`, `man`, `zip`, `xz -z`; git over http | not there | later |
 
 **What a configure script costs.** GNU hello 2.12.1's configure (25,000

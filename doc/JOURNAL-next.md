@@ -4896,3 +4896,36 @@ xterm.
 
 **Lesson.** "In one window" and "the only view" read alike in a note.
 Ask which one when the screen is the point.
+
+## 2026-12-25 — ifconfig and route in MyNOX: netd's interfaces (mynos-7wqy.16)
+
+**Symptom.** Cesare, in MyNOX: `ifconfig` said "/proc/net/dev: No such
+file or directory", then "SIOCGIFCONF: Not a tty". The issue's text said
+ifconfig worked; it never had.
+
+**Cause.** BusyBox's ifconfig lists the interfaces from /proc/net/dev,
+which procfs did not have, and falls back to the SIOCGIFCONF ioctl. Our
+sockets answered ENOTTY to every interface ioctl, hence "Not a tty".
+netd knew the card and wg0, but told nobody in one place, and counted no
+traffic: lwIP's statistics are off.
+
+**Fix** (the design Cesare agreed to):
+- netd answers a new net/1 request, `interfaces` (26): lo, the card as
+  eth0, and wg0 when up, each with its card, link, MAC, address, netmask,
+  gateway, MTU and traffic. netd now counts bytes and packets per
+  interface: two additions per frame, in and out.
+- procfs makes /proc/net/dev and /proc/net/route of it, in Linux's
+  formats.
+- libmynos answers the SIOCGIF* ioctls (CONF, FLAGS, ADDR, NETMASK,
+  BRDADDR, HWADDR, MTU, METRIC, INDEX, TXQLEN, MAP) on any socket, through
+  the socket operations table. fileio.c does not pull socket.c into every
+  program.
+- Setting an address, a route or a flag gives EPERM: the configuration is
+  netd's.
+- `ip` speaks netlink, which MyNOS has not, so it is out of MyNOX's BusyBox
+  rather than a command that always fails.
+- Lane c checks ifconfig's address, the default route, eth0 in
+  /proc/net/dev, and the refusal.
+
+**Lesson.** Look at what the command reads before believing an issue that
+says it works.
