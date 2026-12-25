@@ -5361,6 +5361,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   a083258, from next 40833b6d): `ssh -X` to MyNOS, its programs' windows on the
   other machine's X screen (sshd's X11 forwarding, `xbridge`; mynos-1vvg.9).
   Installed from the live repository and tried with OpenSSH on x86-64.
+- **2026-12-25** — nettools 1.17 published for MyNOS 2.1 (mynos-packages
+  7903cc6, from next 3e4df011): `ssh -X` to MyNOS with the clipboard, the sound
+  (`ssh -R` of the other side's PulseAudio socket) and dead keys; ssh at 20 MB/s
+  where the runtime has the cipher in C (mynos-1vvg.10). Two faults of 1.16's
+  fixed: colours mixed by programs drawing at once, a session begun right after
+  another refused. Packages that use the clipboard or the sound follow the
+  screen once rebuilt.
 - **2026-12-24** — the fence of a confined program holds the services too
   (mynos-belk, `doc/decisions/fence-services.md`, the owner's three choices):
   the profile names them, the kernel refuses the ports of the others, a
