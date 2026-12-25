@@ -31,6 +31,7 @@
 #     -device usb-storage,drive=stick -serial null -serial stdio
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
+[ -z "${EXT2:-}" ] || "$root/tools/ext2-disk.py" check        # (now, not after all the work)
 cd "$root"
 out=${1:-tmp/mynos-pc.img}
 size=${2:-512}

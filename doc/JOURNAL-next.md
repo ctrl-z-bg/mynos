@@ -17,6 +17,24 @@ work).
 
 
 
+
+## 2026-12-25 — An ext2 disk not clean after an orderly power-off (mynos-8byl.4)
+
+- **Symptom:** a stick made with `EXT2=1`, started, turned off with
+  `shutdown`: at the next start "it was not left clean: checked in 0.1 s,
+  nothing wrong". The images of a Pi and of a PC both.
+- **Cause:** ext2fs says that the disk is clean two quiet seconds after the
+  last write, and a `shutdown` typed in the shell comes right after the shell
+  wrote its history. Also, init asked the drives to write their caches before
+  the file services' last writes, not after.
+- **Fix:** init lists the root of each disk when the power is about to go:
+  for ext2fs that is the end, written and clean. Then the drives' caches, 10 s
+  at most.
+- **Checked:** `tests/ext2/system.py` turns the machine off just after it wrote
+  a file, and looks at the superblock from Linux.
+- **Images tried:** the Pi's card in QEMU's Raspberry Pi 3; the PC's stick
+  over USB, with a BIOS and with UEFI. Not on real machines.
+
 ## 2026-12-25 — The whole suite on an ext2 disk, and what it found (mynos-8byl.4)
 
 - **Done:** `EXT2DISK=1` gives the suite's machines an ext2 system disk where

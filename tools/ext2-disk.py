@@ -15,6 +15,7 @@
         the program itself. -i IMG, IMG@@1M too
   tools/ext2-disk.py shims DIR             links with those names in DIR, to
         be put first in PATH: scripts written for FAT images work on both
+  tools/ext2-disk.py check                 are the programs it needs here?
 
 Written with e2fsprogs' mke2fs and debugfs; nothing is mounted, no root."""
 import os, re, shutil, struct, subprocess, sys, tempfile
@@ -232,12 +233,18 @@ def make(img, mb, source=None):
         format(t + "/img", 0, mb * 1024, r)
         os.rename(t + "/img", img)
 
+def check(*names):
+    no = [n for n in names if not shutil.which(n)]
+    if no: die("no %s here: install e2fsprogs, dosfstools and mtools (or run this in the container: tools/in-container.sh test ...)" % ", ".join(no))
+
 if __name__ == "__main__":
     name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
     if name not in NAMES:
         if not args: die(__doc__)
         name, args = args[0], args[1:]
+    if name in ("make", "card", "check"): check("mke2fs", "debugfs", "mcopy", "mdir", "mkfs.fat")
     if name in NAMES: mtools(name, args)
+    elif name == "check": pass
     elif name == "make" and len(args) in (2, 3): make(args[0], int(args[1]), *args[2:])
     elif name == "card" and len(args) in (2, 3): card(args[0], args[1], *map(int, args[2:]))
     elif name == "shims" and len(args) == 1:

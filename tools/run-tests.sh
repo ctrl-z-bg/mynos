@@ -3549,7 +3549,7 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     expect "ext2: held, e2fsck finds nothing wrong: ok"
     if grep -a '^ext2: held: .* operations, .*: ok' "$log" > /dev/null; then echo "ok    ext2: held: the driver waited"; else bad "ext2: held: the driver waited"; fi
     for i in "started, /boot beside it" "files of both" "wifi.env from /boot to the secrets" "the secrets are secretsd's" \
-             "ext2fs ended, started again" "the power cut while it wrote: checked, and it goes on" "e2fsck finds nothing wrong" "its files are of user 1000"; do
+             "ext2fs ended, started again" "the power cut while it wrote: checked, and it goes on" "e2fsck finds nothing wrong" "its files are of user 1000" "turned off just after a file was written: there, and the disk clean"; do
         expect "ext2: system: $i: ok"                                  # the system's own disk (mynos-8byl.4)
     done
     expect "ext2: save: 15 checks: ok"                               # (mynos-5vxi)

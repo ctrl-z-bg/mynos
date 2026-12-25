@@ -69,6 +69,7 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 tree=$root/build/aarch64/tree
+[ -z "${EXT2:-}" ] || "$root/tools/ext2-disk.py" check        # (now, not after all the work)
 out=${1:-$root/tmp/mynos-raspi.img}
 FW_TAG=1.20260915
 fw=$root/build/raspi-firmware/$FW_TAG

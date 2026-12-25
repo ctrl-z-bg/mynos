@@ -95,4 +95,12 @@ linux(part); r = run("e2fsck", "-fn", part)
 say("e2fsck finds nothing wrong", r.returncode == 0, r.stdout.decode())
 t = out("debugfs", "-R", "stat /home/user/made.txt", part)
 say("its files are of user 1000", re.search(r"User: +1000 +Group: +1000", t) is not None, t)
+# the machine turned off as it should be, just after a file was written
+m = Machine(img, 3)
+run("tools/type-keys.py", m.mon, "cat made.txt; echo late > late.txt; shutdown\\n")
+try: m.q.wait(30 * slow); off = True
+except subprocess.TimeoutExpired: off = False
+m.cut(); linux(part)
+clean = open(part, "rb").read(1024 + 60)[1024 + 58] & 1; t = out("debugfs", "-R", "cat /home/user/late.txt", part)
+say("turned off just after a file was written: there, and the disk clean", off and clean and "late" in t, "off: %s, clean: %s, %s" % (off, clean, t))
 if not os.environ.get("KEEPDIR"): shutil.rmtree(D)
