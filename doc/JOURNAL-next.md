@@ -4869,3 +4869,22 @@ tests/abi.
 **Lesson.** When a check says how many are wrong, make it say by how much,
 and print what it computes from. And a comment that says "not known" may have
 been true only when it was written.
+
+## 2026-12-25 — X as the only view in MyNOX: Xmynos -fullscreen (mynos-7wqy.5)
+
+**Symptom.** Cesare, trying `startx`: the mouse works, but X is a window
+with MyNOS's top bar over it, and its menu opens nothing (MyNOX has none
+of MyNOS's programs). He expected X as the only view.
+
+**Fix.** displayd already gives a window the whole screen, with no top
+bar and no desktop (display/1's request 23). Only the window's owner may
+ask for it, and displayd then resizes the window, which `-rooted` cannot
+follow. So Xmynos got an option of its own, `-fullscreen`: with
+`-rooted`, X's screen takes displayd's size (D_INFO) and asks for the
+whole screen; if refused, it says so and stays a window. It is off by
+default, in a commit of its own, for Alessandro to find. startx uses it.
+The session now ends with twm's Exit too, not only with the first xterm.
+Lane c checks that the screen's top rows are X's.
+
+**Lesson.** "In one window" and "the only view" read alike in a note.
+Ask which one when the screen is the point.

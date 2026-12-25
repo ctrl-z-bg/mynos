@@ -29,7 +29,9 @@ DISPLAY=:1 xeyes
 Xmynos reaches no network: only this machine's programs connect to it
 (`-listen tcp` changes that: anybody who can reach the machine could then
 try). `-auth FILE` asks for a cookie, `-layout it` names the keyboard (MyNOS's
-own without it), `-rooted` puts the whole X screen in one window.
+own without it), `-rooted` puts the whole X screen in one window, and
+`-rooted -fullscreen` gives that window the whole screen, without MyNOS's
+top bar (MyNOX's `startx`: X as the only view).
 
 ## Not there yet
 

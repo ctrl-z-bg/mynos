@@ -5398,6 +5398,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `task-offline` is `task` without the network. Before it all 30 services of
   a running system were reached from inside. The whole suite on the three
   architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-25** — MyNOX's X as the only view: `Xmynos -rooted -fullscreen`
+  (an option of ours in ports/xserver, off by default) gives X the whole
+  screen, without MyNOS's top bar and menu; startx uses it, `WINDOW=1` keeps a
+  window. The session ends with twm's Exit, the first xterm, or X.
 - **2026-12-25** — MyNOX into `next` (Cesare's yes): /proc and the kernel's
   copy of the arguments (mynos-7wqy.9), git over https and ssh with curl and
   mbedTLS (mynos-7wqy.17), X in MyNOX (mynos-7wqy.5; the mouse tried by

@@ -13,12 +13,15 @@ ends, the text console comes back.
 
 ## The choices
 
-1. **All of X in one window of displayd's** (`Xmynos -rooted`). MyNOX has
-   displayd (its graphical session, its top bar), as MyNOS has. It does
-   not have MyNOS's desktop programs: displayd's menu offers them, and
-   in MyNOX nothing opens. X's own window manager works inside that one
-   window. Each X window as a MyNOS window is ports/xserver's way for
-   MyNOS: it needs no window manager of X's.
+1. **X as the only view** (`Xmynos -rooted -fullscreen`, Cesare's word
+   after trying it in a window, 2026-12-25). All of X is in one window of
+   displayd's, and that window has the whole screen: no top bar, no
+   desktop. So there is no MyNOS menu either: displayd's would offer
+   MyNOS's programs, which MyNOX has not. X's own window manager works
+   on that screen. `-fullscreen` is an option of ours in ports/xserver,
+   off by default, so the other ways stay as they were: each X window a
+   MyNOS window (MyNOS's, ssh -X), and `-rooted` in a window
+   (`WINDOW=1 startx`).
 2. **twm** as the window manager: X.Org's own, small, with its manual
    menus and nothing it needs beyond libXt and libXmu. Its default
    `system.twmrc` is used: the left button on the background gives its
@@ -42,9 +45,10 @@ ends, the text console comes back.
    is MyNOS's package path, which in MyNOX is the disk's.
 7. **The session:** `displayctl start` turns displayd's graphical session
    on (display/1's request 7, as `gui` does in MyNOS). Then `startx` runs
-   Xmynos `-rooted` at 1016x696 (`GEOMETRY`), then `~/.xinitrc`, or twm,
-   xclock and an xterm. When the xterm (or the `.xinitrc`) ends, X is
-   stopped and `displayctl stop` gives the console back.
+   Xmynos `-rooted -fullscreen` at the screen's size, then `~/.xinitrc`,
+   or twm, xclock and an xterm. It ends when twm ends (its menu's Exit),
+   or the first xterm ends, or X ends; Ctrl-Alt-End ends displayd's
+   session and so X. Then `displayctl stop` gives the console back.
 
 ## What it costs, what is missing
 
