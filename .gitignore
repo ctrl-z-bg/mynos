@@ -47,6 +47,7 @@ tests/pkgnative/pkghello
 tests/pkgnative/pkg98/
 tests/pkgnative/*.cm[io]
 tests/bench/bench
+tests/bench/disk
 tests/bench/maps
 tests/bench/pipes
 tests/bench/ocamlrun

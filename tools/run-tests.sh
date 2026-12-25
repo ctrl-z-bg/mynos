@@ -702,11 +702,11 @@ p_disk= p_fb= p_gui= p_text= p_off= usbdev=
 [ "$1" = raspi3ap ] && usbdev="-device usb-kbd -device usb-mouse"
 if [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] &&
    [ -f system/sdhcid ] && [ -f tests/fat/fat16.img ]; then
-    python3 - $disk16 tests/fat/run-raspi.img <<'PY'
+    python3 - $disk16 tests/fat/run-raspi.img ${EXT2DISK:+ext2} <<'PY'
 import struct, sys
 data = open(sys.argv[1], 'rb').read()
 mbr = bytearray(512)
-mbr[446:462] = struct.pack('<B3sB3sII', 0, b'\xfe\xff\xff', 0x06, b'\xfe\xff\xff', 2048, len(data) // 512)
+mbr[446:462] = struct.pack('<B3sB3sII', 0, b'\xfe\xff\xff', 0x83 if sys.argv[3:] else 0x06, b'\xfe\xff\xff', 2048, len(data) // 512)
 mbr[510:512] = b'\x55\xaa'
 img = bytes(mbr) + bytes(2048 * 512 - 512) + data
 open(sys.argv[2], 'wb').write(img + bytes(32 * 1024 * 1024 - len(img)))
@@ -2118,7 +2118,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     done
     # a fence and the imported disk (mynos-ma7e): a folder of it bound on
     # a yes, then fs/1 to the proxy directly: that folder only
-    asked 5 y fencenet-done 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence-net.sh'
+    asked 5 y fencenet-done 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence-net.sh '$fs
     # every typed service a folder (svcfs, mynos-ewyy.6): mountd's; and a
     # path's resolution in a recording (mynos-ewyy.8)
     tools/type-keys.py "$tmp/mon-ipc" 'ls /svc/mount > /tmp/svc.txt; n=0; while read l; do n=$((n + 1)); done < /tmp/svc.txt; echo svc-entries-$n; cat /svc/mount/schema.json; ls -l /svc/mount; [ -d /svc/svcfs ] || echo svc-self-$((6 * 7)); echo svc-done\n'
@@ -2539,7 +2539,7 @@ print("ipcunimport: " + ("ok imported again" if "\na/whoami\n" in after else "FA
     tr -d '\r' < "$tmp/logipc-b" | grep -aoE '^(recording: /home/user/m\.trace|/home/user/m\.json: |== [ab0-9]).*' |
         sed 's/^/ipctrace: /' >> "$part"
     tr -d '\r' < "$tmp/logipc-b" |
-        grep -aoE '^(agentbench: |== measures|tasks: |between the machines: |balance: |[ab]: [0-9]+ task|task [0-9]+ on |recording: /home/user/[dcnofg]\.trace).*' |
+        grep -aoE '^(agentbench: |== measures|tasks: |between the machines: |balance: |[ab]: [0-9]+ task|task [0-9]+ on |recording: /home/user/[dcnofg]\.trace|trace: ).*' |
         sed 's/^/ipcagents: /' >> "$part"
     tr -d '\r' < "$tmp/logipc-a" | grep -aoE '^(board: .*|the board is empty)' | head -1 |
         sed 's/^/ipcproof: /' >> "$part"
@@ -3329,7 +3329,7 @@ s7_misc() {
     tools/type-keys.py "$mon7" 'cat /home/user/my{tab}\n'; sleep 3
     # a rename that changes only the case keeps the file (mynos-qaw)
     shcmd 'echo case-kept > /home/user/case.txt; mv /home/user/case.txt /home/user/CASE.txt; cat /home/user/CASE.txt' 10
-    tools/type-keys.py "$mon7" 'kill '$fsp'\n'; sleep 4
+    tools/type-keys.py "$mon7" 'kill '$fs'\n'; sleep 4
     shcmd 'X=back; echo fatfs-$X > /home/user/back.txt; cat /home/user/back.txt' 20
     tools/type-keys.py "$mon7" '/home/user/greeter.byte &\n'; sleep 3
     tools/type-keys.py "$mon7" '/home/user/greeter.byte reborn 9 &\n'; sleep 3
@@ -4113,15 +4113,15 @@ PY
     expect "0                -  list"                             # a stat does not run a request (find / stuck once)
     expect "svc-self-42"                               # svcfs not among its folders (it asked itself)
     expect '"mount/1"'                                 # its description, JSON
-    expect "resolve /net/self/disk/etc/ipc/hello.txt: self/fatfs"   # in a recording (mynos-ewyy.8; a mark is cut at the kernel's event size)
+    expect "resolve /net/self/disk/etc/ipc/hello.txt: self/$fs"   # in a recording (mynos-ewyy.8; a mark is cut at the kernel's event size)
     expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }
-    if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"
-    else bad "fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fi
+    if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by the disk's service (secretsd's)"
+    else bad "fsdirect: unconfined too, etc/secrets refused by the disk's service (secretsd's)"; fi
     expect "fsdirect: no disk"                         # confined (mynos-belk)
     expect "fsdirect: the disk's sectors: denied"      # and by the driver (mynos-bn4n)
     expect "fsdirect: the disk's sectors: 512 bytes"   # and not
     # what a fence has, and what it has not (mynos-belk)
-    for i in mount pager net tmpfs fatfs console approvals; do expect "fence: try: $i: name yes, port yes"; done
+    for i in mount pager net tmpfs $fs console approvals; do expect "fence: try: $i: name yes, port yes"; done
     for i in power supervisor clipboard display keys; do expect "fence: try: $i: name no, port no"; done
     expect "fence: try: a signal outside: no"
     expect "fence: try: a signal to itself: yes"
@@ -4134,12 +4134,15 @@ PY
     expect "wider-1"
     expect "registry: clipboard: not for namespace "        # said in the log
     expect "upper-1"                                   # /etc/SECRETS: the same folder (mynos-5nvd)
-    expect "fsdirect: ETC/Secrets/x: denied"
-    expect "fsdirect: etc/SECRETS/x: denied"           # confined
-    expect "fsdirect: Home/User/PROJ/in.txt: ok"       # confined: its project, in capitals
+    # (names in capitals: the same files on FAT; on ext2 others, not there,
+    # and the project's folder is not theirs)
+    capitals=denied other=ok; [ -z "${EXT2DISK:-}" ] || { capitals=not_found other=denied; }
+    expect "fsdirect: ETC/Secrets/x: $capitals"
+    expect "fsdirect: etc/SECRETS/x: $capitals"        # confined
+    expect "fsdirect: Home/User/PROJ/in.txt: $other"   # confined: its project, in capitals
     expect "fsdirect: etc -> etc2: denied"             # the folder above keeps its name
     expect "fsdirect: etc2/secrets/x: not_found"
-    expect "fsdirect: /ETC/ -> etc3: denied"
+    expect "fsdirect: /ETC/ -> etc3: $capitals"
     # WireGuard (sec_wg): netd's wg0 and tools/wg-peer.py
     of c
     expect "wg: wg pubkey: Python's public key"         # X25519 in nettools

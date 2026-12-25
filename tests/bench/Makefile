@@ -4,13 +4,17 @@ CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-all: bench ramdisk.dsk
+all: bench disk ramdisk.dsk
 
 bench: bench.o ../../mynos-lib/lib/libmynos.a
 	$(CC) bench.o -o bench $(LDFLAGS)
 
+# the disk's file service, FAT and ext2: tools/bench-disk.py
+disk: disk.o ../../mynos-lib/lib/libmynos.a
+	$(CC) disk.o -o disk $(LDFLAGS)
+
 clean:
-	rm -f *~ *.o *.cm[io] *.byte bench maps pipes ramdisk.dsk maps.dsk pipes.dsk lib.so ocamlrun vblkd
+	rm -f *~ *.o *.cm[io] *.byte bench disk maps pipes ramdisk.dsk maps.dsk pipes.dsk lib.so ocamlrun vblkd
 
 # a RAM disk with bench itself, for its spawn's measure (run as a module
 # beside it: tools/run-qemu.sh services/registry/registry
