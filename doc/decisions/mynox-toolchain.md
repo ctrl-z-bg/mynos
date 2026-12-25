@@ -80,6 +80,17 @@ first (cross), x86-64 first, then the i386 and AArch64 if there is time.
      (mynos-7wqy.14). That TLS never checks the server's certificate, and
      says so, so curl is the client for https.
 
+8. **Configure scripts** (2026-12-25). An autoconf `./configure` wants
+   `ld`, `ar` and `ranlib`, and a build type from config.guess. MyNOX has
+   `ld`, `ar` (which always writes the index) and `ranlib` (which does
+   nothing) as scripts over TinyCC. `/usr/share/config.site`, named by
+   CONFIG_SITE in init.rc, sets the build to `uname -m`-pc-linux-musl.
+   That is needed because config.guess does not know `uname -s` =
+   MyNOS. **A later choice for Cesare:** a patch to config.guess sent
+   upstream, or uname saying Linux. Until then config.site answers for
+   configure scripts run in MyNOX. GNU hello 2.12.1 configures (about a
+   minute and a half) and builds.
+
 ## What is built where
 
 On the PC, in the dev containers: tcc (twice: once for the container,
