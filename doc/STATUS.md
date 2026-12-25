@@ -5473,4 +5473,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   projects for CLAP, VST3 and LV2 (mynos-dchy.10), latency compensation
   (mynos-dchy.11), sources resampled to the project's rate (mynos-dchy.12),
   crossfades where clips overlap (mynos-dchy.13), a grid of bars and beats and
-  markers and regions dragged with snapping (mynos-dchy.14). Not published.
+  markers and regions dragged with snapping (mynos-dchy.14), an Options menu.
+  Published as euterpe 0.1d (mynos-packages 440e18b).
