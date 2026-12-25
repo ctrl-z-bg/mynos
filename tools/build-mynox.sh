@@ -19,10 +19,22 @@ ports/busybox/build.sh $arch > /dev/null
 # (BusyBox into the tree, where its container sees it)
 mkdir -p $tree/build/busybox-$arch
 cp build/busybox-$arch/busybox build/busybox-$arch/busybox.links $tree/build/busybox-$arch/
-# (MyNOX 1's tools, those built: ports/tcc, ports/make, ports/curl, ports/git, each its
+# (MyNOX 1's tools, those built: ports/tcc, ports/make, ports/curl, ports/git,
+# and MyNOX 2's X session, ports/mynox-x, each its
 # build/NAME-ARCH/root; together into the tree, where its RAM disk takes them)
-rm -rf $tree/build/mynox-tools; mkdir -p $tree/build/mynox-tools
+# (each linked with libmynos, static: built again when the tree's libmynos
+# is newer than it, so that a tool never runs a library older than the
+# system's: git's https crashed in musl's time zones on super6k, linked
+# with the round before's; ports/curl before ports/git, which links it)
 for t in tcc make curl git; do
+    if [ -d build/$t-$arch/root ] && [ $tree/mynos-lib/lib/libmynos.a -nt build/$t-$arch/root ]; then
+        ports/$t/build.sh $arch > build/$t-$arch.rebuild.log 2>&1 ||
+            { echo "build-mynox.sh: ports/$t/build.sh failed (build/$t-$arch.rebuild.log)" >&2; exit 1; }
+        touch build/$t-$arch/root
+    fi
+done
+rm -rf $tree/build/mynox-tools; mkdir -p $tree/build/mynox-tools
+for t in tcc make curl git mynox-x; do
     [ -d build/$t-$arch/root ] && cp -a build/$t-$arch/root/. $tree/build/mynox-tools/
 done
 # (the C library tcc links with: the tree's libmynos and its headers, as

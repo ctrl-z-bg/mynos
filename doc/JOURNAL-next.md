@@ -4569,3 +4569,29 @@ helper (one file under four hard links) and curl.
 
 **Lesson.** The test server can be built to fit the container: git's
 oldest protocol needs only files and a hash.
+
+## 2026-12-25 — Five FAILs of the first round, and a tool linked with an old library
+
+**Symptom.** The round of 171b7358 on super6k had five FAILs:
+- htop's tree ("`- ") on x86-64 and AArch64;
+- three of MyNOX's new lines: `/proc`, `git clone https` (status 139), and
+  the clone and push over ssh.
+
+**Causes.**
+- **htop.** procfs is one more child of init. On the 64-bit machines
+  init's children no longer fit on the screen, so its last child, which
+  carries the "`- ", was below it. The test now presses End.
+- **MyNOX's `/proc` line.** It was written while the next command's echo
+  was already on its line. The test now waits for it.
+- **https.** git-remote-https crashed in musl's `__secs_to_zone` at a
+  page's edge. curl and git had been built on super6k before the round
+  rebuilt the tree, so they were linked with the previous round's
+  libmynos. Rebuilt against the tree's own, lane c passes: clone over
+  https, both refusals, clone and push over ssh. The ssh line had failed
+  only because the https clone it starts from was not there.
+
+**Fix.** `tools/build-mynox.sh` builds a port again (tcc, make, curl,
+git) when the tree's libmynos is newer than it.
+
+**Lesson.** A static program carries the library it was linked with.
+Build the tools after the library, not before.
