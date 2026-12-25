@@ -5433,3 +5433,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   1.17); small calls through ipcd take 2 ms, not 300-600; an ext2 disk is
   shared. Left: Ariadne and Orpheus rebuilt for it, Web Audio, the microphone;
   TCP_NODELAY for C programs (mynos-0gia).
+- **2026-12-25** — Ariadne and Orpheus tried over `ssh -X` with today's
+  libraries (mynos-4pmn; rebuilt only, no source changed): videos with their
+  sound, pause, seek, two sounds at once, on PulseAudio and PipeWire; the
+  picture about 90 ms after its sound. Found there: a session's second sound,
+  begun while another plays, was silent (every stream had PulseAudio's sync id
+  0; mynos-loie; in nettools 1.17 and 1.18), fixed for nettools 1.19. None of
+  the three published yet.
