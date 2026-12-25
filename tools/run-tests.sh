@@ -23,7 +23,11 @@
 # directory where the graphical session's screens are kept; LANES the
 # lanes to run (default "a b c d e f g h i k", and j on AArch64): the checks
 # of the others that find nothing say "skip", and do not count;
-# KEEP keeps the temporary files (logs, screens) and says where
+# KEEP keeps the temporary files (logs, screens) and says where;
+# EXT2DISK=1 the system's disk an ext2 one wherever it is a FAT one (the
+# sticks, and lane a's FAT checks, as they are;
+# doc/decisions/ext2-system-disk.md): in the test container, which has
+# e2fsprogs
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -94,6 +98,21 @@ tmp=$(mktemp -d)
 ariadne_version=$(sed -n "s/^VERSION=['\"]*\([^'\"]*\).*/\1/p" packages/ariadne/spec 2>/dev/null)
 if [ -n "${KEEP:-}" ]; then echo "run-tests.sh: files kept in $tmp" >&2
 else trap 'rm -rf "$tmp"' EXIT; fi
+
+# the system's disk in the checks: the images, the service that has it, its
+# process; with an ext2 one, mtools' names do the same on it
+# (tools/ext2-disk.py), here and in the scripts called
+disk16=tests/fat/fat16.img disk32=tests/fat/fat32.img diskemu=tests/emu/emu.img fs=fatfs fsp=fatfs
+if [ -n "${EXT2DISK:-}" ]; then
+    [ -n "${MYNOS_TEST_CONTAINER:-}" ] || { echo "run-tests.sh: EXT2DISK=1 only in the test container (tools/run-tests-all.sh)" >&2; exit 2; }
+    for i in 16 32 emu; do
+        eval "from=\$disk$i"
+        [ ! -f "$from" ] || { tools/ext2-disk.py make "$tmp/ext2-$i.img" $(($(stat -c %s "$from") / 1048576)) "$from"; eval "disk$i=$tmp/ext2-$i.img"; }
+    done
+    fs=ext2 fsp=ext2fs
+    tools/ext2-disk.py shims "$tmp/shims"; PATH=$tmp/shims:$PATH
+fi
+export disk16 disk32 diskemu fsp
 log=$tmp/log1 log2=$tmp/log2 log3=$tmp/log3 log4=$tmp/log4 log5=$tmp/log5
 log6=$tmp/log6 log7=$tmp/log7 log8=$tmp/log8 log9=$tmp/log9 logf=$tmp/logf
 logs=$tmp/logs logn=$tmp/logn
@@ -593,7 +612,7 @@ sec_virtio() {
 # button, through QMP, opens the clock)
 virtio_disk= virtio_net= virtio_gui=
 if [ -f system/ramdisk.dsk ] && [ -f system/vblkd ] && [ -f tests/fat/fat16.img ]; then
-    cp tests/fat/fat16.img tests/fat/run-virtio.img
+    cp $disk16 tests/fat/run-virtio.img
     : > "$tmp/logv"
     MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -683,7 +702,7 @@ p_disk= p_fb= p_gui= p_text= p_off= usbdev=
 [ "$1" = raspi3ap ] && usbdev="-device usb-kbd -device usb-mouse"
 if [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] &&
    [ -f system/sdhcid ] && [ -f tests/fat/fat16.img ]; then
-    python3 - tests/fat/fat16.img tests/fat/run-raspi.img <<'PY'
+    python3 - $disk16 tests/fat/run-raspi.img <<'PY'
 import struct, sys
 data = open(sys.argv[1], 'rb').read()
 mbr = bytearray(512)
@@ -773,7 +792,7 @@ sec_raspi4() {
 raspi4_disk= raspi4_off=
 if [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] &&
    [ -f system/sdhcid ] && [ -f tests/fat/fat16.img ]; then
-    cp tests/fat/fat16.img tests/fat/run-raspi4.img
+    cp $disk16 tests/fat/run-raspi4.img
     : > "$tmp/logpi4"
     MACHINE=raspi4b tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -821,7 +840,7 @@ sec_ohci() {
 # of its own (bulk transfers): mounted at /mnt/usb0, a file read
 if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
     : > "$tmp/logohci"
-    cp tests/fat/fat16.img "$tmp/ohcidisk.img"
+    cp $disk16 "$tmp/ohcidisk.img"
     cp tests/fat/fat16.img "$tmp/ohcistick.img"
     DISK=$tmp/ohcidisk.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -862,7 +881,7 @@ sec_usbdev() {
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     : > "$tmp/logudev"; uhc= uds= udn=
     case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci usb-ehci" ;; esac
-    cp tests/fat/fat16.img tests/fat/run-usbdev.img
+    cp $disk16 tests/fat/run-usbdev.img
     tools/in-container.sh dev mcopy -i tests/fat/run-usbdev.img tests/usb/usbdev ::/home/user/usbdev
     n=0
     for c in $uhcs; do
@@ -914,7 +933,7 @@ if [ "${ARCH:-i386}" = aarch64 ] && [ -f system/usbd ]; then
     # (a disk of its own, the system's fatfs's: the stick put in later is
     # another drive, mounted at /mnt/usb0; without one, the stick would be
     # the disk, as a Pi started from USB has it)
-    cp tests/fat/fat16.img "$tmp/usbdisk.img"
+    cp $disk16 "$tmp/usbdisk.img"
     # (and a USB speaker, QEMU's usb-audio, heard through a WAV file: the
     # machine has no sound card of its own; mynos-7xhb)
     rm -f "$tmp/usbsnd.wav"
@@ -1024,7 +1043,7 @@ sec_emu() {
 # then camlboy (emutest_gb.byte) and the MSX (emutest_msx.byte) the same
 # way, and the MSX2 (emutest_msx.byte msx2: a test ROM against openMSX)
 if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
-    cp tests/emu/emu.img "$tmp/emu.img"
+    cp $diskemu "$tmp/emu.img"
     # firmware MyNOS does not ship, the owner's for its tests (never in the
     # repository or a package): in tmp/firmware, if there. ESXDOS (its
     # zip unpacked in tmp/firmware/esxdos): the DivIDE's ESXIDE.BIN, and a
@@ -1258,7 +1277,7 @@ sec_saver() {
 saver_ok= bgsession_ok=
 if [ -f gui/screensaver.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logsv"
-    cp tests/fat/fat16.img tests/fat/run-saver.img
+    cp $disk16 tests/fat/run-saver.img
     DISK=tests/fat/run-saver.img MEM=512 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -1350,7 +1369,7 @@ sec_files_window() {
 filewin_ok=
 if [ -f tests/clipboard/clipfiles.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logfw"
-    cp tests/fat/fat16.img tests/fat/run-files.img
+    cp $disk16 tests/fat/run-files.img
     tools/in-container.sh dev sh -c "mcopy -i tests/fat/run-files.img tests/clipboard/clipfiles.byte ::/home/user/"
     DISK=tests/fat/run-files.img MEM=512 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -1490,7 +1509,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ]; then
     gdisk=
     if [ -f tests/fat/fat16.img ]; then
         gdisk=tests/fat/run-gui.img
-        cp tests/fat/fat16.img "$gdisk"
+        cp $disk16 "$gdisk"
         # its own port (the seventh boot, at the same time, has 47090)
         sed 's/:47090/:47091/' tests/net/llm-test.env > tests/fat/run-gui.env
         # the packages' repository: the host's copy (tools/pkg-build.sh)
@@ -1878,7 +1897,7 @@ sec_viewer() {
 if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logv"
     vdisk=tests/fat/run-viewer.img
-    cp tests/fat/fat16.img "$vdisk"
+    cp $disk16 "$vdisk"
     tools/in-container.sh dev sh -c "mcopy -i $vdisk tests/viewer/viewer.byte ::/home/user/vncd.byte"
     # (the viewer holds 52 MB itself: at 256 a system 2 MB larger than the
     # day before was too much for it, on the i386, mynos-pfix)
@@ -1927,12 +1946,12 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     idisk=$w.img
     rm -rf "$w"; mkdir -p "$w/ipc" "$w/pkg"
     tar -xf "$nt" -C "$w/pkg" ./nettools.byte
-    printf 'fatfs read-only\n' > "$w/ipc/exports"
+    echo "$fs read-only" > "$w/ipc/exports"
     printf 'self 127.0.0.1\n' > "$w/ipc/peers"
     printf 'hello, ipc!\n' > "$w/ipc/hello.txt"
     python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
         "$w/ipc/big.bin"
-    cp tests/fat/fat16.img "$idisk"
+    cp $disk16 "$idisk"
     tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fsmap.byte tests/mounts/fencetry tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
     NET=1 DISK=$idisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -2031,19 +2050,19 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     ck 'ns -p task PROJECT=/home/user/proj approve 4 y; echo self-$?'
     tools/type-keys.py "$tmp/mon-ipc" 'approve 4 n\n'; ipcsays 30 '(^|[$] )own-1$'
     ck 'ns -p task PROJECT=/home/user/proj cat /home/user/proj/in.txt; echo prj-$?'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/secrets/x'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/../../../etc/secrets/x'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/in.txt'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/new.txt w'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/new.conf w'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/ipctest.byte'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' etc/secrets/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' home/user/proj/../../../etc/secrets/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' home/user/proj/in.txt'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' home/user/proj/new.txt w'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' etc/new.conf w'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' home/user/ipctest.byte'
     # the same files asked of pagerd, which opens them itself (mynos-ih0t);
     # pagerd has one of them mapped already, and its pages, for another
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/proj/fsmap.byte -hold 60 /home/user/ipctest.byte &\n'
     ipcsays 30 '(^|[$] )fsmap: held$'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsmap.byte /home/user/proj/in.txt /home/user/ipctest.byte /home/user/proj/../ipctest.byte'
     ck '/home/user/proj/fsmap.byte /home/user/nettools.byte'
-    ck '/home/user/proj/fsdirect.byte fatfs etc/secrets/x; echo confined-done'
+    ck '/home/user/proj/fsdirect.byte '$fs' etc/secrets/x; echo confined-done'
     # FAT does not tell capitals: another way to write the same names is no
     # way round (mynos-5nvd); nor is the folder above under another name
     # nor is what is under the files: the disk's sectors (mynos-bn4n)
@@ -2064,21 +2083,21 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     ck 'ns -p task-offline PROJECT=/home/user/proj ns -p task PROJECT=/home/user/proj /home/user/proj/fencetry nested /home/user/proj/services'
     ck 'log | grep "clipboard: not for namespace" | head -n 1'
     ck 'cat /etc/SECRETS/x; echo upper-$?'
-    ck '/home/user/proj/fsdirect.byte fatfs ETC/Secrets/x'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/SECRETS/x'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs Home/User/PROJ/in.txt'
-    ck '/home/user/proj/fsdirect.byte fatfs etc mv etc2'
-    ck '/home/user/proj/fsdirect.byte fatfs etc2/secrets/x'
-    ck '/home/user/proj/fsdirect.byte fatfs etc2 mv etc'
-    ck '/home/user/proj/fsdirect.byte fatfs /ETC/ mv etc3'
-    ck '/home/user/proj/fsdirect.byte fatfs etc3 mv etc'
+    ck '/home/user/proj/fsdirect.byte '$fs' ETC/Secrets/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' etc/SECRETS/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' Home/User/PROJ/in.txt'
+    ck '/home/user/proj/fsdirect.byte '$fs' etc mv etc2'
+    ck '/home/user/proj/fsdirect.byte '$fs' etc2/secrets/x'
+    ck '/home/user/proj/fsdirect.byte '$fs' etc2 mv etc'
+    ck '/home/user/proj/fsdirect.byte '$fs' /ETC/ mv etc3'
+    ck '/home/user/proj/fsdirect.byte '$fs' etc3 mv etc'
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipcd &\n'; sleep $((3 * slow))
     # (ipcd may not be ready yet on a loaded machine, or its line lost:
     # ipc says so, and both are typed again; a second ipcd ends at once)
     n=0
     while [ $n -lt 4 ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'self/tmpfs'; do
         [ $n -gt 0 ] && { tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipcd &\n'; sleep $((3 * slow)); }
-        tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipc import self fatfs tmpfs\n'
+        tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipc import self '$fs' tmpfs\n'
         i=0
         while [ $i -lt $((15 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'self/tmpfs'; do
             sleep 1; i=$((i + 1))
@@ -2148,7 +2167,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/fat/fat16.img ]; then
     echo "$1" > "$w/wg.key"
     python3 tools/wg-peer.py run 47120 "$3" "$2" --cookie > "$tmp/logwgpeer" 2>&1 &
     peer=$!
-    cp tests/fat/fat16.img "$w.img"
+    cp $disk16 "$w.img"
     tools/in-container.sh dev sh -c "mcopy -i $w.img $w/nettools.byte ::/home/user/nettools.byte && mcopy -i $w.img $w/wg0.conf ::/etc/wg-test.conf && mcopy -i $w.img $w/bad.conf ::/home/user/bad.conf && mcopy -i $w.img $w/wg.key ::/etc/secrets/wg.key"
     NET=1 DISK=$w.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -2290,7 +2309,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # for a machine c, which b is not
     # mynos-hhmr.13: A's recorder (traced) for b
     # mynos-hhmr.14: A's agent for b, B's board for a
-    printf 'fatfs read-only\ndisplay windows\nwhoami full b\napprovals full b\nclipboard full c\ntrace full b\nagent full b\n' \
+    printf "$fs"' read-only\ndisplay windows\nwhoami full b\napprovals full b\nclipboard full c\ntrace full b\nagent full b\n' \
         > "$w/a/exports"
     printf 'board full a\n' > "$w/b/exports"
     # the agents' model: a fake one on each machine (tests/ipc/fakellm.ml;
@@ -2317,7 +2336,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'b\n' > "$w/b/name"
     printf '10.0.9.1/24\n' > "$w/a.address"; printf '10.0.9.2/24\n' > "$w/b.address"
     for m in a b; do
-        cp tests/fat/fat16.img "$w/$m.img"
+        cp $disk16 "$w/$m.img"
         tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/etc/ipc && mcopy -i $w/$m.img $w/$m/* ::/etc/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/wintest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/vncd.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/home/user/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/home/user/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/home/user/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/etc/address && mcopy -i $w/$m.img tests/ipc/fakellm.byte ::/home/user/fakellm.byte && mcopy -i $w/$m.img $w/llm.env ::/etc/secrets/ && mcopy -i $w/$m.img $w/agent.env ::/etc/ && mcopy -i $w/$m.img $w/plain.env $w/plan.txt ::/home/user/ && mcopy -i $w/$m.img $w/$m-board.env ::/etc/board.env"
     done
     seg=230.0.0.1:47631
@@ -2364,7 +2383,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         tk "$1" 'yes\n'; upto "$1" 20 "^$2 trusted"
     }
     trust_on b a
-    tk b '/home/user/nettools.byte ipc import a fatfs tmpfs\n'; upto b 30 '^a/tmpfs$'
+    tk b '/home/user/nettools.byte ipc import a '$fs' tmpfs\n'; upto b 30 '^a/tmpfs$'
     tk b '/home/user/ipctest.byte a untrusted\n'; upto b 120 'ipctest: (ok|FAIL) refused'
     trust_on a b
     ca=$(tr -d '\r' < "$tmp/logipc-a" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
@@ -2547,7 +2566,7 @@ sec_vnc() {
 if [ -f system/ramdisk.dsk ] && [ -f vncd/vncd.byte ] && [ -f tests/keys/keys.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logvnc"
     ndisk=tests/fat/run-vnc.img
-    cp tests/fat/fat16.img "$ndisk"
+    cp $disk16 "$ndisk"
     tools/in-container.sh dev sh -c "mcopy -i $ndisk tests/keys/keys.byte ::/home/user/keys.byte && mcopy -i $ndisk tests/vnc/cliptest.byte ::/home/user/cliptest.byte && mcopy -i $ndisk tests/viewer/press.byte ::/home/user/press.byte && mmd -i $ndisk ::/home/user/as && mcopy -i $ndisk tests/viewer/press.byte ::/home/user/as/vncd.byte"
     NET=1 HTTP=47595 DISK=$ndisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -2593,7 +2612,7 @@ pkgwin_ok= pkgsearch_ok= ws_keys_ok=
 if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logg2"
     gdisk=tests/fat/run-gui2.img
-    cp tests/fat/fat16.img "$gdisk"
+    cp $disk16 "$gdisk"
     # the packages' repository: the host's copy (tools/pkg-build.sh)
     printf 'http://10.0.2.2:47106/\n' > tests/fat/run-gui2.url
     tools/in-container.sh dev sh -c "mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && mcopy -i $gdisk tests/vlayer/vlayer ::/home/user/vlayer && { mmd -i $gdisk ::/local/pkg 2>/dev/null || true; } && mcopy -i $gdisk tests/fat/run-gui2.url ::/local/pkg/url"
@@ -2789,7 +2808,7 @@ if [ -f system/ramdisk.dsk ]; then
     # a disk, for /home/user and the shell's history: a copy of the FAT32 test
     # image (64 MB: the packages installed there, Ariadne's 5 MB among them,
     # did not fit the FAT16 one's 16)
-    [ -f tests/fat/fat32.img ] && cp tests/fat/fat32.img $img
+    [ -f tests/fat/fat32.img ] && cp $disk32 $img
     # the agent's model: the fake provider (tests/net/llm-test.env); a file
     # of characters the screen's font lacks (doc/decisions/console.md)
     if [ -f $img ]; then
@@ -2843,7 +2862,7 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
     done
     # and the disk: a fast machine's prompt can come before it is mounted,
     # and the agent's settings are there (mynos-kd0d)
-    while [ -f $img ] && [ $i -lt 60 ] && ! grep -aq 'service fs/1 as fatfs' "$log7"; do
+    while [ -f $img ] && [ $i -lt 60 ] && ! grep -aq "service fs/1 as $fs" "$log7"; do
         sleep 1; i=$((i + 1))
     done
     # the toplevel's prompts: each phrase waits for the next one (a new
@@ -2904,8 +2923,8 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
           "$(printf 'from sh\nv4\n')" ] && sh_saved=yes
         tools/in-container.sh dev mtype -i $img ::/home/user/calls.txt \
             2>/dev/null > "$tmp/7$p7-calls.txt" || true
-        grep -q 'sh(.*-> fatfs(.*fs/1 Open ("home/user/Makefile", 256)' "$tmp/7$p7-calls.txt" &&
-            grep -q "^ .*  fatfs(.*-> $disk_drv(.*block/1 Read" "$tmp/7$p7-calls.txt" && trace_calls=yes
+        grep -q "sh(.*-> $fsp(.*fs/1 Open (\"home/user/Makefile\", 256)" "$tmp/7$p7-calls.txt" &&
+            grep -q "^ .*  $fsp(.*-> $disk_drv(.*block/1 Read" "$tmp/7$p7-calls.txt" && trace_calls=yes
         for r in r1 r2; do
             tools/in-container.sh dev mtype -i $img ::/home/user/$r.txt \
                 2>/dev/null > "$tmp/7$p7-$r.txt" || true
@@ -2914,8 +2933,8 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
 import os, re, sys
 def counts(path):
     s = open(path, encoding="latin-1").read()
-    reads = len(re.findall(r"-> fatfs\(\d+\)\s+fs/1 Read", s))
-    disk = len(re.findall(r"fatfs\(\d+\) -> " + os.environ["disk_drv"] + r"\(\d+\)\s+block/1 Read", s))
+    reads = len(re.findall(r"-> " + os.environ["fsp"] + r"\(\d+\)\s+fs/1 Read", s))
+    disk = len(re.findall(os.environ["fsp"] + r"\(\d+\) -> " + os.environ["disk_drv"] + r"\(\d+\)\s+block/1 Read", s))
     return reads, disk
 (r1, d1), (r2, d2) = counts(sys.argv[1]), counts(sys.argv[2])
 open(sys.argv[1].replace("r1.txt", "r-counts"), "w").write("%d %d %d %d" % (r1, d1, r2, d2))
@@ -3310,7 +3329,7 @@ s7_misc() {
     tools/type-keys.py "$mon7" 'cat /home/user/my{tab}\n'; sleep 3
     # a rename that changes only the case keeps the file (mynos-qaw)
     shcmd 'echo case-kept > /home/user/case.txt; mv /home/user/case.txt /home/user/CASE.txt; cat /home/user/CASE.txt' 10
-    tools/type-keys.py "$mon7" 'kill fatfs\n'; sleep 4
+    tools/type-keys.py "$mon7" 'kill '$fsp'\n'; sleep 4
     shcmd 'X=back; echo fatfs-$X > /home/user/back.txt; cat /home/user/back.txt' 20
     tools/type-keys.py "$mon7" '/home/user/greeter.byte &\n'; sleep 3
     tools/type-keys.py "$mon7" '/home/user/greeter.byte reborn 9 &\n'; sleep 3

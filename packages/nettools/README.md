@@ -201,6 +201,8 @@ user `ipc`, only to reach ipcd (no shell, no files). `/etc/ipc/group`
 (`NAME SECRET`) keeps to one group's machines (an HMAC on each
 announcement).
 
+(A machine whose disk is ext2 has `ext2` where the others have `fatfs`, in
+`exports` and `import`; since 1.15. Its place is `/net/NAME/disk` all the same.)
 Then `ipc list NAME`, `ipc import NAME fatfs`: the name `NAME/fatfs` is
 now in this machine's registry, and a program connecting to it is served
 by the other's fatfs. `/etc/ipc/imports` (lines `MACHINE SERVICE`)
