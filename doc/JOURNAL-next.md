@@ -15,6 +15,21 @@ work).
 
 ---
 
+
+## 2026-12-25 — An ext2 disk image without mounting it, and mtools' commands on it (mynos-8byl.4)
+
+- **Wanted:** the suite on an ext2 disk. It makes and reads its disks with
+  mtools, in some sixty places, and mtools knows FAT only.
+- **Done:** `tools/ext2-disk.py`. `make IMG MB [FROM]` makes a volume labelled
+  MYNOS with the folders of a MyNOS disk, from a folder (modes and links kept)
+  or from a FAT image's files. Called by the name `mcopy`, `mmd`, `mtype`,
+  `mdir`, `mdel`, `mdeltree` or `fsck.fat` it does the same on an ext2 image,
+  and gives any other image to the program itself: with its links first in
+  PATH a script written for FAT works on both. It uses `mke2fs -d` and
+  `debugfs`: nothing mounted, no root.
+- **Beware:** `debugfs` always ends with 0. What it says on stderr is the only
+  sign of a failure: the tool ends with 1 when there is anything there.
+
 ## 2026-11-24 — dmaAlloc zeroed its own page table
 
 **Symptom.** In the suite's virtio boot (256 MB, a disk, a network card,
