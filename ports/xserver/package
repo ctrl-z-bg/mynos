@@ -7,6 +7,8 @@ REVISION=1
 DESCRIPTION='X.Org server 26.1.0 on MyNOS: X11 programs, each window a MyNOS window; ssh -X (nettools) shows those of another machine with it'
 CATEGORY=internet
 LICENSE=MIT
+# displayd's popups, frames and raise (b0d6e6ce; whole again since 92fcf6c4)
+MIN_MYNOS=2.0.1+1663
 ARCHS='i386 x86_64 aarch64'
 FILES='build/xserver-$ARCH/stage/COPYING:COPYING build/xserver-$ARCH/stage/bin/Xmynos:bin/Xmynos build/xserver-$ARCH/stage/bin/xeyes:bin/xeyes build/xserver-$ARCH/stage/xkb/us.xkm:xkb/us.xkm build/xserver-$ARCH/stage/xkb/it.xkm:xkb/it.xkm build/xserver-$ARCH/stage/xkb/de.xkm:xkb/de.xkm build/xserver-$ARCH/stage/xkb/fr.xkm:xkb/fr.xkm build/xserver-$ARCH/stage/xkb/es.xkm:xkb/es.xkm build/xserver-$ARCH/stage/xkb/pt.xkm:xkb/pt.xkm build/xserver-$ARCH/stage/xkb/gb.xkm:xkb/gb.xkm build/xserver-$ARCH/stage/xkb/ch.xkm:xkb/ch.xkm build/xserver-$ARCH/stage/xkb/be.xkm:xkb/be.xkm build/xserver-$ARCH/stage/xkb/dk.xkm:xkb/dk.xkm build/xserver-$ARCH/stage/xkb/se.xkm:xkb/se.xkm build/xserver-$ARCH/stage/xkb/no.xkm:xkb/no.xkm build/xserver-$ARCH/stage/xkb/fi.xkm:xkb/fi.xkm'
 BINARIES='Xmynos:bin/Xmynos xeyes:bin/xeyes'
