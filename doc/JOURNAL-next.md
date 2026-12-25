@@ -4277,3 +4277,20 @@ What was built, and why: `doc/decisions/media.md`, choice 15.
 
 **Lesson.** A protocol made for the same machine shows its cost only when an
 answer takes time: try each new one through ipcd, too.
+
+## 2026-12-25 — The viewer's check of a title bar failed: a letter on its pixel (mynos-uqow)
+
+**Symptom.** After a23b912f (antialiased titles) lane c failed on the three
+architectures: `viewer: FAIL frame: a title bar`. Seen in mynox's round, with
+next merged in it, by agent2's session.
+
+**Cause.** The check read one pixel, (310, 190), and wanted the bar's blue
+exactly. The window's title begins two pixels before: Terminus's "O" of
+"Owner" left that pixel empty, Liberation Mono's covers it. The display was
+right.
+
+**Fix.** The pixel is now (400, 190), between the title and the zoom's button.
+
+**Lesson.** A colour checked at a point is checked where nothing is written.
+A change to how all text looks touches every lane that reads the screen, c
+too.

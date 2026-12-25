@@ -5449,3 +5449,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   for every program through Gui and for displayd's titles and bar, in the same
   cells (mynos-uqow, step 1). Euterpe: snapping, ripple on/off, ripple across all
   tracks, several clips at once (mynos-dchy.9).
+- **2026-12-25** — `tests/viewer`: the title bar's check reads a pixel without
+  letters (it fell on the antialiased title, mynos-uqow).
