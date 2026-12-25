@@ -144,8 +144,14 @@ SDL_RenderCopy) is enlarged by the display, a layer, as SDL 1.2's small
 modes were: SDL 3's renderer gives such a frame to the driver
 (doc/decisions/sdl3.md, "A texture enlarged"). The owner caught this when
 it was not so, before the publish: "scaling is no longer HW? Why?". In a
-window ScummVM keeps its own 2x scaler (640 x 400), as on SDL 1.2; at 1x
-(mynos-ky7z) the display would enlarge its 320 x 200 in a window too.
+window ScummVM keeps its own 2x scaler (640 x 400), as on SDL 1.2.
+
+At 1x (mynos-ky7z, 2026-12-25) the display would enlarge its 320 x 200 in
+a window too, but ScummVM draws its launcher and menus at its picture's
+size: at 1x they take its small 320 x 200 look. The owner chose to keep
+ScummVM's 2x. Its 2x scaler only doubles pixels, the same picture as the
+display's nearest pixel, and full screen is enlarged by the display all
+the same. A user who wants a larger window has displayd's zoom button.
 
 `ports/scummvm/check.sh` on x86-64 under KVM: the three free games added,
 listed in the launcher, Lure of the Temptress, Beneath a Steel Sky and
