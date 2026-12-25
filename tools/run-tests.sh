@@ -744,9 +744,15 @@ PY
     i=0
     while [ $i -lt 30 ]; do sleep 3; rshot gui && { p_gui=yes; break; }; i=$((i + 1)); done
     sleep 3
-    rtype '\e[1;7F'                # Ctrl-Alt-End, a terminal's: the session ends
+    # Ctrl-Alt-End, a terminal's: the session ends. Typed again if it goes on
+    # after 20 s or so: on processors with much else to do the sequence's bytes
+    # reach displayd more than 0.3 s apart, an Escape and some text (one in
+    # eight, eight machines on four processors: mynos-6rmr)
     i=0
-    while [ $i -lt 20 ]; do sleep 3; rshot text && { p_text=yes; break; }; i=$((i + 1)); done
+    while [ $i -lt 20 ]; do
+        [ $((i % 5)) -eq 0 ] && { rtype '\e[1;7F'; [ $i -gt 0 ] && echo "note: Ctrl-Alt-End typed again" >> "$part"; }
+        sleep 3; rshot text && { p_text=yes; break; }; i=$((i + 1))
+    done
     # (typed again until QEMU ends: a line typed as the session ends may
     # still go to displayd's keys)
     i=0

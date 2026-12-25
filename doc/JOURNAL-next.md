@@ -4075,3 +4075,21 @@ the power cut while the shell writes, the disk checked at the start, and Linux
 finds nothing wrong.
 **Lesson.** execve, written for Unix's sake, was the simplest way for a service
 to turn out to be another.
+
+## 2026-12-25 — Ctrl-Alt-End that did not end the session, now and then (mynos-6rmr)
+
+**Symptom.** Twice in two days, AArch64, QEMU's Pi 3: the graphical session
+went on after Ctrl-Alt-End typed from the UART, and the `shutdown` typed after
+it went to the session; two checks failed together.
+
+**Diagnosis.** Eight such machines on four processors: one in eight fails, its
+screen a session that is well. With the processors free, none.
+
+**Cause.** The key is a sequence, ESC `[1;7F`, a byte at a time through an
+emulated UART. displayd holds a lone ESC for 0.3 s, then it is the key Escape.
+On a machine with much else to do the rest came later. ESC sent 0.7 s before
+the rest, on purpose, does the same. A real line's bytes are 0.1 ms apart:
+displayd is left as it is.
+
+**Fix.** The test types it again while the session lasts, as it did already
+for `shutdown`. In 14 loaded machines it was needed twice.
