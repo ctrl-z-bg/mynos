@@ -167,22 +167,40 @@ let process c a at n changes =
   if String.length r < 1 + 8 * n then raise (Failed "a short reply");
   for i = 0 to 2 * n - 1 do a.(2 * at + i) <- get_f32 r (1 + 4 * i) done
 
+(* ---- plugins' own states (mynos-dchy.10): the host's bytes (S's reply),
+   by insert, given back (L) to each instance opened, taken from a window's
+   when it closes and when the project is saved ---- *)
+let states : (int, string) Hashtbl.t = Hashtbl.create 8
+let states_lock = Mutex.create ()
+let state_of eid = Mutex.protect states_lock (fun () -> Hashtbl.find_opt states eid)
+let set_state eid s = Mutex.protect states_lock (fun () -> Hashtbl.replace states eid s)
+let reset_states l = Mutex.protect states_lock (fun () -> Hashtbl.reset states; List.iter (fun (e, s) -> Hashtbl.replace states e s) l)
+let save_state c = match call ~timeout:5. c "S" with
+  | r -> Some (String.sub r 1 (String.length r - 1))
+  | exception Failed why -> failed ("its state not saved: " ^ why); None
+  | exception e -> failed ("its state not saved: " ^ Printexc.to_string e); None
+let load_state c eid = match state_of eid with
+  | Some s -> (try ignore (call ~timeout:5. c ("L" ^ s)) with _ -> ())
+  | None -> ()
+
 (* ---- in the mix: a handle for Fx (Fx.plugin_open) ---- *)
 (* (at the first #: an LV2 plugin's URI may have its own) *)
 let split key = match String.index_opt key '#' with
   | Some j -> (String.sub key 0 j, String.sub key (j + 1) (String.length key - j - 1))
   | None -> (key, "")
 
-let open_handle rate key =
+let open_handle rate eid key =
   let file, id = split key in
   let label = Fx.name (Fx.Plugin key) in
   match
     let c = start file in
-    (try create c id; let inf = info c in activate c rate; (c, inf) with e -> quit c; raise e)
+    (try create c id; load_state c eid; let inf = info c in activate c rate; (c, inf) with e -> quit c; raise e)
   with
   | exception Failed why -> failed (label ^ ": " ^ why); None
   | exception e -> failed (label ^ ": " ^ Printexc.to_string e); None
   | c, inf ->
+    (* (its latency asked again, active: CLAP's is known only then) *)
+    let latency = try (info c).latency with _ -> inf.latency in
     let sent = Array.map (fun p -> p.value) inf.params in
     let step = Array.map stepped inf.params in
     let dead = ref false in
@@ -204,7 +222,7 @@ let open_handle rate key =
           with e ->
             dead := true;
             failed (label ^ ": " ^ (match e with Failed w -> w | e -> Printexc.to_string e) ^ "; its sound passes as it is"));
-        close = (fun () -> quit c) }
+        close = (fun () -> quit c); latency }
 
 (* ---- the plugins found: their names and parameters into Fx.plugins ---- *)
 (* a plugin found, as the effect picker shows it *)
@@ -286,7 +304,7 @@ let window_open eid key (values : float array) =
       let file, id = split key in
       match
         let c = start ~display:d file in
-        (try create c id; ignore (call ~timeout:20. c "G"); c with e -> quit c; raise e)
+        (try create c id; load_state c eid; ignore (call ~timeout:20. c "G"); c with e -> quit c; raise e)
       with
       | c -> Hashtbl.replace windows eid { wc = c; sent = Array.make (Array.length values) nan }; Ok ()
       | exception Failed why -> Error why
@@ -294,7 +312,9 @@ let window_open eid key (values : float array) =
 
 let window_close eid =
   match Hashtbl.find_opt windows eid with
-  | Some w -> (try ignore (call ~timeout:2. w.wc "H") with _ -> ()); quit w.wc; Hashtbl.remove windows eid
+  | Some w ->
+    (match save_state w.wc with Some s -> set_state eid s | None -> ());
+    (try ignore (call ~timeout:2. w.wc "H") with _ -> ()); quit w.wc; Hashtbl.remove windows eid
   | None -> ()
 
 let window_is_open eid = Hashtbl.mem windows eid
@@ -324,5 +344,15 @@ let windows_sync values =
           if r.[1] <> '\000' then closed := eid :: !closed
         | exception _ -> closed := eid :: !closed)
     windows;
-  List.iter (fun eid -> (match Hashtbl.find_opt windows eid with Some w -> quit w.wc | None -> ()); Hashtbl.remove windows eid) !closed;
+  List.iter (fun eid ->
+      (match Hashtbl.find_opt windows eid with
+       | Some w -> (match save_state w.wc with Some s -> set_state eid s | None -> ()); quit w.wc
+       | None -> ());
+      Hashtbl.remove windows eid) !closed;
   (List.rev !changes, !closed)
+
+(* a plugin's state now: its open window's, else the one kept *)
+let current_state eid =
+  match Hashtbl.find_opt windows eid with
+  | Some w -> (match save_state w.wc with Some s -> set_state eid s; Some s | None -> state_of eid)
+  | None -> state_of eid

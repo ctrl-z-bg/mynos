@@ -9,12 +9,13 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe gig.wav ...          those files, a track each
     euterpe song.eut             a project saved before
 
-## What it does (version 0.1c)
+## What it does (version 0.1d)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
   once; MP3, Ogg, Opus, AAC through mediad. Their waveforms computed
-  once and kept in /home/user/.euterpe.
+  once and kept in /home/user/.euterpe. A file at another rate than the
+  project's (the first file's) resampled to it once, kept there too.
 - **A timeline:** tracks of clips, zoomed in time and amplitude, a
   selection dragged across tracks. Editing never changes the files:
   cut, copy, paste, delete, split, move, trim, fades, clip gain,
@@ -23,7 +24,14 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   (Shift/Ctrl+click, Ctrl+drag) move, nudge, normalize and go together;
   Snap (G) brings moves, trims and selections onto clips' edges, markers
   and the playhead; Ripple on or off (a gap, or what follows moved back),
-  and on all tracks at once.
+  and on all tracks at once. Clips that overlap crossfade (equal power)
+  over the overlap, an X shows where. A grid of bars and beats (Grid,
+  or Shift+G: its tempo and meter, Enter sets them) on the ruler and
+  over the clips, its beats snapping targets; markers dragged by their
+  flags, regions by their edges or whole, snapping too. The Options menu
+  says what snaps to what (the grid, clips' edges, markers and regions,
+  the playhead), shows the grid, sets ripple; kept from one session to
+  the next (/home/user/.euterpe/options).
 - **A mixer** under the transport: a strip a track (mute, solo, pan,
   fader, meter, its effects, its sends), buses, and the master (fader,
   its effects, peak, true peak, momentary, short-term and integrated
@@ -69,7 +77,7 @@ the selection; L measures its loudness; M adds a marker, PgUp and PgDn
 go to the marks; B bypasses the effect shown, Shift+B its whole chain
 (A/B); N normalizes the chosen clips, . and , their gain, Left and
 Right nudge them; G turns snapping on and off (Ctrl held while dragging:
-none for that drag); + - 0
+none for that drag), Shift+G the grid of bars and beats; + - 0
 Z zoom, Up and Down the amplitude, [ and ] the tracks' height.
 
 ## The splash

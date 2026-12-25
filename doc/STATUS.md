@@ -5398,6 +5398,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `task-offline` is `task` without the network. Before it all 30 services of
   a running system were reached from inside. The whole suite on the three
   architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-25** — MyNOX into `next` (Cesare's yes): /proc and the kernel's
+  copy of the arguments (mynos-7wqy.9), git over https and ssh with curl and
+  mbedTLS (mynos-7wqy.17), X in MyNOX (mynos-7wqy.5; the mouse tried by
+  Cesare), BusyBox's wget over https (mynos-7wqy.14); nettools 1.20 (ssh's
+  `-o`). Branch mynox, its last whole round clean but for checks next fixed.
 - **2026-12-25** — MyNOX 2, X (mynos-7wqy.5): `startx` gives an X session in
   one window of displayd's (Alessandro's Xmynos `-rooted`), with twm, xterm,
   xclock and X's bitmap fonts (`ports/mynox-x`, static). displayd runs in
@@ -5535,3 +5540,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   filled the disk), a machine's tasks counted before the command that gives them.
 - **2026-12-25** — The suite reads Orpheus's, GavML's and utils' versions in their
   specs, as Ariadne's: lane g failed on "orpheus 0.4 installed" after 0.5.
+- **2026-12-25** — `vtest` compares a picture's age with its own last look at the
+  ring, no longer with 60 ms (it took 60 to 62 on the i386 in whole rounds).
+- **2026-12-25** — Labels in Liberation Sans (Gfx.label, Gui's widgets, Euterpe;
+  mynos-uqow step 2). Euterpe's next release, on next: plugins' own state saved in
+  projects for CLAP, VST3 and LV2 (mynos-dchy.10), latency compensation
+  (mynos-dchy.11), sources resampled to the project's rate (mynos-dchy.12),
+  crossfades where clips overlap (mynos-dchy.13), a grid of bars and beats and
+  markers and regions dragged with snapping (mynos-dchy.14), an Options menu.
+  Published as euterpe 0.1d (mynos-packages 440e18b).

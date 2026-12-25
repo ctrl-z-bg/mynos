@@ -24,7 +24,12 @@
    playhead snap to clips' edges, markers, regions and the playhead (Ctrl
    held while dragging: not). Ripple: cut, delete and paste move what
    follows (off: a gap, an overwrite); All tracks: on every track, with
-   markers, regions and automation. R renders the selection (or all).
+   markers, regions and automation. The grid (Grid, Shift+G): bars and
+   beats from the project's tempo and meter, its beats snapping targets.
+   Markers dragged by their flags, regions by their edges or whole. The
+   Options menu: what snaps to what, the grid, ripple (kept in
+   /home/user/.euterpe/options). R
+   renders the selection (or all).
    Regions: a click chooses one, a double click renames it, the right
    button its menu (rename, play, export it, delete). M adds a marker;
    PgUp and PgDn go to the mark before and after.
@@ -73,6 +78,13 @@ type source = {
   read : int -> int -> float array * int;
   spath : string;                    (* the file (a project names it) *)
 }
+
+(* ---- a drag on the ruler or the regions' lane (mynos-dchy.14) ---- *)
+type rdrag =
+  | RMarker of int * int                  (* a marker: its number, where it was *)
+  | RStart of int * int * int             (* a region's start: its number, its edges *)
+  | REnd of int * int * int
+  | RMove of int * int * int              (* the whole region *)
 
 (* ---- a mouse drag on the tracks: what it does, decided where it began ---- *)
 type drag =
@@ -152,6 +164,15 @@ type st = {
   mutable snap_line : int option;                          (* where the drag going on snapped *)
   mutable ripple : bool;                                   (* cut, delete, paste move what follows *)
   mutable ripple_all : bool;                               (* ... on every track *)
+  mutable grid : bool;                                     (* bars and beats: the ruler, lines *)
+  mutable snap_grid : bool;                                (* what snapping snaps to (Options) *)
+  mutable snap_clips : bool;
+  mutable snap_marks : bool;
+  mutable snap_playhead : bool;
+  mutable tempo_text : string;                             (* its fields *)
+  mutable meter_text : string;
+  mutable ruler_drag : (rdrag * int) option;               (* a marker or region dragged, where it began *)
+  mutable ruler_presses : int;
   mutable renaming : (int * string) option;                (* a region being renamed: its text *)
   mutable region_menu : int option;                        (* the region whose menu is open *)
   mutable sel_fx : int option;                             (* the effect whose settings are shown *)
@@ -338,6 +359,29 @@ let draw_transport ui st =
   let ax = zx - 196 in
   (* snapping, ripple, ripple across all tracks *)
   let ex = ax - 236 in
+  (* the grid: on or off, its tempo and meter (Enter sets them) *)
+  let gx = ex - 222 in
+  if button ~on:st.grid ui gx by 48 bh "Grid" then st.grid <- not st.grid;
+  if st.grid then begin
+    if ui.field <> 61 then st.tempo_text <- Printf.sprintf "%g" p.tempo;
+    if ui.field <> 62 then st.meter_text <- Printf.sprintf "%d/%d" (fst p.meter) (snd p.meter);
+    st.tempo_text <- Gui.text_field ui 61 (gx + 52) (by + 4) 58 st.tempo_text;
+    text ~c:c_dim g (gx + 114) (by + 7) "BPM";
+    st.meter_text <- Gui.text_field ui 62 (gx + 146) (by + 4) 46 st.meter_text;
+    if List.mem "\r" ui.keys || List.mem "\n" ui.keys then begin
+      (match ui.field with
+       | 61 -> (match float_of_string_opt (String.trim st.tempo_text) with
+           | Some t when t >= 20. && t <= 400. -> st.hist <- apply st.hist { (project st) with tempo = t }
+           | _ -> st.status <- "A tempo from 20 to 400 BPM")
+       | 62 -> (match String.split_on_char '/' (String.trim st.meter_text) with
+           | [ a; b ] -> (match int_of_string_opt a, int_of_string_opt b with
+               | Some a, Some b when a >= 1 && a <= 32 && List.mem b [ 1; 2; 4; 8; 16 ] -> st.hist <- apply st.hist { (project st) with meter = (a, b) }
+               | _ -> st.status <- "A meter as 4/4, 3/4, 6/8...")
+           | _ -> st.status <- "A meter as 4/4, 3/4, 6/8...")
+       | _ -> ());
+      if ui.field = 61 || ui.field = 62 then ui.field <- 0
+    end
+  end;
   if button ~on:st.snap ui ex by 52 bh "Snap" then st.snap <- not st.snap;
   if button ~on:st.ripple ui (ex + 56) by 64 bh "Ripple" then st.ripple <- not st.ripple;
   if button ~on:(st.ripple && st.ripple_all) ui (ex + 124) by 96 bh "All tracks" then
@@ -1203,12 +1247,115 @@ let draw_mixer ui st =
 
 (* ---- the ruler and the regions ---- *)
 
+(* ---- snapping: to clips' edges (but those moved), markers, regions'
+   edges, the playhead, the start; within 8 pixels; Ctrl held: none ---- *)
+let snap_targets st p ~exclude =
+  let l = ref [ 0 ] in
+  if st.snap_playhead then l := st.playhead :: !l;
+  if st.snap_clips then
+    List.iter (fun t -> List.iter (fun c -> if not (List.mem c.cid exclude) then l := c.at :: clip_end c :: !l) t.clips) p.tracks;
+  if st.snap_marks then begin
+    List.iter (fun m -> l := m.mat :: !l) p.markers;
+    List.iter (fun r -> l := r.rstart :: r.rend :: !l) p.regions
+  end;
+  (* the grid's beats, those in sight, when it is shown (mynos-dchy.14) *)
+  if st.grid && st.snap_grid then begin
+    let b = beat_frames p in
+    let k0 = int_of_float (float st.first /. b) and k1 = int_of_float ((float st.first +. 4000. *. st.zoom) /. b) + 1 in
+    for k = k0 to k1 do l := int_of_float (float k *. b) :: !l done
+  end;
+  !l
+
+let snapping st (ui : Gui.ui) = st.snap && not (snd (Gui.modifiers ui))
+
+(* the correction bringing one of [edges] onto a target, if one is near *)
+let snap_by st targets edges =
+  let reach = int_of_float (8. *. st.zoom) in
+  List.fold_left (fun best e ->
+      List.fold_left (fun best t ->
+          let d = t - e in
+          match best with
+          | Some (bd, _) when abs bd <= abs d -> best
+          | _ -> if abs d <= reach then Some (d, t) else best) best targets) None edges
+
+let snap_frame st ui p f =
+  st.snap_line <- None;
+  if not (snapping st ui) then f
+  else match snap_by st (snap_targets st p ~exclude:[]) [ f ] with
+    | Some (d, t) -> st.snap_line <- Some t; f + d
+    | None -> f
+
+(* a marker or a region's edges dragged: the project as it would leave it *)
+let ruler_dragged st ui p =
+  match st.ruler_drag with
+  | None -> p
+  | Some (d, px) ->
+    let df = int_of_float (float (ui.Gui.mx - px) *. st.zoom) in
+    let sn f = snap_frame st ui p f in
+    match d with
+    | RMarker (mid, at) -> move_marker p mid (sn (at + df))
+    | RStart (rid, a, b) -> set_region p rid (sn (a + df)) b
+    | REnd (rid, a, b) -> set_region p rid a (sn (b + df))
+    | RMove (rid, a, b) ->
+      let a' = sn (a + df) in
+      let d = a' - a in
+      let d = if a' = a + df then (let b' = sn (b + df) in b' - b) else d in
+      set_region p rid (a + d) (b + d)
+
 let draw_ruler ui st =
   let g = ui.Gui.g and w = Gui.width ui and y = timeline_y () in
-  let p = project st in
+  let p0 = project st in
+  let ry = y + ruler_h in
+  (* a press on a marker's flag or a region: a drag (let go without moving:
+     a click, as before) *)
+  if ui.presses <> st.ruler_presses then begin
+    st.ruler_presses <- ui.presses;
+    let px, py = ui.press in
+    st.ruler_drag <- None;
+    if px >= header_w then begin
+      if py >= y && py < y + ruler_h then
+        (match List.find_opt (fun m -> let x = x_of st m.mat in px >= x - 2 && px <= x + 8) p0.markers with
+         | Some m -> st.ruler_drag <- Some (RMarker (m.mid, m.mat), px)
+         | None -> ())
+      else if py >= ry && py < ry + regions_h then
+        match List.find_opt (fun r -> px >= x_of st r.rstart - 4 && px <= x_of st r.rend + 4) p0.regions with
+        | Some r ->
+          let x0 = x_of st r.rstart and x1 = x_of st r.rend in
+          st.ruler_drag <- Some ((if abs (px - x0) <= 4 then RStart (r.rid, r.rstart, r.rend)
+                                  else if abs (px - x1) <= 4 then REnd (r.rid, r.rstart, r.rend)
+                                  else RMove (r.rid, r.rstart, r.rend)), px)
+        | None -> ()
+    end
+  end;
+  let moved = match st.ruler_drag with Some (_, px) -> abs (ui.mx - px) > 2 | None -> false in
+  let p = if moved then ruler_dragged st ui p0 else p0 in
+  (match st.ruler_drag with
+   | Some _ when ui.clicked ->
+     if moved then (st.hist <- apply st.hist p; ui.clicked <- false);
+     st.ruler_drag <- None; st.snap_line <- None
+   | Some _ when ui.buttons land 1 = 0 -> st.ruler_drag <- None
+   | _ -> ());
   Gfx.fill g 0 y w ruler_h c_panel;
   Gfx.fill g 0 (y + ruler_h - 1) w 1 c_line;
-  text ~c:c_dim g 10 (y + 3) "Time";
+  text ~c:c_dim g 10 (y + 3) (if st.grid then "Bars" else "Time");
+  if st.grid then begin
+    (* bars and beats: a bar's number at its start, ticks at its beats *)
+    let b = beat_frames p and per = max 1 (fst p.meter) in
+    let beat_px = b /. st.zoom in
+    let k = ref (int_of_float (float st.first /. b)) in
+    while x_of st (int_of_float (float !k *. b)) < w do
+      let x = x_of st (int_of_float (float !k *. b)) in
+      if x >= header_w then begin
+        if !k mod per = 0 then begin
+          Gfx.fill g x (y + 6) 1 (ruler_h - 6) c_text;
+          let label = string_of_int (!k / per + 1) in
+          if bar_frames p /. st.zoom >= float (Gfx.label_width label + 8) && x + 3 + Gfx.label_width label <= w then
+            text ~c:c_text g (x + 3) (y + 3) label
+        end else if beat_px >= 6. then Gfx.fill g x (y + 15) 1 (ruler_h - 15) c_dim
+      end;
+      k := !k + (if beat_px >= 6. then 1 else per)
+    done
+  end else begin
   let step = ruler_step p.rate st.zoom in
   let step_f = max 1 (int_of_float (step *. float p.rate)) in
   let f = ref (st.first / step_f * step_f) in
@@ -1220,14 +1367,14 @@ let draw_ruler ui st =
       if x + 3 + Gfx.label_width label <= w then text ~c:c_dim g (x + 3) (y + 3) label
     end;
     f := !f + step_f
-  done;
+  done
+  end;
   (* a click on the ruler: the playhead there *)
   if ui.clicked && Gui.hovered ui header_w y (w - header_w) ruler_h then begin
     let f = max 0 (frame_at st ui.mx) in
     if Play.playing st.player then (stop_play st; st.playhead <- f; toggle_play st) else st.playhead <- f
   end;
   (* the regions' lane *)
-  let ry = y + ruler_h in
   Gfx.fill g 0 ry w regions_h c_lane_alt;
   Gfx.fill g 0 (ry + regions_h - 1) w 1 c_line;
   text ~c:c_dim g 10 (ry + 3) "Regions";
@@ -1398,34 +1545,6 @@ let drag_at st (ui : Gui.ui) p px py =
       else if abs (px - x1) <= 5 then (st.sel_clips <- [ c.cid ]; Trim_right c.cid)
       else Select
 
-(* ---- snapping: to clips' edges (but those moved), markers, regions'
-   edges, the playhead, the start; within 8 pixels; Ctrl held: none ---- *)
-let snap_targets st p ~exclude =
-  let l = ref [ 0; st.playhead ] in
-  List.iter (fun t -> List.iter (fun c -> if not (List.mem c.cid exclude) then l := c.at :: clip_end c :: !l) t.clips) p.tracks;
-  List.iter (fun m -> l := m.mat :: !l) p.markers;
-  List.iter (fun r -> l := r.rstart :: r.rend :: !l) p.regions;
-  !l
-
-let snapping st (ui : Gui.ui) = st.snap && not (snd (Gui.modifiers ui))
-
-(* the correction bringing one of [edges] onto a target, if one is near *)
-let snap_by st targets edges =
-  let reach = int_of_float (8. *. st.zoom) in
-  List.fold_left (fun best e ->
-      List.fold_left (fun best t ->
-          let d = t - e in
-          match best with
-          | Some (bd, _) when abs bd <= abs d -> best
-          | _ -> if abs d <= reach then Some (d, t) else best) best targets) None edges
-
-let snap_frame st ui p f =
-  st.snap_line <- None;
-  if not (snapping st ui) then f
-  else match snap_by st (snap_targets st p ~exclude:[]) [ f ] with
-    | Some (d, t) -> st.snap_line <- Some t; f + d
-    | None -> f
-
 (* the project as the drag going on would leave it *)
 let dragged st (ui : Gui.ui) p =
   st.snap_line <- None;
@@ -1566,6 +1685,34 @@ let draw_tracks ui st =
                   Gfx.rect g x0 top (x1 - x0) h c_line
                 end)
               tr.clips;
+            (* the grid's lines, over the clips (the owner's): bars solid,
+               beats dotted when they are far enough apart *)
+            if st.grid then begin
+              let b = beat_frames p and per = max 1 (fst p.meter) in
+              let beats = b /. st.zoom >= 12. in
+              let k = ref (max 0 (int_of_float (float st.first /. b))) in
+              while x_of st (int_of_float (float !k *. b)) < w do
+                let x = x_of st (int_of_float (float !k *. b)) in
+                if x >= header_w then begin
+                  if !k mod per = 0 then Gfx.fill g x y 1 (!track_h_r - 1) 0x8A96A3
+                  else begin
+                    let yy = ref (y + 1) in
+                    while !yy < y + !track_h_r - 1 do Gfx.fill g x !yy 1 1 0x5E6975; yy := !yy + 3 done
+                  end
+                end;
+                k := !k + (if beats then 1 else per)
+              done
+            end;
+            (* the crossfades where clips overlap: an X over each *)
+            if List.length tr.clips > 1 then
+              List.iter (fun (f0, f1, _, _) ->
+                  let xa = x_of st f0 and xb = x_of st f1 and top = y + 17 and bot = y + !track_h_r - 5 in
+                  if xb > header_w && xa < w then begin
+                    Gfx.fill g xa top (max 1 (xb - xa)) (bot - top) 0x3A2F14;
+                    Gfx.line g xa top xb bot 0xF2B33D;
+                    Gfx.line g xa bot xb top 0xF2B33D
+                  end)
+                (Mix.crossfades p.rate tr.clips);
             (* its automation shown: the lane's line over the clips, its points *)
             match shown_lane st tr.tid with
             | None -> ()
@@ -1732,8 +1879,9 @@ let open_file st path =
   let prog = ref 0. in
   Mutex.protect st.lock (fun () -> st.importing <- (path, prog) :: st.importing);
   ignore (Thread.create (fun () ->
-      let rate = (project st).rate in
-      let r = Source.open_file ~rate ~progress:(fun f -> prog := f) path in
+      (* (the first file gives the project its rate; the others resampled to it) *)
+      let rate = if (project st).tracks = [] then None else Some (project st).rate in
+      let r = Source.open_file ?rate ~progress:(fun f -> prog := f) path in
       Mutex.protect st.lock (fun () ->
           st.importing <- List.filter (fun (p, _) -> p <> path) st.importing;
           st.imported <- st.imported @ [ (path, r) ])) ())
@@ -1744,6 +1892,18 @@ let take_imports st =
   List.iter (fun (path, r) ->
       match r with
       | Error e -> st.status <- e
+      | Ok s when (project st).tracks <> [] && s.Source.info.Wav.rate <> (project st).rate ->
+        (* (at another rate than the project's: resampled first, in a thread,
+           then here again: mynos-dchy.12) *)
+        let rate = (project st).rate and prog = ref 0. in
+        let label = path ^ " (resampled)" in
+        Mutex.protect st.lock (fun () -> st.importing <- (label, prog) :: st.importing);
+        st.status <- Printf.sprintf "%s: %d Hz, resampled to the project's %d Hz" s.Source.name s.Source.info.Wav.rate rate;
+        ignore (Thread.create (fun () ->
+            let r = Source.resampled ~progress:(fun f -> prog := f) s rate in
+            Mutex.protect st.lock (fun () ->
+                st.importing <- List.filter (fun (p, _) -> p <> label) st.importing;
+                st.imported <- st.imported @ [ (path, r) ])) ())
       | Ok s ->
         let src = of_source s in
         let p = project st in
@@ -1754,7 +1914,7 @@ let take_imports st =
         let p, _ = add_clip p tid ~source:id ~src_start:0 ~len:src.sframes ~at:0 in
         st.hist <- apply st.hist p;
         if src.srate <> p.rate then
-          st.status <- Printf.sprintf "%s: %d Hz, the project %d Hz: played at the project's rate (not resampled yet)" src.sname src.srate p.rate
+          st.status <- Printf.sprintf "%s: %d Hz, the project %d Hz: not resampled" src.sname src.srate p.rate
         else st.status <- Printf.sprintf "%s: %s, %d Hz, %d channel%s" src.sname (time_text src.srate src.sframes) src.srate
               src.schannels (if src.schannels = 1 then "" else "s");
         ignore path)
@@ -2284,7 +2444,7 @@ let sources_of st =
       | Some s when s.spath <> "" -> Some (id, s.spath) | _ -> None) used
 
 let write_project st path =
-  let text = Project.to_string ~master:st.master (project st) (sources_of st) in
+  let text = Project.to_string ~master:st.master ~states:Clap.current_state (project st) (sources_of st) in
   let tmp = path ^ ".part" in
   Out_channel.with_open_bin tmp (fun oc -> output_string oc text);
   Sys.rename tmp path
@@ -2313,11 +2473,13 @@ let autosave st =
 
 (* a project opened: its sources opened again by their numbers, in threads *)
 let open_project st path =
+  let data = try In_channel.with_open_bin path In_channel.input_all with Sys_error _ -> "" in
   match Project.of_string (In_channel.with_open_bin path In_channel.input_all) with
   | exception Sys_error e -> st.status <- e
   | exception Project.Bad e -> st.status <- Filename.basename path ^ ": " ^ e
   | p, master, srcs ->
     stop_play st;
+    Clap.reset_states (Project.states_of_string data);
     Mutex.protect st.lock (fun () -> Hashtbl.reset st.sources);
     st.hist <- start p; st.saved <- p; st.autosaved <- p; st.master <- master; st.path <- Some path;
     st.sel <- None; st.sel_tracks <- []; st.sel_clips <- []; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0;
@@ -2378,7 +2540,38 @@ let jump st dir =
   | None -> ()
 
 (* ---- the window ---- *)
-let menus = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions..."; "Quit"; "-";
+(* the options (the menu Options): kept in /home/user/.euterpe/options *)
+let options_path = "/home/user/.euterpe/options"
+let save_options st =
+  let b x = if x then "1" else "0" in
+  try
+    (try Unix.mkdir "/home/user/.euterpe" 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+    Out_channel.with_open_bin options_path (fun oc ->
+        List.iter (fun (k, v) -> Printf.fprintf oc "%s %s\n" k (b v))
+          [ ("snap", st.snap); ("snap-grid", st.snap_grid); ("snap-clips", st.snap_clips); ("snap-marks", st.snap_marks);
+            ("snap-playhead", st.snap_playhead); ("grid", st.grid); ("ripple", st.ripple); ("ripple-all", st.ripple_all) ])
+  with Sys_error _ | Unix.Unix_error _ -> ()
+let load_options st =
+  match In_channel.with_open_bin options_path In_channel.input_all with
+  | exception Sys_error _ -> ()
+  | text ->
+    List.iter (fun l -> match String.split_on_char ' ' (String.trim l) with
+        | [ k; v ] -> let v = v = "1" in
+          (match k with
+           | "snap" -> st.snap <- v | "snap-grid" -> st.snap_grid <- v | "snap-clips" -> st.snap_clips <- v
+           | "snap-marks" -> st.snap_marks <- v | "snap-playhead" -> st.snap_playhead <- v | "grid" -> st.grid <- v
+           | "ripple" -> st.ripple <- v | "ripple-all" -> st.ripple_all <- v | _ -> ())
+        | _ -> ()) (String.split_on_char '\n' text)
+
+let options_menu st =
+  let mark on s = (if on then "\xe2\x97\x8f  " else "\xe2\x97\x8b  ") ^ s in
+  [ mark st.snap "Snap  G"; "-";
+    mark st.snap_grid "Snap to the grid"; mark st.snap_clips "Snap to clips' edges";
+    mark st.snap_marks "Snap to markers and regions"; mark st.snap_playhead "Snap to the playhead"; "-";
+    mark st.grid "Show the grid  Shift+G"; "     Tempo and meter..."; "-";
+    mark st.ripple "Ripple"; mark (st.ripple && st.ripple_all) "Ripple on all tracks" ]
+
+let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions..."; "Quit"; "-";
                          "Render selection as MP3"; "Export regions as MP3..."; "-";
                          "New project"; "Open project..."; "Save project  Ctrl+S"; "Save project as..." ]);
               ("Edit", [ "Undo  Ctrl+Z"; "Redo  Ctrl+Y"; "Cut  Ctrl+X"; "Copy  Ctrl+C"; "Paste  Ctrl+V"; "Delete"; "Split at playhead  S";
@@ -2388,6 +2581,9 @@ let menus = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions
                             "Previous mark  PgUp"; "Next mark  PgDn" ]);
               ("Mix", [ "Add FX return..."; "Add bus"; "Remove the selected track or bus" ]);
               ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  [" ]) ]
+
+let menus st = menus_static @ [ ("Options", options_menu st) ]
+let options_sign = ref ""
 
 let fit ui st =
   st.zoom <- float (max 1 (length (project st))) /. float (max 100 (Gui.width ui - header_w - 20)); st.first <- 0
@@ -2401,7 +2597,7 @@ let () =
              clipboard = None; lock = Mutex.create (); imported = []; importing = []; job = None;
              strip_levels = Hashtbl.create 16;
              splash = Option.map (fun i -> (i, Unix.gettimeofday () +. 3.5)) (load_splash ());
-             drag = None; presses = 0; sel_clips = []; snap = true; snap_line = None; ripple = true; ripple_all = false; renaming = None; region_menu = None;
+             drag = None; presses = 0; sel_clips = []; snap = true; snap_line = None; ripple = true; ripple_all = false; grid = false; snap_grid = true; snap_clips = true; snap_marks = true; snap_playhead = true; tempo_text = ""; meter_text = ""; ruler_drag = None; ruler_presses = 0; renaming = None; region_menu = None;
              sel_fx = None; fx_menu_for = None; sends_for = None; path = None; saved = p; save_as = None;
              autosaved = p; autosave_at = Unix.gettimeofday () +. 120.; reopening = []; reopen_left = 0;
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
@@ -2415,6 +2611,7 @@ let () =
   (* CLAP plugins: each run in claphost; those installed found in a thread *)
   Random.self_init ();
   Fx.plugin_open := Clap.open_handle;
+  load_options st;
   Fx.ir_file := read_ir;
   Fx.ir_failed := (fun f -> Clap.failed (Filename.basename f ^ ": not a response Euterpe can read (WAV); a space made instead"));
   ignore (Thread.create (fun () -> try Clap.scan () with e -> Clap.failed (Printexc.to_string e)) ());
@@ -2468,7 +2665,8 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None then
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
+         && ui.field <> 61 && ui.field <> 62 then
         List.iter (function
             | " " -> toggle_play st
             | "\026" -> st.hist <- undo st.hist
@@ -2479,7 +2677,8 @@ let () =
             | "\027[3~" | "\127" | "\b" -> if st.sel = None && st.sel_clips <> [] then remove_chosen st else delete_sel st
             | "\027[D" -> nudge st (-1)
             | "\027[C" -> nudge st 1
-            | "g" | "G" -> st.snap <- not st.snap; st.status <- (if st.snap then "Snapping on" else "Snapping off")
+            | "g" -> st.snap <- not st.snap; st.status <- (if st.snap then "Snapping on" else "Snapping off")
+            | "G" -> st.grid <- not st.grid; st.status <- (if st.grid then "The grid: bars and beats" else "The grid off")
             | "n" | "N" -> normalize_clip st
             | "r" | "R" -> render_selection st
             | "b" -> (match st.sel_fx with
@@ -2579,7 +2778,7 @@ let () =
              | _ -> ()));
          st.region_menu <- None
        | _ -> ());
-      (match Gui.menu_bar ui 1 menus with
+      (match Gui.menu_bar ui 1 (menus st) with
        | Some (0, 0) -> Gui.open_file_picker ~title:"Open audio" ~dir:"/home/user" ~filter:(fun n -> let l = String.lowercase_ascii n in Filename.check_suffix l ".wav" || Filename.check_suffix l ".flac" || Source.is_compressed n) 2
        | Some (0, 1) -> render_selection st
        | Some (0, 2) -> open_export st
@@ -2590,6 +2789,7 @@ let () =
          stop_play st;
          let p = empty 48000 in
          Mutex.protect st.lock (fun () -> Hashtbl.reset st.sources);
+         Clap.reset_states [];
          st.hist <- start p; st.saved <- p; st.autosaved <- p; st.path <- None; st.master <- 1.;
          st.sel <- None; st.sel_clips <- []; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0
        | Some (0, 9) -> Gui.open_file_picker ~title:"Open a project" ~dir:"/home/user" ~filter:(fun n -> Filename.check_suffix n ".eut") 5
@@ -2634,5 +2834,20 @@ let () =
        | Some (4, 5) -> amp_by 0.5
        | Some (4, 6) -> height_by 16
        | Some (4, 7) -> height_by (-16)
+       | Some (5, i) ->
+         (match i with
+          | 0 -> st.snap <- not st.snap
+          | 2 -> st.snap_grid <- not st.snap_grid; if st.snap_grid && not st.grid then st.status <- "Snapping to the grid when it is shown (Shift+G)"
+          | 3 -> st.snap_clips <- not st.snap_clips
+          | 4 -> st.snap_marks <- not st.snap_marks
+          | 5 -> st.snap_playhead <- not st.snap_playhead
+          | 7 -> st.grid <- not st.grid
+          | 8 -> st.grid <- true; ui.field <- 61; st.status <- "The tempo (BPM) and the meter, beside Grid; Enter sets them"
+          | 10 -> st.ripple <- not st.ripple
+          | 11 -> st.ripple_all <- not st.ripple_all; if st.ripple_all then st.ripple <- true
+          | _ -> ())
        | Some (_, _) | None -> ());
+      (* the options kept when changed (the menu, the buttons, the keys) *)
+      let sign = options_menu st |> String.concat "|" in
+      if sign <> !options_sign then (if !options_sign <> "" then save_options st; options_sign := sign);
       st)

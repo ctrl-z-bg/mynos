@@ -4800,3 +4800,25 @@ server. That TLS checks no certificate (it prints so); curl does.
 **Lesson.** A message that should have come and did not tells which path
 really ran. And a program that relies on vfork sharing memory breaks on
 MyNOS: grep a port for `vfork` and a variable set in the child.
+
+## 2026-12-25 — "In step, 100 ms ahead" failed at 61 ms: the check's own wait (mynos-tuot)
+
+**Symptom.** `vtest: in step, 100 ms ahead` failed on the i386 in two whole
+rounds of mynox out of two, never on next, never in lane e alone: it looked
+like mynox's.
+
+**Cause.** vtest wanted each picture noticed within 60 ms of its showing. At
+play its first look at the ring comes 60 ms later or so when the whole suite
+runs (`play` itself answers in 2 or 3 ms): what was measured was the check's
+own wait, not the picture's lateness. Two whole i386 suites of next and two of
+mynox at the same time, the times printed: next 62 and 60 ms, mynox 5 and 62.
+The same on both; next had been on the other side of the limit by a
+millisecond or two. Why that first look waits 60 ms was not looked for.
+
+**Fix.** A picture's age is compared with the time since vtest's last look (20
+ms more allowed), and the times are printed in the suite's log also when the
+check passes.
+
+**Lesson.** A check that fails on one branch only may still be a limit next to
+the usual value: print the value on both before looking for what the branch
+changed.

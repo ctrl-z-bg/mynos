@@ -24,13 +24,41 @@ exception Bad of string
 
 let f = Printf.sprintf "%.17g"
 
-let to_string ?(master = 1.) (p : project) (sources : (int * string) list) =
+(* ---- base64: plugins' states, bytes, in a project's lines ---- *)
+let b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+let to_base64 s =
+  let n = String.length s in
+  let b = Buffer.create ((n + 2) / 3 * 4) in
+  let byte i = if i < n then Char.code s.[i] else 0 in
+  let i = ref 0 in
+  while !i < n do
+    let v = (byte !i lsl 16) lor (byte (!i + 1) lsl 8) lor byte (!i + 2) in
+    Buffer.add_char b b64.[(v lsr 18) land 63]; Buffer.add_char b b64.[(v lsr 12) land 63];
+    Buffer.add_char b (if !i + 1 < n then b64.[(v lsr 6) land 63] else '=');
+    Buffer.add_char b (if !i + 2 < n then b64.[v land 63] else '=');
+    i := !i + 3
+  done;
+  Buffer.contents b
+let of_base64 s =
+  let value c = match String.index_opt b64 c with Some v -> v | None -> -1 in
+  let b = Buffer.create (String.length s * 3 / 4) and acc = ref 0 and bits = ref 0 in
+  String.iter (fun c ->
+      let v = value c in
+      if v >= 0 then begin
+        acc := (!acc lsl 6) lor v; bits := !bits + 6;
+        if !bits >= 8 then (bits := !bits - 8; Buffer.add_char b (Char.chr ((!acc lsr !bits) land 255)))
+      end) s;
+  Buffer.contents b
+
+(* [states]: a plugin insert's own state (its host's bytes), by its number *)
+let to_string ?(master = 1.) ?(states = fun _ -> None) (p : project) (sources : (int * string) list) =
   let b = Buffer.create 4096 in
   let line fmt = Printf.ksprintf (fun s -> Buffer.add_string b s; Buffer.add_char b '\n') fmt in
   line "euterpe 1";
   line "rate %d" p.rate;
   line "next %d" p.next;
   line "master %s" (f master);
+  line "tempo %s %d %d" (f p.tempo) (fst p.meter) (snd p.meter);
   List.iter (fun (id, path) -> line "source %d %S" id path) sources;
   let inserts owner l =
     List.iter (fun e ->
@@ -48,6 +76,10 @@ let to_string ?(master = 1.) (p : project) (sources : (int * string) list) =
         t.auto)
     p.tracks;
   inserts (-1) p.master_fx;
+  let all_fx = p.master_fx @ List.concat_map (fun t -> t.fx) p.tracks in
+  List.iter (fun e -> match e.kind, states e.eid with
+      | Fx.Plugin _, Some st -> line "state %d %s" e.eid (to_base64 st)
+      | _ -> ()) all_fx;
   List.iter (fun t -> if t.fx_off then line "bypass %d" t.tid) p.tracks;
   if p.master_fx_off then line "bypass -1";
   List.iter (fun r -> line "region %d %d %d %S" r.rid r.rstart r.rend r.rname) p.regions;
@@ -63,6 +95,13 @@ let kind_of name =
   | None -> raise (Bad ("an effect unknown: " ^ name))
 
 (* the project, its master's gain, its sources' paths; [Bad] if not one *)
+(* the plugins' states a project keeps: (their insert's number, bytes) *)
+let states_of_string s =
+  String.split_on_char '\n' s |> List.filter_map (fun l ->
+      match String.split_on_char ' ' (String.trim l) with
+      | [ "state"; eid; data ] -> (match int_of_string_opt eid with Some e -> Some (e, of_base64 data) | None -> None)
+      | _ -> None)
+
 let of_string s =
   let lines = String.split_on_char '\n' s |> List.filter (fun l -> String.trim l <> "") in
   (match lines with
@@ -78,6 +117,7 @@ let of_string s =
         try
           match List.hd (String.split_on_char ' ' l) with
           | "rate" -> Scanf.sscanf l "rate %d" (fun r -> p := { !p with rate = r })
+          | "tempo" -> Scanf.sscanf l "tempo %f %d %d" (fun t a b -> p := { !p with tempo = t; meter = (a, b) })
           | "next" -> Scanf.sscanf l "next %d" (fun n -> p := { !p with next = n })
           | "master" -> Scanf.sscanf l "master %f" (fun g -> master := g)
           | "source" -> Scanf.sscanf l "source %d %S" (fun id path -> sources := !sources @ [ (id, path) ])
@@ -113,6 +153,7 @@ let of_string s =
                   | _ -> fail () in
                 let points = pairs (String.split_on_char ' ' (String.trim rest) |> List.filter (( <> ) "")) in
                 upd tid (fun t -> { t with auto = t.auto @ [ { target; points } ] }))
+          | "state" -> ()
           | "bypass" ->
             Scanf.sscanf l "bypass %d" (fun tid ->
                 if tid = -1 then p := { !p with master_fx_off = true } else upd tid (fun t -> { t with fx_off = true }))

@@ -4676,7 +4676,7 @@ with and without a terminal, and interrupts a job (`sec_mynox`).
 habits: the second client found the refusals the first never met.
 
 
-## 2026-12-25 — nettools' ssh under git (mynos-7wqy.17)
+## 2026-12-25 — nettools 1.20: ssh under git (mynos-7wqy.17)
 
 **Symptom.** In MyNOX, `git clone user@host:repo` failed at once: ssh
 printed its usage line.
