@@ -25,6 +25,10 @@ env USER=user
 env SHELL=/bin/sh
 env TERM=linux
 driver netd
+# /etc's passwd, group, shells (where missing) and resolv.conf (DHCP's name
+# server), for Unix's programs: once, then it ends
+start mynox-etc
+needs mynox-etc netd
 respawn /bin/sh -l
 driver timed.byte
 needs timed netd

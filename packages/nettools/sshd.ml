@@ -317,7 +317,10 @@ let handle c chn msg =
        | Console.Write data as r ->
          (* written after the lock: the client's window may make it wait *)
          after := Some (fun () -> write c data; reply chn (Console.reply r ()))
-       | Console.Size as r -> ok r c.size
+       (* without a terminal, none: isatty says no (libmynos), and a shell
+          reading a script does not take it for a person (mynos-7wqy.15) *)
+       | Console.Size as r ->
+         if c.pty then ok r c.size else reply chn (Console.error_reply "not a terminal")
        | Console.Ready as r -> ok r (Buffer.length c.input > 0 || c.eof || c.closed)
        (* (no groups: their primitive would keep it from an older MyNOS) *)
        | Console.Front as r -> ok r (if c.group <> 0 then c.group else c.foreground)

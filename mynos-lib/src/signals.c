@@ -347,6 +347,12 @@ void (*signal(int sig, void (*f)(int)))(int)
   return sigaction(sig, &a, &old) < 0 ? SIG_ERR : old.sa_handler;
 }
 
+/* musl's other names of signal, in the same object as its signal: a
+   program that names one (GNU make's bsd_signal) took musl's object, and
+   its signal with it, twice defined (mynos-7wqy.4) */
+void (*bsd_signal(int sig, void (*f)(int)))(int) { return signal(sig, f); }
+void (*__sysv_signal(int sig, void (*f)(int)))(int) { return signal(sig, f); }
+
 /* ---- masks ---- */
 
 /* what was held and is blocked no more, done with */

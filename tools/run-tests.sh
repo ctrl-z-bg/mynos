@@ -624,6 +624,12 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     tools/type-keys.py "$tmp/mon-mx" 'ping -c 2 10.0.2.2 > /tmp/p.txt; echo mynox-ping-$? $(grep -c "bytes from" /tmp/p.txt)\n'
     i=0
     while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-ping-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # /etc's files (mynos-etc: who I am, DHCP's name server), nettools'
+    # commands by name (ssh-keygen)
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-etc-$(whoami)-$(grep -c ^nameserver /etc/resolv.conf)\n'
+    tools/type-keys.py "$tmp/mon-mx" 'ssh-keygen > /tmp/kg.txt 2>&1; echo mynox-keygen-$?\n'
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-keygen-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
     # SSH: the password given by SSH_ASKPASS, no terminal (sshd makes its
     # host key at its first start: tried again until it answers)
     printf '#!/bin/sh\necho mynox-pw\n' > "$tmp/mx-askpass"; chmod +x "$tmp/mx-askpass"
@@ -632,18 +638,44 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
         SSH_ASKPASS="$tmp/mx-askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
             ssh -p 47622 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
                 -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 \
-                'X=ok; echo mynox-ssh-$X $0 $(echo a b | wc -w)' < /dev/null >> "$tmp/logmx-ssh" 2>&1 || sleep 2
+                'X=ok; echo mynox-ssh-$X $0 $(echo a b | wc -w); [ -t 1 ] || echo mynox-no-$X-tty' < /dev/null >> "$tmp/logmx-ssh" 2>&1 || sleep 2
         i=$((i + 3))
     done
     # and a session with a terminal: ash's prompt, Ctrl-C to its job (the
     # foreground group, through sshd's console)
     if grep -aq 'mynox-ssh-ok' "$tmp/logmx-ssh" 2>/dev/null; then
-        (sleep 3; printf 'sleep 30\r'; sleep 2; printf '\003'; sleep 2
+        (sleep 3; printf 'X=a; [ -t 1 ] && echo mynox-is-$X-tty\r'; sleep 1
+         printf 'sleep 30\r'; sleep 2; printf '\003'; sleep 2
          printf 'echo mynox-int-$?\r'; sleep 2; printf 'exit\r'; sleep 1) |
             SSH_ASKPASS="$tmp/mx-askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
                 ssh -tt -p 47622 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
                     -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 2>&1 |
             tr -d '\r' >> "$tmp/logmx-ssh" || true
+    fi
+    # MyNOX 1's tools, where built (build/mynox-tools): a C program
+    # compiled and run, a project made (mynos-7wqy.4)
+    if [ -x build/mynox-tools/usr/bin/tcc ] && grep -aq 'mynox-ssh-ok' "$tmp/logmx-ssh" 2>/dev/null; then
+        SSH_ASKPASS="$tmp/mx-askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
+            ssh -p 47622 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 \
+                'mkdir -p /tmp/p && cd /tmp/p &&
+                 printf "#include <stdio.h>\nint main(int c, char ** v) { printf(\"mynox-cc-%%s-%%d\\\\n\", v[1], c); return 0; }\n" > h.c &&
+                 cc -o h h.c && ./h ok
+                 printf "int twice(int x) { return 2 * x; }\n" > u.c
+                 printf "#include <stdio.h>\nint twice(int);\nint main(void) { printf(\"mynox-make-%%d\\\\n\", twice(21)); return 0; }\n" > m.c
+                 printf "p: m.o u.o\n\t\$(CC) -o \$@ m.o u.o\n%%.o: %%.c\n\t\$(CC) -c \$<\n" > Makefile
+                 make CC=cc > /dev/null && ./p' < /dev/null >> "$tmp/logmx-ssh" 2>&1 || true
+    fi
+    if [ -x build/mynox-tools/usr/bin/git ] && grep -aq 'mynox-ssh-ok' "$tmp/logmx-ssh" 2>/dev/null; then
+        SSH_ASKPASS="$tmp/mx-askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
+            ssh -p 47622 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 \
+                'mkdir -p /home/user/g && cd /home/user/g && git init -q &&
+                 git config user.name MyNOX && git config user.email mynox@localhost &&
+                 echo one > a.txt && git add a.txt && git commit -q -m first &&
+                 echo two >> a.txt && git commit -q -am second &&
+                 echo "mynox-git-$(git log --oneline | wc -l)-$(git diff HEAD~1 | grep -c "^+two")"' \
+            < /dev/null >> "$tmp/logmx-ssh" 2>&1 || true
     fi
     sed 's/^/mynox: ssh: /' "$tmp/logmx-ssh" >> "$part" 2>/dev/null || true
     # off, as a person does: poweroff (init's power service, the disk
@@ -3536,11 +3568,20 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     expect "mynox-log: mynox-vi-none-0"
     expect "mynox-log: MYNOX-KB"
     expect "mynox-log: mynox-ping-0 2"
+    expect "mynox-log: mynox-etc-user-1"
+    expect "mynox-log: mynox-keygen-0"
     expect "mynox: poweroff: QEMU ended by itself"
     expect "mynox: poweroff: on the disk: mynox-off"
     expect "mynox-log: mynox: on the disk: mynox-disk"
     expect "mynox: ssh: mynox-ssh-ok /bin/sh 2"
     expect "mynox: ssh: mynox-int-130"
+    expect "mynox: ssh: mynox-no-ok-tty"
+    expect "mynox: ssh: mynox-is-a-tty"
+    if [ -x build/mynox-tools/usr/bin/tcc ]; then
+        expect "mynox: ssh: mynox-cc-ok-2"
+        expect "mynox: ssh: mynox-make-42"
+    fi
+    [ -x build/mynox-tools/usr/bin/git ] && expect "mynox: ssh: mynox-git-2-1"
 fi
 expect "5 * 5 = 25"
 if [ -n "$pc" ]; then

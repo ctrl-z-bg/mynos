@@ -297,7 +297,8 @@ static int console_request(int port, wire_writer * w, wire_reader * r, mynos_msg
   if (wire_get_int(r) != 0 || r->error) {
     unsigned int n;
     const char * m = wire_get_string(r, &n);
-    errno = !r->error && n == 11 && !memcmp(m, "interrupted", 11) ? EINTR : EIO;
+    errno = !r->error && n == 11 && !memcmp(m, "interrupted", 11) ? EINTR
+          : !r->error && n == 14 && !memcmp(m, "not a terminal", 14) ? ENOTTY : EIO;
     mynos_freeMsg(msg);
     return -1;
   }
@@ -537,7 +538,9 @@ static int port_ioctl(int port, struct termios * t, int req, void * arg, int key
       int c = wire_get_int(&rr), rw = wire_get_int(&rr);
       if (!rr.error && c > 0 && rw > 0) { w->ws_col = c; w->ws_row = rw; }
       mynos_freeMsg(&msg);
-    }
+    } else if (errno == ENOTTY) return -1;   /* a console that is no terminal
+                                                (an ssh session's without one):
+                                                isatty says no (mynos-7wqy.15) */
     return 0;
   }
   }
@@ -594,6 +597,7 @@ int ioctl(int fd, IOCTL_REQ req, ...)
     tio_init();
     r = port_ioctl(console_cache.port, &tio, req, arg, 1);
     if (r == 0 || errno != ENOTTY) return r;
+    if (req == TIOCGWINSZ) return r;              /* the console said: no terminal */
     if (req == TIOCSCTTY) return 0;               /* (it is) */
   }
   return result(sys3(NR_ioctl, fd, req, (long)arg));

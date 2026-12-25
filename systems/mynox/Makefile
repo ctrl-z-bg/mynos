@@ -29,18 +29,23 @@ vblkd: $(T)/services/virtio/vblkd
 	$(STRIP) -o $@ $<
 mountd: $(T)/services/mount/mountd
 	$(STRIP) -o $@ $<
+# /etc's passwd, group, shells and resolv.conf (mynos-7wqy.12)
+include $(T)/mynos.mk
+mynox-etc: etc.c $(T)/mynos-lib/lib/libmynos.a
+	$(MYNOS_CC) -Wall -O2 -I$(T)/mynos-lib/include etc.c -o $@ -L$(T)/mynos-lib/lib -lmynos $(MYNOS_LDFLAGS)
+	$(STRIP) $@
 # SSH: nettools' sshd (mynos-7wqy.11), from the package the tree's build
-# made (tools/pkg-build.sh, tmp/packages)
-NETTOOLS = $(lastword $(sort $(wildcard $(T)/tmp/packages/packages/nettools-*.tar)))
+# made last (tools/pkg-build.sh, tmp/packages; the older ones stay there)
+NETTOOLS = $(shell ls -t $(T)/tmp/packages/packages/nettools-*.tar 2>/dev/null | head -1)
 nettools.byte: $(NETTOOLS)
 	tar -xOf $< ./nettools.byte > $@
 
 SBIN = $(T)/init/init.byte init.rc mountd consoled netd vblkd \
 	$(T)/services/tmpfs/tmpfs.byte $(T)/services/pager/pagerd.byte \
-	$(T)/services/ata/ata.byte $(T)/services/fatfs/fatfs.byte \
+	$(T)/services/ata/ata.byte $(T)/services/fatfs/fatfs.byte $(T)/services/ext2/ext2fs.byte \
 	$(T)/services/svcfs/svcfs.byte $(T)/services/logd/logd.byte \
 	$(T)/services/time/timed.byte $(T)/services/secrets/secretsd.byte nettools.byte \
-	telinit shutdown
+	telinit shutdown mynox-etc
 BIN = ocamlrun
 
 # BusyBox's names: bin/ls=busybox, usr/bin/awk=busybox ... (poweroff, halt
@@ -48,13 +53,25 @@ BIN = ocamlrun
 # are scripts of ours, for them)
 APPLETS = $(shell grep -v '^/linuxrc$$\|^/sbin/init$$' $(BUSYBOX)/busybox.links | sed 's,^/,,')
 
-ramdisk.dsk: $(SBIN) $(BIN) fstab telinit shutdown $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
+# nettools' commands (BusyBox's nc stays): the script nettool under each name
+NETTOOLS_COMMANDS = ssh scp sshfs ssh-keygen dig sntp portscan ipc wg net
+
+# MyNOX 1's tools, where tools/build-mynox.sh brought them into the tree
+# (ports/tcc: the C compiler, the C library and its headers; ports/make;
+# ports/git), every file at its place; cc is tcc
+TOOLS = $(T)/build/mynox-tools
+TOOLS_FILES = $(if $(wildcard $(TOOLS)/usr),$(shell cd $(TOOLS) && find . -type f | sed 's,^\./,,'))
+
+ramdisk.dsk: $(SBIN) $(BIN) fstab telinit shutdown nettool $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
 	$(T)/services/fs/memrofs/tool/createDisk \
 	  $(foreach f,$(SBIN),sbin/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \
 	  bin/busybox=$(BUSYBOX)/busybox \
+	  $(foreach c,$(NETTOOLS_COMMANDS),usr/bin/$(c)=nettool) \
+	  $(foreach f,$(TOOLS_FILES),$(f)=$(TOOLS)/$(f)) \
+	  $(if $(wildcard $(TOOLS)/usr/bin/tcc),usr/bin/cc=$(TOOLS)/usr/bin/tcc) \
 	  $(foreach a,$(APPLETS),$(a)=$(BUSYBOX)/busybox) \
 	  etc/fstab=fstab >/dev/null
 
 clean:
-	rm -f ocamlrun consoled netd vblkd mountd nettools.byte ramdisk.dsk
+	rm -f ocamlrun consoled netd vblkd mountd nettools.byte mynox-etc ramdisk.dsk

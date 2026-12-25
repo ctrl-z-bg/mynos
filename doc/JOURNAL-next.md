@@ -4300,3 +4300,62 @@ the power cut while the shell writes, the disk checked at the start, and Linux
 finds nothing wrong.
 **Lesson.** execve, written for Unix's sake, was the simplest way for a service
 to turn out to be another.
+
+## 2026-12-25 — /etc, nettools' names, and a terminal that was none
+
+Three small ones from MyNOX 0's half hour (mynos-7wqy.12, .13, .15).
+
+**/etc.** crontab said "unknown uid 0", nslookup reached no server: MyNOS's
+disk has no passwd, group or resolv.conf, and netd's DHCP answer was in
+netd alone. `mynox-etc`, started by MyNOX's init.rc after netd, asks netd's
+config for the name server and writes resolv.conf at each boot, and makes
+passwd, group and shells where missing (one user, uid 0, `user` and
+`root`). MyNOS's /etc is the same disk's; MyNOS reads none of them.
+
+**nettools' names.** sshd's nettools.byte was on the RAM disk, its commands
+nameless: a script, `nettool`, under each name runs `nettools.byte NAME`
+(BusyBox's whois and nc stay theirs).
+
+**isatty.** `ssh user@mynox "sh -s" < script` ran ash interactive: prompts,
+echo. libmynos's TIOCGWINSZ answered the console's size, or 80x25 when it
+had none, so every console was a terminal. sshd's console with no terminal
+now answers Size with "not a terminal", and libmynos's TIOCGWINSZ gives
+ENOTTY for it (other failures keep the old default). MyNOS's sh asks the
+size through Console.size, which falls back as before. sec_mynox: `[ -t 1 ]`
+false without a terminal, true with one.
+
+**Lesson.** Each was a default that held while one program used it: the
+second system's programs ask the questions the first never did.
+
+## 2026-12-25 — MyNOX 1: tcc, make and git inside, in one night
+
+**What.** mynos-7wqy.4, x86-64: TinyCC (mob b7f9029d), GNU make 4.4.1 and
+git 2.47.1 (zlib 1.3.1), each a recipe in ports/ that fetches and checks
+its sources and cross-builds with musl-gcc and libmynos; MyNOX's RAM disk
+takes what is built (doc/decisions/mynox-toolchain.md). In MyNOX `cc -o
+hello hello.c` takes 0.03 s, make builds a project, git commits.
+
+**How tcc makes MyNOS's programs.** Its implicit switches: `-static
+-Wl,-Ttext=0x40000000`. `/usr/lib/libc.a` is a linker script, `GROUP (
+libmynos.a libc-musl.a )`: libmynos first, as MyNOS's links. What those
+links ask with `-u` (libmynos's stdio, its Linux calls, memcpy) is in
+crt1.o: musl's, linked with an object that refers to them. A first try,
+a tcc built for the container linking a hello for MyNOS, ran at once.
+
+**Found on the way.**
+- tcc found no libtcc1.a: `--libpaths=/usr/lib` takes the place of tcc's
+  own `{B}` (its folder); `{B}:/usr/lib`.
+- GNU make names `bsd_signal`, which is in musl's signal object with
+  `signal`: musl's object came in, and `signal` was defined twice. libmynos
+  gives bsd_signal and __sysv_signal too.
+- git's static helpers (daemon, http-backend, imap-send, git-shell,
+  scalar) are 3 MB each: left out; git's hard links share one copy now
+  (createDisk compares the files' inodes, not only their paths).
+- A test VM of mine still held the SSH port: the next one could not bind
+  it, and I tested the old image for a while. A port a VM forwards is
+  checked free first, or the VM stopped by its pid.
+
+**Lesson.** The first program built inside is the system's test of its
+own ABI: tcc's hello ran because MyNOS's programs are ordinary static
+ELF, and the C library is libmynos then musl, in that order, every time.
+

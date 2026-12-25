@@ -36,6 +36,29 @@ the host, with and without a terminal).
   `/mnt/disk0`, its `etc`, `home`, `var` and `local` at `/etc`, `/home`,
   `/var`, `/usr/local`. A MyNOS disk is a MyNOX disk.
 
+## /etc, and nettools' commands
+
+At each boot `mynox-etc` (`etc.c`) writes `/etc/resolv.conf` with the name
+server netd got by DHCP, and makes `/etc/passwd`, `/etc/group` and
+`/etc/shells` where they are missing: one user, uid 0, `user` (and `root`),
+home `/home/user`, shell `/bin/sh`. `/etc` is the disk's: edit them there.
+nettools' commands have their names (`ssh`, `scp`, `sshfs`, `ssh-keygen`,
+`dig`, `sntp`, `portscan`, `ipc`, `wg`, `net`): `nettool`, a script under
+each name.
+
+## Programs made inside (MyNOX 1, mynos-7wqy.4)
+
+Where they are built (`ports/tcc/build.sh x86_64`, `ports/make/build.sh
+x86_64`, `ports/git/build.sh x86_64`, then `tools/build-mynox.sh`), the
+RAM disk has TinyCC as `cc` and `tcc`, GNU make, git, the C library and
+its headers (`doc/decisions/mynox-toolchain.md`):
+
+    vi hello.c; cc -o hello hello.c && ./hello
+    make
+    git init; git add .; git commit -m first; git log
+
+A program `cc` makes is a MyNOS program like any other (static, libmynos's).
+
 ## Turning it off
 
 `poweroff`, `halt`, `reboot`, `shutdown -h now` (or `-r`, `+M`, `HH:MM`),
@@ -63,12 +86,9 @@ folders, `find`, `grep -r`, `sed -i`, `awk`, `sort | uniq -c`, `diff` and
 |---|---|---|
 | `ps`, `df`, `free`, `mount`, `route` | no `/proc` | mynos-7wqy.9 |
 | `ln -s` | the FAT disk has no links | ext2 (mynos-8byl) |
-| `crontab`, `nslookup` | no `/etc/passwd`, `/etc/resolv.conf` | mynos-7wqy.12 |
-| `ssh`, `scp` from MyNOX | nettools' commands have no names | mynos-7wqy.13 |
 | `wget https://` | "Broken pipe" | mynos-7wqy.14 |
-| `sh -s` over ssh, no terminal | ash thinks it has one | mynos-7wqy.15 |
 | `ip`, `route` | netlink, `/proc/net` (`ping` works since: an ICMP echo socket) | mynos-7wqy.16 |
-| `make`, `cc`, `git`, `python3`, `file`, `strace`, `man`, `zip`, `xz -z` | not there | MyNOX 1 (mynos-7wqy.4) |
+| `python3`, `perl`, `file`, `strace`, `man`, `zip`, `xz -z`; git over http | not there | later |
 
 **What a configure script costs.** GNU hello 2.12.1's configure (25,000
 lines, 276 checks), with a compiler that compiles nothing

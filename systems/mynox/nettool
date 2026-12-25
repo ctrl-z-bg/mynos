@@ -1,0 +1,4 @@
+#!/bin/sh
+# nettools' commands by their names (ssh, scp, sshfs, ssh-keygen, nc...):
+# this script under each name, the command its name (mynos-7wqy.13)
+exec /bin/ocamlrun /sbin/nettools.byte "${0##*/}" "$@"

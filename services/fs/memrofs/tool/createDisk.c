@@ -38,13 +38,17 @@ static const char * source(const char * arg)
 }
 
 /* an earlier argument with the same file, or -1: two names of one file
-   (BusyBox's applets, bin/ls=busybox, bin/cat=busybox) share its contents
-   on the disk, as hard links do */
+   (BusyBox's applets, bin/ls=busybox, bin/cat=busybox), or of two hard
+   links to one (git's commands), share its contents on the disk */
 static int same_file(char ** argv, int i)
 {
+  struct stat a, b;
   int j;
+  if (stat(source(argv[i]), &a) < 0) return -1;
   for (j = 1; j < i; j++)
-    if (strcmp(source(argv[j]), source(argv[i])) == 0) return j;
+    if (strcmp(source(argv[j]), source(argv[i])) == 0 ||
+        (stat(source(argv[j]), &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino))
+      return j;
   return -1;
 }
 

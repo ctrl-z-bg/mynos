@@ -5375,6 +5375,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `task-offline` is `task` without the network. Before it all 30 services of
   a running system were reached from inside. The whole suite on the three
   architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-25** — MyNOX 1 on x86-64 (mynos-7wqy.4): TinyCC, GNU make and
+  git built for MyNOS (`ports/tcc`, `ports/make`, `ports/git`) and on
+  MyNOX's RAM disk; hello.c compiled and run, a project made, commits
+  (sec_mynox); `doc/decisions/mynox-toolchain.md`. libmynos: bsd_signal,
+  __sysv_signal. createDisk shares hard links' contents.
+- **2026-12-25** — MyNOX: /etc's passwd, group, shells and resolv.conf
+  (`mynox-etc`, mynos-7wqy.12); nettools' commands by name (.13); isatty is
+  false on an ssh session without a terminal (sshd says so, libmynos's
+  TIOCGWINSZ gives ENOTTY: .15, both systems).
 - **2026-12-25** — What Cesare met first in MyNOX, fixed for both systems:
   a NULL path is EFAULT in every call of libmynos that takes one (vi without
   a file fell: mynos-ma4h); `socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)` is an

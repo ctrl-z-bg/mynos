@@ -1,7 +1,8 @@
-# MyNOX's mount table: MyNOS's (system/fstab)
+# MyNOX's mount table: MyNOS's (system/fstab). disk: the system's disk,
+# FAT (fatfs) or ext2 (fatfs becomes ext2fs: mynos-8byl.4)
 memrofs  /           ro
 tmpfs    /tmp
-fatfs    /mnt/disk0
+disk     /mnt/disk0
 bind /mnt/disk0/etc    /etc
 bind /mnt/disk0/home   /home
 bind /mnt/disk0/var    /var
