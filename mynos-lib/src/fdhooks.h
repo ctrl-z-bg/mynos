@@ -54,6 +54,9 @@ struct mynos_sock_ops {
   /* execve: the sockets of keep (by their place) told to the new program,
      in *var ("MYNOS_SOCKS=...", malloc's; NULL: none); -1 with errno */
   int (*exec)(const unsigned char * keep, char ** var);
+  /* an interface ioctl (SIOCGIF*, SIOCSIF*, SIOCADDRT) on a socket: 0
+     or -1 (errno); 1: not one (mynos-7wqy.16) */
+  int (*ifreq)(unsigned long req, void * arg);
 };
 #define FORK_BEFORE 0
 #define FORK_CHILD  1

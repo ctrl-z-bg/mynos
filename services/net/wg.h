@@ -14,6 +14,12 @@ void wg_down(void);
 /* wg0 as `wg show` tells it (malloc'ed; "" when it is down) */
 char * wg_show(void);
 int wg_is_up(void);                   /* wg0 set up */
+/* an interface's traffic, for net/1's interfaces (mynos-7wqy.16): netd
+   counts the card's, wg.c wg0's */
+struct if_counts { unsigned long long rx_bytes, rx_packets, tx_bytes, tx_packets; };
+extern struct if_counts wg_counts;
+/* wg0's address, netmask and mtu (when up) */
+void wg_address(unsigned int * address, unsigned int * netmask, int * mtu);
 /* from netd's loop: the packets received, to lwIP; the timers */
 void wg_poll(void);
 

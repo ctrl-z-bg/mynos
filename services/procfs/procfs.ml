@@ -151,6 +151,45 @@ let top_file caller = function
   | "loadavg" -> loadavg () | "mounts" -> mounts caller
   | _ -> Fs.fail Fs.not_found
 
+(* ---- /proc/net: netd's interfaces (net/1's interfaces, mynos-7wqy.16)
+   as Linux's files, for ifconfig and route: the counters netd's (lo's 0),
+   errors and the rest 0 ---- *)
+
+let interfaces () = try Net.call (Net.connect ()) Net.Interfaces with _ -> []
+
+let net_dev () =
+  "Inter-|   Receive                                                |  Transmit\n\
+  \ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+  ^ String.concat "" (List.map (fun (i : Net.iface) ->
+      Printf.sprintf "%6s: %7.0f %7.0f    0    0    0     0          0         0 %8.0f %7.0f    0    0    0     0       0          0\n"
+        i.name i.rx_bytes i.rx_packets i.tx_bytes i.tx_packets) (interfaces ()))
+
+(* an address as /proc/net/route writes it: its four bytes backwards, in
+   hexadecimal (10.0.2.2: 0202000A) *)
+let hex_addr a =
+  match List.map int_of_string_opt (String.split_on_char '.' a) with
+  | [ Some b0; Some b1; Some b2; Some b3 ] -> Printf.sprintf "%02X%02X%02X%02X" b3 b2 b1 b0
+  | _ -> "00000000"
+
+let net_route () =
+  let and_mask a m = match List.map int_of_string_opt (String.split_on_char '.' a),
+                           List.map int_of_string_opt (String.split_on_char '.' m) with
+    | [ Some a0; Some a1; Some a2; Some a3 ], [ Some m0; Some m1; Some m2; Some m3 ] ->
+      Printf.sprintf "%d.%d.%d.%d" (a0 land m0) (a1 land m1) (a2 land m2) (a3 land m3)
+    | _ -> "0.0.0.0" in
+  let line name dest gw flags mask =
+    Printf.sprintf "%s\t%s\t%s\t%04X\t0\t0\t0\t%s\t0\t0\t0\n" name (hex_addr dest) (hex_addr gw) flags (hex_addr mask) in
+  "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+  ^ String.concat "" (List.concat_map (fun (i : Net.iface) ->
+      if i.name = "lo" || i.inet = "0.0.0.0" then []
+      else
+        (* the default route through the gateway (UP, GATEWAY), then the
+           interface's own network (UP) *)
+        (if i.gw <> "0.0.0.0" then [ line i.name "0.0.0.0" i.gw 0x3 "0.0.0.0" ] else [])
+        @ [ line i.name (and_mask i.inet i.mask) "0.0.0.0" 0x1 i.mask ]) (interfaces ()))
+
+let net_files = [ "dev"; "route" ]
+
 let pid_file caller p = function
   | "stat" -> stat_line p | "status" -> status p | "comm" -> comm p ^ "\n"
   | "cmdline" -> args_for caller p
@@ -159,6 +198,7 @@ let pid_file caller p = function
 (* ---- paths ---- *)
 
 type node = Root | Top of string | Pid of Mynos.process | In of Mynos.process * string
+          | Netdir | Netfile of string
 
 let pid_of s = match int_of_string_opt s with Some n when n > 0 && string_of_int n = s -> Some n | _ -> None
 
@@ -171,6 +211,8 @@ let node ?(follow = true) (caller : Ipc.caller) path =
   | "self" :: rest when follow || rest <> [] -> Fs.fail_link 4 (string_of_int caller.pid)
   | [ "self" ] -> Top "self"
   | [ name ] when List.mem name top_files -> Top name
+  | [ "net" ] -> Netdir
+  | [ "net"; f ] when List.mem f net_files -> Netfile f
   | [ n ] -> (match Option.bind (pid_of n) find with Some p -> Pid p | None -> Fs.fail Fs.not_found)
   | [ n; f ] ->
     (match Option.bind (pid_of n) find with
@@ -180,18 +222,20 @@ let node ?(follow = true) (caller : Ipc.caller) path =
   | _ -> Fs.fail Fs.not_found
 
 let info_of caller = function
-  | Root | Pid _ ->
+  | Root | Pid _ | Netdir ->
     { Fs.mode = 0o040555; uid = 0; gid = 0; size = 0.; links = 2; ino = 0;
       atime = 0.; mtime = 0.; ctime = 0. }
   | Top "self" ->
     { Fs.mode = 0o120777; uid = 0; gid = 0; size = float (String.length (string_of_int caller.Ipc.pid));
       links = 1; ino = 0; atime = 0.; mtime = 0.; ctime = 0. }
-  | Top _ | In _ ->
+  | Top _ | In _ | Netfile _ ->
     { Fs.mode = 0o100444; uid = 0; gid = 0; size = 0.; links = 1; ino = 0;
       atime = 0.; mtime = 0.; ctime = 0. }
 
 let contents caller = function
-  | Root | Pid _ -> Fs.fail Fs.is_dir
+  | Root | Pid _ | Netdir -> Fs.fail Fs.is_dir
+  | Netfile "dev" -> net_dev ()
+  | Netfile _ -> net_route ()
   | Top "self" -> Fs.fail Fs.invalid
   | Top name -> top_file caller name
   | In (p, f) -> (try pid_file caller p f with Mynos.Error _ -> Fs.fail Fs.not_found)
@@ -217,7 +261,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Open (path, flags) ->
       if flags land Fs.(o_write lor o_creat lor o_trunc lor o_append) <> 0 then Fs.fail Fs.read_only;
       let n = node caller path in
-      let d = match n with Root | Pid _ -> "" | n -> contents caller n in
+      let d = match n with Root | Pid _ | Netdir -> "" | n -> contents caller n in
       Mutex.protect lock (fun () ->
           if Hashtbl.length files > 64 then forget_ended ();
           let fd = !next in
@@ -239,9 +283,10 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.List path ->
       (match node caller path with
        | Root ->
-         List.map (fun n -> (n, 0)) ("self" :: top_files)
+         ("net", -1) :: List.map (fun n -> (n, 0)) ("self" :: top_files)
          @ List.map (fun (p : Mynos.process) -> (string_of_int p.p_pid, -1)) (processes ())
        | Pid _ -> List.map (fun n -> (n, 0)) pid_files
+       | Netdir -> List.map (fun n -> (n, 0)) net_files
        | _ -> Fs.fail Fs.not_dir)
     | Fs.Stat (path, follow) -> info_of caller (node ~follow caller path)
     | Fs.Fstat fd -> let i, _, _ = file caller fd in i

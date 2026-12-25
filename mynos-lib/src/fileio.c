@@ -587,6 +587,12 @@ int ioctl(int fd, IOCTL_REQ req, ...)
                                                      : fl & ~O_NONBLOCK);
     }
   }
+  /* the network's interfaces, asked on a socket (ifconfig: netd's,
+     socket.c, mynos-7wqy.16) */
+  if (SOCKET(fd) && (req & 0xff00) == 0x8900 && __mynos_sock_ops->ifreq) {
+    int r = __mynos_sock_ops->ifreq(req, arg);
+    if (r <= 0) return r;
+  }
   if (EVENT(fd)) return __mynos_event_ops->ioctl(fd, req, arg);
   if (fd >= 0 && fd <= 2 && std_of(fd) != fd) {   /* redirected to a file */
     errno = ENOTTY;
