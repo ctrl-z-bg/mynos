@@ -25,6 +25,7 @@ tells:
 | `/proc/PID/cmdline` | its arguments, each ended by a NUL (below) |
 | `/proc/self` | a symbolic link to the caller's PID, followed by libmynos |
 | `/proc/uptime`, `meminfo`, `stat`, `loadavg`, `mounts` | the system's |
+| `/proc/net/dev`, `/proc/net/route` | netd's interfaces and their traffic, its routes (net/1's `interfaces`, mynos-7wqy.16) |
 
 - **The state** is `T` for a stopped process, else `S`: the kernel does not
   say whether one is running right now.

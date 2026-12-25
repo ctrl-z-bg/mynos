@@ -5398,6 +5398,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `task-offline` is `task` without the network. Before it all 30 services of
   a running system were reached from inside. The whole suite on the three
   architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-25** — `ifconfig` and `route -n` in MyNOX (mynos-7wqy.16): net/1
+  has a new request, `interfaces` (lo, eth0, wg0 when up; addresses, MAC,
+  MTU, and bytes and packets that netd now counts); procfs makes
+  `/proc/net/dev` and `/proc/net/route` of it, libmynos the `SIOCGIF*`
+  ioctls. Setting an address or a route is refused (EPERM: netd's). `ip`
+  (netlink) is out of MyNOX's BusyBox.
 - **2026-12-25** — MyNOX's X as the only view: `Xmynos -rooted -fullscreen`
   (an option of ours in ports/xserver, off by default) gives X the whole
   screen, without MyNOS's top bar and menu; startx uses it, `WINDOW=1` keeps a
