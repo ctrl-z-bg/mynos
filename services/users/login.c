@@ -252,7 +252,8 @@ static int sudo(int argc, char ** argv)
     sprintf(e, "%s=%s", kept[i], v);
     env[n++] = e;
   }
-  env[n++] = "PATH=/usr/local/bin:/bin:/sbin";
+  /* (MyNOX's commands are in /usr/bin too: BusyBox's id, ls...) */
+  env[n++] = "PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin";
   env[n++] = "HOME=/home/user";
   env[n++] = "USER=system";
   env[n] = NULL;
@@ -275,6 +276,11 @@ static int sudo(int argc, char ** argv)
     }
     *q = 0;
     sh[3] = line;
+    /* a native shell where the system has one (MyNOX's), as login's */
+    if (access("/bin/sh.byte", F_OK) != 0 && access("/bin/sh", X_OK) == 0) {
+      char * native[] = { "sh", "-c", line, NULL };
+      execv("/bin/sh", native);
+    }
     execv("/bin/ocamlrun", sh);
   }
   perror(argv[1]);

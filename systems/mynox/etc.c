@@ -4,11 +4,13 @@
  *   /etc/resolv.conf  the name server netd got by DHCP (nslookup, and any
  *                     program with a resolver of its own), written each
  *                     boot: the network may change
- *   /etc/passwd, /etc/group, /etc/shells, /etc/gitconfig  made only where
- *                     missing (a person may edit them): MyNOS has one user, uid 0,
- *                     named user (and root, the name programs look for),
- *                     its home /home/user, its shell /bin/sh
- * /etc is the disk's, MyNOS's too, which reads none of these.
+ *   /etc/shells       made only where missing (a person may edit it)
+ * The users are userd's, as MyNOS's (doc/decisions/users.md): libmynos's
+ * getpwnam and its kin ask it, and BusyBox asks libmynos. The /etc/passwd,
+ * /etc/group and /etc/gitconfig this program made before MyNOX had users
+ * (one user, uid 0) are taken away where they are as it made them: their
+ * lines came first, and said user 0. One a person wrote stays.
+ * /etc is the disk's, MyNOS's too.
  */
 
 #include <stdio.h>
@@ -50,6 +52,19 @@ static void dns_server(char * out, size_t size)
   mynos_freeMsg(&msg);
 }
 
+/* a file as it was made here, removed (another, a person's, left) */
+static void gone_if_ours(const char * path, const char * text)
+{
+  char b[512];
+  size_t n;
+  FILE * f = fopen(path, "r");
+  if (!f) return;
+  n = fread(b, 1, sizeof b - 1, f);
+  b[n] = 0;
+  fclose(f);
+  if (!strcmp(b, text)) unlink(path);
+}
+
 static void made_if_missing(const char * path, const char * text)
 {
   FILE * f;
@@ -65,14 +80,17 @@ int main(void)
   char dns[64];
   int i;
   FILE * f;
-  made_if_missing("/etc/passwd", "user:x:0:0:MyNOS's user:/home/user:/bin/sh\n"
-                  "root:x:0:0:root:/home/user:/bin/sh\n");
-  made_if_missing("/etc/group", "user:x:0:\nroot:x:0:\n");
+  gone_if_ours("/etc/passwd", "user:x:0:0:MyNOS's user:/home/user:/bin/sh\n"
+               "root:x:0:0:root:/home/user:/bin/sh\n");
+  gone_if_ours("/etc/group", "user:x:0:\nroot:x:0:\n");
+  /* (git took every repository for another's while the files said 1000
+     and the user 0, mynos-goer: now they agree) */
+  gone_if_ours("/etc/gitconfig", "[safe]\n\tdirectory = *\n");
   made_if_missing("/etc/shells", "/bin/sh\n/bin/ash\n");
-  /* git: an ext2 disk's files are its maker's, uid 1000 (tools/ext2-disk.py),
-     and the one user here is uid 0: git took every repository for another
-     person's ("dubious ownership"). One user: all of them are hers */
-  made_if_missing("/etc/gitconfig", "[safe]\n\tdirectory = *\n");
+  /* X's folder of sockets, as Linux's boot makes it: an X server of a
+     user's (startx) will not make it, not being root */
+  mkdir("/tmp/.X11-unix", 01777);
+  chmod("/tmp/.X11-unix", 01777);
   /* the name server: once DHCP has answered (a minute at most) */
   for (i = 0; i < 120; i++) {
     dns_server(dns, sizeof dns);

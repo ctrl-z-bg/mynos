@@ -32,6 +32,17 @@ the host, with and without a terminal).
   (`packages/nettools/README.md`); a session runs ash, with job control.
   `tools/run-mynox.sh` forwards the host's port 2222 to it (`SSHPORT`):
   `ssh -p 2222 user@localhost`.
+- The users, MyNOS's (userd, `doc/decisions/users.md`; mynos-7wqy.36, by
+  Cesare's word): init starts the console's shell through `login`, as the
+  first user's (`user`, 1000, in the groups `admin` and `shared`: its
+  prompt is `~ $`); `login`, `su`, `sudo` and `user` are MyNOS's
+  (services/users), BusyBox's own are left out, and BusyBox asks libmynos
+  (`getpwnam`, from userd) who is who, not `/etc/passwd`. sshd's sessions
+  go through `login`. One person alone sees no difference but the prompt:
+  an administrator writes `/etc` and `/usr/local`. `sudo` asks for one's
+  password, once `user password` has set it; with none it would ask a
+  person through the approvals service, which MyNOX has not, and it says
+  so ("set a password first: user password"). lane c checks both.
 - `fstab`: MyNOS's: the FAT disk at
   `/mnt/disk0`, its `etc`, `home`, `var` and `local` at `/etc`, `/home`,
   `/var`, `/usr/local`. A MyNOS disk is a MyNOX disk.
@@ -39,9 +50,10 @@ the host, with and without a terminal).
 ## /etc, and nettools' commands
 
 At each boot `mynox-etc` (`etc.c`) writes `/etc/resolv.conf` with the name
-server netd got by DHCP, and makes `/etc/passwd`, `/etc/group` and
-`/etc/shells` where they are missing: one user, uid 0, `user` (and `root`),
-home `/home/user`, shell `/bin/sh`. `/etc` is the disk's: edit them there.
+server netd got by DHCP, and makes `/etc/shells` where it is missing. The
+`/etc/passwd`, `/etc/group` and `/etc/gitconfig` it made before MyNOX had
+users (one user, uid 0) it takes away where they are as it made them:
+their lines would come before userd's. `/etc` is the disk's.
 nettools' commands have their names (`ssh`, `scp`, `sshfs`, `ssh-keygen`,
 `dig`, `sntp`, `portscan`, `ipc`, `wg`, `net`): `nettool`, a script under
 each name.
@@ -72,9 +84,8 @@ there are symbolic and hard links, modes (a script with `chmod 755`
 runs), and names that differ only in case; git, make, cc and GNU hello's
 configure and build work. Stopped with no warning, the volume was found
 consistent by e2fsck, and the files were there at the next start (lane c
-checks it). The files belong to uid 1000 while `id -u` says 0
-(mynos-goer, not decided: git is told `safe.directory = *` by
-`/etc/gitconfig` meanwhile).
+checks it). The files belong to who made them, and `id -u` agrees since
+MyNOX has users (mynos-goer): git needs no `safe.directory`.
 
 ## git over the network, curl (mynos-7wqy.17)
 

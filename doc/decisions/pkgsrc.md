@@ -1,7 +1,7 @@
 # pkgsrc for MyNOX: the trial
 
-Status: trial done by agent2 on 2026-12-26 (Emacs added the same day), on Cesare's word ("vai con la
-prova pkgsrc"); **the choice is Cesare's**. mynos-7wqy.7. The files MyNOS
+Status: trial done by agent2 on 2026-12-26 (Emacs added the same day); **pkgsrc chosen by Cesare the same day** ("The choice", below); the trial on Cesare's word ("vai con la
+prova pkgsrc"). mynos-7wqy.7. The files MyNOS
 adds to pkgsrc: `ports/pkgsrc` (its README says how to run it again).
 
 ## The question
@@ -208,6 +208,22 @@ C++ programs of their own (a C++ library, Lerc, linked into Emacs);
 Perl or Python as MyNOS's packages; pkg's side (above).
 
 ## The choice
+
+**Decided (Cesare, 2026-12-26): pkgsrc**, the way Unix programs reach
+MyNOS, with this plan, in order (mynos-7wqy, beads below):
+
+1. pkg installs pkgsrc's packages (`/usr/local`, their file lists and
+   dependencies kept), and where they are published.
+2. The other architectures: i386 and AArch64, the same files with
+   another compiler and machine.
+3. Static only, or MyNOS's shared libraries (its loader, `ld-mynos`):
+   Tcl's bundled modules, Python's.
+4. Python (and Perl).
+5. What is ported by hand built through pkgsrc instead: SDL with MyNOS's
+   video and sound drivers (ports/sdl, sdl2), then DOSBox (and DOSBox-X)
+   and ScummVM, against today's ports.
+
+What follows was the question before the decision.
 
 - **pkgsrc** (agent2's suggestion): its more than 20,000 packages, its fixes for
   each program already written, its own updates; the cost is MyNOS's

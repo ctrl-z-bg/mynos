@@ -166,7 +166,9 @@ let asked (caller : Ipc.caller) task action =
   | Some ((Approvals.Yes | Approvals.All), _) -> ()
   | Some _ -> refuse "denied: an administrator said no"
   | None -> refuse "denied: no administrator answered (approve, the Approvals window, Telegram)"
-  | exception (Mynos.Error _ | Ipc.Remote_error _) -> refuse "denied: nobody can be asked (approvalsd)"
+  | exception (Mynos.Error _ | Ipc.Remote_error _) ->
+    (* (no approvals service, as in MyNOX: a password is the other way) *)
+    refuse "denied: nobody can be asked (no approvalsd); set a password first: user password"
 
 (* ---- signals the kernel refuses ---- *)
 

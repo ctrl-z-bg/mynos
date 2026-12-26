@@ -79,11 +79,18 @@ console instead.
 **Check:**
 
 ```
-~ # uname -s; id -u; pwd
+~ $ uname -s; whoami; id -Gn; pwd
 MyNOS
-0
+user
+user admin shared
 /home/user
 ```
+
+You are the first user, as in MyNOS (`doc/guides/two-people.md`): an
+administrator, who writes `/etc` and `/usr/local` without asking; `user`
+makes more of them. For `sudo`, set a password first (`user password`):
+without one it would ask a person through MyNOS's approvals, which MyNOX
+has not.
 
 The disk is `build/x86_64/tree/systems/mynox/disk.img`, made the first
 time, as MyNOS's is: a MyNOS disk is a MyNOX disk (its `etc`, `home`,
@@ -115,9 +122,9 @@ start: the first login may wait a few seconds.
 ## 4. Edit, compile, clone
 
 ```
-~ # vi hello.c
-~ # cc -o hello hello.c && ./hello
-~ # git clone https://github.com/octocat/Hello-World.git
+~ $ vi hello.c
+~ $ cc -o hello hello.c && ./hello
+~ $ git clone https://github.com/octocat/Hello-World.git
 ```
 
 `cc` is TinyCC: what it makes is a MyNOS program like any other. The
@@ -130,7 +137,7 @@ are in `systems/mynox/README.md`.
 ## 5. X
 
 ```
-~ # startx
+~ $ startx
 ```
 
 The whole screen is X's: twm, an xclock, an xterm (no MyNOS top bar).
@@ -145,7 +152,7 @@ and Exit, or Ctrl-Alt-End: the console comes back.
 ## 6. Turn it off
 
 ```
-~ # poweroff
+~ $ poweroff
 ```
 
 (`reboot`, `halt`, `shutdown -h now`, `shutdown -r +5` too, at the
@@ -180,7 +187,6 @@ checks the disk. The pkgsrc packages are not checked by the suite.
 - `python3`, `perl`, `man`, `file`, `strace`.
 - Programs from pkgsrc (Emacs, tmux, SQLite, git): a trial, whose choice
   is still open (`doc/decisions/pkgsrc.md`); `pkg` does not install them.
-- Several users: on `next` (not `main`) for MyNOS, never tried on a real
-  machine; MyNOX's shell and sessions run as user 0.
+- Several users: on `next` (not `main`), never tried on a real machine.
 - A fork costs some 3 ms (Linux: 0.04), and a `./configure` takes about
   4.5 times Linux's time (`systems/mynox/README.md`).

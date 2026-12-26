@@ -5586,7 +5586,7 @@ no mapping and no bytes for it. For `access`, to write in a folder is to make so
 on a folder on FAT: the old tests did. Before "ready", the old tests of what was touched,
 alone: they take minutes.
 
-## 2026-12-26 — What pjdfstest found (mynos-t6ra.5, branch perms)
+## 2026-12-26 — What pjdfstest found (mynos-t6ra.5)
 
 **The judge.** pjdfstest, run by agent2 on MyNOX with userd: 3,557 answers right on ext2
 before the modes, 5,161 with them and `setegid`. Of the 3,637 wrong ones most are one thing
@@ -5602,3 +5602,106 @@ the file. Those taken away, the true ones were few.
 
 **Lesson.** Count causes, not failures: 646 and 360 of a kind were the echo of one missing
 call. A list by call, as it came, pointed at the sticky folders, where nothing was wrong.
+
+## 2026-12-26 — MyNOX has MyNOS's users (mynos-7wqy.36)
+
+**Context.** Cesare decided on 2026-12-23 that MyNOX has MyNOS's model of
+users, not one of its own; pjdfstest on perms showed it had none: without
+userd every process was user 0, setuid failed, and the suite's
+other-user checks never reached the file. Cesare's word today: MyNOX's
+console becomes the first user's, no longer root's.
+
+**What changed.** init.rc starts userd (`users userd.byte`); init then
+starts the console's shell through `login -f -`, as MyNOS's, and login
+runs MyNOX's native shell (SHELL). login, su, sudo and `user` are on the
+RAM disk; BusyBox's login, su, passwd, adduser and their kin are left out,
+and BusyBox asks the C library for users and groups (USE_BB_PWD_GRP off):
+libmynos's getpwnam, which asks userd. mynox-etc made an /etc/passwd with
+`user` as uid 0 where there was none: with userd its lines would come
+first (libmynos reads the file before userd), and say user 0. It now
+takes away the passwd, group and gitconfig it made, where they are as it
+made them; a person's stays.
+
+**Checked** (x86-64, KVM, an ext2 disk with the old files on it): the
+prompt `~ $`; `user`, 1000, groups user admin shared; the old /etc files
+gone; a new file is user's; git commits without safe.directory (mynos-goer
+gone, as the files' owner and getuid agree); /etc root's and writable by
+the administrator; ssh logs in as 1000. sudo answers "nobody can be
+asked": it asks the approvals service, which MyNOX has not.
+
+**X, as a user.** lane c's startx failed twice: the X server, not being
+root, would not make /tmp/.X11-unix (Linux's boot makes it: mynox-etc now
+does, 1777), and xterm ended at once, "unable to reset uid": its
+setuid(getuid()) was musl's, refused by the kernel, because build-mynox
+linked tcc, make, curl and git again when libmynos is newer, not
+ports/mynox-x: X's programs were a week old. mynox-x is in that list now.
+And the suite's git over ssh put its key in /etc/secrets, which a user may
+not write: ~/.ssh/authorized_keys, as sshd reads a user's own. lane c on
+x86-64: 126 checks, none failed.
+
+**sudo.** Without a password, sudo asks a person through approvalsd, which
+MyNOX has not: a new MyNOX had no way to the system's at all. userd's
+refusal now says what to do ("set a password first: user password"), in
+MyNOS too. With one, sudo ran its command through `/bin/sh.byte`, MyNOS's
+shell, missing in MyNOX, and with a PATH without `/usr/bin` (BusyBox's
+`id`): the native `/bin/sh` where there is no sh.byte, and the PATH of both
+systems. sec_mynox checks both answers.
+
+**Lesson.** "Same model as MyNOS" was decided, but nothing checked it
+until a suite asked who the caller was: a decision without a check is a
+wish.
+
+## 2026-12-26 — Small fixes from the suites: signal masks, long paths, mkfifo, mlock (mynos-7wqy.29-31, .34)
+
+**Symptom.** Open POSIX's sigaction tests: 80 FAIL and 26 CRASH, most of
+them "the signal is blocked while its handler runs" (sigaction 8, 23, 25,
+for each signal). pjdfstest: every long-path test (`*/03.t`) ENAMETOOLONG;
+`mkfifo` of a name that is there EPERM on ext2; `mlock` UNRESOLVED.
+
+**Diagnosis and fixes.**
+- libmynos's `act()` called the handler with nothing more blocked: faults.c
+  did block `sa_mask` and the signal (`__mynos_fault_action`), the ordinary
+  path did not. Now it blocks them in the process's mask (unless
+  `SA_NODEFER`, or `SA_RESETHAND`), puts the mask back after and lets go
+  what came meanwhile. The signal tests: PASS 522 -> 603, CRASH 28 -> 1;
+  81 changed, all to PASS.
+- `pathconf(_PC_PATH_MAX)` was musl's 4096, but a file service takes 1,024
+  bytes from its own root: pjdfstest made paths as long as it was told.
+  Now it says what is left below the folder (POSIX lets it be "relative to
+  the named directory"). And resolve counted a `/` after an empty root
+  (tmpfs's) that it does not write: tmpfs's long paths were a byte short.
+- `mkfifo` and `mknod` of a name that is there: EEXIST before anything
+  else (a service that keeps no pipes said EPERM).
+- ext2fs's walk looked for a name inside a file: ENOTDIR now.
+- `mlock` and its kin: MyNOS keeps no page on a disk, so they do nothing
+  and answer 0.
+
+pjdfstest, against the same run before (both by sudo): ext2 3,603 -> 3,658
+ok, tmpfs 1,447 -> 1,495; no test file went down.
+
+**The race (the next session's reading, before the round).** The first
+version wrote the handler's block into `blocked`, the main thread's mask,
+from whatever thread ran it, and put back what it had seen. But a handler
+runs mostly in the signal thread while the main thread goes on: a
+`sigprocmask(SIG_BLOCK, CHLD, &old)` made meanwhile got the handler's signal
+in `old`, and its later SIG_SETMASK blocked it for good (shells, make,
+git); two handlers in two threads ended in either order, and one left the
+other's signal blocked. Now a handler in the main thread saves and puts
+back its mask (it nests, siglongjmp puts it back); one in another thread
+leaves it alone and counts its signals (`during[sig]`), which hold a signal
+as the mask does; that thread's own mask says them; a fork's child starts
+with none. sigtimedwait, which wrote the mask too from any thread, counts
+the same way. A test of ours (tests/posix: a handler that sleeps 50 ms in
+the signal thread, the main thread blocking and restoring, a block made
+meanwhile, a second signal meanwhile, two handlers at once) passes; Open
+POSIX's 603 stay.
+
+**Left.** sigaction 4-27..52: a handler raises SIGSTOP and the parent
+should see the child stopped; the kernel stops only another process, never
+oneself. That also keeps emacs's and vim's C-z from working: a kernel
+change, mynos-7wqy.42.
+
+**Lesson.** Two paths to the same handler (a fault, a signal) did two
+different things; the one that a suite looked at first was right. And a
+state named "the process's" that one thread writes for another is shared
+data: the suite that passed did not have two threads doing it at once.

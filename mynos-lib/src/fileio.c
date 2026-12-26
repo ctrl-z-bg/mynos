@@ -898,7 +898,8 @@ static int resolve_ro(const char * path, char * name, int * ro)
   }
   l = strlen(mtab[i].path);
   rest = clean + l + (l > 0 && clean[l] == '/');
-  if (strlen(mtab[i].root) + 1 + strlen(rest) >= FS_NAMEMAX) {
+  /* (what is written below: no '/' after an empty root, /tmp's) */
+  if (strlen(mtab[i].root) + (mtab[i].root[0] && rest[0]) + strlen(rest) >= FS_NAMEMAX) {
     pthread_mutex_unlock(&mtab_lock);
     errno = ENAMETOOLONG;
     return -1;
@@ -2236,6 +2237,12 @@ int __mynos_pipe_ready(int fd)
 int mkfifo(const char * path, mode_t mode)
 {
   if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
+  {
+    /* (a name there already: EEXIST, before a file service that keeps no
+       pipes says EPERM: ext2, pjdfstest's mkfifo/09) */
+    struct stat st;
+    if (lstat(path, &st) == 0) { errno = EEXIST; return -1; }
+  }
   int fd = open_file(path, O_RDONLY | O_CREAT | O_EXCL, mode, FS_O_MKPIPE | FS_O_KEEP);
   if (fd < 0) return -1;
   if (!files[fd - FD_BASE].pipe) { unlink(path); close(fd); errno = EPERM; return -1; }
@@ -3929,6 +3936,24 @@ static int stat_asked(const char * path, struct stat * st)
   ret = fstat(fd, st);
   close(fd);
   return ret;
+}
+
+/* pathconf's _PC_PATH_MAX: what a path may have from PATH on, as POSIX
+   lets it say ("relative to the named directory"): a service takes a path
+   of FS_NAMEMAX bytes at most, from its own root, so what PATH's own part
+   takes is not left (pjdfstest's long paths, made as long as this said:
+   4096, musl's constant, were ENAMETOOLONG). The rest is musl's. */
+long pathconf(const char * path, int name)
+{
+  if (name == _PC_PATH_MAX && path) {
+    char inside[FS_NAMEMAX];
+    int ro, n;
+    if (resolve_ro(path, inside, &ro) < 0) return -1;
+    n = (int)strlen(inside);
+    return FS_NAMEMAX - n - (n ? 1 : 0);
+  }
+  if (name == _PC_NAME_MAX) return 255;
+  return fpathconf(-1, name);
 }
 
 /* access: the file's service says, as it would of an open (FS_ACCESS: whose

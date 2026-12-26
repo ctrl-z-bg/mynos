@@ -5613,6 +5613,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   README, `doc/guides/mynox.md` (build, start, SSH, compile, git, X, off;
   its steps tried on a copy of the disk; lane c runs most of them), a line
   in the guides' index and in the manual's chapter 2.
+- **2026-12-26** — MyNOX has MyNOS's users (mynos-7wqy.36, Cesare's word):
+  userd at boot, the console's shell the first user's through login (`~ $`),
+  login/su/sudo/user MyNOS's, BusyBox asking libmynos for users; mynox-etc
+  takes away the uid-0 passwd it made. git needs no safe.directory
+  (mynos-goer). sudo with a password (user password); without one it
+  says so, MyNOX having no approvals service.
+  build-mynox relinks ports/mynox-x too; /tmp/.X11-unix made at boot.
 - **2026-12-26** — Euterpe 0.2 published (mynos-packages db76ec9, from next
   9946d5c5): recording (soundd's duplex stream, virtio and USB interfaces;
   metronome, count-in, punch, the latency measured by a loop cable),
@@ -5701,3 +5708,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `startx`): the clipboard with MyNOS's programs, both ways, as without
   `-rooted` (mynos-opkq; `ports/xserver/check.sh`, x86-64). xserver revision 2,
   published the same day.
+- **2026-12-26** — libmynos, from the suites (MyNOX x86-64): a handler runs
+  with its `sa_mask` and its signal blocked (Open POSIX's signal tests: PASS
+  522 -> 603, CRASH 28 -> 1); `pathconf`'s PATH_MAX what a service takes,
+  long paths on tmpfs a byte longer; `mkfifo`/`mknod` EEXIST; `mlock` and
+  its kin do nothing; ext2fs ENOTDIR (pjdfstest +55 ok on ext2, +48 on
+  tmpfs; mynos-7wqy.29-31, .34). A process that stops itself: mynos-7wqy.42.
+  pjdfstest runs by sudo in MyNOX with users; posixtest's `ONLY=`. A
+  handler in another thread than the main one counts its signals instead of
+  writing the main thread's mask (a race the next session read; a test in
+  tests/posix).

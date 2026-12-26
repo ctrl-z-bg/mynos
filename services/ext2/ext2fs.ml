@@ -913,7 +913,9 @@ let walk names ~follow =
   let rec go d behind = function
     | [] -> d
     | name :: rest ->
-      if d.kind = Dir then need d Fs.a_exec;
+      (* (a file on the way: ENOTDIR, not ENOENT, pjdfstest) *)
+      if d.kind <> Dir then Fs.fail Fs.not_dir;
+      need d Fs.a_exec;
       let f = step d name in
       let behind = behind + String.length name + (if behind > 0 then 1 else 0) in
       if f.kind = Link && (follow || rest <> []) then Fs.fail_link behind (text_of f)
