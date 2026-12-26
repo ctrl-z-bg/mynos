@@ -223,9 +223,8 @@ exception in the kernel. The console's and sshd's are the system's already.
 another user's window (the ports). It needs a terminal held by the system; for
 now `su` says so and names the ways: the console, `ssh NAME@127.0.0.1`.
 
-**Another machine** (ipcd) asks as the system; the disk it is given is without the
-homes but the first user's, `/home/shared` too. A remote caller is not yet a
-local user (RFC, "Impatto").
+**Another machine**: its programs are here the user of the same name's, or, if an
+administrator opened that machine, the system's (`remote-users.md`).
 
 **An administrator's own services.** A name registered by an administrator's
 program, not confined, is found by the system's programs where the system has
@@ -349,7 +348,12 @@ one, the first user's too. Here the first user's windows are the main one's
 own, as always: who is alone pays no copy, and nothing changes in their path. If
 Alessandro prefers them all equal, it is the first user's session that moves.
 
-**Not done:** a video in a seat is drawn, not on the
-display controller's planes; at most four others at once. **Not measured:** the extra
+**A video in a seat** goes on the display controller's planes (mynos-t6ra.9): the layer is
+the main displayd's, for the seat's window; the seat's displayd asks for it, keeps it at
+the program's window, and leaves the holes in its picture where nothing of its own covers
+the video. The pictures go from mediad to the main one, as always. One for a desktop. A
+VNC viewer of that desktop sees the hole black meanwhile.
+
+**Not done:** at most four others at once. **Not measured:** the extra
 copy on a Raspberry (each frame of a seat is copied once more). Never run on a real
 machine.

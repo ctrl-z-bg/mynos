@@ -5403,3 +5403,42 @@ machine without time is the likely place: a press and its release 0.12 s apart).
 **Fix.** Open is clicked again if nothing comes, three times at most.
 
 **Lesson.** Before explaining where the pointer is, read what the test did last.
+
+## 2026-12-26 — A caller from another MyNOS is somebody here (mynos-t6ra.8)
+
+**Before.** The bridge made every call of another machine's as the system. With two
+users on each machine, whoever sat there was here the first user, and the homes of the
+others were kept out by a rule in the bridge, their owners' own too.
+
+**Done.** Each program there says whose it is; here a program of the user of that name
+makes its calls (`ipcd --as PORT`, started through `login -f`). No service was changed
+for it: the kernel says ale, and what holds for ale holds. An administrator may open a
+machine, which then does everything, as Cesare asked, for experiments.
+
+**Found by the test of two machines.** The rule that kept the others' homes out was looked
+at before it was known whose the call was: ale was refused her own files. The question
+"whose" is now the first, once for each connection.
+
+**Lesson.** To give a right to somebody it is simpler to be that somebody for a moment than
+to teach every service to ask on whose behalf it is called.
+
+## 2026-12-26 — Another user's video on the display controller's layers (mynos-t6ra.9)
+
+**Before.** A video at the desktop of the user who sat down second was drawn by the
+processor, pixel by pixel: that user's displayd composes in memory and has no controller.
+
+**Done.** Who makes the pictures (mediad) already gives them to the main displayd, by a
+token. So only the place was missing: a seat's displayd asks the main one for a layer of
+its own window there, at the place its program's window has on the screen, and gives the
+program that token. The holes are in the seat's picture, which the main displayd already
+shows as it is: where a window or a menu of hers covers the video there is no hole, and
+the main one need not know it. No picture goes through one more process.
+
+**Tried without a controller.** `/home/user/testlayers`: layers that show nothing, their
+holes a colour that a picture of the screen has. tests/users/video.py counts it.
+
+**Limits.** One such video for a desktop, two layers in all. Who looks at that desktop by
+VNC meanwhile sees the hole, black. Not yet seen on a Raspberry or a PC's planes.
+
+**Lesson.** Two pieces made for something else, a token and a hole that is a pixel, fitted
+across two processes with no copy: look for what the parts already say to each other.

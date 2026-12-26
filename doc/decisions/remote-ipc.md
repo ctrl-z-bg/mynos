@@ -372,4 +372,5 @@ key it proved, and the program there.
   test plays a bridge on one machine (`tests/net/fakebridge.ml`): llmd's
   limit for pi400, its use apart, approvalsd naming it.
 - **Not yet**: permissions by machine in other services (fatfs's files),
-  and a remote caller's own identity beyond its machine (users).
+  and a remote caller's own identity beyond its machine (users: done on
+  2026-12-26, `remote-users.md`).

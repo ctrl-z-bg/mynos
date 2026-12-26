@@ -5662,3 +5662,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   MyNOS (mynos-t6ra, steps 1 to 4 and the openings; `doc/decisions/users.md`,
   `doc/guides/two-people.md`). Left: Unix permissions on ext2, `su` in a window, a
   try on real machines. Never yet on `main`.
+- **2026-12-26** — A program of another MyNOS is here the user of
+  the same name; `ipc open MACHINE` lets a trusted machine do everything
+  (mynos-t6ra.8, `doc/decisions/remote-users.md`, nettools 1.22).
+  tests/users/machines.py, lane k: two machines, FAT and ext2.
+- **2026-12-26** — A video at another user's desktop on the display controller's layers
+  (mynos-t6ra.9; tests/users/video.py, lane k, with a controller of the test's). To be
+  tried on a Raspberry. A system's level for the packages (`Pkgdb.level`, 2.1.1: the
+  users): nettools asks for it, and a 2.1 without users keeps the one it has
+  (mynos-t6ra.10, mynos-5kxj).
