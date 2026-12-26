@@ -34,6 +34,24 @@ pid = lambda: (re.findall(r"^ *(\d+) +1 +\d+ +(?:io +)?clipboard ", m.type("ps")
 a = pid(); t = m.type("kill clipboard"); time.sleep(2 * slow); b = pid()
 say("an administrator ends a service's process, init starts it again", a != "0" and b != "0" and a != b, "%s %s %s" % (a, b, t))
 
+# ---- the first user's screen by httpd's page, through ssh -L ----
+import socket
+def page(user, pw, n):
+    """/screen/ws asked through that user's ssh -L: the answer's first line"""
+    at = 47300 + (port - 47260) * 4 + n
+    p = subprocess.Popen(["ssh", *OPTS, "-N", "-L", "127.0.0.1:%d:127.0.0.1:80" % at, "-p", str(port), user + "@127.0.0.1"], env=env(pw),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, start_new_session=True)
+    time.sleep(3 * slow); got = ""
+    try:
+        for what in ("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+                     "GET /screen/ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"):
+            s = socket.create_connection(("127.0.0.1", at), 10); s.settimeout(15 * slow); s.sendall(what.encode())
+            got += s.recv(400).decode("latin-1").split("\r\n")[0] + "; "; s.close()
+    except OSError as e: got += repr(e)
+    os.killpg(p.pid, signal.SIGKILL); p.wait(); return got
+a, b = page("user", "cespass1", 0), page("ale", "alepass1", 1)
+say("the page of the screen: the first user's ssh -L, not another's", "101" in a and "200" in b and "403" in b, a + "|" + b)
+
 # ---- asked of an administrator ----
 def asks(user, pw, command, what, answer):
     """a command that waits for an answer; what waits, seen and answered by the first user"""

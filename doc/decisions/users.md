@@ -210,8 +210,13 @@ From another machine: `ssh -L 5901:127.0.0.1:5901 ale@MACHINE` and a VNC viewer 
 - It stays when the ssh ends, with its windows; `gui` finds it again; `gui stop`,
   or the menu's Exit, ends it.
 - vncd asks for no password, as before. Two checks take its place: vncd serves
-  sshd and its own user's programs only; sshd forwards nobody to a server of
+  sshd and its own user's programs only; sshd takes nobody to a server of
   another user's on this machine.
+- **Another user's `ssh -L` is that user's**: the connection is made by a program
+  of the user (`nettools nc`, through the login), not by sshd. This machine's
+  servers know a person by who connects, and from sshd they took anybody for the
+  first user: httpd's page `/screen` gave ale the first user's screen and
+  keyboard. The first user's own forwarding is sshd's, as before.
 - Memory: the composed picture, W x H x 4 (4 MB at 1280x800), and the windows;
   the "screen" it would copy to is never touched.
 - The first user's screen: what changed in its path is one test for each copy to

@@ -61,7 +61,14 @@ let asker_of (caller : Ipc.caller) asker =
   match Ipc.remote caller with
   | Some r -> Printf.sprintf "%s, from %s (%s on it, its key verified)" asker r.Ipc.machine r.Ipc.program
   | None when Ipc.bridged caller -> asker ^ ", from another machine (not verified)"
-  | None -> asker
+  (* another user's program says of itself what it likes: whose it is, first *)
+  | None ->
+    let id = Identity.of_pid caller.Ipc.pid in
+    if id.user = 0 || Identity.in_group id Identity.admin_group then asker
+    else
+      let name = match List.find_opt (fun (u : Users.user) -> u.number = id.user) (Users.call Users.List) with
+        | Some u -> u.name | None | exception _ -> string_of_int id.user in
+      Printf.sprintf "the user %s (says: %s)" name asker
 
 let key_of caller = match Ipc.remote caller with Some r -> r.Ipc.key | None -> ""
 

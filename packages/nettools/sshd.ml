@@ -523,12 +523,44 @@ let subsystem ~user name ~output ~exited =
     Some (Ssh_server.threaded ~input ~input_eof:(fun () -> stop (); exited 0) ~stop)
   end
 
+(* nettools itself, to run one of its commands *)
+let nettools args =
+  let pkg = "/usr/local/bin/nettools.byte" in
+  let self = if Sys.file_exists pkg then pkg else Sys.executable_name in
+  let elf = try In_channel.with_open_bin self (fun ic -> really_input_string ic 4 = "\x7fELF") with _ -> false in
+  if elf then (self, Array.of_list (self :: args)) else ("/bin/ocamlrun", Array.of_list ("ocamlrun" :: self :: args))
+
+(* another user's forwarding: the connection is a program's of that user (nc),
+   not ours. This machine's servers look at who connects (httpd's page of the
+   screen, vncd): from us they would take it for the first user's *)
+let forward_as ~user ~host ~port =
+  let lock = Mutex.create () and some = Condition.create () in
+  let held = Queue.create () and size = ref 0 and over = ref false in
+  let with_lock f = Mutex.protect lock f in
+  let output d = if d <> "" then with_lock (fun () ->
+      while !size > 262144 && not !over do Condition.wait some lock done;
+      Queue.push d held; size := !size + String.length d; Condition.broadcast some) in
+  let stop () = with_lock (fun () -> over := true; Condition.broadcast some) in
+  let s = start ~program:(nettools [ "nc"; host; string_of_int port ]) ~user ~env:[] ~pty:None ~command:None
+      ~output ~errors:ignore ~exited:(fun _ -> stop ()) () in
+  let read () = with_lock (fun () ->
+      while Queue.is_empty held && not !over do Condition.wait some lock done;
+      if Queue.is_empty held then ""
+      else begin
+        let d = Queue.pop held in
+        size := !size - String.length d; Condition.broadcast some; d
+      end) in
+  Ok { Ssh_server.read; write = s.Ssh_server.input; write_eof = s.input_eof; close = (fun () -> stop (); s.stop ()) }
+
 (* a forwarded channel: a TCP connection through netd *)
 let forward ~user ~host ~port =
   if user = ipc_user && not (Ssh_server.local host && port = Ipc_disc.port) then
     Error (1, "the user ipc reaches ipcd only")
   else if not (!forward_anywhere || Ssh_server.local host) then
     Error (1, "forwarding goes to this machine only (sshd -F: anywhere)")
+  else if users_there () && (match person user with Some p -> not (is_first p) | None -> false) then
+    (try forward_as ~user ~host:(if Ssh_server.local host then "127.0.0.1" else host) ~port
+     with e -> Error (2, Net_io.error e))
   else match Net_io.connect (if Ssh_server.local host then "127.0.0.1" else host) port with
     (* a server of another user's on this machine (a desktop's vncd, which asks
        for no password): not through us, whom it takes for the system *)

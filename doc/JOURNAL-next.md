@@ -5095,3 +5095,17 @@ became has the console, whatever userd says.
 
 **Lesson.** A check on the way to the console must not wait for the disk. And the
 new tests all had a disk: the suite's old sections, without one, found it.
+
+## 2026-12-26 — Another user's ssh -L reached the screen (mynos-t6ra.3, branch users)
+
+**Finding.** Read, not seen: no test had tried it. httpd's page `/screen` is for
+"nettools, started by a person", which is what sshd is when it forwards a port. With
+several users the person is any of them: ale, by `ssh -L 8080:127.0.0.1:80`, would
+have had the first user's screen, keyboard included, while a vncd ran.
+
+**Fix.** Another user's forwarded connection is made by a process of that user, so
+that every server that looks at who connects sees who it is; httpd looks at the
+user too. doors.py asks for the page as both.
+
+**Lesson.** A check on the program (which one, started by whom) said "a person" when
+there was one person. Each such check is to be read again: which person?
