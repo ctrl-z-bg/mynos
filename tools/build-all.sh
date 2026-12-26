@@ -41,6 +41,7 @@
 #                                    (the OCaml toplevel), programs
 #   tests/abi/abi                    system call checks
 #   tests/mounts/mounts              mount tables, namespaces (mountd)
+#   tests/users/identity             whose a process is (native 52)
 #   tests/bench/bench                page faults, system calls, IPC: their costs
 #   tests/fpu/fpu                    the FPU state of each thread
 #   tests/smp/smp                    threads on several processors at once
@@ -105,6 +106,7 @@ make -C tests/usb
 make -C tests/stress
 make -C mynos-lib/ocaml
 make -C tests/mounts
+make -C tests/users
 make -C tests/pkgnative           # (pkg98.byte needs mynos.cma)
 (cd tests/mynos-ocaml && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o mynos_test.byte mynos_test.ml)

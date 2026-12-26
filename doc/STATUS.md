@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 
 ---
 
@@ -5584,3 +5584,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-25** — ext2fs refuses changes once init has closed the disk for the
   power-off (fs/1's new request `finish`): logd's lines left it "in use" one time in five soon after a start
   (mynos-8byl.4).
+- **2026-12-26** — (branch `users`, not on `next`) Several users, step 1 begun
+  (mynos-t6ra.1, doc/decisions/users.md): the kernel keeps a user and at most 32
+  groups for each process (native 52), and holds signals, ports, the recorder and
+  its log to them; tests/users/identity (lane a). Alessandro's opinion to come.

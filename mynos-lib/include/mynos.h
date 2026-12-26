@@ -35,6 +35,8 @@
 /* privileges of a process (doc/decisions/identity-and-permissions.md):
    given at spawn, at most the parent's own */
 #define MYNOS_PRIV_IO 1        /* port I/O and IRQs: drivers */
+#define MYNOS_PRIV_USERS 4     /* whose a process is, changed: userd
+                                  (mynos_user) */
 #define MYNOS_PRIV_NS 2        /* a process's namespace changed: mountd
                                   (mynos_namespace) */
 /* with driverRegister's irq: a PCI line, level-triggered, which drivers
@@ -231,6 +233,35 @@ int mynos_fromSystem(int channel);
 #define MYNOS_SESSION_NEW  3
 #define MYNOS_GROUP_SYSTEM 1
 int mynos_group(int op, int pid, int group);
+/* whose a process is (native 52, doc/decisions/users.md): its user, a
+   number, 0 the system, and the groups that user is in, all in one call.
+   The parent's at spawn and fork, kept by exec. MYNOS_USER_OF: pid a's (0:
+   ours); MYNOS_USER_CALLER: that of who is at the other end of channel a: a
+   service's caller. MYNOS_USER_SET: process a is id's from now on, without
+   privileges; MYNOS_USER_REVOKE: no process of user a is in group g any
+   more; MYNOS_USER_WATCHERS: who is in group a may use the recorder and
+   read the kernel's log (all three MYNOS_PRIV_USERS: userd's).
+   MYNOS_USER_DROP: our own groups are id's, fewer. 0 or an error.
+   What follows from it: a user's process signals only that user's, and
+   connects only to that user's ports and the system's */
+#define MYNOS_USER_OF       0
+#define MYNOS_USER_CALLER   1
+#define MYNOS_USER_SET      2
+#define MYNOS_USER_DROP     3
+#define MYNOS_USER_REVOKE   4
+#define MYNOS_USER_WATCHERS 5
+#define MYNOS_GROUPS_MAX    32
+#define MYNOS_IDENTITY_CONFINED 0x100   /* in a fence (an agent's task) */
+struct mynos_identity {
+  int pid;
+  unsigned int user;
+  unsigned int flags;         /* MYNOS_PRIV_*, MYNOS_IDENTITY_CONFINED */
+  unsigned int ngroups, groups[MYNOS_GROUPS_MAX];
+};
+int mynos_user(int op, int a, struct mynos_identity * id);
+int mynos_revokeGroup(int user, unsigned int group);
+/* whether that identity is in the group (the system is in all) */
+int mynos_inGroup(const struct mynos_identity * id, unsigned int group);
 /* what a thread did wrong, handed to its program (native 51, doc/decisions/
    signals.md): the kernel leaves this on the thread's stack and lets it go
    on at the address set, the record's in the first argument (the i386: eax),

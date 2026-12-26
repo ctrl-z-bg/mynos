@@ -1,0 +1,98 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This library is free software; you can redistribute it and/or modify
+  it under the terms of the GNU Lesser General Public License, version
+  2.1, with the OCaml static linking exception (mynos-lib/COPYING.LIB;
+  SPDX-License-Identifier: LGPL-2.1-only WITH OCaml-LGPL-linking-exception).
+  A program may contain it and have the license its authors choose.
+*/
+
+/*
+ * Whose a process is (native 52, doc/decisions/users.md): its user, a
+ * number, and the groups that user is in. The kernel has them; only userd
+ * changes them. Unix's calls about one's own are answered from there
+ * (getuid is the kernel's own, Linux's number): to become the user one is
+ * already is done, any other is refused, for there is no setuid program
+ * here (su and sudo ask userd).
+ */
+
+#define _GNU_SOURCE
+#include <errno.h>
+#include <grp.h>
+#include <unistd.h>
+#include <mynos.h>
+#include "syscall.h"
+
+int mynos_user(int op, int a, struct mynos_identity * id)
+{
+  return (int)__mynos_syscall(52, op, a, (long)id, 0, 0);
+}
+
+int mynos_revokeGroup(int user, unsigned int group)
+{
+  return (int)__mynos_syscall(52, MYNOS_USER_REVOKE, user, (long)group, 0, 0);
+}
+
+int mynos_inGroup(const struct mynos_identity * id, unsigned int group)
+{
+  unsigned int i;
+  if (id->user == 0) return 1;
+  for (i = 0; i < id->ngroups; i++) if (id->groups[i] == group) return 1;
+  return 0;
+}
+
+/* musl's setuid and the like go to every thread by a signal of its own (34),
+   which here ended the program: X.Org's server reading its cookies
+   (mynos-seas). (-1: left as it is) */
+static int ours(uid_t a, uid_t b, uid_t c)
+{
+  uid_t me = getuid();
+  if ((a == me || a == (uid_t)-1) && (b == me || b == (uid_t)-1) && (c == me || c == (uid_t)-1)) return 0;
+  errno = me == 0 ? EINVAL : EPERM;
+  return -1;
+}
+
+int setuid(uid_t u) { return ours(u, u, u); }
+int setgid(gid_t g) { return ours(g, g, g); }
+int seteuid(uid_t u) { return ours(u, u, u); }
+int setegid(gid_t g) { return ours(g, g, g); }
+int setreuid(uid_t r, uid_t e) { return ours(r, e, e); }
+int setregid(gid_t r, gid_t e) { return ours(r, e, e); }
+int setresuid(uid_t r, uid_t e, uid_t s) { return ours(r, e, s); }
+int setresgid(gid_t r, gid_t e, gid_t s) { return ours(r, e, s); }
+
+/* the groups of the process: its user's own, which has the user's number,
+   and those the kernel keeps */
+int getgroups(int size, gid_t list[])
+{
+  struct mynos_identity id;
+  int n;
+  unsigned int i;
+  if (size < 0) { errno = EINVAL; return -1; }
+  if (mynos_user(MYNOS_USER_OF, 0, &id) < 0) id.user = id.ngroups = 0;
+  n = 1 + (int)id.ngroups;
+  if (size == 0) return n;
+  if (size < n) { errno = EINVAL; return -1; }
+  list[0] = id.user;
+  for (i = 0; i < id.ngroups; i++) list[i + 1] = id.groups[i];
+  return n;
+}
+
+/* fewer groups, for good: the kernel checks that they are among ours. (The
+   user's own is not in its list: it goes without saying) */
+int setgroups(size_t n, const gid_t * list)
+{
+  struct mynos_identity id = { 0 };
+  uid_t me = getuid();
+  size_t i;
+  for (i = 0; i < n; i++) {
+    if (list[i] == me) continue;
+    if (id.ngroups == MYNOS_GROUPS_MAX) { errno = EINVAL; return -1; }
+    id.groups[id.ngroups++] = list[i];
+  }
+  if (mynos_user(MYNOS_USER_DROP, 0, &id) < 0) { errno = me == 0 ? EINVAL : EPERM; return -1; }
+  return 0;
+}

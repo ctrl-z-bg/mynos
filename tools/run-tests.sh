@@ -170,6 +170,26 @@ if [ -f tests/effects/effects.byte ]; then
 fi
 }
 
+sec_users() {
+# whose a process is (native 52, mynos-t6ra): tests/users/identity makes
+# copies of itself two users', and each tries what is the other's
+if [ -f tests/users/ramdisk.dsk ]; then
+    : > "$tmp/logu"
+    timeout $((40 * slow)) tools/run-qemu.sh \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        tests/users/identity tests/users/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logu" &
+    qemu=$!
+    while kill -0 $qemu 2>/dev/null &&
+          ! grep -aqE '^identity: (all checks passed|SOME CHECKS FAILED)' "$tmp/logu" 2>/dev/null; do
+        sleep 0.5
+    done
+    kill $qemu 2>/dev/null || true
+    wait $qemu 2>/dev/null || true
+    cat "$tmp/logu" >> "$part"
+fi
+}
+
 sec_mounts() {
 # the mount tables and namespaces (mynos-ewyy.1): mountd as a module,
 # tests/mounts mounts and unmounts memrofs, binds /etc, and a child of its
@@ -3678,7 +3698,7 @@ for lane in ${LANES:-$lanes_all}; do
         part=$tmp/part-$lane
         : > "$part"
         case $lane in
-            a) timed sec_first; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
+            a) timed sec_first; timed sec_users; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
             c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev ;;
             d) timed sec_gui ;;
@@ -3847,6 +3867,10 @@ fi
 if [ -f tests/dyn/ramdisk.dsk ]; then
     of a
     expect "dyn: all checks passed"        # ld-mynos, shared libraries, dlopen
+fi
+if [ -f tests/users/ramdisk.dsk ]; then
+    of a
+    expect "identity: all checks passed"   # whose a process is (mynos-t6ra.1)
 fi
 if [ -f tests/mounts/ramdisk.dsk ]; then
     of a

@@ -39,6 +39,7 @@ tests/regions/regions_test
 tests/lwip/ackheld
 tests/abi/abi
 tests/mounts/mounts
+tests/users/identity
 tests/posix/posix
 tests/posix/alone
 tests/posix/ocamlrun

@@ -329,7 +329,7 @@ CAMLprim value caml_mynos_spawn(value path, value argv, value env, value privs)
   char ** a = c_strings(argv);
   char ** e = Is_block(env) ? c_strings(Field(env, 0)) : NULL;
   caml_enter_blocking_section();
-  ret = mynos_spawnPriv(p, a, e, Long_val(privs) & (MYNOS_PRIV_IO | MYNOS_PRIV_NS));
+  ret = mynos_spawnPriv(p, a, e, Long_val(privs) & (MYNOS_PRIV_IO | MYNOS_PRIV_NS | MYNOS_PRIV_USERS));
   caml_leave_blocking_section();
   caml_stat_free(p);
   free_strings(a);
@@ -656,6 +656,39 @@ CAMLprim value caml_mynos_signal(value pid, value sig, value tree)
   check("signal", Bool_val(tree) ? mynos_signalTree(Int_val(pid), Int_val(sig))
                                  : mynos_signal(Int_val(pid), Int_val(sig)));
   return Val_unit;
+}
+
+/* whose a process is (native 52, Identity): what the kernel answers, 0 or
+   negative; caml_mynos_identity: (pid, user, flags, groups) of a pid, or of
+   who is at the other end of a channel, None if it is not there */
+CAMLprim value caml_mynos_identity(value op, value a)
+{
+  CAMLparam0();
+  CAMLlocal3(r, t, g);
+  struct mynos_identity id;
+  unsigned int i;
+  if (mynos_user(Int_val(op), Int_val(a), &id) < 0) CAMLreturn(Val_none);
+  g = id.ngroups ? caml_alloc(id.ngroups, 0) : Atom(0);
+  for (i = 0; i < id.ngroups; i++) Store_field(g, i, Val_long(id.groups[i]));
+  t = caml_alloc_tuple(4);
+  Store_field(t, 0, Val_int(id.pid));
+  Store_field(t, 1, Val_long(id.user));
+  Store_field(t, 2, Val_int(id.flags));
+  Store_field(t, 3, g);
+  r = caml_alloc_some(t);
+  CAMLreturn(r);
+}
+
+CAMLprim value caml_mynos_user(value op, value a, value user, value groups)
+{
+  struct mynos_identity id = { 0 };
+  unsigned int i, n = Wosize_val(groups);
+  if (Int_val(op) == MYNOS_USER_REVOKE) return Val_int(mynos_revokeGroup(Int_val(a), Long_val(user)));
+  if (n > MYNOS_GROUPS_MAX) return Val_int(MYNOS_ERR_INVALID);
+  id.user = Long_val(user);
+  id.ngroups = n;
+  for (i = 0; i < n; i++) id.groups[i] = Long_val(Field(groups, i));
+  return Val_int(mynos_user(Int_val(op), Int_val(a), &id));
 }
 
 /* a process's group and session (native 50): a number, negative an error */

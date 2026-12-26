@@ -182,6 +182,9 @@ static int makeProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
     desc->confined = parent ? parent->confined : 0;
     desc->group = parent && parent->group ? parent->group : 1;
     desc->session = parent && parent->session ? parent->session : 1;
+    desc->user = parent ? parent->user : 0;
+    desc->ngroups = parent ? parent->ngroups : 0;
+    if (parent) kmemcpy(desc->groups, parent->groups, sizeof desc->groups);
   }
   trace_setName(desc->name, names);
   {                                    /* OCaml bytecode, on ocamlrun? */
@@ -374,12 +377,19 @@ static void fenceForget(pid_t pid) {
     fences[k].reached[PSLOT(pid) / 32] &= ~(1u << PSLOT(pid) % 32);
 }
 
+/* the system's processes, and those of the same user (native 52, below) */
+static int sameUser(process_descriptor_t * self, process_descriptor_t * p) {
+  return self->user == 0 || self->user == p->user;
+}
+
 /* may the current process connect to this port? */
 int fenceReaches(port_t * port) {
   process_descriptor_t * self = processTable[currProcess], * p;
   fence_t * f;
+  /* (another user's program: only the system's are for everybody) */
+  if ((p = proc(port->owner)) != NULL && !sameUser(self, p) && p->user != 0) return 0;
   if (!self->confined) return 1;
-  if ((p = proc(port->owner)) != NULL && p->ns == self->ns) return 1;
+  if (p != NULL && p->ns == self->ns) return 1;
   if ((f = fenceOf(self->ns, 0)) == NULL) return 0;
   if (port->named) return (port->fences >> (f - fences)) & 1;
   return (f->reached[PSLOT(port->owner) / 32] >> PSLOT(port->owner) % 32) & 1;
@@ -560,9 +570,9 @@ void killProcess(int status) {
 }
 
 /* kill (34): end another process, as if it had been killed (SIGKILL).
-   Not init, not the idle process, and not a process with privileges the
-   caller lacks (drivers: only a driver ends a driver). A process may end
-   itself. */
+   Not init, not the idle process, not a process with privileges the
+   caller lacks (drivers: only a driver ends a driver), and not another
+   user's, but for the system (user 0). A process may end itself. */
 int _mynos_syscall_kill(pid_t pid) {
   return _mynos_syscall_signal(pid, SIGKILL);
 }
@@ -638,6 +648,7 @@ int _mynos_syscall_signal(pid_t pid, int sig) {
   if (p == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
   if (PSLOT(pid) == 0 || pid == 1) return MYNOS_ERR_DENY;
   if (p->privileges & ~self->privileges) return MYNOS_ERR_DENY;
+  if (!sameUser(self, p)) return MYNOS_ERR_DENY;
   if (self->confined && !ofFence(self, p)) return MYNOS_ERR_DENY;
   if (sig < 1 || sig >= NSIGNALS) return MYNOS_ERR_INVALID;
   /* (stopped, it takes what is sent once it goes on) */
@@ -793,6 +804,94 @@ int _mynos_syscall_group(int op, int pid, int group) {
     for (i = 1; i < numProcess; i++)       /* (not a group's leader) */
       if (processTable[i] && processTable[i]->group == self->pid) return MYNOS_ERR_DENY;
     return self->group = self->session = self->pid;
+  }
+  return MYNOS_ERR_INVALID;
+}
+
+/* user (52, doc/decisions/users.md): whose a process is, a number, and the
+   groups that user is in, at most USER_GROUPS numbers. The kernel keeps them,
+   says them, and holds kill, the ports and the recorder to them; names,
+   passwords, what a group is for, who is an administrator: userd's, and
+   the services'. User 0 is the system.
+     MYNOS_USER_OF pid buf (0: the caller)  its identity, in one call
+     MYNOS_USER_CALLER channel buf          that of the process at the other
+                                            end of the caller's channel
+     MYNOS_USER_SET pid buf                 the user and groups in buf are
+                                            that process's from now on; its
+                                            privileges go (MYNOS_PRIV_USERS)
+     MYNOS_USER_DROP buf                    the caller's groups are those in
+                                            buf, all among those it has
+     MYNOS_USER_REVOKE user group           no process of that user is in
+                                            that group (MYNOS_PRIV_USERS)
+     MYNOS_USER_WATCHERS group              who is in it may use the recorder
+                                            and read the kernel's log, which
+                                            have everybody's (MYNOS_PRIV_USERS;
+                                            0: the system only) */
+static uint32_t watchers;
+extern int _mynos_syscall_channelPeer(int32_t c);
+
+int inGroup(process_descriptor_t * p, uint32_t group) {
+  uint32_t i;
+  for (i = 0; i < p->ngroups; i++) if (p->groups[i] == group) return 1;
+  return 0;
+}
+
+/* may the current process see what everybody does? */
+int mayWatch(void) {
+  process_descriptor_t * self = processTable[currProcess];
+  return self->user == 0 || (watchers != 0 && inGroup(self, watchers));
+}
+
+int _mynos_syscall_user(int op, int a, struct mynos_identity * buf) {
+  process_descriptor_t * self = processTable[currProcess], * p;
+  int priv = self->privileges & MYNOS_PRIV_USERS;
+  struct mynos_identity id;
+  uint32_t i, k;
+  switch (op) {
+  case MYNOS_USER_CALLER:
+    a = _mynos_syscall_channelPeer(a);
+    if (a < 0) return a;
+    /* fall through */
+  case MYNOS_USER_OF:
+    p = a == 0 ? self : proc(a);
+    if (p == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
+    kbzero(&id, sizeof id);
+    id.pid = p->pid;
+    id.user = p->user;
+    id.flags = (p->privileges & 0xFF) | (p->confined ? MYNOS_IDENTITY_CONFINED : 0);
+    id.ngroups = p->ngroups;
+    kmemcpy(id.groups, p->groups, p->ngroups * sizeof id.groups[0]);
+    return copy_to_user(buf, &id, sizeof id) < 0 ? MYNOS_ERR_INVALID : 0;
+  case MYNOS_USER_SET:
+    if (!priv) return MYNOS_ERR_DENY;
+    if (copy_from_user(&id, buf, sizeof id) < 0 || id.ngroups > USER_GROUPS) return MYNOS_ERR_INVALID;
+    /* (looked up after the copy, which may wait for a page) */
+    if (a <= 1 || (p = proc(a)) == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
+    p->user = id.user;
+    p->ngroups = id.ngroups;
+    kbzero(p->groups, sizeof p->groups);
+    kmemcpy(p->groups, id.groups, id.ngroups * sizeof id.groups[0]);
+    p->privileges = 0;
+    return 0;
+  case MYNOS_USER_DROP:
+    if (copy_from_user(&id, buf, sizeof id) < 0 || id.ngroups > USER_GROUPS) return MYNOS_ERR_INVALID;
+    for (i = 0; i < id.ngroups; i++) if (!inGroup(self, id.groups[i])) return MYNOS_ERR_DENY;
+    self->ngroups = id.ngroups;
+    kmemcpy(self->groups, id.groups, id.ngroups * sizeof id.groups[0]);
+    return 0;
+  case MYNOS_USER_REVOKE:
+    if (!priv) return MYNOS_ERR_DENY;
+    for (i = 1; i < numProcess; i++) {
+      if ((p = processTable[i]) == NULL || p->user != (uint32_t)a) continue;
+      for (k = 0; k < p->ngroups; )
+        if (p->groups[k] == (uint32_t)(unsigned long)buf) p->groups[k] = p->groups[--p->ngroups];
+        else k++;
+    }
+    return 0;
+  case MYNOS_USER_WATCHERS:
+    if (!priv) return MYNOS_ERR_DENY;
+    watchers = (uint32_t)a;
+    return 0;
   }
   return MYNOS_ERR_INVALID;
 }
