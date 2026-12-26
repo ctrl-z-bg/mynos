@@ -53,6 +53,7 @@ struct entry {
 struct ns {
   int id, used, n;
   int confined;
+  int user;                       /* that user's session (0: nobody's) */
   char profile[32];
   struct entry e[MOUNT_MAX];
   /* the services its processes may connect to, besides those of its table
@@ -193,6 +194,7 @@ static struct ns * new_ns(struct ns * from)
   }
   spaces[k] = *from;
   spaces[k].id = next_id++;
+  spaces[k].user = 0;
   spaces[k].used = 1;
   return &spaces[k];
 }
@@ -638,6 +640,9 @@ static const wire_request_doc requests[] = {
     "file services' checks." },
   { 1, "profile", "(profile:S,vars:L<(name:S,value:S)>)", "L<((path:S,service:S),(root:S,ro:B))>",
     "The table a confined namespace would have." },
+  { 0, "session", "home:S", "I",
+    "The caller, a user's program, in that user's session: the system's table with this "
+    "home at /home/user, shared by all of that user's." },
 };
 
 static void describe(int channel)
@@ -722,6 +727,57 @@ static void view(int channel, struct ns * s, const char * service)
   send_reply(channel, &w);
 }
 
+/* ---- the users' sessions (doc/decisions/users.md) ---- */
+
+/* may this process change that table? The system's is the system's, and the
+   administrators'; the others are of who is in them */
+static int may_change(int pid, struct ns * s)
+{
+  struct mynos_identity id;
+  if (s != &spaces[0]) return 1;
+  return mynos_user(MYNOS_USER_OF, pid, &id) == 0 && mynos_inGroup(&id, MYNOS_GROUP_ADMIN);
+}
+
+/* what is mounted for all is there in the sessions too (a USB stick), but for
+   the home, each its own */
+static void for_sessions(struct ns * s, int kind, const char * a, const char * b, int ro)
+{
+  char p[MOUNT_PATHMAX];
+  int k;
+  if (s != &spaces[0] || clean(kind == MOUNT_BIND ? b : a, p, sizeof p) < 0 || !strcmp(p, "home/user") ||
+      !strcmp(p, "etc/secrets")) return;
+  for (k = 1; k < NAMESPACES; k++) {
+    struct ns * t = &spaces[k];
+    if (!t->used || !t->user) continue;
+    if (kind == MOUNT_MOUNT) do_mount(t, a, b, ro);
+    else if (kind == MOUNT_BIND) bind_from(s, t, a, b, ro);
+    else do_umount(t, a);
+    changed(t);
+  }
+}
+
+/* the session of that user, made if there is none: NULL and why */
+static struct ns * session(int user, const char * home, const char ** err)
+{
+  struct ns * t;
+  char h[MOUNT_PATHMAX];
+  int k;
+  if (clean(home, h, sizeof h) < 0) { *err = "invalid: the path is too long"; return NULL; }
+  if (user == 0 || !strcmp(h, "home/user")) return &spaces[0];
+  collect();                      /* (a session that is over: a new one) */
+  for (k = 1; k < NAMESPACES; k++) if (spaces[k].used && spaces[k].user == user) return &spaces[k];
+  if (!(t = new_ns(&spaces[0]))) { *err = "invalid: too many namespaces"; return NULL; }
+  if ((*err = bind_from(&spaces[0], t, h, "/home/user", 0))[0]) { t->used = 0; return NULL; }
+  {
+    /* its own secrets (secretsd) */
+    char mine[32];
+    snprintf(mine, sizeof mine, "user-%d", user);
+    add(t, "etc/secrets", "secrets", mine, 0);
+  }
+  t->user = user;
+  return t;
+}
+
 static void serve(int channel)
 {
   mynos_msg_t * msg;
@@ -760,13 +816,23 @@ static void serve(int channel)
       else { free(q); reply_error(channel, "invalid: no thread to ask"); }
       break;
     }
-    reply_done(channel, s, kind == MOUNT_MOUNT ? do_mount(s, a, b, ro) : do_bind(s, a, b, ro));
+    if (!may_change(peer, s)) { reply_error(channel, "denied: an administrator's"); break; }
+    {
+      const char * err = kind == MOUNT_MOUNT ? do_mount(s, a, b, ro) : do_bind(s, a, b, ro);
+      if (!err[0]) for_sessions(s, kind, a, b, ro);
+      reply_done(channel, s, err);
+    }
     break;
   }
   case MOUNT_UMOUNT:
     wire_get_cstring(&r, a, sizeof a);
     if (r.error) { reply_error(channel, "invalid: a path"); break; }
-    reply_done(channel, s, do_umount(s, a));
+    if (!may_change(peer, s)) { reply_error(channel, "denied: an administrator's"); break; }
+    {
+      const char * err = do_umount(s, a);
+      if (!err[0]) for_sessions(s, kind, a, "", 0);
+      reply_done(channel, s, err);
+    }
     break;
   case MOUNT_LIST:
     list(channel, s);
@@ -798,6 +864,28 @@ static void serve(int channel)
       break;
     }
     changed(t);                  /* (a number used before: its old readers) */
+    {
+      wire_writer w;
+      wire_writer_init(&w);
+      wire_reply_ok(&w);
+      wire_put_int(&w, t->id);
+      send_reply(channel, &w);
+    }
+    break;
+  }
+  case MOUNT_SESSION: {
+    struct mynos_identity me;
+    const char * err = "";
+    struct ns * t;
+    wire_get_cstring(&r, a, sizeof a);
+    if (r.error) { reply_error(channel, "invalid: a home"); break; }
+    if (s->confined || mynos_user(MYNOS_USER_OF, peer, &me) < 0 || (me.flags & MYNOS_IDENTITY_CONFINED)) {
+      reply_error(channel, "denied: confined");
+      break;
+    }
+    if (!(t = session(me.user, a, &err))) { reply_error(channel, err); break; }
+    if (enter(peer, t) < 0) { reply_error(channel, "denied: mountd cannot change namespaces"); break; }
+    if (t != &spaces[0]) changed(t);
     {
       wire_writer w;
       wire_writer_init(&w);

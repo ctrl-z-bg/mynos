@@ -80,10 +80,11 @@ int _linux_syscall_getrusage(int who, struct rusage32 * ru) {
   return 0;
 }
 
-/* getuid, getgid, geteuid, getegid and their 32-bit variants: MyNOS has
-   no users (doc/decisions/identity-and-permissions.md); everyone is 0 */
+/* getuid, getgid, geteuid, getegid and their 32-bit variants: the process's
+   user (native 52, doc/decisions/users.md), 0 the system; its own group has
+   the same number */
 int _linux_syscall_getuid() {
-  return 0;
+  return (int)processTable[currProcess]->user;
 }
 
 void _linux_syscalls_trap_TRAP();

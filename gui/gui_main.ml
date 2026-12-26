@@ -15,8 +15,42 @@
      gui check     compare displayd's description of its protocol with
                    display.ml's (the tests) *)
 
+(* another user's than who the screen is for (doc/decisions/users.md): its own
+   desktop, in memory, seen by VNC through ssh. Its displayd, "display" in the
+   user's session, is started apart from us (by a sh that ends at once), so
+   that it stays when this ssh ends; the next gui finds it *)
+let mine () =
+  let me = Identity.of_pid 0 in
+  me.user <> 0 && Users.there ()
+  && Users.call Users.First <> me.user
+
+let desktop args =
+  let me = (Identity.of_pid 0).user in
+  let port = 5900 + me - 1000 in
+  let name = try List.find_map (fun (u : Users.user) -> if u.number = me then Some u.name else None) (Users.call Users.List)
+    with _ -> None in
+  let size = match args with
+    | [] -> "1280x800"
+    | s :: _ -> s in
+  let there () = match Display.call (Display.connect ()) Display.Info with
+    | _ -> true | exception (Ipc.Remote_error _ | Mynos.Error _) -> false in
+  if not (there ()) then begin
+    ignore (Mynos.wait (Mynos.spawn "ocamlrun"
+                          [| "ocamlrun"; "/bin/sh.byte"; "-c"; Printf.sprintf "MYNOS_CONSOLE= MYNOS_SVCOUT=svcout /sbin/displayd -m %s -p %d &" size port |]));
+    let rec wait n = there () || (n > 0 && (Mynos.sleep 0.1; wait (n - 1))) in
+    if not (wait 100) then (prerr_endline "gui: your desktop does not start (service log)"; exit 1);
+    let d = Display.connect () in
+    Scanf.sscanf_opt size "%dx%d%!" (fun w h -> Display.call d (Display.Start_at (w, h))) |> ignore
+  end;
+  Printf.printf "Your desktop is on this machine's port %d, for you only. From yours:\n\
+                \  ssh -L %d:127.0.0.1:%d %s@THIS-MACHINE\n\
+                 and, while that is open, a VNC viewer on 127.0.0.1:%d. It stays when you leave: gui stop ends it.\n"
+    port port port (Option.value ~default:"you" name) port
+
 let () =
   match Array.to_list Sys.argv with
+  | _ :: ([] | [ _ ] as args) when (match args with [ s ] -> Scanf.sscanf_opt s "%dx%d%!" (fun _ _ -> ()) <> None | _ -> true) && mine () ->
+    desktop args
   | _ :: [ "stop" ] -> Display.call (Display.connect ()) Display.Stop
   | _ :: [ "sizes" ] ->
     let d = Display.connect () in

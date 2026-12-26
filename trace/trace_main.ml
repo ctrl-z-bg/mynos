@@ -14,23 +14,38 @@
                                    traced, imported as pc/trace; module
                                    Tracing, mynos-hhmr.13)
 
+   An administrator records everybody, another user its own programs
+   (doc/decisions/users.md).
+
    A recording is kept in memory and written at the end, so that the
    recorder's own writes are not in it. Default file: /tmp/last.trace. *)
 
 let usage () =
   prerr_string
     "usage: trace [-m MACHINES] [-o FILE] COMMAND...   run a command and record it\n\
-    \       trace [-m MACHINES] [-o FILE] -s SECONDS   record the whole system\n\
+    \       trace [-m MACHINES] [-o FILE] -s SECONDS   record the whole system (your programs, if you are no administrator)\n\
     \       trace show FILE | calls FILE | json FILE OUT.json | measure FILE\n";
   exit 2
+
+(* a user's recording ends when an administrator begins one *)
+let denied f = try f () with
+  | Mynos.Error ("trace", c) when Mynos.error_name c = "deny" ->
+    prerr_endline "trace: denied: in a fence, or an administrator has begun a recording: this one is over";
+    exit 1
+
+let only_mine () =
+  if not (Identity.admin (Identity.of_pid 0)) then
+    prerr_endline "trace: your programs' events only (everybody's: an administrator)"
 
 (* record: start, [at_start], then read the kernel's buffer often until
    [finished] *)
 let record ~at_start finished =
+  denied @@ fun () ->
   let buf = Buffer.create 65536 in
   (try Tracer.start () with Tracer.Busy ->
      prerr_endline "trace: another program is recording (one recording at a time)";
      exit 1);
+  only_mine ();
   at_start ();
   let rec loop () =
     Buffer.add_string buf (Tracer.read ());
@@ -77,6 +92,7 @@ let system file seconds =
 (* with other machines: their recorders started after this one's, the
    recordings joined (Tracing) *)
 let joined machines file ~at_start finished ~show =
+  denied @@ fun () ->
   match Tracing.record ~machines ~at_start finished with
   | exception Tracer.Busy ->
     prerr_endline "trace: another program is recording (one recording at a time)"; exit 1

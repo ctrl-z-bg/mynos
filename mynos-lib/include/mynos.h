@@ -35,6 +35,8 @@
 /* privileges of a process (doc/decisions/identity-and-permissions.md):
    given at spawn, at most the parent's own */
 #define MYNOS_PRIV_IO 1        /* port I/O and IRQs: drivers */
+#define MYNOS_PRIV_USERS 4     /* whose a process is, changed: userd
+                                  (mynos_user) */
 #define MYNOS_PRIV_NS 2        /* a process's namespace changed: mountd
                                   (mynos_namespace) */
 /* with driverRegister's irq: a PCI line, level-triggered, which drivers
@@ -220,6 +222,26 @@ int mynos_namespace(int op, int a, int b);
    services that are under the ones with the checks: a disk's sectors
    (block/1) are every file, whatever fatfs refuses (mynos-bn4n) */
 int mynos_fromSystem(int channel);
+/* the number of the user the console and the screen are for: the first of
+   /etc/users (userd); -1 if there is no userd (doc/decisions/users.md) */
+int mynos_firstUser(void);
+/* whether a process may use the microphone and the camera: the system's, and
+   those of the user at the screen (displayd says who; the first where there is
+   no graphical session), and, wherever its user is, one of a user in
+   MYNOS_GROUP_ROOM, not in a fence: 1, 0, or -1 if displayd does not say */
+int mynos_inFront(int pid);
+/* the same for a service that keeps many users' at once: who is at the screen (a
+   user's number, -1 nobody, -2 not known: keep what was), a process's user (-1:
+   gone), the same but 0 for who may from anywhere (ask again now and then: the
+   permission may be taken away), and whether that one's are to hear and see
+   nothing now */
+int mynos_atScreen(void);
+int mynos_userOf(int pid);
+int mynos_roomUser(int pid);
+static inline int mynos_isAway(int user, int at) { return user != 0 && (user < 0 || user != at); }
+/* whether who calls on this channel may change the machine's settings: the
+   system's programs and the administrators', not confined */
+int mynos_mayManage(int channel);
 /* a process's group and session (native 50, doc/decisions/groups.md):
    numbers, its parent's at spawn and fork, kept by exec. MYNOS_GROUP_OF,
    MYNOS_SESSION_OF: pid's (0: ours); MYNOS_GROUP_SET: ours or a child's (0:
@@ -231,6 +253,49 @@ int mynos_fromSystem(int channel);
 #define MYNOS_SESSION_NEW  3
 #define MYNOS_GROUP_SYSTEM 1
 int mynos_group(int op, int pid, int group);
+/* whose a process is (native 52, doc/decisions/users.md): its user, a
+   number, 0 the system, and the groups that user is in, all in one call.
+   The parent's at spawn and fork, kept by exec. MYNOS_USER_OF: pid a's (0:
+   ours); MYNOS_USER_CALLER: that of who is at the other end of channel a: a
+   service's caller. MYNOS_USER_SET: process a is id's from now on, without
+   privileges; MYNOS_USER_REVOKE: no process of user a is in group g any
+   more; MYNOS_USER_WATCHERS: who is in group a may use the recorder and
+   read the kernel's log (all three MYNOS_PRIV_USERS: userd's).
+   MYNOS_USER_DROP: our own groups are id's, fewer. 0 or an error.
+   What follows from it: a user's process signals only that user's, and
+   connects only to that user's ports, the system's, and those another user's
+   program opened: MYNOS_USER_OPEN, on port a, ours (mynos_openPort) */
+#define MYNOS_USER_OF       0
+#define MYNOS_USER_CALLER   1
+#define MYNOS_USER_SET      2
+#define MYNOS_USER_DROP     3
+#define MYNOS_USER_REVOKE   4
+#define MYNOS_USER_WATCHERS 5
+#define MYNOS_USER_OPEN     6
+#define MYNOS_GROUPS_MAX    32
+#define MYNOS_IDENTITY_CONFINED 0x100   /* in a fence (an agent's task) */
+struct mynos_identity {
+  int pid;
+  unsigned int user;
+  unsigned int flags;         /* MYNOS_PRIV_*, MYNOS_IDENTITY_CONFINED */
+  unsigned int ngroups, groups[MYNOS_GROUPS_MAX];
+};
+int mynos_user(int op, int a, struct mynos_identity * id);
+int mynos_revokeGroup(int user, unsigned int group);
+/* our port is for the other users' programs too (on 1), or no more (0); who
+   calls is then in MYNOS_USER_CALLER. It is ours again when the port changes
+   owner, or we become another user's; a program in a fence may not. 0 or an
+   error */
+int mynos_openPort(int port, int on);
+/* whether a port is open to all users: 1 or 0 (what is not ours and not open
+   is as what is not there) */
+int mynos_portOpen(int port);
+/* groups with a meaning for the system's services, not for the kernel */
+#define MYNOS_GROUP_ADMIN  10           /* the administrators */
+#define MYNOS_GROUP_SHARED 100          /* /home/shared */
+#define MYNOS_GROUP_ROOM   102          /* the microphone and the camera, from afar too */
+/* whether that identity is in the group (the system is in all) */
+int mynos_inGroup(const struct mynos_identity * id, unsigned int group);
 /* what a thread did wrong, handed to its program (native 51, doc/decisions/
    signals.md): the kernel leaves this on the thread's stack and lets it go
    on at the address set, the record's in the first argument (the i386: eax),

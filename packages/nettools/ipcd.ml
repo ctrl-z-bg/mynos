@@ -453,8 +453,25 @@ let who_calls service_end =
     | None -> None
     | Some (machine, key) -> Some { Ipc.machine; key; rpid = e.rpid; program = e.program }
 
+(* the disk exported is the first user's files and the system's, not every
+   user's (userd, doc/decisions/users.md): we ask as the system, which its
+   service refuses nothing *)
+let anothers_home e msg =
+  List.mem e.service [ "fatfs"; "ext2" ] &&
+  match Fs.decode msg with
+  | Error _ -> false
+  | Ok (Fs.Protocol.Request r) ->
+    let names (type a) (r : a Fs.request) = match r with
+      | Fs.Open (n, _) | Fs.List n | Fs.Stat (n, _) | Fs.Readlink n | Fs.Remove n | Fs.Mkdir n | Fs.Rmdir n
+      | Fs.Set ((_, n, _), _) | Fs.Symlink (_, n) -> [ n ]
+      | Fs.Rename (a, b) | Fs.Link (a, b) -> [ a; b ]
+      | _ -> [] in
+    List.exists (fun n -> match String.split_on_char '/' (String.lowercase_ascii (Mount.clean n)) with
+        | "home" :: h :: _ -> h <> "user" | _ -> false) (names r)
+
 (* why a request may not pass, or None *)
 let refusal e msg =
+  if anothers_home e msg then Some "denied: another user's files" else
   let r = Wire.reader msg in
   match Wire.read r Wire.string with
   | exception Wire.Error _ -> Some "invalid: a malformed request"

@@ -38,6 +38,10 @@ type _ request =
           file services' check, {!Fsguard} *)
   | Profile : string * (string * string) list -> entry list request
       (** the table {!Confine} would give *)
+  | Session : string -> int request
+      (** The caller, a user's program, in its user's session: the system's
+          table with that home at [/home/user], shared by all of that user's
+          (doc/decisions/users.md). *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

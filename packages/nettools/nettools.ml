@@ -4,7 +4,22 @@
    runs as "nettools.byte /usr/local/bin/ssh ARGS": the command is the
    script's name. "nettools ssh ARGS" runs one too. *)
 
+(* SFTP on its input and output, for sshd's sessions: a process of the user
+   who logged in, whose files alone it can reach (sshd.ml) *)
+let sftp_server _ =
+  let out = Mutex.create () in
+  let reply s = Mutex.protect out (fun () ->
+      let n = String.length s in
+      let rec go i = if i < n then go (i + Unix.write_substring Unix.stdout s i (n - i)) in go 0) in
+  let input, stop = Sftp.server ~home:"/home/user" ~log:ignore ~reply in
+  let b = Bytes.create 32768 in
+  let rec go () = match Unix.read Unix.stdin b 0 (Bytes.length b) with
+    | 0 -> stop ()
+    | n -> input (Bytes.sub_string b 0 n); go () in
+  go ()
+
 let commands : (string * (string list -> unit)) list = [
+  "sftp-server", sftp_server;
   "ssh", Ssh_main.main; "scp", Scp_main.main; "sshfs", Sshfs_main.main; "sshd", Sshd.main;
   "xbridge", Xbridge.main;
   "ssh-keygen", Keygen.main;

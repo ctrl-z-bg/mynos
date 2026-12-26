@@ -98,8 +98,8 @@ LLM_LOCAL_MODEL=qwen3:8b
 LLM_LOCAL_URL=http://10.0.2.2:11434/v1
 ```
 
-**Your keys.** MyNOS has no users yet: any program in it can read
-`/etc/secrets/llm.env` (`httpd` does not serve it, chapter 9). To keep a key out of MyNOS altogether, run on your
+**Your keys.** `llmd` reads `/etc/secrets/llm.env`, and an administrator's
+shell; no other user's program does (6.14) (`httpd` does not serve it, chapter 9). To keep a key out of MyNOS altogether, run on your
 computer a proxy that adds it, point `URL` at it
 (`http://10.0.2.2:PORT/v1`) and leave `KEY` empty.
 

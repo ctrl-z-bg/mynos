@@ -21,11 +21,12 @@ type about = {
   mutable names : int;                        (* (not a folder's: see info) *)
 }
 let last_ino = ref 1
+let maker = ref 0                             (* whose is what is made now: who asks *)
 let now () = Float.trunc (Mynos.time ())
 let new_about perm =
   incr last_ino;
   let t = now () in
-  { ino = !last_ino; perm; uid = 0; gid = 0; atime = t; mtime = t; ctime = t; names = 1 }
+  { ino = !last_ino; perm; uid = !maker; gid = !maker; atime = t; mtime = t; ctime = t; names = 1 }
 let changed a = let t = now () in a.mtime <- t; a.ctime <- t
 
 (* a file: its contents are data[0 .. size) *)
@@ -440,11 +441,46 @@ let info name n =
     say a 0o040000 0 (2 + inner)
   | Nowhere -> { (say top 0o020000 0 1) with Fs.mode = 0o020666; ino = 0 }
 
+(* what a user has in /tmp is that user's (doc/decisions/users.md): to
+   another it is as if it were locked, and not listed; what is on the way to
+   it too. What the system has there is read by all, and changed by it;
+   anybody makes files in its folders *)
+let uid_of = function Nowhere -> 0 | n -> (about_of n).uid
+let foreign user n = let o = uid_of n in o <> 0 && o <> user
+
+let theirs user name ~write =
+  let rec go i =
+    let stop = match String.index_from_opt name i '/' with Some j -> j | None -> String.length name in
+    (match Hashtbl.find_opt files (String.sub name 0 stop) with
+     | Some n when foreign user n -> Fs.fail Fs.denied
+     | Some Nowhere | None -> ()
+     | Some n -> if write && stop = String.length name && uid_of n <> user then Fs.fail Fs.denied);
+    if stop < String.length name then go (stop + 1) in
+  if name <> "" && name <> "/" then go 0
+  else if write then Fs.fail Fs.denied
+
+let of_users (type a) user (r : a Fs.request) =
+  match r with
+  | Fs.Open (n, flags) -> theirs user n ~write:(flags land Fs.(o_write lor o_trunc lor o_append) <> 0)
+  | Fs.List n | Fs.Stat (n, _) | Fs.Readlink n -> theirs user n ~write:false
+  | Fs.Remove n | Fs.Rmdir n -> theirs user n ~write:true
+  | Fs.Mkdir n | Fs.Symlink (_, n) -> theirs user n ~write:false
+  | Fs.Rename (a, b) | Fs.Link (a, b) -> theirs user a ~write:true; theirs user b ~write:true
+  | Fs.Set ((fd, n, _), c) ->
+    if fd < 0 then theirs user n ~write:true;
+    if (c.Fs.to_uid >= 0 && c.Fs.to_uid <> user) || (c.Fs.to_gid >= 0 && c.Fs.to_gid <> user) then Fs.fail Fs.denied
+  | _ -> ()
+
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
     let me = caller.Ipc.pid in
     (* a confined caller (an agent's task): what its namespace shows only
        (mynos-ewyy.4) *)
     Fsguard.guard caller ~service:"tmpfs" r;
+    let user = match r with
+      | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Close _ -> 0        (* (its descriptors, asked for already) *)
+      | _ -> max 0 (Identity.of_pid me).user in
+    maker := user;
+    if user <> 0 then of_users user r;
     match r with
     | Fs.Open (name, flags) -> do_open me name flags
     | Fs.Close fd ->
@@ -479,7 +515,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
       walk dir;
       if not (is_dir dir) then Fs.fail (if Hashtbl.mem files dir then Fs.not_dir else Fs.not_found);
       List.sort compare (Hashtbl.fold (fun n f acc ->
-          if parent n <> dir then acc
+          if parent n <> dir || (user <> 0 && foreign user f) then acc
           else match f with
             | File f -> (Filename.basename n, f.size) :: acc
             | Link (_, text) -> (Filename.basename n, String.length text) :: acc

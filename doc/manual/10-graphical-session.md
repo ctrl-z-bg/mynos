@@ -704,5 +704,29 @@ mynos:/home/user$ screensaver off       neither
 mynos:/home/user$ screensaver           the Labyrinth, now
 ```
 
-It is for the graphical session only: the text console stays on. Nothing
-is locked: whoever moves the mouse has the session.
+It is for the graphical session only: the text console stays on. If the
+first user has a password (`user password`), who comes back has to give
+it: the first key, or the mouse, shows the names and asks it (10.19).
+Without one nothing is locked: whoever moves the mouse has the session.
+
+## 10.19 A desktop for somebody else
+
+The screen is the first user's. Another user (6.14) who types `gui` in their ssh
+session gets a desktop of their own, on no screen: it is seen from another
+computer, while yours goes on in front of you.
+
+```
+ale@computer:~$ ssh ale@MYNOS
+  mynos:/home/user$ gui
+  Your desktop is on this machine's port 5901, for you only. From yours:
+    ssh -L 5901:127.0.0.1:5901 ale@THIS-MACHINE
+  and, while that is open, a VNC viewer on 127.0.0.1:5901. It stays when you leave: gui stop ends it.
+```
+
+`gui 1920x1080` chooses its size. Nobody else's ssh, nor program, reaches that port.
+
+**At the same screen.** Ctrl-Alt-Home, or **Switch user** in the MyNOS menu (there
+once you have added somebody), asks who is there. Choose a name with the arrows, type
+the password, Enter: that person's desktop has the screen, and yours goes on
+behind, as you left it. The same key gives it back to you, with your password. It
+is also how to lock the screen: set yourself a password first (`user password`).

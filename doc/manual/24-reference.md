@@ -1328,12 +1328,14 @@ int mynos_trace(int op, void * arg1, unsigned int arg2);
 copies at most `arg2` events into the buffer `arg1` and removes them;
 `INFO` writes 9 words to `arg1` (10 if `arg2` is 10: the last, the cycle
 counter's rate in kHz); `FREE` releases the kernel's buffer;
-`MARK` records the label `arg1` of `arg2` bytes (56 kept). The layout of
+`START` with a user's number in `arg2` records that user's programs only (for the
+system's programs; 0: everybody for an administrator, one's own programs for another
+user); `MARK` records the label `arg1` of `arg2` bytes (56 kept). The layout of
 an event and of `INFO`'s words is in appendix G.3 and G.5.
 
 **RETURN VALUE** — `READ`: the number of events. `START`: `BUSY` if
 another process records; `STOP`, `READ`, `FREE`: `DENY` for another's
-recording.
+recording, in a fence, and when an administrator's recording took the place of ours.
 
 **SEE ALSO** — Tracer(3); appendix G.
 
@@ -1352,11 +1354,26 @@ typedef struct { char name[24]; int port; int owner; } mynos_reg_entry_t;
 int mynos_registryRegister(char * name);
 int mynos_registryLookUp(char * name);
 int mynos_registryList(mynos_reg_entry_t * buf, int max);
+int mynos_openPort(int port, int on);   /* mynos.h */
 ```
 
 **DESCRIPTION** — Requests of registry/1 to the registry at port 0:
 register a name (a new port, the caller's), look one up, list the names
-of live processes. Names are at most 63 characters (`MAXNAMELEN`; 20 until 2026-12).
+of live processes. Names are at most 63 characters (`MAXNAMELEN`; 20 until 2026-12),
+without an `@`.
+
+A name is found by the programs of the user who registered it. `mynos_openPort(port, 1)`
+opens the port to the other users' programs, who look the name up as `NAME@USER`
+(`chat@ale`, or `chat@1001`); 0 closes it. The kernel says who calls:
+`mynos_user(MYNOS_USER_CALLER, channel, &id)`. Only the process that owns the port may
+open it, not in a fence; it is closed again if the port changes owner or the process
+its user. In OCaml:
+
+```ocaml
+let port = Mynos.register "chat" in
+ignore (Identity.open_port port);
+I.serve_port port handler          (* (Identity.of_pid caller.pid).user calls *)
+```
 Calls 11 and 12 (`mynos_serviceRegister`, `mynos_clientRegister`)
 reach the kernel's name table of 2002, which no program uses.
 

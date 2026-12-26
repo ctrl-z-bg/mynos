@@ -78,9 +78,13 @@ let guard (type a) caller ~service (r : a Fs.request) =
   | Fs.Set ((-1, name, _), _) | Fs.Symlink (_, name) -> check caller ~service name ~write:true
   | _ -> ()
 
-let keeper () =
-  match List.find_opt (fun (n, _, _) -> n = "secrets") (Mynos.registered ()) with
+(* the process of a service of the system: a program of a user's, an
+   administrator's too, is not one, whatever name it registered *)
+let system_s service =
+  match List.find_opt (fun (n, _, pid) -> n = service && (Identity.of_pid pid).Identity.user = 0) (Mynos.registered ()) with
   | Some (_, _, owner) -> owner | None -> -1 | exception _ -> -1
+
+let keeper () = system_s "secrets"
 
 (* (the keeper asked for each time: these requests are few, and a pid kept
    could be another program's later) *)
@@ -128,8 +132,7 @@ let lives pid = match Mynos.process_info pid with
 
 let pager () =
   if !the_pager < 0 || not (lives !the_pager) then
-    the_pager := (match List.find_opt (fun (n, _, _) -> n = "pager") (Mynos.registered ()) with
-        | Some (_, _, owner) -> owner | None -> -1 | exception _ -> -1);
+    the_pager := system_s "pager";
   !the_pager
 
 type held = { mutable times : int; mutable by : int }

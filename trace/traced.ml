@@ -9,7 +9,15 @@
    or until it holds 16 MB of events (the rest counted as lost); then it
    keeps them for whoever fetches them, until the next start. Every
    message's first bytes are in a recording: a machine that proved no
-   key through the bridge may not start one. *)
+   key through the bridge may not start one.
+
+   Whose a recording is (mynos-t6ra.6, doc/decisions/users.md): an
+   administrator's, and another machine's, has everybody's messages; another
+   user's, its own programs' only (the kernel's, for a traced of the system:
+   Tracer.start_for). In the kernel every one is this process's, so what the
+   kernel holds to its owner is held here to who asked: a user's gives way to
+   everybody's, not the reverse; nobody else stops or reads it; it is dropped
+   when who asked ends. One stopped is kept a minute from who may not read it. *)
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("traced: " ^ s ^ "\n")) fmt
 
@@ -22,6 +30,11 @@ let until = ref 0.
 let lost = ref 0
 let khz = ref 0.
 let max_bytes = 16 * 1024 * 1024
+type whose = Everybody | User of int
+let whose = ref Everybody
+let asked_by = ref 0                     (* that process, for a user's *)
+let gave_way = ref Everybody             (* the user whose recording an administrator's ended: to be told *)
+let touched = ref neg_infinity           (* when it was last asked for, once stopped *)
 
 (* under the lock: the recording ended, its events all read *)
 let stop_now why =
@@ -34,15 +47,37 @@ let stop_now why =
   lost := !lost + i.Tracer.dropped_now;
   log "stopped (%s): %d bytes" why (Buffer.length events)
 
+(* under the lock: a user's recording gone, its events with it *)
+let drop why =
+  recording := false;
+  Buffer.clear events;
+  khz := 0.;
+  touched := neg_infinity;
+  log "a user's recording dropped (%s)" why
+
+(* the recorder in the kernel, which an administrator's own recording may take
+   from a user's: it is that program's then, not to be stopped or freed here *)
+let taken = "busy: an administrator is recording: this recording is over"
+let ours f = match f () with
+  | v -> v
+  | exception Mynos.Error (_, c) when Mynos.error_name c = "deny" ->
+    gave_way := !whose; drop "an administrator records"; failwith taken
+
+let alive pid = match Mynos.process_info pid with Some i -> i.Mynos.alive | None -> false
+
 (* the kernel's buffer read often, so that it does not fill *)
 let rec drain () =
   with_lock (fun () ->
-      if !recording then begin
+      if !whose <> Everybody && (!recording || !khz <> 0.) && not (alive !asked_by) then begin
+        if !recording then (try Tracer.stop (); Tracer.free () with Mynos.Error _ -> ());
+        drop "who asked for it ended"
+      end;
+      if !recording then try ours @@ fun () ->
         let s = Tracer.read () in
         if Buffer.length events + String.length s <= max_bytes then Buffer.add_string events s
         else lost := !lost + String.length s / 96;
         if Mynos.uptime () > !until then stop_now "its time was over"
-      end);
+      with Failure _ -> ());
   Thread.delay 0.05;
   drain ()
 
@@ -53,12 +88,35 @@ let who (caller : Ipc.caller) =
     failwith "not_allowed: a machine that proved no key may not record this one"
   | None -> "here"
 
-let start caller seconds =
+(* whose recording this caller asks for *)
+let asks (caller : Ipc.caller) =
+  if Ipc.bridged caller then Everybody else
+    let id = Identity.of_pid caller.pid in
+    if id.user < 0 || id.confined then failwith "denied: no recording from inside a fence"
+    else if Identity.admin id then Everybody else User id.user
+
+let may_have caller = match asks caller with Everybody -> true | u -> u = !whose
+let told caller = match asks caller with User _ as u when u = !gave_way -> failwith taken | _ -> ()
+
+let start (caller : Ipc.caller) seconds =
   let by = who caller in
+  let mine = asks caller in
   with_lock (fun () ->
-      if !recording then failwith "busy: this machine is recording already";
-      (try Tracer.start () with Tracer.Busy ->
+      if !recording && not (mine = Everybody && !whose <> Everybody) then
+        failwith "busy: this machine is recording already";
+      if not (may_have caller) && Mynos.uptime () < !touched +. 60. then
+        failwith "busy: another's recording is still being read";
+      (try match mine with
+         | User n when n <> Unix.getuid () -> Tracer.start_for n
+         | _ -> Tracer.start ()
+       with Tracer.Busy ->
          failwith "busy: a program of this machine is recording (one recording at a time)");
+      if !recording then (gave_way := !whose; log "a user's recording gives way");
+      if !gave_way = mine then gave_way := Everybody;
+      whose := mine;
+      asked_by := caller.pid;
+      khz := 0.;
+      touched := neg_infinity;
       Buffer.clear events;
       lost := 0;
       recording := true;
@@ -70,13 +128,19 @@ let start caller seconds =
 let stop caller =
   ignore (who caller);
   with_lock (fun () ->
-      if !recording then stop_now "asked";
+      told caller;
+      if (!recording || !khz <> 0.) && not (may_have caller) then failwith "denied: another's recording";
+      if !recording then ours (fun () -> stop_now "asked");
+      touched := Mynos.uptime ();
       if !khz = 0. then failwith "not_found: nothing recorded yet";
       (Buffer.length events, !khz, !lost))
 
-let chunk off =
+let chunk caller off =
   with_lock (fun () ->
+      told caller;
+      if not (may_have caller) then failwith "denied: another's recording";
       if !recording then failwith "busy: still recording: stop it first";
+      touched := Mynos.uptime ();
       let len = Buffer.length events in
       if off < 0 || off > len then failwith "invalid: an offset outside the recording";
       Buffer.sub events off (min Tracing.chunk_size (len - off)))
@@ -89,4 +153,4 @@ let () =
           match r with
           | Tracing.Start s -> start caller s
           | Tracing.Stop () -> stop caller
-          | Tracing.Chunk o -> chunk o }
+          | Tracing.Chunk o -> chunk caller o }

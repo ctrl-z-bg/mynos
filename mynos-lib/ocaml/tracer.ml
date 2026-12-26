@@ -28,6 +28,10 @@ let start () =
   match control 0 with
   | _ -> ()
   | exception Mynos.Error (_, code) when Mynos.error_name code = "busy" -> raise Busy
+let start_for user =
+  match control (16 * user) with
+  | _ -> ()
+  | exception Mynos.Error (_, code) when Mynos.error_name code = "busy" -> raise Busy
 let stop () = ignore (control 1)
 let free () = try ignore (control 4) with Mynos.Error _ -> ()
 external mark_raw : string -> int = "caml_mynos_trace_mark"

@@ -34,6 +34,8 @@
 #define REGISTRY_UNREGISTER 4 /* (name:S) -> U: the name given back, by the
                                  process that registered it (ipc unimport,
                                  mynos-txii); its port is the caller's to free */
+#define REGISTRY_OPENED   6   /* U -> L<(name:S,user:I,owner:I)>: what the users'
+                                 programs opened to the other users           */
 
 /* 63 since 2026-12-01 (20 until then): "classroom-pi-12/fatfs", the
    proxy names of remote IPC (doc/decisions/remote-ipc.md) */
@@ -48,7 +50,10 @@ typedef struct {
 
 /* the port of a new name (MYNOS_ERR_INVALID if it is taken) */
 int mynos_registryRegister(char * name);
-/* the port of a name (MYNOS_ERR_INVALID if there is none) */
+/* the port of a name (MYNOS_ERR_INVALID if there is none): our user's or the
+   system's. "chat@ale", "chat@1001": the user ale's, if ale's program opened it
+   (mynos_openPort); a plain name never is another user's
+   (doc/decisions/users.md) */
 int mynos_registryLookUp(char * name);
 /* the names registered by live processes, at most max: how many */
 int mynos_registryList(mynos_reg_entry_t * buf, int max);

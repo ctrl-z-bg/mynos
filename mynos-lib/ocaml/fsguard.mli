@@ -12,6 +12,9 @@
     of that namespace moves on. The system's namespace, and one of
     [ns new]'s (not confined), reach everything. *)
 
+val ns_of : int -> int
+(** A process's namespace: 0, the system's. *)
+
 val may_set : Ipc.caller -> service:string -> writable:bool -> unit
 (** [Fs.Set] of an open file: a confined caller must have it open to write
     (it may see its folder read only, and the descriptor does not say);

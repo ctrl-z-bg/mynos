@@ -360,8 +360,8 @@ Three things to know about this file:
 - **The copy is made at every start.** `/etc/secrets/llm.env` is overwritten by
   the host's `llm.env` each time `run-demo.sh` runs. Edit the host's
   file, not the copy.
-- **MyNOS has no users yet.** Any program inside MyNOS can read
-  `/etc/secrets/llm.env` (the web server `httpd` does not serve it: it serves
+- **Who reads it.** `llmd`, and an administrator's shell; another user's
+  programs do not (6.14) (the web server `httpd` does not serve it: it serves
   `/var/www`, and never a `.env` file). To
   keep a key out of MyNOS altogether, `llm.env.example` suggests pointing
   `LLM_<NAME>_URL` at a proxy on the host that adds the key

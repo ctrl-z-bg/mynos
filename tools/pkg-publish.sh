@@ -2,10 +2,14 @@
 # Publish the packages built in tmp/packages (tools/pkg-build.sh) into a
 # clone of the packages' repository (ctrl-z-bg/mynos-packages): the new
 # index.json, its archives and the packages' documentation. The archives
-# the clone's indexes named until now stay, one generation: GitHub's raw
-# files are cached for 5 minutes, and a cached index must still find the
-# archives it names (a new archive has a new name: pkg-build.sh puts its
-# hash in it). Older ones go. Then commit and push the clone.
+# published before stay, those that no index names any more too: they are
+# counted, and go only with PRUNE=1, which leaves those the clone's indexes
+# named until now (GitHub's raw files are cached for 5 minutes, and a cached
+# index must still find the archives it names; a new archive has a new name:
+# pkg-build.sh puts its hash in it). Then commit and push the clone.
+#
+# ONLY="NAME ...": those packages of tmp/packages alone; the others stay
+# as published, though a build of today gives them another hash.
 #
 # Native packages (doc/decisions/binary-packages.md): NATIVE, a directory
 # tools/pkg-build-native.sh made (tmp/packages-native: native.json and
@@ -69,6 +73,38 @@ fi
 gh_change() {   # gh's uploads and deletions: printed only in a dry run
     if [ -n "$dry" ]; then echo "pkg-publish.sh: DRY_RUN: would run: gh $*"; else gh "$@"; fi
 }
+only=
+if [ -n "${ONLY:-}" ]; then
+    # what is published, with those packages in place of the published ones
+    . tools/pkg-generation.sh
+    only=$(mktemp -d "${TMPDIR:-/tmp}/pkg-publish.XXXXXX")
+    trap 'rm -rf "$only"' EXIT
+    python3 - "$clone" "$src" "$only" "$generation" "$(index_of "$generation")" $ONLY <<'PY'
+import json, os, shutil, sys
+c, s, o, generation, index = sys.argv[1:6]
+names = sys.argv[6:]
+new = json.load(open(os.path.join(s, "index.json")))
+# (as below: from 2.1 a tree's packages are its generation's index's only)
+base = index if [int(x) for x in generation.split(".")[:2]] >= [2, 1] else "index.json"
+base = os.path.join(c, base)
+old = [p for p in json.load(open(base))["packages"] if p.get("kind") != "native"] if os.path.exists(base) else []
+ours = {p["name"]: p for p in new["packages"] if p["name"] in names}
+lost = [n for n in names if n not in ours]
+if lost: sys.exit("pkg-publish.sh: ONLY: not in %s/index.json: %s" % (s, " ".join(lost)))
+new["packages"] = [ours.pop(p["name"], p) for p in old] + list(ours.values())
+os.makedirs(os.path.join(o, "packages")); os.makedirs(os.path.join(o, "docs"))
+if os.path.isdir(os.path.join(c, "docs")): shutil.copytree(os.path.join(c, "docs"), os.path.join(o, "docs"), dirs_exist_ok=True)
+for p in new["packages"]:
+    if p["name"] not in names: continue
+    shutil.copy(os.path.join(s, p["archive"]), os.path.join(o, "packages"))
+    for d in (p["name"], p["name"] + ".md"):
+        f = os.path.join(s, "docs", d)
+        if os.path.isdir(f): shutil.copytree(f, os.path.join(o, "docs", d), dirs_exist_ok=True)
+        elif os.path.exists(f): shutil.copy(f, os.path.join(o, "docs"))
+json.dump(new, open(os.path.join(o, "index.json"), "w"), indent=1)
+PY
+    src=$only
+fi
 archives() {   # the bytecode archives indexes name, one per line
     python3 -c 'import json, os, sys
 for f in sys.argv[1:]:
@@ -247,8 +283,9 @@ for p in json.load(open(sys.argv[1])): print(p["name"])' "$new/native.json")
     counts="$counts, $(python3 -c 'import json, sys
 print(sum(1 for p in json.load(open(sys.argv[1]))["packages"] if p.get("kind") == "native"))' "$index") native for MyNOS $g"
 done
-# the archives: those the indexes name now, those they named before (one
-# generation, kept), the others go
+# the archives: those the indexes name now, those they named before; the
+# others go if this publication brought them (a package that no index took),
+# or with PRUNE=1
 current=$(archives "$clone"/index.json "$clone"/index-*.json | sort -u)
 python3 - "$clone" $current <<'PY'
 import os, sys
@@ -256,15 +293,16 @@ c = sys.argv[1]
 for a in sys.argv[2:]:
     assert os.path.exists(os.path.join(c, a)), "an index names %s, not in %s" % (a, c)
 PY
-kept=0 removed=0
+kept=0 removed=0 stale=0
 for f in "$clone"/packages/*.tar; do
     a=packages/$(basename "$f")
     if printf '%s\n' "$current" | grep -qxF "$a"; then :
     elif printf '%s\n' "$previous" | grep -qxF "$a"; then kept=$((kept + 1))
+    elif [ -z "${PRUNE:-}" ] && git -C "$clone" ls-files --error-unmatch "$a" >/dev/null 2>&1; then stale=$((stale + 1))
     else rm -f "$f"; removed=$((removed + 1))
     fi
 done
-echo "pkg-publish.sh: $(archives "$clone/index.json" | wc -l) packages$counts; $kept archives of the previous indexes kept, $removed older ones removed"
+echo "pkg-publish.sh: $(archives "$clone/index.json" | wc -l) packages$counts; $kept archives of the previous indexes kept, $stale that no index names kept (PRUNE=1 removes them), $removed removed"
 if [ -z "$dry" ]; then
     echo "pkg-publish.sh: now commit and push $clone"
     exit 0

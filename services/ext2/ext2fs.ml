@@ -396,6 +396,10 @@ let read_inode ino =
 
 (* on the disk, now. fresh: whatever was in its place goes; deleted: the time
    of it, by which e2fsck knows *)
+(* whose a file made now is: who asked for it; one that the system makes in a
+   user's home is that user's (doc/decisions/users.md) *)
+let maker = ref 0
+
 let write_inode ?(fresh = false) ?(deleted = false) f =
   let lba, at = where f.ino in
   let b = Sectors.read sectors lba 1 in
@@ -405,10 +409,7 @@ let write_inode ?(fresh = false) ?(deleted = false) f =
     if n > 1 then Sectors.write_owing sectors lba (Bytes.make (n * Block.sector) '\000');
     Bytes.fill b at (min inode_size Block.sector) '\000';
     set_u16 b at f.mode;
-    (* (MyNOS has no users: on the system's disk what it makes belongs to the
-       first one of most Linux machines, who can then change it there, the
-       card in a reader; doc/decisions/ext2-system-disk.md, 4) *)
-    if system then (set_u16 b (at + 2) 1000; set_u16 b (at + 24) 1000);
+    set_u16 b (at + 2) !maker; set_u16 b (at + 24) !maker;
     List.iter (fun i -> set_time b (at + i) t) [ 8; 12; 16 ]
   end;
   set_u16 b (at + 4) (f.size land 0xFFFF);
@@ -1198,10 +1199,26 @@ let the_end () =
 
 let self = Mynos.getpid ()
 
+let homes = Homes.make ~service:service_name ~read:(fun () ->
+    match lookup "etc/users" with
+    | f when f.kind = File -> Some (Bytes.to_string (read_at f 0 (min f.size 65536)))
+    | _ -> None
+    | exception Failure _ -> None)
+
+let made_by (type a) (caller : Ipc.caller) (r : a Fs.request) =
+  let by name =
+    let u = (Identity.of_pid caller.pid).user in
+    maker := if u > 0 then u else if system then Homes.owner homes name else 0 in
+  match r with
+  | Fs.Open (name, flags) when flags land Fs.o_creat <> 0 -> by name
+  | Fs.Mkdir name | Fs.Symlink (_, name) -> by name
+  | _ -> ()
+
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
     let me = caller.Ipc.pid in
     Fsguard.guard caller ~service:service_name r;
-    if system then Fsguard.secrets caller ~service:service_name r;
+    if system then (Fsguard.secrets caller ~service:service_name r; Homes.guard homes caller r);
+    made_by caller r;
     let on_disk () = Fs.fail Fs.read_only in
     let writable = writable && not !stopped in
     began := false;

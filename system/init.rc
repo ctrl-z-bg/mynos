@@ -13,6 +13,7 @@
 #                             the mount tables (/etc/fstab;
 #                             doc/decisions/filesystem.md), first; init waits
 #                             for it
+#   users PROGRAM ARGS...     as start, with the users' privilege: userd
 #   manual PROGRAM ARGS...    as start, but not started at boot unless
 #                             /etc/services says "on NAME"
 #   -n NAME                   after the word: its service's name (else its
@@ -56,6 +57,10 @@ start fatfs.byte
 # the keeper of /etc/secrets (secretsd: keys and passwords to the programs
 # its rules name; mynos-ewyy.7), before the programs that read them
 start secretsd.byte
+# the users (userd: /etc/users, the passwords, who a program is; login and su
+# ask it; mynos-t6ra, doc/decisions/users.md): "users", its privilege. With
+# it the console's shell and the session are the first user's
+users userd.byte
 # every typed service a folder, /svc (svcfs: schema.json, a request as a
 # file; mynos-ewyy.6)
 start svcfs.byte
