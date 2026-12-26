@@ -384,7 +384,7 @@ what it touches, by ext2fs, with the caller's user and groups as the kernel says
   a group by the owner among their own. Set-user-id bits lend nothing.
 - **x on a file does not stop it from being run.** Programs come without it: pkg's, scp's,
   a script just written; they start today. `access` and `ls` say what the bit says. To change it
-  is to find all who write programs first.
+  is to find all who write programs first (mynos-t6ra.11). A known difference from Unix.
 - `access` asks the service (fs/1, 26), which answers as an open would, the administrator's
   rule included; pagerd asks it for the program that maps a file.
 - Other ext2 drives, a USB stick's: modes kept and shown, nobody held to them. Their numbers
