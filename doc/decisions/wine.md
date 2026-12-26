@@ -2,10 +2,12 @@
 
 - **Issues:** mynos-m3mx (the epic), mynos-m3mx.1 (phase 0)
 - **Date:** 2026-12-24
-- **Status:** proposed to the owner (2026-12-24), not accepted. Nothing
-  built yet: the figures below come from reading MyNOS's sources and what
-  Wine is known to ask of Linux. Phase 0 checks them before any weeks of
-  work go in.
+- **Status:** proposed to the owner (2026-12-24); phase 0 started on the
+  owner's word (2026-12-26: "it's about time we start on porting wine! As
+  a package") and done the same day: Wine builds and starts, no Windows
+  program runs yet. The table below was written from reading the sources
+  before anything was built; "Phase 0 results", at the end, is what a
+  build and a MyNOS showed.
 
 ## The question
 
@@ -166,3 +168,84 @@ the segment change alone; phase 3 tries that first.
   the same without it, just more slowly.
 - Programs that make system calls directly or load kernel drivers (some
   DRM and anti-cheat software).
+
+## Phase 0 results (2026-12-26, mynos-m3mx.1)
+
+**What was built.** `ports/wine` (build.sh, inside.sh, one patch to
+`configure`, package, README) builds Wine 11.0 in the mynos-dosbox
+container, about 10 minutes on 12 processors of aleforce2: Wine's tools
+for the build host, then the Unix half with musl's gcc as dynamic programs
+and libraries (`--host=x86_64-mynos-linux-musl`, MyNOS's libc named as
+their interpreter), then the PE half with llvm-mingw 20261215. The patch:
+for that host no preloader (a static program of raw Linux calls: ntdll
+reserves its areas itself, as on macOS before the preloader) and `-pie` for
+`wine` and `wineserver` (ld-mynos starts only position-independent
+programs). Everything else is configure's options: no X11, Wayland,
+FreeType, sound, GnuTLS, Vulkan, OpenGL, inotify, unwind.
+
+**Size.** 203 MB installed: 187 MB of PE files (757 DLLs and programs,
+already without debug information), 4.8 MB of Unix half (25 `.so`, `wine`
+12 KB, `wineserver` 0.7 MB), 11 MB of `share` (NLS tables, wine.inf).
+Compressed (gzip, as the packages are): 65 MB. The headers and import
+libraries (`make install` puts 101 MB of them) are left out: they are for
+building with winegcc.
+
+**What the libc gives.** Every function the 27 Unix files import is in
+`libc.mynos.2.so` (`nm -D`, all but the toolchain's weak
+`__register_frame_info` and its kin). Of those functions, the ones whose
+Linux call MyNOS answers with ENOSYS (`tools/posix-gaps.py`, crossed with
+the imports): the `*xattr` family (Wine keeps DOS attributes there, and
+does without), `process_vm_readv`/`writev` and `ptrace` (wineserver's
+`ReadProcessMemory` of another process, the debugger), `sched_setaffinity`,
+`sched_getcpu`, `mlock`, `posix_fallocate`, `posix_fadvise`,
+`clock_getres`. Raw `syscall()`s in Wine's Unix code: `futex`, `gettid`,
+`tgkill`, `tkill` are in the kernel's table; `membarrier`, `userfaultfd`
+(write watches) and `utimensat` are not; `arch_prctl` answers ARCH_SET_FS
+only.
+
+**What a MyNOS x86-64 did** (KVM; the stage on a FAT disk in
+/usr/local/pkg/wine; `WINEPREFIX` in /tmp, where tmpfs has the symbolic
+links Wine makes, `dosdevices/c:` and `z:`):
+
+1. `wineserver --version` and `wine --version` print 11.0: ld-mynos starts
+   both, `wine` loads `ntdll.so` with `dlopen` (by `argv[0]`: /proc/self/exe
+   is not followed).
+2. `wine wineboot` creates the prefix (`drive_c`, `dosdevices`) and starts
+   wineserver.
+3. **wineserver dies** in its start (`init_directories`, then
+   `init_registry`): each time at the first instruction of a function on a
+   page of its code not run before (`push %rbx` of `create_atom_table`
+   reported as an access at 0x1), as if the page read zeros. Not Wine's:
+   the same page read as data first (a print of its bytes) runs; the file
+   mapped by hand reads right page by page; small programs with the same
+   steps (a shared mapping of a /tmp file, code on pages run late, a fork)
+   do not show it. Left for MyNOS (mynos-m3mx.3). With every page of the
+   program read once at its start (a constructor, for the trial only),
+   wineserver runs.
+4. **The client dies** in `init_thread_pipe`: `sigaltstack()` of
+   `libc.mynos.2.so` faults in any dynamic program, a five-line one too
+   (its libmynos thread-local variable, `__tls_get_addr` gives NULL;
+   static programs, where signals.md's tests use it, were not tried here)
+   (mynos-m3mx.2).
+5. With that call left out (trial only), **the protocol works**: the
+   client passes its request and reply pipes to wineserver with
+   `SCM_RIGHTS` (mynos-7wqy.19's), `init_first_thread` answers, the server
+   passes back a section's descriptor. The next stop: `mmap` of that
+   descriptor at its fixed address (KUSER_SHARED_DATA, 0x7FFE0000) fails:
+   libmynos maps a file by its path, and a descriptor received with
+   `SCM_RIGHTS` has none (EINVAL). Wine maps every section this way, the
+   PE images too (mynos-m3mx.4).
+6. Not reached: the first PE instruction, which reads the TEB at `%gs`.
+   GS's base for each thread (choice 4) is still the first kernel need
+   (mynos-m3mx.5). For the trial the Unix half was given the TEB in a
+   thread-local variable; it is not in the port.
+
+Wine's 64-bit address reservations (0x10000-0x68000000 and two higher
+areas, by `MAP_FIXED_NOREPLACE`, halving what is refused) work on MyNOS:
+33,857 `mmap` calls in 3 ms, the program's memory untouched, new
+allocations above 0x68000000.
+
+**What phase 1 needs, in order:** the two MyNOS defects (3, 4); `mmap` of a
+received descriptor (5); GS's base (6); then `wineboot` again. The minor
+calls above are for later (mynos-m3mx.6), and so is the package's check
+for dynamic programs (mynos-m3mx.7).

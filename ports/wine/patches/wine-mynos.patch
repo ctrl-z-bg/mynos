@@ -1,0 +1,42 @@
+--- a/configure.ac
++++ b/configure.ac
+@@ -896,6 +896,9 @@
+ AC_SUBST(DLLFLAGS,"")
+ AC_SUBST(LDDLLFLAGS,"")
+ AC_SUBST(LDEXECFLAGS,"")
++
++dnl MyNOS (x86_64-mynos-linux-musl): its dynamic programs are position-independent
++case $host_vendor in mynos) LDEXECFLAGS="-pie" ;; esac
+ AC_SUBST(EXTRACFLAGS,"")
+ AC_SUBST(UNIXDLLFLAGS,"-fPIC")
+ AC_SUBST(UNIXLDFLAGS,["-shared -Wl,-Bsymbolic -Wl,-soname,\$(UNIXLIB)"])
+@@ -2093,6 +2096,8 @@
+     then
+       wine_use_preloader=yes
+     fi
++    dnl MyNOS: no preloader (a static program of raw Linux calls); ntdll reserves its areas itself
++    case $host_vendor in mynos) wine_use_preloader=no ;; esac
+     ;;
+ esac
+ 
+--- a/configure
++++ b/configure
+@@ -11098,6 +11098,9 @@
+ 
+ LDEXECFLAGS=""
+ 
++# MyNOS (x86_64-mynos-linux-musl): its dynamic programs are position-independent
++case $host_vendor in mynos) LDEXECFLAGS="-pie" ;; esac
++
+ EXTRACFLAGS=""
+ 
+ UNIXDLLFLAGS="-fPIC"
+@@ -21167,6 +21170,8 @@
+     then
+       wine_use_preloader=yes
+     fi
++    # MyNOS: no preloader (a static program of raw Linux calls); ntdll reserves its areas itself
++    case $host_vendor in mynos) wine_use_preloader=no ;; esac
+     ;;
+ esac
+ 

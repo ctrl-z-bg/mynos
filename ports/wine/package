@@ -1,0 +1,24 @@
+# Wine's native package (tools/pkg-build-native.sh,
+# doc/decisions/binary-packages.md): ports/wine/build.sh first. x86-64 only
+# (doc/decisions/wine.md, choice 1).
+# NOT TO BE PUBLISHED: phase 0 of wine.md. Wine starts, but no Windows
+# program runs yet (GS's base for each thread is missing: wine.md, choice 4;
+# the phase 0 results there). tools/pkg-build-native.sh refuses it as it
+# is: it looks for libmynos's generation ("MyNOS native generation 2.1") in
+# each of BINARIES, and Wine's are dynamic programs, whose libmynos is the
+# system's libc.mynos.2.so (mynos-m3mx.7)
+NAME=wine
+VERSION=11.0
+REVISION=0
+DESCRIPTION='Wine 11.0 for MyNOS, phase 0: built, starts, runs no Windows program yet'
+CATEGORY=system
+LICENSE=LGPL-2.1-or-later
+# libmynos's descriptors passed in local sockets (SCM_RIGHTS, 6b281001),
+# which wineserver's clients use for every thread
+MIN_MYNOS=2.0.1+1879
+ARCHS='x86_64'
+FILES='build/wine-$ARCH/stage/usr/local/pkg/wine/bin/wineserver:bin/wineserver build/wine-$ARCH/stage/LICENSE:LICENSE build/wine-$ARCH/stage/COPYING.LIB:COPYING.LIB'
+TREES='build/wine-$ARCH/stage/usr/local/pkg/wine/lib:lib build/wine-$ARCH/stage/usr/local/pkg/wine/share:share'
+BINARIES='wine:lib/wine/x86_64-unix/wine wineserver:bin/wineserver'
+DOC=ports/wine/README.md
+SOURCE='wine: https://dl.winehq.org/wine/source/11.0/wine-11.0.tar.xz (sha256 c07a6857933c1fc60dff5448d79f39c92481c1e9db5aa628db9d0358446e0701); the PE half built with llvm-mingw 20261215 (https://github.com/mstorsjo/llvm-mingw); MyNOS part, patch and build: ports/wine in MyNOS (https://github.com/ctrl-z-bg/mynos)'
