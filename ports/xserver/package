@@ -4,7 +4,7 @@
 NAME=xserver
 VERSION=26.1.0
 # (revision 2: -rooted -fullscreen, Cesare's, for MyNOX; the clipboard
-# with MyNOS's programs under -rooted too, mynos-opkq; not yet published)
+# with MyNOS's programs under -rooted too, mynos-opkq; published 2026-12-26)
 REVISION=2
 DESCRIPTION='X.Org server 26.1.0 on MyNOS: X11 programs, each window a MyNOS window; ssh -X (nettools) shows those of another machine with it'
 CATEGORY=internet
