@@ -5687,3 +5687,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   tests/users/modes.py, convert.py (lane k).
 - **2026-12-26** — `su` in a window of the desktop (mynos-t6ra.7): the other
   user's shell in a pty that a program of the system holds. tests/users/window.py (lane k).
+- **2026-12-26** — nettools 1.22 published (mynos-packages 89f5f31, from next c0b129c1):
+  the users in sshd, the callers of another MyNOS as the user of the same name,
+  `ipc open`. For a MyNOS with users (level 2.1.1): an older 2.1 refuses it and keeps
+  its own, tried on d27c0efb.
