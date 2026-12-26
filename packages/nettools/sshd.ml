@@ -530,6 +530,15 @@ let forward ~user ~host ~port =
   else if not (!forward_anywhere || Ssh_server.local host) then
     Error (1, "forwarding goes to this machine only (sshd -F: anywhere)")
   else match Net_io.connect (if Ssh_server.local host then "127.0.0.1" else host) port with
+    (* a server of another user's on this machine (a desktop's vncd, which asks
+       for no password): not through us, whom it takes for the system *)
+    | sock when users_there () && Ssh_server.local host
+                && (let mine = match person user with Some p -> p.number
+                      | None -> (match List.find_opt is_first (users ()) with Some p -> p.number | None -> 0) in
+                    List.exists (fun p -> let u = user_of p in u <> 0 && u <> mine)
+                      (try Net_io.call (Net.Peers sock) with _ -> [])) ->
+      (try Net_io.call (Net.Close sock) with _ -> ());
+      Error (1, "another user's server")
     | sock ->
       let io = Net_io.io sock in
       (* the client's EOF: the end of what the server reads (net/1's

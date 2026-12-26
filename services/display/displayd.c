@@ -238,6 +238,8 @@ static int gpu_command(int n, const unsigned int * words, int nwords)
 
 /* the header is 6 words (type, flags, fence: 2, context, ring); the
    command's own fields follow */
+/* a session in memory: no hardware (main; mynos-t6ra.3) */
+static int mem_screen, mem_port, the_vncd = -1;
 static int vgpu_init(void)
 {
   if (virtio_find(VIRTIO_GPU, 0, &gpu) < 0) return -1;
@@ -3837,7 +3839,8 @@ static void compose_inner(int x0, int y0, int x1, int y1)
     }
     fx0 = x0; fy0 = y0; fx1 = x1; fy1 = y1; fset = 1;
   }
-  if (!screen_dark && pifb16 && fb == pifb_map) {
+  if (mem_screen) ;                      /* (nobody looks at it but the viewers) */
+  else if (!screen_dark && pifb16 && fb == pifb_map) {
     for (y = y0; y < y1; y++) {             /* (a Pi 5's: 0xRRGGBB to RGB565) */
       unsigned short * d = (unsigned short *)fb + y * FBW + x0;
       const unsigned int * p = back + y * W + x0;
@@ -3901,6 +3904,7 @@ static void set_dark(int on)
 {
   if (!active || on == screen_dark) return;
   screen_dark = on;
+  if (mem_screen) return;
   if (on) { igfx_cursor_hide(); radeon_cursor_hide(); }
   igfx_flip_hold(on);                    /* (dark: the firmware's buffer; lit: flipping again, all of it) */
   igfx_backlight_dark(on);               /* (a laptop's panel dark too) */
@@ -4703,7 +4707,7 @@ static const char * size_refused(int w, int h)
 {
   unsigned long rows;
   if (w < 800 || h < 600 || w > 4096 || h > 4096 || w % 8) return "from 800x600, a width multiple of 8";
-  rows = vgpu || pifb ? 0 : (FB_SKIP + w * 4 - 1) / (w * 4);
+  rows = vgpu || pifb || mem_screen ? 0 : (FB_SKIP + w * 4 - 1) / (w * 4);
   if ((rows + h) * (unsigned long)w * 4 > vram) return "more than the video memory holds";
   /* (a Pi 4's framebuffer larger than the output driven: the firmware
      does not shrink it, it shows its top left (2026-12-23); as gui's
@@ -4774,7 +4778,13 @@ static int screen_make(int w, int h)
       W = w; H = h;
     }
   }
-  if (vgpu) {
+  if (mem_screen) {
+    /* (its pages never touched: nothing is copied there) */
+    unsigned int * m = realloc(fb, (size_t)W * H * 4);
+    if (!m) { mynos_log("displayd: no memory for %dx%d\n", W, H); return -1; }
+    fb = m;
+    FBW = W;
+  } else if (vgpu) {
     if (vgpu_mode() < 0) {
       mynos_log("displayd: the virtio GPU refused %dx%d\n", W, H);
       return -1;
@@ -4819,12 +4829,12 @@ static int screen_make(int w, int h)
      /home/user/nowinplanes: composed by displayd, as before) */
   {
     struct stat st;
-    if (!pifb16) igfx_session();          /* (Intel's planes again: let go at the last session's end) */
+    if (!pifb16 && !mem_screen) igfx_session();          /* (Intel's planes again: let go at the last session's end) */
     wplanes = vl_has_windows() && stat("/home/user/nowinplanes", &st) != 0;
     wplanes_session = wplanes; wplanes_back = 5000; wplanes_again = 0;
     lift_no_parts = 0;
     if (vl_has_shown()) arenas_reserve();   /* (mynos-glat: the controller reads displayd's buffers) */
-    if (!pifb16) igfx_flip_init(fb, FBW, H);   /* (a PC's Intel screen in two buffers: /home/user/igfxflip) */
+    if (!pifb16 && !mem_screen) igfx_flip_init(fb, FBW, H);   /* (a PC's Intel screen in two buffers: /home/user/igfxflip) */
     nplanes = 0;
     nwins_told = -1;
     if (wplanes && desk_ready() < 0) {
@@ -4862,6 +4872,10 @@ static void start_session(int w, int h)
   menu_open = 0;
   compose(0, 0, W, H);
   viewers_all();
+  if (mem_screen) {                      /* (its keys are the viewer's: vncd) */
+    spawn_program("/bin/welcome.byte", NULL);
+    return;
+  }
   keys_running = 1;
   pthread_create(&t, NULL, keys_thread, NULL);
 }
@@ -4890,7 +4904,8 @@ static void screen_unmake(const char * why)
   wplanes = 0; nplanes = 0; nwins_told = -1; wplanes_session = 0;
   dma_put(dbuf_blk); dbuf = NULL; dbuf_blk = -1;
   vl_release();
-  if (vgpu) vgpu_off();
+  if (mem_screen) ;
+  else if (vgpu) vgpu_off();
   else if (own_screen) { own_up(0); pifb_off(); }   /* (its list again, the console drawn there) */
   else if (pifb) pifb_off();
   else mode_text();
@@ -6457,7 +6472,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (input) {
       static const char * const drivers[] = { "vncd", NULL };
       char who[80], why[160];
-      if (mynos_notPersons(caller, drivers, who, sizeof who)) {
+      /* (a session in memory is seen by the vncd that we start, and by no
+         other: its user's own) */
+      if (mem_screen ? caller != the_vncd : mynos_notPersons(caller, drivers, who, sizeof who)) {
+        if (mem_screen) snprintf(who, sizeof who, "a program that this displayd did not start");
         mynos_log("displayd: a viewer with input refused, from %s (process %d)\n", who, caller);
         snprintf(why, sizeof why, "denied: only vncd, started by a person, types and points; this is %s", who);
         reply_error(ch, why);
@@ -7633,11 +7651,37 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   }
 }
 
-int main(void)
+/* a session in memory (mynos-t6ra.3, doc/decisions/users.md): another user's
+   desktop, on no screen: composed here, seen and used through a vncd of its
+   own, on PORT of this machine only (ssh -L). No hardware, no privilege: the
+   user's own program, which has the name "display" in the user's namespace */
+static int memory_session(int argc, char ** argv)
+{
+  char port[16];
+  char * vnc[] = { "ocamlrun", "/sbin/vncd.byte", "-p", port, NULL };
+  extern char ** environ;
+  int i;
+  for (i = 1; i < argc; i++) {
+    if (!strcmp(argv[i], "-m") && i + 1 < argc && sscanf(argv[i + 1], "%dx%d", &W, &H) == 2) { mem_screen = 1; i++; }
+    else if (!strcmp(argv[i], "-p") && i + 1 < argc) mem_port = atoi(argv[++i]);
+    else { fprintf(stderr, "usage: displayd [-m WIDTHxHEIGHT -p PORT]\n"); return -1; }
+  }
+  if (!mem_screen) return 0;
+  vram = 64UL << 20;
+  if (size_refused(W, H)) { fprintf(stderr, "displayd: %dx%d: %s\n", W, H, size_refused(W, H)); return -1; }
+  if (mem_port > 0) {
+    snprintf(port, sizeof port, "%d", mem_port);
+    the_vncd = mynos_spawnPriv("/bin/ocamlrun", vnc, environ, 0);
+    if (the_vncd < 0) mynos_log("displayd: cannot start vncd (%d)\n", the_vncd);
+  }
+  return 0;
+}
+
+int main(int argc, char ** argv)
 {
   unsigned long lfb;
   void * base;
-  int port, sem, i;
+  int port, sem = -1, i, was_active = 0;
   pthread_t t;
 
   win = mmap(NULL, MAXWIN * sizeof *win, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -7649,9 +7693,11 @@ int main(void)
   /* (titles and the bar in the programs' face: mynos-uqow) */
   aa_ok = aa_load("/share/fonts/LiberationMono-Regular.ttf", "/share/fonts/LiberationMono-Bold.ttf");
   load_logo();
-  fkms_probe();
+  if (memory_session(argc, argv) < 0) return 2;
+  if (!mem_screen) fkms_probe();
 
-  if (bga_get(0) >= 0xB0C0 && bga_get(0) <= 0xB0CF && (lfb = find_lfb())) {
+  if (mem_screen) lfb = 0;
+  else if (bga_get(0) >= 0xB0C0 && bga_get(0) <= 0xB0CF && (lfb = find_lfb())) {
     /* the video memory, all of it (its size in 64 KB, register 10; 8 MB
        if it does not say), so that any size it holds can be shown */
     vram = (unsigned long)bga_get(10) * 65536;
@@ -7692,8 +7738,8 @@ int main(void)
     mynos_log("displayd: no Bochs VGA (QEMU's standard VGA), no virtio GPU, no Pi's or firmware's screen: no graphics\n");
     return MYNOS_EXIT_NO_DEVICE;   /* by choice: init does not start it again */
   }
-  nv_probe();                   /* (an NVIDIA's display engine: logged only, mynos-8l8z) */
-  radeon_probe(pifb_fixed, W, H);   /* (an AMD's: the panel's own mode at the session's start, mynos-6hp8) */
+  if (!mem_screen) nv_probe();                   /* (an NVIDIA's display engine: logged only, mynos-8l8z) */
+  if (!mem_screen) radeon_probe(pifb_fixed, W, H);   /* (an AMD's: the panel's own mode at the session's start, mynos-6hp8) */
   if (pifb) {                   /* (the screen's own mode, said if it is driven at another: mynos-1fj6) */
     int dw, dh, ow, oh, hz;
     if (output_mode(&dw, &dh) == 0 && screen_own(&ow, &oh, &hz) == 0 && (dw != ow || dh != oh))
@@ -7708,6 +7754,7 @@ int main(void)
 
   /* the mouse: PS/2 on IRQ 12, and vmmouse if there is one; a virtio
      tablet or mouse too */
+  if (mem_screen) goto serve;
   sem = inportb(0x64) == 0xFF ? MYNOS_ERR_INVALID      /* no controller */
                               : mynos_driverRegister("mouse", 12, NULL, NULL);
   if (sem >= 0) {
@@ -7731,6 +7778,7 @@ int main(void)
     mynos_log("displayd: no PS/2 mouse (%d)\n", sem);
   vpointer_start();
   pthread_create(&t, NULL, pointer_service, NULL);   /* a USB mouse's (usbd) */
+ serve:
 
   pthread_create(&t, NULL, timer_thread, NULL);
   pthread_create(&t, NULL, shows_thread, NULL);
@@ -7742,8 +7790,8 @@ int main(void)
     return 1;
   }
   mynos_log("displayd: %dx%d (up to %lu MB of video memory), %s, %s%s%s\n",
-            W, H, vram >> 20, vgpu ? "virtio GPU" : pifb_fixed ? "the firmware's framebuffer" : pifb ? "a Pi's framebuffer" : "Bochs VGA",
-	    vmmouse ? "vmmouse (absolute)" : sem >= 0 ? "PS/2 mouse" : "no PS/2 mouse",
+            W, H, vram >> 20, mem_screen ? "in memory" : vgpu ? "virtio GPU" : pifb_fixed ? "the firmware's framebuffer" : pifb ? "a Pi's framebuffer" : "Bochs VGA",
+	    mem_screen ? "a viewer's keys and pointer" : vmmouse ? "vmmouse (absolute)" : sem >= 0 ? "PS/2 mouse" : "no PS/2 mouse",
 	    packet == 4 ? ", wheel" : "", vptr_kind ? vptr_kind : "");
 
   for (;;) {
@@ -7761,6 +7809,12 @@ int main(void)
     pthread_mutex_lock(&lock);
     handle(ch, caller, m->start, m->size);
     settle();
+    /* (a session in memory is all there is to it: ended, we go, and its vncd) */
+    if (active) was_active = 1;
+    else if (mem_screen && was_active) {
+      if (the_vncd > 0) mynos_kill(the_vncd);
+      return 0;
+    }
     pthread_mutex_unlock(&lock);
     mynos_freeMsg(&m);
   }

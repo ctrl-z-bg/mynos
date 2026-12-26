@@ -170,3 +170,23 @@ local user (RFC, "Impatto").
 program, not confined, is found by the system's programs where the system has
 none by that name: an ipcd, an agentd started in the shell work as before the
 users. No other user finds it.
+
+## Step 3: a desktop each
+
+`gui`, typed by a user the screen is not for (by ssh, or after `su`), starts
+that user's own displayd: `displayd -m 1280x800 -p PORT`, the same program
+without hardware or privilege. It composes in memory, has the name `display` in
+the user's session (so every program finds it as it is), and starts a vncd of
+its own on port 5900 + (number - 1000) of this machine: ale, 1001, has 5901.
+From another machine: `ssh -L 5901:127.0.0.1:5901 ale@MACHINE` and a VNC viewer on
+127.0.0.1:5901.
+
+- It stays when the ssh ends, with its windows; `gui` finds it again; `gui stop`,
+  or the menu's Exit, ends it.
+- vncd asks for no password, as before. Two checks take its place: vncd serves
+  sshd and its own user's programs only; sshd forwards nobody to a server of
+  another user's on this machine.
+- Memory: the composed picture, W x H x 4 (4 MB at 1280x800), and the windows;
+  the "screen" it would copy to is never touched.
+- The pictures of the first user's screen are not measurably slower: nothing of
+  its path changed.

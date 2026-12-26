@@ -5597,3 +5597,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   and model held to who may; what another user wants is asked of an administrator;
   sudo without setuid; `user delete`. tests/users/doors.py (lane k). `su` in a
   window of the screen is still to do.
+- **2026-12-26** — (branch `users`) Step 3 done (mynos-t6ra.3): `gui` gives another
+  user a desktop in memory (`displayd -m`), seen by VNC through ssh, while the
+  first user's is on the screen. tests/users/desks.py (lane k).

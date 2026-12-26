@@ -195,7 +195,7 @@ sec_two() {
 # (mynos-t6ra, tests/users/two.py), and what is the system's (doors.py): on a
 # FAT disk and on an ext2 one, two machines at a time
 if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
-    for t in two doors; do
+    for t in two doors desks; do
         USERS_PORT=47260 EXT2= timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-fat" 2>&1 & t1=$!
         USERS_PORT=47261 EXT2=1 timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-ext2" 2>&1 & t2=$!
         wait $t1 $t2 || true
@@ -1995,7 +1995,10 @@ PY
     # (a click places the field's cursor: End first, then erase)
     click 850 12; sleep 2; click 100 119; sleep 1
     tools/type-keys.py "$tmp/mon-g" '{end}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}/home/user/old-boot.trc'
-    click 364 117
+    click 364 117; sleep 2
+    # (it is among the first by its pid, and the row is longer than the window
+    # and stays where it was: its arrow to the left)
+    click 139 296
     # (the ghost waited for, not 5 s: once missing in a whole suite, mynos-uru0)
     waitpx 30 'count(0xF1F2F3, 132, 270, 1010, 322, 2) > 300'; sleep 1
     mon "screendump $tmp/gui17.ppm"
@@ -3890,6 +3893,7 @@ of k
 for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
     expect "users: $d: two: done, 0 failed"
     expect "users: $d: doors: done, 0 failed"
+    expect "users: $d: desks: done, 0 failed"
     grep -a "^users: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
 done
 if [ -f tests/mounts/ramdisk.dsk ]; then
