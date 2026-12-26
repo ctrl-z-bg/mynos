@@ -232,12 +232,31 @@ let package (caller : Ipc.caller) what name =
   ignore (Unix.waitpid [] pid);
   text
 
+(* the first user's name, chosen when the disk was made (/etc/firstuser: a
+   name; "ask": login asks, at the console) *)
+let preset () =
+  match read "/etc/firstuser" with
+  | None -> ()
+  | Some text ->
+    let n = String.trim text in
+    if n <> "ask" then begin
+      locked (fun () ->
+          match the_list () with
+          | (u :: rest), groups when u.e_name = "user" && n <> "user" && Users.good_name n
+                                     && not (List.exists (fun (x : Users.entry) -> x.e_name = n) rest) ->
+            write_list ({ u with Users.e_name = n } :: rest) groups;
+            log "the first user is %s (/etc/firstuser)" n
+          | _ -> ());
+      try Sys.remove "/etc/firstuser" with Sys_error _ -> ()
+    end
+
 let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
     match r with
     | Users.List -> locked (fun () -> let hs = hashes () in List.map (shown hs) (fst (the_list ())))
     | Users.Groups -> snd (locked the_list)
     | Users.Become name ->
       if (who caller).user <> 0 then refuse "denied: with its password only";
+      if name = "" then preset ();
       let users, groups = locked the_list in
       let u = if name = "" then List.hd users else find name users in
       become caller u groups;

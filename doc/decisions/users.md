@@ -188,5 +188,5 @@ From another machine: `ssh -L 5901:127.0.0.1:5901 ale@MACHINE` and a VNC viewer 
   another user's on this machine.
 - Memory: the composed picture, W x H x 4 (4 MB at 1280x800), and the windows;
   the "screen" it would copy to is never touched.
-- The pictures of the first user's screen are not measurably slower: nothing of
-  its path changed.
+- The first user's screen: what changed in its path is one test for each copy to
+  it. Its speed was not measured.

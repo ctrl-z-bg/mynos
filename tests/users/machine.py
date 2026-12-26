@@ -17,7 +17,8 @@ def say(what, ok, more=""):
     failed += not ok
     print("users: %s: %s: %s" % (kind, what, "ok" if ok else "FAIL " + more[-900:]), flush=True)
 
-def disk():
+def disk(more={}):
+    """more: files of its own, by their path on the disk"""
     r = D + "/root"; shutil.rmtree(r, ignore_errors=True)
     for d in ("etc/secrets/ssh", "home/user", "var/log", "local/bin", "local/pkg/services", "local/pkg/nettools"): os.makedirs(r + "/" + d)
     open(r + "/home/user/mine.txt", "w").write("cesare's own\n")
@@ -33,6 +34,7 @@ def disk():
     shutil.copy(r + "/local/pkg/nettools/nettools.byte", r + "/local/bin/nettools.byte")
     shutil.copy("tests/mounts/fsdirect.byte", r + "/local/bin/fsdirect.byte")
     for f in glob.glob("tests/users/*.byte"): shutil.copy(f, r + "/local/bin/" + os.path.basename(f))
+    for f, text in more.items(): open(r + "/" + f, "w").write(text)
     img = D + "/disk.img"
     if os.path.exists(img): os.remove(img)
     if ext2: run("tools/ext2-disk.py", "make", img, "64", r, check=True)
@@ -42,7 +44,7 @@ def disk():
     return img
 
 class Machine:
-    def __init__(self, img, n):
+    def __init__(self, img, n, prompt=r"mynos:/"):
         self.log, self.mon, self.typed = D + "/log%d" % n, D + "/mon%d" % n, 100
         open(self.log, "w").close()
         lib = subprocess.check_output(["tools/ocamlrun-path.sh"], text=True).strip()
@@ -50,7 +52,7 @@ class Machine:
             "--", "-display", "none", "-serial", "null", "-serial", "file:" + self.log, "-monitor", "unix:%s,server,nowait" % self.mon],
             env=dict(os.environ, DISK=img, MEM="512", NET="1", NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:%d-:22" % port),
             stdout=open(D + "/qemu%d" % n, "w"), stderr=subprocess.STDOUT, start_new_session=True)
-        self.up = self.wait(r"mynos:/", 60)
+        self.up = self.wait(prompt, 60)
         time.sleep(slow)
     def said(self): return re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", open(self.log, errors="replace").read().replace("\r", ""))
     def wait(self, what, s):

@@ -38,6 +38,9 @@
 #define USERS_PROTOCOL "users/1"
 #define USERS_BECOME 2
 #define USERS_LOGIN  3
+#define USERS_PASSWORD 7
+#define USERS_RENAME 9
+#define FIRST_FILE   "/etc/firstuser"
 #define USERS_SUDO   11
 
 struct user { char name[64], home[256]; };
@@ -106,6 +109,62 @@ static char * ask_password(const char * name)
   if (!n) return NULL;
   line[strcspn(line, "\r\n")] = 0;
   return line;
+}
+
+/* a request of strings only, answered with nothing: 0, or -1 and why */
+static int tell(int kind, const char * a, const char * b, const char * c, char * why, int size)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, USERS_PROTOCOL);
+  wire_put_int(&w, kind);
+  wire_put_cstring(&w, a);
+  wire_put_cstring(&w, b);
+  if (c) wire_put_cstring(&w, c);
+  if (ask("users", &w, &r, &msg, why, size) < 0) return -1;
+  mynos_freeMsg(&msg);
+  return 0;
+}
+
+/* the first start of a new disk that wants to be asked (/etc/firstuser says
+   "ask": tools/make-sd-raspi.sh; a name there is taken without asking, by
+   userd; no file: "user"): who sits here. Only at the console */
+static void first_start(void)
+{
+  char line[64] = "", name[64], why[256], * p, * q;
+  FILE * f = fopen(FIRST_FILE, "r");
+  int i;
+  if (!f) return;
+  if (!fgets(line, sizeof line, f)) line[0] = 0;
+  fclose(f);
+  line[strcspn(line, " \r\n")] = 0;
+  if (strcmp(line, "ask")) return;
+  printf("\nWelcome to MyNOS. This is its first start.\n");
+  for (;;) {
+    printf("Your name here (small letters and digits; Enter: user): ");
+    fflush(stdout);
+    if (!fgets(name, sizeof name, stdin)) return;       /* (asked again at the next start) */
+    name[strcspn(name, "\r\n")] = 0;
+    if (!name[0] || !strcmp(name, "user")) { strcpy(name, "user"); break; }
+    if (tell(USERS_RENAME, "user", name, NULL, why, sizeof why) == 0) break;
+    printf("%s\n", why);
+  }
+  for (i = 0; i < 3; i++) {
+    char first[128];
+    printf("A password, for ssh and sudo (Enter: none, for now).\n");
+    if (!(p = ask_password(name)) || !p[0]) break;
+    snprintf(first, sizeof first, "%s", p);
+    printf("Again. ");
+    q = ask_password(name);
+    if (!q || strcmp(first, q)) printf("They are not the same.\n");
+    else if (tell(USERS_PASSWORD, name, "", first, why, sizeof why) == 0) i = 3;
+    else printf("%s\n", why);
+    memset(first, 0, sizeof first);
+  }
+  remove(FIRST_FILE);
+  printf("You are %s, this machine's administrator. More people: user add NAME.\n\n", name);
 }
 
 /* whose the console is: 0 the system's (consoled, sshd), a user's window
@@ -226,7 +285,10 @@ int main(int argc, char ** argv)
     return 2;
   }
   if (!name) name = "user";
-  if (trusted && !strcmp(name, "-")) name = "";
+  if (trusted && !strcmp(name, "-")) {
+    name = "";
+    if (isatty(0)) first_start();
+  }
   if (!trusted && console_user() > 0) {
     /* (its keys and its text go through a program of the user's whose window
        it is, which the kernel keeps from another's) */
