@@ -194,7 +194,7 @@ let do_open me name flags =
                  held = []; more = []; size = 0; reads = []; writes = []; fds = [] }
         end else begin
           if is_unnamed name then unnamed := true;
-          File { about = { (new_about 0o644) with names = if is_unnamed name then 0 else 1 }; data = Bytes.create 256; size = 0; locks = []; held = Fsguard.not_held (); id = 0; version = 0;
+          File { about = { (new_about (Fs.new_mode flags)) with names = if is_unnamed name then 0 else 1 }; data = Bytes.create 256; size = 0; locks = []; held = Fsguard.not_held (); id = 0; version = 0;
                  unnamed = is_unnamed name }
         end in
       Hashtbl.replace files name f;
@@ -463,6 +463,7 @@ let of_users (type a) user (r : a Fs.request) =
   match r with
   | Fs.Open (n, flags) -> theirs user n ~write:(flags land Fs.(o_write lor o_trunc lor o_append) <> 0)
   | Fs.List n | Fs.Stat (n, _) | Fs.Readlink n -> theirs user n ~write:false
+  | Fs.Access (n, what, _) -> if n <> "" && n <> "/" then theirs user n ~write:(what land Fs.a_write <> 0)
   | Fs.Remove n | Fs.Rmdir n -> theirs user n ~write:true
   | Fs.Mkdir n | Fs.Symlink (_, n) -> theirs user n ~write:false
   | Fs.Rename (a, b) | Fs.Link (a, b) -> theirs user a ~write:true; theirs user b ~write:true
@@ -478,6 +479,9 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     Fsguard.guard caller ~service:"tmpfs" r;
     let user = match r with
       | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Close _ -> 0        (* (its descriptors, asked for already) *)
+      | Fs.Access (_, _, pid) when pid <> 0 ->
+        if (Identity.of_pid me).user <> 0 then Fs.fail Fs.denied;
+        max 0 (Identity.of_pid pid).user
       | _ -> max 0 (Identity.of_pid me).user in
     maker := user;
     if user <> 0 then of_users user r;
@@ -603,7 +607,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
       walk target ~follow:false;
       (match Hashtbl.find_opt files name with
        | None -> Fs.fail Fs.not_found
-       | Some (Dir _ | Pipe _ | Nowhere) -> Fs.fail Fs.denied
+       | Some (Dir _ | Pipe _ | Nowhere) -> Fs.fail Fs.not_owner        (* (EPERM) *)
        | Some (File _ | Link _ as n) ->
          if is_dir target || Hashtbl.mem files target then Fs.fail Fs.exists;
          check_new target;
@@ -640,6 +644,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Share (fd, own) -> share me fd own
     | Fs.Take (fd, pid) -> take me fd pid
     | Fs.Finish -> Fs.fail Fs.invalid
+    | Fs.Access (name, _, _) -> if name <> "" && name <> "/" && not (Hashtbl.mem files name) then Fs.fail Fs.not_found
     | Fs.Lend fd -> lend me fd
     | Fs.Lent (fd, hold) -> lent me fd hold
     | Fs.Identity fd ->

@@ -113,8 +113,12 @@ let is_admin (u : Users.entry) = List.mem "admin" u.e_groups
 
 (* made by us, and given to its user where the disk keeps owners *)
 let folder path uid gid mode =
-  if not (Sys.file_exists path) then Unix.mkdir path 0o755;
-  (try Unix.chown path uid gid; Unix.chmod path mode with Unix.Unix_error _ -> ())
+  (* (one that is there is as its user left it: asked for at each login, a home opened
+     with chmod was closed again) *)
+  if not (Sys.file_exists path) then begin
+    Unix.mkdir path 0o755;
+    (try Unix.chown path uid gid; Unix.chmod path mode with Unix.Unix_error _ -> ())
+  end
 
 let make_home (u : Users.entry) = folder u.e_home u.e_number u.e_number 0o700
 
@@ -308,7 +312,7 @@ let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
           let hs = List.remove_assoc name (hashes ()) in
           (match h with Some h -> write_hashes ((name, h) :: hs) | None -> ());
           make_home u;
-          folder "/home/shared" 0 Identity.shared_group 0o770;
+          folder "/home/shared" 0 Identity.shared_group 0o2770;
           log "user %s (%d) added by pid %d" name number caller.pid;
           shown (hashes ()) u)
     | Users.Remove name -> admin caller "remove"; ignore (remove caller name)
@@ -364,7 +368,22 @@ let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
        | () -> log "%s deleted" u.e_home
        | exception e -> refuse "invalid: %s is no user now, but some files are left: %s" name (Printexc.to_string e))
     | Users.Package (what, name) -> package caller what name
-    | Users.First -> first () }
+    | Users.First -> first ()
+    | Users.Terminal (name, password, (port, term, command)) ->
+      (* (the program that holds the terminal is the system's, without a privilege; what
+         runs in it becomes the user's by login, as in sshd's sessions) *)
+      if (who caller).confined then refuse "denied: a confined program stays what it is";
+      if not (right name password) then begin
+        log "pid %d: wrong password for %s" caller.pid (String.escaped name);
+        refuse "denied: wrong name or password"
+      end;
+      let u = find name (fst (locked the_list)) in
+      if String.exists (fun c -> c < ' ' || c > '~') term then refuse "invalid: a terminal's name";
+      let pid = Mynos.spawn ~env:[| "TERM=" ^ (if term = "" then "linux" else term); "PATH=/usr/local/bin:/bin:/sbin" |] "/bin/login"
+          [| "login"; "-t"; u.e_name; string_of_int u.e_number; string_of_int port; string_of_int caller.pid; command |] in
+      ignore (Thread.create (fun () -> try ignore (Mynos.wait pid) with Mynos.Error _ -> ()) ());
+      log "a terminal for %s (pid %d), asked by pid %d" name pid caller.pid;
+      pid }
 
 let () =
   Identity.watchers Identity.admin_group;

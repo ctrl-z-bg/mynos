@@ -219,9 +219,16 @@ another user's. userd sends INT, STOP and CONT for a program to what descends
 from it (a terminal and what was started in it), as Unix's terminals do; no
 exception in the kernel. The console's and sshd's are the system's already.
 
-**Not done: `su` in a window.** The user one becomes cannot reach the console of
-another user's window (the ports). It needs a terminal held by the system; for
-now `su` says so and names the ways: the console, `ssh NAME@127.0.0.1`.
+**`su` in a window** (mynos-t6ra.7). A window of the desktop is a program of its user's,
+and the kernel keeps its port from every other user: the user one becomes could not
+read a key there. No exception for it. userd, given the password, starts a program of
+the system's (`login -t`) that holds a pty; in it login makes the shell the other
+user's, as in a session of sshd's. `su` stays the first user's, at its window, and
+carries keys, text and the window's size between the two. The system's port is one for all, so
+that pty answers its user, the system, and who descends from it (a `su` inside), nobody
+else (`mynos_forkptyFor`). And as the system reaches every port, `login -t` says nothing on one
+that is not of the process that asked. The window closed, the terminal hangs up. Who has the window sees what is
+done in it, as with any `su`.
 
 **Another machine**: its programs are here the user of the same name's, or, if an
 administrator opened that machine, the system's (`remote-users.md`).
@@ -357,3 +364,50 @@ VNC viewer of that desktop sees the hole black meanwhile.
 **Not done:** at most four others at once. **Not measured:** the extra
 copy on a Raspberry (each frame of a seat is copied once more). Never run on a real
 machine.
+
+## Step 5: Unix permissions on ext2
+
+On an ext2 **system disk** each request is held to the owner, the group and the mode of
+what it touches, by ext2fs, with the caller's user and groups as the kernel says them
+(mynos-t6ra.5). Three checks, in this order, and whoever refuses wins:
+
+1. the fence (Fsguard), for an agent's task: what its namespace does not show or shows
+   read-only. A mode never opens what a fence hides;
+2. `/etc/secrets`: secretsd's alone;
+3. the owner's rule: the modes here; the homes (`Homes`, step 1) on FAT, and on an ext2
+   disk not yet put in order. Never both: here `Homes` is silent.
+
+- **A home is private by its mode**, 0700, and its user may open it with `chmod`, without
+  asking anybody. Before, nobody could.
+- **An administrator is as the owner of what is user 0's**, and of nothing else. Unix would
+  want `sudo` to edit `/etc`; here one person alone never needed it, and must not now. What
+  an administrator makes there, where only that rule lets them, is user 0's, or the
+  next administrator could not change it. **Not `/home` itself**: whoever owns it could
+  rename a home and put another in its place (found by the old test, `two.py`).
+- The same for an administrator's agent, held by its fence, as with `Homes`. This is the one
+  place where a program in a fence counts as an administrator's: the services do not take
+  it for one (`Identity.admin`).
+- **`/home/shared`** is 0:100, 2770: what is made there is of the group `shared`. For all to
+  change it, the users' umask is 002 (login). It opens nothing elsewhere, as each user has
+  a group of their own; a new file says 664 and not 644.
+- Enforced: r and w at the open, x of each folder on the way, r to list, w and x of the folder
+  to make, take away or rename; the sticky bit; `chmod` by the owner; `chown` by user 0,
+  a group by the owner among their own. Set-user-id bits lend nothing.
+- **x on a file does not stop it from being run.** Programs come without it: pkg's, scp's,
+  a script just written; they start today. `access` and `ls` say what the bit says. To change it
+  is to find all who write programs first (mynos-t6ra.11). A known difference from Unix.
+- `access` asks the service (fs/1, 26), which answers as an open would, the administrator's
+  rule included; pagerd asks it for the program that maps a file.
+- Other ext2 drives, a USB stick's: modes kept and shown, nobody held to them. Their numbers
+  are another machine's users.
+
+**The disks of before** are put in order once, at their first start with this ext2fs, while
+they are used, a folder at a time between the requests: 1000 becomes 0 in `/etc`, `/var` and
+`/usr/local`, the homes 0700 and their users', `/home/shared` as above. Then the mark is
+written, `/etc/permissions`, last: a power cut before it, and the next start does it again,
+which changes nothing twice. 100000 files take about a minute (i386, KVM), ext2fs's memory
+stays at 12 MB, and a command meanwhile takes as long as after. Until then the homes are held to `Homes`. A disk made by
+`tools/ext2-disk.py` has the mark already. On a Linux machine a card's `/etc` then needs
+`sudo` (`ext2-system-disk.md`, choice 4).
+
+**Names.** `getpwnam`, `getgrgid` and their kin ask userd; one's own home is `/home/user`.

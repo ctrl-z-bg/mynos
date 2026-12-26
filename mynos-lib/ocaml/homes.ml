@@ -51,17 +51,15 @@ let check t (id : Identity.t) name ~write =
      | None -> if not admin then deny ())
   | _ -> if write && not admin then deny ()
 
-let allow t (id : Identity.t) name ~write = if id.user <> 0 then check t id name ~write
-
-let guard (type a) t (caller : Ipc.caller) (r : a Fs.request) =
+let guard (type a) t (id : Identity.t) (r : a Fs.request) =
   let names = match r with
     | Fs.Open (n, flags) -> [ n, flags land Fs.(o_write lor o_creat lor o_trunc lor o_append) <> 0 ]
     | Fs.List n | Fs.Stat (n, _) | Fs.Readlink n -> [ n, false ]
+    | Fs.Access (n, what, _) -> [ n, what land Fs.a_write <> 0 ]
     | Fs.Remove n | Fs.Mkdir n | Fs.Rmdir n | Fs.Set ((-1, n, _), _) | Fs.Symlink (_, n) -> [ n, true ]
     | Fs.Rename (a, b) | Fs.Link (a, b) -> [ a, true; b, true ]
     | _ -> [] in
   if names <> [] then begin
-    let id = Identity.of_pid caller.pid in
     if id.user <> 0 then List.iter (fun (n, write) -> check t id n ~write) names;
     if List.exists (fun (n, write) -> write && String.starts_with ~prefix:"etc/users" (plain t n)) names
     then t.at <- -1.
@@ -69,7 +67,6 @@ let guard (type a) t (caller : Ipc.caller) (r : a Fs.request) =
   (* (a file is not given away: whose it is, the system says) *)
   match r with
   | Fs.Set (_, c) when c.Fs.to_uid >= 0 || c.Fs.to_gid >= 0 ->
-    let id = Identity.of_pid caller.pid in
     if id.user <> 0 && ((c.Fs.to_uid >= 0 && c.Fs.to_uid <> id.user)
                         || (c.Fs.to_gid >= 0 && c.Fs.to_gid <> id.user && not (List.mem c.Fs.to_gid id.groups)))
     then Fs.fail Fs.denied

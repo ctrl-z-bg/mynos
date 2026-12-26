@@ -40,8 +40,8 @@ not in `open`: libmynos asks for it after, only when it is not the usual
 nothing.
 
 **Permissions are kept and shown, not enforced**, as the epic says: MyNOS has
-no users. (Since 2026-12-26 it has, on the branch `users`: a home is its user's, whole;
-the permissions of each file are still not enforced, mynos-t6ra.5: `users.md`.) What holds a program is its namespace
+no users. (Since 2026-12-26 it has, and on the system's disk they are enforced:
+`users.md`, step 5. On any other ext2 drive it is still so.) What holds a program is its namespace
 and Fsguard, and stays so. A file of mode 0400 can be written. Two exceptions I would not make: "read only
 means read only" and "no x, not run": each would be half a rule.
 

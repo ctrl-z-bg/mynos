@@ -370,6 +370,7 @@ without a leading slash; `""` is its root.
 | 23 | `symlink` | `(text:S,path:S)` | `U` | |
 | 24 | `readlink` | `path:S` | `S`: what the link says | yes |
 | 25 | `finish` | nothing | nothing: init's alone, before the power goes; all is on the disk, and (ext2) no change is taken for 30 s at most | |
+| 26 | `access` | `(path:S,what:I,pid:I)` | `U`: the caller may (what: 1 run or pass, 2 write, 4 read; 0: it is there), or `denied`, as an open would say. For the system's programs, whether process `pid` may | yes |
 
 Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read), 128 a look
 (its close leaves the process's locks: `stat`'s), 256 the caller
@@ -528,9 +529,11 @@ system's disk has: `/etc/secrets` for `secretsd` only, the other drives
 started as they come. A FAT partition on the same drive (the boot files of a
 Raspberry Pi or a PC) is at `/boot`, the service `fatfs-boot`. In `/etc/fstab`
 the word `disk` stands for whichever service has it: it mounts itself at
-`/mnt/disk0`, and `mountd` puts its name in the folders bound from there. What
-MyNOS makes on it belongs to user and group 1000, so that who has the card in
-a Linux machine may change it. `wifi.env` found in `/boot` goes to
+`/mnt/disk0`, and `mountd` puts its name in the folders bound from there. Owners
+and modes are enforced on it (`doc/decisions/users.md`, step 5), once it has the mark
+`/etc/permissions`: a disk of before is put in order at its first start. The system's
+folders belong to user 0, so on a Linux machine who has the card changes them with
+`sudo`; a home belongs to its user, 1000 the first. `wifi.env` found in `/boot` goes to
 `/etc/secrets` at the start (`doc/decisions/ext2-system-disk.md`).
 
 ### ext2 drives

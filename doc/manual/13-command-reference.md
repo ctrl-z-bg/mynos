@@ -249,8 +249,7 @@ AGENTD, BOARD, TRACE; chapter 12, 12.13.
 **Syntax** `su [NAME] [-c COMMAND]`, `sudo COMMAND [ARGS...]`
 
 `su` makes this shell another user's, with that user's password (without NAME, the
-user called `user`); `exit` comes back. Not in a window of the screen: there,
-`ssh NAME@127.0.0.1`.
+user called `user`); `exit` comes back. In a window of the screen too.
 
 `sudo` runs one command as the system, for an administrator, with the
 administrator's own password; it is not asked again in the same shell for five

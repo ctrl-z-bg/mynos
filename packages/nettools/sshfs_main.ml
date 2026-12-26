@@ -106,7 +106,7 @@ let serve c ~root ~name =
           | Fs.Ready fd -> ignore (file fd); Fs.can_read + Fs.can_write
           | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
           | Fs.Lend _ | Fs.Lent _ | Fs.Stat _ | Fs.Fstat _ | Fs.Set _ | Fs.Link _ | Fs.Symlink _ | Fs.Readlink _
-    | Fs.Finish -> Fs.fail Fs.invalid
+    | Fs.Finish | Fs.Access _ -> Fs.fail Fs.invalid
         with
         | Sftp.Error (code, msg) ->
           if msg = "the server closed the SFTP session" then gone ();

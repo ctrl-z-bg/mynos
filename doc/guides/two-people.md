@@ -146,9 +146,8 @@ ale` deletes the files too, and always asks first.
 
 ## Not done yet
 
-- On a disk with `ext2`, files have no owner's permissions as on Unix (`chmod`, `chown`):
-  what is closed is each home, whole (mynos-t6ra.5).
-- `su NAME` works on the text console and by `ssh`, not in a window of the desktop.
+- On a FAT disk what is closed is each home, whole; on an ext2 one `chmod` counts, but a
+  program runs without its x (mynos-t6ra.11).
 - All of this has run in QEMU only: not yet on a PC or a Raspberry, nor with a real
   microphone or camera.
 

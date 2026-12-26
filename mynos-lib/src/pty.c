@@ -72,6 +72,7 @@ struct pty {
   struct termios tio;                   /* as the master is told */
   int cols, rows;
   int leader, foreground;
+  int user;                             /* 0, or whose session the system's process has here (mynos_forkptyFor) */
   int clients[CLIENTS], nclients;
   struct read { int ch, max, caller; long long end; } reads[WAITING];
   int nreads;
@@ -356,6 +357,20 @@ static int parent_of(int pid)
   return -1;
 }
 
+/* A user's pty is reached by that user's programs only: the kernel's (its port).
+   The system's is a port for all: one that holds a user's session (login -t)
+   answers that user, the system, and who descends from us, whom su made
+   another's there */
+static int allowed(struct pty * t, int caller)
+{
+  int u, i, p;
+  if (!t->user) return 1;
+  u = mynos_userOf(caller);
+  if (u == 0 || u == t->user) return 1;
+  for (i = 0, p = caller; i < 64 && p > 1; i++) if ((p = parent_of(p)) == t->pid) return 1;
+  return 0;
+}
+
 static void request(struct pty * t, int ch, wire_reader * r)
 {
   int caller = mynos_channelPeer(ch), kind;
@@ -367,6 +382,7 @@ static void request(struct pty * t, int ch, wire_reader * r)
     else answer_error(ch, "hung up");
     return;
   }
+  if (!allowed(t, caller)) { answer_error(ch, "denied: another user's"); return; }
   client(t, caller);
   switch (kind) {
   case CONSOLE_READ: {
@@ -697,7 +713,7 @@ static struct pty * take_pty(void)
     ptys = t;
   }
   t->in.n = t->out.n = t->len = 0;
-  t->slaves = t->had = t->hung = t->eof = t->leader = t->foreground = t->nclients = 0;
+  t->slaves = t->had = t->hung = t->eof = t->leader = t->foreground = t->nclients = t->user = 0;
   memset(t->stopped, 0, sizeof t->stopped);
   t->mode = cooked();
   __mynos_console_termios(&t->tio);
@@ -782,11 +798,20 @@ int openpty(int * m, int * s, char * name, const struct termios * tio, const str
   return 0;
 }
 
-int forkpty(int * m, char * name, const struct termios * tio, const struct winsize * ws)
+static int fork_in(int * m, char * name, const struct termios * tio, const struct winsize * ws, int user)
 {
   int a, b;
   pid_t pid;
   if (openpty(&a, &b, name, tio, ws) < 0) return -1;
+  /* (before anything runs in it, or anybody has asked: no moment when it is all's) */
+  if (user) {
+    struct pty * t;
+    unsigned int n;
+    ioctl(a, TIOCGPTN, &n);
+    pthread_mutex_lock(&lock);
+    for (t = ptys; t; t = t->next) if (t->pid == getpid() && t->open && t->n == (int)n) t->user = user;
+    pthread_mutex_unlock(&lock);
+  }
   if ((pid = fork()) < 0) { int e = errno; close(a); close(b); errno = e; return -1; }
   if (pid == 0) {
     close(a);
@@ -797,4 +822,14 @@ int forkpty(int * m, char * name, const struct termios * tio, const struct winsi
   close(b);
   *m = a;
   return pid;
+}
+
+int forkpty(int * m, char * name, const struct termios * tio, const struct winsize * ws)
+{
+  return fork_in(m, name, tio, ws, 0);
+}
+
+int mynos_forkptyFor(int * m, int user)
+{
+  return fork_in(m, NULL, NULL, NULL, user);
 }

@@ -283,9 +283,6 @@ let new_region ?(exec = false) ?(at = 0) (caller : Ipc.caller) pages kind =
    the system's so, to read and to write (mynos-ih0t). What it asks for is
    held to what its namespace shows, as if it had opened it itself; mountd
    not answering, refused *)
-let homes = lazy (Homes.make ~service:(match Mount.call (Mount.Resolve "/etc") with s, _, _ -> s | exception _ -> "fatfs")
-                    ~read:(fun () -> try Some (In_channel.with_open_bin "/etc/users" In_channel.input_all) with Sys_error _ -> None))
-
 let permit (caller : Ipc.caller) path mode =
   (* a user's program (doc/decisions/users.md). The path is looked up in our
      namespace, the system's: from another a file is lent (map_lent), as
@@ -298,7 +295,10 @@ let permit (caller : Ipc.caller) path mode =
     let service, name, _ = Mount.call (Mount.Resolve real) in
     let write = mode = Pager.Shared in
     match service with
-    | "fatfs" | "ext2" -> Homes.allow (Lazy.force homes) id name ~write
+    | "fatfs" | "ext2" ->
+      (* (the disk's service says: the homes, or the files' modes) *)
+      (try Fs.call (Fs.connect service) (Fs.Access (name, Fs.a_read lor (if write then Fs.a_write else 0), caller.pid))
+       with Ipc.Remote_error (_, m) -> Fs.fail (Fs.error_of m))
     | "tmpfs" ->
       let u = try (Unix.stat real).Unix.st_uid with Unix.Unix_error _ -> 0 in
       if u <> id.user && (u <> 0 || write) then Fs.fail Fs.denied

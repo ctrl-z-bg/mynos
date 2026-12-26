@@ -624,7 +624,7 @@ int stat(const char * path, struct stat * st);
 /* the file services the mount table names, by name: a number here for
    each (s), its port looked up once (service_port) */
 #define FSERVICES 32
-static struct { char name[64]; struct svc cache; int plain, inodes; } fservices[FSERVICES];   /* (plain: it does not know FS_STAT; inodes: it has them, and links) */
+static struct { char name[64]; struct svc cache; int plain, inodes, modes; } fservices[FSERVICES];   /* (plain: it does not know FS_STAT; inodes: it has them, and links; modes: 1 it takes a new file's mode with the open, FS_O_MODE, -1 not, 0 not asked yet) */
 static int nfservices;
 
 static int service(int s)
@@ -1034,6 +1034,7 @@ static int status_errno(int status)
   case FS_NOT_DIR:   return ENOTDIR;
   case FS_BROKEN_PIPE: return EPIPE;
   case FS_IO:        return EIO;
+  case FS_NOT_OWNER: return EPERM;
   case FS_LINK:      return ELNRNG;       /* (between us: followed) */
   case FS_MAPPED:    return ESTALE;       /* (between us: by_pager answers it) */
   default:           return EINVAL;
@@ -1236,6 +1237,7 @@ static int redir_ready = 0;
 static int redir_opening = 0;
 
 static int open_named(const char * path, int flags, int mode);
+static int open_with_mode(const char * path, int flags, int mode);
 
 int close(int fd);
 
@@ -1920,7 +1922,8 @@ int open(const char * path, int flags, ...)
        it is known that it is new */
     mode &= ~__mynos_umask & 07777;
     if ((flags & O_CREAT) && mode != 0644) {
-      int made = -1;
+      int made = open_with_mode(path, flags, mode);
+      if (made >= 0 || errno != ENOTSUP) return __mynos_number(made);
       if (!(flags & O_EXCL) && ((made = open_named(path, flags & ~O_CREAT, 0)) >= 0 || errno != ENOENT)) return __mynos_number(made);
       made = open_named(path, flags | O_EXCL, mode);
       if (made < 0 && errno == EEXIST && !(flags & O_EXCL)) {
@@ -1939,7 +1942,7 @@ int open(const char * path, int flags, ...)
 /* a file or one of /dev's, its name (a redirection's: no number of the
    program's; /dev/stderr and the like are one of 0-2) */
 extern int __mynos_is_pager;          /* trace.c */
-struct opening { int flags, mode, look; };
+struct opening { int flags, mode, look, with_mode; };
 static int open_here(const char * path, void * arg);
 
 /* pagerd opens files for others, and looks at the path they give (permit):
@@ -1952,6 +1955,14 @@ static int open_followed(const char * path, struct opening * o)
   r = open_here(path, o);
   if (r < 0 && errno == ELNRNG) errno = ELOOP;
   return r;
+}
+
+/* a new file with that mode, in one request: -1 with ENOTSUP if its service
+   takes none */
+static int open_with_mode(const char * path, int flags, int mode)
+{
+  struct opening o = { flags, mode, 0, 1 };
+  return open_followed(path, &o);
 }
 
 static int open_named(const char * path, int flags, int mode)
@@ -1971,7 +1982,7 @@ static int open_here(const char * path, void * arg)
     if ((fd = open_device(dev, path, flags)) >= 0) __mynos_cloexec[fd] = (flags & O_CLOEXEC) != 0;
     return fd;
   }
-  fd = open_file(path, flags, mode, 0);
+  fd = open_file(path, flags, mode, o->with_mode ? FS_O_MODE(mode) : 0);
   if (fd < 0 && (errno == EISDIR || errno == ENOENT) && !redir_opening &&
       (flags & (O_ACCMODE | O_CREAT)) == O_RDONLY)
     return open_directory(path, flags);
@@ -2037,7 +2048,21 @@ static int open_file(const char * path, int flags, int mode, int f)
     return -1;
   }
 
+  /* (does it take the mode? Asked once: they came together) */
+  if (FS_O_MODE_OF(f)) {
+    if (fservices[s].modes == 0) {
+      int known;
+      fs_start(&w, FS_ACCESS);
+      wire_put_cstring(&w, "");
+      wire_put_int(&w, 0);
+      wire_put_int(&w, 0);
+      known = !is_memrofs(s) && !strchr(fservices[s].name, '/') && (fs_simple(s, &w, 0) >= 0 || errno == EACCES);
+      fservices[s].modes = known ? 1 : -1;
+    }
+    if (fservices[s].modes < 0) { errno = ENOTSUP; return -1; }
+  }
   if ((flags & O_ACCMODE) != O_RDONLY) f |= FS_O_WRITE;
+  if ((flags & O_ACCMODE) == O_WRONLY) f |= FS_O_NOREAD;
   if (flags & O_CREAT)  f |= FS_O_CREAT;
   if (flags & O_TRUNC)  f |= FS_O_TRUNC;
   if (flags & O_APPEND) f |= FS_O_APPEND;
@@ -2049,7 +2074,7 @@ static int open_file(const char * path, int flags, int mode, int f)
   /* another machine's (NAME/service): these two are between this one's
      programs, services and pager; there an open to read is 0 and no more
      (an ipcd that exports read-only refuses the rest) */
-  if (strchr(fservices[s].name, '/')) f &= ~(FS_O_MAPPED | FS_O_LOOK);
+  if (strchr(fservices[s].name, '/')) f &= ~(FS_O_MAPPED | FS_O_LOOK | FS_O_NOREAD);
   fs_start(&w, FS_OPEN);
   wire_put_cstring(&w, name);
   wire_put_int(&w, f);
@@ -2631,6 +2656,7 @@ static void child_forked(void)
       fs_start(&w, FS_OPEN);
       wire_put_cstring(&w, name);
       wire_put_int(&w, ((files[i].oflags & O_ACCMODE) != O_RDONLY ? FS_O_WRITE : 0) |
+                       ((files[i].oflags & O_ACCMODE) == O_WRONLY && !strchr(fservices[s].name, '/') ? FS_O_NOREAD : 0) |
                        (files[i].oflags & O_APPEND ? FS_O_APPEND : 0) |
                        (strchr(fservices[s].name, '/') ? 0 : FS_O_MAPPED));
       if ((fd = fs_simple(s, &w, 1)) < 0) continue;
@@ -3347,7 +3373,7 @@ int link(const char * from, const char * to)
 {
   if (!from || !to) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   int r = two_followed(FS_LINK_, from, to);
-  if (r < 0 && (errno == EINVAL || errno == EACCES)) errno = EPERM;      /* (a folder; a service without) */
+  if (r < 0 && errno == EINVAL) errno = EPERM;      /* (a service without) */
   return r;
 }
 
@@ -3427,6 +3453,8 @@ int mkdir(const char * path, mode_t mode)
   if (name_call(path, FS_MKDIR) < 0) return -1;
   if ((mode &= ~__mynos_umask & 07777) != 0755) {
     int e = errno;
+    /* (a folder's setgid bit is its folders' too) */
+    if (stat(path, &st) == 0) mode |= st.st_mode & S_ISGID;
     __mynos_set(-1, path, 1, mode, -1, -1, -1, -1);
     errno = e;
   }
@@ -3764,10 +3792,12 @@ static int stat_asked(const char * path, struct stat * st)
   return ret;
 }
 
-/* access: MyNOS has no users and no permissions. A file can be read if it
-   exists, and run (spawn decides, there is no execute bit); it can be
-   written unless its service is read only, as stat's modes say (the RAM
-   disk's 0555): EROFS, as Linux on a read-only mount. musl's
+/* access: the file's service says, as it would of an open (FS_ACCESS: whose
+   the file is and its mode on an ext2 system disk, each user's home on FAT;
+   doc/decisions/users.md, step 5). One that does not know the question: a file
+   can be read if it exists, and run; it can be written unless its service is
+   read only, as stat's modes say (the RAM disk's 0555): EROFS, as Linux on a
+   read-only mount. An x asked for is the mode's; spawn does not ask for it. musl's
    would make a call the kernel does not have (access, faccessat on
    AArch64): ENOSYS, and programs that ask (ScummVM's files) take every
    file for unreadable. */
@@ -3780,6 +3810,18 @@ int access(const char * path, int mode)
   if (mode & ~(R_OK | W_OK | X_OK)) { errno = EINVAL; return -1; }
   if (followed(path, stat_here, &a) < 0) return -1;
   if (a.at[0]) path = a.at;
+  if (mode != F_OK) {
+    char name[FS_NAMEMAX];
+    int n, ro, s = device(path, &n) ? -1 : resolve_ro(path, name, &ro);
+    if (s >= 0 && !is_memrofs(s) && service(s) >= 0) {
+      wire_writer w;
+      fs_start(&w, FS_ACCESS);
+      wire_put_cstring(&w, name);
+      wire_put_int(&w, mode);                 /* (R_OK 4, W_OK 2, X_OK 1: FS_A_* are the same) */
+      wire_put_int(&w, 0);
+      if (fs_simple(s, &w, 0) < 0 && (errno == EACCES || errno == EROFS || errno == ENOENT)) return -1;
+    }
+  }
   /* (a file's own permissions stop nobody: doc/decisions/ext2.md, 2) */
   if ((mode & W_OK) && !(st.st_mode & S_IWUSR)) {
     char name[FS_NAMEMAX];
@@ -3833,10 +3875,11 @@ DIR * opendir(const char * path)
   strcpy(d->path, clean);
   /* the entries now: a disk that cannot read the folder says it here. From
      readdir it came as an end, which few look at (OCaml's Sys.readdir does
-     not): the folder seemed empty (mynos-mii0) */
-  if (dir_load(d) < 0 && errno == EIO) {
+     not): the folder seemed empty (mynos-mii0). And one that may not be listed */
+  if (dir_load(d) < 0 && (errno == EIO || errno == EACCES)) {
+    int e = errno;
     free(d);
-    errno = EIO;
+    errno = e;
     return NULL;
   }
   if (!d->names) d->loaded = 0;           /* (another error: readdir's to say) */

@@ -713,7 +713,8 @@ let do_open r name =
       end;
       f
     | None when r.(3) land o_creat <> 0 ->
-      let slot = add_entry d last 0x20 0 in
+      (* (FAT keeps one bit of a mode: read only) *)
+      let slot = add_entry d last (if Fs.new_mode r.(3) land 0o222 = 0 then 0x21 else 0x20) 0 in
       { fdir = d; fslot = slot; first = 0; size = 0; clusters = (-1, -1, [||]); locks = []; held = Fsguard.not_held (); ident = None }
     | None -> raise (Status not_found) in
   let f = { client = r.(1); file; whose = 0; pos = ref 0; writable; append = r.(3) land o_append <> 0;
@@ -1072,8 +1073,15 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     let r ?(fd = 0) ?(a1 = 0) ?(a2 = 0) () = [| 0; me; fd; a1; a2 |] in
     (* a confined caller (an agent's task): its namespace's folders only
        (mynos-ewyy.4) *)
+    let id = lazy (Identity.of_pid me) in
+    (* (asked by a program of the system's for another process: as if it asked) *)
+    let caller, id = match q with
+      | Fs.Access (_, _, pid) when pid <> 0 ->
+        if (Lazy.force id).Identity.user <> 0 then Fs.fail Fs.denied;
+        ({ caller with pid }, lazy (Identity.of_pid pid))
+      | _ -> (caller, id) in
     Fsguard.guard caller ~service:service_name q;
-    if only = None then (Fsguard.secrets caller ~service:service_name q; Homes.guard homes caller q);
+    if only = None then (Fsguard.secrets caller ~service:service_name q; Homes.guard homes (Lazy.force id) q);
     if owing () && changes q then Fs.fail Fs.io;
     let answer : a = try
       (match q with
@@ -1149,6 +1157,8 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
         Fsguard.may_set caller ~service:service_name ~writable:d.writable;
         set d.file.fdir d.file.fslot c
       | Fs.Link _ | Fs.Symlink _ | Fs.Readlink _ -> raise (Status invalid)
+      (* (who may: said above, by Homes; FAT has no more to say) *)
+      | Fs.Access (name, _, _) -> ignore (entry_of name)
       | Fs.Finish -> if me <> 1 then raise (Status denied)     (* (written above) *)
       | Fs.Lend fd ->
         let f = owned (r ~fd ()) in

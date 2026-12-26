@@ -5671,3 +5671,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   tried on a Raspberry. A system's level for the packages (`Pkgdb.level`, 2.1.1: the
   users): nettools asks for it, and a 2.1 without users keeps the one it has
   (mynos-t6ra.10, mynos-5kxj).
+- **2026-12-26** — Step 5 (mynos-t6ra.5): owners and modes enforced on an
+  ext2 system disk (ext2fs; fs/1's `access`), the disks of before put in order once; the
+  users' umask 002, inherited by programs spawned; getpwnam and its kin from userd.
+  tests/users/modes.py, convert.py (lane k).
+- **2026-12-26** — `su` in a window of the desktop (mynos-t6ra.7): the other
+  user's shell in a pty that a program of the system holds. tests/users/window.py (lane k).

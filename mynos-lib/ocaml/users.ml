@@ -18,6 +18,7 @@ type _ request =
   | Delete : string -> unit request
   | First : int request
   | Package : string * string -> string request
+  | Terminal : string * string * (int * string * string) -> int request
 
 let name = Wire.(field "name" string)
 let groups = Wire.(field "groups" (list string))
@@ -33,6 +34,8 @@ let rename_args = Wire.(pair (field "from" string) (field "to" string))
 let signal_args = Wire.(pair (field "pid" int) (field "signal" int))
 let sudo_args = Wire.(pair (field "password" string) (field "command" string))
 let package_args = Wire.(pair (field "what" string) (field "package" string))
+let terminal_args = Wire.(triple name (field "password" string)
+                            (triple (field "port" int) (field "term" string) (field "command" string)))
 let group_list = Wire.(list (pair (field "name" string) (field "number" int)))
 
 module Protocol = struct
@@ -69,7 +72,11 @@ module Protocol = struct
         "A package installed, removed or upgraded for who is no administrator: one is asked."
         package_args Wire.string;
       request ~safe:true 14 "first" "The number of the user the console and the screen are for."
-        Wire.unit Wire.int ]
+        Wire.unit Wire.int;
+      request 15 "terminal"
+        "A session of that user's in a terminal that the system holds (login -t), with the \
+         password: for su in a window, whose console another user does not reach. Its \
+         process connects to the port, the caller's. command: \"\", a shell." terminal_args Wire.int ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -92,6 +99,7 @@ module Protocol = struct
     | Delete n -> put 12 name n
     | Package (w, p) -> put 13 package_args (w, p)
     | First -> put 14 Wire.unit ()
+    | Terminal (n, p, a) -> put 15 terminal_args (n, p, a)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -110,6 +118,7 @@ module Protocol = struct
     | 12 -> Request (Delete (Wire.read r name))
     | 13 -> let w, p = Wire.read r package_args in Request (Package (w, p))
     | 14 -> Wire.read r Wire.unit; Request First
+    | 15 -> let n, p, a = Wire.read r terminal_args in Request (Terminal (n, p, a))
     | n -> raise (Wire.Error (Printf.sprintf "users: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -128,6 +137,7 @@ module Protocol = struct
     | Delete _ -> Wire.unit
     | Package _ -> Wire.string
     | First -> Wire.int
+    | Terminal _ -> Wire.int
 end
 
 module I = Ipc.Make (Protocol)

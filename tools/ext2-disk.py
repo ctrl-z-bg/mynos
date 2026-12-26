@@ -17,6 +17,9 @@
         be put first in PATH: scripts written for FAT images work on both
   tools/ext2-disk.py check                 are the programs it needs here?
 
+The disks it makes say that their modes and owners are enforced; with MODES=0 not, as
+those of before (doc/decisions/users.md, step 5), which ext2fs converts at its start.
+
 Written with e2fsprogs' mke2fs and debugfs; nothing is mounted, no root."""
 import os, re, shutil, struct, subprocess, sys, tempfile
 NAMES = ("mcopy", "mmd", "mtype", "mdir", "mdel", "mdeltree", "fsck.fat")
@@ -48,6 +51,10 @@ class Disk:
     def __init__(self, spec):
         img, at = place(spec)
         self.name = img + ("?offset=%d" % at if at else "")
+    def owners(self):                               # (before what is written on it)
+        global homes
+        if self.kind("/" + MARK): homes = homes_of(self.ask('cat "/etc/users"')[0].decode("utf-8", "replace"))
+        return self
     def ask(self, *commands, write=False):
         """debugfs's answers; it says what went wrong on stderr, and always ends with 0"""
         with tempfile.NamedTemporaryFile("w") as f:
@@ -77,7 +84,24 @@ def q(s):
 def inside(a): return "/" + a[2:].strip("/")        # ::/a/b
 def join(d, n): return d.rstrip("/") + "/" + n
 
-def mine(path, mode=None):                          # of user 1000 (choice 4), as ext2fs makes them
+# A disk whose modes and owners are true (doc/decisions/users.md, step 5) says so with this file, of user 0:
+# there a home is its user's, private, /home/shared of the group shared, the rest the system's. On the others
+# all is of user 1000 (choice 4 of ext2-system-disk.md) and nobody is held to it
+MARK, MARKED = "etc/permissions", "The modes and owners of this disk are enforced (doc/decisions/users.md, step 5).\n"
+homes = None                                        # {"user": 1000, ...} on such a disk
+
+def homes_of(users):                                # /etc/users
+    l = [w for w in map(str.split, users.splitlines()) if len(w) >= 3 and w[0] != "group" and w[1].isdigit() and w[2].startswith("/home/")]
+    return {w[2][6:]: int(w[1]) for w in l} or {"user": 1000}
+
+def mine(path, mode=None):                          # whose it is, as ext2fs makes them
+    if homes is not None:
+        w = path.strip("/").split("/"); u = g = 0
+        if w[0] == "home" and len(w) > 1:
+            u = g = homes.get(w[1], 0)
+            if w[1] == "shared": g = 100
+            if len(w) == 2: mode = 0o042770 if w[1] == "shared" else 0o040700
+        return ["sif %s uid %d" % (q(path), u), "sif %s gid %d" % (q(path), g)] + (["sif %s mode 0%o" % (q(path), mode)] if mode else [])
     return ["sif %s uid 1000" % q(path), "sif %s gid 1000" % q(path)] + (["sif %s mode 0%o" % (q(path), mode)] if mode else [])
 
 def put(disk, src, dst):                            # the commands that write SRC as DST
@@ -117,6 +141,7 @@ def mtools(name, args):
     if "-i" not in args or not is_ext2(args[args.index("-i") + 1]): real(name, args)
     img, flags, a = options(args, "snomQbpv/")
     disk = Disk(img)
+    if name in ("mmd", "mcopy"): disk.owners()
     if name == "mmd":
         for d in map(inside, a):
             if disk.kind(d): die("%s is there" % d)
@@ -178,9 +203,14 @@ def from_fat(source, names, to):                    # a FAT image's files, bytes
         for n in fs: os.chmod(os.path.join(top, n), 0o755 if program(os.path.join(top, n)) else 0o644)
 
 def format(img, at, kb, r):                         # an ext2 volume with R's files, AT bytes into IMG
+    global homes
     for d in FOLDERS: os.makedirs(os.path.join(r, d), exist_ok=True)
+    if os.environ.get("MODES") != "0":
+        users = os.path.join(r, "etc/users")
+        homes = homes_of(open(users).read() if os.path.isfile(users) else "")
+        with open(os.path.join(r, MARK), "w") as f: f.write(MARKED)
     p = subprocess.run(["mke2fs", "-q", "-F", "-t", "ext2", "-b", "4096", "-m", "0", "-L", "MYNOS",
-                        "-E", "root_owner=1000:1000" + (",offset=%d" % at if at else ""), "-d", r, img, "%dk" % kb], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                        "-E", "root_owner=%s" % ("1000:1000" if homes is None else "0:0") + (",offset=%d" % at if at else ""), "-d", r, img, "%dk" % kb], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if p.returncode: die("mke2fs: " + p.stdout.decode("utf-8", "replace"))
     Disk("%s@@%d" % (img, at)).do(*[c for top, ds, fs in os.walk(r) for n in ds + fs for c in mine("/" + os.path.relpath(os.path.join(top, n), r))])
 

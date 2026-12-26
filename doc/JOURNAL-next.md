@@ -5442,3 +5442,44 @@ VNC meanwhile sees the hole, black. Not yet seen on a Raspberry or a PC's planes
 
 **Lesson.** Two pieces made for something else, a token and a hole that is a pixel, fitted
 across two processes with no copy: look for what the parts already say to each other.
+
+## 2026-12-26 — An administrator could rename /home (mynos-t6ra.5)
+
+**Symptom.** The first run of `two.py` on an ext2 disk with the modes enforced: ale's files
+gone, "No such file or directory" for all that came after one of its steps.
+
+**Cause.** The step asks the disk's service, as the first user, to rename `home` to `homes`:
+it must be refused, and always had been. The new rule makes an administrator as the owner
+of what is the system's, or one person alone would need `sudo` for `/etc`; `/home` and the
+root are the system's. So the rename was done.
+
+**Fix.** The rule leaves `/home` out: the names in it change by the system's hand only.
+
+**Lesson.** A rule that gives rights by owner gives them on folders too, and who owns a
+folder owns the names in it. The old tests of what is refused, run on the new code
+unchanged, found it in minutes.
+
+## 2026-12-26 — A program started by the shell had not its umask (mynos-t6ra.5)
+
+**Symptom.** Users have umask 002 from login; `ls -l` said 644 for what their programs made.
+
+**Cause.** The umask goes to a child in its environment, MYNOS_UMASK. `execve` and
+`posix_spawn` put it there; `mynos_spawn`, which MyNOS's own shell uses, did not. `umask 077`
+typed in `sh` changed the shell's own redirections only.
+
+**Fix.** `child_env` adds it, as the other two do.
+
+**Lesson.** Three ways to start a program are three places to hand things down.
+
+## 2026-12-26 — A home opened with chmod closed again at the next login (mynos-t6ra.5)
+
+**Symptom.** modes.py, a check added for something else: ale's home, which she had made 711,
+was refused to the first user as if it were 700.
+
+**Cause.** userd makes a user's home at each login, if it is not there, and gave it owner
+and mode each time, there or not. On FAT, and while the modes stopped nobody, that did nothing.
+
+**Fix.** Owner and mode only to a home just made.
+
+**Lesson.** "Make sure that it is so" at each start undoes what a person changed since.
+The check passed until a login came between the `chmod` and the look.
