@@ -5584,3 +5584,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-25** — ext2fs refuses changes once init has closed the disk for the
   power-off (fs/1's new request `finish`): logd's lines left it "in use" one time in five soon after a start
   (mynos-8byl.4).
+- **2026-12-26** — Euterpe 0.2 published (mynos-packages db76ec9, from next
+  9946d5c5): recording (soundd's duplex stream, virtio and USB interfaces;
+  metronome, count-in, punch, the latency measured by a loop cable),
+  clickless edges and clip volume lines, the dynamics' curves dragged and
+  colour-coded, compact panels, de-esser, multiband compressor, imager,
+  exciter, cabinet (made responses; real ones to come, mynos-dchy.20),
+  maximizer. x86_64 install test from a local index.
