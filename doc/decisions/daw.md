@@ -176,9 +176,17 @@ Named for the muse of music, as MyNOS's programs are for the myths
   it when the playhead is past its start; the take placed on the
   selection alone; stopped when what is heard passes its end). Euterpe reaches the stream
   through runtime primitives called by name (Caps' way): on an older
-  MyNOS it says it cannot record. USB interfaces too (sound.md's 9). Not
-  yet: the device's own latency measured by a loopback and corrected,
-  inputs chosen per track; USB MIDI for instruments.
+  MyNOS it says it cannot record. USB interfaces too (sound.md's 9).
+  The latency measured (Mix, a cable from output to input): six clicks
+  half a second apart found in the input, the median less soundd's round
+  trip kept per rate (~/.euterpe/latency), added where takes go. In QEMU
+  (fakedev's loop): the six within the same frame, 163.3 ms (soundd said
+  107.7); a take in a later session landed 3.4 ms late: the offset at a
+  stream's start varies by some milliseconds there (QEMU's usb-redir,
+  fakedev's own clock, or what is queued when the counts begin: a real
+  interface will tell, mynos-nxp9.2). With a cable, monitoring feeds back
+  (each click again a round trip later). Not yet: inputs chosen per
+  track; USB MIDI for instruments.
 
 ## Milestones
 

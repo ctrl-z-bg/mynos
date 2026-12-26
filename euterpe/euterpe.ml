@@ -394,6 +394,90 @@ let record_start st =
             (float (Duplex.round_trip d) *. 1000. /. float d.Duplex.rate)
   end
 
+(* ---- the round trip measured: a cable from the output to the input ----
+   Six clicks played half a second apart (round trips below that), each found in what came
+   in (its first sample above a quarter of full scale); the median, less
+   the round trip soundd said, kept for the rate (~/.euterpe/latency) and
+   added where takes go: soundd counts only the queues it knows. *)
+let latency_path = "/home/user/.euterpe/latency"
+let latency_fix rate =
+  match In_channel.with_open_bin latency_path In_channel.input_all with
+  | exception Sys_error _ -> 0
+  | text ->
+    List.fold_left (fun acc l -> match Scanf.sscanf_opt l "%d %d" (fun r c -> (r, c)) with
+        | Some (r, c) when r = rate -> c | _ -> acc) 0 (String.split_on_char '\n' text)
+let latency_keep rate fix =
+  let others = match In_channel.with_open_bin latency_path In_channel.input_all with
+    | exception Sys_error _ -> []
+    | text -> List.filter (fun l -> l <> "" && Scanf.sscanf_opt l "%d %d" (fun r _ -> r) <> Some rate) (String.split_on_char '\n' text) in
+  (try Unix.mkdir "/home/user/.euterpe" 0o755 with Unix.Unix_error _ -> ());
+  try Out_channel.with_open_bin latency_path (fun oc ->
+      List.iter (fun l -> output_string oc (l ^ "\n")) others; Printf.fprintf oc "%d %d\n" rate fix)
+  with Sys_error _ -> ()
+
+let measuring = ref false
+let measure_latency st =
+  if !measuring || st.recording <> None then ()
+  else match Duplex.open_ ~period:rec_period with
+    | Error e -> st.status <- "Not measured: " ^ e
+    | Ok d ->
+      measuring := true;
+      if Play.playing st.player then stop_play st;
+      st.status <- "Measuring the round trip: the output's clicks found in the input (a cable between them)...";
+      ignore (Thread.create (fun () ->
+          let per = d.Duplex.period and rate = d.Duplex.rate in
+          let gap = rate / 2 and clicks = 6 in
+          let total = (clicks + 2) * gap in
+          let input = Array.make total 0. in
+          let settle = 2 * rec_preroll in
+          let seen = ref 0 and trip0 = ref 0 and fin = ref false and failed = ref "" in
+          (try
+             while not !fin do
+               match Duplex.wait d with
+               | None -> failed := "the sound stream ended"; fin := true
+               | Some k ->
+                 while !seen < k && not !fin do
+                   let i = !seen in
+                   if i = settle then trip0 := Duplex.round_trip d;
+                   let o = Duplex.output_at d i in
+                   for f = 0 to per - 1 do
+                     let c = (i - settle) * per + f in       (* (the frame it plays, from the first after settling) *)
+                     let v = if c >= 0 && c mod gap < rate / 1000 && c / gap < clicks then 0.8 else 0. in
+                     Bigarray.Array1.unsafe_set d.Duplex.mem (o + 2 * f) v;
+                     Bigarray.Array1.unsafe_set d.Duplex.mem (o + 2 * f + 1) v
+                   done;
+                   if i >= settle then begin
+                     let ia = Duplex.input_at d i in
+                     for f = 0 to per - 1 do
+                       let j = (i - settle) * per + f in
+                       if j < total then input.(j) <- Bigarray.Array1.unsafe_get d.Duplex.mem (ia + 2 * f)
+                     done;
+                     if (i - settle + 1) * per >= total then fin := true
+                   end;
+                   Duplex.answer d i;
+                   incr seen
+                 done
+             done
+           with e -> failed := Printexc.to_string e);
+          Duplex.close d;
+          let found = List.filter_map (fun k ->
+              let c = k * gap in
+              let rec find j = if j >= total || j >= c + gap then None
+                else if Float.abs input.(j) > 0.25 then Some (j - c) else find (j + 1) in
+              find c) (List.init clicks Fun.id) in
+          let found = List.sort compare found in
+          measuring := false;
+          if !failed <> "" then st.status <- "Not measured: " ^ !failed
+          else if List.length found < 4 then
+            st.status <- Printf.sprintf "Not measured: %d of %d clicks came back (a cable from the output to the input? the input's level?)" (List.length found) clicks
+          else begin
+            let rt = List.nth found (List.length found / 2) in
+            let spread = List.nth found (List.length found - 1) - List.hd found in
+            latency_keep rate (rt - !trip0);
+            st.status <- Printf.sprintf "Round trip %.1f ms measured (soundd said %.1f, spread %d frames): takes placed by it from now"
+                (float rt *. 1000. /. float rate) (float !trip0 *. 1000. /. float rate) spread
+          end) ())
+
 (* the end: the take's header made right, the take opened (its waveform)
    in a thread, then placed on the armed tracks *)
 let record_stop st =
@@ -411,7 +495,7 @@ let record_stop st =
     st.playhead <- rc.rec_at;
     (* (take frame j was played against timeline frame t0 + j - the round
        trip: the clip at [place] starts that far in) *)
-    let skip = rc.trip0 + (rc.place - rc.t0) in
+    let skip = rc.trip0 + latency_fix rate + (rc.place - rc.t0) in
     let len = match rc.punch with Some (a, b) -> Some (b - a) | None -> None in
     if rc.failed <> "" then st.status <- "Recording stopped: " ^ rc.failed
     else st.status <- Printf.sprintf "Recorded %.1f s (%d xruns): placing it" (float (max 0 (rc.frames - skip)) /. float rate) (Duplex.xruns rc.d);
@@ -2787,7 +2871,8 @@ let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export 
                          "Normalize clip to -14 LUFS"; "Measure loudness  L" ]);
               ("Regions", [ "Find songs  F"; "Region from selection"; "Clear regions"; "-"; "Add marker  M"; "Remove markers";
                             "Previous mark  PgUp"; "Next mark  PgDn" ]);
-              ("Mix", [ "Add FX return..."; "Add bus"; "Remove the selected track or bus"; "Add track" ]);
+              ("Mix", [ "Add FX return..."; "Add bus"; "Remove the selected track or bus"; "Add track"; "-";
+                        "Measure the latency (a cable from output to input)" ]);
               ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  [" ]) ]
 
 let menus st = menus_static @ [ ("Options", options_menu st) ]
@@ -3040,6 +3125,7 @@ let () =
        | Some (2, 7) -> jump st 1
        | Some (3, 0) -> Gui.open_menu ui 8 (List.map fst returns); ui.clicked <- false
        | Some (3, 1) -> let p, b = add_bus (project st) in st.hist <- apply st.hist p; st.status <- "A bus: send to it from a strip (click its name)"; ignore b
+       | Some (3, 5) -> measure_latency st
        | Some (3, 3) ->
          let p, t = add_track ~name:(Printf.sprintf "Track %d" (List.length (project st).tracks + 1)) (project st) in
          st.hist <- apply st.hist p; st.armed <- [ t ]; st.status <- "A track, armed to record (Rec, or Shift+R)"

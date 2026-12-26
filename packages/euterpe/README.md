@@ -67,7 +67,10 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   Options: a metronome while recording (on the project's tempo and
   meter, the bar's first beat higher; heard, not recorded), a bar counted
   in, and punch in and out on the selection (a bar of pre-roll before it,
-  only the selection kept, the recording stopped at its end).
+  only the selection kept, the recording stopped at its end). Mix,
+  Measure the latency: with a cable from the output to the input, six
+  clicks played and found again; the round trip kept for that rate and
+  used where takes go from then on.
 - **Automation:** a track's volume, pan or any effect setting drawn as
   points over the track (its A button), read every 64 frames.
 - **Regions:** Find songs (F) proposes where a gig's songs are, from its
