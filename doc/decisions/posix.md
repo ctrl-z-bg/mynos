@@ -117,8 +117,36 @@ of the i386 has 31 bits, and SQLite locks bytes from 2^30.
 An `AF_UNIX` socket is two of tmpfs's pipes; one that listens is a pipe
 with its name, in which who connects writes the name of its own two.
 `poll`, a fork and a program's end are then the pipes'. Not there:
-descriptors passed from a program to another (`SCM_RIGHTS`), datagram
-sockets with a name, the name seen as a file.
+datagram sockets with a name, the name seen as a file.
+
+**Descriptors passed (`SCM_RIGHTS`, 2026-12-26, mynos-7wqy.19; tmux).**
+The sender does not know who will read them (a `socketpair` then a
+`fork`: tmux's client and server). So fs/1's `take` gains an offer, with
+no change to its wire: `take (fd, -secret)`, secret above 1, from the
+descriptor's owner offers it and leaves it the owner's; from another
+process with the same secret, it becomes that one's, once (Fsguard's
+`heir`, tmpfs, fatfs, ext2fs). sendmsg makes another descriptor of each
+file (`share`, the same position, as a fork's), offers it, and writes
+its record in a file of `/tmp` beside that way's pipe: from which byte of
+the stream, and for each descriptor its service, number, flags and
+secret; a terminal by its console's name, one of `/dev`'s by its number.
+The record is written before the bytes. recvmsg, once there are bytes,
+reads the records, stops a read where the next record's bytes start, and
+gives that record's descriptors with its first byte (`take` with the
+secret; `MSG_CTRUNC` when they do not fit). A program that passes none
+never has the file; the wire of the pipes is as before, for programs
+built before. Not passed: sockets and eventfds (`EOPNOTSUPP`). A
+descriptor offered and never taken (read with `read`, not `recvmsg`)
+stays the sender's, and keeps a pipe open while the sender lives; its
+entry in Fsguard's offers stays until the number is used again (to forget
+at Close and at the owner's end, when that code is next touched). Between
+users the records are not found: `/tmp` shows each user only its own
+files (users.md). A system daemon taking a user's descriptor is rare here,
+where services speak IPC: left until something needs it.
+
+A terminal given to a process of another session (tmux's server) is not
+that process's controlling terminal: the console and the pty let it read
+whoever is in front, as Unix does; before, its reads waited for ever.
 
 ### 10. A program started is given its descriptors
 

@@ -63,12 +63,22 @@ let who ch =
 
 let bridged c = c.pid >= 0 && c.pid = bridge_pid ()
 
+(* the bridge, or a program it started to make the calls of a user's
+   (doc/decisions/remote-users.md): a child of its, a user's own, for which
+   the bridge answers too *)
+let of_bridge pid =
+  let b = bridge_pid () in
+  b >= 0 && (pid = b || (match List.find_opt (fun p -> p.Mynos.p_pid = pid) (Mynos.processes ()) with
+      | Some p -> p.Mynos.parent = b
+      | None -> false
+      | exception _ -> false))
+
 let caller_of_channel ch =
   match Mynos.channel_peer ch with
   | exception Mynos.Error _ -> nobody
   | pid ->
     let io = match Mynos.process_info pid with Some i -> i.Mynos.io | None -> false in
-    { pid; io; remote = lazy (if pid >= 0 && pid = bridge_pid () then who ch else None) }
+    { pid; io; remote = lazy (if pid >= 0 && of_bridge pid then who ch else None) }
 
 type request_doc = {
   case : int;

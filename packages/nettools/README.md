@@ -285,6 +285,11 @@ user `ipc`, only to reach ipcd (no shell, no files). `/etc/ipc/group`
 (`NAME SECRET`) keeps to one group's machines (an HMAC on each
 announcement).
 
+Where the machine that offers has several users, a program of ale's there is
+ale's here: the same name is the same person (since 1.22). `ipc open NAME`, an
+administrator's, lets that machine call every service in full, as the system's
+own programs; `ipc close NAME` ends it.
+
 (A machine whose disk is ext2 has `ext2` where the others have `fatfs`, in
 `exports` and `import`; since 1.18. Its place is `/net/NAME/disk` all the same.)
 Then `ipc list NAME`, `ipc import NAME fatfs`: the name `NAME/fatfs` is

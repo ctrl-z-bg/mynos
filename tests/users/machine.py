@@ -18,7 +18,7 @@ def say(what, ok, more=""):
     failed += not ok
     print("users: %s: %s: %s" % (kind, what, "ok" if ok else "FAIL " + more[-900:]), flush=True)
 
-def disk(more={}, folders=()):
+def disk(more={}, folders=(), name="disk.img"):
     """more: files of its own (text, or a file to copy: Path), by their path on the disk; folders for them"""
     r = D + "/root"; shutil.rmtree(r, ignore_errors=True)
     for d in ("etc/secrets/ssh", "home/user", "var/log", "local/bin", "local/pkg/services", "local/pkg/nettools"): os.makedirs(r + "/" + d)
@@ -39,7 +39,7 @@ def disk(more={}, folders=()):
     for f, text in more.items():
         if isinstance(text, Path): shutil.copy(text, r + "/" + f)
         else: open(r + "/" + f, "w").write(text)
-    img = D + "/disk.img"
+    img = D + "/" + name
     if os.path.exists(img): os.remove(img)
     if ext2: run("tools/ext2-disk.py", "make", img, "64", r, check=True)
     else:

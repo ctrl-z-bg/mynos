@@ -11,6 +11,10 @@
  *
  * The clipboard goes to X programs only while one of X's windows has the
  * keys: a far machine's program does not read what is copied elsewhere.
+ *
+ * With -rooted only the clipboard is here (clip_only): the X screen is one
+ * window of displayd's, its windows are managed by X's own window manager
+ * (twm in MyNOX), and "X has the keys" is that one window having them.
  */
 #include <errno.h>
 #include <poll.h>
@@ -39,6 +43,7 @@ struct win {
 static struct win *all;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int told[2] = { -1, -1 };        /* wm_tell's pipe */
+static int clip_only;                   /* -rooted: the clipboard alone */
 struct tell { int what; unsigned int xid; int a, b; };
 
 static struct win *
@@ -79,6 +84,8 @@ wm_tell(int what, unsigned int xid, int a, int b)
 {
     struct tell t = { what, xid, a, b };
 
+    if (told[1] < 0)
+        return;                         /* (not started) */
     if (write(told[1], &t, sizeof t) != sizeof t)
         fprintf(stderr, "Xmynos: the window manager was not told\n");
 }
@@ -793,12 +800,28 @@ focus(struct tell *t)
         clip_enter();
 }
 
+/* -rooted: X's one window has the keys (on), or another program has them */
+static void
+keys(struct tell *t)
+{
+    xcb_window_t was = active;
+
+    now = t->a;
+    active = t->b ? root : 0;
+    if (active && !was)
+        clip_enter();
+}
+
 static void
 user(struct tell *t)
 {
     struct win *w;
     int ww = t->a, hh = t->b;
 
+    if (t->what == W_KEYS) {
+        keys(t);
+        return;
+    }
     if (t->what == W_FOCUS) {
         focus(t);
         return;
@@ -968,6 +991,16 @@ begin(int fd)
     s = xcb_setup_roots_iterator(xcb_get_setup(c)).data;
     root = s->root;
     atoms();
+    if (clip_only) {
+        /* (a window of its own, never shown, to own CLIPBOARD and be given
+           what is pasted; told when an X program copies) */
+        me = xcb_generate_id(c);
+        v[0] = 1;
+        v[1] = XCB_EVENT_MASK_PROPERTY_CHANGE;
+        xcb_create_window(c, 0, me, root, -10, -10, 1, 1, 0, XCB_WINDOW_CLASS_INPUT_OUTPUT, s->root_visual,
+                          XCB_CW_OVERRIDE_REDIRECT | XCB_CW_EVENT_MASK, v);
+        goto fixes;
+    }
     /* the pointer where a program says none (its menus): an arrow like
        displayd's, not X's cross */
     font = xcb_generate_id(c);
@@ -1005,6 +1038,7 @@ begin(int fd)
     v[3] = screen_h - TOP_BAR;
     set32(root, at[a__NET_WORKAREA], XCB_ATOM_CARDINAL, 4, v);
     client_list();
+fixes:
     x = xcb_get_extension_data(c, &xcb_xfixes_id);
     if (x && x->present) {
         free(xcb_xfixes_query_version_reply(c, xcb_xfixes_query_version(c, 5, 0), NULL));
@@ -1094,12 +1128,13 @@ run(void *arg)
 }
 
 int
-wm_start(int fd)
+wm_start(int fd, int rooted)
 {
     pthread_t t;
     pthread_attr_t a;
     int r;
 
+    clip_only = rooted;
     if (pipe(told) < 0)
         return -1;
     pthread_attr_init(&a);

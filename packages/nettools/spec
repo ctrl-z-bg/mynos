@@ -2,8 +2,8 @@
 # and small network commands, in one program; each command a script of
 # one line that runs it (#!/usr/local/bin/nettools.byte)
 NAME=nettools
-VERSION=1.21
-DESCRIPTION='Network commands: ssh (-X: X programs of a far machine; -o options as OpenSSH, for git over ssh), scp and sshd (SSH 2 and SFTP, compatible with OpenSSH: Ed25519 keys, ChaCha20-Poly1305; sshd forwards local ports, ssh -L, and with ssh -X shows MyNOS programs on the X screen of who logs in, with its clipboard and sound), ssh-keygen; ipcd and ipc: the services of another MyNOS, over SSH; nc, dig, sntp, whois, portscan; wg, WireGuard, and net, a MyNOS network over it (join, invite, members)'
+VERSION=1.22
+DESCRIPTION='Network commands: ssh (-X: X programs of a far machine; -o options as OpenSSH, for git over ssh), scp and sshd (SSH 2 and SFTP, compatible with OpenSSH: Ed25519 keys, ChaCha20-Poly1305; sshd forwards local ports, ssh -L, and with ssh -X shows MyNOS programs on the X screen of who logs in, with its clipboard and sound), ssh-keygen; ipcd and ipc: the services of another MyNOS, over SSH, each user there as the same user here; nc, dig, sntp, whois, portscan; wg, WireGuard, and net, a MyNOS network over it (join, invite, members)'
 CATEGORY=internet
 LICENSE=MIT
 LIBRARIES='threads num'
@@ -14,6 +14,8 @@ RUN='nettools net window'
 # sshfs checks a confined caller (Fsguard: the kernel's namespace call,
 # this tree's primitive; mynos-ewyy.4)
 PRIMITIVES=tree
+# (sshd and ipcd know the users: the primitives of a system that has them)
+MIN_MYNOS=2.1.1
 DOC=packages/nettools/README.md
 EXTRA=packages/nettools/tool.json
 # sshd and ipcd as services of init's, off at boot unless turned on

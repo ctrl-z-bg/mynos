@@ -5599,6 +5599,20 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (/dev/tty) on the kernel's screen, a terminal gone falling back to the
   system console (JOURNAL-next). MyNOX's xterm: Alt sends Esc. The guide:
   `doc/guides/pkgsrc.md`.
+- **2026-12-26** — tmux 3.6b from pkgsrc in MyNOX (mynos-7wqy.25): sessions,
+  windows, split panes, detach and attach. For it, descriptors passed in
+  local sockets (`SCM_RIGHTS`, mynos-7wqy.19; posix.md 9): fs/1's take with
+  a secret, the records beside the socket's pipe; ttyname of a console its
+  own name (`/dev/console`, `/dev/termN`); a terminal given to a process of
+  another session readable by it. tests/posix checks it.
+- **2026-12-26** — Three suites in MyNOX (mynos-7wqy.26-28): SQLite's Tcl
+  suite on pkgsrc's SQLite and Tcl (321,532 ok, 43 failed, wal5 ends it),
+  `ports/posixtest` (1,002 of 1,609 pass), `ports/pjdfstest` (ext2: 3,557
+  ok); the defects as beads mynos-7wqy.29-34.
+- **2026-12-26** — MyNOX in the texts (Cesare's word): a section of the
+  README, `doc/guides/mynox.md` (build, start, SSH, compile, git, X, off;
+  its steps tried on a copy of the disk; lane c runs most of them), a line
+  in the guides' index and in the manual's chapter 2.
 - **2026-12-26** — Euterpe 0.2 published (mynos-packages db76ec9, from next
   9946d5c5): recording (soundd's duplex stream, virtio and USB interfaces;
   metronome, count-in, punch, the latency measured by a loop cable),
@@ -5662,11 +5676,28 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   MyNOS (mynos-t6ra, steps 1 to 4 and the openings; `doc/decisions/users.md`,
   `doc/guides/two-people.md`). Left: Unix permissions on ext2, `su` in a window, a
   try on real machines. Never yet on `main`.
-- **2026-12-26** — (branch `perms`) Step 5 (mynos-t6ra.5): owners and modes enforced on an
+- **2026-12-26** — A program of another MyNOS is here the user of
+  the same name; `ipc open MACHINE` lets a trusted machine do everything
+  (mynos-t6ra.8, `doc/decisions/remote-users.md`, nettools 1.22).
+  tests/users/machines.py, lane k: two machines, FAT and ext2.
+- **2026-12-26** — A video at another user's desktop on the display controller's layers
+  (mynos-t6ra.9; tests/users/video.py, lane k, with a controller of the test's). To be
+  tried on a Raspberry. A system's level for the packages (`Pkgdb.level`, 2.1.1: the
+  users): nettools asks for it, and a 2.1 without users keeps the one it has
+  (mynos-t6ra.10, mynos-5kxj).
+- **2026-12-26** — Step 5 (mynos-t6ra.5): owners and modes enforced on an
   ext2 system disk (ext2fs; fs/1's `access`), the disks of before put in order once; the
   users' umask 002, inherited by programs spawned; getpwnam and its kin from userd.
   tests/users/modes.py, convert.py (lane k).
-- **2026-12-26** — (branch `perms`) `su` in a window of the desktop (mynos-t6ra.7): the other
+- **2026-12-26** — `su` in a window of the desktop (mynos-t6ra.7): the other
   user's shell in a pty that a program of the system holds. tests/users/window.py (lane k).
-- **2026-12-26** — (branch `perms`) `setuid`, `setgid`, `setgroups` for the system's programs,
+- **2026-12-26** — nettools 1.22 published (mynos-packages 89f5f31, from next c0b129c1):
+  the users in sshd, the callers of another MyNOS as the user of the same name,
+  `ipc open`. For a MyNOS with users (level 2.1.1): an older 2.1 refuses it and keeps
+  its own, tried on d27c0efb.
+- **2026-12-26** — `setuid`, `setgid`, `setgroups` for the system's programs,
   by userd (mynos-t6ra.5): what pjdfstest and another Unix's login need.
+- **2026-12-26** — Xmynos `-rooted` (an X desktop in one MyNOS window, MyNOX's
+  `startx`): the clipboard with MyNOS's programs, both ways, as without
+  `-rooted` (mynos-opkq; `ports/xserver/check.sh`, x86-64). xserver revision 2,
+  not yet published.

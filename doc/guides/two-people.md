@@ -6,9 +6,8 @@ shared, and nothing else.
 
 **What you need:**
 
-- a MyNOS built from the branch `users`, with a disk (this is not on `next` yet);
-- to let them in from another computer, `nettools` 1.21 or later, built with that
-  branch: the one published does not know the users;
+- a MyNOS built from `next` (this is not on `main` yet), with a disk;
+- to let them in from another computer, `nettools` 1.22 or later (`pkg upgrade`);
 - a password of your own, if you want to leave the screen locked.
 
 **How long:** ten minutes. To try it first without touching your disk:
@@ -133,7 +132,7 @@ ale` deletes the files too, and always asks first.
   password ale` gives another. *Connection refused*: `service status sshd`, then
   `service log sshd`.
 - **Only the first user gets in.** A `nettools` from before the users: `pkg list` says the
-  version, 1.21 is needed.
+  version, 1.22 (published) is needed.
 - **Ctrl-Alt-Home does nothing.** There is only one user, or no graphical session
   (`gui`); a person just added appears within 15 seconds. In a virtual machine's
   window the key may be taken by the host.

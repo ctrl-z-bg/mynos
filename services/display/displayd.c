@@ -1669,6 +1669,8 @@ static int nplanes;                    /* windows shown as elements now */
 #define VL_AT 1000                     /* a layer's slot: a pool's picture (at) */
 static struct vlayer {
   int used, window, token;
+  int far;                             /* the main displayd's layer, for a window of this one shown in a
+                                          seat: here its place and its holes only */
   int x, y, w, h;                      /* in the window, its own pixels */
   unsigned char * frames;              /* the pictures (mynos_dmaAlloc's): */
   unsigned long phys, bytes;           /* kept for the next video: never freed */
@@ -2250,8 +2252,10 @@ static int vs_busy, vs_again;
 static void video_sync_inner(void);
 /* (once at a time: drawing an element's other buffer comes back here,
    from within: then once more after) */
+static void far_sync(void);
 static void video_sync(void)
 {
+  if (mem_screen) { far_sync(); return; }
   if (vs_busy) { vs_again = 1; return; }
   vs_busy = 1;
   do { vs_again = 0; video_sync_inner(); } while (vs_again);
@@ -2320,7 +2324,9 @@ static void video_holes(struct window * w, int x0, int y0, int k)
 {
   struct vlayer * v;
   int y, x, a, b, c, d;
-  if (w->video < 0 || !vl_ready()) return;
+  if (w->desk >= MAXDESKS) return;     /* (another user's desktop: its displayd left them in its picture,
+                                          where nothing of its own covers the video) */
+  if (w->video < 0 || !(vl_ready() || vls[w->video].far)) return;
   v = &vls[w->video];
   if (v->slot < 0) return;
   a = x0 + v->x * k; b = y0 + v->y * k; c = a + v->w * k; d = b + v->h * k;
@@ -2342,6 +2348,7 @@ static void video_holes(struct window * w, int x0, int y0, int k)
 
 static int video_said;                 /* (the first layers' coming and going, logged) */
 
+static void far_drop(void);
 static void video_drop(int i, const char * why)
 {
   struct vlayer * v = &vls[i];
@@ -2351,6 +2358,7 @@ static void video_drop(int i, const char * why)
   v->used = 0;
   v->slot = -1;
   memset(v->set, 0, sizeof v->set);
+  if (v->far) { v->far = 0; far_drop(); return; }
   vl_layer(i, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
   vl_commit();
 }
@@ -3887,6 +3895,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
       else
         for (x = cx0; x < cx1; x++) *d++ = *p++ | 0xFF000000u;
     }
+    if (vgpu) vgpu_flush(x0, y0, x1, y1);   /* (a test's layers only) */
   } else if (!screen_dark) {
     if (!(radeon_dma_live() && dst == fb && radeon_dma_copy(cx0, cy0, cx1, cy1) == 0))   /* (a Radeon's DMA engine) */
       for (y = cy0; y < cy1; y++)
@@ -4601,8 +4610,9 @@ static void seat_gone(int k)
    pixels, shared; its keys and its pointer ours */
 static struct {
   int port, on, id, dirty, x0, y0, x1, y1;
+  int layers;                          /* the main displayd has video layers */
   pthread_cond_t some;
-} my_seat = { -1, 0, 0, 0, 0, 0, 0, 0, PTHREAD_COND_INITIALIZER };
+} my_seat = { -1, 0, 0, 0, 0, 0, 0, 0, 0, PTHREAD_COND_INITIALIZER };
 
 static void my_seat_damage(int x0, int y0, int x1, int y1)      /* (under the lock) */
 {
@@ -4619,7 +4629,9 @@ static void my_seat_damage(int x0, int y0, int x1, int y1)      /* (under the lo
 }
 
 /* a display/1 request to the main displayd: ints, a title first if any; pixels:
-   the message after it. The answer's value, or -1 (without the lock) */
+   the message after it. The answer's value, or -1 and why (without the lock; a
+   video's place with it: the main displayd never waits for us) */
+static __thread char main_why[96];
 static long main_ask(int kind, const char * title, const int * v, int n, void * pixels, unsigned int size, struct event * e)
 {
   wire_writer w;
@@ -4637,7 +4649,7 @@ static long main_ask(int kind, const char * title, const int * v, int n, void * 
       (!pixels || mynos_send(ch, pixels, size, MYNOS_IPC_SHARED) >= 0) && mynos_recv(ch, &m, 0, 0) >= 0) {
     wire_reader_init(&r, m->start, m->size);
     if (wire_get_int(&r) == 0) {
-      value = kind == 1 || e ? (long)wire_get_int(&r) : 0;
+      value = kind == 1 || kind == 31 || e ? (long)wire_get_int(&r) : 0;
       if (e) {
         memset(e, 0, sizeof *e);
         e->kind = (int)value;
@@ -4646,12 +4658,52 @@ static long main_ask(int kind, const char * title, const int * v, int n, void * 
         else if (value == EV_WHEEL) e->x = (int)wire_get_int(&r);
       }
       if (r.error) value = -1;
-    }
+    } else wire_get_cstring(&r, main_why, sizeof main_why);
     mynos_freeMsg(&m);
   }
   wire_writer_free(&w);
   mynos_freeChannel(ch);
   return value;
+}
+
+/* ---- a video of ours on the main displayd's layers (mynos-t6ra.9) ----
+   The layer is one of our seat's window there, at our window's place on the
+   screen; its token goes to who makes the pictures (mediad), who shows them there
+   and not through us. Our picture has the holes, where no window or menu of ours
+   covers the video. */
+static long far_layer(int x, int y, int w, int h)
+{
+  int v[5];
+  v[0] = my_seat.id; v[1] = x; v[2] = y; v[3] = w; v[4] = h;
+  main_why[0] = 0;
+  return main_ask(31, NULL, v, 5, NULL, 0, NULL);
+}
+
+static void far_drop(void) { if (my_seat.on) far_layer(0, 0, 0, 0); }
+
+/* its rectangle on the screen */
+static void far_place(struct vlayer * v, struct window * w, int * now)
+{
+  int k = w->zoom > 1 ? w->zoom : 1, ox = w->x, oy = w->y;
+  if (fullscreen >= 0 && w == &win[fullscreen]) full_geometry(w, &k, &ox, &oy);
+  now[0] = 1; now[1] = ox + v->x * k; now[2] = oy + v->y * k; now[3] = v->w * k; now[4] = v->h * k;
+}
+
+/* after a compose: the layer where the window is now (not shown: where it was,
+   behind our picture without a hole) */
+static void far_sync(void)
+{
+  int i, now[8] = { 0 };
+  for (i = 0; i < VL_LAYERS; i++) {
+    struct vlayer * v = &vls[i];
+    struct window * w = v->used && v->far ? find(v->window) : NULL;
+    if (!w || !w->shown || !my_seat.on) continue;
+    far_place(v, w, now);
+    if (memcmp(now, v->set, sizeof now)) {
+      memcpy(v->set, now, sizeof now);
+      far_layer(now[1], now[2], now[3], now[4]);
+    }
+  }
 }
 
 static void * my_seat_damages(void * arg)
@@ -4690,6 +4742,11 @@ static void * my_seat_thread(void * arg)
   pthread_mutex_lock(&lock);
   my_seat.id = id;
   my_seat.on = 1;
+  {                                    /* (asked with no window: it says which of the two is missing) */
+    int none[5] = { -1, 0, 0, 16, 16 };
+    main_why[0] = 0;
+    my_seat.layers = main_ask(31, NULL, none, 5, NULL, 0, NULL) < 0 && !strncmp(main_why, "no such window", 14);
+  }
   my_seat_damage(0, 0, W, H);
   pthread_mutex_unlock(&lock);
   pthread_create(&t, NULL, my_seat_damages, NULL);
@@ -4714,6 +4771,11 @@ static void * my_seat_thread(void * arg)
   pthread_mutex_lock(&lock);
   my_seat.on = 0;
   my_seat.port = -1;
+  my_seat.layers = 0;
+  {
+    int i;
+    for (i = 0; i < VL_LAYERS; i++) if (vls[i].used && vls[i].far) { struct window * w = find(vls[i].window); video_drop(i, "the seat ended"); if (w) compose_window(w); }
+  }
   pthread_cond_signal(&my_seat.some);
   pthread_mutex_unlock(&lock);
   return NULL;
@@ -5337,6 +5399,7 @@ static int screen_make(int w, int h)
   {
     struct stat st;
     if (!pifb16 && !mem_screen) igfx_session();          /* (Intel's planes again: let go at the last session's end) */
+    if (!mem_screen && stat("/home/user/testlayers", &st) == 0) vl_test();
     wplanes = vl_has_windows() && stat("/home/user/nowinplanes", &st) != 0;
     wplanes_session = wplanes; wplanes_back = 5000; wplanes_again = 0;
     lift_no_parts = 0;
@@ -6748,7 +6811,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     struct mynos_identity id;
     if (mynos_user(MYNOS_USER_OF, caller, &id) < 0 || id.user != 0) { reply_error(ch, "denied: another user is at the screen"); return; }
   }
-  if (seat_of(caller) >= 0 && (kind < 0 || kind > 5)) { reply_error(ch, "denied: another user's desktop has its window only"); return; }
+  /* (and a video layer of that window) */
+  if (seat_of(caller) >= 0 && (kind < 0 || kind > 5) && kind != 31) { reply_error(ch, "denied: another user's desktop has its window only"); return; }
   switch (kind) {
   case 63: {                                       /* seat */
     int port = (int)wire_get_int(&r), sw = (int)wire_get_int(&r), sh = (int)wire_get_int(&r);
@@ -7371,8 +7435,23 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     /* (said before the window is looked at: a program may ask first,
        with no window yet, and open none where there are no layers) */
-    if (vw > 0 && !vl_ready()) { reply_error(ch, "no video layers here (no display controller for them)"); return; }
+    if (vw > 0 && !vl_ready() && !(my_seat.on && my_seat.layers)) { reply_error(ch, "no video layers here (no display controller for them)"); return; }
     if (!(w = owned(ch, wid, caller))) return;
+    if (vw > 0 && vh > 0 && !vl_ready() && w->video < 0) {   /* (the main displayd's, one for a desktop) */
+      long token;
+      int now[8] = { 0 };
+      for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) { reply_error(ch, "no video layer free"); return; }
+      v = &vls[0];
+      v->x = x; v->y = y; v->w = vw; v->h = vh;
+      far_place(v, w, now);
+      if ((token = far_layer(now[1], now[2], now[3], now[4])) <= 0) { reply_error(ch, main_why[0] ? main_why : "no video layer"); return; }
+      v->used = v->far = 1; v->window = w->id; v->token = (int)token; v->slot = 0; v->pools_given = 0;
+      memcpy(v->set, now, sizeof now);
+      w->video = 0;
+      reply_int(ch, v->token);
+      compose_window(w);
+      break;
+    }
     if (vw <= 0 || vh <= 0) {
       if (w->video >= 0) { video_drop(w->video, "its window asked (a 0 size)"); compose_window(w); }
       reply_int(ch, 0);

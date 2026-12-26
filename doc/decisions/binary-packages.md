@@ -220,3 +220,13 @@ ScummVM installed from their native packages (x86-64, by hand: DOSBox's
 C: is `/disk/dos`, ScummVM runs Lure of the Temptress with its engine's
 data found through `--extrapath`). Their publication waits for the
 owner's go.
+
+## A system's level (2026-12-26, mynos-5kxj)
+
+A generation is of the native programs. Bytecode may stop starting on an older system
+of the same generation, when it names a primitive that system has not: nettools 1.22,
+which knows the users, on a 2.1 of before them. The version does not tell the two apart
+(2.0.1 and a number of commits, below 2.1). So a system also says its level,
+`Pkgdb.level`, now 2.1.1, raised when bytecode built there no longer starts on the
+level before; the package's `MIN_MYNOS` is that. The `pkg` of a system without it
+compares 2.1.1 with its own 2.1, refuses the package, and keeps the one it has.

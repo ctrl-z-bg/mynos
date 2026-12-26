@@ -192,13 +192,24 @@ fi
 
 sec_two() {
 # two users on one system, through its ssh, each trying what is the other's
-# (mynos-t6ra, tests/users/two.py), and what is the system's (doors.py): on a
+# (mynos-t6ra, tests/users/two.py), and what is the system's (doors.py), and
+# the users of two machines that trust each other (machines.py): on a
 # FAT disk and on an ext2 one, two machines at a time
 if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
-    for t in two doors openings modes convert desks first nodisk switch lock window calls; do
-        USERS_PORT=47260 EXT2= timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-fat" 2>&1 & t1=$!
-        USERS_PORT=47261 EXT2=1 timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-ext2" 2>&1 & t2=$!
-        wait $t1 $t2 || true
+    # (three tests at a time, each on both disks, each with ports of its own: one
+    # after the other they took 54 minutes on AArch64)
+    two_done="$tmp/two-taken"; mkdir -p "$two_done"
+    two_worker() {   # PORT: the next test nobody has taken, till there is none
+        for t in switch calls lock window desks two doors machines openings video modes convert first nodisk; do
+            mkdir "$two_done/$t" 2>/dev/null || continue
+            USERS_PORT=$1 EXT2= timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-fat" 2>&1 & t1=$!
+            USERS_PORT=$(($1 + 10)) EXT2=1 timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-ext2" 2>&1 & t2=$!
+            wait $t1 $t2 || true
+        done
+    }
+    two_worker 47260 & w1=$!; two_worker 47280 & w2=$!; two_worker 47300 & w3=$!
+    wait $w1 $w2 $w3 || true
+    for t in switch calls lock window desks two doors machines openings video modes convert first nodisk; do
         cat "$tmp/$t-fat" "$tmp/$t-ext2" >> "$part"
     done
 else echo "users: NOT RUN: no packages built, or no ssh" >> "$part"; fi
@@ -3901,6 +3912,8 @@ for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
     expect "users: $d: two: done, 0 failed"
     expect "users: $d: doors: done, 0 failed"
     expect "users: $d: openings: done, 0 failed"
+    expect "users: $d: machines: done, 0 failed"
+    expect "users: $d: video: done, 0 failed"
     expect "users: $d: modes: done, 0 failed"
     expect "users: $d: convert: done, 0 failed"
     expect "users: $d: desks: done, 0 failed"

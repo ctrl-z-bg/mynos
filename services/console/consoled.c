@@ -948,14 +948,18 @@ static void input(unsigned int c)
 }
 
 /* whether a process may read: not one behind the group in front (the
-   system's group, nobody put there, always) */
+   system's group, nobody put there, always); nor one of another session,
+   whose terminal this is not, as Unix's controlling terminal (a tmux
+   server, given the console by its client: SCM_RIGHTS) */
 static int in_front(int pid)
 {
   if (mode_system && system_holds()) return 1;      /* (nobody puts it behind) */
-  int f = foreground, g;
+  int f = foreground, g, s;
   if (f >= 0 || pid <= 0) return 1;
   g = mynos_group(MYNOS_GROUP_OF, pid, 0);
-  return g <= MYNOS_GROUP_SYSTEM || g == -f;
+  if (g <= MYNOS_GROUP_SYSTEM || g == -f) return 1;
+  s = mynos_group(MYNOS_SESSION_OF, -f, 0);
+  return s >= 0 && mynos_group(MYNOS_SESSION_OF, pid, 0) != s;
 }
 
 /* a group a caller may put in front: there is one, in its session */

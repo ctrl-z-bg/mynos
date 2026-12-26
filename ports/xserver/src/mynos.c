@@ -6,7 +6,9 @@
  * window manager of wm.c. With -rooted, the whole X screen in one window
  * instead: fb draws in the window's pixels, shared with displayd, and what
  * changed (the root window's damage) is told before each wait; the pointer
- * is then displayd's arrow, X draws none.
+ * is then displayd's arrow, X draws none. The clipboard is wm.c's then too,
+ * alone (X's own window manager has the windows): X's CLIPBOARD and
+ * clipboard/1 the same while the window has the keys.
  *
  * A thread for each window waits for its events (next_event) and writes
  * them to a pipe, which the server's loop watches with its clients: only
@@ -29,6 +31,7 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 
 #include <X11/X.h>
 #include <X11/Xproto.h>
@@ -271,6 +274,22 @@ open_window(void)
     return TRUE;
 }
 
+/* -rooted: wm.c's clipboard, a client of the server on a socket pair, once
+   the server waits for its first clients; without it X programs still copy
+   among themselves */
+static void
+clip_begin(void)
+{
+    static int begun;
+    int fd[2];
+
+    if (begun)
+        return;
+    begun = 1;
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd) < 0 || !AddClientOnOpenFD(fd[0]) || wm_start(fd[1], 1) < 0)
+        ErrorF("Xmynos: no clipboard with MyNOS's programs\n");
+}
+
 /* before each wait: the rectangles changed since the last (the smallest
    that holds them all, when they are many) */
 static void
@@ -284,6 +303,7 @@ block_handler(void *data, void *timeout)
         windows_sync();
         return;
     }
+    clip_begin();
 
     if (!region || !RegionNotEmpty(region))
         return;
@@ -454,6 +474,7 @@ input_ready(int fd, int ready, void *data)
         case E_FOCUS:
             if (!e[i].a)               /* what is held is let go elsewhere */
                 in_release_all();
+            wm_tell(W_KEYS, 0, (int) currentTime.milliseconds, e[i].a);
             break;
         case E_CLOSE:
         case E_GONE:

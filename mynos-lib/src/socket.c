@@ -384,10 +384,20 @@ static int new_sock(int type, int id)
    it, opens them, and greets with its pid. connect returns before that, as
    on Linux: until the greeting comes it keeps the server's ends open too
    (kept), so that the pipes do not look closed. Not a file: stat does not
-   see the name. Descriptors are not passed (SCM_RIGHTS). Datagrams
-   (socketpair's only): each with its length before it, FS_IOMAX at most */
+   see the name. Datagrams (socketpair's only): each with its length before
+   it, FS_IOMAX at most.
+   Descriptors passed (SCM_RIGHTS, sendmsg): beside each way's pipe a file
+   of /tmp, its records, "BYTE COUNT" and a line for each descriptor
+   (fileio.c's __mynos_fd_offer: a service's descriptor offered with a
+   secret, a console's name), written before the bytes they go with; BYTE
+   is where in the stream those bytes start. recvmsg reads the file, stops
+   a read where the next record's bytes start, and gives that record's
+   descriptors with them (__mynos_fd_take). A program that passes none
+   never has the file; one that reads with read, not recvmsg, leaves them
+   offered, the sender's. */
 
 #define LOCAL_RECORD 64
+static unsigned int made;       /* a name for each socket's pipes */
 #define LOCAL_MAX (16384 - 4)
 
 struct local {
@@ -398,6 +408,11 @@ struct local {
   int kept[2], door;            /* till then: the server's ends, its name */
   int pid;                      /* the other's */
   char path[108], peer[108];
+  char fds_out[48], fds_in[48]; /* the files of descriptors passed, each way */
+  long long sent, got;          /* the bytes written, and read, of each way */
+  long long fds_pos;            /* how far fds_in has been read */
+  char * fds_buf;               /* its records read, not given yet */
+  size_t fds_len;
 };
 
 static struct local * new_local(void)
@@ -418,6 +433,11 @@ static void shut(int * fd)
 
 static void free_local(struct local * l)
 {
+  /* (the files of descriptors passed, once the other end has gone: a
+     process forked keeps the socket open, and reads them still) */
+  if (l->fds_in[0] && l->in >= 0 && (__mynos_pipe_ready(l->in) & FS_HUNG_UP)) unlink(l->fds_in);
+  if (l->fds_out[0] && l->out >= 0 && (__mynos_pipe_ready(l->out) & FS_HUNG_UP)) unlink(l->fds_out);
+  free(l->fds_buf);
   shut(&l->in); shut(&l->out);
   shut(&l->kept[0]); shut(&l->kept[1]); shut(&l->door);
   free(l);
@@ -484,7 +504,6 @@ static int local_bind(struct msock * s, const struct sockaddr * a, socklen_t len
 
 static int local_connect(struct msock * s, const struct sockaddr * a, socklen_t len)
 {
-  static unsigned int made;
   struct local * l = s->local;
   char name[600], one[80], two[80], record[LOCAL_RECORD] = "";
   if (l->in >= 0) { errno = l->bound ? EINVAL : EISCONN; return -1; }
@@ -495,6 +514,8 @@ static int local_connect(struct msock * s, const struct sockaddr * a, socklen_t 
            __atomic_fetch_add(&made, 1, __ATOMIC_RELAXED));
   snprintf(one, sizeof one, "%s-c", record);            /* the client's, to the server */
   snprintf(two, sizeof two, "%s-s", record);
+  snprintf(l->fds_out, sizeof l->fds_out, "%s-c.fds", record);
+  snprintf(l->fds_in, sizeof l->fds_in, "%s-s.fds", record);
   if ((l->kept[0] = __mynos_pipe(one, O_RDONLY | O_CREAT | O_EXCL, 1)) >= 0 &&
       (l->out = __mynos_pipe(one, O_WRONLY, 0)) >= 0 &&
       (l->in = __mynos_pipe(two, O_RDONLY | O_CREAT | O_EXCL, 1)) >= 0 &&
@@ -553,6 +574,8 @@ static int local_accept(struct msock * s, struct sockaddr * a, socklen_t * len, 
     if (n->in < 0 || n->out < 0 || write(n->out, &me, sizeof me) != sizeof me) { free_local(n); continue; }
     n->pid = atoi(record + strlen("/tmp/.unix-"));
     strcpy(n->path, l->path);
+    snprintf(n->fds_out, sizeof n->fds_out, "%s-s.fds", record);
+    snprintf(n->fds_in, sizeof n->fds_in, "%s-c.fds", record);
     if ((fd = new_sock(s->type, -1)) < 0) { free_local(n); return -1; }
     socks[fd - SOCK_FD_BASE].local = n;
     if (flags & SOCK_NONBLOCK) local_nonblock(&socks[fd - SOCK_FD_BASE], 1);
@@ -574,7 +597,11 @@ static ssize_t local_send(struct msock * s, const char * buf, size_t len, int fl
     errno = EAGAIN;
     return -1;
   }
-  if (s->type == SOCK_STREAM) return write(l->out, buf, len);
+  if (s->type == SOCK_STREAM) {
+    r = write(l->out, buf, len);
+    if (r > 0) l->sent += r;
+    return r;
+  }
   {
     char * b;
     unsigned int n = len;
@@ -584,6 +611,7 @@ static ssize_t local_send(struct msock * s, const char * buf, size_t len, int fl
     memcpy(b + 4, buf, len);
     r = write(l->out, b, len + 4);
     free(b);
+    if (r > 0) l->sent += r;
     return r < 0 ? -1 : (ssize_t)len;
   }
 }
@@ -604,6 +632,7 @@ static ssize_t local_recv(struct msock * s, char * buf, size_t len, int flags)
     memcpy(buf, s->peeked, n);
     if (flags & MSG_PEEK) return n;
     memmove(s->peeked, s->peeked + n, s->npeeked - n);
+    l->got += s->type == SOCK_STREAM ? n : s->npeeked + 4;
     s->npeeked = s->type == SOCK_STREAM ? s->npeeked - n : 0;
     return n;
   }
@@ -619,10 +648,15 @@ static ssize_t local_recv(struct msock * s, char * buf, size_t len, int flags)
     if (s->peeked == NULL && (s->peeked = malloc(LOCAL_MAX)) == NULL) { errno = ENOMEM; return -1; }
     n = local_recv(s, s->peeked, LOCAL_MAX, flags & ~MSG_PEEK);
     if (n <= 0) return n;
+    l->got -= s->type == SOCK_STREAM ? n : n + 4;      /* (not read yet) */
     s->npeeked = n;
     return local_recv(s, buf, len, flags);
   }
-  if (s->type == SOCK_STREAM) return len ? read(l->in, buf, len) : 0;
+  if (s->type == SOCK_STREAM) {
+    ssize_t k = len ? read(l->in, buf, len) : 0;
+    if (k > 0) l->got += k;
+    return k;
+  }
   {
     /* (written at once: all there once its length is) */
     unsigned int n, done = 0;
@@ -631,6 +665,7 @@ static ssize_t local_recv(struct msock * s, char * buf, size_t len, int flags)
     if (k <= 0) return k;
     if (k != 4 || n > LOCAL_MAX || (b = malloc(n ? n : 1)) == NULL) { errno = EIO; return -1; }
     while (done < n && (k = read(l->in, b + done, n - done)) > 0) done += k;
+    l->got += 4 + done;
     if (n > len) n = len;
     memcpy(buf, b, n);
     free(b);
@@ -675,6 +710,13 @@ int socketpair(int domain, int type, int protocol, int fd[2])
     if (__mynos_pipes(q, 0) == 0) { b->in = q[0]; a->out = q[1]; }
   }
   a->pid = b->pid = getpid();
+  {
+    unsigned int m = __atomic_fetch_add(&made, 1, __ATOMIC_RELAXED);
+    snprintf(a->fds_out, sizeof a->fds_out, "/tmp/.unix-%d-%u-a.fds", (int)getpid(), m);
+    snprintf(a->fds_in, sizeof a->fds_in, "/tmp/.unix-%d-%u-b.fds", (int)getpid(), m);
+    strcpy(b->fds_out, a->fds_in);
+    strcpy(b->fds_in, a->fds_out);
+  }
   fd[0] = fd[1] = -1;
   if (a->out < 0 || (fd[0] = new_sock(t, -1)) < 0 || (fd[1] = new_sock(t, -1)) < 0) {
     free_local(a); free_local(b);
@@ -1175,6 +1217,81 @@ ssize_t recv(int fd, void * buf, size_t len, int flags)
   return recvfrom(fd, buf, len, flags, NULL, NULL);
 }
 
+/* ---- descriptors passed (SCM_RIGHTS): the records beside the stream ---- */
+
+#define PASS_MAX 64                     /* descriptors in one message */
+#define PASS_LINE 160
+
+/* the descriptors' records, written before the bytes they go with */
+static int local_pass(struct msock * s, const int * fds, int n)
+{
+  struct local * l = s->local;
+  char * rec, line[PASS_LINE];
+  size_t len;
+  int i, k, f, ok = 1;
+  if (l->out < 0 || s->listening || !l->fds_out[0]) { errno = ENOTCONN; return -1; }
+  if (n > PASS_MAX) { errno = EINVAL; return -1; }
+  if ((rec = malloc(32 + (size_t)n * PASS_LINE)) == NULL) { errno = ENOMEM; return -1; }
+  len = sprintf(rec, "%lld %d\n", l->sent, n);
+  for (i = 0; i < n && ok; i++) {
+    if (__mynos_fd_offer(fds[i], line, sizeof line) < 0) ok = 0;
+    else len += sprintf(rec + len, "%s\n", line);
+  }
+  if (ok && (f = __mynos_open_hidden(l->fds_out, O_WRONLY | O_CREAT | O_APPEND, 0600)) >= 0) {
+    ok = write(f, rec, len) == (ssize_t)len;
+    close(f);
+  } else ok = 0;
+  if (!ok) {                            /* (what was offered, back) */
+    int e = errno;
+    char * p = strchr(rec, '\n');
+    for (k = 0; p && k < i; k++) {
+      char * q = strchr(++p, '\n');
+      if (!q) break;
+      *q = 0;
+      __mynos_fd_unoffer(p);
+      p = q;
+    }
+    errno = e;
+  }
+  free(rec);
+  return ok ? 0 : -1;
+}
+
+/* the records written since we last looked, at the end of fds_buf */
+static void local_records(struct local * l)
+{
+  char b[1024];
+  ssize_t k;
+  int f;
+  if (!l->fds_in[0] || (f = __mynos_open_hidden(l->fds_in, O_RDONLY, 0)) < 0) return;
+  if (lseek(f, l->fds_pos, SEEK_SET) == l->fds_pos)
+    while ((k = read(f, b, sizeof b)) > 0) {
+      char * nb = realloc(l->fds_buf, l->fds_len + k + 1);
+      if (!nb) break;
+      memcpy(nb + l->fds_len, b, k);
+      l->fds_buf = nb;
+      l->fds_len += k;
+      l->fds_buf[l->fds_len] = 0;
+      l->fds_pos += k;
+    }
+  close(f);
+}
+
+/* the first record whole: where its bytes start, how many lines, its
+   length in fds_buf (0: none) */
+static size_t local_first(struct local * l, long long * at, int * count, const char ** lines)
+{
+  char * p = l->fds_buf, * e;
+  int i;
+  if (!p || !l->fds_len || sscanf(p, "%lld %d", at, count) != 2 || !(e = strchr(p, '\n'))) return 0;
+  *lines = ++e;
+  for (i = 0; i < *count; i++) {
+    if (!(e = strchr(e, '\n'))) return 0;
+    e++;
+  }
+  return e - p;
+}
+
 /* sendmsg and recvmsg: one buffer, the rest copied through it */
 ssize_t sendmsg(int fd, const struct msghdr * m, int flags)
 {
@@ -1182,6 +1299,22 @@ ssize_t sendmsg(int fd, const struct msghdr * m, int flags)
   char * buf;
   ssize_t n;
   int i;
+  if (m->msg_control && m->msg_controllen) {
+    int fds[PASS_MAX], nfds = 0;
+    struct cmsghdr * c;
+    for (c = CMSG_FIRSTHDR((struct msghdr *)m); c; c = CMSG_NXTHDR((struct msghdr *)m, c))
+      if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
+        int k = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        if (nfds + k > PASS_MAX) { errno = EINVAL; return -1; }
+        memcpy(fds + nfds, CMSG_DATA(c), k * sizeof(int));
+        nfds += k;
+      }
+    if (nfds) {
+      struct msock * s = sock_of(fd);
+      if (!s || !s->local) { errno = s ? EOPNOTSUPP : ENOTSOCK; return -1; }
+      if (local_pass(s, fds, nfds) < 0) return -1;
+    }
+  }
   for (i = 0; i < (int)m->msg_iovlen; i++) total += m->msg_iov[i].iov_len;
   if ((buf = malloc(total ? total : 1)) == NULL) { errno = ENOMEM; return -1; }
   for (i = 0; i < (int)m->msg_iovlen; i++) {
@@ -1201,14 +1334,66 @@ void __convert_scm_timestamps(struct msghdr * m, socklen_t had) { (void)m; (void
 
 ssize_t recvmsg(int fd, struct msghdr * m, int flags)
 {
-  size_t total = 0, off = 0;
+  size_t total = 0, off = 0, limit, give = 0;
   char * buf;
   ssize_t n;
-  int i;
+  int i, count = 0, got = 0, fds[PASS_MAX], truncated = 0;
+  const char * lines = NULL;
+  struct msock * s = NULL;
   socklen_t alen = m->msg_namelen;
   for (i = 0; i < (int)m->msg_iovlen; i++) total += m->msg_iov[i].iov_len;
+  limit = total;
+  /* descriptors passed: the bytes up to the next record's, or that
+     record's with its descriptors */
+  if (m->msg_control && m->msg_controllen >= CMSG_LEN(sizeof(int)) && !(flags & MSG_PEEK) &&
+      (s = sock_of(fd)) && s->local) {
+    struct local * l = s->local;
+    long long at;
+    size_t len;
+    /* (the bytes there first: their record was written before them, and is
+       there then; looked at before a wait, it might come during it) */
+    if (!s->nonblock && !(flags & MSG_DONTWAIT) && !s->npeeked) {
+      struct pollfd w = { fd, POLLIN, 0 };
+      if (poll(&w, 1, s->timeout_ms ? s->timeout_ms : -1) < 0) return -1;
+    }
+    local_records(l);
+    if ((len = local_first(l, &at, &count, &lines))) {
+      if (at <= l->got) {
+        give = len;
+        if (s->type == SOCK_STREAM) {   /* (and not into the next one's) */
+          long long at2;
+          int c2;
+          const char * l2;
+          char * save = l->fds_buf;
+          size_t savelen = l->fds_len;
+          l->fds_buf += len; l->fds_len -= len;
+          if (local_first(l, &at2, &c2, &l2) && at2 > l->got && (size_t)(at2 - l->got) < limit)
+            limit = at2 - l->got;
+          l->fds_buf = save; l->fds_len = savelen;
+        }
+      } else if (s->type == SOCK_STREAM && (size_t)(at - l->got) < limit) limit = at - l->got;
+    }
+  }
   if ((buf = malloc(total ? total : 1)) == NULL) { errno = ENOMEM; return -1; }
-  n = recvfrom(fd, buf, total, flags, m->msg_name, m->msg_name ? &alen : NULL);
+  n = recvfrom(fd, buf, limit, flags & ~MSG_CMSG_CLOEXEC, m->msg_name, m->msg_name ? &alen : NULL);
+  if (give && n >= 0) {
+    struct local * l = s->local;
+    char line[PASS_LINE];
+    const char * p = lines;
+    for (i = 0; i < count && i < PASS_MAX; i++) {
+      const char * e = strchr(p, '\n');
+      int k = e - p, f;
+      if (k >= (int)sizeof line) k = sizeof line - 1;
+      memcpy(line, p, k);
+      line[k] = 0;
+      p = e + 1;
+      if ((f = __mynos_fd_take(line, (flags & MSG_CMSG_CLOEXEC) != 0)) < 0) continue;
+      if (CMSG_SPACE((got + 1) * sizeof(int)) > m->msg_controllen) { close(f); truncated = 1; continue; }
+      fds[got++] = f;
+    }
+    memmove(l->fds_buf, l->fds_buf + give, l->fds_len - give + 1);
+    l->fds_len -= give;
+  }
   for (i = 0; n > 0 && i < (int)m->msg_iovlen && off < (size_t)n; i++) {
     size_t k = m->msg_iov[i].iov_len;
     if (k > (size_t)n - off) k = n - off;
@@ -1217,8 +1402,15 @@ ssize_t recvmsg(int fd, struct msghdr * m, int flags)
   }
   free(buf);
   if (m->msg_name) m->msg_namelen = alen;
-  m->msg_controllen = 0;
-  m->msg_flags = 0;
+  m->msg_flags = truncated ? MSG_CTRUNC : 0;
+  if (got) {
+    struct cmsghdr * c = CMSG_FIRSTHDR(m);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(got * sizeof(int));
+    memcpy(CMSG_DATA(c), fds, got * sizeof(int));
+    m->msg_controllen = CMSG_SPACE(got * sizeof(int));
+  } else m->msg_controllen = 0;
   return n;
 }
 
