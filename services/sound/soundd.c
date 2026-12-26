@@ -702,6 +702,10 @@ static void source_want(struct source * s, int on)
   if (on) pthread_cond_signal(&source_wanted);
 }
 
+/* the last recording ended and why: said to its program if it was not waiting in
+   a read just then */
+static struct { int id, owner; char why[64]; } rec_ended;
+
 /* the recording's end, for that reason: the microphone off */
 static void rec_end_for(const char * why)
 {
@@ -709,6 +713,9 @@ static void rec_end_for(const char * why)
   if (rec.src) source_want(rec.src, 0);
   else vsnd_rec_stop();
   if (rec.waiting >= 0) reply_error(rec.waiting, why);
+  rec_ended.id = rec.id;
+  rec_ended.owner = rec.owner;
+  snprintf(rec_ended.why, sizeof rec_ended.why, "%s", why);
   free(rec.q);
   memset(&rec, 0, sizeof rec);
   rec.waiting = -1;
@@ -1701,7 +1708,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   case 16: {                                       /* read */
     int sid = wire_get_int(&r), frames = wire_get_int(&r);
     END();
-    if (!rec.used || rec.id != sid) { reply_error(ch, "no such recording"); return; }
+    if (!rec.used || rec.id != sid) {
+      reply_error(ch, sid == rec_ended.id && caller == rec_ended.owner ? rec_ended.why : "no such recording");
+      return;
+    }
     if (rec.owner != caller) { reply_error(ch, "not your recording"); return; }
     if (rec.waiting >= 0) { reply_error(ch, "the recording is being read already"); return; }
     if (frames < 1 || frames > rec.rate) { reply_error(ch, "from a frame to a second's"); return; }

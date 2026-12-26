@@ -36,13 +36,18 @@ def tried(user, pw, what):
 def to_ale(): m.keys("{ctrl-alt-home}"); time.sleep(2 * slow); m.keys("{down}alepass1\\n"); time.sleep(6 * slow)
 def to_first(): m.keys("{ctrl-alt-home}"); time.sleep(2 * slow); m.keys("{up}cespass1\\n"); time.sleep(4 * slow)
 
-# a recording, running
-got = []
-th = threading.Thread(target=lambda: got.append(ssh("user", "cespass1", "ocamlrun /usr/local/bin/rec.byte %d" % (30 * slow), 70)[1])); th.start()
-time.sleep(5 * slow); a = tried("user", "cespass1", "camera"), tried("ale", "alepass1", "camera")
-to_ale(); b = tried("user", "cespass1", "camera"), tried("ale", "alepass1", "camera"); th.join()
-r = re.search(r"rec: (\d+) frames, ended: (.*)", got[0])
-say("a recording ends when another user has the screen", r and int(r.group(1)) > 48000 and "another user has the screen" in r.group(2), got[0])
+# a recording, running: its program waiting in a read as it ends, or busy between two
+def recording(pause):
+    got = []
+    th = threading.Thread(target=lambda: got.append(ssh("user", "cespass1", "ocamlrun /usr/local/bin/rec.byte %d%s" % (30 * slow, pause), 70)[1])); th.start()
+    time.sleep(5 * slow); a = tried("user", "cespass1", "camera"), tried("ale", "alepass1", "camera")
+    to_ale(); b = tried("user", "cespass1", "camera"), tried("ale", "alepass1", "camera"); th.join()
+    r = re.search(r"rec: (\d+) frames, ended: (.*)", got[0])
+    return r and int(r.group(1)) > (4800 if pause else 48000) and "another user has the screen" in r.group(2), got[0], a, b
+r, t, a, b = recording(" 1")
+say("a recording ends when another user has the screen, its program busy", r, t)
+to_first(); r, t, a, b = recording("")
+say("and waiting", r, t)
 say("the camera is for who sits there, both ways", a == ("ok", "denied") and b == ("denied", "ok"), repr((a, b)))
 c, t = ssh("ale", "alepass1", "ocamlrun /usr/local/bin/rec.byte 3")
 say("and she may record", "ended: nobody" in t, t)

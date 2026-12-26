@@ -5159,5 +5159,9 @@ password, always wrong at the first try. Its check in the test passed at first
 because the gate was already there from the failure before: a check of "it appears"
 has to see that it was not there.
 
+**And from the whole suite** (x86-64, one run of four): a recording ended so said "no
+such recording" to a program that was not waiting in a read just then. soundd keeps
+the last one's reason now, and the test tries both moments.
+
 **Lesson.** A service that works for others hides them: ask who the work is for, not
 who calls. And the untested half was the broken one.
