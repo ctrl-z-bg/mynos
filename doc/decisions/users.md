@@ -30,7 +30,8 @@ is its own, `tmp/two-users.img`. Then, from terminals of this machine:
       user                               who there is; user add NAME
 
 Ale's desktop, seen from here: `ssh -p 2222 -L 5901:127.0.0.1:5901 ale@127.0.0.1`,
-and a VNC viewer on `127.0.0.1:5901`. In the window, `gui` starts cesare's.
+and a VNC viewer on `127.0.0.1:5901`. In the window, `gui` starts cesare's; 15 seconds later Ctrl-Alt-Home
+asks who sits there: choose ale with the arrows, her password, Enter.
 
 ## The kernel: a number and a short list
 
@@ -221,3 +222,33 @@ From another machine: `ssh -L 5901:127.0.0.1:5901 ale@MACHINE` and a VNC viewer 
   the "screen" it would copy to is never touched.
 - The first user's screen: what changed in its path is one test for each copy to
   it. Its speed was not measured.
+
+## Step 4: two people at one screen
+
+**Ctrl-Alt-Home**, or "Switch user" in the MyNOS menu where there are other users,
+shows the **gate**: the names and a password. Who gives theirs has the screen, and
+finds their desktop as they left it; the others' go on, unseen.
+
+- One displayd touches the hardware, the system's. Another user's desktop is the
+  displayd in memory of step 3, whose picture is, there, one window with the whole
+  screen, on a workspace apart ("a seat"). If that user has one already, begun by
+  ssh, it is that one, at the screen's size from then on.
+- The gate is a workspace apart too, with no window. The system's displayd draws it
+  and reads its keys itself; userd looks at the password. No program sees either.
+- Such a desktop may make its one window there, and nothing else.
+- While a seat or the gate is shown, the first user's viewers (vncd, a screenshot)
+  get black and type nothing, and that user's programs neither end the session
+  nor change the screen's size or workspace: ending it would leave who sits there
+  at the first user's text console.
+- The first user without a password enters by Enter, as at the start. Another user
+  without one does not. Alone and without a password there is no gate.
+
+**Otherwise than in the RFC.** There every user's displayd is a window of the main
+one, the first user's too. Here the first user's windows are the main one's
+own, as always: who is alone pays no copy, and nothing changes in their path. If
+Alessandro prefers them all equal, it is the first user's session that moves.
+
+**Not done:** the screensaver does not lock; a video in a seat is drawn, not on the
+display controller's planes; at most four others at once. **Not measured:** the extra
+copy on a Raspberry (each frame of a seat is copied once more). Never run on a real
+machine.

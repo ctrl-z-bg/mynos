@@ -85,6 +85,7 @@ type _ request =
   | Pointer_image : (int * int * int) * ((int * int) * string) -> unit request
   | Raise : int * bool -> unit request
   | Drag : int * bool -> unit request
+  | Seat : int * int * int -> unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -192,6 +193,8 @@ let inject_keys_args = Wire.(pair viewer_f (field "keys" string))
 let inject_pointer_args =
   Wire.(pair (triple viewer_f (field "x" int) (field "y" int))
           (pair (field "buttons" int) (field "wheel" int)))
+
+let seat_args = Wire.(triple (field "port" int) (field "width" int) (field "height" int))
 
 module Protocol = struct
   let id = "display/1"
@@ -433,7 +436,11 @@ module Protocol = struct
         "The user drags the window from where the pointer is (resize: its corner), as by its \
          title or its grip: a press in a part of the window that the program draws as its title. \
          Nothing if no button is held."
-        drag_args Wire.unit ]
+        drag_args Wire.unit;
+      request 63 "seat"
+        "A session in memory (displayd -m) shown by the displayd at that port, whose screen has that size: \
+         as a window that has all of it. The main displayd's gate asks it."
+        seat_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -504,6 +511,7 @@ module Protocol = struct
     | Pointer_image (a, b) -> case 60; Wire.write w pointer_image_args (a, b)
     | Raise (i, b) -> case 61; Wire.write w raise_args (i, b)
     | Drag (i, b) -> case 62; Wire.write w drag_args (i, b)
+    | Seat (p, a, b) -> case 63; Wire.write w seat_args (p, a, b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -572,6 +580,7 @@ module Protocol = struct
     | 60 -> let a, b = Wire.read r pointer_image_args in Request (Pointer_image (a, b))
     | 61 -> let i, b = Wire.read r raise_args in Request (Raise (i, b))
     | 62 -> let i, b = Wire.read r drag_args in Request (Drag (i, b))
+    | 63 -> let p, a, b = Wire.read r seat_args in Request (Seat (p, a, b))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -638,6 +647,7 @@ module Protocol = struct
     | Pointer_image _ -> Wire.unit
     | Raise _ -> Wire.unit
     | Drag _ -> Wire.unit
+    | Seat _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

@@ -117,6 +117,7 @@ type _ request =
   | Pointer_image : (int * int * int) * ((int * int) * string) -> unit request
   | Raise : int * bool -> unit request
   | Drag : int * bool -> unit request
+  | Seat : int * int * int -> unit request   (** the main displayd's port, its screen's size *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

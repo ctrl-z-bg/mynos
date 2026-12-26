@@ -620,6 +620,7 @@ static void raw_key(unsigned int c)
       return;
     }
     if ((c & ~CTRL_ALT) == KEY_END) queue_input("\033[1;7F", 6, 0);
+    if ((c & ~CTRL_ALT) == KEY_HOME) queue_input("\033[1;7H", 6, 0);     /* who is at the screen: displayd (mynos-t6ra.4) */
     /* Page Up / Down: a window's zoom in displayd (mynos-1jx1) */
     if ((c & ~CTRL_ALT) == KEY_PGUP) queue_input("\033[5;7~", 6, 0);
     if ((c & ~CTRL_ALT) == KEY_PGDN) queue_input("\033[6;7~", 6, 0);
@@ -733,6 +734,7 @@ static void release_key(unsigned int c)
     char a = k == KEY_UP ? 'A' : k == KEY_DOWN ? 'B' : k == KEY_RIGHT ? 'C' : k == KEY_LEFT ? 'D' : 0;
     if (a) queue_release_mod(1, (c & SHIFTED) ? 8 : 7, a);
     else if ((c & ~CTRL_ALT) == KEY_END) queue_release_mod(1, 7, 'F');
+    else if ((c & ~CTRL_ALT) == KEY_HOME) queue_release_mod(1, 7, 'H');
     return;
   }
   if (c & CTRLED) {
@@ -1064,7 +1066,7 @@ static void scancode(unsigned int key)
            (c == KEY_UP || c == KEY_DOWN || c == KEY_LEFT || c == KEY_RIGHT || c == KEY_HOME || c == KEY_END))
     c |= CTRLED;
   else if ((control_keys & (CK_CTRL | CK_ALT)) == (CK_CTRL | CK_ALT) &&
-           (c == KEY_END || c == KEY_PGUP || c == KEY_PGDN))
+           (c == KEY_END || c == KEY_HOME || c == KEY_PGUP || c == KEY_PGDN))
     c |= CTRL_ALT;
   /* a key let go: its release, if its press sent something */
   if (key & 0x80) {

@@ -195,7 +195,7 @@ sec_two() {
 # (mynos-t6ra, tests/users/two.py), and what is the system's (doors.py): on a
 # FAT disk and on an ext2 one, two machines at a time
 if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
-    for t in two doors desks first nodisk; do
+    for t in two doors desks first nodisk switch; do
         USERS_PORT=47260 EXT2= timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-fat" 2>&1 & t1=$!
         USERS_PORT=47261 EXT2=1 timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-ext2" 2>&1 & t2=$!
         wait $t1 $t2 || true
@@ -3098,7 +3098,11 @@ if [ -f tests/net/ramdisk.dsk ]; then
     # (mynos-hhmr.9)
     # 64 MB on the i386 too: the contract net's checks (mynos-hhmr.10) took
     # llmd out of 48 on next, whose library carries HTTP/2 and Wi-Fi
-    net_mem=64
+    # 96 since 2026-12-26: at the board's task 11.9 MB were free on next and
+    # 11.5 with the users (mynos-t6ra: 0.4 MB, some 50 KB in each OCaml
+    # service), and llmd was killed once in five runs; net_test says how much
+    # is free
+    net_mem=96
     MEM=$net_mem NET=1 HTTP=47080 timeout $((${WAIT_NET:-240} + 20)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/net/ramdisk.dsk \
@@ -3896,6 +3900,7 @@ for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
     expect "users: $d: desks: done, 0 failed"
     expect "users: $d: first: done, 0 failed"
     expect "users: $d: nodisk: done, 0 failed"
+    expect "users: $d: switch: done, 0 failed"
     grep -a "^users: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
 done
 if [ -f tests/mounts/ramdisk.dsk ]; then

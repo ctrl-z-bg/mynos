@@ -901,9 +901,17 @@ static int fullscreen = -1;
    current one's windows shown; each workspace its own window on the
    whole screen (fullscreen is the current one's) and its focus */
 #define MAXDESKS 8
+#define SEATS 4                        /* (others' desktops, a workspace each beyond these, and the gate's) */
+#define ALLDESKS (MAXDESKS + SEATS + 1)
+#define DESK_GATE (MAXDESKS + SEATS)
+static void draw_gate(void);
+static int users_read(void);
+static void seat_gone(int k);
+static void my_seat_damage(int x0, int y0, int x1, int y1);
+static int was_active;                 /* (a session in memory: ended, its displayd goes) */
 static int ndesks = 4, cur_desk = 0;
-static int desk_fs[MAXDESKS] = { -1, -1, -1, -1, -1, -1, -1, -1 };
-static int desk_focus[MAXDESKS] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+static int desk_fs[ALLDESKS] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+static int desk_focus[ALLDESKS] = { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
 
 static long now_ms(void)
 {
@@ -972,8 +980,11 @@ static const struct menu_item menu[] = {
   { "Exit", NULL },
   { "Reboot", "/bin/shutdown.byte", "-r" },
   { "Shut down", "/bin/shutdown.byte" },
+  { "Switch user", NULL },             /* (the last: only where there are others) */
 };
-#define NMENU ((int)(sizeof menu / sizeof menu[0]))
+static int nusers;
+static int mem_screen;
+#define NMENU ((int)(sizeof menu / sizeof menu[0]) - (nusers < 2 || mem_screen))
 #define MENU_X 4
 #define MENU_W 160
 #define MENU_ITEM 22
@@ -1531,6 +1542,7 @@ static void * net_thread(void * arg)
     mynos_msg_t * m;
     wire_reader r;
     int i, refresh;
+    if (now_ms() - last_bat >= 15000 && !mem_screen) users_read();   /* (who may be at the screen) */
     if (now_ms() - last_bat >= 15000) {          /* the battery, every 15 s */
       struct batinfo b = { 0, -1, 0, -1, -1, -1, -1, -1 };
       last_bat = now_ms();
@@ -1699,7 +1711,7 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which);
    whole screen (then composed by displayd, as before) */
 static int emode(void)
 {
-  return wplanes && dbuf && !(fullscreen >= 0 && win[fullscreen].used);
+  return wplanes && dbuf && cur_desk != DESK_GATE && !(fullscreen >= 0 && win[fullscreen].used);
 }
 
 /* a window's element buffer drawn within (x0, y0)-(x1, y1) of the screen
@@ -3721,7 +3733,10 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   if (dtimes) t0 = now_us();
   radeon_dma_wait();                     /* (back read by a Radeon's DMA engine: its last copies done first) */
   cx0 = x0; cy0 = y0; cx1 = x1; cy1 = y1;
-  if (fullscreen >= 0 && win[fullscreen].used) {
+  if (cur_desk == DESK_GATE) {           /* who is at the screen: nobody's windows */
+    draw_gate();
+    draw_pointer();
+  } else if (fullscreen >= 0 && win[fullscreen].used) {
     struct window * w = &win[fullscreen];
     unsigned int * src = w->copy ? w->copy : w->pix;
     int k, ox, oy;
@@ -4211,6 +4226,7 @@ static void viewers_damage(int x0, int y0, int x1, int y1)
   if (y0 < 0) y0 = 0;
   if (x1 > W) x1 = W;
   if (y1 > H) y1 = H;
+  if (mem_screen) my_seat_damage(x0, y0, x1, y1);
   if (x0 >= x1 || y0 >= y1) return;
   for (i = 0; i < MAXVIEW; i++) {
     struct viewer * v = &views[i];
@@ -4283,10 +4299,435 @@ static int desk_switch(int n);
 static int desk_move(int slot, int n);
 static void spawn_program(const char * path, const char * arg);
 static void volume_key(int k);
+/* ---- who is at the screen (mynos-t6ra.4, doc/decisions/users.md) ----
+   The screen is one displayd's, the system's, which alone touches the hardware.
+   The first user's windows are its own, on the workspaces of always. Another
+   user's desktop is that user's displayd, which composes in memory (-m), and
+   is here one window that has the whole screen, on a workspace apart (a seat).
+   The gate is another workspace apart, with no window: the names and a
+   password, drawn and read by us, where no program sees either.
+     Ctrl-Alt-Home, or the menu's last item: the gate. A user chosen there,
+     with its password (userd looks at it), has the screen, as it was left.
+   While a seat or the gate is shown, the first user's viewers (vncd, a
+   screenshot) see nothing and type nothing, and no program changes what the
+   screen shows. */
+#define NAMES 16
+static struct seat {
+  int user, pid;                       /* pid 0: started, not heard of yet */
+  long since;
+  char name[32];
+} seats[SEATS];                        /* its workspace: MAXDESKS + its place */
+static struct {
+  int n, sel, len, busy, slow;         /* busy: a thread asks userd */
+  struct { char name[32]; int number, password; } who[NAMES];
+  char pw[80], say[96];
+} gate;
+static int the_port = -1;              /* "display"'s, for a seat to call */
+static int home_desk = 0;              /* the first user's workspace, to come back to */
+
+static void desk_show(int n);
+static int ask_service(const char * service, wire_writer * w, int ms, mynos_msg_t ** m);
+static int key_length(const unsigned char * s, int n);
+static const char * set_size(int nw, int nh);
+static void pointer_to(int x, int y, int buttons);
+static void wheel(int dz);
+static void settle(void);
+static int deliver_key(const unsigned char * k, int len);
+
+static int seat_of(int pid)
+{
+  int i;
+  for (i = 0; i < SEATS; i++) if (seats[i].user && seats[i].pid == pid) return i;
+  return -1;
+}
+
+/* a program of another user's: the displayd that the gate started for it, or
+   that it found running, heard of now for the first time */
+static int seat_comes(int pid, int user)
+{
+  int i;
+  for (i = 0; i < SEATS; i++)
+    if (seats[i].user == user && (seats[i].pid == pid || (!seats[i].pid && now_ms() - seats[i].since < 30000))) {
+      seats[i].pid = pid;
+      return 1;
+    }
+  return 0;
+}
+
+static void gate_say(const char * s) { snprintf(gate.say, sizeof gate.say, "%s", s); if (cur_desk == DESK_GATE) compose(0, 0, W, H); }
+
+/* a request to userd: kind, and at most two strings. 0, r at the answer, or
+   -1 and why (without the lock) */
+static int ask_users(int kind, const char * a, const char * b, mynos_msg_t ** m, wire_reader * r, char * why, int size)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "users/1");
+  wire_put_int(&w, kind);
+  if (a) wire_put_cstring(&w, a);
+  if (b) wire_put_cstring(&w, b);
+  if (ask_service("users", &w, 15000, m) < 0) { snprintf(why, size, "userd does not answer"); return -1; }
+  wire_reader_init(r, (*m)->start, (*m)->size);
+  if (wire_get_int(r) == 0 && !r->error) return 0;
+  wire_get_cstring(r, why, size);
+  mynos_freeMsg(m);
+  return -1;
+}
+
+/* the users, into gate.who: how many (without the lock but to write them) */
+static int users_read(void)
+{
+  mynos_msg_t * m;
+  wire_reader r;
+  char why[96];
+  int i, k, n, g;
+  if (ask_users(0, NULL, NULL, &m, &r, why, sizeof why) < 0) return -1;
+  n = (int)wire_get_int(&r);
+  pthread_mutex_lock(&lock);
+  for (i = 0, gate.n = 0; i < n && !r.error; i++) {
+    char name[64], other[256];
+    int number, password;
+    wire_get_cstring(&r, name, sizeof name);
+    number = (int)wire_get_int(&r);
+    wire_get_cstring(&r, other, sizeof other);
+    g = (int)wire_get_int(&r);
+    for (k = 0; k < g && !r.error; k++) wire_get_cstring(&r, other, sizeof other);
+    password = wire_get_bool(&r);
+    if (r.error || gate.n == NAMES) continue;
+    snprintf(gate.who[gate.n].name, sizeof gate.who[0].name, "%.31s", name);
+    gate.who[gate.n].number = number;
+    gate.who[gate.n++].password = password;
+  }
+  nusers = gate.n;
+  if (gate.sel >= gate.n) gate.sel = 0;
+  if (cur_desk == DESK_GATE) compose(0, 0, W, H);
+  pthread_mutex_unlock(&lock);
+  mynos_freeMsg(&m);
+  return n;
+}
+
+static void * gate_thread(void * arg) { (void)arg; users_read(); return NULL; }
+
+static void gate_open(void)
+{
+  pthread_t t;
+  int i;
+  if (!active || mem_screen || cur_desk == DESK_GATE) return;
+  /* (alone and without a password: there is nobody to let in, nor to keep out) */
+  if (nusers < 2 && !(gate.n == 1 && gate.who[0].password)) return;
+  if (screen_dark) set_dark(0);
+  /* (who was here is the one offered) */
+  gate.sel = 0;
+  if (cur_desk >= MAXDESKS)
+    for (i = 0; i < gate.n; i++) if (gate.who[i].number == seats[cur_desk - MAXDESKS].user) gate.sel = i;
+  memset(gate.pw, 0, sizeof gate.pw);
+  gate.len = 0;
+  gate.say[0] = 0;
+  desk_show(DESK_GATE);
+  pthread_create(&t, NULL, gate_thread, NULL);
+  pthread_detach(t);
+}
+
+/* that user's desktop shown: there already, or started (its displayd calls
+   us back: seat_comes, then its window's first picture shows it) */
+static void seat_show(const char * name, int number)
+{
+  char size[24], back_to[24], port[16];
+  char * argv[] = { "login", "-f", (char *)name, "/sbin/displayd", "-m", size, "-p", port, "-s", back_to, NULL };
+  static char * envp[] = { "PATH=/usr/local/bin:/bin:/sbin", "HOME=/home/user", "OCAMLLIB=/lib/ocaml", "MYNOS_SVCOUT=svcout", NULL };
+  int i, k = -1;
+  for (i = 0; i < SEATS; i++) if (seats[i].user == number) k = i;
+  if (k >= 0 && seats[k].pid && desk_fs[MAXDESKS + k] >= 0) { desk_show(MAXDESKS + k); return; }
+  for (i = 0; i < SEATS && k < 0; i++) if (!seats[i].user) k = i;
+  if (k < 0) { gate_say("Too many people are here already"); return; }
+  seats[k].user = number;
+  seats[k].pid = 0;
+  seats[k].since = now_ms();
+  snprintf(seats[k].name, sizeof seats[k].name, "%.31s", name);
+  snprintf(size, sizeof size, "%dx%d", W, H);
+  snprintf(back_to, sizeof back_to, "%d", the_port);
+  snprintf(port, sizeof port, "%d", 5900 + number - 1000);
+  if (mynos_spawnPriv("/bin/login", argv, envp, 0) < 0) { seats[k].user = 0; gate_say("The desktop does not start"); return; }
+  gate_say("Your desktop is starting...");
+}
+
+static void * enter_thread(void * arg)
+{
+  char name[32], pw[80], why[96] = "";
+  int number, ok = 1, first;
+  (void)arg;
+  pthread_mutex_lock(&lock);
+  strcpy(name, gate.who[gate.sel].name);
+  number = gate.who[gate.sel].number;
+  first = gate.sel == 0;               /* (the list's first is the console's) */
+  strcpy(pw, gate.pw);
+  if (!gate.who[gate.sel].password) {
+    /* without a password: the first user, as at the start; nobody else */
+    ok = first;
+    if (!ok) snprintf(why, sizeof why, "%s has no password yet (user password %s)", name, name);
+    pw[0] = 0;
+  }
+  pthread_mutex_unlock(&lock);
+  if (ok && !(first && !pw[0] && !gate.who[0].password)) {
+    mynos_msg_t * m;
+    wire_reader r;
+    ok = ask_users(4, name, pw, &m, &r, why, sizeof why) == 0;
+    if (ok) mynos_freeMsg(&m);
+    else snprintf(why, sizeof why, "Wrong password");
+  }
+  memset(pw, 0, sizeof pw);
+  pthread_mutex_lock(&lock);
+  memset(gate.pw, 0, sizeof gate.pw);
+  gate.len = 0;
+  gate.busy = 0;
+  gate.say[0] = 0;
+  if (cur_desk == DESK_GATE) {
+    if (!ok) gate_say(why);
+    else if (first) desk_show(home_desk);
+    else seat_show(name, number);
+  }
+  settle();
+  pthread_mutex_unlock(&lock);
+  return NULL;
+}
+
+static void gate_enter(void)
+{
+  pthread_t t;
+  if (gate.busy || !gate.n) return;
+  gate.busy = 1;
+  gate_say("...");
+  pthread_create(&t, NULL, enter_thread, NULL);
+  pthread_detach(t);
+}
+
+#define GATE_W 360
+#define GATE_X ((W - GATE_W) / 2)
+#define GATE_Y (H / 4)
+#define GATE_ROW 24
+
+static void draw_gate(void)
+{
+  int i, y = GATE_Y, rows = gate.n;
+  char dots[40];
+  fill(0, 0, W, H, 0x14283C);
+  fill(GATE_X, y, GATE_X + GATE_W, y + 150 + rows * GATE_ROW, 0xF4F6F8);
+  fill(GATE_X, y, GATE_X + GATE_W, y + 32, 0x2D6CA2);
+  text(GATE_X + 14, y + 8, "MyNOS: who are you?", 40, 0xFFFFFF, 1);
+  for (i = 0; i < rows; i++) {
+    int ry = y + 44 + i * GATE_ROW;
+    if (i == gate.sel) fill(GATE_X + 10, ry, GATE_X + GATE_W - 10, ry + GATE_ROW, 0xD8E6F2);
+    text(GATE_X + 20, ry + 4, gate.who[i].name, 32, 0x202830, i == gate.sel);
+  }
+  y += 52 + rows * GATE_ROW;
+  text(GATE_X + 20, y, "Password", 20, 0x5A6670, 0);
+  fill(GATE_X + 20, y + 20, GATE_X + GATE_W - 20, y + 44, 0x9AA6B2);
+  fill(GATE_X + 21, y + 21, GATE_X + GATE_W - 21, y + 43, 0xFFFFFF);
+  for (i = 0; i < gate.len && i < 38; i++) dots[i] = '*';
+  dots[i] = 0;
+  text(GATE_X + 26, y + 24, dots, 38, 0x202830, 0);
+  text(GATE_X + 20, y + 56, gate.say, 40, 0xB0452E, 0);
+}
+
+/* a key at the gate: a sequence as the console gives it */
+static void gate_key(const unsigned char * k, int len)
+{
+  if (gate.busy || gate.n == 0) return;
+  if (len == 1 && (k[0] == '\r' || k[0] == '\n')) { gate_enter(); return; }
+  if (len == 3 && k[1] == '[' && (k[2] == 'A' || k[2] == 'B')) {
+    gate.sel = (gate.sel + (k[2] == 'A' ? gate.n - 1 : 1)) % gate.n;
+    gate.len = 0;
+    memset(gate.pw, 0, sizeof gate.pw);
+  } else if (len == 1 && (k[0] == 127 || k[0] == 8)) {
+    while (gate.len > 0 && (gate.pw[--gate.len] & 0xC0) == 0x80) ;     /* (a whole character) */
+    gate.pw[gate.len] = 0;
+  } else if (k[0] >= ' ' && k[0] != 127 && gate.len + len < 73) {
+    memcpy(gate.pw + gate.len, k, len);
+    gate.len += len;
+    gate.pw[gate.len] = 0;
+  } else return;
+  gate.say[0] = 0;
+  compose(0, 0, W, H);
+}
+
+static void gate_click(int x, int y)
+{
+  int i = (y - GATE_Y - 44) / GATE_ROW;
+  if (gate.busy || x < GATE_X || x >= GATE_X + GATE_W || y < GATE_Y + 44 || i >= gate.n) return;
+  gate.sel = i;
+  gate.len = 0;
+  memset(gate.pw, 0, sizeof gate.pw);
+  compose(0, 0, W, H);
+}
+
+/* a seat's window is there, its first picture in it: who waits at the gate
+   for it has it */
+static void seat_ready(int k)
+{
+  if (cur_desk == DESK_GATE && now_ms() - seats[k].since < 30000 && !gate.busy) desk_show(MAXDESKS + k);
+}
+
+/* a seat's window goes (its user's session ended): the gate, if it was shown */
+static void seat_gone(int k)
+{
+  seats[k].user = seats[k].pid = 0;
+  if (cur_desk == MAXDESKS + k) { gate.sel = 0; gate.len = 0; gate.say[0] = 0; desk_show(DESK_GATE); }
+}
+
+/* ---- the other side: this displayd (-m) shown in a seat ----
+   A window of the main displayd's as large as its screen, our picture its
+   pixels, shared; its keys and its pointer ours */
+static struct {
+  int port, on, id, dirty, x0, y0, x1, y1;
+  pthread_cond_t some;
+} my_seat = { -1, 0, 0, 0, 0, 0, 0, 0, PTHREAD_COND_INITIALIZER };
+
+static void my_seat_damage(int x0, int y0, int x1, int y1)      /* (under the lock) */
+{
+  if (!my_seat.on) return;
+  if (!my_seat.dirty) { my_seat.x0 = x0; my_seat.y0 = y0; my_seat.x1 = x1; my_seat.y1 = y1; }
+  else {
+    if (x0 < my_seat.x0) my_seat.x0 = x0;
+    if (y0 < my_seat.y0) my_seat.y0 = y0;
+    if (x1 > my_seat.x1) my_seat.x1 = x1;
+    if (y1 > my_seat.y1) my_seat.y1 = y1;
+  }
+  my_seat.dirty = 1;
+  pthread_cond_signal(&my_seat.some);
+}
+
+/* a display/1 request to the main displayd: ints, a title first if any; pixels:
+   the message after it. The answer's value, or -1 (without the lock) */
+static long main_ask(int kind, const char * title, const int * v, int n, void * pixels, unsigned int size, struct event * e)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * m;
+  long value = -1;
+  int i, ch = mynos_connectToPort(my_seat.port);
+  if (ch < 0) return -1;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "display/1");
+  wire_put_int(&w, kind);
+  if (title) wire_put_cstring(&w, title);
+  for (i = 0; i < n; i++) wire_put_int(&w, v[i]);
+  if (!w.error && mynos_send(ch, w.buf, w.len, 0) >= 0 &&
+      (!pixels || mynos_send(ch, pixels, size, MYNOS_IPC_SHARED) >= 0) && mynos_recv(ch, &m, 0, 0) >= 0) {
+    wire_reader_init(&r, m->start, m->size);
+    if (wire_get_int(&r) == 0) {
+      value = kind == 1 || e ? (long)wire_get_int(&r) : 0;
+      if (e) {
+        memset(e, 0, sizeof *e);
+        e->kind = (int)value;
+        if (value == EV_KEY || value == EV_KEY_UP) wire_get_cstring(&r, e->text, sizeof e->text);
+        else if (value == EV_MOUSE) { e->x = (int)wire_get_int(&r); e->y = (int)wire_get_int(&r); e->buttons = (int)wire_get_int(&r); }
+        else if (value == EV_WHEEL) e->x = (int)wire_get_int(&r);
+      }
+      if (r.error) value = -1;
+    }
+    mynos_freeMsg(&m);
+  }
+  wire_writer_free(&w);
+  mynos_freeChannel(ch);
+  return value;
+}
+
+static void * my_seat_damages(void * arg)
+{
+  (void)arg;
+  pthread_mutex_lock(&lock);
+  while (my_seat.on) {
+    int v[5];
+    if (!my_seat.dirty) { pthread_cond_wait(&my_seat.some, &lock); continue; }
+    v[0] = my_seat.id; v[1] = my_seat.x0; v[2] = my_seat.y0; v[3] = my_seat.x1 - my_seat.x0; v[4] = my_seat.y1 - my_seat.y0;
+    my_seat.dirty = 0;
+    pthread_mutex_unlock(&lock);
+    if (main_ask(3, NULL, v, 5, NULL, 0, NULL) < 0) usleep(20000);
+    pthread_mutex_lock(&lock);
+  }
+  pthread_mutex_unlock(&lock);
+  return NULL;
+}
+
+static void * my_seat_thread(void * arg)
+{
+  pthread_t t;
+  int v[2], id;
+  void * pixels;
+  (void)arg;
+  pthread_mutex_lock(&lock);
+  v[0] = W; v[1] = H;
+  pixels = back;
+  pthread_mutex_unlock(&lock);
+  id = (int)main_ask(1, "a desktop", v, 2, NULL, 0, NULL);
+  if (id < 0 || main_ask(2, NULL, &id, 1, pixels, (unsigned)v[0] * v[1] * 4, NULL) < 0) {
+    mynos_log("displayd: the main displayd does not take this desktop\n");
+    pthread_mutex_lock(&lock); my_seat.port = -1; pthread_mutex_unlock(&lock);
+    return NULL;
+  }
+  pthread_mutex_lock(&lock);
+  my_seat.id = id;
+  my_seat.on = 1;
+  my_seat_damage(0, 0, W, H);
+  pthread_mutex_unlock(&lock);
+  pthread_create(&t, NULL, my_seat_damages, NULL);
+  for (;;) {
+    struct event e;
+    int wait[2] = { id, 0 };
+    if (main_ask(4, NULL, wait, 2, NULL, 0, &e) < 0) break;
+    pthread_mutex_lock(&lock);
+    if (active && e.kind == EV_KEY) {
+      int n = strlen(e.text), i = 0;
+      while (i < n && active) {
+        int len = key_length((unsigned char *)e.text + i, n - i);
+        if (deliver_key((unsigned char *)e.text + i, len) == 1) break;
+        i += len;
+      }
+    } else if (active && e.kind == EV_MOUSE) pointer_to(e.x, e.y, e.buttons & 7);
+    else if (active && e.kind == EV_WHEEL) wheel(e.x);
+    settle();
+    if (!active && was_active) { if (the_vncd > 0) mynos_kill(the_vncd); exit(0); }
+    pthread_mutex_unlock(&lock);
+  }
+  pthread_mutex_lock(&lock);
+  my_seat.on = 0;
+  my_seat.port = -1;
+  pthread_cond_signal(&my_seat.some);
+  pthread_mutex_unlock(&lock);
+  return NULL;
+}
+
+/* shown by the main displayd at that port, its screen w x h (under the lock) */
+static const char * my_seat_begin(int port, int w, int h)
+{
+  pthread_t t;
+  const char * why;
+  if (!mem_screen) return "this displayd has a screen";
+  if (my_seat.port >= 0) return "shown there already";
+  if ((w != W || h != H) && active && (why = set_size(w, h))) return why;
+  my_seat.port = port;
+  pthread_create(&t, NULL, my_seat_thread, NULL);
+  pthread_detach(t);
+  return NULL;
+}
+
 static int deliver_key(const unsigned char * k, int len)
 {
   struct event e;
   input_seen();
+  /* who is at the screen: the gate's key, whoever is; at the gate, a password;
+     another user's desktop has all the rest, as it comes */
+  if (!mem_screen && len == 6 && !memcmp(k, "\033[1;7H", 6)) { gate_open(); return 0; }
+  if (cur_desk == DESK_GATE) { gate_key(k, len); return 0; }
+  if (cur_desk >= MAXDESKS) {
+    int slot = desk_fs[cur_desk];
+    if (slot < 0 || !win[slot].used || len >= (int)sizeof e.text) return 0;
+    memset(&e, 0, sizeof e);
+    e.kind = EV_KEY;
+    memcpy(e.text, k, len);
+    post(&win[slot], &e);
+    return 0;
+  }
   /* Ctrl-Alt-End (consoled's, a terminal's ESC [ 1 ; 7 F): the session
      ends, as the menu's last item (a screen without a mouse: a
      Raspberry Pi's, for now) */
@@ -4401,6 +4842,7 @@ static void set_focus(int slot)
   if (slot == focus) return;
   if (slot >= 0 && win[slot].drawn && !win[slot].shown) return;   /* (on another workspace) */
   if (slot >= 0 && win[slot].popup) return;   /* (the keys stay where they are) */
+  if (slot >= 0 && cur_desk >= MAXDESKS && win[slot].desk != cur_desk) return;   /* (another user's at the screen) */
   focus = slot;                        /* first: the old one is drawn without */
   if (old >= 0 && win[old].used) {
     post_kind(&win[old], EV_FOCUS, 0);
@@ -4446,9 +4888,16 @@ static void cycle_focus(int back)
    its window on the whole screen and its focus back. 0, or -1: no such */
 static int desk_switch(int n)
 {
+  if (n < 0 || n >= ndesks || cur_desk >= MAXDESKS) return -1;    /* (nor from a seat or the gate: no program's to leave) */
+  if (n != cur_desk) desk_show(n);
+  return 0;
+}
+
+static void desk_show(int n)
+{
   int i, f;
-  if (n < 0 || n >= ndesks) return -1;
-  if (n == cur_desk) return 0;
+  if (n == cur_desk) return;
+  if (cur_desk < MAXDESKS) home_desk = cur_desk;
   desk_fs[cur_desk] = fullscreen;
   desk_focus[cur_desk] = focus;
   cur_desk = n;
@@ -4473,7 +4922,7 @@ static int desk_switch(int n)
   if (f >= 0) set_focus(f);
   compose(0, 0, W, H);
   BAR_CHANGED();
-  return 0;
+  viewers_all();
 }
 
 /* a window to workspace n, the current one following it (as GNOME's
@@ -4526,7 +4975,7 @@ static int over = -1, held = -1, outside = -1;
 static void remove_window(int slot)
 {
   struct window * w = &win[slot];
-  int i, j;
+  int i, j, went = -1;
   if (!w->used) return;
   for (i = 0; i < nwin; i++) if (win[i].used && win[i].popup && win[i].parent == slot) remove_window(i);
   if (w->waiting >= 0) {
@@ -4549,8 +4998,8 @@ static void remove_window(int slot)
   for (i = j = 0; i < norder; i++) if (order[i] != slot) order[j++] = order[i];
   norder = j;
   while (nwin > 0 && !win[nwin - 1].used) nwin--;
-  for (i = 0; i < MAXDESKS; i++) {
-    if (desk_fs[i] == slot) desk_fs[i] = -1;
+  for (i = 0; i < ALLDESKS; i++) {
+    if (desk_fs[i] == slot) { desk_fs[i] = -1; if (i >= MAXDESKS) went = i - MAXDESKS; }
     if (desk_focus[i] == slot) desk_focus[i] = -1;
   }
   if (focus == slot) {
@@ -4570,6 +5019,7 @@ static void remove_window(int slot)
   }
   compose(w->x - 1, w->y - TT(w) - 1, w->x + SW(w) + 5, w->y + SH(w) + 5);
   BAR_CHANGED();
+  if (went >= 0) seat_gone(went);
 }
 
 /* the topmost window under a point: its slot, or -1 */
@@ -4611,7 +5061,8 @@ static int another_users(int caller)
   if (mynos_user(MYNOS_USER_OF, caller, &id) < 0) return 0;    /* (it has ended) */
   if (id.user == 0) return 0;
   if (whose < 0) whose = getuid() ? (int)getuid() : mynos_firstUser();
-  return whose < 0 || (unsigned int)whose != id.user;
+  if (whose >= 0 && (unsigned int)whose == id.user) return 0;
+  return !seat_comes(caller, (int)id.user);      /* (but for who has the screen by the gate) */
 }
 
 static void * keys_thread(void * arg);
@@ -4771,6 +5222,16 @@ static int screen_make(int w, int h)
       if (back && back != dback) free(back);
       back = dback; back_bus = dback_bus; back_dma_bytes = dback_bytes;
       W = w; H = h;
+    } else if (mem_screen) {
+      /* (the main displayd maps it, shown in a seat: pages of its own) */
+      static size_t mback;
+      if (!mback || mback != need) {
+        b = mmap(NULL, need, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (b == MAP_FAILED) return -1;
+        if (mback) munmap(back, mback); else free(back);
+        back = b; mback = need;
+      }
+      W = w; H = h;
     } else if (w != W || h != H || !back || back == dback) {
       b = realloc(back == dback ? NULL : back, need);
       if (!b) { if (radeon_native()) pifb_off(); return -1; }
@@ -4918,7 +5379,8 @@ static void end_session(void)
   for (i = 0; i < nwin; i++) if (win[i].used) remove_window(i);
   fullscreen = -1;
   cur_desk = 0; ndesks = 4;            /* (the next session's: gui sets Settings' number) */
-  for (i = 0; i < MAXDESKS; i++) desk_fs[i] = desk_focus[i] = -1;
+  for (i = 0; i < ALLDESKS; i++) desk_fs[i] = desk_focus[i] = -1;
+  home_desk = 0;
   if (screen_dark) set_dark(0);
   idle_answer(0);
   active = 0;
@@ -5191,6 +5653,11 @@ static void pointer_move(int x, int y, int buttons)
   if (y > H - 1) y = H - 1;
   px = x; py = y; pbuttons = buttons;
   if (!active) return;
+  if (cur_desk == DESK_GATE) {
+    if ((changed & 1) && (buttons & 1)) gate_click(x, y);
+    pointer_redraw();
+    return;
+  }
   mouse_outside(x, y, buttons, changed);
   if (fullscreen >= 0 && win[fullscreen].used) {   /* all to that window */
     struct event e;
@@ -5320,6 +5787,7 @@ static void pointer_move(int x, int y, int buttons)
       if (x >= MENU_X && x < MENU_X + MENU_W && y >= TOP + 4 && i >= 0 && i < NMENU &&
 	  menu[i].label) {
 	if (menu[i].program) spawn_program(menu[i].program, menu[i].arg);
+	else if (menu[i].label[0] == 'S') gate_open();
 	else end_session();
 	return;
       }
@@ -6137,6 +6605,9 @@ static const wire_request_doc requests[] = {
     "The user drags the window from where the pointer is (resize: its corner), as by its title or "
     "its grip: a press in a part of the window that the program draws as its title. Nothing if no "
     "button is held." },
+  { 0, "seat", "(port:I,width:I,height:I)", "U",
+    "A session in memory (displayd -m) shown by the displayd at that port, whose screen has that "
+    "size: as a window that has all of it. The main displayd's gate asks it." },
 };
 
 static void describe(int ch)
@@ -6182,7 +6653,11 @@ static struct window * new_window(int ch, int caller, int ww, int hh)
   w->w = ww; w->h = hh;
   w->waiting = -1;
   w->parent = -1;
-  w->desk = cur_desk; w->drawn = 0;
+  {
+    int k = seat_of(caller);
+    w->desk = k >= 0 ? MAXDESKS + k : cur_desk >= MAXDESKS ? home_desk : cur_desk;
+  }
+  w->drawn = 0;
   order[norder++] = i;
   return w;
 }
@@ -6207,7 +6682,23 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   }
 #define END() if (!wire_at_end(&r) || r.error) { reply_error(ch, "malformed request"); return; }
   kind = wire_get_int(&r);
+  /* (another user's desktop is a window here, and nothing else) */
+  /* (while another user, or the gate, has the screen, the first user's programs
+     neither end the session, which would leave who is there at that user's
+     text console, nor change the screen's size; the system's may: a power-off) */
+  if (cur_desk >= MAXDESKS && (kind == 9 || kind == 53) && seat_of(caller) < 0) {
+    struct mynos_identity id;
+    if (mynos_user(MYNOS_USER_OF, caller, &id) < 0 || id.user != 0) { reply_error(ch, "denied: another user is at the screen"); return; }
+  }
+  if (seat_of(caller) >= 0 && (kind < 0 || kind > 5)) { reply_error(ch, "denied: another user's desktop has its window only"); return; }
   switch (kind) {
+  case 63: {                                       /* seat */
+    int port = (int)wire_get_int(&r), sw = (int)wire_get_int(&r), sh = (int)wire_get_int(&r);
+    const char * why;
+    END();
+    if ((why = my_seat_begin(port, sw, sh))) reply_error(ch, why); else reply_unit(ch);
+    break;
+  }
   case 0: {                                        /* info */
     wire_writer o;
     END();
@@ -6227,7 +6718,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!active) {
       reply_error(ch, "no graphical session: start it with gui"); return;
     }
-    if (ww < 16 || hh < 16 || ww > WIN_MAX_W || hh > WIN_MAX_H) {
+    if (seat_of(caller) >= 0 ? ww != W || hh != H : ww < 16 || hh < 16 || ww > WIN_MAX_W || hh > WIN_MAX_H) {
       reply_error(ch, "bad size"); return;
     }
     if (!(w = new_window(ch, caller, ww, hh))) return;
@@ -6264,6 +6755,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->ps = w->w;
     take_copy(w);
     w->drawn = 1; w->shown = w->desk == cur_desk;
+    if (w->desk >= MAXDESKS) {           /* another user's desktop: the whole of its workspace */
+      reply_unit(ch);
+      w->x = w->y = 0;
+      desk_fs[w->desk] = w - win;
+      seat_ready(w->desk - MAXDESKS);
+      break;
+    }
     BAR_CHANGED();
     reply_unit(ch);
     /* a window on the whole screen keeps the keys: a new one, behind
@@ -6516,6 +7014,17 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if (!(v = viewer_owned(ch, vid, caller))) return;
     if (!active) { reply_error(ch, "no graphical session"); return; }
+    if (cur_desk >= MAXDESKS && x >= 0 && y >= 0 && fw > 0 && fh > 0 && x + fw <= W && y + fh <= H) {
+      /* (another user is at the screen, or a password is typed: black) */
+      unsigned int * none = calloc((size_t)fw * fh, 4);
+      if (!none) { reply_error(ch, "displayd: out of memory"); return; }
+      wire_writer_init(&o);
+      wire_reply_ok(&o);
+      wire_put_string(&o, none, (unsigned)fw * fh * 4);
+      free(none);
+      send_reply(ch, &o);
+      return;
+    }
     if (x < 0 || y < 0 || fw <= 0 || fh <= 0 || x + fw > W || y + fh > H) {
       reply_error(ch, "not within the screen"); return;
     }
@@ -6577,6 +7086,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!(v = viewer_owned(ch, vid, caller))) return;
     if (!v->input) { reply_error(ch, "denied: a viewer without input"); return; }
     if (!active) { reply_error(ch, "no graphical session"); return; }
+    if (cur_desk >= MAXDESKS) { reply_error(ch, "denied: another user is at the screen"); return; }
     reply_unit(ch);
     while (i < kn) {
       int len = key_length(k + i, kn - i);
@@ -6593,6 +7103,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!(v = viewer_owned(ch, vid, caller))) return;
     if (!v->input) { reply_error(ch, "denied: a viewer without input"); return; }
     if (!active) { reply_error(ch, "no graphical session"); return; }
+    if (cur_desk >= MAXDESKS) { reply_error(ch, "denied: another user is at the screen"); return; }
     reply_unit(ch);
     pointer_to(x, y, buttons & 7);
     if (wz) wheel(-wz);                    /* (wheel() takes the PS/2 mouse's sign) */
@@ -7655,6 +8166,33 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
    desktop, on no screen: composed here, seen and used through a vncd of its
    own, on PORT of this machine only (ssh -L). No hardware, no privilege: the
    user's own program, which has the name "display" in the user's namespace */
+static int mem_seat = -1;               /* -s: the main displayd's port */
+
+/* the desktop this user has already (gui, by ssh), to be shown by the main
+   displayd: 1 if there is one, told */
+static int one_already(void)
+{
+  static mynos_reg_entry_t names[256];
+  struct mynos_identity id;
+  int i, n = mynos_registryList(names, 256), told = 0;
+  for (i = 0; i < n && i < 256 && !told; i++) {
+    wire_writer w;
+    mynos_msg_t * m;
+    int ch;
+    if (strcmp(names[i].name, SERVICE) || names[i].owner == getpid() ||
+        mynos_user(MYNOS_USER_OF, names[i].owner, &id) < 0 || id.user != getuid()) continue;
+    if ((ch = mynos_connectToPort(names[i].port)) < 0) continue;
+    wire_writer_init(&w);
+    wire_put_cstring(&w, PROTOCOL);
+    wire_put_int(&w, 63);
+    wire_put_int(&w, mem_seat); wire_put_int(&w, W); wire_put_int(&w, H);
+    if (!w.error && mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, &m, 0, 10000) >= 0) { mynos_freeMsg(&m); told = 1; }
+    wire_writer_free(&w);
+    mynos_freeChannel(ch);
+  }
+  return told;
+}
+
 static int memory_session(int argc, char ** argv)
 {
   char port[16];
@@ -7664,10 +8202,12 @@ static int memory_session(int argc, char ** argv)
   for (i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "-m") && i + 1 < argc && sscanf(argv[i + 1], "%dx%d", &W, &H) == 2) { mem_screen = 1; i++; }
     else if (!strcmp(argv[i], "-p") && i + 1 < argc) mem_port = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "-s") && i + 1 < argc) mem_seat = atoi(argv[++i]);
     else { fprintf(stderr, "usage: displayd [-m WIDTHxHEIGHT -p PORT]\n"); return -1; }
   }
   if (!mem_screen) return 0;
   vram = 64UL << 20;
+  if (mem_seat > 0 && one_already()) exit(0);
   if (size_refused(W, H)) { fprintf(stderr, "displayd: %dx%d: %s\n", W, H, size_refused(W, H)); return -1; }
   if (mem_port > 0) {
     snprintf(port, sizeof port, "%d", mem_port);
@@ -7681,7 +8221,7 @@ int main(int argc, char ** argv)
 {
   unsigned long lfb;
   void * base;
-  int port, sem = -1, i, was_active = 0;
+  int port, sem = -1, i;
   pthread_t t;
 
   win = mmap(NULL, MAXWIN * sizeof *win, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -7788,6 +8328,14 @@ int main(int argc, char ** argv)
   if (port < 0) {
     mynos_log("displayd: cannot register (%d)\n", port);
     return 1;
+  }
+  the_port = port;
+  if (mem_screen && mem_seat > 0) {      /* started by the gate: shown there at once */
+    pthread_mutex_lock(&lock);
+    start_session(W, H);
+    was_active = active;
+    my_seat_begin(mem_seat, W, H);
+    pthread_mutex_unlock(&lock);
   }
   mynos_log("displayd: %dx%d (up to %lu MB of video memory), %s, %s%s%s\n",
             W, H, vram >> 20, mem_screen ? "in memory" : vgpu ? "virtio GPU" : pifb_fixed ? "the firmware's framebuffer" : pifb ? "a Pi's framebuffer" : "Bochs VGA",

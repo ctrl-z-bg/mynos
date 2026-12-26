@@ -5600,3 +5600,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-26** — (branch `users`) Step 3 done (mynos-t6ra.3): `gui` gives another
   user a desktop in memory (`displayd -m`), seen by VNC through ssh, while the
   first user's is on the screen. tests/users/desks.py (lane k).
+- **2026-12-26** — (branch `users`) The first user's name asked at a new disk's
+  first start; step 4 (mynos-t6ra.4): the gate (Ctrl-Alt-Home) and another user's
+  desktop at the same screen, by the system's displayd. tests/users/switch.py
+  (lane k). MyNOX's 37 checks pass with the users. To try it: tools/two-users.sh.
