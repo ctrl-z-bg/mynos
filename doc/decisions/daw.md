@@ -44,6 +44,16 @@ Named for the muse of music, as MyNOS's programs are for the myths
   split, move, trim change that list only, with unlimited undo.
   Normalize is a clip's gain, from a scan of its peaks. What must change
   the samples themselves writes a new source.
+- **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
+  clickless joins"): where clips overlap, an equal-power crossfade over
+  the overlap; where two are butted together (a split, a delete with
+  ripple), a crossfade of 10 ms centred on the joint, each read 5 ms
+  past its edge in its file (silence past the file's ends; a clip at its
+  file's very start: both fade, a dip of 3 ms); an edge with no fade of
+  its own and no neighbour fades over 3 ms; a split that left the file
+  continuous is left alone. In the mix, so a render is the same. Options
+  can turn it off. A clip's gain (before its track's effects and fader)
+  is a line in its body, dragged.
 - **Long recordings from the disk.** Two hours of stereo at 48 kHz are
   1.4 GB in 16 bits, 2.8 GB as floats: no source is held in memory. Each
   file is decoded once into a cache of samples on the disk (32-bit

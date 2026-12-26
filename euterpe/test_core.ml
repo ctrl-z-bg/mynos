@@ -4,6 +4,10 @@ let check name ok = if not ok then begin incr failures; Printf.printf "FAIL %s\n
 let near ?(eps = 1e-6) a b = Float.abs (a -. b) <= eps
 
 (* ---- Wav ---- *)
+(* (the mixing checks below count exact frames at clips' edges: the
+   short fades of clickless edges off, but where they are checked) *)
+let () = Mix.clickless := false
+
 let () =
   let a = [| 0.; 0.5; -0.5; 1.; -1.; 0.25 |] in
   List.iter (fun (depth, name, eps) ->
@@ -103,6 +107,31 @@ let () =
   check (Printf.sprintf "crossfade within: the outer back after (%.3f)" (level p2 2500)) (near (level p2 2500) 1.);
   check (Printf.sprintf "crossfade within: half way in (%.3f)" (level p2 740)) (Float.abs (level p2 740 -. sqrt 2.) < 0.02);
   check "crossfade: none without overlap" (Mix.crossfades 48000 [] = [])
+
+(* ---- clickless edges: joins crossfaded, free edges faded ---- *)
+let () =
+  let open Edit in
+  let sine _ start n = (Array.init (2 * n) (fun i -> sin (2. *. Float.pi *. 440. *. float (start + i / 2) /. 48000.)), 2) in
+  let block q a n = let o = Array.make (2 * n) 0. in Mix.render q sine a n o; Array.init n (fun f -> o.(2 * f)) in
+  let worst x = let w = ref 0. in for f = 1 to Array.length x - 1 do w := Float.max !w (Float.abs (x.(f) -. x.(f - 1))) done; !w in
+  let own = 2. *. Float.pi *. 440. /. 48000. in       (* (the sine's own largest step) *)
+  let p, t = add_track (empty 48000) in
+  let p, _ = add_clip p t ~source:1 ~src_start:0 ~len:2400 ~at:0 in
+  let joined, _ = add_clip p t ~source:1 ~src_start:1118 ~len:2400 ~at:2400 in   (* (a quarter cycle off: a jump of about 1) *)
+  Mix.clickless := false;
+  let hard = worst (block joined 2000 800) in
+  Mix.clickless := true;
+  let soft = worst (block joined 2000 800) in
+  Fun.protect ~finally:(fun () -> Mix.clickless := false) @@ fun () ->
+  check (Printf.sprintf "clickless: a join off phase jumps without (%.3f), not with (%.3f, the sine's own %.3f)" hard soft own)
+    (hard > 3. *. own && soft < 1.5 *. own);
+  let w, wt = add_track (empty 48000) in
+  let whole, _ = add_clip w wt ~source:1 ~src_start:0 ~len:4800 ~at:0 in
+  let cut = split whole wt 2400 in
+  check "clickless: a split that left the file continuous sounds the same" (block cut 2300 200 = block whole 2300 200);
+  let late, _ = add_clip w wt ~source:1 ~src_start:1000 ~len:4800 ~at:0 in
+  let b = block late 0 200 in
+  check (Printf.sprintf "clickless: a free start fades in (%.3f, then %.3f)" b.(0) (worst b)) (Float.abs b.(0) < 0.01 && worst b < 1.5 *. own)
 
 (* ---- plugins' states in projects (base64) ---- *)
 let () =

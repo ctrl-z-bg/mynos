@@ -20,7 +20,10 @@
    clicked chooses the clip (Shift or Ctrl: several; Ctrl and a drag over
    the lanes: those within): N normalizes them (-1 dBFS), . and , their
    gain, Left and Right nudge them 10 ms, Delete removes them; dragged, the
-   chosen move together. Snap (G): moves, trims, selections and the
+   chosen move together. A clip's volume line (yellow, in its body):
+   dragged up or down, +12 dB at the top, silence at the bottom. Clips
+   butted together crossfade over 10 ms, a bare edge fades over 3 ms
+   (Options: clickless edges). Snap (G): moves, trims, selections and the
    playhead snap to clips' edges, markers, regions and the playhead (Ctrl
    held while dragging: not). Ripple: cut, delete and paste move what
    follows (off: a gap, an overwrite); All tracks: on every track, with
@@ -64,6 +67,7 @@ let c_region = [| 0x5B8C5A; 0x8C6B5B; 0x5B6F8C; 0x8C5B85; 0x7F8C5B |]
 let c_mute = 0xC9A227
 let c_solo = 0x3FA34D
 let c_auto = 0xE0A030                  (* automation: its lanes' lines *)
+let c_gain_line = 0xF5E04A             (* a clip's volume line *)
 let c_meter_ok = 0x3FC14F
 let c_meter_hot = 0xE8C53A
 let c_meter_clip = 0xE5432F
@@ -94,6 +98,7 @@ type drag =
   | Move of int                      (* a clip, by its header: in time, and to another track *)
   | Trim_left of int | Trim_right of int     (* its edges *)
   | Fade_in of int | Fade_out of int         (* the handles at its header's ends *)
+  | Gain of int * int                        (* its volume line (the clip, its track's row) *)
   | Point of int * target * int * bool       (* an automation point: its track, lane, frame; new *)
 
 (* ---- the effect picker: what it lists, how it filters ---- *)
@@ -573,6 +578,15 @@ let slider (ui : Gui.ui) x y w ~lo ~hi ~centre v =
 
 let db_of g = if g <= 0. then neg_infinity else 20. *. log10 g
 let gain_of_db d = 10. ** (d /. 20.)
+
+(* a clip's volume line in its body (from [bt], [bh] high): +12 dB at the
+   top, 0 dB a fifth down, -48 dB near the bottom, silence at it *)
+let gain_line_y bt bh g =
+  let pos = if g <= 0. then 0. else Float.max 0. (Float.min 1. ((db_of g +. 48.) /. 60.)) in
+  bt + int_of_float (Float.round ((1. -. pos) *. float (bh - 1)))
+let gain_of_line_y bt bh y =
+  let pos = 1. -. float (y - bt) /. float (max 1 (bh - 1)) in
+  if pos <= 0.005 then 0. else gain_of_db (Float.round ((Float.min 1. pos *. 60. -. 48.) *. 10.) /. 10.)
 
 let frame_at st x = st.first + int_of_float (float (x - header_w) *. st.zoom)
 let x_of st f = header_w + int_of_float (float (f - st.first) /. st.zoom)
@@ -1806,6 +1820,7 @@ let drag_at st (ui : Gui.ui) p px py =
       end
       else if abs (px - x0) <= 5 then (st.sel_clips <- [ c.cid ]; Trim_left c.cid)
       else if abs (px - x1) <= 5 then (st.sel_clips <- [ c.cid ]; Trim_right c.cid)
+      else if abs (py - gain_line_y (top + 14) (!track_h_r - 7 - 14) c.gain) <= 3 then (st.sel_clips <- [ c.cid ]; Gain (c.cid, i))
       else Select
 
 (* the project as the drag going on would leave it *)
@@ -1839,6 +1854,9 @@ let dragged st (ui : Gui.ui) p =
         | None -> p)
     | Fade_in cid -> (match find_clip p cid with Some (_, c) -> set_fades p cid ~fade_in:(c.fade_in + df) ~fade_out:c.fade_out | None -> p)
     | Fade_out cid -> (match find_clip p cid with Some (_, c) -> set_fades p cid ~fade_in:c.fade_in ~fade_out:(c.fade_out - df) | None -> p)
+    | Gain (cid, i) ->
+      let bt = tracks_y () + i * !track_h_r + 3 + 14 and bh = !track_h_r - 7 - 14 in
+      set_gain p cid (gain_of_line_y bt bh (max bt (min (bt + bh - 1) ui.my)))
     | Point (tid, target, f0, fresh) ->
       (match List.find_index (fun t -> t.tid = tid) p.tracks with
        | Some i ->
@@ -1876,6 +1894,8 @@ let draw_tracks ui st =
          | Trim_left _ | Trim_right _ -> Printf.sprintf "Trimming %+.3f s" secs
          | Fade_in cid -> (match clip_of cid with Some c -> Printf.sprintf "Fade in %.2f s" (float c.fade_in /. float p.rate) | None -> "")
          | Fade_out cid -> (match clip_of cid with Some c -> Printf.sprintf "Fade out %.2f s" (float c.fade_out /. float p.rate) | None -> "")
+         | Gain (cid, _) -> (match clip_of cid with
+             | Some c -> if c.gain <= 0. then "Clip gain: silent" else Printf.sprintf "Clip gain %+.1f dB" (db_of c.gain) | None -> "")
          | Point (tid, target, f0, _) ->
            (match find_track vp tid with
             | Some tr ->
@@ -1948,6 +1968,13 @@ let draw_tracks ui st =
                   if fx1 - fx0 > 40 then begin
                     Gfx.fill g (fx0 + fi) (top + 2) 8 10 c_text;
                     Gfx.fill g (fx1 - fo - 8) (top + 2) 8 10 c_text
+                  end;
+                  (* its volume line, dragged up and down *)
+                  if h > 30 then begin
+                    let gy = gain_line_y (top + 14) (h - 14) c.gain in
+                    Gfx.fill g x0 gy (x1 - x0) 1 c_gain_line;
+                    let mx = (x0 + x1) / 2 in
+                    if x1 - x0 > 20 then Gfx.fill g (mx - 3) (gy - 3) 7 7 c_gain_line
                   end;
                   Gfx.rect g x0 top (x1 - x0) h c_line
                 end)
@@ -2837,7 +2864,8 @@ let save_options st =
         List.iter (fun (k, v) -> Printf.fprintf oc "%s %s\n" k (b v))
           [ ("snap", st.snap); ("snap-grid", st.snap_grid); ("snap-clips", st.snap_clips); ("snap-marks", st.snap_marks);
             ("snap-playhead", st.snap_playhead); ("grid", st.grid); ("ripple", st.ripple); ("ripple-all", st.ripple_all);
-            ("monitor", st.monitor); ("metronome", st.click); ("count-in", st.count_in); ("punch", st.punch) ])
+            ("monitor", st.monitor); ("metronome", st.click); ("count-in", st.count_in); ("punch", st.punch);
+            ("clickless", !Mix.clickless) ])
   with Sys_error _ | Unix.Unix_error _ -> ()
 let load_options st =
   match In_channel.with_open_bin options_path In_channel.input_all with
@@ -2850,7 +2878,7 @@ let load_options st =
            | "snap-marks" -> st.snap_marks <- v | "snap-playhead" -> st.snap_playhead <- v | "grid" -> st.grid <- v
            | "ripple" -> st.ripple <- v | "ripple-all" -> st.ripple_all <- v
            | "monitor" -> st.monitor <- v | "metronome" -> st.click <- v | "count-in" -> st.count_in <- v
-           | "punch" -> st.punch <- v | _ -> ())
+           | "punch" -> st.punch <- v | "clickless" -> Mix.clickless := v | _ -> ())
         | _ -> ()) (String.split_on_char '\n' text)
 
 let options_menu st =
@@ -2861,7 +2889,8 @@ let options_menu st =
     mark st.grid "Show the grid  Shift+G"; "     Tempo and meter..."; "-";
     mark st.ripple "Ripple"; mark (st.ripple && st.ripple_all) "Ripple on all tracks"; "-";
     mark st.monitor "Hear armed tracks while recording"; mark st.click "Metronome while recording";
-    mark st.count_in "Count in one bar"; mark st.punch "Punch in and out on the selection" ]
+    mark st.count_in "Count in one bar"; mark st.punch "Punch in and out on the selection"; "-";
+    mark !Mix.clickless "Clickless edges: joins crossfaded, free edges faded" ]
 
 let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions..."; "Quit"; "-";
                          "Render selection as MP3"; "Export regions as MP3..."; "-";
@@ -3156,6 +3185,7 @@ let () =
           | 14 -> st.click <- not st.click
           | 15 -> st.count_in <- not st.count_in
           | 16 -> st.punch <- not st.punch
+          | 18 -> Mix.clickless := not !Mix.clickless
           | _ -> ())
        | Some (_, _) | None -> ());
       (* the options kept when changed (the menu, the buttons, the keys) *)
