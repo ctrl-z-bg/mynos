@@ -230,6 +230,7 @@ type st = {
   mutable rta_at : float;                                  (* when it last looked *)
   mutable rta_map : (int * int * float * float) array;     (* a pixel: its bins (first, last), its tilt, where between *)
   gr : (int, float) Hashtbl.t;                             (* the effects' gain reduction shown (dB), falling back *)
+  gin : (int, float) Hashtbl.t;                            (* the dynamics' input levels shown (linear), falling back *)
   ex : export;
   mutable fx_plugins : string list;  (* (unused since the picker) *)
   mutable picker : picker option;    (* the effect picker, open: for a chain *)
@@ -1112,6 +1113,7 @@ let draw_ir_picker ui st =
         Gui.open_file_picker ~title:"An impulse response (WAV, FLAC)" ~dir:"/home/user" ~filter:is_ir_file 7
       | None -> ()
 
+let curve_side = 290                      (* a dynamics panel's curve and meter, at its right *)
 let draw_fx_panel ui st x0 x1 =
   (* the analyser listens to the EQ shown *)
   Atomic.set Mix.tap_eid (match st.sel_fx with
@@ -1385,10 +1387,11 @@ let draw_fx_panel ui st x0 x1 =
             (match e.kind with Fx.Plugin _ -> "This plugin is not found now, or has no settings: its sound passes as it is."
                              | _ -> "No settings")
         else begin
-          let cw = if n <= 8 then min 96 ((w - 20) / n) else 96 in
-          let cols = max 1 ((w - 20) / cw) in
-          let gr = e.kind = Fx.Compressor || e.kind = Fx.Limiter || e.kind = Fx.Gate in
-          let rows = if gr || n <= cols then 1 else 2 in
+          let curved = Fx.has_curve e.kind in
+          let room = if curved then w - 20 - curve_side else w - 20 in   (* (the curve and its meter at the right) *)
+          let cw = if n <= 8 then max 60 (min 96 (room / n)) else 96 in
+          let cols = max 1 (room / cw) in
+          let rows = if n <= cols then 1 else 2 in
           let per = cols * rows in
           let pages = (n + per - 1) / per in
           if st.fx_page >= pages then st.fx_page <- 0;
@@ -1412,6 +1415,8 @@ let draw_fx_panel ui st x0 x1 =
               let v' = if q.Fx.stepped then Float.round v' else v' in
               if v' <> v then set i v';
               let label = match e.kind with
+                | Fx.DeEsser when i = 4 -> if v >= 0.5 then "wide" else "split"
+                | Fx.DeEsser when i = 5 -> if v >= 0.5 then "the band" else "off"
                 | Fx.Convolution f when i = 0 ->
                   if f = "" then Conv.spaces.(max 0 (min (Array.length Conv.spaces - 1) (int_of_float (Float.round v)))) else "(the file)"
                 | _ -> if q.Fx.stepped then Printf.sprintf "%.0f" v else knob_text q v in
@@ -1419,17 +1424,50 @@ let draw_fx_panel ui st x0 x1 =
             end
           done
         end;
-        (* a compressor's, a limiter's, a gate's gain reduction: a meter, 0 to 24 dB *)
-        if e.kind = Fx.Compressor || e.kind = Fx.Limiter || e.kind = Fx.Gate then begin
+        (* the dynamics: their curve, input against output, the level now a
+           dot on it; their gain reduction a reverse meter, falling from 0 *)
+        if Fx.has_curve e.kind then begin
           let d = Option.value (Hashtbl.find_opt st.gr eid) ~default:0. in
-          let my = y + h - 30 and mx = x0 + 10 + 140 and mw = w - 20 - 140 - 110 in
-          text ~c:c_dim g (x0 + 10) (my - 3) "Gain reduction";
-          Gfx.fill g mx my mw 12 c_bg;
-          let bw = int_of_float (Float.min 1. (d /. 24.) *. float mw) in
-          Gfx.fill g (mx + mw - bw) my bw 12 c_auto;
-          List.iter (fun db -> let xx = mx + mw - int_of_float (db /. 24. *. float mw) in Gfx.fill g xx (my + 12) 1 4 c_dim) [ 3.; 6.; 12.; 18.; 24. ];
-          Gfx.rect g mx my mw 12 c_line;
-          text g (mx + mw + 10) (my - 3) (if d < 0.05 then "0.0 dB" else Printf.sprintf "-%.1f dB" d)
+          let lin = Option.value (Hashtbl.find_opt st.gin eid) ~default:0. in
+          let vals = Array.init (Array.length params) (fun i -> if i < Array.length e.values then e.values.(i) else params.(i).Fx.def) in
+          let bs = min 200 (h - 64) in
+          let bx = x1 - curve_side + 26 and by = y + 34 in
+          let lo = -60. in
+          let px db = bx + int_of_float (Float.round ((db -. lo) /. (0. -. lo) *. float (bs - 1))) in
+          let py db = by + bs - 1 - int_of_float (Float.round ((Float.max lo (Float.min 0. db) -. lo) /. (0. -. lo) *. float (bs - 1))) in
+          Gfx.fill g bx by bs bs c_bg;
+          List.iter (fun db ->
+              Gfx.fill g (px db) by 1 bs 0x2E353D; Gfx.fill g bx (py db) bs 1 0x2E353D;
+              text ~c:c_dim g (bx - 24) (py db - 7) (Printf.sprintf "%.0f" db)) [ -48.; -36.; -24.; -12. ];
+          text ~c:c_dim g (bx - 24) (by - 7) "0";
+          Gfx.line g bx (by + bs - 1) (bx + bs - 1) by 0x47505A;             (* (1:1) *)
+          let prev = ref None in
+          for i = 0 to bs - 1 do
+            let x = lo +. float i /. float (bs - 1) *. (0. -. lo) in
+            let o = Fx.curve e.kind vals x in
+            let yy = if o = neg_infinity then by + bs - 1 else py o in
+            (match !prev with Some (xp, yp) -> Gfx.line g xp yp (bx + i) yy c_play | None -> ());
+            prev := Some (bx + i, yy)
+          done;
+          if lin > 1e-5 then begin
+            let x = Fx.to_db lin in
+            if x >= lo then begin
+              let o = if e.kind = Fx.Gate && d > 40. then lo else x -. d +. (if e.kind = Fx.Compressor then vals.(5) else 0.) in
+              Gfx.fill g (px x - 3) (py o - 3) 7 7 c_text
+            end
+          end;
+          Gfx.rect g bx by bs bs c_line;
+          centred g (bx + bs / 2) (by + bs + 4) ~c:c_dim (if e.kind = Fx.DeEsser then "band in, dB (out up)" else "in, dB (out up)");
+          (* the reverse meter: 0 at the top, 24 dB down *)
+          let mx = bx + bs + 30 and mh = bs in
+          Gfx.fill g mx by 14 mh c_bg;
+          let bh = int_of_float (Float.min 1. (d /. 24.) *. float mh) in
+          Gfx.fill g mx by 14 bh c_auto;
+          List.iter (fun db -> let yy = by + int_of_float (db /. 24. *. float mh) in
+                      Gfx.fill g (mx + 14) yy 4 1 c_dim; text ~c:c_dim g (mx + 20) (yy - 7) (Printf.sprintf "%.0f" db))
+            [ 3.; 6.; 12.; 18.; 24. ];
+          Gfx.rect g mx by 14 mh c_line;
+          centred g (mx + 10) (by + mh + 4) (if d < 0.05 then "GR 0.0" else Printf.sprintf "GR -%.1f" d)
         end
       end
 
@@ -1447,6 +1485,9 @@ let draw_mixer ui st =
   Hashtbl.filter_map_inplace (fun _ d -> if d < 0.05 then None else Some (d *. 0.8)) st.gr;
   List.iter (fun (eid, d) -> Hashtbl.replace st.gr eid (Float.max d (Option.value (Hashtbl.find_opt st.gr eid) ~default:0.)))
     (Mix.take_reductions ());
+  Hashtbl.filter_map_inplace (fun _ v -> if v < 1e-5 then None else Some (v *. 0.85)) st.gin;
+  List.iter (fun (eid, v) -> Hashtbl.replace st.gin eid (Float.max v (Option.value (Hashtbl.find_opt st.gin eid) ~default:0.)))
+    (Mix.take_inputs ());
   let hist = ref st.hist in
   List.iteri (fun i tr ->
       let x = 6 + i * (strip_w + 4) in
@@ -2475,7 +2516,7 @@ let export_with st =
 
 (* ---- the effect picker ---- *)
 let builtin_cat = function
-  | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Limiter | Fx.Gate -> "Dynamics"
+  | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Limiter | Fx.Gate | Fx.DeEsser -> "Dynamics"
   | Fx.Reverb | Fx.Convolution _ -> "Reverb" | Fx.Delay -> "Delay"
   | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width -> "Utility" | Fx.Plugin _ -> "Other"
 
@@ -2924,7 +2965,7 @@ let () =
              autosaved = p; autosave_at = Unix.gettimeofday () +. 120.; reopening = []; reopen_left = 0;
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
-             rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8;
+             rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8;
              fx_plugins = []; picker = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;

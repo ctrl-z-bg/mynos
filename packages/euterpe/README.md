@@ -44,7 +44,10 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   changed, rendered the same: a six-band EQ (its graph: a dot a band,
   dragged for frequency and gain, the wheel for Q, an analyser behind
   it), compressor, look-ahead limiter, reverb, delay, chorus, flanger,
-  gate, stereo width; their gain reduction shown; dragged to reorder;
+  gate, de-esser (the sibilance above a frequency lowered alone, or the
+  whole; its band heard alone to find it), stereo width; the dynamics'
+  curves drawn (input against output, the level now a dot on it) and
+  their gain reduction on a reverse meter; dragged to reorder;
   ready-made chains (Mastering, Vocal, Live recording).
 - **A channel's effects:** a chain of inserts (any number; its page,
   the channel's name clicked, shows them as tabs) and an FX bank: Mix,

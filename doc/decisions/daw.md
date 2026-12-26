@@ -70,7 +70,11 @@ Named for the muse of music, as MyNOS's programs are for the myths
   changed for an application.
 - **Effects as it plays,** in native OCaml on 64-bit floats, a block of
   frames at a time: EQ (biquads), compressor, limiter (look-ahead, true
-  peak), reverb, delay, chorus, flanger, phaser, gate, stereo width; a
+  peak), reverb, delay, chorus, flanger, phaser, gate, de-esser (a high
+  shelf at its frequency, its gain the band's reduction: subtracting a
+  high-passed band barely lowered a tone near the corner, its phase
+  turned), stereo width; the dynamics' static curves drawn with the
+  detector's level a dot, their gain reduction a reverse meter; a
   track's gain, pan, mute, solo; sends, buses, the master's chain.
   Meters for mastering: peak and true peak, RMS, loudness (EBU R128:
   momentary, short-term, integrated LUFS).

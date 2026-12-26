@@ -127,6 +127,14 @@ let levels_lock = Mutex.create ()
 (* the effects' gain reductions (dB) since the window last took them, as played *)
 let reductions : (int, float) Hashtbl.t = Hashtbl.create 8
 
+(* the dynamics' input levels (linear: what their detectors hear), the most
+   since the window last took them *)
+let inputs : (int, float) Hashtbl.t = Hashtbl.create 8
+let take_inputs () =
+  Mutex.protect levels_lock (fun () ->
+      let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) inputs [] in
+      Hashtbl.reset inputs; l)
+
 let take_reductions () =
   Mutex.protect levels_lock (fun () ->
       let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) reductions [] in
@@ -203,7 +211,14 @@ let chain st (l : insert list) (a : float array) n =
         let s = fx_state st e in
         let tapped = st.live && e.eid = Atomic.get tap_eid in
         if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_pre !tap_w a n);
+        let curved = st.live && Fx.has_curve e.kind in
+        let pin = if curved then (let m = ref 0. in for i = 0 to 2 * n - 1 do m := Float.max !m (Float.abs a.(i)) done; !m) else 0. in
         Fx.process st.rate e.kind e.values s a n;
+        if curved then begin
+          let lv = match Fx.detector s with Some d -> d | None -> pin in
+          Mutex.protect levels_lock (fun () ->
+              Hashtbl.replace inputs e.eid (Float.max lv (Option.value (Hashtbl.find_opt inputs e.eid) ~default:0.)))
+        end;
         if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_post !tap_w a n; tap_w := !tap_w + n);
         if st.live then
           match Fx.reduction s with

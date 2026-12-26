@@ -16,15 +16,19 @@
    - delay: a stereo delay line, feedback through a low-pass, mix;
    - chorus, flanger: a delay modulated by an LFO;
    - gate: below a threshold, closed (attack, hold, release);
+   - de-esser: the highs above a frequency (a high-pass, its level against
+     a threshold, 4:1, at most its range) lowered alone (split: a high
+     shelf there, its gain the reduction) or the whole (wide); a
+     switch to hear the band alone, to find the sibilance;
    - width: mid and side, the side scaled. *)
 
 (* ---- settings ---- *)
 
-type kind = Eq | Compressor | Limiter | Reverb | Delay | Chorus | Flanger | Gate | Width
+type kind = Eq | Compressor | Limiter | Reverb | Delay | Chorus | Flanger | Gate | DeEsser | Width
           | Plugin of string                 (* a CLAP plugin: FILE#ID (Euterpe's Clap runs it) *)
           | Convolution of string            (* a reverb by convolution: its response's file, "" a space made *)
 
-let kinds = [ Eq; Compressor; Limiter; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; Width ]
+let kinds = [ Eq; Compressor; Limiter; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Width ]
 
 (* a parameter: its name, its range, its default, its unit; stepped:
    whole numbers only (a switch, a choice) *)
@@ -36,7 +40,7 @@ let plugins : (string, plugin_info) Hashtbl.t = Hashtbl.create 8
 
 let name = function
   | Eq -> "EQ" | Compressor -> "Compressor" | Limiter -> "Limiter" | Reverb -> "Reverb"
-  | Delay -> "Delay" | Chorus -> "Chorus" | Flanger -> "Flanger" | Gate -> "Gate" | Width -> "Width"
+  | Delay -> "Delay" | Chorus -> "Chorus" | Flanger -> "Flanger" | Gate -> "Gate" | DeEsser -> "De-esser" | Width -> "Width"
   | Convolution "" -> "Convolution"
   | Convolution f -> "Conv " ^ Filename.remove_extension (Filename.basename f)
   | Plugin k ->
@@ -76,6 +80,9 @@ let params = function
   | Flanger -> [ p ~log:true "rate" 0.05 5. 0.25 "Hz"; p "depth" 0. 5. 2. "ms"; p "feedback" (-0.95) 0.95 0.5 ""; p "mix" 0. 1. 0.5 "" ]
   | Gate -> [ p "threshold" (-90.) 0. (-50.) "dB"; p ~log:true "attack" 0.1 50. 1. "ms"; p ~log:true "hold" 1. 500. 50. "ms";
               p ~log:true "release" 5. 2000. 100. "ms" ]
+  | DeEsser -> [ p ~log:true "frequency" 2000. 16000. 6000. "Hz"; p "threshold" (-60.) 0. (-30.) "dB";
+                p "range" 0. 24. 10. "dB"; p ~log:true "release" 10. 500. 60. "ms";
+                { (p "mode" 0. 1. 0. "") with stepped = true }; { (p "listen" 0. 1. 0. "") with stepped = true } ]
   | Width -> [ p "width" 0. 2. 1. "" ]
   | Convolution _ ->
     [ { (p "space" 0. (float (Array.length Conv.spaces - 1)) 0. "") with stepped = true };
@@ -154,6 +161,8 @@ type state =
   | S_delay of { dl : line * line; mutable lp_l : float; mutable lp_r : float }
   | S_mod of { ml : line * line; mutable phase : float; mutable fb_l : float; mutable fb_r : float }
   | S_gate of { mutable genv : float; mutable g : float; mutable held : int }
+  | S_dess of { dl : bq; dr : bq; sl : bq; sr : bq; mutable dfreq : float; mutable denv : float; mutable dgr : float;
+                mutable sg : float }                (* the shelves' gain as designed (dB, below 0) *)
   | S_plugin of handle option            (* None: it could not be started (the sound passes) *)
   | S_conv of { mutable ckey : string * int * float * float;   (* the response it has: file, space, size, damping *)
                 mutable eng : Conv.t option;
@@ -204,6 +213,7 @@ let make ?(eid = -1) rate k =
   | Delay -> let n = int_of_float (2.1 *. r) in S_delay { dl = (line n, line n); lp_l = 0.; lp_r = 0. }
   | Chorus | Flanger -> let n = int_of_float (0.05 *. r) in S_mod { ml = (line n, line n); phase = 0.; fb_l = 0.; fb_r = 0. }
   | Gate -> S_gate { genv = 0.; g = 0.; held = 0 }
+  | DeEsser -> S_dess { dl = bq (); dr = bq (); sl = bq (); sr = bq (); dfreq = 0.; denv = 0.; dgr = 0.; sg = 1. }
   | Convolution _ -> S_conv { ckey = ("", -1, 0., 0.); eng = None; pbuf = Array.make (int_of_float (0.21 *. r) + 2) 0.; pw = 0;
                               xs = [||]; wl = [||]; wr = [||];
                               hp_l = 0.; hp_r = 0.; hx_l = 0.; hx_r = 0.; lp_l = 0.; lp_r = 0. }
@@ -345,6 +355,33 @@ let process rate k (v : float array) s (a : float array) n =
       gt.g <- k *. gt.g +. (1. -. k) *. target;
       a.(2 * f) <- l *. gt.g; a.(2 * f + 1) <- rr *. gt.g
     done
+  | DeEsser, S_dess d ->
+    if v.(0) <> d.dfreq then begin
+      d.dfreq <- v.(0); d.sg <- 1.; design d.dl r 4. v.(0) 0. 0.7071; design d.dr r 4. v.(0) 0. 0.7071
+    end;
+    let thr = v.(1) and range = v.(2) and wide = v.(4) >= 0.5 and listen = v.(5) >= 0.5 in
+    let att = coef rate 0.5 and rel = coef rate v.(3) in
+    for f = 0 to n - 1 do
+      let l = a.(2 * f) and rr = a.(2 * f + 1) in
+      let hl = run d.dl l and hr = run d.dr rr in
+      let x = Float.max (Float.abs hl) (Float.abs hr) in
+      d.denv <- (if x > d.denv then att else rel) *. d.denv +. (1. -. (if x > d.denv then att else rel)) *. x;
+      let target = Float.min range (Float.max 0. (0.75 *. (to_db d.denv -. thr))) in
+      let k = if target > d.dgr then att else rel in
+      d.dgr <- k *. d.dgr +. (1. -. k) *. target;
+      let g = db_to (-. d.dgr) in
+      if listen then (a.(2 * f) <- hl; a.(2 * f + 1) <- hr)
+      else if wide then (a.(2 * f) <- l *. g; a.(2 * f + 1) <- rr *. g)
+      else begin
+        (* (split: a high shelf at the frequency, its gain the reduction,
+           designed again every 16 frames when it moved) *)
+        if f land 15 = 0 && Float.abs (-. d.dgr -. d.sg) > 0.05 then begin
+          d.sg <- -. d.dgr; design d.sl r 3. d.dfreq d.sg 0.7071; design d.sr r 3. d.dfreq d.sg 0.7071
+        end;
+        a.(2 * f) <- (if d.sg > -0.05 then l else run d.sl l);
+        a.(2 * f + 1) <- (if d.sg > -0.05 then rr else run d.sr rr)
+      end
+    done
   | Convolution file, S_conv c ->
     (* its response: made again only when the space, its size or damping, or the file change *)
     let space = int_of_float (Float.round v.(0)) in
@@ -397,9 +434,33 @@ let process rate k (v : float array) s (a : float array) n =
   | Plugin _, S_plugin (Some h) -> h.run a n v
   | _ -> ()
 
+(* the dynamics' static curves, as their panels draw them: the output's
+   level (dB) for an input's [x] (dB), its settings [v]; neg_infinity:
+   closed (a gate) *)
+let has_curve = function Compressor | Limiter | Gate | DeEsser -> true | _ -> false
+let curve k (v : float array) x =
+  match k with
+  | Compressor ->
+    let thr = v.(0) and ratio = v.(1) and knee = v.(2) and makeup = v.(5) in
+    let over = x -. thr in
+    let red =
+      if 2. *. over < -. knee then 0.
+      else if knee > 0. && 2. *. Float.abs over <= knee then (1. /. ratio -. 1.) *. (over +. knee /. 2.) ** 2. /. (2. *. knee)
+      else (1. /. ratio -. 1.) *. over in
+    x +. red +. makeup
+  | Limiter -> Float.min (x +. v.(1)) v.(0)
+  | Gate -> if x >= v.(0) then x else neg_infinity
+  | DeEsser -> x -. Float.min v.(2) (Float.max 0. (0.75 *. (x -. v.(1))))
+  | _ -> x
+
+(* what its detector hears now, linear, when it is not the input's peak
+   (a de-esser's: the band) *)
+let detector = function S_dess d -> Some d.denv | _ -> None
+
 (* how much it takes away now, in dB (a compressor, a limiter, a gate) *)
 let reduction = function
   | S_comp c -> Some (Float.max 0. (-. c.gain_db))
   | S_lim lm -> Some (if lm.g >= 1. then 0. else -20. *. log10 (Float.max 1e-6 lm.g))
   | S_gate gt -> Some (Float.min 60. (if gt.g >= 1. then 0. else -20. *. log10 (Float.max 1e-6 gt.g)))
+  | S_dess d -> Some d.dgr
   | _ -> None
