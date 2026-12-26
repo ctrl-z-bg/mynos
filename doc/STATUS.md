@@ -5609,6 +5609,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   suite on pkgsrc's SQLite and Tcl (321,532 ok, 43 failed, wal5 ends it),
   `ports/posixtest` (1,002 of 1,609 pass), `ports/pjdfstest` (ext2: 3,557
   ok); the defects as beads mynos-7wqy.29-34.
+- **2026-12-26** — MyNOX in the texts (Cesare's word): a section of the
+  README, `doc/guides/mynox.md` (build, start, SSH, compile, git, X, off;
+  its steps tried on a copy of the disk; lane c runs most of them), a line
+  in the guides' index and in the manual's chapter 2.
 - **2026-12-26** — Euterpe 0.2 published (mynos-packages db76ec9, from next
   9946d5c5): recording (soundd's duplex stream, virtio and USB interfaces;
   metronome, count-in, punch, the latency measured by a loop cable),
