@@ -510,7 +510,7 @@ static int unknown_syscalls(void) {
 
 static int test(void) {
   unsigned int base, after;
-  int port, i, st, pid;
+  int port, i, same, st, pid;
   char ps[16];
 
   done_sem = mynos_initSem(0);
@@ -519,12 +519,20 @@ static int test(void) {
   check("allocPort", port >= 0);
   snprintf(ps, sizeof ps, "%d", port);
 
-  /* a first round of everything: the kernel heap and the free lists grow
-     to their working size */
-  ipc_rounds(port, NSIZES / BATCH);
-  timer_round(1);
-  pingpong(10);
+  /* first rounds of everything: the kernel heap and the free lists grow to
+     their working size. On a slow machine one is not enough (the clients of a
+     batch come one after the other, not together): until nothing grows for
+     three, 20 at most, so that what leaks at each still shows below */
   base = free_pages();
+  for (i = same = 0; i < 20 && same < 3; i++) {
+    unsigned int now;
+    ipc_rounds(port, NSIZES / BATCH);
+    timer_round(1);
+    pingpong(10);
+    now = free_pages();
+    same = now == base ? same + 1 : 0;
+    base = now;
+  }
 
   check("IPC: 120 clients, 1 B to 64 KB, 4 at a time",
         ipc_rounds(port, 30 * repeat) == 0);

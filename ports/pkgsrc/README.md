@@ -1,0 +1,29 @@
+# pkgsrc for MyNOS: the trial's files (mynos-7wqy.7)
+
+What MyNOS needs from pkgsrc 2026Q3 to cross-build its packages for MyNOX on
+x86-64, from Linux. The trial and its results: `doc/decisions/pkgsrc.md`.
+Only the files MyNOS adds; pkgsrc itself is fetched, never kept here. The
+trial ran in the mynos-dosbox container (musl-cross-make's gcc and g++),
+with `/t` the trial's folder and `/mynos` MyNOS's tree.
+
+| File | What it is |
+|---|---|
+| `mk/platform/MyNOS.mk` | pkgsrc's platform file for MyNOS: static programs only (`_OPSYS_SHLIB_TYPE=none`, as FreeMiNT), no rpath, the run-time tools the target has (`_OPSYS_CROSS_RUN_TOOLS`) |
+| `mk/tools/cross.MyNOS.mk` | the cross toolchain: `TOOLDIR/bin/x86_64-pc-linux-musl-*` |
+| `tooldir.sh` | makes `TOOLDIR` (the compilers with MyNOS's flags, from `ports/target.sh`) and the cross root |
+| `mk.conf.mynos` | appended to the bootstrap's `mk.conf`: the cross settings (pkgsrc sees MyNOS, configure sees `x86_64-pc-linux-musl`), and the settings of four packages |
+| `pkgsrc.patch` | the five changes to pkgsrc's own files (`patch -p1` in pkgsrc's tree) |
+| `full.sh` | the trial from scratch, timed: bootstrap, then zlib, Lua, less, git |
+| `trydisk.sh`, `tryboot.sh` | an ext2 MyNOX disk with the packages in `/usr/local`, and the checks typed at MyNOX's console (in the mynos-test container) |
+
+The steps:
+
+```sh
+curl -O https://cdn.netbsd.org/pub/pkgsrc/pkgsrc-2026Q3/pkgsrc.tar.xz
+tar -xJf pkgsrc.tar.xz            # (in /t)
+cp -r ports/pkgsrc/mk pkgsrc/     # MyNOS.mk, cross.MyNOS.mk
+cp ports/pkgsrc/*.sh ports/pkgsrc/mk.conf.mynos .
+(cd pkgsrc && patch -p1 < ports/pkgsrc/pkgsrc.patch)
+# then, in the mynos-dosbox container, /t and /mynos mounted:
+bash /t/full.sh
+```

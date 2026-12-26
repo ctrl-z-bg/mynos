@@ -8,6 +8,142 @@ let peak a from = let m = ref 0. in Array.iteri (fun i v -> if i >= 2 * from the
 let db = Fx.to_db
 let run k v a = let s = Fx.make rate k in Fx.process rate k v s a (Array.length a / 2); a
 
+(* the de-esser: a loud 12 kHz tone lowered by its range, a 500 Hz one of the
+   same level untouched (split), the band heard alone without the low one *)
+let () =
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.DeEsser)) in
+  let n = 24000 in
+  let hi = peak (run Fx.DeEsser v (sine ~amp:0.5 12000. n)) 12000 and lo = peak (run Fx.DeEsser v (sine ~amp:0.5 500. n)) 12000 in
+  check (Printf.sprintf "de-esser: 12 kHz at -6 dB lowered by its range (%.1f dB)" (db hi -. db 0.5)) (Float.abs (db hi -. db 0.5 +. v.(2)) < 1.5);
+  check (Printf.sprintf "de-esser: 500 Hz at -6 dB untouched (%.2f dB)" (db lo -. db 0.5)) (Float.abs (db lo -. db 0.5) < 0.2);
+  let quiet = peak (run Fx.DeEsser v (sine ~amp:0.005 7000. n)) 12000 in
+  check (Printf.sprintf "de-esser: a quiet 7 kHz untouched (%.2f dB)" (db quiet -. db 0.005)) (Float.abs (db quiet -. db 0.005) < 0.2);
+  let lv = Array.copy v in lv.(5) <- 1.;
+  let band = peak (run Fx.DeEsser lv (sine ~amp:0.5 500. n)) 12000 in
+  check (Printf.sprintf "de-esser: listening, the band alone (500 Hz at %.1f dB)" (db band -. db 0.5)) (db band -. db 0.5 < -20.)
+
+(* the multiband: at ratio 1 the bands add up flat (Linkwitz-Riley, the
+   all-pass on the low band); a loud mid tone lowered, a low one not *)
+let () =
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.Multiband)) in
+  List.iter (fun b -> v.(2 + 5 * b + 1) <- 1.) [ 0; 1; 2 ];
+  let n = 24000 in
+  let worst = ref 0. in
+  (* (RMS: a sample peak near Nyquist depends on where the samples fall, and the all-pass moves them) *)
+  let rms a from = let s = ref 0. and k = ref 0 in Array.iteri (fun i x -> if i >= 2 * from then (s := !s +. x *. x; incr k)) a; sqrt (!s /. float !k) in
+  List.iter (fun hz -> let o = rms (run Fx.Multiband v (sine ~amp:0.5 hz n)) 12000 in worst := Float.max !worst (Float.abs (db o -. db (0.5 /. sqrt 2.))))
+    [ 50.; 150.; 200.; 400.; 1000.; 3000.; 6000.; 15000. ];
+  check (Printf.sprintf "multiband: at ratio 1 the bands add up flat (within %.3f dB)" !worst) (!worst < 0.1);
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.Multiband)) in
+  v.(2 + 5 + 0) <- (-30.); v.(2 + 5 + 1) <- 4.;                 (* the mid band: -30 dB, 4:1 *)
+  let mid = peak (run Fx.Multiband v (sine ~amp:0.5 1000. n)) 12000 and low = peak (run Fx.Multiband v (sine ~amp:0.05 60. n)) 12000 in
+  check (Printf.sprintf "multiband: a loud mid tone lowered (%.1f dB)" (db mid -. db 0.5)) (db mid -. db 0.5 < -10.);
+  check (Printf.sprintf "multiband: a quiet low tone untouched (%.2f dB)" (db low -. db 0.05)) (Float.abs (db low -. db 0.05) < 0.2)
+
+(* the imager: at width 1 nothing changes (the bands add up flat); width 0
+   everywhere makes it mono (correlation +1); a side alone at width 0, silent *)
+let () =
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.Imager)) in
+  let n = 24000 in
+  let st = Array.init (2 * n) (fun i -> let t = float (i / 2) /. float rate in
+                        if i mod 2 = 0 then 0.4 *. sin (2. *. Float.pi *. 300. *. t) else 0.4 *. sin (2. *. Float.pi *. 2500. *. t)) in
+  let rms a from c = let s = ref 0. and k = ref 0 in Array.iteri (fun i x -> if i >= 2 * from && i mod 2 = c then (s := !s +. x *. x; incr k)) a; sqrt (!s /. float !k) in
+  let o = run Fx.Imager v (Array.copy st) in
+  check (Printf.sprintf "imager: at width 1 as it was (L %.3f, R %.3f dB)" (db (rms o 12000 0) -. db (rms st 12000 0)) (db (rms o 12000 1) -. db (rms st 12000 1)))
+    (Float.abs (db (rms o 12000 0) -. db (rms st 12000 0)) < 0.1 && Float.abs (db (rms o 12000 1) -. db (rms st 12000 1)) < 0.1);
+  let v0 = Array.copy v in v0.(2) <- 0.; v0.(3) <- 0.; v0.(4) <- 0.;
+  let s = Fx.make rate Fx.Imager in
+  let side = Array.init (2 * n) (fun i -> let x = 0.4 *. sin (2. *. Float.pi *. 1000. *. float (i / 2) /. float rate) in if i mod 2 = 0 then x else -. x) in
+  Fx.process rate Fx.Imager v0 s side n;
+  check (Printf.sprintf "imager: width 0, a side alone silent (%.1f dB)" (db (peak side 12000))) (db (peak side 12000) < -60.);
+  let s = Fx.make rate Fx.Imager in
+  let a = Array.copy st in Fx.process rate Fx.Imager v0 s a n;
+  (match Fx.extra s with
+   | Some (Fx.Now c) -> check (Printf.sprintf "imager: width 0, mono (correlation %.3f)" c.(3)) (c.(3) > 0.999)
+   | _ -> check "imager: its correlation" false)
+
+(* the exciter: a high tone gains harmonics (tube: the 2nd, tape: the 3rd
+   and not the 2nd); a low tone, below its frequency, none *)
+let () =
+  let at a hz from = (* (its amplitude at hz: Goertzel on the left channel) *)
+    let k = 2. *. cos (2. *. Float.pi *. hz /. float rate) and s1 = ref 0. and s2 = ref 0. and m = ref 0 in
+    Array.iteri (fun i x -> if i >= 2 * from && i mod 2 = 0 then (let s0 = x +. k *. !s1 -. !s2 in s2 := !s1; s1 := s0; incr m)) a;
+    let p = !s1 *. !s1 +. !s2 *. !s2 -. k *. !s1 *. !s2 in 2. *. sqrt (Float.max 0. p) /. float !m in
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.Exciter)) in
+  let n = 24000 in
+  let tube = run Fx.Exciter v (sine ~amp:0.5 4000. n) in
+  let h2 = db (at tube 8000. 12000) -. db (at tube 4000. 12000) in
+  check (Printf.sprintf "exciter: tube, a 4 kHz tone's 2nd harmonic at %.1f dB" h2) (h2 > -40. && h2 < -6.);
+  let vt = Array.copy v in vt.(2) <- 1.;
+  let tape = run Fx.Exciter vt (sine ~amp:0.5 4000. n) in
+  let t2 = db (at tape 8000. 12000) -. db (at tape 4000. 12000) and t3 = db (at tape 12000. 12000) -. db (at tape 4000. 12000) in
+  check (Printf.sprintf "exciter: tape, the 3rd at %.1f dB, the 2nd at %.1f" t3 t2) (t3 > -40. && t2 < -60.);
+  let low = run Fx.Exciter v (sine ~amp:0.5 200. n) in
+  let l2 = db (at low 400. 12000) -. db (at low 200. 12000) in
+  check (Printf.sprintf "exciter: a 200 Hz tone, its 2nd at %.1f dB (none)" l2) (l2 < -60.)
+
+(* a cabinet made: a speaker's fall above 5 kHz, its low cut *)
+let () =
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params (Fx.Cabinet ""))) in
+  let n = 24000 in
+  let lvl hz = let o = run (Fx.Cabinet "") v (sine ~amp:0.3 hz n) in let m = ref 0. in
+    Array.iteri (fun i x -> if i >= 2 * 12000 then m := Float.max !m (Float.abs x)) o; db !m in
+  let a2k = lvl 2000. and a9k = lvl 9000. and a40 = lvl 40. in
+  check (Printf.sprintf "cabinet: 9 kHz %.1f dB under 2 kHz" (a2k -. a9k)) (a2k -. a9k > 20.);
+  check (Printf.sprintf "cabinet: 40 Hz %.1f dB under 2 kHz" (a2k -. a40)) (a2k -. a40 > 10.)
+
+(* the maximizer: louder, its true peak (4 times over) under its ceiling;
+   without true peak, the samples under it but the peaks between them over *)
+let () =
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.Maximizer)) in
+  v.(0) <- (-12.);
+  let n = 24000 in
+  (* (a tone at a quarter of the rate, a quarter cycle on: its samples always 3 dB under its crests) *)
+  let x = Array.init (2 * n) (fun i -> 0.5 *. sin (2. *. Float.pi *. 12000. *. float (i / 2) /. float rate +. Float.pi /. 4.)) in
+  let true_peak a from =
+    let m = ref 0. in
+    for f = from + 12 to Array.length a / 2 - 1 do
+      for ph = 0 to 3 do
+        let c = Fx.tp_interp.(ph) and y = ref 0. in
+        for k = 0 to 11 do y := !y +. c.(k) *. a.(2 * (f - k)) done;
+        m := Float.max !m (Float.abs !y)
+      done
+    done; !m in
+  let o = run Fx.Maximizer v (Array.copy x) in
+  let rms a from = let s = ref 0. and k = ref 0 in Array.iteri (fun i y -> if i >= 2 * from then (s := !s +. y *. y; incr k)) a; sqrt (!s /. float !k) in
+  check (Printf.sprintf "maximizer: louder (%+.1f dB RMS)" (db (rms o 12000) -. db (rms x 12000))) (db (rms o 12000) -. db (rms x 12000) > 3.);
+  check (Printf.sprintf "maximizer: true peak %.2f dBTP under its ceiling -1" (db (true_peak o 12000))) (db (true_peak o 12000) < -0.8);
+  let v0 = Array.copy v in v0.(3) <- 0.;
+  let o0 = run Fx.Maximizer v0 (Array.copy x) in
+  check (Printf.sprintf "maximizer: true peak off, samples at %.2f dB, between them %.2f" (db (peak o0 12000)) (db (true_peak o0 12000)))
+    (db (peak o0 12000) < -0.95 && db (true_peak o0 12000) > db (true_peak o 12000) +. 0.3)
+
+(* the time stretch: a tone keeps its pitch and level, the length follows
+   the ratio; channels out of phase stay so *)
+let () =
+  let n = 48000 in
+  let x = Array.init (2 * n) (fun i -> let v = 0.5 *. sin (2. *. Float.pi *. 440. *. float (i / 2) /. float rate) in if i mod 2 = 0 then v else -. v) in
+  let read start k = Array.init (2 * k) (fun i -> let f = start + i / 2 in if f < 0 || f >= n then 0. else x.(2 * f + i mod 2)) in
+  List.iter (fun ratio ->
+      let out = Buffer.create 16 and got = ref [] in
+      ignore out;
+      let len = Stretch.run ~ch:2 ~frames:n ~ratio ~read ~write:(fun a _ -> got := a :: !got) () in
+      let y = Array.concat (List.rev !got) in
+      let frames = Array.length y / 2 in
+      let at hz = (* Goertzel, the left channel, the middle half *)
+        let k = 2. *. cos (2. *. Float.pi *. hz /. float rate) and s1 = ref 0. and s2 = ref 0. and m = ref 0 in
+        for f = frames / 4 to 3 * frames / 4 do let s0 = y.(2 * f) +. k *. !s1 -. !s2 in s2 := !s1; s1 := s0; incr m done;
+        2. *. sqrt (Float.max 0. (!s1 *. !s1 +. !s2 *. !s2 -. k *. !s1 *. !s2)) /. float !m in
+      let a440 = at 440. and off = Float.max (at (440. /. ratio)) (at 400.) in
+      let corr = let s = ref 0. and l2 = ref 0. and r2 = ref 0. in
+        for f = frames / 4 to 3 * frames / 4 do s := !s +. y.(2 * f) *. y.(2 * f + 1); l2 := !l2 +. y.(2 * f) ** 2.; r2 := !r2 +. y.(2 * f + 1) ** 2. done;
+        !s /. sqrt (!l2 *. !r2) in
+      check (Printf.sprintf "stretch x%.2f: %d frames for %d" ratio frames (int_of_float (float n *. ratio))) (len = frames && abs (frames - int_of_float (Float.round (float n *. ratio))) <= 1);
+      check (Printf.sprintf "stretch x%.2f: 440 Hz kept at %.1f dB, %.1f dB elsewhere" ratio (db a440 -. db 0.5) (db off -. db a440))
+        (Float.abs (db a440 -. db 0.5) < 1. && db off -. db a440 < -30.);
+      check (Printf.sprintf "stretch x%.2f: channels out of phase stay so (%.3f)" ratio corr) (corr < -0.99))
+    [ 1.5; 0.7 ]
+
 (* the convolution: against the sum itself, responses of several lengths
    (within the head, at its end, into each FFT level, past them) *)
 let () =

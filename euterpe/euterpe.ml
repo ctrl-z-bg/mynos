@@ -20,7 +20,10 @@
    clicked chooses the clip (Shift or Ctrl: several; Ctrl and a drag over
    the lanes: those within): N normalizes them (-1 dBFS), . and , their
    gain, Left and Right nudge them 10 ms, Delete removes them; dragged, the
-   chosen move together. Snap (G): moves, trims, selections and the
+   chosen move together. A clip's volume line (yellow, in its body):
+   dragged up or down, +12 dB at the top, silence at the bottom. Clips
+   butted together crossfade over 10 ms, a bare edge fades over 3 ms
+   (Options: clickless edges). Snap (G): moves, trims, selections and the
    playhead snap to clips' edges, markers, regions and the playhead (Ctrl
    held while dragging: not). Ripple: cut, delete and paste move what
    follows (off: a gap, an overwrite); All tracks: on every track, with
@@ -64,6 +67,7 @@ let c_region = [| 0x5B8C5A; 0x8C6B5B; 0x5B6F8C; 0x8C5B85; 0x7F8C5B |]
 let c_mute = 0xC9A227
 let c_solo = 0x3FA34D
 let c_auto = 0xE0A030                  (* automation: its lanes' lines *)
+let c_gain_line = 0xF5E04A             (* a clip's volume line *)
 let c_meter_ok = 0x3FC14F
 let c_meter_hot = 0xE8C53A
 let c_meter_clip = 0xE5432F
@@ -94,10 +98,18 @@ type drag =
   | Move of int                      (* a clip, by its header: in time, and to another track *)
   | Trim_left of int | Trim_right of int     (* its edges *)
   | Fade_in of int | Fade_out of int         (* the handles at its header's ends *)
+  | Stretch_right of int                     (* its right edge with Shift: stretched, not trimmed *)
+  | Gain of int * int                        (* its volume line (the clip, its track's row) *)
   | Point of int * target * int * bool       (* an automation point: its track, lane, frame; new *)
 
 (* ---- the effect picker: what it lists, how it filters ---- *)
 type pick_kind = P_builtin of Fx.kind | P_chain of int | P_plugin of string
+               | P_user of string               (* a chain of yours: its file *)
+
+(* a chain or a preset being saved: its name typed *)
+type save_job = { sj_where : int option;      (* the chain: a track's, or the master's *)
+                  sj_eid : int option;        (* a preset: this insert alone *)
+                  mutable sj_name : string }
 type pick = { pk : pick_kind; pname : string; pcat : string; pvendor : string; pformat : string; pch : string }
 type picker = {
   pwhere : int option;               (* the chain: a track's, or the master's (None) *)
@@ -225,9 +237,14 @@ type st = {
   mutable rta_at : float;                                  (* when it last looked *)
   mutable rta_map : (int * int * float * float) array;     (* a pixel: its bins (first, last), its tilt, where between *)
   gr : (int, float) Hashtbl.t;                             (* the effects' gain reduction shown (dB), falling back *)
+  gin : (int, float) Hashtbl.t;                            (* the dynamics' input levels shown (linear), falling back *)
+  gx : (int, float array) Hashtbl.t;                       (* more they show (a multiband's band reductions), falling back *)
   ex : export;
   mutable fx_plugins : string list;  (* (unused since the picker) *)
   mutable picker : picker option;    (* the effect picker, open: for a chain *)
+  mutable saving : save_job option;  (* a chain or preset being named *)
+  mutable stretching : (int list * string * string) option;   (* clips being stretched: their length %, semitones typed *)
+  mutable preset_menu : (int * string list) option;   (* an insert's presets menu: its insert, the files *)
   mutable fx_page : int;             (* an effect's knobs: the page shown *)
   mutable ir_for : int option;       (* the convolution a response file is being chosen for *)
   mutable ir_pick : ir_picker option; (* the responses' picker, open: for a convolution *)
@@ -573,6 +590,15 @@ let slider (ui : Gui.ui) x y w ~lo ~hi ~centre v =
 
 let db_of g = if g <= 0. then neg_infinity else 20. *. log10 g
 let gain_of_db d = 10. ** (d /. 20.)
+
+(* a clip's volume line in its body (from [bt], [bh] high): +12 dB at the
+   top, 0 dB a fifth down, -48 dB near the bottom, silence at it *)
+let gain_line_y bt bh g =
+  let pos = if g <= 0. then 0. else Float.max 0. (Float.min 1. ((db_of g +. 48.) /. 60.)) in
+  bt + int_of_float (Float.round ((1. -. pos) *. float (bh - 1)))
+let gain_of_line_y bt bh y =
+  let pos = 1. -. float (y - bt) /. float (max 1 (bh - 1)) in
+  if pos <= 0.005 then 0. else gain_of_db (Float.round ((Float.min 1. pos *. 60. -. 48.) *. 10.) /. 10.)
 
 let frame_at st x = st.first + int_of_float (float (x - header_w) *. st.zoom)
 let x_of st f = header_w + int_of_float (float (f - st.first) /. st.zoom)
@@ -991,9 +1017,12 @@ let ir_length path =
 
 let is_ir_file f = let l = String.lowercase_ascii f in Filename.check_suffix l ".wav" || Filename.check_suffix l ".flac"
 
-let ir_library () =
-  let made = Array.to_list (Array.mapi (fun i n ->
+let ir_library ?(cab = false) () =
+  let made = if cab then Array.to_list (Array.mapi (fun i n ->
+      { ipath = ""; imade = i; iname = n; ikind = "Made"; isource = "Euterpe (made from a speaker's curve)"; ilen = 0. }) Fx.cabinets)
+    else Array.to_list (Array.mapi (fun i n ->
       { ipath = ""; imade = i; iname = n; ikind = "Made"; isource = "Euterpe (made, any size)"; ilen = 0. }) Conv.spaces) in
+  let ir_bundled_dirs = if cab then [] else ir_bundled_dirs in
   let bundled = List.concat_map (fun d ->
       let credits = try In_channel.with_open_text (Filename.concat d "CREDITS.txt") In_channel.input_all
                         |> String.split_on_char '\n'
@@ -1014,8 +1043,9 @@ let ir_library () =
     with Sys_error _ -> [] in
   made @ bundled @ yours
 
+let is_cabinet st eid = match find_effect (project st) eid with Some (_, { kind = Fx.Cabinet _; _ }) -> true | _ -> false
 let open_ir_picker (ui : Gui.ui) st eid =
-  st.ir_pick <- Some { ieid = eid; iq = ""; isel = 0; itop = 0; ilist = ir_library () };
+  st.ir_pick <- Some { ieid = eid; iq = ""; isel = 0; itop = 0; ilist = ir_library ~cab:(is_cabinet st eid) () };
   ui.field <- 81;
   ui.clicked <- false
 
@@ -1024,7 +1054,9 @@ let ir_now st eid =
   match find_effect (project st) eid with
   | Some (_, { kind = Fx.Convolution ""; values; _ }) ->
     Conv.spaces.(max 0 (min (Array.length Conv.spaces - 1) (int_of_float (Float.round values.(0))))) ^ " (made)"
-  | Some (_, { kind = Fx.Convolution f; _ }) ->
+  | Some (_, { kind = Fx.Cabinet ""; values; _ }) ->
+    Fx.cabinets.(max 0 (min (Array.length Fx.cabinets - 1) (int_of_float (Float.round values.(0))))) ^ " (made)"
+  | Some (_, { kind = (Fx.Convolution f | Fx.Cabinet f); _ }) ->
     (match List.find_opt (fun e -> e.ipath = f) (ir_library ()) with
      | Some e -> e.iname | None -> Filename.remove_extension (Filename.basename f))
   | _ -> ""
@@ -1039,7 +1071,8 @@ let draw_ir_picker ui st =
     Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
     Gfx.fill g x y bw bh c_panel_hi;
     Gfx.rect g x y bw bh c_text;
-    text ~bold:true g (x + 14) (y + 10) "A space for the convolution reverb";
+    let cab = is_cabinet st pk.ieid in
+    text ~bold:true g (x + 14) (y + 10) (if cab then "A cabinet (its impulse response)" else "A space for the convolution reverb");
     ui.field <- 81;
     text ~c:c_dim g (x + 14) (y + 39) "Search";
     let q = Gui.text_field ui 81 (x + 100) (y + 36) (bw - 114) pk.iq in
@@ -1089,15 +1122,107 @@ let draw_ir_picker ui st =
         let e = shown.(i) in
         st.ir_pick <- None; ui.field <- 0;
         edit st (fun p ->
-            if e.ipath = "" then set_param (set_kind p pk.ieid (Fx.Convolution "")) pk.ieid 0 (float e.imade)
-            else set_kind p pk.ieid (Fx.Convolution e.ipath));
-        st.status <- "The reverb's space: " ^ e.iname
+            let k f = if cab then Fx.Cabinet f else Fx.Convolution f in
+            if e.ipath = "" then set_param (set_kind p pk.ieid (k "")) pk.ieid 0 (float e.imade)
+            else set_kind p pk.ieid (k e.ipath));
+        st.status <- (if cab then "The cabinet: " else "The reverb's space: ") ^ e.iname
       | Some _ ->
         st.ir_pick <- None; ui.field <- 0;
         st.ir_for <- Some pk.ieid;
         Gui.open_file_picker ~title:"An impulse response (WAV, FLAC)" ~dir:"/home/user" ~filter:is_ir_file 7
       | None -> ()
 
+let curve_side = 326                      (* a dynamics panel's curve and meter, at its left *)
+let dyn_w = 660                           (* its width *)
+(* ---- chains and presets of yours: files of Project.chain_to_string ---- *)
+let chains_dir = "/home/user/.euterpe/chains"
+let presets_dir = "/home/user/.euterpe/presets"
+let file_name s = String.map (fun c -> if c = '/' || c = '\\' || Char.code c < 32 then '-' else c) (String.trim s)
+let preset_dir k = Filename.concat presets_dir (file_name (Fx.key k))
+let mkdirs d = List.iter (fun d -> try Unix.mkdir d 0o755 with Unix.Unix_error _ -> ())
+    [ "/home/user/.euterpe"; Filename.dirname d; d ]
+let files_in d = try Array.to_list (Sys.readdir d) |> List.filter (fun f -> Filename.check_suffix f ".chain") |> List.sort compare
+                     |> List.map (fun f -> (Filename.chop_suffix f ".chain", Filename.concat d f)) with Sys_error _ -> []
+let read_chain path = match In_channel.with_open_bin path In_channel.input_all with
+  | text -> (try Some (Project.chain_of_string text) with _ -> None)
+  | exception Sys_error _ -> None
+let saved_of_insert (e : insert) =
+  { Project.skind = e.kind; svalues = Array.copy e.values; sbypass = e.bypass;
+    sstate = (match e.kind with Fx.Plugin _ -> Clap.current_state e.eid | _ -> None) }
+let write_chain path l =
+  try Out_channel.with_open_bin path (fun oc -> output_string oc (Project.chain_to_string l)); true with Sys_error _ -> false
+
+(* a dynamics knob's colour, as the part of the curve it moves *)
+let pc_thr = 0xF5D04A and pc_ratio = 0x4FC3F7 and pc_knee = 0xBA8CF0 and pc_gain = 0x6CD48A and pc_range = 0xF07878
+let pc_flat = 0xB8C0C8
+let band_colour = [| 0xF07878; 0x6CD48A; 0x4FC3F7 |]   (* a multiband's low, mid, high *)
+let param_colour k i = match k, i with
+  | (Fx.Compressor | Fx.Gate | Fx.Limiter), 0 | Fx.DeEsser, 1 -> Some pc_thr
+  | Fx.Compressor, 1 -> Some pc_ratio
+  | Fx.Compressor, 2 -> Some pc_knee
+  | Fx.Compressor, 5 | Fx.Limiter, 1 | Fx.Maximizer, 0 -> Some pc_gain
+  | Fx.Maximizer, 1 -> Some pc_thr
+  | Fx.DeEsser, 2 -> Some pc_range
+  | Fx.Multiband, i when i >= 2 && i <= 16 -> Some band_colour.((i - 2) / 5)
+  | Fx.Imager, i when i >= 2 && i <= 4 -> Some band_colour.(i - 2)
+  | _ -> None
+let curve_drag : int option ref = ref None
+(* a multiband's band shown (its knobs), by its insert *)
+let mb_band : (int, int) Hashtbl.t = Hashtbl.create 4
+(* a frequency strip of three bands (20 Hz to 20 kHz): their regions in
+   their colours, [draw] the rest of each; the crossovers dragged
+   ([set_f] 0 or 1), a band pressed ([press_band]) or dragged up and down
+   ([drag_band]) *)
+let band_strip (ui : Gui.ui) ~bx ~by ~bw ~bh ~f1 ~f2 ~set_f ~draw ~press_band ~drag_band ~hint =
+  let g = ui.Gui.g in
+  let lf = log 20. and hf = log 20000. in
+  let fx f = bx + int_of_float (Float.round ((log f -. lf) /. (hf -. lf) *. float (bw - 1))) in
+  let ffx x = exp (lf +. float (x - bx) /. float (bw - 1) *. (hf -. lf)) in
+  let xs = [| bx; fx f1; fx f2; bx + bw |] in
+  Gfx.fill g bx by bw bh c_bg;
+  for b = 0 to 2 do
+    let a = xs.(b) and z = xs.(b + 1) in
+    if z > a then begin
+      let c = band_colour.(b) in
+      let dim = ((c lsr 16) land 255 / 5) lsl 16 lor (((c lsr 8) land 255 / 5) lsl 8) lor (c land 255 / 5) in
+      Gfx.fill g a by (z - a) bh dim;
+      draw b a z by
+    end
+  done;
+  List.iter (fun f -> let x = fx f in Gfx.fill g x (by + bh) 1 4 c_dim;
+              centred g x (by + bh + 4) ~c:c_dim (if f >= 1000. then Printf.sprintf "%.0fk" (f /. 1000.) else Printf.sprintf "%.0f" f))
+    [ 100.; 1000.; 10000. ];
+  Gfx.fill g (xs.(1) - 1) by 3 bh c_text; Gfx.fill g (xs.(2) - 1) by 3 bh c_text;
+  Gfx.rect g bx by bw bh c_line;
+  centred g (bx + bw / 2) (by + bh + 20) ~c:c_dim hint;
+  let (qx, qy) = ui.press in
+  let inside x yy = x >= bx && x < bx + bw && yy >= by && yy < by + bh in
+  if ui.buttons land 1 <> 0 && inside qx qy then begin
+    let band_of x = if x < xs.(1) then 0 else if x < xs.(2) then 1 else 2 in
+    let mode = match !curve_drag with
+      | Some m -> m
+      | None ->
+        let m = if abs (qx - xs.(1)) <= 5 then 10 else if abs (qx - xs.(2)) <= 5 then 11
+          else (press_band (band_of qx); 12 + band_of qx) in
+        curve_drag := Some m; m in
+    let f = ffx (max bx (min (bx + bw - 1) ui.mx)) in
+    let f = if f >= 1000. then Float.round (f /. 50.) *. 50. else Float.round (f /. 5.) *. 5. in
+    (match mode, drag_band with
+     | 10, _ -> set_f 0 f
+     | 11, _ -> set_f 1 f
+     | m, Some d when m >= 12 -> d (m - 12) ui.my
+     | _ -> ())
+  end
+  else if ui.buttons land 1 = 0 then curve_drag := None
+
+(* the params a panel shows: a multiband's chosen band's, its solo and crossovers *)
+let shown_params eid k n =
+  match k with
+  | Fx.Multiband ->
+    let b = Option.value (Hashtbl.find_opt mb_band eid) ~default:1 in
+    Array.of_list (List.init 5 (fun j -> 2 + 5 * b + j) @ [ 17; 0; 1 ])
+  | Fx.Imager -> [| 2; 3; 4; 0; 1 |]
+  | _ -> Array.init n Fun.id   (* what a drag on a curve moves: 0 the threshold, 1 the ratio, 2 the ceiling *)
 let draw_fx_panel ui st x0 x1 =
   (* the analyser listens to the EQ shown *)
   Atomic.set Mix.tap_eid (match st.sel_fx with
@@ -1111,6 +1236,14 @@ let draw_fx_panel ui st x0 x1 =
     | Some (where, e) ->
       let g = ui.Gui.g and y = mixer_y ui + 6 and h = mixer_h - 12 in
       let x0 = if x1 - x0 < 520 then max 6 (x1 - 620) else x0 in
+      (* (the dynamics: as wide as their curve, meter and knobs) *)
+      (* (built-in effects but the EQ: as wide as their knobs, or their
+         curve, meter and knobs; the header's buttons at least) *)
+      let x1 = match e.kind with
+        | Fx.Eq | Fx.Plugin _ -> x1
+        | k when Fx.has_curve k || k = Fx.Multiband || k = Fx.Imager -> min x1 (x0 + dyn_w)
+        | (Fx.Convolution _ | Fx.Cabinet _) as k -> min x1 (x0 + max 860 (20 + 96 * List.length (Fx.params k)))   (* (its file's button) *)
+        | k -> min x1 (x0 + max dyn_w (20 + 96 * List.length (Fx.params k))) in
       let w = x1 - x0 in
       Gfx.fill g x0 y w h c_panel_hi;
       Gfx.rect g x0 y w h c_line;
@@ -1118,8 +1251,9 @@ let draw_fx_panel ui st x0 x1 =
       (* (the chain's room: up to this page's buttons on the right) *)
       let right = match e.kind with
         | Fx.Eq -> 304
-        | Fx.Convolution "" -> 424
-        | Fx.Convolution _ -> 566
+        | Fx.Convolution "" | Fx.Cabinet "" -> 424
+        | Fx.Convolution _ | Fx.Cabinet _ -> 566
+        | Fx.Multiband | Fx.Imager -> 240    (* (a band's knobs: no pages) *)
         | Fx.Plugin _ -> if List.length (Fx.params e.kind) > 8 then 470 else 330
         | _ -> if List.length (Fx.params e.kind) > 8 then 384 else 240 in
       draw_chain_bar ~right ui st x0 x1 y where (Some eid);
@@ -1362,6 +1496,9 @@ let draw_fx_panel ui st x0 x1 =
            ignore f;
            if button ui (x1 - 420) (y + 4) 150 20 "Space..." then open_ir_picker ui st eid;
            text ~c:c_auto g (x0 + 10) (y + h - 26) ("Space: " ^ ir_now st eid)
+         | Fx.Cabinet _ ->
+           if button ui (x1 - 420) (y + 4) 150 20 "Cabinet..." then open_ir_picker ui st eid;
+           text ~c:c_auto g (x0 + 10) (y + h - 26) ("Cabinet: " ^ ir_now st eid)
          | _ -> ());
         (* a knob a setting: its name over it, its value under it; in a row,
            or for a plugin with many, rows and pages *)
@@ -1371,10 +1508,14 @@ let draw_fx_panel ui st x0 x1 =
             (match e.kind with Fx.Plugin _ -> "This plugin is not found now, or has no settings: its sound passes as it is."
                              | _ -> "No settings")
         else begin
-          let cw = if n <= 8 then min 96 ((w - 20) / n) else 96 in
-          let cols = max 1 ((w - 20) / cw) in
-          let gr = e.kind = Fx.Compressor || e.kind = Fx.Limiter || e.kind = Fx.Gate in
-          let rows = if gr || n <= cols then 1 else 2 in
+          let shown = shown_params eid e.kind n in
+          let n = Array.length shown in
+          let curved = Fx.has_curve e.kind || e.kind = Fx.Multiband || e.kind = Fx.Imager in
+          let room = if curved then w - 10 - curve_side else w - 20 in   (* (the curve and its meter at the left) *)
+          let kx = if curved then x0 + curve_side else x0 + 10 in
+          let cw = if curved then max 60 (room / 4) else if n <= 8 then min 96 (room / n) else 96 in
+          let cols = max 1 (room / cw) in
+          let rows = if n <= cols then 1 else 2 in
           let per = cols * rows in
           let pages = (n + per - 1) / per in
           if st.fx_page >= pages then st.fx_page <- 0;
@@ -1386,18 +1527,29 @@ let draw_fx_panel ui st x0 x1 =
           for k = 0 to per - 1 do
             let i = st.fx_page * per + k in
             if i < n then begin
+              let i = shown.(i) in
               let q = params.(i) in
               let col = k mod cols and row = k / cols in
-              let cx = x0 + 10 + col * cw + cw / 2 and top = y + 34 + row * 122 in
+              let cx = kx + col * cw + cw / 2 and top = y + 34 + row * 122 in
               let name = q.Fx.pname in
+              let name = if e.kind = Fx.Multiband && i >= 2 && i <= 16 then
+                  (match String.index_opt name ' ' with Some j -> String.sub name (j + 1) (String.length name - j - 1) | None -> name)
+                else name in
               let name = if Gfx.label_width name > cw - 4 then String.sub name 0 (max 1 ((cw - 4) / Gfx.char_w)) else name in
               centred g cx top ~c:c_dim name;
               let v = if i < Array.length e.values then e.values.(i) else q.Fx.def in
               let ky = top + 50 in
-              let v' = knob ui cx ky 24 q v in
+              let v' = knob ui cx ky 24 ?colour:(param_colour e.kind i) q v in
               let v' = if q.Fx.stepped then Float.round v' else v' in
               if v' <> v then set i v';
               let label = match e.kind with
+                | Fx.Multiband when i = 17 -> [| "off"; "low"; "mid"; "high" |].(max 0 (min 3 (int_of_float (Float.round v))))
+                | Fx.Exciter when i = 2 -> if v >= 0.5 then "tape" else "tube"
+                | Fx.Maximizer when i = 3 -> if v >= 0.5 then "on" else "off"
+                | Fx.Cabinet f when i = 0 ->
+                  if f = "" then Fx.cabinets.(max 0 (min (Array.length Fx.cabinets - 1) (int_of_float (Float.round v)))) else "(the file)"
+                | Fx.DeEsser when i = 4 -> if v >= 0.5 then "wide" else "split"
+                | Fx.DeEsser when i = 5 -> if v >= 0.5 then "the band" else "off"
                 | Fx.Convolution f when i = 0 ->
                   if f = "" then Conv.spaces.(max 0 (min (Array.length Conv.spaces - 1) (int_of_float (Float.round v)))) else "(the file)"
                 | _ -> if q.Fx.stepped then Printf.sprintf "%.0f" v else knob_text q v in
@@ -1405,19 +1557,215 @@ let draw_fx_panel ui st x0 x1 =
             end
           done
         end;
-        (* a compressor's, a limiter's, a gate's gain reduction: a meter, 0 to 24 dB *)
-        if e.kind = Fx.Compressor || e.kind = Fx.Limiter || e.kind = Fx.Gate then begin
-          let d = Option.value (Hashtbl.find_opt st.gr eid) ~default:0. in
-          let my = y + h - 30 and mx = x0 + 10 + 140 and mw = w - 20 - 140 - 110 in
-          text ~c:c_dim g (x0 + 10) (my - 3) "Gain reduction";
+        (* its presets: saved and loaded *)
+        (match e.kind with
+         | Fx.Plugin _ when Array.length params = 0 -> ()
+         | _ ->
+           if button ui (x1 - 100) (y + h - 30) 90 22 "Presets" then begin
+             let files = files_in (preset_dir e.kind) in
+             st.preset_menu <- Some (eid, List.map snd files);
+             Gui.open_menu ui 9 ("Save preset..." :: "-" :: (if files = [] then [ "(none saved yet)" ] else List.map fst files));
+             ui.clicked <- false
+           end);
+        (* a multiband: its bands on a frequency axis, the crossovers dragged,
+           a band clicked for its knobs, each band's reduction falling from
+           the top of its region *)
+        if e.kind = Fx.Multiband then begin
+          let vals = Array.init (Array.length params) (fun i -> if i < Array.length e.values then e.values.(i) else params.(i).Fx.def) in
+          let red = match Hashtbl.find_opt st.gx eid with Some a when Array.length a >= 3 -> a | _ -> [| 0.; 0.; 0. |] in
+          let chosen = Option.value (Hashtbl.find_opt mb_band eid) ~default:1 in
+          let bh = min 200 (h - 64) in
+          band_strip ui ~bx:(x0 + 20) ~by:(y + 34) ~bw:(curve_side - 40) ~bh ~f1:vals.(0) ~f2:vals.(1)
+            ~set_f:(fun i f -> let clampp v = Float.max params.(i).Fx.lo (Float.min params.(i).Fx.hi v) in
+                     let v = clampp (if i = 0 then Float.min f (vals.(1) /. 1.5) else Float.max f (vals.(0) *. 1.5)) in
+                     if v <> vals.(i) then set i v)
+            ~draw:(fun b a z by ->
+                let c = band_colour.(b) in
+                let d = red.(b) in
+                let gh = int_of_float (Float.min 1. (d /. 24.) *. float bh) in
+                Gfx.fill g (a + 4) by (max 0 (z - a - 8)) gh c;
+                if b = chosen then (Gfx.rect g a by (z - a) bh c; Gfx.rect g (a + 1) (by + 1) (z - a - 2) (bh - 2) c);
+                centred g ((a + z) / 2) (by + bh - 18) ~c:c (if d < 0.05 then "0.0" else Printf.sprintf "-%.1f" d))
+            ~press_band:(fun b -> Hashtbl.replace mb_band eid b) ~drag_band:None
+            ~hint:"drag a crossover; click a band"
+        end;
+        (* an imager: each band's spread a bar as wide, dragged up and down;
+           the correlation of each band and of the whole *)
+        if e.kind = Fx.Imager then begin
+          let vals = Array.init (Array.length params) (fun i -> if i < Array.length e.values then e.values.(i) else params.(i).Fx.def) in
+          let corr = match Hashtbl.find_opt st.gx eid with Some a when Array.length a >= 4 -> a | _ -> [| 1.; 1.; 1.; 1. |] in
+          let bh = min 200 (h - 64) in
+          let by = y + 34 in
+          band_strip ui ~bx:(x0 + 20) ~by ~bw:(curve_side - 40) ~bh ~f1:vals.(0) ~f2:vals.(1)
+            ~set_f:(fun i f -> let clampp v = Float.max params.(i).Fx.lo (Float.min params.(i).Fx.hi v) in
+                     let v = clampp (if i = 0 then Float.min f (vals.(1) /. 1.5) else Float.max f (vals.(0) *. 1.5)) in
+                     if v <> vals.(i) then set i v)
+            ~draw:(fun b a z by ->
+                let c = band_colour.(b) in
+                let wd = vals.(2 + b) in
+                let yy = by + bh - 1 - int_of_float (wd /. 2. *. float (bh - 1)) in
+                let half = int_of_float (wd /. 2. *. float (z - a - 8) /. 2.) in
+                let mid = (a + z) / 2 in
+                Gfx.fill g (mid - max 1 half) (yy - 3) (2 * max 1 half) 7 c;
+                centred g mid (by + 6) ~c (Printf.sprintf "%.0f%%" (wd *. 100.));
+                centred g mid (by + bh - 18) ~c:c_dim (Printf.sprintf "%+.2f" corr.(b)))
+            ~press_band:(fun _ -> ())
+            ~drag_band:(Some (fun b my ->
+                let v = Float.max 0. (Float.min 2. (float (by + bh - 1 - my) /. float (bh - 1) *. 2.)) in
+                let v = Float.round (v *. 20.) /. 20. in
+                if v <> vals.(2 + b) then set (2 + b) v))
+            ~hint:"drag a crossover; a band up or down";
+          (* the correlation: -1 (out of phase) to +1 (mono), the whole's *)
+          (* (beside the last knob, in the second row) *)
+          let cw = max 60 ((w - 10 - curve_side) / 4) in
+          let mx = x0 + curve_side + cw + 16 and my = y + 34 + 122 + 46 and mw = 3 * cw - 30 in
+          text ~c:c_dim g mx (my - 18) "Correlation";
           Gfx.fill g mx my mw 12 c_bg;
-          let bw = int_of_float (Float.min 1. (d /. 24.) *. float mw) in
-          Gfx.fill g (mx + mw - bw) my bw 12 c_auto;
-          List.iter (fun db -> let xx = mx + mw - int_of_float (db /. 24. *. float mw) in Gfx.fill g xx (my + 12) 1 4 c_dim) [ 3.; 6.; 12.; 18.; 24. ];
+          let at v = mx + int_of_float ((Float.max (-1.) (Float.min 1. v) +. 1.) /. 2. *. float (mw - 1)) in
+          let cm = mx + mw / 2 in
+          let c = if corr.(3) < 0. then pc_range else if corr.(3) < 0.3 then pc_thr else pc_gain in
+          let x = at corr.(3) in
+          Gfx.fill g (min cm x) my (abs (x - cm) + 1) 12 c;
+          Gfx.fill g cm (my - 2) 1 16 c_dim;
           Gfx.rect g mx my mw 12 c_line;
-          text g (mx + mw + 10) (my - 3) (if d < 0.05 then "0.0 dB" else Printf.sprintf "-%.1f dB" d)
+          text ~c:c_dim g mx (my + 14) "-1"; text ~c:c_dim g (mx + mw - 16) (my + 14) "+1";
+          centred g cm (my + 14) (Printf.sprintf "%+.2f" corr.(3))
+        end;
+        (* the dynamics: their curve, input against output, the level now a
+           dot on it; their gain reduction a reverse meter, falling from 0 *)
+        if Fx.has_curve e.kind then begin
+          let d = Option.value (Hashtbl.find_opt st.gr eid) ~default:0. in
+          let lin = Option.value (Hashtbl.find_opt st.gin eid) ~default:0. in
+          let vals = Array.init (Array.length params) (fun i -> if i < Array.length e.values then e.values.(i) else params.(i).Fx.def) in
+          let bs = min 200 (h - 64) in
+          let bx = x0 + 40 and by = y + 34 in
+          let lo = -60. in
+          let px db = bx + int_of_float (Float.round ((db -. lo) /. (0. -. lo) *. float (bs - 1))) in
+          let py db = by + bs - 1 - int_of_float (Float.round ((Float.max lo (Float.min 0. db) -. lo) /. (0. -. lo) *. float (bs - 1))) in
+          Gfx.fill g bx by bs bs c_bg;
+          List.iter (fun db ->
+              Gfx.fill g (px db) by 1 bs 0x2E353D; Gfx.fill g bx (py db) bs 1 0x2E353D;
+              text ~c:c_dim g (bx - 24) (py db - 7) (Printf.sprintf "%.0f" db)) [ -48.; -36.; -24.; -12. ];
+          text ~c:c_dim g (bx - 24) (by - 7) "0";
+          Gfx.line g bx (by + bs - 1) (bx + bs - 1) by 0x47505A;             (* (1:1) *)
+          (* each part in the colour of the knob that moves it *)
+          let part x o = match e.kind with
+            | Fx.Compressor ->
+              let t = vals.(0) and k = vals.(2) in
+              if 2. *. (x -. t) < -. k then pc_flat else if k > 0. && 2. *. Float.abs (x -. t) <= k then pc_knee else pc_ratio
+            | Fx.Limiter -> if x +. vals.(1) < vals.(0) then pc_gain else pc_thr
+            | Fx.Maximizer -> if x -. vals.(0) < vals.(1) then pc_gain else pc_thr
+            | Fx.Gate -> if o = neg_infinity then pc_thr else pc_flat
+            | Fx.DeEsser -> if x -. o >= vals.(2) -. 0.01 && vals.(2) > 0. then pc_range else pc_flat
+            | _ -> pc_flat in
+          let prev = ref None in
+          for i = 0 to bs - 1 do
+            let x = lo +. float i /. float (bs - 1) *. (0. -. lo) in
+            let o = Fx.curve e.kind vals x in
+            let yy = if o = neg_infinity then by + bs - 1 else py o in
+            let c = part x o in
+            (match !prev with Some (xp, yp) -> Gfx.line g xp yp (bx + i) yy c; Gfx.line g xp (yp + 1) (bx + i) (yy + 1) c | None -> ());
+            prev := Some (bx + i, yy)
+          done;
+          (* the makeup (the limiter's gain): an arrow lifting the curve, near its right *)
+          let lift = match e.kind with Fx.Compressor -> vals.(5) | Fx.Limiter -> vals.(1) | Fx.Maximizer -> -. vals.(0) | _ -> 0. in
+          if lift > 0.05 then begin
+            let ax = bx + bs - 14 in
+            let xa = lo +. float (ax - bx) /. float (bs - 1) *. (0. -. lo) in
+            let o = Fx.curve e.kind vals xa in
+            let y1 = py o and y0 = py (o -. lift) in
+            Gfx.fill g ax y1 2 (max 1 (y0 - y1)) pc_gain;
+            Gfx.line g (ax - 3) (y1 + 3) ax y1 pc_gain; Gfx.line g (ax + 4) (y1 + 3) (ax + 1) y1 pc_gain
+          end;
+          if lin > 1e-5 then begin
+            let x = Fx.to_db lin in
+            if x >= lo then begin
+              let gain = match e.kind with Fx.Compressor -> vals.(5) | Fx.Limiter -> vals.(1) | Fx.Maximizer -> -. vals.(0) | _ -> 0. in
+              let o = if e.kind = Fx.Gate && d > 40. then lo else x -. d +. gain in
+              Gfx.fill g (px x - 3) (py o - 3) 7 7 c_text
+            end
+          end;
+          (* its handles: the threshold's point, the limiter's ceiling *)
+          let thr_i = match e.kind with Fx.Compressor | Fx.Gate -> Some 0 | Fx.DeEsser -> Some 1 | _ -> None in
+          (match thr_i with
+           | Some i ->
+             let t = vals.(i) in
+             let o = Fx.curve e.kind vals t in
+             Gfx.fill g (px t - 4) ((if o = neg_infinity then py t else py o) - 4) 9 9 pc_thr
+           | None when e.kind = Fx.Maximizer ->
+             Gfx.fill g bx (py vals.(1) - 1) bs 2 pc_thr;
+             let kx = vals.(0) +. vals.(1) in                   (* (where it starts to limit) *)
+             Gfx.fill g (px kx - 4) (py vals.(1) - 4) 9 9 pc_gain
+           | None -> Gfx.fill g bx (py vals.(0) - 1) bs 2 pc_thr);
+          Gfx.rect g bx by bs bs c_line;
+          centred g (bx + bs / 2) (by + bs + 4) ~c:c_dim
+            (match e.kind with
+             | Fx.Compressor -> "drag: threshold, ratio; wheel: knee"
+             | Fx.Limiter -> "drag: the ceiling"
+             | Fx.Maximizer -> "drag: threshold (the point), ceiling"
+             | _ -> "drag: the threshold");
+          (* dragged: what it began on moves with the pointer *)
+          let x_db mx = Float.max lo (Float.min 0. (lo +. float (mx - bx) /. float (bs - 1) *. (0. -. lo))) in
+          let y_db my = lo +. float (by + bs - 1 - my) /. float (bs - 1) *. (0. -. lo) in
+          let clampp i v = Float.max params.(i).Fx.lo (Float.min params.(i).Fx.hi v) in
+          let (qx, qy) = ui.press in
+          let inside x yy = x >= bx && x < bx + bs && yy >= by && yy < by + bs in
+          if ui.buttons land 1 <> 0 && inside qx qy then begin
+            let mode = match !curve_drag with
+              | Some m -> m
+              | None ->
+                let m = match e.kind with
+                  | Fx.Limiter -> 2
+                  | Fx.Maximizer -> if abs (qx - px (vals.(0) +. vals.(1))) <= 8 then 3 else 4
+                  | Fx.Compressor when abs (qx - px vals.(0)) > 8 && x_db qx > vals.(0) -> 1
+                  | _ -> 0 in
+                curve_drag := Some m; m in
+            let mx = ui.mx and my = ui.my in
+            (match mode, thr_i with
+             | 0, Some i -> let v = clampp i (Float.round (x_db mx *. 2.) /. 2.) in if v <> vals.(i) then set i v
+             | 1, _ ->
+               let xin = x_db mx and yout = y_db my -. vals.(5) and t = vals.(0) in
+               if xin -. t > 1. then begin
+                 let ratio = if yout -. t <= 0.05 then 20. else (xin -. t) /. (yout -. t) in
+                 let v = clampp 1 (Float.round (ratio *. 10.) /. 10.) in
+                 if v <> vals.(1) then set 1 v
+               end
+             | 2, _ -> let v = clampp 0 (Float.round (y_db my *. 2.) /. 2.) in if v <> vals.(0) then set 0 v
+             | 3, _ -> let v = clampp 0 (Float.round ((x_db mx -. vals.(1)) *. 2.) /. 2.) in if v <> vals.(0) then set 0 v
+             | 4, _ -> let v = clampp 1 (Float.round (y_db my *. 10.) /. 10.) in if v <> vals.(1) then set 1 v
+             | _ -> ())
+          end
+          else if ui.buttons land 1 = 0 then curve_drag := None;
+          if e.kind = Fx.Compressor && ui.wheel <> 0 && Gui.hovered ui bx by bs bs then begin
+            set 2 (clampp 2 (vals.(2) -. float ui.wheel)); ui.wheel <- 0
+          end;
+          (* the reverse meter: 0 at the top, 24 dB down *)
+          let mx = bx + bs + 30 and mh = bs in
+          Gfx.fill g mx by 14 mh c_bg;
+          let bh = int_of_float (Float.min 1. (d /. 24.) *. float mh) in
+          Gfx.fill g mx by 14 bh c_auto;
+          List.iter (fun db -> let yy = by + int_of_float (db /. 24. *. float mh) in
+                      Gfx.fill g (mx + 14) yy 4 1 c_dim; text ~c:c_dim g (mx + 20) (yy - 7) (Printf.sprintf "%.0f" db))
+            [ 3.; 6.; 12.; 18.; 24. ];
+          Gfx.rect g mx by 14 mh c_line;
+          centred g (mx + 10) (by + mh + 4) (if d < 0.05 then "GR 0.0" else Printf.sprintf "GR -%.1f" d);
+          (* a maximizer: its threshold moved by what the master's integrated
+             loudness lacks of its target (pressed again, closer) *)
+          if e.kind = Fx.Maximizer then begin
+            let now = Meter.integrated st.meter in
+            let label = if now = neg_infinity then Printf.sprintf "Match %.1f LUFS (play first)" vals.(4)
+              else Printf.sprintf "Match %.1f LUFS (now %.1f)" vals.(4) now in
+            if button ui (x0 + curve_side) (y + h - 34) (w - curve_side - 124) 24 label && now <> neg_infinity then begin
+              let v = Float.max params.(0).Fx.lo (Float.min params.(0).Fx.hi (vals.(0) -. (vals.(4) -. now))) in
+              set 0 (Float.round (v *. 10.) /. 10.);
+              st.status <- Printf.sprintf "The maximizer's threshold %.1f dB: %+.1f dB for %.1f LUFS (play again to check)" v (vals.(4) -. now) vals.(4)
+            end
+          end
         end
       end
+
+(* the effects whose readings are as they are now (no falling back) *)
+let gx_now : (int, unit) Hashtbl.t = Hashtbl.create 4
 
 (* ---- the mixer: a strip a track, the master's at the right ---- *)
 let draw_mixer ui st =
@@ -1433,6 +1781,18 @@ let draw_mixer ui st =
   Hashtbl.filter_map_inplace (fun _ d -> if d < 0.05 then None else Some (d *. 0.8)) st.gr;
   List.iter (fun (eid, d) -> Hashtbl.replace st.gr eid (Float.max d (Option.value (Hashtbl.find_opt st.gr eid) ~default:0.)))
     (Mix.take_reductions ());
+  Hashtbl.filter_map_inplace (fun _ v -> if v < 1e-5 then None else Some (v *. 0.85)) st.gin;
+  List.iter (fun (eid, v) -> Hashtbl.replace st.gin eid (Float.max v (Option.value (Hashtbl.find_opt st.gin eid) ~default:0.)))
+    (Mix.take_inputs ());
+  Hashtbl.filter_map_inplace (fun eid a ->
+      if Hashtbl.mem gx_now eid then Some a
+      else if Array.for_all (fun v -> v < 0.05) a then None else Some (Array.map (fun v -> v *. 0.8) a)) st.gx;
+  List.iter (function
+      | (eid, Fx.Now a) -> Hashtbl.replace gx_now eid (); Hashtbl.replace st.gx eid a
+      | (eid, Fx.Held a) ->
+        let prev = Option.value (Hashtbl.find_opt st.gx eid) ~default:a in
+        Hashtbl.replace st.gx eid (Array.mapi (fun i v -> Float.max v (if i < Array.length prev then prev.(i) else 0.)) a))
+    (Mix.take_extras ());
   let hist = ref st.hist in
   List.iteri (fun i tr ->
       let x = 6 + i * (strip_w + 4) in
@@ -1805,7 +2165,9 @@ let drag_at st (ui : Gui.ui) p px py =
         end
       end
       else if abs (px - x0) <= 5 then (st.sel_clips <- [ c.cid ]; Trim_left c.cid)
-      else if abs (px - x1) <= 5 then (st.sel_clips <- [ c.cid ]; Trim_right c.cid)
+      else if abs (px - x1) <= 5 then (st.sel_clips <- [ c.cid ];
+                                         if fst (Gui.modifiers ui) then Stretch_right c.cid else Trim_right c.cid)
+      else if abs (py - gain_line_y (top + 14) (!track_h_r - 7 - 14) c.gain) <= 3 then (st.sel_clips <- [ c.cid ]; Gain (c.cid, i))
       else Select
 
 (* the project as the drag going on would leave it *)
@@ -1839,6 +2201,15 @@ let dragged st (ui : Gui.ui) p =
         | None -> p)
     | Fade_in cid -> (match find_clip p cid with Some (_, c) -> set_fades p cid ~fade_in:(c.fade_in + df) ~fade_out:c.fade_out | None -> p)
     | Fade_out cid -> (match find_clip p cid with Some (_, c) -> set_fades p cid ~fade_in:c.fade_in ~fade_out:(c.fade_out - df) | None -> p)
+    | Stretch_right cid -> (match find_clip p cid with
+        | Some (_, c) ->
+          let df = snapped [ cid ] [ clip_end c ] df in
+          let len = max 64 (c.len + df) in
+          set_stretch p cid ~stretch:(c.stretch *. float len /. float c.len) ~pitch:c.pitch
+        | None -> p)
+    | Gain (cid, i) ->
+      let bt = tracks_y () + i * !track_h_r + 3 + 14 and bh = !track_h_r - 7 - 14 in
+      set_gain p cid (gain_of_line_y bt bh (max bt (min (bt + bh - 1) ui.my)))
     | Point (tid, target, f0, fresh) ->
       (match List.find_index (fun t -> t.tid = tid) p.tracks with
        | Some i ->
@@ -1874,8 +2245,11 @@ let draw_tracks ui st =
      st.status <- (match d with
          | Move _ -> Printf.sprintf "Moving %+.3f s%s" secs (if List.length st.sel_clips > 1 then Printf.sprintf " (%d clips)" (List.length st.sel_clips) else "")
          | Trim_left _ | Trim_right _ -> Printf.sprintf "Trimming %+.3f s" secs
+         | Stretch_right cid -> (match clip_of cid with Some c -> Printf.sprintf "Stretched to %.1f%% of its length (Shift held)" (100. *. c.stretch) | None -> "")
          | Fade_in cid -> (match clip_of cid with Some c -> Printf.sprintf "Fade in %.2f s" (float c.fade_in /. float p.rate) | None -> "")
          | Fade_out cid -> (match clip_of cid with Some c -> Printf.sprintf "Fade out %.2f s" (float c.fade_out /. float p.rate) | None -> "")
+         | Gain (cid, _) -> (match clip_of cid with
+             | Some c -> if c.gain <= 0. then "Clip gain: silent" else Printf.sprintf "Clip gain %+.1f dB" (db_of c.gain) | None -> "")
          | Point (tid, target, f0, _) ->
            (match find_track vp tid with
             | Some tr ->
@@ -1931,9 +2305,13 @@ let draw_tracks ui st =
                   let chosen = List.mem c.cid st.sel_clips in
                   Gfx.fill g x0 top (x1 - x0) h c_clip;
                   Gfx.fill g x0 top (x1 - x0) 14 (if chosen then c_play else c_clip_head);
-                  (match Hashtbl.find_opt st.sources c.source with
+                  let shown_src = let id = !Mix.clip_source c in if id = -1 then c.source else id in
+                  (match Hashtbl.find_opt st.sources shown_src with
                    | Some src ->
-                     let label = if Float.abs (c.gain -. 1.) > 0.001 then Printf.sprintf "%s  %+.1f dB" src.sname (db_of c.gain) else src.sname in
+                     let name = match Hashtbl.find_opt st.sources c.source with Some o -> o.sname | None -> src.sname in
+                     let label = if Float.abs (c.gain -. 1.) > 0.001 then Printf.sprintf "%s  %+.1f dB" name (db_of c.gain) else name in
+                     let label = label ^ (if c.stretch <> 1. then Printf.sprintf "  %.1f%%" (100. *. c.stretch) else "")
+                                 ^ (if c.pitch <> 0. then Printf.sprintf "  %+.2f st" c.pitch else "") in
                      Gfx.with_clip x0 top (max 0 (x1 - x0 - 10)) 14 (fun () -> text g (x0 + 12) (top - 1) label);
                      let selected x = match st.sel with
                        | Some (a, b) -> List.mem tr.tid st.sel_tracks && frame_at st x >= a && frame_at st x < b
@@ -1948,6 +2326,13 @@ let draw_tracks ui st =
                   if fx1 - fx0 > 40 then begin
                     Gfx.fill g (fx0 + fi) (top + 2) 8 10 c_text;
                     Gfx.fill g (fx1 - fo - 8) (top + 2) 8 10 c_text
+                  end;
+                  (* its volume line, dragged up and down *)
+                  if h > 30 then begin
+                    let gy = gain_line_y (top + 14) (h - 14) c.gain in
+                    Gfx.fill g x0 gy (x1 - x0) 1 c_gain_line;
+                    let mx = (x0 + x1) / 2 in
+                    if x1 - x0 > 20 then Gfx.fill g (mx - 3) (gy - 3) 7 7 c_gain_line
                   end;
                   Gfx.rect g x0 top (x1 - x0) h c_line
                 end)
@@ -2140,6 +2525,68 @@ let demo () =
 let of_source (s : Source.t) =
   { sname = s.Source.name; schannels = s.Source.info.Wav.channels; srate = s.Source.info.Wav.rate;
     sframes = s.Source.info.Wav.frames; peaks = s.Source.peaks; read = Source.read s; spath = s.Source.path }
+
+(* ---- clips stretched and transposed (mynos-dchy.21): the source made
+   once from the clip's own, stretched by Stretch (by the pitch's ratio
+   too) into a float WAV whose rate is the project's times that ratio, then
+   opened as any file, so resampled to the project's rate: the length
+   kept, the pitch moved. Cached by name; a clip plays silence until its
+   source is made. ---- *)
+type made = Making of float ref | Made of int | Unmade of string
+let made : (int * float * float, made) Hashtbl.t = Hashtbl.create 4      (* (under st.lock) *)
+let next_made = ref (-1000)                                              (* (their numbers: below 0, never saved) *)
+let plain c = c.stretch = 1. && c.pitch = 0.
+let made_key c = (c.source, c.stretch, c.pitch)
+let stretching_shown = ref false
+
+let make_stretched st ((sid, stretch, pitch) as key) =
+  match Mutex.protect st.lock (fun () -> Hashtbl.find_opt st.sources sid) with
+  | None -> ()                                                           (* (its file not open yet: later) *)
+  | Some src ->
+    let prog = ref 0. in
+    Mutex.protect st.lock (fun () -> Hashtbl.replace made key (Making prog));
+    ignore (Thread.create (fun () ->
+        let prate = (project st).rate in
+        let p = 2. ** (pitch /. 12.) in
+        let rate' = max 1000 (int_of_float (Float.round (float prate *. p))) in
+        let ch = src.schannels and frames = src.sframes in
+        let ratio = stretch *. p in
+        let base = Filename.remove_extension (Filename.basename (if src.spath <> "" then src.spath else src.sname)) in
+        let path = Printf.sprintf "%s/%s.%d.s%.4f.p%.3f.%d.wav" Source.cache_dir base frames stretch pitch rate' in
+        let fail why = Mutex.protect st.lock (fun () -> Hashtbl.replace made key (Unmade why)) in
+        try
+          if not (Sys.file_exists path) then begin
+            (try Unix.mkdir Source.cache_dir 0o755 with Unix.Unix_error _ -> ());
+            let tmp = path ^ ".part" in
+            let out_frames = int_of_float (Float.round (float frames *. ratio)) in
+            Out_channel.with_open_bin tmp (fun oc ->
+                output_string oc (Wav.header ~depth:Wav.Float32 ~channels:ch ~rate:rate' ~frames:out_frames ());
+                let write a k =
+                  let b = Bytes.create (4 * k * ch) in
+                  for i = 0 to k * ch - 1 do Bytes.set_int32_le b (4 * i) (Int32.bits_of_float a.(i)) done;
+                  output_bytes oc b in
+                ignore (Stretch.run ~ch ~frames ~ratio ~read:(fun a k -> fst (src.read a k)) ~write
+                          ~progress:(fun f -> prog := 0.85 *. f) ()));
+            Sys.rename tmp path
+          end;
+          match Source.open_file ~rate:prate ~progress:(fun f -> prog := 0.85 +. 0.15 *. f) path with
+          | Ok s ->
+            Mutex.protect st.lock (fun () ->
+                let id = !next_made in
+                decr next_made;
+                Hashtbl.replace st.sources id (of_source s);
+                Hashtbl.replace made key (Made id))
+          | Error e -> fail e
+        with e -> fail (Printexc.to_string e)) ())
+
+(* the clips' sources made, those not yet started; how far the making is *)
+let stretch_jobs st =
+  let p = project st in
+  List.iter (fun t -> List.iter (fun c ->
+      if not (plain c) && not (Mutex.protect st.lock (fun () -> Hashtbl.mem made (made_key c))) then make_stretched st (made_key c))
+      t.clips) p.tracks;
+  Mutex.protect st.lock (fun () ->
+      Hashtbl.fold (fun _ m acc -> match m, acc with Making f, None -> Some !f | Making f, Some g -> Some (Float.min !f g) | _ -> acc) made None)
 
 (* a file opened in a thread of its own (its waveform computed once) *)
 let open_file st path =
@@ -2448,15 +2895,19 @@ let export_with st =
 
 (* ---- the effect picker ---- *)
 let builtin_cat = function
-  | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Limiter | Fx.Gate -> "Dynamics"
+  | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Multiband | Fx.Limiter | Fx.Maximizer | Fx.Gate | Fx.DeEsser -> "Dynamics"
   | Fx.Reverb | Fx.Convolution _ -> "Reverb" | Fx.Delay -> "Delay"
-  | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width -> "Utility" | Fx.Plugin _ -> "Other"
+  | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width | Fx.Imager -> "Utility" | Fx.Exciter -> "Saturation" | Fx.Cabinet _ -> "Guitar" | Fx.Plugin _ -> "Other"
 
 let all_picks () =
   List.map (fun k -> { pk = P_builtin k; pname = Fx.name k; pcat = builtin_cat k; pvendor = "Euterpe"; pformat = "Built-in"; pch = "stereo" }) Fx.kinds
   @ List.mapi (fun i (n, chain) ->
       { pk = P_chain i; pname = n ^ " chain"; pcat = "Chain"; pvendor = "Euterpe";
         pformat = "Chain"; pch = String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain) }) presets
+  @ List.filter_map (fun (name, path) -> match read_chain path with
+      | Some l -> Some { pk = P_user path; pname = name ^ " chain"; pcat = "Chain"; pvendor = "Yours"; pformat = "Chain";
+                         pch = String.concat ", " (List.map (fun e -> Fx.name e.Project.skind) l) }
+      | None -> None) (files_in chains_dir)
   @ List.map (fun (e : Clap.entry) ->
       { pk = P_plugin e.key; pname = e.name; pcat = e.category; pvendor = e.vendor;
         pformat = e.format;
@@ -2485,6 +2936,18 @@ let add_pick st where p =
   | P_plugin key ->
     let pr, eid = add_effect (project st) where (Fx.Plugin key) in
     st.hist <- apply st.hist pr; st.sel_fx <- Some eid; st.fx_page <- 0; st.sends_for <- None
+  | P_user path ->
+    (match read_chain path with
+     | Some l ->
+       let pr, last = List.fold_left (fun (pr, _) (e : Project.saved_fx) ->
+           let pr, eid = add_effect_with pr where e.skind (List.mapi (fun i v -> (i, v)) (Array.to_list e.svalues)) in
+           let pr = if e.sbypass then toggle_bypass pr eid else pr in
+           (match e.sstate with Some s -> Clap.set_state eid s | None -> ());
+           (pr, Some eid)) (project st, None) l in
+       st.hist <- apply st.hist pr; st.sel_fx <- last; st.sends_for <- None;
+       st.status <- Printf.sprintf "%s: %s" (Filename.chop_suffix (Filename.basename path) ".chain")
+           (String.concat ", " (List.map (fun e -> Fx.name e.Project.skind) l))
+     | None -> st.status <- "That chain cannot be read: " ^ path)
   | P_chain i ->
     (match List.nth_opt presets i with
      | Some (name, chain) ->
@@ -2503,6 +2966,89 @@ let chips ui x y label (choices : (string * string) list) cur =
       if button ~on:(cur = v) ui !cx y w 20 shown then pick := v;
       cx := !cx + w + 4) (("", "All") :: choices);
   !pick
+
+(* stretch and transpose the chosen clips: their length in % (100: as
+   recorded), semitones (with cents: 3.5); Enter applies *)
+let open_stretch st =
+  match st.sel_clips with
+  | [] -> st.status <- "Choose a clip first (click its header)"
+  | cid :: _ as cids ->
+    (match find_clip (project st) cid with
+     | Some (_, c) -> st.stretching <- Some (cids, Printf.sprintf "%g" (100. *. c.stretch), Printf.sprintf "%g" c.pitch)
+     | None -> ())
+
+let draw_stretch_dialog ui st =
+  match st.stretching with
+  | None -> ()
+  | Some (cids, len_t, pitch_t) ->
+    let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
+    let bw = 460 and bh = 168 in
+    let x = (w - bw) / 2 and y = (h - bh) / 2 in
+    Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
+    Gfx.fill g x y bw bh c_panel_hi;
+    Gfx.rect g x y bw bh c_text;
+    text ~bold:true g (x + 14) (y + 10)
+      (Printf.sprintf "Stretch and transpose %s" (if List.length cids = 1 then "the clip" else Printf.sprintf "%d clips" (List.length cids)));
+    if ui.field <> 92 && ui.field <> 93 then ui.field <- 92;
+    text g (x + 14) (y + 44) "Length (%)";
+    let len_t = Gui.text_field ui 92 (x + 170) (y + 40) 120 len_t in
+    text g (x + 14) (y + 76) "Pitch (semitones)";
+    let pitch_t = Gui.text_field ui 93 (x + 170) (y + 72) 120 pitch_t in
+    text ~c:c_dim g (x + 14) (y + 104) "the pitch kept as the length changes, and the other way";
+    st.stretching <- Some (cids, len_t, pitch_t);
+    if List.mem "\t" ui.keys then ui.field <- (if ui.field = 92 then 93 else 92);
+    let by = y + bh - 34 in
+    let go = button ui (x + bw - 196) by 86 26 "Apply" || List.mem "\r" ui.keys || List.mem "\n" ui.keys in
+    if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.stretching <- None; ui.field <- 0)
+    else if go then
+      match float_of_string_opt (String.trim len_t), float_of_string_opt (String.trim pitch_t) with
+      | Some l, Some pt when l >= 25. && l <= 400. && pt >= -24. && pt <= 24. ->
+        edit st (fun p -> List.fold_left (fun p cid -> set_stretch p cid ~stretch:(l /. 100.) ~pitch:pt) p cids);
+        st.stretching <- None; ui.field <- 0;
+        st.status <- Printf.sprintf "Stretched to %g%%, %+g semitones: being made" l pt
+      | _ -> st.status <- "The length from 25 to 400%, the pitch from -24 to +24 semitones"
+
+(* the name of a chain or a preset being saved: Enter saves (a file of that
+   name replaced), Esc closes *)
+let draw_save_dialog ui st =
+  match st.saving with
+  | None -> ()
+  | Some sj ->
+    let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
+    let bw = 520 and bh = 132 in
+    let x = (w - bw) / 2 and y = (h - bh) / 2 in
+    Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
+    Gfx.fill g x y bw bh c_panel_hi;
+    Gfx.rect g x y bw bh c_text;
+    let what = match sj.sj_eid with
+      | Some eid -> (match find_effect (project st) eid with Some (_, e) -> "A preset of " ^ Fx.name e.kind | None -> "A preset")
+      | None -> "The chain" in
+    text ~bold:true g (x + 14) (y + 10) (what ^ ", saved as");
+    ui.field <- 91;
+    sj.sj_name <- Gui.text_field ui 91 (x + 14) (y + 40) (bw - 28) sj.sj_name;
+    let dir = match sj.sj_eid with
+      | Some eid -> (match find_effect (project st) eid with Some (_, e) -> preset_dir e.kind | None -> presets_dir)
+      | None -> chains_dir in
+    text ~c:c_dim g (x + 14) (y + 70) ("in " ^ dir);
+    let by = y + bh - 34 in
+    let go = button ui (x + bw - 196) by 86 26 "Save" || List.mem "\r" ui.keys || List.mem "\n" ui.keys in
+    if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.saving <- None; ui.field <- 0)
+    else if go && file_name sj.sj_name <> "" then begin
+      let p = project st in
+      let l = match sj.sj_eid, sj.sj_where with
+        | Some eid, _ -> (match find_effect p eid with Some (_, e) -> [ saved_of_insert e ] | None -> [])
+        | None, None -> List.map saved_of_insert p.master_fx
+        | None, Some tid -> (match find_track p tid with Some t -> List.map saved_of_insert t.fx | None -> []) in
+      let path = Filename.concat dir (file_name sj.sj_name ^ ".chain") in
+      let existed = Sys.file_exists path in
+      mkdirs dir;
+      st.saving <- None; ui.field <- 0;
+      st.status <-
+        if l = [] then "Nothing to save: the chain is empty"
+        else if write_chain path l then Printf.sprintf "%s %s (%d effect%s)" (if existed then "Replaced" else "Saved") path
+            (List.length l) (if List.length l = 1 then "" else "s")
+        else "Not saved: " ^ path
+    end
 
 let draw_picker ui st =
   match st.picker with
@@ -2574,7 +3120,11 @@ let draw_picker ui st =
     done;
     let by = y + bh - 36 in
     text ~c:c_dim g (x + 14) (by + 4)
-      (Printf.sprintf "%d of %d   Up/Down, Enter adds, a double click too; Esc closes" n (List.length all));
+      (Printf.sprintf "%d of %d   Up/Down, Enter adds; Esc closes" n (List.length all));
+    if button ui (x + bw - 372) by 166 26 "Save this chain..." then begin
+      let owner = match pk.pwhere with Some tid -> (match find_track (project st) tid with Some t -> t.name | None -> "Track") | None -> "Master" in
+      st.picker <- None; st.saving <- Some { sj_where = pk.pwhere; sj_eid = None; sj_name = owner ^ " chain" }; ui.field <- 91
+    end;
     if (button ui (x + bw - 196) by 86 26 "Add" || List.mem "\r" ui.keys || List.mem "\n" ui.keys) && n > 0 then
       add := Some shown.(max 0 (min (n - 1) pk.psel));
     if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.picker <- None; ui.field <- 0)
@@ -2837,7 +3387,8 @@ let save_options st =
         List.iter (fun (k, v) -> Printf.fprintf oc "%s %s\n" k (b v))
           [ ("snap", st.snap); ("snap-grid", st.snap_grid); ("snap-clips", st.snap_clips); ("snap-marks", st.snap_marks);
             ("snap-playhead", st.snap_playhead); ("grid", st.grid); ("ripple", st.ripple); ("ripple-all", st.ripple_all);
-            ("monitor", st.monitor); ("metronome", st.click); ("count-in", st.count_in); ("punch", st.punch) ])
+            ("monitor", st.monitor); ("metronome", st.click); ("count-in", st.count_in); ("punch", st.punch);
+            ("clickless", !Mix.clickless) ])
   with Sys_error _ | Unix.Unix_error _ -> ()
 let load_options st =
   match In_channel.with_open_bin options_path In_channel.input_all with
@@ -2850,7 +3401,7 @@ let load_options st =
            | "snap-marks" -> st.snap_marks <- v | "snap-playhead" -> st.snap_playhead <- v | "grid" -> st.grid <- v
            | "ripple" -> st.ripple <- v | "ripple-all" -> st.ripple_all <- v
            | "monitor" -> st.monitor <- v | "metronome" -> st.click <- v | "count-in" -> st.count_in <- v
-           | "punch" -> st.punch <- v | _ -> ())
+           | "punch" -> st.punch <- v | "clickless" -> Mix.clickless := v | _ -> ())
         | _ -> ()) (String.split_on_char '\n' text)
 
 let options_menu st =
@@ -2861,14 +3412,15 @@ let options_menu st =
     mark st.grid "Show the grid  Shift+G"; "     Tempo and meter..."; "-";
     mark st.ripple "Ripple"; mark (st.ripple && st.ripple_all) "Ripple on all tracks"; "-";
     mark st.monitor "Hear armed tracks while recording"; mark st.click "Metronome while recording";
-    mark st.count_in "Count in one bar"; mark st.punch "Punch in and out on the selection" ]
+    mark st.count_in "Count in one bar"; mark st.punch "Punch in and out on the selection"; "-";
+    mark !Mix.clickless "Clickless edges: joins crossfaded, free edges faded" ]
 
 let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions..."; "Quit"; "-";
                          "Render selection as MP3"; "Export regions as MP3..."; "-";
                          "New project"; "Open project..."; "Save project  Ctrl+S"; "Save project as..." ]);
               ("Edit", [ "Undo  Ctrl+Z"; "Redo  Ctrl+Y"; "Cut  Ctrl+X"; "Copy  Ctrl+C"; "Paste  Ctrl+V"; "Delete"; "Split at playhead  S";
                          "Normalize clip  N"; "Clip gain +1 dB  ."; "Clip gain -1 dB  ,"; "Remove clip"; "-";
-                         "Normalize clip to -14 LUFS"; "Measure loudness  L" ]);
+                         "Normalize clip to -14 LUFS"; "Measure loudness  L"; "-"; "Stretch and transpose...  T" ]);
               ("Regions", [ "Find songs  F"; "Region from selection"; "Clear regions"; "-"; "Add marker  M"; "Remove markers";
                             "Previous mark  PgUp"; "Next mark  PgDn" ]);
               ("Mix", [ "Add FX return..."; "Add bus"; "Remove the selected track or bus"; "Add track"; "-";
@@ -2895,8 +3447,8 @@ let () =
              autosaved = p; autosave_at = Unix.gettimeofday () +. 120.; reopening = []; reopen_left = 0;
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
-             rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8;
-             fx_plugins = []; picker = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
+             rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8; gx = Hashtbl.create 8;
+             fx_plugins = []; picker = None; saving = None; stretching = None; preset_menu = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
@@ -2904,6 +3456,8 @@ let () =
   (* CLAP plugins: each run in claphost; those installed found in a thread *)
   Random.self_init ();
   Fx.plugin_open := Clap.open_handle;
+  Mix.clip_source := (fun c -> if plain c then c.source
+                       else Mutex.protect st.lock (fun () -> match Hashtbl.find_opt made (made_key c) with Some (Made id) -> id | _ -> -1));
   load_options st;
   Fx.ir_file := read_ir;
   Fx.ir_failed := (fun f -> Clap.failed (Filename.basename f ^ ": not a response Euterpe can read (WAV); a space made instead"));
@@ -2947,6 +3501,9 @@ let () =
       | None ->
       take_imports st;
       take_takes st;
+      (match stretch_jobs st with
+       | Some f -> st.status <- Printf.sprintf "Stretching and transposing: %.0f%%" (100. *. f); stretching_shown := true
+       | None -> if !stretching_shown then (st.status <- "Stretched and transposed: ready"; stretching_shown := false));
       (match st.recording with
        | Some rc ->
          st.playhead <- max rc.rec_at rc.pos;
@@ -2967,7 +3524,7 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && st.saving = None && st.stretching = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
          && ui.field <> 61 && ui.field <> 62 then
         List.iter (function
             | " " -> toggle_play st
@@ -3003,6 +3560,7 @@ let () =
             | "." | ">" -> clip_gain st 1.
             | "," | "<" -> clip_gain st (-1.)
             | "s" | "S" -> split_here st
+            | "t" | "T" -> open_stretch st
             | "f" | "F" -> find_songs st
             | "+" | "=" -> zoom_by st 0.5 st.playhead
             | "-" | "_" -> zoom_by st 2. st.playhead
@@ -3033,7 +3591,9 @@ let () =
        | Some (Gui.Picked path) -> open_project st path
        | _ -> ());
       (match Gui.file_picker ui 7, st.ir_for with
-       | Some (Gui.Picked path), Some eid -> edit st (fun p -> set_kind p eid (Fx.Convolution path)); st.ir_for <- None
+       | Some (Gui.Picked path), Some eid ->
+         let cab = is_cabinet st eid in
+         edit st (fun p -> set_kind p eid (if cab then Fx.Cabinet path else Fx.Convolution path)); st.ir_for <- None
        | Some _, _ -> st.ir_for <- None
        | None, _ -> ());
       take_reopened st;
@@ -3046,6 +3606,8 @@ let () =
       draw_export_box ui st;
       draw_picker ui st;
       draw_ir_picker ui st;
+      draw_save_dialog ui st;
+      draw_stretch_dialog ui st;
       gesture_undo ui st;
       (match Gui.menu ui 6, st.auto_menu with
        | Some i, Some (tid, ts) ->
@@ -3064,6 +3626,25 @@ let () =
             st.status <- Printf.sprintf "FX return %s: a channel sends it some from its page (click the channel's name, Sends)" name
           | None -> ())
        | None -> ());
+      (* an insert's presets: save one, or one loaded (its settings; a
+         plugin's state, the plugin started again to take it) *)
+      (match Gui.menu ui 9, st.preset_menu with
+       | Some 0, Some (eid, _) ->
+         let name = match find_effect (project st) eid with Some (_, e) -> Fx.name e.kind ^ " preset" | None -> "Preset" in
+         st.saving <- Some { sj_where = None; sj_eid = Some eid; sj_name = name }; ui.field <- 91;
+         st.preset_menu <- None
+       | Some i, Some (eid, paths) ->
+         (match List.nth_opt paths (i - 2), find_effect (project st) eid with
+          | Some path, Some (_, e) ->
+            (match read_chain path with
+             | Some (x :: _) when Fx.key x.Project.skind = Fx.key e.kind ->
+               edit st (fun p -> map_effect p eid (fun ie -> { ie with values = Array.copy x.svalues }));
+               (match x.sstate with Some s -> Clap.set_state eid s; Mix.restart_insert eid | None -> ());
+               st.status <- "Preset: " ^ Filename.chop_suffix (Filename.basename path) ".chain"
+             | _ -> st.status <- "That preset cannot be read: " ^ path)
+          | _ -> ());
+         st.preset_menu <- None
+       | _ -> ());
       (match Gui.menu ui 3, st.region_menu with
        | Some i, Some rid ->
          (match List.find_opt (fun r -> r.rid = rid) (project st).regions with
@@ -3113,6 +3694,7 @@ let () =
        | Some (1, 10) -> remove_chosen st
        | Some (1, 12) -> normalize_clip_lufs st
        | Some (1, 13) -> measure_loudness st
+       | Some (1, 15) -> open_stretch st
        | Some (2, 0) -> find_songs st
        | Some (2, 1) ->
          (match st.sel with
@@ -3156,6 +3738,7 @@ let () =
           | 14 -> st.click <- not st.click
           | 15 -> st.count_in <- not st.count_in
           | 16 -> st.punch <- not st.punch
+          | 18 -> Mix.clickless := not !Mix.clickless
           | _ -> ())
        | Some (_, _) | None -> ());
       (* the options kept when changed (the menu, the buttons, the keys) *)

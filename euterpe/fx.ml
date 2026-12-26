@@ -16,15 +16,44 @@
    - delay: a stereo delay line, feedback through a low-pass, mix;
    - chorus, flanger: a delay modulated by an LFO;
    - gate: below a threshold, closed (attack, hold, release);
-   - width: mid and side, the side scaled. *)
+   - de-esser: the highs above a frequency (a high-pass, its level against
+     a threshold, 4:1, at most its range) lowered alone (split: a high
+     shelf there, its gain the reduction) or the whole (wide); a
+     switch to hear the band alone, to find the sibilance;
+   - width: mid and side, the side scaled;
+   - multiband: three bands split by Linkwitz-Riley crossovers (4th
+     order; the low band through the upper crossover's all-pass, so that
+     the bands add up flat), a compressor a band (peak, stereo linked, a
+     6 dB knee), a band soloed;
+   - imager: the same three bands, each's side scaled (0 mono, 1 as it
+     was, 2 twice as wide); the correlation of each band and of the whole
+     (-1 out of phase, +1 mono), over 300 ms;
+   - exciter: the band above a frequency driven through a waveshaper at
+     twice the rate (tube: asymmetric, even harmonics; tape: symmetric,
+     odd ones), only what it added kept, high-passed again (no rumble, no
+     DC), and mixed in;
+   - cabinet: a guitar speaker's response by convolution (a file, or one
+     of three made from a speaker's curve: its low cut and resonance, the
+     cone's presence, the steep fall above 5 kHz), the input mono, fully
+     wet, low and high cut, an output gain;
+   - maximizer: louder by its threshold into a limiter whose detector sees
+     the peaks between samples (4 times over: a Hann-windowed sinc, 4
+     phases of 12 taps), 3 ms ahead, the gain coming down over that time;
+     its release by its character, longer while it keeps reducing; a
+     target loudness the panel matches. *)
 
 (* ---- settings ---- *)
 
-type kind = Eq | Compressor | Limiter | Reverb | Delay | Chorus | Flanger | Gate | Width
+type kind = Eq | Compressor | Limiter | Reverb | Delay | Chorus | Flanger | Gate | DeEsser | Width
+          | Multiband                        (* a compressor a band, three bands *)
+          | Imager                           (* the stereo width a band, three bands *)
+          | Exciter                          (* harmonics added to the highs *)
+          | Maximizer                        (* louder into a true-peak limiter *)
           | Plugin of string                 (* a CLAP plugin: FILE#ID (Euterpe's Clap runs it) *)
           | Convolution of string            (* a reverb by convolution: its response's file, "" a space made *)
+          | Cabinet of string                (* a guitar cabinet by convolution: its response's file, "" one made *)
 
-let kinds = [ Eq; Compressor; Limiter; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; Width ]
+let kinds = [ Eq; Compressor; Multiband; Limiter; Maximizer; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Exciter; Cabinet ""; Width; Imager ]
 
 (* a parameter: its name, its range, its default, its unit; stepped:
    whole numbers only (a switch, a choice) *)
@@ -36,16 +65,22 @@ let plugins : (string, plugin_info) Hashtbl.t = Hashtbl.create 8
 
 let name = function
   | Eq -> "EQ" | Compressor -> "Compressor" | Limiter -> "Limiter" | Reverb -> "Reverb"
-  | Delay -> "Delay" | Chorus -> "Chorus" | Flanger -> "Flanger" | Gate -> "Gate" | Width -> "Width"
+  | Delay -> "Delay" | Chorus -> "Chorus" | Flanger -> "Flanger" | Gate -> "Gate" | DeEsser -> "De-esser" | Width -> "Width"
+  | Multiband -> "Multiband" | Imager -> "Imager" | Exciter -> "Exciter" | Maximizer -> "Maximizer"
   | Convolution "" -> "Convolution"
   | Convolution f -> "Conv " ^ Filename.remove_extension (Filename.basename f)
+  | Cabinet "" -> "Cabinet"
+  | Cabinet f -> "Cab " ^ Filename.remove_extension (Filename.basename f)
   | Plugin k ->
     (match Hashtbl.find_opt plugins k with
      | Some i -> i.p_name
      | None -> match String.rindex_opt k '#' with Some j -> String.sub k (j + 1) (String.length k - j - 1) | None -> k)
 
 (* how a project names it *)
-let key = function Plugin k -> "clap:" ^ k | Convolution f -> "conv:" ^ f | k -> name k
+let key = function Plugin k -> "clap:" ^ k | Convolution f -> "conv:" ^ f | Cabinet f -> "cab:" ^ f | k -> name k
+
+(* the cabinets made (no file): a speaker's curve each, from filters *)
+let cabinets = [| "4x12 closed"; "2x12"; "1x12 open" |]
 
 let p ?(log = false) pname lo hi def unit_ = { pname; lo; hi; def; unit_; log; stepped = false }
 
@@ -76,7 +111,31 @@ let params = function
   | Flanger -> [ p ~log:true "rate" 0.05 5. 0.25 "Hz"; p "depth" 0. 5. 2. "ms"; p "feedback" (-0.95) 0.95 0.5 ""; p "mix" 0. 1. 0.5 "" ]
   | Gate -> [ p "threshold" (-90.) 0. (-50.) "dB"; p ~log:true "attack" 0.1 50. 1. "ms"; p ~log:true "hold" 1. 500. 50. "ms";
               p ~log:true "release" 5. 2000. 100. "ms" ]
+  | DeEsser -> [ p ~log:true "frequency" 2000. 16000. 6000. "Hz"; p "threshold" (-60.) 0. (-30.) "dB";
+                p "range" 0. 24. 10. "dB"; p ~log:true "release" 10. 500. 60. "ms";
+                { (p "mode" 0. 1. 0. "") with stepped = true }; { (p "listen" 0. 1. 0. "") with stepped = true } ]
   | Width -> [ p "width" 0. 2. 1. "" ]
+  | Multiband ->
+    [ p ~log:true "low / mid" 40. 1000. 200. "Hz"; p ~log:true "mid / high" 1000. 12000. 3000. "Hz" ]
+    @ List.concat_map (fun b ->
+        [ p (b ^ " threshold") (-60.) 0. (-20.) "dB"; p (b ^ " ratio") 1. 20. 2. ":1";
+          p ~log:true (b ^ " attack") 0.1 200. (if b = "low" then 30. else 10.) "ms";
+          p ~log:true (b ^ " release") 10. 2000. (if b = "low" then 250. else 150.) "ms"; p (b ^ " makeup") 0. 24. 0. "dB" ])
+      [ "low"; "mid"; "high" ]
+    @ [ { (p "solo" 0. 3. 0. "") with stepped = true } ]
+  | Maximizer ->
+    [ p "threshold" (-24.) 0. (-6.) "dB"; p "ceiling" (-3.) 0. (-1.) "dBTP"; p "character" 0. 1. 0.5 "";
+      { (p "true peak" 0. 1. 1. "") with stepped = true }; p "target" (-24.) (-6.) (-14.) "LUFS" ]
+  | Cabinet _ ->
+    [ { (p "cabinet" 0. (float (Array.length cabinets - 1)) 0. "") with stepped = true };
+      p ~log:true "low cut" 20. 500. 70. "Hz"; p ~log:true "high cut" 1000. 20000. 20000. "Hz";
+      p "mix" 0. 1. 1. ""; p "output" (-24.) 12. 0. "dB" ]
+  | Exciter ->
+    [ p ~log:true "frequency" 500. 12000. 3000. "Hz"; p "drive" 0. 24. 9. "dB";
+      { (p "mode" 0. 1. 0. "") with stepped = true }; p "amount" 0. 1. 0.3 ""; p "output" (-12.) 12. 0. "dB" ]
+  | Imager ->
+    [ p ~log:true "low / mid" 40. 1000. 150. "Hz"; p ~log:true "mid / high" 1000. 12000. 4000. "Hz";
+      p "low width" 0. 2. 1. ""; p "mid width" 0. 2. 1. ""; p "high width" 0. 2. 1. "" ]
   | Convolution _ ->
     [ { (p "space" 0. (float (Array.length Conv.spaces - 1)) 0. "") with stepped = true };
       p "size" 0.5 2. 1. "x"; p "damping" 0. 1. 0.4 ""; p "pre-delay" 0. 200. 10. "ms";
@@ -117,6 +176,27 @@ let run q x =
   let y = q.b0 *. x +. q.b1 *. q.x1 +. q.b2 *. q.x2 -. q.a1 *. q.y1 -. q.a2 *. q.y2 in
   q.x2 <- q.x1; q.x1 <- x; q.y2 <- q.y1; q.y1 <- y; y
 
+(* ---- Linkwitz-Riley crossovers (4th order: two Butterworth sections) ---- *)
+type lr4 = { lp1 : bq; lp2 : bq; hp1 : bq; hp2 : bq }
+let lr4 () = { lp1 = bq (); lp2 = bq (); hp1 = bq (); hp2 = bq () }
+let lr4_design x rate f =
+  design x.lp1 rate 5. f 0. 0.7071; design x.lp2 rate 5. f 0. 0.7071;
+  design x.hp1 rate 4. f 0. 0.7071; design x.hp2 rate 4. f 0. 0.7071
+let lp4 x v = run x.lp2 (run x.lp1 v)
+let hp4 x v = run x.hp2 (run x.hp1 v)
+
+(* three bands of a channel: below [f1], between, above [f2]; the low one
+   through the upper crossover's all-pass (its low and high added) *)
+type bands3 = { x1 : lr4; x2 : lr4; ap : lr4; mutable bf1 : float; mutable bf2 : float }
+let bands3 () = { x1 = lr4 (); x2 = lr4 (); ap = lr4 (); bf1 = 0.; bf2 = 0. }
+let split3 b rate f1 f2 v =
+  if f1 <> b.bf1 || f2 <> b.bf2 then begin
+    b.bf1 <- f1; b.bf2 <- f2; lr4_design b.x1 rate f1; lr4_design b.x2 rate f2; lr4_design b.ap rate f2
+  end;
+  let lo0 = lp4 b.x1 v and rest = hp4 b.x1 v in
+  let lo = lp4 b.ap lo0 +. hp4 b.ap lo0 in
+  (lo, lp4 b.x2 rest, hp4 b.x2 rest)
+
 (* the magnitude of a biquad at [f] (dB): for the tests and the EQ's curve *)
 let response q rate f =
   let w = 2. *. Float.pi *. f /. rate in
@@ -154,6 +234,8 @@ type state =
   | S_delay of { dl : line * line; mutable lp_l : float; mutable lp_r : float }
   | S_mod of { ml : line * line; mutable phase : float; mutable fb_l : float; mutable fb_r : float }
   | S_gate of { mutable genv : float; mutable g : float; mutable held : int }
+  | S_dess of { dl : bq; dr : bq; sl : bq; sr : bq; mutable dfreq : float; mutable denv : float; mutable dgr : float;
+                mutable sg : float }                (* the shelves' gain as designed (dB, below 0) *)
   | S_plugin of handle option            (* None: it could not be started (the sound passes) *)
   | S_conv of { mutable ckey : string * int * float * float;   (* the response it has: file, space, size, damping *)
                 mutable eng : Conv.t option;
@@ -161,6 +243,14 @@ type state =
                 mutable xs : float array; mutable wl : float array; mutable wr : float array;
                 mutable hp_l : float; mutable hp_r : float; mutable hx_l : float; mutable hx_r : float;
                 mutable lp_l : float; mutable lp_r : float }
+  | S_mb of { ml : bands3; mr : bands3; menv : float array; mgr : float array }
+  | S_maxi of { xla : line * line; xqv : float array; xqi : int array; mutable xqh : int; mutable xqn : int;
+                 mutable xt : int; mutable xg : float; xhl : float array; xhr : float array; mutable xhw : int;
+                 mutable sus : float }                     (* the reduction kept up (dB), slowly *)
+  | S_exc of { el : bq; er : bq; hl2 : bq; hr2 : bq; mutable efreq : float;
+                mutable pl : float; mutable pr : float;          (* the band's last, for the half-way frames *)
+                mutable dl : float; mutable dr : float }         (* the decimating filter's memory *)
+  | S_img of { il : bands3; ir : bands3; lr : float array; ll : float array; rr2 : float array }   (* a band each, and the whole *)
   | S_none
 
 (* a plugin running (Euterpe's Clap): [run a n values], [close] *)
@@ -173,6 +263,20 @@ let plugin_open : (int -> int -> string -> handle option) ref = ref (fun _ _ _ -
 
 let close = function S_plugin (Some h) -> h.close () | _ -> ()
 
+(* the true peak's interpolator: 4 phases of 12 taps, a Hann-windowed sinc
+   (as the meter's), each phase summing to 1; about 6 frames late *)
+let tp_taps = 12
+let tp_interp =
+  let n = tp_taps * 4 in
+  let c = Array.init 4 (fun ph -> Array.init tp_taps (fun k ->
+      let i = k * 4 + ph in
+      let x = float i -. float (n - 1) /. 2. in
+      let sinc = if Float.abs x < 1e-9 then 1. else sin (Float.pi *. x /. 4.) /. (Float.pi *. x /. 4.) in
+      sinc *. 0.5 *. (1. -. cos (2. *. Float.pi *. (float i +. 0.5) /. float n)))) in
+  Array.iter (fun c -> let s = Array.fold_left ( +. ) 0. c in Array.iteri (fun k v -> c.(k) <- v /. s) c) c;
+  c
+let tp_late = 6
+
 (* the frames an effect's output lags its input (the mixer makes the other
    paths wait as long: mynos-dchy.11): a plugin's, as it says; the
    limiter's look-ahead *)
@@ -181,11 +285,13 @@ let latency rate k (v : float array) s =
   | Plugin _, S_plugin (Some h) -> max 0 h.latency
   | Limiter, S_lim lm when Array.length v > 3 ->
     min (max 1 (int_of_float (v.(3) *. 0.001 *. float rate))) (Array.length lm.qv - 2)
+  | Maximizer, S_maxi _ -> max 1 (int_of_float (0.003 *. float rate)) + tp_late
   | _ -> 0
 
 (* a response read from a file, at a rate: left and right (Euterpe sets it) *)
 let ir_file : (string -> int -> (float array * float array) option) ref = ref (fun _ _ -> None)
 let ir_failed : (string -> unit) ref = ref (fun _ -> ())
+
 
 let make ?(eid = -1) rate k =
   let r = float rate in
@@ -204,12 +310,32 @@ let make ?(eid = -1) rate k =
   | Delay -> let n = int_of_float (2.1 *. r) in S_delay { dl = (line n, line n); lp_l = 0.; lp_r = 0. }
   | Chorus | Flanger -> let n = int_of_float (0.05 *. r) in S_mod { ml = (line n, line n); phase = 0.; fb_l = 0.; fb_r = 0. }
   | Gate -> S_gate { genv = 0.; g = 0.; held = 0 }
-  | Convolution _ -> S_conv { ckey = ("", -1, 0., 0.); eng = None; pbuf = Array.make (int_of_float (0.21 *. r) + 2) 0.; pw = 0;
+  | DeEsser -> S_dess { dl = bq (); dr = bq (); sl = bq (); sr = bq (); dfreq = 0.; denv = 0.; dgr = 0.; sg = 1. }
+  | Cabinet _ | Convolution _ -> S_conv { ckey = ("", -1, 0., 0.); eng = None; pbuf = Array.make (int_of_float (0.21 *. r) + 2) 0.; pw = 0;
                               xs = [||]; wl = [||]; wr = [||];
                               hp_l = 0.; hp_r = 0.; hx_l = 0.; hx_r = 0.; lp_l = 0.; lp_r = 0. }
   | Width -> S_none
+  | Multiband -> S_mb { ml = bands3 (); mr = bands3 (); menv = Array.make 3 0.; mgr = Array.make 3 0. }
+  | Maximizer -> let n = int_of_float (0.011 *. r) + 24 in
+    S_maxi { xla = (line n, line n); xqv = Array.make n 0.; xqi = Array.make n 0; xqh = 0; xqn = 0; xt = 0; xg = 1.;
+             xhl = Array.make tp_taps 0.; xhr = Array.make tp_taps 0.; xhw = 0; sus = 0. }
+  | Exciter -> S_exc { el = bq (); er = bq (); hl2 = bq (); hr2 = bq (); efreq = 0.; pl = 0.; pr = 0.; dl = 0.; dr = 0. }
+  | Imager -> S_img { il = bands3 (); ir = bands3 (); lr = Array.make 4 0.; ll = Array.make 4 0.; rr2 = Array.make 4 0. }
 
 let db_to x = 10. ** (x /. 20.)
+
+
+(* a cabinet made: a unit impulse through its speaker's curve (biquads), 4096
+   frames *)
+let cabinet_ir rate idx =
+  let r = float rate in
+  let stage t f g q = let b = bq () in design b r t f g q; b in
+  let chain = match idx with
+    | 0 -> [ stage 4. 75. 0. 0.9; stage 2. 110. 4. 1.5; stage 2. 500. (-3.) 1.; stage 2. 2200. 5. 1.2;
+             stage 5. 4500. 0. 0.8; stage 5. 4500. 0. 0.8 ]
+    | 1 -> [ stage 4. 90. 0. 0.8; stage 2. 130. 3. 1.4; stage 2. 2800. 4. 1.5; stage 5. 5500. 0. 0.7; stage 5. 5500. 0. 0.7 ]
+    | _ -> [ stage 4. 110. 0. 0.7; stage 2. 1600. 3. 1.; stage 2. 3500. 3. 2.; stage 5. 6500. 0. 0.7; stage 5. 6500. 0. 0.7 ] in
+  Array.init 4096 (fun i -> List.fold_left (fun x b -> run b x) (if i = 0 then 1. else 0.) chain)
 let to_db x = if x <= 1e-12 then -240. else 20. *. log10 x
 let coef rate ms = if ms <= 0. then 0. else exp (-1. /. (ms *. 0.001 *. float rate))
 
@@ -345,6 +471,141 @@ let process rate k (v : float array) s (a : float array) n =
       gt.g <- k *. gt.g +. (1. -. k) *. target;
       a.(2 * f) <- l *. gt.g; a.(2 * f + 1) <- rr *. gt.g
     done
+  | Multiband, S_mb m ->
+    let f1 = v.(0) and f2 = Float.max (v.(1)) (v.(0) *. 1.5) in
+    let solo = int_of_float (Float.round v.(17)) in
+    let att = Array.init 3 (fun b -> coef rate v.(2 + 5 * b + 2)) and rel = Array.init 3 (fun b -> coef rate v.(2 + 5 * b + 3)) in
+    let knee = 6. in
+    for f = 0 to n - 1 do
+      let l0, l1, l2 = split3 m.ml r f1 f2 a.(2 * f) and r0, r1, r2 = split3 m.mr r f1 f2 a.(2 * f + 1) in
+      let ol = ref 0. and orr = ref 0. in
+      let band b bl br =
+        let base = 2 + 5 * b in
+        let thr = v.(base) and ratio = v.(base + 1) and makeup = v.(base + 4) in
+        let x = Float.max (Float.abs bl) (Float.abs br) in
+        let k = if x > m.menv.(b) then att.(b) else rel.(b) in
+        m.menv.(b) <- k *. m.menv.(b) +. (1. -. k) *. x;
+        let over = to_db m.menv.(b) -. thr in
+        let target =
+          if 2. *. over < -. knee then 0.
+          else if 2. *. Float.abs over <= knee then (1. -. 1. /. ratio) *. (over +. knee /. 2.) ** 2. /. (2. *. knee)
+          else (1. -. 1. /. ratio) *. over in
+        m.mgr.(b) <- target;
+        let g = db_to (makeup -. target) in
+        if solo = 0 || solo = b + 1 then (ol := !ol +. bl *. g; orr := !orr +. br *. g) in
+      band 0 l0 r0; band 1 l1 r1; band 2 l2 r2;
+      a.(2 * f) <- !ol; a.(2 * f + 1) <- !orr
+    done
+  | Maximizer, S_maxi m ->
+    let gain = db_to (-. v.(0)) and ceiling = db_to v.(1) and tp = v.(3) >= 0.5 in
+    let la = max 1 (int_of_float (0.003 *. r)) in
+    let np = Array.length m.xqv in
+    let d = la + tp_late in
+    let ll, lr = m.xla in
+    let att = 1. -. exp (-5. /. float la) in
+    let sus_k = coef rate 1000. in
+    for f = 0 to n - 1 do
+      let l = a.(2 * f) *. gain and rr = a.(2 * f + 1) *. gain in
+      push ll l; push lr rr;
+      m.xhl.(m.xhw) <- l; m.xhr.(m.xhw) <- rr; m.xhw <- (m.xhw + 1) mod tp_taps;
+      (* what the detector sees, tp_late frames back: the 4 points between
+         samples (true peak), or the sample *)
+      let x =
+        if tp then begin
+          let best = ref 0. in
+          for ph = 0 to 3 do
+            let c = tp_interp.(ph) and yl = ref 0. and yr = ref 0. in
+            for k = 0 to tp_taps - 1 do
+              let j = (m.xhw + tp_taps - 1 - k) mod tp_taps in
+              yl := !yl +. c.(k) *. m.xhl.(j); yr := !yr +. c.(k) *. m.xhr.(j)
+            done;
+            best := Float.max !best (Float.max (Float.abs !yl) (Float.abs !yr))
+          done;
+          !best
+        end else
+          let j = (m.xhw + tp_taps - 1 - tp_late) mod tp_taps in
+          Float.max (Float.abs m.xhl.(j)) (Float.abs m.xhr.(j)) in
+      (* the loudest of the window ahead (a queue of falling peaks, as the limiter's) *)
+      while m.xqn > 0 && m.xqv.((m.xqh + m.xqn - 1) mod np) <= x do m.xqn <- m.xqn - 1 done;
+      let back = (m.xqh + m.xqn) mod np in
+      m.xqv.(back) <- x; m.xqi.(back) <- m.xt; m.xqn <- m.xqn + 1;
+      while m.xqi.(m.xqh) < m.xt - la do m.xqh <- (m.xqh + 1) mod np; m.xqn <- m.xqn - 1 done;
+      m.xt <- m.xt + 1;
+      let pk = m.xqv.(m.xqh) in
+      let need = if pk > ceiling then ceiling /. pk else 1. in
+      (* down over the look-ahead, back up by the character, slower while it keeps reducing *)
+      let rel_ms = (20. +. 480. *. v.(2)) *. (1. +. 3. *. Float.min 1. (m.sus /. 6.)) in
+      m.xg <- (if need < m.xg then m.xg +. (need -. m.xg) *. att else (let k = coef rate rel_ms in k *. m.xg +. (1. -. k) *. need));
+      m.sus <- sus_k *. m.sus +. (1. -. sus_k) *. (-20. *. log10 (Float.max 1e-6 m.xg));
+      let ol = tap ll (float d) *. m.xg and orr = tap lr (float d) *. m.xg in
+      a.(2 * f) <- Float.max (-. ceiling) (Float.min ceiling ol);
+      a.(2 * f + 1) <- Float.max (-. ceiling) (Float.min ceiling orr)
+    done
+  | Exciter, S_exc x ->
+    if v.(0) <> x.efreq then begin
+      x.efreq <- v.(0);
+      List.iter (fun q -> design q r 4. v.(0) 0. 0.7071) [ x.el; x.er; x.hl2; x.hr2 ]
+    end;
+    let g = db_to v.(1) and tube = v.(2) < 0.5 and amount = v.(3) and out = db_to v.(4) in
+    let bias = 0.3 in
+    let shape u = if tube then tanh (u +. bias) -. tanh bias else tanh u in
+    (* (twice the rate: the half-way frame by interpolation, both shaped,
+       their average a frame) *)
+    let added band prev = (0.5 *. (shape (0.5 *. (band +. prev) *. g) +. shape (band *. g))) /. g -. 0.5 *. (band +. 0.5 *. (band +. prev)) in
+    for f = 0 to n - 1 do
+      let l = a.(2 * f) and rr = a.(2 * f + 1) in
+      let bl = run x.el l and br = run x.er rr in
+      let hl = run x.hl2 (added bl x.pl) and hr = run x.hr2 (added br x.pr) in
+      x.pl <- bl; x.pr <- br;
+      a.(2 * f) <- (l +. 2. *. amount *. hl) *. out;
+      a.(2 * f + 1) <- (rr +. 2. *. amount *. hr) *. out
+    done
+  | Imager, S_img m ->
+    let f1 = v.(0) and f2 = Float.max v.(1) (v.(0) *. 1.5) in
+    let k = coef rate 300. in
+    let acc j l rr =
+      m.lr.(j) <- k *. m.lr.(j) +. (1. -. k) *. l *. rr;
+      m.ll.(j) <- k *. m.ll.(j) +. (1. -. k) *. l *. l;
+      m.rr2.(j) <- k *. m.rr2.(j) +. (1. -. k) *. rr *. rr in
+    for f = 0 to n - 1 do
+      let l0, l1, l2 = split3 m.il r f1 f2 a.(2 * f) and r0, r1, r2 = split3 m.ir r f1 f2 a.(2 * f + 1) in
+      let ol = ref 0. and orr = ref 0. in
+      let band j bl br =
+        let mid = 0.5 *. (bl +. br) and side = 0.5 *. (bl -. br) *. v.(2 + j) in
+        let l = mid +. side and rr = mid -. side in
+        acc j l rr;
+        ol := !ol +. l; orr := !orr +. rr in
+      band 0 l0 r0; band 1 l1 r1; band 2 l2 r2;
+      acc 3 !ol !orr;
+      a.(2 * f) <- !ol; a.(2 * f + 1) <- !orr
+    done
+  | DeEsser, S_dess d ->
+    if v.(0) <> d.dfreq then begin
+      d.dfreq <- v.(0); d.sg <- 1.; design d.dl r 4. v.(0) 0. 0.7071; design d.dr r 4. v.(0) 0. 0.7071
+    end;
+    let thr = v.(1) and range = v.(2) and wide = v.(4) >= 0.5 and listen = v.(5) >= 0.5 in
+    let att = coef rate 0.5 and rel = coef rate v.(3) in
+    for f = 0 to n - 1 do
+      let l = a.(2 * f) and rr = a.(2 * f + 1) in
+      let hl = run d.dl l and hr = run d.dr rr in
+      let x = Float.max (Float.abs hl) (Float.abs hr) in
+      d.denv <- (if x > d.denv then att else rel) *. d.denv +. (1. -. (if x > d.denv then att else rel)) *. x;
+      let target = Float.min range (Float.max 0. (0.75 *. (to_db d.denv -. thr))) in
+      let k = if target > d.dgr then att else rel in
+      d.dgr <- k *. d.dgr +. (1. -. k) *. target;
+      let g = db_to (-. d.dgr) in
+      if listen then (a.(2 * f) <- hl; a.(2 * f + 1) <- hr)
+      else if wide then (a.(2 * f) <- l *. g; a.(2 * f + 1) <- rr *. g)
+      else begin
+        (* (split: a high shelf at the frequency, its gain the reduction,
+           designed again every 16 frames when it moved) *)
+        if f land 15 = 0 && Float.abs (-. d.dgr -. d.sg) > 0.05 then begin
+          d.sg <- -. d.dgr; design d.sl r 3. d.dfreq d.sg 0.7071; design d.sr r 3. d.dfreq d.sg 0.7071
+        end;
+        a.(2 * f) <- (if d.sg > -0.05 then l else run d.sl l);
+        a.(2 * f + 1) <- (if d.sg > -0.05 then rr else run d.sr rr)
+      end
+    done
   | Convolution file, S_conv c ->
     (* its response: made again only when the space, its size or damping, or the file change *)
     let space = int_of_float (Float.round v.(0)) in
@@ -387,6 +648,44 @@ let process rate k (v : float array) s (a : float array) n =
          a.(2 * f) <- l *. (1. -. mix) +. (m +. s) *. mix;
          a.(2 * f + 1) <- rr *. (1. -. mix) +. (m -. s) *. mix
        done)
+  | Cabinet file, S_conv c ->
+    let idx = max 0 (min (Array.length cabinets - 1) (int_of_float (Float.round v.(0)))) in
+    let key = (file, (if file = "" then idx else -1), 0., 0.) in
+    if key <> c.ckey then begin
+      c.ckey <- key;
+      let made () = let h = cabinet_ir rate idx in (h, Array.copy h) in
+      let l, rr =
+        if file = "" then made ()
+        else match !ir_file file rate with
+          | Some (l, rr) when Array.length l > 0 -> (l, rr)
+          | _ -> !ir_failed file; made () in
+      (* (unity for a flat spectrum: its energy one) *)
+      let l, rr = Conv.normalize l rr in
+      c.eng <- Some (Conv.create l rr)
+    end;
+    (match c.eng with
+     | None -> ()
+     | Some eng ->
+       if Array.length c.xs < n then (c.xs <- Array.make n 0.; c.wl <- Array.make n 0.; c.wr <- Array.make n 0.);
+       for f = 0 to n - 1 do c.xs.(f) <- 0.5 *. (a.(2 * f) +. a.(2 * f + 1)) done;
+       Conv.process eng c.xs c.wl c.wr n;
+       let k_hp = exp (-2. *. Float.pi *. v.(1) /. r) and k_lp = exp (-2. *. Float.pi *. Float.min v.(2) (0.45 *. r) /. r) in
+       let mix = v.(3) and out = db_to v.(4) in
+       let lp_on = v.(2) < 19999. in
+       for f = 0 to n - 1 do
+         let l = a.(2 * f) and rr = a.(2 * f + 1) in
+         let wl = c.wl.(f) and wr = c.wr.(f) in
+         let hl = k_hp *. (c.hp_l +. wl -. c.hx_l) and hr = k_hp *. (c.hp_r +. wr -. c.hx_r) in
+         c.hx_l <- wl; c.hx_r <- wr; c.hp_l <- hl; c.hp_r <- hr;
+         let ol, orr =
+           if lp_on then begin
+             c.lp_l <- k_lp *. c.lp_l +. (1. -. k_lp) *. hl;
+             c.lp_r <- k_lp *. c.lp_r +. (1. -. k_lp) *. hr;
+             (c.lp_l, c.lp_r)
+           end else (hl, hr) in
+         a.(2 * f) <- (l *. (1. -. mix) +. ol *. mix) *. out;
+         a.(2 * f + 1) <- (rr *. (1. -. mix) +. orr *. mix) *. out
+       done)
   | Width, _ ->
     let wd = v.(0) in
     for f = 0 to n - 1 do
@@ -397,9 +696,46 @@ let process rate k (v : float array) s (a : float array) n =
   | Plugin _, S_plugin (Some h) -> h.run a n v
   | _ -> ()
 
+(* the dynamics' static curves, as their panels draw them: the output's
+   level (dB) for an input's [x] (dB), its settings [v]; neg_infinity:
+   closed (a gate) *)
+let has_curve = function Compressor | Limiter | Gate | DeEsser | Maximizer -> true | _ -> false
+let curve k (v : float array) x =
+  match k with
+  | Compressor ->
+    let thr = v.(0) and ratio = v.(1) and knee = v.(2) and makeup = v.(5) in
+    let over = x -. thr in
+    let red =
+      if 2. *. over < -. knee then 0.
+      else if knee > 0. && 2. *. Float.abs over <= knee then (1. /. ratio -. 1.) *. (over +. knee /. 2.) ** 2. /. (2. *. knee)
+      else (1. /. ratio -. 1.) *. over in
+    x +. red +. makeup
+  | Limiter -> Float.min (x +. v.(1)) v.(0)
+  | Maximizer -> Float.min (x -. v.(0)) v.(1)
+  | Gate -> if x >= v.(0) then x else neg_infinity
+  | DeEsser -> x -. Float.min v.(2) (Float.max 0. (0.75 *. (x -. v.(1))))
+  | _ -> x
+
+(* what its detector hears now, linear, when it is not the input's peak
+   (a de-esser's: the band) *)
+let detector = function S_dess d -> Some d.denv | _ -> None
+
+(* more to show than one reduction: held (the most since the window looked,
+   falling back: a multiband's reductions, dB) or as it is now (an
+   imager's correlations, a band each and the whole) *)
+type extra = Held of float array | Now of float array
+let correlation lr ll rr = let d = sqrt (ll *. rr) in if d < 1e-9 then 1. else Float.max (-1.) (Float.min 1. (lr /. d))
+let extra = function
+  | S_mb m -> Some (Held (Array.copy m.mgr))
+  | S_img m -> Some (Now (Array.init 4 (fun j -> correlation m.lr.(j) m.ll.(j) m.rr2.(j))))
+  | _ -> None
+
 (* how much it takes away now, in dB (a compressor, a limiter, a gate) *)
 let reduction = function
   | S_comp c -> Some (Float.max 0. (-. c.gain_db))
   | S_lim lm -> Some (if lm.g >= 1. then 0. else -20. *. log10 (Float.max 1e-6 lm.g))
   | S_gate gt -> Some (Float.min 60. (if gt.g >= 1. then 0. else -20. *. log10 (Float.max 1e-6 gt.g)))
+  | S_dess d -> Some d.dgr
+  | S_maxi m -> Some (if m.xg >= 1. then 0. else -20. *. log10 (Float.max 1e-6 m.xg))
+  | S_mb m -> Some (Array.fold_left Float.max 0. m.mgr)
   | _ -> None

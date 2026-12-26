@@ -9,7 +9,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe gig.wav ...          those files, a track each
     euterpe song.eut             a project saved before
 
-## What it does (version 0.1d)
+## What it does (version 0.2)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
@@ -25,7 +25,15 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   Snap (G) brings moves, trims and selections onto clips' edges, markers
   and the playhead; Ripple on or off (a gap, or what follows moved back),
   and on all tracks at once. Clips that overlap crossfade (equal power)
-  over the overlap, an X shows where. A grid of bars and beats (Grid,
+  over the overlap, an X shows where; clips butted together (after a
+  split and a delete, say) crossfade over 10 ms around the joint, and an
+  edge with no fade of its own fades over 3 ms: no clicks (Options,
+  Clickless edges). A clip's volume (before the track's effects and
+  fader): its yellow line dragged up or down, or . and ,. Stretch and
+  transpose (T, or Edit): a clip's length from 25 to 400% with its pitch
+  kept, its pitch up or down 24 semitones with its length kept (a phase
+  vocoder; the original untouched, the result cached); Shift and a drag
+  of its right edge stretches it. A grid of bars and beats (Grid,
   or Shift+G: its tempo and meter, Enter sets them) on the ruler and
   over the clips, its beats snapping targets; markers dragged by their
   flags, regions by their edges or whole, snapping too. The Options menu
@@ -40,8 +48,27 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   changed, rendered the same: a six-band EQ (its graph: a dot a band,
   dragged for frequency and gain, the wheel for Q, an analyser behind
   it), compressor, look-ahead limiter, reverb, delay, chorus, flanger,
-  gate, stereo width; their gain reduction shown; dragged to reorder;
-  ready-made chains (Mastering, Vocal, Live recording).
+  gate, maximizer (louder by its threshold into a true-peak limiter:
+  the peaks between samples kept under its ceiling; its character the
+  release; Match sets the threshold for a loudness target from the
+  master's integrated loudness), multiband compressor (three bands on draggable crossovers, a
+  compressor each, each band's reduction shown in its region; a band
+  clicked shows its knobs, in its colour), imager (three bands' stereo
+  width, from mono to twice as wide, each band dragged up or down; the
+  correlation shown), exciter (harmonics added above a frequency: tube,
+  even ones, or tape, odd ones), cabinet (a guitar speaker by its
+  impulse response: your WAV or FLAC files, or three made from speakers'
+  curves; fully wet, low and high cut), de-esser (the sibilance above a frequency lowered alone, or the
+  whole; its band heard alone to find it), stereo width; the dynamics'
+  curves drawn (input against output, the level now a dot on it; the
+  threshold's point dragged, a compressor's ratio by its line above it,
+  its knee by the wheel, a limiter's ceiling; each part in the colour of
+  the knob that moves it) and their gain reduction on a reverse meter; dragged to reorder;
+  ready-made chains (Mastering, Vocal, Live recording), and your own:
+  the picker's "Save this chain..." keeps a track's or the master's
+  chain (settings, bypass, plugins' states) in ~/.euterpe/chains, listed
+  then under Chains (From: Yours); an effect's Presets button saves its
+  settings or loads them (~/.euterpe/presets).
 - **A channel's effects:** a chain of inserts (any number; its page,
   the channel's name clicked, shows them as tabs) and an FX bank: Mix,
   Add FX return (Hall, Plate, Room, Cathedral by convolution, Delay,

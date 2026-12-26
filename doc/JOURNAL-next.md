@@ -5042,6 +5042,114 @@ NOT BUILT here, not checked" in the round's summary where they are not.
 **Lesson.** A section that skips itself must say so where the result is read. And
 new checks should make the count grow: look at it.
 
+## 2026-12-26 — pkgsrc for MyNOX: the trial, and a tool built as MyNOS's (mynos-7wqy.7)
+
+**What.** pkgsrc 2026Q3 cross-building for MyNOX x86-64 on super6k: zlib,
+Lua, less and git (with OpenSSL, curl, ncurses...), 15 packages of MyNOS's in
+27 minutes from scratch; in MyNOX, Lua, less, git's commits and `git
+ls-remote https://...` work. MyNOS's files: `ports/pkgsrc`; the results and
+the choice: `doc/decisions/pkgsrc.md`.
+
+**Symptom.** gettext-tools, a tool for the build machine that git needs, was
+packaged without its shared libraries and refused (files in the PLIST not
+installed). Built by hand from its folder it passed; as git's dependency it
+failed, in parallel or not.
+
+**Diagnosis.** Its PLIST had "No shared objects" comments: MyNOS's
+`SHLIB_TYPE=none`, in a build for Linux. `bmake show-var VARNAME=MAKEFLAGS` in
+git's folder: `OPSYS=MyNOS`.
+
+**Cause.** pkgsrc's `bsd.prefs.mk` hands OPSYS, OS_VERSION and OPSYS_VERSION
+to every make it starts, on the command line; there they win over its own
+assignment (`OPSYS` is the target's or the build machine's as the build is).
+From NetBSD to NetBSD both are the same, and nobody saw it. A first fix, the
+native names given to tool builds in `depends.mk`, broke the cross libtool,
+which is built as a tool but for the target.
+
+**Fix.** Those three are not handed down any more: each make computes them.
+(ports/pkgsrc/pkgsrc.patch, the first of its five changes.)
+
+**Also.** A configure test linking with `-lc` put musl before libmynos, and
+every link test failed on twice-defined `readlink`, `_Exit`, stdio: the
+compiler's wrapper drops `-lc` (the compiler adds the C library last anyway).
+
+**Lesson.** When a package passes alone and fails as a dependency, compare
+what the two makes are given, not only what they do.
+
+## 2026-12-26 — Half the fonts refused on the i386 (mynos-8na3)
+
+**Symptom.** On the i386, `uifont: LiberationMono-Regular.ttf: "font: int out of
+range"`: the windows' text in the bitmap font, and a page's fonts replaced by others.
+Found by agent1 on the branch `users`, where the message broke a test by chance.
+
+**Cause.** fontd numbers a font by a hash of 31 bits. An OCaml int on the i386 has 31
+bits, sign included: a hash above 2^30 does not fit, and `Wire` refuses the reply. Seven
+of the system's thirteen fonts, always the same ones, all four Liberation Mono. The
+check of fontd loaded Liberation Sans Regular only, which is one of the other six.
+
+**Fix.** 30 bits. The check loads every font of `/share/fonts`.
+
+**Lesson.** A C service's numbers for OCaml stay below 2^30, as the kernel's ports do.
+Where the data decide, a check with one sample says little: all of them, when they are few.
+
+## 2026-12-26 — A shared stream refused hung its program and soundd's thread (mynos-45en)
+
+**Symptom.** Found by agent1 on `users`: a program refused the duplex stream waited for
+ever.
+
+**Cause.** open_shared, duplex, source and sink are two messages on one connection: the
+request, then the ring, shared. soundd refused a bad request at once, without taking the
+ring: the program waited for it to be taken, soundd for its answer to be.
+
+**Fix.** `refuse_ring`: the ring taken, then the answer. ringtest asks for two rings that
+soundd refuses before its own.
+
+**Lesson.** On a connection without a buffer, who refuses the first of two messages takes
+the second all the same.
+
+## 2026-12-26 — "memory comes back" failed on a busy machine (mynos-jkgy)
+
+**Symptom.** The stress test, once in a whole suite: free pages 6022 before, 6016 after,
+and 4 are allowed. Alone, 48 times out of 48, at most one page of difference.
+
+**Diagnosis.** After is 6016 always; it is *before* that was not the usual 6017. On an
+emulated machine with too few processors: from 6016 to 6047 before, 6016 after, and the
+check fails 18 times in 31.
+
+**Cause.** Before the first measure the test does everything once, so that the kernel's
+heap has its working size. How large that is depends on how many clients of a batch are
+there together, and on a slow machine they came one after the other: the heap grew later,
+in the part measured.
+
+**Fix.** The first rounds go on until the measure stays the same for three, 20 at most:
+0 failures in 23 there. A copy of the test that loses 5 KB a round still fails (100 pages).
+
+**Lesson.** Of two measures compared, look at which one is unusual before looking for a
+leak.
+
+## 2026-12-26 — The System window: another recording's ghost out of sight (mynos-uru0)
+
+**Symptom.** "another boot's service, a ghost" failed in a whole suite now and then, on
+the i386, 30 seconds waited or not. The second time the screens were kept.
+
+**Diagnosis.** In the screen the recording is open, with three ghosts among the programs.
+The one looked for, a service of pid 14, is not there: the row of the services begins at
+pid 17, scrolled.
+
+**Cause.** A step of a recording scrolls the rows to show its processes. The test had
+stopped the recording before at its third step, a call that changes from run to run: when
+it was to fontd, at the row's end, the row stayed there for the next recording too.
+
+**Fix.** A recording opened starts with the rows at their start. The test scrolls the
+services on purpose before it opens the recording, so that it tries this every time.
+
+**Lesson.** A longer wait hid nothing here, and the screens of the failure said it at once:
+a check that fails now and then keeps what it saw.
+
+## 2026-12-26 — "A call selected in the list": 599 pixels of 600 (found on users)
+
+**Symptom.** The gui check failed once in five whole suites, on x86-64 with an ext2 disk.
+
 ## 2026-12-26 — Several users: what the namespace did not protect (mynos-t6ra.1, branch users)
 
 **Finding.** A home of one's own by a bind in the session's namespace is not
@@ -5212,24 +5320,6 @@ answer to be taken. Every early refusal of a request with a ring did so, for ins
 
 **Lesson.** A rule in one door is checked at that door. List the ways in from the thing
 that is guarded, not from the requests one remembers.
-
-## 2026-12-26 — Half the fonts refused on the i386 (branch users; on next and main too)
-
-**Symptom.** Ariadne in calls.py ended by "I/O error", on a slower machine only. It was
-writing `uifont: LiberationMono-Regular.ttf: "font: int out of range"` to an ssh that had
-gone.
-
-**Cause.** fontd numbers a font by a hash of 31 bits. An OCaml int on the i386 has 31
-bits, sign included: a hash above 2^30 does not fit, and `Wire` refuses the reply. Half
-of all fonts, always the same ones; the program used its bitmap font instead.
-
-**Fix.** 30 bits.
-
-**Lesson.** A C service's numbers for OCaml stay below 2^30, as the kernel's ports do.
-
-## 2026-12-26 — "A call selected in the list": 599 pixels of 600 (branch users)
-
-**Symptom.** The gui check failed once, in a whole suite on x86-64 with an ext2 disk.
 
 **Cause.** The screens kept show the row selected. The check counted the selection's blue
 along a line that crosses the row's letters, and wanted more than 600 of 900: the first

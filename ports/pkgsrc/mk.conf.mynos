@@ -1,0 +1,37 @@
+# MyNOS: cross builds (pkgsrc trial, mynos-7wqy.7)
+.ifdef BSD_PKG_MK
+USE_CROSS_COMPILE?=		yes
+TOOLDIR=			/t/tooldir
+CROSS_DESTDIR=			/t/cross-destdir
+CROSS_MACHINE_ARCH=		x86_64
+CROSS_OPSYS=			MyNOS
+CROSS_OS_VERSION=		2.0
+CROSS_OPSYS_VERSION=		020000
+CROSS_LOWER_OPSYS=		linux
+CROSS_LOWER_OPSYS_VERSUFFIX=	-musl
+CROSS_LOWER_OS_VARIANT=		# empty
+CROSS_LOWER_VARIANT_VERSION=	# empty
+CROSS_LOWER_VENDOR=		pc
+CROSS_OBJECT_FMT=		ELF
+CROSS_LOCALBASE=		/usr/local
+CROSS_SYSCONFBASE=		/etc
+CROSS_VARBASE=			/var
+ALLOW_VULNERABLE_PACKAGES=	yes
+NATIVE_CC:=		/usr/bin/gcc
+NATIVE_CXX:=		/usr/bin/g++
+READLINE_DEFAULT=	editline	# readline has info files: install-info:run is not cross
+PKG_OPTIONS.curl=	-idn	# libidn2 has info files (install-info:run)
+OPENSSL_HOST.MyNOS-x86_64=	linux-x86_64 no-shared no-module	# OpenSSL s own target names; static, providers inside libcrypto
+.if ${PKGPATH:U} == "devel/git-base"
+# answers to the tests configure would run on MyNOS (musl, libmynos)
+CONFIGURE_ENV+=	ac_cv_iconv_omits_bom=yes ac_cv_fread_reads_directories=yes
+CONFIGURE_ENV+=	ac_cv_snprintf_returns_bogus=no ac_cv_c_regex_with_reg_startend=no
+# static: curl with what it links with (its libcurl.pc)
+_MYNOS_CURL_LIBS=	-lcurl -lnghttp2 -lssl -lcrypto -lz -pthread
+CONFIGURE_ENV+=	ac_cv_lib_curl_curl_global_init=yes
+MAKE_FLAGS+=	CURL_LDFLAGS="${_MYNOS_CURL_LIBS}"
+.endif
+.if ${PKGPATH:U} == "pkgtools/pkg_install-info"
+LDFLAGS+=	-Wl,--allow-multiple-definition	# its getopt and musl s, static
+.endif
+.endif

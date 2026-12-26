@@ -676,9 +676,16 @@ let add_link o l =
 let add_anchor o id y = if o.dry = 0 then o.anchors_ <- (id, y) :: o.anchors_
 
 (* what was emitted since a mark, moved by (dx, dy) *)
-type mark = { mi : int; ml : int; ma : int; mh : int; mf : int; ms : int }
-let mark o = { mi = Buf.length o.items_; ml = Buf.length o.links_; ma = List.length o.anchors_;
-               mh = Buf.length o.hits_; mf = Buf.length o.frags_; ms = List.length o.scrollers_ }
+(* (the anchors' and scrollers' lists as they were: those added since, the
+   entries before that one, the lists only grown at their head; not their
+   lengths, each a walk of the whole list, a box's at each box, quadratic
+   on a page of many ids: mynos-3a9g.89.8) *)
+type mark = { mi : int; ml : int; ma : (string * int) list; mh : int; mf : int; ms : (int * scroller) list }
+let mark o = { mi = Buf.length o.items_; ml = Buf.length o.links_; ma = o.anchors_;
+               mh = Buf.length o.hits_; mf = Buf.length o.frags_; ms = o.scrollers_ }
+(* a list's entries before [l0], its tail, mapped by [f]; the rest shared *)
+let rec map_since l0 f l = if l == l0 then l else match l with x :: r -> f x :: map_since l0 f r | [] -> []
+let rec since l0 l = if l == l0 then [] else match l with x :: r -> x :: since l0 r | [] -> []
 
 (* a hit's laid out box (hu) moved with it *)
 let move_hu dx dy = Option.map (fun (x, y, w, h) -> (x + dx, y + dy, w, h))
@@ -753,10 +760,9 @@ let translate ?(items = true) o m dx dy =
     done;
     (* (the entries added since the mark: the list's first ones, the
        rest kept as it is) *)
-    let rec map_first k f l = if k <= 0 then l else match l with x :: r -> f x :: map_first (k - 1) f r | [] -> [] in
     if dy <> 0 then
-      o.anchors_ <- map_first (List.length o.anchors_ - m.ma) (fun (id, y) -> (id, y + dy)) o.anchors_;
-    o.scrollers_ <- map_first (List.length o.scrollers_ - m.ms)
+      o.anchors_ <- map_since m.ma (fun (id, y) -> (id, y + dy)) o.anchors_;
+    o.scrollers_ <- map_since m.ms
         (fun (id, (sc : scroller)) -> (id, { sc with spx = sc.spx + dx; spy = sc.spy + dy })) o.scrollers_
   end
 
@@ -1339,6 +1345,24 @@ let seal o m ~key ~pos =
         let rec entries i acc = function
           | r :: rest when r.ra = i -> entries r.rb ((r.rmin, r.rmax) :: acc) rest
           | rest -> if i >= n then List.rev acc else entries (i + 1) ((i, i) :: acc) rest in
+        (* (first, both checks in one walk, nothing made: entries as low
+           and high in two arrays; a forced layout's whole page, already in
+           order, mynos-3a9g.89.8) *)
+        let lo = Array.make (n - from) 0 and hi = Array.make (n - from) 0 in
+        let k = ref 0 in
+        let rec fill i = function
+          | r :: rest when r.ra = i -> lo.(!k) <- r.rmin; hi.(!k) <- r.rmax; incr k; fill r.rb rest
+          | rest -> if i < n then begin lo.(!k) <- i; hi.(!k) <- i; incr k; fill (i + 1) rest end in
+        fill from (List.rev ranges);
+        let k = !k in
+        let fine = ref true and i = ref 1 in
+        while !fine && !i < k do
+          let x0 = lo.(!i - 1) and x = hi.(!i - 1) and y = lo.(!i) in
+          if not ((x0 == x || compare_okeys (ok x0) (ok y) <= 0)
+                  && (zk x == zk y || zcompare (zk x) (zk y) <= 0) && compare_okeys (ok x) (ok y) <= 0) then fine := false;
+          incr i
+        done;
+        if k > 0 && !fine then Some { ra = from; rb = n; rmin = lo.(0); rmax = hi.(k - 1) } else
         let a = Array.of_list (entries from [] (List.rev ranges)) in
         let k = Array.length a in
         let sorted = ref true in
@@ -3216,8 +3240,11 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     else if not clean then (why_not.(1) <- why_not.(1) + 1; None)
     else match Hashtbl.find_opt o.replay n.id with
       | Some r when r.r_x = x && r.r_cw = cw && r.r_fw = force_w && r.r_fh = force_h && r.r_valign = valign && r.r_cbh = o.cbh
-                    && r.r_legacy = legacy && r.r_own = own && r.r_zctx = o.zctx
-                    && o.clip = Option.map (fun (a, b, c, d) -> (a, b + y - r.r_y, c, d + y - r.r_y)) r.r_clip -> Some r
+                    && r.r_legacy = legacy && r.r_own = own && (r.r_zctx == o.zctx || r.r_zctx = o.zctx)
+                    && (let dy = y - r.r_y in match o.clip, r.r_clip with
+                        | None, None -> true
+                        | Some (a, b, c, d), Some (a', b', c', d') -> a = a' && b = b' + dy && c = c' && d = d' + dy
+                        | _ -> false) -> Some r
       | Some _ -> why_not.(3) <- why_not.(3) + 1; None
       | None -> why_not.(2) <- why_not.(2) + 1; None in
   (* a measurement (dry): a clean box laid out last time with the same
@@ -3240,18 +3267,15 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
   match dry_hit with
   | Some res -> incr stats_dry_replayed; merge_bl res; res
   | None ->
-  let m = mark o and nu = List.length o.unsized_ and ng = List.length o.grids_ and cbh_in = o.cbh in
+  let m = mark o and nu = o.unsized_ and ng = o.grids_ and cbh_in = o.cbh in
   (* (its items' order keys, kept relative to where it began: the prefix
      then, and the number, both of the next item's) *)
   let oprefix0 = o.oprefix and oseq0 = o.oseq and nsticky0 = o.nsticky in
   let rec record res = timed "record" (fun () -> record_ res)
   and record_ res =
     let slice d from = Buf.sub d from (Buf.length d - from) in
-    (* (the entries added since: at the list's head; its length taken
-       once, the first ones copied, not the whole list walked for each) *)
-    let fresh l n0 =
-      let rec take k l = if k <= 0 then [] else match l with x :: r -> x :: take (k - 1) r | [] -> [] in
-      take (List.length l - n0) l in
+    (* (the entries added since: at the list's head, before the list as it was) *)
+    let fresh l l0 = since l0 l in
     Hashtbl.replace o.recorded_ n.id
       { r_x = x; r_y = y; r_cw = cw; r_fw = force_w; r_fh = force_h; r_valign = valign; r_cbh = cbh_in; r_legacy = legacy;
         r_clip = o.clip; r_own = own; r_zctx = o.zctx; r_items = slice o.items_ m.mi; r_zkeys = slice o.zkeys_ m.mi;
@@ -3280,7 +3304,11 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
      if r.r_otop = -2 then
        r.r_otop <- Array.fold_left (fun m k -> let d = fst (rel k) in max m (if d >= unit_base / 2 then d - unit_base else d))
            (-1) r.r_okeys;
-     if o.oseq = r.r_oseq && o.oprefix = r.r_oprefix then Buf.append_array o.okeys_ r.r_okeys
+     (* (keys need only their order, not every number: one past where it
+        began under the same prefix kept, the numbers skipped, nothing
+        made anew; the rows below a row emitting fewer items) *)
+     let same = o.oprefix == r.r_oprefix || o.oprefix = r.r_oprefix in
+     if same && o.oseq <= r.r_oseq then begin o.oseq <- r.r_oseq; Buf.append_array o.okeys_ r.r_okeys end
      else Array.iter (fun k -> let d, rest = rel k in Buf.add_last o.okeys_ (o.oprefix @ (o.oseq + d) :: rest)) r.r_okeys;
      o.oseq <- o.oseq + r.r_otop + 1);
     Buf.append_array o.links_ r.r_links;
@@ -3292,16 +3320,25 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     o.scrollers_ <- r.r_scrollers @ o.scrollers_;
     translate o m 0 (y - r.r_y);
     merge_bl r.r_result;
-    (* (its record kept, wherever it is now: recorded anew, its items would
-       be copied and their keys made once more, and a replay moves them
-       from where the record has them anyway; the rows below a row
-       inserted in a long list, each recorded anew at each forced layout,
-       mynos-3a9g.89.8. An animation's frames replay most of a page,
-       mynos-3a9g.83) *)
-    Hashtbl.replace o.recorded_ n.id r;
+    (* (its record kept as it is when it is where it was, its keys those
+       it has; else as it is now, moved and its keys made anew: copied once,
+       not moved and made anew at each forced layout to follow, the rows
+       below a row grown by a line, mynos-3a9g.89.8. An animation's frames
+       replay most of a page, mynos-3a9g.83) *)
+    let rebuilt = Buf.length o.okeys_ > m.mi && not (Buf.get o.okeys_ m.mi == r.r_okeys.(0)) in
+    if y = r.r_y && not rebuilt then Hashtbl.replace o.recorded_ n.id r
+    else begin
+      let slice d from = Buf.sub d from (Buf.length d - from) in
+      Hashtbl.replace o.recorded_ n.id
+        { r with r_y = y; r_clip = o.clip; r_items = slice o.items_ m.mi;
+                 r_okeys = (if rebuilt then slice o.okeys_ m.mi else r.r_okeys);
+                 r_oprefix = (if rebuilt then oprefix0 else r.r_oprefix); r_oseq = (if rebuilt then oseq0 else r.r_oseq);
+                 r_links = slice o.links_ m.ml; r_hits = slice o.hits_ m.mh; r_frags = slice o.frags_ m.mf;
+                 r_anchors = since m.ma o.anchors_; r_scrollers = since m.ms o.scrollers_ }
+    end;
     r.r_result
   | None ->
-    let abs0 = List.map (fun l -> List.length !l) o.abs in
+    let abs0 = List.map (fun l -> !l) o.abs in
     let fb0 = o.firstbl and lb0 = o.lastbl in
     o.firstbl <- -1; o.lastbl <- -1;
     let res = block_whole o ?force_w ?force_h ~valign ?legacy ~bfc n st ~x ~y ~cw ~depth in
@@ -3310,7 +3347,9 @@ and block_ o ?force_w ?force_h ?(valign = 0) ?legacy ~bfc (n : Dom.node) (st : S
     o.firstbl <- fb0; o.lastbl <- lb0;
     merge_bl res;
     (* (nothing escaped: no positioned descendant for a box outside, no float) *)
-    if candidate && List.map (fun l -> List.length !l) o.abs = abs0 && (own || bfc.floats = []) then record res;
+    (* (the lists as they were, by identity: one only grows at its head) *)
+    if candidate && (try List.for_all2 (fun l l0 -> !l == l0) o.abs abs0 with Invalid_argument _ -> false)
+       && (own || bfc.floats = []) then record res;
     res
 
 (* a flex or grid item: an in-flow child of a flex or grid container (its
@@ -5703,6 +5742,9 @@ type cache = {
   mutable c_size : int * int;
   c_pics : (string, (int * int) option) Hashtbl.t;    (* the pictures' sizes they were measured with *)
   mutable c_boxes : (int, recorded) Hashtbl.t;         (* the last layout's boxes (incremental layout) *)
+  (* the last layout's items' painting order, and the keys it was sorted by:
+     the same keys, the same order, not sorted again *)
+  mutable c_order : ((int * int) list array * int list array * int array) option;
   mutable c_dirty : (int, unit) Hashtbl.t option;      (* the elements whose subtree changed since (None: all) *)
   c_shapes : (int, int) Hashtbl.t;   (* each node's shape when laid out: its children's ids (an element), its length (a text) *)
   c_font_keys : (int, string) Hashtbl.t;   (* each element's font when laid out: a web font arrived, those whose font is another changed *)
@@ -5729,13 +5771,13 @@ let shape (n : Dom.node) =
   | _ -> Hashtbl.hash (List.map (fun (k : Dom.node) -> k.id) (Nodes.flat_children n))
 
 let new_cache () = { c_measures = Hashtbl.create 1024; c_intrinsics = Hashtbl.create 1024; c_svgs = Hashtbl.create 16; c_svg_was = Hashtbl.create 4; c_styles = None; c_size = (0, 0);
-                     c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None;
+                     c_pics = Hashtbl.create 64; c_boxes = Hashtbl.create 1; c_dirty = None; c_order = None;
                      c_shapes = Hashtbl.create 1024; c_font_keys = Hashtbl.create 1024; c_mutations = -1; c_font_gen = -1;
                      c_nodes = Hashtbl.create 1024; c_nodes_at = -1; c_imgs = []; c_uses = []; c_added = 0; c_lost_gen = -1 }
 
 let reset_cache c =
   Hashtbl.reset c.c_measures; Hashtbl.reset c.c_intrinsics; Hashtbl.iter (fun _ k -> k.s_clean <- false) c.c_svgs; Hashtbl.reset c.c_pics; c.c_styles <- None;
-  c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys;
+  c.c_boxes <- Hashtbl.create 1; c.c_dirty <- None; c.c_order <- None; Hashtbl.reset c.c_shapes; Hashtbl.reset c.c_font_keys;
   c.c_mutations <- -1; c.c_font_gen <- -1;
   Hashtbl.reset c.c_nodes; c.c_nodes_at <- -1; c.c_imgs <- []; c.c_uses <- []; c.c_added <- 0; c.c_lost_gen <- -1
 
@@ -6250,7 +6292,26 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
      sorted by tree order only if it is not yet. A stable sort of all of
      them, list keys compared, took 19 ms a layout for 15 000 items: a
      running animation's every frame, mynos-3a9g.83) *)
-  if Array.length zkeys = n_items && Array.length okeys = n_items && n_items > 1 then begin
+  (* (the keys those of the last layout, item for item, the same lists
+     mostly, replayed: its order. A forced layout's sort of a page of
+     24 000 items, for one box moved, mynos-3a9g.89.8) *)
+  let reused = match cache with
+    | Some { c_order = Some (pz, pk, po); _ } when Array.length pz = n_items && Array.length pk = n_items
+                                                   && Array.length zkeys = n_items && Array.length okeys = n_items ->
+      let same = ref true and i = ref 0 in
+      while !same && !i < n_items do
+        let a = zkeys.(!i) and b = pz.(!i) in
+        if a != b && compare_zkeys a b <> 0 then same := false
+        else begin
+          let a = okeys.(!i) and b = pk.(!i) in
+          if a != b && compare_okeys a b <> 0 then same := false
+        end;
+        incr i
+      done;
+      if !same then Array.blit po 0 order 0 n_items;
+      !same
+    | _ -> false in
+  if not reused && Array.length zkeys = n_items && Array.length okeys = n_items && n_items > 1 then begin
     let ranks = Hashtbl.create 16 in
     let seen = ref [] in
     Array.iter (fun k -> if not (List.memq k !seen) then begin
@@ -6260,13 +6321,16 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
     let r = ref 0 in
     Array.iteri (fun j k -> if j > 0 && compare_zkeys distinct.(j - 1) k <> 0 then incr r; Hashtbl.replace ranks k !r) distinct;
     let nranks = !r + 1 in
-    let last_k = ref zkeys.(0) and last_r = ref (Hashtbl.find ranks zkeys.(0)) in
-    let rank = Array.map (fun k -> if k != !last_k then (last_k := k; last_r := Hashtbl.find ranks k); !last_r) zkeys in
-    let starts = Array.make (nranks + 1) 0 in
-    Array.iter (fun r -> starts.(r + 1) <- starts.(r + 1) + 1) rank;
-    for j = 1 to nranks do starts.(j) <- starts.(j) + starts.(j - 1) done;
-    let fill = Array.sub starts 0 nranks in
-    Array.iteri (fun i r -> order.(fill.(r)) <- i; fill.(r) <- fill.(r) + 1) rank;
+    (* (one layer, a page with nothing positioned: the items as they are) *)
+    let starts = if nranks = 1 then [| 0; n_items |] else begin
+      let last_k = ref zkeys.(0) and last_r = ref (Hashtbl.find ranks zkeys.(0)) in
+      let rank = Array.map (fun k -> if k != !last_k then (last_k := k; last_r := Hashtbl.find ranks k); !last_r) zkeys in
+      let starts = Array.make (nranks + 1) 0 in
+      Array.iter (fun r -> starts.(r + 1) <- starts.(r + 1) + 1) rank;
+      for j = 1 to nranks do starts.(j) <- starts.(j) + starts.(j - 1) done;
+      let fill = Array.sub starts 0 nranks in
+      Array.iteri (fun i r -> order.(fill.(r)) <- i; fill.(r) <- fill.(r) + 1) rank;
+      starts end in
     for j = 0 to nranks - 1 do
       let a = starts.(j) and b = starts.(j + 1) in
       let sorted = ref true and i = ref (a + 1) in
@@ -6281,6 +6345,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
       end
     done
   end;
+  (match cache with Some c -> c.c_order <- Some (zkeys, okeys, order) | None -> ());
   let items = Array.map (fun i -> items.(i)) order in
   if !keep_keys then last_keys := Array.map (fun i -> (zkeys.(i), okeys.(i))) order;
   ph "sort";
@@ -6332,8 +6397,7 @@ let rec layout ?(image = fun _ -> None) ?natural ?cache ?changed ?tracked ?(scro
                plinks = ranges (fun m -> m.ml);
                (* (the scroll containers added: the list's first ones) *)
                pscrollers = List.concat_map (fun (a, b) ->
-                   List.filteri (fun i _ -> i < b.ms - a.ms) (List.filteri (fun i _ -> i >= List.length o.scrollers_ - b.ms) o.scrollers_)
-                   |> List.map fst) !fixed } in
+                   since a.ms b.ms |> List.map fst) !fixed } in
   let page = { items; links = links_a; height = max total bottom; background; canvas;
     anchors = o.anchors_; unsized = o.unsized_; grids = o.grids_; hits = hits_a;
     frags = frags_a; scrollers = o.scrollers_; pins; sticks; view = (width, height); base = None; shifted = None; zoomed = None; zoom_of = None } in

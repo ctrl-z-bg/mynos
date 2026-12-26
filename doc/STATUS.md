@@ -5584,6 +5584,28 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-25** — ext2fs refuses changes once init has closed the disk for the
   power-off (fs/1's new request `finish`): logd's lines left it "in use" one time in five soon after a start
   (mynos-8byl.4).
+- **2026-12-26** — pkgsrc tried for MyNOX (mynos-7wqy.7, Cesare's go): pkgsrc
+  2026Q3 cross-builds zlib, Lua, less and git for MyNOX x86-64 (15 packages of
+  MyNOS's, 27 minutes from scratch on super6k) with MyNOS's platform files
+  (`ports/pkgsrc`) and five small changes to pkgsrc, none to MyNOS; in MyNOX,
+  Lua, less, git's commits and `git ls-remote https://` work. The results, and
+  pkgsrc or recipes of our own for Cesare to choose: `doc/decisions/pkgsrc.md`.
+- **2026-12-26** — Euterpe 0.2 published (mynos-packages db76ec9, from next
+  9946d5c5): recording (soundd's duplex stream, virtio and USB interfaces;
+  metronome, count-in, punch, the latency measured by a loop cable),
+  clickless edges and clip volume lines, the dynamics' curves dragged and
+  colour-coded, compact panels, de-esser, multiband compressor, imager,
+  exciter, cabinet (made responses; real ones to come, mynos-dchy.20),
+  maximizer. x86_64 install test from a local index.
+- **2026-12-26** — Two defects found while working on `users`, fixed here too: on
+  the i386 fontd's numbers did not fit an OCaml int, and seven of the system's
+  thirteen fonts were refused (mynos-8na3); soundd hung, with the program, when it
+  refused a stream that a shared ring follows (mynos-45en). A check for each.
+- **2026-12-26** — The stress test's first measure of the memory waits until it is
+  steady (mynos-jkgy): on a busy machine it failed now and then, without a leak.
+- **2026-12-26** — The System window shows a recording's processes from the rows'
+  start: the scroll of the recording before could hide them (mynos-uru0, the check
+  that failed now and then on the i386).
 - **2026-12-26** — (branch `users`, not on `next`) Several users, step 1 begun
   (mynos-t6ra.1, doc/decisions/users.md): the kernel keeps a user and at most 32
   groups for each process (native 52), and holds signals, ports, the recorder and

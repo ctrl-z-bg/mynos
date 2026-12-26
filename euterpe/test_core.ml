@@ -4,6 +4,10 @@ let check name ok = if not ok then begin incr failures; Printf.printf "FAIL %s\n
 let near ?(eps = 1e-6) a b = Float.abs (a -. b) <= eps
 
 (* ---- Wav ---- *)
+(* (the mixing checks below count exact frames at clips' edges: the
+   short fades of clickless edges off, but where they are checked) *)
+let () = Mix.clickless := false
+
 let () =
   let a = [| 0.; 0.5; -0.5; 1.; -1.; 0.25 |] in
   List.iter (fun (depth, name, eps) ->
@@ -103,6 +107,56 @@ let () =
   check (Printf.sprintf "crossfade within: the outer back after (%.3f)" (level p2 2500)) (near (level p2 2500) 1.);
   check (Printf.sprintf "crossfade within: half way in (%.3f)" (level p2 740)) (Float.abs (level p2 740 -. sqrt 2.) < 0.02);
   check "crossfade: none without overlap" (Mix.crossfades 48000 [] = [])
+
+(* ---- clickless edges: joins crossfaded, free edges faded ---- *)
+let () =
+  let open Edit in
+  let sine _ start n = (Array.init (2 * n) (fun i -> sin (2. *. Float.pi *. 440. *. float (start + i / 2) /. 48000.)), 2) in
+  let block q a n = let o = Array.make (2 * n) 0. in Mix.render q sine a n o; Array.init n (fun f -> o.(2 * f)) in
+  let worst x = let w = ref 0. in for f = 1 to Array.length x - 1 do w := Float.max !w (Float.abs (x.(f) -. x.(f - 1))) done; !w in
+  let own = 2. *. Float.pi *. 440. /. 48000. in       (* (the sine's own largest step) *)
+  let p, t = add_track (empty 48000) in
+  let p, _ = add_clip p t ~source:1 ~src_start:0 ~len:2400 ~at:0 in
+  let joined, _ = add_clip p t ~source:1 ~src_start:1118 ~len:2400 ~at:2400 in   (* (a quarter cycle off: a jump of about 1) *)
+  Mix.clickless := false;
+  let hard = worst (block joined 2000 800) in
+  Mix.clickless := true;
+  let soft = worst (block joined 2000 800) in
+  Fun.protect ~finally:(fun () -> Mix.clickless := false) @@ fun () ->
+  check (Printf.sprintf "clickless: a join off phase jumps without (%.3f), not with (%.3f, the sine's own %.3f)" hard soft own)
+    (hard > 3. *. own && soft < 1.5 *. own);
+  let w, wt = add_track (empty 48000) in
+  let whole, _ = add_clip w wt ~source:1 ~src_start:0 ~len:4800 ~at:0 in
+  let cut = split whole wt 2400 in
+  check "clickless: a split that left the file continuous sounds the same" (block cut 2300 200 = block whole 2300 200);
+  let late, _ = add_clip w wt ~source:1 ~src_start:1000 ~len:4800 ~at:0 in
+  let b = block late 0 200 in
+  check (Printf.sprintf "clickless: a free start fades in (%.3f, then %.3f)" b.(0) (worst b)) (Float.abs b.(0) < 0.01 && worst b < 1.5 *. own)
+
+(* ---- clips stretched and transposed: the counts follow, projects keep them ---- *)
+let () =
+  let open Edit in
+  let p, t = add_track (empty 48000) in
+  let p, c = add_clip p t ~source:3 ~src_start:1000 ~len:4000 ~at:500 in
+  let q = set_stretch p c ~stretch:1.5 ~pitch:(-3.5) in
+  let cl q = match find_clip q c with Some (_, x) -> x | None -> failwith "clip" in
+  let x = cl q in
+  check (Printf.sprintf "stretch: start and length by the ratio (%d, %d)" x.src_start x.len) (x.src_start = 1500 && x.len = 6000 && x.at = 500);
+  let y = cl (set_stretch q c ~stretch:0.75 ~pitch:(-3.5)) in
+  check (Printf.sprintf "stretch again: from the last ratio (%d, %d)" y.src_start y.len) (y.src_start = 750 && y.len = 3000);
+  (match Project.of_string (Project.to_string q []) with
+   | (r, _, _) -> let z = match find_clip r c with Some (_, z) -> z | None -> failwith "clip" in
+     check "a project keeps a clip's stretch and pitch" (z.stretch = 1.5 && z.pitch = -3.5 && z.len = 6000))
+
+(* ---- chains saved by themselves: settings, bypass, a plugin's state ---- *)
+let () =
+  let st = String.init 300 (fun i -> Char.chr ((i * 31) land 255)) in
+  let l = [ { Project.skind = Fx.Compressor; svalues = [| -21.5; 4.; 6.; 10.; 150.; 2.; 0. |]; sbypass = false; sstate = None };
+            { skind = Fx.Maximizer; svalues = Fx.defaults Fx.Maximizer; sbypass = true; sstate = None };
+            { skind = Fx.Plugin "/x.clap#id"; svalues = [| 0.25; 0.5 |]; sbypass = false; sstate = Some st } ] in
+  let back = Project.chain_of_string (Project.chain_to_string l) in
+  check "a chain saved and read back (settings, bypass, a plugin's state)" (back = l);
+  check "not a chain: refused" (try ignore (Project.chain_of_string "hello\n"); false with Project.Bad _ -> true)
 
 (* ---- plugins' states in projects (base64) ---- *)
 let () =
