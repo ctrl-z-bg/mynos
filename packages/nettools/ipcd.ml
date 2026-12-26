@@ -620,6 +620,15 @@ let way_of e =
       | None, Some p when first && (name = "user" || p.Sshd.login = "user") -> As p.Sshd.login
       | None, _ -> Nobody name
 
+let lock_said = Mutex.create ()
+(* once for each name and machine, not at every file asked *)
+let unknown_said = Hashtbl.create 4
+let nobody_said machine name =
+  if not (locked lock_said (fun () -> let was = Hashtbl.mem unknown_said (machine, name) in
+                             Hashtbl.replace unknown_said (machine, name) (); was)) then
+    warn (Printf.sprintf "%s: its %s is nobody here: user add %s, or ipc open %s for that whole machine"
+            machine name name machine)
+
 let to_helper h what id text =
   Mynos.send h.hc (String.concat "" [ String.make 1 what; u32 id; text ])
 
@@ -845,6 +854,8 @@ let serve_link (io : Ssh_transport.io) =
                | h -> e.via <- Some h
                | exception ex -> send_frame l k_msg id (error_reply ("denied: " ^ message ex)))
             | Nobody name ->
+              (* (said here too: a file's error is a word, "denied") *)
+              nobody_said (match ident.who with Some (m, _) -> m | None -> "a machine") name;
               send_frame l k_msg id (error_reply (Printf.sprintf
                 "denied: there is no user %s on %s (there: user add %s; or ipc open, for this whole machine)"
                 name (my_name ()) name))

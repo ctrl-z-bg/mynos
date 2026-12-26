@@ -25,7 +25,7 @@ program is, by name. Here that name's user makes the call. Nothing to fill in.
 | ale's, and there is an ale here | ale |
 | the first user's, called `user` there or here | the first user |
 | of the system's (a mount's, a service) | as that machine's first user |
-| bob's, and there is no bob here | nobody: refused, and told how to go on |
+| bob's, and there is no bob here | nobody: refused; ipcd's log here says how to go on |
 
 **A machine may be open.** `ipc open pi400`: its programs may call every
 service here, exported or not, in full, as this system's own do: every user's
