@@ -67,6 +67,18 @@ dynamic toolchain. `ports/wine` gets `build.sh`, `inside.sh` and
 alone are well over 100 MB. Phase 0 measures it. If it is too big, a
 smaller set of DLLs goes first.
 
+**Changed 2026-12-26, after phase 0** (the owner: "We should start using
+pkgsrc for this kind of things"): Wine is to come from pkgsrc
+(`emulators/wine`, doc/decisions/pkgsrc.md), not from a recipe of
+MyNOS's own; `ports/wine` stays as phase 0's record and the way to try
+MyNOS's fixes until then (mynos-m3mx.8). pkgsrc's package is Wine 9.0
+(PKGREVISION 21), without mingw, and brings what `ports/wine` left out:
+FreeType, X11 (winex11.drv on Xmynos, a display before winemynos.drv),
+OpenAL, mpg123. It needs pkgsrc with MyNOS's shared libraries (Wine's
+Unix half is `.so` files that `wine` loads: mynos-7wqy.39) and pkg
+installing pkgsrc's archives (mynos-7wqy.37). What phase 0 found in
+MyNOS (mynos-m3mx.2 to .6) is the same whichever way Wine is built.
+
 ### 3. What is missing goes into libmynos and the services, not into Wine's patch
 
 As with QEMU, the patch to Wine leaves out only what MyNOS will never have
