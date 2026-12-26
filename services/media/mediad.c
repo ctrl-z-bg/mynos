@@ -1831,6 +1831,8 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     return;
   }
   if (!r.error && n == strlen(RTCRING) && !memcmp(id, RTCRING, n)) {
+    /* (a ring that wants the microphone gets it: rtcd's only, which looks for whom) */
+    if (mynos_userOf(caller) != 0) { reply_error(ch, "denied: rtcring/1 is rtcd's"); return; }
     rtcring(ch, &r);
     return;
   }

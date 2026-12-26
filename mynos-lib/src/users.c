@@ -44,7 +44,7 @@ int mynos_openPort(int port, int on)
 
 int mynos_portOpen(int port)
 {
-  return __mynos_syscall(52, MYNOS_USER_OPEN, port, 2, 0, 0) == 1;
+  return (int)__mynos_syscall(52, MYNOS_USER_OPEN, port, 2, 0, 0) == 1;
 }
 
 int mynos_inGroup(const struct mynos_identity * id, unsigned int group)
@@ -166,17 +166,24 @@ int mynos_userOf(int pid)
   return mynos_user(MYNOS_USER_OF, pid, &id) < 0 ? -1 : (int)id.user;
 }
 
-/* whether that process may hear and see the room (the microphone, the
-   camera): the system's, and those of who sits here: 1, 0, or -1 if it is not
-   known now */
-int mynos_inFront(int pid)
+int mynos_roomUser(int pid)
 {
   struct mynos_identity id;
-  int who;
-  if (mynos_user(MYNOS_USER_OF, pid, &id) < 0) return 0;
-  if (id.user == 0) return 1;
+  if (mynos_user(MYNOS_USER_OF, pid, &id) < 0) return -1;
+  if (!(id.flags & MYNOS_IDENTITY_CONFINED) && mynos_inGroup(&id, MYNOS_GROUP_ROOM)) return 0;
+  return (int)id.user;
+}
+
+/* whether that process may hear and see the room (the microphone, the
+   camera): the system's, those of who sits here, and those of who has the
+   permission to from anywhere (the group room): 1, 0, or -1 if it is not known
+   now */
+int mynos_inFront(int pid)
+{
+  int who, user = mynos_roomUser(pid);
+  if (user <= 0) return user == 0;
   who = sitter();
-  return who == -2 ? -1 : who >= 0 && id.user == (unsigned int)who;
+  return who == -2 ? -1 : who >= 0 && user == who;
 }
 
 /* whether who calls on this channel may change the machine's settings (its

@@ -7,7 +7,7 @@ CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-all: identity ramdisk.dsk tries.byte keys.byte rec.byte
+all: identity ramdisk.dsk tries.byte keys.byte rec.byte share.byte
 
 identity: identity.o ../../mynos-lib/lib/libmynos.a
 	$(CC) identity.o -o identity $(LDFLAGS)
@@ -22,6 +22,8 @@ keys.byte: keys.ml ../../mynos-lib/ocaml/mynos.cma
 	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o $@ keys.ml
 rec.byte: rec.ml ../../mynos-lib/ocaml/mynos.cma
 	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o $@ rec.ml
+share.byte: share.ml ../../mynos-lib/ocaml/mynos.cma
+	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml -I +unix -I +threads -noautolink mynos.cma unix.cma threads.cma -o $@ share.ml
 
 clean:
 	rm -f *~ *.o *.cm[io] *.byte identity ramdisk.dsk

@@ -22,7 +22,7 @@ want = {"sectors": "denied", "recorder": "ok", "log": "ok", "screen": "ok", "scr
 # (an answer is a person's, not any program's)
 say("an administrator: all but the disk's sectors", all(first.get(k, "").startswith(v) for k, v in want.items()), t)
 hers, t = tries("ale", "alepass1")
-want = {k: "denied" for k in want}; want.update({"list the services": "ok", "recorder": "error deny", "log": "denied"})
+want = {k: "denied" for k in want}; want.update({"list the services": "ok", "recorder": "ok", "log": "denied"})
 bad = [k for k, v in want.items() if k not in hers or not (hers[k].startswith(v) or (v == "denied" and hers[k].startswith("error")))]
 # (her own table is hers: a bind there changes nobody else's)
 if "mount" in bad and hers.get("mount") == "ok": bad.remove("mount")

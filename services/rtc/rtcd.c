@@ -86,8 +86,9 @@
 #define AHEAD (48000 * 60 / 1000)                 /* the remote ring's 60 ms */
 
 struct conn {
-  int user, away;                      /* whose page it is; another user is at the screen: silence and no pictures are sent */
+  int who, user, away;                 /* whose page it is, the process and its user (mynos_roomUser); another user is at the screen: silence and no pictures are sent */
   long long quiet;                     /* (ms) the next silence's time */
+  int by;                              /* the process that made it */
   int used, id, group, fd, sending, port, gathered;
   double token;
   struct pc * pc;
@@ -326,6 +327,7 @@ static void at_screen(struct conn * c)
 {
   uint32_t mic;
   int k;
+  c->user = mynos_roomUser(c->who);
   c->away = mynos_isAway(c->user, at);
   mic = c->sending && !c->away;
   if (mic != c->ring->want_mic) {
@@ -511,10 +513,12 @@ static void reply_error(int ch, const char * m)
 
 struct out { double n[32]; int nn; const char * b[2 * MAXEVENTS]; unsigned blen[2 * MAXEVENTS]; int nb; char * owned; };
 
+/* (the connections of the process that calls: jsd's, whose groups are its pages') */
+static int calls_from;
 static struct conn * find(int group, double id)
 {
   int i;
-  for (i = 0; i < MAXPC; i++) if (conns[i].used && conns[i].group == group && conns[i].id == (int)id) return &conns[i];
+  for (i = 0; i < MAXPC; i++) if (conns[i].used && conns[i].by == calls_from && conns[i].group == group && conns[i].id == (int)id) return &conns[i];
   return NULL;
 }
 
@@ -526,17 +530,19 @@ static const char * call(int group, const char * op, const double * n, int nn, c
   struct conn * c = NULL;
   int i;
   if (!strcmp(op, "forget")) {
-    for (i = 0; i < MAXPC; i++) if (conns[i].used && conns[i].group == group) conn_close(&conns[i]);
+    for (i = 0; i < MAXPC; i++) if (conns[i].used && conns[i].by == calls_from && conns[i].group == group) conn_close(&conns[i]);
     return NULL;
   }
   if (!strcmp(op, "new")) {
+    /* (what a process that ended left) */
+    for (i = 0; i < MAXPC; i++) if (conns[i].used && mynos_userOf(conns[i].by) < 0) conn_close(&conns[i]);
     for (i = 0; i < MAXPC && conns[i].used; i++) ;
     if (i == MAXPC) return "too many peer connections";
     c = &conns[i];
     memset(c, 0, sizeof *c);
     c->fd = -1;
-    c->used = 1; c->id = next_id++; c->group = group;
-    c->user = mynos_userOf(asker);
+    c->used = 1; c->id = next_id++; c->group = group; c->by = calls_from;
+    c->who = asker;
     {
       uint64_t t;
       dtls_random(&t, sizeof t);
@@ -855,7 +861,7 @@ int main(void)
     int ch = mynos_listenPort(port);
     if (ch < 0) continue;
     if (mynos_recv(ch, &m, 0, 5000) < 0) { mynos_freeChannel(ch); continue; }
-    asker = mynos_channelPeer(ch);
+    asker = calls_from = mynos_channelPeer(ch);
     handle(ch, m->start, m->size);
     mynos_freeMsg(&m);
   }

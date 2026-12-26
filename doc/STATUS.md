@@ -5610,5 +5610,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-26** — (branch `users`) The kernel's part of the openings (mynos-t6ra.6):
   a port its owner opens to the other users (native 52, `OPEN`), and a user's own
   recording, its programs' events only; an event no longer carries bytes of the
-  recording before. tests/users/identity.c, 36 checks more.
+  recording before. tests/users/identity.c, 37 checks more.
+- **2026-12-26** — (branch `users`) The openings (mynos-t6ra.6): a user's service opened
+  to the others, `NAME@USER`, `user open`; `trace` and traced for one's own programs;
+  the group `room`, microphone and camera from afar. Shut on the way: duplex streams and
+  mediad's `rtcring/1` after another user takes the screen, others' calls in rtcd.
+  tests/users/openings.py; calls.py longer.
   tests/users/lock.py, calls.py (lane k).

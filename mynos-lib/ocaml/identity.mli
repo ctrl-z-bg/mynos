@@ -29,8 +29,23 @@ val admin_group : int
 val shared_group : int
 (** Who may use /home/shared, 100. *)
 
+val room_group : int
+(** Who may use the microphone and the camera when not at the screen, 102. *)
+
 val admin : t -> bool
 (** The system, or an administrator's program that is not confined. *)
+
+val open_port : int -> bool
+(** One of our ports is for the other users' programs too, who find its name
+    as [NAME@USER] ({!Mynos.lookup}), never by the name alone:
+    {[let port = Mynos.register "chat" in
+      ignore (Identity.open_port port);
+      I.serve_port port handler]}
+    Who calls is in {!of_pid}[ caller.pid]. Closed again when the port changes
+    owner or our process its user. [false]: not ours, or we are in a fence. *)
+
+val close_port : int -> bool
+(** For our user's programs only, as every port is when it is made. *)
 
 (** {1 userd's} (the privilege MYNOS_PRIV_USERS) *)
 

@@ -227,13 +227,17 @@ int mynos_fromSystem(int channel);
 int mynos_firstUser(void);
 /* whether a process may use the microphone and the camera: the system's, and
    those of the user at the screen (displayd says who; the first where there is
-   no graphical session): 1, 0, or -1 if displayd does not say */
+   no graphical session), and, wherever its user is, one of a user in
+   MYNOS_GROUP_ROOM, not in a fence: 1, 0, or -1 if displayd does not say */
 int mynos_inFront(int pid);
 /* the same for a service that keeps many users' at once: who is at the screen (a
    user's number, -1 nobody, -2 not known: keep what was), a process's user (-1:
-   gone), and whether that user's are to hear and see nothing now */
+   gone), the same but 0 for who may from anywhere (ask again now and then: the
+   permission may be taken away), and whether that one's are to hear and see
+   nothing now */
 int mynos_atScreen(void);
 int mynos_userOf(int pid);
+int mynos_roomUser(int pid);
 static inline int mynos_isAway(int user, int at) { return user != 0 && (user < 0 || user != at); }
 /* whether who calls on this channel may change the machine's settings: the
    system's programs and the administrators', not confined */

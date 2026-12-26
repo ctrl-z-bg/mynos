@@ -84,11 +84,52 @@ int mynos_registryRegister(char * name) {
   return name_request(REGISTRY_REGISTER, name);
 }
 
+/* NAME@USER as the registry takes it, NAME@NUMBER: userd says the number
+   (users/1, 0 "list"). 0, or an error */
+static int whose_name(const char * name, const char * at, char * out)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  char who[MAXNAMELEN + 1], group[MAXNAMELEN + 1], home[256];
+  long long n, k, number, found = -1;
+  int port = mynos_registryLookUp("users"), c;
+
+  if (port < 0 || (c = mynos_connectToPort(port)) < 0) return MYNOS_ERR_INVALID;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "users/1");
+  wire_put_int(&w, 0);
+  if (!w.error && mynos_send(c, w.buf, w.len, 0) >= 0 && mynos_recv(c, &msg, 0, 5000) >= 0) {
+    wire_reader_init(&r, msg->start, msg->size);
+    if (wire_get_int(&r) == 0)
+      for (n = wire_get_int(&r); n > 0 && !r.error && found < 0; n--) {
+        wire_get_cstring(&r, who, sizeof who);
+        number = wire_get_int(&r);
+        wire_get_cstring(&r, home, sizeof home);
+        for (k = wire_get_int(&r); k > 0 && !r.error; k--) wire_get_cstring(&r, group, sizeof group);
+        wire_get_bool(&r);                      /* (has it a password) */
+        if (!r.error && !strcmp(who, at + 1)) found = number;
+      }
+    mynos_freeMsg(&msg);
+  }
+  wire_writer_free(&w);
+  mynos_freeChannel(c);
+  if (found < 0 || snprintf(out, MAXNAMELEN + 1, "%.*s@%lld", (int)(at - name), name, found) > MAXNAMELEN)
+    return MYNOS_ERR_INVALID;
+  return 0;
+}
+
 /* "port:N": the port itself, for who is told it and could not find the name:
    a command that sudo makes the system's, whose console is a user's window
    (doc/decisions/users.md) */
 int mynos_registryLookUp(char * name) {
+  const char * at = strrchr(name, '@');
+  char full[MAXNAMELEN + 1];
   if (!strncmp(name, "port:", 5)) return atoi(name + 5);
+  if (at && (at[1] < '0' || at[1] > '9')) {     /* (a user's name begins with a letter) */
+    int ret = whose_name(name, at, full);
+    return ret < 0 ? ret : name_request(REGISTRY_LOOKUP, full);
+  }
   return name_request(REGISTRY_LOOKUP, name);
 }
 

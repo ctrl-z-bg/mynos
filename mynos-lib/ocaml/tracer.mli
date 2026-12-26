@@ -54,8 +54,15 @@ exception Busy
 val start : unit -> unit
 (** Start a recording (the kernel's buffer: 8192 events). One recording
     at a time: it belongs to the process that started it, which alone
-    stops, reads and frees it, until it ends.
+    stops, reads and frees it, until it ends. An administrator records
+    everybody; another user the events of its own programs, and that
+    recording ends when an administrator begins one: {!stop} and {!read} then
+    raise [Mynos.Error] (["deny"]), as every call does in a fence
+    (doc/decisions/users.md).
     @raise Busy if another process is recording. *)
+
+val start_for : int -> unit
+(** That user's programs only: for the system's programs (traced). *)
 
 val stop : unit -> unit
 

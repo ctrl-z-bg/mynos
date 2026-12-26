@@ -110,7 +110,7 @@ home, groups; one line each, and `group NAME NUMBER` for groups of one's own)
 and `/etc/secrets/users`, the passwords as bcrypt's hashes (musl's `crypt`,
 2^10 rounds). init gives it the privilege (`users` in init.rc) and nobody
 else. Without `/etc/users` there is one user: `user`, 1000, `/home/user`,
-administrator. The groups with a meaning: `admin` 10, `shared` 100.
+administrator. The groups with a meaning: `admin` 10, `shared` 100, `llm` 101, `room` 102.
 
 - To become a user: `Login` with the password, for anybody; `Become` without,
   for a process of user 0 only. The process that asks is the one that changes.
@@ -138,7 +138,7 @@ stick) is there in the sessions too.
 | tmpfs | what a user makes in `/tmp` is that user's: not listed, read or changed by another |
 | secretsd | the system's secrets for administrators, then its rules as before; each user's own in `user-NUMBER/` |
 | pagerd | a user's program may only map a file it lends, not one it names |
-| registry | a name registered by a user's program is found by that user's programs only, and by none of the system's, which would take it for a service |
+| registry | a name registered by a user's program is found by that user's programs only, and by none of the system's, which would take it for a service; opened, by the others as `NAME@USER` |
 | mountd | the system's table changed by administrators only |
 | sshd | the session's program, its sftp and its X bridge are that user's; no other user's program reads or writes a session's console |
 
@@ -173,7 +173,8 @@ once, started by a program of user 0.
 | Door | Who | Where |
 |---|---|---|
 | a disk's sectors | the system: not an administrator either, without `sudo` | the drivers (`mynos_fromSystem`; ata) |
-| the recorder, the kernel's log | administrators | the kernel (`WATCHERS`), traced |
+| the recorder | administrators; another user, for its own programs | the kernel, traced |
+| the kernel's log | administrators | the kernel (`WATCHERS`) |
 | power | administrators at once; for another user one is asked | init |
 | services: start, stop, on, off | administrators | init |
 | a process of the system ended | administrators, through userd (`kill`, as before) | `users/1` signal |
@@ -181,7 +182,7 @@ once, started by a program of user 0.
 | the screen | who the console is for | displayd |
 | the console | who the console is for, and who that user became there (`su`) | consoled |
 | the clipboard | one each | clipboard |
-| microphone, camera | who is at the screen (step 4) | soundd, uvcd, mediad, rtcd; jsd says for whom |
+| microphone, camera | who is at the screen (step 4), and the group `room` from anywhere | soundd, uvcd, mediad, rtcd; jsd says for whom |
 | the network's settings (Wi-Fi, the VPN), ports below 1024 | administrators | wifid, iwmd, athd and the others, netd |
 | the model (llmd) | administrators and the group `llm`: it is paid for | llmd |
 | answers to what is asked | administrators, and a person as before; others see only their own questions | approvalsd |
@@ -225,6 +226,59 @@ local user (RFC, "Impatto").
 program, not confined, is found by the system's programs where the system has
 none by that name: an ipcd, an agentd started in the shell work as before the
 users. No other user finds it.
+
+## Openings: shared without an administrator
+
+Cesare, 2026-12-26: the policy was too closed. What is a user's stays private, but its
+user can share it (mynos-t6ra.6). The kernel's part is above.
+
+**A service for the others.** One line opens its port, `Identity.open_port` or
+`mynos_openPort`; terminals, displayd's windows and all the rest stay closed, as
+nobody opens them. The others ask for `chat@ale`:
+
+- **The plain name never finds another user's.** Else ale could open `clipboard`, or
+  the name of a service of the system while it starts again, and whoever asked for
+  their own while it is not running would give her what they copy. To ask for `chat@ale`
+  is to know whose it is.
+- The registry takes the number, `chat@1001`; libmynos turns the name into it, asking
+  userd. A closed name and one that is not there have the same answer. A number is
+  never given twice, so `chat@1001` is not another person's later.
+- No name has an `@` in it. Who writes one today means something else and never meets
+  the registry: libmynos's abstract Unix sockets (`@name`, files in `/tmp`) and the
+  callers in `llm.env` (`claude@pi400`: a program and a machine). Another machine's
+  service is `pc/chat`: the machine before a slash, the user after an `@`.
+- In a fence, the profile names it as the registry has it, `service chat@1001`, and an
+  agent's program looks it up with the number (it may not reach userd).
+- `user open`, and the registry's `opened`, say what is open and whose. `list` does
+  not: it has the names that a plain lookup finds.
+
+**The list the system's programs get** had the first user's names too. A service's
+process is known from there (the keeper of the secrets, the pager, the bridge): now
+the system's name comes first, as in a lookup, and the file systems take for the keeper
+and the pager only a process of user 0.
+
+**traced** records for whoever asks, so in the kernel every recording is its own. It
+holds them to who asked, by the kernel's rules: a user's gives way to an
+administrator's, who asked is told why; nobody else stops or reads it; it is dropped
+when who asked ends. One that was stopped is kept a minute from who may not read it,
+who would otherwise begin a new one over it before it is fetched.
+
+**The microphone and the camera from afar: the group `room`.** Off at the start. Who is
+in it uses them when another has the screen, or by ssh; a program in a fence does not.
+From the next login; taken away, what was going on ends or is silent within a second.
+Who records first has the microphone, as among one's own programs: who sits at the
+screen may find it busy, and nothing on the screen says who is listening. It is an
+administrator who chose so.
+
+**What was not shut** and is now, found on the way:
+
+- a stream both ways (`duplex`) went on hearing after another user took the screen: it
+  ends as a recording does;
+- mediad gave the microphone to any program that asked as rtcd does (`rtcring/1`): to
+  the system's only;
+- rtcd let any program act on another's call, by its number: a call is its maker's;
+- a request refused by soundd before the shared ring that follows it: both waited for
+  the other for ever, and soundd served nobody.
 
 ## Step 3: a desktop each
 

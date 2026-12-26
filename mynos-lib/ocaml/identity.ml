@@ -19,9 +19,12 @@ let in_group t g = t.user = 0 || List.mem g t.groups
 
 let admin_group = 10
 let shared_group = 100
+let room_group = 102
 let admin t = not t.confined && in_group t admin_group
 
 let set pid ~user ~groups = change 2 pid user (Array.of_list groups) = 0
 let drop groups = change 3 0 0 (Array.of_list groups) = 0
 let revoke ~user ~group = ignore (change 4 user group [||])
+let open_port port = change 6 port 1 [||] = 0
+let close_port port = change 6 port 0 [||] = 0
 let watchers group = ignore (change 5 group 0 [||])

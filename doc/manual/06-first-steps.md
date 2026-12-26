@@ -427,7 +427,9 @@ Nobody reads the other's home, an administrator neither (`sudo`, below, does).
 | their own files and programs | yes | yes |
 | `/etc`, `/usr/local`, packages, services, the network's settings | at once | read only; `pkg install` asks an administrator |
 | `shutdown` | at once | asks an administrator |
-| the screen, the microphone, the camera | the first user | no: `gui` gives a desktop of their own (10.19) |
+| the screen | the first user | no: `gui` gives a desktop of their own (10.19) |
+| the microphone, the camera | who is at the screen | the same; from afar, in the group `room` |
+| `trace` | everybody's programs | their own programs |
 | the language models | yes | in the group `llm` |
 
 What is asked waits two minutes; an administrator answers with `approve`, the
@@ -439,6 +441,16 @@ GROUP...` (`admin` makes an administrator; there is always one), `user rename`.
 `su NAME` makes this shell theirs, with their password. `sudo COMMAND` runs a
 command as the system, for an administrator, with one's own password, asked again
 after five minutes; without a password set, you are asked to confirm it.
+
+**Sharing.** What is yours is yours alone until you share it, and to share it you ask
+nobody. Files: `/home/shared`. A program that serves others: it opens its port with one
+line (24.27), and the others find it as `chat@ale`, never as `chat`: that is always
+one's own, or the system's. `user open` lists what is open, and whose.
+
+**The microphone and the camera** hear and see the room, so they are for who sits
+there. An administrator may let somebody use them from elsewhere, or while another
+has the screen: `user groups ale shared room`, from ale's next login; taken away, it
+ends at once. The screen does not say that somebody is listening.
 
 > **THE MyNOS FACTOR — The console is a program you can replace.**
 > On Unix, in canonical mode (the default), the line you are typing is

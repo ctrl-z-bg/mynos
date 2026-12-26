@@ -254,11 +254,12 @@ with `allocPortP`). Protocol **registry/1**
 | Case | Request | Arguments | Reply | Safe |
 |---|---|---|---|---|
 | 0 | `register` | `name:S` | `I`: a new port, now the caller's | |
-| 1 | `lookup` | `name:S` | `I`: the name's port | yes |
+| 1 | `lookup` | `name:S`, or `NAME@NUMBER` | `I`: the name's port | yes |
 | 2 | `list` | `U` | `L<(name:S,port:I,owner:I)>` | yes |
 | 3 | `keep` | `name:S` | `U`: only the caller's children register it from now on | |
 | 4 | `unregister` | `name:S` | `U`: the caller's name given back | |
 | 5 | `allow` | `(ns:I,names:L<S>)` | `U`: the services a confined namespace may look up (`mountd`'s, with `MYNOS_PRIV_NS`) | |
+| 6 | `opened` | `U` | `L<(name:S,user:I,owner:I)>`: what users' programs opened to the others | yes |
 
 `keep` is for a process with the `io` privilege: `init` keeps the names of
 the services that a package may provide (`js`), so that no other program
@@ -295,6 +296,15 @@ every namespace; a name of another namespace only from that one, where it
 hides a system's name like it (`list` too shows a caller what it sees).
 An agent's service registered in the agent's namespace is the agent's
 alone, until `pkg` installs it for everyone.
+
+*Names per user* (mynos-t6ra, `doc/decisions/users.md`). A name registered by a user's
+program is found by that user's programs, whatever another user has by the same name.
+If the program opened its port (`mynos_openPort`, `Identity.open_port`), the others
+find it as `NAME@NUMBER`, the user's number (libmynos takes `NAME@USER` too and asks
+userd for the number). Never by the plain name: who asks for its `clipboard` while it
+is not running must not get another user's. A name that is closed and one that is not
+there have the same answer; no name has an `@` in it; an agent's profile that needs one
+names it with the number.
 
 Programs use it through libmynos (`mynos_registryRegister`,
 `mynos_registryLookUp`, `mynos_registryList`; in OCaml `Mynos.register`,

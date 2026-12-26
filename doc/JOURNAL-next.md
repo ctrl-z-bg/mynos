@@ -5189,6 +5189,29 @@ the kernel of before.
 **Lesson.** Who may read a thing decides what is a leak in it: a door opened wider is a
 reason to read again everything that goes through it.
 
+## 2026-12-26 — Three more ways to the microphone (mynos-t6ra.6, branch users)
+
+**Symptom.** None reported. Asked to give a permission to use the microphone from
+afar, I looked for every way to it, to have the permission in all of them.
+
+**Diagnosis.** soundd looked at who sits at the screen for `record`, not for a `duplex`
+stream begun before. mediad gives the microphone to a call through a ring that rtcd
+lends it (`rtcring/1`), and rtcd knows whose the call is; but mediad took a ring from
+anybody: a user's program that asked was answered "taken" (the test, on the build of
+before). rtcd found a connection by two small numbers, whoever asked.
+
+**Fix.** duplex ends as a recording; `rtcring/1` for the system's programs only; a
+connection is of the process that made it. The look at the screen is made by a thread
+of soundd's own, without its lock: before, the card's thread asked displayd.
+
+**Then a hang, by the test.** soundd refused a duplex stream before taking the shared
+ring that follows the request: the client waited for the ring to be taken, soundd for its
+answer to be taken. Every early refusal of a request with a ring did so, for instance
+"process N is recording". The ring is taken first now.
+
+**Lesson.** A rule in one door is checked at that door. List the ways in from the thing
+that is guarded, not from the requests one remembers.
+
 ## 2026-12-26 — Half the fonts refused on the i386 (branch users; on next and main too)
 
 **Symptom.** Ariadne in calls.py ended by "I/O error", on a slower machine only. It was

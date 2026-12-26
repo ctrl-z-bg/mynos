@@ -24,7 +24,8 @@ val stop_and_get : unit -> recording
 time, writes one `Process` event for each live process, and turns
 recording on. From then on the kernel writes an event at every spawn,
 exit, connection, message sent or received, channel freed and interrupt,
-in the whole system, until `stop`. `stop_and_get ()` stops, reads the
+in the whole system, until `stop` (for a user who is no administrator: those of
+their own programs, below). `stop_and_get ()` stops, reads the
 events, frees the kernel's buffer and returns the recording, ready to
 be shown:
 
@@ -39,7 +40,8 @@ Tracer.print_calls stdout r
 started it. While it is on, or stopped but not yet freed, another
 process's `start` raises `Tracer.Busy`, and its `stop`, `read` or
 `free` raises `Mynos.Error ("trace", code)` with `Mynos.error_name code
-= "deny"`; `mark` and `info` are anyone's. The recorder is free again
+= "deny"`; `mark` and `info` are anyone's (`info` counts no events of a recording
+one may not read). The recorder is free again
 when its owner calls `free` (or `stop_and_get`), or ends. A program
 should be ready for `Busy`, as `trace`, the agent and the tour are:
 
@@ -277,7 +279,8 @@ call a box on its client's and its server's (G.11).
   Filter by pid, or by `program r pid`, to see one process's part.
 - **The first 56 bytes of every message**, whatever they carry: file
   contents, the start of network data, a model's prompt. So only an
-  administrator's programs may record (G.15).
+  administrator's programs record everybody (G.15); another user's record the events
+  in which one side is a program of that user.
 
 ## 22.8 Several machines at once
 

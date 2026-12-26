@@ -80,13 +80,13 @@ users.cmi: users.mli ipc.cmi
 	$(OCAMLC) -c users.mli
 users.cmo: users.ml users.cmi wire.cmi
 	$(OCAMLC) -c users.ml
-homes.cmi: homes.mli fs.cmi ipc.cmi
+homes.cmi: homes.mli identity.cmi fs.cmi ipc.cmi
 	$(OCAMLC) -c homes.mli
 homes.cmo: homes.ml homes.cmi identity.cmi users.cmi mount.cmi
 	$(OCAMLC) -c homes.ml
 fsguard.cmi: fsguard.mli mount.cmi fs.cmi ipc.cmi
 	$(OCAMLC) -c fsguard.mli
-fsguard.cmo: fsguard.ml fsguard.cmi
+fsguard.cmo: fsguard.ml fsguard.cmi identity.cmi registry.cmi
 	$(OCAMLC) -c fsguard.ml
 
 net.cmi: net.mli ipc.cmi

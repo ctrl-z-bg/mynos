@@ -1962,13 +1962,16 @@ events. A machine that proved no key may not record. Started by hand.
 ### USER
 
 **Syntax** `user [list]`, `user add NAME [GROUP...]`, `user remove NAME`, `user delete NAME`,
-`user password [NAME]`, `user groups NAME GROUP...`, `user rename NAME OTHER`
+`user password [NAME]`, `user groups NAME GROUP...`, `user rename NAME OTHER`, `user open`
 
 The people who may use this MyNOS (6.14; `/etc/users`). All but the list and one's own
 password are an administrator's. `remove` leaves the files in `/home/NAME`; `delete`
 takes them away for good, and always asks a person first. The groups: `admin`
 (administrators; there is always one), `shared` (`/home/shared`), `llm` (the
-language models); a line `group NAME NUMBER` in `/etc/users` makes another.
+language models), `room` (the microphone and the camera, also when another user or
+nobody of theirs is at the screen); a line `group NAME NUMBER` in `/etc/users` makes another.
+`open` lists the services that users' programs opened to the others, as they are looked
+up: `chat@ale`.
 
 
 ### VERSION

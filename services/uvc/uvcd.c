@@ -477,7 +477,7 @@ static int media_owner(void)
 {
   static mynos_reg_entry_t e[128];
   int n = mynos_registryList(e, 128), i;
-  for (i = 0; i < n; i++) if (!strcmp(e[i].name, "media")) return e[i].owner;
+  for (i = 0; i < n; i++) if (!strcmp(e[i].name, "media") && mynos_userOf(e[i].owner) == 0) return e[i].owner;
   return -1;
 }
 

@@ -753,8 +753,6 @@ static struct source * source(void)
 static int recording(void)
 {
   if (rec.used && !owner_alive(rec.owner)) rec_end();
-  /* (somebody else sits at the screen by now: displayd's gate, mynos-t6ra.4) */
-  if (rec.used && mynos_inFront(rec.owner) == 0) rec_end_for("another user has the screen");
   return rec.used;
 }
 
@@ -930,6 +928,7 @@ static void periods_back(void)
 }
 
 static void sink_rate(struct sink * k, unsigned int rate);
+static int room_watched;                           /* (room_thread runs) */
 static void duplex_end(const char * why)
 {
   if (!dx.used) return;
@@ -1024,6 +1023,67 @@ static void sink_rate(struct sink * k, unsigned int rate)
 {
   __atomic_store_n(&k->hdr->rate_from, k->hdr->written, __ATOMIC_RELEASE);
   __atomic_store_n(&k->hdr->rate, rate, __ATOMIC_RELEASE);
+}
+
+/* (under the lock) a request that a shared ring follows, refused: the ring is
+   taken first, or its sender waits for us to take it and we for it to take the
+   answer, for ever */
+static void refuse_ring(int ch, const char * why)
+{
+  mynos_msg_t * m = NULL;
+  pthread_mutex_unlock(&lock);
+  if (mynos_recv(ch, &m, 0, 2000) >= 0 && m) mynos_freeMsg(&m);
+  pthread_mutex_lock(&lock);
+  reply_error(ch, why);
+}
+
+/* ---- who may hear (mynos-t6ra.4, .6): the microphone is for who sits at the
+   screen, and who has the permission from afar. Somebody else sits there by now: a
+   recording and a duplex stream begun before end. Looked at twice a second
+   by a thread of its own while there is one, without the lock: displayd is
+   asked, and the card's thread waits for nobody; and when another asks for the
+   microphone, at once ---- */
+static const char gone_from_screen[] = "another user has the screen";
+
+static void * room_thread(void * arg)
+{
+  (void)arg;
+  for (;;) {
+    int r, rid, d, did;
+    mynos_sleep(500000);
+    pthread_mutex_lock(&lock);
+    r = rec.used ? rec.owner : 0; rid = rec.id;
+    d = dx.used ? dx.owner : 0; did = dx.id;
+    if (!r && !d) { room_watched = 0; pthread_mutex_unlock(&lock); return NULL; }
+    pthread_mutex_unlock(&lock);
+    if (r && mynos_inFront(r) != 0) r = 0;
+    if (d && mynos_inFront(d) != 0) d = 0;
+    if (!r && !d) continue;
+    pthread_mutex_lock(&lock);
+    if (r && rec.used && rec.id == rid) rec_end_for(gone_from_screen);
+    if (d && dx.used && dx.id == did) duplex_end(gone_from_screen);
+    pthread_mutex_unlock(&lock);
+  }
+}
+
+/* (under the lock) a recording or a duplex stream begins; 0, or -1: nobody would
+   end it */
+static int room_watch(void)
+{
+  pthread_t t;
+  if (room_watched) return 0;
+  if (pthread_create(&t, NULL, room_thread, NULL) != 0) return -1;
+  pthread_detach(t);
+  room_watched = 1;
+  return 0;
+}
+
+/* (under the lock) who asks may hear: what is of who may no more ends */
+static void room_clear(void)
+{
+  if (recording() && mynos_inFront(rec.owner) == 0) rec_end_for(gone_from_screen);
+  if (dx.used && !owner_alive(dx.owner)) duplex_end("its program ended");
+  if (dx.used && mynos_inFront(dx.owner) == 0) duplex_end(gone_from_screen);
 }
 
 static void sink_put(struct sink * k, const short * frames, int n)
@@ -1355,14 +1415,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int period = wire_get_int(&r), did;
     unsigned int got, need;
     END();
-    if (mynos_inFront(caller) != 1) { reply_error(ch, "denied: the microphone is for who sits here"); return; }
-    if ((!vsnd || !vsnd_has_input()) && !usb_pair()) { reply_error(ch, "no card or USB interface that records and plays on one clock"); return; }
-    if (period < 64 || period > 1024 || (period & (period - 1))) { reply_error(ch, "a period of 64 to 1024 frames, a power of 2"); return; }
-    if (dx.used) {
-      if (!owner_alive(dx.owner)) duplex_end("its program ended");
-      else { char t[64]; snprintf(t, sizeof t, "process %d has the duplex stream", dx.owner); reply_error(ch, t); return; }
-    }
-    if (recording()) { char t[64]; snprintf(t, sizeof t, "process %d is recording", rec.owner); reply_error(ch, t); return; }
+    if (mynos_inFront(caller) != 1) { refuse_ring(ch, "denied: the microphone is for who sits here"); return; }
+    if ((!vsnd || !vsnd_has_input()) && !usb_pair()) { refuse_ring(ch, "no card or USB interface that records and plays on one clock"); return; }
+    if (period < 64 || period > 1024 || (period & (period - 1))) { refuse_ring(ch, "a period of 64 to 1024 frames, a power of 2"); return; }
+    room_clear();
+    if (dx.used) { char t[64]; snprintf(t, sizeof t, "process %d has the duplex stream", dx.owner); refuse_ring(ch, t); return; }
+    if (room_watch() < 0) { refuse_ring(ch, "no thread"); return; }
+    if (recording()) { char t[64]; snprintf(t, sizeof t, "process %d is recording", rec.owner); refuse_ring(ch, t); return; }
     dx.used = 1;
     dx.owner = caller;
     dx.id = did = next_id++;
@@ -1584,10 +1643,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int rate = wire_get_int(&r), frames = wire_get_int(&r), sid;
     unsigned int got;
     END();
-    if (rate < MIN_RATE || rate > MAX_RATE) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
-    if (frames < 256 || frames > 4 * rate) { reply_error(ch, "a ring of 256 frames to four seconds"); return; }
+    if (rate < MIN_RATE || rate > MAX_RATE) { refuse_ring(ch, "a rate of 8000 to 96000 Hz"); return; }
+    if (frames < 256 || frames > 4 * rate) { refuse_ring(ch, "a ring of 256 frames to four seconds"); return; }
     for (i = 0; i < MAXSTREAM && streams[i].used; i++) ;
-    if (i == MAXSTREAM) { reply_error(ch, "too many streams"); return; }
+    if (i == MAXSTREAM) { refuse_ring(ch, "too many streams"); return; }
     /* the ring: the next message, shared (the lock let go meanwhile: the
        slot is taken first, so no other open takes it) */
     s = &streams[i];
@@ -1671,7 +1730,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (mynos_inFront(caller) != 1) { reply_error(ch, "denied: the microphone is for who sits here"); return; }
     src = source();
     if (!src && (!vsnd || !vsnd_has_input())) { reply_error(ch, "no microphone"); return; }
-    if (dx.used && owner_alive(dx.owner)) {
+    room_clear();
+    if (room_watch() < 0) { reply_error(ch, "no thread"); return; }
+    if (dx.used) {
       char m[64];
       snprintf(m, sizeof m, "process %d has the duplex stream", dx.owner);
       reply_error(ch, m);
@@ -1726,12 +1787,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     pthread_t t;
     struct source * src;
     END();
-    if (!mynos_isSibling(caller)) { reply_error(ch, "only a service that init started may be a source"); return; }
-    if (rate < MIN_RATE || rate > MAX_RATE || channels < 1) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
-    if (frames < 256 || frames > 1 << 18 || (frames & (frames - 1))) { reply_error(ch, "a ring of 256 frames or more, a power of 2"); return; }
+    if (!mynos_isSibling(caller)) { refuse_ring(ch, "only a service that init started may be a source"); return; }
+    if (rate < MIN_RATE || rate > MAX_RATE || channels < 1) { refuse_ring(ch, "a rate of 8000 to 96000 Hz"); return; }
+    if (frames < 256 || frames > 1 << 18 || (frames & (frames - 1))) { refuse_ring(ch, "a ring of 256 frames or more, a power of 2"); return; }
     source();                                      /* (those whose process ended go) */
     for (i = 0; i < MAXSOURCE && sources[i].used; i++) ;
-    if (i == MAXSOURCE) { reply_error(ch, "too many sources"); return; }
+    if (i == MAXSOURCE) { refuse_ring(ch, "too many sources"); return; }
     src = &sources[i];
     memset(src, 0, sizeof *src);
     src->used = 1;
@@ -1802,11 +1863,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int frames = wire_get_int(&r), id, got;
     struct sink * k;
     END();
-    if (!mynos_isSibling(caller)) { reply_error(ch, "only a service that init started may be an output"); return; }
-    if (frames < 4096 || frames > 1 << 18 || (frames & (frames - 1))) { reply_error(ch, "a ring of 4096 frames or more, a power of 2"); return; }
+    if (!mynos_isSibling(caller)) { refuse_ring(ch, "only a service that init started may be an output"); return; }
+    if (frames < 4096 || frames > 1 << 18 || (frames & (frames - 1))) { refuse_ring(ch, "a ring of 4096 frames or more, a power of 2"); return; }
     sink_choose();                                 /* (those whose process ended go) */
     for (i = 0; i < MAXSINK && sinks[i].used; i++) ;
-    if (i == MAXSINK) { reply_error(ch, "too many outputs"); return; }
+    if (i == MAXSINK) { refuse_ring(ch, "too many outputs"); return; }
     k = &sinks[i];
     memset(k, 0, sizeof *k);
     k->used = 1;

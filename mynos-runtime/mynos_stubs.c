@@ -612,10 +612,10 @@ CAMLprim value caml_mynos_environment(value unit)
 
 /* ---- the event recorder ---- */
 
-/* start, stop, free the buffer */
+/* start, stop, free the buffer; 16 N + start: user N's programs only */
 CAMLprim value caml_mynos_trace_control(value op)
 {
-  return check("trace", mynos_trace(Int_val(op), NULL, 0));
+  return check("trace", mynos_trace(Int_val(op) & 15, NULL, Int_val(op) >> 4));
 }
 
 /* the events recorded so far, at most max of them (96 bytes each) */
@@ -704,6 +704,7 @@ CAMLprim value caml_mynos_user(value op, value a, value user, value groups)
   struct mynos_identity id = { 0 };
   unsigned int i, n = Wosize_val(groups);
   if (Int_val(op) == MYNOS_USER_REVOKE) return Val_int(mynos_revokeGroup(Int_val(a), Long_val(user)));
+  if (Int_val(op) == MYNOS_USER_OPEN) return Val_int(mynos_openPort(Int_val(a), Int_val(user)));
   if (n > MYNOS_GROUPS_MAX) return Val_int(MYNOS_ERR_INVALID);
   id.user = Long_val(user);
   id.ngroups = n;

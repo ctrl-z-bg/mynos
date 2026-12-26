@@ -143,7 +143,7 @@ let there () = match Mynos.lookup "users" with _ -> true | exception Mynos.Error
 type entry = { e_name : string; e_number : int; e_home : string; e_groups : string list }
 
 let default = [ { e_name = "user"; e_number = 1000; e_home = "/home/user"; e_groups = [ "admin"; "shared" ] } ]
-let builtin_groups = [ "admin", 10; "shared", 100; "llm", 101 ]       (* (Identity's) *)
+let builtin_groups = [ "admin", 10; "shared", 100; "llm", 101; "room", 102 ]       (* (Identity's) *)
 
 let good_name n =
   let l = String.length n in

@@ -1687,7 +1687,7 @@ void wa_feed_release(struct wa_feed * f)
 #define MIC_MAX 32
 static pthread_mutex_t mic_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct wa_feed * mic_feeds[MIC_MAX];
-static int mic_user[MIC_MAX];                     /* (whose page each is) */
+static int mic_who[MIC_MAX], mic_user[MIC_MAX];   /* (whose page each is: its program, mynos_roomUser of it) */
 static int mic_users, mic_running;
 /* who is at the screen (mynos_atScreen): the others' nodes hear nothing meanwhile,
    and with nobody else hearing, the microphone is off */
@@ -1785,10 +1785,13 @@ static void mic_start(void)
 
 int wa_mic_used(void) { return mic_users > 0; }
 
+/* (and who may hear from anywhere: given or taken meanwhile) */
 void wa_mic_at(int at)
 {
+  int i;
   pthread_mutex_lock(&mic_lock);
-  mic_at = at;
+  if (at != -2) mic_at = at;
+  for (i = 0; i < MIC_MAX; i++) if (mic_feeds[i]) mic_user[i] = mynos_roomUser(mic_who[i]);
   mic_start();
   pthread_mutex_unlock(&mic_lock);
 }
@@ -1847,12 +1850,12 @@ void wa_rtc_mic(void)
 
 static void mic_attach(struct wa_feed * f)
 {
-  int i, user = mynos_userOf(mic_asks), at = mynos_atScreen();
+  int i, user = mynos_roomUser(mic_asks), at = mynos_atScreen();
   wa_feed_start(f, MIC_RATE);
   pthread_mutex_lock(&mic_lock);
   if (at != -2) mic_at = at;
   for (i = 0; i < MIC_MAX && mic_feeds[i]; i++) ;
-  if (i < MIC_MAX) { mic_feeds[i] = f; mic_user[i] = user; f->refs++; mic_users++; }
+  if (i < MIC_MAX) { mic_feeds[i] = f; mic_user[i] = user; mic_who[i] = mic_asks; f->refs++; mic_users++; }
   mic_start();
   pthread_mutex_unlock(&mic_lock);
 }

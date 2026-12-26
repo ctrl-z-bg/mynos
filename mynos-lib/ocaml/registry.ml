@@ -7,10 +7,12 @@ type _ request =
   | Keep : string -> unit request
   | Unregister : string -> unit request
   | Allow : int * string list -> unit request
+  | Opened : (string * int * int) list request
 
 let name = Wire.(field "name" string)
 let fence = Wire.(pair (field "ns" int) (field "names" (list string)))
 let entries = Wire.(list (triple (field "name" string) (field "port" int) (field "owner" int)))
+let opened = Wire.(list (triple (field "name" string) (field "user" int) (field "owner" int)))
 
 module Protocol = struct
   let id = "registry/1"
@@ -20,8 +22,10 @@ module Protocol = struct
   let requests = Ipc.[
       request 0 "register"
         "Register a name: a new port, the caller's; the name is the caller's while \
-         it runs." name Wire.int;
-      request ~safe:true 1 "lookup" "The port of a name." name Wire.int;
+         it runs. No \"@\" in it." name Wire.int;
+      request ~safe:true 1 "lookup"
+        "The port of a name: the caller's user's or the system's. NAME@NUMBER: that user's, \
+         if its program opened it to the others." name Wire.int;
       request ~safe:true 2 "list"
         "Every name the caller sees (its namespace's and the system's), with its port and \
          the process that registered it." Wire.unit entries;
@@ -35,7 +39,10 @@ module Protocol = struct
       request 5 "allow"
         "The services a confined namespace may look up: the others are not there for it, \
          and the kernel refuses their ports. For mountd, which reads the profile."
-        fence Wire.unit ]
+        fence Wire.unit;
+      request ~safe:true 6 "opened"
+        "The names the users' programs opened to the other users, whose each is (a user's \
+         number) and the process that registered it: looked up as NAME@NUMBER." Wire.unit opened ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -48,6 +55,7 @@ module Protocol = struct
     | Keep n -> Wire.write w Wire.int 3; Wire.write w name n
     | Unregister n -> Wire.write w Wire.int 4; Wire.write w name n
     | Allow (ns, l) -> Wire.write w Wire.int 5; Wire.write w fence (ns, l)
+    | Opened -> Wire.write w Wire.int 6; Wire.write w Wire.unit ()
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -57,6 +65,7 @@ module Protocol = struct
     | 3 -> Request (Keep (Wire.read r name))
     | 4 -> Request (Unregister (Wire.read r name))
     | 5 -> let ns, l = Wire.read r fence in Request (Allow (ns, l))
+    | 6 -> Wire.read r Wire.unit; Request Opened
     | n -> raise (Wire.Error (Printf.sprintf "registry: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -66,6 +75,7 @@ module Protocol = struct
     | Keep _ -> Wire.unit
     | Unregister _ -> Wire.unit
     | Allow _ -> Wire.unit
+    | Opened -> opened
 end
 
 module I = Ipc.Make (Protocol)

@@ -120,6 +120,10 @@ whatever runs, and prints only the summary line. Only one program can record at 
 second one says `trace: another program is recording (one recording at
 a time)`.
 
+**Whose programs.** An administrator records everybody's. Another user records their own:
+what their programs do and what is done to them, not the interrupts; `trace` says so.
+An administrator who begins a recording takes the place of a user's, which ends there.
+
 > **THE MyNOS FACTOR — The microkernel made visible: every message, an
 > arrow.**
 > In a microkernel the parts of the system talk to each other only by

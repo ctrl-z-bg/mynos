@@ -7,7 +7,9 @@
      user password [NAME]       a password changed
      user groups NAME GROUP...  the groups it is in ("admin": an
                                 administrator)
-     user rename NAME OTHER     another name, the same user *)
+     user rename NAME OTHER     another name, the same user
+     user open                  the services the users' programs opened to the
+                                others: NAME@USER, as they are looked up *)
 
 let fail fmt = Printf.ksprintf (fun s -> prerr_endline ("user: " ^ s); exit 1) fmt
 
@@ -38,6 +40,19 @@ let list () =
       Printf.printf "%-16s %5d  %-20s %s%s\n" u.name u.number u.home (String.concat "," u.groups)
         (if u.password then "" else "  (no password: the console only)")) (call Users.List)
 
+(* what is open to all users (Identity.open_port), by the name to look it up *)
+let opened () =
+  let users = call Users.List in
+  match Registry.(call Opened) with
+  | exception Ipc.Remote_error (_, m) -> fail "%s" m
+  | [] -> print_endline "No user's program has opened a service to the others"
+  | l ->
+    List.iter (fun (name, n, pid) ->
+        let who = match List.find_opt (fun (u : Users.user) -> u.number = n) users with
+          | Some u -> u.name | None -> string_of_int n in
+        Printf.printf "%s@%s  (process %d)
+" name who pid) l
+
 let () =
   match List.tl (Array.to_list Sys.argv) with
   | [] | [ "list" ] -> list ()
@@ -62,7 +77,8 @@ let () =
     call (Users.Password (u.name, old, new_password ()));
     print_endline "Done."
   | "groups" :: name :: groups when groups <> [] -> call (Users.Set_groups (name, groups))
+  | [ "open" ] -> opened ()
   | [ "rename"; a; b ] -> call (Users.Rename (a, b))
   | _ ->
-    prerr_endline "usage: user [list] | add NAME [GROUP...] | remove NAME | delete NAME | password [NAME] | groups NAME GROUP... | rename NAME OTHER";
+    prerr_endline "usage: user [list] | add NAME [GROUP...] | remove NAME | delete NAME | password [NAME] | groups NAME GROUP... | rename NAME OTHER | open";
     exit 2
