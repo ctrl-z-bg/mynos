@@ -1470,7 +1470,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
       | Fs.Take (fd, pid) ->
         (match Hashtbl.find_opt descs fd with
          | None -> Fs.fail Fs.not_open
-         | Some d -> Hashtbl.replace descs fd { d with client = Fsguard.heir ~caller:me ~owner:d.client pid })
+         | Some d -> Hashtbl.replace descs fd { d with client = Fsguard.heir ~fd ~caller:me ~owner:d.client pid })
       | Fs.Lock (fd, how, bytes) ->
         let d = owned me fd in
         let locks, reply = Fslock.ask d.file.locks ~alive:lock_alive ~pid:me ~opened:d.pos how bytes in

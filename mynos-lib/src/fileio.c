@@ -544,6 +544,12 @@ static int port_ioctl(int port, struct termios * t, int req, void * arg, int key
                                                 isatty says no (mynos-7wqy.15) */
     return 0;
   }
+  case FIONREAD:
+    /* what can be read at once: the console says only whether there is
+       some; 1 then, and the reader comes back for the rest. Emacs asks
+       before each read, and takes a failure for a terminal gone */
+    *(int *)arg = __mynos_console_ready(port) ? 1 : 0;
+    return 0;
   }
   errno = ENOTTY;
   return -1;
@@ -606,10 +612,6 @@ int ioctl(int fd, IOCTL_REQ req, ...)
     if (r == 0 || errno != ENOTTY) return r;
     if (req == TIOCGWINSZ) return r;              /* the console said: no terminal */
     if (req == TIOCSCTTY) return 0;               /* (it is) */
-    /* what can be read at once: the console says only whether there is
-       some; 1 then, and the reader comes back for the rest. Emacs asks
-       before each read, and takes a failure for a terminal gone */
-    if (req == FIONREAD) { *(int *)arg = __mynos_console_ready(console_cache.port) ? 1 : 0; return 0; }
   } else if (fd >= 0 && fd <= 2 && console_owns_output()) {   /* its terminal gone */
     errno = EIO;
     return -1;
@@ -2411,6 +2413,138 @@ __attribute__((constructor)) static void take_given(void)
     given_number(number, slot);
   }
   free(list);
+}
+
+/* ---- descriptors passed in a local socket (socket.c, SCM_RIGHTS) ----
+   A file of a service: another descriptor of it, with the same position
+   (share, as a fork's), offered with a secret (fs/1's take with -secret:
+   it stays the sender's until another names the secret, then it is that
+   one's); the record names the service, that descriptor, its flags and
+   the secret, and who reads it takes it. A terminal goes by its console's
+   name (pts.c), one of /dev's by its number. A socket, an eventfd: not
+   passed (EOPNOTSUPP). */
+
+int __mynos_open_hidden(const char * path, int flags, int mode)
+{
+  return open_named(path, flags, mode);       /* (no number of the program's) */
+}
+
+int __mynos_fd_offer(int fd, char * rec, int size)
+{
+  char tok[96], path[8], name[64];
+  const char * pts, * c;
+  int of = __mynos_dup_of(fd), s, slot, n, sv;
+  unsigned int secret = 0;
+  wire_writer w;
+  if (of < 0 || of >= FDS) { errno = EBADF; return -1; }
+  if ((pts = __mynos_pts_name(of))) { snprintf(rec, size, "C %s", pts); return 0; }
+  if (SOCKET(of) || EVENT(of)) { errno = EOPNOTSUPP; return -1; }
+  s = std_of(of);
+  slot = file_slot(s);
+  if (CLOSED(s, slot)) { errno = EBADF; return -1; }
+  if (slot < 0 && s >= 0 && s <= 2) { snprintf(rec, size, "C %s", console_name()); return 0; }
+  if (slot < 0) { errno = EOPNOTSUPP; return -1; }
+  if (files[slot].dev) { snprintf(rec, size, "D %d %d", files[slot].dev, files[slot].oflags); return 0; }
+  if (__mynos_share_fd(s, tok, sizeof tok, path, sizeof path) < 0) return -1;
+  if (!tok[0] || !(c = strchr(tok, ':')) || c - tok >= (int)sizeof name) { errno = EOPNOTSUPP; return -1; }
+  memcpy(name, tok, c - tok);
+  name[c - tok] = 0;
+  n = atoi(c + 1);
+  if ((sv = service_named(name)) < 0) { errno = EOPNOTSUPP; return -1; }
+  while (secret < 2) {
+    if (getrandom(&secret, sizeof secret, 0) != sizeof secret) secret = (unsigned)now_ms() ^ ((unsigned)getpid() << 16);
+    secret &= 0x3fffffff;
+  }
+  fs_start(&w, FS_TAKE);
+  wire_put_int(&w, n);
+  wire_put_int(&w, -(int)secret);
+  if (fs_simple(sv, &w, 0) < 0) {
+    /* (a service without offers: its descriptor back) */
+    int e = errno;
+    __mynos_give_fd(tok, -1);
+    errno = e == EACCES ? EOPNOTSUPP : e;
+    return -1;
+  }
+  snprintf(rec, size, "F %s %u", tok, secret);
+  return 0;
+}
+
+/* an offered one closed: sent with nothing after, or not sent */
+void __mynos_fd_unoffer(const char * rec)
+{
+  if (rec[0] == 'F' && rec[1] == ' ') {
+    char tok[96];
+    const char * sp = strchr(rec + 2, ' ');
+    int k = sp ? (int)(sp - rec - 2) : (int)strlen(rec + 2);
+    if (k <= 0 || k >= (int)sizeof tok) return;
+    memcpy(tok, rec + 2, k);
+    tok[k] = 0;
+    __mynos_give_fd(tok, -1);
+  }
+}
+
+int __mynos_fd_take(const char * rec, int cloexec)
+{
+  int slot, fd, flags, sv, num;
+  if (rec[0] == 'C' && rec[1] == ' ') {
+    char name[64];
+    snprintf(name, sizeof name, "%s", rec + 2);
+    return __mynos_console_fd(name, cloexec ? O_CLOEXEC : 0);
+  }
+  if (rec[0] == 'D' && rec[1] == ' ') {
+    int dev = 0;
+    flags = 0;
+    if (sscanf(rec + 2, "%d %d", &dev, &flags) != 2 || dev <= 0) { errno = EINVAL; return -1; }
+    if ((slot = free_slot()) < 0) { errno = EMFILE; return -1; }
+    memset(&files[slot], 0, sizeof files[slot]);
+    files[slot].dev = dev;
+    files[slot].oflags = flags;
+    files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
+    files[slot].given = files[slot].apart = -1;
+    files[slot].used = 1;
+  } else if (rec[0] == 'F' && rec[1] == ' ') {
+    char name[64], kind = 0;
+    unsigned int secret;
+    const char * c = strchr(rec + 2, ':');
+    wire_writer w;
+    if (!c || c - rec - 2 >= (int)sizeof name) { errno = EINVAL; return -1; }
+    memcpy(name, rec + 2, c - rec - 2);
+    name[c - rec - 2] = 0;
+    if (sscanf(c + 1, "%d:%d%c", &fd, &flags, &kind) < 2) { errno = EINVAL; return -1; }
+    if (kind != 'p') kind = 0;
+    {
+      const char * sp = strchr(c + 1, ' ');
+      if (!sp || sscanf(sp + 1, "%u", &secret) != 1) { errno = EINVAL; return -1; }
+    }
+    if ((sv = service_named(name)) < 0) { errno = EINVAL; return -1; }
+    fs_start(&w, FS_TAKE);
+    wire_put_int(&w, fd);
+    wire_put_int(&w, -(int)secret);
+    if (fs_simple(sv, &w, 0) < 0) return -1;
+    if ((slot = free_slot()) < 0) { __mynos_give_fd(rec + 2, -1); errno = EMFILE; return -1; }
+    memset(&files[slot], 0, sizeof files[slot]);
+    files[slot].service = sv;
+    files[slot].fd = fd;
+    files[slot].oflags = flags & ~O_NONBLOCK;
+    files[slot].nonblock = (flags & O_NONBLOCK) != 0;
+    files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
+    files[slot].pipe = kind == 'p';
+    files[slot].shared = !files[slot].pipe;
+    files[slot].given = files[slot].apart = -1;
+    {
+      struct stat st;
+      char it[24];
+      snprintf(it, sizeof it, "\001%d", fd);
+      file_number(&st, sv, it);
+      files[slot].dev_no = st.st_dev;
+      files[slot].ino = st.st_ino;
+    }
+    files[slot].used = 1;
+    if (files[slot].pipe) exit_hook = close_pipes;
+  } else { errno = EINVAL; return -1; }
+  num = __mynos_number(FD_BASE + slot);
+  if (num >= 0) __mynos_cloexec[num] = cloexec != 0;
+  return num;
 }
 
 /* ---- the program becomes another (execve, exec.c) ----

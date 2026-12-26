@@ -5599,6 +5599,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (/dev/tty) on the kernel's screen, a terminal gone falling back to the
   system console (JOURNAL-next). MyNOX's xterm: Alt sends Esc. The guide:
   `doc/guides/pkgsrc.md`.
+- **2026-12-26** — tmux 3.6b from pkgsrc in MyNOX (mynos-7wqy.25): sessions,
+  windows, split panes, detach and attach. For it, descriptors passed in
+  local sockets (`SCM_RIGHTS`, mynos-7wqy.19; posix.md 9): fs/1's take with
+  a secret, the records beside the socket's pipe; ttyname of a console its
+  own name (`/dev/console`, `/dev/termN`); a terminal given to a process of
+  another session readable by it. tests/posix checks it.
+- **2026-12-26** — Three suites in MyNOX (mynos-7wqy.26-28): SQLite's Tcl
+  suite on pkgsrc's SQLite and Tcl (321,532 ok, 43 failed, wal5 ends it),
+  `ports/posixtest` (1,002 of 1,609 pass), `ports/pjdfstest` (ext2: 3,557
+  ok); the defects as beads mynos-7wqy.29-34.
 - **2026-12-26** — Euterpe 0.2 published (mynos-packages db76ec9, from next
   9946d5c5): recording (soundd's duplex stream, virtio and USB interfaces;
   metronome, count-in, punch, the latency measured by a loop cable),

@@ -23,11 +23,16 @@ cat > $D/bin/$P-$c <<EOS
 link=yes
 for a; do case \$a in -c|-S|-E|-M|-MM) link= ;; -shared) echo "\$0: MyNOS has no shared libraries" >&2; exit 1 ;; esac; done
 [ \$# -gt 0 ] || link=
+# (the build machine's headers and libraries, never MyNOS's: itcl's
+# configure was given -I/usr/include by Tcl's; -lc dropped when linking: the
+# C library comes after libmynos, and the compiler adds it at the end
+# anyway; a -lc of a configure test put it first)
+first=1
+for a; do
+  [ -n "\$first" ] && { set --; first=; }
+  case \$a in -I/usr/include|-L/usr/lib) ;; -lc) [ -n "\$link" ] || set -- "\$@" "\$a" ;; *) set -- "\$@" "\$a" ;; esac
+done
 if [ -n "\$link" ]; then
-  # (-lc dropped: the C library comes after libmynos, and the compiler
-  # adds it at the end anyway; a -lc of a configure test put it first)
-  first=1
-  for a; do [ -n "\$first" ] && { set --; first=; }; [ "\$a" = -lc ] || set -- "\$@" "\$a"; done
   exec $X-$c $TARGET_CPPFLAGS "\$@" $TARGET_LDFLAGS $TARGET_LIBS
 else
   exec $X-$c $TARGET_CPPFLAGS "\$@"
@@ -36,6 +41,9 @@ EOS
 done
 cat > $D/bin/$P-cpp <<EOS
 #!/bin/sh
+# (the build machine's headers, never MyNOS's)
+first=1
+for a; do [ -n "\$first" ] && { set --; first=; }; [ "\$a" = -I/usr/include ] || set -- "\$@" "\$a"; done
 exec $X-gcc -E $TARGET_CPPFLAGS "\$@"
 EOS
 ln -sf $P-gcc $D/bin/$P-cc

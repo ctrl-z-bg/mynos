@@ -819,6 +819,92 @@ static void locals(void)
   close(p[0]);
 }
 
+/* descriptors passed in a local socket (SCM_RIGHTS): to a forked child, a
+   pipe and a file whose position the two share; and over a connection */
+static int send_fds(int sock, const char * data, int n, const int * fds, int nfds)
+{
+  struct msghdr m = { 0 };
+  struct iovec v = { (void *)data, n };
+  union { struct cmsghdr h; char b[CMSG_SPACE(8 * sizeof(int))]; } u;
+  struct cmsghdr * c;
+  memset(&u, 0, sizeof u);
+  m.msg_iov = &v; m.msg_iovlen = 1;
+  m.msg_control = u.b; m.msg_controllen = CMSG_SPACE(nfds * sizeof(int));
+  c = CMSG_FIRSTHDR(&m);
+  c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(nfds * sizeof(int));
+  memcpy(CMSG_DATA(c), fds, nfds * sizeof(int));
+  return (int)sendmsg(sock, &m, 0);
+}
+
+static int recv_fds(int sock, char * data, int n, int * fds, int * nfds)
+{
+  struct msghdr m = { 0 };
+  struct iovec v = { data, n };
+  union { struct cmsghdr h; char b[CMSG_SPACE(8 * sizeof(int))]; } u;
+  struct cmsghdr * c;
+  int r;
+  m.msg_iov = &v; m.msg_iovlen = 1;
+  m.msg_control = u.b; m.msg_controllen = sizeof u.b;
+  r = (int)recvmsg(sock, &m, 0);
+  *nfds = 0;
+  for (c = CMSG_FIRSTHDR(&m); r >= 0 && c; c = CMSG_NXTHDR(&m, c))
+    if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
+      int k = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+      memcpy(fds + *nfds, CMSG_DATA(c), k * sizeof(int));
+      *nfds += k;
+    }
+  return r;
+}
+
+static void passed(void)
+{
+  int p[2], q[2], f, fds[8], n, s, c, a;
+  char b[64];
+  pid_t pid;
+  struct sockaddr_un u;
+  socketpair(AF_UNIX, SOCK_STREAM, 0, p);
+  pipe(q);
+  f = open(F("passed"), O_RDWR | O_CREAT | O_TRUNC, 0644);
+  write(f, "A", 1);
+  if ((pid = fork()) == 0) {
+    int r1, r2, k = 0;
+    close(p[0]); close(q[0]); close(q[1]); close(f);
+    r1 = recv_fds(p[1], b, sizeof b, fds, &n);          /* "abc": up to the record */
+    k |= (r1 == 3 && n == 0) ? 0 : 1;
+    r2 = recv_fds(p[1], b, sizeof b, fds, &n);          /* "x", its two */
+    k |= (r2 >= 1 && b[0] == 'x' && n == 2) ? 0 : 2;
+    if (n == 2) {
+      k |= write(fds[0], "via pipe", 8) == 8 ? 0 : 4;
+      k |= write(fds[1], "shared", 6) == 6 ? 0 : 8;
+      close(fds[0]); close(fds[1]);
+    }
+    _exit(k);
+  }
+  close(p[1]);
+  check("SCM_RIGHTS: a pipe and a file to a forked child", write(p[0], "abc", 3) == 3
+        && send_fds(p[0], "x", 1, (int []){ q[1], f }, 2) == 1 && close(q[1]) == 0);
+  n = status_of(pid);
+  check("  the child had them where the bytes said, and used them", n == 0);
+  if (n) printf("posix: SCM_RIGHTS child status %d\n", n);
+  check("  what it wrote in the pipe", read(q[0], b, sizeof b) == 8 && !memcmp(b, "via pipe", 8)
+        && read(q[0], b, 1) == 0);
+  check("  the file's position one for both", write(f, "B", 1) == 1 && lseek(f, 0, SEEK_SET) == 0
+        && read(f, b, sizeof b) == 8 && !memcmp(b, "AsharedB", 8));
+  close(q[0]); close(f); close(p[0]); unlink(F("passed"));
+  /* over a connection, in one process */
+  s = socket(AF_UNIX, SOCK_STREAM, 0);
+  bind(s, (struct sockaddr *)&u, un(&u, "/tmp/px-pass"));
+  listen(s, 1);
+  c = local_client("/tmp/px-pass");
+  a = accept(s, NULL, NULL);
+  pipe(q);
+  check("  over a connection: sent", send_fds(c, "y", 1, &q[0], 1) == 1);
+  check("  received, the pipe read by it", recv_fds(a, b, sizeof b, fds, &n) == 1 && n == 1
+        && write(q[1], "z", 1) == 1 && read(fds[0], b, 1) == 1 && b[0] == 'z');
+  if (n == 1) close(fds[0]);
+  close(q[0]); close(q[1]); close(a); close(c); close(s); unlink("/tmp/px-pass");
+}
+
 static int add(int ep, int fd, uint32_t events)
 {
   struct epoll_event e = { .events = events, .data.fd = fd };
@@ -2439,6 +2525,7 @@ int main(int argc, char ** argv)
   locks();
   contexts();
   locals();
+  passed();
   spawns();
   execs();
   ptys();
