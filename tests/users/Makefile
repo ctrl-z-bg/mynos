@@ -7,7 +7,7 @@ CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-all: identity ramdisk.dsk tries.byte
+all: identity ramdisk.dsk tries.byte keys.byte
 
 identity: identity.o ../../mynos-lib/lib/libmynos.a
 	$(CC) identity.o -o identity $(LDFLAGS)
@@ -18,6 +18,8 @@ ramdisk.dsk: identity
 # (what a user's program is refused: the suite runs it as two users)
 tries.byte: tries.ml ../../mynos-lib/ocaml/mynos.cma
 	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o $@ tries.ml
+keys.byte: keys.ml ../../mynos-lib/ocaml/mynos.cma
+	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o $@ keys.ml
 
 clean:
 	rm -f *~ *.o *.cm[io] *.byte identity ramdisk.dsk

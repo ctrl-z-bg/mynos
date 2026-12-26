@@ -119,16 +119,46 @@ int mynos_firstUser(void)
   return n;
 }
 
-/* whether that process may hear and see the room (the microphone, the
-   camera): the system's, and those of who sits here */
-int mynos_inFront(int pid)
+/* who sits at the screen, a user's number (displayd's "sitter"): the first
+   user where there is no graphical session; -1 nobody (the gate is shown),
+   -2 not known (displayd does not answer in time) */
+static int sitter(void)
 {
   static int first = -1;
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int port = mynos_registryLookUp("display"), c, n = -2;
+  if (port >= 0 && (c = mynos_connectToPort(port)) >= 0) {
+    wire_writer_init(&w);
+    wire_put_cstring(&w, "display/1");
+    wire_put_int(&w, 64);
+    if (!w.error && mynos_send(c, w.buf, w.len, 0) >= 0 && mynos_recv(c, &msg, 0, 500) >= 0) {
+      wire_reader_init(&r, msg->start, msg->size);
+      if (wire_get_int(&r) == 0) n = (int)wire_get_int(&r);
+      if (r.error) n = -2;
+      mynos_freeMsg(&msg);
+    }
+    wire_writer_free(&w);
+    mynos_freeChannel(c);
+    if (n != 0) return n;
+  }
+  /* (0, or no displayd: no graphical session) */
+  if (first < 0) first = mynos_firstUser();
+  return first < 0 ? -2 : first;
+}
+
+/* whether that process may hear and see the room (the microphone, the
+   camera): the system's, and those of who sits here: 1, 0, or -1 if it is not
+   known now */
+int mynos_inFront(int pid)
+{
   struct mynos_identity id;
+  int who;
   if (mynos_user(MYNOS_USER_OF, pid, &id) < 0) return 0;
   if (id.user == 0) return 1;
-  if (first < 0) first = mynos_firstUser();
-  return first >= 0 && id.user == (unsigned int)first;
+  who = sitter();
+  return who == -2 ? -1 : who >= 0 && id.user == (unsigned int)who;
 }
 
 /* whether who calls on this channel may change the machine's settings (its

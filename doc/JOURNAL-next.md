@@ -5109,3 +5109,29 @@ user too. doors.py asks for the page as both.
 
 **Lesson.** A check on the program (which one, started by whom) said "a person" when
 there was one person. Each such check is to be read again: which person?
+
+## 2026-12-26 — The gate's password read by another program (mynos-t6ra.4, branch users)
+
+**Symptom.** None: the session next found it by reading. A test written for it, on
+37c6b5f4: a program of the first user's, started by ssh, printed
+`keys: "\027[Balepass1\r"` while ale typed her password at the gate, and then all
+that she typed at her desktop.
+
+**Cause.** displayd has the keys from consoled, in raw mode, as any program may.
+consoled gave the raw mode to whoever asked last, and the keys to who has it. The
+first user's programs may ask: the console is that user's. When the keys were all one
+person's that was no leak. Two more ways in the same place: displayd's children
+(every window's program) could take the mode back to lines by a read, and a program
+could put its own group in front, which holds the others' reads.
+
+**Fix.** A raw mode held by a program of the system is its own until it gives it back
+or ends. A mode asked meanwhile is given then: the shell asks for its own as the
+session ends, in the same moment, and refused it would end. switch.py tries the
+three ways, at the gate and at her desktop, and that the shell has its keys after.
+
+The microphone and the camera were the first user's while ale sat there. They are now
+for who is at the screen (displayd's `sitter`); what was running stops, or in a call
+is silent and dark until that user is back.
+
+**Lesson.** The gate was safe where I looked, in displayd. A secret typed passes
+through every program between the key and the check: follow it from the key.

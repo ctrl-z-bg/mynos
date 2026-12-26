@@ -118,6 +118,7 @@ type _ request =
   | Raise : int * bool -> unit request
   | Drag : int * bool -> unit request
   | Seat : int * int * int -> unit request   (** the main displayd's port, its screen's size *)
+  | Sitter : int request                     (** who is at the screen; 0 no session, -1 being asked *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

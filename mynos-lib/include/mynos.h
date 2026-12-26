@@ -226,7 +226,8 @@ int mynos_fromSystem(int channel);
    /etc/users (userd); -1 if there is no userd (doc/decisions/users.md) */
 int mynos_firstUser(void);
 /* whether a process may use the microphone and the camera: the system's, and
-   the first user's, who sits here */
+   those of the user at the screen (displayd says who; the first where there is
+   no graphical session): 1, 0, or -1 if displayd does not say */
 int mynos_inFront(int pid);
 /* whether who calls on this channel may change the machine's settings: the
    system's programs and the administrators', not confined */

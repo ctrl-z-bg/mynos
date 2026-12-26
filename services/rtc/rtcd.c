@@ -86,6 +86,8 @@
 #define AHEAD (48000 * 60 / 1000)                 /* the remote ring's 60 ms */
 
 struct conn {
+  int who, away;                       /* the program whose microphone and camera it sends; it is not at the screen now */
+  unsigned int turns;
   int used, id, group, fd, sending, port, gathered;
   double token;
   struct pc * pc;
@@ -349,12 +351,14 @@ static void * call_thread(void * arg)
     for (i = 0; i < MAXPC; i++) {
       struct conn * c = &conns[i];
       if (!c->used) continue;
+      /* (who called no longer sits at the screen: neither heard nor seen till then) */
+      if (c->who && ++c->turns % 100 == 0) c->away = mynos_inFront(c->who) == 0;
       pc_tick(c->pc);
       /* the microphone's frames out (mediad writes them while wanted) */
       while (rtc_held(&c->ring->out) >= 960) {
         rtc_read(&c->ring->out, pcm, 960);
         if (c->sending) {
-          if (c->ring->mic_muted) memset(pcm, 0, sizeof pcm);
+          if (c->ring->mic_muted || c->away) memset(pcm, 0, sizeof pcm);
           pc_send_audio(c->pc, pcm, 960);
         }
       }
@@ -407,7 +411,7 @@ static void * enc_thread(void * arg)
         double token;
         pthread_mutex_lock(&lock);
         r = c->used ? c->vs[k].ring : NULL;
-        if (!r || !__atomic_load_n(&r->wanted, __ATOMIC_ACQUIRE)) { pthread_mutex_unlock(&lock); continue; }
+        if (!r || c->away || !__atomic_load_n(&r->wanted, __ATOMIC_ACQUIRE)) { pthread_mutex_unlock(&lock); continue; }
         token = c->vs[k].token; id = c->id;
         for (j = 0; j < MAXPC && !(encs[j].used && encs[j].conn == id && encs[j].token == token); j++) ;
         if (j == MAXPC) {
@@ -562,8 +566,9 @@ static const char * call(int group, const char * op, const double * n, int nn, c
   }
   if (!strcmp(op, "send")) {
     int on = nn > 1 && n[1] != 0;
-    if (on && !mynos_inFront(asker)) return "denied: the microphone is for who sits here";
+    if (on && mynos_inFront(asker) != 1) return "denied: the microphone is for who sits here";
     c->sending = on;
+    if (on) c->who = asker;
     c->ring->mic_muted = nn > 2 && n[2] != 0;
     if ((uint32_t)on != c->ring->want_mic) {
       __atomic_store_n(&c->ring->want_mic, (uint32_t)on, __ATOMIC_RELEASE);
@@ -710,6 +715,8 @@ static const char * call(int group, const char * op, const double * n, int nn, c
       c->vs[k].token = (double)(t & ((1ULL << 52) - 1)) + 1;
       if (media_ring(5, c->vs[k].token, r, c->vs[k].size) == 0) c->vs[k].lent = 1;
     }
+    if (on && mynos_inFront(asker) != 1) return "denied: the camera is for who sits here";
+    if (on) c->who = asker;
     __atomic_store_n(&c->vs[k].ring->wanted, (uint32_t)on, __ATOMIC_RELEASE);
     if (on && !enc_running) {
       pthread_t t;

@@ -153,7 +153,7 @@ once, started by a program of user 0.
 | the screen | who the console is for | displayd |
 | the console | who the console is for, and who that user became there (`su`) | consoled |
 | the clipboard | one each | clipboard |
-| microphone, camera | who sits here | soundd, uvcd, mediad, rtcd |
+| microphone, camera | who is at the screen (step 4) | soundd, uvcd, mediad, rtcd |
 | the network's settings (Wi-Fi, the VPN), ports below 1024 | administrators | wifid, iwmd, athd and the others, netd |
 | the model (llmd) | administrators and the group `llm`: it is paid for | llmd |
 | answers to what is asked | administrators, and a person as before; others see only their own questions | approvalsd |
@@ -236,6 +236,12 @@ finds their desktop as they left it; the others' go on, unseen.
 - The gate is a workspace apart too, with no window. The system's displayd draws it
   and reads its keys itself; userd looks at the password. No program sees either.
 - Such a desktop may make its one window there, and nothing else.
+- **The keys** come to displayd from consoled. While a session is on they are
+  displayd's alone: consoled gives the raw mode that a program of the system holds
+  to nobody else until it is given back.
+- **The microphone and the camera** are for who is at the screen, whoever it is
+  (`sitter`, asked of displayd). A recording begun before is stopped, a call sends
+  silence and no picture until its user is back.
 - While a seat or the gate is shown, the first user's viewers (vncd, a screenshot)
   get black and type nothing, and that user's programs neither end the session
   nor change the screen's size or workspace: ending it would leave who sits there

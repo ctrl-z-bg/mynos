@@ -150,6 +150,14 @@ static int canon = 1, echo = 1, vmin = 1, vtime = 0, mode_owner = 0;
 static int isig = 1;          /* Ctrl-C ends the foreground program */
 static int releases = 0;      /* raw mode: key releases too (CONSOLE_RELEASES) */
 static int scancodes = 0;     /* raw mode: scan codes too (CONSOLE_SCANCODES) */
+/* the raw mode is the system's (user 0): displayd's, while a session is on. The
+   keys are then its own until it gives the mode back or ends, whatever a
+   user's program asks: at the gate they are another user's password
+   (mynos-t6ra.4). What was asked meanwhile is given after */
+static int mode_system = 0;
+static struct { int on, caller; long long a1, a2, a3; } mode_later;
+static int system_holds(void);
+static int of_system(int pid);
 static int foreground = 0;    /* the program a shell waits for (CONSOLE_FOREGROUND) */
 
 /* Ctrl-Z: the programs stopped, each with the input mode it had, given back
@@ -188,6 +196,7 @@ static void give_mode(int pid)         /* under input_lock */
     vmin = j->vmin; vtime = j->vtime;
     releases = j->releases; scancodes = j->scancodes;
     mode_owner = j->mode_owner;
+    mode_system = of_system(mode_owner);
     j->pid = 0;
   }
 }
@@ -942,6 +951,7 @@ static void input(unsigned int c)
    system's group, nobody put there, always) */
 static int in_front(int pid)
 {
+  if (mode_system && system_holds()) return 1;      /* (nobody puts it behind) */
   int f = foreground, g;
   if (f >= 0 || pid <= 0) return 1;
   g = mynos_group(MYNOS_GROUP_OF, pid, 0);
@@ -1412,8 +1422,20 @@ static long long mono_ms(void)
 }
 
 /* a program has the raw mode and is reading: its reads, one after the other */
+static int system_holds(void)
+{
+  return mode_system && !canon && mode_owner > 0 && (proc_flags(mode_owner) & MYNOS_PROC_ALIVE);
+}
+
+static int of_system(int pid)
+{
+  struct mynos_identity id;
+  return mynos_user(MYNOS_USER_OF, pid, &id) == 0 && id.user == 0;
+}
+
 static int owner_reading(void)
 {
+  if (system_holds()) return 1;          /* (reading or not) */
   return !canon && mode_owner > 0 && mono_ms() - owner_read_ms < OWNER_MS
          && (proc_flags(mode_owner) & MYNOS_PROC_ALIVE);
 }
@@ -1789,6 +1811,20 @@ int main()
       wire_reply_error(&w, "denied: the console is another user's");
       goto reply;
     }
+    if (mode_later.on && mode_system && !system_holds()) {      /* (it ended without giving it back) */
+      mode_later.on = 0;
+      if (proc_flags(mode_later.caller) & MYNOS_PROC_ALIVE) {
+        mynos_P(input_lock);
+        set_canon((mode_later.a1 & CONSOLE_CANON) != 0);
+        echo = (mode_later.a1 & CONSOLE_ECHO) != 0;
+        isig = !(mode_later.a1 & CONSOLE_NOSIG);
+        releases = scancodes = 0;
+        vmin = mode_later.a2; vtime = mode_later.a3;
+        mode_owner = mode_later.caller;
+        mode_system = 0;
+        mynos_V(input_lock);
+      }
+    }
     if (!r.error && idlen == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, idlen)
         && wire_at_end(&r)) {
       describe(&w);
@@ -1807,7 +1843,7 @@ int main()
       wire_reply_error(&w, "invalid: the console speaks " CONSOLE_PROTOCOL);
     } else if (kind == CONSOLE_READ) {
       int len = a1 < 0 ? 0 : a1 > (long long)sizeof(buf) ? (int)sizeof(buf) : (int)a1;
-      if (!canon && caller != mode_owner &&
+      if (!canon && caller != mode_owner && !(system_holds() && !of_system(caller)) &&
           (!owner_reading() || child_of(caller, mode_owner))) {
         canon = echo = 1;        /* its program is gone (or did not restore) */
         releases = 0;
@@ -1853,7 +1889,7 @@ int main()
       int ready;
       take_answers();
       mynos_P(lock);
-      ready = queue_len > 0 || eof_pending;
+      ready = (queue_len > 0 || eof_pending) && !(system_holds() && !of_system(caller));
       mynos_V(lock);
       wire_reply_ok(&w);
       wire_put_bool(&w, ready);
@@ -1875,14 +1911,20 @@ int main()
         }
       } else if (child_of(a1, caller)) {
         mynos_P(input_lock);
-        give_mode(a1);           /* stopped by Ctrl-Z: it goes on (fg) */
+        if (!system_holds()) give_mode(a1);           /* stopped by Ctrl-Z: it goes on (fg) */
         mynos_V(input_lock);
         foreground = a1;
         mynos_signalTree(a1, SIGCONT);
         release_reads();
       }
       wire_reply_ok(&w);
+    } else if (kind == CONSOLE_MODE && system_holds() && caller != mode_owner && !of_system(caller)) {
+      mode_later.on = 1;         /* (the last one asked; a shell's, as the session ends) */
+      mode_later.caller = caller;
+      mode_later.a1 = a1; mode_later.a2 = a2; mode_later.a3 = a3;
+      wire_reply_ok(&w);
     } else if (kind == CONSOLE_MODE) {
+     again:
       mynos_P(input_lock);
       set_canon((a1 & CONSOLE_CANON) != 0);
       echo = (a1 & CONSOLE_ECHO) != 0;
@@ -1893,7 +1935,16 @@ int main()
       vmin = a2;
       vtime = a3;
       mode_owner = caller;
+      mode_system = of_system(caller);
       mynos_V(input_lock);
+      if (mode_later.on && !system_holds()) {      /* given back: who asked meanwhile */
+        mode_later.on = 0;
+        if (proc_flags(mode_later.caller) & MYNOS_PROC_ALIVE) {
+          caller = mode_later.caller;
+          a1 = mode_later.a1; a2 = mode_later.a2; a3 = mode_later.a3;
+          goto again;
+        }
+      }
       wire_reply_ok(&w);
     } else {                     /* CONSOLE_WRITE: to the screen */
       if (dlen) write(1, data, dlen);

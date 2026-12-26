@@ -6608,6 +6608,9 @@ static const wire_request_doc requests[] = {
   { 0, "seat", "(port:I,width:I,height:I)", "U",
     "A session in memory (displayd -m) shown by the displayd at that port, whose screen has that "
     "size: as a window that has all of it. The main displayd's gate asks it." },
+  { 1, "sitter", "U", "I",
+    "Who sits at the screen: a user's number; 0 if there is no graphical session, -1 while it asks "
+    "who is there. For the microphone and the camera." },
 };
 
 static void describe(int ch)
@@ -6697,6 +6700,14 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     const char * why;
     END();
     if ((why = my_seat_begin(port, sw, sh))) reply_error(ch, why); else reply_unit(ch);
+    break;
+  }
+  case 64: {                                       /* sitter */
+    static int first = -1;
+    END();
+    if (first < 0 && active && cur_desk < MAXDESKS) first = getuid() ? (int)getuid() : mynos_firstUser();
+    reply_int(ch, !active ? 0 : cur_desk == DESK_GATE ? -1 : cur_desk >= MAXDESKS ? seats[cur_desk - MAXDESKS].user
+                  : first < 0 ? 0 : first);
     break;
   }
   case 0: {                                        /* info */

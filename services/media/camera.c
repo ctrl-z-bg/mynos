@@ -49,6 +49,7 @@ static struct {
   mynos_msg_t * m;                        /* the ring (NULL: closed) */
   struct mynos_camera_ring * r;
   int shows;                              /* sessions showing it */
+  int who, away;                          /* the last's program; another user sits here now: closed meanwhile */
   uint32_t seen;                          /* the sends': the last picture given */
   uint8_t * pic;                          /* (its copy) */
   long long idle_since;                   /* (ms) nobody wanted it since */
@@ -190,13 +191,16 @@ static int sends_wanted(void)
 
 static void * cam_thread(void * arg)
 {
+  unsigned int turns = 0;
   (void)arg;
   for (;;) {
     long long t = now_ms();
     int want, i;
     uint64_t us;
     pthread_mutex_lock(&cam_lock);
-    want = cam.shows > 0 || sends_wanted();
+    /* (calls' pictures: rtcd stops sending them itself) */
+    if (cam.who && ++turns % 200 == 0) cam.away = mynos_inFront(cam.who) == 0;
+    want = (cam.shows > 0 && !cam.away) || sends_wanted();
     if (want) cam.idle_since = 0;
     else if (!cam.idle_since) cam.idle_since = t;
     if (want && !cam.m && t >= cam.retry && cam_open() < 0) cam.retry = t + 1000;
@@ -307,13 +311,14 @@ static int cam_fvideo(struct media * m, struct vpacket * pk)
 
 static const struct format format_camera = { "camera", cam_fopen, cam_fdecode, cam_fclose, cam_fseek, cam_fvideo };
 
-int camera_attach(struct media * m, const char ** err)
+int camera_attach(struct media * m, int who, const char ** err)
 {
   struct cplay * p;
   if (mynos_registryLookUp("camera") < 0) { *err = "camera_attach: there is no camera"; return -1; }
   if (!(p = calloc(1, sizeof *p))) { *err = "mediad: out of memory"; return -1; }
   pthread_mutex_lock(&cam_lock);
   cam.shows++;
+  cam.who = who;
   p->counted = 1;
   pthread_mutex_unlock(&cam_lock);
   m->st = p;
