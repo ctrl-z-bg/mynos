@@ -67,7 +67,8 @@ let to_string ?(master = 1.) ?(states = fun _ -> None) (p : project) (sources : 
   List.iter (fun t ->
       line "track %d %S %s %s %d %d %d" t.tid t.name (f t.volume) (f t.pan) (Bool.to_int t.mute) (Bool.to_int t.solo) (Bool.to_int t.bus);
       List.iter (fun c ->
-          line "clip %d %d %d %d %d %d %s %d %d" t.tid c.cid c.source c.src_start c.len c.at (f c.gain) c.fade_in c.fade_out) t.clips;
+          line "clip %d %d %d %d %d %d %s %d %d %s %s" t.tid c.cid c.source c.src_start c.len c.at (f c.gain) c.fade_in c.fade_out
+            (f c.stretch) (f c.pitch)) t.clips;
       inserts t.tid t.fx;
       List.iter (fun s -> line "send %d %d %s %d" t.tid s.to_bus (f s.level) (Bool.to_int s.pre)) t.sends;
       List.iter (fun a ->
@@ -127,8 +128,12 @@ let of_string s =
                 tracks := !tracks @ [ { tid; name; clips = []; volume; pan; mute = mute = 1; solo = solo = 1; fx = [];
                                         bus = bus = 1; sends = []; auto = []; fx_off = false } ])
           | "clip" ->
-            Scanf.sscanf l "clip %d %d %d %d %d %d %f %d %d" (fun tid cid source src_start len at gain fade_in fade_out ->
-                upd tid (fun t -> { t with clips = t.clips @ [ { cid; source; src_start; len; at; gain; fade_in; fade_out } ] }))
+            Scanf.sscanf l "clip %d %d %d %d %d %d %f %d %d%[^\n]" (fun tid cid source src_start len at gain fade_in fade_out rest ->
+                (* (stretch and pitch: none in projects before them) *)
+                let stretch, pitch = match String.split_on_char ' ' (String.trim rest) |> List.filter (( <> ) "") with
+                  | [ s; p ] -> (try (float_of_string s, float_of_string p) with _ -> (1., 0.))
+                  | _ -> (1., 0.) in
+                upd tid (fun t -> { t with clips = t.clips @ [ { cid; source; src_start; len; at; gain; fade_in; fade_out; stretch; pitch } ] }))
           | "insert" ->
             Scanf.sscanf l "insert %d %d %S %d %[^\n]" (fun owner eid name bypass rest ->
                 let kind = kind_of name in

@@ -12,6 +12,9 @@ type clip = {
   gain : float;            (* linear *)
   fade_in : int;           (* frames *)
   fade_out : int;
+  stretch : float;         (* its length to its source's (1: as it was), the pitch kept *)
+  pitch : float;           (* semitones up (0: as it was), the length kept; with either,
+                              src_start and len count the source made so (mynos-dchy.21) *)
 }
 
 (* an effect in a chain: its kind and settings (Fx's); bypassed: heard
@@ -114,7 +117,7 @@ let toggle_solo p tid = map_track p tid (fun t -> { t with solo = not t.solo })
 (* a source's whole length placed on a track at [at] *)
 let add_clip p tid ~source ~src_start ~len ~at =
   let cid, p = fresh p in
-  let c = { cid; source; src_start; len; at; gain = 1.; fade_in = 0; fade_out = 0 } in
+  let c = { cid; source; src_start; len; at; gain = 1.; fade_in = 0; fade_out = 0; stretch = 1.; pitch = 0. } in
   (map_track p tid (fun t -> { t with clips = sort_clips (c :: t.clips) }), cid)
 
 (* ---- the pieces of a clip ---- *)
@@ -283,6 +286,17 @@ let trim p cid ~source_len ~start_by ~end_by =
       let c = { c with at = c.at + start_by; src_start = c.src_start + start_by; len = c.len - start_by } in
       let len = max 1 (min (c.len + end_by) (source_len - c.src_start)) in
       { c with len; fade_in = min c.fade_in len; fade_out = min c.fade_out len })
+
+(* a clip stretched and transposed: its start and length in the source
+   made so (a stretch's ratio to the last), its fades as long as they were *)
+let set_stretch p cid ~stretch ~pitch =
+  update_clip p cid (fun c ->
+      let stretch = Float.max 0.25 (Float.min 4. stretch) and pitch = Float.max (-24.) (Float.min 24. pitch) in
+      let k = stretch /. c.stretch in
+      let scale x = int_of_float (Float.round (float x *. k)) in
+      let len = max 1 (scale c.len) in
+      { c with stretch; pitch; src_start = scale c.src_start; len;
+               fade_in = min (scale c.fade_in) len; fade_out = min (scale c.fade_out) len })
 
 let set_gain p cid g = update_clip p cid (fun c -> { c with gain = Float.max 0. g })
 

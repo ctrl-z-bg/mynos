@@ -44,6 +44,20 @@ Named for the muse of music, as MyNOS's programs are for the myths
   split, move, trim change that list only, with unlimited undo.
   Normalize is a clip's gain, from a scan of its peaks. What must change
   the samples themselves writes a new source.
+- **Time stretch and transpose** (the owner's, 2026-12-26,
+  mynos-dchy.21): a clip's stretch and pitch are its own (projects keep
+  them); its start and length count the source made so. The source made
+  once, in a thread, cached by name: a phase vocoder (stretch.ml: frames
+  of 4096, hop 1024, identity phase locking done as rotations, mid and
+  side in one complex FFT each way, a phase reset at transients)
+  stretches by stretch times the pitch's ratio into a float WAV whose
+  rate is the project's times that ratio; opened as any file, resampling
+  makes it the project's rate: the length kept, the pitch moved. Until
+  it is made the clip is silent (the status says how far). Measured: 20 s
+  at 330 Hz, 150% and +12: rendered 30.00 s at 660.0 Hz, its RMS kept,
+  330 Hz at -125 dB; 10 s of stereo stretched in 8.7 s by the bytecode
+  on a PC (the natives far faster; in QEMU's bytecode about 9 s a second
+  made).
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with

@@ -29,7 +29,11 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   split and a delete, say) crossfade over 10 ms around the joint, and an
   edge with no fade of its own fades over 3 ms: no clicks (Options,
   Clickless edges). A clip's volume (before the track's effects and
-  fader): its yellow line dragged up or down, or . and ,. A grid of bars and beats (Grid,
+  fader): its yellow line dragged up or down, or . and ,. Stretch and
+  transpose (T, or Edit): a clip's length from 25 to 400% with its pitch
+  kept, its pitch up or down 24 semitones with its length kept (a phase
+  vocoder; the original untouched, the result cached); Shift and a drag
+  of its right edge stretches it. A grid of bars and beats (Grid,
   or Shift+G: its tempo and meter, Enter sets them) on the ruler and
   over the clips, its beats snapping targets; markers dragged by their
   flags, regions by their edges or whole, snapping too. The Options menu
