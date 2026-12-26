@@ -73,7 +73,8 @@ Named for the muse of music, as MyNOS's programs are for the myths
   peak), reverb, delay, chorus, flanger, phaser, gate, a multiband
   compressor (three bands by Linkwitz-Riley crossovers, 4th order, the
   low band through the upper crossover's all-pass: they add up flat; a
-  compressor a band; mynos-dchy.15), de-esser (a high
+  compressor a band; mynos-dchy.15), an imager (the same bands, each's
+  side scaled, the correlation over 300 ms; mynos-dchy.16), de-esser (a high
   shelf at its frequency, its gain the band's reduction: subtracting a
   high-passed band barely lowered a tone near the corner, its phase
   turned), stereo width; the dynamics' static curves drawn with the

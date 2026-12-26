@@ -24,16 +24,20 @@
    - multiband: three bands split by Linkwitz-Riley crossovers (4th
      order; the low band through the upper crossover's all-pass, so that
      the bands add up flat), a compressor a band (peak, stereo linked, a
-     6 dB knee), a band soloed. *)
+     6 dB knee), a band soloed;
+   - imager: the same three bands, each's side scaled (0 mono, 1 as it
+     was, 2 twice as wide); the correlation of each band and of the whole
+     (-1 out of phase, +1 mono), over 300 ms. *)
 
 (* ---- settings ---- *)
 
 type kind = Eq | Compressor | Limiter | Reverb | Delay | Chorus | Flanger | Gate | DeEsser | Width
           | Multiband                        (* a compressor a band, three bands *)
+          | Imager                           (* the stereo width a band, three bands *)
           | Plugin of string                 (* a CLAP plugin: FILE#ID (Euterpe's Clap runs it) *)
           | Convolution of string            (* a reverb by convolution: its response's file, "" a space made *)
 
-let kinds = [ Eq; Compressor; Multiband; Limiter; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Width ]
+let kinds = [ Eq; Compressor; Multiband; Limiter; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Width; Imager ]
 
 (* a parameter: its name, its range, its default, its unit; stepped:
    whole numbers only (a switch, a choice) *)
@@ -46,7 +50,7 @@ let plugins : (string, plugin_info) Hashtbl.t = Hashtbl.create 8
 let name = function
   | Eq -> "EQ" | Compressor -> "Compressor" | Limiter -> "Limiter" | Reverb -> "Reverb"
   | Delay -> "Delay" | Chorus -> "Chorus" | Flanger -> "Flanger" | Gate -> "Gate" | DeEsser -> "De-esser" | Width -> "Width"
-  | Multiband -> "Multiband"
+  | Multiband -> "Multiband" | Imager -> "Imager"
   | Convolution "" -> "Convolution"
   | Convolution f -> "Conv " ^ Filename.remove_extension (Filename.basename f)
   | Plugin k ->
@@ -98,6 +102,9 @@ let params = function
           p ~log:true (b ^ " release") 10. 2000. (if b = "low" then 250. else 150.) "ms"; p (b ^ " makeup") 0. 24. 0. "dB" ])
       [ "low"; "mid"; "high" ]
     @ [ { (p "solo" 0. 3. 0. "") with stepped = true } ]
+  | Imager ->
+    [ p ~log:true "low / mid" 40. 1000. 150. "Hz"; p ~log:true "mid / high" 1000. 12000. 4000. "Hz";
+      p "low width" 0. 2. 1. ""; p "mid width" 0. 2. 1. ""; p "high width" 0. 2. 1. "" ]
   | Convolution _ ->
     [ { (p "space" 0. (float (Array.length Conv.spaces - 1)) 0. "") with stepped = true };
       p "size" 0.5 2. 1. "x"; p "damping" 0. 1. 0.4 ""; p "pre-delay" 0. 200. 10. "ms";
@@ -206,6 +213,7 @@ type state =
                 mutable hp_l : float; mutable hp_r : float; mutable hx_l : float; mutable hx_r : float;
                 mutable lp_l : float; mutable lp_r : float }
   | S_mb of { ml : bands3; mr : bands3; menv : float array; mgr : float array }
+  | S_img of { il : bands3; ir : bands3; lr : float array; ll : float array; rr2 : float array }   (* a band each, and the whole *)
   | S_none
 
 (* a plugin running (Euterpe's Clap): [run a n values], [close] *)
@@ -255,6 +263,7 @@ let make ?(eid = -1) rate k =
                               hp_l = 0.; hp_r = 0.; hx_l = 0.; hx_r = 0.; lp_l = 0.; lp_r = 0. }
   | Width -> S_none
   | Multiband -> S_mb { ml = bands3 (); mr = bands3 (); menv = Array.make 3 0.; mgr = Array.make 3 0. }
+  | Imager -> S_img { il = bands3 (); ir = bands3 (); lr = Array.make 4 0.; ll = Array.make 4 0.; rr2 = Array.make 4 0. }
 
 let db_to x = 10. ** (x /. 20.)
 let to_db x = if x <= 1e-12 then -240. else 20. *. log10 x
@@ -417,6 +426,25 @@ let process rate k (v : float array) s (a : float array) n =
       band 0 l0 r0; band 1 l1 r1; band 2 l2 r2;
       a.(2 * f) <- !ol; a.(2 * f + 1) <- !orr
     done
+  | Imager, S_img m ->
+    let f1 = v.(0) and f2 = Float.max v.(1) (v.(0) *. 1.5) in
+    let k = coef rate 300. in
+    let acc j l rr =
+      m.lr.(j) <- k *. m.lr.(j) +. (1. -. k) *. l *. rr;
+      m.ll.(j) <- k *. m.ll.(j) +. (1. -. k) *. l *. l;
+      m.rr2.(j) <- k *. m.rr2.(j) +. (1. -. k) *. rr *. rr in
+    for f = 0 to n - 1 do
+      let l0, l1, l2 = split3 m.il r f1 f2 a.(2 * f) and r0, r1, r2 = split3 m.ir r f1 f2 a.(2 * f + 1) in
+      let ol = ref 0. and orr = ref 0. in
+      let band j bl br =
+        let mid = 0.5 *. (bl +. br) and side = 0.5 *. (bl -. br) *. v.(2 + j) in
+        let l = mid +. side and rr = mid -. side in
+        acc j l rr;
+        ol := !ol +. l; orr := !orr +. rr in
+      band 0 l0 r0; band 1 l1 r1; band 2 l2 r2;
+      acc 3 !ol !orr;
+      a.(2 * f) <- !ol; a.(2 * f + 1) <- !orr
+    done
   | DeEsser, S_dess d ->
     if v.(0) <> d.dfreq then begin
       d.dfreq <- v.(0); d.sg <- 1.; design d.dl r 4. v.(0) 0. 0.7071; design d.dr r 4. v.(0) 0. 0.7071
@@ -519,8 +547,15 @@ let curve k (v : float array) x =
    (a de-esser's: the band) *)
 let detector = function S_dess d -> Some d.denv | _ -> None
 
-(* more to show than one reduction: a multiband's, a band each (dB) *)
-let extra = function S_mb m -> Some (Array.copy m.mgr) | _ -> None
+(* more to show than one reduction: held (the most since the window looked,
+   falling back: a multiband's reductions, dB) or as it is now (an
+   imager's correlations, a band each and the whole) *)
+type extra = Held of float array | Now of float array
+let correlation lr ll rr = let d = sqrt (ll *. rr) in if d < 1e-9 then 1. else Float.max (-1.) (Float.min 1. (lr /. d))
+let extra = function
+  | S_mb m -> Some (Held (Array.copy m.mgr))
+  | S_img m -> Some (Now (Array.init 4 (fun j -> correlation m.lr.(j) m.ll.(j) m.rr2.(j))))
+  | _ -> None
 
 (* how much it takes away now, in dB (a compressor, a limiter, a gate) *)
 let reduction = function

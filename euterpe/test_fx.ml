@@ -40,6 +40,28 @@ let () =
   check (Printf.sprintf "multiband: a loud mid tone lowered (%.1f dB)" (db mid -. db 0.5)) (db mid -. db 0.5 < -10.);
   check (Printf.sprintf "multiband: a quiet low tone untouched (%.2f dB)" (db low -. db 0.05)) (Float.abs (db low -. db 0.05) < 0.2)
 
+(* the imager: at width 1 nothing changes (the bands add up flat); width 0
+   everywhere makes it mono (correlation +1); a side alone at width 0, silent *)
+let () =
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.Imager)) in
+  let n = 24000 in
+  let st = Array.init (2 * n) (fun i -> let t = float (i / 2) /. float rate in
+                        if i mod 2 = 0 then 0.4 *. sin (2. *. Float.pi *. 300. *. t) else 0.4 *. sin (2. *. Float.pi *. 2500. *. t)) in
+  let rms a from c = let s = ref 0. and k = ref 0 in Array.iteri (fun i x -> if i >= 2 * from && i mod 2 = c then (s := !s +. x *. x; incr k)) a; sqrt (!s /. float !k) in
+  let o = run Fx.Imager v (Array.copy st) in
+  check (Printf.sprintf "imager: at width 1 as it was (L %.3f, R %.3f dB)" (db (rms o 12000 0) -. db (rms st 12000 0)) (db (rms o 12000 1) -. db (rms st 12000 1)))
+    (Float.abs (db (rms o 12000 0) -. db (rms st 12000 0)) < 0.1 && Float.abs (db (rms o 12000 1) -. db (rms st 12000 1)) < 0.1);
+  let v0 = Array.copy v in v0.(2) <- 0.; v0.(3) <- 0.; v0.(4) <- 0.;
+  let s = Fx.make rate Fx.Imager in
+  let side = Array.init (2 * n) (fun i -> let x = 0.4 *. sin (2. *. Float.pi *. 1000. *. float (i / 2) /. float rate) in if i mod 2 = 0 then x else -. x) in
+  Fx.process rate Fx.Imager v0 s side n;
+  check (Printf.sprintf "imager: width 0, a side alone silent (%.1f dB)" (db (peak side 12000))) (db (peak side 12000) < -60.);
+  let s = Fx.make rate Fx.Imager in
+  let a = Array.copy st in Fx.process rate Fx.Imager v0 s a n;
+  (match Fx.extra s with
+   | Some (Fx.Now c) -> check (Printf.sprintf "imager: width 0, mono (correlation %.3f)" c.(3)) (c.(3) > 0.999)
+   | _ -> check "imager: its correlation" false)
+
 (* the convolution: against the sum itself, responses of several lengths
    (within the head, at its end, into each FFT level, past them) *)
 let () =

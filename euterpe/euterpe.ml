@@ -1127,16 +1127,64 @@ let param_colour k i = match k, i with
   | Fx.Compressor, 5 | Fx.Limiter, 1 -> Some pc_gain
   | Fx.DeEsser, 2 -> Some pc_range
   | Fx.Multiband, i when i >= 2 && i <= 16 -> Some band_colour.((i - 2) / 5)
+  | Fx.Imager, i when i >= 2 && i <= 4 -> Some band_colour.(i - 2)
   | _ -> None
 let curve_drag : int option ref = ref None
 (* a multiband's band shown (its knobs), by its insert *)
 let mb_band : (int, int) Hashtbl.t = Hashtbl.create 4
+(* a frequency strip of three bands (20 Hz to 20 kHz): their regions in
+   their colours, [draw] the rest of each; the crossovers dragged
+   ([set_f] 0 or 1), a band pressed ([press_band]) or dragged up and down
+   ([drag_band]) *)
+let band_strip (ui : Gui.ui) ~bx ~by ~bw ~bh ~f1 ~f2 ~set_f ~draw ~press_band ~drag_band ~hint =
+  let g = ui.Gui.g in
+  let lf = log 20. and hf = log 20000. in
+  let fx f = bx + int_of_float (Float.round ((log f -. lf) /. (hf -. lf) *. float (bw - 1))) in
+  let ffx x = exp (lf +. float (x - bx) /. float (bw - 1) *. (hf -. lf)) in
+  let xs = [| bx; fx f1; fx f2; bx + bw |] in
+  Gfx.fill g bx by bw bh c_bg;
+  for b = 0 to 2 do
+    let a = xs.(b) and z = xs.(b + 1) in
+    if z > a then begin
+      let c = band_colour.(b) in
+      let dim = ((c lsr 16) land 255 / 5) lsl 16 lor (((c lsr 8) land 255 / 5) lsl 8) lor (c land 255 / 5) in
+      Gfx.fill g a by (z - a) bh dim;
+      draw b a z by
+    end
+  done;
+  List.iter (fun f -> let x = fx f in Gfx.fill g x (by + bh) 1 4 c_dim;
+              centred g x (by + bh + 4) ~c:c_dim (if f >= 1000. then Printf.sprintf "%.0fk" (f /. 1000.) else Printf.sprintf "%.0f" f))
+    [ 100.; 1000.; 10000. ];
+  Gfx.fill g (xs.(1) - 1) by 3 bh c_text; Gfx.fill g (xs.(2) - 1) by 3 bh c_text;
+  Gfx.rect g bx by bw bh c_line;
+  centred g (bx + bw / 2) (by + bh + 20) ~c:c_dim hint;
+  let (qx, qy) = ui.press in
+  let inside x yy = x >= bx && x < bx + bw && yy >= by && yy < by + bh in
+  if ui.buttons land 1 <> 0 && inside qx qy then begin
+    let band_of x = if x < xs.(1) then 0 else if x < xs.(2) then 1 else 2 in
+    let mode = match !curve_drag with
+      | Some m -> m
+      | None ->
+        let m = if abs (qx - xs.(1)) <= 5 then 10 else if abs (qx - xs.(2)) <= 5 then 11
+          else (press_band (band_of qx); 12 + band_of qx) in
+        curve_drag := Some m; m in
+    let f = ffx (max bx (min (bx + bw - 1) ui.mx)) in
+    let f = if f >= 1000. then Float.round (f /. 50.) *. 50. else Float.round (f /. 5.) *. 5. in
+    (match mode, drag_band with
+     | 10, _ -> set_f 0 f
+     | 11, _ -> set_f 1 f
+     | m, Some d when m >= 12 -> d (m - 12) ui.my
+     | _ -> ())
+  end
+  else if ui.buttons land 1 = 0 then curve_drag := None
+
 (* the params a panel shows: a multiband's chosen band's, its solo and crossovers *)
 let shown_params eid k n =
   match k with
   | Fx.Multiband ->
     let b = Option.value (Hashtbl.find_opt mb_band eid) ~default:1 in
     Array.of_list (List.init 5 (fun j -> 2 + 5 * b + j) @ [ 17; 0; 1 ])
+  | Fx.Imager -> [| 2; 3; 4; 0; 1 |]
   | _ -> Array.init n Fun.id   (* what a drag on a curve moves: 0 the threshold, 1 the ratio, 2 the ceiling *)
 let draw_fx_panel ui st x0 x1 =
   (* the analyser listens to the EQ shown *)
@@ -1152,7 +1200,7 @@ let draw_fx_panel ui st x0 x1 =
       let g = ui.Gui.g and y = mixer_y ui + 6 and h = mixer_h - 12 in
       let x0 = if x1 - x0 < 520 then max 6 (x1 - 620) else x0 in
       (* (the dynamics: as wide as their curve, meter and knobs) *)
-      let x1 = if Fx.has_curve e.kind || e.kind = Fx.Multiband then min x1 (x0 + dyn_w) else x1 in
+      let x1 = if Fx.has_curve e.kind || e.kind = Fx.Multiband || e.kind = Fx.Imager then min x1 (x0 + dyn_w) else x1 in
       let w = x1 - x0 in
       Gfx.fill g x0 y w h c_panel_hi;
       Gfx.rect g x0 y w h c_line;
@@ -1162,7 +1210,7 @@ let draw_fx_panel ui st x0 x1 =
         | Fx.Eq -> 304
         | Fx.Convolution "" -> 424
         | Fx.Convolution _ -> 566
-        | Fx.Multiband -> 240                (* (a band's knobs: no pages) *)
+        | Fx.Multiband | Fx.Imager -> 240    (* (a band's knobs: no pages) *)
         | Fx.Plugin _ -> if List.length (Fx.params e.kind) > 8 then 470 else 330
         | _ -> if List.length (Fx.params e.kind) > 8 then 384 else 240 in
       draw_chain_bar ~right ui st x0 x1 y where (Some eid);
@@ -1416,7 +1464,7 @@ let draw_fx_panel ui st x0 x1 =
         else begin
           let shown = shown_params eid e.kind n in
           let n = Array.length shown in
-          let curved = Fx.has_curve e.kind || e.kind = Fx.Multiband in
+          let curved = Fx.has_curve e.kind || e.kind = Fx.Multiband || e.kind = Fx.Imager in
           let room = if curved then w - 10 - curve_side else w - 20 in   (* (the curve and its meter at the left) *)
           let kx = if curved then x0 + curve_side else x0 + 10 in
           let cw = if curved then max 60 (room / 4) else if n <= 8 then min 96 (room / n) else 96 in
@@ -1464,51 +1512,64 @@ let draw_fx_panel ui st x0 x1 =
            the top of its region *)
         if e.kind = Fx.Multiband then begin
           let vals = Array.init (Array.length params) (fun i -> if i < Array.length e.values then e.values.(i) else params.(i).Fx.def) in
-          let red = Option.value (Hashtbl.find_opt st.gx eid) ~default:[| 0.; 0.; 0. |] in
+          let red = match Hashtbl.find_opt st.gx eid with Some a when Array.length a >= 3 -> a | _ -> [| 0.; 0.; 0. |] in
           let chosen = Option.value (Hashtbl.find_opt mb_band eid) ~default:1 in
-          let bx = x0 + 20 and by = y + 34 and bw = curve_side - 40 and bh = min 200 (h - 64) in
-          let lf = log 20. and hf = log 20000. in
-          let fx f = bx + int_of_float (Float.round ((log f -. lf) /. (hf -. lf) *. float (bw - 1))) in
-          let ffx x = exp (lf +. float (x - bx) /. float (bw - 1) *. (hf -. lf)) in
-          let xs = [| bx; fx vals.(0); fx vals.(1); bx + bw |] in
-          Gfx.fill g bx by bw bh c_bg;
-          for b = 0 to 2 do
-            let a = xs.(b) and z = xs.(b + 1) in
-            if z > a then begin
-              let c = band_colour.(b) in
-              let dim = ((c lsr 16) land 255 / 5) lsl 16 lor (((c lsr 8) land 255 / 5) lsl 8) lor (c land 255 / 5) in
-              Gfx.fill g a by (z - a) bh dim;
-              let d = if b < Array.length red then red.(b) else 0. in
-              let gh = int_of_float (Float.min 1. (d /. 24.) *. float bh) in
-              Gfx.fill g (a + 4) by (max 0 (z - a - 8)) gh c;
-              if b = chosen then (Gfx.rect g a by (z - a) bh c; Gfx.rect g (a + 1) (by + 1) (z - a - 2) (bh - 2) c);
-              centred g ((a + z) / 2) (by + bh - 18) ~c:c (if d < 0.05 then "0.0" else Printf.sprintf "-%.1f" d)
-            end
-          done;
-          List.iter (fun f -> let x = fx f in Gfx.fill g x (by + bh) 1 4 c_dim;
-                      centred g x (by + bh + 4) ~c:c_dim (if f >= 1000. then Printf.sprintf "%.0fk" (f /. 1000.) else Printf.sprintf "%.0f" f))
-            [ 100.; 1000.; 10000. ];
-          Gfx.fill g (xs.(1) - 1) by 3 bh c_text; Gfx.fill g (xs.(2) - 1) by 3 bh c_text;
-          Gfx.rect g bx by bw bh c_line;
-          let (qx, qy) = ui.press in
-          let inside x yy = x >= bx && x < bx + bw && yy >= by && yy < by + bh in
-          if ui.buttons land 1 <> 0 && inside qx qy then begin
-            let mode = match !curve_drag with
-              | Some m -> m
-              | None ->
-                let m = if abs (qx - xs.(1)) <= 5 then 10 else if abs (qx - xs.(2)) <= 5 then 11
-                  else (Hashtbl.replace mb_band eid (if qx < xs.(1) then 0 else if qx < xs.(2) then 1 else 2); 12) in
-                curve_drag := Some m; m in
-            let clampp i v = Float.max params.(i).Fx.lo (Float.min params.(i).Fx.hi v) in
-            let f = ffx (max bx (min (bx + bw - 1) ui.mx)) in
-            let f = if f >= 1000. then Float.round (f /. 50.) *. 50. else Float.round (f /. 5.) *. 5. in
-            (match mode with
-             | 10 -> let v = clampp 0 (Float.min f (vals.(1) /. 1.5)) in if v <> vals.(0) then set 0 v
-             | 11 -> let v = clampp 1 (Float.max f (vals.(0) *. 1.5)) in if v <> vals.(1) then set 1 v
-             | _ -> ())
-          end
-          else if ui.buttons land 1 = 0 then curve_drag := None;
-          centred g (bx + bw / 2) (by + bh + 20) ~c:c_dim "drag a crossover; click a band"
+          let bh = min 200 (h - 64) in
+          band_strip ui ~bx:(x0 + 20) ~by:(y + 34) ~bw:(curve_side - 40) ~bh ~f1:vals.(0) ~f2:vals.(1)
+            ~set_f:(fun i f -> let clampp v = Float.max params.(i).Fx.lo (Float.min params.(i).Fx.hi v) in
+                     let v = clampp (if i = 0 then Float.min f (vals.(1) /. 1.5) else Float.max f (vals.(0) *. 1.5)) in
+                     if v <> vals.(i) then set i v)
+            ~draw:(fun b a z by ->
+                let c = band_colour.(b) in
+                let d = red.(b) in
+                let gh = int_of_float (Float.min 1. (d /. 24.) *. float bh) in
+                Gfx.fill g (a + 4) by (max 0 (z - a - 8)) gh c;
+                if b = chosen then (Gfx.rect g a by (z - a) bh c; Gfx.rect g (a + 1) (by + 1) (z - a - 2) (bh - 2) c);
+                centred g ((a + z) / 2) (by + bh - 18) ~c:c (if d < 0.05 then "0.0" else Printf.sprintf "-%.1f" d))
+            ~press_band:(fun b -> Hashtbl.replace mb_band eid b) ~drag_band:None
+            ~hint:"drag a crossover; click a band"
+        end;
+        (* an imager: each band's spread a bar as wide, dragged up and down;
+           the correlation of each band and of the whole *)
+        if e.kind = Fx.Imager then begin
+          let vals = Array.init (Array.length params) (fun i -> if i < Array.length e.values then e.values.(i) else params.(i).Fx.def) in
+          let corr = match Hashtbl.find_opt st.gx eid with Some a when Array.length a >= 4 -> a | _ -> [| 1.; 1.; 1.; 1. |] in
+          let bh = min 200 (h - 64) in
+          let by = y + 34 in
+          band_strip ui ~bx:(x0 + 20) ~by ~bw:(curve_side - 40) ~bh ~f1:vals.(0) ~f2:vals.(1)
+            ~set_f:(fun i f -> let clampp v = Float.max params.(i).Fx.lo (Float.min params.(i).Fx.hi v) in
+                     let v = clampp (if i = 0 then Float.min f (vals.(1) /. 1.5) else Float.max f (vals.(0) *. 1.5)) in
+                     if v <> vals.(i) then set i v)
+            ~draw:(fun b a z by ->
+                let c = band_colour.(b) in
+                let wd = vals.(2 + b) in
+                let yy = by + bh - 1 - int_of_float (wd /. 2. *. float (bh - 1)) in
+                let half = int_of_float (wd /. 2. *. float (z - a - 8) /. 2.) in
+                let mid = (a + z) / 2 in
+                Gfx.fill g (mid - max 1 half) (yy - 3) (2 * max 1 half) 7 c;
+                centred g mid (by + 6) ~c (Printf.sprintf "%.0f%%" (wd *. 100.));
+                centred g mid (by + bh - 18) ~c:c_dim (Printf.sprintf "%+.2f" corr.(b)))
+            ~press_band:(fun _ -> ())
+            ~drag_band:(Some (fun b my ->
+                let v = Float.max 0. (Float.min 2. (float (by + bh - 1 - my) /. float (bh - 1) *. 2.)) in
+                let v = Float.round (v *. 20.) /. 20. in
+                if v <> vals.(2 + b) then set (2 + b) v))
+            ~hint:"drag a crossover; a band up or down";
+          (* the correlation: -1 (out of phase) to +1 (mono), the whole's *)
+          (* (beside the last knob, in the second row) *)
+          let cw = max 60 ((w - 10 - curve_side) / 4) in
+          let mx = x0 + curve_side + cw + 16 and my = y + 34 + 122 + 46 and mw = 3 * cw - 30 in
+          text ~c:c_dim g mx (my - 18) "Correlation";
+          Gfx.fill g mx my mw 12 c_bg;
+          let at v = mx + int_of_float ((Float.max (-1.) (Float.min 1. v) +. 1.) /. 2. *. float (mw - 1)) in
+          let cm = mx + mw / 2 in
+          let c = if corr.(3) < 0. then pc_range else if corr.(3) < 0.3 then pc_thr else pc_gain in
+          let x = at corr.(3) in
+          Gfx.fill g (min cm x) my (abs (x - cm) + 1) 12 c;
+          Gfx.fill g cm (my - 2) 1 16 c_dim;
+          Gfx.rect g mx my mw 12 c_line;
+          text ~c:c_dim g mx (my + 14) "-1"; text ~c:c_dim g (mx + mw - 16) (my + 14) "+1";
+          centred g cm (my + 14) (Printf.sprintf "%+.2f" corr.(3))
         end;
         (* the dynamics: their curve, input against output, the level now a
            dot on it; their gain reduction a reverse meter, falling from 0 *)
@@ -1621,6 +1682,9 @@ let draw_fx_panel ui st x0 x1 =
         end
       end
 
+(* the effects whose readings are as they are now (no falling back) *)
+let gx_now : (int, unit) Hashtbl.t = Hashtbl.create 4
+
 (* ---- the mixer: a strip a track, the master's at the right ---- *)
 let draw_mixer ui st =
   let g = ui.Gui.g and w = Gui.width ui and y = mixer_y ui in
@@ -1638,10 +1702,14 @@ let draw_mixer ui st =
   Hashtbl.filter_map_inplace (fun _ v -> if v < 1e-5 then None else Some (v *. 0.85)) st.gin;
   List.iter (fun (eid, v) -> Hashtbl.replace st.gin eid (Float.max v (Option.value (Hashtbl.find_opt st.gin eid) ~default:0.)))
     (Mix.take_inputs ());
-  Hashtbl.filter_map_inplace (fun _ a -> if Array.for_all (fun v -> v < 0.05) a then None else Some (Array.map (fun v -> v *. 0.8) a)) st.gx;
-  List.iter (fun (eid, a) ->
-      let prev = Option.value (Hashtbl.find_opt st.gx eid) ~default:a in
-      Hashtbl.replace st.gx eid (Array.mapi (fun i v -> Float.max v (if i < Array.length prev then prev.(i) else 0.)) a))
+  Hashtbl.filter_map_inplace (fun eid a ->
+      if Hashtbl.mem gx_now eid then Some a
+      else if Array.for_all (fun v -> v < 0.05) a then None else Some (Array.map (fun v -> v *. 0.8) a)) st.gx;
+  List.iter (function
+      | (eid, Fx.Now a) -> Hashtbl.replace gx_now eid (); Hashtbl.replace st.gx eid a
+      | (eid, Fx.Held a) ->
+        let prev = Option.value (Hashtbl.find_opt st.gx eid) ~default:a in
+        Hashtbl.replace st.gx eid (Array.mapi (fun i v -> Float.max v (if i < Array.length prev then prev.(i) else 0.)) a))
     (Mix.take_extras ());
   let hist = ref st.hist in
   List.iteri (fun i tr ->
@@ -2673,7 +2741,7 @@ let export_with st =
 let builtin_cat = function
   | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Multiband | Fx.Limiter | Fx.Gate | Fx.DeEsser -> "Dynamics"
   | Fx.Reverb | Fx.Convolution _ -> "Reverb" | Fx.Delay -> "Delay"
-  | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width -> "Utility" | Fx.Plugin _ -> "Other"
+  | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width | Fx.Imager -> "Utility" | Fx.Plugin _ -> "Other"
 
 let all_picks () =
   List.map (fun k -> { pk = P_builtin k; pname = Fx.name k; pcat = builtin_cat k; pvendor = "Euterpe"; pformat = "Built-in"; pch = "stereo" }) Fx.kinds
