@@ -66,6 +66,10 @@ let to_string ?(master = 1.) ?(states = fun _ -> None) (p : project) (sources : 
           (String.concat " " (Array.to_list (Array.map f e.values)))) l in
   List.iter (fun t ->
       line "track %d %S %s %s %d %d %d" t.tid t.name (f t.volume) (f t.pan) (Bool.to_int t.mute) (Bool.to_int t.solo) (Bool.to_int t.bus);
+      (match t.instr with Some i -> line "instr %d %S %d %d" t.tid i.font i.bank i.program | None -> ());
+      List.iter (fun c ->
+          line "mclip %d %d %d %d" t.tid c.mcid c.m_at c.m_len;
+          List.iter (fun n -> line "note %d %d %d %d %d %d" t.tid c.mcid n.key n.vel n.tick n.dur) c.notes) t.mclips;
       List.iter (fun c ->
           line "clip %d %d %d %d %d %d %s %d %d %s %s" t.tid c.cid c.source c.src_start c.len c.at (f c.gain) c.fade_in c.fade_out
             (f c.stretch) (f c.pitch)) t.clips;
@@ -126,7 +130,15 @@ let of_string s =
           | "track" ->
             Scanf.sscanf l "track %d %S %f %f %d %d %d" (fun tid name volume pan mute solo bus ->
                 tracks := !tracks @ [ { tid; name; clips = []; volume; pan; mute = mute = 1; solo = solo = 1; fx = [];
-                                        bus = bus = 1; sends = []; auto = []; fx_off = false } ])
+                                        bus = bus = 1; sends = []; auto = []; fx_off = false; instr = None; mclips = [] } ])
+          | "instr" ->
+            Scanf.sscanf l "instr %d %S %d %d" (fun tid font bank program -> upd tid (fun t -> { t with instr = Some { font; bank; program } }))
+          | "mclip" ->
+            Scanf.sscanf l "mclip %d %d %d %d" (fun tid mcid at len ->
+                upd tid (fun t -> { t with mclips = t.mclips @ [ { mcid; m_at = at; m_len = len; notes = [] } ] }))
+          | "note" ->
+            Scanf.sscanf l "note %d %d %d %d %d %d" (fun tid mcid key vel tick dur ->
+                upd tid (fun t -> { t with mclips = List.map (fun c -> if c.mcid = mcid then { c with notes = c.notes @ [ { key; vel; tick; dur } ] } else c) t.mclips }))
           | "clip" ->
             Scanf.sscanf l "clip %d %d %d %d %d %d %f %d %d%[^\n]" (fun tid cid source src_start len at gain fade_in fade_out rest ->
                 (* (stretch and pitch: none in projects before them) *)

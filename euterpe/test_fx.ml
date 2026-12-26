@@ -192,6 +192,85 @@ let () =
   check (Printf.sprintf "dehum: 50 Hz %.1f dB, 150 Hz %.1f dB, 1 kHz %.2f dB" (d 50.) (d 150.) (d 1000.))
     (d 50. < -30. && d 150. < -30. && Float.abs (d 1000.) < 0.5)
 
+(* the SoundFont player: a font made here (a looped 441 Hz sine, root key
+   69, a 0.1 s release): read back; key 81 sounds at 882 Hz, held past the
+   sample's end by its loop, silent soon after it is let go *)
+let sf2_test_font () =
+  let le16 v = String.init 2 (fun i -> Char.chr ((v lsr (8 * i)) land 255)) in
+  let le32 v = String.init 4 (fun i -> Char.chr ((v lsr (8 * i)) land 255)) in
+  let name20 n = n ^ String.make (20 - String.length n) '\000' in
+  let chunk id body = id ^ le32 (String.length body) ^ body ^ (if String.length body land 1 = 1 then "\000" else "") in
+  let list kind items = chunk "LIST" (kind ^ String.concat "" items) in
+  let frames = 4410 in
+  let smpl = String.concat "" (List.init (frames + 46) (fun i ->
+      if i >= frames then le16 0 else le16 (int_of_float (16000. *. sin (2. *. Float.pi *. float i /. 100.)) land 0xFFFF))) in
+  let phdr = name20 "Sine" ^ le16 0 ^ le16 0 ^ le16 0 ^ le32 0 ^ le32 0 ^ le32 0
+             ^ name20 "EOP" ^ le16 0 ^ le16 0 ^ le16 1 ^ le32 0 ^ le32 0 ^ le32 0 in
+  let pbag = le16 0 ^ le16 0 ^ le16 1 ^ le16 0 in
+  let pmod = String.make 10 '\000' in
+  let pgen = le16 41 ^ le16 0 ^ le16 0 ^ le16 0 in
+  let inst = name20 "SineInst" ^ le16 0 ^ name20 "EOI" ^ le16 1 in
+  let ibag = le16 0 ^ le16 0 ^ le16 3 ^ le16 0 in
+  let igen = le16 54 ^ le16 1 ^ le16 38 ^ le16 ((-3986) land 0xFFFF) ^ le16 53 ^ le16 0 ^ le16 0 ^ le16 0 in
+  let shdr = name20 "Sine" ^ le32 0 ^ le32 frames ^ le32 100 ^ le32 4100 ^ le32 44100 ^ "\069\000" ^ le16 0 ^ le16 1
+             ^ name20 "EOS" ^ String.make 26 '\000' in
+  let body = "sfbk" ^ list "INFO" [ chunk "ifil" (le16 2 ^ le16 1); chunk "INAM" "Test\000\000" ]
+             ^ list "sdta" [ chunk "smpl" smpl ]
+             ^ list "pdta" [ chunk "phdr" phdr; chunk "pbag" pbag; chunk "pmod" pmod; chunk "pgen" pgen; chunk "inst" inst;
+                             chunk "ibag" ibag; chunk "imod" pmod; chunk "igen" igen; chunk "shdr" shdr ] in
+  "RIFF" ^ le32 (String.length body) ^ body
+
+let () =
+  let font = Sf2.load_string (sf2_test_font ()) in
+  check (Printf.sprintf "sf2: the presets read (%s)" (String.concat ", " (List.map (fun (b, p, n) -> Printf.sprintf "%d:%d %s" b p n) (Sf2.preset_list font))))
+    (Sf2.preset_list font = [ (0, 0, "Sine") ]);
+  let s = Sf2.synth font ~rate:48000 in
+  Sf2.note_on s 0 81 127;
+  let n = 48000 in
+  let out = Array.make (2 * n) 0. in
+  Sf2.render s out 0 n;
+  let zc = ref 0 in
+  for f = 2400 to n - 1 do if (out.(2 * (f - 1)) < 0.) <> (out.(2 * f) < 0.) then incr zc done;
+  let hz = float !zc /. 2. /. (float (n - 2400) /. 48000.) in
+  let pk a from upto = let m = ref 0. in for f = from to upto - 1 do m := Float.max !m (Float.abs a.(2 * f)) done; !m in
+  check (Printf.sprintf "sf2: key 81 at %.1f Hz (882), held by its loop (%.3f at 1 s)" hz (pk out 40000 48000))
+    (Float.abs (hz -. 882.) < 9. && pk out 40000 48000 > 0.05);
+  Sf2.note_off s 0 81;
+  let tail = Array.make (2 * 14400) 0. in
+  Sf2.render s tail 0 14400;
+  check (Printf.sprintf "sf2: let go, silent after its release (%.5f)" (pk tail 9600 14400)) (pk tail 9600 14400 < 1e-3);
+  check "sf2: not a SoundFont, refused" (match Sf2.load_string "RIFF\000\000\000\000WAVE" with exception Sf2.Bad _ -> true | _ -> false)
+
+(* MIDI: a file written and read back; a MIDI track through the mixer
+   (the font made above): its note heard while it lasts, not after; a
+   render begun inside the note hears it at once *)
+let () =
+  let notes = [ { Smf.ch = 0; key = 60; vel = 100; start = 0; len = 480 }; { ch = 0; key = 64; vel = 90; start = 480; len = 960 };
+                { ch = 0; key = 64; vel = 80; start = 1440; len = 240 } ] in
+  let m = { Smf.tempo = 97.; parts = [ { Smf.name = "Lead"; channel = 0; program = 5; notes } ] } in
+  let back = Smf.read_string (Smf.to_string m) in
+  check (Printf.sprintf "smf: written and read back (%d notes, tempo %.1f)" (List.length (List.concat_map (fun p -> p.Smf.notes) back.Smf.parts)) back.Smf.tempo)
+    (Float.abs (back.Smf.tempo -. 97.) < 0.01
+     && (match back.Smf.parts with [ p ] -> p.Smf.notes = notes && p.Smf.program = 5 && p.Smf.name = "Lead" | _ -> false));
+  let font = Sf2.load_string (sf2_test_font ()) in
+  Mix.add_font "test.sf2" font;
+  let open Edit in
+  let p = { (empty 48000) with tempo = 120. } in
+  let p, t = add_midi_track p { font = "test.sf2"; bank = 0; program = 0 } in
+  let p, _ = add_mclip p t ~at:0 ~len:96000 [ { key = 81; vel = 127; tick = 0; dur = 960 } ] in   (* (a quarter: 0.5 s) *)
+  let read _ _ k = (Array.make (2 * k) 0., 2) in
+  let st = Mix.state 48000 in
+  let out = Array.make (2 * 48128) 0. in                  (* (188 blocks of 256) *)
+  let k = ref 0 in
+  while !k < 48000 do let b = Array.make (2 * 256) 0. in Mix.render ~st p read !k 256 b; Array.blit b 0 out (2 * !k) (2 * 256); k := !k + 256 done;
+  let pk a from upto = let m = ref 0. in for f = from to upto - 1 do m := Float.max !m (Float.abs a.(2 * f)) done; !m in
+  check (Printf.sprintf "midi: its note heard (%.3f), silent after it and its release (%.5f)" (pk out 1000 20000) (pk out 36000 48000))
+    (pk out 1000 20000 > 0.05 && pk out 36000 48000 < 1e-3);
+  let st2 = Mix.state 48000 in
+  let b = Array.make (2 * 2048) 0. in
+  Mix.render ~st:st2 p read 12000 2048 b;
+  check (Printf.sprintf "midi: begun inside the note, heard at once (%.3f)" (pk b 0 2048)) (pk b 0 2048 > 0.05)
+
 (* the convolution: against the sum itself, responses of several lengths
    (within the head, at its end, into each FFT level, past them) *)
 let () =

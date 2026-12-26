@@ -163,6 +163,18 @@ let () =
    | () -> check "a denoiser learns: the track rendered alone" (Array.exists (fun x -> x <> 0.) out && Fx.learn_profile out 48000 <> None)
    | exception e -> check ("a denoiser learns: " ^ Printexc.to_string e) false)
 
+(* ---- MIDI tracks in projects: the instrument, the clips, the notes ---- *)
+let () =
+  let open Edit in
+  let p, t = add_midi_track ~name:"Keys" (empty 48000) { font = "/home/user/x.sf2"; bank = 0; program = 4 } in
+  let notes = [ { key = 60; vel = 100; tick = 0; dur = 480 }; { key = 67; vel = 70; tick = 960; dur = 240 } ] in
+  let p, c = add_mclip p t ~at:24000 ~len:96000 notes in
+  match Project.of_string (Project.to_string p []) with
+  | (q, _, _) ->
+    check "a project keeps a MIDI track: its instrument, clip and notes"
+      ((match find_track q t with Some tr -> tr.instr = Some { font = "/home/user/x.sf2"; bank = 0; program = 4 } | None -> false)
+       && (match find_mclip q c with Some (_, mc) -> mc.m_at = 24000 && mc.m_len = 96000 && mc.notes = notes | None -> false))
+
 (* ---- chains saved by themselves: settings, bypass, a plugin's state ---- *)
 let () =
   let st = String.init 300 (fun i -> Char.chr ((i * 31) land 255)) in
