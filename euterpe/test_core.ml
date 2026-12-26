@@ -133,6 +133,21 @@ let () =
   let b = block late 0 200 in
   check (Printf.sprintf "clickless: a free start fades in (%.3f, then %.3f)" b.(0) (worst b)) (Float.abs b.(0) < 0.01 && worst b < 1.5 *. own)
 
+(* ---- clips stretched and transposed: the counts follow, projects keep them ---- *)
+let () =
+  let open Edit in
+  let p, t = add_track (empty 48000) in
+  let p, c = add_clip p t ~source:3 ~src_start:1000 ~len:4000 ~at:500 in
+  let q = set_stretch p c ~stretch:1.5 ~pitch:(-3.5) in
+  let cl q = match find_clip q c with Some (_, x) -> x | None -> failwith "clip" in
+  let x = cl q in
+  check (Printf.sprintf "stretch: start and length by the ratio (%d, %d)" x.src_start x.len) (x.src_start = 1500 && x.len = 6000 && x.at = 500);
+  let y = cl (set_stretch q c ~stretch:0.75 ~pitch:(-3.5)) in
+  check (Printf.sprintf "stretch again: from the last ratio (%d, %d)" y.src_start y.len) (y.src_start = 750 && y.len = 3000);
+  (match Project.of_string (Project.to_string q []) with
+   | (r, _, _) -> let z = match find_clip r c with Some (_, z) -> z | None -> failwith "clip" in
+     check "a project keeps a clip's stretch and pitch" (z.stretch = 1.5 && z.pitch = -3.5 && z.len = 6000))
+
 (* ---- chains saved by themselves: settings, bypass, a plugin's state ---- *)
 let () =
   let st = String.init 300 (fun i -> Char.chr ((i * 31) land 255)) in
