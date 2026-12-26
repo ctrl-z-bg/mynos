@@ -5705,3 +5705,53 @@ change, mynos-7wqy.42.
 different things; the one that a suite looked at first was right. And a
 state named "the process's" that one thread writes for another is shared
 data: the suite that passed did not have two threads doing it at once.
+
+## 2026-12-26 — A process may stop itself (mynos-7wqy.42)
+
+**Symptom.** Emacs's and vim's C-z did nothing in MyNOX; Open POSIX's
+sigaction 4-27..52 (a handler raises SIGSTOP, the parent should see the
+child stopped) failed, 26 of them.
+
+**Diagnosis.** The kernel's signal call refused SIGSTOP, SIGTSTP, SIGTTIN
+and SIGTTOU sent to oneself (`if (p == self) return MYNOS_ERR_INVALID`):
+"only another process is stopped". A program that suspends itself (restore
+the terminal, `kill(0, SIGTSTP)`) got an error and went on.
+
+**Fix.** The mark is set as for another process (its threads on other
+processors kicked, its ports told, its parent told), then the calling
+thread leaves the processor in the call (process.c's `stopSelf`: `while
+(p->isAlive && p->stopped) sched();`), and the call answers 0 once SIGCONT
+has come. The stop is the whole process's, whichever of its threads the
+signal came from or was meant for. Nothing else changes: no new call, the
+same permission checks, pid 1 refused as before; in libmynos a comment of
+the default action. Kept small on purpose: signals to a given thread are
+being worked on elsewhere (mynos-m3mx.9).
+- The thread stays in the ready queue, which sched() passes over while the
+  mark is set; it goes back to user mode only after SIGCONT.
+- A SIGCONT cannot come between the mark and the switch: the call holds
+  the big kernel lock until another thread leaves the kernel, and by then
+  the caller is in the queue; SIGCONT clears the mark, the loop ends.
+- The loop and not one sched(): with no other thread ready and no idle
+  thread, sched() gives the caller back; and a second thread that stops
+  its stopped process waits too, as on Linux.
+- SIGKILL while stopped ends it as any stopped process (its threads taken
+  out of the queues). Its parent's end leaves it stopped until a SIGCONT
+  or a SIGKILL (no orphaned groups' SIGHUP/SIGCONT, as before for a
+  process stopped by another). WIFCONTINUED is not reported (WCONTINUED is
+  not kept), as before.
+- A service that stops itself stops as a service stopped by another: what
+  is sent to its ports waits there (`__OS_ipc_receiverStopped`) until it
+  goes on. libmynos already went this way for raise(SIGSTOP),
+  raise(SIGTSTP) by default and kill(0, ...): only its comment changes.
+
+Checked on x86-64, four processors: a test of ours in tests/posix (a child
+that stops itself, SIGTSTP by default, a second thread at work that stops
+too and goes on, 200 stops against a parent sending SIGCONT all the while,
+SIGKILL while stopped), lanes a and c; Open POSIX's signal tests: 603 ->
+629 PASS, sigaction 4-27..52 all; Emacs in tmux in MyNOX: C-z, `jobs` says
+Stopped, the terminal back in icanon, `fg`, the file saved. The three
+architectures build.
+
+**Lesson.** A refusal written for safety ("not oneself") outlived the
+reason for it: the big kernel lock had already made the self case simple.
+

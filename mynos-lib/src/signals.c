@@ -162,7 +162,7 @@ static void act(int sig, int pid, int how, union sigval v)
     if (sig == SIGCHLD || sig == SIGWINCH || sig == SIGURG || sig == SIGCONT) return;
     __mynos_syscall(48, 1, (long)(told_handled & ~BIT(sig)), (long)told_ignored, 0, 0);
     mynos_signal(getpid(), sig);
-    __mynos_syscall(48, 1, (long)told_handled, (long)told_ignored, 0, 0);   /* (SIGTSTP: not oneself) */
+    __mynos_syscall(48, 1, (long)told_handled, (long)told_ignored, 0, 0);   /* (SIGTSTP: back after SIGCONT) */
     return;
   }
   /* while the handler runs, its sa_mask and the signal itself blocked
