@@ -528,6 +528,7 @@ static void handle(int ch, const char * msg, unsigned int len)
     struct frame * f;
     unsigned int size;
     if (r.error || !wire_at_end(&r)) { reply_error(ch, "malformed request"); return; }
+    if (!mynos_inFront(caller)) { reply_error(ch, "denied: the camera is for who sits here"); return; }
     if (caller != media_owner()) { reply_error(ch, "refused: only mediad opens the camera"); return; }
     pthread_mutex_lock(&lock);
     if (!cam.present || cam.gone) { pthread_mutex_unlock(&lock); reply_error(ch, "no camera: unplugged"); return; }

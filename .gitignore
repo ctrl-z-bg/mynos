@@ -225,3 +225,4 @@ tests/usb/usbdev
 /services/ext2/drives.ml
 /services/users/login
 /services/users/su
+/services/users/sudo

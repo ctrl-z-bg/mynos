@@ -51,6 +51,8 @@ let check t (id : Identity.t) name ~write =
      | None -> if not admin then deny ())
   | _ -> if write && not admin then deny ()
 
+let allow t (id : Identity.t) name ~write = if id.user <> 0 then check t id name ~write
+
 let guard (type a) t (caller : Ipc.caller) (r : a Fs.request) =
   let names = match r with
     | Fs.Open (n, flags) -> [ n, flags land Fs.(o_write lor o_creat lor o_trunc lor o_append) <> 0 ]

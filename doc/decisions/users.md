@@ -113,3 +113,60 @@ once, started by a program of user 0.
   `~/.ssh/authorized_keys`.
 - On ext2 a new file is its maker's; one the system makes in a home, that
   home's user's; elsewhere 0. It was 1000 for all.
+
+## Step 2: closed doors, confirmations, sudo
+
+| Door | Who | Where |
+|---|---|---|
+| a disk's sectors | the system: not an administrator either, without `sudo` | the drivers (`mynos_fromSystem`; ata) |
+| the recorder, the kernel's log | administrators | the kernel (`WATCHERS`), traced |
+| power | administrators at once; for another user one is asked | init |
+| services: start, stop, on, off | administrators | init |
+| a process of the system ended | administrators, through userd (`kill`, as before) | `users/1` signal |
+| packages | administrators at once; for another user one is asked, then pkg runs as the system and its words come back | pkg, userd |
+| the screen | who the console is for | displayd |
+| the console | who the console is for, and who that user became there (`su`) | consoled |
+| the clipboard | one each | clipboard |
+| microphone, camera | who sits here | soundd, uvcd, mediad, rtcd |
+| the model (llmd) | administrators and the group `llm`: it is paid for | llmd |
+| answers to what is asked | administrators, and a person as before; others see only their own questions | approvalsd |
+| `/svc`'s requests | administrators: svcfs asks as the system | svcfs |
+
+**An agent** has the user of who starts it. In a fence (`confined`) it is no
+administrator for any of the services above (`Identity.admin`), whatever its
+groups.
+
+**To delete a user with its files** (`user delete`) is always asked of a person, of
+an administrator too: it cannot be undone. `user remove` leaves the files.
+
+**sudo** (`login.c`): a program like any other. userd looks that the user is an
+administrator (in the list, and the process in the group), asks for the
+password, and makes that process user 0; it then chooses its environment itself
+and becomes the command. The password holds five minutes for the shell it was
+typed in (the parent of `sudo`: its pid belongs to no other). Without a password
+set, a person says yes (approvals). User 0 made so has no privilege: it is no
+driver.
+
+- It stays in the caller's namespace: paths mean the same with and without it.
+- `sudo ls`, `sudo cat`: sh's own, run by a sh.
+- In a window of the screen the console is a program of the user's, whose name
+  the system's programs do not find: sudo gives the command its port
+  (`MYNOS_CONSOLE=port:N`).
+
+**Ctrl-C.** The kernel refuses the terminal's signal to a command that is
+another user's. userd sends INT, STOP and CONT for a program to what descends
+from it (a terminal and what was started in it), as Unix's terminals do; no
+exception in the kernel. The console's and sshd's are the system's already.
+
+**Not done: `su` in a window.** The user one becomes cannot reach the console of
+another user's window (the ports). It needs a terminal held by the system; for
+now `su` says so and names the ways: the console, `ssh NAME@127.0.0.1`.
+
+**Another machine** (ipcd) asks as the system; the disk it is given is without the
+homes but the first user's, `/home/shared` too. A remote caller is not yet a
+local user (RFC, "Impatto").
+
+**An administrator's own services.** A name registered by an administrator's
+program, not confined, is found by the system's programs where the system has
+none by that name: an ipcd, an agentd started in the shell work as before the
+users. No other user finds it.

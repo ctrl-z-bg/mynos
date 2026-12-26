@@ -2104,6 +2104,7 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     const char * err = NULL;
     END();
     if (!(s = owned(ch, sid, caller))) return;
+    if (!mynos_inFront(caller)) { reply_error(ch, "denied: the camera is for who sits here"); return; }
     if (s->m.opened || s->m.fmt) { reply_error(ch, "camera_attach: the session has a media already"); return; }
     if (camera_attach(&s->m, &err) < 0) { reply_error(ch, err); return; }
     reply_unit(ch);

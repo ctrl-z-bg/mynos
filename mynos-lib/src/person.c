@@ -43,7 +43,8 @@ static int became(int pid, int parent)
   struct mynos_identity id;
   int n = mynos_execs(pid);
   if (n == 0) return 0;
-  return !(n == 1 && parent > 0 && mynos_execs(parent) == 0 &&
+  return !(n == 1 && mynos_user(MYNOS_USER_OF, pid, &id) == 0 && id.user != 0 &&
+           parent > 0 && mynos_execs(parent) == 0 &&
            mynos_user(MYNOS_USER_OF, parent, &id) == 0 && id.user == 0);
 }
 

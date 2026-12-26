@@ -3,6 +3,7 @@
      user                       who they are
      user add NAME [GROUP...]   a new one, its password asked for
      user remove NAME           (its files stay)
+     user delete NAME           and its files: a person is asked first
      user password [NAME]       a password changed
      user groups NAME GROUP...  the groups it is in ("admin": an
                                 administrator)
@@ -47,6 +48,10 @@ let () =
   | [ "remove"; name ] ->
     call (Users.Remove name);
     Printf.printf "%s is no more a user; its files are still in /home/%s\n" name name
+  | [ "delete"; name ] ->
+    print_endline "A person is asked first: approve, the Approvals window, or Telegram.";
+    call (Users.Delete name);
+    Printf.printf "%s and its files are gone\n" name
   | "password" :: rest when List.length rest < 2 ->
     let users = call Users.List in
     let u = match rest with
@@ -59,5 +64,5 @@ let () =
   | "groups" :: name :: groups when groups <> [] -> call (Users.Set_groups (name, groups))
   | [ "rename"; a; b ] -> call (Users.Rename (a, b))
   | _ ->
-    prerr_endline "usage: user [list] | add NAME [GROUP...] | remove NAME | password [NAME] | groups NAME GROUP... | rename NAME OTHER";
+    prerr_endline "usage: user [list] | add NAME [GROUP...] | remove NAME | delete NAME | password [NAME] | groups NAME GROUP... | rename NAME OTHER";
     exit 2

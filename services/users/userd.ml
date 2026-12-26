@@ -128,6 +128,110 @@ let become (caller : Ipc.caller) (u : Users.entry) groups =
     refuse "invalid: the program has ended, or userd has not the privilege";
   log "pid %d: user %s" caller.pid u.e_name
 
+(* ---- a user no more ---- *)
+
+let remove (caller : Ipc.caller) name =
+  locked (fun () ->
+      let users, groups = the_list () in
+      let u = find name users in
+      let left = List.filter (fun x -> x != u) users and next = next_number users in
+      if not (List.exists is_admin left) then refuse "denied: %s is the only administrator" name;
+      if u.e_home = "/home/user" then refuse "denied: %s is the first user: the console is for it" name;
+      write_list ~next left groups;
+      write_hashes (List.remove_assoc name (hashes ()));
+      (* (what it runs would go on as a number that has nothing) *)
+      List.iter (fun (p : Mynos.process) ->
+          if (Identity.of_pid p.p_pid).user = u.e_number then try Mynos.kill p.p_pid with Mynos.Error _ -> ())
+        (Mynos.processes ());
+      log "user %s removed by pid %d; its files are in %s" name caller.pid u.e_home;
+      u)
+
+(* no link followed: what is deleted is in the home *)
+let rec delete path =
+  match (Unix.lstat path).st_kind with
+  | Unix.S_DIR -> Array.iter (fun f -> delete (Filename.concat path f)) (Sys.readdir path); Unix.rmdir path
+  | _ -> Unix.unlink path
+
+(* ---- an administrator asked ---- *)
+
+let name_of number = match List.find_opt (fun (u : Users.entry) -> u.e_number = number) (fst (locked the_list)) with
+  | Some u -> u.e_name | None -> if number = 0 then "the system" else Printf.sprintf "user %d" number
+
+let asked (caller : Ipc.caller) task action =
+  match Approvals.call (Approvals.connect ()) (Approvals.Ask (name_of (who caller).user, task, action, 120.)) with
+  | Some ((Approvals.Yes | Approvals.All), _) -> ()
+  | Some _ -> refuse "denied: an administrator said no"
+  | None -> refuse "denied: no administrator answered (approve, the Approvals window, Telegram)"
+  | exception (Mynos.Error _ | Ipc.Remote_error _) -> refuse "denied: nobody can be asked (approvalsd)"
+
+(* ---- signals the kernel refuses ---- *)
+
+let started_by ancestor pid =
+  let ps = Mynos.processes () in
+  let rec up p n = n < 64 && p > 1 && (p = ancestor || match List.find_opt (fun (x : Mynos.process) -> x.p_pid = p) ps with
+    | Some x -> up x.parent (n + 1) | None -> false) in
+  pid <> ancestor && up pid 0
+
+let send_signal (caller : Ipc.caller) pid s =
+  let id = who caller and target = Identity.of_pid pid in
+  if target = Identity.nobody then refuse "not_found: no process %d" pid;
+  if id.confined then refuse "denied: a confined program";
+  let from_terminal = List.mem s [ 2; 18; 19; 20 ] && started_by caller.pid pid in
+  if not (from_terminal || target.user = 0 && Identity.admin id && not (List.mem pid [ 1; Mynos.getpid () ])) then
+    refuse "denied: another user's program (sudo kill, for an administrator)";
+  Jobs.signal pid s;
+  if not from_terminal then log "signal %d to %d for pid %d (%s)" s pid caller.pid (name_of id.user)
+
+(* ---- sudo ----
+   What it is about: a program that asks is an administrator's; it becomes the
+   system's, and then the command. The password holds five minutes, for the
+   shell it was given in (the parent of who asks, whose pid is of no other) *)
+
+let tickets : (int * int, float) Hashtbl.t = Hashtbl.create 4
+
+let sudo (caller : Ipc.caller) password command =
+  let id = who caller in
+  let u = match List.find_opt (fun (u : Users.entry) -> u.e_number = id.user) (fst (locked the_list)) with
+    | Some u -> u | None -> refuse "denied: the system needs no sudo" in
+  let command = if String.length command > 200 then String.sub command 0 200 ^ "..." else command in
+  if not (Identity.admin id && is_admin u) then begin
+    log "sudo refused to %s (pid %d): %s" u.e_name caller.pid command;
+    refuse "denied: %s is not an administrator" u.e_name
+  end;
+  let shell = match List.find_opt (fun (p : Mynos.process) -> p.p_pid = caller.pid) (Mynos.processes ()) with
+    | Some p -> p.parent | None -> 0 in
+  let fresh () = match locked (fun () -> Hashtbl.find_opt tickets (id.user, shell)) with
+    | Some t -> Mynos.uptime () -. t < 300. | None -> false in
+  if List.mem_assoc u.e_name (locked hashes) then begin
+    if password = "" then (if not (fresh ()) then refuse "password: asked")
+    else if not (right u.e_name password) then begin
+      log "sudo: wrong password for %s (pid %d)" u.e_name caller.pid;
+      refuse "denied: wrong password"
+    end
+  end else if not (fresh ()) then asked caller "sudo" (Printf.sprintf "as the system: %s" command);
+  if shell > 1 then locked (fun () -> Hashtbl.replace tickets (id.user, shell) (Mynos.uptime ()));
+  if not (Identity.set caller.pid ~user:0 ~groups:[]) then refuse "invalid: the program has ended";
+  log "sudo: %s (pid %d): %s" u.e_name caller.pid command
+
+(* ---- a package for who may not install it ---- *)
+
+let package (caller : Ipc.caller) what name =
+  if not (List.mem what [ "install"; "remove"; "upgrade" ]) then refuse "invalid: install, remove or upgrade";
+  if name = "" || name.[0] = '-' || not (String.for_all (function 'a'..'z' | 'A'..'Z' | '0'..'9' | '-' | '_' | '.' | '+' -> true | _ -> false) name)
+  then refuse "invalid: a package's name";
+  let id = who caller in
+  if id.confined then refuse "denied: a confined program";
+  if not (Identity.admin id) then asked caller "packages" (Printf.sprintf "%s wants to %s the package %s" (name_of id.user) what name);
+  log "pkg %s %s, for %s" what name (name_of id.user);
+  let r, w = Unix.pipe () in
+  let pid = Unix.create_process "/bin/ocamlrun" [| "ocamlrun"; "/bin/pkg.byte"; what; name |] Unix.stdin w w in
+  Unix.close w;
+  let ic = Unix.in_channel_of_descr r in
+  let text = In_channel.input_all ic in
+  close_in ic;
+  ignore (Unix.waitpid [] pid);
+  text
+
 let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
     match r with
     | Users.List -> locked (fun () -> let hs = hashes () in List.map (shown hs) (fst (the_list ())))
@@ -179,21 +283,7 @@ let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
           folder "/home/shared" 0 Identity.shared_group 0o770;
           log "user %s (%d) added by pid %d" name number caller.pid;
           shown (hashes ()) u)
-    | Users.Remove name ->
-      admin caller "remove";
-      locked (fun () ->
-          let users, groups = the_list () in
-          let u = find name users in
-          let left = List.filter (fun x -> x != u) users and next = next_number users in
-          if not (List.exists is_admin left) then refuse "denied: %s is the only administrator" name;
-          if u.e_home = "/home/user" then refuse "denied: %s is the first user: the console is for it" name;
-          write_list ~next left groups;
-          write_hashes (List.remove_assoc name (hashes ()));
-          (* (what it runs goes on as a number that has nothing) *)
-          List.iter (fun (p : Mynos.process) ->
-              if (Identity.of_pid p.p_pid).user = u.e_number then try Mynos.kill p.p_pid with Mynos.Error _ -> ())
-            (Mynos.processes ());
-          log "user %s removed by pid %d; its files are in %s" name caller.pid u.e_home)
+    | Users.Remove name -> admin caller "remove"; ignore (remove caller name)
     | Users.Password (name, old, wanted) ->
       let id = who caller in
       good_password wanted;
@@ -234,7 +324,18 @@ let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
           (match List.assoc_opt name (hashes ()) with
            | Some h -> write_hashes ((other, h) :: List.remove_assoc name (hashes ()))
            | None -> ());
-          log "user %s is now %s (pid %d)" name other caller.pid) }
+          log "user %s is now %s (pid %d)" name other caller.pid)
+    | Users.Signal (pid, s) -> send_signal caller pid s
+    | Users.Sudo (password, command) -> sudo caller password command
+    | Users.Delete name ->
+      admin caller "delete";
+      let u = find name (fst (locked the_list)) in
+      asked caller "users" (Printf.sprintf "delete the user %s and all the files in %s, for good" name u.e_home);
+      let u = remove caller name in
+      (match delete u.e_home with
+       | () -> log "%s deleted" u.e_home
+       | exception e -> refuse "invalid: %s is no user now, but some files are left: %s" name (Printexc.to_string e))
+    | Users.Package (what, name) -> package caller what name }
 
 let () =
   Identity.watchers Identity.admin_group;

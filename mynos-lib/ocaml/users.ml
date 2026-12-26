@@ -13,6 +13,10 @@ type _ request =
   | Password : string * string * string -> unit request
   | Set_groups : string * string list -> unit request
   | Rename : string * string -> unit request
+  | Signal : int * int -> unit request
+  | Sudo : string * string -> unit request
+  | Delete : string -> unit request
+  | Package : string * string -> string request
 
 let name = Wire.(field "name" string)
 let groups = Wire.(field "groups" (list string))
@@ -25,6 +29,9 @@ let add_args = Wire.(triple name (field "password" string) groups)
 let password_args = Wire.(triple name (field "old" string) (field "new" string))
 let groups_args = Wire.(pair name groups)
 let rename_args = Wire.(pair (field "from" string) (field "to" string))
+let signal_args = Wire.(pair (field "pid" int) (field "signal" int))
+let sudo_args = Wire.(pair (field "password" string) (field "command" string))
+let package_args = Wire.(pair (field "what" string) (field "package" string))
 let group_list = Wire.(list (pair (field "name" string) (field "number" int)))
 
 module Protocol = struct
@@ -48,7 +55,18 @@ module Protocol = struct
       request 8 "set-groups" "The groups a user is in, its running programs too. An administrator's."
         groups_args Wire.unit;
       request 9 "rename" "Another name for a user: number and home stay. An administrator's."
-        rename_args Wire.unit ]
+        rename_args Wire.unit;
+      request 10 "signal"
+        "A signal the kernel refused: an administrator's to a program of the system; a \
+         terminal's to what runs in it as another user." signal_args Wire.unit;
+      request 11 "sudo"
+        "The caller is the system's from now on, to become that command: an administrator's, \
+         with the password (\"\": given here a moment ago)." sudo_args Wire.unit;
+      request 12 "delete" "A user no more, and its home and files gone: always asked of a person."
+        name Wire.unit;
+      request 13 "package"
+        "A package installed, removed or upgraded for who is no administrator: one is asked."
+        package_args Wire.string ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -66,6 +84,10 @@ module Protocol = struct
     | Password (n, o, p) -> put 7 password_args (n, o, p)
     | Set_groups (n, g) -> put 8 groups_args (n, g)
     | Rename (a, b) -> put 9 rename_args (a, b)
+    | Signal (p, s) -> put 10 signal_args (p, s)
+    | Sudo (p, c) -> put 11 sudo_args (p, c)
+    | Delete n -> put 12 name n
+    | Package (w, p) -> put 13 package_args (w, p)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -79,6 +101,10 @@ module Protocol = struct
     | 7 -> let n, o, p = Wire.read r password_args in Request (Password (n, o, p))
     | 8 -> let n, g = Wire.read r groups_args in Request (Set_groups (n, g))
     | 9 -> let a, b = Wire.read r rename_args in Request (Rename (a, b))
+    | 10 -> let p, s = Wire.read r signal_args in Request (Signal (p, s))
+    | 11 -> let p, c = Wire.read r sudo_args in Request (Sudo (p, c))
+    | 12 -> Request (Delete (Wire.read r name))
+    | 13 -> let w, p = Wire.read r package_args in Request (Package (w, p))
     | n -> raise (Wire.Error (Printf.sprintf "users: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -92,6 +118,10 @@ module Protocol = struct
     | Password _ -> Wire.unit
     | Set_groups _ -> Wire.unit
     | Rename _ -> Wire.unit
+    | Signal _ -> Wire.unit
+    | Sudo _ -> Wire.unit
+    | Delete _ -> Wire.unit
+    | Package _ -> Wire.string
 end
 
 module I = Ipc.Make (Protocol)
@@ -107,7 +137,7 @@ let there () = match Mynos.lookup "users" with _ -> true | exception Mynos.Error
 type entry = { e_name : string; e_number : int; e_home : string; e_groups : string list }
 
 let default = [ { e_name = "user"; e_number = 1000; e_home = "/home/user"; e_groups = [ "admin"; "shared" ] } ]
-let builtin_groups = [ "admin", 10; "shared", 100 ]       (* (Identity's) *)
+let builtin_groups = [ "admin", 10; "shared", 100; "llm", 101 ]       (* (Identity's) *)
 
 let good_name n =
   let l = String.length n in

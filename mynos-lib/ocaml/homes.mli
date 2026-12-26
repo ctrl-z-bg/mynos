@@ -19,6 +19,10 @@ val make : service:string -> read:(unit -> string option) -> t
 val guard : t -> Ipc.caller -> 'a Fs.request -> unit
 (** @raise Ipc.Remote_error "denied: ..." (as {!Fs.fail}) *)
 
+val allow : t -> Identity.t -> string -> write:bool -> unit
+(** The same for one name, for who opens files of the disk for others (pagerd).
+    @raise Failure "denied" (as {!Fs.fail}) *)
+
 val owner : t -> string -> int
 (** Whose a file there is, for a file system that does not keep it, or for a
     file the system makes: its home's, else 0. *)

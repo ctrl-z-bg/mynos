@@ -86,6 +86,9 @@ let () =
   log "service trace";
   Tracing.serve ~spawn:(fun f -> ignore (Thread.create f ())) "trace"
     { Tracing.handle = fun (type a) caller (r : a Tracing.request) : a ->
+          (* (everybody's messages: the system's and the administrators') *)
+          if not (Ipc.bridged caller) && not (Identity.admin (Identity.of_pid caller.Ipc.pid)) then
+            failwith "denied: a recording has every program's messages: an administrator's";
           match r with
           | Tracing.Start s -> start caller s
           | Tracing.Stop () -> stop caller

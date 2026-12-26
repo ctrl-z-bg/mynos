@@ -46,6 +46,7 @@ struct table_entry_s {
   int owner;
   int ns;
   int user;                     /* its owner's (0: the system's) */
+  int trusted;                  /* an administrator's */
   struct table_entry_s * next;
 };
 
@@ -66,15 +67,24 @@ void initRegistry() {
 }
 
 /* whose a process is (native 52, doc/decisions/users.md), -1 if it is gone. A
-   name registered by a user's program is there for that user's only: nobody
-   else finds it, nor the system's programs, which would take it for a
-   service of the system; who registers it takes the place of none */
+   name registered by a user's program is there for that user's: no other
+   user finds it, nor the system's programs, which would take it for a
+   service of the system, unless it is an administrator's (an ipcd or an
+   agentd started in the shell), and the system has none by that name */
 static int user_of(int pid) {
   struct mynos_identity id;
   return mynos_user(MYNOS_USER_OF, pid, &id) == 0 ? (int)id.user : -1;
 }
 
-static int theirs(struct table_entry_s * e, int user) { return e->user == 0 || e->user == user; }
+static int trusted(int pid) {
+  struct mynos_identity id;
+  return mynos_user(MYNOS_USER_OF, pid, &id) == 0 && !(id.flags & MYNOS_IDENTITY_CONFINED) &&
+         mynos_inGroup(&id, MYNOS_GROUP_ADMIN);
+}
+
+static int theirs(struct table_entry_s * e, int user) {
+  return e->user == 0 || e->user == user || (user == 0 && e->trusted);
+}
 
 int insertIntoRegistry(char * name, int port, int owner, int ns) {
   struct table_entry_s * el;
@@ -85,6 +95,7 @@ int insertIntoRegistry(char * name, int port, int owner, int ns) {
   el->owner = owner;
   el->ns = ns;
   el->user = user_of(owner);
+  el->trusted = trusted(owner);
   strcpy(el->name, name);
   el->next = registry.head;
   registry.head = el;
@@ -142,7 +153,7 @@ static int registeredIn(const char * name, int ns, int user) {
   registryLookUp((char *)name, ns, user);    /* (the ended ones dropped) */
   mynos_P(registry.sem);
   for (e = registry.head; e != NULL && !yes; e = e->next)
-    yes = !strcmp(e->name, name) && e->ns == ns && theirs(e, user);
+    yes = !strcmp(e->name, name) && e->ns == ns && (e->user == 0 || e->user == user);
   mynos_V(registry.sem);
   return yes;
 }
@@ -239,9 +250,9 @@ static int holder(const char * name, int ns, int user, int * own)
   *own = 0;
   mynos_P(registry.sem);
   for (e = registry.head; e != NULL; e = e->next)
-    if (!strcmp(e->name, name) && theirs(e, user) && (e->ns == ns || (e->ns == 0 && port < 0))) {
+    if (!strcmp(e->name, name) && theirs(e, user) && (e->ns == ns || (e->ns == 0 && (port < 0 || e->user == 0)))) {
       port = e->port;
-      if (e->ns == ns) { *own = 1; break; }
+      if (e->ns == ns && (ns != 0 || e->user == 0)) { *own = 1; break; }
     }
   mynos_V(registry.sem);
   return port;

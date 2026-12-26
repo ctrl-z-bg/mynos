@@ -20,7 +20,11 @@
                                        displayd); NAME "-": who the console
                                        is for
      login NAME                        asks for the password
-     su [NAME] [-c COMMAND]            the same, for a shell in this one */
+     su [NAME] [-c COMMAND]            the same, for a shell in this one
+     sudo COMMAND ARGS...              the command as the system's (user 0), for
+                                       an administrator, with one's own
+                                       password; it holds five minutes in the
+                                       same shell. No driver's privilege */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,6 +38,7 @@
 #define USERS_PROTOCOL "users/1"
 #define USERS_BECOME 2
 #define USERS_LOGIN  3
+#define USERS_SUDO   11
 
 struct user { char name[64], home[256]; };
 
@@ -103,6 +108,105 @@ static char * ask_password(const char * name)
   return line;
 }
 
+/* whose the console is: 0 the system's (consoled, sshd), a user's window
+   else; -1: none found */
+static int console_user(void)
+{
+  static mynos_reg_entry_t names[256];
+  struct mynos_identity id;
+  const char * c = getenv("MYNOS_CONSOLE");
+  int i, n;
+  if (!c || !c[0]) return 0;
+  n = mynos_registryList(names, 256);
+  for (i = 0; i < n && i < 256; i++)
+    if (!strcmp(names[i].name, c)) return mynos_user(MYNOS_USER_OF, names[i].owner, &id) < 0 ? -1 : (int)id.user;
+  return -1;
+}
+
+static int ask_sudo(const char * password, const char * command, char * why, int size)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, USERS_PROTOCOL);
+  wire_put_int(&w, USERS_SUDO);
+  wire_put_cstring(&w, password);
+  wire_put_cstring(&w, command);
+  if (ask("users", &w, &r, &msg, why, size) < 0) return -1;
+  mynos_freeMsg(&msg);
+  return 0;
+}
+
+/* sudo: this process becomes the system's, then the command. What it is
+   started with is ours to choose, not the caller's: only these of its
+   environment */
+static int sudo(int argc, char ** argv)
+{
+  static const char * const kept[] = { "TERM", "LANG", "TZ", "PWD", "MYNOS_CONSOLE", "MYNOS_STDIN", "MYNOS_STDOUT",
+                                       "MYNOS_STDERR", "MYNOS_DISPLAY", "OCAMLLIB", NULL };
+  static char * env[16];
+  extern char ** environ;
+  char command[512] = "", why[256], port[32], * console = getenv("MYNOS_CONSOLE"), * password;
+  int i, n = 0, p = -1;
+  if (argc < 2 || argv[1][0] == '-') { fprintf(stderr, "usage: sudo COMMAND ARGS...\n"); return 2; }
+  for (i = 1; i < argc; i++) {
+    size_t l = strlen(command);
+    snprintf(command + l, sizeof command - l, "%s%s", i > 1 ? " " : "", argv[i]);
+  }
+  if (console && console[0]) p = mynos_registryLookUp(console);
+  if (getuid() != 0 && ask_sudo("", command, why, sizeof why) < 0) {
+    struct user me = { "you", "" };
+    const char * name = getenv("USER");
+    int ok;
+    if (strncmp(why, "password:", 9)) { fprintf(stderr, "sudo: %s\n", why); return 1; }
+    if (name) snprintf(me.name, sizeof me.name, "%s", name);
+    if (!(password = ask_password(me.name))) return 1;
+    ok = ask_sudo(password, command, why, sizeof why) == 0;
+    memset(password, 0, strlen(password));
+    if (!ok) { fprintf(stderr, "sudo: %s\n", why); return 1; }
+  }
+  for (i = 0; kept[i]; i++) {
+    char * v = getenv(kept[i]), * e;
+    if (!v) continue;
+    /* a user's window is no name for the system's programs: its port is */
+    if (!strcmp(kept[i], "MYNOS_CONSOLE") && p >= 0 && mynos_registryLookUp(v) != p) {
+      snprintf(port, sizeof port, "port:%d", p);
+      v = port;
+    }
+    if ((e = malloc(strlen(kept[i]) + strlen(v) + 2)) == NULL) return 1;
+    sprintf(e, "%s=%s", kept[i], v);
+    env[n++] = e;
+  }
+  env[n++] = "PATH=/usr/local/bin:/bin:/sbin";
+  env[n++] = "HOME=/home/user";
+  env[n++] = "USER=system";
+  env[n] = NULL;
+  environ = env;
+  execvp(argv[1], argv + 1);
+  /* sh's own (ls, cat, kill...), and a .byte by its name: through sh, each
+     argument in quotes */
+  {
+    size_t size = 1;
+    char * line, * q, * sh[] = { "ocamlrun", "/bin/sh.byte", "-c", NULL, NULL };
+    const char * s;
+    for (i = 1; i < argc; i++) size += 4 * strlen(argv[i]) + 3;
+    if (!(line = q = malloc(size))) return 1;
+    for (i = 1; i < argc; i++) {
+      if (i > 1) *q++ = ' ';
+      *q++ = '\'';
+      for (s = argv[i]; *s; s++)
+        if (*s == '\'') { memcpy(q, "'\\''", 4); q += 4; } else *q++ = *s;
+      *q++ = '\'';
+    }
+    *q = 0;
+    sh[3] = line;
+    execv("/bin/ocamlrun", sh);
+  }
+  perror(argv[1]);
+  return 127;
+}
+
 int main(int argc, char ** argv)
 {
   const char * base = strrchr(argv[0], '/'), * name = NULL, * command = NULL, * shell;
@@ -111,6 +215,7 @@ int main(int argc, char ** argv)
   struct user u;
 
   base = base ? base + 1 : argv[0];
+  if (!strcmp(base, "sudo")) return sudo(argc, argv);
   su = !strcmp(base, "su");
   if (!su && i < argc && !strcmp(argv[i], "-f")) { trusted = 1; i++; }
   if (su && i < argc && !strcmp(argv[i], "-")) i++;
@@ -122,6 +227,12 @@ int main(int argc, char ** argv)
   }
   if (!name) name = "user";
   if (trusted && !strcmp(name, "-")) name = "";
+  if (!trusted && console_user() > 0) {
+    /* (its keys and its text go through a program of the user's whose window
+       it is, which the kernel keeps from another's) */
+    fprintf(stderr, "%s: not in a window of the screen: on the console, or with ssh %s@127.0.0.1\n", base, name);
+    return 1;
+  }
   if (!trusted && !(password = ask_password(name))) return 1;
   if (become(name, password, &u, why, sizeof why) < 0) {
     if (password) memset(password, 0, strlen(password));

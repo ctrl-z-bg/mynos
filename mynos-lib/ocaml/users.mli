@@ -32,6 +32,24 @@ type _ request =
           administrator is always left. *)
   | Rename : string * string -> unit request
       (** The name only: number and home stay. An administrator's. *)
+  | Signal : int * int -> unit request
+      (** A signal the kernel refused to the caller: an administrator's to a
+          program of the system (not init, nor a driver); and INT, STOP or CONT
+          from a terminal to what was started in it and is another user's now
+          (su, sudo). *)
+  | Sudo : string * string -> unit request
+      (** The caller is the system's (user 0, no privilege) from now on: an
+          administrator's program, with the password ("": given in this
+          terminal in the last five minutes), and the command it is about to
+          become, for the log. Without a password set, a person says yes
+          (approvals). *)
+  | Delete : string -> unit request
+      (** As [Remove], and its home with all its files: always asked of a
+          person first, of an administrator too. *)
+  | Package : string * string -> string request
+      (** ["install"], ["remove"] or ["upgrade"] of a package asked by who is no
+          administrator: one is asked; then pkg runs as the system, and this is
+          what it said. *)
 
 val call : 'a request -> 'a
 

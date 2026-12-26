@@ -10,7 +10,7 @@ OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/oca
 MYNOS = ../../mynos-lib/ocaml/mynos.cmi ../../mynos-lib/ocaml/mynos.cma \
 	../../mynos-runtime/primitives
 
-all: userd.byte user.byte login su
+all: userd.byte user.byte login su sudo
 
 userd.byte: userd.ml $(MYNOS)
 	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ userd.ml
@@ -20,8 +20,8 @@ user.byte: user.ml $(MYNOS)
 
 login: login.o ../../mynos-lib/lib/libmynos.a
 	$(CC) login.o -o login $(LDFLAGS)
-su: login
-	cp login su
+su sudo: login
+	cp login $@
 
 clean:
-	rm -f *.cm[io] *.byte *.o login su
+	rm -f *.cm[io] *.byte *.o login su sudo

@@ -4597,6 +4597,19 @@ static void spawn_program(const char * path, const char * arg)
     mynos_log("displayd: cannot start %s\n", path);
 }
 
+/* the screen is one user's: ours, or if we are the system's displayd that of
+   the one the console is for; and the system's. Another's program opens no
+   window here, sees nothing, types nothing (doc/decisions/users.md) */
+static int another_users(int caller)
+{
+  static int whose = -1;
+  struct mynos_identity id;
+  if (mynos_user(MYNOS_USER_OF, caller, &id) < 0) return 0;    /* (it has ended) */
+  if (id.user == 0) return 0;
+  if (whose < 0) whose = getuid() ? (int)getuid() : mynos_firstUser();
+  return whose < 0 || (unsigned int)whose != id.user;
+}
+
 static void * keys_thread(void * arg);
 
 /* a size the video memory holds, past the text-mode memory kept: 0 if so */
@@ -7740,6 +7753,11 @@ int main(void)
     if (ch < 0) continue;
     if (mynos_recv(ch, &m, 0, 1000) < 0) { mynos_freeChannel(ch); continue; }
     caller = mynos_channelPeer(ch);
+    if (another_users(caller)) {
+      reply_error(ch, "denied: the screen is another user's");
+      mynos_freeMsg(&m);
+      continue;
+    }
     pthread_mutex_lock(&lock);
     handle(ch, caller, m->start, m->size);
     settle();

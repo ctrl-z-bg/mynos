@@ -3,102 +3,23 @@
 doc/decisions/users.md). The console is the first user's, as always; ale is
 added from there; both enter by ssh, and each tries to read, change, end and
 spy on what is the other's and the system's: refused every time.
-Lines "users: ... ok" or "FAIL". EXT2=1: the disk an ext2 one (a FAT one
-else). ARCH: as tools/run-qemu.sh. KEEPDIR: the files kept there."""
-import glob, os, re, shutil, signal, subprocess, sys, tarfile, tempfile, time
-here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here)); os.chdir(root)
-os.environ["PATH"] += ":/usr/sbin:/sbin"
-D = os.environ.get("KEEPDIR") or tempfile.mkdtemp(); os.makedirs(D, exist_ok=True)
-slow = 3 if os.environ.get("ARCH") == "aarch64" else 1
-ext2 = bool(os.environ.get("EXT2")); port = int(os.environ.get("USERS_PORT", "47261" if ext2 else "47260"))
-kind = "ext2" if ext2 else "FAT"; disk_service = "ext2" if ext2 else "fatfs"
-failed = 0
-
-def run(*a, **k): return subprocess.run(a, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **k)
-def say(what, ok, more=""):
-    global failed
-    failed += not ok
-    print("users: %s: %s: %s" % (kind, what, "ok" if ok else "FAIL " + more[-900:]), flush=True)
-
-def disk():
-    r = D + "/root"; shutil.rmtree(r, ignore_errors=True)
-    for d in ("etc/secrets/ssh", "home/user", "var/log", "local/bin", "local/pkg/services", "local/pkg/nettools"): os.makedirs(r + "/" + d)
-    open(r + "/home/user/mine.txt", "w").write("cesare's own\n")
-    open(r + "/etc/secrets/probe.key", "w").write("s3cret-system\n")
-    # (an account of before the users: who had one still enters, as the first)
-    open(r + "/etc/secrets/ssh/passwd", "w").write("old 0ldpass\n")
-    open(r + "/etc/services", "w").write("on sshd\n")
-    open(r + "/local/pkg/services/nettools.rc", "w").write("manual -n sshd /usr/local/pkg/nettools/nettools.byte sshd -v\n")
-    with tarfile.open(sorted(glob.glob("tmp/packages/packages/nettools-*.tar"))[-1]) as t:
-        for m in t.getmembers():
-            if os.path.basename(m.name) == "nettools.byte":
-                open(r + "/local/pkg/nettools/nettools.byte", "wb").write(t.extractfile(m).read())
-    shutil.copy(r + "/local/pkg/nettools/nettools.byte", r + "/local/bin/nettools.byte")
-    shutil.copy("tests/mounts/fsdirect.byte", r + "/local/bin/fsdirect.byte")
-    for f in glob.glob("tests/users/*.byte"): shutil.copy(f, r + "/local/bin/" + os.path.basename(f))
-    img = D + "/disk.img"
-    if os.path.exists(img): os.remove(img)
-    if ext2: run("tools/ext2-disk.py", "make", img, "64", r, check=True)
-    else:
-        run("mkfs.fat", "-C", "-F", "16", img, "49152", check=True)
-        run("mcopy", "-s", "-i", img, *[r + "/" + d for d in os.listdir(r)], "::", check=True)
-    return img
-
-class Machine:
-    def __init__(self, img, n):
-        self.log, self.mon, self.typed = D + "/log%d" % n, D + "/mon%d" % n, 100
-        open(self.log, "w").close()
-        lib = subprocess.check_output(["tools/ocamlrun-path.sh"], text=True).strip()
-        self.q = subprocess.Popen(["tools/run-qemu.sh", lib, "services/registry/registry", "services/fs/memrofs/memrofsd", "system/ramdisk.dsk",
-            "--", "-display", "none", "-serial", "null", "-serial", "file:" + self.log, "-monitor", "unix:%s,server,nowait" % self.mon],
-            env=dict(os.environ, DISK=img, MEM="512", NET="1", NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:%d-:22" % port),
-            stdout=open(D + "/qemu%d" % n, "w"), stderr=subprocess.STDOUT, start_new_session=True)
-        self.up = self.wait(r"mynos:/", 60)
-        time.sleep(slow)
-    def said(self): return re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", open(self.log, errors="replace").read().replace("\r", ""))
-    def wait(self, what, s):
-        end = time.time() + s * slow
-        while time.time() < end:
-            if re.search(what, self.said(), re.M): return True
-            time.sleep(0.2)
-        return False
-    def keys(self, text): run("tools/type-keys.py", self.mon, text)
-    def type(self, line, s=20):
-        self.typed += 1; n = self.typed; was = len(self.said())
-        self.keys(line + "; echo done-$((%d + 1))\\n" % (n - 1))
-        self.wait(r"^done-%d$" % n, s)
-        return self.said()[was:]
-    def end(self):
-        try: os.killpg(self.q.pid, signal.SIGKILL)
-        except ProcessLookupError: pass
-        self.q.wait()
-
-ask = D + "/ask"; open(ask, "w").write("#!/bin/sh\necho \"$PW\"\n"); os.chmod(ask, 0o755)
-OPTS = ["-F", "/dev/null", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
-        "-o", "ConnectTimeout=20", "-o", "NumberOfPasswordPrompts=1", "-o", "PubkeyAuthentication=no"]
-def env(pw): return dict(os.environ, PW=pw, SSH_ASKPASS=ask, SSH_ASKPASS_REQUIRE="force", DISPLAY=":0")
-def ssh(user, pw, command, s=40, **k):
-    try:
-        r = run("ssh", *OPTS, "-p", str(port), user + "@127.0.0.1", command, env=env(pw), stdin=k.pop("stdin", subprocess.DEVNULL), timeout=s * slow, start_new_session=True, **k)
-        return r.returncode, r.stdout.decode("utf-8", "replace").replace("\r", "")
-    except subprocess.TimeoutExpired as e: return -1, "(no end) " + (e.stdout or b"").decode("utf-8", "replace")
+Lines "users: ... ok" or "FAIL". The machine: machine.py."""
+from machine import *
+import machine
 
 m = Machine(disk(), 1)
 say("started, a prompt without a password", m.up, m.said())
 t = m.type("cat /proc/self/status; cat mine.txt; user")
 say("the console is the first user's, an administrator", re.search(r"^Uid:\s1000", t, re.M) and re.search(r"^Groups:\s10 100", t, re.M)
     and "cesare's own" in t and re.search(r"^user +1000 +/home/user +admin,shared", t, re.M), t)
-m.keys("user add ale\\n"); m.wait("New password:", 20); time.sleep(0.5 * slow); m.keys("alepass1\\n"); m.wait("Again:", 20); time.sleep(0.5 * slow); m.keys("alepass1\\n")
+twice(m, "user add ale", "New password:", "Again:", "alepass1")
 say("a user added from the console", m.wait(r"^ale, 1001: /home/ale", 40), m.said())
-m.keys("user password\\n"); m.wait(r"(New password:[\s\S]*){2}", 20); time.sleep(0.5 * slow); m.keys("cespass1\\n"); m.wait(r"(Again:[\s\S]*){2}", 20); time.sleep(0.5 * slow); m.keys("cespass1\\n"); m.wait("^Done", 20)
+twice(m, "user password", "New password:", "Again:", "cespass1"); m.wait("^Done", 20)
 t = m.type("cat /etc/users; cat /etc/secrets/users")
 say("the passwords are hashes, and in no other place", "alepass1" not in t and "cespass1" not in t and "$2b$" in t, t)
 m.wait("sshd", 10)
-for i in range(20):
-    c, t = ssh("user", "cespass1", "echo in-$((40 + 2))")
-    if "in-42" in t: break
-    time.sleep(2)
-say("the first user enters by ssh", "in-42" in t, t + m.said()[-600:])
+ok, t = answers("user", "cespass1")
+say("the first user enters by ssh", ok, t + m.said()[-600:])
 c, t = ssh("ale", "alepass1", "cat /proc/self/status; pwd; ls; echo hers > a.txt; cat /home/user/a.txt /home/ale/a.txt")
 say("ale enters, with a home of its own at /home/user", re.search(r"^Uid:\s1001", t, re.M) and "/home/user" in t and t.count("hers") == 2 and "mine.txt" not in t, t)
 c, t = ssh("old", "0ldpass", "cat /proc/self/status")
@@ -162,6 +83,4 @@ m.keys("exit\\n"); time.sleep(2 * slow)
 t = m.type("user remove ale; user; cat /home/ale/a.txt")
 c, t2 = ssh("ale", "alepass1", "echo entered")
 say("a user removed does not enter; its files stay", "entered" not in t2 and "1001" not in t.split("\nuser ")[-1], t + t2)
-m.end()
-print("users: %s: done, %d failed" % (kind, failed), flush=True)
-if not os.environ.get("KEEPDIR"): shutil.rmtree(D)
+finish(m)

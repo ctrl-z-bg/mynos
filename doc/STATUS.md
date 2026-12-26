@@ -5592,3 +5592,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `user`; sshd's accounts; homes, /tmp, secrets, mounts and names kept apart;
   the console and the windows are the first user's. tests/users/two.py (lane k):
   two users by ssh, FAT and ext2, each refused what is the other's.
+- **2026-12-26** — (branch `users`) Step 2 done (mynos-t6ra.2): sectors, recorder,
+  log, power, services, packages, screen, console, clipboard, microphone, camera
+  and model held to who may; what another user wants is asked of an administrator;
+  sudo without setuid; `user delete`. tests/users/doors.py (lane k). `su` in a
+  window of the screen is still to do.

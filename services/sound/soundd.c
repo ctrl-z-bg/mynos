@@ -1346,6 +1346,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int period = wire_get_int(&r), did;
     unsigned int got, need;
     END();
+    if (!mynos_inFront(caller)) { reply_error(ch, "denied: the microphone is for who sits here"); return; }
     if ((!vsnd || !vsnd_has_input()) && !usb_pair()) { reply_error(ch, "no card or USB interface that records and plays on one clock"); return; }
     if (period < 64 || period > 1024 || (period & (period - 1))) { reply_error(ch, "a period of 64 to 1024 frames, a power of 2"); return; }
     if (dx.used) {
@@ -1658,6 +1659,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     struct source * src;
     END();
     if (rate < MIN_RATE || rate > MAX_RATE) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
+    if (!mynos_inFront(caller)) { reply_error(ch, "denied: the microphone is for who sits here"); return; }
     src = source();
     if (!src && (!vsnd || !vsnd_has_input())) { reply_error(ch, "no microphone"); return; }
     if (dx.used && owner_alive(dx.owner)) {

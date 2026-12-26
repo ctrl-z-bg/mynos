@@ -129,7 +129,8 @@ let who pid =
      user's shell, doc/decisions/users.md) *)
   let execs pid parent =
     let n = execs pid in
-    if n = 1 && parent > 0 && execs parent = 0 && (Identity.of_pid parent).user = 0 then 0 else n in
+    if n = 1 && parent > 0 && execs parent = 0 && (Identity.of_pid parent).user = 0
+       && (Identity.of_pid pid).user > 0 then 0 else n in
   let ps = Mynos.processes () in
   let find p = List.find_opt (fun (x : Mynos.process) -> x.p_pid = p) ps in
   match find pid with
@@ -141,7 +142,10 @@ let who pid =
      | Some p -> (me.name, me.parent, p.name)
      | None -> (me.name, me.parent, ""))
 
-let allowed_by rule (name, ppid, pname) =
+(* (a user's program that init started is the console's shell, and no service
+   of init's, whatever it calls itself) *)
+let allowed_by user rule (name, ppid, pname) =
+  not (user <> 0 && ppid = init_pid && name <> "sh") &&
   match String.index_opt rule '@' with
   | None -> rule = name
   | Some i ->
@@ -220,7 +224,7 @@ let check (caller : Ipc.caller) name ~write =
     else if confined pid then ask pid secret (if write then "write" else "read")
     else
       let w = who pid in
-      List.exists (fun r -> allowed_by r w) (rule_of (rules ()) secret) in
+      List.exists (fun r -> allowed_by id.user r w) (rule_of (rules ()) secret) in
   if not ok then begin
     let n, _, p = who pid in
     log (Printf.sprintf "refused: /etc/secrets/%s to %s (pid %d, of %s; user %d)" whole n pid p id.user);

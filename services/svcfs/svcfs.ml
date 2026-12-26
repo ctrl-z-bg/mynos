@@ -85,6 +85,10 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     match r with
     | Fs.Open (path, flags) ->
       if flags land Fs.(o_write lor o_creat lor o_trunc lor o_append) <> 0 then Fs.fail Fs.read_only;
+      (* a request here is made by us, the system's: an administrator's, or a
+         user would ask with our name (doc/decisions/users.md) *)
+      if Filename.basename path <> "schema.json" && not (Identity.in_group (Identity.of_pid caller.pid) Identity.admin_group)
+      then Fs.fail Fs.denied;
       let d = contents path in
       Mutex.protect lock (fun () ->
           let fd = !next in

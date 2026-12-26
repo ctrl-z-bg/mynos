@@ -24,6 +24,7 @@
 #include <grp.h>
 #include <unistd.h>
 #include <mynos.h>
+#include <mynos_wire.h>
 #include "syscall.h"
 
 int mynos_user(int op, int a, struct mynos_identity * id)
@@ -95,4 +96,41 @@ int setgroups(size_t n, const gid_t * list)
   }
   if (mynos_user(MYNOS_USER_DROP, 0, &id) < 0) { errno = me == 0 ? EINVAL : EPERM; return -1; }
   return 0;
+}
+
+int mynos_firstUser(void)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  char name[64];
+  int port = mynos_registryLookUp("users"), c, n = -1;
+  if (port < 0 || (c = mynos_connectToPort(port)) < 0) return -1;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "users/1");
+  wire_put_int(&w, 0);                         /* list */
+  if (!w.error && mynos_send(c, w.buf, w.len, 0) >= 0 && mynos_recv(c, &msg, 0, 5000) >= 0) {
+    wire_reader_init(&r, msg->start, msg->size);
+    if (wire_get_int(&r) == 0 && wire_get_int(&r) > 0) {
+      wire_get_cstring(&r, name, sizeof name);
+      n = (int)wire_get_int(&r);
+      if (r.error) n = -1;
+    }
+    mynos_freeMsg(&msg);
+  }
+  wire_writer_free(&w);
+  mynos_freeChannel(c);
+  return n;
+}
+
+/* whether that process may hear and see the room (the microphone, the
+   camera): the system's, and those of who sits here */
+int mynos_inFront(int pid)
+{
+  static int first = -1;
+  struct mynos_identity id;
+  if (mynos_user(MYNOS_USER_OF, pid, &id) < 0) return 0;
+  if (id.user == 0) return 1;
+  if (first < 0) first = mynos_firstUser();
+  return first >= 0 && id.user == (unsigned int)first;
 }

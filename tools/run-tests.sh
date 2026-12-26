@@ -192,13 +192,16 @@ fi
 
 sec_two() {
 # two users on one system, through its ssh, each trying what is the other's
-# (mynos-t6ra, tests/users/two.py): on a FAT disk and on an ext2 one at once
+# (mynos-t6ra, tests/users/two.py), and what is the system's (doors.py): on a
+# FAT disk and on an ext2 one, two machines at a time
 if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
-    USERS_PORT=47260 EXT2= timeout $((330 * slow)) python3 tests/users/two.py > "$tmp/two-fat" 2>&1 & t1=$!
-    USERS_PORT=47261 EXT2=1 timeout $((330 * slow)) python3 tests/users/two.py > "$tmp/two-ext2" 2>&1 & t2=$!
-    wait $t1 $t2 || true
-    cat "$tmp/two-fat" "$tmp/two-ext2" >> "$part"
-else echo "users: two.py NOT RUN: no packages built, or no ssh" >> "$part"; fi
+    for t in two doors; do
+        USERS_PORT=47260 EXT2= timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-fat" 2>&1 & t1=$!
+        USERS_PORT=47261 EXT2=1 timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-ext2" 2>&1 & t2=$!
+        wait $t1 $t2 || true
+        cat "$tmp/$t-fat" "$tmp/$t-ext2" >> "$part"
+    done
+else echo "users: NOT RUN: no packages built, or no ssh" >> "$part"; fi
 }
 
 sec_mounts() {
@@ -3885,7 +3888,8 @@ if [ -f tests/users/ramdisk.dsk ]; then
 fi
 of k
 for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
-    expect "users: $d: done, 0 failed"
+    expect "users: $d: two: done, 0 failed"
+    expect "users: $d: doors: done, 0 failed"
     grep -a "^users: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
 done
 if [ -f tests/mounts/ramdisk.dsk ]; then

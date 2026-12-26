@@ -84,7 +84,11 @@ int mynos_registryRegister(char * name) {
   return name_request(REGISTRY_REGISTER, name);
 }
 
+/* "port:N": the port itself, for who is told it and could not find the name:
+   a command that sudo makes the system's, whose console is a user's window
+   (doc/decisions/users.md) */
 int mynos_registryLookUp(char * name) {
+  if (!strncmp(name, "port:", 5)) return atoi(name + 5);
   return name_request(REGISTRY_LOOKUP, name);
 }
 

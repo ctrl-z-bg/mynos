@@ -47,6 +47,14 @@ let pending () =
       table := List.filter (fun w -> not (gone w)) !table;
       List.map (fun w -> w.p) (List.filter (fun w -> w.answer = None) !table))
 
+(* what others ask is not for every user to read *)
+let shown_to (caller : Ipc.caller) ps =
+  let id = Identity.of_pid caller.pid in
+  if Ipc.bridged caller || Identity.admin id then ps
+  else with_lock (fun () ->
+      let mine = List.filter (fun w -> w.pid = caller.pid) !table in
+      List.filter (fun p -> List.exists (fun w -> w.p == p) mine) ps)
+
 (* who asks, as it says; from another machine, that machine's name as its
    key proved it (mynos-3vfk.4), or a warning that none was proved *)
 let asker_of (caller : Ipc.caller) asker =
@@ -114,6 +122,13 @@ let rec wait_new after timeout =
    key and its bridge prove, and not to a question of that machine's own
    (there, only that machine could tell who answers) *)
 let may_answer (caller : Ipc.caller) id =
+  (* a person, and one that may say yes for the machine (doc/decisions/
+     users.md) *)
+  let user = Identity.of_pid caller.pid in
+  if not (Ipc.bridged caller || Identity.admin user) then begin
+    log "%d: an answer refused, from user %d (pid %d)" id user.user caller.pid;
+    failwith "denied: an administrator answers"
+  end;
   let no =
     if Ipc.bridged caller then
       match Ipc.remote caller with
@@ -147,8 +162,8 @@ let () =
     { Approvals.handle = fun (type a) caller (r : a Approvals.request) : a ->
           match r with
           | Approvals.Ask (asker, task, action, timeout) -> ask caller asker task action timeout
-          | Approvals.Pending -> pending ()
-          | Approvals.Wait (after, timeout) -> wait_new after (Float.min timeout 300.)
+          | Approvals.Pending -> shown_to caller (pending ())
+          | Approvals.Wait (after, timeout) -> shown_to caller (wait_new after (Float.min timeout 300.))
           | Approvals.Answer (id, a, note) -> answer caller id a note
           | Approvals.Post (asker, task, action) -> post caller asker task action
           | Approvals.Result (id, timeout) -> own caller id; result id timeout

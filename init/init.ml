@@ -335,10 +335,27 @@ let reboot () =
   Mynos.sleep 1.0;
   log "the machine did not restart"
 
+(* what changes the machine is for the system and the administrators
+   (doc/decisions/users.md): at once. Another user's shutdown is asked of
+   one of them, for two minutes *)
+let allowed (caller : Ipc.caller) =
+  not (Ipc.bridged caller && !has_users) && Identity.admin (Identity.of_pid caller.pid)
+
+let ask_power (caller : Ipc.caller) what =
+  let id = Identity.of_pid caller.pid in
+  let who = match List.find_opt (fun (u : Users.user) -> u.number = id.user) (Users.call Users.List) with
+    | Some u -> u.name | None | exception _ -> Printf.sprintf "user %d" id.user in
+  let yes = not id.confined && match Approvals.call (Approvals.connect ())
+        (Approvals.Ask (who, "the machine's power", Printf.sprintf "%s wants to turn the machine %s" who what, 120.)) with
+    | Some ((Approvals.Yes | Approvals.All), _) -> true
+    | _ | exception _ -> false in
+  if not yes then failwith "denied: an administrator did not allow it"
+
 let power_service () =
   Power.serve { Power.handle = fun (type a) caller (r : a Power.request) : a ->
       (* the reply first: then act, from another domain *)
       let act = match r with Power.Shutdown -> shutdown | Power.Reboot -> reboot in
+      if !has_users && not (allowed caller) then ask_power caller (match r with Power.Shutdown -> "off" | Power.Reboot -> "restart");
       log "%s asked by pid %d" (match r with Power.Shutdown -> "shutdown" | Power.Reboot -> "reboot")
         caller.Ipc.pid;
       ignore (Domain.spawn (fun () ->
@@ -769,6 +786,9 @@ let supervisor () =
       s.unfit <- false; s.stopped <- false; s.restarts <- []) ss) in
   let providers name = locked (fun () -> List.map info (ranked name)) in
   Supervisor.serve { Supervisor.handle = fun (type a) caller (r : a Supervisor.request) : a ->
+      (match r with
+       | Supervisor.List | Supervisor.Details -> ()
+       | _ -> if !has_users && not (allowed caller) then failf "denied: the services are the administrators' to change");
       let asked what n = log "%s %s: asked by pid %d" what n caller.Ipc.pid in
       match r with
       | Supervisor.List -> ignore (refresh ()); infos (locked (fun () -> !services))

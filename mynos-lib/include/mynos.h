@@ -222,6 +222,12 @@ int mynos_namespace(int op, int a, int b);
    services that are under the ones with the checks: a disk's sectors
    (block/1) are every file, whatever fatfs refuses (mynos-bn4n) */
 int mynos_fromSystem(int channel);
+/* the number of the user the console and the screen are for: the first of
+   /etc/users (userd); -1 if there is no userd (doc/decisions/users.md) */
+int mynos_firstUser(void);
+/* whether a process may use the microphone and the camera: the system's, and
+   the first user's, who sits here */
+int mynos_inFront(int pid);
 /* a process's group and session (native 50, doc/decisions/groups.md):
    numbers, its parent's at spawn and fork, kept by exec. MYNOS_GROUP_OF,
    MYNOS_SESSION_OF: pid's (0: ours); MYNOS_GROUP_SET: ours or a child's (0:

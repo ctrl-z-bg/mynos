@@ -5062,3 +5062,18 @@ programs do not find a user's.
 **Lesson.** For each service: with whose rights does it act, and in whose
 namespace does it look the name up?
 
+## 2026-12-26 — "One that became llmd" (mynos-t6ra.2, branch users)
+
+**Symptom.** The whole suite after step 1: "posix: secrets: init's llmd 7, one that
+became llmd 7: FAIL". A program of init's that called execve as `llmd` read the
+model's key.
+
+**Cause.** The users' login is a program of init's that becomes a shell, so the rule
+"who became another program has no parent here" got an exception: once, started by
+a program of the system. That is also what the thief of the test does.
+
+**Fix.** Only where the process is a user's by then (userd made it so), and such a
+one is never a service of init's, whatever its name.
+
+**Lesson.** An exception is written for what tells its case apart (here the user),
+not for what the case looks like (one execve). A test of 2026-12 caught it.

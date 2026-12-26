@@ -479,6 +479,7 @@ static struct conn * find(int group, double id)
 }
 
 /* an operation: NULL, or its error */
+static int asker;                      /* who the request being served is of */
 static const char * call(int group, const char * op, const double * n, int nn, const char ** b, const unsigned * blen, int nb,
                          struct out * o)
 {
@@ -561,6 +562,7 @@ static const char * call(int group, const char * op, const double * n, int nn, c
   }
   if (!strcmp(op, "send")) {
     int on = nn > 1 && n[1] != 0;
+    if (on && !mynos_inFront(asker)) return "denied: the microphone is for who sits here";
     c->sending = on;
     c->ring->mic_muted = nn > 2 && n[2] != 0;
     if ((uint32_t)on != c->ring->want_mic) {
@@ -810,6 +812,7 @@ int main(void)
     int ch = mynos_listenPort(port);
     if (ch < 0) continue;
     if (mynos_recv(ch, &m, 0, 5000) < 0) { mynos_freeChannel(ch); continue; }
+    asker = mynos_channelPeer(ch);
     handle(ch, m->start, m->size);
     mynos_freeMsg(&m);
   }
