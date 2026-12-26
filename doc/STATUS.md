@@ -5657,3 +5657,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   ext2 system disk (ext2fs; fs/1's `access`), the disks of before put in order once; the
   users' umask 002, inherited by programs spawned; getpwnam and its kin from userd.
   tests/users/modes.py, convert.py (lane k).
+- **2026-12-26** — (branch `perms`) `su` in a window of the desktop (mynos-t6ra.7): the other
+  user's shell in a pty that a program of the system holds. tests/users/window.py (lane k).

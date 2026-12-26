@@ -20,18 +20,29 @@
                                        displayd); NAME "-": who the console
                                        is for
      login NAME                        asks for the password
-     su [NAME] [-c COMMAND]            the same, for a shell in this one
+     su [NAME] [-c COMMAND]            the same, for a shell in this one. In a
+                                       window, which is a program of the
+                                       user's that no other reaches: in a
+                                       terminal that the system holds, and su
+                                       carries keys and text between the two
+     login -t NAME NUMBER PORT COMMAND that terminal (userd starts it)
      sudo COMMAND ARGS...              the command as the system's (user 0), for
                                        an administrator, with one's own
                                        password; it holds five minutes in the
                                        same shell. No driver's privilege */
 
+#include <errno.h>
+#include <pthread.h>
+#include <pty.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <termios.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <mynos.h>
 #include <mynos_mount.h>
 #include <mynos_wire.h>
@@ -43,6 +54,7 @@
 #define USERS_RENAME 9
 #define FIRST_FILE   "/etc/firstuser"
 #define USERS_SUDO   11
+#define USERS_TERMINAL 15
 
 struct user { char name[64], home[256]; };
 
@@ -268,6 +280,172 @@ static int sudo(int argc, char ** argv)
   return 127;
 }
 
+/* ---- su in a window ----
+   Two programs and a channel between them. su stays the user's, at its window's
+   console; the other is the system's, which holds a pty where login makes the
+   shell the other user's. Messages, one byte that says what and the bytes:
+   'k' keys and 'w' the window's size (cols, rows) to the terminal; 'o' output
+   and 'x' the shell's status from it */
+#define PIECE 4096
+static int link_ch = -1;
+static pthread_mutex_t link_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int say(char what, const void * p, int n)
+{
+  static char b[PIECE + 1];
+  int r;
+  pthread_mutex_lock(&link_lock);
+  b[0] = what;
+  memcpy(b + 1, p, n);
+  r = mynos_send(link_ch, b, n + 1, 0);
+  pthread_mutex_unlock(&link_lock);
+  return r;
+}
+
+static void write_all(int fd, const char * p, int n)
+{
+  while (n > 0) {
+    int k = write(fd, p, n);
+    if (k < 0 && errno == EINTR) continue;
+    if (k <= 0) return;
+    p += k;
+    n -= k;
+  }
+}
+
+/* the terminal's side (login -t, the system's) */
+static int master = -1, shell_pid;
+
+static void * from_window(void * arg)
+{
+  mynos_msg_t * m;
+  (void)arg;
+  while (mynos_recv(link_ch, &m, 0, 0) >= 0) {
+    const char * p = m->start;
+    int n = (int)m->size - 1;
+    if (n >= 0 && p[0] == 'k') write_all(master, p + 1, n);
+    if (n == 2 * sizeof(int) && p[0] == 'w') {
+      struct winsize w = { 0 };
+      int s[2];
+      memcpy(s, p + 1, sizeof s);
+      w.ws_col = s[0]; w.ws_row = s[1];
+      ioctl(master, TIOCSWINSZ, &w);
+    }
+    mynos_freeMsg(&m);
+  }
+  /* (su has ended, its window closed: a hang-up) */
+  close(master);
+  kill(-shell_pid, SIGHUP);
+  mynos_sleep(500000);
+  kill(-shell_pid, SIGKILL);
+  _exit(1);
+}
+
+static int terminal(int argc, char ** argv)
+{
+  static char b[PIECE];
+  char * run[] = { "login", "-f", NULL, NULL, NULL, NULL, NULL };
+  pthread_t t;
+  int n, status = 0, code;
+  if (argc != 6 || getuid() != 0 || mynos_userOf(0) != 0) { fprintf(stderr, "login: -t is userd's\n"); return 2; }
+  if ((link_ch = mynos_connectToPort(atoi(argv[4]))) < 0) return 1;
+  run[2] = argv[2];
+  if (argv[5][0]) { run[3] = "ocamlrun"; run[4] = "/bin/sh.byte"; run[5] = "-c"; }
+  shell_pid = forkpty(&master, NULL, NULL, NULL);
+  if (shell_pid == 0) {
+    if (argv[5][0]) { char * c[] = { "login", "-f", argv[2], "ocamlrun", "/bin/sh.byte", "-c", argv[5], NULL }; execv("/bin/login", c); }
+    else execv("/bin/login", run);
+    _exit(127);
+  }
+  if (shell_pid < 0 || mynos_ptyFor(master, atoi(argv[3])) < 0) {
+    say('o', "su: no terminal\r\n", 17);
+    code = 1;
+    say('x', &code, sizeof code);
+    return 1;
+  }
+  if (pthread_create(&t, NULL, from_window, NULL) != 0) return 1;
+  while ((n = read(master, b, sizeof b)) > 0 || (n < 0 && errno == EINTR))
+    if (n > 0 && say('o', b, n) < 0) mynos_sleep(100000);      /* (from_window ends us) */
+  while (waitpid(shell_pid, &status, 0) < 0 && errno == EINTR) ;
+  code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+  say('x', &code, sizeof code);
+  return 0;
+}
+
+/* su's side */
+static void * to_terminal(void * arg)
+{
+  static char b[PIECE];
+  int n, window = *(int *)arg;
+  while ((n = read(0, b, sizeof b)) > 0 || (n < 0 && errno == EINTR)) if (n > 0 && say('k', b, n) < 0) break;
+  /* (a file read to its end: so are the keys. A window: it is gone, and we with it;
+     our end of the channel too, which is the terminal's hang-up) */
+  if (!window) say('k', "\004", 1);
+  else _exit(1);
+  return NULL;
+}
+
+static void * sizes(void * arg)
+{
+  int was[2] = { 0, 0 };
+  (void)arg;
+  for (;;) {
+    struct winsize w;
+    int s[2];
+    if (ioctl(0, TIOCGWINSZ, &w) == 0 && w.ws_col > 0) {
+      s[0] = w.ws_col; s[1] = w.ws_row;
+      if (memcmp(s, was, sizeof s)) { memcpy(was, s, sizeof s); if (say('w', s, sizeof s) < 0) return NULL; }
+    }
+    mynos_sleep(300000);
+  }
+}
+
+static int in_window(const char * base, const char * name, char * password, const char * command)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * m;
+  char why[256];
+  struct termios was, raw;
+  static int quiet;
+  int port = mynos_allocPort(), pid, code = 1;
+  const char * term = getenv("TERM");
+  pthread_t t;
+  if (port < 0) return 1;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, USERS_PROTOCOL);
+  wire_put_int(&w, USERS_TERMINAL);
+  wire_put_cstring(&w, name);
+  wire_put_cstring(&w, password);
+  wire_put_int(&w, port);
+  wire_put_cstring(&w, term ? term : "");
+  wire_put_cstring(&w, command ? command : "");
+  pid = ask("users", &w, &r, &m, why, sizeof why);
+  memset(password, 0, strlen(password));
+  if (pid < 0) { fprintf(stderr, "%s: %s\n", base, why); return 1; }
+  pid = (int)wire_get_int(&r);
+  mynos_freeMsg(&m);
+  /* (the one that userd started, and nobody else who finds the port) */
+  for (;;) {
+    if ((link_ch = mynos_listenPort(port)) < 0) return 1;
+    if (mynos_channelPeer(link_ch) == pid) break;
+    mynos_freeChannel(link_ch);
+  }
+  if ((quiet = tcgetattr(0, &was) == 0)) { raw = was; cfmakeraw(&raw); tcsetattr(0, TCSANOW, &raw); }
+  if (quiet) pthread_create(&t, NULL, sizes, NULL);
+  pthread_create(&t, NULL, to_terminal, &quiet);
+  while (mynos_recv(link_ch, &m, 0, 0) >= 0) {
+    const char * p = m->start;
+    int n = (int)m->size - 1, end = 0;
+    if (n >= 0 && p[0] == 'o') write_all(1, p + 1, n);
+    if (n == sizeof code && p[0] == 'x') { memcpy(&code, p + 1, sizeof code); end = 1; }
+    mynos_freeMsg(&m);
+    if (end) break;
+  }
+  if (quiet) tcsetattr(0, TCSANOW, &was);
+  return code;
+}
+
 int main(int argc, char ** argv)
 {
   const char * base = strrchr(argv[0], '/'), * name = NULL, * command = NULL, * shell;
@@ -277,6 +455,7 @@ int main(int argc, char ** argv)
 
   base = base ? base + 1 : argv[0];
   if (!strcmp(base, "sudo")) return sudo(argc, argv);
+  if (!strcmp(base, "login") && argc > 1 && !strcmp(argv[1], "-t")) return terminal(argc, argv);
   su = !strcmp(base, "su");
   if (!su && i < argc && !strcmp(argv[i], "-f")) { trusted = 1; i++; }
   if (su && i < argc && !strcmp(argv[i], "-")) i++;
@@ -292,10 +471,8 @@ int main(int argc, char ** argv)
     if (isatty(0)) first_start();
   }
   if (!trusted && console_user() > 0) {
-    /* (its keys and its text go through a program of the user's whose window
-       it is, which the kernel keeps from another's) */
-    fprintf(stderr, "%s: not in a window of the screen: on the console, or with ssh %s@127.0.0.1\n", base, name);
-    return 1;
+    if (!(password = ask_password(name))) return 1;
+    return in_window(base, name, password, command);
   }
   if (!trusted && !(password = ask_password(name))) return 1;
   if (become(name, password, &u, why, sizeof why) < 0) {

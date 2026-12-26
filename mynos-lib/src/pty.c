@@ -72,6 +72,7 @@ struct pty {
   struct termios tio;                   /* as the master is told */
   int cols, rows;
   int leader, foreground;
+  int user;                             /* 0, or whose session the system's process has here (mynos_ptyFor) */
   int clients[CLIENTS], nclients;
   struct read { int ch, max, caller; long long end; } reads[WAITING];
   int nreads;
@@ -356,6 +357,32 @@ static int parent_of(int pid)
   return -1;
 }
 
+/* A user's pty is reached by that user's programs only: the kernel's (its port).
+   The system's is a port for all: one that holds a user's session (login -t)
+   answers that user, the system, and who descends from us, whom su made
+   another's there */
+static int allowed(struct pty * t, int caller)
+{
+  int u, i, p;
+  if (!t->user) return 1;
+  u = mynos_userOf(caller);
+  if (u == 0 || u == t->user) return 1;
+  for (i = 0, p = caller; i < 64 && p > 1; i++) if ((p = parent_of(p)) == t->pid) return 1;
+  return 0;
+}
+
+int mynos_ptyFor(int fd, int user)
+{
+  struct pty * t;
+  unsigned int n;
+  int r = -1;
+  if (ioctl(fd, TIOCGPTN, &n) < 0) return -1;
+  pthread_mutex_lock(&lock);
+  for (t = ptys; t; t = t->next) if (t->pid == getpid() && t->open && t->n == (int)n) { t->user = user; r = 0; }
+  pthread_mutex_unlock(&lock);
+  return r;
+}
+
 static void request(struct pty * t, int ch, wire_reader * r)
 {
   int caller = mynos_channelPeer(ch), kind;
@@ -367,6 +394,7 @@ static void request(struct pty * t, int ch, wire_reader * r)
     else answer_error(ch, "hung up");
     return;
   }
+  if (!allowed(t, caller)) { answer_error(ch, "denied: another user's"); return; }
   client(t, caller);
   switch (kind) {
   case CONSOLE_READ: {
@@ -697,7 +725,7 @@ static struct pty * take_pty(void)
     ptys = t;
   }
   t->in.n = t->out.n = t->len = 0;
-  t->slaves = t->had = t->hung = t->eof = t->leader = t->foreground = t->nclients = 0;
+  t->slaves = t->had = t->hung = t->eof = t->leader = t->foreground = t->nclients = t->user = 0;
   memset(t->stopped, 0, sizeof t->stopped);
   t->mode = cooked();
   __mynos_console_termios(&t->tio);

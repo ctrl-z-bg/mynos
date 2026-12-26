@@ -219,9 +219,15 @@ another user's. userd sends INT, STOP and CONT for a program to what descends
 from it (a terminal and what was started in it), as Unix's terminals do; no
 exception in the kernel. The console's and sshd's are the system's already.
 
-**Not done: `su` in a window.** The user one becomes cannot reach the console of
-another user's window (the ports). It needs a terminal held by the system; for
-now `su` says so and names the ways: the console, `ssh NAME@127.0.0.1`.
+**`su` in a window** (mynos-t6ra.7). A window of the desktop is a program of its user's,
+and the kernel keeps its port from every other user: the user one becomes could not
+read a key there. No exception for it. userd, given the password, starts a program of
+the system's (`login -t`) that holds a pty; in it login makes the shell the other
+user's, as in a session of sshd's. `su` stays the first user's, at its window, and
+carries keys, text and the window's size between the two. The system's port is one for all, so
+that pty answers its user, the system, and who descends from it (a `su` inside), nobody
+else (`mynos_ptyFor`). The window closed, the terminal hangs up. Who has the window sees what is
+done in it, as with any `su`.
 
 **Another machine** (ipcd) asks as the system; the disk it is given is without the
 homes but the first user's, `/home/shared` too. A remote caller is not yet a

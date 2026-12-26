@@ -54,6 +54,10 @@ type _ request =
       (** ["install"], ["remove"] or ["upgrade"] of a package asked by who is no
           administrator: one is asked; then pkg runs as the system, and this is
           what it said. *)
+  | Terminal : string * string * (int * string * string) -> int request
+      (** a session of that user's, with the password, in a terminal that the system
+          holds: its process (login -t), which connects to the caller's port; the
+          terminal's kind; a command, [""] a shell. su's, in a window *)
 
 val call : 'a request -> 'a
 
