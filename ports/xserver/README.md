@@ -33,6 +33,21 @@ own without it), `-rooted` puts the whole X screen in one window, and
 `-rooted -fullscreen` gives that window the whole screen, without MyNOS's
 top bar (MyNOX's `startx`: X as the only view).
 
+## An X desktop in a window
+
+```
+Xmynos :1 -rooted -geometry 1016x696 &
+DISPLAY=:1 xeyes &
+```
+
+The whole X screen is one MyNOS window, among the others; an X window
+manager, if one is started on it, manages the X programs inside it (this
+package has none: twm and xterm are built by ports/mynox-x, for MyNOX,
+whose `WINDOW=1 startx` is this mode). What is copied still goes both
+ways, X's CLIPBOARD and MyNOS's, while that window has the keys: copied in
+an X program, pasted in a MyNOS one, and back. The X screen keeps
+the size it was started with. `ports/xserver/check.sh` checks it.
+
 ## Not there yet
 
 OpenGL through X (GLX); X's old bitmap fonts, but for `fixed`; a change of the
