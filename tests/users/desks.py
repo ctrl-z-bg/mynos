@@ -21,7 +21,7 @@ say("the first user's desktop on the screen", len(set(first[i:i + 3] for i in ra
 c, t = ssh("ale", "alepass1", "gui; echo end", 60)
 say("ale's gui: a desktop of her own, its port", "port 5901" in t and "end" in t, t)
 
-local = 47400 + (port - 47260) * 4                   # (six of us may run at once)
+local = 47700 + (port - 47260) * 4                   # (six of us may run at once)
 class Viewer:
     """ssh -L as that user, and an RFB 3.8 client on it"""
     def __init__(self, user, pw, n):
