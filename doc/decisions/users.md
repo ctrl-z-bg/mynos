@@ -398,6 +398,9 @@ what it touches, by ext2fs, with the caller's user and groups as the kernel says
   is to find all who write programs first (mynos-t6ra.11). A known difference from Unix.
 - `access` asks the service (fs/1, 26), which answers as an open would, the administrator's
   rule included; pagerd asks it for the program that maps a file.
+- **`/tmp` does not hold programs to the modes**: what a user makes there is that user's, whole
+  (step 1), stricter than Unix towards the others and looser towards oneself. Two users share
+  in `/home/shared`.
 - Other ext2 drives, a USB stick's: modes kept and shown, nobody held to them. Their numbers
   are another machine's users.
 
@@ -416,5 +419,7 @@ stays at 12 MB, and a command meanwhile takes as long as after. Until then the h
 Unix's root does, for good: libmynos asks userd (`users/1`, 16), which alone may change a
 process. It gives root nothing it had not (`login -f`). The number need not be in
 `/etc/users`. A user has the group of its own number: another given with `setgid` is one more of
-its groups, and `getgid` says the user's. Not `seteuid`, which would come back: refused. A
+its groups, and `getgid` says the user's. `setegid` is as `setgid`, for the `setuid` that
+follows: until then what the program makes is still the system's. Not `seteuid`, which would
+come back: refused. A
 user's own calls are refused as before.

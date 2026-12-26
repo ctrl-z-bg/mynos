@@ -48,8 +48,11 @@ SBIN = $(T)/init/init.byte init.rc mountd consoled netd vblkd \
 	$(T)/services/ata/ata.byte $(T)/services/fatfs/fatfs.byte $(T)/services/ext2/ext2fs.byte \
 	$(T)/services/svcfs/svcfs.byte $(T)/services/procfs/procfs.byte $(T)/services/logd/logd.byte \
 	$(T)/services/time/timed.byte $(T)/services/secrets/secretsd.byte nettools.byte \
+	$(T)/services/users/userd.byte \
 	telinit shutdown mynox-etc $(T)/services/display/displayd
-BIN = ocamlrun
+# the users' programs, MyNOS's (services/users): login, su, sudo; user is
+# user.byte, run by the script user
+BIN = ocamlrun $(T)/services/users/login $(T)/services/users/su $(T)/services/users/sudo $(T)/services/users/user.byte
 
 # BusyBox's names: bin/ls=busybox, usr/bin/awk=busybox ... (poweroff, halt
 # and reboot among them: libmynos's reboot asks init; shutdown and telinit
@@ -65,11 +68,11 @@ NETTOOLS_COMMANDS = ssh scp sshfs ssh-keygen dig sntp portscan ipc wg net
 TOOLS = $(T)/build/mynox-tools
 TOOLS_FILES = $(if $(wildcard $(TOOLS)/usr),$(shell cd $(TOOLS) && find . -type f | sed 's,^\./,,'))
 
-ramdisk.dsk: $(SBIN) $(BIN) fstab telinit shutdown nettool displayctl startx ar ranlib ld config.site $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
+ramdisk.dsk: $(SBIN) $(BIN) fstab telinit shutdown nettool displayctl startx user ar ranlib ld config.site $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
 	$(T)/services/fs/memrofs/tool/createDisk \
 	  $(foreach f,$(SBIN),sbin/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \
-	  bin/busybox=$(BUSYBOX)/busybox \
+	  bin/busybox=$(BUSYBOX)/busybox usr/bin/user=user \
 	  $(foreach c,$(NETTOOLS_COMMANDS),usr/bin/$(c)=nettool) \
 	  $(foreach f,$(TOOLS_FILES),$(f)=$(TOOLS)/$(f)) \
 	  $(if $(wildcard $(TOOLS)/usr/bin/tcc),usr/bin/cc=$(TOOLS)/usr/bin/tcc usr/bin/ar=ar usr/bin/ranlib=ranlib usr/bin/ld=ld usr/share/config.site=config.site) \

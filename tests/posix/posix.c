@@ -263,7 +263,7 @@ static void pipes(void)
   pthread_create(&t, NULL, late, NULL);
   /* (with another thread: musl's own would tell it by a signal, and end us) */
   check("  seteuid, setgroups: the one user is 0", seteuid(0) == 0 && setuid(getuid()) == 0
-        && setgroups(0, NULL) == 0 && setegid(7) == -1 && errno == EINVAL);
+        && setgroups(0, NULL) == 0 && setegid(7) == 0 && setegid(0) == 0 && seteuid(7) == -1 && errno == EINVAL);
   t0 = ms_now();
   n = poll(&f, 1, 3000);
   check("  poll waits for another thread's write", n == 1 && (f.revents & POLLIN)
@@ -792,6 +792,13 @@ static void locals(void)
   unlink("/tmp/px-fifo");
   /* (as POSIX: there until removed, listed, its mode; BusyBox's diff and
      ls, mynos-7wqy.1) */
+  /* (open both ways it is its own other end: Unix's never waits there) */
+  {
+    char b[4];
+    int both = mkfifo("/tmp/px-fifo3", 0600) == 0 ? open("/tmp/px-fifo3", O_RDWR) : -1;
+    check("  open to read and write: at once", both >= 0 && write(both, "abc", 3) == 3 && read(both, b, 3) == 3 && !memcmp(b, "abc", 3));
+    close(both); unlink("/tmp/px-fifo3");
+  }
   if ((pid = fork()) == 0) _exit(mkfifo("/tmp/px-fifo2", 0660) == 0 ? 0 : 1);
   check("  one whose maker ended: still there", status_of(pid) == 0 && pipe(p) == 0 && close(p[0]) == 0 && close(p[1]) == 0
         && stat("/tmp/px-fifo2", &st) == 0 && st.st_mode == (S_IFIFO | 0640));
@@ -1767,6 +1774,99 @@ static void signals(void)
   signal(SIGALRM, SIG_DFL); signal(SIGUSR1, SIG_DFL); signal(SIGUSR2, SIG_DFL);
 }
 
+/* a handler's mask, the handler in the signal thread (a signal from
+   another process, the main thread busy, not waiting): its signal held
+   while it runs, the main thread's mask not touched (mynos-7wqy.34) */
+static volatile sig_atomic_t inside, most, slow_runs;
+static void on_slow(int sig)
+{
+  (void)sig;
+  if (++inside > most) most = inside;
+  mynos_sleep(50000);
+  slow_runs++;
+  inside--;
+}
+
+/* until *v is n, the main thread busy (no wait in which a handler would be
+   offered to it); whether it came in 3 s */
+static int spin_for(volatile sig_atomic_t * v, int n)
+{
+  long end = ms_now() + 3000;
+  while (*v != n && ms_now() < end) ;
+  return *v == n;
+}
+
+static void send_later(int sig, int ms, int times)
+{
+  if (fork() == 0) {
+    int i;
+    for (i = 0; i < times; i++) { usleep(ms * 1000); kill(getppid(), sig); }
+    _exit(0);
+  }
+}
+
+static void handler_masks(void)
+{
+  struct sigaction a;
+  sigset_t chld, usr2, old, now;
+  int st;
+
+  memset(&a, 0, sizeof a);
+  a.sa_handler = on_slow;
+  sigaction(SIGUSR1, &a, NULL);
+  signal(SIGUSR2, on);
+  sigemptyset(&chld); sigaddset(&chld, SIGCHLD);
+  sigemptyset(&usr2); sigaddset(&usr2, SIGUSR2);
+  inside = most = slow_runs = 0;
+
+  /* the main thread saves and puts back its mask while the handler runs */
+  send_later(SIGUSR1, 50, 1);
+  spin_for(&inside, 1);
+  sigprocmask(SIG_BLOCK, &chld, &old);
+  spin_for(&inside, 0);
+  sigprocmask(SIG_SETMASK, &old, NULL);
+  sigprocmask(SIG_SETMASK, NULL, &now);
+  while (waitpid(-1, &st, WNOHANG) > 0) ;
+  check("signals: a handler in the signal thread ran", slow_runs == 1);
+  check("  the main thread's mask had not its signal", sigismember(&old, SIGUSR1) == 0
+        && sigismember(&now, SIGUSR1) == 0);
+  send_later(SIGUSR1, 20, 1);
+  check("  and it comes again after", spin_for(&slow_runs, 2));
+  while (waitpid(-1, &st, 0) > 0) ;
+
+  /* a block the main thread makes meanwhile stays */
+  send_later(SIGUSR1, 50, 1);
+  spin_for(&inside, 1);
+  sigprocmask(SIG_BLOCK, &usr2, NULL);
+  spin_for(&inside, 0);
+  sigprocmask(SIG_SETMASK, NULL, &now);
+  check("  a block made meanwhile stays", sigismember(&now, SIGUSR2) == 1);
+  sigprocmask(SIG_UNBLOCK, &usr2, NULL);
+  while (waitpid(-1, &st, 0) > 0) ;
+
+  /* a second one while it runs: held, run after it, never inside it */
+  slow_runs = most = 0;
+  send_later(SIGUSR1, 30, 2);
+  check("  a second one meanwhile: after it, not inside", spin_for(&slow_runs, 2) && most == 1);
+  while (waitpid(-1, &st, 0) > 0) ;
+
+  /* two handlers at once: the signal thread's, one in the main thread */
+  slow_runs = 0;
+  send_later(SIGUSR1, 50, 1);
+  spin_for(&inside, 1);
+  came = 0;
+  raise(SIGUSR2);
+  spin_for(&inside, 0);
+  sigprocmask(SIG_SETMASK, NULL, &now);
+  check("  two at once, in two threads: none left blocked", came == SIGUSR2
+        && sigismember(&now, SIGUSR1) == 0 && sigismember(&now, SIGUSR2) == 0);
+  send_later(SIGUSR1, 20, 1);
+  came = 0;
+  check("  both come again", spin_for(&slow_runs, 2) && raise(SIGUSR2) == 0 && came == SIGUSR2);
+  while (waitpid(-1, &st, 0) > 0) ;
+  signal(SIGUSR1, SIG_DFL); signal(SIGUSR2, SIG_DFL);
+}
+
 /* this program started again, as a small one of another's: argv[1] says */
 /* what execve (execs, below) made of a child: 7, all as it was to be */
 static void * spin(void * arg) { for (;;) ; return arg; }
@@ -2428,6 +2528,20 @@ static void nameless(void)
         && has(b, 'n', 32 * 4096));
   check("  truncated", ftruncate(a, 5000) == 0 && has(a, 'o', 5000));
   close(filled(F("n2"), 'r', 8));
+  {
+    /* a folder in the place of an empty one; of one that is not; of a file; a file of a folder */
+    struct stat s1, s2;
+    int fd;
+    mkdir(F("rd1"), 0755); mkdir(F("rd2"), 0755); mkdir(F("rd3"), 0755);
+    close(open(F("rd1/in"), O_CREAT | O_WRONLY, 0644));
+    check("rename: a folder over an empty one", rename(F("rd1"), F("rd2")) == 0 && stat(F("rd1"), &s1) < 0 && errno == ENOENT
+          && stat(F("rd2/in"), &s2) == 0 && S_ISREG(s2.st_mode));
+    check("  over one with something in it: ENOTEMPTY", rename(F("rd3"), F("rd2")) < 0 && (errno == ENOTEMPTY || errno == EEXIST));
+    check("  a folder over a file, a file over a folder", rename(F("rd3"), F("rd2/in")) < 0 && errno == ENOTDIR
+          && (fd = open(F("rf"), O_CREAT | O_WRONLY, 0644)) >= 0 && close(fd) == 0 && rename(F("rf"), F("rd3")) < 0 && errno == EISDIR);
+    check("  within another", mkdir(F("rd2/sub"), 0755) == 0 && rename(F("rd3"), F("rd2/sub")) == 0 && stat(F("rd3"), &s1) < 0
+          && rmdir(F("rd2/sub")) == 0 && unlink(F("rd2/in")) == 0 && rmdir(F("rd2")) == 0 && unlink(F("rf")) == 0);
+  }
   check("rename onto an open file", rename(F("n2"), F("n1")) == 0 && has(b, 'n', 32 * 4096)
         && (c = open(F("n1"), O_RDONLY)) >= 0 && has(c, 'r', 8 * 4096));
   check("rename of an open file", rename(F("n1"), F("n3")) == 0 && has(c, 'r', 8 * 4096)
@@ -2532,6 +2646,7 @@ int main(int argc, char ** argv)
   waits();
   others();
   signals();
+  handler_masks();
   wrong();
   groups();
   shared();

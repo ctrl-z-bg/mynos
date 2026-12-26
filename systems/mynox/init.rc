@@ -14,6 +14,10 @@ driver vblkd
 start fatfs.byte
 # the keeper of /etc/secrets (sshd's keys and users: /etc/secrets/ssh)
 start secretsd.byte
+# the users (userd, doc/decisions/users.md), as MyNOS's: with it the
+# console's shell is the first user's (init starts it through login), and
+# sshd's sessions go through login
+users userd.byte
 start svcfs.byte
 start procfs.byte
 start logd.byte

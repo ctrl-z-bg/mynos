@@ -48,6 +48,12 @@ means read only" and "no x, not run": each would be half a rule.
 **The date of the last reading is not kept up** (`noatime`, as most Linux
 machines are set today): it would make each read a write.
 
+**FIFOs and devices are not made on ext2** (nor on FAT): `mkfifo` and `mknod` there answer
+EPERM; those that a disk of another machine's has are shown and not opened. A FIFO is a
+pipe with a name, and pipes are tmpfs's: in `/tmp` `mkfifo` works. A program of another Unix's
+that wants one beside its files (in its home, in `/var/run`) has to be told `/tmp`; pjdfstest
+counts it against us some hundreds of times. MyNOS's `/dev` is libmynos's, not nodes on a disk.
+
 ## 3. Links
 
 `link` (22) gives a file a second name, in the same service. `symlink` (23)

@@ -899,7 +899,8 @@ static int resolve_ro(const char * path, char * name, int * ro)
   }
   l = strlen(mtab[i].path);
   rest = clean + l + (l > 0 && clean[l] == '/');
-  if (strlen(mtab[i].root) + 1 + strlen(rest) >= FS_NAMEMAX) {
+  /* (what is written below: no '/' after an empty root, /tmp's) */
+  if (strlen(mtab[i].root) + (mtab[i].root[0] && rest[0]) + strlen(rest) >= FS_NAMEMAX) {
     pthread_mutex_unlock(&mtab_lock);
     errno = ENAMETOOLONG;
     return -1;
@@ -1241,6 +1242,8 @@ static int redir_opening = 0;
 
 static int open_named(const char * path, int flags, int mode);
 static int open_with_mode(const char * path, int flags, int mode);
+struct opening { int flags, mode, look, with_mode, only_named; };   /* (only_named: O_PATH) */
+static int open_followed(const char * path, struct opening * o);
 
 int close(int fd);
 
@@ -1871,12 +1874,14 @@ static ssize_t device_read(int slot, void * buf, size_t count)
 /* a directory, open only to read (errno: what opening it as a file said):
    nothing is open at its service, its path is kept. For fsync, fstat,
    fchdir, fdopendir and what starts from a directory (openat) */
-static int open_directory(const char * path, int flags)
+static int open_directory(const char * path, int flags, int only_named)
 {
   char clean[CWD_MAX], whole[CWD_MAX + 1];
   struct stat st;
   int fd, e = errno;
   if (stat(path, &st) < 0 || !S_ISDIR(st.st_mode) || absolute(path, clean, sizeof clean) < 0) { errno = e; return -1; }
+  /* (to read it: its names) */
+  if (!only_named && access(path, R_OK) < 0 && errno == EACCES) return -1;
   snprintf(whole, sizeof whole, "/%s", clean);
   if ((fd = open_device(DEV_DIR, whole, flags)) >= 0) __mynos_cloexec[fd] = (flags & O_CLOEXEC) != 0;
   return fd;
@@ -1918,7 +1923,8 @@ int open(const char * path, int flags, ...)
        gnulib ask fstatat then */
     if (flags & O_PATH) {
       int nofollow = flags & O_NOFOLLOW;
-      fd = open_named(path, O_RDONLY | (flags & (O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)), 0);
+      struct opening o = { O_RDONLY | (flags & (O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)), 0, 0, 0, 1 };
+      fd = open_followed(path, &o);
       if (fd < 0 && nofollow && errno == ELOOP) errno = EINVAL;
       return __mynos_number(fd);
     }
@@ -1946,7 +1952,6 @@ int open(const char * path, int flags, ...)
 /* a file or one of /dev's, its name (a redirection's: no number of the
    program's; /dev/stderr and the like are one of 0-2) */
 extern int __mynos_is_pager;          /* trace.c */
-struct opening { int flags, mode, look, with_mode; };
 static int open_here(const char * path, void * arg);
 
 /* pagerd opens files for others, and looks at the path they give (permit):
@@ -1989,11 +1994,12 @@ static int open_here(const char * path, void * arg)
   fd = open_file(path, flags, mode, o->with_mode ? FS_O_MODE(mode) : 0);
   if (fd < 0 && (errno == EISDIR || errno == ENOENT) && !redir_opening &&
       (flags & (O_ACCMODE | O_CREAT)) == O_RDONLY)
-    return open_directory(path, flags);
+    return open_directory(path, flags, o->only_named);
   if (fd >= 0 && (flags & O_DIRECTORY)) { close(fd); errno = ENOTDIR; return -1; }
   /* a pipe with a name (mkfifo): until its other end is open too, as on
-     Linux. Not a redirection's: who made it may have finished already */
-  if (fd >= FD_BASE && files[fd - FD_BASE].pipe && !redir_opening && !(flags & O_NONBLOCK)) {
+     Linux. Not a redirection's: who made it may have finished already. Nor
+     one open both ways, which is its own other end */
+  if (fd >= FD_BASE && files[fd - FD_BASE].pipe && !redir_opening && !(flags & O_NONBLOCK) && (flags & O_ACCMODE) != O_RDWR) {
     long nap = 1;
     int can;
     while (can = pipe_ready(fd - FD_BASE), (can & FS_HUNG_UP) && !(can & FS_CAN_READ)) {
@@ -2073,7 +2079,7 @@ static int open_file(const char * path, int flags, int mode, int f)
   if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) f |= FS_O_EXCL;
   /* we know pipes: tmpfs makes them (told only to it: the others' opens
      stay as they were, as the recorder shows them) */
-  if (!strcmp(fservices[s].name, TMPFS_SERVICE)) f |= FS_O_PIPE;
+  if (!strcmp(fservices[s].name, TMPFS_SERVICE)) f |= FS_O_PIPE | ((flags & O_ACCMODE) == O_RDWR ? FS_O_BOTH : 0);
   if (!is_memrofs(s) && !__mynos_is_pager) f |= FS_O_MAPPED;
   /* another machine's (NAME/service): these two are between this one's
      programs, services and pager; there an open to read is 0 and no more
@@ -2233,6 +2239,12 @@ int __mynos_pipe_ready(int fd)
 int mkfifo(const char * path, mode_t mode)
 {
   if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
+  {
+    /* (a name there already: EEXIST, before a file service that keeps no
+       pipes says EPERM: ext2, pjdfstest's mkfifo/09) */
+    struct stat st;
+    if (lstat(path, &st) == 0) { errno = EEXIST; return -1; }
+  }
   int fd = open_file(path, O_RDONLY | O_CREAT | O_EXCL, mode, FS_O_MKPIPE | FS_O_KEEP);
   if (fd < 0) return -1;
   if (!files[fd - FD_BASE].pipe) { unlink(path); close(fd); errno = EPERM; return -1; }
@@ -3927,6 +3939,24 @@ static int stat_asked(const char * path, struct stat * st)
   ret = fstat(fd, st);
   close(fd);
   return ret;
+}
+
+/* pathconf's _PC_PATH_MAX: what a path may have from PATH on, as POSIX
+   lets it say ("relative to the named directory"): a service takes a path
+   of FS_NAMEMAX bytes at most, from its own root, so what PATH's own part
+   takes is not left (pjdfstest's long paths, made as long as this said:
+   4096, musl's constant, were ENAMETOOLONG). The rest is musl's. */
+long pathconf(const char * path, int name)
+{
+  if (name == _PC_PATH_MAX && path) {
+    char inside[FS_NAMEMAX];
+    int ro, n;
+    if (resolve_ro(path, inside, &ro) < 0) return -1;
+    n = (int)strlen(inside);
+    return FS_NAMEMAX - n - (n ? 1 : 0);
+  }
+  if (name == _PC_NAME_MAX) return 255;
+  return fpathconf(-1, name);
 }
 
 /* access: the file's service says, as it would of an open (FS_ACCESS: whose

@@ -1,9 +1,10 @@
 #!/bin/sh
 # pjdfstest in MyNOX (ports/pjdfstest/build.sh x86_64 and
 # tools/build-mynox.sh first): on an ext2 disk in /home/user/pjd; run.sh
-# typed at MyNOX's console, on ext2 (/home/user) then tmpfs (/tmp); a line
-# for each test file on the console ("pjd: FS FILE ok N not-ok M"), the
-# failed ones in /home/user/pjd-FS.txt, copied out.
+# typed at MyNOX's console and run as the system's by sudo (MyNOX's console is
+# the first user's), on ext2 (/var/pjdw) then tmpfs (/tmp/pjdw); a line for
+# each test file on the console ("pjd: FS FILE ok N not-ok M"), the failed
+# ones in /var/pjd-FS.txt, copied out.
 #
 # Usage: ports/posixtest/test.sh       (x86-64 only, MyNOX's; LIMIT seconds
 #        for the whole run, 10800; KVM where /dev/kvm can be used)

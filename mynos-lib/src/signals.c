@@ -26,8 +26,11 @@
  * Other calls go on.
  *
  * Signals blocked (sigprocmask) are held: the main thread's mask is the
- * process's, the others keep theirs for themselves only. sigwait and
- * signalfd take what is held.
+ * process's, the others keep theirs for themselves only. While a handler
+ * runs, its sa_mask and its signal are held too: in the main thread by its
+ * mask, in another by a count of its own (the main thread's mask is the
+ * program's, which goes on meanwhile). sigwait and signalfd take what is
+ * held.
  *
  * What the processor finds (SIGSEGV, SIGFPE, SIGILL, SIGBUS, SIGTRAP) is
  * handled by the thread that did it, there and then: faults.c. Process groups there are not:
@@ -58,6 +61,8 @@
 static struct sigaction acts[NSIG_];
 static uint32_t handlers, ignored;      /* which have a handler, SIG_IGN */
 static uint32_t blocked, held;          /* the process's mask; come meanwhile */
+static int during[NSIG_];               /* handlers in other threads that block each */
+static uint32_t during_mask;            /* those with one or more */
 static int from[NSIG_], code[NSIG_];    /* the held ones' */
 static union sigval value[NSIG_];
 static __thread uint32_t own_mask;      /* a thread's, but the main one's */
@@ -83,9 +88,13 @@ static void to_set(uint32_t m, sigset_t * s)
 
 /* the kernel told which are ours: those with a handler, and those blocked
    (they must wait, not end us) (the lock held) */
+/* what holds a signal now: the main thread's mask, and what the handlers
+   that run in other threads block (the lock held) */
+static uint32_t holding(void) { return blocked | during_mask; }
+
 static void tell(void)
 {
-  uint32_t h = (handlers | blocked) & ~SYNC, i = ignored & ~blocked & ~SYNC;
+  uint32_t h = (handlers | holding()) & ~SYNC, i = ignored & ~holding() & ~SYNC;
   if (h == told_handled && i == told_ignored) return;
   if (sem < 0 && h) sem = (int)__mynos_syscall(48, 0, 0, 0, 0, 0);
   told_handled = h;
@@ -94,10 +103,51 @@ static void tell(void)
 }
 
 /* a signal's handler, or its default, in the calling thread */
+static void release(void);
+
+/* the main thread's mask set (a handler that runs in it): what it was */
+static uint32_t process_mask(uint32_t to)
+{
+  uint32_t was;
+  pthread_mutex_lock(&lock);
+  was = blocked;
+  blocked = to;
+  if (blocked != was) tell();
+  pthread_mutex_unlock(&lock);
+  return was;
+}
+
+/* a handler in another thread (the signal thread's, a timer's) blocks m
+   while it runs, add 1, or no more, add -1: counted, the main thread's mask
+   left alone (it goes on meanwhile, and may change or read it; two such
+   handlers end in any order); whether one is held no more */
+static int during_change(uint32_t m, int add)       /* (the lock held) */
+{
+  uint32_t was = during_mask;
+  int sig;
+  for (sig = 1; sig < NSIG_; sig++)
+    if (m & BIT(sig)) {
+      during[sig] += add;
+      if (during[sig] > 0) during_mask |= BIT(sig); else { during[sig] = 0; during_mask &= ~BIT(sig); }
+    }
+  if (during_mask != was) tell();
+  return (was & ~during_mask) != 0;
+}
+
+static int during_add(uint32_t m, int add)
+{
+  int freed;
+  pthread_mutex_lock(&lock);
+  freed = during_change(m, add);
+  pthread_mutex_unlock(&lock);
+  return freed;
+}
+
 static void act(int sig, int pid, int how, union sigval v)
 {
   struct sigaction a;
-  int e = errno;
+  uint32_t more, was;
+  int e = errno, main;
   pthread_mutex_lock(&lock);
   a = acts[sig];
   if ((handlers & BIT(sig)) && (a.sa_flags & SA_RESETHAND)) {
@@ -115,6 +165,25 @@ static void act(int sig, int pid, int how, union sigval v)
     __mynos_syscall(48, 1, (long)told_handled, (long)told_ignored, 0, 0);   /* (SIGTSTP: not oneself) */
     return;
   }
+  /* while the handler runs, its sa_mask and the signal itself blocked
+     (not with SA_NODEFER or SA_RESETHAND), as POSIX has it; on its return
+     the mask of before, and what came meanwhile. In the main thread, its
+     mask (the process's: saved and put back, as a handler's return does;
+     it nests, and siglongjmp puts it back); in another, counted, and that
+     thread's own mask says so (sigprocmask in the handler) */
+  more = of_set(&a.sa_mask);
+  if (!(a.sa_flags & (SA_NODEFER | SA_RESETHAND))) more |= BIT(sig) & ~NEVER;
+  main = gettid() == getpid();
+  if (main) {
+    pthread_mutex_lock(&lock);
+    was = blocked;
+    pthread_mutex_unlock(&lock);
+    if (more & ~was) process_mask(was | more);
+  } else {
+    was = own_mask;
+    own_mask |= more;
+    if (more) during_add(more, 1);
+  }
   if (a.sa_flags & SA_SIGINFO) {
     siginfo_t si;
     ucontext_t uc;
@@ -126,6 +195,11 @@ static void act(int sig, int pid, int how, union sigval v)
     si.si_value = v;
     a.sa_sigaction(sig, &si, &uc);
   } else a.sa_handler(sig);
+  if (main) { if (process_mask(was) & ~was) release(); }
+  else {
+    own_mask = was;
+    if (more && during_add(more, -1)) release();
+  }
   pthread_mutex_lock(&lock);
   __atomic_fetch_add(&__mynos_signals_run, 1, __ATOMIC_RELEASE);
   pthread_cond_broadcast(&changed);
@@ -233,7 +307,7 @@ static void arrive(int sig, int pid, int how, union sigval v, int hand)
 {
   int keep;
   pthread_mutex_lock(&lock);
-  if ((keep = (blocked & BIT(sig)) != 0)) {
+  if ((keep = (holding() & BIT(sig)) != 0)) {
     held |= BIT(sig);
     from[sig] = pid;
     code[sig] = how;
@@ -295,6 +369,8 @@ static void forked(void)
   offering = fresh;
   offer.sig = waiting = busy = 0;
   held = told_handled = told_ignored = 0;
+  memset(during, 0, sizeof during);     /* (their threads are not the child's) */
+  during_mask = 0;
   sem = -1;
   started = 0;
   tell();
@@ -364,7 +440,7 @@ static void release(void)
     int pid, how, go;
     union sigval v;
     pthread_mutex_lock(&lock);
-    if ((go = (held & ~blocked & BIT(sig)) != 0)) held &= ~BIT(sig);
+    if ((go = (held & ~holding() & BIT(sig)) != 0)) held &= ~BIT(sig);
     pid = from[sig]; how = code[sig]; v = value[sig];
     pthread_mutex_unlock(&lock);
     if (go) act(sig, pid, how, v);
@@ -491,13 +567,15 @@ static int take_held(uint32_t m, siginfo_t * si)
   return sig;
 }
 
-/* (a signal waited for and not blocked is not held: blocked here) */
+/* (a signal waited for and not blocked is not held: held here, counted as
+   a handler's in another thread, the main thread's mask left alone: it may
+   be another thread that waits, and the main one changes its mask) */
 int sigtimedwait(const sigset_t * restrict set, siginfo_t * restrict si,
                  const struct timespec * restrict timeout)
 {
-  uint32_t m = of_set(set), was;
+  uint32_t m = of_set(set);
   struct timespec end;
-  int sig, late = 0;
+  int sig, late = 0, freed;
   if (timeout) {
     clock_gettime(CLOCK_REALTIME, &end);
     end.tv_sec += timeout->tv_sec;
@@ -505,15 +583,13 @@ int sigtimedwait(const sigset_t * restrict set, siginfo_t * restrict si,
   }
   start();
   pthread_mutex_lock(&lock);
-  was = blocked;
-  blocked |= m;
-  tell();
+  during_change(m, 1);
   while (!(sig = take_held(m, si)) && !late)
     if (!timeout) pthread_cond_wait(&changed, &lock);
     else late = pthread_cond_timedwait(&changed, &lock, &end) != 0;
-  if (blocked == (was | m)) blocked = was;
-  tell();
+  freed = during_change(m, -1);
   pthread_mutex_unlock(&lock);
+  if (freed) release();                 /* (another of them, come meanwhile) */
   if (sig) return sig;
   errno = EAGAIN;
   return -1;
@@ -640,7 +716,7 @@ int pthread_kill(pthread_t t, int sig)
   if (sig < 0 || sig >= _NSIG) return EINVAL;
   if (sig >= NSIG_) return ESRCH;
   if (pthread_equal(t, pthread_self())) return raise(sig) < 0 ? errno : 0;
-  if (!(handlers & BIT(sig)) && !(blocked & BIT(sig)) && !(ignored & BIT(sig)))
+  if (!(handlers & BIT(sig)) && !(holding() & BIT(sig)) && !(ignored & BIT(sig)))
     return mynos_signal(getpid(), sig) < 0 ? EINVAL : 0;
   {
     int r = mynos_signal(getpid(), sig);

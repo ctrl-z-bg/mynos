@@ -896,6 +896,8 @@ let do_rename name target =
       if moving_dir && through e.first target then raise (Status invalid);
       (match find (load d2) last2 with
        | Some t when d = d2 && t.slot = e.slot -> ()   (* only the case *)
+       (* (a directory in the place of an empty one, which goes: POSIX) *)
+       | Some t when t.attr land attr_dir <> 0 && moving_dir -> remove target ~want_dir:true
        | Some t when t.attr land attr_dir <> 0 -> raise (Status is_dir)
        | Some _ when moving_dir -> raise (Status not_dir)
        | Some _ -> remove target ~want_dir:false

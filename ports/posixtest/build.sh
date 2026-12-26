@@ -45,7 +45,9 @@ if [ -n \"\\\$link\" ]; then exec \$TARGET_CC \$TARGET_CPPFLAGS \"\\\$@\" \$TARG
 else exec \$TARGET_CC \$TARGET_CPPFLAGS \"\\\$@\"; fi
 EOS
   chmod +x \$W/.bin/cc
-  cd \$W && ./configure CC=\$W/.bin/cc > configure.log 2>&1 && make generate-makefiles > /dev/null 2>&1
+  # (--host: configure would run its tests, MyNOS's programs, here)
+  case $arch in i386) host=i686 ;; *) host=$arch ;; esac
+  cd \$W && ./configure --host=\$host-pc-linux-musl CC=\$W/.bin/cc > configure.log 2>&1 && make generate-makefiles > /dev/null 2>&1
   make -k -j8 conformance-all > build.log 2>&1 || true
   echo \"build.sh: \$(find conformance -name '*.run-test' | wc -l) programs built\"
 "
