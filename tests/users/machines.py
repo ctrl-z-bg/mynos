@@ -63,9 +63,9 @@ say("a program of the first user's: not found by ale, and told machine, key and 
 
 # ---- open ----
 t = on("a", "ale", "ipc open b; ipc peers")
-say("ale does not open A", "denied: only an administrator" in t and "trusted, open" not in t, t)
+say("ale does not open A", "denied: only an administrator" in t and not re.search("trusted, open$", t, re.M), t)
 t = a.type("ipc open b; ipc peers", 40)
-say("the administrator opens it to B", "b is open" in t and "trusted, open" in t, t)
+say("the administrator opens it to B", "b is open" in t and re.search("trusted, open$", t, re.M), t)
 t = on("b", "bob", "cat %s/home/user/first.txt %s/home/ale/hers.txt; ipc list a; cat %s/etc/secrets/users; echo end" % ((DISK,) * 3))
 say("open: anybody of B reads everybody's, every service is listed; not the secrets", "first user's on a" in t and "ale's on a" in t and re.search(r"^traced? |^trace +full", t, re.M) and "$2b$" not in t and not re.search(r"^secrets ", t, re.M), t + a.said()[-900:])
 t = on("b", "user", "ipc import a secrets; ocamlrun /usr/local/bin/fsdirect.byte a/secrets users; echo end")
@@ -74,6 +74,6 @@ t = on("b", "ale", "echo w > %s/home/user/w.txt; cat %s/home/user/w.txt; echo en
 say("open: in full, whatever the exports say", re.search("^w$", t, re.M), t + a.said()[-600:])
 t = a.type("ipc close b; ipc peers", 40)
 t2 = on("b", "ale", "cat %s/home/user/first.txt; cat %s/home/ale/hers.txt; echo end" % (DISK, DISK))
-say("closed again: as before", "trusted, open" not in t and "first user's" not in t2 and "ale's on a" in t2, t + t2)
+say("closed again: as before", not re.search("trusted, open$", t, re.M) and "first user's" not in t2 and "ale's on a" in t2, t + t2)
 open(D + "/a.txt", "w").write(a.said()); open(D + "/b.txt", "w").write(b.said())
 a.end(); finish(b)

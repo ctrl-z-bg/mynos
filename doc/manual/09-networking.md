@@ -606,6 +606,24 @@ to the registry (programs already connected go on until they end) and
 its line leaves `/etc/ipc/imports`. `ipc peers`, `ipc exports` and
 `ipc imports` show the rest.
 
+**Whose the calls are.** Where the other machine has several users (6.14), a
+program of ale's here is ale's there: the same name is the same person, and it
+reaches what ale may reach there, within the exports. The first users of the two
+machines are the same person too while one of them is still called `user`. A name
+the other machine does not have is refused, and the message says so.
+
+To let a machine of yours do everything, open it, on the machine that is called:
+
+```
+mynos:/home/user$ ipc open pi400
+pi400 is open: any program of it may do here what this system's own can, to every user's files too
+(ipc close pi400: no more)
+```
+
+The Pi's programs may then call every service here, in full, exported or not,
+whoever starts them. Only `/etc/secrets` stays closed. `ipc peers` shows which
+machines are open; `ipc close pi400` goes back.
+
 **Windows on another machine's screen.** A program can open its
 windows on another MyNOS: that machine exports its display for windows,
 and the program is started with the display's proxy name in

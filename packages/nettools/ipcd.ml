@@ -418,6 +418,7 @@ type exported = {
                                           helper's, if [via] *)
   mutable via : helper option;         (* the calls made by a user's program *)
   mutable user : string option;        (* k_user: whose the program there is *)
+  mutable way : way option;            (* whose it is here, at its first request *)
   is_open : bool;                      (* its machine is an open one *)
   service : string;
   mode : mode;
@@ -438,6 +439,10 @@ and identity = {
   mutable since : float;               (* the challenge sent *)
   mutable settled : bool;              (* the proof held, failed, or did not come in time *)
 }
+
+(* whose a program there is here: this ipcd's itself, as before the users; a
+   user's; nobody's, with that name *)
+and way = Direct | As of string | Nobody of string
 
 (* a program of a user's that makes a link's calls for it: messages of one
    byte, what; four, the link's channel; the rest. To it: "o" SERVICE, "m"
@@ -484,7 +489,7 @@ let who_calls service_end =
    user's (userd, doc/decisions/users.md): we ask as the system, which its
    service refuses nothing *)
 let anothers_home e msg =
-  e.via = None && not e.is_open && List.mem e.service [ "fatfs"; "ext2" ] &&
+  e.way = Some Direct && not e.is_open && List.mem e.service [ "fatfs"; "ext2" ] &&
   match Fs.decode msg with
   | Error _ -> false
   | Ok (Fs.Protocol.Request r) ->
@@ -563,7 +568,7 @@ let open_export ident service =
       ignore (Mynos.lookup service);
       rules
     with
-    | rules -> Ok { ch = -1; via = None; user = None; is_open; service; mode; rules; drop = false; closed = false; creating = false;
+    | rules -> Ok { ch = -1; via = None; user = None; way = None; is_open; service; mode; rules; drop = false; closed = false; creating = false;
                     ident; rpid = -1; program = ""; machines }
     | exception e -> Error (Printf.sprintf "not_found: %s: %s" service (message e))
 
@@ -598,8 +603,6 @@ let indicator () =
   done
 
 (* ---- whose a call is (doc/decisions/remote-users.md) ---- *)
-
-type way = Direct | As of string | Nobody of string
 
 (* the user here of a program there: the one of the same name; the first user
    of a machine whose name nobody chose ("user"), there or here, is our first.
@@ -813,6 +816,7 @@ let serve_link (io : Ssh_transport.io) =
       | Some e when e.drop -> e.drop <- false
       | Some e ->
         touch ();
+        if e.way = None then e.way <- Some (way_of e);
         match refusal e payload with
         | None ->
           (* exported to some machines only: this one must have proved it
@@ -829,7 +833,7 @@ let serve_link (io : Ssh_transport.io) =
           (* the service's channel made at the first request that passes
              (a service connected and left without a word may complain) *)
           if e.ch < 0 && e.via = None then begin
-            match way_of e with
+            match Option.get e.way with
             | Direct ->
               (match Mynos.connect (Mynos.lookup e.service) with
                | ch -> e.ch <- ch; channel_opened e;

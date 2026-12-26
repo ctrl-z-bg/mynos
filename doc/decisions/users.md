@@ -223,9 +223,8 @@ exception in the kernel. The console's and sshd's are the system's already.
 another user's window (the ports). It needs a terminal held by the system; for
 now `su` says so and names the ways: the console, `ssh NAME@127.0.0.1`.
 
-**Another machine** (ipcd) asks as the system; the disk it is given is without the
-homes but the first user's, `/home/shared` too. A remote caller is not yet a
-local user (RFC, "Impatto").
+**Another machine**: its programs are here the user of the same name's, or, if an
+administrator opened that machine, the system's (`remote-users.md`).
 
 **An administrator's own services.** A name registered by an administrator's
 program, not confined, is found by the system's programs where the system has
