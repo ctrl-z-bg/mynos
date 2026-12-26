@@ -100,6 +100,12 @@
 #define FS_SYMLINK  23 /* (text:S,path:S) */
 #define FS_READLINK 24 /* (path:S) -> S. 19 to 24: ext2, tmpfs; FAT 19 to 21 */
 #define FS_FINISH   25 /* () -> (): init's, before the power goes (ext2, FAT) */
+#define FS_ACCESS   26 /* (path:S,what:I,pid:I) -> U: whether the caller may
+                          (FS_A_*; 0: is it there), as open would say. pid: for
+                          the system's programs, whether that process may */
+#define FS_A_EXEC  1
+#define FS_A_WRITE 2
+#define FS_A_READ  4
 
 /* how: FS_LK_SHARED or FS_LK_EXCLUSIVE, neither: removed; and */
 #define FS_LK_SHARED    1
@@ -124,6 +130,11 @@
 #define FS_O_MAPPED 256  /* the caller understands "mapped" (FS_MAPPED) */
 #define FS_O_KEEP   512  /* tmpfs, with FS_O_MKPIPE: a pipe that stays, and is listed, until it
                             is removed (mkfifo), not one that goes with its maker */
+#define FS_O_NOREAD 1024 /* to write only: a file one may write and not read */
+/* with FS_O_CREAT, a new file's mode (0: 0644), for a service that knows
+   FS_ACCESS */
+#define FS_O_MODE(m)    ((((m) & 07777) | 010000) << 16)
+#define FS_O_MODE_OF(f) ((f) >> 16)
 /* A pipe (tmpfs): what is written waits there until it is read, by whoever
    reads; a Read waits for some (and answers "" once nobody has it open for
    writing), a Write while it holds FS_PIPE_MAX (and fails, broken_pipe,
@@ -155,10 +166,12 @@
 
 #define FS_IO        15   /* the disk did not answer, or said that it could not */
 
+#define FS_NOT_OWNER 16   /* only a file's owner changes its mode, group, dates; only the
+                             system its owner: EPERM */
 #define FS_ERROR_NAMES { "ok", "not_found", "too_many", "denied", "not_open", \
                          "invalid", "read_only", "no_space", "is_dir",        \
                          "not_empty", "exists", "not_dir", "broken_pipe",     \
-                         "mapped", "link", "io" }
-#define FS_NERRORS 16
+                         "mapped", "link", "io", "not_owner" }
+#define FS_NERRORS 17
 
 #endif

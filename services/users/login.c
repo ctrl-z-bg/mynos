@@ -31,6 +31,7 @@
 #include <string.h>
 #include <termios.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <mynos.h>
 #include <mynos_mount.h>
 #include <mynos_wire.h>
@@ -209,6 +210,7 @@ static int sudo(int argc, char ** argv)
   char command[512] = "", why[256], port[32], * console = getenv("MYNOS_CONSOLE"), * password;
   int i, n = 0, p = -1;
   if (argc < 2 || argv[1][0] == '-') { fprintf(stderr, "usage: sudo COMMAND ARGS...\n"); return 2; }
+  umask(022);                       /* (what it makes is the system's: not the user's 002) */
   for (i = 1; i < argc; i++) {
     size_t l = strlen(command);
     snprintf(command + l, sizeof command - l, "%s%s", i > 1 ? " " : "", argv[i]);
@@ -304,6 +306,9 @@ int main(int argc, char ** argv)
   }
   if (password) memset(password, 0, strlen(password));
 
+  /* (each user has a group of their own: what the group may do too opens nothing,
+     and in /home/shared a file is changed by all) */
+  if (getuid() != 0) umask(002);
   setenv("USER", u.name, 1);
   setenv("LOGNAME", u.name, 1);
   setenv("HOME", "/home/user", 1);

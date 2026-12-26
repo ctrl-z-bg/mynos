@@ -1,0 +1,49 @@
+(* modes OP...: what a program of this user gets from the files' modes and owners
+   (mynos-t6ra.5, tests/users/modes.py): each OP, words apart by ",", done in its
+   order: "modes: OP: ok" (or what it says), or the error's name.
+     read,F write,F append,F both,F   opened so (write: to write only)
+     make,F,MODE  dir,D,MODE  rmdir,D  rm,F  mv,A,B  ln,A,B  sym,TEXT,F
+     chmod,F,MODE  chown,F,UID,GID  touch,F (now)  date,F,SECONDS  ls,D
+     stat,F  (mode uid gid)   access,F,rwx   umask,MODE   trunc,F  map,F *)
+open Unix
+let op s =
+  let oct = fun m -> int_of_string ("0o" ^ m) in
+  let opened f flags = close (openfile f flags 0) in
+  match String.split_on_char ',' s with
+  | [ "read"; f ] -> opened f [ O_RDONLY ]; "ok"
+  | [ "write"; f ] -> opened f [ O_WRONLY ]; "ok"
+  | [ "append"; f ] -> let d = openfile f [ O_WRONLY; O_APPEND ] 0 in ignore (write_substring d "x\n" 0 2); close d; "ok"
+  | [ "both"; f ] -> opened f [ O_RDWR ]; "ok"
+  | [ "make"; f; m ] -> let d = openfile f [ O_WRONLY; O_CREAT; O_EXCL ] (oct m) in ignore (write_substring d "y\n" 0 2); close d; "ok"
+  | [ "dir"; d; m ] -> mkdir d (oct m); "ok"
+  | [ "rmdir"; d ] -> rmdir d; "ok"
+  | [ "rm"; f ] -> unlink f; "ok"
+  | [ "mv"; a; b ] -> rename a b; "ok"
+  | [ "ln"; a; b ] -> link a b; "ok"
+  | [ "sym"; t; f ] -> symlink t f; "ok"
+  | [ "chmod"; f; m ] -> chmod f (oct m); "ok"
+  | [ "chown"; f; u; g ] -> chown f (int_of_string u) (int_of_string g); "ok"
+  | [ "touch"; f ] -> utimes f 0. 0.; "ok"
+  | [ "date"; f; t ] -> utimes f (float_of_string t) (float_of_string t); "ok"
+  | [ "ls"; d ] -> closedir (opendir d); String.concat " " (List.sort compare (List.filter (fun n -> n <> "." && n <> "..") (Array.to_list (Sys.readdir d))))
+  | [ "stat"; f ] -> let s = lstat f in Printf.sprintf "%o %d %d" s.st_perm s.st_uid s.st_gid
+  | [ "access"; f; w ] ->
+    access f (List.filter_map (function 'r' -> Some R_OK | 'w' -> Some W_OK | 'x' -> Some X_OK | _ -> None) (List.of_seq (String.to_seq w))); "ok"
+  | [ "umask"; m ] -> Printf.sprintf "%o" (umask (oct m))
+  | [ "trunc"; f ] -> truncate f 0; "ok"
+  | [ "map"; f ] ->
+    let d = openfile f [ O_RDONLY ] 0 in
+    let a = Bigarray.array1_of_genarray (map_file d Bigarray.char Bigarray.c_layout false [| -1 |]) in
+    close d; if a.{0} = '\000' then "0" else "ok"
+  | _ -> "what?"
+
+let () =
+  for i = 1 to Array.length Sys.argv - 1 do
+    let s = Sys.argv.(i) in
+    Printf.printf "modes: %s: %s\n%!" s
+      (match op s with
+       | r -> r
+       | exception Unix_error (e, _, _) ->
+         (match e with EACCES -> "EACCES" | EPERM -> "EPERM" | ENOENT -> "ENOENT" | EROFS -> "EROFS" | EEXIST -> "EEXIST" | e -> error_message e)
+       | exception Sys_error m -> "error " ^ m)
+  done

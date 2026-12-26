@@ -75,6 +75,7 @@ let guard (type a) caller ~service (r : a Fs.request) =
   | Fs.Remove name | Fs.Mkdir name | Fs.Rmdir name -> check caller ~service name ~write:true
   | Fs.Rename (a, b) | Fs.Link (a, b) -> check caller ~service a ~write:true; check caller ~service b ~write:true
   | Fs.Stat (name, _) | Fs.Readlink name -> check caller ~service name ~write:false
+  | Fs.Access (name, what, _) -> check caller ~service name ~write:(what land Fs.a_write <> 0)
   | Fs.Set ((-1, name, _), _) | Fs.Symlink (_, name) -> check caller ~service name ~write:true
   | _ -> ()
 
@@ -94,7 +95,8 @@ let secrets (type a) caller ~service (r : a Fs.request) =
   let check name = if inside "etc/secrets" (plain name) then refuse () in
   match r with
   | Fs.Open (name, _) | Fs.List name | Fs.Remove name | Fs.Mkdir name | Fs.Rmdir name
-  | Fs.Stat (name, _) | Fs.Readlink name | Fs.Set ((-1, name, _), _) | Fs.Symlink (_, name) -> check name
+  | Fs.Stat (name, _) | Fs.Readlink name | Fs.Set ((-1, name, _), _) | Fs.Symlink (_, name)
+  | Fs.Access (name, _, _) -> check name
   | Fs.Link (a, b) -> check a; check b
   | Fs.Rename (a, b) ->
     (* the folder above too, or the secrets would have another name *)

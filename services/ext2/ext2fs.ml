@@ -358,6 +358,7 @@ type inode = {
   ino : int;
   kind : kind;
   mutable mode : int;
+  mutable uid : int; mutable gid : int;
   blocks : Bytes.t;                        (* the 15 numbers *)
   acl : int;                               (* its extended attributes' block, or 0 *)
   mutable size : int;                      (* max_int: more than this machine counts *)
@@ -390,16 +391,13 @@ let read_inode ino =
       (* (4 GB and more: a file's upper half of the size) *)
       (try if Sys.int_size < 40 then max_int else u32 b (at + 4) lor (u32 b (at + 108) lsl 32) with Too_large -> max_int)
     else try u32 b (at + 4) with Too_large -> max_int in
-  { ino; kind; mode; size; blocks = Bytes.sub b (at + 40) 60; links = u16 b (at + 26); flags = u16 b (at + 32);
+  { ino; kind; mode; uid = u16 b (at + 2) lor (u16 b (at + 120) lsl 16); gid = u16 b (at + 24) lor (u16 b (at + 122) lsl 16);
+    size; blocks = Bytes.sub b (at + 40) 60; links = u16 b (at + 26); flags = u16 b (at + 32);
     used = (try u32 b (at + 28) with Too_large -> 0); acl = (try u32 b (at + 104) with Too_large -> 0);
     mtime = None; last = 0; locks = []; held = Fsguard.not_held () }
 
 (* on the disk, now. fresh: whatever was in its place goes; deleted: the time
    of it, by which e2fsck knows *)
-(* whose a file made now is: who asked for it; one that the system makes in a
-   user's home is that user's (doc/decisions/users.md) *)
-let maker = ref 0
-
 let write_inode ?(fresh = false) ?(deleted = false) f =
   let lba, at = where f.ino in
   let b = Sectors.read sectors lba 1 in
@@ -409,7 +407,8 @@ let write_inode ?(fresh = false) ?(deleted = false) f =
     if n > 1 then Sectors.write_owing sectors lba (Bytes.make (n * Block.sector) '\000');
     Bytes.fill b at (min inode_size Block.sector) '\000';
     set_u16 b at f.mode;
-    set_u16 b (at + 2) !maker; set_u16 b (at + 24) !maker;
+    set_u16 b (at + 2) f.uid; set_u16 b (at + 120) (f.uid lsr 16);
+    set_u16 b (at + 24) f.gid; set_u16 b (at + 122) (f.gid lsr 16);
     List.iter (fun i -> set_time b (at + i) t) [ 8; 12; 16 ]
   end;
   set_u16 b (at + 4) (f.size land 0xFFFF);
@@ -428,7 +427,7 @@ let write_inode ?(fresh = false) ?(deleted = false) f =
 let info f =
   let lba, at = where f.ino in
   let b = Sectors.read sectors lba 1 in
-  { Fs.mode = f.mode; uid = u16 b (at + 2) lor (u16 b (at + 120) lsl 16); gid = u16 b (at + 24) lor (u16 b (at + 122) lsl 16);
+  { Fs.mode = f.mode; uid = f.uid; gid = f.gid;
     size = float f.size; links = f.links; ino = f.ino; atime = time b (at + 8); ctime = time b (at + 12);
     mtime = (match f.mtime with Some t -> t | None -> time b (at + 16)) }
 
@@ -439,6 +438,8 @@ let set f (c : Fs.change) =
   let id low high v = if v >= 0 then (set_u16 b (at + low) v; set_u16 b (at + high) (v lsr 16)) in
   id 2 120 c.to_uid;
   id 24 122 c.to_gid;
+  if c.to_uid >= 0 then f.uid <- c.to_uid;
+  if c.to_gid >= 0 then f.gid <- c.to_gid;
   let date i t = if t >= 0. || t = -2. then set_time b (at + i) (if t = -2. then now () else t) in
   date 8 c.to_atime;
   if c.to_mtime <> -1. then f.mtime <- None;      (* (this one, not that of its last write) *)
@@ -854,6 +855,50 @@ let text_of f =
   else if f.size > block_size then broken "inode %d: a link of %d bytes" f.ino f.size
   else Bytes.to_string (read_at f 0 f.size)
 
+(* ---- who may what (mynos-t6ra.5, doc/decisions/users.md, step 5) ----
+   Unix's rules, on the system's disk once it says that its modes and owners are
+   true (its mark, below): user 0 may all; the owner is held to the first three
+   bits, who is in the group to the next, the others to the last. One rule is not
+   Unix's: an administrator is as the owner of what is user 0's, or one person
+   alone would need sudo to edit /etc. What a fence hides (Fsguard) and the
+   secrets are looked at before: whoever refuses wins. On any other disk the
+   modes are only shown *)
+
+let enforced = ref false
+let system_s = { Identity.nobody with user = 0; confined = false }
+let who = ref system_s                       (* whose the request being served is *)
+
+let as_system f = let w = !who in who := system_s; Fun.protect ~finally:(fun () -> who := w) f
+
+(* (not of /home: the names in it are the users' homes, which nobody takes away or
+   puts another in the place of, but the system) *)
+let is_home f = f.kind = Dir && named (inode root) "home" = Some f.ino
+
+let owns f =
+  !who.user = 0 || f.uid = !who.user
+  || (f.uid = 0 && Identity.in_group !who Identity.admin_group && not (is_home f))
+
+let in_its_group f = f.gid = !who.user || List.mem f.gid !who.groups
+
+let may f what =
+  not !enforced
+  || if !who.user = 0 then what land Fs.a_exec = 0 || f.kind = Dir || f.mode land 0o111 <> 0
+  else
+    let bits = if owns f then f.mode lsr 6 else if in_its_group f then f.mode lsr 3 else f.mode in
+    bits land what = what
+
+let need f what = if not (may f what) then Fs.fail Fs.denied
+
+(* a name of directory d made, given to another file or taken away. there: the
+   file it is of now; in a directory with the sticky bit only its owner's, or the
+   directory's *)
+let need_names ?there d =
+  need d (Fs.a_write lor Fs.a_exec);
+  match there with
+  | Some f when !enforced && !who.user <> 0 && is_home f -> Fs.fail Fs.denied
+  | Some f when !enforced && d.mode land 0o1000 <> 0 && not (owns f || owns d) -> Fs.fail Fs.not_owner
+  | _ -> ()
+
 (* a path inside the volume: its inode. A link on the way, or at the end if
    it is to be followed, is an error that says how much of the path is behind
    (as Mount.clean has it) and what the link says *)
@@ -861,6 +906,7 @@ let walk names ~follow =
   let rec go d behind = function
     | [] -> d
     | name :: rest ->
+      if d.kind = Dir then need d Fs.a_exec;
       let f = step d name in
       let behind = behind + String.length name + (if behind > 0 then 1 else 0) in
       if f.kind = Link && (follow || rest <> []) then Fs.fail_link behind (text_of f)
@@ -881,7 +927,9 @@ let parent path =
 
 let list path =
   let l = ref [] in
-  ignore (scan (lookup path) (fun ino name ->
+  let d = lookup path in
+  if d.kind = Dir && d.ino <> root then need d Fs.a_read;      (* (the root: fsync's, of anybody) *)
+  ignore (scan d (fun ino name ->
       if name <> "." && name <> ".." then begin
         let i = inode ino in
         l := (name, if i.kind = Dir then -1 else i.size) :: !l
@@ -978,12 +1026,27 @@ let one_link_less f =
     write_inode ~deleted:true f
   end else destroy f
 
+(* whose a file made now in d is: who asks for it. One that the system makes in a
+   user's home is that user's: maker, by the request's name (made_by). One that an
+   administrator could not make there but as such is the system's, or the next
+   administrator could not change it. A directory with the setgid bit gives its
+   group, and the bit to a directory *)
+let maker = ref 0
+let converting = ref false                    (* (a disk of before, below) *)
+let owner_in d =
+  let u = !maker in
+  if (!enforced || !converting) && u <> 0 && !who.user = u && d.uid = 0 && d.uid <> u
+     && (if in_its_group d then d.mode lsr 3 else d.mode) land 3 <> 3 then 0 else u
+
 let make ?(text = "") d name mode =
   if name = "" || name = "." || name = ".." then Fs.fail Fs.invalid;
   let dir = mode lsr 12 = 4 in
   if dir && d.links >= 32000 then Fs.fail Fs.no_space;
   let ino = take_inode d.ino dir in
-  let f = { ino; kind = (match mode lsr 12 with 4 -> Dir | 10 -> Link | _ -> File); mode; blocks = Bytes.make 60 '\000'; acl = 0; size = 0;
+  let uid = owner_in d in
+  let gid = if d.mode land 0o2000 <> 0 then d.gid else uid in
+  let mode = if dir then mode lor (d.mode land 0o2000) else mode in
+  let f = { ino; uid; gid; kind = (match mode lsr 12 with 4 -> Dir | 10 -> Link | _ -> File); mode; blocks = Bytes.make 60 '\000'; acl = 0; size = 0;
             links = (if dir then 2 else 1); used = 0; flags = 0; mtime = None; last = 0; locks = [];
             held = Fsguard.not_held () } in
   (try
@@ -1019,6 +1082,7 @@ let remove path ~want_dir =
   let f = step d name in
   if want_dir && f.kind <> Dir then Fs.fail Fs.not_dir;
   if not want_dir && f.kind = Dir then Fs.fail Fs.is_dir;
+  need_names d ~there:f;
   if want_dir && scan f (fun _ n -> if n = "." || n = ".." then None else Some ()) <> None then Fs.fail Fs.not_empty;
   changing ();
   take_name d name;
@@ -1031,9 +1095,10 @@ let remove path ~want_dir =
 
 let link path target =
   let f = lookup path ~follow:false in
-  if f.kind = Dir then Fs.fail Fs.denied;
+  if f.kind = Dir then Fs.fail Fs.not_owner;             (* (EPERM) *)
   let d, name = parent target in
   if named d name <> None then Fs.fail Fs.exists;
+  need_names d;
   if f.links >= 32000 then Fs.fail Fs.no_space;
   changing ();
   (* (counted first: a count too high keeps a file too long, one too low
@@ -1048,6 +1113,7 @@ let symlink text path =
   if text = "" || String.length text >= block_size || String.contains text '\000' then Fs.fail Fs.invalid;
   let d, name = parent path in
   if named d name <> None then Fs.fail Fs.exists;
+  need_names d;
   changing ();
   ignore (make d name 0o120777 ~text)
 
@@ -1058,6 +1124,9 @@ let rename path target =
   match there with
   | Some t when t == f -> ()                (* (itself, or another name of it: POSIX) *)
   | _ ->
+    need_names d ~there:f;
+    need_names d2 ?there;
+    if f.kind = Dir && d != d2 then need f Fs.a_write;        (* (its ".." changes) *)
     (* a directory inside itself, at any depth: nothing would lead to it *)
     if f.kind = Dir then begin
       let rec above d n =
@@ -1089,6 +1158,7 @@ type desc = {
   file : inode;
   pos : int ref;                            (* one for those a fork shares *)
   writes : bool;
+  reads : bool;
   append : bool;
   look : bool;                              (* Fs.o_look *)
   mapped : bool;                            (* Fs.o_mapped *)
@@ -1158,11 +1228,13 @@ let open_ me name flags =
        | Link | Other -> Fs.fail Fs.invalid
        | File -> ());
       if has Fs.o_creat && has Fs.o_excl then Fs.fail Fs.exists;
+      need f ((if has Fs.o_noread then 0 else Fs.a_read) lor (if writes || has Fs.o_trunc then Fs.a_write else 0));
       f
     | exception Failure m when has Fs.o_creat && Fs.error_of m = Fs.not_found ->
       let d, name = parent name in          (* (its directory must be there) *)
+      need_names d;
       changing ();
-      make d name 0o100644 in
+      make d name (0o100000 lor Fs.new_mode flags) in
   if f.size = max_int then begin
     say "%s: %s is too large for this machine" device name;
     Fs.fail Fs.invalid
@@ -1172,7 +1244,7 @@ let open_ me name flags =
     changing ();
     truncate f 0
   end;
-  new_desc { client = me; file = f; pos = ref 0; writes; append = has Fs.o_append; look = has Fs.o_look;
+  new_desc { client = me; file = f; pos = ref 0; writes; reads = not (has Fs.o_noread); append = has Fs.o_append; look = has Fs.o_look;
              mapped = has Fs.o_mapped; lender = 0; holds = false }
 
 (* once a second (ticker): what waits is written; after two quiet seconds the
@@ -1200,38 +1272,154 @@ let the_end () =
 let self = Mynos.getpid ()
 
 let homes = Homes.make ~service:service_name ~read:(fun () ->
-    match lookup "etc/users" with
+    match as_system (fun () -> lookup "etc/users") with
     | f when f.kind = File -> Some (Bytes.to_string (read_at f 0 (min f.size 65536)))
     | _ -> None
     | exception Failure _ -> None)
 
-let made_by (type a) (caller : Ipc.caller) (r : a Fs.request) =
+(* the disk's own word that its modes and owners are true: a file of the system's
+   (tools/ext2-disk.py writes it). Read once, at the start *)
+let mark = "etc/permissions"
+let () =
+  if system then
+    match lookup mark with
+    | f when f.kind = File && f.uid = 0 -> enforced := true; say "%s: its modes and owners are enforced" device
+    | _ | exception Failure _ -> converting := writable
+
+(* A disk of before (all of it user 1000's, nobody held to it): made so once, while
+   it is used, a folder at a time between the requests; until it is done the homes
+   are held to Homes, as before. What is 1000's in /etc, /var and /usr/local is the
+   system's; the homes are their users', private; /home/shared its group's. The mark
+   is written last: a power cut before it, and the next start does it all again,
+   which changes nothing twice *)
+let to_convert : string Queue.t = Queue.create ()
+
+let change f ?(mode = f.mode land 0xFFF) uid gid =
+  if (mode, uid, gid) <> (f.mode land 0xFFF, f.uid, f.gid) then begin
+    changing ();
+    set f { Fs.no_change with to_mode = mode; to_uid = uid; to_gid = gid }
+  end
+
+let convert_begins () =
+  say "%s: a disk of before: its owners and modes put in order, once" device;
+  let r = inode root in
+  change r ~mode:0o755 0 0;
+  List.iter (fun n -> match named r n with
+      | Some i when (inode i).kind = Dir -> Queue.add n to_convert
+      | _ -> ()) [ "home"; "etc"; "var"; "local" ]
+
+let converted = ref 0
+let convert_one path f =
+  incr converted;
+  let system_s v = if v = 1000 then 0 else v in
+  match String.split_on_char '/' path with
+  | [ "home" ] -> change f ~mode:0o755 0 0
+  | [ "home"; h ] when f.kind = Dir ->
+    let n = Homes.owner homes path in
+    if h = "shared" then change f ~mode:0o2770 0 Identity.shared_group
+    else if n > 0 then change f ~mode:0o700 n n
+  | "home" :: "shared" :: _ ->
+    (* (all of its group changed all of it) *)
+    let m = f.mode land 0xFFF in
+    if f.kind <> Link then change f ~mode:(m lor ((m lsr 3) land 0o070) lor (if f.kind = Dir then 0o2000 else 0)) f.uid Identity.shared_group
+  | "home" :: h :: _ ->
+    (* (a home filled from outside, tools/ext2-disk.py's: all of it 1000's) *)
+    let n = Homes.owner homes ("home/" ^ h) in
+    if n > 0 && f.uid = 1000 && n <> 1000 then change f n n
+  | _ -> change f (system_s f.uid) (system_s f.gid)
+
+let convert_step () =
+  match Queue.take_opt to_convert with
+  | Some path -> begin
+    (* (looked up now: it may be gone, or another, since it was listed) *)
+    match lookup ~follow:false path with
+    | exception Failure _ -> ()
+    | d when d.kind <> Dir -> ()
+    | d ->
+      convert_one path d;
+      let l = ref [] in
+      ignore (scan d (fun i n -> if n <> "." && n <> ".." then l := (n, i) :: !l; None));
+      List.iter (fun (n, i) ->
+          let f = inode i and path = path ^ "/" ^ n in
+          if f.kind <> Dir then convert_one path f
+          (* (the first user's home is as it was) *)
+          else if not (String.starts_with ~prefix:"home/" path && Homes.owner homes path = 1000) then Queue.add path to_convert
+          else convert_one path f) !l
+    end
+  | None -> begin
+    (* all of it on the disk, then the mark *)
+    sync ();
+    if Sectors.owes sectors = 0 then begin
+      maker := 0;
+      let d = lookup "etc" in
+      (match named d "permissions" with
+       | Some i -> let f = inode i in take_name d "permissions"; one_link_less f
+       | None -> ());
+      let f = make d "permissions" 0o100644 in
+      ignore (write_at f 0 "The modes and owners of this disk are enforced (doc/decisions/users.md, step 5).\n");
+      Hashtbl.replace changed f.ino f;
+      sync ();
+      converting := false;
+      enforced := true;
+      say "%s: done: %d files and folders seen; its modes and owners are enforced" device !converted
+    end end
+
+let made_by (type a) (r : a Fs.request) =
   let by name =
-    let u = (Identity.of_pid caller.pid).user in
+    let u = !who.user in
     maker := if u > 0 then u else if system then Homes.owner homes name else 0 in
   match r with
   | Fs.Open (name, flags) when flags land Fs.o_creat <> 0 -> by name
   | Fs.Mkdir name | Fs.Symlink (_, name) -> by name
   | _ -> ()
 
+(* a change of a file's mode, owner, dates: what the caller may of it, as it is
+   done *)
+let may_set f (c : Fs.change) =
+  let root = !who.user = 0 in
+  if not root then begin
+    if c.to_uid >= 0 && c.to_uid <> f.uid then Fs.fail Fs.not_owner;
+    if (c.to_mode >= 0 || c.to_uid >= 0 || c.to_gid >= 0) && not (owns f) then Fs.fail Fs.not_owner;
+    if c.to_gid >= 0 && c.to_gid <> f.gid && c.to_gid <> !who.user && not (List.mem c.to_gid !who.groups) then
+      Fs.fail Fs.not_owner;
+    (* (now, both: who may write it; other dates: the owner) *)
+    if (c.to_atime <> -1. || c.to_mtime <> -1.) && not (owns f) then
+      if c.to_atime = -2. && c.to_mtime = -2. then need f Fs.a_write else Fs.fail Fs.not_owner
+  end;
+  (* the bits that would lend the owner's or the group's rights: not kept with
+     another owner, nor given with a group one is not in. (They lend nothing
+     here; the disk may be opened elsewhere) *)
+  let mode = if c.to_mode >= 0 then c.to_mode else f.mode land 0xFFF in
+  let mode = if (c.to_uid >= 0 || c.to_gid >= 0) && c.to_mode < 0 && f.kind = File && not root then mode land lnot 0o6000 else mode in
+  let mode = if c.to_mode >= 0 && not root && f.kind = File && not (in_its_group f) then mode land lnot 0o2000 else mode in
+  if mode = f.mode land 0xFFF && c.to_mode < 0 then c else { c with to_mode = mode }
+
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
     let me = caller.Ipc.pid in
+    who := Identity.of_pid me;
+    (* (asked by a program of the system's for another process: as if it asked) *)
+    let caller = match r with
+      | Fs.Access (_, _, pid) when pid <> 0 ->
+        if !who.user <> 0 then Fs.fail Fs.denied;
+        who := Identity.of_pid pid; { caller with pid }
+      | _ -> caller in
     Fsguard.guard caller ~service:service_name r;
-    if system then (Fsguard.secrets caller ~service:service_name r; Homes.guard homes caller r);
-    made_by caller r;
+    if system then (Fsguard.secrets caller ~service:service_name r; if not !enforced then Homes.guard homes !who r);
+    made_by r;
     let on_disk () = Fs.fail Fs.read_only in
     let writable = writable && not !stopped in
     began := false;
     let answer : a = try
       (match r with
        | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _ | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
-       | Fs.Lend _ | Fs.Lent _ | Fs.Stat _ | Fs.Fstat _ | Fs.Readlink _ -> ()
+       | Fs.Lend _ | Fs.Lent _ | Fs.Stat _ | Fs.Fstat _ | Fs.Readlink _ | Fs.Access _ -> ()
        | _ -> sync ());
       match r with
       | Fs.Open (name, flags) -> open_ me name flags
       | Fs.Close fd -> close me fd (owned me fd)
       | Fs.Read (fd, max) ->
         let d = owned me fd in
+        if not d.reads then Fs.fail Fs.denied;
         elsewhere d;
         let n = Stdlib.max 0 (min (min max Fs.io_max) (d.file.size - !(d.pos))) in
         let s = if n = 0 then "" else Bytes.unsafe_to_string (read_at d.file !(d.pos) n) in
@@ -1257,7 +1445,17 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
         if base + offset < 0 then Fs.fail Fs.invalid;
         d.pos := base + offset;
         !(d.pos)
-      | Fs.List name -> if me = self then tick (); list name
+      | Fs.List name ->
+        if me = self then begin
+          tick ();
+          if !converting then as_system (fun () ->
+              if !converted = 0 && Queue.is_empty to_convert then convert_begins ();
+              changing ();
+              (* (a twentieth of a second at most: who waits is served) *)
+              let t = Mynos.uptime () in
+              while !converting && Mynos.uptime () < t +. 0.05 do convert_step () done)
+        end;
+        list name
       | Fs.Finish -> if me <> init then Fs.fail Fs.denied; the_end ()
       | Fs.Space ->
         if !nameless <> [] then sweep ();
@@ -1286,6 +1484,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
          | None -> let i = (new_number (), new_number ()) in Hashtbl.replace idents d.file.ino i; i)
       | Fs.Lend fd ->
         let d = owned me fd in
+        if not d.reads then Fs.fail Fs.denied;
         (match Fsguard.pager () with
          | -1 -> Fs.fail Fs.invalid
          | client -> new_desc { d with client; lender = me; mapped = false; append = false; look = true; holds = false;
@@ -1307,11 +1506,16 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
         if not writable then on_disk ();
         let d, last = parent name in
         if named d last <> None then Fs.fail Fs.exists;
+        need_names d;
         changing ();
         ignore (make d last 0o040755)
       | Fs.Rename (name, target) -> if writable then rename name target else on_disk ()
       | Fs.Stat (name, follow) -> info (lookup name ~follow)
       | Fs.Fstat fd -> info (owned me fd).file
+      | Fs.Access (name, what, _) ->
+        let f = lookup name in
+        if what land Fs.a_write <> 0 && not writable then on_disk ();
+        need f what
       | Fs.Set ((fd, name, follow), change) ->
         let f =
           if fd >= 0 then begin
@@ -1320,6 +1524,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
             d.file
           end else lookup name ~follow in
         if not writable then on_disk ();
+        let change = if !enforced then may_set f change else change in
         changing ();
         set f change
       | Fs.Link (name, target) -> if writable then link name target else on_disk ()
@@ -1346,8 +1551,8 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
 let ticker () =
   let client = ref None in
   while true do
-    Mynos.sleep 1.;
-    if pending () || !in_use || !nameless <> [] || Sectors.owes sectors > 0 then
+    Mynos.sleep (if !converting then 0.02 else 1.);
+    if !converting || pending () || !in_use || !nameless <> [] || Sectors.owes sectors > 0 then
       try
         let c = match !client with Some c -> c | None -> let c = Fs.connect service_name in client := Some c; c in
         ignore (Fs.call c (Fs.List "/"))

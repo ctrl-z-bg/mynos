@@ -36,10 +36,13 @@ type _ request =
   | Symlink : string * string -> unit request
   | Readlink : string -> string request
   | Finish : unit request
+  | Access : string * int * int -> unit request
 
 let o_write = 1 and o_creat = 2 and o_trunc = 4 and o_append = 8
 and o_excl = 16 and o_pipe = 32 and o_mkpipe = 64 and o_look = 128
-and o_mapped = 256 and o_keep = 512
+and o_mapped = 256 and o_keep = 512 and o_noread = 1024
+let new_mode flags = if flags lsr 16 <> 0 then flags lsr 16 land 0o7777 else 0o644
+let a_exec = 1 and a_write = 2 and a_read = 4
 let lk_shared = 1 and lk_exclusive = 2 and lk_test = 4 and lk_process = 8 and lk_flock = 16
 let can_read = 1 and can_write = 2 and hung_up = 4
 let pipe_fd = 100000 and pipe_max = 65536
@@ -48,11 +51,11 @@ let io_max = 16384
 let ok = 0 and not_found = 1 and too_many = 2 and denied = 3 and not_open = 4
 and invalid = 5 and read_only = 6 and no_space = 7 and is_dir = 8
 and not_empty = 9 and exists = 10 and not_dir = 11 and broken_pipe = 12 and mapped = 13
-and link = 14 and io = 15
+and link = 14 and io = 15 and not_owner = 16
 
 let error_names = [| "ok"; "not_found"; "too_many"; "denied"; "not_open"; "invalid";
                      "read_only"; "no_space"; "is_dir"; "not_empty"; "exists"; "not_dir";
-                     "broken_pipe"; "mapped"; "link"; "io" |]
+                     "broken_pipe"; "mapped"; "link"; "io"; "not_owner" |]
 
 let error_name code =
   if code >= 0 && code < Array.length error_names then error_names.(code) else "invalid"
@@ -99,6 +102,7 @@ let lock_bytes = Wire.(field "bytes" (pair (field "first" float) (field "last" f
 let lock_args = Wire.(triple fd (field "how" int) lock_bytes)
 let lock_reply = Wire.(triple (field "pid" int) (field "how" int) lock_bytes)
 let rename_args = Wire.(pair (field "from" string) (field "to" string))
+let access_args = Wire.(triple path (field "what" int) (field "pid" int))
 let entries = Wire.(list (pair (field "name" string) (field "size" int)))
 
 module Protocol = struct
@@ -172,7 +176,11 @@ module Protocol = struct
       request 25 "finish"
         "init's alone, before the power goes: all is written to the disk, and (ext2) \
          nothing changes from here, for half a minute at most: a change gets the \
-         error read_only." Wire.unit Wire.unit ]
+         error read_only." Wire.unit Wire.unit;
+      request ~safe:true 26 "access"
+        "Whether the caller may (what: 1 run it, or pass through a folder, 2 write, 4 read, added \
+         up; 0: whether it is there) as open would say: denied if not. For the system's \
+         programs, whether process pid may (0: the caller)." access_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -206,6 +214,7 @@ module Protocol = struct
     | Symlink (t, p) -> case 23; Wire.write w symlink_args (t, p)
     | Readlink p -> case 24; Wire.write w path p
     | Finish -> case 25
+    | Access (p, w', d) -> case 26; Wire.write w access_args (p, w', d)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -235,6 +244,7 @@ module Protocol = struct
     | 23 -> let t, p = Wire.read r symlink_args in Request (Symlink (t, p))
     | 24 -> Request (Readlink (Wire.read r path))
     | 25 -> Request Finish
+    | 26 -> let p, w, d = Wire.read r access_args in Request (Access (p, w, d))
     | n -> raise (Wire.Error (Printf.sprintf "fs: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -264,6 +274,7 @@ module Protocol = struct
     | Symlink _ -> Wire.unit
     | Readlink _ -> Wire.string
     | Finish -> Wire.unit
+    | Access _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

@@ -7,7 +7,7 @@ CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-all: identity ramdisk.dsk tries.byte keys.byte rec.byte share.byte dup
+all: identity ramdisk.dsk tries.byte keys.byte rec.byte share.byte modes.byte dup
 
 identity: identity.o ../../mynos-lib/lib/libmynos.a
 	$(CC) identity.o -o identity $(LDFLAGS)
@@ -24,6 +24,9 @@ rec.byte: rec.ml ../../mynos-lib/ocaml/mynos.cma
 	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o $@ rec.ml
 share.byte: share.ml ../../mynos-lib/ocaml/mynos.cma
 	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml -I +unix -I +threads -noautolink mynos.cma unix.cma threads.cma -o $@ share.ml
+
+modes.byte: modes.ml ../../mynos-lib/ocaml/mynos.cma
+	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml -I +unix -noautolink mynos.cma unix.cma -o $@ modes.ml
 
 # (with Euterpe's own side of the stream: 64-bit only, as Euterpe is)
 dup: dup.ml ../../euterpe/duplex.ml ../../mynos-lib/ocaml/mynos.cma

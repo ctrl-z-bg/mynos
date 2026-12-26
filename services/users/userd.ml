@@ -308,7 +308,7 @@ let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
           let hs = List.remove_assoc name (hashes ()) in
           (match h with Some h -> write_hashes ((name, h) :: hs) | None -> ());
           make_home u;
-          folder "/home/shared" 0 Identity.shared_group 0o770;
+          folder "/home/shared" 0 Identity.shared_group 0o2770;
           log "user %s (%d) added by pid %d" name number caller.pid;
           shown (hashes ()) u)
     | Users.Remove name -> admin caller "remove"; ignore (remove caller name)

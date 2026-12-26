@@ -85,6 +85,10 @@ type _ request =
   | Finish : unit request
       (** init's alone, before the power goes: all is written to the disk,
           and (ext2) nothing changes from here, for half a minute at most *)
+  | Access : string * int * int -> unit request
+      (** path, what ({!a_read} and the like, 0: only whether it is there), pid:
+          whether {!Open}, or a change there, would be [denied] to the caller; for
+          the system's programs, to process pid (0: the caller) *)
 
 (** Open flags *)
 
@@ -109,6 +113,19 @@ val o_mapped : int
 val o_keep : int
 (** tmpfs, with {!o_mkpipe}: a pipe that stays, and is listed, until it is
     removed (mkfifo), not one that goes with its maker. *)
+
+val o_noread : int
+(** Opened to write only: a file one may write and not read. Without it who opens
+    to write must be allowed to read too. *)
+
+val new_mode : int -> int
+(** With {!o_creat}: the mode of the file made, in the flags' upper bits (FS_O_MODE);
+    0644 if they say none. A service that answers {!Access} takes it. *)
+
+val a_exec : int
+val a_write : int
+val a_read : int
+(** {!Access}'s *)
 
 (** {2 Pipes (tmpfs)}
 
@@ -164,6 +181,10 @@ val broken_pipe : int
 
 val io : int
 (** The disk did not answer, or said that it could not. *)
+
+val not_owner : int
+(** Only a file's owner changes its mode, its group, its dates; only the system its
+    owner (EPERM). *)
 
 val link : int
 (** A symbolic link is on the way (doc/decisions/ext2.md): the message goes on
