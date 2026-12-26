@@ -70,7 +70,12 @@ Named for the muse of music, as MyNOS's programs are for the myths
   changed for an application.
 - **Effects as it plays,** in native OCaml on 64-bit floats, a block of
   frames at a time: EQ (biquads), compressor, limiter (look-ahead, true
-  peak), reverb, delay, chorus, flanger, phaser, gate, a multiband
+  peak), a maximizer (a threshold's gain into a limiter whose detector
+  sees the peaks between samples, 4 times over, 3 ms ahead, the gain
+  coming down over that time, its release longer while it keeps
+  reducing; Match: the threshold moved by what the master's integrated
+  loudness lacks of a target; mynos-dchy.19), reverb, delay, chorus,
+  flanger, phaser, gate, a multiband
   compressor (three bands by Linkwitz-Riley crossovers, 4th order, the
   low band through the upper crossover's all-pass: they add up flat; a
   compressor a band; mynos-dchy.15), an imager (the same bands, each's

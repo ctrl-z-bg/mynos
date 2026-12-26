@@ -92,6 +92,32 @@ let () =
   check (Printf.sprintf "cabinet: 9 kHz %.1f dB under 2 kHz" (a2k -. a9k)) (a2k -. a9k > 20.);
   check (Printf.sprintf "cabinet: 40 Hz %.1f dB under 2 kHz" (a2k -. a40)) (a2k -. a40 > 10.)
 
+(* the maximizer: louder, its true peak (4 times over) under its ceiling;
+   without true peak, the samples under it but the peaks between them over *)
+let () =
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.Maximizer)) in
+  v.(0) <- (-12.);
+  let n = 24000 in
+  (* (a tone at a quarter of the rate, a quarter cycle on: its samples always 3 dB under its crests) *)
+  let x = Array.init (2 * n) (fun i -> 0.5 *. sin (2. *. Float.pi *. 12000. *. float (i / 2) /. float rate +. Float.pi /. 4.)) in
+  let true_peak a from =
+    let m = ref 0. in
+    for f = from + 12 to Array.length a / 2 - 1 do
+      for ph = 0 to 3 do
+        let c = Fx.tp_interp.(ph) and y = ref 0. in
+        for k = 0 to 11 do y := !y +. c.(k) *. a.(2 * (f - k)) done;
+        m := Float.max !m (Float.abs !y)
+      done
+    done; !m in
+  let o = run Fx.Maximizer v (Array.copy x) in
+  let rms a from = let s = ref 0. and k = ref 0 in Array.iteri (fun i y -> if i >= 2 * from then (s := !s +. y *. y; incr k)) a; sqrt (!s /. float !k) in
+  check (Printf.sprintf "maximizer: louder (%+.1f dB RMS)" (db (rms o 12000) -. db (rms x 12000))) (db (rms o 12000) -. db (rms x 12000) > 3.);
+  check (Printf.sprintf "maximizer: true peak %.2f dBTP under its ceiling -1" (db (true_peak o 12000))) (db (true_peak o 12000) < -0.8);
+  let v0 = Array.copy v in v0.(3) <- 0.;
+  let o0 = run Fx.Maximizer v0 (Array.copy x) in
+  check (Printf.sprintf "maximizer: true peak off, samples at %.2f dB, between them %.2f" (db (peak o0 12000)) (db (true_peak o0 12000)))
+    (db (peak o0 12000) < -0.95 && db (true_peak o0 12000) > db (true_peak o 12000) +. 0.3)
+
 (* the convolution: against the sum itself, responses of several lengths
    (within the head, at its end, into each FFT level, past them) *)
 let () =

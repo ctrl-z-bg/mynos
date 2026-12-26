@@ -1132,7 +1132,8 @@ let param_colour k i = match k, i with
   | (Fx.Compressor | Fx.Gate | Fx.Limiter), 0 | Fx.DeEsser, 1 -> Some pc_thr
   | Fx.Compressor, 1 -> Some pc_ratio
   | Fx.Compressor, 2 -> Some pc_knee
-  | Fx.Compressor, 5 | Fx.Limiter, 1 -> Some pc_gain
+  | Fx.Compressor, 5 | Fx.Limiter, 1 | Fx.Maximizer, 0 -> Some pc_gain
+  | Fx.Maximizer, 1 -> Some pc_thr
   | Fx.DeEsser, 2 -> Some pc_range
   | Fx.Multiband, i when i >= 2 && i <= 16 -> Some band_colour.((i - 2) / 5)
   | Fx.Imager, i when i >= 2 && i <= 4 -> Some band_colour.(i - 2)
@@ -1516,6 +1517,7 @@ let draw_fx_panel ui st x0 x1 =
               let label = match e.kind with
                 | Fx.Multiband when i = 17 -> [| "off"; "low"; "mid"; "high" |].(max 0 (min 3 (int_of_float (Float.round v))))
                 | Fx.Exciter when i = 2 -> if v >= 0.5 then "tape" else "tube"
+                | Fx.Maximizer when i = 3 -> if v >= 0.5 then "on" else "off"
                 | Fx.Cabinet f when i = 0 ->
                   if f = "" then Fx.cabinets.(max 0 (min (Array.length Fx.cabinets - 1) (int_of_float (Float.round v)))) else "(the file)"
                 | Fx.DeEsser when i = 4 -> if v >= 0.5 then "wide" else "split"
@@ -1614,6 +1616,7 @@ let draw_fx_panel ui st x0 x1 =
               let t = vals.(0) and k = vals.(2) in
               if 2. *. (x -. t) < -. k then pc_flat else if k > 0. && 2. *. Float.abs (x -. t) <= k then pc_knee else pc_ratio
             | Fx.Limiter -> if x +. vals.(1) < vals.(0) then pc_gain else pc_thr
+            | Fx.Maximizer -> if x -. vals.(0) < vals.(1) then pc_gain else pc_thr
             | Fx.Gate -> if o = neg_infinity then pc_thr else pc_flat
             | Fx.DeEsser -> if x -. o >= vals.(2) -. 0.01 && vals.(2) > 0. then pc_range else pc_flat
             | _ -> pc_flat in
@@ -1627,7 +1630,7 @@ let draw_fx_panel ui st x0 x1 =
             prev := Some (bx + i, yy)
           done;
           (* the makeup (the limiter's gain): an arrow lifting the curve, near its right *)
-          let lift = match e.kind with Fx.Compressor -> vals.(5) | Fx.Limiter -> vals.(1) | _ -> 0. in
+          let lift = match e.kind with Fx.Compressor -> vals.(5) | Fx.Limiter -> vals.(1) | Fx.Maximizer -> -. vals.(0) | _ -> 0. in
           if lift > 0.05 then begin
             let ax = bx + bs - 14 in
             let xa = lo +. float (ax - bx) /. float (bs - 1) *. (0. -. lo) in
@@ -1639,7 +1642,8 @@ let draw_fx_panel ui st x0 x1 =
           if lin > 1e-5 then begin
             let x = Fx.to_db lin in
             if x >= lo then begin
-              let o = if e.kind = Fx.Gate && d > 40. then lo else x -. d +. (if e.kind = Fx.Compressor then vals.(5) else 0.) in
+              let gain = match e.kind with Fx.Compressor -> vals.(5) | Fx.Limiter -> vals.(1) | Fx.Maximizer -> -. vals.(0) | _ -> 0. in
+              let o = if e.kind = Fx.Gate && d > 40. then lo else x -. d +. gain in
               Gfx.fill g (px x - 3) (py o - 3) 7 7 c_text
             end
           end;
@@ -1650,12 +1654,17 @@ let draw_fx_panel ui st x0 x1 =
              let t = vals.(i) in
              let o = Fx.curve e.kind vals t in
              Gfx.fill g (px t - 4) ((if o = neg_infinity then py t else py o) - 4) 9 9 pc_thr
+           | None when e.kind = Fx.Maximizer ->
+             Gfx.fill g bx (py vals.(1) - 1) bs 2 pc_thr;
+             let kx = vals.(0) +. vals.(1) in                   (* (where it starts to limit) *)
+             Gfx.fill g (px kx - 4) (py vals.(1) - 4) 9 9 pc_gain
            | None -> Gfx.fill g bx (py vals.(0) - 1) bs 2 pc_thr);
           Gfx.rect g bx by bs bs c_line;
           centred g (bx + bs / 2) (by + bs + 4) ~c:c_dim
             (match e.kind with
              | Fx.Compressor -> "drag: threshold, ratio; wheel: knee"
              | Fx.Limiter -> "drag: the ceiling"
+             | Fx.Maximizer -> "drag: threshold (the point), ceiling"
              | _ -> "drag: the threshold");
           (* dragged: what it began on moves with the pointer *)
           let x_db mx = Float.max lo (Float.min 0. (lo +. float (mx - bx) /. float (bs - 1) *. (0. -. lo))) in
@@ -1669,6 +1678,7 @@ let draw_fx_panel ui st x0 x1 =
               | None ->
                 let m = match e.kind with
                   | Fx.Limiter -> 2
+                  | Fx.Maximizer -> if abs (qx - px (vals.(0) +. vals.(1))) <= 8 then 3 else 4
                   | Fx.Compressor when abs (qx - px vals.(0)) > 8 && x_db qx > vals.(0) -> 1
                   | _ -> 0 in
                 curve_drag := Some m; m in
@@ -1683,6 +1693,8 @@ let draw_fx_panel ui st x0 x1 =
                  if v <> vals.(1) then set 1 v
                end
              | 2, _ -> let v = clampp 0 (Float.round (y_db my *. 2.) /. 2.) in if v <> vals.(0) then set 0 v
+             | 3, _ -> let v = clampp 0 (Float.round ((x_db mx -. vals.(1)) *. 2.) /. 2.) in if v <> vals.(0) then set 0 v
+             | 4, _ -> let v = clampp 1 (Float.round (y_db my *. 10.) /. 10.) in if v <> vals.(1) then set 1 v
              | _ -> ())
           end
           else if ui.buttons land 1 = 0 then curve_drag := None;
@@ -1698,7 +1710,19 @@ let draw_fx_panel ui st x0 x1 =
                       Gfx.fill g (mx + 14) yy 4 1 c_dim; text ~c:c_dim g (mx + 20) (yy - 7) (Printf.sprintf "%.0f" db))
             [ 3.; 6.; 12.; 18.; 24. ];
           Gfx.rect g mx by 14 mh c_line;
-          centred g (mx + 10) (by + mh + 4) (if d < 0.05 then "GR 0.0" else Printf.sprintf "GR -%.1f" d)
+          centred g (mx + 10) (by + mh + 4) (if d < 0.05 then "GR 0.0" else Printf.sprintf "GR -%.1f" d);
+          (* a maximizer: its threshold moved by what the master's integrated
+             loudness lacks of its target (pressed again, closer) *)
+          if e.kind = Fx.Maximizer then begin
+            let now = Meter.integrated st.meter in
+            let label = if now = neg_infinity then Printf.sprintf "Match %.1f LUFS (play first)" vals.(4)
+              else Printf.sprintf "Match %.1f LUFS (now %.1f)" vals.(4) now in
+            if button ui (x0 + curve_side) (y + h - 34) (w - curve_side - 14) 24 label && now <> neg_infinity then begin
+              let v = Float.max params.(0).Fx.lo (Float.min params.(0).Fx.hi (vals.(0) -. (vals.(4) -. now))) in
+              set 0 (Float.round (v *. 10.) /. 10.);
+              st.status <- Printf.sprintf "The maximizer's threshold %.1f dB: %+.1f dB for %.1f LUFS (play again to check)" v (vals.(4) -. now) vals.(4)
+            end
+          end
         end
       end
 
@@ -2759,7 +2783,7 @@ let export_with st =
 
 (* ---- the effect picker ---- *)
 let builtin_cat = function
-  | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Multiband | Fx.Limiter | Fx.Gate | Fx.DeEsser -> "Dynamics"
+  | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Multiband | Fx.Limiter | Fx.Maximizer | Fx.Gate | Fx.DeEsser -> "Dynamics"
   | Fx.Reverb | Fx.Convolution _ -> "Reverb" | Fx.Delay -> "Delay"
   | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width | Fx.Imager -> "Utility" | Fx.Exciter -> "Saturation" | Fx.Cabinet _ -> "Guitar" | Fx.Plugin _ -> "Other"
 

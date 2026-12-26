@@ -35,7 +35,12 @@
    - cabinet: a guitar speaker's response by convolution (a file, or one
      of three made from a speaker's curve: its low cut and resonance, the
      cone's presence, the steep fall above 5 kHz), the input mono, fully
-     wet, low and high cut, an output gain. *)
+     wet, low and high cut, an output gain;
+   - maximizer: louder by its threshold into a limiter whose detector sees
+     the peaks between samples (4 times over: a Hann-windowed sinc, 4
+     phases of 12 taps), 3 ms ahead, the gain coming down over that time;
+     its release by its character, longer while it keeps reducing; a
+     target loudness the panel matches. *)
 
 (* ---- settings ---- *)
 
@@ -43,11 +48,12 @@ type kind = Eq | Compressor | Limiter | Reverb | Delay | Chorus | Flanger | Gate
           | Multiband                        (* a compressor a band, three bands *)
           | Imager                           (* the stereo width a band, three bands *)
           | Exciter                          (* harmonics added to the highs *)
+          | Maximizer                        (* louder into a true-peak limiter *)
           | Plugin of string                 (* a CLAP plugin: FILE#ID (Euterpe's Clap runs it) *)
           | Convolution of string            (* a reverb by convolution: its response's file, "" a space made *)
           | Cabinet of string                (* a guitar cabinet by convolution: its response's file, "" one made *)
 
-let kinds = [ Eq; Compressor; Multiband; Limiter; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Exciter; Cabinet ""; Width; Imager ]
+let kinds = [ Eq; Compressor; Multiband; Limiter; Maximizer; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Exciter; Cabinet ""; Width; Imager ]
 
 (* a parameter: its name, its range, its default, its unit; stepped:
    whole numbers only (a switch, a choice) *)
@@ -60,7 +66,7 @@ let plugins : (string, plugin_info) Hashtbl.t = Hashtbl.create 8
 let name = function
   | Eq -> "EQ" | Compressor -> "Compressor" | Limiter -> "Limiter" | Reverb -> "Reverb"
   | Delay -> "Delay" | Chorus -> "Chorus" | Flanger -> "Flanger" | Gate -> "Gate" | DeEsser -> "De-esser" | Width -> "Width"
-  | Multiband -> "Multiband" | Imager -> "Imager" | Exciter -> "Exciter"
+  | Multiband -> "Multiband" | Imager -> "Imager" | Exciter -> "Exciter" | Maximizer -> "Maximizer"
   | Convolution "" -> "Convolution"
   | Convolution f -> "Conv " ^ Filename.remove_extension (Filename.basename f)
   | Cabinet "" -> "Cabinet"
@@ -117,6 +123,9 @@ let params = function
           p ~log:true (b ^ " release") 10. 2000. (if b = "low" then 250. else 150.) "ms"; p (b ^ " makeup") 0. 24. 0. "dB" ])
       [ "low"; "mid"; "high" ]
     @ [ { (p "solo" 0. 3. 0. "") with stepped = true } ]
+  | Maximizer ->
+    [ p "threshold" (-24.) 0. (-6.) "dB"; p "ceiling" (-3.) 0. (-1.) "dBTP"; p "character" 0. 1. 0.5 "";
+      { (p "true peak" 0. 1. 1. "") with stepped = true }; p "target" (-24.) (-6.) (-14.) "LUFS" ]
   | Cabinet _ ->
     [ { (p "cabinet" 0. (float (Array.length cabinets - 1)) 0. "") with stepped = true };
       p ~log:true "low cut" 20. 500. 70. "Hz"; p ~log:true "high cut" 1000. 20000. 20000. "Hz";
@@ -235,6 +244,9 @@ type state =
                 mutable hp_l : float; mutable hp_r : float; mutable hx_l : float; mutable hx_r : float;
                 mutable lp_l : float; mutable lp_r : float }
   | S_mb of { ml : bands3; mr : bands3; menv : float array; mgr : float array }
+  | S_maxi of { xla : line * line; xqv : float array; xqi : int array; mutable xqh : int; mutable xqn : int;
+                 mutable xt : int; mutable xg : float; xhl : float array; xhr : float array; mutable xhw : int;
+                 mutable sus : float }                     (* the reduction kept up (dB), slowly *)
   | S_exc of { el : bq; er : bq; hl2 : bq; hr2 : bq; mutable efreq : float;
                 mutable pl : float; mutable pr : float;          (* the band's last, for the half-way frames *)
                 mutable dl : float; mutable dr : float }         (* the decimating filter's memory *)
@@ -251,6 +263,20 @@ let plugin_open : (int -> int -> string -> handle option) ref = ref (fun _ _ _ -
 
 let close = function S_plugin (Some h) -> h.close () | _ -> ()
 
+(* the true peak's interpolator: 4 phases of 12 taps, a Hann-windowed sinc
+   (as the meter's), each phase summing to 1; about 6 frames late *)
+let tp_taps = 12
+let tp_interp =
+  let n = tp_taps * 4 in
+  let c = Array.init 4 (fun ph -> Array.init tp_taps (fun k ->
+      let i = k * 4 + ph in
+      let x = float i -. float (n - 1) /. 2. in
+      let sinc = if Float.abs x < 1e-9 then 1. else sin (Float.pi *. x /. 4.) /. (Float.pi *. x /. 4.) in
+      sinc *. 0.5 *. (1. -. cos (2. *. Float.pi *. (float i +. 0.5) /. float n)))) in
+  Array.iter (fun c -> let s = Array.fold_left ( +. ) 0. c in Array.iteri (fun k v -> c.(k) <- v /. s) c) c;
+  c
+let tp_late = 6
+
 (* the frames an effect's output lags its input (the mixer makes the other
    paths wait as long: mynos-dchy.11): a plugin's, as it says; the
    limiter's look-ahead *)
@@ -259,11 +285,13 @@ let latency rate k (v : float array) s =
   | Plugin _, S_plugin (Some h) -> max 0 h.latency
   | Limiter, S_lim lm when Array.length v > 3 ->
     min (max 1 (int_of_float (v.(3) *. 0.001 *. float rate))) (Array.length lm.qv - 2)
+  | Maximizer, S_maxi _ -> max 1 (int_of_float (0.003 *. float rate)) + tp_late
   | _ -> 0
 
 (* a response read from a file, at a rate: left and right (Euterpe sets it) *)
 let ir_file : (string -> int -> (float array * float array) option) ref = ref (fun _ _ -> None)
 let ir_failed : (string -> unit) ref = ref (fun _ -> ())
+
 
 let make ?(eid = -1) rate k =
   let r = float rate in
@@ -288,10 +316,14 @@ let make ?(eid = -1) rate k =
                               hp_l = 0.; hp_r = 0.; hx_l = 0.; hx_r = 0.; lp_l = 0.; lp_r = 0. }
   | Width -> S_none
   | Multiband -> S_mb { ml = bands3 (); mr = bands3 (); menv = Array.make 3 0.; mgr = Array.make 3 0. }
+  | Maximizer -> let n = int_of_float (0.011 *. r) + 24 in
+    S_maxi { xla = (line n, line n); xqv = Array.make n 0.; xqi = Array.make n 0; xqh = 0; xqn = 0; xt = 0; xg = 1.;
+             xhl = Array.make tp_taps 0.; xhr = Array.make tp_taps 0.; xhw = 0; sus = 0. }
   | Exciter -> S_exc { el = bq (); er = bq (); hl2 = bq (); hr2 = bq (); efreq = 0.; pl = 0.; pr = 0.; dl = 0.; dr = 0. }
   | Imager -> S_img { il = bands3 (); ir = bands3 (); lr = Array.make 4 0.; ll = Array.make 4 0.; rr2 = Array.make 4 0. }
 
 let db_to x = 10. ** (x /. 20.)
+
 
 (* a cabinet made: a unit impulse through its speaker's curve (biquads), 4096
    frames *)
@@ -464,6 +496,51 @@ let process rate k (v : float array) s (a : float array) n =
       band 0 l0 r0; band 1 l1 r1; band 2 l2 r2;
       a.(2 * f) <- !ol; a.(2 * f + 1) <- !orr
     done
+  | Maximizer, S_maxi m ->
+    let gain = db_to (-. v.(0)) and ceiling = db_to v.(1) and tp = v.(3) >= 0.5 in
+    let la = max 1 (int_of_float (0.003 *. r)) in
+    let np = Array.length m.xqv in
+    let d = la + tp_late in
+    let ll, lr = m.xla in
+    let att = 1. -. exp (-5. /. float la) in
+    let sus_k = coef rate 1000. in
+    for f = 0 to n - 1 do
+      let l = a.(2 * f) *. gain and rr = a.(2 * f + 1) *. gain in
+      push ll l; push lr rr;
+      m.xhl.(m.xhw) <- l; m.xhr.(m.xhw) <- rr; m.xhw <- (m.xhw + 1) mod tp_taps;
+      (* what the detector sees, tp_late frames back: the 4 points between
+         samples (true peak), or the sample *)
+      let x =
+        if tp then begin
+          let best = ref 0. in
+          for ph = 0 to 3 do
+            let c = tp_interp.(ph) and yl = ref 0. and yr = ref 0. in
+            for k = 0 to tp_taps - 1 do
+              let j = (m.xhw + tp_taps - 1 - k) mod tp_taps in
+              yl := !yl +. c.(k) *. m.xhl.(j); yr := !yr +. c.(k) *. m.xhr.(j)
+            done;
+            best := Float.max !best (Float.max (Float.abs !yl) (Float.abs !yr))
+          done;
+          !best
+        end else
+          let j = (m.xhw + tp_taps - 1 - tp_late) mod tp_taps in
+          Float.max (Float.abs m.xhl.(j)) (Float.abs m.xhr.(j)) in
+      (* the loudest of the window ahead (a queue of falling peaks, as the limiter's) *)
+      while m.xqn > 0 && m.xqv.((m.xqh + m.xqn - 1) mod np) <= x do m.xqn <- m.xqn - 1 done;
+      let back = (m.xqh + m.xqn) mod np in
+      m.xqv.(back) <- x; m.xqi.(back) <- m.xt; m.xqn <- m.xqn + 1;
+      while m.xqi.(m.xqh) < m.xt - la do m.xqh <- (m.xqh + 1) mod np; m.xqn <- m.xqn - 1 done;
+      m.xt <- m.xt + 1;
+      let pk = m.xqv.(m.xqh) in
+      let need = if pk > ceiling then ceiling /. pk else 1. in
+      (* down over the look-ahead, back up by the character, slower while it keeps reducing *)
+      let rel_ms = (20. +. 480. *. v.(2)) *. (1. +. 3. *. Float.min 1. (m.sus /. 6.)) in
+      m.xg <- (if need < m.xg then m.xg +. (need -. m.xg) *. att else (let k = coef rate rel_ms in k *. m.xg +. (1. -. k) *. need));
+      m.sus <- sus_k *. m.sus +. (1. -. sus_k) *. (-20. *. log10 (Float.max 1e-6 m.xg));
+      let ol = tap ll (float d) *. m.xg and orr = tap lr (float d) *. m.xg in
+      a.(2 * f) <- Float.max (-. ceiling) (Float.min ceiling ol);
+      a.(2 * f + 1) <- Float.max (-. ceiling) (Float.min ceiling orr)
+    done
   | Exciter, S_exc x ->
     if v.(0) <> x.efreq then begin
       x.efreq <- v.(0);
@@ -622,7 +699,7 @@ let process rate k (v : float array) s (a : float array) n =
 (* the dynamics' static curves, as their panels draw them: the output's
    level (dB) for an input's [x] (dB), its settings [v]; neg_infinity:
    closed (a gate) *)
-let has_curve = function Compressor | Limiter | Gate | DeEsser -> true | _ -> false
+let has_curve = function Compressor | Limiter | Gate | DeEsser | Maximizer -> true | _ -> false
 let curve k (v : float array) x =
   match k with
   | Compressor ->
@@ -634,6 +711,7 @@ let curve k (v : float array) x =
       else (1. /. ratio -. 1.) *. over in
     x +. red +. makeup
   | Limiter -> Float.min (x +. v.(1)) v.(0)
+  | Maximizer -> Float.min (x -. v.(0)) v.(1)
   | Gate -> if x >= v.(0) then x else neg_infinity
   | DeEsser -> x -. Float.min v.(2) (Float.max 0. (0.75 *. (x -. v.(1))))
   | _ -> x
@@ -658,5 +736,6 @@ let reduction = function
   | S_lim lm -> Some (if lm.g >= 1. then 0. else -20. *. log10 (Float.max 1e-6 lm.g))
   | S_gate gt -> Some (Float.min 60. (if gt.g >= 1. then 0. else -20. *. log10 (Float.max 1e-6 gt.g)))
   | S_dess d -> Some d.dgr
+  | S_maxi m -> Some (if m.xg >= 1. then 0. else -20. *. log10 (Float.max 1e-6 m.xg))
   | S_mb m -> Some (Array.fold_left Float.max 0. m.mgr)
   | _ -> None
