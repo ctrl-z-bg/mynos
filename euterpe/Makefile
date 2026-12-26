@@ -6,14 +6,14 @@
 #                   64-bit OCaml (a gig's offsets pass 2^30: the dev-x86_64
 #                   container)
 
-CORE = wav.ml spectrum.ml conv.ml fx.ml edit.ml mix.ml meter.ml peaks.ml flac.ml project.ml
+CORE = wav.ml resample.ml spectrum.ml conv.ml fx.ml edit.ml mix.ml meter.ml peaks.ml flac.ml project.ml
 OCAMLC = ocamlc -use-prims ../mynos-runtime/primitives -I ../mynos-lib/ocaml -I +unix -I +threads -noautolink
 MYNOS = ../mynos-lib/ocaml/mynos.cmi ../mynos-lib/ocaml/mynos.cma ../mynos-runtime/primitives
 
 all: euterpe.byte
 
-euterpe.byte: $(CORE) source.ml play.ml clap.ml euterpe.ml $(MYNOS)
-	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ $(CORE) source.ml play.ml clap.ml euterpe.ml
+euterpe.byte: $(CORE) source.ml play.ml clap.ml duplex.ml euterpe.ml $(MYNOS)
+	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ $(CORE) source.ml play.ml clap.ml duplex.ml euterpe.ml
 
 test: $(CORE) test_core.ml test_fx.ml
 	mkdir -p host

@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 ---
 
@@ -5287,6 +5287,21 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-24** — `tools/mtools.sh`: the disk scripts work on a PC without
   mtools too (a build from scratch stopped at its last step there,
   JOURNAL-next).
+- **2026-12-24** — BusyBox 1.38.0 for MyNOS, as released (`ports/busybox`,
+  mynos-7wqy.1, MyNOX 0's first step): built on x86-64 with libmynos, tc
+  left out; its own testsuite in a virtual machine, 991 passed and 38 failed,
+  each failure musl's, the test machine's, Linux's or the lack of `/proc`
+  (its README). What is MyNOS's for any port is `ports/target.sh` (the
+  compiler and its flags), apart from what is BusyBox's, for pkgsrc's trial
+  (mynos-7wqy.7). Four defects it found, fixed for both systems: files on FAT
+  0755 and on the RAM disk 0555, so that a Unix shell finds programs in PATH
+  (ext2.md's table changed, by the owner's word); a FIFO stays until removed,
+  is listed, has its mode (fs/1's `FS_O_KEEP`); `mknod` of a FIFO; a
+  program's umask passed on (`MYNOS_UMASK`). JOURNAL-next.
+- **2026-12-24** — libmynos's `strptime` with `%z` (mynos-7wqy.10, the
+  owner's yes): musl's own with the time zone's offset, which musl's has
+  not; BusyBox's `date-timezone` passes. run-qemu.sh starts the test
+  container's QEMU on a machine without one, for the x86s as for AArch64.
 - **2026-12-24** — `tools/remote-suite.sh`: a branch's last commit built and
   checked on a large machine, the three architectures at once, in some 13
   minutes (an hour here, one at a time); the machines are listed outside the
@@ -5369,6 +5384,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   a083258, from next 40833b6d): `ssh -X` to MyNOS, its programs' windows on the
   other machine's X screen (sshd's X11 forwarding, `xbridge`; mynos-1vvg.9).
   Installed from the live repository and tried with OpenSSH on x86-64.
+- **2026-12-25** — nettools 1.17 published for MyNOS 2.1 (mynos-packages
+  7903cc6, from next 3e4df011): `ssh -X` to MyNOS with the clipboard, the sound
+  (`ssh -R` of the other side's PulseAudio socket) and dead keys; ssh at 20 MB/s
+  where the runtime has the cipher in C (mynos-1vvg.10). Two faults of 1.16's
+  fixed: colours mixed by programs drawing at once, a session begun right after
+  another refused. Packages that use the clipboard or the sound follow the
+  screen once rebuilt.
 - **2026-12-24** — the fence of a confined program holds the services too
   (mynos-belk, `doc/decisions/fence-services.md`, the owner's three choices):
   the profile names them, the kernel refuses the ports of the others, a
@@ -5376,6 +5398,84 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `task-offline` is `task` without the network. Before it all 30 services of
   a running system were reached from inside. The whole suite on the three
   architectures: 537, 539 and 565 checks, none failed.
+- **2026-12-25** — MyNOX on an ext2 system disk, by choice: links, modes,
+  case, git, make, and a stop with no warning that e2fsck finds consistent
+  (lane c). GNU hello's `./configure && make` works in MyNOX: `ar`, `ranlib`
+  and `ld` over TinyCC, and a config.site for the build config.guess cannot
+  guess. The files' uid 1000 against getuid's 0 written down (mynos-goer).
+- **2026-12-25** — Linux's small calls in libmynos (mynos-7wqy.8): fopen's
+  "e" and "a", sendfile, getgroups, getrusage, wait4's rusage, setrlimit and
+  prlimit (kept, told back, not enforced). No more "Linux syscall N not
+  implemented" from cat, id, curl, git or ulimit; `time` says 0, not garbage.
+- **2026-12-25** — `ifconfig` and `route -n` in MyNOX (mynos-7wqy.16): net/1
+  has a new request, `interfaces` (lo, eth0, wg0 when up; addresses, MAC,
+  MTU, and bytes and packets that netd now counts); procfs makes
+  `/proc/net/dev` and `/proc/net/route` of it, libmynos the `SIOCGIF*`
+  ioctls. Setting an address or a route is refused (EPERM: netd's). `ip`
+  (netlink) is out of MyNOX's BusyBox.
+- **2026-12-25** — MyNOX's X as the only view: `Xmynos -rooted -fullscreen`
+  (an option of ours in ports/xserver, off by default) gives X the whole
+  screen, without MyNOS's top bar and menu; startx uses it, `WINDOW=1` keeps a
+  window. The session ends with twm's Exit, the first xterm, or X.
+- **2026-12-25** — MyNOX into `next` (Cesare's yes): /proc and the kernel's
+  copy of the arguments (mynos-7wqy.9), git over https and ssh with curl and
+  mbedTLS (mynos-7wqy.17), X in MyNOX (mynos-7wqy.5; the mouse tried by
+  Cesare), BusyBox's wget over https (mynos-7wqy.14); nettools 1.20 (ssh's
+  `-o`). Branch mynox, its last whole round clean but for checks next fixed.
+- **2026-12-25** — MyNOX 2, X (mynos-7wqy.5): `startx` gives an X session in
+  one window of displayd's (Alessandro's Xmynos `-rooted`), with twm, xterm,
+  xclock and X's bitmap fonts (`ports/mynox-x`, static). displayd runs in
+  MyNOX now; `displayctl` turns its session on and off. Lane c types a command
+  into the xterm and ends the session. RAM disk 28.2 to 42.7 MB.
+- **2026-12-25** — MyNOX: git clone, fetch and push over https (libcurl
+  8.24 over mbedTLS 3.6.8, the certificate checked against Mozilla's
+  authorities in `/share/cacert.pem`) and over ssh (nettools' ssh, which now
+  takes OpenSSH's `-o` and asks only on a terminal), and the curl command
+  (mynos-7wqy.17). Lane c checks both against a server of its own, wrong
+  certificates refused. RAM disk 21.6 to 28.2 MB.
+- **2026-12-25** — `/proc` for both systems (mynos-7wqy.9,
+  `doc/decisions/proc.md`): procfs, a file service over the kernel's process
+  list (stat, status, comm, cmdline, self, uptime, meminfo, stat, loadavg,
+  mounts). The kernel now keeps each process's arguments: 4 KB at most, shared
+  after a fork, read with MYNOS_EXEC_ARGS, a confined caller limited to its
+  own namespace. A static program knows its own file (`/proc/self/exe`).
+  BusyBox's ps, top, free, pidof and start-stop-daemon work in MyNOX.
+  `env -i` no longer crashes the program it runs.
+- **2026-12-25** — MyNOX 1 on x86-64 (mynos-7wqy.4): TinyCC, GNU make and
+  git built for MyNOS (`ports/tcc`, `ports/make`, `ports/git`) and on
+  MyNOX's RAM disk; hello.c compiled and run, a project made, commits
+  (sec_mynox); `doc/decisions/mynox-toolchain.md`. libmynos: bsd_signal,
+  __sysv_signal. createDisk shares hard links' contents.
+- **2026-12-25** — MyNOX: /etc's passwd, group, shells and resolv.conf
+  (`mynox-etc`, mynos-7wqy.12); nettools' commands by name (.13); isatty is
+  false on an ssh session without a terminal (sshd says so, libmynos's
+  TIOCGWINSZ gives ENOTTY: .15, both systems).
+- **2026-12-25** — What Cesare met first in MyNOX, fixed for both systems:
+  a NULL path is EFAULT in every call of libmynos that takes one (vi without
+  a file fell: mynos-ma4h); `socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)` is an
+  ICMP echo socket over netd's Ping (BusyBox's ping); reboot() asks init's
+  power service and sync() has the file services write, so `poweroff`,
+  `halt`, `reboot` and MyNOX's `shutdown` work (JOURNAL-next).
+- **2026-12-25** — MyNOX 0 tried (mynos-7wqy.3): half an hour of usual
+  work (what failed: mynos-7wqy.12 to .16, /proc .9); GNU hello's configure
+  5.4 s on MyNOX, 1.2 on Linux, nearly all of it forks (2.5-3 ms each;
+  `tools/configure-time.sh`, `systems/mynox/README.md`). libmynos takes the
+  current folder at start (env -i's child began at /). BusyBox's recipe
+  builds the same BusyBox for Linux too, to compare.
+- **2026-12-24** — SSH into MyNOX (mynos-7wqy.11): secretsd and nettools'
+  sshd on its RAM disk; sshd runs the shell its SHELL names, with job control
+  through its console (nettools 1.15); `tools/run-mynox.sh` forwards the
+  host's port 2222; `sec_mynox` logs in with and without a terminal.
+- **2026-12-24** — MyNOX's image (`systems/mynox`, mynos-7wqy.2; x86-64):
+  MyNOS's kernel, init and services, BusyBox's ash at the console in
+  /home/user, MyNOS's FAT disk and fstab. `tools/build-mynox.sh` (and
+  `build-x86_64.sh`, once `ports/busybox/build.sh x86_64` has run),
+  `tools/run-mynox.sh`; lane c's `sec_mynox` boots it where it is built.
+  For it, in both systems: `createDisk` shares the contents of one file's
+  names, init.rc's `env` lines (JOURNAL-next).
+- **2026-12-24** — libmynos's `writev`: up to PIPE_BUF bytes one write, so a
+  pipe takes it whole (POSIX) and one request goes, not one a piece; a check
+  in `tests/posix` (mynos-7wqy, JOURNAL-next).
 - **2026-12-24** — a disk that is slow or refuses a request (mynos-mii0): `ata`
   waits 30 s by the clock, resets the drive and asks again, and looks at every
   write's outcome (a refused one was taken for done); ext2fs writes nothing
@@ -5405,3 +5505,82 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   an ext2 one for the rest starts and works in QEMU (lane k, `system`). FAT
   stays what the scripts make. Next: the whole suite on an ext2 disk, then the
   scripts for real cards.
+- **2026-12-25** — ext2 as the system's disk, by choice (mynos-8byl.4), steps 4
+  and 5: the suite runs on an ext2 disk too (`EXT2DISK=1`), images and cards
+  are made with `tools/ext2-disk.py` and `EXT2=1` in the scripts for cards and
+  sticks, a card in use is copied into a new one, and FAT and ext2 are measured
+  side by side (`tools/bench-disk.py`). FAT is still the default. nettools
+  1.15 (not published) shares an ext2 disk. Left: a card tried on a Pi.
+- **2026-12-25** — Plugin windows and X's client libraries (mynos-coe7,
+  mynos-1vvg.4): `ports/xlibs` (libX11, libxcb, libXau, libXext, libXrender,
+  cairo, pixman, libpng, zlib, shared, reached by rpath), claphost and lv2host
+  open a plugin's own window through Xmynos, Euterpe's Window button keeps its
+  settings and the window's the same both ways, guitarix's 67 UIs built.
+  Published (mynos-packages b436664): euterpe 0.1b (also the convolution's nine
+  real spaces and your own impulse responses), guitarix-lv2 0.47.0-2, xlibs 1.0
+  (new). Next: VST3 plugins (mynos-lggz).
+- **2026-12-25** — nettools 1.18 published for MyNOS 2.1 (mynos-packages
+  0d78304, from next 86c0121e): over `ssh -X` and `ipcd`, what mediad decodes
+  sounds where its program's window is (mynos-b4mg; it needs a system from
+  86c0121e on: on an older one files other than WAV get an error, as with
+  1.17); small calls through ipcd take 2 ms, not 300-600; an ext2 disk is
+  shared. Left: Ariadne and Orpheus rebuilt for it, Web Audio, the microphone;
+  TCP_NODELAY for C programs (mynos-0gia).
+- **2026-12-25** — Ariadne and Orpheus tried over `ssh -X` with today's
+  libraries (mynos-4pmn; rebuilt only, no source changed): videos with their
+  sound, pause, seek, two sounds at once, on PulseAudio and PipeWire; the
+  picture about 90 ms after its sound. Found there: a session's second sound,
+  begun while another plays, was silent (every stream had PulseAudio's sync id
+  0; mynos-loie; in nettools 1.17 and 1.18), fixed for nettools 1.19.
+- **2026-12-25** — nettools 1.19, ariadne 0.19, orpheus 0.5 published for MyNOS
+  2.1 (mynos-packages 6b2c629, from next f302b97b; Orpheus native too for
+  x86-64 and AArch64, new): sound where the window is, two at once, and over
+  `ssh -X` a video in step with its sound (mynos-tuot). A video that moves fell
+  behind by 30 ms more each second, its pictures queued in ssh: now Ariadne
+  about 45 ms, Orpheus 20 to 70, where a local ffplay is 15 by the same
+  measure. That needs a mediad from 2d976802 on; with an older one the
+  packages alone hold it steady, about 90 and 130 ms. Tried on x86-64, i386,
+  AArch64 (the Pi helper). Orpheus's bytecode now needs the runtime Ariadne's
+  does. Left: a slow link (4 MB/s) carries 4 pictures of 640x360 a second
+  (mynos-v86i).
+- **2026-12-25** — VST3 plugins in Euterpe (mynos-lggz): `ports/vst3`, vst3host
+  on the VST3 SDK 3.8.1 (MIT), the SDK's mda set as a package spec (mda-vst3, not
+  published). Plugin windows proven for CLAP and VST3 too, with DPF's cairo
+  example (mynos-coe7 closed). Meters coloured as meters are, the master's Peak
+  held. A loader bug found: a library failing with EINVAL by the program's layout
+  (mynos-x2j0, a reproduction kept). Antialiased TrueType text (Liberation Mono)
+  for every program through Gui and for displayd's titles and bar, in the same
+  cells (mynos-uqow, step 1). Euterpe: snapping, ripple on/off, ripple across all
+  tracks, several clips at once (mynos-dchy.9). Published: euterpe 0.1c and
+  mda-vst3 3.8.1 (mynos-packages 68b1936).
+- **2026-12-25** — `tests/viewer`: the title bar's check reads a pixel without
+  letters (it fell on the antialiased title, mynos-uqow).
+- **2026-12-25** — Lane h's two machines: recordings removed once measured (they
+  filled the disk), a machine's tasks counted before the command that gives them.
+- **2026-12-25** — The suite reads Orpheus's, GavML's and utils' versions in their
+  specs, as Ariadne's: lane g failed on "orpheus 0.4 installed" after 0.5.
+- **2026-12-25** — `vtest` compares a picture's age with its own last look at the
+  ring, no longer with 60 ms (it took 60 to 62 on the i386 in whole rounds).
+- **2026-12-25** — Labels in Liberation Sans (Gfx.label, Gui's widgets, Euterpe;
+  mynos-uqow step 2). Euterpe's next release, on next: plugins' own state saved in
+  projects for CLAP, VST3 and LV2 (mynos-dchy.10), latency compensation
+  (mynos-dchy.11), sources resampled to the project's rate (mynos-dchy.12),
+  crossfades where clips overlap (mynos-dchy.13), a grid of bars and beats and
+  markers and regions dragged with snapping (mynos-dchy.14), an Options menu.
+  Published as euterpe 0.1d (mynos-packages 440e18b).
+- **2026-12-25** — MyNOX in next (d27c0efb). The whole suite on it: x86-64 581 ok,
+  AArch64 602 ok, i386 578 ok and one FAIL, a picture of the System window
+  without its ghost (mynos-uru0: cause not known; the test now waits for it and
+  keeps the screens of a failure).
+- **2026-12-25** — A short recording's times were off by up to 20%: the recorder
+  now gives the cycle counter's rate as the kernel measured it at boot
+  (mynos-odrx), not computed from the recording's 10 ms ticks.
+- **2026-12-25** — Recording (mynos-nxp9): soundd's low-latency duplex stream
+  (sound.md 9: the virtio card both ways on its clock, rings, the round trip found
+  and reported; 7-17 ms in QEMU at 64-256 frames), runtime primitives for shared
+  floats (called by name), Euterpe's arm buttons, Rec, monitoring through the
+  chains, takes placed by the round trip. Next: USB audio playback (mynos-7xhb)
+  for real interfaces both ways.
+- **2026-12-25** — ext2fs refuses changes once init has closed the disk for the
+  power-off (fs/1's new request `finish`): logd's lines left it "in use" one time in five soon after a start
+  (mynos-8byl.4).

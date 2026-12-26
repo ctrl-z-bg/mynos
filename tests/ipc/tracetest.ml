@@ -35,8 +35,11 @@ let has s p =
   let rec go i = i + n <= String.length s && (String.sub s i n = p || go (i + 1)) in
   go 0
 
+(* the disk's service: fatfs, or ext2; the machines of a test have the same *)
+let the_disk = match Mount.call (Mount.Resolve "/mnt/disk0") with "ext2", _, _ -> "/ext2" | _ | exception _ -> "/fatfs"
+
 let work machine =
-  let c = Fs.connect (machine ^ "/fatfs") in
+  let c = Fs.connect (machine ^ the_disk) in
   ignore (Fs.call c (Fs.List "etc/ipc"));
   let fd = Fs.call c (Fs.Open ("etc/ipc/hello.txt", 0)) in
   ignore (Fs.call c (Fs.Read (fd, 100)));
@@ -49,7 +52,7 @@ let bridge_marks (r : Tracer.recording) =
 let () =
   let machine = Sys.argv.(1) in
   if Array.length Sys.argv > 2 && Sys.argv.(2) = "list" then begin
-    (match Fs.call (Fs.connect (machine ^ "/fatfs")) (Fs.List "etc/ipc") with
+    (match Fs.call (Fs.connect (machine ^ the_disk)) (Fs.List "etc/ipc") with
      | l -> Printf.printf "tracetest: %d files on %s\n%!" (List.length l) machine
      | exception e -> Printf.printf "tracetest: list: %s\n%!" (message e));
     (match work machine with
@@ -80,10 +83,23 @@ let () =
         check "placed" (there.within < 1000.)
           (fun () -> Printf.sprintf "give or take %g ms (by the messages: %b)" there.within
               there.by_messages);
+        (* the suite's two machines run on one processor: one rate. Each was
+           off by one tick, 10 ms, over the whole recording (mynos-odrx) *)
+        let khz p = p.Tracing.info.Tracer.khz and long p =
+          Array.fold_left (fun m (e : Tracer.event) -> Float.max m e.time) 0.
+            p.Tracing.recording.events -. p.offset in
+        let rates = Printf.sprintf "%.0f and %.0f kHz, over %.1f and %.1f ms" (khz here) (khz there)
+            (long here) (long there) in
+        Printf.printf "tracetest: note clocks at %s\n%!" rates;
+        check "the same clock's rate on both" (Float.abs (khz here /. khz there -. 1.) < 0.002)
+          (fun () -> rates);
         let late = List.filter (fun (_, (s : Tracer.event), _, (r : Tracer.event)) ->
             r.time < s.time -. 0.001) t.arrows in
         check "every message received after it was sent" (late = [])
-          (fun () -> Printf.sprintf "%d before" (List.length late));
+          (fun () -> Printf.sprintf "%d before, by %g ms at most, of %d; %s" (List.length late)
+              (List.fold_left (fun m (_, (s : Tracer.event), _, (r : Tracer.event)) ->
+                   Float.max m (s.time -. r.time)) 0. late)
+              (List.length t.arrows) rates);
         (match Tracing.save "/tmp/tracetest.trace" t; Tracing.load "/tmp/tracetest.trace" with
          | t' ->
            check "saved and loaded" (Tracing.is_joined "/tmp/tracetest.trace"

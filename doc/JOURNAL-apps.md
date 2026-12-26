@@ -4646,3 +4646,61 @@ only the new index-2.1.json and utils's archive were taken from its dry
 run.
 **Lesson.** Run `DRY_RUN=1` and read all it would do, not only the entry
 one came for.
+
+## 2026-12-24 — nettools 1.15: sshd runs another shell, and keeps its job control
+
+**Symptom.** MyNOX (mynos-7wqy.11) wanted its sessions in BusyBox's ash.
+Given it, ash printed "can't set tty process group: Not a tty" and ended
+at once, in a session with a terminal and without.
+
+**Diagnosis.** ash, interactive, makes a group of its own and makes it the
+terminal's foreground (tcsetpgrp: libmynos sends the console a Foreground
+of minus the group, then asks Front and compares). sshd's console took a
+Foreground only for a child of the caller, a pid, and said the old one back:
+ash took the refusal for a fatal error (BusyBox's xtcsetpgrp).
+
+**Cause.** sshd's console knew MyNOS's sh, which names the program it waits
+for; groups were left out on purpose (their primitive would keep nettools
+from an older MyNOS).
+
+**Fix.** `SHELL` in sshd's environment (MyNOX's init.rc gives it) names the
+sessions' shell; without it, `sh.byte` as before. The console takes a group
+from its leader or the leader's parent, says it back at Front, and keeps
+the leader as the foreground for Ctrl-C and Ctrl-Z; the shell's own group
+(its parent is sshd) puts nobody there, and the shell reads its Ctrl-C.
+Signals go through the native shell's `kill`. No primitive is new: MyNOS's
+sh, which never sends a group, sees no change. The suite logs in to MyNOX
+with and without a terminal, and interrupts a job (`sec_mynox`).
+
+**Lesson.** A protocol answered for one client knows that client's
+habits: the second client found the refusals the first never met.
+
+
+## 2026-12-25 — nettools 1.20: ssh under git (mynos-7wqy.17)
+
+**Symptom.** In MyNOX, `git clone user@host:repo` failed at once: ssh
+printed its usage line.
+
+**Cause.** git runs `ssh -o SendEnv=GIT_PROTOCOL host git-upload-pack
+'repo'`, and our ssh knew no `-o`. Past that, its question about a new
+server's key went to standard output and its answer came from standard
+input. Under git, both are the protocol's pipe.
+
+**Fix.** ssh takes OpenSSH's `-o` (Port, User, IdentityFile, BatchMode,
+StrictHostKeyChecking; the rest ignored). It writes its questions to
+stderr and asks only when standard input is a terminal. Clone and push
+over ssh work in MyNOX, and lane c checks them.
+
+**Lesson.** A client that other programs run must keep stdin and stdout
+for the data. Questions belong to the terminal.
+
+## 2026-12-25 — nettools 1.18: a disk that is not fatfs's (mynos-8byl.4)
+
+- **Symptom:** on a machine with an ext2 disk, the network window shared
+  `fatfs`, which is not there; `ext2`, exported by hand and imported by another
+  machine, was a service there but no folder of `/net`.
+- **Cause:** ipcd had the list of the file services twice, and the disk's name
+  in both; the window had it written.
+- **Fix:** one list, with `ext2` in it, whose folder is `disk` too; the window
+  asks mountd who has `/mnt/disk0`.
+- **Not published** yet.

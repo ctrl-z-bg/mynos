@@ -34,6 +34,12 @@
  * shutdown(SHUT_WR) is netd's Shutdown: the peer gets the end after the
  * data sent, and reads go on until its own end (a half close).
  *
+ * ICMP's echo, for ping (socket(AF_INET, SOCK_RAW, IPPROTO_ICMP), BusyBox's):
+ * not a raw socket. An echo request sent is netd's Ping, answered when the
+ * reply came (or not: its timeout); the reply is made here, the IP header
+ * and the ICMP echo reply with the request's id, sequence and data, and
+ * read by recvfrom. Nothing else goes through it.
+ *
  * Not here: options other than the timeouts (others are accepted and do nothing); a
  * bind to one address (a socket listens on all). Sockets belong to the
  * process that made them: a child after fork cannot use its parent's.
@@ -56,6 +62,9 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#include <net/if.h>
+#include <net/if_arp.h>
+#include <sys/ioctl.h>
 #include <mynos.h>
 #include <mynos_fs.h>
 #include <mynos_wire.h>
@@ -65,7 +74,7 @@
 enum { N_CONFIG = 0, N_RESOLVE = 2, N_CONNECT = 3, N_LISTEN = 4,
        N_ACCEPT = 5, N_SEND = 6, N_RECV = 7, N_CLOSE = 8, N_TIMEOUT = 9,
        N_UDP_BIND = 11, N_SEND_TO = 12, N_RECV_FROM = 13, N_POLL = 14,
-       N_SHUTDOWN = 16, N_TAKE = 22, N_HAS = 23 };
+       N_SHUTDOWN = 16, N_TAKE = 22, N_HAS = 23, N_PING = 1, N_INTERFACES = 26 };
 
 /* netd's Poll flags */
 #define P_IN   1
@@ -339,10 +348,11 @@ static int s_fcntl(int fd, int cmd, long arg);
 static int s_fork(int when, int pid);
 static int s_local(int fd, int * in, int * out);
 static int s_exec(const unsigned char * keep, char ** var);
+static int s_ifreq(unsigned long req, void * arg);
 
 static const struct mynos_sock_ops ops = {
   s_owns, s_read, s_write, s_close, s_fstat, s_poll, s_fcntl, s_fork,
-  s_local, s_exec
+  s_local, s_exec, s_ifreq
 };
 
 /* a new socket's name (its number: __mynos_number), or -1 */
@@ -697,6 +707,14 @@ int socket(int domain, int type, int protocol)
     return __mynos_number(fd);
   }
   if (domain != AF_INET) { errno = EAFNOSUPPORT; return -1; }
+  if (t == SOCK_RAW && protocol != IPPROTO_ICMP) { errno = EPROTONOSUPPORT; return -1; }
+  if (t == SOCK_RAW) {                  /* ICMP's echo only (above) */
+    if ((fd = new_sock(SOCK_RAW, -1)) >= 0) {
+      socks[fd - SOCK_FD_BASE].nonblock = (type & SOCK_NONBLOCK) != 0;
+      __mynos_cloexec[fd] = (type & SOCK_CLOEXEC) != 0;
+    }
+    return __mynos_number(fd);
+  }
   if (t != SOCK_STREAM && t != SOCK_DGRAM) { errno = ESOCKTNOSUPPORT; return -1; }
   if (protocol != 0 &&
       protocol != (t == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP)) {
@@ -925,6 +943,84 @@ static ssize_t udp_send(struct msock * s, const char * buf, size_t len,
   return net_int(&w);
 }
 
+/* ---- ICMP's echo (ping) ---- */
+
+static unsigned short ip_sum(const unsigned char * p, size_t n)
+{
+  unsigned long sum = 0;
+  for (; n > 1; p += 2, n -= 2) sum += (p[0] << 8) | p[1];
+  if (n) sum += p[0] << 8;
+  while (sum >> 16) sum = (sum & 0xFFFF) + (sum >> 16);
+  return (unsigned short)~sum;
+}
+
+/* an echo request: netd's Ping; its reply, if it came, kept for recvfrom
+   (s->peeked: replies one after the other, each its length first) */
+static ssize_t icmp_send(struct msock * s, const unsigned char * buf, size_t len,
+                         const struct sockaddr_in * to)
+{
+  wire_writer w;
+  char host[16];
+  unsigned char * p;
+  size_t n = 20 + len;
+  long long ms;
+  if (len < 8 || buf[0] != 8) { errno = EINVAL; return -1; }   /* an echo request only */
+  if (len > 1472) { errno = EMSGSIZE; return -1; }
+  inet_ntop(AF_INET, &to->sin_addr, host, sizeof host);
+  net_start(&w, N_PING);
+  wire_put_cstring(&w, host);
+  wire_put_int(&w, s->timeout_ms > 0 ? s->timeout_ms : 1000);
+  ms = net_int(&w);
+  if (ms < 0) return errno == ETIMEDOUT ? (ssize_t)len : -1;   /* no answer: as lost on the way */
+  pthread_mutex_lock(&lock);
+  p = realloc(s->peeked, s->npeeked + 2 + n);
+  if (p) {
+    unsigned char * q = p + s->npeeked;
+    unsigned short sum;
+    s->peeked = (char *)p;
+    q[0] = n >> 8; q[1] = n & 0xFF; q += 2;
+    memset(q, 0, 20);                   /* IPv4: from the host asked, to us */
+    q[0] = 0x45; q[2] = n >> 8; q[3] = n & 0xFF; q[8] = 64; q[9] = IPPROTO_ICMP;
+    memcpy(q + 12, &to->sin_addr, 4);
+    sum = ip_sum(q, 20); q[10] = sum >> 8; q[11] = sum & 0xFF;
+    memcpy(q + 20, buf, len);           /* the echo, answered */
+    q[20] = 0; q[22] = q[23] = 0;
+    sum = ip_sum(q + 20, len); q[22] = sum >> 8; q[23] = sum & 0xFF;
+    s->npeeked += 2 + n;
+  }
+  pthread_mutex_unlock(&lock);
+  return len;
+}
+
+/* the next reply, waited for (a signal's handler may send meanwhile:
+   BusyBox's ping sends from SIGALRM's) */
+static ssize_t icmp_recv(struct msock * s, unsigned char * buf, size_t len, int flags,
+                         struct sockaddr * a, socklen_t * alen)
+{
+  struct sockaddr_in from;
+  size_t n;
+  long waited = 0;
+  for (;;) {
+    pthread_mutex_lock(&lock);
+    if (s->npeeked >= 2) break;
+    pthread_mutex_unlock(&lock);
+    if (s->nonblock || (flags & MSG_DONTWAIT)) { errno = EAGAIN; return -1; }
+    if (s->timeout_ms > 0 && waited >= s->timeout_ms) { errno = EAGAIN; return -1; }
+    if (usleep(10000) < 0) return -1;   /* EINTR: a signal */
+    waited += 10;
+  }
+  n = ((unsigned char)s->peeked[0] << 8) | (unsigned char)s->peeked[1];
+  memcpy(buf, s->peeked + 2, n < len ? n : len);
+  memset(&from, 0, sizeof from);
+  from.sin_family = AF_INET;
+  memcpy(&from.sin_addr, s->peeked + 2 + 12, 4);
+  memmove(s->peeked, s->peeked + 2 + n, s->npeeked - 2 - n);
+  s->npeeked -= 2 + n;
+  pthread_mutex_unlock(&lock);
+  put_sin(a, alen, &from);
+  return n < len ? n : len;
+}
+
 static ssize_t to_sock(struct msock * s, const void * buf, size_t len, int flags,
                        const struct sockaddr * a, socklen_t alen)
 {
@@ -945,6 +1041,7 @@ static ssize_t to_sock(struct msock * s, const void * buf, size_t len, int flags
     errno = EDESTADDRREQ;
     return -1;
   }
+  if (s->type == SOCK_RAW) return icmp_send(s, buf, len, &to);
   return udp_send(s, buf, len, &to);
 }
 
@@ -1018,6 +1115,7 @@ static ssize_t from_sock(struct msock * s, void * buf, size_t len, int flags,
     if (a && alen) *alen = 0;
     return local_recv(s, buf, len, flags);
   }
+  if (s->type == SOCK_RAW) return icmp_recv(s, buf, len, flags, a, alen);
   if (s->type == SOCK_STREAM) {
     size_t done = 0;
     ssize_t n;
@@ -1186,7 +1284,7 @@ static int s_poll(const int * fds, const short * events, int n,
     }
     else if (s->npeeked || s->rd_shut) revents[i] = POLLIN | POLLRDNORM;
     else if (s->id < 0)                   /* not connected, or unbound UDP */
-      revents[i] = s->type == SOCK_DGRAM ? POLLOUT | POLLWRNORM : POLLOUT | POLLHUP;
+      revents[i] = s->type != SOCK_STREAM ? POLLOUT | POLLWRNORM : POLLOUT | POLLHUP;
     else if (k < (int)(sizeof ids / sizeof ids[0])) {
       ids[k] = s->id;
       want[k] = ((events[i] & (POLLIN | POLLRDNORM)) ? P_IN : 0) |
@@ -1604,4 +1702,137 @@ struct hostent * gethostbyname(const char * name)
   h.h_length = sizeof addr;
   h.h_addr_list = addrs;
   return &h;
+}
+
+/* ---- the interfaces (mynos-7wqy.16) ----
+   netd's (net/1's interfaces: lo, eth0, wg0 when up) as Linux's ioctls on
+   any socket, for ifconfig and its kind: the list (SIOCGIFCONF), each
+   one's flags, addresses, MAC, MTU. Setting them is netd's: refused,
+   EPERM (and routes too) */
+
+struct iface {
+  char name[IFNAMSIZ];
+  int up, loopback, p2p;
+  unsigned char mac[6];
+  struct in_addr addr, mask;
+  int mtu;
+};
+
+#define IFACES_MAX 8
+
+/* netd's interfaces in out[]: how many, or -1 (errno) */
+static int ifaces(struct iface * out, int max)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int n, i, k = 0, bad;
+  net_start(&w, N_INTERFACES);
+  if (net_call(&w, &r, &msg) < 0) return -1;
+  n = wire_get_int(&r);
+  for (i = 0; i < n && !r.error; i++) {
+    struct iface f;
+    char card[32], s[32];
+    unsigned int m[6];
+    memset(&f, 0, sizeof f);
+    wire_get_cstring(&r, f.name, sizeof f.name);
+    wire_get_cstring(&r, card, sizeof card);
+    f.up = wire_get_bool(&r);
+    f.loopback = !strcmp(card, "loopback");
+    f.p2p = !strcmp(card, "wireguard");
+    wire_get_cstring(&r, s, sizeof s);
+    if (sscanf(s, "%x:%x:%x:%x:%x:%x", &m[0], &m[1], &m[2], &m[3], &m[4], &m[5]) == 6) {
+      int j;
+      for (j = 0; j < 6; j++) f.mac[j] = (unsigned char)m[j];
+    }
+    wire_get_cstring(&r, s, sizeof s); inet_aton(s, &f.addr);
+    wire_get_cstring(&r, s, sizeof s); inet_aton(s, &f.mask);
+    wire_get_cstring(&r, s, sizeof s);                 /* (the gateway: route's, /proc/net/route) */
+    f.mtu = wire_get_int(&r);
+    wire_get_float(&r); wire_get_float(&r); wire_get_float(&r); wire_get_float(&r);
+    if (k < max) out[k++] = f;
+  }
+  bad = r.error;
+  mynos_freeMsg(&msg);
+  if (bad) { errno = EIO; return -1; }
+  return k;
+}
+
+static void put_inet(struct sockaddr * sa, struct in_addr a)
+{
+  struct sockaddr_in * in = (struct sockaddr_in *)sa;
+  memset(in, 0, sizeof *in);
+  in->sin_family = AF_INET;
+  in->sin_addr = a;
+}
+
+/* req on any socket: 0, or -1 (errno); 1: not an interface request */
+static int s_ifreq(unsigned long req, void * arg)
+{
+  struct iface f[IFACES_MAX];
+  struct ifreq * ifr = arg;
+  int n, i;
+  switch (req) {
+  case SIOCSIFFLAGS: case SIOCSIFADDR: case SIOCSIFDSTADDR: case SIOCSIFBRDADDR:
+  case SIOCSIFNETMASK: case SIOCSIFMETRIC: case SIOCSIFMTU: case SIOCSIFHWADDR:
+  case SIOCSIFTXQLEN: case SIOCSIFMAP: case SIOCSIFNAME: case SIOCADDRT: case SIOCDELRT:
+  case SIOCDIFADDR:
+    errno = EPERM;                         /* (the network's settings are netd's) */
+    return -1;
+  case SIOCGIFCONF: case SIOCGIFNAME: case SIOCGIFFLAGS: case SIOCGIFADDR: case SIOCGIFDSTADDR:
+  case SIOCGIFBRDADDR: case SIOCGIFNETMASK: case SIOCGIFMETRIC: case SIOCGIFMTU:
+  case SIOCGIFHWADDR: case SIOCGIFINDEX: case SIOCGIFTXQLEN: case SIOCGIFMAP:
+    break;
+  default:
+    return 1;
+  }
+  if (!arg) { errno = EFAULT; return -1; }
+  if ((n = ifaces(f, IFACES_MAX)) < 0) return -1;
+  if (req == SIOCGIFCONF) {
+    struct ifconf * ifc = arg;
+    int room = ifc->ifc_len / (int)sizeof(struct ifreq), k = 0;
+    if (ifc->ifc_req == NULL) { ifc->ifc_len = n * (int)sizeof(struct ifreq); return 0; }
+    for (i = 0; i < n && k < room; i++) {
+      memset(&ifc->ifc_req[k], 0, sizeof ifc->ifc_req[k]);
+      snprintf(ifc->ifc_req[k].ifr_name, IFNAMSIZ, "%s", f[i].name);
+      put_inet(&ifc->ifc_req[k].ifr_addr, f[i].addr);
+      k++;
+    }
+    ifc->ifc_len = k * (int)sizeof(struct ifreq);
+    return 0;
+  }
+  if (req == SIOCGIFNAME) {
+    if (ifr->ifr_ifindex < 1 || ifr->ifr_ifindex > n) { errno = ENODEV; return -1; }
+    snprintf(ifr->ifr_name, IFNAMSIZ, "%s", f[ifr->ifr_ifindex - 1].name);
+    return 0;
+  }
+  for (i = 0; i < n && strncmp(f[i].name, ifr->ifr_name, IFNAMSIZ); i++) ;
+  if (i == n) { errno = ENODEV; return -1; }
+  switch (req) {
+  case SIOCGIFFLAGS:
+    ifr->ifr_flags = (f[i].up ? IFF_UP | IFF_RUNNING : 0) |
+      (f[i].loopback ? IFF_LOOPBACK : f[i].p2p ? IFF_POINTOPOINT | IFF_NOARP : IFF_BROADCAST | IFF_MULTICAST);
+    return 0;
+  case SIOCGIFADDR: put_inet(&ifr->ifr_addr, f[i].addr); return 0;
+  case SIOCGIFNETMASK: put_inet(&ifr->ifr_netmask, f[i].mask); return 0;
+  case SIOCGIFBRDADDR: {
+    struct in_addr b;
+    if (f[i].loopback || f[i].p2p) { errno = EADDRNOTAVAIL; return -1; }
+    b.s_addr = f[i].addr.s_addr | ~f[i].mask.s_addr;
+    put_inet(&ifr->ifr_broadaddr, b);
+    return 0;
+  }
+  case SIOCGIFDSTADDR: errno = EADDRNOTAVAIL; return -1;   /* (wg0's peers are many) */
+  case SIOCGIFMETRIC: ifr->ifr_metric = 0; return 0;
+  case SIOCGIFMTU: ifr->ifr_mtu = f[i].mtu; return 0;
+  case SIOCGIFHWADDR:
+    memset(&ifr->ifr_hwaddr, 0, sizeof ifr->ifr_hwaddr);
+    ifr->ifr_hwaddr.sa_family = f[i].loopback ? ARPHRD_LOOPBACK : f[i].p2p ? ARPHRD_NONE : ARPHRD_ETHER;
+    memcpy(ifr->ifr_hwaddr.sa_data, f[i].mac, 6);
+    return 0;
+  case SIOCGIFINDEX: ifr->ifr_ifindex = i + 1; return 0;
+  case SIOCGIFTXQLEN: ifr->ifr_qlen = 1000; return 0;
+  case SIOCGIFMAP: memset(&ifr->ifr_map, 0, sizeof ifr->ifr_map); return 0;
+  }
+  return 1;
 }

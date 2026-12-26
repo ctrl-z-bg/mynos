@@ -88,6 +88,30 @@ PSF form, from Debian's console-setup; SIL Open Font License), in
 `third_party/fonts/`: Latin, Greek, Cyrillic, box drawing. Characters
 without a glyph show as a box. Larger fonts or TrueType can come later.
 
+**TrueType, antialiased** (the owner's, 2026-12-25, mynos-uqow: "the font
+is pretty ugly"; for all programs, through Gui): the same 8x16 cells, so
+that no program's layout moves, each character drawn in Liberation Mono
+(`/share/fonts`, SIL OFL) at 13 pixels to the em (its advance, 0.6 em,
+fills a cell), its baseline 12 pixels down as Terminus's. In the programs,
+`Gfx.text` calls a drawer installed by `Gui.run` (`Uifont`): the glyphs
+come from fontd, asked for in batches and kept by the program, and are
+drawn as Gfx's masks (fontd's coverage and Gfx's masks read alike: no new
+primitive). displayd draws its titles and its bar with the same face,
+rasterized by stb_truetype at its start for Latin and some punctuation
+(`aafont.c`, nothing to lock). Terminus stays: for characters the face has
+not, when fontd or the faces are missing, and with MYNOS_BITMAP_FONT=1.
+
+**Labels in a proportional face** (step 2, the owner's word): `Gfx.label`
+and `Gfx.label_width` draw and measure text in Liberation Sans at the same
+size and baseline, for what is read and not edited; their widths come from
+the face's advances and kerning, which fontd gives once (no call to
+measure). Without the face, they are the cells. Gui's buttons, list items,
+menus, the menu bar and the file picker's titles use them; text fields,
+`Gui.text` (its selection is by cells), terminals and editors stay in the
+cells. Programs move their labels over one by one (Euterpe first: its
+numbers right-aligned by measure, a proportional face's spaces not being
+its digits). displayd's titles and bar stay monospaced.
+
 ### 8. Tests
 
 The drawing primitives are tested in MyNOS (pixels read back). The

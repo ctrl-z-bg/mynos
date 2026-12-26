@@ -187,3 +187,97 @@ lets it play once its ring holds a quarter of a second.
   `run-qemu.sh`, only when asked.
 - **The command:** `record FILE.wav [SECONDS]`; the file's header is kept
   right as it goes, so one interrupted still plays.
+
+### 9. A low-latency duplex stream, for recording against what plays (mynos-nxp9, 2026-12-25)
+
+**Status:** built on the virtio card (2026-12-25; the owner: recording in
+Euterpe, "any ASIO card"). What ASIO and JACK give a DAW, in sound/1's way:
+
+- **One stream, both ways, on the card's clock.** `duplex` opens it: the
+  card's rate as it is (no resampling), stereo in and out, a **period**
+  the program asks for (64 to 1024 frames; the card may round it), and a
+  **ring** shared with the program (one shared message, as `open_shared`'s):
+  a 64-byte header, then 16 input periods and 16 output periods, float32
+  interleaved. The header's counters, each written by one side with
+  release and read with acquire: periods recorded (soundd's), periods
+  answered (the program's), periods the card wanted and found unanswered
+  (xruns), and the **round trip** in frames.
+- **A wake each period.** When the card hands soundd an input period k,
+  soundd writes it to the ring and sends the program a word on the
+  stream's channel; the program reads period k, writes output period
+  k + L (L periods ahead, 2 by default), counts it answered. When the card
+  wants output period j, soundd takes it from the ring if it was
+  answered, else plays silence and counts an xrun. No request and no copy
+  between the program and soundd per period: a word and a ring.
+- **Exclusive, as recording is:** one duplex stream at a time, and no
+  `record` meanwhile (one answer to "who hears me"). The other streams
+  are still mixed into what it plays (a notification is heard), after it.
+- **The round trip:** L periods, the card's queued periods out and in,
+  plus what the card says of itself (virtio: nothing; USB: its descriptors'
+  delays); then measured with a loopback (mynos-nxp9.2) and corrected. A
+  DAW places a take that many frames earlier.
+- **The card's period changed for it:** virtio's set again (SET_PARAMS) to
+  the stream's period on `duplex`, and back to 1024 frames when it ends.
+- **Real time:** soundd's card thread and the program's audio thread must
+  wake within a period; what MyNOS's scheduler gives, and whether a
+  priority is needed, is what the measures will say (no promise before).
+- **The word never waits:** a MyNOS send waits for its receiver unless
+  told not to; soundd's word goes with MYNOS_IPC_NONBLOCK (a program that
+  stopped reading had the card's thread, and soundd's lock, waiting for
+  it: a deadlock, seen at its first test).
+- **The lead found, not guessed:** a card may take output further ahead
+  of its input than its periods say (QEMU's buffers it). When an input
+  period comes, soundd knows the next output period it will need: the
+  lead is raised to reach it at once (and by an xrun, as a last resort),
+  the round trip with it; it settles in the first few periods.
+- **Measured** (tests/sound/duptest, a loopback; QEMU x86-64 under KVM on
+  a PC, the virtio card both ways, `SOUND=none,timer-period=1000 MIC=1`;
+  6 s each): 1024 frames, round trip 92.9 ms; 256 frames, 17.4 ms; 128
+  frames, 11.6 ms; 64 frames, 7.3 ms; wakes at the period's pace (the
+  worst 4 to 7 ms late below 256 frames), 1 to 5 xruns at the start
+  only. QEMU's own audio timer (5 ms by default) is the floor below
+  256 frames without timer-period. A real interface's numbers (the Pi
+  500, a USB one) are to come.
+- **USB interfaces** (mynos-nxp9.4): a device that records and plays is
+  uaudiod's source and sink, both saying the same `device` in their
+  rings' headers, at the same rate: with no card that does both, `duplex`
+  pairs them. The device's own clock paces both, as the card's does:
+  - the sink kept two periods and its driver's share (uaudiod's packets
+    ahead of usbd, and its turn) ahead, a period added when it falls below,
+    the program's if answered, else silence: pulled, never pushed (pushed,
+    each silence added stayed as latency, until the program ran a whole
+    ring ahead and played slots 16 periods old);
+  - the sink's frames at the device's rate, from the frame it says on
+    (`rate_from`: the ones before still at soundd's mix rate), so nothing
+    is resampled; uaudiod keeps 8 packets ahead instead of 32, waking
+    every millisecond (4 starved it: empty packets, the output slower than
+    the input);
+  - the periods counted from the first input period (the microphone takes
+    a while to start: the output counted from the request was more than
+    the ring ahead of it), silence in the sink until then;
+  - an input period handed on only while its answer lands on a slot after
+    the ones not played yet: a burst waits in the source's ring (QEMU's
+    usb-redir hands the microphone's packets over 32 at a time);
+  - the client skips no slot: a lead that rose leaves periods nobody
+    writes, made silent by the client libraries (else 16 periods old).
+  The round trip adds what soundd cannot see, by the queues' sizes (the
+  sink's, uaudiod's, usbd's, the microphone driver's turn): an estimate,
+  to be measured by a loopback on the device. usbd's output queue is 12
+  ms instead of 24 meanwhile (uaudiod asks it in the ring's `ahead_ms`;
+  4 and 8 ran dry: usb.md's 4).
+- **Measured over USB** (QEMU x86-64, `tests/usb/fakedev.py` on qemu-xhci:
+  its microphone counts samples, its speaker checks the count and how long
+  each took to come back; duptest's loopback, 8 s each): at 256 and 128
+  frames every sample back in order, none lost; at 64 frames 13 to 40
+  periods lost (the test program, in QEMU, up to 10 periods behind after
+  the 32-packet bursts). The device saw its samples back after 132, 126
+  and 120 ms (256, 128, 64 frames), flat; the estimate said 77, 64 and
+  61 ms: about 55 ms more, in queues not counted (QEMU's usb-redir
+  buffers isochronous streams; on a real controller, to be seen). With
+  usbd's queue at 12 ms: 125, 111 and 101 ms seen (estimate 65, 60, 54),
+  still in order at 256 and 128 frames. A real interface measured by a
+  cable loop is what is left (mynos-nxp9.2).
+- **Where:** first the virtio card in QEMU (both ways on one clock); then a
+  PC's HD Audio (mynos-gx3x.13) and USB audio interfaces both ways
+  (above). HDMI out with a USB microphone are two clocks: refused for
+  `duplex` until a drift follower is worth it.

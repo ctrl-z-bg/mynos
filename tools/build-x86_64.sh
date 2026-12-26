@@ -43,6 +43,11 @@ podman run --rm --platform linux/amd64 -v "$tree:/mynos:Z" -w /mynos \
 # binutils and OCaml downloaded; then only relinked) and put on the tree's
 # disk, unless it is there already (tools/toolchain-to-disk.sh);
 # TOOLCHAIN=0 leaves it out
+# a whole build, where BusyBox is built (ports/busybox/build.sh x86_64):
+# MyNOX's image too (systems/mynox, tools/build-mynox.sh)
+if [ $# -eq 0 ] && [ -x "$root/build/busybox-x86_64/busybox" ]; then
+    "$root/tools/build-mynox.sh"
+fi
 if [ $# -eq 0 ] && [ "${TOOLCHAIN:-1}" != 0 ]; then
     ARCH=x86_64 "$root/tools/build-toolchain-mynos.sh"
     ARCH=x86_64 BUILD=1 "$root/tools/toolchain-to-disk.sh"

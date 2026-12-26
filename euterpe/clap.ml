@@ -7,22 +7,26 @@
 exception Failed of string
 
 (* the hosts: claphost for a .clap, lv2host for an LV2 bundle (a folder
-   NAME.lv2; doc/decisions/daw.md, LV2 plugins); in Euterpe's own native
-   package (beside it), or in /home/user/.euterpe/bin for tests. Both
-   speak the same messages *)
+   NAME.lv2; doc/decisions/daw.md, LV2 plugins), vst3host for a VST3 bundle
+   (a folder NAME.vst3, mynos-lggz); in Euterpe's own native package
+   (beside it), or in /home/user/.euterpe/bin for tests. All speak the
+   same messages *)
 let is_lv2 file = Filename.check_suffix file ".lv2"
+let is_vst3 file = Filename.check_suffix file ".vst3"
+let host_name file = if is_lv2 file then "lv2host" else if is_vst3 file then "vst3host" else "claphost"
+let format_of file = if is_lv2 file then "LV2" else if is_vst3 file then "VST3" else "CLAP"
 let host_for file =
-  let name = if is_lv2 file then "lv2host" else "claphost" in
+  let name = host_name file in
   List.find_opt Sys.file_exists [ "/usr/local/pkg/euterpe/bin/" ^ name; "/home/user/.euterpe/bin/" ^ name ]
 
-(* where plugins are: the user's, the packages' (clap/ and lv2/) *)
+(* where plugins are: the user's, the packages' (clap/, lv2/ and vst3/) *)
 let plugin_dirs () =
   let pkg = "/usr/local/pkg" in
   let pkgs = try Array.to_list (Sys.readdir pkg) |> List.sort compare
-                 |> List.concat_map (fun d -> [ Filename.concat (Filename.concat pkg d) "clap"; Filename.concat (Filename.concat pkg d) "lv2" ])
+                 |> List.concat_map (fun d -> List.map (Filename.concat (Filename.concat pkg d)) [ "clap"; "lv2"; "vst3" ])
     with Sys_error _ -> [] in
   (* (the user's: Euterpe's own folder, /home/user/.euterpe) *)
-  "/home/user/.euterpe/clap" :: "/home/user/.euterpe/lv2" :: pkgs
+  "/home/user/.euterpe/clap" :: "/home/user/.euterpe/lv2" :: "/home/user/.euterpe/vst3" :: pkgs
 
 let failures = ref []
 let failures_lock = Mutex.create ()
@@ -43,14 +47,35 @@ type conn = { pid : int; ch : int; mutable gone : bool }
 
 let counter = ref 0
 
-(* claphost started on FILE, and our channel to it *)
-let start file =
+(* ---- an X server for plugins' windows: the one of DISPLAY, else Xmynos :1
+   (the xserver package), started if not there ---- *)
+let xmynos = "/usr/local/pkg/xserver/bin/Xmynos"
+let display () =
+  match Sys.getenv_opt "DISPLAY" with
+  | Some d when d <> "" -> Ok d
+  | _ ->
+    if Sys.file_exists "/tmp/.X11-unix/X1" then Ok ":1"
+    else if not (Sys.file_exists xmynos) then Error "no X server for its window: pkg install xserver (and xlibs)"
+    else begin
+      (try ignore (Mynos.spawn xmynos [| "Xmynos"; ":1" |]) with _ -> ());
+      let t0 = Unix.gettimeofday () in
+      while not (Sys.file_exists "/tmp/.X11-unix/X1") && Unix.gettimeofday () -. t0 < 10. do Thread.delay 0.1 done;
+      if Sys.file_exists "/tmp/.X11-unix/X1" then Ok ":1" else Error "Xmynos did not start"
+    end
+
+(* claphost started on FILE, and our channel to it (with [display]: its
+   DISPLAY, for a window) *)
+let start ?display file =
   match host_for file with
-  | None -> raise (Failed ((if is_lv2 file then "lv2host" else "claphost") ^ " is not here (Euterpe's native package carries it)"))
+  | None -> raise (Failed (host_name file ^ " is not here (Euterpe's native package carries it)"))
   | Some h ->
     incr counter;
     let name = Printf.sprintf "euterpe-clap-%d-%d" (Random.bits ()) !counter in
-    let pid = try Mynos.spawn h [| Filename.basename h; file; name |] with e -> raise (Failed (Printexc.to_string e)) in
+    let env = match display with
+      | Some d -> Some (Array.append (Array.of_list (List.filter (fun v -> not (String.starts_with ~prefix:"DISPLAY=" v))
+                                                       (Array.to_list (Unix.environment ())))) [| "DISPLAY=" ^ d |])
+      | None -> None in
+    let pid = try Mynos.spawn ?env h [| Filename.basename h; file; name |] with e -> raise (Failed (Printexc.to_string e)) in
     let t0 = Unix.gettimeofday () in
     let rec wait () =
       match (try Mynos.lookup name with _ -> -1) with
@@ -142,22 +167,40 @@ let process c a at n changes =
   if String.length r < 1 + 8 * n then raise (Failed "a short reply");
   for i = 0 to 2 * n - 1 do a.(2 * at + i) <- get_f32 r (1 + 4 * i) done
 
+(* ---- plugins' own states (mynos-dchy.10): the host's bytes (S's reply),
+   by insert, given back (L) to each instance opened, taken from a window's
+   when it closes and when the project is saved ---- *)
+let states : (int, string) Hashtbl.t = Hashtbl.create 8
+let states_lock = Mutex.create ()
+let state_of eid = Mutex.protect states_lock (fun () -> Hashtbl.find_opt states eid)
+let set_state eid s = Mutex.protect states_lock (fun () -> Hashtbl.replace states eid s)
+let reset_states l = Mutex.protect states_lock (fun () -> Hashtbl.reset states; List.iter (fun (e, s) -> Hashtbl.replace states e s) l)
+let save_state c = match call ~timeout:5. c "S" with
+  | r -> Some (String.sub r 1 (String.length r - 1))
+  | exception Failed why -> failed ("its state not saved: " ^ why); None
+  | exception e -> failed ("its state not saved: " ^ Printexc.to_string e); None
+let load_state c eid = match state_of eid with
+  | Some s -> (try ignore (call ~timeout:5. c ("L" ^ s)) with _ -> ())
+  | None -> ()
+
 (* ---- in the mix: a handle for Fx (Fx.plugin_open) ---- *)
 (* (at the first #: an LV2 plugin's URI may have its own) *)
 let split key = match String.index_opt key '#' with
   | Some j -> (String.sub key 0 j, String.sub key (j + 1) (String.length key - j - 1))
   | None -> (key, "")
 
-let open_handle rate key =
+let open_handle rate eid key =
   let file, id = split key in
   let label = Fx.name (Fx.Plugin key) in
   match
     let c = start file in
-    (try create c id; let inf = info c in activate c rate; (c, inf) with e -> quit c; raise e)
+    (try create c id; load_state c eid; let inf = info c in activate c rate; (c, inf) with e -> quit c; raise e)
   with
   | exception Failed why -> failed (label ^ ": " ^ why); None
   | exception e -> failed (label ^ ": " ^ Printexc.to_string e); None
   | c, inf ->
+    (* (its latency asked again, active: CLAP's is known only then) *)
+    let latency = try (info c).latency with _ -> inf.latency in
     let sent = Array.map (fun p -> p.value) inf.params in
     let step = Array.map stepped inf.params in
     let dead = ref false in
@@ -179,11 +222,11 @@ let open_handle rate key =
           with e ->
             dead := true;
             failed (label ^ ": " ^ (match e with Failed w -> w | e -> Printexc.to_string e) ^ "; its sound passes as it is"));
-        close = (fun () -> quit c) }
+        close = (fun () -> quit c); latency }
 
 (* ---- the plugins found: their names and parameters into Fx.plugins ---- *)
 (* a plugin found, as the effect picker shows it *)
-type entry = { key : string; name : string; vendor : string; lv2 : bool; ins : int; outs : int; category : string }
+type entry = { key : string; name : string; vendor : string; format : string; ins : int; outs : int; category : string }
 
 (* its category, from its CLAP features or its LV2 class's label *)
 let category_of feats =
@@ -208,7 +251,7 @@ let found_lock = Mutex.create ()
 let scan () =
   let files = List.concat_map (fun d ->
       try Array.to_list (Sys.readdir d) |> List.sort compare
-          |> List.filter (fun f -> Filename.check_suffix f ".clap" || is_lv2 f) |> List.map (Filename.concat d)
+          |> List.filter (fun f -> Filename.check_suffix f ".clap" || is_lv2 f || is_vst3 f) |> List.map (Filename.concat d)
       with Sys_error _ -> []) (plugin_dirs ()) in
   List.iter (fun file ->
       match
@@ -231,9 +274,12 @@ let scan () =
               | inf ->
                 let key = file ^ "#" ^ d.id in
                 let ps = Array.to_list inf.params |> List.map (fun p ->
-                    { Fx.pname = (if p.pmodule = "" then p.pname else p.pmodule ^ " " ^ p.pname);
+                    (* (its module before its name, unless it only repeats it: DPF puts the symbol there) *)
+                    let lc = String.lowercase_ascii in
+                    let same = lc p.pmodule = lc p.pname || String.starts_with ~prefix:(lc p.pmodule) (lc p.pname) in
+                    { Fx.pname = (if p.pmodule = "" || same then p.pname else p.pmodule ^ " " ^ p.pname);
                       lo = p.lo; hi = p.hi; def = p.value; unit_ = ""; log = false; stepped = stepped p }) in
-                let e = { key; name = d.name; vendor = d.vendor; lv2 = is_lv2 file; ins = inf.ins; outs = inf.outs;
+                let e = { key; name = d.name; vendor = d.vendor; format = format_of file; ins = inf.ins; outs = inf.outs;
                           category = category_of (d.name :: d.features) } in
                 Mutex.protect found_lock (fun () ->
                     Hashtbl.replace Fx.plugins key { Fx.p_name = d.name; p_params = ps };
@@ -243,3 +289,70 @@ let scan () =
     files
 
 let plugins () = Mutex.protect found_lock (fun () -> !found)
+
+(* ---- a plugin's window: an instance of its own, without sound; its
+   settings and Euterpe's kept the same both ways ---- *)
+type window = { wc : conn; mutable sent : float array }
+let windows : (int, window) Hashtbl.t = Hashtbl.create 4
+
+let window_open eid key (values : float array) =
+  if Hashtbl.mem windows eid then Ok ()
+  else
+    match display () with
+    | Error e -> Error e
+    | Ok d ->
+      let file, id = split key in
+      match
+        let c = start ~display:d file in
+        (try create c id; load_state c eid; ignore (call ~timeout:20. c "G"); c with e -> quit c; raise e)
+      with
+      | c -> Hashtbl.replace windows eid { wc = c; sent = Array.make (Array.length values) nan }; Ok ()
+      | exception Failed why -> Error why
+      | exception e -> Error (Printexc.to_string e)
+
+let window_close eid =
+  match Hashtbl.find_opt windows eid with
+  | Some w ->
+    (match save_state w.wc with Some s -> set_state eid s | None -> ());
+    (try ignore (call ~timeout:2. w.wc "H") with _ -> ()); quit w.wc; Hashtbl.remove windows eid
+  | None -> ()
+
+let window_is_open eid = Hashtbl.mem windows eid
+
+(* once a frame: [values eid] Euterpe's settings now (None: the effect gone);
+   the windows' own changes back, [(eid, index, value)], and those closed *)
+let windows_sync values =
+  let changes = ref [] and closed = ref [] in
+  Hashtbl.iter (fun eid w ->
+      match values eid with
+      | None -> closed := eid :: !closed
+      | Some (v : float array) ->
+        let b = Buffer.create 64 in
+        Buffer.add_char b 'E';
+        let diffs = ref [] in
+        Array.iteri (fun i x -> if i < Array.length w.sent && x <> w.sent.(i) then (diffs := (i, x) :: !diffs; w.sent.(i) <- x)) v;
+        u32 b (List.length !diffs);
+        List.iter (fun (i, x) -> u32 b i; f64 b x) (List.rev !diffs);
+        match call ~timeout:2. w.wc (Buffer.contents b) with
+        | r ->
+          let n = get_u32 r 2 in
+          for k = 0 to n - 1 do
+            let i = get_u32 r (6 + 12 * k) and x = get_f64 r (10 + 12 * k) in
+            if i < Array.length w.sent then w.sent.(i) <- x;
+            changes := (eid, i, x) :: !changes
+          done;
+          if r.[1] <> '\000' then closed := eid :: !closed
+        | exception _ -> closed := eid :: !closed)
+    windows;
+  List.iter (fun eid ->
+      (match Hashtbl.find_opt windows eid with
+       | Some w -> (match save_state w.wc with Some s -> set_state eid s | None -> ()); quit w.wc
+       | None -> ());
+      Hashtbl.remove windows eid) !closed;
+  (List.rev !changes, !closed)
+
+(* a plugin's state now: its open window's, else the one kept *)
+let current_state eid =
+  match Hashtbl.find_opt windows eid with
+  | Some w -> (match save_state w.wc with Some s -> set_state eid s; Some s | None -> state_of eid)
+  | None -> state_of eid

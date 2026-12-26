@@ -491,9 +491,10 @@ let () =
      (event_until a (function Display.Mouse { x = -260; y = 300; buttons = 1 } -> true | _ -> false) <> None);
    point 40 500 0;
    (* no frame, and dragged by its content *)
-   check "frame: a title bar" (at 310 190 0x2D6CA2);
+   (* (between the title's text and the zoom's button: no letter there) *)
+   check "frame: a title bar" (at 400 190 0x2D6CA2);
    Display.set_frame a false;
-   check "frame: none" (not (at 310 190 0x2D6CA2));
+   check "frame: none" (not (at 400 190 0x2D6CA2));
    point 480 310 1;
    Display.drag a;
    point 500 340 1;

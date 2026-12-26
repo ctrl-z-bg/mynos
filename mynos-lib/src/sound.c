@@ -252,3 +252,99 @@ int mynos_sound_stop(int id)
   wire_put_int(&w, id);
   return call_unit(port, &w);
 }
+
+/* ---- the duplex stream (sound.md's 9) ---- */
+
+int mynos_sound_duplex_open(mynos_sound_duplex * d, int period, char * why, unsigned int why_size)
+{
+  wire_writer w;
+  wire_reader rd;
+  mynos_msg_t * msg;
+  unsigned int bytes;
+  int ret = -1;
+  memset(d, 0, sizeof *d);
+  d->ch = -1;
+  if (why && why_size) why[0] = 0;
+  d->port = mynos_registryLookUp("sound");
+  if (d->port < 0) { if (why) snprintf(why, why_size, "no sound service"); return -1; }
+  d->slots = MYNOS_SOUND_DUPLEX_SLOTS;
+  d->period = (unsigned int)period;
+  bytes = MYNOS_SOUND_RING_HEADER + 2 * d->slots * d->period * 2 * sizeof(float);
+  d->size = (bytes + PAGE - 1) / PAGE * PAGE;
+  d->mem = aligned_alloc(PAGE, d->size);
+  if (!d->mem) return -1;
+  memset(d->mem, 0, d->size);
+  d->h = d->mem;
+  d->in = (float *)((char *)d->mem + MYNOS_SOUND_RING_HEADER);
+  d->out = d->in + d->slots * d->period * 2;
+  /* the request, then the rings, shared, on a connection kept: soundd's
+     word comes on it each period */
+  d->ch = mynos_connectToPort(d->port);
+  if (d->ch < 0) { free(d->mem); return -1; }
+  start(&w, 25);                                   /* duplex */
+  wire_put_int(&w, period);
+  if (!w.error && mynos_send(d->ch, w.buf, w.len, 0) >= 0 &&
+      mynos_send(d->ch, d->mem, d->size, MYNOS_IPC_SHARED) >= 0 &&
+      mynos_recv(d->ch, &msg, 0, 0) >= 0) {
+    wire_reader_init(&rd, msg->start, msg->size);
+    if (wire_get_int(&rd) == 0) {
+      d->stream = (int)wire_get_int(&rd);
+      ret = rd.error ? -1 : 0;
+    } else if (why) {
+      unsigned int n;
+      const char * m = wire_get_string(&rd, &n);
+      if (!rd.error) snprintf(why, why_size, "%.*s", (int)n, m);
+    }
+    mynos_freeMsg(&msg);
+  }
+  wire_writer_free(&w);
+  if (ret < 0) { mynos_freeChannel(d->ch); d->ch = -1; free(d->mem); d->mem = NULL; }
+  return ret;
+}
+
+int mynos_sound_duplex_wait(mynos_sound_duplex * d)
+{
+  mynos_msg_t * msg;
+  if (d->ch < 0 || mynos_recv(d->ch, &msg, 0, 0) < 0) return -1;
+  mynos_freeMsg(&msg);
+  return (int)__atomic_load_n(&d->h->recorded, __ATOMIC_ACQUIRE);
+}
+
+const float * mynos_sound_duplex_input(mynos_sound_duplex * d, unsigned int i)
+{
+  return d->in + (i % d->slots) * d->period * 2;
+}
+
+/* the output period for input period i: i + the lead. A lead that rose
+   since the last leaves periods nobody writes: silent, not what their
+   slots held 16 periods before */
+float * mynos_sound_duplex_output(mynos_sound_duplex * d, unsigned int i)
+{
+  unsigned int t = i + __atomic_load_n(&d->h->lead, __ATOMIC_ACQUIRE), p;
+  if ((int)(t - d->next) > (int)d->slots) d->next = t - d->slots;
+  for (p = d->next; (int)(t - p) > 0; p++)
+    memset(d->out + (p % d->slots) * d->period * 2, 0, d->period * 2 * sizeof(float));
+  d->cur = t;
+  return d->out + (t % d->slots) * d->period * 2;
+}
+
+void mynos_sound_duplex_answer(mynos_sound_duplex * d, unsigned int i)
+{
+  (void)i;
+  d->next = d->cur + 1;
+  __atomic_store_n(&d->h->answered, d->cur + 1, __ATOMIC_RELEASE);
+}
+
+int mynos_sound_duplex_close(mynos_sound_duplex * d)
+{
+  wire_writer w;
+  int ret;
+  start(&w, 4);                                    /* stop */
+  wire_put_int(&w, d->stream);
+  ret = call_unit(d->port, &w);
+  if (d->ch >= 0) mynos_freeChannel(d->ch);
+  d->ch = -1;
+  free(d->mem);
+  d->mem = NULL;
+  return ret;
+}

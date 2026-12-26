@@ -35,7 +35,7 @@ type state = {
   mutable selected : string;          (* a member chosen ("" none) *)
   mutable services : (string * string * string) list;   (* its exports, asked *)
   mutable services_of : string;
-  mutable files_shared : bool;        (* /etc/ipc/exports has fatfs *)
+  mutable files_shared : bool;        (* /etc/ipc/exports has the disk *)
   mutable screen_shared : bool;       (* and display *)
   mutable ipcd_up : bool;
   mutable imported : string list;     (* the proxy names here (MACHINE/SERVICE) *)
@@ -133,6 +133,12 @@ let sshd_running () =
 
 let start_sshd () = if not (sshd_running ()) then by_init "sshd"
 
+(* the service that has the disk: fatfs, or ext2 *)
+let the_disk () =
+  match Mount.call (Mount.Resolve "/mnt/disk0") with
+  | "ext2", _, _ -> "ext2"
+  | _ | exception _ -> "fatfs"
+
 let share service mode on =
   start (if on then "Sharing..." else "Sharing no more...") (fun () ->
       let others = List.filter (fun l -> match Ipc_disc.words l with s :: _ -> s <> service | [] -> true)
@@ -147,7 +153,7 @@ let share service mode on =
         List.iter (fun n -> try ignore (Supervisor.on n) with _ -> ()) [ "sshd"; "ipcd" ]
       end;
       match service, on with
-      | "fatfs", true -> "The files of /home/user shared, read-only, with the network's members."
+      | ("fatfs" | "ext2"), true -> "The files of /home/user shared, read-only, with the network's members."
       | "display", true -> "The screen shared: the members may open their windows on it."
       | _ -> "Shared no more.")
 
@@ -186,7 +192,7 @@ let poll () =
         let endpoint, handshake, transfer = read_show show in
         let address = if joined then Net_main.conf_value "address" else "" in
         let members = if joined then Net_main.local_members () else [] in
-        let files = shares "fatfs" and screen = shares "display" and ipcd = ipcd_running () in
+        let files = shares (the_disk ()) and screen = shares "display" and ipcd = ipcd_running () in
         let imported = if ipcd then
             (try List.map (fun (n, _, _) -> n) (Ipcd.I.call (Ipcd.I.connect "ipc") Ipcd.Imports)
              with _ -> [])
@@ -337,7 +343,7 @@ let frame ui () =
         let sy = ly + 20 + lh + 14 in
         Gui.label ~colour:Gui.muted ui 16 (sy + 4) "This machine shares";
         if Gui.button ui 180 sy 150 (if st.files_shared then "Files: shared" else "Share files")
-           && st.busy = "" then share "fatfs" "read-only" (not st.files_shared);
+           && st.busy = "" then share (the_disk ()) "read-only" (not st.files_shared);
         if Gui.button ui 338 sy 146 (if st.screen_shared then "Screen: shared" else "Share screen")
            && st.busy = "" then share "display" "windows" (not st.screen_shared);
         (* the member chosen: its services, Import (Remove when imported) *)

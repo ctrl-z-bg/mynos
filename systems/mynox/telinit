@@ -1,0 +1,9 @@
+#!/bin/sh
+# telinit, for BusyBox's halt, poweroff and reboot without -f: run level 6
+# restarts, the others turn off; both through init's power service
+# (libmynos's reboot: the disks written first)
+case $1 in
+  6) exec /sbin/reboot -f ;;
+  0|1|s|S) exec /sbin/poweroff -f ;;
+  *) echo "telinit: run level 0 (off) or 6 (restart)" >&2; exit 1 ;;
+esac

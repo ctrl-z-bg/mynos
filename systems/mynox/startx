@@ -1,0 +1,37 @@
+#!/bin/sh
+# startx: MyNOX's X session (mynos-7wqy.5, doc/decisions/mynox-x.md): X as
+# the only view. displayd's graphical session on, all of X in one window
+# of it that has the whole screen (Xmynos -rooted -fullscreen, ports/
+# xserver: no top bar, no desktop), then ~/.xinitrc, or twm, an xclock and
+# an xterm. The session ends, and the text console comes back, when twm
+# ends (its menu's Exit: the left button on the background) or the first
+# xterm does (exit), or X itself (Ctrl-Alt-End ends displayd's session).
+#   XARGS      more of Xmynos's options (-layout it ...)
+#   WINDOW=1   X in a window of displayd's, with its top bar (GEOMETRY:
+#              its size, 1016x696)
+if [ -n "${WINDOW:-}" ]; then view="-geometry ${GEOMETRY:-1016x696}"; else view=-fullscreen; fi
+displayctl start || exit 1
+export DISPLAY=:0 XLOCALEDIR=/usr/share/X11/locale \
+    XFILESEARCHPATH=/usr/share/X11/%T/%N%S:/usr/share/X11/%T/%N
+Xmynos :0 -rooted $view -xkbdir /usr/share/X11/xkb \
+    -fp /usr/share/fonts/X11/misc/,built-ins -nolisten tcp $XARGS > /tmp/Xmynos.log 2>&1 &
+x=$!
+# (X's socket, 10 s at most)
+i=0
+while [ $i -lt 100 ] && [ ! -e /tmp/.X11-unix/X0 ]; do
+    sleep 0.1; i=$((i + 1))
+done
+sleep 1
+if [ -f "$HOME/.xinitrc" ]; then
+    sh "$HOME/.xinitrc"
+else
+    twm & w=$!
+    xclock -geometry 120x120-10+10 &
+    xterm -geometry 100x40+20+20 & t=$!
+    # (whichever ends first: twm, the xterm; both, if X ends)
+    while kill -0 $w 2>/dev/null && kill -0 $t 2>/dev/null; do sleep 1; done
+    kill $w $t 2>/dev/null
+fi
+kill $x 2>/dev/null
+wait $x 2>/dev/null
+displayctl stop

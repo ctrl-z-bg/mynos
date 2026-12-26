@@ -37,6 +37,30 @@ val text : ?bold:bool -> ?max:int -> t -> int -> int -> string -> int -> int
     [max] cells: the cells written. A tab goes to the next multiple of 8
     cells from the start of [s]. *)
 
+val text_hook : (t -> int -> int -> string -> int -> bool -> int -> int) option ref
+(** A drawer of text in {!text}'s place, given [g x y s colour bold max]
+    ([s]'s tabs expanded already), drawing in the same 8x16 cells and
+    answering the cells written: {!Uifont}'s antialiased TrueType glyphs,
+    installed by {!Gui.run}. [None]: Terminus's bitmaps. *)
+
+val bitmap_text : ?bold:bool -> ?max:int -> t -> int -> int -> string -> int -> int
+(** {!text} with Terminus's bitmaps whatever {!text_hook} says (no tabs
+    expanded). *)
+
+val label_hook : ((t -> int -> int -> string -> int -> bool -> int -> int) * (string -> bool -> int)) option ref
+(** A proportional face for {!label}: its drawer ([g x y s colour bold
+    max_w], answering the pixels drawn) and its measure ([s bold]):
+    {!Uifont}'s, installed by {!Gui.run}. [None]: the cells. *)
+
+val label : ?bold:bool -> ?max_w:int -> t -> int -> int -> string -> int -> int
+(** [label g x y s colour]: [s] as a label (a proportional face when there
+    is one, else {!text}'s cells), its top left at [(x, y)], at most
+    [max_w] pixels wide: the pixels drawn. For what is read, not edited:
+    a cursor or a column of characters wants {!text}. *)
+
+val label_width : ?bold:bool -> string -> int
+(** The pixels {!label} would draw. *)
+
 val cells : string -> int
 (** The cells of a UTF-8 string (its characters, a tab as {!text} draws
     it). *)

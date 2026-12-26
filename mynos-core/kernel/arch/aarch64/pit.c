@@ -79,6 +79,11 @@ void pit_ISR() { }
 
 uint32_t timerTicks = 0;
 
+/* the counter's counts in a tick (the processor says its rate) */
+uint32_t timer_cycles(void) {
+  return (uint32_t)tick_counts;
+}
+
 /* the ticks now: timerTicks, and those gone by that processor 0 has not
    counted yet (it waits to enter the kernel). Never less than before */
 uint32_t timer_now(void) {

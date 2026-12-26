@@ -1,0 +1,27 @@
+# The MyNOS Imager's machines (tools/mynos-imager.sh, mynos-36y6): a
+# machine is data. One a line, the fields apart by spaces:
+#
+#   NAME KIND ARCHES RAM_MB ETHERNET WIFI SIZE_MB DESCRIPTION...
+#
+#   KIND      raspi: an SD card (tools/make-sd-raspi.sh, one kernel8.img
+#             for every Pi); pc: a USB stick (tools/make-usb-pc.sh, UEFI
+#             or a BIOS, the i386's beside the x86-64's if built)
+#   ARCHES    the processors its MyNOS runs on, apart by commas: a native
+#             package's archive is put on the card for each
+#   RAM_MB    the least memory a board of the kind has (0: not known)
+#   ETHERNET  yes, no, or ? (not known, or not driven on every board):
+#             no means the network is Wi-Fi's only, and the imager wants
+#             the profile's wifi
+#   WIFI      yes (MyNOS drives its chip), no
+#   SIZE_MB   the image's size if the profile says none
+#
+# A new board: a line here, and what MyNOS needs on its card in the
+# script of its KIND.
+pi3       raspi aarch64        1024 ?   no  2048 Raspberry Pi 3 B (its Wi-Fi chip, a CYW43438, not driven; its Ethernet is on USB)
+pi3plus   raspi aarch64        1024 ?   yes 2048 Raspberry Pi 3 B+
+pizero2w  raspi aarch64         512 no  yes 2048 Raspberry Pi Zero 2 W
+pi4       raspi aarch64        1024 yes yes 2048 Raspberry Pi 4 B
+pi400     raspi aarch64        4096 yes yes 2048 Raspberry Pi 400
+pi5       raspi aarch64        2048 ?   yes 2048 Raspberry Pi 5
+pi500     raspi aarch64        8192 ?   yes 2048 Raspberry Pi 500
+pc        pc    x86_64,i386       0 ?   ?    512 A PC: x86-64 by UEFI or a BIOS, an i386 (32 bits) by a BIOS

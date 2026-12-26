@@ -25,6 +25,19 @@ type config = {
   dns : string;
 }
 
+type iface = {
+  name : string;       (** ["lo"], ["eth0"], ["wg0"] *)
+  card : string;       (** ["loopback"], the card's (["virtio"], ["ne2k"]...), ["wireguard"] *)
+  up : bool;
+  hwaddr : string;     (** its MAC (["00:00:00:00:00:00"]: none) *)
+  inet : string;       (** its IPv4 address *)
+  mask : string;
+  gw : string;         (** the gateway (["0.0.0.0"]: none) *)
+  mtu : int;
+  rx_bytes : float; rx_packets : float;   (** since netd started (lo: 0) *)
+  tx_bytes : float; tx_packets : float;
+}
+
 type _ request =
   | Config : config request
   | Ping : string * int -> int request
@@ -109,6 +122,14 @@ type _ request =
   | Peers : int -> int list request
       (** the processes at the other end of a connection, if that end is on
           this machine; []: another machine's. An error if it has closed *)
+  | Nodelay : int * bool -> unit request
+      (** [(socket, on)]: a TCP socket's small sends go at once, not once
+          the bytes before them are acknowledged (TCP_NODELAY): for a
+          program that waits for an answer to each *)
+  | Interfaces : iface list request
+      (** lo, the card as eth0, wg0 when it is up: each one's addresses, MTU
+          and traffic, for ifconfig and route (libmynos's SIOCGIF* ioctls,
+          /proc/net/dev and route; mynos-7wqy.16) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

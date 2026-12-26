@@ -254,8 +254,8 @@ let button ?(h = 26) ui x y w text =
   let bg = if down then 0x1F4F7A else if over then 0x3A7DB8 else accent in
   Gfx.fill ui.g x y w h bg;
   Gfx.fill ui.g x (y + h - 2) w 2 (Gfx.mix bg 0x000000 0.25);
-  let tw = Gfx.cells text * Gfx.char_w in
-  ignore (Gfx.text ~bold:true ui.g (x + (w - tw) / 2) (y + (h - Gfx.char_h) / 2) text 0xFFFFFF);
+  let tw = Gfx.label_width ~bold:true text in
+  ignore (Gfx.label ~bold:true ~max_w:(w - 4) ui.g (x + max 2 ((w - tw) / 2)) (y + (h - Gfx.char_h) / 2) text 0xFFFFFF);
   let px, py = ui.press in
   ui.clicked && over && px >= x && py >= y && px < x + w && py < y + h
 
@@ -425,7 +425,7 @@ let list_item ui x y w ~selected label =
   let over = hovered ui x y w h in
   if selected then Gfx.fill ui.g x y w h accent
   else if over then Gfx.fill ui.g x y w h 0xDCE6EF;
-  ignore (Gfx.text ~max:((w - 12) / Gfx.char_w) ui.g (x + 8) (y + 3) label
+  ignore (Gfx.label ~max_w:(w - 12) ui.g (x + 8) (y + 3) label
             (if selected then 0xFFFFFF else foreground));
   let px, py = ui.press in
   ui.clicked && over && px >= x && py >= y && px < x + w && py < y + h
@@ -724,6 +724,8 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
   (* (~settle: the tick as spaced after frames that showed nothing new,
      0. when not; an event since the last frame) *)
   let spaced = ref 0. and stirred = ref false in
+  (* (its text in an antialiased face, when fontd is there: mynos-uqow) *)
+  Uifont.install ();
   let tick () = match !tick_asked with Some t -> t | None -> if !spaced > 0. then !spaced else tick0 in
   let window =
     try Display.window ~title w h with
@@ -981,7 +983,7 @@ let file_picker ui id =
         Gfx.fill ui.g x y w h 0xFFFFFF;
         Gfx.rect ui.g x y w h 0x1B3A57;
         Gfx.fill ui.g x y w 28 0x1B3A57;
-        ignore (Gfx.text ~bold:true ui.g (x + 10) (y + 6) p.title 0xFFFFFF);
+        ignore (Gfx.label ~bold:true ui.g (x + 10) (y + 6) p.title 0xFFFFFF);
         (* the places, and up *)
         let by = y + 36 in
         List.iteri (fun i (label, dir) ->
@@ -995,10 +997,10 @@ let file_picker ui id =
         let parts = List.filter (( <> ) "") (String.split_on_char '/' p.dir) in
         let cx = ref (x + 10) in
         let crumb label dir =
-          let wd = 8 * Gfx.cells label + 8 in
+          let wd = Gfx.label_width ~bold:true label + 8 in
           let over = hovered ui !cx cy wd 20 in
           if over then Gfx.fill ui.g !cx cy wd 20 0xDCE6EF;
-          ignore (Gfx.text ~bold:true ui.g (!cx + 4) (cy + 2) label accent);
+          ignore (Gfx.label ~bold:true ui.g (!cx + 4) (cy + 2) label accent);
           let px, py = ui.press in
           if ui.clicked && over && px >= !cx && px < !cx + wd && py >= cy && py < cy + 20
           then go p dir;
@@ -1024,17 +1026,17 @@ let file_picker ui id =
                 end;
                 if not e.is_dir then begin
                   let s = size_text e.size in
-                  ignore (Gfx.text ui.g (x + w - 34 - 8 * String.length s) (ry + 3) s
+                  ignore (Gfx.label ui.g (x + w - 34 - Gfx.label_width s) (ry + 3) s
                             (if selected then 0xFFFFFF else muted))
                 end) shown;
             if shown = [] then
-              ignore (Gfx.text ui.g (x + 18) (top + 4)
+              ignore (Gfx.label ui.g (x + 18) (top + 4)
                         (if p.listing = [] then "(empty, or not readable)"
                          else "(nothing here matches: All files shows the rest)") muted);
             22 * List.length shown + 4);
         (* the choice, and the answer *)
         let fy = y + h - 38 in
-        ignore (Gfx.text ~max:((w - 260) / 8) ui.g (x + 12) (fy + 5)
+        ignore (Gfx.label ~max_w:(w - 260) ui.g (x + 12) (fy + 5)
                   (match p.chosen with Some n -> join p.dir n | None -> p.dir)
                   (if p.chosen = None then muted else foreground));
         if button ui (x + w - 236) fy 110 "Cancel" then result := Some Cancelled;
@@ -1096,7 +1098,7 @@ let menu ui id =
     Fun.protect ~finally:(fun () -> in_modal := false) (fun () ->
         let row = 22 in
         let height_of l = if l = "-" then 7 else row in
-        let w = 24 + 8 * List.fold_left (fun n l -> max n (Gfx.cells l)) 8 m.labels in
+        let w = 24 + List.fold_left (fun n l -> max n (Gfx.label_width l)) 64 m.labels in
         let h = 4 + List.fold_left (fun n l -> n + height_of l) 0 m.labels in
         (* within the window *)
         let x = max 0 (min m.mx0 (ui.g.Gfx.width - w - 4))
@@ -1137,10 +1139,10 @@ let menu_bar ui id bar =
   Gfx.fill ui.g 0 (h - 1) w 1 0xD5DBE1;
   let x = ref 4 in
   List.iteri (fun m (title, items) ->
-      let mid = bar_menu id m and tw = 16 + Gfx.char_w * Gfx.cells title in
+      let mid = bar_menu id m and tw = 16 + Gfx.label_width title in
       let opened = Hashtbl.mem menus mid and over = hovered ui !x 0 tw (h - 1) in
       if opened || over then Gfx.fill ui.g !x 0 tw (h - 1) (if opened then 0x1B3A57 else 0xDDE3E8);
-      ignore (Gfx.text ui.g (!x + 8) ((h - Gfx.char_h) / 2) title (if opened then 0xFFFFFF else 0x1B2A38));
+      ignore (Gfx.label ui.g (!x + 8) ((h - Gfx.char_h) / 2) title (if opened then 0xFFFFFF else 0x1B2A38));
       let px, py = ui.press in
       if ui.clicked && over && px >= !x && py >= 0 && px < !x + tw && py < h then begin
         if not opened then begin

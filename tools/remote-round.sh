@@ -25,10 +25,17 @@ for a in "$@"; do
 done
 wait
 if grep -q '^build.* exit [1-9]' "$r"; then echo "finished: a build failed" >> "$r"; exit 1; fi
+# (MyNOX's checks run only where its image is: said, or they are missed in
+# silence, as in next's rounds of 2026-12-25)
+case " $* " in *" x86_64 "*) [ -f build/x86_64/tree/systems/mynox/ramdisk.dsk ] ||
+    echo "MyNOX NOT BUILT here, not checked (ports/busybox, tcc, make, curl, git, mynox-x: build.sh x86_64)" >> "$r" ;;
+esac
 for a in "$@"; do
-    rm -f "tmp/tests-$a.log"
+    case $a in i386) t=tmp ;; *) t=build/$a/tree/tmp ;; esac
+    rm -f "tmp/tests-$a.log" "$t/screens-gui.tgz"
     { one "suite-$a" tools/run-tests-all.sh "$a"
       cp "tmp/tests-$a.log" "$L/"
+      [ ! -f "$t/screens-gui.tgz" ] || cp "$t/screens-gui.tgz" "$L/screens-gui-$a.tgz"
       echo "$a: $(grep -ac '^ok ' "tmp/tests-$a.log") ok, $(grep -ac '^FAIL' "tmp/tests-$a.log") FAIL" >> "$r"; } &
 done
 wait

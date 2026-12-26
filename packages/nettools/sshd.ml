@@ -80,6 +80,8 @@ type console = {
   mutable vmin : int;
   mutable vtime : int;
   mutable foreground : int;
+  mutable group : int;              (* a Unix shell's foreground group, -id (0: none):
+                                       what Front says, its leader the foreground *)
   mutable last_int : int * float;   (* the last Ctrl-C a program handled: pid, when *)
   mutable size : int * int;
   mutable pty : bool;
@@ -101,7 +103,27 @@ let tree pid =
    where sh knows them (the system has module Jobs): 1.0.1's sh would take
    "-STOP" for a wrong pid, and kill the others *)
 let has_jobs = lazy (Sys.file_exists "/lib/ocaml/jobs.cmi")
+
+(* the sessions' shell: the program SHELL names, where it is not
+   MyNOS's sh.byte (MyNOX's init.rc gives /bin/sh, BusyBox's ash); else
+   sh.byte, through the runtime, as always *)
+let native_shell =
+  lazy (match Sys.getenv_opt "SHELL" with
+      | Some s when s <> "" && not (Filename.check_suffix s ".byte") && Sys.file_exists s -> Some s
+      | _ -> None)
+
+(* signals can be sent: by sh.byte's kill, or the native shell's *)
+let can_signal = lazy (Lazy.force has_jobs || Lazy.force native_shell <> None)
+
 let signal name pids =
+  match Lazy.force native_shell with
+  | Some sh ->
+    (try
+       let cmd = Printf.sprintf "kill -%s %s" name
+           (String.concat " " (List.map string_of_int pids)) in
+       ignore (Mynos.wait (Mynos.spawn sh [| sh; "-c"; cmd |]))
+     with Mynos.Error _ -> ())
+  | None ->
   if Lazy.force has_jobs then
     try
       let cmd = Printf.sprintf "kill -%s %s" name
@@ -159,13 +181,13 @@ let keys c s =
      it (has_jobs), they are ended *)
   let interrupt_foreground () =
     let pid = c.foreground in
-    let own = Lazy.force has_jobs && Mynos.process_flags pid land 0x800 <> 0 in
+    let own = Lazy.force can_signal && Mynos.process_flags pid land 0x800 <> 0 in
     let again = own && fst c.last_int = pid && Mynos.uptime () -. snd c.last_int < 1. in
     if not own || again then c.foreground <- 0;
     c.line <- ""; Buffer.clear c.input;
     write c "^C\n";
     let t = tree pid in
-    if again || not (Lazy.force has_jobs) then
+    if again || not (Lazy.force can_signal) then
       List.iter (fun p -> try Mynos.kill p with Mynos.Error _ -> ()) t
     else begin
       if own then
@@ -192,7 +214,7 @@ let keys c s =
     let ch = s.[!i] in
     incr i;
     if c.pty && ch = '\003' && c.isig && c.foreground > 0 then interrupt_foreground ()
-    else if c.pty && ch = '\026' && c.isig && c.foreground > 0 && Lazy.force has_jobs
+    else if c.pty && ch = '\026' && c.isig && c.foreground > 0 && Lazy.force can_signal
     then stop_foreground ()
     else if not c.pty || not c.canon then begin
       Buffer.add_char c.input ch;
@@ -271,7 +293,20 @@ let handle c chn msg =
          let caller = try Mynos.channel_peer chn with Mynos.Error _ -> -1 in
          let child = List.exists (fun (p : Mynos.process) -> p.p_pid = pid && p.parent = caller)
              (try Mynos.processes () with Mynos.Error _ -> []) in
-         if pid = 0 || child then c.foreground <- pid;
+         if pid = 0 || child then (c.foreground <- pid; c.group <- 0);
+         (* a group (libmynos's tcsetpgrp: BusyBox's ash, MyNOX), asked by
+            its leader or the leader's parent. The shell's own (its parent
+            is sshd): nobody in the foreground for Ctrl-C, the shell reads
+            it; a job's (ash's child asks it itself): the leader *)
+         let ps = if pid < 0 then (try Mynos.processes () with Mynos.Error _ -> []) else [] in
+         let parent_of q = match List.find_opt (fun (p : Mynos.process) -> p.p_pid = q) ps with
+           | Some p -> p.parent | None -> -1 in
+         let child = child || (pid < 0 && (-pid = caller || parent_of (-pid) = caller)) in
+         if pid < 0 && child then begin
+           c.group <- pid;
+           c.foreground <- (if parent_of (-pid) = Mynos.getpid () then 0 else -pid)
+         end;
+         let pid = abs pid in
          (* stopped by Ctrl-Z: sh continues it (fg), in the mode it had *)
          if child then begin
            (match List.assoc_opt pid c.stopped with
@@ -287,10 +322,13 @@ let handle c chn msg =
        | Console.Write data as r ->
          (* written after the lock: the client's window may make it wait *)
          after := Some (fun () -> write c data; reply chn (Console.reply r ()))
-       | Console.Size as r -> ok r c.size
+       (* without a terminal, none: isatty says no (libmynos), and a shell
+          reading a script does not take it for a person (mynos-7wqy.15) *)
+       | Console.Size as r ->
+         if c.pty then ok r c.size else reply chn (Console.error_reply "not a terminal")
        | Console.Ready as r -> ok r (Buffer.length c.input > 0 || c.eof || c.closed)
        (* (no groups: their primitive would keep it from an older MyNOS) *)
-       | Console.Front as r -> ok r c.foreground
+       | Console.Front as r -> ok r (if c.group <> 0 then c.group else c.foreground)
      with e -> Mutex.unlock c.lock; raise e);
     Mutex.unlock c.lock;
     Option.iter (fun f -> f ()) !after
@@ -315,7 +353,7 @@ let take_console () =
       let name = Printf.sprintf "ssh%d.%d" (Mynos.getpid ()) (List.length !consoles) in
       let c = { name; port = Mynos.register name; busy = false; lock = Mutex.create ();
                 input = Buffer.create 256; line = ""; eof = false; closed = false; pending = []; stopped = [];
-                canon = true; echo = true; isig = true; vmin = 1; vtime = 0; foreground = 0; last_int = (0, 0.);
+                canon = true; echo = true; isig = true; vmin = 1; vtime = 0; foreground = 0; group = 0; last_int = (0, 0.);
                 size = (80, 24); pty = false; out = ignore } in
       consoles := c :: !consoles;
       ignore (Thread.create serve c);
@@ -328,7 +366,7 @@ let release c =
   Mutex.lock c.lock;
   List.iter (fun r -> reply r.chn (read_reply "")) c.pending;
   c.pending <- []; c.stopped <- []; Buffer.clear c.input; c.line <- ""; c.eof <- false; c.closed <- false;
-  c.foreground <- 0; c.last_int <- (0, 0.);
+  c.foreground <- 0; c.group <- 0; c.last_int <- (0, 0.);
   c.canon <- true; c.echo <- true; c.isig <- true; c.out <- ignore;
   Mutex.unlock c.lock;
   Mutex.lock consoles_lock; c.busy <- false; Mutex.unlock consoles_lock
@@ -371,10 +409,16 @@ let start ~user ~env:more ~pty ~command ~output ~errors:_ ~exited =
   let env = Array.append
       (Array.of_list (List.filter (fun kv ->
            not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
-                  [ "MYNOS_CONSOLE"; "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR"; "USER";
-                    "DISPLAY"; "XAUTHORITY"; "PULSE_SERVER"; "MYNOS_DISPLAY"; "MYNOS_CLIPBOARD"; "MYNOS_SOUND" ]))
+                  ([ "MYNOS_CONSOLE"; "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR"; "USER";
+                     "DISPLAY"; "XAUTHORITY"; "PULSE_SERVER"; "MYNOS_DISPLAY"; "MYNOS_CLIPBOARD"; "MYNOS_SOUND" ]
+                   @ if Lazy.force native_shell <> None then [ "PATH"; "HOME" ] else [])))
            (Array.to_list (Mynos.environment ()))))
-      [| "MYNOS_CONSOLE=" ^ c.name; "PATH=/usr/local/bin:/bin:/sbin"; "HOME=/home/user"; "OCAMLLIB=/lib/ocaml"; "USER=" ^ user |] in
+      (Array.append
+         [| "MYNOS_CONSOLE=" ^ c.name; "HOME=/home/user"; "OCAMLLIB=/lib/ocaml"; "USER=" ^ user |]
+         (* (a native shell: the PATH sshd was given, MyNOX's) *)
+         (match Lazy.force native_shell, Sys.getenv_opt "PATH" with
+          | Some _, Some p -> [| "PATH=" ^ p |]
+          | _ -> [| "PATH=/usr/local/bin:/bin:/sbin" |])) in
   let x11 = more in
   (* (a name of this session's only: the display's number is free again,
      and taken, while the last one's bridge is still ending) *)
@@ -384,10 +428,12 @@ let start ~user ~env:more ~pty ~command ~output ~errors:_ ~exited =
     | Some d -> Xbridge.environment d ~sound:(List.mem_assoc "PULSE_SERVER" more) @ more
     | None -> more in
   let env = Array.append env (Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) more)) in
-  let argv = match command with
-    | None -> [| "ocamlrun"; "/bin/sh.byte" |]
-    | Some cmd -> [| "ocamlrun"; "/bin/sh.byte"; "-c"; cmd |] in
-  let pid = try Mynos.spawn ~env "ocamlrun" argv with e -> release c; raise e in
+  let prog, argv = match Lazy.force native_shell, command with
+    | Some sh, None -> sh, [| "-sh" |]
+    | Some sh, Some cmd -> sh, [| sh; "-c"; cmd |]
+    | None, None -> "ocamlrun", [| "ocamlrun"; "/bin/sh.byte" |]
+    | None, Some cmd -> "ocamlrun", [| "ocamlrun"; "/bin/sh.byte"; "-c"; cmd |] in
+  let pid = try Mynos.spawn ~env prog argv with e -> release c; raise e in
   Option.iter (fun d -> bridge ~x11 d pid) display;
   if !verbose then log (Printf.sprintf "%s: session %s, sh %d" user c.name pid);
   let stopped = ref false in

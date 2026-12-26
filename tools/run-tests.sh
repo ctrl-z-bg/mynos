@@ -7,7 +7,7 @@
 #   a  the first boots: bytecode, effects, the ATA disk, FAT, domains
 #   b  the library, files, the kernel stress test, spawning, the console,
 #      Ariadne's core, typed IPC between machines (nettools' ipcd)
-#   c  without COM2, and restarting again and again
+#   c  without COM2, and restarting again and again; MyNOX, where built
 #   d  the graphical session: its windows, the recorder, Files, the Tour
 #   e  the network, then the whole system driven by the keyboard, in four
 #      parts that boot at once: e the shell, the toplevel and the editors;
@@ -23,7 +23,11 @@
 # directory where the graphical session's screens are kept; LANES the
 # lanes to run (default "a b c d e f g h i k", and j on AArch64): the checks
 # of the others that find nothing say "skip", and do not count;
-# KEEP keeps the temporary files (logs, screens) and says where
+# KEEP keeps the temporary files (logs, screens) and says where;
+# EXT2DISK=1 the system's disk an ext2 one wherever it is a FAT one (the
+# sticks, and lane a's FAT checks, as they are;
+# doc/decisions/ext2-system-disk.md): in the test container, which has
+# e2fsprogs
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -90,10 +94,30 @@ print(" ".join(busy))')
     fi
 fi
 tmp=$(mktemp -d)
-# (Ariadne's package version, its spec's: it changes often)
-ariadne_version=$(sed -n "s/^VERSION=['\"]*\([^'\"]*\).*/\1/p" packages/ariadne/spec 2>/dev/null)
+# (a package's version, its spec's: written here, a check fails at the
+# next version of the package)
+pkg_version() { sed -n "s/^VERSION=['\"]*\([^'\"]*\).*/\1/p" "packages/$1/spec" 2>/dev/null; }
+ariadne_version=$(pkg_version ariadne)
 if [ -n "${KEEP:-}" ]; then echo "run-tests.sh: files kept in $tmp" >&2
 else trap 'rm -rf "$tmp"' EXIT; fi
+
+# the system's disk in the checks: the images, the service that has it, its
+# process; with an ext2 one, mtools' names do the same on it
+# (tools/ext2-disk.py), here and in the scripts called
+disk16=tests/fat/fat16.img disk32=tests/fat/fat32.img diskemu=tests/emu/emu.img diskpair=tests/fat/fat16.img fs=fatfs fsp=fatfs
+if [ -n "${EXT2DISK:-}" ]; then
+    [ -n "${MYNOS_TEST_CONTAINER:-}" ] || { echo "run-tests.sh: EXT2DISK=1 only in the test container (tools/run-tests-all.sh)" >&2; exit 2; }
+    for i in 16 32 emu; do
+        eval "from=\$disk$i"
+        [ ! -f "$from" ] || { tools/ext2-disk.py make "$tmp/ext2-$i.img" $(($(stat -c %s "$from") / 1048576)) "$from"; eval "disk$i=$tmp/ext2-$i.img"; }
+    done
+    # (the two machines' of lane h 4 MB larger: a 16 MB ext2 has 1 MB of
+    # inodes, and their recordings filled the rest)
+    [ ! -f tests/fat/fat16.img ] || { diskpair=$tmp/ext2-pair.img; tools/ext2-disk.py make "$diskpair" 20 tests/fat/fat16.img; }
+    fs=ext2 fsp=ext2fs
+    tools/ext2-disk.py shims "$tmp/shims"; PATH=$tmp/shims:$PATH
+fi
+export disk16 disk32 diskemu fsp
 log=$tmp/log1 log2=$tmp/log2 log3=$tmp/log3 log4=$tmp/log4 log5=$tmp/log5
 log6=$tmp/log6 log7=$tmp/log7 log8=$tmp/log8 log9=$tmp/log9 logf=$tmp/logf
 logs=$tmp/logs logn=$tmp/logn
@@ -582,6 +606,256 @@ sys.exit(0 if sys.argv[1].encode() in s else 1)' "$1"
 fi
 }
 
+sec_mynox() {
+# MyNOX (systems/mynox, mynos-7wqy.2), where it is built (the x86-64's
+# tree, after tools/build-mynox.sh): it boots to BusyBox's ash in
+# /home/user, and commands typed at its console run: a pipe, awk, a file
+# on the FAT disk, a script, vi; and the host logs in through SSH
+# (nettools' sshd, a password in /etc/secrets/ssh/passwd; host port 47622),
+# its command run by ash (mynos-7wqy.11)
+if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
+    cp tests/fat/fat16.img tests/fat/run-mynox.img
+    printf 'user mynox-pw\n' > "$tmp/mx-passwd"
+    tools/in-container.sh dev sh -c "mmd -i tests/fat/run-mynox.img ::/etc/secrets ::/etc/secrets/ssh 2>/dev/null; mcopy -o -i tests/fat/run-mynox.img $tmp/mx-passwd ::/etc/secrets/ssh/passwd"
+    # git over the network (mynos-7wqy.17), where git has https: a server of
+    # our own on the host, no internet (tests/mynox/gitserve.py: one commit,
+    # git's dumb HTTP; 47643 a certificate for 10.0.2.2 from tests/mynox's
+    # CA, which MyNOX is given in /home/user/ca.pem; 47644 one for another
+    # name)
+    gs=
+    if [ -x build/mynox-tools/usr/libexec/git-core/git-remote-https ]; then
+        tools/in-container.sh dev sh -c "mmd -i tests/fat/run-mynox.img ::/home ::/home/user 2>/dev/null; mcopy -o -i tests/fat/run-mynox.img tests/mynox/ca.pem ::/home/user/ca.pem"
+        mkdir -p "$tmp/gitserve"
+        python3 tests/mynox/gitserve.py "$tmp/gitserve" 47643 tests/mynox/server.pem tests/mynox/server.key \
+            47644 tests/mynox/wrong.pem tests/mynox/wrong.key > "$tmp/gitserve.log" 2>&1 &
+        gs=$!
+    fi
+    : > "$tmp/logmx"
+    MEM=512 VIRTIO=1 NET=1 NETDEV=user,id=n0,hostfwd=tcp:127.0.0.1:47622-:22 \
+        DISK=tests/fat/run-mynox.img tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        systems/mynox/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logmx" \
+        -monitor "unix:$tmp/mon-mx,server,nowait" -machine vmport=off &
+    qemu=$!
+    i=0
+    while [ $i -lt $((60 * slow)) ] && ! grep -aq '^~ # ' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # (the values only in the output: "mynox-$X" is typed, mynox-ok shown)
+    tools/type-keys.py "$tmp/mon-mx" 'X=ok; echo mynox-$X-$(pwd)\n'
+    tools/type-keys.py "$tmp/mon-mx" 'seq 1 100 | awk "{s+=\$1} END {print \"mynox-sum-\" s}"\n'
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-disk > /home/user/mx.txt; tr a-z A-Z < /home/user/mx.txt\n'
+    tools/type-keys.py "$tmp/mon-mx" 'echo "for i in 1 2 3; do printf \$i; done" > /tmp/s.sh; echo mynox-script-$(sh /tmp/s.sh)\n'
+    tools/type-keys.py "$tmp/mon-mx" 'echo abc > /tmp/v.txt; vi -c "s/b/Y/" -c wq /tmp/v.txt; echo mynox-vi-$(cat /tmp/v.txt)\n'
+    i=0
+    while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-vi-aYc' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # vi by hand: without a file (it opened NULL, and fell), then a file
+    # typed into and written; ping (an ICMP echo through netd: QEMU's
+    # network answers its own address)
+    tools/type-keys.py "$tmp/mon-mx" 'vi\n'; sleep $((2 * slow))
+    tools/type-keys.py "$tmp/mon-mx" ':q!\n'; sleep 1
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-vi-none-$?\n'; sleep 1
+    tools/type-keys.py "$tmp/mon-mx" 'vi /tmp/k.txt\n'; sleep $((2 * slow))
+    tools/type-keys.py "$tmp/mon-mx" 'imynox-kb{esc}'; sleep 1
+    tools/type-keys.py "$tmp/mon-mx" ':wq\n'; sleep 1
+    tools/type-keys.py "$tmp/mon-mx" 'tr a-z A-Z < /tmp/k.txt\n'; sleep 1
+    tools/type-keys.py "$tmp/mon-mx" 'ping -c 2 10.0.2.2 > /tmp/p.txt; echo mynox-ping-$? $(grep -c "bytes from" /tmp/p.txt)\n'
+    i=0
+    while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-ping-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # /etc's files (mynos-etc: who I am, DHCP's name server), nettools'
+    # commands by name (ssh-keygen)
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-etc-$(whoami)-$(grep -c ^nameserver /etc/resolv.conf)\n'
+    tools/type-keys.py "$tmp/mon-mx" 'ssh-keygen > /tmp/kg.txt 2>&1; echo mynox-keygen-$?\n'
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-keygen-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # /proc (procfs, mynos-7wqy.9): pidof finds init and the shell, ps shows
+    # the arguments, a static program its own file (env -i too); typed once
+    # ssh-keygen is done (typed while it ran, its echo fell into its line)
+    tools/type-keys.py "$tmp/mon-mx" 'sleep 30 & echo mynox-proc-$(pidof -s init)-$(pidof sleep | grep -cw $!)-$(ps -o args | grep -c "^sleep 30")-$(env -i /usr/bin/readlink /proc/self/exe)\n'
+    # (/proc's line written, before anything else is typed: its echo is
+    # not to fall inside the line)
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-proc-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # the network as ifconfig and route see it (netd's interfaces,
+    # mynos-7wqy.16): eth0's address the one netd got, the default route
+    # its gateway, setting refused (typed once ssh-keygen and /proc's line
+    # are done: what is typed while a program runs is its own)
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-if-$(ifconfig eth0 | grep -o "inet addr:[0-9.]*" | cut -d: -f2)-$(route -n | grep -c "^0.0.0.0 *10.0.2.2 ")-$(grep -c "eth0:" /proc/net/dev)-$(ifconfig eth0 10.9.9.9 2>&1 | grep -c "not permitted")\n'
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-if-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # git clone over https, the certificate checked: by tests/mynox's CA,
+    # yes; by Mozilla's (/share/cacert.pem, curl's own), no; for another
+    # name, no. Then over ssh (nettools' ssh, -o as OpenSSH's), to MyNOX's
+    # own sshd with the key just made, and a push back (mynos-7wqy.17)
+    if [ -n "$gs" ]; then
+        tools/type-keys.py "$tmp/mon-mx" 'cd /tmp; GIT_SSL_CAINFO=/home/user/ca.pem git clone -q https://10.0.2.2:47643/r.git hr; echo mynox-https-$?-$(cat hr/README); git clone -q https://10.0.2.2:47643/r.git h2 2>/dev/null; echo mynox-untrusted-$?; GIT_SSL_CAINFO=/home/user/ca.pem git clone -q https://10.0.2.2:47644/r.git h3 2>/dev/null; echo mynox-wrongname-$?; wget -q -O /tmp/wr https://10.0.2.2:47643/r.git/HEAD 2>/dev/null; echo mynox-wget-$?-$(cut -c1-9 /tmp/wr); cd\n'
+        i=0
+        while [ $i -lt $((60 * slow)) ] && ! grep -aq 'mynox-wget-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+        tools/type-keys.py "$tmp/mon-mx" 'ssh-keygen -y >> /etc/secrets/ssh/authorized_keys; cd /tmp; GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new" git clone -q user@localhost:/tmp/hr sr && cd sr && echo three > c && git add c && git -c user.name=M -c user.email=m@l commit -qm three && git push -q origin HEAD:refs/heads/pushed; echo mynox-gitssh-$?-$(git -C /tmp/hr branch | grep -c pushed); cd\n'
+        i=0
+        while [ $i -lt $((60 * slow)) ] && ! grep -aq 'mynox-gitssh-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    fi
+    # SSH: the password given by SSH_ASKPASS, no terminal (sshd makes its
+    # host key at its first start: tried again until it answers)
+    printf '#!/bin/sh\necho mynox-pw\n' > "$tmp/mx-askpass"; chmod +x "$tmp/mx-askpass"
+    i=0
+    while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-ssh-ok' "$tmp/logmx-ssh" 2>/dev/null; do
+        SSH_ASKPASS="$tmp/mx-askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
+            ssh -p 47622 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 \
+                'X=ok; echo mynox-ssh-$X $0 $(echo a b | wc -w); [ -t 1 ] || echo mynox-no-$X-tty' < /dev/null >> "$tmp/logmx-ssh" 2>&1 || sleep 2
+        i=$((i + 3))
+    done
+    # and a session with a terminal: ash's prompt, Ctrl-C to its job (the
+    # foreground group, through sshd's console)
+    if grep -aq 'mynox-ssh-ok' "$tmp/logmx-ssh" 2>/dev/null; then
+        (sleep 3; printf 'X=a; [ -t 1 ] && echo mynox-is-$X-tty\r'; sleep 1
+         printf 'sleep 30\r'; sleep 2; printf '\003'; sleep 2
+         printf 'echo mynox-int-$?\r'; sleep 2; printf 'exit\r'; sleep 1) |
+            SSH_ASKPASS="$tmp/mx-askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
+                ssh -tt -p 47622 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                    -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 2>&1 |
+            tr -d '\r' >> "$tmp/logmx-ssh" || true
+    fi
+    # MyNOX 1's tools, where built (build/mynox-tools): a C program
+    # compiled and run, a project made (mynos-7wqy.4)
+    if [ -x build/mynox-tools/usr/bin/tcc ] && grep -aq 'mynox-ssh-ok' "$tmp/logmx-ssh" 2>/dev/null; then
+        SSH_ASKPASS="$tmp/mx-askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
+            ssh -p 47622 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 \
+                'mkdir -p /tmp/p && cd /tmp/p &&
+                 printf "#include <stdio.h>\nint main(int c, char ** v) { printf(\"mynox-cc-%%s-%%d\\\\n\", v[1], c); return 0; }\n" > h.c &&
+                 cc -o h h.c && ./h ok
+                 printf "int twice(int x) { return 2 * x; }\n" > u.c
+                 printf "#include <stdio.h>\nint twice(int);\nint main(void) { printf(\"mynox-make-%%d\\\\n\", twice(21)); return 0; }\n" > m.c
+                 printf "p: m.o u.o\n\t\$(CC) -o \$@ m.o u.o\n%%.o: %%.c\n\t\$(CC) -c \$<\n" > Makefile
+                 make CC=cc > /dev/null && ./p' < /dev/null >> "$tmp/logmx-ssh" 2>&1 || true
+    fi
+    if [ -x build/mynox-tools/usr/bin/git ] && grep -aq 'mynox-ssh-ok' "$tmp/logmx-ssh" 2>/dev/null; then
+        SSH_ASKPASS="$tmp/mx-askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
+            ssh -p 47622 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 \
+                'mkdir -p /home/user/g && cd /home/user/g && git init -q &&
+                 git config user.name MyNOX && git config user.email mynox@localhost &&
+                 echo one > a.txt && git add a.txt && git commit -q -m first &&
+                 echo two >> a.txt && git commit -q -am second &&
+                 echo "mynox-git-$(git log --oneline | wc -l)-$(git diff HEAD~1 | grep -c "^+two")"' \
+            < /dev/null >> "$tmp/logmx-ssh" 2>&1 || true
+    fi
+    sed 's/^/mynox: ssh: /' "$tmp/logmx-ssh" >> "$part" 2>/dev/null || true
+    # X, where built (ports/mynox-x, mynos-7wqy.5): startx (displayd's
+    # session, Xmynos -rooted, twm, xclock, an xterm under the pointer); a
+    # command typed in the xterm writes a file; exit ends the session; the
+    # console, back, reads the file
+    if [ -x build/mynox-tools/usr/bin/Xmynos ]; then
+        tools/type-keys.py "$tmp/mon-mx" '(startx > /tmp/sx.log 2>&1 &)\n'
+        sleep $((15 * slow))
+        [ -z "${SHOTS:-}" ] || printf 'screendump %s/mynox-x.ppm\n' "$SHOTS" | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1 || true
+        # X as the only view (Xmynos -rooted -fullscreen): no top bar of
+        # displayd's, the screen's top rows X's own (its root, black)
+        printf 'screendump %s/mx-x.ppm\n' "$tmp" | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1; sleep 1
+        python3 - "$tmp/mx-x.ppm" >> "$part" 2>/dev/null <<'PY' || true
+import sys
+d = open(sys.argv[1], 'rb').read()
+f = d.split(b'\n', 3)                       # P6, size, max, pixels
+w, h = map(int, f[1].split())
+px = f[3]
+row = [px[(4 * w + x) * 3:(4 * w + x) * 3 + 3] for x in range(300, 700)]
+print('mynox: x: the top rows X\'s, no top bar' if all(p == b'\0\0\0' for p in row) else 'mynox: x: a top bar at the top')
+PY
+        # the pointer (the PS/2 mouse: QEMU's vmmouse off, -machine
+        # vmport=off, which the monitor's mouse_move does not move) off the
+        # xterm: what is typed is not its (twm's focus follows the pointer);
+        # back on it, it is
+        printf 'mouse_move 400 300\n' | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1; sleep 1
+        tools/type-keys.py "$tmp/mon-mx" 'echo mynox-nofocus > /home/user/nf.txt\n'; sleep 1
+        printf 'mouse_move -500 -200\n' | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1; sleep 1
+        tools/type-keys.py "$tmp/mon-mx" 'echo mynox-x-$((6 * 7)) > /home/user/x.txt; exit\n'
+        sleep $((6 * slow))
+        tools/type-keys.py "$tmp/mon-mx" 'echo mynox-after-x-$(cat /home/user/x.txt)-$(ls /home/user/nf.txt 2>/dev/null | wc -l)\n'
+        i=0
+        while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-after-x-' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    fi
+    # off, as a person does: poweroff (init's power service, the disk
+    # written first), a file written just before; QEMU ends by itself
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-off > /home/user/off.txt; poweroff\n'
+    i=0
+    while [ $i -lt $((40 * slow)) ] && kill -0 $qemu 2>/dev/null; do sleep 1; i=$((i + 1)); done
+    if kill -0 $qemu 2>/dev/null; then
+        printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-mx" >/dev/null 2>&1 || true
+    else
+        echo "mynox: poweroff: QEMU ended by itself" >> "$part"
+    fi
+    wait $qemu 2>/dev/null || true
+    [ -z "$gs" ] || kill $gs 2>/dev/null || true
+    tools/in-container.sh dev mtype -i tests/fat/run-mynox.img ::/home/user/off.txt 2>&1 |
+        sed 's/^/mynox: poweroff: on the disk: /' >> "$part"
+    # (the disk as the host reads it: the file written there; on a line of
+    # its own, the log ends with the prompt)
+    echo >> "$tmp/logmx"
+    tools/in-container.sh dev mtype -i tests/fat/run-mynox.img ::/home/user/mx.txt 2>&1 |
+        sed 's/^/mynox: on the disk: /' >> "$tmp/logmx"
+    sed 's/^/mynox-log: /' "$tmp/logmx" >> "$part"
+    rm -f tests/fat/run-mynox.img
+fi
+}
+
+sec_mynox_ext2() {
+# MyNOX on an ext2 system disk, by choice (FAT stays the default; fstab's
+# disk: fatfs hands an ext2 volume to ext2fs): what a person does there,
+# as on FAT and more: a symbolic and a hard link, a script's mode,
+# names that differ in case, git, make; then the machine stopped with no
+# warning (QEMU's quit) after one file written and synced and one not:
+# e2fsck must find the volume consistent, and both files there at the
+# next start; an orderly poweroff after, e2fsck again. The files' owner
+# (uid 1000 against getuid's 0, mynos-goer) is written down, not judged
+if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && [ -x build/mynox-tools/usr/bin/git ] &&
+   command -v mke2fs >/dev/null 2>&1 && command -v e2fsck >/dev/null 2>&1; then
+    mx2=$tmp/mx-ext2.img
+    tools/ext2-disk.py make "$mx2" 64 tests/fat/fat16.img > "$tmp/mx2-make.txt" 2>&1
+    # (a log for each start: QEMU's serial file begins anew at each)
+    mx2_boot() {
+        mx2log=$tmp/logmx2-$1
+        : > "$mx2log"
+        MEM=512 VIRTIO=1 NET=1 DISK=$mx2 tools/run-qemu.sh "$ocamlrun" \
+            services/registry/registry services/fs/memrofs/memrofsd systems/mynox/ramdisk.dsk \
+            -- -display none -serial null -serial "file:$mx2log" \
+            -monitor "unix:$tmp/mon-mx2,server,nowait" &
+        qemu=$!
+        i=0
+        while [ $i -lt $((60 * slow)) ] && ! grep -aq '# $' "$mx2log"; do sleep 1; i=$((i + 1)); done
+        sleep 3
+    }
+    # COMMAND WAITED-FOR: typed at the console, its line awaited
+    mx2_say() {
+        tools/type-keys.py "$tmp/mon-mx2" "$1\\n"
+        i=0
+        while [ $i -lt $((60 * slow)) ] && ! grep -aq "$2" "$mx2log"; do sleep 1; i=$((i + 1)); done
+    }
+    mx2_boot 1
+    mx2_say 'cd /home/user; ln -s /etc/passwd pw; echo x > a; ln a b; echo "#!/bin/sh" > s.sh; echo "echo hi" >> s.sh; chmod 755 s.sh; touch Ab ab; echo mx2-fs-$(readlink pw)-$(stat -c %h a)-$(./s.sh)-$(stat -c %a s.sh)-$(ls | grep -ic "^ab$")' 'mx2-fs-[^$]'
+    mx2_say 'mkdir g; cd g; git init -q; echo one > f; git add f; git -c user.name=M -c user.email=m@l commit -qm one; echo mx2-git-$(git rev-list --count HEAD)-$(git status --short | wc -l); cd /home/user' 'mx2-git-[0-9]'
+    mx2_say 'mkdir p; cd p; echo "int main(void) { return 42; }" > m.c; echo "m: m.c" > Makefile; printf "\tcc -o m m.c" >> Makefile; echo >> Makefile; make > /dev/null; ./m; echo mx2-make-$?; cd /home/user' 'mx2-make-[0-9]'
+    mx2_say 'echo mx2-uid-$(stat -c %u /home/user/a)-$(id -u)' 'mx2-uid-[0-9]'
+    mx2_say 'echo kept > before.txt; sync; echo also > after.txt; echo mx2-writ$((0))ten' 'mx2-writ0ten'
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-mx2" >/dev/null 2>&1
+    wait $qemu 2>/dev/null || true
+    e2fsck -fn "$mx2" > "$tmp/mx2-fsck1.txt" 2>&1; echo "mynox-ext2: e2fsck after a stop with no warning: $?" >> "$part"
+    mx2_boot 2
+    mx2_say 'echo mx2-back-$(cat /home/user/before.txt)-$(cat /home/user/after.txt)-$(cat /home/user/g/f)' 'mx2-back-[a-z]'
+    tools/type-keys.py "$tmp/mon-mx2" 'poweroff\n'
+    i=0
+    while [ $i -lt $((40 * slow)) ] && kill -0 $qemu 2>/dev/null; do sleep 1; i=$((i + 1)); done
+    kill -0 $qemu 2>/dev/null && printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-mx2" >/dev/null 2>&1
+    wait $qemu 2>/dev/null || true
+    e2fsck -fn "$mx2" > "$tmp/mx2-fsck2.txt" 2>&1; echo "mynox-ext2: e2fsck after poweroff: $?" >> "$part"
+    # (and the superblock marked clean: s_state, byte 1082, bit 0; init's
+    # fs/1 finish before the power goes)
+    python3 -c 'import sys; d = open(sys.argv[1], "rb").read(1084); print("mynox-ext2: the superblock clean after poweroff: " + ("yes" if d[1082] & 1 else "no"))' "$mx2" >> "$part" 2>/dev/null || true
+    cat "$tmp/logmx2-1" "$tmp/logmx2-2" | tr -d '\r' | grep -aoE 'mx2-(fs|git|make|uid|back)-[^ ]*' | sed 's/^/mynox-ext2: /' >> "$part"
+    rm -f "$mx2"
+fi
+}
+
 sec_virtio() {
 # virtio devices only (mynos-btq.2): a keyboard (the PC's controller is
 # off: every key typed here comes through consoled's virtio driver), a
@@ -593,7 +867,7 @@ sec_virtio() {
 # button, through QMP, opens the clock)
 virtio_disk= virtio_net= virtio_gui=
 if [ -f system/ramdisk.dsk ] && [ -f system/vblkd ] && [ -f tests/fat/fat16.img ]; then
-    cp tests/fat/fat16.img tests/fat/run-virtio.img
+    cp $disk16 tests/fat/run-virtio.img
     : > "$tmp/logv"
     MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -683,11 +957,11 @@ p_disk= p_fb= p_gui= p_text= p_off= usbdev=
 [ "$1" = raspi3ap ] && usbdev="-device usb-kbd -device usb-mouse"
 if [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] &&
    [ -f system/sdhcid ] && [ -f tests/fat/fat16.img ]; then
-    python3 - tests/fat/fat16.img tests/fat/run-raspi.img <<'PY'
+    python3 - $disk16 tests/fat/run-raspi.img ${EXT2DISK:+ext2} <<'PY'
 import struct, sys
 data = open(sys.argv[1], 'rb').read()
 mbr = bytearray(512)
-mbr[446:462] = struct.pack('<B3sB3sII', 0, b'\xfe\xff\xff', 0x06, b'\xfe\xff\xff', 2048, len(data) // 512)
+mbr[446:462] = struct.pack('<B3sB3sII', 0, b'\xfe\xff\xff', 0x83 if sys.argv[3:] else 0x06, b'\xfe\xff\xff', 2048, len(data) // 512)
 mbr[510:512] = b'\x55\xaa'
 img = bytes(mbr) + bytes(2048 * 512 - 512) + data
 open(sys.argv[2], 'wb').write(img + bytes(32 * 1024 * 1024 - len(img)))
@@ -779,7 +1053,7 @@ sec_raspi4() {
 raspi4_disk= raspi4_off=
 if [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] &&
    [ -f system/sdhcid ] && [ -f tests/fat/fat16.img ]; then
-    cp tests/fat/fat16.img tests/fat/run-raspi4.img
+    cp $disk16 tests/fat/run-raspi4.img
     : > "$tmp/logpi4"
     MACHINE=raspi4b tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -827,7 +1101,7 @@ sec_ohci() {
 # of its own (bulk transfers): mounted at /mnt/usb0, a file read
 if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
     : > "$tmp/logohci"
-    cp tests/fat/fat16.img "$tmp/ohcidisk.img"
+    cp $disk16 "$tmp/ohcidisk.img"
     cp tests/fat/fat16.img "$tmp/ohcistick.img"
     DISK=$tmp/ohcidisk.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -868,7 +1142,7 @@ sec_usbdev() {
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
     : > "$tmp/logudev"; uhc= uds= udn=
     case ${ARCH:-i386} in aarch64) uhcs=qemu-xhci ;; *) uhcs="qemu-xhci pci-ohci usb-ehci" ;; esac
-    cp tests/fat/fat16.img tests/fat/run-usbdev.img
+    cp $disk16 tests/fat/run-usbdev.img
     tools/in-container.sh dev mcopy -i tests/fat/run-usbdev.img tests/usb/usbdev ::/home/user/usbdev
     n=0
     for c in $uhcs; do
@@ -920,7 +1194,7 @@ if [ "${ARCH:-i386}" = aarch64 ] && [ -f system/usbd ]; then
     # (a disk of its own, the system's fatfs's: the stick put in later is
     # another drive, mounted at /mnt/usb0; without one, the stick would be
     # the disk, as a Pi started from USB has it)
-    cp tests/fat/fat16.img "$tmp/usbdisk.img"
+    cp $disk16 "$tmp/usbdisk.img"
     # (and a USB speaker, QEMU's usb-audio, heard through a WAV file: the
     # machine has no sound card of its own; mynos-7xhb)
     rm -f "$tmp/usbsnd.wav"
@@ -1030,7 +1304,7 @@ sec_emu() {
 # then camlboy (emutest_gb.byte) and the MSX (emutest_msx.byte) the same
 # way, and the MSX2 (emutest_msx.byte msx2: a test ROM against openMSX)
 if [ -f tests/emu/emu.img ] && [ -f system/ramdisk.dsk ]; then
-    cp tests/emu/emu.img "$tmp/emu.img"
+    cp $diskemu "$tmp/emu.img"
     # firmware MyNOS does not ship, the owner's for its tests (never in the
     # repository or a package): in tmp/firmware, if there. ESXDOS (its
     # zip unpacked in tmp/firmware/esxdos): the DivIDE's ESXIDE.BIN, and a
@@ -1264,7 +1538,7 @@ sec_saver() {
 saver_ok= bgsession_ok=
 if [ -f gui/screensaver.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logsv"
-    cp tests/fat/fat16.img tests/fat/run-saver.img
+    cp $disk16 tests/fat/run-saver.img
     DISK=tests/fat/run-saver.img MEM=512 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         system/ramdisk.dsk \
@@ -1356,7 +1630,7 @@ sec_files_window() {
 filewin_ok=
 if [ -f tests/clipboard/clipfiles.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logfw"
-    cp tests/fat/fat16.img tests/fat/run-files.img
+    cp $disk16 tests/fat/run-files.img
     tools/in-container.sh dev sh -c "mcopy -i tests/fat/run-files.img tests/clipboard/clipfiles.byte ::/home/user/"
     DISK=tests/fat/run-files.img MEM=512 POINTER=mouse tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -1496,7 +1770,7 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ]; then
     gdisk=
     if [ -f tests/fat/fat16.img ]; then
         gdisk=tests/fat/run-gui.img
-        cp tests/fat/fat16.img "$gdisk"
+        cp $disk16 "$gdisk"
         # its own port (the seventh boot, at the same time, has 47090)
         sed 's/:47090/:47091/' tests/net/llm-test.env > tests/fat/run-gui.env
         # the packages' repository: the host's copy (tools/pkg-build.sh)
@@ -1687,7 +1961,9 @@ PY
     # (a click places the field's cursor: End first, then erase)
     click 850 12; sleep 2; click 100 119; sleep 1
     tools/type-keys.py "$tmp/mon-g" '{end}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}/home/user/old-boot.trc'
-    click 364 117; sleep 5
+    click 364 117
+    # (the ghost waited for, not 5 s: once missing in a whole suite, mynos-uru0)
+    waitpx 30 'count(0xF1F2F3, 132, 270, 1010, 322, 2) > 300'; sleep 1
     mon "screendump $tmp/gui17.ppm"
     # Files (the menu's eighth item, at 40,70): /tmp (the third place),
     # aw.txt (the agent's), Copy; Home (the first: /home/user), Paste, Open
@@ -1870,7 +2146,9 @@ assert count(g17, 0xF1F2F3, 132, 270, 1010, 322) > 300, "another boot's service,
 # viewed (its words, and the Back button)
 assert px(g18, 500, 59) == 0x2D6CA2, "the Files window, focused"
 assert px(g18, 340, 80) == 0x1B3A57, "the Files window's header"
-assert count(g19, 0x1A2228, 230, 180, 900, 220, 1) > 40, "a text viewed"
+# (its ink: dark pixels, not one colour: text is antialiased, mynos-uqow)
+assert sum(1 for x in range(230, 900) for y in range(180, 220)
+           if sum((px(g19, x, y) >> s) & 255 for s in (0, 8, 16)) < 0x120) > 40, "a text viewed"
 assert px(g19, 820, 161) == 0x2D6CA2, "the viewer's Back button"
 # the tour: its window, then a lesson in the System window, at the birth
 # of hello: the green arrow, the processes taking no part faint
@@ -1884,6 +2162,8 @@ assert px(g22, 850, 104) == 0x2D6CA2, "the Agents window: Stop everything"
 assert count(g22, 0xFFFFFF, 30, 472, 510, 725) > 20000 and count(g22, 0xFFFFFF, 526, 472, 1004, 725) > 20000, \
     "the Agents window: the board, what changed"
 PY
+    # (failed: the screens left in tmp/, remote-round.sh takes them along)
+    [ -n "$gui_ok" ] || { mkdir -p tmp; tar -C "$tmp" -czf tmp/screens-gui.tgz $(cd "$tmp" && ls gui*.ppm w.ppm) || true; }
 fi
 }
 
@@ -1896,7 +2176,7 @@ sec_viewer() {
 if [ -f system/ramdisk.dsk ] && [ -f tests/viewer/viewer.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logv"
     vdisk=tests/fat/run-viewer.img
-    cp tests/fat/fat16.img "$vdisk"
+    cp $disk16 "$vdisk"
     tools/in-container.sh dev sh -c "mcopy -i $vdisk tests/viewer/viewer.byte ::/home/user/vncd.byte"
     # (the viewer holds 52 MB itself: at 256 a system 2 MB larger than the
     # day before was too much for it, on the i386, mynos-pfix)
@@ -1945,12 +2225,12 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     idisk=$w.img
     rm -rf "$w"; mkdir -p "$w/ipc" "$w/pkg"
     tar -xf "$nt" -C "$w/pkg" ./nettools.byte
-    printf 'fatfs read-only\n' > "$w/ipc/exports"
+    echo "$fs read-only" > "$w/ipc/exports"
     printf 'self 127.0.0.1\n' > "$w/ipc/peers"
     printf 'hello, ipc!\n' > "$w/ipc/hello.txt"
     python3 -c "import sys; open(sys.argv[1], 'wb').write(bytes(i % 251 for i in range(100000)))" \
         "$w/ipc/big.bin"
-    cp tests/fat/fat16.img "$idisk"
+    cp $disk16 "$idisk"
     tools/in-container.sh dev sh -c "mmd -i $idisk ::/etc/ipc && mcopy -i $idisk $w/ipc/* ::/etc/ipc/ && mcopy -i $idisk $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $idisk tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mmd -i $idisk ::/home/user/proj && mcopy -i $idisk tests/mounts/fsdirect.byte tests/mounts/fsmap.byte tests/mounts/fencetry tests/mounts/fence.sh tests/mounts/fence-net.sh ::/home/user/proj/"
     NET=1 DISK=$idisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -2049,19 +2329,23 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     ck 'ns -p task PROJECT=/home/user/proj approve 4 y; echo self-$?'
     tools/type-keys.py "$tmp/mon-ipc" 'approve 4 n\n'; ipcsays 30 '(^|[$] )own-1$'
     ck 'ns -p task PROJECT=/home/user/proj cat /home/user/proj/in.txt; echo prj-$?'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/secrets/x'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/../../../etc/secrets/x'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/in.txt'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/proj/new.txt w'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/new.conf w'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs home/user/ipctest.byte'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' etc/secrets/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' home/user/proj/../../../etc/secrets/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' home/user/proj/in.txt'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' home/user/proj/new.txt w'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' etc/new.conf w'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' home/user/ipctest.byte'
+    # the arguments of a process (/proc's cmdline, mynos-7wqy.9): of its own,
+    # yes; of one outside its namespace (init), not to a confined program
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte args self'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte args 1'
     # the same files asked of pagerd, which opens them itself (mynos-ih0t);
     # pagerd has one of them mapped already, and its pages, for another
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/proj/fsmap.byte -hold 60 /home/user/ipctest.byte &\n'
     ipcsays 30 '(^|[$] )fsmap: held$'
     ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsmap.byte /home/user/proj/in.txt /home/user/ipctest.byte /home/user/proj/../ipctest.byte'
     ck '/home/user/proj/fsmap.byte /home/user/nettools.byte'
-    ck '/home/user/proj/fsdirect.byte fatfs etc/secrets/x; echo confined-done'
+    ck '/home/user/proj/fsdirect.byte '$fs' etc/secrets/x; echo confined-done'
     # FAT does not tell capitals: another way to write the same names is no
     # way round (mynos-5nvd); nor is the folder above under another name
     # nor is what is under the files: the disk's sectors (mynos-bn4n)
@@ -2082,21 +2366,21 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     ck 'ns -p task-offline PROJECT=/home/user/proj ns -p task PROJECT=/home/user/proj /home/user/proj/fencetry nested /home/user/proj/services'
     ck 'log | grep "clipboard: not for namespace" | head -n 1'
     ck 'cat /etc/SECRETS/x; echo upper-$?'
-    ck '/home/user/proj/fsdirect.byte fatfs ETC/Secrets/x'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs etc/SECRETS/x'
-    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte fatfs Home/User/PROJ/in.txt'
-    ck '/home/user/proj/fsdirect.byte fatfs etc mv etc2'
-    ck '/home/user/proj/fsdirect.byte fatfs etc2/secrets/x'
-    ck '/home/user/proj/fsdirect.byte fatfs etc2 mv etc'
-    ck '/home/user/proj/fsdirect.byte fatfs /ETC/ mv etc3'
-    ck '/home/user/proj/fsdirect.byte fatfs etc3 mv etc'
+    ck '/home/user/proj/fsdirect.byte '$fs' ETC/Secrets/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' etc/SECRETS/x'
+    ck 'ns -p task PROJECT=/home/user/proj /home/user/proj/fsdirect.byte '$fs' Home/User/PROJ/in.txt'
+    ck '/home/user/proj/fsdirect.byte '$fs' etc mv etc2'
+    ck '/home/user/proj/fsdirect.byte '$fs' etc2/secrets/x'
+    ck '/home/user/proj/fsdirect.byte '$fs' etc2 mv etc'
+    ck '/home/user/proj/fsdirect.byte '$fs' /ETC/ mv etc3'
+    ck '/home/user/proj/fsdirect.byte '$fs' etc3 mv etc'
     tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipcd &\n'; sleep $((3 * slow))
     # (ipcd may not be ready yet on a loaded machine, or its line lost:
     # ipc says so, and both are typed again; a second ipcd ends at once)
     n=0
     while [ $n -lt 4 ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'self/tmpfs'; do
         [ $n -gt 0 ] && { tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipcd &\n'; sleep $((3 * slow)); }
-        tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipc import self fatfs tmpfs\n'
+        tools/type-keys.py "$tmp/mon-ipc" '/home/user/nettools.byte ipc import self '$fs' tmpfs\n'
         i=0
         while [ $i -lt $((15 * slow)) ] && ! tr -d '\r' < "$tmp/logipc" | grep -aqx 'self/tmpfs'; do
             sleep 1; i=$((i + 1))
@@ -2117,7 +2401,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     done
     # a fence and the imported disk (mynos-ma7e): a folder of it bound on
     # a yes, then fs/1 to the proxy directly: that folder only
-    asked 5 y fencenet-done 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence-net.sh'
+    asked 5 y fencenet-done 'ns -p task PROJECT=/home/user/proj sh /home/user/proj/fence-net.sh '$fs
     # every typed service a folder (svcfs, mynos-ewyy.6): mountd's; and a
     # path's resolution in a recording (mynos-ewyy.8)
     tools/type-keys.py "$tmp/mon-ipc" 'ls /svc/mount > /tmp/svc.txt; n=0; while read l; do n=$((n + 1)); done < /tmp/svc.txt; echo svc-entries-$n; cat /svc/mount/schema.json; ls -l /svc/mount; [ -d /svc/svcfs ] || echo svc-self-$((6 * 7)); echo svc-done\n'
@@ -2166,7 +2450,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/fat/fat16.img ]; then
     echo "$1" > "$w/wg.key"
     python3 tools/wg-peer.py run 47120 "$3" "$2" --cookie > "$tmp/logwgpeer" 2>&1 &
     peer=$!
-    cp tests/fat/fat16.img "$w.img"
+    cp $disk16 "$w.img"
     tools/in-container.sh dev sh -c "mcopy -i $w.img $w/nettools.byte ::/home/user/nettools.byte && mcopy -i $w.img $w/wg0.conf ::/etc/wg-test.conf && mcopy -i $w.img $w/bad.conf ::/home/user/bad.conf && mcopy -i $w.img $w/wg.key ::/etc/secrets/wg.key"
     NET=1 DISK=$w.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -2308,7 +2592,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # for a machine c, which b is not
     # mynos-hhmr.13: A's recorder (traced) for b
     # mynos-hhmr.14: A's agent for b, B's board for a
-    printf 'fatfs read-only\ndisplay windows\nwhoami full b\napprovals full b\nclipboard full c\ntrace full b\nagent full b\n' \
+    printf "$fs"' read-only\ndisplay windows\nwhoami full b\napprovals full b\nclipboard full c\ntrace full b\nagent full b\n' \
         > "$w/a/exports"
     printf 'board full a\n' > "$w/b/exports"
     # the agents' model: a fake one on each machine (tests/ipc/fakellm.ml;
@@ -2335,7 +2619,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     printf 'b\n' > "$w/b/name"
     printf '10.0.9.1/24\n' > "$w/a.address"; printf '10.0.9.2/24\n' > "$w/b.address"
     for m in a b; do
-        cp tests/fat/fat16.img "$w/$m.img"
+        cp $diskpair "$w/$m.img"
         tools/in-container.sh dev sh -c "mmd -i $w/$m.img ::/etc/ipc && mcopy -i $w/$m.img $w/$m/* ::/etc/ipc/ && mcopy -i $w/$m.img $w/pkg/nettools.byte ::/home/user/nettools.byte && mcopy -i $w/$m.img tests/ipc/ipctest.byte ::/home/user/ipctest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/wintest.byte && mcopy -i $w/$m.img tests/ipc/wintest.byte ::/home/user/vncd.byte && mcopy -i $w/$m.img tests/ipc/whotest.byte ::/home/user/whotest.byte && mcopy -i $w/$m.img tests/ipc/tracetest.byte ::/home/user/tracetest.byte && mcopy -i $w/$m.img $w/wincheck.sh ::/home/user/wincheck.sh && mcopy -i $w/$m.img $w/$m.address ::/etc/address && mcopy -i $w/$m.img tests/ipc/fakellm.byte ::/home/user/fakellm.byte && mcopy -i $w/$m.img $w/llm.env ::/etc/secrets/ && mcopy -i $w/$m.img $w/agent.env ::/etc/ && mcopy -i $w/$m.img $w/plain.env $w/plan.txt ::/home/user/ && mcopy -i $w/$m.img $w/$m-board.env ::/etc/board.env"
     done
     seg=230.0.0.1:47631
@@ -2382,7 +2666,7 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
         tk "$1" 'yes\n'; upto "$1" 20 "^$2 trusted"
     }
     trust_on b a
-    tk b '/home/user/nettools.byte ipc import a fatfs tmpfs\n'; upto b 30 '^a/tmpfs$'
+    tk b '/home/user/nettools.byte ipc import a '$fs' tmpfs\n'; upto b 30 '^a/tmpfs$'
     tk b '/home/user/ipctest.byte a untrusted\n'; upto b 120 'ipctest: (ok|FAIL) refused'
     trust_on a b
     ca=$(tr -d '\r' < "$tmp/logipc-a" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
@@ -2456,12 +2740,16 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     if seen a 'does not trust this machine yet'; then
         echo "ipcpair: FAIL b refuses a's link (does not trust this machine yet): the rest skipped" >> "$part"
     else
+    # a recording measured is no longer needed: together they filled B's
+    # disk (the last one "cut short", 2026-12-25). KEEP=1: all kept
+    measured() { [ -n "${KEEP:-}" ] || tk b "rm /home/user/$1.trace\\n"; }
     bench() {   # FILE WAY [TASK]: B gives the task, recorded with A, measured
         tk b "trace -m a -o /home/user/$1.trace agentbench.byte -m here,a $2 ${3:-[read_file] /etc/ipc/name}\\n"
         upto b 240 "^recording: /home/user/$1\\.trace"
         # (its end by a line of its own: an earlier bench's "balance:"
         # was enough for upto, and the next command was typed into this one)
         tk b "trace measure /home/user/$1.trace; echo measured-$1\\n"; upto b 60 "^measured-$1\$"
+        measured "$1"
         sleep $((2 * slow))
     }
     bench d delegate; bench c contract; bench n model @/home/user/plan.txt
@@ -2470,21 +2758,26 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # A's agent falls while it runs a part from the board (once its log
     # has one more task than before)
     tasks_on_a() { tr -d '\r' < "$tmp/logipc-a" | grep -acE "$1"; }
-    new_task() {   # PATTERN: within 60 s, a's agentd starts one more task
-        n0=$(tasks_on_a "$1"); i=0
+    # PATTERN N: within 60 s, a's agentd has started more than N tasks. N is
+    # counted before the command that gives them: counted after it, a quick
+    # task was among them already, and A's agent was killed too late
+    new_task() {
+        n0=$2; i=0
         while [ $i -lt $((60 * slow)) ] && [ "$(tasks_on_a "$1")" -le "$n0" ]; do
             sleep 1; i=$((i + 1))
         done
     }
+    n=$(tasks_on_a 'agentd: task [0-9]+, for board #')
     tk b "trace -m a -o /home/user/f.trace agentbench.byte board [read_file] /etc/ipc/name\\n"
-    new_task 'agentd: task [0-9]+, for board #'; tk a 'kill agent\n'
+    new_task 'agentd: task [0-9]+, for board #' "$n"; tk a 'kill agent\n'
     upto b 240 '^recording: /home/user/f\.trace'
-    tk b 'trace measure /home/user/f.trace; echo measured-f\n'; upto b 60 '^measured-f$'; sleep $((2 * slow))
+    tk b 'trace measure /home/user/f.trace; echo measured-f\n'; upto b 60 '^measured-f$'; measured f; sleep $((2 * slow))
     # and while it runs a part delegated
     for m in a b; do start_on $m 'cp /home/user/plain.env /etc/agent.env; echo rules-plain\n' 'rules-plain$'; done
     start_on a 'agentd.byte &\n' 'agentd: service agent'
+    n=$(tasks_on_a 'agentd: task [0-9]+, for b ')
     tk b "trace -m a -o /home/user/g.trace agentbench.byte -m here,a delegate [read_file] /etc/ipc/name\\n"
-    new_task 'agentd: task [0-9]+, for b '; tk a 'kill agent\n'
+    new_task 'agentd: task [0-9]+, for b ' "$n"; tk a 'kill agent\n'
     upto b 240 '^recording: /home/user/g\.trace'
     tk b 'trace measure /home/user/g.trace; echo measured-g\n'; upto b 60 '^measured-g$'; sleep $((2 * slow))
     # phase 3: who calls, as A's services see B (whoami, approvalsd), and
@@ -2538,7 +2831,7 @@ print("ipcunimport: " + ("ok imported again" if "\na/whoami\n" in after else "FA
     tr -d '\r' < "$tmp/logipc-b" | grep -aoE '^(recording: /home/user/m\.trace|/home/user/m\.json: |== [ab0-9]).*' |
         sed 's/^/ipctrace: /' >> "$part"
     tr -d '\r' < "$tmp/logipc-b" |
-        grep -aoE '^(agentbench: |== measures|tasks: |between the machines: |balance: |[ab]: [0-9]+ task|task [0-9]+ on |recording: /home/user/[dcnofg]\.trace).*' |
+        grep -aoE '^(agentbench: |== measures|tasks: |between the machines: |balance: |[ab]: [0-9]+ task|task [0-9]+ on |recording: /home/user/[dcnofg]\.trace|trace: ).*' |
         sed 's/^/ipcagents: /' >> "$part"
     tr -d '\r' < "$tmp/logipc-a" | grep -aoE '^(board: .*|the board is empty)' | head -1 |
         sed 's/^/ipcproof: /' >> "$part"
@@ -2565,7 +2858,7 @@ sec_vnc() {
 if [ -f system/ramdisk.dsk ] && [ -f vncd/vncd.byte ] && [ -f tests/keys/keys.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logvnc"
     ndisk=tests/fat/run-vnc.img
-    cp tests/fat/fat16.img "$ndisk"
+    cp $disk16 "$ndisk"
     tools/in-container.sh dev sh -c "mcopy -i $ndisk tests/keys/keys.byte ::/home/user/keys.byte && mcopy -i $ndisk tests/vnc/cliptest.byte ::/home/user/cliptest.byte && mcopy -i $ndisk tests/viewer/press.byte ::/home/user/press.byte && mmd -i $ndisk ::/home/user/as && mcopy -i $ndisk tests/viewer/press.byte ::/home/user/as/vncd.byte"
     NET=1 HTTP=47595 DISK=$ndisk MEM=512 tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
@@ -2611,7 +2904,7 @@ pkgwin_ok= pkgsearch_ok= ws_keys_ok=
 if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ] && [ -f tests/fat/fat16.img ]; then
     : > "$tmp/logg2"
     gdisk=tests/fat/run-gui2.img
-    cp tests/fat/fat16.img "$gdisk"
+    cp $disk16 "$gdisk"
     # the packages' repository: the host's copy (tools/pkg-build.sh)
     printf 'http://10.0.2.2:47106/\n' > tests/fat/run-gui2.url
     tools/in-container.sh dev sh -c "mcopy -i $gdisk graphics/gtest.byte ::/home/user/gtest.byte && mcopy -i $gdisk tests/keys/keys.byte ::/home/user/keys.byte && mcopy -i $gdisk tests/vlayer/vlayer ::/home/user/vlayer && { mmd -i $gdisk ::/local/pkg 2>/dev/null || true; } && mcopy -i $gdisk tests/fat/run-gui2.url ::/local/pkg/url"
@@ -2807,7 +3100,7 @@ if [ -f system/ramdisk.dsk ]; then
     # a disk, for /home/user and the shell's history: a copy of the FAT32 test
     # image (64 MB: the packages installed there, Ariadne's 5 MB among them,
     # did not fit the FAT16 one's 16)
-    [ -f tests/fat/fat32.img ] && cp tests/fat/fat32.img $img
+    [ -f tests/fat/fat32.img ] && cp $disk32 $img
     # the agent's model: the fake provider (tests/net/llm-test.env); a file
     # of characters the screen's font lacks (doc/decisions/console.md)
     if [ -f $img ]; then
@@ -2861,7 +3154,7 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
     done
     # and the disk: a fast machine's prompt can come before it is mounted,
     # and the agent's settings are there (mynos-kd0d)
-    while [ -f $img ] && [ $i -lt 60 ] && ! grep -aq 'service fs/1 as fatfs' "$log7"; do
+    while [ -f $img ] && [ $i -lt 60 ] && ! grep -aq "service fs/1 as $fs" "$log7"; do
         sleep 1; i=$((i + 1))
     done
     # the toplevel's prompts: each phrase waits for the next one (a new
@@ -2922,8 +3215,8 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
           "$(printf 'from sh\nv4\n')" ] && sh_saved=yes
         tools/in-container.sh dev mtype -i $img ::/home/user/calls.txt \
             2>/dev/null > "$tmp/7$p7-calls.txt" || true
-        grep -q 'sh(.*-> fatfs(.*fs/1 Open ("home/user/Makefile", 256)' "$tmp/7$p7-calls.txt" &&
-            grep -q "^ .*  fatfs(.*-> $disk_drv(.*block/1 Read" "$tmp/7$p7-calls.txt" && trace_calls=yes
+        grep -q "sh(.*-> $fsp(.*fs/1 Open (\"home/user/Makefile\", 256)" "$tmp/7$p7-calls.txt" &&
+            grep -q "^ .*  $fsp(.*-> $disk_drv(.*block/1 Read" "$tmp/7$p7-calls.txt" && trace_calls=yes
         for r in r1 r2; do
             tools/in-container.sh dev mtype -i $img ::/home/user/$r.txt \
                 2>/dev/null > "$tmp/7$p7-$r.txt" || true
@@ -2932,8 +3225,8 @@ sys.stdout.buffer.write(bytes(cells))' > "$1"
 import os, re, sys
 def counts(path):
     s = open(path, encoding="latin-1").read()
-    reads = len(re.findall(r"-> fatfs\(\d+\)\s+fs/1 Read", s))
-    disk = len(re.findall(r"fatfs\(\d+\) -> " + os.environ["disk_drv"] + r"\(\d+\)\s+block/1 Read", s))
+    reads = len(re.findall(r"-> " + os.environ["fsp"] + r"\(\d+\)\s+fs/1 Read", s))
+    disk = len(re.findall(os.environ["fsp"] + r"\(\d+\) -> " + os.environ["disk_drv"] + r"\(\d+\)\s+block/1 Read", s))
     return reads, disk
 (r1, d1), (r2, d2) = counts(sys.argv[1]), counts(sys.argv[2])
 open(sys.argv[1].replace("r1.txt", "r-counts"), "w").write("%d %d %d %d" % (r1, d1, r2, d2))
@@ -3259,6 +3552,9 @@ s7_packages() {
     # whom, its help, then q twice (out of the help, out of htop)
     tools/type-keys.py "$mon7" 'htop -s pid\n'; sleep 5
     tools/type-keys.py "$mon7" 't'; sleep 3
+    # (its end: the last child's "`- ", which a long list of init's children
+    # puts below the screen)
+    tools/type-keys.py "$mon7" '{end}'; sleep 2
     tools/type-keys.py "$mon7" 'h'; sleep 2
     tools/type-keys.py "$mon7" 'qq'; sleep 2
     shcmd 'echo htop-$?' 15
@@ -3290,7 +3586,7 @@ s7_packages() {
     # media player (packages/orpheus), on every architecture: its --check
     # plays a video and a FLAC file through mediad, without a window
     tools/type-keys.py "$mon7" 'pkg install orpheus\n'
-    waitfor "pkg: orpheus 0.4 installed" 120
+    waitfor "pkg: orpheus $(pkg_version orpheus) installed" 120
     tools/type-keys.py "$mon7" 'pkg install ariadne\n'
     # (WAIT_ARIADNE: longer, for a package of another word size, which
     # pkg compiles here: mynos-nqm5)
@@ -3302,7 +3598,7 @@ s7_packages() {
     # (waited for up to 240 s: on the emulated i386 Ariadne's checks and
     # these took more than 90, and the boot ended before ringtest's and
     # the sound's)
-    shcmd "$ariadne_checks"'orpheus --check /home/user/media/video-vp9.webm; orpheus --check /home/user/media/tone-740.flac; orpheus --check /home/user/media/tags.mp3; /home/user/mediatool /home/user/media/tags.mp3; /home/user/mediatool /home/user/media/tags.ogg; /home/user/mediatool /home/user/media/tags.opus; /home/user/mediatool /home/user/media/tags.flac; /home/user/mediatool /home/user/media/tags.m4a; /home/user/mediatool /home/user/media/tags.webm; /home/user/mediatool /home/user/media/tags.wav; /home/user/mediatool /home/user/media/tone-500.mp3; /home/user/mediatool /home/user/media/tone-560.ogg; /home/user/mediatool /home/user/media/tone-620.opus; /home/user/mediatool /home/user/media/tone-740.flac; /home/user/mediatool /home/user/media/tone-800.m4a; /home/user/mediatool /home/user/media/tone-1000.webm; MEDIATOOL_LIVE=1 /home/user/mediatool /home/user/media/tone-chain.ogg; /home/user/mediatool /home/user/media/video-vp9.webm; /home/user/mediatool /home/user/media/video-vp8.webm; /home/user/mediatool /home/user/media/video-av1.webm; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/mediatool /home/user/media/mse-h264.mp4; /home/user/mediatool --mse video/webm /home/user/media/mse-vp9.webm audio/webm /home/user/media/mse-opus.webm; /home/user/mediatool --mse video/mp4 /home/user/media/mse-h264.mp4 audio/mp4 /home/user/media/mse-aac.mp4; /home/user/mediatool --mse video/mp4 /home/user/media/mse-av1.mp4 audio/mp4 /home/user/media/mse-opus.mp4; /home/user/watest; /home/user/vtest /home/user/media/video-vp9.webm; play check; encode -t "title=$(cat /home/user/utf8.txt)" -t artist=Euterpe -t album=Prove /home/user/a880.wav /tmp/vbr.mp3; encode -b 320 /home/user/a880.wav /tmp/cbr.mp3; /home/user/mediatool /tmp/vbr.mp3; /home/user/mediatool /tmp/cbr.mp3; encode -b 100 /home/user/a880.wav /tmp/no.mp3; ls /tmp/no.mp3; play /home/user/a440.wav; play /home/user/a880.wav; /home/user/ringtest; play -t 1320 300; play /home/user/media/tone-500.mp3; play /home/user/media/tone-560.ogg; play /home/user/media/tone-620.opus; play /home/user/media/tone-740.flac; play /home/user/media/tone-800.m4a; play /home/user/media/tone-1000.webm' 240
+    shcmd "$ariadne_checks"'orpheus --check /home/user/media/video-vp9.webm; orpheus --check /home/user/media/tone-740.flac; orpheus --check /home/user/media/tags.mp3; /home/user/mediatool /home/user/media/tags.mp3; /home/user/mediatool /home/user/media/tags.ogg; /home/user/mediatool /home/user/media/tags.opus; /home/user/mediatool /home/user/media/tags.flac; /home/user/mediatool /home/user/media/tags.m4a; /home/user/mediatool /home/user/media/tags.webm; /home/user/mediatool /home/user/media/tags.wav; /home/user/mediatool /home/user/media/tone-500.mp3; /home/user/mediatool /home/user/media/tone-560.ogg; /home/user/mediatool /home/user/media/tone-620.opus; /home/user/mediatool /home/user/media/tone-740.flac; /home/user/mediatool /home/user/media/tone-800.m4a; /home/user/mediatool /home/user/media/tone-1000.webm; MEDIATOOL_LIVE=1 /home/user/mediatool /home/user/media/tone-chain.ogg; /home/user/mediatool /home/user/media/video-vp9.webm; /home/user/mediatool /home/user/media/video-vp8.webm; /home/user/mediatool /home/user/media/video-av1.webm; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/mediatool /home/user/media/mse-h264.mp4; /home/user/mediatool --mse video/webm /home/user/media/mse-vp9.webm audio/webm /home/user/media/mse-opus.webm; /home/user/mediatool --mse video/mp4 /home/user/media/mse-h264.mp4 audio/mp4 /home/user/media/mse-aac.mp4; /home/user/mediatool --mse video/mp4 /home/user/media/mse-av1.mp4 audio/mp4 /home/user/media/mse-opus.mp4; /home/user/watest; /home/user/vtest /home/user/media/video-vp9.webm; /home/user/vtest /home/user/media/video-vp9.webm 100; play check; encode -t "title=$(cat /home/user/utf8.txt)" -t artist=Euterpe -t album=Prove /home/user/a880.wav /tmp/vbr.mp3; encode -b 320 /home/user/a880.wav /tmp/cbr.mp3; /home/user/mediatool /tmp/vbr.mp3; /home/user/mediatool /tmp/cbr.mp3; encode -b 100 /home/user/a880.wav /tmp/no.mp3; ls /tmp/no.mp3; play /home/user/a440.wav; play /home/user/a880.wav; /home/user/ringtest; play -t 1320 300; play /home/user/media/tone-500.mp3; play /home/user/media/tone-560.ogg; play /home/user/media/tone-620.opus; play /home/user/media/tone-740.flac; play /home/user/media/tone-800.m4a; play /home/user/media/tone-1000.webm' 240
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -3328,7 +3624,7 @@ s7_misc() {
     tools/type-keys.py "$mon7" 'cat /home/user/my{tab}\n'; sleep 3
     # a rename that changes only the case keeps the file (mynos-qaw)
     shcmd 'echo case-kept > /home/user/case.txt; mv /home/user/case.txt /home/user/CASE.txt; cat /home/user/CASE.txt' 10
-    tools/type-keys.py "$mon7" 'kill fatfs\n'; sleep 4
+    tools/type-keys.py "$mon7" 'kill '$fs'\n'; sleep 4
     shcmd 'X=back; echo fatfs-$X > /home/user/back.txt; cat /home/user/back.txt' 20
     tools/type-keys.py "$mon7" '/home/user/greeter.byte &\n'; sleep 3
     tools/type-keys.py "$mon7" '/home/user/greeter.byte reborn 9 &\n'; sleep 3
@@ -3384,7 +3680,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) timed sec_net; timed sec_seventh_a ;;
@@ -3456,6 +3752,59 @@ reject() {
 
 of a
 expect "Hello from OCaml on MyNOS!"
+# MyNOX, where it is built (sec_mynox; x86-64, tools/build-mynox.sh): lane
+# c's (until 2026-12-25 it stood under lane a's mark, and in a lane c alone
+# its failures were reported as skipped)
+of c
+if [ -f systems/mynox/ramdisk.dsk ]; then
+    expect "mynox-log: init: started /bin/sh -l"
+    expect "mynox-log: mynox-ok-/home/user"
+    expect "mynox-log: mynox-sum-5050"
+    expect "mynox-log: MYNOX-DISK"
+    expect "mynox-log: mynox-script-123"
+    # (vi's screen may end where the next line's output begins: anywhere in the line)
+    if grep -aq "mynox-vi-aYc" "$log"; then echo "ok    mynox-log: mynox-vi-aYc"; else bad "mynox-log: mynox-vi-aYc"; fi
+    expect "mynox-log: mynox-vi-none-0"
+    expect "mynox-log: MYNOX-KB"
+    expect "mynox-log: mynox-ping-0 2"
+    expect "mynox-log: mynox-etc-user-1"
+    expect "mynox-log: mynox-keygen-0"
+    expect "mynox-log: mynox-proc-1-1-1-/usr/bin/readlink"    # /proc: pidof, ps's args, exe (mynos-7wqy.9)
+    expect "mynox-log: mynox-if-10.0.2.15-1-1-1"              # ifconfig, route -n, /proc/net/dev, setting refused (mynos-7wqy.16)
+    if [ -x build/mynox-tools/usr/bin/git ] && command -v mke2fs >/dev/null 2>&1; then
+        expect "mynox-ext2: mx2-fs-/etc/passwd-2-hi-755-2"        # ext2: links, a mode, names by case
+        expect "mynox-ext2: mx2-git-1-0"                         # git there
+        expect "mynox-ext2: mx2-make-42"                         # make and cc there
+        expect "mynox-ext2: e2fsck after a stop with no warning: 0"
+        expect "mynox-ext2: mx2-back-kept-also-one"              # both files at the next start
+        expect "mynox-ext2: e2fsck after poweroff: 0"
+        expect "mynox-ext2: the superblock clean after poweroff: yes"
+    fi
+    expect "mynox: poweroff: QEMU ended by itself"
+    expect "mynox: poweroff: on the disk: mynox-off"
+    expect "mynox-log: mynox: on the disk: mynox-disk"
+    expect "mynox: ssh: mynox-ssh-ok /bin/sh 2"
+    expect "mynox: ssh: mynox-int-130"
+    expect "mynox: ssh: mynox-no-ok-tty"
+    expect "mynox: ssh: mynox-is-a-tty"
+    if [ -x build/mynox-tools/usr/bin/tcc ]; then
+        expect "mynox: ssh: mynox-cc-ok-2"
+        expect "mynox: ssh: mynox-make-42"
+    fi
+    [ -x build/mynox-tools/usr/bin/git ] && expect "mynox: ssh: mynox-git-2-1"
+    if [ -x build/mynox-tools/usr/bin/Xmynos ]; then
+        expect "mynox-log: mynox-after-x-mynox-x-42-0"       # X: startx, the pointer moved off and on the xterm, exit (mynos-7wqy.5)
+        expect "mynox: x: the top rows X's, no top bar"     # X as the only view (Xmynos -fullscreen)
+    fi
+    if [ -x build/mynox-tools/usr/libexec/git-core/git-remote-https ]; then
+        expect "mynox-log: mynox-https-0-mynox-https-42"      # git clone https, our CA (mynos-7wqy.17)
+        expect "mynox-log: mynox-untrusted-128"               # not a CA of Mozilla's: refused
+        expect "mynox-log: mynox-wrongname-128"               # a certificate for another name: refused
+        expect "mynox-log: mynox-wget-0-ref: refs"            # BusyBox's wget over https (mynos-7wqy.14; it checks no certificate)
+        expect "mynox-log: mynox-gitssh-0-1"                  # clone and push over ssh
+    fi
+fi
+of a
 expect "5 * 5 = 25"
 if [ -n "$pc" ]; then
     expect "keyboardd: sem = "                      # the drivers got their IRQs
@@ -3547,7 +3896,7 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     expect "ext2: held, e2fsck finds nothing wrong: ok"
     if grep -a '^ext2: held: .* operations, .*: ok' "$log" > /dev/null; then echo "ok    ext2: held: the driver waited"; else bad "ext2: held: the driver waited"; fi
     for i in "started, /boot beside it" "files of both" "wifi.env from /boot to the secrets" "the secrets are secretsd's" \
-             "ext2fs ended, started again" "the power cut while it wrote: checked, and it goes on" "e2fsck finds nothing wrong" "its files are of user 1000"; do
+             "ext2fs ended, started again" "the power cut while it wrote: checked, and it goes on" "e2fsck finds nothing wrong" "its files are of user 1000" "turned off just after a file was written: there, and the disk clean"; do
         expect "ext2: system: $i: ok"                                  # the system's own disk (mynos-8byl.4)
     done
     expect "ext2: save: 15 checks: ok"                               # (mynos-5vxi)
@@ -3771,7 +4120,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgnet does not provide display: display: not a service that a package may provide"
     expect "registry: name js is kept"                 # not for any program
     expect "kept-1"
-    expect "pkg: utils 1.7 installed (its bytecode): grep wc head tail sort uniq find du hexdump tree clip stat ln chmod top htop"
+    expect "pkg: utils $(pkg_version utils) installed (its bytecode): grep wc head tail sort uniq find du hexdump tree clip stat ln chmod top htop"
     expect "1:alpha"                                  # sort | head | grep
     expect "1267650600228229401496703205376"          # calc
     expect "1/2 = 0.5"
@@ -3834,7 +4183,7 @@ if [ -f system/ramdisk.dsk ]; then
     of f
     expect "stdio: mmap MAP_SHARED: the change written to the file ok"  # C's mmap of a file
     of g
-    expect "pkg: gavml 1.3 installed"                 # GavML (GAV)...
+    expect "pkg: gavml $(pkg_version gavml) installed"                 # GavML (GAV)...
     expect "gavml.byte: no graphical session"         # ... its pictures read first
     expect "pkg: ariadne $ariadne_version installed"                # Ariadne, a package
     expect "ariadne: imaged: all checks passed"        # pictures: imaged, from Ariadne
@@ -3844,7 +4193,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "ariadne: media: all checks passed"         # <audio>: mediad, from Ariadne
     # Orpheus, the media player (mynos-gyzz.9): a package, its --check
     # through mediad: a video's format, its first picture in the ring, its end
-    expect "pkg: orpheus 0.4 installed"
+    expect "pkg: orpheus $(pkg_version orpheus) installed"
     expect "orpheus: video-vp9.webm: opus 48000 Hz, 2 channels, 1.01 s"
     expect "orpheus: video vp9 160x120"
     expect "orpheus: a picture shown (160x120)"
@@ -3904,6 +4253,9 @@ if [ -f system/ramdisk.dsk ]; then
     expect "vtest: a picture before play"             # (paused, its first picture shown)
     expect "vtest: the picture kept in a new ring"    # (paused, a ring of a resized box)
     expect "vtest: in step"
+    expect "vtest: in step, 100 ms ahead"             # (a display far away)
+    # (its times, to compare when it fails one day)
+    grep -aE '^vtest: (play answered|[0-9]+ shown)' "$log" | tr -d '\r' | sed 's/^/note  /'
     if command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
         of h
         expect "record-check: ok"
@@ -3957,6 +4309,7 @@ if [ -f system/ramdisk.dsk ]; then
     of g
     expect "play: soundd describes sound/1 as sound.ml does"
     expect "play: a stream's position follows the card"
+    expect "play: mediad plays on the service of a pass"
     expect "ringtest: 19200 frames through a shared ring, played"
     played="WAV files (11025 and 44100 Hz), a shared ring (48000 Hz), a tone, MP3, Vorbis, Opus, FLAC, AAC and WebM files (mediad), a video's sound"
     [ "${ARCH:-i386}" = i386 ] || played="$played, and a page's Web Audio"
@@ -4102,6 +4455,9 @@ PY
     expect "fsdirect: home/user/proj/new.txt: ok"      # written there
     expect "fsdirect: etc/new.conf: read_only"         # /etc read-only for it
     expect "fsdirect: home/user/ipctest.byte: denied"  # outside its project
+    if grep -aqE "fsdirect: args of self: [1-9][0-9]* bytes" "$log"; then echo "ok    fsdirect: a confined program's own arguments (mynos-7wqy.9)"
+    else bad "fsdirect: a confined program's own arguments (mynos-7wqy.9)"; fi
+    expect "fsdirect: args of 1: denied"               # not init's, outside its namespace
     expect "fsmap: /home/user/proj/in.txt: read ok ok, write ok ok"    # through pagerd: the same
     expect "fsmap: /home/user/ipctest.byte: read ok ok, write ok ok"   # (not confined, held mapped)
     expect "fsmap: /home/user/ipctest.byte: read denied denied, write denied denied"
@@ -4113,15 +4469,15 @@ PY
     expect "0                -  list"                             # a stat does not run a request (find / stuck once)
     expect "svc-self-42"                               # svcfs not among its folders (it asked itself)
     expect '"mount/1"'                                 # its description, JSON
-    expect "resolve /net/self/disk/etc/ipc/hello.txt: self/fatfs"   # in a recording (mynos-ewyy.8; a mark is cut at the kernel's event size)
+    expect "resolve /net/self/disk/etc/ipc/hello.txt: self/$fs"   # in a recording (mynos-ewyy.8; a mark is cut at the kernel's event size)
     expect_count() { [ "$(grep -acF -- "$1" "$log")" -ge "$2" ]; }
-    if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"
-    else bad "fsdirect: unconfined too, etc/secrets refused by fatfs (secretsd's)"; fi
+    if expect_count "fsdirect: etc/secrets/x: denied" 2; then echo "ok    fsdirect: unconfined too, etc/secrets refused by the disk's service (secretsd's)"
+    else bad "fsdirect: unconfined too, etc/secrets refused by the disk's service (secretsd's)"; fi
     expect "fsdirect: no disk"                         # confined (mynos-belk)
     expect "fsdirect: the disk's sectors: denied"      # and by the driver (mynos-bn4n)
     expect "fsdirect: the disk's sectors: 512 bytes"   # and not
     # what a fence has, and what it has not (mynos-belk)
-    for i in mount pager net tmpfs fatfs console approvals; do expect "fence: try: $i: name yes, port yes"; done
+    for i in mount pager net tmpfs $fs console approvals; do expect "fence: try: $i: name yes, port yes"; done
     for i in power supervisor clipboard display keys; do expect "fence: try: $i: name no, port no"; done
     expect "fence: try: a signal outside: no"
     expect "fence: try: a signal to itself: yes"
@@ -4134,12 +4490,15 @@ PY
     expect "wider-1"
     expect "registry: clipboard: not for namespace "        # said in the log
     expect "upper-1"                                   # /etc/SECRETS: the same folder (mynos-5nvd)
-    expect "fsdirect: ETC/Secrets/x: denied"
-    expect "fsdirect: etc/SECRETS/x: denied"           # confined
-    expect "fsdirect: Home/User/PROJ/in.txt: ok"       # confined: its project, in capitals
+    # (names in capitals: the same files on FAT; on ext2 others, not there,
+    # and the project's folder is not theirs)
+    capitals=denied other=ok; [ -z "${EXT2DISK:-}" ] || { capitals=not_found other=denied; }
+    expect "fsdirect: ETC/Secrets/x: $capitals"
+    expect "fsdirect: etc/SECRETS/x: $capitals"        # confined
+    expect "fsdirect: Home/User/PROJ/in.txt: $other"   # confined: its project, in capitals
     expect "fsdirect: etc -> etc2: denied"             # the folder above keeps its name
     expect "fsdirect: etc2/secrets/x: not_found"
-    expect "fsdirect: /ETC/ -> etc3: denied"
+    expect "fsdirect: /ETC/ -> etc3: $capitals"
     # WireGuard (sec_wg): netd's wg0 and tools/wg-peer.py
     of c
     expect "wg: wg pubkey: Python's public key"         # X25519 in nettools

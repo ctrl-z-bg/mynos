@@ -1,0 +1,4 @@
+# configure's defaults in MyNOX (CONFIG_SITE, init.rc; mynos-7wqy.4):
+# config.guess knows no system called MyNOS (uname -s): the build is a
+# Linux one with musl's C library, as MyNOS's programs are
+test -n "$build_alias" || build_alias="$(uname -m)-pc-linux-musl"

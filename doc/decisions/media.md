@@ -881,6 +881,55 @@ Programs that write media files (Euterpe's exports, `record`, a page's
 
 The command `encode` makes an MP3 file of a WAV file.
 
+### 15. Sound somewhere else (the owner's, 2026-12-25; mynos-b4mg)
+
+A program whose sound goes to another service than this machine's soundd
+(`MYNOS_SOUND`: the X screen's of an `ssh -X`, another MyNOS's through ipcd)
+had there what it wrote itself, not what mediad played for it. On Linux the
+question does not come: the decoder is a library in the program's process,
+with its environment and its rights. Here mediad has to be told where, and
+the service there has to know who let it in.
+
+- **A pass** (sound/1's `pass`, `open_pass`, `pass_over`), as displayd's token
+  for a video's layer: the program asks its sound service for one,
+  `Media.open_session` gives it to mediad with the service's name (`play_on`),
+  mediad opens its streams with it. 16 random bytes; bound to who first shows
+  it; one stream at a time (a seek opens another); over with the program.
+  Without it xbridge, which serves one ssh session, would have to let mediad
+  in for anybody. In soundd too, so that two MyNOS machines work alike.
+- **The samples do not go back to the program,** which would need no pass: a
+  busy page would make the sound stutter (choice 4).
+- **mediad waits for nobody** (`services/media/farsound.c`): its ring stays, of
+  its own memory; a thread for each session sends from it with `write`, half
+  a second ahead, and the time is a clock here, set right by `position` three
+  times a second. That service lost, or refusing, the media goes on silently
+  to its end, as without a card.
+- **`position` may never say the end:** a PulseAudio's last frames stay in its
+  latency. All sent and nothing moving for half a second: played.
+- **The first call through ipcd showed 300 to 600 ms:** each small packet
+  waited for the acknowledgement of the one before (Nagle's algorithm against
+  a delayed ACK). net/1 has `nodelay` now, which nettools' connections ask:
+  2 ms.
+- **The pictures shown early** (mynos-tuot). The clock is the sound's as heard
+  there; a picture is seen later than mediad shows it, by the program's frame
+  and the pixels' way (50 to 100 ms over `ssh -X`, more on a slow network). The
+  ring's header has two words for it: when mediad showed the picture, and,
+  written by the program, what its pictures take, the median of the last nine
+  (`Media.vring_drawn`, `vrings_seen`). mediad shows them that much earlier,
+  half a second at most; never on this machine's display. The sound's position
+  is not touched, so `currentTime` stays true. xbridge answers a large `put`
+  only when the X server has drawn it: before, a video's pictures queued in
+  ssh, each seen later than the last (400 ms after 12 seconds), and nobody
+  could know. In a video that mostly stands still the median is a small
+  picture's, and a sudden whole one comes some 50 ms late.
+- **Not in it:** a page's Web Audio, the microphone (mediad's one graph for all
+  pages: its own ring stays soundd's).
+
+Measured (x86-64 in QEMU, a FLAC of 400 numbered pulses, 10 ms apart): all
+400 on PipeWire and between MyNOS and itself through ipcd; on PulseAudio's
+null sink all 400, or its usual 60 to 110 ms missing at the start. A 640x360
+video of 8 s in Orpheus: 200 pictures shown, none dropped.
+
 ## Architectures
 
 - **mediad and soundd** are C and build everywhere: i386, x86-64 and

@@ -60,6 +60,7 @@
 int d_port = -1;                       /* displayd's */
 int screen_w = 1024, screen_h = 700;   /* X's screen: displayd's; -rooted: the window's */
 static int rooted;
+static int full_screen;                /* -rooted -fullscreen: the window has the whole screen */
 static int win = -1;                   /* -rooted: the X screen's window */
 static uint32_t *pixels;
 static int pipe_fd[2] = { -1, -1 };
@@ -263,6 +264,10 @@ open_window(void)
     wire_put_int(&w, win);
     wire_put_bool(&w, 1);
     d_simple(&w, NULL, 0);
+    /* -fullscreen: displayd's whole screen, no desktop, no top bar (X as
+       the only view: MyNOX's startx); refused, a window as without it */
+    if (full_screen && d_bool(D_FULLSCREEN, win, 1) < 0)
+        ErrorF("Xmynos: displayd did not give the whole screen: a window instead\n");
     return TRUE;
 }
 
@@ -590,6 +595,8 @@ set_cursor(DeviceIntPtr dev, ScreenPtr screen, CursorPtr cursor, int x, int y)
 {
     if (!rooted)
         windows_cursor(cursor);
+    else if (full_screen)
+        windows_cursor_to(win, cursor);
 }
 
 static void
@@ -797,7 +804,9 @@ InitOutput(ScreenInfo *info, int argc, char **argv)
             FatalError("Xmynos: no pipe\n");
         if (find_display(&w, &h) < 0)
             FatalError("Xmynos: no display (is the graphical session on?)\n");
-        if (!rooted) {
+        /* (-rooted: -geometry's size, or the default; -fullscreen: the
+           screen's, as without -rooted) */
+        if (!rooted || full_screen) {
             screen_w = w;
             screen_h = h;
         }
@@ -827,6 +836,10 @@ ddxProcessArgument(int argc, char *argv[], int i)
         rooted = 1;
         return 1;
     }
+    if (strcmp(argv[i], "-fullscreen") == 0) {
+        full_screen = 1;
+        return 1;
+    }
     if (strcmp(argv[i], "-lifeline") == 0) {
         lifeline = 1;
         return 1;
@@ -843,6 +856,7 @@ void
 ddxUseMsg(void)
 {
     ErrorF("-rooted                the whole X screen in one window\n");
+    ErrorF("-fullscreen            with -rooted: that window has the whole screen\n");
     ErrorF("-lifeline              the server ends when its standard input does\n");
     ErrorF("-geometry WxH          its size\n");
     ErrorF("-layout NAME           the keyboard's (us, it, ...)\n");

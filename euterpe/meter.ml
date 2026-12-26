@@ -42,7 +42,8 @@ type t = {
   mutable ring_n : int;              (* how many there were, in all *)
   mutable blocks : float array;      (* every 400 ms block's mean energy (100 ms apart): integrated *)
   mutable nblocks : int;
-  mutable peak_l : float; mutable peak_r : float;   (* since [reset_peaks] *)
+  mutable peak_l : float; mutable peak_r : float;   (* since [reset_peaks] (a display may let them fall) *)
+  mutable max_pk : float;                           (* the highest of both, since [reset_peaks]: held *)
   mutable sq : float; mutable sq_n : int;           (* RMS: since [reset_peaks] *)
   hist_l : float array; hist_r : float array;       (* the last 12 samples, for true peak *)
   mutable hw : int;
@@ -67,17 +68,17 @@ let () = Array.iter (fun c -> let s = Array.fold_left ( +. ) 0. c in Array.iteri
 let create rate =
   { rate; sub = rate / 10; fl = k_filters rate; fr = k_filters rate; acc = 0.; acc_n = 0;
     ring = Array.make 30 0.; ring_n = 0; blocks = Array.make 1024 0.; nblocks = 0;
-    peak_l = 0.; peak_r = 0.; sq = 0.; sq_n = 0;
+    peak_l = 0.; peak_r = 0.; max_pk = 0.; sq = 0.; sq_n = 0;
     hist_l = Array.make taps 0.; hist_r = Array.make taps 0.; hw = 0; tp = 0. }
 
 let reset m =
   let (a, b), (c, d) = (m.fl, m.fr) in
   List.iter (fun q -> q.x1 <- 0.; q.x2 <- 0.; q.y1 <- 0.; q.y2 <- 0.) [ a; b; c; d ];
   m.acc <- 0.; m.acc_n <- 0; m.ring_n <- 0; m.nblocks <- 0;
-  m.peak_l <- 0.; m.peak_r <- 0.; m.sq <- 0.; m.sq_n <- 0;
+  m.peak_l <- 0.; m.peak_r <- 0.; m.max_pk <- 0.; m.sq <- 0.; m.sq_n <- 0;
   Array.fill m.hist_l 0 taps 0.; Array.fill m.hist_r 0 taps 0.; m.tp <- 0.
 
-let reset_peaks m = m.peak_l <- 0.; m.peak_r <- 0.; m.sq <- 0.; m.sq_n <- 0; m.tp <- 0.
+let reset_peaks m = m.peak_l <- 0.; m.peak_r <- 0.; m.max_pk <- 0.; m.sq <- 0.; m.sq_n <- 0; m.tp <- 0.
 
 let mean_of_last m k =
   let k = min k m.ring_n in
@@ -109,6 +110,8 @@ let feed m (a : float array) at n =
     let al = Float.abs l and ar = Float.abs r in
     if al > m.peak_l then m.peak_l <- al;
     if ar > m.peak_r then m.peak_r <- ar;
+    if al > m.max_pk then m.max_pk <- al;
+    if ar > m.max_pk then m.max_pk <- ar;
     m.sq <- m.sq +. (l *. l +. r *. r) /. 2.;
     m.sq_n <- m.sq_n + 1;
     (* true peak: the 4 interpolated points of this sample's span *)
@@ -156,6 +159,6 @@ let integrated m =
   | Some e -> (match sum_over (lufs_of e -. 10.) with Some e -> lufs_of e | None -> neg_infinity)
 
 let db x = if x <= 0. then neg_infinity else 20. *. log10 x
-let peak_db m = db (Float.max m.peak_l m.peak_r)
+let peak_db m = db m.max_pk
 let true_peak_db m = db m.tp
 let rms_db m = if m.sq_n = 0 then neg_infinity else 10. *. log10 (m.sq /. float m.sq_n)

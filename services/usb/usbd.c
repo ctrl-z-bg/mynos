@@ -422,6 +422,13 @@ void usb_iso_lost(struct stream * st)
 
 /* an OUT stream's next packet (its length; -1: none in the ring). One
    longer than the endpoint takes is passed over */
+int usb_out_ahead_ms(struct stream * st, int dflt)
+{
+  unsigned int v = st->h ? __atomic_load_n(&st->h->ahead_ms, __ATOMIC_ACQUIRE) : 0;
+  if (!v || v > (unsigned int)dflt) return dflt;
+  return v < 2 ? 2 : (int)v;
+}
+
 int usb_iso_next(struct stream * st, unsigned char * buf)
 {
   unsigned int read, held, n, i, at, run;

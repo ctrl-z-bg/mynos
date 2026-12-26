@@ -3820,6 +3820,7 @@ let video_rects : (int * int * int * int) list ref = ref []
    displayd's pixels under Gui.present_lock, where the domain composes,
    under the same lock, and tells displayd the rectangle.
    ARIADNE_VIDEO_DOMAIN=0: the window's loop draws them, as before. ---- *)
+let far_display = Display.name () <> "display"
 let video_domain =
   Sys.getenv_opt "ARIADNE_VIDEO_DOMAIN" <> Some "0"
   && (match Sys.getenv_opt "MYNOS_DISPLAY" with None | Some "" | Some "display" -> true | Some _ -> false)
@@ -5152,6 +5153,11 @@ let window first =
      come when pages change often: the heap's peak 423 MB for 679 on four
      heavy sites, the processor's time 6% less; mynos-h2cp) *)
   if Sys.word_size = 64 then Gc.set { (Gc.get ()) with Gc.minor_heap_size = 1 lsl 20 };
+  (* (another machine's screen: its videos' pictures are seen later) *)
+  if far_display then begin
+    let before = !Gui.frame_hook in
+    Gui.frame_hook := Some (fun wheeled t0 t1 -> Media.vrings_seen t1; Option.iter (fun f -> f wheeled t0 t1) before)
+  end;
   Gui.run ~title:"Ariadne" ~tick:0.1 ~settle:1. ~clear:false ~resizable:(400, 300) ~back:video_domain ~direct:layers_wanted win_w win_h st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
@@ -6611,6 +6617,7 @@ let window first =
                 | None, Some ring ->
                   let seq, slot = Media_element.shown ring in
                   if seq > 0 && slot >= 0 && slot < Media_element.ring_slots then begin
+                    if far_display && g == window_g then Media.vring_drawn ring;
                     clipped (fun () -> Gfx.blit ring 0 (Media.vring_rows w + slot * h) g (ox + x) yy w h);
                     true
                   end else false

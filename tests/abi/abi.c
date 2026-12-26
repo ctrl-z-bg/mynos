@@ -1352,7 +1352,7 @@ int main(int argc, char ** argv) {
 
   /* one recording at a time, its starter's (mynos-kwe) */
   {
-    unsigned w[9];
+    unsigned w[10];
     char ev[MYNOS_TRACE_EVENT_SIZE];
     int st = 0;
     pid_t child;
@@ -1371,6 +1371,11 @@ int main(int argc, char ** argv) {
           WIFEXITED(st) && WEXITSTATUS(st) == 15);
     check("and the recording goes on",
           mynos_trace(MYNOS_TRACE_INFO, w, 0) == 0 && w[0] == 1);
+    w[9] = 77;
+    check("its state: nine words to who asks for no more",
+          mynos_trace(MYNOS_TRACE_INFO, w, 0) == 0 && w[9] == 77);
+    check("the tenth, the cycle counter's rate in kHz",
+          mynos_trace(MYNOS_TRACE_INFO, w, 10) == 0 && w[9] != 77 && w[9] > 1000);
     mynos_trace(MYNOS_TRACE_STOP, NULL, 0);
     mynos_trace(MYNOS_TRACE_FREE, NULL, 0);
     if ((child = fork()) == 0) {                      /* starts, never frees */

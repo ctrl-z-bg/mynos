@@ -30,6 +30,28 @@
 #include <unistd.h>
 #include "../memrofs.h"
 
+/* the file a NAME=FILE argument (or a bare FILE) reads */
+static const char * source(const char * arg)
+{
+  const char * eq = strchr(arg, '=');
+  return eq ? eq + 1 : arg;
+}
+
+/* an earlier argument with the same file, or -1: two names of one file
+   (BusyBox's applets, bin/ls=busybox, bin/cat=busybox), or of two hard
+   links to one (git's commands), share its contents on the disk */
+static int same_file(char ** argv, int i)
+{
+  struct stat a, b;
+  int j;
+  if (stat(source(argv[i]), &a) < 0) return -1;
+  for (j = 1; j < i; j++)
+    if (strcmp(source(argv[j]), source(argv[i])) == 0 ||
+        (stat(source(argv[j]), &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino))
+      return j;
+  return -1;
+}
+
 int main(int argc, char ** argv) {
   int i;
   int size;
@@ -73,7 +95,7 @@ int main(int argc, char ** argv) {
     else strcpy(header[i-1].filename, name);
     header[i-1].start = 0;
     header[i-1].size = size;
-    sumlen += size;
+    if (same_file(argv, i) < 0) sumlen += size;
     close(fd);
   }
 
@@ -84,7 +106,9 @@ int main(int argc, char ** argv) {
 
   /* copy the files */
   for (i = 1; i < argc; i++) {
-    fd = open(strchr(argv[i], '=') ? strchr(argv[i], '=') + 1 : argv[i], O_RDONLY);
+    int j = same_file(argv, i);
+    if (j > 0) { header[i-1].start = header[j-1].start; continue; }
+    fd = open(source(argv[i]), O_RDONLY);
     read(fd, index, header[i-1].size);
     header[i-1].start = (uint32_t)(index - disk);
     index += header[i-1].size;

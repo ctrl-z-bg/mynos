@@ -388,8 +388,37 @@ let () =
     | out -> print_endline ("net: " ^ name ^ " " ^ input ^ " -> " ^ out); Ok out
     | exception (Ipc.Remote_error (_, m) | Failure m) -> Error m
     | exception e -> Error (error e) in
-  ok &&& check "tools: 32 requests of 2 services, as tools"
-    (List.length tools = 32
+  (* small sends at once (TCP_NODELAY; mynos-b4mg): a request and its
+     answer in two pieces each, ten times over this machine; with Nagle's
+     algorithm the second piece waits for a delayed acknowledgement *)
+  ok &&& check "nodelay: small sends wait for no acknowledgement"
+    (match
+       let n = Net.connect () in
+       let l = Net.call n (Net.Listen 5998) in
+       let a = Net.call n (Net.Connect ("127.0.0.1", 5998)) in
+       let b, _, _ = Net.call n (Net.Accept l) in
+       List.iter (fun s -> Net.call n (Net.Nodelay (s, true))) [ a; b ];
+       let say x y =
+         List.iter (fun p -> ignore (Net.call n (Net.Send (x, p)))) [ "he"; "llo" ];
+         let rec all got = if String.length got < 5 then all (got ^ Net.call n (Net.Recv (y, 5))) else got in
+         all "" = "hello" in
+       let t0 = Mynos.uptime () in
+       let right = List.for_all (fun _ -> say a b && say b a) (List.init 10 Fun.id) in
+       let t = Mynos.uptime () -. t0 in
+       let refused = match Net.call n (Net.Nodelay (l, true)) with
+         | () -> false | exception Ipc.Remote_error _ -> true in
+       List.iter (fun s -> Net.call n (Net.Close s)) [ a; b; l ];
+       Printf.printf "net: 20 small messages in %.0f ms\n%!" (1000. *. t);
+       right && refused && t < 1.5
+     with r -> r | exception e -> print_endline (error e); false);
+  ok &&& check "interfaces: lo and eth0, eth0's address netd's, its traffic counted"
+    (match Net.call n Net.Interfaces with
+     | l -> List.exists (fun (i : Net.iface) -> i.name = "lo" && i.inet = "127.0.0.1") l
+            && List.exists (fun (i : Net.iface) -> i.name = "eth0" && i.inet = "10.0.2.15" && i.up
+                                                   && i.rx_packets > 0. && i.tx_packets > 0.) l
+     | exception e -> print_endline (error e); false);
+  ok &&& check "tools: 34 requests of 2 services, as tools"
+    (List.length tools = 34
      && (Tools.find tools "net_ping").tool.Llm.schema
         = {|{"type":"object","properties":{"address":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["address","timeout_ms"]}|});
   ok &&& check "tools: net_config from JSON"

@@ -18,10 +18,29 @@ let index_file = root ^ "/index.json"
 exception Fail of string
 let fail fmt = Printf.ksprintf (fun s -> raise (Fail s)) fmt
 
-(* the repository: MYNOS_PKG_URL, else the first line of /usr/local/pkg/url
-   (it holds for every program, the Packages window too), else GitHub *)
+(* a card's own repository, the packages the imager put on it
+   (tools/mynos-imager.sh, mynos-36y6): a folder of the disk, with an index
+   and the archives as the web repository has them, and the list of those
+   to install at the first boot (pkg boot) *)
+let firstboot_dir = root ^ "/firstboot"
+let firstboot_list = firstboot_dir ^ "/install"
+
+(* the repository pkg boot reads at the first boot: that folder, whatever
+   the others say *)
+let base_override : string option ref = ref None
+
+(* a repository on this machine: a folder, named by its path (pkg reads
+   its files, no web server needed) *)
+let local_repository url = String.length url > 0 && url.[0] = '/'
+
+(* the repository: the first boot's folder; MYNOS_PKG_URL, else the first
+   line of /usr/local/pkg/url (it holds for every program, the Packages
+   window too), else GitHub. A URL, or a folder's path *)
 let base () =
   let slash u = if String.ends_with ~suffix:"/" u then u else u ^ "/" in
+  match !base_override with
+  | Some u -> slash u
+  | None ->
   match Sys.getenv_opt "MYNOS_PKG_URL" with
   | Some u when u <> "" -> slash u
   | _ ->

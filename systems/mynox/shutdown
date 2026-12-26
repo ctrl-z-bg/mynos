@@ -1,0 +1,25 @@
+#!/bin/sh
+# shutdown [-h|-P|-H|-r|-c] [TIME] [MESSAGE]: the usual words, for init's
+# power service (poweroff, reboot). TIME: now, +M minutes, or HH:MM
+how=-h when=now
+while [ $# -gt 0 ]; do
+  case $1 in
+    -r) how=-r ;;
+    -h|-P|-H) how=-h ;;
+    -c) echo "shutdown: nothing is waiting" >&2; exit 1 ;;
+    -k) exit 0 ;;
+    -*) ;;
+    *) when=$1; shift; break ;;
+  esac
+  shift
+done
+case $when in
+  now|+0) wait=0 ;;
+  +*) wait=$(( ${when#+} * 60 )) ;;
+  *:*) wait=$(( ( ( ${when%:*} * 60 + ${when#*:} ) - ( $(date +%H) * 60 + $(date +%M) ) + 1440 ) % 1440 * 60 )) ;;
+  *) echo "shutdown: TIME is now, +MINUTES or HH:MM" >&2; exit 1 ;;
+esac
+[ $# -gt 0 ] && echo "$*"
+[ $wait -gt 0 ] && { echo "shutdown in $wait s"; sleep $wait; }
+[ $how = -r ] && exec /sbin/reboot -f
+exec /sbin/poweroff -f

@@ -44,7 +44,11 @@ type entry = {
 
 let log fmt = Printf.ksprintf (fun s -> Mynos.log ("init: " ^ s)) fmt
 
-type rc_line = Entry of entry | Await | Needs of string * string list
+type rc_line = Entry of entry | Await | Needs of string * string list | Env of string * string
+
+(* init.rc's env lines: NAME=VALUE in the environment of every program
+   init starts (MyNOX's PATH and HOME); none in MyNOS's *)
+let rc_env : (string * string) list ref = ref []
 
 let parse_line line =
   let words =
@@ -59,6 +63,9 @@ let parse_line line =
   | w :: _ when w.[0] = '#' -> None
   | [ "await"; "disk" ] -> Some Await
   | "needs" :: n :: (_ :: _ as these) -> Some (Needs (n, these))
+  | [ "env"; v ] when String.index_opt v '=' |> Option.fold ~none:false ~some:(fun i -> i > 0) ->
+    let i = String.index v '=' in
+    Some (Env (String.sub v 0 i, String.sub v (i + 1) (String.length v - i - 1)))
   | "start" :: rest -> entry rest
   | "manual" :: rest -> entry ~manual:true rest
   | "driver" :: rest -> entry ~io:true rest
@@ -69,7 +76,7 @@ let parse_line line =
 
 (* a file's entries, each with its phase (2 after "await disk"), and its
    needs lines *)
-let read_rc file =
+let read_rc ?(system = false) file =
   match In_channel.with_open_text file In_channel.input_lines with
   | exception Sys_error e -> log "%s" e; ([], [])
   | lines ->
@@ -79,6 +86,8 @@ let read_rc file =
         | Some (Entry e) -> Some { e with phase = !phase }
         | Some Await -> phase := 2; None
         | Some (Needs (n, l)) -> needs := (n, l) :: !needs; None
+        | Some (Env (n, v)) when system -> rc_env := (n, v) :: List.remove_assoc n !rc_env; None
+        | Some (Env _) -> log "%s: env is init.rc's alone" file; None
         | None -> None) lines in
     (entries, List.rev !needs)
 
@@ -120,7 +129,25 @@ let rec start e =
                                 (Array.to_list (Mynos.environment ()))))
               [| "MYNOS_SVCOUT=svcout" |])
     else None in
-  match Mynos.spawn ?env ~io:e.io ~ns:e.ns (List.hd argv) (Array.of_list argv) with
+  (* init.rc's env lines over it *)
+  let env =
+    if !rc_env = [] then env
+    else
+      let base = match env with Some a -> a | None -> Mynos.environment () in
+      let named v n = String.starts_with ~prefix:(n ^ "=") v in
+      Some (Array.append
+              (Array.of_list (List.filter (fun v -> not (List.exists (fun (n, _) -> named v n) !rc_env))
+                                (Array.to_list base)))
+              (Array.of_list (List.rev_map (fun (n, v) -> n ^ "=" ^ v) !rc_env))) in
+  (* the shell starts in HOME, when an env line gives one (a login's
+     folder; MyNOS's sh.byte goes there itself) *)
+  let home = match List.assoc_opt "HOME" !rc_env with
+    | Some h when is_shell e && Sys.file_exists h && Sys.is_directory h -> Some h
+    | _ -> None in
+  let back = Sys.getcwd () in
+  match Fun.protect ~finally:(fun () -> if home <> None then Sys.chdir back)
+          (fun () -> Option.iter Sys.chdir home;
+            Mynos.spawn ?env ~io:e.io ~ns:e.ns (List.hd argv) (Array.of_list argv)) with
   | pid ->
     log "started %s (pid %d)%s" (describe e) pid
       (match e.native with Some opt -> " as " ^ opt | None -> "");
@@ -155,6 +182,17 @@ let clean_end = function
 
 (* ---- the power (Power, "power/1"): any process may ask ---- *)
 
+(* the disks' own caches, written before the power goes; S seconds at most: a
+   disk that does not answer does not keep the machine on (mynos-mii0) *)
+let flush_disks s =
+  let written = Atomic.make false in
+  ignore (Domain.spawn (fun () ->
+      List.iter (fun service -> try Block.flush (Block.connect ~service ()) with _ -> ()) [ "ata0"; "vblk0" ];
+      Atomic.set written true));
+  let until = Mynos.uptime () +. s in
+  let rec wait () = Atomic.get written || (Mynos.uptime () < until && (Mynos.sleep 0.05; wait ())) in
+  if not (wait ()) then log "the disk did not write its cache: going on"
+
 let power_off () =
   (* the graphical session first: the text console is back *)
   (* (not waited for without end: a display service that does not answer
@@ -168,11 +206,17 @@ let power_off () =
      let rec wait n = Atomic.get ended || (n > 0 && (Mynos.sleep 0.05; wait (n - 1))) in
      if not (wait 100) then log "the graphical session does not end: going on without it"
    | exception Mynos.Error _ -> ());
-  (* each disk asked something (the system's at /mnt/disk0, a stick's at
-     /mnt/usb0): its fatfs writes what writes left (the FAT, the files'
-     entries) before it answers *)
-  (try Array.iter (fun d -> try ignore (Sys.readdir ("/mnt/" ^ d)) with _ -> ())
-         (Sys.readdir "/mnt") with _ -> ());
+  (* each disk's service told (the system's at /mnt/disk0, a stick's at
+     /mnt/usb0): it writes what writes left (the FAT, the files' entries;
+     ext2fs then says that the disk is clean, and takes no more changes)
+     before it answers; then the drives' caches, which have these last
+     writes too *)
+  (try Array.iter (fun d ->
+       try
+         let service, _, _ = Mount.call (Mount.Resolve ("/mnt/" ^ d)) in
+         Fs.call (Fs.connect service) Fs.Finish
+       with _ -> ()) (Sys.readdir "/mnt") with _ -> ());
+  flush_disks 10.;
   Mynos.sleep 0.3
 
 (* ACPI's soft off (sleep state 5) as the firmware's tables say it
@@ -290,17 +334,7 @@ let power_service () =
         caller.Ipc.pid;
       ignore (Domain.spawn (fun () ->
           Mynos.sleep 0.2;
-          (* the disk's cache, written before the power goes *)
-          (* (40 s at most: a disk that does not answer does not keep the
-             machine on; mynos-mii0) *)
-          let written = Atomic.make false in
-          ignore (Domain.spawn (fun () ->
-              List.iter (fun service ->
-                  try Block.flush (Block.connect ~service ()) with _ -> ())
-                [ "ata0"; "vblk0" ];
-              Atomic.set written true));
-          let rec wait n = Atomic.get written || (n > 0 && (Mynos.sleep 0.05; wait (n - 1))) in
-          if not (wait 800) then log "the disk did not write its cache: going on";
+          flush_disks 40.;
           act ()));
       match r with Power.Shutdown -> () | Power.Reboot -> () }
 
@@ -883,9 +917,12 @@ let second_phase () =
   boot_packages ()
 
 let () =
+  (* our name, as ps, top and /proc/1/comm show it: the kernel's is the
+     boot module's, ocamlrun (pidof init: BusyBox's, mynos-7wqy.9) *)
+  (try Thread_info.set_name "init" with _ -> ());
   ignore (Domain.spawn power_service);
   let entries, needs =
-    read_rc (if Sys.file_exists "/sbin/init.rc" then "/sbin/init.rc" else "init.rc") in
+    read_rc ~system:true (if Sys.file_exists "/sbin/init.rc" then "/sbin/init.rc" else "init.rc") in
   needs_table := needs;
   services := List.map (service "") entries;
   (* the names with providers: no other program may register one, between a

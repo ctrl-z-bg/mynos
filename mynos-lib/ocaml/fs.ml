@@ -35,10 +35,11 @@ type _ request =
   | Link : string * string -> unit request
   | Symlink : string * string -> unit request
   | Readlink : string -> string request
+  | Finish : unit request
 
 let o_write = 1 and o_creat = 2 and o_trunc = 4 and o_append = 8
 and o_excl = 16 and o_pipe = 32 and o_mkpipe = 64 and o_look = 128
-and o_mapped = 256
+and o_mapped = 256 and o_keep = 512
 let lk_shared = 1 and lk_exclusive = 2 and lk_test = 4 and lk_process = 8 and lk_flock = 16
 let can_read = 1 and can_write = 2 and hung_up = 4
 let pipe_fd = 100000 and pipe_max = 65536
@@ -167,7 +168,11 @@ module Protocol = struct
          path. -1: as it is; a date -2: now." set_args Wire.unit;
       request 22 "link" "Give a file another name, in the same service." rename_args Wire.unit;
       request 23 "symlink" "Make a symbolic link that says text." symlink_args Wire.unit;
-      request ~safe:true 24 "readlink" "What a symbolic link says." path Wire.string ]
+      request ~safe:true 24 "readlink" "What a symbolic link says." path Wire.string;
+      request 25 "finish"
+        "init's alone, before the power goes: all is written to the disk, and (ext2) \
+         nothing changes from here, for half a minute at most: a change gets the \
+         error read_only." Wire.unit Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -200,6 +205,7 @@ module Protocol = struct
     | Link (a, b) -> case 22; Wire.write w rename_args (a, b)
     | Symlink (t, p) -> case 23; Wire.write w symlink_args (t, p)
     | Readlink p -> case 24; Wire.write w path p
+    | Finish -> case 25
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -228,6 +234,7 @@ module Protocol = struct
     | 22 -> let a, b = Wire.read r rename_args in Request (Link (a, b))
     | 23 -> let t, p = Wire.read r symlink_args in Request (Symlink (t, p))
     | 24 -> Request (Readlink (Wire.read r path))
+    | 25 -> Request Finish
     | n -> raise (Wire.Error (Printf.sprintf "fs: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -256,6 +263,7 @@ module Protocol = struct
     | Link _ -> Wire.unit
     | Symlink _ -> Wire.unit
     | Readlink _ -> Wire.string
+    | Finish -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

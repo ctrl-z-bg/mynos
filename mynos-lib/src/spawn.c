@@ -189,6 +189,11 @@ int mynos_execs(int pid)
   return (int)__mynos_syscall(49, MYNOS_EXEC_COUNT, pid, 0, 0, 0);
 }
 
+int mynos_args(int pid, char * buf, unsigned int len)
+{
+  return (int)__mynos_syscall(49, MYNOS_EXEC_ARGS, pid, len, (long)buf, 0);
+}
+
 int mynos_processInfo(int pid)
 {
   return __mynos_syscall(27, pid, 0, 0, 0, 0);
@@ -204,6 +209,9 @@ extern char ** environ;
    (doc/decisions/loader.md) */
 #define EXEC "MYNOS_EXEC="
 #define LOADER "/lib/ld-mynos"
+/* a static program is told its own file in this one, which libmynos takes
+   away at its start (names.c: /proc/self/exe, mynos-7wqy.9) */
+#define SELF "MYNOS_SELF="
 
 #if __SIZEOF_POINTER__ == 8
 typedef Elf64_Ehdr Ehdr;
@@ -259,7 +267,8 @@ static char ** child_env(char ** envp, char * pwd_var, const char * cwd, char * 
   for (i = 0; envp && envp[i]; i++) n++;
   if ((env = malloc((n + 3) * sizeof(char *))) == NULL) return NULL;
   for (i = 0; envp && envp[i]; i++)
-    if (strncmp(envp[i], "PWD=", 4) && strncmp(envp[i], EXEC, strlen(EXEC))) env[k++] = envp[i];
+    if (strncmp(envp[i], "PWD=", 4) && strncmp(envp[i], EXEC, strlen(EXEC))
+        && strncmp(envp[i], SELF, strlen(SELF))) env[k++] = envp[i];
   strcpy(pwd_var, "PWD=");
   strncat(pwd_var, cwd ? cwd : mynos_cwd(), 250);
   env[k++] = pwd_var;
@@ -273,6 +282,7 @@ static int spawn_file(const char * path, char ** argv, char ** envp,
 
 int mynos_spawn(const char * path, char ** argv, char ** envp)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   return spawn_file(path, argv, envp, 0, NULL);
 }
 
@@ -288,8 +298,22 @@ int __mynos_spawn_in(const char * path, char ** argv, char ** envp, const char *
   return spawn_file(path, argv, envp, 0, cwd);
 }
 
+/* "NAME=" and path made absolute, malloc's; NULL: no memory */
+static char * path_var(const char * name, const char * path)
+{
+  const char * from = path[0] == '/' ? "" : mynos_cwd();
+  char * v = malloc(strlen(name) + strlen(from) + 1 + strlen(path) + 1);
+  if (v == NULL) return NULL;
+  strcpy(v, name);
+  strcat(v, from);
+  if (*from) strcat(v, "/");
+  strcat(v, path);
+  return v;
+}
+
 /* the image of path's program, or of ld-mynos if it is dynamic (*exec_var
-   says then of what program, malloc's); NULL: *error */
+   says then of what program, malloc's; of a static one, MYNOS_SELF says
+   its file to itself); NULL: *error */
 static char * load(const char * path, unsigned int * len, char ** exec_var, int * error)
 {
   union { Ehdr align; char bytes[1024]; } head;
@@ -315,21 +339,17 @@ static char * load(const char * path, unsigned int * len, char ** exec_var, int 
   if (fd < 0 && (fd = open(path, O_RDONLY)) < 0) return NULL;
   n = read(fd, head.bytes, sizeof head.bytes);
   if (n > 0 && is_dynamic(head.bytes, n)) {
-    const char * from = path[0] == '/' ? "" : mynos_cwd();
     close(fd);
-    if ((*exec_var = malloc(strlen(EXEC) + strlen(from) + 1 + strlen(path) + 1)) == NULL) {
+    if ((*exec_var = path_var(EXEC, path)) == NULL) {
       *error = MYNOS_ERR_FULL;
       return NULL;
     }
-    strcpy(*exec_var, EXEC);
-    strcat(*exec_var, from);
-    if (*from) strcat(*exec_var, "/");
-    strcat(*exec_var, path);
     if ((fd = open(LOADER, O_RDONLY)) < 0) { free(*exec_var); return NULL; }
   } else if (n < 0 || lseek(fd, 0, SEEK_SET) < 0) {
     close(fd);
     return NULL;
-  }
+  } else
+    *exec_var = path_var(SELF, path);     /* (none, without memory: no exe) */
   image = read_file(fd, len, error);
   close(fd);
   if (!image) free(*exec_var);

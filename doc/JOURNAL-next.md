@@ -15,6 +15,64 @@ work).
 
 ---
 
+
+
+
+## 2026-12-25 — An ext2 disk not clean after an orderly power-off (mynos-8byl.4)
+
+- **Symptom:** a stick made with `EXT2=1`, started, turned off with
+  `shutdown`: at the next start "it was not left clean: checked in 0.1 s,
+  nothing wrong". The images of a Pi and of a PC both.
+- **Cause:** ext2fs says that the disk is clean two quiet seconds after the
+  last write, and a `shutdown` typed in the shell comes right after the shell
+  wrote its history. Also, init asked the drives to write their caches before
+  the file services' last writes, not after.
+- **Fix:** init lists the root of each disk when the power is about to go:
+  for ext2fs that is the end, written and clean. Then the drives' caches, 10 s
+  at most.
+- **Checked:** `tests/ext2/system.py` turns the machine off just after it wrote
+  a file, and looks at the superblock from Linux.
+- **Images tried:** the Pi's card in QEMU's Raspberry Pi 3; the PC's stick
+  over USB, with a BIOS and with UEFI. Not on real machines.
+
+## 2026-12-25 — The whole suite on an ext2 disk, and what it found (mynos-8byl.4)
+
+- **Done:** `EXT2DISK=1` gives the suite's machines an ext2 system disk where
+  they have a FAT one. The first run: 15 checks of some 575 wrong on the PCs,
+  18 on AArch64.
+- **The tests' own:** the name `fatfs` written in them; `ETC/Secrets/x`
+  expected refused, where on ext2 it is a file that is not there; a FAT
+  partition's type on an ext2 volume (the Pi 3's card); recordings that filled
+  a 16 MB image, which on ext2 has 1 MB of inode tables. The last one said only
+  "trace measure" wrong: the suite now keeps `trace`'s own errors, and the
+  second run said "No space left on device".
+- **Ours, nettools:** the disk was shared and mounted by the name `fatfs`: an
+  ext2 disk could be exported, but never came at `/net/NAME/disk`. 1.15, not
+  published.
+- **Ours, fatfs:** a partition that the table calls FAT and that is not (never
+  formatted, or something else) ended it with `Division_by_zero`, and init
+  started it again, five times. It says so now, and ends without a disk.
+- **Speed:** `tools/bench-disk.py`; ext2 faster in seven things of nine, slower
+  in listing a folder and in an `fsync` a file (the table in
+  doc/decisions/ext2-system-disk.md). FAT's `stat` in a folder of 400 files
+  takes 18 ms each: it walks the folder's names every time.
+- **Lesson:** a check that only looks for a good line should keep the bad one
+  too.
+
+## 2026-12-25 — An ext2 disk image without mounting it, and mtools' commands on it (mynos-8byl.4)
+
+- **Wanted:** the suite on an ext2 disk. It makes and reads its disks with
+  mtools, in some sixty places, and mtools knows FAT only.
+- **Done:** `tools/ext2-disk.py`. `make IMG MB [FROM]` makes a volume labelled
+  MYNOS with the folders of a MyNOS disk, from a folder (modes and links kept)
+  or from a FAT image's files. Called by the name `mcopy`, `mmd`, `mtype`,
+  `mdir`, `mdel`, `mdeltree` or `fsck.fat` it does the same on an ext2 image,
+  and gives any other image to the program itself: with its links first in
+  PATH a script written for FAT works on both. It uses `mke2fs -d` and
+  `debugfs`: nothing mounted, no root.
+- **Beware:** `debugfs` always ends with 0. What it says on stderr is the only
+  sign of a failure: the tool ends with 1 when there is anything there.
+
 ## 2026-11-24 — dmaAlloc zeroed its own page table
 
 **Symptom.** In the suite's virtio boot (256 MB, a disk, a network card,
@@ -3600,6 +3658,74 @@ are here, and says so (`peers`). The end that has closed is an error, not
 "another machine": else a program could send its clicks and close at once.
 **Lesson.** "From this machine" is not "from this machine's person".
 
+## 2026-12-24 — A Unix shell found no program in PATH
+
+**Symptom.** BusyBox's testsuite in MyNOS (mynos-7wqy.1): every `sed`,
+`grep`, `xargs` of its script said "Permission denied", though
+`/tmp/bin/sed`, a link to `/bin/busybox`, ran when named whole.
+**Diagnosis.** `stat` of `/bin/busybox` said `-r--r--r--`. BusyBox's ash
+runs a program it finds in PATH only if its mode has an x (`test_exec`),
+as dash and bash do; a path with a "/" it gives to `execve`, which does not
+look. MyNOS has no execute bit: `spawn` decides (`access` says so).
+**Cause.** What `stat` says of a file whose service keeps no modes:
+libmynos made 0444 for the RAM disk's and 0644 for the others', and fatfs
+said 0644 (ext2.md, 4). So no Unix shell found a program in `/bin` or in
+`/usr/local/bin` on FAT: dash in a Terminal no more than BusyBox in MyNOX.
+**Fix.** By the owner's word: the RAM disk's files 0555, FAT's 0755 (0555
+when read only), said and not kept, as Linux mounts a FAT; ext2.md's table
+says so.
+**Check.** tests/ext2/links.c: FAT's modes, and a file of the RAM disk
+0555. With it BusyBox's `sed`, a link in `/tmp/bin`, is found in PATH.
+**Lesson.** A system without permissions still has to say the ones Unix
+programs ask for: they decide by them.
+
+## 2026-12-24 — A FIFO gone with its maker, and a umask its child had not
+
+**Symptom.** BusyBox's testsuite (mynos-7wqy.1): `diff` of a folder with a
+FIFO in it saw no FIFO; `uuencode` of a standard input from `/dev/null`,
+after `umask 0`, wrote 644 for 666.
+**Diagnosis.** Three things, each by itself in a small plan. `mkfifo f` and
+then `ls`: nothing, and `ls -l f`, before, `prw-------` whatever the mode.
+`umask 027; sh -c umask`: 0022.
+**Cause.**
+- tmpfs swept a pipe with a name away once its maker had ended and nobody
+  had it open: right for a local socket's (posix.md, 9), whose server has
+  gone, wrong for mkfifo's, which POSIX keeps until it is removed. `mkfifo`
+  ended at once, and its FIFO with the next pipe made. tmpfs's `List` left
+  out all pipes, and `mkfifo` its mode.
+- `umask` was libmynos's alone, in each process: neither `posix_spawn` nor
+  `execve` passed it on, so every program started had 022.
+- `mknod` was musl's, a call MyNOS has not (the kernel's log: 133).
+**Fix.** fs/1's open has `FS_O_KEEP` (512): with `FS_O_MKPIPE`, a pipe that
+stays and is listed until it is removed; `mkfifo` asks for it and sets the
+mode asked for, less the umask. `mknod` and `mknodat` make a FIFO, and say
+EPERM of a device (MyNOS's are services); `mkfifoat` is libmynos's. The
+umask goes to a program started in its environment, `MYNOS_UMASK`, when it
+is not 022, as the descriptors do (`MYNOS_FDS`).
+**Check.** tests/posix: a FIFO whose maker ended is still there, with its
+mode, listed in `/tmp` and gone when removed; `mknod` of a pipe and of a
+device; a program's umask by `posix_spawn` and by `execve`.
+**Lesson.** A pipe's name and a FIFO looked like one thing in tmpfs; POSIX
+gives them two lives.
+
+## 2026-12-24 — strptime without %z
+
+**Symptom.** BusyBox's `date -d '1999-1-2 3:4:5Z'`: "invalid date"; its
+testsuite's `date-timezone` failed.
+**Cause.** musl 1.2.5's `strptime` knows no `%z`, and BusyBox's list of
+date formats asks for it (`%Y-%m-%d %T %z`). Any program that reads a date
+with its zone meets the same.
+**Fix.** By the owner's word, libmynos's `strptime` (`mynos-lib/src/
+strptime.c`): musl's own, line for line, under its MIT notice, with `%z`:
+`Z`, `+hh`, `+hhmm`, `+hh:mm`, in `tm_gmtoff`. libmynos is first on the link
+line, and the shared libc leaves musl's object out (posix.md, 5), so every
+program has it. musl's regex, the other limit BusyBox's tests show (`\<`
+on an empty match), stays: a whole engine, for a corner.
+**Check.** tests/posix: `%z` of `Z`, `+0130`, `-01:30`, `+02`, a refusal,
+and a format without it. BusyBox: `Z` is 03:04:05 UTC, `+0100` 02:04:05.
+**Lesson.** A file the 64-bit build should see must be in git: its tree is a
+copy of what git tracks, and `strptime.c`, new, was not there.
+
 ## 2026-12-24 — One question held every secret (mynos-ru0r)
 
 **Symptom.** An agent's question about a secret waiting for its yes, and a
@@ -3899,6 +4025,54 @@ took 35 and 38 s in place of 13.
 And an error that is dropped at one level is a wrong disk two levels up: try
 each driver with a drive that says no.
 
+## 2026-12-24 — writev into a pipe: two writers' bytes mixed
+
+**Symptom.** None seen; found while looking at `bc`'s slow writes
+(mynos-7wqy.1): libmynos's `writev` sent one write request for each piece.
+
+**Diagnosis.** A check in `tests/posix` (two processes, 200 `writev`s each of
+three 40-byte pieces into one pipe, the reader looking at every 120 bytes)
+failed on /tmp and on the FAT disk with the old libmynos.
+
+**Cause.** `writev` was a loop of `write`s. POSIX wants a write of up to
+PIPE_BUF bytes into a pipe whole, with no other writer's bytes among them;
+musl's stdio writes its buffer and the new bytes with one `writev`, so a
+line from two processes could be split by the other's.
+
+**Fix.** Up to PIPE_BUF bytes in all, the pieces gathered on the stack and
+sent as one write (one request, not one a piece); more than that, a write a
+piece, as before. The check passes.
+
+**Lesson.** A call made of others keeps their guarantees only if it is one
+of them when the standard says it is.
+
+## 2026-12-24 — MyNOX's image: what MyNOS's init and RAM disk needed
+
+**Context.** mynos-7wqy.2: a second image, `systems/mynox`, beside
+`system/` (moving `system/` would have touched every branch): MyNOS's
+kernel, init and services, BusyBox's ash at the console.
+
+**Two things the image needed, both small and for both systems.**
+- *400 names of one file.* BusyBox is one program with a name for each
+  command; the RAM disk had no links, and 400 copies of 1.3 MB would not
+  fit. `createDisk` now gives two names the same contents when they come
+  from the same file, as hard links do: the image is 7 MB. MyNOS's list has
+  no file twice, so its RAM disk is the same, byte for byte.
+- *A login's environment.* ash wants PATH, HOME and its folder from who
+  starts it; MyNOS's `sh.byte` sets its own. init.rc has `env NAME=VALUE`
+  lines now (init.rc's alone: a package's rc file cannot set them), for
+  every program init starts, and the shell starts in HOME. MyNOS's
+  init.rc has none: nothing changes there.
+
+**What showed at its console.** `cat` asks the kernel for `sendfile` and
+`id` for `getgroups` (mynos-7wqy.8, logged on the console); `ps`, `df`,
+`mount` and `free` want `/proc` (mynos-7wqy.9).
+
+**Lesson.** The second system cost two small changes to the first, and
+neither is MyNOX's alone: a tool that copies a file once per name, and
+an init that gives no environment, were limits of MyNOS too.
+
+
 ## 2026-12-24 — What a small write to a pipe costs (mynos-fv2x)
 
 **Symptom.** BusyBox's test "bc printing of numbers" (`bc | bc | md5sum`,
@@ -4035,6 +4209,115 @@ On `next` the system's was 65.9 million bytes; a small module in every program
 **Lesson.** A limit that the tree walks towards wants a check in the build, not
 a boot that says so and goes on without a disk.
 
+## 2026-12-24 — SSH into MyNOX
+
+**What.** mynos-7wqy.11: MyNOX's image has secretsd and nettools' sshd
+(from the tree's package), its fstab the secrets line; init.rc starts
+sshd, which runs the shell SHELL names (nettools 1.15, JOURNAL-apps).
+
+**Found on the way.** Two `pkill -f` on super6k matched the ssh command
+that carried them and killed it, a second time: a pattern that is in the
+command line of the one who runs it finds that one too. Processes are
+stopped by their pid, or by a pattern built so that it does not match
+itself.
+
+**Lesson.** The second system's first login cost one fix, in a package:
+the kernel, libmynos and the services were already enough.
+
+## 2026-12-25 — env -i, and the child started at /
+
+**Symptom.** configure, started as `env -i PATH=... sh ./configure` in
+/tmp/hello-2.12.1 on MyNOX, said "can't open ./configure: no such file".
+
+**Diagnosis.** The same line without `env -i` worked; the program `env`
+started began in /.
+
+**Cause.** libmynos took the current folder from PWD lazily, at the first
+call that needed it. BusyBox's `env -i` empties the environment first, then
+execs: exec asked for the folder only then, found no PWD, and gave the new
+program /.
+
+**Fix.** The folder taken by a constructor, before main. A check in
+tests/posix (a program in /tmp that empties its environment still finds
+itself in /tmp) failed before and passes.
+
+**Lesson.** What a process inherits through its environment is read at its
+start, before the program can change the environment.
+
+## 2026-12-25 — MyNOX 0 tried: half an hour, and configure
+
+mynos-7wqy.3, in systems/mynox/README.md: half an hour of usual work in
+MyNOX (what failed filed, mynos-7wqy.12 to .16), and GNU hello's configure
+timed against Linux in a VM of the same size: 5.4 s against 1.2. Nearly
+all of it is the 2,460 processes: a fork in ash costs 2.5 to 3 ms on MyNOS,
+40 us on Linux; the files cost some 0.3 s in all. Noted on mynos-7upx.
+
+## 2026-12-25 — vi without a file fell: open(NULL) (mynos-ma4h)
+
+**Symptom.** In MyNOX, `vi` and `vi -c q` ended with a segmentation fault;
+`vi FILE` worked. The same BusyBox on Linux is fine (Cesare's first try).
+
+**Diagnosis.** The `next` session found it: BusyBox's vi opens its file
+with `open(NULL)` when it has none (file_insert from init_text_buffer) and
+expects EFAULT. libmynos's open looked at the path at once (device(): a
+strncmp at address 0).
+
+**Cause.** No call of libmynos that takes a path asked whether it had one:
+Linux answers EFAULT, the kernel's own check of the address.
+
+**Fix.** Every call that takes a path gives EFAULT for NULL: open, openat,
+the stats, access, chdir, mkdir, rmdir, unlink, rename, link, symlink,
+readlink, chmod, chown, truncate, utime, statfs, mkfifo, mknod, opendir,
+fopen, remove, shm_open and the rest (`utimensat(fd, NULL)` stays
+futimens, `freopen(NULL)` legal). tests/posix calls each with NULL;
+sec_mynox opens vi by hand, without a file and with one, and types into it.
+
+**Lesson.** A program's mistakes Linux answers with an error are part of
+the interface: a program may count on them.
+
+## 2026-12-25 — ping: an ICMP echo socket over netd's Ping
+
+**Symptom.** `ping www.repubblica.it` resolved the name, then "can't create
+raw socket: Socket type not supported".
+
+**Cause.** BusyBox's ping wants `socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)`;
+libmynos has TCP and UDP only, and netd offers no raw sockets.
+
+**Fix.** That socket is now an ICMP echo socket and nothing more: an echo
+request sent is netd's Ping (the one MyNOS's own ping asks), and its reply,
+when it comes, is made in libmynos (an IPv4 header, the echo reply with
+the request's id, sequence and data) for recvfrom, which waits and lets a
+signal through (BusyBox sends from SIGALRM's handler). Any other protocol
+on SOCK_RAW is refused. sec_mynox: `ping -c 2 10.0.2.2`.
+
+**Lesson.** One use of a general interface can be given whole without
+giving the interface: the program cannot tell.
+
+## 2026-12-25 — "I don't even know how to shut it down"
+
+**Symptom.** In MyNOX `poweroff` and `halt` said "can't open '/proc'" and
+the kernel logged Linux's sync; `poweroff -f` got "Function not
+implemented" (reboot); MyNOS's `/bin/reboot` and `shutdown.byte` did
+nothing there, or were not found.
+
+**Cause.** BusyBox's halt, poweroff and reboot without -f look for init by
+its name in /proc, then signal pid 1 (MyNOS's pid 1 is not init); with -f
+they call sync() and reboot(), which the kernel has not.
+
+**Fix.** libmynos's reboot() asks init's power service (any process may,
+init's rule), which has the disks write what they keep and then turns the
+machine off or restarts it; sync() asks each file service of /mnt
+something, which makes fatfs write what its writes left, as init does.
+BusyBox is configured to call telinit without -f (its own init left out),
+and MyNOX's `/sbin/telinit` and `/sbin/shutdown` (-h, -r, now, +M, HH:MM)
+are small scripts over poweroff -f and reboot -f. sec_mynox ends with
+`poweroff`, a file written just before it, and finds QEMU ended by itself
+and the file whole on the disk.
+
+**Lesson.** Turning off is the first thing a person tries and the last
+one a test does: now the test does it too.
+
+
 ## 2026-12-24 — A test that waited 90 seconds for a QEMU that had ended
 
 **Symptom.** One whole round in several: on AArch64 `pkgssh`'s eleven checks
@@ -4100,6 +4383,73 @@ the power cut while the shell writes, the disk checked at the start, and Linux
 finds nothing wrong.
 **Lesson.** execve, written for Unix's sake, was the simplest way for a service
 to turn out to be another.
+
+## 2026-12-25 — /etc, nettools' names, and a terminal that was none
+
+Three small ones from MyNOX 0's half hour (mynos-7wqy.12, .13, .15).
+
+**/etc.** crontab said "unknown uid 0", nslookup reached no server: MyNOS's
+disk has no passwd, group or resolv.conf, and netd's DHCP answer was in
+netd alone. `mynox-etc`, started by MyNOX's init.rc after netd, asks netd's
+config for the name server and writes resolv.conf at each boot, and makes
+passwd, group and shells where missing (one user, uid 0, `user` and
+`root`). MyNOS's /etc is the same disk's; MyNOS reads none of them.
+
+**nettools' names.** sshd's nettools.byte was on the RAM disk, its commands
+nameless: a script, `nettool`, under each name runs `nettools.byte NAME`
+(BusyBox's whois and nc stay theirs).
+
+**isatty.** `ssh user@mynox "sh -s" < script` ran ash interactive: prompts,
+echo. libmynos's TIOCGWINSZ answered the console's size, or 80x25 when it
+had none, so every console was a terminal. sshd's console with no terminal
+now answers Size with "not a terminal", and libmynos's TIOCGWINSZ gives
+ENOTTY for it (other failures keep the old default). MyNOS's sh asks the
+size through Console.size, which falls back as before. sec_mynox: `[ -t 1 ]`
+false without a terminal, true with one.
+
+**Lesson.** Each was a default that held while one program used it: the
+second system's programs ask the questions the first never did.
+
+## 2026-12-25 — MyNOX 1: tcc, make and git inside, in one night
+
+**What.** mynos-7wqy.4, x86-64: TinyCC (mob b7f9029d), GNU make 4.4.1 and
+git 2.47.1 (zlib 1.3.1), each a recipe in ports/ that fetches and checks
+its sources and cross-builds with musl-gcc and libmynos; MyNOX's RAM disk
+takes what is built (doc/decisions/mynox-toolchain.md). In MyNOX `cc -o
+hello hello.c` takes 0.03 s, make builds a project, git commits.
+
+**How tcc makes MyNOS's programs.** Its implicit switches: `-static
+-Wl,-Ttext=0x40000000`. `/usr/lib/libc.a` is a linker script, `GROUP (
+libmynos.a libc-musl.a )`: libmynos first, as MyNOS's links. What those
+links ask with `-u` (libmynos's stdio, its Linux calls, memcpy) is in
+crt1.o: musl's, linked with an object that refers to them. A first try,
+a tcc built for the container linking a hello for MyNOS, ran at once.
+
+**Found on the way.**
+- tcc found no libtcc1.a: `--libpaths=/usr/lib` takes the place of tcc's
+  own `{B}` (its folder); `{B}:/usr/lib`.
+- GNU make names `bsd_signal`, which is in musl's signal object with
+  `signal`: musl's object came in, and `signal` was defined twice. libmynos
+  gives bsd_signal and __sysv_signal too.
+- git's static helpers (daemon, http-backend, imap-send, git-shell,
+  scalar) are 3 MB each: left out; git's hard links share one copy now
+  (createDisk compares the files' inodes, not only their paths).
+- A test VM of mine still held the SSH port: the next one could not bind
+  it, and I tested the old image for a while. A port a VM forwards is
+  checked free first, or the VM stopped by its pid.
+
+- On an ext2 system disk (agent1's tools/ext2-disk.py) links, modes and
+  names that differ in case work for make and git; git refused every
+  repository ("dubious ownership"): ext2's files are uid 1000's (Cesare's
+  choice, so that a card opened on Linux is its first user's), MyNOS's one
+  user is uid 0 (mynos-goer, his to decide). mynox-etc's /etc/gitconfig
+  trusts every repository meanwhile.
+- poweroff, timed from the keys typed to QEMU's end: 1.1 s.
+
+**Lesson.** The first program built inside is the system's test of its
+own ABI: tcc's hello ran because MyNOS's programs are ordinary static
+ELF, and the C library is libmynos then musl, in that order, every time.
+
 
 ## 2026-12-25 — Ctrl-Alt-End that did not end the session, now and then (mynos-6rmr)
 
@@ -4196,3 +4546,498 @@ the one there is, or EINVAL. tests/posix has it, with a second thread alive.
   loses the same. PipeWire plays all of it.
 
 **Lesson.** Two of whatever is shared, at once, belong in the first test.
+
+## 2026-12-25 — /proc, and the arguments the kernel did not keep (mynos-7wqy.9)
+
+**Goal.** `ps`, `top`, `pidof` and `start-stop-daemon` in MyNOX: BusyBox's
+read `/proc`, which MyNOS did not have. The design is in
+`doc/decisions/proc.md`.
+
+**What was found on the way.**
+
+- **The arguments were nowhere.** The kernel keeps a process's name (15
+  characters, from its first arguments), not the arguments. `pidof
+  pidof.tests` needs the script's name, which is the second argument. Two
+  ways were weighed: a copy kept by the kernel, or each program telling
+  procfs at its start. Cesare chose the kernel's copy: it is made where the
+  arguments already are, and it stays right after a fork. Measured: 300
+  fork-and-execs, 1.92–2.01 s against 2.07–2.18 s before, so within the
+  noise; 3 kB for 119 processes.
+- **init was `ocamlrun`.** The boot module is ocamlrun, which loads
+  init.byte itself, so the kernel names pid 1 after it. `pidof init` and
+  BusyBox's tests read `/proc/1/comm`. init now names its main thread
+  `init`, which is what ps and top show anyway.
+- **`env -i` crashed every program it ran.** musl's `clearenv` sets
+  `environ` to NULL, and libmynos's execve read `environ[i]` to pass on
+  the sockets. This was older than /proc: next asked whether
+  `/proc/self/exe` survives `env -i`, and the check found it.
+- **procfs's first copy stayed in the build.** The x86-64 build copies
+  into its tree only the files git knows. A new folder not yet `git add`ed
+  stayed the copy made by hand, so the kernel's arguments came back as the
+  name alone. They looked like a kernel bug for a while.
+
+- **The copy out could read freed memory** (next's review, before any
+  round). The first version checked the caller's buffer and then copied
+  the arguments into it directly. If the buffer's page had to come from
+  the pager, the copy waited, and meanwhile the process could end or
+  exec, which freed its arguments. A read-only buffer would also have
+  ended the caller. Now the copy goes in pieces through the kernel's
+  stack, and the process is looked up again for each piece. The copy
+  being made at spawn belongs to the caller until it is done. lane a
+  checks the read-only buffer.
+
+**Lesson.** A new file of a build is not part of it until git knows it.
+Check that the program that ran is the one just written before blaming
+the code under it.
+
+## 2026-12-25 — git clone over https and ssh in MyNOX (mynos-7wqy.17)
+
+**Goal.** `git clone`, fetch and push over https, with the server's
+certificate checked, and over ssh with MyNOS's own client. The choices
+are in `doc/decisions/mynox-toolchain.md`, item 7.
+
+**What was found.**
+
+- **libtool drops `-static`.** curl's own link gave a dynamic program.
+  Against musl's libc.so, libmynos's `malloc` (safe_alloc.c, which calls
+  `__libc_malloc`) did not link: that symbol is not exported by the
+  shared library. libtool's flag for a static program is `-all-static`.
+- **mbedTLS as it is.** Its default configuration builds for MyNOS
+  unchanged: files and sockets through libmynos, entropy through
+  getrandom, which the kernel serves. curl checks the name and the chain:
+  `wrong.host`, `self-signed` and `expired.badssl.com` are refused, and
+  so are the suite's two wrong certificates.
+- **ssh under git.** git runs `ssh -o SendEnv=GIT_PROTOCOL host
+  git-upload-pack 'path'`. Our ssh refused `-o`, and asked "Trust it
+  (yes/no)?" on standard output, which under git is the protocol's
+  stream. Now it takes OpenSSH's `-o` and asks only on a terminal; with
+  no terminal, a new key is refused with a message saying what to do.
+- **The test's server, without git or openssl in the test container.**
+  tests/mynox/gitserve.py writes the repository's three objects itself
+  and serves git's dumb HTTP protocol (plain files) with Python's ssl.
+  The certificates are made once, valid for a hundred years, and kept in
+  tests/mynox.
+- **wget https** (mynos-7wqy.14) is not fixed. Every part of what its
+  child process does works on its own in MyNOX, and its `ssl_client`
+  works when exec'd. The bead has the details. BusyBox's TLS does not
+  check certificates anyway.
+
+**Size.** MyNOX's RAM disk goes from 21.6 to 28.2 MB: git's https
+helper (one file under four hard links) and curl.
+
+**Lesson.** The test server can be built to fit the container: git's
+oldest protocol needs only files and a hash.
+
+## 2026-12-25 — Five FAILs of the first round, and a tool linked with an old library
+
+**Symptom.** The round of 171b7358 on super6k had five FAILs:
+- htop's tree ("`- ") on x86-64 and AArch64;
+- three of MyNOX's new lines: `/proc`, `git clone https` (status 139), and
+  the clone and push over ssh.
+
+**Causes.**
+- **htop.** procfs is one more child of init. On the 64-bit machines
+  init's children no longer fit on the screen, so its last child, which
+  carries the "`- ", was below it. The test now presses End.
+- **MyNOX's `/proc` line.** It was written while the next command's echo
+  was already on its line. The test now waits for it.
+- **https.** git-remote-https crashed in musl's `__secs_to_zone` at a
+  page's edge. curl and git had been built on super6k before the round
+  rebuilt the tree, so they were linked with the previous round's
+  libmynos. Rebuilt against the tree's own, lane c passes: clone over
+  https, both refusals, clone and push over ssh. The ssh line had failed
+  only because the https clone it starts from was not there.
+
+**Fix.** `tools/build-mynox.sh` builds a port again (tcc, make, curl,
+git) when the tree's libmynos is newer than it. That covers all of MyNOX's
+static tools. BusyBox was never stale: build-mynox.sh runs its recipe every
+time, and the recipe relinks it with the tree's libmynos. ports/mynox-x
+(X's programs) is not covered yet: it is built by hand.
+
+**Lesson.** A static program carries the library it was linked with.
+Build the tools after the library, not before.
+
+## 2026-12-25 — X in MyNOX: startx, twm, xterm (mynos-7wqy.5)
+
+**Goal.** One command at MyNOX's console gives an X session, on
+Alessandro's server (ports/xserver, unchanged). The design is in
+`doc/decisions/mynox-x.md`.
+
+**What was found.**
+
+- **MyNOX had no screen server.** Xmynos is displayd's client. MyNOX now
+  starts displayd as MyNOS does: it stays in text mode until `displayctl
+  start`, a small C program that sends display/1's request 7, as `gui`
+  does.
+- **xterm's configure links X without pkg-config.** The static libX11
+  then wants libxcb and libXau, which xterm did not name. Its LIBS now
+  take pkg-config's static list. ncurses 6.6 installs only its wide
+  libraries (libtinfow, include/ncursesw).
+- **libXpm's demo needs gettext**, which the dosbox image lacks. The
+  recipe installs it with apt, with the other packages it lists for the
+  image's next build (mynos-xfme).
+- **The pointer did not move from QEMU's monitor.** vmmouse is the active
+  mouse there, and `mouse_move` did nothing. twm gives the keys to the
+  window under the pointer, so nothing typed arrived. The first xterm now
+  covers the pointer's first place, and the suite types into it.
+- **The heavy part ran on super6k:** the image copied there
+  (`podman save | load`, into the working folder's store), the builds and
+  the tries in containers, screenshots from a second monitor.
+
+**Size.** MyNOX's RAM disk goes from 28.2 to 42.7 MB.
+
+**Later the same day:** with vmmouse off (`-machine vmport=off`) the
+monitor's `mouse_move` drives the PS/2 mouse, and the pointer moves. Lane
+c now moves it off the xterm, checks that what it types there is lost,
+moves it back, and types the command.
+
+**Lesson.** A test harness's way in (here, the pointer) can differ from a
+person's. Find out which input really arrives before blaming the program.
+
+## 2026-12-25 — mediad's sound on another machine (mynos-b4mg)
+
+What was built, and why: `doc/decisions/media.md`, choice 15.
+
+- **Half a second of sound, then silence,** only through ipcd; soundd with a
+  pass was right, and so was PipeWire over `ssh -X`. A call took 300 to 600 ms
+  there (a write of 9 KB, 2 ms): Nagle's algorithm holding each small packet
+  until the last was acknowledged, lwIP's acknowledgement put off 250 ms. The
+  clock asked its position and got it after the half second sent ahead had
+  played. net/1's `nodelay`, for nettools' connections; and the sender now
+  writes all there is room for, not 50 ms a call. Every call of ipcd's was
+  that slow since it exists. (`socket.c` takes TCP_NODELAY and does nothing:
+  mynos-0gia.)
+- **170 ms missing at the start on PulseAudio,** always the same: not how the
+  first bytes were sent, as I thought first, but `play`'s trial stream, opened
+  and closed just before to see whether the server was there. Asking for the
+  pass checks that now.
+- **Lost ends that were not:** three times a recording of mine was too short
+  for the program's start plus the sound. Measure with room, then judge.
+
+**Lesson.** A protocol made for the same machine shows its cost only when an
+answer takes time: try each new one through ipcd, too.
+
+## 2026-12-25 — The viewer's check of a title bar failed: a letter on its pixel (mynos-uqow)
+
+**Symptom.** After a23b912f (antialiased titles) lane c failed on the three
+architectures: `viewer: FAIL frame: a title bar`. Seen in mynox's round, with
+next merged in it, by agent2's session.
+
+**Cause.** The check read one pixel, (310, 190), and wanted the bar's blue
+exactly. The window's title begins two pixels before: Terminus's "O" of
+"Owner" left that pixel empty, Liberation Mono's covers it. The display was
+right.
+
+**Fix.** The pixel is now (400, 190), between the title and the zoom's button.
+
+**Lesson.** A colour checked at a point is checked where nothing is written.
+A change to how all text looks touches every lane that reads the screen, c
+too.
+
+## 2026-12-25 — Two machines' agents: two failures, two defects of the test (mynos-b4mg's speed)
+
+**Symptom.** Lane h, once each, in whole rounds: on AArch64 (next, 3d3dd68f)
+"trace measure, the tasks on both machines ..."; on i386 (mynox with next
+merged) "delegation gives a fallen machine's parts to another". Alone, lane h
+passed three times on i386.
+
+**Causes.**
+- **AArch64:** `trace: No space left on device`, then "a recording cut short".
+  B's disk is 16 MB, and the test left on it seven recordings, up to 34000
+  events each.
+- **i386:** A's agent has to be killed while it works. The test typed the
+  command, then counted the tasks A had begun, then waited for one more. Since
+  net/1's `nodelay` a call to the other machine takes 2 ms, not 300 to 600: a
+  task may have begun before the count, which then waits for one more that
+  never comes. The parts all ended (4 done in 4.35 s, two on each machine)
+  before A's agent was killed. This one is read from the log and the script;
+  not reproduced on purpose.
+
+**Fix.** A recording is removed once measured (KEEP=1 keeps them all); the
+tasks are counted before the command is typed.
+
+**Lesson.** "One more than now" is counted before the cause, never after. A
+faster system finds the tests that leaned on its slowness.
+
+## 2026-12-25 — Pictures and their sound over ssh -X (mynos-tuot)
+
+What was built, and why: `doc/decisions/media.md`, choice 15.
+
+- **"A steady 90 ms late" was the test clip's figure.** It stood still between
+  its flashes. With a clip that moves everywhere the picture fell behind the
+  sound by 30 ms more each second: 1 MB a picture, written into ssh faster than
+  the X server had it, and nothing said so. Now about 45 ms, where a local
+  ffplay is 15 by the same measure, and it stays there.
+- **A flat picture cost more than a busy one:** the bridge looks for blocks of
+  one or two colours pixel by pixel, and stops at the third. 17 ms for a white
+  640x360; whole rows are compared first now.
+
+**Lesson.** Test a video with a picture that moves.
+
+## 2026-12-25 — wget https: a vfork that is a fork (mynos-7wqy.14)
+
+**Symptom.** In MyNOX, `wget https://...` ended with "Broken pipe" (or
+"Invalid argument"). A child process exited 1 without a word.
+
+**Diagnosis.** At first it looked like BusyBox's TLS failing in a forked
+child. Every piece of that worked alone: socketpair, fork, dup2, a socket
+shared after fork, poll, even the child using the socket while the parent
+closed its copy. The clue was a line that never came: "note: TLS
+certificate validation not implemented", which wget prints before its
+own TLS starts. wget was not using its own TLS at all.
+
+**Cause.** With FEATURE_WGET_OPENSSL on, wget first runs `openssl
+s_client` in a vfork'd child. If the exec fails, the child sets a
+`volatile int child_failed` and exits. Under a real vfork the parent sees
+that variable and falls back to BusyBox's TLS. libmynos's vfork is a fork:
+the memory is copied, not lent. So the parent never saw the failure, and
+talked to a child that had already gone.
+
+**Fix.** FEATURE_WGET_OPENSSL off in ports/busybox/config: wget uses
+BusyBox's TLS directly, and https works. Lane c fetches from its own
+server. That TLS checks no certificate (it prints so); curl does.
+
+**Lesson.** A message that should have come and did not tells which path
+really ran. And a program that relies on vfork sharing memory breaks on
+MyNOS: grep a port for `vfork` and a variable set in the child.
+
+## 2026-12-25 — "In step, 100 ms ahead" failed at 61 ms: the check's own wait (mynos-tuot)
+
+**Symptom.** `vtest: in step, 100 ms ahead` failed on the i386 in two whole
+rounds of mynox out of two, never on next, never in lane e alone: it looked
+like mynox's.
+
+**Cause.** vtest wanted each picture noticed within 60 ms of its showing. At
+play its first look at the ring comes 60 ms later or so when the whole suite
+runs (`play` itself answers in 2 or 3 ms): what was measured was the check's
+own wait, not the picture's lateness. Two whole i386 suites of next and two of
+mynox at the same time, the times printed: next 62 and 60 ms, mynox 5 and 62.
+The same on both; next had been on the other side of the limit by a
+millisecond or two. Why that first look waits 60 ms was not looked for.
+
+**Fix.** A picture's age is compared with the time since vtest's last look (20
+ms more allowed), and the times are printed in the suite's log also when the
+check passes.
+
+**Lesson.** A check that fails on one branch only may still be a limit next to
+the usual value: print the value on both before looking for what the branch
+changed.
+
+## 2026-12-25 — A ghost missing from one picture in a whole suite (mynos-uru0)
+
+**Symptom.** In the whole suite of d27c0efb, on the i386 only, "gui: a session,
+windows of programs" failed: "another boot's service, a ghost". The System
+window, given a recording of another boot, did not show the box of a server
+that is no longer there. The lane alone, four times at once: clean.
+
+**Diagnosis.** Not finished: the picture was taken 5 fixed seconds after the
+click, and was not kept. The machine was hardly loaded, so "it was slow" is a
+guess, as is a key lost while the path was typed.
+
+**Change (not a fix of a known cause).** The test waits for the ghost, up to 30
+s, and says so in the log if it never comes; a failed gui check leaves its
+screens in `tmp/screens-gui.tgz`, which `remote-round.sh` brings back with the
+logs.
+
+**Lesson.** A check that looks at pictures keeps them when it fails: without
+them a failure seen once cannot be explained.
+
+## 2026-12-25 — A message received before it was sent: a recording's clock off by 20% (mynos-odrx)
+
+**Symptom.** `ipctrace: every message received after it was sent: 2 before`, on
+the i386, twice in some twenty runs of lane h, since net/1's `nodelay` made a
+call between two machines take 2 ms instead of 300 to 600.
+
+**Diagnosis.** The first guess was two machines' clocks a little apart, over
+seconds. The test made to print each recording's clock rate showed something
+else: two QEMU machines on one processor, one clock, and 4550 MHz on one, 3545
+on the other, over 60 ms (four runs: from 3.5 to 4.5 GHz).
+
+**Cause.** The recorder said it did not know the cycle counter's rate, and the
+reader computed it from the timer's ticks at the recording's start and end, in
+units of 10 ms: one more or less is 20% of 50 ms. Every time in a short
+recording was wrong by as much, on one machine too (`trace`, the Recordings
+window); joining two only made it visible. And the kernel did know the rate:
+since mynos-rver it measures it at boot (AArch64's processor says it).
+
+**Fix.** The recorder's `INFO` gives the rate in kHz, a tenth word for who asks
+for ten (programs of before still get nine); `Tracer.info` uses it, and the
+ticks only where the rate is not known. Checks: the two machines' rates agree
+within 0.2% (it failed four times out of four before), the tenth word in
+tests/abi.
+
+**Lesson.** When a check says how many are wrong, make it say by how much,
+and print what it computes from. And a comment that says "not known" may have
+been true only when it was written.
+
+## 2026-12-25 — X as the only view in MyNOX: Xmynos -fullscreen (mynos-7wqy.5)
+
+**Symptom.** Cesare, trying `startx`: the mouse works, but X is a window
+with MyNOS's top bar over it, and its menu opens nothing (MyNOX has none
+of MyNOS's programs). He expected X as the only view.
+
+**Fix.** displayd already gives a window the whole screen, with no top
+bar and no desktop (display/1's request 23). Only the window's owner may
+ask for it, and displayd then resizes the window, which `-rooted` cannot
+follow. So Xmynos got an option of its own, `-fullscreen`: with
+`-rooted`, X's screen takes displayd's size (D_INFO) and asks for the
+whole screen; if refused, it says so and stays a window. It is off by
+default, in a commit of its own, for Alessandro to find. startx uses it.
+The session now ends with twm's Exit too, not only with the first xterm.
+Lane c checks that the screen's top rows are X's.
+
+**Then the pointer was gone** (Cesare, the same evening). displayd draws
+no pointer over a window that has the whole screen unless the window gives
+one, as games do; Xmynos -rooted gave none, relying on displayd's arrow.
+With -fullscreen it now sends X's current cursor as the window's pointer
+picture (the code it already had for its windows one by one), so the
+pointer shows, and as X's shapes: a cross on the background, an I-beam in
+xterm.
+
+**Lesson.** "In one window" and "the only view" read alike in a note.
+Ask which one when the screen is the point.
+
+## 2026-12-25 — ifconfig and route in MyNOX: netd's interfaces (mynos-7wqy.16)
+
+**Symptom.** Cesare, in MyNOX: `ifconfig` said "/proc/net/dev: No such
+file or directory", then "SIOCGIFCONF: Not a tty". The issue's text said
+ifconfig worked; it never had.
+
+**Cause.** BusyBox's ifconfig lists the interfaces from /proc/net/dev,
+which procfs did not have, and falls back to the SIOCGIFCONF ioctl. Our
+sockets answered ENOTTY to every interface ioctl, hence "Not a tty".
+netd knew the card and wg0, but told nobody in one place, and counted no
+traffic: lwIP's statistics are off.
+
+**Fix** (the design Cesare agreed to):
+- netd answers a new net/1 request, `interfaces` (26): lo, the card as
+  eth0, and wg0 when up, each with its card, link, MAC, address, netmask,
+  gateway, MTU and traffic. netd now counts bytes and packets per
+  interface: two additions per frame, in and out.
+- procfs makes /proc/net/dev and /proc/net/route of it, in Linux's
+  formats.
+- libmynos answers the SIOCGIF* ioctls (CONF, FLAGS, ADDR, NETMASK,
+  BRDADDR, HWADDR, MTU, METRIC, INDEX, TXQLEN, MAP) on any socket, through
+  the socket operations table. fileio.c does not pull socket.c into every
+  program.
+- Setting an address, a route or a flag gives EPERM: the configuration is
+  netd's.
+- `ip` speaks netlink, which MyNOS has not, so it is out of MyNOX's BusyBox
+  rather than a command that always fails.
+- Lane c checks ifconfig's address, the default route, eth0 in
+  /proc/net/dev, and the refusal.
+
+**Lesson.** Look at what the command reads before believing an issue that
+says it works.
+
+## 2026-12-25 — Linux's small calls musl made to the kernel (mynos-7wqy.8)
+
+**Symptom.** In MyNOX the console showed "Linux syscall N not
+implemented":
+- 40 (sendfile) from `cat`;
+- 115 (getgroups) from `id`, which then failed;
+- 72 (fcntl) from curl and git;
+- 302 (prlimit64) from `ulimit -n`, which then killed the shell with signal
+  34.
+
+`time` printed hundreds of thousands of hours.
+
+**Causes.**
+- musl makes these calls to the kernel itself, in functions libmynos had
+  not replaced: sendfile, getgroups, setrlimit (whose signal 34 reaches
+  every thread), and fdopen's "e" and "a" (fcntl).
+- libmynos's own fopen ended in musl's fdopen.
+- wait4's rusage was never written by the kernel, so the stack's bytes
+  came back.
+
+**Fix.**
+- libmynos answers each in the program: sendfile reads and writes;
+  getgroups gives group 0; getrusage gives the process's own ticks.
+- wait4 gives a zeroed rusage.
+- setrlimit and prlimit keep the limits, getrlimit gives them back, and
+  nothing enforces them (posix.md, README). A hard limit above MyNOS's is
+  refused.
+- fopen sets close-on-exec and append itself and gives musl's fdopen the
+  mode without them. Replacing fdopen instead broke the shared libc
+  (libc.mynos.2.so), where musl's `__fdopen` is hidden.
+- tests/posix checks each one.
+
+**Lesson.** A kernel line that says "not implemented" names a function
+libmynos has not replaced yet: find which of musl's makes the call.
+
+## 2026-12-25 — MyNOX on an ext2 disk, and a real configure script
+
+**Goal.** MyNOX on an ext2 system disk, by choice, tried as a person would,
+on fresh images on super6k. A check goes into the suite.
+
+**What works as it is.** fstab's `disk` finds the ext2 volume, and fatfs
+hands it to ext2fs. On it: symbolic and hard links, modes, names that
+differ only in case, git, make. After a stop with no warning (QEMU's quit)
+e2fsck found the volume consistent, and both files were there, the one
+synced and the one not.
+
+**What did not, until fixed.** GNU hello 2.12.1's `./configure && make`:
+- **"cannot guess build type".** config.guess knows no system called
+  MyNOS, which is what `uname -s` says. MyNOX now has
+  /usr/share/config.site (CONFIG_SITE, from init.rc), which sets the build
+  to `uname -m`-pc-linux-musl. The kernel's uname is left as it is.
+- **"no acceptable ld found", then `ar: not found`.** TinyCC links and
+  archives itself. MyNOX now has `ld` (tcc), `ar` (tcc -ar) and `ranlib`
+  as scripts.
+- **The link then found no symbols in the archive.** ranlib as
+  `tcc -ar s ARCHIVE` made the archive anew, and empty. Now ar always
+  writes the index, and ranlib does nothing.
+
+configure then takes about a minute and a half, and hello says
+"Hello, world!".
+
+**mynos-goer, written down, not decided.** The files ext2fs makes belong
+to uid 1000, while `id -u` is 0; git needs `safe.directory = *`, which
+`/etc/gitconfig` gives. Lane c prints the pair.
+
+**Lesson.** A configure script asks for the whole classic toolchain by
+name: ld, ar, ranlib, a known `uname`. A compiler that does it all must
+answer to each name.
+
+## 2026-12-25 — An ext2 disk not clean after a power-off, again: logd's last lines (mynos-8byl.4)
+
+**Symptom.** In the whole suite of 7ece8d30, on the i386: "turned off just after
+a file was written: there, and the disk clean" failed; the file was there, the
+disk was not clean.
+
+**Diagnosis.** 72 machines started and turned off at once were all clean: the
+moment was the same in each. With the power-off at a random moment in the first
+seconds, 44 of 200 were not, and debugfs said who wrote last: `netd.log` and
+`httpd.log`, in the second of the superblock's last write.
+
+**Cause.** init's last look makes ext2fs write what waits and say that the disk is
+clean, but the services go on until the power goes, some tenths of a second
+later. logd writes their lines once a second; a write says "in use" again, and
+nothing says "clean" after it.
+
+**Fix.** init says it is the end with a request of its own, fs/1's `finish` (25):
+the service writes everything, and ext2fs refuses changes from there, as Linux
+does (the disk read only before the power goes); for 30 s at most, so that a
+machine that did not turn off goes on. A first try kept the old sign, process 1
+listing the disk's root: the tests' machines have the test itself as process 1,
+which lists the root and goes on writing, and three checks failed. `tests/ext2/system.py` turns the machine off with a program that
+writes without a pause: six of six were not clean before.
+
+**Lesson.** A check that passes many times at the same moment has been tried once:
+move the moment.
+
+## 2026-12-25 — next's whole suite did not check MyNOX
+
+**Symptom.** x86-64 had 581 checks before MyNOX came into next and 581 after.
+`sec_mynox` took 0 s.
+
+**Cause.** The section runs where MyNOX's image is, and the image is made where
+BusyBox is built (`ports/busybox/build.sh`, sources fetched). next's tree on
+super6k had none of MyNOX's programs: the section ended at once and said
+nothing. agent2's rounds in the mynox tree did check it.
+
+**Fix.** The programs built in next's tree there; `remote-round.sh` writes "MyNOX
+NOT BUILT here, not checked" in the round's summary where they are not.
+
+**Lesson.** A section that skips itself must say so where the result is read. And
+new checks should make the count grow: look at it.

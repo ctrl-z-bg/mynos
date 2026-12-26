@@ -1,0 +1,7 @@
+# bc's tests alone: its "printing of numbers" writes some 3.8 million times
+# (bc flushes after each statement), each into a pipe on tmpfs; with KVM
+# about 15 minutes, many times that on an emulated processor
+sh /bin/busybox cp -a /home/user/bb /tmp/bb
+sh /bin/busybox mkdir /tmp/bin && /bin/busybox --install -s /tmp/bin
+cd /tmp/bb/testsuite
+sh PATH=/tmp/bin:$PATH SKIP_KNOWN_BUGS=1 ./runtest -v bc 2>&1 | /bin/busybox sed 's/^/bb: /'

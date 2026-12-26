@@ -1,6 +1,7 @@
 (* ssh: MyNOS's SSH client.
 
-     ssh [-X] [-p PORT] [-l USER] [-i KEYFILE] [-t|-T] [USER@]HOST [COMMAND...]
+     ssh [-X] [-p PORT] [-l USER] [-i KEYFILE] [-t|-T] [-o OPTION=VALUE]
+         [USER@]HOST [COMMAND...]
 
    Keys: /etc/secrets/ssh/id_ed25519 (ssh-keygen makes it) and those of -i, in
    OpenSSH's format, not encrypted; then the password, asked. The
@@ -8,12 +9,29 @@
    yes), checked every other: a changed key is refused. Without a command,
    a shell with a terminal ("vt100", the window's size), in raw mode; ~.
    at the start of a line disconnects. -X: the X programs started there
-   show their windows here (ssh_x11.ml). *)
+   show their windows here (ssh_x11.ml).
+
+   -o, OpenSSH's, for the programs that run ssh (git: -o SendEnv=...;
+   mynos-7wqy.17): Port, User, IdentityFile, BatchMode, and
+   StrictHostKeyChecking (yes, no, accept-new, ask); the others are
+   taken and not used. What is asked (a new server's key, the password)
+   is asked on the terminal only: when standard input is not one (a
+   program's pipe, git's), a new key is refused unless accept-new says
+   otherwise, and there is no password. *)
 
 let known_file = Filename.concat Net_io.ssh_dir "known_hosts"
 let id_file = Filename.concat Net_io.ssh_dir "id_ed25519"
 
 let prog = ref "ssh"           (* or scp, which logs in the same way *)
+
+(* -o StrictHostKeyChecking: `Ask (a person says), `New (a new key taken
+   without asking, a changed one refused), `Yes (only known keys), `No
+   (taken, as OpenSSH's no: a changed one still refused here) *)
+let strict = ref `Ask
+let batch = ref false
+
+(* a person to ask: a terminal on standard input, not a program's pipe *)
+let can_ask () = not !batch && (try Unix.isatty Unix.stdin with _ -> false)
 let die m = prerr_endline (!prog ^ ": " ^ m); exit 255
 
 let console_mode ~raw =
@@ -41,13 +59,15 @@ let read_secret () =
     | exception Unix.Unix_error _ -> None in
   let r = go () in
   console_mode ~raw:false;
-  print_newline ();
+  prerr_newline ();
   r
 
 let ask prompt ~echo =
-  print_string prompt; flush stdout;
+  if not (can_ask ()) then None else begin
+  prerr_string prompt; flush stderr;
   if echo then (try Some (input_line stdin) with End_of_file -> None)
   else read_secret ()
+  end
 
 let check_host host port pub =
   match Ssh_keys.known known_file host port with
@@ -61,15 +81,28 @@ let check_host host port pub =
     prerr_endline ("If the change is expected, take its line out of " ^ known_file ^ ".");
     false
   | [] ->
-    Printf.printf "The host %s is not known.\nIts key: ED25519 %s\n" (Ssh_keys.host_name host port)
-      (Ssh_keys.fingerprint pub);
-    (match ask "Trust it and remember it (yes/no)? " ~echo:true with
-     | Some a when String.lowercase_ascii (String.trim a) = "yes" ->
-       Net_io.ensure_dir ();
-       Ssh_keys.remember known_file host port pub;
-       Printf.printf "Remembered in %s.\n%!" known_file;
-       true
-     | _ -> false)
+    let remember () =
+      Net_io.ensure_dir ();
+      Ssh_keys.remember known_file host port pub;
+      Printf.eprintf "%s: %s remembered in %s.\n%!" !prog (Ssh_keys.host_name host port) known_file;
+      true in
+    (match !strict with
+     | `New | `No -> remember ()
+     | `Yes ->
+       Printf.eprintf "%s: the host %s is not known (StrictHostKeyChecking=yes).\n%!"
+         !prog (Ssh_keys.host_name host port);
+       false
+     | `Ask when not (can_ask ()) ->
+       Printf.eprintf "%s: the host %s is not known, and there is no terminal to ask: \
+                       ssh to it once by hand, or -o StrictHostKeyChecking=accept-new.\n%!"
+         !prog (Ssh_keys.host_name host port);
+       false
+     | `Ask ->
+       Printf.eprintf "The host %s is not known.\nIts key: ED25519 %s\n%!" (Ssh_keys.host_name host port)
+         (Ssh_keys.fingerprint pub);
+       (match ask "Trust it and remember it (yes/no)? " ~echo:true with
+        | Some a when String.lowercase_ascii (String.trim a) = "yes" -> remember ()
+        | _ -> false))
 
 let load_key f =
   match Ssh_keys.of_file (Net_io.read_file f) with
@@ -101,7 +134,27 @@ let login ~host ~port ~user ~key_files =
 
 let main args =
   let port = ref 22 and user = ref None and keys = ref [] and tty = ref None and x = ref false in
+  (* -o NAME=VALUE (or NAME VALUE), OpenSSH's names in any case *)
+  let option o =
+    let name, value = match String.index_opt o '=' with
+      | Some i -> String.sub o 0 i, String.sub o (i + 1) (String.length o - i - 1)
+      | None -> (match String.index_opt o ' ' with
+          | Some i -> String.sub o 0 i, String.trim (String.sub o i (String.length o - i))
+          | None -> o, "") in
+    let yes () = String.lowercase_ascii value = "yes" in
+    match String.lowercase_ascii name with
+    | "port" -> port := (try int_of_string value with _ -> die "bad port")
+    | "user" -> user := Some value
+    | "identityfile" -> keys := value :: !keys
+    | "batchmode" -> batch := yes ()
+    | "stricthostkeychecking" ->
+      strict := (match String.lowercase_ascii value with
+          | "yes" -> `Yes | "no" | "off" -> `No | "accept-new" -> `New | _ -> `Ask)
+    | _ -> () in
   let rec opts = function
+    | "-o" :: o :: rest -> option o; opts rest
+    | o :: rest when String.length o > 2 && String.sub o 0 2 = "-o" ->
+      option (String.sub o 2 (String.length o - 2)); opts rest
     | "-p" :: p :: rest -> port := (try int_of_string p with _ -> die "bad port"); opts rest
     | "-l" :: u :: rest -> user := Some u; opts rest
     | "-i" :: f :: rest -> keys := f :: !keys; opts rest
@@ -109,7 +162,7 @@ let main args =
     | "-t" :: rest -> tty := Some true; opts rest
     | "-T" :: rest -> tty := Some false; opts rest
     | dest :: rest when dest <> "" && dest.[0] <> '-' -> dest, rest
-    | _ -> prerr_endline "usage: ssh [-X] [-p PORT] [-l USER] [-i KEYFILE] [-t|-T] [USER@]HOST [COMMAND...]";
+    | _ -> prerr_endline "usage: ssh [-X] [-p PORT] [-l USER] [-i KEYFILE] [-t|-T] [-o OPTION=VALUE] [USER@]HOST [COMMAND...]";
       exit 2 in
   let dest, command = opts args in
   let user, host = split_dest ?user:!user dest in

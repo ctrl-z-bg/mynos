@@ -9,6 +9,19 @@ type config = {
   dns : string;
 }
 
+type iface = {
+  name : string;       (** ["lo"], ["eth0"], ["wg0"] *)
+  card : string;       (** ["loopback"], the card's (["virtio"], ["ne2k"]...), ["wireguard"] *)
+  up : bool;
+  hwaddr : string;     (** its MAC (["00:00:00:00:00:00"]: none) *)
+  inet : string;       (** its IPv4 address *)
+  mask : string;
+  gw : string;         (** the gateway (["0.0.0.0"]: none) *)
+  mtu : int;
+  rx_bytes : float; rx_packets : float;   (** since netd started (lo: 0) *)
+  tx_bytes : float; tx_packets : float;
+}
+
 type _ request =
   | Config : config request
   | Ping : string * int -> int request
@@ -41,6 +54,10 @@ type _ request =
       (* whether a process has this socket of ours too *)
   | Peers : int -> int list request
       (* the processes at a connection's other end, if on this machine *)
+  | Nodelay : int * bool -> unit request
+      (* small sends at once (TCP_NODELAY) *)
+  | Interfaces : iface list request
+      (* lo, eth0, wg0 when up: each one's address, MTU, traffic *)
 
 let config_codec =
   Wire.(conv
@@ -50,6 +67,18 @@ let config_codec =
           (triple (field "mac" string) (field "address" string)
              (triple (field "netmask" string) (field "gateway" string)
                 (field "dns" string))))
+
+let iface_codec =
+  Wire.(conv
+          (fun i -> ((i.name, i.card, i.up), (i.hwaddr, i.inet, i.mask),
+                     (i.gw, i.mtu, (i.rx_bytes, i.rx_packets, (i.tx_bytes, i.tx_packets)))))
+          (fun ((name, card, up), (hwaddr, inet, mask), (gw, mtu, (rx_bytes, rx_packets, (tx_bytes, tx_packets)))) ->
+             { name; card; up; hwaddr; inet; mask; gw; mtu; rx_bytes; rx_packets; tx_bytes; tx_packets })
+          (triple (triple (field "name" string) (field "card" string) (field "up" bool))
+             (triple (field "mac" string) (field "address" string) (field "netmask" string))
+             (triple (field "gateway" string) (field "mtu" int)
+                (triple (field "rx_bytes" float) (field "rx_packets" float)
+                   (pair (field "tx_bytes" float) (field "tx_packets" float))))))
 
 (* the requests' arguments, for the description (write_request writes
    them one after the other, as these tuples) *)
@@ -158,7 +187,16 @@ module Protocol = struct
       request ~safe:true 24 "peers"
         "The processes at the other end of a connection, if it is on this \
          machine; empty: another machine's. An error if that end has closed."
-        socket Wire.(list (field "pid" int)) ]
+        socket Wire.(list (field "pid" int));
+      request 25 "nodelay"
+        "A TCP socket's small sends go at once (1), for programs that wait for an answer to each, or \
+         (0, a socket's way at first) wait for the bytes sent before to be acknowledged, to go together."
+        Wire.(pair socket (field "on" int)) Wire.unit;
+      request ~safe:true 26 "interfaces"
+        "The network's interfaces: lo, the card as eth0, wg0 when it is up; each one's card, \
+         whether it is up, MAC, address, netmask, gateway, MTU, and the bytes and packets \
+         received and sent since netd started (lo's not counted: 0)."
+        Wire.unit Wire.(list iface_codec) ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -192,6 +230,8 @@ module Protocol = struct
     | Take s -> case 22; int s
     | Has (s, p) -> case 23; int s; int p
     | Peers s -> case 24; int s
+    | Nodelay (s, on) -> case 25; int s; int (if on then 1 else 0)
+    | Interfaces -> case 26
 
   let read_request r =
     let str () = Wire.read r Wire.string and int () = Wire.read r Wire.int in
@@ -223,6 +263,8 @@ module Protocol = struct
     | 22 -> Request (Take (int ()))
     | 23 -> let s = int () in Request (Has (s, int ()))
     | 24 -> Request (Peers (int ()))
+    | 25 -> let s = int () in Request (Nodelay (s, int () <> 0))
+    | 26 -> Request Interfaces
     | n -> raise (Wire.Error (Printf.sprintf "net: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -251,6 +293,8 @@ module Protocol = struct
     | Take _ -> Wire.unit
     | Has _ -> Wire.bool
     | Peers _ -> Wire.(list int)
+    | Nodelay _ -> Wire.unit
+    | Interfaces -> Wire.list iface_codec
 end
 
 module I = Ipc.Make (Protocol)

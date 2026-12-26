@@ -246,10 +246,33 @@ speaks X on the outside; displayd untouched.
   `PULSE_SERVER`, in a place of its own, so that two sessions do not collide.
   The far person's consent is again a word of theirs on ssh's line. The server
   holds 150 ms, the rest waits here.
-- **Not mediad's sound:** it writes to soundd by itself.
+- **mediad's sound too** (mynos-b4mg): with a pass its program asks the bridge;
+  media.md, choice 15. Its pictures wait for their way there too: a `put` of
+  64 KB or more returns when the X server has drawn it (mynos-tuot).
 - **Speed:** the cipher was the limit. ChaCha20 and Poly1305 in C in the OCaml
   runtime (`crypto_stubs.c`), as gzip: 32-bit words, which bytecode on 31-bit
   ints must halve. ssh from 0.9 to 20 MB/s, a picture of 1000 x 700 from 3 s to
   0.14. They are called by name (the runtime's capabilities) and are not in the
   list of primitives, so that a program linked here starts on an older MyNOS
   too, and there uses OCaml's, which stay and are tested against them.
+
+## X's client libraries for MyNOS's programs (2026-12-25, mynos-1vvg.4)
+
+What the MyNOS media session added for plugins' windows (mynos-coe7), only
+what those need (the owner: no Linux clone):
+
+- **`ports/xlibs`, the `xlibs` package:** libxcb and its extension libraries,
+  libXau, libX11 (and libX11-xcb), libXext, libXrender, from the same sources and
+  hashes as `ports/xserver`; cairo 1.18.6 (xlib and xcb surfaces, PNG; no
+  FreeType nor fontconfig, cairo's own font) with pixman, libpng and zlib. Shared,
+  built with musl's cross compilers in mynos-dosbox, as C++ plugins are; each
+  under its soname (no links on FAT), finding the others by `$ORIGIN`. x86_64
+  and aarch64.
+- **No `LD_LIBRARY_PATH`:** MyNOS's loader drops it (loader.md), so a program
+  names `/usr/local/pkg/xlibs/lib` in its rpath; claphost and lv2host `dlopen`
+  libxcb from there, only when a window is asked for.
+- **Shown:** `ports/xlibs/test/xltest` draws with cairo in a window of Xmynos
+  (`pkg install xserver`, QEMU x86_64); guitarix's GxTubeScreamer's own UI,
+  opened from Euterpe, with its settings in step both ways (daw.md).
+- **Not done:** Xcursor, Xrandr, Xi, libXdmcp, FreeType (nothing that uses
+  them yet); sshd's X11 forwarding (the rest of 1vvg.4).

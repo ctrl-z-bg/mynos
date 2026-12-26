@@ -44,6 +44,16 @@ Named for the muse of music, as MyNOS's programs are for the myths
   split, move, trim change that list only, with unlimited undo.
   Normalize is a clip's gain, from a scan of its peaks. What must change
   the samples themselves writes a new source.
+- **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
+  clickless joins"): where clips overlap, an equal-power crossfade over
+  the overlap; where two are butted together (a split, a delete with
+  ripple), a crossfade of 10 ms centred on the joint, each read 5 ms
+  past its edge in its file (silence past the file's ends; a clip at its
+  file's very start: both fade, a dip of 3 ms); an edge with no fade of
+  its own and no neighbour fades over 3 ms; a split that left the file
+  continuous is left alone. In the mix, so a render is the same. Options
+  can turn it off. A clip's gain (before its track's effects and fader)
+  is a line in its body, dragged.
 - **Long recordings from the disk.** Two hours of stereo at 48 kHz are
   1.4 GB in 16 bits, 2.8 GB as floats: no source is held in memory. Each
   file is decoded once into a cache of samples on the disk (32-bit
@@ -60,7 +70,14 @@ Named for the muse of music, as MyNOS's programs are for the myths
   changed for an application.
 - **Effects as it plays,** in native OCaml on 64-bit floats, a block of
   frames at a time: EQ (biquads), compressor, limiter (look-ahead, true
-  peak), reverb, delay, chorus, flanger, phaser, gate, stereo width; a
+  peak), reverb, delay, chorus, flanger, phaser, gate, de-esser (a high
+  shelf at its frequency, its gain the band's reduction: subtracting a
+  high-passed band barely lowered a tone near the corner, its phase
+  turned), stereo width; the dynamics' static curves drawn with the
+  detector's level a dot, their gain reduction a reverse meter, the
+  curve dragged (threshold, ratio, ceiling; the knee by the wheel), each
+  part and its knob one colour (the owner's, 2026-12-26), the panel only
+  as wide as curve, meter and knobs; a
   track's gain, pan, mute, solo; sends, buses, the master's chain.
   Meters for mastering: peak and true peak, RMS, loudness (EBU R128:
   momentary, short-term, integrated LUFS).
@@ -97,9 +114,20 @@ Named for the muse of music, as MyNOS's programs are for the myths
     and loaded. A plugin that crashes takes its process down, not the
     mix: Euterpe passes the sound through that insert and says so. Euterpe
     gone, the channel breaks and claphost ends.
-  - **No plugin windows:** CLAP's GUIs are X11's, Cocoa's or Win32's;
-    Euterpe draws a plugin's parameters as knobs (the params extension),
-    as it does its own effects'.
+  - **Plugin windows** (2026-12-25, mynos-coe7): Euterpe draws a
+    plugin's parameters as knobs (the params extension), as it does its
+    own effects'; a plugin's own window, X11's (CLAP's gui extension,
+    embedded; LV2's X11UI with ui:parent), opens by the panel's Window
+    button through the X server (the xserver package's Xmynos, started on
+    :1 if no DISPLAY) and the xlibs package. It is another instance of
+    the plugin in a host of its own, without sound: its host makes a
+    top-level X window (`ports/clap/host/xwin.c`, libxcb loaded only
+    then, so the hosts run without X) and keeps the plugin's timers, fds
+    and idle going between requests. Settings go both ways once a frame
+    (requests G, E, H): what is turned in the window becomes an edit of
+    the project (one undo step per burst), so it is saved, undone and
+    automated as Euterpe's knobs are; Euterpe's knobs and automation move
+    the window's. Win32's and Cocoa's windows: none.
   - **Where plugins are:** /home/user/.euterpe/clap and the packages'
     /usr/local/pkg/NAME/clap (a plugin collection is a native package of
     its own, its own license); found when Euterpe starts, in a thread.
@@ -108,7 +136,13 @@ Named for the muse of music, as MyNOS's programs are for the myths
   - **In the mix:** an insert like the others: its settings the plugin's
     parameters by number (in the project, its file and id: `clap:FILE#ID`),
     automated alike; each mixing (playing, a render) its own instance.
-    Not yet: latency compensation, notes and instruments.
+    Latency compensated (mynos-dchy.11): a plugin's latency as its host
+    reports it (asked once it is active), the limiter's look-ahead; each
+    bus waits for its slowest sender, the master for its slowest path, and
+    the sources are read that far ahead, so what is heard is the timeline
+    where the playhead is. A plugin's own state is kept in the project
+    (base64 of its host's bytes; LV2's through lilv: mynos-dchy.10). Not
+    yet: notes and instruments.
   - **C++ plugins** (2026-12-25): built with musl's g++ (the mynos-dosbox
     container's cross compilers), libstdc++.so.6 and libgcc_s.so.1
     shipped beside them; their libc.so is the libc running (musl's
@@ -118,16 +152,58 @@ Named for the muse of music, as MyNOS's programs are for the myths
   is and speaking its messages, so Euterpe treats both alike; lilv and
   its libraries (serd, sord, sratom, zix; ISC) inside it to read the
   bundles' Turtle. LV2 keeps a plugin's DSP and its UI in separate
-  libraries: the DSP alone is loaded, its control ports become knobs.
+  libraries: the DSP alone is loaded for the sound, its control ports
+  become knobs; the UI library only for its window (above).
   The features guitarix's plugins ask for are given: URID map, options,
   bounded block length, worker (impulse responses loaded off the audio
   path), log. Bundles from /home/user/.euterpe/lv2 and the packages'
   /usr/local/pkg/NAME/lv2. Guitarix's set built for MyNOS (its Faust-
   generated C++, zita-convolver and zita-resampler, fftw3 under them) is
-  a native package of its own (GPL).
-- **Recording** (later): needs soundd's input and output on one clock of
-  frames (a take placed where it was played against), and smaller
-  periods for monitoring; USB MIDI (none yet) for instruments.
+  a native package of its own (GPL), their windows too (xputty, cairo on
+  Xlib, built against xlibs).
+- **VST3 plugins** (the owner's, 2026-12-25, mynos-lggz): `vst3host`, a
+  third host speaking claphost's messages, on the VST3 SDK 3.8.1 (MIT
+  since 3.8): its hosting classes (PlugProvider: component and controller
+  connected, the processor's state told to the controller), parameters in
+  their plain values (normalizedParamToPlain), Euterpe's changes as each
+  parameter's queue, states saved as the component's and the controller's,
+  windows as IPlugView X11 embedded views with the run loop they ask for.
+  VST2 has no SDK any more: none. Linux VST3 downloads are glibc programs:
+  plugins are built from source with musl's g++, as C++ plugins are;
+  vst3host links MyNOS's libc and carries libstdc++/libgcc_s beside it,
+  which the plugins share. The SDK's mda set is a package (mda-vst3, MIT).
+  Not yet: windows of a real plugin (VSTGUI needs more X libraries and
+  fonts; JUCE ones too), instruments.
+- **Recording** (mynos-nxp9, 2026-12-25): on soundd's duplex stream
+  (sound.md's 9: the card's input and output on its clock, periods of 256
+  frames, rings shared with soundd, its round trip known). A track is
+  armed (its R); Rec (Shift+R) opens the stream, plays silence for a
+  pre-roll of 20 periods (the stream's lead settles), then plays the
+  timeline through it from the playhead and writes the input to a take
+  (a float WAV beside the project, or in /home/user/.euterpe/takes);
+  armed tracks are heard through their own inserts, fader and pan
+  meanwhile (Options: hear armed tracks). Stopped, the take is opened
+  (its waveform) and placed on each armed track at the frame the
+  recording began, its first lead periods (the round trip) left out, so
+  what was played lands where it was heard. The card's rate must be the
+  project's (no resampling in the loop). Options: a metronome (clicks of
+  20 ms on the tempo's beats, mixed into what plays, never into the take),
+  a bar counted in (the timeline played from a bar earlier, clicks
+  before the start), punch in and out on the selection (from a bar before
+  it when the playhead is past its start; the take placed on the
+  selection alone; stopped when what is heard passes its end). Euterpe reaches the stream
+  through runtime primitives called by name (Caps' way): on an older
+  MyNOS it says it cannot record. USB interfaces too (sound.md's 9).
+  The latency measured (Mix, a cable from output to input): six clicks
+  half a second apart found in the input, the median less soundd's round
+  trip kept per rate (~/.euterpe/latency), added where takes go. In QEMU
+  (fakedev's loop): the six within the same frame, 163.3 ms (soundd said
+  107.7); a take in a later session landed 3.4 ms late: the offset at a
+  stream's start varies by some milliseconds there (QEMU's usb-redir,
+  fakedev's own clock, or what is queued when the counts begin: a real
+  interface will tell, mynos-nxp9.2). With a cable, monitoring feeds back
+  (each click again a round trip later). Not yet: inputs chosen per
+  track; USB MIDI for instruments.
 
 ## Milestones
 

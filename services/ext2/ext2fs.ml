@@ -35,7 +35,8 @@
    So what a cut leaves is blocks marked and of nobody, and counts that are
    wrong; and a file that was growing is as long as it was a second before.
    The superblock says "in use" from the first write to two quiet seconds
-   after the last: a disk nobody was writing is found clean.
+   after the last, or to the machine's orderly end: a disk nobody was writing
+   is found clean.
 
    A symbolic link on the way of a path, or at the end of one that is to be
    opened, is not followed here: who asked is told what it says, and asks
@@ -257,9 +258,13 @@ let owing () =
 (* a request that has begun to change something (its end: the handler) *)
 let began = ref false
 
+(* the power is about to go (init's Finish, below): nothing changes until
+   then, half a minute at most (a machine that did not turn off goes on) *)
+let ended_until = ref 0.
+
 (* before the first change, and any after a quiet while *)
 let changing () =
-  if not writable || !stopped then Fs.fail Fs.read_only;
+  if not writable || !stopped || Mynos.uptime () < !ended_until then Fs.fail Fs.read_only;
   if owing () then Fs.fail Fs.io;
   began := true;
   last_change := Mynos.uptime ();
@@ -1171,13 +1176,25 @@ let open_ me name flags =
 
 (* once a second (ticker): what waits is written; after two quiet seconds the
    disk says that it is clean *)
-let tick () =
-  if !nameless <> [] then sweep ();
-  sync ();
-  if !in_use && not !stopped && not (owing ()) && !nameless = [] && Mynos.uptime () -. !last_change > 2. then begin
+let say_clean () =
+  if !in_use && not !stopped && not (owing ()) && !nameless = [] then begin
     in_use := false;
     write_super ()
   end
+let tick () =
+  if !nameless <> [] then sweep ();
+  sync ();
+  if Mynos.uptime () -. !last_change > 2. then say_clean ()
+
+(* Finish, init's when the power is about to go (its power_off): there are no
+   two quiet seconds then, the shell has just written its history. Written,
+   clean, and read only from here: logd writes the services' lines every
+   second, and did it after this one time in five, soon after a start
+   (mynos-8byl.4) *)
+let init = 1
+let the_end () =
+  say_clean ();
+  if not !in_use then ended_until := Mynos.uptime () +. 30.
 
 let self = Mynos.getpid ()
 
@@ -1224,6 +1241,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
         d.pos := base + offset;
         !(d.pos)
       | Fs.List name -> if me = self then tick (); list name
+      | Fs.Finish -> if me <> init then Fs.fail Fs.denied; the_end ()
       | Fs.Space ->
         if !nameless <> [] then sweep ();
         let kb n = n * (block_size / 1024) in

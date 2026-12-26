@@ -41,8 +41,16 @@
 struct mynos_sound_ring_header {
   unsigned int written;          /* frames the client has put, mod 2^32 */
   unsigned int frames;           /* the ring's size, in frames */
-  unsigned int rate;             /* the stream's rate */
-  unsigned int pad0[5];
+  unsigned int rate;             /* the stream's rate (a sink's: of the frames soundd
+                                    writes, 0 for soundd's mix rate) */
+  unsigned int device;           /* a source's and a sink's (uaudiod's): the same
+                                    number for one device's (sound.md's 9) */
+  unsigned int ahead;            /* a sink's: packets its driver keeps ahead, 0
+                                    for its own choice (a duplex stream asks few) */
+  unsigned int out_rate;         /* a sink's: its device's rate */
+  unsigned int rate_from;        /* a sink's: the frame (written's count) from which
+                                    rate holds; the frames before at the last rate */
+  unsigned int pad0;
   unsigned int read;             /* frames soundd has taken, mod 2^32 */
   unsigned int wanted;           /* a source's (a USB microphone's): 1 while
                                     soundd wants its frames */
@@ -80,6 +88,55 @@ int mynos_sound_ring_volume(mynos_sound_ring * r, int level);
 int mynos_sound_ring_pause(mynos_sound_ring * r, int paused);
 /* the end: once what it holds has played (drain), or at once; frees r */
 int mynos_sound_ring_close(mynos_sound_ring * r, int drain);
+
+/* ---- a low-latency duplex stream (sound.md's 9, mynos-nxp9): the card's
+   input and output on its clock, in periods; one program at a time ----
+
+   The shared message: this header, then SLOTS input periods, then SLOTS
+   output periods, each period's frames stereo float32 interleaved. soundd
+   writes input period i into slot i % slots, counts `recorded`, and sends
+   a word on the duplex's channel; the program writes the output for input
+   period i into slot (i + lead) % slots and counts `answered` past it.
+   When the card wants output period o, soundd plays its slot if `answered`
+   is past o, else silence (an xrun). Counters mod 2^32; each side reads
+   the other's with acquire and writes its own with release. */
+#define MYNOS_SOUND_DUPLEX_SLOTS 16
+struct mynos_sound_duplex_header {
+  unsigned int recorded;         /* soundd: input periods written */
+  unsigned int period;           /* frames a period */
+  unsigned int slots;            /* periods in each ring */
+  unsigned int rate;             /* the card's */
+  unsigned int lead;             /* output slot = input period + lead */
+  unsigned int round_trip;       /* frames from the input heard to the output played, as known */
+  unsigned int xruns;            /* soundd: output periods wanted and not answered */
+  unsigned int pad0;
+  unsigned int answered;         /* the program: output periods written (those below it are ready) */
+  unsigned int pad1[7];
+};
+
+typedef struct {
+  int port, ch, stream;
+  void * mem;
+  unsigned int size;
+  struct mynos_sound_duplex_header * h;
+  float * in, * out;
+  unsigned int period, slots;
+  unsigned int next, cur;      /* the next output period not written; the one being written */
+} mynos_sound_duplex;
+
+/* a duplex stream of [period] frames (64 to 1024, a power of 2): 0, or -1
+   (soundd's words in why: no card with both ways, another program has it) */
+int mynos_sound_duplex_open(mynos_sound_duplex * d, int period, char * why, unsigned int why_size);
+/* waits for the next input period: the periods recorded so far, or -1 (it ended) */
+int mynos_sound_duplex_wait(mynos_sound_duplex * d);
+/* input period i's frames; the output slot for input period i (the
+   periods skipped since the last, when the lead rose, made silent) */
+const float * mynos_sound_duplex_input(mynos_sound_duplex * d, unsigned int i);
+float * mynos_sound_duplex_output(mynos_sound_duplex * d, unsigned int i);
+/* the output for input period i written (answered past i + lead) */
+void mynos_sound_duplex_answer(mynos_sound_duplex * d, unsigned int i);
+/* the end: the card as before; frees d */
+int mynos_sound_duplex_close(mynos_sound_duplex * d);
 
 /* ---- recording (sound.md's 8): from the microphone, one program at a
    time (soundd's record, read, stop) ---- */

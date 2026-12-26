@@ -21,6 +21,100 @@ let clip_gain c k =
   let from_end = c.len - k in
   if c.fade_out > 0 && from_end <= c.fade_out then g *. float (from_end - 1) /. float c.fade_out else g
 
+(* ---- crossfades where clips overlap on a track (mynos-dchy.13), equal
+   power: the earlier fading out as the later fades in, over the overlap;
+   a clip within another: 10 ms each way at its ends, the outer one silent
+   between ---- *)
+
+(* each crossfade as (from, to, clip fading out, clip fading in) *)
+let crossfades rate (clips : clip list) =
+  let short = max 1 (rate / 100) in
+  let sorted = List.sort (fun a b -> compare (a.at, a.cid) (b.at, b.cid)) clips in
+  let rec pairs acc = function
+    | [] -> acc
+    | a :: rest ->
+      let acc = List.fold_left (fun acc b ->
+          if b.at >= clip_end a then acc
+          else if clip_end a <= clip_end b then (b.at, clip_end a, a.cid, b.cid) :: acc
+          else begin
+            let l = min short (b.len / 2) in
+            (clip_end b - l, clip_end b, b.cid, a.cid) :: (b.at, b.at + l, a.cid, b.cid) :: acc
+          end) acc rest in
+      pairs acc rest in
+  pairs [] sorted
+
+(* ---- clickless edges: an edge with no fade of its own and no overlap
+   would start or stop the sound at once (a click): two clips butted
+   together crossfade over 10 ms centred on the joint (equal power), each
+   read 5 ms past its edge (silence past its file's ends); a free edge
+   fades over 3 ms. A split that left the file continuous (the same
+   source, the frames in a row) is left alone. ---- *)
+
+let clickless = ref true
+type edges = { pre : int; post : int; fin : int; fout : int }
+let no_edges = { pre = 0; post = 0; fin = 0; fout = 0 }
+
+(* each clip's: frames read before its start and after its end (a join's
+   crossfade), its own short fades *)
+let edges rate (clips : clip list) =
+  let tbl = Hashtbl.create 8 in
+  if !clickless then begin
+    let half = max 1 (rate / 200) and free = max 1 (rate * 3 / 1000) in
+    let get c = Option.value (Hashtbl.find_opt tbl c.cid) ~default:no_edges in
+    let inside c x = List.exists (fun d -> d.cid <> c.cid && d.at < x && x < clip_end d) clips in
+    List.iter (fun c ->
+        (* its start *)
+        if c.fade_in = 0 && not (inside c c.at) then begin
+          match List.find_opt (fun d -> d.cid <> c.cid && clip_end d = c.at && d.at < c.at) clips with
+          | Some d when d.source = c.source && d.src_start + d.len = c.src_start -> ()
+          | Some d when d.fade_out = 0 ->
+            let h = min half (min c.src_start (min (c.len / 2) (d.len / 2))) in
+            if h >= 8 then begin
+              Hashtbl.replace tbl c.cid { (get c) with pre = h };
+              Hashtbl.replace tbl d.cid { (get d) with post = h }
+            end else begin                         (* (no frames before it: both fade, a dip) *)
+              let h = min free (min (c.len / 2) (d.len / 2)) in
+              Hashtbl.replace tbl c.cid { (get c) with fin = h };
+              Hashtbl.replace tbl d.cid { (get d) with fout = h }
+            end
+          | Some _ -> ()
+          | None -> Hashtbl.replace tbl c.cid { (get c) with fin = min free (c.len / 2) }
+        end;
+        (* its end, if no clip begins there (a join is the next one's start) *)
+        if c.fade_out = 0 && not (inside c (clip_end c))
+           && not (List.exists (fun d -> d.cid <> c.cid && d.at = clip_end c) clips) then
+          Hashtbl.replace tbl c.cid { (get c) with fout = min free (c.len / 2) })
+      clips
+  end;
+  fun cid -> Option.value (Hashtbl.find_opt tbl cid) ~default:no_edges
+
+(* the edges' gain for clip [c] at its frame [k] (from its start; below 0
+   or past its length within a join's crossfade) *)
+let edge_gain e (c : clip) k =
+  let g = if e.pre > 0 && k < e.pre then sin (0.5 *. Float.pi *. float (k + e.pre) /. float (2 * e.pre)) else 1. in
+  let g = if e.post > 0 && k >= c.len - e.post then g *. cos (0.5 *. Float.pi *. float (k - (c.len - e.post)) /. float (2 * e.post)) else g in
+  let g = if e.fin > 0 && k < e.fin then g *. sin (0.5 *. Float.pi *. float k /. float e.fin) else g in
+  if e.fout > 0 && c.len - 1 - k < e.fout then g *. sin (0.5 *. Float.pi *. float (c.len - 1 - k) /. float e.fout) else g
+
+(* clip [cid]'s transitions, in order: (from, to, fading in) *)
+let transitions xs cid =
+  List.sort compare (List.filter_map (fun (x0, x1, o, i) ->
+      if o = cid then Some (x0, x1, false) else if i = cid then Some (x0, x1, true) else None) xs)
+
+(* its crossfade gain at timeline frame [t]: before its first transition,
+   heard unless that one brings it in; then as the last one begun says *)
+let xfade_gain trs t =
+  match trs with
+  | [] -> 1.
+  | (_, _, first_in) :: _ ->
+    match List.fold_left (fun acc ((x0, _, _) as tr) -> if x0 <= t then Some tr else acc) None trs with
+    | None -> if first_in then 0. else 1.
+    | Some (x0, x1, inn) ->
+      if t >= x1 then (if inn then 1. else 0.)
+      else
+        let x = 0.5 *. Float.pi *. float (t - x0) /. float (max 1 (x1 - x0)) in
+        if inn then sin x else cos x
+
 let audible p =
   let solo = List.exists (fun t -> t.solo) p.tracks in
   List.filter (fun t -> not t.mute && (not solo || t.solo)) p.tracks
@@ -32,6 +126,14 @@ let levels_lock = Mutex.create ()
 
 (* the effects' gain reductions (dB) since the window last took them, as played *)
 let reductions : (int, float) Hashtbl.t = Hashtbl.create 8
+
+(* the dynamics' input levels (linear: what their detectors hear), the most
+   since the window last took them *)
+let inputs : (int, float) Hashtbl.t = Hashtbl.create 8
+let take_inputs () =
+  Mutex.protect levels_lock (fun () ->
+      let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) inputs [] in
+      Hashtbl.reset inputs; l)
 
 let take_reductions () =
   Mutex.protect levels_lock (fun () ->
@@ -45,9 +147,29 @@ let take_levels () =
 
 (* the effects' states, by their number: the mixing's own (playing and a
    render each theirs), made as they are first met *)
-type state = { rate : int; fx : (int, Fx.state) Hashtbl.t; live : bool }   (* live: played (an analyser may listen) *)
+type state = { rate : int; fx : (int, Fx.state) Hashtbl.t; live : bool;   (* live: played (an analyser may listen) *)
+               delays : (int * int, delay) Hashtbl.t;     (* the paths made to wait (latency compensation) *)
+               mutable lead : int }                       (* how far ahead the sources are read: the most latency *)
+and delay = { mutable d : int; mutable buf : float array; mutable pos : int }
 
-let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live }
+let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live; delays = Hashtbl.create 8; lead = 0 }
+
+(* [a] (n frames, L R) made [d] frames late, in place; [key] its path's own
+   line (a change of [d] starts it again, silent) *)
+let delay st key d a n =
+  if d > 0 then begin
+    let dl = match Hashtbl.find_opt st.delays key with
+      | Some dl -> dl
+      | None -> let dl = { d = 0; buf = [||]; pos = 0 } in Hashtbl.replace st.delays key dl; dl in
+    if dl.d <> d then (dl.d <- d; dl.buf <- Array.make (2 * d) 0.; dl.pos <- 0);
+    let b = dl.buf in
+    for f = 0 to n - 1 do
+      let l = a.(2 * f) and r = a.(2 * f + 1) and p = 2 * dl.pos in
+      a.(2 * f) <- b.(p); a.(2 * f + 1) <- b.(p + 1);
+      b.(p) <- l; b.(p + 1) <- r;
+      dl.pos <- (if dl.pos + 1 = d then 0 else dl.pos + 1)
+    done
+  end
 
 (* the plugins' processes of a mixing ended (a render done, playing stopped) *)
 let close st = Hashtbl.iter (fun _ s -> Fx.close s) st.fx; Hashtbl.reset st.fx
@@ -75,15 +197,28 @@ let tap_read k pre post =
       done;
       w)
 
+let fx_state st e = match Hashtbl.find_opt st.fx e.eid with
+  | Some s -> s
+  | None -> let s = Fx.make ~eid:e.eid st.rate e.kind in Hashtbl.replace st.fx e.eid s; s
+
+(* a chain's latency: its inserts' (those on) *)
+let chain_latency st (l : insert list) =
+  List.fold_left (fun acc e -> if e.bypass then acc else acc + Fx.latency st.rate e.kind e.values (fx_state st e)) 0 l
+
 let chain st (l : insert list) (a : float array) n =
   List.iter (fun e ->
       if not e.bypass then begin
-        let s = match Hashtbl.find_opt st.fx e.eid with
-          | Some s -> s
-          | None -> let s = Fx.make st.rate e.kind in Hashtbl.replace st.fx e.eid s; s in
+        let s = fx_state st e in
         let tapped = st.live && e.eid = Atomic.get tap_eid in
         if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_pre !tap_w a n);
+        let curved = st.live && Fx.has_curve e.kind in
+        let pin = if curved then (let m = ref 0. in for i = 0 to 2 * n - 1 do m := Float.max !m (Float.abs a.(i)) done; !m) else 0. in
         Fx.process st.rate e.kind e.values s a n;
+        if curved then begin
+          let lv = match Fx.detector s with Some d -> d | None -> pin in
+          Mutex.protect levels_lock (fun () ->
+              Hashtbl.replace inputs e.eid (Float.max lv (Option.value (Hashtbl.find_opt inputs e.eid) ~default:0.)))
+        end;
         if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_post !tap_w a n; tap_w := !tap_w + n);
         if st.live then
           match Fx.reduction s with
@@ -101,12 +236,44 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
   Array.fill out 0 (2 * n) 0.;
   let tb = Array.make (2 * n) 0. in              (* (each call its own: playing and a render at once) *)
   let aud = audible p in
+  (* latency compensation (mynos-dchy.11): each path's latency; a bus
+     waits for its slowest sender, the master for its slowest path; the
+     sources read that far ahead, so that what comes out is the timeline
+     at [t] *)
+  let lat_of tr = if tr.fx_off then 0 else chain_latency st tr.fx in
+  let lat = Hashtbl.create 8 in
+  List.iter (fun tr -> if not tr.bus then Hashtbl.replace lat tr.tid (lat_of tr)) aud;
+  let bus_wait = Hashtbl.create 4 in
+  List.iter (fun tr -> if tr.bus then
+      Hashtbl.replace bus_wait tr.tid
+        (List.fold_left (fun m s -> match Hashtbl.find_opt lat s.tid with
+             | Some l when List.exists (fun x -> x.to_bus = tr.tid) s.sends -> max m l
+             | _ -> m) 0 aud)) aud;
+  List.iter (fun tr -> if tr.bus then Hashtbl.replace lat tr.tid (Hashtbl.find bus_wait tr.tid + lat_of tr)) aud;
+  let lead = Hashtbl.fold (fun _ l m -> max l m) lat 0 in
+  st.lead <- lead;
+  let t = t + lead in
   (* the buses' inputs, gathered from the tracks' sends *)
   let bus_in = Hashtbl.create 4 in
   List.iter (fun tr -> if tr.bus then Hashtbl.replace bus_in tr.tid (Array.make (2 * n) 0.)) p.tracks;
+  let sb = Array.make (2 * n) 0. in
   let out_track tr =
     let gl, gr = pan_gains tr.pan in
     let gl = gl *. tr.volume and gr = gr *. tr.volume in
+    let my_lat = Option.value (Hashtbl.find_opt lat tr.tid) ~default:0 in
+    (* its sends: before its fader (its inserts' output) or after, each
+       made to wait for the bus's slowest sender *)
+    List.iter (fun s ->
+        match Hashtbl.find_opt bus_in s.to_bus with
+        | Some bi when s.to_bus <> tr.tid ->
+          let kl, kr = if s.pre then (s.level, s.level) else (s.level *. gl, s.level *. gr) in
+          for f = 0 to n - 1 do sb.(2 * f) <- tb.(2 * f) *. kl; sb.(2 * f + 1) <- tb.(2 * f + 1) *. kr done;
+          delay st (tr.tid, s.to_bus) (Option.value (Hashtbl.find_opt bus_wait s.to_bus) ~default:0 - my_lat) sb n;
+          for f = 0 to 2 * n - 1 do bi.(f) <- bi.(f) +. sb.(f) done
+        | _ -> ())
+      tr.sends;
+    (* to the master: waiting for its slowest path *)
+    delay st (tr.tid, -1) (lead - my_lat) tb n;
     let pl = ref 0. and pr = ref 0. in
     for f = 0 to n - 1 do
       let l = tb.(2 * f) *. gl and r = tb.(2 * f + 1) *. gr in
@@ -117,17 +284,6 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
       out.(2 * f) <- out.(2 * f) +. l;
       out.(2 * f + 1) <- out.(2 * f + 1) +. r
     done;
-    (* its sends: before its fader (its inserts' output) or after *)
-    List.iter (fun s ->
-        match Hashtbl.find_opt bus_in s.to_bus with
-        | Some bi when s.to_bus <> tr.tid ->
-          let kl, kr = if s.pre then (s.level, s.level) else (s.level *. gl, s.level *. gr) in
-          for f = 0 to n - 1 do
-            bi.(2 * f) <- bi.(2 * f) +. tb.(2 * f) *. kl;
-            bi.(2 * f + 1) <- bi.(2 * f + 1) +. tb.(2 * f + 1) *. kr
-          done
-        | _ -> ())
-      tr.sends;
     if measure then
       Mutex.protect levels_lock (fun () ->
           let l0, r0 = Option.value (Hashtbl.find_opt levels tr.tid) ~default:(0., 0.) in
@@ -137,12 +293,19 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
       if not tr.bus then begin
         Array.fill tb 0 (2 * n) 0.;
         let any = List.exists (fun c -> c.at < t + n && clip_end c > t) tr.clips in
+        let xs = if List.length tr.clips > 1 then crossfades st.rate tr.clips else [] in
+        let ed = edges st.rate tr.clips in
         List.iter (fun c ->
-            let a = max t c.at and b = min (t + n) (clip_end c) in
+            let e = ed c.cid in
+            let a = max t (c.at - e.pre) and b = min (t + n) (clip_end c + e.post) in
             if a < b then begin
               let s, ch = read c.source (c.src_start + (a - c.at)) (b - a) in
+              let trs = transitions xs c.cid in
               for f = 0 to b - a - 1 do
-                let g = clip_gain c (a - c.at + f) in
+                let k = a - c.at + f in
+                let g = (if k < 0 || k >= c.len then c.gain else clip_gain c k) in
+                let g = if e == no_edges then g else g *. edge_gain e c k in
+                let g = if trs = [] then g else g *. xfade_gain trs (a + f) in
                 let l = s.(f * ch) in
                 let r = if ch > 1 then s.(f * ch + 1) else l in
                 let o = 2 * (a - t + f) in
@@ -182,7 +345,9 @@ let render ?(master = 1.) ?(measure = false) ?st (p : Edit.project) (read : read
     while !k < n do
       let t' = t + !k in
       let m = min (n - !k) (auto_step - t' mod auto_step) in
-      render_plain ~master ~measure st (Edit.at_time p (t' - t' mod auto_step)) read t' m tmp;
+      (* (the automation where the sources are read: [lead] ahead) *)
+      let ta = t' + st.lead in
+      render_plain ~master ~measure st (Edit.at_time p (ta - ta mod auto_step)) read t' m tmp;
       Array.blit tmp 0 out (2 * !k) (2 * m);
       k := !k + m
     done

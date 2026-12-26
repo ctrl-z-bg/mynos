@@ -227,6 +227,7 @@ let reader x =
    | X.Closed why -> log why; ended x why
    | e -> log (Printexc.to_string e); ended x (Printexc.to_string e));
   X.shut x;
+  X.disconnected x;
   (* (closed under its lock: no request is being written to it) *)
   Mutex.lock x.X.m;
   Unix.close x.X.fd;
@@ -319,6 +320,8 @@ let resize w width height =
       Thread.delay 0.3;
       if w.gone = None then try fresh x w with X.Closed _ -> ()) ())
 
+let large = 65536
+
 let put w tiles =
   if w.pixmap = 0 then failwith "invalid: the window has no pixels yet";
   List.iter (fun ((x, y), (tw, th), pixels) ->
@@ -326,7 +329,11 @@ let put w tiles =
          || String.length pixels <> 4 * tw * th then failwith "invalid: a rectangle outside the window") tiles;
   let x = xserver () in
   List.iter (fun (at, size, pixels) -> X.put x w.pixmap at size pixels) tiles;
-  if w.stale then fresh x w else List.iter (fun (at, size, _) -> expose x w at size) tiles
+  if w.stale then fresh x w else List.iter (fun (at, size, _) -> expose x w at size) tiles;
+  (* a large picture (a video's): once it is on the screen, or the next
+     ones would queue in ssh, each seen later than the one before; and the
+     program knows what one takes (Media.vring_drawn) *)
+  if List.fold_left (fun n (_, _, pixels) -> n + String.length pixels) 0 tiles >= large then X.wait_done x
 
 let destroy w =
   locked (fun () -> forget w (!name ^ ": the window was closed"));
@@ -452,7 +459,7 @@ let main args =
   if sound then begin
     let port = register (beside !name "sound") in
     spawn (fun () -> Xsound.I.serve_sessions_port ~spawn port
-              { Xsound.I.handle = fun c req -> allowed "sound" c; Xsound.handle c.pid req })
+              { Xsound.I.handle = fun c req -> if not (Xsound.guest req) then allowed "sound" c; Xsound.handle c.pid req })
   end;
   let bound = !bound in
   ignore (Thread.create (fun () -> tidy ~bound) ());

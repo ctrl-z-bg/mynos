@@ -128,6 +128,10 @@ val window_requests : string list
 type t
 
 val connect : unit -> t
+
+val name : unit -> string
+(** The display's name: ["display"], this machine's, or [MYNOS_DISPLAY]'s,
+    a display far away (another machine's, an X screen's). *)
 (** Waits up to 5 s for the service: "display", or the name in the
     environment's MYNOS_DISPLAY, another machine's display imported by
     ipcd ([MYNOS_DISPLAY=pi400/display]: the windows open on the Pi's

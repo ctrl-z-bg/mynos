@@ -4,6 +4,10 @@ let check name ok = if not ok then begin incr failures; Printf.printf "FAIL %s\n
 let near ?(eps = 1e-6) a b = Float.abs (a -. b) <= eps
 
 (* ---- Wav ---- *)
+(* (the mixing checks below count exact frames at clips' edges: the
+   short fades of clickless edges off, but where they are checked) *)
+let () = Mix.clickless := false
+
 let () =
   let a = [| 0.; 0.5; -0.5; 1.; -1.; 0.25 |] in
   List.iter (fun (depth, name, eps) ->
@@ -31,6 +35,116 @@ let () =
     match Wav.parse ~read:(fun o l -> String.sub h o (min l (String.length h - o))) ~size:(String.length h) with
     | Ok i -> i.frames = 4 | Error _ -> false)
 
+(* ---- resampling (mynos-dchy.12) ---- *)
+let () =
+  let sine rate hz n = Array.init n (fun i -> sin (2. *. Float.pi *. hz *. float i /. float rate)) in
+  let through from_rate to_rate inp =
+    let r = Resample.make ~from_rate ~to_rate in
+    let total = Resample.frames_out ~from_rate ~to_rate (Array.length inp) in
+    (* in blocks, as Source does *)
+    let out = Array.make total 0. in
+    let o = ref 0 in
+    while !o < total do
+      let n = min 1000 (total - !o) in
+      let a, k = Resample.needs r !o n in
+      let part = Array.init k (fun i -> let j = a + i in if j >= 0 && j < Array.length inp then inp.(j) else 0.) in
+      Array.blit (Resample.run r ~ch:1 ~inp:part ~in_start:a !o n) 0 out !o n;
+      o := !o + n
+    done;
+    out in
+  let rms a lo hi = sqrt (Array.fold_left ( +. ) 0. (Array.map (fun x -> x *. x) (Array.sub a lo (hi - lo))) /. float (hi - lo)) in
+  (* 1 kHz from 44.1 to 48 kHz: its level, and the sine it should be *)
+  let out = through 44100 48000 (sine 44100 1000. 44100) in
+  check (Printf.sprintf "resample: 44.1 to 48 kHz, %d frames" (Array.length out)) (Array.length out = 48000);
+  let want = sine 48000 1000. 48000 in
+  let err = Array.mapi (fun i x -> x -. want.(i)) out in
+  check (Printf.sprintf "resample: the same sine (error %.1f dB)" (20. *. log10 (rms err 2000 46000)))
+    (20. *. log10 (rms err 2000 46000) < -60.);
+  (* 30 kHz at 96 kHz, down to 48 kHz: gone, not folded to 18 kHz *)
+  let out = through 96000 48000 (sine 96000 30000. 96000) in
+  check (Printf.sprintf "resample: 96 to 48 kHz, 30 kHz filtered out (%.1f dB)" (20. *. log10 (rms out 2000 46000 /. 0.7071)))
+    (20. *. log10 (rms out 2000 46000 /. 0.7071) < -60.);
+  let out = through 96000 48000 (sine 96000 5000. 96000) in
+  check (Printf.sprintf "resample: 96 to 48 kHz, 5 kHz kept (%.2f dB)" (20. *. log10 (rms out 2000 46000 /. 0.7071)))
+    (Float.abs (20. *. log10 (rms out 2000 46000 /. 0.7071)) < 0.1)
+
+(* ---- the grid, markers and regions moved (mynos-dchy.14) ---- *)
+let () =
+  let open Edit in
+  let p = empty 48000 in
+  check "grid: a beat at 120 BPM is 24000 frames" (near (beat_frames p) 24000.);
+  check "grid: frame 96000 is bar 2, beat 1 (4/4)" (bar_beat p 96000 = (2, 1));
+  check "grid: frame 120000 is bar 2, beat 2" (bar_beat p 120000 = (2, 2));
+  check "grid: the nearest beat" (nearest_beat p 35000 = 24000 && nearest_beat p 37000 = 48000);
+  let p68 = { p with meter = (6, 8) } in
+  check "grid: 6/8, an eighth a beat, six a bar" (near (beat_frames p68) 12000. && near (bar_frames p68) 72000.);
+  let q, m = add_marker p ~name:"m" 1000 in
+  check "a marker moved" (List.map (fun m -> m.mat) (move_marker q m 5000).markers = [ 5000 ]);
+  let q, r = add_region q ~name:"r" 100 900 in
+  let reg q = List.map (fun r -> (r.rstart, r.rend)) q.regions in
+  check "a region's edges set" (reg (set_region q r 200 800) = [ (200, 800) ]);
+  check "a region's edges kept in order" (reg (set_region q r 900 100) = [ (100, 900) ]);
+  let q = { q with tempo = 97.5; meter = (3, 4) } in
+  check "tempo and meter in a project"
+    (match Project.of_string (Project.to_string q []) with (r, _, _) -> r.tempo = 97.5 && r.meter = (3, 4))
+
+(* ---- crossfades where clips overlap (mynos-dchy.13) ---- *)
+let () =
+  let open Edit in
+  let ones _ _ n = (Array.make (2 * n) 1., 2) in
+  let level q f = let o = Array.make 2 0. in Mix.render q ones f 1 o; o.(0) in
+  let p, t = add_track (empty 48000) in
+  let p1, _ = add_clip p t ~source:1 ~src_start:0 ~len:1000 ~at:0 in
+  let p1, _ = add_clip p1 t ~source:1 ~src_start:0 ~len:1000 ~at:600 in
+  check (Printf.sprintf "crossfade: the first alone before (%.3f)" (level p1 300)) (near (level p1 300) 1.);
+  check (Printf.sprintf "crossfade: its start, the first (%.3f)" (level p1 600)) (near (level p1 600) 1.);
+  check (Printf.sprintf "crossfade: half way, equal power (%.3f)" (level p1 800)) (Float.abs (level p1 800 -. sqrt 2.) < 0.01);
+  check (Printf.sprintf "crossfade: after, the second alone (%.3f)" (level p1 1200)) (near (level p1 1200) 1.);
+  (* one within another: 10 ms (480 frames) each way at its ends, the outer silent between *)
+  let p2, _ = add_clip p t ~source:1 ~src_start:0 ~len:3000 ~at:0 in
+  let p2, _ = add_clip p2 t ~source:1 ~src_start:0 ~len:1500 ~at:500 in
+  check (Printf.sprintf "crossfade within: the inner alone (%.3f)" (level p2 1200)) (near (level p2 1200) 1.);
+  check (Printf.sprintf "crossfade within: the outer back after (%.3f)" (level p2 2500)) (near (level p2 2500) 1.);
+  check (Printf.sprintf "crossfade within: half way in (%.3f)" (level p2 740)) (Float.abs (level p2 740 -. sqrt 2.) < 0.02);
+  check "crossfade: none without overlap" (Mix.crossfades 48000 [] = [])
+
+(* ---- clickless edges: joins crossfaded, free edges faded ---- *)
+let () =
+  let open Edit in
+  let sine _ start n = (Array.init (2 * n) (fun i -> sin (2. *. Float.pi *. 440. *. float (start + i / 2) /. 48000.)), 2) in
+  let block q a n = let o = Array.make (2 * n) 0. in Mix.render q sine a n o; Array.init n (fun f -> o.(2 * f)) in
+  let worst x = let w = ref 0. in for f = 1 to Array.length x - 1 do w := Float.max !w (Float.abs (x.(f) -. x.(f - 1))) done; !w in
+  let own = 2. *. Float.pi *. 440. /. 48000. in       (* (the sine's own largest step) *)
+  let p, t = add_track (empty 48000) in
+  let p, _ = add_clip p t ~source:1 ~src_start:0 ~len:2400 ~at:0 in
+  let joined, _ = add_clip p t ~source:1 ~src_start:1118 ~len:2400 ~at:2400 in   (* (a quarter cycle off: a jump of about 1) *)
+  Mix.clickless := false;
+  let hard = worst (block joined 2000 800) in
+  Mix.clickless := true;
+  let soft = worst (block joined 2000 800) in
+  Fun.protect ~finally:(fun () -> Mix.clickless := false) @@ fun () ->
+  check (Printf.sprintf "clickless: a join off phase jumps without (%.3f), not with (%.3f, the sine's own %.3f)" hard soft own)
+    (hard > 3. *. own && soft < 1.5 *. own);
+  let w, wt = add_track (empty 48000) in
+  let whole, _ = add_clip w wt ~source:1 ~src_start:0 ~len:4800 ~at:0 in
+  let cut = split whole wt 2400 in
+  check "clickless: a split that left the file continuous sounds the same" (block cut 2300 200 = block whole 2300 200);
+  let late, _ = add_clip w wt ~source:1 ~src_start:1000 ~len:4800 ~at:0 in
+  let b = block late 0 200 in
+  check (Printf.sprintf "clickless: a free start fades in (%.3f, then %.3f)" b.(0) (worst b)) (Float.abs b.(0) < 0.01 && worst b < 1.5 *. own)
+
+(* ---- plugins' states in projects (base64) ---- *)
+let () =
+  let bytes = String.init 1000 (fun i -> Char.chr ((i * 7919) land 255)) in
+  List.iter (fun s -> check (Printf.sprintf "base64: %d bytes back" (String.length s)) (Project.of_base64 (Project.to_base64 s) = s))
+    [ ""; "a"; "ab"; "abc"; "abcd"; bytes ];
+  let p = Edit.empty 48000 in
+  let p, t = Edit.add_track p in
+  let p, eid = Edit.add_effect p (Some t) (Fx.Plugin "/x.clap#id") in
+  let text = Project.to_string ~states:(fun e -> if e = eid then Some bytes else None) p [] in
+  check "a plugin's state saved and read back" (Project.states_of_string text = [ (eid, bytes) ]);
+  check "a project with states still reads" (match Project.of_string text with (q, _, _) -> List.length q.tracks = 1)
+
 (* ---- Edit ---- *)
 let () =
   let open Edit in
@@ -48,6 +162,26 @@ let () =
   check "paste over" (clips (paste p [ t1 ] 500 cb) t1 = [ (0, 0, 500); (500, 100, 200); (700, 700, 300) ]);
   check "paste ripple" (clips (paste ~ripple:true p [ t1 ] 500 cb) t1 = [ (0, 0, 500); (500, 100, 200); (700, 500, 500) ]);
   check "paste to an empty track" (clips (paste p [ t2 ] 50 cb) t2 = [ (50, 100, 200) ]);
+  (* ripple across all tracks: the other track's clip after the cut moved
+     back, a marker and a region with it; automation of the cut track too *)
+  let pa, c2 = add_clip p t2 ~source:8 ~src_start:0 ~len:100 ~at:600 in
+  ignore c2;
+  let pa, _ = add_marker pa ~name:"m" 700 in
+  let pa = set_point pa t1 Volume 500 (-6.) in
+  let pa = set_point pa t1 Volume 150 (-3.) in
+  let d = delete ~all:true pa [ t1 ] 100 200 in
+  check "delete: ripple all tracks" (clips d t1 = [ (0, 0, 100); (100, 200, 800) ] && clips d t2 = [ (500, 0, 100) ]
+                                     && List.map (fun m -> m.mat) d.markers = [ 600 ]);
+  check "delete: ripple moves automation" (match find_track d t1 with
+      | Some t -> (match t.auto with [ l ] -> l.points = [ (400, -6.) ] | _ -> false) | None -> false);
+  check "delete: ripple off leaves the other track" (clips (delete ~ripple:true pa [ t1 ] 100 200) t2 = [ (600, 0, 100) ]);
+  let pp = paste ~all:true pa [ t1 ] 500 cb in
+  check "paste: ripple all tracks" (clips pp t1 = [ (0, 0, 500); (500, 100, 200); (700, 500, 500) ] && clips pp t2 = [ (800, 0, 100) ]
+                                    && List.map (fun m -> m.mat) pp.markers = [ 900 ]);
+  (* several clips moved together, one track down, none before 0 *)
+  let pm, c3 = add_clip p t1 ~source:9 ~src_start:0 ~len:50 ~at:2000 in
+  let mm = move_many pm [ c; c3 ] ~dtrack:1 (-100) in
+  check "move several: together, a track down, not before 0" (clips mm t1 = [] && clips mm t2 = [ (0, 0, 1000); (2000, 0, 50) ]);
   check "move" (clips (move p c ~to_tid:t2 250) t2 = [ (250, 0, 1000) ] && clips (move p c ~to_tid:t2 250) t1 = []);
   check "move: not before 0" (clips (move p c (-50)) t1 = [ (0, 0, 1000) ]);
   check "remove a clip" (clips (remove_clip p c) t1 = []);
@@ -147,8 +281,8 @@ let () =
   let closed = ref 0 and seen = ref [||] in
   Hashtbl.replace Fx.plugins "/x/t.clap#org.test.double"
     { Fx.p_name = "Double"; p_params = [ { Fx.pname = "amount"; lo = 0.; hi = 4.; def = 2.; unit_ = ""; log = false; stepped = false } ] };
-  Fx.plugin_open := (fun _ _ -> Some { Fx.run = (fun a n v -> seen := Array.copy v; for i = 0 to 2 * n - 1 do a.(i) <- a.(i) *. v.(0) done);
-                                       close = (fun () -> incr closed) });
+  Fx.plugin_open := (fun _ _ _ -> Some { Fx.run = (fun a n v -> seen := Array.copy v; for i = 0 to 2 * n - 1 do a.(i) <- a.(i) *. v.(0) done);
+                                       close = (fun () -> incr closed); latency = 0 });
   let q, pe = add_effect p (Some t1) (Fx.Plugin "/x/t.clap#org.test.double") in
   Mix.render (toggle_solo q t1) read 0 1 out;
   check (Printf.sprintf "a plugin in the chain (%.3f)" out.(0)) (near out.(0) 1.0 && !seen = [| 2. |]);
@@ -180,8 +314,42 @@ let () =
    | r, _, _ -> check "A/B: in a project" (r = toggle_chain (toggle_chain mq None) (Some t1))
    | exception Project.Bad e -> check ("A/B in a project: " ^ e) false);
   ignore e1;
+  (* latency compensation: an impulse at frame 1000 on two tracks, one
+     through a plugin that is 100 frames late and says so: both come out
+     together, at 1000, the timeline's place; also through a bus *)
+  Hashtbl.replace Fx.plugins "/x/t.clap#org.test.late"
+    { Fx.p_name = "Late"; p_params = [ { Fx.pname = "x"; lo = 0.; hi = 1.; def = 0.; unit_ = ""; log = false; stepped = false } ] };
+  Fx.plugin_open := (fun _ _ key ->
+      if key <> "/x/t.clap#org.test.late" then None
+      else
+        let ring = Array.make 200 0. and pos = ref 0 in
+        Some { Fx.run = (fun a n _ -> for f = 0 to n - 1 do
+                 let l = a.(2 * f) and r = a.(2 * f + 1) in
+                 a.(2 * f) <- ring.(2 * !pos); a.(2 * f + 1) <- ring.(2 * !pos + 1);
+                 ring.(2 * !pos) <- l; ring.(2 * !pos + 1) <- r; pos := (!pos + 1) mod 100 done);
+               close = (fun () -> ()); latency = 100 });
+  let imp _ start n = (Array.init (2 * n) (fun i -> if start + i / 2 = 1000 then 1. else 0.), 2) in
+  let l0, la = add_track (empty 48000) in
+  let l0, lb = add_track l0 in
+  let l0, _ = add_clip l0 la ~source:1 ~src_start:0 ~len:4000 ~at:0 in
+  let l0, _ = add_clip l0 lb ~source:1 ~src_start:0 ~len:4000 ~at:0 in
+  let l1, _ = add_effect l0 (Some la) (Fx.Plugin "/x/t.clap#org.test.late") in
+  let peaks q =
+    let st = Mix.state 48000 and whole = Array.make 8192 0. and o = Array.make 1024 0. in
+    let k = ref 0 in
+    while !k < 4000 do Mix.render ~st q imp !k 512 o; Array.blit o 0 whole (2 * !k) 1024; k := !k + 512 done;
+    List.filter_map (fun f -> if Float.abs whole.(2 * f) > 0.01 then Some (f, whole.(2 * f)) else None) (List.init 4000 Fun.id) in
+  let pk = peaks l1 in
+  check (Printf.sprintf "latency: two tracks together at 1000 (%s)" (String.concat " " (List.map (fun (f, v) -> Printf.sprintf "%d:%.2f" f v) pk)))
+    (match pk with [ (1000, v) ] -> near v 2.0 | _ -> false);
+  let l2, bus = add_bus l1 in
+  let l2 = set_send l2 lb bus 1.0 in
+  let l2 = set_send l2 la bus 1.0 in
+  let pk2 = peaks l2 in
+  check (Printf.sprintf "latency: through a bus too (%s)" (String.concat " " (List.map (fun (f, v) -> Printf.sprintf "%d:%.2f" f v) pk2)))
+    (match pk2 with [ (1000, v) ] -> near v 4.0 | _ -> false);
   Hashtbl.reset Fx.plugins;
-  Fx.plugin_open := (fun _ _ -> None);
+  Fx.plugin_open := (fun _ _ _ -> None);
   (* effects reordered within their chain *)
   let q, ea = add_effect p (Some t1) Fx.Eq in
   let q, eb = add_effect q (Some t1) Fx.Compressor in

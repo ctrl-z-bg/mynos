@@ -238,15 +238,23 @@ else
         ${VERBOSE:+-append verbose} "$@"
 fi
 
-# QEMU: the host's, or (qemu-system-aarch64, which a PC may not have) the
-# dev-aarch64 container's, with this tree, /tmp and the disk's folder at
-# their own paths, the host's network (HTTP's forwarding), no window
+# QEMU: the host's, or (qemu-system-aarch64, which a PC may not have; any,
+# on a machine without QEMU) a container's, dev-aarch64's or the test
+# one's, with this tree, /tmp and the disk's folder at their own paths, the
+# host's network (HTTP's forwarding), KVM when KVM is set (then podman's
+# runtime must pass the user's groups on: crun's keep-groups), no window
 run=$qemu
-if ! command -v "$qemu" >/dev/null 2>&1 && [ "${ARCH:-i386}" = aarch64 ]; then
+if ! command -v "$qemu" >/dev/null 2>&1; then
+    image=mynos-dev-aarch64; [ "${ARCH:-i386}" = aarch64 ] || image=mynos-test
     tty=; [ -t 0 ] && tty=-it
     disk_dir=; [ -n "${DISK:-}" ] && disk_dir=$(cd "$(dirname "$DISK")" && pwd)
     case $disk_dir in "$root"|"$root"/*|/tmp|/tmp/*) disk_dir= ;; esac
-    run="podman run --rm $tty --platform linux/amd64 --network host -v $root:$root:Z -v /tmp:/tmp ${disk_dir:+-v $disk_dir:$disk_dir} -w $root mynos-dev-aarch64 $qemu"
+    kvm=
+    if [ -n "${KVM:-}" ] && [ -e /dev/kvm ]; then
+        kvm="--device /dev/kvm"
+        [ "$(podman info --format '{{.Host.OCIRuntime.Name}}' 2>/dev/null)" = crun ] && kvm="$kvm --group-add keep-groups"
+    fi
+    run="podman run --rm $tty $kvm --platform linux/amd64 --network host -v $root:$root:Z -v /tmp:/tmp ${disk_dir:+-v $disk_dir:$disk_dir} -w $root $image $qemu"
     case " $* " in *" -display "*|*" -nographic "*) ;; *) [ -n "${SHOT:-}" ] || set -- "$@" -display none ;; esac
 fi
 

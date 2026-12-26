@@ -47,8 +47,18 @@ type _ request =
           longer [known]: 1 or 0 *)
   | Withdraw : int -> unit request      (** the source unplugged *)
   | Input_volume : int -> int request
-  | Sink : int -> int request          (** an output a driver offers (a USB speaker): frames *)
       (** the microphone's level, 0 to 100 (-1: unchanged): the one in use *)
+  | Sink : int -> int request          (** an output a driver offers (a USB speaker): frames *)
+  | Pass : string request
+      (** a pass for a service that plays on the caller's behalf (mediad, on
+          [MYNOS_SOUND]'s: {!Media.open_session} asks it): who first shows
+          it opens streams with it, one at a time, while the caller lives *)
+  | Open_pass : string * int -> int request  (** [(pass, rate)]: a stream: its number *)
+  | Pass_over : string -> unit request  (** the pass and its stream are no more *)
+  | Duplex : int -> (int * int * int) request
+      (** [period]: a low-latency stream both ways (sound.md's 9): its number, the
+          card's rate, the round trip in frames; its rings follow as a shared
+          message, and the connection stays (C programs: mynos_sound.h) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

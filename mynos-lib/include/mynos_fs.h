@@ -99,6 +99,7 @@
 #define FS_LINK_    22 /* (from:S,to:S): another name of a file */
 #define FS_SYMLINK  23 /* (text:S,path:S) */
 #define FS_READLINK 24 /* (path:S) -> S. 19 to 24: ext2, tmpfs; FAT 19 to 21 */
+#define FS_FINISH   25 /* () -> (): init's, before the power goes (ext2, FAT) */
 
 /* how: FS_LK_SHARED or FS_LK_EXCLUSIVE, neither: removed; and */
 #define FS_LK_SHARED    1
@@ -121,6 +122,8 @@
 #define FS_O_MKPIPE 64   /* tmpfs, with FS_O_CREAT: make a pipe, not a file */
 #define FS_O_LOOK  128   /* the library's, for a moment: its close leaves the process's locks */
 #define FS_O_MAPPED 256  /* the caller understands "mapped" (FS_MAPPED) */
+#define FS_O_KEEP   512  /* tmpfs, with FS_O_MKPIPE: a pipe that stays, and is listed, until it
+                            is removed (mkfifo), not one that goes with its maker */
 /* A pipe (tmpfs): what is written waits there until it is read, by whoever
    reads; a Read waits for some (and answers "" once nobody has it open for
    writing), a Write while it holds FS_PIPE_MAX (and fails, broken_pipe,

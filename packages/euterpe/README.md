@@ -9,17 +9,33 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe gig.wav ...          those files, a track each
     euterpe song.eut             a project saved before
 
-## What it does (version 0.1a)
+## What it does (version 0.1d)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
   once; MP3, Ogg, Opus, AAC through mediad. Their waveforms computed
-  once and kept in /home/user/.euterpe.
+  once and kept in /home/user/.euterpe. A file at another rate than the
+  project's (the first file's) resampled to it once, kept there too.
 - **A timeline:** tracks of clips, zoomed in time and amplitude, a
   selection dragged across tracks. Editing never changes the files:
   cut, copy, paste, delete, split, move, trim, fades, clip gain,
   normalize (peak or -14 LUFS), with undo and redo (a slider's or a
-  fader's whole gesture one step).
+  fader's whole gesture one step). Several clips chosen at once
+  (Shift/Ctrl+click, Ctrl+drag) move, nudge, normalize and go together;
+  Snap (G) brings moves, trims and selections onto clips' edges, markers
+  and the playhead; Ripple on or off (a gap, or what follows moved back),
+  and on all tracks at once. Clips that overlap crossfade (equal power)
+  over the overlap, an X shows where; clips butted together (after a
+  split and a delete, say) crossfade over 10 ms around the joint, and an
+  edge with no fade of its own fades over 3 ms: no clicks (Options,
+  Clickless edges). A clip's volume (before the track's effects and
+  fader): its yellow line dragged up or down, or . and ,. A grid of bars and beats (Grid,
+  or Shift+G: its tempo and meter, Enter sets them) on the ruler and
+  over the clips, its beats snapping targets; markers dragged by their
+  flags, regions by their edges or whole, snapping too. The Options menu
+  says what snaps to what (the grid, clips' edges, markers and regions,
+  the playhead), shows the grid, sets ripple; kept from one session to
+  the next (/home/user/.euterpe/options).
 - **A mixer** under the transport: a strip a track (mute, solo, pan,
   fader, meter, its effects, its sends), buses, and the master (fader,
   its effects, peak, true peak, momentary, short-term and integrated
@@ -28,7 +44,12 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   changed, rendered the same: a six-band EQ (its graph: a dot a band,
   dragged for frequency and gain, the wheel for Q, an analyser behind
   it), compressor, look-ahead limiter, reverb, delay, chorus, flanger,
-  gate, stereo width; their gain reduction shown; dragged to reorder;
+  gate, de-esser (the sibilance above a frequency lowered alone, or the
+  whole; its band heard alone to find it), stereo width; the dynamics'
+  curves drawn (input against output, the level now a dot on it; the
+  threshold's point dragged, a compressor's ratio by its line above it,
+  its knee by the wheel, a limiter's ceiling; each part in the colour of
+  the knob that moves it) and their gain reduction on a reverse meter; dragged to reorder;
   ready-made chains (Mastering, Vocal, Live recording).
 - **A channel's effects:** a chain of inserts (any number; its page,
   the channel's name clicked, shows them as tabs) and an FX bank: Mix,
@@ -40,10 +61,25 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   OpenAIR, CC BY 4.0; Aula Carolina, a lecture room, a meeting room, an
   office, a stairway, from RWTH Aachen's AIR database, MIT: irs/CREDITS.txt),
   or your own WAV or FLAC impulse responses (in /home/user/.euterpe/irs).
-- **Plugins:** CLAP and LV2 plugins built for MyNOS, yours in
-  /home/user/.euterpe/clap and .euterpe/lv2, or packages' (guitarix-lv2:
-  guitarix's effects); each in a process of its own (claphost, lv2host,
-  in this package): one that crashes stops only itself.
+- **Plugins:** CLAP, LV2 and VST3 plugins built for MyNOS, yours in
+  /home/user/.euterpe/clap, .euterpe/lv2 and .euterpe/vst3, or packages'
+  (guitarix-lv2: guitarix's effects; mda-vst3: mda's); each in a process
+  of its own (claphost, lv2host, vst3host, in this package): one that crashes stops only itself. A plugin's own
+  window opens from its panel's Window button (with the xserver and
+  xlibs packages): what is turned there is part of the project (undo,
+  saving, automation), and Euterpe's knobs move it.
+- **Recording** (a card that records and plays on one clock: soundd's
+  duplex stream): a track's R arms it, Rec (or Shift+R) records from the
+  playhead while the project plays, the armed tracks heard through their
+  effects; the take is placed where it was played, the round trip
+  taken into account. Mix, Add track gives an empty track, armed.
+  Options: a metronome while recording (on the project's tempo and
+  meter, the bar's first beat higher; heard, not recorded), a bar counted
+  in, and punch in and out on the selection (a bar of pre-roll before it,
+  only the selection kept, the recording stopped at its end). Mix,
+  Measure the latency: with a cable from the output to the input, six
+  clicks played and found again; the round trip kept for that rate and
+  used where takes go from then on.
 - **Automation:** a track's volume, pan or any effect setting drawn as
   points over the track (its A button), read every 64 frames.
 - **Regions:** Find songs (F) proposes where a gig's songs are, from its
@@ -60,7 +96,9 @@ redo; Ctrl+X, Ctrl+C, Ctrl+V cut, copy, paste (at the playhead); Delete;
 S splits at the playhead; F finds the songs; Ctrl+S saves; R renders
 the selection; L measures its loudness; M adds a marker, PgUp and PgDn
 go to the marks; B bypasses the effect shown, Shift+B its whole chain
-(A/B); N normalizes the chosen clip, . and , its gain; + - 0
+(A/B); N normalizes the chosen clips, . and , their gain, Left and
+Right nudge them; G turns snapping on and off (Ctrl held while dragging:
+none for that drag), Shift+G the grid of bars and beats; + - 0
 Z zoom, Up and Down the amplitude, [ and ] the tracks' height.
 
 ## The splash

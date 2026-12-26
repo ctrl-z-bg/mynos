@@ -82,6 +82,9 @@ type _ request =
   | Link : string * string -> unit request       (** a file's path, its new name *)
   | Symlink : string * string -> unit request    (** what it says, its path *)
   | Readlink : string -> string request
+  | Finish : unit request
+      (** init's alone, before the power goes: all is written to the disk,
+          and (ext2) nothing changes from here, for half a minute at most *)
 
 (** Open flags *)
 
@@ -102,6 +105,10 @@ val o_mapped : int
 (** The caller understands the error {!mapped}: its reads and writes of a file
     that processes share in their memory go to the pager, which has the pages
     (doc/decisions/pager.md, "One file, written and mapped"). *)
+
+val o_keep : int
+(** tmpfs, with {!o_mkpipe}: a pipe that stays, and is listed, until it is
+    removed (mkfifo), not one that goes with its maker. *)
 
 (** {2 Pipes (tmpfs)}
 

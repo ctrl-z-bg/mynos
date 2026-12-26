@@ -76,6 +76,12 @@ handles Ctrl-C (`SIGINT`) does what it does with it, and a second Ctrl-C
 within a second ends it (since 1.14; before, it was killed at the first).
 You get two minutes to log in, and six tries.
 
+The shell is `sh`, MyNOS's, unless `sshd`'s environment names another in
+`SHELL` (since 1.15): MyNOX's init gives `/bin/sh`, BusyBox's ash, and a
+session runs it (`-sh`, a login shell, or `sh -c COMMAND`) with the `PATH`
+`sshd` was given. Its job control works through the session's console: the
+foreground group it sets is who gets Ctrl-C and Ctrl-Z.
+
 ### Forwarding a port through SSH
 
 `sshd` forwards local ports, OpenSSH's `ssh -L` and `ssh -W`: a server
@@ -129,7 +135,12 @@ ssh -p 2222 alice@10.0.2.2 ls      a command
 ```
 
 `ssh` tries `/etc/secrets/ssh/id_ed25519` and the keys given with `-i`, then asks
-for the password. The first time it meets a server, it shows the server's
+for the password. It takes OpenSSH's `-o NAME=VALUE` for the programs that run
+it (git's `SendEnv`): `Port`, `User`, `IdentityFile`, `BatchMode` and
+`StrictHostKeyChecking` (`accept-new`: a new server's key taken without
+asking) are used, the others ignored. It asks only on a terminal: run by a
+program (git over ssh), a new server is refused unless `accept-new` says
+otherwise, and there is no password. The first time it meets a server, it shows the server's
 key and asks whether to trust it. If you answer yes, the key goes into
 `/etc/secrets/ssh/known_hosts`. A server whose key has changed is refused. In a
 shell, `~.` at the start of a line closes the connection.
@@ -189,9 +200,10 @@ may use it. After `exit`, ssh waits for the windows still open.
       RemoteForward /tmp/pulse ${XDG_RUNTIME_DIR}/pulse/native
   ```
 
-  Without it, programs play on MyNOS. With it, what they play themselves goes
-  there (`MYNOS_SOUND`): tones, WAV files, the emulators, Euterpe; not what
-  `mediad` decodes (`play` of an MP3, Ariadne's videos), nor a microphone.
+  Without it, programs play on MyNOS. With it, what they play goes there
+  (`MYNOS_SOUND`): tones, the emulators, Euterpe, and what `mediad` decodes
+  for them (`play` of an MP3, Orpheus, Ariadne's videos: with a MyNOS from
+  mediad's `play_on` on); not a page's Web Audio, nor a microphone.
 - Clipboard and sound are for programs built with a MyNOS from 2026-12-25 on;
   an older one uses MyNOS's own.
 - Flat colours and plain text are sent small, pictures as they are: a window
@@ -271,6 +283,8 @@ user `ipc`, only to reach ipcd (no shell, no files). `/etc/ipc/group`
 (`NAME SECRET`) keeps to one group's machines (an HMAC on each
 announcement).
 
+(A machine whose disk is ext2 has `ext2` where the others have `fatfs`, in
+`exports` and `import`; since 1.18. Its place is `/net/NAME/disk` all the same.)
 Then `ipc list NAME`, `ipc import NAME fatfs`: the name `NAME/fatfs` is
 now in this machine's registry, and a program connecting to it is served
 by the other's fatfs. `/etc/ipc/imports` (lines `MACHINE SERVICE`)

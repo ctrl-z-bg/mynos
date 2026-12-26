@@ -460,7 +460,7 @@ static struct xstream xstreams[MAXSTREAM];
 static void iso_fill(struct stream * st, int more)
 {
   struct xstream * xs = (sel(st->d->hc), XS(st));
-  int want = ((st->out ? OUT_AHEAD_MS : AHEAD_MS) * 8) >> st->interval;
+  int want = ((st->out ? usb_out_ahead_ms(st, OUT_AHEAD_MS) : AHEAD_MS) * 8) >> st->interval;
   if (want < 2) want = 2;
   if (want < xs->queued + more) want = xs->queued + more;
   if (want > ISO_RING - 4) want = ISO_RING - 4;

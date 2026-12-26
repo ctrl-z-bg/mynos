@@ -54,6 +54,9 @@ struct mynos_sock_ops {
   /* execve: the sockets of keep (by their place) told to the new program,
      in *var ("MYNOS_SOCKS=...", malloc's; NULL: none); -1 with errno */
   int (*exec)(const unsigned char * keep, char ** var);
+  /* an interface ioctl (SIOCGIF*, SIOCSIF*, SIOCADDRT) on a socket: 0
+     or -1 (errno); 1: not one (mynos-7wqy.16) */
+  int (*ifreq)(unsigned long req, void * arg);
 };
 #define FORK_BEFORE 0
 #define FORK_CHILD  1
@@ -155,6 +158,7 @@ extern int (*__mynos_pts_size)(const char * name, const void * winsize);
 /* how a program's file is run (posix_spawn.c): #!, /bin/sh; 0 or errno. argv
    has room for four more */
 int __mynos_command(char * path, int size, char ** argv, int depth);
+const char * __mynos_umask_var(char buf[24]);            /* names.c */
 /* become path's program (spawn.c), last called when nothing can fail: an
    errno value if it cannot be */
 int __mynos_become(const char * path, char ** argv, char ** envp, void (*last)(void));

@@ -1,0 +1,36 @@
+## BusyBox's configuration for MyNOS, over its defconfig (configure.sh).
+## A program of MyNOS's is static.
+CONFIG_STATIC=y
+## Linux's traffic control: its headers no longer have CBQ, and MyNOS's
+## network has no queues to set
+# CONFIG_TC is not set
+## A static program of MyNOS's is not told its own file (/proc/self/exe
+## answers only for one that ld-mynos started): BusyBox runs itself again
+## from here
+CONFIG_BUSYBOX_EXEC_PATH="/bin/busybox"
+## No set-user-ID programs in MyNOS (one user, root, until MyNOS has users)
+# CONFIG_FEATURE_SUID is not set
+## halt, poweroff and reboot without -f: through telinit (MyNOX's, which
+## asks init's power service), not a signal to pid 1 (MyNOS's pid 1 is not
+## init); no linuxrc to look for (it wants /proc). BusyBox's own init is
+## left out, as telinit wants (MyNOS's init starts the system)
+# CONFIG_LINUXRC is not set
+# CONFIG_INIT is not set
+CONFIG_FEATURE_CALL_TELINIT=y
+CONFIG_TELINIT_PATH="/sbin/telinit"
+## wget's https through BusyBox's own TLS, not through `openssl s_client`
+## first (mynos-7wqy.14): MyNOX has no openssl, and the fallback learns of
+## the failed exec from a variable the vfork'd child sets, which MyNOS's
+## vfork (a fork: memory copied) never shows the parent. BusyBox's TLS
+## does not check certificates (it says so); curl does
+# CONFIG_FEATURE_WGET_OPENSSL is not set
+## no ip: it speaks netlink to the kernel, which MyNOS has not (the
+## network is netd's); ifconfig and route read netd's interfaces
+## (mynos-7wqy.16)
+# CONFIG_IP is not set
+# CONFIG_IPADDR is not set
+# CONFIG_IPLINK is not set
+# CONFIG_IPROUTE is not set
+# CONFIG_IPTUNNEL is not set
+# CONFIG_IPRULE is not set
+# CONFIG_IPNEIGH is not set

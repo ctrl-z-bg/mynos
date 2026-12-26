@@ -40,7 +40,7 @@ const char * mynos_cwd(void);
 static int ours(const char * v)
 {
   static const char * const names[] = { "MYNOS_FDS=", "MYNOS_STDIN=", "MYNOS_STDOUT=", "MYNOS_STDERR=",
-                                        "MYNOS_SOCKS=" };
+                                        "MYNOS_SOCKS=", "MYNOS_UMASK=" };
   unsigned int i;
   for (i = 0; i < sizeof names / sizeof names[0]; i++)
     if (!strncmp(v, names[i], strlen(names[i]))) return 1;
@@ -51,7 +51,7 @@ int execve(const char * path, char * const argv[], char * const envp[])
 {
   static char * const none[] = { NULL };
   struct mynos_exec x;
-  char ** av, ** ev, * prog, console[96];
+  char ** av, ** ev, * prog, console[96], um[24];
   int argc = 0, envc = 0, i, k = 0, own, e;
   if (!path || !*path) { errno = path ? ENOENT : EFAULT; return -1; }
   if (!argv) argv = none;
@@ -59,7 +59,7 @@ int execve(const char * path, char * const argv[], char * const envp[])
   while (argv[argc]) argc++;
   while (envp[envc]) envc++;
   av = calloc(argc + 13, sizeof *av);
-  ev = calloc(envc + 7, sizeof *ev);
+  ev = calloc(envc + 8, sizeof *ev);
   prog = malloc(PATH_MAX);
   memset(&x, 0, sizeof x);
   e = ENOMEM;
@@ -78,10 +78,12 @@ int execve(const char * path, char * const argv[], char * const envp[])
   if (console[0]) ev[k++] = console;
   for (i = 0; i < 3; i++) if (x.std[i]) ev[k++] = x.std[i];
   if (x.fds) ev[k++] = x.fds;
+  if (__mynos_umask_var(um)) ev[k++] = um;
   /* (a program without sockets of its own passes on those it was told of) */
   if (x.socks) ev[k++] = x.socks;
   else if (!__mynos_sock_ops)
-    for (i = 0; environ[i]; i++) if (!strncmp(environ[i], "MYNOS_SOCKS=", 12)) ev[k++] = environ[i];
+    for (i = 0; environ && environ[i]; i++)   /* (NULL after clearenv: env -i) */
+      if (!strncmp(environ[i], "MYNOS_SOCKS=", 12)) ev[k++] = environ[i];
   e = __mynos_become(prog, av, ev, __mynos_exec_close);
 out:
   __mynos_exec_undo(&x);

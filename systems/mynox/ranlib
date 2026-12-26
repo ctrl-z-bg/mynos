@@ -1,0 +1,3 @@
+#!/bin/sh
+# ranlib for MyNOX: ar (TinyCC's) has made the index already; nothing to do
+exit 0

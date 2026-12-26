@@ -413,6 +413,14 @@ without arguments (`cat /svc/pistat/status`). The question is asked when
 the file is read, not by `ls -l` or `find` (as `/proc` on Unix: its size
 is 0 until then).
 
+**Every process a folder.** `/proc` is Unix's, for the programs that read
+it (BusyBox's `ps`, `top`, `pidof`, `free`): `/proc/PID/stat`, `status`,
+`comm` and `cmdline` (the arguments it was started with), `/proc/self`,
+and `uptime`, `meminfo`, `stat`, `loadavg`, `mounts`. Any program may
+read any other's arguments, as on Unix, so a password is not to be
+given as one. A confined program sees the arguments of its own
+namespace's processes only (`doc/decisions/proc.md`).
+
 **Mounted while running.** A USB stick (or a second card) put in while
 MyNOS runs is mounted at `/mnt/usb0` (`usb1`... for the next ones) by a
 `fatfs` of its own, which the disk's `fatfs` starts when it sees the

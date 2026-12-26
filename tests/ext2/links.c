@@ -204,6 +204,8 @@ static void elsewhere(void)
   check("removed there", unlink(F("far/b")) == 0 && unlink(F("far")) == 0 && rmdir(there) == 0);
   check("one to the read-only root", symlink("/init.byte", F("etc")) == 0 && access(F("etc"), R_OK) == 0 && fails(access(F("etc"), W_OK), EROFS) &&
         fails(open(F("etc"), O_WRONLY), EROFS));
+  /* (a Unix shell runs from PATH only a file with an x: mynos-7wqy.1) */
+  check("the RAM disk's files: 0555", stat("/init.byte", &a) == 0 && a.st_mode == (S_IFREG | 0555));
   check("one to /dev/null", symlink("/dev/null", F("null")) == 0 && put(F("null"), "x") == 0);
 }
 
@@ -215,7 +217,7 @@ static void fat(void)
   int fd;
 
   check("a file written, its date is now", put(F("Links.txt"), "words\n") == 0 && stat(F("Links.txt"), &st) == 0 &&
-        st.st_mtime >= now - 4 && st.st_mtime <= time(NULL) + 3 && st.st_size == 6 && st.st_mode == (S_IFREG | 0644));
+        st.st_mtime >= now - 4 && st.st_mtime <= time(NULL) + 3 && st.st_size == 6 && st.st_mode == (S_IFREG | 0755));
   check("utime, by two seconds", utime(F("Links.txt"), &u) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mtime == 1200000000);
   check("the last reading, by a day", st.st_atime == 1100000000 / 86400 * 86400);
   fd = open(F("Links.txt"), O_WRONLY | O_APPEND);
@@ -224,9 +226,9 @@ static void fat(void)
         close(fd) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mtime == 1000000000);
   check("before 1980: 1980", utime(F("Links.txt"), &(struct utimbuf){ 0, 5 }) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mtime == 315532800);
   check("a leap day", utime(F("Links.txt"), &(struct utimbuf){ 0, 1709210096 }) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mtime == 1709210096);
-  check("chmod: write or not", chmod(F("Links.txt"), 0400) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mode == (S_IFREG | 0444));
+  check("chmod: write or not", chmod(F("Links.txt"), 0400) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mode == (S_IFREG | 0555));
   check("it stops nobody", access(F("Links.txt"), W_OK) == 0 && put(F("Links.txt"), "more\n") == 0 && holds(F("Links.txt"), "more\n"));
-  check("chmod back", chmod(F("Links.txt"), 0600) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mode == (S_IFREG | 0644));
+  check("chmod back", chmod(F("Links.txt"), 0600) == 0 && stat(F("Links.txt"), &st) == 0 && st.st_mode == (S_IFREG | 0755));
   check("no second names", fails(link(F("Links.txt"), F("two")), EPERM) && fails(access(F("two"), F_OK), ENOENT));
   check("no symbolic links", fails(symlink("Links.txt", F("s")), EPERM) && fails(access(F("s"), F_OK), ENOENT));
   check("readlink", fails(readlink(F("Links.txt"), (char[9]){ 0 }, 9), EINVAL) && fails(readlink(F("s"), (char[9]){ 0 }, 9), ENOENT));

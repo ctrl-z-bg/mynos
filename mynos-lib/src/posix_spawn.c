@@ -181,14 +181,14 @@ static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_
   static const char * const vars[3] = { "MYNOS_STDIN", "MYNOS_STDOUT", "MYNOS_STDERR" };
   struct given * g = calloc(GIVEN, sizeof *g);
   char ** av = NULL, ** ev = NULL, * std[3] = { 0 }, * fds = NULL, * dir = malloc(PATH_MAX);
-  char prog[512], console[96];
+  char prog[512], console[96], um[24];
   const char * tty = NULL;
   int n = 3, i, k, e = 0, pid = -1, argc = 0, envc = 0, own;
   if (!envp) envp = environ;
   while (argv && argv[argc]) argc++;
   while (envp[envc]) envc++;
   av = calloc(argc + 1 + 3 * ARGS, sizeof *av);
-  ev = calloc(envc + 6, sizeof *ev);
+  ev = calloc(envc + 7, sizeof *ev);
   fds = malloc(GIVEN * 112 + 16);
   if (!g || !av || !ev || !dir || !fds) { e = ENOMEM; goto out; }
   for (i = 0; i < 3; i++) { g[i].fd = i; g[i].from = fcntl(i, F_GETFL) < 0 ? -1 : i; }
@@ -219,12 +219,14 @@ static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_
   for (i = k = 0; i < envc; i++) {
     int j;
     for (j = 0; j < 3 && (strncmp(envp[i], vars[j], strlen(vars[j])) || envp[i][strlen(vars[j])] != '='); j++) ;
-    if (j == 3 && strncmp(envp[i], "MYNOS_FDS=", 10) && !(own && !strncmp(envp[i], "MYNOS_CONSOLE=", 14)))
+    if (j == 3 && strncmp(envp[i], "MYNOS_FDS=", 10) && strncmp(envp[i], "MYNOS_UMASK=", 12) &&
+        !(own && !strncmp(envp[i], "MYNOS_CONSOLE=", 14)))
       ev[k++] = envp[i];
   }
   if (console[0]) ev[k++] = console;
   for (i = 0; i < 3; i++) if (std[i]) ev[k++] = std[i];
   if (strcmp(fds, "MYNOS_FDS=")) ev[k++] = fds;
+  if (__mynos_umask_var(um)) ev[k++] = um;
 
   pid = __mynos_spawn_in(prog, av, ev, dir);
   if (pid < 0) e = pid == MYNOS_ERR_INVALID ? ENOENT : pid == MYNOS_ERR_DENY ? EACCES : EAGAIN;

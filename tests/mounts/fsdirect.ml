@@ -4,7 +4,12 @@
    check, Fsguard). Says "fsdirect: NAME: ok", or the error's name.
    fsdirect SERVICE NAME mv NEW: rename it, the same way.
    fsdirect sectors: a sector of the machine's disk asked of its driver,
-   under the files and their checks (mynos-bn4n). *)
+   under the files and their checks (mynos-bn4n).
+   fsdirect args PID: that process's arguments asked of the kernel
+   (MYNOS_EXEC_ARGS, /proc's cmdline: mynos-7wqy.9), "self" its own:
+   "fsdirect: args of PID: N bytes", or "denied" (confined, PID outside
+   its namespace). *)
+external args_raw : int -> string = "caml_mynos_args"
 let () =
   let say what f = match f () with
     | () -> Printf.printf "fsdirect: %s: ok\n" what
@@ -19,6 +24,12 @@ let () =
        | b -> Printf.printf "fsdirect: the disk's sectors: %d bytes\n" (String.length b)
        | exception Ipc.Remote_error (_, m) ->
          Printf.printf "fsdirect: the disk's sectors: %s\n" (List.hd (String.split_on_char ':' m)))
+  | [ _; "args"; who ] ->
+    let pid = if who = "self" then (Mynos.stats ()).pid else int_of_string who in
+    (match args_raw pid with
+     | a -> Printf.printf "fsdirect: args of %s: %d bytes\n" who (String.length a)
+     | exception Mynos.Error (_, code) ->
+       Printf.printf "fsdirect: args of %s: %s\n" who (if code = -4 then "denied" else string_of_int code)   (* MYNOS_ERR_DENY *))
   | [ _; service; name; "mv"; target ] ->
     let c = Fs.connect service in
     say (name ^ " -> " ^ target) (fun () -> Fs.call c (Fs.Rename (name, target)))

@@ -1,0 +1,43 @@
+# MyNOX's init configuration: init/init.ml's, as MyNOS's system/init.rc
+# (its words are explained there), for a Unix system: the disk, the
+# network, and BusyBox's ash at the console.
+#   env NAME=VALUE    in the environment of every program init starts;
+#                     the shell starts in HOME
+
+# the first phase: what the disk needs
+namespaces mountd
+driver consoled
+start tmpfs.byte
+driver pagerd.byte
+driver ata.byte
+driver vblkd
+start fatfs.byte
+# the keeper of /etc/secrets (sshd's keys and users: /etc/secrets/ssh)
+start secretsd.byte
+start svcfs.byte
+start procfs.byte
+start logd.byte
+await disk
+
+# the second phase
+env PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin
+env HOME=/home/user
+env USER=user
+env SHELL=/bin/sh
+env TERM=linux
+env CONFIG_SITE=/usr/share/config.site
+driver netd
+# the screen's server (displayd: text mode until startx turns its graphical
+# session on, for X; mynos-7wqy.5)
+driver displayd
+# /etc's passwd, group, shells (where missing) and resolv.conf (DHCP's name
+# server), for Unix's programs: once, then it ends
+start mynox-etc
+needs mynox-etc netd
+respawn /bin/sh -l
+driver timed.byte
+needs timed netd
+# SSH (nettools' sshd, port 22; its shell is SHELL's: ash): users in
+# /etc/secrets/ssh/passwd and authorized_keys (packages/nettools/README.md)
+start -n sshd nettools.byte sshd
+needs sshd netd

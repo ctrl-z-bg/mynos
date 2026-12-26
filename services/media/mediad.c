@@ -45,6 +45,7 @@
 #include "../rtc/rtc_vring.h"
 #include "camera.h"
 #include "encode.h"
+#include "farsound.h"
 
 #define SERVICE  "media"
 #define PROTOCOL "media/1"
@@ -100,6 +101,8 @@ struct session {
   mynos_sound_ring ring;
   int ring_open;
   int silent;                    /* no card: the ring is a clock (below) */
+  struct far_sound * far;        /* play_on: its sound on another sound service
+                                    (farsound.h), not soundd's ring */
   long long clock_played;        /* its frames played until clock_since */
   long long clock_since;         /* when it went on (us), -1 paused */
   long long clock_written;
@@ -218,6 +221,7 @@ static long long clock_now_played(struct session * s)
 static int ring_position(struct session * s, long long * played, long long * queued)
 {
   if (s->feed) { *played = wa_feed_consumed(s->feed); *queued = wa_feed_held(s->feed); return 0; }
+  if (s->far) { far_position(s->far, played, queued); return 0; }
   if (!s->silent) return mynos_sound_ring_position(&s->ring, played, queued);
   *played = clock_now_played(s);
   *queued = s->clock_written - *played;
@@ -233,6 +237,7 @@ static unsigned int ring_write(struct session * s, const short * pcm, unsigned i
     wa_feed_write(s->feed, pcm, n);
     return n;
   }
+  if (s->far) return far_write(s->far, pcm, n);
   if (!s->silent) return mynos_sound_ring_write(&s->ring, pcm, n);
   room = ring_rate(s) / 2 - (s->clock_written - clock_now_played(s));
   if (room <= 0) return 0;
@@ -244,6 +249,7 @@ static unsigned int ring_write(struct session * s, const short * pcm, unsigned i
 static long long ring_held(struct session * s)
 {
   if (s->feed) return wa_feed_held(s->feed);
+  if (s->far) return far_held(s->far);
   if (!s->silent) return mynos_sound_ring_held(&s->ring);
   return s->clock_written - clock_now_played(s);
 }
@@ -251,6 +257,7 @@ static long long ring_held(struct session * s)
 static void ring_pause(struct session * s, int on)
 {
   if (s->feed) { wa_feed_pause(s->feed, on); return; }
+  if (s->far) { far_pause(s->far, on); return; }
   if (!s->silent) { mynos_sound_ring_pause(&s->ring, on); return; }
   if (on && s->clock_since >= 0) { s->clock_played = clock_now_played(s); s->clock_since = -1; }
   else if (!on && s->clock_since < 0) s->clock_since = now_us();
@@ -349,6 +356,7 @@ static void reply_status(int ch, struct session * s)
 static void close_ring(struct session * s)
 {
   if (s->feed) wa_feed_pause(s->feed, 1);
+  else if (s->far) far_close(s->far);
   else if (s->ring_open && !s->silent) mynos_sound_ring_close(&s->ring, 0);
   s->ring_open = 0;
   s->silent = 0;
@@ -402,6 +410,8 @@ static void drop(struct session * s)
   close_ring(s);
   wa_feed_release(s->feed);
   s->feed = NULL;
+  if (s->far) far_end(s->far);
+  s->far = NULL;
   media_close(&s->m);
   source_free(&s->src);
   free(s->hist);
@@ -489,6 +499,18 @@ static int open_ring(struct session * s)
     s->ring_open = 1;
     s->primed = 0;
     ring_pause(s, 1);
+    return 0;
+  }
+  if (s->far) {                                    /* (another machine's: paused so far) */
+    s->silent = 0;
+    s->ring_open = 1;
+    s->primed = 0;
+    if (far_open(s->far, ring_rate(s), (unsigned int)(ring_rate(s) / 2)) < 0) {
+      s->m.error = "out of memory";
+      finish(s, S_FAILED);
+      return -1;
+    }
+    far_volume(s->far, s->vol);
     return 0;
   }
   s->silent = mynos_sound_ring_open(&s->ring, ring_rate(s), (unsigned int)(ring_rate(s) / 2)) < 0;
@@ -769,6 +791,10 @@ static void * player(void * arg)
                                     (vlayer: its pixels not in the ring); 0:
                                     in the ring (none, or the layer failed:
                                     the owner draws it again) */
+#define VR_LEAD     10           /* (the owner's) ms from a picture shown here to
+                                    its being seen, on a display far away
+                                    (ssh -X, ipcd): shown that much earlier */
+#define VR_AT       11           /* when it was shown: ms since boot, 24 bits */
 #define VR_WORDS    16
 #define VR_ROWS(w)  ((VR_WORDS + (w) - 1) / (w))
 #define VR_SLOTS    3
@@ -1170,9 +1196,19 @@ static void vring_show(struct session * s, int slot, long long pts_us, int pw, i
   h[VR_PIC_W] = (unsigned int)pw;
   h[VR_PIC_H] = (unsigned int)ph;
   h[VR_SLOT] = (unsigned int)slot;
+  h[VR_AT] = (unsigned int)(now_us() / 1000 & 0xFFFFFF);
   h[VR_SHOWN] = (unsigned int)(++s->vshown & 0xFFFFFF);
   __sync_synchronize();
   h[VR_SEQ] = (h[VR_SEQ] + 1) & 0xFFFFFF;
+}
+
+/* the media's time when a picture shown now is seen */
+#define LEAD_MAX_MS 500
+
+static long long seen_us(struct session * s)
+{
+  unsigned int lead = s->vhdr && s->state == S_PLAYING ? s->vhdr[VR_LEAD] : 0;
+  return media_us(s) + (lead > LEAD_MAX_MS ? LEAD_MAX_MS : lead) * 1000LL;
 }
 
 static void * video_thread(void * arg)
@@ -1253,7 +1289,7 @@ static void * video_thread(void * arg)
       last_pts = pic.pts;
       if (target >= 0 && pic.pts + frame_us <= target) continue;   /* (before a seek's place) */
       /* late by more than a frame: not shown (but the first) */
-      if (!s->m.live && s->vstarted && s->state == S_PLAYING && media_us(s) - pic.pts > frame_us) {
+      if (!s->m.live && s->vstarted && s->state == S_PLAYING && seen_us(s) - pic.pts > frame_us) {
         s->vdropped++;
         if (s->vhdr) s->vhdr[VR_DROPPED] = (unsigned int)(s->vdropped & 0xFFFFFF);
         continue;
@@ -1287,7 +1323,7 @@ static void * video_thread(void * arg)
         while (!s->m.live && !s->vstop && gen == s->vgen && s->vstarted) {
           long long due;
           if (s->state != S_PLAYING) { timed_wait(&vwake, 50000); continue; }
-          due = pic.pts - media_us(s);
+          due = pic.pts - seen_us(s);
           if (due <= 1000) break;
           timed_wait(&vwake, due > 20000 ? 20000 : due);
         }
@@ -1336,7 +1372,7 @@ static void * video_thread(void * arg)
       while (!s->m.live && !s->vstop && gen == s->vgen && s->vstarted) {
         long long due;
         if (s->state != S_PLAYING) { timed_wait(&vwake, 50000); continue; }
-        due = pic.pts - media_us(s);
+        due = pic.pts - seen_us(s);
         if (due <= 1000) break;
         timed_wait(&vwake, due > 20000 ? 20000 : due);
       }
@@ -1506,6 +1542,10 @@ static const wire_request_doc requests[] = {
     "No more samples: the file's last bytes, and those to write again at an offset of it, once "
     "it is written (its length, for players: \"\" none). The encoding is over." },
   { 0, "encode_close", "encoding:I", "U", "The encoding given up." },
+  { 0, "play_on", "(session:I,(service:S,pass:S))", "U",
+    "The session's sound on another sound service than this machine's (sound/1: an X screen's, "
+    "another machine's), before it plays, with a pass its program asked it (sound/1's pass). That "
+    "service lost, the media goes on silently." },
 };
 
 static void describe(int ch)
@@ -1891,7 +1931,8 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     if (!(s = owned(ch, sid, caller))) return;
     if (v >= 0) {
       s->vol = v > 100 ? 100 : v;
-      if (s->ring_open && !s->silent && !s->feed) mynos_sound_ring_volume(&s->ring, s->vol);
+      if (s->far) far_volume(s->far, s->vol);
+      else if (s->ring_open && !s->silent && !s->feed) mynos_sound_ring_volume(&s->ring, s->vol);
     }
     reply_int(ch, s->vol);
     return;
@@ -1967,6 +2008,17 @@ static void handle(int ch, const char * msg, unsigned int len, int caller)
     wa_feed_release(s->feed);
     s->feed = f;
     pthread_cond_signal(&wake);
+    reply_unit(ch);
+    return;
+  }
+  case 28: {                                       /* play_on */
+    int sid = (int)wire_get_int(&r);
+    unsigned int pn;
+    const char * name = wire_get_string(&r, &n), * pass = wire_get_string(&r, &pn);
+    END();
+    if (!(s = owned(ch, sid, caller))) return;
+    if (s->ring_open || s->far) { reply_error(ch, "the session's sound has begun"); return; }
+    if (!(s->far = far_new(name, n, pass, pn))) { reply_error(ch, "no such sound service"); return; }
     reply_unit(ch);
     return;
   }

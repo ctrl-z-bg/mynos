@@ -8,6 +8,20 @@ let peak a from = let m = ref 0. in Array.iteri (fun i v -> if i >= 2 * from the
 let db = Fx.to_db
 let run k v a = let s = Fx.make rate k in Fx.process rate k v s a (Array.length a / 2); a
 
+(* the de-esser: a loud 12 kHz tone lowered by its range, a 500 Hz one of the
+   same level untouched (split), the band heard alone without the low one *)
+let () =
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.DeEsser)) in
+  let n = 24000 in
+  let hi = peak (run Fx.DeEsser v (sine ~amp:0.5 12000. n)) 12000 and lo = peak (run Fx.DeEsser v (sine ~amp:0.5 500. n)) 12000 in
+  check (Printf.sprintf "de-esser: 12 kHz at -6 dB lowered by its range (%.1f dB)" (db hi -. db 0.5)) (Float.abs (db hi -. db 0.5 +. v.(2)) < 1.5);
+  check (Printf.sprintf "de-esser: 500 Hz at -6 dB untouched (%.2f dB)" (db lo -. db 0.5)) (Float.abs (db lo -. db 0.5) < 0.2);
+  let quiet = peak (run Fx.DeEsser v (sine ~amp:0.005 7000. n)) 12000 in
+  check (Printf.sprintf "de-esser: a quiet 7 kHz untouched (%.2f dB)" (db quiet -. db 0.005)) (Float.abs (db quiet -. db 0.005) < 0.2);
+  let lv = Array.copy v in lv.(5) <- 1.;
+  let band = peak (run Fx.DeEsser lv (sine ~amp:0.5 500. n)) 12000 in
+  check (Printf.sprintf "de-esser: listening, the band alone (500 Hz at %.1f dB)" (db band -. db 0.5)) (db band -. db 0.5 < -20.)
+
 (* the convolution: against the sum itself, responses of several lengths
    (within the head, at its end, into each FFT level, past them) *)
 let () =

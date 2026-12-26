@@ -42,6 +42,7 @@
 #include <sys/select.h>
 #include <sys/resource.h>
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -296,7 +297,8 @@ static int console_request(int port, wire_writer * w, wire_reader * r, mynos_msg
   if (wire_get_int(r) != 0 || r->error) {
     unsigned int n;
     const char * m = wire_get_string(r, &n);
-    errno = !r->error && n == 11 && !memcmp(m, "interrupted", 11) ? EINTR : EIO;
+    errno = !r->error && n == 11 && !memcmp(m, "interrupted", 11) ? EINTR
+          : !r->error && n == 14 && !memcmp(m, "not a terminal", 14) ? ENOTTY : EIO;
     mynos_freeMsg(msg);
     return -1;
   }
@@ -536,7 +538,9 @@ static int port_ioctl(int port, struct termios * t, int req, void * arg, int key
       int c = wire_get_int(&rr), rw = wire_get_int(&rr);
       if (!rr.error && c > 0 && rw > 0) { w->ws_col = c; w->ws_row = rw; }
       mynos_freeMsg(&msg);
-    }
+    } else if (errno == ENOTTY) return -1;   /* a console that is no terminal
+                                                (an ssh session's without one):
+                                                isatty says no (mynos-7wqy.15) */
     return 0;
   }
   }
@@ -583,6 +587,12 @@ int ioctl(int fd, IOCTL_REQ req, ...)
                                                      : fl & ~O_NONBLOCK);
     }
   }
+  /* the network's interfaces, asked on a socket (ifconfig: netd's,
+     socket.c, mynos-7wqy.16) */
+  if (SOCKET(fd) && (req & 0xff00) == 0x8900 && __mynos_sock_ops->ifreq) {
+    int r = __mynos_sock_ops->ifreq(req, arg);
+    if (r <= 0) return r;
+  }
   if (EVENT(fd)) return __mynos_event_ops->ioctl(fd, req, arg);
   if (fd >= 0 && fd <= 2 && std_of(fd) != fd) {   /* redirected to a file */
     errno = ENOTTY;
@@ -593,6 +603,7 @@ int ioctl(int fd, IOCTL_REQ req, ...)
     tio_init();
     r = port_ioctl(console_cache.port, &tio, req, arg, 1);
     if (r == 0 || errno != ENOTTY) return r;
+    if (req == TIOCGWINSZ) return r;              /* the console said: no terminal */
     if (req == TIOCSCTTY) return 0;               /* (it is) */
   }
   return result(sys3(NR_ioctl, fd, req, (long)arg));
@@ -686,6 +697,14 @@ const char * mynos_cwd(void)
   return cwd;
 }
 
+/* taken at the start, before main: a program may empty its environment
+   before it first asks (BusyBox's env -i, then exec: its child started at
+   /, mynos-7wqy.3) */
+__attribute__((constructor)) static void cwd_start(void)
+{
+  cwd_init();
+}
+
 /* a path made absolute (against the current directory) and clean, without
    its leading "/"; -1 (errno set) if too long */
 static int absolute(const char * path, char * out, int size)
@@ -721,6 +740,7 @@ char * getcwd(char * buf, size_t size)
 
 int chdir(const char * path)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char clean[CWD_MAX];
   struct stat st;
   if (absolute(path, clean, sizeof(clean)) < 0) return -1;
@@ -1156,13 +1176,40 @@ static int name_here(const char * path, void * type)
    eighth of them open and closes the rest; with no limit it kept all
    its inputs open and ran out (camlboy's 79 objects, mynos-ejb8). The
    main thread's stack: the kernel's 8 MB. The other limits: none. */
+/* setrlimit (prlimit, ulimit) keeps what it is told, and getrlimit gives
+   it back; nothing enforces it (mynos-7wqy.8, posix.md): a limit lowered
+   is said, not kept to. A hard limit raised above what MyNOS has is
+   refused (EPERM), as Linux's for a hard limit raised */
+static struct rlimit rlimits_set[RLIM_NLIMITS];
+static unsigned char rlimit_was_set[RLIM_NLIMITS];
+
 int getrlimit(int resource, struct rlimit * rl)
 {
   if (!rl) { errno = EFAULT; return -1; }
+  if (resource < 0 || resource >= RLIM_NLIMITS) { errno = EINVAL; return -1; }
+  if (rlimit_was_set[resource]) { *rl = rlimits_set[resource]; return 0; }
   rl->rlim_cur = rl->rlim_max =
     resource == RLIMIT_NOFILE ? (rlim_t)(FD_MAX - 3) :
     resource == RLIMIT_STACK ? (rlim_t)MYNOS_STACK_BYTES : RLIM_INFINITY;
   return 0;
+}
+
+int setrlimit(int resource, const struct rlimit * rl)
+{
+  struct rlimit now;
+  if (!rl) { errno = EFAULT; return -1; }
+  if (getrlimit(resource, &now) < 0 || rl->rlim_cur > rl->rlim_max) { errno = EINVAL; return -1; }
+  if (rl->rlim_max > now.rlim_max) { errno = EPERM; return -1; }
+  rlimits_set[resource] = *rl;
+  rlimit_was_set[resource] = 1;
+  return 0;
+}
+
+int prlimit(pid_t pid, int resource, const struct rlimit * new, struct rlimit * old)
+{
+  if (pid != 0 && pid != getpid()) { errno = EPERM; return -1; }
+  if (old && getrlimit(resource, old) < 0) return -1;
+  return new ? setrlimit(resource, new) : 0;
 }
 
 /* ---- redirections of fds 0-2 ----
@@ -1838,6 +1885,7 @@ int fchdir(int fd)
 
 int open(const char * path, int flags, ...)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   int mode = 0;
   if (flags & O_CREAT) {
     va_list ap;
@@ -2131,14 +2179,19 @@ int __mynos_pipe_ready(int fd)
   return slot < 0 ? FS_HUNG_UP : pipe_ready(slot);
 }
 
-/* a pipe with a name: of /tmp (tmpfs), there as long as its maker lives or
-   somebody has it open */
+/* a pipe with a name: of /tmp (tmpfs), there until it is removed, as POSIX
+   has it (a socket's goes with its maker: __mynos_pipe); its mode the one
+   asked for, less umask's (mynos-7wqy.1) */
 int mkfifo(const char * path, mode_t mode)
 {
-  int fd = open_file(path, O_RDONLY | O_CREAT | O_EXCL, mode, FS_O_MKPIPE);
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
+  int fd = open_file(path, O_RDONLY | O_CREAT | O_EXCL, mode, FS_O_MKPIPE | FS_O_KEEP);
   if (fd < 0) return -1;
   if (!files[fd - FD_BASE].pipe) { unlink(path); close(fd); errno = EPERM; return -1; }
-  return close(fd);
+  close(fd);
+  mode &= ~__mynos_umask & 07777;
+  if (mode != 0600 && chmod(path, mode) < 0) { int e = errno; unlink(path); errno = e; return -1; }
+  return 0;
 }
 
 int pipe(int p[2])
@@ -3039,11 +3092,22 @@ ssize_t readv(int fd, const struct iovec * v, int n)
   return done;
 }
 
+/* writev: up to PIPE_BUF bytes in all, the pieces gathered and sent as one
+   write, which a pipe takes whole (POSIX: no other writer's bytes among
+   them); one request, not one a piece (musl's stdio writes its buffer and
+   the new bytes with one writev). More than that, a write a piece */
 ssize_t writev(int fd, const struct iovec * v, int n)
 {
-  size_t done = 0;
-  int i;
+  size_t done = 0, all = 0;
+  int i, some = 0;
   if (n < 0 || n > 1024) { errno = EINVAL; return -1; }
+  for (i = 0; i < n && all <= PIPE_BUF; i++)
+    if (v[i].iov_len) { all += v[i].iov_len > PIPE_BUF ? PIPE_BUF + 1 : v[i].iov_len; some++; }
+  if (some > 1 && all <= PIPE_BUF) {
+    char b[PIPE_BUF];
+    for (i = 0; i < n; i++) { memcpy(b + done, v[i].iov_base, v[i].iov_len); done += v[i].iov_len; }
+    return write(fd, b, done);
+  }
   for (i = 0; i < n; i++) {
     ssize_t r;
     if (v[i].iov_len == 0) continue;
@@ -3195,6 +3259,7 @@ off_t lseek(int fd, off_t offset, int whence)
 
 int unlink(const char * path)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   return name_call(path, FS_REMOVE);
 }
 
@@ -3243,10 +3308,15 @@ static int two_followed(int type, const char * from, const char * to)
   return r;
 }
 
-int rename(const char * from, const char * to) { return two_followed(FS_RENAME, from, to); }
+int rename(const char * from, const char * to)
+{
+  if (!from || !to) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
+  return two_followed(FS_RENAME, from, to);
+}
 
 int link(const char * from, const char * to)
 {
+  if (!from || !to) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   int r = two_followed(FS_LINK_, from, to);
   if (r < 0 && (errno == EINVAL || errno == EACCES)) errno = EPERM;      /* (a folder; a service without) */
   return r;
@@ -3271,6 +3341,7 @@ static int symlink_here(const char * path, void * text)
 
 int symlink(const char * text, const char * path)
 {
+  if (!text || !path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   if (!text[0]) { errno = ENOENT; return -1; }
   return followed(path, symlink_here, (void *)text);
 }
@@ -3320,6 +3391,7 @@ ssize_t __mynos_readlink(const char * path, char * buf, size_t n)
    $HOME/.config/scummvm), stopped at /home/user. */
 int mkdir(const char * path, mode_t mode)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   struct stat st;
 
   if (stat(path, &st) == 0) { errno = EEXIST; return -1; }
@@ -3334,6 +3406,7 @@ int mkdir(const char * path, mode_t mode)
 
 int rmdir(const char * path)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   return name_call(path, FS_RMDIR);
 }
 
@@ -3429,7 +3502,9 @@ int fstat(int fd, struct stat * st)
       if (cur < 0 || size < 0) return -1;
       lseek(fd, cur, SEEK_SET);
     }
-    st->st_mode = S_IFREG | (files[slot].mro ? 0444 : 0644);
+    /* (a service that says nothing: the RAM disk's 0555, another's 0755; a
+       Unix shell runs from PATH only a file with an x, mynos-7wqy.1) */
+    st->st_mode = S_IFREG | (files[slot].mro ? 0555 : 0755);
     st->st_dev = files[slot].dev_no;
     st->st_ino = files[slot].ino;
     st->st_nlink = 1;
@@ -3573,12 +3648,14 @@ static int stat_here(const char * path, void * arg)
 
 int stat(const char * path, struct stat * st)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   struct statting a = { st, 1, "" };
   return followed(path, stat_here, &a);
 }
 
 int lstat(const char * path, struct stat * st)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   struct statting a = { st, 0, "" };
   return followed(path, stat_here, &a);
 }
@@ -3661,12 +3738,13 @@ static int stat_asked(const char * path, struct stat * st)
 /* access: MyNOS has no users and no permissions. A file can be read if it
    exists, and run (spawn decides, there is no execute bit); it can be
    written unless its service is read only, as stat's modes say (the RAM
-   disk's 0444 and 0555): EROFS, as Linux on a read-only mount. musl's
+   disk's 0555): EROFS, as Linux on a read-only mount. musl's
    would make a call the kernel does not have (access, faccessat on
    AArch64): ENOSYS, and programs that ask (ScummVM's files) take every
    file for unreadable. */
 int access(const char * path, int mode)
 {
+  if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   struct stat st;
   struct statting a = { &st, 1, "" };           /* (at: where its links lead) */
 
@@ -3702,6 +3780,7 @@ static int dir_load(DIR * d);
 
 DIR * opendir(const char * path)
 {
+  if (!path) { errno = EFAULT; return NULL; }   /* (a NULL path, as Linux: EFAULT) */
   char name[FS_NAMEMAX], clean[CWD_MAX];
   int s;
   DIR * d;
@@ -4214,12 +4293,14 @@ char * __shm_mapname(const char * name, char * buf)
 
 int shm_open(const char * name, int flags, mode_t mode)
 {
+  if (!name) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char path[265];
   return __shm_mapname(name, path) ? open(path, flags, mode) : -1;
 }
 
 int shm_unlink(const char * name)
 {
+  if (!name) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   char path[265];
   return __shm_mapname(name, path) ? unlink(path) : -1;
 }

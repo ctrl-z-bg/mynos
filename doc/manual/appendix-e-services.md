@@ -359,6 +359,7 @@ without a leading slash; `""` is its root.
 | 22 | `link` | `(from:S,to:S)` | `U`: another name of a file | |
 | 23 | `symlink` | `(text:S,path:S)` | `U` | |
 | 24 | `readlink` | `path:S` | `S`: what the link says | yes |
+| 25 | `finish` | nothing | nothing: init's alone, before the power goes; all is on the disk, and (ext2) no change is taken for 30 s at most | |
 
 Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read), 128 a look
 (its close leaves the process's locks: `stat`'s), 256 the caller
@@ -722,6 +723,8 @@ not connected. Protocol **net/1**
 | 15 | `interface` | `U` | `(card:S,link:I)`: `ne2k`, `virtio`, `genet`, `rtl8168`, `wifi` or `usb`; 1 if its link is up | yes |
 | 16 | `shutdown` | `socket:I` | `U`: no more sends; the peer gets the end after the data sent, `recv` goes on until its end (not on TLS) | |
 | 24 | `peers` | `socket:I` | `L<pid:I>`: the processes at a connection's other end, if it is on this machine; empty: another machine's; an error once that end has closed (`vncd` and `httpd`'s `/screen` ask it) | yes |
+| 25 | `nodelay` | `(socket:I,on:I)` | `U`: a TCP socket's small sends go at once (1), or wait for the acknowledgement of those before, to go together (0, as sockets begin). SSH and `ipcd` ask it: a call through `ipcd` took 300 ms without | |
+| 26 | `interfaces` | `U` | `L<((name:S,card:S,up:B),(mac:S,address:S,netmask:S),(gateway:S,mtu:I,(rx_bytes:F,rx_packets:F,(tx_bytes:F,tx_packets:F))))>`: the interfaces, `lo`, the card as `eth0`, `wg0` when up; each one's card, whether it is up, MAC, address, netmask, gateway, MTU, and the bytes and packets in and out since netd started (`lo`'s 0). libmynos's `SIOCGIF*` ioctls and procfs's `/proc/net/dev` and `route` are made of it (`ifconfig`, `route`: mynos-7wqy.16) | safe |
 
 - *One thread runs lwIP* (its raw API, `NO_SYS`): the main loop, which
   wakes on a request, an interrupt or every 100 ms. A listener thread
@@ -1009,6 +1012,9 @@ Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 | 19 | `withdraw` | `source:I` | `U`: a source or sink unplugged |
 | 20 | `input_volume` | `level:I` (0–100, -1 asks) | `I`: the microphone's level |
 | 21 | `sink` | `frames:I`, then a ring | `I`: an output another service drives (`uaudiod`: a USB speaker), which soundd fills with the mix |
+| 22 | `pass` | `U` | `S`: a pass, for a service that plays on the caller's behalf (`mediad`): bound to who first shows it, over with the caller |
+| 23 | `open_pass` | `(pass:S,rate:I)` | `I`: `open_at`'s, for who has another program's pass; the stream opened with it before ends |
+| 24 | `pass_over` | `pass:S` | `U`: the pass and its stream are no more |
 
 A stream is its creator's, and goes when that process ends. A C program
 can give a stream its samples through a ring it shares with `soundd`
@@ -1076,6 +1082,7 @@ for tests and fuzzing. Protocol **media/1** (`mynos-lib/ocaml/media.ml`):
 | 25 | `encode` | `(encoding:I,samples:S)`, 1 MB at most | `S`: the file's next bytes |
 | 26 | `encode_end` | `encoding:I` | `(bytes:S,(offset:I,again:S))`: the last bytes, and those to write again at an offset |
 | 27 | `encode_close` | `encoding:I` | `U`: given up |
+| 28 | `play_on` | `(session:I,(service:S,pass:S))` | `U`: the session's sound on another sound service than this machine's (`MYNOS_SOUND`'s), with a pass its program had from it; before it plays |
 
 (12 to 23 are Ariadne's and Orpheus's: `Ipc.describe "media"` says them.)
 
@@ -1285,6 +1292,15 @@ a file for each request that is safe and takes no argument, made at its
 first read (a stat does not make it; its size is 0 until then; an answer
 waited for 10 s at most). svcfs itself is not among them: describing
 itself while it answers would wait on itself.
+
+**procfs** (`services/procfs/procfs.ml`, mynos-7wqy.9) serves fs/1 as
+`procfs`, at `/proc`, read-only: a folder for each process, with `stat`,
+`status`, `comm` and `cmdline` as Linux's, `self` a symbolic link to the
+caller's, and `uptime`, `meminfo`, `stat`, `loadavg`, `mounts`. Over the
+kernel's process list and statistics, and the arguments the kernel keeps
+of each process (MYNOS_EXEC_ARGS, 4 KB at most); no environment and no
+open files. The load average is the processors' busy share, damped as
+Linux's. `doc/decisions/proc.md`.
 
 ## E.20 2002 and 2026
 

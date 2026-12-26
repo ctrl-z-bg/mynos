@@ -43,7 +43,8 @@ mynos:/home/user$ ipcd &
 ```
 
 - `fatfs read-only`: the Pi's disk, to read; writing, removing, renaming
-  are refused.
+  are refused. (A card made with `EXT2=1` has `ext2` in place of `fatfs`, here
+  and in the commands below.)
 - `display windows`: the other machine may open its own windows on the
   Pi's screen and get their keys and clicks; it may not read the screen
   nor type into other windows.

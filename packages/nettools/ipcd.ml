@@ -143,11 +143,15 @@ let trusted pub = List.exists (fun p -> p.Ipc_disc.key = Some pub) (peers ())
 let udp = ref (-1)
 let sshd_port = ref 22                 (* announced: where this machine's sshd listens *)
 
+(* the file services, and their folder of /net/MACHINE; the disk is fatfs's
+   or ext2's (doc/decisions/ext2-system-disk.md) *)
+let file_services = [ "fatfs", "disk"; "ext2", "disk"; "tmpfs", "tmp"; "memrofs", "system" ]
+
 (* the file services this machine exports: announced, so that a trusted
    member mounts them by itself (mynos-5igf) *)
 let exported_files () =
   List.filter_map (fun (s, _) ->
-      if List.mem s [ "fatfs"; "tmpfs"; "memrofs" ] then Some s else None) (exports ())
+      if List.mem_assoc s file_services then Some s else None) (exports ())
 
 (* set once import is there: a trusted member's file services imported,
    and so mounted at /net/NAME *)
@@ -933,16 +937,14 @@ let program_of pid =
 let proxy_name machine service = machine ^ "/" ^ service
 
 (* an import of a file service is a mount too (mynos-ewyy.5,
-   doc/decisions/filesystem.md, proposal B): MACHINE's fatfs at
-   /net/MACHINE/disk, its tmpfs at /net/MACHINE/tmp, its RAM disk at
+   doc/decisions/filesystem.md, proposal B): MACHINE's disk
+   (fatfs, or ext2) at /net/MACHINE/disk, its tmpfs at /net/MACHINE/tmp, its RAM disk at
    /net/MACHINE/system, another (an sshfs) by its name; read-only or not
    as the other machine's bridge has it (its exports) *)
-let file_services = [ "fatfs", "disk"; "tmpfs", "tmp"; "memrofs", "system" ]
-
 let mount_point machine service =
   match List.assoc_opt service file_services with
   | Some folder -> Some ("/net/" ^ machine ^ "/" ^ folder)
-  | None when String.starts_with ~prefix:"fatfs-" service || String.starts_with ~prefix:"sshfs-" service ->
+  | None when List.exists (fun prefix -> String.starts_with ~prefix service) [ "fatfs-"; "ext2-"; "sshfs-" ] ->
     Some ("/net/" ^ machine ^ "/" ^ service)
   | None -> None
 

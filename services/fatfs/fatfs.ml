@@ -92,6 +92,15 @@ let base =
 let boot = Bytes.of_string (Block.read dev base 1)
 let bps = u16 boot 11
 let spc = u8 boot 13
+
+(* a partition whose table says FAT and which holds something else, or was
+   never formatted: said, and no disk (not an error of ours, which init would
+   start again five times) *)
+let not_fat () =
+  Mynos.log (Printf.sprintf "fatfs: %s: no FAT16 or FAT32 file system of 512-byte sectors on it, though its partition says so: not mounted\n" taken);
+  exit 0
+let () = if bps <> 512 || spc = 0 then not_fat ()
+
 let reserved = u16 boot 14
 let nfats = u8 boot 16
 let root_entries = u16 boot 17
@@ -105,9 +114,7 @@ let fat32 = clusters >= 65525
 let root_cluster = if fat32 then u32 boot 44 else 0
 let cluster_bytes = spc * bps
 
-let () =
-  if bps <> 512 || spc = 0 || clusters < 4085 then
-    failwith "fatfs: not a FAT16 or FAT32 volume of 512-byte sectors"
+let () = if clusters < 4085 then not_fat ()
 
 (* ---- the sectors, through a cache (Sectors: a 128th of the RAM, written
    through) ---- *)
@@ -962,11 +969,12 @@ let elsewhere d = if d.mapped && Fsguard.held d.file.held then raise (Status map
 
 (* dates and permissions (doc/decisions/ext2.md, 4): FAT has the last change's
    date, the last reading's day, and one bit, "read only", which here stops
-   nobody. The rest is said, not kept *)
+   nobody. The rest is said, not kept: 0755, as Linux mounts a FAT (a Unix
+   shell runs from PATH only a file with an x; mynos-7wqy.1) *)
 let folder_info = { Fs.mode = 0o040755; uid = 0; gid = 0; size = 0.; links = 1; ino = 0; atime = 0.; mtime = 0.; ctime = 0. }
 let info d slot (f : file option) =
   if slot < 0 then
-    { folder_info with Fs.mode = 0o100644; links = 0; size = (match f with Some f -> float f.size | None -> 0.) }
+    { folder_info with Fs.mode = 0o100755; links = 0; size = (match f with Some f -> float f.size | None -> 0.) }
   else begin
     let l = load d in
     let b = l.data and off = 32 * slot in
@@ -978,7 +986,7 @@ let info d slot (f : file option) =
       | Some f -> float f.size
       | None -> float (u16 b (off + 30)) *. 65536. +. float (u16 b (off + 28)) in
     { folder_info with
-      Fs.mode = (if attr land attr_dir <> 0 then 0o040755 else 0o100644) land (if attr land 1 <> 0 then lnot 0o222 else -1);
+      Fs.mode = (if attr land attr_dir <> 0 then 0o040755 else 0o100755) land (if attr land 1 <> 0 then lnot 0o222 else -1);
       size = (if attr land attr_dir <> 0 then 0. else size);
       atime = of_fat (u16 b (off + 18)) 0; mtime; ctime = mtime }
   end
@@ -1119,6 +1127,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
         Fsguard.may_set caller ~service:service_name ~writable:d.writable;
         set d.file.fdir d.file.fslot c
       | Fs.Link _ | Fs.Symlink _ | Fs.Readlink _ -> raise (Status invalid)
+      | Fs.Finish -> if me <> 1 then raise (Status denied)     (* (written above) *)
       | Fs.Lend fd ->
         let f = owned (r ~fd ()) in
         let client = Fsguard.pager () in

@@ -183,9 +183,27 @@ int __stdio_close(FILE * f)
   return r;
 }
 
-/* fopen: libmynos's open, then musl's fdopen */
+/* musl's fdopen makes Linux's fcntl itself for "e" (close-on-exec) and
+   "a" (append), and MyNOS's kernel has none (its "syscall 72" lines,
+   mynos-7wqy.8): fopen does them with libmynos's, then gives musl's
+   fdopen the mode without them ("a": its file opened with O_APPEND,
+   which libmynos's writes keep) */
+static FILE * fdopen_here(int fd, const char * mode)
+{
+  char m[8];
+  size_t i, k = 0;
+  if (strchr(mode, 'e')) fcntl(fd, F_SETFD, FD_CLOEXEC);
+  for (i = 0; mode[i] && k < sizeof m - 1; i++)
+    if (mode[i] != 'e') m[k++] = mode[i];
+  m[k] = 0;
+  if (*m == 'a') m[0] = 'w';
+  return fdopen(fd, m);
+}
+
+/* fopen: libmynos's open, then fdopen */
 FILE * fopen(const char * restrict name, const char * restrict mode)
 {
+  if (!name) { errno = EFAULT; return NULL; }   /* (a NULL path, as Linux: EFAULT) */
   int flags, fd;
   FILE * f;
   if (!strchr("rwa", *mode)) {
@@ -198,7 +216,7 @@ FILE * fopen(const char * restrict name, const char * restrict mode)
   if (*mode == 'a') flags |= O_APPEND;
   if (strchr(mode, 'x')) flags |= O_EXCL;
   if ((fd = open(name, flags, 0666)) < 0) return 0;
-  if ((f = fdopen(fd, mode)) == NULL) {
+  if ((f = fdopen_here(fd, mode)) == NULL) {
     close(fd);
     return 0;
   }
@@ -212,6 +230,7 @@ FILE * fopen(const char * restrict name, const char * restrict mode)
 
 FILE * fopen64(const char * restrict name, const char * restrict mode)
 {
+  if (!name) { errno = EFAULT; return NULL; }   /* (a NULL path, as Linux: EFAULT) */
   return fopen(name, mode);
 }
 

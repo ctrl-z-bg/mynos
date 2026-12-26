@@ -31,6 +31,13 @@ void vsnd_rec_offer(int p);
 const short * vsnd_rec_period(int p);
 /* a period the card has filled (in *frames, how many: 0 on an error), or -1 */
 int vsnd_recorded(int * frames);
+/* both streams set to n periods of frames (sound.md's 9: a duplex stream;
+   back to VSND_FRAMES, VSND_PERIODS after): every request given back
+   first; the caller offers all periods again. 0, or -1 */
+int vsnd_set_period(int frames, int n);
+/* the periods now: their frames, how many */
+int vsnd_frames(void);
+int vsnd_nperiods(void);
 /* the interrupt seen, its line unmasked again */
 void vsnd_ack(void);
 

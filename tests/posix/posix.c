@@ -26,17 +26,21 @@
 #include <sys/file.h>
 #include <ucontext.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/sendfile.h>
 #include <sys/statvfs.h>
 #include <utime.h>
 #include <limits.h>
 #include <fenv.h>
 #include <dirent.h>
+#include <sys/sysmacros.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <sys/signalfd.h>
 #include <sys/time.h>
 #include <pty.h>
 #include <sys/ioctl.h>
+#include <sys/uio.h>
 #include <termios.h>
 #include <utmp.h>
 #include <mynos.h>
@@ -324,6 +328,40 @@ static void pipes(void)
   check("a writer killed: the end", read(p[0], b, 1) == 0 && ms_now() - t0 < 5000);
   waitpid(-1, NULL, 0); waitpid(-1, NULL, 0);
   close(p[0]);
+
+  /* writev into a pipe, up to PIPE_BUF, is one write: two writers' pieces
+     never mix (musl's stdio writes its buffer and the new bytes with one
+     writev; libmynos sent one request for each piece) */
+  {
+    enum { PIECE = 40, TIMES = 200 };
+    pid_t w[2];
+    int k, mixed = 0, total = 0, got = 0;
+    char rec[3 * PIECE];
+    pipe(p);
+    for (k = 0; k < 2; k++)
+      if ((w[k] = fork()) == 0) {
+        char a[PIECE], c[PIECE], d[PIECE];
+        struct iovec v[3] = { { a, PIECE }, { c, PIECE }, { d, PIECE } };
+        memset(a, 'A' + k, PIECE); memset(c, 'A' + k, PIECE); memset(d, 'A' + k, PIECE);
+        close(p[0]);
+        for (i = 0; i < TIMES; i++)
+          if (writev(p[1], v, 3) != 3 * PIECE) _exit(1);
+        _exit(0);
+      }
+    close(p[1]);
+    while ((n = (int)read(p[0], b, sizeof b)) > 0)
+      for (i = 0; i < n; i++) {
+        rec[got++] = b[i]; total++;
+        if (got == 3 * PIECE) {
+          for (k = 1; k < 3 * PIECE; k++) if (rec[k] != rec[0]) { mixed++; break; }
+          got = 0;
+        }
+      }
+    close(p[0]);
+    check("writev into a pipe: one write, the writers' pieces not mixed",
+          total == 2 * TIMES * 3 * PIECE && !mixed
+          && status_of(w[0]) == 0 && status_of(w[1]) == 0);
+  }
 }
 
 static void files(void)
@@ -656,6 +694,7 @@ static void locals(void)
   struct ucred who;
   socklen_t len;
   pid_t pid;
+  struct stat st;
   static char big[5000];
 
   check("socketpair", socketpair(AF_UNIX, SOCK_STREAM, 0, p) == 0);
@@ -747,6 +786,22 @@ static void locals(void)
   check("  read by its name", i >= 0 && read(i, b, sizeof b) == 4 && status_of(pid) == 0);
   close(i);
   unlink("/tmp/px-fifo");
+  /* (as POSIX: there until removed, listed, its mode; BusyBox's diff and
+     ls, mynos-7wqy.1) */
+  if ((pid = fork()) == 0) _exit(mkfifo("/tmp/px-fifo2", 0660) == 0 ? 0 : 1);
+  check("  one whose maker ended: still there", status_of(pid) == 0 && pipe(p) == 0 && close(p[0]) == 0 && close(p[1]) == 0
+        && stat("/tmp/px-fifo2", &st) == 0 && st.st_mode == (S_IFIFO | 0640));
+  {
+    DIR * d = opendir("/tmp");
+    struct dirent * e;
+    int n = 0;
+    while (d && (e = readdir(d))) n += !strcmp(e->d_name, "px-fifo2");
+    if (d) closedir(d);
+    check("  listed in its folder", n == 1);
+  }
+  check("  gone when removed", unlink("/tmp/px-fifo2") == 0 && stat("/tmp/px-fifo2", &st) == -1 && errno == ENOENT);
+  check("mknod: a pipe, not a device", mknod("/tmp/px-fifo3", S_IFIFO | 0600, 0) == 0 && unlink("/tmp/px-fifo3") == 0
+        && mknod("/tmp/px-dev", S_IFCHR | 0600, makedev(1, 3)) == -1 && errno == EPERM);
   /* a parent that ends as soon as it has forked: the child keeps the pipe */
   pipe(p);
   if ((pid = fork()) == 0) {
@@ -826,17 +881,114 @@ static void waits(void)
   close(q[0]); close(q[1]); close(tm); close(ep);
 }
 
+/* a NULL path: EFAULT, as Linux gives (BusyBox's vi calls open(NULL) when
+   it has no file, and took the crash for its own: mynos-7wqy) */
+static int null_failed;
+#define NUL(call) do { errno = 0; if (!((call) == -1 && errno == EFAULT)) { null_failed++; \
+      printf("posix:   NULL path, not EFAULT: %s\n", #call); } } while (0)
+/* Linux's small calls that musl made to the kernel, which has none of
+   them: libmynos answers them (mynos-7wqy.8) */
+static void small_calls(void)
+{
+  gid_t g[4];
+  struct rusage ru;
+  struct rlimit rl, more;
+  int fd, in, st, i;
+  volatile unsigned long spin = 0;
+  char b[32];
+  off_t at = 2;
+  pid_t pid;
+  FILE * f;
+  check("getgroups: the user's group alone, 0", getgroups(0, NULL) == 1 && getgroups(4, g) == 1 && g[0] == 0);
+  /* sendfile: from the file's position, and from an offset left as it was */
+  fd = open("/tmp/sf-in", O_CREAT | O_TRUNC | O_RDWR, 0644);
+  write(fd, "sendfile!", 9);
+  close(fd);
+  in = open("/tmp/sf-in", O_RDONLY);
+  fd = open("/tmp/sf-out", O_CREAT | O_TRUNC | O_RDWR, 0644);
+  i = (int)sendfile(fd, in, &at, 4);
+  check("sendfile: 4 bytes from an offset, which moves", i == 4 && at == 6 && lseek(in, 0, SEEK_CUR) == 0);
+  check("sendfile: the rest from the file's position", sendfile(fd, in, NULL, 100) == 9);
+  close(in);
+  lseek(fd, 0, SEEK_SET);
+  memset(b, 0, sizeof b);
+  read(fd, b, sizeof b - 1);
+  close(fd);
+  check("sendfile: what was sent", !strcmp(b, "ndfisendfile!"));
+  for (i = 0; i < 30000000; i++) spin += i;
+  check("getrusage: its own processor time", getrusage(RUSAGE_SELF, &ru) == 0 &&
+        ru.ru_utime.tv_sec * 1000000 + ru.ru_utime.tv_usec > 0);
+  check("setrlimit: the limit it has, taken", getrlimit(RLIMIT_NOFILE, &rl) == 0 && setrlimit(RLIMIT_NOFILE, &rl) == 0);
+  more = rl;
+  more.rlim_max = more.rlim_cur = rl.rlim_max + 100;
+  check("  more than it has, refused", rl.rlim_max == RLIM_INFINITY || (setrlimit(RLIMIT_NOFILE, &more) < 0 && errno == EPERM));
+  more = rl;
+  more.rlim_cur = 64;
+  check("  lowered, getrlimit says so (kept, not enforced)", setrlimit(RLIMIT_NOFILE, &more) == 0 &&
+        getrlimit(RLIMIT_NOFILE, &more) == 0 && more.rlim_cur == 64 && more.rlim_max == rl.rlim_max);
+  setrlimit(RLIMIT_NOFILE, &rl);
+  /* fopen's "e" and "a": close-on-exec and appending, libmynos's (musl's
+     fdopen asked the kernel's fcntl) */
+  f = fopen("/tmp/sf-out", "ae");
+  check("fopen(\"ae\"): close-on-exec set", f && (fcntl(fileno(f), F_GETFD) & FD_CLOEXEC));
+  if (f) { fputs("+", f); fclose(f); }
+  fd = open("/tmp/sf-out", O_RDONLY);
+  memset(b, 0, sizeof b);
+  read(fd, b, sizeof b - 1);
+  close(fd);
+  check("  and appended", !strcmp(b, "ndfisendfile!+"));
+  /* wait4: no garbage for the child's use */
+  memset(&ru, 0x55, sizeof ru);
+  if ((pid = fork()) == 0) _exit(3);
+  check("wait4: the child's status, its use 0", wait4(pid, &st, 0, &ru) == pid && WEXITSTATUS(st) == 3 &&
+        ru.ru_utime.tv_sec == 0 && ru.ru_stime.tv_sec == 0);
+}
+
+static void null_paths(void)
+{
+  const char * volatile none = NULL;
+  struct stat st;
+  struct statvfs v;
+  char b[16];
+  NUL(open(none, O_RDONLY)); NUL(openat(AT_FDCWD, none, O_RDONLY)); NUL(stat(none, &st));
+  NUL(lstat(none, &st)); NUL(fstatat(AT_FDCWD, none, &st, 0)); NUL(access(none, F_OK));
+  NUL(chdir(none)); NUL(mkdir(none, 0700)); NUL(rmdir(none)); NUL(unlink(none));
+  NUL(unlinkat(AT_FDCWD, none, 0)); NUL(rename(none, "x")); NUL(rename("x", none));
+  NUL(link(none, "x")); NUL(symlink("x", none)); NUL(readlink(none, b, sizeof b));
+  NUL(chmod(none, 0600)); NUL(chown(none, 0, 0)); NUL(truncate(none, 0));
+  NUL(utime(none, NULL)); NUL(statvfs(none, &v)); NUL(mkfifo(none, 0600));
+  errno = 0;
+  if (!(opendir(none) == NULL && errno == EFAULT)) { null_failed++; printf("posix:   NULL path: opendir\n"); }
+  errno = 0;
+  if (!(fopen(none, "r") == NULL && errno == EFAULT)) { null_failed++; printf("posix:   NULL path: fopen\n"); }
+  check("a NULL path: EFAULT, every call that takes one", null_failed == 0);
+}
+
 static void others(void)
 {
   struct stat st;
   struct statvfs v;
   char b[PATH_MAX], c[16];
+  null_paths();
+  small_calls();
   int n = open("/dev/null", O_RDWR), z = open("/dev/zero", O_RDONLY), r = open("/dev/urandom", O_RDONLY), t, a, saved;
   FILE * f;
   check("/dev/null, /dev/zero", write(n, "x", 1) == 1 && read(n, b, 1) == 0 && (b[0] = 1, read(z, b, 8) == 8) && b[0] == 0
         && fstat(n, &st) == 0 && S_ISCHR(st.st_mode) && stat("/dev/null", &st) == 0 && S_ISCHR(st.st_mode));
   check("  /dev/urandom, /dev/full", read(r, b, 16) == 16 && read(r, c, 16) == 16 && memcmp(b, c, 16)
         && (a = open("/dev/full", O_WRONLY)) >= 0 && write(a, "x", 1) == -1 && errno == ENOSPC && close(a) == 0);
+  {                                     /* (musl's has no %z: mynos-7wqy.10) */
+    struct tm tm;
+    const char * e;
+    memset(&tm, 0, sizeof tm);
+    e = strptime("1999-1-2 3:4:5Z", "%Y-%m-%d %T%z", &tm);
+    check("strptime: %z, Z", e && !*e && tm.tm_year == 99 && tm.tm_mday == 2 && tm.tm_sec == 5 && tm.tm_gmtoff == 0);
+    tm.tm_gmtoff = 1;
+    check("  +0130, -01:30, +02", (e = strptime("+0130", "%z", &tm)) && !*e && tm.tm_gmtoff == 5400
+          && (e = strptime("-01:30", "%z", &tm)) && !*e && tm.tm_gmtoff == -5400
+          && (e = strptime("+02", "%z", &tm)) && !*e && tm.tm_gmtoff == 7200
+          && !strptime("x", "%z", &tm) && (e = strptime("12 Mar", "%d %b", &tm)) && !*e && tm.tm_mon == 2);
+  }
   check("  /dev/tty, /dev/fd/N", (t = open("/dev/tty", O_RDWR)) >= 0 && isatty(t) && close(t) == 0
         && (snprintf(b, sizeof b, "/dev/fd/%d", z), t = open(b, O_RDONLY)) >= 0 && read(t, b, 4) == 4 && close(t) == 0);
   close(n); close(z); close(r);
@@ -1646,6 +1798,50 @@ static int as_child(char ** argv)
     for (i = 0; i < 100 && getpgrp() != getpid(); i++) usleep(10000);
     return getpgrp() != getpid();
   }
+  if (!strcmp(argv[1], "--umask")) return (int)umask(0);
+  /* (its folder, after its environment is emptied: BusyBox's env -i) */
+  if (!strcmp(argv[1], "--cwd")) {
+    char here[256];
+    clearenv();
+    return getcwd(here, sizeof here) && !strcmp(here, "/tmp") ? 7 : 1;
+  }
+  /* its environment emptied, it runs itself again (env -i: execve with
+     environ NULL, mynos-7wqy.9) */
+  if (!strcmp(argv[1], "--bare")) {
+    clearenv();
+    execl("/posix", "posix", "--self", (char *)NULL);
+    return 1;
+  }
+  /* a static program knows its own file (/proc/self/exe: spawn says it,
+     MYNOS_SELF, which it does not keep) */
+  if (!strcmp(argv[1], "--self")) {
+    char exe[64];
+    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe);
+    return n == 6 && !memcmp(exe, "/posix", 6) && !getenv("MYNOS_SELF") ? 8 : 1;
+  }
+  /* its arguments in /proc (the kernel's copy: procfs, MYNOS_EXEC_ARGS) */
+  if (!strcmp(argv[1], "--args")) {
+    static const char want[] = "posix\0--args\0x y";
+    char got[64], stat[64], start[32];
+    int fd = open("/proc/self/cmdline", O_RDONLY), n = fd < 0 ? -1 : read(fd, got, sizeof got);
+    if (fd >= 0) close(fd);
+    if (n != sizeof want || memcmp(got, want, n)) return 1;
+    fd = open("/proc/self/stat", O_RDONLY);
+    n = fd < 0 ? -1 : read(fd, stat, sizeof stat - 1);
+    if (fd >= 0) close(fd);
+    snprintf(start, sizeof start, "%d (posix) ", (int)getpid());
+    if (n <= 0 || strncmp(stat, start, strlen(start))) return 2;
+    /* the kernel's call into a buffer the program may not write: an
+       error, and the program goes on (MYNOS_EXEC_ARGS's copy_to_user) */
+    {
+      char * ro = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      char one[1];
+      if (ro == MAP_FAILED || ro[0] != 0) return 3;
+      if (mynos_args(getpid(), ro, 64) >= 0) return 4;
+      if (mynos_args(getpid(), one, 1) != (int)sizeof want || one[0] != 'p') return 5;
+    }
+    return 9;
+  }
   if (!strcmp(argv[1], "--where")) { printf("%s %s", getcwd(b, sizeof b), argv[2]); return 0; }
   return 99;
 }
@@ -1701,6 +1897,29 @@ static void spawns(void)
         && status_of(pid) == 0 && holds(F("b"), "/tmp here"));
   posix_spawn_file_actions_destroy(&fa);
   check("  no such program: ENOENT", posix_spawn(&pid, "/none", NULL, NULL, none, NULL) == ENOENT);
+  /* (umask 0, then a program: BusyBox's uuencode, mynos-7wqy.1) */
+  umask(027);
+  check("  its starter's umask", started(NULL, "--umask", NULL, &pid) == 0 && status_of(pid) == 027);
+  if ((pid = fork()) == 0) { execl("/posix", "posix", "--umask", (char *)NULL); _exit(1); }
+  check("  execve: the same", status_of(pid) == 027);
+  umask(022);
+  check("  022: none told", started(NULL, "--umask", NULL, &pid) == 0 && status_of(pid) == 022);
+  /* the folder a program starts in, kept when it empties its environment */
+  {
+    char back[256];
+    if (getcwd(back, sizeof back) && chdir("/tmp") == 0) {
+      check("a program's folder, its environment emptied",
+            started(NULL, "--cwd", NULL, &pid) == 0 && status_of(pid) == 7);
+      chdir(back);
+    }
+  }
+  check("a static program's own file (/proc/self/exe)",
+        started(NULL, "--self", NULL, &pid) == 0 && status_of(pid) == 8);
+  check("  after an exec, its environment emptied (env -i)",
+        started(NULL, "--bare", NULL, &pid) == 0 && status_of(pid) == 8);
+  if (access("/proc/self", F_OK) == 0)
+    check("its arguments and stat in /proc",
+          started(NULL, "--args", "x y", &pid) == 0 && status_of(pid) == 9);
 
   f = popen("echo one; echo two | cat", "r");
   check("popen: a command's output, and its children's", said(f, "one\ntwo\n"));

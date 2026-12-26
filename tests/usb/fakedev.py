@@ -3,7 +3,7 @@
 (the usbredir protocol, 0.7): what QEMU's own devices lack for testing
 usbd and the QEMU port's usb-host (mynos-z9hq).
 
-  fakedev.py PORT|SOCKET [SECONDS [high]] &      (a TCP port, or a Unix socket's path)
+  fakedev.py PORT|SOCKET [SECONDS [high] [loop]] &   (a TCP port, or a Unix socket's path)
   qemu... -device qemu-xhci -chardev socket,id=r,host=127.0.0.1,port=PORT
           -device usb-redir,chardev=r
 
@@ -22,7 +22,8 @@ What happened is told on standard output, a line at a time.
 """
 import socket, struct, sys, time, select
 
-HIGH = len(sys.argv) > 3 and sys.argv[3] == 'high'
+HIGH = 'high' in sys.argv[3:]
+LOOP = 'loop' in sys.argv[3:]            # its microphone sends what its speaker got: a cable from out to in
 IV = 4 if HIGH else 1                   # an isochronous endpoint's bInterval: a packet a ms
 
 HELLO, CONNECT, _, RESET, IFACES, EPS, SET_CONF, GET_CONF, CONF_ST, SET_ALT, GET_ALT, ALT_ST, \
@@ -62,6 +63,7 @@ class Device:
         self.mic = self.fb = None           # when the next packet is due
         self.n = 0                          # the microphone's count
         self.want = None; self.got = self.jumps = self.packets = self.empty = self.quiet = self.holes = 0
+        self.sizes = {}; self.where = []; self.trips = []; self.fifo = []
         self.back = []; self.asked = False; self.hid = 0
         self.seq = 1
         self.head = '<III'
@@ -106,19 +108,36 @@ class Device:
     def played(self, d):
         self.packets += 1
         if not d: self.empty += 1
+        elif self.mic is not None:          # (looped back by the host: how long its samples took)
+            l = struct.unpack('<H', d[:2])[0]
+            if l: self.trips.append((self.n - l) & 0xFFFF)
+        if LOOP and self.mic is not None:   # (while the microphone runs: a cable has no memory)
+            self.fifo.extend(l for l, _ in struct.iter_unpack('<HH', d[:len(d) & ~3]))
         for l, r in struct.iter_unpack('<HH', d[:len(d) & ~3]):
             if l == 0 and r == 0 and self.want != 0: self.quiet += 1; continue
             if self.want is not None: self.holes += self.quiet          # (silence before and after it: no hole)
             self.quiet = 0
             if self.want is not None and (l != self.want or r != l):
                 self.jumps += 1
+                self.sizes[(l - self.want) & 0xFFFF] = self.sizes.get((l - self.want) & 0xFFFF, 0) + 1
+                if (l - self.want) & 0xFFFF == 0xFFFF and len(self.where) < 8: self.where.append((self.got, self.packets, len(d) // 4))
                 if self.jumps < 6: say('speaker: jump: %d, wanted %d, at sample %d' % (l, self.want, self.got))
             self.want = l + 1 & 0xFFFF
             self.got += 1
+    def trip_tally(self):                   # (the microphone stopped: its samples' way back)
+        t = sorted(self.trips[len(self.trips) // 4:])        # (the first quarter: settling)
+        if t: say('speaker: the microphone\'s samples back after %d / %d / %d samples (least, median, most)' %
+                  (t[0], t[len(t) // 2], t[-1]))
+        self.trips = []
     def tally(self):
         if self.packets:
             say('speaker: %d samples, %d jumps, %d of silence between; %d packets, %d empty' %
                 (self.got, self.jumps, self.holes, self.packets, self.empty))
+            if self.sizes:
+                say('speaker: the jumps, by size: ' + ', '.join('%+d x %d' % (k if k < 32768 else k - 65536, v)
+                    for k, v in sorted(self.sizes.items(), key=lambda kv: -kv[1])[:6]))
+            if self.where: say('speaker: a sample again at (sample, packet, its frames): %s' % self.where)
+        self.sizes = {}; self.where = []; self.trips = []
         self.want = None; self.got = self.jumps = self.packets = self.empty = self.quiet = self.holes = 0
     def message(self, kind, ident, b):
         if kind == HELLO: self.connect()
@@ -130,6 +149,7 @@ class Device:
             i, a = b
             if i == 2: self.tally()
             self.alt[i] = a; say('interface %d: setting %d' % (i, a))
+            if i == 1 and a == 0: self.trip_tally()
             self.tell(); self.put(ALT_ST, bytes([0, i, a]), ident)
         elif kind == GET_ALT: self.put(ALT_ST, bytes([0, b[0], self.alt.get(b[0], 0)]), ident)
         elif kind == ISO_START:
@@ -161,7 +181,10 @@ class Device:
     def due(self):
         now = time.time()
         while self.mic is not None and self.mic <= now:
-            d = struct.pack('<48H', *((self.n + i) & 0xFFFF for i in range(48)))
+            if LOOP:
+                k = min(48, len(self.fifo))
+                d = struct.pack('<48H', *(self.fifo[:k] + [0] * (48 - k))); del self.fifo[:k]
+            else: d = struct.pack('<48H', *((self.n + i) & 0xFFFF for i in range(48)))
             self.n += 48; self.mic += 0.001
             self.put(ISO, struct.pack('<BBH', 0x81, 0, 96) + d, self.seq); self.seq += 1
         while self.fb is not None and self.fb <= now:

@@ -44,6 +44,8 @@ type pipe = {
   maker : int;
   anonymous : string;                         (* pipe()'s: its name, which goes
                                                  with its last descriptor; or "" *)
+  kept : bool;                                (* mkfifo's (Fs.o_keep): there, and
+                                                 listed, until it is removed *)
   mutable held : string list;                 (* the first to be read first *)
   mutable more : string list;                 (* then these, the last first *)
   mutable size : int;
@@ -145,7 +147,7 @@ let sweep () =
       Hashtbl.remove descs fd) dead;
   let used p = Hashtbl.fold (fun _ d u -> u || d.node == p) descs false in
   let gone = Hashtbl.fold (fun n f l -> match f with
-      | Pipe p when (p.anonymous <> "" || not (alive p.maker)) && not (used f) -> n :: l
+      | Pipe p when not p.kept && (p.anonymous <> "" || not (alive p.maker)) && not (used f) -> n :: l
       | File { unnamed = true; _ } when is_unnamed n && not (used f) -> n :: l
       | _ -> l) files [] in
   List.iter (Hashtbl.remove files) gone;
@@ -187,6 +189,7 @@ let do_open me name flags =
           sweep ();
           pipes := true;
           Pipe { pabout = new_about 0o600; maker = me; anonymous = (if String.starts_with ~prefix:".pipe-" name then name else "");
+                 kept = flags land Fs.o_keep <> 0;
                  held = []; more = []; size = 0; reads = []; writes = []; fds = [] }
         end else begin
           if is_unnamed name then unnamed := true;
@@ -481,6 +484,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
             | File f -> (Filename.basename n, f.size) :: acc
             | Link (_, text) -> (Filename.basename n, String.length text) :: acc
             | Dir _ -> (Filename.basename n, -1) :: acc
+            | Pipe { kept = true; _ } -> (Filename.basename n, 0) :: acc
             | Pipe _ | Nowhere -> acc) files [])
     | Fs.Remove name ->
       walk name ~follow:false;
@@ -599,6 +603,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Ready fd -> ready (owned me fd)
     | Fs.Share (fd, own) -> share me fd own
     | Fs.Take (fd, pid) -> take me fd pid
+    | Fs.Finish -> Fs.fail Fs.invalid
     | Fs.Lend fd -> lend me fd
     | Fs.Lent (fd, hold) -> lent me fd hold
     | Fs.Identity fd ->
