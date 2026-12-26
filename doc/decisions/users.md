@@ -398,6 +398,9 @@ what it touches, by ext2fs, with the caller's user and groups as the kernel says
   is to find all who write programs first (mynos-t6ra.11). A known difference from Unix.
 - `access` asks the service (fs/1, 26), which answers as an open would, the administrator's
   rule included; pagerd asks it for the program that maps a file.
+- **`/tmp` does not hold programs to the modes**: what a user makes there is that user's, whole
+  (step 1), stricter than Unix towards the others and looser towards oneself. Two users share
+  in `/home/shared`.
 - Other ext2 drives, a USB stick's: modes kept and shown, nobody held to them. Their numbers
   are another machine's users.
 

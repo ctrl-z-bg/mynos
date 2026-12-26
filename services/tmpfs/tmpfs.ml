@@ -462,7 +462,7 @@ let theirs user name ~write =
   if name <> "" && name <> "/" then go 0
   else if write then Fs.fail Fs.denied
 
-let of_users (type a) user (r : a Fs.request) =
+let of_users (type a) user ~groups (r : a Fs.request) =
   match r with
   | Fs.Open (n, flags) -> theirs user n ~write:(flags land Fs.(o_write lor o_trunc lor o_append) <> 0)
   | Fs.List n | Fs.Stat (n, _) | Fs.Readlink n -> theirs user n ~write:false
@@ -472,7 +472,9 @@ let of_users (type a) user (r : a Fs.request) =
   | Fs.Rename (a, b) | Fs.Link (a, b) -> theirs user a ~write:true; theirs user b ~write:true
   | Fs.Set ((fd, n, _), c) ->
     if fd < 0 then theirs user n ~write:true;
-    if (c.Fs.to_uid >= 0 && c.Fs.to_uid <> user) || (c.Fs.to_gid >= 0 && c.Fs.to_gid <> user) then Fs.fail Fs.denied
+    (* (not given away; to a group of one's own, yes: EPERM, as ext2fs) *)
+    if (c.Fs.to_uid >= 0 && c.Fs.to_uid <> user) || (c.Fs.to_gid >= 0 && c.Fs.to_gid <> user && not (List.mem c.Fs.to_gid (groups ())))
+    then Fs.fail Fs.not_owner
   | _ -> ()
 
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
@@ -487,7 +489,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
         max 0 (Identity.of_pid pid).user
       | _ -> max 0 (Identity.of_pid me).user in
     maker := user;
-    if user <> 0 then of_users user r;
+    if user <> 0 then of_users user ~groups:(fun () -> (Identity.of_pid me).groups) r;
     match r with
     | Fs.Open (name, flags) -> do_open me name flags
     | Fs.Close fd ->
