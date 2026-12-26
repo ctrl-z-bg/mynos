@@ -160,6 +160,19 @@ int main(int argc, char ** argv)
     close(fd); unlink("/tmp/dyn-map");
   }
 
+  { /* a fork's child that outlives its parent at once, its program's pages
+       the parent's mappings (orphan.c, mynos-m3mx.3) */
+    char * av[] = { "/dyn/orphan", NULL }, got[64] = "";
+    int i, n = -1, wrong = -1;
+    unlink("/tmp/orphan.txt");
+    if (posix_spawn(&pid, av[0], NULL, NULL, av, environ) == 0) waitpid(pid, &st, 0);
+    for (i = 0; i < 300 && (fd = open("/tmp/orphan.txt", O_RDONLY)) < 0; i++) usleep(50000);
+    if (fd >= 0) { if (read(fd, got, sizeof got - 1) > 0) sscanf(got, "pages %d wrong %d", &n, &wrong); close(fd); }
+    if (wrong != 0) printf("dyn: (orphan: %s)\n", fd >= 0 ? got : "no answer");
+    check("a fork's child alone: its program's pages", n > 10 && wrong == 0);
+    unlink("/tmp/orphan.txt");
+  }
+
   pid = fork();
   if (pid == 0) _exit(greet("x", b, sizeof b) == 10 && greet_count == 7 ? 21 : 22);
   check("fork", pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 21);

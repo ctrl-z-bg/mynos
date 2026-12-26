@@ -1,5 +1,6 @@
 # Several processors at once (mynos-btq.5; heap: malloc and IPC, mynos-m1hr), built like the services (musl, libmynos, 0x40000000);
-# kcount and smpwork: the kernel's counters around bench's system measures (mynos-23lz)
+# kcount and smpwork: the kernel's counters around bench's system measures (mynos-23lz);
+# gsbase: GS's base for each thread, x86-64 (mynos-m3mx.5)
 include ../../mynos.mk
 CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
@@ -7,7 +8,7 @@ LDFLAGS = -lpthread -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 OCAMLC = ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml \
 	-I +unix -I +threads -noautolink
 
-all: smp kcount heap clock argrace ipchigh
+all: smp kcount heap clock argrace ipchigh gsbase
 
 smp: smp.o ../../mynos-lib/lib/libmynos.a
 	$(CC) smp.o -o smp $(LDFLAGS)
@@ -20,6 +21,9 @@ ipchigh: ipchigh.o ../../mynos-lib/lib/libmynos.a
 
 clock: clock.o ../../mynos-lib/lib/libmynos.a
 	$(CC) clock.o -o clock $(LDFLAGS)
+
+gsbase: gsbase.o ../../mynos-lib/lib/libmynos.a
+	$(CC) gsbase.o -o gsbase $(LDFLAGS)
 
 # its child is in it, as a table of bytes: there is no file system in its boot
 argchild.h: argchild.c ../../mynos-lib/lib/libmynos.a
@@ -39,4 +43,4 @@ smpwork.byte: smpwork.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/pri
 	$(OCAMLC) mynos.cma unix.cma threads.cma -o $@ smpwork.ml
 
 clean:
-	rm -f *~ *.o *.cm[io] smp kcount heap clock argrace ipchigh argchild argchild.h smpwork.byte
+	rm -f *~ *.o *.cm[io] smp kcount heap clock argrace ipchigh gsbase argchild argchild.h smpwork.byte

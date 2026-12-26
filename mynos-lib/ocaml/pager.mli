@@ -90,6 +90,11 @@ type _ request =
       (** offset (-1: the end), data: in the file and in the mapped pages; where it ends *)
   | Cut : lent * int -> unit request           (** its size *)
   | Give_back : lent -> unit request
+  | Forked_child : int -> unit request
+      (** child: the caller's, just forked and not yet another program: the
+          caller's mappings are its too. Told by the parent in its fork, while
+          it is there: a child that tells [Forked] itself may come after its
+          parent ended and its regions went *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

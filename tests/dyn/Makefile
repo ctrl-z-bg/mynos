@@ -1,6 +1,6 @@
 # Dynamic programs (doc/decisions/loader.md): dyn, on a library of its own
 # (libgreet.so, beside it) and one it loads itself (libmore.so); plain, the
-# same source static. Their RAM disk: init.byte starts mountd, tmpfs and
+# same source static; orphan, on the libc alone, whose child outlives it. Their RAM disk: init.byte starts mountd, tmpfs and
 # pagerd, then dyn. (make -C loader first)
 TOP = ../..
 include $(TOP)/mynos.mk
@@ -26,6 +26,10 @@ dyn: dyn.c libgreet.so libmore.so
 	$(DYN_CC) $(DYN_CFLAGS) -Wall -c dyn.c -o dyn.o
 	$(DYN_CC) $(DYN_LDFLAGS) -Wl,-rpath,'$$ORIGIN' -Wl,--export-dynamic -o $@ $(DYN_START) dyn.o libgreet.so $(DYN_END)
 
+orphan: orphan.c $(DYN)/libc.mynos.2.so
+	$(DYN_CC) $(DYN_CFLAGS) -Wall -c orphan.c -o orphan.o
+	$(DYN_CC) $(DYN_LDFLAGS) -o $@ $(DYN_START) orphan.o $(DYN_END)
+
 plain: dyn.c ../../mynos-lib/lib/libmynos.a
 	$(CC) -Wall -O2 -DPLAIN -I../../mynos-lib/include -c dyn.c -o plain.o
 	$(CC) plain.o -o $@ -L../../mynos-lib/lib -lmynos $(MYNOS_LDFLAGS)
@@ -37,11 +41,11 @@ init.byte: init.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitive
 ocamlrun: ../../mynos-runtime/ocamlrun
 	$(STRIP) -o $@ $<
 
-ramdisk.dsk: init.byte ocamlrun dyn plain $(DRIVERS) ../../services/mount/mountd ../../loader/ld-mynos
+ramdisk.dsk: init.byte ocamlrun dyn orphan plain $(DRIVERS) ../../services/mount/mountd ../../loader/ld-mynos
 	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun plain \
-	  dyn/dyn=dyn dyn/libgreet.so=libgreet.so dyn/libmore.so=libmore.so \
+	  dyn/dyn=dyn dyn/orphan=orphan dyn/libgreet.so=libgreet.so dyn/libmore.so=libmore.so \
 	  lib/ld-mynos=../../loader/ld-mynos lib/libc.mynos.2.so=$(DYN)/libc.mynos.2.so \
 	  $(DRIVERS) ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
 
 clean:
-	rm -f *~ *.o *.so *.cm[io] *.byte dyn plain ocamlrun ramdisk.dsk
+	rm -f *~ *.o *.so *.cm[io] *.byte dyn orphan plain ocamlrun ramdisk.dsk

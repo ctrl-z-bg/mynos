@@ -35,6 +35,7 @@
 #define MSR_LSTAR 0xC0000082
 #define MSR_FMASK 0xC0000084
 #define MSR_FS_BASE 0xC0000100
+#define MSR_KERNEL_GS_BASE 0xC0000102
 
 static void wrmsr(uint32_t msr, uint64_t v)
 {
@@ -299,17 +300,28 @@ static long l_times(long buf)
 static long l_brk(long addr) { (void)addr; return 0; }
 static long l_readlink(long path, long buf, long size) { return -2; }
 
-/* arch_prctl: the thread's TLS is FS's base */
+/* arch_prctl: the thread's TLS is FS's base; GS's, 64-bit Windows code's
+   thread block (Wine, mynos-m3mx.5). An address in the program's space
+   only, as Linux's (EPERM): a value that is not canonical makes wrmsr
+   fault, here, in the kernel. GS's goes in MSR_KERNEL_GS_BASE: in the
+   kernel, swapgs has put the program's there */
 static long l_arch_prctl(long code, long addr)
 {
+  if ((code == 0x1001 || code == 0x1002) && (unsigned long)addr >= USER_AREA_END)
+    return -1;
   if (code == 0x1002) {                         /* ARCH_SET_FS */
     currThread->fs_base = addr;
     wrmsr(MSR_FS_BASE, addr);
     return 0;
   }
-  if (code == 0x1003) {                         /* ARCH_GET_FS */
+  if (code == 0x1001) {                         /* ARCH_SET_GS */
+    currThread->gs_base = addr;
+    wrmsr(MSR_KERNEL_GS_BASE, addr);
+    return 0;
+  }
+  if (code == 0x1003 || code == 0x1004) {       /* ARCH_GET_FS, ARCH_GET_GS */
     if (!__mem_userArea((void *)addr, 8)) return -14;
-    *(long *)addr = currThread->fs_base;
+    *(long *)addr = code == 0x1003 ? currThread->fs_base : currThread->gs_base;
     return 0;
   }
   return -22;

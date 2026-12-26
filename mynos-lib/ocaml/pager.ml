@@ -28,6 +28,7 @@ type _ request =
   | Write_at : lent * int * string -> int request
   | Cut : lent * int -> unit request
   | Give_back : lent -> unit request
+  | Forked_child : int -> unit request
 
 let mode_wire =
   Wire.conv (function Read_only -> 0 | Shared -> 1 | Private -> 2)
@@ -104,7 +105,12 @@ module Protocol = struct
         "Write data in a lent file that is mapped, and in its mapped pages (offset -1: at \
          its end): where the data ends." write_at_args Wire.(field "end" int);
       request 12 "cut" "Make a lent file that is mapped this long." cut_args Wire.unit;
-      request 13 "give_back" "A lent descriptor closed." lent Wire.unit ]
+      request 13 "give_back" "A lent descriptor closed." lent Wire.unit;
+      request 14 "forked_child"
+        "The caller's child, just forked and not yet another program: the caller's \
+         mappings are its too (told by the parent, which is there yet: a child that \
+         tells it itself may come after its parent ended)."
+        Wire.(field "child" int) Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -125,6 +131,7 @@ module Protocol = struct
     | Write_at (l, o, d) -> Wire.write w Wire.int 11; Wire.write w write_at_args (l, o, d)
     | Cut (l, n) -> Wire.write w Wire.int 12; Wire.write w cut_args (l, n)
     | Give_back l -> Wire.write w Wire.int 13; Wire.write w lent l
+    | Forked_child c -> Wire.write w Wire.int 14; Wire.write w Wire.int c
   let read_request r =
     match Wire.read r Wire.int with
     | 0 -> let p = Wire.read r Wire.string in let o = Wire.read r Wire.int in
@@ -142,6 +149,7 @@ module Protocol = struct
     | 11 -> let l, o, d = Wire.read r write_at_args in Request (Write_at (l, o, d))
     | 12 -> let l, n = Wire.read r cut_args in Request (Cut (l, n))
     | 13 -> Request (Give_back (Wire.read r lent))
+    | 14 -> Request (Forked_child (Wire.read r Wire.int))
     | n -> raise (Wire.Error (Printf.sprintf "pager: unknown request %d" n))
   let reply : type a. a request -> a Wire.t = function
     | Map _ -> map_reply
@@ -158,6 +166,7 @@ module Protocol = struct
     | Write_at _ -> Wire.(field "end" int)
     | Cut _ -> Wire.unit
     | Give_back _ -> Wire.unit
+    | Forked_child _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

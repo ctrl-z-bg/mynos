@@ -5701,3 +5701,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `startx`): the clipboard with MyNOS's programs, both ways, as without
   `-rooted` (mynos-opkq; `ports/xserver/check.sh`, x86-64). xserver revision 2,
   published the same day.
+- **2026-12-27** — Wine's two MyNOS fixes (mynos-m3mx): a fork's child that
+  outlived its parent at once (wineserver gone to the background) lost its
+  program's pages: pagerd let the parent's regions go and gave their tokens
+  to the next mapping, whose zeros the child's code got. libmynos now counts
+  what ld-mynos mapped, and the parent tells pagerd in its fork
+  (`Forked_child`; pager.md, D; tests/dyn's orphan; mynos-m3mx.3). And GS's
+  base for each thread on x86-64 (`ARCH_SET_GS`/`ARCH_GET_GS`), an address
+  outside the program's space refused for FS too (tests/smp/gsbase;
+  mynos-m3mx.5).
