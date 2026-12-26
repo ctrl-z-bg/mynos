@@ -29,6 +29,13 @@ let op s =
   | [ "stat"; f ] -> let s = lstat f in Printf.sprintf "%o %d %d" s.st_perm s.st_uid s.st_gid
   | [ "access"; f; w ] ->
     access f (List.filter_map (function 'r' -> Some R_OK | 'w' -> Some W_OK | 'x' -> Some X_OK | _ -> None) (List.of_seq (String.to_seq w))); "ok"
+  | [ "user"; n ] ->
+    let p = match int_of_string_opt n with Some i -> getpwuid i | None -> getpwnam n in
+    Printf.sprintf "%s %d %d %s" p.pw_name p.pw_uid p.pw_gid p.pw_dir
+  | [ "group"; n ] ->
+    let g = match int_of_string_opt n with Some i -> getgrgid i | None -> getgrnam n in
+    Printf.sprintf "%s %d %s" g.gr_name g.gr_gid (String.concat " " (Array.to_list g.gr_mem))
+  | [ "me" ] -> Printf.sprintf "%d %d %s" (getuid ()) (getgid ()) (String.concat " " (List.map string_of_int (Array.to_list (getgroups ()))))
   | [ "umask"; m ] -> Printf.sprintf "%o" (umask (oct m))
   | [ "trunc"; f ] -> truncate f 0; "ok"
   | [ "map"; f ] ->
@@ -45,5 +52,6 @@ let () =
        | r -> r
        | exception Unix_error (e, _, _) ->
          (match e with EACCES -> "EACCES" | EPERM -> "EPERM" | ENOENT -> "ENOENT" | EROFS -> "EROFS" | EEXIST -> "EEXIST" | e -> error_message e)
+       | exception Not_found -> "nobody"
        | exception Sys_error m -> "error " ^ m)
   done

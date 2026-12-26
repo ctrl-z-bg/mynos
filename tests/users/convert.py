@@ -9,7 +9,7 @@ if not ext2:
     print("users: FAT: convert: done, 0 failed (FAT keeps no owners: nothing to do)", flush=True); shutil.rmtree(D) if not os.environ.get("KEEPDIR") else None; sys.exit(0)
 
 os.environ["MODES"] = "0"
-many = {"local/lib/d%d/f%d" % (i // 100, i): "%d\n" % i for i in range(3000)}
+many = {"local/lib/d%d/f%d" % (i // 100, i): "%d\n" % i for i in range(6000)}
 many.update({"etc/users": "user 1000 /home/user admin,shared\nale 1001 /home/ale shared\nnext 1002\n", "home/ale/a.txt": "hers\n", "home/ale/d/b.txt": "hers\n", "home/shared/s.txt": "all\n", "home/shared/d/t.txt": "all\n", "games/g.txt": "mine\n"})
 img = disk(many, sorted({os.path.dirname(f) for f in many}))
 del os.environ["MODES"]
@@ -23,9 +23,11 @@ def look(*paths):
     return out
 say("(a disk of before: all of it 1000's, no mark)", look("/etc", "/home/ale/a.txt", "/etc/permissions") == ["755 1000 1000", "644 1000 1000", None], repr(look("/etc", "/home/ale/a.txt", "/etc/permissions")))
 
-m = Machine(img, 9)
-began = m.wait("a disk of before", 30); m.end()          # the power cut as it begins
-first = m.said()
+# (the power cut as it begins: before the shell is there. Too late, and it is said)
+for n in (9, 12, 13):
+    if n > 9: os.environ["MODES"] = "0"; img = disk(many, sorted({os.path.dirname(f) for f in many})); del os.environ["MODES"]
+    m = Machine(img, n, prompt="a disk of before", settle=0); began = m.up; m.end(); first = m.said()
+    if "files and folders seen" not in first: break
 say("begun, and the power cut before the end", began and "files and folders seen" not in first and look("/etc/permissions") == [None], first[-400:])
 m = Machine(img, 10)
 t = m.type("cat mine.txt; echo more >> mine.txt; cat mine.txt; echo x > /etc/made")

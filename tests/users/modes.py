@@ -53,6 +53,8 @@ expect("  (the first user)", U, "rm,%s/d/h" % S, "EPERM", "mv,%s/d/h,%s/d/k" % (
 expect("a file is not given away; its group only to one of the owner's", A, "chown,/home/user/a,1000,-1", "EPERM", "chown,/home/user/a,-1,100", "ok", "stat,/home/user/a", "644 1001 100",
        "chown,/home/user/a,-1,10", "EPERM", "chown,/home/user/a,1001,1001", "ok", "chmod,/home/user/a,6755", "ok", "chown,/home/user/a,-1,100", "ok", "stat,/home/user/a", "755 1001 100")
 say("the console's: the first user's things as ever", "hello" in m.type("echo hello > x.txt; cat x.txt; rm x.txt"))
+expect("users and groups by name and number", A, "me", "1001 1001 1001 100", "user,ale", "ale 1001 1001 /home/user", "user,1000", "user 1000 1000 /home/user", "user,0", "root 0 0 /", "user,nobody", "nobody",
+       "user,1077", "nobody", "group,shared", "shared 100 user ale", "group,1001", "ale 1001 ", "group,10", "admin 10 user", "group,none", "nobody")
 m.keys("shutdown\\n"); m.q.wait(60 * slow)
 r = run("e2fsck", "-fn", D + "/disk.img"); say("the disk is in order", r.returncode == 0, r.stdout.decode()[-600:])
 finish(m)

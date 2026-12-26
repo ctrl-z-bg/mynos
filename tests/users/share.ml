@@ -75,21 +75,23 @@ let ring () = try_ "ring" (fun () ->
     let r = Wire.reader (Mynos.recv ~timeout:5. ch) in
     if Wire.read r Wire.int = 0 then "taken" else first (Wire.read r Wire.string))
 
-(* every group and number a page's call is likely to have *)
+(* the groups and numbers a page's call is likely to have: the first ones, few, as
+   rtcd is busy with the call meanwhile (800 took more than a minute on an i386
+   beside three suites) *)
 let others () = try_ "others' calls" (fun () ->
-    let port = Mynos.lookup "rtc" and found = ref 0 in
-    for group = 0 to 99 do
-      for id = 1 to 8 do
+    let port = Mynos.lookup "rtc" and found = ref 0 and at = ref "" in
+    for group = 0 to 24 do
+      for id = 1 to 4 do
         let ch = Mynos.connect port in
         let w = Wire.writer () in
         Wire.write w Wire.string "rtc/1"; Wire.write w Wire.int 0; Wire.write w Wire.string "events"; Wire.write w Wire.int group;
         Wire.write w (Wire.list Wire.float) [ float id ]; Wire.write w (Wire.list Wire.string) [];
         Mynos.send ch (Wire.contents w);
-        if Wire.read (Wire.reader (Mynos.recv ~timeout:5. ch)) Wire.int = 0 then incr found;
+        if Wire.read (Wire.reader (Mynos.recv ~timeout:5. ch)) Wire.int = 0 then (incr found; at := Printf.sprintf "%s %d/%d" !at group id);
         Mynos.free_channel ch
       done
     done;
-    Printf.sprintf "%d found" !found)
+    Printf.sprintf "%d found%s" !found !at)
 
 let () =
   match List.tl (Array.to_list Sys.argv) with

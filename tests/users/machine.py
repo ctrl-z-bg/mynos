@@ -48,7 +48,7 @@ def disk(more={}, folders=()):
     return img
 
 class Machine:
-    def __init__(self, img, n, prompt=r"mynos:/", mem=512, **more):
+    def __init__(self, img, n, prompt=r"mynos:/", mem=512, settle=slow, **more):
         self.log, self.mon, self.typed = D + "/log%d" % n, D + "/mon%d" % n, 100
         open(self.log, "w").close()
         lib = subprocess.check_output(["tools/ocamlrun-path.sh"], text=True).strip()
@@ -57,7 +57,7 @@ class Machine:
             env=dict(os.environ, POINTER="mouse", DISK=img, MEM=str(mem), SOUND="none", NET="1", NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:%d-:22" % port, **more),
             stdout=open(D + "/qemu%d" % n, "w"), stderr=subprocess.STDOUT, start_new_session=True)
         self.up = self.wait(prompt, 60)
-        time.sleep(slow)
+        time.sleep(settle)
     def said(self): return re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", open(self.log, errors="replace").read().replace("\r", ""))
     def wait(self, what, s):
         end = time.time() + s * slow

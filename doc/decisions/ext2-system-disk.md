@@ -110,6 +110,13 @@ card in a reader shows them, and only root can change them: editing
 group 1000, the first user of most Linux machines. MyNOS shows the number and
 does nothing else with it.
 
+**Changed (Cesare, 2026-12-26).** With several users the owner and the mode decide who
+may what (`users.md`, step 5), and what is the system's cannot be the first user's:
+`/etc`, `/var` and `/usr/local` belong to 0, on the disks already made too, put in order
+once at their first start. The homes stay their users', so 1000 for the first. What this
+choice avoided comes back, knowingly: on a Linux machine, editing the card's
+`etc/secrets/wifi.env` needs `sudo`.
+
 ## 5. The first settings, from any computer
 
 Windows and macOS do not read ext2. Who prepares a card there writes

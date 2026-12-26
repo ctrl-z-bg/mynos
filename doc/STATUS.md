@@ -5653,3 +5653,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-26** — (branch `users`) next (bd9dd977) merged in. A duplex stream that ended
   by itself says why when it is asked to stop: Euterpe shows it (mynos-t6ra.6).
   tests/users/lock.py, calls.py (lane k).
+- **2026-12-26** — (branch `perms`) Step 5 (mynos-t6ra.5): owners and modes enforced on an
+  ext2 system disk (ext2fs; fs/1's `access`), the disks of before put in order once; the
+  users' umask 002, inherited by programs spawned; getpwnam and its kin from userd.
+  tests/users/modes.py, convert.py (lane k).
