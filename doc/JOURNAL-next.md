@@ -5218,3 +5218,15 @@ an interactive program does with its terminal (FIONREAD, VINTR,
 /dev/tty, the hang-up), which the suite drives little. And a fallback
 "to the kernel" in a library is a second, hidden path: here the system
 console reached from programs that were not on it.
+
+## 2026-12-26 — The gui check clicked elsewhere on a busy machine
+
+**Symptom.** "Another boot's service, a ghost" failed again, on x86-64, after
+mynos-uru0's fix: the path typed, no recording opened. The kept screen has the pointer
+over the services, 224 pixels left of Open and 183 below.
+
+**Cause.** The test moves a PS/2 mouse by steps of 40 at most, and a busy machine loses
+some: what follows is clicked elsewhere. The check's new long moves lose more.
+
+**Fix.** The pointer is pushed into the corner, where it is known again, and Open is
+clicked once more if nothing came.

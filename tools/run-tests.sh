@@ -1809,6 +1809,9 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ]; then
         done
     }
     click() { to "$1" "$2"; mon "mouse_button 1"; mon "mouse_button 0"; }
+    # the pointer known again: pushed into the corner. A loaded machine loses
+    # some of the mouse's steps, and what comes after is clicked elsewhere
+    corner() { for k in $(seq 32); do mon "mouse_move -40 -40"; done; gx=0 gy=0; }
     # the screen looked at every half second until a condition on its
     # pixels holds (px, count: as in the checks below), at most $1 seconds:
     # not a fixed time
@@ -1961,11 +1964,15 @@ PY
     # (a click places the field's cursor: End first, then erase). Live, and
     # the services scrolled by their arrow first: the new recording shows them
     # from their start (mynos-uru0: a replayed call to fontd left them there)
-    click 850 12; sleep 2; click 813 117; sleep 1; click 1003 296; sleep 1; click 100 119; sleep 1
+    click 850 12; sleep 2; click 813 117; sleep 1; click 1003 296; sleep 1; corner; click 100 119; sleep 1
     tools/type-keys.py "$tmp/mon-g" '{end}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}/home/user/old-boot.trc'
-    click 364 117
-    # (the ghost waited for, not 5 s: once missing in a whole suite, mynos-uru0)
-    waitpx 30 'count(0xF1F2F3, 132, 270, 1010, 322, 2) > 300'; sleep 1
+    # (the ghost waited for, not 5 s; Open clicked once more if it does not come:
+    # the click went elsewhere once, on a loaded machine)
+    for try in 1 2; do
+        click 364 117
+        waitpx 15 'count(0xF1F2F3, 132, 270, 1010, 322, 2) > 300' && break
+        corner
+    done; sleep 1
     mon "screendump $tmp/gui17.ppm"
     # Files (the menu's eighth item, at 40,70): /tmp (the third place),
     # aw.txt (the agent's), Copy; Home (the first: /home/user), Paste, Open
