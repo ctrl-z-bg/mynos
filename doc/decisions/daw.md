@@ -44,6 +44,16 @@ Named for the muse of music, as MyNOS's programs are for the myths
   split, move, trim change that list only, with unlimited undo.
   Normalize is a clip's gain, from a scan of its peaks. What must change
   the samples themselves writes a new source.
+- **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
+  clickless joins"): where clips overlap, an equal-power crossfade over
+  the overlap; where two are butted together (a split, a delete with
+  ripple), a crossfade of 10 ms centred on the joint, each read 5 ms
+  past its edge in its file (silence past the file's ends; a clip at its
+  file's very start: both fade, a dip of 3 ms); an edge with no fade of
+  its own and no neighbour fades over 3 ms; a split that left the file
+  continuous is left alone. In the mix, so a render is the same. Options
+  can turn it off. A clip's gain (before its track's effects and fader)
+  is a line in its body, dragged.
 - **Long recordings from the disk.** Two hours of stereo at 48 kHz are
   1.4 GB in 16 bits, 2.8 GB as floats: no source is held in memory. Each
   file is decoded once into a cache of samples on the disk (32-bit
@@ -60,7 +70,29 @@ Named for the muse of music, as MyNOS's programs are for the myths
   changed for an application.
 - **Effects as it plays,** in native OCaml on 64-bit floats, a block of
   frames at a time: EQ (biquads), compressor, limiter (look-ahead, true
-  peak), reverb, delay, chorus, flanger, phaser, gate, stereo width; a
+  peak), a maximizer (a threshold's gain into a limiter whose detector
+  sees the peaks between samples, 4 times over, 3 ms ahead, the gain
+  coming down over that time, its release longer while it keeps
+  reducing; Match: the threshold moved by what the master's integrated
+  loudness lacks of a target; mynos-dchy.19), reverb, delay, chorus,
+  flanger, phaser, gate, a multiband
+  compressor (three bands by Linkwitz-Riley crossovers, 4th order, the
+  low band through the upper crossover's all-pass: they add up flat; a
+  compressor a band; mynos-dchy.15), an imager (the same bands, each's
+  side scaled, the correlation over 300 ms; mynos-dchy.16), an exciter
+  (the band above a frequency through a waveshaper at twice the rate,
+  only the harmonics it adds kept and high-passed; mynos-dchy.17), a
+  cabinet (a response file, or three made from a speaker's curve through
+  biquads, not recordings: no IRs of unclear licence shipped; the input
+  mono, fully wet; mynos-dchy.18),
+  de-esser (a high
+  shelf at its frequency, its gain the band's reduction: subtracting a
+  high-passed band barely lowered a tone near the corner, its phase
+  turned), stereo width; the dynamics' static curves drawn with the
+  detector's level a dot, their gain reduction a reverse meter, the
+  curve dragged (threshold, ratio, ceiling; the knee by the wheel), each
+  part and its knob one colour (the owner's, 2026-12-26), the panel only
+  as wide as curve, meter and knobs; a
   track's gain, pan, mute, solo; sends, buses, the master's chain.
   Meters for mastering: peak and true peak, RMS, loudness (EBU R128:
   momentary, short-term, integrated LUFS).

@@ -5590,3 +5590,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (`ports/pkgsrc`) and five small changes to pkgsrc, none to MyNOS; in MyNOX,
   Lua, less, git's commits and `git ls-remote https://` work. The results, and
   pkgsrc or recipes of our own for Cesare to choose: `doc/decisions/pkgsrc.md`.
+- **2026-12-26** — Euterpe 0.2 published (mynos-packages db76ec9, from next
+  9946d5c5): recording (soundd's duplex stream, virtio and USB interfaces;
+  metronome, count-in, punch, the latency measured by a loop cable),
+  clickless edges and clip volume lines, the dynamics' curves dragged and
+  colour-coded, compact panels, de-esser, multiband compressor, imager,
+  exciter, cabinet (made responses; real ones to come, mynos-dchy.20),
+  maximizer. x86_64 install test from a local index.

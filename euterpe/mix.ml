@@ -43,6 +43,59 @@ let crossfades rate (clips : clip list) =
       pairs acc rest in
   pairs [] sorted
 
+(* ---- clickless edges: an edge with no fade of its own and no overlap
+   would start or stop the sound at once (a click): two clips butted
+   together crossfade over 10 ms centred on the joint (equal power), each
+   read 5 ms past its edge (silence past its file's ends); a free edge
+   fades over 3 ms. A split that left the file continuous (the same
+   source, the frames in a row) is left alone. ---- *)
+
+let clickless = ref true
+type edges = { pre : int; post : int; fin : int; fout : int }
+let no_edges = { pre = 0; post = 0; fin = 0; fout = 0 }
+
+(* each clip's: frames read before its start and after its end (a join's
+   crossfade), its own short fades *)
+let edges rate (clips : clip list) =
+  let tbl = Hashtbl.create 8 in
+  if !clickless then begin
+    let half = max 1 (rate / 200) and free = max 1 (rate * 3 / 1000) in
+    let get c = Option.value (Hashtbl.find_opt tbl c.cid) ~default:no_edges in
+    let inside c x = List.exists (fun d -> d.cid <> c.cid && d.at < x && x < clip_end d) clips in
+    List.iter (fun c ->
+        (* its start *)
+        if c.fade_in = 0 && not (inside c c.at) then begin
+          match List.find_opt (fun d -> d.cid <> c.cid && clip_end d = c.at && d.at < c.at) clips with
+          | Some d when d.source = c.source && d.src_start + d.len = c.src_start -> ()
+          | Some d when d.fade_out = 0 ->
+            let h = min half (min c.src_start (min (c.len / 2) (d.len / 2))) in
+            if h >= 8 then begin
+              Hashtbl.replace tbl c.cid { (get c) with pre = h };
+              Hashtbl.replace tbl d.cid { (get d) with post = h }
+            end else begin                         (* (no frames before it: both fade, a dip) *)
+              let h = min free (min (c.len / 2) (d.len / 2)) in
+              Hashtbl.replace tbl c.cid { (get c) with fin = h };
+              Hashtbl.replace tbl d.cid { (get d) with fout = h }
+            end
+          | Some _ -> ()
+          | None -> Hashtbl.replace tbl c.cid { (get c) with fin = min free (c.len / 2) }
+        end;
+        (* its end, if no clip begins there (a join is the next one's start) *)
+        if c.fade_out = 0 && not (inside c (clip_end c))
+           && not (List.exists (fun d -> d.cid <> c.cid && d.at = clip_end c) clips) then
+          Hashtbl.replace tbl c.cid { (get c) with fout = min free (c.len / 2) })
+      clips
+  end;
+  fun cid -> Option.value (Hashtbl.find_opt tbl cid) ~default:no_edges
+
+(* the edges' gain for clip [c] at its frame [k] (from its start; below 0
+   or past its length within a join's crossfade) *)
+let edge_gain e (c : clip) k =
+  let g = if e.pre > 0 && k < e.pre then sin (0.5 *. Float.pi *. float (k + e.pre) /. float (2 * e.pre)) else 1. in
+  let g = if e.post > 0 && k >= c.len - e.post then g *. cos (0.5 *. Float.pi *. float (k - (c.len - e.post)) /. float (2 * e.post)) else g in
+  let g = if e.fin > 0 && k < e.fin then g *. sin (0.5 *. Float.pi *. float k /. float e.fin) else g in
+  if e.fout > 0 && c.len - 1 - k < e.fout then g *. sin (0.5 *. Float.pi *. float (c.len - 1 - k) /. float e.fout) else g
+
 (* clip [cid]'s transitions, in order: (from, to, fading in) *)
 let transitions xs cid =
   List.sort compare (List.filter_map (fun (x0, x1, o, i) ->
@@ -73,6 +126,20 @@ let levels_lock = Mutex.create ()
 
 (* the effects' gain reductions (dB) since the window last took them, as played *)
 let reductions : (int, float) Hashtbl.t = Hashtbl.create 8
+
+(* the dynamics' input levels (linear: what their detectors hear), the most
+   since the window last took them *)
+let inputs : (int, float) Hashtbl.t = Hashtbl.create 8
+let take_inputs () =
+  Mutex.protect levels_lock (fun () ->
+      let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) inputs [] in
+      Hashtbl.reset inputs; l)
+
+(* more an effect shows (Fx.extra): held ones the most since the window took
+   them, the others the last *)
+let extras : (int, Fx.extra) Hashtbl.t = Hashtbl.create 8
+let take_extras () =
+  Mutex.protect levels_lock (fun () -> let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) extras [] in Hashtbl.reset extras; l)
 
 let take_reductions () =
   Mutex.protect levels_lock (fun () ->
@@ -150,7 +217,20 @@ let chain st (l : insert list) (a : float array) n =
         let s = fx_state st e in
         let tapped = st.live && e.eid = Atomic.get tap_eid in
         if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_pre !tap_w a n);
+        let curved = st.live && Fx.has_curve e.kind in
+        let pin = if curved then (let m = ref 0. in for i = 0 to 2 * n - 1 do m := Float.max !m (Float.abs a.(i)) done; !m) else 0. in
         Fx.process st.rate e.kind e.values s a n;
+        (if st.live then match Fx.extra s with
+            | Some (Fx.Held x) -> Mutex.protect levels_lock (fun () ->
+                let prev = match Hashtbl.find_opt extras e.eid with Some (Fx.Held p) -> p | _ -> x in
+                Hashtbl.replace extras e.eid (Fx.Held (Array.mapi (fun i v -> Float.max v (if i < Array.length prev then prev.(i) else v)) x)))
+            | Some now -> Mutex.protect levels_lock (fun () -> Hashtbl.replace extras e.eid now)
+            | None -> ());
+        if curved then begin
+          let lv = match Fx.detector s with Some d -> d | None -> pin in
+          Mutex.protect levels_lock (fun () ->
+              Hashtbl.replace inputs e.eid (Float.max lv (Option.value (Hashtbl.find_opt inputs e.eid) ~default:0.)))
+        end;
         if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_post !tap_w a n; tap_w := !tap_w + n);
         if st.live then
           match Fx.reduction s with
@@ -226,13 +306,17 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
         Array.fill tb 0 (2 * n) 0.;
         let any = List.exists (fun c -> c.at < t + n && clip_end c > t) tr.clips in
         let xs = if List.length tr.clips > 1 then crossfades st.rate tr.clips else [] in
+        let ed = edges st.rate tr.clips in
         List.iter (fun c ->
-            let a = max t c.at and b = min (t + n) (clip_end c) in
+            let e = ed c.cid in
+            let a = max t (c.at - e.pre) and b = min (t + n) (clip_end c + e.post) in
             if a < b then begin
               let s, ch = read c.source (c.src_start + (a - c.at)) (b - a) in
               let trs = transitions xs c.cid in
               for f = 0 to b - a - 1 do
-                let g = clip_gain c (a - c.at + f) in
+                let k = a - c.at + f in
+                let g = (if k < 0 || k >= c.len then c.gain else clip_gain c k) in
+                let g = if e == no_edges then g else g *. edge_gain e c k in
                 let g = if trs = [] then g else g *. xfade_gain trs (a + f) in
                 let l = s.(f * ch) in
                 let r = if ch > 1 then s.(f * ch + 1) else l in

@@ -89,6 +89,7 @@ let to_string ?(master = 1.) ?(states = fun _ -> None) (p : project) (sources : 
 let kind_of name =
   if String.length name > 5 && String.sub name 0 5 = "clap:" then Fx.Plugin (String.sub name 5 (String.length name - 5))
   else if String.length name >= 5 && String.sub name 0 5 = "conv:" then Fx.Convolution (String.sub name 5 (String.length name - 5))
+  else if String.length name >= 4 && String.sub name 0 4 = "cab:" then Fx.Cabinet (String.sub name 4 (String.length name - 4))
   else
   match List.find_opt (fun k -> Fx.name k = name) Fx.kinds with
   | Some k -> k

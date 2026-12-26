@@ -3256,26 +3256,48 @@ let sibling_keys sheets =
     k
 
 (* an element one of these rules may name: by its type, id or a class, or
-   by an ancestor's *)
-let named_by sk (n : Dom.node) =
-  let has_key (x : Dom.node) k = match x.kind with
-    | Dom.Element { name; _ } ->
-      if k = "" then false
-      else if k.[0] = '#' then Dom.attr x "id" = Some (String.sub k 1 (String.length k - 1))
-      else if k.[0] = '.' then List.mem (String.sub k 1 (String.length k - 1)) (Dom.classes x)
-      else String.lowercase_ascii name = k
-    | _ -> false in
-  (match n.kind with
-   | Dom.Element { name; _ } ->
-     Hashtbl.mem sk.sk_keys ("t:" ^ String.lowercase_ascii name)
-     || (match Dom.attr n "id" with Some i -> Hashtbl.mem sk.sk_keys ("i:" ^ i) | None -> false)
-     || List.exists (fun c -> Hashtbl.mem sk.sk_keys ("c:" ^ c)) (Dom.classes n)
-   | _ -> false)
-  || (sk.sk_ancs <> [] &&
-      let rec up (x : Dom.node) = match x.parent with
-        | Some p -> List.exists (has_key p) sk.sk_ancs || up p
-        | None -> false in
-      up n)
+   by an ancestor's. (Partly applied, for one pass over a tree that does not
+   change meanwhile: the keys split by kind once, and an ancestor's answer
+   kept for its children's siblings, the next one asked mostly a sibling;
+   none: nothing named, the rows below a row inserted in a long list asked
+   for nothing, mynos-3a9g.89.8) *)
+let named_by sk =
+  if Hashtbl.length sk.sk_keys = 0 && sk.sk_ancs = [] then (fun _ -> false) else begin
+    let tags = Hashtbl.create 8 and ids = Hashtbl.create 8 and classes = Hashtbl.create 8 in
+    Hashtbl.iter (fun k () ->
+        if String.length k > 2 then
+          let v = String.sub k 2 (String.length k - 2) in
+          match k.[0] with 't' -> Hashtbl.replace tags v () | 'i' -> Hashtbl.replace ids v () | 'c' -> Hashtbl.replace classes v () | _ -> ())
+      sk.sk_keys;
+    let ancs = List.filter_map (fun k ->
+        if k = "" then None
+        else if k.[0] = '#' then Some (`Id (String.sub k 1 (String.length k - 1)))
+        else if k.[0] = '.' then Some (`Class (String.sub k 1 (String.length k - 1)))
+        else Some (`Tag k)) sk.sk_ancs in
+    let has_key (x : Dom.node) k = match x.kind, k with
+      | Dom.Element _, `Id i -> Dom.attr x "id" = Some i
+      | Dom.Element _, `Class c -> List.mem c (Dom.classes x)
+      | Dom.Element { name; _ }, `Tag t -> String.lowercase_ascii name = t
+      | _ -> false in
+    let rec up (x : Dom.node) = match x.parent with
+      | Some p -> List.exists (has_key p) ancs || up p
+      | None -> false in
+    let last = ref None in
+    let under (n : Dom.node) = match n.parent with
+      | None -> false
+      | Some p -> (match !last with
+          | Some (q, r) when q == p -> r
+          | _ -> let r = List.exists (has_key p) ancs || up p in last := Some (p, r); r) in
+    let nt = Hashtbl.length tags > 0 and ni = Hashtbl.length ids > 0 and nc = Hashtbl.length classes > 0 in
+    fun (n : Dom.node) ->
+      (match n.kind with
+       | Dom.Element { name; _ } ->
+         (nt && Hashtbl.mem tags (String.lowercase_ascii name))
+         || (ni && (match Dom.attr n "id" with Some i -> Hashtbl.mem ids i | None -> false))
+         || (nc && List.exists (fun c -> Hashtbl.mem classes c) (Dom.classes n))
+       | _ -> false)
+      || (ancs <> [] && under n)
+  end
 
 let indexes ~width ~height sheets =
   let same a b = List.length a = List.length b && List.for_all2 ( == ) a b in
