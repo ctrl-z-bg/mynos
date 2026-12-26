@@ -38,7 +38,7 @@ say("an administrator ends a service's process, init starts it again", a != "0" 
 import socket
 def page(user, pw, n):
     """/screen/ws asked through that user's ssh -L: the answer's first line"""
-    at = 47300 + (port - 47260) * 4 + n
+    at = 47400 + (port - 47260) * 4 + n
     p = subprocess.Popen(["ssh", *OPTS, "-N", "-L", "127.0.0.1:%d:127.0.0.1:80" % at, "-p", str(port), user + "@127.0.0.1"], env=env(pw),
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, start_new_session=True)
     time.sleep(3 * slow); got = ""
