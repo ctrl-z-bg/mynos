@@ -27,17 +27,22 @@
      6 dB knee), a band soloed;
    - imager: the same three bands, each's side scaled (0 mono, 1 as it
      was, 2 twice as wide); the correlation of each band and of the whole
-     (-1 out of phase, +1 mono), over 300 ms. *)
+     (-1 out of phase, +1 mono), over 300 ms;
+   - exciter: the band above a frequency driven through a waveshaper at
+     twice the rate (tube: asymmetric, even harmonics; tape: symmetric,
+     odd ones), only what it added kept, high-passed again (no rumble, no
+     DC), and mixed in. *)
 
 (* ---- settings ---- *)
 
 type kind = Eq | Compressor | Limiter | Reverb | Delay | Chorus | Flanger | Gate | DeEsser | Width
           | Multiband                        (* a compressor a band, three bands *)
           | Imager                           (* the stereo width a band, three bands *)
+          | Exciter                          (* harmonics added to the highs *)
           | Plugin of string                 (* a CLAP plugin: FILE#ID (Euterpe's Clap runs it) *)
           | Convolution of string            (* a reverb by convolution: its response's file, "" a space made *)
 
-let kinds = [ Eq; Compressor; Multiband; Limiter; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Width; Imager ]
+let kinds = [ Eq; Compressor; Multiband; Limiter; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Exciter; Width; Imager ]
 
 (* a parameter: its name, its range, its default, its unit; stepped:
    whole numbers only (a switch, a choice) *)
@@ -50,7 +55,7 @@ let plugins : (string, plugin_info) Hashtbl.t = Hashtbl.create 8
 let name = function
   | Eq -> "EQ" | Compressor -> "Compressor" | Limiter -> "Limiter" | Reverb -> "Reverb"
   | Delay -> "Delay" | Chorus -> "Chorus" | Flanger -> "Flanger" | Gate -> "Gate" | DeEsser -> "De-esser" | Width -> "Width"
-  | Multiband -> "Multiband" | Imager -> "Imager"
+  | Multiband -> "Multiband" | Imager -> "Imager" | Exciter -> "Exciter"
   | Convolution "" -> "Convolution"
   | Convolution f -> "Conv " ^ Filename.remove_extension (Filename.basename f)
   | Plugin k ->
@@ -102,6 +107,9 @@ let params = function
           p ~log:true (b ^ " release") 10. 2000. (if b = "low" then 250. else 150.) "ms"; p (b ^ " makeup") 0. 24. 0. "dB" ])
       [ "low"; "mid"; "high" ]
     @ [ { (p "solo" 0. 3. 0. "") with stepped = true } ]
+  | Exciter ->
+    [ p ~log:true "frequency" 500. 12000. 3000. "Hz"; p "drive" 0. 24. 9. "dB";
+      { (p "mode" 0. 1. 0. "") with stepped = true }; p "amount" 0. 1. 0.3 ""; p "output" (-12.) 12. 0. "dB" ]
   | Imager ->
     [ p ~log:true "low / mid" 40. 1000. 150. "Hz"; p ~log:true "mid / high" 1000. 12000. 4000. "Hz";
       p "low width" 0. 2. 1. ""; p "mid width" 0. 2. 1. ""; p "high width" 0. 2. 1. "" ]
@@ -213,6 +221,9 @@ type state =
                 mutable hp_l : float; mutable hp_r : float; mutable hx_l : float; mutable hx_r : float;
                 mutable lp_l : float; mutable lp_r : float }
   | S_mb of { ml : bands3; mr : bands3; menv : float array; mgr : float array }
+  | S_exc of { el : bq; er : bq; hl2 : bq; hr2 : bq; mutable efreq : float;
+                mutable pl : float; mutable pr : float;          (* the band's last, for the half-way frames *)
+                mutable dl : float; mutable dr : float }         (* the decimating filter's memory *)
   | S_img of { il : bands3; ir : bands3; lr : float array; ll : float array; rr2 : float array }   (* a band each, and the whole *)
   | S_none
 
@@ -263,6 +274,7 @@ let make ?(eid = -1) rate k =
                               hp_l = 0.; hp_r = 0.; hx_l = 0.; hx_r = 0.; lp_l = 0.; lp_r = 0. }
   | Width -> S_none
   | Multiband -> S_mb { ml = bands3 (); mr = bands3 (); menv = Array.make 3 0.; mgr = Array.make 3 0. }
+  | Exciter -> S_exc { el = bq (); er = bq (); hl2 = bq (); hr2 = bq (); efreq = 0.; pl = 0.; pr = 0.; dl = 0.; dr = 0. }
   | Imager -> S_img { il = bands3 (); ir = bands3 (); lr = Array.make 4 0.; ll = Array.make 4 0.; rr2 = Array.make 4 0. }
 
 let db_to x = 10. ** (x /. 20.)
@@ -425,6 +437,25 @@ let process rate k (v : float array) s (a : float array) n =
         if solo = 0 || solo = b + 1 then (ol := !ol +. bl *. g; orr := !orr +. br *. g) in
       band 0 l0 r0; band 1 l1 r1; band 2 l2 r2;
       a.(2 * f) <- !ol; a.(2 * f + 1) <- !orr
+    done
+  | Exciter, S_exc x ->
+    if v.(0) <> x.efreq then begin
+      x.efreq <- v.(0);
+      List.iter (fun q -> design q r 4. v.(0) 0. 0.7071) [ x.el; x.er; x.hl2; x.hr2 ]
+    end;
+    let g = db_to v.(1) and tube = v.(2) < 0.5 and amount = v.(3) and out = db_to v.(4) in
+    let bias = 0.3 in
+    let shape u = if tube then tanh (u +. bias) -. tanh bias else tanh u in
+    (* (twice the rate: the half-way frame by interpolation, both shaped,
+       their average a frame) *)
+    let added band prev = (0.5 *. (shape (0.5 *. (band +. prev) *. g) +. shape (band *. g))) /. g -. 0.5 *. (band +. 0.5 *. (band +. prev)) in
+    for f = 0 to n - 1 do
+      let l = a.(2 * f) and rr = a.(2 * f + 1) in
+      let bl = run x.el l and br = run x.er rr in
+      let hl = run x.hl2 (added bl x.pl) and hr = run x.hr2 (added br x.pr) in
+      x.pl <- bl; x.pr <- br;
+      a.(2 * f) <- (l +. 2. *. amount *. hl) *. out;
+      a.(2 * f + 1) <- (rr +. 2. *. amount *. hr) *. out
     done
   | Imager, S_img m ->
     let f1 = v.(0) and f2 = Float.max v.(1) (v.(0) *. 1.5) in

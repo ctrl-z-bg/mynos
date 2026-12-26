@@ -1498,6 +1498,7 @@ let draw_fx_panel ui st x0 x1 =
               if v' <> v then set i v';
               let label = match e.kind with
                 | Fx.Multiband when i = 17 -> [| "off"; "low"; "mid"; "high" |].(max 0 (min 3 (int_of_float (Float.round v))))
+                | Fx.Exciter when i = 2 -> if v >= 0.5 then "tape" else "tube"
                 | Fx.DeEsser when i = 4 -> if v >= 0.5 then "wide" else "split"
                 | Fx.DeEsser when i = 5 -> if v >= 0.5 then "the band" else "off"
                 | Fx.Convolution f when i = 0 ->
@@ -2741,7 +2742,7 @@ let export_with st =
 let builtin_cat = function
   | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Multiband | Fx.Limiter | Fx.Gate | Fx.DeEsser -> "Dynamics"
   | Fx.Reverb | Fx.Convolution _ -> "Reverb" | Fx.Delay -> "Delay"
-  | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width | Fx.Imager -> "Utility" | Fx.Plugin _ -> "Other"
+  | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width | Fx.Imager -> "Utility" | Fx.Exciter -> "Saturation" | Fx.Plugin _ -> "Other"
 
 let all_picks () =
   List.map (fun k -> { pk = P_builtin k; pname = Fx.name k; pcat = builtin_cat k; pvendor = "Euterpe"; pformat = "Built-in"; pch = "stereo" }) Fx.kinds

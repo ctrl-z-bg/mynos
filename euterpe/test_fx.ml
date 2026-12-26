@@ -62,6 +62,26 @@ let () =
    | Some (Fx.Now c) -> check (Printf.sprintf "imager: width 0, mono (correlation %.3f)" c.(3)) (c.(3) > 0.999)
    | _ -> check "imager: its correlation" false)
 
+(* the exciter: a high tone gains harmonics (tube: the 2nd, tape: the 3rd
+   and not the 2nd); a low tone, below its frequency, none *)
+let () =
+  let at a hz from = (* (its amplitude at hz: Goertzel on the left channel) *)
+    let k = 2. *. cos (2. *. Float.pi *. hz /. float rate) and s1 = ref 0. and s2 = ref 0. and m = ref 0 in
+    Array.iteri (fun i x -> if i >= 2 * from && i mod 2 = 0 then (let s0 = x +. k *. !s1 -. !s2 in s2 := !s1; s1 := s0; incr m)) a;
+    let p = !s1 *. !s1 +. !s2 *. !s2 -. k *. !s1 *. !s2 in 2. *. sqrt (Float.max 0. p) /. float !m in
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.Exciter)) in
+  let n = 24000 in
+  let tube = run Fx.Exciter v (sine ~amp:0.5 4000. n) in
+  let h2 = db (at tube 8000. 12000) -. db (at tube 4000. 12000) in
+  check (Printf.sprintf "exciter: tube, a 4 kHz tone's 2nd harmonic at %.1f dB" h2) (h2 > -40. && h2 < -6.);
+  let vt = Array.copy v in vt.(2) <- 1.;
+  let tape = run Fx.Exciter vt (sine ~amp:0.5 4000. n) in
+  let t2 = db (at tape 8000. 12000) -. db (at tape 4000. 12000) and t3 = db (at tape 12000. 12000) -. db (at tape 4000. 12000) in
+  check (Printf.sprintf "exciter: tape, the 3rd at %.1f dB, the 2nd at %.1f" t3 t2) (t3 > -40. && t2 < -60.);
+  let low = run Fx.Exciter v (sine ~amp:0.5 200. n) in
+  let l2 = db (at low 400. 12000) -. db (at low 200. 12000) in
+  check (Printf.sprintf "exciter: a 200 Hz tone, its 2nd at %.1f dB (none)" l2) (l2 < -60.)
+
 (* the convolution: against the sum itself, responses of several lengths
    (within the head, at its end, into each FFT level, past them) *)
 let () =
