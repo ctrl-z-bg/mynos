@@ -38,15 +38,30 @@ static event_t * events = NULL;
 static uint32_t first = 0, count = 0, seq = 0, dropped = 0;
 
 /* One recording at a time, the process's that started it (mynos-kwe): it
-   alone stops, reads and frees it, until it ends; then anyone may. Any
-   process may record (doc/decisions/identity-and-permissions.md, 9). */
+   alone stops, reads and frees it, until it ends. Who may watch
+   (process.c: the system, the administrators) records everybody; another
+   user, the events of its own programs only (doc/decisions/users.md).
+   What an ended process left is for who could have recorded it. */
+#define EVERYBODY (-1)
 static pid_t owner = 0;
+static int32_t whose = EVERYBODY;       /* the user recorded */
 
 static int someone_else_owns(void) {
   process_descriptor_t * p;
   if (owner == 0 || owner == CURRPID) return 0;
   p = proc(owner);
   return p != NULL && p->isAlive;
+}
+
+/* may the current process have what is recorded? (Asked each time: a
+   program may have become another user's, or left the administrators) */
+static int mine(void) {
+  return events == NULL || mayWatch() || (whose != EVERYBODY && (uint32_t)whose == processTable[currProcess]->user);
+}
+
+static int of_user(int pid) {
+  process_descriptor_t * p = pid > 0 ? proc(pid) : NULL;
+  return p != NULL && p->user == (uint32_t)whose;
 }
 static uint32_t start_tsc_lo, start_tsc_hi, start_ticks;
 
@@ -60,6 +75,12 @@ void trace_event(int kind, int pid, int peer, int channel, uint32_t size,
 		 uint32_t arg, const void * data, uint32_t n) {
   event_t * e;
   if (events == NULL) return;
+  /* (one user's: what its programs do and what is done to them, whose they
+     are now. The processes there at the start are what ps says to all. Not
+     the interrupts: who was running is not who they are for, and their
+     times are another's keys) */
+  if (whose != EVERYBODY && kind != TRACE_PROCESS &&
+      (kind == TRACE_IRQ || !(of_user(pid) || of_user(peer)))) return;
   if (count == TRACE_EVENTS) { dropped++; return; }
   e = &events[(first + count) % TRACE_EVENTS];
   count++;
@@ -77,6 +98,8 @@ void trace_event(int kind, int pid, int peer, int channel, uint32_t size,
   e->ndata = n;
   e->pad = 0;
   if (n) kmemcpy(e->data, (void *)data, n);
+  /* (not what was there: another recording's, the kernel's) */
+  if (n < TRACE_DATA) kbzero(e->data + n, TRACE_DATA - n);
 }
 
 void trace_setName(char * name, char ** argv) {
@@ -103,17 +126,21 @@ static uint32_t strlen16(const char * s) {
 
 int _mynos_syscall_trace(uint32_t op, vaddr_t arg1, uint32_t arg2) {
   uint32_t i;
-  /* (the recorder has the messages of all: for the system and the
-     administrators, not for who is in a fence) */
-  if (op != TRACE_MARK_OP && !mayWatch()) return MYNOS_ERR_DENY;
+  /* (not for who is in a fence) */
+  if (op != TRACE_MARK_OP && processTable[currProcess]->confined) return MYNOS_ERR_DENY;
   switch (op) {
   case TRACE_START:
-    if (someone_else_owns()) return MYNOS_ERR_BUSY;
-    owner = CURRPID;
+    /* (arg2: that user's only, for the system's recorder, which records
+       for others) */
+    if (arg2 != 0 && (processTable[currProcess]->user != 0 || arg2 > 0x7fffffff)) return MYNOS_ERR_DENY;
+    /* (one user's recording gives way to everybody's, not the reverse) */
+    if (someone_else_owns() && !(whose != EVERYBODY && arg2 == 0 && mayWatch())) return MYNOS_ERR_BUSY;
     if (events == NULL) {
       events = kmalloc(TRACE_EVENTS * sizeof(event_t));
       if (events == NULL) return MYNOS_ERR_FULL;
     }
+    owner = CURRPID;
+    whose = arg2 != 0 ? (int32_t)arg2 : mayWatch() ? EVERYBODY : (int32_t)processTable[currProcess]->user;
     first = count = seq = dropped = 0;
     rdtsc(&start_tsc_lo, &start_tsc_hi);
     start_ticks = timerTicks;
@@ -127,12 +154,12 @@ int _mynos_syscall_trace(uint32_t op, vaddr_t arg1, uint32_t arg2) {
     }
     return 0;
   case TRACE_STOP:
-    if (someone_else_owns()) return MYNOS_ERR_DENY;
+    if (someone_else_owns() || !mine()) return MYNOS_ERR_DENY;
     trace_on = 0;
     return 0;
   case TRACE_READ: {
     uint32_t n = arg2 < count ? arg2 : count, k;
-    if (someone_else_owns()) return MYNOS_ERR_DENY;
+    if (someone_else_owns() || !mine()) return MYNOS_ERR_DENY;
     if (n == 0) return 0;
     if (!__mem_userArea((void *)arg1, n * sizeof(event_t)))
       return MYNOS_ERR_INVALID;
@@ -149,8 +176,8 @@ int _mynos_syscall_trace(uint32_t op, vaddr_t arg1, uint32_t arg2) {
     uint32_t words = arg2 >= 10 ? 10 : 9;
     if (!__mem_userArea(w, words * sizeof(uint32_t))) return MYNOS_ERR_INVALID;
     w[0] = trace_on;
-    w[1] = count;
-    w[2] = dropped;
+    w[1] = mine() ? count : 0;          /* (how much others say to each other) */
+    w[2] = mine() ? dropped : 0;
     w[3] = start_tsc_lo;
     w[4] = start_tsc_hi;
     w[5] = USER_TICKS(start_ticks);
@@ -183,7 +210,7 @@ int _mynos_syscall_trace(uint32_t op, vaddr_t arg1, uint32_t arg2) {
     return sizeof kstat;
   }
   case TRACE_FREE_BUFFER:
-    if (someone_else_owns()) return MYNOS_ERR_DENY;
+    if (someone_else_owns() || !mine()) return MYNOS_ERR_DENY;
     owner = 0;
     trace_on = 0;
     if (events) kfree(events);

@@ -382,12 +382,19 @@ static int sameUser(process_descriptor_t * self, process_descriptor_t * p) {
   return self->user == 0 || self->user == p->user;
 }
 
+/* did the user whose it is open this port to the others? Not if its process
+   became another user's since, or is in a fence */
+static int openPort(port_t * port, process_descriptor_t * owner) {
+  return port->open >= 0 && (uint32_t)port->open == owner->user && !owner->confined;
+}
+
 /* may the current process connect to this port? */
 int fenceReaches(port_t * port) {
   process_descriptor_t * self = processTable[currProcess], * p;
   fence_t * f;
-  /* (another user's program: only the system's are for everybody) */
-  if ((p = proc(port->owner)) != NULL && !sameUser(self, p) && p->user != 0) return 0;
+  /* (another user's program: only the system's are for everybody, and the
+     ports it opened) */
+  if ((p = proc(port->owner)) != NULL && !sameUser(self, p) && p->user != 0 && !openPort(port, p)) return 0;
   if (!self->confined) return 1;
   if (p != NULL && p->ns == self->ns) return 1;
   if ((f = fenceOf(self->ns, 0)) == NULL) return 0;
@@ -826,7 +833,11 @@ int _mynos_syscall_group(int op, int pid, int group) {
      MYNOS_USER_WATCHERS group              who is in it may use the recorder
                                             and read the kernel's log, which
                                             have everybody's (MYNOS_PRIV_USERS;
-                                            0: the system only) */
+                                            0: the system only)
+     MYNOS_USER_OPEN port 1 (0)             the caller's port is for the other
+                                            users too (no more); not for who
+                                            is in a fence. 2: whether it is,
+                                            for anybody */
 static uint32_t watchers;
 extern int _mynos_syscall_channelPeer(int32_t c);
 
@@ -893,6 +904,15 @@ int _mynos_syscall_user(int op, int a, struct mynos_identity * buf) {
     if (!priv) return MYNOS_ERR_DENY;
     watchers = (uint32_t)a;
     return 0;
+  case MYNOS_USER_OPEN: {
+    port_t * port = getPort(a);
+    long how = (long)buf;
+    if (port == NULL || how < 0 || how > 2) return MYNOS_ERR_INVALID;
+    if (how == 2) return (p = proc(port->owner)) != NULL && openPort(port, p);
+    if (port->owner != self->pid || self->confined) return MYNOS_ERR_DENY;
+    port->open = how ? (int32_t)self->user : -1;
+    return 0;
+  }
   }
   return MYNOS_ERR_INVALID;
 }

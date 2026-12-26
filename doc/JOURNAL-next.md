@@ -5171,3 +5171,20 @@ every time before, never after.
 
 **Lesson.** A service that works for others hides them: ask who the work is for, not
 who calls. And the untested half was the broken one.
+
+## 2026-12-26 — An event of the recorder carried bytes of another recording (mynos-t6ra.6, branch users)
+
+**Symptom.** None seen: found reading `trace.c`, before letting every user record.
+
+**Cause.** An event has 56 bytes for its data and says how many are its own. The rest
+of the slot was not written: it kept what the recording before had there, first bytes
+of everybody's messages, or what the kernel had in that memory. `trace` never shows
+them; a program that reads the events raw has them. With administrators only it was
+nobody's secret.
+
+**Fix.** The rest of the slot is cleared, for every recording. The check records messages
+of 56 full bytes, then marks of one byte, and looks at what follows them; it fails on
+the kernel of before.
+
+**Lesson.** Who may read a thing decides what is a leak in it: a door opened wider is a
+reason to read again everything that goes through it.

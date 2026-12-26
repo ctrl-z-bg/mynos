@@ -5607,4 +5607,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-26** — (branch `users`) The password after the screensaver, and the
   microphone and camera of who is at the screen for pages and calls too
   (mynos-t6ra.4; display/1 65 `lock`, `call_for` in webaudio/1 and rtc/1).
+- **2026-12-26** — (branch `users`) The kernel's part of the openings (mynos-t6ra.6):
+  a port its owner opens to the other users (native 52, `OPEN`), and a user's own
+  recording, its programs' events only; an event no longer carries bytes of the
+  recording before. tests/users/identity.c, 36 checks more.
   tests/users/lock.py, calls.py (lane k).

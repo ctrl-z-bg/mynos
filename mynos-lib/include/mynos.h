@@ -259,13 +259,15 @@ int mynos_group(int op, int pid, int group);
    read the kernel's log (all three MYNOS_PRIV_USERS: userd's).
    MYNOS_USER_DROP: our own groups are id's, fewer. 0 or an error.
    What follows from it: a user's process signals only that user's, and
-   connects only to that user's ports and the system's */
+   connects only to that user's ports, the system's, and those another user's
+   program opened: MYNOS_USER_OPEN, on port a, ours (mynos_openPort) */
 #define MYNOS_USER_OF       0
 #define MYNOS_USER_CALLER   1
 #define MYNOS_USER_SET      2
 #define MYNOS_USER_DROP     3
 #define MYNOS_USER_REVOKE   4
 #define MYNOS_USER_WATCHERS 5
+#define MYNOS_USER_OPEN     6
 #define MYNOS_GROUPS_MAX    32
 #define MYNOS_IDENTITY_CONFINED 0x100   /* in a fence (an agent's task) */
 struct mynos_identity {
@@ -276,9 +278,18 @@ struct mynos_identity {
 };
 int mynos_user(int op, int a, struct mynos_identity * id);
 int mynos_revokeGroup(int user, unsigned int group);
+/* our port is for the other users' programs too (on 1), or no more (0); who
+   calls is then in MYNOS_USER_CALLER. It is ours again when the port changes
+   owner, or we become another user's; a program in a fence may not. 0 or an
+   error */
+int mynos_openPort(int port, int on);
+/* whether a port is open to all users: 1 or 0 (what is not ours and not open
+   is as what is not there) */
+int mynos_portOpen(int port);
 /* groups with a meaning for the system's services, not for the kernel */
 #define MYNOS_GROUP_ADMIN  10           /* the administrators */
 #define MYNOS_GROUP_SHARED 100          /* /home/shared */
+#define MYNOS_GROUP_ROOM   102          /* the microphone and the camera, from afar too */
 /* whether that identity is in the group (the system is in all) */
 int mynos_inGroup(const struct mynos_identity * id, unsigned int group);
 /* what a thread did wrong, handed to its program (native 51, doc/decisions/

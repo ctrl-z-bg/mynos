@@ -64,7 +64,7 @@ static int is(unsigned int user, unsigned int n)
 }
 
 /* what a user may not: 1 to change who anybody is, 2 to have more groups,
-   4 to be another by setuid, 8 the recorder, 16 the kernel's log */
+   4 to be another by setuid, 8 another user's recording, 16 the kernel's log */
 static int powers(void)
 {
   struct mynos_identity id = { 0 };
@@ -76,7 +76,7 @@ static int powers(void)
       mynos_user(MYNOS_USER_WATCHERS, 100, NULL) != MYNOS_ERR_DENY) bad |= 1;
   if (setgroups(2, g) == 0 || !is(1001, 1)) bad |= 2;
   if (setuid(0) == 0 || setuid(1002) == 0 || setgid(0) == 0 || setuid(1001) != 0) bad |= 4;
-  if (mynos_trace(MYNOS_TRACE_START, NULL, 0) != MYNOS_ERR_DENY) bad |= 8;
+  if (mynos_trace(MYNOS_TRACE_START, NULL, 1002) != MYNOS_ERR_DENY || mynos_trace(MYNOS_TRACE_START, NULL, 1001) != MYNOS_ERR_DENY) bad |= 8;
   if (mynos_klog(0, NULL, 0) != MYNOS_ERR_DENY) bad |= 16;
   return bad;
 }
@@ -147,6 +147,218 @@ static int call(int port)              /* what answer said, or the error */
   return r;
 }
 
+/* ---- puppets: a process of a user that does what the system's tells it, and
+   says what came of it ---- */
+
+enum { P_PING, P_ALLOC, P_OPEN, P_IS_OPEN, P_ANSWER, P_GIVE, P_CALL, P_START, P_STOP, P_FREE, P_READ, P_PENDING, P_COUNTERS };
+struct order { int op, a, b; char text[64]; };
+struct said { int r, n, of_a, of_b, foreign, irq, dirty; };
+
+/* the events there are: how many of processes a and b, how many neither ours nor
+   (as far as one can tell) of our user, the interrupts, and bytes past an
+   event's own */
+static struct said read_events(int a, int b)
+{
+  static unsigned char ev[256 * 96];
+  struct said s = { 0 };
+  int n, i, k;
+  while ((n = mynos_trace(MYNOS_TRACE_READ, ev, 256)) > 0) {
+    s.n += n;
+    for (i = 0; i < n; i++) {
+      unsigned char * e = ev + 96 * i;
+      int kind = e[12] | e[13] << 8, pid = e[14] | e[15] << 8, peer = *(int *)(e + 20), len = e[36] | e[37] << 8;
+      for (k = len; k < 56; k++) s.dirty += e[40 + k] != 0;
+      if (kind == 1) continue;                    /* (who was there at the start) */
+      s.irq += kind == 8;
+      s.of_a += pid == a || peer == a;
+      s.of_b += pid == b || peer == b;
+      s.foreign += mynos_userOf(pid) != (int)getuid() && mynos_userOf(peer) != (int)getuid();
+    }
+  }
+  s.r = n;
+  return s;
+}
+
+static int puppet(int port)
+{
+  static unsigned long long counters[512];
+  int ch;
+  wait_user();
+  if ((ch = mynos_connectToPort(port)) < 0) return 1;
+  for (;;) {
+    mynos_msg_t * m;
+    struct order o;
+    struct said s = { 0 };
+    unsigned int w[10];
+    if (mynos_recv(ch, &m, 0, 0) < 0) return 0;
+    o = *(struct order *)m->start;
+    mynos_freeMsg(&m);
+    switch (o.op) {
+    case P_ALLOC: s.r = mynos_allocPort(); break;
+    case P_OPEN: s.r = mynos_openPort(o.a, o.b); break;
+    case P_IS_OPEN: s.r = mynos_portOpen(o.a); break;
+    case P_GIVE: s.r = mynos_changePortOwner(o.a, o.b); break;
+    case P_CALL: s.r = call(o.a); break;
+    case P_START: s.r = mynos_trace(MYNOS_TRACE_START, NULL, o.a); break;
+    case P_STOP: s.r = mynos_trace(MYNOS_TRACE_STOP, NULL, 0); break;
+    case P_FREE: s.r = mynos_trace(MYNOS_TRACE_FREE, NULL, 0); break;
+    case P_READ: s = read_events(o.a, o.b); break;
+    case P_PENDING: s.r = mynos_trace(MYNOS_TRACE_INFO, w, 10) < 0 ? -1 : (int)(w[1] + w[2]); break;
+    case P_COUNTERS: s.r = mynos_trace(MYNOS_TRACE_COUNTERS, counters, sizeof counters); break;
+    }
+    mynos_send(ch, &s, sizeof s, 0);
+    if (o.op == P_ANSWER) answer(o.a);
+  }
+}
+
+static int strings;                    /* (the port the puppets come to) */
+struct puppet { int pid, ch; };
+static struct puppet puppet_of(unsigned int user, int n, unsigned int g1)
+{
+  struct puppet p;
+  p.pid = start("puppet", strings, 0);
+  own(p.pid, user, n, g1, 0);
+  p.ch = mynos_listenPort(strings);
+  return p;
+}
+
+static struct said tell(struct puppet p, int op, int a, int b)
+{
+  struct order o = { op, a, b, "" };
+  struct said s = { -1000 };
+  mynos_msg_t * m;
+  memset(o.text, 'S', sizeof o.text);
+  if (mynos_send(p.ch, &o, sizeof o, 0) < 0 || mynos_recv(p.ch, &m, 0, 10000) < 0) return s;
+  s = *(struct said *)m->start;
+  mynos_freeMsg(&m);
+  return s;
+}
+static int does(struct puppet p, int op, int a, int b) { return tell(p, op, a, b).r; }
+
+static void end(struct puppet p)
+{
+  int status;
+  mynos_kill(p.pid);
+  waitpid(p.pid, &status, 0);
+  mynos_freeChannel(p.ch);
+}
+
+/* one calls that port of another's, which answers if it is reached */
+static int reaches(struct puppet who, struct puppet whose, int port)
+{
+  int r;
+  does(whose, P_ANSWER, port, 0);
+  r = does(who, P_CALL, port, 0);
+  if (r < 0) call(port);               /* (its answer used up: the system reaches it) */
+  return r;
+}
+
+static void open_ports(void)
+{
+  struct puppet a = puppet_of(1001, 0, 0), a2 = puppet_of(1001, 0, 0), b = puppet_of(1002, 0, 0);
+  int p = does(a, P_ALLOC, 0, 0), q = does(a, P_ALLOC, 0, 0);
+  check("a port is closed until it is opened", does(b, P_IS_OPEN, p, 0) == 0 && reaches(b, a, p) == MYNOS_ERR_INVALID);
+  check("only its owner opens it: not another user, nor another program of its user's, nor the system",
+        does(b, P_OPEN, p, 1) == MYNOS_ERR_DENY && does(a2, P_OPEN, p, 1) == MYNOS_ERR_DENY &&
+        mynos_openPort(p, 1) == MYNOS_ERR_DENY && reaches(b, a, p) == MYNOS_ERR_INVALID);
+  check("opened, another user reaches it, and it is told who calls",
+        does(a, P_OPEN, p, 1) == 0 && does(b, P_IS_OPEN, p, 0) == 1 && reaches(b, a, p) == 1002);
+  check("its other port stays closed", does(b, P_IS_OPEN, q, 0) == 0 && reaches(b, a, q) == MYNOS_ERR_INVALID);
+  check("another user does not close it", does(b, P_OPEN, p, 0) == MYNOS_ERR_DENY && reaches(b, a, p) == 1002);
+  check("an open port is no way to signal its owner's", run("signals", a.pid, 1002, 0, 0, 0) == 0);
+  check("closed again, it is not there", does(a, P_OPEN, p, 0) == 0 && reaches(b, a, p) == MYNOS_ERR_INVALID);
+  does(a, P_OPEN, p, 1);
+  check("given to another program, it is closed", does(a, P_GIVE, p, a2.pid) == 0 &&
+        does(b, P_IS_OPEN, p, 0) == 0 && reaches(b, a2, p) == MYNOS_ERR_INVALID);
+  does(a, P_OPEN, q, 1);
+  check("(open)", reaches(b, a, q) == 1002);
+  own(a.pid, 1003, 0, 0, 0);
+  check("a program that becomes another user's leaves none open", does(b, P_IS_OPEN, q, 0) == 0 && reaches(b, a, q) == MYNOS_ERR_INVALID);
+  p = does(a2, P_ALLOC, 0, 0);
+  q = does(a2, P_ALLOC, 0, 0);
+  does(a2, P_OPEN, p, 1);
+  check("(in a fence)", reaches(b, a2, p) == 1002 && mynos_namespace(MYNOS_NS_CONFINE, a2.pid, 7001) >= 0);
+  check("in a fence, what was open is closed, and nothing is opened",
+        reaches(b, a2, p) == MYNOS_ERR_INVALID && does(a2, P_OPEN, q, 1) == MYNOS_ERR_DENY && reaches(b, a2, q) == MYNOS_ERR_INVALID);
+  end(a2);
+  /* the fence's own rule, for who calls */
+  a2 = puppet_of(1001, 0, 0);
+  p = does(a2, P_ALLOC, 0, 0);
+  does(a2, P_OPEN, p, 1);
+  mynos_namespace(MYNOS_NS_CONFINE, b.pid, 7002);
+  check("who is in a fence does not reach an open port", reaches(b, a2, p) == MYNOS_ERR_INVALID);
+  check("unless it was granted", mynos_namespace(MYNOS_NS_GRANT, 7002, p) >= 0 && reaches(b, a2, p) == 1002);
+  end(a); end(a2); end(b);
+}
+
+static void recordings(void)
+{
+  struct puppet a = puppet_of(1001, 0, 0), a2 = puppet_of(1001, 0, 0), b = puppet_of(1002, 0, 0), w = puppet_of(1003, 1, 10);
+  struct said s;
+  int i;
+  /* the bytes past an event's own: not those of the recording before */
+  mynos_trace(MYNOS_TRACE_START, NULL, 0);
+  for (i = 0; i < 100; i++) tell(b, P_PING, 0, 0);
+  mynos_trace(MYNOS_TRACE_START, NULL, 0);
+  for (i = 0; i < 100; i++) mynos_trace(MYNOS_TRACE_MARK, "x", 1);
+  mynos_trace(MYNOS_TRACE_STOP, NULL, 0);
+  s = read_events(0, 0);
+  check("an event has nothing of the recording before it", s.n >= 100 && s.dirty == 0);
+  mynos_trace(MYNOS_TRACE_FREE, NULL, 0);
+
+  check("a user records", does(a, P_START, 0, 0) == 0);
+  for (i = 0; i < 20; i++) { tell(a2, P_PING, 0, 0); tell(b, P_PING, 0, 0); mynos_sleep(2000); }
+  check("another user does not stop, read or free it, nor begin one meanwhile",
+        does(b, P_STOP, 0, 0) == MYNOS_ERR_DENY && does(b, P_READ, 0, 0) == MYNOS_ERR_DENY &&
+        does(b, P_FREE, 0, 0) == MYNOS_ERR_DENY && does(b, P_START, 0, 0) == MYNOS_ERR_BUSY);
+  check("nor learns how much there is", does(b, P_PENDING, 0, 0) == 0 && does(a, P_PENDING, 0, 0) > 40);
+  s = tell(a, P_READ, a2.pid, b.pid);
+  mynos_log("identity:   (%d events: %d, %d, %d foreign, %d interrupts)\n", s.n, s.of_a, s.of_b, s.foreign, s.irq);
+  check("it has that user's programs", s.r == 0 && s.of_a >= 40);
+  check("and nothing of another user's, nor the interrupts", s.of_b == 0 && s.foreign == 0 && s.irq == 0 && s.dirty == 0);
+  own(a2.pid, 1002, 0, 0, 0);
+  for (i = 0; i < 20; i++) tell(a2, P_PING, 0, 0);
+  s = tell(a, P_READ, a2.pid, b.pid);
+  check("a program that becomes another user's is no longer in it", s.r == 0 && s.of_a == 0);
+  own(a2.pid, 1001, 0, 0, 0);
+  for (i = 0; i < 20; i++) tell(a2, P_PING, 0, 0);
+  check("(its user's again, it is)", tell(a, P_READ, a2.pid, 0).of_a >= 40);
+
+  check("the system records for a user: not over another's recording", mynos_trace(MYNOS_TRACE_START, NULL, 1002) == MYNOS_ERR_BUSY);
+  check("an administrator's recording takes a user's place", does(w, P_START, 0, 0) == 0);
+  for (i = 0; i < 20; i++) { tell(a2, P_PING, 0, 0); tell(b, P_PING, 0, 0); }
+  check("not the reverse", does(a, P_START, 0, 0) == MYNOS_ERR_BUSY && does(a, P_READ, 0, 0) == MYNOS_ERR_DENY &&
+        does(a, P_STOP, 0, 0) == MYNOS_ERR_DENY);
+  s = tell(w, P_READ, a2.pid, b.pid);
+  check("it has everybody's", s.of_a >= 40 && s.of_b >= 40);
+  for (i = 0; i < 20; i++) tell(b, P_PING, 0, 0);
+  own(w.pid, 1003, 0, 0, 0);
+  check("no administrator any more, it does not read on", does(w, P_READ, 0, 0) == MYNOS_ERR_DENY);
+  end(w);
+  check("what it left: no other user's", does(a, P_READ, 0, 0) == MYNOS_ERR_DENY && does(a, P_FREE, 0, 0) == MYNOS_ERR_DENY &&
+        does(a, P_PENDING, 0, 0) == 0);
+  check("a user may begin its own over it", does(a, P_START, 0, 0) == 0);
+  for (i = 0; i < 20; i++) tell(b, P_PING, 0, 0);
+  s = tell(a, P_READ, 0, b.pid);
+  check("and finds nothing of it", s.r == 0 && s.n > 0 && s.of_b == 0 && s.foreign == 0 && s.dirty == 0);
+  end(a);
+  check("what a user left: not another's, but its other programs'", does(b, P_READ, 0, 0) == MYNOS_ERR_DENY && tell(a2, P_READ, 0, 0).r == 0 &&
+        does(a2, P_FREE, 0, 0) == 0);
+
+  check("the system records for one user", mynos_trace(MYNOS_TRACE_START, NULL, 1002) == 0);
+  for (i = 0; i < 20; i++) { tell(a2, P_PING, 0, 0); tell(b, P_PING, 0, 0); }
+  s = read_events(b.pid, a2.pid);
+  check("only that user's", s.of_a >= 40 && s.of_b == 0 && s.irq == 0);
+  check("that user's programs do not take it from the system's", does(b, P_READ, 0, 0) == MYNOS_ERR_DENY && does(b, P_START, 0, 0) == MYNOS_ERR_BUSY);
+  mynos_trace(MYNOS_TRACE_FREE, NULL, 0);
+
+  check("the kernel's counters: for all", does(b, P_COUNTERS, 0, 0) > 0);
+  mynos_namespace(MYNOS_NS_CONFINE, a2.pid, 7003);
+  check("in a fence neither recordings nor counters", does(a2, P_START, 0, 0) == MYNOS_ERR_DENY && does(a2, P_COUNTERS, 0, 0) == MYNOS_ERR_DENY &&
+        does(a2, P_PENDING, 0, 0) == -1);
+  end(a2); end(b);
+}
+
 int main(int argc, char ** argv)
 {
   const char * mode = argc > 1 ? argv[1] : "";
@@ -156,6 +368,7 @@ int main(int argc, char ** argv)
 
   if (!strcmp(mode, "am")) return is(1001, arg) ? 0 : 1;
   if (!strcmp(mode, "sleep")) { for (;;) mynos_sleep(1000000); }
+  if (!strcmp(mode, "puppet")) return puppet(arg);
   if (!strcmp(mode, "powers")) return powers();
   if (!strcmp(mode, "inherit")) return inherit();
   if (!strcmp(mode, "signals")) return signals(arg);
@@ -230,6 +443,9 @@ int main(int argc, char ** argv)
   check("the watchers' group reads the log and records", run("watch", 0, 1001, 1, 10, 0) == 0);
   check("who is not in it does not", run("watch", 0, 1002, 1, 100, 0) == 1);
   (void)served;
+  strings = mynos_allocPort();
+  open_ports();
+  recordings();
   mynos_log(failed ? "identity: SOME CHECKS FAILED\n" : "identity: all checks passed\n");
   for (;;) mynos_sleep(1000000);
 }

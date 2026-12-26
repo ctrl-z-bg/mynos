@@ -37,6 +37,16 @@ int mynos_revokeGroup(int user, unsigned int group)
   return (int)__mynos_syscall(52, MYNOS_USER_REVOKE, user, (long)group, 0, 0);
 }
 
+int mynos_openPort(int port, int on)
+{
+  return (int)__mynos_syscall(52, MYNOS_USER_OPEN, port, on ? 1 : 0, 0, 0);
+}
+
+int mynos_portOpen(int port)
+{
+  return __mynos_syscall(52, MYNOS_USER_OPEN, port, 2, 0, 0) == 1;
+}
+
 int mynos_inGroup(const struct mynos_identity * id, unsigned int group)
 {
   unsigned int i;

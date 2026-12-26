@@ -48,18 +48,20 @@ One native call, 52 (`mynos_user`, `mynos.h`):
 | `SET pid` | that process's user and groups; its privileges go | userd (`MYNOS_PRIV_USERS`) |
 | `DROP` | the caller's groups, fewer: the kernel checks that they are among its own | anybody |
 | `REVOKE user group` | no process of that user is in that group any more | userd |
-| `WATCHERS group` | who is in it may use the recorder and read the kernel's log | userd |
+| `WATCHERS group` | who is in it may record everybody and read the kernel's log | userd |
+| `OPEN port` | the port is for the other users too, or no more; or: is it? | its owner; the question, anybody |
 
 What the kernel holds to them:
 
 1. **Signals** (kill, stop, continue): a process signals only those of its
    own user; the system signals all. The rules of before stay (init, the
    drivers, a fence).
-2. **Ports**: a process connects to the ports of the system's processes and of
-   its own user's. Another user's port is one that does not exist, as beyond a
-   fence.
-3. **The recorder and the kernel's log**, which have everybody's messages: the
-   system, and the group userd names (the administrators).
+2. **Ports**: a process connects to the ports of the system's processes, of
+   its own user's, and to those another user's program **opened**. Any other is one
+   that does not exist, as beyond a fence.
+3. **The recorder**: the system and the group userd names (the administrators)
+   record everybody; another user its own programs. **The kernel's log** has
+   everybody's messages: the system and that group.
 4. **`getuid`** and its kin: the user. The user's own group has the same
    number, and is not in the list (`getgroups` puts it first).
 
@@ -67,13 +69,39 @@ What the kernel holds to them:
 terminal window, which serves its shell's keys and text on a port, would be
 open to every user who finds the number (they are small and guessed in a
 moment). The alternative is a check in each program that has a port, forgotten
-in the first new one. It is four lines, in `fenceReaches`.
+in the first new one. It is a few lines, in `fenceReaches`; to open one is said in the
+program, once, for that port.
 
 **Not in the RFC: the watchers.** The kernel does not know who is an
 administrator, and the recorder is in the kernel. userd tells it a group's
 number at start; what the group means stays userd's.
 
 Changing user takes the privileges away: user 0 by `sudo` is not a driver.
+
+**Open ports** (Cesare, 2026-12-26: what is a user's stays private, but can be shared
+without asking an administrator). A port is closed when it is made. Its owner's
+process opens it, and nobody else, the system included. It is closed again when it
+passes to another process, when its process becomes another user's (the mark is the
+user's number, compared at each connection), and while its process is in a fence,
+where nothing can be opened. A fence holds who calls as before: an open port is
+reached from inside only if it was granted. To open a port gives nothing else: no
+signals, no files. The service asks who calls (`CALLER`).
+
+**One's own recording.** The kernel keeps an event only if the process that did it, or
+the one it was done to, is that user's at that moment: a program that becomes
+another's by `sudo` leaves the recording there.
+
+- The processes at the start are all there, as in `ps`. The interrupts are not: their
+  "peer" is whoever was running, and their times would show another's keys.
+- One recording at a time, as before. An administrator's takes the place of a
+  user's, not the reverse. What an ended program left is read by its user's
+  programs and by administrators; another user may only begin a new one.
+- To read is allowed or not at each read: who left the administrators meanwhile
+  reads no more.
+- The system may record for one user (`TRACE_START`'s second argument): traced does.
+- The counters (`TRACE_COUNTERS`, the processors' idle time) are for all but who is in
+  a fence: totals, nothing by user. If one by interrupt line is ever added, it is
+  not for all.
 
 ## Step 1: who is who
 
