@@ -5145,3 +5145,13 @@ services on purpose before it opens the recording, so that it tries this every t
 
 **Lesson.** A longer wait hid nothing here, and the screens of the failure said it at once:
 a check that fails now and then keeps what it saw.
+
+## 2026-12-26 — "A call selected in the list": 599 pixels of 600 (found on users)
+
+**Symptom.** The gui check failed once in five whole suites, on x86-64 with an ext2 disk.
+
+**Cause.** The screens kept show the row selected. The check counted the selection's blue
+along a line that crosses the row's letters, and wanted more than 600 of 900: the first
+call was a long one there (ext2fs asking for `usb1`), and its letters left 599.
+
+**Fix.** It looks at the row's upper edge, where there is no text.

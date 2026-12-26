@@ -2114,7 +2114,8 @@ assert len(m10) >= 2 and m10[0][1] <= 2 and m10[1][0] - m10[0][0] > 600, \
     "a mark clicked: its step fills the timeline: %s, before %s" % (m10, m8)
 # (the row's blue, not one pixel of it: a letter may be there, the call's
 # text is indented by its depth)
-assert any(sum(1 for x in range(90, 990) if px(g9, x, y) == 0x2D6CA2) > 600 for y in range(233, 520, 22)), "a call selected in the list"
+# (at the row's upper edge: across its letters a long call left 599 of blue)
+assert any(sum(1 for x in range(90, 990) if px(g9, x, y) == 0x2D6CA2) > 800 for y in range(226, 520, 22)), "a call selected in the list"
 assert sum(1 for x in range(98, 900) if px(g9, x, 606) == 0x1A2228) > 20, "its details"
 # the System window (content at 20,64): its layers, live
 def count(img, colour, x0, y0, x1, y1, step=2):
