@@ -5075,3 +5075,34 @@ compiler's wrapper drops `-lc` (the compiler adds the C library last anyway).
 
 **Lesson.** When a package passes alone and fails as a dependency, compare
 what the two makes are given, not only what they do.
+
+## 2026-12-26 — Half the fonts refused on the i386 (mynos-8na3)
+
+**Symptom.** On the i386, `uifont: LiberationMono-Regular.ttf: "font: int out of
+range"`: the windows' text in the bitmap font, and a page's fonts replaced by others.
+Found by agent1 on the branch `users`, where the message broke a test by chance.
+
+**Cause.** fontd numbers a font by a hash of 31 bits. An OCaml int on the i386 has 31
+bits, sign included: a hash above 2^30 does not fit, and `Wire` refuses the reply. Seven
+of the system's thirteen fonts, always the same ones, all four Liberation Mono. The
+check of fontd loaded Liberation Sans Regular only, which is one of the other six.
+
+**Fix.** 30 bits. The check loads every font of `/share/fonts`.
+
+**Lesson.** A C service's numbers for OCaml stay below 2^30, as the kernel's ports do.
+Where the data decide, a check with one sample says little: all of them, when they are few.
+
+## 2026-12-26 — A shared stream refused hung its program and soundd's thread (mynos-45en)
+
+**Symptom.** Found by agent1 on `users`: a program refused the duplex stream waited for
+ever.
+
+**Cause.** open_shared, duplex, source and sink are two messages on one connection: the
+request, then the ring, shared. soundd refused a bad request at once, without taking the
+ring: the program waited for it to be taken, soundd for its answer to be.
+
+**Fix.** `refuse_ring`: the ring taken, then the answer. ringtest asks for two rings that
+soundd refuses before its own.
+
+**Lesson.** On a connection without a buffer, who refuses the first of two messages takes
+the second all the same.

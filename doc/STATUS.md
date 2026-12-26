@@ -5597,3 +5597,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   colour-coded, compact panels, de-esser, multiband compressor, imager,
   exciter, cabinet (made responses; real ones to come, mynos-dchy.20),
   maximizer. x86_64 install test from a local index.
+- **2026-12-26** — Two defects found while working on `users`, fixed here too: on
+  the i386 fontd's numbers did not fit an OCaml int, and seven of the system's
+  thirteen fonts were refused (mynos-8na3); soundd hung, with the program, when it
+  refused a stream that a shared ring follows (mynos-45en). A check for each.

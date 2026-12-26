@@ -1017,6 +1017,18 @@ static void sink_rate(struct sink * k, unsigned int rate)
   __atomic_store_n(&k->hdr->rate, rate, __ATOMIC_RELEASE);
 }
 
+/* (under the lock) a request that a shared ring follows, refused: the ring is
+   taken first, or its sender waits for us to take it and we for it to take the
+   answer, for ever */
+static void refuse_ring(int ch, const char * why)
+{
+  mynos_msg_t * m = NULL;
+  pthread_mutex_unlock(&lock);
+  if (mynos_recv(ch, &m, 0, 2000) >= 0 && m) mynos_freeMsg(&m);
+  pthread_mutex_lock(&lock);
+  reply_error(ch, why);
+}
+
 static void sink_put(struct sink * k, const short * frames, int n)
 {
   unsigned int w = k->hdr->written;
@@ -1346,13 +1358,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int period = wire_get_int(&r), did;
     unsigned int got, need;
     END();
-    if ((!vsnd || !vsnd_has_input()) && !usb_pair()) { reply_error(ch, "no card or USB interface that records and plays on one clock"); return; }
-    if (period < 64 || period > 1024 || (period & (period - 1))) { reply_error(ch, "a period of 64 to 1024 frames, a power of 2"); return; }
+    if ((!vsnd || !vsnd_has_input()) && !usb_pair()) { refuse_ring(ch, "no card or USB interface that records and plays on one clock"); return; }
+    if (period < 64 || period > 1024 || (period & (period - 1))) { refuse_ring(ch, "a period of 64 to 1024 frames, a power of 2"); return; }
     if (dx.used) {
       if (!owner_alive(dx.owner)) duplex_end("its program ended");
-      else { char t[64]; snprintf(t, sizeof t, "process %d has the duplex stream", dx.owner); reply_error(ch, t); return; }
+      else { char t[64]; snprintf(t, sizeof t, "process %d has the duplex stream", dx.owner); refuse_ring(ch, t); return; }
     }
-    if (recording()) { char t[64]; snprintf(t, sizeof t, "process %d is recording", rec.owner); reply_error(ch, t); return; }
+    if (recording()) { char t[64]; snprintf(t, sizeof t, "process %d is recording", rec.owner); refuse_ring(ch, t); return; }
     dx.used = 1;
     dx.owner = caller;
     dx.id = did = next_id++;
@@ -1574,10 +1586,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int rate = wire_get_int(&r), frames = wire_get_int(&r), sid;
     unsigned int got;
     END();
-    if (rate < MIN_RATE || rate > MAX_RATE) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
-    if (frames < 256 || frames > 4 * rate) { reply_error(ch, "a ring of 256 frames to four seconds"); return; }
+    if (rate < MIN_RATE || rate > MAX_RATE) { refuse_ring(ch, "a rate of 8000 to 96000 Hz"); return; }
+    if (frames < 256 || frames > 4 * rate) { refuse_ring(ch, "a ring of 256 frames to four seconds"); return; }
     for (i = 0; i < MAXSTREAM && streams[i].used; i++) ;
-    if (i == MAXSTREAM) { reply_error(ch, "too many streams"); return; }
+    if (i == MAXSTREAM) { refuse_ring(ch, "too many streams"); return; }
     /* the ring: the next message, shared (the lock let go meanwhile: the
        slot is taken first, so no other open takes it) */
     s = &streams[i];
@@ -1712,12 +1724,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     pthread_t t;
     struct source * src;
     END();
-    if (!mynos_isSibling(caller)) { reply_error(ch, "only a service that init started may be a source"); return; }
-    if (rate < MIN_RATE || rate > MAX_RATE || channels < 1) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
-    if (frames < 256 || frames > 1 << 18 || (frames & (frames - 1))) { reply_error(ch, "a ring of 256 frames or more, a power of 2"); return; }
+    if (!mynos_isSibling(caller)) { refuse_ring(ch, "only a service that init started may be a source"); return; }
+    if (rate < MIN_RATE || rate > MAX_RATE || channels < 1) { refuse_ring(ch, "a rate of 8000 to 96000 Hz"); return; }
+    if (frames < 256 || frames > 1 << 18 || (frames & (frames - 1))) { refuse_ring(ch, "a ring of 256 frames or more, a power of 2"); return; }
     source();                                      /* (those whose process ended go) */
     for (i = 0; i < MAXSOURCE && sources[i].used; i++) ;
-    if (i == MAXSOURCE) { reply_error(ch, "too many sources"); return; }
+    if (i == MAXSOURCE) { refuse_ring(ch, "too many sources"); return; }
     src = &sources[i];
     memset(src, 0, sizeof *src);
     src->used = 1;
@@ -1788,11 +1800,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int frames = wire_get_int(&r), id, got;
     struct sink * k;
     END();
-    if (!mynos_isSibling(caller)) { reply_error(ch, "only a service that init started may be an output"); return; }
-    if (frames < 4096 || frames > 1 << 18 || (frames & (frames - 1))) { reply_error(ch, "a ring of 4096 frames or more, a power of 2"); return; }
+    if (!mynos_isSibling(caller)) { refuse_ring(ch, "only a service that init started may be an output"); return; }
+    if (frames < 4096 || frames > 1 << 18 || (frames & (frames - 1))) { refuse_ring(ch, "a ring of 4096 frames or more, a power of 2"); return; }
     sink_choose();                                 /* (those whose process ended go) */
     for (i = 0; i < MAXSINK && sinks[i].used; i++) ;
-    if (i == MAXSINK) { reply_error(ch, "too many outputs"); return; }
+    if (i == MAXSINK) { refuse_ring(ch, "too many outputs"); return; }
     k = &sinks[i];
     memset(k, 0, sizeof *k);
     k->used = 1;
