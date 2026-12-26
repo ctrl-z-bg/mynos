@@ -49,7 +49,9 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   clicked shows its knobs, in its colour), imager (three bands' stereo
   width, from mono to twice as wide, each band dragged up or down; the
   correlation shown), exciter (harmonics added above a frequency: tube,
-  even ones, or tape, odd ones), de-esser (the sibilance above a frequency lowered alone, or the
+  even ones, or tape, odd ones), cabinet (a guitar speaker by its
+  impulse response: your WAV or FLAC files, or three made from speakers'
+  curves; fully wet, low and high cut), de-esser (the sibilance above a frequency lowered alone, or the
   whole; its band heard alone to find it), stereo width; the dynamics'
   curves drawn (input against output, the level now a dot on it; the
   threshold's point dragged, a compressor's ratio by its line above it,

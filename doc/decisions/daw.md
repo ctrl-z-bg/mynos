@@ -76,7 +76,10 @@ Named for the muse of music, as MyNOS's programs are for the myths
   compressor a band; mynos-dchy.15), an imager (the same bands, each's
   side scaled, the correlation over 300 ms; mynos-dchy.16), an exciter
   (the band above a frequency through a waveshaper at twice the rate,
-  only the harmonics it adds kept and high-passed; mynos-dchy.17),
+  only the harmonics it adds kept and high-passed; mynos-dchy.17), a
+  cabinet (a response file, or three made from a speaker's curve through
+  biquads, not recordings: no IRs of unclear licence shipped; the input
+  mono, fully wet; mynos-dchy.18),
   de-esser (a high
   shelf at its frequency, its gain the band's reduction: subtracting a
   high-passed band barely lowered a tone near the corner, its phase

@@ -31,7 +31,11 @@
    - exciter: the band above a frequency driven through a waveshaper at
      twice the rate (tube: asymmetric, even harmonics; tape: symmetric,
      odd ones), only what it added kept, high-passed again (no rumble, no
-     DC), and mixed in. *)
+     DC), and mixed in;
+   - cabinet: a guitar speaker's response by convolution (a file, or one
+     of three made from a speaker's curve: its low cut and resonance, the
+     cone's presence, the steep fall above 5 kHz), the input mono, fully
+     wet, low and high cut, an output gain. *)
 
 (* ---- settings ---- *)
 
@@ -41,8 +45,9 @@ type kind = Eq | Compressor | Limiter | Reverb | Delay | Chorus | Flanger | Gate
           | Exciter                          (* harmonics added to the highs *)
           | Plugin of string                 (* a CLAP plugin: FILE#ID (Euterpe's Clap runs it) *)
           | Convolution of string            (* a reverb by convolution: its response's file, "" a space made *)
+          | Cabinet of string                (* a guitar cabinet by convolution: its response's file, "" one made *)
 
-let kinds = [ Eq; Compressor; Multiband; Limiter; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Exciter; Width; Imager ]
+let kinds = [ Eq; Compressor; Multiband; Limiter; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Exciter; Cabinet ""; Width; Imager ]
 
 (* a parameter: its name, its range, its default, its unit; stepped:
    whole numbers only (a switch, a choice) *)
@@ -58,13 +63,18 @@ let name = function
   | Multiband -> "Multiband" | Imager -> "Imager" | Exciter -> "Exciter"
   | Convolution "" -> "Convolution"
   | Convolution f -> "Conv " ^ Filename.remove_extension (Filename.basename f)
+  | Cabinet "" -> "Cabinet"
+  | Cabinet f -> "Cab " ^ Filename.remove_extension (Filename.basename f)
   | Plugin k ->
     (match Hashtbl.find_opt plugins k with
      | Some i -> i.p_name
      | None -> match String.rindex_opt k '#' with Some j -> String.sub k (j + 1) (String.length k - j - 1) | None -> k)
 
 (* how a project names it *)
-let key = function Plugin k -> "clap:" ^ k | Convolution f -> "conv:" ^ f | k -> name k
+let key = function Plugin k -> "clap:" ^ k | Convolution f -> "conv:" ^ f | Cabinet f -> "cab:" ^ f | k -> name k
+
+(* the cabinets made (no file): a speaker's curve each, from filters *)
+let cabinets = [| "4x12 closed"; "2x12"; "1x12 open" |]
 
 let p ?(log = false) pname lo hi def unit_ = { pname; lo; hi; def; unit_; log; stepped = false }
 
@@ -107,6 +117,10 @@ let params = function
           p ~log:true (b ^ " release") 10. 2000. (if b = "low" then 250. else 150.) "ms"; p (b ^ " makeup") 0. 24. 0. "dB" ])
       [ "low"; "mid"; "high" ]
     @ [ { (p "solo" 0. 3. 0. "") with stepped = true } ]
+  | Cabinet _ ->
+    [ { (p "cabinet" 0. (float (Array.length cabinets - 1)) 0. "") with stepped = true };
+      p ~log:true "low cut" 20. 500. 70. "Hz"; p ~log:true "high cut" 1000. 20000. 20000. "Hz";
+      p "mix" 0. 1. 1. ""; p "output" (-24.) 12. 0. "dB" ]
   | Exciter ->
     [ p ~log:true "frequency" 500. 12000. 3000. "Hz"; p "drive" 0. 24. 9. "dB";
       { (p "mode" 0. 1. 0. "") with stepped = true }; p "amount" 0. 1. 0.3 ""; p "output" (-12.) 12. 0. "dB" ]
@@ -269,7 +283,7 @@ let make ?(eid = -1) rate k =
   | Chorus | Flanger -> let n = int_of_float (0.05 *. r) in S_mod { ml = (line n, line n); phase = 0.; fb_l = 0.; fb_r = 0. }
   | Gate -> S_gate { genv = 0.; g = 0.; held = 0 }
   | DeEsser -> S_dess { dl = bq (); dr = bq (); sl = bq (); sr = bq (); dfreq = 0.; denv = 0.; dgr = 0.; sg = 1. }
-  | Convolution _ -> S_conv { ckey = ("", -1, 0., 0.); eng = None; pbuf = Array.make (int_of_float (0.21 *. r) + 2) 0.; pw = 0;
+  | Cabinet _ | Convolution _ -> S_conv { ckey = ("", -1, 0., 0.); eng = None; pbuf = Array.make (int_of_float (0.21 *. r) + 2) 0.; pw = 0;
                               xs = [||]; wl = [||]; wr = [||];
                               hp_l = 0.; hp_r = 0.; hx_l = 0.; hx_r = 0.; lp_l = 0.; lp_r = 0. }
   | Width -> S_none
@@ -278,6 +292,18 @@ let make ?(eid = -1) rate k =
   | Imager -> S_img { il = bands3 (); ir = bands3 (); lr = Array.make 4 0.; ll = Array.make 4 0.; rr2 = Array.make 4 0. }
 
 let db_to x = 10. ** (x /. 20.)
+
+(* a cabinet made: a unit impulse through its speaker's curve (biquads), 4096
+   frames *)
+let cabinet_ir rate idx =
+  let r = float rate in
+  let stage t f g q = let b = bq () in design b r t f g q; b in
+  let chain = match idx with
+    | 0 -> [ stage 4. 75. 0. 0.9; stage 2. 110. 4. 1.5; stage 2. 500. (-3.) 1.; stage 2. 2200. 5. 1.2;
+             stage 5. 4500. 0. 0.8; stage 5. 4500. 0. 0.8 ]
+    | 1 -> [ stage 4. 90. 0. 0.8; stage 2. 130. 3. 1.4; stage 2. 2800. 4. 1.5; stage 5. 5500. 0. 0.7; stage 5. 5500. 0. 0.7 ]
+    | _ -> [ stage 4. 110. 0. 0.7; stage 2. 1600. 3. 1.; stage 2. 3500. 3. 2.; stage 5. 6500. 0. 0.7; stage 5. 6500. 0. 0.7 ] in
+  Array.init 4096 (fun i -> List.fold_left (fun x b -> run b x) (if i = 0 then 1. else 0.) chain)
 let to_db x = if x <= 1e-12 then -240. else 20. *. log10 x
 let coef rate ms = if ms <= 0. then 0. else exp (-1. /. (ms *. 0.001 *. float rate))
 
@@ -544,6 +570,44 @@ let process rate k (v : float array) s (a : float array) n =
          let m = 0.5 *. (c.lp_l +. c.lp_r) and s = 0.5 *. (c.lp_l -. c.lp_r) *. wd in
          a.(2 * f) <- l *. (1. -. mix) +. (m +. s) *. mix;
          a.(2 * f + 1) <- rr *. (1. -. mix) +. (m -. s) *. mix
+       done)
+  | Cabinet file, S_conv c ->
+    let idx = max 0 (min (Array.length cabinets - 1) (int_of_float (Float.round v.(0)))) in
+    let key = (file, (if file = "" then idx else -1), 0., 0.) in
+    if key <> c.ckey then begin
+      c.ckey <- key;
+      let made () = let h = cabinet_ir rate idx in (h, Array.copy h) in
+      let l, rr =
+        if file = "" then made ()
+        else match !ir_file file rate with
+          | Some (l, rr) when Array.length l > 0 -> (l, rr)
+          | _ -> !ir_failed file; made () in
+      (* (unity for a flat spectrum: its energy one) *)
+      let l, rr = Conv.normalize l rr in
+      c.eng <- Some (Conv.create l rr)
+    end;
+    (match c.eng with
+     | None -> ()
+     | Some eng ->
+       if Array.length c.xs < n then (c.xs <- Array.make n 0.; c.wl <- Array.make n 0.; c.wr <- Array.make n 0.);
+       for f = 0 to n - 1 do c.xs.(f) <- 0.5 *. (a.(2 * f) +. a.(2 * f + 1)) done;
+       Conv.process eng c.xs c.wl c.wr n;
+       let k_hp = exp (-2. *. Float.pi *. v.(1) /. r) and k_lp = exp (-2. *. Float.pi *. Float.min v.(2) (0.45 *. r) /. r) in
+       let mix = v.(3) and out = db_to v.(4) in
+       let lp_on = v.(2) < 19999. in
+       for f = 0 to n - 1 do
+         let l = a.(2 * f) and rr = a.(2 * f + 1) in
+         let wl = c.wl.(f) and wr = c.wr.(f) in
+         let hl = k_hp *. (c.hp_l +. wl -. c.hx_l) and hr = k_hp *. (c.hp_r +. wr -. c.hx_r) in
+         c.hx_l <- wl; c.hx_r <- wr; c.hp_l <- hl; c.hp_r <- hr;
+         let ol, orr =
+           if lp_on then begin
+             c.lp_l <- k_lp *. c.lp_l +. (1. -. k_lp) *. hl;
+             c.lp_r <- k_lp *. c.lp_r +. (1. -. k_lp) *. hr;
+             (c.lp_l, c.lp_r)
+           end else (hl, hr) in
+         a.(2 * f) <- (l *. (1. -. mix) +. ol *. mix) *. out;
+         a.(2 * f + 1) <- (rr *. (1. -. mix) +. orr *. mix) *. out
        done)
   | Width, _ ->
     let wd = v.(0) in

@@ -82,6 +82,16 @@ let () =
   let l2 = db (at low 400. 12000) -. db (at low 200. 12000) in
   check (Printf.sprintf "exciter: a 200 Hz tone, its 2nd at %.1f dB (none)" l2) (l2 < -60.)
 
+(* a cabinet made: a speaker's fall above 5 kHz, its low cut *)
+let () =
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params (Fx.Cabinet ""))) in
+  let n = 24000 in
+  let lvl hz = let o = run (Fx.Cabinet "") v (sine ~amp:0.3 hz n) in let m = ref 0. in
+    Array.iteri (fun i x -> if i >= 2 * 12000 then m := Float.max !m (Float.abs x)) o; db !m in
+  let a2k = lvl 2000. and a9k = lvl 9000. and a40 = lvl 40. in
+  check (Printf.sprintf "cabinet: 9 kHz %.1f dB under 2 kHz" (a2k -. a9k)) (a2k -. a9k > 20.);
+  check (Printf.sprintf "cabinet: 40 Hz %.1f dB under 2 kHz" (a2k -. a40)) (a2k -. a40 > 10.)
+
 (* the convolution: against the sum itself, responses of several lengths
    (within the head, at its end, into each FFT level, past them) *)
 let () =

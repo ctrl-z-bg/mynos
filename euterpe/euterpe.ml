@@ -1007,9 +1007,12 @@ let ir_length path =
 
 let is_ir_file f = let l = String.lowercase_ascii f in Filename.check_suffix l ".wav" || Filename.check_suffix l ".flac"
 
-let ir_library () =
-  let made = Array.to_list (Array.mapi (fun i n ->
+let ir_library ?(cab = false) () =
+  let made = if cab then Array.to_list (Array.mapi (fun i n ->
+      { ipath = ""; imade = i; iname = n; ikind = "Made"; isource = "Euterpe (made from a speaker's curve)"; ilen = 0. }) Fx.cabinets)
+    else Array.to_list (Array.mapi (fun i n ->
       { ipath = ""; imade = i; iname = n; ikind = "Made"; isource = "Euterpe (made, any size)"; ilen = 0. }) Conv.spaces) in
+  let ir_bundled_dirs = if cab then [] else ir_bundled_dirs in
   let bundled = List.concat_map (fun d ->
       let credits = try In_channel.with_open_text (Filename.concat d "CREDITS.txt") In_channel.input_all
                         |> String.split_on_char '\n'
@@ -1030,8 +1033,9 @@ let ir_library () =
     with Sys_error _ -> [] in
   made @ bundled @ yours
 
+let is_cabinet st eid = match find_effect (project st) eid with Some (_, { kind = Fx.Cabinet _; _ }) -> true | _ -> false
 let open_ir_picker (ui : Gui.ui) st eid =
-  st.ir_pick <- Some { ieid = eid; iq = ""; isel = 0; itop = 0; ilist = ir_library () };
+  st.ir_pick <- Some { ieid = eid; iq = ""; isel = 0; itop = 0; ilist = ir_library ~cab:(is_cabinet st eid) () };
   ui.field <- 81;
   ui.clicked <- false
 
@@ -1040,7 +1044,9 @@ let ir_now st eid =
   match find_effect (project st) eid with
   | Some (_, { kind = Fx.Convolution ""; values; _ }) ->
     Conv.spaces.(max 0 (min (Array.length Conv.spaces - 1) (int_of_float (Float.round values.(0))))) ^ " (made)"
-  | Some (_, { kind = Fx.Convolution f; _ }) ->
+  | Some (_, { kind = Fx.Cabinet ""; values; _ }) ->
+    Fx.cabinets.(max 0 (min (Array.length Fx.cabinets - 1) (int_of_float (Float.round values.(0))))) ^ " (made)"
+  | Some (_, { kind = (Fx.Convolution f | Fx.Cabinet f); _ }) ->
     (match List.find_opt (fun e -> e.ipath = f) (ir_library ()) with
      | Some e -> e.iname | None -> Filename.remove_extension (Filename.basename f))
   | _ -> ""
@@ -1055,7 +1061,8 @@ let draw_ir_picker ui st =
     Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
     Gfx.fill g x y bw bh c_panel_hi;
     Gfx.rect g x y bw bh c_text;
-    text ~bold:true g (x + 14) (y + 10) "A space for the convolution reverb";
+    let cab = is_cabinet st pk.ieid in
+    text ~bold:true g (x + 14) (y + 10) (if cab then "A cabinet (its impulse response)" else "A space for the convolution reverb");
     ui.field <- 81;
     text ~c:c_dim g (x + 14) (y + 39) "Search";
     let q = Gui.text_field ui 81 (x + 100) (y + 36) (bw - 114) pk.iq in
@@ -1105,9 +1112,10 @@ let draw_ir_picker ui st =
         let e = shown.(i) in
         st.ir_pick <- None; ui.field <- 0;
         edit st (fun p ->
-            if e.ipath = "" then set_param (set_kind p pk.ieid (Fx.Convolution "")) pk.ieid 0 (float e.imade)
-            else set_kind p pk.ieid (Fx.Convolution e.ipath));
-        st.status <- "The reverb's space: " ^ e.iname
+            let k f = if cab then Fx.Cabinet f else Fx.Convolution f in
+            if e.ipath = "" then set_param (set_kind p pk.ieid (k "")) pk.ieid 0 (float e.imade)
+            else set_kind p pk.ieid (k e.ipath));
+        st.status <- (if cab then "The cabinet: " else "The reverb's space: ") ^ e.iname
       | Some _ ->
         st.ir_pick <- None; ui.field <- 0;
         st.ir_for <- Some pk.ieid;
@@ -1200,7 +1208,13 @@ let draw_fx_panel ui st x0 x1 =
       let g = ui.Gui.g and y = mixer_y ui + 6 and h = mixer_h - 12 in
       let x0 = if x1 - x0 < 520 then max 6 (x1 - 620) else x0 in
       (* (the dynamics: as wide as their curve, meter and knobs) *)
-      let x1 = if Fx.has_curve e.kind || e.kind = Fx.Multiband || e.kind = Fx.Imager then min x1 (x0 + dyn_w) else x1 in
+      (* (built-in effects but the EQ: as wide as their knobs, or their
+         curve, meter and knobs; the header's buttons at least) *)
+      let x1 = match e.kind with
+        | Fx.Eq | Fx.Plugin _ -> x1
+        | k when Fx.has_curve k || k = Fx.Multiband || k = Fx.Imager -> min x1 (x0 + dyn_w)
+        | (Fx.Convolution _ | Fx.Cabinet _) as k -> min x1 (x0 + max 860 (20 + 96 * List.length (Fx.params k)))   (* (its file's button) *)
+        | k -> min x1 (x0 + max dyn_w (20 + 96 * List.length (Fx.params k))) in
       let w = x1 - x0 in
       Gfx.fill g x0 y w h c_panel_hi;
       Gfx.rect g x0 y w h c_line;
@@ -1208,8 +1222,8 @@ let draw_fx_panel ui st x0 x1 =
       (* (the chain's room: up to this page's buttons on the right) *)
       let right = match e.kind with
         | Fx.Eq -> 304
-        | Fx.Convolution "" -> 424
-        | Fx.Convolution _ -> 566
+        | Fx.Convolution "" | Fx.Cabinet "" -> 424
+        | Fx.Convolution _ | Fx.Cabinet _ -> 566
         | Fx.Multiband | Fx.Imager -> 240    (* (a band's knobs: no pages) *)
         | Fx.Plugin _ -> if List.length (Fx.params e.kind) > 8 then 470 else 330
         | _ -> if List.length (Fx.params e.kind) > 8 then 384 else 240 in
@@ -1453,6 +1467,9 @@ let draw_fx_panel ui st x0 x1 =
            ignore f;
            if button ui (x1 - 420) (y + 4) 150 20 "Space..." then open_ir_picker ui st eid;
            text ~c:c_auto g (x0 + 10) (y + h - 26) ("Space: " ^ ir_now st eid)
+         | Fx.Cabinet _ ->
+           if button ui (x1 - 420) (y + 4) 150 20 "Cabinet..." then open_ir_picker ui st eid;
+           text ~c:c_auto g (x0 + 10) (y + h - 26) ("Cabinet: " ^ ir_now st eid)
          | _ -> ());
         (* a knob a setting: its name over it, its value under it; in a row,
            or for a plugin with many, rows and pages *)
@@ -1499,6 +1516,8 @@ let draw_fx_panel ui st x0 x1 =
               let label = match e.kind with
                 | Fx.Multiband when i = 17 -> [| "off"; "low"; "mid"; "high" |].(max 0 (min 3 (int_of_float (Float.round v))))
                 | Fx.Exciter when i = 2 -> if v >= 0.5 then "tape" else "tube"
+                | Fx.Cabinet f when i = 0 ->
+                  if f = "" then Fx.cabinets.(max 0 (min (Array.length Fx.cabinets - 1) (int_of_float (Float.round v)))) else "(the file)"
                 | Fx.DeEsser when i = 4 -> if v >= 0.5 then "wide" else "split"
                 | Fx.DeEsser when i = 5 -> if v >= 0.5 then "the band" else "off"
                 | Fx.Convolution f when i = 0 ->
@@ -2742,7 +2761,7 @@ let export_with st =
 let builtin_cat = function
   | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Multiband | Fx.Limiter | Fx.Gate | Fx.DeEsser -> "Dynamics"
   | Fx.Reverb | Fx.Convolution _ -> "Reverb" | Fx.Delay -> "Delay"
-  | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width | Fx.Imager -> "Utility" | Fx.Exciter -> "Saturation" | Fx.Plugin _ -> "Other"
+  | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width | Fx.Imager -> "Utility" | Fx.Exciter -> "Saturation" | Fx.Cabinet _ -> "Guitar" | Fx.Plugin _ -> "Other"
 
 let all_picks () =
   List.map (fun k -> { pk = P_builtin k; pname = Fx.name k; pcat = builtin_cat k; pvendor = "Euterpe"; pformat = "Built-in"; pch = "stereo" }) Fx.kinds
@@ -3327,7 +3346,9 @@ let () =
        | Some (Gui.Picked path) -> open_project st path
        | _ -> ());
       (match Gui.file_picker ui 7, st.ir_for with
-       | Some (Gui.Picked path), Some eid -> edit st (fun p -> set_kind p eid (Fx.Convolution path)); st.ir_for <- None
+       | Some (Gui.Picked path), Some eid ->
+         let cab = is_cabinet st eid in
+         edit st (fun p -> set_kind p eid (if cab then Fx.Cabinet path else Fx.Convolution path)); st.ir_for <- None
        | Some _, _ -> st.ir_for <- None
        | None, _ -> ());
       take_reopened st;
