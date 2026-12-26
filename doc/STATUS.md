@@ -5603,3 +5603,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   refused a stream that a shared ring follows (mynos-45en). A check for each.
 - **2026-12-26** — The stress test's first measure of the memory waits until it is
   steady (mynos-jkgy): on a busy machine it failed now and then, without a leak.
+- **2026-12-26** — The System window shows a recording's processes from the rows'
+  start: the scroll of the recording before could hide them (mynos-uru0, the check
+  that failed now and then on the i386).

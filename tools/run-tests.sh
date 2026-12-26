@@ -1958,8 +1958,10 @@ PY
     # a recording of another boot (tests/greeter/old-boot.trc: greeter was
     # pid 14, which is gui here) in the System window (its tab, the sixth):
     # greeter, which served a call, a ghost among the services
-    # (a click places the field's cursor: End first, then erase)
-    click 850 12; sleep 2; click 100 119; sleep 1
+    # (a click places the field's cursor: End first, then erase). Live, and
+    # the services scrolled by their arrow first: the new recording shows them
+    # from their start (mynos-uru0: a replayed call to fontd left them there)
+    click 850 12; sleep 2; click 813 117; sleep 1; click 1003 296; sleep 1; click 100 119; sleep 1
     tools/type-keys.py "$tmp/mon-g" '{end}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}/home/user/old-boot.trc'
     click 364 117
     # (the ghost waited for, not 5 s: once missing in a whole suite, mynos-uru0)

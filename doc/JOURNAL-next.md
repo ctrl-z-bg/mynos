@@ -5126,3 +5126,22 @@ in the part measured.
 
 **Lesson.** Of two measures compared, look at which one is unusual before looking for a
 leak.
+
+## 2026-12-26 — The System window: another recording's ghost out of sight (mynos-uru0)
+
+**Symptom.** "another boot's service, a ghost" failed in a whole suite now and then, on
+the i386, 30 seconds waited or not. The second time the screens were kept.
+
+**Diagnosis.** In the screen the recording is open, with three ghosts among the programs.
+The one looked for, a service of pid 14, is not there: the row of the services begins at
+pid 17, scrolled.
+
+**Cause.** A step of a recording scrolls the rows to show its processes. The test had
+stopped the recording before at its third step, a call that changes from run to run: when
+it was to fontd, at the row's end, the row stayed there for the next recording too.
+
+**Fix.** A recording opened starts with the rows at their start. The test scrolls the
+services on purpose before it opens the recording, so that it tries this every time.
+
+**Lesson.** A longer wait hid nothing here, and the screens of the failure said it at once:
+a check that fails now and then keeps what it saw.
