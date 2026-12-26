@@ -226,7 +226,8 @@ the system's (`login -t`) that holds a pty; in it login makes the shell the othe
 user's, as in a session of sshd's. `su` stays the first user's, at its window, and
 carries keys, text and the window's size between the two. The system's port is one for all, so
 that pty answers its user, the system, and who descends from it (a `su` inside), nobody
-else (`mynos_ptyFor`). The window closed, the terminal hangs up. Who has the window sees what is
+else (`mynos_forkptyFor`). And as the system reaches every port, `login -t` says nothing on one
+that is not of the process that asked. The window closed, the terminal hangs up. Who has the window sees what is
 done in it, as with any `su`.
 
 **Another machine** (ipcd) asks as the system; the disk it is given is without the
@@ -400,7 +401,8 @@ what it touches, by ext2fs, with the caller's user and groups as the kernel says
 they are used, a folder at a time between the requests: 1000 becomes 0 in `/etc`, `/var` and
 `/usr/local`, the homes 0700 and their users', `/home/shared` as above. Then the mark is
 written, `/etc/permissions`, last: a power cut before it, and the next start does it again,
-which changes nothing twice. Until then the homes are held to `Homes`. A disk made by
+which changes nothing twice. 100000 files take about a minute (i386, KVM), ext2fs's memory
+stays at 12 MB, and a command meanwhile takes as long as after. Until then the homes are held to `Homes`. A disk made by
 `tools/ext2-disk.py` has the mark already. On a Linux machine a card's `/etc` then needs
 `sudo` (`ext2-system-disk.md`, choice 4).
 

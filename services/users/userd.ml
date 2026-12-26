@@ -113,8 +113,12 @@ let is_admin (u : Users.entry) = List.mem "admin" u.e_groups
 
 (* made by us, and given to its user where the disk keeps owners *)
 let folder path uid gid mode =
-  if not (Sys.file_exists path) then Unix.mkdir path 0o755;
-  (try Unix.chown path uid gid; Unix.chmod path mode with Unix.Unix_error _ -> ())
+  (* (one that is there is as its user left it: asked for at each login, a home opened
+     with chmod was closed again) *)
+  if not (Sys.file_exists path) then begin
+    Unix.mkdir path 0o755;
+    (try Unix.chown path uid gid; Unix.chmod path mode with Unix.Unix_error _ -> ())
+  end
 
 let make_home (u : Users.entry) = folder u.e_home u.e_number u.e_number 0o700
 
@@ -376,7 +380,7 @@ let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
       let u = find name (fst (locked the_list)) in
       if String.exists (fun c -> c < ' ' || c > '~') term then refuse "invalid: a terminal's name";
       let pid = Mynos.spawn ~env:[| "TERM=" ^ (if term = "" then "linux" else term); "PATH=/usr/local/bin:/bin:/sbin" |] "/bin/login"
-          [| "login"; "-t"; u.e_name; string_of_int u.e_number; string_of_int port; command |] in
+          [| "login"; "-t"; u.e_name; string_of_int u.e_number; string_of_int port; string_of_int caller.pid; command |] in
       ignore (Thread.create (fun () -> try ignore (Mynos.wait pid) with Mynos.Error _ -> ()) ());
       log "a terminal for %s (pid %d), asked by pid %d" name pid caller.pid;
       pid }

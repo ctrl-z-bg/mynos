@@ -36,6 +36,7 @@ expect("the homes' folder is the system's alone, an administrator's neither", U,
 expect("  even with the disk's root open to all", U, "chmod,/mnt/disk0,777", "ok")
 expect("  (ale)", A, "make,/mnt/disk0/hers,644", "ok", "mv,/mnt/disk0/home,/mnt/disk0/homes", "EACCES", "rm,/mnt/disk0/hers", "ok")
 expect("  (and closed again)", U, "chmod,/mnt/disk0,755", "ok")
+expect("her home is still as she opened it, after another login", A, "stat,/mnt/disk0/home/ale", "711 1001 1001")
 expect("access answers as open does", U, "access,%s/ale/a,r" % H, "ok", "access,%s/ale/a,w" % H, "EACCES", "access,%s/ale/c,r" % H, "EACCES", "access,%s/ale/d,x" % H, "ok",
        "access,%s/ale/d,w" % H, "EACCES", "access,/etc/users,w", "ok", "access,/etc/users,x", "EACCES")
 expect("a file to write and not to read; to read and not to write, its owner's too", A, "chmod,/home/user/b,222", "ok", "read,/home/user/b", "EACCES", "both,/home/user/b", "EACCES",

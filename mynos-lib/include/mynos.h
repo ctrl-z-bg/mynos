@@ -236,9 +236,9 @@ int mynos_inFront(int pid);
    permission may be taken away), and whether that one's are to hear and see
    nothing now */
 int mynos_atScreen(void);
-/* a pty of the system's (its master) that holds that user's session: other users'
-   programs are refused, but those that descend from us */
-int mynos_ptyFor(int master, int user);
+/* forkpty for a program of the system's that holds that user's session: other users'
+   programs are refused there, but those that descend from us */
+int mynos_forkptyFor(int * master, int user);
 int mynos_userOf(int pid);
 int mynos_roomUser(int pid);
 static inline int mynos_isAway(int user, int at) { return user != 0 && (user < 0 || user != at); }

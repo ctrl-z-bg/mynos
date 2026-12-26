@@ -10,6 +10,8 @@
      traced start|stop|chunk          asked of the service trace
      traced hold SECONDS              started, and stopped after that long
      others                           rtcd asked for the events of any call there is
+     hear SECONDS                     what comes to a port of ours, the name ear
+     terminal USER PASSWORD NAME      userd asked for su's terminal at the port of NAME
      ring                             mediad asked for the microphone as rtcd does *)
 
 let say fmt = Printf.ksprintf (fun s -> Printf.printf "share: %s\n%!" s) fmt
@@ -114,5 +116,14 @@ let () =
   | [ "traced"; "hold"; s ] -> traced "start"; Mynos.sleep (float_of_string s); traced "stop"
   | "traced" :: l -> List.iter traced l
   | [ "ring" ] -> ring ()
+  | [ "hear"; s ] ->
+    let port = Mynos.register "ear" in
+    say "listening";
+    ignore (Thread.create (fun () -> Thread.delay (float_of_string s); say "heard: nobody"; exit 0) ());
+    let ch = Mynos.listen port in
+    try_ "heard" (fun () -> Printf.sprintf "%S" (Mynos.recv ~timeout:8. ch)); exit 0
+  | [ "terminal"; user; password; name ] ->
+    try_ ("terminal at " ^ name) (fun () -> ignore (Users.call (Users.Terminal (user, password, (Mynos.lookup name, "", "echo spoken")))); "started");
+    Mynos.sleep 3.
   | [ "others" ] -> others ()
   | _ -> exit 2

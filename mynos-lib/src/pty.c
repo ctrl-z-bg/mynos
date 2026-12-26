@@ -72,7 +72,7 @@ struct pty {
   struct termios tio;                   /* as the master is told */
   int cols, rows;
   int leader, foreground;
-  int user;                             /* 0, or whose session the system's process has here (mynos_ptyFor) */
+  int user;                             /* 0, or whose session the system's process has here (mynos_forkptyFor) */
   int clients[CLIENTS], nclients;
   struct read { int ch, max, caller; long long end; } reads[WAITING];
   int nreads;
@@ -369,18 +369,6 @@ static int allowed(struct pty * t, int caller)
   if (u == 0 || u == t->user) return 1;
   for (i = 0, p = caller; i < 64 && p > 1; i++) if ((p = parent_of(p)) == t->pid) return 1;
   return 0;
-}
-
-int mynos_ptyFor(int fd, int user)
-{
-  struct pty * t;
-  unsigned int n;
-  int r = -1;
-  if (ioctl(fd, TIOCGPTN, &n) < 0) return -1;
-  pthread_mutex_lock(&lock);
-  for (t = ptys; t; t = t->next) if (t->pid == getpid() && t->open && t->n == (int)n) { t->user = user; r = 0; }
-  pthread_mutex_unlock(&lock);
-  return r;
 }
 
 static void request(struct pty * t, int ch, wire_reader * r)
@@ -810,11 +798,20 @@ int openpty(int * m, int * s, char * name, const struct termios * tio, const str
   return 0;
 }
 
-int forkpty(int * m, char * name, const struct termios * tio, const struct winsize * ws)
+static int fork_in(int * m, char * name, const struct termios * tio, const struct winsize * ws, int user)
 {
   int a, b;
   pid_t pid;
   if (openpty(&a, &b, name, tio, ws) < 0) return -1;
+  /* (before anything runs in it, or anybody has asked: no moment when it is all's) */
+  if (user) {
+    struct pty * t;
+    unsigned int n;
+    ioctl(a, TIOCGPTN, &n);
+    pthread_mutex_lock(&lock);
+    for (t = ptys; t; t = t->next) if (t->pid == getpid() && t->open && t->n == (int)n) t->user = user;
+    pthread_mutex_unlock(&lock);
+  }
   if ((pid = fork()) < 0) { int e = errno; close(a); close(b); errno = e; return -1; }
   if (pid == 0) {
     close(a);
@@ -825,4 +822,14 @@ int forkpty(int * m, char * name, const struct termios * tio, const struct winsi
   close(b);
   *m = a;
   return pid;
+}
+
+int forkpty(int * m, char * name, const struct termios * tio, const struct winsize * ws)
+{
+  return fork_in(m, name, tio, ws, 0);
+}
+
+int mynos_forkptyFor(int * m, int user)
+{
+  return fork_in(m, NULL, NULL, NULL, user);
 }

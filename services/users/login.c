@@ -25,7 +25,8 @@
                                        user's that no other reaches: in a
                                        terminal that the system holds, and su
                                        carries keys and text between the two
-     login -t NAME NUMBER PORT COMMAND that terminal (userd starts it)
+     login -t NAME NUMBER PORT PID COMMAND   that terminal, for process PID,
+                                       which has the port (userd starts it)
      sudo COMMAND ARGS...              the command as the system's (user 0), for
                                        an administrator, with one's own
                                        password; it holds five minutes in the
@@ -341,23 +342,34 @@ static void * from_window(void * arg)
   _exit(1);
 }
 
+/* (a port that nobody listens on: not for ever) */
+static void * too_late(void * arg)
+{
+  (void)arg;
+  mynos_sleep(10000000);
+  if (link_ch < 0) _exit(1);
+  return NULL;
+}
+
 static int terminal(int argc, char ** argv)
 {
   static char b[PIECE];
-  char * run[] = { "login", "-f", NULL, NULL, NULL, NULL, NULL };
   pthread_t t;
-  int n, status = 0, code;
-  if (argc != 6 || getuid() != 0 || mynos_userOf(0) != 0) { fprintf(stderr, "login: -t is userd's\n"); return 2; }
-  if ((link_ch = mynos_connectToPort(atoi(argv[4]))) < 0) return 1;
-  run[2] = argv[2];
-  if (argv[5][0]) { run[3] = "ocamlrun"; run[4] = "/bin/sh.byte"; run[5] = "-c"; }
-  shell_pid = forkpty(&master, NULL, NULL, NULL);
+  const char * command = argc > 6 ? argv[6] : "";
+  int n, status = 0, code, ch;
+  if (argc != 7 || getuid() != 0 || mynos_userOf(0) != 0) { fprintf(stderr, "login: -t is userd's\n"); return 2; }
+  /* the port is of who asked userd, or not a word is said: the system reaches every
+     port, and a user who named another's would have it speak there */
+  if (pthread_create(&t, NULL, too_late, NULL) != 0 || (ch = mynos_connectToPort(atoi(argv[4]))) < 0) return 1;
+  if (mynos_channelPeer(ch) != atoi(argv[5])) { mynos_log("login: a port that is not process %s's: no terminal\n", argv[5]); return 1; }
+  link_ch = ch;
+  shell_pid = mynos_forkptyFor(&master, atoi(argv[3]));
   if (shell_pid == 0) {
-    if (argv[5][0]) { char * c[] = { "login", "-f", argv[2], "ocamlrun", "/bin/sh.byte", "-c", argv[5], NULL }; execv("/bin/login", c); }
-    else execv("/bin/login", run);
+    char * c[] = { "login", "-f", argv[2], command[0] ? "ocamlrun" : NULL, "/bin/sh.byte", "-c", (char *)command, NULL };
+    execv("/bin/login", c);
     _exit(127);
   }
-  if (shell_pid < 0 || mynos_ptyFor(master, atoi(argv[3])) < 0) {
+  if (shell_pid < 0) {
     say('o', "su: no terminal\r\n", 17);
     code = 1;
     say('x', &code, sizeof code);

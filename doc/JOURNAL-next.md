@@ -5431,3 +5431,16 @@ typed in `sh` changed the shell's own redirections only.
 **Fix.** `child_env` adds it, as the other two do.
 
 **Lesson.** Three ways to start a program are three places to hand things down.
+
+## 2026-12-26 — A home opened with chmod closed again at the next login (mynos-t6ra.5, branch perms)
+
+**Symptom.** modes.py, a check added for something else: ale's home, which she had made 711,
+was refused to the first user as if it were 700.
+
+**Cause.** userd makes a user's home at each login, if it is not there, and gave it owner
+and mode each time, there or not. On FAT, and while the modes stopped nobody, that did nothing.
+
+**Fix.** Owner and mode only to a home just made.
+
+**Lesson.** "Make sure that it is so" at each start undoes what a person changed since.
+The check passed until a login came between the `chmod` and the look.

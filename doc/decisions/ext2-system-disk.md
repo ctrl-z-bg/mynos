@@ -115,7 +115,9 @@ may what (`users.md`, step 5), and what is the system's cannot be the first user
 `/etc`, `/var` and `/usr/local` belong to 0, on the disks already made too, put in order
 once at their first start. The homes stay their users', so 1000 for the first. What this
 choice avoided comes back, knowingly: on a Linux machine, editing the card's
-`etc/secrets/wifi.env` needs `sudo`.
+`etc/secrets/wifi.env` needs `sudo`. An older MyNOS started from a converted disk works as
+before, as it only shows owners and modes; what it makes meanwhile in `/etc` is 1000's again,
+and the newer one, finding the mark, leaves that as it is.
 
 ## 5. The first settings, from any computer
 
