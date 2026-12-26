@@ -74,7 +74,10 @@ Named for the muse of music, as MyNOS's programs are for the myths
   shelf at its frequency, its gain the band's reduction: subtracting a
   high-passed band barely lowered a tone near the corner, its phase
   turned), stereo width; the dynamics' static curves drawn with the
-  detector's level a dot, their gain reduction a reverse meter; a
+  detector's level a dot, their gain reduction a reverse meter, the
+  curve dragged (threshold, ratio, ceiling; the knee by the wheel), each
+  part and its knob one colour (the owner's, 2026-12-26), the panel only
+  as wide as curve, meter and knobs; a
   track's gain, pan, mute, solo; sends, buses, the master's chain.
   Meters for mastering: peak and true peak, RMS, loudness (EBU R128:
   momentary, short-term, integrated LUFS).

@@ -1113,7 +1113,19 @@ let draw_ir_picker ui st =
         Gui.open_file_picker ~title:"An impulse response (WAV, FLAC)" ~dir:"/home/user" ~filter:is_ir_file 7
       | None -> ()
 
-let curve_side = 290                      (* a dynamics panel's curve and meter, at its right *)
+let curve_side = 326                      (* a dynamics panel's curve and meter, at its left *)
+let dyn_w = 660                           (* its width *)
+(* a dynamics knob's colour, as the part of the curve it moves *)
+let pc_thr = 0xF5D04A and pc_ratio = 0x4FC3F7 and pc_knee = 0xBA8CF0 and pc_gain = 0x6CD48A and pc_range = 0xF07878
+let pc_flat = 0xB8C0C8
+let param_colour k i = match k, i with
+  | (Fx.Compressor | Fx.Gate | Fx.Limiter), 0 | Fx.DeEsser, 1 -> Some pc_thr
+  | Fx.Compressor, 1 -> Some pc_ratio
+  | Fx.Compressor, 2 -> Some pc_knee
+  | Fx.Compressor, 5 | Fx.Limiter, 1 -> Some pc_gain
+  | Fx.DeEsser, 2 -> Some pc_range
+  | _ -> None
+let curve_drag : int option ref = ref None   (* what a drag on a curve moves: 0 the threshold, 1 the ratio, 2 the ceiling *)
 let draw_fx_panel ui st x0 x1 =
   (* the analyser listens to the EQ shown *)
   Atomic.set Mix.tap_eid (match st.sel_fx with
@@ -1127,6 +1139,8 @@ let draw_fx_panel ui st x0 x1 =
     | Some (where, e) ->
       let g = ui.Gui.g and y = mixer_y ui + 6 and h = mixer_h - 12 in
       let x0 = if x1 - x0 < 520 then max 6 (x1 - 620) else x0 in
+      (* (the dynamics: as wide as their curve, meter and knobs) *)
+      let x1 = if Fx.has_curve e.kind then min x1 (x0 + dyn_w) else x1 in
       let w = x1 - x0 in
       Gfx.fill g x0 y w h c_panel_hi;
       Gfx.rect g x0 y w h c_line;
@@ -1388,8 +1402,9 @@ let draw_fx_panel ui st x0 x1 =
                              | _ -> "No settings")
         else begin
           let curved = Fx.has_curve e.kind in
-          let room = if curved then w - 20 - curve_side else w - 20 in   (* (the curve and its meter at the right) *)
-          let cw = if n <= 8 then max 60 (min 96 (room / n)) else 96 in
+          let room = if curved then w - 10 - curve_side else w - 20 in   (* (the curve and its meter at the left) *)
+          let kx = if curved then x0 + curve_side else x0 + 10 in
+          let cw = if curved then max 60 (room / 4) else if n <= 8 then min 96 (room / n) else 96 in
           let cols = max 1 (room / cw) in
           let rows = if n <= cols then 1 else 2 in
           let per = cols * rows in
@@ -1405,13 +1420,13 @@ let draw_fx_panel ui st x0 x1 =
             if i < n then begin
               let q = params.(i) in
               let col = k mod cols and row = k / cols in
-              let cx = x0 + 10 + col * cw + cw / 2 and top = y + 34 + row * 122 in
+              let cx = kx + col * cw + cw / 2 and top = y + 34 + row * 122 in
               let name = q.Fx.pname in
               let name = if Gfx.label_width name > cw - 4 then String.sub name 0 (max 1 ((cw - 4) / Gfx.char_w)) else name in
               centred g cx top ~c:c_dim name;
               let v = if i < Array.length e.values then e.values.(i) else q.Fx.def in
               let ky = top + 50 in
-              let v' = knob ui cx ky 24 q v in
+              let v' = knob ui cx ky 24 ?colour:(param_colour e.kind i) q v in
               let v' = if q.Fx.stepped then Float.round v' else v' in
               if v' <> v then set i v';
               let label = match e.kind with
@@ -1431,7 +1446,7 @@ let draw_fx_panel ui st x0 x1 =
           let lin = Option.value (Hashtbl.find_opt st.gin eid) ~default:0. in
           let vals = Array.init (Array.length params) (fun i -> if i < Array.length e.values then e.values.(i) else params.(i).Fx.def) in
           let bs = min 200 (h - 64) in
-          let bx = x1 - curve_side + 26 and by = y + 34 in
+          let bx = x0 + 40 and by = y + 34 in
           let lo = -60. in
           let px db = bx + int_of_float (Float.round ((db -. lo) /. (0. -. lo) *. float (bs - 1))) in
           let py db = by + bs - 1 - int_of_float (Float.round ((Float.max lo (Float.min 0. db) -. lo) /. (0. -. lo) *. float (bs - 1))) in
@@ -1441,14 +1456,34 @@ let draw_fx_panel ui st x0 x1 =
               text ~c:c_dim g (bx - 24) (py db - 7) (Printf.sprintf "%.0f" db)) [ -48.; -36.; -24.; -12. ];
           text ~c:c_dim g (bx - 24) (by - 7) "0";
           Gfx.line g bx (by + bs - 1) (bx + bs - 1) by 0x47505A;             (* (1:1) *)
+          (* each part in the colour of the knob that moves it *)
+          let part x o = match e.kind with
+            | Fx.Compressor ->
+              let t = vals.(0) and k = vals.(2) in
+              if 2. *. (x -. t) < -. k then pc_flat else if k > 0. && 2. *. Float.abs (x -. t) <= k then pc_knee else pc_ratio
+            | Fx.Limiter -> if x +. vals.(1) < vals.(0) then pc_gain else pc_thr
+            | Fx.Gate -> if o = neg_infinity then pc_thr else pc_flat
+            | Fx.DeEsser -> if x -. o >= vals.(2) -. 0.01 && vals.(2) > 0. then pc_range else pc_flat
+            | _ -> pc_flat in
           let prev = ref None in
           for i = 0 to bs - 1 do
             let x = lo +. float i /. float (bs - 1) *. (0. -. lo) in
             let o = Fx.curve e.kind vals x in
             let yy = if o = neg_infinity then by + bs - 1 else py o in
-            (match !prev with Some (xp, yp) -> Gfx.line g xp yp (bx + i) yy c_play | None -> ());
+            let c = part x o in
+            (match !prev with Some (xp, yp) -> Gfx.line g xp yp (bx + i) yy c; Gfx.line g xp (yp + 1) (bx + i) (yy + 1) c | None -> ());
             prev := Some (bx + i, yy)
           done;
+          (* the makeup (the limiter's gain): an arrow lifting the curve, near its right *)
+          let lift = match e.kind with Fx.Compressor -> vals.(5) | Fx.Limiter -> vals.(1) | _ -> 0. in
+          if lift > 0.05 then begin
+            let ax = bx + bs - 14 in
+            let xa = lo +. float (ax - bx) /. float (bs - 1) *. (0. -. lo) in
+            let o = Fx.curve e.kind vals xa in
+            let y1 = py o and y0 = py (o -. lift) in
+            Gfx.fill g ax y1 2 (max 1 (y0 - y1)) pc_gain;
+            Gfx.line g (ax - 3) (y1 + 3) ax y1 pc_gain; Gfx.line g (ax + 4) (y1 + 3) (ax + 1) y1 pc_gain
+          end;
           if lin > 1e-5 then begin
             let x = Fx.to_db lin in
             if x >= lo then begin
@@ -1456,8 +1491,52 @@ let draw_fx_panel ui st x0 x1 =
               Gfx.fill g (px x - 3) (py o - 3) 7 7 c_text
             end
           end;
+          (* its handles: the threshold's point, the limiter's ceiling *)
+          let thr_i = match e.kind with Fx.Compressor | Fx.Gate -> Some 0 | Fx.DeEsser -> Some 1 | _ -> None in
+          (match thr_i with
+           | Some i ->
+             let t = vals.(i) in
+             let o = Fx.curve e.kind vals t in
+             Gfx.fill g (px t - 4) ((if o = neg_infinity then py t else py o) - 4) 9 9 pc_thr
+           | None -> Gfx.fill g bx (py vals.(0) - 1) bs 2 pc_thr);
           Gfx.rect g bx by bs bs c_line;
-          centred g (bx + bs / 2) (by + bs + 4) ~c:c_dim (if e.kind = Fx.DeEsser then "band in, dB (out up)" else "in, dB (out up)");
+          centred g (bx + bs / 2) (by + bs + 4) ~c:c_dim
+            (match e.kind with
+             | Fx.Compressor -> "drag: threshold, ratio; wheel: knee"
+             | Fx.Limiter -> "drag: the ceiling"
+             | _ -> "drag: the threshold");
+          (* dragged: what it began on moves with the pointer *)
+          let x_db mx = Float.max lo (Float.min 0. (lo +. float (mx - bx) /. float (bs - 1) *. (0. -. lo))) in
+          let y_db my = lo +. float (by + bs - 1 - my) /. float (bs - 1) *. (0. -. lo) in
+          let clampp i v = Float.max params.(i).Fx.lo (Float.min params.(i).Fx.hi v) in
+          let (qx, qy) = ui.press in
+          let inside x yy = x >= bx && x < bx + bs && yy >= by && yy < by + bs in
+          if ui.buttons land 1 <> 0 && inside qx qy then begin
+            let mode = match !curve_drag with
+              | Some m -> m
+              | None ->
+                let m = match e.kind with
+                  | Fx.Limiter -> 2
+                  | Fx.Compressor when abs (qx - px vals.(0)) > 8 && x_db qx > vals.(0) -> 1
+                  | _ -> 0 in
+                curve_drag := Some m; m in
+            let mx = ui.mx and my = ui.my in
+            (match mode, thr_i with
+             | 0, Some i -> let v = clampp i (Float.round (x_db mx *. 2.) /. 2.) in if v <> vals.(i) then set i v
+             | 1, _ ->
+               let xin = x_db mx and yout = y_db my -. vals.(5) and t = vals.(0) in
+               if xin -. t > 1. then begin
+                 let ratio = if yout -. t <= 0.05 then 20. else (xin -. t) /. (yout -. t) in
+                 let v = clampp 1 (Float.round (ratio *. 10.) /. 10.) in
+                 if v <> vals.(1) then set 1 v
+               end
+             | 2, _ -> let v = clampp 0 (Float.round (y_db my *. 2.) /. 2.) in if v <> vals.(0) then set 0 v
+             | _ -> ())
+          end
+          else if ui.buttons land 1 = 0 then curve_drag := None;
+          if e.kind = Fx.Compressor && ui.wheel <> 0 && Gui.hovered ui bx by bs bs then begin
+            set 2 (clampp 2 (vals.(2) -. float ui.wheel)); ui.wheel <- 0
+          end;
           (* the reverse meter: 0 at the top, 24 dB down *)
           let mx = bx + bs + 30 and mh = bs in
           Gfx.fill g mx by 14 mh c_bg;
