@@ -245,7 +245,7 @@ static int permissions(int port, char * ps) {
   /* (a boot module: the io and namespace privileges, init's to give;
      mynos-ewyy.1) */
   C("this process has the io and namespace privileges",
-    mynos_processInfo(getpid()) == (MYNOS_PROC_ALIVE | MYNOS_PRIV_IO | MYNOS_PRIV_NS));
+    mynos_processInfo(getpid()) == (MYNOS_PROC_ALIVE | MYNOS_PRIV_IO | MYNOS_PRIV_NS | MYNOS_PRIV_USERS));
   C("the semaphore is still ours", mynos_P(sem) == 0 && mynos_freeSem(sem) == 0);
   C("the kernel's semaphores are not ours", mynos_V(0) == MYNOS_ERR_DENY);
   pid = spawn_child(argv_io);

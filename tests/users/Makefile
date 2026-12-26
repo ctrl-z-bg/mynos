@@ -1,0 +1,38 @@
+# Whose a process is (native 52, mynos-t6ra, doc/decisions/users.md): the
+# kernel's part, run as a boot module (it has init's privileges) with a RAM
+# disk holding itself: it starts copies of itself and makes them another
+# user's
+include ../../mynos.mk
+CC = $(MYNOS_CC)
+CFLAGS = -Wall -O2 -I../../mynos-lib/include
+LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
+
+all: identity ramdisk.dsk tries.byte keys.byte rec.byte share.byte dup
+
+identity: identity.o ../../mynos-lib/lib/libmynos.a
+	$(CC) identity.o -o identity $(LDFLAGS)
+
+ramdisk.dsk: identity
+	../../services/fs/memrofs/tool/createDisk identity >/dev/null
+
+# (what a user's program is refused: the suite runs it as two users)
+tries.byte: tries.ml ../../mynos-lib/ocaml/mynos.cma
+	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o $@ tries.ml
+keys.byte: keys.ml ../../mynos-lib/ocaml/mynos.cma
+	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o $@ keys.ml
+rec.byte: rec.ml ../../mynos-lib/ocaml/mynos.cma
+	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o $@ rec.ml
+share.byte: share.ml ../../mynos-lib/ocaml/mynos.cma
+	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml -I +unix -I +threads -noautolink mynos.cma unix.cma threads.cma -o $@ share.ml
+
+# (with Euterpe's own side of the stream: 64-bit only, as Euterpe is)
+dup: dup.ml ../../euterpe/duplex.ml ../../mynos-lib/ocaml/mynos.cma
+	rm -f dup.byte
+	if [ "`ocamlc -config-var word_size`" = 64 ]; then \
+	  cp ../../euterpe/duplex.ml duplex.ml && \
+	  ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o dup.byte duplex.ml dup.ml && \
+	  rm -f duplex.ml; fi
+.PHONY: dup
+
+clean:
+	rm -f *~ *.o *.cm[io] *.byte identity ramdisk.dsk

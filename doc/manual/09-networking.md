@@ -430,11 +430,13 @@ sshd: listening on port 22, host key SHA256:bfT8pBMN...
 (started again if it ends, its output kept: `service log sshd`), and
 `service on sshd` at each boot (chapter 13, SERVICE). The same for `ipcd`.
 
-`/etc/secrets/ssh/passwd` has a line `USER PASSWORD` for each user, in clear
-for now: whoever can read the disk can read it.
+**The users** (6.14) enter with their passwords, or with a key in their
+`~/.ssh/authorized_keys`, each in a session of their own. For the first user
+`user password` is enough, and the file above is not needed. That file is the way
+from before the users: a line `USER PASSWORD`, in clear, lets in, as the first
+user, a name that is nobody's.
 `/etc/secrets/ssh/authorized_keys` takes OpenSSH's public lines (`ssh-ed25519
-AAAA... name`) instead, for logins without a password. MyNOS has one
-user: whoever logs in has the whole system, as at its keyboard. Each
+AAAA... name`) instead, for the first user's logins without a password. Each
 session gets `sh`, with a console of its own as a terminal window gives.
 In QEMU, your computer reaches MyNOS's port 22 once QEMU's monitor
 (Ctrl-Alt-2 in its window; with `SERIAL=1`, Ctrl-A then C in the terminal) is told `hostfwd_add n0 tcp:127.0.0.1:2222-:22`:

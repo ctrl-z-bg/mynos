@@ -342,6 +342,7 @@ The native calls:
 | 49 | `exec`: the caller becomes another program: prepare, become, drop; how many times a process has, count (`doc/decisions/exec.md`) | A.9 |
 | 50 | `group`: a process's group and session, two numbers, read or set; the kernel sends them nothing (`doc/decisions/groups.md`) | A.9 |
 | 51 | `faults`: the address where the process's threads go on after a fault of their own, a record of the registers in the first argument; another stack for the calling thread's records; a record's registers put back. The kernel knows no signal numbers (`doc/decisions/signals.md`, `kernel/fault.c`) | A.9 |
+| 52 | `user`: whose a process is, a number, and at most 32 groups, in one call; changed by userd alone; a process may only shorten its groups, and open its ports to the other users (`doc/decisions/users.md`) | A.9 |
 | 100, 101 | `enableIrq`, `disableIrq` | A.7 |
 | 102 | `portio`: on AArch64, which has no I/O ports, a driver's `inportb` and `outportb`; the kernel answers the ports its machine has (COM2 on the UART), the rest read 0xFF (`io` only) | — |
 | 103 | `pciConfig`: on the PC, a register of PCI's configuration space read or written, the address (port 0xCF8) and the data (0xCFC) together: another driver's address cannot come in between (`io` only; libmynos's `pci_read32`, `pci_write32`) | — |

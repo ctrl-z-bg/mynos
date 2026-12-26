@@ -235,6 +235,7 @@ menuentry "MyNOS $version (${e%%|*})" {
 CFG
     done
 fi
+firstuser=${FIRSTUSER:-ask}; [ -z "${round:-}" ] || firstuser=${FIRSTUSER:-user}
 tools/in-container.sh dev-x86_64 sh -euc "
   grub-mkstandalone -O x86_64-efi -o $w/BOOTX64.EFI \
     --modules='part_msdos part_gpt fat multiboot2 normal search search_fs_file configfile efi_gop efi_uga all_video test cpuid' \
@@ -275,6 +276,10 @@ PY
   for d in etc etc/secrets home home/user var var/log var/trace var/cache var/hwinfo local local/bin local/pkg; do
     mmd -i \$img ::/\$d
   done
+  # the first user's name: FIRSTUSER=NAME, else asked at the first start (not
+  # where a round of tests starts by itself)
+  echo '$firstuser' > $w/firstuser
+  mcopy -i \$img $w/firstuser ::/etc/firstuser
   mcopy -i \$img $w/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
   mcopy -i \$img $w/grub.cfg ::/boot/grub/grub.cfg
   # a BIOS's GRUB, its other modules (its core has only what booting

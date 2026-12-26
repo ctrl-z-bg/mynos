@@ -131,7 +131,7 @@ The kernel answers the 49 call numbers below. Every other number gets
 | 29 | `pause` | waits forever: no signal can end the wait (`-EINTR` if it ever returns) |
 | 43 | `times` | the process's CPU time in ticks of 10 ms (Linux's `USER_HZ`, whatever the timer's rate), all of it as user time; the children's is not kept (0); returns the ticks since boot |
 | 77 | `getrusage` | the same CPU time, as user time; `RUSAGE_CHILDREN` and the other fields (memory, faults, switches) get 0 |
-| 24, 47, 49, 50, 199-202 | `getuid`, `getgid`, `geteuid`, `getegid` and their 32-bit forms | 0: MyNOS has no users (`doc/decisions/identity-and-permissions.md`) |
+| 24, 47, 49, 50, 199-202 | `getuid`, `getgid`, `geteuid`, `getegid` and their 32-bit forms | the process's user, 0 the system (native 52); the group has the same number (`doc/decisions/users.md`) |
 
 There is no `execve` among them: `libmynos`'s is made on the native `exec`
 (call 49, `doc/decisions/exec.md`), as the file must be read through the

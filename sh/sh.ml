@@ -883,7 +883,10 @@ let rec builtin name args (io : Script.io) out =
                 else if s = Jobs.sigint || s = Jobs.sigterm then Jobs.interrupt
                 else if s = Jobs.sigkill then Jobs.kill
                 else if s = Jobs.sigstop then Jobs.stop else Jobs.continue in
-              try act pid with Mynos.Error (_, e) -> fail "kill: %s: %s" w (Mynos.error_name e))
+              try act pid with
+              | Mynos.Error (_, -4) when Users.there () && Unix.getuid () <> 0 ->
+                (try Users.call (Users.Signal (pid, s)) with Ipc.Remote_error (_, m) -> fail "kill: %s: %s" w m)
+              | Mynos.Error (_, e) -> fail "kill: %s: %s" w (Mynos.error_name e))
           whom)
    | "kill", [ w ] when String.length w > 1 && w.[0] = '%' ->
      (match find_job (Some w) ~stopped:false with
@@ -901,6 +904,11 @@ let rec builtin name args (io : Script.io) out =
          | Some pid ->
            match Mynos.kill pid with
            | () -> ()
+           (* the system's: an administrator's, through userd *)
+           | exception Mynos.Error (_, -4) when Users.there () && Unix.getuid () <> 0 ->
+             (try Users.call (Users.Signal (pid, 9)) with Ipc.Remote_error (_, m) ->
+                let m = if String.starts_with ~prefix:"denied: not" m then String.sub m 8 (String.length m - 8) else m in
+                error "kill: %d: %s" pid m; ok := 1)
            | exception Mynos.Error (_, code) ->
              error "kill: %d: %s" pid
                (if code = -4 then "not allowed (init, or a driver)"

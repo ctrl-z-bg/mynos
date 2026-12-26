@@ -1185,6 +1185,13 @@ let () =
     | [ "list"; "-c"; c ] -> list ~category:c ()
     | [ "categories" ] -> categories_cmd ()
     | [ "info"; name ] -> info name
+    (* who is no administrator asks one (userd): pkg then runs as the system
+       there, and says here what it said *)
+    | ("install" | "remove" as what) :: names
+      when Users.there () && not (Identity.admin (Identity.of_pid 0)) && List.for_all (fun n -> n <> "" && n.[0] <> '-') names ->
+      List.iter (fun n ->
+          Printf.printf "pkg: an administrator is asked: %s %s\n%!" what n;
+          print_string (Users.call (Users.Package (what, n)))) names
     | "install" :: "-s" :: names -> each (fun n -> install ~source:true n) names
     | "install" :: names -> each (fun n -> install ~source:false n) names
     | [ "remove" ] | [ "remove"; "-f" ] -> usage ()

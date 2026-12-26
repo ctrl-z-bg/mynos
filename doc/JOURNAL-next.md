@@ -5150,6 +5150,177 @@ a check that fails now and then keeps what it saw.
 
 **Symptom.** The gui check failed once in five whole suites, on x86-64 with an ext2 disk.
 
+## 2026-12-26 — Several users: what the namespace did not protect (mynos-t6ra.1, branch users)
+
+**Finding.** A home of one's own by a bind in the session's namespace is not
+enough: a service that opens a file by name for a caller opens it in its own
+namespace and with its own rights. pagerd did, for a file mapped by its path
+(`Pager.Map`): user ale's `/home/user/x` was the first user's. sshd's sftp read
+the disk as sshd.
+
+**Fix.** pagerd takes from a user's program only a file lent (as libmynos does
+since the fences); sftp is a program of the user who logged in. The checks are in
+the service that has the file.
+
+**Finding.** The registry's names of the system's namespace are seen by all. A
+user's program could register "approvals" while approvalsd was starting again,
+and answer yes to secretsd. A name is now of its owner's user: the system's
+programs do not find a user's.
+
+**Lesson.** For each service: with whose rights does it act, and in whose
+namespace does it look the name up?
+
+## 2026-12-26 — "One that became llmd" (mynos-t6ra.2, branch users)
+
+**Symptom.** The whole suite after step 1: "posix: secrets: init's llmd 7, one that
+became llmd 7: FAIL". A program of init's that called execve as `llmd` read the
+model's key.
+
+**Cause.** The users' login is a program of init's that becomes a shell, so the rule
+"who became another program has no parent here" got an exception: once, started by
+a program of the system. That is also what the thief of the test does.
+
+**Fix.** Only where the process is a user's by then (userd made it so), and such a
+one is never a service of init's, whatever its name.
+
+**Lesson.** An exception is written for what tells its case apart (here the user),
+not for what the case looks like (one execve). A test of 2026-12 caught it.
+
+## 2026-12-26 — A shell without end on a machine without a disk (mynos-t6ra.2, branch users)
+
+**Symptom.** The whole suite did not end: in the section of the restarts the
+console's shell ended at once with "console_mode: broken", and init started it
+again, 84 times and more. The tests of the users all passed.
+
+**Cause.** consoled refuses its console to another user's program, and asked userd
+who the first user is. userd's list says also who has a password, from
+/etc/secrets: secretsd waits for the disk, which was not there. After five seconds
+without an answer consoled refused, as it should when it does not know.
+
+**Fix.** A request of its own, `first`, from the list alone. And consoled looks
+first at what it can see by itself: what descends from the shell that init's login
+became has the console, whatever userd says.
+
+**Lesson.** A check on the way to the console must not wait for the disk. And the
+new tests all had a disk: the suite's old sections, without one, found it.
+
+## 2026-12-26 — Another user's ssh -L reached the screen (mynos-t6ra.3, branch users)
+
+**Finding.** Read, not seen: no test had tried it. httpd's page `/screen` is for
+"nettools, started by a person", which is what sshd is when it forwards a port. With
+several users the person is any of them: ale, by `ssh -L 8080:127.0.0.1:80`, would
+have had the first user's screen, keyboard included, while a vncd ran.
+
+**Fix.** Another user's forwarded connection is made by a process of that user, so
+that every server that looks at who connects sees who it is; httpd looks at the
+user too. doors.py asks for the page as both.
+
+**Lesson.** A check on the program (which one, started by whom) said "a person" when
+there was one person. Each such check is to be read again: which person?
+
+## 2026-12-26 — The gate's password read by another program (mynos-t6ra.4, branch users)
+
+**Symptom.** None: the session next found it by reading. A test written for it, on
+37c6b5f4: a program of the first user's, started by ssh, printed
+`keys: "\027[Balepass1\r"` while ale typed her password at the gate, and then all
+that she typed at her desktop.
+
+**Cause.** displayd has the keys from consoled, in raw mode, as any program may.
+consoled gave the raw mode to whoever asked last, and the keys to who has it. The
+first user's programs may ask: the console is that user's. When the keys were all one
+person's that was no leak. Two more ways in the same place: displayd's children
+(every window's program) could take the mode back to lines by a read, and a program
+could put its own group in front, which holds the others' reads.
+
+**Fix.** A raw mode held by a program of the system is its own until it gives it back
+or ends. A mode asked meanwhile is given then: the shell asks for its own as the
+session ends, in the same moment, and refused it would end. switch.py tries the
+three ways, at the gate and at her desktop, and that the shell has its keys after.
+
+The microphone and the camera were the first user's while ale sat there. They are now
+for who is at the screen (displayd's `sitter`); what was running stops, or in a call
+is silent and dark until that user is back.
+
+**Lesson.** The gate was safe where I looked, in displayd. A secret typed passes
+through every program between the key and the check: follow it from the key.
+
+## 2026-12-26 — A call went on with another user at the screen (mynos-t6ra.4, branch users)
+
+**Symptom.** The first run of calls.py, a page's call with ale at the screen: the
+tone still heard (0.173), 78 pictures sent in six seconds. The code that should have
+stopped them was there, written the night before and marked "no test runs it".
+
+**Cause.** rtcd asked whether its caller was at the screen. A page's caller is jsd,
+which runs the scripts of every user and is the system's: always allowed. So the
+refusal at the start did nothing for pages either. mediad's microphone nodes had no
+check at all.
+
+**Fix.** jsd says for which browser it calls (`call_for`), believed only from a
+program of the system. mediad and rtcd keep each listener's user and look twice a
+second who is at the screen: the others' get nothing, and with nobody left the
+device is let go. The camera kept one program for all who showed it: the last one
+decided for the others; now each its own.
+
+**The same day, the lock.** The key that wakes the screen came as two events, its
+scan code and its text: the first opened the gate, the second was typed into the
+password, always wrong at the first try. Its check in the test passed at first
+because the gate was already there from the failure before: a check of "it appears"
+has to see that it was not there.
+
+**And from the whole suite** (x86-64, one run of four): a recording ended so said "no
+such recording" to a program that was not waiting in a read just then. soundd keeps
+the last one's reason now, and the test tries both moments.
+
+Then, on aarch64, a recording that heard nothing and never ended: the test's
+microphone (tonemic) saw itself unwanted, and asked to be told of a change saying it
+was still wanted; wanted again in between, there was no change to tell. uaudiod, the
+real ones' driver, says what it saw. 200 recordings one right after the other hung
+every time before, never after.
+
+**Lesson.** A service that works for others hides them: ask who the work is for, not
+who calls. And the untested half was the broken one.
+
+## 2026-12-26 — An event of the recorder carried bytes of another recording (mynos-t6ra.6, branch users)
+
+**Symptom.** None seen: found reading `trace.c`, before letting every user record.
+
+**Cause.** An event has 56 bytes for its data and says how many are its own. The rest
+of the slot was not written: it kept what the recording before had there, first bytes
+of everybody's messages, or what the kernel had in that memory. `trace` never shows
+them; a program that reads the events raw has them. With administrators only it was
+nobody's secret.
+
+**Fix.** The rest of the slot is cleared, for every recording. The check records messages
+of 56 full bytes, then marks of one byte, and looks at what follows them; it fails on
+the kernel of before.
+
+**Lesson.** Who may read a thing decides what is a leak in it: a door opened wider is a
+reason to read again everything that goes through it.
+
+## 2026-12-26 — Three more ways to the microphone (mynos-t6ra.6, branch users)
+
+**Symptom.** None reported. Asked to give a permission to use the microphone from
+afar, I looked for every way to it, to have the permission in all of them.
+
+**Diagnosis.** soundd looked at who sits at the screen for `record`, not for a `duplex`
+stream begun before. mediad gives the microphone to a call through a ring that rtcd
+lends it (`rtcring/1`), and rtcd knows whose the call is; but mediad took a ring from
+anybody: a user's program that asked was answered "taken" (the test, on the build of
+before). rtcd found a connection by two small numbers, whoever asked.
+
+**Fix.** duplex ends as a recording; `rtcring/1` for the system's programs only; a
+connection is of the process that made it (calls.py: another user's program that tried
+the likely numbers found the call there was; now none). The look at the screen is made by a thread
+of soundd's own, without its lock: before, the card's thread asked displayd.
+
+**Then a hang, by the test.** soundd refused a duplex stream before taking the shared
+ring that follows the request: the client waited for the ring to be taken, soundd for its
+answer to be taken. Every early refusal of a request with a ring did so, for instance
+"process N is recording". The ring is taken first now.
+
+**Lesson.** A rule in one door is checked at that door. List the ways in from the thing
+that is guarded, not from the requests one remembers.
+
 **Cause.** The screens kept show the row selected. The check counted the selection's blue
 along a line that crosses the row's letters, and wanted more than 600 of 900: the first
 call was a long one there (ext2fs asking for `usb1`), and its letters left 599.
@@ -5219,14 +5390,16 @@ an interactive program does with its terminal (FIONREAD, VINTR,
 "to the kernel" in a library is a second, hidden path: here the system
 console reached from programs that were not on it.
 
-## 2026-12-26 — The gui check clicked elsewhere on a busy machine
+## 2026-12-26 — A click that did not arrive, on a busy machine
 
-**Symptom.** "Another boot's service, a ghost" failed again, on x86-64, after
-mynos-uru0's fix: the path typed, no recording opened. The kept screen has the pointer
-over the services, 224 pixels left of Open and 183 below.
+**Symptom.** "Another boot's service, a ghost" failed once more, on x86-64, after
+mynos-uru0's fix: the path is typed, and no recording is opened.
 
-**Cause.** The test moves a PS/2 mouse by steps of 40 at most, and a busy machine loses
-some: what follows is clicked elsewhere. The check's new long moves lose more.
+**Diagnosis.** The click on Open did not reach the window. I first took it for a pointer
+gone elsewhere: the screen has it over the services; but the test had been there itself,
+with its next click. Where the click was lost is not known (the emulated mouse of a
+machine without time is the likely place: a press and its release 0.12 s apart).
 
-**Fix.** The pointer is pushed into the corner, where it is known again, and Open is
-clicked once more if nothing came.
+**Fix.** Open is clicked again if nothing comes, three times at most.
+
+**Lesson.** Before explaining where the pointer is, read what the test did last.

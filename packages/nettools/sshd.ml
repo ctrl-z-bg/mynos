@@ -7,6 +7,12 @@
 
      sshd [-p PORT] [-F] [-X] [-v]
 
+   The users (MyNOS after 2.1, userd; doc/decisions/users.md): each logs in
+   with its password, or a key of its ~/.ssh/authorized_keys, and its session
+   is its own, made by the system's login. sshd runs as the system. What
+   follows is where there is no userd, and there for the first user, under
+   any name that is nobody's:
+
    Who may log in: /etc/secrets/ssh/passwd, lines "USER PASSWORD" (in clear, for
    now), and /etc/secrets/ssh/authorized_keys, OpenSSH's lines of public keys
    (ssh-ed25519), good for any user name: MyNOS has one user. The host
@@ -54,6 +60,48 @@ let passwords () =
         | Some i -> Some (String.sub l 0 i, String.trim (String.sub l (i + 1) (String.length l - i - 1)))
         | None -> None) (Ssh_keys.read_lines passwd_file)
 
+(* ---- the users (userd, users/1): by its messages, written here, so that
+   nettools starts where there is none ---- *)
+
+type person = { login : string; number : int; home : string }
+
+let users_there () = Unix.getuid () = 0 && Sys.file_exists "/bin/login"
+                     && (match Mynos.lookup "users" with _ -> true | exception Mynos.Error _ -> false)
+
+let users () =
+  if not (users_there ()) then []
+  else try List.map (fun (u : Users.user) -> { login = u.name; number = u.number; home = u.home }) (Users.call Users.List)
+    with _ -> []
+
+let person user = List.find_opt (fun p -> p.login = user) (users ())
+let is_first p = p.home = "/home/user"
+
+(* whose session: login's word for the user the console is for, "-" *)
+let login_name user = match person user with Some p -> p.login | None -> "-"
+
+(* the program started as that user's: login becomes it, then the program *)
+let as_user user prog argv =
+  if users_there () then ("/bin/login", Array.append [| "login"; "-f"; login_name user |] (if argv.(0) = prog then argv else
+                                                                                          Array.append [| prog |] (Array.sub argv 1 (Array.length argv - 1))))
+  else (prog, argv)
+
+(* the user of a process: procfs's word, asked once (a session's process is
+   login, the system's, for a moment: then it is asked again) *)
+let known : (int, int) Hashtbl.t = Hashtbl.create 16
+let user_of pid =
+  match Hashtbl.find_opt known pid with
+  | Some u -> u
+  | None ->
+    let u = match In_channel.with_open_bin (Printf.sprintf "/proc/%d/status" pid) In_channel.input_all with
+      | exception Sys_error _ -> 0
+      | s -> List.fold_left (fun u l -> match String.split_on_char '\t' l with
+          | "Uid:" :: n :: _ -> Option.value ~default:0 (int_of_string_opt n) | _ -> u) 0 (String.split_on_char '\n' s) in
+    if u <> 0 then begin
+      if Hashtbl.length known > 1000 then Hashtbl.reset known;
+      Hashtbl.replace known pid u
+    end;
+    u
+
 let same a b = Poly1305.equal (Sha2.sha256 a) (Sha2.sha256 b)
 
 (* {1 The sessions' consoles} *)
@@ -85,6 +133,8 @@ type console = {
   mutable last_int : int * float;   (* the last Ctrl-C a program handled: pid, when *)
   mutable size : int * int;
   mutable pty : bool;
+  mutable whose : int;              (* its session's user (0: not known): no other
+                                       user's program reads or writes here *)
   mutable out : string -> unit;
 }
 
@@ -338,6 +388,9 @@ let serve c =
     match Mynos.listen c.port with
     | chn ->
       (match Mynos.recv ~timeout:1.0 chn with
+       | msg when c.whose <> 0 && (match user_of (Mynos.channel_peer chn) with
+           | u -> u <> 0 && u <> c.whose | exception Mynos.Error _ -> true) ->
+         ignore msg; reply chn (Console.error_reply "denied: another user's")
        | msg -> if c.busy then handle c chn msg else reply chn (Console.error_reply "no session")
        | exception Mynos.Error _ -> (try Mynos.free_channel chn with Mynos.Error _ -> ()))
     | exception Mynos.Error _ -> ()
@@ -354,7 +407,7 @@ let take_console () =
       let c = { name; port = Mynos.register name; busy = false; lock = Mutex.create ();
                 input = Buffer.create 256; line = ""; eof = false; closed = false; pending = []; stopped = [];
                 canon = true; echo = true; isig = true; vmin = 1; vtime = 0; foreground = 0; group = 0; last_int = (0, 0.);
-                size = (80, 24); pty = false; out = ignore } in
+                size = (80, 24); pty = false; whose = 0; out = ignore } in
       consoles := c :: !consoles;
       ignore (Thread.create serve c);
       c in
@@ -385,7 +438,7 @@ let ipc_user = "ipc"
    service as displayd's, named in MYNOS_DISPLAY; their Display waits for
    it while it starts. Its console is sshd's: the session's goes with its
    shell, before the last window may *)
-let bridge ~x11 name shell =
+let bridge ~user ~x11 name shell =
   let mine = List.filter (fun kv -> not (List.exists (fun (k, _) -> String.starts_with ~prefix:(k ^ "=") kv) x11))
       (Array.to_list (Mynos.environment ())) in
   let env = Array.of_list (mine @ List.map (fun (k, v) -> k ^ "=" ^ v) x11) in
@@ -393,18 +446,21 @@ let bridge ~x11 name shell =
   let pkg = "/usr/local/bin/nettools.byte" in
   let self = if Sys.file_exists pkg then pkg else Sys.executable_name in
   let elf = try In_channel.with_open_bin self (fun ic -> really_input_string ic 4 = "\x7fELF") with _ -> false in
-  match if elf then Mynos.spawn ~env self (Array.of_list (self :: args))
-    else Mynos.spawn ~env "ocamlrun" (Array.of_list ("ocamlrun" :: self :: args)) with
+  let prog, argv = if elf then as_user user self (Array.of_list (self :: args))
+    else as_user user "/bin/ocamlrun" (Array.of_list ("ocamlrun" :: self :: args)) in
+  match Mynos.spawn ~env prog argv with
   | pid -> ignore (Thread.create (fun () -> try ignore (Mynos.wait pid) with Mynos.Error _ -> ()) ())
   | exception e -> log ("xbridge: " ^ Net_io.error e)
 
-let start ~user ~env:more ~pty ~command ~output ~errors:_ ~exited =
+let start ?program ~user ~env:more ~pty ~command ~output ~errors:_ ~exited () =
   if user = ipc_user then failwith "the user ipc has no shell";
   let c = take_console () in
   Mutex.lock c.lock;
   c.pty <- pty <> None;
   c.size <- (match pty with Some (_, cols, rows) -> (cols, rows) | None -> (80, 24));
   c.out <- output;
+  c.whose <- (match person user with Some p -> p.number
+                                   | None -> (match List.find_opt is_first (users ()) with Some p -> p.number | None -> 0));
   Mutex.unlock c.lock;
   let env = Array.append
       (Array.of_list (List.filter (fun kv ->
@@ -429,12 +485,14 @@ let start ~user ~env:more ~pty ~command ~output ~errors:_ ~exited =
     | None -> more in
   let env = Array.append env (Array.of_list (List.map (fun (k, v) -> k ^ "=" ^ v) more)) in
   let prog, argv = match Lazy.force native_shell, command with
+    | _ when program <> None -> Option.get program
     | Some sh, None -> sh, [| "-sh" |]
     | Some sh, Some cmd -> sh, [| sh; "-c"; cmd |]
     | None, None -> "ocamlrun", [| "ocamlrun"; "/bin/sh.byte" |]
     | None, Some cmd -> "ocamlrun", [| "ocamlrun"; "/bin/sh.byte"; "-c"; cmd |] in
+  let prog, argv = as_user user prog argv in
   let pid = try Mynos.spawn ~env prog argv with e -> release c; raise e in
-  Option.iter (fun d -> bridge ~x11 d pid) display;
+  Option.iter (fun d -> bridge ~user ~x11 d pid) display;
   if !verbose then log (Printf.sprintf "%s: session %s, sh %d" user c.name pid);
   let stopped = ref false in
   ignore (Thread.create (fun () ->
@@ -453,9 +511,46 @@ let subsystem ~user name ~output ~exited =
   if name <> "sftp" || user = ipc_user then None
   else begin
     if !verbose then log (user ^ ": sftp");
+    if users_there () then begin
+      (* a program of that user's: here, the files would be the system's *)
+      let pkg = "/usr/local/bin/nettools.byte" in
+      let self = if Sys.file_exists pkg then pkg else Sys.executable_name in
+      let elf = try In_channel.with_open_bin self (fun ic -> really_input_string ic 4 = "\x7fELF") with _ -> false in
+      let program = if elf then (self, [| self; "sftp-server" |]) else ("/bin/ocamlrun", [| "ocamlrun"; self; "sftp-server" |]) in
+      Some (start ~program ~user ~env:[] ~pty:None ~command:None ~output ~errors:ignore ~exited ())
+    end else
     let input, stop = Sftp.server ~home:"/home/user" ~log ~reply:output in
     Some (Ssh_server.threaded ~input ~input_eof:(fun () -> stop (); exited 0) ~stop)
   end
+
+(* nettools itself, to run one of its commands *)
+let nettools args =
+  let pkg = "/usr/local/bin/nettools.byte" in
+  let self = if Sys.file_exists pkg then pkg else Sys.executable_name in
+  let elf = try In_channel.with_open_bin self (fun ic -> really_input_string ic 4 = "\x7fELF") with _ -> false in
+  if elf then (self, Array.of_list (self :: args)) else ("/bin/ocamlrun", Array.of_list ("ocamlrun" :: self :: args))
+
+(* another user's forwarding: the connection is a program's of that user (nc),
+   not ours. This machine's servers look at who connects (httpd's page of the
+   screen, vncd): from us they would take it for the first user's *)
+let forward_as ~user ~host ~port =
+  let lock = Mutex.create () and some = Condition.create () in
+  let held = Queue.create () and size = ref 0 and over = ref false in
+  let with_lock f = Mutex.protect lock f in
+  let output d = if d <> "" then with_lock (fun () ->
+      while !size > 262144 && not !over do Condition.wait some lock done;
+      Queue.push d held; size := !size + String.length d; Condition.broadcast some) in
+  let stop () = with_lock (fun () -> over := true; Condition.broadcast some) in
+  let s = start ~program:(nettools [ "nc"; host; string_of_int port ]) ~user ~env:[] ~pty:None ~command:None
+      ~output ~errors:ignore ~exited:(fun _ -> stop ()) () in
+  let read () = with_lock (fun () ->
+      while Queue.is_empty held && not !over do Condition.wait some lock done;
+      if Queue.is_empty held then ""
+      else begin
+        let d = Queue.pop held in
+        size := !size - String.length d; Condition.broadcast some; d
+      end) in
+  Ok { Ssh_server.read; write = s.Ssh_server.input; write_eof = s.input_eof; close = (fun () -> stop (); s.stop ()) }
 
 (* a forwarded channel: a TCP connection through netd *)
 let forward ~user ~host ~port =
@@ -463,7 +558,19 @@ let forward ~user ~host ~port =
     Error (1, "the user ipc reaches ipcd only")
   else if not (!forward_anywhere || Ssh_server.local host) then
     Error (1, "forwarding goes to this machine only (sshd -F: anywhere)")
+  else if users_there () && (match person user with Some p -> not (is_first p) | None -> false) then
+    (try forward_as ~user ~host:(if Ssh_server.local host then "127.0.0.1" else host) ~port
+     with e -> Error (2, Net_io.error e))
   else match Net_io.connect (if Ssh_server.local host then "127.0.0.1" else host) port with
+    (* a server of another user's on this machine (a desktop's vncd, which asks
+       for no password): not through us, whom it takes for the system *)
+    | sock when users_there () && Ssh_server.local host
+                && (let mine = match person user with Some p -> p.number
+                      | None -> (match List.find_opt is_first (users ()) with Some p -> p.number | None -> 0) in
+                    List.exists (fun p -> let u = user_of p in u <> 0 && u <> mine)
+                      (try Net_io.call (Net.Peers sock) with _ -> [])) ->
+      (try Net_io.call (Net.Close sock) with _ -> ());
+      Error (1, "another user's server")
     | sock ->
       let io = Net_io.io sock in
       (* the client's EOF: the end of what the server reads (net/1's
@@ -488,14 +595,24 @@ let listen ~user path ~opened =
     | s -> Ok s
     | exception e -> Error (Net_io.error e)
 
+(* a user's own keys *)
+let own_keys p = try Ssh_keys.authorized (Filename.concat p.home ".ssh/authorized_keys") with _ -> []
+
 let backend = {
   Ssh_server.password = (fun ~user pw ->
-      user <> ipc_user && List.exists (fun (u, p) -> u = user && same p pw) (passwords ()));
+      let listed () = List.exists (fun (u, p) -> u = user && same p pw) (passwords ()) in
+      user <> ipc_user
+      && match person user with
+      | Some p -> (match Users.call (Users.Check (user, pw)) with _ -> true | exception _ -> is_first p && listed ())
+      | None -> listed ());
   key = (fun ~user pub ->
       if user = ipc_user then List.mem pub (Ipc_disc.peer_keys ())
-      else List.mem pub (Ssh_keys.authorized keys_file));
+      else match person user with
+        | Some p when not (is_first p) -> List.mem pub (own_keys p)
+        | Some p -> List.mem pub (Ssh_keys.authorized keys_file) || List.mem pub (own_keys p)
+        | None -> List.mem pub (Ssh_keys.authorized keys_file));
   failed = (fun () -> Thread.delay 1.0);
-  start;
+  start = (fun ~user ~env ~pty ~command ~output ~errors ~exited -> start ~user ~env ~pty ~command ~output ~errors ~exited ());
   subsystem;
   forward;
   x11 = x11_display;
@@ -517,7 +634,9 @@ let main args =
   (* (a machine that exports services: other MyNOS, once trusted) *)
   let exports = Filename.concat Ipc_disc.dir "exports" in
   if passwords () = [] && Ssh_keys.authorized keys_file = [] && Ipc_disc.peer_keys () = []
-     && not (Sys.file_exists exports) then begin
+     && not (Sys.file_exists exports)
+     && not (List.exists (fun p -> own_keys p <> []) (users ()))
+     && not (users_there () && (try List.exists (fun (u : Users.user) -> u.password) (Users.call Users.List) with _ -> false)) then begin
     prerr_endline ("sshd: nobody may log in: write " ^ passwd_file
                    ^ " (lines \"USER PASSWORD\"), " ^ keys_file ^ " (public keys) or "
                    ^ exports ^ " (services for other MyNOS)");

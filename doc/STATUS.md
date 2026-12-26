@@ -5620,3 +5620,45 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   reduction and dehum, MIDI tracks with a SoundFont (SF2) player, a piano roll and
   MIDI files, a drum sequencer; fxbench's Pi 500 figures in daw.md. x86_64
   install test from a local index (a MIDI file opened with TimGM6mb, test only).
+- **2026-12-26** — (branch `users`) Several users, step 1 begun
+  (mynos-t6ra.1, doc/decisions/users.md): the kernel keeps a user and at most 32
+  groups for each process (native 52), and holds signals, ports, the recorder and
+  its log to them; tests/users/identity (lane a). Alessandro's opinion to come.
+- **2026-12-26** — (branch `users`) Step 1 done (mynos-t6ra.1): userd, login, su,
+  `user`; sshd's accounts; homes, /tmp, secrets, mounts and names kept apart;
+  the console and the windows are the first user's. tests/users/two.py (lane k):
+  two users by ssh, FAT and ext2, each refused what is the other's.
+- **2026-12-26** — (branch `users`) Step 2 done (mynos-t6ra.2): sectors, recorder,
+  log, power, services, packages, screen, console, clipboard, microphone, camera
+  and model held to who may; what another user wants is asked of an administrator;
+  sudo without setuid; `user delete`. tests/users/doors.py (lane k). `su` in a
+  window of the screen is still to do.
+- **2026-12-26** — (branch `users`) Step 3 done (mynos-t6ra.3): `gui` gives another
+  user a desktop in memory (`displayd -m`), seen by VNC through ssh, while the
+  first user's is on the screen. tests/users/desks.py (lane k).
+- **2026-12-26** — (branch `users`) The first user's name asked at a new disk's
+  first start; step 4 (mynos-t6ra.4): the gate (Ctrl-Alt-Home) and another user's
+  desktop at the same screen, by the system's displayd. tests/users/switch.py
+  (lane k). MyNOX's 37 checks pass with the users. To try it: tools/two-users.sh.
+- **2026-12-26** — (branch `users`) The password after the screensaver, and the
+  microphone and camera of who is at the screen for pages and calls too
+  (mynos-t6ra.4; display/1 65 `lock`, `call_for` in webaudio/1 and rtc/1).
+- **2026-12-26** — (branch `users`) The kernel's part of the openings (mynos-t6ra.6):
+  a port its owner opens to the other users (native 52, `OPEN`), and a user's own
+  recording, its programs' events only; an event no longer carries bytes of the
+  recording before. tests/users/identity.c, 37 checks more.
+- **2026-12-26** — (branch `users`) The openings (mynos-t6ra.6): a user's service opened
+  to the others, `NAME@USER`, `user open`; `trace` and traced for one's own programs;
+  the group `room`, microphone and camera from afar. Shut on the way: duplex streams and
+  mediad's `rtcring/1` after another user takes the screen, others' calls in rtcd.
+  tests/users/openings.py; calls.py longer.
+- **2026-12-26** — (branch `users`) A guide, `doc/guides/two-people.md`, whose two
+  programs openings.py runs; `Identity` and `Users` known to the toplevel (their
+  interfaces were not on the RAM disk). "One user" noted as past in the decisions.
+- **2026-12-26** — (branch `users`) next (bd9dd977) merged in. A duplex stream that ended
+  by itself says why when it is asked to stop: Euterpe shows it (mynos-t6ra.6).
+  tests/users/lock.py, calls.py (lane k).
+- **2026-12-26** — `users` merged into next, with Cesare's go: several users on one
+  MyNOS (mynos-t6ra, steps 1 to 4 and the openings; `doc/decisions/users.md`,
+  `doc/guides/two-people.md`). Left: Unix permissions on ext2, `su` in a window, a
+  try on real machines. Never yet on `main`.

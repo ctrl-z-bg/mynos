@@ -39,6 +39,7 @@ tests/regions/regions_test
 tests/lwip/ackheld
 tests/abi/abi
 tests/mounts/mounts
+tests/users/identity
 tests/posix/posix
 tests/posix/alone
 tests/posix/ocamlrun
@@ -222,3 +223,6 @@ tests/usb/usbdev
 /tests/mounts/fencetry
 /services/fatfs/drives.ml
 /services/ext2/drives.ml
+/services/users/login
+/services/users/su
+/services/users/sudo

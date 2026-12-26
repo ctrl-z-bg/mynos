@@ -283,7 +283,28 @@ let new_region ?(exec = false) ?(at = 0) (caller : Ipc.caller) pages kind =
    the system's so, to read and to write (mynos-ih0t). What it asks for is
    held to what its namespace shows, as if it had opened it itself; mountd
    not answering, refused *)
+let homes = lazy (Homes.make ~service:(match Mount.call (Mount.Resolve "/etc") with s, _, _ -> s | exception _ -> "fatfs")
+                    ~read:(fun () -> try Some (In_channel.with_open_bin "/etc/users" In_channel.input_all) with Sys_error _ -> None))
+
 let permit (caller : Ipc.caller) path mode =
+  (* a user's program (doc/decisions/users.md). The path is looked up in our
+     namespace, the system's: from another a file is lent (map_lent), as
+     libmynos does: its service has checked who opened it. From the system's,
+     the first user's: the services' checks, made here *)
+  let id = Identity.of_pid caller.pid in
+  if id.user <> 0 && not id.confined then begin
+    if Fsguard.ns_of caller.pid <> 0 then Fs.fail Fs.denied;
+    let real = try Unix.realpath path with Unix.Unix_error _ -> path in
+    let service, name, _ = Mount.call (Mount.Resolve real) in
+    let write = mode = Pager.Shared in
+    match service with
+    | "fatfs" | "ext2" -> Homes.allow (Lazy.force homes) id name ~write
+    | "tmpfs" ->
+      let u = try (Unix.stat real).Unix.st_uid with Unix.Unix_error _ -> 0 in
+      if u <> id.user && (u <> 0 || write) then Fs.fail Fs.denied
+    | "memrofs" -> ()
+    | _ -> Fs.fail Fs.denied
+  end;
   if Fsguard.confined caller.pid ~service:"" then begin
     let service, name, _ = Mount.call (Mount.Resolve path) in
     Fsguard.guard caller ~service (Fs.Open (name, if mode = Pager.Shared then Fs.o_write else 0))

@@ -1,0 +1,40 @@
+<!doctype html><title>A call with itself</title><body><pre id=out>
+<script>
+// tests/users/calls.py: the microphone's and the camera's tracks sent by one
+// connection to another of this page; each second what is sent and heard
+const log = s => { document.getElementById("out").textContent += s + "\n"; fetch("/log", { method: "POST", body: s }).catch(() => {}); };
+const gathered = pc => new Promise(r => { if (pc.iceGatheringState === "complete") return r(); pc.addEventListener("icegatheringstatechange", () => { if (pc.iceGatheringState === "complete") r(); }); setTimeout(r, 5000); });
+(async () => {
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: { width: 640, height: 480 } });
+    log("allowed");
+    // (the page's own: the microphone heard by a node, the camera's preview)
+    const mc = new AudioContext(), ma = mc.createAnalyser(), md = new Float32Array(4096), mv = document.createElement("video");
+    ma.fftSize = 4096; mc.createMediaStreamSource(new MediaStream(s.getAudioTracks())).connect(ma);
+    mv.autoplay = mv.muted = true; mv.width = 160; mv.srcObject = new MediaStream(s.getVideoTracks()); document.body.appendChild(mv); mv.play().catch(() => {});
+    const a = new RTCPeerConnection(), b = new RTCPeerConnection();
+    a.onconnectionstatechange = () => log("connection " + a.connectionState);
+    b.ontrack = e => {
+      if (e.track.kind === "video") {
+        const v = document.createElement("video"); v.autoplay = v.muted = true; v.width = 160;
+        v.srcObject = new MediaStream([e.track]); document.body.appendChild(v); v.play().catch(() => {}); return;
+      }
+      const c = new AudioContext(), an = c.createAnalyser(), d = new Float32Array(4096);
+      an.fftSize = 4096; c.createMediaStreamSource(new MediaStream([e.track])).connect(an);
+      setInterval(async () => {
+        an.getFloatTimeDomainData(d);
+        let rms = 0, frames = 0; for (const x of d) rms += x * x;
+        (await a.getStats()).forEach(r => { if (r.type === "outbound-rtp" && r.kind === "video") frames = r.framesSent || r.framesEncoded || 0; });
+        ma.getFloatTimeDomainData(md);
+        let own = 0; for (const x of md) own += x * x;
+        log("t " + Math.sqrt(rms / d.length).toFixed(3) + " " + frames + " " + Math.sqrt(own / md.length).toFixed(3) + " " + mv.getVideoPlaybackQuality().totalVideoFrames);
+      }, 1000);
+    };
+    for (const t of s.getTracks()) a.addTrack(t, s);
+    await a.setLocalDescription(await a.createOffer()); await gathered(a);
+    await b.setRemoteDescription(a.localDescription);
+    await b.setLocalDescription(await b.createAnswer()); await gathered(b);
+    await a.setRemoteDescription(b.localDescription);
+  } catch (e) { log("error: " + e.name + ": " + e.message); }
+})();
+</script>

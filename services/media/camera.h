@@ -20,7 +20,7 @@
 void camera_start(void);
 /* the session (not opened yet) shows the camera's pictures, live: 0, or
    -1 and *err (no camera) */
-int camera_attach(struct media * m, const char ** err);
+int camera_attach(struct media * m, int who, const char ** err);     /* (who: the program that shows it) */
 /* a ring of rtcd's (mynos_camera.h's layout, its token) that the
    camera's pictures fill while its wanted is 1: 0, or -1 (not one) */
 int camera_send_attach(double token, void * mem, size_t size);

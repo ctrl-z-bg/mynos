@@ -115,6 +115,7 @@ void initPort(port_t * p, pid_t pid) {
   p->free = MAXREQ;
   p->wrP = p->rdP = 0;
   p->named = p->fences = 0;
+  p->open = -1;
   kbzero(p->queue, MAXREQ * sizeof(req_t*));
 }
 
@@ -177,6 +178,7 @@ int32_t __OS_port_changeOwner(int32_t port, pid_t newpid) {
   listInsert(proc(newpid)->portList, (void*)(long)port);
 
   p->owner = newpid;
+  p->open = -1;                     /* (who has it now did not open it) */
   return 0;
 }
 

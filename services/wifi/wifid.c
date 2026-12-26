@@ -1338,6 +1338,8 @@ static void * listener(void * arg)
     wire_reader_init(&r, m->start, m->size);
     wire_writer_init(&w);
     if (wire_check_protocol(&r, "wifi/1") != 0) wire_reply_error(&w, "invalid: wifi speaks wifi/1");
+    else if (({ wire_reader k = r; long long n = wire_get_int(&k); n != 2 && n != 4 && n != 5; }) && !mynos_mayManage(ch))
+      wire_reply_error(&w, "denied: the network is an administrator's to change");   /* (its state, a scan: anybody's) */
     else if (port == ctl_port) serve_ctl(&r, &w);
     else serve(&r, &w);
     if (!w.error) mynos_send(ch, w.buf, w.len, 0);

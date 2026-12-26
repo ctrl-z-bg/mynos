@@ -34,6 +34,20 @@ static int among(const char * name, const char * const * names)
   return 0;
 }
 
+/* whether pid is another program than the one it was started as (execve),
+   which chose its own name; but not what the system's login became, once: a
+   system's program (init, sshd, displayd) started it, as a user's shell or
+   window (doc/decisions/users.md) */
+static int became(int pid, int parent)
+{
+  struct mynos_identity id;
+  int n = mynos_execs(pid);
+  if (n == 0) return 0;
+  return !(n == 1 && mynos_user(MYNOS_USER_OF, pid, &id) == 0 && id.user != 0 &&
+           parent > 0 && mynos_execs(parent) == 0 &&
+           mynos_user(MYNOS_USER_OF, parent, &id) == 0 && id.user == 0);
+}
+
 int mynos_notPersons(int pid, const char * const * programs, char * who, unsigned int size)
 {
   mynos_process_t * ps;
@@ -52,7 +66,7 @@ int mynos_notPersons(int pid, const char * const * programs, char * who, unsigne
       break;
     }
     /* one that became another program (execve) chose its own name */
-    if (mynos_execs(pid) != 0) {
+    if (became(pid, ps[i].ppid)) {
       snprintf(who, size, "%s%s%.15s, which was another program", first, by, ps[i].name);
       break;
     }

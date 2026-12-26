@@ -1242,6 +1242,8 @@ static void do_listen_try(int ch, long long port, int again) {
   int id;
   err_t e;
   if (port <= 0 || port > 65535) { reply_error(ch, "bad port"); return; }
+  /* (22, 80: a server that others take for the machine's) */
+  if (again && port < 1024 && !mynos_mayManage(ch)) { reply_error(ch, "denied: a port below 1024 is an administrator's"); return; }
   if ((id = alloc_sock()) < 0) { reply_error(ch, "too many sockets"); return; }
   if ((tpcb = tcp_new()) == NULL) { reply_error(ch, "out of memory"); return; }
   ip_set_option(tpcb, SOF_REUSEADDR);
@@ -1880,9 +1882,13 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 17: wire_get_cstring(&r, a, sizeof a); x = wire_get_int(&r); END();
     do_connect_tls(ch, a, x, 1); break;
   case 18: x = wire_get_int(&r); END(); do_alpn(ch, x); break;
-  case 19: data = wire_get_string(&r, &n); END(); do_wg_up(ch, data, n); break;
+  case 19: data = wire_get_string(&r, &n); END();
+    if (!mynos_mayManage(ch)) { reply_error(ch, "denied: the network is an administrator's to change"); break; }
+    do_wg_up(ch, data, n); break;
   case 20: END(); do_wg_show(ch); break;
-  case 21: END(); wg_down(); reply_unit(ch); break;
+  case 21: END();
+    if (!mynos_mayManage(ch)) { reply_error(ch, "denied: the network is an administrator's to change"); break; }
+    wg_down(); reply_unit(ch); break;
   case 22: x = wire_get_int(&r); END(); do_take(ch, x); break;
   case 23: x = wire_get_int(&r); y = wire_get_int(&r); END(); do_has(ch, x, y); break;
   case 24: x = wire_get_int(&r); END(); do_peers(ch, x); break;

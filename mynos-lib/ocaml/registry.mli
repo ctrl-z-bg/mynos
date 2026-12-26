@@ -17,6 +17,9 @@ type _ request =
   | Allow : int * string list -> unit request
       (** the services a confined namespace may look up (mountd's: the
           profile's; doc/decisions/fence-services.md) *)
+  | Opened : (string * int * int) list request
+      (** what the users' programs opened to the other users
+          ({!Identity.open_port}): names, users' numbers, owners *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

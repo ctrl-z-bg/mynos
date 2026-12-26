@@ -64,37 +64,8 @@ const char __mynos_linux_calls[] = "MyNOS native generation 2.1";
    syslog, getpwnam and if_nametoindex find nobody here either way
    (mynos-hrgj) */
 static const void * const for_the_c_library[] __attribute__((used)) = {
-  (const void *)readlink, (const void *)execve,
+  (const void *)readlink, (const void *)execve, (const void *)setuid,
 };
-
-/* ---- users ----
-   MyNOS has one, 0 (getuid). To become it again is done; another does not
-   exist, which Linux too calls EINVAL. musl's go to every thread by a
-   signal of its own (34), which here ended the program: X.Org's server
-   reading its cookies (mynos-seas) */
-
-static int one_user(uid_t a, uid_t b, uid_t c)   /* (-1: left as it is) */
-{
-  if ((a == 0 || a == (uid_t)-1) && (b == 0 || b == (uid_t)-1) && (c == 0 || c == (uid_t)-1)) return 0;
-  errno = EINVAL;
-  return -1;
-}
-
-int setuid(uid_t u) { return one_user(u, u, u); }
-int setgid(gid_t g) { return one_user(g, g, g); }
-int seteuid(uid_t u) { return one_user(u, u, u); }
-int setegid(gid_t g) { return one_user(g, g, g); }
-int setreuid(uid_t r, uid_t e) { return one_user(r, e, e); }
-int setregid(gid_t r, gid_t e) { return one_user(r, e, e); }
-int setresuid(uid_t r, uid_t e, uid_t s) { return one_user(r, e, s); }
-int setresgid(gid_t r, gid_t e, gid_t s) { return one_user(r, e, s); }
-
-int setgroups(size_t n, const gid_t * list)
-{
-  size_t i;
-  for (i = 0; i < n; i++) if (one_user(list[i], 0, 0) < 0) return -1;
-  return 0;
-}
 
 /* ---- a file in memory, for musl: time zones, locales, catalogs ---- */
 
@@ -539,15 +510,6 @@ int membarrier(int cmd, int flags)
 #endif
 
 /* ---- small calls of Linux's, answered here (mynos-7wqy.8) ---- */
-
-/* the supplementary groups: none but the user's, 0 (MyNOS has one user) */
-int getgroups(int size, gid_t list[])
-{
-  if (size < 0) { errno = EINVAL; return -1; }
-  if (size == 0) return 1;
-  list[0] = 0;
-  return 1;
-}
 
 /* sendfile: read and written here (BusyBox's cat, copies): from the
    file's position, or from *offset without moving it */

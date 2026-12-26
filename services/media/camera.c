@@ -33,6 +33,7 @@
 #include <mynos_camera.h>
 #include "media.h"
 #include "camera.h"
+#include "webaudio.h"
 
 /* what mediad opens the camera at (the owner's choice, 2026-12-10: 640x360
    at 15 a second, what a call sends, until measured on a Pi); a camera
@@ -58,6 +59,7 @@ static struct {
   unsigned int shown, sent;               /* pictures given since (to sessions, to calls) */
 } cam;
 static struct { double token; struct mynos_camera_ring * r; } sends[MAXSEND];
+static int cam_at = -2;                   /* who is at the screen */
 
 static long long now_ms(void)
 {
@@ -180,6 +182,9 @@ static void scale_i420(const uint8_t * s, int sw, int sh, uint8_t * d, int dw, i
   }
 }
 
+/* a session that shows it, its user at the screen (under cam_lock) */
+static int cam_seen(void);
+
 static int sends_wanted(void)
 {
   int i;
@@ -188,15 +193,26 @@ static int sends_wanted(void)
   return 0;
 }
 
+static void cam_whose(void);
 static void * cam_thread(void * arg)
 {
+  unsigned int turns = 0;
   (void)arg;
   for (;;) {
     long long t = now_ms();
     int want, i;
     uint64_t us;
+    /* who is at the screen, twice a second while a camera or a microphone is in use */
+    if (++turns % 100 == 0 && (cam.shows > 0 || wa_mic_used())) {
+      int at = mynos_atScreen();
+      wa_mic_at(at);
+      pthread_mutex_lock(&cam_lock);
+      if (at != -2) cam_at = at;
+      cam_whose();
+      pthread_mutex_unlock(&cam_lock);
+    }
     pthread_mutex_lock(&cam_lock);
-    want = cam.shows > 0 || sends_wanted();
+    want = cam_seen() || sends_wanted();        /* (calls' pictures: rtcd wants none while its user is away) */
     if (want) cam.idle_since = 0;
     else if (!cam.idle_since) cam.idle_since = t;
     if (want && !cam.m && t >= cam.retry && cam_open() < 0) cam.retry = t + 1000;
@@ -230,6 +246,8 @@ void camera_start(void)
 /* ---- a session that shows the camera ---- */
 
 struct cplay {
+  struct cplay * next_of;                 /* (all of them: plays) */
+  int who, user;                          /* its program, and whose (mynos_roomUser): no pictures while another is at the screen */
   uint8_t * buf;                          /* a picture of the camera's */
   uint8_t * out;                          /* CAM_W x CAM_H (buf if the camera's are) */
   int cw, ch;                             /* the camera's, at the open */
@@ -237,6 +255,22 @@ struct cplay {
   uint64_t t0, next;
   int counted;
 };
+
+static struct cplay * plays;
+
+/* (the permission to see from afar may be given or taken meanwhile) */
+static void cam_whose(void)
+{
+  struct cplay * p;
+  for (p = plays; p; p = p->next_of) p->user = mynos_roomUser(p->who);
+}
+
+static int cam_seen(void)
+{
+  struct cplay * p;
+  for (p = plays; p; p = p->next_of) if (!mynos_isAway(p->user, cam_at)) return 1;
+  return 0;
+}
 
 static int cam_fopen(struct media * m)
 {
@@ -272,7 +306,12 @@ static void cam_fclose(struct media * m)
   struct cplay * p = m->st;
   if (!p) return;
   pthread_mutex_lock(&cam_lock);
-  if (p->counted) cam.shows--;
+  if (p->counted) {
+    struct cplay ** q = &plays;
+    cam.shows--;
+    while (*q && *q != p) q = &(*q)->next_of;
+    if (*q) *q = p->next_of;
+  }
   pthread_mutex_unlock(&cam_lock);
   if (p->out != p->buf) free(p->out);
   free(p->buf);
@@ -290,7 +329,7 @@ static int cam_fvideo(struct media * m, struct vpacket * pk)
   uint64_t us;
   int got = 0;
   pthread_mutex_lock(&cam_lock);
-  if (cam.m && p->buf && (int)cam.r->width == p->cw && (int)cam.r->height == p->ch
+  if (cam.m && p->buf && !mynos_isAway(p->user, cam_at) && (int)cam.r->width == p->cw && (int)cam.r->height == p->ch
       && (us = cam_newest(cam.r, p->seen)) && cam_due(us, &p->next))
     got = mynos_camera_take(cam.r, p->buf, &p->seen, &us);
   if (got) cam.shown++;
@@ -307,13 +346,18 @@ static int cam_fvideo(struct media * m, struct vpacket * pk)
 
 static const struct format format_camera = { "camera", cam_fopen, cam_fdecode, cam_fclose, cam_fseek, cam_fvideo };
 
-int camera_attach(struct media * m, const char ** err)
+int camera_attach(struct media * m, int who, const char ** err)
 {
   struct cplay * p;
+  int user = mynos_roomUser(who), at = mynos_atScreen();
   if (mynos_registryLookUp("camera") < 0) { *err = "camera_attach: there is no camera"; return -1; }
   if (!(p = calloc(1, sizeof *p))) { *err = "mediad: out of memory"; return -1; }
   pthread_mutex_lock(&cam_lock);
   cam.shows++;
+  p->who = who;
+  p->user = user;
+  p->next_of = plays; plays = p;
+  if (at != -2) cam_at = at;
   p->counted = 1;
   pthread_mutex_unlock(&cam_lock);
   m->st = p;
