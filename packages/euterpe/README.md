@@ -55,7 +55,10 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   compressor each, each band's reduction shown in its region; a band
   clicked shows its knobs, in its colour), imager (three bands' stereo
   width, from mono to twice as wide, each band dragged up or down; the
-  correlation shown), exciter (harmonics added above a frequency: tube,
+  correlation shown), denoise (a noise learned from a pause: select it,
+  Learn the noise; then lowered everywhere by up to its reduction, or
+  heard alone), dehum (50 or 60 Hz and its harmonics notched out),
+  exciter (harmonics added above a frequency: tube,
   even ones, or tape, odd ones), cabinet (a guitar speaker by its
   impulse response: your WAV or FLAC files, or three made from speakers'
   curves; fully wet, low and high cut), de-esser (the sibilance above a frequency lowered alone, or the
@@ -98,6 +101,18 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   Measure the latency: with a cable from the output to the input, six
   clicks played and found again; the round trip kept for that rate and
   used where takes go from then on.
+- **MIDI tracks** (Mix, Add MIDI track; or a .mid file opened: a
+  track a part, channel 10 the drums): MIDI clips on the timeline
+  (dragged by their header, sized by their right edge; a double click
+  on an empty part of the lane adds one of a bar), played by a
+  SoundFont (SF2) of yours (the first one asked for, kept for the next;
+  its presets chosen under the track's name, drums in bank 128),
+  through the track's effects and fader as any track. A double click on
+  a clip opens its piano roll: a click adds a note (dragged: its
+  length), a note dragged moves, its right edge sizes it, the right
+  button takes it away, the wheel on it its velocity; the grid from 1/4
+  to 1/32 and triplets; Quantize. File, Export MIDI writes them as a
+  Standard MIDI File.
 - **Automation:** a track's volume, pan or any effect setting drawn as
   points over the track (its A button), read every 64 frames.
 - **Regions:** Find songs (F) proposes where a gig's songs are, from its

@@ -66,6 +66,9 @@ OPSYS_HAS_POSIX_SPAWN=	# defined
 .if defined(GNU_CONFIGURE) || defined(USE_LIBTOOL)
 CONFIGURE_ARGS+=	--disable-shared --enable-static
 .endif
+# CMake's and meson's, the same (brotli, harfbuzz: Emacs with X)
+CMAKE_CONFIGURE_ARGS+=	-DBUILD_SHARED_LIBS=OFF
+MESON_ARGS+=		-Ddefault_library=static -Dprefer_static=true
 
 # Run-time tools the target has where the native system has them (the
 # cross check in mk/tools/replace.mk): /bin/sh is POSIX in MyNOX (BusyBox ash).
