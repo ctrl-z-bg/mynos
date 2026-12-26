@@ -94,9 +94,25 @@ static void tell(void)
 }
 
 /* a signal's handler, or its default, in the calling thread */
+static void release(void);
+
+/* the process's mask (the main thread's) set from whatever thread runs a
+   handler: what it was */
+static uint32_t process_mask(uint32_t to)
+{
+  uint32_t was;
+  pthread_mutex_lock(&lock);
+  was = blocked;
+  blocked = to;
+  if (blocked != was) tell();
+  pthread_mutex_unlock(&lock);
+  return was;
+}
+
 static void act(int sig, int pid, int how, union sigval v)
 {
   struct sigaction a;
+  uint32_t more, was;
   int e = errno;
   pthread_mutex_lock(&lock);
   a = acts[sig];
@@ -115,6 +131,15 @@ static void act(int sig, int pid, int how, union sigval v)
     __mynos_syscall(48, 1, (long)told_handled, (long)told_ignored, 0, 0);   /* (SIGTSTP: not oneself) */
     return;
   }
+  /* while the handler runs, its sa_mask and the signal itself blocked
+     (not with SA_NODEFER or SA_RESETHAND), as POSIX has it; on its return
+     the mask of before, and what came meanwhile */
+  more = of_set(&a.sa_mask);
+  if (!(a.sa_flags & (SA_NODEFER | SA_RESETHAND))) more |= BIT(sig) & ~NEVER;
+  pthread_mutex_lock(&lock);
+  was = blocked;
+  pthread_mutex_unlock(&lock);
+  if (more & ~was) process_mask(was | more);
   if (a.sa_flags & SA_SIGINFO) {
     siginfo_t si;
     ucontext_t uc;
@@ -126,6 +151,7 @@ static void act(int sig, int pid, int how, union sigval v)
     si.si_value = v;
     a.sa_sigaction(sig, &si, &uc);
   } else a.sa_handler(sig);
+  if (process_mask(was) & ~was) release();
   pthread_mutex_lock(&lock);
   __atomic_fetch_add(&__mynos_signals_run, 1, __ATOMIC_RELEASE);
   pthread_cond_broadcast(&changed);

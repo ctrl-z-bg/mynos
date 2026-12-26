@@ -7,6 +7,7 @@ with a code. Fetched and its hash checked, never kept here (GPL 2).
 
     ports/posixtest/build.sh [ARCH]     its programs, with MyNOS's compilers
     ports/posixtest/test.sh             run in MyNOX x86-64 (KVM if it can)
+    ONLY="sigaction mlock" ports/posixtest/test.sh   those tests alone
 
 `run.sh` runs in MyNOX: each program with a time limit (30 s), a line per
 test on the console, `ops: RESULT NAME`; the codes are the suite's
@@ -35,3 +36,18 @@ The strings, times and signal sets pass whole. Where it does not, what
 MyNOS has not (message queues, memory locks, scheduling policies, setting
 the clock) and what it does otherwise (signals: `sigaction`'s flags and
 their order with handlers) are told apart in the beads opened from it.
+
+## Signal masks and memory locks (2026-12-26, mynos-7wqy.34)
+
+A handler ran with nothing more blocked: POSIX blocks its `sa_mask` and the
+signal itself (unless `SA_NODEFER`) while it runs. libmynos's `act()` now
+does, in the process's mask, and puts the mask back after. The signal
+tests (`ONLY="sigaction sig signal raise kill"`, 664 programs): PASS 522 ->
+603, CRASH 28 -> 1, FAIL 95 -> 41; 81 changed, all to PASS. Left in
+sigaction: 4-27..52 (26), a process that stops itself in a handler, which
+the kernel refuses (mynos-7wqy.42).
+
+`mlock`, `munlock`, `mlockall`, `munlockall`: MyNOS keeps no page on a
+disk, so they do nothing and answer 0 (`mlockall`'s flags checked). What
+fails still is what POSIX lets a system choose ("may fail": EPERM to whom
+is not privileged, ENOMEM for an unmapped range).

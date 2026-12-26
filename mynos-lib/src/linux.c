@@ -572,3 +572,18 @@ pid_t wait4(pid_t pid, int * status, int options, struct rusage * ru)
   r = waitpid(pid, status, options);
   return r;
 }
+
+/* mlock and its kin: MyNOS keeps no page on a disk, every page is in
+   memory already, so locking them does nothing (POSIX's, 0); mlockall's
+   flags are checked (Open POSIX's mlockall_13, mynos-7wqy.34) */
+int mlock(const void * addr, size_t len) { (void)addr; (void)len; return 0; }
+int munlock(const void * addr, size_t len) { (void)addr; (void)len; return 0; }
+#ifndef MCL_ONFAULT
+#define MCL_ONFAULT 4
+#endif
+int mlockall(int flags)
+{
+  if (!flags || (flags & ~(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT))) { errno = EINVAL; return -1; }
+  return 0;
+}
+int munlockall(void) { return 0; }

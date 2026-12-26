@@ -303,6 +303,11 @@ int mknodat(int dir, const char * path, mode_t m, dev_t dev)
   if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   (void)dev;
   if (S_ISFIFO(m)) return mkfifoat(dir, path, m & 07777);
+  {
+    /* (a name there already: EEXIST first, as POSIX orders them) */
+    struct stat st;
+    if (fstatat(dir, path, &st, AT_SYMLINK_NOFOLLOW) == 0) { errno = EEXIST; return -1; }
+  }
   errno = EPERM;
   return -1;
 }

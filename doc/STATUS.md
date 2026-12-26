@@ -5708,3 +5708,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `startx`): the clipboard with MyNOS's programs, both ways, as without
   `-rooted` (mynos-opkq; `ports/xserver/check.sh`, x86-64). xserver revision 2,
   published the same day.
+- **2026-12-26** — libmynos, from the suites (MyNOX x86-64): a handler runs
+  with its `sa_mask` and its signal blocked (Open POSIX's signal tests: PASS
+  522 -> 603, CRASH 28 -> 1); `pathconf`'s PATH_MAX what a service takes,
+  long paths on tmpfs a byte longer; `mkfifo`/`mknod` EEXIST; `mlock` and
+  its kin do nothing; ext2fs ENOTDIR (pjdfstest +55 ok on ext2, +48 on
+  tmpfs; mynos-7wqy.29-31, .34). A process that stops itself: mynos-7wqy.42.
+  pjdfstest runs by sudo in MyNOX with users; posixtest's `ONLY=`.

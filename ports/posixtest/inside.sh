@@ -11,7 +11,7 @@ MEM=2048 VIRTIO=1 DISK=/t/disk.img tools/run-qemu.sh mynos-runtime/ocamlrun \
 q=$!
 i=0; while [ $i -lt 240 ] && ! grep -aq "init: started /bin/sh" $log; do sleep 1; i=$((i+1)); done
 sleep 10; t0=$(date +%s)
-tools/type-keys.py $mon 'sh /home/user/ops/run.sh\n'
+tools/type-keys.py $mon "ONLY='$ONLY' sh /home/user/ops/run.sh\\n"
 while [ $(( $(date +%s) - t0 )) -lt $LIMIT ] && ! grep -aq "^ops-summary:" $log && kill -0 $q 2>/dev/null; do sleep 10; done
 echo "test.sh: $(( $(date +%s) - t0 )) s"
 printf 'quit\n' | socat - UNIX-CONNECT:$mon >/dev/null 2>&1

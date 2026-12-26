@@ -4,8 +4,9 @@
 # 0 PASS, 1 FAIL, 2 UNRESOLVED, 3 not used, 4 UNSUPPORTED, 5 UNTESTED;
 # killed by the limit TIMEOUT, another code or a signal CRASH).
 cd "$(dirname "$0")"; out=${1:-/home/user/ops-results.txt}; limit=${LIMIT:-30}
+# ONLY=WORDS: the tests whose path has one of them (ONLY="sigaction mmap")
 : > $out
-for t in $(find conformance -name '*.run-test' | sort); do
+for t in $(find conformance -name '*.run-test' | sort | if [ -n "${ONLY:-}" ]; then grep -E "$(echo "$ONLY" | tr ' ' '|')"; else cat; fi); do
   d=${t%/*}; n=${t#conformance/interfaces/}; n=${n%.run-test}
   (cd $d && timeout $limit ./${t##*/} > /dev/null 2>&1 < /dev/null); c=$?
   case $c in 0) r=PASS ;; 1) r=FAIL ;; 2) r=UNRESOLVED ;; 4) r=UNSUPPORTED ;; 5) r=UNTESTED ;;

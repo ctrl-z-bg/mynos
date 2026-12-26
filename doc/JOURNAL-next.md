@@ -5633,3 +5633,39 @@ systems. sec_mynox checks both answers.
 **Lesson.** "Same model as MyNOS" was decided, but nothing checked it
 until a suite asked who the caller was: a decision without a check is a
 wish.
+
+## 2026-12-26 — Small fixes from the suites: signal masks, long paths, mkfifo, mlock (mynos-7wqy.29-31, .34)
+
+**Symptom.** Open POSIX's sigaction tests: 80 FAIL and 26 CRASH, most of
+them "the signal is blocked while its handler runs" (sigaction 8, 23, 25,
+for each signal). pjdfstest: every long-path test (`*/03.t`) ENAMETOOLONG;
+`mkfifo` of a name that is there EPERM on ext2; `mlock` UNRESOLVED.
+
+**Diagnosis and fixes.**
+- libmynos's `act()` called the handler with nothing more blocked: faults.c
+  did block `sa_mask` and the signal (`__mynos_fault_action`), the ordinary
+  path did not. Now it blocks them in the process's mask (unless
+  `SA_NODEFER`, or `SA_RESETHAND`), puts the mask back after and lets go
+  what came meanwhile. The signal tests: PASS 522 -> 603, CRASH 28 -> 1;
+  81 changed, all to PASS.
+- `pathconf(_PC_PATH_MAX)` was musl's 4096, but a file service takes 1,024
+  bytes from its own root: pjdfstest made paths as long as it was told.
+  Now it says what is left below the folder (POSIX lets it be "relative to
+  the named directory"). And resolve counted a `/` after an empty root
+  (tmpfs's) that it does not write: tmpfs's long paths were a byte short.
+- `mkfifo` and `mknod` of a name that is there: EEXIST before anything
+  else (a service that keeps no pipes said EPERM).
+- ext2fs's walk looked for a name inside a file: ENOTDIR now.
+- `mlock` and its kin: MyNOS keeps no page on a disk, so they do nothing
+  and answer 0.
+
+pjdfstest, against the same run before (both by sudo): ext2 3,603 -> 3,658
+ok, tmpfs 1,447 -> 1,495; no test file went down.
+
+**Left.** sigaction 4-27..52: a handler raises SIGSTOP and the parent
+should see the child stopped; the kernel stops only another process, never
+oneself. That also keeps emacs's and vim's C-z from working: a kernel
+change, mynos-7wqy.42.
+
+**Lesson.** Two paths to the same handler (a fault, a signal) did two
+different things; the one that a suite looked at first was right.
