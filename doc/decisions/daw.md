@@ -105,7 +105,13 @@ Named for the muse of music, as MyNOS's programs are for the myths
   compressor (three bands by Linkwitz-Riley crossovers, 4th order, the
   low band through the upper crossover's all-pass: they add up flat; a
   compressor a band; mynos-dchy.15), an imager (the same bands, each's
-  side scaled, the correlation over 300 ms; mynos-dchy.16), an exciter
+  side scaled, the correlation over 300 ms; mynos-dchy.16), a denoiser
+  (frames of 2048, hop 512; a profile learned from a selection, what
+  reaches the insert there rendered through the inserts before it; each
+  bin toward a floor by 1 - noise/level, smoothed over five bins and in
+  time, both channels one gain; the profile saved as the insert's state
+  in projects, chains and presets; 2048 frames late, told; mynos-dchy.22)
+  and a dehum (notches at 50 or 60 Hz and up to 12 harmonics), an exciter
   (the band above a frequency through a waveshaper at twice the rate,
   only the harmonics it adds kept and high-passed; mynos-dchy.17), a
   cabinet (a response file, or three made from a speaker's curve through
@@ -142,6 +148,31 @@ Named for the muse of music, as MyNOS's programs are for the myths
   (a send knob a return, before or after its fader). Any effect is both:
   an insert in a chain, or a return's. A channel's page (its name
   clicked) shows its chain as tabs and its send knobs.
+- **MIDI tracks and a SoundFont player** (the owner's, 2026-12-26,
+  mynos-dchy.23, .24): a track may have an instrument (a SoundFont's
+  preset) and MIDI clips: on the timeline in frames as audio clips,
+  their notes in ticks (960 a quarter) so the tempo moves them. The
+  mixer plays a track's notes through its own synthesizer (Mix.slot),
+  each event at its frame within the block; a jump: all notes off, the
+  sounding ones started again. Sf2 (sf2.ml, written for mynos-e35k.10's
+  synthesizer too): presets, instruments, zones by key and velocity
+  (preset generators adding to the instrument's), cubic interpolation,
+  loops, the volume and modulation envelopes, the vibrato LFO, the
+  low-pass, pan, exclusive classes, SoundFont 2.01's default modulators
+  fixed (a file's own not read yet), 64 voices. Tried on TimGM6mb and
+  FluidR3_GM (test material, not shipped): their presets read, the
+  piano at 262.3 and 440.4 Hz for C4 and A4, the drums heard; 8 notes
+  held for 10 s in 1.9 to 3.7 s of bytecode. Smf (smf.ml): Standard MIDI
+  Files read (formats 0 and 1) and written (format 1). A piano roll for
+  a clip's notes. Live input from USB MIDI keyboards: mynos-e35k.10.
+- **A drum sequencer** (the owner's, 2026-12-26, mynos-dchy.25): a
+  MIDI clip may loop (its notes in [0, loop) repeated across it) and
+  swing (the off-beat sixteenths later by up to half a sixteenth);
+  Edit.sounding gives the notes as they sound, used by the mixer, the
+  lane and the step view alike. A drum track is a MIDI track on the
+  SoundFont's bank 128; its clips open in a step grid (a row a GM drum,
+  a step a cell), a view of the same notes, so the piano roll and MIDI
+  export see them too. A kit of one's own samples: not yet.
 - **Chains and presets of one's own** (the owner's, 2026-12-26): a
   chain saved by itself (Project.chain_to_string: the inserts' keys,
   bypass, settings, plugins' states in base64) in ~/.euterpe/chains,

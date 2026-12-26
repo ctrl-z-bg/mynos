@@ -34,7 +34,18 @@ type track = {
   sends : send list;       (* to buses *)
   auto : lane list;        (* its automation: a lane a setting *)
   fx_off : bool;           (* its whole chain bypassed (A/B), each insert's own bypass kept *)
+  instr : instrument option;   (* a MIDI track's: what plays its notes (mynos-dchy.23) *)
+  mclips : mclip list;     (* its MIDI clips, by [m_at] *)
 }
+
+(* a MIDI clip: on the timeline in frames, as an audio clip; its notes in
+   ticks from its start (960 a quarter note), so the tempo moves them *)
+and mclip = { mcid : int; m_at : int; m_len : int; notes : note list;
+              loop : int;          (* ticks: its notes in [0, loop) repeated across it (0: none; a drum pattern's) *)
+              swing : int }        (* percent: the off-beat sixteenths later by up to half a sixteenth *)
+and note = { key : int; vel : int; tick : int; dur : int }
+(* a SoundFont's preset: its file, bank (128: drums), program *)
+and instrument = { font : string; bank : int; program : int }
 
 and send = { to_bus : int; level : float; pre : bool }   (* linear; before the fader or after *)
 
@@ -84,7 +95,9 @@ let map_track p tid f = { p with tracks = List.map (fun t -> if t.tid = tid then
 let find_track p tid = List.find_opt (fun t -> t.tid = tid) p.tracks
 
 let length p =
-  List.fold_left (fun m t -> List.fold_left (fun m c -> max m (clip_end c)) m t.clips) 0 p.tracks
+  List.fold_left (fun m t ->
+      let m = List.fold_left (fun m c -> max m (clip_end c)) m t.clips in
+      List.fold_left (fun m c -> max m (c.m_at + c.m_len)) m t.mclips) 0 p.tracks
 
 (* ---- tracks ---- *)
 
@@ -92,7 +105,55 @@ let add_track ?(name = "") p =
   let tid, p = fresh p in
   let name = if name = "" then Printf.sprintf "Track %d" (List.length p.tracks + 1) else name in
   ({ p with tracks = p.tracks @ [ { tid; name; clips = []; volume = 1.; pan = 0.; mute = false; solo = false; fx = [];
-                                    bus = false; sends = []; auto = []; fx_off = false } ] }, tid)
+                                    bus = false; sends = []; auto = []; fx_off = false; instr = None; mclips = [] } ] }, tid)
+
+(* ---- MIDI ---- *)
+let ppq = 960
+(* frames of [ticks] at the project's tempo *)
+let frames_of_ticks p ticks = int_of_float (Float.round (float ticks *. float p.rate *. 60. /. (Float.max 1. p.tempo *. float ppq)))
+let ticks_of_frames p frames = int_of_float (Float.round (float frames *. Float.max 1. p.tempo *. float ppq /. (60. *. float p.rate)))
+
+let add_midi_track ?(name = "") p instr =
+  let p, tid = add_track ~name p in
+  (map_track p tid (fun t -> { t with instr = Some instr }), tid)
+
+let set_instrument p tid instr = map_track p tid (fun t -> { t with instr = Some instr })
+
+(* a MIDI clip on a track, its notes given *)
+let add_mclip p tid ~at ~len notes =
+  let mcid, p = fresh p in
+  (map_track p tid (fun t -> { t with mclips = List.sort (fun a b -> compare a.m_at b.m_at) ({ mcid; m_at = at; m_len = len; notes; loop = 0; swing = 0 } :: t.mclips) }), mcid)
+
+(* a clip's notes as they sound over the timeline's [from, upto): (start,
+   end, key, velocity) in frames, repeated by its loop, the swing applied,
+   cut at the clip's end *)
+let sounding p c ~from ~upto =
+  let fr = frames_of_ticks p in
+  let stop = c.m_at + c.m_len in
+  let sw tk = if c.swing > 0 && tk mod (ppq / 2) = ppq / 4 then tk + c.swing * (ppq / 4) / 200 else tk in
+  let one base acc (n : note) =
+    let s = c.m_at + fr (base + sw n.tick) in
+    let e = min stop (c.m_at + fr (base + sw n.tick + n.dur)) in
+    if s < stop && s < upto && e > from then (s, e, n.key, n.vel) :: acc else acc in
+  if c.loop <= 0 then List.fold_left (one 0) [] c.notes
+  else begin
+    let lf = max 1 (fr c.loop) in
+    let k0 = max 0 ((from - c.m_at) / lf - 1) and k1 = (upto - c.m_at) / lf + 1 in
+    let acc = ref [] in
+    for k = k0 to k1 do
+      if c.m_at + k * lf < stop then
+        acc := List.fold_left (one (k * c.loop)) !acc (List.filter (fun (n : note) -> n.tick < c.loop) c.notes)
+    done;
+    !acc
+  end
+
+let find_mclip p mcid =
+  List.find_map (fun t -> List.find_map (fun c -> if c.mcid = mcid then Some (t, c) else None) t.mclips) p.tracks
+
+let update_mclip p mcid f =
+  { p with tracks = List.map (fun t -> { t with mclips = List.map (fun c -> if c.mcid = mcid then f c else c) t.mclips }) p.tracks }
+
+let remove_mclip p mcid = { p with tracks = List.map (fun t -> { t with mclips = List.filter (fun c -> c.mcid <> mcid) t.mclips }) p.tracks }
 
 (* a bus: a track that only gathers what is sent to it *)
 let add_bus ?(name = "") p =

@@ -3,8 +3,8 @@
 # are euterpe/, as Orpheus's are orpheus/. An application: it uses the
 # system's services as they are (soundd to play, imaged for its splash).
 NAME=euterpe
-VERSION=0.2
-DESCRIPTION='Euterpe, a digital audio workstation for mixing and mastering: WAV, FLAC, MP3 and other recordings on a timeline, non-destructive editing with undo, a mixer with buses, FX returns and send knobs, effects in chains (a parametric EQ with an analyser, compressor, multiband compressor, limiter, loudness maximizer with true peak, gate, de-esser, exciter, stereo imager, guitar cabinet, reverbs including a convolution reverb with real spaces or your own impulse responses, delay, modulation; the dynamics drawn as curves you drag), clickless edits and clip volume, recording with a metronome and punch in and out (low-latency duplex sound, USB interfaces too), automation, CLAP, LV2 and VST3 plugins (each in a process of its own, their own windows through X), loudness meters (LUFS, true peak), regions (a gig cut into its songs), projects, export to WAV or MP3 brought to a loudness'
+VERSION=0.3
+DESCRIPTION='Euterpe, a digital audio workstation for mixing and mastering: WAV, FLAC, MP3 and other recordings on a timeline, non-destructive editing with undo, a mixer with buses, FX returns and send knobs, effects in chains (a parametric EQ with an analyser, compressor, multiband compressor, limiter, loudness maximizer with true peak, gate, de-esser, exciter, stereo imager, guitar cabinet, reverbs including a convolution reverb with real spaces or your own impulse responses, delay, modulation; the dynamics drawn as curves you drag), noise reduction and hum removal, clickless edits, clip volume, time stretch and transpose, recording with a metronome and punch in and out (low-latency duplex sound, USB interfaces too), MIDI tracks played by SoundFonts (SF2) with a piano roll and MIDI files, a drum sequencer, chains and presets of your own, automation, CLAP, LV2 and VST3 plugins (each in a process of its own, their own windows through X), loudness meters (LUFS, true peak), regions (a gig cut into its songs), projects, export to WAV or MP3 brought to a loudness'
 CATEGORY=multimedia
 LICENSE=MIT
 LIBRARIES=threads
@@ -12,7 +12,7 @@ PRIMITIVES=tree
 # a gig's offsets pass 2^30: 64-bit OCaml only
 WORD_SIZE=64
 SRC=euterpe
-SOURCES='wav.ml resample.ml spectrum.ml stretch.ml conv.ml fx.ml edit.ml mix.ml meter.ml peaks.ml flac.ml project.ml source.ml play.ml clap.ml duplex.ml euterpe.ml'
+SOURCES='wav.ml resample.ml spectrum.ml stretch.ml sf2.ml smf.ml conv.ml fx.ml edit.ml mix.ml meter.ml peaks.ml flac.ml project.ml source.ml play.ml clap.ml duplex.ml euterpe.ml'
 RUN=euterpe
 DOC=packages/euterpe/README.md
 EXTRA='packages/euterpe/splash.jpg:splash.jpg packages/euterpe/irs/CREDITS.txt:irs/CREDITS.txt packages/euterpe/irs/LICENSE-AACHEN-AIR.txt:irs/LICENSE-AACHEN-AIR.txt packages/euterpe/irs/aachen-aula-carolina.flac:irs/aachen-aula-carolina.flac packages/euterpe/irs/aachen-lecture-room.flac:irs/aachen-lecture-room.flac packages/euterpe/irs/aachen-meeting-room.flac:irs/aachen-meeting-room.flac packages/euterpe/irs/aachen-office.flac:irs/aachen-office.flac packages/euterpe/irs/aachen-stairway.flac:irs/aachen-stairway.flac packages/euterpe/irs/elveden-marble-hall.flac:irs/elveden-marble-hall.flac packages/euterpe/irs/hamilton-mausoleum.flac:irs/hamilton-mausoleum.flac packages/euterpe/irs/terrys-typing-room.flac:irs/terrys-typing-room.flac packages/euterpe/irs/york-minster.flac:irs/york-minster.flac'

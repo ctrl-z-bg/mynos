@@ -5625,3 +5625,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-26** — The System window shows a recording's processes from the rows'
   start: the scroll of the recording before could hide them (mynos-uru0, the check
   that failed now and then on the i386).
+- **2026-12-26** — Euterpe 0.3 published (mynos-packages 66cd250, from next
+  1c1046b7): chains and presets of one's own, time stretch and transpose, noise
+  reduction and dehum, MIDI tracks with a SoundFont (SF2) player, a piano roll and
+  MIDI files, a drum sequencer; fxbench's Pi 500 figures in daw.md. x86_64
+  install test from a local index (a MIDI file opened with TimGM6mb, test only).

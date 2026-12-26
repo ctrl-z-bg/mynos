@@ -148,6 +148,49 @@ let () =
    | (r, _, _) -> let z = match find_clip r c with Some (_, z) -> z | None -> failwith "clip" in
      check "a project keeps a clip's stretch and pitch" (z.stretch = 1.5 && z.pitch = -3.5 && z.len = 6000))
 
+(* ---- a denoiser's learning: the track alone rendered, its profile ---- *)
+let () =
+  let open Edit in
+  let p, t = add_track (empty 48000) in
+  let p, _ = add_clip p t ~source:1 ~src_start:0 ~len:96000 ~at:0 in
+  let p, eid = add_effect p (Some t) Fx.Denoise in
+  ignore eid;
+  let read _ start k = (Array.init (2 * k) (fun i -> 0.1 *. sin (float (start + i / 2) *. 0.05)), 2) in
+  let p' = { p with master_fx = [];
+                    tracks = List.map (fun tr -> { tr with fx = []; sends = []; volume = 1.; pan = 0.; mute = false; solo = false; auto = [] }) p.tracks } in
+  let out = Array.make (2 * 48000) 0. in
+  (match Mix.render ~master:1. ~st:(Mix.state 48000) p' read 24000 48000 out with
+   | () -> check "a denoiser learns: the track rendered alone" (Array.exists (fun x -> x <> 0.) out && Fx.learn_profile out 48000 <> None)
+   | exception e -> check ("a denoiser learns: " ^ Printexc.to_string e) false)
+
+(* ---- MIDI tracks in projects: the instrument, the clips, the notes ---- *)
+let () =
+  let open Edit in
+  let p, t = add_midi_track ~name:"Keys" (empty 48000) { font = "/home/user/x.sf2"; bank = 0; program = 4 } in
+  let notes = [ { key = 60; vel = 100; tick = 0; dur = 480 }; { key = 67; vel = 70; tick = 960; dur = 240 } ] in
+  let p, c = add_mclip p t ~at:24000 ~len:96000 notes in
+  match Project.of_string (Project.to_string p []) with
+  | (q, _, _) ->
+    check "a project keeps a MIDI track: its instrument, clip and notes"
+      ((match find_track q t with Some tr -> tr.instr = Some { font = "/home/user/x.sf2"; bank = 0; program = 4 } | None -> false)
+       && (match find_mclip q c with Some (_, mc) -> mc.m_at = 24000 && mc.m_len = 96000 && mc.notes = notes | None -> false))
+
+(* ---- drum patterns: a clip's loop repeats its notes, the swing on the off-beats ---- *)
+let () =
+  let open Edit in
+  let p = { (empty 48000) with tempo = 120. } in                     (* (a quarter: 24000 frames) *)
+  let p, t = add_midi_track p { font = ""; bank = 128; program = 0 } in
+  let p, c = add_mclip p t ~at:0 ~len:96000 [ { key = 36; vel = 100; tick = 0; dur = 240 }; { key = 42; vel = 80; tick = 240; dur = 240 } ] in
+  let p = update_mclip p c (fun c -> { c with loop = 960 }) in
+  let mc q = match find_mclip q c with Some (_, x) -> x | None -> failwith "clip" in
+  let kicks = List.filter (fun (_, _, k, _) -> k = 36) (sounding p (mc p) ~from:0 ~upto:96000) |> List.map (fun (s, _, _, _) -> s) |> List.sort compare in
+  check (Printf.sprintf "a pattern repeated every beat (%s)" (String.concat " " (List.map string_of_int kicks))) (kicks = [ 0; 24000; 48000; 72000 ]);
+  let p2 = update_mclip p c (fun c -> { c with swing = 50 }) in
+  let hats = List.filter (fun (_, _, k, _) -> k = 42) (sounding p2 (mc p2) ~from:0 ~upto:24000) |> List.map (fun (s, _, _, _) -> s) in
+  check (Printf.sprintf "swing 50%%: the off-beat sixteenth a quarter of a sixteenth late (%s)" (String.concat " " (List.map string_of_int hats))) (hats = [ 6000 + 1500 ]);
+  match Project.of_string (Project.to_string p2 []) with
+  | (q, _, _) -> check "a project keeps a clip's loop and swing" ((mc q).loop = 960 && (mc q).swing = 50)
+
 (* ---- chains saved by themselves: settings, bypass, a plugin's state ---- *)
 let () =
   let st = String.init 300 (fun i -> Char.chr ((i * 31) land 255)) in

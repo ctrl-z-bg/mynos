@@ -159,10 +159,60 @@ let take_levels () =
    render each theirs), made as they are first met *)
 type state = { rate : int; fx : (int, Fx.state) Hashtbl.t; live : bool;   (* live: played (an analyser may listen) *)
                delays : (int * int, delay) Hashtbl.t;     (* the paths made to wait (latency compensation) *)
-               mutable lead : int }                       (* how far ahead the sources are read: the most latency *)
+               mutable lead : int;                        (* how far ahead the sources are read: the most latency *)
+               synths : (int, slot) Hashtbl.t }           (* the MIDI tracks' instruments, by track *)
+(* a MIDI track's synthesizer: its font and preset, where it was left *)
+and slot = { syn : Sf2.synth; sfont : string; mutable sbank : int; mutable sprog : int; mutable last : int }
 and delay = { mutable d : int; mutable buf : float array; mutable pos : int }
 
-let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live; delays = Hashtbl.create 8; lead = 0 }
+let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live; delays = Hashtbl.create 8; lead = 0; synths = Hashtbl.create 4 }
+
+(* the SoundFonts loaded (Euterpe loads them, in a thread: never here) *)
+let fonts : (string, Sf2.font) Hashtbl.t = Hashtbl.create 2
+let fonts_lock = Mutex.create ()
+let font path = Mutex.protect fonts_lock (fun () -> Hashtbl.find_opt fonts path)
+let add_font path f = Mutex.protect fonts_lock (fun () -> Hashtbl.replace fonts path f)
+
+(* a MIDI track's notes over [t, t+n) into [tb], through its synthesizer,
+   each event at its frame; a jump (not the frame after the last block):
+   all notes off, those sounding at [t] started again. [true]: it played *)
+let render_midi st (p : Edit.project) (tr : track) (tb : float array) t n =
+  match tr.instr with
+  | None -> false
+  | Some ins ->
+    match font ins.font with
+    | None -> false
+    | Some f ->
+      let slot = match Hashtbl.find_opt st.synths tr.tid with
+        | Some s when s.sfont = ins.font -> s
+        | _ ->
+          let s = { syn = Sf2.synth f ~rate:st.rate; sfont = ins.font; sbank = -1; sprog = -1; last = min_int } in
+          Hashtbl.replace st.synths tr.tid s; s in
+      let ch = if ins.bank = 128 then 9 else 0 in
+      if ins.bank <> slot.sbank || ins.program <> slot.sprog then begin
+        if ch = 0 then Sf2.control slot.syn 0 0 ins.bank;
+        Sf2.program slot.syn ch ins.program;
+        slot.sbank <- ins.bank; slot.sprog <- ins.program
+      end;
+      let here = List.filter (fun c -> c.m_at < t + n && c.m_at + c.m_len > t - 1) tr.mclips in
+      if t <> slot.last then begin
+        Sf2.all_off slot.syn;
+        List.iter (fun c -> List.iter (fun (s, e, key, vel) ->
+            if s < t && e > t then Sf2.note_on slot.syn ch key vel) (Edit.sounding p c ~from:t ~upto:(t + 1))) here
+      end;
+      let ev = ref [] in
+      List.iter (fun c ->
+          List.iter (fun (s, e, key, vel) ->
+              if s >= t && s < t + n then ev := (s, 1, key, vel) :: !ev;
+              if e >= t && e < t + n then ev := (e, 0, key, 0) :: !ev) (Edit.sounding p c ~from:(t - 1) ~upto:(t + n))) here;
+      let ev = List.sort compare !ev in                 (* (by frame; at one frame, offs first) *)
+      let pos = ref t in
+      List.iter (fun (at, on, key, vel) ->
+          if at > !pos then (Sf2.render slot.syn tb (!pos - t) (at - !pos); pos := at);
+          if on = 1 then Sf2.note_on slot.syn ch key vel else Sf2.note_off slot.syn ch key) ev;
+      if t + n > !pos then Sf2.render slot.syn tb (!pos - t) (t + n - !pos);
+      slot.last <- t + n;
+      true
 
 (* [a] (n frames, L R) made [d] frames late, in place; [key] its path's own
    line (a change of [d] starts it again, silent) *)
@@ -340,7 +390,8 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
             end)
           tr.clips;
         (* (its effects, also where it has no clip now: a reverb's tail) *)
-        if (tr.fx <> [] || any) && not tr.fx_off then chain st tr.fx tb n;
+        let midi = render_midi st p tr tb t n in
+        if (tr.fx <> [] || any || midi) && not tr.fx_off then chain st tr.fx tb n;
         out_track tr
       end)
     aud;
