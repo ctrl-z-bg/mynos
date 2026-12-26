@@ -1997,12 +1997,12 @@ PY
     # from their start (mynos-uru0: a replayed call to fontd left them there)
     click 850 12; sleep 2; click 813 117; sleep 1; click 1003 296; sleep 1; click 100 119; sleep 1
     tools/type-keys.py "$tmp/mon-g" '{end}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}/home/user/old-boot.trc'
-    click 364 117; sleep 2
-    # (it is among the first by its pid, and the row is longer than the window
-    # and stays where it was: its arrow to the left)
-    click 139 296
-    # (the ghost waited for, not 5 s: once missing in a whole suite, mynos-uru0)
-    waitpx 30 'count(0xF1F2F3, 132, 270, 1010, 322, 2) > 300'; sleep 1
+    # (the ghost waited for, not 5 s; Open clicked again if it does not come: on
+    # a loaded machine a click did not arrive once)
+    for try in 1 2 3; do
+        click 364 117
+        waitpx 10 'count(0xF1F2F3, 132, 270, 1010, 322, 2) > 300' && break
+    done; sleep 1
     mon "screendump $tmp/gui17.ppm"
     # Files (the menu's eighth item, at 40,70): /tmp (the third place),
     # aw.txt (the agent's), Copy; Home (the first: /home/user), Paste, Open

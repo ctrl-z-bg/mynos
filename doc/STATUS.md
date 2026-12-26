@@ -5615,7 +5615,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-26** — The System window shows a recording's processes from the rows'
   start: the scroll of the recording before could hide them (mynos-uru0, the check
   that failed now and then on the i386).
-- **2026-12-26** — (branch `users`, not on `next`) Several users, step 1 begun
+- **2026-12-26** — Euterpe 0.3 published (mynos-packages 66cd250, from next
+  1c1046b7): chains and presets of one's own, time stretch and transpose, noise
+  reduction and dehum, MIDI tracks with a SoundFont (SF2) player, a piano roll and
+  MIDI files, a drum sequencer; fxbench's Pi 500 figures in daw.md. x86_64
+  install test from a local index (a MIDI file opened with TimGM6mb, test only).
+- **2026-12-26** — (branch `users`) Several users, step 1 begun
   (mynos-t6ra.1, doc/decisions/users.md): the kernel keeps a user and at most 32
   groups for each process (native 52), and holds signals, ports, the recorder and
   its log to them; tests/users/identity (lane a). Alessandro's opinion to come.
@@ -5653,6 +5658,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-26** — (branch `users`) next (bd9dd977) merged in. A duplex stream that ended
   by itself says why when it is asked to stop: Euterpe shows it (mynos-t6ra.6).
   tests/users/lock.py, calls.py (lane k).
+- **2026-12-26** — `users` merged into next, with Cesare's go: several users on one
+  MyNOS (mynos-t6ra, steps 1 to 4 and the openings; `doc/decisions/users.md`,
+  `doc/guides/two-people.md`). Left: Unix permissions on ext2, `su` in a window, a
+  try on real machines. Never yet on `main`.
 - **2026-12-26** — (branch `perms`) Step 5 (mynos-t6ra.5): owners and modes enforced on an
   ext2 system disk (ext2fs; fs/1's `access`), the disks of before put in order once; the
   users' umask 002, inherited by programs spawned; getpwnam and its kin from userd.

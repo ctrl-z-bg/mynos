@@ -271,6 +271,23 @@ let () =
   Mix.render ~st:st2 p read 12000 2048 b;
   check (Printf.sprintf "midi: begun inside the note, heard at once (%.3f)" (pk b 0 2048)) (pk b 0 2048 > 0.05)
 
+(* a looped clip through the mixer: its note heard on every beat, silent between *)
+let () =
+  let open Edit in
+  let p = { (empty 48000) with tempo = 120. } in
+  let p, t = add_midi_track p { font = "test.sf2"; bank = 0; program = 0 } in
+  let p, c = add_mclip p t ~at:0 ~len:96000 [ { key = 81; vel = 127; tick = 0; dur = 240 } ] in   (* (a sixteenth: 6000 frames) *)
+  let p = update_mclip p c (fun c -> { c with loop = 960 }) in
+  let read _ _ k = (Array.make (2 * k) 0., 2) in
+  let st = Mix.state 48000 in
+  let out = Array.make (2 * 96000) 0. in
+  let k = ref 0 in
+  while !k < 96000 do let b = Array.make (2 * 256) 0. in Mix.render ~st p read !k 256 b; Array.blit b 0 out (2 * !k) (2 * 256); k := !k + 256 done;
+  let pk from upto = let m = ref 0. in for f = from to upto - 1 do m := Float.max !m (Float.abs out.(2 * f)) done; !m in
+  let on = List.map (fun b -> pk (b * 24000 + 500) (b * 24000 + 5000)) [ 0; 1; 2; 3 ] and off = List.map (fun b -> pk (b * 24000 + 14000) (b * 24000 + 23500)) [ 0; 1; 2 ] in
+  check (Printf.sprintf "midi loop: heard on each beat (%s), silent between (%s)" (String.concat " " (List.map (Printf.sprintf "%.2f") on)) (String.concat " " (List.map (Printf.sprintf "%.4f") off)))
+    (List.for_all (fun x -> x > 0.05) on && List.for_all (fun x -> x < 1e-3) off)
+
 (* the convolution: against the sum itself, responses of several lengths
    (within the head, at its end, into each FFT level, past them) *)
 let () =

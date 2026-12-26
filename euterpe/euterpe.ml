@@ -248,6 +248,7 @@ type st = {
   mutable instr_pick : (int * string * int) option;   (* a MIDI track's instrument being chosen: its track, the search, the row *)
   mutable font_for : int option;     (* the SoundFont picker's answer for: a track, or -1 a new MIDI track *)
   mutable roll : int option;         (* the MIDI clip open in the piano roll *)
+  mutable steps : int option;        (* the drum clip open in the step sequencer *)
   mutable preset_menu : (int * string list) option;   (* an insert's presets menu: its insert, the files *)
   mutable fx_page : int;             (* an effect's knobs: the page shown *)
   mutable ir_for : int option;       (* the convolution a response file is being chosen for *)
@@ -2203,7 +2204,13 @@ type roll_drag = NMove of int * int * int * note | NSize of int * note     (* th
 type roll_view = { mutable low_key : int; mutable rx0 : int; mutable tpp : float; mutable grid : int; mutable note_len : int;
                    mutable rdrag : roll_drag option; mutable rsel : int option; mutable fitted_for : int }
 let rv = { low_key = 48; rx0 = 0; tpp = 4.; grid = 240; note_len = 480; rdrag = None; rsel = None; fitted_for = -1 }
-let open_roll st mcid = st.roll <- Some mcid; rv.rdrag <- None; rv.rsel <- None
+let open_roll st mcid = st.roll <- Some mcid; st.steps <- None; rv.rdrag <- None; rv.rsel <- None
+(* the step sequencer's view: its steps a bar, all the drums or the usual *)
+type steps_view = { mutable per_bar : int; mutable all_drums : bool }
+let sv = { per_bar = 16; all_drums = false }
+let open_steps st mcid = st.steps <- Some mcid; st.roll <- None
+(* a double click on a MIDI clip: a drum track's in the steps, others' in the roll *)
+let open_clip st (tr : track) mcid = match tr.instr with Some { bank = 128; _ } -> open_steps st mcid | _ -> open_roll st mcid
 
 (* what a press at (px, py) begins: a clip's header moves it (its ends:
    the fades' handles), its edges trim it, else a selection *)
@@ -2448,11 +2455,22 @@ let draw_tracks ui st =
                      let lo = List.fold_left (fun m n -> min m n.key) 127 l and hi = List.fold_left (fun m n -> max m n.key) 0 l in
                      let span = max 12 (hi - lo + 1) in
                      let bh = h - 18 in
-                     List.iter (fun n ->
-                         let nx0 = x_of st (c.m_at + frames_of_ticks p n.tick) and nx1 = x_of st (c.m_at + frames_of_ticks p (n.tick + n.dur)) in
-                         let ny = top + 16 + bh - 2 - (n.key - lo) * (bh - 3) / span in
+                     (* (as they sound: a pattern's repeats, the swing) *)
+                     List.iter (fun (s0, e0, key, _) ->
+                         let nx0 = x_of st s0 and nx1 = x_of st e0 in
+                         let ny = top + 16 + bh - 2 - (key - lo) * (bh - 3) / span in
                          let nx0 = max x0 nx0 and nx1 = min x1 (max (nx0 + 1) nx1) in
-                         if nx1 > nx0 then Gfx.fill g nx0 ny (nx1 - nx0) 2 0x9FE0B0) l);
+                         if nx1 > nx0 then Gfx.fill g nx0 ny (nx1 - nx0) 2 0x9FE0B0)
+                       (sounding p c ~from:(frame_at st x0) ~upto:(frame_at st x1 + 1));
+                     if c.loop > 0 then begin
+                       let lf = frames_of_ticks p c.loop in
+                       let k = ref 1 in
+                       while c.m_at + !k * lf < c.m_at + c.m_len && x_of st (c.m_at + !k * lf) < x1 do
+                         let lx = x_of st (c.m_at + !k * lf) in
+                         if lx > x0 then Gfx.fill g lx (top + 14) 1 (h - 14) 0x3E6B4E;
+                         incr k
+                       done
+                     end);
                   Gfx.rect g x0 top (x1 - x0) h c_line
                 end)
               tr.mclips;
@@ -2460,7 +2478,7 @@ let draw_tracks ui st =
             if tr.instr <> None && ui.clicked && ui.clicks >= 2 && Gui.hovered ui header_w y (w - header_w) !track_h_r then begin
               let f = frame_at st ui.mx in
               match List.find_opt (fun c -> f >= c.m_at && f < c.m_at + c.m_len) tr.mclips with
-              | Some c -> open_roll st c.mcid
+              | Some c -> open_clip st tr c.mcid
               | None ->
                 let bar = int_of_float (bar_frames p) in
                 let at = (max 0 f) / max 1 bar * bar in
@@ -2748,6 +2766,26 @@ let add_midi st =
   | None ->
     st.font_for <- Some (-1);
     Gui.open_file_picker ~title:"A SoundFont (SF2) for MIDI tracks" ~dir:"/home/user"
+      ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".sf2") 10
+
+(* a drum track: the SoundFont's drums (bank 128), a clip of four bars
+   repeating a pattern of one, opened in the step sequencer *)
+let add_drums st =
+  match default_font () with
+  | Some f ->
+    let p = project st in
+    let p, t = add_midi_track ~name:"Drums" p { font = f; bank = 128; program = 0 } in
+    let bar = ppq * 4 * fst p.meter / max 1 (snd p.meter) in
+    let bf = frames_of_ticks p bar in
+    let at = st.playhead / max 1 bf * bf in
+    let p, mc = add_mclip p t ~at ~len:(4 * bf) [] in
+    let p = update_mclip p mc (fun c -> { c with loop = bar }) in
+    st.hist <- apply st.hist p;
+    open_steps st mc;
+    st.status <- "A drum track: click the steps; its kit under its name"
+  | None ->
+    st.font_for <- Some (-2);
+    Gui.open_file_picker ~title:"A SoundFont (SF2) for the drums" ~dir:"/home/user"
       ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".sf2") 10
 
 (* a Standard MIDI File: a MIDI track a part (channel 10: drums), its notes
@@ -3296,6 +3334,8 @@ let draw_roll ui st =
             end;
             tk := !tk + rv.grid
           done;
+          (* a pattern's loop: where it repeats *)
+          if c.loop > 0 && c.loop < clip_ticks then Gfx.fill g (x_of_tick c.loop) gy 2 gh 0xE0A030;
           (* the clip's end: what lies beyond it is not played *)
           let xe = x_of_tick clip_ticks in
           if xe < gx + gw then Gfx.fill g xe gy (gx + gw - xe) gh 0x101317;
@@ -3381,6 +3421,106 @@ let draw_roll ui st =
         ui.wheel <- 0
       end;
       if close then (st.roll <- None; rv.rdrag <- None; st.status <- "")
+
+(* ---- the step sequencer: a drum clip's pattern as a grid ---- *)
+let gm_drum = function
+  | 35 -> "Acoustic kick" | 36 -> "Kick" | 37 -> "Side stick" | 38 -> "Snare" | 39 -> "Clap" | 40 -> "Electric snare"
+  | 41 -> "Low floor tom" | 42 -> "Closed hi-hat" | 43 -> "High floor tom" | 44 -> "Pedal hi-hat" | 45 -> "Low tom"
+  | 46 -> "Open hi-hat" | 47 -> "Low-mid tom" | 48 -> "Hi-mid tom" | 49 -> "Crash" | 50 -> "High tom" | 51 -> "Ride"
+  | 52 -> "China" | 53 -> "Ride bell" | 54 -> "Tambourine" | 55 -> "Splash" | 56 -> "Cowbell" | 57 -> "Crash 2"
+  | 58 -> "Vibraslap" | 59 -> "Ride 2" | 60 -> "Hi bongo" | 61 -> "Low bongo" | 62 -> "Mute hi conga" | 63 -> "Open hi conga"
+  | 64 -> "Low conga" | 65 -> "High timbale" | 66 -> "Low timbale" | 67 -> "High agogo" | 68 -> "Low agogo" | 69 -> "Cabasa"
+  | 70 -> "Maracas" | 71 -> "Short whistle" | 72 -> "Long whistle" | 73 -> "Short guiro" | 74 -> "Long guiro" | 75 -> "Claves"
+  | 76 -> "Hi wood block" | 77 -> "Low wood block" | 78 -> "Mute cuica" | 79 -> "Open cuica" | 80 -> "Mute triangle"
+  | 81 -> "Open triangle" | k -> Printf.sprintf "Key %d" k
+let usual_drums = [ 49; 51; 46; 42; 44; 50; 47; 45; 41; 39; 38; 37; 36 ]
+let per_bars = [| 8; 16; 32; 12; 24 |]
+
+let draw_steps ui st =
+  match st.steps with
+  | None -> ()
+  | Some mcid ->
+    match find_mclip (project st) mcid with
+    | None -> st.steps <- None
+    | Some (tr, c) ->
+      let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
+      let p = project st in
+      let bx = 20 and by = Gui.menu_bar_height + 20 in
+      let bw = w - 40 and bh = h - by - 20 in
+      Gfx.fill g (bx + 4) (by + 4) bw bh 0x0A0C0E;
+      Gfx.fill g bx by bw bh c_panel_hi;
+      Gfx.rect g bx by bw bh c_text;
+      let bar = ppq * 4 * fst p.meter / max 1 (snd p.meter) in
+      let loop = if c.loop > 0 then c.loop else bar in
+      let bars = max 1 (loop / bar) in
+      let step = bar / sv.per_bar in
+      let nsteps = loop / step in
+      let set f = edit st (fun p -> update_mclip p mcid f) in
+      text ~bold:true g (bx + 14) (by + 8) (Printf.sprintf "%s: a drum pattern of %d bar%s, repeated across the clip (%s)" tr.name bars
+                                              (if bars = 1 then "" else "s") (match tr.instr with Some i -> instrument_name i | None -> ""));
+      text ~c:c_dim g (bx + 14) (by + 28) "Click: a step on or off; wheel on it: its velocity; right button: off. Space plays.";
+      (* the controls *)
+      let bx2 = bx + bw - 760 in
+      if button ui bx2 (by + 6) 120 22 (Printf.sprintf "Pattern %d bar%s" bars (if bars = 1 then "" else "s")) then
+        set (fun c -> { c with loop = (match bars with 1 -> 2 | 2 -> 4 | _ -> 1) * bar });
+      if button ui (bx2 + 126) (by + 6) 110 22 (Printf.sprintf "%d steps a bar" sv.per_bar) then begin
+        let i = match Array.find_index (( = ) sv.per_bar) per_bars with Some i -> i | None -> 0 in
+        sv.per_bar <- per_bars.((i + 1) mod Array.length per_bars)
+      end;
+      if button ui (bx2 + 242) (by + 6) 26 22 "-" then set (fun c -> { c with swing = max 0 (c.swing - 10) });
+      text g (bx2 + 274) (by + 9) (Printf.sprintf "Swing %d%%" c.swing);
+      if button ui (bx2 + 352) (by + 6) 26 22 "+" then set (fun c -> { c with swing = min 100 (c.swing + 10) });
+      if button ui (bx2 + 384) (by + 6) 104 22 (if sv.all_drums then "Usual drums" else "More drums") then sv.all_drums <- not sv.all_drums;
+      if button ui (bx2 + 494) (by + 6) 60 22 "Clear" then set (fun c -> { c with notes = List.filter (fun n -> n.tick >= loop) c.notes });
+      if button ui (bx2 + 560) (by + 6) 96 22 "Piano roll" then open_roll st mcid;
+      let close = button ui (bx2 + 662) (by + 6) 90 22 "Close" || List.mem "\027" ui.keys in
+      if List.mem " " ui.keys then toggle_play st;
+      (* the rows: the usual drums (or all of GM's), and any other key it plays *)
+      let base = if sv.all_drums then List.init 47 (fun i -> 81 - i) else usual_drums in
+      let extra = List.sort_uniq compare (List.filter (fun k -> not (List.mem k base)) (List.map (fun n -> n.key) c.notes)) in
+      let rows = Array.of_list (List.rev extra @ base) in
+      let names_w = 140 in
+      let gx = bx + 14 + names_w and gy = by + 56 in
+      let gw = bw - 28 - names_w and gh = bh - 66 in
+      let rh = max 12 (min 26 (gh / max 1 (Array.length rows))) in
+      let cw = max 4 (gw / max 1 nsteps) in
+      (* the step playing now *)
+      let now = if Play.playing st.player && st.playhead >= c.m_at && st.playhead < c.m_at + c.m_len then
+          Some ((ticks_of_frames p (st.playhead - c.m_at) mod loop) / step) else None in
+      Array.iteri (fun r key ->
+          let y = gy + r * rh in
+          if y + rh <= gy + gh then begin
+            text ~c:(if List.exists (fun n -> n.key = key && n.tick < loop) c.notes then c_text else c_dim) g (bx + 14) (y + (rh - Gfx.char_h) / 2) (gm_drum key);
+            for k = 0 to nsteps - 1 do
+              let x = gx + k * cw in
+              let t0 = k * step in
+              let here = List.filter (fun n -> n.key = key && n.tick >= t0 && n.tick < t0 + step) c.notes in
+              let beat = (t0 / (ppq * 4 / max 1 (snd p.meter))) mod 2 = 0 in
+              let bg = if now = Some k then 0x3A3020 else if beat then 0x262B31 else 0x1E2227 in
+              Gfx.fill g (x + 1) (y + 1) (cw - 2) (rh - 2) bg;
+              (match here with
+               | n :: _ ->
+                 let v = float n.vel /. 127. in
+                 let lerp a b = int_of_float (float a +. (float b -. float a) *. v) in
+                 Gfx.fill g (x + 2) (y + 2) (cw - 4) (rh - 4) ((lerp 0x60 0xF2 lsl 16) lor (lerp 0x40 0x9B lsl 8) lor lerp 0x20 0x38)
+               | [] -> ());
+              if t0 mod bar = 0 then Gfx.fill g x gy 1 (min gh (Array.length rows * rh)) 0x8A96A3;
+              (* a click: on or off; the right button: off; the wheel: its velocity *)
+              if ui.clicked && Gui.hovered ui x y cw rh then begin
+                if here = [] then set (fun c -> { c with notes = c.notes @ [ { key; vel = 100; tick = t0; dur = step } ] })
+                else set (fun c -> { c with notes = List.filter (fun n -> not (n.key = key && n.tick >= t0 && n.tick < t0 + step)) c.notes })
+              end;
+              if here <> [] && Gui.right_clicked ui x y cw rh then
+                set (fun c -> { c with notes = List.filter (fun n -> not (n.key = key && n.tick >= t0 && n.tick < t0 + step)) c.notes });
+              if here <> [] && ui.wheel <> 0 && Gui.hovered ui x y cw rh then begin
+                let d = -10 * ui.wheel in
+                set (fun c -> { c with notes = List.map (fun n -> if n.key = key && n.tick >= t0 && n.tick < t0 + step then { n with vel = max 1 (min 127 (n.vel + d)) } else n) c.notes });
+                st.status <- Printf.sprintf "%s: velocity %d" (gm_drum key) (max 1 (min 127 ((List.hd here).vel + d)));
+                ui.wheel <- 0
+              end
+            done
+          end) rows;
+      if close then (st.steps <- None; st.status <- "")
 
 (* a MIDI track's instrument: its SoundFont's presets (drums: bank 128),
    searched; another SoundFont *)
@@ -3868,7 +4008,7 @@ let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export 
                          "Normalize clip to -14 LUFS"; "Measure loudness  L"; "-"; "Stretch and transpose...  T" ]);
               ("Regions", [ "Find songs  F"; "Region from selection"; "Clear regions"; "-"; "Add marker  M"; "Remove markers";
                             "Previous mark  PgUp"; "Next mark  PgDn" ]);
-              ("Mix", [ "Add FX return..."; "Add bus"; "Remove the selected track or bus"; "Add track"; "Add MIDI track"; "-";
+              ("Mix", [ "Add FX return..."; "Add bus"; "Remove the selected track or bus"; "Add track"; "Add MIDI track"; "Add drum track"; "-";
                         "Measure the latency (a cable from output to input)" ]);
               ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  [" ]) ]
 
@@ -3893,7 +4033,7 @@ let () =
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8; gx = Hashtbl.create 8;
-             fx_plugins = []; picker = None; saving = None; stretching = None; instr_pick = None; font_for = None; roll = None; preset_menu = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
+             fx_plugins = []; picker = None; saving = None; stretching = None; instr_pick = None; font_for = None; roll = None; steps = None; preset_menu = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
@@ -3913,7 +4053,7 @@ let () =
       (* a box of ours open (the picker, export, save as): the mouse is its
          alone; what is drawn under it does not see it *)
       let boxed = st.picker <> None || st.ir_pick <> None || st.ex.shown || st.save_as <> None
-                  || st.saving <> None || st.stretching <> None || st.instr_pick <> None || st.roll <> None in
+                  || st.saving <> None || st.stretching <> None || st.instr_pick <> None || st.roll <> None || st.steps <> None in
       let mouse = (ui.mx, ui.my, ui.press, ui.clicked, ui.wheel) in
       if boxed then begin
         ui.mx <- -10000; ui.my <- -10000; ui.press <- (-1, -1); ui.clicked <- false; ui.wheel <- 0
@@ -3973,7 +4113,7 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && st.saving = None && st.stretching = None && st.instr_pick = None && st.roll = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && st.saving = None && st.stretching = None && st.instr_pick = None && st.roll = None && st.steps = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
          && ui.field <> 61 && ui.field <> 62 then
         List.iter (function
             | " " -> toggle_play st
@@ -4038,8 +4178,9 @@ let () =
        | _ -> ());
       (match Gui.file_picker ui 10, st.font_for with
        | Some (Gui.Picked path), Some tid ->
-         if default_font () = None || tid = -1 then keep_default_font path;
+         if default_font () = None || tid < 0 then keep_default_font path;
          if tid = -1 then add_midi st
+         else if tid = -2 then add_drums st
          else edit st (fun p -> match find_track p tid with
              | Some t -> set_instrument p tid { font = path; bank = 0; program = (match t.instr with Some i -> i.program | None -> 0) }
              | None -> p);
@@ -4069,6 +4210,7 @@ let () =
       draw_stretch_dialog ui st;
       draw_instr_pick ui st;
       draw_roll ui st;
+      draw_steps ui st;
       gesture_undo ui st;
       (match Gui.menu ui 6, st.auto_menu with
        | Some i, Some (tid, ts) ->
@@ -4169,8 +4311,9 @@ let () =
        | Some (2, 7) -> jump st 1
        | Some (3, 0) -> Gui.open_menu ui 8 (List.map fst returns); ui.clicked <- false
        | Some (3, 1) -> let p, b = add_bus (project st) in st.hist <- apply st.hist p; st.status <- "A bus: send to it from a strip (click its name)"; ignore b
-       | Some (3, 6) -> measure_latency st
+       | Some (3, 7) -> measure_latency st
        | Some (3, 4) -> add_midi st
+       | Some (3, 5) -> add_drums st
        | Some (3, 3) ->
          let p, t = add_track ~name:(Printf.sprintf "Track %d" (List.length (project st).tracks + 1)) (project st) in
          st.hist <- apply st.hist p; st.armed <- [ t ]; st.status <- "A track, armed to record (Rec, or Shift+R)"

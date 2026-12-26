@@ -68,7 +68,7 @@ let to_string ?(master = 1.) ?(states = fun _ -> None) (p : project) (sources : 
       line "track %d %S %s %s %d %d %d" t.tid t.name (f t.volume) (f t.pan) (Bool.to_int t.mute) (Bool.to_int t.solo) (Bool.to_int t.bus);
       (match t.instr with Some i -> line "instr %d %S %d %d" t.tid i.font i.bank i.program | None -> ());
       List.iter (fun c ->
-          line "mclip %d %d %d %d" t.tid c.mcid c.m_at c.m_len;
+          line "mclip %d %d %d %d %d %d" t.tid c.mcid c.m_at c.m_len c.loop c.swing;
           List.iter (fun n -> line "note %d %d %d %d %d %d" t.tid c.mcid n.key n.vel n.tick n.dur) c.notes) t.mclips;
       List.iter (fun c ->
           line "clip %d %d %d %d %d %d %s %d %d %s %s" t.tid c.cid c.source c.src_start c.len c.at (f c.gain) c.fade_in c.fade_out
@@ -134,8 +134,10 @@ let of_string s =
           | "instr" ->
             Scanf.sscanf l "instr %d %S %d %d" (fun tid font bank program -> upd tid (fun t -> { t with instr = Some { font; bank; program } }))
           | "mclip" ->
-            Scanf.sscanf l "mclip %d %d %d %d" (fun tid mcid at len ->
-                upd tid (fun t -> { t with mclips = t.mclips @ [ { mcid; m_at = at; m_len = len; notes = [] } ] }))
+            Scanf.sscanf l "mclip %d %d %d %d%[^\n]" (fun tid mcid at len rest ->
+                let loop, swing = match String.split_on_char ' ' (String.trim rest) |> List.filter (( <> ) "") |> List.map int_of_string_opt with
+                  | [ Some l; Some s ] -> (l, s) | _ -> (0, 0) in
+                upd tid (fun t -> { t with mclips = t.mclips @ [ { mcid; m_at = at; m_len = len; notes = []; loop; swing } ] }))
           | "note" ->
             Scanf.sscanf l "note %d %d %d %d %d %d" (fun tid mcid key vel tick dur ->
                 upd tid (fun t -> { t with mclips = List.map (fun c -> if c.mcid = mcid then { c with notes = c.notes @ [ { key; vel; tick; dur } ] } else c) t.mclips }))

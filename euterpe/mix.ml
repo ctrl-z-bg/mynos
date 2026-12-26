@@ -194,25 +194,17 @@ let render_midi st (p : Edit.project) (tr : track) (tb : float array) t n =
         Sf2.program slot.syn ch ins.program;
         slot.sbank <- ins.bank; slot.sprog <- ins.program
       end;
-      let fr = Edit.frames_of_ticks p in
-      let span c (nt : Edit.note) =
-        let s = c.m_at + fr nt.tick and stop = c.m_at + c.m_len in
-        (s, min stop (c.m_at + fr (nt.tick + nt.dur)), s < stop) in
+      let here = List.filter (fun c -> c.m_at < t + n && c.m_at + c.m_len > t - 1) tr.mclips in
       if t <> slot.last then begin
         Sf2.all_off slot.syn;
-        List.iter (fun c -> List.iter (fun nt ->
-            let s, e, inside = span c nt in
-            if inside && s < t && e > t then Sf2.note_on slot.syn ch nt.key nt.vel) c.notes) tr.mclips
+        List.iter (fun c -> List.iter (fun (s, e, key, vel) ->
+            if s < t && e > t then Sf2.note_on slot.syn ch key vel) (Edit.sounding p c ~from:t ~upto:(t + 1))) here
       end;
       let ev = ref [] in
       List.iter (fun c ->
-          if c.m_at < t + n && c.m_at + c.m_len > t then
-            List.iter (fun nt ->
-                let s, e, inside = span c nt in
-                if inside then begin
-                  if s >= t && s < t + n then ev := (s, 1, nt.key, nt.vel) :: !ev;
-                  if e >= t && e < t + n then ev := (e, 0, nt.key, 0) :: !ev
-                end) c.notes) tr.mclips;
+          List.iter (fun (s, e, key, vel) ->
+              if s >= t && s < t + n then ev := (s, 1, key, vel) :: !ev;
+              if e >= t && e < t + n then ev := (e, 0, key, 0) :: !ev) (Edit.sounding p c ~from:(t - 1) ~upto:(t + n))) here;
       let ev = List.sort compare !ev in                 (* (by frame; at one frame, offs first) *)
       let pos = ref t in
       List.iter (fun (at, on, key, vel) ->

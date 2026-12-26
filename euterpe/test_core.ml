@@ -175,6 +175,22 @@ let () =
       ((match find_track q t with Some tr -> tr.instr = Some { font = "/home/user/x.sf2"; bank = 0; program = 4 } | None -> false)
        && (match find_mclip q c with Some (_, mc) -> mc.m_at = 24000 && mc.m_len = 96000 && mc.notes = notes | None -> false))
 
+(* ---- drum patterns: a clip's loop repeats its notes, the swing on the off-beats ---- *)
+let () =
+  let open Edit in
+  let p = { (empty 48000) with tempo = 120. } in                     (* (a quarter: 24000 frames) *)
+  let p, t = add_midi_track p { font = ""; bank = 128; program = 0 } in
+  let p, c = add_mclip p t ~at:0 ~len:96000 [ { key = 36; vel = 100; tick = 0; dur = 240 }; { key = 42; vel = 80; tick = 240; dur = 240 } ] in
+  let p = update_mclip p c (fun c -> { c with loop = 960 }) in
+  let mc q = match find_mclip q c with Some (_, x) -> x | None -> failwith "clip" in
+  let kicks = List.filter (fun (_, _, k, _) -> k = 36) (sounding p (mc p) ~from:0 ~upto:96000) |> List.map (fun (s, _, _, _) -> s) |> List.sort compare in
+  check (Printf.sprintf "a pattern repeated every beat (%s)" (String.concat " " (List.map string_of_int kicks))) (kicks = [ 0; 24000; 48000; 72000 ]);
+  let p2 = update_mclip p c (fun c -> { c with swing = 50 }) in
+  let hats = List.filter (fun (_, _, k, _) -> k = 42) (sounding p2 (mc p2) ~from:0 ~upto:24000) |> List.map (fun (s, _, _, _) -> s) in
+  check (Printf.sprintf "swing 50%%: the off-beat sixteenth a quarter of a sixteenth late (%s)" (String.concat " " (List.map string_of_int hats))) (hats = [ 6000 + 1500 ]);
+  match Project.of_string (Project.to_string p2 []) with
+  | (q, _, _) -> check "a project keeps a clip's loop and swing" ((mc q).loop = 960 && (mc q).swing = 50)
+
 (* ---- chains saved by themselves: settings, bypass, a plugin's state ---- *)
 let () =
   let st = String.init 300 (fun i -> Char.chr ((i * 31) land 255)) in

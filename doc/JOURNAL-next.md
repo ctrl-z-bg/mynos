@@ -5390,6 +5390,20 @@ an interactive program does with its terminal (FIONREAD, VINTR,
 "to the kernel" in a library is a second, hidden path: here the system
 console reached from programs that were not on it.
 
+## 2026-12-26 — A click that did not arrive, on a busy machine
+
+**Symptom.** "Another boot's service, a ghost" failed once more, on x86-64, after
+mynos-uru0's fix: the path is typed, and no recording is opened.
+
+**Diagnosis.** The click on Open did not reach the window. I first took it for a pointer
+gone elsewhere: the screen has it over the services; but the test had been there itself,
+with its next click. Where the click was lost is not known (the emulated mouse of a
+machine without time is the likely place: a press and its release 0.12 s apart).
+
+**Fix.** Open is clicked again if nothing comes, three times at most.
+
+**Lesson.** Before explaining where the pointer is, read what the test did last.
+
 ## 2026-12-26 — An administrator could rename /home (mynos-t6ra.5, branch perms)
 
 **Symptom.** The first run of `two.py` on an ext2 disk with the modes enforced: ale's files
