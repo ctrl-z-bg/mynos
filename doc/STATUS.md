@@ -5718,3 +5718,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   handler in another thread than the main one counts its signals instead of
   writing the main thread's mask (a race the next session read; a test in
   tests/posix).
+- **2026-12-26** — The collected round of `perms` (8cdb9ce6) and `mynox` (126cd694) on
+  next, 61b7fa42: i386 608 ok, x86-64 649 with MyNOX's, aarch64 631, 0 FAIL. x86-64 on an
+  ext2 system disk 609 ok and one FAIL, `vtest: in step, 100 ms ahead` (vtest's own look 66 ms
+  late, on a machine shared with others); its lane repeated: 173 ok, 0 FAIL.
