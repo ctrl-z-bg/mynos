@@ -40,7 +40,9 @@ type track = {
 
 (* a MIDI clip: on the timeline in frames, as an audio clip; its notes in
    ticks from its start (960 a quarter note), so the tempo moves them *)
-and mclip = { mcid : int; m_at : int; m_len : int; notes : note list }
+and mclip = { mcid : int; m_at : int; m_len : int; notes : note list;
+              loop : int;          (* ticks: its notes in [0, loop) repeated across it (0: none; a drum pattern's) *)
+              swing : int }        (* percent: the off-beat sixteenths later by up to half a sixteenth *)
 and note = { key : int; vel : int; tick : int; dur : int }
 (* a SoundFont's preset: its file, bank (128: drums), program *)
 and instrument = { font : string; bank : int; program : int }
@@ -120,7 +122,30 @@ let set_instrument p tid instr = map_track p tid (fun t -> { t with instr = Some
 (* a MIDI clip on a track, its notes given *)
 let add_mclip p tid ~at ~len notes =
   let mcid, p = fresh p in
-  (map_track p tid (fun t -> { t with mclips = List.sort (fun a b -> compare a.m_at b.m_at) ({ mcid; m_at = at; m_len = len; notes } :: t.mclips) }), mcid)
+  (map_track p tid (fun t -> { t with mclips = List.sort (fun a b -> compare a.m_at b.m_at) ({ mcid; m_at = at; m_len = len; notes; loop = 0; swing = 0 } :: t.mclips) }), mcid)
+
+(* a clip's notes as they sound over the timeline's [from, upto): (start,
+   end, key, velocity) in frames, repeated by its loop, the swing applied,
+   cut at the clip's end *)
+let sounding p c ~from ~upto =
+  let fr = frames_of_ticks p in
+  let stop = c.m_at + c.m_len in
+  let sw tk = if c.swing > 0 && tk mod (ppq / 2) = ppq / 4 then tk + c.swing * (ppq / 4) / 200 else tk in
+  let one base acc (n : note) =
+    let s = c.m_at + fr (base + sw n.tick) in
+    let e = min stop (c.m_at + fr (base + sw n.tick + n.dur)) in
+    if s < stop && s < upto && e > from then (s, e, n.key, n.vel) :: acc else acc in
+  if c.loop <= 0 then List.fold_left (one 0) [] c.notes
+  else begin
+    let lf = max 1 (fr c.loop) in
+    let k0 = max 0 ((from - c.m_at) / lf - 1) and k1 = (upto - c.m_at) / lf + 1 in
+    let acc = ref [] in
+    for k = k0 to k1 do
+      if c.m_at + k * lf < stop then
+        acc := List.fold_left (one (k * c.loop)) !acc (List.filter (fun (n : note) -> n.tick < c.loop) c.notes)
+    done;
+    !acc
+  end
 
 let find_mclip p mcid =
   List.find_map (fun t -> List.find_map (fun c -> if c.mcid = mcid then Some (t, c) else None) t.mclips) p.tracks

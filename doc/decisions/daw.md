@@ -165,6 +165,14 @@ Named for the muse of music, as MyNOS's programs are for the myths
   held for 10 s in 1.9 to 3.7 s of bytecode. Smf (smf.ml): Standard MIDI
   Files read (formats 0 and 1) and written (format 1). A piano roll for
   a clip's notes. Live input from USB MIDI keyboards: mynos-e35k.10.
+- **A drum sequencer** (the owner's, 2026-12-26, mynos-dchy.25): a
+  MIDI clip may loop (its notes in [0, loop) repeated across it) and
+  swing (the off-beat sixteenths later by up to half a sixteenth);
+  Edit.sounding gives the notes as they sound, used by the mixer, the
+  lane and the step view alike. A drum track is a MIDI track on the
+  SoundFont's bank 128; its clips open in a step grid (a row a GM drum,
+  a step a cell), a view of the same notes, so the piano roll and MIDI
+  export see them too. A kit of one's own samples: not yet.
 - **Chains and presets of one's own** (the owner's, 2026-12-26): a
   chain saved by itself (Project.chain_to_string: the inserts' keys,
   bypass, settings, plugins' states in base64) in ~/.euterpe/chains,
