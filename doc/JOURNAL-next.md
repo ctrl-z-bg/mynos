@@ -5163,5 +5163,11 @@ has to see that it was not there.
 such recording" to a program that was not waiting in a read just then. soundd keeps
 the last one's reason now, and the test tries both moments.
 
+Then, on aarch64, a recording that heard nothing and never ended: the test's
+microphone (tonemic) saw itself unwanted, and asked to be told of a change saying it
+was still wanted; wanted again in between, there was no change to tell. uaudiod, the
+real ones' driver, says what it saw. 200 recordings one right after the other hung
+every time before, never after.
+
 **Lesson.** A service that works for others hides them: ask who the work is for, not
 who calls. And the untested half was the broken one.

@@ -52,6 +52,8 @@ say("the camera is for who sits there, both ways", a == ("ok", "denied") and b =
 c, t = ssh("ale", "alepass1", "ocamlrun /usr/local/bin/rec.byte 3")
 say("and she may record", "ended: nobody" in t, t)
 to_first()
+c, t = ssh("user", "cespass1", "ocamlrun /usr/local/bin/rec.byte again 200")
+say("the microphone given back and asked for at once, 200 times", "200 heard" in t, t)
 
 # a call
 ssh("user", "cespass1", "ARIADNE_AUTOPLAY=1 ARIADNE_TRUSTWORTHY=http://10.0.2.2:%d ocamlrun /usr/local/bin/ariadne.byte http://10.0.2.2:%d/ > /dev/null & sleep 1" % (web, web))
