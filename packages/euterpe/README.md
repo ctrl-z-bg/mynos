@@ -29,7 +29,11 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   split and a delete, say) crossfade over 10 ms around the joint, and an
   edge with no fade of its own fades over 3 ms: no clicks (Options,
   Clickless edges). A clip's volume (before the track's effects and
-  fader): its yellow line dragged up or down, or . and ,. A grid of bars and beats (Grid,
+  fader): its yellow line dragged up or down, or . and ,. Stretch and
+  transpose (T, or Edit): a clip's length from 25 to 400% with its pitch
+  kept, its pitch up or down 24 semitones with its length kept (a phase
+  vocoder; the original untouched, the result cached); Shift and a drag
+  of its right edge stretches it. A grid of bars and beats (Grid,
   or Shift+G: its tempo and meter, Enter sets them) on the ruler and
   over the clips, its beats snapping targets; markers dragged by their
   flags, regions by their edges or whole, snapping too. The Options menu
@@ -60,7 +64,11 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   threshold's point dragged, a compressor's ratio by its line above it,
   its knee by the wheel, a limiter's ceiling; each part in the colour of
   the knob that moves it) and their gain reduction on a reverse meter; dragged to reorder;
-  ready-made chains (Mastering, Vocal, Live recording).
+  ready-made chains (Mastering, Vocal, Live recording), and your own:
+  the picker's "Save this chain..." keeps a track's or the master's
+  chain (settings, bypass, plugins' states) in ~/.euterpe/chains, listed
+  then under Chains (From: Yours); an effect's Presets button saves its
+  settings or loads them (~/.euterpe/presets).
 - **A channel's effects:** a chain of inserts (any number; its page,
   the channel's name clicked, shows them as tabs) and an FX bank: Mix,
   Add FX return (Hall, Plate, Room, Cathedral by convolution, Delay,

@@ -44,6 +44,32 @@ Named for the muse of music, as MyNOS's programs are for the myths
   split, move, trim change that list only, with unlimited undo.
   Normalize is a clip's gain, from a scan of its peaks. What must change
   the samples themselves writes a new source.
+- **Time stretch and transpose** (the owner's, 2026-12-26,
+  mynos-dchy.21): a clip's stretch and pitch are its own (projects keep
+  them); its start and length count the source made so. The source made
+  once, in a thread, cached by name: a phase vocoder (stretch.ml: frames
+  of 4096, hop 1024, identity phase locking done as rotations, mid and
+  side in one complex FFT each way, a phase reset at transients)
+  stretches by stretch times the pitch's ratio into a float WAV whose
+  rate is the project's times that ratio; opened as any file, resampling
+  makes it the project's rate: the length kept, the pitch moved. Until
+  it is made the clip is silent (the status says how far). Measured: 20 s
+  at 330 Hz, 150% and +12: rendered 30.00 s at 660.0 Hz, its RMS kept,
+  330 Hz at -125 dB; 10 s of stereo stretched in 8.7 s by the bytecode
+  on a PC (the natives far faster; in QEMU's bytecode about 9 s a second
+  made).
+- **What the effects cost on a Pi** (euterpe/fxbench.ml, `make fxbench`
+  in the dev-aarch64 container; the Pi 500, 2026-12-26, its kernel with
+  the page-table barrier fix): 10 s of stereo at 48 kHz in blocks of 256,
+  natively, times real time (share of one core): EQ 170 (0.6%),
+  compressor 217 (0.5%), multiband 36 (2.8%), limiter 128 (0.8%),
+  maximizer 40 (2.5%), reverb 19 (5.4%), convolution 11 (8.9%), delay,
+  chorus, flanger about 150 (0.65%), gate 500 (0.2%), de-esser 147
+  (0.7%), exciter 64 (1.6%), cabinet 26 (3.9%), imager 53 (1.9%), width
+  5000; all sixteen in a row 3.2 (32%); the stretch 14.8 seconds of
+  input a second. So eight tracks with an EQ, a compressor and a
+  de-esser each, two reverbs and a master of multiband, imager and
+  maximizer come to about a third of one core.
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with
@@ -116,6 +142,13 @@ Named for the muse of music, as MyNOS's programs are for the myths
   (a send knob a return, before or after its fader). Any effect is both:
   an insert in a chain, or a return's. A channel's page (its name
   clicked) shows its chain as tabs and its send knobs.
+- **Chains and presets of one's own** (the owner's, 2026-12-26): a
+  chain saved by itself (Project.chain_to_string: the inserts' keys,
+  bypass, settings, plugins' states in base64) in ~/.euterpe/chains,
+  offered in the picker with the ready-made ones; an effect's presets
+  the same, one insert, in ~/.euterpe/presets/KIND. A plugin takes a
+  preset's state only as it starts: the mixer starts it again
+  (Mix.restart_insert).
 - **Plugins (CLAP)** (the owner's, 2026-12-25: "Clap plugin!"): VST
   binaries are Windows', macOS' or a Linux desktop's: not loadable without
   that desktop (or Wine, doc/decisions/wine.md, only proposed). Open

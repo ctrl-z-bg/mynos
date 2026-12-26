@@ -9,6 +9,10 @@ open Edit
    interleaved floats, and its channels (frames past its end: zeros) *)
 type reader = int -> int -> int -> float array * int
 
+(* the source a clip plays from: its own, or the one made of it stretched
+   or transposed (Euterpe sets it; -1: not made yet, silence) *)
+let clip_source : (clip -> int) ref = ref (fun c -> c.source)
+
 (* balance, as for stereo material: the centre unity, the side panned
    away from lowered to nothing at the end, the other kept (no boost) *)
 let pan_gains pan = (Float.min 1. (1. -. pan), Float.min 1. (1. +. pan))
@@ -66,7 +70,7 @@ let edges rate (clips : clip list) =
         (* its start *)
         if c.fade_in = 0 && not (inside c c.at) then begin
           match List.find_opt (fun d -> d.cid <> c.cid && clip_end d = c.at && d.at < c.at) clips with
-          | Some d when d.source = c.source && d.src_start + d.len = c.src_start -> ()
+          | Some d when d.source = c.source && d.src_start + d.len = c.src_start && d.stretch = c.stretch && d.pitch = c.pitch -> ()
           | Some d when d.fade_out = 0 ->
             let h = min half (min c.src_start (min (c.len / 2) (d.len / 2))) in
             if h >= 8 then begin
@@ -203,7 +207,16 @@ let tap_read k pre post =
       done;
       w)
 
-let fx_state st e = match Hashtbl.find_opt st.fx e.eid with
+(* the inserts to start again (a plugin given a preset's state: it takes
+   one only as it starts), by the playing mixing *)
+let restart : (int, unit) Hashtbl.t = Hashtbl.create 4
+let restart_lock = Mutex.create ()
+let restart_insert eid = Mutex.protect restart_lock (fun () -> Hashtbl.replace restart eid ())
+
+let fx_state st e =
+  if st.live && Mutex.protect restart_lock (fun () -> let r = Hashtbl.mem restart e.eid in Hashtbl.remove restart e.eid; r) then
+    (match Hashtbl.find_opt st.fx e.eid with Some s -> Fx.close s; Hashtbl.remove st.fx e.eid | None -> ());
+  match Hashtbl.find_opt st.fx e.eid with
   | Some s -> s
   | None -> let s = Fx.make ~eid:e.eid st.rate e.kind in Hashtbl.replace st.fx e.eid s; s
 
@@ -311,7 +324,7 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
             let e = ed c.cid in
             let a = max t (c.at - e.pre) and b = min (t + n) (clip_end c + e.post) in
             if a < b then begin
-              let s, ch = read c.source (c.src_start + (a - c.at)) (b - a) in
+              let s, ch = read (!clip_source c) (c.src_start + (a - c.at)) (b - a) in
               let trs = transitions xs c.cid in
               for f = 0 to b - a - 1 do
                 let k = a - c.at + f in

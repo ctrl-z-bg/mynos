@@ -98,11 +98,18 @@ type drag =
   | Move of int                      (* a clip, by its header: in time, and to another track *)
   | Trim_left of int | Trim_right of int     (* its edges *)
   | Fade_in of int | Fade_out of int         (* the handles at its header's ends *)
+  | Stretch_right of int                     (* its right edge with Shift: stretched, not trimmed *)
   | Gain of int * int                        (* its volume line (the clip, its track's row) *)
   | Point of int * target * int * bool       (* an automation point: its track, lane, frame; new *)
 
 (* ---- the effect picker: what it lists, how it filters ---- *)
 type pick_kind = P_builtin of Fx.kind | P_chain of int | P_plugin of string
+               | P_user of string               (* a chain of yours: its file *)
+
+(* a chain or a preset being saved: its name typed *)
+type save_job = { sj_where : int option;      (* the chain: a track's, or the master's *)
+                  sj_eid : int option;        (* a preset: this insert alone *)
+                  mutable sj_name : string }
 type pick = { pk : pick_kind; pname : string; pcat : string; pvendor : string; pformat : string; pch : string }
 type picker = {
   pwhere : int option;               (* the chain: a track's, or the master's (None) *)
@@ -235,6 +242,9 @@ type st = {
   ex : export;
   mutable fx_plugins : string list;  (* (unused since the picker) *)
   mutable picker : picker option;    (* the effect picker, open: for a chain *)
+  mutable saving : save_job option;  (* a chain or preset being named *)
+  mutable stretching : (int list * string * string) option;   (* clips being stretched: their length %, semitones typed *)
+  mutable preset_menu : (int * string list) option;   (* an insert's presets menu: its insert, the files *)
   mutable fx_page : int;             (* an effect's knobs: the page shown *)
   mutable ir_for : int option;       (* the convolution a response file is being chosen for *)
   mutable ir_pick : ir_picker option; (* the responses' picker, open: for a convolution *)
@@ -1124,6 +1134,24 @@ let draw_ir_picker ui st =
 
 let curve_side = 326                      (* a dynamics panel's curve and meter, at its left *)
 let dyn_w = 660                           (* its width *)
+(* ---- chains and presets of yours: files of Project.chain_to_string ---- *)
+let chains_dir = "/home/user/.euterpe/chains"
+let presets_dir = "/home/user/.euterpe/presets"
+let file_name s = String.map (fun c -> if c = '/' || c = '\\' || Char.code c < 32 then '-' else c) (String.trim s)
+let preset_dir k = Filename.concat presets_dir (file_name (Fx.key k))
+let mkdirs d = List.iter (fun d -> try Unix.mkdir d 0o755 with Unix.Unix_error _ -> ())
+    [ "/home/user/.euterpe"; Filename.dirname d; d ]
+let files_in d = try Array.to_list (Sys.readdir d) |> List.filter (fun f -> Filename.check_suffix f ".chain") |> List.sort compare
+                     |> List.map (fun f -> (Filename.chop_suffix f ".chain", Filename.concat d f)) with Sys_error _ -> []
+let read_chain path = match In_channel.with_open_bin path In_channel.input_all with
+  | text -> (try Some (Project.chain_of_string text) with _ -> None)
+  | exception Sys_error _ -> None
+let saved_of_insert (e : insert) =
+  { Project.skind = e.kind; svalues = Array.copy e.values; sbypass = e.bypass;
+    sstate = (match e.kind with Fx.Plugin _ -> Clap.current_state e.eid | _ -> None) }
+let write_chain path l =
+  try Out_channel.with_open_bin path (fun oc -> output_string oc (Project.chain_to_string l)); true with Sys_error _ -> false
+
 (* a dynamics knob's colour, as the part of the curve it moves *)
 let pc_thr = 0xF5D04A and pc_ratio = 0x4FC3F7 and pc_knee = 0xBA8CF0 and pc_gain = 0x6CD48A and pc_range = 0xF07878
 let pc_flat = 0xB8C0C8
@@ -1529,6 +1557,16 @@ let draw_fx_panel ui st x0 x1 =
             end
           done
         end;
+        (* its presets: saved and loaded *)
+        (match e.kind with
+         | Fx.Plugin _ when Array.length params = 0 -> ()
+         | _ ->
+           if button ui (x1 - 100) (y + h - 30) 90 22 "Presets" then begin
+             let files = files_in (preset_dir e.kind) in
+             st.preset_menu <- Some (eid, List.map snd files);
+             Gui.open_menu ui 9 ("Save preset..." :: "-" :: (if files = [] then [ "(none saved yet)" ] else List.map fst files));
+             ui.clicked <- false
+           end);
         (* a multiband: its bands on a frequency axis, the crossovers dragged,
            a band clicked for its knobs, each band's reduction falling from
            the top of its region *)
@@ -1717,7 +1755,7 @@ let draw_fx_panel ui st x0 x1 =
             let now = Meter.integrated st.meter in
             let label = if now = neg_infinity then Printf.sprintf "Match %.1f LUFS (play first)" vals.(4)
               else Printf.sprintf "Match %.1f LUFS (now %.1f)" vals.(4) now in
-            if button ui (x0 + curve_side) (y + h - 34) (w - curve_side - 14) 24 label && now <> neg_infinity then begin
+            if button ui (x0 + curve_side) (y + h - 34) (w - curve_side - 124) 24 label && now <> neg_infinity then begin
               let v = Float.max params.(0).Fx.lo (Float.min params.(0).Fx.hi (vals.(0) -. (vals.(4) -. now))) in
               set 0 (Float.round (v *. 10.) /. 10.);
               st.status <- Printf.sprintf "The maximizer's threshold %.1f dB: %+.1f dB for %.1f LUFS (play again to check)" v (vals.(4) -. now) vals.(4)
@@ -2127,7 +2165,8 @@ let drag_at st (ui : Gui.ui) p px py =
         end
       end
       else if abs (px - x0) <= 5 then (st.sel_clips <- [ c.cid ]; Trim_left c.cid)
-      else if abs (px - x1) <= 5 then (st.sel_clips <- [ c.cid ]; Trim_right c.cid)
+      else if abs (px - x1) <= 5 then (st.sel_clips <- [ c.cid ];
+                                         if fst (Gui.modifiers ui) then Stretch_right c.cid else Trim_right c.cid)
       else if abs (py - gain_line_y (top + 14) (!track_h_r - 7 - 14) c.gain) <= 3 then (st.sel_clips <- [ c.cid ]; Gain (c.cid, i))
       else Select
 
@@ -2162,6 +2201,12 @@ let dragged st (ui : Gui.ui) p =
         | None -> p)
     | Fade_in cid -> (match find_clip p cid with Some (_, c) -> set_fades p cid ~fade_in:(c.fade_in + df) ~fade_out:c.fade_out | None -> p)
     | Fade_out cid -> (match find_clip p cid with Some (_, c) -> set_fades p cid ~fade_in:c.fade_in ~fade_out:(c.fade_out - df) | None -> p)
+    | Stretch_right cid -> (match find_clip p cid with
+        | Some (_, c) ->
+          let df = snapped [ cid ] [ clip_end c ] df in
+          let len = max 64 (c.len + df) in
+          set_stretch p cid ~stretch:(c.stretch *. float len /. float c.len) ~pitch:c.pitch
+        | None -> p)
     | Gain (cid, i) ->
       let bt = tracks_y () + i * !track_h_r + 3 + 14 and bh = !track_h_r - 7 - 14 in
       set_gain p cid (gain_of_line_y bt bh (max bt (min (bt + bh - 1) ui.my)))
@@ -2200,6 +2245,7 @@ let draw_tracks ui st =
      st.status <- (match d with
          | Move _ -> Printf.sprintf "Moving %+.3f s%s" secs (if List.length st.sel_clips > 1 then Printf.sprintf " (%d clips)" (List.length st.sel_clips) else "")
          | Trim_left _ | Trim_right _ -> Printf.sprintf "Trimming %+.3f s" secs
+         | Stretch_right cid -> (match clip_of cid with Some c -> Printf.sprintf "Stretched to %.1f%% of its length (Shift held)" (100. *. c.stretch) | None -> "")
          | Fade_in cid -> (match clip_of cid with Some c -> Printf.sprintf "Fade in %.2f s" (float c.fade_in /. float p.rate) | None -> "")
          | Fade_out cid -> (match clip_of cid with Some c -> Printf.sprintf "Fade out %.2f s" (float c.fade_out /. float p.rate) | None -> "")
          | Gain (cid, _) -> (match clip_of cid with
@@ -2259,9 +2305,13 @@ let draw_tracks ui st =
                   let chosen = List.mem c.cid st.sel_clips in
                   Gfx.fill g x0 top (x1 - x0) h c_clip;
                   Gfx.fill g x0 top (x1 - x0) 14 (if chosen then c_play else c_clip_head);
-                  (match Hashtbl.find_opt st.sources c.source with
+                  let shown_src = let id = !Mix.clip_source c in if id = -1 then c.source else id in
+                  (match Hashtbl.find_opt st.sources shown_src with
                    | Some src ->
-                     let label = if Float.abs (c.gain -. 1.) > 0.001 then Printf.sprintf "%s  %+.1f dB" src.sname (db_of c.gain) else src.sname in
+                     let name = match Hashtbl.find_opt st.sources c.source with Some o -> o.sname | None -> src.sname in
+                     let label = if Float.abs (c.gain -. 1.) > 0.001 then Printf.sprintf "%s  %+.1f dB" name (db_of c.gain) else name in
+                     let label = label ^ (if c.stretch <> 1. then Printf.sprintf "  %.1f%%" (100. *. c.stretch) else "")
+                                 ^ (if c.pitch <> 0. then Printf.sprintf "  %+.2f st" c.pitch else "") in
                      Gfx.with_clip x0 top (max 0 (x1 - x0 - 10)) 14 (fun () -> text g (x0 + 12) (top - 1) label);
                      let selected x = match st.sel with
                        | Some (a, b) -> List.mem tr.tid st.sel_tracks && frame_at st x >= a && frame_at st x < b
@@ -2475,6 +2525,68 @@ let demo () =
 let of_source (s : Source.t) =
   { sname = s.Source.name; schannels = s.Source.info.Wav.channels; srate = s.Source.info.Wav.rate;
     sframes = s.Source.info.Wav.frames; peaks = s.Source.peaks; read = Source.read s; spath = s.Source.path }
+
+(* ---- clips stretched and transposed (mynos-dchy.21): the source made
+   once from the clip's own, stretched by Stretch (by the pitch's ratio
+   too) into a float WAV whose rate is the project's times that ratio, then
+   opened as any file, so resampled to the project's rate: the length
+   kept, the pitch moved. Cached by name; a clip plays silence until its
+   source is made. ---- *)
+type made = Making of float ref | Made of int | Unmade of string
+let made : (int * float * float, made) Hashtbl.t = Hashtbl.create 4      (* (under st.lock) *)
+let next_made = ref (-1000)                                              (* (their numbers: below 0, never saved) *)
+let plain c = c.stretch = 1. && c.pitch = 0.
+let made_key c = (c.source, c.stretch, c.pitch)
+let stretching_shown = ref false
+
+let make_stretched st ((sid, stretch, pitch) as key) =
+  match Mutex.protect st.lock (fun () -> Hashtbl.find_opt st.sources sid) with
+  | None -> ()                                                           (* (its file not open yet: later) *)
+  | Some src ->
+    let prog = ref 0. in
+    Mutex.protect st.lock (fun () -> Hashtbl.replace made key (Making prog));
+    ignore (Thread.create (fun () ->
+        let prate = (project st).rate in
+        let p = 2. ** (pitch /. 12.) in
+        let rate' = max 1000 (int_of_float (Float.round (float prate *. p))) in
+        let ch = src.schannels and frames = src.sframes in
+        let ratio = stretch *. p in
+        let base = Filename.remove_extension (Filename.basename (if src.spath <> "" then src.spath else src.sname)) in
+        let path = Printf.sprintf "%s/%s.%d.s%.4f.p%.3f.%d.wav" Source.cache_dir base frames stretch pitch rate' in
+        let fail why = Mutex.protect st.lock (fun () -> Hashtbl.replace made key (Unmade why)) in
+        try
+          if not (Sys.file_exists path) then begin
+            (try Unix.mkdir Source.cache_dir 0o755 with Unix.Unix_error _ -> ());
+            let tmp = path ^ ".part" in
+            let out_frames = int_of_float (Float.round (float frames *. ratio)) in
+            Out_channel.with_open_bin tmp (fun oc ->
+                output_string oc (Wav.header ~depth:Wav.Float32 ~channels:ch ~rate:rate' ~frames:out_frames ());
+                let write a k =
+                  let b = Bytes.create (4 * k * ch) in
+                  for i = 0 to k * ch - 1 do Bytes.set_int32_le b (4 * i) (Int32.bits_of_float a.(i)) done;
+                  output_bytes oc b in
+                ignore (Stretch.run ~ch ~frames ~ratio ~read:(fun a k -> fst (src.read a k)) ~write
+                          ~progress:(fun f -> prog := 0.85 *. f) ()));
+            Sys.rename tmp path
+          end;
+          match Source.open_file ~rate:prate ~progress:(fun f -> prog := 0.85 +. 0.15 *. f) path with
+          | Ok s ->
+            Mutex.protect st.lock (fun () ->
+                let id = !next_made in
+                decr next_made;
+                Hashtbl.replace st.sources id (of_source s);
+                Hashtbl.replace made key (Made id))
+          | Error e -> fail e
+        with e -> fail (Printexc.to_string e)) ())
+
+(* the clips' sources made, those not yet started; how far the making is *)
+let stretch_jobs st =
+  let p = project st in
+  List.iter (fun t -> List.iter (fun c ->
+      if not (plain c) && not (Mutex.protect st.lock (fun () -> Hashtbl.mem made (made_key c))) then make_stretched st (made_key c))
+      t.clips) p.tracks;
+  Mutex.protect st.lock (fun () ->
+      Hashtbl.fold (fun _ m acc -> match m, acc with Making f, None -> Some !f | Making f, Some g -> Some (Float.min !f g) | _ -> acc) made None)
 
 (* a file opened in a thread of its own (its waveform computed once) *)
 let open_file st path =
@@ -2792,6 +2904,10 @@ let all_picks () =
   @ List.mapi (fun i (n, chain) ->
       { pk = P_chain i; pname = n ^ " chain"; pcat = "Chain"; pvendor = "Euterpe";
         pformat = "Chain"; pch = String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain) }) presets
+  @ List.filter_map (fun (name, path) -> match read_chain path with
+      | Some l -> Some { pk = P_user path; pname = name ^ " chain"; pcat = "Chain"; pvendor = "Yours"; pformat = "Chain";
+                         pch = String.concat ", " (List.map (fun e -> Fx.name e.Project.skind) l) }
+      | None -> None) (files_in chains_dir)
   @ List.map (fun (e : Clap.entry) ->
       { pk = P_plugin e.key; pname = e.name; pcat = e.category; pvendor = e.vendor;
         pformat = e.format;
@@ -2820,6 +2936,18 @@ let add_pick st where p =
   | P_plugin key ->
     let pr, eid = add_effect (project st) where (Fx.Plugin key) in
     st.hist <- apply st.hist pr; st.sel_fx <- Some eid; st.fx_page <- 0; st.sends_for <- None
+  | P_user path ->
+    (match read_chain path with
+     | Some l ->
+       let pr, last = List.fold_left (fun (pr, _) (e : Project.saved_fx) ->
+           let pr, eid = add_effect_with pr where e.skind (List.mapi (fun i v -> (i, v)) (Array.to_list e.svalues)) in
+           let pr = if e.sbypass then toggle_bypass pr eid else pr in
+           (match e.sstate with Some s -> Clap.set_state eid s | None -> ());
+           (pr, Some eid)) (project st, None) l in
+       st.hist <- apply st.hist pr; st.sel_fx <- last; st.sends_for <- None;
+       st.status <- Printf.sprintf "%s: %s" (Filename.chop_suffix (Filename.basename path) ".chain")
+           (String.concat ", " (List.map (fun e -> Fx.name e.Project.skind) l))
+     | None -> st.status <- "That chain cannot be read: " ^ path)
   | P_chain i ->
     (match List.nth_opt presets i with
      | Some (name, chain) ->
@@ -2838,6 +2966,89 @@ let chips ui x y label (choices : (string * string) list) cur =
       if button ~on:(cur = v) ui !cx y w 20 shown then pick := v;
       cx := !cx + w + 4) (("", "All") :: choices);
   !pick
+
+(* stretch and transpose the chosen clips: their length in % (100: as
+   recorded), semitones (with cents: 3.5); Enter applies *)
+let open_stretch st =
+  match st.sel_clips with
+  | [] -> st.status <- "Choose a clip first (click its header)"
+  | cid :: _ as cids ->
+    (match find_clip (project st) cid with
+     | Some (_, c) -> st.stretching <- Some (cids, Printf.sprintf "%g" (100. *. c.stretch), Printf.sprintf "%g" c.pitch)
+     | None -> ())
+
+let draw_stretch_dialog ui st =
+  match st.stretching with
+  | None -> ()
+  | Some (cids, len_t, pitch_t) ->
+    let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
+    let bw = 460 and bh = 168 in
+    let x = (w - bw) / 2 and y = (h - bh) / 2 in
+    Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
+    Gfx.fill g x y bw bh c_panel_hi;
+    Gfx.rect g x y bw bh c_text;
+    text ~bold:true g (x + 14) (y + 10)
+      (Printf.sprintf "Stretch and transpose %s" (if List.length cids = 1 then "the clip" else Printf.sprintf "%d clips" (List.length cids)));
+    if ui.field <> 92 && ui.field <> 93 then ui.field <- 92;
+    text g (x + 14) (y + 44) "Length (%)";
+    let len_t = Gui.text_field ui 92 (x + 170) (y + 40) 120 len_t in
+    text g (x + 14) (y + 76) "Pitch (semitones)";
+    let pitch_t = Gui.text_field ui 93 (x + 170) (y + 72) 120 pitch_t in
+    text ~c:c_dim g (x + 14) (y + 104) "the pitch kept as the length changes, and the other way";
+    st.stretching <- Some (cids, len_t, pitch_t);
+    if List.mem "\t" ui.keys then ui.field <- (if ui.field = 92 then 93 else 92);
+    let by = y + bh - 34 in
+    let go = button ui (x + bw - 196) by 86 26 "Apply" || List.mem "\r" ui.keys || List.mem "\n" ui.keys in
+    if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.stretching <- None; ui.field <- 0)
+    else if go then
+      match float_of_string_opt (String.trim len_t), float_of_string_opt (String.trim pitch_t) with
+      | Some l, Some pt when l >= 25. && l <= 400. && pt >= -24. && pt <= 24. ->
+        edit st (fun p -> List.fold_left (fun p cid -> set_stretch p cid ~stretch:(l /. 100.) ~pitch:pt) p cids);
+        st.stretching <- None; ui.field <- 0;
+        st.status <- Printf.sprintf "Stretched to %g%%, %+g semitones: being made" l pt
+      | _ -> st.status <- "The length from 25 to 400%, the pitch from -24 to +24 semitones"
+
+(* the name of a chain or a preset being saved: Enter saves (a file of that
+   name replaced), Esc closes *)
+let draw_save_dialog ui st =
+  match st.saving with
+  | None -> ()
+  | Some sj ->
+    let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
+    let bw = 520 and bh = 132 in
+    let x = (w - bw) / 2 and y = (h - bh) / 2 in
+    Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
+    Gfx.fill g x y bw bh c_panel_hi;
+    Gfx.rect g x y bw bh c_text;
+    let what = match sj.sj_eid with
+      | Some eid -> (match find_effect (project st) eid with Some (_, e) -> "A preset of " ^ Fx.name e.kind | None -> "A preset")
+      | None -> "The chain" in
+    text ~bold:true g (x + 14) (y + 10) (what ^ ", saved as");
+    ui.field <- 91;
+    sj.sj_name <- Gui.text_field ui 91 (x + 14) (y + 40) (bw - 28) sj.sj_name;
+    let dir = match sj.sj_eid with
+      | Some eid -> (match find_effect (project st) eid with Some (_, e) -> preset_dir e.kind | None -> presets_dir)
+      | None -> chains_dir in
+    text ~c:c_dim g (x + 14) (y + 70) ("in " ^ dir);
+    let by = y + bh - 34 in
+    let go = button ui (x + bw - 196) by 86 26 "Save" || List.mem "\r" ui.keys || List.mem "\n" ui.keys in
+    if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.saving <- None; ui.field <- 0)
+    else if go && file_name sj.sj_name <> "" then begin
+      let p = project st in
+      let l = match sj.sj_eid, sj.sj_where with
+        | Some eid, _ -> (match find_effect p eid with Some (_, e) -> [ saved_of_insert e ] | None -> [])
+        | None, None -> List.map saved_of_insert p.master_fx
+        | None, Some tid -> (match find_track p tid with Some t -> List.map saved_of_insert t.fx | None -> []) in
+      let path = Filename.concat dir (file_name sj.sj_name ^ ".chain") in
+      let existed = Sys.file_exists path in
+      mkdirs dir;
+      st.saving <- None; ui.field <- 0;
+      st.status <-
+        if l = [] then "Nothing to save: the chain is empty"
+        else if write_chain path l then Printf.sprintf "%s %s (%d effect%s)" (if existed then "Replaced" else "Saved") path
+            (List.length l) (if List.length l = 1 then "" else "s")
+        else "Not saved: " ^ path
+    end
 
 let draw_picker ui st =
   match st.picker with
@@ -2909,7 +3120,11 @@ let draw_picker ui st =
     done;
     let by = y + bh - 36 in
     text ~c:c_dim g (x + 14) (by + 4)
-      (Printf.sprintf "%d of %d   Up/Down, Enter adds, a double click too; Esc closes" n (List.length all));
+      (Printf.sprintf "%d of %d   Up/Down, Enter adds; Esc closes" n (List.length all));
+    if button ui (x + bw - 372) by 166 26 "Save this chain..." then begin
+      let owner = match pk.pwhere with Some tid -> (match find_track (project st) tid with Some t -> t.name | None -> "Track") | None -> "Master" in
+      st.picker <- None; st.saving <- Some { sj_where = pk.pwhere; sj_eid = None; sj_name = owner ^ " chain" }; ui.field <- 91
+    end;
     if (button ui (x + bw - 196) by 86 26 "Add" || List.mem "\r" ui.keys || List.mem "\n" ui.keys) && n > 0 then
       add := Some shown.(max 0 (min (n - 1) pk.psel));
     if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.picker <- None; ui.field <- 0)
@@ -3205,7 +3420,7 @@ let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export 
                          "New project"; "Open project..."; "Save project  Ctrl+S"; "Save project as..." ]);
               ("Edit", [ "Undo  Ctrl+Z"; "Redo  Ctrl+Y"; "Cut  Ctrl+X"; "Copy  Ctrl+C"; "Paste  Ctrl+V"; "Delete"; "Split at playhead  S";
                          "Normalize clip  N"; "Clip gain +1 dB  ."; "Clip gain -1 dB  ,"; "Remove clip"; "-";
-                         "Normalize clip to -14 LUFS"; "Measure loudness  L" ]);
+                         "Normalize clip to -14 LUFS"; "Measure loudness  L"; "-"; "Stretch and transpose...  T" ]);
               ("Regions", [ "Find songs  F"; "Region from selection"; "Clear regions"; "-"; "Add marker  M"; "Remove markers";
                             "Previous mark  PgUp"; "Next mark  PgDn" ]);
               ("Mix", [ "Add FX return..."; "Add bus"; "Remove the selected track or bus"; "Add track"; "-";
@@ -3233,7 +3448,7 @@ let () =
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8; gx = Hashtbl.create 8;
-             fx_plugins = []; picker = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
+             fx_plugins = []; picker = None; saving = None; stretching = None; preset_menu = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
@@ -3241,6 +3456,8 @@ let () =
   (* CLAP plugins: each run in claphost; those installed found in a thread *)
   Random.self_init ();
   Fx.plugin_open := Clap.open_handle;
+  Mix.clip_source := (fun c -> if plain c then c.source
+                       else Mutex.protect st.lock (fun () -> match Hashtbl.find_opt made (made_key c) with Some (Made id) -> id | _ -> -1));
   load_options st;
   Fx.ir_file := read_ir;
   Fx.ir_failed := (fun f -> Clap.failed (Filename.basename f ^ ": not a response Euterpe can read (WAV); a space made instead"));
@@ -3284,6 +3501,9 @@ let () =
       | None ->
       take_imports st;
       take_takes st;
+      (match stretch_jobs st with
+       | Some f -> st.status <- Printf.sprintf "Stretching and transposing: %.0f%%" (100. *. f); stretching_shown := true
+       | None -> if !stretching_shown then (st.status <- "Stretched and transposed: ready"; stretching_shown := false));
       (match st.recording with
        | Some rc ->
          st.playhead <- max rc.rec_at rc.pos;
@@ -3304,7 +3524,7 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && st.saving = None && st.stretching = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
          && ui.field <> 61 && ui.field <> 62 then
         List.iter (function
             | " " -> toggle_play st
@@ -3340,6 +3560,7 @@ let () =
             | "." | ">" -> clip_gain st 1.
             | "," | "<" -> clip_gain st (-1.)
             | "s" | "S" -> split_here st
+            | "t" | "T" -> open_stretch st
             | "f" | "F" -> find_songs st
             | "+" | "=" -> zoom_by st 0.5 st.playhead
             | "-" | "_" -> zoom_by st 2. st.playhead
@@ -3385,6 +3606,8 @@ let () =
       draw_export_box ui st;
       draw_picker ui st;
       draw_ir_picker ui st;
+      draw_save_dialog ui st;
+      draw_stretch_dialog ui st;
       gesture_undo ui st;
       (match Gui.menu ui 6, st.auto_menu with
        | Some i, Some (tid, ts) ->
@@ -3403,6 +3626,25 @@ let () =
             st.status <- Printf.sprintf "FX return %s: a channel sends it some from its page (click the channel's name, Sends)" name
           | None -> ())
        | None -> ());
+      (* an insert's presets: save one, or one loaded (its settings; a
+         plugin's state, the plugin started again to take it) *)
+      (match Gui.menu ui 9, st.preset_menu with
+       | Some 0, Some (eid, _) ->
+         let name = match find_effect (project st) eid with Some (_, e) -> Fx.name e.kind ^ " preset" | None -> "Preset" in
+         st.saving <- Some { sj_where = None; sj_eid = Some eid; sj_name = name }; ui.field <- 91;
+         st.preset_menu <- None
+       | Some i, Some (eid, paths) ->
+         (match List.nth_opt paths (i - 2), find_effect (project st) eid with
+          | Some path, Some (_, e) ->
+            (match read_chain path with
+             | Some (x :: _) when Fx.key x.Project.skind = Fx.key e.kind ->
+               edit st (fun p -> map_effect p eid (fun ie -> { ie with values = Array.copy x.svalues }));
+               (match x.sstate with Some s -> Clap.set_state eid s; Mix.restart_insert eid | None -> ());
+               st.status <- "Preset: " ^ Filename.chop_suffix (Filename.basename path) ".chain"
+             | _ -> st.status <- "That preset cannot be read: " ^ path)
+          | _ -> ());
+         st.preset_menu <- None
+       | _ -> ());
       (match Gui.menu ui 3, st.region_menu with
        | Some i, Some rid ->
          (match List.find_opt (fun r -> r.rid = rid) (project st).regions with
@@ -3452,6 +3694,7 @@ let () =
        | Some (1, 10) -> remove_chosen st
        | Some (1, 12) -> normalize_clip_lufs st
        | Some (1, 13) -> measure_loudness st
+       | Some (1, 15) -> open_stretch st
        | Some (2, 0) -> find_songs st
        | Some (2, 1) ->
          (match st.sel with

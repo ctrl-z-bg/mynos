@@ -67,7 +67,8 @@ let to_string ?(master = 1.) ?(states = fun _ -> None) (p : project) (sources : 
   List.iter (fun t ->
       line "track %d %S %s %s %d %d %d" t.tid t.name (f t.volume) (f t.pan) (Bool.to_int t.mute) (Bool.to_int t.solo) (Bool.to_int t.bus);
       List.iter (fun c ->
-          line "clip %d %d %d %d %d %d %s %d %d" t.tid c.cid c.source c.src_start c.len c.at (f c.gain) c.fade_in c.fade_out) t.clips;
+          line "clip %d %d %d %d %d %d %s %d %d %s %s" t.tid c.cid c.source c.src_start c.len c.at (f c.gain) c.fade_in c.fade_out
+            (f c.stretch) (f c.pitch)) t.clips;
       inserts t.tid t.fx;
       List.iter (fun s -> line "send %d %d %s %d" t.tid s.to_bus (f s.level) (Bool.to_int s.pre)) t.sends;
       List.iter (fun a ->
@@ -127,8 +128,12 @@ let of_string s =
                 tracks := !tracks @ [ { tid; name; clips = []; volume; pan; mute = mute = 1; solo = solo = 1; fx = [];
                                         bus = bus = 1; sends = []; auto = []; fx_off = false } ])
           | "clip" ->
-            Scanf.sscanf l "clip %d %d %d %d %d %d %f %d %d" (fun tid cid source src_start len at gain fade_in fade_out ->
-                upd tid (fun t -> { t with clips = t.clips @ [ { cid; source; src_start; len; at; gain; fade_in; fade_out } ] }))
+            Scanf.sscanf l "clip %d %d %d %d %d %d %f %d %d%[^\n]" (fun tid cid source src_start len at gain fade_in fade_out rest ->
+                (* (stretch and pitch: none in projects before them) *)
+                let stretch, pitch = match String.split_on_char ' ' (String.trim rest) |> List.filter (( <> ) "") with
+                  | [ s; p ] -> (try (float_of_string s, float_of_string p) with _ -> (1., 0.))
+                  | _ -> (1., 0.) in
+                upd tid (fun t -> { t with clips = t.clips @ [ { cid; source; src_start; len; at; gain; fade_in; fade_out; stretch; pitch } ] }))
           | "insert" ->
             Scanf.sscanf l "insert %d %d %S %d %[^\n]" (fun owner eid name bypass rest ->
                 let kind = kind_of name in
@@ -166,3 +171,34 @@ let of_string s =
         with Scanf.Scan_failure _ | End_of_file | Failure _ -> fail ())
     lines;
   ({ !p with tracks = List.map (fun t -> { t with clips = sort_clips t.clips }) !tracks; master_fx = !master_fx }, !master, !sources)
+
+(* ---- a chain saved by itself (~/.euterpe/chains, ~/.euterpe/presets): its
+   effects in order, each its settings, bypass and a plugin's state ---- *)
+type saved_fx = { skind : Fx.kind; svalues : float array; sbypass : bool; sstate : string option }
+
+let chain_to_string (l : saved_fx list) =
+  let b = Buffer.create 1024 in
+  Buffer.add_string b "euterpe-chain 1\n";
+  List.iteri (fun i e ->
+      Buffer.add_string b (Printf.sprintf "fx %S %d %s\n" (Fx.key e.skind) (if e.sbypass then 1 else 0)
+                             (String.concat " " (Array.to_list (Array.map (Printf.sprintf "%.17g") e.svalues))));
+      match e.sstate with Some st -> Buffer.add_string b (Printf.sprintf "state %d %s\n" i (to_base64 st)) | None -> ())
+    l;
+  Buffer.contents b
+
+let chain_of_string text =
+  let lines = String.split_on_char '\n' text in
+  (match lines with l :: _ when String.trim l = "euterpe-chain 1" -> () | _ -> raise (Bad "not a chain of Euterpe's"));
+  let fxs = ref [] and states = ref [] in
+  List.iter (fun l ->
+      match String.split_on_char ' ' (String.trim l) with
+      | "fx" :: _ ->
+        Scanf.sscanf l "fx %S %d %[^\n]" (fun name bypass rest ->
+            let kind = kind_of name in
+            let values = String.split_on_char ' ' (String.trim rest) |> List.filter (( <> ) "") |> List.map float_of_string |> Array.of_list in
+            let d = Fx.defaults kind in
+            let values = if Array.length values = Array.length d || (match kind with Fx.Plugin _ -> d = [||] | _ -> false) then values else d in
+            fxs := { skind = kind; svalues = values; sbypass = bypass = 1; sstate = None } :: !fxs)
+      | [ "state"; i; data ] -> (match int_of_string_opt i with Some i -> states := (i, of_base64 data) :: !states | None -> ())
+      | _ -> ()) (List.tl lines);
+  List.mapi (fun i e -> { e with sstate = List.assoc_opt i !states }) (List.rev !fxs)

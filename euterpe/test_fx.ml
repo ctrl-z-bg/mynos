@@ -118,6 +118,32 @@ let () =
   check (Printf.sprintf "maximizer: true peak off, samples at %.2f dB, between them %.2f" (db (peak o0 12000)) (db (true_peak o0 12000)))
     (db (peak o0 12000) < -0.95 && db (true_peak o0 12000) > db (true_peak o 12000) +. 0.3)
 
+(* the time stretch: a tone keeps its pitch and level, the length follows
+   the ratio; channels out of phase stay so *)
+let () =
+  let n = 48000 in
+  let x = Array.init (2 * n) (fun i -> let v = 0.5 *. sin (2. *. Float.pi *. 440. *. float (i / 2) /. float rate) in if i mod 2 = 0 then v else -. v) in
+  let read start k = Array.init (2 * k) (fun i -> let f = start + i / 2 in if f < 0 || f >= n then 0. else x.(2 * f + i mod 2)) in
+  List.iter (fun ratio ->
+      let out = Buffer.create 16 and got = ref [] in
+      ignore out;
+      let len = Stretch.run ~ch:2 ~frames:n ~ratio ~read ~write:(fun a _ -> got := a :: !got) () in
+      let y = Array.concat (List.rev !got) in
+      let frames = Array.length y / 2 in
+      let at hz = (* Goertzel, the left channel, the middle half *)
+        let k = 2. *. cos (2. *. Float.pi *. hz /. float rate) and s1 = ref 0. and s2 = ref 0. and m = ref 0 in
+        for f = frames / 4 to 3 * frames / 4 do let s0 = y.(2 * f) +. k *. !s1 -. !s2 in s2 := !s1; s1 := s0; incr m done;
+        2. *. sqrt (Float.max 0. (!s1 *. !s1 +. !s2 *. !s2 -. k *. !s1 *. !s2)) /. float !m in
+      let a440 = at 440. and off = Float.max (at (440. /. ratio)) (at 400.) in
+      let corr = let s = ref 0. and l2 = ref 0. and r2 = ref 0. in
+        for f = frames / 4 to 3 * frames / 4 do s := !s +. y.(2 * f) *. y.(2 * f + 1); l2 := !l2 +. y.(2 * f) ** 2.; r2 := !r2 +. y.(2 * f + 1) ** 2. done;
+        !s /. sqrt (!l2 *. !r2) in
+      check (Printf.sprintf "stretch x%.2f: %d frames for %d" ratio frames (int_of_float (float n *. ratio))) (len = frames && abs (frames - int_of_float (Float.round (float n *. ratio))) <= 1);
+      check (Printf.sprintf "stretch x%.2f: 440 Hz kept at %.1f dB, %.1f dB elsewhere" ratio (db a440 -. db 0.5) (db off -. db a440))
+        (Float.abs (db a440 -. db 0.5) < 1. && db off -. db a440 < -30.);
+      check (Printf.sprintf "stretch x%.2f: channels out of phase stay so (%.3f)" ratio corr) (corr < -0.99))
+    [ 1.5; 0.7 ]
+
 (* the convolution: against the sum itself, responses of several lengths
    (within the head, at its end, into each FFT level, past them) *)
 let () =

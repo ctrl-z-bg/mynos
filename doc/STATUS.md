@@ -5606,3 +5606,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   colour-coded, compact panels, de-esser, multiband compressor, imager,
   exciter, cabinet (made responses; real ones to come, mynos-dchy.20),
   maximizer. x86_64 install test from a local index.
+- **2026-12-26** — Two defects found while working on `users`, fixed here too: on
+  the i386 fontd's numbers did not fit an OCaml int, and seven of the system's
+  thirteen fonts were refused (mynos-8na3); soundd hung, with the program, when it
+  refused a stream that a shared ring follows (mynos-45en). A check for each.
+- **2026-12-26** — The stress test's first measure of the memory waits until it is
+  steady (mynos-jkgy): on a busy machine it failed now and then, without a leak.
+- **2026-12-26** — The System window shows a recording's processes from the rows'
+  start: the scroll of the recording before could hide them (mynos-uru0, the check
+  that failed now and then on the i386).

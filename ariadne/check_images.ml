@@ -158,6 +158,16 @@ let run () =
      List.iter (fun (_, z, _) -> Buffer.add_string b z; Buffer.add_string b (String.make (pad (String.length z) - String.length z) '\000')) packed;
      let w = Fontd.load ~fontd (Buffer.contents b) in
      check "WOFF: read, as the TrueType file" (w.glyphs = f.glyphs && w.advances = f.advances && w.cmap = f.cmap));
+  (* every font of the system: seven of them were refused on the i386, their
+     numbers too big for its int (mynos-8na3) *)
+  let all = match Sys.readdir "/share/fonts" with
+    | names -> List.filter (fun f -> Filename.check_suffix f ".ttf") (Array.to_list names)
+    | exception Sys_error _ -> [] in
+  let refused = List.filter (fun name ->
+      match Fontd.load ~fontd (In_channel.with_open_bin ("/share/fonts/" ^ name) In_channel.input_all) with
+      | _ -> false
+      | exception e -> Printf.printf "ariadne: fontd: %s: %s\n%!" name (Printexc.to_string e); true) all in
+  check "every font of the system taken" (List.length all >= 12 && refused = []);
   check "not a font: an error"
     (match Fontd.load ~fontd "this is not a font, not at all" with _ -> false | exception Ipc.Remote_error _ -> true);
   print_endline (if !fok then "ariadne: fontd: all checks passed" else "ariadne: fontd: FAIL");
