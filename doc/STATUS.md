@@ -5722,3 +5722,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   next, 61b7fa42: i386 608 ok, x86-64 649 with MyNOX's, aarch64 631, 0 FAIL. x86-64 on an
   ext2 system disk 609 ok and one FAIL, `vtest: in step, 100 ms ahead` (vtest's own look 66 ms
   late, on a machine shared with others); its lane repeated: 173 ok, 0 FAIL.
+- **2026-12-26** — A process may stop itself (raise(SIGSTOP), a program's
+  C-z: kill(0, SIGTSTP)): the kernel's signal call takes the caller off the
+  processor until SIGCONT instead of refusing (mynos-7wqy.42). Emacs's C-z
+  in MyNOX works; a test in tests/posix.
