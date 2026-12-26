@@ -116,7 +116,9 @@ static int all_of_group(gid_t a, gid_t b, gid_t c)
 int setuid(uid_t u) { return all_of(u, u, u); }
 int setgid(gid_t g) { return all_of_group(g, g, g); }
 int seteuid(uid_t u) { return ours(u, u, u); }
-int setegid(gid_t g) { return ours(g, g, g); }
+/* (kept for the setuid that follows, as setgid's: until then what we make is still the
+   system's) */
+int setegid(gid_t g) { return all_of_group(g, g, g); }
 int setreuid(uid_t r, uid_t e) { return all_of(r, e, e); }
 int setregid(gid_t r, gid_t e) { return all_of_group(r, e, e); }
 int setresuid(uid_t r, uid_t e, uid_t s) { return all_of(r, e, s); }

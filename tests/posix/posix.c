@@ -263,7 +263,7 @@ static void pipes(void)
   pthread_create(&t, NULL, late, NULL);
   /* (with another thread: musl's own would tell it by a signal, and end us) */
   check("  seteuid, setgroups: the one user is 0", seteuid(0) == 0 && setuid(getuid()) == 0
-        && setgroups(0, NULL) == 0 && setegid(7) == -1 && errno == EINVAL);
+        && setgroups(0, NULL) == 0 && setegid(7) == 0 && setegid(0) == 0 && seteuid(7) == -1 && errno == EINVAL);
   t0 = ms_now();
   n = poll(&f, 1, 3000);
   check("  poll waits for another thread's write", n == 1 && (f.revents & POLLIN)
