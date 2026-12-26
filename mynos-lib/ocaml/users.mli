@@ -58,6 +58,9 @@ type _ request =
       (** a session of that user's, with the password, in a terminal that the system
           holds: its process (login -t), which connects to the caller's port; the
           terminal's kind; a command, [""] a shell. su's, in a window *)
+  | Identity : int * int list -> unit request
+      (** the caller, the system's, becomes the user of that number, in the groups of
+          those: setuid's. For good; the number may be nobody's in the list *)
 
 val call : 'a request -> 'a
 

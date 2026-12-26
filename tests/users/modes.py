@@ -59,6 +59,12 @@ expect("a file is not given away; its group only to one of the owner's", A, "cho
 say("the console's: the first user's things as ever", "hello" in m.type("echo hello > x.txt; cat x.txt; rm x.txt"))
 expect("users and groups by name and number", A, "me", "1001 1001 1001 100", "user,ale", "ale 1001 1001 /home/user", "user,1000", "user 1000 1000 /home/user", "user,0", "root 0 0 /", "user,nobody", "nobody",
        "user,1077", "nobody", "group,shared", "shared 100 user ale", "group,1001", "ale 1001 ", "group,10", "admin 10 user", "group,none", "nobody")
+expect("a user does not become another by setuid", A, "become,1000,1000,1001", "EPERM", "become,0,0,1001", "EPERM", "me", "1001 1001 1001")
+def as_system(*ops):
+    m.keys("sudo ocamlrun /usr/local/bin/modes.byte " + " ".join(ops) + "\\n"); time.sleep(2 * slow); m.keys("cespass1\\n"); was = len(m.said()); time.sleep(6 * slow)
+    return re.findall(r"^modes: (\S+): (.*)$", m.said(), re.M)[-len(ops):]
+got = [x[1] for x in as_system("become,65534,65533,65532+65531", "me", "read,/etc/users", "write,/etc/users", "ls,%s/user" % H, "become,0,0,10")]
+say("the system's program becomes any user, for good", got == ["ok", "65534 65534 65534 65533 65532 65531", "ok", "EACCES", "EACCES", "EPERM"], repr(got) + m.said()[-300:])
 m.keys("shutdown\\n"); m.q.wait(60 * slow)
 r = run("e2fsck", "-fn", D + "/disk.img"); say("the disk is in order", r.returncode == 0, r.stdout.decode()[-600:])
 finish(m)

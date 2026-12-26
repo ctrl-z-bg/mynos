@@ -35,6 +35,9 @@ let op s =
   | [ "group"; n ] ->
     let g = match int_of_string_opt n with Some i -> getgrgid i | None -> getgrnam n in
     Printf.sprintf "%s %d %s" g.gr_name g.gr_gid (String.concat " " (Array.to_list g.gr_mem))
+  (* (as Unix's root does: the groups, the group, the user) *)
+  | [ "become"; u; g; l ] ->
+    setgroups (Array.of_list (List.map int_of_string (String.split_on_char '+' l))); setgid (int_of_string g); setuid (int_of_string u); "ok"
   | [ "me" ] -> Printf.sprintf "%d %d %s" (getuid ()) (getgid ()) (String.concat " " (List.map string_of_int (Array.to_list (getgroups ()))))
   | [ "umask"; m ] -> Printf.sprintf "%o" (umask (oct m))
   | [ "trunc"; f ] -> truncate f 0; "ok"
