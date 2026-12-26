@@ -33,6 +33,9 @@ expect("  (the first user)", U, "ls,%s/ale" % H, "EACCES", "read,%s/ale/a" % H, 
        "touch,%s/ale/a" % H, "EACCES", "trunc,%s/ale/a" % H, "EACCES", "map,%s/ale/a" % H, "ok", "map,%s/ale/c" % H, "EACCES")
 expect("the homes' folder is the system's alone, an administrator's neither", U, "mv,/mnt/disk0/home,/mnt/disk0/homes", "EACCES", "mv,%s/ale,%s/old" % (H, H), "EACCES", "rmdir,%s/ale" % H, "EACCES",
        "dir,%s/eve,755" % H, "EACCES", "chmod,%s,777" % H, "EPERM", "chmod,%s/ale,777" % H, "EPERM")
+expect("  even with the disk's root open to all", U, "chmod,/mnt/disk0,777", "ok")
+expect("  (ale)", A, "make,/mnt/disk0/hers,644", "ok", "mv,/mnt/disk0/home,/mnt/disk0/homes", "EACCES", "rm,/mnt/disk0/hers", "ok")
+expect("  (and closed again)", U, "chmod,/mnt/disk0,755", "ok")
 expect("access answers as open does", U, "access,%s/ale/a,r" % H, "ok", "access,%s/ale/a,w" % H, "EACCES", "access,%s/ale/c,r" % H, "EACCES", "access,%s/ale/d,x" % H, "ok",
        "access,%s/ale/d,w" % H, "EACCES", "access,/etc/users,w", "ok", "access,/etc/users,x", "EACCES")
 expect("a file to write and not to read; to read and not to write, its owner's too", A, "chmod,/home/user/b,222", "ok", "read,/home/user/b", "EACCES", "both,/home/user/b", "EACCES",
