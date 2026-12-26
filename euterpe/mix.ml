@@ -135,6 +135,11 @@ let take_inputs () =
       let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) inputs [] in
       Hashtbl.reset inputs; l)
 
+(* more an effect shows (a multiband's reductions, a band each): the last *)
+let extras : (int, float array) Hashtbl.t = Hashtbl.create 8
+let take_extras () =
+  Mutex.protect levels_lock (fun () -> let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) extras [] in Hashtbl.reset extras; l)
+
 let take_reductions () =
   Mutex.protect levels_lock (fun () ->
       let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) reductions [] in
@@ -214,6 +219,11 @@ let chain st (l : insert list) (a : float array) n =
         let curved = st.live && Fx.has_curve e.kind in
         let pin = if curved then (let m = ref 0. in for i = 0 to 2 * n - 1 do m := Float.max !m (Float.abs a.(i)) done; !m) else 0. in
         Fx.process st.rate e.kind e.values s a n;
+        (if st.live then match Fx.extra s with
+            | Some x -> Mutex.protect levels_lock (fun () ->
+                let prev = Option.value (Hashtbl.find_opt extras e.eid) ~default:x in
+                Hashtbl.replace extras e.eid (Array.mapi (fun i v -> Float.max v (if i < Array.length prev then prev.(i) else v)) x))
+            | None -> ());
         if curved then begin
           let lv = match Fx.detector s with Some d -> d | None -> pin in
           Mutex.protect levels_lock (fun () ->

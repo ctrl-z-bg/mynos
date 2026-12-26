@@ -231,6 +231,7 @@ type st = {
   mutable rta_map : (int * int * float * float) array;     (* a pixel: its bins (first, last), its tilt, where between *)
   gr : (int, float) Hashtbl.t;                             (* the effects' gain reduction shown (dB), falling back *)
   gin : (int, float) Hashtbl.t;                            (* the dynamics' input levels shown (linear), falling back *)
+  gx : (int, float array) Hashtbl.t;                       (* more they show (a multiband's band reductions), falling back *)
   ex : export;
   mutable fx_plugins : string list;  (* (unused since the picker) *)
   mutable picker : picker option;    (* the effect picker, open: for a chain *)
@@ -1118,14 +1119,25 @@ let dyn_w = 660                           (* its width *)
 (* a dynamics knob's colour, as the part of the curve it moves *)
 let pc_thr = 0xF5D04A and pc_ratio = 0x4FC3F7 and pc_knee = 0xBA8CF0 and pc_gain = 0x6CD48A and pc_range = 0xF07878
 let pc_flat = 0xB8C0C8
+let band_colour = [| 0xF07878; 0x6CD48A; 0x4FC3F7 |]   (* a multiband's low, mid, high *)
 let param_colour k i = match k, i with
   | (Fx.Compressor | Fx.Gate | Fx.Limiter), 0 | Fx.DeEsser, 1 -> Some pc_thr
   | Fx.Compressor, 1 -> Some pc_ratio
   | Fx.Compressor, 2 -> Some pc_knee
   | Fx.Compressor, 5 | Fx.Limiter, 1 -> Some pc_gain
   | Fx.DeEsser, 2 -> Some pc_range
+  | Fx.Multiband, i when i >= 2 && i <= 16 -> Some band_colour.((i - 2) / 5)
   | _ -> None
-let curve_drag : int option ref = ref None   (* what a drag on a curve moves: 0 the threshold, 1 the ratio, 2 the ceiling *)
+let curve_drag : int option ref = ref None
+(* a multiband's band shown (its knobs), by its insert *)
+let mb_band : (int, int) Hashtbl.t = Hashtbl.create 4
+(* the params a panel shows: a multiband's chosen band's, its solo and crossovers *)
+let shown_params eid k n =
+  match k with
+  | Fx.Multiband ->
+    let b = Option.value (Hashtbl.find_opt mb_band eid) ~default:1 in
+    Array.of_list (List.init 5 (fun j -> 2 + 5 * b + j) @ [ 17; 0; 1 ])
+  | _ -> Array.init n Fun.id   (* what a drag on a curve moves: 0 the threshold, 1 the ratio, 2 the ceiling *)
 let draw_fx_panel ui st x0 x1 =
   (* the analyser listens to the EQ shown *)
   Atomic.set Mix.tap_eid (match st.sel_fx with
@@ -1140,7 +1152,7 @@ let draw_fx_panel ui st x0 x1 =
       let g = ui.Gui.g and y = mixer_y ui + 6 and h = mixer_h - 12 in
       let x0 = if x1 - x0 < 520 then max 6 (x1 - 620) else x0 in
       (* (the dynamics: as wide as their curve, meter and knobs) *)
-      let x1 = if Fx.has_curve e.kind then min x1 (x0 + dyn_w) else x1 in
+      let x1 = if Fx.has_curve e.kind || e.kind = Fx.Multiband then min x1 (x0 + dyn_w) else x1 in
       let w = x1 - x0 in
       Gfx.fill g x0 y w h c_panel_hi;
       Gfx.rect g x0 y w h c_line;
@@ -1150,6 +1162,7 @@ let draw_fx_panel ui st x0 x1 =
         | Fx.Eq -> 304
         | Fx.Convolution "" -> 424
         | Fx.Convolution _ -> 566
+        | Fx.Multiband -> 240                (* (a band's knobs: no pages) *)
         | Fx.Plugin _ -> if List.length (Fx.params e.kind) > 8 then 470 else 330
         | _ -> if List.length (Fx.params e.kind) > 8 then 384 else 240 in
       draw_chain_bar ~right ui st x0 x1 y where (Some eid);
@@ -1401,7 +1414,9 @@ let draw_fx_panel ui st x0 x1 =
             (match e.kind with Fx.Plugin _ -> "This plugin is not found now, or has no settings: its sound passes as it is."
                              | _ -> "No settings")
         else begin
-          let curved = Fx.has_curve e.kind in
+          let shown = shown_params eid e.kind n in
+          let n = Array.length shown in
+          let curved = Fx.has_curve e.kind || e.kind = Fx.Multiband in
           let room = if curved then w - 10 - curve_side else w - 20 in   (* (the curve and its meter at the left) *)
           let kx = if curved then x0 + curve_side else x0 + 10 in
           let cw = if curved then max 60 (room / 4) else if n <= 8 then min 96 (room / n) else 96 in
@@ -1418,10 +1433,14 @@ let draw_fx_panel ui st x0 x1 =
           for k = 0 to per - 1 do
             let i = st.fx_page * per + k in
             if i < n then begin
+              let i = shown.(i) in
               let q = params.(i) in
               let col = k mod cols and row = k / cols in
               let cx = kx + col * cw + cw / 2 and top = y + 34 + row * 122 in
               let name = q.Fx.pname in
+              let name = if e.kind = Fx.Multiband && i >= 2 && i <= 16 then
+                  (match String.index_opt name ' ' with Some j -> String.sub name (j + 1) (String.length name - j - 1) | None -> name)
+                else name in
               let name = if Gfx.label_width name > cw - 4 then String.sub name 0 (max 1 ((cw - 4) / Gfx.char_w)) else name in
               centred g cx top ~c:c_dim name;
               let v = if i < Array.length e.values then e.values.(i) else q.Fx.def in
@@ -1430,6 +1449,7 @@ let draw_fx_panel ui st x0 x1 =
               let v' = if q.Fx.stepped then Float.round v' else v' in
               if v' <> v then set i v';
               let label = match e.kind with
+                | Fx.Multiband when i = 17 -> [| "off"; "low"; "mid"; "high" |].(max 0 (min 3 (int_of_float (Float.round v))))
                 | Fx.DeEsser when i = 4 -> if v >= 0.5 then "wide" else "split"
                 | Fx.DeEsser when i = 5 -> if v >= 0.5 then "the band" else "off"
                 | Fx.Convolution f when i = 0 ->
@@ -1438,6 +1458,57 @@ let draw_fx_panel ui st x0 x1 =
               centred g cx (ky + 28) label
             end
           done
+        end;
+        (* a multiband: its bands on a frequency axis, the crossovers dragged,
+           a band clicked for its knobs, each band's reduction falling from
+           the top of its region *)
+        if e.kind = Fx.Multiband then begin
+          let vals = Array.init (Array.length params) (fun i -> if i < Array.length e.values then e.values.(i) else params.(i).Fx.def) in
+          let red = Option.value (Hashtbl.find_opt st.gx eid) ~default:[| 0.; 0.; 0. |] in
+          let chosen = Option.value (Hashtbl.find_opt mb_band eid) ~default:1 in
+          let bx = x0 + 20 and by = y + 34 and bw = curve_side - 40 and bh = min 200 (h - 64) in
+          let lf = log 20. and hf = log 20000. in
+          let fx f = bx + int_of_float (Float.round ((log f -. lf) /. (hf -. lf) *. float (bw - 1))) in
+          let ffx x = exp (lf +. float (x - bx) /. float (bw - 1) *. (hf -. lf)) in
+          let xs = [| bx; fx vals.(0); fx vals.(1); bx + bw |] in
+          Gfx.fill g bx by bw bh c_bg;
+          for b = 0 to 2 do
+            let a = xs.(b) and z = xs.(b + 1) in
+            if z > a then begin
+              let c = band_colour.(b) in
+              let dim = ((c lsr 16) land 255 / 5) lsl 16 lor (((c lsr 8) land 255 / 5) lsl 8) lor (c land 255 / 5) in
+              Gfx.fill g a by (z - a) bh dim;
+              let d = if b < Array.length red then red.(b) else 0. in
+              let gh = int_of_float (Float.min 1. (d /. 24.) *. float bh) in
+              Gfx.fill g (a + 4) by (max 0 (z - a - 8)) gh c;
+              if b = chosen then (Gfx.rect g a by (z - a) bh c; Gfx.rect g (a + 1) (by + 1) (z - a - 2) (bh - 2) c);
+              centred g ((a + z) / 2) (by + bh - 18) ~c:c (if d < 0.05 then "0.0" else Printf.sprintf "-%.1f" d)
+            end
+          done;
+          List.iter (fun f -> let x = fx f in Gfx.fill g x (by + bh) 1 4 c_dim;
+                      centred g x (by + bh + 4) ~c:c_dim (if f >= 1000. then Printf.sprintf "%.0fk" (f /. 1000.) else Printf.sprintf "%.0f" f))
+            [ 100.; 1000.; 10000. ];
+          Gfx.fill g (xs.(1) - 1) by 3 bh c_text; Gfx.fill g (xs.(2) - 1) by 3 bh c_text;
+          Gfx.rect g bx by bw bh c_line;
+          let (qx, qy) = ui.press in
+          let inside x yy = x >= bx && x < bx + bw && yy >= by && yy < by + bh in
+          if ui.buttons land 1 <> 0 && inside qx qy then begin
+            let mode = match !curve_drag with
+              | Some m -> m
+              | None ->
+                let m = if abs (qx - xs.(1)) <= 5 then 10 else if abs (qx - xs.(2)) <= 5 then 11
+                  else (Hashtbl.replace mb_band eid (if qx < xs.(1) then 0 else if qx < xs.(2) then 1 else 2); 12) in
+                curve_drag := Some m; m in
+            let clampp i v = Float.max params.(i).Fx.lo (Float.min params.(i).Fx.hi v) in
+            let f = ffx (max bx (min (bx + bw - 1) ui.mx)) in
+            let f = if f >= 1000. then Float.round (f /. 50.) *. 50. else Float.round (f /. 5.) *. 5. in
+            (match mode with
+             | 10 -> let v = clampp 0 (Float.min f (vals.(1) /. 1.5)) in if v <> vals.(0) then set 0 v
+             | 11 -> let v = clampp 1 (Float.max f (vals.(0) *. 1.5)) in if v <> vals.(1) then set 1 v
+             | _ -> ())
+          end
+          else if ui.buttons land 1 = 0 then curve_drag := None;
+          centred g (bx + bw / 2) (by + bh + 20) ~c:c_dim "drag a crossover; click a band"
         end;
         (* the dynamics: their curve, input against output, the level now a
            dot on it; their gain reduction a reverse meter, falling from 0 *)
@@ -1567,6 +1638,11 @@ let draw_mixer ui st =
   Hashtbl.filter_map_inplace (fun _ v -> if v < 1e-5 then None else Some (v *. 0.85)) st.gin;
   List.iter (fun (eid, v) -> Hashtbl.replace st.gin eid (Float.max v (Option.value (Hashtbl.find_opt st.gin eid) ~default:0.)))
     (Mix.take_inputs ());
+  Hashtbl.filter_map_inplace (fun _ a -> if Array.for_all (fun v -> v < 0.05) a then None else Some (Array.map (fun v -> v *. 0.8) a)) st.gx;
+  List.iter (fun (eid, a) ->
+      let prev = Option.value (Hashtbl.find_opt st.gx eid) ~default:a in
+      Hashtbl.replace st.gx eid (Array.mapi (fun i v -> Float.max v (if i < Array.length prev then prev.(i) else 0.)) a))
+    (Mix.take_extras ());
   let hist = ref st.hist in
   List.iteri (fun i tr ->
       let x = 6 + i * (strip_w + 4) in
@@ -2595,7 +2671,7 @@ let export_with st =
 
 (* ---- the effect picker ---- *)
 let builtin_cat = function
-  | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Limiter | Fx.Gate | Fx.DeEsser -> "Dynamics"
+  | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Multiband | Fx.Limiter | Fx.Gate | Fx.DeEsser -> "Dynamics"
   | Fx.Reverb | Fx.Convolution _ -> "Reverb" | Fx.Delay -> "Delay"
   | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width -> "Utility" | Fx.Plugin _ -> "Other"
 
@@ -3044,7 +3120,7 @@ let () =
              autosaved = p; autosave_at = Unix.gettimeofday () +. 120.; reopening = []; reopen_left = 0;
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
-             rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8;
+             rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8; gx = Hashtbl.create 8;
              fx_plugins = []; picker = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;

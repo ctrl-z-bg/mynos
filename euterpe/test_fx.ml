@@ -22,6 +22,24 @@ let () =
   let band = peak (run Fx.DeEsser lv (sine ~amp:0.5 500. n)) 12000 in
   check (Printf.sprintf "de-esser: listening, the band alone (500 Hz at %.1f dB)" (db band -. db 0.5)) (db band -. db 0.5 < -20.)
 
+(* the multiband: at ratio 1 the bands add up flat (Linkwitz-Riley, the
+   all-pass on the low band); a loud mid tone lowered, a low one not *)
+let () =
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.Multiband)) in
+  List.iter (fun b -> v.(2 + 5 * b + 1) <- 1.) [ 0; 1; 2 ];
+  let n = 24000 in
+  let worst = ref 0. in
+  (* (RMS: a sample peak near Nyquist depends on where the samples fall, and the all-pass moves them) *)
+  let rms a from = let s = ref 0. and k = ref 0 in Array.iteri (fun i x -> if i >= 2 * from then (s := !s +. x *. x; incr k)) a; sqrt (!s /. float !k) in
+  List.iter (fun hz -> let o = rms (run Fx.Multiband v (sine ~amp:0.5 hz n)) 12000 in worst := Float.max !worst (Float.abs (db o -. db (0.5 /. sqrt 2.))))
+    [ 50.; 150.; 200.; 400.; 1000.; 3000.; 6000.; 15000. ];
+  check (Printf.sprintf "multiband: at ratio 1 the bands add up flat (within %.3f dB)" !worst) (!worst < 0.1);
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.Multiband)) in
+  v.(2 + 5 + 0) <- (-30.); v.(2 + 5 + 1) <- 4.;                 (* the mid band: -30 dB, 4:1 *)
+  let mid = peak (run Fx.Multiband v (sine ~amp:0.5 1000. n)) 12000 and low = peak (run Fx.Multiband v (sine ~amp:0.05 60. n)) 12000 in
+  check (Printf.sprintf "multiband: a loud mid tone lowered (%.1f dB)" (db mid -. db 0.5)) (db mid -. db 0.5 < -10.);
+  check (Printf.sprintf "multiband: a quiet low tone untouched (%.2f dB)" (db low -. db 0.05)) (Float.abs (db low -. db 0.05) < 0.2)
+
 (* the convolution: against the sum itself, responses of several lengths
    (within the head, at its end, into each FFT level, past them) *)
 let () =

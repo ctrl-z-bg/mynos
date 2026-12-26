@@ -20,15 +20,20 @@
      a threshold, 4:1, at most its range) lowered alone (split: a high
      shelf there, its gain the reduction) or the whole (wide); a
      switch to hear the band alone, to find the sibilance;
-   - width: mid and side, the side scaled. *)
+   - width: mid and side, the side scaled;
+   - multiband: three bands split by Linkwitz-Riley crossovers (4th
+     order; the low band through the upper crossover's all-pass, so that
+     the bands add up flat), a compressor a band (peak, stereo linked, a
+     6 dB knee), a band soloed. *)
 
 (* ---- settings ---- *)
 
 type kind = Eq | Compressor | Limiter | Reverb | Delay | Chorus | Flanger | Gate | DeEsser | Width
+          | Multiband                        (* a compressor a band, three bands *)
           | Plugin of string                 (* a CLAP plugin: FILE#ID (Euterpe's Clap runs it) *)
           | Convolution of string            (* a reverb by convolution: its response's file, "" a space made *)
 
-let kinds = [ Eq; Compressor; Limiter; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Width ]
+let kinds = [ Eq; Compressor; Multiband; Limiter; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Width ]
 
 (* a parameter: its name, its range, its default, its unit; stepped:
    whole numbers only (a switch, a choice) *)
@@ -41,6 +46,7 @@ let plugins : (string, plugin_info) Hashtbl.t = Hashtbl.create 8
 let name = function
   | Eq -> "EQ" | Compressor -> "Compressor" | Limiter -> "Limiter" | Reverb -> "Reverb"
   | Delay -> "Delay" | Chorus -> "Chorus" | Flanger -> "Flanger" | Gate -> "Gate" | DeEsser -> "De-esser" | Width -> "Width"
+  | Multiband -> "Multiband"
   | Convolution "" -> "Convolution"
   | Convolution f -> "Conv " ^ Filename.remove_extension (Filename.basename f)
   | Plugin k ->
@@ -84,6 +90,14 @@ let params = function
                 p "range" 0. 24. 10. "dB"; p ~log:true "release" 10. 500. 60. "ms";
                 { (p "mode" 0. 1. 0. "") with stepped = true }; { (p "listen" 0. 1. 0. "") with stepped = true } ]
   | Width -> [ p "width" 0. 2. 1. "" ]
+  | Multiband ->
+    [ p ~log:true "low / mid" 40. 1000. 200. "Hz"; p ~log:true "mid / high" 1000. 12000. 3000. "Hz" ]
+    @ List.concat_map (fun b ->
+        [ p (b ^ " threshold") (-60.) 0. (-20.) "dB"; p (b ^ " ratio") 1. 20. 2. ":1";
+          p ~log:true (b ^ " attack") 0.1 200. (if b = "low" then 30. else 10.) "ms";
+          p ~log:true (b ^ " release") 10. 2000. (if b = "low" then 250. else 150.) "ms"; p (b ^ " makeup") 0. 24. 0. "dB" ])
+      [ "low"; "mid"; "high" ]
+    @ [ { (p "solo" 0. 3. 0. "") with stepped = true } ]
   | Convolution _ ->
     [ { (p "space" 0. (float (Array.length Conv.spaces - 1)) 0. "") with stepped = true };
       p "size" 0.5 2. 1. "x"; p "damping" 0. 1. 0.4 ""; p "pre-delay" 0. 200. 10. "ms";
@@ -123,6 +137,27 @@ let design q rate t f g qq =
 let run q x =
   let y = q.b0 *. x +. q.b1 *. q.x1 +. q.b2 *. q.x2 -. q.a1 *. q.y1 -. q.a2 *. q.y2 in
   q.x2 <- q.x1; q.x1 <- x; q.y2 <- q.y1; q.y1 <- y; y
+
+(* ---- Linkwitz-Riley crossovers (4th order: two Butterworth sections) ---- *)
+type lr4 = { lp1 : bq; lp2 : bq; hp1 : bq; hp2 : bq }
+let lr4 () = { lp1 = bq (); lp2 = bq (); hp1 = bq (); hp2 = bq () }
+let lr4_design x rate f =
+  design x.lp1 rate 5. f 0. 0.7071; design x.lp2 rate 5. f 0. 0.7071;
+  design x.hp1 rate 4. f 0. 0.7071; design x.hp2 rate 4. f 0. 0.7071
+let lp4 x v = run x.lp2 (run x.lp1 v)
+let hp4 x v = run x.hp2 (run x.hp1 v)
+
+(* three bands of a channel: below [f1], between, above [f2]; the low one
+   through the upper crossover's all-pass (its low and high added) *)
+type bands3 = { x1 : lr4; x2 : lr4; ap : lr4; mutable bf1 : float; mutable bf2 : float }
+let bands3 () = { x1 = lr4 (); x2 = lr4 (); ap = lr4 (); bf1 = 0.; bf2 = 0. }
+let split3 b rate f1 f2 v =
+  if f1 <> b.bf1 || f2 <> b.bf2 then begin
+    b.bf1 <- f1; b.bf2 <- f2; lr4_design b.x1 rate f1; lr4_design b.x2 rate f2; lr4_design b.ap rate f2
+  end;
+  let lo0 = lp4 b.x1 v and rest = hp4 b.x1 v in
+  let lo = lp4 b.ap lo0 +. hp4 b.ap lo0 in
+  (lo, lp4 b.x2 rest, hp4 b.x2 rest)
 
 (* the magnitude of a biquad at [f] (dB): for the tests and the EQ's curve *)
 let response q rate f =
@@ -170,6 +205,7 @@ type state =
                 mutable xs : float array; mutable wl : float array; mutable wr : float array;
                 mutable hp_l : float; mutable hp_r : float; mutable hx_l : float; mutable hx_r : float;
                 mutable lp_l : float; mutable lp_r : float }
+  | S_mb of { ml : bands3; mr : bands3; menv : float array; mgr : float array }
   | S_none
 
 (* a plugin running (Euterpe's Clap): [run a n values], [close] *)
@@ -218,6 +254,7 @@ let make ?(eid = -1) rate k =
                               xs = [||]; wl = [||]; wr = [||];
                               hp_l = 0.; hp_r = 0.; hx_l = 0.; hx_r = 0.; lp_l = 0.; lp_r = 0. }
   | Width -> S_none
+  | Multiband -> S_mb { ml = bands3 (); mr = bands3 (); menv = Array.make 3 0.; mgr = Array.make 3 0. }
 
 let db_to x = 10. ** (x /. 20.)
 let to_db x = if x <= 1e-12 then -240. else 20. *. log10 x
@@ -355,6 +392,31 @@ let process rate k (v : float array) s (a : float array) n =
       gt.g <- k *. gt.g +. (1. -. k) *. target;
       a.(2 * f) <- l *. gt.g; a.(2 * f + 1) <- rr *. gt.g
     done
+  | Multiband, S_mb m ->
+    let f1 = v.(0) and f2 = Float.max (v.(1)) (v.(0) *. 1.5) in
+    let solo = int_of_float (Float.round v.(17)) in
+    let att = Array.init 3 (fun b -> coef rate v.(2 + 5 * b + 2)) and rel = Array.init 3 (fun b -> coef rate v.(2 + 5 * b + 3)) in
+    let knee = 6. in
+    for f = 0 to n - 1 do
+      let l0, l1, l2 = split3 m.ml r f1 f2 a.(2 * f) and r0, r1, r2 = split3 m.mr r f1 f2 a.(2 * f + 1) in
+      let ol = ref 0. and orr = ref 0. in
+      let band b bl br =
+        let base = 2 + 5 * b in
+        let thr = v.(base) and ratio = v.(base + 1) and makeup = v.(base + 4) in
+        let x = Float.max (Float.abs bl) (Float.abs br) in
+        let k = if x > m.menv.(b) then att.(b) else rel.(b) in
+        m.menv.(b) <- k *. m.menv.(b) +. (1. -. k) *. x;
+        let over = to_db m.menv.(b) -. thr in
+        let target =
+          if 2. *. over < -. knee then 0.
+          else if 2. *. Float.abs over <= knee then (1. -. 1. /. ratio) *. (over +. knee /. 2.) ** 2. /. (2. *. knee)
+          else (1. -. 1. /. ratio) *. over in
+        m.mgr.(b) <- target;
+        let g = db_to (makeup -. target) in
+        if solo = 0 || solo = b + 1 then (ol := !ol +. bl *. g; orr := !orr +. br *. g) in
+      band 0 l0 r0; band 1 l1 r1; band 2 l2 r2;
+      a.(2 * f) <- !ol; a.(2 * f + 1) <- !orr
+    done
   | DeEsser, S_dess d ->
     if v.(0) <> d.dfreq then begin
       d.dfreq <- v.(0); d.sg <- 1.; design d.dl r 4. v.(0) 0. 0.7071; design d.dr r 4. v.(0) 0. 0.7071
@@ -457,10 +519,14 @@ let curve k (v : float array) x =
    (a de-esser's: the band) *)
 let detector = function S_dess d -> Some d.denv | _ -> None
 
+(* more to show than one reduction: a multiband's, a band each (dB) *)
+let extra = function S_mb m -> Some (Array.copy m.mgr) | _ -> None
+
 (* how much it takes away now, in dB (a compressor, a limiter, a gate) *)
 let reduction = function
   | S_comp c -> Some (Float.max 0. (-. c.gain_db))
   | S_lim lm -> Some (if lm.g >= 1. then 0. else -20. *. log10 (Float.max 1e-6 lm.g))
   | S_gate gt -> Some (Float.min 60. (if gt.g >= 1. then 0. else -20. *. log10 (Float.max 1e-6 gt.g)))
   | S_dess d -> Some d.dgr
+  | S_mb m -> Some (Array.fold_left Float.max 0. m.mgr)
   | _ -> None

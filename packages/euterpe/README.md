@@ -44,7 +44,9 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   changed, rendered the same: a six-band EQ (its graph: a dot a band,
   dragged for frequency and gain, the wheel for Q, an analyser behind
   it), compressor, look-ahead limiter, reverb, delay, chorus, flanger,
-  gate, de-esser (the sibilance above a frequency lowered alone, or the
+  gate, multiband compressor (three bands on draggable crossovers, a
+  compressor each, each band's reduction shown in its region; a band
+  clicked shows its knobs, in its colour), de-esser (the sibilance above a frequency lowered alone, or the
   whole; its band heard alone to find it), stereo width; the dynamics'
   curves drawn (input against output, the level now a dot on it; the
   threshold's point dragged, a compressor's ratio by its line above it,
