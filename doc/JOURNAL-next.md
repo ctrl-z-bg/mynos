@@ -5585,3 +5585,20 @@ no mapping and no bytes for it. For `access`, to write in a folder is to make so
 **Lesson.** My tests of the modes had neither a mapped file open to write only, nor `access`
 on a folder on FAT: the old tests did. Before "ready", the old tests of what was touched,
 alone: they take minutes.
+
+## 2026-12-26 — What pjdfstest found (mynos-t6ra.5, branch perms)
+
+**The judge.** pjdfstest, run by agent2 on MyNOX with userd: 3,557 answers right on ext2
+before the modes, 5,161 with them and `setegid`. Of the 3,637 wrong ones most are one thing
+told many times: FIFOs and devices are not made on ext2, and the checks that follow each miss
+the file. Those taken away, the true ones were few.
+
+- **A FIFO open both ways never returned.** libmynos waits for a pipe's other end at the open;
+  one open to read and write is its own. Only that program waited, in a sleep of its own: tmpfs
+  went on answering the others (modes.py tries it). And such a descriptor could not then be
+  read: tmpfs had pipes with one direction for each.
+- **A folder renamed over an empty one** was refused, EISDIR, on ext2 and FAT: POSIX puts it there.
+- **A folder without r could be opened** (not listed): the open asks now.
+
+**Lesson.** Count causes, not failures: 646 and 360 of a kind were the echo of one missing
+call. A list by call, as it came, pointed at the sticky folders, where nothing was wrong.

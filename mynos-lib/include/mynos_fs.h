@@ -131,6 +131,7 @@
 #define FS_O_KEEP   512  /* tmpfs, with FS_O_MKPIPE: a pipe that stays, and is listed, until it
                             is removed (mkfifo), not one that goes with its maker */
 #define FS_O_NOREAD 1024 /* to write only: a file one may write and not read */
+#define FS_O_BOTH   2048 /* tmpfs: a pipe open both ways (O_RDWR), its own other end */
 /* with FS_O_CREAT, a new file's mode (0: 0644), for a service that knows
    FS_ACCESS */
 #define FS_O_MODE(m)    ((((m) & 07777) | 010000) << 16)

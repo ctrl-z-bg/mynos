@@ -792,6 +792,13 @@ static void locals(void)
   unlink("/tmp/px-fifo");
   /* (as POSIX: there until removed, listed, its mode; BusyBox's diff and
      ls, mynos-7wqy.1) */
+  /* (open both ways it is its own other end: Unix's never waits there) */
+  {
+    char b[4];
+    int both = mkfifo("/tmp/px-fifo3", 0600) == 0 ? open("/tmp/px-fifo3", O_RDWR) : -1;
+    check("  open to read and write: at once", both >= 0 && write(both, "abc", 3) == 3 && read(both, b, 3) == 3 && !memcmp(b, "abc", 3));
+    close(both); unlink("/tmp/px-fifo3");
+  }
   if ((pid = fork()) == 0) _exit(mkfifo("/tmp/px-fifo2", 0660) == 0 ? 0 : 1);
   check("  one whose maker ended: still there", status_of(pid) == 0 && pipe(p) == 0 && close(p[0]) == 0 && close(p[1]) == 0
         && stat("/tmp/px-fifo2", &st) == 0 && st.st_mode == (S_IFIFO | 0640));
@@ -2428,6 +2435,20 @@ static void nameless(void)
         && has(b, 'n', 32 * 4096));
   check("  truncated", ftruncate(a, 5000) == 0 && has(a, 'o', 5000));
   close(filled(F("n2"), 'r', 8));
+  {
+    /* a folder in the place of an empty one; of one that is not; of a file; a file of a folder */
+    struct stat s1, s2;
+    int fd;
+    mkdir(F("rd1"), 0755); mkdir(F("rd2"), 0755); mkdir(F("rd3"), 0755);
+    close(open(F("rd1/in"), O_CREAT | O_WRONLY, 0644));
+    check("rename: a folder over an empty one", rename(F("rd1"), F("rd2")) == 0 && stat(F("rd1"), &s1) < 0 && errno == ENOENT
+          && stat(F("rd2/in"), &s2) == 0 && S_ISREG(s2.st_mode));
+    check("  over one with something in it: ENOTEMPTY", rename(F("rd3"), F("rd2")) < 0 && (errno == ENOTEMPTY || errno == EEXIST));
+    check("  a folder over a file, a file over a folder", rename(F("rd3"), F("rd2/in")) < 0 && errno == ENOTDIR
+          && (fd = open(F("rf"), O_CREAT | O_WRONLY, 0644)) >= 0 && close(fd) == 0 && rename(F("rf"), F("rd3")) < 0 && errno == EISDIR);
+    check("  within another", mkdir(F("rd2/sub"), 0755) == 0 && rename(F("rd3"), F("rd2/sub")) == 0 && stat(F("rd3"), &s1) < 0
+          && rmdir(F("rd2/sub")) == 0 && unlink(F("rd2/in")) == 0 && rmdir(F("rd2")) == 0 && unlink(F("rf")) == 0);
+  }
   check("rename onto an open file", rename(F("n2"), F("n1")) == 0 && has(b, 'n', 32 * 4096)
         && (c = open(F("n1"), O_RDONLY)) >= 0 && has(c, 'r', 8 * 4096));
   check("rename of an open file", rename(F("n1"), F("n3")) == 0 && has(c, 'r', 8 * 4096)

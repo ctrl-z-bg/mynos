@@ -17,6 +17,7 @@ let op s =
   | [ "both"; f ] -> opened f [ O_RDWR ]; "ok"
   | [ "make"; f; m ] -> let d = openfile f [ O_WRONLY; O_CREAT; O_EXCL ] (oct m) in ignore (write_substring d "y\n" 0 2); close d; "ok"
   | [ "dir"; d; m ] -> mkdir d (oct m); "ok"
+  | [ "fifo"; f ] -> mkfifo f 0o600; "ok"
   | [ "rmdir"; d ] -> rmdir d; "ok"
   | [ "rm"; f ] -> unlink f; "ok"
   | [ "mv"; a; b ] -> rename a b; "ok"

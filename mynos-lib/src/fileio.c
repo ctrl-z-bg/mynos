@@ -1240,6 +1240,8 @@ static int redir_opening = 0;
 
 static int open_named(const char * path, int flags, int mode);
 static int open_with_mode(const char * path, int flags, int mode);
+struct opening { int flags, mode, look, with_mode, only_named; };   /* (only_named: O_PATH) */
+static int open_followed(const char * path, struct opening * o);
 
 int close(int fd);
 
@@ -1869,12 +1871,14 @@ static ssize_t device_read(int slot, void * buf, size_t count)
 /* a directory, open only to read (errno: what opening it as a file said):
    nothing is open at its service, its path is kept. For fsync, fstat,
    fchdir, fdopendir and what starts from a directory (openat) */
-static int open_directory(const char * path, int flags)
+static int open_directory(const char * path, int flags, int only_named)
 {
   char clean[CWD_MAX], whole[CWD_MAX + 1];
   struct stat st;
   int fd, e = errno;
   if (stat(path, &st) < 0 || !S_ISDIR(st.st_mode) || absolute(path, clean, sizeof clean) < 0) { errno = e; return -1; }
+  /* (to read it: its names) */
+  if (!only_named && access(path, R_OK) < 0 && errno == EACCES) return -1;
   snprintf(whole, sizeof whole, "/%s", clean);
   if ((fd = open_device(DEV_DIR, whole, flags)) >= 0) __mynos_cloexec[fd] = (flags & O_CLOEXEC) != 0;
   return fd;
@@ -1916,7 +1920,8 @@ int open(const char * path, int flags, ...)
        gnulib ask fstatat then */
     if (flags & O_PATH) {
       int nofollow = flags & O_NOFOLLOW;
-      fd = open_named(path, O_RDONLY | (flags & (O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)), 0);
+      struct opening o = { O_RDONLY | (flags & (O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)), 0, 0, 0, 1 };
+      fd = open_followed(path, &o);
       if (fd < 0 && nofollow && errno == ELOOP) errno = EINVAL;
       return __mynos_number(fd);
     }
@@ -1944,7 +1949,6 @@ int open(const char * path, int flags, ...)
 /* a file or one of /dev's, its name (a redirection's: no number of the
    program's; /dev/stderr and the like are one of 0-2) */
 extern int __mynos_is_pager;          /* trace.c */
-struct opening { int flags, mode, look, with_mode; };
 static int open_here(const char * path, void * arg);
 
 /* pagerd opens files for others, and looks at the path they give (permit):
@@ -1987,11 +1991,12 @@ static int open_here(const char * path, void * arg)
   fd = open_file(path, flags, mode, o->with_mode ? FS_O_MODE(mode) : 0);
   if (fd < 0 && (errno == EISDIR || errno == ENOENT) && !redir_opening &&
       (flags & (O_ACCMODE | O_CREAT)) == O_RDONLY)
-    return open_directory(path, flags);
+    return open_directory(path, flags, o->only_named);
   if (fd >= 0 && (flags & O_DIRECTORY)) { close(fd); errno = ENOTDIR; return -1; }
   /* a pipe with a name (mkfifo): until its other end is open too, as on
-     Linux. Not a redirection's: who made it may have finished already */
-  if (fd >= FD_BASE && files[fd - FD_BASE].pipe && !redir_opening && !(flags & O_NONBLOCK)) {
+     Linux. Not a redirection's: who made it may have finished already. Nor
+     one open both ways, which is its own other end */
+  if (fd >= FD_BASE && files[fd - FD_BASE].pipe && !redir_opening && !(flags & O_NONBLOCK) && (flags & O_ACCMODE) != O_RDWR) {
     long nap = 1;
     int can;
     while (can = pipe_ready(fd - FD_BASE), (can & FS_HUNG_UP) && !(can & FS_CAN_READ)) {
@@ -2071,7 +2076,7 @@ static int open_file(const char * path, int flags, int mode, int f)
   if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) f |= FS_O_EXCL;
   /* we know pipes: tmpfs makes them (told only to it: the others' opens
      stay as they were, as the recorder shows them) */
-  if (!strcmp(fservices[s].name, TMPFS_SERVICE)) f |= FS_O_PIPE;
+  if (!strcmp(fservices[s].name, TMPFS_SERVICE)) f |= FS_O_PIPE | ((flags & O_ACCMODE) == O_RDWR ? FS_O_BOTH : 0);
   if (!is_memrofs(s) && !__mynos_is_pager) f |= FS_O_MAPPED;
   /* another machine's (NAME/service): these two are between this one's
      programs, services and pager; there an open to read is 0 and no more

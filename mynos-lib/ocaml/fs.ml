@@ -40,7 +40,7 @@ type _ request =
 
 let o_write = 1 and o_creat = 2 and o_trunc = 4 and o_append = 8
 and o_excl = 16 and o_pipe = 32 and o_mkpipe = 64 and o_look = 128
-and o_mapped = 256 and o_keep = 512 and o_noread = 1024
+and o_mapped = 256 and o_keep = 512 and o_noread = 1024 and o_both = 2048
 let new_mode flags = if flags lsr 16 <> 0 then flags lsr 16 land 0o7777 else 0o644
 let a_exec = 1 and a_write = 2 and a_read = 4
 let lk_shared = 1 and lk_exclusive = 2 and lk_test = 4 and lk_process = 8 and lk_flock = 16

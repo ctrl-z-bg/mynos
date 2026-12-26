@@ -157,6 +157,9 @@ val can_write : int
 val hung_up : int
 (** What [Ready] answers, added up. [hung_up]: nobody at a pipe's other end. *)
 
+val o_both : int
+(** A pipe open to read and to write by one descriptor (O_RDWR): its own other end. *)
+
 val pipe_fd : int
 val pipe_max : int
 

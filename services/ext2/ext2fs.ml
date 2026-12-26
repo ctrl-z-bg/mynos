@@ -1077,18 +1077,23 @@ let make ?(text = "") d name mode =
   if dir then (d.links <- d.links + 1; write_inode d);
   f
 
+let empty f = scan f (fun _ n -> if n = "." || n = ".." then None else Some ()) = None
+
+(* a folder that goes: what is remembered of the names in it *)
+let forget_names f = Hashtbl.filter_map_inplace (fun (i, _) x -> if i = f.ino then None else Some x) names
+
 let remove path ~want_dir =
   let d, name = parent path in
   let f = step d name in
   if want_dir && f.kind <> Dir then Fs.fail Fs.not_dir;
   if not want_dir && f.kind = Dir then Fs.fail Fs.is_dir;
   need_names d ~there:f;
-  if want_dir && scan f (fun _ n -> if n = "." || n = ".." then None else Some ()) <> None then Fs.fail Fs.not_empty;
+  if want_dir && not (empty f) then Fs.fail Fs.not_empty;
   changing ();
   take_name d name;
   one_link_less f;
   if want_dir then begin
-    Hashtbl.filter_map_inplace (fun (i, _) x -> if i = f.ino then None else Some x) names;
+    forget_names f;
     d.links <- max 2 (d.links - 1);
     write_inode d
   end
@@ -1134,7 +1139,9 @@ let rename path target =
         if d.ino <> root then above (step d "..") (n + 1) in
       above d2 0
     end;
+    (* (a directory in the place of an empty one, which goes: POSIX) *)
     (match there with
+     | Some t when t.kind = Dir && f.kind = Dir -> if not (empty t) then Fs.fail Fs.not_empty
      | Some t when t.kind = Dir -> Fs.fail Fs.is_dir
      | Some _ when f.kind = Dir -> Fs.fail Fs.not_dir
      | _ -> ());
@@ -1149,7 +1156,10 @@ let rename path target =
       d.links <- max 2 (d.links - 1); write_inode d
     end;
     Hashtbl.replace changed f.ino f;        (* (its ctime) *)
-    Option.iter one_link_less there
+    Option.iter one_link_less there;
+    match there with
+    | Some t when t.kind = Dir -> forget_names t; d2.links <- max 2 (d2.links - 1); write_inode d2      (* (its "..") *)
+    | _ -> ()
 
 (* ---- the service: fs/1 ---- *)
 

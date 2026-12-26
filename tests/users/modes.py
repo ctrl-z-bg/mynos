@@ -63,6 +63,10 @@ expect("(a file for the others to write and not to read, mapped by its user)", A
 import threading; got = []; th = threading.Thread(target=lambda: got.append(do(A, "share,%s/w,%d" % (S, 14 * slow))[0])); th.start(); time.sleep(6 * slow)
 expect("  another writes at its end, by the pager, and is given nothing of it", U, "wmap,%s/w" % S, "4 EACCES denied", "read,%s/w" % S, "EACCES")
 th.join(); say("  which its user sees", got[0] == ["y 6"], repr(got))
+expect("a folder without r is not opened, nor listed", A, "dir,/home/user/nr,300", "ok", "read,/home/user/nr", "EACCES", "chmod,/home/user/nr,700", "ok", "read,/home/user/nr", "ok", "rmdir,/home/user/nr", "ok")
+# (a program that waits at a FIFO of /tmp stops nobody else there)
+do(A, "fifo,/tmp/wait"); th = threading.Thread(target=lambda: ssh("ale", "alepass1", "ocamlrun /usr/local/bin/modes.byte read,/tmp/wait", 25)); th.start(); time.sleep(5 * slow)
+expect("/tmp answers while a program waits at a FIFO", U, "make,/tmp/other,644", "ok", "read,/tmp/other", "ok", "rm,/tmp/other", "ok"); do(A, "both,/tmp/wait"); th.join()
 expect("a user does not become another by setuid", A, "become,1000,1000,1001", "EPERM", "become,0,0,1001", "EPERM", "me", "1001 1001 1001")
 def as_system(*ops):
     m.keys("sudo ocamlrun /usr/local/bin/modes.byte " + " ".join(ops) + "\\n"); time.sleep(2 * slow); m.keys("cespass1\\n"); was = len(m.said()); time.sleep(6 * slow)
