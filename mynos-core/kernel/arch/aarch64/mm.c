@@ -48,6 +48,9 @@ pte_t * arch_pte_make_in(paddr_t top, vaddr_t va)
     if (!(*e & PTE_VALID)) {
       paddr_t n = new_table();
       if (n == 0) return NULL;            /* out of memory */
+      /* (its zeros seen by every processor's walks before the entry
+         that leads to it, as pte_set's contents: mynos-xp1a) */
+      __asm__ volatile ("dsb ishst" : : : "memory");
       *e = arch_table_entry(n);
     }
     t = PHYS_TO_VIRT(PTE_FRAME(*e));

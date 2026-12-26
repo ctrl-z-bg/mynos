@@ -215,6 +215,9 @@ let load st file =
     st.r <- Some r;
     st.file <- file;
     st.step <- -1;
+    (* (the rows from their start: they may be where the recording of before
+       took them, this one's ghosts out of sight, mynos-uru0) *)
+    Array.fill st.shift 0 (Array.length st.shift) 0;
     st.playing <- false;
     st.sel <- Nothing;
     st.message <- Printf.sprintf "%s: %d steps" (Filename.basename file) (Array.length st.steps);

@@ -13,7 +13,8 @@
  * ringtest: a stream through a ring shared with soundd (mynos_sound.h,
  * mynos-gyzz.1): 0.4 s of 660 Hz at 48000 Hz, written a little at a time
  * into a ring of a quarter second, waiting for room; its position read
- * on the way never goes back; closed once played. run-tests.sh finds the
+ * on the way never goes back; closed once played. Before it, two rings that
+ * soundd refuses. run-tests.sh finds the
  * 660 Hz in what the card played.
  */
 
@@ -36,6 +37,11 @@ int main(void)
 
   for (i = 0; i < TOTAL; i++)
     pcm[2 * i] = pcm[2 * i + 1] = (short)(12000 * sin(2 * M_PI * 660 * i / RATE));
+  /* refused, and answered (it hung both, mynos-45en): a rate, a size */
+  if (mynos_sound_ring_open(&r, 100, RING) == 0 || mynos_sound_ring_open(&r, RATE, 16) == 0) {
+    printf("ringtest: a stream that is not one was opened\n");
+    return 1;
+  }
   if (mynos_sound_ring_open(&r, RATE, RING) < 0) {
     printf("ringtest: no shared stream\n");
     return 1;

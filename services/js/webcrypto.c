@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
+#include <pthread.h>
 #include "quickjs.h"
 #include "mbedtls/md.h"
 #include "mbedtls/pkcs5.h"
@@ -572,7 +573,18 @@ done:
   mbedtls_mpi_free(&ex); mbedtls_mpi_free(&d);
   return e;
 }
+/* (once, whichever of jsd's threads comes first; read only after) */
+static pthread_mutex_t ed_lk = PTHREAD_MUTEX_INITIALIZER;
+static int ed_setup_locked(void);
 static int ed_setup(void) {
+  int e;
+  if (__atomic_load_n(&ed_ready, __ATOMIC_ACQUIRE)) return 0;
+  pthread_mutex_lock(&ed_lk);
+  e = ed_setup_locked();
+  pthread_mutex_unlock(&ed_lk);
+  return e;
+}
+static int ed_setup_locked(void) {
   /* B's y = 4/5; its x positive (even) */
   static const uint8_t by[32] = { 0x58, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66,
                                   0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66 };
@@ -592,7 +604,7 @@ static int ed_setup(void) {
       || mbedtls_mpi_exp_mod(&ed_sqrtm1, &ed_sqrtm1, &t, &ed_p, NULL)
       || ed_decode(&ed_b, by);
   mbedtls_mpi_free(&t);
-  if (!e) ed_ready = 1;
+  if (!e) __atomic_store_n(&ed_ready, 1, __ATOMIC_RELEASE);
   return e;
 }
 /* SHA-512 of up to three parts, reduced mod L (little-endian) */
