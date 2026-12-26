@@ -5226,3 +5226,13 @@ of all fonts, always the same ones; the program used its bitmap font instead.
 **Fix.** 30 bits.
 
 **Lesson.** A C service's numbers for OCaml stay below 2^30, as the kernel's ports do.
+
+## 2026-12-26 — "A call selected in the list": 599 pixels of 600 (branch users)
+
+**Symptom.** The gui check failed once in five whole suites, on x86-64 with an ext2 disk.
+
+**Cause.** The screens kept show the row selected. The check counted the selection's blue
+along a line that crosses the row's letters, and wanted more than 600 of 900: the first
+call was a long one there (ext2fs asking for `usb1`), and its letters left 599.
+
+**Fix.** It looks at the row's upper edge, where there is no text.
