@@ -197,7 +197,7 @@ sec_two() {
 if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
     for t in two doors openings desks first nodisk switch lock calls; do
         USERS_PORT=47260 EXT2= timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-fat" 2>&1 & t1=$!
-        USERS_PORT=47261 EXT2=1 timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-ext2" 2>&1 & t2=$!
+        USERS_PORT=47270 EXT2=1 timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-ext2" 2>&1 & t2=$!
         wait $t1 $t2 || true
         cat "$tmp/$t-fat" "$tmp/$t-ext2" >> "$part"
     done
