@@ -6,6 +6,7 @@
      chmod,F,MODE  chown,F,UID,GID  touch,F (now)  date,F,SECONDS  ls,D
      stat,F  (mode uid gid)   access,F,rwx   umask,MODE   trunc,F  map,F *)
 open Unix
+module P = Ipc.Make (Pager.Protocol)
 let op s =
   let oct = fun m -> int_of_string ("0o" ^ m) in
   let opened f flags = close (openfile f flags 0) in
@@ -29,12 +30,31 @@ let op s =
   | [ "stat"; f ] -> let s = lstat f in Printf.sprintf "%o %d %d" s.st_perm s.st_uid s.st_gid
   | [ "access"; f; w ] ->
     access f (List.filter_map (function 'r' -> Some R_OK | 'w' -> Some W_OK | 'x' -> Some X_OK | _ -> None) (List.of_seq (String.to_seq w))); "ok"
+  (* (a file one may only write, mapped by another process that shares it: written, and
+     what is in it not given, asked of the pager itself too) *)
+  | [ "wmap"; f ] ->
+    let d = openfile f [ O_WRONLY; O_APPEND ] 0 in
+    let w = match write_substring d "tail" 0 4 with n -> string_of_int n | exception Unix_error (e, _, _) -> error_message e in
+    let m = match map_file d Bigarray.char Bigarray.c_layout false [| 4 |] with _ -> "mapped" | exception Unix_error (EACCES, _, _) -> "EACCES" | exception e -> Printexc.to_string e in
+    let service, name, _ = Mount.call (Mount.Resolve f) in
+    let c = Fs.connect service in
+    let fd = Fs.call c (Fs.Open (name, Fs.o_write lor Fs.o_noread)) in
+    let l = Fs.call c (Fs.Lend fd) in
+    let p = match P.call (P.connect "pager") (Pager.Read_at ((service, l), 0, 4)) with s -> "read " ^ s | exception Ipc.Remote_error (_, e) -> List.hd (String.split_on_char ':' e) in
+    w ^ " " ^ m ^ " " ^ p
+  | [ "share"; f; s ] ->
+    let d = openfile f [ O_RDWR ] 0 in
+    let a = Bigarray.array1_of_genarray (map_file d Bigarray.char Bigarray.c_layout true [| -1 |]) in
+    sleepf (float_of_string s); Printf.sprintf "%c %d" a.{0} (fstat d).st_size
   | [ "user"; n ] ->
     let p = match int_of_string_opt n with Some i -> getpwuid i | None -> getpwnam n in
     Printf.sprintf "%s %d %d %s" p.pw_name p.pw_uid p.pw_gid p.pw_dir
   | [ "group"; n ] ->
     let g = match int_of_string_opt n with Some i -> getgrgid i | None -> getgrnam n in
     Printf.sprintf "%s %d %s" g.gr_name g.gr_gid (String.concat " " (Array.to_list g.gr_mem))
+  (* (as Unix's root does: the groups, the group, the user) *)
+  | [ "become"; u; g; l ] ->
+    setgroups (Array.of_list (List.map int_of_string (String.split_on_char '+' l))); setgid (int_of_string g); setuid (int_of_string u); "ok"
   | [ "me" ] -> Printf.sprintf "%d %d %s" (getuid ()) (getgid ()) (String.concat " " (List.map string_of_int (Array.to_list (getgroups ()))))
   | [ "umask"; m ] -> Printf.sprintf "%o" (umask (oct m))
   | [ "trunc"; f ] -> truncate f 0; "ok"

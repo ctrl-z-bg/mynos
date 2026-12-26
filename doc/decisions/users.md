@@ -411,3 +411,10 @@ stays at 12 MB, and a command meanwhile takes as long as after. Until then the h
 `sudo` (`ext2-system-disk.md`, choice 4).
 
 **Names.** `getpwnam`, `getgrgid` and their kin ask userd; one's own home is `/home/user`.
+
+**`setuid`.** A program of the system's becomes any user with `setgroups`, `setgid`, `setuid`, as
+Unix's root does, for good: libmynos asks userd (`users/1`, 16), which alone may change a
+process. It gives root nothing it had not (`login -f`). The number need not be in
+`/etc/users`. A user has the group of its own number: another given with `setgid` is one more of
+its groups, and `getgid` says the user's. Not `seteuid`, which would come back: refused. A
+user's own calls are refused as before.

@@ -369,6 +369,12 @@ let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
        | exception e -> refuse "invalid: %s is no user now, but some files are left: %s" name (Printexc.to_string e))
     | Users.Package (what, name) -> package caller what name
     | Users.First -> first ()
+    | Users.Identity (n, groups) ->
+      let id = who caller in
+      if id.user <> 0 || id.confined then refuse "denied: only the system's programs become any user";
+      if n <= 0 || List.exists (fun g -> g <= 0) groups || List.length groups > 32 then refuse "invalid: a user's number, 32 groups";
+      if not (Identity.set caller.pid ~user:n ~groups) then refuse "invalid: the program has ended";
+      log "pid %d: user %d (setuid)" caller.pid n
     | Users.Terminal (name, password, (port, term, command)) ->
       (* (the program that holds the terminal is the system's, without a privilege; what
          runs in it becomes the user's by login, as in sshd's sessions) *)

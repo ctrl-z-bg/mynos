@@ -5691,3 +5691,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the users in sshd, the callers of another MyNOS as the user of the same name,
   `ipc open`. For a MyNOS with users (level 2.1.1): an older 2.1 refuses it and keeps
   its own, tried on d27c0efb.
+- **2026-12-26** — `setuid`, `setgid`, `setgroups` for the system's programs,
+  by userd (mynos-t6ra.5): what pjdfstest and another Unix's login need.

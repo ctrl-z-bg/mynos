@@ -22,6 +22,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <grp.h>
+#include <string.h>
 #include <unistd.h>
 #include <mynos.h>
 #include <mynos_wire.h>
@@ -58,6 +59,41 @@ int mynos_inGroup(const struct mynos_identity * id, unsigned int group)
 /* musl's setuid and the like go to every thread by a signal of its own (34),
    which here ended the program: X.Org's server reading its cookies
    (mynos-seas). (-1: left as it is) */
+/* The system's programs become any user, for good, as Unix's root: login, su and
+   the like of another Unix, a test's. They say the groups first (setgroups,
+   setgid), kept here until setuid, which has userd do it all at once: the kernel
+   changes nobody for anybody else. A user has the group of its own number; another
+   given with setgid is one more of its groups. */
+static struct { int set, n; unsigned int g[MYNOS_GROUPS_MAX]; long gid; } to_be = { 0, 0, { 0 }, -1 };
+
+static int become(uid_t u)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int port = mynos_registryLookUp("users"), c, i, n = 0, ok = -1;
+  unsigned int g[MYNOS_GROUPS_MAX + 1];
+  if (to_be.gid > 0 && (uid_t)to_be.gid != u) g[n++] = to_be.gid;
+  for (i = 0; i < to_be.n; i++) if (to_be.g[i] != u && to_be.g[i] != 0 && (long)to_be.g[i] != to_be.gid) g[n++] = to_be.g[i];
+  if (n > MYNOS_GROUPS_MAX) { errno = EINVAL; return -1; }
+  if (port < 0 || (c = mynos_connectToPort(port)) < 0) { errno = EINVAL; return -1; }   /* (one user only) */
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "users/1");
+  wire_put_int(&w, 16);                        /* identity */
+  wire_put_int(&w, u);
+  wire_put_int(&w, n);
+  for (i = 0; i < n; i++) wire_put_int(&w, g[i]);
+  if (!w.error && mynos_send(c, w.buf, w.len, 0) >= 0 && mynos_recv(c, &msg, 0, 5000) >= 0) {
+    wire_reader_init(&r, msg->start, msg->size);
+    if (wire_get_int(&r) == 0 && getuid() == u) ok = 0;
+    mynos_freeMsg(&msg);
+  }
+  wire_writer_free(&w);
+  mynos_freeChannel(c);
+  if (ok < 0) errno = EPERM;
+  return ok;
+}
+
 static int ours(uid_t a, uid_t b, uid_t c)
 {
   uid_t me = getuid();
@@ -66,14 +102,25 @@ static int ours(uid_t a, uid_t b, uid_t c)
   return -1;
 }
 
-int setuid(uid_t u) { return ours(u, u, u); }
-int setgid(gid_t g) { return ours(g, g, g); }
+static int all_of(uid_t a, uid_t b, uid_t c)
+{
+  return getuid() == 0 && a != 0 && a != (uid_t)-1 && a == b && b == c ? become(a) : ours(a, b, c);
+}
+
+static int all_of_group(gid_t a, gid_t b, gid_t c)
+{
+  if (getuid() == 0 && a != (gid_t)-1 && a == b && b == c) { to_be.gid = a; return 0; }
+  return ours(a, b, c);
+}
+
+int setuid(uid_t u) { return all_of(u, u, u); }
+int setgid(gid_t g) { return all_of_group(g, g, g); }
 int seteuid(uid_t u) { return ours(u, u, u); }
 int setegid(gid_t g) { return ours(g, g, g); }
-int setreuid(uid_t r, uid_t e) { return ours(r, e, e); }
-int setregid(gid_t r, gid_t e) { return ours(r, e, e); }
-int setresuid(uid_t r, uid_t e, uid_t s) { return ours(r, e, s); }
-int setresgid(gid_t r, gid_t e, gid_t s) { return ours(r, e, s); }
+int setreuid(uid_t r, uid_t e) { return all_of(r, e, e); }
+int setregid(gid_t r, gid_t e) { return all_of_group(r, e, e); }
+int setresuid(uid_t r, uid_t e, uid_t s) { return all_of(r, e, s); }
+int setresgid(gid_t r, gid_t e, gid_t s) { return all_of_group(r, e, s); }
 
 /* the groups of the process: its user's own, which has the user's number,
    and those the kernel keeps */
@@ -84,6 +131,7 @@ int getgroups(int size, gid_t list[])
   unsigned int i;
   if (size < 0) { errno = EINVAL; return -1; }
   if (mynos_user(MYNOS_USER_OF, 0, &id) < 0) id.user = id.ngroups = 0;
+  if (id.user == 0 && to_be.set) { id.ngroups = to_be.n; memcpy(id.groups, to_be.g, to_be.n * sizeof id.groups[0]); }
   n = 1 + (int)id.ngroups;
   if (size == 0) return n;
   if (size < n) { errno = EINVAL; return -1; }
@@ -99,6 +147,13 @@ int setgroups(size_t n, const gid_t * list)
   struct mynos_identity id = { 0 };
   uid_t me = getuid();
   size_t i;
+  if (me == 0) {                       /* (for who it will be: setuid) */
+    if (n > MYNOS_GROUPS_MAX) { errno = EINVAL; return -1; }
+    for (i = 0; i < n; i++) to_be.g[i] = list[i];
+    to_be.n = (int)n;
+    to_be.set = 1;
+    return 0;
+  }
   for (i = 0; i < n; i++) {
     if (list[i] == me) continue;
     if (id.ngroups == MYNOS_GROUPS_MAX) { errno = EINVAL; return -1; }
