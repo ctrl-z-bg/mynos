@@ -7,6 +7,11 @@
    display controller for layers, "vlayer: no layer: ..." (the window draws
    its video itself there), and ends with 0 either way. A failure: 1.
 
+     vlayer hold SECONDS   the window and its layer only: "vlayer: token N"
+     vlayer feed N SECONDS the pictures only, of that layer: as mediad, which is
+                           not the window's program (mynos-t6ra.9: the window is
+                           another user's desktop's, the pictures the main
+                           displayd's)
      vlayer [SECONDS [WIDTH HEIGHT]]    (5; the layer 720 x 405: the pictures,
                                         640 x 360, scaled to it; smaller than
                                         2/3 of them, the HVS's other scaler) */
@@ -83,8 +88,9 @@ static void clean(const void * p, unsigned long len)
 
 int main(int argc, char ** argv)
 {
-  int seconds = argc > 1 ? atoi(argv[1]) : 5, wid, token, pitch, i, n = 0, r;
-  int LW = argc > 3 ? atoi(argv[2]) : 720, LH = argc > 3 ? atoi(argv[3]) : 405;
+  int hold = argc > 2 && !strcmp(argv[1], "hold"), feed = argc > 3 && !strcmp(argv[1], "feed");
+  int seconds = feed ? atoi(argv[3]) : hold ? atoi(argv[2]) : argc > 1 ? atoi(argv[1]) : 5, wid, token, pitch, i, n = 0, r;
+  int LW = argc > 3 && !feed ? atoi(argv[2]) : 720, LH = argc > 3 && !feed ? atoi(argv[3]) : 405;
   const int WW = 760, WH = 460, PW = 640, PH = 360, SLOTS = 3;
   long long frame;
   unsigned int * pixels;
@@ -93,6 +99,7 @@ int main(int argc, char ** argv)
   wire_reader rd;
   mynos_msg_t * m, * shared;
   if ((port = mynos_registryLookUp("display")) < 0) { say("vlayer: no display\n"); return 1; }
+  if (feed) { token = atoi(argv[2]); goto pictures; }
   /* layers at all? asked first, with no window (none opened where there
      are none: the next windows' places stay as they were) */
   start(&w, 31);
@@ -124,6 +131,8 @@ int main(int argc, char ** argv)
   if (r < 0) { say("vlayer: video_layer failed\n"); return 1; }
   token = (int)wire_get_int(&rd);
   mynos_freeMsg(&m);
+  if (hold) { say("vlayer: token %d\n", token); fflush(stdout); mynos_sleep(seconds * 1000000); return 0; }
+pictures:
   start(&w, 32);                                   /* video_frames */
   wire_put_int(&w, token); wire_put_int(&w, PW);
   wire_put_int(&w, PH); wire_put_int(&w, SLOTS);

@@ -18,6 +18,14 @@ static const struct vl_ops * in_use;
 
 void vl_use(const struct vl_ops * ops) { in_use = ops; }
 
+static void test_layer(int i, const struct vl_picture * p, int sx, int sy, int sw, int sh,
+                       int dx, int dy, int dw, int dh)
+{
+  (void)i; (void)p; (void)sx; (void)sy; (void)sw; (void)sh; (void)dx; (void)dy; (void)dw; (void)dh;
+}
+static const struct vl_ops test_ops = { .name = "none (a test's)", .layout = VL_I420, .layer = test_layer, .hole = 0xFFFF00FEu };
+void vl_test(void) { if (!in_use) in_use = &test_ops; }
+
 /* (video layers: a backend with layer(); one may only lift windows,
    mynos-7aji) */
 int vl_ready(void) { return in_use != NULL && in_use->layer != NULL; }
