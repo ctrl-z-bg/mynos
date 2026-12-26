@@ -5444,3 +5444,20 @@ and mode each time, there or not. On FAT, and while the modes stopped nobody, th
 
 **Lesson.** "Make sure that it is so" at each start undoes what a person changed since.
 The check passed until a login came between the `chmod` and the look.
+
+## 2026-12-26 — Two things that the modes refused by mistake (mynos-t6ra.5, branch perms)
+
+**Symptom.** In the collected round, on every architecture: "at its end, O_APPEND" on an ext2
+stick, and "access: /home/user, a directory to write in" on FAT.
+
+**Cause.** A file open to write only is told so to its service now, and ext2fs would not lend
+such a descriptor to the pager; but a write to a file that is mapped goes by the pager. And
+`access` for writing was put to the homes' rule as a change of the name itself: one's own
+home may not be removed, so it was "not writable".
+
+**Fix.** Lent, and the pager asks the service (`ready`) whether its program may read: if not,
+no mapping and no bytes for it. For `access`, to write in a folder is to make something in it.
+
+**Lesson.** My tests of the modes had neither a mapped file open to write only, nor `access`
+on a folder on FAT: the old tests did. Before "ready", the old tests of what was touched,
+alone: they take minutes.

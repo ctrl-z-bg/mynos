@@ -1463,7 +1463,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
         (kb blocks_count, if writable then kb !free_blocks else 0)
       | Fs.Ready fd ->
         let d = owned me fd in
-        Fs.can_read + (if d.writes then Fs.can_write else 0)
+        (if d.reads then Fs.can_read else 0) + (if d.writes then Fs.can_write else 0)
       | Fs.Share (fd, own) ->
         let d = owned me fd in
         new_desc { d with holds = false; pos = if own then ref !(d.pos) else d.pos }
@@ -1484,7 +1484,8 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
          | None -> let i = (new_number (), new_number ()) in Hashtbl.replace idents d.file.ino i; i)
       | Fs.Lend fd ->
         let d = owned me fd in
-        if not d.reads then Fs.fail Fs.denied;
+        (* (one that only writes too: a write to a file that is mapped goes by the pager,
+           which asks Ready whether its program may read, and gives it nothing if not) *)
         (match Fsguard.pager () with
          | -1 -> Fs.fail Fs.invalid
          | client -> new_desc { d with client; lender = me; mapped = false; append = false; look = true; holds = false;

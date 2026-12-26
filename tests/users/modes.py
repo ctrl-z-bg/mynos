@@ -59,6 +59,10 @@ expect("a file is not given away; its group only to one of the owner's", A, "cho
 say("the console's: the first user's things as ever", "hello" in m.type("echo hello > x.txt; cat x.txt; rm x.txt"))
 expect("users and groups by name and number", A, "me", "1001 1001 1001 100", "user,ale", "ale 1001 1001 /home/user", "user,1000", "user 1000 1000 /home/user", "user,0", "root 0 0 /", "user,nobody", "nobody",
        "user,1077", "nobody", "group,shared", "shared 100 user ale", "group,1001", "ale 1001 ", "group,10", "admin 10 user", "group,none", "nobody")
+expect("(a file for the others to write and not to read, mapped by its user)", A, "make,%s/w,666" % S, "ok", "chmod,%s/w,622" % S, "ok", "chown,%s/w,-1,1001" % S, "ok")
+import threading; got = []; th = threading.Thread(target=lambda: got.append(do(A, "share,%s/w,%d" % (S, 14 * slow))[0])); th.start(); time.sleep(6 * slow)
+expect("  another writes at its end, by the pager, and is given nothing of it", U, "wmap,%s/w" % S, "4 EACCES denied", "read,%s/w" % S, "EACCES")
+th.join(); say("  which its user sees", got[0] == ["y 6"], repr(got))
 expect("a user does not become another by setuid", A, "become,1000,1000,1001", "EPERM", "become,0,0,1001", "EPERM", "me", "1001 1001 1001")
 def as_system(*ops):
     m.keys("sudo ocamlrun /usr/local/bin/modes.byte " + " ".join(ops) + "\\n"); time.sleep(2 * slow); m.keys("cespass1\\n"); was = len(m.said()); time.sleep(6 * slow)

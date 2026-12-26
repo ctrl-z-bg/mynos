@@ -55,7 +55,9 @@ let guard (type a) t (id : Identity.t) (r : a Fs.request) =
   let names = match r with
     | Fs.Open (n, flags) -> [ n, flags land Fs.(o_write lor o_creat lor o_trunc lor o_append) <> 0 ]
     | Fs.List n | Fs.Stat (n, _) | Fs.Readlink n -> [ n, false ]
-    | Fs.Access (n, what, _) -> [ n, what land Fs.a_write <> 0 ]
+    (* (to write in a folder is to make something there: one's home is written in, and
+       not taken away) *)
+    | Fs.Access (n, what, _) -> (n, false) :: (if what land Fs.a_write <> 0 then [ n ^ "/new", true ] else [])
     | Fs.Remove n | Fs.Mkdir n | Fs.Rmdir n | Fs.Set ((-1, n, _), _) | Fs.Symlink (_, n) -> [ n, true ]
     | Fs.Rename (a, b) | Fs.Link (a, b) -> [ a, true; b, true ]
     | _ -> [] in

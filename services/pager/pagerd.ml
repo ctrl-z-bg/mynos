@@ -202,7 +202,7 @@ let owner pid = if not (Hashtbl.mem programs pid) then Hashtbl.replace programs 
 (* ---- files lent (fs/1's lend): what a program has open, given to us to
    map, and to read and write while processes share it in their memory ---- *)
 
-type loan = { fd : Unix.file_descr; borrower_of : int; may_write : bool; mutable obj : Cache.obj option }
+type loan = { fd : Unix.file_descr; borrower_of : int; may_write : bool; may_read : bool; mutable obj : Cache.obj option }
 
 let loans : (Pager.lent, loan) Hashtbl.t = Hashtbl.create 16
 
@@ -211,7 +211,12 @@ let loans : (Pager.lent, loan) Hashtbl.t = Hashtbl.create 16
 let adopt (caller : Ipc.caller) (service, n) =
   let fd = Cache.adopt service n true in
   match Cache.lent fd false with
-  | who, may_write when who = caller.pid -> fd, may_write
+  | who, may_write when who = caller.pid ->
+    (* (open to write only, on an ext2 system disk: what is in the file is not for it) *)
+    let may_read = match Fs.call (Fs.connect service) (Fs.Ready n) with
+      | r -> r land Fs.can_read <> 0
+      | exception (Ipc.Remote_error _ | Mynos.Error _) -> true in
+    fd, may_write, may_read
   | _ -> Unix.close fd; Fs.fail Fs.denied
   | exception e -> (try Unix.close fd with _ -> ()); raise e
 
@@ -225,8 +230,8 @@ let loan (caller : Ipc.caller) l =
   | Some loan when loan.borrower_of = caller.pid -> loan
   | Some _ -> Fs.fail Fs.denied
   | None ->
-    let fd, may_write = adopt caller l in
-    let loan = { fd; borrower_of = caller.pid; may_write; obj = None } in
+    let fd, may_write, may_read = adopt caller l in
+    let loan = { fd; borrower_of = caller.pid; may_write; may_read; obj = None } in
     Hashtbl.replace loans l loan;
     owner caller.pid;
     loan
@@ -350,8 +355,8 @@ let map_lent caller (l, path) (offset, length) (mode, exec, at) =
   if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
   if length <= 0 || at < 0 then failwith "nothing to map there";
   Mutex.protect lock (fun () ->
-      let fd, may_write = adopt caller l in
-      if mode = Pager.Shared && not may_write then (Unix.close fd; Fs.fail Fs.denied);
+      let fd, may_write, may_read = adopt caller l in
+      if not may_read || (mode = Pager.Shared && not may_write) then (Unix.close fd; Fs.fail Fs.denied);
       let o = Cache.of_fd path fd ~writable:(mode = Pager.Shared) ~shared:(mode <> Pager.Private) in
       match new_region ~exec ~at caller ((length + 4095) / 4096)
               (Kept { o; first = offset / 4096; mode }) with
@@ -468,7 +473,9 @@ let () =
           | Pager.Map_lent (f, part, how) -> map_lent caller f part how
           | Pager.Read_at (l, pos, most) ->
             if pos < 0 || most < 0 then Fs.fail Fs.invalid;
-            on_loan caller l (fun loan o -> Cache.read_at o loan.fd pos (min most Fs.io_max))
+            on_loan caller l (fun loan o ->
+                if not loan.may_read then Fs.fail Fs.denied;
+                Cache.read_at o loan.fd pos (min most Fs.io_max))
           | Pager.Write_at (l, pos, data) ->
             on_loan caller l (fun loan o ->
                 if not loan.may_write then Fs.fail Fs.denied;

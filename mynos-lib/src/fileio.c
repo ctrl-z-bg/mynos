@@ -4404,6 +4404,7 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
   if ((slot = file_slot(std_fd(fd))) < 0) { errno = EBADF; return MAP_FAILED; }
   if (files[slot].dev == DEV_ZERO) return mmap(addr, len, prot, flags | MAP_ANONYMOUS, -1, 0);
   if (files[slot].dev) { errno = ENODEV; return MAP_FAILED; }
+  if ((files[slot].oflags & O_ACCMODE) == O_WRONLY) { errno = EACCES; return MAP_FAILED; }   /* (as POSIX: to read) */
   if (files[slot].path == NULL || len == 0 || (off & 4095) ||
       (fixed && ((uintptr_t)addr & 4095))) { errno = EINVAL; return MAP_FAILED; }
   if (!files[slot].serial) files[slot].serial = __atomic_add_fetch(&serials, 1, __ATOMIC_RELAXED);
