@@ -153,6 +153,7 @@ once, started by a program of user 0.
 | the console | who the console is for, and who that user became there (`su`) | consoled |
 | the clipboard | one each | clipboard |
 | microphone, camera | who sits here | soundd, uvcd, mediad, rtcd |
+| the network's settings (Wi-Fi, the VPN), ports below 1024 | administrators | wifid, iwmd, athd and the others, netd |
 | the model (llmd) | administrators and the group `llm`: it is paid for | llmd |
 | answers to what is asked | administrators, and a person as before; others see only their own questions | approvalsd |
 | `/svc`'s requests | administrators: svcfs asks as the system | svcfs |

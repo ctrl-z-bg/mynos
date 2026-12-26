@@ -276,8 +276,8 @@ call a box on its client's and its server's (G.11).
   system: the display server, `netd`'s timers, a terminal's output.
   Filter by pid, or by `program r pid`, to see one process's part.
 - **The first 56 bytes of every message**, whatever they carry: file
-  contents, the start of network data, a model's prompt. Any process may
-  record; MyNOS has one user (G.15).
+  contents, the start of network data, a model's prompt. So only an
+  administrator's programs may record (G.15).
 
 ## 22.8 Several machines at once
 

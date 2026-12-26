@@ -228,6 +228,9 @@ int mynos_firstUser(void);
 /* whether a process may use the microphone and the camera: the system's, and
    the first user's, who sits here */
 int mynos_inFront(int pid);
+/* whether who calls on this channel may change the machine's settings: the
+   system's programs and the administrators', not confined */
+int mynos_mayManage(int channel);
 /* a process's group and session (native 50, doc/decisions/groups.md):
    numbers, its parent's at spawn and fork, kept by exec. MYNOS_GROUP_OF,
    MYNOS_SESSION_OF: pid's (0: ours); MYNOS_GROUP_SET: ours or a child's (0:

@@ -130,3 +130,12 @@ int mynos_inFront(int pid)
   if (first < 0) first = mynos_firstUser();
   return first >= 0 && id.user == (unsigned int)first;
 }
+
+/* whether who calls on this channel may change the machine's settings (its
+   networks): the system's and the administrators' programs, not confined */
+int mynos_mayManage(int channel)
+{
+  struct mynos_identity id;
+  return mynos_user(MYNOS_USER_CALLER, channel, &id) == 0 && !(id.flags & MYNOS_IDENTITY_CONFINED) &&
+         mynos_inGroup(&id, MYNOS_GROUP_ADMIN);
+}

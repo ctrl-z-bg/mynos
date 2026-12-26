@@ -1279,6 +1279,15 @@ The commands `mount`, `umount`, `bind`, `ns` (`ns -p`) and `df` speak it
 recorder; libmynos marks each open's resolution (mynos-ewyy.8), cut at
 the kernel's 56 bytes of an event.
 
+**userd** (`services/users/userd.ml`, mynos-t6ra) serves `users/1`: who the users
+are, and who a program is. A program asks to become a user's (`login`, with the
+password; `become`, without, for the system's programs), and userd, alone with the
+privilege, has the kernel change it (native 52, `user`). The list is `/etc/users`,
+the passwords (bcrypt) `/etc/secrets/users`. It also sends the signals that the
+kernel refuses and an administrator, or a terminal, may send; it makes a command
+the system's (`sudo`), asks an administrator for a package, removes a user. The
+services look at their callers themselves (`Identity`, `mynos_user`).
+
 **secretsd** (`services/secrets/secretsd.ml`, mynos-ewyy.7) serves fs/1
 as `secrets`, at `/etc/secrets`: the disk's `etc/secrets`, which fatfs
 gives to it alone. Its rules (`/etc/secrets/rules`, else its own) name

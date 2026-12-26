@@ -49,11 +49,13 @@ at each boot (they are off at boot until then); `init` starts them again
 if they end, and `service log sshd` shows what they wrote. On a MyNOS
 before the services' management (2.1 before 2026-12-12), `sshd &`. Who may log in:
 
-- `/etc/secrets/ssh/passwd`: lines `USER PASSWORD`. The passwords are in clear,
-  for now: anyone who can read the disk can read them.
+- where MyNOS has users (`user`; after 2.1): each with its password, or a key in
+  its `~/.ssh/authorized_keys`; the session is that user's. What follows is then
+  the first user's, under a name that is nobody else's;
+- `/etc/secrets/ssh/passwd`: lines `USER PASSWORD`. The passwords are in clear:
+  anyone who can read the disk can read them.
 - `/etc/secrets/ssh/authorized_keys`: OpenSSH's lines of public keys
-  (`ssh-ed25519 AAAA... comment`), good for any user name. MyNOS has one
-  user: whoever logs in has the whole system.
+  (`ssh-ed25519 AAAA... comment`), good for any user name.
 
 Without either file, `sshd` does not start, and says so. To log in with
 your key, put your public line (`~/.ssh/id_ed25519.pub`) into

@@ -165,7 +165,8 @@ Files when it copies or deletes) does not follow a link it meets: it copies
 or removes the link, and leaves the place it leads to. The web server does
 not follow one either.
 
-**Permissions** are kept and shown, and stop nobody: MyNOS has no users.
+**Permissions** (`chmod`) are kept and shown, and stop nobody yet. What keeps
+people apart is where a file is: each home is its user's (6.14).
 FAT keeps one of them, whether a file may be written. **Dates**: ext2 and
 `/tmp` keep the last change and the last reading that a program sets; FAT
 the last change, by two seconds, and the day of the last reading.

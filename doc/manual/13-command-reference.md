@@ -244,6 +244,20 @@ AGENTD, BOARD, TRACE; chapter 12, 12.13.
 
 ---
 
+### SU, SUDO
+
+**Syntax** `su [NAME] [-c COMMAND]`, `sudo COMMAND [ARGS...]`
+
+`su` makes this shell another user's, with that user's password (without NAME, the
+user called `user`); `exit` comes back. Not in a window of the screen: there,
+`ssh NAME@127.0.0.1`.
+
+`sudo` runs one command as the system, for an administrator, with the
+administrator's own password; it is not asked again in the same shell for five
+minutes. Without a password set, a person is asked (`approve`). The command gets a
+clean environment, and no driver's privilege. See 6.14.
+
+
 ### TELEGRAMD
 
 **Purpose** MyNOS's Telegram bot: the agents' questions on a phone, and
@@ -1943,6 +1957,18 @@ events. A machine that proved no key may not record. Started by hand.
 **See also** ENV, EXPORT.
 
 ---
+
+### USER
+
+**Syntax** `user [list]`, `user add NAME [GROUP...]`, `user remove NAME`, `user delete NAME`,
+`user password [NAME]`, `user groups NAME GROUP...`, `user rename NAME OTHER`
+
+The people who may use this MyNOS (6.14; `/etc/users`). All but the list and one's own
+password are an administrator's. `remove` leaves the files in `/home/NAME`; `delete`
+takes them away for good, and always asks a person first. The groups: `admin`
+(administrators; there is always one), `shared` (`/home/shared`), `llm` (the
+language models); a line `group NAME NUMBER` in `/etc/users` makes another.
+
 
 ### VERSION
 

@@ -31,6 +31,8 @@ let () =
       (* a name of ours, which the system's programs must not find *)
       let p = Mynos.register "approvals-too" in ignore p);
   try_ "answer" (fun () -> Approvals.call (Approvals.connect ()) (Approvals.Answer (99999, Approvals.Yes, "")));
+  try_ "port 80" (fun () -> let c = Net.connect () in Net.call c (Net.Close (Net.call c (Net.Listen 81))));
+  try_ "vpn" (fun () -> Net.call (Net.connect ()) Net.Wg_down);
   try_ "signal init" (fun () -> Users.call (Users.Signal (1, 9)));
   Printf.printf "tries: clipboard: %S\n" (try Clipboard.call Clipboard.Get with _ -> "(none)");
   if Array.length Sys.argv > 1 then Clipboard.call (Clipboard.Set Sys.argv.(1))

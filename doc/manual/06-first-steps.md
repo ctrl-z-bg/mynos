@@ -401,6 +401,45 @@ To turn the machine off:
 and QEMU ends. `reboot` restarts MyNOS instead: the kernel boots
 again, `/tmp` is empty, and `/home/user` keeps your files (chapter 7).
 
+## 6.14 More than one person
+
+A MyNOS alone with you asks for nothing: the console and the windows are the
+**first user's**, already in, an administrator. The name is `user`, or the one you
+gave at a new card's first start. To let somebody else in, add them:
+
+```
+  mynos:/home/user$ user add ale
+  New password:
+  Again:
+  ale, 1001: /home/ale. It may enter by ssh, or with: su ale
+  mynos:/home/user$ user
+  user              1000  /home/user           admin,shared  (no password: the console only)
+  ale               1001  /home/ale            shared
+```
+
+Ale enters by `ssh` (9.9) and finds a home of her own, which programs see at
+`/home/user`, as you see yours; `/tmp` and `/etc/secrets` show her files only.
+Nobody reads the other's home, an administrator neither (`sudo`, below, does).
+`/home/shared` is for all.
+
+| | an administrator | another user |
+|---|---|---|
+| their own files and programs | yes | yes |
+| `/etc`, `/usr/local`, packages, services, the network's settings | at once | read only; `pkg install` asks an administrator |
+| `shutdown` | at once | asks an administrator |
+| the screen, the microphone, the camera | the first user | no: `gui` gives a desktop of their own (10.19) |
+| the language models | yes | in the group `llm` |
+
+What is asked waits two minutes; an administrator answers with `approve`, the
+Approvals window or Telegram.
+
+**The commands.** `user add NAME`, `user remove NAME` (the files stay), `user delete
+NAME` (the files too: a person is always asked), `user password`, `user groups NAME
+GROUP...` (`admin` makes an administrator; there is always one), `user rename`.
+`su NAME` makes this shell theirs, with their password. `sudo COMMAND` runs a
+command as the system, for an administrator, with one's own password, asked again
+after five minutes; without a password set, you are asked to confirm it.
+
 > **THE MyNOS FACTOR — The console is a program you can replace.**
 > On Unix, in canonical mode (the default), the line you are typing is
 > edited by the terminal driver, in the kernel. In MyNOS the kernel only draws characters: `consoled`, an

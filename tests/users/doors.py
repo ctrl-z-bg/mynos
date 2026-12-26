@@ -18,7 +18,7 @@ def tries(user, pw, word=""):
     return dict(re.findall(r"^tries: ([^:]+): (.*)$", t, re.M)), t
 first, t = tries("user", "cespass1", "of-cesare")
 want = {"sectors": "denied", "recorder": "ok", "log": "ok", "screen": "ok", "screen info": "ok", "console": "ok", "stop a service": "ok",
-        "list the services": "ok", "mount": "ok", "become": "denied", "answer": "denied", "signal init": "denied"}
+        "list the services": "ok", "mount": "ok", "become": "denied", "answer": "denied", "signal init": "denied", "port 80": "ok", "vpn": "ok"}
 # (an answer is a person's, not any program's)
 say("an administrator: all but the disk's sectors", all(first.get(k, "").startswith(v) for k, v in want.items()), t)
 hers, t = tries("ale", "alepass1")
