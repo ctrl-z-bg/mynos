@@ -706,7 +706,7 @@ mynos:/home/user$ screensaver           the Labyrinth, now
 
 It is for the graphical session only: the text console stays on. If the
 first user has a password (`user password`), who comes back has to give
-it: the first key, or the mouse, shows the names and asks it (10.20).
+it: the first key, or the mouse, shows the names and asks it (10.19).
 Without one nothing is locked: whoever moves the mouse has the session.
 
 ## 10.19 A desktop for somebody else

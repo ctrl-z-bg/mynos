@@ -849,6 +849,9 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 60 | `pointer_image` | `((window:I,x:I,y:I),((width:I,height:I),pixels:S))` | `U`: the pointer over its content is this picture, x, y its hot spot (64 × 64 at most, 0xAARRGGBB, premultiplied) |
 | 61 | `raise` | `(window:I,focus:B)` | `U`: above the others, and the keys to it if the caller's own window has them, or nobody; else its tab in the bar is lit |
 | 62 | `drag` | `(window:I,resize:B)` | `U`: the user drags it from where the pointer is, as by its title (resize: its grip) |
+| 63 | `seat` | `(port:I,width:I,height:I)` | `U`: a session in memory (`displayd -m`) shown by the displayd at that port, as a window that has the whole screen (10.19) |
+| 64 | `sitter` (safe) | `U` | `I`: who is at the screen, a user's number; 0 without a graphical session, -1 while the names are shown |
+| 65 | `lock` | `U` | `U`: the next key, or the pointer moved, asks the first user's password, if there is one: the screensaver's |
 
 The service's own description (`describe`) has the rest, 31 to 56.
 
