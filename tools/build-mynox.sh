@@ -25,8 +25,10 @@ cp build/busybox-$arch/busybox build/busybox-$arch/busybox.links $tree/build/bus
 # (each linked with libmynos, static: built again when the tree's libmynos
 # is newer than it, so that a tool never runs a library older than the
 # system's: git's https crashed in musl's time zones on super6k, linked
-# with the round before's; ports/curl before ports/git, which links it)
-for t in tcc make curl git; do
+# with the round before's; ports/curl before ports/git, which links it;
+# ports/mynox-x too, X's programs: an xterm of the week before had musl's
+# setuid, refused once MyNOX had users)
+for t in tcc make curl git mynox-x; do
     if [ -d build/$t-$arch/root ] && [ $tree/mynos-lib/lib/libmynos.a -nt build/$t-$arch/root ]; then
         ports/$t/build.sh $arch > build/$t-$arch.rebuild.log 2>&1 ||
             { echo "build-mynox.sh: ports/$t/build.sh failed (build/$t-$arch.rebuild.log)" >&2; exit 1; }

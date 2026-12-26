@@ -5585,3 +5585,43 @@ no mapping and no bytes for it. For `access`, to write in a folder is to make so
 **Lesson.** My tests of the modes had neither a mapped file open to write only, nor `access`
 on a folder on FAT: the old tests did. Before "ready", the old tests of what was touched,
 alone: they take minutes.
+
+## 2026-12-26 — MyNOX has MyNOS's users (mynos-7wqy.36)
+
+**Context.** Cesare decided on 2026-12-23 that MyNOX has MyNOS's model of
+users, not one of its own; pjdfstest on perms showed it had none: without
+userd every process was user 0, setuid failed, and the suite's
+other-user checks never reached the file. Cesare's word today: MyNOX's
+console becomes the first user's, no longer root's.
+
+**What changed.** init.rc starts userd (`users userd.byte`); init then
+starts the console's shell through `login -f -`, as MyNOS's, and login
+runs MyNOX's native shell (SHELL). login, su, sudo and `user` are on the
+RAM disk; BusyBox's login, su, passwd, adduser and their kin are left out,
+and BusyBox asks the C library for users and groups (USE_BB_PWD_GRP off):
+libmynos's getpwnam, which asks userd. mynox-etc made an /etc/passwd with
+`user` as uid 0 where there was none: with userd its lines would come
+first (libmynos reads the file before userd), and say user 0. It now
+takes away the passwd, group and gitconfig it made, where they are as it
+made them; a person's stays.
+
+**Checked** (x86-64, KVM, an ext2 disk with the old files on it): the
+prompt `~ $`; `user`, 1000, groups user admin shared; the old /etc files
+gone; a new file is user's; git commits without safe.directory (mynos-goer
+gone, as the files' owner and getuid agree); /etc root's and writable by
+the administrator; ssh logs in as 1000. sudo answers "nobody can be
+asked": it asks the approvals service, which MyNOX has not.
+
+**X, as a user.** lane c's startx failed twice: the X server, not being
+root, would not make /tmp/.X11-unix (Linux's boot makes it: mynox-etc now
+does, 1777), and xterm ended at once, "unable to reset uid": its
+setuid(getuid()) was musl's, refused by the kernel, because build-mynox
+linked tcc, make, curl and git again when libmynos is newer, not
+ports/mynox-x: X's programs were a week old. mynox-x is in that list now.
+And the suite's git over ssh put its key in /etc/secrets, which a user may
+not write: ~/.ssh/authorized_keys, as sshd reads a user's own. lane c on
+x86-64: 126 checks, none failed.
+
+**Lesson.** "Same model as MyNOS" was decided, but nothing checked it
+until a suite asked who the caller was: a decision without a check is a
+wish.

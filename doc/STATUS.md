@@ -5613,6 +5613,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   README, `doc/guides/mynox.md` (build, start, SSH, compile, git, X, off;
   its steps tried on a copy of the disk; lane c runs most of them), a line
   in the guides' index and in the manual's chapter 2.
+- **2026-12-26** — MyNOX has MyNOS's users (mynos-7wqy.36, Cesare's word):
+  userd at boot, the console's shell the first user's through login (`~ $`),
+  login/su/sudo/user MyNOS's, BusyBox asking libmynos for users; mynox-etc
+  takes away the uid-0 passwd it made. git needs no safe.directory
+  (mynos-goer). sudo needs the approvals service, which MyNOX lacks.
+  build-mynox relinks ports/mynox-x too; /tmp/.X11-unix made at boot.
 - **2026-12-26** — Euterpe 0.2 published (mynos-packages db76ec9, from next
   9946d5c5): recording (soundd's duplex stream, virtio and USB interfaces;
   metronome, count-in, punch, the latency measured by a loop cable),

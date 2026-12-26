@@ -1,0 +1,4 @@
+#!/bin/sh
+# user: MyNOS's command for the users (services/users/user.ml: add, password,
+# groups...), a bytecode program
+exec /bin/ocamlrun /bin/user.byte "$@"

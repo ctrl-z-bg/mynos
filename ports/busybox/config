@@ -34,3 +34,19 @@ CONFIG_TELINIT_PATH="/sbin/telinit"
 # CONFIG_IPTUNNEL is not set
 # CONFIG_IPRULE is not set
 # CONFIG_IPNEIGH is not set
+## Users (doc/decisions/users.md): MyNOX's are MyNOS's, userd's. BusyBox
+## asks the C library for them (libmynos's getpwnam, which asks userd),
+## not /etc/passwd itself; login, su and sudo are MyNOS's (services/users),
+## and the user command makes and changes users: BusyBox's own left out
+# CONFIG_USE_BB_PWD_GRP is not set
+# CONFIG_USE_BB_SHADOW is not set
+# CONFIG_LOGIN is not set
+# CONFIG_SU is not set
+# CONFIG_SULOGIN is not set
+# CONFIG_PASSWD is not set
+# CONFIG_CHPASSWD is not set
+# CONFIG_ADDUSER is not set
+# CONFIG_DELUSER is not set
+# CONFIG_ADDGROUP is not set
+# CONFIG_DELGROUP is not set
+# CONFIG_VLOCK is not set
