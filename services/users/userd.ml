@@ -176,6 +176,8 @@ let send_signal (caller : Ipc.caller) pid s =
   let id = who caller and target = Identity.of_pid pid in
   if target = Identity.nobody then refuse "not_found: no process %d" pid;
   if id.confined then refuse "denied: a confined program";
+  if pid = 1 || (match Mynos.process_info pid with Some i -> i.io | None -> false) then
+    refuse "denied: not allowed (init, or a driver)";
   let from_terminal = List.mem s [ 2; 18; 19; 20 ] && started_by caller.pid pid in
   if not (from_terminal || target.user = 0 && Identity.admin id && not (List.mem pid [ 1; Mynos.getpid () ])) then
     refuse "denied: another user's program (sudo kill, for an administrator)";

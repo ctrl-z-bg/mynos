@@ -906,7 +906,9 @@ let rec builtin name args (io : Script.io) out =
            | () -> ()
            (* the system's: an administrator's, through userd *)
            | exception Mynos.Error (_, -4) when Users.there () && Unix.getuid () <> 0 ->
-             (try Users.call (Users.Signal (pid, 9)) with Ipc.Remote_error (_, m) -> error "kill: %d: %s" pid m; ok := 1)
+             (try Users.call (Users.Signal (pid, 9)) with Ipc.Remote_error (_, m) ->
+                let m = if String.starts_with ~prefix:"denied: not" m then String.sub m 8 (String.length m - 8) else m in
+                error "kill: %d: %s" pid m; ok := 1)
            | exception Mynos.Error (_, code) ->
              error "kill: %d: %s" pid
                (if code = -4 then "not allowed (init, or a driver)"

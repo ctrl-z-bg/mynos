@@ -129,13 +129,6 @@ let rec wait_new after timeout =
    key and its bridge prove, and not to a question of that machine's own
    (there, only that machine could tell who answers) *)
 let may_answer (caller : Ipc.caller) id =
-  (* a person, and one that may say yes for the machine (doc/decisions/
-     users.md) *)
-  let user = Identity.of_pid caller.pid in
-  if not (Ipc.bridged caller || Identity.admin user) then begin
-    log "%d: an answer refused, from user %d (pid %d)" id user.user caller.pid;
-    failwith "denied: an administrator answers"
-  end;
   let no =
     if Ipc.bridged caller then
       match Ipc.remote caller with
@@ -150,7 +143,14 @@ let may_answer (caller : Ipc.caller) id =
   Option.iter (fun who ->
       log "%d: an answer refused, from %s (pid %d)" id who caller.pid;
       failwith (Printf.sprintf "denied: only a person answers, with approve in a shell or the \
-                                Approvals window; this came from %s" who)) no
+                                Approvals window; this came from %s" who)) no;
+  (* a person, and one that may say yes for the machine (doc/decisions/
+     users.md) *)
+  let user = Identity.of_pid caller.pid in
+  if not (Ipc.bridged caller || Identity.admin user) then begin
+    log "%d: an answer refused, from user %d (pid %d)" id user.user caller.pid;
+    failwith "denied: an administrator answers"
+  end
 
 let answer caller id a note =
   may_answer caller id;

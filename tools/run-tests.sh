@@ -4525,7 +4525,10 @@ PY
     else bad "fsdirect: unconfined too, etc/secrets refused by the disk's service (secretsd's)"; fi
     expect "fsdirect: no disk"                         # confined (mynos-belk)
     expect "fsdirect: the disk's sectors: denied"      # and by the driver (mynos-bn4n)
-    expect "fsdirect: the disk's sectors: 512 bytes"   # and not
+    # nor to a user's program that is not confined, an administrator's neither
+    # (mynos-t6ra.2); with sudo they are read: tests/users/doors.py (lane k)
+    if expect_count "fsdirect: the disk's sectors: denied" 3; then echo "ok    fsdirect: the disk's sectors: refused to all but the system"
+    else bad "fsdirect: the disk's sectors: refused to all but the system"; fi
     # what a fence has, and what it has not (mynos-belk)
     for i in mount pager net tmpfs $fs console approvals; do expect "fence: try: $i: name yes, port yes"; done
     for i in power supervisor clipboard display keys; do expect "fence: try: $i: name no, port no"; done
