@@ -366,6 +366,7 @@ type inode = {
   mutable used : int;                      (* sectors, the blocks of numbers too *)
   mutable flags : int;                     (* the lower half: 0x1000, a directory with an index *)
   mutable mtime : float option;            (* when we changed it *)
+  mutable ctime : float option;            (* and it or what is said of it; None: as the disk has it *)
   mutable last : int;                      (* the block it was given last *)
   mutable locks : Fslock.t;
   held : Fsguard.held;
@@ -394,7 +395,7 @@ let read_inode ino =
   { ino; kind; mode; uid = u16 b (at + 2) lor (u16 b (at + 120) lsl 16); gid = u16 b (at + 24) lor (u16 b (at + 122) lsl 16);
     size; blocks = Bytes.sub b (at + 40) 60; links = u16 b (at + 26); flags = u16 b (at + 32);
     used = (try u32 b (at + 28) with Too_large -> 0); acl = (try u32 b (at + 104) with Too_large -> 0);
-    mtime = None; last = 0; locks = []; held = Fsguard.not_held () }
+    mtime = None; ctime = None; last = 0; locks = []; held = Fsguard.not_held () }
 
 (* on the disk, now. fresh: whatever was in its place goes; deleted: the time
    of it, by which e2fsck knows *)
@@ -418,7 +419,8 @@ let write_inode ?(fresh = false) ?(deleted = false) f =
   set_u32 b (at + 28) f.used;
   set_u16 b (at + 32) f.flags;
   Bytes.blit f.blocks 0 b (at + 40) 60;
-  set_time b (at + 12) t;
+  (* (the moment of the change, not of this writing, up to a second later) *)
+  Option.iter (set_time b (at + 12)) f.ctime;
   Option.iter (set_time b (at + 16)) f.mtime;
   if deleted then set_time b (at + 20) t;
   Sectors.write_owing sectors lba b
@@ -428,7 +430,7 @@ let info f =
   let lba, at = where f.ino in
   let b = Sectors.read sectors lba 1 in
   { Fs.mode = f.mode; uid = f.uid; gid = f.gid;
-    size = float f.size; links = f.links; ino = f.ino; atime = time b (at + 8); ctime = time b (at + 12);
+    size = float f.size; links = f.links; ino = f.ino; atime = time b (at + 8); ctime = (match f.ctime with Some t -> t | None -> time b (at + 12));
     mtime = (match f.mtime with Some t -> t | None -> time b (at + 16)) }
 
 let set f (c : Fs.change) =
@@ -444,6 +446,7 @@ let set f (c : Fs.change) =
   date 8 c.to_atime;
   if c.to_mtime <> -1. then f.mtime <- None;      (* (this one, not that of its last write) *)
   date 16 c.to_mtime;
+  f.ctime <- None;
   set_time b (at + 12) (now ());
   Sectors.write_owing sectors lba b
 
@@ -464,7 +467,11 @@ let inode ino =
     i
 
 (* its contents changed: its entry is written at the next sync *)
-let touch f = f.mtime <- Some (now ()); Hashtbl.replace changed f.ino f
+let touch f = let t = now () in f.mtime <- Some t; f.ctime <- Some t; Hashtbl.replace changed f.ino f
+
+(* what is said of it changed, its names or its owner: its ctime only *)
+let dated f = f.ctime <- Some (now ()); Hashtbl.replace changed f.ino f
+let write_dated f = f.ctime <- Some (now ()); write_inode f
 
 (* which file, and which version of it (Fs.Identity): numbers of ours, an
    inode's own is given again *)
@@ -1019,7 +1026,7 @@ let nameless : inode list ref = ref []
 
 let one_link_less f =
   f.links <- (if f.kind = Dir then 0 else max 0 (f.links - 1));
-  if f.links > 0 then (Hashtbl.replace changed f.ino f)
+  if f.links > 0 then dated f
   else if !is_open f then begin
     (* (deleted, on the disk: a cut leaves its blocks marked, nothing more) *)
     nameless := f :: !nameless;
@@ -1047,7 +1054,7 @@ let make ?(text = "") d name mode =
   let gid = if d.mode land 0o2000 <> 0 then d.gid else uid in
   let mode = if dir then mode lor (d.mode land 0o2000) else mode in
   let f = { ino; uid; gid; kind = (match mode lsr 12 with 4 -> Dir | 10 -> Link | _ -> File); mode; blocks = Bytes.make 60 '\000'; acl = 0; size = 0;
-            links = (if dir then 2 else 1); used = 0; flags = 0; mtime = None; last = 0; locks = [];
+            links = (if dir then 2 else 1); used = 0; flags = 0; mtime = None; ctime = None; last = 0; locks = [];
             held = Fsguard.not_held () } in
   (try
      if dir then begin
@@ -1074,8 +1081,13 @@ let make ?(text = "") d name mode =
      Hashtbl.replace inodes ino f;
      add_name d name f
    with e -> f.links <- 0; destroy f; raise e);
-  if dir then (d.links <- d.links + 1; write_inode d);
+  if dir then (d.links <- d.links + 1; write_dated d);
   f
+
+let empty f = scan f (fun _ n -> if n = "." || n = ".." then None else Some ()) = None
+
+(* a folder that goes: what is remembered of the names in it *)
+let forget_names f = Hashtbl.filter_map_inplace (fun (i, _) x -> if i = f.ino then None else Some x) names
 
 let remove path ~want_dir =
   let d, name = parent path in
@@ -1083,12 +1095,12 @@ let remove path ~want_dir =
   if want_dir && f.kind <> Dir then Fs.fail Fs.not_dir;
   if not want_dir && f.kind = Dir then Fs.fail Fs.is_dir;
   need_names d ~there:f;
-  if want_dir && scan f (fun _ n -> if n = "." || n = ".." then None else Some ()) <> None then Fs.fail Fs.not_empty;
+  if want_dir && not (empty f) then Fs.fail Fs.not_empty;
   changing ();
   take_name d name;
   one_link_less f;
   if want_dir then begin
-    Hashtbl.filter_map_inplace (fun (i, _) x -> if i = f.ino then None else Some x) names;
+    forget_names f;
     d.links <- max 2 (d.links - 1);
     write_inode d
   end
@@ -1104,7 +1116,7 @@ let link path target =
   (* (counted first: a count too high keeps a file too long, one too low
      frees it with a name) *)
   f.links <- f.links + 1;
-  write_inode f;
+  write_dated f;
   match add_name d name f with
   | () -> ()
   | exception e -> f.links <- f.links - 1; write_inode f; raise e
@@ -1134,7 +1146,9 @@ let rename path target =
         if d.ino <> root then above (step d "..") (n + 1) in
       above d2 0
     end;
+    (* (a directory in the place of an empty one, which goes: POSIX) *)
     (match there with
+     | Some t when t.kind = Dir && f.kind = Dir -> if not (empty t) then Fs.fail Fs.not_empty
      | Some t when t.kind = Dir -> Fs.fail Fs.is_dir
      | Some _ when f.kind = Dir -> Fs.fail Fs.not_dir
      | _ -> ());
@@ -1148,8 +1162,11 @@ let rename path target =
       d2.links <- d2.links + 1; write_inode d2;
       d.links <- max 2 (d.links - 1); write_inode d
     end;
-    Hashtbl.replace changed f.ino f;        (* (its ctime) *)
-    Option.iter one_link_less there
+    dated f;
+    Option.iter one_link_less there;
+    match there with
+    | Some t when t.kind = Dir -> forget_names t; d2.links <- max 2 (d2.links - 1); write_inode d2      (* (its "..") *)
+    | _ -> ()
 
 (* ---- the service: fs/1 ---- *)
 

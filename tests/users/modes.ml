@@ -17,6 +17,15 @@ let op s =
   | [ "both"; f ] -> opened f [ O_RDWR ]; "ok"
   | [ "make"; f; m ] -> let d = openfile f [ O_WRONLY; O_CREAT; O_EXCL ] (oct m) in ignore (write_substring d "y\n" 0 2); close d; "ok"
   | [ "dir"; d; m ] -> mkdir d (oct m); "ok"
+  | [ "fifo"; f ] -> mkfifo f 0o600; "ok"
+  (* (the date of the last change: as it is a second and a half after a write, though the
+     disk has it by then; as it is after a chmod refused; later after one that is done) *)
+  | [ "dates"; f ] ->
+    let c () = (stat f).st_ctime in
+    let d = openfile f [ O_WRONLY; O_CREAT ] 0o644 in ignore (write_substring d "z" 0 1); close d;
+    let a = c () in sleepf 2.5;
+    let b = c () in chmod f 0o600; let e = c () in
+    Printf.sprintf "%b %b %b" (a = b) (e > b) ((stat f).st_mtime = a)
   | [ "rmdir"; d ] -> rmdir d; "ok"
   | [ "rm"; f ] -> unlink f; "ok"
   | [ "mv"; a; b ] -> rename a b; "ok"

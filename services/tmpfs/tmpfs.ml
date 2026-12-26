@@ -66,6 +66,7 @@ type desc = {
   client : int;
   node : node;
   writable : bool;
+  both : bool;                     (* a pipe's: to read too (o_both) *)
   knows : bool;                    (* of pipes *)
   append : bool;
   look : bool;                     (* Fs.o_look *)
@@ -208,7 +209,7 @@ let do_open me name flags =
     let knows = flags land Fs.o_pipe <> 0 in
     let fd = match node with Pipe _ when knows -> Fs.pipe_fd + fd | _ -> fd in
     Hashtbl.replace descs fd
-      { client = me; node; writable; knows; append = flags land Fs.o_append <> 0;
+      { client = me; node; writable; both = writable && flags land Fs.o_both <> 0; knows; append = flags land Fs.o_append <> 0;
         look = flags land Fs.o_look <> 0; mapped = flags land Fs.o_mapped <> 0; lender = 0; holds = false; pos = ref 0; last = "" };
     of_pipe node fd;
     fd
@@ -219,7 +220,7 @@ let do_open me name flags =
 let opened node writable = match node with
   | Pipe p ->
     List.exists (fun fd -> match Hashtbl.find_opt descs fd with
-        | Some d -> d.node == node && d.writable = writable && alive d.client
+        | Some d -> d.node == node && (d.both || d.writable = writable) && alive d.client
         | None -> false) p.fds
   | _ -> false
 
@@ -320,6 +321,8 @@ let take me fd pid =
 
 (* what a read or a write would be answered at once *)
 let ready d = match d.node with
+  | Pipe p when d.both ->
+    (if p.size > 0 then Fs.can_read else 0) + (if p.size < Fs.pipe_max then Fs.can_write else 0)
   | Pipe p when d.writable ->
     if not (opened d.node false) then Fs.can_write + Fs.hung_up
     else if p.size < Fs.pipe_max then Fs.can_write else 0
@@ -459,7 +462,7 @@ let theirs user name ~write =
   if name <> "" && name <> "/" then go 0
   else if write then Fs.fail Fs.denied
 
-let of_users (type a) user (r : a Fs.request) =
+let of_users (type a) user ~groups (r : a Fs.request) =
   match r with
   | Fs.Open (n, flags) -> theirs user n ~write:(flags land Fs.(o_write lor o_trunc lor o_append) <> 0)
   | Fs.List n | Fs.Stat (n, _) | Fs.Readlink n -> theirs user n ~write:false
@@ -469,7 +472,9 @@ let of_users (type a) user (r : a Fs.request) =
   | Fs.Rename (a, b) | Fs.Link (a, b) -> theirs user a ~write:true; theirs user b ~write:true
   | Fs.Set ((fd, n, _), c) ->
     if fd < 0 then theirs user n ~write:true;
-    if (c.Fs.to_uid >= 0 && c.Fs.to_uid <> user) || (c.Fs.to_gid >= 0 && c.Fs.to_gid <> user) then Fs.fail Fs.denied
+    (* (not given away; to a group of one's own, yes: EPERM, as ext2fs) *)
+    if (c.Fs.to_uid >= 0 && c.Fs.to_uid <> user) || (c.Fs.to_gid >= 0 && c.Fs.to_gid <> user && not (List.mem c.Fs.to_gid (groups ())))
+    then Fs.fail Fs.not_owner
   | _ -> ()
 
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
@@ -484,7 +489,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
         max 0 (Identity.of_pid pid).user
       | _ -> max 0 (Identity.of_pid me).user in
     maker := user;
-    if user <> 0 then of_users user r;
+    if user <> 0 then of_users user ~groups:(fun () -> (Identity.of_pid me).groups) r;
     match r with
     | Fs.Open (name, flags) -> do_open me name flags
     | Fs.Close fd ->
@@ -704,7 +709,7 @@ let request ch msg =
   let caller = Ipc.caller_of_channel ch in
   let pipe fd writable f =
     match Hashtbl.find_opt descs fd with
-    | Some ({ node = Pipe p; _ } as d) when d.client = caller.Ipc.pid && d.writable = writable ->
+    | Some ({ node = Pipe p; _ } as d) when d.client = caller.Ipc.pid && (d.both || d.writable = writable) ->
       f d.node p d; true
     | _ -> false in
   match Fs.decode msg with
