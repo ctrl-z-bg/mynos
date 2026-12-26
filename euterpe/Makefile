@@ -32,3 +32,9 @@ test-flac: wav.ml flac.ml test_flac.ml
 	cd host && ocamlc -o test_flac wav.ml flac.ml test_flac.ml && ./test_flac $(DIR)
 
 .PHONY: all test test-flac clean
+
+# what the effects cost on a board: a native program (in the dev-aarch64
+# container, from the tree: tools/build-aarch64.sh "make -C euterpe fxbench"),
+# copied to the board and run there
+fxbench: wav.ml resample.ml spectrum.ml stretch.ml conv.ml fx.ml fxbench.ml
+	sh ../tools/ocamlopt-mynos.sh -I +unix unix.cmxa wav.ml resample.ml spectrum.ml stretch.ml conv.ml fx.ml fxbench.ml -o fxbench

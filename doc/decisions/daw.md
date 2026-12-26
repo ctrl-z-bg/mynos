@@ -58,6 +58,18 @@ Named for the muse of music, as MyNOS's programs are for the myths
   330 Hz at -125 dB; 10 s of stereo stretched in 8.7 s by the bytecode
   on a PC (the natives far faster; in QEMU's bytecode about 9 s a second
   made).
+- **What the effects cost on a Pi** (euterpe/fxbench.ml, `make fxbench`
+  in the dev-aarch64 container; the Pi 500, 2026-12-26, its kernel with
+  the page-table barrier fix): 10 s of stereo at 48 kHz in blocks of 256,
+  natively, times real time (share of one core): EQ 170 (0.6%),
+  compressor 217 (0.5%), multiband 36 (2.8%), limiter 128 (0.8%),
+  maximizer 40 (2.5%), reverb 19 (5.4%), convolution 11 (8.9%), delay,
+  chorus, flanger about 150 (0.65%), gate 500 (0.2%), de-esser 147
+  (0.7%), exciter 64 (1.6%), cabinet 26 (3.9%), imager 53 (1.9%), width
+  5000; all sixteen in a row 3.2 (32%); the stretch 14.8 seconds of
+  input a second. So eight tracks with an EQ, a compressor and a
+  de-esser each, two reverbs and a master of multiband, imager and
+  maximizer come to about a third of one core.
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with
