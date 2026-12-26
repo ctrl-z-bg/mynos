@@ -5229,7 +5229,7 @@ of all fonts, always the same ones; the program used its bitmap font instead.
 
 ## 2026-12-26 — "A call selected in the list": 599 pixels of 600 (branch users)
 
-**Symptom.** The gui check failed once in five whole suites, on x86-64 with an ext2 disk.
+**Symptom.** The gui check failed once, in a whole suite on x86-64 with an ext2 disk.
 
 **Cause.** The screens kept show the row selected. The check counted the selection's blue
 along a line that crosses the row's letters, and wanted more than 600 of 900: the first
