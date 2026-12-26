@@ -70,9 +70,12 @@ struct props {
 int props_get(unsigned int xid, struct props *out);
 void props_shown(unsigned int xid, int id);
 
-/* wm.c: its thread, on its end of a connection to the server */
-int wm_start(int fd);
-enum { W_FOCUS = 1, W_CLOSE, W_RESIZE };
+/* wm.c: its thread, on its end of a connection to the server. With
+   -rooted (rooted 1) only its clipboard: the windows are X's own window
+   manager's, and W_KEYS (b: 1 or 0) says whether X's one window has the
+   keys */
+int wm_start(int fd, int rooted);
+enum { W_FOCUS = 1, W_CLOSE, W_RESIZE, W_KEYS };
 void wm_tell(int what, unsigned int xid, int a, int b);
 
 #endif

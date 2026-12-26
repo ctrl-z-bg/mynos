@@ -5697,3 +5697,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   its own, tried on d27c0efb.
 - **2026-12-26** — `setuid`, `setgid`, `setgroups` for the system's programs,
   by userd (mynos-t6ra.5): what pjdfstest and another Unix's login need.
+- **2026-12-26** — Xmynos `-rooted` (an X desktop in one MyNOS window, MyNOX's
+  `startx`): the clipboard with MyNOS's programs, both ways, as without
+  `-rooted` (mynos-opkq; `ports/xserver/check.sh`, x86-64). xserver revision 2,
+  not yet published.

@@ -125,6 +125,15 @@ xeyes() {
 }
 run xeyes xeyes || exit 1
 
+# the clipboard's test program (check.sh), not in the package
+xcliptest() {
+    mkdir -p $w/test &&
+    $t-gcc -O2 -D__MYNOS__ -I$tree/mynos-lib/include -I$deps/include /mynos/ports/xserver/tests/xcliptest.c \
+        -o $w/test/xcliptest -L$deps/lib $(pkg-config --static --libs xcb) $ldflags &&
+    $t-strip $w/test/xcliptest
+}
+run xcliptest xcliptest || exit 1
+
 # the keyboard's layouts, by MyNOS's names (/etc/keymap)
 keymaps() {
     for l in us gb it de fr es pt ch se no dk fi be; do
