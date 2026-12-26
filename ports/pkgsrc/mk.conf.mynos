@@ -35,3 +35,17 @@ MAKE_FLAGS+=	CURL_LDFLAGS="${_MYNOS_CURL_LIBS}"
 LDFLAGS+=	-Wl,--allow-multiple-definition	# its getopt and musl s, static
 .endif
 .endif
+
+# libjpeg-turbo (Emacs with X): its own switch for shared libraries
+.if ${PKGPATH} == "graphics/libjpeg-turbo"
+CMAKE_CONFIGURE_ARGS+=	-DENABLE_SHARED=OFF
+.endif
+
+# Emacs with X: static X libraries do not bring the ones they need.
+# configure's test of libX11 failed (no X): LIBS; temacs's link, where
+# Xaw wants Xmu and tiff jbig: LIBS_SYSTEM, a group the linker searches
+# again
+.if ${PKGPATH} == "editors/emacs30"
+LIBS+=		-lX11 -lxcb -lXau -lXdmcp
+MAKE_FLAGS+=	LIBS_SYSTEM="-Wl,--start-group -lXaw7 -lXmu -lXt -lSM -lICE -lXext -lXpm -lXrender -lX11 -lxcb -lXau -lXdmcp -ltiff -ljbig -lLerc -llzma -ljpeg -lpng16 -lgif -lz -lstdc++ -lm -Wl,--end-group"
+.endif

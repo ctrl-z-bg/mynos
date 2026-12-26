@@ -81,6 +81,9 @@ mkdir -p $root/usr/share/X11/app-defaults
 for a in XTerm UXTerm XTerm-color; do
     [ ! -f $w/xterm/$a.ad ] || cp $w/xterm/$a.ad $root/usr/share/X11/app-defaults/$a
 done
+# Alt-x as Esc then x, as MyNOS's console sends it: Emacs's M-x. (xterm's
+# own way, the 8th bit set, reaches a program as "ø")
+printf '\n! MyNOX: Alt sends Esc first (Emacs'"'"'s Meta)\n*metaSendsEscape: true\n' >> $root/usr/share/X11/app-defaults/XTerm
 run twm app twm src/twm YACC="bison -y"
 mkdir -p $root/usr/share/X11/twm
 cp $w/twm/src/system.twmrc $root/usr/share/X11/twm/system.twmrc

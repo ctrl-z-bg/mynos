@@ -5590,6 +5590,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (`ports/pkgsrc`) and five small changes to pkgsrc, none to MyNOS; in MyNOX,
   Lua, less, git's commits and `git ls-remote https://` work. The results, and
   pkgsrc or recipes of our own for Cesare to choose: `doc/decisions/pkgsrc.md`.
+- **2026-12-26** — Emacs 30.2 from pkgsrc in MyNOX, without X and with X
+  (Athena), mynos-7wqy.24: its build runs what it builds, done by the
+  build machine's Emacs, its dump made in MyNOX (`ports/pkgsrc/emacs.sh`,
+  `emacs-dump.sh`); pkgsrc's X libraries static (CMake, meson). Five
+  libmynos defects it found, fixed: O_PATH taken for a write, no FIONREAD
+  on the console, Ctrl-C an interrupt whatever VINTR, a write to 0
+  (/dev/tty) on the kernel's screen, a terminal gone falling back to the
+  system console (JOURNAL-next). MyNOX's xterm: Alt sends Esc. The guide:
+  `doc/guides/pkgsrc.md`.
 - **2026-12-26** — Euterpe 0.2 published (mynos-packages db76ec9, from next
   9946d5c5): recording (soundd's duplex stream, virtio and USB interfaces;
   metronome, count-in, punch, the latency measured by a loop cable),

@@ -1,6 +1,6 @@
 # pkgsrc for MyNOX: the trial
 
-Status: trial done by agent2 on 2026-12-26, on Cesare's word ("vai con la
+Status: trial done by agent2 on 2026-12-26 (Emacs added the same day), on Cesare's word ("vai con la
 prova pkgsrc"); **the choice is Cesare's**. mynos-7wqy.7. The files MyNOS
 adds to pkgsrc: `ports/pkgsrc` (its README says how to run it again).
 
@@ -55,9 +55,51 @@ away). MyNOS's packages themselves: 61 MB compressed, git-base's
 archive alone 38 MB: its programs are static (git 5 MB, git-remote-http
 11 MB with curl and OpenSSL in it; Lua 0.8 MB, less 0.5 MB).
 
+## Emacs, the second round
+
+Asked by Cesare the same day: Emacs 30.2, first without X
+(`editors/emacs30-nox11`), then with X and the Athena toolkit
+(`editors/emacs30`). **Both build and run in MyNOX**: in the console,
+in an xterm, and as an X window of its own (menus, tool bar), files
+edited, saved (with their `~` copies), Lisp evaluated; a package of
+58 MB without X, 60 MB with it, whose `emacs` starts in 3 s under QEMU
+without KVM.
+
+Emacs's build runs what it builds: `make-docfile`, then `temacs`, which
+loads the Lisp and saves it in a dump (`emacs.pdmp`) that `emacs` reads
+at start. Built for MyNOS, they do not run on Linux. So
+(`ports/pkgsrc/emacs.sh`, `emacs-dump.sh`; `doc/guides/pkgsrc.md`, 7):
+the same Emacs built for the build machine does that part of the build
+(its tools, its temacs for the Lisp); MyNOS's temacs becomes the
+package's `emacs`; the dump is made in MyNOX, where it runs (14 s), and
+put in the package. Not pkgsrc's way of doing it, three steps of ours
+around it; the other programs whose build runs what it builds would go
+the same way.
+
+**Emacs found five defects in libmynos** (fixed, with the build, the
+same day: `doc/JOURNAL-next.md`): `O_PATH` taken for a write (Emacs's
+`file-attributes`: EISDIR on a folder); no `FIONREAD` on the console
+(Emacs took the failure for a terminal gone and ended); Ctrl-C an
+interrupt whatever the interrupt key (Emacs's is C-g, and C-x C-c
+ended nothing); a write to descriptor 0, which `/dev/tty` is, put on
+the kernel's screen (under X, behind it: Emacs ran, unseen); and a
+terminal gone (an xterm closed by twm's Exit) left its programs reading
+the system console beside its own shell. MyNOS, not only MyNOX: the
+terminal windows and ssh sessions have the same code.
+
+With X, pkgsrc wanted cairo, harfbuzz and desktop-file-utils, which
+bring glib2 and Python built for MyNOS: left out for MyNOS (change 6
+below), Athena needs none of them. The X libraries (libX11, xcb, Xt,
+Xaw...) and the image ones (jpeg, png, gif, tiff) came from pkgsrc as
+they are, once CMake's and meson's packages were told to make static
+libraries too (`MyNOS.mk`); Emacs's link was given the libraries those
+static ones need (`mk.conf.mynos`), which shared ones would have
+brought themselves.
+
 ## What had to change, and where
 
-**In MyNOS: nothing.** In MyNOS's files for pkgsrc (`ports/pkgsrc`):
+**In MyNOS: nothing for the first four; the five defects of libmynos
+for Emacs (above).** In MyNOS's files for pkgsrc (`ports/pkgsrc`):
 
 1. **The platform, `mk/platform/MyNOS.mk`.** pkgsrc sees an operating
    system called MyNOS (`OPSYS=MyNOS`, as MyNOX's `uname -s`); configure
@@ -65,7 +107,10 @@ archive alone 38 MB: its programs are static (git 5 MB, git-remote-http
    `mynos`: as `systems/mynox/config.site`). Static programs only:
    `_OPSYS_SHLIB_TYPE=none`, what pkgsrc already does for FreeMiNT (the
    PLISTs' shared libraries become comments), `--disable-shared` for
-   libtool's packages, no rpath, no SSP, RELRO or FORTIFY.
+   libtool's packages, `BUILD_SHARED_LIBS=OFF` for CMake's,
+   `default_library=static` and `prefer_static` for meson's (the
+   libraries a static one needs, found through pkg-config), no rpath,
+   no SSP, RELRO or FORTIFY.
 2. **The compilers, `mk/tools/cross.MyNOS.mk` and `tooldir.sh`.**
    musl-cross-make's gcc and g++ (the mynos-dosbox container's: a C++
    compiler is needed, ncurses has C++ bindings), with MyNOS's flags from
@@ -83,7 +128,7 @@ archive alone 38 MB: its programs are static (git 5 MB, git-remote-http
    without IDN: readline and libidn2 have info files): kept, untried
    without.
 
-**In pkgsrc itself: five small changes** (`ports/pkgsrc/pkgsrc.patch`),
+**In pkgsrc itself: six small changes** (`ports/pkgsrc/pkgsrc.patch`),
 all about a cross build to a system other than the build machine's,
 which pkgsrc says it does not do yet ("This currently works only for
 NetBSD"):
@@ -103,11 +148,14 @@ NetBSD"):
    MyNOX).
 3. `mk/plist/shlib-none.awk`: on a system without shared objects, also
    the modules (OpenSSL's `engines-3/*.so`) are left out, not only
-   `lib*.so`.
+   `lib*.so`; and `lib/libfoo.so` is `lib/libfoo.a`, the library such a
+   system has (CMake's packages list only the shared one), listed once.
 4. `devel/editline/builtin.mk`: readline's names mapped to editline lost
    ncurses when no termcap is the system's (an empty library name).
 5. `www/curl/Makefile`: OpenSSL looked for in the cross root, not on the
    build machine.
+6. `editors/emacs30/Makefile`: on MyNOS, without cairo, harfbuzz and
+   desktop-file-utils (glib2, and Python for MyNOS, otherwise).
 
 Each could go upstream (pkgsrc-users), with a MyNOS platform, if pkgsrc
 is chosen. Smaller things met: a rootless container's tar (owners it
@@ -155,8 +203,9 @@ system-disk.md); pkgsrc's custom is `/usr/pkg`.
 The i386 and AArch64 (the same files, another `CROSS_MACHINE_ARCH` and
 `tooldir.sh`'s compiler: musl-cross-make's are in the container);
 MyNOS proper instead of MyNOX (git's scripts need a POSIX `/bin/sh`;
-MyNOS's sh is not); C++ programs; Perl or Python as MyNOS's packages;
-pkg's side (above).
+MyNOS's sh is not; Emacs with X through Xmynos on MyNOS proper is next);
+C++ programs of their own (a C++ library, Lerc, linked into Emacs);
+Perl or Python as MyNOS's packages; pkg's side (above).
 
 ## The choice
 
