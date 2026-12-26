@@ -5558,3 +5558,13 @@ MyNOS's preprocessor wrapper now drops, as pkgsrc's own wrappers do.
 **Lesson.** A suite whose tests ask "am I root?" by trying a file of
 mode 0 reads MyNOS's missing permissions as root; the multi-user work
 (on `users`) will change what these suites see.
+
+## 2026-12-26 — The users' tests took an hour on AArch64
+
+**Seen.** The whole suite of the evening: 3539 s on AArch64, 3268 of them in `sec_two`,
+fourteen tests one after the other, while the machine's 96 processors did nothing.
+
+**Done.** Three at a time, the longest first, each with ports of its own.
+
+**Lesson.** Look at the times at the end of a round, not only at the failures: a section
+that grows by a test a day becomes the round.
