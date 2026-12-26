@@ -1,0 +1,79 @@
+--- a/mk/bsd.prefs.mk
++++ b/mk/bsd.prefs.mk
+@@ -90,7 +90,8 @@
+ .if !defined(NATIVE_OPSYS)
+ NATIVE_OPSYS:=		${:!${UNAME} -s!:S/-//g:S/\///g:C/^CYGWIN_.*$/Cygwin/}
+ MAKEFLAGS+=		NATIVE_OPSYS=${NATIVE_OPSYS:Q}
+-MAKEFLAGS+=		OPSYS=${OPSYS:Q} # defined in crossvars
++# (not OPSYS: crossvars computes it, native or the target as the build is;
++# on the command line it won over a native build inside a cross one)
+ .endif
+ 
+ # OS_VARIANT is used to differentiate operating systems which have a common
+@@ -105,7 +106,8 @@
+ _NATIVE_OS_VERSION_CMD=	${UNAME} -r
+ NATIVE_OS_VERSION=	${_NATIVE_OS_VERSION_CMD:sh}
+ MAKEFLAGS+=		NATIVE_OS_VERSION=${NATIVE_OS_VERSION:Q}
+-MAKEFLAGS+=		OS_VERSION=${OS_VERSION:Q} # defined in crossvars
++# (not OS_VERSION: crossvars computes it, native or the target as the build is;
++# on the command line it won over a native build inside a cross one)
+ .endif
+ 
+ #
+@@ -119,7 +121,8 @@
+ 			awk -F. '{major=int($$1); minor=int($$2); if (minor>=100) minor=99; patch=int($$3); if (patch>=100) patch=99; printf "%02d%02d%02d", major, minor, patch}'
+ NATIVE_OPSYS_VERSION=	${_NATIVE_OPSYS_VERSION_CMD:sh}
+ MAKEFLAGS+=		NATIVE_OPSYS_VERSION=${NATIVE_OPSYS_VERSION:Q}
+-MAKEFLAGS+=		OPSYS_VERSION=${OPSYS_VERSION:Q} # defined in crossvars
++# (not OPSYS_VERSION: crossvars computes it, native or the target as the build is;
++# on the command line it won over a native build inside a cross one)
+ .endif
+ 
+ # Preload these for architectures not in all variations of bsd.own.mk,
+--- a/mk/tools/replace.mk
++++ b/mk/tools/replace.mk
+@@ -140,7 +140,8 @@
+ _TOOLS_DEPMETHOD.${_t_:C/:.*//}=	TOOL_DEPENDS
+ .endfor
+ .for _t_ in ${USE_TOOLS:M*\:run}
+-.  if ${USE_CROSS_COMPILE:tl} == "yes" && ${OPSYS} != ${NATIVE_OPSYS}
++.  if ${USE_CROSS_COMPILE:tl} == "yes" && ${OPSYS} != ${NATIVE_OPSYS} && \
++      empty(_OPSYS_CROSS_RUN_TOOLS:U:M${_t_:C/:.*//})
+ PKG_FAIL_REASON+=	"USE_TOOLS+=${_t_} not supported in cross-compilation"
+ .  endif
+ _TOOLS_DEPMETHOD.${_t_:C/:.*//}=	DEPENDS
+--- a/mk/plist/shlib-none.awk
++++ b/mk/plist/shlib-none.awk
+@@ -35,7 +35,7 @@
+ ###
+ ### Comment out shared library entries.
+ ###
+-/^[^@]/ && /.*\/lib[^\/]+\.so(\.[0-9]+)*$/ {
++/^[^@]/ && /\.so(\.[0-9]+)*$/ {
+ 	$0 = "@comment No shared objects - " $0
+ }
+ 
+--- a/devel/editline/builtin.mk
++++ b/devel/editline/builtin.mk
+@@ -43,8 +43,8 @@
+ .if ${CHECK_BUILTIN.editline:tl} == no
+ 
+ .  if !empty(_PKG_USE_READLINE:U:M[yY][eE][sS])
+-BUILDLINK_TRANSFORM+=	l:history:edit:${BUILTIN_LIBNAME.termcap}
+-BUILDLINK_TRANSFORM+=	l:readline:edit:${BUILTIN_LIBNAME.termcap}
++BUILDLINK_TRANSFORM+=	l:history:edit:${"${BUILTIN_LIBNAME.termcap}" == "":?${BUILDLINK_LIBNAME.termcap}:${BUILTIN_LIBNAME.termcap}}
++BUILDLINK_TRANSFORM+=	l:readline:edit:${"${BUILTIN_LIBNAME.termcap}" == "":?${BUILDLINK_LIBNAME.termcap}:${BUILTIN_LIBNAME.termcap}}
+ .  endif
+ 
+ .  if ${USE_BUILTIN.editline:tl} == yes
+--- a/www/curl/Makefile
++++ b/www/curl/Makefile
+@@ -2,7 +2,7 @@
+ 
+ .include "Makefile.common"
+ 
+-CONFIGURE_ARGS+=	--with-ssl=${BUILDLINK_PREFIX.openssl}
++CONFIGURE_ARGS+=	--with-ssl=${_CROSS_DESTDIR:U}${BUILDLINK_PREFIX.openssl}
+ 
+ SUBST_CLASSES+=		rpath
+ SUBST_FILES.rpath+=	curl-config.in

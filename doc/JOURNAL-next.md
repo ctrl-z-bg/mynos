@@ -5041,3 +5041,37 @@ NOT BUILT here, not checked" in the round's summary where they are not.
 
 **Lesson.** A section that skips itself must say so where the result is read. And
 new checks should make the count grow: look at it.
+
+## 2026-12-26 — pkgsrc for MyNOX: the trial, and a tool built as MyNOS's (mynos-7wqy.7)
+
+**What.** pkgsrc 2026Q3 cross-building for MyNOX x86-64 on super6k: zlib,
+Lua, less and git (with OpenSSL, curl, ncurses...), 15 packages of MyNOS's in
+27 minutes from scratch; in MyNOX, Lua, less, git's commits and `git
+ls-remote https://...` work. MyNOS's files: `ports/pkgsrc`; the results and
+the choice: `doc/decisions/pkgsrc.md`.
+
+**Symptom.** gettext-tools, a tool for the build machine that git needs, was
+packaged without its shared libraries and refused (files in the PLIST not
+installed). Built by hand from its folder it passed; as git's dependency it
+failed, in parallel or not.
+
+**Diagnosis.** Its PLIST had "No shared objects" comments: MyNOS's
+`SHLIB_TYPE=none`, in a build for Linux. `bmake show-var VARNAME=MAKEFLAGS` in
+git's folder: `OPSYS=MyNOS`.
+
+**Cause.** pkgsrc's `bsd.prefs.mk` hands OPSYS, OS_VERSION and OPSYS_VERSION
+to every make it starts, on the command line; there they win over its own
+assignment (`OPSYS` is the target's or the build machine's as the build is).
+From NetBSD to NetBSD both are the same, and nobody saw it. A first fix, the
+native names given to tool builds in `depends.mk`, broke the cross libtool,
+which is built as a tool but for the target.
+
+**Fix.** Those three are not handed down any more: each make computes them.
+(ports/pkgsrc/pkgsrc.patch, the first of its five changes.)
+
+**Also.** A configure test linking with `-lc` put musl before libmynos, and
+every link test failed on twice-defined `readlink`, `_Exit`, stdio: the
+compiler's wrapper drops `-lc` (the compiler adds the C library last anyway).
+
+**Lesson.** When a package passes alone and fails as a dependency, compare
+what the two makes are given, not only what they do.

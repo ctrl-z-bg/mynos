@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-25
+Last updated: 2026-12-26
 
 ---
 
@@ -5584,6 +5584,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-25** — ext2fs refuses changes once init has closed the disk for the
   power-off (fs/1's new request `finish`): logd's lines left it "in use" one time in five soon after a start
   (mynos-8byl.4).
+- **2026-12-26** — pkgsrc tried for MyNOX (mynos-7wqy.7, Cesare's go): pkgsrc
+  2026Q3 cross-builds zlib, Lua, less and git for MyNOX x86-64 (15 packages of
+  MyNOS's, 27 minutes from scratch on super6k) with MyNOS's platform files
+  (`ports/pkgsrc`) and five small changes to pkgsrc, none to MyNOS; in MyNOX,
+  Lua, less, git's commits and `git ls-remote https://` work. The results, and
+  pkgsrc or recipes of our own for Cesare to choose: `doc/decisions/pkgsrc.md`.
 - **2026-12-26** — Euterpe 0.2 published (mynos-packages db76ec9, from next
   9946d5c5): recording (soundd's duplex stream, virtio and USB interfaces;
   metronome, count-in, punch, the latency measured by a loop cable),
