@@ -234,7 +234,7 @@ static void to_termios(struct pty * t)
   tcflag_t l = t->tio.c_lflag & ~(ICANON | ECHO | ISIG);
   if (t->mode.bits & CONSOLE_CANON) l |= ICANON;
   if (t->mode.bits & CONSOLE_ECHO) l |= ECHO;
-  if (!(t->mode.bits & CONSOLE_NOSIG)) l |= ISIG;
+  if (!(t->mode.bits & CONSOLE_NOSIG) || (t->tio.c_lflag & ISIG && t->tio.c_cc[VINTR] != 3)) l |= ISIG;
   t->tio.c_lflag = l;
   if (t->mode.bits & CONSOLE_RAWOUT) t->tio.c_oflag &= ~(OPOST | ONLCR);
   else t->tio.c_oflag |= OPOST | ONLCR;
@@ -246,7 +246,7 @@ static void from_termios(struct pty * t, const struct termios * s)
 {
   struct mode m;
   m.bits = (s->c_lflag & ICANON ? CONSOLE_CANON : 0) | (s->c_lflag & ECHO ? CONSOLE_ECHO : 0) |
-    (s->c_lflag & ISIG ? 0 : CONSOLE_NOSIG) |
+    (s->c_lflag & ISIG && s->c_cc[VINTR] == 3 ? 0 : CONSOLE_NOSIG) |   /* (another interrupt: Ctrl-C a key, as the console's) */
     (!(s->c_oflag & OPOST) || !(s->c_oflag & ONLCR) ? CONSOLE_RAWOUT : 0);
   m.vmin = s->c_cc[VMIN];
   m.vtime = s->c_cc[VTIME];

@@ -468,6 +468,10 @@ static void directories(void)
   check("  openat, fstatat, renameat in it", (fd = openat(dir, "one", O_RDWR | O_CREAT, 0600)) >= 0 && write(fd, "1", 1) == 1
         && close(fd) == 0 && fstatat(dir, "one", &st, 0) == 0 && st.st_size == 1 && renameat(dir, "one", dir, "two") == 0
         && faccessat(dir, "one", F_OK, 0) == -1 && errno == ENOENT);
+  check("  O_PATH: the directory, a file in it, its fstat (Emacs's file-attributes)",
+        (fd = openat(dir, ".", O_PATH | O_NOFOLLOW | O_CLOEXEC)) >= 0 && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode) && close(fd) == 0
+        && (fd = openat(dir, "two", O_PATH | O_NOFOLLOW)) >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 1
+        && close(fd) == 0 && open(F("dir/three"), O_PATH) == -1 && errno == ENOENT);
   getcwd(was, sizeof was);
   check("  fchdir", fchdir(dir) == 0 && access("two", F_OK) == 0 && chdir(was) == 0);
   check("  O_DIRECTORY on a file, a file as a directory: ENOTDIR", openat(dir, "two", O_RDONLY | O_DIRECTORY) == -1 && errno == ENOTDIR

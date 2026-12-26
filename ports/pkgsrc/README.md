@@ -1,7 +1,8 @@
 # pkgsrc for MyNOS: the trial's files (mynos-7wqy.7)
 
 What MyNOS needs from pkgsrc 2026Q3 to cross-build its packages for MyNOX on
-x86-64, from Linux. The trial and its results: `doc/decisions/pkgsrc.md`.
+x86-64, from Linux. How to use it: `doc/guides/pkgsrc.md`. The trial and its
+results: `doc/decisions/pkgsrc.md`.
 Only the files MyNOS adds; pkgsrc itself is fetched, never kept here. The
 trial ran in the mynos-dosbox container (musl-cross-make's gcc and g++),
 with `/t` the trial's folder and `/mynos` MyNOS's tree.
@@ -15,6 +16,8 @@ with `/t` the trial's folder and `/mynos` MyNOS's tree.
 | `pkgsrc.patch` | the five changes to pkgsrc's own files (`patch -p1` in pkgsrc's tree) |
 | `full.sh` | the trial from scratch, timed: bootstrap, then zlib, Lua, less, git |
 | `trydisk.sh`, `tryboot.sh` | an ext2 MyNOX disk with the packages in `/usr/local`, and the checks typed at MyNOX's console (in the mynos-test container) |
+| `emacs.sh`, `emacs-dump.sh` | Emacs, whose build runs what it builds: this machine's Emacs does that part, MyNOS's temacs is the package's emacs, its dump made in MyNOX (`doc/guides/pkgsrc.md`, 7) |
+| `trydisk-emacs.sh`, `tryboot-emacs.sh` | Emacs's package tried in MyNOX: batch, then edited, saved and ended at the console |
 
 The steps:
 

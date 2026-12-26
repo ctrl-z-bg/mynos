@@ -401,7 +401,8 @@ static void tio_init(void)
 static int key_releases = 0, key_scancodes = 0;
 
 /* set a console's mode: line editing and echo, Ctrl-C an interrupt or a
-   character, for raw reads VMIN and VTIME, and output as written (termios
+   character (a key too when another is the interrupt, VINTR: Emacs's is
+   C-g, and C-x C-c ends it; the console knows only Ctrl-C's), for raw reads VMIN and VTIME, and output as written (termios
    without OPOST or ONLCR: Emacs, curses); -1 without a console. keys: ours,
    with the keys asked for above */
 static int port_mode(int port, const struct termios * t, int keys)
@@ -410,7 +411,7 @@ static int port_mode(int port, const struct termios * t, int keys)
   int canon = (t->c_lflag & ICANON) != 0;
   console_start(&w, CONSOLE_MODE);
   wire_put_int(&w, (canon ? CONSOLE_CANON : 0) | (t->c_lflag & ECHO ? CONSOLE_ECHO : 0)
-               | (t->c_lflag & ISIG ? 0 : CONSOLE_NOSIG)
+               | (t->c_lflag & ISIG && t->c_cc[VINTR] == 3 ? 0 : CONSOLE_NOSIG)
                | (!canon && keys && key_releases ? CONSOLE_RELEASES : 0)
                | (!canon && keys && key_scancodes ? CONSOLE_SCANCODES : 0)
                | (!(t->c_oflag & OPOST) || !(t->c_oflag & ONLCR) ? CONSOLE_RAWOUT : 0));
@@ -605,6 +606,13 @@ int ioctl(int fd, IOCTL_REQ req, ...)
     if (r == 0 || errno != ENOTTY) return r;
     if (req == TIOCGWINSZ) return r;              /* the console said: no terminal */
     if (req == TIOCSCTTY) return 0;               /* (it is) */
+    /* what can be read at once: the console says only whether there is
+       some; 1 then, and the reader comes back for the rest. Emacs asks
+       before each read, and takes a failure for a terminal gone */
+    if (req == FIONREAD) { *(int *)arg = __mynos_console_ready(console_cache.port) ? 1 : 0; return 0; }
+  } else if (fd >= 0 && fd <= 2 && console_owns_output()) {   /* its terminal gone */
+    errno = EIO;
+    return -1;
   }
   return result(sys3(NR_ioctl, fd, req, (long)arg));
 }
@@ -1897,6 +1905,17 @@ int open(const char * path, int flags, ...)
     int fd, n, dev = device(path, &n);
     if (dev == DEV_NUMBER) return dup_from(0, n, (flags & O_CLOEXEC) != 0);
     if (!dev && (fd = __mynos_pts_open(path, flags)) != -2) return fd;
+    /* O_PATH: a file named, neither read nor written. musl counts it in
+       O_ACCMODE, and it was taken for a write: on a folder EISDIR, on the
+       RAM disk EROFS (Emacs's file-attributes). Opened to read; a link
+       itself (O_NOFOLLOW), which MyNOS cannot open, EINVAL: Emacs and
+       gnulib ask fstatat then */
+    if (flags & O_PATH) {
+      int nofollow = flags & O_NOFOLLOW;
+      fd = open_named(path, O_RDONLY | (flags & (O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)), 0);
+      if (fd < 0 && nofollow && errno == ELOOP) errno = EINVAL;
+      return __mynos_number(fd);
+    }
     /* a new file's permissions: 0644 without asking; others asked for, once
        it is known that it is new */
     mode &= ~__mynos_umask & 07777;
@@ -2885,6 +2904,11 @@ static ssize_t read_of(int fd, void * buf, size_t count)
   }
   slot = file_slot(fd);
   if (CLOSED(fd, slot)) { errno = EBADF; return -1; }
+  /* a terminal of its own (MYNOS_CONSOLE) that is gone: the end of the
+     input, as a hang-up in Unix. The kernel's would be the system
+     console's keyboard: a shell left in a closed xterm (twm's Exit) read
+     it beside the console's own */
+  if (slot < 0 && fd == 0 && console_owns_output()) return 0;
   if (slot < 0) return result(sys3(NR_read, fd, (long)buf, count));
   if ((files[slot].oflags & O_ACCMODE) == O_WRONLY) { errno = EBADF; return -1; }
   if (files[slot].dev) return device_read(slot, buf, count);
@@ -2990,7 +3014,10 @@ static ssize_t write_of(int fd, const void * buf, size_t count, int std)
   if (EVENT(fd)) return __mynos_event_ops->write(fd, buf, count);
   slot = file_slot(fd);
 
-  if (slot < 0 && (fd == 1 || fd == 2) && console_owns_output() &&
+  /* (0 too: a terminal is read and written by each, and /dev/tty is 0's:
+     Emacs writes there. It went to the kernel, the text screen: under X,
+     behind it) */
+  if (slot < 0 && fd >= 0 && fd <= 2 && console_owns_output() &&
       service_port(console_name(), &console_cache) >= 0)
     return console_write(console_cache.port, buf, count);
   /* a service's output, to logd (its fds 1 and 2 not redirected); logd
@@ -3002,6 +3029,8 @@ static ssize_t write_of(int fd, const void * buf, size_t count, int std)
   }
   /* (3 to 19 are nobody's: the kernel would put it on the screen) */
   if (CLOSED(fd, slot) || (slot < 0 && fd > 2)) { errno = EBADF; return -1; }
+  /* (its terminal gone, as above: EIO, not the system console's screen) */
+  if (slot < 0 && console_owns_output() && !(std && svcout[0])) { errno = EIO; return -1; }
   if (slot < 0) return result(sys3(NR_write, fd, (long)buf, count));
   if (files[slot].ro) { errno = EBADF; return -1; }
   if (files[slot].dev == DEV_FULL && count) { errno = ENOSPC; return -1; }

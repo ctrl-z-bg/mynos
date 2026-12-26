@@ -5075,3 +5075,66 @@ compiler's wrapper drops `-lc` (the compiler adds the C library last anyway).
 
 **Lesson.** When a package passes alone and fails as a dependency, compare
 what the two makes are given, not only what they do.
+
+## 2026-12-26 — Emacs from pkgsrc, and five defects of libmynos it found (mynos-7wqy.24)
+
+**Symptom.** Emacs 30.2 cross-built by pkgsrc (Cesare: a further test
+of the trial, then its graphical version). Its build stopped at once:
+`make-docfile`, run by the build, crashed. Then, in MyNOX: the dump's
+temacs failed on "Is a directory" (`file-attributes` of site-lisp);
+`emacs -nw` drew its screen and ended with code 1 at once; C-x C-c ended
+nothing ("C-x C-g is undefined"); in an xterm, Emacs showed nothing and
+Ctrl-C did not stop it; and after twm's Exit, the console was full of
+another shell's lines, and what was typed seemed lost.
+
+**Diagnosis and causes.** Six, one after another:
+
+1. Emacs's build runs what it builds (make-docfile, then temacs to load
+   the Lisp and dump it), and MyNOS's programs do not run on Linux. Not
+   a defect: the same Emacs built for the build machine does that part,
+   MyNOS's temacs becomes the package's emacs, and the dump is made in
+   MyNOX, where temacs runs (`ports/pkgsrc/emacs.sh`, `emacs-dump.sh`).
+   The dump read the build tree's Lisp (`PATH_DUMPLOADSEARCH`): set to
+   the installed one.
+2. `O_PATH`: musl counts it in `O_ACCMODE` (`O_SEARCH` is `O_PATH`), so
+   libmynos took `open(dir, O_PATH)` for a write: EISDIR, EROFS on the
+   RAM disk. Now opened to read; a link itself (`O_PATH|O_NOFOLLOW`)
+   gives EINVAL, on which Emacs and gnulib fall back to fstatat.
+3. `FIONREAD` on the console: not answered (ENOTTY from the kernel).
+   Emacs asks it before every read of the terminal and takes a failure
+   for a terminal gone (`kill-emacs` 1, silently). Now 1 when the
+   console says it has input (CONSOLE_READY), 0 otherwise.
+4. Emacs moves the interrupt to C-g (`VINTR`), and makes Ctrl-C a key:
+   C-x C-c. The console knows only Ctrl-C as the interrupt, and libmynos
+   passed only ISIG: Ctrl-C stayed an interrupt (SIGINT, Emacs's quit).
+   Now, with an interrupt other than Ctrl-C, the console and the pty are
+   told no signals (CONSOLE_NOSIG): Ctrl-C a key, C-g a key Emacs reads
+   as its quit.
+5. `/dev/tty` is descriptor 0's in libmynos, and Emacs writes its screen
+   there. A write to 0 went to the kernel: the text screen. At the text
+   console the same screen; under X, behind it: Emacs ran in the xterm,
+   unseen. Now 0, as 1 and 2, writes to the terminal (a probe in C,
+   step by step, showed reads working and the writes lost).
+6. A terminal of its own (MYNOS_CONSOLE: a terminal window, an ssh
+   session, an xterm's pty) gone: libmynos fell back to the kernel, the
+   system console's keyboard and screen. twm's Exit kills the xterm; the
+   shell in it lived on, reading the console beside startx's own. Now
+   EOF on read, EIO on write and ioctl, as a hang-up in Unix: it ends.
+
+And xterm sends Alt-x as "ø" (the 8th bit, UTF-8): not Emacs's M-x.
+MyNOX's xterm now has `metaSendsEscape` (`ports/mynox-x`), as the
+console sends Esc x.
+
+**Checks.** In MyNOX x86-64 under QEMU: Emacs without X and with X
+(Athena: its own window, menus, tool bar), from their packages on a new
+ext2 disk: batch (`(* 6 7)` 42, start 3 s without KVM); at the console
+and in an xterm: typed, evaluated, saved (its `~` copy made), ended with
+C-x C-c, the file read back; twm's Exit with Emacs open: a clean
+console; Alt-x as Esc x. tests/posix: O_PATH on a folder and a file.
+
+**Lesson.** A big Unix program is a good probe of the POSIX layer: five
+defects in an afternoon, none seen by BusyBox's testsuite, all in what
+an interactive program does with its terminal (FIONREAD, VINTR,
+/dev/tty, the hang-up), which the suite drives little. And a fallback
+"to the kernel" in a library is a second, hidden path: here the system
+console reached from programs that were not on it.
