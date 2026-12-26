@@ -60,7 +60,11 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   threshold's point dragged, a compressor's ratio by its line above it,
   its knee by the wheel, a limiter's ceiling; each part in the colour of
   the knob that moves it) and their gain reduction on a reverse meter; dragged to reorder;
-  ready-made chains (Mastering, Vocal, Live recording).
+  ready-made chains (Mastering, Vocal, Live recording), and your own:
+  the picker's "Save this chain..." keeps a track's or the master's
+  chain (settings, bypass, plugins' states) in ~/.euterpe/chains, listed
+  then under Chains (From: Yours); an effect's Presets button saves its
+  settings or loads them (~/.euterpe/presets).
 - **A channel's effects:** a chain of inserts (any number; its page,
   the channel's name clicked, shows them as tabs) and an FX bank: Mix,
   Add FX return (Hall, Plate, Room, Cathedral by convolution, Delay,

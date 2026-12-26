@@ -203,7 +203,16 @@ let tap_read k pre post =
       done;
       w)
 
-let fx_state st e = match Hashtbl.find_opt st.fx e.eid with
+(* the inserts to start again (a plugin given a preset's state: it takes
+   one only as it starts), by the playing mixing *)
+let restart : (int, unit) Hashtbl.t = Hashtbl.create 4
+let restart_lock = Mutex.create ()
+let restart_insert eid = Mutex.protect restart_lock (fun () -> Hashtbl.replace restart eid ())
+
+let fx_state st e =
+  if st.live && Mutex.protect restart_lock (fun () -> let r = Hashtbl.mem restart e.eid in Hashtbl.remove restart e.eid; r) then
+    (match Hashtbl.find_opt st.fx e.eid with Some s -> Fx.close s; Hashtbl.remove st.fx e.eid | None -> ());
+  match Hashtbl.find_opt st.fx e.eid with
   | Some s -> s
   | None -> let s = Fx.make ~eid:e.eid st.rate e.kind in Hashtbl.replace st.fx e.eid s; s
 

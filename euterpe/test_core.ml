@@ -133,6 +133,16 @@ let () =
   let b = block late 0 200 in
   check (Printf.sprintf "clickless: a free start fades in (%.3f, then %.3f)" b.(0) (worst b)) (Float.abs b.(0) < 0.01 && worst b < 1.5 *. own)
 
+(* ---- chains saved by themselves: settings, bypass, a plugin's state ---- *)
+let () =
+  let st = String.init 300 (fun i -> Char.chr ((i * 31) land 255)) in
+  let l = [ { Project.skind = Fx.Compressor; svalues = [| -21.5; 4.; 6.; 10.; 150.; 2.; 0. |]; sbypass = false; sstate = None };
+            { skind = Fx.Maximizer; svalues = Fx.defaults Fx.Maximizer; sbypass = true; sstate = None };
+            { skind = Fx.Plugin "/x.clap#id"; svalues = [| 0.25; 0.5 |]; sbypass = false; sstate = Some st } ] in
+  let back = Project.chain_of_string (Project.chain_to_string l) in
+  check "a chain saved and read back (settings, bypass, a plugin's state)" (back = l);
+  check "not a chain: refused" (try ignore (Project.chain_of_string "hello\n"); false with Project.Bad _ -> true)
+
 (* ---- plugins' states in projects (base64) ---- *)
 let () =
   let bytes = String.init 1000 (fun i -> Char.chr ((i * 7919) land 255)) in

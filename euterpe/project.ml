@@ -166,3 +166,34 @@ let of_string s =
         with Scanf.Scan_failure _ | End_of_file | Failure _ -> fail ())
     lines;
   ({ !p with tracks = List.map (fun t -> { t with clips = sort_clips t.clips }) !tracks; master_fx = !master_fx }, !master, !sources)
+
+(* ---- a chain saved by itself (~/.euterpe/chains, ~/.euterpe/presets): its
+   effects in order, each its settings, bypass and a plugin's state ---- *)
+type saved_fx = { skind : Fx.kind; svalues : float array; sbypass : bool; sstate : string option }
+
+let chain_to_string (l : saved_fx list) =
+  let b = Buffer.create 1024 in
+  Buffer.add_string b "euterpe-chain 1\n";
+  List.iteri (fun i e ->
+      Buffer.add_string b (Printf.sprintf "fx %S %d %s\n" (Fx.key e.skind) (if e.sbypass then 1 else 0)
+                             (String.concat " " (Array.to_list (Array.map (Printf.sprintf "%.17g") e.svalues))));
+      match e.sstate with Some st -> Buffer.add_string b (Printf.sprintf "state %d %s\n" i (to_base64 st)) | None -> ())
+    l;
+  Buffer.contents b
+
+let chain_of_string text =
+  let lines = String.split_on_char '\n' text in
+  (match lines with l :: _ when String.trim l = "euterpe-chain 1" -> () | _ -> raise (Bad "not a chain of Euterpe's"));
+  let fxs = ref [] and states = ref [] in
+  List.iter (fun l ->
+      match String.split_on_char ' ' (String.trim l) with
+      | "fx" :: _ ->
+        Scanf.sscanf l "fx %S %d %[^\n]" (fun name bypass rest ->
+            let kind = kind_of name in
+            let values = String.split_on_char ' ' (String.trim rest) |> List.filter (( <> ) "") |> List.map float_of_string |> Array.of_list in
+            let d = Fx.defaults kind in
+            let values = if Array.length values = Array.length d || (match kind with Fx.Plugin _ -> d = [||] | _ -> false) then values else d in
+            fxs := { skind = kind; svalues = values; sbypass = bypass = 1; sstate = None } :: !fxs)
+      | [ "state"; i; data ] -> (match int_of_string_opt i with Some i -> states := (i, of_base64 data) :: !states | None -> ())
+      | _ -> ()) (List.tl lines);
+  List.mapi (fun i e -> { e with sstate = List.assoc_opt i !states }) (List.rev !fxs)
