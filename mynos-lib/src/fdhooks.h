@@ -148,6 +148,11 @@ void __mynos_console_is(const char * name, const struct termios * t);
 /* a slave opened by its path, -2: not such a path; the console service a
    descriptor (what a number opened) is a slave of, or NULL */
 int __mynos_pts_open(const char * path, int flags);
+int __mynos_console_fd(const char * name, int flags);   /* pts.c: a console service's descriptor */
+int __mynos_fd_offer(int fd, char * rec, int size);     /* fileio.c: SCM_RIGHTS */
+int __mynos_fd_take(const char * rec, int cloexec);
+void __mynos_fd_unoffer(const char * rec);
+int __mynos_open_hidden(const char * path, int flags, int mode);
 const char * __mynos_pts_name(int of);
 /* what the master's side does (pty.c), if it is in the program: a master
    (/dev/ptmx); a slave of a master of ours opened or closed; its size */

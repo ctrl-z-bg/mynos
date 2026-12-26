@@ -180,10 +180,14 @@ static int alive(int pid)
    in the system's, which nobody put in one) */
 static int in_front(struct pty * t, int pid)
 {
-  int g;
+  int g, s;
   if (t->foreground >= 0 || pid <= 0) return 1;
   g = mynos_group(MYNOS_GROUP_OF, pid, 0);
-  return g < 0 || g == MYNOS_GROUP_SYSTEM || g == -t->foreground;
+  if (g < 0 || g == MYNOS_GROUP_SYSTEM || g == -t->foreground) return 1;
+  /* (one of another session: not its terminal, as Unix's controlling one;
+     a tmux server, given the terminal by its client) */
+  s = mynos_group(MYNOS_SESSION_OF, -t->foreground, 0);
+  return s >= 0 && mynos_group(MYNOS_SESSION_OF, pid, 0) != s;
 }
 
 /* the reads that wait, given what there is; one of a program that has ended

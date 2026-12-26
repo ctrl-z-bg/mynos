@@ -1111,7 +1111,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
         (match Hashtbl.find_opt descs fd with
          | None -> raise (Status not_open)
          | Some f ->
-           let client = Fsguard.heir ~caller:me ~owner:f.client pid in
+           let client = Fsguard.heir ~fd ~caller:me ~owner:f.client pid in
            Hashtbl.replace descs fd { f with client })
       | Fs.Identity fd ->
         let f = owned (r ~fd ()) in

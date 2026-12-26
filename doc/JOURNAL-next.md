@@ -5218,3 +5218,78 @@ an interactive program does with its terminal (FIONREAD, VINTR,
 /dev/tty, the hang-up), which the suite drives little. And a fallback
 "to the kernel" in a library is a second, hidden path: here the system
 console reached from programs that were not on it.
+
+## 2026-12-26 — tmux, and descriptors passed between programs (mynos-7wqy.25, .19)
+
+**Symptom.** tmux 3.6b from pkgsrc built at once, and in MyNOX refused
+to start: "open terminal failed: can't use /dev/tty". With that past, it
+could not have worked either: its client gives the server its terminal,
+standard input and output through the local socket (`SCM_RIGHTS`), which
+libmynos did not pass.
+
+**Causes and fixes.**
+
+1. ttyname of the system console, of a Terminal window and of an ssh
+   session's said `/dev/tty`, every process's own terminal, which tmux
+   refuses as a name. Now `/dev/console`, `/dev/termN`, `/dev/NAME`, and
+   `/dev/console` and `/dev/termN` open that console from any process.
+2. Descriptors passed (posix.md 9): fs/1's `take` with a negative secret
+   offers a descriptor to whoever names the secret; sendmsg writes the
+   records in a file beside the socket's pipe, recvmsg takes them with
+   their first byte. Terminals go by their console's name, as a pty's
+   slave already did (pts.c's sources, now for any console service).
+3. A terminal so given was read by a process of another session (tmux's
+   server, a daemon): the console and the pty held its reads, as for a
+   program behind the one in front. Unix lets it read: not its
+   controlling terminal. Now the same.
+4. FIONREAD on such a terminal: answered for the console's numbers 0-2
+   only (Emacs's fix of the morning); now in the console requests
+   themselves, for any terminal's descriptor.
+
+**The check found a race.** tests/posix's new checks (a pipe and a file
+to a forked child, their position shared; a pipe over a connection) failed
+once in lane a: the child had looked for records before it waited for the
+bytes, and the sender wrote both meanwhile. Now recvmsg waits for the
+bytes first: their record is there by then, written before them.
+
+**Checks.** tests/posix (lane a, x86-64): all checks on /tmp and on the
+disk. In MyNOX, at the console: `tmux new -s prova`, a second window, the
+pane split, a command in each; detach, `tmux ls` ("prova: 2 windows"),
+attach, the session as it was; its last shell gone, the server ends.
+
+**Left.** The panes' border is a column of `x`: MyNOS's console has no
+DEC line-drawing set (ESC ( 0), mynos-7wqy.35.
+
+**Lesson.** posix_spawn's descriptors (a token, a take for a named pid)
+were most of SCM_RIGHTS already; what was missing was a take for a pid
+nobody knows yet, which a secret gives without changing the wire.
+
+## 2026-12-26 — Three suites in MyNOX: SQLite's Tcl tests, the Open POSIX Test Suite, pjdfstest (mynos-7wqy.26-28)
+
+**What.** Cesare asked for stress tests of the system. SQLite 3.53 and Tcl
+8.6 from pkgsrc as packages (Tcl without the modules it bundles: they are
+loaded at run time, MyNOS's packages are static), and SQLite's own Tcl
+suite: `testfixture` built for MyNOS on pkgsrc's Tcl, `veryquick` run in
+MyNOX; LTP's Open POSIX Test Suite and pjdfstest as ports
+(`ports/posixtest`, `ports/pjdfstest`), run in MyNOX under KVM.
+
+**Results** (the ports' READMEs have the tables). SQLite: 321,532 tests
+in 820 s, 43 failed, then wal5 ended the run on an error it did not
+catch (mynos-7wqy.33); one test skipped, attach-6.2, which takes a
+file of mode 0 it can write for being root and ends everything (MyNOS
+has no permissions). Open POSIX: of 1,609, 1,002 pass, 231 fail, 249
+unresolved, 39 crash, 28 time out (mynos-7wqy.34). pjdfstest on ext2:
+3,557 ok, 5,241 not, a third of them needing another user, most of the
+rest following from mkfifo and mknod refused on ext2; four defects
+(mynos-7wqy.29-32).
+
+**Found on the way.** pjdfstest makes its names with `openssl md5`,
+which MyNOX lacks: names empty, a test looping for ever (md5sum now, in
+the port). Tcl's configure takes musl's strtoul for broken when it cannot
+run its test, and brings its own (answers in mk.conf.mynos). Tcl's
+bundled itcl's configure got the build machine's `-I/usr/include`, which
+MyNOS's preprocessor wrapper now drops, as pkgsrc's own wrappers do.
+
+**Lesson.** A suite whose tests ask "am I root?" by trying a file of
+mode 0 reads MyNOS's missing permissions as root; the multi-user work
+(on `users`) will change what these suites see.

@@ -49,3 +49,23 @@ CMAKE_CONFIGURE_ARGS+=	-DENABLE_SHARED=OFF
 LIBS+=		-lX11 -lxcb -lXau -lXdmcp
 MAKE_FLAGS+=	LIBS_SYSTEM="-Wl,--start-group -lXaw7 -lXmu -lXt -lSM -lICE -lXext -lXpm -lXrender -lX11 -lxcb -lXau -lXdmcp -ltiff -ljbig -lLerc -llzma -ljpeg -lpng16 -lgif -lz -lstdc++ -lm -Wl,--end-group"
 .endif
+
+# SQLite's configure (autosetup, not GNU's: MyNOS.mk's switch does not
+# reach it), without a shared library
+.if ${PKGPATH} == "databases/sqlite3"
+CONFIGURE_ARGS+=	--disable-shared
+.endif
+
+# Tcl: the answers to the tests its configure would run on MyNOS (musl's
+# strtoul, strtod and strstr are right; taken for broken, Tcl brought its
+# own, defined twice)
+.if ${PKGPATH} == "lang/tcl"
+CONFIGURE_ENV+=	tcl_cv_strtoul_unbroken=ok tcl_cv_strtod_unbroken=ok
+CONFIGURE_ENV+=	tcl_cv_strstr_unbroken=ok tcl_cv_strtod_buggy=ok
+# (and without the packages it bundles, modules loaded at run time:
+# tcl-nopkgs.awk takes them out of the PLIST)
+MAKE_FLAGS+=	PKGS_DIR=/nonexistent
+PLIST_AWK+=	-f ${PKGSRCDIR}/../tcl-nopkgs.awk
+# (its static library made a second time as libtcl86.so: left out)
+CHECK_FILES_SKIP+=	${PREFIX}/lib/libtcl86.so
+.endif

@@ -101,10 +101,26 @@ let secrets (type a) caller ~service (r : a Fs.request) =
 let child_of pid parent =
   List.exists (fun (p : Mynos.process) -> p.p_pid = pid && p.parent = parent) (Mynos.processes ())
 
-let heir ~caller ~owner pid =
-  let who = if pid = 0 then caller else pid in
-  if (pid <> 0 && owner <> caller) || not (child_of who owner) then Fs.fail Fs.denied;
-  who
+(* A descriptor offered (SCM_RIGHTS: a descriptor passed in a local socket,
+   whose reader the sender does not know): take (fd, -secret), secret > 1,
+   from its owner offers it, and leaves it the owner's; from another, with
+   the same secret, makes it that one's, once. *)
+let offers : (int, int * int) Hashtbl.t = Hashtbl.create 8   (* fd -> owner, secret *)
+
+let heir ?fd ~caller ~owner pid =
+  if pid < -1 then begin
+    match fd with
+    | None -> Fs.fail Fs.denied
+    | Some fd when caller = owner -> Hashtbl.replace offers fd (owner, -pid); owner
+    | Some fd ->
+      (match Hashtbl.find_opt offers fd with
+       | Some (o, secret) when o = owner && secret = -pid -> Hashtbl.remove offers fd; caller
+       | _ -> Fs.fail Fs.denied)
+  end else begin
+    let who = if pid = 0 then caller else pid in
+    if (pid <> 0 && owner <> caller) || not (child_of who owner) then Fs.fail Fs.denied;
+    who
+  end
 
 let the_pager = ref (-1)
 let lives pid = match Mynos.process_info pid with

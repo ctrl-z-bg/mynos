@@ -16,4 +16,4 @@ it says so: the suite keeps it true.
 | [A card ready to start: the MyNOS Imager](imager.md) | a Pi's card or a PC's stick that starts set up (name, keyboard, Wi-Fi, ssh keys, packages, services) from a profile of a few lines (`tools/mynos-imager.sh`); `tests/imager/run.sh` runs its steps |
 | [Moving a MyNOS to the new hierarchy](new-hierarchy.md) | an old disk, a Pi's card, converted to `/etc`, `/home/user`, `/var`, `/usr/local` (`tools/disk-convert.sh`), the packages again for generation 2.1; `tests/diskconvert/run.sh` runs its steps |
 
-| [Building a program for MyNOS with pkgsrc](pkgsrc.md) | a program of pkgsrc's collection (zlib, Lua, less, git, Emacs with and without X) cross-built for MyNOS x86-64 as a package, and tried in MyNOX; what to do when one does not build, and when its build runs what it builds (Emacs) |
+| [Building a program for MyNOS with pkgsrc](pkgsrc.md) | a program of pkgsrc's collection (zlib, Lua, less, git, Emacs with and without X, tmux, SQLite, Tcl) cross-built for MyNOS x86-64 as a package, and tried in MyNOX; what to do when one does not build, and when its build runs what it builds (Emacs) |

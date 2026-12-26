@@ -45,10 +45,14 @@ val confined : int -> service:string -> bool
 val clean : string -> string
 (** {!Mount.clean}. *)
 
-val heir : caller:int -> owner:int -> int -> int
+val heir : ?fd:int -> caller:int -> owner:int -> int -> int
 (** fs/1's [Take] on a descriptor of [owner]'s: whose it becomes. With 0 the
     caller's, if it is the owner's child; with a pid that child's, if the
-    caller is the owner. Else the request fails, [denied]. *)
+    caller is the owner. With [-secret] (below -1) and the descriptor [fd]:
+    from the owner an offer, and it stays the owner's; from another, with
+    the same secret, it becomes that one's, once (a descriptor passed in a
+    local socket, SCM_RIGHTS: libmynos's socket.c). Else the request
+    fails, [denied]. *)
 
 (** {2 The pager, and the files it holds} ({!Fs.Lend}, {!Fs.Lent}) *)
 

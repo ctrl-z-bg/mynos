@@ -315,7 +315,7 @@ let take me fd pid =
   match Hashtbl.find_opt descs fd with
   | None -> Fs.fail Fs.not_open
   | Some d ->
-    Hashtbl.replace descs fd { d with client = Fsguard.heir ~caller:me ~owner:d.client pid }
+    Hashtbl.replace descs fd { d with client = Fsguard.heir ~fd ~caller:me ~owner:d.client pid }
 
 (* what a read or a write would be answered at once *)
 let ready d = match d.node with

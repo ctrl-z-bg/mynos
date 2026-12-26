@@ -40,7 +40,7 @@ int (*__mynos_pts_size)(const char * name, const void * winsize);
 char __mynos_tty[16];
 
 struct slave {
-  char name[16];                        /* its service */
+  char name[64];                        /* its service */
   int port;
   struct termios tio;
 };
@@ -102,6 +102,8 @@ static int service_of(const char * path, char * name)
   return 1;
 }
 
+int __mynos_console_fd(const char * name, int flags);
+
 int __mynos_pts_open(const char * path, int flags)
 {
   struct slave * s;
@@ -112,8 +114,32 @@ int __mynos_pts_open(const char * path, int flags)
     errno = ENOENT;                     /* (pty.c's functions not in it) */
     return -1;
   }
+  /* (the names ttyname gives a console of its own: the system's, a
+     Terminal window's) */
+  if (!strcmp(path, "/dev/console")) return __mynos_console_fd("console", flags);
+  if (!strncmp(path, "/dev/term", 9) && path[9] >= '0' && path[9] <= '9' && !strchr(path + 5, '/'))
+    return __mynos_console_fd(path + 5, flags);
   if (!service_of(path, name)) return -2;
   if ((port = mynos_registryLookUp(name)) < 0) { errno = ENOENT; return -1; }
+  if ((s = calloc(1, sizeof *s)) == NULL) return -1;
+  strcpy(s->name, name);
+  s->port = port;
+  __mynos_console_termios(&s->tio);
+  if ((fd = __mynos_source_fd(&slave_source, s, (flags & O_NONBLOCK) != 0)) < 0) { free(s); return -1; }
+  if (__mynos_pts_local) __mynos_pts_local(name, 1);
+  fcntl(fd, F_SETFD, flags & O_CLOEXEC ? FD_CLOEXEC : 0);
+  return fd;
+}
+
+/* a descriptor of the console service NAME: a terminal passed in a local
+   socket (SCM_RIGHTS, socket.c), a pseudo-terminal's or a window's or the
+   system console's, as /dev/pts/N's */
+int __mynos_console_fd(const char * name, int flags)
+{
+  struct slave * s;
+  int port, fd;
+  if (strlen(name) >= sizeof s->name) { errno = ENAMETOOLONG; return -1; }
+  if ((port = mynos_registryLookUp((char *)name)) < 0) { errno = ENOENT; return -1; }
   if ((s = calloc(1, sizeof *s)) == NULL) return -1;
   strcpy(s->name, name);
   s->port = port;
@@ -143,12 +169,15 @@ int login_tty(int fd)
 int ttyname_r(int fd, char * s, size_t n)
 {
   const char * name = __mynos_pts_name(__mynos_dup_of(fd));
-  char path[32];
+  char path[80];
   if (!isatty(fd)) return errno = ENOTTY;
   if (!name) name = getenv("MYNOS_CONSOLE");
+  /* (a console of its own: its name, not /dev/tty, which is any process's
+     own terminal: tmux refuses it) */
   if (name && !strncmp(name, "pts", 3) && name[3] >= '0' && name[3] <= '9')
     snprintf(path, sizeof path, "/dev/pts/%s", name + 3);
-  else strcpy(path, "/dev/tty");
+  else if (name && name[0]) snprintf(path, sizeof path, "/dev/%s", name);
+  else strcpy(path, "/dev/console");
   if (strlen(path) >= n) return errno = ERANGE;
   strcpy(s, path);
   return 0;
@@ -156,6 +185,6 @@ int ttyname_r(int fd, char * s, size_t n)
 
 char * ttyname(int fd)
 {
-  static char s[32];
+  static char s[80];
   return ttyname_r(fd, s, sizeof s) ? NULL : s;
 }
