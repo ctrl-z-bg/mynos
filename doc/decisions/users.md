@@ -33,6 +33,11 @@ Ale's desktop, seen from here: `ssh -p 2222 -L 5901:127.0.0.1:5901 ale@127.0.0.1
 and a VNC viewer on `127.0.0.1:5901`. In the window, `gui` starts cesare's; 15 seconds later Ctrl-Alt-Home
 asks who sits there: choose ale with the arrows, her password, Enter.
 
+To share a program between the two, `chat@ale`: the guide's step 6
+(`doc/guides/two-people.md`). `trace ls`, as ale: her own programs only. To lock:
+`screensaver` in the window, then a key. (This machine has no sound card nor camera:
+the group `room` changes nothing here.)
+
 ## The kernel: a number and a short list
 
 Each process has a **user**, a number, 0 the system, and at most 32
