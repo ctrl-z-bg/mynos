@@ -22,7 +22,7 @@
 let mine () =
   let me = Identity.of_pid 0 in
   me.user <> 0 && Users.there ()
-  && (match Users.call Users.List with u :: _ -> u.number <> me.user | [] -> false)
+  && Users.call Users.First <> me.user
 
 let desktop args =
   let me = (Identity.of_pid 0).user in

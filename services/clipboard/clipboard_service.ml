@@ -7,7 +7,7 @@
 (* each user has its own (doc/decisions/users.md); the system's programs, the
    screen's (displayd), share the one of who the screen is for *)
 let stores : (int, Store.t) Hashtbl.t = Hashtbl.create 4
-let first = lazy (match Users.call Users.List with u :: _ -> u.number | [] | exception _ -> 0)
+let first = lazy (try Users.call Users.First with _ -> 0)
 let store_of (caller : Ipc.caller) =
   let user = match (Identity.of_pid caller.pid).user with
     | 0 when Users.there () -> Lazy.force first

@@ -103,19 +103,15 @@ int mynos_firstUser(void)
   wire_writer w;
   wire_reader r;
   mynos_msg_t * msg;
-  char name[64];
   int port = mynos_registryLookUp("users"), c, n = -1;
   if (port < 0 || (c = mynos_connectToPort(port)) < 0) return -1;
   wire_writer_init(&w);
   wire_put_cstring(&w, "users/1");
-  wire_put_int(&w, 0);                         /* list */
+  wire_put_int(&w, 14);                        /* first */
   if (!w.error && mynos_send(c, w.buf, w.len, 0) >= 0 && mynos_recv(c, &msg, 0, 5000) >= 0) {
     wire_reader_init(&r, msg->start, msg->size);
-    if (wire_get_int(&r) == 0 && wire_get_int(&r) > 0) {
-      wire_get_cstring(&r, name, sizeof name);
-      n = (int)wire_get_int(&r);
-      if (r.error) n = -1;
-    }
+    if (wire_get_int(&r) == 0) n = (int)wire_get_int(&r);
+    if (r.error) n = -1;
     mynos_freeMsg(&msg);
   }
   wire_writer_free(&w);

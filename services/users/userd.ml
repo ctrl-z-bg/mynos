@@ -250,6 +250,13 @@ let preset () =
       try Sys.remove "/etc/firstuser" with Sys_error _ -> ()
     end
 
+(* asked by consoled and displayd of each new caller: from the list alone, not
+   the passwords (secretsd waits for the disk, on a machine without one for
+   seconds: the console's shell was refused its console meanwhile) *)
+let first () = match read list_file with
+  | None -> (List.hd Users.default).e_number
+  | Some text -> (match fst (Users.parse text) with u :: _ -> u.e_number | [] -> (List.hd Users.default).e_number)
+
 let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
     match r with
     | Users.List -> locked (fun () -> let hs = hashes () in List.map (shown hs) (fst (the_list ())))
@@ -354,7 +361,8 @@ let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
       (match delete u.e_home with
        | () -> log "%s deleted" u.e_home
        | exception e -> refuse "invalid: %s is no user now, but some files are left: %s" name (Printexc.to_string e))
-    | Users.Package (what, name) -> package caller what name }
+    | Users.Package (what, name) -> package caller what name
+    | Users.First -> first () }
 
 let () =
   Identity.watchers Identity.admin_group;

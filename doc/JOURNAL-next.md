@@ -5077,3 +5077,21 @@ one is never a service of init's, whatever its name.
 
 **Lesson.** An exception is written for what tells its case apart (here the user),
 not for what the case looks like (one execve). A test of 2026-12 caught it.
+
+## 2026-12-26 — A shell without end on a machine without a disk (mynos-t6ra.2, branch users)
+
+**Symptom.** The whole suite did not end: in the section of the restarts the
+console's shell ended at once with "console_mode: broken", and init started it
+again, 84 times and more. The tests of the users all passed.
+
+**Cause.** consoled refuses its console to another user's program, and asked userd
+who the first user is. userd's list says also who has a password, from
+/etc/secrets: secretsd waits for the disk, which was not there. After five seconds
+without an answer consoled refused, as it should when it does not know.
+
+**Fix.** A request of its own, `first`, from the list alone. And consoled looks
+first at what it can see by itself: what descends from the shell that init's login
+became has the console, whatever userd says.
+
+**Lesson.** A check on the way to the console must not wait for the disk. And the
+new tests all had a disk: the suite's old sections, without one, found it.

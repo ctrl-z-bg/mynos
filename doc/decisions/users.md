@@ -10,6 +10,28 @@
 It takes the place of `identity-and-permissions.md`'s "one user", which was
 a choice of November 2026.
 
+## To try it
+
+In this worktree, built: `tools/two-users.sh`. A window opens, cesare's; the disk
+is its own, `tmp/two-users.img`. Then, from terminals of this machine:
+
+    ssh -p 2222 ale@127.0.0.1            (password ale-demo)
+      ls                                 her file; her home is at /home/user
+      cat /mnt/disk0/home/user/cesare.txt        Permission denied
+      kill clipboard                     denied; so is: service stop httpd
+      sudo ls                            denied: ale is not an administrator
+      shutdown                           asked of cesare, who answers: approve
+                                         (the list), approve 1 n
+      gui                                a desktop of her own; it says the port
+
+    ssh -p 2222 cesare@127.0.0.1         (password cesare-demo)
+      cat /home/ale/ale.txt              Permission denied: an administrator too
+      sudo cat /home/ale/ale.txt         with cesare-demo: a file of ale's
+      user                               who there is; user add NAME
+
+Ale's desktop, seen from here: `ssh -p 2222 -L 5901:127.0.0.1:5901 ale@127.0.0.1`,
+and a VNC viewer on `127.0.0.1:5901`. In the window, `gui` starts cesare's.
+
 ## The kernel: a number and a short list
 
 Each process has a **user**, a number, 0 the system, and at most 32
@@ -102,9 +124,12 @@ once, started by a program of user 0.
 
 ### Chosen here, easy to undo
 
-- The first user keeps the name `user`, 1000, `/home/user`; `user rename`
-  changes the name alone. Cesare wants it asked at the first start (his
-  comment on the RFC, question 4): to do.
+- The first user is number 1000, `/home/user`; its name is asked at a new disk's
+  first start, with a password (Cesare's comment on the RFC, question 4). The disk says
+  so: `/etc/firstuser` is `ask`, or the name to take without asking; without the
+  file, `user`, as before, so that a disk in use, the suites and the demos never
+  wait. The card scripts write `ask`, or `FIRSTUSER=NAME`. The home stays
+  `/home/user` whatever the name.
 - `/home/shared` is made with the second user, for the group `shared` (Cesare: yes,
   question 6).
 - An account in `/etc/secrets/ssh/passwd` (from before the users) still enters,

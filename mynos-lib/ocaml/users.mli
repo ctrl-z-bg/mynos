@@ -46,6 +46,10 @@ type _ request =
   | Delete : string -> unit request
       (** As [Remove], and its home with all its files: always asked of a
           person first, of an administrator too. *)
+  | First : int request
+      (** The number of who the console and the screen are for, and nothing
+          that needs the disk's secrets: for the services that ask it of each
+          new caller. *)
   | Package : string * string -> string request
       (** ["install"], ["remove"] or ["upgrade"] of a package asked by who is no
           administrator: one is asked; then pkg runs as the system, and this is

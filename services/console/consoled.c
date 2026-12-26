@@ -1662,17 +1662,33 @@ static int another_users(int caller)
   struct mynos_identity id;
   int n, i, depth, pid = caller, no = 1;
   if (mynos_user(MYNOS_USER_OF, caller, &id) < 0 || id.user == 0) return 0;
+  if (known[0] == caller) return known[1];
+  /* what the console's shell started, and itself: the process that init's
+     login became (nobody asked: userd may be slow, or not there yet) */
+  n = mynos_processes(ps, 1024);
+  for (depth = 0; depth < 64 && pid > 1; depth++) {
+    int child = pid;
+    for (i = 0; i < n && ps[i].pid != pid; i++) ;
+    if (i == n) break;
+    pid = ps[i].ppid;
+    if (pid == 1) {
+      struct mynos_identity shell;
+      if (mynos_execs(child) >= 1 && mynos_user(MYNOS_USER_OF, child, &shell) == 0 && shell.user != 0) {
+        known[0] = caller; known[1] = 0;
+        return 0;
+      }
+    }
+  }
+  pid = caller;
   if (first < 0) first = mynos_firstUser();
   if (first >= 0 && id.user == (unsigned int)first) return 0;
-  if (known[0] == caller) return known[1];
-  n = mynos_processes(ps, 1024);
   for (depth = 0; depth < 64 && pid > 1 && no; depth++) {
     for (i = 0; i < n && ps[i].pid != pid; i++) ;
     if (i == n) break;
     pid = ps[i].ppid;
     if (pid > 1 && mynos_user(MYNOS_USER_OF, pid, &id) == 0 && first >= 0 && id.user == (unsigned int)first) no = 0;
   }
-  known[0] = caller; known[1] = no;
+  if (first >= 0) { known[0] = caller; known[1] = no; }
   return no;
 }
 

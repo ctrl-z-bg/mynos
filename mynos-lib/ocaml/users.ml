@@ -16,6 +16,7 @@ type _ request =
   | Signal : int * int -> unit request
   | Sudo : string * string -> unit request
   | Delete : string -> unit request
+  | First : int request
   | Package : string * string -> string request
 
 let name = Wire.(field "name" string)
@@ -66,7 +67,9 @@ module Protocol = struct
         name Wire.unit;
       request 13 "package"
         "A package installed, removed or upgraded for who is no administrator: one is asked."
-        package_args Wire.string ]
+        package_args Wire.string;
+      request ~safe:true 14 "first" "The number of the user the console and the screen are for."
+        Wire.unit Wire.int ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -88,6 +91,7 @@ module Protocol = struct
     | Sudo (p, c) -> put 11 sudo_args (p, c)
     | Delete n -> put 12 name n
     | Package (w, p) -> put 13 package_args (w, p)
+    | First -> put 14 Wire.unit ()
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -105,6 +109,7 @@ module Protocol = struct
     | 11 -> let p, c = Wire.read r sudo_args in Request (Sudo (p, c))
     | 12 -> Request (Delete (Wire.read r name))
     | 13 -> let w, p = Wire.read r package_args in Request (Package (w, p))
+    | 14 -> Wire.read r Wire.unit; Request First
     | n -> raise (Wire.Error (Printf.sprintf "users: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -122,6 +127,7 @@ module Protocol = struct
     | Sudo _ -> Wire.unit
     | Delete _ -> Wire.unit
     | Package _ -> Wire.string
+    | First -> Wire.int
 end
 
 module I = Ipc.Make (Protocol)
