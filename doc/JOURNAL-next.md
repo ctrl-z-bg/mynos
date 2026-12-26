@@ -5106,3 +5106,23 @@ soundd refuses before its own.
 
 **Lesson.** On a connection without a buffer, who refuses the first of two messages takes
 the second all the same.
+
+## 2026-12-26 — "memory comes back" failed on a busy machine (mynos-jkgy)
+
+**Symptom.** The stress test, once in a whole suite: free pages 6022 before, 6016 after,
+and 4 are allowed. Alone, 48 times out of 48, at most one page of difference.
+
+**Diagnosis.** After is 6016 always; it is *before* that was not the usual 6017. On an
+emulated machine with too few processors: from 6016 to 6047 before, 6016 after, and the
+check fails 18 times in 31.
+
+**Cause.** Before the first measure the test does everything once, so that the kernel's
+heap has its working size. How large that is depends on how many clients of a batch are
+there together, and on a slow machine they came one after the other: the heap grew later,
+in the part measured.
+
+**Fix.** The first rounds go on until the measure stays the same for three, 20 at most:
+0 failures in 23 there. A copy of the test that loses 5 KB a round still fails (100 pages).
+
+**Lesson.** Of two measures compared, look at which one is unusual before looking for a
+leak.

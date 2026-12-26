@@ -5601,3 +5601,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the i386 fontd's numbers did not fit an OCaml int, and seven of the system's
   thirteen fonts were refused (mynos-8na3); soundd hung, with the program, when it
   refused a stream that a shared ring follows (mynos-45en). A check for each.
+- **2026-12-26** — The stress test's first measure of the memory waits until it is
+  steady (mynos-jkgy): on a busy machine it failed now and then, without a leak.
