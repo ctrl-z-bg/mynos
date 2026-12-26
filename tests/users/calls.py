@@ -108,6 +108,8 @@ while time.time() < end and not any("t " == x[:2] and float(x.split()[1]) > 0.01
 on = second(); more = repr((on, bar, [x for w, x in said][:8]))
 say("the page itself: hears the microphone, shows the camera", on and on[2] > 0.01 and on[3] > 5, more)
 say("a call: heard and seen", on and on[0] > 0.01 and on[1] > 5, more)
+c, t = ssh("ale", "alepass1", "ocamlrun /usr/local/bin/share.byte others", 60)
+say("another user's program finds no call to act on", "others' calls: 0 found" in t, t)
 m.keys("{ctrl-alt-right}"); time.sleep(4 * slow); hidden = second()
 say("its window on another workspace: still heard and seen", hidden and hidden[0] > 0.01 and hidden[1] > 5, repr(hidden))
 m.keys("{ctrl-alt-left}"); time.sleep(2 * slow); to_ale(); time.sleep(3 * slow); off = second()

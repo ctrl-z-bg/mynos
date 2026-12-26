@@ -9,6 +9,7 @@
                                       user's programs, of others' only, interrupts
      traced start|stop|chunk          asked of the service trace
      traced hold SECONDS              started, and stopped after that long
+     others                           rtcd asked for the events of any call there is
      ring                             mediad asked for the microphone as rtcd does *)
 
 let say fmt = Printf.ksprintf (fun s -> Printf.printf "share: %s\n%!" s) fmt
@@ -74,6 +75,22 @@ let ring () = try_ "ring" (fun () ->
     let r = Wire.reader (Mynos.recv ~timeout:5. ch) in
     if Wire.read r Wire.int = 0 then "taken" else first (Wire.read r Wire.string))
 
+(* every group and number a page's call is likely to have *)
+let others () = try_ "others' calls" (fun () ->
+    let port = Mynos.lookup "rtc" and found = ref 0 in
+    for group = 0 to 99 do
+      for id = 1 to 8 do
+        let ch = Mynos.connect port in
+        let w = Wire.writer () in
+        Wire.write w Wire.string "rtc/1"; Wire.write w Wire.int 0; Wire.write w Wire.string "events"; Wire.write w Wire.int group;
+        Wire.write w (Wire.list Wire.float) [ float id ]; Wire.write w (Wire.list Wire.string) [];
+        Mynos.send ch (Wire.contents w);
+        if Wire.read (Wire.reader (Mynos.recv ~timeout:5. ch)) Wire.int = 0 then incr found;
+        Mynos.free_channel ch
+      done
+    done;
+    Printf.sprintf "%d found" !found)
+
 let () =
   match List.tl (Array.to_list Sys.argv) with
   | [ "serve"; name; how; s ] -> (try serve name (how = "open") (float_of_string s) with e -> say "%s: %s" name (error e))
@@ -95,4 +112,5 @@ let () =
   | [ "traced"; "hold"; s ] -> traced "start"; Mynos.sleep (float_of_string s); traced "stop"
   | "traced" :: l -> List.iter traced l
   | [ "ring" ] -> ring ()
+  | [ "others" ] -> others ()
   | _ -> exit 2

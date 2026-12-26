@@ -5201,7 +5201,8 @@ anybody: a user's program that asked was answered "taken" (the test, on the buil
 before). rtcd found a connection by two small numbers, whoever asked.
 
 **Fix.** duplex ends as a recording; `rtcring/1` for the system's programs only; a
-connection is of the process that made it. The look at the screen is made by a thread
+connection is of the process that made it (calls.py: another user's program that tried
+the likely numbers found the call there was; now none). The look at the screen is made by a thread
 of soundd's own, without its lock: before, the card's thread asked displayd.
 
 **Then a hang, by the test.** soundd refused a duplex stream before taking the shared
