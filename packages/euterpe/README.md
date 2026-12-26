@@ -55,7 +55,10 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   compressor each, each band's reduction shown in its region; a band
   clicked shows its knobs, in its colour), imager (three bands' stereo
   width, from mono to twice as wide, each band dragged up or down; the
-  correlation shown), exciter (harmonics added above a frequency: tube,
+  correlation shown), denoise (a noise learned from a pause: select it,
+  Learn the noise; then lowered everywhere by up to its reduction, or
+  heard alone), dehum (50 or 60 Hz and its harmonics notched out),
+  exciter (harmonics added above a frequency: tube,
   even ones, or tape, odd ones), cabinet (a guitar speaker by its
   impulse response: your WAV or FLAC files, or three made from speakers'
   curves; fully wet, low and high cut), de-esser (the sibilance above a frequency lowered alone, or the

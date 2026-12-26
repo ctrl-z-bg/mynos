@@ -40,7 +40,14 @@
      the peaks between samples (4 times over: a Hann-windowed sinc, 4
      phases of 12 taps), 3 ms ahead, the gain coming down over that time;
      its release by its character, longer while it keeps reducing; a
-     target loudness the panel matches. *)
+     target loudness the panel matches;
+   - denoise: a noise profile learned from a selection (each bin's mean
+     magnitude, frames of 2048, hop 512); each bin lowered toward a floor
+     (the reduction) as its level nears the profile times the
+     sensitivity, the gains smoothed over neighbouring bins and in time
+     (no "musical noise"), both channels by one gain; or what it takes
+     out, to listen to; 2048 frames late (told);
+   - dehum: notches at the mains' frequency and its harmonics. *)
 
 (* ---- settings ---- *)
 
@@ -49,11 +56,13 @@ type kind = Eq | Compressor | Limiter | Reverb | Delay | Chorus | Flanger | Gate
           | Imager                           (* the stereo width a band, three bands *)
           | Exciter                          (* harmonics added to the highs *)
           | Maximizer                        (* louder into a true-peak limiter *)
+          | Denoise                          (* a learned noise taken out, spectrally *)
+          | Dehum                            (* notches at the mains' frequency and harmonics *)
           | Plugin of string                 (* a CLAP plugin: FILE#ID (Euterpe's Clap runs it) *)
           | Convolution of string            (* a reverb by convolution: its response's file, "" a space made *)
           | Cabinet of string                (* a guitar cabinet by convolution: its response's file, "" one made *)
 
-let kinds = [ Eq; Compressor; Multiband; Limiter; Maximizer; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Exciter; Cabinet ""; Width; Imager ]
+let kinds = [ Eq; Compressor; Multiband; Limiter; Maximizer; Reverb; Convolution ""; Delay; Chorus; Flanger; Gate; DeEsser; Exciter; Cabinet ""; Denoise; Dehum; Width; Imager ]
 
 (* a parameter: its name, its range, its default, its unit; stepped:
    whole numbers only (a switch, a choice) *)
@@ -67,6 +76,7 @@ let name = function
   | Eq -> "EQ" | Compressor -> "Compressor" | Limiter -> "Limiter" | Reverb -> "Reverb"
   | Delay -> "Delay" | Chorus -> "Chorus" | Flanger -> "Flanger" | Gate -> "Gate" | DeEsser -> "De-esser" | Width -> "Width"
   | Multiband -> "Multiband" | Imager -> "Imager" | Exciter -> "Exciter" | Maximizer -> "Maximizer"
+  | Denoise -> "Denoise" | Dehum -> "Dehum"
   | Convolution "" -> "Convolution"
   | Convolution f -> "Conv " ^ Filename.remove_extension (Filename.basename f)
   | Cabinet "" -> "Cabinet"
@@ -123,6 +133,11 @@ let params = function
           p ~log:true (b ^ " release") 10. 2000. (if b = "low" then 250. else 150.) "ms"; p (b ^ " makeup") 0. 24. 0. "dB" ])
       [ "low"; "mid"; "high" ]
     @ [ { (p "solo" 0. 3. 0. "") with stepped = true } ]
+  | Denoise ->
+    [ p "reduction" 0. 40. 12. "dB"; p "sensitivity" (-12.) 24. 6. "dB"; p "smoothing" 0. 1. 0.5 "";
+      { (p "listen" 0. 1. 0. "") with stepped = true } ]
+  | Dehum ->
+    [ p "frequency" 40. 70. 50. "Hz"; { (p "harmonics" 1. 12. 6. "") with stepped = true }; p ~log:true "sharpness" 5. 100. 30. "" ]
   | Maximizer ->
     [ p "threshold" (-24.) 0. (-6.) "dB"; p "ceiling" (-3.) 0. (-1.) "dBTP"; p "character" 0. 1. 0.5 "";
       { (p "true peak" 0. 1. 1. "") with stepped = true }; p "target" (-24.) (-6.) (-14.) "LUFS" ]
@@ -244,6 +259,9 @@ type state =
                 mutable hp_l : float; mutable hp_r : float; mutable hx_l : float; mutable hx_r : float;
                 mutable lp_l : float; mutable lp_r : float }
   | S_mb of { ml : bands3; mr : bands3; menv : float array; mgr : float array }
+  | S_den of { deid : int; dinl : float array; dinr : float array; doutl : float array; doutr : float array;
+               mutable dpos : int; dgain : float array; dre : float array; dim : float array }
+  | S_hum of { hl : bq array; hr : bq array; mutable hkey : float * float * float }
   | S_maxi of { xla : line * line; xqv : float array; xqi : int array; mutable xqh : int; mutable xqn : int;
                  mutable xt : int; mutable xg : float; xhl : float array; xhr : float array; mutable xhw : int;
                  mutable sus : float }                     (* the reduction kept up (dB), slowly *)
@@ -262,6 +280,49 @@ and handle = { run : float array -> int -> float array -> unit; close : unit -> 
 let plugin_open : (int -> int -> string -> handle option) ref = ref (fun _ _ _ -> None)
 
 let close = function S_plugin (Some h) -> h.close () | _ -> ()
+
+(* ---- denoise: its frames, its profiles (an insert's learned noise, by its
+   number: Euterpe keeps them with the project) ---- *)
+let dn_n = 2048
+let dn_hop = 512
+let dn_window = Array.init dn_n (fun i -> 0.5 *. (1. -. cos (2. *. Float.pi *. float i /. float dn_n)))
+let profiles : (int, float array) Hashtbl.t = Hashtbl.create 4
+let profiles_lock = Mutex.create ()
+let profile eid = Mutex.protect profiles_lock (fun () -> Hashtbl.find_opt profiles eid)
+let set_profile eid p = Mutex.protect profiles_lock (fun () -> Hashtbl.replace profiles eid p)
+
+(* a profile from [frames] of stereo [a] (interleaved): each bin's mean
+   magnitude over the frames, both channels' together *)
+let learn_profile (a : float array) frames =
+  let half = dn_n / 2 + 1 in
+  let acc = Array.make half 0. and k = ref 0 in
+  let re = Array.make dn_n 0. and im = Array.make dn_n 0. in
+  let pos = ref 0 in
+  while !pos + dn_n <= frames do
+    for i = 0 to dn_n - 1 do
+      re.(i) <- a.(2 * (!pos + i)) *. dn_window.(i); im.(i) <- a.(2 * (!pos + i) + 1) *. dn_window.(i)
+    done;
+    Spectrum.fft re im;
+    for b = 0 to half - 1 do
+      let nb = (dn_n - b) land (dn_n - 1) in
+      let lr = 0.5 *. (re.(b) +. re.(nb)) and li = 0.5 *. (im.(b) -. im.(nb)) in
+      let rr = 0.5 *. (im.(b) +. im.(nb)) and ri = -0.5 *. (re.(b) -. re.(nb)) in
+      acc.(b) <- acc.(b) +. 0.5 *. (sqrt (lr *. lr +. li *. li) +. sqrt (rr *. rr +. ri *. ri))
+    done;
+    incr k; pos := !pos + dn_hop
+  done;
+  if !k = 0 then None else Some (Array.map (fun x -> x /. float !k) acc)
+
+(* a profile as bytes (a state saved with the project), and back *)
+let profile_to_string p =
+  let b = Bytes.create (4 + 4 * Array.length p) in
+  Bytes.blit_string "NR1 " 0 b 0 4;
+  Array.iteri (fun i x -> Bytes.set_int32_le b (4 + 4 * i) (Int32.bits_of_float x)) p;
+  Bytes.to_string b
+let profile_of_string s =
+  if String.length s >= 4 && String.sub s 0 4 = "NR1 " && (String.length s - 4) mod 4 = 0 then
+    Some (Array.init ((String.length s - 4) / 4) (fun i -> Int32.float_of_bits (String.get_int32_le s (4 + 4 * i))))
+  else None
 
 (* the true peak's interpolator: 4 phases of 12 taps, a Hann-windowed sinc
    (as the meter's), each phase summing to 1; about 6 frames late *)
@@ -286,6 +347,7 @@ let latency rate k (v : float array) s =
   | Limiter, S_lim lm when Array.length v > 3 ->
     min (max 1 (int_of_float (v.(3) *. 0.001 *. float rate))) (Array.length lm.qv - 2)
   | Maximizer, S_maxi _ -> max 1 (int_of_float (0.003 *. float rate)) + tp_late
+  | Denoise, S_den _ -> dn_n
   | _ -> 0
 
 (* a response read from a file, at a rate: left and right (Euterpe sets it) *)
@@ -316,6 +378,10 @@ let make ?(eid = -1) rate k =
                               hp_l = 0.; hp_r = 0.; hx_l = 0.; hx_r = 0.; lp_l = 0.; lp_r = 0. }
   | Width -> S_none
   | Multiband -> S_mb { ml = bands3 (); mr = bands3 (); menv = Array.make 3 0.; mgr = Array.make 3 0. }
+  | Denoise -> S_den { deid = eid; dinl = Array.make dn_n 0.; dinr = Array.make dn_n 0.; doutl = Array.make dn_n 0.;
+                      doutr = Array.make dn_n 0.; dpos = 0; dgain = Array.make (dn_n / 2 + 1) 1.;
+                      dre = Array.make dn_n 0.; dim = Array.make dn_n 0. }
+  | Dehum -> S_hum { hl = Array.init 12 (fun _ -> bq ()); hr = Array.init 12 (fun _ -> bq ()); hkey = (0., 0., 0.) }
   | Maximizer -> let n = int_of_float (0.011 *. r) + 24 in
     S_maxi { xla = (line n, line n); xqv = Array.make n 0.; xqi = Array.make n 0; xqh = 0; xqn = 0; xt = 0; xg = 1.;
              xhl = Array.make tp_taps 0.; xhr = Array.make tp_taps 0.; xhw = 0; sus = 0. }
@@ -495,6 +561,88 @@ let process rate k (v : float array) s (a : float array) n =
         if solo = 0 || solo = b + 1 then (ol := !ol +. bl *. g; orr := !orr +. br *. g) in
       band 0 l0 r0; band 1 l1 r1; band 2 l2 r2;
       a.(2 * f) <- !ol; a.(2 * f + 1) <- !orr
+    done
+  | Denoise, S_den d ->
+    let half = dn_n / 2 + 1 in
+    let floor = db_to (-. v.(0)) and thr = db_to v.(1) and listen = v.(3) >= 0.5 in
+    let rel = 0.9 *. v.(2) in
+    let prof = profile d.deid in
+    for f = 0 to n - 1 do
+      (* in: the newest frame at the end of a ring of dn_n; out: what the
+         overlap-add finished dn_n frames ago *)
+      let p = d.dpos in
+      let ol = d.doutl.(p) and orr = d.doutr.(p) in
+      d.doutl.(p) <- 0.; d.doutr.(p) <- 0.;
+      d.dinl.(p) <- a.(2 * f); d.dinr.(p) <- a.(2 * f + 1);
+      a.(2 * f) <- ol; a.(2 * f + 1) <- orr;
+      d.dpos <- (p + 1) mod dn_n;
+      if d.dpos mod dn_hop = 0 then begin
+        (* a frame: the last dn_n frames, oldest first *)
+        for i = 0 to dn_n - 1 do
+          let j = (d.dpos + i) mod dn_n in
+          d.dre.(i) <- d.dinl.(j) *. dn_window.(i); d.dim.(i) <- d.dinr.(j) *. dn_window.(i)
+        done;
+        Spectrum.fft d.dre d.dim;
+        (match prof with
+         | Some pr when Array.length pr = half ->
+           (* each bin's gain: toward the floor as it nears the noise *)
+           let g = Array.make half 1. in
+           for b = 0 to half - 1 do
+             let nb = (dn_n - b) land (dn_n - 1) in
+             let lr = 0.5 *. (d.dre.(b) +. d.dre.(nb)) and li = 0.5 *. (d.dim.(b) -. d.dim.(nb)) in
+             let rr = 0.5 *. (d.dim.(b) +. d.dim.(nb)) and ri = -0.5 *. (d.dre.(b) -. d.dre.(nb)) in
+             let m = 0.5 *. (sqrt (lr *. lr +. li *. li) +. sqrt (rr *. rr +. ri *. ri)) in
+             let noise = pr.(b) *. thr in
+             g.(b) <- (if m <= 1e-12 then floor else Float.max floor (1. -. noise /. m))
+           done;
+           (* smoothed over neighbouring bins, then in time (down at once, up slowly) *)
+           for b = 0 to half - 1 do
+             let lo = max 0 (b - 2) and hi = min (half - 1) (b + 2) in
+             let s = ref 0. in
+             for c = lo to hi do s := !s +. g.(c) done;
+             let gb = !s /. float (hi - lo + 1) in
+             d.dgain.(b) <- (if gb < d.dgain.(b) then gb else rel *. d.dgain.(b) +. (1. -. rel) *. gb)
+           done;
+           (* the gains on the packed spectrum: a real gain a bin, the same for both halves *)
+           for b = 0 to half - 1 do
+             let gb = if listen then 1. -. d.dgain.(b) else d.dgain.(b) in
+             d.dre.(b) <- d.dre.(b) *. gb; d.dim.(b) <- d.dim.(b) *. gb;
+             if b > 0 && b < dn_n / 2 then (d.dre.(dn_n - b) <- d.dre.(dn_n - b) *. gb; d.dim.(dn_n - b) <- d.dim.(dn_n - b) *. gb)
+           done
+         | _ -> if listen then (Array.fill d.dre 0 dn_n 0.; Array.fill d.dim 0 dn_n 0.));
+        (* back: the inverse (conjugate, forward, conjugate), windowed, added in *)
+        for i = 0 to dn_n - 1 do d.dim.(i) <- -. d.dim.(i) done;
+        Spectrum.fft d.dre d.dim;
+        let s = 1. /. float dn_n /. 1.5 in
+        for i = 0 to dn_n - 1 do
+          let j = (d.dpos + i) mod dn_n in
+          let w = dn_window.(i) *. s in
+          d.doutl.(j) <- d.doutl.(j) +. d.dre.(i) *. w;
+          d.doutr.(j) <- d.doutr.(j) -. d.dim.(i) *. w
+        done
+      end
+    done
+  | Dehum, S_hum h ->
+    let key = (v.(0), Float.round v.(1), v.(2)) in
+    if key <> h.hkey then begin
+      h.hkey <- key;
+      let f0, k, q = key in
+      for i = 0 to 11 do
+        let f = f0 *. float (i + 1) in
+        List.iter (fun b ->
+            if i < int_of_float k && f < 0.45 *. r then begin
+              let w = 2. *. Float.pi *. f /. r in
+              let cw = cos w and alpha = sin w /. (2. *. q) in
+              let a0 = 1. +. alpha in
+              b.b0 <- 1. /. a0; b.b1 <- -2. *. cw /. a0; b.b2 <- 1. /. a0; b.a1 <- -2. *. cw /. a0; b.a2 <- (1. -. alpha) /. a0
+            end else (b.b0 <- 1.; b.b1 <- 0.; b.b2 <- 0.; b.a1 <- 0.; b.a2 <- 0.)) [ h.hl.(i); h.hr.(i) ]
+      done
+    end;
+    let k = min 12 (int_of_float (Float.round v.(1))) in
+    for f = 0 to n - 1 do
+      let l = ref a.(2 * f) and rr = ref a.(2 * f + 1) in
+      for i = 0 to k - 1 do l := run h.hl.(i) !l; rr := run h.hr.(i) !rr done;
+      a.(2 * f) <- !l; a.(2 * f + 1) <- !rr
     done
   | Maximizer, S_maxi m ->
     let gain = db_to (-. v.(0)) and ceiling = db_to v.(1) and tp = v.(3) >= 0.5 in

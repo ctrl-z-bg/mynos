@@ -105,7 +105,13 @@ Named for the muse of music, as MyNOS's programs are for the myths
   compressor (three bands by Linkwitz-Riley crossovers, 4th order, the
   low band through the upper crossover's all-pass: they add up flat; a
   compressor a band; mynos-dchy.15), an imager (the same bands, each's
-  side scaled, the correlation over 300 ms; mynos-dchy.16), an exciter
+  side scaled, the correlation over 300 ms; mynos-dchy.16), a denoiser
+  (frames of 2048, hop 512; a profile learned from a selection, what
+  reaches the insert there rendered through the inserts before it; each
+  bin toward a floor by 1 - noise/level, smoothed over five bins and in
+  time, both channels one gain; the profile saved as the insert's state
+  in projects, chains and presets; 2048 frames late, told; mynos-dchy.22)
+  and a dehum (notches at 50 or 60 Hz and up to 12 harmonics), an exciter
   (the band above a frequency through a waveshaper at twice the rate,
   only the harmonics it adds kept and high-passed; mynos-dchy.17), a
   cabinet (a response file, or three made from a speaker's curve through

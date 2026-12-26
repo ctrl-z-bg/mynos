@@ -79,7 +79,7 @@ let to_string ?(master = 1.) ?(states = fun _ -> None) (p : project) (sources : 
   inserts (-1) p.master_fx;
   let all_fx = p.master_fx @ List.concat_map (fun t -> t.fx) p.tracks in
   List.iter (fun e -> match e.kind, states e.eid with
-      | Fx.Plugin _, Some st -> line "state %d %s" e.eid (to_base64 st)
+      | (Fx.Plugin _ | Fx.Denoise), Some st -> line "state %d %s" e.eid (to_base64 st)
       | _ -> ()) all_fx;
   List.iter (fun t -> if t.fx_off then line "bypass %d" t.tid) p.tracks;
   if p.master_fx_off then line "bypass -1";

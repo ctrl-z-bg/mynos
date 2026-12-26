@@ -144,6 +144,54 @@ let () =
       check (Printf.sprintf "stretch x%.2f: channels out of phase stay so (%.3f)" ratio corr) (corr < -0.99))
     [ 1.5; 0.7 ]
 
+(* denoise: a profile learned from noise alone; then a tone in that noise:
+   the noise lowered by about the reduction, the tone kept *)
+let () =
+  Random.init 3;
+  let n = 48000 * 3 in
+  let noise () = Array.init (2 * n) (fun _ -> 0.01 *. (Random.float 2. -. 1.)) in
+  let prof = match Fx.learn_profile (noise ()) n with Some p -> p | None -> failwith "no profile" in
+  Fx.set_profile 4242 prof;
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.Denoise)) in      (* (12 dB) *)
+  let goertzel a hz from =
+    let k = 2. *. cos (2. *. Float.pi *. hz /. float rate) and s1 = ref 0. and s2 = ref 0. and m = ref 0 in
+    Array.iteri (fun i x -> if i >= 2 * from && i mod 2 = 0 then (let s0 = x +. k *. !s1 -. !s2 in s2 := !s1; s1 := s0; incr m)) a;
+    2. *. sqrt (Float.max 0. (!s1 *. !s1 +. !s2 *. !s2 -. k *. !s1 *. !s2)) /. float !m in
+  let run_dn a = let st = Fx.make ~eid:4242 rate Fx.Denoise in
+    let block = 256 in let f = ref 0 in
+    while !f + block <= n do let b = Array.sub a (2 * !f) (2 * block) in Fx.process rate Fx.Denoise v st b block; Array.blit b 0 a (2 * !f) (2 * block); f := !f + block done; a in
+  let nz = noise () in
+  let x = Array.mapi (fun i z -> z +. 0.2 *. sin (2. *. Float.pi *. 1000. *. float (i / 2) /. float rate)) nz in
+  let rms a from = let s = ref 0. and k = ref 0 in Array.iteri (fun i y -> if i >= 2 * from then (s := !s +. y *. y; incr k)) a; sqrt (!s /. float !k) in
+  let y = run_dn (Array.copy x) in
+  let tone_in = goertzel x 1000. 24000 and tone_out = goertzel y 1000. 24000 in
+  (* the noise: the same noise alone through it (the tone 30 dB above it
+     would swamp a measure of what is left beside it) *)
+  let nz2 = noise () in
+  let nin = rms nz2 24000 and nout = rms (run_dn (Array.copy nz2)) 24000 in
+  check (Printf.sprintf "denoise: the tone kept (%.2f dB)" (db tone_out -. db tone_in)) (Float.abs (db tone_out -. db tone_in) < 1.);
+  check (Printf.sprintf "denoise: the noise lowered by %.1f dB (reduction 12)" (db nin -. db nout)) (db nin -. db nout > 8.);
+  (* without a profile: as it was, 2048 frames late *)
+  let st = Fx.make ~eid:4343 rate Fx.Denoise in
+  let a = Array.sub x 0 (2 * 8192) in let b = Array.copy a in
+  Fx.process rate Fx.Denoise v st b 8192;
+  let worst = ref 0. in for f = 4096 to 8191 do worst := Float.max !worst (Float.abs (b.(2 * f) -. a.(2 * (f - 2048)))) done;
+  check (Printf.sprintf "denoise: nothing learned, the sound as it was 2048 frames late (within %.1e)" !worst) (!worst < 1e-9)
+
+(* dehum: 50 Hz and its 3rd lowered far, a 1 kHz tone kept *)
+let () =
+  let v = Array.of_list (List.map (fun q -> q.Fx.def) (Fx.params Fx.Dehum)) in
+  let n = 48000 * 2 in
+  let x = Array.init (2 * n) (fun i -> let t = float (i / 2) /. float rate in
+                        0.1 *. sin (2. *. Float.pi *. 50. *. t) +. 0.05 *. sin (2. *. Float.pi *. 150. *. t) +. 0.2 *. sin (2. *. Float.pi *. 1000. *. t)) in
+  let y = run Fx.Dehum v (Array.copy x) in
+  let g a hz = let k = 2. *. cos (2. *. Float.pi *. hz /. float rate) and s1 = ref 0. and s2 = ref 0. and m = ref 0 in
+    Array.iteri (fun i z -> if i >= 2 * 48000 && i mod 2 = 0 then (let s0 = z +. k *. !s1 -. !s2 in s2 := !s1; s1 := s0; incr m)) a;
+    2. *. sqrt (Float.max 0. (!s1 *. !s1 +. !s2 *. !s2 -. k *. !s1 *. !s2)) /. float !m in
+  let d hz = db (g y hz) -. db (g x hz) in
+  check (Printf.sprintf "dehum: 50 Hz %.1f dB, 150 Hz %.1f dB, 1 kHz %.2f dB" (d 50.) (d 150.) (d 1000.))
+    (d 50. < -30. && d 150. < -30. && Float.abs (d 1000.) < 0.5)
+
 (* the convolution: against the sum itself, responses of several lengths
    (within the head, at its end, into each FFT level, past them) *)
 let () =

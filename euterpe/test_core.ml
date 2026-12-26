@@ -148,6 +148,21 @@ let () =
    | (r, _, _) -> let z = match find_clip r c with Some (_, z) -> z | None -> failwith "clip" in
      check "a project keeps a clip's stretch and pitch" (z.stretch = 1.5 && z.pitch = -3.5 && z.len = 6000))
 
+(* ---- a denoiser's learning: the track alone rendered, its profile ---- *)
+let () =
+  let open Edit in
+  let p, t = add_track (empty 48000) in
+  let p, _ = add_clip p t ~source:1 ~src_start:0 ~len:96000 ~at:0 in
+  let p, eid = add_effect p (Some t) Fx.Denoise in
+  ignore eid;
+  let read _ start k = (Array.init (2 * k) (fun i -> 0.1 *. sin (float (start + i / 2) *. 0.05)), 2) in
+  let p' = { p with master_fx = [];
+                    tracks = List.map (fun tr -> { tr with fx = []; sends = []; volume = 1.; pan = 0.; mute = false; solo = false; auto = [] }) p.tracks } in
+  let out = Array.make (2 * 48000) 0. in
+  (match Mix.render ~master:1. ~st:(Mix.state 48000) p' read 24000 48000 out with
+   | () -> check "a denoiser learns: the track rendered alone" (Array.exists (fun x -> x <> 0.) out && Fx.learn_profile out 48000 <> None)
+   | exception e -> check ("a denoiser learns: " ^ Printexc.to_string e) false)
+
 (* ---- chains saved by themselves: settings, bypass, a plugin's state ---- *)
 let () =
   let st = String.init 300 (fun i -> Char.chr ((i * 31) land 255)) in

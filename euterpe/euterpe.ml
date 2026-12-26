@@ -1132,6 +1132,32 @@ let draw_ir_picker ui st =
         Gui.open_file_picker ~title:"An impulse response (WAV, FLAC)" ~dir:"/home/user" ~filter:is_ir_file 7
       | None -> ()
 
+(* a denoiser's profile learned from the selection: what reaches it there
+   (the track's clips through the inserts before it; the master's: the mix
+   through those before it), 10 s at most *)
+let learn_noise st eid =
+  let p = project st in
+  match st.sel, find_effect p eid with
+  | Some (a, b), Some (where, _) when b - a >= Fx.dn_n ->
+    let b = min b (a + 10 * p.rate) in
+    let rec before = function [] -> [] | (e : insert) :: rest -> if e.eid = eid then [] else e :: before rest in
+    let p' = match where with
+      | None -> { p with master_fx = before p.master_fx; master_fx_off = false }
+      | Some tid ->
+        { p with master_fx = [];
+                 tracks = List.filter_map (fun t ->
+                     if t.tid = tid then Some { t with fx = before t.fx; sends = []; volume = 1.; pan = 0.; mute = false; solo = false; auto = [] }
+                     else None) p.tracks } in
+    let out = Array.make (2 * (b - a)) 0. in
+    Mix.render ~master:1. ~st:(Mix.state p.rate) p' (reader st) a (b - a) out;
+    (match Fx.learn_profile out (b - a) with
+     | Some pr -> Fx.set_profile eid pr;
+       st.status <- Printf.sprintf "Noise learned from %.2f s" (float (b - a) /. float p.rate)
+     | None -> st.status <- "Too short to learn from")
+  | Some _, Some _ -> st.status <- "Select at least 0.05 s of the noise alone"
+  | None, _ -> st.status <- "Select a stretch of the noise alone (a pause) first"
+  | _, None -> ()
+
 let curve_side = 326                      (* a dynamics panel's curve and meter, at its left *)
 let dyn_w = 660                           (* its width *)
 (* ---- chains and presets of yours: files of Project.chain_to_string ---- *)
@@ -1148,7 +1174,14 @@ let read_chain path = match In_channel.with_open_bin path In_channel.input_all w
   | exception Sys_error _ -> None
 let saved_of_insert (e : insert) =
   { Project.skind = e.kind; svalues = Array.copy e.values; sbypass = e.bypass;
-    sstate = (match e.kind with Fx.Plugin _ -> Clap.current_state e.eid | _ -> None) }
+    sstate = (match e.kind with
+        | Fx.Plugin _ -> Clap.current_state e.eid
+        | Fx.Denoise -> Option.map Fx.profile_to_string (Fx.profile e.eid)
+        | _ -> None) }
+(* a saved state given to an insert: a denoiser's profile, a plugin's state *)
+let give_state eid s = match Fx.profile_of_string s with
+  | Some p -> Fx.set_profile eid p
+  | None -> Clap.set_state eid s
 let write_chain path l =
   try Out_channel.with_open_bin path (fun oc -> output_string oc (Project.chain_to_string l)); true with Sys_error _ -> false
 
@@ -1242,7 +1275,7 @@ let draw_fx_panel ui st x0 x1 =
       let x1 = match e.kind with
         | Fx.Eq | Fx.Plugin _ -> x1
         | k when Fx.has_curve k || k = Fx.Multiband || k = Fx.Imager -> min x1 (x0 + dyn_w)
-        | (Fx.Convolution _ | Fx.Cabinet _) as k -> min x1 (x0 + max 860 (20 + 96 * List.length (Fx.params k)))   (* (its file's button) *)
+        | (Fx.Convolution _ | Fx.Cabinet _ | Fx.Denoise) as k -> min x1 (x0 + max 860 (20 + 96 * List.length (Fx.params k)))   (* (its file's or Learn button) *)
         | k -> min x1 (x0 + max dyn_w (20 + 96 * List.length (Fx.params k))) in
       let w = x1 - x0 in
       Gfx.fill g x0 y w h c_panel_hi;
@@ -1251,7 +1284,7 @@ let draw_fx_panel ui st x0 x1 =
       (* (the chain's room: up to this page's buttons on the right) *)
       let right = match e.kind with
         | Fx.Eq -> 304
-        | Fx.Convolution "" | Fx.Cabinet "" -> 424
+        | Fx.Convolution "" | Fx.Cabinet "" | Fx.Denoise -> 424
         | Fx.Convolution _ | Fx.Cabinet _ -> 566
         | Fx.Multiband | Fx.Imager -> 240    (* (a band's knobs: no pages) *)
         | Fx.Plugin _ -> if List.length (Fx.params e.kind) > 8 then 470 else 330
@@ -1496,6 +1529,12 @@ let draw_fx_panel ui st x0 x1 =
            ignore f;
            if button ui (x1 - 420) (y + 4) 150 20 "Space..." then open_ir_picker ui st eid;
            text ~c:c_auto g (x0 + 10) (y + h - 26) ("Space: " ^ ir_now st eid)
+         | Fx.Denoise ->
+           if button ui (x1 - 420) (y + 4) 150 20 "Learn the noise" then learn_noise st eid;
+           text ~c:c_auto g (x0 + 10) (y + h - 26)
+             (match Fx.profile eid with
+              | Some _ -> "Noise learned: select the noise alone and learn again to change it"
+              | None -> "No noise learned yet: select a stretch of the noise alone (a pause), then Learn the noise")
          | Fx.Cabinet _ ->
            if button ui (x1 - 420) (y + 4) 150 20 "Cabinet..." then open_ir_picker ui st eid;
            text ~c:c_auto g (x0 + 10) (y + h - 26) ("Cabinet: " ^ ir_now st eid)
@@ -1546,6 +1585,7 @@ let draw_fx_panel ui st x0 x1 =
                 | Fx.Multiband when i = 17 -> [| "off"; "low"; "mid"; "high" |].(max 0 (min 3 (int_of_float (Float.round v))))
                 | Fx.Exciter when i = 2 -> if v >= 0.5 then "tape" else "tube"
                 | Fx.Maximizer when i = 3 -> if v >= 0.5 then "on" else "off"
+                | Fx.Denoise when i = 3 -> if v >= 0.5 then "what it removes" else "off"
                 | Fx.Cabinet f when i = 0 ->
                   if f = "" then Fx.cabinets.(max 0 (min (Array.length Fx.cabinets - 1) (int_of_float (Float.round v)))) else "(the file)"
                 | Fx.DeEsser when i = 4 -> if v >= 0.5 then "wide" else "split"
@@ -2897,7 +2937,7 @@ let export_with st =
 let builtin_cat = function
   | Fx.Eq -> "EQ" | Fx.Compressor | Fx.Multiband | Fx.Limiter | Fx.Maximizer | Fx.Gate | Fx.DeEsser -> "Dynamics"
   | Fx.Reverb | Fx.Convolution _ -> "Reverb" | Fx.Delay -> "Delay"
-  | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width | Fx.Imager -> "Utility" | Fx.Exciter -> "Saturation" | Fx.Cabinet _ -> "Guitar" | Fx.Plugin _ -> "Other"
+  | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width | Fx.Imager -> "Utility" | Fx.Exciter -> "Saturation" | Fx.Cabinet _ -> "Guitar" | Fx.Denoise | Fx.Dehum -> "Restoration" | Fx.Plugin _ -> "Other"
 
 let all_picks () =
   List.map (fun k -> { pk = P_builtin k; pname = Fx.name k; pcat = builtin_cat k; pvendor = "Euterpe"; pformat = "Built-in"; pch = "stereo" }) Fx.kinds
@@ -2942,7 +2982,7 @@ let add_pick st where p =
        let pr, last = List.fold_left (fun (pr, _) (e : Project.saved_fx) ->
            let pr, eid = add_effect_with pr where e.skind (List.mapi (fun i v -> (i, v)) (Array.to_list e.svalues)) in
            let pr = if e.sbypass then toggle_bypass pr eid else pr in
-           (match e.sstate with Some s -> Clap.set_state eid s | None -> ());
+           (match e.sstate with Some s -> give_state eid s | None -> ());
            (pr, Some eid)) (project st, None) l in
        st.hist <- apply st.hist pr; st.sel_fx <- last; st.sends_for <- None;
        st.status <- Printf.sprintf "%s: %s" (Filename.chop_suffix (Filename.basename path) ".chain")
@@ -3281,7 +3321,8 @@ let sources_of st =
       | Some s when s.spath <> "" -> Some (id, s.spath) | _ -> None) used
 
 let write_project st path =
-  let text = Project.to_string ~master:st.master ~states:Clap.current_state (project st) (sources_of st) in
+  let states eid = match Fx.profile eid with Some p -> Some (Fx.profile_to_string p) | None -> Clap.current_state eid in
+  let text = Project.to_string ~master:st.master ~states (project st) (sources_of st) in
   let tmp = path ^ ".part" in
   Out_channel.with_open_bin tmp (fun oc -> output_string oc text);
   Sys.rename tmp path
@@ -3316,7 +3357,9 @@ let open_project st path =
   | exception Project.Bad e -> st.status <- Filename.basename path ^ ": " ^ e
   | p, master, srcs ->
     stop_play st;
-    Clap.reset_states (Project.states_of_string data);
+    let states = Project.states_of_string data in
+    Clap.reset_states (List.filter (fun (_, s) -> Fx.profile_of_string s = None) states);
+    List.iter (fun (e, s) -> match Fx.profile_of_string s with Some p -> Fx.set_profile e p | None -> ()) states;
     Mutex.protect st.lock (fun () -> Hashtbl.reset st.sources);
     st.hist <- start p; st.saved <- p; st.autosaved <- p; st.master <- master; st.path <- Some path;
     st.sel <- None; st.sel_tracks <- []; st.sel_clips <- []; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0;
@@ -3467,7 +3510,8 @@ let () =
       gesture_begin ui st;                    (* (before anything the press moves) *)
       (* a box of ours open (the picker, export, save as): the mouse is its
          alone; what is drawn under it does not see it *)
-      let boxed = st.picker <> None || st.ir_pick <> None || st.ex.shown || st.save_as <> None in
+      let boxed = st.picker <> None || st.ir_pick <> None || st.ex.shown || st.save_as <> None
+                  || st.saving <> None || st.stretching <> None in
       let mouse = (ui.mx, ui.my, ui.press, ui.clicked, ui.wheel) in
       if boxed then begin
         ui.mx <- -10000; ui.my <- -10000; ui.press <- (-1, -1); ui.clicked <- false; ui.wheel <- 0
@@ -3639,7 +3683,7 @@ let () =
             (match read_chain path with
              | Some (x :: _) when Fx.key x.Project.skind = Fx.key e.kind ->
                edit st (fun p -> map_effect p eid (fun ie -> { ie with values = Array.copy x.svalues }));
-               (match x.sstate with Some s -> Clap.set_state eid s; Mix.restart_insert eid | None -> ());
+               (match x.sstate with Some s -> give_state eid s; Mix.restart_insert eid | None -> ());
                st.status <- "Preset: " ^ Filename.chop_suffix (Filename.basename path) ".chain"
              | _ -> st.status <- "That preset cannot be read: " ^ path)
           | _ -> ());
