@@ -116,6 +116,13 @@ Named for the muse of music, as MyNOS's programs are for the myths
   (a send knob a return, before or after its fader). Any effect is both:
   an insert in a chain, or a return's. A channel's page (its name
   clicked) shows its chain as tabs and its send knobs.
+- **Chains and presets of one's own** (the owner's, 2026-12-26): a
+  chain saved by itself (Project.chain_to_string: the inserts' keys,
+  bypass, settings, plugins' states in base64) in ~/.euterpe/chains,
+  offered in the picker with the ready-made ones; an effect's presets
+  the same, one insert, in ~/.euterpe/presets/KIND. A plugin takes a
+  preset's state only as it starts: the mixer starts it again
+  (Mix.restart_insert).
 - **Plugins (CLAP)** (the owner's, 2026-12-25: "Clap plugin!"): VST
   binaries are Windows', macOS' or a Linux desktop's: not loadable without
   that desktop (or Wine, doc/decisions/wine.md, only proposed). Open
