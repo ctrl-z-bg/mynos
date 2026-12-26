@@ -10,6 +10,9 @@
                                the mount tables (doc/decisions/filesystem.md),
                                first; init waits for its name, "mount", before
                                it goes on: the paths are its from then on
+     users PROGRAM ARGS...     the same, with the users' privilege: userd
+                               (doc/decisions/users.md); the shell is then
+                               the first user's, not the system's
      respawn PROGRAM ARGS...   start it, and again whenever it ends (the
                                shell)
      provide NAME PROGRAM ARGS...
@@ -30,7 +33,7 @@
    (Mynos.log). *)
 
 type entry = {
-  respawn : bool; io : bool; ns : bool; argv : string list;
+  respawn : bool; io : bool; ns : bool; users : bool; argv : string list;
   provides : string;              (* the service it is a provider of; "": none *)
   native : string option;         (* a package's program pkg optimize compiled:
                                      run in place of its bytecode *)
@@ -54,10 +57,10 @@ let parse_line line =
   let words =
     String.split_on_char ' ' (String.trim line)
     |> List.filter (fun w -> w <> "") in
-  let entry ?(respawn = false) ?(io = false) ?(ns = false) ?(provides = "") ?(manual = false) rest =
+  let entry ?(respawn = false) ?(io = false) ?(ns = false) ?(users = false) ?(provides = "") ?(manual = false) rest =
     let named, argv = match rest with "-n" :: n :: argv -> (n, argv) | argv -> ("", argv) in
     if argv = [] then None
-    else Some (Entry { respawn; io; ns; argv; provides; native = None; named; manual; phase = 1 }) in
+    else Some (Entry { respawn; io; ns; users; argv; provides; native = None; named; manual; phase = 1 }) in
   match words with
   | [] -> None
   | w :: _ when w.[0] = '#' -> None
@@ -70,6 +73,7 @@ let parse_line line =
   | "manual" :: rest -> entry ~manual:true rest
   | "driver" :: rest -> entry ~io:true rest
   | "namespaces" :: rest -> entry ~ns:true rest
+  | "users" :: rest -> entry ~users:true rest
   | "respawn" :: rest -> entry ~respawn:true rest
   | "provide" :: provides :: rest -> entry ~provides rest
   | _ -> log "init.rc: cannot read %S" line; None
@@ -98,6 +102,10 @@ let is_shell e =
   e.respawn && (match e.argv with p :: _ -> Filename.basename p = "sh.byte" || Filename.basename p = "sh"
                                 | [] -> false)
 
+(* init.rc has userd: the console's shell belongs to a user, whom login makes
+   it before it becomes the shell (the same pid) *)
+let has_users = ref false
+
 let describe e = String.concat " " e.argv
 
 (* a bytecode program's file: a bare name is the RAM disk's, in /sbin
@@ -117,6 +125,7 @@ let rec start e =
     | Some opt, _ :: args -> opt :: args
     | _, prog :: args when Filename.check_suffix prog ".byte" -> "ocamlrun" :: program_file prog :: args
     | _, argv -> argv in
+  let argv = if !has_users && is_shell e then "/bin/login" :: "-f" :: "-" :: argv else argv in
   (* its output to logd's svcout (doc/decisions/service-management.md, 6):
      the second phase's and the packages', not the shell's. MYNOS_SVCOUT,
      not MYNOS_CONSOLE: the output only, and libmynos takes it out of the
@@ -147,7 +156,7 @@ let rec start e =
   let back = Sys.getcwd () in
   match Fun.protect ~finally:(fun () -> if home <> None then Sys.chdir back)
           (fun () -> Option.iter Sys.chdir home;
-            Mynos.spawn ?env ~io:e.io ~ns:e.ns (List.hd argv) (Array.of_list argv)) with
+            Mynos.spawn ?env ~io:e.io ~ns:e.ns ~users:e.users (List.hd argv) (Array.of_list argv)) with
   | pid ->
     log "started %s (pid %d)%s" (describe e) pid
       (match e.native with Some opt -> " as " ^ opt | None -> "");
@@ -923,6 +932,7 @@ let () =
   ignore (Domain.spawn power_service);
   let entries, needs =
     read_rc ~system:true (if Sys.file_exists "/sbin/init.rc" then "/sbin/init.rc" else "init.rc") in
+  has_users := List.exists (fun e -> e.users) entries;
   needs_table := needs;
   services := List.map (service "") entries;
   (* the names with providers: no other program may register one, between a

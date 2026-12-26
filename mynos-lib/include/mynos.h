@@ -260,6 +260,9 @@ struct mynos_identity {
 };
 int mynos_user(int op, int a, struct mynos_identity * id);
 int mynos_revokeGroup(int user, unsigned int group);
+/* groups with a meaning for the system's services, not for the kernel */
+#define MYNOS_GROUP_ADMIN  10           /* the administrators */
+#define MYNOS_GROUP_SHARED 100          /* /home/shared */
 /* whether that identity is in the group (the system is in all) */
 int mynos_inGroup(const struct mynos_identity * id, unsigned int group);
 /* what a thread did wrong, handed to its program (native 51, doc/decisions/

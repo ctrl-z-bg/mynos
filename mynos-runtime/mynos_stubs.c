@@ -679,6 +679,26 @@ CAMLprim value caml_mynos_identity(value op, value a)
   CAMLreturn(r);
 }
 
+/* (musl's crypt.h, which its compiler's wrapper does not find everywhere) */
+struct crypt_data { int initialized; char buf[256]; };
+extern char * crypt_r(const char *, const char *, struct crypt_data *);
+
+/* a password's hash (musl's crypt): with a salt, or with the hash itself,
+   which begins with its own; "" if it cannot be */
+CAMLprim value caml_mynos_crypt(value password, value salt)
+{
+  CAMLparam2(password, salt);
+  struct crypt_data * d = caml_stat_calloc_noexc(1, sizeof *d);
+  char * p = caml_stat_strdup(String_val(password)), * s = caml_stat_strdup(String_val(salt)), * h = NULL;
+  char out[256] = "";
+  caml_enter_blocking_section();
+  if (d && (h = crypt_r(p, s, d)) != NULL && h[0] != '*') snprintf(out, sizeof out, "%s", h);
+  caml_leave_blocking_section();
+  memset(p, 0, strlen(p));
+  caml_stat_free(p); caml_stat_free(s); caml_stat_free(d);
+  CAMLreturn(caml_copy_string(out));
+}
+
 CAMLprim value caml_mynos_user(value op, value a, value user, value groups)
 {
   struct mynos_identity id = { 0 };

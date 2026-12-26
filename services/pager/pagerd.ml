@@ -284,6 +284,10 @@ let new_region ?(exec = false) ?(at = 0) (caller : Ipc.caller) pages kind =
    held to what its namespace shows, as if it had opened it itself; mountd
    not answering, refused *)
 let permit (caller : Ipc.caller) path mode =
+  (* a user's program (doc/decisions/users.md): the path is looked up in our
+     namespace, not in its; a file is lent (map_lent), as libmynos does: its
+     service has checked who opened it *)
+  if (Identity.of_pid caller.pid).user <> 0 then Fs.fail Fs.denied;
   if Fsguard.confined caller.pid ~service:"" then begin
     let service, name, _ = Mount.call (Mount.Resolve path) in
     Fsguard.guard caller ~service (Fs.Open (name, if mode = Pager.Shared then Fs.o_write else 0))

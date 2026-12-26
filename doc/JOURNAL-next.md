@@ -5041,3 +5041,24 @@ NOT BUILT here, not checked" in the round's summary where they are not.
 
 **Lesson.** A section that skips itself must say so where the result is read. And
 new checks should make the count grow: look at it.
+
+## 2026-12-26 — Several users: what the namespace did not protect (mynos-t6ra.1, branch users)
+
+**Finding.** A home of one's own by a bind in the session's namespace is not
+enough: a service that opens a file by name for a caller opens it in its own
+namespace and with its own rights. pagerd did, for a file mapped by its path
+(`Pager.Map`): user ale's `/home/user/x` was the first user's. sshd's sftp read
+the disk as sshd.
+
+**Fix.** pagerd takes from a user's program only a file lent (as libmynos does
+since the fences); sftp is a program of the user who logged in. The checks are in
+the service that has the file.
+
+**Finding.** The registry's names of the system's namespace are seen by all. A
+user's program could register "approvals" while approvalsd was starting again,
+and answer yes to secretsd. A name is now of its owner's user: the system's
+programs do not find a user's.
+
+**Lesson.** For each service: with whose rights does it act, and in whose
+namespace does it look the name up?
+

@@ -4589,7 +4589,11 @@ static void spawn_program(const char * path, const char * arg)
 {
   static char * envp[] = { "PATH=/usr/local/bin:/bin:/sbin", "HOME=/home/user", "OCAMLLIB=/lib/ocaml", NULL };
   char * argv[] = { "ocamlrun", (char *)path, (char *)arg, NULL };
-  if (mynos_spawnPriv("/bin/ocamlrun", argv, envp, 0) < 0)
+  /* the session's programs are its user's: ours, or if we are the system's
+     displayd that of the one the console is for (doc/decisions/users.md) */
+  char * user[] = { "login", "-f", "-", "/bin/ocamlrun", (char *)path, (char *)arg, NULL };
+  int users = getuid() == 0 && mynos_registryLookUp("users") >= 0;
+  if (mynos_spawnPriv(users ? "/bin/login" : "/bin/ocamlrun", users ? user : argv, envp, 0) < 0)
     mynos_log("displayd: cannot start %s\n", path);
 }
 

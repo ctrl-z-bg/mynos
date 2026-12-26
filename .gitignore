@@ -223,3 +223,5 @@ tests/usb/usbdev
 /tests/mounts/fencetry
 /services/fatfs/drives.ml
 /services/ext2/drives.ml
+/services/users/login
+/services/users/su

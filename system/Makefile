@@ -96,9 +96,9 @@ SBIN = ../init/init.byte init.rc devices.rc ../services/dev/devd.byte mountd con
 	../httpd/httpd.byte ../trace/traced.byte ../vncd/vncd.byte \
 	../services/llm/llmd.byte ../services/approvals/approvalsd.byte ../services/telegram/telegramd.byte ../services/time/timed.byte ../services/agentd/agentd.byte ../services/board/boardd.byte \
 	../services/tmpfs/tmpfs.byte ../services/clipboard/clipboard.byte ../services/pager/pagerd.byte ../services/ata/ata.byte \
-	../services/fatfs/fatfs.byte ../services/ext2/ext2fs.byte ../services/secrets/secretsd.byte ../services/svcfs/svcfs.byte ../services/procfs/procfs.byte ../services/logd/logd.byte
+	../services/fatfs/fatfs.byte ../services/ext2/ext2fs.byte ../services/secrets/secretsd.byte ../services/users/userd.byte ../services/svcfs/svcfs.byte ../services/procfs/procfs.byte ../services/logd/logd.byte
 
-BIN = ocamlrun kilo ../init/shutdown.byte ../init/reboot ../init/probation.byte \
+BIN = ocamlrun kilo ../services/users/login ../services/users/su ../services/users/user.byte ../init/shutdown.byte ../init/reboot ../init/probation.byte \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \
 	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
 	../gui/tour.byte ../gui/screensaver.byte ../gui/copied.byte ../gui/settings.byte \

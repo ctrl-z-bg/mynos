@@ -190,6 +190,17 @@ if [ -f tests/users/ramdisk.dsk ]; then
 fi
 }
 
+sec_two() {
+# two users on one system, through its ssh, each trying what is the other's
+# (mynos-t6ra, tests/users/two.py): on a FAT disk and on an ext2 one at once
+if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
+    USERS_PORT=47260 EXT2= timeout $((330 * slow)) python3 tests/users/two.py > "$tmp/two-fat" 2>&1 & t1=$!
+    USERS_PORT=47261 EXT2=1 timeout $((330 * slow)) python3 tests/users/two.py > "$tmp/two-ext2" 2>&1 & t2=$!
+    wait $t1 $t2 || true
+    cat "$tmp/two-fat" "$tmp/two-ext2" >> "$part"
+else echo "users: two.py NOT RUN: no packages built, or no ssh" >> "$part"; fi
+}
+
 sec_mounts() {
 # the mount tables and namespaces (mynos-ewyy.1): mountd as a module,
 # tests/mounts mounts and unmounts memrofs, binds /etc, and a child of its
@@ -3707,7 +3718,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_two; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -3872,6 +3883,11 @@ if [ -f tests/users/ramdisk.dsk ]; then
     of a
     expect "identity: all checks passed"   # whose a process is (mynos-t6ra.1)
 fi
+of k
+for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
+    expect "users: $d: done, 0 failed"
+    grep -a "^users: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
+done
 if [ -f tests/mounts/ramdisk.dsk ]; then
     of a
     expect "mounts: all checks passed"     # mountd, namespaces (mynos-ewyy.1)

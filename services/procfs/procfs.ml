@@ -85,9 +85,12 @@ let stat_line (p : Mynos.process) =
 let status (p : Mynos.process) =
   let s = Mynos.process_stats p.p_pid in
   let st = state p.p_pid in
+  let id = Identity.of_pid p.p_pid in
+  let u = max 0 id.user in
   Printf.sprintf "Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nPid:\t%d\nPPid:\t%d\n\
-                  Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nVmRSS:\t%d kB\nThreads:\t%d\n"
+                  Uid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nGroups:\t%s\nVmRSS:\t%d kB\nThreads:\t%d\n"
     (comm p) st (if st = 'T' then "stopped" else "sleeping") p.p_pid p.p_pid p.parent
+    u u u u u u u u (String.concat " " (List.map string_of_int id.groups))
     (s.resident * page_kb) s.s_threads
 
 let uptime () =

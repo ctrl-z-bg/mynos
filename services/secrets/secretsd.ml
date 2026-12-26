@@ -20,6 +20,7 @@
      approvals.key  httpd@init
      wg.key         netd@init nettools
      ssh/           nettools
+     users          userd@init     (the users' passwords, hashes)
      *              sh@init sh@terminal sh@nettools sh@sh
                     (every secret: the shells of the console, of the
                     terminal windows and of ssh, the user's own, and a
@@ -85,8 +86,9 @@ let default_rules = [
   "telegram.env", [ "telegramd@init" ];
   "approvals.key", [ "httpd@init" ];
   "wg.key", [ "netd@init"; "nettools" ];
+  "users", [ "userd@init" ];
   "ssh/", [ "nettools" ];
-  "*", [ "sh@init"; "sh@terminal"; "sh@nettools"; "sh@sh" ];
+  "*", [ "sh@init"; "sh@terminal"; "sh@nettools"; "sh@sh"; "sh@su" ];
 ]
 
 (* /etc/secrets/rules, read at each check (small; the user may change it) *)
@@ -123,14 +125,19 @@ external execs : int -> int = "caml_mynos_execs"
    has a parent here, and only the rules that name none are for them. Asked
    after the names: one that changes meanwhile is found out *)
 let who pid =
+  (* (but for what login became, once, started by a program of the system: a
+     user's shell, doc/decisions/users.md) *)
+  let execs pid parent =
+    let n = execs pid in
+    if n = 1 && parent > 0 && execs parent = 0 && (Identity.of_pid parent).user = 0 then 0 else n in
   let ps = Mynos.processes () in
   let find p = List.find_opt (fun (x : Mynos.process) -> x.p_pid = p) ps in
   match find pid with
   | None -> ("", -1, "")
-  | Some me when execs pid <> 0 -> (me.name, -2, "")
+  | Some me when execs pid me.parent <> 0 -> (me.name, -2, "")
   | Some me ->
     (match find me.parent with
-     | Some p when execs p.p_pid <> 0 -> (me.name, -2, "")
+     | Some p when execs p.p_pid p.parent <> 0 -> (me.name, -2, "")
      | Some p -> (me.name, me.parent, p.name)
      | None -> (me.name, me.parent, ""))
 
@@ -181,17 +188,42 @@ let ask pid secret what =
   | _ -> false
   | exception _ -> false
 
+(* the users (doc/decisions/users.md): each has its own secrets, the folder
+   user-NUMBER, which its session has at /etc/secrets (mountd); those of the
+   system are for the system's programs and the administrators'. Then the
+   rules, on what is inside *)
+let of_user secret =
+  let first, rest = match String.index_opt secret '/' with
+    | Some i -> (String.sub secret 0 i, String.sub secret (i + 1) (String.length secret - i - 1))
+    | None -> (secret, "") in
+  if String.starts_with ~prefix:"user-" first
+  then Option.map (fun n -> (n, rest)) (int_of_string_opt (String.sub first 5 (String.length first - 5)))
+  else None
+
+let the_users = Mutex.create () and made : (int, unit) Hashtbl.t = Hashtbl.create 4
+let folder_of n =
+  Mutex.protect the_users (fun () ->
+      if not (Hashtbl.mem made n) then begin
+        (try Fs.call (disk ()) (Fs.Mkdir (on_disk (Printf.sprintf "user-%d" n))) with Ipc.Remote_error _ -> ());
+        Hashtbl.replace made n ()
+      end)
+
 let check (caller : Ipc.caller) name ~write =
-  let secret = Mount.clean name in
+  let whole = Mount.clean name in
   let pid = caller.pid in
+  let id = Identity.of_pid pid in
+  let mine, secret = match of_user whole with
+    | Some (n, rest) -> (if id.user = n then folder_of n; ((id.user = 0 || id.user = n), rest))
+    | None -> (Identity.in_group id Identity.admin_group, whole) in
   let ok =
-    if confined pid then ask pid secret (if write then "write" else "read")
+    if not mine then false
+    else if confined pid then ask pid secret (if write then "write" else "read")
     else
       let w = who pid in
       List.exists (fun r -> allowed_by r w) (rule_of (rules ()) secret) in
   if not ok then begin
     let n, _, p = who pid in
-    log (Printf.sprintf "refused: /etc/secrets/%s to %s (pid %d, of %s)" secret n pid p);
+    log (Printf.sprintf "refused: /etc/secrets/%s to %s (pid %d, of %s; user %d)" whole n pid p id.user);
     Fs.fail Fs.denied
   end
 

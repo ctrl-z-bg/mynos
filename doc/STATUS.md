@@ -5588,3 +5588,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (mynos-t6ra.1, doc/decisions/users.md): the kernel keeps a user and at most 32
   groups for each process (native 52), and holds signals, ports, the recorder and
   its log to them; tests/users/identity (lane a). Alessandro's opinion to come.
+- **2026-12-26** — (branch `users`) Step 1 done (mynos-t6ra.1): userd, login, su,
+  `user`; sshd's accounts; homes, /tmp, secrets, mounts and names kept apart;
+  the console and the windows are the first user's. tests/users/two.py (lane k):
+  two users by ssh, FAT and ext2, each refused what is the other's.

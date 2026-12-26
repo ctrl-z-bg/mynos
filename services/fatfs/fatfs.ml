@@ -561,6 +561,7 @@ type file = {
 type desc = {
   client : int;
   file : file;
+  whose : int;              (* its home's user (Homes.owner), for Fstat *)
   pos : int ref;            (* one for those a fork shares *)
   writable : bool;
   append : bool;
@@ -680,6 +681,11 @@ let sync () =
   pending := [];
   last_sync := Mynos.uptime ()
 
+(* the users' homes (doc/decisions/users.md): the system's disk only *)
+let users_file = ref (fun () -> None)
+let homes = Homes.make ~service:service_name ~read:(fun () -> !users_file ())
+let whose name = if only = None then Homes.owner homes name else 0
+
 let do_open r name =
   let d, last = parent name in
   let writable = r.(3) land o_write <> 0 in
@@ -710,7 +716,7 @@ let do_open r name =
       let slot = add_entry d last 0x20 0 in
       { fdir = d; fslot = slot; first = 0; size = 0; clusters = (-1, -1, [||]); locks = []; held = Fsguard.not_held (); ident = None }
     | None -> raise (Status not_found) in
-  let f = { client = r.(1); file; pos = ref 0; writable; append = r.(3) land o_append <> 0;
+  let f = { client = r.(1); file; whose = 0; pos = ref 0; writable; append = r.(3) land o_append <> 0;
             look = r.(3) land Fs.o_look <> 0; mapped = r.(3) land Fs.o_mapped <> 0; lender = 0; holds = false } in
   let fd = !next_fd in
   incr next_fd;
@@ -1049,6 +1055,16 @@ let owing () =
   end;
   Sectors.owes sectors > 0
 
+let () = users_file := fun () ->
+    let me = Mynos.getpid () in
+    match do_open [| 0; me; 0; 0; 0 |] "etc/users" with
+    | exception Status _ -> None
+    | fd ->
+      let d = Hashtbl.find descs fd in
+      let s = read_file d (min d.file.size 65536) in
+      close me fd d;
+      Some s
+
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request) : a ->
     let me = caller.Ipc.pid in
     (* the internal functions take a request as an array: type, client, fd,
@@ -1057,7 +1073,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     (* a confined caller (an agent's task): its namespace's folders only
        (mynos-ewyy.4) *)
     Fsguard.guard caller ~service:service_name q;
-    if only = None then Fsguard.secrets caller ~service:service_name q;
+    if only = None then (Fsguard.secrets caller ~service:service_name q; Homes.guard homes caller q);
     if owing () && changes q then Fs.fail Fs.io;
     let answer : a = try
       (match q with
@@ -1068,7 +1084,11 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
          if !pending <> [] || !dirty_list <> [] then sync ();
          if !nameless_files <> [] && ((match q with Fs.Space -> true | _ -> false) || Mynos.uptime () -. !last_drop > 2.) then drop_nameless ());
       match q with
-      | Fs.Open (name, flags) -> do_open (r ~a1:flags ()) name
+      | Fs.Open (name, flags) ->
+        let fd = do_open (r ~a1:flags ()) name in
+        let n = whose name in
+        if n <> 0 then Hashtbl.replace descs fd { (Hashtbl.find descs fd) with whose = n };
+        fd
       | Fs.Close fd -> close me fd (owned (r ~fd ()))
       | Fs.Read (fd, n) -> let f = owned (r ~fd ()) in elsewhere f; read_file f (min n io_max)
       | Fs.Write (fd, data) ->
@@ -1119,8 +1139,10 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
         let i = ident_of f.file in
         (i.id, i.version)
       | Fs.Stat (name, _) ->
-        (match entry_of name with None -> folder_info | Some (d, slot) -> info d slot None)
-      | Fs.Fstat fd -> let f = (owned (r ~fd ())).file in info f.fdir f.fslot (Some f)
+        (match entry_of name with None -> folder_info
+                                | Some (d, slot) -> let n = whose name in { (info d slot None) with Fs.uid = n; gid = n })
+      | Fs.Fstat fd -> let d = owned (r ~fd ()) in
+        { (info d.file.fdir d.file.fslot (Some d.file)) with Fs.uid = d.whose; gid = d.whose }
       | Fs.Set ((-1, name, _), c) -> Option.iter (fun (d, slot) -> set d slot c) (entry_of name)
       | Fs.Set ((fd, _, _), c) -> 
         let d = owned (r ~fd ()) in

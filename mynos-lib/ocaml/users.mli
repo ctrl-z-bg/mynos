@@ -1,0 +1,59 @@
+(** The users (userd, "users/1"; doc/decisions/users.md): who they are, their
+    numbers, homes and groups; to become one with its password. The list is
+    /etc/users; the passwords, bcrypt's hashes, /etc/secrets/users. *)
+
+type user = {
+  name : string;
+  number : int;
+  home : string;                 (** "/home/ale" *)
+  groups : string list;
+  password : bool;               (** it has one: it may log in with it *)
+}
+
+type _ request =
+  | List : user list request
+  | Groups : (string * int) list request
+  | Become : string -> user request
+      (** The caller is that user from now on. For the system's programs
+          (login, sshd): no password. "" is who the console is for. *)
+  | Login : string * string -> user request
+      (** The same with the password, for anybody. *)
+  | Check : string * string -> user request
+      (** The password only: nothing changes. For the system, and for a
+          user's own (the screen's lock). *)
+  | Add : string * string * string list -> user request
+      (** Name, password ("": none), groups. An administrator's. *)
+  | Remove : string -> unit request
+      (** Its files stay. An administrator's; not the last one's. *)
+  | Password : string * string * string -> unit request
+      (** Name, old, new. One's own; an administrator any, without the old. *)
+  | Set_groups : string * string list -> unit request
+      (** Taken from its processes at once. An administrator's; one
+          administrator is always left. *)
+  | Rename : string * string -> unit request
+      (** The name only: number and home stay. An administrator's. *)
+
+val call : 'a request -> 'a
+
+val there : unit -> bool
+(** Whether this system has userd: one without it has one user. *)
+
+(** {1 The list, as written} *)
+
+type entry = { e_name : string; e_number : int; e_home : string; e_groups : string list }
+
+val default : entry list
+(** Without /etc/users: [user], 1000, /home/user, admin and shared. *)
+
+val builtin_groups : (string * int) list
+
+val parse : string -> entry list * (string * int) list
+(** Users and groups; a line that cannot be read is left out. *)
+
+val print : entry list -> (string * int) list -> string
+
+val good_name : string -> bool
+(** A letter, then letters, digits, "-" and "_": 31 at most, lower case. *)
+
+type handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
+val serve : spawn:((unit -> unit) -> unit) -> handler -> 'b
