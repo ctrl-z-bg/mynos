@@ -137,7 +137,12 @@ secret; `MSG_CTRUNC` when they do not fit). A program that passes none
 never has the file; the wire of the pipes is as before, for programs
 built before. Not passed: sockets and eventfds (`EOPNOTSUPP`). A
 descriptor offered and never taken (read with `read`, not `recvmsg`)
-stays the sender's, and keeps a pipe open while the sender lives.
+stays the sender's, and keeps a pipe open while the sender lives; its
+entry in Fsguard's offers stays until the number is used again (to forget
+at Close and at the owner's end, when that code is next touched). Between
+users the records are not found: `/tmp` shows each user only its own
+files (users.md). A system daemon taking a user's descriptor is rare here,
+where services speak IPC: left until something needs it.
 
 A terminal given to a process of another session (tmux's server) is not
 that process's controlling terminal: the console and the pty let it read
