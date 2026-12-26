@@ -264,6 +264,8 @@ static void open_ports(void)
   check("opened, another user reaches it, and it is told who calls",
         does(a, P_OPEN, p, 1) == 0 && does(b, P_IS_OPEN, p, 0) == 1 && reaches(b, a, p) == 1002);
   check("its other port stays closed", does(b, P_IS_OPEN, q, 0) == 0 && reaches(b, a, q) == MYNOS_ERR_INVALID);
+  { struct mynos_identity * two = (void *)2;
+    check("closed and not there: the same answer", mynos_user(MYNOS_USER_OPEN, q, two) == 0 && mynos_user(MYNOS_USER_OPEN, 1 << 29, two) == 0); }
   check("another user does not close it", does(b, P_OPEN, p, 0) == MYNOS_ERR_DENY && reaches(b, a, p) == 1002);
   check("an open port is no way to signal its owner's", run("signals", a.pid, 1002, 0, 0, 0) == 0);
   check("closed again, it is not there", does(a, P_OPEN, p, 0) == 0 && reaches(b, a, p) == MYNOS_ERR_INVALID);

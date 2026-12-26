@@ -907,8 +907,10 @@ int _mynos_syscall_user(int op, int a, struct mynos_identity * buf) {
   case MYNOS_USER_OPEN: {
     port_t * port = getPort(a);
     long how = (long)buf;
-    if (port == NULL || how < 0 || how > 2) return MYNOS_ERR_INVALID;
-    if (how == 2) return (p = proc(port->owner)) != NULL && openPort(port, p);
+    if (how < 0 || how > 2) return MYNOS_ERR_INVALID;
+    /* (closed and not there: the same answer, as to who connects) */
+    if (how == 2) return port != NULL && (p = proc(port->owner)) != NULL && openPort(port, p);
+    if (port == NULL) return MYNOS_ERR_INVALID;
     if (port->owner != self->pid || self->confined) return MYNOS_ERR_DENY;
     port->open = how ? (int32_t)self->user : -1;
     return 0;
