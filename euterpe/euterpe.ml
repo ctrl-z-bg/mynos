@@ -327,7 +327,7 @@ let record_loop st (rc : recording) =
   let rec go () =
     if not rc.stopping then
       match Duplex.wait d with
-      | None -> rc.failed <- "the sound stream ended"
+      | None -> rc.failed <- (match Duplex.why_ended d with "" -> "the sound stream ended" | why -> why)
       | Some k ->
         while !seen < k do
           let i = !seen in

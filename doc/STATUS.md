@@ -5641,4 +5641,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-26** — (branch `users`) A guide, `doc/guides/two-people.md`, whose two
   programs openings.py runs; `Identity` and `Users` known to the toplevel (their
   interfaces were not on the RAM disk). "One user" noted as past in the decisions.
+- **2026-12-26** — (branch `users`) next (bd9dd977) merged in. A duplex stream that ended
+  by itself says why when it is asked to stop: Euterpe shows it (mynos-t6ra.6).
   tests/users/lock.py, calls.py (lane k).

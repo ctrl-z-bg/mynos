@@ -704,7 +704,7 @@ static void source_want(struct source * s, int on)
 
 /* the last recording ended and why: said to its program if it was not waiting in
    a read just then */
-static struct { int id, owner; char why[64]; } rec_ended;
+static struct ended { int id, owner; char why[64]; } rec_ended, dx_ended;
 
 /* the recording's end, for that reason: the microphone off */
 static void rec_end_for(const char * why)
@@ -934,6 +934,9 @@ static void duplex_end(const char * why)
   if (!dx.used) return;
   mynos_log("soundd: the duplex stream of process %d ends (%s): %u periods, %u xruns, lead %u\n",
             dx.owner, why, dx.in_count, dx.hdr ? dx.hdr->xruns : 0, dx.hdr ? dx.hdr->lead : 0);
+  dx_ended.id = dx.id;
+  dx_ended.owner = dx.owner;
+  snprintf(dx_ended.why, sizeof dx_ended.why, "%s", why);
   dx.used = 0;
   if (dx.ch >= 0) mynos_freeChannel(dx.ch);
   dx.ch = -1;
@@ -1215,7 +1218,7 @@ static const wire_request_doc requests[] = {
     "stream's rate. Waits while the stream holds more than a second." },
   { 0, "close", "stream:I", "U",
     "The stream ends when what it holds has played. Waits until then." },
-  { 0, "stop", "stream:I", "U", "The stream ends at once." },
+  { 0, "stop", "stream:I", "U", "The stream ends at once. A duplex stream that ended by itself: the error says why." },
   { 0, "tone", "(hz:I,ms:I)", "U", "A tone (a square wave), mixed with the rest." },
   { 0, "volume", "level:I", "I", "The volume, 0 to 100 (-1: unchanged): the one in use." },
   { 0, "open_at", "rate:I", "I",
@@ -1580,6 +1583,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       reply_unit(ch);
       return;
     }
+    /* (ended already, its connection freed: its program asks why) */
+    if (sid == dx_ended.id && caller == dx_ended.owner) { reply_error(ch, dx_ended.why); return; }
     if (rec.used && rec.id == sid) {
       if (rec.owner != caller) { reply_error(ch, "not your stream"); return; }
       rec_end();

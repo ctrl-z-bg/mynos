@@ -94,15 +94,24 @@ let open_ ~period =
    stream ended) *)
 let wait d = match Mynos.recv d.ch with _ -> Some (recorded d) | exception _ -> None
 
+(* soundd told to stop the stream: its error, "" if none *)
+let stop d =
+  try
+    let c = Mynos.connect d.port in
+    let w = Wire.writer () in
+    Wire.write w Wire.string "sound/1";
+    Wire.write w Wire.int 4;                     (* stop *)
+    Wire.write w Wire.int d.stream;
+    Mynos.send c (Wire.contents w);
+    let r = Wire.reader (Mynos.recv ~timeout:3. c) in
+    Mynos.free_channel c;
+    if Wire.read r Wire.int = 0 then "" else Wire.read r Wire.string
+  with _ -> ""
+
+(* why a stream ended by itself ([wait]'s None), as soundd says it: another
+   user has the screen, its device is gone. "": an older soundd *)
+let why_ended d = match stop d with "no such stream" | "stopped" -> "" | why -> why
+
 let close d =
-  (try
-     let c = Mynos.connect d.port in
-     let w = Wire.writer () in
-     Wire.write w Wire.string "sound/1";
-     Wire.write w Wire.int 4;                     (* stop *)
-     Wire.write w Wire.int d.stream;
-     Mynos.send c (Wire.contents w);
-     ignore (Mynos.recv ~timeout:3. c);
-     Mynos.free_channel c
-   with _ -> ());
+  ignore (stop d);
   (try Mynos.free_channel d.ch with _ -> ())

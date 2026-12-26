@@ -63,6 +63,15 @@ say("a stream both ways ends when another user has the screen", "the stream ende
 say("and the microphone and the card are hers", "ended: nobody" in t and "periods in" in t and "the stream ended" not in t, t)
 to_first()
 
+# as Euterpe records (64-bit machines only)
+if os.path.exists("tests/users/dup.byte"):
+    th_got = []; th = threading.Thread(target=lambda: th_got.append(ssh("user", "cespass1", "ocamlrun /usr/local/bin/dup.byte %d" % (40 * slow), 90)[1])); th.start()
+    time.sleep(5 * slow); to_ale(); c, t = ssh("ale", "alepass1", "ocamlrun /usr/local/bin/dup.byte 2"); th.join(); to_first()
+    r = re.search(r"dup: (\d+) periods, ended: (.*)", th_got[0])
+    say("Euterpe's recording ends, and it is told why", r and int(r.group(1)) > 50 and r.group(2) == "another user has the screen", th_got[0])
+    say("who sits there records with it", re.search(r"dup: [1-9]\d* periods, ended: nobody", t), t)
+else: print("users: %s: Euterpe's recording: not tried, there is no Euterpe for 32 bits" % kind, flush=True)
+
 # from afar: the group room, given and taken by an administrator
 c, t = ssh("ale", "alepass1", "ocamlrun /usr/local/bin/rec.byte 3; duptest 1024 2")
 say("from afar she may not", "refused: denied" in t and "no duplex stream: denied" in t, t)

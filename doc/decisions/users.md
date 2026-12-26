@@ -278,7 +278,8 @@ administrator who chose so.
 **What was not shut** and is now, found on the way:
 
 - a stream both ways (`duplex`) went on hearing after another user took the screen: it
-  ends as a recording does;
+  ends as a recording does. Euterpe, which records with it, keeps the take and says
+  "Recording stopped: another user has the screen";
 - mediad gave the microphone to any program that asked as rtcd does (`rtcring/1`): to
   the system's only;
 - rtcd let any program act on another's call, by its number: a call is its maker's;
