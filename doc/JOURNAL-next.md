@@ -5188,3 +5188,17 @@ the kernel of before.
 
 **Lesson.** Who may read a thing decides what is a leak in it: a door opened wider is a
 reason to read again everything that goes through it.
+
+## 2026-12-26 — Half the fonts refused on the i386 (branch users; on next and main too)
+
+**Symptom.** Ariadne in calls.py ended by "I/O error", on a slower machine only. It was
+writing `uifont: LiberationMono-Regular.ttf: "font: int out of range"` to an ssh that had
+gone.
+
+**Cause.** fontd numbers a font by a hash of 31 bits. An OCaml int on the i386 has 31
+bits, sign included: a hash above 2^30 does not fit, and `Wire` refuses the reply. Half
+of all fonts, always the same ones; the program used its bitmap font instead.
+
+**Fix.** 30 bits.
+
+**Lesson.** A C service's numbers for OCaml stay below 2^30, as the kernel's ports do.

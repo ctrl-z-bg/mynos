@@ -510,7 +510,8 @@ static unsigned long hash(const unsigned char * d, size_t n)
   unsigned long h = 2166136261UL;
   size_t i;
   for (i = 0; i < n; i++) h = ((h ^ d[i]) * 16777619UL) & 0xffffffffUL;
-  return (h & 0x7fffffffUL) | 1;
+  return (h & 0x3fffffffUL) | 1;       /* (30 bits: an OCaml int on the i386; with 31 half the fonts
+                                          were refused there, "int out of range") */
 }
 
 static face * find(unsigned long id)
