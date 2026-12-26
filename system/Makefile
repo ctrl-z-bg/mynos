@@ -119,7 +119,7 @@ LIB = ../shell/shell.cmi ../mynos-lib/ocaml/mynos.cmi \
 	../graphics/graphics.cma ../graphics/graphics.cmi \
 	../mynos-runtime/primitives \
 	../mynos-lib/ocaml/mynos.cma ../mynos-lib/ocaml/block.cmi ../mynos-lib/ocaml/fs.cmi \
-	../mynos-lib/ocaml/console.cmi ../mynos-lib/ocaml/registry.cmi ../mynos-lib/ocaml/mount.cmi ../mynos-lib/ocaml/save.cmi \
+	../mynos-lib/ocaml/console.cmi ../mynos-lib/ocaml/registry.cmi ../mynos-lib/ocaml/mount.cmi ../mynos-lib/ocaml/save.cmi ../mynos-lib/ocaml/identity.cmi ../mynos-lib/ocaml/users.cmi \
 	../mynos-lib/ocaml/wire.cmi ../mynos-lib/ocaml/ipc.cmi ../mynos-lib/ocaml/net.cmi ../mynos-lib/ocaml/wifi.cmi ../mynos-lib/ocaml/usb.cmi \
 	../mynos-lib/ocaml/tracer.cmi ../mynos-lib/ocaml/json.cmi ../mynos-lib/ocaml/http.cmi \
 	../mynos-lib/ocaml/llm.cmi ../mynos-lib/ocaml/tools.cmi \

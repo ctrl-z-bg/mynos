@@ -33,6 +33,15 @@ th, got = meanwhile(U, SH + "serve chat closed %d" % (20 * slow)); time.sleep(5 
 r, t = share(U, "ask chat chat@ale"); say("the plain name is one's own, whoever else has it", r == {"chat": "1000 answers 1000", "chat@ale": "1001 answers 1000"}, t); th.join()
 r, t = share(A, "claim chat@user"); say("no name with an @ in it is given", r.get("claim chat@user", "").startswith("error"), t)
 
+# ---- the guide's steps (doc/guides/two-people.md): the shared folder, its two programs ----
+serve, asks_ = re.findall(r"```ocaml\n(.*?)```", open("doc/guides/two-people.md").read(), re.S)[:2]
+def put(who, name, text): ssh(*who, "cat > " + name, input=text.encode(), stdin=None)
+ssh(*A, "echo from ale > /home/shared/note.txt"); c, t = ssh(*U, "echo and from me >> /home/shared/note.txt; cat /home/shared/note.txt"); c, t2 = ssh(*A, "cat /home/shared/note.txt")
+say("a file in /home/shared: both read and change it", t.split("\n")[:2] == ["from ale", "and from me"] and t2 == t, t + t2)
+put(A, "chat.ml", serve.replace('"chat"', '"guide"')); put(U, "ask.ml", asks_.replace("chat@ale", "guide@ale"))
+th, got = meanwhile(A, "ocaml chat.ml > /dev/null 2>&1 & sleep %d" % (12 * slow)); time.sleep(8 * slow)
+c, t = ssh(*U, "user open; ocaml ask.ml"); th.join(); say("the guide's program, and who asks for it", "guide@ale" in t and "hello, user 1000" in t, t + got[0])
+
 # ---- the system's names, taken by a user's program ----
 for who, name in ((A, "a user"), (U, "an administrator")):
     r, t = share(who, "claim secrets ipc-caller media pager -- %s etc/secrets/probe.key" % disk_service)

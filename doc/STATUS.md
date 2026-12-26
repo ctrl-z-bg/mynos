@@ -5616,4 +5616,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the group `room`, microphone and camera from afar. Shut on the way: duplex streams and
   mediad's `rtcring/1` after another user takes the screen, others' calls in rtcd.
   tests/users/openings.py; calls.py longer.
+- **2026-12-26** — (branch `users`) A guide, `doc/guides/two-people.md`, whose two
+  programs openings.py runs; `Identity` and `Users` known to the toplevel (their
+  interfaces were not on the RAM disk). "One user" noted as past in the decisions.
   tests/users/lock.py, calls.py (lane k).

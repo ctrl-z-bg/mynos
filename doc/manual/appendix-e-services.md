@@ -1366,10 +1366,11 @@ OCaml bytecode program with the `io` privilege.
   sockets (14.2) have no TLS: they use `net/1` for it.
 - The `io` privilege is all or nothing (mynos-37p): every driver can
   touch every port.
-- Services know who calls but rarely decide on it: `ata0` accepts writes
-  from any process, beneath fatfs, and `power` serves anyone.
-  `Ipc.caller` carries the caller's `io` flag; no service uses it, by
-  decision (a single-user system: doc/decisions/identity-and-permissions.md).
+- Whose a caller is, each service looks at by itself (module `Identity`,
+  `mynos_user`; `doc/decisions/users.md` has the list: the disks' sectors for
+  the system, power and the network's settings for administrators): a new one
+  that forgets to ask serves every user. The kernel closes only the ports of
+  the users' own programs.
 - The file services do not close the descriptors of a client that has
   ended, unlike netd's sockets and displayd's windows (mynos-f2d).
 - memrofs is flat; paths inside a service are at most 255

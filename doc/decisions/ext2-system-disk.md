@@ -101,7 +101,8 @@ check is as quick as the arithmetic says, step 5 may not be needed.
 
 ## 4. Whose files are they
 
-MyNOS has no users and makes files that belong to root. On a Linux machine, a
+MyNOS has no users (since then it has, and a new file is its maker's: `users.md`) and
+makes files that belong to root. On a Linux machine, a
 card in a reader shows them, and only root can change them: editing
 `etc/secrets/wifi.env` on the card would need `sudo`.
 
