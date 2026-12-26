@@ -69,7 +69,9 @@ module Protocol = struct
         write_args Wire.unit;
       request 3 "close" "The stream ends when what it holds has played. Waits until then."
         stream_f Wire.unit;
-      request 4 "stop" "The stream ends at once." stream_f Wire.unit;
+      request 4 "stop"
+        "The stream ends at once. A duplex stream that ended by itself: the error says why."
+        stream_f Wire.unit;
       request 5 "tone" "A tone (a square wave), mixed with the rest." tone_args Wire.unit;
       request 6 "volume" "The volume, 0 to 100 (-1: unchanged): the one in use."
         level_f Wire.int;

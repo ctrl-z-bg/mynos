@@ -1007,7 +1007,7 @@ Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 | 1 | `open` | `U` | `I`: a stream at 22050 Hz |
 | 2 | `write` | `(stream:I,samples:S)` | `U`; waits while the stream holds more than a second |
 | 3 | `close` | `stream:I` | `U`, once what it holds has played |
-| 4 | `stop` | `stream:I` | `U`: it ends at once |
+| 4 | `stop` | `stream:I` | `U`: it ends at once; for a duplex stream that ended by itself, an error that says why |
 | 5 | `tone` | `(hz:I,ms:I)` | `U`: a square wave, mixed in |
 | 6 | `volume` | `level:I` (0–100, -1 asks) | `I` |
 | 7 | `open_at` | `rate:I` (8000–96000) | `I`: a stream at that rate |
