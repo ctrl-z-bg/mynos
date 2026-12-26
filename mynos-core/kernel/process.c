@@ -839,6 +839,7 @@ int inGroup(process_descriptor_t * p, uint32_t group) {
 /* may the current process see what everybody does? */
 int mayWatch(void) {
   process_descriptor_t * self = processTable[currProcess];
+  if (self->confined) return 0;        /* (an agent's task is no administrator) */
   return self->user == 0 || (watchers != 0 && inGroup(self, watchers));
 }
 
