@@ -1012,12 +1012,13 @@ let restyle_at l ~width ~height =
            (match Style.sibling_keys sheets with
             | None -> ()
             | Some keys ->
+              let named_by = Style.named_by keys in
               Hashtbl.filter_map_inplace (fun id (n : Dom.node) ->
                   let sibling = match n.parent with Some p -> Hashtbl.mem reshaped p.id | None -> false in
                   (* (one new since: its style to make, whatever names it;
                      innerHTML's new children are rechecked, no more) *)
                   let fresh = match before with Some (_, ps) -> Style.get ps n = None | None -> true in
-                  if not sibling || fresh || Hashtbl.mem reshaped id || Style.named_by keys n then Some n else None) checks)
+                  if not sibling || fresh || Hashtbl.mem reshaped id || named_by n then Some n else None) checks)
          | _ -> ());
         (* (the elements whose animations run: restyled, as the scripts'
            changes are; a page without scripts, they alone) *)
