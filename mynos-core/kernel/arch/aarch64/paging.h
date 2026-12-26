@@ -107,7 +107,21 @@ static inline pte_t pte_hw(pte_t v)
   v |= 1UL << 60;                                   /* accessed */
   return v;
 }
-static inline void pte_set(pte_t * p, pte_t v) { *p = pte_hw(v); }
+/* the frame's contents (zeroed at the first touch, copied at a
+   copy-on-write, written by the pager) seen by every processor before the
+   entry that maps it (DSB ISHST before the store, as Linux's smp_wmb()
+   before set_pte_at()). Without it another processor, a thread of the
+   same process whose walk already finds the new entry, reaches the page
+   without faulting while the kernel's stores to it are still in flight:
+   it reads the frame's old bytes, and its own writes may be overwritten
+   by the zeroing that lands after them. musl's malloc saw its slots'
+   headers change under it (jsd's crashes on a Pi 400 and 500, kheap in
+   seconds: mynos-xp1a); x86's ordered stores hide it */
+static inline void pte_set(pte_t * p, pte_t v)
+{
+  __asm__ volatile ("dsb ishst" : : : "memory");
+  *p = pte_hw(v);
+}
 /* ARMv8.0 keeps no accessed and dirty bits for MyNOS: they are kept by
    software, with faults (the pager's clock and write-back, pager.c).
    Use forgotten: the access flag off too, the next access faults;
