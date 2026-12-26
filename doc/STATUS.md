@@ -5653,3 +5653,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-26** — (branch `users`) next (bd9dd977) merged in. A duplex stream that ended
   by itself says why when it is asked to stop: Euterpe shows it (mynos-t6ra.6).
   tests/users/lock.py, calls.py (lane k).
+- **2026-12-26** — (branch `remoteusers`) A program of another MyNOS is here the user of
+  the same name; `ipc open MACHINE` lets a trusted machine do everything
+  (mynos-t6ra.8, `doc/decisions/remote-users.md`, nettools 1.22).
+  tests/users/machines.py, lane k: two machines, FAT and ext2.

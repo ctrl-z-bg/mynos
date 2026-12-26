@@ -5389,3 +5389,21 @@ an interactive program does with its terminal (FIONREAD, VINTR,
 /dev/tty, the hang-up), which the suite drives little. And a fallback
 "to the kernel" in a library is a second, hidden path: here the system
 console reached from programs that were not on it.
+
+## 2026-12-26 — A caller from another MyNOS is somebody here (mynos-t6ra.8)
+
+**Before.** The bridge made every call of another machine's as the system. With two
+users on each machine, whoever sat there was here the first user, and the homes of the
+others were kept out by a rule in the bridge, their owners' own too.
+
+**Done.** Each program there says whose it is; here a program of the user of that name
+makes its calls (`ipcd --as PORT`, started through `login -f`). No service was changed
+for it: the kernel says ale, and what holds for ale holds. An administrator may open a
+machine, which then does everything, as Cesare asked, for experiments.
+
+**Found by the test of two machines.** The rule that kept the others' homes out was looked
+at before it was known whose the call was: ale was refused her own files. The question
+"whose" is now the first, once for each connection.
+
+**Lesson.** To give a right to somebody it is simpler to be that somebody for a moment than
+to teach every service to ask on whose behalf it is called.
