@@ -113,6 +113,14 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   button takes it away, the wheel on it its velocity; the grid from 1/4
   to 1/32 and triplets; Quantize. File, Export MIDI writes them as a
   Standard MIDI File.
+- **A drum sequencer** (Mix, Add drum track): a MIDI track on the
+  SoundFont's drums (its kit chosen under its name: Standard, Room,
+  Power...), its clip a pattern of 1, 2 or 4 bars repeated across it.
+  A double click on the clip opens the steps: a row a drum (the usual
+  ones, or all of General MIDI's), 8, 16 or 32 steps a bar (or 12 and
+  24, triplets); a click turns a step on or off, the wheel its
+  velocity; swing; the step playing lit; the piano roll for the same
+  notes.
 - **Automation:** a track's volume, pan or any effect setting drawn as
   points over the track (its A button), read every 64 frames.
 - **Regions:** Find songs (F) proposes where a gig's songs are, from its
