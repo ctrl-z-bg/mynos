@@ -5714,4 +5714,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   long paths on tmpfs a byte longer; `mkfifo`/`mknod` EEXIST; `mlock` and
   its kin do nothing; ext2fs ENOTDIR (pjdfstest +55 ok on ext2, +48 on
   tmpfs; mynos-7wqy.29-31, .34). A process that stops itself: mynos-7wqy.42.
-  pjdfstest runs by sudo in MyNOX with users; posixtest's `ONLY=`.
+  pjdfstest runs by sudo in MyNOX with users; posixtest's `ONLY=`. A
+  handler in another thread than the main one counts its signals instead of
+  writing the main thread's mask (a race the next session read; a test in
+  tests/posix).

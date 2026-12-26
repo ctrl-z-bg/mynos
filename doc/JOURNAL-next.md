@@ -5662,10 +5662,29 @@ for each signal). pjdfstest: every long-path test (`*/03.t`) ENAMETOOLONG;
 pjdfstest, against the same run before (both by sudo): ext2 3,603 -> 3,658
 ok, tmpfs 1,447 -> 1,495; no test file went down.
 
+**The race (the next session's reading, before the round).** The first
+version wrote the handler's block into `blocked`, the main thread's mask,
+from whatever thread ran it, and put back what it had seen. But a handler
+runs mostly in the signal thread while the main thread goes on: a
+`sigprocmask(SIG_BLOCK, CHLD, &old)` made meanwhile got the handler's signal
+in `old`, and its later SIG_SETMASK blocked it for good (shells, make,
+git); two handlers in two threads ended in either order, and one left the
+other's signal blocked. Now a handler in the main thread saves and puts
+back its mask (it nests, siglongjmp puts it back); one in another thread
+leaves it alone and counts its signals (`during[sig]`), which hold a signal
+as the mask does; that thread's own mask says them; a fork's child starts
+with none. sigtimedwait, which wrote the mask too from any thread, counts
+the same way. A test of ours (tests/posix: a handler that sleeps 50 ms in
+the signal thread, the main thread blocking and restoring, a block made
+meanwhile, a second signal meanwhile, two handlers at once) passes; Open
+POSIX's 603 stay.
+
 **Left.** sigaction 4-27..52: a handler raises SIGSTOP and the parent
 should see the child stopped; the kernel stops only another process, never
 oneself. That also keeps emacs's and vim's C-z from working: a kernel
 change, mynos-7wqy.42.
 
 **Lesson.** Two paths to the same handler (a fault, a signal) did two
-different things; the one that a suite looked at first was right.
+different things; the one that a suite looked at first was right. And a
+state named "the process's" that one thread writes for another is shared
+data: the suite that passed did not have two threads doing it at once.

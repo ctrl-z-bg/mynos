@@ -1767,6 +1767,99 @@ static void signals(void)
   signal(SIGALRM, SIG_DFL); signal(SIGUSR1, SIG_DFL); signal(SIGUSR2, SIG_DFL);
 }
 
+/* a handler's mask, the handler in the signal thread (a signal from
+   another process, the main thread busy, not waiting): its signal held
+   while it runs, the main thread's mask not touched (mynos-7wqy.34) */
+static volatile sig_atomic_t inside, most, slow_runs;
+static void on_slow(int sig)
+{
+  (void)sig;
+  if (++inside > most) most = inside;
+  mynos_sleep(50000);
+  slow_runs++;
+  inside--;
+}
+
+/* until *v is n, the main thread busy (no wait in which a handler would be
+   offered to it); whether it came in 3 s */
+static int spin_for(volatile sig_atomic_t * v, int n)
+{
+  long end = ms_now() + 3000;
+  while (*v != n && ms_now() < end) ;
+  return *v == n;
+}
+
+static void send_later(int sig, int ms, int times)
+{
+  if (fork() == 0) {
+    int i;
+    for (i = 0; i < times; i++) { usleep(ms * 1000); kill(getppid(), sig); }
+    _exit(0);
+  }
+}
+
+static void handler_masks(void)
+{
+  struct sigaction a;
+  sigset_t chld, usr2, old, now;
+  int st;
+
+  memset(&a, 0, sizeof a);
+  a.sa_handler = on_slow;
+  sigaction(SIGUSR1, &a, NULL);
+  signal(SIGUSR2, on);
+  sigemptyset(&chld); sigaddset(&chld, SIGCHLD);
+  sigemptyset(&usr2); sigaddset(&usr2, SIGUSR2);
+  inside = most = slow_runs = 0;
+
+  /* the main thread saves and puts back its mask while the handler runs */
+  send_later(SIGUSR1, 50, 1);
+  spin_for(&inside, 1);
+  sigprocmask(SIG_BLOCK, &chld, &old);
+  spin_for(&inside, 0);
+  sigprocmask(SIG_SETMASK, &old, NULL);
+  sigprocmask(SIG_SETMASK, NULL, &now);
+  while (waitpid(-1, &st, WNOHANG) > 0) ;
+  check("signals: a handler in the signal thread ran", slow_runs == 1);
+  check("  the main thread's mask had not its signal", sigismember(&old, SIGUSR1) == 0
+        && sigismember(&now, SIGUSR1) == 0);
+  send_later(SIGUSR1, 20, 1);
+  check("  and it comes again after", spin_for(&slow_runs, 2));
+  while (waitpid(-1, &st, 0) > 0) ;
+
+  /* a block the main thread makes meanwhile stays */
+  send_later(SIGUSR1, 50, 1);
+  spin_for(&inside, 1);
+  sigprocmask(SIG_BLOCK, &usr2, NULL);
+  spin_for(&inside, 0);
+  sigprocmask(SIG_SETMASK, NULL, &now);
+  check("  a block made meanwhile stays", sigismember(&now, SIGUSR2) == 1);
+  sigprocmask(SIG_UNBLOCK, &usr2, NULL);
+  while (waitpid(-1, &st, 0) > 0) ;
+
+  /* a second one while it runs: held, run after it, never inside it */
+  slow_runs = most = 0;
+  send_later(SIGUSR1, 30, 2);
+  check("  a second one meanwhile: after it, not inside", spin_for(&slow_runs, 2) && most == 1);
+  while (waitpid(-1, &st, 0) > 0) ;
+
+  /* two handlers at once: the signal thread's, one in the main thread */
+  slow_runs = 0;
+  send_later(SIGUSR1, 50, 1);
+  spin_for(&inside, 1);
+  came = 0;
+  raise(SIGUSR2);
+  spin_for(&inside, 0);
+  sigprocmask(SIG_SETMASK, NULL, &now);
+  check("  two at once, in two threads: none left blocked", came == SIGUSR2
+        && sigismember(&now, SIGUSR1) == 0 && sigismember(&now, SIGUSR2) == 0);
+  send_later(SIGUSR1, 20, 1);
+  came = 0;
+  check("  both come again", spin_for(&slow_runs, 2) && raise(SIGUSR2) == 0 && came == SIGUSR2);
+  while (waitpid(-1, &st, 0) > 0) ;
+  signal(SIGUSR1, SIG_DFL); signal(SIGUSR2, SIG_DFL);
+}
+
 /* this program started again, as a small one of another's: argv[1] says */
 /* what execve (execs, below) made of a child: 7, all as it was to be */
 static void * spin(void * arg) { for (;;) ; return arg; }
@@ -2532,6 +2625,7 @@ int main(int argc, char ** argv)
   waits();
   others();
   signals();
+  handler_masks();
   wrong();
   groups();
   shared();

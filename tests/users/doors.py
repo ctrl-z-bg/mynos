@@ -107,7 +107,7 @@ t = terminal("user", "cespass1", [(b"echo 'while true; do sleep 1; done' > loop.
 c, p = ssh("user", "cespass1", "for p in /proc/[0-9]*; do cat $p/cmdline; echo; done")
 say("Ctrl-C reaches the command", "end-2" in t and "loop.sh" not in p, t + p)
 t = terminal("user", "cespass1", [(b"echo 'echo mine' > /tmp/id; PATH=/tmp:$PATH EVIL=x sudo sh -c 'echo path $PATH evil $EVIL.'\r", 2), (b"cespass1\r", 5)])
-say("the environment is not the caller's", "path /usr/local/bin:/bin:/sbin evil ." in t, t)
+say("the environment is not the caller's", "path /usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin evil ." in t, t)
 
 # ---- for good ----
 c, t = ssh("ale", "alepass1", "echo hers > a.txt; mkdir d; echo x > d/b; echo end")
