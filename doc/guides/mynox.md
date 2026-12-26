@@ -88,7 +88,9 @@ user admin shared
 
 You are the first user, as in MyNOS (`doc/guides/two-people.md`): an
 administrator, who writes `/etc` and `/usr/local` without asking; `user`
-makes more of them.
+makes more of them. For `sudo`, set a password first (`user password`):
+without one it would ask a person through MyNOS's approvals, which MyNOX
+has not.
 
 The disk is `build/x86_64/tree/systems/mynox/disk.img`, made the first
 time, as MyNOS's is: a MyNOS disk is a MyNOX disk (its `etc`, `home`,
@@ -185,7 +187,6 @@ checks the disk. The pkgsrc packages are not checked by the suite.
 - `python3`, `perl`, `man`, `file`, `strace`.
 - Programs from pkgsrc (Emacs, tmux, SQLite, git): a trial, whose choice
   is still open (`doc/decisions/pkgsrc.md`); `pkg` does not install them.
-- Several users: on `next` (not `main`), never tried on a real machine;
-  `sudo` asks the approvals service, which MyNOX has not.
+- Several users: on `next` (not `main`), never tried on a real machine.
 - A fork costs some 3 ms (Linux: 0.04), and a `./configure` takes about
   4.5 times Linux's time (`systems/mynox/README.md`).

@@ -39,9 +39,10 @@ the host, with and without a terminal).
   (services/users), BusyBox's own are left out, and BusyBox asks libmynos
   (`getpwnam`, from userd) who is who, not `/etc/passwd`. sshd's sessions
   go through `login`. One person alone sees no difference but the prompt:
-  an administrator writes `/etc` and `/usr/local`. `sudo` asks the
-  approvals service, which MyNOX has not: it answers "nobody can be
-  asked".
+  an administrator writes `/etc` and `/usr/local`. `sudo` asks for one's
+  password, once `user password` has set it; with none it would ask a
+  person through the approvals service, which MyNOX has not, and it says
+  so ("set a password first: user password"). lane c checks both.
 - `fstab`: MyNOS's: the FAT disk at
   `/mnt/disk0`, its `etc`, `home`, `var` and `local` at `/etc`, `/home`,
   `/var`, `/usr/local`. A MyNOS disk is a MyNOX disk.

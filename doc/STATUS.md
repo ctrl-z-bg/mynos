@@ -5617,7 +5617,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   userd at boot, the console's shell the first user's through login (`~ $`),
   login/su/sudo/user MyNOS's, BusyBox asking libmynos for users; mynox-etc
   takes away the uid-0 passwd it made. git needs no safe.directory
-  (mynos-goer). sudo needs the approvals service, which MyNOX lacks.
+  (mynos-goer). sudo with a password (user password); without one it
+  says so, MyNOX having no approvals service.
   build-mynox relinks ports/mynox-x too; /tmp/.X11-unix made at boot.
 - **2026-12-26** — Euterpe 0.2 published (mynos-packages db76ec9, from next
   9946d5c5): recording (soundd's duplex stream, virtio and USB interfaces;

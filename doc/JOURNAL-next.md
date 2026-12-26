@@ -5622,6 +5622,14 @@ And the suite's git over ssh put its key in /etc/secrets, which a user may
 not write: ~/.ssh/authorized_keys, as sshd reads a user's own. lane c on
 x86-64: 126 checks, none failed.
 
+**sudo.** Without a password, sudo asks a person through approvalsd, which
+MyNOX has not: a new MyNOX had no way to the system's at all. userd's
+refusal now says what to do ("set a password first: user password"), in
+MyNOS too. With one, sudo ran its command through `/bin/sh.byte`, MyNOS's
+shell, missing in MyNOX, and with a PATH without `/usr/bin` (BusyBox's
+`id`): the native `/bin/sh` where there is no sh.byte, and the PATH of both
+systems. sec_mynox checks both answers.
+
 **Lesson.** "Same model as MyNOS" was decided, but nothing checked it
 until a suite asked who the caller was: a decision without a check is a
 wish.

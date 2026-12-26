@@ -727,6 +727,22 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     tools/type-keys.py "$tmp/mon-mx" 'echo mynox-if-$(ifconfig eth0 | grep -o "inet addr:[0-9.]*" | cut -d: -f2)-$(route -n | grep -c "^0.0.0.0 *10.0.2.2 ")-$(grep -c "eth0:" /proc/net/dev)-$(ifconfig eth0 10.9.9.9 2>&1 | grep -c "not permitted")\n'
     i=0
     while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-if-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # sudo (MyNOX's users, mynos-7wqy.36): with no password and no
+    # approvals service it says how; with one (user password), it runs as
+    # the system's
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-nosudo-$(sudo id -u 2>&1 | grep -c "user password")\n'
+    i=0
+    while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-nosudo-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    tools/type-keys.py "$tmp/mon-mx" 'user password\n'; sleep $((2 * slow))
+    tools/type-keys.py "$tmp/mon-mx" 'mx-sudo-pw\n'; sleep 1
+    tools/type-keys.py "$tmp/mon-mx" 'mx-sudo-pw\n'
+    i=0
+    while [ $i -lt $((20 * slow)) ] && ! grep -aq '^Done' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    tools/type-keys.py "$tmp/mon-mx" 'sudo true\n'; sleep $((2 * slow))
+    tools/type-keys.py "$tmp/mon-mx" 'mx-sudo-pw\n'; sleep $((2 * slow))
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-sudo-$(sudo id -u)\n'
+    i=0
+    while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-sudo-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
     # git clone over https, the certificate checked: by tests/mynox's CA,
     # yes; by Mozilla's (/share/cacert.pem, curl's own), no; for another
     # name, no. Then over ssh (nettools' ssh, -o as OpenSSH's), to MyNOX's
@@ -3848,6 +3864,8 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     fi
     [ -x build/mynox-tools/usr/bin/git ] && expect "mynox: ssh: mynox-git-2-1"
     if [ -x build/mynox-tools/usr/bin/Xmynos ]; then
+        expect "mynox-log: mynox-nosudo-1"       # sudo with no password: how (mynos-7wqy.36)
+        expect "mynox-log: mynox-sudo-0"         # with one (user password): the system's
         expect "mynox-log: mynox-after-x-mynox-x-42-0"       # X: startx, the pointer moved off and on the xterm, exit (mynos-7wqy.5)
         expect "mynox: x: the top rows X's, no top bar"     # X as the only view (Xmynos -fullscreen)
     fi
