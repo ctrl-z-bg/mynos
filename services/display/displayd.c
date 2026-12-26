@@ -905,6 +905,7 @@ static int fullscreen = -1;
 #define ALLDESKS (MAXDESKS + SEATS + 1)
 #define DESK_GATE (MAXDESKS + SEATS)
 static void draw_gate(void);
+static void unlock_first(void);
 static int users_read(void);
 static void seat_gone(int k);
 static void my_seat_damage(int x0, int y0, int x1, int y1);
@@ -926,6 +927,9 @@ static long now_ms(void)
    (screen_off): the picture is composed, for the viewers, not shown */
 static long last_input = 0;
 static int idle_waiter = -1, idle_for = 0;
+static int lock_due = 0;                /* the next key, or movement, finds the gate (mynos-t6ra.4) */
+static int has_password(void);
+static void gate_open(void);
 static int screen_dark = 0;
 
 static long now_s(void)
@@ -4406,6 +4410,9 @@ static int users_read(void)
   return n;
 }
 
+/* the first user, whose screen it is, has one: without it nothing is locked */
+static int has_password(void) { return !mem_screen && gate.n > 0 && gate.who[0].password; }
+
 static void * gate_thread(void * arg) { (void)arg; users_read(); return NULL; }
 
 static void gate_open(void)
@@ -4413,6 +4420,7 @@ static void gate_open(void)
   pthread_t t;
   int i;
   if (!active || mem_screen || cur_desk == DESK_GATE) return;
+  lock_due = 0;
   /* (alone and without a password: there is nobody to let in, nor to keep out) */
   if (nusers < 2 && !(gate.n == 1 && gate.who[0].password)) return;
   if (screen_dark) set_dark(0);
@@ -4499,6 +4507,20 @@ static void gate_enter(void)
   gate_say("...");
   pthread_create(&t, NULL, enter_thread, NULL);
   pthread_detach(t);
+}
+
+/* somebody is back: the screensaver told (a key), so that it is gone when the
+   screen is given back; and the gate */
+static void unlock_first(void)
+{
+  if (fullscreen >= 0 && win[fullscreen].used) {
+    struct event e;
+    memset(&e, 0, sizeof e);
+    e.kind = EV_KEY;
+    e.text[0] = ' ';
+    post(&win[fullscreen], &e);
+  }
+  gate_open();
 }
 
 #define GATE_W 360
@@ -4711,13 +4733,37 @@ static const char * my_seat_begin(int port, int w, int h)
   return NULL;
 }
 
+/* a scan code (ESC [ > code k, CONSOLE_SCANCODES), or 0 */
+static int scan_of(const unsigned char * k, int len)
+{
+  int j, c = 0;
+  if (len < 5 || k[1] != '[' || k[2] != '>' || k[len - 1] != 'k') return 0;
+  for (j = 3; j < len - 1; j++) c = c * 10 + (k[j] - '0');
+  return c;
+}
+
 static int deliver_key(const unsigned char * k, int len)
 {
+  static int waking = 0;                 /* the scan code of the key that found the gate */
   struct event e;
+  int scan;
   input_seen();
   /* who is at the screen: the gate's key, whoever is; at the gate, a password;
      another user's desktop has all the rest, as it comes */
   if (!mem_screen && len == 6 && !memcmp(k, "\033[1;7H", 6)) { gate_open(); return 0; }
+  /* after the screensaver: it ends, and the gate; the key is nobody's. Its scan
+     code comes first and its text after: both, and those it repeats if held,
+     until another code (its release) */
+  scan = scan_of(k, len);
+  if (lock_due && cur_desk < MAXDESKS) {
+    unlock_first();
+    waking = scan;
+    return 0;
+  }
+  if (waking) {
+    if (cur_desk == DESK_GATE && (!scan || scan == waking)) return 0;
+    waking = 0;
+  }
   if (cur_desk == DESK_GATE) { gate_key(k, len); return 0; }
   if (cur_desk >= MAXDESKS) {
     int slot = desk_fs[cur_desk];
@@ -5646,13 +5692,15 @@ static void pointer_to(int x, int y, int buttons)
 static void pointer_move(int x, int y, int buttons)
 {
   int oy = py, changed = buttons ^ pbuttons, slot;
-  if (active && (x != px || y != py || changed)) input_seen();
+  int moved = x != px || y != py || changed;
+  if (active && moved) input_seen();
   if (x < 0) x = 0;
   if (y < 0) y = 0;
   if (x > W - 1) x = W - 1;
   if (y > H - 1) y = H - 1;
   px = x; py = y; pbuttons = buttons;
   if (!active) return;
+  if (lock_due && cur_desk < MAXDESKS) { if (moved) unlock_first(); return; }
   if (cur_desk == DESK_GATE) {
     if ((changed & 1) && (buttons & 1)) gate_click(x, y);
     pointer_redraw();
@@ -6322,8 +6370,12 @@ static void * timer_thread(void * arg)
     /* (window elements refused: tried again when due, composing by
        displayd asking for no sync meanwhile) */
     if (!wplanes && wplanes_session && active && now_ms() >= wplanes_retry) video_sync();
-    if (fullscreen >= 0) last_input = now_s();
-    else if (idle_waiter >= 0 && now_s() - last_input >= idle_for) idle_answer(1);
+    if (cur_desk >= MAXDESKS) {          /* another user, or the gate */
+      /* (nobody there as long as the first user's screensaver waits, or ten
+         minutes: the gate; its own desktop has no screensaver) */
+      if (cur_desk != DESK_GATE && now_s() - last_input >= (idle_for > 0 ? idle_for : 600)) gate_open();
+    } else if (fullscreen >= 0) last_input = now_s();
+    else if (idle_waiter >= 0 && now_s() - last_input >= idle_for) { lock_due = has_password(); idle_answer(1); }
     for (i = 0; i < MAXVIEW; i++)                  /* the viewers' changes: none in time */
       if (views[i].used && views[i].waiting >= 0 && views[i].deadline && now >= views[i].deadline)
         reply_changes(&views[i]);
@@ -6611,6 +6663,9 @@ static const wire_request_doc requests[] = {
   { 1, "sitter", "U", "I",
     "Who sits at the screen: a user's number; 0 if there is no graphical session, -1 while it asks "
     "who is there. For the microphone and the camera." },
+  { 0, "lock", "U", "U",
+    "The next key, or the pointer moved, finds the gate, which asks the password: the "
+    "screensaver's. Nothing where the first user has none." },
 };
 
 static void describe(int ch)
@@ -6702,6 +6757,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if ((why = my_seat_begin(port, sw, sh))) reply_error(ch, why); else reply_unit(ch);
     break;
   }
+  case 65:                                         /* lock */
+    END();
+    if (active && cur_desk < MAXDESKS) lock_due = has_password();
+    reply_unit(ch);
+    break;
   case 64: {                                       /* sitter */
     static int first = -1;
     END();
@@ -7025,8 +7085,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     END();
     if (!(v = viewer_owned(ch, vid, caller))) return;
     if (!active) { reply_error(ch, "no graphical session"); return; }
-    if (cur_desk >= MAXDESKS && x >= 0 && y >= 0 && fw > 0 && fh > 0 && x + fw <= W && y + fh <= H) {
-      /* (another user is at the screen, or a password is typed: black) */
+    if (cur_desk >= MAXDESKS && cur_desk != DESK_GATE && x >= 0 && y >= 0 && fw > 0 && fh > 0 && x + fw <= W && y + fh <= H) {
+      /* (another user is at the screen: black) */
       unsigned int * none = calloc((size_t)fw * fh, 4);
       if (!none) { reply_error(ch, "displayd: out of memory"); return; }
       wire_writer_init(&o);
@@ -7097,7 +7157,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!(v = viewer_owned(ch, vid, caller))) return;
     if (!v->input) { reply_error(ch, "denied: a viewer without input"); return; }
     if (!active) { reply_error(ch, "no graphical session"); return; }
-    if (cur_desk >= MAXDESKS) { reply_error(ch, "denied: another user is at the screen"); return; }
+    /* (at the gate they may: who sees this screen from afar, by vncd, has to
+       give the password after the screensaver too) */
+    if (cur_desk >= MAXDESKS && cur_desk != DESK_GATE) { reply_error(ch, "denied: another user is at the screen"); return; }
     reply_unit(ch);
     while (i < kn) {
       int len = key_length(k + i, kn - i);
@@ -7114,7 +7176,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (!(v = viewer_owned(ch, vid, caller))) return;
     if (!v->input) { reply_error(ch, "denied: a viewer without input"); return; }
     if (!active) { reply_error(ch, "no graphical session"); return; }
-    if (cur_desk >= MAXDESKS) { reply_error(ch, "denied: another user is at the screen"); return; }
+    /* (at the gate they may: who sees this screen from afar, by vncd, has to
+       give the password after the screensaver too) */
+    if (cur_desk >= MAXDESKS && cur_desk != DESK_GATE) { reply_error(ch, "denied: another user is at the screen"); return; }
     reply_unit(ch);
     pointer_to(x, y, buttons & 7);
     if (wz) wheel(-wz);                    /* (wheel() takes the PS/2 mouse's sign) */

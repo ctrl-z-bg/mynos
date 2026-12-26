@@ -148,6 +148,14 @@ static int sitter(void)
   return first < 0 ? -2 : first;
 }
 
+int mynos_atScreen(void) { return sitter(); }
+
+int mynos_userOf(int pid)
+{
+  struct mynos_identity id;
+  return mynos_user(MYNOS_USER_OF, pid, &id) < 0 ? -1 : (int)id.user;
+}
+
 /* whether that process may hear and see the room (the microphone, the
    camera): the system's, and those of who sits here: 1, 0, or -1 if it is not
    known now */

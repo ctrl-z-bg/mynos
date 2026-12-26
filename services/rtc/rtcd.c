@@ -16,7 +16,7 @@
  * (netd's, through libmynos's BSD sockets) and its sound through mediad
  * (rtc_ring.h: the microphone's in, the remote track's out).
  *
- * One request, as mediad's webaudio/1: call (op:S, group:I, numbers:L<F>,
+ * One request, as mediad's webaudio/1 (and call_for: jsd says for whom): call (op:S, group:I, numbers:L<F>,
  * blobs:L<S>) -> (numbers:L<F>, blobs:L<S>); the group jsd's context (a
  * page's), its connections closed with it (forget). The operations:
  *   new                      -> [id, token]  (token: the remote track's
@@ -86,8 +86,8 @@
 #define AHEAD (48000 * 60 / 1000)                 /* the remote ring's 60 ms */
 
 struct conn {
-  int who, away;                       /* the program whose microphone and camera it sends; it is not at the screen now */
-  unsigned int turns;
+  int user, away;                      /* whose page it is; another user is at the screen: silence and no pictures are sent */
+  long long quiet;                     /* (ms) the next silence's time */
   int used, id, group, fd, sending, port, gathered;
   double token;
   struct pc * pc;
@@ -104,7 +104,7 @@ struct conn {
   struct { struct rtc_vring * ring; size_t size; double token; int lent, live; unsigned seen; long long at; } vr[8];
   /* (the video lines that send the camera: the pictures' ring, mediad's
      to fill (mynos_camera.h's layout), its token) */
-  struct { struct mynos_camera_ring * ring; size_t size; double token; int lent; char mid[33]; } vs[4];
+  struct { struct mynos_camera_ring * ring; size_t size; double token; int lent, on; char mid[33]; } vs[4];
   uint32_t mdns_ip;
 };
 
@@ -319,8 +319,34 @@ static void video_out(struct conn * c)
   }
 }
 
+/* who is at the screen, as last known; a connection's microphone and camera asked of
+   mediad, or given back while its user is not there (under the lock) */
+static int at = -2;
+static void at_screen(struct conn * c)
+{
+  uint32_t mic;
+  int k;
+  c->away = mynos_isAway(c->user, at);
+  mic = c->sending && !c->away;
+  if (mic != c->ring->want_mic) {
+    __atomic_store_n(&c->ring->want_mic, mic, __ATOMIC_RELEASE);
+    if (mic && c->ring_lent) media_ring(2, c->token, NULL, 0);
+  }
+  for (k = 0; k < 4; k++)
+    if (c->vs[k].ring) __atomic_store_n(&c->vs[k].ring->wanted, (uint32_t)(c->vs[k].on && !c->away), __ATOMIC_RELEASE);
+}
+
+static long long now_ms(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
 static void * call_thread(void * arg)
 {
+  long long looked = 0;
+  int look;
   static int16_t pcm[960];
   (void)arg;
   for (;;) {
@@ -332,6 +358,12 @@ static void * call_thread(void * arg)
     if (n == 0) { call_running = 0; pthread_mutex_unlock(&lock); return NULL; }
     pthread_mutex_unlock(&lock);
     poll(p, (nfds_t)n, 10);
+    look = 0;
+    if (now_ms() >= looked + 500) {                /* who is at the screen, twice a second */
+      int a = mynos_atScreen();
+      looked = now_ms();
+      if (a != -2) { at = a; look = 1; }
+    }
     pthread_mutex_lock(&lock);
     for (i = 0; i < n; i++) {
       struct conn * c = &conns[ix[i]];
@@ -351,14 +383,18 @@ static void * call_thread(void * arg)
     for (i = 0; i < MAXPC; i++) {
       struct conn * c = &conns[i];
       if (!c->used) continue;
-      /* (who called no longer sits at the screen: neither heard nor seen till then) */
-      if (c->who && ++c->turns % 100 == 0) c->away = mynos_inFront(c->who) == 0;
+      if (look) at_screen(c);
       pc_tick(c->pc);
+      if (c->sending && c->away) {
+        long long t = now_ms();
+        if (c->quiet < t - 200) c->quiet = t;
+        for (memset(pcm, 0, sizeof pcm); c->quiet <= t; c->quiet += 20) pc_send_audio(c->pc, pcm, 960);
+      }
       /* the microphone's frames out (mediad writes them while wanted) */
       while (rtc_held(&c->ring->out) >= 960) {
         rtc_read(&c->ring->out, pcm, 960);
-        if (c->sending) {
-          if (c->ring->mic_muted || c->away) memset(pcm, 0, sizeof pcm);
+        if (c->sending && !c->away) {
+          if (c->ring->mic_muted) memset(pcm, 0, sizeof pcm);
           pc_send_audio(c->pc, pcm, 960);
         }
       }
@@ -483,7 +519,7 @@ static struct conn * find(int group, double id)
 }
 
 /* an operation: NULL, or its error */
-static int asker;                      /* who the request being served is of */
+static int asker;                      /* who the request being served is of (jsd's: the browser's process) */
 static const char * call(int group, const char * op, const double * n, int nn, const char ** b, const unsigned * blen, int nb,
                          struct out * o)
 {
@@ -500,6 +536,7 @@ static const char * call(int group, const char * op, const double * n, int nn, c
     memset(c, 0, sizeof *c);
     c->fd = -1;
     c->used = 1; c->id = next_id++; c->group = group;
+    c->user = mynos_userOf(asker);
     {
       uint64_t t;
       dtls_random(&t, sizeof t);
@@ -566,14 +603,9 @@ static const char * call(int group, const char * op, const double * n, int nn, c
   }
   if (!strcmp(op, "send")) {
     int on = nn > 1 && n[1] != 0;
-    if (on && mynos_inFront(asker) != 1) return "denied: the microphone is for who sits here";
     c->sending = on;
-    if (on) c->who = asker;
     c->ring->mic_muted = nn > 2 && n[2] != 0;
-    if ((uint32_t)on != c->ring->want_mic) {
-      __atomic_store_n(&c->ring->want_mic, (uint32_t)on, __ATOMIC_RELEASE);
-      if (on && c->ring_lent) media_ring(2, c->token, NULL, 0);
-    }
+    at_screen(c);
     return NULL;
   }
   if (!strcmp(op, "events")) {
@@ -715,9 +747,8 @@ static const char * call(int group, const char * op, const double * n, int nn, c
       c->vs[k].token = (double)(t & ((1ULL << 52) - 1)) + 1;
       if (media_ring(5, c->vs[k].token, r, c->vs[k].size) == 0) c->vs[k].lent = 1;
     }
-    if (on && mynos_inFront(asker) != 1) return "denied: the camera is for who sits here";
-    if (on) c->who = asker;
-    __atomic_store_n(&c->vs[k].ring->wanted, (uint32_t)on, __ATOMIC_RELEASE);
+    c->vs[k].on = on;
+    at_screen(c);
     if (on && !enc_running) {
       pthread_t t;
       pthread_attr_t attr;
@@ -770,12 +801,12 @@ static void handle(int ch, const char * msg, unsigned int len)
   const char * blobs[4];
   unsigned blen[4];
   long long k, nn, nb;
-  int group, i;
+  int group, i, request;
   struct out o;
   wire_reader_init(&r, msg, len);
   id = wire_get_string(&r, &n);
   if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) { reply_error(ch, "protocol: rtcd speaks " PROTOCOL); return; }
-  (void)wire_get_int(&r);                          /* (the request: call, 0) */
+  request = (int)wire_get_int(&r);                 /* 0 call; 1 call_for: the process it is for, last */
   wire_get_cstring(&r, op, sizeof op);
   group = (int)wire_get_int(&r);
   nn = wire_get_int(&r);
@@ -784,8 +815,13 @@ static void handle(int ch, const char * msg, unsigned int len)
   nb = wire_get_int(&r);
   if (nb < 0 || nb > 4) { reply_error(ch, "rtcd: too many blobs"); return; }
   for (k = 0; k < nb; k++) blobs[k] = wire_get_string(&r, &blen[k]);
+  if (request == 1) {
+    int who = (int)wire_get_int(&r);
+    if (mynos_userOf(asker) == 0) asker = who;     /* (jsd's word is taken: the system's) */
+  }
   if (r.error || !wire_at_end(&r)) { reply_error(ch, "malformed request"); return; }
   memset(&o, 0, sizeof o);
+  if (!strcmp(op, "send") || !strcmp(op, "vsend")) { int a = mynos_atScreen(); if (a != -2) at = a; }
   pthread_mutex_lock(&lock);
   err = call(group, op, nums, (int)nn, blobs, blen, (int)nb, &o);
   if (err) {

@@ -1578,7 +1578,8 @@ after `X` minutes without a key or the mouse, the screen off after `Y`
 (more than `X`; `0.5` is half a minute), from now on and at the next
 sessions: kept in `/home/user/.screensaver`. Until then, 10 and 20. `off`:
 neither. `when`: what is set. Any key or the mouse brings the screen
-back; that key goes to no program.
+back; that key goes to no program. If the first user has a password, it
+is asked then.
 
 **Example**
 

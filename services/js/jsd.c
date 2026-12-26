@@ -896,8 +896,9 @@ static JSValue latin1_bytes(JSContext * cx, JSValueConst this_val, int argc, JSV
 
 /* __audio(op, numbers, blobs): the Web Audio API's graph, at mediad
    (protocol webaudio/1: one request, call (op:S, group:I, numbers:L<F>,
-   blobs:L<S>) -> (numbers:L<F>, blobs:L<S>); doc/decisions/media.md,
-   choice 8), its group the context's id (its objects forgotten with it). The blobs: ArrayBuffers or typed arrays, their bytes as they
+   blobs:L<S>) -> (numbers:L<F>, blobs:L<S>), or 1, call_for: the same and
+   the process it is made for, taken from the system's only;
+   doc/decisions/media.md, choice 8), its group the context's id (its objects forgotten with it). The blobs: ArrayBuffers or typed arrays, their bytes as they
    are (Float32 samples); the answer [numbers, blobs], its blobs
    ArrayBuffers; an Error thrown (a plain one: QuickJS-ng's InternalError
    is uncatchable). The time waited does not count against the run's, as
@@ -949,7 +950,7 @@ static JSValue objects_call(JSContext * cx, int argc, JSValueConst * argv, const
   if (!(op = JS_ToCString(cx, argv[0]))) return JS_EXCEPTION;
   wire_writer_init(&w);
   wire_put_cstring(&w, protocol);
-  wire_put_int(&w, 0);
+  wire_put_int(&w, 1);                             /* call_for: a call, and for whom */
   wire_put_cstring(&w, op);
   JS_FreeCString(cx, op);
   wire_put_int(&w, c->id);
@@ -989,6 +990,9 @@ static JSValue objects_call(JSContext * cx, int argc, JSValueConst * argv, const
     wire_put_string(&w, p, (unsigned int)len);
     JS_FreeValue(cx, v);
   }
+  /* (the browser's process: whose page it is; the microphone and the camera are
+     for who sits at the screen, and we are the system's) */
+  wire_put_int(&w, c->owner);
   if (w.error) { wire_writer_free(&w); return JS_ThrowPlainError(cx, "__audio: out of memory"); }
   t0 = now_ms();
   {

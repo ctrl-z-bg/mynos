@@ -195,7 +195,7 @@ sec_two() {
 # (mynos-t6ra, tests/users/two.py), and what is the system's (doors.py): on a
 # FAT disk and on an ext2 one, two machines at a time
 if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
-    for t in two doors desks first nodisk switch; do
+    for t in two doors desks first nodisk switch lock calls; do
         USERS_PORT=47260 EXT2= timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-fat" 2>&1 & t1=$!
         USERS_PORT=47261 EXT2=1 timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-ext2" 2>&1 & t2=$!
         wait $t1 $t2 || true
@@ -3901,6 +3901,8 @@ for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
     expect "users: $d: first: done, 0 failed"
     expect "users: $d: nodisk: done, 0 failed"
     expect "users: $d: switch: done, 0 failed"
+    expect "users: $d: lock: done, 0 failed"
+    expect "users: $d: calls: done, 0 failed"
     grep -a "^users: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
 done
 if [ -f tests/mounts/ramdisk.dsk ]; then

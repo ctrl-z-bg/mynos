@@ -1597,7 +1597,7 @@ static void objects(int ch, wire_reader * r, int caller, object_call call)
   long long k, nn, nb;
   wire_writer w;
   int i, group;
-  (void)wire_get_int(r);                           /* (the request: call, 0) */
+  int request = (int)wire_get_int(r), who = caller;    /* 0 call; 1 call_for: the process it is for, last */
   wire_get_cstring(r, op, sizeof op);
   group = (int)wire_get_int(r);
   nn = wire_get_int(r);
@@ -1606,6 +1606,11 @@ static void objects(int ch, wire_reader * r, int caller, object_call call)
   nb = wire_get_int(r);
   if (nb < 0 || nb > WA_MAXCH + 2) { reply_error(ch, "webaudio: too many blobs"); return; }
   for (k = 0; k < nb; k++) blobs[k] = wire_get_string(r, &blen[k]);
+  if (request == 1) {
+    who = (int)wire_get_int(r);
+    if (mynos_userOf(caller) != 0) who = caller;   /* (jsd's word is taken: the system's) */
+  }
+  wa_mic_for(who);
   if (r->error || !wire_at_end(r)) { reply_error(ch, "malformed request"); return; }
   a.nn = (int)nn; a.n = nums; a.nb = (int)nb; a.b = blobs; a.blen = blen;
   if (call(caller, group, op, &a, &o) < 0) { reply_error(ch, o.error); wa_out_free(&o); return; }

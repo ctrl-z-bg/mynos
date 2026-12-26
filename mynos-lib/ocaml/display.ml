@@ -87,6 +87,7 @@ type _ request =
   | Drag : int * bool -> unit request
   | Seat : int * int * int -> unit request
   | Sitter : int request
+  | Lock : unit request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -445,7 +446,11 @@ module Protocol = struct
       request ~safe:true 64 "sitter"
         "Who sits at the screen: a user's number; 0 if there is no graphical session, -1 while it asks \
          who is there. For the microphone and the camera."
-        Wire.unit Wire.int ]
+        Wire.unit Wire.int;
+      request 65 "lock"
+        "The next key, or the pointer moved, finds the gate, which asks the password: the \
+         screensaver's. Nothing where the first user has none."
+        Wire.unit Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -518,6 +523,7 @@ module Protocol = struct
     | Drag (i, b) -> case 62; Wire.write w drag_args (i, b)
     | Seat (p, a, b) -> case 63; Wire.write w seat_args (p, a, b)
     | Sitter -> case 64; Wire.write w Wire.unit ()
+    | Lock -> case 65; Wire.write w Wire.unit ()
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -588,6 +594,7 @@ module Protocol = struct
     | 62 -> let i, b = Wire.read r drag_args in Request (Drag (i, b))
     | 63 -> let p, a, b = Wire.read r seat_args in Request (Seat (p, a, b))
     | 64 -> Wire.read r Wire.unit; Request Sitter
+    | 65 -> Wire.read r Wire.unit; Request Lock
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -656,6 +663,7 @@ module Protocol = struct
     | Drag _ -> Wire.unit
     | Seat _ -> Wire.unit
     | Sitter -> Wire.int
+    | Lock -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)

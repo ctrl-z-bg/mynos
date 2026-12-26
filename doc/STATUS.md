@@ -5604,3 +5604,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   first start; step 4 (mynos-t6ra.4): the gate (Ctrl-Alt-Home) and another user's
   desktop at the same screen, by the system's displayd. tests/users/switch.py
   (lane k). MyNOX's 37 checks pass with the users. To try it: tools/two-users.sh.
+- **2026-12-26** — (branch `users`) The password after the screensaver, and the
+  microphone and camera of who is at the screen for pages and calls too
+  (mynos-t6ra.4; display/1 65 `lock`, `call_for` in webaudio/1 and rtc/1).
+  tests/users/lock.py, calls.py (lane k).

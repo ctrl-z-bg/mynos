@@ -5135,3 +5135,29 @@ is silent and dark until that user is back.
 
 **Lesson.** The gate was safe where I looked, in displayd. A secret typed passes
 through every program between the key and the check: follow it from the key.
+
+## 2026-12-26 — A call went on with another user at the screen (mynos-t6ra.4, branch users)
+
+**Symptom.** The first run of calls.py, a page's call with ale at the screen: the
+tone still heard (0.173), 78 pictures sent in six seconds. The code that should have
+stopped them was there, written the night before and marked "no test runs it".
+
+**Cause.** rtcd asked whether its caller was at the screen. A page's caller is jsd,
+which runs the scripts of every user and is the system's: always allowed. So the
+refusal at the start did nothing for pages either. mediad's microphone nodes had no
+check at all.
+
+**Fix.** jsd says for which browser it calls (`call_for`), believed only from a
+program of the system. mediad and rtcd keep each listener's user and look twice a
+second who is at the screen: the others' get nothing, and with nobody left the
+device is let go. The camera kept one program for all who showed it: the last one
+decided for the others; now each its own.
+
+**The same day, the lock.** The key that wakes the screen came as two events, its
+scan code and its text: the first opened the gate, the second was typed into the
+password, always wrong at the first try. Its check in the test passed at first
+because the gate was already there from the failure before: a check of "it appears"
+has to see that it was not there.
+
+**Lesson.** A service that works for others hides them: ask who the work is for, not
+who calls. And the untested half was the broken one.

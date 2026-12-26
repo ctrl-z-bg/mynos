@@ -153,7 +153,7 @@ once, started by a program of user 0.
 | the screen | who the console is for | displayd |
 | the console | who the console is for, and who that user became there (`su`) | consoled |
 | the clipboard | one each | clipboard |
-| microphone, camera | who is at the screen (step 4) | soundd, uvcd, mediad, rtcd |
+| microphone, camera | who is at the screen (step 4) | soundd, uvcd, mediad, rtcd; jsd says for whom |
 | the network's settings (Wi-Fi, the VPN), ports below 1024 | administrators | wifid, iwmd, athd and the others, netd |
 | the model (llmd) | administrators and the group `llm`: it is paid for | llmd |
 | answers to what is asked | administrators, and a person as before; others see only their own questions | approvalsd |
@@ -240,8 +240,15 @@ finds their desktop as they left it; the others' go on, unseen.
   displayd's alone: consoled gives the raw mode that a program of the system holds
   to nobody else until it is given back.
 - **The microphone and the camera** are for who is at the screen, whoever it is
-  (`sitter`, asked of displayd). A recording begun before is stopped, a call sends
-  silence and no picture until its user is back.
+  (`sitter`, asked of displayd). A recording begun before is stopped; a call sends
+  silence and no picture, and a page hears and sees nothing, until its user is back;
+  the devices are free for the other meanwhile. Pages ask through jsd, a program of
+  the system: it says for which browser (`call_for`, webaudio/1 and rtc/1), and
+  mediad and rtcd take that word from the system's programs only.
+- **After the screensaver** the gate, where the first user has a password: the first
+  key, or the pointer moved, shows it, and that key is not typed into the password.
+  Another user's desktop left alone goes to the gate too, after the time the first
+  user's screensaver waits (ten minutes if it never waited), a film in it or not.
 - While a seat or the gate is shown, the first user's viewers (vncd, a screenshot)
   get black and type nothing, and that user's programs neither end the session
   nor change the screen's size or workspace: ending it would leave who sits there
@@ -254,7 +261,7 @@ one, the first user's too. Here the first user's windows are the main one's
 own, as always: who is alone pays no copy, and nothing changes in their path. If
 Alessandro prefers them all equal, it is the first user's session that moves.
 
-**Not done:** the screensaver does not lock; a video in a seat is drawn, not on the
+**Not done:** a video in a seat is drawn, not on the
 display controller's planes; at most four others at once. **Not measured:** the extra
 copy on a Raspberry (each frame of a seat is copied once more). Never run on a real
 machine.

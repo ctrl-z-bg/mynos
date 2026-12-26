@@ -2,6 +2,7 @@
 (two.py, doors.py; mynos-t6ra): its disk, its keyboard, ssh from here as
 anybody. EXT2=1: the disk an ext2 one. USERS_PORT: the host's port for ssh.
 KEEPDIR: the files kept there."""
+from pathlib import Path
 import glob, os, re, shutil, signal, subprocess, sys, tarfile, tempfile, time
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here)); os.chdir(root)
 os.environ["PATH"] += ":/usr/sbin:/sbin"
@@ -17,8 +18,8 @@ def say(what, ok, more=""):
     failed += not ok
     print("users: %s: %s: %s" % (kind, what, "ok" if ok else "FAIL " + more[-900:]), flush=True)
 
-def disk(more={}):
-    """more: files of its own, by their path on the disk"""
+def disk(more={}, folders=()):
+    """more: files of its own (text, or a file to copy: Path), by their path on the disk; folders for them"""
     r = D + "/root"; shutil.rmtree(r, ignore_errors=True)
     for d in ("etc/secrets/ssh", "home/user", "var/log", "local/bin", "local/pkg/services", "local/pkg/nettools"): os.makedirs(r + "/" + d)
     open(r + "/home/user/mine.txt", "w").write("cesare's own\n")
@@ -34,7 +35,10 @@ def disk(more={}):
     shutil.copy(r + "/local/pkg/nettools/nettools.byte", r + "/local/bin/nettools.byte")
     shutil.copy("tests/mounts/fsdirect.byte", r + "/local/bin/fsdirect.byte")
     for f in glob.glob("tests/users/*.byte"): shutil.copy(f, r + "/local/bin/" + os.path.basename(f))
-    for f, text in more.items(): open(r + "/" + f, "w").write(text)
+    for f in folders: os.makedirs(r + "/" + f, exist_ok=True)
+    for f, text in more.items():
+        if isinstance(text, Path): shutil.copy(text, r + "/" + f)
+        else: open(r + "/" + f, "w").write(text)
     img = D + "/disk.img"
     if os.path.exists(img): os.remove(img)
     if ext2: run("tools/ext2-disk.py", "make", img, "64", r, check=True)
@@ -44,13 +48,13 @@ def disk(more={}):
     return img
 
 class Machine:
-    def __init__(self, img, n, prompt=r"mynos:/"):
+    def __init__(self, img, n, prompt=r"mynos:/", mem=512):
         self.log, self.mon, self.typed = D + "/log%d" % n, D + "/mon%d" % n, 100
         open(self.log, "w").close()
         lib = subprocess.check_output(["tools/ocamlrun-path.sh"], text=True).strip()
         self.q = subprocess.Popen(["tools/run-qemu.sh", lib, "services/registry/registry", "services/fs/memrofs/memrofsd", "system/ramdisk.dsk",
-            "--", "-display", "none", "-serial", "null", "-serial", "file:" + self.log, "-monitor", "unix:%s,server,nowait" % self.mon],
-            env=dict(os.environ, DISK=img, MEM="512", SOUND="none", NET="1", NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:%d-:22" % port),
+            "--", "-machine", "vmport=off", "-display", "none", "-serial", "null", "-serial", "file:" + self.log, "-monitor", "unix:%s,server,nowait" % self.mon],
+            env=dict(os.environ, POINTER="mouse", DISK=img, MEM=str(mem), SOUND="none", NET="1", NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:%d-:22" % port),
             stdout=open(D + "/qemu%d" % n, "w"), stderr=subprocess.STDOUT, start_new_session=True)
         self.up = self.wait(prompt, 60)
         time.sleep(slow)
@@ -95,6 +99,16 @@ def answers(user, pw):
         if "in-42" in t: return True, t
         time.sleep(2)
     return False, t
+
+def shot(m, name):
+    """the screen: width, height, its pixels, 3 bytes each"""
+    f = "%s/%s.ppm" % (D, name)
+    run("socat", "-", "UNIX-CONNECT:" + m.mon, input=("screendump %s\n" % f).encode()); time.sleep(1)
+    b = open(f, "rb").read(); w, h = map(int, b.split(b"\n", 2)[1].split()); return w, h, b.split(b"\n", 3)[3]
+def at(a, x, y): i = (y * a[0] + x) * 3; return a[2][i:i + 3].hex()
+def differ(a, b): return sum(1 for i in range(a[0] * 3 * 24, min(len(a[2]), len(b[2])), 3 * 53) if a[2][i:i + 3] != b[2][i:i + 3])
+GATE = "14283c"
+def at_gate(a): return at(a, 5, 700) == GATE and at(a, 1000, 40) == GATE
 
 def finish(m):
     m.end()

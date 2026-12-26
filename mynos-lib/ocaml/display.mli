@@ -119,6 +119,7 @@ type _ request =
   | Drag : int * bool -> unit request
   | Seat : int * int * int -> unit request   (** the main displayd's port, its screen's size *)
   | Sitter : int request                     (** who is at the screen; 0 no session, -1 being asked *)
+  | Lock : unit request                      (** the gate at the next key: the screensaver's *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

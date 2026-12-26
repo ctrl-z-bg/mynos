@@ -34,6 +34,7 @@ let () =
   try_ "port 80" (fun () -> let c = Net.connect () in Net.call c (Net.Close (Net.call c (Net.Listen 81))));
   try_ "vpn" (fun () -> Net.call (Net.connect ()) Net.Wg_down);
   try_ "microphone" (fun () -> ignore (Sound.call (Sound.connect ()) (Sound.Record 48000)));
+  try_ "camera" (fun () -> let m = Media.open_session () in Media.camera_attach m; Media.close m);
   try_ "signal init" (fun () -> Users.call (Users.Signal (1, 9)));
   Printf.printf "tries: clipboard: %S\n" (try Clipboard.call Clipboard.Get with _ -> "(none)");
   if Array.length Sys.argv > 1 then Clipboard.call (Clipboard.Set Sys.argv.(1))

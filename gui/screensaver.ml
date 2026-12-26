@@ -1,4 +1,5 @@
-(* screensaver: the Labyrinth when nobody is there, then the screen off
+(* screensaver: the Labyrinth when nobody is there, then the screen off; who
+   comes back gives the password, if there is one (displayd's gate)
    (mynos-o31g; doc/decisions/gui.md).
 
      screensaver          show it now
@@ -83,9 +84,17 @@ let show d dark =
       moved && not early
     | Tick | Focus _ | Key_up _ | Resize _ | Moved _ | Animation_ended _ -> false in
   let rec until_woken () = if not (wakes (Display.next_event win)) then until_woken () in
+  (* from now on who is back finds the gate (displayd's, where there is a
+     password): asked when the Enter that started us is let go *)
+  let locked = ref false in
+  let lock () = if not !locked && Mynos.uptime () -. start >= 0.7 then begin
+      locked := true;
+      try Display.call d Display.Lock with Ipc.Remote_error _ -> ()
+    end in
   let picture = Labyrinth.start (Gfx.load_mask "/share/mynos-logo-2x.pgm") w h in
   let rec go next =
     let now = Mynos.uptime () in
+    lock ();
     if now -. start >= dark then begin
       Gfx.fill win.pixels 0 0 w h 0;
       Display.damage win;
