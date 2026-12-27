@@ -741,7 +741,7 @@ struct window {
   unsigned int * buf[2];
   unsigned long buf_phys[2];
   int buf_blk[2], nbuf, bufp, buf_shown;
-  int shows_n, shown_y0, shown_y1;      /* (its shows, the rows changed at the last: buf_clean) */
+  int due[2][2];                        /* (each buffer's rows to write back at its next show: rows_due) */
   /* the shown buffer the controller's element itself (no copy: celem),
      and a show's answer held until the controller shows it (show_ch, the
      commit show_seq; at the latest at show_until) */
@@ -825,7 +825,7 @@ struct dlayer {
   unsigned int * buf[2];
   unsigned long phys[2];
   int blk[2];
-  int rx, ry, rw, rh;
+  int due[2][2];                       /* (each buffer's rows to write back at its next show: rows_due) */
   int show_ch;
   unsigned int show_seq;
   long show_until;
@@ -2756,25 +2756,36 @@ static void dcache_clean(const void * p, size_t n)
 #endif
 }
 
-/* a window's buffer k shown, rows y to y + h changed: written back from
-   the caches, those rows and the last show's (two buffers: the one shown
-   now missed the last change too), all of it at a buffer's first shows.
-   All of it each time, 2.3 MB of Ariadne's on the Pi 400 at each of its
+/* two buffers shown in turn, rows y0 to y1 changed at this show, of buffer
+   k: what changed is copied into the other too (Gui.present_buffers), and
+   is to be written back when that one is shown. Kept for each, until its
+   own show: the last show's rows alone, as it was, lost those of the show
+   before it when the same buffer was shown twice (Ariadne's bar, then its
+   page's part), and the other came with old cache lines in them, thin
+   lines on the owner's Pi 500 (mynos-vcrn). The rows of k, in a and b */
+static void rows_due(int due[2][2], int n, int k, int y0, int y1, int h, int * a, int * b)
+{
+  int i;
+  if (y0 < 0) y0 = 0;
+  if (y1 > h) y1 = h;
+  for (i = 0; i < n && y0 < y1; i++) {
+    if (due[i][0] >= due[i][1]) { due[i][0] = y0; due[i][1] = y1; continue; }
+    if (y0 < due[i][0]) due[i][0] = y0;
+    if (y1 > due[i][1]) due[i][1] = y1;
+  }
+  *a = due[k][0]; *b = due[k][1];
+  due[k][0] = due[k][1] = 0;
+}
+
+/* a window's buffer k shown, rows y to y + h changed (h 0: all): written
+   back from the caches, those rows and what this buffer missed. All of it
+   each time, 2.3 MB of Ariadne's on the Pi 400 at each of its
    scroll frames (its scrollbar's rows shown with its band): the present
    then reached the list late, mynos-b9xa.9, 2026-12-21 */
 static void buf_clean(struct window * w, int k, int y, int h)
 {
-  int y0 = y, y1 = y + h;
-  if (y0 < 0) y0 = 0;
-  if (y1 > w->h || h <= 0) { if (h <= 0) y0 = 0; y1 = w->h; }
-  if (w->shows_n < w->nbuf) { y0 = 0; y1 = w->h; }
-  else {
-    if (w->shown_y0 < y0) y0 = w->shown_y0;
-    if (w->shown_y1 > y1) y1 = w->shown_y1;
-  }
-  w->shows_n++;
-  if (h <= 0) { w->shown_y0 = 0; w->shown_y1 = w->h; }   /* (none said: all of it) */
-  else { w->shown_y0 = y < 0 ? 0 : y; w->shown_y1 = y + h > w->h ? w->h : y + h; }
+  int y0, y1;
+  rows_due(w->due, w->nbuf, k, h <= 0 ? 0 : y, h <= 0 ? w->h : y + h, w->h, &y0, &y1);
   if (y0 < y1) dcache_clean(w->buf[k] + (size_t)y0 * w->bufp, (size_t)(y1 - y0) * w->bufp * 4);
 }
 
@@ -6920,8 +6931,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     reply_unit(ch);
     /* a window on the whole screen keeps the keys: a new one, behind
        it, would take them unseen */
+    appear(w);                           /* (before the focus composes it: seen whole, gone, then fading in) */
     if (w->shown && (fullscreen < 0 || !win[fullscreen].used)) set_focus(w - win);
-    appear(w);
     compose_window(w);
     break;
   }
@@ -7367,8 +7378,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->drawn = 1; w->shown = w->desk == cur_desk;
     BAR_CHANGED();
     reply_unit(ch);
+    appear(w);                           /* (before the focus composes it: seen whole, gone, then fading in) */
     if (w->shown && (fullscreen < 0 || !win[fullscreen].used)) set_focus(w - win);
-    appear(w);
     compose_window(w);
     break;
   }
@@ -7676,7 +7687,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       }
       memset(w->buf[k], 0xFF, (size_t)bp * w->h * 4);
     }
-    w->nbuf = 2; w->bufp = bp; w->buf_shown = -1; w->shows_n = 0;
+    w->nbuf = 2; w->bufp = bp; w->buf_shown = -1;
+    for (k = 0; k < 2; k++) { w->due[k][0] = 0; w->due[k][1] = w->h; }   /* (all of each, at its first show) */
     wire_writer_init(&o);
     wire_reply_ok(&o);
     wire_put_int(&o, 2);
@@ -7706,10 +7718,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     }
     if (!w->drawn) {                     /* (its first: as attach) */
       w->drawn = 1; w->shown = w->desk == cur_desk;
+      appear(w);
       BAR_CHANGED();
       if (w->shown && (fullscreen < 0 || !win[fullscreen].used)) set_focus(w - win);
       reply_unit(ch);
-      appear(w);
       compose_window(w);
       break;
     }
@@ -7769,6 +7781,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     l->used = 1; l->id = next_layer_id++; l->win = (int)(w - win);
     l->x = lx; l->y = ly; l->w = lw; l->h = lh; l->bw = bw; l->bh = bh; l->pitch = pitch; l->n = count;
     l->alpha = flags & 1; l->shown = -1; l->show_ch = -1; l->op = 255;
+    for (k = 0; k < 2; k++) l->due[k][1] = bh;   /* (all of each, at its first show, whatever it says) */
     for (k = 0; k < count; k++) memset(l->buf[k], l->alpha ? 0 : 0xFF, (size_t)pitch * bh * 4);
     wire_writer_init(&o);
     wire_reply_ok(&o);
@@ -7834,19 +7847,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       if (l->show_ch >= 0) { reply_error(ch, "layer_show: the one before not answered yet"); return; }
       /* (written back from the caches: the rows changed now and, with two
          buffers, those changed for the one shown before) */
-      sy0 = l->bh; sy1 = 0;
-      if (dw > 0 && dh > 0) { sy0 = y; sy1 = y + dh; }
-      if (l->shown < 0) { sy0 = 0; sy1 = l->bh; }   /* (its first: all of it, whatever it says) */
-      if (l->n > 1 && l->rw > 0 && l->rh > 0) {
-        if (l->ry < sy0) sy0 = l->ry;
-        if (l->ry + l->rh > sy1) sy1 = l->ry + l->rh;
-      }
-      if (sy0 < 0) sy0 = 0;
-      if (sy1 > l->bh) sy1 = l->bh;
-      if ((vl_has_shown() || w->clifted) && sy0 < sy1)
+      sy0 = sy1 = 0;
+      if (vl_has_shown() || w->clifted) rows_due(l->due, l->n, k, y, dw > 0 && dh > 0 ? y + dh : y, l->bh, &sy0, &sy1);
+      if (sy0 < sy1)
         dcache_clean(l->buf[k] + (size_t)sy0 * l->pitch, (size_t)(sy1 - sy0) * l->pitch * 4);
       l->shown = k; l->ox = ox; l->oy = oy; l->gstale = 1;
-      l->rx = x; l->ry = y; l->rw = dw; l->rh = dh;
     }
     /* then the screen: the controller's elements told; what displayd
        draws, drawn where it was and where it is */
@@ -7965,18 +7970,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       if (had) { GROW(a0, b0, a1, b1); if (soft) SGROW(a0, b0, a1, b1); }
       if (e[i].kind == 1) { l->x = e[i].x; l->y = e[i].y; l->w = e[i].w; l->h = e[i].h; }
       else {
-        int y0 = l->bh, y1 = 0, k = e[i].k;
-        if (e[i].w > 0 && e[i].h > 0) { y0 = e[i].y; y1 = e[i].y + e[i].h; }
-        if (l->shown < 0) { y0 = 0; y1 = l->bh; }      /* (its first: all of it, whatever it says) */
-        if (l->n > 1 && l->rw > 0 && l->rh > 0) {
-          if (l->ry < y0) y0 = l->ry;
-          if (l->ry + l->rh > y1) y1 = l->ry + l->rh;
-        }
-        if (y0 < 0) y0 = 0;
-        if (y1 > l->bh) y1 = l->bh;
-        if ((vl_has_shown() || w->clifted) && y0 < y1) dcache_clean(l->buf[k] + (size_t)y0 * l->pitch, (size_t)(y1 - y0) * l->pitch * 4);
+        int y0 = 0, y1 = 0, k = e[i].k;
+        if (vl_has_shown() || w->clifted)
+          rows_due(l->due, l->n, k, e[i].y, e[i].w > 0 && e[i].h > 0 ? e[i].y + e[i].h : e[i].y, l->bh, &y0, &y1);
+        if (y0 < y1) dcache_clean(l->buf[k] + (size_t)y0 * l->pitch, (size_t)(y1 - y0) * l->pitch * 4);
         l->shown = k; l->ox = e[i].ox; l->oy = e[i].oy; l->gstale = 1;
-        l->rx = e[i].x; l->ry = e[i].y; l->rw = e[i].w; l->rh = e[i].h;
       }
       if (l->shown >= 0 && layer_clip(l, w, &a0, &b0, &a1, &b1)) { GROW(a0, b0, a1, b1); if (soft) SGROW(a0, b0, a1, b1); }
     }
@@ -7987,6 +7985,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       if (!w->shown) {
         first = 1;
         w->shown = 1;
+        appear(w);
         BAR_CHANGED();
         if (fullscreen < 0 || !win[fullscreen].used) set_focus(slot);
       } else if (sw > 0 && sh > 0) { GROW(sx, sy, sx + sw, sy + sh); if (!w->celem) SGROW(sx, sy, sx + sw, sy + sh); }
@@ -7995,7 +7994,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (uy0 < 0) uy0 = 0;
     if (ux1 > w->w) ux1 = w->w;
     if (uy1 > w->h) uy1 = w->h;
-    if (first) { reply_unit(ch); appear(w); compose_window(w); break; }
+    if (first) { reply_unit(ch); compose_window(w); break; }
     if (!w->shown) { reply_unit(ch); break; }
     if (w->clifted) { reply_unit(ch); video_sync(); break; }   /* (on planes: as they are now, mynos-tpsh) */
     kz = ZK(w);
