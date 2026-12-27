@@ -5149,12 +5149,17 @@ static int window_at(int x, int y)
 /* arg: its argument, or NULL */
 static void spawn_program(const char * path, const char * arg)
 {
-  static char * envp[] = { "PATH=/usr/local/bin:/bin:/sbin", "HOME=/home/user", "OCAMLLIB=/lib/ocaml", NULL };
+  /* (its home: another user's displayd has it from login, /home/NAME; the
+     system's starts it through login below, which says it) */
+  static char home[300];
+  static char * envp[] = { "PATH=/usr/local/bin:/bin:/sbin", home, "OCAMLLIB=/lib/ocaml", NULL };
+  const char * h = getenv("HOME");
   char * argv[] = { "ocamlrun", (char *)path, (char *)arg, NULL };
   /* the session's programs are its user's: ours, or if we are the system's
      displayd that of the one the console is for (doc/decisions/users.md) */
   char * user[] = { "login", "-f", "-", "/bin/ocamlrun", (char *)path, (char *)arg, NULL };
   int users = getuid() == 0 && mynos_registryLookUp("users") >= 0;
+  snprintf(home, sizeof home, "HOME=%s", h && !strncmp(h, "/home/", 6) && strlen(h) < 256 ? h : "/home/user");
   if (mynos_spawnPriv(users ? "/bin/login" : "/bin/ocamlrun", users ? user : argv, envp, 0) < 0)
     mynos_log("displayd: cannot start %s\n", path);
 }
