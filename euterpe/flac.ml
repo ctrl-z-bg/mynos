@@ -35,7 +35,10 @@ let byte r =
   Char.code b
 
 (* [n] bits (n up to 32), unsigned *)
-let bits r n =
+let rec bits r n =
+  (* (the cache holds n + 7 bits: past 24, in two reads, within a 31-bit
+     int on a 32-bit OCaml: a 24-bit stream's side channel has 25) *)
+  if n > 24 then (let hi = bits r (n - 16) in (hi lsl 16) lor bits r 16) else begin
   while r.nbits < n do
     r.cache <- (r.cache lsl 8) lor byte r;
     r.nbits <- r.nbits + 8
@@ -44,6 +47,7 @@ let bits r n =
   let v = (r.cache lsr r.nbits) land ((1 lsl n) - 1) in
   r.cache <- r.cache land ((1 lsl r.nbits) - 1);
   v
+  end
 
 let sbits r n =
   if n = 0 then 0 else
@@ -73,7 +77,7 @@ type info = {
 }
 
 let read_header r =
-  if bits r 32 <> 0x664C6143 then bad "not a FLAC file";
+  if bits r 16 <> 0x664C || bits r 16 <> 0x6143 then bad "not a FLAC file";          (* fLaC *)
   let info = ref None in
   let last = ref false in
   while not !last do
@@ -86,7 +90,10 @@ let read_header r =
       let rate = bits r 20 in
       let channels = bits r 3 + 1 in
       let bps = bits r 5 + 1 in
-      let total = (bits r 4 lsl 32) lor bits r 32 in
+      (* (36 bits: past an int on a 32-bit OCaml: 0 then, unknown) *)
+      let hi = bits r 4 in let mid = bits r 16 in let lo = bits r 16 in
+      let total = Int64.(add (shift_left (of_int hi) 32) (add (shift_left (of_int mid) 16) (of_int lo))) in
+      let total = if Int64.compare total (Int64.of_int max_int) > 0 then 0 else Int64.to_int total in
       for _ = 1 to 16 do ignore (bits r 8) done;          (* the MD5 *)
       info := Some { rate; channels; bps; total; max_block }
     end else for _ = 1 to len do ignore (bits r 8) done
@@ -113,12 +120,8 @@ let residual r (out : int array) order n =
 
 let fixed_coefs = [| [||]; [| 1 |]; [| 2; -1 |]; [| 3; -3; 1 |]; [| 4; -6; 4; -1 |] |]
 
-let predict (s : int array) order coefs shift n =
-  for i = order to n - 1 do
-    let acc = ref 0 in
-    for j = 0 to order - 1 do acc := !acc + coefs.(j) * s.(i - 1 - j) done;
-    s.(i) <- s.(i) + (!acc asr shift)
-  done
+(* (the sum's width by the word size: wide.ml) *)
+let predict = Wide.predict
 
 let subframe r (s : int array) bps n =
   if bits r 1 <> 0 then bad "a subframe's padding bit set";

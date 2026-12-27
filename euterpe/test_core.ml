@@ -14,7 +14,7 @@ let () =
       let body = Wav.encode ~dither:(fun () -> 0.5) depth a 0 6 in
       let file = Wav.header ~depth ~channels:2 ~rate:48000 ~frames:3 () ^ body in
       let read o l = if o >= String.length file then "" else String.sub file o (min l (String.length file - o)) in
-      match Wav.parse ~read ~size:(String.length file) with
+      match Wav.parse ~read ~size:(Int64.of_int (String.length file)) with
       | Error e -> check (name ^ ": parsed (" ^ e ^ ")") false
       | Ok i ->
         check (name ^ ": channels, rate, frames") (i.channels = 2 && i.rate = 48000 && i.frames = 3);
@@ -26,13 +26,13 @@ let () =
   let h = Wav.header ~depth:Wav.Pcm24 ~channels:2 ~rate:48000 ~frames:800_000_000 () in
   check "rf64: past 4 GB" (String.sub h 0 4 = "RF64");
   let read o l = if o >= String.length h then "" else String.sub h o (min l (String.length h - o)) in
-  (match Wav.parse ~read ~size:(String.length h + 4_800_000_000) with
+  (match Wav.parse ~read ~size:(Int64.add (Int64.of_int (String.length h)) 4_800_000_000L) with
    | Ok i -> check "rf64: its frames from ds64" (i.frames = 800_000_000 && i.bits = 24)
    | Error e -> check ("rf64: parsed (" ^ e ^ ")") false);
-  check "not a wav" (Result.is_error (Wav.parse ~read:(fun _ _ -> "hello world!") ~size:12));
+  check "not a wav" (Result.is_error (Wav.parse ~read:(fun _ _ -> "hello world!") ~size:12L));
   let h = Wav.header ~rf64:true ~depth:Wav.Pcm16 ~channels:1 ~rate:8000 ~frames:4 () ^ "\001\000\002\000\003\000\004\000" in
   check "rf64 forced: small, read" (String.sub h 0 4 = "RF64" &&
-    match Wav.parse ~read:(fun o l -> String.sub h o (min l (String.length h - o))) ~size:(String.length h) with
+    match Wav.parse ~read:(fun o l -> String.sub h o (min l (String.length h - o))) ~size:(Int64.of_int (String.length h)) with
     | Ok i -> i.frames = 4 | Error _ -> false)
 
 (* ---- resampling (mynos-dchy.12) ---- *)
@@ -489,7 +489,7 @@ let () =
   let pcm = String.init (n * 6) (fun _ -> Char.chr (Random.State.int rnd 256)) in
   let file = Wav.header ~depth:Wav.Pcm24 ~channels:2 ~rate:48000 ~frames:n () ^ pcm in
   let read o l = String.sub file o (min l (String.length file - o)) in
-  match Wav.parse ~read ~size:(String.length file) with
+  match Wav.parse ~read ~size:(Int64.of_int (String.length file)) with
   | Error e -> check ("unity: parsed " ^ e) false
   | Ok i ->
     let src = Array.make (2 * n) 0. in
@@ -560,7 +560,50 @@ let () =
   (match Peaks.of_string (Peaks.to_string p) with
    | Some q -> check "peaks: saved and loaded" (q.frames = frames && Peaks.range q 0 20000 20256 = Peaks.range p 0 20000 20256)
    | None -> check "peaks: loaded" false);
-  check "peaks: not a peaks file" (Peaks.of_string "hello" = None)
+  check "peaks: not a peaks file" (Peaks.of_string "hello" = None);
+  (* through a channel, a piece at a time (a 32-bit OCaml's strings) *)
+  let f = Filename.temp_file "eut" ".peaks" in
+  Out_channel.with_open_bin f (fun oc -> Peaks.save oc p);
+  (match In_channel.with_open_bin f Peaks.load with
+   | Some q -> check "peaks: saved and loaded through a channel" (q.frames = frames && Peaks.range q 0 20000 20256 = Peaks.range p 0 20000 20256)
+   | None -> check "peaks: loaded through a channel" false);
+  Sys.remove f
+
+(* ---- what differs by word size (mynos-dchy.31): FLAC's prediction, 24-bit
+   samples and 32 coefficients of 15 bits (a 45-bit sum), against Int64 ---- *)
+let () =
+  Random.init 31;
+  let n = 4096 and order = 32 and shift = 14 in
+  let coefs = Array.init order (fun _ -> Random.int 32768 - 16384) in
+  let s = Array.init n (fun _ -> Random.int (1 lsl 24) - (1 lsl 23)) in
+  (* (each step from a history of 24-bit samples, as a real stream's: one
+     output against the sum made in Int64) *)
+  let ok = ref true in
+  for i = order to n - 1 do
+    let w = Array.sub s (i - order) (order + 1) in
+    let acc = ref 0L in
+    for j = 0 to order - 1 do acc := Int64.add !acc (Int64.mul (Int64.of_int coefs.(j)) (Int64.of_int w.(order - 1 - j))) done;
+    let want = s.(i) + Int64.to_int (Int64.shift_right !acc shift) in
+    Wide.predict w order coefs shift (order + 1);
+    if w.(order) <> want then ok := false
+  done;
+  check (Printf.sprintf "FLAC prediction (%d-bit ints): 45-bit sums as Int64's" Sys.int_size) !ok;
+  (* a real 24-bit stream (the package's York Minster): its samples' sum the
+     same on either word size (25-bit side channels once overflowed the
+     bit reader's cache on 31-bit ints) *)
+  let f = "../../packages/euterpe/irs/york-minster.flac" in
+  if Sys.file_exists f then begin
+    let ic = open_in_bin f in
+    let n = ref 0 and peak = ref 0 and sum = ref 0 in
+    ignore (Flac.decode (fun b o l -> input ic b o l) (fun chans k ->
+        for fr = 0 to k - 1 do
+          Array.iter (fun c -> let v = c.(fr) in if abs v > !peak then peak := abs v; sum := (!sum * 31 + v) land 0xFFFFFF) chans;
+          incr n
+        done));
+    close_in ic;
+    check (Printf.sprintf "FLAC 24-bit (%d-bit ints): %d frames, peak %d, sum %06x (476730, 7465861, a33420)" Sys.int_size !n !peak !sum)
+      (!n = 476730 && !peak = 7465861 && !sum = 0xa33420)
+  end
 
 let () =
   if !failures = 0 then print_endline "euterpe core: all checks passed"

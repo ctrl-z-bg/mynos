@@ -127,7 +127,13 @@ for spec in packages/*/spec; do
     d=$stage/$NAME
     rm -rf "$d"; mkdir -p "$d/src"
     # a source may be another package's (../view/png.ml): kept by its name
-    for f in $SOURCES; do cp "$SRC/$f" "$d/src/"; done
+    # (a variant not generated in SRC: this OCaml's word size's file)
+    for f in $SOURCES; do
+        case " $VARIANTS " in
+            *" $f "*) [ -e "$SRC/$f" ] || { cp "$SRC/${f%.ml}_$(ocamlc -config-var word_size).ml" "$d/src/$f"; continue; } ;;
+        esac
+        cp "$SRC/$f" "$d/src/"
+    done
     for v in $VARIANTS; do cp "$SRC/${v%.ml}_32.ml" "$SRC/${v%.ml}_64.ml" "$d/src/"; done
     # (the word size: its bytecode's, with variants; the least it needs, else)
     ws=$WORD_SIZE

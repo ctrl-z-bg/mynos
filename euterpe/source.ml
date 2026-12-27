@@ -14,7 +14,8 @@ type t = {
 
 let cache_dir = "/home/user/.euterpe"
 
-let file_size path = try (Unix.stat path).Unix.st_size with Unix.Unix_error _ -> -1
+(* (Int64: a file past 1 GB is past a 31-bit int) *)
+let file_size path = try (Unix.LargeFile.stat path).Unix.LargeFile.st_size with Unix.Unix_error _ -> -1L
 let mtime path = try int_of_float (Unix.stat path).Unix.st_mtime with Unix.Unix_error _ -> 0
 
 (* a file's mark for the cache: its size, its time, and a digest of its
@@ -24,19 +25,30 @@ let mark path =
   let size = file_size path in
   let ends = try
       In_channel.with_open_bin path (fun ic ->
-          let get off = In_channel.seek ic (Int64.of_int off); Option.value (In_channel.really_input_string ic (min 65536 (size - off))) ~default:"" in
-          get 0 ^ get (max 0 (size - 65536)))
-    with Sys_error _ -> "" in
-  Printf.sprintf "%d.%d.%s" size (mtime path) (String.sub (Digest.to_hex (Digest.string ends)) 0 12)
+          let get off = In_channel.seek ic off;
+            Option.value (In_channel.really_input_string ic (Int64.to_int (Int64.min 65536L (Int64.sub size off)))) ~default:"" in
+          get 0L ^ get (Int64.max 0L (Int64.sub size 65536L)))
+    with Sys_error _ | Invalid_argument _ -> "" in
+  Printf.sprintf "%Ld.%d.%s" size (mtime path) (String.sub (Digest.to_hex (Digest.string ends)) 0 12)
 
 (* the waveform's file: by the source's name and mark *)
 let peaks_path path = Printf.sprintf "%s/%s.%s.peaks" cache_dir (Filename.basename path) (mark path)
 
-let read_at ic off len =
-  In_channel.seek ic (Int64.of_int off);
+(* [len] bytes from [off] (an Int64), fewer at the end *)
+let read_at64 ic off len =
+  In_channel.seek ic off;
   match In_channel.really_input_string ic len with
   | Some s -> s
-  | None -> (In_channel.seek ic (Int64.of_int off); In_channel.input_all ic |> fun s -> if String.length s > len then String.sub s 0 len else s)
+  | None ->
+    In_channel.seek ic off;
+    let b = Bytes.create len in
+    let got = In_channel.input ic b 0 len in
+    let rec more got = if got >= len then got else match In_channel.input ic b got (len - got) with 0 -> got | k -> more (got + k) in
+    Bytes.sub_string b 0 (more got)
+let read_at ic off len = read_at64 ic (Int64.of_int off) len
+
+(* where frame [f]'s bytes are *)
+let frame_at info f = Int64.(add (of_int info.Wav.data_offset) (mul (of_int f) (of_int (Wav.bytes_per_frame info))))
 
 (* [n] frames from [start]: interleaved floats and the channels; past the
    end, zeros *)
@@ -46,7 +58,7 @@ let read s start n =
   let a = max 0 start and b = min s.info.Wav.frames (start + n) in
   if b > a then begin
     let bpf = Wav.bytes_per_frame s.info in
-    let bytes = Mutex.protect s.lock (fun () -> read_at s.ic (s.info.Wav.data_offset + a * bpf) ((b - a) * bpf)) in
+    let bytes = Mutex.protect s.lock (fun () -> read_at64 s.ic (frame_at s.info a) ((b - a) * bpf)) in
     let got = String.length bytes / bpf in
     Wav.decode s.info bytes 0 got out ((a - start) * ch)
   end;
@@ -62,7 +74,7 @@ let compute_peaks ic info progress =
   let rec go f =
     if f < info.Wav.frames then begin
       let n = min chunk (info.Wav.frames - f) in
-      let bytes = read_at ic (info.Wav.data_offset + f * bpf) (n * bpf) in
+      let bytes = read_at64 ic (frame_at info f) (n * bpf) in
       let n = String.length bytes / bpf in
       if n > 0 then begin
         Wav.decode info bytes 0 n buf 0;
@@ -84,10 +96,9 @@ let open_wav ?(progress = fun _ -> ()) path =
     | Error e -> In_channel.close ic; Error (Filename.basename path ^ ": " ^ e)
     | Ok info ->
       let pp = peaks_path path in
-      let cached = match In_channel.with_open_bin pp In_channel.input_all with
-        | s -> (match Peaks.of_string s with
-            | Some p when p.Peaks.frames = info.Wav.frames && p.Peaks.channels = info.Wav.channels -> Some p
-            | _ -> None)
+      let cached = match In_channel.with_open_bin pp Peaks.load with
+        | Some p when p.Peaks.frames = info.Wav.frames && p.Peaks.channels = info.Wav.channels -> Some p
+        | _ -> None
         | exception Sys_error _ -> None in
       let peaks = match cached with
         | Some p -> p
@@ -95,7 +106,7 @@ let open_wav ?(progress = fun _ -> ()) path =
           let p = compute_peaks ic info progress in
           (try
              (try Unix.mkdir cache_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
-             Out_channel.with_open_bin pp (fun oc -> output_string oc (Peaks.to_string p))
+             Out_channel.with_open_bin pp (fun oc -> Peaks.save oc p)
            with Sys_error _ | Unix.Unix_error _ -> ());
           p in
       Ok { path; name = Filename.basename path; info; peaks; ic; lock = Mutex.create () }
@@ -121,7 +132,7 @@ let open_flac ?(progress = fun _ -> ()) path =
             depth := (if i.Flac.bps <= 16 then Wav.Pcm16 else if i.Flac.bps <= 24 then Wav.Pcm24 else Wav.Float32);
             (* (its length not said, or past 4 GB: RF64 from the start, the
                header the same size at the end) *)
-            rf64 := i.Flac.total = 0 || i.Flac.total * i.Flac.channels * 4 > 0xFFFFFF00;
+            rf64 := i.Flac.total = 0 || Int64.(compare (mul (of_int i.Flac.total) (of_int (i.Flac.channels * 4))) 0xFFFFFF00L) > 0;
             output_string oc (header ()))
             (fun b o l -> In_channel.input ic b o l)
             (fun chans n ->
@@ -237,7 +248,7 @@ let resampled ?(progress = fun _ -> ()) (s : t) rate =
     let tmp = cached ^ ".part" in
     let oc = Out_channel.open_bin tmp in
     Fun.protect ~finally:(fun () -> Out_channel.close oc) (fun () ->
-        output_string oc (Wav.header ~rf64:(total * ch * 4 > 0xFFFF0000) ~depth:Wav.Float32 ~channels:ch ~rate ~frames:total ());
+        output_string oc (Wav.header ~rf64:Int64.(compare (mul (of_int total) (of_int (ch * 4))) 0xFFFF0000L > 0) ~depth:Wav.Float32 ~channels:ch ~rate ~frames:total ());
         let block = 8192 in
         let o = ref 0 in
         while !o < total do
