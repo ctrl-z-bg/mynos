@@ -5780,4 +5780,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   entries `"kind": "pkgsrc"` (`tools/pkg-build-pkgsrc.sh`), their files in
   `/usr/local`, links (copies on FAT), CONF_FILES, `@pkgdep`; removal. A test
   in lane g (`tests/pkgsrc/make.sh`). Where they are published: to decide.
+- **2026-12-27** — pkgsrc for the i386 and AArch64 (mynos-7wqy.38,
+  `ports/pkgsrc/arch.sh`): Lua, zlib, less, git and its dependencies, static;
+  git in 7 minutes on each; Lua, git and less run on MyNOS i386 and AArch64.
 

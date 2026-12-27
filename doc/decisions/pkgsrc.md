@@ -288,6 +288,38 @@ little bigger (the `.so` beside the `.a`).
 Not yet tried shared: Emacs (its build runs what it builds), C++ programs
 (libstdc++ shared would be MyNOS's to carry), i386 and AArch64 (.38).
 
+## The other processors (mynos-7wqy.38)
+
+The container's musl-cross-make compilers for the i386 and AArch64,
+`tooldir.sh` told which (`MYNOS_ARCH`: compilers named as pkgsrc names
+the processor, `i486-pc-linux-musl` for the i386; the processor's MyNOS
+tree for libmynos), `mk.conf.mynos` with `CROSS_MACHINE_ARCH` (a tool
+folder and a cross root for each; OpenSSL's names, `linux-elf`,
+`linux-aarch64`), `ports/pkgsrc/arch.sh ARCH PKGPATH...`. The build
+machine's tools are the x86-64 run's. Static (the default until
+decided); Lua first, on each, then the rest.
+
+| | i386 | AArch64 |
+|---|---|---|
+| Lua (with ncurses, editline, the cross libtool) | 57 s | 57 s |
+| zlib, less | 2 s, 7 s | 2 s, 8 s |
+| git and its 11 (curl, OpenSSL...) | 6 min 42 s | 7 min 23 s |
+| git-base's package | 41.4 MB | 40.8 MB |
+
+Run on MyNOS itself (MyNOX is x86-64 only), from its FAT32 disk: Lua (a
+script with a table of 100,000), `git --version`, `less --version`, on
+the i386 (KVM) and AArch64 (emulated).
+
+Two things the x86-64 run did not show:
+- what pkgsrc builds as a dependency (the cross libtool too) does not get
+  bmake's command line: `MYNOS_SHARED=no` given there, the cross libtool
+  read `yes` from `mk.conf` and every library was to be shared. `arch.sh`
+  writes the kind into `mk.conf` for its run.
+- a package's configure builds a program for the build machine (ncurses'
+  `BUILD_CC`): the build machine's gcc found the cross `ld` on PATH, which
+  for x86-64 and the i386 can link for x86-64 too, by chance, and for
+  AArch64 cannot. `NATIVE_CC` is `/t/native/gcc`, gcc with `-B/usr/bin/`.
+
 ## The choice
 
 **Decided (Cesare, 2026-12-26): pkgsrc**, the way Unix programs reach

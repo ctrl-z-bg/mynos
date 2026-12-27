@@ -10,15 +10,26 @@
 # instead, as loader.md has them: position-independent, linked to MyNOS's
 # libc.mynos.2.so (musl and libmynos in one), started by /lib/ld-mynos;
 # the cross root's C library and start files are then MyNOS's own.
+#
+# MYNOS_ARCH (mynos-7wqy.38): x86_64 (the default), i386 or aarch64; the
+# compilers are named as pkgsrc names that processor (i486-pc-linux-musl
+# for the i386), T is its MyNOS tree (/mynos for the i386, which builds in
+# the sources).
 set -eu
-D=$1; R=$2; T=${T:-/mynos/build/x86_64/tree}; K=$D/kh; MYNOS_ARCH=x86_64
-X=/opt/cross/bin/x86_64-linux-musl
+D=$1; R=$2; K=$D/kh; MYNOS_ARCH=${MYNOS_ARCH:-x86_64}
+case $MYNOS_ARCH in
+    x86_64)  m=x86_64-linux-musl  P=x86_64-pc-linux-musl  t=/mynos/build/x86_64/tree ;;
+    i386)    m=i686-linux-musl    P=i486-pc-linux-musl    t=/mynos ;;
+    aarch64) m=aarch64-linux-musl P=aarch64-pc-linux-musl t=/mynos/build/aarch64/tree ;;
+    *) echo "tooldir.sh: no processor $MYNOS_ARCH" >&2; exit 2 ;;
+esac
+T=${T:-$t}
+X=/opt/cross/bin/$m
 MYNOS_CC=$X-gcc
 . /mynos/ports/target.sh
 # (readlink: musl's realpath asks for it after libmynos has been searched,
 # and would get musl's, a call MyNOS has not: ports/dosbox)
 TARGET_LDFLAGS="$TARGET_LDFLAGS -Wl,-u,readlink"
-P=x86_64-pc-linux-musl
 mkdir -p $D/bin
 for c in gcc g++; do
 cat > $D/bin/$P-$c <<EOS
@@ -90,8 +101,13 @@ ln -sf $P-gcc $D/bin/$P-cc
 ln -sf $P-g++ $D/bin/$P-c++
 for t in ar as ld nm objcopy objdump ranlib readelf strip; do ln -sf $X-$t $D/bin/$P-$t; done
 chmod +x $D/bin/$P-gcc $D/bin/$P-g++ $D/bin/$P-cpp
+# the build machine's compilers (NATIVE_CC, a package's BUILD_CC): its own
+# programs first, /usr/bin's ld; else the cross ld a package's tools put on
+# PATH is the one found (AArch64's cannot link for this machine)
+mkdir -p /t/native
+for c in gcc g++; do printf '#!/bin/sh\nexec /usr/bin/%s -B/usr/bin/ "$@"\n' $c > /t/native/$c; chmod +x /t/native/$c; done
 # the cross root: pkgsrc gives the compilers --sysroot=R
-S=/opt/cross/x86_64-linux-musl
+S=/opt/cross/$m
 mkdir -p $R/usr
 if [ "${MYNOS_SHARED:-}" = yes ]; then
   # (the C library and its start files MyNOS's: libc.so is libc.mynos.2.so,

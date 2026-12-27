@@ -5904,3 +5904,25 @@ when empty.
 its install scripts' comments) was less than porting its tools, and keeps
 one way in.
 
+## 2026-12-27 — pkgsrc for the i386 and AArch64 (mynos-7wqy.38)
+
+**What.** The same packages as the x86-64 trial (Lua, zlib, less, git and
+its dependencies) for the i386 and AArch64, static, with the container's
+musl-cross-make compilers; run on MyNOS itself (MyNOX is x86-64 only):
+Lua, git and less on both.
+
+**Two surprises.**
+- `bmake MYNOS_SHARED=no package` built a shared cross libtool: pkgsrc
+  builds a dependency in a make of its own, which reads `mk.conf` and not
+  the first make's command line; `mk.conf` still had the shared trial's
+  `yes`. The kind goes into `mk.conf` for the run (`arch.sh`).
+- ncurses' configure on AArch64: "the build-compiler /usr/bin/gcc works...
+  no": the build machine's gcc took the first `ld` it found, the cross one
+  a package's tools put on PATH. x86-64's and the i386's binutils link for
+  x86-64 too, so the x86-64 trial never saw it; AArch64's do not.
+  `NATIVE_CC` is a gcc that looks in `/usr/bin` first (`-B/usr/bin/`).
+
+**Lesson.** A trial on one processor proves the recipe for that one: two
+of its parts worked by chance (a variable that happened to match, a linker
+that happened to know x86-64).
+

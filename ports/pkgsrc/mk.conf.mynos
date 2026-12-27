@@ -1,9 +1,14 @@
 # MyNOS: cross builds (pkgsrc trial, mynos-7wqy.7)
 .ifdef BSD_PKG_MK
 USE_CROSS_COMPILE?=		yes
+CROSS_MACHINE_ARCH?=		x86_64	# (bmake CROSS_MACHINE_ARCH=i386 or aarch64: mynos-7wqy.38)
+.if ${CROSS_MACHINE_ARCH} == "x86_64"
 TOOLDIR=			/t/tooldir
 CROSS_DESTDIR=			/t/cross-destdir
-CROSS_MACHINE_ARCH=		x86_64
+.else
+TOOLDIR=			/t/tooldir-${CROSS_MACHINE_ARCH}
+CROSS_DESTDIR=			/t/cross-destdir-${CROSS_MACHINE_ARCH}
+.endif
 CROSS_OPSYS=			MyNOS
 CROSS_OS_VERSION=		2.0
 CROSS_OPSYS_VERSION=		020000
@@ -17,14 +22,18 @@ CROSS_LOCALBASE=		/usr/local
 CROSS_SYSCONFBASE=		/etc
 CROSS_VARBASE=			/var
 ALLOW_VULNERABLE_PACKAGES=	yes
-NATIVE_CC:=		/usr/bin/gcc
-NATIVE_CXX:=		/usr/bin/g++
+NATIVE_CC:=		/t/native/gcc	# (tooldir.sh's: the build machine's own linker first, mynos-7wqy.38)
+NATIVE_CXX:=		/t/native/g++
 READLINE_DEFAULT=	editline	# readline has info files: install-info:run is not cross
 PKG_OPTIONS.curl=	-idn	# libidn2 has info files (install-info:run)
 .if ${MYNOS_SHARED:U} == "yes"
 OPENSSL_HOST.MyNOS-x86_64=	linux-x86_64 no-afalgeng	# OpenSSL s own target names; no AF_ALG (Linux s kernel crypto sockets)
+OPENSSL_HOST.MyNOS-i386=	linux-elf no-afalgeng
+OPENSSL_HOST.MyNOS-aarch64=	linux-aarch64 no-afalgeng
 .else
 OPENSSL_HOST.MyNOS-x86_64=	linux-x86_64 no-shared no-module	# OpenSSL s own target names; static, providers inside libcrypto
+OPENSSL_HOST.MyNOS-i386=	linux-elf no-shared no-module
+OPENSSL_HOST.MyNOS-aarch64=	linux-aarch64 no-shared no-module
 .endif
 .if ${PKGPATH:U} == "devel/git-base"
 # answers to the tests configure would run on MyNOS (musl, libmynos)

@@ -164,6 +164,26 @@ for another program of this kind: what its build runs, done by this
 machine's build of it; what it makes for MyNOS to read (a dump, a
 table), made in MyNOX.
 
+## 8. Another processor: i386, AArch64
+
+The container has musl-cross-make's compilers for the three. The build
+machine's tools (`/t/pkg`) serve them all; MyNOS's side has its own tool
+folder, cross root and packages for each (`/t/tooldir-ARCH`,
+`/t/cross-destdir-ARCH`, `packages.MyNOS-2.0-ARCH`). `arch.sh` makes the
+tool folder (`tooldir.sh` with `MYNOS_ARCH`), writes the settings (static,
+or shared with `SHARED=yes`) and builds:
+
+```
+# bash /mynos/ports/pkgsrc/arch.sh i386 lang/lua54
+# bash /mynos/ports/pkgsrc/arch.sh aarch64 lang/lua54
+```
+
+which is `bmake CROSS_MACHINE_ARCH=ARCH package` in each package's folder.
+MyNOX is x86-64 only: a static program for the others is tried on MyNOS
+itself, copied to its disk (`tryboot-arch.sh`: Lua on the FAT32 test disk,
+`-e ARCH=i386` with `/mynos` the sources' tree, `-e ARCH=aarch64` with
+`build/aarch64/tree`).
+
 ## How to check
 
 In MyNOX, with the package and `ncurses` unpacked in `local`:
