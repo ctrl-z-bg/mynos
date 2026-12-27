@@ -528,6 +528,14 @@ that failed on the first round's code:
   same thread; `SA_ONSTACK` on the thread's `sigaltstack`. On the first
   round's code the seven waits failed; the fork, the nesting and the
   alternate stack already passed.
+- **Between the look and the sleep** (the same day, found in next's review):
+  a signal handed over after a libmynos wait had looked, before its futex,
+  was held while the thread slept. Holding one now moves the sequence number
+  that thread is about to sleep on (`__mynos_waits_on`), and says so to a
+  wait that has not published it yet (`__mynos_held_new`): the wait returns
+  as from a spurious wake-up, and its caller looks again. tests/smp/thsig
+  sends one signal at a time to a thread in `sigwait` and in an eventfd's
+  read, 5 s each: none may be lost.
 - **Under load**: tests/smp/thsig, the SMP section, on four processors: 8
   workers doing at random what programs do (computing twice and comparing,
   allocating and checking blocks, sleeping, condition waits, contended
