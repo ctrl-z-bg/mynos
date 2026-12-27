@@ -13,7 +13,7 @@ CATEGORY=multimedia
 LICENSE=MIT
 ARCHS='i386'
 MIN_MYNOS=2.0.1+1296              # (a5675f58: the dynamic loader)
-DEPENDS=euterpe
+# (no DEPENDS: euterpe needs this one on the i386, DEPENDS_i386)
 FILES='build/clap-$ARCH/claphost:bin/claphost build/lv2-$ARCH/lv2host:bin/lv2host build/vst3-$ARCH/vst3host:bin/vst3host build/vst3-$ARCH/libstdc++.so.6:bin/libstdc++.so.6 build/vst3-$ARCH/libgcc_s.so.1:bin/libgcc_s.so.1'
 DOC=ports/euterpe-hosts/README.md
 SOURCE="Euterpe's hosts: ports/clap, ports/lv2 (lilv and its libraries, ISC; ports/lv2/sources) and ports/vst3 (the VST3 SDK 3.8.1, MIT; ports/vst3/sources) in MyNOS (https://github.com/ctrl-z-bg/mynos); libstdc++ and libgcc_s from GCC 14.2 (GPL with the runtime exception)"

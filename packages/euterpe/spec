@@ -12,6 +12,9 @@ PRIMITIVES=tree
 # what differs by word size in wide_32.ml and wide_64.ml (mynos-dchy.31): a
 # pkg of the other word size compiles the sources, its own file as wide.ml
 VARIANTS='wide.ml'
+# its plugin hosts on the i386 (where the bytecode, compiled there, carries
+# none; on x86_64 and aarch64 they are in its native package)
+DEPENDS_i386='euterpe-hosts'
 SRC=euterpe
 SOURCES='wide.ml wav.ml resample.ml spectrum.ml stretch.ml sf2.ml smf.ml align.ml ride.ml conv.ml fx.ml edit.ml pool.ml mix.ml meter.ml peaks.ml flac.ml project.ml source.ml play.ml clap.ml duplex.ml euterpe.ml'
 RUN=euterpe
