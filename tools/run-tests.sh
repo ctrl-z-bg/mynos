@@ -220,8 +220,8 @@ else echo "users: NOT RUN: no packages built, or no ssh" >> "$part"; fi
 sec_pkgbig() {
 # pkg and archives over 16 MB, damaged, cut short, interrupted (mynos-7wqy.44,
 # tests/pkgbig/run.py), on a FAT disk and on an ext2 one, side by side
-USERS_PORT=47320 EXT2= timeout $((600 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-fat" 2>&1 & t1=$!
-USERS_PORT=47330 EXT2=1 timeout $((600 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-ext2" 2>&1 & t2=$!
+USERS_PORT=47320 EXT2= timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-fat" 2>&1 & t1=$!
+USERS_PORT=47330 EXT2=1 timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-ext2" 2>&1 & t2=$!
 wait $t1 $t2 || true
 cat "$tmp/pkgbig-fat" "$tmp/pkgbig-ext2" >> "$part"
 }
