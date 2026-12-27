@@ -191,6 +191,22 @@ let () =
   match Project.of_string (Project.to_string p2 []) with
   | (q, _, _) -> check "a project keeps a clip's loop and swing" ((mc q).loop = 960 && (mc q).swing = 50)
 
+(* ---- polarity and shifts (aligning) ---- *)
+let () =
+  let open Edit in
+  let p, t = add_track (empty 48000) in
+  let p, _ = add_clip p t ~source:1 ~src_start:0 ~len:1000 ~at:100 in
+  let cl q = match find_track q t with Some tr -> List.map (fun c -> (c.at, c.src_start, c.len)) tr.clips | None -> [] in
+  check "a track shifted later" (cl (shift_track p t 50) = [ (150, 0, 1000) ]);
+  check "a track shifted earlier, cut at 0" (cl (shift_track p t (-300)) = [ (0, 200, 800) ]);
+  let q = toggle_invert p t in
+  (match Project.of_string (Project.to_string q []) with
+   | (r, _, _) -> check "a project keeps a track's polarity" (match find_track r t with Some tr -> tr.invert | None -> false));
+  let read _ _ k = (Array.make (2 * k) 0.25, 2) in
+  let o1 = Array.make 64 0. and o2 = Array.make 64 0. in
+  Mix.render p read 200 32 o1; Mix.render q read 200 32 o2;
+  check (Printf.sprintf "polarity: the mix of the track inverted (%.3f, %.3f)" o1.(10) o2.(10)) (o1.(10) > 0.1 && Float.abs (o1.(10) +. o2.(10)) < 1e-9)
+
 (* ---- chains saved by themselves: settings, bypass, a plugin's state ---- *)
 let () =
   let st = String.init 300 (fun i -> Char.chr ((i * 31) land 255)) in

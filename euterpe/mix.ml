@@ -391,6 +391,7 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
           tr.clips;
         (* (its effects, also where it has no clip now: a reverb's tail) *)
         let midi = render_midi st p tr tb t n in
+        if tr.invert then for i = 0 to 2 * n - 1 do tb.(i) <- -. tb.(i) done;
         if (tr.fx <> [] || any || midi) && not tr.fx_off then chain st tr.fx tb n;
         out_track tr
       end)

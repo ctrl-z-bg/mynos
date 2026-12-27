@@ -288,6 +288,26 @@ let () =
   check (Printf.sprintf "midi loop: heard on each beat (%s), silent between (%s)" (String.concat " " (List.map (Printf.sprintf "%.2f") on)) (String.concat " " (List.map (Printf.sprintf "%.4f") off)))
     (List.for_all (fun x -> x > 0.05) on && List.for_all (fun x -> x < 1e-3) off)
 
+(* alignment: a copy of noise 37 frames late, inverted, with noise of its
+   own: found 37 frames late (moved by -37), inverted, clearly *)
+let () =
+  Random.init 5;
+  let n = 48000 in
+  let x = Array.init n (fun _ -> Random.float 2. -. 1.) in
+  let y = Array.init n (fun t -> (if t >= 37 then -. x.(t - 37) else 0.) +. 0.3 *. (Random.float 2. -. 1.)) in
+  let lag, flip, conf = Align.delay_between x y 9600 in
+  check (Printf.sprintf "align: lag %d (-37), inverted %b, confidence %.1f" lag flip conf) (lag = -37 && flip && conf > 6.);
+  (* music's thin top: noise low-passed steeply (its cut ends then louder
+     up there than it; they would draw the peak to 0 untapered) *)
+  let lp = Array.make n 0. in
+  let s1 = ref 0. and s2 = ref 0. and s3 = ref 0. in
+  Array.iteri (fun i v -> s1 := 0.99 *. !s1 +. 0.01 *. v; s2 := 0.99 *. !s2 +. 0.01 *. !s1; s3 := 0.99 *. !s3 +. 0.01 *. !s2; lp.(i) <- !s3 +. 0.2) x;
+  let yl = Array.init n (fun t -> if t >= 1200 then -0.25 *. lp.(t - 1200) else 0.) in
+  let lag3, flip3, conf3 = Align.delay_between lp yl 9600 in
+  check (Printf.sprintf "align: low-passed with an offset, lag %d (-1200), inverted %b, confidence %.1f" lag3 flip3 conf3) (lag3 = -1200 && flip3 && conf3 > 6.);
+  let lag2, flip2, _ = Align.delay_between x (Array.map (fun v -> 0.5 *. v) x) 9600 in
+  check (Printf.sprintf "align: the same, at half level: lag %d, inverted %b" lag2 flip2) (lag2 = 0 && not flip2)
+
 (* the convolution: against the sum itself, responses of several lengths
    (within the head, at its end, into each FFT level, past them) *)
 let () =

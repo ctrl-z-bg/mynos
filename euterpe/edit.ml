@@ -36,6 +36,7 @@ type track = {
   fx_off : bool;           (* its whole chain bypassed (A/B), each insert's own bypass kept *)
   instr : instrument option;   (* a MIDI track's: what plays its notes (mynos-dchy.23) *)
   mclips : mclip list;     (* its MIDI clips, by [m_at] *)
+  invert : bool;           (* its polarity inverted (before its inserts) *)
 }
 
 (* a MIDI clip: on the timeline in frames, as an audio clip; its notes in
@@ -105,7 +106,7 @@ let add_track ?(name = "") p =
   let tid, p = fresh p in
   let name = if name = "" then Printf.sprintf "Track %d" (List.length p.tracks + 1) else name in
   ({ p with tracks = p.tracks @ [ { tid; name; clips = []; volume = 1.; pan = 0.; mute = false; solo = false; fx = [];
-                                    bus = false; sends = []; auto = []; fx_off = false; instr = None; mclips = [] } ] }, tid)
+                                    bus = false; sends = []; auto = []; fx_off = false; instr = None; mclips = []; invert = false } ] }, tid)
 
 (* ---- MIDI ---- *)
 let ppq = 960
@@ -172,6 +173,17 @@ let remove_track p tid =
 
 let set_volume p tid v = map_track p tid (fun t -> { t with volume = Float.max 0. v })
 let set_pan p tid v = map_track p tid (fun t -> { t with pan = Float.max (-1.) (Float.min 1. v) })
+let toggle_invert p tid = map_track p tid (fun t -> { t with invert = not t.invert })
+
+(* a track's clips moved by [d] frames (later if above 0): those that would
+   begin before 0 cut there *)
+let shift_track p tid d =
+  map_track p tid (fun t -> { t with clips = List.filter_map (fun c ->
+      let at = c.at + d in
+      if at >= 0 then Some { c with at }
+      else if c.len + at > 0 then Some { c with at = 0; src_start = c.src_start - at; len = c.len + at; fade_in = 0 }
+      else None) t.clips })
+
 let toggle_mute p tid = map_track p tid (fun t -> { t with mute = not t.mute })
 let toggle_solo p tid = map_track p tid (fun t -> { t with solo = not t.solo })
 

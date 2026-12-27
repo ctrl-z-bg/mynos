@@ -113,6 +113,13 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   button takes it away, the wheel on it its velocity; the grid from 1/4
   to 1/32 and triplets; Quantize. File, Export MIDI writes them as a
   Standard MIDI File.
+- **Mixing aids:** each channel's Ø inverts its polarity. Mix, Align
+  tracks: tracks recorded of one sound (a board's feed and the room's
+  microphones, say) lined up with the first chosen (or the first
+  track): the delay found (up to 200 ms) and the clips moved by it, the
+  polarity flipped where it is reversed; only where the match is
+  clear. Mix, Gain staging: every audio track brought to -18 dBFS RMS
+  (its clips' gains, before its effects), measured where it plays.
 - **SoundFonts:** MIDI and drum tracks play through a SoundFont
   (.sf2) of yours: copy one to `/home/user/soundfonts/` (not into
   `/usr/local/pkg/euterpe`, which `pkg` replaces), then choose it in a
