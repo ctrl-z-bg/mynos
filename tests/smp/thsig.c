@@ -70,6 +70,7 @@ static long raw(long n, long a, long b, long c)
 
 static volatile int stop, spawn_stop;
 static volatile int tids[NSLOT];
+static void * volatile stack_at[NSLOT]; /* a place high in each one's stack */
 static pthread_t workers[NW];
 static volatile long progress[NSLOT], handled[NSLOT], taken[NSLOT], jumps[NSLOT], ended_w;
 static volatile long wrong_calc, wrong_mem, wrong_errno, wrong_code, sent, esrch, other_err, created;
@@ -217,6 +218,7 @@ static void * worker(void * a)
   int efd = eventfd(0, 0);
   me = (int)(long)a;
   seed = 0x1234567u + me * 7919u;
+  stack_at[me] = &efd;
   tids[me] = gettid();
   while (!stop) { one(efd); add(&progress[me], 1); }
   close(efd);
@@ -325,6 +327,7 @@ static void lost_ones(int kind, const char * what, int secs)
   check(what, lost == 0);
 }
 
+static int part;                        /* 'w': the waits alone, 'l': the load alone; 0: both */
 static int run(int secs);
 
 /* (the first program is pid 1, which no process may signal: the test is
@@ -334,6 +337,7 @@ int main(int argc, char ** argv)
   int secs = argc > 1 ? atoi(argv[1]) : 10, st;
   pid_t c;
   if (secs <= 0) secs = 10;
+  if (argc > 2) part = argv[2][0];
   fflush(stdout);
   if ((c = fork()) == 0) { st = run(secs); fflush(stdout); _exit(st); }
   if (c < 0 || waitpid(c, &st, 0) != c || !WIFEXITED(st)) {
@@ -360,11 +364,15 @@ static int run(int secs)
   sigaction(SIGUSR2, &sa, NULL);
   h_efd = eventfd(0, EFD_NONBLOCK);
   sem_init(&S, 0, 0);
-  lost_ones(0, "none lost on the way into sigwait", 5);
-  lost_ones(1, "none lost on the way into an eventfd's read", 5);
+  if (part != 'l') {
+    lost_ones(0, "none lost on the way into sigwait", 5);
+    lost_ones(1, "none lost on the way into an eventfd's read", 5);
+    if (part == 'w') return failed != 0;
+  }
 
   for (i = 0; i < NW; i++) pthread_create(&workers[i], NULL, worker, (void *)(long)i);
   for (i = 0; i < NW; i++) while (!tids[i]) usleep(1000);
+  if (part == 'l') for (i = 0; i < NW; i++) printf("thsig: worker %d's stack: from %p down\n", i, stack_at[i]);
   pthread_create(&sp, NULL, spawner, NULL);
   for (i = 0; i < NS; i++) pthread_create(&se[i], NULL, sender, (void *)(long)i);
 
