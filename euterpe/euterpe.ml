@@ -2178,9 +2178,23 @@ let source_len st c = match Hashtbl.find_opt st.sources c.source with Some s -> 
 
 (* ---- MIDI tracks: their instruments (SoundFonts, loaded in threads) ---- *)
 let soundfont_file = "/home/user/.euterpe/soundfont"
+(* SoundFonts of yours: in /home/user/soundfonts, as the emulators' ROMs *)
+let soundfonts_dir = "/home/user/soundfonts"
+let soundfonts () =
+  try Array.to_list (Sys.readdir soundfonts_dir) |> List.filter (fun f -> Filename.check_suffix (String.lowercase_ascii f) ".sf2")
+      |> List.sort compare |> List.map (Filename.concat soundfonts_dir)
+  with Sys_error _ -> []
+(* the one last chosen, else the first in the folder *)
 let default_font () = match In_channel.with_open_bin soundfont_file In_channel.input_all with
-  | exception Sys_error _ -> None
-  | s -> let s = String.trim s in if s <> "" && Sys.file_exists s then Some s else None
+  | s when (let s = String.trim s in s <> "" && Sys.file_exists s) -> Some (String.trim s)
+  | _ | exception Sys_error _ -> (match soundfonts () with f :: _ -> Some f | [] -> None)
+let soundfont_help = [
+  "Euterpe plays MIDI and drum tracks with a SoundFont (.sf2) of yours. The one it suggests:";
+  "FluidR3_GM (by Frank Wen, MIT licence, 141 MB): every General MIDI instrument and drum kit.";
+  "On a PC with Debian or Ubuntu: sudo apt install fluid-soundfont-gm, then take";
+  "/usr/share/sounds/sf2/FluidR3_GM.sf2 (other distributions: their fluid-soundfont package).";
+  "Copy it to /home/user/soundfonts/ (a USB stick, or scp), then choose it here.";
+  "Smaller ones work too (GeneralUser GS, TimGM6mb); a SoundFont's own modulators are not read yet." ]
 let keep_default_font path =
   (try Unix.mkdir "/home/user/.euterpe" 0o755 with Unix.Unix_error _ -> ());
   try Out_channel.with_open_bin soundfont_file (fun oc -> output_string oc (path ^ "\n")) with Sys_error _ -> ()
@@ -2764,9 +2778,10 @@ let add_midi st =
     st.status <- "A MIDI track: double-click its lane for a clip, its instrument under its name";
     ignore t
   | None ->
-    st.font_for <- Some (-1);
-    Gui.open_file_picker ~title:"A SoundFont (SF2) for MIDI tracks" ~dir:"/home/user"
-      ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".sf2") 10
+    (* (no SoundFont yet: the track, and the picker saying how to get one) *)
+    let p, t = add_midi_track (project st) { font = ""; bank = 0; program = 0 } in
+    st.hist <- apply st.hist p;
+    st.instr_pick <- Some (t, "", 0)
 
 (* a drum track: the SoundFont's drums (bank 128), a clip of four bars
    repeating a pattern of one, opened in the step sequencer *)
@@ -2784,9 +2799,13 @@ let add_drums st =
     open_steps st mc;
     st.status <- "A drum track: click the steps; its kit under its name"
   | None ->
-    st.font_for <- Some (-2);
-    Gui.open_file_picker ~title:"A SoundFont (SF2) for the drums" ~dir:"/home/user"
-      ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".sf2") 10
+    let p = project st in
+    let p, t = add_midi_track ~name:"Drums" p { font = ""; bank = 128; program = 0 } in
+    let bar = ppq * 4 * fst p.meter / max 1 (snd p.meter) in
+    let bf = frames_of_ticks p bar in
+    let p, mc = add_mclip p t ~at:(st.playhead / max 1 bf * bf) ~len:(4 * bf) [] in
+    st.hist <- apply st.hist (update_mclip p mc (fun c -> { c with loop = bar }));
+    st.instr_pick <- Some (t, "", 0)
 
 (* a Standard MIDI File: a MIDI track a part (channel 10: drums), its notes
    in a clip from the start; the project's tempo its, if nothing else is
@@ -3529,7 +3548,7 @@ let draw_instr_pick ui st =
   | None -> ()
   | Some (tid, q, sel) ->
     let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
-    let bw = min (w - 40) 620 and bh = min (h - 40) 560 in
+    let bw = min (w - 40) 760 and bh = min (h - 40) 580 in
     let x = (w - bw) / 2 and y = (h - bh) / 2 in
     Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
     Gfx.fill g x y bw bh c_panel_hi;
@@ -3541,7 +3560,7 @@ let draw_instr_pick ui st =
     text ~c:c_dim g (x + 14) (y + 39) "Search";
     let q = Gui.text_field ui 95 (x + 80) (y + 36) (bw - 94) q in
     let font = match ins with Some i when i.font <> "" -> Mix.font i.font | _ -> None in
-    let rows = (bh - 130) / 20 in
+    let rows = (bh - 170) / 20 in
     let chosen = ref None in
     let all = match font with
       | Some f -> Array.to_list f.Sf2.presets
@@ -3555,9 +3574,29 @@ let draw_instr_pick ui st =
     else if List.mem "\027[A" ui.keys then st.instr_pick <- Some (tid, q, max 0 (sel - 1))
     else st.instr_pick <- Some (tid, q, sel);
     let top = max 0 (min (sel - rows / 2) (n - rows)) in
+    (* the SoundFonts in the folder: one clicked, the track's *)
+    let files = soundfonts () in
+    let cur = match ins with Some i -> i.font | None -> "" in
+    let fx = ref (x + 80) in
+    text ~c:c_dim g (x + 14) (y + bh - 64) "SoundFont";
+    List.iteri (fun k f ->
+        if k < 4 then begin
+          let label = Filename.remove_extension (Filename.basename f) in
+          let bw' = min 160 (Gfx.label_width label + 16) in
+          if button ~on:(f = cur) ui !fx (y + bh - 68) bw' 22 label && f <> cur then begin
+            keep_default_font f;
+            edit st (fun p -> match find_track p tid with
+                | Some { instr = Some i; _ } -> set_instrument p tid { i with font = f }
+                | _ -> p)
+          end;
+          fx := !fx + bw' + 6
+        end) files;
+    if files = [] then text ~c:c_dim g (x + 80) (y + bh - 64) ("none in " ^ soundfonts_dir);
     (match font, ins with
-     | None, Some i when i.font <> "" -> text ~c:c_dim g (x + 14) (y + 70) (instrument_name i)
-     | None, _ -> text ~c:c_dim g (x + 14) (y + 70) "No SoundFont yet: Another SoundFont..."
+     | None, Some i when i.font <> "" && Sys.file_exists i.font -> text ~c:c_dim g (x + 14) (y + 70) (instrument_name i)
+     | None, _ ->
+       (* none yet: how to get one *)
+       List.iteri (fun k l -> text ~c:(if k = 1 then c_text else c_dim) g (x + 14) (y + 70 + 20 * k) l) soundfont_help
      | Some _, _ -> ());
     for k = 0 to rows - 1 do
       let i = top + k in
