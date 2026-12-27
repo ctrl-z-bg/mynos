@@ -6050,3 +6050,43 @@ it moved a stack by a few bytes. Emulation and KVM side by side, with the
 same files, would have said so at once: the first thing to try when only
 the numbers are wrong. The first test of the page boundary passed because
 its pages were neighbours in physical memory too.
+
+## 2026-12-27 — An afternoon on the owner's Pi 500: five defects of the screen (mynos-r699, 8b6b, vcrn, tk46, t6ra.14)
+
+Cesare tried two users at one screen on a Pi 500, whose display controller
+(the HVS) shows the windows itself, each an element of its list. No emulator
+has one, so none of this was seen before. By ssh on the board: the log, the
+lists; what the screen showed, only the owner's eyes.
+
+- **A program's window white until another took the focus** (r699). Its
+  buffer is an element, "opaque" copied from the firmware's own element
+  (hvs6.c), whose alpha mask is NONE on this board (6000c007, not
+  600cc007): the pixels' alpha, 0, was read, nothing shown, and the frame's
+  white seen under it. Another window in front drew the frame again, with
+  the content in it. The mask is now set by us.
+- **A flicker as a window opens** (8b6b). The first list had it at full
+  opacity, the next at 0, then the fade. appear() came after the focus, and
+  after the top bar, which both compose. The first repair moved it before
+  the focus only, by reading, and changed nothing for the owner; a
+  controller of the test's that logs every list showed it in one run.
+- **White dashes in Ariadne's bar** (vcrn). The photograph told: all 16
+  pixels long, a cache line. The bar is cleared to white and drawn again to
+  what it was, so its rows are "unchanged" and were not written back; a
+  line that left the cache in between stayed white in memory, which the
+  controller reads. The bytecode Ariadne is slow enough for it, the native
+  one not. All of a shown buffer is now written back, the rows not said
+  changed after the list is told. Two defects beside it, found on the way:
+  the rows due were kept for the last show only, not for each buffer; and
+  a frame was drawn under the scan where its content was an element.
+- **Another user's video flashing in blocks at each window moved** (tk46),
+  paused too. The main displayd read the seat's back buffer itself, while
+  the seat's composed in it: the desktop drawn, not yet the video's hole.
+  It now has a copy, written only between its reads, and the video's place
+  is told with the picture that has the hole there.
+- **/home/user in ale's Terminal** (t6ra.14): her displayd's own words for
+  HOME; and no Switch user in her menu.
+
+**Lesson.** On hardware nobody can emulate, measure what is sent to it
+before repairing: the two repairs made by reading alone were true defects,
+and not the ones seen. And a photograph with a ruler in it (16 pixels) is
+worth a log.

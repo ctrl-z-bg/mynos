@@ -5822,3 +5822,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `KVM=1 tools/run-tests-all.sh i386`): QEMU's emulation writes part of an 80-bit number that
   crosses a page into another page, and 26 checks failed on 0b6bed1c (mynos-tslc, JOURNAL-next).
   The stack used up by a flood of signals is repaired (3d11704a, Alessandro): thsig passes.
+- **2026-12-27** — Two users at one screen tried by Cesare on a Pi 500 (card of next, ext2):
+  the switch, both desktops, ale's video on the controller's layers. Five defects of the
+  screen repaired there (mynos-r699, 8b6b, vcrn, tk46, t6ra.14: JOURNAL-next): windows white,
+  a flicker at their opening, dashes in Ariadne's bar, a seat's video flashing, /home/user in
+  another user's Terminal; Switch user in her menu too. Not tried yet: power cuts on ext2
+  (mynos-8byl.4), idlepoll (mynos-er6r).
