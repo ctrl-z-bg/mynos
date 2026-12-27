@@ -220,8 +220,8 @@ let window ?(full = false) file =
   r.Repl.today <- today;
   r.Repl.address <- (fun () ->
       try (Net.call (Net.connect ()) Net.Config).Net.address with _ -> "this machine");
-  (try Sys.mkdir "/home/user/basic" 0o755 with _ -> ());
-  r.Repl.dir <- (if Sys.file_exists "/home/user/basic" then "/home/user/basic" else "/home/user");
+  (try Sys.mkdir (Repl.home ^ "/basic") 0o755 with _ -> ());
+  r.Repl.dir <- (if Sys.file_exists (Repl.home ^ "/basic") then (Repl.home ^ "/basic") else Repl.home);
   boot ~full w;
   (try
      match file with

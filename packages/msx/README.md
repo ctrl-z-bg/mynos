@@ -6,8 +6,8 @@ An MSX1 or an MSX2 in a window: MyNOS's own emulator, written in OCaml
 ```
 mynos:/home/user$ pkg install msx
 mynos:/home/user$ msx westen                   the game that comes with it (MSX1)
-mynos:/home/user$ msx /home/user/roms/msx/game.rom  an MSX1
-mynos:/home/user$ msx2 /home/user/roms/msx/game.rom an MSX2 (or msx --msx2)
+mynos:/home/user$ msx ~/roms/msx/game.rom  an MSX1
+mynos:/home/user$ msx2 ~/roms/msx/game.rom an MSX2 (or msx --msx2)
 ```
 
 The MSX1: a Z80 at 3.58 MHz, the TMS9918A (16 KB of VRAM: Graphics I
@@ -39,20 +39,20 @@ adventure: the arrows walk, Space and M are a joystick's buttons.
 
 **Other games and ROMs.** C-BIOS starts cartridges only: no MSX-BASIC,
 no cassette, no disk. Cartridges (`.rom`, `.mx1`, `.mx2`) of your own:
-copy them to `/home/user/roms/msx/` (not into `/usr/local/pkg/msx`, which `pkg`
+copy them to `~/roms/msx/` (not into `/usr/local/pkg/msx`, which `pkg`
 empties when it updates the package) and give the path. Many free
 homebrew games are on https://www.msxdev.org.
 
 A real MSX1's BIOS, proprietary (Microsoft and ASCII's MSX-BASIC), can
 take C-BIOS's place if you own one: its main ROM, 32 KB (a dump of
 your own machine's; one with the international keyboard matches the
-keys here), copied as `/home/user/roms/msx/msx1.rom`.
+keys here), copied as `~/roms/msx/msx1.rom`.
 Then `msx` without a cartridge starts MSX-BASIC. Nothing else is
 needed: the MSX1 has no other ROM.
 
 A real MSX2's, the same way: its main ROM (32 KB) as
-`/home/user/roms/msx/msx2.rom` and its SUB-ROM (16 KB, the BASIC's MSX2
-part) as `/home/user/roms/msx/msx2ext.rom`; both are needed. A machine's
+`~/roms/msx/msx2.rom` and its SUB-ROM (16 KB, the BASIC's MSX2
+part) as `~/roms/msx/msx2ext.rom`; both are needed. A machine's
 disk ROM, Kanji ROM or MSX-MUSIC are not used.
 
 **Keys.** Letters, digits and the punctuation as on a PC (the MSX's
@@ -65,11 +65,11 @@ alone (emu/1's `keys` has them all).
 
 **The menu bar and the picture.** As the zxspectrum package's: Machine
 (pause, the sound, the pokes, quit), Media (Open... a cartridge or a
-tape, from `/home/user/roms/msx` on; the tape played, stopped, rewound; Save state, a .state in its `states`, Load
+tape, from `~/roms/msx` on; the tape played, stopped, rewound; Save state, a .state in its `states`, Load
 state...; Reset) and Video (Crisp, Television:
 scanlines or glowing scanlines, Television tube strong, classic or soft, or LCD;
 2, 3 or 4 times; Adjust..., F4, the looks' numbers in the status line),
-kept in `/home/user/.msx.video`; `msx --crt`
+kept in `~/.msx.video`; `msx --crt`
 starts with the television's look. Enlarged by the display (displayd's
 layers): this version needs MyNOS 2.0.1+1020 or later.
 

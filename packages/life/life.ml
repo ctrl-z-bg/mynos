@@ -3,6 +3,12 @@
    patterns read from and written to files in the RLE format that Life's
    collections use (LifeWiki, Golly), and a choice of speed. *)
 
+(* the home of who runs this program (login's HOME); /home/user on a MyNOS
+   of one user, from before *)
+let home = match Sys.getenv_opt "HOME" with
+  | Some h when h <> "" && h.[0] = '/' -> h
+  | _ -> "/home/user"
+
 let cols = 128 and rows = 80 and cell = 6
 let top = 76                                  (* the two bars of buttons *)
 let width = cols * cell and height = top + rows * cell + 24
@@ -139,11 +145,11 @@ let frame ui st =
   if b 238 64 "Clear" then begin st.grid <- empty (); st.gen <- 0; st.running <- false end;
   if b 308 98 (fst speeds.(st.speed)) then st.speed <- (st.speed + 1) mod Array.length speeds;
   if b 412 70 "Open" then
-    Gui.open_file_picker ~title:"A pattern (RLE)" ~dir:"/home/user"
+    Gui.open_file_picker ~title:"A pattern (RLE)" ~dir:home
       ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".rle") 1;
   if b 488 70 "Save" then begin
     let rec free n =
-      let f = Printf.sprintf "/home/user/life-%d.rle" n in
+      let f = home ^ Printf.sprintf "/life-%d.rle" n in
       if Sys.file_exists f then free (n + 1) else f in
     let f = free 1 in
     match Out_channel.with_open_bin f (fun oc -> output_string oc (to_rle st.grid)) with

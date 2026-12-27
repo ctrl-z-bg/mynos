@@ -57,10 +57,10 @@ press Enter.</p>
 <h2>Try</h2>
 <ul>
 <li><a href="about:tests">about:tests</a>: the test pages, built into Ariadne</li>
-<li><a href="file:/home/user/">file:/home/user/</a>: your files</li>
+<li><a href="file:%s/">file:%s/</a>: your files</li>
 <li><a href="https://en.wikipedia.org/wiki/Ariadne">https://en.wikipedia.org/wiki/Ariadne</a></li>
 <li><a href="https://news.ycombinator.com/">https://news.ycombinator.com/</a></li>
-</ul>|} version version
+</ul>|} version version Url.home Url.home
 
 (* the start page: the bookmarks first (the last added first, 30 at most),
    then the version's words and the pages to try *)
@@ -100,7 +100,7 @@ let history_page () =
                                (if v.visits > 1 then Printf.sprintf ", %d visits" v.visits else ""))) l;
     Buffer.add_string b "</ul>"
   end;
-  Buffer.add_string b (Printf.sprintf "<p>%d pages kept (in /home/user/ariadne-history.txt). <a href=\"about:bookmarks\">Bookmarks</a></p>" (Places.history_size ()));
+  Buffer.add_string b (Printf.sprintf "<p>%d pages kept (in %s/ariadne-history.txt). <a href=\"about:bookmarks\">Bookmarks</a></p>" (Places.history_size ()) Url.home);
   Buffer.contents b
 
 (* the bookmarks: all, the last added first *)
@@ -192,7 +192,7 @@ let data_url url =
 
 let cookie_file = match Sys.getenv_opt "ARIADNE_COOKIES" with
   | Some f -> Some f
-  | None -> if Sys.file_exists "/home/user" then Some "/home/user/ariadne-cookies.txt" else None
+  | None -> if Sys.file_exists Url.home then Some (Url.home ^ "/ariadne-cookies.txt") else None
 
 let cookie_lock = Mutex.create ()
 let jar = lazy (
@@ -354,7 +354,7 @@ type download = {
 }
 let downloads : download list ref = ref []          (* the latest first (downloads_lock) *)
 let downloads_lock = Mutex.create ()
-let downloads_dir = "/home/user/Downloads"
+let downloads_dir = Url.home ^ "/Downloads"
 exception Downloaded of download
 
 (* Content-Disposition: its type, and its filename (filename*'s first) *)

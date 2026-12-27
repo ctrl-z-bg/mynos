@@ -1,6 +1,6 @@
 (* Euterpe's sources (doc/decisions/daw.md): audio files read where they
    are (a WAV is never copied: a gig's 1.4 GB stay on the disk once), their
-   waveforms computed once in a pass and kept in /home/user/.euterpe, read
+   waveforms computed once in a pass and kept in ~/.euterpe, read
    back at the next opening. *)
 
 type t = {
@@ -12,7 +12,12 @@ type t = {
   lock : Mutex.t;
 }
 
-let cache_dir = "/home/user/.euterpe"
+(* the home of who runs this program (login's HOME); /home/user on a MyNOS
+   of one user, from before *)
+let home = match Sys.getenv_opt "HOME" with
+  | Some h when h <> "" && h.[0] = '/' -> h
+  | _ -> "/home/user"
+let cache_dir = home ^ "/.euterpe"
 
 (* (Int64: a file past 1 GB is past a 31-bit int) *)
 let file_size path = try (Unix.LargeFile.stat path).Unix.LargeFile.st_size with Unix.Unix_error _ -> -1L

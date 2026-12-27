@@ -9,7 +9,7 @@ val help : unit -> unit
 
 val ls : ?dir:string -> unit -> unit
 (** List the files of a directory, with their sizes: the current one by
-    default. [/] is the RAM disk; [/tmp] is writable, in memory; [/home/user] is
+    default. [/] is the RAM disk; [/tmp] is writable, in memory; your home is
     the FAT disk, whose files stay. *)
 
 val cd : string -> unit
@@ -23,10 +23,10 @@ val cat : string -> unit
 
 val write : string -> string -> unit
 (** [write file text] makes [file] contain [text] (under [/tmp] or
-    [/home/user]). *)
+    your home). *)
 
 val rm : string -> unit
-(** Remove a file (under [/tmp] or [/home/user]). *)
+(** Remove a file (under [/tmp] or your home). *)
 
 val run : string -> string list -> Mynos.status
 (** [run prog args] starts the program in file [prog] with arguments
@@ -35,7 +35,7 @@ val run : string -> string list -> Mynos.status
     [ocamlrun]; anything else must be an ELF program. *)
 
 val compile : ?output:string -> string -> Mynos.status
-(** [compile "/home/user/prog.ml"] compiles a program into [/home/user/prog.byte]
+(** [compile "/home/NAME/prog.ml"] compiles a program into [/home/NAME/prog.byte]
     (or [output]) with ocamlc, inside MyNOS; it may use module {!Mynos},
     and [Unix], [Thread], [Str], [Num], [Graphics], linked when it names
     them ({!Agent.ocamlc_libraries}). *)

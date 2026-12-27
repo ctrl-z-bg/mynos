@@ -365,8 +365,8 @@ child process, ndbm; 0.4 s. `sys.platform` is `linux2` (pkgsrc's
 whole; never again in 60 tries: mynos-7wqy.43.
 For the i386 and AArch64 the same recipe builds it (4 min 27 s, 4 min
 44 s). On MyNOS itself: the i386's, installed by pkg (its archive by pieces
-since mynos-7wqy.44; on ext2, 500 s with its 15 packages), runs
-python-check.py whole, in 7 s; AArch64's the same, emulated, in
+since mynos-7wqy.44; with its 15 packages, under KVM, 408 s
+on ext2, 662 on FAT), runs python-check.py whole, in 2.3 s; AArch64's the same, emulated, in
 29 s (pkg installing it there, emulated, on FAT, took too long to wait
 for: by hand too).
 

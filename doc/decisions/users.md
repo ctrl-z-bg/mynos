@@ -190,7 +190,12 @@ another folder for them. Now:
   session; in the system's table, the first user's, made by userd. A listing of
   `/home` leaves it out. It goes when nobody uses it.
 - `tools/check-homes.sh`, in the suite: no new `/home/user` in the code. The
-  applications and the packages change each at its next version.
+  applications and the packages ask `HOME` since mynos-t6ra.14 (published each at
+  its next version), with a line of their own and not `Users.home ()`: a package's
+  sources are compiled on the MyNOS that installs it, whose library may be from
+  before. Left with it, on purpose: Minotaur (a story, and a file's contents in
+  it), a package's `config` (a place in its format), and what runs for no user
+  (sshd, agentd: whose home it is, is a question of its own).
 - The drivers' switches (`noradeon`, `rtobsd`...) are still read there, in the first
   user's home. They are the machine's: their place is `/etc`, another piece of work.
 - The first user is known by the number, 1000, not by the home's path. A second user
