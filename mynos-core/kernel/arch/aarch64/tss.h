@@ -68,6 +68,10 @@ typedef struct {
   /* its stack for the faults handed to the program, and its size (0: its
      own; fault.c) */
   vaddr_t faultStack, faultStackSize;
+  /* signals sent to this thread, to be handed to it as fault records at its
+     next way back to the program, and who sent the last (fault.c) */
+  uint32_t sigDivert;
+  pid_t sigDivertFrom;
 } tss_t;
 
 #define THREAD_SPACE(T)        ((paddr_t)(T)->cr3)

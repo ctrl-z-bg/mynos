@@ -44,6 +44,7 @@
 #include <sys/eventfd.h>
 #include <sys/timerfd.h>
 #include "fdhooks.h"
+#include "inside.h"
 
 static struct event {
   int used, nonblock, semaphore;

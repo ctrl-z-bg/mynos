@@ -27,6 +27,7 @@
 #include <mynos.h>
 #include <mynos_wire.h>
 #include "syscall.h"
+#include "inside.h"
 
 int mynos_user(int op, int a, struct mynos_identity * id)
 {
@@ -76,7 +77,8 @@ static int become(uid_t u)
   if (to_be.gid > 0 && (uid_t)to_be.gid != u) g[n++] = to_be.gid;
   for (i = 0; i < to_be.n; i++) if (to_be.g[i] != u && to_be.g[i] != 0 && (long)to_be.g[i] != to_be.gid) g[n++] = to_be.g[i];
   if (n > MYNOS_GROUPS_MAX) { errno = EINVAL; return -1; }
-  if (port < 0 || (c = mynos_connectToPort(port)) < 0) { errno = EINVAL; return -1; }   /* (one user only) */
+  __mynos_inside_begin();               /* (the request, connection to end: inside.h) */
+  if (port < 0 || (c = mynos_connectToPort(port)) < 0) { __mynos_inside_end(); errno = EINVAL; return -1; }   /* (one user only) */
   wire_writer_init(&w);
   wire_put_cstring(&w, "users/1");
   wire_put_int(&w, 16);                        /* identity */
@@ -90,6 +92,7 @@ static int become(uid_t u)
   }
   wire_writer_free(&w);
   mynos_freeChannel(c);
+  __mynos_inside_end();
   if (ok < 0) errno = EPERM;
   return ok;
 }
@@ -171,7 +174,8 @@ int mynos_firstUser(void)
   wire_reader r;
   mynos_msg_t * msg;
   int port = mynos_registryLookUp("users"), c, n = -1;
-  if (port < 0 || (c = mynos_connectToPort(port)) < 0) return -1;
+  __mynos_inside_begin();               /* (the request, connection to end: inside.h) */
+  if (port < 0 || (c = mynos_connectToPort(port)) < 0) { __mynos_inside_end(); return -1; }
   wire_writer_init(&w);
   wire_put_cstring(&w, "users/1");
   wire_put_int(&w, 14);                        /* first */
@@ -183,6 +187,7 @@ int mynos_firstUser(void)
   }
   wire_writer_free(&w);
   mynos_freeChannel(c);
+  __mynos_inside_end();
   return n;
 }
 
@@ -196,6 +201,7 @@ static int sitter(void)
   wire_reader r;
   mynos_msg_t * msg;
   int port = mynos_registryLookUp("display"), c, n = -2;
+  __mynos_inside_begin();               /* (the request, connection to end: inside.h) */
   if (port >= 0 && (c = mynos_connectToPort(port)) >= 0) {
     wire_writer_init(&w);
     wire_put_cstring(&w, "display/1");
@@ -208,8 +214,9 @@ static int sitter(void)
     }
     wire_writer_free(&w);
     mynos_freeChannel(c);
+    __mynos_inside_end();
     if (n != 0) return n;
-  }
+  } else __mynos_inside_end();
   /* (0, or no displayd: no graphical session) */
   if (first < 0) first = mynos_firstUser();
   return first < 0 ? -2 : first;

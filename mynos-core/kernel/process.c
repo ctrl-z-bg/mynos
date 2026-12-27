@@ -513,6 +513,7 @@ static int execBecome(process_descriptor_t * self) {
   kbzero(self->childWaiting, sizeof self->childWaiting);
   self->sigHandled = self->sigPending = 0;
   self->faultEntry = 0;
+  self->sigByThread = 0;
   self->sigSem = -1;
   TRACE(TRACE_SPAWN, self->ppid, pid, -1, 0, 0, self->name, kstrlen(self->name));
 
@@ -594,6 +595,7 @@ int _mynos_syscall_kill(pid_t pid) {
 void initSignals(process_descriptor_t * p) {
   p->sigHandled = p->sigIgnored = p->sigPending = 0;
   p->faultEntry = 0;
+  p->sigByThread = 0;
   p->sigSem = -1;                 /* (freed with the process's semaphores) */
 }
 
@@ -607,6 +609,18 @@ static int postSignal(process_descriptor_t * p, int sig, pid_t from) {
     p->sigPending |= bit;
     __OS_sem_V(p->sigSem);
   }
+  return 1;
+}
+
+/* may the caller signal p? kill's rules (_mynos_syscall_signal's, for
+   fault.c's signal to a thread) */
+int signalAllowed(process_descriptor_t * p) {
+  process_descriptor_t * self = processTable[currProcess];
+  if (p == self) return 1;
+  if (PSLOT(p->pid) == 0 || p->pid == 1) return 0;
+  if (p->privileges & ~self->privileges) return 0;
+  if (!sameUser(self, p)) return 0;
+  if (self->confined && !ofFence(self, p)) return 0;
   return 1;
 }
 

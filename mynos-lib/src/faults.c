@@ -36,6 +36,8 @@
 #include "fdhooks.h"
 #include "syscall.h"
 
+extern volatile int __mynos_thread_signals;         /* inside.h */
+
 int __mynos_fault_action(int sig, struct sigaction * a, sigset_t * mask);
 
 long mynos_faultCall(int op, unsigned long a, unsigned long b)
@@ -237,6 +239,20 @@ static __attribute__((noinline)) int handle(struct mynos_fault * r, ucontext_t *
   struct sigaction a;
   siginfo_t si;
   int e = errno;
+  if (r->what == MYNOS_FAULT_SIGNAL) {
+    /* not a fault: a signal sent to this thread (mynos-m3mx.9), run here
+       with these registers, or held for it (signals.c); the thread goes on
+       as the handler left them */
+    if (__mynos_thread_now((int)r->number, (int)r->error)) {
+      to_context(r, u, fp);
+      u->uc_stack = other;
+      pthread_sigmask(SIG_SETMASK, NULL, &u->uc_sigmask);
+      __mynos_thread_act((int)r->number, (int)r->error, u);
+      of_context(r, u);
+    }
+    errno = e;
+    return 1;
+  }
   memset(&si, 0, sizeof si);
   what_signal(r, &si);
   if (!__mynos_fault_action(si.si_signo, &a, &u->uc_sigmask)) return 0;
@@ -278,16 +294,27 @@ ENTRY void __mynos_fault_begin(struct mynos_fault * r)
   __builtin_trap();
 }
 
-/* sigaction's: whether any of the five has a handler */
-void __mynos_faults_handled(int any)
+/* sigaction's: whether any of the five has a handler, and any other: the
+   address for both, and for the others signals sent to a thread go to it */
+void __mynos_faults_handled(int faults, int others)
 {
-  static int set;
-  if (any == set) return;
-#if !defined(__aarch64__)
-  if (any) fp_ask();
+  static int set = 0;
+  int now;
+#ifdef MYNOS_SHARED
+  /* not in the shared libc yet: its thread-local data, which the count and
+     the held signals are, is not there in a dynamic program (mynos-m3mx.2);
+     signals sent to a thread stay the process's there */
+  others = 0;
 #endif
-  set = any;
-  mynos_faultCall(MYNOS_FAULTS_SET, any ? (unsigned long)__mynos_fault_entry : 0, 0);
+  now = (faults ? 1 : 0) | (others ? 2 : 0);
+  if (now == set) return;
+#if !defined(__aarch64__)
+  if (now && !set) fp_ask();
+#endif
+  set = now;
+  if (others) __mynos_thread_signals = 1;           /* (inside.h: counted from now on) */
+  mynos_faultCall(MYNOS_FAULTS_SET, now ? (unsigned long)__mynos_fault_entry : 0,
+                  others ? MYNOS_FAULTS_THREADS : 0);
 }
 
 int sigaltstack(const stack_t * restrict s, stack_t * restrict old)

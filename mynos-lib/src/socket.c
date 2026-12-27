@@ -69,6 +69,7 @@
 #include <mynos_fs.h>
 #include <mynos_wire.h>
 #include "fdhooks.h"
+#include "inside.h"
 
 #define NET "net/1"
 enum { N_CONFIG = 0, N_RESOLVE = 2, N_CONNECT = 3, N_LISTEN = 4,
@@ -148,22 +149,25 @@ static int net_errno(const char * m, unsigned int n)
 static int net_call(wire_writer * w, wire_reader * r, mynos_msg_t ** msg)
 {
   int ch = -1, tries, failed;
+  __mynos_inside_begin();               /* (the request, connection to end: inside.h) */
   for (tries = 0; tries < 2; tries++) {
     if (net_port < 0) net_port = mynos_registryLookUp((char *)"net");
     if (net_port < 0) break;
     if ((ch = mynos_connectToPort(net_port)) >= 0) break;
     net_port = -1;                       /* netd restarted: look it up again */
   }
-  if (net_port < 0) { wire_writer_free(w); errno = ENETDOWN; return -1; }
+  if (net_port < 0) { __mynos_inside_end(); wire_writer_free(w); errno = ENETDOWN; return -1; }
   if (w->error || mynos_send(ch, w->buf, w->len, 0) < 0 ||
       mynos_recv(ch, msg, 0, 0) < 0) {
     failed = w->error ? ENOMEM : ENETDOWN;
     mynos_freeChannel(ch);
+    __mynos_inside_end();
     wire_writer_free(w);
     errno = failed;
     return -1;
   }
   mynos_freeChannel(ch);
+  __mynos_inside_end();
   wire_writer_free(w);
   wire_reader_init(r, (*msg)->start, (*msg)->size);
   if (wire_get_int(r) != 0) {

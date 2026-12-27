@@ -13,6 +13,7 @@ extern x86_syscall
 extern kernel_enter
 extern kernel_exit
 extern smp_leave_if_dead
+extern fault_divert
 
 %macro SAVE 0
 	cld
@@ -49,6 +50,8 @@ trap_return:
 	test	byte [rsp + FRAME_CS], 3
 	jz	.leave
 	call	smp_leave_if_dead       ; back to a process that has ended: not
+	mov	rdi, rsp                ; a signal sent to this thread: handed to
+	call	fault_divert            ; it here, as a fault record (fault.c)
 .leave:
 	call	kernel_exit
 ; the registers back (pit.c's way out when it did not take the lock)

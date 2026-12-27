@@ -251,6 +251,21 @@ void arch_smp_kick(void)
     }
 }
 
+/* a signal sent to t (fault.c): the processor running it, if another, made
+   to go into the kernel, whose way back hands it */
+void arch_smp_kick_thread(tss_t * t)
+{
+  struct cpu * me = arch_cpu();
+  uint32_t i;
+  if (ncpus < 2 || !lapic) return;
+  for (i = 0; i < ncpus; i++)
+    if (&cpus[i] != me && cpus[i].thread == t) {
+      lapic_ipi(cpus[i].apic_id, VEC_IPI);
+      kstat.cpu[me->id].ipi_sent++;
+      return;
+    }
+}
+
 void arch_smp_kick_cpu(uint32_t i)
 {
   if (i < ncpus && lapic) {

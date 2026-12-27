@@ -52,6 +52,7 @@
 #include <mynos.h>
 #include "fdhooks.h"
 #include "syscall.h"
+#include "inside.h"
 
 #define NSIG_ 32
 #define BIT(s) (1u << (s))
@@ -143,7 +144,9 @@ static int during_add(uint32_t m, int add)
   return freed;
 }
 
-static void act(int sig, int pid, int how, union sigval v)
+/* given: the context a handler with SA_SIGINFO sees (a signal sent to this
+   thread: its registers, faults.c); NULL: none (zeros) */
+static void act_in(int sig, int pid, int how, union sigval v, ucontext_t * given, int to_thread)
 {
   struct sigaction a;
   uint32_t more, was;
@@ -182,7 +185,9 @@ static void act(int sig, int pid, int how, union sigval v)
   } else {
     was = own_mask;
     own_mask |= more;
-    if (more) during_add(more, 1);
+    /* (a signal sent to the process: the others' count too; one sent to this
+       thread is this thread's, and its handler may jump out) */
+    if (more && !to_thread) during_add(more, 1);
   }
   if (a.sa_flags & SA_SIGINFO) {
     siginfo_t si;
@@ -193,12 +198,12 @@ static void act(int sig, int pid, int how, union sigval v)
     si.si_code = how;
     si.si_pid = pid;
     si.si_value = v;
-    a.sa_sigaction(sig, &si, &uc);
+    a.sa_sigaction(sig, &si, given ? given : &uc);
   } else a.sa_handler(sig);
   if (main) { if (process_mask(was) & ~was) release(); }
   else {
     own_mask = was;
-    if (more && during_add(more, -1)) release();
+    if (more && !to_thread && during_add(more, -1)) release();
   }
   pthread_mutex_lock(&lock);
   __atomic_fetch_add(&__mynos_signals_run, 1, __ATOMIC_RELEASE);
@@ -206,6 +211,89 @@ static void act(int sig, int pid, int how, union sigval v)
   pthread_mutex_unlock(&lock);
   if (__mynos_event_ops) __mynos_events_moved();        /* (poll's wait) */
   errno = e;
+}
+
+static void act(int sig, int pid, int how, union sigval v) { act_in(sig, pid, how, v, NULL, 0); }
+
+/* ---- signals sent to a thread (tgkill, pthread_kill: doc/decisions/
+   signals.md, "A signal to a given thread", mynos-m3mx.9) ----
+
+   The kernel hands one to the thread as a fault record (faults.c). Run
+   there and then, unless the thread blocks it, or is inside libmynos
+   (inside.h: it holds one of its locks); then held for the thread, and run
+   when it unblocks it or leaves libmynos. */
+
+volatile int __mynos_thread_signals;
+__thread volatile int __mynos_inside;
+__thread volatile unsigned int __mynos_thread_held;
+static __thread int thread_from[NSIG_];
+
+static uint32_t thread_mask(void) { return gettid() == getpid() ? blocked : own_mask; }
+
+/* faults.c, a record of a signal sent to this thread: 1, run it now
+   (__mynos_thread_act); 0, held */
+int __mynos_thread_now(int sig, int from)
+{
+  if (sig < 1 || sig >= NSIG_) return 0;
+  if (__mynos_inside > 0 || (thread_mask() & BIT(sig))) {
+    thread_from[sig] = from;
+    __atomic_fetch_or(&__mynos_thread_held, BIT(sig), __ATOMIC_RELAXED);
+    return 0;
+  }
+  return 1;
+}
+
+void __mynos_thread_act(int sig, int from, void * uc)
+{
+  union sigval v = { 0 };
+  act_in(sig, from, SI_TKILL, v, (ucontext_t *)uc, 1);
+}
+
+/* the registers here, roughly, for a handler run after the thread left
+   libmynos: where it is, not where the signal found it (on Linux too, a
+   thread in a call is seen "in the call") */
+static __attribute__((noinline)) void here(ucontext_t * uc)
+{
+  memset(uc, 0, sizeof *uc);
+#if defined(__x86_64__)
+  uc->uc_mcontext.gregs[REG_RSP] = (greg_t)__builtin_frame_address(0);
+  uc->uc_mcontext.gregs[REG_RBP] = (greg_t)__builtin_frame_address(0);
+  uc->uc_mcontext.gregs[REG_RIP] = (greg_t)__builtin_return_address(0);
+#endif
+  to_set(thread_mask(), &uc->uc_sigmask);
+}
+
+/* inside.h, the thread's last lock of libmynos let go; pthread_sigmask: the
+   held ones it does not block, run */
+void __mynos_thread_signals_run(void)
+{
+  /* (no mark that it runs: a handler may jump out, and the mark would stay;
+     a held one run within another's handler is one that this does not block) */
+  while (__mynos_inside == 0) {
+    uint32_t m = __mynos_thread_held & ~thread_mask();
+    ucontext_t uc;
+    int sig;
+    if (!m) break;
+    for (sig = 1; !(m & BIT(sig)); sig++) ;
+    __atomic_fetch_and(&__mynos_thread_held, ~BIT(sig), __ATOMIC_RELAXED);
+    here(&uc);
+    __mynos_thread_act(sig, thread_from[sig], &uc);
+  }
+}
+
+/* the thread pointer of t (musl's pthread_t: on x86-64 it is that thread's
+   FS base itself; as far from it as ours is from pthread_self, elsewhere) */
+static uintptr_t thread_pointer(pthread_t t)
+{
+  uintptr_t mine;
+#if defined(__x86_64__)
+  __asm__ ("movq %%fs:0, %0" : "=r"(mine));
+#elif defined(__aarch64__)
+  __asm__ ("mrs %0, tpidr_el0" : "=r"(mine));
+#else
+  return 0;
+#endif
+  return (uintptr_t)t + (mine - (uintptr_t)pthread_self());
 }
 
 /* ---- the main thread's wait ----
@@ -408,7 +496,7 @@ int sigaction(int sig, const struct sigaction * restrict a, struct sigaction * r
     if (a->sa_handler == SIG_IGN) { ignored |= BIT(sig); held &= ~BIT(sig); }
     else if (a->sa_handler != SIG_DFL) handlers |= BIT(sig);
     tell();
-    if (BIT(sig) & SYNC) __mynos_faults_handled((handlers & SYNC) != 0);
+    __mynos_faults_handled((handlers & SYNC) != 0, (handlers & ~SYNC) != 0);
   }
   pthread_mutex_unlock(&lock);
   return 0;
@@ -716,6 +804,11 @@ int pthread_kill(pthread_t t, int sig)
   if (sig < 0 || sig >= _NSIG) return EINVAL;
   if (sig >= NSIG_) return ESRCH;
   if (pthread_equal(t, pthread_self())) return raise(sig) < 0 ? errno : 0;
+  /* to that thread, there (a kernel that cannot: as before) */
+  if ((handlers & BIT(sig)) && !(ignored & BIT(sig))) {
+    uintptr_t tp = thread_pointer(t);
+    if (tp && mynos_faultCall(MYNOS_FAULTS_KILL, tp, (unsigned long)sig) == 0) return 0;
+  }
   if (!(handlers & BIT(sig)) && !(holding() & BIT(sig)) && !(ignored & BIT(sig)))
     return mynos_signal(getpid(), sig) < 0 ? EINVAL : 0;
   {

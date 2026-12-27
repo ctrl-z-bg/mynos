@@ -1,0 +1,83 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This library is free software; you can redistribute it and/or modify
+  it under the terms of the GNU Lesser General Public License, version
+  2.1, with the OCaml static linking exception (mynos-lib/COPYING.LIB;
+  SPDX-License-Identifier: LGPL-2.1-only WITH OCaml-LGPL-linking-exception).
+  A program may contain it and have the license its authors choose.
+*/
+
+/*
+ * "Inside libmynos" (doc/decisions/signals.md, "A signal to a given thread",
+ * Cesare's addition; mynos-m3mx.9). On Linux read, write and poll are in the
+ * kernel, whole for a handler; here they are in libmynos, under its mutexes.
+ * A signal sent to a thread that holds one of them is held for that thread
+ * (signals.c) and run when it holds none: so a handler never waits for a lock
+ * its own thread has, nor jumps out of one half done. Each of libmynos's
+ * files that has mutexes includes this after <pthread.h>: their lock and
+ * unlock count, for the thread, how many it holds.
+ */
+
+#ifndef MYNOS_INSIDE_H
+#define MYNOS_INSIDE_H
+
+#include <pthread.h>
+
+/* 1 once the program takes signals by thread (its first handler of a signal
+   other than the five faults: faults.c), never 0 again. Until then nothing
+   is counted: no thread-local data touched, which a dynamic program's
+   loader does not have yet when it first allocates */
+extern volatile int __mynos_thread_signals;
+extern __thread volatile int __mynos_inside;          /* locks of libmynos held */
+extern __thread volatile unsigned int __mynos_thread_held;   /* signals held for this thread */
+void __mynos_thread_signals_run(void);
+
+/* (a count left at 0 by a begin before the program asked is not taken below
+   0 by its end) */
+static inline void __mynos_inside_begin(void)
+{
+  if (__mynos_thread_signals) __mynos_inside++;
+  __atomic_signal_fence(__ATOMIC_SEQ_CST);
+}
+
+static inline void __mynos_inside_end(void)
+{
+  __atomic_signal_fence(__ATOMIC_SEQ_CST);
+  if (__mynos_thread_signals && __mynos_inside > 0 &&
+      --__mynos_inside == 0 && __mynos_thread_held) __mynos_thread_signals_run();
+}
+
+static inline int __mynos_mutex_lock(pthread_mutex_t * m)
+{
+  __mynos_inside_begin();               /* (a signal while it waits for it: held too) */
+  return pthread_mutex_lock(m);
+}
+
+static inline int __mynos_mutex_trylock(pthread_mutex_t * m)
+{
+  int r;
+  __mynos_inside_begin();
+  if ((r = pthread_mutex_trylock(m)) != 0) __mynos_inside_end();
+  return r;
+}
+
+static inline int __mynos_mutex_unlock(pthread_mutex_t * m)
+{
+  int r = pthread_mutex_unlock(m);
+  __mynos_inside_end();
+  return r;
+}
+
+/* __mynos_inside_begin, __mynos_inside_end (above) also go around a request
+   to a service, from the connection to its end: the kernel's state for it
+   is the thread's (its semaphore, its last channel), which a handler's own
+   request in between would take */
+
+#define pthread_mutex_lock __mynos_mutex_lock
+#define pthread_mutex_trylock __mynos_mutex_trylock
+#define pthread_mutex_unlock __mynos_mutex_unlock
+
+#endif

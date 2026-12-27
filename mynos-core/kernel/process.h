@@ -133,6 +133,8 @@ typedef struct {
 #define NSIGNALS 32
   uint32_t sigHandled, sigIgnored, sigPending;
   vaddr_t faultEntry;         /* where its threads' faults go (fault.c; 0: they end it) */
+  uint32_t sigByThread;       /* 1: a signal to one of its threads goes to that
+                                 thread, as a fault record (fault.c, native 51's set) */
   pid_t sigFrom[NSIGNALS];
   int sigSem;
   /* exec (native 49): the process made ready, whose program this one is

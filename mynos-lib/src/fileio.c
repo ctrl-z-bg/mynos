@@ -66,6 +66,7 @@
 #include <mynos_wire.h>
 #include <stdint.h>
 #include "fdhooks.h"
+#include "inside.h"
 
 /* the sockets' (socket.c), once a program has made one */
 const struct mynos_sock_ops * __mynos_sock_ops;
@@ -265,15 +266,19 @@ static void forget_port(int port)
 static int call(int port, const void * req, int len, mynos_msg_t ** reply,
 		int * channel_out)
 {
-  int channel = mynos_connectToPort(port);
-  if (channel < 0) { forget_port(port); return -2; }   /* not delivered */
+  int channel;
+  __mynos_inside_begin();
+  channel = mynos_connectToPort(port);
+  if (channel < 0) { __mynos_inside_end(); forget_port(port); return -2; }   /* not delivered */
   if (mynos_send(channel, (void *)req, len, 0) < 0 ||
       mynos_recv(channel, reply, 0, 0) < 0) {
     mynos_freeChannel(channel);
+    __mynos_inside_end();
     return -1;
   }
   if (channel_out) *channel_out = channel;
   else mynos_freeChannel(channel);
+  __mynos_inside_end();
   return 0;
 }
 

@@ -46,6 +46,7 @@
 #include <mynos_registry.h>
 #include <mynos_wire.h>
 #include "fdhooks.h"
+#include "inside.h"
 
 #define NAMES    256                    /* pts0 to pts255, in the system */
 #define LINE     4096
