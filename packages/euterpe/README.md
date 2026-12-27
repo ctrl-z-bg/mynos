@@ -138,6 +138,10 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   a core of their own; on a Raspberry Pi 5 a mix of 16 tracks with
   effects plays and exports about 2.2 times faster than on one core.
   EUTERPE_DOMAINS=1 keeps it to one.
+- **32-bit MyNOS too:** on an i386, pkg compiles Euterpe from its
+  sources when it installs it (bytecode: the lighter effects play live,
+  the convolution reverb and the cabinet are for rendering). Plugins
+  are not there yet (their hosts are built for 64-bit only).
 - **SoundFonts:** MIDI and drum tracks play through a SoundFont
   (.sf2) of yours: copy one to `/home/user/soundfonts/` (not into
   `/usr/local/pkg/euterpe`, which `pkg` replaces), then choose it in a

@@ -1620,7 +1620,10 @@ static int s_take(const char * rec, int cloexec)
   long long sent, got, pos;
   struct local * l;
   struct msock * s;
-  if (sscanf(rec, "S %d %d %d %lld %lld %lld %47s %47s", &type, &bits, &pid, &sent, &got, &pos, out, in) != 8 ||
+  /* (the paths up to a space or '|': %s took IN's '|' and what follows, and
+     the taker never found its passed descriptors' file: wineserver got none
+     of a new process's pipes) */
+  if (sscanf(rec, "S %d %d %d %lld %lld %lld %47[^ |] %47[^ |]", &type, &bits, &pid, &sent, &got, &pos, out, in) != 8 ||
       !bar2) { errno = EINVAL; return -1; }
   if ((l = new_local()) == NULL) return -1;
   for (i = 0; i < 2; i++) {

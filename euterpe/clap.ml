@@ -38,7 +38,7 @@ let u32 b v = Buffer.add_int32_le b (Int32.of_int v)
 let f64 b v = Buffer.add_int64_le b (Int64.bits_of_float v)
 let str b s = Buffer.add_uint16_le b (min 65535 (String.length s)); Buffer.add_string b s
 
-let get_u32 s o = Int32.to_int (String.get_int32_le s o) land 0xFFFFFFFF
+let get_u32 s o = Wide.u32 (Int32.to_int (String.get_int32_le s o))
 let get_f64 s o = Int64.float_of_bits (String.get_int64_le s o)
 let get_f32 s o = Int32.float_of_bits (String.get_int32_le s o)
 let get_str s o = let n = String.get_uint16_le s o in (String.sub s (o + 2) n, o + 2 + n)

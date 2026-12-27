@@ -20,13 +20,17 @@ type info = {
 
 let u16 s o = Char.code s.[o] lor (Char.code s.[o + 1] lsl 8)
 let u32 s o = u16 s o lor (u16 s (o + 2) lsl 16)
-let u64 s o = u32 s o lor (u32 s (o + 4) lsl 32)
+(* (sizes: Int64, a 4 GB file's past a 31-bit int) *)
+let u32L s o = Int64.logand (Int64.of_int32 (String.get_int32_le s o)) 0xFFFFFFFFL
+let u64L s o = String.get_int64_le s o
 
 let bytes_per_frame i = i.channels * (i.bits / 8)
 
 (* the header, from [read off len] (the file's bytes there, fewer at its
-   end) and the file's size: its info, or why not *)
-let parse ~(read : int -> int -> string) ~size =
+   end) and the file's size: its info, or why not. The chunks before the
+   samples are near the start (their offsets ints); the sizes Int64 *)
+let parse ~(read : int -> int -> string) ~(size : int64) =
+  let open Int64 in
   let h = read 0 12 in
   if String.length h < 12 then Error "not a WAV file: too short"
   else
@@ -35,18 +39,21 @@ let parse ~(read : int -> int -> string) ~size =
     else begin
       let fmt = ref None and data = ref None and ds64 = ref None in
       let rec chunks off =
-        if off + 8 <= size && !data = None then begin
+        if compare (of_int (off + 8)) size <= 0 && !data = None then begin
           let c = read off 8 in
           if String.length c = 8 then begin
-            let id = String.sub c 0 4 and len = u32 c 4 in
+            let id = String.sub c 0 4 and len = u32L c 4 in
+            let left = sub size (of_int (off + 8)) in
             (match id with
-             | "fmt " -> fmt := Some (read (off + 8) (min len 40))
-             | "ds64" -> let d = read (off + 8) 28 in if String.length d >= 16 then ds64 := Some (u64 d 8)
+             | "fmt " -> fmt := Some (read (off + 8) (to_int (min len 40L)))
+             | "ds64" -> let d = read (off + 8) 28 in if String.length d >= 16 then ds64 := Some (u64L d 8)
              | "data" ->
-               let len = if len = 0xFFFFFFFF then (match !ds64 with Some n -> n | None -> size - off - 8) else len in
-               data := Some (off + 8, min len (size - off - 8))
+               let len = if equal len 0xFFFFFFFFL then (match !ds64 with Some n -> n | None -> left) else len in
+               data := Some (off + 8, min len left)
              | _ -> ());
-            if !data = None then chunks (off + 8 + len + (len land 1))
+            (* (a chunk before the samples past an int's reach: not a file of ours) *)
+            let next = add (of_int (off + 8)) (add len (logand len 1L)) in
+            if !data = None && compare next (of_int Stdlib.max_int) < 0 then chunks (to_int next)
           end
         end in
       chunks 12;
@@ -56,7 +63,7 @@ let parse ~(read : int -> int -> string) ~size =
       | Some f, Some (off, len) ->
         if String.length f < 16 then Error "a WAV file's format too short"
         else
-          let tag = u16 f 0 and channels = u16 f 2 and rate = u32 f 4 and bits = u16 f 14 in
+          let tag = u16 f 0 and channels = u16 f 2 and rate = Stdlib.min (to_int (u32L f 4)) 10_000_000 and bits = u16 f 14 in
           let tag = if tag = 0xFFFE && String.length f >= 26 then u16 f 24 else tag in
           let format = match tag, bits with
             | 1, (8 | 16 | 24 | 32) -> Some Int
@@ -67,7 +74,7 @@ let parse ~(read : int -> int -> string) ~size =
           | Some _ when channels < 1 || rate < 1 -> Error "a WAV file without channels or rate"
           | Some format ->
             let i = { channels; rate; bits; format; data_offset = off; frames = 0 } in
-            Ok { i with frames = len / bytes_per_frame i }
+            Ok { i with frames = to_int (div len (of_int (bytes_per_frame i))) }
     end
 
 (* frames decoded: [n] frames of [s] (from [o]) into [out] from [at],
@@ -106,25 +113,26 @@ let depth_bits = function Pcm16 -> 16 | Pcm24 -> 24 | Float32 -> 32
 let header ?(rf64 = false) ~depth ~channels ~rate ~frames () =
   let bits = depth_bits depth in
   let block = channels * bits / 8 in
-  let data = frames * block in
-  let rf64 = rf64 || data + 36 > 0xFFFFFFFF in
+  let data = Int64.mul (Int64.of_int frames) (Int64.of_int block) in
+  let rf64 = rf64 || Int64.compare (Int64.add data 36L) 0xFFFFFFFFL > 0 in
   let b = Buffer.create 80 in
-  let add32 v = Buffer.add_int32_le b (Int32.of_int (v land 0xFFFFFFFF)) in
+  let add32L v = Buffer.add_int32_le b (Int64.to_int32 v) in           (* (its low 32 bits) *)
+  let add32 v = add32L (Int64.of_int v) in
   let add16 v = Buffer.add_uint16_le b v in
   Buffer.add_string b (if rf64 then "RF64" else "RIFF");
-  add32 (if rf64 then 0xFFFFFFFF else 36 + data);
+  add32L (if rf64 then 0xFFFFFFFFL else Int64.add 36L data);
   Buffer.add_string b "WAVE";
   if rf64 then begin
     Buffer.add_string b "ds64"; add32 28;
-    Buffer.add_int64_le b (Int64.of_int (36 + 36 + data));
-    Buffer.add_int64_le b (Int64.of_int data);
+    Buffer.add_int64_le b (Int64.add 72L data);
+    Buffer.add_int64_le b data;
     Buffer.add_int64_le b (Int64.of_int frames);
     add32 0
   end;
   Buffer.add_string b "fmt "; add32 16;
   add16 (if depth = Float32 then 3 else 1); add16 channels; add32 rate;
   add32 (rate * block); add16 block; add16 bits;
-  Buffer.add_string b "data"; add32 (if rf64 then 0xFFFFFFFF else data);
+  Buffer.add_string b "data"; add32L (if rf64 then 0xFFFFFFFFL else data);
   Buffer.contents b
 
 (* [n] interleaved samples of [a] (from [at]) encoded; for integers on the

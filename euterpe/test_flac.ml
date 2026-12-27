@@ -11,7 +11,7 @@ let () =
   List.iter (fun f ->
       let base = List.hd (String.split_on_char '-' (Filename.remove_extension f)) in
       let wav = read_file (Filename.concat dir (base ^ ".wav")) in
-      match Wav.parse ~read:(fun o l -> String.sub wav o (min l (String.length wav - o))) ~size:(String.length wav) with
+      match Wav.parse ~read:(fun o l -> String.sub wav o (min l (String.length wav - o))) ~size:(Int64.of_int (String.length wav)) with
       | Error e -> check (f ^ ": its wav " ^ e) false
       | Ok wi ->
         let want = Array.make (wi.Wav.frames * wi.Wav.channels) 0. in

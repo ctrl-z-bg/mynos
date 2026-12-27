@@ -57,7 +57,7 @@ let output_at d i =
 (* the output for input period i written *)
 let answer d _i =
   d.next <- d.cur + 1;
-  store d w_answered ((d.cur + 1) land 0xFFFFFFFF)
+  store d w_answered (Wide.u32 (d.cur + 1))
 
 let open_ ~period =
   if not (available ()) then Error "this MyNOS records with no duplex stream (an older system)"
