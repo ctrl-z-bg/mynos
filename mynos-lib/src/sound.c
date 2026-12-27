@@ -19,6 +19,7 @@
 #include "../include/mynos_wire.h"
 #include "../include/mynos_registry.h"
 #include "../include/mynos_sound.h"
+#include "inside.h"
 
 #define PROTOCOL "sound/1"
 #define PAGE 4096
@@ -34,16 +35,19 @@ static void start(wire_writer * w, int kind)
    *msg, to free), or -1 (an error reply too) */
 static int call(int port, wire_writer * w, wire_reader * r, mynos_msg_t ** msg, int ch)
 {
-  int ret = -1, own = ch < 0;
+  int ret = -1, own = ch < 0, sent;
   if (w->error) { wire_writer_free(w); return -1; }
+  __mynos_inside_begin();               /* (the request, connection to end: inside.h) */
   if (own) ch = mynos_connectToPort(port);
-  if (ch < 0) { wire_writer_free(w); return -1; }
-  if (mynos_send(ch, w->buf, w->len, 0) >= 0 && mynos_recv(ch, msg, 0, 0) >= 0) {
+  if (ch < 0) { __mynos_inside_end(); wire_writer_free(w); return -1; }
+  sent = mynos_send(ch, w->buf, w->len, 0) >= 0 && mynos_recv(ch, msg, 0, 0) >= 0;
+  if (sent) {
     wire_reader_init(r, (*msg)->start, (*msg)->size);
     if (wire_get_int(r) == 0) ret = 0;
     else mynos_freeMsg(msg);
   }
   if (own) mynos_freeChannel(ch);
+  __mynos_inside_end();
   wire_writer_free(w);
   return ret;
 }
@@ -59,6 +63,7 @@ static int call_unit(int port, wire_writer * w)
 
 int mynos_sound_ring_open(mynos_sound_ring * r, int rate, unsigned int frames)
 {
+  int sent;
   wire_writer w;
   wire_reader rd;
   mynos_msg_t * msg;
@@ -81,9 +86,12 @@ int mynos_sound_ring_open(mynos_sound_ring * r, int rate, unsigned int frames)
   start(&w, 11);                                   /* open_shared */
   wire_put_int(&w, rate);
   wire_put_int(&w, frames);
-  if (!w.error && mynos_send(ch, w.buf, w.len, 0) >= 0 &&
+  __mynos_inside_begin();
+  sent = !w.error && mynos_send(ch, w.buf, w.len, 0) >= 0 &&
       mynos_send(ch, r->mem, r->size, MYNOS_IPC_SHARED) >= 0 &&
-      mynos_recv(ch, &msg, 0, 0) >= 0) {
+      mynos_recv(ch, &msg, 0, 0) >= 0;
+  __mynos_inside_end();
+  if (sent) {
     wire_reader_init(&rd, msg->start, msg->size);
     if (wire_get_int(&rd) == 0) {
       r->stream = (int)wire_get_int(&rd);
@@ -198,6 +206,7 @@ int mynos_sound_input(int * rate, int * channels, int * recorder)
 
 int mynos_sound_record(int rate, char * why, unsigned int why_size)
 {
+  int sent;
   wire_writer w;
   wire_reader r;
   mynos_msg_t * msg;
@@ -210,7 +219,10 @@ int mynos_sound_record(int rate, char * why, unsigned int why_size)
   /* (the call's own way, to keep an error's words) */
   ch = mynos_connectToPort(port);
   if (ch < 0) { wire_writer_free(&w); return -1; }
-  if (mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, &msg, 0, 0) >= 0) {
+  __mynos_inside_begin();
+  sent = mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, &msg, 0, 0) >= 0;
+  __mynos_inside_end();
+  if (sent) {
     wire_reader_init(&r, msg->start, msg->size);
     if (wire_get_int(&r) == 0) id = (int)wire_get_int(&r);
     else if (why && why_size) wire_get_cstring(&r, why, why_size);
@@ -257,6 +269,7 @@ int mynos_sound_stop(int id)
 
 int mynos_sound_duplex_open(mynos_sound_duplex * d, int period, char * why, unsigned int why_size)
 {
+  int sent;
   wire_writer w;
   wire_reader rd;
   mynos_msg_t * msg;
@@ -283,9 +296,12 @@ int mynos_sound_duplex_open(mynos_sound_duplex * d, int period, char * why, unsi
   if (d->ch < 0) { free(d->mem); return -1; }
   start(&w, 25);                                   /* duplex */
   wire_put_int(&w, period);
-  if (!w.error && mynos_send(d->ch, w.buf, w.len, 0) >= 0 &&
+  __mynos_inside_begin();
+  sent = !w.error && mynos_send(d->ch, w.buf, w.len, 0) >= 0 &&
       mynos_send(d->ch, d->mem, d->size, MYNOS_IPC_SHARED) >= 0 &&
-      mynos_recv(d->ch, &msg, 0, 0) >= 0) {
+      mynos_recv(d->ch, &msg, 0, 0) >= 0;
+  __mynos_inside_end();
+  if (sent) {
     wire_reader_init(&rd, msg->start, msg->size);
     if (wire_get_int(&rd) == 0) {
       d->stream = (int)wire_get_int(&rd);

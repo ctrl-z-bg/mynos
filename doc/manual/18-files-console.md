@@ -468,8 +468,8 @@ has input, and kill its `Foreground` program on Ctrl-C, as
 
 ## 18.9 Known limits
 
-- memrofs is flat. Owners and permissions are kept by ext2fs and tmpfs, and
-  not enforced; links are theirs only.
+- memrofs is flat. Owners and permissions are kept by ext2fs and tmpfs, enforced
+  on an ext2 system disk only (E.9); links are theirs only.
 - A process has at most 64 open files; a path inside a service is at
   most 255 bytes (63 until December 2026); a name on the RAM disk, 63.
 - No pipes: `sh` runs a pipeline one command after the other, through

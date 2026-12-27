@@ -263,7 +263,7 @@ static void pipes(void)
   pthread_create(&t, NULL, late, NULL);
   /* (with another thread: musl's own would tell it by a signal, and end us) */
   check("  seteuid, setgroups: the one user is 0", seteuid(0) == 0 && setuid(getuid()) == 0
-        && setgroups(0, NULL) == 0 && setegid(7) == -1 && errno == EINVAL);
+        && setgroups(0, NULL) == 0 && setegid(7) == 0 && setegid(0) == 0 && seteuid(7) == -1 && errno == EINVAL);
   t0 = ms_now();
   n = poll(&f, 1, 3000);
   check("  poll waits for another thread's write", n == 1 && (f.revents & POLLIN)
@@ -792,6 +792,13 @@ static void locals(void)
   unlink("/tmp/px-fifo");
   /* (as POSIX: there until removed, listed, its mode; BusyBox's diff and
      ls, mynos-7wqy.1) */
+  /* (open both ways it is its own other end: Unix's never waits there) */
+  {
+    char b[4];
+    int both = mkfifo("/tmp/px-fifo3", 0600) == 0 ? open("/tmp/px-fifo3", O_RDWR) : -1;
+    check("  open to read and write: at once", both >= 0 && write(both, "abc", 3) == 3 && read(both, b, 3) == 3 && !memcmp(b, "abc", 3));
+    close(both); unlink("/tmp/px-fifo3");
+  }
   if ((pid = fork()) == 0) _exit(mkfifo("/tmp/px-fifo2", 0660) == 0 ? 0 : 1);
   check("  one whose maker ended: still there", status_of(pid) == 0 && pipe(p) == 0 && close(p[0]) == 0 && close(p[1]) == 0
         && stat("/tmp/px-fifo2", &st) == 0 && st.st_mode == (S_IFIFO | 0640));
@@ -817,6 +824,92 @@ static void locals(void)
   check("a daemon: its parent ended at once, its pipe open", read(p[0], b, sizeof b) == 5
         && read(p[0], b, 1) == 0);
   close(p[0]);
+}
+
+/* descriptors passed in a local socket (SCM_RIGHTS): to a forked child, a
+   pipe and a file whose position the two share; and over a connection */
+static int send_fds(int sock, const char * data, int n, const int * fds, int nfds)
+{
+  struct msghdr m = { 0 };
+  struct iovec v = { (void *)data, n };
+  union { struct cmsghdr h; char b[CMSG_SPACE(8 * sizeof(int))]; } u;
+  struct cmsghdr * c;
+  memset(&u, 0, sizeof u);
+  m.msg_iov = &v; m.msg_iovlen = 1;
+  m.msg_control = u.b; m.msg_controllen = CMSG_SPACE(nfds * sizeof(int));
+  c = CMSG_FIRSTHDR(&m);
+  c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(nfds * sizeof(int));
+  memcpy(CMSG_DATA(c), fds, nfds * sizeof(int));
+  return (int)sendmsg(sock, &m, 0);
+}
+
+static int recv_fds(int sock, char * data, int n, int * fds, int * nfds)
+{
+  struct msghdr m = { 0 };
+  struct iovec v = { data, n };
+  union { struct cmsghdr h; char b[CMSG_SPACE(8 * sizeof(int))]; } u;
+  struct cmsghdr * c;
+  int r;
+  m.msg_iov = &v; m.msg_iovlen = 1;
+  m.msg_control = u.b; m.msg_controllen = sizeof u.b;
+  r = (int)recvmsg(sock, &m, 0);
+  *nfds = 0;
+  for (c = CMSG_FIRSTHDR(&m); r >= 0 && c; c = CMSG_NXTHDR(&m, c))
+    if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
+      int k = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+      memcpy(fds + *nfds, CMSG_DATA(c), k * sizeof(int));
+      *nfds += k;
+    }
+  return r;
+}
+
+static void passed(void)
+{
+  int p[2], q[2], f, fds[8], n, s, c, a;
+  char b[64];
+  pid_t pid;
+  struct sockaddr_un u;
+  socketpair(AF_UNIX, SOCK_STREAM, 0, p);
+  pipe(q);
+  f = open(F("passed"), O_RDWR | O_CREAT | O_TRUNC, 0644);
+  write(f, "A", 1);
+  if ((pid = fork()) == 0) {
+    int r1, r2, k = 0;
+    close(p[0]); close(q[0]); close(q[1]); close(f);
+    r1 = recv_fds(p[1], b, sizeof b, fds, &n);          /* "abc": up to the record */
+    k |= (r1 == 3 && n == 0) ? 0 : 1;
+    r2 = recv_fds(p[1], b, sizeof b, fds, &n);          /* "x", its two */
+    k |= (r2 >= 1 && b[0] == 'x' && n == 2) ? 0 : 2;
+    if (n == 2) {
+      k |= write(fds[0], "via pipe", 8) == 8 ? 0 : 4;
+      k |= write(fds[1], "shared", 6) == 6 ? 0 : 8;
+      close(fds[0]); close(fds[1]);
+    }
+    _exit(k);
+  }
+  close(p[1]);
+  check("SCM_RIGHTS: a pipe and a file to a forked child", write(p[0], "abc", 3) == 3
+        && send_fds(p[0], "x", 1, (int []){ q[1], f }, 2) == 1 && close(q[1]) == 0);
+  n = status_of(pid);
+  check("  the child had them where the bytes said, and used them", n == 0);
+  if (n) printf("posix: SCM_RIGHTS child status %d\n", n);
+  check("  what it wrote in the pipe", read(q[0], b, sizeof b) == 8 && !memcmp(b, "via pipe", 8)
+        && read(q[0], b, 1) == 0);
+  check("  the file's position one for both", write(f, "B", 1) == 1 && lseek(f, 0, SEEK_SET) == 0
+        && read(f, b, sizeof b) == 8 && !memcmp(b, "AsharedB", 8));
+  close(q[0]); close(f); close(p[0]); unlink(F("passed"));
+  /* over a connection, in one process */
+  s = socket(AF_UNIX, SOCK_STREAM, 0);
+  bind(s, (struct sockaddr *)&u, un(&u, "/tmp/px-pass"));
+  listen(s, 1);
+  c = local_client("/tmp/px-pass");
+  a = accept(s, NULL, NULL);
+  pipe(q);
+  check("  over a connection: sent", send_fds(c, "y", 1, &q[0], 1) == 1);
+  check("  received, the pipe read by it", recv_fds(a, b, sizeof b, fds, &n) == 1 && n == 1
+        && write(q[1], "z", 1) == 1 && read(fds[0], b, 1) == 1 && b[0] == 'z');
+  if (n == 1) close(fds[0]);
+  close(q[0]); close(q[1]); close(a); close(c); close(s); unlink("/tmp/px-pass");
 }
 
 static int add(int ep, int fd, uint32_t events)
@@ -1681,6 +1774,157 @@ static void signals(void)
   signal(SIGALRM, SIG_DFL); signal(SIGUSR1, SIG_DFL); signal(SIGUSR2, SIG_DFL);
 }
 
+/* a handler's mask, the handler in the signal thread (a signal from
+   another process, the main thread busy, not waiting): its signal held
+   while it runs, the main thread's mask not touched (mynos-7wqy.34) */
+static volatile sig_atomic_t inside, most, slow_runs;
+static void on_slow(int sig)
+{
+  (void)sig;
+  if (++inside > most) most = inside;
+  mynos_sleep(50000);
+  slow_runs++;
+  inside--;
+}
+
+/* until *v is n, the main thread busy (no wait in which a handler would be
+   offered to it); whether it came in 3 s */
+static int spin_for(volatile sig_atomic_t * v, int n)
+{
+  long end = ms_now() + 3000;
+  while (*v != n && ms_now() < end) ;
+  return *v == n;
+}
+
+static void send_later(int sig, int ms, int times)
+{
+  if (fork() == 0) {
+    int i;
+    for (i = 0; i < times; i++) { usleep(ms * 1000); kill(getppid(), sig); }
+    _exit(0);
+  }
+}
+
+static void handler_masks(void)
+{
+  struct sigaction a;
+  sigset_t chld, usr2, old, now;
+  int st;
+
+  memset(&a, 0, sizeof a);
+  a.sa_handler = on_slow;
+  sigaction(SIGUSR1, &a, NULL);
+  signal(SIGUSR2, on);
+  sigemptyset(&chld); sigaddset(&chld, SIGCHLD);
+  sigemptyset(&usr2); sigaddset(&usr2, SIGUSR2);
+  inside = most = slow_runs = 0;
+
+  /* the main thread saves and puts back its mask while the handler runs */
+  send_later(SIGUSR1, 50, 1);
+  spin_for(&inside, 1);
+  sigprocmask(SIG_BLOCK, &chld, &old);
+  spin_for(&inside, 0);
+  sigprocmask(SIG_SETMASK, &old, NULL);
+  sigprocmask(SIG_SETMASK, NULL, &now);
+  while (waitpid(-1, &st, WNOHANG) > 0) ;
+  check("signals: a handler in the signal thread ran", slow_runs == 1);
+  check("  the main thread's mask had not its signal", sigismember(&old, SIGUSR1) == 0
+        && sigismember(&now, SIGUSR1) == 0);
+  send_later(SIGUSR1, 20, 1);
+  check("  and it comes again after", spin_for(&slow_runs, 2));
+  while (waitpid(-1, &st, 0) > 0) ;
+
+  /* a block the main thread makes meanwhile stays */
+  send_later(SIGUSR1, 50, 1);
+  spin_for(&inside, 1);
+  sigprocmask(SIG_BLOCK, &usr2, NULL);
+  spin_for(&inside, 0);
+  sigprocmask(SIG_SETMASK, NULL, &now);
+  check("  a block made meanwhile stays", sigismember(&now, SIGUSR2) == 1);
+  sigprocmask(SIG_UNBLOCK, &usr2, NULL);
+  while (waitpid(-1, &st, 0) > 0) ;
+
+  /* a second one while it runs: held, run after it, never inside it */
+  slow_runs = most = 0;
+  send_later(SIGUSR1, 30, 2);
+  check("  a second one meanwhile: after it, not inside", spin_for(&slow_runs, 2) && most == 1);
+  while (waitpid(-1, &st, 0) > 0) ;
+
+  /* two handlers at once: the signal thread's, one in the main thread */
+  slow_runs = 0;
+  send_later(SIGUSR1, 50, 1);
+  spin_for(&inside, 1);
+  came = 0;
+  raise(SIGUSR2);
+  spin_for(&inside, 0);
+  sigprocmask(SIG_SETMASK, NULL, &now);
+  check("  two at once, in two threads: none left blocked", came == SIGUSR2
+        && sigismember(&now, SIGUSR1) == 0 && sigismember(&now, SIGUSR2) == 0);
+  send_later(SIGUSR1, 20, 1);
+  came = 0;
+  check("  both come again", spin_for(&slow_runs, 2) && raise(SIGUSR2) == 0 && came == SIGUSR2);
+  while (waitpid(-1, &st, 0) > 0) ;
+  signal(SIGUSR1, SIG_DFL); signal(SIGUSR2, SIG_DFL);
+}
+
+/* a process that stops itself (mynos-7wqy.42): raise(SIGSTOP), SIGTSTP by
+   default, with a second thread at work, and 200 times against a parent
+   that sends SIGCONT all the while */
+static volatile long * spun_shared;
+static void * spin_shared(void * x)
+{
+  (void)x;
+  for (;;) (*spun_shared)++;
+  return NULL;
+}
+
+static int stopped_by(pid_t pid, int sig)
+{
+  int st;
+  return waitpid(pid, &st, WUNTRACED) == pid && WIFSTOPPED(st) && WSTOPSIG(st) == sig;
+}
+
+static void self_stops(void)
+{
+  pthread_t t;
+  pid_t pid;
+  long a, b, end;
+  int st, i;
+
+  if ((pid = fork()) == 0) { raise(SIGSTOP); _exit(7); }
+  check("signals: raise(SIGSTOP): stopped, the parent sees it", stopped_by(pid, SIGSTOP));
+  check("  SIGCONT: it goes on, raise answered 0", kill(pid, SIGCONT) == 0 && status_of(pid) == 7);
+  if ((pid = fork()) == 0) { signal(SIGTSTP, SIG_DFL); _exit(raise(SIGTSTP) == 0 ? 8 : 9); }
+  check("  SIGTSTP by default, the same", stopped_by(pid, SIGTSTP) && kill(pid, SIGCONT) == 0
+        && status_of(pid) == 8);
+
+  spun_shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  *spun_shared = 0;
+  if ((pid = fork()) == 0) {
+    pthread_create(&t, NULL, spin_shared, NULL);
+    while (*spun_shared < 1000) ;
+    raise(SIGSTOP);
+    _exit(10);
+  }
+  i = stopped_by(pid, SIGSTOP);
+  a = *spun_shared; usleep(100000); b = *spun_shared;
+  check("  with a second thread at work: it stops too", i && a == b && a >= 1000);
+  kill(pid, SIGCONT);
+  usleep(50000);
+  check("  and goes on after SIGCONT", *spun_shared > b && status_of(pid) == 10);
+  munmap((void *)spun_shared, 4096);
+
+  if ((pid = fork()) == 0) { for (i = 0; i < 200; i++) raise(SIGSTOP); _exit(11); }
+  end = ms_now() + 20000;
+  while (waitpid(pid, &st, WNOHANG) == 0 && ms_now() < end) kill(pid, SIGCONT);
+  if (ms_now() >= end) { kill(pid, SIGKILL); waitpid(pid, &st, 0); st = -1; }
+  check("  200 times, SIGCONT sent all the while: none lost", st >= 0 && WIFEXITED(st)
+        && WEXITSTATUS(st) == 11);
+  if ((pid = fork()) == 0) { raise(SIGSTOP); _exit(12); }
+  check("  SIGKILL while it is stopped ends it", stopped_by(pid, SIGSTOP) && kill(pid, SIGKILL) == 0
+        && waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
+}
+
 /* this program started again, as a small one of another's: argv[1] says */
 /* what execve (execs, below) made of a child: 7, all as it was to be */
 static void * spin(void * arg) { for (;;) ; return arg; }
@@ -2342,6 +2586,20 @@ static void nameless(void)
         && has(b, 'n', 32 * 4096));
   check("  truncated", ftruncate(a, 5000) == 0 && has(a, 'o', 5000));
   close(filled(F("n2"), 'r', 8));
+  {
+    /* a folder in the place of an empty one; of one that is not; of a file; a file of a folder */
+    struct stat s1, s2;
+    int fd;
+    mkdir(F("rd1"), 0755); mkdir(F("rd2"), 0755); mkdir(F("rd3"), 0755);
+    close(open(F("rd1/in"), O_CREAT | O_WRONLY, 0644));
+    check("rename: a folder over an empty one", rename(F("rd1"), F("rd2")) == 0 && stat(F("rd1"), &s1) < 0 && errno == ENOENT
+          && stat(F("rd2/in"), &s2) == 0 && S_ISREG(s2.st_mode));
+    check("  over one with something in it: ENOTEMPTY", rename(F("rd3"), F("rd2")) < 0 && (errno == ENOTEMPTY || errno == EEXIST));
+    check("  a folder over a file, a file over a folder", rename(F("rd3"), F("rd2/in")) < 0 && errno == ENOTDIR
+          && (fd = open(F("rf"), O_CREAT | O_WRONLY, 0644)) >= 0 && close(fd) == 0 && rename(F("rf"), F("rd3")) < 0 && errno == EISDIR);
+    check("  within another", mkdir(F("rd2/sub"), 0755) == 0 && rename(F("rd3"), F("rd2/sub")) == 0 && stat(F("rd3"), &s1) < 0
+          && rmdir(F("rd2/sub")) == 0 && unlink(F("rd2/in")) == 0 && rmdir(F("rd2")) == 0 && unlink(F("rf")) == 0);
+  }
   check("rename onto an open file", rename(F("n2"), F("n1")) == 0 && has(b, 'n', 32 * 4096)
         && (c = open(F("n1"), O_RDONLY)) >= 0 && has(c, 'r', 8 * 4096));
   check("rename of an open file", rename(F("n1"), F("n3")) == 0 && has(c, 'r', 8 * 4096)
@@ -2424,6 +2682,304 @@ static int job_shell(void)
   return bad;
 }
 
+/* ---- signals sent to a thread (doc/decisions/signals.md, "A signal to a
+   given thread", mynos-m3mx.9): run on that thread, with its registers.
+   x86-64 for now ---- */
+#if defined(__x86_64__)
+#include <sys/ioctl.h>
+static volatile sig_atomic_t ts_hits, ts_on_target, ts_phase, ts_suspended, ts_resume, ts_hw;
+static volatile int ts_from;
+static pthread_t ts_target;
+static sigjmp_buf ts_jump;
+static int ts_pipe[2];
+
+static void ts_handler(int sig, siginfo_t * si, void * ctx)
+{
+  ucontext_t * u = ctx;
+  (void)sig;
+  ts_hits++;
+  if (pthread_equal(pthread_self(), ts_target) && si->si_code == SI_TKILL) ts_on_target++;
+  ts_from = si->si_pid;
+  switch (ts_phase) {
+  case 2: u->uc_mcontext.gregs[REG_R12] = 42; break;             /* a register changed */
+  case 3: ts_suspended = 1; while (!ts_resume) ; ts_suspended = 0; break;   /* SuspendThread's way */
+  case 4: case 8: siglongjmp(ts_jump, 1);
+  case 7: if (write(ts_pipe[1], "y", 1) == 1) ts_hw++; break;     /* the same descriptor */
+  }
+}
+
+static unsigned long ts_sum(unsigned long n)
+{
+  unsigned long x = 1, i;
+  for (i = 0; i < n; i++) x = x * 6364136223846793005UL + 1442695040888963407UL + (x >> 29);
+  return x;
+}
+
+static volatile unsigned long ts_result, ts_counter;
+static volatile int ts_done, ts_ready, ts_tid;
+
+static void * ts_compute(void * a) { ts_tid = gettid(); ts_ready = 1; ts_result = ts_sum((unsigned long)a); ts_done = 1; return NULL; }
+
+static void * ts_register(void * a)
+{
+  long r12;
+  (void)a;
+  ts_ready = 1;
+  __asm__ volatile ("xor %%r12d, %%r12d\n1: test %%r12, %%r12\n jz 1b\n mov %%r12, %0" : "=r"(r12) : : "r12");
+  ts_result = (unsigned long)r12;
+  return NULL;
+}
+
+static void * ts_count(void * a) { (void)a; ts_tid = gettid(); ts_ready = 1; while (!ts_done) ts_counter++; return NULL; }
+
+static void * ts_jumped(void * a)
+{
+  (void)a;
+  if (sigsetjmp(ts_jump, 1) == 0) { ts_ready = 1; for (;;) ts_counter++; }
+  ts_result = 77;
+  return NULL;
+}
+
+static void * ts_blocked(void * a)
+{
+  sigset_t m;
+  int before;
+  (void)a;
+  sigemptyset(&m); sigaddset(&m, SIGUSR1);
+  pthread_sigmask(SIG_BLOCK, &m, NULL);
+  ts_ready = 1;
+  while (!ts_done) ;                    /* (sent meanwhile) */
+  usleep(50000);
+  before = ts_hits;
+  pthread_sigmask(SIG_UNBLOCK, &m, NULL);
+  ts_result = before * 10 + ts_hits;    /* 1: not before, run at the unblock */
+  return NULL;
+}
+
+static void * ts_reader(void * a)
+{
+  char c;
+  (void)a;
+  ts_ready = 1;
+  ts_result = read(ts_pipe[0], &c, 1) == 1;
+  return NULL;
+}
+
+static volatile int ts_eintr, ts_errno;
+static void * ts_loop(void * a)
+{
+  char c;
+  long i, n = (long)a;
+  ssize_t r;
+  ts_ready = 1;
+  /* (a call a handler interrupted without SA_RESTART: EINTR, as POSIX has
+     it; again) */
+  for (i = 0; i < n; i++) {
+    while ((r = write(ts_pipe[1], "x", 1)) < 0 && errno == EINTR) ts_eintr++;
+    if (r != 1) { ts_errno = 1000 + errno; break; }
+    while ((r = read(ts_pipe[0], &c, 1)) < 0 && errno == EINTR) ts_eintr++;
+    if (r != 1) { ts_errno = 2000 + (r == 0 ? 999 : errno); break; }
+  }
+  ts_result = (unsigned long)i;
+  ts_done = 1;
+  return NULL;
+}
+
+static void * ts_read_jump(void * a)
+{
+  char c = 0;
+  ssize_t r;
+  (void)a;
+  if (sigsetjmp(ts_jump, 1) == 0) {
+    ts_ready = 1;
+    while ((r = read(ts_pipe[0], &c, 1)) < 0 && errno == EINTR) ;
+    for (;;) ;                          /* (the handler jumps from the read's end, or from here) */
+  }
+  ts_phase = 0;
+  ts_ready = 2;
+  while ((r = read(ts_pipe[0], &c, 1)) < 0 && errno == EINTR) ;
+  ts_errno = r < 0 ? errno : c;
+  ts_result = r == 1 && c == 'b' ? 88 : 89;   /* the same descriptor again */
+  return NULL;
+}
+
+/* a signal held for the thread (it blocks it), run at the unblock by a handler
+   that jumps out; again and again: the next one must be run too */
+static volatile sig_atomic_t ts_go;
+static void * ts_held_jump(void * a)
+{
+  static volatile int n;
+  sigset_t s;
+  (void)a;
+  n = 0;
+  sigemptyset(&s);
+  sigaddset(&s, SIGUSR1);
+  pthread_sigmask(SIG_BLOCK, &s, NULL);
+  if (sigsetjmp(ts_jump, 1) != 0) n++;          /* (blocked again: the mask of here) */
+  if (n < 3) {
+    ts_ready = n + 1;
+    while (ts_go != n + 1) ;
+    pthread_sigmask(SIG_UNBLOCK, &s, NULL);     /* (the handler jumps from here) */
+  }
+  ts_result = n;
+  ts_done = 1;
+  return NULL;
+}
+
+static void ts_start(void * (*f)(void *), void * arg)
+{
+  ts_ready = ts_done = 0;
+  ts_result = 0;
+  pthread_create(&ts_target, NULL, f, arg);
+  while (!ts_ready) ;
+}
+
+static int ts_wait(int ms) { long end = ms_now() + ms; while (!ts_done && ms_now() < end) usleep(1000); return ts_done; }
+
+static void thread_signals(void)
+{
+  struct sigaction a, old;
+  unsigned long want;
+  int i, sent, st, avail = -1;
+  pid_t child;
+  memset(&a, 0, sizeof a);
+  a.sa_sigaction = ts_handler;
+  a.sa_flags = SA_SIGINFO;
+  sigaction(SIGUSR1, &a, &old);
+
+  /* a thread that computes, interrupted again and again on its processor */
+  ts_phase = 1; ts_hits = ts_on_target = 0;
+  want = ts_sum(200000000);
+  ts_start(ts_compute, (void *)200000000UL);
+  for (sent = 0; !ts_done && sent < 20000; sent++) { pthread_kill(ts_target, SIGUSR1); usleep(100); }
+  pthread_join(ts_target, NULL);
+  fprintf(stderr, "posix: (thread signals: %d sent, %d run there)\n", sent, (int)ts_on_target);
+  check("thread signals: a computing thread, its result right", ts_result == want);
+  check("  run on that thread, each", ts_hits > 50 && ts_on_target == ts_hits);
+
+  /* what the handler changes in the context, the thread has */
+  ts_phase = 2;
+  ts_start(ts_register, NULL);
+  usleep(10000);
+  pthread_kill(ts_target, SIGUSR1);
+  pthread_join(ts_target, NULL);
+  check("  a register changed by the handler", ts_result == 42);
+
+  /* SuspendThread's way: the handler waits, the thread is stopped */
+  ts_phase = 3; ts_suspended = ts_resume = 0; ts_counter = 0; ts_hits = ts_on_target = 0;
+  ts_start(ts_count, NULL);
+  usleep(10000);
+  pthread_kill(ts_target, SIGUSR1);
+  { long end = ms_now() + 3000; while (!ts_suspended && ms_now() < end) ; }
+  { unsigned long c1 = ts_counter, c2; usleep(50000); c2 = ts_counter;
+    ts_resume = 1;
+    { long end = ms_now() + 2000; while (ts_counter == c2 && ms_now() < end) usleep(1000); }
+    ts_done = 1; pthread_join(ts_target, NULL);
+    if (!(c1 == c2 && ts_counter > c2)) fprintf(stderr, "posix: (suspended %d, hits %d on it %d, %lu %lu %lu)\n",
+        (int)ts_suspended, (int)ts_hits, (int)ts_on_target, c1, c2, (unsigned long)ts_counter);
+    check("  stopped in its handler, going on after", c1 == c2 && ts_counter > c2); }
+
+  /* jumped out of: the thread goes on after its sigsetjmp */
+  ts_phase = 4;
+  ts_start(ts_jumped, NULL);
+  usleep(10000);
+  pthread_kill(ts_target, SIGUSR1);
+  pthread_join(ts_target, NULL);
+  check("  siglongjmp out of a computing thread", ts_result == 77);
+
+  /* blocked in that thread: run when it unblocks, not before */
+  ts_phase = 5; ts_hits = 0;
+  ts_start(ts_blocked, NULL);
+  pthread_kill(ts_target, SIGUSR1);
+  ts_done = 1;
+  pthread_join(ts_target, NULL);
+  check("  blocked in the thread: run at its unblock", ts_result == 1);
+
+  /* held ones whose handler jumps out: three times, each run */
+  ts_phase = 4; ts_go = 0;
+  ts_start(ts_held_jump, NULL);
+  for (i = 1; i <= 3 && !ts_done; i++) {
+    { long end = ms_now() + 3000; while (ts_ready != i && !ts_done && ms_now() < end) usleep(1000); }
+    pthread_kill(ts_target, SIGUSR1);
+    usleep(10000);
+    ts_go = i;
+  }
+  ts_wait(3000);
+  pthread_join(ts_target, NULL);
+  if (ts_result != 3) fprintf(stderr, "posix: (jumped out of %lu held signals of 3)\n", (unsigned long)ts_result);
+  check("  siglongjmp out of a held one's handler, three times", ts_result == 3);
+
+  /* a thread in a read: given it when the read returns */
+  ts_phase = 6; ts_hits = 0;
+  if (pipe(ts_pipe) == 0) {
+    ts_start(ts_reader, NULL);
+    usleep(20000);
+    pthread_kill(ts_target, SIGUSR1);
+    usleep(100000);
+    i = ts_hits;
+    if (write(ts_pipe[1], "a", 1) != 1) i = -1;
+    pthread_join(ts_target, NULL);
+    check("  in a read: not cut short, given it after", i == 0 && ts_result == 1 && ts_hits == 1);
+
+    /* (Cesare's) one descriptor read and written in a loop, the handler
+       writing to it too, thousands of times: no lock waited for by its own
+       thread, every byte there */
+    ts_phase = 0; ts_errno = 0;
+    ts_start(ts_loop, (void *)2000L);
+    ts_wait(20000);
+    pthread_join(ts_target, NULL);
+    if (ts_result != 2000) fprintf(stderr, "posix: (the loop alone: %lu, %d)\n", (unsigned long)ts_result, (int)ts_errno);
+    check("  (the loop alone, without signals)", ts_result == 2000);
+    ts_phase = 7; ts_hw = 0; ts_errno = 0;
+    ts_start(ts_loop, (void *)20000L);
+    for (sent = 0; !ts_done && sent < 1000; sent++) { pthread_kill(ts_target, SIGUSR1); usleep(50); }   /* (fewer than a pipe holds) */
+    check("  the same descriptor in the handler: no wait for itself", ts_wait(20000) && ts_result == 20000);
+    pthread_join(ts_target, NULL);
+    { char drop[4096]; int n, fl = fcntl(ts_pipe[0], F_GETFL);
+      fcntl(ts_pipe[0], F_SETFL, fl | O_NONBLOCK);
+      for (avail = 0; (n = read(ts_pipe[0], drop, sizeof drop)) > 0; ) avail += n;
+      fcntl(ts_pipe[0], F_SETFL, fl); }
+    fprintf(stderr, "posix: (thread signals: %d sent, %d written by the handler, %d left, %d EINTR, loop %lu, errno %d)\n",
+            sent, (int)ts_hw, avail, (int)ts_eintr, (unsigned long)ts_result, (int)ts_errno);
+    check("  and what it wrote is there", avail == ts_hw && ts_hw > 0);
+
+    /* (Cesare's) jumped out of a handler that came during a read; the same
+       descriptor read again */
+    ts_phase = 8;
+    ts_start(ts_read_jump, NULL);
+    usleep(20000);
+    pthread_kill(ts_target, SIGUSR1);
+    usleep(20000);
+    if (write(ts_pipe[1], "a", 1) != 1) ts_result = 2;
+    { long end = ms_now() + 3000; while (ts_ready != 2 && ms_now() < end) usleep(1000); }
+    if (write(ts_pipe[1], "b", 1) != 1) ts_result = 2;
+    pthread_join(ts_target, NULL);
+    if (ts_result != 88) fprintf(stderr, "posix: (the second read: %lu, %d, phase %d)\n", (unsigned long)ts_result, (int)ts_errno, (int)ts_ready);
+    check("  siglongjmp out of one during a read, then a read again", ts_result == 88);
+    close(ts_pipe[0]); close(ts_pipe[1]);
+  }
+
+  /* from another process: tgkill, as wineserver's */
+  ts_phase = 1; ts_hits = ts_on_target = 0; ts_from = 0;
+  ts_start(ts_count, NULL);
+  if ((child = fork()) == 0) {
+    long r;
+    __asm__ volatile ("syscall" : "=a"(r) : "a"(234L), "D"((long)getppid()), "S"((long)ts_tid), "d"((long)SIGUSR1) : "rcx", "r11", "memory");
+    _exit(r == 0 ? 0 : 1);
+  }
+  waitpid(child, &st, 0);
+  { long end = ms_now() + 3000; while (!ts_hits && ms_now() < end) usleep(1000); }
+  ts_done = 1;
+  pthread_join(ts_target, NULL);
+  check("  from another process (tgkill), on that thread", WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
+        ts_hits == 1 && ts_on_target == 1 && ts_from == child);
+
+  sigaction(SIGUSR1, &old, NULL);
+}
+#else
+static void thread_signals(void) { }
+#endif
+
 int main(int argc, char ** argv)
 {
   if (argc > 1 && argv[1][0] == '-') return as_child(argv);
@@ -2439,12 +2995,16 @@ int main(int argc, char ** argv)
   locks();
   contexts();
   locals();
+  passed();
   spawns();
   execs();
   ptys();
   waits();
   others();
   signals();
+  handler_masks();
+  thread_signals();
+  self_stops();
   wrong();
   groups();
   shared();

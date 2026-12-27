@@ -588,6 +588,10 @@ let refused net also sock addr =
   match Net.call net (Net.Peers sock) with
   | [] when List.mem addr also -> None
   | [] -> Some "this machine only (use ssh -L)"
+  (* (sshd, the system's, has looked at who logged in: a user's server is for
+     that user's forwarding only) *)
+  | pids when List.exists (fun p -> let u = (Identity.of_pid p).user in u <> 0 && u <> (Identity.of_pid 0).user) pids ->
+    Some "another user's program"
   | pids ->
     Option.map (fun who -> "only ssh -L and httpd's page, not " ^ who)
       (List.find_map (Person.refused [ "nettools"; "httpd" ]) pids)

@@ -6,13 +6,15 @@
      ipc list MACHINE               what another machine exports
      ipc import MACHINE SERVICE...  proxy names MACHINE/SERVICE here
      ipc imports                    the proxy names registered here
+     ipc open MACHINE               that machine may do everything here
+     ipc close MACHINE              only what is exported, each user as its own
 
    doc/decisions/remote-ipc.md; ipcd.ml. *)
 
 let die m = prerr_endline ("ipc: " ^ m); exit 1
 
 let usage () =
-  prerr_endline "usage: ipc peers | trust MACHINE | exports | list MACHINE | import MACHINE SERVICE... | unimport MACHINE SERVICE... | imports";
+  prerr_endline "usage: ipc peers | trust MACHINE | exports | list MACHINE | import MACHINE SERVICE... | unimport MACHINE SERVICE... | imports | open MACHINE | close MACHINE";
   exit 2
 
 let main args =
@@ -51,6 +53,13 @@ let main args =
   | "unimport" :: m :: (_ :: _ as services) ->
     List.iter (fun s -> call (Ipcd.Unimport (m, s)); Printf.printf "%s/%s: not imported any more\n" m s)
       services
+  | [ "open"; m ] ->
+    call (Ipcd.Set_open (m, true));
+    Printf.printf "%s is open: any program of it may do here what this system's own can, to every user's files too\n\
+                   (ipc close %s: no more)\n" m m
+  | [ "close"; m ] ->
+    call (Ipcd.Set_open (m, false));
+    Printf.printf "%s: what is exported (ipc exports), each of its users as the one of the same name here\n" m
   | [ "imports" ] ->
     List.iter (fun (n, _, _) -> print_endline n) (call Ipcd.Imports)
   | _ -> usage ()

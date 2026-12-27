@@ -12,6 +12,9 @@
     of that namespace moves on. The system's namespace, and one of
     [ns new]'s (not confined), reach everything. *)
 
+val ns_of : int -> int
+(** A process's namespace: 0, the system's. *)
+
 val may_set : Ipc.caller -> service:string -> writable:bool -> unit
 (** [Fs.Set] of an open file: a confined caller must have it open to write
     (it may see its folder read only, and the descriptor does not say);
@@ -45,10 +48,14 @@ val confined : int -> service:string -> bool
 val clean : string -> string
 (** {!Mount.clean}. *)
 
-val heir : caller:int -> owner:int -> int -> int
+val heir : ?fd:int -> caller:int -> owner:int -> int -> int
 (** fs/1's [Take] on a descriptor of [owner]'s: whose it becomes. With 0 the
     caller's, if it is the owner's child; with a pid that child's, if the
-    caller is the owner. Else the request fails, [denied]. *)
+    caller is the owner. With [-secret] (below -1) and the descriptor [fd]:
+    from the owner an offer, and it stays the owner's; from another, with
+    the same secret, it becomes that one's, once (a descriptor passed in a
+    local socket, SCM_RIGHTS: libmynos's socket.c). Else the request
+    fails, [denied]. *)
 
 (** {2 The pager, and the files it holds} ({!Fs.Lend}, {!Fs.Lent}) *)
 

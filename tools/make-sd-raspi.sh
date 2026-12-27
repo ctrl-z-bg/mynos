@@ -27,6 +27,9 @@
 #     (that repository's debian/copyright, "Synaptics"): reproduced and
 #     distributed in object code only, for use with its chips: on this
 #     card, for the Pi's own chip; never in MyNOS's repository.
+# FIRSTUSER=NAME: the first user's name (small letters, digits); without it the
+#   card asks for it, and for a password, on its screen at the first start
+#   ("user": never asks). A card already in use is not asked.
 # Never the developer's system/disk.img (it holds llm.env): the card's
 # MyNOS folders start empty but for these files.
 #
@@ -300,6 +303,7 @@ mt mmd -i "$img" ::/overlays
 # (tools/disk-folders.sh's, and the firmware's)
 for d in $disk_folders local/firmware local/firmware/wifi; do mt mmd -i "$img" "::/$d"; done
 for f in $wifi_files; do mt mcopy -i "$img" "$wifi/$f" "::/local/firmware/wifi/$f"; done
+echo "${FIRSTUSER:-ask}" > "$w/firstuser"; mt mcopy -i "$img" "$w/firstuser" ::/etc/firstuser
 for f in $files; do mt mcopy -i "$img" "$fw/$f" "::/$f"; done
 mt mcopy -i "$img" "$tree/build/aarch64/kernel8.img" ::/kernel8.img
 mt mcopy -i "$img" "$w/mynos.mod" "$w/config.txt" "$w/README.TXT" ::/

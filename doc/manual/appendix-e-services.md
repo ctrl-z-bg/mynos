@@ -254,11 +254,12 @@ with `allocPortP`). Protocol **registry/1**
 | Case | Request | Arguments | Reply | Safe |
 |---|---|---|---|---|
 | 0 | `register` | `name:S` | `I`: a new port, now the caller's | |
-| 1 | `lookup` | `name:S` | `I`: the name's port | yes |
+| 1 | `lookup` | `name:S`, or `NAME@NUMBER` | `I`: the name's port | yes |
 | 2 | `list` | `U` | `L<(name:S,port:I,owner:I)>` | yes |
 | 3 | `keep` | `name:S` | `U`: only the caller's children register it from now on | |
 | 4 | `unregister` | `name:S` | `U`: the caller's name given back | |
 | 5 | `allow` | `(ns:I,names:L<S>)` | `U`: the services a confined namespace may look up (`mountd`'s, with `MYNOS_PRIV_NS`) | |
+| 6 | `opened` | `U` | `L<(name:S,user:I,owner:I)>`: what users' programs opened to the others | yes |
 
 `keep` is for a process with the `io` privilege: `init` keeps the names of
 the services that a package may provide (`js`), so that no other program
@@ -295,6 +296,15 @@ every namespace; a name of another namespace only from that one, where it
 hides a system's name like it (`list` too shows a caller what it sees).
 An agent's service registered in the agent's namespace is the agent's
 alone, until `pkg` installs it for everyone.
+
+*Names per user* (mynos-t6ra, `doc/decisions/users.md`). A name registered by a user's
+program is found by that user's programs, whatever another user has by the same name.
+If the program opened its port (`mynos_openPort`, `Identity.open_port`), the others
+find it as `NAME@NUMBER`, the user's number (libmynos takes `NAME@USER` too and asks
+userd for the number). Never by the plain name: who asks for its `clipboard` while it
+is not running must not get another user's. A name that is closed and one that is not
+there have the same answer; no name has an `@` in it; an agent's profile that needs one
+names it with the number.
 
 Programs use it through libmynos (`mynos_registryRegister`,
 `mynos_registryLookUp`, `mynos_registryList`; in OCaml `Mynos.register`,
@@ -360,6 +370,7 @@ without a leading slash; `""` is its root.
 | 23 | `symlink` | `(text:S,path:S)` | `U` | |
 | 24 | `readlink` | `path:S` | `S`: what the link says | yes |
 | 25 | `finish` | nothing | nothing: init's alone, before the power goes; all is on the disk, and (ext2) no change is taken for 30 s at most | |
+| 26 | `access` | `(path:S,what:I,pid:I)` | `U`: the caller may (what: 1 run or pass, 2 write, 4 read; 0: it is there), or `denied`, as an open would say. For the system's programs, whether process `pid` may | yes |
 
 Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read), 128 a look
 (its close leaves the process's locks: `stat`'s), 256 the caller
@@ -518,9 +529,11 @@ system's disk has: `/etc/secrets` for `secretsd` only, the other drives
 started as they come. A FAT partition on the same drive (the boot files of a
 Raspberry Pi or a PC) is at `/boot`, the service `fatfs-boot`. In `/etc/fstab`
 the word `disk` stands for whichever service has it: it mounts itself at
-`/mnt/disk0`, and `mountd` puts its name in the folders bound from there. What
-MyNOS makes on it belongs to user and group 1000, so that who has the card in
-a Linux machine may change it. `wifi.env` found in `/boot` goes to
+`/mnt/disk0`, and `mountd` puts its name in the folders bound from there. Owners
+and modes are enforced on it (`doc/decisions/users.md`, step 5), once it has the mark
+`/etc/permissions`: a disk of before is put in order at its first start. The system's
+folders belong to user 0, so on a Linux machine who has the card changes them with
+`sudo`; a home belongs to its user, 1000 the first. `wifi.env` found in `/boot` goes to
 `/etc/secrets` at the start (`doc/decisions/ext2-system-disk.md`).
 
 ### ext2 drives
@@ -849,6 +862,9 @@ no graphical session: displayd logs it at boot and ends with code 0. Protocol **
 | 60 | `pointer_image` | `((window:I,x:I,y:I),((width:I,height:I),pixels:S))` | `U`: the pointer over its content is this picture, x, y its hot spot (64 × 64 at most, 0xAARRGGBB, premultiplied) |
 | 61 | `raise` | `(window:I,focus:B)` | `U`: above the others, and the keys to it if the caller's own window has them, or nobody; else its tab in the bar is lit |
 | 62 | `drag` | `(window:I,resize:B)` | `U`: the user drags it from where the pointer is, as by its title (resize: its grip) |
+| 63 | `seat` | `(port:I,width:I,height:I)` | `U`: a session in memory (`displayd -m`) shown by the displayd at that port, as a window that has the whole screen (10.19) |
+| 64 | `sitter` (safe) | `U` | `I`: who is at the screen, a user's number; 0 without a graphical session, -1 while the names are shown |
+| 65 | `lock` | `U` | `U`: the next key, or the pointer moved, asks the first user's password, if there is one: the screensaver's |
 
 The service's own description (`describe`) has the rest, 31 to 56.
 
@@ -994,7 +1010,7 @@ Protocol **sound/1** (`mynos-lib/ocaml/sound.ml`):
 | 1 | `open` | `U` | `I`: a stream at 22050 Hz |
 | 2 | `write` | `(stream:I,samples:S)` | `U`; waits while the stream holds more than a second |
 | 3 | `close` | `stream:I` | `U`, once what it holds has played |
-| 4 | `stop` | `stream:I` | `U`: it ends at once |
+| 4 | `stop` | `stream:I` | `U`: it ends at once; for a duplex stream that ended by itself, an error that says why |
 | 5 | `tone` | `(hz:I,ms:I)` | `U`: a square wave, mixed in |
 | 6 | `volume` | `level:I` (0–100, -1 asks) | `I` |
 | 7 | `open_at` | `rate:I` (8000–96000) | `I`: a stream at that rate |
@@ -1279,6 +1295,15 @@ The commands `mount`, `umount`, `bind`, `ns` (`ns -p`) and `df` speak it
 recorder; libmynos marks each open's resolution (mynos-ewyy.8), cut at
 the kernel's 56 bytes of an event.
 
+**userd** (`services/users/userd.ml`, mynos-t6ra) serves `users/1`: who the users
+are, and who a program is. A program asks to become a user's (`login`, with the
+password; `become`, without, for the system's programs), and userd, alone with the
+privilege, has the kernel change it (native 52, `user`). The list is `/etc/users`,
+the passwords (bcrypt) `/etc/secrets/users`. It also sends the signals that the
+kernel refuses and an administrator, or a terminal, may send; it makes a command
+the system's (`sudo`), asks an administrator for a package, removes a user. The
+services look at their callers themselves (`Identity`, `mynos_user`).
+
 **secretsd** (`services/secrets/secretsd.ml`, mynos-ewyy.7) serves fs/1
 as `secrets`, at `/etc/secrets`: the disk's `etc/secrets`, which fatfs
 gives to it alone. Its rules (`/etc/secrets/rules`, else its own) name
@@ -1344,10 +1369,11 @@ OCaml bytecode program with the `io` privilege.
   sockets (14.2) have no TLS: they use `net/1` for it.
 - The `io` privilege is all or nothing (mynos-37p): every driver can
   touch every port.
-- Services know who calls but rarely decide on it: `ata0` accepts writes
-  from any process, beneath fatfs, and `power` serves anyone.
-  `Ipc.caller` carries the caller's `io` flag; no service uses it, by
-  decision (a single-user system: doc/decisions/identity-and-permissions.md).
+- Whose a caller is, each service looks at by itself (module `Identity`,
+  `mynos_user`; `doc/decisions/users.md` has the list: the disks' sectors for
+  the system, power and the network's settings for administrators): a new one
+  that forgets to ask serves every user. The kernel closes only the ports of
+  the users' own programs.
 - The file services do not close the descriptors of a client that has
   ended, unlike netd's sockets and displayd's windows (mynos-f2d).
 - memrofs is flat; paths inside a service are at most 255

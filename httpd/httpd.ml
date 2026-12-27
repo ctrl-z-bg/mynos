@@ -565,7 +565,11 @@ let rec ws_read c =
 let may_see_screen n s peer =
   match Net.call n (Net.Peers s) with
   | [] -> may_write n peer
-  | pids -> List.for_all (fun p -> Person.refused [ "nettools" ] p = None) pids
+  (* (the screen's user's, or the system's sshd for that user; another's ssh -L
+     connects as that other: doc/decisions/users.md) *)
+  | pids ->
+    let first = if Users.there () then (try Users.call Users.First with _ -> 0) else 0 in
+    List.for_all (fun p -> List.mem (Identity.of_pid p).user [ 0; first ] && Person.refused [ "nettools" ] p = None) pids
   | exception _ -> false
 
 (* /screen/ws: the handshake, then the browser's frames to vncd and

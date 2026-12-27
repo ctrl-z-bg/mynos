@@ -1,5 +1,5 @@
 (* Files: a file manager (doc/decisions/gui.md). On the left, the places
-   (/, /tmp, /home/user) and which service serves the one shown: a file in
+   (/, /tmp, the home) and which service serves the one shown: a file in
    MyNOS is what a process gives over IPC. In the middle, the entries: a
    click chooses one, a second click (or Open, or Enter) opens it; Ctrl or
    the box at its left adds another, Shift all those between. A folder is
@@ -87,7 +87,7 @@ let entry_of dir =
 (* where to go: home, the RAM disk, the memory, and what is mounted in
    /mnt and /net (sticks, other machines) *)
 let places () =
-  [ "/home/user", "Home  your files"; "/", "/  RAM disk"; "/tmp", "/tmp  memory" ]
+  [ Users.home (), "Home  your files"; "/", "/  RAM disk"; "/tmp", "/tmp  memory" ]
   @ List.filter_map (fun (e : Mount.entry) ->
       if String.starts_with ~prefix:"/mnt/" e.path || String.starts_with ~prefix:"/net/" e.path
       then Some (e.path, e.path ^ "  " ^ e.service) else None) (table ())

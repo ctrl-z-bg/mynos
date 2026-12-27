@@ -1,0 +1,6 @@
+# pjdfstest's configuration for MyNOS (ports/pjdfstest): MyNOX is taken for
+# Linux, whose expectations it follows; the file system named by PJDFS_FS
+# (the run says which: EXT2, MSDOSFS, TMPFS), MyNOS having no df -T
+os=Linux
+GREP=grep
+fs=${PJDFS_FS:-EXT2}

@@ -603,7 +603,16 @@ let machine_of (caller : Ipc.caller) =
   | Some r -> r.Ipc.machine
   | None -> if Ipc.bridged caller then "?" else ""
 
+(* the model is paid for: for the administrators, and who is in the group llm
+   (user groups NAME llm shared; doc/decisions/users.md) *)
+let may_ask (caller : Ipc.caller) =
+  let id = Identity.of_pid caller.pid in
+  if not (Ipc.bridged caller || Identity.in_group id Identity.admin_group
+          || Identity.in_group id (List.assoc "llm" Users.builtin_groups)) then
+    failwith "not_allowed: the model is for the administrators and the group llm"
+
 let chat ?for_machine caller (c : Llm.chat) =
+  may_ask caller;
   let ps, total = load_all () in
   let machine = match for_machine with
     | None -> machine_of caller

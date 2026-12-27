@@ -39,6 +39,7 @@ tests/regions/regions_test
 tests/lwip/ackheld
 tests/abi/abi
 tests/mounts/mounts
+tests/users/identity
 tests/posix/posix
 tests/posix/alone
 tests/posix/ocamlrun
@@ -204,6 +205,7 @@ tests/smp/heap
 tests/smp/clock
 tests/smp/argrace
 tests/smp/ipchigh
+tests/smp/gsbase
 tests/smp/argchild
 tests/smp/argchild.h
 services/vc/vchiqd
@@ -214,6 +216,7 @@ loader/ld-mynos
 loader/out/
 tests/dyn/dyn
 tests/dyn/plain
+tests/dyn/orphan
 tests/dyn/ocamlrun
 *.so
 /tests/ext2/links
@@ -222,3 +225,7 @@ tests/usb/usbdev
 /tests/mounts/fencetry
 /services/fatfs/drives.ml
 /services/ext2/drives.ml
+/services/users/login
+/services/users/su
+/services/users/sudo
+tests/dyn/notls

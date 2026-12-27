@@ -56,6 +56,7 @@
 #include <sys/random.h>
 #include <sys/uio.h>
 #include <sys/file.h>
+#include <sys/auxv.h>
 #include <math.h>
 #include <termios.h>
 #include <mynos.h>
@@ -65,6 +66,7 @@
 #include <mynos_wire.h>
 #include <stdint.h>
 #include "fdhooks.h"
+#include "inside.h"
 
 /* the sockets' (socket.c), once a program has made one */
 const struct mynos_sock_ops * __mynos_sock_ops;
@@ -264,15 +266,19 @@ static void forget_port(int port)
 static int call(int port, const void * req, int len, mynos_msg_t ** reply,
 		int * channel_out)
 {
-  int channel = mynos_connectToPort(port);
-  if (channel < 0) { forget_port(port); return -2; }   /* not delivered */
+  int channel;
+  __mynos_inside_begin();
+  channel = mynos_connectToPort(port);
+  if (channel < 0) { __mynos_inside_end(); forget_port(port); return -2; }   /* not delivered */
   if (mynos_send(channel, (void *)req, len, 0) < 0 ||
       mynos_recv(channel, reply, 0, 0) < 0) {
     mynos_freeChannel(channel);
+    __mynos_inside_end();
     return -1;
   }
   if (channel_out) *channel_out = channel;
   else mynos_freeChannel(channel);
+  __mynos_inside_end();
   return 0;
 }
 
@@ -544,6 +550,12 @@ static int port_ioctl(int port, struct termios * t, int req, void * arg, int key
                                                 isatty says no (mynos-7wqy.15) */
     return 0;
   }
+  case FIONREAD:
+    /* what can be read at once: the console says only whether there is
+       some; 1 then, and the reader comes back for the rest. Emacs asks
+       before each read, and takes a failure for a terminal gone */
+    *(int *)arg = __mynos_console_ready(port) ? 1 : 0;
+    return 0;
   }
   errno = ENOTTY;
   return -1;
@@ -606,10 +618,6 @@ int ioctl(int fd, IOCTL_REQ req, ...)
     if (r == 0 || errno != ENOTTY) return r;
     if (req == TIOCGWINSZ) return r;              /* the console said: no terminal */
     if (req == TIOCSCTTY) return 0;               /* (it is) */
-    /* what can be read at once: the console says only whether there is
-       some; 1 then, and the reader comes back for the rest. Emacs asks
-       before each read, and takes a failure for a terminal gone */
-    if (req == FIONREAD) { *(int *)arg = __mynos_console_ready(console_cache.port) ? 1 : 0; return 0; }
   } else if (fd >= 0 && fd <= 2 && console_owns_output()) {   /* its terminal gone */
     errno = EIO;
     return -1;
@@ -624,7 +632,7 @@ int stat(const char * path, struct stat * st);
 /* the file services the mount table names, by name: a number here for
    each (s), its port looked up once (service_port) */
 #define FSERVICES 32
-static struct { char name[64]; struct svc cache; int plain, inodes; } fservices[FSERVICES];   /* (plain: it does not know FS_STAT; inodes: it has them, and links) */
+static struct { char name[64]; struct svc cache; int plain, inodes, modes; } fservices[FSERVICES];   /* (plain: it does not know FS_STAT; inodes: it has them, and links; modes: 1 it takes a new file's mode with the open, FS_O_MODE, -1 not, 0 not asked yet) */
 static int nfservices;
 
 static int service(int s)
@@ -896,7 +904,8 @@ static int resolve_ro(const char * path, char * name, int * ro)
   }
   l = strlen(mtab[i].path);
   rest = clean + l + (l > 0 && clean[l] == '/');
-  if (strlen(mtab[i].root) + 1 + strlen(rest) >= FS_NAMEMAX) {
+  /* (what is written below: no '/' after an empty root, /tmp's) */
+  if (strlen(mtab[i].root) + (mtab[i].root[0] && rest[0]) + strlen(rest) >= FS_NAMEMAX) {
     pthread_mutex_unlock(&mtab_lock);
     errno = ENAMETOOLONG;
     return -1;
@@ -1034,6 +1043,7 @@ static int status_errno(int status)
   case FS_NOT_DIR:   return ENOTDIR;
   case FS_BROKEN_PIPE: return EPIPE;
   case FS_IO:        return EIO;
+  case FS_NOT_OWNER: return EPERM;
   case FS_LINK:      return ELNRNG;       /* (between us: followed) */
   case FS_MAPPED:    return ESTALE;       /* (between us: by_pager answers it) */
   default:           return EINVAL;
@@ -1236,6 +1246,9 @@ static int redir_ready = 0;
 static int redir_opening = 0;
 
 static int open_named(const char * path, int flags, int mode);
+static int open_with_mode(const char * path, int flags, int mode);
+struct opening { int flags, mode, look, with_mode, only_named; };   /* (only_named: O_PATH) */
+static int open_followed(const char * path, struct opening * o);
 
 int close(int fd);
 
@@ -1779,6 +1792,7 @@ int fcntl(int fd, int cmd, ...)
 static void (*exit_hook)(void);
 static void close_pipes(void);
 static void mappings_forked(void);
+static void mappings_told(int child);
 static int fs_share(int slot, int fd, int own);
 static int sync_pos(int slot);
 
@@ -1865,12 +1879,14 @@ static ssize_t device_read(int slot, void * buf, size_t count)
 /* a directory, open only to read (errno: what opening it as a file said):
    nothing is open at its service, its path is kept. For fsync, fstat,
    fchdir, fdopendir and what starts from a directory (openat) */
-static int open_directory(const char * path, int flags)
+static int open_directory(const char * path, int flags, int only_named)
 {
   char clean[CWD_MAX], whole[CWD_MAX + 1];
   struct stat st;
   int fd, e = errno;
   if (stat(path, &st) < 0 || !S_ISDIR(st.st_mode) || absolute(path, clean, sizeof clean) < 0) { errno = e; return -1; }
+  /* (to read it: its names) */
+  if (!only_named && access(path, R_OK) < 0 && errno == EACCES) return -1;
   snprintf(whole, sizeof whole, "/%s", clean);
   if ((fd = open_device(DEV_DIR, whole, flags)) >= 0) __mynos_cloexec[fd] = (flags & O_CLOEXEC) != 0;
   return fd;
@@ -1912,7 +1928,8 @@ int open(const char * path, int flags, ...)
        gnulib ask fstatat then */
     if (flags & O_PATH) {
       int nofollow = flags & O_NOFOLLOW;
-      fd = open_named(path, O_RDONLY | (flags & (O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)), 0);
+      struct opening o = { O_RDONLY | (flags & (O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW)), 0, 0, 0, 1 };
+      fd = open_followed(path, &o);
       if (fd < 0 && nofollow && errno == ELOOP) errno = EINVAL;
       return __mynos_number(fd);
     }
@@ -1920,7 +1937,8 @@ int open(const char * path, int flags, ...)
        it is known that it is new */
     mode &= ~__mynos_umask & 07777;
     if ((flags & O_CREAT) && mode != 0644) {
-      int made = -1;
+      int made = open_with_mode(path, flags, mode);
+      if (made >= 0 || errno != ENOTSUP) return __mynos_number(made);
       if (!(flags & O_EXCL) && ((made = open_named(path, flags & ~O_CREAT, 0)) >= 0 || errno != ENOENT)) return __mynos_number(made);
       made = open_named(path, flags | O_EXCL, mode);
       if (made < 0 && errno == EEXIST && !(flags & O_EXCL)) {
@@ -1939,7 +1957,6 @@ int open(const char * path, int flags, ...)
 /* a file or one of /dev's, its name (a redirection's: no number of the
    program's; /dev/stderr and the like are one of 0-2) */
 extern int __mynos_is_pager;          /* trace.c */
-struct opening { int flags, mode, look; };
 static int open_here(const char * path, void * arg);
 
 /* pagerd opens files for others, and looks at the path they give (permit):
@@ -1952,6 +1969,14 @@ static int open_followed(const char * path, struct opening * o)
   r = open_here(path, o);
   if (r < 0 && errno == ELNRNG) errno = ELOOP;
   return r;
+}
+
+/* a new file with that mode, in one request: -1 with ENOTSUP if its service
+   takes none */
+static int open_with_mode(const char * path, int flags, int mode)
+{
+  struct opening o = { flags, mode, 0, 1 };
+  return open_followed(path, &o);
 }
 
 static int open_named(const char * path, int flags, int mode)
@@ -1971,14 +1996,15 @@ static int open_here(const char * path, void * arg)
     if ((fd = open_device(dev, path, flags)) >= 0) __mynos_cloexec[fd] = (flags & O_CLOEXEC) != 0;
     return fd;
   }
-  fd = open_file(path, flags, mode, 0);
+  fd = open_file(path, flags, mode, o->with_mode ? FS_O_MODE(mode) : 0);
   if (fd < 0 && (errno == EISDIR || errno == ENOENT) && !redir_opening &&
       (flags & (O_ACCMODE | O_CREAT)) == O_RDONLY)
-    return open_directory(path, flags);
+    return open_directory(path, flags, o->only_named);
   if (fd >= 0 && (flags & O_DIRECTORY)) { close(fd); errno = ENOTDIR; return -1; }
   /* a pipe with a name (mkfifo): until its other end is open too, as on
-     Linux. Not a redirection's: who made it may have finished already */
-  if (fd >= FD_BASE && files[fd - FD_BASE].pipe && !redir_opening && !(flags & O_NONBLOCK)) {
+     Linux. Not a redirection's: who made it may have finished already. Nor
+     one open both ways, which is its own other end */
+  if (fd >= FD_BASE && files[fd - FD_BASE].pipe && !redir_opening && !(flags & O_NONBLOCK) && (flags & O_ACCMODE) != O_RDWR) {
     long nap = 1;
     int can;
     while (can = pipe_ready(fd - FD_BASE), (can & FS_HUNG_UP) && !(can & FS_CAN_READ)) {
@@ -2037,19 +2063,33 @@ static int open_file(const char * path, int flags, int mode, int f)
     return -1;
   }
 
+  /* (does it take the mode? Asked once: they came together) */
+  if (FS_O_MODE_OF(f)) {
+    if (fservices[s].modes == 0) {
+      int known;
+      fs_start(&w, FS_ACCESS);
+      wire_put_cstring(&w, "");
+      wire_put_int(&w, 0);
+      wire_put_int(&w, 0);
+      known = !is_memrofs(s) && !strchr(fservices[s].name, '/') && (fs_simple(s, &w, 0) >= 0 || errno == EACCES);
+      fservices[s].modes = known ? 1 : -1;
+    }
+    if (fservices[s].modes < 0) { errno = ENOTSUP; return -1; }
+  }
   if ((flags & O_ACCMODE) != O_RDONLY) f |= FS_O_WRITE;
+  if ((flags & O_ACCMODE) == O_WRONLY) f |= FS_O_NOREAD;
   if (flags & O_CREAT)  f |= FS_O_CREAT;
   if (flags & O_TRUNC)  f |= FS_O_TRUNC;
   if (flags & O_APPEND) f |= FS_O_APPEND;
   if ((flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) f |= FS_O_EXCL;
   /* we know pipes: tmpfs makes them (told only to it: the others' opens
      stay as they were, as the recorder shows them) */
-  if (!strcmp(fservices[s].name, TMPFS_SERVICE)) f |= FS_O_PIPE;
+  if (!strcmp(fservices[s].name, TMPFS_SERVICE)) f |= FS_O_PIPE | ((flags & O_ACCMODE) == O_RDWR ? FS_O_BOTH : 0);
   if (!is_memrofs(s) && !__mynos_is_pager) f |= FS_O_MAPPED;
   /* another machine's (NAME/service): these two are between this one's
      programs, services and pager; there an open to read is 0 and no more
      (an ipcd that exports read-only refuses the rest) */
-  if (strchr(fservices[s].name, '/')) f &= ~(FS_O_MAPPED | FS_O_LOOK);
+  if (strchr(fservices[s].name, '/')) f &= ~(FS_O_MAPPED | FS_O_LOOK | FS_O_NOREAD);
   fs_start(&w, FS_OPEN);
   wire_put_cstring(&w, name);
   wire_put_int(&w, f);
@@ -2204,6 +2244,12 @@ int __mynos_pipe_ready(int fd)
 int mkfifo(const char * path, mode_t mode)
 {
   if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
+  {
+    /* (a name there already: EEXIST, before a file service that keeps no
+       pipes says EPERM: ext2, pjdfstest's mkfifo/09) */
+    struct stat st;
+    if (lstat(path, &st) == 0) { errno = EEXIST; return -1; }
+  }
   int fd = open_file(path, O_RDONLY | O_CREAT | O_EXCL, mode, FS_O_MKPIPE | FS_O_KEEP);
   if (fd < 0) return -1;
   if (!files[fd - FD_BASE].pipe) { unlink(path); close(fd); errno = EPERM; return -1; }
@@ -2386,6 +2432,138 @@ __attribute__((constructor)) static void take_given(void)
     given_number(number, slot);
   }
   free(list);
+}
+
+/* ---- descriptors passed in a local socket (socket.c, SCM_RIGHTS) ----
+   A file of a service: another descriptor of it, with the same position
+   (share, as a fork's), offered with a secret (fs/1's take with -secret:
+   it stays the sender's until another names the secret, then it is that
+   one's); the record names the service, that descriptor, its flags and
+   the secret, and who reads it takes it. A terminal goes by its console's
+   name (pts.c), one of /dev's by its number. A socket, an eventfd: not
+   passed (EOPNOTSUPP). */
+
+int __mynos_open_hidden(const char * path, int flags, int mode)
+{
+  return open_named(path, flags, mode);       /* (no number of the program's) */
+}
+
+int __mynos_fd_offer(int fd, char * rec, int size)
+{
+  char tok[96], path[8], name[64];
+  const char * pts, * c;
+  int of = __mynos_dup_of(fd), s, slot, n, sv;
+  unsigned int secret = 0;
+  wire_writer w;
+  if (of < 0 || of >= FDS) { errno = EBADF; return -1; }
+  if ((pts = __mynos_pts_name(of))) { snprintf(rec, size, "C %s", pts); return 0; }
+  if (SOCKET(of) || EVENT(of)) { errno = EOPNOTSUPP; return -1; }
+  s = std_of(of);
+  slot = file_slot(s);
+  if (CLOSED(s, slot)) { errno = EBADF; return -1; }
+  if (slot < 0 && s >= 0 && s <= 2) { snprintf(rec, size, "C %s", console_name()); return 0; }
+  if (slot < 0) { errno = EOPNOTSUPP; return -1; }
+  if (files[slot].dev) { snprintf(rec, size, "D %d %d", files[slot].dev, files[slot].oflags); return 0; }
+  if (__mynos_share_fd(s, tok, sizeof tok, path, sizeof path) < 0) return -1;
+  if (!tok[0] || !(c = strchr(tok, ':')) || c - tok >= (int)sizeof name) { errno = EOPNOTSUPP; return -1; }
+  memcpy(name, tok, c - tok);
+  name[c - tok] = 0;
+  n = atoi(c + 1);
+  if ((sv = service_named(name)) < 0) { errno = EOPNOTSUPP; return -1; }
+  while (secret < 2) {
+    if (getrandom(&secret, sizeof secret, 0) != sizeof secret) secret = (unsigned)now_ms() ^ ((unsigned)getpid() << 16);
+    secret &= 0x3fffffff;
+  }
+  fs_start(&w, FS_TAKE);
+  wire_put_int(&w, n);
+  wire_put_int(&w, -(int)secret);
+  if (fs_simple(sv, &w, 0) < 0) {
+    /* (a service without offers: its descriptor back) */
+    int e = errno;
+    __mynos_give_fd(tok, -1);
+    errno = e == EACCES ? EOPNOTSUPP : e;
+    return -1;
+  }
+  snprintf(rec, size, "F %s %u", tok, secret);
+  return 0;
+}
+
+/* an offered one closed: sent with nothing after, or not sent */
+void __mynos_fd_unoffer(const char * rec)
+{
+  if (rec[0] == 'F' && rec[1] == ' ') {
+    char tok[96];
+    const char * sp = strchr(rec + 2, ' ');
+    int k = sp ? (int)(sp - rec - 2) : (int)strlen(rec + 2);
+    if (k <= 0 || k >= (int)sizeof tok) return;
+    memcpy(tok, rec + 2, k);
+    tok[k] = 0;
+    __mynos_give_fd(tok, -1);
+  }
+}
+
+int __mynos_fd_take(const char * rec, int cloexec)
+{
+  int slot, fd, flags, sv, num;
+  if (rec[0] == 'C' && rec[1] == ' ') {
+    char name[64];
+    snprintf(name, sizeof name, "%s", rec + 2);
+    return __mynos_console_fd(name, cloexec ? O_CLOEXEC : 0);
+  }
+  if (rec[0] == 'D' && rec[1] == ' ') {
+    int dev = 0;
+    flags = 0;
+    if (sscanf(rec + 2, "%d %d", &dev, &flags) != 2 || dev <= 0) { errno = EINVAL; return -1; }
+    if ((slot = free_slot()) < 0) { errno = EMFILE; return -1; }
+    memset(&files[slot], 0, sizeof files[slot]);
+    files[slot].dev = dev;
+    files[slot].oflags = flags;
+    files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
+    files[slot].given = files[slot].apart = -1;
+    files[slot].used = 1;
+  } else if (rec[0] == 'F' && rec[1] == ' ') {
+    char name[64], kind = 0;
+    unsigned int secret;
+    const char * c = strchr(rec + 2, ':');
+    wire_writer w;
+    if (!c || c - rec - 2 >= (int)sizeof name) { errno = EINVAL; return -1; }
+    memcpy(name, rec + 2, c - rec - 2);
+    name[c - rec - 2] = 0;
+    if (sscanf(c + 1, "%d:%d%c", &fd, &flags, &kind) < 2) { errno = EINVAL; return -1; }
+    if (kind != 'p') kind = 0;
+    {
+      const char * sp = strchr(c + 1, ' ');
+      if (!sp || sscanf(sp + 1, "%u", &secret) != 1) { errno = EINVAL; return -1; }
+    }
+    if ((sv = service_named(name)) < 0) { errno = EINVAL; return -1; }
+    fs_start(&w, FS_TAKE);
+    wire_put_int(&w, fd);
+    wire_put_int(&w, -(int)secret);
+    if (fs_simple(sv, &w, 0) < 0) return -1;
+    if ((slot = free_slot()) < 0) { __mynos_give_fd(rec + 2, -1); errno = EMFILE; return -1; }
+    memset(&files[slot], 0, sizeof files[slot]);
+    files[slot].service = sv;
+    files[slot].fd = fd;
+    files[slot].oflags = flags & ~O_NONBLOCK;
+    files[slot].nonblock = (flags & O_NONBLOCK) != 0;
+    files[slot].ro = (flags & O_ACCMODE) == O_RDONLY;
+    files[slot].pipe = kind == 'p';
+    files[slot].shared = !files[slot].pipe;
+    files[slot].given = files[slot].apart = -1;
+    {
+      struct stat st;
+      char it[24];
+      snprintf(it, sizeof it, "\001%d", fd);
+      file_number(&st, sv, it);
+      files[slot].dev_no = st.st_dev;
+      files[slot].ino = st.st_ino;
+    }
+    files[slot].used = 1;
+    if (files[slot].pipe) exit_hook = close_pipes;
+  } else { errno = EINVAL; return -1; }
+  num = __mynos_number(FD_BASE + slot);
+  if (num >= 0) __mynos_cloexec[num] = cloexec != 0;
+  return num;
 }
 
 /* ---- the program becomes another (execve, exec.c) ----
@@ -2580,9 +2758,10 @@ static int taken(int slot)
 static void parent_forked(void)
 {
   int i, last = -1, e = errno, pid, tries;
-  for (i = 0; i < FD_MAX; i++) if (files[i].used && files[i].given >= 0) last = i;
-  if (last < 0 && !__mynos_sock_ops) return;
   pid = children ? new_child() : -1;
+  if (pid > 0) mappings_told(pid);
+  for (i = 0; i < FD_MAX; i++) if (files[i].used && files[i].given >= 0) last = i;
+  if (last < 0 && !__mynos_sock_ops) { errno = e; return; }
   /* the child takes them in order, the files then the sockets: 10 s at
      most, on a machine that has much else to do */
   for (tries = 0; pid >= 0 && tries < 10000; tries++) {
@@ -2631,6 +2810,7 @@ static void child_forked(void)
       fs_start(&w, FS_OPEN);
       wire_put_cstring(&w, name);
       wire_put_int(&w, ((files[i].oflags & O_ACCMODE) != O_RDONLY ? FS_O_WRITE : 0) |
+                       ((files[i].oflags & O_ACCMODE) == O_WRONLY && !strchr(fservices[s].name, '/') ? FS_O_NOREAD : 0) |
                        (files[i].oflags & O_APPEND ? FS_O_APPEND : 0) |
                        (strchr(fservices[s].name, '/') ? 0 : FS_O_MAPPED));
       if ((fd = fs_simple(s, &w, 1)) < 0) continue;
@@ -3347,7 +3527,7 @@ int link(const char * from, const char * to)
 {
   if (!from || !to) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
   int r = two_followed(FS_LINK_, from, to);
-  if (r < 0 && (errno == EINVAL || errno == EACCES)) errno = EPERM;      /* (a folder; a service without) */
+  if (r < 0 && errno == EINVAL) errno = EPERM;      /* (a service without) */
   return r;
 }
 
@@ -3427,6 +3607,8 @@ int mkdir(const char * path, mode_t mode)
   if (name_call(path, FS_MKDIR) < 0) return -1;
   if ((mode &= ~__mynos_umask & 07777) != 0755) {
     int e = errno;
+    /* (a folder's setgid bit is its folders' too) */
+    if (stat(path, &st) == 0) mode |= st.st_mode & S_ISGID;
     __mynos_set(-1, path, 1, mode, -1, -1, -1, -1);
     errno = e;
   }
@@ -3764,10 +3946,30 @@ static int stat_asked(const char * path, struct stat * st)
   return ret;
 }
 
-/* access: MyNOS has no users and no permissions. A file can be read if it
-   exists, and run (spawn decides, there is no execute bit); it can be
-   written unless its service is read only, as stat's modes say (the RAM
-   disk's 0555): EROFS, as Linux on a read-only mount. musl's
+/* pathconf's _PC_PATH_MAX: what a path may have from PATH on, as POSIX
+   lets it say ("relative to the named directory"): a service takes a path
+   of FS_NAMEMAX bytes at most, from its own root, so what PATH's own part
+   takes is not left (pjdfstest's long paths, made as long as this said:
+   4096, musl's constant, were ENAMETOOLONG). The rest is musl's. */
+long pathconf(const char * path, int name)
+{
+  if (name == _PC_PATH_MAX && path) {
+    char inside[FS_NAMEMAX];
+    int ro, n;
+    if (resolve_ro(path, inside, &ro) < 0) return -1;
+    n = (int)strlen(inside);
+    return FS_NAMEMAX - n - (n ? 1 : 0);
+  }
+  if (name == _PC_NAME_MAX) return 255;
+  return fpathconf(-1, name);
+}
+
+/* access: the file's service says, as it would of an open (FS_ACCESS: whose
+   the file is and its mode on an ext2 system disk, each user's home on FAT;
+   doc/decisions/users.md, step 5). One that does not know the question: a file
+   can be read if it exists, and run; it can be written unless its service is
+   read only, as stat's modes say (the RAM disk's 0555): EROFS, as Linux on a
+   read-only mount. An x asked for is the mode's; spawn does not ask for it. musl's
    would make a call the kernel does not have (access, faccessat on
    AArch64): ENOSYS, and programs that ask (ScummVM's files) take every
    file for unreadable. */
@@ -3780,6 +3982,18 @@ int access(const char * path, int mode)
   if (mode & ~(R_OK | W_OK | X_OK)) { errno = EINVAL; return -1; }
   if (followed(path, stat_here, &a) < 0) return -1;
   if (a.at[0]) path = a.at;
+  if (mode != F_OK) {
+    char name[FS_NAMEMAX];
+    int n, ro, s = device(path, &n) ? -1 : resolve_ro(path, name, &ro);
+    if (s >= 0 && !is_memrofs(s) && service(s) >= 0) {
+      wire_writer w;
+      fs_start(&w, FS_ACCESS);
+      wire_put_cstring(&w, name);
+      wire_put_int(&w, mode);                 /* (R_OK 4, W_OK 2, X_OK 1: FS_A_* are the same) */
+      wire_put_int(&w, 0);
+      if (fs_simple(s, &w, 0) < 0 && (errno == EACCES || errno == EROFS || errno == ENOENT)) return -1;
+    }
+  }
   /* (a file's own permissions stop nobody: doc/decisions/ext2.md, 2) */
   if ((mode & W_OK) && !(st.st_mode & S_IWUSR)) {
     char name[FS_NAMEMAX];
@@ -3833,10 +4047,11 @@ DIR * opendir(const char * path)
   strcpy(d->path, clean);
   /* the entries now: a disk that cannot read the folder says it here. From
      readdir it came as an end, which few look at (OCaml's Sys.readdir does
-     not): the folder seemed empty (mynos-mii0) */
-  if (dir_load(d) < 0 && errno == EIO) {
+     not): the folder seemed empty (mynos-mii0). And one that may not be listed */
+  if (dir_load(d) < 0 && (errno == EIO || errno == EACCES)) {
+    int e = errno;
     free(d);
-    errno = EIO;
+    errno = e;
     return NULL;
   }
   if (!d->names) d->loaded = 0;           /* (another error: readdir's to say) */
@@ -3891,6 +4106,7 @@ static struct dirent * next_mount(DIR * d)
     c = p + (l ? l + 1 : 0);
     len = strcspn(c, "/");
     if (dir_has(d, c, len)) continue;
+    if (!strcmp(p, "home/user")) continue;    /* (one's own home by a second name: users.md) */
     for (j = 0; j < i; j++) {             /* another one's already */
       const char * q = mtab[j].path;
       if ((int)strlen(q) > l && (!l || (!strncmp(q, d->path, l) && q[l] == '/')) &&
@@ -4001,6 +4217,30 @@ static struct {
   const char * from, * to;      /* its part that may not be the file's any more:
                                    written, or something else mapped there */
 } pmaps[PAGER_MAPS];
+
+/* this program and its libc mapped through pagerd by ld-mynos, before we
+   were there to note it (AT_BASE: the libc's place, which ld-mynos tells a
+   dynamic program): pagerd has regions of ours that pmaps does not list.
+   A fork's child must have them too, even if it never maps a file itself
+   (mynos-m3mx.3) */
+static int loader_mapped;
+
+__attribute__((constructor)) static void loader_maps(void)
+{
+  if (getauxval(AT_BASE)) {
+    loader_mapped = 1;
+    __mynos_fork_ready();
+  }
+}
+
+/* whether pagerd has regions of ours */
+static int pager_mapped(void)
+{
+  int i;
+  if (loader_mapped) return 1;
+  for (i = 0; i < PAGER_MAPS; i++) if (pmaps[i].at != NULL) return 1;
+  return 0;
+}
 
 #define PAGES_UP(n) (((n) + 4095) & ~(size_t)4095)
 
@@ -4275,12 +4515,29 @@ static void mappings_forked(void)
   wire_writer w;
   wire_reader r;
   mynos_msg_t * msg;
-  int i;
-  for (i = 0; i < PAGER_MAPS && pmaps[i].at == NULL; i++) ;
-  if (i == PAGER_MAPS) return;
+  if (!pager_mapped()) return;
   wire_writer_init(&w);
   wire_put_cstring(&w, PAGER_PROTOCOL);
   wire_put_int(&w, 7);                               /* forked */
+  if (pager_request(&w, &r, &msg) == 0) mynos_freeMsg(&msg);
+}
+
+/* the parent, in its fork: pagerd told that the child has our mappings
+   too, while we are there yet. The child tells it as well (above), but a
+   parent that ends at once (a server gone to the background) may be gone
+   by then, and its regions with it, the child still using their pages
+   (mynos-m3mx.3). A pagerd of before forked_child refuses it: the
+   child's word then, as before */
+static void mappings_told(int child)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  if (!pager_mapped()) return;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, PAGER_PROTOCOL);
+  wire_put_int(&w, 14);                              /* forked_child */
+  wire_put_int(&w, child);
   if (pager_request(&w, &r, &msg) == 0) mynos_freeMsg(&msg);
 }
 
@@ -4361,6 +4618,7 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
   if ((slot = file_slot(std_fd(fd))) < 0) { errno = EBADF; return MAP_FAILED; }
   if (files[slot].dev == DEV_ZERO) return mmap(addr, len, prot, flags | MAP_ANONYMOUS, -1, 0);
   if (files[slot].dev) { errno = ENODEV; return MAP_FAILED; }
+  if ((files[slot].oflags & O_ACCMODE) == O_WRONLY) { errno = EACCES; return MAP_FAILED; }   /* (as POSIX: to read) */
   if (files[slot].path == NULL || len == 0 || (off & 4095) ||
       (fixed && ((uintptr_t)addr & 4095))) { errno = EINVAL; return MAP_FAILED; }
   if (!files[slot].serial) files[slot].serial = __atomic_add_fetch(&serials, 1, __ATOMIC_RELAXED);

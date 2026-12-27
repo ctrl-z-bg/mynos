@@ -7,6 +7,11 @@
   serial (the owner's choice); implemented the same day (steps 1-4).
   Follow-ups: mynos-37p (per-port I/O bitmap), mynos-9e1 (IPC between
   threads of one process: done, each end of a channel has its own id).
+- **Replaced in part (2026-12-26, branch `users`)** by `users.md`: "MyNOS has one user",
+  here and in what follows from it. There are several now: signals, ports, files, the
+  recorder, the screen are held to whose a program is. The rest stands: the privilege,
+  who is at the other end of a channel, ids that are not used again. The text below is
+  left as it was decided.
 
 ## The problem
 

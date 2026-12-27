@@ -425,6 +425,6 @@ The network test (`tests/net/net_test.ml`) does exactly this.
 - Descriptions are asked by name, and only of typed services
   (`Ipc.describe`'s documentation); nothing in the registry's list says
   which names those are.
-- The configuration is a file any process can read: MyNOS has one user
-  (`doc/decisions/identity-and-permissions.md`). To keep a key out of
+- The configuration is for `llmd` and the administrators' shells (6.14), and
+  asks of the models are for the administrators and the group `llm`. To keep a key out of
   MyNOS, point the profile's URL at a proxy on the host that adds it.

@@ -21,11 +21,12 @@ type about = {
   mutable names : int;                        (* (not a folder's: see info) *)
 }
 let last_ino = ref 1
+let maker = ref 0                             (* whose is what is made now: who asks *)
 let now () = Float.trunc (Mynos.time ())
 let new_about perm =
   incr last_ino;
   let t = now () in
-  { ino = !last_ino; perm; uid = 0; gid = 0; atime = t; mtime = t; ctime = t; names = 1 }
+  { ino = !last_ino; perm; uid = !maker; gid = !maker; atime = t; mtime = t; ctime = t; names = 1 }
 let changed a = let t = now () in a.mtime <- t; a.ctime <- t
 
 (* a file: its contents are data[0 .. size) *)
@@ -65,6 +66,7 @@ type desc = {
   client : int;
   node : node;
   writable : bool;
+  both : bool;                     (* a pipe's: to read too (o_both) *)
   knows : bool;                    (* of pipes *)
   append : bool;
   look : bool;                     (* Fs.o_look *)
@@ -193,7 +195,7 @@ let do_open me name flags =
                  held = []; more = []; size = 0; reads = []; writes = []; fds = [] }
         end else begin
           if is_unnamed name then unnamed := true;
-          File { about = { (new_about 0o644) with names = if is_unnamed name then 0 else 1 }; data = Bytes.create 256; size = 0; locks = []; held = Fsguard.not_held (); id = 0; version = 0;
+          File { about = { (new_about (Fs.new_mode flags)) with names = if is_unnamed name then 0 else 1 }; data = Bytes.create 256; size = 0; locks = []; held = Fsguard.not_held (); id = 0; version = 0;
                  unnamed = is_unnamed name }
         end in
       Hashtbl.replace files name f;
@@ -207,7 +209,7 @@ let do_open me name flags =
     let knows = flags land Fs.o_pipe <> 0 in
     let fd = match node with Pipe _ when knows -> Fs.pipe_fd + fd | _ -> fd in
     Hashtbl.replace descs fd
-      { client = me; node; writable; knows; append = flags land Fs.o_append <> 0;
+      { client = me; node; writable; both = writable && flags land Fs.o_both <> 0; knows; append = flags land Fs.o_append <> 0;
         look = flags land Fs.o_look <> 0; mapped = flags land Fs.o_mapped <> 0; lender = 0; holds = false; pos = ref 0; last = "" };
     of_pipe node fd;
     fd
@@ -218,7 +220,7 @@ let do_open me name flags =
 let opened node writable = match node with
   | Pipe p ->
     List.exists (fun fd -> match Hashtbl.find_opt descs fd with
-        | Some d -> d.node == node && d.writable = writable && alive d.client
+        | Some d -> d.node == node && (d.both || d.writable = writable) && alive d.client
         | None -> false) p.fds
   | _ -> false
 
@@ -315,10 +317,12 @@ let take me fd pid =
   match Hashtbl.find_opt descs fd with
   | None -> Fs.fail Fs.not_open
   | Some d ->
-    Hashtbl.replace descs fd { d with client = Fsguard.heir ~caller:me ~owner:d.client pid }
+    Hashtbl.replace descs fd { d with client = Fsguard.heir ~fd ~caller:me ~owner:d.client pid }
 
 (* what a read or a write would be answered at once *)
 let ready d = match d.node with
+  | Pipe p when d.both ->
+    (if p.size > 0 then Fs.can_read else 0) + (if p.size < Fs.pipe_max then Fs.can_write else 0)
   | Pipe p when d.writable ->
     if not (opened d.node false) then Fs.can_write + Fs.hung_up
     else if p.size < Fs.pipe_max then Fs.can_write else 0
@@ -440,11 +444,52 @@ let info name n =
     say a 0o040000 0 (2 + inner)
   | Nowhere -> { (say top 0o020000 0 1) with Fs.mode = 0o020666; ino = 0 }
 
+(* what a user has in /tmp is that user's (doc/decisions/users.md): to
+   another it is as if it were locked, and not listed; what is on the way to
+   it too. What the system has there is read by all, and changed by it;
+   anybody makes files in its folders *)
+let uid_of = function Nowhere -> 0 | n -> (about_of n).uid
+let foreign user n = let o = uid_of n in o <> 0 && o <> user
+
+let theirs user name ~write =
+  let rec go i =
+    let stop = match String.index_from_opt name i '/' with Some j -> j | None -> String.length name in
+    (match Hashtbl.find_opt files (String.sub name 0 stop) with
+     | Some n when foreign user n -> Fs.fail Fs.denied
+     | Some Nowhere | None -> ()
+     | Some n -> if write && stop = String.length name && uid_of n <> user then Fs.fail Fs.denied);
+    if stop < String.length name then go (stop + 1) in
+  if name <> "" && name <> "/" then go 0
+  else if write then Fs.fail Fs.denied
+
+let of_users (type a) user ~groups (r : a Fs.request) =
+  match r with
+  | Fs.Open (n, flags) -> theirs user n ~write:(flags land Fs.(o_write lor o_trunc lor o_append) <> 0)
+  | Fs.List n | Fs.Stat (n, _) | Fs.Readlink n -> theirs user n ~write:false
+  | Fs.Access (n, what, _) -> if n <> "" && n <> "/" then theirs user n ~write:(what land Fs.a_write <> 0)
+  | Fs.Remove n | Fs.Rmdir n -> theirs user n ~write:true
+  | Fs.Mkdir n | Fs.Symlink (_, n) -> theirs user n ~write:false
+  | Fs.Rename (a, b) | Fs.Link (a, b) -> theirs user a ~write:true; theirs user b ~write:true
+  | Fs.Set ((fd, n, _), c) ->
+    if fd < 0 then theirs user n ~write:true;
+    (* (not given away; to a group of one's own, yes: EPERM, as ext2fs) *)
+    if (c.Fs.to_uid >= 0 && c.Fs.to_uid <> user) || (c.Fs.to_gid >= 0 && c.Fs.to_gid <> user && not (List.mem c.Fs.to_gid (groups ())))
+    then Fs.fail Fs.not_owner
+  | _ -> ()
+
 let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request) : a ->
     let me = caller.Ipc.pid in
     (* a confined caller (an agent's task): what its namespace shows only
        (mynos-ewyy.4) *)
     Fsguard.guard caller ~service:"tmpfs" r;
+    let user = match r with
+      | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Close _ -> 0        (* (its descriptors, asked for already) *)
+      | Fs.Access (_, _, pid) when pid <> 0 ->
+        if (Identity.of_pid me).user <> 0 then Fs.fail Fs.denied;
+        max 0 (Identity.of_pid pid).user
+      | _ -> max 0 (Identity.of_pid me).user in
+    maker := user;
+    if user <> 0 then of_users user ~groups:(fun () -> (Identity.of_pid me).groups) r;
     match r with
     | Fs.Open (name, flags) -> do_open me name flags
     | Fs.Close fd ->
@@ -479,7 +524,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
       walk dir;
       if not (is_dir dir) then Fs.fail (if Hashtbl.mem files dir then Fs.not_dir else Fs.not_found);
       List.sort compare (Hashtbl.fold (fun n f acc ->
-          if parent n <> dir then acc
+          if parent n <> dir || (user <> 0 && foreign user f) then acc
           else match f with
             | File f -> (Filename.basename n, f.size) :: acc
             | Link (_, text) -> (Filename.basename n, String.length text) :: acc
@@ -567,7 +612,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
       walk target ~follow:false;
       (match Hashtbl.find_opt files name with
        | None -> Fs.fail Fs.not_found
-       | Some (Dir _ | Pipe _ | Nowhere) -> Fs.fail Fs.denied
+       | Some (Dir _ | Pipe _ | Nowhere) -> Fs.fail Fs.not_owner        (* (EPERM) *)
        | Some (File _ | Link _ as n) ->
          if is_dir target || Hashtbl.mem files target then Fs.fail Fs.exists;
          check_new target;
@@ -604,6 +649,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Share (fd, own) -> share me fd own
     | Fs.Take (fd, pid) -> take me fd pid
     | Fs.Finish -> Fs.fail Fs.invalid
+    | Fs.Access (name, _, _) -> if name <> "" && name <> "/" && not (Hashtbl.mem files name) then Fs.fail Fs.not_found
     | Fs.Lend fd -> lend me fd
     | Fs.Lent (fd, hold) -> lent me fd hold
     | Fs.Identity fd ->
@@ -663,7 +709,7 @@ let request ch msg =
   let caller = Ipc.caller_of_channel ch in
   let pipe fd writable f =
     match Hashtbl.find_opt descs fd with
-    | Some ({ node = Pipe p; _ } as d) when d.client = caller.Ipc.pid && d.writable = writable ->
+    | Some ({ node = Pipe p; _ } as d) when d.client = caller.Ipc.pid && (d.both || d.writable = writable) ->
       f d.node p d; true
     | _ -> false in
   match Fs.decode msg with

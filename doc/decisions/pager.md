@@ -191,6 +191,26 @@ region. So a region lives as long as one of them does, and `MAP_SHARED |
 MAP_ANONYMOUS` is memory shared by a family of processes: a region without a
 file, whose pages are supplied as any other's.
 
+**The parent tells it too (2026-12-27, mynos-m3mx.3).** The child's word
+alone lost a race, found by Wine's wineserver, which goes to the
+background: it forks and its first process ends at once. When the child's
+`Forked` came, its parent had ended, and its regions had gone with it
+(the child's parent is 0 then: nothing to copy), their tokens free while
+the child still had them in its entries; the next region took them (the
+shared memory wineserver maps next), and the child's code, at its first
+touch, was given that memory's pages: zeros where code should be. And a
+dynamic program told nothing at all unless it had mapped a file itself:
+libmynos knew only the mappings in its own list, not the program and the
+libc that ld-mynos had mapped before it started (pagerd has regions of
+those). Now: libmynos counts those (`AT_BASE` says ld-mynos started it),
+and the parent, in its fork, before it can end, tells pagerd
+`Forked_child CHILD`. pagerd takes it only for a child of the caller's
+that is not another program yet: the kernel gives a fork's child its
+parent's count of `execve`s, so pagerd writes that count down for the
+child, and lets the regions go as for any program when it changes. The
+child's `Forked` stays (older programs, and a parent that could not tell).
+tests/dyn's `orphan` is that program.
+
 ### E. shm_open and memfd_create
 
 Files of tmpfs, mapped shared: `shm_open` one of `/tmp/.shm-NAME`,

@@ -5,6 +5,11 @@
 # ports/target.sh says them. Also the cross root (the second argument):
 # the compilers' own sysroot, where pkgsrc installs the dependencies.
 # T is MyNOS's x86-64 tree.
+#
+# MYNOS_SHARED=yes (mynos-7wqy.39): dynamic programs and shared libraries
+# instead, as loader.md has them: position-independent, linked to MyNOS's
+# libc.mynos.2.so (musl and libmynos in one), started by /lib/ld-mynos;
+# the cross root's C library and start files are then MyNOS's own.
 set -eu
 D=$1; R=$2; T=${T:-/mynos/build/x86_64/tree}; K=$D/kh; MYNOS_ARCH=x86_64
 X=/opt/cross/bin/x86_64-linux-musl
@@ -23,19 +28,62 @@ cat > $D/bin/$P-$c <<EOS
 link=yes
 for a; do case \$a in -c|-S|-E|-M|-MM) link= ;; -shared) echo "\$0: MyNOS has no shared libraries" >&2; exit 1 ;; esac; done
 [ \$# -gt 0 ] || link=
+# (the build machine's headers and libraries, never MyNOS's: itcl's
+# configure was given -I/usr/include by Tcl's; -lc dropped when linking: the
+# C library comes after libmynos, and the compiler adds it at the end
+# anyway; a -lc of a configure test put it first)
+first=1
+for a; do
+  [ -n "\$first" ] && { set --; first=; }
+  case \$a in -I/usr/include|-L/usr/lib) ;; -lc) [ -n "\$link" ] || set -- "\$@" "\$a" ;; *) set -- "\$@" "\$a" ;; esac
+done
 if [ -n "\$link" ]; then
-  # (-lc dropped: the C library comes after libmynos, and the compiler
-  # adds it at the end anyway; a -lc of a configure test put it first)
-  first=1
-  for a; do [ -n "\$first" ] && { set --; first=; }; [ "\$a" = -lc ] || set -- "\$@" "\$a"; done
   exec $X-$c $TARGET_CPPFLAGS "\$@" $TARGET_LDFLAGS $TARGET_LIBS
 else
   exec $X-$c $TARGET_CPPFLAGS "\$@"
 fi
 EOS
 done
+if [ "${MYNOS_SHARED:-}" = yes ]; then
+L=$T/loader/out
+DYNLINK="-Wl,--dynamic-linker=/lib/libc.mynos.2.so -Wl,-z,max-page-size=4096 -Wl,--hash-style=gnu -Wl,--build-id=none"
+CRTB=$($X-gcc -print-file-name=crtbeginS.o)
+DYNEND="$DYNLINK $L/libc.mynos.2.so $($X-gcc -print-libgcc-file-name) $($X-gcc -print-file-name=crtendS.o) $L/crtn.o"
+for c in gcc g++; do
+xl=; [ $c = g++ ] && xl="-lstdc++ -lm"      # (g++'s own libraries, -nostdlib took them away)
+cat > $D/bin/$P-$c <<EOS
+#!/bin/sh
+# MyNOS's compiler, dynamic (mynos-7wqy.39): position-independent code; a
+# program is a PIE whose interpreter is /lib/libc.mynos.2.so, a library is
+# -shared; both linked to libc.mynos.2.so, the cross root's libc.so.
+link=yes shared= own=
+for a; do case \$a in -c|-S|-E|-M|-MM) link= ;; -shared) shared=yes ;; -nostdlib) own=yes ;; esac; done
+[ \$# -gt 0 ] || link=
+first=1
+for a; do
+  [ -n "\$first" ] && { set --; first=; }
+  case \$a in -I/usr/include|-L/usr/lib|-static) ;; -lc) [ -n "\$link" ] || set -- "\$@" "\$a" ;; *) set -- "\$@" "\$a" ;; esac
+done
+# (the start files, the C library and libgcc named here: the compiler's
+# own, musl's, come before the cross root's otherwise)
+# (-nostdlib given: libtool's, which names them itself, as it saw them here)
+if [ -n "\$link" ] && [ -n "\$own" ]; then
+  exec $X-$c -fPIC $TARGET_CPPFLAGS "\$@" $DYNLINK
+elif [ -n "\$link" ] && [ -z "\$shared" ]; then
+  exec $X-$c -fPIC $TARGET_CPPFLAGS -pie -nostdlib $L/Scrt1.o $L/crti.o $CRTB "\$@" $xl $DYNEND
+elif [ -n "\$link" ]; then
+  exec $X-$c -fPIC $TARGET_CPPFLAGS -nostdlib $L/crti.o $CRTB "\$@" $xl $DYNEND
+else
+  exec $X-$c -fPIC $TARGET_CPPFLAGS "\$@"
+fi
+EOS
+done
+fi
 cat > $D/bin/$P-cpp <<EOS
 #!/bin/sh
+# (the build machine's headers, never MyNOS's)
+first=1
+for a; do [ -n "\$first" ] && { set --; first=; }; [ "\$a" = -I/usr/include ] || set -- "\$@" "\$a"; done
 exec $X-gcc -E $TARGET_CPPFLAGS "\$@"
 EOS
 ln -sf $P-gcc $D/bin/$P-cc
@@ -45,4 +93,15 @@ chmod +x $D/bin/$P-gcc $D/bin/$P-g++ $D/bin/$P-cpp
 # the cross root: pkgsrc gives the compilers --sysroot=R
 S=/opt/cross/x86_64-linux-musl
 mkdir -p $R/usr
-for d in include lib; do ln -sfn $S/$d $R/$d; ln -sfn $S/$d $R/usr/$d; done
+if [ "${MYNOS_SHARED:-}" = yes ]; then
+  # (the C library and its start files MyNOS's: libc.so is libc.mynos.2.so,
+  # whose name the programs keep; libm, libpthread... empty, as musl's)
+  for d in include; do ln -sfn $S/$d $R/$d; ln -sfn $S/$d $R/usr/$d; done
+  rm -rf $R/lib $R/usr/lib; mkdir -p $R/lib; ln -sfn ../lib $R/usr/lib
+  for f in $S/lib/*; do case ${f##*/} in libc.so|libc.a|crt1.o|Scrt1.o|rcrt1.o|crti.o|crtn.o|ld-musl-*) ;; *) ln -sf $f $R/lib/ ;; esac; done
+  cp $L/libc.mynos.2.so $R/lib/libc.so
+  cp $L/Scrt1.o $L/crti.o $L/crtn.o $R/lib/
+  ln -sf Scrt1.o $R/lib/crt1.o
+else
+  for d in include lib; do ln -sfn $S/$d $R/$d; ln -sfn $S/$d $R/usr/$d; done
+fi

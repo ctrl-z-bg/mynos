@@ -170,6 +170,53 @@ if [ -f tests/effects/effects.byte ]; then
 fi
 }
 
+sec_users() {
+# whose a process is (native 52, mynos-t6ra): tests/users/identity makes
+# copies of itself two users', and each tries what is the other's
+if [ -f tests/users/ramdisk.dsk ]; then
+    : > "$tmp/logu"
+    timeout $((40 * slow)) tools/run-qemu.sh \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        tests/users/identity tests/users/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logu" &
+    qemu=$!
+    while kill -0 $qemu 2>/dev/null &&
+          ! grep -aqE '^identity: (all checks passed|SOME CHECKS FAILED)' "$tmp/logu" 2>/dev/null; do
+        sleep 0.5
+    done
+    kill $qemu 2>/dev/null || true
+    wait $qemu 2>/dev/null || true
+    cat "$tmp/logu" >> "$part"
+fi
+}
+
+sec_two() {
+# two users on one system, through its ssh, each trying what is the other's
+# (mynos-t6ra, tests/users/two.py), and what is the system's (doors.py), and
+# the users of two machines that trust each other (machines.py): on a
+# FAT disk and on an ext2 one, two machines at a time
+if homes=$(tools/check-homes.sh); then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
+else bad "no new /home/user in the code (tools/check-homes.sh): $homes"; fi
+if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
+    # (three tests at a time, each on both disks, each with ports of its own: one
+    # after the other they took 54 minutes on AArch64)
+    two_done="$tmp/two-taken"; mkdir -p "$two_done"
+    two_worker() {   # PORT: the next test nobody has taken, till there is none
+        for t in switch calls lock window desks two doors machines openings video modes convert first nodisk; do
+            mkdir "$two_done/$t" 2>/dev/null || continue
+            USERS_PORT=$1 EXT2= timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-fat" 2>&1 & t1=$!
+            USERS_PORT=$(($1 + 10)) EXT2=1 timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-ext2" 2>&1 & t2=$!
+            wait $t1 $t2 || true
+        done
+    }
+    two_worker 47260 & w1=$!; two_worker 47280 & w2=$!; two_worker 47300 & w3=$!
+    wait $w1 $w2 $w3 || true
+    for t in switch calls lock window desks two doors machines openings video modes convert first nodisk; do
+        cat "$tmp/$t-fat" "$tmp/$t-ext2" >> "$part"
+    done
+else echo "users: NOT RUN: no packages built, or no ssh" >> "$part"; fi
+}
+
 sec_mounts() {
 # the mount tables and namespaces (mynos-ewyy.1): mountd as a module,
 # tests/mounts mounts and unmounts memrofs, binds /etc, and a child of its
@@ -323,6 +370,13 @@ if [ -f tests/smp/ipchigh ]; then
     MEM=256 timeout "${WAIT:-12}" tools/run-qemu.sh tests/smp/ipchigh \
         -- -display none -serial null -serial "file:$tmp/loghi" || true
     cat "$tmp/loghi" >> "$part"
+fi
+# GS's base for each thread, switched on all the processors (x86-64: Wine's,
+# mynos-m3mx.5)
+if [ -f tests/smp/gsbase ] && [ "${ARCH:-i386}" = x86_64 ]; then
+    MEM=256 timeout "${WAIT:-30}" tools/run-qemu.sh tests/smp/gsbase \
+        -- -display none -serial null -serial "file:$tmp/loggs" || true
+    cat "$tmp/loggs" >> "$part"
 fi
 }
 
@@ -639,7 +693,7 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
         -monitor "unix:$tmp/mon-mx,server,nowait" -machine vmport=off &
     qemu=$!
     i=0
-    while [ $i -lt $((60 * slow)) ] && ! grep -aq '^~ # ' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    while [ $i -lt $((60 * slow)) ] && ! grep -aq '^~ [#$] ' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
     # (the values only in the output: "mynox-$X" is typed, mynox-ok shown)
     tools/type-keys.py "$tmp/mon-mx" 'X=ok; echo mynox-$X-$(pwd)\n'
     tools/type-keys.py "$tmp/mon-mx" 'seq 1 100 | awk "{s+=\$1} END {print \"mynox-sum-\" s}"\n'
@@ -682,6 +736,22 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     tools/type-keys.py "$tmp/mon-mx" 'echo mynox-if-$(ifconfig eth0 | grep -o "inet addr:[0-9.]*" | cut -d: -f2)-$(route -n | grep -c "^0.0.0.0 *10.0.2.2 ")-$(grep -c "eth0:" /proc/net/dev)-$(ifconfig eth0 10.9.9.9 2>&1 | grep -c "not permitted")\n'
     i=0
     while [ $i -lt $((30 * slow)) ] && ! grep -aq 'mynox-if-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    # sudo (MyNOX's users, mynos-7wqy.36): with no password and no
+    # approvals service it says how; with one (user password), it runs as
+    # the system's
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-nosudo-$(sudo id -u 2>&1 | grep -c "user password")\n'
+    i=0
+    while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-nosudo-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    tools/type-keys.py "$tmp/mon-mx" 'user password\n'; sleep $((2 * slow))
+    tools/type-keys.py "$tmp/mon-mx" 'mx-sudo-pw\n'; sleep 1
+    tools/type-keys.py "$tmp/mon-mx" 'mx-sudo-pw\n'
+    i=0
+    while [ $i -lt $((20 * slow)) ] && ! grep -aq '^Done' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
+    tools/type-keys.py "$tmp/mon-mx" 'sudo true\n'; sleep $((2 * slow))
+    tools/type-keys.py "$tmp/mon-mx" 'mx-sudo-pw\n'; sleep $((2 * slow))
+    tools/type-keys.py "$tmp/mon-mx" 'echo mynox-sudo-$(sudo id -u)\n'
+    i=0
+    while [ $i -lt $((20 * slow)) ] && ! grep -aq 'mynox-sudo-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
     # git clone over https, the certificate checked: by tests/mynox's CA,
     # yes; by Mozilla's (/share/cacert.pem, curl's own), no; for another
     # name, no. Then over ssh (nettools' ssh, -o as OpenSSH's), to MyNOX's
@@ -690,7 +760,7 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
         tools/type-keys.py "$tmp/mon-mx" 'cd /tmp; GIT_SSL_CAINFO=/home/user/ca.pem git clone -q https://10.0.2.2:47643/r.git hr; echo mynox-https-$?-$(cat hr/README); git clone -q https://10.0.2.2:47643/r.git h2 2>/dev/null; echo mynox-untrusted-$?; GIT_SSL_CAINFO=/home/user/ca.pem git clone -q https://10.0.2.2:47644/r.git h3 2>/dev/null; echo mynox-wrongname-$?; wget -q -O /tmp/wr https://10.0.2.2:47643/r.git/HEAD 2>/dev/null; echo mynox-wget-$?-$(cut -c1-9 /tmp/wr); cd\n'
         i=0
         while [ $i -lt $((60 * slow)) ] && ! grep -aq 'mynox-wget-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
-        tools/type-keys.py "$tmp/mon-mx" 'ssh-keygen -y >> /etc/secrets/ssh/authorized_keys; cd /tmp; GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new" git clone -q user@localhost:/tmp/hr sr && cd sr && echo three > c && git add c && git -c user.name=M -c user.email=m@l commit -qm three && git push -q origin HEAD:refs/heads/pushed; echo mynox-gitssh-$?-$(git -C /tmp/hr branch | grep -c pushed); cd\n'
+        tools/type-keys.py "$tmp/mon-mx" 'mkdir -p ~/.ssh; ssh-keygen -y >> ~/.ssh/authorized_keys; cd /tmp; GIT_SSH_COMMAND="ssh -o StrictHostKeyChecking=accept-new" git clone -q user@localhost:/tmp/hr sr && cd sr && echo three > c && git add c && git -c user.name=M -c user.email=m@l commit -qm three && git push -q origin HEAD:refs/heads/pushed; echo mynox-gitssh-$?-$(git -C /tmp/hr branch | grep -c pushed); cd\n'
         i=0
         while [ $i -lt $((60 * slow)) ] && ! grep -aq 'mynox-gitssh-[0-9]' "$tmp/logmx"; do sleep 1; i=$((i + 1)); done
     fi
@@ -1963,9 +2033,12 @@ PY
     # from their start (mynos-uru0: a replayed call to fontd left them there)
     click 850 12; sleep 2; click 813 117; sleep 1; click 1003 296; sleep 1; click 100 119; sleep 1
     tools/type-keys.py "$tmp/mon-g" '{end}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}{backspace}/home/user/old-boot.trc'
-    click 364 117
-    # (the ghost waited for, not 5 s: once missing in a whole suite, mynos-uru0)
-    waitpx 30 'count(0xF1F2F3, 132, 270, 1010, 322, 2) > 300'; sleep 1
+    # (the ghost waited for, not 5 s; Open clicked again if it does not come: on
+    # a loaded machine a click did not arrive once)
+    for try in 1 2 3; do
+        click 364 117
+        waitpx 10 'count(0xF1F2F3, 132, 270, 1010, 322, 2) > 300' && break
+    done; sleep 1
     mon "screendump $tmp/gui17.ppm"
     # Files (the menu's eighth item, at 40,70): /tmp (the third place),
     # aw.txt (the agent's), Copy; Home (the first: /home/user), Paste, Open
@@ -3064,7 +3137,11 @@ if [ -f tests/net/ramdisk.dsk ]; then
     # (mynos-hhmr.9)
     # 64 MB on the i386 too: the contract net's checks (mynos-hhmr.10) took
     # llmd out of 48 on next, whose library carries HTTP/2 and Wi-Fi
-    net_mem=64
+    # 96 since 2026-12-26: at the board's task 11.9 MB were free on next and
+    # 11.5 with the users (mynos-t6ra: 0.4 MB, some 50 KB in each OCaml
+    # service), and llmd was killed once in five runs; net_test says how much
+    # is free
+    net_mem=96
     MEM=$net_mem NET=1 HTTP=47080 timeout $((${WAIT_NET:-240} + 20)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/net/ramdisk.dsk \
@@ -3681,7 +3758,7 @@ for lane in ${LANES:-$lanes_all}; do
         part=$tmp/part-$lane
         : > "$part"
         case $lane in
-            a) timed sec_first; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
+            a) timed sec_first; timed sec_users; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
             c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev ;;
             d) timed sec_gui ;;
@@ -3690,7 +3767,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_two; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -3796,6 +3873,8 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     fi
     [ -x build/mynox-tools/usr/bin/git ] && expect "mynox: ssh: mynox-git-2-1"
     if [ -x build/mynox-tools/usr/bin/Xmynos ]; then
+        expect "mynox-log: mynox-nosudo-1"       # sudo with no password: how (mynos-7wqy.36)
+        expect "mynox-log: mynox-sudo-0"         # with one (user password): the system's
         expect "mynox-log: mynox-after-x-mynox-x-42-0"       # X: startx, the pointer moved off and on the xterm, exit (mynos-7wqy.5)
         expect "mynox: x: the top rows X's, no top bar"     # X as the only view (Xmynos -fullscreen)
     fi
@@ -3832,6 +3911,9 @@ if [ -f tests/smp/heap ]; then
     expect "ipchigh: ok, $n messages"           # sent from above 4 GB too (mynos-85zk.13)
     expect "clock: all checks passed"           # no time lost on a busy machine (mynos-rver)
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
+    if [ "${ARCH:-i386}" = x86_64 ]; then
+        expect "gsbase: all checks passed"      # GS's base for each thread (mynos-m3mx.5)
+    fi
 fi
 expect "abi: all checks passed"
 if [ -f tests/posix/ramdisk.dsk ]; then
@@ -3851,6 +3933,28 @@ if [ -f tests/dyn/ramdisk.dsk ]; then
     of a
     expect "dyn: all checks passed"        # ld-mynos, shared libraries, dlopen
 fi
+if [ -f tests/users/ramdisk.dsk ]; then
+    of a
+    expect "identity: all checks passed"   # whose a process is (mynos-t6ra.1)
+fi
+of k
+for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
+    expect "users: $d: two: done, 0 failed"
+    expect "users: $d: doors: done, 0 failed"
+    expect "users: $d: openings: done, 0 failed"
+    expect "users: $d: machines: done, 0 failed"
+    expect "users: $d: video: done, 0 failed"
+    expect "users: $d: modes: done, 0 failed"
+    expect "users: $d: convert: done, 0 failed"
+    expect "users: $d: desks: done, 0 failed"
+    expect "users: $d: first: done, 0 failed"
+    expect "users: $d: nodisk: done, 0 failed"
+    expect "users: $d: switch: done, 0 failed"
+    expect "users: $d: lock: done, 0 failed"
+    expect "users: $d: window: done, 0 failed"
+    expect "users: $d: calls: done, 0 failed"
+    grep -a "^users: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
+done
 if [ -f tests/mounts/ramdisk.dsk ]; then
     of a
     expect "mounts: all checks passed"     # mountd, namespaces (mynos-ewyy.1)
@@ -4478,7 +4582,10 @@ PY
     else bad "fsdirect: unconfined too, etc/secrets refused by the disk's service (secretsd's)"; fi
     expect "fsdirect: no disk"                         # confined (mynos-belk)
     expect "fsdirect: the disk's sectors: denied"      # and by the driver (mynos-bn4n)
-    expect "fsdirect: the disk's sectors: 512 bytes"   # and not
+    # nor to a user's program that is not confined, an administrator's neither
+    # (mynos-t6ra.2); with sudo they are read: tests/users/doors.py (lane k)
+    if expect_count "fsdirect: the disk's sectors: denied" 2; then echo "ok    fsdirect: the disk's sectors: refused to all but the system"
+    else bad "fsdirect: the disk's sectors: refused to all but the system"; fi
     # what a fence has, and what it has not (mynos-belk)
     for i in mount pager net tmpfs $fs console approvals; do expect "fence: try: $i: name yes, port yes"; done
     for i in power supervisor clipboard display keys; do expect "fence: try: $i: name no, port no"; done

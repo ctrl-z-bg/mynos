@@ -106,6 +106,11 @@ typedef struct {
   uint32_t ns;
   uint32_t confined;          /* (a fence: process.c, mynos-belk) */
   pid_t group, session;       /* (native 50, doc/decisions/groups.md) */
+  /* whose it is (native 52, doc/decisions/users.md): a number, 0 the
+     system, and a short list of numbers, the groups that user is in; what
+     they mean is userd's. The parent's at spawn and fork, kept by exec */
+#define USER_GROUPS 32
+  uint32_t user, ngroups, groups[USER_GROUPS];
   uint32_t bytecode;          /* started as ocamlrun: an OCaml program */
   /* CPU time: the timer ticks that found this process running (getrusage,
      times, the CPU-time clocks) */
@@ -128,6 +133,8 @@ typedef struct {
 #define NSIGNALS 32
   uint32_t sigHandled, sigIgnored, sigPending;
   vaddr_t faultEntry;         /* where its threads' faults go (fault.c; 0: they end it) */
+  uint32_t sigByThread;       /* 1: a signal to one of its threads goes to that
+                                 thread, as a fault record (fault.c, native 51's set) */
   pid_t sigFrom[NSIGNALS];
   int sigSem;
   /* exec (native 49): the process made ready, whose program this one is
@@ -213,6 +220,10 @@ int _mynos_syscall_namespace(int op, int a, int b);
 void keptArgsHeld(struct kept_args * a);
 void keptArgsDrop(struct kept_args * a);
 int _mynos_syscall_group(int op, int pid, int group);
+struct mynos_identity;
+int _mynos_syscall_user(int op, int a, struct mynos_identity * buf);
+int inGroup(process_descriptor_t * p, uint32_t group);
+int mayWatch(void);
 int _mynos_syscall_exec(uint32_t op, uint32_t * elf, uint32_t len,
 			char ** argv, char ** envp);
 int allocPid(void);

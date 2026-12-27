@@ -182,6 +182,9 @@ static int makeProcess(uint32_t * elf, uint32_t len, char ** argv, char ** envp,
     desc->confined = parent ? parent->confined : 0;
     desc->group = parent && parent->group ? parent->group : 1;
     desc->session = parent && parent->session ? parent->session : 1;
+    desc->user = parent ? parent->user : 0;
+    desc->ngroups = parent ? parent->ngroups : 0;
+    if (parent) kmemcpy(desc->groups, parent->groups, sizeof desc->groups);
   }
   trace_setName(desc->name, names);
   {                                    /* OCaml bytecode, on ocamlrun? */
@@ -374,12 +377,26 @@ static void fenceForget(pid_t pid) {
     fences[k].reached[PSLOT(pid) / 32] &= ~(1u << PSLOT(pid) % 32);
 }
 
+/* the system's processes, and those of the same user (native 52, below) */
+static int sameUser(process_descriptor_t * self, process_descriptor_t * p) {
+  return self->user == 0 || self->user == p->user;
+}
+
+/* did the user whose it is open this port to the others? Not if its process
+   became another user's since, or is in a fence */
+static int openPort(port_t * port, process_descriptor_t * owner) {
+  return port->open >= 0 && (uint32_t)port->open == owner->user && !owner->confined;
+}
+
 /* may the current process connect to this port? */
 int fenceReaches(port_t * port) {
   process_descriptor_t * self = processTable[currProcess], * p;
   fence_t * f;
+  /* (another user's program: only the system's are for everybody, and the
+     ports it opened) */
+  if ((p = proc(port->owner)) != NULL && !sameUser(self, p) && p->user != 0 && !openPort(port, p)) return 0;
   if (!self->confined) return 1;
-  if ((p = proc(port->owner)) != NULL && p->ns == self->ns) return 1;
+  if (p != NULL && p->ns == self->ns) return 1;
   if ((f = fenceOf(self->ns, 0)) == NULL) return 0;
   if (port->named) return (port->fences >> (f - fences)) & 1;
   return (f->reached[PSLOT(port->owner) / 32] >> PSLOT(port->owner) % 32) & 1;
@@ -496,6 +513,7 @@ static int execBecome(process_descriptor_t * self) {
   kbzero(self->childWaiting, sizeof self->childWaiting);
   self->sigHandled = self->sigPending = 0;
   self->faultEntry = 0;
+  self->sigByThread = 0;
   self->sigSem = -1;
   TRACE(TRACE_SPAWN, self->ppid, pid, -1, 0, 0, self->name, kstrlen(self->name));
 
@@ -560,9 +578,9 @@ void killProcess(int status) {
 }
 
 /* kill (34): end another process, as if it had been killed (SIGKILL).
-   Not init, not the idle process, and not a process with privileges the
-   caller lacks (drivers: only a driver ends a driver). A process may end
-   itself. */
+   Not init, not the idle process, not a process with privileges the
+   caller lacks (drivers: only a driver ends a driver), and not another
+   user's, but for the system (user 0). A process may end itself. */
 int _mynos_syscall_kill(pid_t pid) {
   return _mynos_syscall_signal(pid, SIGKILL);
 }
@@ -577,6 +595,7 @@ int _mynos_syscall_kill(pid_t pid) {
 void initSignals(process_descriptor_t * p) {
   p->sigHandled = p->sigIgnored = p->sigPending = 0;
   p->faultEntry = 0;
+  p->sigByThread = 0;
   p->sigSem = -1;                 /* (freed with the process's semaphores) */
 }
 
@@ -590,6 +609,18 @@ static int postSignal(process_descriptor_t * p, int sig, pid_t from) {
     p->sigPending |= bit;
     __OS_sem_V(p->sigSem);
   }
+  return 1;
+}
+
+/* may the caller signal p? kill's rules (_mynos_syscall_signal's, for
+   fault.c's signal to a thread) */
+int signalAllowed(process_descriptor_t * p) {
+  process_descriptor_t * self = processTable[currProcess];
+  if (p == self) return 1;
+  if (PSLOT(p->pid) == 0 || p->pid == 1) return 0;
+  if (p->privileges & ~self->privileges) return 0;
+  if (!sameUser(self, p)) return 0;
+  if (self->confined && !ofFence(self, p)) return 0;
   return 1;
 }
 
@@ -629,15 +660,33 @@ int _mynos_syscall_signals(uint32_t op, long a, long b) {
    it, or has done what it does by default: SIGCHLD, SIGURG and SIGWINCH
    nothing; SIGSTOP, SIGTSTP, SIGTTIN and SIGTTOU stop it, none of its
    threads runs until SIGCONT; the others end it, each with its status.
-   kill's rules; only another process is stopped, not oneself. Which
-   processes to stop together (a program and those it started) is the
-   caller's business (libmynos). */
+   kill's rules; a process may stop itself (stopSelf). Which processes to
+   stop together (a program and those it started) is the caller's business
+   (libmynos). */
+
+/* a process that stops itself (raise(SIGSTOP), a program's Ctrl-Z:
+   kill(0, SIGTSTP); mynos-7wqy.42): the stop is the whole process's,
+   whichever of its threads called; the calling thread leaves the
+   processor here and the call answers 0 once SIGCONT has come. It stays
+   in the ready queue, which sched() passes over while the mark is set,
+   and nothing else of the kernel's is held. A SIGCONT cannot come between
+   the mark and the switch: the big kernel lock is this processor's until
+   another thread leaves the kernel, and then this one is in the queue. The
+   loop: sched() may give back the caller (no other thread ready, no idle
+   thread), and a second thread that stops its stopped process waits too,
+   as on Linux */
+static int stopSelf(process_descriptor_t * p) {
+  while (p->isAlive && p->stopped) sched();
+  return 0;
+}
+
 int _mynos_syscall_signal(pid_t pid, int sig) {
   process_descriptor_t * p = proc(pid);
   process_descriptor_t * self = processTable[currProcess];
   if (p == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
   if (PSLOT(pid) == 0 || pid == 1) return MYNOS_ERR_DENY;
   if (p->privileges & ~self->privileges) return MYNOS_ERR_DENY;
+  if (!sameUser(self, p)) return MYNOS_ERR_DENY;
   if (self->confined && !ofFence(self, p)) return MYNOS_ERR_DENY;
   if (sig < 1 || sig >= NSIGNALS) return MYNOS_ERR_INVALID;
   /* (stopped, it takes what is sent once it goes on) */
@@ -646,14 +695,13 @@ int _mynos_syscall_signal(pid_t pid, int sig) {
   case SIGCHLD: case SIGURG: case SIGWINCH:
     return 0;
   case SIGSTOP: case SIGTSTP: case SIGTTIN: case SIGTTOU:
-    if (p == self) return MYNOS_ERR_INVALID;
-    if (p->stopped) return 0;
+    if (p->stopped) return p == self ? stopSelf(p) : 0;
     p->stopped = sig;
     p->stopTold = 0;
     arch_smp_kick_process(pid);   /* its threads on other processors: off them */
     __OS_ipc_receiverStopped(pid);
     tellParent(p);
-    return 0;
+    return p == self ? stopSelf(p) : 0;
   case SIGCONT:
     if (p->stopped) {
       p->stopped = 0;
@@ -793,6 +841,110 @@ int _mynos_syscall_group(int op, int pid, int group) {
     for (i = 1; i < numProcess; i++)       /* (not a group's leader) */
       if (processTable[i] && processTable[i]->group == self->pid) return MYNOS_ERR_DENY;
     return self->group = self->session = self->pid;
+  }
+  return MYNOS_ERR_INVALID;
+}
+
+/* user (52, doc/decisions/users.md): whose a process is, a number, and the
+   groups that user is in, at most USER_GROUPS numbers. The kernel keeps them,
+   says them, and holds kill, the ports and the recorder to them; names,
+   passwords, what a group is for, who is an administrator: userd's, and
+   the services'. User 0 is the system.
+     MYNOS_USER_OF pid buf (0: the caller)  its identity, in one call
+     MYNOS_USER_CALLER channel buf          that of the process at the other
+                                            end of the caller's channel
+     MYNOS_USER_SET pid buf                 the user and groups in buf are
+                                            that process's from now on; its
+                                            privileges go (MYNOS_PRIV_USERS)
+     MYNOS_USER_DROP buf                    the caller's groups are those in
+                                            buf, all among those it has
+     MYNOS_USER_REVOKE user group           no process of that user is in
+                                            that group (MYNOS_PRIV_USERS)
+     MYNOS_USER_WATCHERS group              who is in it may use the recorder
+                                            and read the kernel's log, which
+                                            have everybody's (MYNOS_PRIV_USERS;
+                                            0: the system only)
+     MYNOS_USER_OPEN port 1 (0)             the caller's port is for the other
+                                            users too (no more); not for who
+                                            is in a fence. 2: whether it is,
+                                            for anybody */
+static uint32_t watchers;
+extern int _mynos_syscall_channelPeer(int32_t c);
+
+int inGroup(process_descriptor_t * p, uint32_t group) {
+  uint32_t i;
+  for (i = 0; i < p->ngroups; i++) if (p->groups[i] == group) return 1;
+  return 0;
+}
+
+/* may the current process see what everybody does? */
+int mayWatch(void) {
+  process_descriptor_t * self = processTable[currProcess];
+  if (self->confined) return 0;        /* (an agent's task is no administrator) */
+  return self->user == 0 || (watchers != 0 && inGroup(self, watchers));
+}
+
+int _mynos_syscall_user(int op, int a, struct mynos_identity * buf) {
+  process_descriptor_t * self = processTable[currProcess], * p;
+  int priv = self->privileges & MYNOS_PRIV_USERS;
+  struct mynos_identity id;
+  uint32_t i, k;
+  switch (op) {
+  case MYNOS_USER_CALLER:
+    a = _mynos_syscall_channelPeer(a);
+    if (a < 0) return a;
+    /* fall through */
+  case MYNOS_USER_OF:
+    p = a == 0 ? self : proc(a);
+    if (p == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
+    kbzero(&id, sizeof id);
+    id.pid = p->pid;
+    id.user = p->user;
+    id.flags = (p->privileges & 0xFF) | (p->confined ? MYNOS_IDENTITY_CONFINED : 0);
+    id.ngroups = p->ngroups;
+    kmemcpy(id.groups, p->groups, p->ngroups * sizeof id.groups[0]);
+    return copy_to_user(buf, &id, sizeof id) < 0 ? MYNOS_ERR_INVALID : 0;
+  case MYNOS_USER_SET:
+    if (!priv) return MYNOS_ERR_DENY;
+    if (copy_from_user(&id, buf, sizeof id) < 0 || id.ngroups > USER_GROUPS) return MYNOS_ERR_INVALID;
+    /* (looked up after the copy, which may wait for a page) */
+    if (a <= 1 || (p = proc(a)) == NULL || !p->isAlive) return MYNOS_ERR_INVALID;
+    p->user = id.user;
+    p->ngroups = id.ngroups;
+    kbzero(p->groups, sizeof p->groups);
+    kmemcpy(p->groups, id.groups, id.ngroups * sizeof id.groups[0]);
+    p->privileges = 0;
+    return 0;
+  case MYNOS_USER_DROP:
+    if (copy_from_user(&id, buf, sizeof id) < 0 || id.ngroups > USER_GROUPS) return MYNOS_ERR_INVALID;
+    for (i = 0; i < id.ngroups; i++) if (!inGroup(self, id.groups[i])) return MYNOS_ERR_DENY;
+    self->ngroups = id.ngroups;
+    kmemcpy(self->groups, id.groups, id.ngroups * sizeof id.groups[0]);
+    return 0;
+  case MYNOS_USER_REVOKE:
+    if (!priv) return MYNOS_ERR_DENY;
+    for (i = 1; i < numProcess; i++) {
+      if ((p = processTable[i]) == NULL || p->user != (uint32_t)a) continue;
+      for (k = 0; k < p->ngroups; )
+        if (p->groups[k] == (uint32_t)(unsigned long)buf) p->groups[k] = p->groups[--p->ngroups];
+        else k++;
+    }
+    return 0;
+  case MYNOS_USER_WATCHERS:
+    if (!priv) return MYNOS_ERR_DENY;
+    watchers = (uint32_t)a;
+    return 0;
+  case MYNOS_USER_OPEN: {
+    port_t * port = getPort(a);
+    long how = (long)buf;
+    if (how < 0 || how > 2) return MYNOS_ERR_INVALID;
+    /* (closed and not there: the same answer, as to who connects) */
+    if (how == 2) return port != NULL && (p = proc(port->owner)) != NULL && openPort(port, p);
+    if (port == NULL) return MYNOS_ERR_INVALID;
+    if (port->owner != self->pid || self->confined) return MYNOS_ERR_DENY;
+    port->open = how ? (int32_t)self->user : -1;
+    return 0;
+  }
   }
   return MYNOS_ERR_INVALID;
 }

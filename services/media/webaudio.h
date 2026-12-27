@@ -86,6 +86,11 @@ void wa_feed_release(struct wa_feed * f);
    (0, or -1), taken back, the microphone started if one wants it */
 int wa_rtc_attach(double token, void * mem, unsigned long size);
 void wa_rtc_detach(double token);
+/* the microphone: the process the calls that follow are for; whether any node hears
+   it; who is at the screen now */
+void wa_mic_for(int who);
+int wa_mic_used(void);
+void wa_mic_at(int at);
 void wa_rtc_mic(void);
 
 /* the realtime contexts that run, rendered ahead into their sinks (the

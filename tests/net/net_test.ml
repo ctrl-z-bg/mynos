@@ -889,6 +889,14 @@ let () =
          let n = bcall (Board.Stop ()) in
          print_endline (Printf.sprintf "net: board: %d open, %d dropped" open_ n);
          reopened && released && n = open_ && (item t).state = Board.Dropped));
+  (* (this machine is nearly full by here: how full, for who sees llmd killed;
+     mynos-t6ra) *)
+  let memory () =
+    let ps = List.map (fun (p : Mynos.process) -> ((try (Mynos.process_stats p.p_pid).resident with Mynos.Error _ -> 0), p.name))
+        (List.filter (fun (p : Mynos.process) -> p.p_pid > 0) (Mynos.processes ())) in
+    Printf.printf "net: memory: %d KB free; %s\n%!" ((Mynos.stats ()).free_pages * 4)
+      (String.concat ", " (List.map (fun (n, name) -> Printf.sprintf "%s %d" name (n * 4)) (List.sort (fun a b -> compare b a) ps))) in
+  memory ();
   ok &&& check "board: agentd takes a task that fits (AGENT_BOARD), a note reaches it, its result posted"
     (bd <> None
      && (rules "AGENT_BOARD=board\n";

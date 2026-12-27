@@ -12,6 +12,7 @@ type _ request =
   | Confine : string * (string * string) list -> int request
   | View : int * string -> (bool * (string * bool * bool) list) request
   | Profile : string * (string * string) list -> entry list request
+  | Session : string -> int request
 
 let clean name =
   let parts = String.split_on_char '/' name in
@@ -66,7 +67,10 @@ module Protocol = struct
         "What a process's namespace sees of a service (the folders of it there): for the \
          file services' checks." view_args view_reply;
       request ~safe:true 8 "profile" "The table a confined namespace would have."
-        profile_args entries ]
+        profile_args entries;
+      request 9 "session"
+        "The caller, a user's program, in that user's session: the system's table with this \
+         home at /home/user, shared by all of that user's." (Wire.field "home" Wire.string) Wire.int ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -82,6 +86,7 @@ module Protocol = struct
     | Confine (p, v) -> Wire.write w Wire.int 6; Wire.write w profile_args (p, v)
     | View (pid, s) -> Wire.write w Wire.int 7; Wire.write w view_args (pid, s)
     | Profile (p, v) -> Wire.write w Wire.int 8; Wire.write w profile_args (p, v)
+    | Session h -> Wire.write w Wire.int 9; Wire.write w (Wire.field "home" Wire.string) h
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -94,6 +99,7 @@ module Protocol = struct
     | 6 -> let p, v = Wire.read r profile_args in Request (Confine (p, v))
     | 7 -> let pid, s = Wire.read r view_args in Request (View (pid, s))
     | 8 -> let p, v = Wire.read r profile_args in Request (Profile (p, v))
+    | 9 -> Request (Session (Wire.read r path))
     | n -> raise (Wire.Error (Printf.sprintf "mount: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -106,6 +112,7 @@ module Protocol = struct
     | Confine _ -> Wire.int
     | View _ -> view_reply
     | Profile _ -> entries
+    | Session _ -> Wire.int
 end
 
 module I = Ipc.Make (Protocol)

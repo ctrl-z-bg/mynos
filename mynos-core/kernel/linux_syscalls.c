@@ -36,6 +36,7 @@
 #include "pit.h"
 #include "random.h"
 #include "softtaskswitch.h"
+#include "fault.h"
 
 
 typedef unsigned long int clock_t;
@@ -80,10 +81,11 @@ int _linux_syscall_getrusage(int who, struct rusage32 * ru) {
   return 0;
 }
 
-/* getuid, getgid, geteuid, getegid and their 32-bit variants: MyNOS has
-   no users (doc/decisions/identity-and-permissions.md); everyone is 0 */
+/* getuid, getgid, geteuid, getegid and their 32-bit variants: the process's
+   user (native 52, doc/decisions/users.md), 0 the system; its own group has
+   the same number */
 int _linux_syscall_getuid() {
-  return 0;
+  return (int)processTable[currProcess]->user;
 }
 
 void _linux_syscalls_trap_TRAP();
@@ -228,8 +230,10 @@ int _linux_syscall_kill(int pid, int sig) {
   return 0;
 }
 
+/* tgkill: to that thread of that process, which may take it there
+   (fault.c); else as before */
 int _linux_syscall_tgkill(int tgid, int tid, int sig) {
-  return _linux_syscall_kill(tid, sig);
+  return fault_signal_thread(tgid, tid, sig);
 }
 
 /* rt_sigaction (174), rt_sigprocmask (175), sigaltstack (186): MyNOS
@@ -610,6 +614,7 @@ int _linux_syscall_fork() {
   processTable[PSLOT(new_pid)]->execPid = 0;  /* (execs: the parent's) */
   initSignals(processTable[PSLOT(new_pid)]);  /* (its signal thread is not copied) */
   processTable[PSLOT(new_pid)]->faultEntry = processTable[currProcess]->faultEntry;
+  processTable[PSLOT(new_pid)]->sigByThread = processTable[currProcess]->sigByThread;
   processTable[PSLOT(new_pid)]->stopTold = 0;
   processTable[PSLOT(new_pid)]->reaped = 0;
   processTable[PSLOT(new_pid)]->childSem = __OS_sem_allocateSemaphore(0);
@@ -643,6 +648,7 @@ static tss_t * copyThread(process_descriptor_t * ddest,
   dest->clearTid = NULL;
   dest->queue = NULL;
   dest->timeToWake = 0;
+  dest->sigDivert = 0;      /* (signals sent to the parent's thread: its own) */
   dest->prev = dest->next = NULL;
   dest->pid = pid;
   return dest;

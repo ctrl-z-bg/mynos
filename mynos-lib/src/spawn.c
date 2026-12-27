@@ -25,6 +25,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <mynos.h>
+#include "fdhooks.h"
 #include "syscall.h"
 
 int mynos_spawnImage(void * elf, unsigned int len, char ** argv, char ** envp)
@@ -264,11 +265,15 @@ static char ** child_env(char ** envp, char * pwd_var, const char * cwd, char * 
 {
   int n = 0, i, k = 0;
   char ** env;
+  /* (and our umask, if it is not 022: names.c. In the array's own memory, after it) */
+  char um[24];
+  const char * mask = __mynos_umask_var(um);
   for (i = 0; envp && envp[i]; i++) n++;
-  if ((env = malloc((n + 3) * sizeof(char *))) == NULL) return NULL;
+  if ((env = malloc((n + 4) * sizeof(char *) + sizeof um)) == NULL) return NULL;
   for (i = 0; envp && envp[i]; i++)
     if (strncmp(envp[i], "PWD=", 4) && strncmp(envp[i], EXEC, strlen(EXEC))
-        && strncmp(envp[i], SELF, strlen(SELF))) env[k++] = envp[i];
+        && strncmp(envp[i], SELF, strlen(SELF)) && strncmp(envp[i], "MYNOS_UMASK=", 12)) env[k++] = envp[i];
+  if (mask) env[k++] = strcpy((char *)(env + n + 4), mask);
   strcpy(pwd_var, "PWD=");
   strncat(pwd_var, cwd ? cwd : mynos_cwd(), 250);
   env[k++] = pwd_var;

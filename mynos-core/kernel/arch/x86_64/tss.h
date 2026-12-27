@@ -32,6 +32,12 @@ typedef struct {
   uint64_t rsp0;         /* 8: the top of its kernel stack */
   uint64_t cr3;          /* 16: its address space (the top table) */
   uint64_t fs_base;      /* 24: its TLS (arch_prctl) */
+  /* GS's base in user mode (arch_prctl's ARCH_SET_GS: 64-bit Windows
+     code's thread block, Wine; 0 for any other program). In the kernel
+     it is in MSR_KERNEL_GS_BASE, where swapgs keeps it while GS's base
+     is the processor's struct cpu: that MSR always has the running
+     thread's (softtaskswitch.c) */
+  uint64_t gs_base;
 
   pid_t pid;
   uint32_t justForked;
@@ -75,6 +81,10 @@ typedef struct {
   /* its stack for the faults handed to the program, and its size (0: its
      own; fault.c) */
   vaddr_t faultStack, faultStackSize;
+  /* signals sent to this thread, to be handed to it as fault records at its
+     next way back to the program, and who sent the last (fault.c) */
+  uint32_t sigDivert;
+  pid_t sigDivertFrom;
 } tss_t;
 
 #define THREAD_SPACE(T)        ((paddr_t)(T)->cr3)

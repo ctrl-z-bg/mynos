@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 ---
 
@@ -5599,6 +5599,27 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (/dev/tty) on the kernel's screen, a terminal gone falling back to the
   system console (JOURNAL-next). MyNOX's xterm: Alt sends Esc. The guide:
   `doc/guides/pkgsrc.md`.
+- **2026-12-26** — tmux 3.6b from pkgsrc in MyNOX (mynos-7wqy.25): sessions,
+  windows, split panes, detach and attach. For it, descriptors passed in
+  local sockets (`SCM_RIGHTS`, mynos-7wqy.19; posix.md 9): fs/1's take with
+  a secret, the records beside the socket's pipe; ttyname of a console its
+  own name (`/dev/console`, `/dev/termN`); a terminal given to a process of
+  another session readable by it. tests/posix checks it.
+- **2026-12-26** — Three suites in MyNOX (mynos-7wqy.26-28): SQLite's Tcl
+  suite on pkgsrc's SQLite and Tcl (321,532 ok, 43 failed, wal5 ends it),
+  `ports/posixtest` (1,002 of 1,609 pass), `ports/pjdfstest` (ext2: 3,557
+  ok); the defects as beads mynos-7wqy.29-34.
+- **2026-12-26** — MyNOX in the texts (Cesare's word): a section of the
+  README, `doc/guides/mynox.md` (build, start, SSH, compile, git, X, off;
+  its steps tried on a copy of the disk; lane c runs most of them), a line
+  in the guides' index and in the manual's chapter 2.
+- **2026-12-26** — MyNOX has MyNOS's users (mynos-7wqy.36, Cesare's word):
+  userd at boot, the console's shell the first user's through login (`~ $`),
+  login/su/sudo/user MyNOS's, BusyBox asking libmynos for users; mynox-etc
+  takes away the uid-0 passwd it made. git needs no safe.directory
+  (mynos-goer). sudo with a password (user password); without one it
+  says so, MyNOX having no approvals service.
+  build-mynox relinks ports/mynox-x too; /tmp/.X11-unix made at boot.
 - **2026-12-26** — Euterpe 0.2 published (mynos-packages db76ec9, from next
   9946d5c5): recording (soundd's duplex stream, virtio and USB interfaces;
   metronome, count-in, punch, the latency measured by a loop cable),
@@ -5620,3 +5641,138 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   reduction and dehum, MIDI tracks with a SoundFont (SF2) player, a piano roll and
   MIDI files, a drum sequencer; fxbench's Pi 500 figures in daw.md. x86_64
   install test from a local index (a MIDI file opened with TimGM6mb, test only).
+- **2026-12-26** — (branch `users`) Several users, step 1 begun
+  (mynos-t6ra.1, doc/decisions/users.md): the kernel keeps a user and at most 32
+  groups for each process (native 52), and holds signals, ports, the recorder and
+  its log to them; tests/users/identity (lane a). Alessandro's opinion to come.
+- **2026-12-26** — (branch `users`) Step 1 done (mynos-t6ra.1): userd, login, su,
+  `user`; sshd's accounts; homes, /tmp, secrets, mounts and names kept apart;
+  the console and the windows are the first user's. tests/users/two.py (lane k):
+  two users by ssh, FAT and ext2, each refused what is the other's.
+- **2026-12-26** — (branch `users`) Step 2 done (mynos-t6ra.2): sectors, recorder,
+  log, power, services, packages, screen, console, clipboard, microphone, camera
+  and model held to who may; what another user wants is asked of an administrator;
+  sudo without setuid; `user delete`. tests/users/doors.py (lane k). `su` in a
+  window of the screen is still to do.
+- **2026-12-26** — (branch `users`) Step 3 done (mynos-t6ra.3): `gui` gives another
+  user a desktop in memory (`displayd -m`), seen by VNC through ssh, while the
+  first user's is on the screen. tests/users/desks.py (lane k).
+- **2026-12-26** — (branch `users`) The first user's name asked at a new disk's
+  first start; step 4 (mynos-t6ra.4): the gate (Ctrl-Alt-Home) and another user's
+  desktop at the same screen, by the system's displayd. tests/users/switch.py
+  (lane k). MyNOX's 37 checks pass with the users. To try it: tools/two-users.sh.
+- **2026-12-26** — (branch `users`) The password after the screensaver, and the
+  microphone and camera of who is at the screen for pages and calls too
+  (mynos-t6ra.4; display/1 65 `lock`, `call_for` in webaudio/1 and rtc/1).
+- **2026-12-26** — (branch `users`) The kernel's part of the openings (mynos-t6ra.6):
+  a port its owner opens to the other users (native 52, `OPEN`), and a user's own
+  recording, its programs' events only; an event no longer carries bytes of the
+  recording before. tests/users/identity.c, 37 checks more.
+- **2026-12-26** — (branch `users`) The openings (mynos-t6ra.6): a user's service opened
+  to the others, `NAME@USER`, `user open`; `trace` and traced for one's own programs;
+  the group `room`, microphone and camera from afar. Shut on the way: duplex streams and
+  mediad's `rtcring/1` after another user takes the screen, others' calls in rtcd.
+  tests/users/openings.py; calls.py longer.
+- **2026-12-26** — (branch `users`) A guide, `doc/guides/two-people.md`, whose two
+  programs openings.py runs; `Identity` and `Users` known to the toplevel (their
+  interfaces were not on the RAM disk). "One user" noted as past in the decisions.
+- **2026-12-26** — (branch `users`) next (bd9dd977) merged in. A duplex stream that ended
+  by itself says why when it is asked to stop: Euterpe shows it (mynos-t6ra.6).
+  tests/users/lock.py, calls.py (lane k).
+- **2026-12-26** — `users` merged into next, with Cesare's go: several users on one
+  MyNOS (mynos-t6ra, steps 1 to 4 and the openings; `doc/decisions/users.md`,
+  `doc/guides/two-people.md`). Left: Unix permissions on ext2, `su` in a window, a
+  try on real machines. Never yet on `main`.
+- **2026-12-26** — A program of another MyNOS is here the user of
+  the same name; `ipc open MACHINE` lets a trusted machine do everything
+  (mynos-t6ra.8, `doc/decisions/remote-users.md`, nettools 1.22).
+  tests/users/machines.py, lane k: two machines, FAT and ext2.
+- **2026-12-26** — A video at another user's desktop on the display controller's layers
+  (mynos-t6ra.9; tests/users/video.py, lane k, with a controller of the test's). To be
+  tried on a Raspberry. A system's level for the packages (`Pkgdb.level`, 2.1.1: the
+  users): nettools asks for it, and a 2.1 without users keeps the one it has
+  (mynos-t6ra.10, mynos-5kxj).
+- **2026-12-26** — Step 5 (mynos-t6ra.5): owners and modes enforced on an
+  ext2 system disk (ext2fs; fs/1's `access`), the disks of before put in order once; the
+  users' umask 002, inherited by programs spawned; getpwnam and its kin from userd.
+  tests/users/modes.py, convert.py (lane k).
+- **2026-12-26** — `su` in a window of the desktop (mynos-t6ra.7): the other
+  user's shell in a pty that a program of the system holds. tests/users/window.py (lane k).
+- **2026-12-26** — nettools 1.22 published (mynos-packages 89f5f31, from next c0b129c1):
+  the users in sshd, the callers of another MyNOS as the user of the same name,
+  `ipc open`. For a MyNOS with users (level 2.1.1): an older 2.1 refuses it and keeps
+  its own, tried on d27c0efb.
+- **2026-12-26** — `setuid`, `setgid`, `setgroups` for the system's programs,
+  by userd (mynos-t6ra.5): what pjdfstest and another Unix's login need.
+- **2026-12-26** — Xmynos `-rooted` (an X desktop in one MyNOS window, MyNOX's
+  `startx`): the clipboard with MyNOS's programs, both ways, as without
+  `-rooted` (mynos-opkq; `ports/xserver/check.sh`, x86-64). xserver revision 2,
+  published the same day.
+- **2026-12-26** — libmynos, from the suites (MyNOX x86-64): a handler runs
+  with its `sa_mask` and its signal blocked (Open POSIX's signal tests: PASS
+  522 -> 603, CRASH 28 -> 1); `pathconf`'s PATH_MAX what a service takes,
+  long paths on tmpfs a byte longer; `mkfifo`/`mknod` EEXIST; `mlock` and
+  its kin do nothing; ext2fs ENOTDIR (pjdfstest +55 ok on ext2, +48 on
+  tmpfs; mynos-7wqy.29-31, .34). A process that stops itself: mynos-7wqy.42.
+  pjdfstest runs by sudo in MyNOX with users; posixtest's `ONLY=`. A
+  handler in another thread than the main one counts its signals instead of
+  writing the main thread's mask (a race the next session read; a test in
+  tests/posix).
+- **2026-12-26** — The collected round of `perms` (8cdb9ce6) and `mynox` (126cd694) on
+  next, 61b7fa42: i386 608 ok, x86-64 649 with MyNOX's, aarch64 631, 0 FAIL. x86-64 on an
+  ext2 system disk 609 ok and one FAIL, `vtest: in step, 100 ms ahead` (vtest's own look 66 ms
+  late, on a machine shared with others); its lane repeated: 173 ok, 0 FAIL.
+- **2026-12-26** — A process may stop itself (raise(SIGSTOP), a program's
+  C-z: kill(0, SIGTSTP)): the kernel's signal call takes the caller off the
+  processor until SIGCONT instead of refusing (mynos-7wqy.42). Emacs's C-z
+  in MyNOX works; a test in tests/posix.
+- **2026-12-27** — Wine's two MyNOS fixes (mynos-m3mx): a fork's child that
+  outlived its parent at once (wineserver gone to the background) lost its
+  program's pages: pagerd let the parent's regions go and gave their tokens
+  to the next mapping, whose zeros the child's code got. libmynos now counts
+  what ld-mynos mapped, and the parent tells pagerd in its fork
+  (`Forked_child`; pager.md, D; tests/dyn's orphan; mynos-m3mx.3). And GS's
+  base for each thread on x86-64 (`ARCH_SET_GS`/`ARCH_GET_GS`), an address
+  outside the program's space refused for FS too (tests/smp/gsbase;
+  mynos-m3mx.5).
+- **2026-12-27** — `selfstop` (mynos-7wqy.42) into next: whole round on b1d6a637, i386
+  608 ok, x86-64 649 with MyNOX's, aarch64 631, 0 FAIL. abfe9b50 came meanwhile and was
+  merged, not checked again: it is in the next round.
+- **2026-12-27** — (branch `perms`) A home is /home/NAME, the first user's too
+  (mynos-t6ra.13, Cesare; `doc/decisions/users.md`): at a new disk's first start
+  /home/user takes the name chosen; login sets HOME from /etc/users, and userd's list,
+  getpwnam, sh, the desktop, sftp follow it; /home/user stays as a second name of one's
+  own home, for the programs that have it written in (a bind: mountd's sessions, userd
+  for the system's table), out of `ls /home`. Disks in use are as before.
+  `tools/check-homes.sh`, in the suite, keeps new ones out; applications, packages and
+  the drivers' switches still to do. sshd knows the first user by the number: a
+  nettools of before takes a first user with another home for a second one.
+- **2026-12-27** — nettools 1.23 published (mynos-packages 50293b3, MyNOS 2.1's index
+  only): sshd knows the first user by the number (1000), not by the home /home/user, now
+  that a home is /home/NAME (mynos-t6ra.13). 1.22 takes a first user with a name of their own
+  for a second one. Tried from the web, i386: a first user cesare, 1.22, `pkg upgrade`; the
+  key in /etc/secrets/ssh/authorized_keys, the first user's, refused before, enters after.
+  A card made with a name wants 1.23.
+- **2026-12-27** — The round of `perms` dff08d02 (a home is /home/NAME) and abfe9b50 on
+  next, 144848f1: i386 609 ok, x86-64 651 with MyNOX's, aarch64 632, x86-64 on an ext2 system
+  disk 612, 0 FAIL, all on super6k. The ext2 one had been run on gpu-prencipe first: 74 FAIL
+  in every sort of check, its emulated machines very slow (keys and packets lost, twice the
+  time); why was not found, the machine measured well afterwards. Repeated whole on super6k.
+- **2026-12-27** — `signals-thread` (mynos-m3mx.9: a signal to a given thread, x86-64, static
+  programs) into next. Whole round on 2e6d953f: i386 609 ok, x86-64 651 with MyNOX's,
+  aarch64 632, 0 FAIL. Then a repair found by reading (a held signal's handler that jumps
+  out; tests/posix), checked with lane a on the three architectures.
+- **2026-12-27** — The shared libc's own thread-local data (libmynos's
+  `__thread`: a link met on a path, signal masks, the alternate stack,
+  m3mx.9's `__mynos_inside`) had no TLS module in musl's loader: any
+  dynamic program that opened a file through a symbolic link ended
+  (mynos-7wqy.39, mynos-m3mx.2). `loader/musl-ldso-tls.c`: x86-64 and i386
+  DTPMOD, AArch64 TLSDESC; tests/dyn checks it on the three.
+- **2026-12-27** — pkgsrc with shared libraries tried (mynos-7wqy.39, branch
+  pkgsrc-shared): `MYNOS_SHARED=yes` (MyNOS.mk, tooldir.sh, `full-dyn.sh`),
+  the same packages: 63.5 -> 42.4 MB (git-base 38.7 -> 22.7), 200 starts of
+  Lua 0.66 -> 0.89 s, of git 11.9 -> 1.2 s; the static trial's checks pass.
+  MyNOX's RAM disk has the loader. Static stays the default until decided.
+- **2026-12-27** — `ldso-tls` (be8ce10a) and `pkgsrc-shared` (19349d57) into next, whole round
+  on 19349d57: i386 609 ok, x86-64 651 with MyNOX's, aarch64 632, x86-64 on an ext2 system
+  disk 612, 0 FAIL. It has all of 2026-12-26 and 27's work: the commit to take for `main`.

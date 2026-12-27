@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,8 @@ extern char ** environ;
 int program_value = 42;
 static int failed;
 static __thread int mine = 7;
+static volatile sig_atomic_t usr1;
+static void on_usr1(int sig) { (void)sig; usr1++; }
 
 static void check(const char * what, int ok)
 {
@@ -113,6 +116,19 @@ static void * thread(void * a)
   return (void *)(long)(mine == 8 && greet_count == 6);
 }
 
+/* the libc's own thread-local data in another thread (mynos-7wqy.39): a
+   file opened through the link, 1 if read */
+static int through_link(void)
+{
+  char b[4] = { 0 };
+  int fd = open("/tmp/dyn-link", O_RDONLY), ok = fd >= 0 && read(fd, b, 4) == 4 && b[1] == 'E';
+  if (fd >= 0) close(fd);
+  return ok;
+}
+static volatile int link_go;
+static void * link_later(void * a) { (void)a; while (!link_go) usleep(1000); return (void *)(long)through_link(); }
+static void * link_and_more(void * c) { return (void *)(long)(through_link() && ((int (*)(void))c)() == 101); }
+
 int main(int argc, char ** argv)
 {
   char b[64];
@@ -160,6 +176,19 @@ int main(int argc, char ** argv)
     close(fd); unlink("/tmp/dyn-map");
   }
 
+  { /* a fork's child that outlives its parent at once, its program's pages
+       the parent's mappings (orphan.c, mynos-m3mx.3) */
+    char * av[] = { "/dyn/orphan", NULL }, got[64] = "";
+    int i, n = -1, wrong = -1;
+    unlink("/tmp/orphan.txt");
+    if (posix_spawn(&pid, av[0], NULL, NULL, av, environ) == 0) waitpid(pid, &st, 0);
+    for (i = 0; i < 300 && (fd = open("/tmp/orphan.txt", O_RDONLY)) < 0; i++) usleep(50000);
+    if (fd >= 0) { if (read(fd, got, sizeof got - 1) > 0) sscanf(got, "pages %d wrong %d", &n, &wrong); close(fd); }
+    if (wrong != 0) printf("dyn: (orphan: %s)\n", fd >= 0 ? got : "no answer");
+    check("a fork's child alone: its program's pages", n > 10 && wrong == 0);
+    unlink("/tmp/orphan.txt");
+  }
+
   pid = fork();
   if (pid == 0) _exit(greet("x", b, sizeof b) == 10 && greet_count == 7 ? 21 : 22);
   check("fork", pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 21);
@@ -200,10 +229,52 @@ int main(int argc, char ** argv)
     printf("dyn: a start, with its end: static %.2f ms, dynamic %.2f ms\n", plain, dyn);
     check("started 15 times", plain > 0 && dyn > 0);
   }
+  {
+    /* libc.mynos.2.so's own thread-local data, libmynos's __thread (a link
+       met on a path, a thread's signal mask, its alternate stack), which
+       musl's loader gave no room before mynos-7wqy.39 */
+    static char alt[16384];
+    stack_t ss = { .ss_sp = alt, .ss_size = sizeof alt }, was;
+    char b[4] = { 0 };
+    double end;
+    int sfd, pid, st2;
+    pthread_t before, after;
+    void * rb = NULL, * ra = NULL, * h2;
+    symlink("/lib/libc.mynos.2.so", "/tmp/dyn-link");
+    sfd = open("/tmp/dyn-link", O_RDONLY);
+    check("open through a symbolic link", sfd >= 0 && read(sfd, b, 4) == 4 && b[1] == 'E');
+    if (sfd >= 0) close(sfd);
+    /* a thread made before a dlopen of a library with TLS of its own, one
+       made after it (its module after the libc's), a fork's child, and a
+       program with no TLS of its own */
+    if (pthread_create(&before, NULL, link_later, NULL) != 0) link_go = 1;
+    h2 = dlopen("libmore.so", RTLD_NOW);
+    link_go = 1;
+    if (h2 && pthread_create(&after, NULL, link_and_more, dlsym(h2, "more_calls")) == 0) pthread_join(after, &ra);
+    pthread_join(before, &rb);
+    check("the libc's TLS in a thread before a dlopen, and in one after", rb == (void *)1 && ra == (void *)1);
+    if (h2) dlclose(h2);
+    if ((pid = fork()) == 0) _exit(through_link() ? 0 : 1);
+    check("in a fork's child", pid > 0 && waitpid(pid, &st2, 0) == pid && WIFEXITED(st2) && WEXITSTATUS(st2) == 0);
+    {
+      char * av[] = { "/dyn/notls", "/tmp/dyn-link", NULL };
+      st2 = -1;
+      if (posix_spawn(&pid, av[0], NULL, NULL, av, NULL) == 0) waitpid(pid, &st2, 0);
+      check("a program with no TLS of its own: a link, a handler, sigaltstack", WIFEXITED(st2) && WEXITSTATUS(st2) == 0);
+      if (!WIFEXITED(st2) || WEXITSTATUS(st2) != 0) printf("dyn: (notls: %x)\n", st2);
+    }
+    unlink("/tmp/dyn-link");
+    signal(SIGUSR1, on_usr1);
+    if ((pid = fork()) == 0) { usleep(50000); kill(getppid(), SIGUSR1); _exit(0); }
+    for (end = now() + 3000; !usr1 && now() < end; ) ;
+    waitpid(pid, &st2, 0);
+    check("a handler in the signal thread", usr1 == 1);
+    check("sigaltstack", sigaltstack(&ss, NULL) == 0 && sigaltstack(NULL, &was) == 0 && was.ss_sp == alt);
+  }
   printf(failed ? "dyn: %d checks FAILED\n" : "dyn: all checks passed\n", failed);
   return failed != 0;
 }
 #else
-int main(int argc, char ** argv) { (void)start_cost; (void)check; return argc > 1 && !strcmp(argv[1], "quit") ? 3 :
+int main(int argc, char ** argv) { (void)start_cost; (void)check; (void)on_usr1; return argc > 1 && !strcmp(argv[1], "quit") ? 3 :
     argc > 3 && !strcmp(argv[1], "again") ? again(atoi(argv[2]), argv[3]) : child(argc, argv); }
 #endif

@@ -99,7 +99,7 @@ type status =
   | Exited of int     (** the program called [exit] with this code *)
   | Signaled of int   (** killed: 11 for an invalid memory access *)
 
-val spawn : ?env:string array -> ?io:bool -> ?ns:bool -> string -> string array -> int
+val spawn : ?env:string array -> ?io:bool -> ?ns:bool -> ?users:bool -> string -> string array -> int
 (** [spawn path argv] starts the ELF program in file [path] as a child
     process with arguments [argv] ([argv.(0)] is by convention the program
     name) and returns its pid. A name without [/] is looked for at the root

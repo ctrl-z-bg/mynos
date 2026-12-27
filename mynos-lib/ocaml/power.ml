@@ -37,4 +37,5 @@ let shutdown () = call Shutdown
 let reboot () = call Reboot
 
 type handler = I.handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
-let serve h = I.serve "power" h
+(* (each request apart: one that waits for an administrator keeps no other) *)
+let serve h = I.serve_sessions ~spawn:(fun f -> ignore (Domain.spawn f)) "power" h

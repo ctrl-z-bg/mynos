@@ -101,13 +101,23 @@ check is as quick as the arithmetic says, step 5 may not be needed.
 
 ## 4. Whose files are they
 
-MyNOS has no users and makes files that belong to root. On a Linux machine, a
+MyNOS has no users (since then it has, and a new file is its maker's: `users.md`) and
+makes files that belong to root. On a Linux machine, a
 card in a reader shows them, and only root can change them: editing
 `etc/secrets/wifi.env` on the card would need `sudo`.
 
 **Choice 4.** *Chosen:* on the system's disk new files belong to user and
 group 1000, the first user of most Linux machines. MyNOS shows the number and
 does nothing else with it.
+
+**Changed (Cesare, 2026-12-26).** With several users the owner and the mode decide who
+may what (`users.md`, step 5), and what is the system's cannot be the first user's:
+`/etc`, `/var` and `/usr/local` belong to 0, on the disks already made too, put in order
+once at their first start. The homes stay their users', so 1000 for the first. What this
+choice avoided comes back, knowingly: on a Linux machine, editing the card's
+`etc/secrets/wifi.env` needs `sudo`. An older MyNOS started from a converted disk works as
+before, as it only shows owners and modes; what it makes meanwhile in `/etc` is 1000's again,
+and the newer one, finding the mark, leaves that as it is.
 
 ## 5. The first settings, from any computer
 

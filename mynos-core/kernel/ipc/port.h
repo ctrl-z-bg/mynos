@@ -45,6 +45,7 @@ typedef struct {
   uint32_t rdP;
   req_t * queue[MAXREQ];
   uint32_t named;   // it has a name (the registry says it: MYNOS_NS_NAMED)
+  int32_t open;     // opened to the other users by its owner's, that user's number (native 52), -1: not
   uint32_t fences;  // the fences it was granted to, by that name, a bit each (process.c)
 } port_t;
 void __OS_port_fenceGone(uint32_t k);   // fence k is another namespace's now

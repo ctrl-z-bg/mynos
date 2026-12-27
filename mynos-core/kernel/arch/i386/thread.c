@@ -81,6 +81,7 @@ void tsksw() {
   processTable[0]->args = NULL;
   processTable[0]->argsInFlight = NULL;
   processTable[0]->group = processTable[0]->session = 0;
+  processTable[0]->user = processTable[0]->ngroups = 0;
   processTable[0]->tss->tls_base = 0;
   processTable[0]->tss->tls_limit = 0;
   processTable[0]->tss->tls_pages = 0;

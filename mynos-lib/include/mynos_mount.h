@@ -50,6 +50,13 @@
 #define MOUNT_PROFILE 8   /* (profile:S,vars) -> the table confine would
                              give (list's shape)                           */
 
+#define MOUNT_SESSION 9   /* (home:S) -> I: the caller, a user's program
+                             (mynos_user), in that user's session: a
+                             namespace that all of them share, the system's
+                             with home at /home/user. The system's itself for
+                             user 0, and for the user whose home is there
+                             (doc/decisions/users.md)                      */
+
 /* a table's entries at most, and their names' length */
 #define MOUNT_MAX      64
 #define MOUNT_PATHMAX  256

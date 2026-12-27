@@ -272,7 +272,7 @@ let serve port =
 (* the lines typed in line mode, as consoled keeps them: Up and Down (or
    Ctrl-P and Ctrl-N) bring them back; they are shared with the console
    through its file, read at the first Up and appended to *)
-let history_file = "/home/user/.history"
+let history_file = Filename.concat (Users.home ()) ".history"
 let lines_max = 64
 let lines : string array = Array.make lines_max ""
 let lines_count = ref 0               (* lines entered so far, all time *)
@@ -380,6 +380,17 @@ let give ~newline =
 
 let last_int = ref (0, 0.)              (* the last Ctrl-C a program handled *)
 
+(* what sh started here and is another user's by now (sudo), a signal of ours
+   does not reach: userd sends it, for the terminal it runs in *)
+let others pid s =
+  let me = (Identity.of_pid 0).user in
+  if me <> 0 then
+    ignore (Domain.spawn (fun () ->
+        let ps = try Mynos.processes () with Mynos.Error _ -> [] in
+        let rec tree p = p :: List.concat_map (fun (q : Mynos.process) -> if q.parent = p then tree q.p_pid else []) ps in
+        List.iter (fun p -> if (Identity.of_pid p).user <> me then
+                      try Users.call (Users.Signal (p, s)) with _ -> ()) (tree pid)))
+
 let key k =
   if (k = "\003" || k = "\026" || k = "\028") && !isig && !foreground < 0 then begin
     (* a group: it stays in front, and its shell does the rest *)
@@ -408,13 +419,16 @@ let key k =
       if own && not again then
         pending := List.filter (fun p ->
             not (p.caller = pid && (sent p.chn (Console.error_reply "interrupted"); true))) !pending;
-      try if again then Jobs.kill pid else Jobs.interrupt pid with Mynos.Error _ -> ()
+      (try if again then Jobs.kill pid else Jobs.interrupt pid with Mynos.Error _ -> ());
+      (* what runs here as another user (sudo): the system sends it *)
+      others pid 2
     end
     else begin
       stopped := (pid, (!canon, !echo, !isig, !vmin, !vtime))
                  :: List.filter (fun (p, _) -> p <> pid && Mynos.process_info p <> None) !stopped;
       canon := true; echo := true; vmin := 1; vtime := 0;
       (try Jobs.stop pid with Mynos.Error _ -> ());
+      others pid 19;
       (* those that ended while held go *)
       pending := List.filter (fun p ->
           if Jobs.is_stopped p.caller then p.held <- true;
@@ -497,7 +511,7 @@ let () =
            not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
                   [ "MYNOS_CONSOLE"; "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR" ]))
            (Array.to_list (Mynos.environment ()))))
-      [| "MYNOS_CONSOLE=" ^ name; "PATH=/usr/local/bin:/bin:/sbin"; "HOME=/home/user"; "OCAMLLIB=/lib/ocaml";
+      [| "MYNOS_CONSOLE=" ^ name; "PATH=/usr/local/bin:/bin:/sbin"; "HOME=" ^ Users.home (); "OCAMLLIB=/lib/ocaml";
          (* what this terminal is (gui/vt.ml): its terminfo entry *)
          "TERM=xterm-256color" |] in
   (* a login shell: it starts in the user's home *)

@@ -2,8 +2,8 @@
 
 **What you get:** a program of pkgsrc's collection (more than 20,000:
 NetBSD's, used by many systems) built for MyNOS x86-64 as a pkgsrc
-package (`.tgz`), and tried in MyNOX. zlib, Lua, less, git (with https)
-and Emacs have been built this way.
+package (`.tgz`), and tried in MyNOX. zlib, Lua, less, git (with https),
+Emacs, tmux, SQLite and Tcl have been built this way.
 
 **What you need:**
 
@@ -34,7 +34,7 @@ $ curl -O https://cdn.netbsd.org/pub/pkgsrc/pkgsrc-2026Q3/pkgsrc.tar.xz
 $ tar -xJf pkgsrc.tar.xz
 $ M=~/mynos                        # MyNOS's tree
 $ cp -r $M/ports/pkgsrc/mk pkgsrc/
-$ cp $M/ports/pkgsrc/*.sh $M/ports/pkgsrc/mk.conf.mynos .
+$ cp $M/ports/pkgsrc/*.sh $M/ports/pkgsrc/*.awk $M/ports/pkgsrc/mk.conf.mynos .
 $ (cd pkgsrc && patch -p1 < $M/ports/pkgsrc/pkgsrc.patch)
 ```
 

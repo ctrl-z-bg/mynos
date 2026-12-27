@@ -52,6 +52,21 @@ small one in C; most drivers and services are OCaml programs.
   ([emulators](doc/manual/25-emulators.md)); a BASIC home computer;
   Studio, an OCaml editor.
 
+## MyNOX: Unix on the same kernel
+
+MyNOX is a second image of this repository, not a second system: MyNOS's
+kernel, init, services and library, unchanged, with BusyBox's shell and
+Unix's tools on top instead of MyNOS's own, plus ssh, a C compiler, make,
+git and an X session. It is an experiment, and a stress test: whether
+the minimal architecture and its POSIX layer can carry a Unix system.
+What it needed went into MyNOS for both: BusyBox's testsuite found
+defects of the POSIX layer, `ps` made `/proc` a service, Emacs and tmux
+(trials from pkgsrc) brought descriptors passed between programs.
+
+It runs on x86-64, on `next`. Start with the
+[MyNOX guide](doc/guides/mynox.md); the design is in
+[`systems/mynox/README.md`](systems/mynox/README.md).
+
 ## Try it
 
 **In your browser:** [ctrl-z-bg.github.io/mynos](https://ctrl-z-bg.github.io/mynos/)

@@ -471,11 +471,12 @@ from its cache.
 
 ## G.15 Known limits
 
-- **Who may record.** Any process may, and the recording holds the
+- **Who may record.** Everybody's events: the system's programs and the administrators'
+  (the kernel asks for one group, which userd names), as the recording holds the
   first 56 bytes of every message in the system, whatever they carry
-  (file contents, the start of network data). A decision, not an
-  oversight: MyNOS has one user, and the recorder is there to see
-  everything (`doc/decisions/identity-and-permissions.md`, section 9).
+  (file contents, the start of network data). Another user's programs record the
+  events whose `pid` or `peer` is that user's as they happen, not the interrupts;
+  in a fence, nothing (`doc/decisions/users.md`).
 - One recording at a time: two programs cannot record at once.
 - The `pid` field of an event is 16 bits, while pids grow by 1,000 with
   every reuse of a slot (appendix A): after some 65,000 processes, pids

@@ -15,10 +15,17 @@
    a thread exists, but it learns of threads from pthread_create only.
    Until a native thread is made, the calls go straight to musl: the lock
    is a kernel semaphore, two system calls a call, which made malloc 19
-   times slower for every program (mynos-a0w). */
+   times slower for every program (mynos-a0w).
+
+   And "inside libmynos" (inside.h): a signal sent to a thread that is in
+   musl's allocator, which holds its lock, waits until it is out. Here
+   libmynos's calls allocate (a request's buffers), where Linux's system
+   calls do not: a handler's write would wait for the lock its own thread
+   holds (mynos-m3mx.9). */
 
 #include <mynos.h>
 #include <stdlib.h>
+#include "inside.h"
 
 extern void __libc_free(void *ptr);
 extern void *__libc_malloc(size_t size);
@@ -46,29 +53,41 @@ static void initMem() {
 }
 
 void free(void *ptr) {
-  if (!__mynos_native_threads) { __libc_free(ptr); return; }
-  initMem();
-  mynos_P(sem);
-  __libc_free(ptr);
-  mynos_V(sem);
+  __mynos_inside_begin();
+  if (!__mynos_native_threads) __libc_free(ptr);
+  else {
+    initMem();
+    mynos_P(sem);
+    __libc_free(ptr);
+    mynos_V(sem);
+  }
+  __mynos_inside_end();
 }
 
 void *malloc(size_t size) {
   register void *ret;
-  if (!__mynos_native_threads) return __libc_malloc(size);
-  initMem();
-  mynos_P(sem);
-  ret=__libc_malloc(size);
-  mynos_V(sem);
+  __mynos_inside_begin();
+  if (!__mynos_native_threads) ret = __libc_malloc(size);
+  else {
+    initMem();
+    mynos_P(sem);
+    ret=__libc_malloc(size);
+    mynos_V(sem);
+  }
+  __mynos_inside_end();
   return ret;
 }
 
 void* realloc(void* ptr, size_t size) {
   register void *ret;
-  if (!__mynos_native_threads) return __libc_realloc(ptr, size);
-  initMem();
-  mynos_P(sem);
-  ret=__libc_realloc(ptr, size);
-  mynos_V(sem);
+  __mynos_inside_begin();
+  if (!__mynos_native_threads) ret = __libc_realloc(ptr, size);
+  else {
+    initMem();
+    mynos_P(sem);
+    ret=__libc_realloc(ptr, size);
+    mynos_V(sem);
+  }
+  __mynos_inside_end();
   return ret;
 }

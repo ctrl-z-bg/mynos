@@ -62,7 +62,8 @@ LLM_CLAUDE_FALLBACKS=default      # optional (anthropic)
 who reads what: any program in MyNOS can read `/disk/llm.env`. For a
 development system that is acceptable, and said. Who does not want the key
 inside MyNOS points `URL` at a proxy on the host (`http://10.0.2.2:PORT/v1`)
-that adds it, and leaves `KEY` empty. When MyNOS has users (identity is
+that adds it, and leaves `KEY` empty. (Since then: the key is in `/etc/secrets`,
+read by llmd alone (secretsd), and there are users, `users.md`.) When MyNOS has users (identity is
 there since `identity-and-permissions.md`), the file becomes `llmd`'s.
 
 ### 3. Providers: two APIs cover them

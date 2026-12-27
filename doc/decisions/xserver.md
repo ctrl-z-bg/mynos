@@ -64,6 +64,20 @@ Scan codes (`raw_keys`) are X's keycodes less 8, the layout from MyNOS's
 own keymap. X's CLIPBOARD is clipboard/1, text and PNG, both ways; the
 selection by the mouse (PRIMARY) stays among X programs.
 
+With `-rooted` too (2026-12-26, mynos-opkq, the owner: "make the clipboard
+bridge work for rooted X too"): the X screen is one window of displayd's,
+its windows are X's own window manager's (twm), so of wm.c only the
+clipboard runs, a client of the server as before. "X has the keys" is then
+that one window having displayd's focus: what MyNOS copied is X's when the
+window gets the keys, and what an X program copies is clipboard/1's at once.
+`ports/xserver/check.sh` (x86-64, KVM) checks the three ways: MyNOS copies
+and X pastes, X copies and MyNOS pastes, MyNOS copies again while the
+terminal has the keys and X pastes it once its window has them back. Its
+test program, `tests/xcliptest.c`, copies and pastes on either side
+without a mouse; it is built with the server, not packaged. MyNOX's
+`startx` gets it too once MyNOX starts the clipboard service (`clipboard.byte`,
+not in its init.rc).
+
 ### 5. X through ssh, both ways (nettools)
 
 - **`ssh -X`:** `x11-req` with a made-up cookie; the "x11" channels the

@@ -296,3 +296,183 @@ WebAssembly-heavy page with and without.
   400 x 400 matrices 53 against 69-71. A trap costs more, 4.5-5 us against
   2.5-3 (the kernel is in it), and is rare. These are loops made of memory
   accesses: what a page gains is to be measured in jsd-v8 (mynos-86ws).
+
+## A signal to a given thread: the design (2026-12-27, mynos-m3mx.9, approved by the owner the same day)
+
+**Why.** A signal from outside, or from another thread (`pthread_kill`,
+`tgkill`), runs today on libmynos's signal thread, or in the main thread
+while it waits ("A handler run by who waits"). No signal interrupts a
+chosen thread where it is. Wine needs exactly that: `SuspendThread` and
+`GetThreadContext`/`SetThreadContext` of another thread (SIGUSR1: the
+target's handler reads and may change its registers, and waits there until
+it is resumed), `TerminateThread` (SIGQUIT), .NET's garbage collector; and
+dash's jump out of a program that computes ("Not there", above).
+
+**The kernel: the fault record, for a signal.** The signal to a thread
+comes from inside the program (`pthread_kill`) and from outside it:
+wineserver, another process, sends SIGUSR1 to a thread of the Wine
+program's with `tkill(pid, tid, SIGUSR1)` (server/ptrace.c,
+`send_thread_signal`). So it is the kernel's `tgkill`, with `kill`'s rule
+of who may signal whom, for a process that said it takes signals by
+thread (libmynos says it, native call 51's *set* with a flag): for one that
+did not, `tgkill` stays what it is today, the process's signal.
+
+- the signal goes in that thread's set of signals to hand (one of each
+  kind waits at most, as POSIX's);
+- when the thread next goes back to its program, from wherever it is in
+  the kernel (an interrupt, the timer, the end of a call), the kernel makes
+  the record exactly as for a fault, with what = *signal* and its number,
+  on the thread's stack or its stack for records, and the thread goes on at
+  the process's address (`fault_hand`, unchanged). The registers are the
+  thread's at that moment: a thread that computed is stopped where it was;
+  one in a call, just after it, its result in the record;
+- a thread that runs on another processor is sent an IPI (the vector there
+  is: a thread to run, a TLB to flush), so that it goes into the kernel and
+  out at once; one that waits for its turn gets it when it runs;
+- a thread waiting in the kernel (a message, a semaphore) is **not** woken:
+  nothing in the kernel is cut short, so no message is lost and no service
+  sees a request abandoned. It gets the signal when its call returns. The
+  waits that must end, libmynos's own, it ends itself (below);
+- no address given (a process that never asked), or a record that cannot
+  be written: the signal goes to the process, as `kill` does today;
+- a fork's child does not inherit the set; `execve` empties it.
+
+Some tens of lines in `fault.c` and the way out of the kernel of each
+architecture (where the frame is the program's: the same test as `swapgs`
+on x86-64), and the IPI. It is mechanism: which signal, which handler and
+which mask stay libmynos's.
+
+**libmynos: the thread's own signals.**
+
+- Each thread gets what Linux gives it: its own set of signals held, and
+  its mask counted as its own for those sent to it (`own_mask`, `during[]`
+  stay for those sent to the process). `pthread_kill` and `tgkill` to
+  another thread, of a signal with a handler: (1) if that thread waits in
+  one of libmynos's waits (poll, select, epoll, nanosleep, pause,
+  sigsuspend, the futex's, the console's read), it is offered there, as the
+  main thread's are today, but for every thread: the wait ends with EINTR,
+  or starts again with SA_RESTART; (2) otherwise the kernel's *interrupt*.
+- `faults.c`'s entry, for a record whose what is *signal*: the handler runs
+  on that thread, on its `sigaltstack` with SA_ONSTACK, with `siginfo_t`
+  and the `ucontext_t` made of the record; what it changes in the context
+  goes back with *resume* (Wine's `SetThreadContext`). The signal and
+  `sa_mask` are blocked in that thread meanwhile; a handler may `longjmp`
+  out (dash).
+- A signal the thread blocks is held in its set, and run when it unblocks.
+- Signals to the process (`kill`) stay as they are: the signal thread, or
+  the main thread while it waits.
+
+**Added after the approval: a handler never in the middle of libmynos**
+(Cesare's, on the bead, 2026-12-27). On Linux read, write and poll are in
+the kernel, and a handler that interrupts a thread never finds them half
+done. Here they are in libmynos, under its mutexes (`rw_lock[fd]`,
+`mtab_lock`, `dups_lock`, `blocks_lock` in fileio.c; event.c's, socket.c's,
+pty.c's, signals.c's own), and one of its calls is several of the
+kernel's: a thread "given it at the call's return" is, as a rule, still in
+libmynos with a lock held. A handler that used the same descriptor, or
+needed a lock its thread holds, would wait for itself for good (Wine's
+SIGUSR1 handler writes to and reads from wineserver's pipes); one that
+jumped out (dash) would leave the lock closed and the call half done. So:
+
+- a count for each thread, "inside libmynos", raised where such a lock is
+  taken (or at the entry of the calls that take them), lowered on the way
+  out;
+- the entry for a record whose what is *signal* looks at it: above 0, the
+  signal goes in the thread's held set and the thread resumes at once;
+  when the count goes back to 0, the thread runs the handler itself, as for
+  a signal unblocked. Nothing more in the kernel;
+- the context the handler sees is then the way out of the call: for Wine,
+  a thread "in a call", as on Linux. A call that waits with a lock held (a
+  read of a pipe) gives the signal at its end anyway;
+- musl's own locks (malloc, stdio) are as on Linux: a handler must not use
+  them.
+
+**Not in this:** waking a thread that waits in a call to a service (a read
+of a pipe, `waitpid`): to cut that short without losing what the service
+already did takes a "cancel" in the services' protocols. Wine's threads
+wait for wineserver's replies in such reads, and wineserver sends SIGUSR1
+to a thread whatever it is doing (`stop_thread`, server/thread.c: only
+"already suspended" stops it); the thread's handler sees it is inside a
+call and only waits there until it is resumed. Here it gets it when that
+read returns, which for a thread in a long wait may be late: what
+`GetThreadContext` of such a thread does then (wineserver waits for the
+context the handler sends) is the first thing to try once the rest runs,
+before a cancel is designed.
+
+**Checks (x86-64 first, then the three):** a thread that computes,
+interrupted many times from another, its registers the same after each; a
+handler that changes a register, seen by the thread; one that waits in the
+handler until told (SuspendThread's way), the thread stopped meanwhile;
+`longjmp` out of a computing thread; a signal blocked in the thread, run at
+its unblock; a thread in poll and one in nanosleep, ended with EINTR; a
+thread in a call, given it at the call's return; the target on another
+processor, thousands of times, 4 processors; a thread that reads and
+writes one descriptor in a loop, interrupted thousands of times by a
+handler that writes to the same descriptor; a `longjmp` out of a handler
+that came during a read, then another read of the same descriptor (both
+Cesare's); `handler_masks` and the rest of tests/posix unchanged; a
+program that never asks: today's behaviour.
+
+### As implemented (2026-12-27, branch signals-thread, x86-64)
+
+- **The kernel** (`fault.c`): `tgkill` of a process that said so
+  (`MYNOS_FAULTS_SET` with `MYNOS_FAULTS_THREADS`, which libmynos gives as
+  soon as a signal other than the five faults has a handler) puts the
+  signal in the thread's set (`sigDivert` in its record) and, if the thread
+  runs on another processor, sends that processor an IPI. On the way back
+  to the program (`trap_return`, entry.asm) `fault_divert` hands the first
+  of the set as a record whose what is `MYNOS_FAULT_SIGNAL`, its number,
+  and the sender's pid in `error`. A record that cannot be written: the
+  process's signal, as `kill`. `MYNOS_FAULTS_KILL` (native 51, 3) does the
+  same for the caller's own thread whose thread pointer is given:
+  `pthread_kill` has musl's `pthread_t`, not a tid. Not copied by fork,
+  emptied by exec. The i386 and AArch64 keep the process's signal for now
+  (no `ARCH_FAULT_DIVERT`).
+- **libmynos**: faults.c's entry gives such a record to signals.c, which
+  runs the handler there (`act_in`, with the record's registers as the
+  context; what the handler changes, the thread has) or holds it for the
+  thread. Held while the thread blocks it, or is inside libmynos; run at
+  the unblock or at the way out. The thread's mask is its own for these:
+  the main thread's is `blocked`, another's `own_mask`, and `during[]`
+  (the count for signals sent to the process) is not touched, so a handler
+  may jump out.
+- **"Inside libmynos" took more than the locks** (inside.h). The tests
+  showed two more places a handler must not come in, both where Linux has
+  a system call:
+  - *a request to a service, from the connection to its end*: connect,
+    send, receive, free. The kernel keeps a thread's state for them (its
+    semaphore, its last channel), which a handler's own request in between
+    takes: the worker's write ended with EIO. Each such sequence in
+    libmynos is counted (fileio.c's `call`, and those of registry, users,
+    passwd, power, socket, sound), from the connection to the channel's
+    end;
+  - *the allocator*: libmynos's calls allocate (a request's buffers), and a
+    handler's write, coming while its thread was in musl's malloc, waited
+    for that lock for good. libmynos's malloc, free and realloc
+    (safe_alloc.c) are counted.
+  The mutexes are counted by inside.h's lock and unlock in every file of
+  libmynos that has them.
+- **Checks**, tests/posix, `thread_signals`, on /tmp and on FAT: a
+  computing thread interrupted about 120 times from another processor, its
+  result right, each run on it; a register changed by the handler; a thread
+  stopped in its handler and going on after; `siglongjmp` out of a
+  computing thread; a signal blocked in the thread, run at its unblock; a
+  thread in a read, not cut short, given it after; Cesare's two (one
+  descriptor written and read 20,000 times while the handler writes to it
+  about 250 times, every byte there; `siglongjmp` out of one that came
+  during a read, then a read again); and from another process, `tgkill`
+  as wineserver's, on the right thread with the sender's pid. Twelve runs
+  in a row (six boots, two disks each) all passed.
+- **Static programs only, for now.** In `libc.mynos.2.so` libmynos's
+  thread-local data is not there (`__tls_get_addr` gives NULL: the
+  sigaltstack fault, mynos-m3mx.2), and the count and the held signals are
+  thread-local: there `MYNOS_FAULTS_THREADS` is never asked, and a dynamic
+  program's signals stay the process's, as before. Nothing is counted
+  either until a program takes signals by thread (its first handler of a
+  signal other than the five faults): a dynamic program's loader allocates
+  before its thread pointer is set, and the first suite run caught that
+  (tests/dyn). Wine is dynamic: it needs mynos-m3mx.2 first.
+- **A program's own requests** (a port that talks to services with
+  `mynos_send` and `mynos_recv` itself, not through libmynos) are not
+  counted: such a program that also takes signals sent to its threads
+  must block them around those, or use libmynos's calls.

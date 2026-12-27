@@ -31,6 +31,9 @@ struct frame {
    that are its own; there, the record in rdi; and a record's registers put
    back, of the flags what a program may set */
 #define FRAME_RED_ZONE 128
+/* the way back to a process looks for signals sent to the thread (entry.asm's
+   trap_return: fault.c's fault_divert) */
+#define ARCH_FAULT_DIVERT 1
 #define FRAME_SP(f) ((f)->rsp)
 #define FRAME_PC(f) ((f)->rip)
 #define FRAME_RESULT(f) ((f)->rax)

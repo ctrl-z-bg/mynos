@@ -5150,6 +5150,177 @@ a check that fails now and then keeps what it saw.
 
 **Symptom.** The gui check failed once in five whole suites, on x86-64 with an ext2 disk.
 
+## 2026-12-26 — Several users: what the namespace did not protect (mynos-t6ra.1, branch users)
+
+**Finding.** A home of one's own by a bind in the session's namespace is not
+enough: a service that opens a file by name for a caller opens it in its own
+namespace and with its own rights. pagerd did, for a file mapped by its path
+(`Pager.Map`): user ale's `/home/user/x` was the first user's. sshd's sftp read
+the disk as sshd.
+
+**Fix.** pagerd takes from a user's program only a file lent (as libmynos does
+since the fences); sftp is a program of the user who logged in. The checks are in
+the service that has the file.
+
+**Finding.** The registry's names of the system's namespace are seen by all. A
+user's program could register "approvals" while approvalsd was starting again,
+and answer yes to secretsd. A name is now of its owner's user: the system's
+programs do not find a user's.
+
+**Lesson.** For each service: with whose rights does it act, and in whose
+namespace does it look the name up?
+
+## 2026-12-26 — "One that became llmd" (mynos-t6ra.2, branch users)
+
+**Symptom.** The whole suite after step 1: "posix: secrets: init's llmd 7, one that
+became llmd 7: FAIL". A program of init's that called execve as `llmd` read the
+model's key.
+
+**Cause.** The users' login is a program of init's that becomes a shell, so the rule
+"who became another program has no parent here" got an exception: once, started by
+a program of the system. That is also what the thief of the test does.
+
+**Fix.** Only where the process is a user's by then (userd made it so), and such a
+one is never a service of init's, whatever its name.
+
+**Lesson.** An exception is written for what tells its case apart (here the user),
+not for what the case looks like (one execve). A test of 2026-12 caught it.
+
+## 2026-12-26 — A shell without end on a machine without a disk (mynos-t6ra.2, branch users)
+
+**Symptom.** The whole suite did not end: in the section of the restarts the
+console's shell ended at once with "console_mode: broken", and init started it
+again, 84 times and more. The tests of the users all passed.
+
+**Cause.** consoled refuses its console to another user's program, and asked userd
+who the first user is. userd's list says also who has a password, from
+/etc/secrets: secretsd waits for the disk, which was not there. After five seconds
+without an answer consoled refused, as it should when it does not know.
+
+**Fix.** A request of its own, `first`, from the list alone. And consoled looks
+first at what it can see by itself: what descends from the shell that init's login
+became has the console, whatever userd says.
+
+**Lesson.** A check on the way to the console must not wait for the disk. And the
+new tests all had a disk: the suite's old sections, without one, found it.
+
+## 2026-12-26 — Another user's ssh -L reached the screen (mynos-t6ra.3, branch users)
+
+**Finding.** Read, not seen: no test had tried it. httpd's page `/screen` is for
+"nettools, started by a person", which is what sshd is when it forwards a port. With
+several users the person is any of them: ale, by `ssh -L 8080:127.0.0.1:80`, would
+have had the first user's screen, keyboard included, while a vncd ran.
+
+**Fix.** Another user's forwarded connection is made by a process of that user, so
+that every server that looks at who connects sees who it is; httpd looks at the
+user too. doors.py asks for the page as both.
+
+**Lesson.** A check on the program (which one, started by whom) said "a person" when
+there was one person. Each such check is to be read again: which person?
+
+## 2026-12-26 — The gate's password read by another program (mynos-t6ra.4, branch users)
+
+**Symptom.** None: the session next found it by reading. A test written for it, on
+37c6b5f4: a program of the first user's, started by ssh, printed
+`keys: "\027[Balepass1\r"` while ale typed her password at the gate, and then all
+that she typed at her desktop.
+
+**Cause.** displayd has the keys from consoled, in raw mode, as any program may.
+consoled gave the raw mode to whoever asked last, and the keys to who has it. The
+first user's programs may ask: the console is that user's. When the keys were all one
+person's that was no leak. Two more ways in the same place: displayd's children
+(every window's program) could take the mode back to lines by a read, and a program
+could put its own group in front, which holds the others' reads.
+
+**Fix.** A raw mode held by a program of the system is its own until it gives it back
+or ends. A mode asked meanwhile is given then: the shell asks for its own as the
+session ends, in the same moment, and refused it would end. switch.py tries the
+three ways, at the gate and at her desktop, and that the shell has its keys after.
+
+The microphone and the camera were the first user's while ale sat there. They are now
+for who is at the screen (displayd's `sitter`); what was running stops, or in a call
+is silent and dark until that user is back.
+
+**Lesson.** The gate was safe where I looked, in displayd. A secret typed passes
+through every program between the key and the check: follow it from the key.
+
+## 2026-12-26 — A call went on with another user at the screen (mynos-t6ra.4, branch users)
+
+**Symptom.** The first run of calls.py, a page's call with ale at the screen: the
+tone still heard (0.173), 78 pictures sent in six seconds. The code that should have
+stopped them was there, written the night before and marked "no test runs it".
+
+**Cause.** rtcd asked whether its caller was at the screen. A page's caller is jsd,
+which runs the scripts of every user and is the system's: always allowed. So the
+refusal at the start did nothing for pages either. mediad's microphone nodes had no
+check at all.
+
+**Fix.** jsd says for which browser it calls (`call_for`), believed only from a
+program of the system. mediad and rtcd keep each listener's user and look twice a
+second who is at the screen: the others' get nothing, and with nobody left the
+device is let go. The camera kept one program for all who showed it: the last one
+decided for the others; now each its own.
+
+**The same day, the lock.** The key that wakes the screen came as two events, its
+scan code and its text: the first opened the gate, the second was typed into the
+password, always wrong at the first try. Its check in the test passed at first
+because the gate was already there from the failure before: a check of "it appears"
+has to see that it was not there.
+
+**And from the whole suite** (x86-64, one run of four): a recording ended so said "no
+such recording" to a program that was not waiting in a read just then. soundd keeps
+the last one's reason now, and the test tries both moments.
+
+Then, on aarch64, a recording that heard nothing and never ended: the test's
+microphone (tonemic) saw itself unwanted, and asked to be told of a change saying it
+was still wanted; wanted again in between, there was no change to tell. uaudiod, the
+real ones' driver, says what it saw. 200 recordings one right after the other hung
+every time before, never after.
+
+**Lesson.** A service that works for others hides them: ask who the work is for, not
+who calls. And the untested half was the broken one.
+
+## 2026-12-26 — An event of the recorder carried bytes of another recording (mynos-t6ra.6, branch users)
+
+**Symptom.** None seen: found reading `trace.c`, before letting every user record.
+
+**Cause.** An event has 56 bytes for its data and says how many are its own. The rest
+of the slot was not written: it kept what the recording before had there, first bytes
+of everybody's messages, or what the kernel had in that memory. `trace` never shows
+them; a program that reads the events raw has them. With administrators only it was
+nobody's secret.
+
+**Fix.** The rest of the slot is cleared, for every recording. The check records messages
+of 56 full bytes, then marks of one byte, and looks at what follows them; it fails on
+the kernel of before.
+
+**Lesson.** Who may read a thing decides what is a leak in it: a door opened wider is a
+reason to read again everything that goes through it.
+
+## 2026-12-26 — Three more ways to the microphone (mynos-t6ra.6, branch users)
+
+**Symptom.** None reported. Asked to give a permission to use the microphone from
+afar, I looked for every way to it, to have the permission in all of them.
+
+**Diagnosis.** soundd looked at who sits at the screen for `record`, not for a `duplex`
+stream begun before. mediad gives the microphone to a call through a ring that rtcd
+lends it (`rtcring/1`), and rtcd knows whose the call is; but mediad took a ring from
+anybody: a user's program that asked was answered "taken" (the test, on the build of
+before). rtcd found a connection by two small numbers, whoever asked.
+
+**Fix.** duplex ends as a recording; `rtcring/1` for the system's programs only; a
+connection is of the process that made it (calls.py: another user's program that tried
+the likely numbers found the call there was; now none). The look at the screen is made by a thread
+of soundd's own, without its lock: before, the card's thread asked displayd.
+
+**Then a hang, by the test.** soundd refused a duplex stream before taking the shared
+ring that follows the request: the client waited for the ring to be taken, soundd for its
+answer to be taken. Every early refusal of a request with a ring did so, for instance
+"process N is recording". The ring is taken first now.
+
+**Lesson.** A rule in one door is checked at that door. List the ways in from the thing
+that is guarded, not from the requests one remembers.
+
 **Cause.** The screens kept show the row selected. The check counted the selection's blue
 along a line that crosses the row's letters, and wanted more than 600 of 900: the first
 call was a long one there (ext2fs asking for `usb1`), and its letters left 599.
@@ -5218,3 +5389,472 @@ an interactive program does with its terminal (FIONREAD, VINTR,
 /dev/tty, the hang-up), which the suite drives little. And a fallback
 "to the kernel" in a library is a second, hidden path: here the system
 console reached from programs that were not on it.
+
+## 2026-12-26 — A click that did not arrive, on a busy machine
+
+**Symptom.** "Another boot's service, a ghost" failed once more, on x86-64, after
+mynos-uru0's fix: the path is typed, and no recording is opened.
+
+**Diagnosis.** The click on Open did not reach the window. I first took it for a pointer
+gone elsewhere: the screen has it over the services; but the test had been there itself,
+with its next click. Where the click was lost is not known (the emulated mouse of a
+machine without time is the likely place: a press and its release 0.12 s apart).
+
+**Fix.** Open is clicked again if nothing comes, three times at most.
+
+**Lesson.** Before explaining where the pointer is, read what the test did last.
+
+## 2026-12-26 — A caller from another MyNOS is somebody here (mynos-t6ra.8)
+
+**Before.** The bridge made every call of another machine's as the system. With two
+users on each machine, whoever sat there was here the first user, and the homes of the
+others were kept out by a rule in the bridge, their owners' own too.
+
+**Done.** Each program there says whose it is; here a program of the user of that name
+makes its calls (`ipcd --as PORT`, started through `login -f`). No service was changed
+for it: the kernel says ale, and what holds for ale holds. An administrator may open a
+machine, which then does everything, as Cesare asked, for experiments.
+
+**Found by the test of two machines.** The rule that kept the others' homes out was looked
+at before it was known whose the call was: ale was refused her own files. The question
+"whose" is now the first, once for each connection.
+
+**Lesson.** To give a right to somebody it is simpler to be that somebody for a moment than
+to teach every service to ask on whose behalf it is called.
+
+## 2026-12-26 — Another user's video on the display controller's layers (mynos-t6ra.9)
+
+**Before.** A video at the desktop of the user who sat down second was drawn by the
+processor, pixel by pixel: that user's displayd composes in memory and has no controller.
+
+**Done.** Who makes the pictures (mediad) already gives them to the main displayd, by a
+token. So only the place was missing: a seat's displayd asks the main one for a layer of
+its own window there, at the place its program's window has on the screen, and gives the
+program that token. The holes are in the seat's picture, which the main displayd already
+shows as it is: where a window or a menu of hers covers the video there is no hole, and
+the main one need not know it. No picture goes through one more process.
+
+**Tried without a controller.** `/home/user/testlayers`: layers that show nothing, their
+holes a colour that a picture of the screen has. tests/users/video.py counts it.
+
+**Limits.** One such video for a desktop, two layers in all. Who looks at that desktop by
+VNC meanwhile sees the hole, black. Not yet seen on a Raspberry or a PC's planes.
+
+**Lesson.** Two pieces made for something else, a token and a hole that is a pixel, fitted
+across two processes with no copy: look for what the parts already say to each other.
+
+## 2026-12-26 — An administrator could rename /home (mynos-t6ra.5)
+
+**Symptom.** The first run of `two.py` on an ext2 disk with the modes enforced: ale's files
+gone, "No such file or directory" for all that came after one of its steps.
+
+**Cause.** The step asks the disk's service, as the first user, to rename `home` to `homes`:
+it must be refused, and always had been. The new rule makes an administrator as the owner
+of what is the system's, or one person alone would need `sudo` for `/etc`; `/home` and the
+root are the system's. So the rename was done.
+
+**Fix.** The rule leaves `/home` out: the names in it change by the system's hand only.
+
+**Lesson.** A rule that gives rights by owner gives them on folders too, and who owns a
+folder owns the names in it. The old tests of what is refused, run on the new code
+unchanged, found it in minutes.
+
+## 2026-12-26 — A program started by the shell had not its umask (mynos-t6ra.5)
+
+**Symptom.** Users have umask 002 from login; `ls -l` said 644 for what their programs made.
+
+**Cause.** The umask goes to a child in its environment, MYNOS_UMASK. `execve` and
+`posix_spawn` put it there; `mynos_spawn`, which MyNOS's own shell uses, did not. `umask 077`
+typed in `sh` changed the shell's own redirections only.
+
+**Fix.** `child_env` adds it, as the other two do.
+
+**Lesson.** Three ways to start a program are three places to hand things down.
+
+## 2026-12-26 — A home opened with chmod closed again at the next login (mynos-t6ra.5)
+
+**Symptom.** modes.py, a check added for something else: ale's home, which she had made 711,
+was refused to the first user as if it were 700.
+
+**Cause.** userd makes a user's home at each login, if it is not there, and gave it owner
+and mode each time, there or not. On FAT, and while the modes stopped nobody, that did nothing.
+
+**Fix.** Owner and mode only to a home just made.
+
+**Lesson.** "Make sure that it is so" at each start undoes what a person changed since.
+The check passed until a login came between the `chmod` and the look.
+
+## 2026-12-26 — tmux, and descriptors passed between programs (mynos-7wqy.25, .19)
+
+**Symptom.** tmux 3.6b from pkgsrc built at once, and in MyNOX refused
+to start: "open terminal failed: can't use /dev/tty". With that past, it
+could not have worked either: its client gives the server its terminal,
+standard input and output through the local socket (`SCM_RIGHTS`), which
+libmynos did not pass.
+
+**Causes and fixes.**
+
+1. ttyname of the system console, of a Terminal window and of an ssh
+   session's said `/dev/tty`, every process's own terminal, which tmux
+   refuses as a name. Now `/dev/console`, `/dev/termN`, `/dev/NAME`, and
+   `/dev/console` and `/dev/termN` open that console from any process.
+2. Descriptors passed (posix.md 9): fs/1's `take` with a negative secret
+   offers a descriptor to whoever names the secret; sendmsg writes the
+   records in a file beside the socket's pipe, recvmsg takes them with
+   their first byte. Terminals go by their console's name, as a pty's
+   slave already did (pts.c's sources, now for any console service).
+3. A terminal so given was read by a process of another session (tmux's
+   server, a daemon): the console and the pty held its reads, as for a
+   program behind the one in front. Unix lets it read: not its
+   controlling terminal. Now the same.
+4. FIONREAD on such a terminal: answered for the console's numbers 0-2
+   only (Emacs's fix of the morning); now in the console requests
+   themselves, for any terminal's descriptor.
+
+**The check found a race.** tests/posix's new checks (a pipe and a file
+to a forked child, their position shared; a pipe over a connection) failed
+once in lane a: the child had looked for records before it waited for the
+bytes, and the sender wrote both meanwhile. Now recvmsg waits for the
+bytes first: their record is there by then, written before them.
+
+**Checks.** tests/posix (lane a, x86-64): all checks on /tmp and on the
+disk. In MyNOX, at the console: `tmux new -s prova`, a second window, the
+pane split, a command in each; detach, `tmux ls` ("prova: 2 windows"),
+attach, the session as it was; its last shell gone, the server ends.
+
+**Left.** The panes' border is a column of `x`: MyNOS's console has no
+DEC line-drawing set (ESC ( 0), mynos-7wqy.35.
+
+**Lesson.** posix_spawn's descriptors (a token, a take for a named pid)
+were most of SCM_RIGHTS already; what was missing was a take for a pid
+nobody knows yet, which a secret gives without changing the wire.
+
+## 2026-12-26 — Three suites in MyNOX: SQLite's Tcl tests, the Open POSIX Test Suite, pjdfstest (mynos-7wqy.26-28)
+
+**What.** Cesare asked for stress tests of the system. SQLite 3.53 and Tcl
+8.6 from pkgsrc as packages (Tcl without the modules it bundles: they are
+loaded at run time, MyNOS's packages are static), and SQLite's own Tcl
+suite: `testfixture` built for MyNOS on pkgsrc's Tcl, `veryquick` run in
+MyNOX; LTP's Open POSIX Test Suite and pjdfstest as ports
+(`ports/posixtest`, `ports/pjdfstest`), run in MyNOX under KVM.
+
+**Results** (the ports' READMEs have the tables). SQLite: 321,532 tests
+in 820 s, 43 failed, then wal5 ended the run on an error it did not
+catch (mynos-7wqy.33); one test skipped, attach-6.2, which takes a
+file of mode 0 it can write for being root and ends everything (MyNOS
+has no permissions). Open POSIX: of 1,609, 1,002 pass, 231 fail, 249
+unresolved, 39 crash, 28 time out (mynos-7wqy.34). pjdfstest on ext2:
+3,557 ok, 5,241 not, a third of them needing another user, most of the
+rest following from mkfifo and mknod refused on ext2; four defects
+(mynos-7wqy.29-32).
+
+**Found on the way.** pjdfstest makes its names with `openssl md5`,
+which MyNOX lacks: names empty, a test looping for ever (md5sum now, in
+the port). Tcl's configure takes musl's strtoul for broken when it cannot
+run its test, and brings its own (answers in mk.conf.mynos). Tcl's
+bundled itcl's configure got the build machine's `-I/usr/include`, which
+MyNOS's preprocessor wrapper now drops, as pkgsrc's own wrappers do.
+
+**Lesson.** A suite whose tests ask "am I root?" by trying a file of
+mode 0 reads MyNOS's missing permissions as root; the multi-user work
+(on `users`) will change what these suites see.
+
+## 2026-12-26 — The users' tests took an hour on AArch64
+
+**Seen.** The whole suite of the evening: 3539 s on AArch64, 3268 of them in `sec_two`,
+fourteen tests one after the other, while the machine's 96 processors did nothing.
+
+**Done.** Three at a time, the longest first, each with ports of its own.
+
+**Lesson.** Look at the times at the end of a round, not only at the failures: a section
+that grows by a test a day becomes the round.
+
+## 2026-12-26 — Two things that the modes refused by mistake (mynos-t6ra.5)
+
+**Symptom.** In the collected round, on every architecture: "at its end, O_APPEND" on an ext2
+stick, and "access: /home/user, a directory to write in" on FAT.
+
+**Cause.** A file open to write only is told so to its service now, and ext2fs would not lend
+such a descriptor to the pager; but a write to a file that is mapped goes by the pager. And
+`access` for writing was put to the homes' rule as a change of the name itself: one's own
+home may not be removed, so it was "not writable".
+
+**Fix.** Lent, and the pager asks the service (`ready`) whether its program may read: if not,
+no mapping and no bytes for it. For `access`, to write in a folder is to make something in it.
+
+**Lesson.** My tests of the modes had neither a mapped file open to write only, nor `access`
+on a folder on FAT: the old tests did. Before "ready", the old tests of what was touched,
+alone: they take minutes.
+
+## 2026-12-26 — What pjdfstest found (mynos-t6ra.5)
+
+**The judge.** pjdfstest, run by agent2 on MyNOX with userd: 3,557 answers right on ext2
+before the modes, 5,161 with them and `setegid`. Of the 3,637 wrong ones most are one thing
+told many times: FIFOs and devices are not made on ext2, and the checks that follow each miss
+the file. Those taken away, the true ones were few.
+
+- **A FIFO open both ways never returned.** libmynos waits for a pipe's other end at the open;
+  one open to read and write is its own. Only that program waited, in a sleep of its own: tmpfs
+  went on answering the others (modes.py tries it). And such a descriptor could not then be
+  read: tmpfs had pipes with one direction for each.
+- **A folder renamed over an empty one** was refused, EISDIR, on ext2 and FAT: POSIX puts it there.
+- **A folder without r could be opened** (not listed): the open asks now.
+
+**Lesson.** Count causes, not failures: 646 and 360 of a kind were the echo of one missing
+call. A list by call, as it came, pointed at the sticky folders, where nothing was wrong.
+
+## 2026-12-26 — MyNOX has MyNOS's users (mynos-7wqy.36)
+
+**Context.** Cesare decided on 2026-12-23 that MyNOX has MyNOS's model of
+users, not one of its own; pjdfstest on perms showed it had none: without
+userd every process was user 0, setuid failed, and the suite's
+other-user checks never reached the file. Cesare's word today: MyNOX's
+console becomes the first user's, no longer root's.
+
+**What changed.** init.rc starts userd (`users userd.byte`); init then
+starts the console's shell through `login -f -`, as MyNOS's, and login
+runs MyNOX's native shell (SHELL). login, su, sudo and `user` are on the
+RAM disk; BusyBox's login, su, passwd, adduser and their kin are left out,
+and BusyBox asks the C library for users and groups (USE_BB_PWD_GRP off):
+libmynos's getpwnam, which asks userd. mynox-etc made an /etc/passwd with
+`user` as uid 0 where there was none: with userd its lines would come
+first (libmynos reads the file before userd), and say user 0. It now
+takes away the passwd, group and gitconfig it made, where they are as it
+made them; a person's stays.
+
+**Checked** (x86-64, KVM, an ext2 disk with the old files on it): the
+prompt `~ $`; `user`, 1000, groups user admin shared; the old /etc files
+gone; a new file is user's; git commits without safe.directory (mynos-goer
+gone, as the files' owner and getuid agree); /etc root's and writable by
+the administrator; ssh logs in as 1000. sudo answers "nobody can be
+asked": it asks the approvals service, which MyNOX has not.
+
+**X, as a user.** lane c's startx failed twice: the X server, not being
+root, would not make /tmp/.X11-unix (Linux's boot makes it: mynox-etc now
+does, 1777), and xterm ended at once, "unable to reset uid": its
+setuid(getuid()) was musl's, refused by the kernel, because build-mynox
+linked tcc, make, curl and git again when libmynos is newer, not
+ports/mynox-x: X's programs were a week old. mynox-x is in that list now.
+And the suite's git over ssh put its key in /etc/secrets, which a user may
+not write: ~/.ssh/authorized_keys, as sshd reads a user's own. lane c on
+x86-64: 126 checks, none failed.
+
+**sudo.** Without a password, sudo asks a person through approvalsd, which
+MyNOX has not: a new MyNOX had no way to the system's at all. userd's
+refusal now says what to do ("set a password first: user password"), in
+MyNOS too. With one, sudo ran its command through `/bin/sh.byte`, MyNOS's
+shell, missing in MyNOX, and with a PATH without `/usr/bin` (BusyBox's
+`id`): the native `/bin/sh` where there is no sh.byte, and the PATH of both
+systems. sec_mynox checks both answers.
+
+**Lesson.** "Same model as MyNOS" was decided, but nothing checked it
+until a suite asked who the caller was: a decision without a check is a
+wish.
+
+## 2026-12-26 — Small fixes from the suites: signal masks, long paths, mkfifo, mlock (mynos-7wqy.29-31, .34)
+
+**Symptom.** Open POSIX's sigaction tests: 80 FAIL and 26 CRASH, most of
+them "the signal is blocked while its handler runs" (sigaction 8, 23, 25,
+for each signal). pjdfstest: every long-path test (`*/03.t`) ENAMETOOLONG;
+`mkfifo` of a name that is there EPERM on ext2; `mlock` UNRESOLVED.
+
+**Diagnosis and fixes.**
+- libmynos's `act()` called the handler with nothing more blocked: faults.c
+  did block `sa_mask` and the signal (`__mynos_fault_action`), the ordinary
+  path did not. Now it blocks them in the process's mask (unless
+  `SA_NODEFER`, or `SA_RESETHAND`), puts the mask back after and lets go
+  what came meanwhile. The signal tests: PASS 522 -> 603, CRASH 28 -> 1;
+  81 changed, all to PASS.
+- `pathconf(_PC_PATH_MAX)` was musl's 4096, but a file service takes 1,024
+  bytes from its own root: pjdfstest made paths as long as it was told.
+  Now it says what is left below the folder (POSIX lets it be "relative to
+  the named directory"). And resolve counted a `/` after an empty root
+  (tmpfs's) that it does not write: tmpfs's long paths were a byte short.
+- `mkfifo` and `mknod` of a name that is there: EEXIST before anything
+  else (a service that keeps no pipes said EPERM).
+- ext2fs's walk looked for a name inside a file: ENOTDIR now.
+- `mlock` and its kin: MyNOS keeps no page on a disk, so they do nothing
+  and answer 0.
+
+pjdfstest, against the same run before (both by sudo): ext2 3,603 -> 3,658
+ok, tmpfs 1,447 -> 1,495; no test file went down.
+
+**The race (the next session's reading, before the round).** The first
+version wrote the handler's block into `blocked`, the main thread's mask,
+from whatever thread ran it, and put back what it had seen. But a handler
+runs mostly in the signal thread while the main thread goes on: a
+`sigprocmask(SIG_BLOCK, CHLD, &old)` made meanwhile got the handler's signal
+in `old`, and its later SIG_SETMASK blocked it for good (shells, make,
+git); two handlers in two threads ended in either order, and one left the
+other's signal blocked. Now a handler in the main thread saves and puts
+back its mask (it nests, siglongjmp puts it back); one in another thread
+leaves it alone and counts its signals (`during[sig]`), which hold a signal
+as the mask does; that thread's own mask says them; a fork's child starts
+with none. sigtimedwait, which wrote the mask too from any thread, counts
+the same way. A test of ours (tests/posix: a handler that sleeps 50 ms in
+the signal thread, the main thread blocking and restoring, a block made
+meanwhile, a second signal meanwhile, two handlers at once) passes; Open
+POSIX's 603 stay.
+
+**Left.** sigaction 4-27..52: a handler raises SIGSTOP and the parent
+should see the child stopped; the kernel stops only another process, never
+oneself. That also keeps emacs's and vim's C-z from working: a kernel
+change, mynos-7wqy.42.
+
+**Lesson.** Two paths to the same handler (a fault, a signal) did two
+different things; the one that a suite looked at first was right. And a
+state named "the process's" that one thread writes for another is shared
+data: the suite that passed did not have two threads doing it at once.
+
+## 2026-12-26 — A process may stop itself (mynos-7wqy.42)
+
+**Symptom.** Emacs's and vim's C-z did nothing in MyNOX; Open POSIX's
+sigaction 4-27..52 (a handler raises SIGSTOP, the parent should see the
+child stopped) failed, 26 of them.
+
+**Diagnosis.** The kernel's signal call refused SIGSTOP, SIGTSTP, SIGTTIN
+and SIGTTOU sent to oneself (`if (p == self) return MYNOS_ERR_INVALID`):
+"only another process is stopped". A program that suspends itself (restore
+the terminal, `kill(0, SIGTSTP)`) got an error and went on.
+
+**Fix.** The mark is set as for another process (its threads on other
+processors kicked, its ports told, its parent told), then the calling
+thread leaves the processor in the call (process.c's `stopSelf`: `while
+(p->isAlive && p->stopped) sched();`), and the call answers 0 once SIGCONT
+has come. The stop is the whole process's, whichever of its threads the
+signal came from or was meant for. Nothing else changes: no new call, the
+same permission checks, pid 1 refused as before; in libmynos a comment of
+the default action. Kept small on purpose: signals to a given thread are
+being worked on elsewhere (mynos-m3mx.9).
+- The thread stays in the ready queue, which sched() passes over while the
+  mark is set; it goes back to user mode only after SIGCONT.
+- A SIGCONT cannot come between the mark and the switch: the call holds
+  the big kernel lock until another thread leaves the kernel, and by then
+  the caller is in the queue; SIGCONT clears the mark, the loop ends.
+- The loop and not one sched(): with no other thread ready and no idle
+  thread, sched() gives the caller back; and a second thread that stops
+  its stopped process waits too, as on Linux.
+- SIGKILL while stopped ends it as any stopped process (its threads taken
+  out of the queues). Its parent's end leaves it stopped until a SIGCONT
+  or a SIGKILL (no orphaned groups' SIGHUP/SIGCONT, as before for a
+  process stopped by another). WIFCONTINUED is not reported (WCONTINUED is
+  not kept), as before.
+- A service that stops itself stops as a service stopped by another: what
+  is sent to its ports waits there (`__OS_ipc_receiverStopped`) until it
+  goes on. libmynos already went this way for raise(SIGSTOP),
+  raise(SIGTSTP) by default and kill(0, ...): only its comment changes.
+
+Checked on x86-64, four processors: a test of ours in tests/posix (a child
+that stops itself, SIGTSTP by default, a second thread at work that stops
+too and goes on, 200 stops against a parent sending SIGCONT all the while,
+SIGKILL while stopped), lanes a and c; Open POSIX's signal tests: 603 ->
+629 PASS, sigaction 4-27..52 all; Emacs in tmux in MyNOX: C-z, `jobs` says
+Stopped, the terminal back in icanon, `fg`, the file saved. The three
+architectures build.
+
+**Lesson.** A refusal written for safety ("not oneself") outlived the
+reason for it: the big kernel lock had already made the self case simple.
+
+## 2026-12-27 — Two people, both in /home/user (mynos-t6ra.13)
+
+**Symptom.** Cesare, trying the demo of two users: "both are in /home/user??". The
+files were each one's own; the prompt, `pwd` and `HOME` said the same path to both.
+
+**Cause.** A choice of ours: some 180 lines of code had `/home/user` written in, so
+each session had its own home bound there, and nothing had to change. It hid the
+path from the programs, and from the people too: a path told to somebody else was
+another folder for them. And the first user, whatever the name, was at `/home/user`:
+five places knew the first user by that path (mountd, userd, sshd three times).
+
+**Fix.** The list of users already had each one's home: login sets `HOME` from it.
+The first user's folder is renamed at the disk's first start, with the name. The
+bind stays, as a second name; for the first user, whose session is the system's
+table, userd makes it there, at each reading of the list if it has changed, and
+mountd knows the first user's session by the two names leading to one folder.
+Who is first is the number, 1000.
+
+**What to know.** A program that keeps a path (a list of recent files) may have either
+name in it: both open. The rename comes before the list is written: if the power goes
+between the two, the next start finds the folder with the name, and takes it. A
+folder that is there already is not taken: then the name alone changes.
+
+**Lesson.** A trick that spares a change to the programs is seen by the people who
+use them: what a prompt says is part of the design.
+
+## 2026-12-27 — A held signal's handler that jumps out, and the next ones never run (mynos-m3mx.9)
+
+**Symptom.** None seen by a program: found by reading `signals-thread` before its round. A
+check written for it (tests/posix: a thread blocks SIGUSR1, is sent one, unblocks it, its
+handler jumps out; three times) made tests/posix hang.
+
+**Cause.** `__mynos_thread_signals_run`, which runs the signals held for a thread, kept a
+thread-local mark that it was running, not to be entered twice. A handler that jumps out
+(`siglongjmp`, as dash's) never comes back to take the mark away: from then on the thread's
+held signals were held for ever.
+
+**Fix.** No mark. The signal and its `sa_mask` are blocked in the thread while its handler
+runs, so a held one that runs within another's handler is one that this lets in, as on Linux.
+
+**Lesson.** Whatever a function sets before it calls a handler and takes back after, a jump
+leaves set. The design's checks had a jump out of a read, once: the mark needed two.
+
+## 2026-12-27 — The shared libc had no room for its own thread-local data (mynos-7wqy.39, mynos-m3mx.2)
+
+**Symptom.** pkgsrc's packages built with shared libraries (the trial
+Cesare asked for): in MyNOX every program ended at once, "Segmentation
+fault", Lua, less, git alike; small programs built the same way ran, one
+with a shared library of its own too.
+
+**Diagnosis.** Narrowed down in MyNOX: libz from its package crashed, the
+same file copied beside the program did not; through a symbolic link
+(`libz.so.1 -> libz.so.1.0.2`, how every Unix library is installed) it
+crashed on tmpfs and on ext2 alike; then a program that only opened the
+link crashed inside `open`. Static programs (BusyBox) open links fine. In
+the shared libc, libmynos's link following keeps what it met in a
+`__thread` variable (`met`), and musl's loader gives its own libc no TLS
+module: musl's libc has no `__thread`, ours has three (fileio.c's `met`,
+signals.c's `own_mask`, faults.c's `other`). Their one relocation,
+`R_X86_64_DTPMOD64`, was resolved in stage 2 to module 0, and
+`__tls_get_addr` read the dtv's count as an address.
+
+**Cause.** The shared libc is musl's loader plus libmynos; libmynos was
+written static, where `__init_tls` covers its TLS.
+
+It is mynos-m3mx.2 (sigaltstack in every dynamic program, the libc's
+PT_TLS), seen from another side.
+
+**Fix.** `loader/musl-ldso-tls.c`, spliced into musl's `dynlink.c` by
+`build-libc.sh` (the build container has no `patch`): the libc's PT_TLS
+becomes a module of the static TLS after the program's, as a library
+loaded at start is; the thread pointer is made again at once
+(`builtin_tls` larger), because loading the libraries opens files, through
+links too. Its own relocations of its TLS (no symbol, or a symbol it
+defines: m3mx.9's global `__mynos_inside` and `__mynos_thread_held`),
+which stage 2 made for module 0 at offset 0, are made again for its
+module, by architecture, as `readelf -r` shows them in each build:
+- x86-64: `R_X86_64_DTPMOD64` (3), its number written; the `DTPOFF64` are
+  offsets in the module and right already;
+- i386: `R_386_TLS_DTPMOD32` (7), the same; `TPOFF` and `TPOFF32`, none in
+  the build, handled as musl handles them (the offset taken away, added);
+- AArch64: `R_AARCH64_TLSDESC` (6, gcc's model there), static
+  descriptors: the module's offset added to each (TLS above the thread
+  pointer). Before the fix they pointed at offset 0, the program's own
+  TLS: no crash there, but the libc's data and the program's in one place.
+
+tests/dyn, on each of the three: open through a link; a handler run in the
+signal thread; `sigaltstack`; the libc's TLS in a thread made before a
+`dlopen` of a library with TLS of its own and in one made after (the
+library's module comes after the libc's, the dtv grows); in a fork's
+child; and `notls`, a dynamic program with no TLS of its own (the libc's
+its one module). faults.c still leaves signals to a thread off in the
+shared libc (`#ifdef MYNOS_SHARED`, m3mx.2): turning them on is the next
+step, not this one.
+
+**Lesson.** It had been there since the loader came (2026-12-23), harmless
+only because no dynamic program followed a link, used `sigaltstack` or
+masked signals in a thread; 126cd694 put `own_mask` in every handler run by
+the signal thread, which would have ended the first dynamic program with a
+handler. A loader is tried by programs not ours, with their habits
+(symbolic links for libraries): one ported program found in an hour what
+the loader's own tests had not.
+

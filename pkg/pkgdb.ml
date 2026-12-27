@@ -94,6 +94,13 @@ let size_text n =
    index of packages built again (mynos-ewyy.10) *)
 let generation = "2.1"
 
+(* what this system has beyond its generation's first: a package built with it
+   asks for it (MIN_MYNOS), and a system of the same generation without it, whose
+   version says only how many commits it has, refuses the package and keeps the
+   one it has. Raised when bytecode built here no longer starts there.
+   2.1.1: the users (mynos-t6ra: native 52, and the primitives over it) *)
+let level = "2.1.1"
+
 (* the index of its packages: index-1.0.json, index-2.0.json, index-2.1.json *)
 let index_name = "index-" ^ generation ^ ".json"
 
@@ -113,9 +120,10 @@ let version_numbers v =
   | _ -> []
 
 (* whether this MyNOS is [v] or later: by its version, or by its
-   generation (a build of 2.0 before its tag calls itself 1.0.1+N) *)
+   generation (a build of 2.0 before its tag calls itself 1.0.1+N), or by its
+   level *)
 let at_least v =
-  let have = max (version_numbers (Mynos.version ())) (version_numbers generation) in
+  let have = List.fold_left max (version_numbers (Mynos.version ())) [ version_numbers generation; version_numbers level ] in
   match version_numbers v with [] -> false | want -> compare want have <= 0
 
 (* why a package cannot run here, if it cannot: [gen], its native

@@ -520,7 +520,7 @@ windows_sync(void)
             FatalError("Xmynos: the windows are not redirected (the Composite extension?)\n");
         AddCallback(&ClientStateCallback, client_came, NULL);
         if (socketpair(AF_UNIX, SOCK_STREAM, 0, fd) < 0 || !AddClientOnOpenFD(fd[0]) ||
-            wm_start(fd[1]) < 0)
+            wm_start(fd[1], 0) < 0)
             FatalError("Xmynos: no window manager\n");
         return;
     }

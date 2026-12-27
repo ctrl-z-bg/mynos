@@ -702,6 +702,10 @@ static void source_want(struct source * s, int on)
   if (on) pthread_cond_signal(&source_wanted);
 }
 
+/* the last recording ended and why: said to its program if it was not waiting in
+   a read just then */
+static struct ended { int id, owner; char why[64]; } rec_ended, dx_ended;
+
 /* the recording's end, for that reason: the microphone off */
 static void rec_end_for(const char * why)
 {
@@ -709,6 +713,9 @@ static void rec_end_for(const char * why)
   if (rec.src) source_want(rec.src, 0);
   else vsnd_rec_stop();
   if (rec.waiting >= 0) reply_error(rec.waiting, why);
+  rec_ended.id = rec.id;
+  rec_ended.owner = rec.owner;
+  snprintf(rec_ended.why, sizeof rec_ended.why, "%s", why);
   free(rec.q);
   memset(&rec, 0, sizeof rec);
   rec.waiting = -1;
@@ -921,11 +928,15 @@ static void periods_back(void)
 }
 
 static void sink_rate(struct sink * k, unsigned int rate);
+static int room_watched;                           /* (room_thread runs) */
 static void duplex_end(const char * why)
 {
   if (!dx.used) return;
   mynos_log("soundd: the duplex stream of process %d ends (%s): %u periods, %u xruns, lead %u\n",
             dx.owner, why, dx.in_count, dx.hdr ? dx.hdr->xruns : 0, dx.hdr ? dx.hdr->lead : 0);
+  dx_ended.id = dx.id;
+  dx_ended.owner = dx.owner;
+  snprintf(dx_ended.why, sizeof dx_ended.why, "%s", why);
   dx.used = 0;
   if (dx.ch >= 0) mynos_freeChannel(dx.ch);
   dx.ch = -1;
@@ -1027,6 +1038,55 @@ static void refuse_ring(int ch, const char * why)
   if (mynos_recv(ch, &m, 0, 2000) >= 0 && m) mynos_freeMsg(&m);
   pthread_mutex_lock(&lock);
   reply_error(ch, why);
+}
+
+/* ---- who may hear (mynos-t6ra.4, .6): the microphone is for who sits at the
+   screen, and who has the permission from afar. Somebody else sits there by now: a
+   recording and a duplex stream begun before end. Looked at twice a second
+   by a thread of its own while there is one, without the lock: displayd is
+   asked, and the card's thread waits for nobody; and when another asks for the
+   microphone, at once ---- */
+static const char gone_from_screen[] = "another user has the screen";
+
+static void * room_thread(void * arg)
+{
+  (void)arg;
+  for (;;) {
+    int r, rid, d, did;
+    mynos_sleep(500000);
+    pthread_mutex_lock(&lock);
+    r = rec.used ? rec.owner : 0; rid = rec.id;
+    d = dx.used ? dx.owner : 0; did = dx.id;
+    if (!r && !d) { room_watched = 0; pthread_mutex_unlock(&lock); return NULL; }
+    pthread_mutex_unlock(&lock);
+    if (r && mynos_inFront(r) != 0) r = 0;
+    if (d && mynos_inFront(d) != 0) d = 0;
+    if (!r && !d) continue;
+    pthread_mutex_lock(&lock);
+    if (r && rec.used && rec.id == rid) rec_end_for(gone_from_screen);
+    if (d && dx.used && dx.id == did) duplex_end(gone_from_screen);
+    pthread_mutex_unlock(&lock);
+  }
+}
+
+/* (under the lock) a recording or a duplex stream begins; 0, or -1: nobody would
+   end it */
+static int room_watch(void)
+{
+  pthread_t t;
+  if (room_watched) return 0;
+  if (pthread_create(&t, NULL, room_thread, NULL) != 0) return -1;
+  pthread_detach(t);
+  room_watched = 1;
+  return 0;
+}
+
+/* (under the lock) who asks may hear: what is of who may no more ends */
+static void room_clear(void)
+{
+  if (recording() && mynos_inFront(rec.owner) == 0) rec_end_for(gone_from_screen);
+  if (dx.used && !owner_alive(dx.owner)) duplex_end("its program ended");
+  if (dx.used && mynos_inFront(dx.owner) == 0) duplex_end(gone_from_screen);
 }
 
 static void sink_put(struct sink * k, const short * frames, int n)
@@ -1158,7 +1218,7 @@ static const wire_request_doc requests[] = {
     "stream's rate. Waits while the stream holds more than a second." },
   { 0, "close", "stream:I", "U",
     "The stream ends when what it holds has played. Waits until then." },
-  { 0, "stop", "stream:I", "U", "The stream ends at once." },
+  { 0, "stop", "stream:I", "U", "The stream ends at once. A duplex stream that ended by itself: the error says why." },
   { 0, "tone", "(hz:I,ms:I)", "U", "A tone (a square wave), mixed with the rest." },
   { 0, "volume", "level:I", "I", "The volume, 0 to 100 (-1: unchanged): the one in use." },
   { 0, "open_at", "rate:I", "I",
@@ -1358,12 +1418,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     int period = wire_get_int(&r), did;
     unsigned int got, need;
     END();
+    if (mynos_inFront(caller) != 1) { refuse_ring(ch, "denied: the microphone is for who sits here"); return; }
     if ((!vsnd || !vsnd_has_input()) && !usb_pair()) { refuse_ring(ch, "no card or USB interface that records and plays on one clock"); return; }
     if (period < 64 || period > 1024 || (period & (period - 1))) { refuse_ring(ch, "a period of 64 to 1024 frames, a power of 2"); return; }
-    if (dx.used) {
-      if (!owner_alive(dx.owner)) duplex_end("its program ended");
-      else { char t[64]; snprintf(t, sizeof t, "process %d has the duplex stream", dx.owner); refuse_ring(ch, t); return; }
-    }
+    room_clear();
+    if (dx.used) { char t[64]; snprintf(t, sizeof t, "process %d has the duplex stream", dx.owner); refuse_ring(ch, t); return; }
+    if (room_watch() < 0) { refuse_ring(ch, "no thread"); return; }
     if (recording()) { char t[64]; snprintf(t, sizeof t, "process %d is recording", rec.owner); refuse_ring(ch, t); return; }
     dx.used = 1;
     dx.owner = caller;
@@ -1523,6 +1583,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       reply_unit(ch);
       return;
     }
+    /* (ended already, its connection freed: its program asks why) */
+    if (sid == dx_ended.id && caller == dx_ended.owner) { reply_error(ch, dx_ended.why); return; }
     if (rec.used && rec.id == sid) {
       if (rec.owner != caller) { reply_error(ch, "not your stream"); return; }
       rec_end();
@@ -1670,9 +1732,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     struct source * src;
     END();
     if (rate < MIN_RATE || rate > MAX_RATE) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
+    if (mynos_inFront(caller) != 1) { reply_error(ch, "denied: the microphone is for who sits here"); return; }
     src = source();
     if (!src && (!vsnd || !vsnd_has_input())) { reply_error(ch, "no microphone"); return; }
-    if (dx.used && owner_alive(dx.owner)) {
+    room_clear();
+    if (room_watch() < 0) { reply_error(ch, "no thread"); return; }
+    if (dx.used) {
       char m[64];
       snprintf(m, sizeof m, "process %d has the duplex stream", dx.owner);
       reply_error(ch, m);
@@ -1709,7 +1774,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   case 16: {                                       /* read */
     int sid = wire_get_int(&r), frames = wire_get_int(&r);
     END();
-    if (!rec.used || rec.id != sid) { reply_error(ch, "no such recording"); return; }
+    if (!rec.used || rec.id != sid) {
+      reply_error(ch, sid == rec_ended.id && caller == rec_ended.owner ? rec_ended.why : "no such recording");
+      return;
+    }
     if (rec.owner != caller) { reply_error(ch, "not your recording"); return; }
     if (rec.waiting >= 0) { reply_error(ch, "the recording is being read already"); return; }
     if (frames < 1 || frames > rec.rate) { reply_error(ch, "from a frame to a second's"); return; }

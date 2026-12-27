@@ -108,6 +108,7 @@ int main(int argc, char ** argv)
         given += i;
         mynos_sleep(5000);
       }
+      on = 0;                      /* (seen: a recording begun since is news, as uaudiod's) */
     }
     mynos_sleep(1000000);
   }

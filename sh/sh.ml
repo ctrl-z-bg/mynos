@@ -61,7 +61,7 @@ let () =
       | None -> ())
     (Mynos.environment ());
   List.iter (fun (k, v) -> if not (Hashtbl.mem vars k) then Hashtbl.replace vars k v)
-    [ "PATH", "/usr/local/bin:/bin:/sbin"; "HOME", "/home/user"; "OCAMLLIB", "/lib/ocaml" ]
+    [ "PATH", "/usr/local/bin:/bin:/sbin"; "HOME", Users.home (); "OCAMLLIB", "/lib/ocaml" ]
 
 let get_var = Script.get
 
@@ -475,7 +475,7 @@ let help out =
      shutdown turns the machine off, reboot restarts it; gui: the windows.\n\
      Scripts: POSIX sh's language (if for while case, functions, $(...), $((...)),\n\
      test, printf, read, set -e...); sleep SECONDS.\n\
-     Files: / is the RAM disk, /tmp is in memory; on the FAT disk /home/user\n\
+     Files: / is the RAM disk, /tmp is in memory; on the disk /home/NAME\n\
      (yours), /etc, /var, /usr/local (mount: the table).\n"
 
 (* a job by its number (1, %1) or its pid; without one, the most recent: a
@@ -661,7 +661,7 @@ let ask_context () =
      (a language model); trace COMMAND; edit FILE and kilo FILE (editors); \
      pkg list|info|install|remove|update (packages: demos and programs from \
      the web, installed in /usr/local/bin); ocamlc; ocaml (the OCaml toplevel).";
-    "Files: / is the RAM disk (read-only), /tmp is in memory, /home/user holds \
+    "Files: / is the RAM disk (read-only), /tmp is in memory, " ^ Users.home () ^ " holds \
      the user's files, /etc the configuration, /var the programs' state, \
      /usr/local what pkg installs: all four on the FAT disk, kept across \
      reboots. Paths in a directory are up to 63 characters.";
@@ -883,7 +883,10 @@ let rec builtin name args (io : Script.io) out =
                 else if s = Jobs.sigint || s = Jobs.sigterm then Jobs.interrupt
                 else if s = Jobs.sigkill then Jobs.kill
                 else if s = Jobs.sigstop then Jobs.stop else Jobs.continue in
-              try act pid with Mynos.Error (_, e) -> fail "kill: %s: %s" w (Mynos.error_name e))
+              try act pid with
+              | Mynos.Error (_, -4) when Users.there () && Unix.getuid () <> 0 ->
+                (try Users.call (Users.Signal (pid, s)) with Ipc.Remote_error (_, m) -> fail "kill: %s: %s" w m)
+              | Mynos.Error (_, e) -> fail "kill: %s: %s" w (Mynos.error_name e))
           whom)
    | "kill", [ w ] when String.length w > 1 && w.[0] = '%' ->
      (match find_job (Some w) ~stopped:false with
@@ -901,6 +904,11 @@ let rec builtin name args (io : Script.io) out =
          | Some pid ->
            match Mynos.kill pid with
            | () -> ()
+           (* the system's: an administrator's, through userd *)
+           | exception Mynos.Error (_, -4) when Users.there () && Unix.getuid () <> 0 ->
+             (try Users.call (Users.Signal (pid, 9)) with Ipc.Remote_error (_, m) ->
+                let m = if String.starts_with ~prefix:"denied: not" m then String.sub m 8 (String.length m - 8) else m in
+                error "kill: %d: %s" pid m; ok := 1)
            | exception Mynos.Error (_, code) ->
              error "kill: %d: %s" pid
                (if code = -4 then "not allowed (init, or a driver)"
@@ -1306,11 +1314,11 @@ let run_file f args =
 (* ---- line editing ----
    The interactive shell reads the console key by key (raw mode) and edits
    the line itself, as bash does with readline: Tab completes commands and
-   file names, Up and Down recall the history (kept in /home/user/.sh_history),
+   file names, Up and Down recall the history (kept in ~/.sh_history),
    Ctrl-R searches it, Ctrl-Left and Ctrl-Right move by a word, and the
    usual keys move and edit. *)
 
-let history_file = "/home/user/.sh_history"
+let history_file = Filename.concat (Users.home ()) ".sh_history"
 let history_max = 200
 let history : string list ref = ref []        (* the most recent first *)
 

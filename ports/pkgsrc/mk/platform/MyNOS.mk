@@ -14,7 +14,14 @@ GROUPADD?=	/bin/false
 CPP_PRECOMP_FLAGS?=	# unset
 DEF_UMASK?=		022
 DEFAULT_SERIAL_DEVICE?=	/dev/null
+# MYNOS_SHARED=yes in mk.conf (mynos-7wqy.39): shared libraries and
+# dynamic programs, by MyNOS's loader (doc/decisions/loader.md), with
+# tooldir.sh's compilers made the same way; else static programs only.
+.if ${MYNOS_SHARED:U} == "yes"
+EXPORT_SYMBOLS_LDFLAGS?=	-Wl,-E
+.else
 EXPORT_SYMBOLS_LDFLAGS?=	# no dynamic symbol table
+.endif
 PKG_TOOLS_BIN?=		${LOCALBASE}/sbin
 ROOT_CMD?=		${SU} - root -c
 ROOT_GROUP?=		root
@@ -41,10 +48,14 @@ _OPSYS_HAS_INET6=	no	# netd has IPv4 only
 _OPSYS_HAS_JAVA=	no
 _OPSYS_HAS_MANZ=	no
 _OPSYS_PTHREAD_AUTO=	yes	# in the C library (musl)
+.if ${MYNOS_SHARED:U} == "yes"
+_OPSYS_SHLIB_TYPE=	ELF	# libc.mynos.2.so's loader (musl's)
+.else
 _OPSYS_SHLIB_TYPE=	none	# static programs only (as FreeMiNT)
+.endif
 _PATCH_CAN_BACKUP=	yes
 _PATCH_BACKUP_ARG?= 	-b -V simple -z
-_USE_RPATH=		no	# static programs
+_USE_RPATH=		no	# static programs; dynamic ones find /usr/local/lib by musl's default path
 _STRIPFLAG_CC?=		${_INSTALL_UNSTRIPPED:D:U-s}
 _STRIPFLAG_INSTALL?=	${_INSTALL_UNSTRIPPED:D:U-s}
 _OPSYS_SUPPORTS_CWRAPPERS=	yes
@@ -63,12 +74,14 @@ OPSYS_HAS_SENDFILE=	# defined
 OPSYS_HAS_POSIX_SPAWN=	# defined
 
 # No shared libraries: libtool's packages build static ones only.
+.if ${MYNOS_SHARED:U} != "yes"
 .if defined(GNU_CONFIGURE) || defined(USE_LIBTOOL)
 CONFIGURE_ARGS+=	--disable-shared --enable-static
 .endif
 # CMake's and meson's, the same (brotli, harfbuzz: Emacs with X)
 CMAKE_CONFIGURE_ARGS+=	-DBUILD_SHARED_LIBS=OFF
 MESON_ARGS+=		-Ddefault_library=static -Dprefer_static=true
+.endif
 
 # Run-time tools the target has where the native system has them (the
 # cross check in mk/tools/replace.mk): /bin/sh is POSIX in MyNOX (BusyBox ash).

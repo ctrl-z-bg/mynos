@@ -24,6 +24,8 @@
 #include "mem/mem.h"
 #include "mynos.h"
 
+extern int mayWatch(void);      /* (process.c, native 52) */
+
 /* void update_cursor(int row, int col)
  * by Dark Fiber
  * taken from alt.os.development FAQ
@@ -702,6 +704,7 @@ static uint32_t klog_total = 0;
    at most max: how many */
 int _mynos_syscall_klog(uint32_t from, char * buf, uint32_t max) {
   uint32_t oldest = klog_total > KLOG_SIZE ? klog_total - KLOG_SIZE : 0, n, i;
+  if (!mayWatch()) return MYNOS_ERR_DENY;
   if (buf == NULL) return (int)klog_total;
   if (from < oldest) from = oldest;
   if (from >= klog_total) return 0;

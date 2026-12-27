@@ -54,8 +54,10 @@ int mynos_namespace(int op, int a, int b) {
 }
 
 int mynos_fromSystem(int channel) {
-  int pid = mynos_channelPeer(channel);
-  return pid > 0 && mynos_namespace(MYNOS_NS_OF, pid, 0) == 0;
+  struct mynos_identity id;
+  /* (nor a user's program, an administrator's neither: sudo) */
+  return mynos_user(MYNOS_USER_CALLER, channel, &id) == 0 && id.user == 0 &&
+         mynos_namespace(MYNOS_NS_OF, id.pid, 0) == 0;
 }
 
 /* the parents before their children: a script ended or stopped does not go

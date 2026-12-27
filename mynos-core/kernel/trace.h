@@ -48,7 +48,9 @@ enum {
 };
 
 /* trace system call operations */
-#define TRACE_START 0
+#define TRACE_START 0   /* arg2: 0, everybody's events for who may watch (native 52's
+			   WATCHERS), one's own programs' for another user; or a
+			   user's number, that user's only (user 0's programs) */
 #define TRACE_STOP  1
 #define TRACE_READ  2   /* arg1: buffer, arg2: events: how many were copied */
 #define TRACE_INFO  3   /* arg1: 9 words: recording, pending, dropped,

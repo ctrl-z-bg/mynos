@@ -269,4 +269,8 @@ let () =
     if !multiple > 1 then
       Mynos.log (Printf.sprintf "ata: writes %d sectors at a time (WRITE MULTIPLE)" !multiple);
     ignore (Domain.spawn flusher);
-    Block.serve "ata0" (handle sectors)
+    let h = handle sectors in
+    (* (the system's only: under the files; mynos_fromSystem's, in OCaml) *)
+    Block.serve "ata0" { Block.handle = fun caller r ->
+        if (Identity.of_pid caller.Ipc.pid).user <> 0 then failwith "denied: a disk's sectors are for the system";
+        h.handle caller r }

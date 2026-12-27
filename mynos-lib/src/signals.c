@@ -26,8 +26,11 @@
  * Other calls go on.
  *
  * Signals blocked (sigprocmask) are held: the main thread's mask is the
- * process's, the others keep theirs for themselves only. sigwait and
- * signalfd take what is held.
+ * process's, the others keep theirs for themselves only. While a handler
+ * runs, its sa_mask and its signal are held too: in the main thread by its
+ * mask, in another by a count of its own (the main thread's mask is the
+ * program's, which goes on meanwhile). sigwait and signalfd take what is
+ * held.
  *
  * What the processor finds (SIGSEGV, SIGFPE, SIGILL, SIGBUS, SIGTRAP) is
  * handled by the thread that did it, there and then: faults.c. Process groups there are not:
@@ -49,6 +52,7 @@
 #include <mynos.h>
 #include "fdhooks.h"
 #include "syscall.h"
+#include "inside.h"
 
 #define NSIG_ 32
 #define BIT(s) (1u << (s))
@@ -58,6 +62,8 @@
 static struct sigaction acts[NSIG_];
 static uint32_t handlers, ignored;      /* which have a handler, SIG_IGN */
 static uint32_t blocked, held;          /* the process's mask; come meanwhile */
+static int during[NSIG_];               /* handlers in other threads that block each */
+static uint32_t during_mask;            /* those with one or more */
 static int from[NSIG_], code[NSIG_];    /* the held ones' */
 static union sigval value[NSIG_];
 static __thread uint32_t own_mask;      /* a thread's, but the main one's */
@@ -83,9 +89,13 @@ static void to_set(uint32_t m, sigset_t * s)
 
 /* the kernel told which are ours: those with a handler, and those blocked
    (they must wait, not end us) (the lock held) */
+/* what holds a signal now: the main thread's mask, and what the handlers
+   that run in other threads block (the lock held) */
+static uint32_t holding(void) { return blocked | during_mask; }
+
 static void tell(void)
 {
-  uint32_t h = (handlers | blocked) & ~SYNC, i = ignored & ~blocked & ~SYNC;
+  uint32_t h = (handlers | holding()) & ~SYNC, i = ignored & ~holding() & ~SYNC;
   if (h == told_handled && i == told_ignored) return;
   if (sem < 0 && h) sem = (int)__mynos_syscall(48, 0, 0, 0, 0, 0);
   told_handled = h;
@@ -94,10 +104,53 @@ static void tell(void)
 }
 
 /* a signal's handler, or its default, in the calling thread */
-static void act(int sig, int pid, int how, union sigval v)
+static void release(void);
+
+/* the main thread's mask set (a handler that runs in it): what it was */
+static uint32_t process_mask(uint32_t to)
+{
+  uint32_t was;
+  pthread_mutex_lock(&lock);
+  was = blocked;
+  blocked = to;
+  if (blocked != was) tell();
+  pthread_mutex_unlock(&lock);
+  return was;
+}
+
+/* a handler in another thread (the signal thread's, a timer's) blocks m
+   while it runs, add 1, or no more, add -1: counted, the main thread's mask
+   left alone (it goes on meanwhile, and may change or read it; two such
+   handlers end in any order); whether one is held no more */
+static int during_change(uint32_t m, int add)       /* (the lock held) */
+{
+  uint32_t was = during_mask;
+  int sig;
+  for (sig = 1; sig < NSIG_; sig++)
+    if (m & BIT(sig)) {
+      during[sig] += add;
+      if (during[sig] > 0) during_mask |= BIT(sig); else { during[sig] = 0; during_mask &= ~BIT(sig); }
+    }
+  if (during_mask != was) tell();
+  return (was & ~during_mask) != 0;
+}
+
+static int during_add(uint32_t m, int add)
+{
+  int freed;
+  pthread_mutex_lock(&lock);
+  freed = during_change(m, add);
+  pthread_mutex_unlock(&lock);
+  return freed;
+}
+
+/* given: the context a handler with SA_SIGINFO sees (a signal sent to this
+   thread: its registers, faults.c); NULL: none (zeros) */
+static void act_in(int sig, int pid, int how, union sigval v, ucontext_t * given, int to_thread)
 {
   struct sigaction a;
-  int e = errno;
+  uint32_t more, was;
+  int e = errno, main;
   pthread_mutex_lock(&lock);
   a = acts[sig];
   if ((handlers & BIT(sig)) && (a.sa_flags & SA_RESETHAND)) {
@@ -112,8 +165,29 @@ static void act(int sig, int pid, int how, union sigval v)
     if (sig == SIGCHLD || sig == SIGWINCH || sig == SIGURG || sig == SIGCONT) return;
     __mynos_syscall(48, 1, (long)(told_handled & ~BIT(sig)), (long)told_ignored, 0, 0);
     mynos_signal(getpid(), sig);
-    __mynos_syscall(48, 1, (long)told_handled, (long)told_ignored, 0, 0);   /* (SIGTSTP: not oneself) */
+    __mynos_syscall(48, 1, (long)told_handled, (long)told_ignored, 0, 0);   /* (SIGTSTP: back after SIGCONT) */
     return;
+  }
+  /* while the handler runs, its sa_mask and the signal itself blocked
+     (not with SA_NODEFER or SA_RESETHAND), as POSIX has it; on its return
+     the mask of before, and what came meanwhile. In the main thread, its
+     mask (the process's: saved and put back, as a handler's return does;
+     it nests, and siglongjmp puts it back); in another, counted, and that
+     thread's own mask says so (sigprocmask in the handler) */
+  more = of_set(&a.sa_mask);
+  if (!(a.sa_flags & (SA_NODEFER | SA_RESETHAND))) more |= BIT(sig) & ~NEVER;
+  main = gettid() == getpid();
+  if (main) {
+    pthread_mutex_lock(&lock);
+    was = blocked;
+    pthread_mutex_unlock(&lock);
+    if (more & ~was) process_mask(was | more);
+  } else {
+    was = own_mask;
+    own_mask |= more;
+    /* (a signal sent to the process: the others' count too; one sent to this
+       thread is this thread's, and its handler may jump out) */
+    if (more && !to_thread) during_add(more, 1);
   }
   if (a.sa_flags & SA_SIGINFO) {
     siginfo_t si;
@@ -124,14 +198,102 @@ static void act(int sig, int pid, int how, union sigval v)
     si.si_code = how;
     si.si_pid = pid;
     si.si_value = v;
-    a.sa_sigaction(sig, &si, &uc);
+    a.sa_sigaction(sig, &si, given ? given : &uc);
   } else a.sa_handler(sig);
+  if (main) { if (process_mask(was) & ~was) release(); }
+  else {
+    own_mask = was;
+    if (more && !to_thread && during_add(more, -1)) release();
+  }
   pthread_mutex_lock(&lock);
   __atomic_fetch_add(&__mynos_signals_run, 1, __ATOMIC_RELEASE);
   pthread_cond_broadcast(&changed);
   pthread_mutex_unlock(&lock);
   if (__mynos_event_ops) __mynos_events_moved();        /* (poll's wait) */
   errno = e;
+}
+
+static void act(int sig, int pid, int how, union sigval v) { act_in(sig, pid, how, v, NULL, 0); }
+
+/* ---- signals sent to a thread (tgkill, pthread_kill: doc/decisions/
+   signals.md, "A signal to a given thread", mynos-m3mx.9) ----
+
+   The kernel hands one to the thread as a fault record (faults.c). Run
+   there and then, unless the thread blocks it, or is inside libmynos
+   (inside.h: it holds one of its locks); then held for the thread, and run
+   when it unblocks it or leaves libmynos. */
+
+volatile int __mynos_thread_signals;
+__thread volatile int __mynos_inside;
+__thread volatile unsigned int __mynos_thread_held;
+static __thread int thread_from[NSIG_];
+
+static uint32_t thread_mask(void) { return gettid() == getpid() ? blocked : own_mask; }
+
+/* faults.c, a record of a signal sent to this thread: 1, run it now
+   (__mynos_thread_act); 0, held */
+int __mynos_thread_now(int sig, int from)
+{
+  if (sig < 1 || sig >= NSIG_) return 0;
+  if (__mynos_inside > 0 || (thread_mask() & BIT(sig))) {
+    thread_from[sig] = from;
+    __atomic_fetch_or(&__mynos_thread_held, BIT(sig), __ATOMIC_RELAXED);
+    return 0;
+  }
+  return 1;
+}
+
+void __mynos_thread_act(int sig, int from, void * uc)
+{
+  union sigval v = { 0 };
+  act_in(sig, from, SI_TKILL, v, (ucontext_t *)uc, 1);
+}
+
+/* the registers here, roughly, for a handler run after the thread left
+   libmynos: where it is, not where the signal found it (on Linux too, a
+   thread in a call is seen "in the call") */
+static __attribute__((noinline)) void here(ucontext_t * uc)
+{
+  memset(uc, 0, sizeof *uc);
+#if defined(__x86_64__)
+  uc->uc_mcontext.gregs[REG_RSP] = (greg_t)__builtin_frame_address(0);
+  uc->uc_mcontext.gregs[REG_RBP] = (greg_t)__builtin_frame_address(0);
+  uc->uc_mcontext.gregs[REG_RIP] = (greg_t)__builtin_return_address(0);
+#endif
+  to_set(thread_mask(), &uc->uc_sigmask);
+}
+
+/* inside.h, the thread's last lock of libmynos let go; pthread_sigmask: the
+   held ones it does not block, run */
+void __mynos_thread_signals_run(void)
+{
+  /* (no mark that it runs: a handler may jump out, and the mark would stay;
+     a held one run within another's handler is one that this does not block) */
+  while (__mynos_inside == 0) {
+    uint32_t m = __mynos_thread_held & ~thread_mask();
+    ucontext_t uc;
+    int sig;
+    if (!m) break;
+    for (sig = 1; !(m & BIT(sig)); sig++) ;
+    __atomic_fetch_and(&__mynos_thread_held, ~BIT(sig), __ATOMIC_RELAXED);
+    here(&uc);
+    __mynos_thread_act(sig, thread_from[sig], &uc);
+  }
+}
+
+/* the thread pointer of t (musl's pthread_t: on x86-64 it is that thread's
+   FS base itself; as far from it as ours is from pthread_self, elsewhere) */
+static uintptr_t thread_pointer(pthread_t t)
+{
+  uintptr_t mine;
+#if defined(__x86_64__)
+  __asm__ ("movq %%fs:0, %0" : "=r"(mine));
+#elif defined(__aarch64__)
+  __asm__ ("mrs %0, tpidr_el0" : "=r"(mine));
+#else
+  return 0;
+#endif
+  return (uintptr_t)t + (mine - (uintptr_t)pthread_self());
 }
 
 /* ---- the main thread's wait ----
@@ -233,7 +395,7 @@ static void arrive(int sig, int pid, int how, union sigval v, int hand)
 {
   int keep;
   pthread_mutex_lock(&lock);
-  if ((keep = (blocked & BIT(sig)) != 0)) {
+  if ((keep = (holding() & BIT(sig)) != 0)) {
     held |= BIT(sig);
     from[sig] = pid;
     code[sig] = how;
@@ -295,6 +457,8 @@ static void forked(void)
   offering = fresh;
   offer.sig = waiting = busy = 0;
   held = told_handled = told_ignored = 0;
+  memset(during, 0, sizeof during);     /* (their threads are not the child's) */
+  during_mask = 0;
   sem = -1;
   started = 0;
   tell();
@@ -332,7 +496,7 @@ int sigaction(int sig, const struct sigaction * restrict a, struct sigaction * r
     if (a->sa_handler == SIG_IGN) { ignored |= BIT(sig); held &= ~BIT(sig); }
     else if (a->sa_handler != SIG_DFL) handlers |= BIT(sig);
     tell();
-    if (BIT(sig) & SYNC) __mynos_faults_handled((handlers & SYNC) != 0);
+    __mynos_faults_handled((handlers & SYNC) != 0, (handlers & ~SYNC) != 0);
   }
   pthread_mutex_unlock(&lock);
   return 0;
@@ -364,7 +528,7 @@ static void release(void)
     int pid, how, go;
     union sigval v;
     pthread_mutex_lock(&lock);
-    if ((go = (held & ~blocked & BIT(sig)) != 0)) held &= ~BIT(sig);
+    if ((go = (held & ~holding() & BIT(sig)) != 0)) held &= ~BIT(sig);
     pid = from[sig]; how = code[sig]; v = value[sig];
     pthread_mutex_unlock(&lock);
     if (go) act(sig, pid, how, v);
@@ -491,13 +655,15 @@ static int take_held(uint32_t m, siginfo_t * si)
   return sig;
 }
 
-/* (a signal waited for and not blocked is not held: blocked here) */
+/* (a signal waited for and not blocked is not held: held here, counted as
+   a handler's in another thread, the main thread's mask left alone: it may
+   be another thread that waits, and the main one changes its mask) */
 int sigtimedwait(const sigset_t * restrict set, siginfo_t * restrict si,
                  const struct timespec * restrict timeout)
 {
-  uint32_t m = of_set(set), was;
+  uint32_t m = of_set(set);
   struct timespec end;
-  int sig, late = 0;
+  int sig, late = 0, freed;
   if (timeout) {
     clock_gettime(CLOCK_REALTIME, &end);
     end.tv_sec += timeout->tv_sec;
@@ -505,15 +671,13 @@ int sigtimedwait(const sigset_t * restrict set, siginfo_t * restrict si,
   }
   start();
   pthread_mutex_lock(&lock);
-  was = blocked;
-  blocked |= m;
-  tell();
+  during_change(m, 1);
   while (!(sig = take_held(m, si)) && !late)
     if (!timeout) pthread_cond_wait(&changed, &lock);
     else late = pthread_cond_timedwait(&changed, &lock, &end) != 0;
-  if (blocked == (was | m)) blocked = was;
-  tell();
+  freed = during_change(m, -1);
   pthread_mutex_unlock(&lock);
+  if (freed) release();                 /* (another of them, come meanwhile) */
   if (sig) return sig;
   errno = EAGAIN;
   return -1;
@@ -640,7 +804,12 @@ int pthread_kill(pthread_t t, int sig)
   if (sig < 0 || sig >= _NSIG) return EINVAL;
   if (sig >= NSIG_) return ESRCH;
   if (pthread_equal(t, pthread_self())) return raise(sig) < 0 ? errno : 0;
-  if (!(handlers & BIT(sig)) && !(blocked & BIT(sig)) && !(ignored & BIT(sig)))
+  /* to that thread, there (a kernel that cannot: as before) */
+  if ((handlers & BIT(sig)) && !(ignored & BIT(sig))) {
+    uintptr_t tp = thread_pointer(t);
+    if (tp && mynos_faultCall(MYNOS_FAULTS_KILL, tp, (unsigned long)sig) == 0) return 0;
+  }
+  if (!(handlers & BIT(sig)) && !(holding() & BIT(sig)) && !(ignored & BIT(sig)))
     return mynos_signal(getpid(), sig) < 0 ? EINVAL : 0;
   {
     int r = mynos_signal(getpid(), sig);

@@ -35,6 +35,7 @@
 #define MSR_LSTAR 0xC0000082
 #define MSR_FMASK 0xC0000084
 #define MSR_FS_BASE 0xC0000100
+#define MSR_KERNEL_GS_BASE 0xC0000102
 
 static void wrmsr(uint32_t msr, uint64_t v)
 {
@@ -93,7 +94,7 @@ extern int _mynos_syscall_processes(), _mynos_syscall_kill(), _mynos_syscall_klo
 extern int _mynos_syscall_answers();
 extern int _mynos_syscall_faults(), _mynos_syscall_pager(), _mynos_syscall_procstat();
 extern int _mynos_syscall_threads(), _mynos_syscall_threadName(), _mynos_syscall_signal();
-extern int _mynos_syscall_namespace(), _mynos_syscall_signals(), _mynos_syscall_group();
+extern int _mynos_syscall_namespace(), _mynos_syscall_signals(), _mynos_syscall_group(), _mynos_syscall_user();
 extern long _mynos_syscall_region();
 extern int _mynos_syscall_enableIrq(), _mynos_syscall_disableIrq(), _mynos_syscall_pciConfig();
 extern int _mynos_syscall_setTimer();
@@ -167,7 +168,7 @@ static const struct call natives[NCALLS] = {
   [45] = { C(_mynos_syscall_setTime) }, [46] = { C(_mynos_syscall_signal) },
   [47] = { C(_mynos_syscall_namespace) }, [48] = { C(_mynos_syscall_signals) },
   [49] = { C(_mynos_syscall_exec) }, [50] = { C(_mynos_syscall_group) },
-  [51] = { C(native_faults), 1 },
+  [51] = { C(native_faults), 1 }, [52] = { C(_mynos_syscall_user) },
   [100] = { C(_mynos_syscall_enableIrq) }, [101] = { C(_mynos_syscall_disableIrq) },
   [103] = { C(_mynos_syscall_pciConfig) }, [104] = { C(native_fb) }, [107] = { C(native_acpi) },
   [200] = { C(__OS_threadCreate) }, [201] = { C(native_threadExit), 1 },
@@ -299,17 +300,28 @@ static long l_times(long buf)
 static long l_brk(long addr) { (void)addr; return 0; }
 static long l_readlink(long path, long buf, long size) { return -2; }
 
-/* arch_prctl: the thread's TLS is FS's base */
+/* arch_prctl: the thread's TLS is FS's base; GS's, 64-bit Windows code's
+   thread block (Wine, mynos-m3mx.5). An address in the program's space
+   only, as Linux's (EPERM): a value that is not canonical makes wrmsr
+   fault, here, in the kernel. GS's goes in MSR_KERNEL_GS_BASE: in the
+   kernel, swapgs has put the program's there */
 static long l_arch_prctl(long code, long addr)
 {
+  if ((code == 0x1001 || code == 0x1002) && (unsigned long)addr >= USER_AREA_END)
+    return -1;
   if (code == 0x1002) {                         /* ARCH_SET_FS */
     currThread->fs_base = addr;
     wrmsr(MSR_FS_BASE, addr);
     return 0;
   }
-  if (code == 0x1003) {                         /* ARCH_GET_FS */
+  if (code == 0x1001) {                         /* ARCH_SET_GS */
+    currThread->gs_base = addr;
+    wrmsr(MSR_KERNEL_GS_BASE, addr);
+    return 0;
+  }
+  if (code == 0x1003 || code == 0x1004) {       /* ARCH_GET_FS, ARCH_GET_GS */
     if (!__mem_userArea((void *)addr, 8)) return -14;
-    *(long *)addr = currThread->fs_base;
+    *(long *)addr = code == 0x1003 ? currThread->fs_base : currThread->gs_base;
     return 0;
   }
   return -22;

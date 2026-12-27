@@ -38,6 +38,7 @@
 #include <sys/wait.h>
 #include <mynos.h>
 #include "fdhooks.h"
+#include "inside.h"
 
 extern char ** environ;
 

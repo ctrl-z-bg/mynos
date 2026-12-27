@@ -14,6 +14,9 @@
 # - then a publication from a tree of 2.1 (foo 1.2, qux 1.0, both 2.1):
 #   index-2.1.json gets them, index.json (1.0's pkg reads it) and
 #   index-2.0.json stay as they were;
+# - ONLY=foo: foo 1.3 alone, qux as published though built anew;
+# - an archive that no index names any more stays; PRUNE=1 removes it
+#   (mynos-5kxj);
 # - DRY_RUN=1 changes neither the clone nor the release.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -139,4 +142,26 @@ PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 "$root/tools/pkg-publish.s
     { cat "$w/run21.out"; echo "FAIL  pkgpublish: tools/pkg-publish.sh (2.1) failed"; exit 1; }
 check "a tree of 2.1: index-2.1.json foo 1.2, qux 1.0 ($(v index-2.1.json))" '[ "$(v index-2.1.json)" = "foo=1.2 qux=1.0" ]'
 check "a tree of 2.1: index.json and index-2.0.json as they were, the docs too" 'cmp -s "$w/clone/index.json" "$w/index.json.before" && cmp -s "$w/clone/index-2.0.json" "$w/index-2.0.json.before" && [ "$(cat "$w/clone/docs/foo.md")" = foo ]'
+# foo 1.3 alone: qux, built anew (another hash), stays as published; foo
+# 1.0's archive, which no index names since the first publication, stays
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm second
+python3 - "$w" <<'PY'
+import hashlib, json, os, sys
+s = os.path.join(sys.argv[1], "src21"); i = json.load(open(os.path.join(s, "index.json")))
+for p in i["packages"]:
+    d = open(os.path.join(s, p["archive"]), "rb").read() + b"\0" * 512
+    if p["name"] == "foo": p["version"] = "1.3"
+    h = hashlib.blake2b(d, digest_size=32).hexdigest()
+    p.update({"size": len(d), "blake2b-256": h, "archive": "packages/%s-%s-%s.tar" % (p["name"], p["version"], h[:12])})
+    open(os.path.join(s, p["archive"]), "wb").write(d)
+json.dump(i, open(os.path.join(s, "index.json"), "w"), indent=1)
+PY
+qux=$(grep -o "packages/qux-[^\"]*" "$w/clone/index-2.1.json")
+PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 ONLY=foo "$root/tools/pkg-publish.sh" "$w/clone" > "$w/only.out" 2>&1 || cat "$w/only.out"
+check "ONLY=foo: foo 1.3, qux as published ($(v index-2.1.json))" '[ "$(v index-2.1.json)" = "foo=1.3 qux=1.0" ] && grep -q "$qux" "$w/clone/index-2.1.json" && [ "$(ls "$w/clone/packages" | grep -c "^qux-")" = 1 ]'
+check "an archive no index names stays, and is counted" 'ls "$w/clone/packages" | grep -q "^foo-1.0-" && grep -q " [1-9][0-9]* that no index names kept" "$w/only.out" && ! git -C "$w/clone" status --short | grep -q "^ *D"'
+check "ONLY: a name that was not built is an error" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 ONLY=nofoo "$root/tools/pkg-publish.sh" "$w/clone" > "$w/nofoo.out" 2>&1 && grep -q "not in .*nofoo" "$w/nofoo.out"'
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm third
+PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 ONLY=foo PRUNE=1 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/prune.out" 2>&1 || cat "$w/prune.out"
+check "PRUNE=1 removes it, not what an index names" '! ls "$w/clone/packages" | grep -q "^foo-1.0-" && ls "$w/clone/packages" | grep -q "^bar-0.1-"'
 if [ "$fails" = 0 ]; then echo "pkgpublish: all checks passed"; else echo "pkgpublish: $fails checks FAILED"; exit 1; fi

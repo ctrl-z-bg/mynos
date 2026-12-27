@@ -69,7 +69,8 @@ signals of the processor, with `sigaltstack` (D.8). What is not there: a directo
 permissions and dates are kept where the file system has them (E.7, E.9: ext2 and
 tmpfs all, FAT the date and whether a file may be written): elsewhere
 `chmod`, `chown` and `utime` do nothing and `link` and `symlink` fail
-(`EPERM`). Permissions and owners stop nobody. A symbolic link is followed by
+(`EPERM`). Permissions and owners are enforced on an ext2 system disk; `access`
+answers as `open` does, and `getpwnam`, `getgrgid` and their kin ask userd. A symbolic link is followed by
 `libmynos`, not by the service; `..` after one is taken by the text
 (`a/link/..` is `a`), unlike on Unix. `/dev` has `null`, `zero`, `full`, `random`,
 `urandom`, `tty`, `stdin`, `stdout`, `stderr` and `fd/N`, for programs

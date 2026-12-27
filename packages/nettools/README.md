@@ -49,11 +49,13 @@ at each boot (they are off at boot until then); `init` starts them again
 if they end, and `service log sshd` shows what they wrote. On a MyNOS
 before the services' management (2.1 before 2026-12-12), `sshd &`. Who may log in:
 
-- `/etc/secrets/ssh/passwd`: lines `USER PASSWORD`. The passwords are in clear,
-  for now: anyone who can read the disk can read them.
+- where MyNOS has users (`user`; after 2.1): each with its password, or a key in
+  its `~/.ssh/authorized_keys`; the session is that user's. What follows is then
+  the first user's, under a name that is nobody else's;
+- `/etc/secrets/ssh/passwd`: lines `USER PASSWORD`. The passwords are in clear:
+  anyone who can read the disk can read them.
 - `/etc/secrets/ssh/authorized_keys`: OpenSSH's lines of public keys
-  (`ssh-ed25519 AAAA... comment`), good for any user name. MyNOS has one
-  user: whoever logs in has the whole system.
+  (`ssh-ed25519 AAAA... comment`), good for any user name.
 
 Without either file, `sshd` does not start, and says so. To log in with
 your key, put your public line (`~/.ssh/id_ed25519.pub`) into
@@ -282,6 +284,11 @@ into the other's `/etc/ipc/peers`. sshd lets those keys log in as the
 user `ipc`, only to reach ipcd (no shell, no files). `/etc/ipc/group`
 (`NAME SECRET`) keeps to one group's machines (an HMAC on each
 announcement).
+
+Where the machine that offers has several users, a program of ale's there is
+ale's here: the same name is the same person (since 1.22). `ipc open NAME`, an
+administrator's, lets that machine call every service in full, as the system's
+own programs; `ipc close NAME` ends it.
 
 (A machine whose disk is ext2 has `ext2` where the others have `fatfs`, in
 `exports` and `import`; since 1.18. Its place is `/net/NAME/disk` all the same.)

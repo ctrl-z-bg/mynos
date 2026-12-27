@@ -203,7 +203,9 @@ static const wire_request_doc requests[] = {
   { 1, "readlink", "path:S", "S", "What a symbolic link says (not this service)." },
   { 0, "finish", "U", "U",
     "init's alone, before the power goes: all is written (not this service: "
-    "nothing is)." }
+    "nothing is)." },
+  { 1, "access", "(path:S,what:I,pid:I)", "U",
+    "Whether the caller may, as open would say (not this service: all is read)." }
 };
 
 static void describe(int channel)
