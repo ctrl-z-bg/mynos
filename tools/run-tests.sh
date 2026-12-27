@@ -3542,6 +3542,17 @@ s7_packages() {
     # next command lost its first letter)
     waitfor "services: pkghello" 60
     shcmd 'cat /tmp/pkghello.svc /usr/local/pkg/services/pkghello.rc' 20
+    # pkgsrc's packages (mynos-7wqy.37, tests/pkgsrc/make.sh): pkgtwo needs
+    # pkgone; their files in /usr/local, a library's name (a symbolic link,
+    # or on FAT a copy), a hard link (or a copy), the configuration's example
+    # put in place; removed, all gone but the configuration changed meanwhile
+    tools/type-keys.py "$mon7" 'pkg install pkgtwo; pkgtwo; pkgtwo-too; cat /usr/local/etc/pkgtwo.conf /usr/local/lib/libone.so.1\n'
+    waitfor "not a real library" 60
+    # neither way over another package's files: a pkgsrc package's file that
+    # is pkghello's command, a command of MyNOS's package that is pkgtwo's
+    # file; both refused, before anything changed
+    shcmd 'pkg install pkgclash; echo clash-$?; pkg install pkgtwoclash; echo clash2-$?; cat /usr/local/bin/pkghello' 30
+    shcmd 'pkg list -i; echo pkgtwo-$((40 + 2)) >> /usr/local/etc/pkgtwo.conf; pkg remove pkgtwo pkgone; ls /usr/local/lib /usr/local/share/pkgtwo /usr/local/bin/pkgtwo; cat /usr/local/etc/pkgtwo.conf; echo pkgsrc-done' 30
     # packages this MyNOS cannot run (mynos-dlno): one for a newer MyNOS,
     # one of native programs of an older one: refused, nothing downloaded
     shcmd 'pkg install pkgnewer; echo newer-$?; pkg install pkgolder; echo older-$?' 20
@@ -4172,6 +4183,24 @@ if [ -f system/ramdisk.dsk ]; then
     expect "category: System"                          # ... its category
     expect "start /usr/local/pkg/pkghello/bin/pkghello --service"
     reject "pkghello: unexpected argument"             # #!!: no script path
+    expect "pkg: pkgtwo needs pkgone"                   # pkgsrc's packages...
+    expect "pkg: pkgone 1.0 installed (pkgsrc, "
+    expect "pkg: pkgtwo 1.0 installed (pkgsrc, "
+    expect "pkgtwo's configuration"                    # the example put in place
+    expect "not a real library"                        # the library's name
+    expect "pkg: pkgclash: /usr/local/bin/pkghello is pkghello's"   # neither way...
+    expect "clash-1"
+    expect "pkg: pkgtwoclash: /usr/local/bin/pkgtwo is pkgtwo's"
+    expect "clash2-1"
+    expect "#!!/usr/local/pkg/pkghello/bin/pkghello"   # ... pkghello's command as it was
+    reject "pkgclash   1.0      pkgsrc"
+    reject "pkgtwoclash 1.0      native"
+    expect "pkgtwo     1.0      pkgsrc, "              # pkg list -i
+    expect "pkg: pkgtwo removed"
+    expect "pkg: pkgone removed"
+    expect "pkgtwo-42"                                 # changed: it stays
+    reject "a-file-whose-path"                         # its folder gone with it
+    reject "libone.so.1.0"
     expect "pkg: pkgnewer 1.0 needs MyNOS 99.1.2 or later (this is "   # a newer MyNOS's
     expect "newer-1"
     reject "pkg: pkgnewer needs pkgsvc"                # nothing installed for it

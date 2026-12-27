@@ -5776,3 +5776,19 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-27** — `ldso-tls` (be8ce10a) and `pkgsrc-shared` (19349d57) into next, whole round
   on 19349d57: i386 609 ok, x86-64 651 with MyNOX's, aarch64 632, x86-64 on an ext2 system
   disk 612, 0 FAIL. It has all of 2026-12-26 and 27's work: the commit to take for `main`.
+- **2026-12-27** — pkg installs pkgsrc's packages (mynos-7wqy.37): index
+  entries `"kind": "pkgsrc"` (`tools/pkg-build-pkgsrc.sh`), their files in
+  `/usr/local`, links (copies on FAT), CONF_FILES, `@pkgdep`; removal. A test
+  in lane g (`tests/pkgsrc/make.sh`). Where they are published: to decide.
+- **2026-12-27** — pkgsrc for the i386 and AArch64 (mynos-7wqy.38,
+  `ports/pkgsrc/arch.sh`): Lua, zlib, less, git and its dependencies, static;
+  git in 7 minutes on each; Lua, git and less run on MyNOS i386 and AArch64.
+- **2026-12-27** — The i386's shared libc has musl's names of 32-bit times
+  (`stat`, `time`, `mktime`: `obj/compat`), which configure tests link
+  (pkgsrc's less, shared, mynos-7wqy.38).
+- **2026-12-27** — pkgsrc's packages for MyNOS are shared by default
+  (Cesare's choice, mynos-7wqy.39; `MYNOS_SHARED=no`: static), to be
+  published in a release `pkgsrc-2.1`. The trial's set built shared for the
+  three processors and installed by pkg on MyNOS itself from a local
+  repository (Lua, run, removed).
+

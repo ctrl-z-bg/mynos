@@ -5858,3 +5858,91 @@ handler. A loader is tried by programs not ours, with their habits
 (symbolic links for libraries): one ported program found in an hour what
 the loader's own tests had not.
 
+## 2026-12-27 — pkg installs pkgsrc's packages (mynos-7wqy.37)
+
+**What.** The first way of doc/decisions/pkgsrc.md: pkg itself, not
+pkgsrc's pkg_add, so that MyNOS and MyNOX have one package tool, one index
+and one Packages window. A pkgsrc package lives in the shared prefix its
+programs were built for (git looks in `/usr/local/libexec/git-core`), not
+in its own folder as pkg's native packages: the files go into
+`/usr/local`, and what remove needs (`+CONTENTS`, `+INSTALL`) into
+`/usr/local/pkg/NAME`.
+
+**Choices.** pkg reads the tar itself, as it does its own archives, now
+with what pkgsrc's have: pax headers (bsdtar's long paths), symbolic links
+(a library's names: `libz.so.1 -> libz.so.1.0.2`), hard links (git's
+commands, 150 names of one program), modes. FAT has no links: a copy
+instead. No package's files are written over by another's, either way
+(found by the next session's reading): a pkgsrc package whose file is
+the command of one of MyNOS's own packages (its `#!!` script, its bytecode)
+is refused, and so is one of MyNOS's packages whose command is a pkgsrc
+package's file; a symbolic link in `/usr/local/bin` is taken away, never
+written through. Whatever needs the archive alone (its packing list, its
+prefix, those conflicts) is checked before an older version goes: an
+upgrade refused leaves the package as it was.
+pkgsrc's install script is not run: MyNOS's sh is not POSIX's,
+and in MyNOX it would need pkgsrc's tools; what it does for files is
+written in its own comments (`# FILE: etc/x.conf c share/examples/x.conf
+0644`, `# DIR:`), and pkg does that. A file another installed package
+lists is not written over.
+
+**Checked.** `tests/pkgsrc/make.sh` makes two packages as pkgsrc does
+(GNU tar's pax format, a long path, a symbolic and a hard link, a
+configuration, a dependency); lane g installs, runs, lists and removes
+them on the three architectures. By hand in MyNOX (ext2), the static
+trial's real packages from a local repository: `pkg install git-base lua54
+less` brought their 15 (curl, OpenSSL, ncurses...), git's 148 symbolic
+links, OpenSSL's configuration from its example; Lua, less and a git commit
+ran; `pkg remove` of the three took the other twelve with them (installed
+for them) and left `/usr/local` as it was. Two things found on the way: pkg
+judged a package without a `package.json` unreadable and kept everything
+"needed", so a pkgsrc package gets a small one (its kind, its
+dependencies); and the folders its install script made (`# DIR:`) go too
+when empty.
+
+**Lesson.** Reading the format pkgsrc already documents (pkg_create(1),
+its install scripts' comments) was less than porting its tools, and keeps
+one way in.
+
+## 2026-12-27 — pkgsrc for the i386 and AArch64 (mynos-7wqy.38)
+
+**What.** The same packages as the x86-64 trial (Lua, zlib, less, git and
+its dependencies) for the i386 and AArch64, static, with the container's
+musl-cross-make compilers; run on MyNOS itself (MyNOX is x86-64 only):
+Lua, git and less on both.
+
+**Two surprises.**
+- `bmake MYNOS_SHARED=no package` built a shared cross libtool: pkgsrc
+  builds a dependency in a make of its own, which reads `mk.conf` and not
+  the first make's command line; `mk.conf` still had the shared trial's
+  `yes`. The kind goes into `mk.conf` for the run (`arch.sh`).
+- ncurses' configure on AArch64: "the build-compiler /usr/bin/gcc works...
+  no": the build machine's gcc took the first `ld` it found, the cross one
+  a package's tools put on PATH. x86-64's and the i386's binutils link for
+  x86-64 too, so the x86-64 trial never saw it; AArch64's do not.
+  `NATIVE_CC` is a gcc that looks in `/usr/bin` first (`-B/usr/bin/`).
+
+**Lesson.** A trial on one processor proves the recipe for that one: two
+of its parts worked by chance (a variable that happened to match, a linker
+that happened to know x86-64).
+
+## 2026-12-27 — The i386's shared libc lacked the names of 32-bit times (mynos-7wqy.38)
+
+**Symptom.** pkgsrc's less, built shared for the i386, did not compile:
+"implicit declaration of function 'fchmod'". Static it did, and shared on
+x86-64 and AArch64.
+
+**Diagnosis.** less's configure had found no `stat` (`HAVE_STAT` unset),
+so it left out `<sys/stat.h>`. A configure test links `char stat();`: on
+the 32-bit processors musl's headers name the call `__stat_time64`, and
+`stat`, `time`, `mktime` and the rest are kept, for such links and older
+programs, in `compat/time32`. musl's own libc has them; ours did not:
+`build-libc.sh` took the objects of `obj/src` and `obj/ldso`, not
+`obj/compat`. 63 objects, on the i386 only (x86-64 and AArch64 have none).
+
+**Fix.** `obj/compat` taken too, where there is one. Lane a on the i386
+(tests/dyn) passes; pkgsrc's set for the i386 built again from scratch.
+
+**Lesson.** Making a library "musl's objects but ours" needs musl's list
+of objects, not a guess of it.
+

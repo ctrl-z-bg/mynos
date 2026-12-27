@@ -198,6 +198,28 @@ pkg's native packages (binary-packages.md, choice 5). Two ways:
 The prefix: `/usr/local` in the trial (MyNOX's disk keeps it, ext2-
 system-disk.md); pkgsrc's custom is `/usr/pkg`.
 
+**Done (mynos-7wqy.37, the first way)**: an index entry `"kind": "pkgsrc"`,
+an archive for each processor as a native package's;
+`tools/pkg-build-pkgsrc.sh OUTDIR ARCHIVE.tgz...` makes them from pkgsrc's
+`.tgz` (`@name`, `@pkgdep` by name, `+COMMENT`, `MACHINE_ARCH`, the
+commands in `bin/`) and adds them to the generation's index. pkg reads the
+archive's tar itself (pax headers: bsdtar's long names), refuses files
+outside `+CONTENTS` or another package's, writes the files in `/usr/local`
+with their modes (nor a command of MyNOS's own packages, nor do those
+write over a pkgsrc file: both refused, with the owner's name, before an
+older version goes), keeps `+CONTENTS` and the rest in `/usr/local/pkg/NAME`;
+symbolic and hard links, or copies on FAT; from `+INSTALL`, without
+running it (MyNOS's sh is not POSIX's), its `# DIR:` (made) and `# FILE:
+... c EXAMPLE` lines (CONF_FILES: copied if not there; removed with the
+package only if unchanged); `@exec` not run, said. Removed: its files, the
+folders they leave empty. The suite's lane g installs and removes two
+packages made as pkgsrc makes them (`tests/pkgsrc/make.sh`); by hand in
+MyNOX, the trial's git, Lua and less with their 15 packages, installed,
+run and removed. Not done:
+where pkgsrc's packages are published (a release beside the native
+ones', `pkgsrc-GEN`?), and building the index from a real pkgsrc run:
+the publisher's, Cesare's.
+
 ## What was not tried
 
 The i386 and AArch64 (the same files, another `CROSS_MACHINE_ARCH` and
@@ -263,8 +285,56 @@ ncurses, editline and OpenSSL are smaller than the static programs that
 each carried them; a package with one library and no programs (zlib) is a
 little bigger (the `.so` beside the `.a`).
 
+**Decided (Cesare, 2026-12-27): shared** is the default for pkgsrc's
+packages for MyNOS (`MYNOS_SHARED=no` still builds static); MyNOS's own
+programs of the system, and those secretsd knows by name, stay static
+(loader.md). **Published** in a release `pkgsrc-2.1` of mynos-packages,
+beside `native-2.1`, their entries in `index-2.1.json` (`"kind":
+"pkgsrc"`, which the pkgs before mynos-7wqy.37 leave out); each
+publication still asked of Cesare.
+
+The trial's set built shared for the three (git-base 22.7, 24.9 and 22.3
+MB on x86-64, the i386 and AArch64; 41, 44 and 41 MB the 15 packages), and
+installed by pkg on MyNOS itself (its FAT disk: the libraries' symbolic
+links as copies) from a local repository: Lua and its two libraries,
+installed, run, removed, on each (`ports/pkgsrc/tryboot-pkg.sh`). On the
+way, the i386's shared libc lacked musl's names of 32-bit times (`stat`,
+`time`...: JOURNAL-next), which configure tests link.
+
 Not yet tried shared: Emacs (its build runs what it builds), C++ programs
 (libstdc++ shared would be MyNOS's to carry), i386 and AArch64 (.38).
+
+## The other processors (mynos-7wqy.38)
+
+The container's musl-cross-make compilers for the i386 and AArch64,
+`tooldir.sh` told which (`MYNOS_ARCH`: compilers named as pkgsrc names
+the processor, `i486-pc-linux-musl` for the i386; the processor's MyNOS
+tree for libmynos), `mk.conf.mynos` with `CROSS_MACHINE_ARCH` (a tool
+folder and a cross root for each; OpenSSL's names, `linux-elf`,
+`linux-aarch64`), `ports/pkgsrc/arch.sh ARCH PKGPATH...`. The build
+machine's tools are the x86-64 run's. Static (the default until
+decided); Lua first, on each, then the rest.
+
+| | i386 | AArch64 |
+|---|---|---|
+| Lua (with ncurses, editline, the cross libtool) | 57 s | 57 s |
+| zlib, less | 2 s, 7 s | 2 s, 8 s |
+| git and its 11 (curl, OpenSSL...) | 6 min 42 s | 7 min 23 s |
+| git-base's package | 41.4 MB | 40.8 MB |
+
+Run on MyNOS itself (MyNOX is x86-64 only), from its FAT32 disk: Lua (a
+script with a table of 100,000), `git --version`, `less --version`, on
+the i386 (KVM) and AArch64 (emulated).
+
+Two things the x86-64 run did not show:
+- what pkgsrc builds as a dependency (the cross libtool too) does not get
+  bmake's command line: `MYNOS_SHARED=no` given there, the cross libtool
+  read `yes` from `mk.conf` and every library was to be shared. `arch.sh`
+  writes the kind into `mk.conf` for its run.
+- a package's configure builds a program for the build machine (ncurses'
+  `BUILD_CC`): the build machine's gcc found the cross `ld` on PATH, which
+  for x86-64 and the i386 can link for x86-64 too, by chance, and for
+  AArch64 cannot. `NATIVE_CC` is `/t/native/gcc`, gcc with `-B/usr/bin/`.
 
 ## The choice
 
@@ -276,7 +346,7 @@ MyNOS, with this plan, in order (mynos-7wqy, beads below):
 2. The other architectures: i386 and AArch64, the same files with
    another compiler and machine.
 3. Static only, or MyNOS's shared libraries (its loader, `ld-mynos`):
-   Tcl's bundled modules, Python's.
+   Tcl's bundled modules, Python's. **Shared** (below).
 4. Python (and Perl).
 5. What is ported by hand built through pkgsrc instead: SDL with MyNOS's
    video and sound drivers (ports/sdl, sdl2), then DOSBox (and DOSBox-X)

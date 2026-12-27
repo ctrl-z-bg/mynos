@@ -14,10 +14,11 @@ GROUPADD?=	/bin/false
 CPP_PRECOMP_FLAGS?=	# unset
 DEF_UMASK?=		022
 DEFAULT_SERIAL_DEVICE?=	/dev/null
-# MYNOS_SHARED=yes in mk.conf (mynos-7wqy.39): shared libraries and
-# dynamic programs, by MyNOS's loader (doc/decisions/loader.md), with
-# tooldir.sh's compilers made the same way; else static programs only.
-.if ${MYNOS_SHARED:U} == "yes"
+# Shared libraries and dynamic programs, by MyNOS's loader
+# (doc/decisions/loader.md), with tooldir.sh's compilers made the same
+# way: the default (Cesare, 2026-12-27, mynos-7wqy.39); MYNOS_SHARED=no in
+# mk.conf, static programs only.
+.if ${MYNOS_SHARED:Uyes} != "no"
 EXPORT_SYMBOLS_LDFLAGS?=	-Wl,-E
 .else
 EXPORT_SYMBOLS_LDFLAGS?=	# no dynamic symbol table
@@ -48,7 +49,7 @@ _OPSYS_HAS_INET6=	no	# netd has IPv4 only
 _OPSYS_HAS_JAVA=	no
 _OPSYS_HAS_MANZ=	no
 _OPSYS_PTHREAD_AUTO=	yes	# in the C library (musl)
-.if ${MYNOS_SHARED:U} == "yes"
+.if ${MYNOS_SHARED:Uyes} != "no"
 _OPSYS_SHLIB_TYPE=	ELF	# libc.mynos.2.so's loader (musl's)
 .else
 _OPSYS_SHLIB_TYPE=	none	# static programs only (as FreeMiNT)
@@ -74,7 +75,7 @@ OPSYS_HAS_SENDFILE=	# defined
 OPSYS_HAS_POSIX_SPAWN=	# defined
 
 # No shared libraries: libtool's packages build static ones only.
-.if ${MYNOS_SHARED:U} != "yes"
+.if ${MYNOS_SHARED:Uyes} == "no"
 .if defined(GNU_CONFIGURE) || defined(USE_LIBTOOL)
 CONFIGURE_ARGS+=	--disable-shared --enable-static
 .endif

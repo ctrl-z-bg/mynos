@@ -6,27 +6,38 @@
 # the compilers' own sysroot, where pkgsrc installs the dependencies.
 # T is MyNOS's x86-64 tree.
 #
-# MYNOS_SHARED=yes (mynos-7wqy.39): dynamic programs and shared libraries
-# instead, as loader.md has them: position-independent, linked to MyNOS's
+# Dynamic programs and shared libraries (the default, mynos-7wqy.39;
+# MYNOS_SHARED=no: static), as loader.md has them: position-independent, linked to MyNOS's
 # libc.mynos.2.so (musl and libmynos in one), started by /lib/ld-mynos;
 # the cross root's C library and start files are then MyNOS's own.
+#
+# MYNOS_ARCH (mynos-7wqy.38): x86_64 (the default), i386 or aarch64; the
+# compilers are named as pkgsrc names that processor (i486-pc-linux-musl
+# for the i386), T is its MyNOS tree (/mynos for the i386, which builds in
+# the sources).
 set -eu
-D=$1; R=$2; T=${T:-/mynos/build/x86_64/tree}; K=$D/kh; MYNOS_ARCH=x86_64
-X=/opt/cross/bin/x86_64-linux-musl
+D=$1; R=$2; K=$D/kh; MYNOS_ARCH=${MYNOS_ARCH:-x86_64}
+case $MYNOS_ARCH in
+    x86_64)  m=x86_64-linux-musl  P=x86_64-pc-linux-musl  t=/mynos/build/x86_64/tree ;;
+    i386)    m=i686-linux-musl    P=i486-pc-linux-musl    t=/mynos ;;
+    aarch64) m=aarch64-linux-musl P=aarch64-pc-linux-musl t=/mynos/build/aarch64/tree ;;
+    *) echo "tooldir.sh: no processor $MYNOS_ARCH" >&2; exit 2 ;;
+esac
+T=${T:-$t}
+X=/opt/cross/bin/$m
 MYNOS_CC=$X-gcc
 . /mynos/ports/target.sh
 # (readlink: musl's realpath asks for it after libmynos has been searched,
 # and would get musl's, a call MyNOS has not: ports/dosbox)
 TARGET_LDFLAGS="$TARGET_LDFLAGS -Wl,-u,readlink"
-P=x86_64-pc-linux-musl
 mkdir -p $D/bin
 for c in gcc g++; do
 cat > $D/bin/$P-$c <<EOS
 #!/bin/sh
 # MyNOS's compiler: musl's, libmynos's headers first, a static program of
-# MyNOS's when it links. (-shared: MyNOS has no shared libraries.)
+# MyNOS's when it links. (-shared: none in a static build, MYNOS_SHARED=no.)
 link=yes
-for a; do case \$a in -c|-S|-E|-M|-MM) link= ;; -shared) echo "\$0: MyNOS has no shared libraries" >&2; exit 1 ;; esac; done
+for a; do case \$a in -c|-S|-E|-M|-MM) link= ;; -shared) echo "\$0: a static build (MYNOS_SHARED=no): no shared libraries" >&2; exit 1 ;; esac; done
 [ \$# -gt 0 ] || link=
 # (the build machine's headers and libraries, never MyNOS's: itcl's
 # configure was given -I/usr/include by Tcl's; -lc dropped when linking: the
@@ -44,7 +55,7 @@ else
 fi
 EOS
 done
-if [ "${MYNOS_SHARED:-}" = yes ]; then
+if [ "${MYNOS_SHARED:-yes}" != no ]; then
 L=$T/loader/out
 DYNLINK="-Wl,--dynamic-linker=/lib/libc.mynos.2.so -Wl,-z,max-page-size=4096 -Wl,--hash-style=gnu -Wl,--build-id=none"
 CRTB=$($X-gcc -print-file-name=crtbeginS.o)
@@ -90,10 +101,15 @@ ln -sf $P-gcc $D/bin/$P-cc
 ln -sf $P-g++ $D/bin/$P-c++
 for t in ar as ld nm objcopy objdump ranlib readelf strip; do ln -sf $X-$t $D/bin/$P-$t; done
 chmod +x $D/bin/$P-gcc $D/bin/$P-g++ $D/bin/$P-cpp
+# the build machine's compilers (NATIVE_CC, a package's BUILD_CC): its own
+# programs first, /usr/bin's ld; else the cross ld a package's tools put on
+# PATH is the one found (AArch64's cannot link for this machine)
+mkdir -p /t/native
+for c in gcc g++; do printf '#!/bin/sh\nexec /usr/bin/%s -B/usr/bin/ "$@"\n' $c > /t/native/$c; chmod +x /t/native/$c; done
 # the cross root: pkgsrc gives the compilers --sysroot=R
-S=/opt/cross/x86_64-linux-musl
+S=/opt/cross/$m
 mkdir -p $R/usr
-if [ "${MYNOS_SHARED:-}" = yes ]; then
+if [ "${MYNOS_SHARED:-yes}" != no ]; then
   # (the C library and its start files MyNOS's: libc.so is libc.mynos.2.so,
   # whose name the programs keep; libm, libpthread... empty, as musl's)
   for d in include; do ln -sfn $S/$d $R/$d; ln -sfn $S/$d $R/usr/$d; done
