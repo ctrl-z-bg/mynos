@@ -167,6 +167,41 @@ and delay = { mutable d : int; mutable buf : float array; mutable pos : int }
 
 let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live; delays = Hashtbl.create 8; lead = 0; synths = Hashtbl.create 4 }
 
+(* ---- each track's spectrum as heard (after its fader), for the EQ's
+   masking view (mynos-dchy.29): sixth-octave bands from 25 Hz, from a
+   4096-frame FFT about twelve times a second, falling 3 dB a look ---- *)
+let spec_n = 4096
+let spec_bands = 58
+let band_hz k = 25. *. (2. ** (float k /. 6.))
+type tspec = { ring : float array; mutable pos : int; bands : float array }
+let spectra : (int, tspec) Hashtbl.t = Hashtbl.create 8
+let spectra_lock = Mutex.create ()
+let spec_window = Array.init spec_n (fun i -> 0.5 *. (1. -. cos (2. *. Float.pi *. float i /. float spec_n)))
+let take_spectrum tid = Mutex.protect spectra_lock (fun () -> Option.map (fun s -> Array.copy s.bands) (Hashtbl.find_opt spectra tid))
+let spec_feed rate tid (l : float) (r : float) =
+  let s = match Hashtbl.find_opt spectra tid with
+    | Some s -> s
+    | None -> let s = { ring = Array.make spec_n 0.; pos = 0; bands = Array.make spec_bands (-200.) } in
+      Mutex.protect spectra_lock (fun () -> Hashtbl.replace spectra tid s); s in
+  s.ring.(s.pos) <- 0.5 *. (l +. r);
+  s.pos <- s.pos + 1;
+  if s.pos = spec_n then begin
+    s.pos <- 0;
+    let re = Array.mapi (fun i x -> x *. spec_window.(i)) s.ring and im = Array.make spec_n 0. in
+    Spectrum.fft re im;
+    let acc = Array.make spec_bands 0. in
+    for b = 1 to spec_n / 2 do
+      let f = float b *. float rate /. float spec_n in
+      let k = int_of_float (Float.floor (6. *. Float.log2 (f /. 25.) +. 0.5)) in
+      if k >= 0 && k < spec_bands then acc.(k) <- acc.(k) +. (re.(b) *. re.(b) +. im.(b) *. im.(b))
+    done;
+    (* (dBFS: a full-scale sine 0 in its band) *)
+    let norm = 4. /. (float spec_n *. float spec_n *. 0.25) in
+    Mutex.protect spectra_lock (fun () ->
+        Array.iteri (fun k a -> let d = if a <= 0. then -200. else 10. *. log10 (a *. norm) in
+                      s.bands.(k) <- Float.max d (s.bands.(k) -. 3.)) acc)
+  end
+
 (* the SoundFonts loaded (Euterpe loads them, in a thread: never here) *)
 let fonts : (string, Sf2.font) Hashtbl.t = Hashtbl.create 2
 let fonts_lock = Mutex.create ()
@@ -357,7 +392,8 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
         if Float.abs r > !pr then pr := Float.abs r
       end;
       out.(2 * f) <- out.(2 * f) +. l;
-      out.(2 * f + 1) <- out.(2 * f + 1) +. r
+      out.(2 * f + 1) <- out.(2 * f + 1) +. r;
+      if st.live && not tr.bus then spec_feed st.rate tr.tid l r
     done;
     if measure then
       Mutex.protect levels_lock (fun () ->
@@ -391,6 +427,7 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
           tr.clips;
         (* (its effects, also where it has no clip now: a reverb's tail) *)
         let midi = render_midi st p tr tb t n in
+        if tr.invert then for i = 0 to 2 * n - 1 do tb.(i) <- -. tb.(i) done;
         if (tr.fx <> [] || any || midi) && not tr.fx_off then chain st tr.fx tb n;
         out_track tr
       end)

@@ -72,6 +72,8 @@ typedef struct {
      next way back to the program, and who sent the last (fault.c) */
   uint32_t sigDivert;
   pid_t sigDivertFrom;
+  /* 1: its futex wait was ended by one of them (lthreads.c: -EINTR) */
+  int futexIntr;
 } tss_t;
 
 #define THREAD_SPACE(T)        ((paddr_t)(T)->cr3)

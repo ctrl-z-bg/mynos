@@ -68,6 +68,7 @@ tss_t * threadAlloc(void) {
   tss->fpu_valid = 0;            /* a new thread: a clean FPU */
   tss->faultStack = tss->faultStackSize = 0;
   tss->sigDivert = 0;            /* (its creator's are its creator's) */
+  tss->futexIntr = 0;
   tss->pid = CURRPID;
   tss->kstack = kstack;
   tss->tid = nextTid++;

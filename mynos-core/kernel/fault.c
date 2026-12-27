@@ -55,6 +55,7 @@ int fault_hand(struct frame * f, uint32_t what, uint32_t number, uint32_t error,
 extern int signalAllowed(process_descriptor_t * p);
 extern int _mynos_syscall_signal(pid_t pid, int sig);
 extern void arch_smp_kick_thread(tss_t * t);
+extern int futexInterrupt(tss_t * t);
 
 /* tgkill: the signal goes in that thread's set, and is handed to it as a
    fault record (what FAULT_SIGNAL) when it next goes back to its program,
@@ -78,7 +79,9 @@ long fault_signal_thread(pid_t pid, pid_t tid, int sig)
   if (p->sigByThread && p->faultEntry && sig != SIGKILL && sig != SIGSTOP) {
     t->sigDivert |= 1u << sig;
     t->sigDivertFrom = CURRPID;
-    if (t != currThread) arch_smp_kick_thread(t);
+    /* waiting on a futex: woken (-EINTR); running elsewhere: made to go in
+       and out; waiting for a service's answer: given it when that comes */
+    if (t != currThread && !futexInterrupt(t)) arch_smp_kick_thread(t);
     return 0;
   }
 #endif
