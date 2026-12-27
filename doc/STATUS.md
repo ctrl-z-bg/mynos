@@ -5722,6 +5722,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   next, 61b7fa42: i386 608 ok, x86-64 649 with MyNOX's, aarch64 631, 0 FAIL. x86-64 on an
   ext2 system disk 609 ok and one FAIL, `vtest: in step, 100 ms ahead` (vtest's own look 66 ms
   late, on a machine shared with others); its lane repeated: 173 ok, 0 FAIL.
+- **2026-12-26** — A process may stop itself (raise(SIGSTOP), a program's
+  C-z: kill(0, SIGTSTP)): the kernel's signal call takes the caller off the
+  processor until SIGCONT instead of refusing (mynos-7wqy.42). Emacs's C-z
+  in MyNOX works; a test in tests/posix.
 - **2026-12-27** — Wine's two MyNOS fixes (mynos-m3mx): a fork's child that
   outlived its parent at once (wineserver gone to the background) lost its
   program's pages: pagerd let the parent's regions go and gave their tokens
@@ -5731,3 +5735,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   base for each thread on x86-64 (`ARCH_SET_GS`/`ARCH_GET_GS`), an address
   outside the program's space refused for FS too (tests/smp/gsbase;
   mynos-m3mx.5).
+- **2026-12-27** — `selfstop` (mynos-7wqy.42) into next: whole round on b1d6a637, i386
+  608 ok, x86-64 649 with MyNOX's, aarch64 631, 0 FAIL. abfe9b50 came meanwhile and was
+  merged, not checked again: it is in the next round.

@@ -660,9 +660,26 @@ int _mynos_syscall_signals(uint32_t op, long a, long b) {
    it, or has done what it does by default: SIGCHLD, SIGURG and SIGWINCH
    nothing; SIGSTOP, SIGTSTP, SIGTTIN and SIGTTOU stop it, none of its
    threads runs until SIGCONT; the others end it, each with its status.
-   kill's rules; only another process is stopped, not oneself. Which
-   processes to stop together (a program and those it started) is the
-   caller's business (libmynos). */
+   kill's rules; a process may stop itself (stopSelf). Which processes to
+   stop together (a program and those it started) is the caller's business
+   (libmynos). */
+
+/* a process that stops itself (raise(SIGSTOP), a program's Ctrl-Z:
+   kill(0, SIGTSTP); mynos-7wqy.42): the stop is the whole process's,
+   whichever of its threads called; the calling thread leaves the
+   processor here and the call answers 0 once SIGCONT has come. It stays
+   in the ready queue, which sched() passes over while the mark is set,
+   and nothing else of the kernel's is held. A SIGCONT cannot come between
+   the mark and the switch: the big kernel lock is this processor's until
+   another thread leaves the kernel, and then this one is in the queue. The
+   loop: sched() may give back the caller (no other thread ready, no idle
+   thread), and a second thread that stops its stopped process waits too,
+   as on Linux */
+static int stopSelf(process_descriptor_t * p) {
+  while (p->isAlive && p->stopped) sched();
+  return 0;
+}
+
 int _mynos_syscall_signal(pid_t pid, int sig) {
   process_descriptor_t * p = proc(pid);
   process_descriptor_t * self = processTable[currProcess];
@@ -678,14 +695,13 @@ int _mynos_syscall_signal(pid_t pid, int sig) {
   case SIGCHLD: case SIGURG: case SIGWINCH:
     return 0;
   case SIGSTOP: case SIGTSTP: case SIGTTIN: case SIGTTOU:
-    if (p == self) return MYNOS_ERR_INVALID;
-    if (p->stopped) return 0;
+    if (p->stopped) return p == self ? stopSelf(p) : 0;
     p->stopped = sig;
     p->stopTold = 0;
     arch_smp_kick_process(pid);   /* its threads on other processors: off them */
     __OS_ipc_receiverStopped(pid);
     tellParent(p);
-    return 0;
+    return p == self ? stopSelf(p) : 0;
   case SIGCONT:
     if (p->stopped) {
       p->stopped = 0;

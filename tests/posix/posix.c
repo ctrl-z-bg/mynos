@@ -1867,6 +1867,64 @@ static void handler_masks(void)
   signal(SIGUSR1, SIG_DFL); signal(SIGUSR2, SIG_DFL);
 }
 
+/* a process that stops itself (mynos-7wqy.42): raise(SIGSTOP), SIGTSTP by
+   default, with a second thread at work, and 200 times against a parent
+   that sends SIGCONT all the while */
+static volatile long * spun_shared;
+static void * spin_shared(void * x)
+{
+  (void)x;
+  for (;;) (*spun_shared)++;
+  return NULL;
+}
+
+static int stopped_by(pid_t pid, int sig)
+{
+  int st;
+  return waitpid(pid, &st, WUNTRACED) == pid && WIFSTOPPED(st) && WSTOPSIG(st) == sig;
+}
+
+static void self_stops(void)
+{
+  pthread_t t;
+  pid_t pid;
+  long a, b, end;
+  int st, i;
+
+  if ((pid = fork()) == 0) { raise(SIGSTOP); _exit(7); }
+  check("signals: raise(SIGSTOP): stopped, the parent sees it", stopped_by(pid, SIGSTOP));
+  check("  SIGCONT: it goes on, raise answered 0", kill(pid, SIGCONT) == 0 && status_of(pid) == 7);
+  if ((pid = fork()) == 0) { signal(SIGTSTP, SIG_DFL); _exit(raise(SIGTSTP) == 0 ? 8 : 9); }
+  check("  SIGTSTP by default, the same", stopped_by(pid, SIGTSTP) && kill(pid, SIGCONT) == 0
+        && status_of(pid) == 8);
+
+  spun_shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  *spun_shared = 0;
+  if ((pid = fork()) == 0) {
+    pthread_create(&t, NULL, spin_shared, NULL);
+    while (*spun_shared < 1000) ;
+    raise(SIGSTOP);
+    _exit(10);
+  }
+  i = stopped_by(pid, SIGSTOP);
+  a = *spun_shared; usleep(100000); b = *spun_shared;
+  check("  with a second thread at work: it stops too", i && a == b && a >= 1000);
+  kill(pid, SIGCONT);
+  usleep(50000);
+  check("  and goes on after SIGCONT", *spun_shared > b && status_of(pid) == 10);
+  munmap((void *)spun_shared, 4096);
+
+  if ((pid = fork()) == 0) { for (i = 0; i < 200; i++) raise(SIGSTOP); _exit(11); }
+  end = ms_now() + 20000;
+  while (waitpid(pid, &st, WNOHANG) == 0 && ms_now() < end) kill(pid, SIGCONT);
+  if (ms_now() >= end) { kill(pid, SIGKILL); waitpid(pid, &st, 0); st = -1; }
+  check("  200 times, SIGCONT sent all the while: none lost", st >= 0 && WIFEXITED(st)
+        && WEXITSTATUS(st) == 11);
+  if ((pid = fork()) == 0) { raise(SIGSTOP); _exit(12); }
+  check("  SIGKILL while it is stopped ends it", stopped_by(pid, SIGSTOP) && kill(pid, SIGKILL) == 0
+        && waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
+}
+
 /* this program started again, as a small one of another's: argv[1] says */
 /* what execve (execs, below) made of a child: 7, all as it was to be */
 static void * spin(void * arg) { for (;;) ; return arg; }
@@ -2909,6 +2967,7 @@ int main(int argc, char ** argv)
   signals();
   handler_masks();
   thread_signals();
+  self_stops();
   wrong();
   groups();
   shared();
