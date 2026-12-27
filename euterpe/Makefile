@@ -6,7 +6,7 @@
 #                   64-bit OCaml (a gig's offsets pass 2^30: the dev-x86_64
 #                   container)
 
-CORE = wav.ml resample.ml spectrum.ml stretch.ml sf2.ml smf.ml conv.ml fx.ml edit.ml mix.ml meter.ml peaks.ml flac.ml project.ml
+CORE = wav.ml resample.ml spectrum.ml stretch.ml sf2.ml smf.ml align.ml conv.ml fx.ml edit.ml mix.ml meter.ml peaks.ml flac.ml project.ml
 OCAMLC = ocamlc -use-prims ../mynos-runtime/primitives -I ../mynos-lib/ocaml -I +unix -I +threads -noautolink
 MYNOS = ../mynos-lib/ocaml/mynos.cmi ../mynos-lib/ocaml/mynos.cma ../mynos-runtime/primitives
 
@@ -36,5 +36,5 @@ test-flac: wav.ml flac.ml test_flac.ml
 # what the effects cost on a board: a native program (in the dev-aarch64
 # container, from the tree: tools/build-aarch64.sh "make -C euterpe fxbench"),
 # copied to the board and run there
-fxbench: wav.ml resample.ml spectrum.ml stretch.ml conv.ml fx.ml fxbench.ml
-	sh ../tools/ocamlopt-mynos.sh -I +unix unix.cmxa wav.ml resample.ml spectrum.ml stretch.ml conv.ml fx.ml fxbench.ml -o fxbench
+fxbench: wav.ml resample.ml spectrum.ml stretch.ml sf2.ml smf.ml align.ml conv.ml fx.ml fxbench.ml
+	sh ../tools/ocamlopt-mynos.sh -I +unix unix.cmxa wav.ml resample.ml spectrum.ml stretch.ml sf2.ml smf.ml align.ml conv.ml fx.ml fxbench.ml -o fxbench

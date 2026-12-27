@@ -232,6 +232,7 @@ type st = {
   mutable eq_band : int;                                   (* the band chosen *)
   mutable eq_presses : int;
   mutable rta_on : bool;                                   (* the analyser behind the EQ's curve *)
+  mutable mask_on : bool;                                  (* the other tracks' spectra behind it, clashes lit *)
   mutable rta_pre : float array;                           (* its levels a pixel, falling *)
   mutable rta_post : float array;
   mutable rta_seen : int;
@@ -1288,7 +1289,7 @@ let draw_fx_panel ui st x0 x1 =
       let p = project st in
       (* (the chain's room: up to this page's buttons on the right) *)
       let right = match e.kind with
-        | Fx.Eq -> 304
+        | Fx.Eq -> 384
         | Fx.Convolution "" | Fx.Cabinet "" | Fx.Denoise -> 424
         | Fx.Convolution _ | Fx.Cabinet _ -> 566
         | Fx.Multiband | Fx.Imager -> 240    (* (a band's knobs: no pages) *)
@@ -1326,6 +1327,7 @@ let draw_fx_panel ui st x0 x1 =
       if e.kind = Fx.Eq then begin
         let rate = float p.rate in
         if button ~on:st.rta_on ui (x1 - 300) (y + 4) 56 20 "RTA" then st.rta_on <- not st.rta_on;
+        if where <> None && button ~on:st.mask_on ui (x1 - 384) (y + 4) 78 20 "Masking" then st.mask_on <- not st.mask_on;
         (* the graph: 20 Hz to 20 kHz across, -18 to +18 dB up; the bands' rows at its right *)
         let rw = 6 * 70 + 6 in
         let gx = x0 + 10 and gy = y + 30 and gw = max 280 (w - 30 - rw) and gh = h - 36 in
@@ -1336,6 +1338,59 @@ let draw_fx_panel ui st x0 x1 =
         let y_of_db d = gy + gh / 2 - int_of_float (Float.max (-18.) (Float.min 18. d) /. 18. *. float half) in
         let db_of_y yy = Float.max (-18.) (Float.min 18. (float (gy + gh / 2 - yy) /. float half *. 18.)) in
         Gfx.fill g gx gy gw gh 0x14171B;
+        (* masking: the other tracks' spectra behind (the loudest of them a
+           band), this one's a line, the bands where it and another are both
+           loud and within 6 dB lit at the foot; the track it meets most *)
+        (match where with
+         | Some tid when st.mask_on ->
+           let lvl_y d f = let tilt = 4.5 *. Float.log2 (f /. 1000.) in
+             gy + gh - 1 - int_of_float (Float.max 0. (Float.min 1. ((d +. tilt +. 90.) /. 90.)) *. float (gh - 1)) in
+           let mine = Mix.take_spectrum tid in
+           let others = List.filter_map (fun (t : track) ->
+               if t.tid = tid || t.bus || t.mute then None
+               else Option.map (fun b -> (t.name, b)) (Mix.take_spectrum t.tid)) p.tracks in
+           let nb = Mix.spec_bands in
+           let bx k = x_of_f (Float.max fmin (Mix.band_hz k /. (2. ** (1. /. 12.)))) and bx1 k = x_of_f (Float.min fmax (Mix.band_hz k *. (2. ** (1. /. 12.)))) in
+           let loudest = Array.init nb (fun k -> List.fold_left (fun m (_, b) -> Float.max m b.(k)) (-200.) others) in
+           for k = 0 to nb - 1 do
+             let f = Mix.band_hz k in
+             if f >= fmin && f <= fmax && loudest.(k) > -100. then begin
+               let yy = lvl_y loudest.(k) f in
+               Gfx.fill g (bx k) yy (max 1 (bx1 k - bx k)) (gy + gh - yy) 0x26313B
+             end
+           done;
+           (match mine with
+            | Some b ->
+              let prev = ref None in
+              for k = 0 to nb - 1 do
+                let f = Mix.band_hz k in
+                if f >= fmin && f <= fmax then begin
+                  let x = (bx k + bx1 k) / 2 and yy = lvl_y b.(k) f in
+                  (match !prev with Some (px, py) -> Gfx.line g px py x yy c_play; Gfx.line g px (py + 1) x (yy + 1) c_play | None -> ());
+                  prev := Some (x, yy)
+                end
+              done;
+              (* the clashes: both above -60 dBFS, within 6 dB *)
+              let score = Hashtbl.create 4 in
+              for k = 0 to nb - 1 do
+                let f = Mix.band_hz k in
+                if f >= fmin && f <= fmax && b.(k) > -60. then
+                  List.iter (fun (name, o) ->
+                      if o.(k) > -60. && Float.abs (o.(k) -. b.(k)) < 6. then begin
+                        Gfx.fill g (bx k) (gy + gh - 7) (max 1 (bx1 k - bx k)) 6 c_mute;
+                        let lo, hi, sc = Option.value (Hashtbl.find_opt score name) ~default:(f, f, 0.) in
+                        Hashtbl.replace score name (Float.min lo f, Float.max hi f, sc +. 6. -. Float.abs (o.(k) -. b.(k)))
+                      end) others
+              done;
+              let top = Hashtbl.fold (fun name (lo, hi, sc) best -> match best with
+                  | Some (_, _, _, s) when s >= sc -> best | _ -> Some (name, lo, hi, sc)) score None in
+              let hz f = if f >= 1000. then Printf.sprintf "%.1f kHz" (f /. 1000.) else Printf.sprintf "%.0f Hz" f in
+              text ~c:(if top = None then c_dim else c_mute) g (gx + 8) (gy + 22)
+                (match top with
+                 | Some (name, lo, hi, _) -> Printf.sprintf "Meets %s most, %s to %s (red at the foot: both loud, within 6 dB)" name (hz lo) (hz hi)
+                 | None -> if others = [] then "Masking: play, to see the other tracks" else "Masking: no clash now")
+            | None -> text ~c:c_dim g (gx + 8) (gy + 22) "Masking: play, to see the tracks")
+         | _ -> ());
         (* the analyser: the EQ's output filled, its input a line; -90 to 0 dBFS
            the height, tilted 4.5 dB an octave about 1 kHz (music about flat) *)
         if st.rta_on then begin
@@ -1849,8 +1904,10 @@ let draw_mixer ui st =
         if not tr.bus && ui.clicked && Gui.hovered ui x (y + 6) strip_w 20 then
           (st.sends_for <- (if st.sends_for = Some tr.tid then None else Some tr.tid); st.sel_fx <- None);
         let set p' = hist := apply !hist p' in
-        if button ~on:tr.mute ~on_colour:c_mute ui (x + 6) (y + 30) 38 20 "M" then set (toggle_mute (!hist).now tr.tid);
-        if button ~on:tr.solo ~on_colour:c_solo ui (x + 48) (y + 30) 38 20 "S" then set (toggle_solo (!hist).now tr.tid);
+        if button ~on:tr.mute ~on_colour:c_mute ui (x + 6) (y + 30) 26 20 "M" then set (toggle_mute (!hist).now tr.tid);
+        if button ~on:tr.solo ~on_colour:c_solo ui (x + 34) (y + 30) 26 20 "S" then set (toggle_solo (!hist).now tr.tid);
+        if not tr.bus && button ~on:tr.invert ~on_colour:c_play ui (x + 62) (y + 30) 24 20 "\xc3\x98" then
+          set (toggle_invert (!hist).now tr.tid);
         let auto_pan = lane_of tr Pan and auto_vol = lane_of tr Volume in
         let pan_now = match auto_pan with Some a -> value_at a.points st.playhead | None -> tr.pan in
         let pn = slider ui (x + 8) (y + 58) (strip_w - 16) ~lo:(-1.) ~hi:1. ~centre:true pan_now in
@@ -3035,6 +3092,11 @@ let render_mp3 ?(gain = 1.) st ~name ~title a b k =
        with e -> Media.encoder_close enc; raise e);
       Media.encoder_end enc)
 
+(* edits a job worked out, applied by the main loop (one undo step each) *)
+let pending_edits : (string * (project -> project)) list ref = ref []
+let pending_lock = Mutex.create ()
+let hand_edit what f = Mutex.protect pending_lock (fun () -> pending_edits := !pending_edits @ [ (what, f) ])
+
 let start_job st what work =
   match st.job with
   | Some _ -> st.status <- "Busy: wait for the render"
@@ -3044,6 +3106,99 @@ let start_job st what work =
     ignore (Thread.create (fun () ->
         (try work prog with e -> st.status <- what ^ ": " ^ Printexc.to_string e);
         finished := true) ())
+
+(* ---- tracks aligned (mynos-dchy.27): what a track alone sounds like (its
+   clips, no inserts, at unity, centred), mono; the delay between two by
+   GCC-PHAT (the cross-spectrum's phase alone: a sharp peak in a room's
+   reverberation too), its sign the polarity ---- *)
+let raw_stereo st (p : project) tid a n =
+  let p' = { p with master_fx = [];
+                    tracks = List.filter_map (fun t -> if t.tid = tid then
+                        Some { t with fx = []; sends = []; volume = 1.; pan = 0.; mute = false; solo = false; auto = []; invert = false }
+                      else None) p.tracks } in
+  let out = Array.make (2 * n) 0. in
+  Mix.render ~master:1. ~st:(Mix.state p.rate) p' (reader st) a n out;
+  out
+let raw_mono st p tid a n = let out = raw_stereo st p tid a n in Array.init n (fun f -> 0.5 *. (out.(2 * f) +. out.(2 * f + 1)))
+
+(* the chosen tracks (or every audio track) lined up with the first: over the
+   selection (20 s at most) or the first 10 s; moved, polarity flipped,
+   where the match is clear *)
+let align_tracks st =
+  let p = project st in
+  let audio t = not t.bus && t.instr = None && t.clips <> [] in
+  let tids = match List.filter (fun tid -> match find_track p tid with Some t -> audio t | None -> false) st.sel_tracks with
+    | l when List.length l >= 2 -> l
+    | _ -> List.map (fun t -> t.tid) (List.filter audio p.tracks) in
+  match tids with
+  | [] | [ _ ] -> st.status <- "Two audio tracks at least to align (choose them: drag across them)"
+  | ref_tid :: others ->
+    let a, b = match st.sel with Some (a, b) -> (a, min b (a + 20 * p.rate)) | None -> (0, min (length p) (10 * p.rate)) in
+    let n = b - a in
+    if n < p.rate / 2 then st.status <- "Half a second at least to align by"
+    else start_job st "Aligning" (fun prog ->
+        let x = raw_mono st p ref_tid a n in
+        let max_lag = p.rate / 5 in
+        let results = List.mapi (fun i tid ->
+            prog := float i /. float (List.length others);
+            let y = raw_mono st p tid a n in
+            let lag, flip, conf = Align.delay_between x y max_lag in
+            (tid, lag, flip, conf)) others in
+        let name tid = match find_track p tid with Some t -> t.name | None -> "?" in
+        let good = List.filter (fun (_, _, _, conf) -> conf >= 6.) results in
+        let report = String.concat "; " (List.map (fun (tid, lag, flip, conf) ->
+            Printf.sprintf "%s %+.1f ms%s%s" (name tid) (1000. *. float lag /. float p.rate) (if flip then ", inverted" else "")
+              (if conf >= 6. then "" else Printf.sprintf " (unsure: %.1f, left)" conf)) results) in
+        hand_edit ("Aligned to " ^ name ref_tid ^ ": " ^ report) (fun p ->
+            List.fold_left (fun p (tid, lag, flip, _) ->
+                let p = if lag <> 0 then shift_track p tid lag else p in
+                if flip then map_track p tid (fun t -> { t with invert = not t.invert }) else p) p good))
+
+(* ---- gain staging (mynos-dchy.28): each audio track's own sound (its
+   clips and their gains, before its inserts) to -18 dBFS RMS over the
+   parts where it plays: 50 ms windows, those under -50 dBFS left out, then
+   those 20 dB under the rest's mean (its pauses) ---- *)
+let stage_target = -18.
+let gain_stage st =
+  let p = project st in
+  let tracks = List.filter (fun t -> not t.bus && t.instr = None && t.clips <> []) p.tracks in
+  if tracks = [] then st.status <- "No audio track to stage"
+  else start_job st "Gain staging" (fun prog ->
+      let len = length p in
+      let win = p.rate / 20 in
+      let chunk = 10 * p.rate / win * win in
+      let measured = List.mapi (fun i t ->
+          let powers = ref [] in
+          let a = ref 0 in
+          while !a < len do
+            prog := (float i +. float !a /. float (max 1 len)) /. float (List.length tracks);
+            let n = min chunk (len - !a) in
+            let out = raw_stereo st p t.tid !a n in
+            let k = ref 0 in
+            while !k + win <= n do
+              let s = ref 0. in
+              for f = !k to !k + win - 1 do s := !s +. (out.(2 * f) ** 2. +. out.(2 * f + 1) ** 2.) /. 2. done;
+              powers := (!s /. float win) :: !powers;
+              k := !k + win
+            done;
+            a := !a + n
+          done;
+          let mean l = if l = [] then 0. else List.fold_left ( +. ) 0. l /. float (List.length l) in
+          let loud = List.filter (fun pw -> pw > 1e-5) !powers in                  (* (-50 dBFS) *)
+          let m = mean loud in
+          let loud = List.filter (fun pw -> pw > m /. 100.) loud in                (* (20 dB under) *)
+          let m = mean loud in
+          (t, if m <= 0. then None else Some (10. *. log10 m))) tracks in
+      let moves = List.filter_map (fun (t, db) -> match db with
+          | Some db -> let g = Float.max (-24.) (Float.min 24. (stage_target -. db)) in
+            if Float.abs g < 0.2 then None else Some (t.tid, t.name, db, g)
+          | None -> None) measured in
+      let report = if moves = [] then "every track already near -18 dBFS"
+        else String.concat "; " (List.map (fun (_, name, db, g) -> Printf.sprintf "%s %.1f dBFS, %+.1f dB" name db g) moves) in
+      hand_edit ("Gain staging to -18 dBFS RMS: " ^ report) (fun p ->
+          List.fold_left (fun p (tid, _, _, g) ->
+              let k = 10. ** (g /. 20.) in
+              map_track p tid (fun t -> { t with clips = List.map (fun c -> { c with gain = c.gain *. k }) t.clips })) p moves))
 
 (* ---- loudness: the selection's (or all of it) through everything; a
    clip normalized to a loudness ---- *)
@@ -4048,6 +4203,7 @@ let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export 
               ("Regions", [ "Find songs  F"; "Region from selection"; "Clear regions"; "-"; "Add marker  M"; "Remove markers";
                             "Previous mark  PgUp"; "Next mark  PgDn" ]);
               ("Mix", [ "Add FX return..."; "Add bus"; "Remove the selected track or bus"; "Add track"; "Add MIDI track"; "Add drum track"; "-";
+                        "Align tracks (to the first chosen)"; "Gain staging: every track to -18 dBFS"; "-";
                         "Measure the latency (a cable from output to input)" ]);
               ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  [" ]) ]
 
@@ -4070,7 +4226,7 @@ let () =
              sel_fx = None; fx_menu_for = None; sends_for = None; path = None; saved = p; save_as = None;
              autosaved = p; autosave_at = Unix.gettimeofday () +. 120.; reopening = []; reopen_left = 0;
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
-             rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
+             rta_on = true; mask_on = false; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8; gx = Hashtbl.create 8;
              fx_plugins = []; picker = None; saving = None; stretching = None; instr_pick = None; font_for = None; roll = None; steps = None; preset_menu = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
@@ -4126,6 +4282,8 @@ let () =
       | None ->
       take_imports st;
       take_takes st;
+      List.iter (fun (what, f) -> edit st f; st.status <- what)
+        (Mutex.protect pending_lock (fun () -> let l = !pending_edits in pending_edits := []; l));
       (match font_jobs st with
        | Some f -> st.status <- "Loading the SoundFont " ^ Filename.basename f ^ "..."; font_shown := true
        | None -> if !font_shown then (st.status <- "SoundFont ready"; font_shown := false));
@@ -4350,7 +4508,9 @@ let () =
        | Some (2, 7) -> jump st 1
        | Some (3, 0) -> Gui.open_menu ui 8 (List.map fst returns); ui.clicked <- false
        | Some (3, 1) -> let p, b = add_bus (project st) in st.hist <- apply st.hist p; st.status <- "A bus: send to it from a strip (click its name)"; ignore b
-       | Some (3, 7) -> measure_latency st
+       | Some (3, 7) -> align_tracks st
+       | Some (3, 8) -> gain_stage st
+       | Some (3, 10) -> measure_latency st
        | Some (3, 4) -> add_midi st
        | Some (3, 5) -> add_drums st
        | Some (3, 3) ->

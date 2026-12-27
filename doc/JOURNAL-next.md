@@ -5946,3 +5946,34 @@ programs, in `compat/time32`. musl's own libc has them; ours did not:
 **Lesson.** Making a library "musl's objects but ours" needs musl's list
 of objects, not a guess of it.
 
+## 2026-12-27 — A signal to a thread lost between the look and the sleep (mynos-m3mx.9)
+
+**Symptom.** None seen in a program: found reading the second round of the
+signals to a thread, then shown by a check. A thread that only waits, in
+`sigwait` or an eventfd's read, sent one signal at a time: now and then one
+was not taken, and the thread slept until another came.
+
+**Diagnosis.** libmynos's waits look for a held signal, then sleep in a
+futex. The kernel ends the futex's wait for a signal sent during it, and
+refuses the wait if one is still to be handed over. One handed over in
+between, in the program's own instructions, is held (the thread is inside
+libmynos), the kernel has nothing left to say, and the futex's word has not
+changed: the thread sleeps over it. About 1 in 300 000 on a free machine,
+1 in 12 000 with four virtual machines of four processors on four of the
+host's; there, every boot of the check lost some.
+
+**Fix.** The usual one for a look and a sleep: whoever changes the state
+moves the word. Holding a signal sets `__mynos_held_new` and moves the
+sequence number the thread published (`__mynos_waits_on`), if it did; the
+wait publishes it, then looks at the first. No loss in 14 boots with the
+repair, in 17 of 19 without. The rate on a free machine is the same.
+
+**Lesson.** A stress test that sends without pause hides a lost wake-up:
+the next signal wakes the thread. One at a time, and wait for each.
+
+**Not explained.** Once, in the suite on a loaded machine, thsig died in
+its load part with an invalid access at the first store of
+`__mynos_fault_begin`, before the repair: a stack at its end, it seems. A
+signal handed over while another's record is being prepared nests on the
+same stack, with nothing to bound how many. Not seen again in 28 boots of
+the load part.

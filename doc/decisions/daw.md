@@ -186,6 +186,26 @@ Named for the muse of music, as MyNOS's programs are for the myths
   SoundFont's bank 128; its clips open in a step grid (a row a GM drum,
   a step a cell), a view of the same notes, so the piano roll and MIDI
   export see them too. A kit of one's own samples: not yet.
+- **Mixing aids** (the owner's, 2026-12-27): a track's polarity
+  (inverted before its inserts; mynos-dchy.27); tracks aligned (align.ml:
+  GCC-PHAT over the selection or the first 10 s of each track's own
+  sound, no inserts, unity, centred; both faded in and out first, a
+  Tukey window, for their cut ends, at one moment in both, are clicks
+  that whitening raises above music's thin top and drew the peak to 0 on
+  a real gig; the peak's sign the polarity; a confidence, peak over the
+  mean, at least 6) and moved by their lag, cut at 0. Gain staging
+  (mynos-dchy.28): each audio track's own sound in 50 ms windows, those
+  under -50 dBFS and then those 20 dB under the rest left out, its
+  clips' gains moved to -18 dBFS RMS (24 dB at most). Measured on a gig
+  and a copy of it 25 ms late, inverted, 12 dB down: -25.0 ms, inverted;
+  -13.8 and -25.8 dBFS, moved by -4.2 and +7.8 dB. The masking view
+  (mynos-dchy.29): the mixer, live only, keeps each track's spectrum
+  after its fader in sixth-octave bands from 25 Hz (a 4096-frame FFT,
+  falling 3 dB a look) under a lock the EQ panel reads; behind the curve
+  the other tracks' loudest, this one's a line, a band lit where both
+  are above -60 dBFS within 6 dB, the track scoring most (6 dB less the
+  difference, summed over its bands) named. Off by default; nothing
+  computed for it but the FFT, about 12 a second a track.
 - **Chains and presets of one's own** (the owner's, 2026-12-26): a
   chain saved by itself (Project.chain_to_string: the inserts' keys,
   bypass, settings, plugins' states in base64) in ~/.euterpe/chains,
