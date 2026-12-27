@@ -4651,13 +4651,19 @@ static void seat_gone(int k)
 }
 
 /* ---- the other side: this displayd (-m) shown in a seat ----
-   A window of the main displayd's as large as its screen, our picture its
-   pixels, shared; its keys and its pointer ours */
+   A window of the main displayd's as large as its screen; its keys and its
+   pointer ours. Its pixels, shared, are a copy of our picture (front), where only
+   finished frames go, and only while the main displayd does not read them:
+   given back itself, it was read half composed, the desktop drawn and not yet
+   the windows, or a video not yet its hole (blocks flashing at each window
+   moved, the video paused too: the owner's Pi 500, 2026-12-27, mynos-tk46) */
 static struct {
   int port, on, id, dirty, x0, y0, x1, y1;
   int layers;                          /* the main displayd has video layers */
+  unsigned int * front;
+  int fw, fh;
   pthread_cond_t some;
-} my_seat = { -1, 0, 0, 0, 0, 0, 0, 0, 0, PTHREAD_COND_INITIALIZER };
+} my_seat = { -1, 0, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, PTHREAD_COND_INITIALIZER };
 
 static void my_seat_damage(int x0, int y0, int x1, int y1)      /* (under the lock) */
 {
@@ -4738,21 +4744,28 @@ static void far_place(struct vlayer * v, struct window * w, int * now)
   now[0] = 1; now[1] = ox + v->x * k; now[2] = oy + v->y * k; now[3] = v->w * k; now[4] = v->h * k;
 }
 
-/* after a compose: the layer where the window is now (not shown: where it was,
-   behind our picture without a hole) */
-static void far_sync(void)
+/* the layer where the window is now (not shown: where it was, behind our
+   picture without a hole): 1 if it is to be told, its place in now */
+static int far_moved(int * now)
 {
-  int i, now[8] = { 0 };
+  int i;
   for (i = 0; i < VL_LAYERS; i++) {
     struct vlayer * v = &vls[i];
     struct window * w = v->used && v->far ? find(v->window) : NULL;
     if (!w || !w->shown || !my_seat.on) continue;
+    memset(now, 0, sizeof v->set);
     far_place(v, w, now);
-    if (memcmp(now, v->set, sizeof now)) {
-      memcpy(v->set, now, sizeof now);
-      far_layer(now[1], now[2], now[3], now[4]);
-    }
+    if (memcmp(now, v->set, sizeof v->set)) return 1;
   }
+  return 0;
+}
+
+/* after a compose: it goes with the picture that has its hole there
+   (my_seat_damages), which that compose has marked */
+static void far_sync(void)
+{
+  int now[8];
+  if (far_moved(now) && !my_seat.dirty) my_seat_damage(now[1], now[2], now[1] + now[3], now[2] + now[4]);
 }
 
 static void * my_seat_damages(void * arg)
@@ -4760,11 +4773,22 @@ static void * my_seat_damages(void * arg)
   (void)arg;
   pthread_mutex_lock(&lock);
   while (my_seat.on) {
-    int v[5];
+    int v[5], now[8], moved, i, x0, y0, x1, y1;
     if (!my_seat.dirty) { pthread_cond_wait(&my_seat.some, &lock); continue; }
-    v[0] = my_seat.id; v[1] = my_seat.x0; v[2] = my_seat.y0; v[3] = my_seat.x1 - my_seat.x0; v[4] = my_seat.y1 - my_seat.y0;
+    x0 = my_seat.x0 > 0 ? my_seat.x0 : 0; y0 = my_seat.y0 > 0 ? my_seat.y0 : 0;
+    x1 = my_seat.x1 < my_seat.fw ? my_seat.x1 : my_seat.fw; y1 = my_seat.y1 < my_seat.fh ? my_seat.y1 : my_seat.fh;
+    if (W != my_seat.fw || H < y1) { x1 = x0; y1 = y0; }     /* (the size changing) */
     my_seat.dirty = 0;
+    /* (a frame finished, under the lock; the last one is no longer read: its
+       damage was answered) */
+    for (i = y0; i < y1 && x0 < x1; i++)
+      memcpy(my_seat.front + (size_t)i * my_seat.fw + x0, back + (size_t)i * W + x0, (size_t)(x1 - x0) * 4);
+    if ((moved = far_moved(now)))
+      for (i = 0; i < VL_LAYERS; i++) if (vls[i].used && vls[i].far) memcpy(vls[i].set, now, sizeof vls[i].set);
+    if (x0 >= x1 || y0 >= y1) { x0 = y0 = 0; x1 = y1 = 1; }
+    v[0] = my_seat.id; v[1] = x0; v[2] = y0; v[3] = x1 - x0; v[4] = y1 - y0;
     pthread_mutex_unlock(&lock);
+    if (moved) far_layer(now[1], now[2], now[3], now[4]);    /* (kept there, for the damage that follows) */
     if (main_ask(3, NULL, v, 5, NULL, 0, NULL) < 0) usleep(20000);
     pthread_mutex_lock(&lock);
   }
@@ -4780,7 +4804,23 @@ static void * my_seat_thread(void * arg)
   (void)arg;
   pthread_mutex_lock(&lock);
   v[0] = W; v[1] = H;
-  pixels = back;
+  if (my_seat.front && (my_seat.fw != W || my_seat.fh != H)) {
+    munmap(my_seat.front, (size_t)my_seat.fw * my_seat.fh * 4);
+    my_seat.front = NULL;
+  }
+  if (!my_seat.front) {
+    void * f = mmap(NULL, (size_t)W * H * 4, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    my_seat.front = f == MAP_FAILED ? NULL : f;
+    my_seat.fw = W; my_seat.fh = H;
+  }
+  pixels = my_seat.front;
+  if (!pixels) {
+    mynos_log("displayd: no memory for this desktop's picture at the screen\n");
+    my_seat.port = -1;
+    pthread_mutex_unlock(&lock);
+    return NULL;
+  }
+  memcpy(pixels, back, (size_t)W * H * 4);
   pthread_mutex_unlock(&lock);
   id = (int)main_ask(1, "a desktop", v, 2, NULL, 0, NULL);
   if (id < 0 || main_ask(2, NULL, &id, 1, pixels, (unsigned)v[0] * v[1] * 4, NULL) < 0) {
@@ -7493,7 +7533,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   }
   case 31: {                                       /* video_layer */
     int wid = wire_get_int(&r), x = wire_get_int(&r), y = wire_get_int(&r);
-    int vw = wire_get_int(&r), vh = wire_get_int(&r), i;
+    int vw = wire_get_int(&r), vh = wire_get_int(&r), i, had;
     struct vlayer * v;
     END();
     /* (said before the window is looked at: a program may ask first,
@@ -7520,7 +7560,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       reply_int(ch, 0);
       break;
     }
-    if (w->video < 0) {
+    had = w->video >= 0;
+    if (!had) {
       for (i = 0; i < VL_LAYERS && vls[i].used; i++) ;
       if (i == VL_LAYERS) { reply_error(ch, "no video layer free"); return; }
       vls[i].used = 1;
@@ -7534,6 +7575,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       if (video_said < 12) { video_said++; mynos_log("displayd: video layer %d for window %d\n", i, w->id); }
     }
     v = &vls[w->video];
+    if (w->desk >= MAXDESKS && had) {   /* (another user's desktop: with its picture, whose damage follows) */
+      v->x = x; v->y = y; v->w = vw; v->h = vh;
+      reply_int(ch, v->token);
+      break;
+    }
     {                                  /* where it was too: its holes gone */
       int k = ZK(w), ox = v->x, oy = v->y, ow = v->w, oh = v->h;
       v->x = x; v->y = y; v->w = vw; v->h = vh;
