@@ -285,6 +285,22 @@ ncurses, editline and OpenSSL are smaller than the static programs that
 each carried them; a package with one library and no programs (zlib) is a
 little bigger (the `.so` beside the `.a`).
 
+**Decided (Cesare, 2026-12-27): shared** is the default for pkgsrc's
+packages for MyNOS (`MYNOS_SHARED=no` still builds static); MyNOS's own
+programs of the system, and those secretsd knows by name, stay static
+(loader.md). **Published** in a release `pkgsrc-2.1` of mynos-packages,
+beside `native-2.1`, their entries in `index-2.1.json` (`"kind":
+"pkgsrc"`, which the pkgs before mynos-7wqy.37 leave out); each
+publication still asked of Cesare.
+
+The trial's set built shared for the three (git-base 22.7, 24.9 and 22.3
+MB on x86-64, the i386 and AArch64; 41, 44 and 41 MB the 15 packages), and
+installed by pkg on MyNOS itself (its FAT disk: the libraries' symbolic
+links as copies) from a local repository: Lua and its two libraries,
+installed, run, removed, on each (`ports/pkgsrc/tryboot-pkg.sh`). On the
+way, the i386's shared libc lacked musl's names of 32-bit times (`stat`,
+`time`...: JOURNAL-next), which configure tests link.
+
 Not yet tried shared: Emacs (its build runs what it builds), C++ programs
 (libstdc++ shared would be MyNOS's to carry), i386 and AArch64 (.38).
 
@@ -330,7 +346,7 @@ MyNOS, with this plan, in order (mynos-7wqy, beads below):
 2. The other architectures: i386 and AArch64, the same files with
    another compiler and machine.
 3. Static only, or MyNOS's shared libraries (its loader, `ld-mynos`):
-   Tcl's bundled modules, Python's.
+   Tcl's bundled modules, Python's. **Shared** (below).
 4. Python (and Perl).
 5. What is ported by hand built through pkgsrc instead: SDL with MyNOS's
    video and sound drivers (ports/sdl, sdl2), then DOSBox (and DOSBox-X)

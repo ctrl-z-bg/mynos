@@ -6,8 +6,8 @@
 # the compilers' own sysroot, where pkgsrc installs the dependencies.
 # T is MyNOS's x86-64 tree.
 #
-# MYNOS_SHARED=yes (mynos-7wqy.39): dynamic programs and shared libraries
-# instead, as loader.md has them: position-independent, linked to MyNOS's
+# Dynamic programs and shared libraries (the default, mynos-7wqy.39;
+# MYNOS_SHARED=no: static), as loader.md has them: position-independent, linked to MyNOS's
 # libc.mynos.2.so (musl and libmynos in one), started by /lib/ld-mynos;
 # the cross root's C library and start files are then MyNOS's own.
 #
@@ -35,9 +35,9 @@ for c in gcc g++; do
 cat > $D/bin/$P-$c <<EOS
 #!/bin/sh
 # MyNOS's compiler: musl's, libmynos's headers first, a static program of
-# MyNOS's when it links. (-shared: MyNOS has no shared libraries.)
+# MyNOS's when it links. (-shared: none in a static build, MYNOS_SHARED=no.)
 link=yes
-for a; do case \$a in -c|-S|-E|-M|-MM) link= ;; -shared) echo "\$0: MyNOS has no shared libraries" >&2; exit 1 ;; esac; done
+for a; do case \$a in -c|-S|-E|-M|-MM) link= ;; -shared) echo "\$0: a static build (MYNOS_SHARED=no): no shared libraries" >&2; exit 1 ;; esac; done
 [ \$# -gt 0 ] || link=
 # (the build machine's headers and libraries, never MyNOS's: itcl's
 # configure was given -I/usr/include by Tcl's; -lc dropped when linking: the
@@ -55,7 +55,7 @@ else
 fi
 EOS
 done
-if [ "${MYNOS_SHARED:-}" = yes ]; then
+if [ "${MYNOS_SHARED:-yes}" != no ]; then
 L=$T/loader/out
 DYNLINK="-Wl,--dynamic-linker=/lib/libc.mynos.2.so -Wl,-z,max-page-size=4096 -Wl,--hash-style=gnu -Wl,--build-id=none"
 CRTB=$($X-gcc -print-file-name=crtbeginS.o)
@@ -109,7 +109,7 @@ for c in gcc g++; do printf '#!/bin/sh\nexec /usr/bin/%s -B/usr/bin/ "$@"\n' $c 
 # the cross root: pkgsrc gives the compilers --sysroot=R
 S=/opt/cross/$m
 mkdir -p $R/usr
-if [ "${MYNOS_SHARED:-}" = yes ]; then
+if [ "${MYNOS_SHARED:-yes}" != no ]; then
   # (the C library and its start files MyNOS's: libc.so is libc.mynos.2.so,
   # whose name the programs keep; libm, libpthread... empty, as musl's)
   for d in include; do ln -sfn $S/$d $R/$d; ln -sfn $S/$d $R/usr/$d; done

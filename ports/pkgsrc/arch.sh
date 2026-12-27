@@ -3,7 +3,8 @@
 # another processor (mynos-7wqy.38). The build machine's tools (/t/pkg)
 # are the same; MyNOS's side has its own tool folder, cross root, work
 # folders and packages: /t/tooldir-ARCH, /t/cross-destdir-ARCH,
-# work.MyNOS-2.0-ARCH, packages.MyNOS-2.0-ARCH. Static, unless SHARED=yes.
+# work.MyNOS-2.0-ARCH, packages.MyNOS-2.0-ARCH. Shared (the default:
+# mynos-7wqy.39), or static with SHARED=no.
 #
 # Usage: arch.sh ARCH [PKGPATH...]     ARCH: i386 or aarch64; default lang/lua54
 set -u
@@ -14,7 +15,7 @@ export PATH=/t/pkg/bin:/t/pkg/sbin:$PATH TAR_OPTIONS=--no-same-owner
 # MYNOS_SHARED line if there is one, then mk.conf.mynos)
 n=$(grep -n -F -x "$(head -1 /mynos/ports/pkgsrc/mk.conf.mynos)" pkg/etc/mk.conf | head -1 | cut -d: -f1)
 keep=$(grep '^MYNOS_SHARED=' pkg/etc/mk.conf || true)
-shared=${SHARED:-no}
+shared=${SHARED:-yes}
 # (in mk.conf, for this run: what pkgsrc builds as a dependency, the cross
 # libtool too, reads it there, not from bmake's command line; the line of
 # before put back at the end)
@@ -23,7 +24,7 @@ conf() {
   mv pkg/etc/mk.conf.new pkg/etc/mk.conf
 }
 conf "MYNOS_SHARED=	$shared"
-trap 'conf "${keep:-MYNOS_SHARED=	no}"' EXIT
+trap 'conf "${keep:-MYNOS_SHARED=	yes}"' EXIT
 cp -r /mynos/ports/pkgsrc/mk/. pkgsrc/mk/
 # (a run of the other kind before: its cross libtool and work folders go)
 if [ "$(cat /t/arch-kind-$arch 2>/dev/null)" != "$shared" ]; then

@@ -26,7 +26,7 @@ NATIVE_CC:=		/t/native/gcc	# (tooldir.sh's: the build machine's own linker first
 NATIVE_CXX:=		/t/native/g++
 READLINE_DEFAULT=	editline	# readline has info files: install-info:run is not cross
 PKG_OPTIONS.curl=	-idn	# libidn2 has info files (install-info:run)
-.if ${MYNOS_SHARED:U} == "yes"
+.if ${MYNOS_SHARED:Uyes} != "no"
 OPENSSL_HOST.MyNOS-x86_64=	linux-x86_64 no-afalgeng	# OpenSSL s own target names; no AF_ALG (Linux s kernel crypto sockets)
 OPENSSL_HOST.MyNOS-i386=	linux-elf no-afalgeng
 OPENSSL_HOST.MyNOS-aarch64=	linux-aarch64 no-afalgeng
@@ -65,7 +65,7 @@ MAKE_FLAGS+=	LIBS_SYSTEM="-Wl,--start-group -lXaw7 -lXmu -lXt -lSM -lICE -lXext 
 
 # SQLite's configure (autosetup, not GNU's: MyNOS.mk's switch does not
 # reach it), without a shared library
-.if ${PKGPATH} == "databases/sqlite3" && ${MYNOS_SHARED:U} != "yes"
+.if ${PKGPATH} == "databases/sqlite3" && ${MYNOS_SHARED:Uyes} == "no"
 CONFIGURE_ARGS+=	--disable-shared
 .endif
 

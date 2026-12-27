@@ -5786,4 +5786,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-27** — The i386's shared libc has musl's names of 32-bit times
   (`stat`, `time`, `mktime`: `obj/compat`), which configure tests link
   (pkgsrc's less, shared, mynos-7wqy.38).
+- **2026-12-27** — pkgsrc's packages for MyNOS are shared by default
+  (Cesare's choice, mynos-7wqy.39; `MYNOS_SHARED=no`: static), to be
+  published in a release `pkgsrc-2.1`. The trial's set built shared for the
+  three processors and installed by pkg on MyNOS itself from a local
+  repository (Lua, run, removed).
 
