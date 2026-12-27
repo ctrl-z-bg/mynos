@@ -1178,8 +1178,13 @@ read. A region lasts until its owner unmaps it or ends.
 replies first, then acts from another domain 0.2 s later: it stops the
 graphical session (display/1 `stop`), then writes ACPI's sleep state 5
 to the power-management ports of QEMU, Bochs and VirtualBox, or pulses
-the keyboard controller's reset line. Any process may ask: MyNOS has one
-user.
+the keyboard controller's reset line. Any process may ask; for a user
+who is no administrator, `init` does it at once if that user sits at the
+machine and nobody else is in, else asks an administrator (6.14). Case 2
+`people` (`U` → `(at_once:B,others:[(name:S,what:S)],admins:[S])`) says
+which, and who is in; case 3 `allowed`
+(`(restart:B,name:S,password:S)` → `U`) takes an administrator's name and
+password.
 
 > **THE MyNOS FACTOR — Turning the machine off is a request.**
 > `shutdown` is not a system call but a typed message to a service that

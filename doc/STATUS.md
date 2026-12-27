@@ -5828,3 +5828,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   a flicker at their opening, dashes in Ariadne's bar, a seat's video flashing, /home/user in
   another user's Terminal; Switch user in her menu too. Not tried yet: power cuts on ext2
   (mynos-8byl.4), idlepoll (mynos-er6r).
+- **2026-12-27** — (branch `power`) The machine turned off by who is no administrator
+  (mynos-6f9x, doc/decisions/users.md): at the machine and with nobody else in, at once;
+  else, from the menu, a window (`gui/turnoff.ml`) with who would be interrupted, which
+  takes an administrator's password; by ssh an administrator is asked, as before.
+  power/1 has two requests more, `people` and `allowed`; init decides, userd looks at
+  the password. tests/users/power.py, i386, FAT and ext2. Not tried on a real machine.

@@ -117,8 +117,11 @@ the screen says that somebody is listening.
 ## 8. Do something as the system, for a moment
 
 `sudo COMMAND`, for administrators, with your own password: for instance
-`sudo ls /home/ale`. What ale may not do alone, `pkg install` or `shutdown`, is asked of
-you: `approve` in a shell, or the Approvals window.
+`sudo ls /home/ale`. What ale may not do alone, `pkg install` or, from afar, `shutdown`,
+is asked of you: `approve` in a shell, or the Approvals window.
+
+At the screen, ale's menu turns the machine off at once if you have nothing open; if you
+have, it says so to ale and takes your password.
 
 ## 9. Take somebody away
 

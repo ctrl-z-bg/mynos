@@ -428,7 +428,7 @@ Nobody reads the other's home, an administrator neither (`sudo`, below, does).
 |---|---|---|
 | their own files and programs | yes | yes |
 | `/etc`, `/usr/local`, packages, services, the network's settings | at once | read only; `pkg install` asks an administrator |
-| `shutdown` | at once | asks an administrator |
+| `shutdown` | at once | at once if alone at the machine; else an administrator's password, or asks one |
 | the screen | the first user | no: `gui` gives a desktop of their own (10.19) |
 | the microphone, the camera | who is at the screen | the same; from afar, in the group `room` |
 | `trace` | everybody's programs | their own programs |
@@ -436,6 +436,12 @@ Nobody reads the other's home, an administrator neither (`sudo`, below, does).
 
 What is asked waits two minutes; an administrator answers with `approve`, the
 Approvals window or Telegram.
+
+**Turning the machine off.** Ale, at the screen with nobody else in, turns it off or
+restarts it like anybody. If somebody is in (a program of theirs runs: a window left
+open, `ssh`), **Shut down** and **Reboot** in her menu open a window that says who would be
+interrupted, and takes an administrator's password; Cancel, and nothing happens. By
+`ssh`, `shutdown` asks an administrator.
 
 **The commands.** `user add NAME`, `user remove NAME` (the files stay), `user delete
 NAME` (the files too: a person is always asked), `user password`, `user groups NAME

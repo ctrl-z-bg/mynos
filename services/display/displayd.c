@@ -983,8 +983,8 @@ static const struct menu_item menu[] = {
   { "Settings", "/bin/settings.byte" },
   { NULL, NULL },
   { "Exit", NULL },
-  { "Reboot", "/bin/shutdown.byte", "-r" },
-  { "Shut down", "/bin/shutdown.byte" },
+  { "Reboot", "/bin/turnoff.byte", "-r" },
+  { "Shut down", "/bin/turnoff.byte" },
   { "Switch user", NULL },             /* (the last: only where there are others) */
 };
 static int nusers;

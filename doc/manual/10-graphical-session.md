@@ -669,7 +669,9 @@ running? vncd waits for the session before it answers.
 - **Reboot**, in the MyNOS menu, ends the session and restarts the
   machine.
 - **Shut down**, in the MyNOS menu, ends the session and turns the
-  machine off: QEMU ends.
+  machine off: QEMU ends. With more than one person (6.14), who is no
+  administrator is asked for an administrator's password, in a window,
+  if somebody else is in; the same for Reboot.
 - `gui stop`, typed in a terminal or anywhere else, ends the session
   like Exit.
 - **Ctrl-Alt-End** ends it like Exit too, from the keyboard: on a
