@@ -1082,6 +1082,50 @@ static void numbered_dirs(void)
   check("directories: each a file number of its own, none 0", n > 3 && zero == 0 && same == 0);
 }
 
+/* a directory passed (SCM_RIGHTS), as wineserver passes its client the
+   folder it lists: fchdir to it, a file of it found by name and by readdir
+   (mynos-m3mx.17) */
+static void passed_dir(void)
+{
+  int p[2], d, f, st = -1;
+  pid_t pid;
+  char here[256];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, p) != 0 || !getcwd(here, sizeof here)) { check("SCM_RIGHTS: a directory: a socket pair", 0); return; }
+  if ((f = open(F("dirpass"), O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) close(f);
+  d = open(dir, O_RDONLY | O_DIRECTORY);
+  if ((pid = fork()) == 0) {
+    int fds[8], n = 0, k = 0;
+    char b[4];
+    DIR * dd;
+    struct dirent * e;
+    close(p[0]);
+    if (d >= 0) close(d);
+    if (recv_fds(p[1], b, sizeof b, fds, &n) < 1 || n != 1) _exit(1);
+    if (chdir("/") != 0 || fchdir(fds[0]) != 0) _exit(2);
+    if (access("px-dirpass", F_OK) != 0) {
+      char at[256];
+      k |= 4;
+      fprintf(stderr, "posix: (the child of the directory passed: in %s)\n", getcwd(at, sizeof at) ? at : "?");
+    }
+    if ((dd = opendir("."))) {
+      int found = 0;
+      while ((e = readdir(dd))) if (!strcmp(e->d_name, "px-dirpass")) found = 1;
+      closedir(dd);
+      if (!found) k |= 8;
+    } else k |= 8;
+    _exit(k);
+  }
+  close(p[1]);
+  if (d < 0 || send_fds(p[0], "d", 1, &d, 1) != 1) printf("posix: (a directory passed: open %d, sendmsg: %s)\n", d, strerror(errno));
+  if (d >= 0) close(d);
+  st = status_of(pid);
+  if (st) printf("posix: (the child of the directory passed: %d: 1 none, 2 fchdir, 4 by name, 8 by readdir)\n", st);
+  check("SCM_RIGHTS: a directory passed: fchdir to it, its files there", st == 0);
+  close(p[0]);
+  unlink(F("dirpass"));
+  if (chdir(here) != 0) printf("posix: (back to %s: %s)\n", here, strerror(errno));
+}
+
 static void passed(void)
 {
   int p[2], q[2], f, fds[8], n, s, c, a;
@@ -3535,6 +3579,7 @@ int main(int argc, char ** argv)
   passed();
   passed_mapped();
   passed_socket();
+  passed_dir();
   spawns();
   execs();
   ptys();

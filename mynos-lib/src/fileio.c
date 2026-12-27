@@ -2470,6 +2470,13 @@ int __mynos_fd_offer(int fd, char * rec, int size)
   if (CLOSED(s, slot)) { errno = EBADF; return -1; }
   if (slot < 0 && s >= 0 && s <= 2) { snprintf(rec, size, "C %s", console_name()); return 0; }
   if (slot < 0) { errno = EOPNOTSUPP; return -1; }
+  /* (a directory is its path here, nothing open at a service: passed so.
+     As "D" it lost the path, and fchdir to it failed: wineserver passes the
+     folders its clients list, mynos-m3mx.17) */
+  if (files[slot].dev == DEV_DIR) {
+    if (!files[slot].path || snprintf(rec, size, "P %d %s", files[slot].oflags, files[slot].path) >= size) { errno = EOPNOTSUPP; return -1; }
+    return 0;
+  }
   if (files[slot].dev) { snprintf(rec, size, "D %d %d", files[slot].dev, files[slot].oflags); return 0; }
   if (__mynos_share_fd(s, tok, sizeof tok, path, sizeof path) < 0) return -1;
   if (!tok[0] || !(c = strchr(tok, ':')) || c - tok >= (int)sizeof name) { errno = EOPNOTSUPP; return -1; }
@@ -2534,6 +2541,13 @@ static int fd_take(const char * rec, int cloexec, int numbered)
     return -1;
   }
   if (!numbered && !(rec[0] == 'F' && rec[1] == ' ')) { errno = EINVAL; return -1; }
+  if (rec[0] == 'P' && rec[1] == ' ') {     /* a directory: opened again by its path */
+    const char * sp = strchr(rec + 2, ' ');
+    if (!sp || !sp[1]) { errno = EINVAL; return -1; }
+    flags = atoi(rec + 2);
+    fd = open(sp + 1, O_RDONLY | O_DIRECTORY | (cloexec ? O_CLOEXEC : 0) | (flags & O_NONBLOCK));
+    return fd;
+  }
   if (rec[0] == 'C' && rec[1] == ' ') {
     char name[64];
     snprintf(name, sizeof name, "%s", rec + 2);
