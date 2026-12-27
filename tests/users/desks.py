@@ -68,6 +68,15 @@ c, t = ssh("ale", "alepass1", "ocamlrun /bin/clock.byte > /dev/null & sleep 6; p
 if v:
     two = v.picture()
     say("a window of hers opens there", two != one and "clock" in t, t)
+    # (a Terminal from her menu: its programs are at home, by its name; Cesare on
+    # the Pi 500, 2026-12-27: /home/user, displayd's own words)
+    def click(x, y):
+        for mask in (0, 1, 0): v.s.sendall(struct.pack(">BBHH", 5, mask, x, y)); time.sleep(0.2)
+    click(20, 10); time.sleep(1 * slow); click(40, 39); time.sleep(5 * slow)
+    for ch in "echo $HOME > where; pwd >> where\n": v.key(0xff0d if ch == "\n" else ord(ch))
+    time.sleep(2 * slow)
+    c, t = ssh("ale", "alepass1", "cat /home/ale/where; echo end")
+    say("a Terminal from her menu is in /home/ale", t.count("/home/ale") == 2 and "/home/user" not in t, t)
 after = shot("after")
 diff = sum(1 for i in range(1024 * 3 * 40, min(len(before), len(after)), 3 * 31) if before[i:i + 3] != after[i:i + 3])
 say("and not on the first user's screen", diff < 40, str(diff))

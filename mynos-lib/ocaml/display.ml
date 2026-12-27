@@ -449,7 +449,8 @@ module Protocol = struct
         Wire.unit Wire.int;
       request 65 "lock"
         "The next key, or the pointer moved, finds the gate, which asks the password: the \
-         screensaver's. Nothing where the first user has none."
+         screensaver's. Nothing where the first user has none. From another user's desktop at \
+         the screen (its menu's Switch user): the gate at once."
         Wire.unit Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r

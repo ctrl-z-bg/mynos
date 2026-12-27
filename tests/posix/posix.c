@@ -1040,7 +1040,7 @@ static void passed_socket(void)
       c = accept(l, NULL, NULL);
       n = c >= 0 && send_fds(c, "p", 1, &s[1], 1) == 1;
       close(s[1]);
-      st = n && read(s[0], b, 2) == 2 && !memcmp(b, "ok", 2);
+      st = n && read_soon(s[0], b, 2) == 2 && !memcmp(b, "ok", 2);
       {
         int q[2];
         if (st && pipe(q) == 0) {
@@ -1059,6 +1059,27 @@ static void passed_socket(void)
     if (l >= 0) close(l);
     unlink("/tmp/px-sockpass");
   }
+}
+
+/* every directory a stat finds has a file number, not 0 with device 0:
+   Wine takes a missing drive for (0, 0), and made /usr its drive A:
+   (mynos-m3mx.16); two of them are not the same file */
+static void numbered_dirs(void)
+{
+  static const char * const dirs[] = { "/", "/usr", "/usr/local", "/tmp", "/home", "/home/user", "/bin", "/lib", "/etc", "/dev", "/svc", "/proc" };
+  struct stat st, sa[12];
+  int i, j, n = 0, zero = 0, same = 0;
+  for (i = 0; i < (int)(sizeof dirs / sizeof dirs[0]); i++) {
+    if (stat(dirs[i], &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+    if (st.st_ino == 0) { zero++; printf("posix: (%s: device %lu, file number 0)\n", dirs[i], (unsigned long)st.st_dev); }
+    for (j = 0; j < n; j++)
+      if (sa[j].st_dev == st.st_dev && sa[j].st_ino == st.st_ino) {
+        same++;
+        printf("posix: (%s: the same device %lu and number %lu as one before)\n", dirs[i], (unsigned long)st.st_dev, (unsigned long)st.st_ino);
+      }
+    sa[n++] = st;
+  }
+  check("directories: each a file number of its own, none 0", n > 3 && zero == 0 && same == 0);
 }
 
 static void passed(void)
@@ -3510,6 +3531,7 @@ int main(int argc, char ** argv)
   locks();
   contexts();
   locals();
+  numbered_dirs();
   passed();
   passed_mapped();
   passed_socket();

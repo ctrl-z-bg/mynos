@@ -27,6 +27,26 @@ say("a program of ale's at her desktop has one too", token, open(D + "/hold").re
 feed = subprocess.Popen(["ssh", *OPTS, "-p", str(port), "cesare@127.0.0.1", "/usr/local/bin/vlayer feed %s %d" % (token, 120 * slow)], env=env("cesare-demo"), stdin=subprocess.DEVNULL, stdout=open(D + "/feed", "wb"), stderr=subprocess.STDOUT, start_new_session=True)
 time.sleep(5 * slow); a = shot(m, "video"); n = key(a)
 say("its pictures are shown by the controller, at the window's place", key(quiet) == 0 and 0.9 * 720 * 405 < n < 1.02 * 720 * 405, "%d of %d\n%s" % (n, 720 * 405, open(D + "/feed").read() + m.said()[-700:]))
+# its window dragged about by its title, the screen seen meanwhile: the video always
+# all there (her picture was read half composed: blocks of it flashed on Cesare's Pi 500)
+w, h, px = a; on = [i // 3 for i in range(0, len(px), 3 * 7) if px[i:i + 3] == b"\xff\x00\xfe"]
+left, top = min(i % w for i in on), min(i // w for i in on)
+def mon(*cs):
+    for c in cs: run("socat", "-", "UNIX-CONNECT:" + m.mon, input=(c + "\n").encode())
+mon(*["mouse_move -40 -40"] * 60); x, y = left + 60, top - 38    # (vlayer.c: 27 rows of the window over its video)
+while x or y: dx, dy = min(8, x), min(8, y); x -= dx; y -= dy; mon("mouse_move %d %d" % (dx, dy))
+mon("mouse_button 1")
+going = [True]
+def about():
+    k = 0
+    while going[0]: mon("mouse_move %d %d" % ((6, 3) if k // 12 % 2 == 0 else (-6, -3))); k += 1
+import threading
+th = threading.Thread(target=about); th.start(); time.sleep(1); seen = []; where = set()
+for i in range(16):
+    b = shot(m, "drag"); seen.append(key(b)); where.add(next((j for j in range(0, len(b[2]), 3 * 7) if b[2][j:j + 3] == b"\xff\x00\xfe"), None))
+going[0] = False; th.join(); mon("mouse_button 0"); time.sleep(2 * slow)
+say("its window dragged about: the video always whole", len(where) > 2 and min(seen) > 0.98 * n, "%d places, %d of %d; %s" % (len(where), min(seen), n, seen))
+a = shot(m, "video2"); n = key(a)
 c, t = ssh("ale", "ale-demo", "ocamlrun /bin/clock.byte > /dev/null & sleep 5; echo end")
 k = key(shot(m, "clock"))
 say("a window of hers over it covers it", n / 4 < k < n - 5000, "%d, then %d" % (n, k))
