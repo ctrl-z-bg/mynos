@@ -206,6 +206,22 @@ Named for the muse of music, as MyNOS's programs are for the myths
   are above -60 dBFS within 6 dB, the track scoring most (6 dB less the
   difference, summed over its bands) named. Off by default; nothing
   computed for it but the FFT, about 12 a second a track.
+- **Vocal riding** (the owner's, 2026-12-27; mynos-dchy.30): written on
+  the track's volume lane, not an insert: visible and editable, the same
+  every play, free at playback, and no key input needed (inserts have
+  none). ride.ml: the vocal after its inserts (their lanes kept), before
+  its fader, and the rest of the mix as heard (the master's chain left
+  out), in 50 ms windows; a word's level over 150 ms, the music's bed
+  over a second; sung where above -50 dBFS and 20 dB under the mean of
+  the loud part; the target the music plus a distance (typed, or the
+  median as it sits) or the vocal's own median; the moves clamped to the
+  range, joined on a line across gaps, smoothed both ways (no lag; 50,
+  150 or 400 ms), reduced to points by Ramer-Douglas-Peucker (0.3 dB).
+  Written over the selection or the whole track on top of the lane or
+  the fader already there, anchors at the ends keeping the rest. On the
+  fader, after the inserts: a compressor still does its part, the rider
+  the phrase-to-phrase level. QEMU x86_64: phrases at -10 and -24 dBFS
+  over 20 s of a gig: 52 points, -6 to +6 dB, 3.1 dB under the music.
 - **Chains and presets of one's own** (the owner's, 2026-12-26): a
   chain saved by itself (Project.chain_to_string: the inserts' keys,
   bypass, settings, plugins' states in base64) in ~/.euterpe/chains,

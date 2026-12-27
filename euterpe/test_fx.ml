@@ -308,6 +308,48 @@ let () =
   let lag2, flip2, _ = Align.delay_between x (Array.map (fun v -> 0.5 *. v) x) 9600 in
   check (Printf.sprintf "align: the same, at half level: lag %d, inverted %b" lag2 flip2) (lag2 = 0 && not flip2)
 
+(* vocal riding: phrases at -10 and -22 dBFS against music at -20 brought to
+   3 dB over it (within 12); a steady vocal against music that rises
+   followed; gaps not ridden; the moves as few points *)
+let () =
+  let win = 0.05 in
+  let pw d = 10. ** (d /. 10.) in
+  let n = 400 in                                   (* 20 s *)
+  let vocal = Array.init n (fun i -> if i mod 80 >= 70 then 0. else if (i / 80) mod 2 = 0 then pw (-10.) else pw (-22.)) in
+  let music = Array.make n (pw (-20.)) in
+  let r = Ride.plan ~win ~vocal ~music ~offset:3. ~follow:true ~range:12. ~tau:0.1 () in
+  let at i = r.Ride.gains.(i) in
+  (check (Printf.sprintf "ride: loud phrase %+.1f dB (-7), quiet %+.1f (+5), %d windows sung (350)" (at 35) (at 115) r.sung)
+    (Float.abs (at 35 +. 7.) < 0.3 && Float.abs (at 115 -. 5.) < 0.3 && r.sung >= 330 && r.sung <= 360));
+  let r6 = Ride.plan ~win ~vocal ~music ~offset:3. ~follow:true ~range:6. ~tau:0.1 () in
+  check (Printf.sprintf "ride: within 6 dB, loud %+.1f, quiet %+.1f" r6.Ride.gains.(35) r6.Ride.gains.(115))
+    (Float.abs (r6.Ride.gains.(35) +. 6.) < 0.3 && Float.abs (r6.Ride.gains.(115) -. 5.) < 0.3);
+  let even = Ride.plan ~win ~vocal ~music ~follow:false ~range:12. ~tau:0.1 () in
+  check (Printf.sprintf "ride: made even, loud %+.1f, quiet %+.1f, %.1f apart (0)" even.Ride.gains.(35) even.Ride.gains.(115)
+           ((-10. +. even.Ride.gains.(35)) -. (-22. +. even.Ride.gains.(115))))
+    (Float.abs ((-10. +. even.Ride.gains.(35)) -. (-22. +. even.Ride.gains.(115))) < 0.5);
+  let steady = Array.make n (pw (-15.)) in
+  let rising = Array.init n (fun i -> if i < n / 2 then pw (-30.) else pw (-20.)) in
+  let f = Ride.plan ~win ~vocal:steady ~music:rising ~offset:5. ~follow:true ~range:12. ~tau:0.1 () in
+  check (Printf.sprintf "ride: music rising 10 dB followed, %+.1f then %+.1f (-10, 0)" f.Ride.gains.(100) f.Ride.gains.(300))
+    (Float.abs (f.Ride.gains.(100) +. 10.) < 0.3 && Float.abs f.Ride.gains.(300) < 0.3);
+  (* as it sits: the median distance (music quiet 60% of the time: 15 dB over it) *)
+  let rising6 = Array.init n (fun i -> if i < 240 then pw (-30.) else pw (-20.)) in
+  let auto = Ride.plan ~win ~vocal:steady ~music:rising6 ~follow:true ~range:12. ~tau:0.1 () in
+  check (Printf.sprintf "ride: the offset as it sits, %.1f dB (15)" auto.Ride.offset) (Float.abs (auto.Ride.offset -. 15.) < 0.3);
+  (* a gap of silence between a quiet and a loud phrase: on a line, not pushed up *)
+  let gap = Array.init n (fun i -> if i < 150 then pw (-22.) else if i < 250 then 0. else pw (-10.)) in
+  let gr = Ride.plan ~win ~vocal:gap ~music ~offset:3. ~follow:true ~range:12. ~tau:0.1 () in
+  check (Printf.sprintf "ride: across a gap %+.1f, between %+.1f and %+.1f" gr.Ride.gains.(200) gr.Ride.gains.(100) gr.Ride.gains.(300))
+    (gr.Ride.gains.(200) < gr.Ride.gains.(100) && gr.Ride.gains.(200) > gr.Ride.gains.(300));
+  let pts = Ride.points (Array.init 100 (fun i -> float i *. 0.1)) in
+  let pts2 = Ride.points r.Ride.gains in
+  check (Printf.sprintf "ride: a ramp as %d points (2); the phrases as %d (of 400)" (List.length pts) (List.length pts2))
+    (List.length pts = 2 && List.length pts2 < 80 &&
+     List.for_all (fun i -> let rec v = function
+         | (a, x) :: ((b, y) :: _ as rest) -> if i >= a && i <= b then x +. (y -. x) *. float (i - a) /. float (max 1 (b - a)) else v rest
+         | _ -> nan in Float.abs (v pts2 -. r.Ride.gains.(i)) <= 0.31) (List.init 400 Fun.id))
+
 (* the tracks' spectra as heard: a full-scale 1 kHz tone, about 0 dBFS in its
    band, far less a few octaves off *)
 let () =

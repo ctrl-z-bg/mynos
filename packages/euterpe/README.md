@@ -125,6 +125,13 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   octave), this track's as a line, and red at the foot where it and
   another are both loud and within 6 dB, the track it meets most named
   with the range.
+- **Vocal riding:** choose the vocal's track (drag across it), then Mix,
+  Ride vocal. Its volume lane is written so quiet words come up and loud
+  ones go down: it keeps the vocal the same distance over the rest of
+  the mix (typed, or where it sits now), or with Follow the music off
+  just makes it even. Range (6 dB) and speed (Fast, Medium, Slow) are
+  set in the dialog; gaps and breaths are not pushed up. The points can
+  be edited by hand afterwards; Undo takes them all back.
 - **SoundFonts:** MIDI and drum tracks play through a SoundFont
   (.sf2) of yours: copy one to `/home/user/soundfonts/` (not into
   `/usr/local/pkg/euterpe`, which `pkg` replaces), then choose it in a

@@ -168,6 +168,10 @@ type recording = {
   mutable thread : Thread.t option;
 }
 
+(* the vocal rider's dialog: the track, the distance over the music and the
+   range typed, its speed, the music followed, the whole track or the selection *)
+type riding = { r_tid : int; r_offset : string; r_range : string; r_speed : int; r_follow : bool; r_whole : bool }
+
 type st = {
   mutable hist : history;
   sources : (int, source) Hashtbl.t;
@@ -246,6 +250,7 @@ type st = {
   mutable picker : picker option;    (* the effect picker, open: for a chain *)
   mutable saving : save_job option;  (* a chain or preset being named *)
   mutable stretching : (int list * string * string) option;   (* clips being stretched: their length %, semitones typed *)
+  mutable riding : riding option;                          (* the vocal rider's dialog *)
   mutable instr_pick : (int * string * int) option;   (* a MIDI track's instrument being chosen: its track, the search, the row *)
   mutable font_for : int option;     (* the SoundFont picker's answer for: a track, or -1 a new MIDI track *)
   mutable roll : int option;         (* the MIDI clip open in the piano roll *)
@@ -3200,6 +3205,134 @@ let gain_stage st =
               let k = 10. ** (g /. 20.) in
               map_track p tid (fun t -> { t with clips = List.map (fun c -> { c with gain = c.gain *. k }) t.clips })) p moves))
 
+(* ---- vocal riding (mynos-dchy.30): the track after its inserts, before
+   its fader, against the rest of the mix as heard, in 50 ms windows; the
+   moves written on its volume lane (one undo step) ---- *)
+let ride_speeds = [| ("Fast", 0.05); ("Medium", 0.15); ("Slow", 0.4) |]
+
+let ride_vocal st tid ~offset ~follow ~range ~tau ~whole =
+  let p = project st in
+  match find_track p tid with
+  | None -> ()
+  | Some tr ->
+    let a, b = match st.sel with Some (a, b) when not whole && b > a -> (a, b) | _ -> (0, length p) in
+    if b - a < p.rate then st.status <- "A second at least to ride"
+    else start_job st ("Riding " ^ tr.name) (fun prog ->
+        let quiet t = { t with solo = false } in
+        (* the vocal: its inserts (their lanes too), no fader, no sends *)
+        let pv = { p with master_fx = [];
+                          tracks = List.filter_map (fun t -> if t.tid = tid then
+                              Some { t with sends = []; volume = 1.; pan = 0.; mute = false; solo = false;
+                                            auto = List.filter (fun l -> match l.target with Param _ -> true | _ -> false) t.auto }
+                            else None) p.tracks } in
+        (* the music: everything else as heard, before the master's chain *)
+        let pm = { p with master_fx = []; tracks = List.map quiet (List.filter (fun t -> t.tid <> tid) p.tracks) } in
+        let sv = Mix.state p.rate and sm = Mix.state p.rate in
+        let win = p.rate / 20 in
+        let nw = (b - a) / win in
+        let vocal = Array.make nw 0. and music = Array.make nw 0. in
+        let chunk = 200 * win in
+        let ov = Array.make (2 * chunk) 0. and om = Array.make (2 * chunk) 0. in
+        let read = reader st in
+        let w = ref 0 in
+        while !w < nw do
+          prog := 0.9 *. float !w /. float nw;
+          let k = min (chunk / win) (nw - !w) in
+          let n = k * win in
+          let t = a + !w * win in
+          Array.fill ov 0 (2 * n) 0.; Array.fill om 0 (2 * n) 0.;
+          Mix.render ~master:1. ~st:sv pv read t n ov;
+          Mix.render ~master:1. ~st:sm pm read t n om;
+          for j = 0 to k - 1 do
+            let sv = ref 0. and sm = ref 0. in
+            for f = j * win to (j + 1) * win - 1 do
+              sv := !sv +. (ov.(2 * f) ** 2. +. ov.(2 * f + 1) ** 2.) /. 2.;
+              sm := !sm +. (om.(2 * f) ** 2. +. om.(2 * f + 1) ** 2.) /. 2.
+            done;
+            vocal.(!w + j) <- !sv /. float win; music.(!w + j) <- !sm /. float win
+          done;
+          w := !w + k
+        done;
+        let r = Ride.plan ~win:0.05 ~vocal ~music ?offset ~follow ~range ~tau () in
+        if r.Ride.sung = 0 then st.status <- tr.name ^ ": nothing sung to ride (all under -50 dBFS)"
+        else begin
+          let pts = Ride.points r.Ride.gains in
+          let lo = Array.fold_left Float.min 0. r.Ride.gains and hi = Array.fold_left Float.max 0. r.Ride.gains in
+          let what = Printf.sprintf "Rode %s: %d points, from %+.1f to %+.1f dB, %s" tr.name (List.length pts) lo hi
+              (if follow then Printf.sprintf "%.1f dB over the music" r.Ride.offset
+               else Printf.sprintf "even at %.1f dBFS" r.Ride.level) in
+          hand_edit what (fun p ->
+              map_track p tid (fun t ->
+                  let old = lane_of t Volume in
+                  let base f = match old with Some l -> value_at l.points f | None -> Float.max (-60.) (db_of t.volume) in
+                  let kept = match old with Some l -> List.filter (fun (f, _) -> f < a || f >= b) l.points | None -> [] in
+                  let ridden = List.map (fun (i, g) -> let f = a + i * win + win / 2 in
+                                          (f, Float.max (-60.) (Float.min 6. (base f +. g)))) pts in
+                  let ends = (if a > 0 || old <> None then [ (a, base a) ] else [])
+                             @ (if b < length p || old <> None then [ (b, base b) ] else []) in
+                  let pts = List.sort_uniq (fun (f, _) (g, _) -> compare f g) (ends @ ridden @ kept) in
+                  { t with auto = List.filter (fun l -> l.target <> Volume) t.auto @ [ { target = Volume; points = pts } ] }));
+          if not (List.mem (tid, Volume) st.auto_shown) then
+            st.auto_shown <- (tid, Volume) :: List.filter (fun (t, _) -> t <> tid) st.auto_shown;
+          prog := 1.
+        end)
+
+let open_ride st =
+  let p = project st in
+  let audio t = not t.bus && t.clips <> [] in
+  match List.filter (fun tid -> match find_track p tid with Some t -> audio t | None -> false) st.sel_tracks with
+  | tid :: _ -> st.riding <- Some { r_tid = tid; r_offset = ""; r_range = "6"; r_speed = 1; r_follow = true; r_whole = st.sel = None }
+  | [] -> st.status <- "Choose the vocal's track first (drag across it)"
+
+let draw_ride_dialog ui st =
+  match st.riding with
+  | None -> ()
+  | Some rd ->
+    let p = project st in
+    let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
+    let bw = 520 and bh = 262 in
+    let x = (w - bw) / 2 and y = (h - bh) / 2 in
+    Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
+    Gfx.fill g x y bw bh c_panel_hi;
+    Gfx.rect g x y bw bh c_text;
+    let name = match find_track p rd.r_tid with Some t -> t.name | None -> "?" in
+    text ~bold:true g (x + 14) (y + 10) ("Ride vocal: " ^ name);
+    text ~c:c_dim g (x + 14) (y + 30) "its volume lane written: quiet words up, loud ones down";
+    if ui.field <> 96 && ui.field <> 97 then ui.field <- 96;
+    let rd = ref rd in
+    if button ~on:!rd.r_follow ui (x + 14) (y + 54) 150 24 "Follow the music" then rd := { !rd with r_follow = not !rd.r_follow };
+    text ~c:c_dim g (x + 174) (y + 58) (if !rd.r_follow then "kept the same distance over the rest of the mix" else "made even, the music not looked at");
+    text g (x + 14) (y + 92) (if !rd.r_follow then "Over the music (dB)" else "Over the music (unused)");
+    let off = Gui.text_field ui 96 (x + 200) (y + 88) 90 !rd.r_offset in
+    text ~c:c_dim g (x + 300) (y + 92) "empty: where it sits now";
+    text g (x + 14) (y + 124) "Range (+/- dB)";
+    let rng = Gui.text_field ui 97 (x + 200) (y + 120) 90 !rd.r_range in
+    rd := { !rd with r_offset = off; r_range = rng };
+    text g (x + 14) (y + 156) "Speed";
+    Array.iteri (fun i (n, _) ->
+        if button ~on:(!rd.r_speed = i) ui (x + 200 + i * 82) (y + 152) 76 24 n then rd := { !rd with r_speed = i }) ride_speeds;
+    (match st.sel with
+     | Some (a, b) when b > a ->
+       if button ~on:(not !rd.r_whole) ui (x + 14) (y + 188) 150 24 "The selection" then rd := { !rd with r_whole = false };
+       if button ~on:!rd.r_whole ui (x + 170) (y + 188) 150 24 "The whole track" then rd := { !rd with r_whole = true };
+       if not !rd.r_whole then text ~c:c_dim g (x + 330) (y + 192) (time_text p.rate a ^ " to " ^ time_text p.rate b)
+     | _ -> text ~c:c_dim g (x + 14) (y + 192) "over the whole track (or drag across a part first)");
+    st.riding <- Some !rd;
+    if List.mem "\t" ui.keys then ui.field <- (if ui.field = 96 then 97 else 96);
+    let by = y + bh - 34 in
+    let go = button ui (x + bw - 196) by 86 26 "Ride" || List.mem "\r" ui.keys || List.mem "\n" ui.keys in
+    if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.riding <- None; ui.field <- 0)
+    else if go then begin
+      let rd = !rd in
+      let offset = if String.trim rd.r_offset = "" then Some None
+        else Option.map (fun v -> Some v) (float_of_string_opt (String.trim rd.r_offset)) in
+      match offset, float_of_string_opt (String.trim rd.r_range) with
+      | Some offset, Some range when range > 0. && range <= 24. && (match offset with Some o -> Float.abs o <= 30. | None -> true) ->
+        st.riding <- None; ui.field <- 0;
+        ride_vocal st rd.r_tid ~offset ~follow:rd.r_follow ~range ~tau:(snd ride_speeds.(rd.r_speed)) ~whole:rd.r_whole
+      | _ -> st.status <- "Over the music: empty or -30 to +30 dB; the range from 0 to 24 dB"
+    end
+
 (* ---- loudness: the selection's (or all of it) through everything; a
    clip normalized to a loudness ---- *)
 let measure_loudness st =
@@ -4203,7 +4336,7 @@ let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export 
               ("Regions", [ "Find songs  F"; "Region from selection"; "Clear regions"; "-"; "Add marker  M"; "Remove markers";
                             "Previous mark  PgUp"; "Next mark  PgDn" ]);
               ("Mix", [ "Add FX return..."; "Add bus"; "Remove the selected track or bus"; "Add track"; "Add MIDI track"; "Add drum track"; "-";
-                        "Align tracks (to the first chosen)"; "Gain staging: every track to -18 dBFS"; "-";
+                        "Align tracks (to the first chosen)"; "Gain staging: every track to -18 dBFS"; "Ride vocal (the chosen track)..."; "-";
                         "Measure the latency (a cable from output to input)" ]);
               ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  [" ]) ]
 
@@ -4228,7 +4361,7 @@ let () =
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
              rta_on = true; mask_on = false; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8; gx = Hashtbl.create 8;
-             fx_plugins = []; picker = None; saving = None; stretching = None; instr_pick = None; font_for = None; roll = None; steps = None; preset_menu = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
+             fx_plugins = []; picker = None; saving = None; stretching = None; riding = None; instr_pick = None; font_for = None; roll = None; steps = None; preset_menu = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
@@ -4248,7 +4381,7 @@ let () =
       (* a box of ours open (the picker, export, save as): the mouse is its
          alone; what is drawn under it does not see it *)
       let boxed = st.picker <> None || st.ir_pick <> None || st.ex.shown || st.save_as <> None
-                  || st.saving <> None || st.stretching <> None || st.instr_pick <> None || st.roll <> None || st.steps <> None in
+                  || st.saving <> None || st.stretching <> None || st.riding <> None || st.instr_pick <> None || st.roll <> None || st.steps <> None in
       let mouse = (ui.mx, ui.my, ui.press, ui.clicked, ui.wheel) in
       if boxed then begin
         ui.mx <- -10000; ui.my <- -10000; ui.press <- (-1, -1); ui.clicked <- false; ui.wheel <- 0
@@ -4310,7 +4443,7 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && st.saving = None && st.stretching = None && st.instr_pick = None && st.roll = None && st.steps = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && st.saving = None && st.stretching = None && st.riding = None && st.instr_pick = None && st.roll = None && st.steps = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
          && ui.field <> 61 && ui.field <> 62 then
         List.iter (function
             | " " -> toggle_play st
@@ -4405,6 +4538,7 @@ let () =
       draw_ir_picker ui st;
       draw_save_dialog ui st;
       draw_stretch_dialog ui st;
+      draw_ride_dialog ui st;
       draw_instr_pick ui st;
       draw_roll ui st;
       draw_steps ui st;
@@ -4510,7 +4644,8 @@ let () =
        | Some (3, 1) -> let p, b = add_bus (project st) in st.hist <- apply st.hist p; st.status <- "A bus: send to it from a strip (click its name)"; ignore b
        | Some (3, 7) -> align_tracks st
        | Some (3, 8) -> gain_stage st
-       | Some (3, 10) -> measure_latency st
+       | Some (3, 9) -> open_ride st
+       | Some (3, 11) -> measure_latency st
        | Some (3, 4) -> add_midi st
        | Some (3, 5) -> add_drums st
        | Some (3, 3) ->
