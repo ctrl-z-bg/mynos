@@ -74,6 +74,11 @@ type entry = { e_name : string; e_number : int; e_home : string; e_groups : stri
 val default : entry list
 (** Without /etc/users: [user], 1000, /home/user, admin and shared. *)
 
+val home : unit -> string
+(** The home of who runs this program: [HOME], which login sets from the list
+    (/home/NAME). A program writes no home's path in itself: /home/user is a
+    second name of one's own home, for the programs from before. *)
+
 val builtin_groups : (string * int) list
 
 val parse : string -> entry list * (string * int) list

@@ -21,7 +21,7 @@ m.wait("sshd", 10)
 ok, t = answers("user", "cespass1")
 say("the first user enters by ssh", ok, t + m.said()[-600:])
 c, t = ssh("ale", "alepass1", "cat /proc/self/status; pwd; ls; echo hers > a.txt; cat /home/user/a.txt /home/ale/a.txt")
-say("ale enters, with a home of its own at /home/user", re.search(r"^Uid:\s1001", t, re.M) and "/home/user" in t and t.count("hers") == 2 and "mine.txt" not in t, t)
+say("ale enters, with a home of its own, /home/ale, at /home/user too", re.search(r"^Uid:\s1001", t, re.M) and "/home/ale" in t and t.count("hers") == 2 and "mine.txt" not in t, t)
 c, t = ssh("old", "0ldpass", "cat /proc/self/status")
 say("an account of before is the first user's", re.search(r"^Uid:\s1000", t, re.M), t)
 for who, pw, what in (("ale", "cespass1", "another's password"), ("ale", "", "an empty one"), ("nobody", "alepass1", "no such user")):

@@ -2,7 +2,7 @@
 
      gui           start it, with a welcome window; back to the text
                    console when it ends (the MyNOS menu's Exit); at the
-                   size chosen last (/home/user/.display), or the
+                   size chosen last (~/.display), or the
                    screen's own (1024x768 where it is not known); a size
                    chosen larger than the screen gives way to the
                    screen's (mynos-1fj6)
@@ -58,7 +58,7 @@ let () =
     (* where gui starts: the size kept, if it fits the screen; else the
        screen's own if it is one of them; else 1024x768 *)
     let driven = try (Display.output ~display:d ()).Display.driven with _ -> None in
-    let kept = try Scanf.sscanf_opt (String.trim (In_channel.with_open_bin "/home/user/.display" In_channel.input_all))
+    let kept = try Scanf.sscanf_opt (String.trim (In_channel.with_open_bin (Users.home () ^ "/.display") In_channel.input_all))
                      "%dx%d%!" (fun w h -> (w, h)) with Sys_error _ -> None in
     let starts = match kept, driven with
       | Some (w, h), Some (ow, oh) when w > ow || h > oh -> if List.mem (ow, oh) sizes then (ow, oh) else (1024, 768)
@@ -79,7 +79,7 @@ let () =
     then print_endline "gui: displayd describes display/1 as display.ml does"
     else (print_endline "gui: displayd's description differs from display.ml's"; exit 1)
   | _ :: args when List.length args <= 2 ->
-    let saved = "/home/user/.display" in
+    let saved = Users.home () ^ "/.display" in
     let parse s = Scanf.sscanf_opt (String.trim s) "%dx%d%!" (fun w h -> (w, h)) in
     let size, keep = match args with
       | [] -> ((try parse (In_channel.with_open_bin saved In_channel.input_all)
@@ -127,7 +127,7 @@ let () =
               Option.iter (fun (w, h) -> Printf.fprintf oc "%dx%d\n" w h) size)
           with Sys_error _ -> ());
        (* the workspaces chosen in Settings (mynos-3ko8): 4 when none *)
-       (match Scanf.sscanf_opt (String.trim (In_channel.with_open_bin "/home/user/.workspaces" In_channel.input_all)) "%d%!" Fun.id with
+       (match Scanf.sscanf_opt (String.trim (In_channel.with_open_bin (Users.home () ^ "/.workspaces") In_channel.input_all)) "%d%!" Fun.id with
         | Some n -> (try Display.set_workspaces ~display:d n
                      with Ipc.Remote_error (_, m) -> Printf.eprintf "gui: %d workspaces: %s\n%!" n m)
         | None | exception Sys_error _ -> ());

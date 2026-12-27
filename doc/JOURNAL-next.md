@@ -5755,3 +5755,106 @@ architectures build.
 **Lesson.** A refusal written for safety ("not oneself") outlived the
 reason for it: the big kernel lock had already made the self case simple.
 
+## 2026-12-27 — Two people, both in /home/user (mynos-t6ra.13)
+
+**Symptom.** Cesare, trying the demo of two users: "both are in /home/user??". The
+files were each one's own; the prompt, `pwd` and `HOME` said the same path to both.
+
+**Cause.** A choice of ours: some 180 lines of code had `/home/user` written in, so
+each session had its own home bound there, and nothing had to change. It hid the
+path from the programs, and from the people too: a path told to somebody else was
+another folder for them. And the first user, whatever the name, was at `/home/user`:
+five places knew the first user by that path (mountd, userd, sshd three times).
+
+**Fix.** The list of users already had each one's home: login sets `HOME` from it.
+The first user's folder is renamed at the disk's first start, with the name. The
+bind stays, as a second name; for the first user, whose session is the system's
+table, userd makes it there, at each reading of the list if it has changed, and
+mountd knows the first user's session by the two names leading to one folder.
+Who is first is the number, 1000.
+
+**What to know.** A program that keeps a path (a list of recent files) may have either
+name in it: both open. The rename comes before the list is written: if the power goes
+between the two, the next start finds the folder with the name, and takes it. A
+folder that is there already is not taken: then the name alone changes.
+
+**Lesson.** A trick that spares a change to the programs is seen by the people who
+use them: what a prompt says is part of the design.
+
+## 2026-12-27 — A held signal's handler that jumps out, and the next ones never run (mynos-m3mx.9)
+
+**Symptom.** None seen by a program: found by reading `signals-thread` before its round. A
+check written for it (tests/posix: a thread blocks SIGUSR1, is sent one, unblocks it, its
+handler jumps out; three times) made tests/posix hang.
+
+**Cause.** `__mynos_thread_signals_run`, which runs the signals held for a thread, kept a
+thread-local mark that it was running, not to be entered twice. A handler that jumps out
+(`siglongjmp`, as dash's) never comes back to take the mark away: from then on the thread's
+held signals were held for ever.
+
+**Fix.** No mark. The signal and its `sa_mask` are blocked in the thread while its handler
+runs, so a held one that runs within another's handler is one that this lets in, as on Linux.
+
+**Lesson.** Whatever a function sets before it calls a handler and takes back after, a jump
+leaves set. The design's checks had a jump out of a read, once: the mark needed two.
+
+## 2026-12-27 — The shared libc had no room for its own thread-local data (mynos-7wqy.39, mynos-m3mx.2)
+
+**Symptom.** pkgsrc's packages built with shared libraries (the trial
+Cesare asked for): in MyNOX every program ended at once, "Segmentation
+fault", Lua, less, git alike; small programs built the same way ran, one
+with a shared library of its own too.
+
+**Diagnosis.** Narrowed down in MyNOX: libz from its package crashed, the
+same file copied beside the program did not; through a symbolic link
+(`libz.so.1 -> libz.so.1.0.2`, how every Unix library is installed) it
+crashed on tmpfs and on ext2 alike; then a program that only opened the
+link crashed inside `open`. Static programs (BusyBox) open links fine. In
+the shared libc, libmynos's link following keeps what it met in a
+`__thread` variable (`met`), and musl's loader gives its own libc no TLS
+module: musl's libc has no `__thread`, ours has three (fileio.c's `met`,
+signals.c's `own_mask`, faults.c's `other`). Their one relocation,
+`R_X86_64_DTPMOD64`, was resolved in stage 2 to module 0, and
+`__tls_get_addr` read the dtv's count as an address.
+
+**Cause.** The shared libc is musl's loader plus libmynos; libmynos was
+written static, where `__init_tls` covers its TLS.
+
+It is mynos-m3mx.2 (sigaltstack in every dynamic program, the libc's
+PT_TLS), seen from another side.
+
+**Fix.** `loader/musl-ldso-tls.c`, spliced into musl's `dynlink.c` by
+`build-libc.sh` (the build container has no `patch`): the libc's PT_TLS
+becomes a module of the static TLS after the program's, as a library
+loaded at start is; the thread pointer is made again at once
+(`builtin_tls` larger), because loading the libraries opens files, through
+links too. Its own relocations of its TLS (no symbol, or a symbol it
+defines: m3mx.9's global `__mynos_inside` and `__mynos_thread_held`),
+which stage 2 made for module 0 at offset 0, are made again for its
+module, by architecture, as `readelf -r` shows them in each build:
+- x86-64: `R_X86_64_DTPMOD64` (3), its number written; the `DTPOFF64` are
+  offsets in the module and right already;
+- i386: `R_386_TLS_DTPMOD32` (7), the same; `TPOFF` and `TPOFF32`, none in
+  the build, handled as musl handles them (the offset taken away, added);
+- AArch64: `R_AARCH64_TLSDESC` (6, gcc's model there), static
+  descriptors: the module's offset added to each (TLS above the thread
+  pointer). Before the fix they pointed at offset 0, the program's own
+  TLS: no crash there, but the libc's data and the program's in one place.
+
+tests/dyn, on each of the three: open through a link; a handler run in the
+signal thread; `sigaltstack`; the libc's TLS in a thread made before a
+`dlopen` of a library with TLS of its own and in one made after (the
+library's module comes after the libc's, the dtv grows); in a fork's
+child; and `notls`, a dynamic program with no TLS of its own (the libc's
+its one module). faults.c still leaves signals to a thread off in the
+shared libc (`#ifdef MYNOS_SHARED`, m3mx.2): turning them on is the next
+step, not this one.
+
+**Lesson.** It had been there since the loader came (2026-12-23), harmless
+only because no dynamic program followed a link, used `sigaltstack` or
+masked signals in a thread; 126cd694 put `own_mask` in every handler run by
+the signal thread, which would have ended the first dynamic program with a
+handler. A loader is tried by programs not ours, with their habits
+(symbolic links for libraries): one ported program found in an hour what
+the loader's own tests had not.
+

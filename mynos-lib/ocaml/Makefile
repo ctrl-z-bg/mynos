@@ -263,7 +263,7 @@ textarea.cmo: textarea.ml textarea.cmi
 gui.cmi: gui.mli display.cmi clipboard.cmi
 	$(OCAMLC) -c gui.mli
 
-gui.cmo: gui.ml gui.cmi uifont.cmi
+gui.cmo: gui.ml gui.cmi uifont.cmi users.cmi
 	$(OCAMLC) -c gui.ml
 
 # (not in mynos.cma: linked by the system's programs only, its primitive

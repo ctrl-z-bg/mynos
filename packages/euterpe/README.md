@@ -113,6 +113,17 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   button takes it away, the wheel on it its velocity; the grid from 1/4
   to 1/32 and triplets; Quantize. File, Export MIDI writes them as a
   Standard MIDI File.
+- **SoundFonts:** MIDI and drum tracks play through a SoundFont
+  (.sf2) of yours: copy one to `/home/user/soundfonts/` (not into
+  `/usr/local/pkg/euterpe`, which `pkg` replaces), then choose it in a
+  track's instrument picker (under its name). The one Euterpe suggests:
+  FluidR3_GM (by Frank Wen, MIT licence, 141 MB), every General MIDI
+  instrument and drum kit: on a PC with Debian or Ubuntu,
+  `sudo apt install fluid-soundfont-gm` puts it in
+  `/usr/share/sounds/sf2/FluidR3_GM.sf2` (other distributions: their
+  fluid-soundfont package); copy it over (a USB stick, or scp).
+  Smaller ones work too (GeneralUser GS, TimGM6mb); a SoundFont's own
+  modulators are not read yet. None comes with Euterpe.
 - **A drum sequencer** (Mix, Add drum track): a MIDI track on the
   SoundFont's drums (its kit chosen under its name: Standard, Room,
   Power...), its clip a pattern of 1, 2 or 4 bars repeated across it.

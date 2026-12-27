@@ -22,7 +22,7 @@ esac
 cc="${cross}gcc $m"
 
 # musl as it is
-if [ ! -f "$out/musl/lib/libc.so" ] || [ "$0" -nt "$out/musl/lib/libc.so" ]; then
+if [ ! -f "$out/musl/lib/libc.so" ] || [ "$0" -nt "$out/musl/lib/libc.so" ] || [ "$here/musl-ldso-tls.c" -nt "$out/musl/lib/libc.so" ]; then
     rm -rf "$out/musl"; mkdir "$out/musl"
     tar xzf "$tarball" -C "$out/musl" --strip-components=1
     # (its loader's one memory call made straight to the kernel, which has
@@ -33,6 +33,14 @@ if [ ! -f "$out/musl/lib/libc.so" ] || [ "$0" -nt "$out/musl/lib/libc.so" ]; the
     # library with an atomic operation in it)
     grep -q '^hidden unsigned long __getauxval' "$out/musl/src/include/sys/auxv.h"
     sed -i 's/^hidden unsigned long __getauxval/unsigned long __getauxval/' "$out/musl/src/include/sys/auxv.h"
+    # (its own thread-local data, libmynos's __thread: a module of the static
+    # TLS, which musl's loader never gives its libc; mynos-7wqy.39)
+    # (spliced in: the build container has neither patch nor git)
+    d="$out/musl/ldso/dynlink.c"
+    grep -q '^static void install_new_tls(void)$' "$d"; grep -q '^	decode_dyn(&app);$' "$d"; grep -q '^	void \*space\[16\];$' "$d"
+    awk -v f="$here/musl-ldso-tls.c" '/^static void install_new_tls\(void\)$/ { while ((getline l < f) > 0) print l } { print }' "$d" > "$d.new"
+    mv "$d.new" "$d"
+    sed -i 's/^	decode_dyn(&app);$/	mynos_ldso_tls();\n	decode_dyn(\&app);/; s/^	void \*space\[16\];$/	void *space[16 + 512];	\/* MyNOS: libc.mynos.2.so'"'"'s own TLS too, early *\//' "$d"
     (cd "$out/musl" && CC="$cc" CROSS_COMPILE=$cross ./configure --target=$target --prefix="$out" \
         --includedir="$out/include" >/dev/null && make -j"$(nproc)" lib/libc.so lib/Scrt1.o lib/crti.o lib/crtn.o >/dev/null &&
         make install-headers >/dev/null)

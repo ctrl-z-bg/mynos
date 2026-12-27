@@ -58,6 +58,19 @@ Named for the muse of music, as MyNOS's programs are for the myths
   330 Hz at -125 dB; 10 s of stereo stretched in 8.7 s by the bytecode
   on a PC (the natives far faster; in QEMU's bytecode about 9 s a second
   made).
+- **A session on the Pi 400** (2026-12-27, its kernel with the
+  page-table barrier fix; Euterpe 0.3, mda-vst3, guitarix-lv2 installed
+  by pkg from the real repository, aarch64 natives; driven through vncd
+  with tools/vncdrive.py): a 3-minute recording with a compressor and a
+  reverb, a MIDI piano with a delay and MIDI drums (TimGM6mb, test
+  material, removed after), a drum track's pattern clicked in, the
+  master's multiband and maximizer: a minute played in real time (the
+  playhead 1:00.9 after a minute), no buffer looked at late in soundd's
+  log, -14.8 LUFS integrated and the true peak at the maximizer's
+  -1.0 dBTP; then mda Ambience (VST3) and GxTubeScreamer (LV2) on the
+  recording: vst3host and lv2host as Euterpe's processes, the same pids
+  through a minute of playing, no exit in the log. Not tried there:
+  recording (no interface), plugins' own windows, hours of use.
 - **What the effects cost on a Pi** (euterpe/fxbench.ml, `make fxbench`
   in the dev-aarch64 container; the Pi 500, 2026-12-26, its kernel with
   the page-table barrier fix): 10 s of stereo at 48 kHz in blocks of 256,

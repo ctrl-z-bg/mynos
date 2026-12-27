@@ -276,9 +276,8 @@ static __attribute__((noinline)) void here(ucontext_t * uc)
    held ones it does not block, run */
 void __mynos_thread_signals_run(void)
 {
-  static __thread int running;
-  if (running) return;
-  running = 1;
+  /* (no mark that it runs: a handler may jump out, and the mark would stay;
+     a held one run within another's handler is one that this does not block) */
   while (__mynos_inside == 0) {
     uint32_t m = __mynos_thread_held & ~thread_mask();
     ucontext_t uc;
@@ -289,7 +288,6 @@ void __mynos_thread_signals_run(void)
     here(&uc);
     __mynos_thread_act(sig, thread_from[sig], &uc);
   }
-  running = 0;
 }
 
 /* the thread pointer of t (musl's pthread_t: on x86-64 it is that thread's

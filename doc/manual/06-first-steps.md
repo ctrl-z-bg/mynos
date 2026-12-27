@@ -14,7 +14,8 @@ off. Files have a chapter of their own (chapter 7).
 
 The **prompt** says that `sh` is waiting for a command. Between the
 colon and the dollar sign is the **current directory**, here
-`/home/user`, your home: the console's shell and the Terminal's start
+`/home/user`, your home (`/home/cesare` if you gave the name `cesare` at a new
+card's first start: 6.14): the console's shell and the Terminal's start
 there (they are *login shells*, `sh -l`). Type a command, press Enter, and `sh` runs it; when it has
 finished, the prompt comes back.
 
@@ -405,7 +406,7 @@ again, `/tmp` is empty, and `/home/user` keeps your files (chapter 7).
 
 A MyNOS alone with you asks for nothing: the console and the windows are the
 **first user's**, already in, an administrator. The name is `user`, or the one you
-gave at a new card's first start. To let somebody else in, add them:
+gave at a new card's first start: then the home has it too, `/home/NAME`. To let somebody else in, add them:
 
 ```
   mynos:/home/user$ user add ale
@@ -417,8 +418,9 @@ gave at a new card's first start. To let somebody else in, add them:
   ale               1001  /home/ale            shared
 ```
 
-Ale enters by `ssh` (9.9) and finds a home of her own, which programs see at
-`/home/user`, as you see yours; `/tmp` and `/etc/secrets` show her files only.
+Ale enters by `ssh` (9.9) and finds a home of her own, `/home/ale`. (`/home/user`
+is for each person a second name of their own home, for the programs that have it
+written in them.) `/tmp` and `/etc/secrets` show her files only.
 Nobody reads the other's home, an administrator neither (`sudo`, below, does).
 `/home/shared` is for all.
 

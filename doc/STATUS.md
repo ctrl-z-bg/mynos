@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 ---
 
@@ -5738,3 +5738,41 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-27** — `selfstop` (mynos-7wqy.42) into next: whole round on b1d6a637, i386
   608 ok, x86-64 649 with MyNOX's, aarch64 631, 0 FAIL. abfe9b50 came meanwhile and was
   merged, not checked again: it is in the next round.
+- **2026-12-27** — (branch `perms`) A home is /home/NAME, the first user's too
+  (mynos-t6ra.13, Cesare; `doc/decisions/users.md`): at a new disk's first start
+  /home/user takes the name chosen; login sets HOME from /etc/users, and userd's list,
+  getpwnam, sh, the desktop, sftp follow it; /home/user stays as a second name of one's
+  own home, for the programs that have it written in (a bind: mountd's sessions, userd
+  for the system's table), out of `ls /home`. Disks in use are as before.
+  `tools/check-homes.sh`, in the suite, keeps new ones out; applications, packages and
+  the drivers' switches still to do. sshd knows the first user by the number: a
+  nettools of before takes a first user with another home for a second one.
+- **2026-12-27** — nettools 1.23 published (mynos-packages 50293b3, MyNOS 2.1's index
+  only): sshd knows the first user by the number (1000), not by the home /home/user, now
+  that a home is /home/NAME (mynos-t6ra.13). 1.22 takes a first user with a name of their own
+  for a second one. Tried from the web, i386: a first user cesare, 1.22, `pkg upgrade`; the
+  key in /etc/secrets/ssh/authorized_keys, the first user's, refused before, enters after.
+  A card made with a name wants 1.23.
+- **2026-12-27** — The round of `perms` dff08d02 (a home is /home/NAME) and abfe9b50 on
+  next, 144848f1: i386 609 ok, x86-64 651 with MyNOX's, aarch64 632, x86-64 on an ext2 system
+  disk 612, 0 FAIL, all on super6k. The ext2 one had been run on gpu-prencipe first: 74 FAIL
+  in every sort of check, its emulated machines very slow (keys and packets lost, twice the
+  time); why was not found, the machine measured well afterwards. Repeated whole on super6k.
+- **2026-12-27** — `signals-thread` (mynos-m3mx.9: a signal to a given thread, x86-64, static
+  programs) into next. Whole round on 2e6d953f: i386 609 ok, x86-64 651 with MyNOX's,
+  aarch64 632, 0 FAIL. Then a repair found by reading (a held signal's handler that jumps
+  out; tests/posix), checked with lane a on the three architectures.
+- **2026-12-27** — The shared libc's own thread-local data (libmynos's
+  `__thread`: a link met on a path, signal masks, the alternate stack,
+  m3mx.9's `__mynos_inside`) had no TLS module in musl's loader: any
+  dynamic program that opened a file through a symbolic link ended
+  (mynos-7wqy.39, mynos-m3mx.2). `loader/musl-ldso-tls.c`: x86-64 and i386
+  DTPMOD, AArch64 TLSDESC; tests/dyn checks it on the three.
+- **2026-12-27** — pkgsrc with shared libraries tried (mynos-7wqy.39, branch
+  pkgsrc-shared): `MYNOS_SHARED=yes` (MyNOS.mk, tooldir.sh, `full-dyn.sh`),
+  the same packages: 63.5 -> 42.4 MB (git-base 38.7 -> 22.7), 200 starts of
+  Lua 0.66 -> 0.89 s, of git 11.9 -> 1.2 s; the static trial's checks pass.
+  MyNOX's RAM disk has the loader. Static stays the default until decided.
+- **2026-12-27** — `ldso-tls` (be8ce10a) and `pkgsrc-shared` (19349d57) into next, whole round
+  on 19349d57: i386 609 ok, x86-64 651 with MyNOX's, aarch64 632, x86-64 on an ext2 system
+  disk 612, 0 FAIL. It has all of 2026-12-26 and 27's work: the commit to take for `main`.

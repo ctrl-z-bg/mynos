@@ -161,6 +161,9 @@ let there () = match Mynos.lookup "users" with _ -> true | exception Mynos.Error
 type entry = { e_name : string; e_number : int; e_home : string; e_groups : string list }
 
 let default = [ { e_name = "user"; e_number = 1000; e_home = "/home/user"; e_groups = [ "admin"; "shared" ] } ]
+let home () = match Sys.getenv_opt "HOME" with
+  | Some h when h <> "" && h.[0] = '/' -> h
+  | _ -> (List.hd default).e_home
 let builtin_groups = [ "admin", 10; "shared", 100; "llm", 101; "room", 102 ]       (* (Identity's) *)
 
 let good_name n =

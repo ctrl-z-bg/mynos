@@ -2898,6 +2898,29 @@ static void * tw_wait(void * a)
   return NULL;
 }
 
+/* a signal held for the thread (it blocks it), run at the unblock by a handler
+   that jumps out; again and again: the next one must be run too */
+static volatile sig_atomic_t ts_go;
+static void * ts_held_jump(void * a)
+{
+  static volatile int n;
+  sigset_t s;
+  (void)a;
+  n = 0;
+  sigemptyset(&s);
+  sigaddset(&s, SIGUSR1);
+  pthread_sigmask(SIG_BLOCK, &s, NULL);
+  if (sigsetjmp(ts_jump, 1) != 0) n++;          /* (blocked again: the mask of here) */
+  if (n < 3) {
+    ts_ready = n + 1;
+    while (ts_go != n + 1) ;
+    pthread_sigmask(SIG_UNBLOCK, &s, NULL);     /* (the handler jumps from here) */
+  }
+  ts_result = n;
+  ts_done = 1;
+  return NULL;
+}
+
 /* a check of tw_run's, and its figures when it fails */
 static void tw_check(const char * what, long ms, int ok)
 {
@@ -2992,6 +3015,20 @@ static void thread_signals(void)
   ts_done = 1;
   pthread_join(ts_target, NULL);
   check("  blocked in the thread: run at its unblock", ts_result == 1);
+
+  /* held ones whose handler jumps out: three times, each run */
+  ts_phase = 4; ts_go = 0;
+  ts_start(ts_held_jump, NULL);
+  for (i = 1; i <= 3 && !ts_done; i++) {
+    { long end = ms_now() + 3000; while (ts_ready != i && !ts_done && ms_now() < end) usleep(1000); }
+    pthread_kill(ts_target, SIGUSR1);
+    usleep(10000);
+    ts_go = i;
+  }
+  ts_wait(3000);
+  pthread_join(ts_target, NULL);
+  if (ts_result != 3) fprintf(stderr, "posix: (jumped out of %lu held signals of 3)\n", (unsigned long)ts_result);
+  check("  siglongjmp out of a held one's handler, three times", ts_result == 3);
 
   /* a thread in a read: given it when the read returns */
   ts_phase = 6; ts_hits = 0;

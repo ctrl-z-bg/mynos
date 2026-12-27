@@ -18,12 +18,26 @@ let locked f = Mutex.protect lock f
 
 let read file = try Some (In_channel.with_open_bin file In_channel.input_all) with Sys_error _ -> None
 
-let the_list () = match read list_file with
-  | None -> (Users.default, Users.builtin_groups)
-  | Some text ->
-    (match Users.parse text with
-     | [], groups -> log "%s: no user in it: the one of always" list_file; (Users.default, groups)
-     | l -> l)
+(* /home/user, in the system's table, is the first user's home by a second name:
+   for the programs that have it written in them, and the drivers' switches
+   (mynos-t6ra.13). The other users' is their session's (mountd) *)
+let old_home = "/home/user"
+let second_name = ref old_home
+let name_home (u : Users.entry) =
+  if u.e_home <> !second_name then
+    match Mount.call (if u.e_home = old_home then Mount.Umount old_home else Mount.Bind (u.e_home, old_home, false)) with
+    | () -> second_name := u.e_home
+    | exception e -> log "%s is not %s: %s" old_home u.e_home (Printexc.to_string e)
+
+let the_list () =
+  let users, groups = match read list_file with
+    | None -> (Users.default, Users.builtin_groups)
+    | Some text ->
+      (match Users.parse text with
+       | [], groups -> log "%s: no user in it: the one of always" list_file; (Users.default, groups)
+       | l -> l) in
+  name_home (List.hd users);
+  (users, groups)
 
 let hashes () =
   match read hash_file with
@@ -140,7 +154,7 @@ let remove (caller : Ipc.caller) name =
       let u = find name users in
       let left = List.filter (fun x -> x != u) users and next = next_number users in
       if not (List.exists is_admin left) then refuse "denied: %s is the only administrator" name;
-      if u.e_home = "/home/user" then refuse "denied: %s is the first user: the console is for it" name;
+      if u == List.hd users then refuse "denied: %s is the first user: the console is for it" name;
       write_list ~next left groups;
       write_hashes (List.remove_assoc name (hashes ()));
       (* (what it runs would go on as a number that has nothing) *)
@@ -240,10 +254,22 @@ let package (caller : Ipc.caller) what name =
   ignore (Unix.waitpid [] pid);
   text
 
+(* the first user named, at a disk's first start: the home made with the disk,
+   /home/user, takes the name too. (Where it cannot, the name alone) *)
+let named (u : Users.entry) name =
+  let home = "/home/" ^ name in
+  if u.e_home <> old_home || !second_name <> old_home || (Sys.file_exists home && Sys.file_exists old_home)
+  then { u with Users.e_name = name }
+  else if Sys.file_exists home then { u with Users.e_name = name; e_home = home }    (* (moved, then the power went) *)
+  else match if Sys.file_exists old_home then Unix.rename old_home home else make_home { u with Users.e_home = home } with
+    | () -> { u with Users.e_name = name; e_home = home }
+    | exception e -> log "%s stays: %s" old_home (Printexc.to_string e); { u with Users.e_name = name }
+
 (* the first user's name, chosen when the disk was made (/etc/firstuser: a
    name; "ask": login asks, at the console) *)
+let first_file = "/etc/firstuser"
 let preset () =
-  match read "/etc/firstuser" with
+  match read first_file with
   | None -> ()
   | Some text ->
     let n = String.trim text in
@@ -252,10 +278,12 @@ let preset () =
           match the_list () with
           | (u :: rest), groups when u.e_name = "user" && n <> "user" && Users.good_name n
                                      && not (List.exists (fun (x : Users.entry) -> x.e_name = n) rest) ->
-            write_list ({ u with Users.e_name = n } :: rest) groups;
+            let u = named u n in
+            write_list (u :: rest) groups;
+            name_home u;
             log "the first user is %s (/etc/firstuser)" n
           | _ -> ());
-      try Sys.remove "/etc/firstuser" with Sys_error _ -> ()
+      try Sys.remove first_file with Sys_error _ -> ()
     end
 
 (* asked by consoled and displayd of each new caller: from the list alone, not
@@ -302,6 +330,7 @@ let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
       locked (fun () ->
           let users, groups = the_list () in
           if List.exists (fun (u : Users.entry) -> u.e_name = name) users || name = "shared" || List.mem_assoc name groups
+             || "/home/" ^ name = old_home
           then refuse "exists: %s" name;
           List.iter (fun g -> if not (List.mem_assoc g groups) then refuse "not_found: no group %s" g) wanted;
           let home = "/home/" ^ name in
@@ -354,7 +383,11 @@ let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
           let users, groups = the_list () in
           let u = find name users in
           if List.exists (fun (x : Users.entry) -> x.e_name = other) users || other = "shared" then refuse "exists: %s" other;
-          write_list (List.map (fun x -> if x == u then { u with Users.e_name = other } else x) users) groups;
+          (* (a home keeps its name after the first start: paths are written in files) *)
+          let first = u == List.hd users && Sys.file_exists first_file in
+          let v = if first then named u other else { u with Users.e_name = other } in
+          write_list (List.map (fun x -> if x == u then v else x) users) groups;
+          if first then name_home v;
           (match List.assoc_opt name (hashes ()) with
            | Some h -> write_hashes ((other, h) :: List.remove_assoc name (hashes ()))
            | None -> ());
@@ -396,4 +429,9 @@ let handle = { Users.handle = fun (type a) caller (r : a Users.request) : a ->
 let () =
   Identity.watchers Identity.admin_group;
   log "service users/1";
+  (* (the disk may come later: the drivers read their switches at /home/user) *)
+  ignore (Thread.create (fun () ->
+      let rec wait n = if n > 0 && not (Sys.file_exists list_file) then (Mynos.sleep 0.5; wait (n - 1)) in
+      wait 120;
+      ignore (locked the_list)) ());
   Users.serve ~spawn:(fun f -> ignore (Thread.create f ())) handle

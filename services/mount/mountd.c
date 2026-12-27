@@ -760,10 +760,14 @@ static void for_sessions(struct ns * s, int kind, const char * a, const char * b
 static struct ns * session(int user, const char * home, const char ** err)
 {
   struct ns * t;
-  char h[MOUNT_PATHMAX];
+  char h[MOUNT_PATHMAX], mine[MOUNT_PATHMAX], first[MOUNT_PATHMAX];
+  struct entry * e, * f;
   int k;
   if (clean(home, h, sizeof h) < 0) { *err = "invalid: the path is too long"; return NULL; }
-  if (user == 0 || !strcmp(h, "home/user")) return &spaces[0];
+  if (user == 0) return &spaces[0];
+  /* the first user's: whose home /home/user is in the system's table (userd) */
+  if ((e = resolve(&spaces[0], h, mine, sizeof mine)) && (f = resolve(&spaces[0], "home/user", first, sizeof first)) &&
+      !strcmp(e->service, f->service) && !strcmp(mine, first)) return &spaces[0];
   collect();                      /* (a session that is over: a new one) */
   for (k = 1; k < NAMESPACES; k++) if (spaces[k].used && spaces[k].user == user) return &spaces[k];
   if (!(t = new_ns(&spaces[0]))) { *err = "invalid: too many namespaces"; return NULL; }
