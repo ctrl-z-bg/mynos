@@ -6116,6 +6116,44 @@ to run counts, which a list of sessions would have missed.
 looking. And a condition is to be tried on the case that asked for it: "nobody else
 has a desktop" is never true there.
 
+## 2026-12-27 — pkg: archives larger than a string (mynos-7wqy.44)
+
+**Symptom.** On the i386 `pkg install python313` (46.7 MB) died: "Buffer.add: cannot
+grow buffer". And a machine of 256 MB could not install one of 12 MB: out of memory.
+
+**Cause.** The archive was a string, its tar another, each file a third. A string is
+16 MB at most on 32 bits; and a buffer that grows, a string that is copied, take
+several times the archive.
+
+**Repair.** The archive goes to a file and is read by pieces of 512 KB. The gunzip was
+puff.c's, from memory to memory: `inflate.c` stops where the caller's buffer is full
+and goes on from there, its last 32 KB its own; only the output has to be able to stop
+(the input is a file: it is read when needed), so its state is a mode and two numbers. A table
+for the codes up to 9 bits, and it does 200 MB/s on the host. pkg calls the new
+primitives by name (Caps): in the runtime's list, every package built after would
+have named them, and not started on a MyNOS from before.
+
+**Memory** (i386, FAT, the most pkg took, looked at ten times a second), archives
+of 12 and 17 MB: 46 MB before, 8 MB now; 17 MB: not possible before, 8 MB now.
+
+**Time.** The first version read the archive four times (written, hashed, looked through,
+unpacked), and at 5 MB/s, a FAT disk's here, 12 MB took 20 s where the old pkg took 6. The hash is now
+taken as the bytes come; the look before unpacking is only for an upgrade, which has a
+version to lose; a first installation finds what is wrong as it goes, and takes away
+what it had put. The rest was in the turns: a piece of 64 KB read, one written, on
+the same FAT disk, took 11 s for 12 MB, where the reading alone took 1.6 and the writing
+1.5; by 512 KB, 4 s (mynos-kn86 has it: fatfs loses something at each turn). An upgrade by a
+package of 12 MB, all of it: 6 s before, 12 now on FAT, 5 and 9 on ext2; in a machine
+of 256 MB, not at all before.
+
+**python313** (46.7 MB, 178 MB unpacked, 15 packages before it), by pkg on MyNOS i386,
+an ext2 disk, KVM: 500 s in all, `python-check.py` whole; removed with all it had
+brought, 174 s.
+
+**Lesson.** By pieces is not only less memory: it is as many readings of the disk as
+the steps written one after the other. And python313 was slow for another reason, found
+only by counting the files on the disk image while pkg ran: fatfs, half a second a file in
+a folder of 2000 names (mynos-kn86), nothing to do with the archive.
 ## 2026-12-27 — DOSBox-X's text half old: two buffers for a program that kept one (mynos-7wqy.41)
 
 **Symptom.** pkgsrc's DOSBox-X (through sdl2-compat and SDL3) opened its window in
@@ -6166,41 +6204,3 @@ its place in MyNOS. `cross.MyNOS.mk` sets `LDD` and its path. libpng says now
 **Lesson.** In a cross build every tool that reads a program has to be asked:
 whose is it?
 
-## 2026-12-27 — pkg: archives larger than a string (mynos-7wqy.44)
-
-**Symptom.** On the i386 `pkg install python313` (46.7 MB) died: "Buffer.add: cannot
-grow buffer". And a machine of 256 MB could not install one of 12 MB: out of memory.
-
-**Cause.** The archive was a string, its tar another, each file a third. A string is
-16 MB at most on 32 bits; and a buffer that grows, a string that is copied, take
-several times the archive.
-
-**Repair.** The archive goes to a file and is read by pieces of 512 KB. The gunzip was
-puff.c's, from memory to memory: `inflate.c` stops where the caller's buffer is full
-and goes on from there, its last 32 KB its own; only the output has to be able to stop
-(the input is a file: it is read when needed), so its state is a mode and two numbers. A table
-for the codes up to 9 bits, and it does 200 MB/s on the host. pkg calls the new
-primitives by name (Caps): in the runtime's list, every package built after would
-have named them, and not started on a MyNOS from before.
-
-**Memory** (i386, FAT, the most pkg took, looked at ten times a second), archives
-of 12 and 17 MB: 46 MB before, 8 MB now; 17 MB: not possible before, 8 MB now.
-
-**Time.** The first version read the archive four times (written, hashed, looked through,
-unpacked), and at 5 MB/s, a FAT disk's here, 12 MB took 20 s where the old pkg took 6. The hash is now
-taken as the bytes come; the look before unpacking is only for an upgrade, which has a
-version to lose; a first installation finds what is wrong as it goes, and takes away
-what it had put. The rest was in the turns: a piece of 64 KB read, one written, on
-the same FAT disk, took 11 s for 12 MB, where the reading alone took 1.6 and the writing
-1.5; by 512 KB, 4 s (mynos-kn86 has it: fatfs loses something at each turn). An upgrade by a
-package of 12 MB, all of it: 6 s before, 12 now on FAT, 5 and 9 on ext2; in a machine
-of 256 MB, not at all before.
-
-**python313** (46.7 MB, 178 MB unpacked, 15 packages before it), by pkg on MyNOS i386,
-an ext2 disk, KVM: 500 s in all, `python-check.py` whole; removed with all it had
-brought, 174 s.
-
-**Lesson.** By pieces is not only less memory: it is as many readings of the disk as
-the steps written one after the other. And python313 was slow for another reason, found
-only by counting the files on the disk image while pkg ran: fatfs, half a second a file in
-a folder of 2000 names (mynos-kn86), nothing to do with the archive.

@@ -374,18 +374,34 @@ let plist_of text =
       else go cwd false { acc with files = l :: acc.files } rest in
   go "" false { cwd = ""; files = []; pkgdeps = []; execs = 0 } lines
 
-let pkgsrc_meta name = Filename.concat (Filename.concat root name) "+CONTENTS"
+(* its packing list: pkg's copy, else (pkg_add installed it) its record's
+   in pkgsrc's registry (Pkgdb.record) *)
+let pkgsrc_meta name =
+  let own = Filename.concat (Filename.concat root name) "+CONTENTS" in
+  match pkgsrc_record name with
+  | Some full when not (Sys.file_exists own) -> record_path full "+CONTENTS"
+  | _ -> own
 let is_pkgsrc name = Sys.file_exists (pkgsrc_meta name)
 
-(* the installed pkgsrc packages' files: path -> package *)
+(* the installed pkgsrc packages' files, pkg_add's too: path -> package.
+   pkg_add's of a name pkg has a package of another kind of: "NAME
+   (pkg_add)", so that neither goes over the other *)
 let pkgsrc_owners () =
   let h = Hashtbl.create 1024 in
+  let add n text =
+    try let pl = plist_of text in
+      List.iter (fun f -> Hashtbl.replace h (Filename.concat pl.cwd f) n) pl.files
+    with Fail _ -> () in
   Array.iter (fun n ->
-      if is_pkgsrc n then
-        try let pl = plist_of (read (pkgsrc_meta n)) in
-          List.iter (fun f -> Hashtbl.replace h (Filename.concat pl.cwd f) n) pl.files
-        with Fail _ | Sys_error _ -> ())
+      let own = Filename.concat (Filename.concat root n) "+CONTENTS" in
+      if Sys.file_exists own then (try add n (read own) with Sys_error _ -> ()))
     (try Sys.readdir root with Sys_error _ -> [||]);
+  List.iter (fun full ->
+      let n = base_of full in
+      if not (Sys.file_exists (Filename.concat (Filename.concat root n) "+CONTENTS")) then
+        let n = if pkgsrc_record n = None then n ^ " (pkg_add)" else n in
+        try add n (read (record_path full "+CONTENTS")) with Sys_error _ -> ())
+    (records ());
   h
 
 (* a file of the prefix another package has: Fail, with its name.
@@ -542,6 +558,7 @@ let delete_pkgsrc name =
      List.iter (fun (d, flags, _, _) -> if String.contains flags 'm' then dirs := d :: !dirs)
        (install_lines name "DIR");
      List.iter up (List.sort_uniq (fun a b -> compare (String.length b, b) (String.length a, a)) !dirs));
+  record_forget name;                   (* (pkgsrc's registry: mynos-bn2u.2) *)
   if Sys.file_exists meta then rm_rf meta
 
 (* {1 Bytecode: can this MyNOS run it?} *)
@@ -1171,8 +1188,9 @@ and put_in_place ~source ~why (e : entry) archive hash =
            ("name", Json.String name); ("kind", Json.String "native"); ("pkgsrc", Json.Bool true);
            ("generation", Json.String generation); ("description", Json.String e.description);
            ("depends", Json.Array (List.map (fun d -> Json.String d) e.depends)) ]));
-    if mark_auto then write (auto_file name) "";
+    (* (installed for another: its record says it, below, not an auto file) *)
     write (Filename.concat dir "installed") (e.version ^ "\npkgsrc, " ^ machine () ^ "\n" ^ e.hash ^ "\n");
+    record_write ~from:dir ~auto:mark_auto name;   (* (pkgsrc's registry: mynos-bn2u.2) *)
     say "pkg: %s %s installed (pkgsrc, %s)%s\n%!" name e.version (machine ())
       (match e.programs with [] -> "" | ps -> ": " ^ String.concat " " ps)
   end else begin
@@ -1343,7 +1361,8 @@ let rec remove_unneeded () =
 let remove ~force names =
   let names = List.sort_uniq compare names in
   List.iter (fun n ->
-      if not (Sys.file_exists (Printf.sprintf "%s/%s/installed" root n)) then
+      (* (pkg's, or pkg_add's: its record in pkgsrc's registry, mynos-bn2u.2) *)
+      if not (Sys.file_exists (Printf.sprintf "%s/%s/installed" root n)) && record n = None then
         fail "%s: not installed" n) names;
   let staying n = List.filter (fun d -> not (List.mem d names)) (needed_by n) in
   List.iter (fun n ->

@@ -5844,6 +5844,13 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   BASIS~1 to ~4 then a hash of the long name as Windows does (mynos-35jc).
   5000 long names in one folder under KVM: 1076 s, then 393 s with the
   aliases, 124 s with both (25 ms a file, as for 1000).
+- **2026-12-27** — (branch `bigpkg`) pkg installs archives of any size, on 32 bits too
+  (mynos-7wqy.44, doc/decisions/binary-packages.md): the archive to a file in
+  `/usr/local/pkg/.part`, its hash as it comes, gunzipped and unpacked by pieces
+  (`mynos-runtime/inflate.c`, `gunzip_stubs.c`; `pkg/archive.ml`); damaged, cut short,
+  without room or interrupted, nothing of it stays, and an older version is kept where it
+  can be. python313 (46.7 MB) installed by pkg on the i386, and its check run.
+  tests/pkgbig, i386, FAT and ext2; tests/gunzip on the host.
 - **2026-12-27** — ScummVM 2026.3.0 and DOSBox-X 0.84.3 through pkgsrc (mynos-7wqy.41), shared,
   with SDL3's MyNOS drivers (local patches from ports/sdl3) and sdl2-compat for SDL2 programs:
   33 packages under them. On MyNOS itself: x86-64 (pkg installs the 35, boot and install under
@@ -5857,10 +5864,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   an RFC: doc/decisions/pkgsrc.md). Step 1 (mynos-bn2u.1): the pkgsrc repository has
   `pkg_summary.gz` for the x86-64 (tools/pkg-build-pkgsrc.sh); pkgsrc's REQUIRES come from a
   `mynos-ldd` of tooldir.sh, not the build machine's ldd, which listed Linux's libraries.
-- **2026-12-27** — (branch `bigpkg`) pkg installs archives of any size, on 32 bits too
-  (mynos-7wqy.44, doc/decisions/binary-packages.md): the archive to a file in
-  `/usr/local/pkg/.part`, its hash as it comes, gunzipped and unpacked by pieces
-  (`mynos-runtime/inflate.c`, `gunzip_stubs.c`; `pkg/archive.ml`); damaged, cut short,
-  without room or interrupted, nothing of it stays, and an older version is kept where it
-  can be. python313 (46.7 MB) installed by pkg on the i386, and its check run.
-  tests/pkgbig, i386, FAT and ext2; tests/gunzip on the host.
+- **2026-12-27** — pkgin step 2 (mynos-bn2u.2): pkg writes pkgsrc's record of each pkgsrc
+  package it installs in /usr/local/pkgdb (+CONTENTS, +REQUIRED_BY, +INSTALLED_INFO...),
+  and takes for installed the records it finds alone (pkg_add's): listed, their files kept
+  theirs, removable. Lane g checks both.
+

@@ -329,11 +329,137 @@ let find_category cs word =
     (cs @ [ other ])
 
 (* the installed version, and how it was installed *)
+(* {1 pkgsrc's registry} (mynos-bn2u.2, doc/decisions/pkgsrc.md)
+
+   pkgsrc's tools (pkg_info, pkg_add, pkgin) know the installed packages by
+   pkgsrc's pkgdb: a folder for each, NAME-VERSION, with the package's own
+   files (+CONTENTS, +COMMENT, +DESC, +BUILD_INFO...), +REQUIRED_BY (the
+   installed packages that need it, one NAME-VERSION a line) and
+   +INSTALLED_INFO ("automatic=yes": installed for another). pkg writes one
+   for each of pkgsrc's packages it installs (its own record in root/NAME
+   stays), and takes for installed those it finds without one of its own:
+   pkg_add's. (pkgdb.byfile.db, the files' index pkg_add keeps, is not
+   written: pkg_admin rebuild makes it.) *)
+
+let pkgsrc_db = prefix ^ "/pkgdb"
+
+(* NAME and VERSION of NAME-VERSION (a version has no "-") *)
+let base_of full = match String.rindex_opt full '-' with
+  | Some i when i > 0 -> String.sub full 0 i | _ -> full
+let version_of full = match String.rindex_opt full '-' with
+  | Some i -> String.sub full (i + 1) (String.length full - i - 1) | None -> ""
+
+let record_path full f = Filename.concat (Filename.concat pkgsrc_db full) f
+
+(* the records, NAME-VERSION *)
+let records () =
+  (try Array.to_list (Sys.readdir pkgsrc_db) with Sys_error _ -> [])
+  |> List.filter (fun d -> Sys.file_exists (record_path d "+CONTENTS"))
+  |> List.sort compare
+
+(* the record of the package [name] *)
+let record name = List.find_opt (fun f -> base_of f = name) (records ())
+
+(* the record that is [name]'s, pkg's own pkgsrc package or pkg_add's alone:
+   not when pkg has a package of that name of another kind (MyNOS's "lua",
+   pkg_add's "lua" beside it: pkg's commands are its own package's) *)
+let pkgsrc_record name =
+  let own f = Sys.file_exists (Printf.sprintf "%s/%s/%s" root name f) in
+  if own "+CONTENTS" || not (own "installed") then record name else None
+
+(* the package a @pkgdep pattern names: "zlib>=1.2", "zlib-[0-9]*",
+   "zlib-1.3{,nb[0-9]*}", "{a,b}>=1" (the first), as pkg-build-pkgsrc.sh *)
+let dep_base p =
+  let p = if String.length p > 0 && p.[0] = '{' then
+      (match String.index_from_opt p 1 ',', String.index_from_opt p 1 '}' with
+       | Some i, Some j -> String.sub p 1 (min i j - 1)
+       | Some i, None | None, Some i -> String.sub p 1 (i - 1)
+       | None, None -> p) else p in
+  let p = match List.filter_map (String.index_opt p) [ '<'; '>'; '=' ] with
+    | [] -> p | l -> String.sub p 0 (List.fold_left min max_int l) in
+  match String.rindex_opt p '-' with
+  | Some i when i + 1 < String.length p && (p.[i + 1] = '[' || (p.[i + 1] >= '0' && p.[i + 1] <= '9')) ->
+    String.sub p 0 i
+  | _ -> p
+
+let nonblank_lines path =
+  try List.filter (( <> ) "") (List.map String.trim (String.split_on_char '\n' (read path)))
+  with Sys_error _ -> []
+let set_lines path = function
+  | [] -> (try Sys.remove path with Sys_error _ -> ())
+  | ls -> write path (String.concat "\n" ls ^ "\n")
+
+(* the packages a packing list needs, by name *)
+let pkgdeps_of text =
+  List.filter_map (fun l ->
+      let l = String.trim l in
+      if String.starts_with ~prefix:"@pkgdep " l
+      then Some (dep_base (String.trim (String.sub l 8 (String.length l - 8)))) else None)
+    (String.split_on_char '\n' text)
+let record_deps full = try pkgdeps_of (read (record_path full "+CONTENTS")) with Sys_error _ -> []
+
+(* who needed a record gone, kept beside them for the version that comes
+   after it (pkg removes the old version before it installs the new one); a
+   dot file, which pkgsrc's tools do not read as a package *)
+let needers_file name = Filename.concat pkgsrc_db ("." ^ name ^ ".required_by")
+
+(* the record of [name] gone, and its name from the +REQUIRED_BY of those it
+   needs *)
+let record_forget name =
+  match record name with
+  | None -> ()
+  | Some full ->
+    set_lines (needers_file name) (nonblank_lines (record_path full "+REQUIRED_BY"));
+    List.iter (fun d ->
+        match record d with
+        | Some df -> let p = record_path df "+REQUIRED_BY" in
+          set_lines p (List.filter (( <> ) full) (nonblank_lines p))
+        | None -> ()) (record_deps full);
+    let dir = Filename.concat pkgsrc_db full in
+    Array.iter (fun f -> try Sys.remove (Filename.concat dir f) with Sys_error _ -> ())
+      (try Sys.readdir dir with Sys_error _ -> [||]);
+    (try Sys.rmdir dir with Sys_error _ -> ())
+
+(* the record of [name], which pkg has just installed: its own files, read
+   from [from] (root/NAME); who needs it, the records whose packing lists
+   name it; it, in the +REQUIRED_BY of those it needs *)
+let record_write ~from ~auto name =
+  (* (who needs it: the record of before says, at an upgrade, kept by
+     record_forget; a package new here is needed by none yet) *)
+  record_forget name;
+  let needers = List.filter (fun r -> Sys.file_exists (record_path r "+CONTENTS"))
+      (nonblank_lines (needers_file name)) in
+  set_lines (needers_file name) [];
+  let contents = read (Filename.concat from "+CONTENTS") in
+  let full =
+    match List.find_opt (String.starts_with ~prefix:"@name ") (List.map String.trim (String.split_on_char '\n' contents)) with
+    | Some l -> String.trim (String.sub l 6 (String.length l - 6))
+    | None -> fail "%s: its +CONTENTS has no @name" name in
+  if base_of full <> name then fail "%s: its +CONTENTS names %s" name full;
+  let dir = Filename.concat pkgsrc_db full in
+  (try Sys.mkdir pkgsrc_db 0o755 with Sys_error _ -> ());
+  (try Sys.mkdir dir 0o755 with Sys_error _ -> ());
+  Array.iter (fun f ->
+      if String.length f > 1 && f.[0] = '+' then
+        write (Filename.concat dir f) (read (Filename.concat from f))) (Sys.readdir from);
+  if auto then write (Filename.concat dir "+INSTALLED_INFO") "automatic=yes\n";
+  set_lines (Filename.concat dir "+REQUIRED_BY") (List.filter (( <> ) full) needers);
+  List.iter (fun d ->
+      match record d with
+      | Some df -> let p = record_path df "+REQUIRED_BY" in
+        let ls = nonblank_lines p in
+        if not (List.mem full ls) then set_lines p (ls @ [ full ])
+      | None -> ()) (pkgdeps_of contents)
+
 let installed name =
   match String.split_on_char '\n' (read (Printf.sprintf "%s/%s/installed" root name)) with
   | version :: how :: _ -> Some (version, how)
   | _ -> None
-  | exception Sys_error _ -> None
+  | exception Sys_error _ ->
+    (* (one of pkgsrc's installed by pkg_add: its record alone) *)
+    match record name with
+    | Some full -> Some (version_of full, "pkgsrc, by pkg_add")
+    | None -> None
 
 (* whether an installed package's programs were compiled to native code
    here (pkg optimize: the installed file's fourth line) *)
@@ -362,9 +488,9 @@ let cached_categories () =
 
 (* the packages installed, by name *)
 let installed_names () =
-  (try Array.to_list (Sys.readdir root) with Sys_error _ -> [])
-  |> List.filter (fun n -> installed n <> None)
-  |> List.sort compare
+  let own = (try Array.to_list (Sys.readdir root) with Sys_error _ -> [])
+            |> List.filter (fun n -> installed n <> None) in
+  List.sort_uniq compare (own @ List.map base_of (records ()))
 
 (* {1 An installed package's package.json} *)
 
@@ -553,10 +679,22 @@ let program_path p = if Filename.is_relative p then Filename.concat bin p else p
 (* installed because another package needs it, not asked for by name: the
    file "auto" beside "installed" *)
 let auto_file name = Printf.sprintf "%s/%s/auto" root name
-let auto name = Sys.file_exists (auto_file name)
+(* (one of pkgsrc's: its record's +INSTALLED_INFO says it, as pkgin and
+   pkg_admin read and change it, mynos-bn2u.2) *)
+let auto name =
+  match pkgsrc_record name with
+  | Some full -> List.mem "automatic=yes" (nonblank_lines (record_path full "+INSTALLED_INFO"))
+  | None -> Sys.file_exists (auto_file name)
 
 (* the installed packages that need [name] *)
 let needed_by name =
-  List.filter (fun n ->
+  let own = List.filter (fun n ->
       match manifest n with Some m -> List.mem name m.needs | None -> false)
-    (installed_names ())
+      (installed_names ()) in
+  (* (and those pkg_add installed, by its record's +REQUIRED_BY) *)
+  let theirs = match pkgsrc_record name with
+    | Some full -> List.filter_map (fun r ->
+        if Sys.file_exists (record_path r "+CONTENTS") then Some (base_of r) else None)
+        (nonblank_lines (record_path full "+REQUIRED_BY"))
+    | None -> [] in
+  own @ List.filter (fun n -> not (List.mem n own)) theirs

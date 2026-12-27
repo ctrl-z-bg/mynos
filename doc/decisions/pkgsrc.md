@@ -462,6 +462,31 @@ root: `/usr/local/lib/...`, `/lib/libc.mynos.2.so`), `cross.MyNOS.mk` gives
 it to pkgsrc as `LDD`. Packages built before keep the wrong lines: they are
 built again before they are published.
 
+**Step 2, one registry** (mynos-bn2u.2). For each of pkgsrc's packages it
+installs, pkg writes its record in `/usr/local/pkgdb/NAME-VERSION`, as
+pkg_add would: the package's own files (`+CONTENTS`, `+COMMENT`, `+DESC`,
+`+BUILD_INFO`, `+SIZE_PKG`...), `+INSTALLED_INFO` (`automatic=yes`) for one
+installed for another, `+REQUIRED_BY` (the records whose packing lists need
+it), and its name in the `+REQUIRED_BY` of those it needs; removing it
+takes all that away (Pkgdb.record_write, record_forget). pkg's own record
+in `/usr/local/pkg/NAME` stays, with what pkgsrc's has not (the index's
+hash, the dependencies as pkg names them). A record without one of pkg's,
+pkg_add's, is an installed package for pkg: `pkg list -i` shows it ("by
+pkg_add"), its files are its (no other package may put them), it satisfies
+a dependency, `pkg remove` takes it away with its files, and the packages
+its `+REQUIRED_BY` names keep it. A name both have (MyNOS's "lua" by pkg,
+pkgsrc's "lua" by pkg_add): pkg's commands are its own package's, and
+pkg_add's files are "lua (pkg_add)"'s, so that neither goes over the other.
+Installed for another is said once: for one of pkgsrc's, by its record's
+`+INSTALLED_INFO`, which pkgin and `pkg_admin` read and change (pkg's
+`auto` file is for its own kinds); a record's `+REQUIRED_BY` is kept across
+an upgrade (pkg removes the old version first: a dot file beside the
+records). Not written: `pkgdb.byfile.db`, pkg_add's
+index of the files, which `pkg_admin rebuild` makes (step 3). Lane g: the
+records of two packages, one needing the other; the mark taken away as
+pkgin would, and the package kept; one of pkg_add's, listed and removed;
+one of pkg_add's named as a package of pkg's, its files kept.
+
 ## The choice
 
 **Decided (Cesare, 2026-12-26): pkgsrc**, the way Unix programs reach

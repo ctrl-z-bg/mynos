@@ -4,7 +4,7 @@
 # disk a copy of the FAT32 test image with a repository of pkgsrc's packages
 # for ARCH (Lua and what it needs) in /home/user/repo; pkg installs Lua from
 # it, Lua runs, pkg removes it (mynos-7wqy.37, .38, .39). PKG=python313:
-# Python and its 16 instead, on a FAT disk of 512 MB made here, and
+# Python and its 16 instead, on a FAT disk of 1 GB made here, and
 # python-check.py run (.40).
 set -u
 a=$ARCH; W=/t/try-pkg-$a; rm -rf $W; mkdir -p $W; log=$W/serial.txt; mon=$W/mon
@@ -25,7 +25,7 @@ if [ $pkg = lua54 ]; then
 else
   # (a bigger disk, the test image's files on it)
   mkdir -p $W/from; mcopy -s -n -i tests/fat/fat32.img ::/* $W/from/
-  dd if=/dev/zero of=$W/disk.img bs=1M count=512 2>/dev/null; mkfs.fat -F 32 -n MYNOS $W/disk.img >/dev/null
+  dd if=/dev/zero of=$W/disk.img bs=1M count=1024 2>/dev/null; mkfs.fat -F 32 -n MYNOS $W/disk.img >/dev/null   # (the repository, the archive pkg keeps while it installs, the 16 packages: mynos-7wqy.44)
   mcopy -s -i $W/disk.img $W/from/* ::/
   cp /src/ports/pkgsrc/python-check.py $W/t.py
 fi
