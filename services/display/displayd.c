@@ -6927,11 +6927,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       seat_ready(w->desk - MAXDESKS);
       break;
     }
+    appear(w);                           /* (before anything composes, the bar too: seen whole, gone, then fading in) */
     BAR_CHANGED();
     reply_unit(ch);
     /* a window on the whole screen keeps the keys: a new one, behind
        it, would take them unseen */
-    appear(w);                           /* (before the focus composes it: seen whole, gone, then fading in) */
     if (w->shown && (fullscreen < 0 || !win[fullscreen].used)) set_focus(w - win);
     compose_window(w);
     break;
@@ -7376,9 +7376,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (w->msg) mynos_freeMsg(&w->msg);
     w->pix = NULL;
     w->drawn = 1; w->shown = w->desk == cur_desk;
+    appear(w);                           /* (before anything composes, the bar too: seen whole, gone, then fading in) */
     BAR_CHANGED();
     reply_unit(ch);
-    appear(w);                           /* (before the focus composes it: seen whole, gone, then fading in) */
     if (w->shown && (fullscreen < 0 || !win[fullscreen].used)) set_focus(w - win);
     compose_window(w);
     break;
