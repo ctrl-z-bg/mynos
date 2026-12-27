@@ -47,6 +47,9 @@ cmp -s ports/wine/patches/wine-mynos.patch $w/wine/.unpacked || {
     cp ports/wine/patches/wine-mynos.patch $w/wine/.unpacked
     rm -f $w/cross/Makefile           # configured again
 }
+# (inside.sh changed since the cross build was configured, its flags may
+# have: that build again from the start, or the libraries stay as linked)
+[ ! -f $w/cross/Makefile ] || [ ! ports/wine/inside.sh -nt $w/cross/Makefile ] || rm -rf $w/cross
 [ -d $w/llvm-mingw/bin ] || { mkdir -p $w/llvm-mingw && tar xf $src/llvm-mingw-20261215.tar.xz -C $w/llvm-mingw --strip-components=1; }
 
 tools/in-container.sh dosbox sh ports/wine/inside.sh "$arch" "$tree"

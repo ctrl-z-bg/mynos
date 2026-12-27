@@ -39,7 +39,12 @@ host_tools() {
 # ---- Wine for MyNOS ----
 # (the vendor "mynos" in the host's name: the patch's case, no preloader,
 # position-independent programs; MyNOS's libc named as their interpreter,
-# whatever it is: ld-mynos takes /lib's)
+# whatever it is: ld-mynos takes /lib's. The Unix libraries' own folder as
+# their RPATH: each needs ntdll.so by name, which wine loaded by its path;
+# glibc finds it by its SONAME, musl only by a search, which then sees the
+# same file and takes the one loaded: without it ws2_32.so did not load,
+# mynos-m3mx.16. Absolute, as the prefix is: $ORIGIN would have to pass
+# configure's shell, make and the link's shell)
 export PATH=$w/llvm-mingw/bin:$PATH
 mkdir -p $w/cross
 cross() {
@@ -48,7 +53,7 @@ cross() {
         --enable-archs=$arch --prefix=/usr/local/pkg/wine --disable-tests --disable-win16 \
         CC=$t-gcc AR=$t-ar RANLIB=$t-ranlib STRIP=$t-strip \
         CFLAGS="-O2 -fPIC" \
-        LDFLAGS="-Wl,--hash-style=gnu -Wl,-z,max-page-size=4096 -Wl,--dynamic-linker=/lib/libc.mynos.2.so" \
+        LDFLAGS="-Wl,--hash-style=gnu -Wl,-z,max-page-size=4096 -Wl,--dynamic-linker=/lib/libc.mynos.2.so -Wl,-rpath,/usr/local/pkg/wine/lib/wine/$arch-unix" \
         --without-alsa --without-capi --without-coreaudio --without-cups --without-dbus --without-ffmpeg \
         --without-fontconfig --without-freetype --without-gettext --without-gphoto --without-gnutls \
         --without-gssapi --without-gstreamer --without-inotify --without-krb5 --without-netapi \
