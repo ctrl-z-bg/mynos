@@ -5747,3 +5747,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `tools/check-homes.sh`, in the suite, keeps new ones out; applications, packages and
   the drivers' switches still to do. sshd knows the first user by the number: a
   nettools of before takes a first user with another home for a second one.
+- **2026-12-27** — nettools 1.23 in the tree, not published: sshd knows the first user by
+  the number (1000), not by the home /home/user, now that a home is /home/NAME
+  (mynos-t6ra.13). 1.22, published, takes a first user with a name of their own for a second
+  one: 1.23 is to be out before cards are made with a name.
