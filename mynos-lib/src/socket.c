@@ -353,10 +353,12 @@ static int s_fork(int when, int pid);
 static int s_local(int fd, int * in, int * out);
 static int s_exec(const unsigned char * keep, char ** var);
 static int s_ifreq(unsigned long req, void * arg);
+static int s_offer(int fd, char * rec, int size);
+static int s_take(const char * rec, int cloexec);
 
 static const struct mynos_sock_ops ops = {
   s_owns, s_read, s_write, s_close, s_fstat, s_poll, s_fcntl, s_fork,
-  s_local, s_exec, s_ifreq
+  s_local, s_exec, s_ifreq, s_offer, s_take
 };
 
 /* a new socket's name (its number: __mynos_number), or -1 */
@@ -1224,7 +1226,7 @@ ssize_t recv(int fd, void * buf, size_t len, int flags)
 /* ---- descriptors passed (SCM_RIGHTS): the records beside the stream ---- */
 
 #define PASS_MAX 64                     /* descriptors in one message */
-#define PASS_LINE 160
+#define PASS_LINE 400                  /* (a socket's: its two pipes' and its own) */
 
 /* the descriptors' records, written before the bytes they go with */
 static int local_pass(struct msock * s, const int * fds, int n)
@@ -1531,13 +1533,14 @@ static int s_fcntl(int fd, int cmd, long arg)
    and the other's pid. Not kept: a connect under way, and what MSG_PEEK
    had read */
 #define FIELDS 11
+#define LOCAL_MORE (4 + 3 * 21 + 2 * 48)     /* (an AF_UNIX one's: |L...) */
 enum { B_LISTENING = 1, B_RD_SHUT = 2, B_WR_SHUT = 4, B_PEER = 8, B_NONBLOCK = 16, B_SHARED = 32, B_LOCAL = 64 };
 
 static int s_exec(const unsigned char * keep, char ** var)
 {
   char * p;
   int i, k, any = 0;
-  if ((*var = malloc(32 + SOCK_FD_MAX * FIELDS * 12)) == NULL) { errno = ENOMEM; return -1; }
+  if ((*var = malloc(32 + SOCK_FD_MAX * (FIELDS * 12 + LOCAL_MORE))) == NULL) { errno = ENOMEM; return -1; }
   p = *var + sprintf(*var, "MYNOS_SOCKS=%d", (int)getpid());
   for (i = 0; i < SOCK_FD_MAX; i++) {
     struct msock * s = &socks[i];
@@ -1558,8 +1561,89 @@ static int s_exec(const unsigned char * keep, char ** var)
                  (int)s->peer.sin_addr.s_addr, s->peer.sin_port, s->timeout_ms,
                  l ? l->in : -1, l ? l->out : -1, l ? l->pid : 0);
   }
+  /* (an AF_UNIX one's descriptors passed: its files and how far each way
+     has gone, after a '|', where a program of an older libmynos stops
+     reading; without them sendmsg with descriptors gave ENOTCONN after an
+     exec, Wine's new process's: mynos-m3mx.14) */
+  for (i = 0; i < SOCK_FD_MAX; i++) {
+    struct msock * s = &socks[i];
+    struct local * l = s->local;
+    if (s->used != 1 || !keep[i] || s->connecting || !l) continue;
+    p += sprintf(p, "|L%d,%lld,%lld,%lld,%s,%s", i, l->sent, l->got, l->fds_pos - (long long)l->fds_len,
+                 l->fds_out[0] ? l->fds_out : "-", l->fds_in[0] ? l->fds_in : "-");
+  }
   if (!any) { free(*var); *var = NULL; }
   return 0;
+}
+
+/* an AF_UNIX socket's state from a record: its descriptors passed (the two
+   files, how far each way went; "-": none) */
+static void local_state(struct local * l, long long sent, long long got, long long pos,
+                        const char * out, const char * in)
+{
+  l->sent = sent; l->got = got; l->fds_pos = pos;
+  if (strcmp(out, "-")) snprintf(l->fds_out, sizeof l->fds_out, "%s", out);
+  if (strcmp(in, "-")) snprintf(l->fds_in, sizeof l->fds_in, "%s", in);
+}
+
+/* SCM_RIGHTS of an AF_UNIX socket (mynos-m3mx.14; Wine passes a new
+   process's to wineserver): its two pipes offered as files are (fileio.c),
+   and its own state: "S TYPE BITS PID SENT GOT POS OUT IN|IN'S|OUT'S".
+   It stays the sender's too, as after a fork; one that listens, or connects
+   still, is not passed (EOPNOTSUPP) */
+static int s_offer(int fd, char * rec, int size)
+{
+  struct msock * s;
+  struct local * l;
+  char a[PASS_LINE], b[PASS_LINE];
+  int n;
+  if (!s_owns(fd)) { errno = EBADF; return -1; }
+  s = &socks[fd - SOCK_FD_BASE];
+  if (!(l = s->local) || s->listening || s->connecting) { errno = EOPNOTSUPP; return -1; }
+  greeted(s);
+  if (l->in < 0 || l->out < 0 || l->waiting) { errno = ENOTCONN; return -1; }
+  if (__mynos_fd_offer(l->in, a, sizeof a) < 0) return -1;
+  if (__mynos_fd_offer(l->out, b, sizeof b) < 0) { __mynos_fd_unoffer(a); return -1; }
+  n = snprintf(rec, size, "S %d %d %d %lld %lld %lld %s %s|%s|%s", s->type,
+               (s->rd_shut ? B_RD_SHUT : 0) | (s->wr_shut ? B_WR_SHUT : 0) | (s->nonblock ? B_NONBLOCK : 0),
+               l->pid, l->sent, l->got, l->fds_pos - (long long)l->fds_len,
+               l->fds_out[0] ? l->fds_out : "-", l->fds_in[0] ? l->fds_in : "-", a, b);
+  if (n < 0 || n >= size) { __mynos_fd_unoffer(a); __mynos_fd_unoffer(b); errno = EMSGSIZE; return -1; }
+  return 0;
+}
+
+static int s_take(const char * rec, int cloexec)
+{
+  char out[48], in[48], part[PASS_LINE];
+  const char * bar = strchr(rec, '|'), * bar2 = bar ? strchr(bar + 1, '|') : NULL;
+  int type, bits, pid, fd, i;
+  long long sent, got, pos;
+  struct local * l;
+  struct msock * s;
+  if (sscanf(rec, "S %d %d %d %lld %lld %lld %47s %47s", &type, &bits, &pid, &sent, &got, &pos, out, in) != 8 ||
+      !bar2) { errno = EINVAL; return -1; }
+  if ((l = new_local()) == NULL) return -1;
+  for (i = 0; i < 2; i++) {
+    const char * from = i ? bar2 + 1 : bar + 1;
+    int k = i ? (int)strlen(from) : (int)(bar2 - from), f;
+    if (k <= 0 || k >= (int)sizeof part) { free_local(l); errno = EINVAL; return -1; }
+    memcpy(part, from, k);
+    part[k] = 0;
+    if ((f = __mynos_fd_take_inner(part)) < 0) { int e = errno; free_local(l); errno = e; return -1; }
+    if (i == 0) l->in = f; else l->out = f;
+  }
+  l->pid = pid;
+  local_state(l, sent, got, pos, out, in);
+  if ((fd = new_sock(type, -1)) < 0) { int e = errno; free_local(l); errno = e; return -1; }
+  s = &socks[fd - SOCK_FD_BASE];
+  s->local = l;
+  s->rd_shut = (bits & B_RD_SHUT) != 0;
+  s->wr_shut = (bits & B_WR_SHUT) != 0;
+  if (bits & B_NONBLOCK) local_nonblock(s, 1);
+  __mynos_cloexec[fd] = cloexec != 0;
+  __mynos_fork_ready();
+  if ((fd = __mynos_number(fd)) < 0) { errno = EMFILE; return -1; }
+  return fd;
 }
 
 __attribute__((constructor)) static void take_socks(void)
@@ -1593,6 +1677,15 @@ __attribute__((constructor)) static void take_socks(void)
       __mynos_sock_ops = &ops;
       __mynos_fork_ready();
     }
+  while (*p == '|' && p[1] == 'L') {            /* (an AF_UNIX one's descriptors passed) */
+    char out[48], in[48];
+    long long sent, got, pos;
+    int i, k = 0;
+    if (sscanf(p + 2, "%d,%lld,%lld,%lld,%47[^,|],%47[^,|]%n", &i, &sent, &got, &pos, out, in, &k) < 6 || !k) break;
+    if (i >= 0 && i < SOCK_FD_MAX && socks[i].used == 1 && socks[i].local)
+      local_state(socks[i].local, sent, got, pos, out, in);
+    p += 2 + k;
+  }
   unsetenv("MYNOS_SOCKS");
 }
 

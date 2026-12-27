@@ -928,6 +928,69 @@ static void passed_mapped(void)
   close(mf); close(ff); close(p[0]); unlink(F("mapped"));
 }
 
+/* a socket passed in a local socket (SCM_RIGHTS), as Wine's
+   NtCreateUserProcess passes a new process's to wineserver, and one kept
+   across exec: each talks, and passes descriptors still (mynos-m3mx.14) */
+static int sock_child(int ctl)
+{
+  int fds[8], n, q[2], k = 0;
+  char b[8];
+  if (recv_fds(ctl, b, sizeof b, fds, &n) < 1 || n != 1) return 1;
+  if (write(fds[0], "hello", 5) != 5) k |= 2;
+  if (pipe(q) == 0) {
+    if (send_fds(fds[0], "q", 1, &q[1], 1) != 1) k |= 4;
+    close(q[1]);
+    if (read(q[0], b, 4) != 4 || memcmp(b, "back", 4)) k |= 8;
+    close(q[0]);
+  } else k |= 16;
+  close(fds[0]);
+  return k;
+}
+
+static void passed_socket(void)
+{
+  int p[2], s[2], fds[8], n = 0, st, k;
+  char b[16];
+  pid_t pid;
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, p) || socketpair(AF_UNIX, SOCK_STREAM, 0, s)) {
+    check("SCM_RIGHTS: a socket passed: two socket pairs", 0);
+    return;
+  }
+  if ((pid = fork()) == 0) { close(p[0]); close(s[0]); close(s[1]); _exit(sock_child(p[1])); }
+  close(p[1]);
+  st = send_fds(p[0], "s", 1, &s[1], 1) == 1;
+  if (!st) printf("posix: (a socket passed: sendmsg: %s)\n", strerror(errno));
+  close(s[1]);                                  /* (the sender's own gone, as Wine's) */
+  close(p[0]);
+  check("SCM_RIGHTS: a socket passed", st);
+  check("  the child talks through it", read(s[0], b, 5) == 5 && !memcmp(b, "hello", 5));
+  if (recv_fds(s[0], b, sizeof b, fds, &n) >= 1 && n == 1) {
+    if (write(fds[0], "back", 4) != 4) n = -1;
+    close(fds[0]);
+  }
+  check("  and passes a descriptor back over it", n == 1);
+  k = status_of(pid);
+  if (k) printf("posix: (the child of the socket passed: %d: 1 none, 2 write, 4 sendmsg, 8 the pipe back)\n", k);
+  check("  the child's side as it should be", k == 0);
+  close(s[0]);
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0) {
+    char num[16];
+    snprintf(num, sizeof num, "%d", s[1]);
+    fflush(stdout);
+    if ((pid = fork()) == 0) { close(s[0]); execl("/posix", "posix", "--sock", num, (char *)NULL); _exit(30); }
+    close(s[1]);
+    n = 0;
+    if (recv_fds(s[0], b, sizeof b, fds, &n) >= 1 && n == 1) {
+      if (write(fds[0], "x", 1) != 1) n = -1;
+      close(fds[0]);
+    }
+    k = status_of(pid);
+    if (k != 9) printf("posix: (the program after exec: %d: 3 its sendmsg, 4 the byte)\n", k);
+    check("  a socket kept across exec passes descriptors still", n == 1 && k == 9);
+    close(s[0]);
+  }
+}
+
 static void passed(void)
 {
   int p[2], q[2], f, fds[8], n, s, c, a;
@@ -2112,6 +2175,16 @@ static int as_child(char ** argv)
     return getpgrp() != getpid();
   }
   if (!strcmp(argv[1], "--umask")) return (int)umask(0);
+  /* (a socket kept across exec, its number given: a pipe passed over it, a
+     byte back through that pipe: passed_socket) */
+  if (!strcmp(argv[1], "--sock") && argv[2]) {
+    int sock = atoi(argv[2]), q[2];
+    char c;
+    if (pipe(q)) return 2;
+    if (send_fds(sock, "e", 1, &q[1], 1) != 1) { printf("posix: (--sock: sendmsg: %s)\n", strerror(errno)); return 3; }
+    close(q[1]);
+    return read(q[0], &c, 1) == 1 && c == 'x' ? 9 : 4;
+  }
   /* (its folder, after its environment is emptied: BusyBox's env -i) */
   if (!strcmp(argv[1], "--cwd")) {
     char here[256];
@@ -3344,6 +3417,7 @@ int main(int argc, char ** argv)
   locals();
   passed();
   passed_mapped();
+  passed_socket();
   spawns();
   execs();
   ptys();
