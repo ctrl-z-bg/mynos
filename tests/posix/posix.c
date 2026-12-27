@@ -931,11 +931,31 @@ static void passed_mapped(void)
 /* a socket passed in a local socket (SCM_RIGHTS), as Wine's
    NtCreateUserProcess passes a new process's to wineserver, and one kept
    across exec: each talks, and passes descriptors still (mynos-m3mx.14) */
+/* a read that waits 2 s at most (a check fails, it does not hang) */
+static ssize_t read_soon(int fd, void * b, size_t n)
+{
+  struct pollfd pf = { fd, POLLIN, 0 };
+  return poll(&pf, 1, 2000) == 1 ? read(fd, b, n) : -1;
+}
+
 static int sock_child(int ctl)
 {
   int fds[8], n, q[2], k = 0;
   char b[8];
   if (recv_fds(ctl, b, sizeof b, fds, &n) < 1 || n != 1) return 1;
+  {
+    /* (its other end open: nothing to read, not hung up, through poll and
+       epoll, as wineserver looks at a new process's socket) */
+    struct pollfd pf = { fds[0], POLLIN, 0 };
+    struct epoll_event ev, got;
+    int ep = epoll_create1(0);
+    if (poll(&pf, 1, 0) != 0 || pf.revents) k |= 32;
+    memset(&ev, 0, sizeof ev);
+    ev.events = EPOLLIN;
+    ev.data.fd = fds[0];
+    if (ep < 0 || epoll_ctl(ep, EPOLL_CTL_ADD, fds[0], &ev) < 0 || epoll_wait(ep, &got, 1, 0) != 0) k |= 64;
+    if (ep >= 0) close(ep);
+  }
   if (write(fds[0], "hello", 5) != 5) k |= 2;
   if (pipe(q) == 0) {
     if (send_fds(fds[0], "q", 1, &q[1], 1) != 1) k |= 4;
@@ -943,6 +963,12 @@ static int sock_child(int ctl)
     if (read(q[0], b, 4) != 4 || memcmp(b, "back", 4)) k |= 8;
     close(q[0]);
   } else k |= 16;
+  {
+    /* (and receives one through it: wineserver does, the new process's pipes) */
+    int got[8], m = 0;
+    if (recv_fds(fds[0], b, sizeof b, got, &m) < 1 || m != 1) k |= 128;
+    else { if (write(got[0], "took", 4) != 4) k |= 128; close(got[0]); }
+  }
   close(fds[0]);
   return k;
 }
@@ -969,8 +995,19 @@ static void passed_socket(void)
     close(fds[0]);
   }
   check("  and passes a descriptor back over it", n == 1);
+  {
+    int q[2];
+    st = 0;
+    if (pipe(q) == 0) {
+      st = send_fds(s[0], "r", 1, &q[1], 1) == 1;
+      close(q[1]);
+      st = st && read_soon(q[0], b, 4) == 4 && !memcmp(b, "took", 4);
+      close(q[0]);
+    }
+    check("  and is passed one through it", st);
+  }
   k = status_of(pid);
-  if (k) printf("posix: (the child of the socket passed: %d: 1 none, 2 write, 4 sendmsg, 8 the pipe back)\n", k);
+  if (k) printf("posix: (the child of the socket passed: %d: 1 none, 2 write, 4 sendmsg, 8 the pipe back, 32 poll, 64 epoll, 128 one received)\n", k);
   check("  the child's side as it should be", k == 0);
   close(s[0]);
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0) {
@@ -988,6 +1025,39 @@ static void passed_socket(void)
     if (k != 9) printf("posix: (the program after exec: %d: 3 its sendmsg, 4 the byte)\n", k);
     check("  a socket kept across exec passes descriptors still", n == 1 && k == 9);
     close(s[0]);
+  }
+  /* to another program over a connection, its sender's own closed at once:
+     not hung up there while this end is open (Wine: wineserver kills a new
+     process whose socket polls closed) */
+  {
+    struct sockaddr_un u;
+    int l = socket(AF_UNIX, SOCK_STREAM, 0), c = -1;
+    unlink("/tmp/px-sockpass");
+    if (l >= 0 && bind(l, (struct sockaddr *)&u, un(&u, "/tmp/px-sockpass")) == 0 && listen(l, 1) == 0 &&
+        socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0) {
+      fflush(stdout);
+      if ((pid = fork()) == 0) { close(s[0]); close(s[1]); close(l); execl("/posix", "posix", "--sockrecv", "/tmp/px-sockpass", (char *)NULL); _exit(30); }
+      c = accept(l, NULL, NULL);
+      n = c >= 0 && send_fds(c, "p", 1, &s[1], 1) == 1;
+      close(s[1]);
+      st = n && read(s[0], b, 2) == 2 && !memcmp(b, "ok", 2);
+      {
+        int q[2];
+        if (st && pipe(q) == 0) {
+          st = send_fds(s[0], "t", 1, &q[1], 1) == 1;
+          close(q[1]);
+          st = st && read_soon(q[0], b, 2) == 2 && !memcmp(b, "in", 2);
+          close(q[0]);
+        } else st = 0;
+      }
+      k = status_of(pid);
+      if (k != 9) printf("posix: (the other program: %d: 2 connect, 3 none, 5 epoll_ctl, 6 epoll saw it, 7 write, 8 none through it, 10 its write)\n", k);
+      check("  to another program over a connection: not closed there, talks, is passed one", st && k == 9);
+      close(s[0]);
+    } else check("  to another program over a connection: a listening socket", 0);
+    if (c >= 0) close(c);
+    if (l >= 0) close(l);
+    unlink("/tmp/px-sockpass");
   }
 }
 
@@ -2177,6 +2247,31 @@ static int as_child(char ** argv)
   if (!strcmp(argv[1], "--umask")) return (int)umask(0);
   /* (a socket kept across exec, its number given: a pipe passed over it, a
      byte back through that pipe: passed_socket) */
+  /* (another program, as wineserver: connects to the path given, takes a
+     socket from it, makes it non-blocking, waits on it with epoll, and
+     answers through it if it did not look closed: passed_socket) */
+  if (!strcmp(argv[1], "--sockrecv") && argv[2]) {
+    int c = local_client(argv[2]), fds[8], n = 0, ep, k;
+    char b[8];
+    struct epoll_event ev, got;
+    if (c < 0) return 2;
+    if (recv_fds(c, b, sizeof b, fds, &n) < 1 || n != 1) return 3;
+    fcntl(fds[0], F_SETFL, O_NONBLOCK);
+    if ((ep = epoll_create1(0)) < 0) return 4;
+    memset(&ev, 0, sizeof ev);
+    ev.events = EPOLLIN;
+    ev.data.fd = fds[0];
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, fds[0], &ev) < 0) return 5;
+    k = epoll_wait(ep, &got, 1, 200);
+    if (k != 0) { printf("posix: (--sockrecv: epoll: %d, events %x)\n", k, k > 0 ? got.events : 0); return 6; }
+    if (write(fds[0], "ok", 2) != 2) return 7;
+    {
+      int more[8], m = 0;
+      fcntl(fds[0], F_SETFL, 0);
+      if (recv_fds(fds[0], b, sizeof b, more, &m) < 1 || m != 1) return 8;
+      return write(more[0], "in", 2) == 2 ? 9 : 10;
+    }
+  }
   if (!strcmp(argv[1], "--sock") && argv[2]) {
     int sock = atoi(argv[2]), q[2];
     char c;
