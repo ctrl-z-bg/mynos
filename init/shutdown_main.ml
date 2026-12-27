@@ -3,9 +3,10 @@
      shutdown        turn it off
      shutdown -r     restart it (the command reboot: the file reboot) *)
 
-(* (who is no administrator waits for one's yes: approvals) *)
+(* (who is no administrator, unless sitting here alone, waits for one's yes:
+   approvals; the menu's items ask for a password instead: gui/turnoff.ml) *)
 let ask f =
-  if Users.there () && not (Identity.admin (Identity.of_pid 0)) then
+  if not (try (Power.call Power.People).at_once with Ipc.Remote_error _ -> true) then
     print_endline "An administrator is asked, for two minutes.";
   try f () with Ipc.Remote_error (_, m) -> prerr_endline ("shutdown: " ^ m); exit 1
 

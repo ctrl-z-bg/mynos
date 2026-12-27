@@ -1765,7 +1765,9 @@ The program behind `ocaml` (`/bin/shell.byte`). See OCAML.
 **Description** Asks `init`, which ends the graphical session if one is
 on, then turns the machine off (QEMU ends) or, with `-r`, restarts it.
 If the machine does not turn itself off, MyNOS says it can be turned off
-now.
+now. For a user who is no administrator it is done at once at the
+machine with nobody else in; else an administrator is asked, for two
+minutes (6.14).
 
 **See also** EXIT, REBOOT; chapter 6, 6.13.
 

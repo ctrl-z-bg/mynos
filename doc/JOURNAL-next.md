@@ -6090,3 +6090,28 @@ lists; what the screen showed, only the owner's eyes.
 before repairing: the two repairs made by reading alone were true defects,
 and not the ones seen. And a photograph with a ruler in it (16 pixels) is
 worth a log.
+
+## 2026-12-27 — Shut down in ale's menu did nothing to be seen: who is "in"? (mynos-6f9x)
+
+**Symptom.** Two people at one screen, on the owner's Pi 500: Shut down in the menu of
+the one who is no administrator, and nothing happened.
+
+**Cause.** Nothing was broken. init asked an administrator, for two minutes, through
+the approvals: the administrator's desktop was the one hidden behind hers, and
+what `shutdown` says goes to a log when the menu starts it. The rule was made for
+somebody far away, by ssh.
+
+**Decision** (Cesare; doc/decisions/users.md). Nobody else in: at once, for who sits at
+the machine. Somebody in: a window with who, and an administrator's password.
+
+**What "in" had to be.** The first idea, "has a desktop started", would have made the
+first rule dead: another user's seat lives inside the first user's graphical
+session, so that session is always there when somebody else is at the screen,
+like the console's shell. Counted instead: programs, but the few that are there with
+nobody at them (the console's shell by its pid; `gui`, Welcome and the
+screensaver's watch of the first user). It needs no list of sessions, and a program left
+to run counts, which a list of sessions would have missed.
+
+**Lesson.** A request that waits for a person has to say so where the one who asked is
+looking. And a condition is to be tried on the case that asked for it: "nobody else
+has a desktop" is never true there.
