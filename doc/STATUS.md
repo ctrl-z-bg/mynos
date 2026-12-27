@@ -5853,4 +5853,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   old, JOURNAL-next); libssp_nonshared and libatomic linked in; libjpeg-turbo shared and without
   SIMD off the x86-64; DOSBox-X's x86 dynamic core off on the i386 (a text relocation).
   `ports/pkgsrc/tryboot-sdl.sh` runs the trial; doc/decisions/pkgsrc.md, doc/guides/pkgsrc.md.
+- **2026-12-27** — pkgin in MyNOX beside pkg, one registry (mynos-bn2u, Cesare's decision on
+  an RFC: doc/decisions/pkgsrc.md). Step 1 (mynos-bn2u.1): the pkgsrc repository has
+  `pkg_summary.gz` for the x86-64 (tools/pkg-build-pkgsrc.sh); pkgsrc's REQUIRES come from a
+  `mynos-ldd` of tooldir.sh, not the build machine's ldd, which listed Linux's libraries.
 

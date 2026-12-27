@@ -10,8 +10,8 @@ with `/t` the trial's folder and `/mynos` MyNOS's tree.
 | File | What it is |
 |---|---|
 | `mk/platform/MyNOS.mk` | pkgsrc's platform file for MyNOS: shared libraries (`ELF`, MyNOS's loader: the default, mynos-7wqy.39), or with `MYNOS_SHARED=no` static programs only (`_OPSYS_SHLIB_TYPE=none`, as FreeMiNT); no rpath, the run-time tools the target has (`_OPSYS_CROSS_RUN_TOOLS`) |
-| `mk/tools/cross.MyNOS.mk` | the cross toolchain: `TOOLDIR/bin/x86_64-pc-linux-musl-*` |
-| `tooldir.sh` | makes `TOOLDIR` (the compilers with MyNOS's flags, from `ports/target.sh`; `MYNOS_ARCH`: x86_64, i386, aarch64) and the cross root; and `/t/native`, the build machine's compilers with its own linker first |
+| `mk/tools/cross.MyNOS.mk` | the cross toolchain: `TOOLDIR/bin/x86_64-pc-linux-musl-*`; `LDD`, tooldir.sh's `mynos-ldd`, for the packages' `REQUIRES` (mynos-bn2u.1) |
+| `tooldir.sh` | makes `TOOLDIR` (the compilers with MyNOS's flags, from `ports/target.sh`; `MYNOS_ARCH`: x86_64, i386, aarch64; and `mynos-ldd`, the libraries a MyNOS program needs) and the cross root; and `/t/native`, the build machine's compilers with its own linker first |
 | `mk.conf.mynos` | appended to the bootstrap's `mk.conf`: the cross settings (pkgsrc sees MyNOS, configure sees `x86_64-pc-linux-musl`), and the settings of the packages that need their own |
 | `pkgsrc.patch` | the changes to pkgsrc's own files (`patch -p1` in pkgsrc's tree): five of the trial, Python's dbm and gdbm_compat's cross link (mynos-7wqy.40), ScummVM's and DOSBox-X's dependencies on MyNOS and SDL2's buildlink3 without libsamplerate (mynos-7wqy.41) |
 | `localpatches.sh` | pkgsrc's local patches for MyNOS (`LOCALPATCHES` in `mk.conf.mynos`), made from the ports they come from: SDL3 with `ports/sdl3`'s patches and drivers, fribidi's man page, DOSBox-X on musl (mynos-7wqy.41) |

@@ -108,6 +108,24 @@ exec $X-gcc -E $TARGET_CPPFLAGS "\$@"
 EOS
 ln -sf $P-gcc $D/bin/$P-cc
 ln -sf $P-g++ $D/bin/$P-c++
+# ldd as pkgsrc reads it for a package's REQUIRES (mk/pkgformat/pkg/
+# metadata.mk): the build machine's ldd took MyNOS's programs for its own and
+# listed Linux's libraries (mynos-bn2u.1). Each NEEDED library, from the
+# program's dynamic section, looked for in MYNOS_LDD_PATH (the package's
+# DESTDIR and the cross root: LDD_ENV, cross.MyNOS.mk), named by its place in
+# MyNOS: /usr/local/lib, or /lib for MyNOS's C library.
+cat > $D/bin/mynos-ldd <<EOS
+#!/bin/sh
+for f; do
+  $X-readelf -dW "\$f" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | while read n; do
+    case \$n in libc.mynos.*) printf '\t%s => /lib/%s (0)\n' "\$n" "\$n"; continue ;; esac
+    w=
+    IFS=:; for d in \${MYNOS_LDD_PATH:-}; do [ -e "\$d/\$n" ] && { w=/usr/local/lib/\$n; break; }; done; unset IFS
+    printf '\t%s => %s (0)\n' "\$n" "\${w:-not found}"
+  done
+done
+EOS
+chmod +x $D/bin/mynos-ldd
 for t in ar as ld nm objcopy objdump ranlib readelf strip; do ln -sf $X-$t $D/bin/$P-$t; done
 chmod +x $D/bin/$P-gcc $D/bin/$P-g++ $D/bin/$P-cpp
 # the build machine's compilers (NATIVE_CC, a package's BUILD_CC): its own

@@ -432,6 +432,36 @@ What it took:
   boots, pkg installs the 35 packages (155 MB) and both print their
   versions in under 5 minutes.
 
+## pkgin (mynos-bn2u)
+
+Cesare's decision, 2026-12-27, on an RFC ("RFC: pkgin su MyNOS",
+https://claude.ai/artifact/MBqxaqojGdLkMP4dFi3ECD): **pkg stays MyNOS's
+only package manager, for every kind of package; pkgin and pkg_install come
+to MyNOX only**, on the same registry of the installed packages, pkgsrc's
+`pkgdb` in `/usr/local/pkgdb` (pkgsrc's default with the prefix
+`/usr/local`, on the packages' disk, the cross root's already). In three
+steps: the repository in pkgsrc's format; pkg on the `pkgdb`; pkgin and
+pkg_install cross-built for MyNOX. Not now: pkgin on MyNOS proper (it needs
+a POSIX shell, and pkg does it all there), packages' signatures (the
+archives come from a GitHub release over HTTPS and pkg checks the index's
+BLAKE2b), `pkg_admin audit` (MyNOS is not an exposed server, and the list
+of vulnerabilities would have to be fetched and kept). Wine through pkgsrc
+(mynos-m3mx.8) is not affected.
+
+**Step 1, the repository** (mynos-bn2u.1). `tools/pkg-build-pkgsrc.sh`
+writes, beside the index, `pkgsrc/pkg_summary.gz` (pkg_summary(5), what
+pkgin reads): the x86-64's packages only, MyNOX's processor, with the fields
+of `pkg_info -X` and `FILE_NAME` the archive's name in the repository
+(`NAME-VERSION-ARCH-HASH.tgz`), so that the other processors' archives sit
+in the same release. A package given again replaces its entry.
+Doing it showed that the packages' `REQUIRES` were the build machine's:
+pkgsrc runs `ldd` on what it built, and Linux's ldd took MyNOS's programs
+for its own (`/lib/x86_64-linux-gnu/libc.so.6`...). `tooldir.sh` makes a
+`mynos-ldd` (each `NEEDED` library looked for in the package and the cross
+root: `/usr/local/lib/...`, `/lib/libc.mynos.2.so`), `cross.MyNOS.mk` gives
+it to pkgsrc as `LDD`. Packages built before keep the wrong lines: they are
+built again before they are published.
+
 ## The choice
 
 **Decided (Cesare, 2026-12-26): pkgsrc**, the way Unix programs reach

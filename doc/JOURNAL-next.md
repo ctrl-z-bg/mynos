@@ -6142,3 +6142,27 @@ are still double-buffered. DOSBox-X: three `dir` and `ver`, clean.
 **Lesson.** A buffer handed to a program is the program's for good: whatever
 layer sits between (sdl2-compat here) may have taken its address. Swap only
 what the program asks for again each frame.
+
+## 2026-12-27 — ScummVM needed libgnutls: the build machine's ldd in a cross build (mynos-bn2u.1)
+
+**Symptom.** The first `pkg_summary` of the pkgsrc repository said that ScummVM
+needs `/lib/x86_64-linux-gnu/libgnutls.so.30`, `libkrb5.so.3`, `libc.so.6` and
+30 more: 94 such lines in 35 packages. None of them is in MyNOS.
+
+**Diagnosis.** The lines come from each package's `+BUILD_INFO`, `REQUIRES=`,
+which pkgsrc writes when it packs (mk/pkgformat/pkg/metadata.mk): it runs `ldd`
+on the programs and libraries it built and keeps what `=>` points to.
+
+**Cause.** In a cross build that `ldd` is the build machine's. Linux's ldd ran
+MyNOS's programs through its own loader, which found its own libraries for
+the names they need (curl's, by way of libcurl.so.4, brings gnutls and
+Kerberos on Debian). pkgsrc's metadata.mk has no cross way for it.
+
+**Fix.** `tooldir.sh` writes `mynos-ldd`: each `NEEDED` of the dynamic section
+(`readelf -d`), looked for in the package's DESTDIR and the cross root, named by
+its place in MyNOS. `cross.MyNOS.mk` sets `LDD` and its path. libpng says now
+`/usr/local/lib/libz.so.1` and `/lib/libc.mynos.2.so`.
+
+**Lesson.** In a cross build every tool that reads a program has to be asked:
+whose is it?
+
