@@ -36,6 +36,12 @@ extern __thread volatile unsigned int __mynos_thread_held;   /* signals held for
 void __mynos_thread_signals_run(void);
 int __mynos_thread_due_slow(void);
 
+/* a signal held for this thread since its last wait on a condition (cond.c)
+   looked; and the sequence number it is about to sleep on, or sleeps on:
+   holding one moves it, so that the thread does not go to sleep over it */
+extern __thread volatile int __mynos_held_new;
+extern __thread volatile int * volatile __mynos_waits_on;
+
 /* a signal sent to this thread that it does not block, held: libmynos's
    waits end their call (EINTR) when one is, so that it runs, out of the
    call (cond.c) */

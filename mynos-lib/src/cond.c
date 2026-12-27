@@ -55,6 +55,9 @@ struct mcond {
   int clock;
 };
 
+__thread volatile int __mynos_held_new;               /* inside.h */
+__thread volatile int * volatile __mynos_waits_on;
+
 _Static_assert(sizeof(struct mcond) <= sizeof(pthread_cond_t), "a pthread_cond_t holds it");
 
 int __mynos_cond_init(pthread_cond_t * c, const pthread_condattr_t * a)
@@ -95,7 +98,17 @@ int __mynos_cond_timedwait(pthread_cond_t * restrict c, pthread_mutex_t * restri
   int s, r = 0, e = errno;
   if (at && (at->tv_nsec < 0 || at->tv_nsec >= 1000000000)) return EINVAL;
   __atomic_fetch_add(&m->waiters, 1, __ATOMIC_SEQ_CST);
+  /* (a signal handed to this thread after its caller looked for one: before
+     the next line, held_new says it, and the caller looks again; after, it
+     moves seq, and the futex does not sleep) */
+  __mynos_waits_on = &m->seq;
   s = __atomic_load_n(&m->seq, __ATOMIC_SEQ_CST);
+  if (__mynos_held_new) {
+    __mynos_held_new = 0;
+    __mynos_waits_on = NULL;
+    __atomic_fetch_sub(&m->waiters, 1, __ATOMIC_SEQ_CST);
+    return 0;
+  }
   pthread_mutex_unlock(mx);
   if (at) {
     if (syscall(SYS_FUTEX_TIMED, &m->seq,
@@ -105,6 +118,7 @@ int __mynos_cond_timedwait(pthread_cond_t * restrict c, pthread_mutex_t * restri
       r = ETIMEDOUT;
   } else
     syscall(SYS_futex, &m->seq, FUTEX_WAIT | FUTEX_PRIVATE, s, 0, 0, 0);
+  __mynos_waits_on = NULL;
   __atomic_fetch_sub(&m->waiters, 1, __ATOMIC_SEQ_CST);
   pthread_mutex_lock(mx);
   errno = e;
