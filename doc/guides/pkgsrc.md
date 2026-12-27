@@ -82,7 +82,9 @@ pkgsrc builds what the program needs first: tools for this machine
 (packages in `/t/pkgsrc/packages/All`), libraries for MyNOS (installed
 in `/t/cross-destdir/usr/local`). The program's package:
 `/t/pkgsrc/packages.MyNOS-2.0-x86_64/All/less-704.tgz`. Programs are
-static (MyNOS has no shared libraries) and go in `/usr/local`.
+dynamic, on shared libraries (`/usr/local/lib`, started by MyNOS's loader:
+the default, Cesare's choice, mynos-7wqy.39), and go in `/usr/local`;
+`MYNOS_SHARED=no` in `mk.conf` builds them static.
 
 ## 5. Trying it in MyNOX
 
@@ -163,6 +165,26 @@ position by the mouse). The same three steps
 for another program of this kind: what its build runs, done by this
 machine's build of it; what it makes for MyNOS to read (a dump, a
 table), made in MyNOX.
+
+## 8. Another processor: i386, AArch64
+
+The container has musl-cross-make's compilers for the three. The build
+machine's tools (`/t/pkg`) serve them all; MyNOS's side has its own tool
+folder, cross root and packages for each (`/t/tooldir-ARCH`,
+`/t/cross-destdir-ARCH`, `packages.MyNOS-2.0-ARCH`). `arch.sh` makes the
+tool folder (`tooldir.sh` with `MYNOS_ARCH`), writes the settings (shared,
+or static with `SHARED=no`) and builds:
+
+```
+# bash /mynos/ports/pkgsrc/arch.sh i386 lang/lua54
+# bash /mynos/ports/pkgsrc/arch.sh aarch64 lang/lua54
+```
+
+which is `bmake CROSS_MACHINE_ARCH=ARCH package` in each package's folder.
+MyNOX is x86-64 only: a program for the others is tried on MyNOS
+itself, copied to its disk (`tryboot-arch.sh`: Lua on the FAT32 test disk,
+`-e ARCH=i386` with `/mynos` the sources' tree, `-e ARCH=aarch64` with
+`build/aarch64/tree`).
 
 ## How to check
 

@@ -5738,7 +5738,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-27** — `selfstop` (mynos-7wqy.42) into next: whole round on b1d6a637, i386
   608 ok, x86-64 649 with MyNOX's, aarch64 631, 0 FAIL. abfe9b50 came meanwhile and was
   merged, not checked again: it is in the next round.
-- **2026-12-27** — (branch `perms`) A home is /home/NAME, the first user's too
+- **2026-12-27** — A home is /home/NAME, the first user's too
   (mynos-t6ra.13, Cesare; `doc/decisions/users.md`): at a new disk's first start
   /home/user takes the name chosen; login sets HOME from /etc/users, and userd's list,
   getpwnam, sh, the desktop, sftp follow it; /home/user stays as a second name of one's
@@ -5776,6 +5776,21 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-27** — `ldso-tls` (be8ce10a) and `pkgsrc-shared` (19349d57) into next, whole round
   on 19349d57: i386 609 ok, x86-64 651 with MyNOX's, aarch64 632, x86-64 on an ext2 system
   disk 612, 0 FAIL. It has all of 2026-12-26 and 27's work: the commit to take for `main`.
+- **2026-12-27** — pkg installs pkgsrc's packages (mynos-7wqy.37): index
+  entries `"kind": "pkgsrc"` (`tools/pkg-build-pkgsrc.sh`), their files in
+  `/usr/local`, links (copies on FAT), CONF_FILES, `@pkgdep`; removal. A test
+  in lane g (`tests/pkgsrc/make.sh`). Where they are published: to decide.
+- **2026-12-27** — pkgsrc for the i386 and AArch64 (mynos-7wqy.38,
+  `ports/pkgsrc/arch.sh`): Lua, zlib, less, git and its dependencies, static;
+  git in 7 minutes on each; Lua, git and less run on MyNOS i386 and AArch64.
+- **2026-12-27** — The i386's shared libc has musl's names of 32-bit times
+  (`stat`, `time`, `mktime`: `obj/compat`), which configure tests link
+  (pkgsrc's less, shared, mynos-7wqy.38).
+- **2026-12-27** — pkgsrc's packages for MyNOS are shared by default
+  (Cesare's choice, mynos-7wqy.39; `MYNOS_SHARED=no`: static), to be
+  published in a release `pkgsrc-2.1`. The trial's set built shared for the
+  three processors and installed by pkg on MyNOS itself from a local
+  repository (Lua, run, removed).
 - **2026-12-27** — `signals-thread`'s second round (mynos-m3mx.9) into next, 038c6256: a
   thread waiting on a futex (cond wait, sem_wait, a mutex, join) runs the handler during the
   wait; libmynos's own waits (sigtimedwait, pause, sigsuspend, eventfd reads, poll) end with
@@ -5785,3 +5800,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   top, record-check, both pass alone), aarch64 631 ok 0 FAIL, i386 605 ok (users calls and
   doors, the same on 631fcd4c: aleforce2's, mynos-vlc5); after next merged in, posix, thsig
   and dyn on the three. Not yet a whole round of 038c6256: the commit for `main` stays 19349d57.
+- **2026-12-27** — `pkgsrc-default` (08d53701: mynos-7wqy.37, .38, .39) into next, whole round
+  on cb6ea32d: i386 622 ok, x86-64 664 with MyNOX's, aarch64 646, x86-64 on an ext2 system disk
+  626; two checks failed once (i386's session in the background; the call with another user at
+  the screen, on x86-64) and passed when their lanes were run again. The signals' second round,
+  merged meanwhile, is not in that round.

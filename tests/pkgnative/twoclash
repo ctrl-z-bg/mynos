@@ -1,0 +1,11 @@
+# A native package of pkg's tests whose command is a file of a pkgsrc
+# package's (tests/pkgsrc/make.sh's pkgtwo: /usr/local/bin/pkgtwo): pkg
+# refuses it while pkgtwo is installed (mynos-7wqy.37)
+NAME=pkgtwoclash
+VERSION=1.0
+DESCRIPTION='A test of pkg: a command that is a pkgsrc package'"'"'s file'
+CATEGORY=system
+LICENSE=GPL-2.0-or-later
+FILES='tests/pkgnative/pkghello:bin/pkghello'
+BINARIES='pkgtwo:bin/pkghello'
+SOURCE='tests/pkgnative/pkghello.c in the MyNOS repository'

@@ -1340,6 +1340,18 @@ scripts `#!!PROGRAM ARGS` that run the program where it is, in
 (only if not there yet, and kept when it is removed). `optimize` does not apply to it. A package may be native on
 some processors and bytecode on the others (the emulators, native on the
 Raspberry Pis): `pkg` takes the native one where there is one.
+A package of *pkgsrc*'s (NetBSD's collection of Unix programs, built for
+MyNOS: doc/decisions/pkgsrc.md) is native too, a `.tgz` with its packing
+list (`+CONTENTS`): its files go where pkgsrc built them to be, in
+`/usr/local` (`bin`, `lib`, `share`, `etc`...), its own list and scripts in
+`/usr/local/pkg/NAME`, to remove it; the packages it needs (`@pkgdep`)
+first; its symbolic links (a library's names) and hard links made, or
+copies where the disk has none (FAT); the examples of its configuration
+copied into place if not there yet (its install script's `# FILE:` lines),
+and removed with it only if still as they were. `pkg` refuses one whose
+files another package has (another pkgsrc package's, or a command of one of
+MyNOS's own), and one of MyNOS's packages whose command is a pkgsrc
+package's file.
 A package may *provide* a service in the place of the system's own: JavaScript
 (`js`), the system's `jsd` unless another is installed. Installed, it serves
 at once if no page is open, else from the next boot or after `service restart
