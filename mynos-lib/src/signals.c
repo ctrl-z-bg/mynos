@@ -230,12 +230,21 @@ static __thread int thread_from[NSIG_];
 
 static uint32_t thread_mask(void) { return gettid() == getpid() ? blocked : own_mask; }
 
+/* those sigtimedwait waits for in this thread: held for it, as blocked */
+static __thread uint32_t thread_waits;
+
+/* inside.h's __mynos_thread_due */
+int __mynos_thread_due_slow(void)
+{
+  return (__mynos_thread_held & ~(thread_mask() | thread_waits)) != 0;
+}
+
 /* faults.c, a record of a signal sent to this thread: 1, run it now
    (__mynos_thread_act); 0, held */
 int __mynos_thread_now(int sig, int from)
 {
   if (sig < 1 || sig >= NSIG_) return 0;
-  if (__mynos_inside > 0 || (thread_mask() & BIT(sig))) {
+  if (__mynos_inside > 0 || ((thread_mask() | thread_waits) & BIT(sig))) {
     thread_from[sig] = from;
     __atomic_fetch_or(&__mynos_thread_held, BIT(sig), __ATOMIC_RELAXED);
     return 0;
@@ -608,7 +617,7 @@ static int wait_run(unsigned int run)
 {
   __mynos_wait_begin(1);
   pthread_mutex_lock(&lock);
-  while (__mynos_signals_run == run) {
+  while (__mynos_signals_run == run && !__mynos_thread_due()) {   /* (one for this thread: run at the unlock) */
     if (offer.sig && waiting && gettid() == getpid()) {
       pthread_mutex_unlock(&lock);
       __mynos_wait_look();
@@ -644,6 +653,18 @@ int sigsuspend(const sigset_t * set)
 static int take_held(uint32_t m, siginfo_t * si)
 {
   int sig;
+  uint32_t mine = __mynos_thread_signals ? __mynos_thread_held & m : 0;
+  if (mine) {                           /* sent to this thread (tgkill, pthread_kill) */
+    for (sig = 1; !(mine & BIT(sig)); sig++) ;
+    __atomic_fetch_and(&__mynos_thread_held, ~BIT(sig), __ATOMIC_RELAXED);
+    if (si) {
+      memset(si, 0, sizeof *si);
+      si->si_signo = sig;
+      si->si_code = SI_TKILL;
+      si->si_pid = thread_from[sig];
+    }
+    return sig;
+  }
   for (sig = 1; sig < NSIG_ && !(held & m & BIT(sig)); sig++) ;
   if (sig == NSIG_) return 0;
   held &= ~BIT(sig);
@@ -663,9 +684,9 @@ static int take_held(uint32_t m, siginfo_t * si)
 int sigtimedwait(const sigset_t * restrict set, siginfo_t * restrict si,
                  const struct timespec * restrict timeout)
 {
-  uint32_t m = of_set(set);
+  uint32_t m = of_set(set), was_waits = thread_waits;
   struct timespec end;
-  int sig, late = 0, freed;
+  int sig, late = 0, freed, intr = 0;
   if (timeout) {
     clock_gettime(CLOCK_REALTIME, &end);
     end.tv_sec += timeout->tv_sec;
@@ -674,14 +695,18 @@ int sigtimedwait(const sigset_t * restrict set, siginfo_t * restrict si,
   start();
   pthread_mutex_lock(&lock);
   during_change(m, 1);
-  while (!(sig = take_held(m, si)) && !late)
+  thread_waits = was_waits | m;
+  /* (another signal sent to this thread, which it does not block: the wait
+     ends, EINTR, and its handler runs at the unlock) */
+  while (!(sig = take_held(m, si)) && !late && !(intr = __mynos_thread_due()))
     if (!timeout) pthread_cond_wait(&changed, &lock);
     else late = pthread_cond_timedwait(&changed, &lock, &end) != 0;
+  thread_waits = was_waits;
   freed = during_change(m, -1);
   pthread_mutex_unlock(&lock);
   if (freed) release();                 /* (another of them, come meanwhile) */
   if (sig) return sig;
-  errno = EAGAIN;
+  errno = intr ? EINTR : EAGAIN;
   return -1;
 }
 
@@ -724,7 +749,8 @@ int nanosleep(const struct timespec * t, struct timespec * left)
     if (ns > 30000000) {                /* an offer, a handler run, wake it */
       struct timespec soon = in_ms(ns > 1020000000 ? 1000 : (int)(ns / 1000000) - 20);
       pthread_mutex_lock(&lock);
-      if (!(offer.sig && waiting) && __mynos_signals_run == run) pthread_cond_timedwait(&changed, &lock, &soon);
+      if (!(offer.sig && waiting) && __mynos_signals_run == run && !__mynos_thread_due())
+        pthread_cond_timedwait(&changed, &lock, &soon);
       pthread_mutex_unlock(&lock);
     } else mynos_sleep(ns > 20000000 ? 20000 : (int)((ns + 999) / 1000));
   }
