@@ -33,7 +33,13 @@ esac
 for a in "$@"; do
     case $a in i386) t=tmp ;; *) t=build/$a/tree/tmp ;; esac
     rm -f "tmp/tests-$a.log" "$t/screens-gui.tgz"
-    { one "suite-$a" tools/run-tests-all.sh "$a"
+    # (the i386's with KVM where there is one: run-tests-all.sh says why)
+    kvm=
+    if [ "$a" = i386 ]; then
+        if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then kvm=1; echo "i386: with KVM" >> "$r"
+        else echo "i386: WITHOUT KVM: a nan may be QEMU's (mynos-tslc)" >> "$r"; fi
+    fi
+    { one "suite-$a" env KVM="$kvm" tools/run-tests-all.sh "$a"
       cp "tmp/tests-$a.log" "$L/"
       [ ! -f "$t/screens-gui.tgz" ] || cp "$t/screens-gui.tgz" "$L/screens-gui-$a.tgz"
       echo "$a: $(grep -ac '^ok ' "tmp/tests-$a.log") ok, $(grep -ac '^FAIL' "tmp/tests-$a.log") FAIL" >> "$r"; } &

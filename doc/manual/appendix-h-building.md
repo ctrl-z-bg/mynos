@@ -501,6 +501,7 @@ recording of appendix G.10.
 | Variable | Effect |
 |---|---|
 | `EXT2DISK` | `1`: the system's disk an ext2 one in every check that has a FAT one (`tools/run-tests-all.sh`: the test container has the tools) |
+| `KVM` | `1`, with `tools/run-tests-all.sh i386`: the host's own processor (`/dev/kvm`). QEMU's emulation can turn an i386 program's numbers into `nan` (a defect of QEMU's: `doc/JOURNAL-next.md`, 2026-12-27) |
 | `LANES` | the lanes to run (default `a b c d e f g h i`); the checks of the others then fail, so read only those of the lanes run |
 | `KEEP` | keep the temporary directory (logs, screens, monitor sockets) and print its name |
 | `SHOTS` | a directory where lane d's screens are copied (PPM) |

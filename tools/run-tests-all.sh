@@ -13,7 +13,8 @@
 #
 # Usage: tools/run-tests-all.sh [ARCH...]     (default: i386 x86_64;
 #                                             also aarch64)
-# Environment: LANES, WAIT, SMP, KEEP, EXT2DISK as for tools/run-tests.sh; SHOTS=DIR
+# Environment: KVM=1, the i386's on the host's processor (it needs /dev/kvm);
+#   LANES, WAIT, SMP, KEEP, EXT2DISK as for tools/run-tests.sh; SHOTS=DIR
 # keeps the screens, DIR relative to the tree the suite runs in (the
 # worktree for i386, build/ARCH/tree for the others)
 set -eu
@@ -36,6 +37,13 @@ suite() {   # ARCH
         x86_64|aarch64) dir=$root/build/$1/tree ;;
         *) echo "run-tests-all.sh: no architecture $1" >&2; return 2 ;;
     esac
+    # (KVM=1: the i386's machines on the host's own processor, /dev/kvm given
+    # to the container. QEMU's emulation writes part of an 80-bit number that
+    # crosses a page into another page, mynos-tslc: numbers there become nan)
+    kvm=
+    if [ "$1" = i386 ] && [ -n "${KVM:-}" ]; then
+        kvm="--device /dev/kvm --group-add keep-groups -e KVM=1"
+    fi
     # (the tests' ports, 47000 to 47999, are in the range that Linux gives to
     # any connection: one of theirs held one, and a QEMU that wanted it ended
     # at once. Kept for the tests)
@@ -43,6 +51,7 @@ suite() {   # ARCH
         --sysctl net.ipv4.ip_local_reserved_ports=47000-47999 \
         -e ARCH="$1" ${LANES:+-e LANES="$LANES"} ${EXT2DISK:+-e EXT2DISK="$EXT2DISK"} ${WAIT:+-e WAIT="$WAIT"} ${SMP:+-e SMP="$SMP"} \
         ${SHOTS:+-e SHOTS="$SHOTS"} ${KEEP:+-e KEEP="$KEEP"} \
+        $kvm \
         mynos-test tools/run-tests.sh > "tmp/tests-$1.log" 2>&1
 }
 

@@ -316,6 +316,11 @@ check("Tight: the whole screen in Tight", seen.get(7, 0) > 0)
 for _ in range(3):
     type_text("ls /bin\n")
     screen_until(lambda: False, 2 * slow)
+# (on a fast machine, KVM's, the whole listing goes by between two pictures
+# and no row of the last is left to move: two lines at a time, too)
+for _ in range(3):
+    type_text("echo moved\n")
+    screen_until(lambda: False, 1 * slow)
 check("CopyRect: the Terminal's scrolled lines moved on the client's side (%d)" % seen.get(1, 0), seen.get(1, 0) > 0)
 built = bytes(fb)
 s.sendall(struct.pack(">BBHi", 2, 0, 1, 0))           # raw only

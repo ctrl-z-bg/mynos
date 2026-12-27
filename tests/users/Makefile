@@ -29,12 +29,12 @@ modes.byte: modes.ml ../../mynos-lib/ocaml/mynos.cma
 	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml -I +unix -noautolink mynos.cma unix.cma -o $@ modes.ml
 
 # (with Euterpe's own side of the stream: 64-bit only, as Euterpe is)
-dup: dup.ml ../../euterpe/duplex.ml ../../mynos-lib/ocaml/mynos.cma
+dup: dup.ml ../../euterpe/duplex.ml ../../euterpe/wide_64.ml ../../mynos-lib/ocaml/mynos.cma
 	rm -f dup.byte
 	if [ "`ocamlc -config-var word_size`" = 64 ]; then \
-	  cp ../../euterpe/duplex.ml duplex.ml && \
-	  ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o dup.byte duplex.ml dup.ml && \
-	  rm -f duplex.ml; fi
+	  cp ../../euterpe/duplex.ml duplex.ml && cp ../../euterpe/wide_64.ml wide.ml && \
+	  ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o dup.byte wide.ml duplex.ml dup.ml && \
+	  rm -f duplex.ml wide.ml; fi
 .PHONY: dup
 
 clean:

@@ -5818,4 +5818,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   too, and run on MyNOS itself on both (unpacked: pkg's 16 MB limit on the
   i386, mynos-7wqy.44). An unexplained hang at `import ssl`, twice:
   mynos-7wqy.43. Perl does not cross-build: deferred (mynos-7wqy.45).
-
+- **2026-12-27** — The i386 suite runs with KVM in the remote rounds (tools/remote-round.sh,
+  `KVM=1 tools/run-tests-all.sh i386`): QEMU's emulation writes part of an 80-bit number that
+  crosses a page into another page, and 26 checks failed on 0b6bed1c (mynos-tslc, JOURNAL-next).
+  The stack used up by a flood of signals is repaired (3d11704a, Alessandro): thsig passes.

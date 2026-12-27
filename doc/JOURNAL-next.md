@@ -6011,3 +6011,42 @@ since, none: mynos-7wqy.43.
 **Lesson.** An unknown system name is worse than a wrong one: configure
 had no error to give, only the most cautious answers.
 
+## 2026-12-27 — The i386's numbers became nan in a thread: QEMU's emulation (mynos-tslc)
+
+**Symptom.** next's whole round on 0b6bed1c, i386 alone: 26 FAIL. Every
+request of llmd's was refused by the test's server ("Expecting value: line 1
+column 37"), so the agents, the delegations and BASIC's ASK failed; two
+linked BASICs parted. The round before, on a24c1622, was clean.
+
+**Diagnosis.** Repeatable, and there from 3d11704a (signals to a thread, one
+record at a time), also built from nothing. A program of ten lines: in a
+domain every `Printf "%.0f"` gave `nan`, the double in memory right; in the
+main thread all well. The new library with twelve bytes of thread data less:
+well; the old kernel with the new library: not. So where a domain's stack
+lies, not what the change does. Then the same files with KVM: well; so not
+MyNOS. gdb on QEMU: musl's printf stores the number with `fstpt` 4 bytes
+before a page's end; the first 4 bytes and the last 2 arrive, the 4 between
+do not.
+
+**Cause.** QEMU's TCG, target/i386/tcg/access.c, `access_ptr`:
+`offset <= ac->size1 - len` is unsigned, so with fewer bytes left in the
+first page than the access has it wraps, and all of it is written through
+the first page's host address: the rest goes to the page that follows in
+physical memory, another's. A wrong number and a stray write. In 10.0.13
+(the test container's), 11.0.3 and today's master; with the test written
+`offset + len <= ac->size1` it is right. The i386's compilers align a long
+double to 4, x86-64's to 16, which never crosses a page.
+
+**Fix.** None in MyNOS. The rounds run the i386 suite with KVM where the
+machine has it (tools/remote-round.sh; `KVM=1 tools/run-tests-all.sh i386`),
+and round.txt says which. Two checks took emulation's slowness for granted:
+tests/dyn (a start of 0 ms on a clock of milliseconds) and rfbtest (a
+listing that scrolls by in one picture). A report for QEMU's developers is
+written, to be sent by Cesare. Who runs the i386's MyNOS in QEMU without KVM
+may still meet it.
+
+**Lesson.** A commit after which a check fails is not always its cause: here
+it moved a stack by a few bytes. Emulation and KVM side by side, with the
+same files, would have said so at once: the first thing to try when only
+the numbers are wrong. The first test of the page boundary passed because
+its pages were neighbours in physical memory too.
