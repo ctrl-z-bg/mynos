@@ -10,10 +10,10 @@ program with the event recorder.
 ```
 mynos:/home/user$ pkg install studio
 mynos:/home/user$ studio                     (or the menu's Applications)
-mynos:/home/user$ studio /home/user/life.ml       (files to open)
+mynos:/home/user$ studio ~/life.ml       (files to open)
 ```
 
-Its files go in `/home/user/studio/` (the first program, `hello.ml`, New,
+Its files go in `~/studio/` (the first program, `hello.ml`, New,
 New service, Open's folder); a path names any other place.
 
 ## The editor
@@ -106,7 +106,7 @@ window can use `ide/1` too. The agent needs a language model
 
 ## A service of your own
 
-**New service** asks a name, and writes `/home/user/studio/NAME.ml`: a typed
+**New service** asks a name, and writes `~/studio/NAME.ml`: a typed
 service with two requests, its protocol describing itself. **Run as
 service** builds it and starts it; the **Services** window shows it,
 with a form for each request. After a change, **Restart** replaces it:

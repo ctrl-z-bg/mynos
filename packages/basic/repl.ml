@@ -789,10 +789,16 @@ and again r f =
         else if cmd = "REPLAY" then run_program ~replay:true r)
   | exception Go_back target -> again r (fun () -> go_back r target)
 
+(* the home of who runs this program (login's HOME); /home/user on a MyNOS
+   of one user, from before *)
+let home = match Sys.getenv_opt "HOME" with
+  | Some h when h <> "" && h.[0] = '/' -> h
+  | _ -> "/home/user"
+
 let create host =
   let m = Interp.create host in
   let r = { m; lines = []; changed = false; compiled = false; stopped = false; running = false;
-            read = (fun () -> None); dir = "/home/user"; mode = Interactive; cls = (fun () -> ()); at_run = ignore;
+            read = (fun () -> None); dir = home; mode = Interactive; cls = (fun () -> ()); at_run = ignore;
             share_dir = "/var/www/basic"; today = (fun () -> "2026-12-02"); address = (fun () -> "this machine");
             manual = ""; width = (fun () -> 0);
             edit = (fun r -> say r "EDIT needs the window"); error_colour = (fun _ -> ()); file = None; last_error = None;

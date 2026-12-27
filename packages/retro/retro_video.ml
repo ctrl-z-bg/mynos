@@ -3,7 +3,7 @@
    in the Video menu, and in the status line (Adjust, F4): Up and Down
    choose a setting, Left and Right change it, seen at once on the running
    game (the size from the next start: the window's); F4 or Esc closes and
-   keeps them, in /home/user/.PROGRAM.video, one "key value" a line.
+   keeps them, in ~/.PROGRAM.video, one "key value" a line.
 
    The looks (the owner's: in the display controller, but for a few):
    - Crisp: the pixels as they are, enlarged by the display.
@@ -38,7 +38,13 @@ type t = {
 let default look =
   { look; size = (if look = Crisp then 2 else 3); lines = 1; beam = 1; bright = 14; soft = 1; grid = 0 }
 
-let file program = "/home/user/." ^ program ^ ".video"
+(* the home of who runs this program (login's HOME); /home/user on a MyNOS
+   of one user, from before *)
+let home = match Sys.getenv_opt "HOME" with
+  | Some h when h <> "" && h.[0] = '/' -> h
+  | _ -> "/home/user"
+
+let file program = home ^ "/." ^ program ^ ".video"
 
 let looks = [| Crisp; Crt; Glow; Tube; Lcd |]
 let look_name = function Crisp -> "crisp" | Crt -> "crt" | Glow -> "glow" | Tube -> "tube" | Lcd -> "lcd"

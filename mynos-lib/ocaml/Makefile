@@ -155,7 +155,7 @@ tools.cmo: tools.ml tools.cmi
 agent.cmi: agent.mli llm.cmi tools.cmi
 	$(OCAMLC) -c agent.mli
 
-agent.cmo: agent.ml agent.cmi tracer.cmi display.cmi images.cmi
+agent.cmo: agent.ml agent.cmi users.cmi tracer.cmi display.cmi images.cmi
 	$(OCAMLC) -c agent.ml
 
 agents.cmi: agents.mli ipc.cmi agent.cmi

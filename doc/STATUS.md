@@ -5844,3 +5844,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   BASIS~1 to ~4 then a hash of the long name as Windows does (mynos-35jc).
   5000 long names in one folder under KVM: 1076 s, then 393 s with the
   aliases, 124 s with both (25 ms a file, as for 1000).
+- **2026-12-27** — (branch `homes`) The applications and the packages ask `HOME` instead of
+  having /home/user written in them (mynos-t6ra.14, doc/decisions/users.md): Euterpe,
+  Orpheus, Ariadne, the emulators, BASIC, Studio, bench, feeds, life, paint, pdf, view,
+  zmachine; the OCaml shell's help and the agent's instructions too. No version changed,
+  nothing published: each at its next one. Left: the drivers' switches (to /etc), sshd
+  and agentd. tests/users/first.py has the check, as `cesare` and as `ale`.
