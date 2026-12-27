@@ -1111,8 +1111,23 @@ static void simd_exception_checks(void) {
 static void wild_address_checks(void) {
   check("memory: a kernel's address: SIGSEGV",
         access_ends((volatile char *)0xFFFFFFFF12345678UL, 0));
+  /* (not through rbp, as the compiler had it: a real processor then says a
+     stack fault, not a general protection; QEMU's emulation does not tell
+     them apart. How the kernel ends a program for the others: mynos-uvlq) */
+#if defined(__x86_64__)
+  {
+    int st = 0, pid = fork();
+    if (pid == 0) {
+      __asm__ volatile("movb (%0), %%al" : : "c"(0x40E86A3000000150UL) : "al");
+      _exit(0);
+    }
+    check("memory: an address no table has: SIGSEGV",
+          waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV);
+  }
+#else
   check("memory: an address no table has: SIGSEGV",
         access_ends((volatile char *)0x40E86A3000000150UL, 0));
+#endif
 }
 #endif
 
