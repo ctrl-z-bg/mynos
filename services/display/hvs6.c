@@ -70,6 +70,7 @@
 #define CTL0_VALID   (1u << 30)
 #define CTL0_NEXT(n) ((unsigned)(n) << 24)
 #define CTL0_UNITY   (1u << 15)
+#define CTL0_ALPHA_FIXED (3u << 18)        /* the alpha mask: the plane's own (CTL2), its pixels' ignored */
 #define FMT_RGBA8888 7
 #define FMT_YUV420_3 8
 
@@ -500,7 +501,7 @@ static int window_scaled(unsigned int at, int k)
     }
     w[n++] = kx; w[n++] = ky; w[n++] = kx; w[n++] = ky;
   }
-  w[0] = (screen_el[0] & ~(0x3fu << 24) & ~CTL0_UNITY & ~(v->opaque ? 0u : 3u << 18) & ~(0x3fu << 5)) |
+  w[0] = (screen_el[0] & ~(0x3fu << 24) & ~CTL0_UNITY & ~CTL0_ALPHA_FIXED & ~(0x3fu << 5)) | (v->opaque ? CTL0_ALPHA_FIXED : 0) |
          mode[xs][ys] << 5 | mode[xs][ys] << 8 | CTL0_NEXT(n);
   for (i = 1; i < n; i++) dl_wr(at + (unsigned)i, w[i]);
   dl_wr(at, w[0]);
@@ -528,8 +529,11 @@ static int window_element(unsigned int at, int k)
   dl_wr(at + 5, win_upm[k] << 16 | (WIN_HANDLE_FIRST + (unsigned)k) << 10 | (unsigned)((a >> 32) & 0xff));
   dl_wr(at + 6, (unsigned int)a);
   dl_wr(at + 7, (unsigned)v->pitch & 0x1ffff);
-  /* (opaque: the alpha mask the firmware's, fixed; else the pixels') */
-  dl_wr(at, (screen_el[0] & ~(0x3fu << 24) & ~(v->opaque ? 0u : 3u << 18)) | CTL0_NEXT(8));
+  /* (opaque: the alpha fixed, said here and not taken from the firmware's
+     element, whose mask is NONE on some: the owner's Pi 500, 2026-12-27,
+     6000c007; a program's pixels, their alpha 0, were then not shown and
+     its window white, mynos-r699. Else the pixels') */
+  dl_wr(at, (screen_el[0] & ~(0x3fu << 24) & ~CTL0_ALPHA_FIXED) | (v->opaque ? CTL0_ALPHA_FIXED : 0) | CTL0_NEXT(8));
   {
     static int said;
     if (said < 4) {
