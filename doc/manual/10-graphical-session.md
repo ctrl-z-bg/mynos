@@ -728,5 +728,6 @@ ale@computer:~$ ssh ale@MYNOS
 **At the same screen.** Ctrl-Alt-Home, or **Switch user** in the MyNOS menu (there
 once you have added somebody), asks who is there. Choose a name with the arrows, type
 the password, Enter: that person's desktop has the screen, and yours goes on
-behind, as you left it. The same key gives it back to you, with your password. It
+behind, as you left it. The same key, or **Switch user** in that desktop's menu,
+gives it back to you, with your password. It
 is also how to lock the screen: set yourself a password first (`user password`).

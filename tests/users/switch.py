@@ -41,6 +41,17 @@ gate(); m.keys("{up}cespass1\\n"); time.sleep(5 * slow); back = shot("back")
 say("the first user's password: that desktop again, with what was opened meanwhile", at(back, 5, 700) == at(one, 5, 700) and differ(back, two) > 100)
 gate(); m.keys("{down}alepass1\\n"); time.sleep(5 * slow)
 say("and hers, as she left it", differ(two, shot("again")) < 60, str(differ(two, shot("again2"))))
+# (her menu has Switch user too, its last: Cesare on the Pi 500, 2026-12-27)
+def pointer(x, y):
+    todo = ["mouse_move -40 -40"] * 60
+    while x or y: dx, dy = min(8, x), min(8, y); x -= dx; y -= dy; todo.append("mouse_move %d %d" % (dx, dy))
+    for c in todo + ["mouse_button 1", "mouse_button 0"]: run("socat", "-", "UNIX-CONNECT:" + m.mon, input=(c + "\n").encode()); time.sleep(0.02)
+items = open("services/display/displayd.c").read().split("static const struct menu_item menu[] = {")[1].split("};")[0]
+last = len(re.findall(r"^  \{ ", items, re.M)) - 1
+pointer(20, 10); time.sleep(1 * slow); pointer(40, 24 + 4 + last * 22 + 11); time.sleep(3 * slow)
+say("Switch user in her menu: the gate", at(shot("hermenu"), 5, 700) == GATE)
+m.keys("alepass1\\n"); time.sleep(5 * slow)
+say("and her desktop again, with her password", at(shot("hers3"), 5, 700) == at(hers, 5, 700))
 m.keys("{ctrl-alt-end}"); time.sleep(5 * slow)
 c, t = ssh("ale", "alepass1", "ps")
 say("her session ended by her key: the gate; the first user's goes on", at(shot("ended"), 5, 700) == GATE and t.count("displayd") == 1 and " gui " in t, t)

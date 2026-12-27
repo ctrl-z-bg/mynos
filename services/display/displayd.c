@@ -988,7 +988,8 @@ static const struct menu_item menu[] = {
 };
 static int nusers;
 static int mem_screen;
-#define NMENU ((int)(sizeof menu / sizeof menu[0]) - (nusers < 2 || mem_screen))
+static int in_a_seat(void);            /* this desktop (-m) is at the screen, by the main displayd */
+#define NMENU ((int)(sizeof menu / sizeof menu[0]) - (mem_screen ? !in_a_seat() : nusers < 2))
 #define MENU_X 4
 #define MENU_W 160
 #define MENU_ITEM 22
@@ -4424,10 +4425,12 @@ static int has_password(void) { return !mem_screen && gate.n > 0 && gate.who[0].
 
 static void * gate_thread(void * arg) { (void)arg; users_read(); return NULL; }
 
+static void gate_ask(void);
 static void gate_open(void)
 {
   pthread_t t;
   int i;
+  if (mem_screen) { gate_ask(); return; }
   if (!active || mem_screen || cur_desk == DESK_GATE) return;
   lock_due = 0;
   /* (alone and without a password: there is nobody to let in, nor to keep out) */
@@ -4680,6 +4683,10 @@ static long far_layer(int x, int y, int w, int h)
 }
 
 static void far_drop(void) { if (my_seat.on) far_layer(0, 0, 0, 0); }
+
+/* Switch user in this desktop's menu: the gate is the main displayd's */
+static int in_a_seat(void) { return my_seat.on; }
+static void gate_ask(void) { if (my_seat.on) main_ask(65, NULL, NULL, 0, NULL, 0, NULL); }
 
 /* its rectangle on the screen */
 static void far_place(struct vlayer * v, struct window * w, int * now)
@@ -6733,7 +6740,8 @@ static const wire_request_doc requests[] = {
     "who is there. For the microphone and the camera." },
   { 0, "lock", "U", "U",
     "The next key, or the pointer moved, finds the gate, which asks the password: the "
-    "screensaver's. Nothing where the first user has none." },
+    "screensaver's. Nothing where the first user has none. From another user's desktop at the "
+    "screen (its menu's Switch user): the gate at once." },
 };
 
 static void describe(int ch)
@@ -6816,8 +6824,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     struct mynos_identity id;
     if (mynos_user(MYNOS_USER_OF, caller, &id) < 0 || id.user != 0) { reply_error(ch, "denied: another user is at the screen"); return; }
   }
-  /* (and a video layer of that window) */
-  if (seat_of(caller) >= 0 && (kind < 0 || kind > 5) && kind != 31) { reply_error(ch, "denied: another user's desktop has its window only"); return; }
+  /* (and a video layer of that window; and the gate, from its menu) */
+  if (seat_of(caller) >= 0 && (kind < 0 || kind > 5) && kind != 31 && kind != 65) { reply_error(ch, "denied: another user's desktop has its window only"); return; }
   switch (kind) {
   case 63: {                                       /* seat */
     int port = (int)wire_get_int(&r), sw = (int)wire_get_int(&r), sh = (int)wire_get_int(&r);
@@ -6828,6 +6836,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   }
   case 65:                                         /* lock */
     END();
+    if (seat_of(caller) >= 0) {          /* (its Switch user: at once, if it is the one at the screen) */
+      int k = seat_of(caller);
+      reply_unit(ch);
+      if (cur_desk == MAXDESKS + k) gate_open();
+      break;
+    }
     if (active && cur_desk < MAXDESKS) lock_due = has_password();
     reply_unit(ch);
     break;
