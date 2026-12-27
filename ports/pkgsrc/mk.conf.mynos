@@ -21,7 +21,11 @@ NATIVE_CC:=		/usr/bin/gcc
 NATIVE_CXX:=		/usr/bin/g++
 READLINE_DEFAULT=	editline	# readline has info files: install-info:run is not cross
 PKG_OPTIONS.curl=	-idn	# libidn2 has info files (install-info:run)
+.if ${MYNOS_SHARED:U} == "yes"
+OPENSSL_HOST.MyNOS-x86_64=	linux-x86_64 no-afalgeng	# OpenSSL s own target names; no AF_ALG (Linux s kernel crypto sockets)
+.else
 OPENSSL_HOST.MyNOS-x86_64=	linux-x86_64 no-shared no-module	# OpenSSL s own target names; static, providers inside libcrypto
+.endif
 .if ${PKGPATH:U} == "devel/git-base"
 # answers to the tests configure would run on MyNOS (musl, libmynos)
 CONFIGURE_ENV+=	ac_cv_iconv_omits_bom=yes ac_cv_fread_reads_directories=yes
@@ -52,7 +56,7 @@ MAKE_FLAGS+=	LIBS_SYSTEM="-Wl,--start-group -lXaw7 -lXmu -lXt -lSM -lICE -lXext 
 
 # SQLite's configure (autosetup, not GNU's: MyNOS.mk's switch does not
 # reach it), without a shared library
-.if ${PKGPATH} == "databases/sqlite3"
+.if ${PKGPATH} == "databases/sqlite3" && ${MYNOS_SHARED:U} != "yes"
 CONFIGURE_ARGS+=	--disable-shared
 .endif
 

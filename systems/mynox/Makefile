@@ -68,11 +68,16 @@ NETTOOLS_COMMANDS = ssh scp sshfs ssh-keygen dig sntp portscan ipc wg net
 TOOLS = $(T)/build/mynox-tools
 TOOLS_FILES = $(if $(wildcard $(TOOLS)/usr),$(shell cd $(TOOLS) && find . -type f | sed 's,^\./,,'))
 
-ramdisk.dsk: $(SBIN) $(BIN) fstab telinit shutdown nettool displayctl startx user ar ranlib ld config.site $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
+# the dynamic loader (doc/decisions/loader.md): pkgsrc's packages built with
+# shared libraries need it (mynos-7wqy.39)
+LOADER = $(T)/loader/ld-mynos $(T)/loader/out/libc.mynos.2.so
+
+ramdisk.dsk: $(SBIN) $(BIN) $(LOADER) fstab telinit shutdown nettool displayctl startx user ar ranlib ld config.site $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
 	$(T)/services/fs/memrofs/tool/createDisk \
 	  $(foreach f,$(SBIN),sbin/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \
 	  bin/busybox=$(BUSYBOX)/busybox usr/bin/user=user \
+	  $(foreach f,$(LOADER),lib/$(notdir $(f))=$(f)) \
 	  $(foreach c,$(NETTOOLS_COMMANDS),usr/bin/$(c)=nettool) \
 	  $(foreach f,$(TOOLS_FILES),$(f)=$(TOOLS)/$(f)) \
 	  $(if $(wildcard $(TOOLS)/usr/bin/tcc),usr/bin/cc=$(TOOLS)/usr/bin/tcc usr/bin/ar=ar usr/bin/ranlib=ranlib usr/bin/ld=ld usr/share/config.site=config.site) \

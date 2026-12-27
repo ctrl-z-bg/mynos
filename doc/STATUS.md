@@ -5768,3 +5768,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   dynamic program that opened a file through a symbolic link ended
   (mynos-7wqy.39, mynos-m3mx.2). `loader/musl-ldso-tls.c`: x86-64 and i386
   DTPMOD, AArch64 TLSDESC; tests/dyn checks it on the three.
+- **2026-12-27** — pkgsrc with shared libraries tried (mynos-7wqy.39, branch
+  pkgsrc-shared): `MYNOS_SHARED=yes` (MyNOS.mk, tooldir.sh, `full-dyn.sh`),
+  the same packages: 63.5 -> 42.4 MB (git-base 38.7 -> 22.7), 200 starts of
+  Lua 0.66 -> 0.89 s, of git 11.9 -> 1.2 s; the static trial's checks pass.
+  MyNOX's RAM disk has the loader. Static stays the default until decided.

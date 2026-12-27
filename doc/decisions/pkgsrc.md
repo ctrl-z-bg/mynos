@@ -207,6 +207,65 @@ MyNOS's sh is not; Emacs with X through Xmynos on MyNOS proper is next);
 C++ programs of their own (a C++ library, Lerc, linked into Emacs);
 Perl or Python as MyNOS's packages; pkg's side (above).
 
+## Shared libraries, the trial (mynos-7wqy.39)
+
+Asked by Cesare (2026-12-27: "in theory dynamic is better, list the pros
+and cons", then "go"). The same four packages (zlib, Lua, less, git and
+their dependencies: curl, OpenSSL, nghttp2, ncurses, editline, libiconv,
+libxml2, pcre2, expat, bzip2) built again with `MYNOS_SHARED=yes`
+(`ports/pkgsrc/full-dyn.sh`): position-independent programs and shared
+libraries, linked to `libc.mynos.2.so`, started by `/lib/ld-mynos`
+(loader.md); the libraries in `/usr/local/lib`, which musl's loader looks
+in by default (no `LD_LIBRARY_PATH`: ld-mynos takes it away).
+
+**What it took.**
+- `tooldir.sh`, the compilers: `-fPIC` always, a program `-pie` with
+  `/lib/libc.mynos.2.so` for interpreter; the start files and the C
+  library named on the command line (the compiler's own, musl's, came
+  before the cross root's: the first program named `libc.so`, musl's);
+  with `-nostdlib` given (libtool's C++ libraries, which name the start
+  files themselves as they saw them) nothing added but the link's flags.
+- `MyNOS.mk`: `_OPSYS_SHLIB_TYPE=ELF`, `-Wl,-E` for programs that load
+  modules, none of the static settings (`--disable-shared`, CMake's,
+  meson's); `mk.conf.mynos`: OpenSSL shared, without its AF_ALG engine
+  (Linux's kernel crypto sockets; pkgsrc lists it on Linux only).
+- The cross libtool, a tool of the build machine's made for MyNOS, made
+  again: made by the static run, it kept every library static.
+- MyNOX's RAM disk: `/lib/ld-mynos` and `/lib/libc.mynos.2.so`, which only
+  MyNOS's had.
+- **A defect of the loader, found by it** (JOURNAL-next): `libc.mynos.2.so`
+  has thread-local data of its own (libmynos's `__thread`: a link met on a
+  path, a thread's signal mask, its alternate stack), which musl's libc
+  never has, and musl's loader gave it no TLS module. Every dynamic program
+  that opened a file through a symbolic link ended (`libz.so.1 ->
+  libz.so.1.0.2`: all of them), and since 126cd694 so would one whose
+  signal handler runs in the signal thread. `loader/musl-ldso-tls.c`: a
+  module of the static TLS, after the program's; tests/dyn checks the
+  three.
+
+**What came out** (MyNOX x86-64, KVM; the static packages beside):
+
+| | static | shared |
+|---|---|---|
+| the 15 packages, compressed | 63.5 MB | 42.4 MB |
+| git-base | 38.7 MB | 22.7 MB |
+| curl | 4.0 MB | 1.8 MB |
+| OpenSSL | 9.0 MB | 9.4 MB |
+| 200 starts of Lua (`lua -e ""`) | 0.66 s | 0.89 s |
+| 200 starts of git (`git --version`) | 11.9 s | 1.2 s |
+
+The checks of the static trial pass the same: Lua, less, git's commit,
+git over https (curl and OpenSSL shared). A small program starts some 1 ms
+later (Lua: 3.3 ms, 4.5 ms); a big one much sooner (git: 60 ms, 6 ms): the
+kernel reads a static program whole at each start, pagerd maps a shared
+library's pages once for all and only those touched. The libraries of
+ncurses, editline and OpenSSL are smaller than the static programs that
+each carried them; a package with one library and no programs (zlib) is a
+little bigger (the `.so` beside the `.a`).
+
+Not yet tried shared: Emacs (its build runs what it builds), C++ programs
+(libstdc++ shared would be MyNOS's to carry), i386 and AArch64 (.38).
+
 ## The choice
 
 **Decided (Cesare, 2026-12-26): pkgsrc**, the way Unix programs reach

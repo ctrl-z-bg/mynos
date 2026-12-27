@@ -9,7 +9,7 @@ with `/t` the trial's folder and `/mynos` MyNOS's tree.
 
 | File | What it is |
 |---|---|
-| `mk/platform/MyNOS.mk` | pkgsrc's platform file for MyNOS: static programs only (`_OPSYS_SHLIB_TYPE=none`, as FreeMiNT), no rpath, the run-time tools the target has (`_OPSYS_CROSS_RUN_TOOLS`) |
+| `mk/platform/MyNOS.mk` | pkgsrc's platform file for MyNOS: static programs only (`_OPSYS_SHLIB_TYPE=none`, as FreeMiNT), or with `MYNOS_SHARED=yes` shared libraries (`ELF`, MyNOS's loader); no rpath, the run-time tools the target has (`_OPSYS_CROSS_RUN_TOOLS`) |
 | `mk/tools/cross.MyNOS.mk` | the cross toolchain: `TOOLDIR/bin/x86_64-pc-linux-musl-*` |
 | `tooldir.sh` | makes `TOOLDIR` (the compilers with MyNOS's flags, from `ports/target.sh`) and the cross root |
 | `mk.conf.mynos` | appended to the bootstrap's `mk.conf`: the cross settings (pkgsrc sees MyNOS, configure sees `x86_64-pc-linux-musl`), and the settings of four packages |
@@ -17,6 +17,8 @@ with `/t` the trial's folder and `/mynos` MyNOS's tree.
 | `full.sh` | the trial from scratch, timed: bootstrap, then zlib, Lua, less, git |
 | `trydisk.sh`, `tryboot.sh` | an ext2 MyNOX disk with the packages in `/usr/local`, and the checks typed at MyNOX's console (in the mynos-test container) |
 | `emacs.sh`, `emacs-dump.sh` | Emacs, whose build runs what it builds: this machine's Emacs does that part, MyNOS's temacs is the package's emacs, its dump made in MyNOX (`doc/guides/pkgsrc.md`, 7) |
+| `full-dyn.sh` | after `full.sh`: the same packages with shared libraries (`MYNOS_SHARED=yes` in `mk.conf`, read by `MyNOS.mk`, `mk.conf.mynos` and `tooldir.sh`; mynos-7wqy.39), the static run kept in `/t/static` (`full-dyn.sh static` puts it back) |
+| `trydisk-dyn.sh`, `tryboot-dyn.sh` | the shared run's packages in MyNOX, the static run's checks and 200 starts of Lua and git, shared and static |
 | `trydisk-emacs.sh`, `tryboot-emacs.sh` | Emacs's package tried in MyNOX: batch, then edited, saved and ended at the console |
 
 The steps:
