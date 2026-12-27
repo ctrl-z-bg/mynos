@@ -2082,3 +2082,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   names in one folder, under KVM: 140 s and 63 MB written before, 27 s and
   1 MB after. Found installing pkgsrc's openssl on next (5000 man pages in
   one folder). The five lanes pass.
+- **2026-12-27** — fatfs: a directory's entries decoded once for its
+  content (compared, then reused), and short aliases looked up in a table,
+  BASIS~1 to ~4 then a hash of the long name as Windows does (mynos-35jc).
+  5000 long names in one folder under KVM: 1076 s, then 393 s with the
+  aliases, 124 s with both (25 ms a file, as for 1000).

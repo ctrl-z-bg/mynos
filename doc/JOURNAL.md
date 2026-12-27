@@ -4018,3 +4018,27 @@ the disk.
 the directories a real disk has, and with the packages a real system
 installs.
 
+## 2026-12-27 — The rest of a big directory: its names decoded, its aliases tried
+
+**Symptom.** With the fix above, pkgsrc's openssl still took more than 20
+minutes to install on next, the processor busy and the disk not: 1000 new
+files in one folder took 27 s, but 5000 took 1076 s.
+
+**Diagnosis.** Two costs that grow with the folder, in the processor. Every
+new file decoded its directory's entries (long names from UTF-16) two or
+three times: its path, its name's check, its alias. And a long name's 8.3
+alias was tried as BASIS~1, ~2, ~3... each try searched in a list of all
+the aliases: openssl's man pages begin alike by the thousand (EVP_PKEY_,
+SSL_CTX_, X509_V), so the k-th such name made k tries over N names.
+
+**Fix.** `decoded`: a directory's entries, their names in lower case and
+its aliases, kept for its content; the content read from the cache is
+compared with the one decoded (a memcmp) and the work is done again only
+when a byte changed. Aliases: a table, and after ~4 two letters of the
+basis and four hexadecimal digits of the long name's hash, as Windows and
+Linux's vfat do. 5000 files: 1076 s, 393 s with the aliases, 124 s with
+both: 25 ms a file, as for 1000.
+
+**Lesson.** A test with 1000 files did not show what 5000 did: when a cost
+grows faster than the input, measure at the size that hurt.
+
