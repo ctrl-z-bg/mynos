@@ -57,6 +57,11 @@ struct mynos_sock_ops {
   /* an interface ioctl (SIOCGIF*, SIOCSIF*, SIOCADDRT) on a socket: 0
      or -1 (errno); 1: not one (mynos-7wqy.16) */
   int (*ifreq)(unsigned long req, void * arg);
+  /* SCM_RIGHTS of a socket (mynos-m3mx.14): an AF_UNIX one offered as a
+     record ("S ...", at most size bytes), or -1 with errno; one taken from
+     such a record: its number, or -1 */
+  int (*offer)(int fd, char * rec, int size);
+  int (*take)(const char * rec, int cloexec);
 };
 #define FORK_BEFORE 0
 #define FORK_CHILD  1
@@ -151,6 +156,8 @@ int __mynos_pts_open(const char * path, int flags);
 int __mynos_console_fd(const char * name, int flags);   /* pts.c: a console service's descriptor */
 int __mynos_fd_offer(int fd, char * rec, int size);     /* fileio.c: SCM_RIGHTS */
 int __mynos_fd_take(const char * rec, int cloexec);
+/* the same, the descriptor kept the library's own (no number: a socket's pipe) */
+int __mynos_fd_take_inner(const char * rec);
 void __mynos_fd_unoffer(const char * rec);
 int __mynos_open_hidden(const char * path, int flags, int mode);
 const char * __mynos_pts_name(int of);
