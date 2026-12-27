@@ -99,7 +99,8 @@ static int become(const char * name, const char * password, struct user * u, cha
   wire_get_cstring(&r, u->home, sizeof u->home);
   if (r.error) { snprintf(why, size, "userd's answer is not understood"); mynos_freeMsg(&msg); return -1; }
   mynos_freeMsg(&msg);
-  /* the session: without it /home/user would be the first user's */
+  /* the session: without it /home/user, one's own home
+     by its second name, would be the first user's */
   wire_writer_init(&w);
   wire_put_cstring(&w, MOUNT_PROTOCOL);
   wire_put_int(&w, MOUNT_SESSION);
@@ -254,7 +255,13 @@ static int sudo(int argc, char ** argv)
   }
   /* (MyNOX's commands are in /usr/bin too: BusyBox's id, ls...) */
   env[n++] = "PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin";
-  env[n++] = "HOME=/home/user";
+  /* (the home of who asks, as before: a path under /home or the first user's) */
+  {
+    static char at[300];
+    const char * h = getenv("HOME");
+    snprintf(at, sizeof at, "HOME=%s", h && !strncmp(h, "/home/", 6) && strlen(h) < 256 ? h : "/home/user");
+    env[n++] = at;
+  }
   env[n++] = "USER=system";
   env[n] = NULL;
   environ = env;
@@ -506,9 +513,9 @@ int main(int argc, char ** argv)
   if (getuid() != 0) umask(002);
   setenv("USER", u.name, 1);
   setenv("LOGNAME", u.name, 1);
-  setenv("HOME", "/home/user", 1);
+  setenv("HOME", u.home, 1);
   if (!getenv("PATH")) setenv("PATH", "/usr/local/bin:/bin:/sbin", 1);
-  if (chdir("/home/user") < 0) chdir("/");
+  if (chdir(u.home) < 0) chdir("/");
 
   if (i < argc) execvp(argv[i], argv + i);
   else {

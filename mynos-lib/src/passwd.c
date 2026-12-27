@@ -16,7 +16,6 @@
  * /etc/users, not from a passwd file; where there is one too (MyNOX's), its
  * lines come first, as they are. "root", 0, is the system. Each user has a
  * group with its own number and name. Nobody's password is told: "x".
- * One's own home is /home/user, where a session has it.
  */
 
 #define _GNU_SOURCE
@@ -135,8 +134,7 @@ static int load(void)
       }
       wire_get_bool(&r);
       if (r.error) break;
-      snprintf(line, sizeof line, "%s:x:%lld:%lld::%s:/bin/sh\n", name, number, number,
-               number == (long long)getuid() ? "/home/user" : home);
+      snprintf(line, sizeof line, "%s:x:%lld:%lld::%s:/bin/sh\n", name, number, number, home);
       put(&users, line);
       snprintf(line, sizeof line, "%s:x:%lld:\n", name, number);
       put(&groups, line);

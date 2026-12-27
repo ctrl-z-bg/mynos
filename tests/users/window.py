@@ -21,7 +21,7 @@ type_("echo here > w.txt"); say("(the window has the keys)", "here" in of_user("
 type_("su ale", 3); type_("wrong", 4); type_("cat /proc/self/status > w1.txt")
 say("a wrong password: still the first user", re.search(r"^Uid:\s1000", of_user("w1.txt"), re.M), of_user("w1.txt"))
 type_("su ale", 3); type_("alepass1", 6); type_("cat /proc/self/status > a1.txt; pwd >> a1.txt")
-t = of_ale("a1.txt"); say("su in the window: ale, in ale's home", re.search(r"^Uid:\s1001", t, re.M) and "/home/user" in t and "a1.txt" not in ssh("user", "cespass1", "ls")[1], t + m.said()[-500:])
+t = of_ale("a1.txt"); say("su in the window: ale, in ale's home", re.search(r"^Uid:\s1001", t, re.M) and "/home/ale" in t and "a1.txt" not in ssh("user", "cespass1", "ls")[1], t + m.said()[-500:])
 c, t = ssh("user", "cespass1", "ps"); say("the terminal is the system's; the window the first user's", "login" in t and re.search(r"\bsu\b", t), t)
 c, t = ssh("eve", "evepass1", "cat > ask.ml", stdin=None, input=open(D + "/root/home/user/ask.ml", "rb").read()); c, t = ssh("eve", "evepass1", "ocaml ask.ml")
 c, t2 = ssh("user", "cespass1", "ocaml ask.ml")

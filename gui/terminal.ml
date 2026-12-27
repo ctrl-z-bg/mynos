@@ -272,7 +272,7 @@ let serve port =
 (* the lines typed in line mode, as consoled keeps them: Up and Down (or
    Ctrl-P and Ctrl-N) bring them back; they are shared with the console
    through its file, read at the first Up and appended to *)
-let history_file = "/home/user/.history"
+let history_file = Filename.concat (Users.home ()) ".history"
 let lines_max = 64
 let lines : string array = Array.make lines_max ""
 let lines_count = ref 0               (* lines entered so far, all time *)
@@ -511,7 +511,7 @@ let () =
            not (List.exists (fun p -> String.starts_with ~prefix:(p ^ "=") kv)
                   [ "MYNOS_CONSOLE"; "MYNOS_STDIN"; "MYNOS_STDOUT"; "MYNOS_STDERR" ]))
            (Array.to_list (Mynos.environment ()))))
-      [| "MYNOS_CONSOLE=" ^ name; "PATH=/usr/local/bin:/bin:/sbin"; "HOME=/home/user"; "OCAMLLIB=/lib/ocaml";
+      [| "MYNOS_CONSOLE=" ^ name; "PATH=/usr/local/bin:/bin:/sbin"; "HOME=" ^ Users.home (); "OCAMLLIB=/lib/ocaml";
          (* what this terminal is (gui/vt.ml): its terminfo entry *)
          "TERM=xterm-256color" |] in
   (* a login shell: it starts in the user's home *)

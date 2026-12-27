@@ -57,7 +57,7 @@ expect("  (the first user)", U, "rm,%s/d/h" % S, "EPERM", "mv,%s/d/h,%s/d/k" % (
 expect("a file is not given away; its group only to one of the owner's", A, "chown,/home/user/a,1000,-1", "EPERM", "chown,/home/user/a,-1,100", "ok", "stat,/home/user/a", "644 1001 100",
        "chown,/home/user/a,-1,10", "EPERM", "chown,/home/user/a,1001,1001", "ok", "chmod,/home/user/a,6755", "ok", "chown,/home/user/a,-1,100", "ok", "stat,/home/user/a", "755 1001 100")
 say("the console's: the first user's things as ever", "hello" in m.type("echo hello > x.txt; cat x.txt; rm x.txt"))
-expect("users and groups by name and number", A, "me", "1001 1001 1001 100", "user,ale", "ale 1001 1001 /home/user", "user,1000", "user 1000 1000 /home/user", "user,0", "root 0 0 /", "user,nobody", "nobody",
+expect("users and groups by name and number", A, "me", "1001 1001 1001 100", "user,ale", "ale 1001 1001 /home/ale", "user,1000", "user 1000 1000 /home/user", "user,0", "root 0 0 /", "user,nobody", "nobody",
        "user,1077", "nobody", "group,shared", "shared 100 user ale", "group,1001", "ale 1001 ", "group,10", "admin 10 user", "group,none", "nobody")
 expect("(a file for the others to write and not to read, mapped by its user)", A, "make,%s/w,666" % S, "ok", "chmod,%s/w,622" % S, "ok", "chown,%s/w,-1,1001" % S, "ok")
 import threading; got = []; th = threading.Thread(target=lambda: got.append(do(A, "share,%s/w,%d" % (S, 14 * slow))[0])); th.start(); time.sleep(6 * slow)

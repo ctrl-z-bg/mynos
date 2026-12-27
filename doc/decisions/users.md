@@ -16,8 +16,8 @@ In this worktree, built: `tools/two-users.sh`. A window opens, cesare's; the dis
 is its own, `tmp/two-users.img`. Then, from terminals of this machine:
 
     ssh -p 2222 ale@127.0.0.1            (password ale-demo)
-      ls                                 her file; her home is at /home/user
-      cat /mnt/disk0/home/user/cesare.txt        Permission denied
+      ls                                 her file; her home, /home/ale
+      cat /home/cesare/cesare.txt        Permission denied
       kill clipboard                     denied; so is: service stop httpd
       sudo ls                            denied: ale is not an administrator
       shutdown                           asked of cesare, who answers: approve
@@ -130,7 +130,7 @@ user's session, then `execve`: the pid and the console stay. `login -f` is for
 the system's programs: init's console (`-`: the first user), sshd, displayd.
 
 **A session is a namespace**, one for each user, shared by all of its programs
-(`MOUNT_SESSION`): the system's table with the user's home at `/home/user` and
+(`MOUNT_SESSION`): the system's table with the user's home at `/home/user` too and
 its secrets at `/etc/secrets`. The first user's is the system's own
 namespace, so that nothing changes for it. What is mounted for all later (a USB
 stick) is there in the sessions too.
@@ -162,8 +162,8 @@ once, started by a program of user 0.
   first start, with a password (Cesare's comment on the RFC, question 4). The disk says
   so: `/etc/firstuser` is `ask`, or the name to take without asking; without the
   file, `user`, as before, so that a disk in use, the suites and the demos never
-  wait. The card scripts write `ask`, or `FIRSTUSER=NAME`. The home stays
-  `/home/user` whatever the name.
+  wait. The card scripts write `ask`, or `FIRSTUSER=NAME`. The home made with
+  the disk, `/home/user`, takes the name then: `/home/cesare` (below).
 - `/home/shared` is made with the second user, for the group `shared` (Cesare: yes,
   question 6).
 - An account in `/etc/secrets/ssh/passwd` (from before the users) still enters,
@@ -172,6 +172,29 @@ once, started by a program of user 0.
   `~/.ssh/authorized_keys`.
 - On ext2 a new file is its maker's; one the system makes in a home, that
   home's user's; elsewhere 0. It was 1000 for all.
+
+### A home is /home/NAME (Cesare, 2026-12-27; mynos-t6ra.13)
+
+At first every user's home was seen at `/home/user`, since the programs had that
+path written in them. Trying the demo, Cesare found two people both "in
+`/home/user`": the prompt did not say whose, and a path told to another person was
+another folder for them. Now:
+
+- **The list says it** (`/etc/users`), login sets `HOME` from it and starts there;
+  `getpwnam` says the same. The first user's too: `/home/user` is the home of who is
+  called `user`, and at a new disk's first start it is renamed with its user. After
+  that a home keeps its name (`user rename` changes the user's only: paths are
+  written in files). A disk in use stays as it is: its list says `/home/user`.
+- **A program asks `HOME`** (`Users.home ()` in OCaml). `/home/user` remains as a
+  second name of one's own home, for the programs from before: a bind in each
+  session; in the system's table, the first user's, made by userd. A listing of
+  `/home` leaves it out. It goes when nobody uses it.
+- `tools/check-homes.sh`, in the suite: no new `/home/user` in the code. The
+  applications and the packages change each at its next version.
+- The drivers' switches (`noradeon`, `rtobsd`...) are still read there, in the first
+  user's home. They are the machine's: their place is `/etc`, another piece of work.
+- The first user is known by the number, 1000, not by the home's path. A second user
+  cannot be called `user`.
 
 ## Step 2: closed doors, confirmations, sudo
 
@@ -413,7 +436,7 @@ stays at 12 MB, and a command meanwhile takes as long as after. Until then the h
 `tools/ext2-disk.py` has the mark already. On a Linux machine a card's `/etc` then needs
 `sudo` (`ext2-system-disk.md`, choice 4).
 
-**Names.** `getpwnam`, `getgrgid` and their kin ask userd; one's own home is `/home/user`.
+**Names.** `getpwnam`, `getgrgid` and their kin ask userd; a home is the list's, `/home/NAME`.
 
 **`setuid`.** A program of the system's becomes any user with `setgroups`, `setgid`, `setuid`, as
 Unix's root does, for good: libmynos asks userd (`users/1`, 16), which alone may change a

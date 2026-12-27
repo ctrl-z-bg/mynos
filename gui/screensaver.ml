@@ -5,7 +5,7 @@
      screensaver          show it now
      screensaver X Y      after X minutes the Labyrinth, after Y the screen
                           off (Y > X; 0.5: half a minute); kept in
-                          /home/user/.screensaver
+                          ~/.screensaver
      screensaver off      neither
      screensaver when     what is set
      screensaver watch    wait, and show it when it is time: gui starts this
@@ -14,7 +14,7 @@
    displayd says when nobody was there for so long (wait_idle), and turns the
    screen off (screen_off); when, and what is shown, is decided here. *)
 
-let file = "/home/user/.screensaver"
+let file = Users.home () ^ "/.screensaver"
 let default = (10., 20.)
 
 let parse s =
