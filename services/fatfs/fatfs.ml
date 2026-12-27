@@ -342,7 +342,7 @@ let units_of_utf8 s =
 let lfn_offsets = [ 1; 3; 5; 7; 9; 14; 16; 18; 20; 22; 24; 28; 30 ]
 
 (* the entries of a loaded directory, without "." and ".." *)
-let entries l =
+let decode l =
   let b = l.data in
   let rec go i lfn lfn_start lfn_sum acc =
     if i >= slots l then List.rev acc
@@ -377,9 +377,38 @@ let entries l =
         end in
   go 0 [] (-1) 0 []
 
+(* a directory's entries decoded once for its content: each new file
+   decoded its whole directory two or three times (its path, its name's
+   check, its alias), and 5000 files in a folder took minutes (mynos-35jc).
+   The content is compared (memcmp), not trusted: whatever wrote the
+   directory, a changed byte decodes it again. With the entries, their
+   names in lower case (all of them, the first in the directory found
+   first) and the 11-byte names taken. *)
+type decoded = { bytes : Bytes.t; list : entry list;
+                 by_name : (string, entry) Hashtbl.t;
+                 shorts : (string, unit) Hashtbl.t }
+let decoded_dirs : (dir, decoded) Hashtbl.t = Hashtbl.create 16
+
+let decoded l =
+  match Hashtbl.find_opt decoded_dirs l.dir with
+  | Some d when Bytes.equal d.bytes l.data -> d
+  | _ ->
+    let list = decode l in
+    let by_name = Hashtbl.create 64 and shorts = Hashtbl.create 64 in
+    List.iter (fun e ->
+        Hashtbl.add by_name (String.lowercase_ascii e.name) e;
+        Hashtbl.replace shorts (Bytes.sub_string l.data (32 * e.slot) 11) ())
+      (List.rev list);
+    if Hashtbl.length decoded_dirs >= 64 then Hashtbl.reset decoded_dirs;
+    let d = { bytes = Bytes.copy l.data; list; by_name; shorts } in
+    Hashtbl.replace decoded_dirs l.dir d;
+    d
+
+let entries l = (decoded l).list
+
 let same a b = String.lowercase_ascii a = String.lowercase_ascii b
 
-let find l name = List.find_opt (fun e -> same e.name name) (entries l)
+let find l name = Hashtbl.find_opt (decoded l).by_name (String.lowercase_ascii name)
 
 let entry_dir e = if e.first = 0 then root else Chain e.first
 
@@ -455,15 +484,27 @@ let short_alias l name =
     Buffer.contents b in
   let base = clean base 6 and ext = clean ext 3 in
   let base = if base = "" then "FILE" else base in
-  let taken =
-    List.map (fun e -> String.sub (Bytes.sub_string l.data (32 * e.slot) 11) 0 11)
-      (entries l) in
-  let rec try_n n =
+  (* the aliases taken, in a table (decoded): a list searched for each try
+     made the 5000 man pages of a folder (openssl's) cost billions of
+     comparisons (mynos-35jc) *)
+  let taken = (decoded l).shorts in
+  let alias base n =
     let tail = "~" ^ string_of_int n in
     let b = String.sub base 0 (min (String.length base) (8 - String.length tail)) ^ tail in
-    let raw = b ^ String.make (8 - String.length b) ' ' ^ ext ^ String.make (3 - String.length ext) ' ' in
-    if List.mem raw taken then try_n (n + 1) else raw in
-  try_n 1
+    b ^ String.make (8 - String.length b) ' ' ^ ext ^ String.make (3 - String.length ext) ' ' in
+  let rec free base n last =
+    if n > last then None
+    else let raw = alias base n in
+      if Hashtbl.mem taken raw then free base (n + 1) last else Some raw in
+  (* BASIS~1 to ~4, then, as Windows and Linux do, two letters of the basis
+     and four hexadecimal digits of the long name's hash: names that begin
+     alike (EVP_PKEY_...) do not try ~1, ~2... up to their number *)
+  match free base 1 4 with
+  | Some raw -> raw
+  | None ->
+    let hashed = String.sub base 0 (min 2 (String.length base))
+                 ^ Printf.sprintf "%04X" (Hashtbl.hash name land 0xFFFF) in
+    match free hashed 1 max_int with Some raw -> raw | None -> raise (Status no_space)
 
 (* free consecutive slots in a directory, growing it if needed *)
 let rec free_slots l k =
@@ -491,7 +532,8 @@ let add_entry ?(renaming = -1) d name attr first =
   let l = load d in
   (* the entry being renamed does not count: a new name that differs only
      in case is still that file's *)
-  if List.exists (fun e -> same e.name name && e.slot <> renaming) (entries l) then
+  if List.exists (fun e -> e.slot <> renaming)
+      (Hashtbl.find_all (decoded l).by_name (String.lowercase_ascii name)) then
     raise (Status exists);
   let raw, flags, lfn =
     match fits_short name with

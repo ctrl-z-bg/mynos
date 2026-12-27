@@ -5839,3 +5839,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   takes an administrator's password; by ssh an administrator is asked, as before.
   power/1 has two requests more, `people` and `allowed`; init decides, userd looks at
   the password. tests/users/power.py, i386, FAT and ext2. Not tried on a real machine.
+- **2026-12-27** — fatfs: a directory's entries decoded once for its
+  content (compared, then reused), and short aliases looked up in a table,
+  BASIS~1 to ~4 then a hash of the long name as Windows does (mynos-35jc).
+  5000 long names in one folder under KVM: 1076 s, then 393 s with the
+  aliases, 124 s with both (25 ms a file, as for 1000).
