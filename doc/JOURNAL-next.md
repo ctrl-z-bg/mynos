@@ -6147,9 +6147,9 @@ more. In a machine of 256 MB, not at all before.
 Emulated only: a piece of 64 KB read, one written, on the same FAT disk, took 11 s for
 12 MB, where the reading alone took 1.6 and the writing 1.5; hence the pieces of 512 KB.
 
-**python313** (46.7 MB, 178 MB unpacked, 15 packages before it), by pkg on MyNOS i386,
-an ext2 disk, emulated: 500 s in all, `python-check.py` whole; removed with all it had
-brought, 174 s.
+**python313** (46.7 MB, 178 MB unpacked, 15 packages before it), by pkg on MyNOS i386
+under KVM, from a repository on the same disk: 408 s in all on ext2, 662 on FAT;
+`python-check.py` whole on both. Removed with all it had brought, on ext2: 92 s.
 
 **Lesson.** By pieces is not only less memory: it is as many readings and writings of the
 disk as the steps written one after the other. And a measure says of what machine it is: all of these
