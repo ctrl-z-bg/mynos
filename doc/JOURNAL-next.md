@@ -6115,3 +6115,30 @@ to run counts, which a list of sessions would have missed.
 **Lesson.** A request that waits for a person has to say so where the one who asked is
 looking. And a condition is to be tried on the case that asked for it: "nobody else
 has a desktop" is never true there.
+
+## 2026-12-27 — DOSBox-X's text half old: two buffers for a program that kept one (mynos-7wqy.41)
+
+**Symptom.** pkgsrc's DOSBox-X (through sdl2-compat and SDL3) opened its window in
+the graphical session, but its text came out in pieces: lines half redrawn, the
+old ones showing through the new, more at each `dir`. ScummVM, on the same
+SDL3, was clean.
+
+**Diagnosis.** ScummVM draws with SDL's renderer, whole frames; DOSBox-X's
+`output=surface` draws on the window's surface and shows only the rectangles it
+changed. SDL3's driver for MyNOS (`ports/sdl3/SDL_mynosvideo.c`) has two
+buffers: at each show it gave SDL the other one, copied over it what had
+changed, and set `window->surface->pixels` to it.
+
+**Cause.** DOSBox-X is an SDL2 program: sdl2-compat gives it a surface of SDL2's
+own, which took the pixels' address once, and the program keeps it too. So it
+always drew in the first buffer, while the driver showed the two in turn, and
+then copied the shown one's rectangle over the first: its new lines overwritten
+by older ones.
+
+**Fix.** A program without a renderer keeps one buffer, the one shown: no swap,
+no copy. Its picture may tear for a frame, never be wrong. A renderer's frames
+are still double-buffered. DOSBox-X: three `dir` and `ver`, clean.
+
+**Lesson.** A buffer handed to a program is the program's for good: whatever
+layer sits between (sdl2-compat here) may have taken its address. Swap only
+what the program asks for again each frame.

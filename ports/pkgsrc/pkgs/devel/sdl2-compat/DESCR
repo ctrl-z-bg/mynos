@@ -1,0 +1,2 @@
+SDL 2's interface (its headers, sdl2-config, libSDL2) written over SDL 3:
+a program for SDL 2 runs on SDL 3 and its drivers. MyNOS's SDL2.
