@@ -4619,21 +4619,20 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
   if (files[slot].dev == DEV_ZERO) return mmap(addr, len, prot, flags | MAP_ANONYMOUS, -1, 0);
   if (files[slot].dev) { errno = ENODEV; return MAP_FAILED; }
   if ((files[slot].oflags & O_ACCMODE) == O_WRONLY) { errno = EACCES; return MAP_FAILED; }   /* (as POSIX: to read) */
-  if (files[slot].path == NULL || len == 0 || (off & 4095) ||
-      (fixed && ((uintptr_t)addr & 4095))) { errno = EINVAL; return MAP_FAILED; }
+  /* (a descriptor received, SCM_RIGHTS, has no path: lent, below, it is
+     mapped all the same, Wine's sections: mynos-m3mx.4) */
+  if (len == 0 || (off & 4095) || (fixed && ((uintptr_t)addr & 4095))) { errno = EINVAL; return MAP_FAILED; }
   if (!files[slot].serial) files[slot].serial = __atomic_add_fetch(&serials, 1, __ATOMIC_RELAXED);
   if ((flags & MAP_FIXED) && !shared && mapped_already(addr, len, files[slot].serial, off))
     return mprotect(addr, len, prot) < 0 ? MAP_FAILED : addr;
   for (i = 0; i < PAGER_MAPS && pmaps[i].at != NULL; i++) ;
   if (i == PAGER_MAPS) { errno = ENOMEM; return MAP_FAILED; }
-  if (flags & MAP_FIXED) {
-    __mynos_mapping_changed(addr, len);
-    if (__munmap(addr, len) < 0) return MAP_FAILED;
-  }
   {
     /* lent, a descriptor for this mapping alone (pagerd's then): what we may
-       do with the file, in whatever namespace. A service that lends nothing
-       (the RAM disk, an older one), or of another machine: by its path */
+       do with the file, in whatever namespace; pagerd knows the file by the
+       service's word, the path is for its messages. A service that lends
+       nothing (the RAM disk, an older one), or of another machine: by its
+       path; one with none of those, EINVAL, before anything is unmapped */
     wire_writer l;
     long long n = -1;
     if (!is_memrofs(files[slot].service) && !strchr(fservices[files[slot].service].name, '/')) {
@@ -4641,10 +4640,15 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
       wire_put_int(&l, files[slot].fd);
       n = fs_simple(files[slot].service, &l, 1);
     }
+    if (n < 0 && files[slot].path == NULL) { errno = EINVAL; return MAP_FAILED; }
+    if (flags & MAP_FIXED) {
+      __mynos_mapping_changed(addr, len);
+      if (__munmap(addr, len) < 0) return MAP_FAILED;
+    }
     if (n >= 0) lent_start(&w, 9, slot, (int)n);      /* map_lent */
     else pager_start(&w, 8);                          /* map_at */
   }
-  wire_put_cstring(&w, files[slot].path);
+  wire_put_cstring(&w, files[slot].path ? files[slot].path : "(a descriptor received)");
   wire_put_int(&w, off);
   wire_put_int(&w, len);
   wire_put_int(&w, !shared ? 2 : (prot & PROT_WRITE) ? 1 : 0);
