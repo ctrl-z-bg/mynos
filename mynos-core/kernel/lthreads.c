@@ -35,6 +35,11 @@
 #include "kutils.h"
 #include "linux_syscalls.h"
 #include "time.h"
+#include "fault.h"
+
+#ifdef ARCH_FAULT_DIVERT
+int fault_handling(tss_t * t, vaddr_t sp);     /* fault.c: one record at a time */
+#endif
 
 #define CLONE_VM             0x00000100
 #define CLONE_THREAD         0x00010000
@@ -107,7 +112,14 @@ static int32_t futexWait(int32_t * addr, int32_t val, int32_t ms) {
   if (ms == 0) return -ETIMEDOUT;
   /* a signal sent to this thread, not handed to it yet (sent while it came
      in here): back to the program first, which runs it (fault.c) */
-  if (currThread->sigDivert && processTable[currProcess]->sigByThread) return -EINTR;
+#ifdef ARCH_FAULT_DIVERT
+  {
+    extern struct frame * current_frame;
+    currThread->futexUserSp = current_frame ? FRAME_SP(current_frame) : 0;
+  }
+  if (currThread->sigDivert && processTable[currProcess]->sigByThread &&
+      !fault_handling(currThread, currThread->futexUserSp)) return -EINTR;
+#endif
   for (i = 0; i < MAXFUTEXWAITERS && waiters[i].thread; i++) ;
   if (i == MAXFUTEXWAITERS) return -ENOMEM;
   waiters[i].thread = currThread;
@@ -137,6 +149,11 @@ int futexInterrupt(tss_t * t) {
   int i;
   for (i = 0; i < MAXFUTEXWAITERS; i++)
     if (waiters[i].thread == t) {
+#ifdef ARCH_FAULT_DIVERT
+      /* (waiting in a record's handling: the signal waits, the futex too;
+         its stack pointer is the wait's, so only for one that waits) */
+      if (fault_handling(t, t->futexUserSp)) return 1;
+#endif
       if (waiters[i].timed && timerQueueExtractThread(t) == NULL) return 1;
       waiters[i].thread = NULL;
       t->futexIntr = 1;

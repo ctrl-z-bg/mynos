@@ -106,6 +106,30 @@ static void tell(void)
 /* a signal's handler, or its default, in the calling thread */
 static void release(void);
 
+/* Who runs held signals in a loop (release, __mynos_thread_signals_run) is
+   not entered again from the handlers it runs: their own calls end in it
+   (a handler's last unlock, its mask put back), and run inside its frame
+   the next held one, whose calls do the same; under a steady flood that
+   never unwinds, and the stack runs out (mynos-m3mx.9's third round,
+   mynos-ao2r). The inner one leaves it to the loop further up. Not a flag,
+   which a handler that jumps out would leave set (Cesare's 218c824f): the
+   loop's frame. One above the caller, on the same stack, is alive; one at
+   or below it is gone (a longjmp past it); siglongjmp's landing forgets
+   one below it (__sigsetjmp_tail). Another stack's (a handler on the
+   alternate one) is kept for when the inner one is done */
+#define LOOP_STACK (8UL << 20)
+static int loop_alive(char * loop, char * here)          /* further up this stack */
+{
+  return loop && (uintptr_t)loop > (uintptr_t)here && (uintptr_t)loop - (uintptr_t)here < LOOP_STACK;
+}
+static char * loop_kept(char * loop, char * here)         /* the one to put back after */
+{
+  return loop && (uintptr_t)loop <= (uintptr_t)here && (uintptr_t)here - (uintptr_t)loop < LOOP_STACK ? NULL : loop;
+}
+static __thread char * releasing;         /* release's loop, if one runs in this thread */
+static __thread int release_again;        /* one came while it ran: another round */
+static __thread char * running_at;        /* __mynos_thread_signals_run's */
+
 /* the main thread's mask set (a handler that runs in it): what it was */
 static uint32_t process_mask(uint32_t to)
 {
@@ -189,6 +213,9 @@ static void act_in(int sig, int pid, int how, union sigval v, ucontext_t * given
        thread is this thread's, and its handler may jump out) */
     if (more && !to_thread) during_add(more, 1);
   }
+  /* (sent to this thread: its mask set, another record may come on top: the
+     kernel hands one at a time until then, mynos-m3mx.9) */
+  if (to_thread) mynos_faultCall(MYNOS_FAULTS_ACCEPT, 0, 0);
   if (a.sa_flags & SA_SIGINFO) {
     siginfo_t si;
     ucontext_t uc;
@@ -200,6 +227,14 @@ static void act_in(int sig, int pid, int how, union sigval v, ucontext_t * given
     si.si_value = v;
     a.sa_sigaction(sig, &si, given ? given : &uc);
   } else a.sa_handler(sig);
+  /* one sent to this thread: from here to its record's end (faults.c's
+     resume, or __mynos_thread_signals_run's next round) the thread counts as
+     inside libmynos, so that the next ones are held, not handed on top of
+     this record the moment its mask is back: under a flood those piled up
+     until the stack ran out (Linux's sigreturn puts the mask back as it
+     takes the frame away). Raised once the handler is done: one that jumps
+     out leaves nothing raised */
+  if (to_thread) __mynos_inside_begin();
   if (main) { if (process_mask(was) & ~was) release(); }
   else {
     own_mask = was;
@@ -254,6 +289,22 @@ int __mynos_thread_now(int sig, int from)
   return 1;
 }
 
+/* a record's handler done (act_in raised the count): lowered, the held ones
+   not run here (faults.c runs them before it resumes; the loop, next round) */
+void __mynos_thread_done(void)
+{
+  __atomic_signal_fence(__ATOMIC_SEQ_CST);
+  if (__mynos_thread_signals && __mynos_inside > 0) __mynos_inside--;
+}
+
+/* faults.c, a record's handler done: the count lowered, and what is held for
+   this thread and not blocked run here, before the record's resume */
+void __mynos_thread_record_done(void)
+{
+  __mynos_thread_done();
+  if (__mynos_inside == 0 && __mynos_thread_held) __mynos_thread_signals_run();
+}
+
 void __mynos_thread_act(int sig, int from, void * uc)
 {
   union sigval v = { 0 };
@@ -278,8 +329,12 @@ static __attribute__((noinline)) void here(ucontext_t * uc)
    held ones it does not block, run */
 void __mynos_thread_signals_run(void)
 {
-  /* (no mark that it runs: a handler may jump out, and the mark would stay;
-     a held one run within another's handler is one that this does not block) */
+  char frame, * was = running_at;
+  /* (the loop's frame, not a mark that it runs: a handler may jump out; see
+     loop_alive. A held one run within another's handler is one that this
+     does not block) */
+  if (loop_alive(was, &frame)) return;   /* (the loop up there takes it next) */
+  running_at = &frame;
   while (__mynos_inside == 0) {
     uint32_t m = __mynos_thread_held & ~thread_mask();
     ucontext_t uc;
@@ -289,7 +344,9 @@ void __mynos_thread_signals_run(void)
     __atomic_fetch_and(&__mynos_thread_held, ~BIT(sig), __ATOMIC_RELAXED);
     here(&uc);
     __mynos_thread_act(sig, thread_from[sig], &uc);
+    __mynos_thread_done();              /* (act_in's raise: the next round here) */
   }
+  running_at = loop_kept(was, &frame);
 }
 
 /* the thread pointer of t (musl's pthread_t: on x86-64 it is that thread's
@@ -533,17 +590,24 @@ void (*__sysv_signal(int sig, void (*f)(int)))(int) { return signal(sig, f); }
 /* what was held and is blocked no more, done with */
 static void release(void)
 {
+  char frame, * was = releasing;
   int sig;
-  take_all(0);
-  for (sig = 1; sig < NSIG_; sig++) {
-    int pid, how, go;
-    union sigval v;
-    pthread_mutex_lock(&lock);
-    if ((go = (held & ~holding() & BIT(sig)) != 0)) held &= ~BIT(sig);
-    pid = from[sig]; how = code[sig]; v = value[sig];
-    pthread_mutex_unlock(&lock);
-    if (go) act(sig, pid, how, v);
-  }
+  if (loop_alive(was, &frame)) { release_again = 1; return; }   /* (the loop up there: another round) */
+  releasing = &frame;
+  do {
+    release_again = 0;
+    take_all(0);
+    for (sig = 1; sig < NSIG_; sig++) {
+      int pid, how, go;
+      union sigval v;
+      pthread_mutex_lock(&lock);
+      if ((go = (held & ~holding() & BIT(sig)) != 0)) held &= ~BIT(sig);
+      pid = from[sig]; how = code[sig]; v = value[sig];
+      pthread_mutex_unlock(&lock);
+      if (go) act(sig, pid, how, v);
+    }
+  } while (release_again);
+  releasing = loop_kept(was, &frame);
 }
 
 int pthread_sigmask(int how, const sigset_t * restrict set, sigset_t * restrict old)
@@ -567,6 +631,11 @@ int pthread_sigmask(int how, const sigset_t * restrict set, sigset_t * restrict 
 __attribute__((visibility("hidden"))) int __sigsetjmp_tail(sigjmp_buf jb, int ret)
 {
   sigset_t * p = (void *)jb->__ss;
+  if (ret) {                            /* (landed: the loops below here are gone) */
+    char * at = __builtin_frame_address(0);
+    if (releasing && !loop_alive(releasing, at)) releasing = loop_kept(releasing, at);
+    if (running_at && !loop_alive(running_at, at)) running_at = loop_kept(running_at, at);
+  }
   pthread_sigmask(SIG_SETMASK, ret ? p : NULL, ret ? NULL : p);
   return ret;
 }

@@ -21,6 +21,9 @@
    - 3 senders send SIGUSR1 and SIGUSR2 to any of them (tgkill, or
      pthread_kill to a worker), in bursts; a child process sends too;
    - the handlers allocate, write an eventfd, and SIGUSR2's sometimes jumps.
+   "thsig SECS kill": every send is the process's (the kernel's signal,
+   as kill from another process), for libmynos's signal thread: a flood of
+   them while its handler runs.
    Then: no thread stuck (each moves at least every 2 s) nor left (all
    end), every worker's handler ran, no computation, block or errno wrong,
    every handler's eventfd write counted, the child's sends taken. */
@@ -39,6 +42,7 @@
 #include <unistd.h>
 #include <sys/eventfd.h>
 #include <sys/wait.h>
+#include <mynos.h>
 
 #ifdef __x86_64__
 #define NW 8                            /* workers */
@@ -69,6 +73,7 @@ static long raw(long n, long a, long b, long c)
 #define tgkill(p, t, s) raw(234, (p), (t), (s))
 
 static volatile int stop, spawn_stop;
+static int to_process;                  /* ("kill": every send the process's, the kernel's) */
 static volatile int tids[NSLOT];
 static void * volatile stack_at[NSLOT]; /* a place high in each one's stack */
 static pthread_t workers[NW];
@@ -109,7 +114,7 @@ static void handler(int sig, siginfo_t * si, void * ctx)
   (void)ctx;
   if (me >= 0) add(&handled[me], 1);
   if (me == -2) add(&w_got, 1);
-  if (si->si_code != SI_TKILL) add(&wrong_code, 1);
+  if (si->si_code != (to_process ? SI_USER : SI_TKILL)) add(&wrong_code, 1);
   if (sig == SIGUSR2) {
     unsigned char * p = malloc(100);
     uint64_t one = 1;
@@ -261,7 +266,8 @@ static void * sender(void * a)
     int slot = (int)(rnd() % NSLOT), sig = rnd() & 1 ? SIGUSR1 : SIGUSR2, tid = tids[slot];
     long r;
     if (!tid) continue;
-    if (slot < NW && (rnd() & 3) == 0) r = -pthread_kill(workers[slot], sig);
+    if (to_process) r = mynos_signal(getpid(), sig) < 0 ? -EPERM : 0;   /* (the kernel's: libmynos's kill of oneself runs it here) */
+    else if (slot < NW && (rnd() & 3) == 0) r = -pthread_kill(workers[slot], sig);
     else r = tgkill(getpid(), tid, sig);
     if (r == 0) add(&sent, 1);
     else if (r == -ESRCH) add(&esrch, 1);
@@ -327,7 +333,8 @@ static void lost_ones(int kind, const char * what, int secs)
   check(what, lost == 0);
 }
 
-static int part;                        /* 'w': the waits alone, 'l': the load alone; 0: both */
+static int part;                        /* 'w': the waits alone, 'l': the load alone, 'k' ("kill"): the load,
+                                           every send the process's; 0: the waits and the load */
 static int run(int secs);
 
 /* (the first program is pid 1, which no process may signal: the test is
@@ -335,6 +342,7 @@ static int run(int secs);
 int main(int argc, char ** argv)
 {
   int secs = argc > 1 ? atoi(argv[1]) : 10, st;
+  to_process = argc > 2 && !strcmp(argv[2], "kill");
   pid_t c;
   if (secs <= 0) secs = 10;
   if (argc > 2) part = argv[2][0];
@@ -364,7 +372,7 @@ static int run(int secs)
   sigaction(SIGUSR2, &sa, NULL);
   h_efd = eventfd(0, EFD_NONBLOCK);
   sem_init(&S, 0, 0);
-  if (part != 'l') {
+  if (part != 'l' && part != 'k') {   /* (the waits' are sent to a thread) */
     lost_ones(0, "none lost on the way into sigwait", 5);
     lost_ones(1, "none lost on the way into an eventfd's read", 5);
     if (part == 'w') return failed != 0;
@@ -384,7 +392,7 @@ static int run(int secs)
     struct timespec t = { 0, 300000 };
     while (ms_now() < stop_at) {
       x = x * 6364136223846793005UL + 1;
-      if ((r = tgkill(parent, tids[(x >> 33) % NW], SIGUSR1)) == 0) n++;
+      if ((r = to_process ? (mynos_signal(parent, SIGUSR1) < 0 ? -1 : 0) : tgkill(parent, tids[(x >> 33) % NW], SIGUSR1)) == 0) n++;
       else if (!first) first = r;
       raw(35, (long)&t, 0, 0);          /* nanosleep */
     }
@@ -426,17 +434,17 @@ static int run(int secs)
   {
     int each = 1;
     for (i = 0; i < NW; i++) each &= handled[i] > 0;
-    check("each worker's handler ran", each);
+    if (!to_process) check("each worker's handler ran", each);   /* ("kill": the signal thread's) */
   }
   check("thousands sent", sent > 1000);
   check("short threads made and ended, signalled meanwhile", created > 50);
   check("computations the same twice (registers kept)", wrong_calc == 0);
   check("blocks as written (memory kept)", wrong_mem == 0);
   check("no call failed but with EINTR", wrong_errno == 0);
-  check("si_code SI_TKILL in every handler", wrong_code == 0);
+  check(to_process ? "si_code SI_USER in every handler" : "si_code SI_TKILL in every handler", wrong_code == 0);
   check("sends refused only for threads gone (ESRCH)", other_err == 0);
   check("every handler's eventfd write there", h_written > 0 && v == (uint64_t)h_written);
-  check("a child process's sends (tgkill) taken", child_sent == 0);
+  check(to_process ? "a child process's sends (kill) taken" : "a child process's sends (tgkill) taken", child_sent == 0);
   printf(failed ? "thsig: %d checks FAILED\n" : "thsig: all checks passed\n", failed);
   return failed != 0;
 }

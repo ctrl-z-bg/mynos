@@ -87,6 +87,10 @@ typedef struct {
   pid_t sigDivertFrom;
   /* 1: its futex wait was ended by one of them (lthreads.c: -EINTR) */
   int futexIntr;
+  /* the last signal record handed to it, while it may still be handling it
+     (0: none; fault.c, fault_handling), and its stack pointer as its futex
+     wait began (lthreads.c) */
+  vaddr_t sigRecordAt, futexUserSp;
 } tss_t;
 
 #define THREAD_SPACE(T)        ((paddr_t)(T)->cr3)

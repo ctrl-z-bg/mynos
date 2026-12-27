@@ -212,6 +212,8 @@ void __mynos_faults_handled(int faults, int others);
    (1, then __mynos_thread_act) or held (0) */
 int __mynos_thread_now(int sig, int from);
 void __mynos_thread_act(int sig, int from, void * uc);   /* (a ucontext_t) */
+void __mynos_thread_done(void);          /* act_in's raise lowered */
+void __mynos_thread_record_done(void);   /* and the held ones run (faults.c) */
 
 /* for epoll's edges (event.c): POLLIN or POLLOUT set for what was opened
    when a read or a write of it took or gave less than it was asked */

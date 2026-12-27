@@ -2846,6 +2846,47 @@ static void * ts_read_jump(void * a)
   return NULL;
 }
 
+/* a flood of signals to one thread (fl_*): each handler run where the last
+   one left the stack, not on top of it (the kernel hands one record at a
+   time); the deepest the handler found, in a forked child, which a stack
+   run out ends */
+static char * volatile fl_top;   /* (the pointer volatile, not what it points to) */
+static volatile unsigned long fl_deepest, fl_runs;
+static volatile int fl_stop;
+static pthread_t fl_target;
+static void fl_handler(int sig)
+{
+  char here;
+  (void)sig;
+  fl_runs++;
+  if (fl_top && (unsigned long)(fl_top - &here) > fl_deepest) fl_deepest = fl_top - &here;
+}
+static void * fl_spin(void * a) { char top; (void)a; fl_top = &top; while (!fl_stop) ; return NULL; }
+static void * fl_send(void * a) { (void)a; while (!fl_stop) pthread_kill(fl_target, rand() & 1 ? SIGUSR1 : SIGUSR2); return NULL; }
+static int fl_child(void)
+{
+  struct sigaction b;
+  pthread_t s[3];
+  int i;
+  long end;
+  memset(&b, 0, sizeof b);
+  b.sa_handler = fl_handler;
+  sigaction(SIGUSR1, &b, NULL);
+  sigaction(SIGUSR2, &b, NULL);
+  pthread_create(&fl_target, NULL, fl_spin, NULL);
+  while (!fl_top) ;
+  for (i = 0; i < 3; i++) pthread_create(&s[i], NULL, fl_send, NULL);
+  for (end = ms_now() + 3000; ms_now() < end; ) usleep(10000);
+  fl_stop = 1;
+  for (i = 0; i < 3; i++) pthread_join(s[i], NULL);
+  pthread_join(fl_target, NULL);
+  printf("posix: (a flood to one thread: %lu handled, the deepest %lu bytes)\n", fl_runs, fl_deepest);
+  fflush(stdout);
+  /* (how many: three threads sending flat out starve the target of the
+     big lock, a matter of throughput, mynos-m3mx.11; the stack is the check) */
+  return fl_runs > 0 && fl_deepest < 65536 ? 0 : 1;
+}
+
 static void ts_start(void * (*f)(void *), void * arg);
 
 /* a thread waiting, in kind's way (tw_run): a signal sent to it either
@@ -3094,6 +3135,16 @@ static void thread_signals(void)
   pthread_join(ts_target, NULL);
   check("  from another process (tgkill), on that thread", WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
         ts_hits == 1 && ts_on_target == 1 && ts_from == child);
+
+  /* a flood to one thread: the stack stays shallow (mynos-m3mx.9) */
+  {
+    pid_t c;
+    fflush(stdout);
+    if ((c = fork()) == 0) _exit(fl_child());
+    st = status_of(c);
+    check("  a flood to one thread: the handlers one after the other, the stack shallow", st == 0);
+    if (st) printf("posix: (the flood's child: %x)\n", st);
+  }
 
   /* waiting threads (mynos-m3mx.9's second round). libmynos's waits end
      with EINTR, the handler run first, at once */
