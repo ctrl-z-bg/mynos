@@ -82,6 +82,7 @@ static pthread_cond_t C[4] = { PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZE
                                PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER };
 static sem_t S;
 
+static volatile long w_got;             /* lost_ones' */
 static __thread int me = -1;
 static __thread volatile int may_jump;
 static __thread sigjmp_buf jb;
@@ -106,6 +107,7 @@ static void handler(int sig, siginfo_t * si, void * ctx)
 {
   (void)ctx;
   if (me >= 0) add(&handled[me], 1);
+  if (me == -2) add(&w_got, 1);
   if (si->si_code != SI_TKILL) add(&wrong_code, 1);
   if (sig == SIGUSR2) {
     unsigned char * p = malloc(100);
@@ -267,6 +269,62 @@ static void * sender(void * a)
   return NULL;
 }
 
+/* One signal at a time to a thread that does nothing but wait, without a
+   timeout, in sigwait (kind 0) or in an eventfd's read (kind 1: its handler
+   runs, the read ends with EINTR): each sent a moment after the one before
+   was taken, so that many arrive while the thread goes from its last look at
+   the held signals to its sleep. None may stay held while it sleeps: a
+   signal not taken in half a second is one lost (another is sent then, to
+   go on) */
+static volatile int w_end, w_tid;
+
+static void * waits(void * a)
+{
+  int kind = (int)(long)a, sig, efd = eventfd(0, 0);
+  uint64_t v;
+  sigset_t m;
+  sigemptyset(&m); sigaddset(&m, SIGUSR1);
+  if (kind == 0) pthread_sigmask(SIG_BLOCK, &m, NULL);
+  me = -2;
+  w_tid = gettid();
+  while (!w_end)
+    if (kind == 0) { if (sigwait(&m, &sig) == 0 && sig == SIGUSR1) add(&w_got, 1); }
+    else if (read(efd, &v, sizeof v) == sizeof v) break;
+  close(efd);
+  return NULL;
+}
+
+static void lost_ones(int kind, const char * what, int secs)
+{
+  pthread_t t;
+  long n = 0, lost = 0, end = ms_now() + secs * 1000L, got, until;
+  w_end = w_tid = 0; w_got = 0; seed = 4242 + kind;
+  pthread_create(&t, NULL, waits, (void *)(long)kind);
+  while (!w_tid) usleep(1000);
+  while (ms_now() < end && lost < 8) {
+    int i;
+    for (i = 0; i < 64; i++) {
+      sink += calc(n, (int)(rnd() % 6000));
+      got = w_got; n++;
+      tgkill(getpid(), w_tid, SIGUSR1);
+      for (until = 0; w_got == got; )
+        if (++until % 4096 == 0 && until > 4096 * 16) {
+          long from = ms_now();
+          while (w_got == got && ms_now() - from < 500) ;
+          break;
+        }
+      if (w_got == got) { lost++; tgkill(getpid(), w_tid, SIGUSR1); usleep(100000); break; }
+    }
+  }
+  w_end = 1;
+  tgkill(getpid(), w_tid, SIGUSR1);
+  usleep(100000);
+  if (w_got >= 0) tgkill(getpid(), w_tid, SIGUSR1);
+  pthread_join(t, NULL);
+  printf("thsig: %s: %ld sent one at a time, %ld lost\n", what, n, lost);
+  check(what, lost == 0);
+}
+
 static int run(int secs);
 
 /* (the first program is pid 1, which no process may signal: the test is
@@ -302,6 +360,8 @@ static int run(int secs)
   sigaction(SIGUSR2, &sa, NULL);
   h_efd = eventfd(0, EFD_NONBLOCK);
   sem_init(&S, 0, 0);
+  lost_ones(0, "none lost on the way into sigwait", 5);
+  lost_ones(1, "none lost on the way into an eventfd's read", 5);
 
   for (i = 0; i < NW; i++) pthread_create(&workers[i], NULL, worker, (void *)(long)i);
   for (i = 0; i < NW; i++) while (!tids[i]) usleep(1000);
