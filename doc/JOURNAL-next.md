@@ -5755,3 +5755,28 @@ architectures build.
 **Lesson.** A refusal written for safety ("not oneself") outlived the
 reason for it: the big kernel lock had already made the self case simple.
 
+## 2026-12-27 — Two people, both in /home/user (mynos-t6ra.13)
+
+**Symptom.** Cesare, trying the demo of two users: "both are in /home/user??". The
+files were each one's own; the prompt, `pwd` and `HOME` said the same path to both.
+
+**Cause.** A choice of ours: some 180 lines of code had `/home/user` written in, so
+each session had its own home bound there, and nothing had to change. It hid the
+path from the programs, and from the people too: a path told to somebody else was
+another folder for them. And the first user, whatever the name, was at `/home/user`:
+five places knew the first user by that path (mountd, userd, sshd three times).
+
+**Fix.** The list of users already had each one's home: login sets `HOME` from it.
+The first user's folder is renamed at the disk's first start, with the name. The
+bind stays, as a second name; for the first user, whose session is the system's
+table, userd makes it there, at each reading of the list if it has changed, and
+mountd knows the first user's session by the two names leading to one folder.
+Who is first is the number, 1000.
+
+**What to know.** A program that keeps a path (a list of recent files) may have either
+name in it: both open. The rename comes before the list is written: if the power goes
+between the two, the next start finds the folder with the name, and takes it. A
+folder that is there already is not taken: then the name alone changes.
+
+**Lesson.** A trick that spares a change to the programs is seen by the people who
+use them: what a prompt says is part of the design.

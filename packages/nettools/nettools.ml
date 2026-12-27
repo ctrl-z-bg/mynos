@@ -11,7 +11,7 @@ let sftp_server _ =
   let reply s = Mutex.protect out (fun () ->
       let n = String.length s in
       let rec go i = if i < n then go (i + Unix.write_substring Unix.stdout s i (n - i)) in go 0) in
-  let input, stop = Sftp.server ~home:"/home/user" ~log:ignore ~reply in
+  let input, stop = Sftp.server ~home:(Users.home ()) ~log:ignore ~reply in
   let b = Bytes.create 32768 in
   let rec go () = match Unix.read Unix.stdin b 0 (Bytes.length b) with
     | 0 -> stop ()

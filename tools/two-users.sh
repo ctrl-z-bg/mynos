@@ -20,18 +20,18 @@ pkg=$(ls tmp/packages/packages/nettools-*.tar 2>/dev/null | tail -1)
 if [ -n "${NEW:-}" ] || [ ! -f "$img" ]; then
     w=$(mktemp -d "$root/tmp/two-users.XXXXXX"); trap 'rm -rf "$w"' EXIT
     d=$w/disk
-    mkdir -p "$d/etc/secrets" "$d/home/user" "$d/home/ale" "$d/home/shared" "$d/var/log" "$d/local/bin" "$d/local/pkg/services" "$d/local/pkg/nettools"
+    mkdir -p "$d/etc/secrets" "$d/home/cesare" "$d/home/ale" "$d/home/shared" "$d/var/log" "$d/local/bin" "$d/local/pkg/services" "$d/local/pkg/nettools"
     tar xf "$pkg" -C "$d/local/pkg/nettools" ./nettools.byte
     printf 'manual -n sshd /usr/local/pkg/nettools/nettools.byte sshd\n' > "$d/local/pkg/services/nettools.rc"
     echo 'on sshd' > "$d/etc/services"
     cp "$d/local/pkg/nettools/nettools.byte" "$d/local/bin/nettools.byte"
     for c in ssh scp ssh-keygen; do printf '#!/usr/local/bin/nettools.byte\n' > "$d/local/bin/$c"; done
-    printf 'cesare 1000 /home/user admin,shared\nale 1001 /home/ale shared\nnext 1002\n' > "$d/etc/users"
+    printf 'cesare 1000 /home/cesare admin,shared\nale 1001 /home/ale shared\nnext 1002\n' > "$d/etc/users"
     cat > "$d/etc/secrets/users" <<'HASHES'
 cesare $2b$10$TndZ3xxqRUPjLN6CxC78t.pyNbb2t3m3684ZKrWQyizZ9GUyYjRJy
 ale $2b$10$E7xDs96WRU4XmNb1QY0aj.blfl74Xz2F8tATruV4WiGzDjSk.mq9.
 HASHES
-    echo "a file of cesare's" > "$d/home/user/cesare.txt"
+    echo "a file of cesare's" > "$d/home/cesare/cesare.txt"
     echo "a file of ale's" > "$d/home/ale/ale.txt"
     rel=${w#"$root"/}
     tools/in-container.sh dev sh -euc "rm -f $rel/img; mkfs.fat -C -F 16 -n TWOUSERS $rel/img 131072 >/dev/null; cd $rel/disk; mcopy -s -i ../img etc home var local ::"

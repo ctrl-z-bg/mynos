@@ -195,6 +195,8 @@ sec_two() {
 # (mynos-t6ra, tests/users/two.py), and what is the system's (doors.py), and
 # the users of two machines that trust each other (machines.py): on a
 # FAT disk and on an ext2 one, two machines at a time
+if homes=$(tools/check-homes.sh); then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
+else bad "no new /home/user in the code (tools/check-homes.sh): $homes"; fi
 if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
     # (three tests at a time, each on both disks, each with ports of its own: one
     # after the other they took 54 minutes on AArch64)

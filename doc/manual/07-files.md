@@ -66,7 +66,8 @@ when the machine stops or restarts. It has folders, as the disk has.
 
 ## 7.4 `/home/user` and the hard disk
 
-`/home/user` is the place for your work. It is a folder of the hard
+`/home/user` is the place for your work (`/home/NAME`, if you gave a name at the
+first start: 6.14). It is a folder of the hard
 disk, a FAT32 file system, the kind used by memory cards and by MS-DOS
 and Windows, on the disk image of chapter 5; so are `/etc`, `/var` and
 `/usr/local`. It has directories, and long names with spaces and lower

@@ -1,24 +1,24 @@
 (* Settings (mynos-scmz.2; doc/decisions/gui.md, "Settings"): what was
-   typed in a terminal or put in /home/user by hand, set in a window.
+   typed in a terminal or put in ~ by hand, set in a window.
 
    - Display: the screen's size, changed at once (display/1's set_size:
      the windows kept) and kept for the next sessions
-     (/home/user/.display, as gui WxH); the mode the screen is driven at
+     (~/.display, as gui WxH); the mode the screen is driven at
      and its own (its EDID's), and where they differ on a Pi, its own
      written into the card's config.txt for the next start (displayinfo
      mode).
    - Workspaces: how many (display/1's set_workspaces, at once), kept
-     for the next sessions (/home/user/.workspaces; gui applies it).
+     for the next sessions (~/.workspaces; gui applies it).
    - Screensaver: when the Labyrinth starts and when the screen goes dark
-     (/home/user/.screensaver, as screensaver X Y), or off.
-   - The display's backend: its switch files in /home/user, each with
+     (~/.screensaver, as screensaver X Y), or off.
+   - The display's backend: its switch files in ~, each with
      what it does, at the next session's start.
    - The others: Wi-Fi and Services, their windows; the sound, in the top
      bar. *)
 
-let display_file = "/home/user/.display"
-let saver_file = "/home/user/.screensaver"
-let desks_file = "/home/user/.workspaces"
+let display_file = Users.home () ^ "/.display"
+let saver_file = Users.home () ^ "/.screensaver"
+let desks_file = Users.home () ^ "/.workspaces"
 
 type st = {
   mutable sizes : (int * int) list;
@@ -172,7 +172,7 @@ let () =
       (* the backend's switches *)
       section "The display's backend (from the next session)";
       List.iter (fun (f, what) ->
-          let path = "/home/user/" ^ f in
+          let path = Filename.concat (Users.home ()) f in
           let on = exists path in
           if Gui.button ~h:22 ui 16 (!y - 3) 50 (if on then "On" else "Off") then begin
             (try if on then Sys.remove path else Save.with_open_bin path (fun _ -> ())

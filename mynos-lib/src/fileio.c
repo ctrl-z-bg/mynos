@@ -4101,6 +4101,7 @@ static struct dirent * next_mount(DIR * d)
     c = p + (l ? l + 1 : 0);
     len = strcspn(c, "/");
     if (dir_has(d, c, len)) continue;
+    if (!strcmp(p, "home/user")) continue;    /* (one's own home by a second name: users.md) */
     for (j = 0; j < i; j++) {             /* another one's already */
       const char * q = mtab[j].path;
       if ((int)strlen(q) > l && (!l || (!strncmp(q, d->path, l) && q[l] == '/')) &&

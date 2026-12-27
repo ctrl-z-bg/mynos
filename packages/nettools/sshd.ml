@@ -74,7 +74,8 @@ let users () =
     with _ -> []
 
 let person user = List.find_opt (fun p -> p.login = user) (users ())
-let is_first p = p.home = "/home/user"
+(* (by the number, userd's: the home is /home/NAME, the first user's too) *)
+let is_first p = p.number = 1000
 
 (* whose session: login's word for the user the console is for, "-" *)
 let login_name user = match person user with Some p -> p.login | None -> "-"

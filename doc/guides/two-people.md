@@ -15,7 +15,8 @@ shared, and nothing else.
 
 The details are in the manual: 6.14 (the users, `sudo`, who may do what), 10.19 (their
 desktop, the screen), 9.9 (`ssh`). Why it works this way: `doc/decisions/users.md`.
-In the steps you are the first user, called `user`, and the other person is `ale`.
+In the steps you are the first user, called `user` (with another name, chosen at the
+first start, your home is `/home/NAME`), and the other person is `ale`.
 
 ## 1. Add them, and give yourself a password
 
@@ -38,8 +39,8 @@ mynos:/home/user$ service start sshd
 
 From their computer: `ssh ale@MYNOS`, with their password.
 
-**Check:** `ls` there shows their files, not yours; `cat /home/user/FILE` shows theirs or
-nothing, `/home/ale` from your shell says `Permission denied`: an administrator too.
+**Check:** `ls` there shows their files, not yours; `pwd` says `/home/ale`,
+and `/home/ale` from your shell says `Permission denied`: an administrator too.
 
 ## 3. A desktop of their own
 

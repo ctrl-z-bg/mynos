@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-26
+Last updated: 2026-12-27
 
 ---
 
@@ -5738,3 +5738,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-27** — `selfstop` (mynos-7wqy.42) into next: whole round on b1d6a637, i386
   608 ok, x86-64 649 with MyNOX's, aarch64 631, 0 FAIL. abfe9b50 came meanwhile and was
   merged, not checked again: it is in the next round.
+- **2026-12-27** — (branch `perms`) A home is /home/NAME, the first user's too
+  (mynos-t6ra.13, Cesare; `doc/decisions/users.md`): at a new disk's first start
+  /home/user takes the name chosen; login sets HOME from /etc/users, and userd's list,
+  getpwnam, sh, the desktop, sftp follow it; /home/user stays as a second name of one's
+  own home, for the programs that have it written in (a bind: mountd's sessions, userd
+  for the system's table), out of `ls /home`. Disks in use are as before.
+  `tools/check-homes.sh`, in the suite, keeps new ones out; applications, packages and
+  the drivers' switches still to do. sshd knows the first user by the number: a
+  nettools of before takes a first user with another home for a second one.
