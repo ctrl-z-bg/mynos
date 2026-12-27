@@ -55,22 +55,49 @@ let chunks s o len =
       go (o + 8 + size + (size land 1)) ((id, o + 8, size) :: acc) in
   go o []
 
-let load_string s =
-  if String.length s < 12 || String.sub s 0 4 <> "RIFF" || String.sub s 8 4 <> "sfbk" then raise (Bad "not a SoundFont (sfbk)");
-  let top = chunks s 12 (min (String.length s) (8 + u32 s 4)) in
+(* a SoundFont from [read off len] (its bytes there, fewer at its end) and
+   its size: the lists' headers walked, the presets' list (small) read
+   whole, the samples read a piece at a time into their array (a 32-bit
+   OCaml's largest string is 16 MB; FluidR3's samples are 141 MB) *)
+let load_with ~(read : int -> int -> string) ~size =
+  let h = read 0 12 in
+  if String.length h < 12 || String.sub h 0 4 <> "RIFF" || String.sub h 8 4 <> "sfbk" then raise (Bad "not a SoundFont (sfbk)");
+  let rec walk o lim acc =
+    if o + 8 > lim then List.rev acc
+    else
+      let c = read o 8 in
+      if String.length c < 8 then List.rev acc
+      else let id = String.sub c 0 4 and size = u32 c 4 in
+        walk (o + 8 + size + (size land 1)) lim ((id, o + 8, size) :: acc) in
+  let top = walk 12 (min size (8 + u32 h 4)) [] in
   let list kind = List.find_map (fun (id, o, size) ->
-      if id = "LIST" && String.sub s o 4 = kind then Some (chunks s (o + 4) (o + size)) else None) top in
-  let name = match list "INFO" with
-    | Some l -> (match List.find_opt (fun (id, _, _) -> id = "INAM") l with
-        | Some (_, o, size) -> (let n = String.sub s o size in match String.index_opt n '\000' with Some i -> String.sub n 0 i | None -> n)
+      if id = "LIST" && read o 4 = kind then Some (o + 4, size - 4) else None) top in
+  let body kind = Option.map (fun (o, n) -> let b = read o n in if String.length b < n then raise (Bad "a SoundFont cut short") else b) (list kind) in
+  let name = match body "INFO" with
+    | Some info -> (match List.find_opt (fun (id, _, _) -> id = "INAM") (chunks info 0 (String.length info)) with
+        | Some (_, o, size) -> (let n = String.sub info o size in match String.index_opt n '\000' with Some i -> String.sub n 0 i | None -> n)
         | None -> "")
     | None -> "" in
-  let sdta = match list "sdta" with Some l -> l | None -> raise (Bad "no samples (sdta)") in
-  let pdta = match list "pdta" with Some l -> l | None -> raise (Bad "no presets (pdta)") in
+  let so, ssize = match list "sdta" with
+    | None -> raise (Bad "no samples (sdta)")
+    | Some (o, n) -> (match List.find_opt (fun (i, _, _) -> i = "smpl") (walk o (o + n) []) with
+        | Some (_, so, ssize) -> (so, ssize)
+        | None -> raise (Bad "no smpl")) in
+  let s = match body "pdta" with Some b -> b | None -> raise (Bad "no presets (pdta)") in
+  let pdta = chunks s 0 (String.length s) in
   let chunk l id = match List.find_opt (fun (i, _, _) -> i = id) l with Some (_, o, size) -> (o, size) | None -> raise (Bad ("no " ^ id)) in
-  let so, ssize = chunk sdta "smpl" in
-  let data = Bigarray.Array1.create Bigarray.int16_signed Bigarray.c_layout (ssize / 2) in
-  for i = 0 to ssize / 2 - 1 do Bigarray.Array1.unsafe_set data i (s16 s (so + 2 * i)) done;
+  let n = ssize / 2 in
+  let data = Bigarray.Array1.create Bigarray.int16_signed Bigarray.c_layout n in
+  let piece = 1 lsl 19 in
+  let rec samples i =
+    if i < n then begin
+      let k = min piece (n - i) in
+      let b = read (so + 2 * i) (2 * k) in
+      if String.length b < 2 * k then raise (Bad "a SoundFont cut short");
+      for j = 0 to k - 1 do Bigarray.Array1.unsafe_set data (i + j) (s16 b (2 * j)) done;
+      samples (i + k)
+    end in
+  samples 0;
   let recs id size = let o, n = chunk pdta id in Array.init (n / size) (fun k -> o + k * size) in
   let gens id = Array.map (fun o -> (u16 s o, s16 s (o + 2), Char.code s.[o + 2], Char.code s.[o + 3])) (recs id 4) in
   let bags id = Array.map (fun o -> u16 s o) (recs id 4) in        (* each bag's first generator *)
@@ -110,9 +137,22 @@ let load_string s =
   { data; samples; instruments; presets; font_name = name }
 
 let load path =
-  match In_channel.with_open_bin path In_channel.input_all with
+  match In_channel.open_bin path with
   | exception Sys_error e -> Error e
-  | s -> (try Ok (load_string s) with Bad e -> Error e | Invalid_argument _ -> Error "a SoundFont cut short")
+  | ic ->
+    Fun.protect ~finally:(fun () -> In_channel.close ic) (fun () ->
+        let size = Int64.to_int (Int64.min (In_channel.length ic) (Int64.of_int max_int)) in
+        let read o n =
+          In_channel.seek ic (Int64.of_int o);
+          let b = Bytes.create (max 0 (min n (size - o))) in
+          let rec go got = if got >= Bytes.length b then got else match In_channel.input ic b got (Bytes.length b - got) with 0 -> got | k -> go (got + k) in
+          Bytes.sub_string b 0 (go 0) in
+        try Ok (load_with ~read ~size) with Bad e -> Error e | Invalid_argument _ -> Error "a SoundFont cut short")
+
+
+let load_string s =
+  let len = String.length s in
+  load_with ~read:(fun o n -> if o >= len then "" else String.sub s o (min n (len - o))) ~size:len
 
 let preset_list f = Array.to_list (Array.map (fun p -> (p.p_bank, p.p_program, p.p_name)) f.presets)
 

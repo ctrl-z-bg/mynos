@@ -6,7 +6,12 @@
 (* the lag (frames) that best lines [y] up with [x]: [y] moved by it; the
    correlation's sign there; how far its peak stands above the rest *)
 let delay_between (x : float array) (y : float array) max_lag =
-  let n = Array.length x in
+  (* (the first [n] frames, its FFT within a float array's reach: on a
+     32-bit OCaml 2^21 floats, some 11 s at 48 kHz) *)
+  let fits n = let s = ref 1 in while !s < 2 * n do s := !s * 2 done; !s <= Sys.max_floatarray_length in
+  let n = ref (min (Array.length x) (Array.length y)) in
+  while not (fits !n) do n := !n / 2 done;
+  let n = !n in
   let size = let s = ref 1 in while !s < 2 * n do s := !s * 2 done; !s in
   let xr = Array.make size 0. and xi = Array.make size 0. and yr = Array.make size 0. and yi = Array.make size 0. in
   (* both faded in and out (a Tukey window, 10% each end): their cut ends,

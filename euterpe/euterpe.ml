@@ -1012,14 +1012,16 @@ let ir_user_dir = "/home/user/.euterpe/irs"
 let ir_length path =
   try
     In_channel.with_open_bin path (fun ic ->
-        let head = really_input_string ic (min 65536 (in_channel_length ic)) in
+        let len = In_channel.length ic in
+        let head = really_input_string ic (Int64.to_int (Int64.min 65536L len)) in
         let b i = Char.code head.[i] in
         if String.length head > 26 && String.sub head 0 4 = "fLaC" then begin
           let rate = (b 18 lsl 12) lor (b 19 lsl 4) lor (b 20 lsr 4) in
-          let total = ((b 21 land 0xF) lsl 32) lor (b 22 lsl 24) lor (b 23 lsl 16) lor (b 24 lsl 8) lor b 25 in
-          if rate > 0 then float total /. float rate else 0.
+          (* (36 bits: a float, past a 31-bit int) *)
+          let total = float (b 21 land 0xF) *. 4294967296. +. float ((b 22 lsl 8) lor b 23) *. 65536. +. float ((b 24 lsl 8) lor b 25) in
+          if rate > 0 then total /. float rate else 0.
         end else
-          let size = in_channel_length ic in
+          let size = len in
           let read o n = if o >= String.length head then "" else String.sub head o (min n (String.length head - o)) in
           match Wav.parse ~read ~size with
           | Ok i when i.Wav.rate > 0 -> float i.Wav.frames /. float i.Wav.rate
@@ -3140,6 +3142,7 @@ let align_tracks st =
   | [] | [ _ ] -> st.status <- "Two audio tracks at least to align (choose them: drag across them)"
   | ref_tid :: others ->
     let a, b = match st.sel with Some (a, b) -> (a, min b (a + 20 * p.rate)) | None -> (0, min (length p) (10 * p.rate)) in
+    let b = min b (a + Sys.max_floatarray_length / 4) in          (* (a 32-bit OCaml's arrays) *)
     let n = b - a in
     if n < p.rate / 2 then st.status <- "Half a second at least to align by"
     else start_job st "Aligning" (fun prog ->
@@ -3172,7 +3175,7 @@ let gain_stage st =
   else start_job st "Gain staging" (fun prog ->
       let len = length p in
       let win = p.rate / 20 in
-      let chunk = 10 * p.rate / win * win in
+      let chunk = min (10 * p.rate) (Sys.max_floatarray_length / 2) / win * win in
       let measured = List.mapi (fun i t ->
           let powers = ref [] in
           let a = ref 0 in
@@ -3232,7 +3235,7 @@ let ride_vocal st tid ~offset ~follow ~range ~tau ~whole =
         let win = p.rate / 20 in
         let nw = (b - a) / win in
         let vocal = Array.make nw 0. and music = Array.make nw 0. in
-        let chunk = 200 * win in
+        let chunk = min 200 (Sys.max_floatarray_length / 2 / win) * win in
         let ov = Array.make (2 * chunk) 0. and om = Array.make (2 * chunk) 0. in
         let read = reader st in
         let w = ref 0 in
@@ -4160,10 +4163,10 @@ let read_ir path rate =
     end else
     let s = In_channel.with_open_bin path In_channel.input_all in
     let read o n = if o >= String.length s then "" else String.sub s o (min n (String.length s - o)) in
-    match Wav.parse ~read ~size:(String.length s) with
+    match Wav.parse ~read ~size:(Int64.of_int (String.length s)) with
     | Error _ -> None
     | Ok i ->
-      let frames = min i.Wav.frames (i.Wav.rate * 12) in
+      let frames = min (min i.Wav.frames (i.Wav.rate * 12)) (Sys.max_floatarray_length / max 1 i.Wav.channels) in
       let raw = Array.make (frames * i.Wav.channels) 0. in
       Wav.decode i s i.Wav.data_offset frames raw 0;
       let chan c = Array.init frames (fun f -> raw.(f * i.Wav.channels + min c (i.Wav.channels - 1))) in

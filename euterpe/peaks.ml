@@ -155,6 +155,46 @@ let to_string p =
   for i = 0 to n - 1 do Buffer.add_int32_le b (Int32.bits_of_float l.{i}) done;
   Buffer.contents b
 
+(* the same through channels, a piece at a time: a long recording's is
+   past a 32-bit OCaml's largest string (16 MB: two hours of stereo) *)
+let save oc p =
+  let l = p.data.(0) in
+  let n = Bigarray.Array1.dim l in
+  let h = Bytes.create 24 in
+  Bytes.blit_string magic 0 h 0 8;
+  Bytes.set_int64_le h 8 (Int64.of_int p.channels);
+  Bytes.set_int64_le h 16 (Int64.of_int p.frames);
+  output_bytes oc h;
+  let piece = 65536 in
+  let b = Bytes.create (4 * piece) in
+  let i = ref 0 in
+  while !i < n do
+    let k = min piece (n - !i) in
+    for j = 0 to k - 1 do Bytes.set_int32_le b (4 * j) (Int32.bits_of_float l.{!i + j}) done;
+    output oc b 0 (4 * k);
+    i := !i + k
+  done
+
+let load ic =
+  match In_channel.really_input_string ic 24 with
+  | Some h when String.sub h 0 8 = magic ->
+    let channels = Int64.to_int (String.get_int64_le h 8) and frames = Int64.to_int (String.get_int64_le h 16) in
+    let n = max 1 (blocks_of frames block) * channels * 2 in
+    if channels < 1 || Int64.compare (In_channel.length ic) (Int64.of_int (24 + 4 * n)) <> 0 then None
+    else begin
+      let l = Bigarray.Array1.create Bigarray.float32 Bigarray.c_layout n in
+      let piece = 65536 in
+      let rec go i =
+        if i >= n then true
+        else
+          let k = min piece (n - i) in
+          match In_channel.really_input_string ic (4 * k) with
+          | Some s -> for j = 0 to k - 1 do l.{i + j} <- Int32.float_of_bits (String.get_int32_le s (4 * j)) done; go (i + k)
+          | None -> false in
+      if go 0 then Some (of_fine ~channels ~frames l) else None
+    end
+  | _ -> None
+
 let of_string s =
   if String.length s < 24 || String.sub s 0 8 <> magic then None
   else

@@ -116,6 +116,33 @@ Named for the muse of music, as MyNOS's programs are for the myths
   4 15.4 (2.9x); blocks of 64: 4.7 and 12.8. In the window (QEMU):
   playing with the masking view on (fed by the workers), gain staging
   run in its own domain while it played, the playhead going on.
+- **32-bit MyNOS** (the owner's, 2026-12-27: "as bytecode, even";
+  mynos-dchy.31). Euterpe was 64-bit only (WORD_SIZE=64): a 31-bit int
+  cannot hold a long recording's byte offsets, a WAV's 32-bit sizes or
+  RF64's, FLAC's 36-bit lengths or its prediction sums. Now one source
+  for both: file offsets and sizes in Int64 (Source.read_at64,
+  frame_at; Wav.parse's sizes; the headers written), the waveform cache
+  and SoundFonts read and written a piece at a time (a 32-bit OCaml's
+  strings stop at 16 MB: two hours of stereo's waveform, FluidR3's 141
+  MB of samples), FLAC's bit reader in two reads past 24 bits (a 24-bit
+  stream's side channel has 25), the arrays of align, gain staging,
+  riding and impulse responses within Sys.max_floatarray_length (2^21
+  floats there). What must differ by word size is in wide_32.ml and
+  wide_64.ml (VARIANTS='wide.ml'): FLAC's prediction (an int on 64-bit,
+  as before; an exact float on 32-bit, its 45-bit sums within 53) and
+  the 32-bit masks. The package is built once (64-bit); a pkg on an
+  i386 compiles its sources with wide_32.ml (mynos-nqm5's way; pkg-build
+  now takes a variant not generated in the source tree from its word
+  size's file). Checked: the tests on a 32-bit OCaml (the dev
+  container's) as on a 64-bit one; York Minster's 24-bit FLAC decoded
+  to the same samples, and a render of it with a tone, effects and a
+  return to the same loudness to four decimals (-15.5834 LUFS) on both;
+  on i386 MyNOS (QEMU, KVM) the x86-64-built package installed by pkg,
+  compiled there in 64 s, opening a WAV and that FLAC and measuring
+  the mix as on 64-bit. Bytecode is 20 to 40 times slower than native
+  (fxbench on x86-64): EQ, compressor, delay, reverb play live on a
+  few tracks; convolution and the cabinet do not keep up. The plugin
+  hosts are native and only in the 64-bit packages: mynos-dchy.34.
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with
