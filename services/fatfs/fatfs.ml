@@ -237,13 +237,6 @@ let load d =
     let cl = chain c in
     { dir = d; clus = cl; data = Bytes.concat Bytes.empty (List.map read_cluster cl) }
 
-let store l =
-  match l.dir with
-  | Root16 -> write_sectors root_start l.data
-  | Chain _ ->
-    List.iteri (fun i c -> write_cluster c (Bytes.sub l.data (i * cluster_bytes) cluster_bytes))
-      l.clus
-
 (* only the sector holding byte [off] of the directory: a file's entry
    changes at each of its writes, and the whole directory written each
    time made most of a small write's requests (mynos-ro7) *)
@@ -255,6 +248,13 @@ let store_sector l off =
       let per = cluster_bytes / bps in
       cluster_lba (List.nth l.clus (s / per)) + s mod per in
   write_sectors lba (Bytes.sub l.data (s * bps) bps)
+
+(* only the sectors holding bytes [first] to [last]: a new entry, or a
+   removed one, is a few slots, and the whole directory written each time
+   made creating N files write O(N^2) bytes (mynos-35jc: openssl's 5000 man
+   pages in one directory, over 700 MB written for a 9 MB package) *)
+let store_range l first last =
+  for s = first / bps to last / bps do store_sector l (s * bps) done
 
 let slots l = Bytes.length l.data / 32
 
@@ -479,14 +479,14 @@ let add_entry ?(renaming = -1) d name attr first =
   set_u16 b (short_off + 22) time;
   set_u16 b (short_off + 24) date;
   set_u16 b (short_off + 26) (first land 0xFFFF);
-  store l;
+  store_range l (32 * s) (short_off + 31);
   s + n
 
 (* mark an entry and its long name entries deleted *)
 let delete_entry d e =
   let l = load d in
   for i = e.first_slot to e.slot do set_u8 l.data (32 * i) 0xE5 done;
-  store l
+  store_range l (32 * e.first_slot) (32 * e.slot + 31)
 
 (* ---- open files ---- *)
 
@@ -719,7 +719,7 @@ let do_rename name target =
       let slot = add_entry ~renaming:(if d = d2 then e.slot else -1) d2 last2 e.attr e.first in
       let l = load d2 in
       set_u32 l.data (32 * slot + 28) e.size;
-      store l;
+      store_sector l (32 * slot + 28);
       (* the old entry, by its place: by name (case-insensitive) a rename
          that changes only the case would find the new one, delete it, and
          lose the file (mynos-qaw) *)
@@ -732,7 +732,7 @@ let do_rename name target =
         let p = match d2 with Chain c when c <> root_cluster -> c | _ -> 0 in
         set_u16 l.data (32 + 20) (p lsr 16);
         set_u16 l.data (32 + 26) (p land 0xFFFF);
-        store l
+        store_sector l (32 + 20)
       end
     end
 

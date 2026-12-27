@@ -3990,3 +3990,31 @@ three failures the wait is 1 s, until the drive answers.
 **Check.** tests/storage a second time, on a disk whose sector 1000 QEMU's
 blkdebug refuses to write (`BLKDEBUG` of run-qemu.sh).
 **Lesson.** Try each driver with a drive that says no.
+
+## 2026-12-27 — A whole directory for each new file (mynos-35jc)
+
+**Symptom.** On next, `pkg install` of pkgsrc's openssl (9 MB, 6690 files,
+some 5000 man pages in one folder) on a FAT32 disk had written 714 MB after
+7 minutes under KVM with virtio, and was not done; with the IDE disk it
+looked hung.
+
+**Diagnosis.** The bytes written grew with the square of the files: the
+directory's size was in every creation. `add_entry` loaded the directory,
+wrote one to twenty slots, and stored it back whole; `delete_entry`, a
+rename's new size and a moved folder's `..` the same. A directory of N long
+names is about 96 N bytes, so N files wrote some 48 N² bytes: 1.2 GB for
+openssl's man pages. 2026-12-04 (mynos-ro7) had fixed the same for a file's
+size at each write, and left the entries made and removed.
+
+**Fix.** `store_range`: only the sectors between the first and last byte
+changed, through `store_sector`; `store` is gone. 1000 files with long names
+in one folder of a fresh FAT32 disk, from MyNOS's OCaml toplevel, under KVM
+on the IDE disk: 140 s and 63 MB written before, 27 s and 1 MB after (the
+1000 entries and their FAT). The 27 s left are the directory read and
+parsed whole at each creation, from the cache: O(N²) in the processor, not on
+the disk.
+
+**Lesson.** The lesson of 2026-12-04 again, at the next size: measure with
+the directories a real disk has, and with the packages a real system
+installs.
+
