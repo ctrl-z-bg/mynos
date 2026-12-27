@@ -5926,3 +5926,23 @@ Lua, git and less on both.
 of its parts worked by chance (a variable that happened to match, a linker
 that happened to know x86-64).
 
+## 2026-12-27 — The i386's shared libc lacked the names of 32-bit times (mynos-7wqy.38)
+
+**Symptom.** pkgsrc's less, built shared for the i386, did not compile:
+"implicit declaration of function 'fchmod'". Static it did, and shared on
+x86-64 and AArch64.
+
+**Diagnosis.** less's configure had found no `stat` (`HAVE_STAT` unset),
+so it left out `<sys/stat.h>`. A configure test links `char stat();`: on
+the 32-bit processors musl's headers name the call `__stat_time64`, and
+`stat`, `time`, `mktime` and the rest are kept, for such links and older
+programs, in `compat/time32`. musl's own libc has them; ours did not:
+`build-libc.sh` took the objects of `obj/src` and `obj/ldso`, not
+`obj/compat`. 63 objects, on the i386 only (x86-64 and AArch64 have none).
+
+**Fix.** `obj/compat` taken too, where there is one. Lane a on the i386
+(tests/dyn) passes; pkgsrc's set for the i386 built again from scratch.
+
+**Lesson.** Making a library "musl's objects but ours" needs musl's list
+of objects, not a guess of it.
+

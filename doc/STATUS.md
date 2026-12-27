@@ -5783,4 +5783,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-27** — pkgsrc for the i386 and AArch64 (mynos-7wqy.38,
   `ports/pkgsrc/arch.sh`): Lua, zlib, less, git and its dependencies, static;
   git in 7 minutes on each; Lua, git and less run on MyNOS i386 and AArch64.
+- **2026-12-27** — The i386's shared libc has musl's names of 32-bit times
+  (`stat`, `time`, `mktime`: `obj/compat`), which configure tests link
+  (pkgsrc's less, shared, mynos-7wqy.38).
 

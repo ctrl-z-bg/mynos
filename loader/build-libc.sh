@@ -66,7 +66,10 @@ for p in $pids; do wait "$p"; done
 cd "$out/musl"
 ${cross}nm --defined-only -g "$out"/obj/*.lo | awk 'NF == 3 {print $3}' |
     grep -v '^__x86.get_pc_thunk' | sort -u > "$out/ours"          # (i386: gcc's, in every object)
-find obj/src obj/ldso -name '*.lo' | sort > "$out/all"
+# (obj/compat: the 32-bit processors' names of before 64-bit times, stat,
+# time, mktime..., which a program never calls but a configure test that
+# links "char stat();" looks for, as in musl's own libc; mynos-7wqy.38)
+find obj/src obj/ldso $( [ -d obj/compat ] && echo obj/compat ) -name '*.lo' | sort > "$out/all"
 ${cross}nm -A --defined-only -g $(cat "$out/all") 2>/dev/null | awk '{split($1, a, ":"); print a[1], $NF}' |
     awk 'NR == FNR {o[$1] = 1; next} ($2 in o) {print $1}' "$out/ours" - |
     sort -u | grep -v 'malloc/lite_malloc.lo\|signal/sigaction.lo' > "$out/left-out" || true
