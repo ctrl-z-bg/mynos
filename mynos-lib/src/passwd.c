@@ -31,6 +31,7 @@
 #include <unistd.h>
 #include <mynos.h>
 #include <mynos_wire.h>
+#include "inside.h"
 
 /* lines as /etc/passwd's and /etc/group's: name:x:uid:gid:gecos:home:shell and
    name:x:gid:members */
@@ -59,7 +60,8 @@ static int ask(int kind, wire_reader * r, mynos_msg_t ** msg)
 {
   wire_writer w;
   int port = mynos_registryLookUp("users"), c, ok = -1;
-  if (port < 0 || (c = mynos_connectToPort(port)) < 0) return -1;
+  __mynos_inside_begin();               /* (the request, connection to end: inside.h) */
+  if (port < 0 || (c = mynos_connectToPort(port)) < 0) { __mynos_inside_end(); return -1; }
   wire_writer_init(&w);
   wire_put_cstring(&w, "users/1");
   wire_put_int(&w, kind);
@@ -70,6 +72,7 @@ static int ask(int kind, wire_reader * r, mynos_msg_t ** msg)
   }
   wire_writer_free(&w);
   mynos_freeChannel(c);
+  __mynos_inside_end();
   return ok;
 }
 

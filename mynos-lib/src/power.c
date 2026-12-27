@@ -17,6 +17,7 @@
 #include <sys/reboot.h>
 #include <mynos.h>
 #include <mynos_wire.h>
+#include "inside.h"
 
 /* one request of power/1 (0: shutdown, 1: reboot); 0, or -1 with errno */
 static int power_call(int kind)
@@ -26,13 +27,15 @@ static int power_call(int kind)
   mynos_msg_t * msg = NULL;
   int port = mynos_registryLookUp((char *)"power"), ch, ok;
   if (port < 0) { errno = ENOSYS; return -1; }
-  if ((ch = mynos_connectToPort(port)) < 0) { errno = EIO; return -1; }
+  __mynos_inside_begin();               /* (the request, connection to end: inside.h) */
+  if ((ch = mynos_connectToPort(port)) < 0) { __mynos_inside_end(); errno = EIO; return -1; }
   wire_writer_init(&w);
   wire_put_cstring(&w, "power/1");
   wire_put_int(&w, kind);
   ok = !w.error && mynos_send(ch, w.buf, w.len, 0) >= 0 && mynos_recv(ch, &msg, 0, 0) >= 0;
   wire_writer_free(&w);
   mynos_freeChannel(ch);
+  __mynos_inside_end();
   if (!ok) { errno = EIO; return -1; }
   wire_reader_init(&r, msg->start, msg->size);
   ok = wire_get_int(&r) == 0 && !r.error;

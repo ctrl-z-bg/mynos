@@ -297,7 +297,7 @@ WebAssembly-heavy page with and without.
   2.5-3 (the kernel is in it), and is rare. These are loops made of memory
   accesses: what a page gains is to be measured in jsd-v8 (mynos-86ws).
 
-## A signal to a given thread: the design (2026-12-27, mynos-m3mx.9, for the owner)
+## A signal to a given thread: the design (2026-12-27, mynos-m3mx.9, approved by the owner the same day)
 
 **Why.** A signal from outside, or from another thread (`pthread_kill`,
 `tgkill`), runs today on libmynos's signal thread, or in the main thread
@@ -362,6 +362,31 @@ which mask stay libmynos's.
 - Signals to the process (`kill`) stay as they are: the signal thread, or
   the main thread while it waits.
 
+**Added after the approval: a handler never in the middle of libmynos**
+(Cesare's, on the bead, 2026-12-27). On Linux read, write and poll are in
+the kernel, and a handler that interrupts a thread never finds them half
+done. Here they are in libmynos, under its mutexes (`rw_lock[fd]`,
+`mtab_lock`, `dups_lock`, `blocks_lock` in fileio.c; event.c's, socket.c's,
+pty.c's, signals.c's own), and one of its calls is several of the
+kernel's: a thread "given it at the call's return" is, as a rule, still in
+libmynos with a lock held. A handler that used the same descriptor, or
+needed a lock its thread holds, would wait for itself for good (Wine's
+SIGUSR1 handler writes to and reads from wineserver's pipes); one that
+jumped out (dash) would leave the lock closed and the call half done. So:
+
+- a count for each thread, "inside libmynos", raised where such a lock is
+  taken (or at the entry of the calls that take them), lowered on the way
+  out;
+- the entry for a record whose what is *signal* looks at it: above 0, the
+  signal goes in the thread's held set and the thread resumes at once;
+  when the count goes back to 0, the thread runs the handler itself, as for
+  a signal unblocked. Nothing more in the kernel;
+- the context the handler sees is then the way out of the call: for Wine,
+  a thread "in a call", as on Linux. A call that waits with a lock held (a
+  read of a pipe) gives the signal at its end anyway;
+- musl's own locks (malloc, stdio) are as on Linux: a handler must not use
+  them.
+
 **Not in this:** waking a thread that waits in a call to a service (a read
 of a pipe, `waitpid`): to cut that short without losing what the service
 already did takes a "cancel" in the services' protocols. Wine's threads
@@ -381,5 +406,73 @@ handler until told (SuspendThread's way), the thread stopped meanwhile;
 `longjmp` out of a computing thread; a signal blocked in the thread, run at
 its unblock; a thread in poll and one in nanosleep, ended with EINTR; a
 thread in a call, given it at the call's return; the target on another
-processor, thousands of times, 4 processors; `handler_masks` and the rest
-of tests/posix unchanged; a program that never asks: today's behaviour.
+processor, thousands of times, 4 processors; a thread that reads and
+writes one descriptor in a loop, interrupted thousands of times by a
+handler that writes to the same descriptor; a `longjmp` out of a handler
+that came during a read, then another read of the same descriptor (both
+Cesare's); `handler_masks` and the rest of tests/posix unchanged; a
+program that never asks: today's behaviour.
+
+### As implemented (2026-12-27, branch signals-thread, x86-64)
+
+- **The kernel** (`fault.c`): `tgkill` of a process that said so
+  (`MYNOS_FAULTS_SET` with `MYNOS_FAULTS_THREADS`, which libmynos gives as
+  soon as a signal other than the five faults has a handler) puts the
+  signal in the thread's set (`sigDivert` in its record) and, if the thread
+  runs on another processor, sends that processor an IPI. On the way back
+  to the program (`trap_return`, entry.asm) `fault_divert` hands the first
+  of the set as a record whose what is `MYNOS_FAULT_SIGNAL`, its number,
+  and the sender's pid in `error`. A record that cannot be written: the
+  process's signal, as `kill`. `MYNOS_FAULTS_KILL` (native 51, 3) does the
+  same for the caller's own thread whose thread pointer is given:
+  `pthread_kill` has musl's `pthread_t`, not a tid. Not copied by fork,
+  emptied by exec. The i386 and AArch64 keep the process's signal for now
+  (no `ARCH_FAULT_DIVERT`).
+- **libmynos**: faults.c's entry gives such a record to signals.c, which
+  runs the handler there (`act_in`, with the record's registers as the
+  context; what the handler changes, the thread has) or holds it for the
+  thread. Held while the thread blocks it, or is inside libmynos; run at
+  the unblock or at the way out. The thread's mask is its own for these:
+  the main thread's is `blocked`, another's `own_mask`, and `during[]`
+  (the count for signals sent to the process) is not touched, so a handler
+  may jump out.
+- **"Inside libmynos" took more than the locks** (inside.h). The tests
+  showed two more places a handler must not come in, both where Linux has
+  a system call:
+  - *a request to a service, from the connection to its end*: connect,
+    send, receive, free. The kernel keeps a thread's state for them (its
+    semaphore, its last channel), which a handler's own request in between
+    takes: the worker's write ended with EIO. Each such sequence in
+    libmynos is counted (fileio.c's `call`, and those of registry, users,
+    passwd, power, socket, sound), from the connection to the channel's
+    end;
+  - *the allocator*: libmynos's calls allocate (a request's buffers), and a
+    handler's write, coming while its thread was in musl's malloc, waited
+    for that lock for good. libmynos's malloc, free and realloc
+    (safe_alloc.c) are counted.
+  The mutexes are counted by inside.h's lock and unlock in every file of
+  libmynos that has them.
+- **Checks**, tests/posix, `thread_signals`, on /tmp and on FAT: a
+  computing thread interrupted about 120 times from another processor, its
+  result right, each run on it; a register changed by the handler; a thread
+  stopped in its handler and going on after; `siglongjmp` out of a
+  computing thread; a signal blocked in the thread, run at its unblock; a
+  thread in a read, not cut short, given it after; Cesare's two (one
+  descriptor written and read 20,000 times while the handler writes to it
+  about 250 times, every byte there; `siglongjmp` out of one that came
+  during a read, then a read again); and from another process, `tgkill`
+  as wineserver's, on the right thread with the sender's pid. Twelve runs
+  in a row (six boots, two disks each) all passed.
+- **Static programs only, for now.** In `libc.mynos.2.so` libmynos's
+  thread-local data is not there (`__tls_get_addr` gives NULL: the
+  sigaltstack fault, mynos-m3mx.2), and the count and the held signals are
+  thread-local: there `MYNOS_FAULTS_THREADS` is never asked, and a dynamic
+  program's signals stay the process's, as before. Nothing is counted
+  either until a program takes signals by thread (its first handler of a
+  signal other than the five faults): a dynamic program's loader allocates
+  before its thread pointer is set, and the first suite run caught that
+  (tests/dyn). Wine is dynamic: it needs mynos-m3mx.2 first.
+- **A program's own requests** (a port that talks to services with
+  `mynos_send` and `mynos_recv` itself, not through libmynos) are not
+  counted: such a program that also takes signals sent to its threads
+  must block them around those, or use libmynos's calls.

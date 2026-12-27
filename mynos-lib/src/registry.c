@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <string.h>
+#include "inside.h"
 
 /* All services start together at boot, so a client can run before the
    registry has opened its port: retry for up to two seconds. */
@@ -37,15 +38,18 @@ static int registry_call(wire_writer * w, wire_reader * r, mynos_msg_t ** msg)
 {
   int channel;
   if (w->error) { wire_writer_free(w); return MYNOS_ERR_FULL; }
+  __mynos_inside_begin();               /* (the request, connection to end: inside.h) */
   channel = connectToRegistry();
-  if (channel < 0) { wire_writer_free(w); return channel; }
+  if (channel < 0) { __mynos_inside_end(); wire_writer_free(w); return channel; }
   mynos_send(channel, w->buf, w->len, 0);
   wire_writer_free(w);
   if (mynos_recv(channel, msg, 0, 0) < 0) {
     mynos_freeChannel(channel);
+    __mynos_inside_end();
     return MYNOS_ERR_BROKEN;
   }
   mynos_freeChannel(channel);
+  __mynos_inside_end();
   wire_reader_init(r, (*msg)->start, (*msg)->size);
   if (wire_get_int(r) != 0) {           /* Error: taken, not found, invalid */
     mynos_freeMsg(msg);
@@ -95,7 +99,8 @@ static int whose_name(const char * name, const char * at, char * out)
   long long n, k, number, found = -1;
   int port = mynos_registryLookUp("users"), c;
 
-  if (port < 0 || (c = mynos_connectToPort(port)) < 0) return MYNOS_ERR_INVALID;
+  __mynos_inside_begin();               /* (the request, connection to end: inside.h) */
+  if (port < 0 || (c = mynos_connectToPort(port)) < 0) { __mynos_inside_end(); return MYNOS_ERR_INVALID; }
   wire_writer_init(&w);
   wire_put_cstring(&w, "users/1");
   wire_put_int(&w, 0);
@@ -114,6 +119,7 @@ static int whose_name(const char * name, const char * at, char * out)
   }
   wire_writer_free(&w);
   mynos_freeChannel(c);
+  __mynos_inside_end();
   if (found < 0 || snprintf(out, MAXNAMELEN + 1, "%.*s@%lld", (int)(at - name), name, found) > MAXNAMELEN)
     return MYNOS_ERR_INVALID;
   return 0;

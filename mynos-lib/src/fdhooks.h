@@ -205,7 +205,13 @@ int __mynos_number(int of);
 
 /* signals.c and faults.c */
 struct sigaction;
-void __mynos_faults_handled(int any);
+/* sigaction's: whether any of the five has a handler, and any other (then
+   signals sent to a thread go to it, mynos-m3mx.9) */
+void __mynos_faults_handled(int faults, int others);
+/* signals.c, a record of a signal sent to this thread (faults.c): run now
+   (1, then __mynos_thread_act) or held (0) */
+int __mynos_thread_now(int sig, int from);
+void __mynos_thread_act(int sig, int from, void * uc);   /* (a ucontext_t) */
 
 /* for epoll's edges (event.c): POLLIN or POLLOUT set for what was opened
    when a read or a write of it took or gave less than it was asked */

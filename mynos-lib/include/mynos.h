@@ -310,6 +310,13 @@ int mynos_inGroup(const struct mynos_identity * id, unsigned int group);
 #define MYNOS_FAULTS_SET    0
 #define MYNOS_FAULTS_STACK  1
 #define MYNOS_FAULTS_RESUME 2
+/* MYNOS_FAULTS_SET's b: signals sent to one of the threads (tgkill) go to
+   that thread, as records whose what is MYNOS_FAULT_SIGNAL (x86-64 for
+   now; elsewhere they stay the process's) */
+#define MYNOS_FAULTS_THREADS 1
+/* the caller's thread whose thread pointer (x86-64: FS's base) is a given
+   signal b, as tgkill would (pthread_kill) */
+#define MYNOS_FAULTS_KILL   3
 #define MYNOS_FAULT_NOTHING_THERE 1     /* an access: no memory at addr */
 #define MYNOS_FAULT_NOT_ALLOWED   2     /* memory, but not for this */
 #define MYNOS_FAULT_PROTECTION    3     /* no address: a privileged instruction... */
@@ -317,6 +324,8 @@ int mynos_inGroup(const struct mynos_identity * id, unsigned int group);
 #define MYNOS_FAULT_ARITHMETIC    5
 #define MYNOS_FAULT_TRAP          6     /* a breakpoint */
 #define MYNOS_FAULT_ALIGNMENT     7
+#define MYNOS_FAULT_SIGNAL        8     /* not a fault: a signal sent to the thread
+                                         (number), by error's pid (tgkill) */
 struct mynos_fault {
   unsigned int what, number, error, pad;  /* the processor's number and word for it */
   unsigned long addr, pad2;
