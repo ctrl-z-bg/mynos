@@ -26,6 +26,8 @@ conf() {
 conf "MYNOS_SHARED=	$shared"
 trap 'conf "${keep:-MYNOS_SHARED=	yes}"' EXIT
 cp -r /mynos/ports/pkgsrc/mk/. pkgsrc/mk/
+cp -r /mynos/ports/pkgsrc/pkgs/. pkgsrc/     # (MyNOS's own packages: devel/sdl2-compat)
+sh /mynos/ports/pkgsrc/localpatches.sh /t/localpatches > /dev/null
 # (a run of the other kind before: its cross libtool and work folders go)
 if [ "$(cat /t/arch-kind-$arch 2>/dev/null)" != "$shared" ]; then
   pkg_delete cross-libtool-base-MyNOS-2.0-$arch > /dev/null 2>&1

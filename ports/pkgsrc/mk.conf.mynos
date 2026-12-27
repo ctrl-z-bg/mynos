@@ -49,9 +49,16 @@ LDFLAGS+=	-Wl,--allow-multiple-definition	# its getopt and musl s, static
 .endif
 .endif
 
-# libjpeg-turbo (Emacs with X): its own switch for shared libraries
-.if ${PKGPATH} == "graphics/libjpeg-turbo"
+# libjpeg-turbo (Emacs with X): its own switch for shared libraries, off
+# only in a static build (MyNOS.mk's BUILD_SHARED_LIBS does not reach it)
+.if ${PKGPATH} == "graphics/libjpeg-turbo" && ${MYNOS_SHARED:Uyes} == "no"
 CMAKE_CONFIGURE_ARGS+=	-DENABLE_SHARED=OFF
+.endif
+# and its SIMD only on the x86-64: CMake, which pkgsrc does not tell the
+# target's processor, takes the build machine's (the AArch64's link met SSE)
+# (CROSS_MACHINE_ARCH: arch.sh's; MACHINE_ARCH is not the target's yet here)
+.if ${PKGPATH} == "graphics/libjpeg-turbo" && ${CROSS_MACHINE_ARCH:Ux86_64} != "x86_64"
+CMAKE_CONFIGURE_ARGS+=	-DWITH_SIMD=OFF
 .endif
 
 # Emacs with X: static X libraries do not bring the ones they need.
@@ -93,4 +100,41 @@ CHECK_FILES_SKIP+=	${PREFIX}/lib/libtcl86.so
 CONFIGURE_ARGS.MyNOS+=	ac_sys_system=Linux
 CONFIGURE_ARGS.MyNOS+=	--with-openssl=${CROSS_DESTDIR}${BUILDLINK_PREFIX.openssl}
 CONFIGURE_ARGS.MyNOS+=	ac_cv_file__dev_ptmx=yes ac_cv_file__dev_ptc=no
+.endif
+# (mynos-7wqy.41) pkgsrc's local patches: ports/pkgsrc/localpatches.sh makes
+# them (SDL3's MyNOS drivers, from ports/sdl3)
+LOCALPATCHES=	/t/localpatches
+.if ${PKGPATH:U} == "devel/SDL3"
+# MyNOS's display and sound drivers (ports/sdl3, doc/decisions/sdl3.md), none
+# of Linux's or X's
+PKG_OPTIONS.SDL3=	-alsa -dbus -jack -opengl -libusb -pulseaudio -x11 -libdrm -wayland
+CMAKE_CONFIGURE_ARGS+=	-DSDL_MYNOS=ON -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_OFFSCREEN=OFF
+CMAKE_CONFIGURE_ARGS+=	-DSDL_OSS=OFF -DSDL_DISKAUDIO=OFF -DSDL_SNDIO=OFF -DSDL_PIPEWIRE=OFF
+CMAKE_CONFIGURE_ARGS+=	-DSDL_CAMERA=OFF -DSDL_HIDAPI=OFF -DSDL_LIBUDEV=OFF -DSDL_IBUS=OFF
+CMAKE_CONFIGURE_ARGS+=	-DSDL_GPU=OFF -DSDL_RENDER_GPU=OFF -DSDL_VULKAN=OFF -DSDL_RENDER_VULKAN=OFF
+CMAKE_CONFIGURE_ARGS+=	-DSDL_LIBURING=OFF -DSDL_DLOPEN_NOTES=OFF -DSDL_RPATH=OFF
+CMAKE_CONFIGURE_ARGS+=	-DSDL_FRIBIDI=OFF -DSDL_LIBTHAI=OFF
+.endif
+# MyNOS's SDL2 is sdl2-compat over SDL 3 (ports/pkgsrc/pkgs/devel/sdl2-compat,
+# a package named SDL2): what needs devel/SDL2 takes it
+BUILDLINK_PKGSRCDIR.SDL2=	../../devel/sdl2-compat
+# DOSBox-X on MyNOS's SDL: no X11, OpenGL or ALSA; no ffmpeg (video capture
+# only, and the biggest of its dependencies); mynos-7wqy.41
+PKG_OPTIONS.dosbox-x=	-x11 -opengl -alsa -ffmpeg
+# ScummVM's configure runs the program it compiles unless --host says it is
+# a cross build; mynos-7wqy.41
+.if ${PKGPATH:U} == "games/scummvm"
+CONFIGURE_ARGS.MyNOS+=	--host=${MACHINE_GNU_PLATFORM}
+.endif
+# DOSBox-X's dosbox.h uses mode_t without sys/types.h, which glibc's other
+# headers bring and musl's do not
+.if ${PKGPATH:U} == "emulators/dosbox-x"
+CPPFLAGS+=	-include sys/types.h -include fcntl.h -D_LARGEFILE64_SOURCE	# (open: glibc's sys/file.h brings fcntl.h; fopen64: musl defines it only so)
+CFLAGS+=	-Wno-error=incompatible-pointer-types	# (its speexdsp: an error since gcc 14)
+LIBS+=		-liconv	# (its configure finds GNU libiconv, lame's, and links it only in its test)
+.endif
+# fluidsynth (ScummVM's and DOSBox-X's MIDI): no OpenMP, whose libgomp.so
+# MyNOS does not have (the programs stopped at load: GOMP_parallel)
+.if ${PKGPATH:U} == "audio/fluidsynth"
+CMAKE_CONFIGURE_ARGS+=	-Denable-openmp=OFF
 .endif

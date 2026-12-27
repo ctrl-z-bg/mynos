@@ -5851,3 +5851,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   without room or interrupted, nothing of it stays, and an older version is kept where it
   can be. python313 (46.7 MB) installed by pkg on the i386, and its check run.
   tests/pkgbig, i386, FAT and ext2; tests/gunzip on the host.
+- **2026-12-27** — ScummVM 2026.3.0 and DOSBox-X 0.84.3 through pkgsrc (mynos-7wqy.41), shared,
+  with SDL3's MyNOS drivers (local patches from ports/sdl3) and sdl2-compat for SDL2 programs:
+  33 packages under them. On MyNOS itself: x86-64 (pkg installs the 35, boot and install under
+  5 minutes) and i386 (unpacked: mynos-7wqy.44) open both windows in the graphical session;
+  AArch64 (emulated) prints both versions. Cesare tried DOSBox-X on the x86-64. Fixed on the way:
+  SDL3's driver swapped the buffer of a program drawing on its surface (DOSBox-X's text half
+  old, JOURNAL-next); libssp_nonshared and libatomic linked in; libjpeg-turbo shared and without
+  SIMD off the x86-64; DOSBox-X's x86 dynamic core off on the i386 (a text relocation).
+  `ports/pkgsrc/tryboot-sdl.sh` runs the trial; doc/decisions/pkgsrc.md, doc/guides/pkgsrc.md.
+- **2026-12-27** — pkgin in MyNOX beside pkg, one registry (mynos-bn2u, Cesare's decision on
+  an RFC: doc/decisions/pkgsrc.md). Step 1 (mynos-bn2u.1): the pkgsrc repository has
+  `pkg_summary.gz` for the x86-64 (tools/pkg-build-pkgsrc.sh); pkgsrc's REQUIRES come from a
+  `mynos-ldd` of tooldir.sh, not the build machine's ldd, which listed Linux's libraries.
+
