@@ -56,6 +56,7 @@
 #include <sys/random.h>
 #include <sys/uio.h>
 #include <sys/file.h>
+#include <sys/auxv.h>
 #include <math.h>
 #include <termios.h>
 #include <mynos.h>
@@ -1786,6 +1787,7 @@ int fcntl(int fd, int cmd, ...)
 static void (*exit_hook)(void);
 static void close_pipes(void);
 static void mappings_forked(void);
+static void mappings_told(int child);
 static int fs_share(int slot, int fd, int own);
 static int sync_pos(int slot);
 
@@ -2751,9 +2753,10 @@ static int taken(int slot)
 static void parent_forked(void)
 {
   int i, last = -1, e = errno, pid, tries;
-  for (i = 0; i < FD_MAX; i++) if (files[i].used && files[i].given >= 0) last = i;
-  if (last < 0 && !__mynos_sock_ops) return;
   pid = children ? new_child() : -1;
+  if (pid > 0) mappings_told(pid);
+  for (i = 0; i < FD_MAX; i++) if (files[i].used && files[i].given >= 0) last = i;
+  if (last < 0 && !__mynos_sock_ops) { errno = e; return; }
   /* the child takes them in order, the files then the sockets: 10 s at
      most, on a machine that has much else to do */
   for (tries = 0; pid >= 0 && tries < 10000; tries++) {
@@ -4209,6 +4212,30 @@ static struct {
                                    written, or something else mapped there */
 } pmaps[PAGER_MAPS];
 
+/* this program and its libc mapped through pagerd by ld-mynos, before we
+   were there to note it (AT_BASE: the libc's place, which ld-mynos tells a
+   dynamic program): pagerd has regions of ours that pmaps does not list.
+   A fork's child must have them too, even if it never maps a file itself
+   (mynos-m3mx.3) */
+static int loader_mapped;
+
+__attribute__((constructor)) static void loader_maps(void)
+{
+  if (getauxval(AT_BASE)) {
+    loader_mapped = 1;
+    __mynos_fork_ready();
+  }
+}
+
+/* whether pagerd has regions of ours */
+static int pager_mapped(void)
+{
+  int i;
+  if (loader_mapped) return 1;
+  for (i = 0; i < PAGER_MAPS; i++) if (pmaps[i].at != NULL) return 1;
+  return 0;
+}
+
 #define PAGES_UP(n) (((n) + 4095) & ~(size_t)4095)
 
 /* of the mappings that have some of it: not the file's any more, there */
@@ -4482,12 +4509,29 @@ static void mappings_forked(void)
   wire_writer w;
   wire_reader r;
   mynos_msg_t * msg;
-  int i;
-  for (i = 0; i < PAGER_MAPS && pmaps[i].at == NULL; i++) ;
-  if (i == PAGER_MAPS) return;
+  if (!pager_mapped()) return;
   wire_writer_init(&w);
   wire_put_cstring(&w, PAGER_PROTOCOL);
   wire_put_int(&w, 7);                               /* forked */
+  if (pager_request(&w, &r, &msg) == 0) mynos_freeMsg(&msg);
+}
+
+/* the parent, in its fork: pagerd told that the child has our mappings
+   too, while we are there yet. The child tells it as well (above), but a
+   parent that ends at once (a server gone to the background) may be gone
+   by then, and its regions with it, the child still using their pages
+   (mynos-m3mx.3). A pagerd of before forked_child refuses it: the
+   child's word then, as before */
+static void mappings_told(int child)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  if (!pager_mapped()) return;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, PAGER_PROTOCOL);
+  wire_put_int(&w, 14);                              /* forked_child */
+  wire_put_int(&w, child);
   if (pager_request(&w, &r, &msg) == 0) mynos_freeMsg(&msg);
 }
 

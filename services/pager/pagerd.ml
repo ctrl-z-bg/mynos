@@ -20,7 +20,7 @@
 
    Two threads: the service (map, alloc, sync, unmap, stats, budget) and
    the pages. A page is named by its token: each region has a range of
-   them, and a fork's child has its parent's (Forked). A region lasts until
+   them, and a fork's child has its parent's (Forked_child, Forked). A region lasts until
    each who has it unmaps it or ends. *)
 
 type mode = Pager.mode
@@ -368,7 +368,27 @@ let shared_memory caller pages =
   Mutex.protect lock (fun () ->
       new_region caller pages (Kept { o = Cache.memory (); first = 0; mode = Pager.Shared }))
 
-(* a fork's child: its parent's regions, and what the parent maps of them *)
+(* a fork's child: its parent's regions, and what the parent maps of them
+   (under the lock) *)
+let attach parent child =
+  List.iter (fun r ->
+      if List.mem parent r.owners && not (List.mem child r.owners) then begin
+        r.owners <- child :: r.owners;
+        match r.kind with
+        | Own -> ()
+        | Kept { o; first; _ } ->
+          for i = 0 to r.pages - 1 do
+            match Hashtbl.find_opt o.Cache.pages (first + i) with
+            | Some p ->
+              List.iter (fun (q, page, t) ->
+                  if q = parent && t = r.token + i then p.Cache.maps <- (child, page, t) :: p.maps) p.maps
+            | None -> ()
+          done
+      end) !regions
+
+(* told by the child (programs of before forked_child). Its parent may have
+   ended already, and its regions gone with it while the child still has
+   their pages: its parent is 0 then, and the child gets nothing. Hence: *)
 let forked (caller : Ipc.caller) =
   match List.find_opt (fun p -> p.Mynos.p_pid = caller.pid) (Mynos.processes ()) with
   | None -> ()
@@ -376,20 +396,27 @@ let forked (caller : Ipc.caller) =
     Mutex.protect lock (fun () ->
         forget_dead ();
         owner caller.pid;
-        List.iter (fun r ->
-            if List.mem parent r.owners && not (List.mem caller.pid r.owners) then begin
-              r.owners <- caller.pid :: r.owners;
-              match r.kind with
-              | Own -> ()
-              | Kept { o; first; _ } ->
-                for i = 0 to r.pages - 1 do
-                  match Hashtbl.find_opt o.Cache.pages (first + i) with
-                  | Some p ->
-                    List.iter (fun (q, page, t) ->
-                        if q = parent && t = r.token + i then p.Cache.maps <- (caller.pid, page, t) :: p.maps) p.maps
-                  | None -> ()
-                done
-            end) !regions)
+        attach parent caller.pid)
+
+(* told by the parent, in its fork, before it can end (mynos-m3mx.3:
+   wineserver's child, gone to the background, lost its program's pages to
+   the shared memory it mapped next, whose tokens they were again). A child
+   of the caller's that has not become another program yet: it began with
+   its parent's count of them (the kernel copies it), so it is that one
+   whose regions are the parent's, and forget_dead lets them go when it
+   changes *)
+let forked_child (caller : Ipc.caller) child =
+  match List.find_opt (fun p -> p.Mynos.p_pid = child) (Mynos.processes ()) with
+  | Some { Mynos.parent; _ } when parent = caller.pid && child <> caller.pid ->
+    Mutex.protect lock (fun () ->
+        forget_dead ();
+        let n = times caller.pid in
+        if n >= 0 && times child = n then begin
+          owner caller.pid;
+          Hashtbl.replace programs child n;
+          attach caller.pid child
+        end)
+  | _ -> ()
 
 let find_region (caller : Ipc.caller) page =
   match List.find_opt (fun r -> r.page = page && List.mem caller.pid r.owners) !regions with
@@ -469,6 +496,7 @@ let () =
             Mutex.protect lock (fun () -> new_region caller pages Own)
           | Pager.Shared_memory pages -> shared_memory caller pages
           | Pager.Forked -> forked caller
+          | Pager.Forked_child child -> forked_child caller child
           | Pager.Map_at (f, how) -> map_at caller f how
           | Pager.Map_lent (f, part, how) -> map_lent caller f part how
           | Pager.Read_at (l, pos, most) ->

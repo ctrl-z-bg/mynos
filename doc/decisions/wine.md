@@ -102,6 +102,15 @@ thread's record. The user's value is the one `swapgs` hides in
 the next thread's. Some tens of lines in one architecture. It is
 mechanism, which is what the kernel is for.
 
+**Done 2026-12-27 (mynos-m3mx.5), on the owner's word.** `gs_base` in the
+x86-64 thread's record, copied for a new thread and a fork's child (as
+Linux), 0 after `execve`; the switch writes `MSR_KERNEL_GS_BASE` only when
+the two threads' differ, so nothing changes for programs that never set it.
+An address outside a program's space is refused (EPERM), for `ARCH_SET_FS`
+too, which until then wrote any value in the register: one not canonical
+made `wrmsr` fault in the kernel. tests/smp/gsbase: 12 threads on 4
+processors, each with its block at GS, 300,000 reads each.
+
 ### 5. A signal to a given thread: the kernel's frame of signals.md phase 2
 
 `SuspendThread` from another thread needs the target interrupted *where it
@@ -233,7 +242,14 @@ links Wine makes, `dosdevices/c:` and `z:`):
    steps (a shared mapping of a /tmp file, code on pages run late, a fork)
    do not show it. Left for MyNOS (mynos-m3mx.3). With every page of the
    program read once at its start (a constructor, for the trial only),
-   wineserver runs.
+   wineserver runs. **Found and fixed 2026-12-27**: pagerd's, not the
+   page's. wineserver goes to the background (it forks, its first process
+   ends at once); pagerd had not been told that the child has the
+   regions ld-mynos made (libmynos knew only its own mappings, and a
+   child's word may come after its parent ended), let them go with the
+   parent, and gave their tokens to the shared memory the child mapped
+   next, whose zeros the child's code then got. The parent now tells
+   pagerd in its fork (pager.md, D); tests/dyn's orphan.
 4. **The client dies** in `init_thread_pipe`: `sigaltstack()` of
    `libc.mynos.2.so` faults in any dynamic program, a five-line one too
    (its libmynos thread-local variable, `__tls_get_addr` gives NULL;

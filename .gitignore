@@ -205,6 +205,7 @@ tests/smp/heap
 tests/smp/clock
 tests/smp/argrace
 tests/smp/ipchigh
+tests/smp/gsbase
 tests/smp/argchild
 tests/smp/argchild.h
 services/vc/vchiqd
@@ -215,6 +216,7 @@ loader/ld-mynos
 loader/out/
 tests/dyn/dyn
 tests/dyn/plain
+tests/dyn/orphan
 tests/dyn/ocamlrun
 *.so
 /tests/ext2/links

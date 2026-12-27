@@ -5726,3 +5726,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   C-z: kill(0, SIGTSTP)): the kernel's signal call takes the caller off the
   processor until SIGCONT instead of refusing (mynos-7wqy.42). Emacs's C-z
   in MyNOX works; a test in tests/posix.
+- **2026-12-27** — Wine's two MyNOS fixes (mynos-m3mx): a fork's child that
+  outlived its parent at once (wineserver gone to the background) lost its
+  program's pages: pagerd let the parent's regions go and gave their tokens
+  to the next mapping, whose zeros the child's code got. libmynos now counts
+  what ld-mynos mapped, and the parent tells pagerd in its fork
+  (`Forked_child`; pager.md, D; tests/dyn's orphan; mynos-m3mx.3). And GS's
+  base for each thread on x86-64 (`ARCH_SET_GS`/`ARCH_GET_GS`), an address
+  outside the program's space refused for FS too (tests/smp/gsbase;
+  mynos-m3mx.5).
+- **2026-12-27** — `selfstop` (mynos-7wqy.42) into next: whole round on b1d6a637, i386
+  608 ok, x86-64 649 with MyNOX's, aarch64 631, 0 FAIL. abfe9b50 came meanwhile and was
+  merged, not checked again: it is in the next round.
