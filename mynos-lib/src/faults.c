@@ -233,7 +233,8 @@ static void what_signal(const struct mynos_fault * r, siginfo_t * si)
   si->si_addr = addr;
 }
 
-/* 0: no handler will have it */
+/* 0: no handler will have it; 2: a signal sent to this thread run, the
+   count raised by act_in till the record's end (signals.c) */
 static __attribute__((noinline)) int handle(struct mynos_fault * r, ucontext_t * u, char * fp)
 {
   struct sigaction a;
@@ -243,7 +244,8 @@ static __attribute__((noinline)) int handle(struct mynos_fault * r, ucontext_t *
     /* not a fault: a signal sent to this thread (mynos-m3mx.9), run here
        with these registers, or held for it (signals.c); the thread goes on
        as the handler left them */
-    if (__mynos_thread_now((int)r->number, (int)r->error)) {
+    int ran = __mynos_thread_now((int)r->number, (int)r->error);
+    if (ran) {
       to_context(r, u, fp);
       u->uc_stack = other;
       pthread_sigmask(SIG_SETMASK, NULL, &u->uc_sigmask);
@@ -251,7 +253,7 @@ static __attribute__((noinline)) int handle(struct mynos_fault * r, ucontext_t *
       of_context(r, u);
     }
     errno = e;
-    return 1;
+    return ran ? 2 : 1;
   }
   memset(&si, 0, sizeof si);
   what_signal(r, &si);
@@ -281,12 +283,17 @@ ENTRY void __mynos_fault_begin(struct mynos_fault * r)
   fp = (char *)(((uintptr_t)__builtin_alloca(FP_SIZE() + 64) + 63) & ~(uintptr_t)63);
   fp_keep(fp);
 #endif
-  if (!handle(r, &u, fp)) {
+  i = (unsigned int)handle(r, &u, fp);
+  if (!i) {
     mynos_faultCall(MYNOS_FAULTS_SET, 0, 0);
 #if !defined(__aarch64__)
     if (r->number == 3) PC(r)--;        /* (int3 again, not what follows it) */
 #endif
   }
+  /* a signal sent to this thread run: what came meanwhile, held, runs now,
+     one after the other on this record (inside.h's last unlock), before the
+     interrupted code's floating point comes back */
+  if (i == 2) __mynos_thread_record_done();
   fp_back(fp);
   __mynos_syscall(51, MYNOS_FAULTS_RESUME, (long)r, 0, 0, 0);
   /* an address no program has: it faults here instead, with nobody to ask */
@@ -300,12 +307,6 @@ void __mynos_faults_handled(int faults, int others)
 {
   static int set = 0;
   int now;
-#ifdef MYNOS_SHARED
-  /* not in the shared libc yet: its thread-local data, which the count and
-     the held signals are, is not there in a dynamic program (mynos-m3mx.2);
-     signals sent to a thread stay the process's there */
-  others = 0;
-#endif
   now = (faults ? 1 : 0) | (others ? 2 : 0);
   if (now == set) return;
 #if !defined(__aarch64__)

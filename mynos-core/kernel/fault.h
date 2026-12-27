@@ -25,7 +25,7 @@ struct fault_record {
   struct frame regs;
 };
 
-int fault_hand(struct frame * f, uint32_t what, uint32_t number, uint32_t error, vaddr_t addr);
+vaddr_t fault_hand(struct frame * f, uint32_t what, uint32_t number, uint32_t error, vaddr_t addr);
 long fault_call(struct frame * f, uint32_t op, vaddr_t a, vaddr_t b);
 
 /* a signal to one thread of a process (tgkill): -errno as Linux's */

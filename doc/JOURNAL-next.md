@@ -5982,3 +5982,32 @@ load part alone too. With KVM, none of 28. The kernel could hold back a thread's
 next signal until the program says that the last record is dealt with (the
 mask set, or the registers taken back), as Linux sets the mask and the
 frame in one step. Until then the suite's thsig fails at times on x86-64.
+
+## 2026-12-27 — Python through pkgsrc (mynos-7wqy.40)
+
+**What.** pkgsrc's Python 3.13, shared, for MyNOS: in MyNOX pkg installs
+it with its 16 packages, and OpenSSL, sqlite3, ctypes, decimal, lzma,
+threads, a child process and ndbm work.
+
+**Four things in the way**, each its own cause:
+- pkgsrc tells Python's configure `ac_sys_system=MyNOS`; configure knows
+  no such system and fell back on what fits none: a static libpython, its
+  extension modules linked by a bare `ld` (undefined references). MyNOS is
+  Linux to it (`CONFIGURE_ARGS.MyNOS`, which pkgsrc adds after the
+  package's own arguments, as python313's Makefile does for NetBSD).
+- `--with-openssl=/usr/local`: configure tests the headers as files, on
+  the build machine; when cross-building they are in the cross root.
+- python313 includes gdbm_compat (ndbm) only on Linux; MyNOS's musl has
+  no ndbm either. And gdbm_compat's recipe links `/usr/local/lib/libgdbm.la`
+  of the build machine: a defect of pkgsrc's cross builds, the cross root
+  (`${_CROSS_DESTDIR}`) in front.
+- pkg's index tool read `@pkgdep gdbm-1.26{,nb[0-9]*}` as a package of
+  that name, so pkg could not install python313's dependencies.
+
+**Not explained.** Twice, in the first two boots, `import ssl` stopped the
+process whole (faulthandler's watchdog did not fire either); 60 tries
+since, none: mynos-7wqy.43.
+
+**Lesson.** An unknown system name is worse than a wrong one: configure
+had no error to give, only the most cautious answers.
+

@@ -336,6 +336,46 @@ Two things the x86-64 run did not show:
   for x86-64 and the i386 can link for x86-64 too, by chance, and for
   AArch64 cannot. `NATIVE_CC` is `/t/native/gcc`, gcc with `-B/usr/bin/`.
 
+## Python (mynos-7wqy.40)
+
+pkgsrc's `lang/python313` (3.13.15, the default), shared: a package of
+46.7 MB (its tests and their bytecode in it), 16 packages under it
+(OpenSSL, sqlite3, libffi, mpdecimal, xz, bzip2, gdbm and gdbm_compat,
+readline, ncurses...). Its build machine's Python was there already (git's
+tools). What it took:
+- configure is told `ac_sys_system=MyNOS` by pkgsrc, a system it does
+  not know: no shared libpython, its modules linked by a bare `ld`, OpenSSL
+  looked for as files on the build machine. `mk.conf.mynos`, through
+  `CONFIGURE_ARGS.MyNOS` (added after the package's own):
+  `ac_sys_system=Linux`, whose ways are MyNOS's; `--with-openssl` in the
+  cross root; `/dev/ptmx` yes (libmynos's), `/dev/ptc` no.
+- `pkgsrc.patch`: python313 takes gdbm_compat's ndbm on MyNOS as on Linux
+  (musl has none); gdbm_compat linked the cross root's libgdbm, not
+  `/usr/local`'s of the build machine (a defect of pkgsrc's cross builds,
+  `${_CROSS_DESTDIR}`).
+- `tools/pkg-build-pkgsrc.sh` read `@pkgdep gdbm-1.26{,nb[0-9]*}` as a
+  package named so: pkgsrc's forms of a dependency read explicitly.
+
+In MyNOX (`trydisk-python.sh`, `tryboot-python.sh`): pkg installs it and
+its 16 from a local repository; `python3.13 -c pass` under a second;
+`python-check.py`: OpenSSL (a SHA-256, its version), sqlite3, ctypes
+(libffi: `CDLL(None).strlen`), decimal, lzma, bz2, zlib, four threads, a
+child process, ndbm; 0.4 s. `sys.platform` is `linux2` (pkgsrc's
+`MACHDEP`). Twice, in the first two boots, `import ssl` hung the process
+whole; never again in 60 tries: mynos-7wqy.43.
+For the i386 and AArch64 the same recipe builds it (4 min 27 s, 4 min
+44 s). On MyNOS itself: the i386's, unpacked by hand (pkg cannot install
+an archive over 16 MB there, OCaml's 32-bit strings: mynos-7wqy.44), runs
+python-check.py whole, in 7.5 s from FAT; AArch64's the same, emulated, in
+29 s (pkg installing it there, emulated, on FAT, took too long to wait
+for: by hand too).
+
+**Perl does not cross-build**: its `Configure` compiles and runs test
+programs (`./try`), which a MyNOS program cannot be on the build machine,
+and pkgsrc has no cross way for `lang/perl5`. The ways left: perl-cross (a
+configure written for cross builds, outside pkgsrc), or Perl built in
+MyNOX by its own compiler. Deferred by Cesare (2026-12-27): mynos-7wqy.45.
+
 ## The choice
 
 **Decided (Cesare, 2026-12-26): pkgsrc**, the way Unix programs reach

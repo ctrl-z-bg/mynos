@@ -105,3 +105,28 @@
 +CONFIGURE_ARGS+=	--without-cairo --without-harfbuzz
 +.endif
  .include "../../mk/bsd.pkg.mk"
+--- a/lang/python313/Makefile
++++ b/lang/python313/Makefile
+@@ -208,7 +208,9 @@
+ # as of 3.13.8
+ # Total test files: run=498/480 failed=7 env_changed=2 skipped=30 resource_denied=2 rerun=20
+ 
+-.if ${OPSYS} == "Linux"
++# (MyNOS: musl has no ndbm, as Linux's libcs; the BSDs' have it,
++# mynos-7wqy.40)
++.if ${OPSYS} == "Linux" || ${OPSYS} == "MyNOS"
+ .include "../../databases/gdbm_compat/buildlink3.mk"
+ .endif
+ .include "../../archivers/bzip2/buildlink3.mk"
+--- a/databases/gdbm_compat/Makefile
++++ b/databases/gdbm_compat/Makefile
+@@ -13,7 +13,8 @@
+ BUILD_DIRS=		compat
+ 
+ post-extract:
+-	${LN} -s ${BUILDLINK_PREFIX.gdbm}/lib/libgdbm.la ${WRKSRC}/src
++	# (cross-building, the library is in the cross root: mynos-7wqy.40)
++	${LN} -s ${_CROSS_DESTDIR}${BUILDLINK_PREFIX.gdbm}/lib/libgdbm.la ${WRKSRC}/src
+ 
+ .include "../../databases/gdbm/buildlink3.mk"
+ .include "../../mk/bsd.pkg.mk"

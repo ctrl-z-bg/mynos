@@ -271,6 +271,26 @@ int main(int argc, char ** argv)
     check("a handler in the signal thread", usr1 == 1);
     check("sigaltstack", sigaltstack(&ss, NULL) == 0 && sigaltstack(NULL, &was) == 0 && was.ss_sp == alt);
   }
+  {
+    /* signals sent to a thread in a dynamic program (thdyn.c), and under
+       load (tests/smp/thsig.c built dynamically, 8 s): mynos-m3mx.9, x86-64
+       (elsewhere they say so and pass) */
+    char * a1[] = { "/dyn/thdyn", NULL }, * a2[] = { "/dyn/thsig", "8", NULL };
+    int pid, st2 = -1;
+    if (posix_spawn(&pid, a1[0], NULL, NULL, a1, NULL) == 0) waitpid(pid, &st2, 0);
+    check("signals sent to a thread (thdyn)", WIFEXITED(st2) && WEXITSTATUS(st2) == 0);
+    st2 = -1;
+    if (posix_spawn(&pid, a2[0], NULL, NULL, a2, NULL) == 0) waitpid(pid, &st2, 0);
+    check("the same under load, 8 s (thsig)", WIFEXITED(st2) && WEXITSTATUS(st2) == 0);
+    /* a flood of the process's own signals, through the kernel, for the
+       signal thread (mynos-ao2r: its handlers nested until its stack ended) */
+    {
+      char * a3[] = { "/dyn/thsig", "8", "kill", NULL };
+      st2 = -1;
+      if (posix_spawn(&pid, a3[0], NULL, NULL, a3, NULL) == 0) waitpid(pid, &st2, 0);
+      check("the process's signals, a flood, 8 s (thsig kill)", WIFEXITED(st2) && WEXITSTATUS(st2) == 0);
+    }
+  }
   printf(failed ? "dyn: %d checks FAILED\n" : "dyn: all checks passed\n", failed);
   return failed != 0;
 }

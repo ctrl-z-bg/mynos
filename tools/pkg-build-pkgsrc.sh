@@ -13,7 +13,8 @@
 # relative to the repository; publishing gives the release's).
 #
 # From each archive: +CONTENTS's @name (NAME-VERSION) and @pkgdep (the
-# packages it needs, by their names: "zlib>=1.2" is zlib), its files in
+# packages it needs, by their names: "zlib>=1.2", "zlib-[0-9]*" and
+# "zlib-1.3{,nb[0-9]*}" are zlib), its files in
 # bin/ (its commands), +COMMENT (its description), +BUILD_INFO's
 # MACHINE_ARCH and LICENSE.
 set -eu
@@ -34,7 +35,7 @@ for a in "$@"; do
     arch=$(sed -n 's/^MACHINE_ARCH=//p' "$t/+BUILD_INFO" | head -1)
     license=$(sed -n 's/^LICENSE=//p' "$t/+BUILD_INFO" | head -1)
     comment=$(head -1 "$t/+COMMENT")
-    deps=$(sed -n 's/^@pkgdep //p' "$t/+CONTENTS" | sed 's/[<>=].*//; s/-\[.*//; s/^{\([^,}]*\).*/\1/' | sort -u | tr '\n' ' ')
+    deps=$(sed -n 's/^@pkgdep //p' "$t/+CONTENTS" | sed 's/[<>=].*//; s/-\[.*//; s/-[0-9][^-]*{.*//; s/^{\([^,}]*\).*/\1/' | sort -u | tr '\n' ' ')
     progs=$(grep '^bin/[^/]*$' "$t/+CONTENTS" | sed 's|^bin/||' | tr '\n' ' ')
     [ -n "$name" ] && [ -n "$arch" ] || { echo "pkg-build-pkgsrc.sh: $a: no @name or MACHINE_ARCH" >&2; exit 1; }
     hash=$(b2sum -l 256 "$a" | cut -d' ' -f1)

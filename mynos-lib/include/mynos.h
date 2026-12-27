@@ -317,6 +317,10 @@ int mynos_inGroup(const struct mynos_identity * id, unsigned int group);
 /* the caller's thread whose thread pointer (x86-64: FS's base) is a given
    signal b, as tgkill would (pthread_kill) */
 #define MYNOS_FAULTS_KILL   3
+/* the caller's handler of a signal sent to it starts (libmynos has set its
+   mask): another signal record may come on top from now on; until then, or
+   the record's resume, one at a time (the kernel's fault_handling) */
+#define MYNOS_FAULTS_ACCEPT 4
 #define MYNOS_FAULT_NOTHING_THERE 1     /* an access: no memory at addr */
 #define MYNOS_FAULT_NOT_ALLOWED   2     /* memory, but not for this */
 #define MYNOS_FAULT_PROTECTION    3     /* no address: a privileged instruction... */

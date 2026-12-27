@@ -26,9 +26,9 @@
 #include "mynos.h"
 #include "kutils.h"
 
-/* 1: handed, the thread goes on there; 0: the process did not ask, or its
-   stack has no room */
-int fault_hand(struct frame * f, uint32_t what, uint32_t number, uint32_t error, vaddr_t addr)
+/* the record's address: handed, the thread goes on there; 0: the process did
+   not ask, or its stack has no room */
+vaddr_t fault_hand(struct frame * f, uint32_t what, uint32_t number, uint32_t error, vaddr_t addr)
 {
   vaddr_t entry = processTable[currProcess]->faultEntry;
   vaddr_t sp = FRAME_SP(f), base = currThread->faultStack, top = base + currThread->faultStackSize;
@@ -46,7 +46,28 @@ int fault_hand(struct frame * f, uint32_t what, uint32_t number, uint32_t error,
   kmemcpy(&r.regs, f, sizeof r.regs);
   if (copy_to_user((void *)sp, &r, sizeof r) < 0) return 0;
   arch_fault_enter(f, entry, sp);
-  return 1;
+  return sp;
+}
+
+/* One signal record at a time (mynos-m3mx.9): the kernel does not know a
+   thread's mask, so it would hand a record at every way back to the
+   program, also while libmynos is still in the last one (even one it only
+   notes, blocked), and under a flood records piled up until the stack ran
+   out. The last one is being handled while the thread's stack pointer sp is
+   under it, on its stack: within the alternate stack if it is there, else
+   within 1 MB below it. It ends by itself: the resume, or a jump out, takes
+   sp back above it. libmynos ends it sooner (MYNOS_FAULTS_ACCEPT) as a
+   handler starts, so that another signal may come in a long handler */
+int fault_handling(tss_t * t, vaddr_t sp)
+{
+  vaddr_t at = t->sigRecordAt, base = t->faultStack, top = base + t->faultStackSize;
+  if (!at) return 0;
+  /* (at the record itself too: the processor takes an interrupt that waits
+     before the first instruction there, the stack pointer still the
+     record's; under a flood of IPIs every record went on top of the last,
+     384 bytes lower each, before running any) */
+  if (base && at > base && at <= top) return sp > base && sp <= at;
+  return sp <= at && at - sp < (1UL << 20);
 }
 
 /* ---- a signal to a thread (doc/decisions/signals.md, "A signal to a
@@ -97,13 +118,20 @@ void fault_divert(struct frame * f)
 {
   tss_t * t = currThread;
   uint32_t m = t->sigDivert;
+  vaddr_t at;
   int sig;
   if (!m) return;
+  if (t->sigRecordAt) {
+    if (fault_handling(t, FRAME_SP(f))) return;      /* (the next one waits) */
+    t->sigRecordAt = 0;
+  }
   for (sig = 1; sig < NSIGNALS && !(m & (1u << sig)); sig++) ;
   t->sigDivert &= ~(1u << sig);
   if (processTable[currProcess]->sigByThread &&
-      fault_hand(f, FAULT_SIGNAL, (uint32_t)sig, (uint32_t)t->sigDivertFrom, 0))
+      (at = fault_hand(f, FAULT_SIGNAL, (uint32_t)sig, (uint32_t)t->sigDivertFrom, 0)) != 0) {
+    t->sigRecordAt = at;
     return;
+  }
   _mynos_syscall_signal(CURRPID, sig);
 }
 
@@ -142,6 +170,11 @@ long fault_call(struct frame * f, uint32_t op, vaddr_t a, vaddr_t b)
     if (t == NULL || !processTable[currProcess]->sigByThread) return MYNOS_ERR_INVALID;
     return fault_signal_thread(CURRPID, t->tid, (int)b) < 0 ? MYNOS_ERR_INVALID : 0;
   }
+  case 4:
+    /* MYNOS_FAULTS_ACCEPT: the caller's handler starts, its mask set by
+       libmynos: another signal record may come on top from now on */
+    currThread->sigRecordAt = 0;
+    return 0;
 #endif
   }
   return MYNOS_ERR_INVALID;

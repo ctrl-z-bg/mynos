@@ -5812,3 +5812,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   not 19349d57, which has the signals' first round and its two gaps.
   Open, on next too: a dense stream of signals to a thread nests records until its stack
   ends, and thsig dies at times on x86-64 without KVM (JOURNAL-next).
+- **2026-12-27** — Python 3.13 through pkgsrc (mynos-7wqy.40), shared: in
+  MyNOX pkg installs it with its 16 packages; OpenSSL, sqlite3, ctypes,
+  decimal, lzma, threads, a child, ndbm work; built for the i386 and AArch64
+  too, and run on MyNOS itself on both (unpacked: pkg's 16 MB limit on the
+  i386, mynos-7wqy.44). An unexplained hang at `import ssl`, twice:
+  mynos-7wqy.43. Perl does not cross-build: deferred (mynos-7wqy.45).
+

@@ -69,6 +69,8 @@ tss_t * threadAlloc(void) {
   tss->faultStack = tss->faultStackSize = 0;
   tss->sigDivert = 0;            /* (its creator's are its creator's) */
   tss->futexIntr = 0;
+  tss->sigRecordAt = 0;
+  tss->futexUserSp = 0;
   tss->pid = CURRPID;
   tss->kstack = kstack;
   tss->tid = nextTid++;

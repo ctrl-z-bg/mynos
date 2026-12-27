@@ -557,3 +557,55 @@ that failed on the first round's code:
   writes its time first). Once in those 20 runs agent2's "and goes on after
   SIGCONT" failed: its child exits (code 10, in the log) before its second
   thread has run after SIGCONT, the test's own race, not these signals'.
+
+### One record at a time (2026-12-27, the third round)
+
+A flood of signals to one thread killed its program (x86-64 lane a's
+thsig once, after next's merge; a scratch program with one spinning
+thread and three threads sending it signals flat out, every time within a
+second): libmynos's record entry found no stack. Measured, not guessed
+(the two first guesses, the held signals' loop without its guard and the
+moment between a handler's end and the resume, were wrong and fixed
+nothing): each handler ran interrupted 384 bytes lower than the last, a
+record and the red zone, without the thread running one instruction of
+the record before. The kernel hands a record and returns into libmynos's
+entry with the stack pointer at the record; each send kicks the target's
+processor, an interrupt waits, the processor takes it before the entry's
+first instruction, and on its way back the kernel, which does not know
+the thread's mask, handed the next record on top. Linux's kernel knows
+the mask, and blocks the signal as it builds the frame.
+
+- **The kernel: one record at a time** (fault.c, `fault_handling`). The
+  last signal record handed is being handled while the thread's stack
+  pointer is at it or below it on its stack (within the alternate stack if
+  it is there, else within 1 MB); meanwhile further signals wait in
+  `sigDivert`. It ends by itself: the resume, or a jump out, takes the
+  stack pointer back above it; no flag a jump could leave set. futexWait's
+  `-EINTR` and `futexInterrupt` keep to it (the waiter's stack pointer is
+  kept as its wait begins).
+- **`MYNOS_FAULTS_ACCEPT`** (native 51, 4): libmynos's `act_in` says so
+  as a handler starts, its mask set, so that another signal may still come
+  during a long handler, as POSIX has it; blocked ones are only noted,
+  under the kernel's protection.
+- **libmynos, bounded nesting**: from a handler's end to its record's
+  resume the thread counts as inside libmynos, so what comes then is held
+  and run after, one after the other on that record, before the
+  interrupted code's floating point comes back (`__mynos_thread_record_done`);
+  the count is raised once the handler is done, so one that jumps out
+  leaves nothing. The two loops that run held signals
+  (`__mynos_thread_signals_run`, `release`) are not entered again from
+  their handlers' calls: a guard that is the loop's frame address (alive
+  above the caller on the same stack, gone at or below it, forgotten by
+  `siglongjmp`'s landing below it), so Cesare's 218c824f (no flag that a
+  jump leaves set) holds. `release` is the process's path: a dynamic
+  program flooded so died in `act_in` (mynos-ao2r).
+- **Checks**: tests/posix's flood to one thread (in a forked child: some
+  handled, the deepest stack under 64 KB; the scratch program's deepest
+  went from 130 KB and a crash to 3,664 bytes, one record), and tests/dyn's
+  process flood (`thsig 8 kill`, built dynamically).
+- **Not fixed: how many such a flood gets.** Three threads sending flat
+  out let the target run few handlers (100 to 200 in 2 s in the scratch
+  program, 4 in 3 s in posix's machine; about 65 a second before, until the
+  crash). Kicking its processor once till it is back in the program, not at
+  each send, made it none at all, not understood, reverted: mynos-m3mx.11.
+  thsig's senders, in bursts, get 360,000 handled in 15 s.

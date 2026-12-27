@@ -863,6 +863,71 @@ static int recv_fds(int sock, char * data, int n, int * fds, int * nfds)
   return r;
 }
 
+/* a descriptor received (SCM_RIGHTS) and mapped, as Wine's client maps
+   what wineserver sends (mynos-m3mx.4): a memfd and a file, shared both
+   ways, at a fixed address too, and privately */
+static int mapped_child(int sock)
+{
+  int fds[8], n, k = 0, i;
+  char b[8];
+  char * m, * fx, * pr, * want;
+  for (i = 0; i < 2; i++) {
+    if (recv_fds(sock, b, sizeof b, fds, &n) < 1 || n != 1) return 1 << (i * 4);
+    want = i == 0 ? "memfd" : "file";
+    m = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fds[0], 0);
+    if (m == MAP_FAILED) { k |= 2 << (i * 4); close(fds[0]); write(sock, "n", 1); continue; }   /* (an answer all the same) */
+    if (memcmp(m, want, strlen(want)) || m[4096] != 'B') k |= 4 << (i * 4);
+    /* at an address of its own choosing, over what it reserved there */
+    fx = mmap(NULL, 3 * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (fx == MAP_FAILED || mmap(fx + 4096, 4096, PROT_READ, MAP_SHARED | MAP_FIXED, fds[0], 0) != fx + 4096 ||
+        memcmp(fx + 4096, want, strlen(want)))
+      k |= 8 << (i * 4);
+    pr = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fds[0], 0);
+    if (pr == MAP_FAILED || memcmp(pr, want, strlen(want))) k |= 8 << (i * 4);
+    else pr[0] = 'p';                                   /* (its own) */
+    m[100] = 'c';                                       /* the parent sees it */
+    msync(m, 8192, MS_SYNC);
+    write(sock, "w", 1);
+    close(fds[0]);
+  }
+  return k;
+}
+
+static void passed_mapped(void)
+{
+  int p[2], mf, ff, st;
+  char * pm, * fm, b[4];
+  pid_t pid;
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, p) != 0) { check("SCM_RIGHTS, mapped: a socket pair", 0); return; }
+  mf = memfd_create("px-mapped", 0);
+  ff = open(F("mapped"), O_RDWR | O_CREAT | O_TRUNC, 0644);
+  if (mf < 0 || ff < 0 || ftruncate(mf, 8192) < 0 || ftruncate(ff, 8192) < 0) { check("SCM_RIGHTS, mapped: the two files", 0); return; }
+  pm = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, mf, 0);
+  fm = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, ff, 0);
+  if (pm == MAP_FAILED || fm == MAP_FAILED) { check("SCM_RIGHTS, mapped: the parent's mappings", 0); return; }
+  memcpy(pm, "memfd", 5); pm[4096] = 'B';
+  memcpy(fm, "file", 4); fm[4096] = 'B';
+  msync(pm, 8192, MS_SYNC); msync(fm, 8192, MS_SYNC);
+  if ((pid = fork()) == 0) {
+    close(p[0]); close(mf); close(ff);          /* (only what it is sent) */
+    _exit(mapped_child(p[1]));
+  }
+  close(p[1]);
+  send_fds(p[0], "m", 1, &mf, 1);
+  st = read(p[0], b, 1) == 1 && pm[100] == 'c';
+  send_fds(p[0], "f", 1, &ff, 1);
+  st = (read(p[0], b, 1) == 1 && fm[100] == 'c') * 2 + st;
+  {
+    int n = status_of(pid);
+    if (n) printf("posix: (SCM_RIGHTS, mapped: the child's %x: by fours, memfd then file: 1 none, 2 mmap, 4 its bytes, 8 fixed or private)\n", n);
+    check("SCM_RIGHTS, mapped: a memfd and a file, shared, fixed, private", n == 0);
+  }
+  check("  what the child wrote there, the parent sees", st == 3);
+  check("  the parent's own, not the child's private write", pm[0] == 'm' && fm[0] == 'f');
+  munmap(pm, 8192); munmap(fm, 8192);
+  close(mf); close(ff); close(p[0]); unlink(F("mapped"));
+}
+
 static void passed(void)
 {
   int p[2], q[2], f, fds[8], n, s, c, a;
@@ -2846,6 +2911,47 @@ static void * ts_read_jump(void * a)
   return NULL;
 }
 
+/* a flood of signals to one thread (fl_*): each handler run where the last
+   one left the stack, not on top of it (the kernel hands one record at a
+   time); the deepest the handler found, in a forked child, which a stack
+   run out ends */
+static char * volatile fl_top;   /* (the pointer volatile, not what it points to) */
+static volatile unsigned long fl_deepest, fl_runs;
+static volatile int fl_stop;
+static pthread_t fl_target;
+static void fl_handler(int sig)
+{
+  char here;
+  (void)sig;
+  fl_runs++;
+  if (fl_top && (unsigned long)(fl_top - &here) > fl_deepest) fl_deepest = fl_top - &here;
+}
+static void * fl_spin(void * a) { char top; (void)a; fl_top = &top; while (!fl_stop) ; return NULL; }
+static void * fl_send(void * a) { (void)a; while (!fl_stop) pthread_kill(fl_target, rand() & 1 ? SIGUSR1 : SIGUSR2); return NULL; }
+static int fl_child(void)
+{
+  struct sigaction b;
+  pthread_t s[3];
+  int i;
+  long end;
+  memset(&b, 0, sizeof b);
+  b.sa_handler = fl_handler;
+  sigaction(SIGUSR1, &b, NULL);
+  sigaction(SIGUSR2, &b, NULL);
+  pthread_create(&fl_target, NULL, fl_spin, NULL);
+  while (!fl_top) ;
+  for (i = 0; i < 3; i++) pthread_create(&s[i], NULL, fl_send, NULL);
+  for (end = ms_now() + 3000; ms_now() < end; ) usleep(10000);
+  fl_stop = 1;
+  for (i = 0; i < 3; i++) pthread_join(s[i], NULL);
+  pthread_join(fl_target, NULL);
+  printf("posix: (a flood to one thread: %lu handled, the deepest %lu bytes)\n", fl_runs, fl_deepest);
+  fflush(stdout);
+  /* (how many: three threads sending flat out starve the target of the
+     big lock, a matter of throughput, mynos-m3mx.11; the stack is the check) */
+  return fl_runs > 0 && fl_deepest < 65536 ? 0 : 1;
+}
+
 static void ts_start(void * (*f)(void *), void * arg);
 
 /* a thread waiting, in kind's way (tw_run): a signal sent to it either
@@ -3095,6 +3201,16 @@ static void thread_signals(void)
   check("  from another process (tgkill), on that thread", WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
         ts_hits == 1 && ts_on_target == 1 && ts_from == child);
 
+  /* a flood to one thread: the stack stays shallow (mynos-m3mx.9) */
+  {
+    pid_t c;
+    fflush(stdout);
+    if ((c = fork()) == 0) _exit(fl_child());
+    st = status_of(c);
+    check("  a flood to one thread: the handlers one after the other, the stack shallow", st == 0);
+    if (st) printf("posix: (the flood's child: %x)\n", st);
+  }
+
   /* waiting threads (mynos-m3mx.9's second round). libmynos's waits end
      with EINTR, the handler run first, at once */
   {
@@ -3227,6 +3343,7 @@ int main(int argc, char ** argv)
   contexts();
   locals();
   passed();
+  passed_mapped();
   spawns();
   execs();
   ptys();

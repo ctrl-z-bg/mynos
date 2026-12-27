@@ -82,3 +82,15 @@ PLIST_AWK+=	-f ${PKGSRCDIR}/../tcl-nopkgs.awk
 # (its static library made a second time as libtcl86.so: left out)
 CHECK_FILES_SKIP+=	${PREFIX}/lib/libtcl86.so
 .endif
+.if !empty(PKGPATH:Mlang/python3*)
+# (mynos-7wqy.40) Added after the package's own arguments
+# (CONFIGURE_ARGS.OPSYS): Python's configure does not know MyNOS, which
+# pkgsrc names it (ac_sys_system=MyNOS: no shared libpython, its modules
+# linked by a bare ld), and Linux's ways are MyNOS's; OpenSSL looked for
+# where it is when cross-building, in the cross root (configure tests its
+# headers' files); and the questions it cannot answer when cross-building
+# (libmynos opens /dev/ptmx, pts.c; /dev/ptc is other systems')
+CONFIGURE_ARGS.MyNOS+=	ac_sys_system=Linux
+CONFIGURE_ARGS.MyNOS+=	--with-openssl=${CROSS_DESTDIR}${BUILDLINK_PREFIX.openssl}
+CONFIGURE_ARGS.MyNOS+=	ac_cv_file__dev_ptmx=yes ac_cv_file__dev_ptc=no
+.endif
