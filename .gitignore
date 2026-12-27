@@ -228,3 +228,4 @@ tests/usb/usbdev
 /services/users/login
 /services/users/su
 /services/users/sudo
+tests/dyn/notls

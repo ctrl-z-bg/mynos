@@ -5762,3 +5762,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   programs) into next. Whole round on 2e6d953f: i386 609 ok, x86-64 651 with MyNOX's,
   aarch64 632, 0 FAIL. Then a repair found by reading (a held signal's handler that jumps
   out; tests/posix), checked with lane a on the three architectures.
+- **2026-12-27** — The shared libc's own thread-local data (libmynos's
+  `__thread`: a link met on a path, signal masks, the alternate stack,
+  m3mx.9's `__mynos_inside`) had no TLS module in musl's loader: any
+  dynamic program that opened a file through a symbolic link ended
+  (mynos-7wqy.39, mynos-m3mx.2). `loader/musl-ldso-tls.c`: x86-64 and i386
+  DTPMOD, AArch64 TLSDESC; tests/dyn checks it on the three.

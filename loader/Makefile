@@ -12,7 +12,7 @@ ld-mynos: ld-mynos.o ../mynos-lib/lib/libmynos.a
 	$(CC) ld-mynos.o -o $@ -L../mynos-lib/lib -lmynos $(MYNOS_LDFLAGS)
 	$(STRIP) $@
 
-$(SO): build-libc.sh $(wildcard ../mynos-lib/src/*.[ch] ../mynos-lib/include/*.h)
+$(SO): build-libc.sh musl-ldso-tls.c $(wildcard ../mynos-lib/src/*.[ch] ../mynos-lib/include/*.h)
 	sh build-libc.sh out ../third_party/musl/musl-1.2.5.tar.gz
 
 clean:
