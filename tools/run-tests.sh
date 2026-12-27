@@ -378,6 +378,13 @@ if [ -f tests/smp/gsbase ] && [ "${ARCH:-i386}" = x86_64 ]; then
         -- -display none -serial null -serial "file:$tmp/loggs" || true
     cat "$tmp/loggs" >> "$part"
 fi
+# signals sent to threads on four processors, under load: workers, short
+# threads, three senders and a child process, 15 s (x86-64, mynos-m3mx.9)
+if [ -f tests/smp/thsig ] && [ "${ARCH:-i386}" = x86_64 ]; then
+    MEM=256 timeout "${WAIT:-60}" tools/run-qemu.sh "tests/smp/thsig 15" \
+        -- -display none -serial null -serial "file:$tmp/logts" || true
+    cat "$tmp/logts" >> "$part"
+fi
 }
 
 sec_threads() {
@@ -3913,6 +3920,7 @@ if [ -f tests/smp/heap ]; then
     expect "heap: all checks passed"            # copy-on-write: break before make (mynos-m1hr)
     if [ "${ARCH:-i386}" = x86_64 ]; then
         expect "gsbase: all checks passed"      # GS's base for each thread (mynos-m3mx.5)
+        expect "thsig: all checks passed"       # signals to threads under load (mynos-m3mx.9)
     fi
 fi
 expect "abi: all checks passed"

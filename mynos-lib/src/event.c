@@ -124,7 +124,9 @@ static ssize_t e_read(int fd, void * buf, size_t n)
       unsigned int g = __mynos_event_ops->generation();
       ssize_t r = s->read(of, buf, n, events[fd - EVENT_FD_BASE].nonblock);
       if (r >= 0 || errno != EAGAIN || events[fd - EVENT_FD_BASE].nonblock) return r;
+      if (__mynos_thread_due()) { errno = EINTR; return -1; }
       __mynos_event_ops->wait(g, -1);
+      if (__mynos_thread_due()) { errno = EINTR; return -1; }
     }
   }
   if (n < sizeof v) { errno = EINVAL; return -1; }
@@ -132,6 +134,7 @@ static ssize_t e_read(int fd, void * buf, size_t n)
   while ((e = event_of(fd)) != NULL && (timer_look(e), e->count == 0) && !e->nonblock) {
     long ms = timer_ms(e);
     if (e->kind == EPOLL) break;
+    if (__mynos_thread_due()) { err = EINTR; break; }    /* (cond.c) */
     if (ms < 0) pthread_cond_wait(&changed, &lock);
     else {
       struct timespec t;
@@ -142,7 +145,8 @@ static ssize_t e_read(int fd, void * buf, size_t n)
       pthread_cond_timedwait(&changed, &lock, &t);
     }
   }
-  if (e == NULL) err = EBADF;
+  if (err) ;
+  else if (e == NULL) err = EBADF;
   else if (e->kind == EPOLL) err = EINVAL;
   else if (e->count == 0) err = EAGAIN;
   else {
@@ -172,9 +176,12 @@ static ssize_t e_write(int fd, const void * buf, size_t n)
     errno = EINVAL;
     return -1;
   }
-  while ((e = event_of(fd)) != NULL && v > UINT64_MAX - 1 - e->count && !e->nonblock)
+  while ((e = event_of(fd)) != NULL && v > UINT64_MAX - 1 - e->count && !e->nonblock) {
+    if (__mynos_thread_due()) { err = EINTR; break; }
     pthread_cond_wait(&changed, &lock);
-  if (e == NULL) err = EBADF;
+  }
+  if (err) ;
+  else if (e == NULL) err = EBADF;
   else if (v > UINT64_MAX - 1 - e->count) err = EAGAIN;
   else if (v) { e->count += v; moved(); }
   pthread_mutex_unlock(&lock);
@@ -254,7 +261,7 @@ static void e_wait(unsigned int g, long ms)
     if (t.tv_nsec >= 1000000000) { t.tv_nsec -= 1000000000; t.tv_sec++; }
   }
   pthread_mutex_lock(&lock);
-  while (generation == g)
+  while (generation == g && !__mynos_thread_due())     /* (the caller looks: poll) */
     if (ms < 0) pthread_cond_wait(&changed, &lock);
     else if (pthread_cond_timedwait(&changed, &lock, &t) != 0) break;
   pthread_mutex_unlock(&lock);

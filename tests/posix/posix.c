@@ -2687,16 +2687,22 @@ static int job_shell(void)
    x86-64 for now ---- */
 #if defined(__x86_64__)
 #include <sys/ioctl.h>
+#include <semaphore.h>
 static volatile sig_atomic_t ts_hits, ts_on_target, ts_phase, ts_suspended, ts_resume, ts_hw;
 static volatile int ts_from;
 static pthread_t ts_target;
 static sigjmp_buf ts_jump;
+static volatile sig_atomic_t ts_in2, ts_nested, ts_on_alt;
+static volatile long ts_hit_ms;
+static volatile int ts_forked;
+static char * ts_alt;
 static int ts_pipe[2];
 
 static void ts_handler(int sig, siginfo_t * si, void * ctx)
 {
   ucontext_t * u = ctx;
   (void)sig;
+  if (ts_phase == 9) ts_hit_ms = ms_now();       /* (before the count, which tw_run waits for) */
   ts_hits++;
   if (pthread_equal(pthread_self(), ts_target) && si->si_code == SI_TKILL) ts_on_target++;
   ts_from = si->si_pid;
@@ -2705,6 +2711,30 @@ static void ts_handler(int sig, siginfo_t * si, void * ctx)
   case 3: ts_suspended = 1; while (!ts_resume) ; ts_suspended = 0; break;   /* SuspendThread's way */
   case 4: case 8: siglongjmp(ts_jump, 1);
   case 7: if (write(ts_pipe[1], "y", 1) == 1) ts_hw++; break;     /* the same descriptor */
+  case 10: {                                                      /* a fork in the handler */
+    pid_t c = fork();
+    int st = 0;
+    if (c == 0) _exit(7);
+    ts_forked = c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    break;
+  }
+  }
+}
+
+/* another signal while a handler runs (SIGUSR2's, which does not block
+   SIGUSR1): the second runs inside the first */
+static void ts_handler2(int sig, siginfo_t * si, void * ctx)
+{
+  char here;
+  long end = ms_now() + 2000;
+  (void)sig; (void)si; (void)ctx;
+  if (ts_phase == 11) {
+    ts_in2 = 1;
+    while (!ts_hits && ms_now() < end) ;
+    ts_nested = ts_hits;
+    ts_in2 = 2;
+  } else if (ts_phase == 12) {                                    /* on the alternate stack? */
+    ts_on_alt = &here >= ts_alt && &here < ts_alt + 65536 ? 1 : 2;
   }
 }
 
@@ -2731,6 +2761,19 @@ static void * ts_register(void * a)
 }
 
 static void * ts_count(void * a) { (void)a; ts_tid = gettid(); ts_ready = 1; while (!ts_done) ts_counter++; return NULL; }
+
+static void * ts_alt_thread(void * a)
+{
+  stack_t st;
+  (void)a;
+  st.ss_sp = ts_alt; st.ss_size = 65536; st.ss_flags = 0;
+  sigaltstack(&st, NULL);
+  ts_ready = 1;
+  while (!ts_done) ts_counter++;
+  st.ss_flags = SS_DISABLE;
+  sigaltstack(&st, NULL);
+  return NULL;
+}
 
 static void * ts_jumped(void * a)
 {
@@ -2803,6 +2846,58 @@ static void * ts_read_jump(void * a)
   return NULL;
 }
 
+static void ts_start(void * (*f)(void *), void * arg);
+
+/* a thread waiting, in kind's way (tw_run): a signal sent to it either
+   ends the call, libmynos's waits, with EINTR as Linux's do, its handler
+   run first; or runs while the program's own wait (a futex) goes on */
+static int tw_kind, tw_efd, tw_pipe[2];
+static volatile int tw_r, tw_errno, tw_go;
+static volatile long tw_ms;
+static pthread_mutex_t tw_m = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t tw_c = PTHREAD_COND_INITIALIZER;
+static sem_t tw_sem;
+static pthread_t tw_other;
+
+static void * tw_spin(void * a) { (void)a; while (!tw_go) ; return NULL; }
+
+static void * tw_wait(void * a)
+{
+  struct pollfd p;
+  uint64_t v;
+  sigset_t m;
+  int sig = 0;
+  long t0;
+  (void)a;
+  sigemptyset(&m); sigaddset(&m, SIGUSR1);
+  if (tw_kind == 6) pthread_sigmask(SIG_BLOCK, &m, NULL);
+  ts_tid = gettid();
+  ts_ready = 1;
+  t0 = ms_now();
+  errno = 0;
+  switch (tw_kind) {
+  case 1: tw_r = usleep(3000000); break;
+  case 2: p.fd = tw_pipe[0]; p.events = POLLIN; tw_r = poll(&p, 1, 3000); break;
+  case 3: tw_r = (int)read(tw_efd, &v, sizeof v); break;
+  case 4:
+    pthread_mutex_lock(&tw_m);
+    while (!tw_go) pthread_cond_wait(&tw_c, &tw_m);
+    pthread_mutex_unlock(&tw_m);
+    tw_r = 0;
+    break;
+  case 5: tw_r = pthread_mutex_lock(&tw_m); pthread_mutex_unlock(&tw_m); break;
+  case 6: tw_r = sigwait(&m, &sig) == 0 ? sig : -1; break;
+  case 7: while ((tw_r = sem_wait(&tw_sem)) < 0 && errno == EINTR) ; break;
+  case 8: tw_r = pthread_join(tw_other, NULL); break;
+  case 9: tw_r = pause(); break;
+  }
+  tw_errno = errno;
+  tw_ms = ms_now() - t0;
+  if (tw_kind == 6) pthread_sigmask(SIG_UNBLOCK, &m, NULL);
+  ts_done = 1;
+  return NULL;
+}
+
 /* a signal held for the thread (it blocks it), run at the unblock by a handler
    that jumps out; again and again: the next one must be run too */
 static volatile sig_atomic_t ts_go;
@@ -2824,6 +2919,32 @@ static void * ts_held_jump(void * a)
   ts_result = n;
   ts_done = 1;
   return NULL;
+}
+
+/* a check of tw_run's, and its figures when it fails */
+static void tw_check(const char * what, long ms, int ok)
+{
+  if (!ok) fprintf(stderr, "posix: (%s: handler after %ld ms, on target %d, result %d, errno %d, the call %ld ms)\n",
+                   what, ms, (int)ts_on_target, (int)tw_r, (int)tw_errno, (long)tw_ms);
+  check(what, ok);
+}
+
+/* the thread made to wait, the signal sent; ms from it to the handler (-1:
+   none in 1.5 s) */
+static long tw_run(int kind)
+{
+  long sent, end;
+  tw_kind = kind;
+  tw_r = tw_errno = -77;
+  tw_go = 0;
+  ts_phase = 9; ts_hits = ts_on_target = 0; ts_hit_ms = 0;
+  ts_start(tw_wait, NULL);
+  usleep(50000);                        /* (in its wait) */
+  sent = ms_now();
+  pthread_kill(ts_target, SIGUSR1);
+  end = sent + 1500;
+  while (!ts_hits && !(kind == 6 && ts_done) && ms_now() < end) usleep(1000);
+  return ts_hits ? ts_hit_ms - sent : -1;
 }
 
 static void ts_start(void * (*f)(void *), void * arg)
@@ -2973,6 +3094,116 @@ static void thread_signals(void)
   pthread_join(ts_target, NULL);
   check("  from another process (tgkill), on that thread", WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
         ts_hits == 1 && ts_on_target == 1 && ts_from == child);
+
+  /* waiting threads (mynos-m3mx.9's second round). libmynos's waits end
+     with EINTR, the handler run first, at once */
+  {
+    long ms;
+    ms = tw_run(1);
+    pthread_join(ts_target, NULL);
+    tw_check("  in usleep: handler at once, EINTR", ms, ms >= 0 && ms < 300 && ts_on_target == 1 &&
+          tw_r == -1 && tw_errno == EINTR && tw_ms < 1000);
+    if (pipe(tw_pipe) == 0) {
+      ms = tw_run(2);
+      pthread_join(ts_target, NULL);
+      tw_check("  in poll: handler at once, EINTR", ms, ms >= 0 && ms < 300 && tw_r == -1 && tw_errno == EINTR && tw_ms < 1000);
+      close(tw_pipe[0]); close(tw_pipe[1]);
+    }
+    if ((tw_efd = eventfd(0, 0)) >= 0) {
+      uint64_t one = 1;
+      ms = tw_run(3);
+      if (!ts_done && write(tw_efd, &one, sizeof one) < 0) ;   /* (not ended: let it go) */
+      pthread_join(ts_target, NULL);
+      tw_check("  in an eventfd's read: handler at once, EINTR", ms, ms >= 0 && ms < 300 && tw_r == -1 &&
+            tw_errno == EINTR && tw_ms < 1000);
+      close(tw_efd);
+    }
+    ms = tw_run(6);
+    { long end = ms_now() + 1500; while (!ts_done && ms_now() < end) usleep(1000); }
+    if (!ts_done) kill(getpid(), SIGUSR1);   /* (not ended: the process's one it takes) */
+    pthread_join(ts_target, NULL);
+    tw_check("  sigwait takes one sent to its thread, no handler", ms, tw_r == SIGUSR1 && ts_hits == 0 && tw_ms < 1000);
+    ms = tw_run(9);
+    { long end = ms_now() + 500; while (!ts_done && ms_now() < end) usleep(1000); }
+    if (!ts_done) kill(getpid(), SIGUSR1);   /* (not ended: any handler ends it) */
+    pthread_join(ts_target, NULL);
+    tw_check("  in pause: handler at once, EINTR", ms, ms >= 0 && ms < 300 && tw_r == -1 && tw_errno == EINTR);
+
+    /* the program's own waits (futexes): the handler during them; they go on */
+    ms = tw_run(4);
+    usleep(100000);
+    i = ts_done;
+    pthread_mutex_lock(&tw_m); tw_go = 1; pthread_cond_broadcast(&tw_c); pthread_mutex_unlock(&tw_m);
+    pthread_join(ts_target, NULL);
+    tw_check("  in pthread_cond_wait: handler during it, it goes on", ms, ms >= 0 && ms < 300 && !i && tw_r == 0);
+    pthread_mutex_lock(&tw_m);
+    ms = tw_run(5);
+    usleep(100000);
+    i = ts_done;
+    pthread_mutex_unlock(&tw_m);
+    pthread_join(ts_target, NULL);
+    tw_check("  waiting for a mutex: handler during it, then the mutex", ms, ms >= 0 && ms < 300 && !i && tw_r == 0);
+    if (sem_init(&tw_sem, 0, 0) == 0) {
+      ms = tw_run(7);
+      usleep(100000);
+      i = ts_done;
+      sem_post(&tw_sem);
+      pthread_join(ts_target, NULL);
+      tw_check("  in sem_wait: handler during it, then the post", ms, ms >= 0 && ms < 300 && !i && tw_r == 0);
+      sem_destroy(&tw_sem);
+    }
+    tw_go = 0;
+    pthread_create(&tw_other, NULL, tw_spin, NULL);
+    ms = tw_run(8);
+    usleep(100000);
+    i = ts_done;
+    tw_go = 1;
+    pthread_join(ts_target, NULL);
+    tw_check("  in pthread_join: handler during it, then the join", ms, ms >= 0 && ms < 300 && !i && tw_r == 0);
+  }
+
+  /* a handler that forks: the child ends, the thread goes on */
+  ts_phase = 10; ts_hits = 0; ts_forked = 0;
+  ts_start(ts_count, NULL);
+  pthread_kill(ts_target, SIGUSR1);
+  { long end = ms_now() + 3000; while (!ts_forked && ms_now() < end) usleep(1000); }
+  want = ts_counter; usleep(20000);
+  i = ts_counter != want;
+  ts_done = 1;
+  pthread_join(ts_target, NULL);
+  check("  fork in a handler: the child's status, the thread goes on", ts_forked == 7 && i);
+
+  /* one while another's handler runs, on the same thread */
+  {
+    struct sigaction b, old2;
+    memset(&b, 0, sizeof b);
+    b.sa_sigaction = ts_handler2;
+    b.sa_flags = SA_SIGINFO;
+    sigaction(SIGUSR2, &b, &old2);
+    ts_phase = 11; ts_hits = 0; ts_in2 = ts_nested = 0;
+    ts_start(ts_count, NULL);
+    pthread_kill(ts_target, SIGUSR2);
+    { long end = ms_now() + 1500; while (!ts_in2 && ms_now() < end) usleep(1000); }
+    pthread_kill(ts_target, SIGUSR1);
+    { long end = ms_now() + 3000; while (ts_in2 != 2 && ms_now() < end) usleep(1000); }
+    ts_done = 1;
+    pthread_join(ts_target, NULL);
+    check("  another during a handler: run inside it", ts_nested == 1 && ts_in2 == 2);
+
+    /* on the thread's alternate stack (SA_ONSTACK: Wine's) */
+    ts_alt = malloc(65536);
+    b.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigaction(SIGUSR2, &b, NULL);
+    ts_phase = 12; ts_on_alt = 0;
+    ts_start(ts_alt_thread, NULL);
+    pthread_kill(ts_target, SIGUSR2);
+    { long end = ms_now() + 1500; while (!ts_on_alt && ms_now() < end) usleep(1000); }
+    ts_done = 1;
+    pthread_join(ts_target, NULL);
+    check("  SA_ONSTACK: on the thread's sigaltstack", ts_on_alt == 1);
+    free(ts_alt);
+    sigaction(SIGUSR2, &old2, NULL);
+  }
 
   sigaction(SIGUSR1, &old, NULL);
 }

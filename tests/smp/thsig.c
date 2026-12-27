@@ -1,0 +1,377 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/* thsig: signals sent to threads, under load, on four processors
+   (mynos-m3mx.9; x86-64). For the given seconds (default 10):
+   - 8 workers do, at random, what programs do: compute (twice, compared:
+     registers a handler would have spoilt), allocate and check blocks,
+     sleep, wait on a condition, take contended mutexes, read and write an
+     eventfd, sem_post and sem_wait, block SIGUSR1 a while, sigtimedwait
+     for SIGUSR2, compute in a sigsetjmp that a handler may jump out of;
+   - a spawner makes short threads, one after the other, which do the same
+     and end, so that signals go to threads that are ending, or gone;
+   - 3 senders send SIGUSR1 and SIGUSR2 to any of them (tgkill, or
+     pthread_kill to a worker), in bursts; a child process sends too;
+   - the handlers allocate, write an eventfd, and SIGUSR2's sometimes jumps.
+   Then: no thread stuck (each moves at least every 2 s) nor left (all
+   end), every worker's handler ran, no computation, block or errno wrong,
+   every handler's eventfd write counted, the child's sends taken. */
+
+#define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
+#include <semaphore.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/eventfd.h>
+#include <sys/wait.h>
+
+#ifdef __x86_64__
+#define NW 8                            /* workers */
+#define NC 2                            /* the spawner's threads at once */
+#define NS 3                            /* senders */
+#define NSLOT (NW + NC)
+
+static int failed;
+static void check(const char * what, int ok)
+{
+  printf("thsig: %-56s %s\n", what, ok ? "ok" : "FAIL");
+  if (!ok) failed++;
+}
+
+static long ms_now(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static long raw(long n, long a, long b, long c)
+{
+  long r;
+  __asm__ volatile ("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory");
+  return r;
+}
+#define tgkill(p, t, s) raw(234, (p), (t), (s))
+
+static volatile int stop, spawn_stop;
+static volatile int tids[NSLOT];
+static pthread_t workers[NW];
+static volatile long progress[NSLOT], handled[NSLOT], taken[NSLOT], jumps[NSLOT], ended_w;
+static volatile long wrong_calc, wrong_mem, wrong_errno, wrong_code, sent, esrch, other_err, created;
+static volatile long h_written;
+static volatile unsigned long sink;   /* (computations kept) */
+static int h_efd;
+static pthread_mutex_t M[4] = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
+                                PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER };
+static pthread_cond_t C[4] = { PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER,
+                               PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER };
+static sem_t S;
+
+static __thread int me = -1;
+static __thread volatile int may_jump;
+static __thread sigjmp_buf jb;
+static __thread unsigned long seed;
+
+static unsigned long rnd(void)
+{
+  seed = seed * 6364136223846793005UL + 1442695040888963407UL;
+  return seed >> 33;
+}
+
+static void add(volatile long * p, long n) { __atomic_fetch_add(p, n, __ATOMIC_RELAXED); }
+
+static unsigned long calc(unsigned long x, int n)
+{
+  int i;
+  for (i = 0; i < n; i++) x = x * 2862933555777941757UL + 3037000493UL + (x >> 31);
+  return x;
+}
+
+static void handler(int sig, siginfo_t * si, void * ctx)
+{
+  (void)ctx;
+  if (me >= 0) add(&handled[me], 1);
+  if (si->si_code != SI_TKILL) add(&wrong_code, 1);
+  if (sig == SIGUSR2) {
+    unsigned char * p = malloc(100);
+    uint64_t one = 1;
+    int i, bad = 0;
+    if (p) {
+      for (i = 0; i < 100; i++) p[i] = (unsigned char)(i ^ 0x5a);
+      for (i = 0; i < 100; i++) bad |= p[i] != (unsigned char)(i ^ 0x5a);
+      free(p);
+      if (bad) add(&wrong_mem, 1);
+    }
+    if (write(h_efd, &one, sizeof one) == sizeof one) add(&h_written, 1);
+    else add(&wrong_errno, 1);
+    if (may_jump && me >= 0 && (rnd() & 3) == 0) { may_jump = 0; add(&jumps[me], 1); siglongjmp(jb, 1); }
+  }
+}
+
+/* one thing a program does, at random */
+static void one(int efd)
+{
+  int k = (int)(rnd() % 4), i, r;
+  switch (rnd() % 11) {
+  case 0: case 1: {
+    unsigned long s = rnd(), a = calc(s, 20000), b = calc(s, 20000);
+    if (a != b) add(&wrong_calc, 1);
+    break;
+  }
+  case 2: {
+    unsigned char * p[16];
+    size_t n[16];
+    int bad = 0;
+    size_t j;
+    for (i = 0; i < 16; i++) {
+      n[i] = 16 + rnd() % 4000;
+      if ((p[i] = malloc(n[i])) == NULL) { add(&wrong_mem, 1); n[i] = 0; continue; }
+      memset(p[i], (me * 16 + i) & 0xff, n[i]);
+    }
+    for (i = 0; i < 16; i++) {
+      for (j = 0; j < n[i]; j++) bad |= p[i][j] != (unsigned char)((me * 16 + i) & 0xff);
+      free(p[i]);
+    }
+    if (bad) add(&wrong_mem, 1);
+    break;
+  }
+  case 3:
+    if (usleep(rnd() % 2000) < 0 && errno != EINTR) add(&wrong_errno, 1);
+    break;
+  case 4: {
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_nsec += 1000000 + rnd() % 2000000;
+    if (t.tv_nsec >= 1000000000) { t.tv_nsec -= 1000000000; t.tv_sec++; }
+    pthread_mutex_lock(&M[k]);
+    if (rnd() & 1) pthread_cond_broadcast(&C[k]);
+    else if ((r = pthread_cond_timedwait(&C[k], &M[k], &t)) != 0 && r != ETIMEDOUT) add(&wrong_errno, 1);
+    pthread_mutex_unlock(&M[k]);
+    break;
+  }
+  case 5:
+    pthread_mutex_lock(&M[k]);
+    sink += calc(rnd(), 2000);
+    pthread_mutex_unlock(&M[k]);
+    break;
+  case 6: {
+    uint64_t v = 1;
+    if (write(efd, &v, sizeof v) != sizeof v) { add(&wrong_errno, 1); break; }
+    while ((r = (int)read(efd, &v, sizeof v)) < 0 && errno == EINTR) ;
+    if (r != sizeof v || v != 1) add(&wrong_errno, 1);
+    break;
+  }
+  case 7:
+    sem_post(&S);
+    while ((r = sem_wait(&S)) < 0 && errno == EINTR) ;
+    if (r) add(&wrong_errno, 1);
+    break;
+  case 8: {
+    sigset_t m;
+    sigemptyset(&m); sigaddset(&m, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &m, NULL);
+    sink += calc(rnd(), 5000);
+    pthread_sigmask(SIG_UNBLOCK, &m, NULL);
+    break;
+  }
+  case 9: {
+    sigset_t m;
+    struct timespec t = { 0, 2000000 };
+    sigemptyset(&m); sigaddset(&m, SIGUSR2);
+    pthread_sigmask(SIG_BLOCK, &m, NULL);
+    r = sigtimedwait(&m, NULL, &t);
+    if (r == SIGUSR2 && me >= 0) add(&taken[me], 1);
+    else if (r < 0 && errno != EAGAIN && errno != EINTR) add(&wrong_errno, 1);
+    pthread_sigmask(SIG_UNBLOCK, &m, NULL);
+    break;
+  }
+  case 10:
+    if (sigsetjmp(jb, 1) == 0) {
+      may_jump = 1;
+      sink += calc(rnd(), 20000);
+      may_jump = 0;
+    }
+    break;
+  }
+}
+
+static void * worker(void * a)
+{
+  int efd = eventfd(0, 0);
+  me = (int)(long)a;
+  seed = 0x1234567u + me * 7919u;
+  tids[me] = gettid();
+  while (!stop) { one(efd); add(&progress[me], 1); }
+  close(efd);
+  add(&ended_w, 1);
+  return NULL;
+}
+
+/* a short thread: a few things, and its end */
+static void * brief(void * a)
+{
+  int efd = eventfd(0, 0), n = 1 + (int)(rnd() % 8), i;
+  me = (int)(long)a;
+  seed ^= (unsigned long)gettid() * 2654435761u;
+  tids[me] = gettid();
+  for (i = 0; i < n && !stop; i++) one(efd);
+  tids[me] = 0;
+  close(efd);
+  return NULL;
+}
+
+static void * spawner(void * a)
+{
+  pthread_t t[NC];
+  int i;
+  (void)a;
+  while (!spawn_stop) {
+    for (i = 0; i < NC; i++) pthread_create(&t[i], NULL, brief, (void *)(long)(NW + i));
+    for (i = 0; i < NC; i++) pthread_join(t[i], NULL);
+    add(&created, NC);
+    add(&progress[NW], 1);
+  }
+  return NULL;
+}
+
+static void * sender(void * a)
+{
+  long n = 0;
+  seed = 0xabcdefu + (unsigned long)(long)a * 31u;
+  while (!stop) {
+    int slot = (int)(rnd() % NSLOT), sig = rnd() & 1 ? SIGUSR1 : SIGUSR2, tid = tids[slot];
+    long r;
+    if (!tid) continue;
+    if (slot < NW && (rnd() & 3) == 0) r = -pthread_kill(workers[slot], sig);
+    else r = tgkill(getpid(), tid, sig);
+    if (r == 0) add(&sent, 1);
+    else if (r == -ESRCH) add(&esrch, 1);
+    else add(&other_err, 1);
+    if (++n % 64 == 0) usleep(rnd() % 500);
+  }
+  return NULL;
+}
+
+static int run(int secs);
+
+/* (the first program is pid 1, which no process may signal: the test is
+   its child's) */
+int main(int argc, char ** argv)
+{
+  int secs = argc > 1 ? atoi(argv[1]) : 10, st;
+  pid_t c;
+  if (secs <= 0) secs = 10;
+  fflush(stdout);
+  if ((c = fork()) == 0) { st = run(secs); fflush(stdout); _exit(st); }
+  if (c < 0 || waitpid(c, &st, 0) != c || !WIFEXITED(st)) {
+    printf("thsig: the test's process ended badly (%d)\n", c < 0 ? -1 : st);
+    printf("thsig: 1 checks FAILED\n");
+    return 1;
+  }
+  return WEXITSTATUS(st);
+}
+
+static int run(int secs)
+{
+  int i, st, all;
+  struct sigaction sa;
+  pthread_t sp, se[NS];
+  long last[NSLOT], at[NSLOT], stall = 0, end, now, child_sent = -1, total = 0;
+  uint64_t v = 0;
+  pid_t child, parent = getpid();
+
+  memset(&sa, 0, sizeof sa);
+  sa.sa_sigaction = handler;
+  sa.sa_flags = SA_SIGINFO;
+  sigaction(SIGUSR1, &sa, NULL);
+  sigaction(SIGUSR2, &sa, NULL);
+  h_efd = eventfd(0, EFD_NONBLOCK);
+  sem_init(&S, 0, 0);
+
+  for (i = 0; i < NW; i++) pthread_create(&workers[i], NULL, worker, (void *)(long)i);
+  for (i = 0; i < NW; i++) while (!tids[i]) usleep(1000);
+  pthread_create(&sp, NULL, spawner, NULL);
+  for (i = 0; i < NS; i++) pthread_create(&se[i], NULL, sender, (void *)(long)i);
+
+  /* a process that sends to the workers too (wineserver's way); raw calls
+     only, its parent's threads are not its own */
+  if ((child = fork()) == 0) {
+    long n = 0, stop_at = ms_now() + secs * 1000L - 500, first = 0, r;
+    unsigned long x = 99;
+    struct timespec t = { 0, 300000 };
+    while (ms_now() < stop_at) {
+      x = x * 6364136223846793005UL + 1;
+      if ((r = tgkill(parent, tids[(x >> 33) % NW], SIGUSR1)) == 0) n++;
+      else if (!first) first = r;
+      raw(35, (long)&t, 0, 0);          /* nanosleep */
+    }
+    _exit(n > 0 ? 0 : 10 + (int)(-first & 63));
+  }
+
+  end = ms_now() + secs * 1000L;
+  for (i = 0; i < NSLOT; i++) { last[i] = progress[i]; at[i] = ms_now(); }
+  while ((now = ms_now()) < end) {
+    usleep(100000);
+    now = ms_now();
+    for (i = 0; i <= NW; i++) {
+      if (progress[i] != last[i]) { last[i] = progress[i]; at[i] = now; }
+      else if (now - at[i] > stall) stall = now - at[i];
+    }
+  }
+  spawn_stop = 1;
+  stop = 1;
+  { long until = ms_now() + 10000; while (ended_w < NW && ms_now() < until) usleep(10000); }
+  all = ended_w == NW;
+  if (all) {
+    for (i = 0; i < NW; i++) pthread_join(workers[i], NULL);
+    pthread_join(sp, NULL);
+    for (i = 0; i < NS; i++) pthread_join(se[i], NULL);
+  } else
+    for (i = 0; i < NW; i++) printf("thsig: worker %d: progress %ld, handled %ld\n", i, progress[i], handled[i]);
+  if (waitpid(child, &st, 0) == child) child_sent = WIFEXITED(st) ? WEXITSTATUS(st) : 1000 + WTERMSIG(st);
+  if (child_sent) printf("thsig: (the child: %ld; 10 + errno: its first refusal; 1000 + a signal)\n", child_sent);
+  usleep(100000);                       /* (a handler's last write) */
+  if (read(h_efd, &v, sizeof v) != sizeof v) v = 0;
+
+  for (i = 0; i < NSLOT; i++) total += handled[i];
+  printf("thsig: %d s: %ld sent (%ld to threads gone, %ld errors), %ld handled, %ld taken by sigtimedwait, "
+         "%ld jumps, %ld short threads, longest stall %ld ms\n",
+         secs, sent, esrch, other_err, total, taken[0] + taken[1] + taken[2] + taken[3] + taken[4] + taken[5] + taken[6] + taken[7],
+         jumps[0] + jumps[1] + jumps[2] + jumps[3] + jumps[4] + jumps[5] + jumps[6] + jumps[7], created, stall);
+  check("every thread ended (no thread waits for good)", all);
+  check("no worker stuck 2 s or more", stall < 2000);
+  {
+    int each = 1;
+    for (i = 0; i < NW; i++) each &= handled[i] > 0;
+    check("each worker's handler ran", each);
+  }
+  check("thousands sent", sent > 1000);
+  check("short threads made and ended, signalled meanwhile", created > 50);
+  check("computations the same twice (registers kept)", wrong_calc == 0);
+  check("blocks as written (memory kept)", wrong_mem == 0);
+  check("no call failed but with EINTR", wrong_errno == 0);
+  check("si_code SI_TKILL in every handler", wrong_code == 0);
+  check("sends refused only for threads gone (ESRCH)", other_err == 0);
+  check("every handler's eventfd write there", h_written > 0 && v == (uint64_t)h_written);
+  check("a child process's sends (tgkill) taken", child_sent == 0);
+  printf(failed ? "thsig: %d checks FAILED\n" : "thsig: all checks passed\n", failed);
+  return failed != 0;
+}
+#else
+int main(void) { printf("thsig: x86-64 only\n"); return 0; }
+#endif
