@@ -9,7 +9,7 @@
 # under the convolver, Eigen's headers for the JCM800 preamps; libstdc++
 # and libgcc_s shipped beside the bundles.
 #
-# Usage: ports/guitarix-lv2/build.sh [ARCH]     (x86_64, the default; aarch64)
+# Usage: ports/guitarix-lv2/build.sh [ARCH]     (x86_64, the default; aarch64; i386)
 # What goes on MyNOS: build/guitarix-lv2-ARCH/stage/lv2 (a bundle a
 # plugin, NAME.lv2), in /usr/local/pkg/guitarix-lv2/lv2 where Euterpe
 # finds them.
@@ -19,7 +19,8 @@ arch=${1:-x86_64}
 case $arch in
     x86_64)  simd=--enable-sse2 ;;
     aarch64) simd=--enable-neon ;;
-    *) echo "build.sh: x86_64 or aarch64, not $arch" >&2; exit 2 ;;
+    i386)    simd=--enable-sse2 ;;          # (SSE2: a Pentium 4 or later; mynos-dchy.34)
+    *) echo "build.sh: x86_64, aarch64 or i386, not $arch" >&2; exit 2 ;;
 esac
 commit=c18479644306d148985196336f1c291bcfaac632      # guitarix, 2026-12-04
 gsha=296b78bd8ddbdb11e3c5306d5f479637bd9f0c03ed332896b140d99a12e6a458

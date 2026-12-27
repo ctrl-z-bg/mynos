@@ -3,10 +3,11 @@
 # plugins (its LV2/wscript's subdirs), into stage/lv2.
 set -eu
 arch=$1; simd=$2
+tri=$arch; [ $arch = i386 ] && tri=i686        # (the musl cross compilers' names)
 top=$(pwd)
-cc=$arch-linux-musl-gcc; cxx=$arch-linux-musl-g++; strip=$arch-linux-musl-strip
+cc=$tri-linux-musl-gcc; cxx=$tri-linux-musl-g++; strip=$tri-linux-musl-strip
 # fftw3f: static, position-independent (it goes inside the plugins' .so)
-( cd fftw-3.3.11 && ./configure --host=$arch-linux-musl CC=$cc --enable-float --enable-static --disable-shared \
+( cd fftw-3.3.11 && ./configure --host=$tri-linux-musl CC=$cc --enable-float --enable-static --disable-shared \
     --with-pic --disable-fortran --disable-doc $simd --prefix=$top/fftw > ../fftw-configure.log 2>&1 &&
   make -j8 > ../fftw-make.log 2>&1 && make install > /dev/null 2>&1 ) || { echo "fftw failed"; tail -20 fftw-make.log fftw-configure.log; exit 1; }
 lv2=$top/lv2/include
@@ -69,7 +70,7 @@ if [ -f $xl/lib/libcairo.so ]; then
   cd $top/guitarix/trunk/src/LV2/xputty
   # its pictures, objects of their own (ld -r -b binary), and their list
   ( cd resources && rm -f xresources.h && for p in *.png; do
-      n=${p%.png}; $arch-linux-musl-ld -r -b binary -z noexecstack -o $n.o $p && echo "EXTLD(${n}_png)" >> xresources.h
+      n=${p%.png}; $tri-linux-musl-ld -r -b binary -z noexecstack -o $n.o $p && echo "EXTLD(${n}_png)" >> xresources.h
     done ) || { echo "FAIL xputty's pictures"; exit 1; }
   rm -rf $top/xputty-obj; mkdir -p $top/xputty-obj
   xinc="-I. -Iheader -Iheader/widgets -Iheader/dialogs -Iresources -Ixdgmime -I$xl/include -I$xl/include/cairo"
@@ -81,7 +82,7 @@ if [ -f $xl/lib/libcairo.so ]; then
     $cc -O2 -fPIC -fvisibility=hidden $xinc -c $f -o $top/xputty-obj/$(basename $f .c).o 2>> $top/xputty.err || { ok=0; echo "FAIL xputty $f"; }
   done
   cp resources/*.o $top/xputty-obj/
-  rm -f $top/libxcairo.a; $arch-linux-musl-ar rcs $top/libxcairo.a $top/xputty-obj/*.o
+  rm -f $top/libxcairo.a; $tri-linux-musl-ar rcs $top/libxcairo.a $top/xputty-obj/*.o
   cd $top/guitarix/trunk/src/LV2
   for d in $plugins; do
     [ -d $top/stage/lv2/$d ] || continue
@@ -106,5 +107,5 @@ if [ -f $xl/lib/libcairo.so ]; then
 else
   echo "note: no X libraries (ports/xlibs): the plugins without their windows"
 fi
-cp /opt/cross/$arch-linux-musl/lib/libstdc++.so.6 /opt/cross/$arch-linux-musl/lib/libgcc_s.so.1 $top/stage/lv2/
+cp /opt/cross/$tri-linux-musl/lib/libstdc++.so.6 /opt/cross/$tri-linux-musl/lib/libgcc_s.so.1 $top/stage/lv2/
 $strip --strip-unneeded $top/stage/lv2/libstdc++.so.6 $top/stage/lv2/libgcc_s.so.1

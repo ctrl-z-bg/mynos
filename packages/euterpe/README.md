@@ -140,8 +140,10 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   EUTERPE_DOMAINS=1 keeps it to one.
 - **32-bit MyNOS too:** on an i386, pkg compiles Euterpe from its
   sources when it installs it (bytecode: the lighter effects play live,
-  the convolution reverb and the cabinet are for rendering). Plugins
-  are not there yet (their hosts are built for 64-bit only).
+  the convolution reverb and the cabinet are for rendering). Its plugin
+  hosts are a package of their own there, `pkg install euterpe-hosts`;
+  the plugins (guitarix-lv2, mda-vst3) are built for the i386 too, and
+  run natively in their own processes.
 - **SoundFonts:** MIDI and drum tracks play through a SoundFont
   (.sf2) of yours: copy one to `/home/user/soundfonts/` (not into
   `/usr/local/pkg/euterpe`, which `pkg` replaces), then choose it in a
