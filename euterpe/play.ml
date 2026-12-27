@@ -10,7 +10,7 @@ type t = {
   mutable stop : bool;
   mutable from : int;                  (* the timeline's frame where it began *)
   mutable rendered : int;              (* frames written so far *)
-  mutable thread : Thread.t option;
+  mutable thread : (unit -> unit) option;   (* its join: a domain of its own where there are cores to spare *)
   mutable failed : string;
 }
 
@@ -19,6 +19,14 @@ let make () = { stream = None; stop = false; from = 0; rendered = 0; thread = No
 let playing t = t.thread <> None && not t.stop
 
 let block = 2048
+
+(* a function run apart: in a domain of its own where there are cores to
+   spare (mynos-dchy.32: the mix not sharing a core with the window), else
+   a thread (one processor: as before); its join *)
+let apart (f : unit -> unit) : unit -> unit =
+  if Pool.size > 1 then (let d = Domain.spawn (fun () -> Pool.small_heap (); f ()) in fun () -> Domain.join d)
+  else (let t = Thread.create f () in fun () -> Thread.join t)
+let detach f = let (_join : unit -> unit) = apart f in ()
 
 (* the mix as 16-bit stereo, clipped *)
 let to_pcm16 (a : float array) n =
@@ -35,7 +43,7 @@ let to_pcm16 (a : float array) n =
 let start t ~(project : unit -> Edit.project) ~(read : Mix.reader) ~meter ~meter_lock ~master ~from =
   (* (a playing that ended by itself: its thread joined first) *)
   if t.stop then begin
-    (match t.thread with Some th -> Thread.join th | None -> ());
+    (match t.thread with Some join -> join () | None -> ());
     t.thread <- None
   end;
   if t.thread = None then begin
@@ -63,19 +71,19 @@ let start t ~(project : unit -> Edit.project) ~(read : Mix.reader) ~meter ~meter
                  Sound.write st (to_pcm16 buf block);
                  t.rendered <- t.rendered + block
                end
-             end else Thread.delay 0.01
+             end else Unix.sleepf 0.01
            done
          with e -> t.failed <- Printexc.to_string e);
         (try Sound.stop st with _ -> ());
         Mix.close fx_state;
         t.stream <- None;
         t.stop <- true in
-      t.thread <- Some (Thread.create body ())
+      t.thread <- Some (apart body)
   end
 
 let stop t =
   t.stop <- true;
-  (match t.thread with Some th -> Thread.join th | None -> ());
+  (match t.thread with Some join -> join () | None -> ());
   t.thread <- None
 
 (* where the sound heard now is on the timeline *)

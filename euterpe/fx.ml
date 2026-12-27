@@ -71,6 +71,8 @@ type param = { pname : string; lo : float; hi : float; def : float; unit_ : stri
 (* the plugins found (Euterpe's Clap fills it): their names, parameters *)
 type plugin_info = { p_name : string; p_params : param list }
 let plugins : (string, plugin_info) Hashtbl.t = Hashtbl.create 8
+let plugins_lock = Mutex.create ()                 (* (filled by the scan, read by renders in other domains) *)
+let plugin_info k = Mutex.protect plugins_lock (fun () -> Hashtbl.find_opt plugins k)
 
 let name = function
   | Eq -> "EQ" | Compressor -> "Compressor" | Limiter -> "Limiter" | Reverb -> "Reverb"
@@ -82,7 +84,7 @@ let name = function
   | Cabinet "" -> "Cabinet"
   | Cabinet f -> "Cab " ^ Filename.remove_extension (Filename.basename f)
   | Plugin k ->
-    (match Hashtbl.find_opt plugins k with
+    (match plugin_info k with
      | Some i -> i.p_name
      | None -> match String.rindex_opt k '#' with Some j -> String.sub k (j + 1) (String.length k - j - 1) | None -> k)
 
@@ -156,7 +158,7 @@ let params = function
       p "size" 0.5 2. 1. "x"; p "damping" 0. 1. 0.4 ""; p "pre-delay" 0. 200. 10. "ms";
       p ~log:true "low cut" 20. 1000. 80. "Hz"; p ~log:true "high cut" 1000. 20000. 12000. "Hz";
       p "width" 0. 2. 1. ""; p "mix" 0. 1. 0.25 "" ]
-  | Plugin k -> (match Hashtbl.find_opt plugins k with Some i -> i.p_params | None -> [])
+  | Plugin k -> (match plugin_info k with Some i -> i.p_params | None -> [])
 
 let defaults k = Array.of_list (List.map (fun q -> q.def) (params k))
 

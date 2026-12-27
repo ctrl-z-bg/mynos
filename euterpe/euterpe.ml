@@ -165,7 +165,7 @@ type recording = {
   mutable pos : int;               (* the timeline's frame heard now *)
   mutable stopping : bool;
   mutable failed : string;
-  mutable thread : Thread.t option;
+  mutable thread : (unit -> unit) option;   (* its join (a domain of its own where there are cores to spare) *)
 }
 
 (* the vocal rider's dialog: the track, the distance over the music and the
@@ -416,7 +416,7 @@ let record_start st =
                    tids = List.filter (fun tid -> find_track p tid <> None) st.armed; path; oc;
                    i0 = None; trip0 = 0; frames = 0; pos = st.playhead; stopping = false; failed = ""; thread = None } in
         st.recording <- Some rc;
-        rc.thread <- Some (Thread.create (fun () -> record_loop st rc) ());
+        rc.thread <- Some (Play.apart (fun () -> record_loop st rc));
         st.status <- Printf.sprintf "Recording into %d track%s%s (round trip %.1f ms)" (List.length rc.tids)
             (if List.length rc.tids = 1 then "" else "s") (if punch <> None then ", punched in and out" else "")
             (float (Duplex.round_trip d) *. 1000. /. float d.Duplex.rate)
@@ -513,7 +513,7 @@ let record_stop st =
   | None -> ()
   | Some rc ->
     rc.stopping <- true;
-    (match rc.thread with Some t -> Thread.join t | None -> ());
+    (match rc.thread with Some join -> join () | None -> ());
     Duplex.close rc.d;
     let rate = rc.d.Duplex.rate in
     Out_channel.seek rc.oc 0L;
@@ -2769,7 +2769,7 @@ let make_stretched st ((sid, stretch, pitch) as key) =
   | Some src ->
     let prog = ref 0. in
     Mutex.protect st.lock (fun () -> Hashtbl.replace made key (Making prog));
-    ignore (Thread.create (fun () ->
+    Play.detach (fun () ->
         let prate = (project st).rate in
         let p = 2. ** (pitch /. 12.) in
         let rate' = max 1000 (int_of_float (Float.round (float prate *. p))) in
@@ -2801,7 +2801,7 @@ let make_stretched st ((sid, stretch, pitch) as key) =
                 Hashtbl.replace st.sources id (of_source s);
                 Hashtbl.replace made key (Made id))
           | Error e -> fail e
-        with e -> fail (Printexc.to_string e)) ())
+        with e -> fail (Printexc.to_string e))
 
 (* the clips' sources made, those not yet started; how far the making is *)
 let stretch_jobs st =
@@ -3108,9 +3108,10 @@ let start_job st what work =
   | None ->
     let prog = ref 0. and finished = ref false in
     st.job <- Some (what, prog, finished);
-    ignore (Thread.create (fun () ->
+    (* (in a domain of its own where there are cores to spare: playing goes on beside it) *)
+    Play.detach (fun () ->
         (try work prog with e -> st.status <- what ^ ": " ^ Printexc.to_string e);
-        finished := true) ())
+        finished := true)
 
 (* ---- tracks aligned (mynos-dchy.27): what a track alone sounds like (its
    clips, no inserts, at unity, centred), mono; the delay between two by
@@ -4368,6 +4369,7 @@ let () =
   let fitted = ref (args = [] || args = [ "--demo" ]) in
   (* CLAP plugins: each run in claphost; those installed found in a thread *)
   Random.self_init ();
+  Pool.small_heap ();                       (* (mynos-dchy.32: the domains' caches) *)
   Fx.plugin_open := Clap.open_handle;
   Mix.clip_source := (fun c -> if plain c then c.source
                        else Mutex.protect st.lock (fun () -> match Hashtbl.find_opt made (made_key c) with Some (Made id) -> id | _ -> -1));

@@ -132,6 +132,12 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   just makes it even. Range (6 dB) and speed (Fast, Medium, Slow) are
   set in the dialog; gaps and breaths are not pushed up. The points can
   be edited by hand afterwards; Undo takes them all back.
+- **Several cores:** the tracks, the buses and FX returns are mixed side
+  by side on all the processor's cores (up to 8), and playing,
+  recording and the background jobs (export, stretch, align) each run on
+  a core of their own; on a Raspberry Pi 5 a mix of 16 tracks with
+  effects plays and exports about 2.2 times faster than on one core.
+  EUTERPE_DOMAINS=1 keeps it to one.
 - **SoundFonts:** MIDI and drum tracks play through a SoundFont
   (.sf2) of yours: copy one to `/home/user/soundfonts/` (not into
   `/usr/local/pkg/euterpe`, which `pkg` replaces), then choose it in a
