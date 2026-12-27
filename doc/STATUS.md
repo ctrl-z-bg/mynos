@@ -5758,3 +5758,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   disk 612, 0 FAIL, all on super6k. The ext2 one had been run on gpu-prencipe first: 74 FAIL
   in every sort of check, its emulated machines very slow (keys and packets lost, twice the
   time); why was not found, the machine measured well afterwards. Repeated whole on super6k.
+- **2026-12-27** — `signals-thread` (mynos-m3mx.9: a signal to a given thread, x86-64, static
+  programs) into next. Whole round on 2e6d953f: i386 609 ok, x86-64 651 with MyNOX's,
+  aarch64 632, 0 FAIL. Then a repair found by reading (a held signal's handler that jumps
+  out; tests/posix), checked with lane a on the three architectures.

@@ -5780,3 +5780,20 @@ folder that is there already is not taken: then the name alone changes.
 
 **Lesson.** A trick that spares a change to the programs is seen by the people who
 use them: what a prompt says is part of the design.
+
+## 2026-12-27 — A held signal's handler that jumps out, and the next ones never run (mynos-m3mx.9)
+
+**Symptom.** None seen by a program: found by reading `signals-thread` before its round. A
+check written for it (tests/posix: a thread blocks SIGUSR1, is sent one, unblocks it, its
+handler jumps out; three times) made tests/posix hang.
+
+**Cause.** `__mynos_thread_signals_run`, which runs the signals held for a thread, kept a
+thread-local mark that it was running, not to be entered twice. A handler that jumps out
+(`siglongjmp`, as dash's) never comes back to take the mark away: from then on the thread's
+held signals were held for ever.
+
+**Fix.** No mark. The signal and its `sa_mask` are blocked in the thread while its handler
+runs, so a held one that runs within another's handler is one that this lets in, as on Linux.
+
+**Lesson.** Whatever a function sets before it calls a handler and takes back after, a jump
+leaves set. The design's checks had a jump out of a read, once: the mark needed two.
