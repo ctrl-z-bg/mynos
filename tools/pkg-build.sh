@@ -20,7 +20,9 @@
 # NAME.byte (without SOURCES: a package of data); COMMANDS, if the
 # program is several commands: pkg makes each a script that runs the
 # program, which tells them apart by the script's name (package utils);
-# DEPENDS, the packages it needs; SERVICES, one per line, "NAME.byte ARGS",
+# DEPENDS, the packages it needs; DEPENDS_i386 (_x86_64, _aarch64),
+# those it needs on that processor only ("machine_depends"; mynos-dchy.34);
+# SERVICES, one per line, "NAME.byte ARGS",
 # started by init at each boot and supervised; MANUAL_SERVICES, one per
 # line, "NAME NAME.byte ARGS", the same but off at boot unless turned on
 # (service on NAME; doc/decisions/service-management.md); ON_INSTALL and ON_REMOVE,
@@ -105,7 +107,7 @@ cjson=$(printf '%s\n' "$categories" | while read -r n t; do
 entries=
 for spec in packages/*/spec; do
     NAME= VERSION= DESCRIPTION= LICENSE= LIBRARIES= SRC= SOURCES= EXTRA= LAYERS=
-    COMMANDS= DEPENDS= RUN= DOC= PRIMITIVES= WORD_SIZE= VARIANTS= CATEGORY=
+    COMMANDS= DEPENDS= DEPENDS_i386= DEPENDS_x86_64= DEPENDS_aarch64= RUN= DOC= PRIMITIVES= WORD_SIZE= VARIANTS= CATEGORY=
     SERVICES= MANUAL_SERVICES= PROVIDES= ON_INSTALL= ON_REMOVE= MIN_MYNOS= GENERATE=
     . "./$spec"
     [ -z "$MIN_MYNOS" ] || is_version "$MIN_MYNOS" ||
@@ -135,6 +137,14 @@ for spec in packages/*/spec; do
         cp "$SRC/$f" "$d/src/"
     done
     for v in $VARIANTS; do cp "$SRC/${v%.ml}_32.ml" "$SRC/${v%.ml}_64.ml" "$d/src/"; done
+    # (a processor's own dependencies, DEPENDS_i386 and so on: "machine_depends")
+    mdeps=
+    for m in i386 x86_64 aarch64; do
+        eval "md=\$DEPENDS_$m"
+        [ -n "$md" ] && mdeps="${mdeps:+$mdeps, }\"$m\": [$(jlist "$md")]"
+    done
+    [ -n "$mdeps" ] && mdeps=" \"machine_depends\": {$mdeps},"
+    mdeps=${mdeps%,}
     # (the word size: its bytecode's, with variants; the least it needs, else)
     ws=$WORD_SIZE
     [ -n "$VARIANTS" ] && ws=$(ocamlc -config-var word_size)
@@ -230,7 +240,7 @@ $pjson
   ],$( [ -n "$SOURCES" ] && printf '\n  "program": "%s.byte",\n  "sources": [%s],' "$(json "$NAME")" "$(jlist "$names_only")" )
   "libraries": [$(jlist "$LIBRARIES")],
   "commands": [$(jlist "$COMMANDS")],
-  "depends": [$(jlist "$DEPENDS")],
+  "depends": [$(jlist "$DEPENDS")],$( [ -n "$mdeps" ] && printf '\n %s,' "$mdeps" )
   "run": [$run],$( [ -n "$DOC" ] && printf '\n  "doc": "README.md",' )$( [ -n "$ws" ] && printf '\n  "word_size": %s,' "$ws" )$( [ -n "$VARIANTS" ] && printf '\n  "variants": [%s],' "$(jlist "$VARIANTS")" )$( [ -n "$svcs" ] && printf '\n  "services": [%s],' "$svcs" )$provides$scripts
   "mynos": "$(json "$mynos")"
 }
@@ -267,7 +277,7 @@ JSON
         "$(json "$NAME")" "$(json "$VERSION")" "$(json "$DESCRIPTION")" \
         "$(json "$LICENSE")" "$tar" "$size" "$hash" "$(json "$pkg_mynos")" "$(json "$CATEGORY")" \
         "$(jlist "$DEPENDS")" "$(jlist "${COMMANDS:-$names}")" \
-        "$( [ -n "$ws" ] && printf ', "word_size": %s' "$ws" )$( [ -n "$VARIANTS" ] && printf ', "variants": [%s]' "$(jlist "$VARIANTS")" )$( [ -n "$MIN_MYNOS" ] && printf ', "min_mynos": "%s"' "$MIN_MYNOS" )")
+        "$( [ -n "$mdeps" ] && printf ',%s' "$mdeps" )$( [ -n "$ws" ] && printf ', "word_size": %s' "$ws" )$( [ -n "$VARIANTS" ] && printf ', "variants": [%s]' "$(jlist "$VARIANTS")" )$( [ -n "$MIN_MYNOS" ] && printf ', "min_mynos": "%s"' "$MIN_MYNOS" )")
     entries=${entries:+$entries,
 }$entry
     echo "pkg-build: $tar, $size bytes"

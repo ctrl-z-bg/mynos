@@ -73,7 +73,13 @@ versions and packages as archives, on GitHub.
    commands of the terminal); `doc`, a file of the package, its
    documentation. `pkg search` and `pkg upgrade`. The index keeps
    `"format": 1`: the new fields are optional, and an older `pkg`
-   ignores them.
+   ignores them. Needs of one processor only (2026-12-27,
+   mynos-dchy.34): `"machine_depends": {"i386": [...]}` beside
+   `depends` (a spec's `DEPENDS_i386`, `_x86_64`, `_aarch64`), added to
+   them on that machine. Euterpe's bytecode needs `euterpe-hosts` on the
+   i386, where it is compiled on install and carries no plugin hosts; on
+   x86_64 and aarch64 its native package has them. An older `pkg` reads
+   `depends` alone: there the hosts are installed by name.
 
 10. **Tools for the agent** (2026-11-21): a package may hold `tool.json`,
     a tool for MyNOS's agent: its name, description and parameters, and

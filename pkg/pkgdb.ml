@@ -189,6 +189,17 @@ let strings k v =
   | Json.Null -> []
   | l -> Json.(to_list l |> List.map to_string_value)
 
+(* "depends" and, from "machine_depends", this machine's own: a package
+   that needs another on one processor only (Euterpe's bytecode needs
+   euterpe-hosts on the i386, where it carries no hosts of its own:
+   mynos-dchy.34; on x86_64 and aarch64 its native package has them).
+   An older pkg reads "depends" alone. *)
+let depends_of v =
+  strings "depends" v
+  @ (match Json.member "machine_depends" v with
+      | Json.Object _ as o -> strings (machine ()) o
+      | _ -> [])
+
 (* the generation an index, a native package of it or a package.json says *)
 let made_for v = match Json.member "generation" v with
   | Json.Null -> "1.0" | g -> Json.to_string_value g
@@ -213,7 +224,7 @@ let entries text =
         let so k = match member k p with Null -> "" | x -> to_string_value x in
         let base = { name = s "name"; version = s "version"; revision = revision_of p; description = s "description";
                      license = so "license"; archive = ""; size = 0; hash = ""; mynos = so "mynos";
-                     depends = strings "depends" p; programs = strings "programs" p;
+                     depends = depends_of p; programs = strings "programs" p;
                      native = false; pkgsrc = false; compression = "none"; category = so "category";
                      min_mynos = so "min_mynos"; refused = refusal None (so "min_mynos") } in
         match member "kind" p with
@@ -432,7 +443,7 @@ let manifest_of text =
   { description = (match member "description" v with Null -> "" | d -> to_string_value d);
     progs = (if native_kind then [] else programs);
     commands = (if native_kind then [] else strings "commands" v);
-    libraries = strings "libraries" v; needs = strings "depends" v; run;
+    libraries = strings "libraries" v; needs = depends_of v; run;
     doc = (match member "doc" v with Null -> None | d -> Some (to_string_value d));
     revision = revision_of v;
     native_kind; native_for = made_for v;

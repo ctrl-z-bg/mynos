@@ -141,7 +141,8 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
 - **32-bit MyNOS too:** on an i386, pkg compiles Euterpe from its
   sources when it installs it (bytecode: the lighter effects play live,
   the convolution reverb and the cabinet are for rendering). Its plugin
-  hosts are a package of their own there, `pkg install euterpe-hosts`;
+  hosts are a package of their own there, euterpe-hosts, installed with
+  it;
   the plugins (guitarix-lv2, mda-vst3) are built for the i386 too, and
   run natively in their own processes.
 - **SoundFonts:** MIDI and drum tracks play through a SoundFont

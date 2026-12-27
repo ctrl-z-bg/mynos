@@ -145,8 +145,10 @@ Named for the muse of music, as MyNOS's programs are for the myths
   hosts (mynos-dchy.34) are native programs, which the bytecode package
   cannot carry: on the i386 they are the euterpe-hosts package (claphost,
   lv2host, vst3host with libstdc++ and libgcc_s; ports/euterpe-hosts),
-  and Clap.host_for looks in its bin/ after Euterpe's own; without it,
-  "pkg install euterpe-hosts" is said. The ports' build.sh take i386
+  and Clap.host_for looks in its bin/ after Euterpe's own. pkg installs
+  it with Euterpe there (the spec's DEPENDS_i386, pkg's machine_depends:
+  packages.md); an older pkg does not, and Euterpe then says "pkg
+  install euterpe-hosts". The ports' build.sh take i386
   (the checkout's own tree, the dev container, the i686 musl cross
   compilers; vst3host's bundles in Contents/i386-linux), and so do xlibs
   (meson's x86), guitarix-lv2 (SSE2) and mda-vst3: their packages have
