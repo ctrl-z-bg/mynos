@@ -3763,6 +3763,19 @@ static void dir_stat(struct stat * st, int writable)
   st->st_nlink = 2;
 }
 
+/* a folder only by the mount points in it (/usr of /usr/local, /mnt of
+   /mnt/usb0): numbers of its own, made as a service's files' are, from its
+   path. It had none (device 0, number 0), which Wine takes for a drive
+   that is not there: /usr became its drive A:, and no DLL was found under
+   it (mynos-m3mx.16) */
+static void mounts_dir_stat(struct stat * st, const char * clean)
+{
+  unsigned long long h = mixed(0xCBF29CE484222325ULL, "(mount points)");
+  dir_stat(st, 0);
+  st->st_dev = (h & 0xFFFFFF) | 1;
+  st->st_ino = (mixed(h * 31, clean) >> 1) | 1;
+}
+
 /* the file system of a path, or of an open file (fd), its size and free
    space: 0 or -1 */
 int __mynos_space(const char * path, int fd, long long kb[2], int * ro)
@@ -3881,7 +3894,7 @@ static int stat_here(const char * path, void * arg)
   }
   /* a folder only by the mount points in it (/mnt of /mnt/usb0) */
   if (errno == ENOENT && absolute(path, clean, sizeof clean) == 0 && above_mount(clean)) {
-    dir_stat(a->st, 0);
+    mounts_dir_stat(a->st, clean);
     return 0;
   }
   return -1;
@@ -3966,7 +3979,7 @@ static int stat_asked(const char * path, struct stat * st)
     }
     /* a folder only by the mount points in it (/mnt of /mnt/usb0) */
     if (errno == ENOENT && absolute(path, clean, sizeof clean) == 0 && above_mount(clean)) {
-      dir_stat(st, 0);
+      mounts_dir_stat(st, clean);
       return 0;
     }
     return -1;
