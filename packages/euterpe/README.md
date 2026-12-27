@@ -120,6 +120,11 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   polarity flipped where it is reversed; only where the match is
   clear. Mix, Gain staging: every audio track brought to -18 dBFS RMS
   (its clips' gains, before its effects), measured where it plays.
+  The EQ's Masking button: while playing, the other tracks' spectra
+  drawn behind its curve (the loudest of them in each sixth of an
+  octave), this track's as a line, and red at the foot where it and
+  another are both loud and within 6 dB, the track it meets most named
+  with the range.
 - **SoundFonts:** MIDI and drum tracks play through a SoundFont
   (.sf2) of yours: copy one to `/home/user/soundfonts/` (not into
   `/usr/local/pkg/euterpe`, which `pkg` replaces), then choose it in a

@@ -198,7 +198,14 @@ Named for the muse of music, as MyNOS's programs are for the myths
   under -50 dBFS and then those 20 dB under the rest left out, its
   clips' gains moved to -18 dBFS RMS (24 dB at most). Measured on a gig
   and a copy of it 25 ms late, inverted, 12 dB down: -25.0 ms, inverted;
-  -13.8 and -25.8 dBFS, moved by -4.2 and +7.8 dB.
+  -13.8 and -25.8 dBFS, moved by -4.2 and +7.8 dB. The masking view
+  (mynos-dchy.29): the mixer, live only, keeps each track's spectrum
+  after its fader in sixth-octave bands from 25 Hz (a 4096-frame FFT,
+  falling 3 dB a look) under a lock the EQ panel reads; behind the curve
+  the other tracks' loudest, this one's a line, a band lit where both
+  are above -60 dBFS within 6 dB, the track scoring most (6 dB less the
+  difference, summed over its bands) named. Off by default; nothing
+  computed for it but the FFT, about 12 a second a track.
 - **Chains and presets of one's own** (the owner's, 2026-12-26): a
   chain saved by itself (Project.chain_to_string: the inserts' keys,
   bypass, settings, plugins' states in base64) in ~/.euterpe/chains,

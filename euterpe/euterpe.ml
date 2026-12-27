@@ -232,6 +232,7 @@ type st = {
   mutable eq_band : int;                                   (* the band chosen *)
   mutable eq_presses : int;
   mutable rta_on : bool;                                   (* the analyser behind the EQ's curve *)
+  mutable mask_on : bool;                                  (* the other tracks' spectra behind it, clashes lit *)
   mutable rta_pre : float array;                           (* its levels a pixel, falling *)
   mutable rta_post : float array;
   mutable rta_seen : int;
@@ -1288,7 +1289,7 @@ let draw_fx_panel ui st x0 x1 =
       let p = project st in
       (* (the chain's room: up to this page's buttons on the right) *)
       let right = match e.kind with
-        | Fx.Eq -> 304
+        | Fx.Eq -> 384
         | Fx.Convolution "" | Fx.Cabinet "" | Fx.Denoise -> 424
         | Fx.Convolution _ | Fx.Cabinet _ -> 566
         | Fx.Multiband | Fx.Imager -> 240    (* (a band's knobs: no pages) *)
@@ -1326,6 +1327,7 @@ let draw_fx_panel ui st x0 x1 =
       if e.kind = Fx.Eq then begin
         let rate = float p.rate in
         if button ~on:st.rta_on ui (x1 - 300) (y + 4) 56 20 "RTA" then st.rta_on <- not st.rta_on;
+        if where <> None && button ~on:st.mask_on ui (x1 - 384) (y + 4) 78 20 "Masking" then st.mask_on <- not st.mask_on;
         (* the graph: 20 Hz to 20 kHz across, -18 to +18 dB up; the bands' rows at its right *)
         let rw = 6 * 70 + 6 in
         let gx = x0 + 10 and gy = y + 30 and gw = max 280 (w - 30 - rw) and gh = h - 36 in
@@ -1336,6 +1338,59 @@ let draw_fx_panel ui st x0 x1 =
         let y_of_db d = gy + gh / 2 - int_of_float (Float.max (-18.) (Float.min 18. d) /. 18. *. float half) in
         let db_of_y yy = Float.max (-18.) (Float.min 18. (float (gy + gh / 2 - yy) /. float half *. 18.)) in
         Gfx.fill g gx gy gw gh 0x14171B;
+        (* masking: the other tracks' spectra behind (the loudest of them a
+           band), this one's a line, the bands where it and another are both
+           loud and within 6 dB lit at the foot; the track it meets most *)
+        (match where with
+         | Some tid when st.mask_on ->
+           let lvl_y d f = let tilt = 4.5 *. Float.log2 (f /. 1000.) in
+             gy + gh - 1 - int_of_float (Float.max 0. (Float.min 1. ((d +. tilt +. 90.) /. 90.)) *. float (gh - 1)) in
+           let mine = Mix.take_spectrum tid in
+           let others = List.filter_map (fun (t : track) ->
+               if t.tid = tid || t.bus || t.mute then None
+               else Option.map (fun b -> (t.name, b)) (Mix.take_spectrum t.tid)) p.tracks in
+           let nb = Mix.spec_bands in
+           let bx k = x_of_f (Float.max fmin (Mix.band_hz k /. (2. ** (1. /. 12.)))) and bx1 k = x_of_f (Float.min fmax (Mix.band_hz k *. (2. ** (1. /. 12.)))) in
+           let loudest = Array.init nb (fun k -> List.fold_left (fun m (_, b) -> Float.max m b.(k)) (-200.) others) in
+           for k = 0 to nb - 1 do
+             let f = Mix.band_hz k in
+             if f >= fmin && f <= fmax && loudest.(k) > -100. then begin
+               let yy = lvl_y loudest.(k) f in
+               Gfx.fill g (bx k) yy (max 1 (bx1 k - bx k)) (gy + gh - yy) 0x26313B
+             end
+           done;
+           (match mine with
+            | Some b ->
+              let prev = ref None in
+              for k = 0 to nb - 1 do
+                let f = Mix.band_hz k in
+                if f >= fmin && f <= fmax then begin
+                  let x = (bx k + bx1 k) / 2 and yy = lvl_y b.(k) f in
+                  (match !prev with Some (px, py) -> Gfx.line g px py x yy c_play; Gfx.line g px (py + 1) x (yy + 1) c_play | None -> ());
+                  prev := Some (x, yy)
+                end
+              done;
+              (* the clashes: both above -60 dBFS, within 6 dB *)
+              let score = Hashtbl.create 4 in
+              for k = 0 to nb - 1 do
+                let f = Mix.band_hz k in
+                if f >= fmin && f <= fmax && b.(k) > -60. then
+                  List.iter (fun (name, o) ->
+                      if o.(k) > -60. && Float.abs (o.(k) -. b.(k)) < 6. then begin
+                        Gfx.fill g (bx k) (gy + gh - 7) (max 1 (bx1 k - bx k)) 6 c_mute;
+                        let lo, hi, sc = Option.value (Hashtbl.find_opt score name) ~default:(f, f, 0.) in
+                        Hashtbl.replace score name (Float.min lo f, Float.max hi f, sc +. 6. -. Float.abs (o.(k) -. b.(k)))
+                      end) others
+              done;
+              let top = Hashtbl.fold (fun name (lo, hi, sc) best -> match best with
+                  | Some (_, _, _, s) when s >= sc -> best | _ -> Some (name, lo, hi, sc)) score None in
+              let hz f = if f >= 1000. then Printf.sprintf "%.1f kHz" (f /. 1000.) else Printf.sprintf "%.0f Hz" f in
+              text ~c:(if top = None then c_dim else c_mute) g (gx + 8) (gy + 22)
+                (match top with
+                 | Some (name, lo, hi, _) -> Printf.sprintf "Meets %s most, %s to %s (red at the foot: both loud, within 6 dB)" name (hz lo) (hz hi)
+                 | None -> if others = [] then "Masking: play, to see the other tracks" else "Masking: no clash now")
+            | None -> text ~c:c_dim g (gx + 8) (gy + 22) "Masking: play, to see the tracks")
+         | _ -> ());
         (* the analyser: the EQ's output filled, its input a line; -90 to 0 dBFS
            the height, tilted 4.5 dB an octave about 1 kHz (music about flat) *)
         if st.rta_on then begin
@@ -4171,7 +4226,7 @@ let () =
              sel_fx = None; fx_menu_for = None; sends_for = None; path = None; saved = p; save_as = None;
              autosaved = p; autosave_at = Unix.gettimeofday () +. 120.; reopening = []; reopen_left = 0;
              auto_shown = []; auto_menu = None; eq_drag = None; eq_band = 0; eq_presses = 0;
-             rta_on = true; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
+             rta_on = true; mask_on = false; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8; gx = Hashtbl.create 8;
              fx_plugins = []; picker = None; saving = None; stretching = None; instr_pick = None; font_for = None; roll = None; steps = None; preset_menu = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
              ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
