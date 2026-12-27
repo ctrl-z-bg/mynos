@@ -5776,3 +5776,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-27** — `ldso-tls` (be8ce10a) and `pkgsrc-shared` (19349d57) into next, whole round
   on 19349d57: i386 609 ok, x86-64 651 with MyNOX's, aarch64 632, x86-64 on an ext2 system
   disk 612, 0 FAIL. It has all of 2026-12-26 and 27's work: the commit to take for `main`.
+- **2026-12-27** — `signals-thread`'s second round (mynos-m3mx.9) into next, 038c6256: a
+  thread waiting on a futex (cond wait, sem_wait, a mutex, join) runs the handler during the
+  wait; libmynos's own waits (sigtimedwait, pause, sigsuspend, eventfd reads, poll) end with
+  EINTR, the handler run out of the call (cond.c); sigtimedwait takes those sent to its thread.
+  13 checks in tests/posix (the seven waits failed on the first round), tests/smp/thsig under
+  load (3 x 300 s at once, 31.7 M sends each). On aleforce2, 819d9f0e: x86-64 611 ok (2 load:
+  top, record-check, both pass alone), aarch64 631 ok 0 FAIL, i386 605 ok (users calls and
+  doors, the same on 631fcd4c: aleforce2's, mynos-vlc5); after next merged in, posix, thsig
+  and dyn on the three. Not yet a whole round of 038c6256: the commit for `main` stays 19349d57.
