@@ -142,7 +142,19 @@ Named for the muse of music, as MyNOS's programs are for the myths
   the mix as on 64-bit. Bytecode is 20 to 40 times slower than native
   (fxbench on x86-64): EQ, compressor, delay, reverb play live on a
   few tracks; convolution and the cabinet do not keep up. The plugin
-  hosts are native and only in the 64-bit packages: mynos-dchy.34.
+  hosts (mynos-dchy.34) are native programs, which the bytecode package
+  cannot carry: on the i386 they are the euterpe-hosts package (claphost,
+  lv2host, vst3host with libstdc++ and libgcc_s; ports/euterpe-hosts),
+  and Clap.host_for looks in its bin/ after Euterpe's own; without it,
+  "pkg install euterpe-hosts" is said. The ports' build.sh take i386
+  (the checkout's own tree, the dev container, the i686 musl cross
+  compilers; vst3host's bundles in Contents/i386-linux), and so do xlibs
+  (meson's x86), guitarix-lv2 (SSE2) and mda-vst3: their packages have
+  an i386 archive. Checked on i386 MyNOS (QEMU, KVM): pkg installed
+  euterpe (compiled), euterpe-hosts and mda-vst3; a tone through mda
+  Degrade in vst3host measured -14.7 LUFS, peak -14.1 dB, against the
+  tone's own -15.5 LUFS, -14.75 dB (its name in the strip: the scan
+  through vst3host too).
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with

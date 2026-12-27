@@ -4,7 +4,7 @@
 # (ports/lv2/sources: commits and hashes fixed) inside it, built with
 # MyNOS's dynamic toolchain.
 #
-# Usage: ports/lv2/build.sh [ARCH]     (x86_64, the default; aarch64)
+# Usage: ports/lv2/build.sh [ARCH]     (x86_64, the default; aarch64; i386)
 # Needs that architecture's MyNOS built first (its loader). What goes on
 # MyNOS: lv2host, built in the tree (ports/lv2/lv2host, which Euterpe's
 # native package takes: packages/euterpe/spec, NATIVE_EXTRA); a copy in
@@ -15,14 +15,15 @@ arch=${1:-x86_64}
 case $arch in
     x86_64)  tree=build/x86_64/tree;  image=dev-x86_64;  strip=strip ;;
     aarch64) tree=build/aarch64/tree; image=dev-aarch64; strip=aarch64-linux-gnu-strip ;;
-    *) echo "build.sh: x86_64 or aarch64, not $arch" >&2; exit 2 ;;
+    i386)    tree=.;                  image=dev;          strip=strip ;;     # (the euterpe-hosts package)
+    *) echo "build.sh: x86_64, aarch64 or i386, not $arch" >&2; exit 2 ;;
 esac
 [ -f $tree/loader/out/libc.mynos.2.so ] ||
     { echo "build.sh: no $tree/loader/out/libc.mynos.2.so: build MyNOS for $arch first" >&2; exit 1; }
 src=build/lv2-src
 mkdir -p $src
 rm -rf $tree/ports/lv2/ext; mkdir -p $tree/ports/lv2/ext
-cp -r ports/lv2/. $tree/ports/lv2/
+[ $tree = . ] || cp -r ports/lv2/. $tree/ports/lv2/
 grep -v '^#' ports/lv2/sources | while read -r name repo commit sha; do
     [ -n "$name" ] || continue
     tgz=$src/$name-$(echo $commit | cut -c1-8).tar.gz

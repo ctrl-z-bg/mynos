@@ -5,8 +5,9 @@ arch=$1
 cd /mynos
 sdk=/mynos/build/vst3-src/vst3sdk
 w=/mynos/build/vst3-$arch
-tree=/mynos/build/$arch/tree
-cxx="$arch-linux-musl-g++"; cc="$arch-linux-musl-gcc"; strip=$arch-linux-musl-strip
+tree=/mynos/build/$arch/tree; [ $arch = i386 ] && tree=/mynos
+tri=$arch; [ $arch = i386 ] && tri=i686            # (the musl cross compilers' names; the bundles' folder stays i386-linux)
+cxx="$tri-linux-musl-g++"; cc="$tri-linux-musl-gcc"; strip=$tri-linux-musl-strip
 flags="-O2 -fPIC -std=c++17 -DRELEASE=1 -I$sdk -Wno-deprecated-declarations"
 o=$w/obj; mkdir -p $o
 # (projectversion.h: what the SDK's cmake would make from its template, the SDK's version)
@@ -51,7 +52,7 @@ $cc -O2 -fPIC -c /mynos/ports/clap/host/xwin.c -o $o/xwin.o
 $cxx -pie -o $w/vst3host $o/vst3host.o $o/xwin.o $H $C \
     -Wl,--dynamic-linker=/lib/libc.mynos.2.so -Wl,-rpath,'$ORIGIN' -Wl,--hash-style=gnu -Wl,-z,max-page-size=4096 \
     $tree/loader/out/libc.mynos.2.so
-cp /opt/cross/$arch-linux-musl/lib/libstdc++.so.6 /opt/cross/$arch-linux-musl/lib/libgcc_s.so.1 $w/
+cp /opt/cross/$tri-linux-musl/lib/libstdc++.so.6 /opt/cross/$tri-linux-musl/lib/libgcc_s.so.1 $w/
 $strip --strip-unneeded $w/vst3host $w/libstdc++.so.6 $w/libgcc_s.so.1
 echo "ok   vst3host"
 
