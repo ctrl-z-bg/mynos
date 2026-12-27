@@ -5828,3 +5828,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   a flicker at their opening, dashes in Ariadne's bar, a seat's video flashing, /home/user in
   another user's Terminal; Switch user in her menu too. Not tried yet: power cuts on ext2
   (mynos-8byl.4), idlepoll (mynos-er6r).
+- **2026-12-27** — fatfs: a new or removed entry writes only the sectors
+  that hold it, not its whole directory (mynos-35jc). 1000 files with long
+  names in one folder, under KVM: 140 s and 63 MB written before, 27 s and
+  1 MB after. Found installing pkgsrc's openssl on next (5000 man pages in
+  one folder). The five lanes pass.
