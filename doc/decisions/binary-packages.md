@@ -44,10 +44,20 @@ stays in its history for ever.
 4. **Compressed: `.tar.gz`**, the tar made the same way each time (names
    sorted, owner and date 0) and gzip without name or date (`-n`), so an
    unchanged package keeps its hash: DOSBox 1.3 MB, ScummVM 5.3 MB. The
-   inflater is C (`mynos-runtime/gzip_stubs.c`, after Mark Adler's
-   puff.c: 3.7 MB in 47 ms on the host), behind a module of its own,
-   `Gzip`, as `Machine`: its primitive came after 1.0.1, and a bytecode
-   package built against `mynos.cma` must not need it.
+   inflater is C (`mynos-runtime/inflate.c`), and pkg calls its primitives
+   by name (`Caps`), so that no published package's bytecode names them.
+   **By pieces, of any size** (2026-12-27, mynos-7wqy.44): the archive
+   comes to a file, `/usr/local/pkg/.part/PID.archive` (`/tmp` is memory);
+   its hash is taken as it comes; then it is gunzipped as it is read
+   (`pkg/archive.ml`), each file written as it comes. For an upgrade it is
+   first read to its end, its paths and its CRC-32 checked, before the older
+   version goes. The tar is never whole, not even on the disk: python313's is
+   four times its archive, and reading that twice costs less than writing it
+   on a card. A file in `.part` left by a pkg that was killed, or by a
+   power cut, goes at the next `pkg install` or the next boot: a pkg that
+   installs holds a lock on `.part/lock`, so another's is not taken away.
+   What stops an installation midway (a full disk, Ctrl-C) takes away what
+   it had put.
 5. **Installed where they are.** The files in `/disk/pkg/NAME`; each
    command a script in `/disk/bin`, `#!!PROGRAM ARGS`, a new form of sh's
    (the program runs with ARGS and the command's arguments, not the
