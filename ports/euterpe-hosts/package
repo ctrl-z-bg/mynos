@@ -6,7 +6,7 @@
 # bin/ too. Built in the checkout's (the i386's) tree first:
 # ports/clap/build.sh i386, ports/lv2/build.sh i386, ports/vst3/build.sh i386.
 NAME=euterpe-hosts
-VERSION=0.4
+VERSION=0.5
 REVISION=1
 DESCRIPTION="Euterpe's plugin hosts for a 32-bit MyNOS: claphost, lv2host and vst3host, the processes CLAP, LV2 and VST3 plugins run in (on 64-bit MyNOS they come with Euterpe itself)"
 CATEGORY=multimedia
