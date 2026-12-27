@@ -77,6 +77,8 @@ struct In {
 #define ARCH_DIR "x86_64-linux"
 #elif defined(__aarch64__)
 #define ARCH_DIR "aarch64-linux"
+#elif defined(__i386__)
+#define ARCH_DIR "i386-linux"              /* (VST3's name for 32-bit x86; mynos-dchy.34) */
 #endif
 
 static void * lib;

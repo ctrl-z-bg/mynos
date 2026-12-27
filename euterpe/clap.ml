@@ -17,7 +17,10 @@ let host_name file = if is_lv2 file then "lv2host" else if is_vst3 file then "vs
 let format_of file = if is_lv2 file then "LV2" else if is_vst3 file then "VST3" else "CLAP"
 let host_for file =
   let name = host_name file in
-  List.find_opt Sys.file_exists [ "/usr/local/pkg/euterpe/bin/" ^ name; "/home/user/.euterpe/bin/" ^ name ]
+  (* (its own native package's; on a 32-bit MyNOS, where Euterpe is
+     compiled on install, the euterpe-hosts package's: mynos-dchy.34) *)
+  List.find_opt Sys.file_exists [ "/usr/local/pkg/euterpe/bin/" ^ name; "/usr/local/pkg/euterpe-hosts/bin/" ^ name;
+                                  "/home/user/.euterpe/bin/" ^ name ]
 
 (* where plugins are: the user's, the packages' (clap/, lv2/ and vst3/) *)
 let plugin_dirs () =
@@ -67,7 +70,8 @@ let display () =
    DISPLAY, for a window) *)
 let start ?display file =
   match host_for file with
-  | None -> raise (Failed (host_name file ^ " is not here (Euterpe's native package carries it)"))
+  | None -> raise (Failed (host_name file ^ (if Sys.word_size = 32 then " is not here: pkg install euterpe-hosts"
+                                              else " is not here (Euterpe's native package carries it)")))
   | Some h ->
     let name = Printf.sprintf "euterpe-clap-%d-%d" (Random.bits ()) (Atomic.fetch_and_add counter 1 + 1) in
     let env = match display with

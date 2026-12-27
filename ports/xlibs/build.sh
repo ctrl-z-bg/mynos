@@ -9,7 +9,7 @@
 # (musl's loader takes it for libc.mynos.2.so); they find one another
 # beside themselves ($ORIGIN).
 #
-# Usage: ports/xlibs/build.sh [ARCH]     (x86_64, the default; aarch64)
+# Usage: ports/xlibs/build.sh [ARCH]     (x86_64, the default; aarch64; i386)
 # What goes on MyNOS: build/xlibs-ARCH/stage/lib, each library under its
 # soname (libX11.so.6...: no links on MyNOS's disks), installed in
 # /usr/local/pkg/xlibs/lib; build/xlibs-ARCH/deps: their headers and
@@ -17,7 +17,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 arch=${1:-x86_64}
-case $arch in x86_64|aarch64) ;; *) echo "build.sh: x86_64 or aarch64, not $arch" >&2; exit 2 ;; esac
+case $arch in x86_64|aarch64|i386) ;; *) echo "build.sh: x86_64, aarch64 or i386, not $arch" >&2; exit 2 ;; esac
 XLIBS="xorgproto xcb-proto xtrans zlib libXau libxcb libX11 libXext libXrender pixman"
 w=build/xlibs-$arch
 src=build/xlibs-src

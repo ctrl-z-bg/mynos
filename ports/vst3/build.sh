@@ -7,7 +7,7 @@
 # are; vst3host links MyNOS's libc (libc.mynos.2.so, libmynos in it) and
 # libstdc++/libgcc_s beside it ($ORIGIN), which the plugins then share.
 #
-# Usage: ports/vst3/build.sh [ARCH]     (x86_64, the default; aarch64)
+# Usage: ports/vst3/build.sh [ARCH]     (x86_64, the default; aarch64; i386)
 # Needs that architecture's MyNOS built first (its loader). What goes on
 # MyNOS: vst3host with libstdc++.so.6 and libgcc_s.so.1, copied into the
 # tree's ports/vst3/out (Euterpe's native package takes them from there:
@@ -16,8 +16,8 @@
 set -eu
 cd "$(dirname "$0")/../.."
 arch=${1:-x86_64}
-case $arch in x86_64|aarch64) ;; *) echo "build.sh: x86_64 or aarch64, not $arch" >&2; exit 2 ;; esac
-tree=build/$arch/tree
+case $arch in x86_64|aarch64|i386) ;; *) echo "build.sh: x86_64, aarch64 or i386, not $arch" >&2; exit 2 ;; esac
+tree=build/$arch/tree; [ $arch = i386 ] && tree=.       # (the i386's: the checkout; the euterpe-hosts package)
 [ -f $tree/loader/out/libc.mynos.2.so ] ||
     { echo "build.sh: no $tree/loader/out/libc.mynos.2.so: build MyNOS for $arch first" >&2; exit 1; }
 src=build/vst3-src/vst3sdk

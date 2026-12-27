@@ -4,7 +4,9 @@
 # Usage: inside.sh ARCH
 set -eu
 arch=$1
-t=$arch-linux-musl
+tri=$arch; [ $arch = i386 ] && tri=i686            # (the musl cross compiler's name: i686 for the i386)
+family=$arch; [ $arch = i386 ] && family=x86       # (meson's name for 32-bit x86)
+t=$tri-linux-musl
 w=/mynos/build/xlibs-$arch
 deps=$w/deps
 stage=$w/stage
@@ -41,8 +43,8 @@ c_link_args=['-L$deps/lib','-Wl,-rpath,\$ORIGIN','-Wl,--hash-style=gnu','-Wl,-z,
 needs_exe_wrapper=true
 [host_machine]
 system='linux'
-cpu_family='$arch'
-cpu='$arch'
+cpu_family='$family'
+cpu='$tri'
 endian='little'
 X
 lib() { d=$1; shift; [ -f $w/$d/.built ] || run $d auto $d "$@"; }
