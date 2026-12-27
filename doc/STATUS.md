@@ -5844,3 +5844,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   BASIS~1 to ~4 then a hash of the long name as Windows does (mynos-35jc).
   5000 long names in one folder under KVM: 1076 s, then 393 s with the
   aliases, 124 s with both (25 ms a file, as for 1000).
+- **2026-12-27** — (branch `bigpkg`) pkg installs archives of any size, on 32 bits too
+  (mynos-7wqy.44, doc/decisions/binary-packages.md): the archive to a file in
+  `/usr/local/pkg/.part`, its hash as it comes, gunzipped and unpacked by pieces
+  (`mynos-runtime/inflate.c`, `gunzip_stubs.c`; `pkg/archive.ml`); damaged, cut short,
+  without room or interrupted, nothing of it stays, and an older version is kept where it
+  can be. python313 (46.7 MB) installed by pkg on the i386, and its check run.
+  tests/pkgbig, i386, FAT and ext2; tests/gunzip on the host.

@@ -364,9 +364,9 @@ child process, ndbm; 0.4 s. `sys.platform` is `linux2` (pkgsrc's
 `MACHDEP`). Twice, in the first two boots, `import ssl` hung the process
 whole; never again in 60 tries: mynos-7wqy.43.
 For the i386 and AArch64 the same recipe builds it (4 min 27 s, 4 min
-44 s). On MyNOS itself: the i386's, unpacked by hand (pkg cannot install
-an archive over 16 MB there, OCaml's 32-bit strings: mynos-7wqy.44), runs
-python-check.py whole, in 7.5 s from FAT; AArch64's the same, emulated, in
+44 s). On MyNOS itself: the i386's, installed by pkg (its archive by pieces
+since mynos-7wqy.44; on ext2, 500 s with its 15 packages), runs
+python-check.py whole, in 7 s; AArch64's the same, emulated, in
 29 s (pkg installing it there, emulated, on FAT, took too long to wait
 for: by hand too).
 

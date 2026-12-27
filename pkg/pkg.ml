@@ -94,6 +94,54 @@ let rec rm_rf p =
     Sys.rmdir p
   end else remove_file p
 
+(* [src]'s contents at [path], whatever their size *)
+let copy_file src path =
+  In_channel.with_open_bin src (fun ic ->
+      let size = Archive.piece_size in
+      let piece = Bytes.create size in
+      let rec fill n = match In_channel.input ic piece n (size - n) with
+        | 0 -> n
+        | k -> fill (n + k) in
+      Save.with_open_bin path (fun oc ->
+          let rec go () = match fill 0 with
+            | 0 -> ()
+            | n -> output oc piece 0 n; go () in
+          go ()))
+
+(* the space free on the disk of a folder, in KB; none said: None *)
+let free_kb dir =
+  match
+    let service, _, _ = Mount.call (Mount.Resolve dir) in
+    Fs.call (Fs.connect service) Fs.Space
+  with
+  | _, free -> Some free
+  | exception _ -> None
+
+(* {1 Archives on their way}
+
+   An archive comes to a file, by pieces, in root/.part: /tmp is memory. It
+   goes when its package is in place, or could not be; one left by a pkg
+   that ended midway (killed, the power gone) goes at the next pkg install,
+   or at the next boot (pkg boot). A pkg that installs holds a lock on
+   .part/lock, which ends with it: who gets it knows that nobody else is at
+   work, and what is there is left over. (Two at once: the second does not
+   get it, and leaves the first's alone.) *)
+let part_dir = root ^ "/.part"
+let part_lock = ref None
+
+let clean_parts () =
+  if !part_lock = None then
+    let lock = part_dir ^ "/lock" in
+    match Unix.openfile lock [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_CLOEXEC ] 0o600 with
+    | exception Unix.Unix_error _ -> ()
+    | fd ->
+      match Unix.lockf fd Unix.F_TLOCK 0 with
+      | () ->
+        part_lock := Some fd;
+        Array.iter (fun f -> if f <> "lock" then try Sys.remove (Filename.concat part_dir f) with Sys_error _ -> ())
+          (try Sys.readdir part_dir with Sys_error _ -> [||])
+      | exception Unix.Unix_error _ -> Unix.close fd
+
 (* {1 The network} *)
 
 (* A download's progress, as the body comes (mynos-iltn): on a console
@@ -123,21 +171,30 @@ let progress_line got total =
    than the server's, whose archives keep one generation *)
 exception Gone
 
-(* [url]'s body; with [progress] (a name, the size expected), its
-   progress shown as it comes; an archive missing, Gone *)
-let rec download ?progress url =
-  if local_repository url then
-    (* a card's own repository (the imager's): a file of the disk *)
-    match read url with
-    | data -> data
-    | exception Sys_error _ when progress <> None -> raise Gone
-    | exception Sys_error m -> fail "%s" m
-  else download_web ?progress url
+(* [url]'s body: an index *)
+let download url =
+  if local_repository url then try read url with Sys_error m -> fail "%s" m
+  else match Http.request ~timeout:60000 url with
+    | { Http.status = 200; body; _ } -> body
+    | r -> fail "%s: %d %s" url r.Http.status r.reason
+    | exception Http.Error m -> fail "%s: %s" url m
 
-and download_web ?progress url =
+(* BLAKE2b-256 by pieces (the standard Digest.BLAKE256's primitives, which
+   it does not show) *)
+module Blake = struct
+  type state
+  external create : int -> string -> state = "caml_blake2_create"
+  external update : state -> string -> int -> int -> unit = "caml_blake2_update"
+  external final : state -> int -> string = "caml_blake2_final"
+end
+
+(* [url]'s body into [oc], by pieces, the progress of [name] ([size]
+   expected) shown as it comes: its hash, taken as it comes too; an archive
+   missing, Gone *)
+let download_to oc ~name ~size url =
   let file = progress_file () and console = on_console () in
   let shown = ref (-1) and drawn = ref false in
-  let report name total got =
+  let report total got =
     let total' = max total got in
     let step = part got total' 100 in
     if step <> !shown then begin
@@ -149,31 +206,51 @@ and download_web ?progress url =
           try write f (Printf.sprintf "%s %d %d\n" name got total) with Sys_error _ -> ())
         file
     end in
-  let buf = Buffer.create (match progress with Some (_, n) -> max n 4096 | None -> 65536) in
+  let came = ref 0 and unwritten = ref None and hash = Blake.create 32 "" in
   let stream status hs =
-    match progress with
-    | Some (name, size) when status = 200 ->
+    if status <> 200 then None
+    else begin
       (* the size the index says, else the server's *)
       let total = if size > 0 then size else
           match List.assoc_opt "content-length" hs with
           | Some l -> Option.value ~default:0 (int_of_string_opt (String.trim l))
           | None -> 0 in
-      report name total 0;
-      Some (fun data -> Buffer.add_string buf data; report name total (Buffer.length buf))
-    | _ -> None in
+      report total 0;
+      Some (fun data ->
+          (try output_string oc data with Sys_error m -> unwritten := Some m; raise (Sys_error m));
+          Blake.update hash data 0 (String.length data);
+          came := !came + String.length data; report total !came)
+    end in
   let finish () =
     if !drawn then (print_string "\n"; flush stdout);
-    Option.iter (fun f ->
-        if progress <> None && Sys.file_exists f then
-          try Sys.remove f with Sys_error _ -> ()) file in
+    Option.iter (fun f -> if Sys.file_exists f then try Sys.remove f with Sys_error _ -> ()) file in
   Fun.protect ~finally:finish (fun () ->
       match Http.request ~timeout:60000 ~stream url with
-      | { Http.status = 200; truncated = true; _ } when progress <> None ->
-        fail "%s: the connection ended after %d bytes" url (Buffer.length buf)
-      | { Http.status = 200; body; _ } -> if progress <> None then Buffer.contents buf else body
-      | { Http.status = 404; _ } when progress <> None -> raise Gone
+      | { Http.status = 200; truncated = true; _ } ->
+        fail "%s: the connection ended after %d bytes" url !came
+      | { Http.status = 200; _ } -> Digest.BLAKE256.to_hex (Blake.final hash 32)
+      | { Http.status = 404; _ } -> raise Gone
       | r -> fail "%s: %d %s" url r.Http.status r.reason
-      | exception Http.Error m -> fail "%s: %s" url m)
+      | exception Http.Error m -> fail "%s: %s" url (Option.value !unwritten ~default:m))
+
+(* what [f] gives of the archive of [name], a file, and its hash: a card's
+   own repository's (the imager's) where it is, the web's here meanwhile *)
+let with_archive ~name ~size url f =
+  if local_repository url then (if Sys.file_exists url then f url Digest.BLAKE256.(to_hex (file url)) else raise Gone)
+  else begin
+    mkdir_p part_dir;
+    clean_parts ();
+    (match free_kb part_dir with
+     | Some free when free < size / 1024 ->
+       fail "%s: no room for its archive: %s, the disk has %s free" name (size_text size) (size_text (free * 1024))
+     | _ -> ());
+    let part = Printf.sprintf "%s/%d.archive" part_dir (Mynos.getpid ()) in
+    Fun.protect ~finally:(fun () -> try Sys.remove part with Sys_error _ -> ()) (fun () ->
+        let hash =
+          try Save.with_open_bin part (fun oc -> download_to oc ~name ~size url)
+          with Sys_error m -> fail "%s: its archive cannot be written: %s" name m in
+        f part hash)
+  end
 
 (* this generation's index (Pkgdb.index_name; format 2: native packages
    too), else index.json (format 1, bytecode only, what MyNOS 1.0's pkg
@@ -205,34 +282,56 @@ let find name =
   | Some e -> e
   | None -> fail "%s: no such package (pkg update reads the index again)" name
 
-(* {1 Archives: tar (ustar)} *)
+(* {1 Archives} (module Archive) *)
 
-let untar data dir =
-  let n = String.length data in
-  let field off len =
-    let s = String.sub data off len in
-    match String.index_opt s '\000' with Some i -> String.sub s 0 i | None -> s in
-  let octal s =
-    match String.trim s with "" -> 0 | t -> int_of_string ("0o" ^ t) in
-  let rec go off =
-    if off + 512 <= n && field off 100 <> "" then begin
-      let name = field off 100 and prefix = field (off + 345) 155 in
-      let name = if prefix = "" then name else prefix ^ "/" ^ name in
-      let size = octal (field (off + 124) 12) in
-      let parts = List.filter (fun p -> p <> "" && p <> ".") (String.split_on_char '/' name) in
-      if List.mem ".." parts || (name <> "" && name.[0] = '/') then
-        fail "the archive names a file outside its directory: %s" name;
-      if off + 512 + size > n then fail "the archive is cut short";
+(* the size of the archive's tar, in KB: a gzip's last 4 bytes say it *)
+let contents_kb (e : entry) archive =
+  In_channel.with_open_bin archive (fun ic ->
+      let size = In_channel.length ic in
+      if e.compression <> "gzip" || size < 4L then Int64.to_int (Int64.div size 1024L)
+      else begin
+        In_channel.seek ic (Int64.sub size 4L);
+        let b = really_input_string ic 4 in
+        (Char.code b.[3] lsl 14) lor (Char.code b.[2] lsl 6) lor (Char.code b.[1] lsr 2)
+      end)
+
+(* read to its end before an older version goes: its paths inside it, whole,
+   its CRC-32. (With none to lose it is read once, as it is put in place: what
+   is wrong is found then, and what was put is taken away) *)
+let look_through (e : entry) archive =
+  try Archive.iter ~compression:e.compression archive (fun t _ -> ignore (Archive.parts t.name))
+  with Archive.Bad m -> fail "%s: %s" e.archive m
+
+(* room on the disk for what is in it, with what an older version leaves
+   ([old], in KB, asked only if it counts); a tar's own headers (a tenth, at
+   most, but for tiny files) not counted *)
+let room_for (e : entry) archive ~old =
+  let kb = contents_kb e archive in
+  match free_kb root with
+  | Some free when free < kb - kb / 10 && free + old () < kb - kb / 10 ->
+    (* (an archive cut short says any size: that is what is wrong, then) *)
+    look_through e archive;
+    fail "%s: no room for it: %s, the disk has %s free" e.name (size_text (kb * 1024)) (size_text (free * 1024))
+  | _ -> ()
+
+(* a folder's files, in KB *)
+let rec kb_of p =
+  match Unix.lstat p with
+  | { Unix.st_kind = Unix.S_DIR; _ } ->
+    Array.fold_left (fun n f -> n + kb_of (Filename.concat p f)) 0 (try Sys.readdir p with Sys_error _ -> [||])
+  | { Unix.st_size; _ } -> st_size / 1024 + 1
+  | exception Unix.Unix_error _ -> 0
+
+let unpack (e : entry) archive dir =
+  Archive.iter ~compression:e.compression archive (fun t c ->
+      let parts = Archive.parts t.name in
       let path = List.fold_left Filename.concat dir parts in
-      (match data.[off + 156] with
-       | '5' -> mkdir_p path
-       | '0' | '\000' when parts <> [] ->
-         mkdir_p (Filename.dirname path);
-         write path (String.sub data (off + 512) size)
-       | _ -> ());   (* links, devices: packages have none *)
-      go (off + 512 + (size + 511) / 512 * 512)
-    end in
-  go 0
+      match t.kind with
+      | '5' -> mkdir_p path
+      | '0' | '\000' when parts <> [] ->
+        mkdir_p (Filename.dirname path);
+        Save.with_open_bin path (Archive.copy c)
+      | _ -> ())   (* links, devices: packages have none *)
 
 (* {1 pkgsrc's binary packages} (mynos-7wqy.37, doc/decisions/pkgsrc.md)
 
@@ -249,56 +348,6 @@ let untar data dir =
    EXAMPLE MODE" (CONF_FILES: an example copied where the program looks, if
    not there yet; removed with the package if still as it was) and "# DIR:
    PATH FLAGS" (made). *)
-
-type tar_entry = { t_name : string; t_kind : char; t_mode : int; t_link : string;
-                   t_off : int; t_size : int }
-
-let tar_entries data =
-  let n = String.length data in
-  let field off len =
-    let s = String.sub data off len in
-    match String.index_opt s '\000' with Some i -> String.sub s 0 i | None -> s in
-  let octal s = match String.trim s with "" -> 0 | t -> int_of_string ("0o" ^ t) in
-  (* a pax header's records: "LENGTH KEY=VALUE\n" *)
-  let pax off size =
-    let rec go i acc =
-      if i >= size then acc
-      else match String.index_from_opt data (off + i) ' ' with
-        | None -> acc
-        | Some sp ->
-          let len = int_of_string (String.sub data (off + i) (sp - off - i)) in
-          let rec_ = String.sub data (sp + 1) (len - (sp - off - i) - 2) in
-          let acc = match String.index_opt rec_ '=' with
-            | Some e -> (String.sub rec_ 0 e, String.sub rec_ (e + 1) (String.length rec_ - e - 1)) :: acc
-            | None -> acc in
-          go (i + len) acc in
-    go 0 [] in
-  let rec go off ext acc =
-    if off + 512 > n || field off 100 = "" then List.rev acc
-    else begin
-      let size = octal (field (off + 124) 12) in
-      if off + 512 + size > n then fail "the archive is cut short";
-      let next = off + 512 + (size + 511) / 512 * 512 in
-      match data.[off + 156] with
-      | 'x' -> go next (pax (off + 512) size) acc
-      | 'g' -> go next ext acc
-      | kind ->
-        let name = field off 100 and prefix = field (off + 345) 155 in
-        let name = if prefix = "" then name else prefix ^ "/" ^ name in
-        let name = Option.value (List.assoc_opt "path" ext) ~default:name in
-        let link = Option.value (List.assoc_opt "linkpath" ext) ~default:(field (off + 157) 100) in
-        let e = { t_name = name; t_kind = kind; t_mode = octal (field (off + 100) 8);
-                  t_link = link; t_off = off + 512; t_size = size } in
-        go next [] (e :: acc)
-    end in
-  go 0 [] []
-
-(* a path of the archive, its parts; Fail if it leaves its directory *)
-let tar_parts name =
-  let parts = List.filter (fun p -> p <> "" && p <> ".") (String.split_on_char '/' name) in
-  if List.mem ".." parts || (name <> "" && name.[0] = '/') then
-    fail "the archive names a file outside its directory: %s" name;
-  parts
 
 (* the packing list: its prefix, its files (relative to it), its
    @pkgdep patterns, how many @exec it has *)
@@ -379,64 +428,71 @@ let chmod_ok path mode = try Unix.chmod path (mode land 0o7777) with Unix.Unix_e
 (* what needs the archive alone, checked before anything of an older
    version goes: its packing list, its prefix, its files not another
    package's (a pkgsrc one's, or one of MyNOS's packages' commands: [native]) *)
-type pkgsrc_archive = { entries : tar_entry list; plist : plist; listed : (string, unit) Hashtbl.t }
+type pkgsrc_archive = { plist : plist; listed : (string, unit) Hashtbl.t }
 
-let pkgsrc_check name data native =
-  let es = tar_entries data in
-  let contents = match List.find_opt (fun e -> e.t_name = "+CONTENTS") es with
-    | Some e -> String.sub data e.t_off e.t_size
-    | None -> fail "%s: no +CONTENTS: not one of pkgsrc's packages" name in
+exception Contents of string
+
+let pkgsrc_check (e : entry) archive native =
+  let name = e.name in
+  (* (its first entry, as pkgsrc makes them) *)
+  let contents =
+    match Archive.iter ~compression:e.compression archive (fun t c ->
+        if t.name = "+CONTENTS" then raise_notrace (Contents (Archive.text c))) with
+    | () -> fail "%s: no +CONTENTS: not one of pkgsrc's packages" name
+    | exception Contents text -> text
+    | exception Archive.Bad m -> fail "%s: %s" e.archive m in
   let pl = plist_of contents in
   if pl.cwd <> prefix then fail "%s: built for %s, not %s" name pl.cwd prefix;
   let listed = Hashtbl.create 256 in
-  List.iter (fun f -> ignore (tar_parts f); Hashtbl.replace listed f ()) pl.files;
-  List.iter (fun e -> ignore (tar_parts e.t_name)) es;
+  List.iter (fun f ->
+      (try ignore (Archive.parts f) with Archive.Bad m -> fail "%s: %s" name m);
+      Hashtbl.replace listed f ()) pl.files;
   let pkgsrc = pkgsrc_owners () in
   List.iter (fun f -> not_theirs name native pkgsrc (Filename.concat prefix f)) pl.files;
-  { entries = es; plist = pl; listed }
+  { plist = pl; listed }
 
-let install_pkgsrc name data { entries = es; plist = pl; listed } =
-  let text_of e = String.sub data e.t_off e.t_size in
+let install_pkgsrc (e : entry) archive { plist = pl; listed } =
+  let name = e.name in
   let meta = Filename.concat root name in
   mkdir_p meta;
   let links = ref [] in
-  List.iter (fun e ->
-      let parts = tar_parts e.t_name in
+  Archive.iter ~compression:e.compression archive (fun t c ->
+      let parts = Archive.parts t.name in
       match parts with
-      | [ m ] when String.length m > 0 && m.[0] = '+' -> write (Filename.concat meta m) (text_of e)
+      | [ m ] when String.length m > 0 && m.[0] = '+' -> write (Filename.concat meta m) (Archive.text c)
       | [] -> ()
       | _ ->
         let rel = String.concat "/" parts in
         let path = Filename.concat prefix rel in
-        (match e.t_kind with
+        (match t.kind with
          | '5' -> mkdir_p path
          | '0' | '\000' | '7' ->
            if not (Hashtbl.mem listed rel) then fail "%s: %s is not in its +CONTENTS" name rel;
            mkdir_p (Filename.dirname path);
            if Sys.file_exists path then remove_file path;
-           write path (text_of e);
-           chmod_ok path e.t_mode
+           Save.with_open_bin path (Archive.copy c);
+           chmod_ok path t.mode
          | '1' | '2' ->
            if not (Hashtbl.mem listed rel) then fail "%s: %s is not in its +CONTENTS" name rel;
-           links := (e, path) :: !links
-         | _ -> ())) es;
+           links := (t, path) :: !links
+         | _ -> ()));
   (* the links, the files there: a hard link to the archive's file, or a
      copy; a symbolic link, or (FAT has none) a copy of what it leads to *)
-  List.iter (fun (e, path) ->
+  List.iter (fun ((t : Archive.entry), path) ->
       mkdir_p (Filename.dirname path);
       (try if (Unix.lstat path).Unix.st_kind <> Unix.S_DIR then Unix.unlink path with Unix.Unix_error _ -> ());
       let copy_of src =
         if Sys.file_exists src && not (Sys.is_directory src) then begin
-          write path (read src);
+          copy_file src path;
           chmod_ok path (Unix.stat src).Unix.st_perm
         end in
-      if e.t_kind = '1' then begin
-        let src = Filename.concat prefix (String.concat "/" (tar_parts e.t_link)) in
+      if t.kind = '1' then begin
+        let src = Filename.concat prefix (String.concat "/" (Archive.parts t.link)) in
         try Unix.link src path with Unix.Unix_error _ -> copy_of src
       end else
-        try Unix.symlink e.t_link path with Unix.Unix_error _ ->
-          copy_of (if Filename.is_relative e.t_link
-                   then Filename.concat (Filename.dirname path) e.t_link else e.t_link))
+        try Unix.symlink t.link path with Unix.Unix_error _ ->
+          copy_of (if Filename.is_relative t.link
+                   then Filename.concat (Filename.dirname path) t.link else t.link))
     (List.rev !links);
   (* what its install script would have done for its files *)
   List.iter (fun (d, flags, _, mode) ->
@@ -725,12 +781,15 @@ let native_owners () =
 
 (* a command of a package of MyNOS's about to be written: not a pkgsrc
    package's file ([pkgsrc]: path -> package), and a symbolic link there
-   taken away, not written through *)
+   taken away, not written through. [made]: those of the package being
+   installed, to take away if it cannot be *)
+let made : string list ref = ref []
+
 let claim_bin name pkgsrc path =
   not_theirs name (Hashtbl.create 1) pkgsrc path;
   match Unix.lstat path with
-  | { Unix.st_kind = Unix.S_LNK; _ } -> Unix.unlink path
-  | _ | exception Unix.Unix_error _ -> ()
+  | { Unix.st_kind = Unix.S_LNK; _ } -> Unix.unlink path; made := path :: !made
+  | _ | exception Unix.Unix_error _ -> made := path :: !made
 
 (* {1 Services}
 
@@ -1049,23 +1108,24 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
     let url = if String.starts_with ~prefix:"http://" e.archive
               || String.starts_with ~prefix:"https://" e.archive then e.archive
       else base () ^ e.archive in
-    download ~progress:(e.name, e.size) url in
+    with_archive ~name:e.name ~size:e.size url (put_in_place ~source ~why e) in
   (* the index older than the server's: read again, once *)
-  let e, data = try e, get e with Gone ->
+  try get e with Gone ->
     say "pkg: %s: not on the server, the index is older: reading it again\n%!" e.archive;
     update ();
     let e' = find name in
     check_runs name;
     if e'.archive = e.archive then fail "%s: not on the server (404)" e.archive;
-    (try e', get e' with Gone -> fail "%s: not on the server (404)" e'.archive) in
-  if String.length data <> e.size then
-    fail "%s: %d bytes, the index says %d" e.archive (String.length data) e.size;
-  if Digest.BLAKE256.(to_hex (string data)) <> e.hash then
+    (try get e' with Gone -> fail "%s: not on the server (404)" e'.archive)
+
+(* the package [e] from its archive, a file: checked, then installed *)
+and put_in_place ~source ~why (e : entry) archive hash =
+  let name = e.name in
+  let size = In_channel.with_open_bin archive In_channel.length in
+  if size <> Int64.of_int e.size then
+    fail "%s: %Ld bytes, the index says %d" e.archive size e.size;
+  if hash <> e.hash then
     fail "%s: its BLAKE2b hash is not the index's" e.archive;
-  let data = match e.compression with
-    | "none" -> data
-    | "gzip" -> (try Gzip.decompress data with Gzip.Error m -> fail "%s: %s" e.archive m)
-    | c -> fail "%s: a compression this pkg does not know: %s" e.archive c in
   let dir = Filename.concat root name in
   let was_native = native name in
   let old = match installed name with Some (v, _) -> v | None -> "" in
@@ -1078,8 +1138,19 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
   (* what may refuse it, before an older version goes: another package's
      files (pkgsrc's), or its commands a pkgsrc package's files *)
   let pkgsrc = pkgsrc_owners () in
-  let archive =
-    if e.pkgsrc then Some (pkgsrc_check name data (native_owners ()))
+  (* (what the older version leaves free: its folder, its files elsewhere) *)
+  let old_kb () =
+    kb_of dir
+    + (match plist_of (read (pkgsrc_meta name)) with
+        | pl -> List.fold_left (fun n f -> n + kb_of (Filename.concat pl.cwd f)) 0 pl.files
+        | exception (Sys_error _ | Fail _) -> 0)
+    + (match manifest name with
+        | Some m -> List.fold_left (fun n f -> n + kb_of (Filename.concat bin f)) 0 (bin_files m)
+        | None -> 0) in
+  room_for e archive ~old:old_kb;
+  if old <> "" then look_through e archive;
+  let checked =
+    if e.pkgsrc then Some (pkgsrc_check e archive (native_owners ()))
     else begin
       List.iter (fun c -> List.iter (fun f -> not_theirs name (Hashtbl.create 1) pkgsrc (Filename.concat bin f))
                     [ c; c ^ ".byte"; c ^ ".opt" ]) e.programs;
@@ -1087,9 +1158,12 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
     end in
   defer ~start:true name;
   delete name (manifest name);
+  made := [];
+  (* from here on, whatever stops it leaves nothing of it behind *)
+  try
   if e.pkgsrc then begin
     (* (pkgsrc's: its files in the prefix, its own in dir) *)
-    install_pkgsrc name data (Option.get archive);
+    install_pkgsrc e archive (Option.get checked);
     (* what the rest of pkg reads of an installed package: who it needs (pkg
        remove, the packages installed for it), its kind *)
     write (Filename.concat dir "package.json")
@@ -1103,7 +1177,7 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
       (match e.programs with [] -> "" | ps -> ": " ^ String.concat " " ps)
   end else begin
   mkdir_p dir;
-  untar data dir;
+  unpack e archive dir;
   let m = try manifest_of (read (Filename.concat dir "package.json"))
     with Json.Error m | Failure m -> fail "%s: package.json: %s" name m in
   if m.native_kind <> e.native then
@@ -1167,7 +1241,7 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
         stop_services name;
         pending := List.map (fun p -> if p.p_name = name then { p with p_start = false } else p) !pending;
         delete name (Some m);
-        fail "%s: its install script failed: not installed" name
+        fail "%s: its install script failed" name
       end) m.on_install;
   (* installed, a provider is the one that serves, whichever was chosen by
      hand before; an upgrade leaves the choice as it is *)
@@ -1187,6 +1261,20 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
     (try optimize name with Fail msg ->
        say "pkg: %s: not native this time (%s): its bytecode runs\n%!" name msg)
   end
+  with (Fail _ | Sys_error _ | Archive.Bad _ | Unix.Unix_error _ | Sys.Break) as stop ->
+    let quietly f = try f () with Fail _ | Sys_error _ | Unix.Unix_error _ -> () in
+    pending := List.map (fun p -> if p.p_name = name then { p with p_start = false } else p) !pending;
+    List.iter (fun f -> quietly (fun () -> if Sys.file_exists f then remove_file f)) !made;
+    if is_pkgsrc name then quietly (fun () -> delete_pkgsrc name);
+    quietly (fun () -> if Sys.file_exists (services_file name) then remove_file (services_file name));
+    quietly (fun () -> if Sys.file_exists dir then rm_rf dir);
+    let gone = if old = "" then "" else Printf.sprintf "; its version %s is gone" old in
+    match stop with
+    | Fail m | Sys_error m | Archive.Bad m ->
+      let m = if String.starts_with ~prefix:(name ^ ":") m then m else name ^ ": " ^ m in
+      fail "%s: not installed%s" m gone
+    | Unix.Unix_error (err, _, what) -> fail "%s: %s: %s: not installed%s" name what (Unix.error_message err) gone
+    | _ -> say "pkg: %s: not installed%s\n%!" name gone; raise stop
 
 (* one package: its script first (what it needs still there; if it fails,
    said, the package goes all the same), its services stopped *)
@@ -1234,7 +1322,7 @@ let unreadable () =
   (try Array.to_list (Sys.readdir root) with Sys_error _ -> [])
   |> List.find_opt (fun n ->
       let d = Filename.concat root n in
-      d <> services_dir && (try Sys.is_directory d with Sys_error _ -> true)
+      d <> services_dir && d <> part_dir && (try Sys.is_directory d with Sys_error _ -> true)
       && (installed n = None || manifest n = None))
 
 (* the packages installed only because others needed them, which none
@@ -1354,6 +1442,7 @@ let first_boot () =
 
 let boot () =
   quiet := true;
+  if Sys.file_exists part_dir then clean_parts ();
   first_boot ();
   if Sys.file_exists (root ^ "/autoupgrade") then begin
     let rec go n =
@@ -1484,6 +1573,8 @@ let usage () =
 
 let () =
   let each f names = if names = [] then usage () else List.iter f names in
+  (* (Ctrl-C: Break, so that what is on its way is taken away) *)
+  Sys.catch_break true;
   try
     Fun.protect ~finally:(fun () -> try restart_pending () with _ -> ()) @@ fun () ->
     match List.tl (Array.to_list Sys.argv) with
@@ -1517,4 +1608,5 @@ let () =
     | _ -> usage ()
   with
   | Fail m | Sys_error m -> prerr_endline ("pkg: " ^ m); exit 1
+  | Sys.Break -> prerr_endline "pkg: interrupted"; exit 130
   | Json.Error m -> prerr_endline ("pkg: package.json: " ^ m); exit 1
