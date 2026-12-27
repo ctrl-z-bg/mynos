@@ -30,7 +30,7 @@ say("her own password, a wrong one, a name that is not there: no",
 F = "ns -p task-offline PROJECT=/home/ale SERVICES=power "
 t = hers(F + P + "; " + F + P + " user cespass1; echo end")
 say("in a fence: neither, with the right password too", "at once false; in: ; administrators: ." in t and "not from a fence" in t and "allowed" not in t and alive(m), t)
-th = threading.Thread(target=lambda: ssh("user", "cespass1", "sleep 14")); th.start(); time.sleep(5 * slow)
+th = threading.Thread(target=lambda: ssh("user", "cespass1", "sleep %d" % (14 * slow))); th.start(); time.sleep(5 * slow)
 t = hers(P); th.join(); time.sleep(slow); u = hers(P)
 say("the first user by ssh is in, and no more when gone", "in: user (a shell);" in t and "in: ;" in u, t + u)
 
@@ -38,7 +38,7 @@ say("the first user by ssh is in, and no more when gone", "in: user (a shell);" 
 m.keys("su ale\\n"); time.sleep(2 * slow); m.keys("alepass1\\n"); time.sleep(3 * slow)
 t = m.type(P)
 say("at the console, by su, nobody else in: at once", "at once true; in: ;" in t, t)
-th = threading.Thread(target=lambda: ssh("user", "cespass1", "sleep 12")); th.start(); time.sleep(5 * slow)
+th = threading.Thread(target=lambda: ssh("user", "cespass1", "sleep %d" % (12 * slow))); th.start(); time.sleep(5 * slow)
 t = m.type(P); th.join()
 say("not while the first user is in by ssh", "at once false; in: user" in t, t)
 m.keys("exit\\n"); time.sleep(2 * slow)

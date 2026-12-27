@@ -3965,6 +3965,7 @@ for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
     expect "users: $d: video: done, 0 failed"
     expect "users: $d: modes: done, 0 failed"
     expect "users: $d: convert: done, 0 failed"
+    expect "users: $d: power: done, 0 failed"
     expect "users: $d: desks: done, 0 failed"
     expect "users: $d: first: done, 0 failed"
     expect "users: $d: nodisk: done, 0 failed"
