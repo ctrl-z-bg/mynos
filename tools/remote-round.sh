@@ -33,12 +33,16 @@ esac
 for a in "$@"; do
     case $a in i386) t=tmp ;; *) t=build/$a/tree/tmp ;; esac
     rm -f "tmp/tests-$a.log" "$t/screens-gui.tgz"
-    # (the i386's with KVM where there is one: run-tests-all.sh says why)
+    # (a PC's with KVM where there is one: the i386's numbers need it
+    # (run-tests-all.sh); x86-64's but on the ext2 disk, emulated, slower and in
+    # another order: a race found there was a true one more than once, and who
+    # has no KVM runs it so. Cesare, 2026-12-27)
     kvm=
-    if [ "$a" = i386 ]; then
-        if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then kvm=1; echo "i386: with KVM" >> "$r"
-        else echo "i386: WITHOUT KVM: a nan may be QEMU's (mynos-tslc)" >> "$r"; fi
-    fi
+    case $a${EXT2DISK:+-ext2} in
+        i386*|x86_64) if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then kvm=1; echo "$a: with KVM" >> "$r"
+                      else echo "$a: WITHOUT KVM, none here" >> "$r"; fi ;;
+        x86_64-ext2) echo "$a: emulated, without KVM (the ext2 disk's)" >> "$r" ;;
+    esac
     { one "suite-$a" env KVM="$kvm" tools/run-tests-all.sh "$a"
       cp "tmp/tests-$a.log" "$L/"
       [ ! -f "$t/screens-gui.tgz" ] || cp "$t/screens-gui.tgz" "$L/screens-gui-$a.tgz"
