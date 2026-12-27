@@ -13,7 +13,7 @@ with `/t` the trial's folder and `/mynos` MyNOS's tree.
 | `mk/tools/cross.MyNOS.mk` | the cross toolchain: `TOOLDIR/bin/x86_64-pc-linux-musl-*` |
 | `tooldir.sh` | makes `TOOLDIR` (the compilers with MyNOS's flags, from `ports/target.sh`; `MYNOS_ARCH`: x86_64, i386, aarch64) and the cross root; and `/t/native`, the build machine's compilers with its own linker first |
 | `mk.conf.mynos` | appended to the bootstrap's `mk.conf`: the cross settings (pkgsrc sees MyNOS, configure sees `x86_64-pc-linux-musl`), and the settings of four packages |
-| `pkgsrc.patch` | the five changes to pkgsrc's own files (`patch -p1` in pkgsrc's tree) |
+| `pkgsrc.patch` | the changes to pkgsrc's own files (`patch -p1` in pkgsrc's tree): five of the trial, Python's dbm and gdbm_compat's cross link (mynos-7wqy.40) |
 | `full.sh` | the trial from scratch, timed: bootstrap, then zlib, Lua, less, git |
 | `trydisk.sh`, `tryboot.sh` | an ext2 MyNOX disk with the packages in `/usr/local`, and the checks typed at MyNOX's console (in the mynos-test container) |
 | `emacs.sh`, `emacs-dump.sh` | Emacs, whose build runs what it builds: this machine's Emacs does that part, MyNOS's temacs is the package's emacs, its dump made in MyNOX (`doc/guides/pkgsrc.md`, 7) |
@@ -22,6 +22,8 @@ with `/t` the trial's folder and `/mynos` MyNOS's tree.
 | `arch.sh` | packages for the i386 or AArch64 (mynos-7wqy.38): their own tool folder, cross root and packages, the build machine's tools shared |
 | `tryboot-arch.sh` | a static program of the i386's or AArch64's (Lua) run on MyNOS itself, from its FAT32 disk (MyNOX is x86-64 only) |
 | `tryboot-pkg.sh` | on MyNOS itself, any processor: a repository of Lua's packages on its disk, installed by pkg, run, removed |
+| `trydisk-python.sh`, `tryboot-python.sh`, `python-check.py` | pkgsrc's Python in MyNOX: installed by pkg with what it needs, its modules tried (mynos-7wqy.40) |
+| `tryboot-unpacked.sh` | on MyNOS itself, the packages unpacked by hand (pkg's limit on the i386, mynos-7wqy.44), Python's checks run |
 | `trydisk-emacs.sh`, `tryboot-emacs.sh` | Emacs's package tried in MyNOX: batch, then edited, saved and ended at the console |
 
 The steps:

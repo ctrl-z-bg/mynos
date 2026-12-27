@@ -1,0 +1,23 @@
+# Checks of pkgsrc's Python in MyNOX (tryboot-python.sh, mynos-7wqy.40): a line each,
+# "try-...", and a traceback after 60 s if it hangs (mynos-7wqy.43)
+import sys, os, time, faulthandler
+faulthandler.dump_traceback_later(60, exit=True)
+t0 = time.time()
+print("try-py", sys.version.split()[0], sys.platform, os.uname().sysname)
+for m in ["hashlib", "ssl", "sqlite3", "dbm.ndbm", "ctypes", "decimal", "lzma", "bz2", "zlib", "json", "threading", "subprocess"]:
+    print("try-import", m, flush=True); __import__(m)
+import hashlib, ssl, sqlite3, dbm.ndbm, ctypes, decimal, lzma, bz2, zlib, json, threading, subprocess
+print("try-hash", hashlib.sha256(b"abc").hexdigest()[:12], ssl.OPENSSL_VERSION.split()[1])
+db = sqlite3.connect(":memory:"); db.execute("create table t (x)"); db.executemany("insert into t values (?)", [(i,) for i in range(1000)])
+print("try-sqlite", db.execute("select sum(x) from t").fetchone()[0])
+print("try-ctypes", ctypes.CDLL(None).strlen(b"hello"))
+print("try-decimal", decimal.Decimal(1) / decimal.Decimal(7))
+print("try-lzma", len(lzma.compress(b"x" * 10000)) < 200, zlib.decompress(zlib.compress(b"ok")).decode())
+r = []
+ts = [threading.Thread(target=lambda i=i: r.append(sum(range(i * 100000)))) for i in range(4)]
+[t.start() for t in ts]; [t.join() for t in ts]
+print("try-threads", len(r))
+print("try-sub", subprocess.run([sys.executable, "-c", "print(\"from-a-child\")"], capture_output=True, text=True).stdout.strip())
+d = dbm.ndbm.open("/tmp/try-ndbm", "c"); d[b"k"] = b"v"; d.close()
+print("try-ndbm", dbm.ndbm.open("/tmp/try-ndbm", "r")[b"k"].decode())
+print("try-time %.2f" % (time.time() - t0))
