@@ -476,3 +476,76 @@ program that never asks: today's behaviour.
   `mynos_send` and `mynos_recv` itself, not through libmynos) are not
   counted: such a program that also takes signals sent to its threads
   must block them around those, or use libmynos's calls.
+
+### Waits (2026-12-27, the second round)
+
+The first round's checks sent signals to threads that computed or read.
+Reading the code again, the owner having found the checks thin, showed two
+kinds of wait where the signal stayed held, both confirmed by new checks
+that failed on the first round's code:
+
+- **The program's own waits on a futex** (`pthread_cond_wait`, `sem_wait`,
+  a mutex waited for, `pthread_join`): the kernel hands the signal on the
+  way back to the program, and a thread asleep in `futexWait` does not go
+  back. Linux runs the handler during the wait. Now `fault_signal_thread`
+  takes such a thread out of the futex's waiters and wakes it, its call
+  returning `-EINTR` (lthreads.c, `futexInterrupt`; a timed wait whose
+  timer already went off is left to it, as `futexWake` leaves it); one sent
+  while the thread was on its way into `futexWait` makes that return
+  `-EINTR` at once. musl waits again after the handler: to the program the
+  wait goes on, as on Linux.
+- **libmynos's own waits** on a condition, with one of its mutexes held,
+  so counted as inside: `sigtimedwait` (so `sigwait`), `pause`,
+  `sigsuspend`, an eventfd's or a source's read, `poll`'s wait for events.
+  The signal was held for the whole wait, and `sigwait` never took one
+  sent to its own thread (it looked at the process's only). Now:
+  - libmynos's condition variables are its own (cond.c, put in place of
+    musl's by inside.h): a sequence number and a futex. The same but for
+    one thing: the kernel's `-EINTR` ends their wait (musl's waits on
+    through it), returning as a spurious wake-up does;
+  - each of those waits, woken, looks whether a signal sent to its thread
+    and not blocked there is held (`__mynos_thread_due`), and ends its call
+    with EINTR, as Linux's calls end; the handler runs at the unlock, out
+    of the call. Never inside one half done: a handler that jumps out
+    (`siglongjmp`, Wine's `pthread_exit` from its SIGQUIT) leaves nothing of
+    libmynos's behind (`sigtimedwait`'s count of what it waits for, poll's
+    waiting);
+  - `sigtimedwait` takes signals sent to its thread first, with
+    `SI_TKILL`; while it waits for some, those are held for it as blocked.
+- **Still given after, not during** (as in the first round): a thread
+  waiting for a service's answer (a read of a pipe, a socket, a file): its
+  request is counted from connection to end, and the kernel's wait for the
+  answer is not a futex. A read that never ends never gets it: that is
+  Wine's case (a thread in a server call, suspended), to look at with
+  Wine. `nanosleep` sleeps in steps of 20 ms at most, `poll` of 50 at most,
+  in the kernel's sleep, which a signal does not cut: the handler waits for
+  the step's end. An eventfd's read ends with EINTR even with `SA_RESTART`.
+- **Checks**: tests/posix's `thread_signals`, a thread in `usleep`, `poll`,
+  an eventfd's read, `pause` (EINTR, the handler at once), in `sigwait` (it
+  takes it, no handler), in `pthread_cond_wait`, waiting for a mutex, in
+  `sem_wait`, in `pthread_join` (the handler during it, then the wait as
+  before); a handler that forks; a signal during another's handler, on the
+  same thread; `SA_ONSTACK` on the thread's `sigaltstack`. On the first
+  round's code the seven waits failed; the fork, the nesting and the
+  alternate stack already passed.
+- **Under load**: tests/smp/thsig, the SMP section, on four processors: 8
+  workers doing at random what programs do (computing twice and comparing,
+  allocating and checking blocks, sleeping, condition waits, contended
+  mutexes, eventfds, semaphores, a blocked SIGUSR1, `sigtimedwait`, a
+  computation a handler may jump out of), a spawner of short threads (so
+  that signals go to threads ending, or gone), three senders in bursts and
+  a child process sending too, the handlers allocating, writing an eventfd
+  and jumping. Checked: no thread stuck 2 s nor left, every worker's handler
+  run, no computation, block or errno wrong, every handler's write there,
+  `si_code`, the child's sends. 15 s in the suite.
+- **Runs** (aleforce2, KVM, four processors each): three thsig of 300 s at
+  once, ten posix runs meanwhile (load 3 to 12): all passed; each thsig
+  sent about 31.7 million signals, 8 million handlers ran, 26,000 jumps,
+  114,000 short threads, no thread stalled more than 23 ms. Then 20 posix
+  runs, four at once. One poll check failed once in 30: the check's own
+  race (the handler counted itself before writing its time, and the main
+  thread, woken by the same timer tick, read between), found with that
+  check alone 300 times a boot (18 in 600, and 0 in 600 once the handler
+  writes its time first). Once in those 20 runs agent2's "and goes on after
+  SIGCONT" failed: its child exits (code 10, in the log) before its second
+  thread has run after SIGCONT, the test's own race, not these signals'.

@@ -49,6 +49,7 @@
 #define EFAULT    14
 #define ETIMEDOUT 110
 #define ENOMEM    12
+#define EINTR     4
 
 /* ---- futex ---- */
 
@@ -104,6 +105,9 @@ static int32_t futexWait(int32_t * addr, int32_t val, int32_t ms) {
   int i;
   if (*addr != val) return -EAGAIN;
   if (ms == 0) return -ETIMEDOUT;
+  /* a signal sent to this thread, not handed to it yet (sent while it came
+     in here): back to the program first, which runs it (fault.c) */
+  if (currThread->sigDivert && processTable[currProcess]->sigByThread) return -EINTR;
   for (i = 0; i < MAXFUTEXWAITERS && waiters[i].thread; i++) ;
   if (i == MAXFUTEXWAITERS) return -ENOMEM;
   waiters[i].thread = currThread;
@@ -112,10 +116,34 @@ static int32_t futexWait(int32_t * addr, int32_t val, int32_t ms) {
   waiters[i].timed = ms > 0;
   if (ms > 0) timerQueueInsert(currThread, ms);
   privP();
+  if (currThread->futexIntr) {             /* a signal for it (futexInterrupt) */
+    currThread->futexIntr = 0;
+    return -EINTR;
+  }
   if (waiters[i].thread == currThread) {   /* still waiting: timed out */
     waiters[i].thread = NULL;
     return -ETIMEDOUT;
   }
+  return 0;
+}
+
+/* fault.c, a signal sent to thread t: if t waits on a futex, it stops
+   waiting, its call returns -EINTR, and on its way back to the program the
+   signal is handed to it, as Linux runs a handler during futex's wait (a
+   pthread_cond_wait, sem_wait, a lock waited for, pthread_join). 1 if so.
+   One whose timeout has expired is woken by the timer already: left alone,
+   as futexWake leaves it */
+int futexInterrupt(tss_t * t) {
+  int i;
+  for (i = 0; i < MAXFUTEXWAITERS; i++)
+    if (waiters[i].thread == t) {
+      if (waiters[i].timed && timerQueueExtractThread(t) == NULL) return 1;
+      waiters[i].thread = NULL;
+      t->futexIntr = 1;
+      KSTAT_WAKE(KSTAT_FUTEX, privV(t));
+      sched_wake_soon(t);
+      return 1;
+    }
   return 0;
 }
 

@@ -34,6 +34,15 @@ extern volatile int __mynos_thread_signals;
 extern __thread volatile int __mynos_inside;          /* locks of libmynos held */
 extern __thread volatile unsigned int __mynos_thread_held;   /* signals held for this thread */
 void __mynos_thread_signals_run(void);
+int __mynos_thread_due_slow(void);
+
+/* a signal sent to this thread that it does not block, held: libmynos's
+   waits end their call (EINTR) when one is, so that it runs, out of the
+   call (cond.c) */
+static inline int __mynos_thread_due(void)
+{
+  return __mynos_thread_signals && __mynos_thread_held && __mynos_thread_due_slow();
+}
 
 /* (a count left at 0 by a begin before the program asked is not taken below
    0 by its end) */
@@ -76,8 +85,26 @@ static inline int __mynos_mutex_unlock(pthread_mutex_t * m)
    is the thread's (its semaphore, its last channel), which a handler's own
    request in between would take */
 
+/* libmynos's condition variables (cond.c): a signal sent to the waiting
+   thread ends their wait */
+int __mynos_cond_init(pthread_cond_t * c, const pthread_condattr_t * a);
+int __mynos_cond_destroy(pthread_cond_t * c);
+int __mynos_cond_signal(pthread_cond_t * c);
+int __mynos_cond_broadcast(pthread_cond_t * c);
+int __mynos_cond_wait(pthread_cond_t * restrict c, pthread_mutex_t * restrict m);
+int __mynos_cond_timedwait(pthread_cond_t * restrict c, pthread_mutex_t * restrict m,
+                           const struct timespec * restrict at);
+
+#ifndef MYNOS_INSIDE_RAW
 #define pthread_mutex_lock __mynos_mutex_lock
 #define pthread_mutex_trylock __mynos_mutex_trylock
 #define pthread_mutex_unlock __mynos_mutex_unlock
+#define pthread_cond_init __mynos_cond_init
+#define pthread_cond_destroy __mynos_cond_destroy
+#define pthread_cond_signal __mynos_cond_signal
+#define pthread_cond_broadcast __mynos_cond_broadcast
+#define pthread_cond_wait __mynos_cond_wait
+#define pthread_cond_timedwait __mynos_cond_timedwait
+#endif
 
 #endif
