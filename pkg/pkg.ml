@@ -47,7 +47,10 @@
    removed (doc/decisions/package-services.md): pkg asks init to start,
    stop and restart them (Supervisor), a script through sh's service. The
    index and the installed packages are read by module Pkgdb, which the
-   graphical session's Packages window shares. *)
+   graphical session's Packages window shares. A package of pkgsrc's
+   ("kind": "pkgsrc", mynos-7wqy.37) is native too: its files go into
+   /usr/local, where they were built to be, its packing list into
+   /usr/local/pkg/NAME ({1 pkgsrc's binary packages}, below). *)
 
 open Pkgdb
 
@@ -230,6 +233,260 @@ let untar data dir =
       go (off + 512 + (size + 511) / 512 * 512)
     end in
   go 0
+
+(* {1 pkgsrc's binary packages} (mynos-7wqy.37, doc/decisions/pkgsrc.md)
+
+   A .tgz as pkgsrc makes it (bsdtar: ustar, pax headers for long names):
+   its +CONTENTS first, the packing list (pkg_create(1)): "@cwd PREFIX",
+   then its files, relative to it; "@pkgdep PATTERN", "@comment", "@ignore"
+   (the next line a file of its own, +BUILD_INFO...), "@dirrm", "@exec",
+   "@unexec", "@mode"... Its files go into the prefix they were built for
+   (/usr/local), its own (+CONTENTS, +INSTALL...) into root/NAME, kept to
+   remove it; symbolic links (a library's names) and hard links (git's
+   commands) made, else, where the disk has none (FAT), copies; the modes
+   kept. Its install script is not run (MyNOS's sh is not POSIX's): what
+   pkgsrc's would do for the files is read from it, "# FILE: PATH FLAGS
+   EXAMPLE MODE" (CONF_FILES: an example copied where the program looks, if
+   not there yet; removed with the package if still as it was) and "# DIR:
+   PATH FLAGS" (made). *)
+
+type tar_entry = { t_name : string; t_kind : char; t_mode : int; t_link : string;
+                   t_off : int; t_size : int }
+
+let tar_entries data =
+  let n = String.length data in
+  let field off len =
+    let s = String.sub data off len in
+    match String.index_opt s '\000' with Some i -> String.sub s 0 i | None -> s in
+  let octal s = match String.trim s with "" -> 0 | t -> int_of_string ("0o" ^ t) in
+  (* a pax header's records: "LENGTH KEY=VALUE\n" *)
+  let pax off size =
+    let rec go i acc =
+      if i >= size then acc
+      else match String.index_from_opt data (off + i) ' ' with
+        | None -> acc
+        | Some sp ->
+          let len = int_of_string (String.sub data (off + i) (sp - off - i)) in
+          let rec_ = String.sub data (sp + 1) (len - (sp - off - i) - 2) in
+          let acc = match String.index_opt rec_ '=' with
+            | Some e -> (String.sub rec_ 0 e, String.sub rec_ (e + 1) (String.length rec_ - e - 1)) :: acc
+            | None -> acc in
+          go (i + len) acc in
+    go 0 [] in
+  let rec go off ext acc =
+    if off + 512 > n || field off 100 = "" then List.rev acc
+    else begin
+      let size = octal (field (off + 124) 12) in
+      if off + 512 + size > n then fail "the archive is cut short";
+      let next = off + 512 + (size + 511) / 512 * 512 in
+      match data.[off + 156] with
+      | 'x' -> go next (pax (off + 512) size) acc
+      | 'g' -> go next ext acc
+      | kind ->
+        let name = field off 100 and prefix = field (off + 345) 155 in
+        let name = if prefix = "" then name else prefix ^ "/" ^ name in
+        let name = Option.value (List.assoc_opt "path" ext) ~default:name in
+        let link = Option.value (List.assoc_opt "linkpath" ext) ~default:(field (off + 157) 100) in
+        let e = { t_name = name; t_kind = kind; t_mode = octal (field (off + 100) 8);
+                  t_link = link; t_off = off + 512; t_size = size } in
+        go next [] (e :: acc)
+    end in
+  go 0 [] []
+
+(* a path of the archive, its parts; Fail if it leaves its directory *)
+let tar_parts name =
+  let parts = List.filter (fun p -> p <> "" && p <> ".") (String.split_on_char '/' name) in
+  if List.mem ".." parts || (name <> "" && name.[0] = '/') then
+    fail "the archive names a file outside its directory: %s" name;
+  parts
+
+(* the packing list: its prefix, its files (relative to it), its
+   @pkgdep patterns, how many @exec it has *)
+type plist = { cwd : string; files : string list; pkgdeps : string list; execs : int }
+
+let plist_of text =
+  let lines = String.split_on_char '\n' text in
+  let rec go cwd ignore acc = function
+    | [] -> { acc with files = List.rev acc.files; pkgdeps = List.rev acc.pkgdeps }
+    | l :: rest ->
+      let l = String.trim l in
+      let word w = String.starts_with ~prefix:(w ^ " ") l || l = w in
+      let arg w = String.trim (String.sub l (String.length w) (String.length l - String.length w)) in
+      if l = "" then go cwd ignore acc rest
+      else if word "@cwd" then
+        let c = arg "@cwd" in
+        if acc.cwd <> "" && acc.cwd <> c then fail "+CONTENTS: two prefixes (%s, %s)" acc.cwd c;
+        go c false { acc with cwd = c } rest
+      else if word "@ignore" then go cwd true acc rest
+      else if word "@pkgdep" then go cwd false { acc with pkgdeps = arg "@pkgdep" :: acc.pkgdeps } rest
+      else if word "@exec" then go cwd false { acc with execs = acc.execs + 1 } rest
+      else if l.[0] = '@' then go cwd false acc rest
+      else if ignore then go cwd false acc rest
+      else go cwd false { acc with files = l :: acc.files } rest in
+  go "" false { cwd = ""; files = []; pkgdeps = []; execs = 0 } lines
+
+let pkgsrc_meta name = Filename.concat (Filename.concat root name) "+CONTENTS"
+let is_pkgsrc name = Sys.file_exists (pkgsrc_meta name)
+
+(* the installed pkgsrc packages' files: path -> package *)
+let pkgsrc_owners () =
+  let h = Hashtbl.create 1024 in
+  Array.iter (fun n ->
+      if is_pkgsrc n then
+        try let pl = plist_of (read (pkgsrc_meta n)) in
+          List.iter (fun f -> Hashtbl.replace h (Filename.concat pl.cwd f) n) pl.files
+        with Fail _ | Sys_error _ -> ())
+    (try Sys.readdir root with Sys_error _ -> [||]);
+  h
+
+(* a file of the prefix another package has: Fail, with its name.
+   [native]: the commands of MyNOS's own packages, path -> package *)
+let not_theirs name native pkgsrc path =
+  match Hashtbl.find_opt pkgsrc path with
+  | Some o when o <> name -> fail "%s: %s is %s's" name path o
+  | _ ->
+    match Hashtbl.find_opt native path with
+    | Some o when o <> name -> fail "%s: %s is %s's" name path o
+    | _ -> ()
+
+(* its install script's "# FILE:" and "# DIR:" lines: (path, flags,
+   example, mode), paths made absolute *)
+let install_lines name kind =
+  let abs p = if Filename.is_relative p then Filename.concat prefix p else p in
+  match read (Filename.concat (Filename.concat root name) "+INSTALL") with
+  | exception Sys_error _ -> []
+  | text ->
+    List.filter_map (fun l ->
+        match String.split_on_char ' ' (String.trim l) |> List.filter (( <> ) "") with
+        | "#" :: k :: path :: flags :: rest when k = kind ^ ":" ->
+          let example = match rest with e :: _ when kind = "FILE" -> abs e | _ -> "" in
+          let mode = match rest with
+            | _ :: m :: _ when kind = "FILE" -> int_of_string_opt ("0o" ^ m)
+            | m :: _ when kind = "DIR" -> int_of_string_opt ("0o" ^ m)
+            | _ -> None in
+          Some (abs path, flags, example, mode)
+        | _ -> None) (String.split_on_char '\n' text)
+
+(* a place a configuration may go: the prefix, or /etc (not /etc/secrets) *)
+let config_place p =
+  let ok = String.starts_with ~prefix:(prefix ^ "/") p
+           || (String.starts_with ~prefix:"/etc/" p && not (String.starts_with ~prefix:"/etc/secrets/" p)) in
+  if not ok || List.mem ".." (String.split_on_char '/' p) then
+    fail "a configuration outside %s and /etc: %s" prefix p
+
+let chmod_ok path mode = try Unix.chmod path (mode land 0o7777) with Unix.Unix_error _ -> ()
+
+(* what needs the archive alone, checked before anything of an older
+   version goes: its packing list, its prefix, its files not another
+   package's (a pkgsrc one's, or one of MyNOS's packages' commands: [native]) *)
+type pkgsrc_archive = { entries : tar_entry list; plist : plist; listed : (string, unit) Hashtbl.t }
+
+let pkgsrc_check name data native =
+  let es = tar_entries data in
+  let contents = match List.find_opt (fun e -> e.t_name = "+CONTENTS") es with
+    | Some e -> String.sub data e.t_off e.t_size
+    | None -> fail "%s: no +CONTENTS: not one of pkgsrc's packages" name in
+  let pl = plist_of contents in
+  if pl.cwd <> prefix then fail "%s: built for %s, not %s" name pl.cwd prefix;
+  let listed = Hashtbl.create 256 in
+  List.iter (fun f -> ignore (tar_parts f); Hashtbl.replace listed f ()) pl.files;
+  List.iter (fun e -> ignore (tar_parts e.t_name)) es;
+  let pkgsrc = pkgsrc_owners () in
+  List.iter (fun f -> not_theirs name native pkgsrc (Filename.concat prefix f)) pl.files;
+  { entries = es; plist = pl; listed }
+
+let install_pkgsrc name data { entries = es; plist = pl; listed } =
+  let text_of e = String.sub data e.t_off e.t_size in
+  let meta = Filename.concat root name in
+  mkdir_p meta;
+  let links = ref [] in
+  List.iter (fun e ->
+      let parts = tar_parts e.t_name in
+      match parts with
+      | [ m ] when String.length m > 0 && m.[0] = '+' -> write (Filename.concat meta m) (text_of e)
+      | [] -> ()
+      | _ ->
+        let rel = String.concat "/" parts in
+        let path = Filename.concat prefix rel in
+        (match e.t_kind with
+         | '5' -> mkdir_p path
+         | '0' | '\000' | '7' ->
+           if not (Hashtbl.mem listed rel) then fail "%s: %s is not in its +CONTENTS" name rel;
+           mkdir_p (Filename.dirname path);
+           if Sys.file_exists path then remove_file path;
+           write path (text_of e);
+           chmod_ok path e.t_mode
+         | '1' | '2' ->
+           if not (Hashtbl.mem listed rel) then fail "%s: %s is not in its +CONTENTS" name rel;
+           links := (e, path) :: !links
+         | _ -> ())) es;
+  (* the links, the files there: a hard link to the archive's file, or a
+     copy; a symbolic link, or (FAT has none) a copy of what it leads to *)
+  List.iter (fun (e, path) ->
+      mkdir_p (Filename.dirname path);
+      (try if (Unix.lstat path).Unix.st_kind <> Unix.S_DIR then Unix.unlink path with Unix.Unix_error _ -> ());
+      let copy_of src =
+        if Sys.file_exists src && not (Sys.is_directory src) then begin
+          write path (read src);
+          chmod_ok path (Unix.stat src).Unix.st_perm
+        end in
+      if e.t_kind = '1' then begin
+        let src = Filename.concat prefix (String.concat "/" (tar_parts e.t_link)) in
+        try Unix.link src path with Unix.Unix_error _ -> copy_of src
+      end else
+        try Unix.symlink e.t_link path with Unix.Unix_error _ ->
+          copy_of (if Filename.is_relative e.t_link
+                   then Filename.concat (Filename.dirname path) e.t_link else e.t_link))
+    (List.rev !links);
+  (* what its install script would have done for its files *)
+  List.iter (fun (d, flags, _, mode) ->
+      if String.contains flags 'm' then begin
+        config_place d; mkdir_p d; Option.iter (chmod_ok d) mode
+      end) (install_lines name "DIR");
+  List.iter (fun (f, flags, example, mode) ->
+      if String.contains flags 'c' && example <> "" then begin
+        config_place f;
+        if not (Sys.file_exists f) && Sys.file_exists example then begin
+          mkdir_p (Filename.dirname f);
+          write f (read example);
+          Option.iter (chmod_ok f) mode
+        end
+      end) (install_lines name "FILE");
+  if pl.execs > 0 then
+    say "pkg: %s: %d @exec command%s of its packing list not run\n%!" name pl.execs
+      (if pl.execs = 1 then "" else "s")
+
+(* its files gone: its configurations if still as their examples (the
+   user's changes stay), its files, the folders they leave empty *)
+let delete_pkgsrc name =
+  let meta = Filename.concat root name in
+  (match plist_of (read (pkgsrc_meta name)) with
+   | exception (Sys_error _ | Fail _) -> ()
+   | pl ->
+     List.iter (fun (f, flags, example, _) ->
+         if String.contains flags 'c' && Sys.file_exists f && Sys.file_exists example
+            && (try read f = read example with Sys_error _ -> false) then remove_file f)
+       (install_lines name "FILE");
+     let dirs = ref [] in
+     List.iter (fun f ->
+         let path = Filename.concat pl.cwd f in
+         (match Unix.lstat path with
+          | { Unix.st_kind = Unix.S_DIR; _ } -> ()
+          | _ -> remove_file path
+          | exception Unix.Unix_error _ -> ());
+         dirs := Filename.dirname path :: !dirs) pl.files;
+     (* (the deepest first; up to the prefix, never it) *)
+     let rec up d =
+       if String.starts_with ~prefix:(pl.cwd ^ "/") d then
+         match Sys.readdir d with
+         | [||] -> (try Sys.rmdir d; up (Filename.dirname d) with Sys_error _ -> ())
+         | _ -> ()
+         | exception Sys_error _ -> () in
+     (* the folders its install script made, if empty now (as pkgsrc's) *)
+     List.iter (fun (d, flags, _, _) -> if String.contains flags 'm' then dirs := d :: !dirs)
+       (install_lines name "DIR");
+     List.iter up (List.sort_uniq (fun a b -> compare (String.length b, b) (String.length a, a)) !dirs));
+  if Sys.file_exists meta then rm_rf meta
 
 (* {1 Bytecode: can this MyNOS run it?} *)
 
@@ -448,12 +705,32 @@ let unoptimize name =
 (* {1 The commands} *)
 
 (* an installed package's files in /usr/local/bin, its native programs too *)
+let bin_files m =
+  List.map (fun p -> p.file) m.progs @ List.map native_file m.progs @ m.commands
+  @ List.map (fun (c, _, _, _) -> c) m.binaries
+
 let remove_programs m =
   List.iter (fun f ->
       let f = Filename.concat bin f in
-      if Sys.file_exists f then remove_file f)
-    (List.map (fun p -> p.file) m.progs @ List.map native_file m.progs @ m.commands
-     @ List.map (fun (c, _, _, _) -> c) m.binaries)
+      if Sys.file_exists f then remove_file f) (bin_files m)
+
+(* the commands of MyNOS's own installed packages: path -> package *)
+let native_owners () =
+  let h = Hashtbl.create 64 in
+  List.iter (fun n ->
+      if not (is_pkgsrc n) then
+        Option.iter (fun m -> List.iter (fun f -> Hashtbl.replace h (Filename.concat bin f) n) (bin_files m))
+          (manifest n)) (installed_names ());
+  h
+
+(* a command of a package of MyNOS's about to be written: not a pkgsrc
+   package's file ([pkgsrc]: path -> package), and a symbolic link there
+   taken away, not written through *)
+let claim_bin name pkgsrc path =
+  not_theirs name (Hashtbl.create 1) pkgsrc path;
+  match Unix.lstat path with
+  | { Unix.st_kind = Unix.S_LNK; _ } -> Unix.unlink path
+  | _ | exception Unix.Unix_error _ -> ()
 
 (* {1 Services}
 
@@ -697,7 +974,7 @@ let run_script name version ~old file =
 (* {1 Native packages} *)
 
 (* its commands and configuration, once its files are in dir *)
-let install_native name dir m =
+let install_native name pkgsrc dir m =
   if m.binaries <> [] then mkdir_p bin;
   List.iter (fun (c, f, args, script) ->
       if c = "" || Filename.basename c <> c then fail "%s: a bad command name" name;
@@ -709,6 +986,7 @@ let install_native name dir m =
       (* "#!!": sh runs the program with these arguments and the
          command's, not the script's path; "#!", with the script's path
          too (a program that tells its commands apart by it) *)
+      claim_bin name pkgsrc (Filename.concat bin c);
       write (Filename.concat bin c)
         (Printf.sprintf "%s%s\n" (if script then "#!" else "#!!")
            (String.concat " " (path :: args)))) m.binaries;
@@ -728,6 +1006,7 @@ let install_native name dir m =
 
 (* a package's files, services' file and programs, gone *)
 let delete name m =
+  if is_pkgsrc name then delete_pkgsrc name;
   Option.iter remove_programs m;
   if Sys.file_exists (services_file name) then remove_file (services_file name);
   let dir = Filename.concat root name in
@@ -796,8 +1075,33 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
     | `Needed -> old = "" || auto name in
   (* an older version: its programs go, the new one may have others; its
      services, running, stop and start again at the end (restart_pending) *)
+  (* what may refuse it, before an older version goes: another package's
+     files (pkgsrc's), or its commands a pkgsrc package's files *)
+  let pkgsrc = pkgsrc_owners () in
+  let archive =
+    if e.pkgsrc then Some (pkgsrc_check name data (native_owners ()))
+    else begin
+      List.iter (fun c -> List.iter (fun f -> not_theirs name (Hashtbl.create 1) pkgsrc (Filename.concat bin f))
+                    [ c; c ^ ".byte"; c ^ ".opt" ]) e.programs;
+      None
+    end in
   defer ~start:true name;
   delete name (manifest name);
+  if e.pkgsrc then begin
+    (* (pkgsrc's: its files in the prefix, its own in dir) *)
+    install_pkgsrc name data (Option.get archive);
+    (* what the rest of pkg reads of an installed package: who it needs (pkg
+       remove, the packages installed for it), its kind *)
+    write (Filename.concat dir "package.json")
+      (Json.to_string (Json.Object [
+           ("name", Json.String name); ("kind", Json.String "native"); ("pkgsrc", Json.Bool true);
+           ("generation", Json.String generation); ("description", Json.String e.description);
+           ("depends", Json.Array (List.map (fun d -> Json.String d) e.depends)) ]));
+    if mark_auto then write (auto_file name) "";
+    write (Filename.concat dir "installed") (e.version ^ "\npkgsrc, " ^ machine () ^ "\n" ^ e.hash ^ "\n");
+    say "pkg: %s %s installed (pkgsrc, %s)%s\n%!" name e.version (machine ())
+      (match e.programs with [] -> "" | ps -> ": " ^ String.concat " " ps)
+  end else begin
   mkdir_p dir;
   untar data dir;
   let m = try manifest_of (read (Filename.concat dir "package.json"))
@@ -805,11 +1109,12 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
   if m.native_kind <> e.native then
     fail "%s: package.json says %s, the index %s" name
       (if m.native_kind then "native" else "bytecode") (if e.native then "native" else "bytecode");
-  if m.native_kind then install_native name dir m;
+  if m.native_kind then install_native name pkgsrc dir m;
   if m.progs <> [] then mkdir_p bin;
   let hows = List.map (fun p ->
       if Filename.basename p.file <> p.file then fail "%s: a bad program name" name;
       let target = Filename.concat bin p.file in
+      claim_bin name pkgsrc target;
       let bytecode = Filename.concat dir p.file in
       let refused = if source || not (Sys.file_exists bytecode) then None
         else match m.word_size with
@@ -847,6 +1152,7 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
   Option.iter (fun line ->
       List.iter (fun c ->
           if Filename.basename c <> c then fail "%s: a bad command name" name;
+          claim_bin name pkgsrc (Filename.concat bin c);
           write (Filename.concat bin c) (Printf.sprintf "#!%s\n" line)) m.commands) interpreter;
   let how =
     if m.native_kind then "native, " ^ machine ()
@@ -880,6 +1186,7 @@ let rec install ~source ?(chain = []) ?(why = `Asked) name =
   if was_native && m.progs <> [] then
     (try optimize name with Fail msg ->
        say "pkg: %s: not native this time (%s): its bytecode runs\n%!" name msg)
+  end
 
 (* one package: its script first (what it needs still there; if it fails,
    said, the package goes all the same), its services stopped *)

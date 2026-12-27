@@ -241,8 +241,15 @@ make -C pkg
 make -C system
 tools/build-examples.sh
 tools/pkg-build.sh tmp/packages
-NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package tests/pkgnative/service tests/pkgnative/user tests/pkgnative/newer tests/pkgnative/older tests/pkgnative/js tests/pkgnative/js-ends tests/pkgnative/js-other tests/pkgnative/net
+NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package tests/pkgnative/service tests/pkgnative/user tests/pkgnative/newer tests/pkgnative/older tests/pkgnative/js tests/pkgnative/js-ends tests/pkgnative/js-other tests/pkgnative/net tests/pkgnative/twoclash
 mkdir -p tmp/packages/98
 PKG_GENERATION=98.0 tools/pkg-build-native.sh tmp/packages/98 tests/pkgnative/upgraded
 cp tests/pkgnative/pkg98.byte tests/pkgnative/jshold.byte tmp/packages/98/
+# two of pkgsrc'"'"'s packages, made as it makes them, for pkg'"'"'s test of them
+# (mynos-7wqy.37): the processor pkghello'"'"'s (its ELF header'"'"'s e_machine)
+case $(od -An -tu2 -j18 -N2 tests/pkgnative/pkghello | tr -d " ") in
+    3) parch=i386 ;; 62) parch=x86_64 ;; *) parch=aarch64 ;; esac
+rm -rf tmp/pkgsrc-test
+tests/pkgsrc/make.sh tmp/pkgsrc-test tests/pkgnative/pkghello $parch
+tools/pkg-build-pkgsrc.sh tmp/packages tmp/pkgsrc-test/pkgone-1.0.tgz tmp/pkgsrc-test/pkgtwo-1.0.tgz tmp/pkgsrc-test/pkgclash-1.0.tgz
 '

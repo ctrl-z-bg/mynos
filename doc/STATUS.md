@@ -5776,3 +5776,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-27** — `ldso-tls` (be8ce10a) and `pkgsrc-shared` (19349d57) into next, whole round
   on 19349d57: i386 609 ok, x86-64 651 with MyNOX's, aarch64 632, x86-64 on an ext2 system
   disk 612, 0 FAIL. It has all of 2026-12-26 and 27's work: the commit to take for `main`.
+- **2026-12-27** — pkg installs pkgsrc's packages (mynos-7wqy.37): index
+  entries `"kind": "pkgsrc"` (`tools/pkg-build-pkgsrc.sh`), their files in
+  `/usr/local`, links (copies on FAT), CONF_FILES, `@pkgdep`; removal. A test
+  in lane g (`tests/pkgsrc/make.sh`). Where they are published: to decide.
+

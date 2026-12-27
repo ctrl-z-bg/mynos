@@ -6,6 +6,9 @@
 let default_url = "https://raw.githubusercontent.com/ctrl-z-bg/mynos-packages/main/"
 let root = "/usr/local/pkg"
 let bin = "/usr/local/bin"
+(* where pkgsrc's packages put their files (they were built for it: their
+   paths are in their programs) *)
+let prefix = "/usr/local"
 
 (* MyNOS's native compiler, for pkg optimize: the package ocamlopt's
    (mynos-gbwv), else a card's or a disk's /usr/local/ocaml
@@ -158,6 +161,9 @@ type entry = {
   depends : string list;  (* the packages it needs, installed first *)
   programs : string list; (* its commands; none: a package of data *)
   native : bool;          (* programs for this processor (ELF), not bytecode *)
+  pkgsrc : bool;          (* one of pkgsrc's binary packages (a .tgz with
+                             its +CONTENTS), installed in the prefix,
+                             /usr/local: mynos-7wqy.37 *)
   compression : string;   (* "none", or "gzip": a .tar.gz *)
   category : string;      (* one of the index's categories; "": none said *)
   min_mynos : string;     (* the oldest MyNOS it runs on; "": none said *)
@@ -208,16 +214,16 @@ let entries text =
         let base = { name = s "name"; version = s "version"; revision = revision_of p; description = s "description";
                      license = so "license"; archive = ""; size = 0; hash = ""; mynos = so "mynos";
                      depends = strings "depends" p; programs = strings "programs" p;
-                     native = false; compression = "none"; category = so "category";
+                     native = false; pkgsrc = false; compression = "none"; category = so "category";
                      min_mynos = so "min_mynos"; refused = refusal None (so "min_mynos") } in
         match member "kind" p with
-        | String "native" when format = 2 ->
+        | String ("native" | "pkgsrc" as kind) when format = 2 ->
           (match (match member "archives" p with
                | Object _ as a -> member (machine ()) a | _ -> Null) with
            | Object _ as a ->
              let s k = member k a |> to_string_value in
              Some { base with archive = s "url"; size = member "size" a |> to_int;
-                              hash = s "blake2b-256"; native = true;
+                              hash = s "blake2b-256"; native = true; pkgsrc = kind = "pkgsrc";
                               refused = refusal (Some (made_for p)) base.min_mynos;
                               compression = (match member "compression" a with
                                   | Null -> "none" | c -> to_string_value c) }

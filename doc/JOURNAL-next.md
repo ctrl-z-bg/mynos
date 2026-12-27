@@ -5858,3 +5858,49 @@ handler. A loader is tried by programs not ours, with their habits
 (symbolic links for libraries): one ported program found in an hour what
 the loader's own tests had not.
 
+## 2026-12-27 — pkg installs pkgsrc's packages (mynos-7wqy.37)
+
+**What.** The first way of doc/decisions/pkgsrc.md: pkg itself, not
+pkgsrc's pkg_add, so that MyNOS and MyNOX have one package tool, one index
+and one Packages window. A pkgsrc package lives in the shared prefix its
+programs were built for (git looks in `/usr/local/libexec/git-core`), not
+in its own folder as pkg's native packages: the files go into
+`/usr/local`, and what remove needs (`+CONTENTS`, `+INSTALL`) into
+`/usr/local/pkg/NAME`.
+
+**Choices.** pkg reads the tar itself, as it does its own archives, now
+with what pkgsrc's have: pax headers (bsdtar's long paths), symbolic links
+(a library's names: `libz.so.1 -> libz.so.1.0.2`), hard links (git's
+commands, 150 names of one program), modes. FAT has no links: a copy
+instead. No package's files are written over by another's, either way
+(found by the next session's reading): a pkgsrc package whose file is
+the command of one of MyNOS's own packages (its `#!!` script, its bytecode)
+is refused, and so is one of MyNOS's packages whose command is a pkgsrc
+package's file; a symbolic link in `/usr/local/bin` is taken away, never
+written through. Whatever needs the archive alone (its packing list, its
+prefix, those conflicts) is checked before an older version goes: an
+upgrade refused leaves the package as it was.
+pkgsrc's install script is not run: MyNOS's sh is not POSIX's,
+and in MyNOX it would need pkgsrc's tools; what it does for files is
+written in its own comments (`# FILE: etc/x.conf c share/examples/x.conf
+0644`, `# DIR:`), and pkg does that. A file another installed package
+lists is not written over.
+
+**Checked.** `tests/pkgsrc/make.sh` makes two packages as pkgsrc does
+(GNU tar's pax format, a long path, a symbolic and a hard link, a
+configuration, a dependency); lane g installs, runs, lists and removes
+them on the three architectures. By hand in MyNOX (ext2), the static
+trial's real packages from a local repository: `pkg install git-base lua54
+less` brought their 15 (curl, OpenSSL, ncurses...), git's 148 symbolic
+links, OpenSSL's configuration from its example; Lua, less and a git commit
+ran; `pkg remove` of the three took the other twelve with them (installed
+for them) and left `/usr/local` as it was. Two things found on the way: pkg
+judged a package without a `package.json` unreadable and kept everything
+"needed", so a pkgsrc package gets a small one (its kind, its
+dependencies); and the folders its install script made (`# DIR:`) go too
+when empty.
+
+**Lesson.** Reading the format pkgsrc already documents (pkg_create(1),
+its install scripts' comments) was less than porting its tools, and keeps
+one way in.
+

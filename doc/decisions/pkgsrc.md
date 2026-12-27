@@ -198,6 +198,28 @@ pkg's native packages (binary-packages.md, choice 5). Two ways:
 The prefix: `/usr/local` in the trial (MyNOX's disk keeps it, ext2-
 system-disk.md); pkgsrc's custom is `/usr/pkg`.
 
+**Done (mynos-7wqy.37, the first way)**: an index entry `"kind": "pkgsrc"`,
+an archive for each processor as a native package's;
+`tools/pkg-build-pkgsrc.sh OUTDIR ARCHIVE.tgz...` makes them from pkgsrc's
+`.tgz` (`@name`, `@pkgdep` by name, `+COMMENT`, `MACHINE_ARCH`, the
+commands in `bin/`) and adds them to the generation's index. pkg reads the
+archive's tar itself (pax headers: bsdtar's long names), refuses files
+outside `+CONTENTS` or another package's, writes the files in `/usr/local`
+with their modes (nor a command of MyNOS's own packages, nor do those
+write over a pkgsrc file: both refused, with the owner's name, before an
+older version goes), keeps `+CONTENTS` and the rest in `/usr/local/pkg/NAME`;
+symbolic and hard links, or copies on FAT; from `+INSTALL`, without
+running it (MyNOS's sh is not POSIX's), its `# DIR:` (made) and `# FILE:
+... c EXAMPLE` lines (CONF_FILES: copied if not there; removed with the
+package only if unchanged); `@exec` not run, said. Removed: its files, the
+folders they leave empty. The suite's lane g installs and removes two
+packages made as pkgsrc makes them (`tests/pkgsrc/make.sh`); by hand in
+MyNOX, the trial's git, Lua and less with their 15 packages, installed,
+run and removed. Not done:
+where pkgsrc's packages are published (a release beside the native
+ones', `pkgsrc-GEN`?), and building the index from a real pkgsrc run:
+the publisher's, Cesare's.
+
 ## What was not tried
 
 The i386 and AArch64 (the same files, another `CROSS_MACHINE_ARCH` and
