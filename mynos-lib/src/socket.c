@@ -1357,9 +1357,19 @@ ssize_t recvmsg(int fd, struct msghdr * m, int flags)
     long long at;
     size_t len;
     /* (the bytes there first: their record was written before them, and is
-       there then; looked at before a wait, it might come during it) */
+       there then; looked at before a wait, it might come during it. A
+       connect not greeted yet first: its greeting made poll return before
+       the record was written, and the message came without its descriptors,
+       a client that reads at once after its connect, on a slow machine:
+       mynos-m3mx.16's check, Wine's clients of wineserver) */
     if (!s->nonblock && !(flags & MSG_DONTWAIT) && !s->npeeked) {
       struct pollfd w = { fd, POLLIN, 0 };
+      long nap = 1;
+      while (greeted(s) < 0) {
+        if (errno != EAGAIN) return -1;
+        mynos_sleep(nap * 1000);
+        if (nap < 16) nap *= 2;
+      }
       if (poll(&w, 1, s->timeout_ms ? s->timeout_ms : -1) < 0) return -1;
     }
     local_records(l);

@@ -1040,7 +1040,7 @@ static void passed_socket(void)
       c = accept(l, NULL, NULL);
       n = c >= 0 && send_fds(c, "p", 1, &s[1], 1) == 1;
       close(s[1]);
-      st = n && read(s[0], b, 2) == 2 && !memcmp(b, "ok", 2);
+      st = n && read_soon(s[0], b, 2) == 2 && !memcmp(b, "ok", 2);
       {
         int q[2];
         if (st && pipe(q) == 0) {
