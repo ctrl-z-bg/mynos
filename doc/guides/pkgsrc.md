@@ -121,7 +121,22 @@ and in the output of `bmake`. What was met, and what did it:
 | `cannot run test program while cross compiling` | configure wants to run a test | give configure the answer: `CONFIGURE_ENV+= ac_cv_...=yes` |
 | a library's functions missing at the link (`-lcurl`) | static libraries do not bring the ones they need | name them: git's `CURL_LDFLAGS` in `mk.conf.mynos` |
 | `multiple definition of` getopt and the like | the same function in two static libraries | `LDFLAGS+= -Wl,--allow-multiple-definition` for that package |
-| shared libraries built, or asked for | MyNOS has none | GNU configure is told `--disable-shared` (MyNOS.mk); others have their own switch (OpenSSL's `no-shared no-module`) |
+| shared libraries built, or asked for, in a static build (`MYNOS_SHARED=no`) | that build has none | GNU configure is told `--disable-shared` (MyNOS.mk); others have their own switch (OpenSSL's `no-shared no-module`) |
+| `files in the PLIST but not in ...: lib/libfoo.so` in a shared build | a switch of the static days left on for that package | make it depend on `MYNOS_SHARED` (libjpeg-turbo's `ENABLE_SHARED`, in `mk.conf.mynos`) |
+| `Looking for C++ compiler... none found` (ScummVM) | a configure of its own that runs what it compiles | tell it it cross-builds: `CONFIGURE_ARGS.MyNOS+= --host=${MACHINE_GNU_PLATFORM}` |
+| configure stops, nothing more in the log, the processor idle | an old configure waiting on a pipe in pkgsrc's environment (liba52's, of 2002) | leave the library out, if the program can (ScummVM `--disable-a52`) |
+| `'mode_t' has not been declared`, `'open' was not declared` | the program counts on glibc's headers bringing others; musl's do not | `CPPFLAGS+= -include sys/types.h -include fcntl.h` for that package |
+| `'fopen64' was not declared` | musl defines the 64-bit names only on request | `CPPFLAGS+= -D_LARGEFILE64_SOURCE` |
+| `cannot convert 'std::nullptr_t'`, `no match for 'operator=='` with `NULL` | musl's C++ `NULL` is `nullptr`, glibc's `__null` | a local patch, `0` for `NULL` (`localpatches.sh`) |
+| `incompatible pointer type` as an error | gcc 14 made it one | `CFLAGS+= -Wno-error=incompatible-pointer-types` |
+| a library found by configure, missing at the link (`libiconv_open`) | configure linked it in its test only | `LIBS+= -liconv` for that package |
+| `The following files are in the PLIST but not in ...` for an option turned off (ScummVM's shaders) | the PLIST lists them anyway | for MyNOS, a PLIST without them: `PLIST_SRC` and a `post-extract` (scummvm's, `pkgsrc.patch`) |
+| `Error loading shared library libgomp.so.1` at the program's start | built with OpenMP, whose library MyNOS has not | its OpenMP option off (fluidsynth's `enable-openmp`) |
+| `undefined reference to '__stack_chk_fail_local'` (i386) | `-fstack-protector` on the i386, a function musl keeps in its static libc | `tooldir.sh` links `libssp_nonshared.a` in (made again by `arch.sh`) |
+| `Relocations in generic ELF (EM: 62)`, `file in wrong format` (AArch64) | CMake built the build machine's code (libjpeg-turbo's SIMD): pkgsrc does not tell it the target's processor | that part off outside the x86-64 (`WITH_SIMD`, on `CROSS_MACHINE_ARCH`: `MACHINE_ARCH` is not the target's yet in `mk.conf`) |
+| the program killed at once: `invalid memory access` at an address inside its code (i386) | a text relocation (`readelf -d` says `TEXTREL`): MyNOS's loader maps code read-only | find the object with `R_386_32` in `.rel.text` and turn its part off (DOSBox-X's dynamic x86 core) |
+| `Error loading shared library libatomic.so.1` at the program's start | the program links `-latomic`, which MyNOS has only static | `tooldir.sh` takes the toolchain's `libatomic.a` for `-latomic` |
+| a program of SDL2 wants X11 or ALSA | pkgsrc's `devel/SDL2` | sdl2-compat on MyNOS's SDL3 is taken instead (`BUILDLINK_PKGSRCDIR.SDL2`, `pkgs/devel/sdl2-compat`) |
 | a library's functions missing although it is named (`xcb_*` from libX11, `Xmu*` from libXaw), or configure finding no X | a static library needs others, which a shared one would bring, and the order counts | name them all, as a group: Emacs's `LIBS` and `LIBS_SYSTEM` in `mk.conf.mynos` |
 | `files in ... but not in the PLIST: lib/libfoo.a` | a CMake package with only its shared library listed | `MyNOS.mk` makes `lib/libfoo.so` into `.a`; a switch of its own (libjpeg-turbo's `ENABLE_SHARED`) |
 | `missing required library` at `pkg_add` | a name listed twice in the PLIST | look at the package's `+BUILD_INFO`, `REQUIRES=` |

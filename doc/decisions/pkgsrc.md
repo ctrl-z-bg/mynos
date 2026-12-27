@@ -376,6 +376,62 @@ and pkgsrc has no cross way for `lang/perl5`. The ways left: perl-cross (a
 configure written for cross builds, outside pkgsrc), or Perl built in
 MyNOX by its own compiler. Deferred by Cesare (2026-12-27): mynos-7wqy.45.
 
+## ScummVM and DOSBox-X (mynos-7wqy.41)
+
+pkgsrc's `games/scummvm` (2026.3.0) and `emulators/dosbox-x` (0.84.3),
+shared, for the x86-64: ScummVM's package 125 MB (every engine), DOSBox-X's
+7.9 MB, 33 packages under them (SDL3, sdl2-compat, SDL2_net, fluidsynth,
+FLAC, Vorbis, Theora, libmad, FreeType, fribidi, curl and OpenSSL...). On
+MyNOS itself, under KVM, pkg installs them from a local repository, both
+print their versions at the console and open their windows in the graphical
+session (`tryboot-sdl.sh`): ScummVM's launcher, DOSBox-X's `Z:\>` with
+`dir` and `ver`. Cesare tried DOSBox-X there (it works).
+What it took:
+- **SDL with MyNOS's drivers.** `devel/SDL3` with `ports/sdl3`'s patches and
+  its two drivers, as pkgsrc's local patches (`localpatches.sh`,
+  `LOCALPATCHES` in `mk.conf.mynos`), its other drivers off. SDL2 programs
+  take sdl2-compat (a package of MyNOS's, `pkgs/devel/sdl2-compat`: SDL2's
+  interface on SDL3), through `BUILDLINK_PKGSRCDIR.SDL2`; pkgsrc's
+  `devel/SDL2` would bring X11's and ALSA's drivers. SDL3's driver had a
+  defect for programs drawing on the window's surface, which DOSBox-X
+  showed (JOURNAL-next).
+- **Fewer dependencies.** No OpenGL (ScummVM `--opengl-mode=none`, its
+  shaders out of its PLIST; DOSBox-X's option off), no X11, ALSA or ffmpeg
+  (DOSBox-X); no liba52 for ScummVM (its configure of 2002 hung in pkgsrc's
+  environment), no libpcap (it needs flex, which pkgsrc does not
+  cross-build) nor libslirp (glib2) for DOSBox-X: no network for its DOS.
+  fluidsynth without OpenMP: MyNOS has no libgomp, and both programs stopped
+  at load. libsamplerate (Fortran's libtool) left out of SDL2's
+  buildlink3. Changes in `pkgsrc.patch`, settings in `mk.conf.mynos`.
+- **musl.** DOSBox-X counted on glibc's headers bringing others
+  (`mode_t`, `open`: `-include` of `sys/types.h` and `fcntl.h`), on
+  `fopen64` without `_LARGEFILE64_SOURCE`, on C++'s `NULL` not being
+  `nullptr` (compared with an enum: a local patch), and on `sys/perm.h`
+  (musl's `sys/io.h`); its speexdsp on gcc before 14. ScummVM's configure
+  runs what it compiles unless `--host` is given.
+- **Shared, all the way.** libjpeg-turbo was still told to build static
+  only (Emacs's static days); fixed for the shared build.
+- **The other processors.** On the i386, `-fstack-protector` calls
+  `__stack_chk_fail_local`, which musl keeps hidden in its static libc:
+  `libssp_nonshared.a` is now in every shared link (`tooldir.sh`). CMake is
+  not told the target's processor by pkgsrc, so libjpeg-turbo built the
+  build machine's SIMD for the AArch64: off outside the x86-64. DOSBox-X's
+  x86 dynamic core left a text relocation, which MyNOS's loader does not
+  allow (the code is mapped read-only: the program was killed at its first
+  instruction); pkgsrc already turns it off for NetBSD's i386, and now for
+  MyNOS's. DOSBox-X asks for `-latomic` on the AArch64: MyNOS has no
+  libatomic.so, so it is linked in, as libstdc++ (`tooldir.sh`). On the
+  i386 (KVM, unpacked by hand: pkg's 16 MB limit, mynos-7wqy.44) both print
+  their versions and open their windows, as on the x86-64; on the AArch64
+  (emulated, unpacked) both print their versions at the console. Each takes
+  some 35 minutes to build for each processor (`arch.sh` sets no
+  `MAKE_JOBS`: ScummVM's thousands of files one or two at a time).
+- **fatfs.** Installing OpenSSL (5000 man pages in one folder) took more
+  than 20 minutes on FAT: each new file wrote, decoded and searched its
+  whole directory. Fixed on v1.x and next (mynos-35jc): with it, MyNOS
+  boots, pkg installs the 35 packages (155 MB) and both print their
+  versions in under 5 minutes.
+
 ## The choice
 
 **Decided (Cesare, 2026-12-26): pkgsrc**, the way Unix programs reach
