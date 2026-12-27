@@ -5805,3 +5805,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   626; two checks failed once (i386's session in the background; the call with another user at
   the screen, on x86-64) and passed when their lanes were run again. The signals' second round,
   merged meanwhile, is not in that round.
+- **2026-12-27** — A signal to a thread that arrived between a libmynos wait's last look and
+  its sleep stayed held while the thread slept (sigwait, pause, an eventfd's read; on next
+  since 038c6256): repaired in cond.c and signals.c (mynos-m3mx.9). tests/smp/thsig sends one
+  at a time to a waiting thread, 10 s more on x86-64. `main` waits for a whole round with this,
+  not 19349d57, which has the signals' first round and its two gaps.
+  Open, on next too: a dense stream of signals to a thread nests records until its stack
+  ends, and thsig dies at times on x86-64 without KVM (JOURNAL-next).

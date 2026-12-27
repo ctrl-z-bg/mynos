@@ -247,6 +247,8 @@ int __mynos_thread_now(int sig, int from)
   if (__mynos_inside > 0 || ((thread_mask() | thread_waits) & BIT(sig))) {
     thread_from[sig] = from;
     __atomic_fetch_or(&__mynos_thread_held, BIT(sig), __ATOMIC_RELAXED);
+    __mynos_held_new = 1;
+    if (__mynos_waits_on) __atomic_fetch_add(__mynos_waits_on, 1, __ATOMIC_SEQ_CST);
     return 0;
   }
   return 1;
