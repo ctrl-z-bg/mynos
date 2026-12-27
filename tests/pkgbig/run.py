@@ -64,26 +64,28 @@ class Web(http.server.BaseHTTPRequestHandler):
 web = 47600 + port - 47260
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", web), Web); threading.Thread(target=srv.serve_forever, daemon=True).start()
 
-big = [("./data/noise", noise), ("./data/small", b"small\n"), ("./data/zeros", bytes(20 * MB))]
+# (17 MB only where that is the point: under KVM an ata disk takes 1.2 MB a second, each word written an exit to the host)
+big = [("./data/noise", noise), ("./data/small", b"small\n")]
+little = [("./data/noise", noise[:2 * MB]), ("./data/small", b"small\n")]
 sha = lambda b: hashlib.blake2b(b).hexdigest()
 def flip(z): b = bytearray(z); b[len(b) // 2] ^= 4; return bytes(b)
 long = "share/big/" + "a-long-name/" * 9 + "end"
 add("big", "1.0", big)
-add("bigsrc", "1.0", [("lib/libbig.so.1.0", noise), ("lib/libbig.so.1", (tarfile.SYMTYPE, "libbig.so.1.0")), ("lib/hard", (tarfile.LNKTYPE, "lib/libbig.so.1.0")), (long, b"long\n")], pkgsrc=True)
+add("bigsrc", "1.0", [("lib/noise", noise), ("lib/libbig.so.1.0", b"library\n"), ("lib/libbig.so.1", (tarfile.SYMTYPE, "libbig.so.1.0")), ("lib/hard", (tarfile.LNKTYPE, "lib/libbig.so.1.0")), (long, b"long\n")], pkgsrc=True)
 add("leaf", "1.0", [("./a", b"x")]); add("tree", "1.0", [("./a", b"x")], needs=["leaf"])
 add("slow", "1.0", big)
-add("broken", "1.0", big)
+add("broken", "1.0", little)
 add("other", "1.0", [("./a", b"x")], hash="0" * 64)
 add("wide", "1.0", [("./a", b"x")] + [("./zeros%d" % i, bytes(60 * MB)) for i in range(4)])     # (small to fetch, no room to unpack)
 add("unlisted", "1.0", [("lib/first", b"1\n"), ("lib/second", b"2\n")], pkgsrc=True, listed=["lib/first"])       # (stops midway)
-add("many", "1.0", [("lib/many0", noise)] + [("lib/many%d" % i, (tarfile.LNKTYPE, "lib/many0")) for i in range(1, 9)], pkgsrc=True)   # (on FAT nine copies: no room)
-add("bent", "1.0", big, spoil=flip)
-add("cut", "1.0", [("lib/cut%d" % i, noise[:6 * MB]) for i in range(3)], spoil=lambda z: gzip.compress(gzip.decompress(z)[:15 * MB], 1, mtime=0), pkgsrc=True)
+add("many", "1.0", [("lib/many0", noise[:4 * MB])] + [("lib/many%d" % i, (tarfile.LNKTYPE, "lib/many0")) for i in range(1, 9)], pkgsrc=True)   # (on FAT nine copies: no room)
+add("bent", "1.0", little, spoil=flip)
+add("cut", "1.0", [("lib/cut%d" % i, noise[:MB]) for i in range(3)], spoil=lambda z: gzip.compress(gzip.decompress(z)[:5 * MB // 2], 1, mtime=0), pkgsrc=True)
 add("huge", "1.0", [("./a", b"x")], size=900 * MB)
 if os.environ.get("MEMORY"): add("fit", "1.0", [("./noise", noise[:12 * MB]), ("./zeros", bytes(3 * MB))])
 index()
 
-# the disk: 160 MB, what tests/users has on it
+# the disk: 64 MB, what tests/users has on it
 r = D + "/root"
 for d in ("etc", "home/user", "var/log", "local/bin", "local/pkg"): os.makedirs(r + "/" + d, exist_ok=True)
 open(r + "/home/user/url", "w").write("MYNOS_PKG_URL=http://10.0.2.2:%d/\nexport MYNOS_PKG_URL\n" % web)
@@ -95,9 +97,9 @@ open(r + "/home/user/t.gz", "wb").write(z); open(r + "/home/user/bad.gz", "wb").
 shutil.copy("tests/pkgnative/gz.byte", r + "/home/user/gz.byte")
 img = D + "/disk.img"
 if os.path.exists(img): os.remove(img)
-if ext2: run("tools/ext2-disk.py", "make", img, "160", r, check=True)
+if ext2: run("tools/ext2-disk.py", "make", img, "64", r, check=True)
 else:
-    run("mkfs.fat", "-C", "-F", "32", "-n", "MYNOS", img, str(160 * 1024), check=True)
+    run("mkfs.fat", "-C", "-F", "16", "-n", "MYNOS", img, str(64 * 1024), check=True)
     run("mcopy", "-s", "-i", img, *[r + "/" + d for d in os.listdir(r)], "::", check=True)
 def contents(path):
     """a file of the disk, from here"""
@@ -116,7 +118,7 @@ if os.environ.get("MEMORY"):
             print("pkgbig: %s: %s install %s: %d KB at most, %d looks, %.0f s; %s" % (kind, which, p, max(rss or [0]), len(rss), time.time() - t0, "installed" if re.search("^%s +1.0 " % p, t, re.M) else "NOT installed"), flush=True)
     m.end(); sys.exit()
 left = "ls /usr/local/pkg/.part; ls /usr/local/pkg"
-def refused(name, why, s=60):
+def refused(name, why, s=200):
     t = m.type("pkg install %s; echo status-$?; %s" % (name, left), s)
     say("%s: %s" % (name, why), re.search(why, t) and "status-1" in t and ".archive" not in t and not re.search(r"^%s/?$" % name, t.split("status-")[-1], re.M), t)
     return t
@@ -124,10 +126,8 @@ t = m.type("ocamlrun /home/user/gz.byte", 60)
 say("module Gzip as it was", "gzip-" + hashlib.md5(text).hexdigest() in t and "bad-refused" in t, t)
 t = m.type("pkg install big; echo status-$?; " + left, 200)
 say("big: over 16 MB, both the archive and a file in it", "pkg: big 1.0 installed" in t and "status-0" in t and ".archive" not in t, t)
-t = m.type("pkg install bigsrc; echo status-$?; ls /usr/local/lib; cat /usr/local/%s" % long, 200)
-say("bigsrc: the same of pkgsrc's", "pkg: bigsrc 1.0 installed" in t and "status-0" in t and "libbig.so.1.0" in t and "libbig.so.1\n" in t.replace("@", "") + "\n" and re.search("^long", t, re.M), t)
-t = m.type("pkg remove bigsrc; ls /usr/local/lib /usr/local/share", 60)
-say("bigsrc removed, its files too", "bigsrc removed" in t and "libbig" not in t, t)
+t = m.type("pkg install bigsrc; echo status-$?; ls /usr/local/lib; cat /usr/local/%s /usr/local/lib/libbig.so.1 /usr/local/lib/hard" % long, 200)
+say("bigsrc: the same of pkgsrc's, its links", t.count("library\n") == 2 and "pkg: bigsrc 1.0 installed" in t and "status-0" in t and "libbig.so.1.0" in t and "libbig.so.1\n" in t.replace("@", "") + "\n" and re.search("^long", t, re.M), t)
 t = m.type("pkg install tree; pkg remove tree; pkg list -i", 60)
 say("what a removed package had brought goes too (.part is no package)", "leaf 1.0 installed" in t and "leaf removed" in t and not re.search("^leaf +1", t, re.M), t)
 refused("other", "hash is not the index's")
@@ -144,14 +144,17 @@ else:
     refused("many", "not installed", 200); t = m.type("ls /usr/local/lib; pkg list -i")
     say("many: the disk full midway: what it had put is gone, big still there", not re.search(r"^many\d", t, re.M) and re.search(r"^big +1\.0 ", t, re.M), t)
 
+t = m.type("pkg remove bigsrc; ls /usr/local/lib /usr/local/share", 60)
+say("bigsrc removed, its files too", "bigsrc removed" in t and "libbig" not in t, t)
+
 # a newer version, damaged or cut short: the one there stays
 def newer(version, why, spoil):
-    add("big", version, big, spoil=spoil); index()
+    add("big", version, little, spoil=spoil); index()
     t = m.type("pkg update; pkg install big; echo status-$?; pkg list -i; " + left, 200)
     say("big %s, %s: refused, 1.0 stays" % (version, why), re.search(why, t) and "status-1" in t and re.search(r"^big +1\.0 ", t, re.M) and ".archive" not in t, t)
 newer("1.1", "CRC-32|a code|a distance|a stored|not its complement", flip)
 newer("1.2", "ends too soon", lambda z: z[:len(z) * 3 // 4])
-newer("1.3", "cut short", lambda z: gzip.compress(gzip.decompress(z)[:18 * MB], 1, mtime=0))
+newer("1.3", "cut short", lambda z: gzip.compress(gzip.decompress(z)[:3 * MB // 2], 1, mtime=0))
 newer("1.4", "outside its directory", lambda z: gzip.compress(tar([("./package.json", b"{}"), ("../../../etc/evil", b"x")]), 1, mtime=0))
 
 # Ctrl-C while it comes; then a pkg killed
