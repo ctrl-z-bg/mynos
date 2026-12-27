@@ -5773,3 +5773,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the same packages: 63.5 -> 42.4 MB (git-base 38.7 -> 22.7), 200 starts of
   Lua 0.66 -> 0.89 s, of git 11.9 -> 1.2 s; the static trial's checks pass.
   MyNOX's RAM disk has the loader. Static stays the default until decided.
+- **2026-12-27** — `ldso-tls` (be8ce10a) and `pkgsrc-shared` (19349d57) into next, whole round
+  on 19349d57: i386 609 ok, x86-64 651 with MyNOX's, aarch64 632, x86-64 on an ext2 system
+  disk 612, 0 FAIL. It has all of 2026-12-26 and 27's work: the commit to take for `main`.
