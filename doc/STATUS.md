@@ -5864,4 +5864,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   an RFC: doc/decisions/pkgsrc.md). Step 1 (mynos-bn2u.1): the pkgsrc repository has
   `pkg_summary.gz` for the x86-64 (tools/pkg-build-pkgsrc.sh); pkgsrc's REQUIRES come from a
   `mynos-ldd` of tooldir.sh, not the build machine's ldd, which listed Linux's libraries.
+- **2026-12-27** — pkgin step 2 (mynos-bn2u.2): pkg writes pkgsrc's record of each pkgsrc
+  package it installs in /usr/local/pkgdb (+CONTENTS, +REQUIRED_BY, +INSTALLED_INFO...),
+  and takes for installed the records it finds alone (pkg_add's): listed, their files kept
+  theirs, removable. Lane g checks both.
 
