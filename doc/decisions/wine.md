@@ -162,6 +162,26 @@ of the programs the owner wants are 32-bit and not relocatable) and the
 plan. 32-bit programs that *are* relocatable might run above 1 GB with
 the segment change alone; phase 3 tries that first.
 
+**Decided (the owner, 2026-12-27): the kernel moves to the higher half**
+on x86-64 and AArch64, as Linux has it (its image at
+`0xFFFFFFFF80000000`, `-mcmodel=kernel`): the whole low half becomes the
+programs', from 64 KB up. Of three ways it was the one chosen, and judged
+the better design on its own, not only Wine's:
+
+- *moving the kernel*: a change of our own layout, once; Wine unpatched;
+- *a relocation layer* (two page tables for a process that asks, switched
+  at every entry, as Linux's 4G/4G split and KPTI): the kernel stays, the
+  entry path and every access to user memory learn the other table;
+- *patching Wine* (32-bit segments based at 1 GB, every pointer across
+  WoW64's thunks shifted): thousands of thunks, kept up with each release.
+
+The first count (mynos-m3mx.10): the low gigabyte is not an identity map;
+the main knot is `mem/`'s kernel pages numbered from 0 in 32 bits, shared
+with the i386; so both 64-bit architectures move together. Existing
+programs and packages need no rebuild: they are linked at 1 GB, the
+kernel's calls stay, and a program's memory stays from 1 GB unless it asks
+for lower. After 64-bit programs run.
+
 ## The phases
 
 0. **Prototype, measure (days, not weeks).** Build Wine 11.0.x for MyNOS
