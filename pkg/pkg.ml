@@ -1265,7 +1265,7 @@ and put_in_place ~source ~why (e : entry) archive hash =
     let quietly f = try f () with Fail _ | Sys_error _ | Unix.Unix_error _ -> () in
     pending := List.map (fun p -> if p.p_name = name then { p with p_start = false } else p) !pending;
     List.iter (fun f -> quietly (fun () -> if Sys.file_exists f then remove_file f)) !made;
-    if is_pkgsrc name then quietly (fun () -> delete_pkgsrc name);
+    if e.pkgsrc then quietly (fun () -> delete_pkgsrc name);
     quietly (fun () -> if Sys.file_exists (services_file name) then remove_file (services_file name));
     quietly (fun () -> if Sys.file_exists dir then rm_rf dir);
     let gone = if old = "" then "" else Printf.sprintf "; its version %s is gone" old in
