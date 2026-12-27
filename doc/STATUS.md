@@ -5850,3 +5850,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   zmachine; the OCaml shell's help and the agent's instructions too. No version changed,
   nothing published: each at its next one. Left: the drivers' switches (to /etc), sshd
   and agentd. tests/users/first.py has the check, as `cesare` and as `ale`.
+- **2026-12-27** — (branch `bigpkg`) pkg installs archives of any size, on 32 bits too
+  (mynos-7wqy.44, doc/decisions/binary-packages.md): the archive to a file in
+  `/usr/local/pkg/.part`, its hash as it comes, gunzipped and unpacked by pieces
+  (`mynos-runtime/inflate.c`, `gunzip_stubs.c`; `pkg/archive.ml`); damaged, cut short,
+  without room or interrupted, nothing of it stays, and an older version is kept where it
+  can be. python313 (46.7 MB) installed by pkg on the i386, and its check run.
+  tests/pkgbig, i386, FAT and ext2; tests/gunzip on the host.

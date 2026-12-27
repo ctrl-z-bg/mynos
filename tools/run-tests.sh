@@ -217,6 +217,15 @@ if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
 else echo "users: NOT RUN: no packages built, or no ssh" >> "$part"; fi
 }
 
+sec_pkgbig() {
+# pkg and archives over 16 MB, damaged, cut short, interrupted (mynos-7wqy.44,
+# tests/pkgbig/run.py), on a FAT disk and on an ext2 one, side by side
+USERS_PORT=47320 EXT2= timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-fat" 2>&1 & t1=$!
+USERS_PORT=47330 EXT2=1 timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-ext2" 2>&1 & t2=$!
+wait $t1 $t2 || true
+cat "$tmp/pkgbig-fat" "$tmp/pkgbig-ext2" >> "$part"
+}
+
 sec_mounts() {
 # the mount tables and namespaces (mynos-ewyy.1): mountd as a module,
 # tests/mounts mounts and unmounts memrofs, binds /etc, and a child of its
@@ -3785,7 +3794,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_two; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_two; timed sec_pkgbig; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -3957,6 +3966,10 @@ if [ -f tests/users/ramdisk.dsk ]; then
     expect "identity: all checks passed"   # whose a process is (mynos-t6ra.1)
 fi
 of k
+for d in FAT ext2; do                     # archives of any size (mynos-7wqy.44)
+    expect "pkgbig: $d: done, 0 failed"
+    grep -a "^pkgbig: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
+done
 for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
     expect "users: $d: two: done, 0 failed"
     expect "users: $d: doors: done, 0 failed"
