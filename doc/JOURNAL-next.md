@@ -5958,15 +5958,15 @@ futex. The kernel ends the futex's wait for a signal sent during it, and
 refuses the wait if one is still to be handed over. One handed over in
 between, in the program's own instructions, is held (the thread is inside
 libmynos), the kernel has nothing left to say, and the futex's word has not
-changed: the thread sleeps over it. About 1 in 300 000 on a free machine,
+changed: the thread sleeps over it. About 1 in 400 000 on a free machine,
 1 in 12 000 with four virtual machines of four processors on four of the
 host's; there, every boot of the check lost some.
 
 **Fix.** The usual one for a look and a sleep: whoever changes the state
 moves the word. Holding a signal sets `__mynos_held_new` and moves the
 sequence number the thread published (`__mynos_waits_on`), if it did; the
-wait publishes it, then looks at the first. No loss in 14 boots with the
-repair, in 17 of 19 without. The rate on a free machine is the same.
+wait publishes it, then looks at the first. No loss in 19 boots with the
+repair; some in 25 of 26 without. The rate on a free machine is the same.
 
 **Lesson.** A stress test that sends without pause hides a lost wake-up:
 the next signal wakes the thread. One at a time, and wait for each.
