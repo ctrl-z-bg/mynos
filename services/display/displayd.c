@@ -742,6 +742,7 @@ struct window {
   unsigned long buf_phys[2];
   int buf_blk[2], nbuf, bufp, buf_shown;
   int due[2][2];                        /* (each buffer's rows to write back at its next show: rows_due) */
+  int clean_y0, clean_y1;               /* (those written back at the last: buf_clean_rest) */
   /* the shown buffer the controller's element itself (no copy: celem),
      and a show's answer held until the controller shows it (show_ch, the
      commit show_seq; at the latest at show_until) */
@@ -1735,12 +1736,13 @@ static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole
   int sx0 = cx0, sy0 = cy0, sx1 = cx1, sy1 = cy1, ex = w->x - 1, ey = w->y - TT(w) - 1;
   long long st0 = stats_us();
   /* (two buffers: a window lifted onto an Intel plane, or an element of
-     the Pis' whose content displayd composes into it (attach and damage:
-     Orpheus's controls; a program's own buffer has its own element and
-     leaves this one to its frame): drawn while the controller reads the
+     the Pis', its frame and what displayd composes into it (attach and
+     damage: Orpheus's controls)): drawn while the controller reads the
      other; the Pi 400 2026-12-21: flicker where it was drawn under the
-     scan, worse with the screen shrunk) */
-  int dbl = (w->lifted && vl_has_lift()) || (!w->lifted && emode() && vl_has_shown() && !w->celem);
+     scan, worse with the screen shrunk. A frame alone too, its content an
+     element of its own: its title, cleared and drawn again under the scan
+     at each change of focus) */
+  int dbl = (w->lifted && vl_has_lift()) || (!w->lifted && emode() && vl_has_shown());
   if (!w->eb) return;
   if (dbl && !w->eb2) {                  /* (its second buffer) */
     int pages = (w->eb_s * w->eb_h * 4 + 4095) / 4096;
@@ -1774,6 +1776,7 @@ static void eb_draw(struct window * w, int x0, int y0, int x1, int y1, int whole
     tb = w->eb_blk; w->eb_blk = w->eb2_blk; w->eb2_blk = tb;
     x0 = ux0; y0 = uy0; x1 = ux1; y1 = uy1;
   }
+  if (!dbl) w->ebp_set = 0;              /* (the other buffer knows nothing of this: whole at its next) */
   cx0 = x0 > ex ? x0 : ex; cy0 = y0 > ey ? y0 : ey;
   cx1 = x1 < ex + w->eb_w ? x1 : ex + w->eb_w; cy1 = y1 < ey + w->eb_h ? y1 : ey + w->eb_h;
   if (cx0 < cx1 && cy0 < cy1) {
@@ -1961,7 +1964,7 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
 static int windows_sync(void)
 {
   struct vl_window ws[VL_WINDOWS];
-  int n, i, planes = 0, full = !emode(), content = !full && vl_has_shown(), refused = 0, told = 0;
+  int n, i, planes = 0, full = !emode(), content = !full && vl_has_shown(), refused = 0, told = 0, drawn = 0;
   if (!wplanes) {
     if (!wplanes_session || now_ms() < wplanes_retry) return 0;
     wplanes = 1; nwins_told = -1; wplanes_again = 1;
@@ -1971,7 +1974,7 @@ static int windows_sync(void)
   if (n < 0 || n != nwins_told || memcmp(ws, wins_told, (size_t)n * sizeof ws[0])) {
     refused = n < 0 || vl_windows(ws, n) < 0;
     if (refused && content && n != -2) {  /* (no room for the contents: the frames' copies show them) */
-      n = windows_list(ws, full, 0, &planes);
+      n = windows_list(ws, full, content = 0, &planes);
       refused = n < 0 || vl_windows(ws, n) < 0;
       if (!refused) snprintf(contents_why, sizeof contents_why,
                              "the display controller had no room for the windows' contents (its list or line buffer): their frames only");
@@ -1990,9 +1993,15 @@ static int windows_sync(void)
       l->elem = lnow;
     }
     w->celem = now;
-    if (lost && w->used && w->eb && emode())   /* (its content, its layers, in its frame's again) */
+    if (lost && w->used && w->eb && emode()) { /* (its content, its layers, in its frame's again) */
       eb_draw(w, w->x, w->y, w->x + SW(w), w->y + SH(w), 0);
+      drawn = 1;
+    }
   }
+  /* (drawn into their other buffers: the list with those, not yet given to
+     the controller; the one it had would show the frames without, white,
+     until the next) */
+  if (drawn && told && (n = windows_list(ws, full, content, &planes)) >= 0) vl_windows(ws, n);
   if (refused) {
     snprintf(wins_why, sizeof wins_why, "the display controller's elements refused (%s); tried again in %d s",
              n == -1 ? "more than 15 windows" : n == -2 ? "no DMA memory for one" : "the controller refused them",
@@ -2787,6 +2796,28 @@ static void buf_clean(struct window * w, int k, int y, int h)
   int y0, y1;
   rows_due(w->due, w->nbuf, k, h <= 0 ? 0 : y, h <= 0 ? w->h : y + h, w->h, &y0, &y1);
   if (y0 < y1) dcache_clean(w->buf[k] + (size_t)y0 * w->bufp, (size_t)(y1 - y0) * w->bufp * 4);
+  w->clean_y0 = y0; w->clean_y1 = y1;
+}
+
+/* and the other rows, once the list is told (the controller takes it at the
+   next frame: the present is not late for them). Rows said unchanged may
+   have been drawn all the same, to what they were: Ariadne clears its bar
+   to white and draws it again, each frame; a cache line written out in
+   between leaves white in memory, the blue in the cache, and the
+   controller reads memory: white dashes of 16 pixels, a line each, on the
+   owner's Pi 500, with the bytecode Ariadne, slow enough (mynos-vcrn). A
+   PC's flush throws the lines away, dear: not there */
+static void buf_clean_rest(struct window * w)
+{
+#ifdef __aarch64__
+  int k = w->buf_shown, a = w->clean_y0, b = w->clean_y1;
+  if (!vl_has_shown() || k < 0 || k >= w->nbuf) return;
+  if (a >= b) a = b = 0;
+  if (a > 0) dcache_clean(w->buf[k], (size_t)a * w->bufp * 4);
+  if (b < w->h) dcache_clean(w->buf[k] + (size_t)b * w->bufp, (size_t)(w->h - b) * w->bufp * 4);
+#else
+  (void)w;
+#endif
 }
 
 /* a layer let go: a show's answer held given, its buffers back to the pool */
@@ -6900,7 +6931,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   }
   case 2: {                                        /* attach */
     mynos_msg_t * m = NULL;
-    int wid = wire_get_int(&r);
+    int wid = wire_get_int(&r), first;
     END();
     if (!(w = owned(ch, wid, caller))) return;
     /* the pixels: the next message, shared */
@@ -6919,6 +6950,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     w->pix = (unsigned int *)m->start;
     w->ps = w->w;
     take_copy(w);
+    first = !w->drawn;
     w->drawn = 1; w->shown = w->desk == cur_desk;
     if (w->desk >= MAXDESKS) {           /* another user's desktop: the whole of its workspace */
       reply_unit(ch);
@@ -6927,7 +6959,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       seat_ready(w->desk - MAXDESKS);
       break;
     }
-    appear(w);                           /* (before anything composes, the bar too: seen whole, gone, then fading in) */
+    if (first) appear(w);                /* (before anything composes, the bar too: seen whole, gone, then fading in) */
     BAR_CHANGED();
     reply_unit(ch);
     /* a window on the whole screen keeps the keys: a new one, behind
@@ -7367,7 +7399,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     break;
   }
   case 26: {                                       /* attach_copy */
-    int wid = wire_get_int(&r);
+    int wid = wire_get_int(&r), first;
     END();
     if (!(w = owned(ch, wid, caller))) return;
     copy_free(w);
@@ -7375,8 +7407,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     memset(w->copy, 0xFF, (size_t)w->cs * w->h * 4);
     if (w->msg) mynos_freeMsg(&w->msg);
     w->pix = NULL;
+    first = !w->drawn;
     w->drawn = 1; w->shown = w->desk == cur_desk;
-    appear(w);                           /* (before anything composes, the bar too: seen whole, gone, then fading in) */
+    if (first) appear(w);                /* (before anything composes, the bar too: seen whole, gone, then fading in) */
     BAR_CHANGED();
     reply_unit(ch);
     if (w->shown && (fullscreen < 0 || !win[fullscreen].used)) set_focus(w - win);
@@ -7728,6 +7761,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if ((emode() || w->lifted) && w->eb && w->eb_sig) {
       int kz = ZK(w), ax = w->x + (x > 0 ? x : 0) * kz, ay = w->y + (y > 0 ? y : 0) * kz;
       video_sync();                      /* (its content's element: this buffer) */
+      buf_clean_rest(w);
       if (shows_stalled) {               /* (shown again: no longer stalled?) */
         unsigned int asked, now = vl_shown(&asked);
         if (now == asked) shows_stalled = 0;
@@ -8000,6 +8034,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     kz = ZK(w);
     if ((emode() || w->lifted) && w->eb && w->eb_sig) {
       video_sync();                      /* (one list, all of it) */
+      if (sk >= 0) buf_clean_rest(w);
       for (i = 0; i < n; i++)            /* (a layer no element now: drawn where it is) */
         if (!e[i].l->elem && e[i].l->shown >= 0) {
           int a0, b0, a1, b1;
