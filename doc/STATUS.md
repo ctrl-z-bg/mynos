@@ -5751,3 +5751,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the number (1000), not by the home /home/user, now that a home is /home/NAME
   (mynos-t6ra.13). 1.22, published, takes a first user with a name of their own for a second
   one: 1.23 is to be out before cards are made with a name.
+- **2026-12-27** — The round of `perms` dff08d02 (a home is /home/NAME) and abfe9b50 on
+  next, 144848f1: i386 609 ok, x86-64 651 with MyNOX's, aarch64 632, x86-64 on an ext2 system
+  disk 612, 0 FAIL, all on super6k. The ext2 one had been run on gpu-prencipe first: 74 FAIL
+  in every sort of check, its emulated machines very slow (keys and packets lost, twice the
+  time); why was not found, the machine measured well afterwards. Repeated whole on super6k.
