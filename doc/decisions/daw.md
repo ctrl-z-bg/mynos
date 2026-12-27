@@ -83,6 +83,39 @@ Named for the muse of music, as MyNOS's programs are for the myths
   input a second. So eight tracks with an EQ, a compressor and a
   de-esser each, two reverbs and a master of multiband, imager and
   maximizer come to about a third of one core.
+- **Parallel** (the owner's, 2026-12-27: "before we port, make it
+  parallel! Tracks, chains, send/return fx"; mynos-dchy.32). OCaml's
+  threads share one domain's lock: until then the whole mix, every
+  built-in effect, ran on one core, and the window, playing and the jobs
+  took turns on it. Now (pool.ml) a pool of domains (as many as
+  Domain.recommended_domain_count, at most 8; EUTERPE_DOMAINS=N) works
+  each block: the tracks side by side (clips, instrument, inserts,
+  fader, sends), then the buses and returns in waves (a bus after the
+  earlier buses that send to it; independent returns together), then
+  the master's chain. Each path writes its own buffers (kept in the
+  mixing's state); the sums are made after, in the order of one domain:
+  the very samples, checked (test_fx: six tracks, sends before and after
+  faders, a return, a bus into a later bus, blocks of 2048 and 64, 8
+  domains). The state's tables (effects, delays, synthesizers) under a
+  lock; the FFT's tables, the plugin table, the masking spectra made
+  safe; the stretch's scratch each voice's own. Waiting workers spin
+  some 100 microseconds before sleeping (a batch every block). Playing,
+  recording, the stretch's making and the jobs (export, align, gain
+  staging, riding) each in a domain of their own (Play.apart): not
+  sharing a core with the window. One processor (the i386, mynos-dchy.31)
+  or EUTERPE_DOMAINS=1: all in one domain, as before. The minor heap:
+  32k words a domain. The mix allocates fast (some 130 words a track a
+  frame: floats boxed in the effects, mynos-dchy.33); with the default
+  2 MB a domain, four domains thrashed the Pi 5's caches (512 KB L2 a
+  core, 2 MB L3) and were slower than one. euterpe/mixbench.ml, the Pi
+  500 natively, 16 tracks (EQ, compressor, one more each), two returns,
+  a bus, an export's blocks of 2048, times real time: default heap 1
+  domain 1.82, 4 domains 1.25; 32k words: 1 domain 1.97, 2 3.2, 3 3.9,
+  4 4.2 to 4.4 (2.2x); blocks of 64 (automation's): 1.81 and 4.1.
+  x86-64 MyNOS (QEMU, KVM, 4 processors): 1 domain 5.3, 2 9.5, 3 12.2,
+  4 15.4 (2.9x); blocks of 64: 4.7 and 12.8. In the window (QEMU):
+  playing with the masking view on (fed by the workers), gain staging
+  run in its own domain while it played, the playhead going on.
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with

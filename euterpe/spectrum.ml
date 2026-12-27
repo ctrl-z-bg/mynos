@@ -3,7 +3,9 @@
 
 (* the twiddles a size: cos and sin of -2 pi k / n, k < n/2 *)
 let twiddles = Hashtbl.create 2
+let tables_lock = Mutex.create ()                (* (FFTs in several domains at once: mynos-dchy.32) *)
 let table n =
+  Mutex.protect tables_lock @@ fun () ->
   match Hashtbl.find_opt twiddles n with
   | Some t -> t
   | None ->
@@ -47,6 +49,7 @@ let fft re im =
 
 let windows = Hashtbl.create 2
 let hann n =
+  Mutex.protect tables_lock @@ fun () ->
   match Hashtbl.find_opt windows n with
   | Some w -> w
   | None ->

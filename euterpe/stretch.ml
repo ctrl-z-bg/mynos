@@ -42,10 +42,12 @@ type voice = { xr : float array; xi : float array;      (* this frame's spectrum
                pxr : float array; pxi : float array;    (* the last frame's *)
                yr : float array; yi : float array;      (* this frame made *)
                pyr : float array; pyi : float array;    (* the last frame made *)
-               pmag : float array; mutable flux_avg : float }
+               pmag : float array; mutable flux_avg : float;
+               peaks : int array }                      (* (its own: voices made in several domains at once) *)
 let half = n / 2 + 1
 let voice () = let a () = Array.make half 0. in
-  { xr = a (); xi = a (); pxr = a (); pxi = a (); yr = a (); yi = a (); pyr = a (); pyi = a (); pmag = a (); flux_avg = 0. }
+  { xr = a (); xi = a (); pxr = a (); pxi = a (); yr = a (); yi = a (); pyr = a (); pyi = a (); pmag = a (); flux_avg = 0.;
+    peaks = Array.make half 0 }
 
 (* its spectral flux, its magnitudes kept for the next *)
 let flux v =
@@ -58,11 +60,11 @@ let flux v =
   done;
   !f
 
-let peaks = Array.make half 0
 (* this frame made: the peaks carried at their true frequencies (the phase
    advance from the last frame's spectrum, the phase from the last made),
    each other bin turned as its nearest peak *)
 let synthesise v ~reset ~hop =
+  let peaks = v.peaks in
   if reset then (Array.blit v.xr 0 v.yr 0 half; Array.blit v.xi 0 v.yi 0 half)
   else begin
     let np = ref 0 in

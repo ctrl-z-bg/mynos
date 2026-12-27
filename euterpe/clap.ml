@@ -45,7 +45,7 @@ let get_str s o = let n = String.get_uint16_le s o in (String.sub s (o + 2) n, o
 
 type conn = { pid : int; ch : int; mutable gone : bool }
 
-let counter = ref 0
+let counter = Atomic.make 0
 
 (* ---- an X server for plugins' windows: the one of DISPLAY, else Xmynos :1
    (the xserver package), started if not there ---- *)
@@ -69,8 +69,7 @@ let start ?display file =
   match host_for file with
   | None -> raise (Failed (host_name file ^ " is not here (Euterpe's native package carries it)"))
   | Some h ->
-    incr counter;
-    let name = Printf.sprintf "euterpe-clap-%d-%d" (Random.bits ()) !counter in
+    let name = Printf.sprintf "euterpe-clap-%d-%d" (Random.bits ()) (Atomic.fetch_and_add counter 1 + 1) in
     let env = match display with
       | Some d -> Some (Array.append (Array.of_list (List.filter (fun v -> not (String.starts_with ~prefix:"DISPLAY=" v))
                                                        (Array.to_list (Unix.environment ())))) [| "DISPLAY=" ^ d |])
@@ -282,7 +281,7 @@ let scan () =
                 let e = { key; name = d.name; vendor = d.vendor; format = format_of file; ins = inf.ins; outs = inf.outs;
                           category = category_of (d.name :: d.features) } in
                 Mutex.protect found_lock (fun () ->
-                    Hashtbl.replace Fx.plugins key { Fx.p_name = d.name; p_params = ps };
+                    Mutex.protect Fx.plugins_lock (fun () -> Hashtbl.replace Fx.plugins key { Fx.p_name = d.name; p_params = ps });
                     found := List.sort (fun a b -> compare (String.lowercase_ascii a.name) (String.lowercase_ascii b.name))
                         (e :: List.filter (fun x -> x.key <> key) !found)))
           ds)

@@ -6,7 +6,7 @@
 #                   64-bit OCaml (a gig's offsets pass 2^30: the dev-x86_64
 #                   container)
 
-CORE = wav.ml resample.ml spectrum.ml stretch.ml sf2.ml smf.ml align.ml ride.ml conv.ml fx.ml edit.ml mix.ml meter.ml peaks.ml flac.ml project.ml
+CORE = wav.ml resample.ml spectrum.ml stretch.ml sf2.ml smf.ml align.ml ride.ml conv.ml fx.ml edit.ml pool.ml mix.ml meter.ml peaks.ml flac.ml project.ml
 OCAMLC = ocamlc -use-prims ../mynos-runtime/primitives -I ../mynos-lib/ocaml -I +unix -I +threads -noautolink
 MYNOS = ../mynos-lib/ocaml/mynos.cmi ../mynos-lib/ocaml/mynos.cma ../mynos-runtime/primitives
 
@@ -38,3 +38,8 @@ test-flac: wav.ml flac.ml test_flac.ml
 # copied to the board and run there
 fxbench: wav.ml resample.ml spectrum.ml stretch.ml sf2.ml smf.ml align.ml conv.ml fx.ml fxbench.ml
 	sh ../tools/ocamlopt-mynos.sh -I +unix unix.cmxa wav.ml resample.ml spectrum.ml stretch.ml sf2.ml smf.ml align.ml conv.ml fx.ml fxbench.ml -o fxbench
+
+
+# the whole mix in parallel (mynos-dchy.32): EUTERPE_DOMAINS=1..N mixbench [seconds] [tracks]
+mixbench: wav.ml resample.ml spectrum.ml stretch.ml sf2.ml smf.ml align.ml ride.ml conv.ml fx.ml edit.ml pool.ml mix.ml mixbench.ml
+	sh ../tools/ocamlopt-mynos.sh -I +unix unix.cmxa wav.ml resample.ml spectrum.ml stretch.ml sf2.ml smf.ml align.ml ride.ml conv.ml fx.ml edit.ml pool.ml mix.ml mixbench.ml -o mixbench

@@ -2440,8 +2440,10 @@ __attribute__((constructor)) static void take_given(void)
    it stays the sender's until another names the secret, then it is that
    one's); the record names the service, that descriptor, its flags and
    the secret, and who reads it takes it. A terminal goes by its console's
-   name (pts.c), one of /dev's by its number. A socket, an eventfd: not
-   passed (EOPNOTSUPP). */
+   name (pts.c), one of /dev's by its number. An AF_UNIX socket: its two
+   pipes so, and its state (socket.c, "S ..."; Wine passes a new process's
+   to wineserver, mynos-m3mx.14). Another socket, an eventfd: not passed
+   (EOPNOTSUPP). */
 
 int __mynos_open_hidden(const char * path, int flags, int mode)
 {
@@ -2457,7 +2459,12 @@ int __mynos_fd_offer(int fd, char * rec, int size)
   wire_writer w;
   if (of < 0 || of >= FDS) { errno = EBADF; return -1; }
   if ((pts = __mynos_pts_name(of))) { snprintf(rec, size, "C %s", pts); return 0; }
-  if (SOCKET(of) || EVENT(of)) { errno = EOPNOTSUPP; return -1; }
+  if (SOCKET(of)) {
+    if (__mynos_sock_ops && __mynos_sock_ops->offer) return __mynos_sock_ops->offer(of, rec, size);
+    errno = EOPNOTSUPP;
+    return -1;
+  }
+  if (EVENT(of)) { errno = EOPNOTSUPP; return -1; }
   s = std_of(of);
   slot = file_slot(s);
   if (CLOSED(s, slot)) { errno = EBADF; return -1; }
@@ -2491,6 +2498,17 @@ int __mynos_fd_offer(int fd, char * rec, int size)
 /* an offered one closed: sent with nothing after, or not sent */
 void __mynos_fd_unoffer(const char * rec)
 {
+  if (rec[0] == 'S' && rec[1] == ' ') {     /* a socket: its pipes' records, after "|" */
+    char part[160];
+    const char * p = strchr(rec, '|');
+    while (p) {
+      const char * q = strchr(++p, '|');
+      int k = q ? (int)(q - p) : (int)strlen(p);
+      if (k > 0 && k < (int)sizeof part) { memcpy(part, p, k); part[k] = 0; __mynos_fd_unoffer(part); }
+      p = q;
+    }
+    return;
+  }
   if (rec[0] == 'F' && rec[1] == ' ') {
     char tok[96];
     const char * sp = strchr(rec + 2, ' ');
@@ -2502,9 +2520,20 @@ void __mynos_fd_unoffer(const char * rec)
   }
 }
 
-int __mynos_fd_take(const char * rec, int cloexec)
+static int fd_take(const char * rec, int cloexec, int numbered);
+
+int __mynos_fd_take(const char * rec, int cloexec) { return fd_take(rec, cloexec, 1); }
+int __mynos_fd_take_inner(const char * rec) { return fd_take(rec, 0, 0); }
+
+static int fd_take(const char * rec, int cloexec, int numbered)
 {
   int slot, fd, flags, sv, num;
+  if (rec[0] == 'S' && rec[1] == ' ' && numbered) {
+    if (__mynos_sock_ops && __mynos_sock_ops->take) return __mynos_sock_ops->take(rec, cloexec);
+    errno = EINVAL;
+    return -1;
+  }
+  if (!numbered && !(rec[0] == 'F' && rec[1] == ' ')) { errno = EINVAL; return -1; }
   if (rec[0] == 'C' && rec[1] == ' ') {
     char name[64];
     snprintf(name, sizeof name, "%s", rec + 2);
@@ -2561,6 +2590,7 @@ int __mynos_fd_take(const char * rec, int cloexec)
     files[slot].used = 1;
     if (files[slot].pipe) exit_hook = close_pipes;
   } else { errno = EINVAL; return -1; }
+  if (!numbered) return FD_BASE + slot;
   num = __mynos_number(FD_BASE + slot);
   if (num >= 0) __mynos_cloexec[num] = cloexec != 0;
   return num;

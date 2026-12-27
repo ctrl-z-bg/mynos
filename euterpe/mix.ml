@@ -160,12 +160,30 @@ let take_levels () =
 type state = { rate : int; fx : (int, Fx.state) Hashtbl.t; live : bool;   (* live: played (an analyser may listen) *)
                delays : (int * int, delay) Hashtbl.t;     (* the paths made to wait (latency compensation) *)
                mutable lead : int;                        (* how far ahead the sources are read: the most latency *)
-               synths : (int, slot) Hashtbl.t }           (* the MIDI tracks' instruments, by track *)
+               synths : (int, slot) Hashtbl.t;            (* the MIDI tracks' instruments, by track *)
+               bufs : (int, bufs) Hashtbl.t;              (* each track's and bus's buffers, kept between blocks *)
+               lock : Mutex.t }                           (* its tables: tracks rendered in several domains (mynos-dchy.32) *)
 (* a MIDI track's synthesizer: its font and preset, where it was left *)
 and slot = { syn : Sf2.synth; sfont : string; mutable sbank : int; mutable sprog : int; mutable last : int }
 and delay = { mutable d : int; mutable buf : float array; mutable pos : int }
+(* a track's (or bus's) block: after its inserts, then made to wait; after
+   its fader and pan; what it sends, a buffer a bus *)
+and bufs = { mutable tb : float array; mutable ob : float array; sends : (int, float array) Hashtbl.t }
 
-let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live; delays = Hashtbl.create 8; lead = 0; synths = Hashtbl.create 4 }
+let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live; delays = Hashtbl.create 8; lead = 0; synths = Hashtbl.create 4;
+                                   bufs = Hashtbl.create 16; lock = Mutex.create () }
+
+(* (under [st.lock]) a track's buffers, [n] frames at least *)
+let bufs_of st tid n =
+  let b = match Hashtbl.find_opt st.bufs tid with
+    | Some b -> b
+    | None -> let b = { tb = [||]; ob = [||]; sends = Hashtbl.create 2 } in Hashtbl.replace st.bufs tid b; b in
+  if Array.length b.tb < 2 * n then (b.tb <- Array.make (2 * n) 0.; b.ob <- Array.make (2 * n) 0.; Hashtbl.reset b.sends);
+  b
+let send_buf b bus n =
+  match Hashtbl.find_opt b.sends bus with
+  | Some a when Array.length a >= 2 * n -> a
+  | _ -> let a = Array.make (2 * n) 0. in Hashtbl.replace b.sends bus a; a
 
 (* ---- each track's spectrum as heard (after its fader), for the EQ's
    masking view (mynos-dchy.29): sixth-octave bands from 25 Hz, from a
@@ -178,11 +196,14 @@ let spectra : (int, tspec) Hashtbl.t = Hashtbl.create 8
 let spectra_lock = Mutex.create ()
 let spec_window = Array.init spec_n (fun i -> 0.5 *. (1. -. cos (2. *. Float.pi *. float i /. float spec_n)))
 let take_spectrum tid = Mutex.protect spectra_lock (fun () -> Option.map (fun s -> Array.copy s.bands) (Hashtbl.find_opt spectra tid))
-let spec_feed rate tid (l : float) (r : float) =
-  let s = match Hashtbl.find_opt spectra tid with
-    | Some s -> s
-    | None -> let s = { ring = Array.make spec_n 0.; pos = 0; bands = Array.make spec_bands (-200.) } in
-      Mutex.protect spectra_lock (fun () -> Hashtbl.replace spectra tid s); s in
+(* a track's, taken once a block (each track fed by one worker) *)
+let spec_slot tid =
+  Mutex.protect spectra_lock (fun () ->
+      match Hashtbl.find_opt spectra tid with
+      | Some s -> s
+      | None -> let s = { ring = Array.make spec_n 0.; pos = 0; bands = Array.make spec_bands (-200.) } in
+        Hashtbl.replace spectra tid s; s)
+let spec_feed rate s (l : float) (r : float) =
   s.ring.(s.pos) <- 0.5 *. (l +. r);
   s.pos <- s.pos + 1;
   if s.pos = spec_n then begin
@@ -218,11 +239,11 @@ let render_midi st (p : Edit.project) (tr : track) (tb : float array) t n =
     match font ins.font with
     | None -> false
     | Some f ->
-      let slot = match Hashtbl.find_opt st.synths tr.tid with
+      let slot = Mutex.protect st.lock (fun () -> match Hashtbl.find_opt st.synths tr.tid with
         | Some s when s.sfont = ins.font -> s
         | _ ->
           let s = { syn = Sf2.synth f ~rate:st.rate; sfont = ins.font; sbank = -1; sprog = -1; last = min_int } in
-          Hashtbl.replace st.synths tr.tid s; s in
+          Hashtbl.replace st.synths tr.tid s; s) in
       let ch = if ins.bank = 128 then 9 else 0 in
       if ins.bank <> slot.sbank || ins.program <> slot.sprog then begin
         if ch = 0 then Sf2.control slot.syn 0 0 ins.bank;
@@ -253,9 +274,9 @@ let render_midi st (p : Edit.project) (tr : track) (tb : float array) t n =
    line (a change of [d] starts it again, silent) *)
 let delay st key d a n =
   if d > 0 then begin
-    let dl = match Hashtbl.find_opt st.delays key with
+    let dl = Mutex.protect st.lock (fun () -> match Hashtbl.find_opt st.delays key with
       | Some dl -> dl
-      | None -> let dl = { d = 0; buf = [||]; pos = 0 } in Hashtbl.replace st.delays key dl; dl in
+      | None -> let dl = { d = 0; buf = [||]; pos = 0 } in Hashtbl.replace st.delays key dl; dl) in
     if dl.d <> d then (dl.d <- d; dl.buf <- Array.make (2 * d) 0.; dl.pos <- 0);
     let b = dl.buf in
     for f = 0 to n - 1 do
@@ -267,7 +288,7 @@ let delay st key d a n =
   end
 
 (* the plugins' processes of a mixing ended (a render done, playing stopped) *)
-let close st = Hashtbl.iter (fun _ s -> Fx.close s) st.fx; Hashtbl.reset st.fx
+let close st = Mutex.protect st.lock (fun () -> Hashtbl.iter (fun _ s -> Fx.close s) st.fx; Hashtbl.reset st.fx)
 
 (* the analyser's tap: one insert's input and output (mono), as played,
    the last [tap_n] frames; the window reads them *)
@@ -299,6 +320,7 @@ let restart_lock = Mutex.create ()
 let restart_insert eid = Mutex.protect restart_lock (fun () -> Hashtbl.replace restart eid ())
 
 let fx_state st e =
+  Mutex.protect st.lock @@ fun () ->
   if st.live && Mutex.protect restart_lock (fun () -> let r = Hashtbl.mem restart e.eid in Hashtbl.remove restart e.eid; r) then
     (match Hashtbl.find_opt st.fx e.eid with Some s -> Fx.close s; Hashtbl.remove st.fx e.eid | None -> ());
   match Hashtbl.find_opt st.fx e.eid with
@@ -344,7 +366,6 @@ let chain st (l : insert list) (a : float array) n =
    states (a fresh one: they start silent) *)
 let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out : float array) =
   Array.fill out 0 (2 * n) 0.;
-  let tb = Array.make (2 * n) 0. in              (* (each call its own: playing and a render at once) *)
   let aud = audible p in
   (* latency compensation (mynos-dchy.11): each path's latency; a bus
      waits for its slowest sender, the master for its slowest path; the
@@ -366,24 +387,32 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
   (* the buses' inputs, gathered from the tracks' sends *)
   let bus_in = Hashtbl.create 4 in
   List.iter (fun tr -> if tr.bus then Hashtbl.replace bus_in tr.tid (Array.make (2 * n) 0.)) p.tracks;
-  let sb = Array.make (2 * n) 0. in
-  let out_track tr =
+  (* each path's buffers and the buffers of its sends that reach a bus,
+     found before the work (in it, each worker touches its own alone) *)
+  let mine = Hashtbl.create 16 in
+  Mutex.protect st.lock (fun () ->
+      List.iter (fun tr ->
+          let b = bufs_of st tr.tid n in
+          let sends = List.filter_map (fun (s : send) ->
+              if Hashtbl.mem bus_in s.to_bus && s.to_bus <> tr.tid then Some (s, send_buf b s.to_bus n) else None) tr.sends in
+          Hashtbl.replace mine tr.tid (b, sends)) aud);
+  let spec = if st.live then List.map (fun tr -> (tr.tid, spec_slot tr.tid)) aud else [] in
+  (* a path's block finished, into its own buffers: its sends (before its
+     fader or after, each made to wait for the bus's slowest sender), then
+     what goes to the master (waiting for its slowest path), measured *)
+  let finish tr =
+    let b, sends = Hashtbl.find mine tr.tid in
+    let tb = b.tb and ob = b.ob in
     let gl, gr = pan_gains tr.pan in
     let gl = gl *. tr.volume and gr = gr *. tr.volume in
     let my_lat = Option.value (Hashtbl.find_opt lat tr.tid) ~default:0 in
-    (* its sends: before its fader (its inserts' output) or after, each
-       made to wait for the bus's slowest sender *)
-    List.iter (fun s ->
-        match Hashtbl.find_opt bus_in s.to_bus with
-        | Some bi when s.to_bus <> tr.tid ->
-          let kl, kr = if s.pre then (s.level, s.level) else (s.level *. gl, s.level *. gr) in
-          for f = 0 to n - 1 do sb.(2 * f) <- tb.(2 * f) *. kl; sb.(2 * f + 1) <- tb.(2 * f + 1) *. kr done;
-          delay st (tr.tid, s.to_bus) (Option.value (Hashtbl.find_opt bus_wait s.to_bus) ~default:0 - my_lat) sb n;
-          for f = 0 to 2 * n - 1 do bi.(f) <- bi.(f) +. sb.(f) done
-        | _ -> ())
-      tr.sends;
-    (* to the master: waiting for its slowest path *)
+    List.iter (fun ((s : send), sb) ->
+        let kl, kr = if s.pre then (s.level, s.level) else (s.level *. gl, s.level *. gr) in
+        for f = 0 to n - 1 do sb.(2 * f) <- tb.(2 * f) *. kl; sb.(2 * f + 1) <- tb.(2 * f + 1) *. kr done;
+        delay st (tr.tid, s.to_bus) (Option.value (Hashtbl.find_opt bus_wait s.to_bus) ~default:0 - my_lat) sb n)
+      sends;
     delay st (tr.tid, -1) (lead - my_lat) tb n;
+    let sp = if st.live && not tr.bus then List.assoc_opt tr.tid spec else None in
     let pl = ref 0. and pr = ref 0. in
     for f = 0 to n - 1 do
       let l = tb.(2 * f) *. gl and r = tb.(2 * f + 1) *. gr in
@@ -391,57 +420,82 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
         if Float.abs l > !pl then pl := Float.abs l;
         if Float.abs r > !pr then pr := Float.abs r
       end;
-      out.(2 * f) <- out.(2 * f) +. l;
-      out.(2 * f + 1) <- out.(2 * f + 1) +. r;
-      if st.live && not tr.bus then spec_feed st.rate tr.tid l r
+      ob.(2 * f) <- l;
+      ob.(2 * f + 1) <- r;
+      match sp with Some s -> spec_feed st.rate s l r | None -> ()
     done;
     if measure then
       Mutex.protect levels_lock (fun () ->
           let l0, r0 = Option.value (Hashtbl.find_opt levels tr.tid) ~default:(0., 0.) in
           Hashtbl.replace levels tr.tid (Float.max l0 !pl, Float.max r0 !pr)) in
-  (* the tracks: their clips, their inserts, their fader and pan, their sends *)
+  (* the sums, in one order whatever ran where: the same samples *)
+  let add_sends tr only =
+    let _, sends = Hashtbl.find mine tr.tid in
+    List.iter (fun ((s : send), sb) -> if only s.to_bus then
+                  let bi = Hashtbl.find bus_in s.to_bus in
+                  for f = 0 to 2 * n - 1 do bi.(f) <- bi.(f) +. sb.(f) done) sends in
+  let add_out tr =
+    let b, _ = Hashtbl.find mine tr.tid in
+    let ob = b.ob in
+    for f = 0 to 2 * n - 1 do out.(f) <- out.(f) +. ob.(f) done in
+  (* the tracks, side by side: their clips, their inserts, their fader and pan, their sends *)
+  let tracks = List.filter (fun tr -> not tr.bus) aud in
+  let track tr () =
+    let b, _ = Hashtbl.find mine tr.tid in
+    let tb = b.tb in
+    Array.fill tb 0 (2 * n) 0.;
+    let any = List.exists (fun c -> c.at < t + n && clip_end c > t) tr.clips in
+    let xs = if List.length tr.clips > 1 then crossfades st.rate tr.clips else [] in
+    let ed = edges st.rate tr.clips in
+    List.iter (fun c ->
+        let e = ed c.cid in
+        let a = max t (c.at - e.pre) and b = min (t + n) (clip_end c + e.post) in
+        if a < b then begin
+          let s, ch = read (!clip_source c) (c.src_start + (a - c.at)) (b - a) in
+          let trs = transitions xs c.cid in
+          for f = 0 to b - a - 1 do
+            let k = a - c.at + f in
+            let g = (if k < 0 || k >= c.len then c.gain else clip_gain c k) in
+            let g = if e == no_edges then g else g *. edge_gain e c k in
+            let g = if trs = [] then g else g *. xfade_gain trs (a + f) in
+            let l = s.(f * ch) in
+            let r = if ch > 1 then s.(f * ch + 1) else l in
+            let o = 2 * (a - t + f) in
+            tb.(o) <- tb.(o) +. l *. g;
+            tb.(o + 1) <- tb.(o + 1) +. r *. g
+          done
+        end)
+      tr.clips;
+    (* (its effects, also where it has no clip now: a reverb's tail) *)
+    let midi = render_midi st p tr tb t n in
+    if tr.invert then for i = 0 to 2 * n - 1 do tb.(i) <- -. tb.(i) done;
+    if (tr.fx <> [] || any || midi) && not tr.fx_off then chain st tr.fx tb n;
+    finish tr in
+  Pool.run (Array.of_list (List.map track tracks));
+  List.iter (fun tr -> add_sends tr (fun _ -> true); add_out tr) tracks;
+  (* then the buses: what was sent them, through their inserts, fader, pan;
+     side by side, in waves: a bus after the earlier ones that send to it *)
+  let buses = List.filter (fun tr -> tr.bus) aud in
+  let order = List.mapi (fun i tr -> (tr.tid, i)) buses in
+  let before x y = List.assoc x order < List.assoc y order in
+  let wave = Hashtbl.create 4 in
   List.iter (fun tr ->
-      if not tr.bus then begin
-        Array.fill tb 0 (2 * n) 0.;
-        let any = List.exists (fun c -> c.at < t + n && clip_end c > t) tr.clips in
-        let xs = if List.length tr.clips > 1 then crossfades st.rate tr.clips else [] in
-        let ed = edges st.rate tr.clips in
-        List.iter (fun c ->
-            let e = ed c.cid in
-            let a = max t (c.at - e.pre) and b = min (t + n) (clip_end c + e.post) in
-            if a < b then begin
-              let s, ch = read (!clip_source c) (c.src_start + (a - c.at)) (b - a) in
-              let trs = transitions xs c.cid in
-              for f = 0 to b - a - 1 do
-                let k = a - c.at + f in
-                let g = (if k < 0 || k >= c.len then c.gain else clip_gain c k) in
-                let g = if e == no_edges then g else g *. edge_gain e c k in
-                let g = if trs = [] then g else g *. xfade_gain trs (a + f) in
-                let l = s.(f * ch) in
-                let r = if ch > 1 then s.(f * ch + 1) else l in
-                let o = 2 * (a - t + f) in
-                tb.(o) <- tb.(o) +. l *. g;
-                tb.(o + 1) <- tb.(o + 1) +. r *. g
-              done
-            end)
-          tr.clips;
-        (* (its effects, also where it has no clip now: a reverb's tail) *)
-        let midi = render_midi st p tr tb t n in
-        if tr.invert then for i = 0 to 2 * n - 1 do tb.(i) <- -. tb.(i) done;
-        if (tr.fx <> [] || any || midi) && not tr.fx_off then chain st tr.fx tb n;
-        out_track tr
-      end)
-    aud;
-  (* then the buses: what was sent them, through their inserts, fader, pan *)
-  List.iter (fun tr ->
-      if tr.bus then begin
-        (match Hashtbl.find_opt bus_in tr.tid with
-         | Some bi -> Array.blit bi 0 tb 0 (2 * n)
-         | None -> Array.fill tb 0 (2 * n) 0.);
-        if not tr.fx_off then chain st tr.fx tb n;
-        out_track tr
-      end)
-    aud;
+      let w = List.fold_left (fun w e ->
+          if before e.tid tr.tid && List.exists (fun s -> s.to_bus = tr.tid) e.sends
+          then max w (Hashtbl.find wave e.tid + 1) else w) 0 buses in
+      Hashtbl.replace wave tr.tid w) buses;
+  let waves = Hashtbl.fold (fun _ w m -> max w m) wave (-1) in
+  for w = 0 to waves do
+    let these = List.filter (fun tr -> Hashtbl.find wave tr.tid = w) buses in
+    (* (their inputs from the earlier buses, in the buses' order) *)
+    List.iter (fun e -> add_sends e (fun b -> List.exists (fun tr -> tr.tid = b) these && before e.tid b)) buses;
+    Pool.run (Array.of_list (List.map (fun tr () ->
+        let b, _ = Hashtbl.find mine tr.tid in
+        Array.blit (Hashtbl.find bus_in tr.tid) 0 b.tb 0 (2 * n);
+        if not tr.fx_off then chain st tr.fx b.tb n;
+        finish tr) these))
+  done;
+  List.iter add_out buses;
   if not p.master_fx_off then chain st p.master_fx out n;
   if master <> 1. then for i = 0 to 2 * n - 1 do out.(i) <- out.(i) *. master done
 

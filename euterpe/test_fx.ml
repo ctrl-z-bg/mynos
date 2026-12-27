@@ -308,6 +308,54 @@ let () =
   let lag2, flip2, _ = Align.delay_between x (Array.map (fun v -> 0.5 *. v) x) 9600 in
   check (Printf.sprintf "align: the same, at half level: lag %d, inverted %b" lag2 flip2) (lag2 = 0 && not flip2)
 
+(* the mix in parallel (mynos-dchy.32): tracks and buses on several domains
+   give the very samples of one: six tracks with effects, sends before and
+   after their faders, an FX return, a bus sending to a later bus, rendered
+   in playing's blocks and with automation's *)
+let () =
+  let open Edit in
+  let p = ref (empty 48000) in
+  let tids = List.init 6 (fun i ->
+      let q, t = add_track !p in
+      let q, _ = add_clip q t ~source:(i + 1) ~src_start:(i * 1000) ~len:120000 ~at:(i * 3000) in
+      p := set_pan (set_volume q t (0.5 +. 0.1 *. float i)) t (0.3 *. float (i - 3) /. 3.); t) in
+  let kinds = [| Fx.Eq; Fx.Compressor; Fx.Delay; Fx.Chorus; Fx.Exciter; Fx.Multiband |] in
+  List.iteri (fun i t -> let q, _ = add_effect !p (Some t) kinds.(i) in p := q;
+               if i mod 2 = 0 then (let q, _ = add_effect !p (Some t) Fx.Limiter in p := q)) tids;
+  let q, ret = add_bus ~name:"Reverb" !p in
+  let q, _ = add_effect q (Some ret) Fx.Reverb in
+  let q, dly = add_bus ~name:"Delay" q in
+  let q, _ = add_effect q (Some dly) Fx.Delay in
+  let q, sum = add_bus ~name:"Sum" q in
+  let q, _ = add_effect q (Some sum) Fx.Compressor in
+  p := q;
+  List.iteri (fun i t -> p := set_send ~pre:(i mod 2 = 1) !p t ret (0.2 +. 0.1 *. float i);
+               if i < 3 then p := set_send !p t dly 0.3) tids;
+  p := set_send !p ret sum 0.5; p := set_send !p dly sum 0.7;
+  let p = !p in
+  let read src start k = (Array.init (2 * k) (fun i -> let f = start + i / 2 in
+      sin (float (f * src) *. 0.0013 +. float (i land 1)) *. 0.6 +. 0.2 *. sin (float f *. 0.00007 *. float src)), 2) in
+  let render block total =
+    let st = Mix.state 48000 in
+    let out = Array.make (2 * total) 0. and b = Array.make (2 * block) 0. in
+    let k = ref 0 in
+    while !k < total do
+      let n = min block (total - !k) in
+      Mix.render ~st p read !k n b; Array.blit b 0 out (2 * !k) (2 * n); k := !k + n
+    done;
+    Mix.close st; out in
+  let total = 96000 in
+  Atomic.set Pool.on false;
+  let serial = render 2048 total and serial_small = render 64 total in
+  Atomic.set Pool.on true;
+  let par = render 2048 total and par_small = render 64 total in
+  let same a b = let ok = ref true in Array.iteri (fun i v -> if Int64.bits_of_float v <> Int64.bits_of_float b.(i) then ok := false) a; !ok in
+  let loud = Array.fold_left (fun m v -> Float.max m (Float.abs v)) 0. serial in
+  let ok = same serial par && same serial_small par_small && loud > 0.1 in
+  if not ok then incr failures;
+  Printf.printf "%s parallel mix (%d domains): the very samples of one, blocks of 2048 and of 64 (peak %.2f)\n"
+    (if ok then "ok  " else "FAIL") Pool.size loud
+
 (* vocal riding: phrases at -10 and -22 dBFS against music at -20 brought to
    3 dB over it (within 12); a steady vocal against music that rises
    followed; gaps not ridden; the moves as few points *)
