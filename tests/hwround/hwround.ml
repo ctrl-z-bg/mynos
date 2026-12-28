@@ -869,10 +869,150 @@ let remote () =
     end else log "ssh: no sshd (nettools not installed)"
   end
 
+(* ---- MyNOS installed on this machine's own disk (mynos-85gq) ----
+
+   Only where the stick says so: /etc/drivers/roundinstall, its first line
+   this machine's name (hwinfo's folder for it in /var/hwinfo), and ahci0's
+   serial in /etc/drivers/ahciwrite (ahcid writes no other disk). At the
+   round's end, imager --yes PROFILE ahci0 --from self: this stick's MyNOS
+   on the SATA disk, as a UEFI PC starts it, with the round's program,
+   switches (roundauto, displaytimes, igfxwindows...), services (sshd) and
+   ssh keys kept
+   (the profile's keep), roundinstall not: started alone, the disk does the
+   round and turns itself off. Not again while the disk holds this build.
+   At the round's start, the disk's /var/hwinfo (read only, /mnt/ahci0:
+   fatfs mounts a SATA disk holding MyNOS so) into this stick's
+   /var/hwinfo/MACHINE/fromdisk. "round disk" runs these two steps alone
+   (tests/imager/install.sh) *)
+
+let first_line f =
+  try String.trim (List.hd (String.split_on_char '\n' (In_channel.with_open_bin f In_channel.input_all)))
+  with _ -> ""
+
+let index_of text key =
+  let n = String.length key in
+  let rec at i = if i + n > String.length text then None else if String.sub text i n = key then Some i else at (i + 1) in
+  at 0
+
+(* hwinfo's name for this machine: its log says the folder it writes *)
+let machine_name () =
+  let out = "/tmp/round-hwinfo.txt" and key = "hwinfo: writing /var/hwinfo/" in
+  let rec look n =
+    ignore (sh_run_for 20. ("service log hwinfo > " ^ out ^ " 2>&1"));
+    let text = try In_channel.with_open_bin out In_channel.input_all with Sys_error _ -> "" in
+    (try Sys.remove out with Sys_error _ -> ());
+    match index_of text key with
+    | Some i ->
+      let j = i + String.length key in
+      let e = ref j in
+      while !e < String.length text && not (List.mem text.[!e] [ '\n'; '\r'; ' '; '/' ]) do incr e done;
+      if !e > j then Some (String.sub text j (!e - j)) else None
+    | None -> if n > 0 then (Mynos.sleep 5.; look (n - 1)) else None in
+  look 6
+
+(* ahci0's serial, as ahcid describes the disk *)
+let ahci_serial () =
+  match Ipc.describe "ahci0" with
+  | d ->
+    (match index_of d.Ipc.summary ", serial " with
+     | Some i ->
+       let j = i + 9 in
+       let e = try String.index_from d.Ipc.summary j ';' with Not_found -> String.length d.Ipc.summary in
+       let v = String.trim (String.sub d.Ipc.summary j (e - j)) in
+       if v = "" || v = "(none)" then None else Some v
+     | None -> None)
+  | exception _ -> None
+
+let roundinstall = "/etc/drivers/roundinstall"
+
+let rec copy_tree src dst =
+  if Sys.is_directory src then begin
+    (try Sys.mkdir dst 0o755 with Sys_error _ -> ());
+    Array.fold_left (fun n f -> n + copy_tree (Filename.concat src f) (Filename.concat dst f)) 0 (Sys.readdir src)
+  end else begin
+    let text = In_channel.with_open_bin src In_channel.input_all in
+    Out_channel.with_open_bin dst (fun oc -> output_string oc text);
+    1
+  end
+
+let rec remove_tree p =
+  if Sys.file_exists p then
+    if Sys.is_directory p then (Array.iter (fun f -> remove_tree (Filename.concat p f)) (Sys.readdir p); Sys.rmdir p)
+    else Sys.remove p
+
+let disk_hwinfo () =
+  if exists roundinstall then begin
+    let from = "/mnt/ahci0/var/hwinfo" in
+    (* (the system mounts the disk a few seconds after it is there) *)
+    let rec wait n = exists from || (n > 0 && (Mynos.sleep 2.; wait (n - 1))) in
+    if not (wait 10) then log "fromdisk: no /mnt/ahci0/var/hwinfo (no MyNOS installed on ahci0): nothing copied"
+    else match machine_name () with
+      | None -> log "fromdisk: this machine's name not known (hwinfo's log): nothing copied"
+      | Some me ->
+        let dest = Printf.sprintf "/var/hwinfo/%s/fromdisk" me in
+        (try
+           remove_tree dest;
+           let n = copy_tree from dest in
+           log "fromdisk: ahci0's /var/hwinfo, %d files, into %s" n dest
+         with e -> log "fromdisk: %s" (Printexc.to_string e))
+  end
+
+(* the disk holds the stick's build: its kernel and RAM disk the same *)
+let same_build () =
+  List.for_all (fun f ->
+      try Digest.file ("/mnt/ahci0/boot/mynos/" ^ f) = Digest.file ("/mnt/disk0/boot/mynos/" ^ f) with _ -> false)
+    [ "kernel.elf"; "ramdisk.dsk" ]
+
+let disk_install () =
+  if exists roundinstall then begin
+    let want = first_line roundinstall in
+    let lines f = try List.map String.trim (String.split_on_char '\n' (In_channel.with_open_bin f In_channel.input_all))
+      with Sys_error _ -> [] in
+    match machine_name (), ahci_serial () with
+    | None, _ -> log "install: this machine's name not known (hwinfo's log): not installed"
+    | Some me, _ when me <> want -> log "install: roundinstall names %s, this is %s: not installed" want me
+    | _, None -> log "install: no SATA disk with a serial (ahci0): not installed"
+    | _, Some serial when not (List.mem serial (lines "/etc/drivers/ahciwrite")) ->
+      log "install: ahci0's serial is not in /etc/drivers/ahciwrite: not installed"
+    | Some me, Some _ when same_build () -> log "install: ahci0 holds this build already (%s): not installed again" me
+    | Some me, Some _ ->
+      let prof = "/tmp/round-install.profile" and out = "/tmp/round-install.txt" in
+      let switches = List.filter exists
+          ([ "/etc/drivers/displaytimes"; "/etc/drivers/igfxwindows"; "/home/user/displaytimes" ]
+           @ (try List.filter_map (fun f -> if String.starts_with ~prefix:"round" f then Some ("/home/user/" ^ f) else None)
+                    (Array.to_list (Sys.readdir "/home/user")) with Sys_error _ -> [])) in
+      let keep = List.filter exists [ "/etc/autostart"; "/etc/services"; "/home/user/viewer"; "/home/user/long2.html";
+                                      "/home/user/camwatch" ]
+                 @ switches @ [ "/etc/secrets/ssh" ] in
+      (* (the first user named, as on the round's stick: nothing asked at
+         the disk's first start) *)
+      let first = "/tmp/round-firstuser" in
+      Out_channel.with_open_bin first (fun oc -> output_string oc "user\n");
+      Out_channel.with_open_bin prof (fun oc ->
+          output_string oc "machine pc\n";
+          output_string oc ("file " ^ first ^ " /etc/firstuser\n");
+          List.iter (fun k -> output_string oc ("keep " ^ k ^ "\n")) keep);
+      log "install: %s, ahci0: imager --yes, --from self, keeping %s" me (String.concat " " keep);
+      let t0 = Mynos.uptime () in
+      let c = sh_run_for 3600. ("imager --yes " ^ prof ^ " ahci0 --from self > " ^ out ^ " 2>&1") in
+      List.iter (fun l -> if String.trim l <> "" then log "install: %s" l) (lines out);
+      List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) [ out; prof; first ];
+      log "install: %s in %.0f s (code %d)" (if c = 0 then "done" else "FAILED") (Mynos.uptime () -. t0) c
+  end
+
+let () =
+  if Array.length Sys.argv > 1 && Sys.argv.(1) = "disk" then begin
+    log "the disk's steps alone (hwround disk)";
+    disk_hwinfo ();
+    disk_install ();
+    exit 0
+  end
+
 let () =
   log "started (hwround, mynos-eblt)";
   (try Sys.mkdir "/etc/drivers" 0o755 with Sys_error _ -> ());       (* (the switches' place) *)
   step "the memory types" memory_lines;
+  step "the disk's hwinfo" disk_hwinfo;
   step "viewer.byte" viewer_test;
   (* then gui's session, Ariadne installed while it opens *)
   ignore (sh_spawn "gui");
@@ -938,6 +1078,7 @@ let () =
     log "igfxflip: taken away (the next boot without it)"
   end;
   close_viewer ();                  (* (the top bar no more REMOTE) *)
+  step "MyNOS onto the disk" disk_install;
   if exists "/home/user/roundauto" then begin
     (* the owner's (2026-12-22): a round with nothing to answer, which
        turns the machine off by itself, as the menu's Shut down would *)

@@ -1052,6 +1052,16 @@ let () =
   ignore (Domain.spawn power_service);
   let entries, needs =
     read_rc ~system:true (if Sys.file_exists "/sbin/init.rc" then "/sbin/init.rc" else "init.rc") in
+  (* the boot's words, our arguments (GRUB's module line: ocamlrun
+     /sbin/init.byte disk=1a2b-3c4d, tools/make-usb-pc.sh): disk=, the
+     volume GRUB started from, in the environment of the programs started,
+     MYNOS_DISK (fatfs takes that disk: a stick and a disk the imager
+     installed MyNOS on, both there; mynos-85gq) *)
+  Array.iteri (fun i a ->
+      if i > 0 && String.starts_with ~prefix:"disk=" a && String.length a > 5 then begin
+        rc_env := ("MYNOS_DISK", String.sub a 5 (String.length a - 5)) :: List.remove_assoc "MYNOS_DISK" !rc_env;
+        log "the boot's disk: its volume %s" (String.sub a 5 (String.length a - 5))
+      end) Sys.argv;
   has_users := List.exists (fun e -> e.users) entries;
   needs_table := needs;
   services := List.map (service "") entries;

@@ -185,11 +185,19 @@ else
   echo "make-usb-pc.sh: no brcm/bcm43xx-0.fw here (linux-firmware): no Wi-Fi for a Broadcom BCM4313" >&2
 fi
 # GRUB's own configuration, built into BOOTX64.EFI: the partition with
-# MyNOS, then its grub.cfg (which can be edited on the stick)
+# MyNOS, then its grub.cfg (which can be edited on the stick). Under UEFI
+# GRUB's root is the partition it was loaded from (its prefix names no
+# device: grub-mkimage's -p /boot/grub; a standalone image's $cmdpath is
+# empty), the search's first, its hint: a machine with two MyNOS disks
+# (this stick and its own disk, where the imager installed MyNOS on a GPT:
+# mynos-85gq) starts the one its firmware started; else, and under a
+# BIOS, the first partition with MyNOS's kernel. (Not test -f: GRUB 2.12's
+# says no to the kernel on a GPT's FAT partition that ls lists, 12-29)
 cat > "$w/embedded.cfg" <<'CFG'
 insmod part_msdos
+insmod part_gpt
 insmod fat
-search --no-floppy --set=root --file /boot/mynos/kernel.elf
+search --no-floppy --set=root --hint="$root" --file /boot/mynos/kernel.elf
 set prefix=($root)/boot/grub
 configfile /boot/grub/grub.cfg
 CFG
@@ -205,6 +213,12 @@ cat > "$w/grub.cfg" <<CFG
 set timeout=3
 set default=0
 insmod all_video
+# the volume GRUB started from, for MyNOS: disk= on init's line (ocamlrun's
+# module), so that fatfs takes the same disk for /mnt/disk0 when there are
+# two (a stick, a disk with MyNOS installed: mynos-85gq). Its serial is the
+# FAT volume's, new at each copy the imager makes
+probe --set=mynos_disk --fs-uuid (\$root)
+export mynos_disk
 # The x86-64's screen, UEFI's (GOP) or a BIOS's (VBE): a mode of 32 bits,
 # the common panels' first, set after the multiboot2 line. Not 'keep'
 # under UEFI: the menu is on the firmware's text console, GRUB's video
@@ -220,7 +234,7 @@ if [ "\$grub_platform" = pc ]; then
 fi
 menuentry "MyNOS $version (x86-64)" {
     multiboot2 /boot/mynos/kernel.elf
-    module2 /boot/mynos/ocamlrun ocamlrun $c_run
+    module2 /boot/mynos/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk $c_run
     module2 /boot/mynos/registry registry $c_reg
     module2 /boot/mynos/memrofsd memrofsd $c_mem
     module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
@@ -229,7 +243,7 @@ menuentry "MyNOS $version (x86-64)" {
 }
 menuentry "MyNOS $version (x86-64), its messages on the screen" {
     multiboot2 /boot/mynos/kernel.elf verbose
-    module2 /boot/mynos/ocamlrun ocamlrun $c_run
+    module2 /boot/mynos/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk $c_run
     module2 /boot/mynos/registry registry $c_reg
     module2 /boot/mynos/memrofsd memrofsd $c_mem
     module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
@@ -238,7 +252,7 @@ menuentry "MyNOS $version (x86-64), its messages on the screen" {
 }
 menuentry "MyNOS $version (x86-64, 800x600, its messages on the screen)" {
     multiboot2 /boot/mynos/kernel.elf verbose
-    module2 /boot/mynos/ocamlrun ocamlrun $c_run
+    module2 /boot/mynos/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk $c_run
     module2 /boot/mynos/registry registry $c_reg
     module2 /boot/mynos/memrofsd memrofsd $c_mem
     module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
@@ -275,7 +289,7 @@ menuentry "MyNOS $version (${e%%|*})" {
         915resolution -q 5c 1024 600 32
     fi
     multiboot /boot/mynos/i386/kernel.elf
-    module /boot/mynos/i386/ocamlrun ocamlrun $c_run32
+    module /boot/mynos/i386/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk $c_run32
     module /boot/mynos/i386/registry registry $c_reg32
     module /boot/mynos/i386/memrofsd memrofsd $c_mem32
     module /boot/mynos/i386/ramdisk.dsk ramdisk.dsk $c_rd32
@@ -286,15 +300,18 @@ CFG
     done
 fi
 firstuser=${FIRSTUSER:-ask}; [ -z "${round:-}" ] || firstuser=${FIRSTUSER:-user}
+serial=$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')
 tools/in-container.sh dev-x86_64 sh -euc "
-  grub-mkstandalone -O x86_64-efi -o $w/BOOTX64.EFI \
-    --modules='part_msdos part_gpt fat multiboot2 normal search search_fs_file configfile efi_gop efi_uga all_video test cpuid' \
-    --locales= --fonts= 'boot/grub/grub.cfg=$w/embedded.cfg'
+  # UEFI's GRUB: its modules in it (the others in boot/grub/x86_64-efi,
+  # loaded by name), the prefix without a device: the partition it came from
+  grub-mkimage -O x86_64-efi -o $w/BOOTX64.EFI -c $w/embedded.cfg -p /boot/grub \
+    part_msdos part_gpt fat multiboot2 normal search search_fs_file search_fs_uuid configfile \
+    efi_gop efi_uga all_video test cpuid probe echo sleep
   # a BIOS's GRUB: its core (the modules it needs in it, the same
   # embedded configuration) for the gap before the partition
   grub-mkimage -O i386-pc -o $w/core.img -c $w/embedded.cfg -p '(hd0,msdos1)/boot/grub' \
-    biosdisk part_msdos fat multiboot multiboot2 normal search search_fs_file configfile \
-    cpuid test all_video
+    biosdisk part_msdos part_gpt fat multiboot multiboot2 normal search search_fs_file configfile \
+    cpuid test all_video probe
   rm -f $out
   truncate -s ${size}M $out
   # the MBR: GRUB's boot.img (it loads the core from sector 1: what
@@ -319,7 +336,9 @@ with open(path, 'r+b') as f:
     f.seek(512); f.write(c)
 PY
   img=$out@@1M
-  mformat -i \$img -F -T $(( size * 2048 - 2048 )) -v MYNOS ::
+  # (a serial of its own: mformat's is the same for volumes made alike,
+  # and GRUB's disk= tells MyNOS's disks by it)
+  mformat -i \$img -F -T $(( size * 2048 - 2048 )) -v MYNOS -N $serial ::
   mmd -i \$img ::/EFI ::/EFI/BOOT ::/boot ::/boot/grub ::/boot/mynos
   # MyNOS's folders (tools/disk-folders.sh's: mynos-ewyy.2); hwinfo writes
   # its machine's description only into /var/hwinfo
@@ -335,8 +354,9 @@ PY
   # a BIOS's GRUB, its other modules (its core has only what booting
   # needs): its command line loads them by name (videoinfo, to see the
   # VBE modes a BIOS offers: the N510's)
-  mmd -i \$img ::/boot/grub/i386-pc
+  mmd -i \$img ::/boot/grub/i386-pc ::/boot/grub/x86_64-efi
   mcopy -i \$img /usr/lib/grub/i386-pc/*.mod /usr/lib/grub/i386-pc/*.lst ::/boot/grub/i386-pc/
+  mcopy -i \$img /usr/lib/grub/x86_64-efi/*.mod /usr/lib/grub/x86_64-efi/*.lst ::/boot/grub/x86_64-efi/
   mcopy -i \$img $kernel ::/boot/mynos/kernel.elf
   mcopy -i \$img $t/system/ocamlrun $t/services/registry/registry \
     $t/services/fs/memrofs/memrofsd $t/system/ramdisk.dsk ::/boot/mynos/

@@ -65,6 +65,7 @@ type t = {
   mutable verbose : bool option;
   mutable filesystem : string;
   mutable ocaml_native : bool;
+  mutable keep : string list;                (* MyNOS paths of this machine kept on a copy of it *)
 }
 
 let published = Pkgdb.default_url
@@ -100,7 +101,7 @@ let parse ~path ~text ~resolve ~load =
   let p = { path; machine = ""; name = None; keymap = None; wifi_ssid = None; wifi_pass = None; wifi_env = None;
             llm = None; telegram = None; ssh_host_key = None; ssh_keys = []; ntp = []; hosts = []; packages = [];
             services = []; files = []; secrets = []; packages_from = published; size = None; verbose = None;
-            filesystem = "fat"; ocaml_native = false } in
+            filesystem = "fat"; ocaml_native = false; keep = [] } in
   List.iteri (fun i line ->
       let n = i + 1 in
       let line = String.trim line in
@@ -169,6 +170,14 @@ let parse ~path ~text ~resolve ~load =
         | "filesystem" -> let w = one () in if w <> "fat" && w <> "ext2" then fail "fat or ext2"; p.filesystem <- w
         | "verbose" -> p.verbose <- Some (yes_no ())
         | "ocaml-native" -> p.ocaml_native <- yes_no ()
+        | "keep" ->
+          (* MyNOS's imager, --from self: a file or folder of this MyNOS kept
+             on the copy, which the clean-up would take off (a hardware
+             round's switches and keys: tests/hwround) *)
+          let w = one () in
+          if on_disk w = None || String.ends_with ~suffix:"/" w then
+            bad "%s: not a place on MyNOS's disk (/etc, /home, /var, /usr/local)" w;
+          p.keep <- p.keep @ [ w ]
         | _ -> bad "%s:%d: %s: not a word of a profile (doc/guides/imager.md)" path n key
       end)
     (String.split_on_char '\n' text);

@@ -11,7 +11,7 @@ LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 all: ahcid
 
 ahcid: ahcid.o ../../mynos-lib/lib/libmynos.a
-	$(CC) ahcid.o -o $@ $(LDFLAGS)
+	$(CC) ahcid.o -o $@ -lpthread $(LDFLAGS)
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@

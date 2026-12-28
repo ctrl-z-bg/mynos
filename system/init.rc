@@ -53,6 +53,12 @@ start devd.byte
 # block service usb0, usb1...; fatfs takes usb0 when there is no other
 # disk; doc/decisions/usb.md): no privilege; started by devd (manual)
 manual umsd
+# a PC's SATA disk through AHCI, read only unless /etc/drivers/ahciwrite
+# names it, as the block service ahci0 (mynos-gx3x.4): before fatfs, which
+# takes it only when the boot names its volume (GRUB's disk=: MyNOS
+# installed on it by the imager, mynos-85gq), and else mounts it read only
+# where it holds MyNOS; without a controller it ends at once
+driver ahcid
 start fatfs.byte
 # the keeper of /etc/secrets (secretsd: keys and passwords to the programs
 # its rules name; mynos-ewyy.7), before the programs that read them
@@ -140,9 +146,6 @@ driver i2chid
 # a PC's ACPI: the firmware's tables and AML through ACPICA (mynos-gx3x.14);
 # for now what it finds, in its log; without ACPI it ends at once
 driver acpid
-# a PC's SATA disk through AHCI, read only, as the block service ahci0
-# (not /home/user: fatfs does not look for it; mynos-gx3x.4)
-driver ahcid
 # a USB Ethernet adapter (CDC ECM: ucdcd, through usbd), netd's card when
 # there is no other (mynos-gx3x.3): started by devd (manual)
 manual ucdcd

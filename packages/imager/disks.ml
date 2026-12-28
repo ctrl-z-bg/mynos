@@ -58,18 +58,85 @@ let partitions s0 =
       let e = 446 + 16 * i in
       if u8 s0 (e + 4) = 0 then None else Some (u8 s0 (e + 4), u32 s0 (e + 8), u32 s0 (e + 12))) [ 0; 1; 2; 3 ]
 
+(* 64 bits (an i386's: the low 30, disks of 512 GB) *)
+let u64 s i = if Sys.int_size > 32 then u32 s i lor ((u32 s (i + 4)) lsl 32) else u32 s i
+
+(* a GPT (mynos-85gq: a machine's own disk): its protective MBR (0xEE) and
+   its primary header; its entries: (type GUID's bytes, first, last sector) *)
+let esp_type = "\x28\x73\x2A\xC1\x1F\xF8\xD2\x11\xBA\x4B\x00\xA0\xC9\x3E\xC9\x3B"
+let data_type = "\xA2\xA0\xD0\xEB\xE5\xB9\x33\x44\x87\xC0\x68\xB6\xB7\x26\x99\xC7"
+
+let is_protective s0 = List.exists (fun (t, _, _) -> t = 0xEE) (partitions s0)
+
+let gpt_header h = String.length h >= 92 && String.sub h 0 8 = "EFI PART"
+
+(* the entries a header [h] points to *)
+let gpt_entries d h =
+  let at = u64 h 72 and n = min (u32 h 80) 128 and size = u32 h 84 in
+  if size < 128 || size > 512 || 512 mod size <> 0 || at < 2 || at >= Block.sectors d then []
+  else
+    let per = 512 / size in
+    let e = Block.read d at ((n + per - 1) / per) in
+    List.filter_map (fun i ->
+        let o = i * size in
+        let t = String.sub e o 16 in
+        if t = String.make 16 '\000' then None else Some (t, u64 e (o + 32), u64 e (o + 40)))
+      (List.init n Fun.id)
+
+let gpt_partitions d =
+  let s0 = Block.read d 0 1 in
+  if not (u16 s0 510 = 0xAA55 && is_protective s0) then []
+  else
+    let h = Block.read d 1 1 in
+    if gpt_header h then gpt_entries d h else []
+
 let fat_base d =
   let s0 = Block.read d 0 1 in
   if is_bpb s0 then Some 0
-  else List.find_map (fun (t, start, _) -> if List.mem t fat_types then Some start else None) (partitions s0)
+  else match List.find_map (fun (t, start, _) -> if List.mem t fat_types then Some start else None) (partitions s0) with
+    | Some b -> Some b
+    | None ->
+      List.find_map (fun (t, first, _) ->
+          if (t = esp_type || t = data_type) && first > 0 && (try is_bpb (Block.read d first 1) with _ -> false)
+          then Some first else None) (try gpt_partitions d with _ -> [])
 
 (* where the partitions end: what a copy of the disk needs (its MBR, the
-   boot loader in the gap before the first) *)
+   boot loader in the gap before the first). A GPT's: None (a stick is not
+   made from it) *)
 let used_sectors d =
   let s0 = Block.read d 0 1 in
   match partitions s0 with
   | [] -> None
+  | ps when is_protective s0 -> ignore ps; None
   | ps -> Some (List.fold_left (fun m (_, start, count) -> max m (start + count)) 0 ps)
+
+(* the disk's FAT volume: where it starts, its sectors (its boot sector's) *)
+let fat_volume d =
+  match fat_base d with
+  | Some base ->
+    let bs = Block.read d base 1 in
+    let total = if u16 bs 19 <> 0 then u16 bs 19 else u32 bs 32 in
+    Some (base, total)
+  | None -> None
+
+(* a SATA disk's serial number, as its driver describes it (ahcid: "...,
+   serial SERIAL; sectors..."): what /etc/drivers/ahciwrite names *)
+let serial name =
+  match Ipc.describe name with
+  | d ->
+    let s = d.Ipc.summary in
+    let key = ", serial " in
+    let rec find i =
+      if i + String.length key > String.length s then None
+      else if String.sub s i (String.length key) = key then Some (i + String.length key)
+      else find (i + 1) in
+    (match find 0 with
+     | Some j ->
+       let e = try String.index_from s j ';' with Not_found -> String.length s in
+       let v = String.trim (String.sub s j (e - j)) in
+       if v = "" || v = "(none)" then None else Some v
+     | None -> None)
+  | exception _ -> None
 
 (* an ext2 volume labelled MYNOS on the whole disk or its first Linux
    partition (drives.ml's ext2_label) *)
@@ -243,15 +310,25 @@ let stop_services ~say dev =
    done it already) *)
 let mount_fat ~say dev =
   let at = "/mnt/" ^ dev and service = "fatfs-" ^ dev in
-  let mounted () = match Mount.call (Mount.Resolve at) with
-    | s, "", _ -> s = service && owner service <> None
-    | _ -> false | exception _ -> false in
-  if not (mounted ()) then begin
-    if owner service = None then
-      (try ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sbin/fatfs.byte"; dev |])
-       with Mynos.Error (_, c) -> bad "%s: fatfs not started: %s" dev (Mynos.error_name c));
-    if not (wait_for 150 mounted) then bad "%s: its FAT volume is not mounted at %s" dev at
-  end;
+  let state () = match Mount.call (Mount.Resolve at) with
+    | s, "", ro when s = service && owner service <> None -> if ro then `Read_only else `Mounted
+    | _ -> `No | exception _ -> `No in
+  let started = ref false in
+  let start () =
+    if not !started && owner service = None then begin
+      started := true;
+      try ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sbin/fatfs.byte"; dev |])
+      with Mynos.Error (_, c) -> bad "%s: fatfs not started: %s" dev (Mynos.error_name c)
+    end in
+  (* (a SATA disk holding MyNOS: the system's fatfs mounts it read only, a
+     fatfs that writes nothing: that one ended, ours started) *)
+  let rec go n =
+    match state () with
+    | `Mounted -> ()
+    | `Read_only when n > 0 -> stop_services ~say:(fun _ -> ()) dev; started := false; start (); Mynos.sleep 0.2; go (n - 1)
+    | `No when n > 0 -> start (); Mynos.sleep 0.2; go (n - 1)
+    | _ -> bad "%s: its FAT volume is not mounted at %s to be written" dev at in
+  go 150;
   say (Printf.sprintf "%s: mounted at %s" dev at);
   at
 

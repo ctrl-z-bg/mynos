@@ -50,9 +50,13 @@ let set_u32 b i v = set_u16 b i (v land 0xFFFF); set_u16 b (i + 2) (v lsr 16)
    service fatfs-DEVICE, mounted at /mnt/DEVICE while the drive is there
    (mynos-ewyy.3: a USB stick put in while MyNOS runs).
    fatfs.byte DEVICE boot: the same, as fatfs-boot at /boot: the partition a
-   Raspberry Pi or a PC starts from, beside an ext2 system's disk *)
+   Raspberry Pi or a PC starts from, beside an ext2 system's disk.
+   fatfs.byte DEVICE ro: as fatfs-DEVICE, mounted read only, and nothing
+   written to the device (a PC's own disk with MyNOS installed, seen from a
+   stick: Drives.watch, mynos-85gq) *)
 let only = if Array.length Sys.argv > 1 then Some Sys.argv.(1) else None
 let boot_partition = Array.length Sys.argv > 2 && Sys.argv.(2) = "boot"
+let read_only = Array.length Sys.argv > 2 && Sys.argv.(2) = "ro"
 let service_name = match only with Some _ when boot_partition -> "fatfs-boot" | Some d -> "fatfs-" ^ d | None -> "fatfs"
 
 (* the block service taken, and the disk. Ending with 0, without one, says so
@@ -74,20 +78,11 @@ let taken, dev =
        with e -> Mynos.log ("fatfs: ext2fs not started: " ^ Printexc.to_string e); exit 1)
 
 (* where the volume starts: sector 0 if the disk is the volume (mkfs.fat
-   on the whole disk: MyNOS's disk images), else the first FAT
-   partition of its partition table (an MBR: a real SD card's, which a
-   Raspberry Pi's firmware wants) *)
-let base =
-  let s0 = Bytes.of_string (Block.read dev 0 1) in
-  let volume = u16 s0 11 = 512 && List.mem (u8 s0 13) [1; 2; 4; 8; 16; 32; 64; 128]
-               && (u8 s0 16 = 1 || u8 s0 16 = 2) in
-  let rec first i =
-    if i = 4 then 0
-    else
-      let e = 446 + 16 * i in
-      if List.mem (u8 s0 (e + 4)) [0x01; 0x04; 0x06; 0x0B; 0x0C; 0x0E] then u32 s0 (e + 8)
-      else first (i + 1) in
-  if volume || u16 s0 510 <> 0xAA55 then 0 else first 0
+   on the whole disk: MyNOS's disk images), else the first FAT partition
+   of its partition table (an MBR: a real SD card's, which a Raspberry
+   Pi's firmware wants; a GPT: a PC's disk the imager installed MyNOS on,
+   its EFI system partition) *)
+let base = Option.value (Drives.fat_start dev) ~default:0
 
 let boot = Bytes.of_string (Block.read dev base 1)
 let bps = u16 boot 11
@@ -126,6 +121,11 @@ let read_sectors = Sectors.read sectors
    writes is told (write_file) *)
 let write_sectors = Sectors.write_owing sectors
 let write_data = Sectors.write sectors
+(* read only: nothing reaches the device (the mount refuses the writes
+   already; this, what the service would write by itself) *)
+let write_sectors, write_data =
+  if read_only then ((fun _ _ -> raise (Status denied)), (fun _ _ -> raise (Status denied)))
+  else (write_sectors, write_data)
 
 (* ---- the FAT ---- *)
 
@@ -175,8 +175,27 @@ let set_fat c v =
 let nameless : (int, unit) Hashtbl.t = Hashtbl.create 16
 let unname c = Hashtbl.replace nameless c (); fat_dirty c
 
+(* FAT32: the free-cluster hints become "unknown", as we change the FAT:
+   before its first change is written (not at the start: a disk only read
+   is not written; a PC's SATA disk takes writes once its driver has read
+   its switch, /etc/drivers/ahciwrite, on that disk: mynos-85gq) *)
+let fsinfo_unknown = ref (not fat32 || read_only)
+let fsinfo_invalidate () =
+  if not !fsinfo_unknown then begin
+    let fsinfo = u16 boot 48 in
+    if fsinfo > 0 && fsinfo < reserved then begin
+      let s = read_sectors fsinfo 1 in
+      if u16 s 0 = 0x5252 && u16 s 2 = 0x4161 then begin   (* "RRaA" *)
+        List.iter (fun o -> set_u16 s o 0xFFFF) [ 488; 490; 492; 494 ];
+        write_sectors fsinfo s
+      end
+    end;
+    fsinfo_unknown := true
+  end
+
 (* write the changed sectors of the FAT to every copy *)
 let flush_fat () =
+  if !dirty_list <> [] then fsinfo_invalidate ();
   let entry = if fat32 then 4 else 2 in
   List.iter (fun i ->
       let s = Bytes.sub fat (i * bps) bps in
@@ -220,18 +239,6 @@ let read_cluster c = read_sectors (cluster_lba c) spc
 let write_cluster c b = write_sectors (cluster_lba c) b
 let zero_cluster c = write_cluster c (Bytes.make cluster_bytes '\000')
 
-(* FAT32: the free-cluster hints become "unknown", as we change the FAT *)
-let () =
-  if fat32 then begin
-    let fsinfo = u16 boot 48 in
-    if fsinfo > 0 && fsinfo < reserved then begin
-      let s = read_sectors fsinfo 1 in
-      if u16 s 0 = 0x5252 && u16 s 2 = 0x4161 then begin   (* "RRaA" *)
-        List.iter (fun o -> set_u16 s o 0xFFFF) [ 488; 490; 492; 494 ];
-        write_sectors fsinfo s
-      end
-    end
-  end
 
 (* ---- time ---- *)
 
@@ -1224,7 +1231,9 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
         ({ caller with pid }, lazy (Identity.of_pid pid))
       | _ -> (caller, id) in
     Fsguard.guard caller ~service:service_name q;
-    if only = None then (Fsguard.secrets caller ~service:service_name q; Homes.guard homes (Lazy.force id) q);
+    if only = None then (Fsguard.secrets caller ~service:service_name q; Homes.guard homes (Lazy.force id) q)
+    (* (a disk with MyNOS installed, seen from a stick: its secrets nobody's) *)
+    else if read_only then Fsguard.secrets caller ~service:service_name q;
     if owing () && changes q then Fs.fail Fs.io;
     let answer : a = try
       (match q with
@@ -1362,7 +1371,17 @@ let say m = Mynos.log ("fatfs: " ^ m)
 
 let mount_and_watch dev_name =
   let at = if boot_partition then "/boot" else "/mnt/" ^ dev_name in
-  Drives.mount ~say at service_name ~ro:false;
+  (* (another fatfs of this drive's there first, the imager's or the
+     watch's: this one goes, and mounts nothing over that one's) *)
+  let rec ours n =
+    match List.find_opt (fun (name, _, _) -> name = service_name) (Mynos.registered ()) with
+    | Some (_, _, pid) -> pid = Mynos.getpid ()
+    | None -> n > 0 && (Mynos.sleep 0.05; ours (n - 1)) in
+  if not (ours 200) then begin
+    say (Printf.sprintf "%s: served by another fatfs already: this one ends" service_name);
+    exit 0
+  end;
+  Drives.mount ~say at service_name ~ro:read_only;
   let d = Block.connect ~service:dev_name () in
   let rec gone n =
     if n = 0 then true
