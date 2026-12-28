@@ -650,6 +650,8 @@ static tss_t * copyThread(process_descriptor_t * ddest,
   dest->timeToWake = 0;
   dest->sigDivert = 0;      /* (signals sent to the parent's thread: its own) */
   dest->futexIntr = 0;
+  dest->recvIntrAt = NULL;
+  dest->recvIntr = dest->sigHeld = 0;
   dest->prev = dest->next = NULL;
   dest->pid = pid;
   return dest;

@@ -174,7 +174,7 @@ static void act_in(int sig, int pid, int how, union sigval v, ucontext_t * given
 {
   struct sigaction a;
   uint32_t more, was;
-  int e = errno, main;
+  int e = errno, main, restart;
   pthread_mutex_lock(&lock);
   a = acts[sig];
   if ((handlers & BIT(sig)) && (a.sa_flags & SA_RESETHAND)) {
@@ -216,6 +216,9 @@ static void act_in(int sig, int pid, int how, union sigval v, ucontext_t * given
   /* (sent to this thread: its mask set, another record may come on top: the
      kernel hands one at a time until then, mynos-m3mx.9) */
   if (to_thread) mynos_faultCall(MYNOS_FAULTS_ACCEPT, 0, 0);
+  /* (a call it cut short starts again only with SA_RESTART: inside.h; the
+     handler's own calls set it, so what it was is kept) */
+  restart = __mynos_restart;
   if (a.sa_flags & SA_SIGINFO) {
     siginfo_t si;
     ucontext_t uc;
@@ -241,6 +244,7 @@ static void act_in(int sig, int pid, int how, union sigval v, ucontext_t * given
 #endif
     a.sa_sigaction(sig, &si, given ? given : &uc);
   } else a.sa_handler(sig);
+  __mynos_restart = restart && (a.sa_flags & SA_RESTART);
   /* one sent to this thread: from here to its record's end (faults.c's
      resume, or __mynos_thread_signals_run's next round) the thread counts as
      inside libmynos, so that the next ones are held, not handed on top of
@@ -275,6 +279,8 @@ static void act(int sig, int pid, int how, union sigval v) { act_in(sig, pid, ho
 volatile int __mynos_thread_signals;
 __thread volatile int __mynos_inside;
 __thread volatile unsigned int __mynos_thread_held;
+__thread volatile int __mynos_intr_next, __mynos_intr_window;   /* inside.h */
+__thread volatile int __mynos_restart = 1;
 static __thread int thread_from[NSIG_];
 
 static uint32_t thread_mask(void) { return gettid() == getpid() ? blocked : own_mask; }
@@ -298,6 +304,10 @@ int __mynos_thread_now(int sig, int from)
     __atomic_fetch_or(&__mynos_thread_held, BIT(sig), __ATOMIC_RELAXED);
     __mynos_held_new = 1;
     if (__mynos_waits_on) __atomic_fetch_add(__mynos_waits_on, 1, __ATOMIC_SEQ_CST);
+    /* on its way to a wait a signal may end (a pipe's read, inside.h): that
+       wait must not begin over it, so the kernel is told */
+    if (__mynos_intr_window && !((thread_mask() | thread_waits) & BIT(sig)))
+      mynos_faultCall(MYNOS_FAULTS_HELD, 0, 0);
     return 0;
   }
   return 1;
@@ -327,16 +337,71 @@ void __mynos_thread_act(int sig, int from, void * uc)
 
 /* the registers here, roughly, for a handler run after the thread left
    libmynos: where it is, not where the signal found it (on Linux too, a
-   thread in a call is seen "in the call") */
+   thread in a call is seen "in the call"). Its stack pointer is set where
+   the handler is called (run_held): below it nothing of the thread's is
+   live, as below a Linux handler's interrupted stack pointer once it runs
+   on its alternate stack (Wine's SIGUSR1 handler keeps a CONTEXT there:
+   with the frame address of here, it wrote over libmynos's own frames,
+   mynos-m3mx.21) */
 static __attribute__((noinline)) void here(ucontext_t * uc)
 {
   memset(uc, 0, sizeof *uc);
 #if defined(__x86_64__)
-  uc->uc_mcontext.gregs[REG_RSP] = (greg_t)__builtin_frame_address(0);
+  {
+    unsigned short cs, ss;
+    __asm__ ("movw %%cs, %0\n movw %%ss, %1" : "=r"(cs), "=r"(ss));
+    uc->uc_mcontext.gregs[REG_CSGSFS] = (greg_t)(cs | (unsigned long)ss << 48);
+  }
   uc->uc_mcontext.gregs[REG_RBP] = (greg_t)__builtin_frame_address(0);
   uc->uc_mcontext.gregs[REG_RIP] = (greg_t)__builtin_return_address(0);
 #endif
   to_set(thread_mask(), &uc->uc_sigmask);
+}
+
+void * __mynos_other_top(stack_t * u);                 /* faults.c */
+
+struct held_run { int sig, from; ucontext_t * uc; };
+static void held_act(struct held_run * h) { __mynos_thread_act(h->sig, h->from, h->uc); }
+
+#if defined(__x86_64__)
+/* f(arg) on the stack whose top is top (NULL: this one), the stack pointer
+   at the call written at *sp first: f's handler may use what is below it */
+void __mynos_on_stack(void (*f)(struct held_run *), struct held_run * arg, void * top, greg_t * sp)
+  __attribute__((visibility("hidden")));
+__asm__ (".pushsection .text\n.hidden __mynos_on_stack\n.globl __mynos_on_stack\n"
+         "__mynos_on_stack:\n"
+         "  movq %rsp, (%rcx)\n"          /* (its return address there, the caller's above) */
+         "  pushq %rbp\n"
+         "  movq %rsp, %rbp\n"
+         "  testq %rdx, %rdx\n"
+         "  jz 1f\n"
+         "  movq %rdx, %rsp\n"
+         "1:\n"
+         "  andq $-16, %rsp\n"
+         "  movq %rdi, %rax\n"
+         "  movq %rsi, %rdi\n"
+         "  callq *%rax\n"
+         "  movq %rbp, %rsp\n"
+         "  popq %rbp\n"
+         "  retq\n.popsection");
+#endif
+
+/* one held signal's handler: on the thread's alternate stack if it has one,
+   as a record's handler (faults.c: SA_ONSTACK or not) */
+static void run_held(int sig, int from)
+{
+  ucontext_t uc;
+  struct held_run h;
+  void * top;
+  here(&uc);
+  top = __mynos_other_top(&uc.uc_stack);
+  h.sig = sig; h.from = from; h.uc = &uc;
+#if defined(__x86_64__)
+  __mynos_on_stack(held_act, &h, top, &uc.uc_mcontext.gregs[REG_RSP]);
+#else
+  (void)top;
+  held_act(&h);
+#endif
 }
 
 /* inside.h, the thread's last lock of libmynos let go; pthread_sigmask: the
@@ -351,13 +416,11 @@ void __mynos_thread_signals_run(void)
   running_at = &frame;
   while (__mynos_inside == 0) {
     uint32_t m = __mynos_thread_held & ~thread_mask();
-    ucontext_t uc;
     int sig;
     if (!m) break;
     for (sig = 1; !(m & BIT(sig)); sig++) ;
     __atomic_fetch_and(&__mynos_thread_held, ~BIT(sig), __ATOMIC_RELAXED);
-    here(&uc);
-    __mynos_thread_act(sig, thread_from[sig], &uc);
+    run_held(sig, thread_from[sig]);
     __mynos_thread_done();              /* (act_in's raise: the next round here) */
   }
   running_at = loop_kept(was, &frame);

@@ -15,7 +15,9 @@
      registers a handler would have spoilt), allocate and check blocks,
      sleep, wait on a condition, take contended mutexes, read and write an
      eventfd, sem_post and sem_wait, block SIGUSR1 a while, sigtimedwait
-     for SIGUSR2, compute in a sigsetjmp that a handler may jump out of;
+     for SIGUSR2, compute in a sigsetjmp that a handler may jump out of,
+     write bytes to a pipe of their own and read them back (a read a signal
+     cuts short: mynos-m3mx.13);
    - a spawner makes short threads, one after the other, which do the same
      and end, so that signals go to threads that are ending, or gone;
    - 3 senders send SIGUSR1 and SIGUSR2 to any of them (tgkill, or
@@ -93,6 +95,7 @@ static __thread int me = -1;
 static __thread volatile int may_jump;
 static __thread sigjmp_buf jb;
 static __thread unsigned long seed;
+static __thread int wp[2], has_pipe;    /* the worker's own pipe */
 
 static unsigned long rnd(void)
 {
@@ -135,7 +138,7 @@ static void handler(int sig, siginfo_t * si, void * ctx)
 static void one(int efd)
 {
   int k = (int)(rnd() % 4), i, r;
-  switch (rnd() % 11) {
+  switch (rnd() % 12) {
   case 0: case 1: {
     unsigned long s = rnd(), a = calc(s, 20000), b = calc(s, 20000);
     if (a != b) add(&wrong_calc, 1);
@@ -215,6 +218,21 @@ static void one(int efd)
       may_jump = 0;
     }
     break;
+  case 11: {                            /* bytes through its pipe: each back, in order */
+    unsigned char b[32], c[32];
+    int n = 1 + (int)(rnd() % 32), got = 0;
+    if (!has_pipe) break;
+    for (i = 0; i < n; i++) b[i] = (unsigned char)rnd();
+    while ((r = (int)write(wp[1], b, n)) < 0 && errno == EINTR) ;
+    if (r != n) { add(&wrong_errno, 1); break; }
+    while (got < n) {
+      if ((r = (int)read(wp[0], c + got, n - got)) < 0 && errno == EINTR) continue;
+      if (r <= 0) { add(&wrong_errno, 1); break; }
+      got += r;
+    }
+    if (got == n && memcmp(b, c, n)) add(&wrong_mem, 1);
+    break;
+  }
   }
 }
 
@@ -225,7 +243,9 @@ static void * worker(void * a)
   seed = 0x1234567u + me * 7919u;
   stack_at[me] = &efd;
   tids[me] = gettid();
+  has_pipe = pipe(wp) == 0;
   while (!stop) { one(efd); add(&progress[me], 1); }
+  if (has_pipe) { close(wp[0]); close(wp[1]); }
   close(efd);
   add(&ended_w, 1);
   return NULL;
@@ -278,18 +298,21 @@ static void * sender(void * a)
 }
 
 /* One signal at a time to a thread that does nothing but wait, without a
-   timeout, in sigwait (kind 0) or in an eventfd's read (kind 1: its handler
-   runs, the read ends with EINTR): each sent a moment after the one before
+   timeout, in sigwait (kind 0), in an eventfd's read (kind 1: its handler
+   runs, the read ends with EINTR) or in a pipe's read (kind 2: the same, a
+   request to tmpfs given up, mynos-m3mx.13): each sent a moment after the one before
    was taken, so that many arrive while the thread goes from its last look at
    the held signals to its sleep. None may stay held while it sleeps: a
    signal not taken in half a second is one lost (another is sent then, to
    go on) */
 static volatile int w_end, w_tid;
+static int w_pipe[2] = { -1, -1 };      /* kind 2's */
 
 static void * waits(void * a)
 {
-  int kind = (int)(long)a, sig, efd = eventfd(0, 0);
+  int kind = (int)(long)a, sig, efd = eventfd(0, 0), * p = w_pipe;
   uint64_t v;
+  char c;
   sigset_t m;
   sigemptyset(&m); sigaddset(&m, SIGUSR1);
   if (kind == 0) pthread_sigmask(SIG_BLOCK, &m, NULL);
@@ -297,6 +320,7 @@ static void * waits(void * a)
   w_tid = gettid();
   while (!w_end)
     if (kind == 0) { if (sigwait(&m, &sig) == 0 && sig == SIGUSR1) add(&w_got, 1); }
+    else if (kind == 2) { if (read(p[0], &c, 1) == 1) break; }
     else if (read(efd, &v, sizeof v) == sizeof v) break;
   close(efd);
   return NULL;
@@ -307,6 +331,10 @@ static void lost_ones(int kind, const char * what, int secs)
   pthread_t t;
   long n = 0, lost = 0, end = ms_now() + secs * 1000L, got, until;
   w_end = w_tid = 0; w_got = 0; seed = 4242 + kind;
+  if (kind == 2 && pipe(w_pipe) < 0) {   /* (the SMP lane: no tmpfs, no pipes; dyn's has them) */
+    printf("thsig: %s: no pipes here, not tried\n", what);
+    return;
+  }
   pthread_create(&t, NULL, waits, (void *)(long)kind);
   while (!w_tid) usleep(1000);
   while (ms_now() < end && lost < 8) {
@@ -328,7 +356,9 @@ static void lost_ones(int kind, const char * what, int secs)
   tgkill(getpid(), w_tid, SIGUSR1);
   usleep(100000);
   if (w_got >= 0) tgkill(getpid(), w_tid, SIGUSR1);
+  if (kind == 2 && write(w_pipe[1], "e", 1) < 0) ;   /* (a read that no signal ends: ended so) */
   pthread_join(t, NULL);
+  if (kind == 2) { close(w_pipe[0]); close(w_pipe[1]); }
   printf("thsig: %s: %ld sent one at a time, %ld lost\n", what, n, lost);
   check(what, lost == 0);
 }
@@ -375,6 +405,7 @@ static int run(int secs)
   if (part != 'l' && part != 'k') {   /* (the waits' are sent to a thread) */
     lost_ones(0, "none lost on the way into sigwait", 5);
     lost_ones(1, "none lost on the way into an eventfd's read", 5);
+    lost_ones(2, "none lost on the way into a pipe's read", 5);
     if (part == 'w') return failed != 0;
   }
 

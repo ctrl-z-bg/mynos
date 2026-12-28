@@ -31,6 +31,7 @@
 #include "kutils.h"
 #include "sem.h"
 #include "sched.h"
+#include "fault.h"
 
 void initIPC() {
   initPortTable();
@@ -141,11 +142,60 @@ int32_t __OS_ipc_send(int32_t c, void * start, uint32_t size,
   return 0;
 }
 
+/* ---- a receive that a signal may end (MYNOS_IPC_INTR: doc/decisions/
+   signals.md, "A thread waiting for a service", mynos-m3mx.13) ----
+
+   On Linux a read that waits is cut short by a signal, nothing read; here
+   the read is a request to a service, whose answer may already be on its
+   way. So such a receive ends only while no answer is there, and its
+   channel is freed in the same step, under the big lock: the service's
+   answer, sent after, fails (MYNOS_ERR_BROKEN) and it keeps what it would
+   have given (tmpfs gives a pipe's bytes back). A free by the program
+   instead would come too late: freeChannel releases a sender that waits as
+   if its message had been taken. */
+
+extern int32_t __OS_ipc_freeChannel(int32_t c);
+#ifdef ARCH_FAULT_DIVERT
+int fault_handling(tss_t * t, vaddr_t sp);     /* fault.c: one record at a time */
+#endif
+
+static int32_t recv_given_up(int32_t c, unichannel_t * rc)
+{
+  UNLOCK_CHANNEL(rc);
+  __OS_ipc_freeChannel(c);
+  return MYNOS_ERR_INTR;
+}
+
+/* fault.c, a signal sent to thread t: if t waits in such a receive, its
+   wait ends (the receive then gives up, unless an answer came first). 1 if
+   so, or if the signal is to wait (t handles a record: one at a time) */
+int ipcInterrupt(tss_t * t)
+{
+#ifdef ARCH_FAULT_DIVERT
+  unichannel_t * rc = t->recvIntrAt;
+  if (rc == NULL || !isReadEnd(t->recvIntrCh, rc) || rc->waiter != t ||
+      rc->sem == -1 || t->recvIntr)
+    return 0;
+  if (fault_handling(t, t->futexUserSp)) return 1;
+  /* (a timer that woke it already: it is on its way back, with nothing) */
+  if (rc->timed && timerQueueExtractThread(t) == NULL) return 1;
+  rc->sem = -1;
+  t->recvIntr = 1;
+  KSTAT_WAKE(KSTAT_RECV, privV(t));
+  sched_wake_soon(t);
+  return 1;
+#else
+  (void)t;
+  return 0;
+#endif
+}
+
 int32_t __OS_ipc_recv(int32_t c, mynos_msg_t * mmsg, 
 		      void * shortmsg, uint32_t flags, uint32_t timeout) {
   unichannel_t * rc;
   msg_t * msg;
   int timeron = (timeout > 0);
+  int intr = 0, held = 0;
 
   /* the kernel writes the message's description there: the receiver's
      own memory, not the kernel's */
@@ -164,28 +214,56 @@ int32_t __OS_ipc_recv(int32_t c, mynos_msg_t * mmsg,
   // else lock it!
   LOCK_CHANNEL(rc);
 
+#ifdef ARCH_FAULT_DIVERT
+  /* (one that a signal may end, in a program that takes signals by thread:
+     what libmynos held for it is for this receive, whatever it finds) */
+  if ((flags & MYNOS_IPC_INTR) && processTable[currProcess]->sigByThread) {
+    extern struct frame * current_frame;
+    intr = 1;
+    held = currThread->sigHeld;
+    currThread->sigHeld = 0;
+    currThread->futexUserSp = current_frame ? FRAME_SP(current_frame) : 0;
+  }
+#endif
+
   msg = nextMsg(rc);
 
   // if no more message then check if channel is broken, otw wait
   if (msg == NULL) {
     if (isChannelBroken(c)) { UNLOCK_CHANNEL(rc); return MYNOS_ERR_BROKEN; }
+#ifdef ARCH_FAULT_DIVERT
+    /* a signal for it already: sent on its way here and not handed yet
+       (futexWait's case), or held by libmynos since its request began */
+    if (intr && (held || (currThread->sigDivert &&
+                          !fault_handling(currThread, currThread->futexUserSp))))
+      return recv_given_up(c, rc);
+#endif
     rc->sem = currThread->privSem;
     rc->waiter = currThread;
     rc->timed = timeron;
+    if (intr) { currThread->recvIntrAt = rc; currThread->recvIntrCh = c; }
     
     // timer on?
     if (timeron)
       timerQueueInsert(currThread, timeout);
 
     privP();
+    currThread->recvIntrAt = NULL;
 
     /* the channel freed while it waited (another thread of the process
        closed this end, then the other side its own, which woke it): rc is
        no longer ours, its block may be anything's by now. UNLOCK_CHANNEL's
        0 was written there: in the middle of another channel, or of a
        region of some process's memory (mynos-85zk.2.5) */
-    if (!isReadEnd(c, rc)) return MYNOS_ERR_BROKEN;
+    if (!isReadEnd(c, rc)) { currThread->recvIntr = 0; return MYNOS_ERR_BROKEN; }
 
+    /* a signal ended the wait (ipcInterrupt: no longer waiting, off the
+       timer queue): the answer if it came meanwhile, else given up */
+    if (currThread->recvIntr) {
+      currThread->recvIntr = 0;
+      msg = nextMsg(rc);
+      if (msg == NULL) return recv_given_up(c, rc);
+    } else {
     /* the timer woke it (no sender did: a sender sets sem to -1), so
        nothing came: no longer waiting. Else a sender took it off the
        timer queue already */
@@ -197,6 +275,7 @@ int32_t __OS_ipc_recv(int32_t c, mynos_msg_t * mmsg,
     }
 
     msg = nextMsg(rc);
+    }
   }
 
   if (msg == NULL) { UNLOCK_CHANNEL(rc); return MYNOS_ERR_BROKEN; }

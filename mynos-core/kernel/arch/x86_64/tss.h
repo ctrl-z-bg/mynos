@@ -89,8 +89,16 @@ typedef struct {
   int futexIntr;
   /* the last signal record handed to it, while it may still be handling it
      (0: none; fault.c, fault_handling), and its stack pointer as its futex
-     wait began (lthreads.c) */
+     wait, or a receive a signal may end, began (lthreads.c, ipc.c) */
   vaddr_t sigRecordAt, futexUserSp;
+  /* a receive a signal may end (ipc.c, MYNOS_IPC_INTR): the channel's end it
+     waits at (NULL: none) and that channel's id (the end looked at through
+     it: freed meanwhile, it is not); 1 once a signal ended that wait; 1 once
+     libmynos said it holds one sent to the thread (MYNOS_FAULTS_HELD), till
+     such a receive begins */
+  void * recvIntrAt;
+  int32_t recvIntrCh;
+  int recvIntr, sigHeld;
 } tss_t;
 
 #define THREAD_SPACE(T)        ((paddr_t)(T)->cr3)

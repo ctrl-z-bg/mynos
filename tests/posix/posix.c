@@ -3259,6 +3259,10 @@ static volatile long ts_hit_ms;
 static volatile int ts_forked;
 static char * ts_alt;
 static int ts_pipe[2];
+static volatile int ts_nest_in, ts_nest_c;
+static void ts_start(void * (*f)(void *), void * arg);
+static int ts_wait(int ms);
+static volatile sig_atomic_t ts_go;
 
 static void ts_handler(int sig, siginfo_t * si, void * ctx)
 {
@@ -3273,6 +3277,19 @@ static void ts_handler(int sig, siginfo_t * si, void * ctx)
   case 3: ts_suspended = 1; while (!ts_resume) ; ts_suspended = 0; break;   /* SuspendThread's way */
   case 4: case 8: siglongjmp(ts_jump, 1);
   case 7: if (write(ts_pipe[1], "y", 1) == 1) ts_hw++; break;     /* the same descriptor */
+  case 16: {                            /* Wine's SIGUSR1 in a call: a CONTEXT below the stack pointer */
+    char here;
+    char * sp = (char *)u->uc_mcontext.gregs[REG_RSP];
+    ts_on_alt = &here >= ts_alt && &here < ts_alt + 65536 ? 1 : 2;
+    if (ts_on_alt == 1 && sp) memset(sp - 128 - 4096, 0xAA, 4096);
+    break;
+  }
+  case 13: {                            /* Wine's: the handler reads the pipe its thread waited at */
+    char c = 0;
+    ts_nest_in = 1;
+    ts_nest_c = read(ts_pipe[0], &c, 1) == 1 ? c : -1;
+    break;
+  }
   case 10: {                                                      /* a fork in the handler */
     pid_t c = fork();
     int st = 0;
@@ -3361,13 +3378,144 @@ static void * ts_blocked(void * a)
   return NULL;
 }
 
+/* a thread in a pipe's read (mynos-m3mx.13): its first read's end (1 a
+   byte, 2 EINTR, 3 else), the byte it got (the second read's, after an
+   EINTR); with a (1), SIGUSR1 blocked in it, and ts_result the handlers run
+   once it unblocks */
+static volatile int ts_rd1, ts_rd2, ts_rdone;
 static void * ts_reader(void * a)
 {
-  char c;
+  char c = 0;
+  ssize_t r;
+  sigset_t m;
+  sigemptyset(&m); sigaddset(&m, SIGUSR1);
+  if (a) pthread_sigmask(SIG_BLOCK, &m, NULL);
+  ts_ready = 1;
+  r = read(ts_pipe[0], &c, 1);
+  ts_rd1 = r == 1 ? 1 : r < 0 && errno == EINTR ? 2 : 3;
+  if (r != 1) r = read(ts_pipe[0], &c, 1);
+  ts_rd2 = r == 1 ? c : -1;
+  if (a) { pthread_sigmask(SIG_UNBLOCK, &m, NULL); ts_result = ts_hits; }
+  ts_rdone = 1;
+  return NULL;
+}
+
+/* a thread on its alternate stack's watch, in a pipe's read (SA_RESTART) or
+   with SIGUSR1 blocked: 1 if its own variables are as they were after the
+   handler ran (ts_phase 16: Wine's handler, which writes below the stack
+   pointer of its context, mynos-m3mx.21) */
+static void * ts_alt_reader(void * a)
+{
+  volatile unsigned long canary[64];
+  stack_t st;
+  sigset_t m;
+  char c = 0;
+  int i, ok = 1;
+  ssize_t r = 1;
+  st.ss_sp = ts_alt; st.ss_size = 65536; st.ss_flags = 0;
+  sigaltstack(&st, NULL);
+  for (i = 0; i < 64; i++) canary[i] = 0x5a5a0000UL + i;
+  sigemptyset(&m); sigaddset(&m, SIGUSR1);
+  if (a) pthread_sigmask(SIG_BLOCK, &m, NULL);
+  ts_ready = 1;
+  if (a) { while (!ts_go) ; pthread_sigmask(SIG_UNBLOCK, &m, NULL); }   /* (run here, held) */
+  else r = read(ts_pipe[0], &c, 1);
+  for (i = 0; i < 64; i++) ok &= canary[i] == 0x5a5a0000UL + i;
+  st.ss_flags = SS_DISABLE;
+  sigaltstack(&st, NULL);
+  ts_result = ok && r == 1;
+  ts_done = 1;
+  return NULL;
+}
+
+/* in a forked child: what ts_alt_reader found, how (0: well, 1: not on its
+   alternate stack, 2: its variables changed, 3: no handler) */
+static int ts_alt_child(int blocked)
+{
+  if ((ts_alt = malloc(65536)) == NULL) return 6;        /* (the child's own) */
+  ts_on_alt = 0; ts_go = 0;
+  ts_start(ts_alt_reader, blocked ? (void *)1 : NULL);
+  usleep(20000);
+  pthread_kill(ts_target, SIGUSR1);
+  usleep(20000);
+  if (blocked) ts_go = 1;
+  else if (write(ts_pipe[1], "s", 1) != 1) return 4;
+  if (!ts_wait(3000)) return 5;
+  pthread_join(ts_target, NULL);
+  return !ts_on_alt ? 3 : ts_on_alt != 1 ? 1 : ts_result != 1 ? 2 : 0;
+}
+
+/* (a reader that may not have ended: bytes enough to end it, then joined) */
+static void ts_reader_end(void)
+{
+  long end = ms_now() + 2000;
+  while (!ts_rdone && ms_now() < end) usleep(1000);
+  if (!ts_rdone && write(ts_pipe[1], "!!", 2) < 0) ;
+  pthread_join(ts_target, NULL);
+}
+
+/* a pipe read as a stream under a flood of signals (ts_phase 15): every
+   byte there, in order; the reads a handler cut short counted (EINTR) */
+#define TS_STREAM 200000
+static volatile int ts_flood_stop;
+static volatile long ts_stream_bad, ts_stream_eintr;
+static void * ts_stream_reader(void * a)
+{
+  unsigned char b[64];
+  long got = 0;
+  unsigned long k = 1;
   (void)a;
   ts_ready = 1;
-  ts_result = read(ts_pipe[0], &c, 1) == 1;
+  while (got < TS_STREAM) {
+    ssize_t r, i;
+    k = k * 1103515245 + 12345;
+    r = read(ts_pipe[0], b, 1 + ((k >> 16) & 63));
+    if (r < 0 && errno == EINTR) { ts_stream_eintr++; continue; }
+    if (r <= 0) { ts_stream_bad = -1000 - (r == 0 ? 999 : errno); break; }
+    for (i = 0; i < r; i++, got++)
+      if (b[i] != (unsigned char)(got * 7)) { if (!ts_stream_bad) ts_stream_bad = got + 1; }
+  }
+  ts_result = (unsigned long)got;
+  ts_done = 1;
   return NULL;
+}
+
+static void * ts_flooder(void * a)
+{
+  (void)a;
+  while (!ts_flood_stop) { pthread_kill(ts_target, SIGUSR1); usleep(30); }
+  return NULL;
+}
+
+/* the stream written in pieces of 1 to 100 bytes while the reader is
+   flooded: 1 if every byte came, in order, within 60 s */
+static int ts_stream(void)
+{
+  unsigned char b[100];
+  long put = 0, t0 = ms_now();
+  unsigned long k = 7;                  /* (unsigned: a piece of 1 to 100, never below) */
+  pthread_t fl;
+  ts_stream_bad = ts_stream_eintr = 0;
+  ts_flood_stop = 0;
+  ts_start(ts_stream_reader, NULL);
+  pthread_create(&fl, NULL, ts_flooder, NULL);
+  while (put < TS_STREAM) {
+    long n, i;
+    k = k * 1103515245 + 12345;
+    n = 1 + ((k >> 16) % 100);
+    if (n > TS_STREAM - put) n = TS_STREAM - put;
+    for (i = 0; i < n; i++) b[i] = (unsigned char)((put + i) * 7);
+    if (write(ts_pipe[1], b, n) != n) { if (errno == EINTR) continue; break; }
+    put += n;
+  }
+  ts_wait(60000);
+  ts_flood_stop = 1;
+  pthread_join(fl, NULL);
+  if (!ts_done && write(ts_pipe[1], b, sizeof b) < 0) ;
+  pthread_join(ts_target, NULL);
+  fprintf(stderr, "posix: (a pipe's stream, flooded: %lu of %d read, %ld cut short, %d handlers, bad %ld, %ld ms)\n",
+          (unsigned long)ts_result, TS_STREAM, (long)ts_stream_eintr, (int)ts_hits, (long)ts_stream_bad, ms_now() - t0);
+  return ts_result == TS_STREAM && ts_stream_bad == 0;
 }
 
 static volatile int ts_eintr, ts_errno;
@@ -3404,7 +3552,9 @@ static void * ts_read_jump(void * a)
   ts_ready = 2;
   while ((r = read(ts_pipe[0], &c, 1)) < 0 && errno == EINTR) ;
   ts_errno = r < 0 ? errno : c;
-  ts_result = r == 1 && c == 'b' ? 88 : 89;   /* the same descriptor again */
+  /* the same descriptor again: the read jumped out of took nothing, so this
+     one has its byte (mynos-m3mx.13: the handler runs during the read) */
+  ts_result = r == 1 && c == 'a' ? 88 : 89;
   return NULL;
 }
 
@@ -3449,8 +3599,6 @@ static int fl_child(void)
   return fl_runs > 0 && fl_deepest < 65536 ? 0 : 1;
 }
 
-static void ts_start(void * (*f)(void *), void * arg);
-
 /* a thread waiting, in kind's way (tw_run): a signal sent to it either
    ends the call, libmynos's waits, with EINTR as Linux's do, its handler
    run first; or runs while the program's own wait (a futex) goes on */
@@ -3493,6 +3641,7 @@ static void * tw_wait(void * a)
   case 7: while ((tw_r = sem_wait(&tw_sem)) < 0 && errno == EINTR) ; break;
   case 8: tw_r = pthread_join(tw_other, NULL); break;
   case 9: tw_r = pause(); break;
+  case 10: { char c; tw_r = (int)read(tw_pipe[0], &c, 1); break; }   /* (mynos-m3mx.13) */
   }
   tw_errno = errno;
   tw_ms = ms_now() - t0;
@@ -3503,7 +3652,6 @@ static void * tw_wait(void * a)
 
 /* a signal held for the thread (it blocks it), run at the unblock by a handler
    that jumps out; again and again: the next one must be run too */
-static volatile sig_atomic_t ts_go;
 static void * ts_held_jump(void * a)
 {
   static volatile int n;
@@ -3634,17 +3782,104 @@ static void thread_signals(void)
   if (ts_result != 3) fprintf(stderr, "posix: (jumped out of %lu held signals of 3)\n", (unsigned long)ts_result);
   check("  siglongjmp out of a held one's handler, three times", ts_result == 3);
 
-  /* a thread in a read: given it when the read returns */
+  /* a thread in a pipe's read (mynos-m3mx.13; mynos-m3mx.9 gave it the
+     signal only when the read returned): cut short as on Linux, the handler
+     during the wait, nothing taken from the pipe */
   ts_phase = 6; ts_hits = 0;
   if (pipe(ts_pipe) == 0) {
+    ts_rd1 = ts_rd2 = ts_rdone = 0;
     ts_start(ts_reader, NULL);
     usleep(20000);
     pthread_kill(ts_target, SIGUSR1);
-    usleep(100000);
+    { long end = ms_now() + 2000; while (!ts_rd1 && ms_now() < end) usleep(1000); }
     i = ts_hits;
     if (write(ts_pipe[1], "a", 1) != 1) i = -1;
-    pthread_join(ts_target, NULL);
-    check("  in a read: not cut short, given it after", i == 0 && ts_result == 1 && ts_hits == 1);
+    ts_reader_end();
+    if (!(i == 1 && ts_rd1 == 2 && ts_rd2 == 'a'))
+      fprintf(stderr, "posix: (a pipe's read: handlers %d before the byte, the read %d, then %d)\n", i, (int)ts_rd1, (int)ts_rd2);
+    check("  in a pipe's read: cut short (EINTR), the handler during it", i == 1 && ts_rd1 == 2);
+    check("  nothing taken from the pipe: the next read has the byte", ts_rd2 == 'a');
+
+    /* with SA_RESTART the read goes on after the handler */
+    a.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigaction(SIGUSR1, &a, NULL);
+    ts_hits = 0; ts_rd1 = ts_rd2 = ts_rdone = 0;
+    ts_start(ts_reader, NULL);
+    usleep(20000);
+    pthread_kill(ts_target, SIGUSR1);
+    { long end = ms_now() + 2000; while (!ts_hits && ms_now() < end) usleep(1000); }
+    usleep(20000);
+    i = ts_hits * 10 + ts_rd1;          /* (10: handled, the read still waiting) */
+    if (write(ts_pipe[1], "b", 1) != 1) i = -1;
+    ts_reader_end();
+    if (!(i == 10 && ts_rd1 == 1 && ts_rd2 == 'b'))
+      fprintf(stderr, "posix: (SA_RESTART: %d, the read %d, %d)\n", i, (int)ts_rd1, (int)ts_rd2);
+    check("  with SA_RESTART: the handler during it, the read going on", i == 10 && ts_rd1 == 1 && ts_rd2 == 'b');
+
+    /* the handler reads the same pipe (Wine's SuspendThread: its handler
+       waits at the pipe its thread was waiting at): it gets the byte that
+       comes, the read it interrupted the next */
+    ts_phase = 13; ts_hits = 0; ts_nest_in = 0; ts_nest_c = 0;
+    ts_rd1 = ts_rd2 = ts_rdone = 0;
+    ts_start(ts_reader, NULL);
+    usleep(20000);
+    pthread_kill(ts_target, SIGUSR1);
+    { long end = ms_now() + 2000; while (!ts_nest_in && ms_now() < end) usleep(1000); }
+    usleep(20000);
+    i = ts_nest_in;
+    if (write(ts_pipe[1], "n", 1) != 1) i = -1;
+    { long end = ms_now() + 2000; while (!ts_nest_c && ms_now() < end) usleep(1000); }
+    if (write(ts_pipe[1], "o", 1) != 1) i = -1;
+    ts_reader_end();
+    if (!(i == 1 && ts_nest_c == 'n' && ts_rd1 == 1 && ts_rd2 == 'o'))
+      fprintf(stderr, "posix: (a read in the handler: in it %d, it got %d, the thread's read %d, %d)\n",
+              i, (int)ts_nest_c, (int)ts_rd1, (int)ts_rd2);
+    check("  the handler reading the same pipe: its byte, then the thread's", i == 1 && ts_nest_c == 'n' &&
+          ts_rd1 == 1 && ts_rd2 == 'o');
+
+    /* a held one's handler (after the read cut short; at an unblock) on the
+       thread's sigaltstack, as a record's; nothing of the thread's below the
+       stack pointer its context gives (Wine's SIGUSR1 in a call keeps its
+       CONTEXT there: mynos-m3mx.21). In a child: a stack written over ends it */
+    ts_phase = 16;
+    a.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
+    sigaction(SIGUSR1, &a, NULL);
+    for (i = 0; i < 2; i++) {
+      pid_t c = fork();
+      int cs = -1;
+      if (c == 0) _exit(ts_alt_child(i));
+      if (c > 0) waitpid(c, &cs, 0);
+      if (cs) fprintf(stderr, "posix: (a held one on the sigaltstack, %s: %x)\n", i ? "at an unblock" : "after a read", cs);
+      check(i ? "  held, run at its unblock: on the sigaltstack, the thread's stack whole"
+              : "  held, run after a read: on the sigaltstack, the thread's stack whole", cs == 0);
+    }
+    a.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigaction(SIGUSR1, &a, NULL);
+
+    /* blocked in the thread: the read not cut short, the handler at the
+       unblock */
+    ts_phase = 6; ts_hits = 0; ts_rd1 = ts_rd2 = ts_rdone = 0;
+    ts_start(ts_reader, (void *)1);
+    usleep(20000);
+    pthread_kill(ts_target, SIGUSR1);
+    usleep(100000);
+    i = ts_hits * 10 + ts_rd1;
+    if (write(ts_pipe[1], "c", 1) != 1) i = -1;
+    ts_reader_end();
+    check("  blocked in the thread: the read not cut short, run at its unblock", i == 0 && ts_rd1 == 1 &&
+          ts_rd2 == 'c' && ts_result == 1);
+
+    /* a stream under a flood: whether the answer or the signal came first,
+       no byte lost or doubled */
+    ts_phase = 15; ts_hits = 0;
+    a.sa_flags = SA_SIGINFO;
+    sigaction(SIGUSR1, &a, NULL);
+    check("  a pipe's stream under a flood of signals: every byte, in order", ts_stream() && ts_stream_eintr > 0);
+    a.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigaction(SIGUSR1, &a, NULL);
+    check("  the same with SA_RESTART: no read cut short", ts_stream() && ts_stream_eintr == 0 && ts_hits > 100);
+    a.sa_flags = SA_SIGINFO;
+    sigaction(SIGUSR1, &a, NULL);
 
     /* (Cesare's) one descriptor read and written in a loop, the handler
        writing to it too, thousands of times: no lock waited for by its own
@@ -3680,7 +3915,7 @@ static void thread_signals(void)
     if (write(ts_pipe[1], "b", 1) != 1) ts_result = 2;
     pthread_join(ts_target, NULL);
     if (ts_result != 88) fprintf(stderr, "posix: (the second read: %lu, %d, phase %d)\n", (unsigned long)ts_result, (int)ts_errno, (int)ts_ready);
-    check("  siglongjmp out of one during a read, then a read again", ts_result == 88);
+    check("  siglongjmp out of one during a read, then a read again: nothing lost", ts_result == 88);
     close(ts_pipe[0]); close(ts_pipe[1]);
   }
 
@@ -3721,6 +3956,13 @@ static void thread_signals(void)
       ms = tw_run(2);
       pthread_join(ts_target, NULL);
       tw_check("  in poll: handler at once, EINTR", ms, ms >= 0 && ms < 300 && tw_r == -1 && tw_errno == EINTR && tw_ms < 1000);
+      /* a pipe's read: a request to tmpfs, given up (mynos-m3mx.13) */
+      ms = tw_run(10);
+      { long end = ms_now() + 1500; while (!ts_done && ms_now() < end) usleep(1000); }
+      if (!ts_done && write(tw_pipe[1], "z", 1) < 0) ;          /* (not ended: let it go) */
+      pthread_join(ts_target, NULL);
+      tw_check("  in a pipe's read: handler at once, EINTR", ms, ms >= 0 && ms < 300 && ts_on_target == 1 &&
+            tw_r == -1 && tw_errno == EINTR && tw_ms < 1000);
       close(tw_pipe[0]); close(tw_pipe[1]);
     }
     if ((tw_efd = eventfd(0, 0)) >= 0) {

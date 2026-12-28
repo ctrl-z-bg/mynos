@@ -280,9 +280,20 @@ let rec serve_pipe node p =
   if !again then serve_pipe node p
   else if p.reads <> [] || p.writes <> [] then waited := true
 
+(* a read its program gave up (a signal cut it short: libmynos, the
+   kernel's MYNOS_IPC_INTR, mynos-m3mx.13): its channel freed at that end.
+   Its answer would fail and the bytes come back (sent, give_back); dropped
+   when another read comes, so that a thread interrupted many times at a
+   pipe nobody writes does not leave a read here each time *)
+let given_up ch =
+  match Mynos.channel_peer ch with
+  | _ -> false
+  | exception Mynos.Error _ -> (try Mynos.free_channel ch with Mynos.Error _ -> ()); true
+
 let pipe_read node p d ch fd max =
   let max = Stdlib.max 1 (min max Fs.io_max) in
-  p.reads <- p.reads @ [ { ch; fd; max; all = not d.knows } ];
+  p.reads <- List.filter (fun r -> not (given_up r.ch)) p.reads;
+  if not (given_up ch) then p.reads <- p.reads @ [ { ch; fd; max; all = not d.knows } ];
   serve_pipe node p
 
 let pipe_write node p d ch fd data =
