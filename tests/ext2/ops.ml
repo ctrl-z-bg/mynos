@@ -12,7 +12,9 @@
 let say fmt = Printf.printf (fmt ^^ "\n%!")
 let rec wait_for f n = f () || n > 0 && (Mynos.sleep 0.05; wait_for f (n - 1))
 let service n () = match Mynos.lookup n with _ -> true | exception Mynos.Error _ -> false
-let ocamlrun ?(io = false) a = Mynos.spawn ~io "ocamlrun" (Array.of_list ("ocamlrun" :: a))
+(* (FATFS_CHECK: fatfs compares the directories it keeps with the disk's after each change) *)
+let env = Array.append (Mynos.environment ()) [| "FATFS_CHECK=1" |]
+let ocamlrun ?(io = false) a = Mynos.spawn ~env ~io "ocamlrun" (Array.of_list ("ocamlrun" :: a))
 
 (* ---- the model: each path, a file's bytes or a folder ---- *)
 

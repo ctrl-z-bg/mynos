@@ -48,6 +48,27 @@ podman run --rm --platform linux/amd64 -v "$tree:/mynos:Z" -w /mynos \
 if [ $# -eq 0 ] && [ -x "$root/build/busybox-x86_64/busybox" ]; then
     "$root/tools/build-mynox.sh"
 fi
+# a whole build, where SDL 3 is built (ports/sdl3/build.sh x86_64): its
+# sdl3test into the tree, for the suite's sec_sdl3 (tests/sdl3). SDL 3
+# built again (incremental) when ports/sdl3's sources differ from those the
+# library was built from (ports/sdl3/sources.sh, a hash: the section must
+# never try an old driver); else sdl3test only linked again when the
+# tree's libmynos or sdl3test.c is newer than it (in the mynos-dosbox
+# container)
+if [ $# -eq 0 ] && [ -f "$root/build/sdl3-x86_64/inst/lib/libSDL3.a" ]; then
+    s=build/sdl3-x86_64/stage/sdl3test
+    if [ "$(cd "$root" && ports/sdl3/sources.sh)" != "$(cat "$root/build/sdl3-x86_64/inst/lib/libSDL3.sources" 2>/dev/null)" ]; then
+        (cd "$root" && ports/sdl3/build.sh x86_64 > build/sdl3-x86_64.rebuild.log 2>&1) ||
+            { echo "build-x86_64.sh: ports/sdl3/build.sh failed (build/sdl3-x86_64.rebuild.log)" >&2; exit 1; }
+    elif [ ! -x "$root/$s" ] || [ "$tree/mynos-lib/lib/libmynos.a" -nt "$root/$s" ] ||
+       [ "$root/ports/sdl3/sdl3test.c" -nt "$root/$s" ]; then
+        (cd "$root" && tools/in-container.sh dosbox sh -euc "f=build/sdl3-x86_64/inst/bin/sdl3-flags
+            x86_64-linux-musl-gcc -O2 -Wall ports/sdl3/sdl3test.c -o $s \$(\$f --cflags) \$(\$f --libs)
+            x86_64-linux-musl-strip $s")
+    fi
+    mkdir -p "$tree/build/sdl3-x86_64/stage"
+    cp "$root/$s" "$tree/$s"
+fi
 if [ $# -eq 0 ] && [ "${TOOLCHAIN:-1}" != 0 ]; then
     ARCH=x86_64 "$root/tools/build-toolchain-mynos.sh"
     ARCH=x86_64 BUILD=1 "$root/tools/toolchain-to-disk.sh"

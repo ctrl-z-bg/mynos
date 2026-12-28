@@ -1,0 +1,44 @@
+--- a/src/gui/sdlmain.cpp
++++ b/src/gui/sdlmain.cpp
+@@ -1842,6 +1842,33 @@
+ 
+ 
+ //extern void UI_Init(void);
++/* MyNOS: a user's first start (each has a home, the package is one for all): the
++   package's configuration in their ~/.dosbox, which mounts ~/dos as C:, and that
++   folder. What is there already is left as it is */
++#include <sys/stat.h>
++#include <fcntl.h>
++static void copy_new(std::string const & from, std::string const & to) {
++	char b[4096]; ssize_t n; int in, out;
++	if ((in = open(from.c_str(),O_RDONLY)) < 0) return;
++	if ((out = open(to.c_str(),O_WRONLY|O_CREAT|O_EXCL,0644)) >= 0) {
++		while ((n = read(in,b,sizeof b)) > 0) if (write(out,b,n) != n) break;
++		close(out);
++	}
++	close(in);
++}
++static void first_start(void) {
++	const std::string package = "/usr/local/pkg/dosbox/";
++	std::string path,file,dos = "~/dos";
++	struct stat st;
++	Cross::GetPlatformConfigDir(path);
++	Cross::GetPlatformConfigName(file);
++	if (stat((path + file).c_str(),&st) == 0 || stat((package + "dosbox.conf").c_str(),&st) != 0) return;
++	Cross::CreatePlatformConfigDir(path);
++	copy_new(package + "dosbox.conf",path + file);
++	Cross::ResolveHomedir(dos);
++	if (mkdir(dos.c_str(),0755) == 0) copy_new(package + "dos-readme.txt",dos + "/README.TXT");
++}
++
+ int main(int argc, char* argv[]) {
+ 	try {
+ 		CommandLine com_line(argc,argv);
+@@ -1969,6 +1996,7 @@
+ #endif
+ 	sdl.num_joysticks=SDL_NumJoysticks();
+ 
++	first_start();
+ 	/* Parse configuration files */
+ 	std::string config_file,config_path;
+ 	bool parsed_anyconfigfile = false;

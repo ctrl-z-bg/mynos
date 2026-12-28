@@ -544,8 +544,9 @@ type manifest = {
      ARGS", or "#!PROGRAM ARGS" for a program that tells its commands
      apart by their scripts' names, as zxspectrum and zx128) *)
   config : (string * string) list;
-  (* files of the package copied, if not there yet, to a place on /home/user
-     where its programs look (a configuration): path in the package, place *)
+  (* files of the package copied, if not there yet, to a place where its programs
+     look (a configuration), in /etc or (/home/user/X, ~/X) the home of who
+     installs: path in the package, place *)
   services : string list;
   (* its services: "PROGRAM ARGS" lines (PROGRAM in the package), started
      by init at each boot (/usr/local/pkg/services/NAME.rc), never as drivers *)

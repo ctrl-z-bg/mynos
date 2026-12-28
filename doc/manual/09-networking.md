@@ -387,6 +387,7 @@ https://github.com/ctrl-z-bg/mynos-packages.
 | `pkg search WORD` | the packages whose name, description or category has the word |
 | `pkg update` | read the index again |
 | `pkg upgrade` | read it, and install the newer versions of the installed packages |
+| `pkg check` | every installed package: bytecode, optimized or native, and whether its native programs are there and this MyNOS's; `-o` also tries compiling each one as `pkg optimize` would, nothing installed |
 
 The first command reads the index (`index.json`) and keeps a copy in
 `/usr/local/pkg/index.json`; `pkg update` reads it again, to see new

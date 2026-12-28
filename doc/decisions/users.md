@@ -194,7 +194,16 @@ another folder for them. Now:
   its next version), with a line of their own and not `Users.home ()`: a package's
   sources are compiled on the MyNOS that installs it, whose library may be from
   before. Left with it, on purpose: Minotaur (a story, and a file's contents in
-  it), a package's `config` (a place in its format), and sshd, which runs for no user.
+  it), and sshd, which runs for no user.
+- **A package's `config`** (mynos-t6ra.16): `/home/user/X` in a package is X in the home of
+  who installs, `HOME`; the first user's when the system does (a card's first boot, `sudo`
+  without a `HOME`, a package asked for by who is no administrator). Never in the home
+  of who asked: the system would follow a link left there. The other users' files are for the
+  program to make at their first start, as DOSBox does from its revision 2; it was the only
+  package with one.
+- **The second name stays for now**: packages published before still have it written in, and
+  so have disks in use (DOSBox's `mount c /home/user/dos`). It can go once the
+  packages are published again.
 - **An agent's task** has its files in the home of who asks, `~/agents/task-N`
   (2026-12-28, Cesare); those from other machines stay with the user whose agentd it
   is, the first one's as a rule. agentd is started by hand and is its user's, found by

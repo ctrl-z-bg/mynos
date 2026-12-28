@@ -32,7 +32,9 @@
 # too, before the command's arguments (#!: a program that tells its
 # commands apart by their names, as a bytecode package's); RUN,
 # the window the Packages window starts (PATH ARGS); CONFIG, files copied
-# where its programs look if not there yet, PATH:PLACE (PLACE on /home/user);
+# where its programs look if not there yet, PATH:PLACE (PLACE in /etc, or
+# /home/user/X, which is X in the home of who installs: the other users'
+# the program makes when they first start it);
 # SERVICES, one per line, "PATH ARGS", started by init at each boot (never
 # as drivers); PROVIDES, one per line, "NAME PROGRAM ARGS": a service of the
 # system's that the package provides in its place, if init.rc lets it (js:

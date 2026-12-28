@@ -70,6 +70,9 @@ stays in its history for ever.
    the package is removed. A program's own data stays in the package,
    found by an argument (`scummvm --extrapath=/disk/pkg/scummvm/data`,
    in its command's `#!!` line): no stale copy after an upgrade.
+   (Since there are several users: in `/etc`, or `/home/user/X`, which is X in
+   the home of who installs; the others' the program makes at their first
+   start. users.md, *A home is /home/NAME*; mynos-t6ra.16.)
 7. **Services** (`"services"`): `PROGRAM ARGS` lines, PROGRAM in the
    package. pkg writes `/disk/pkg/services/NAME.rc` (`start` lines) and
    starts them at once; `init` reads that directory at each boot, once
