@@ -2432,7 +2432,10 @@ assert len(m10) >= 2 and m10[0][1] <= 2 and m10[1][0] - m10[0][0] > 600, \
 # text is indented by its depth)
 # (at the row's upper edge: across its letters a long call left 599 of blue)
 assert any(sum(1 for x in range(90, 990) if px(g9, x, y) == 0x2D6CA2) > 800 for y in range(226, 520, 22)), "a call selected in the list"
-assert sum(1 for x in range(98, 900) if px(g9, x, 606) == 0x1A2228) > 20, "its details"
+# (the second line, the reply, is dark there; grey in the help shown with no call
+# selected. Not the title's row: a call of few letters left under 20 of it)
+def dark(img): return sum(1 for x in range(98, 900) for y in range(619, 636) if px(img, x, y) >> 16 < 0x48)
+assert dark(g9) > 20 and dark(g8) == 0, "its details"
 # the System window (content at 20,64): its layers, live
 def count(img, colour, x0, y0, x1, y1, step=2):
     return sum(1 for x in range(x0, x1, step) for y in range(y0, y1, step) if px(img, x, y) == colour)
