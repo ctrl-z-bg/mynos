@@ -47,11 +47,11 @@
  *    firmware's picture.
  *  - radeon_down (a session's end): every register written given back,
  *    so that the kernel's console is drawn on the firmware's setup again.
- *  - a hardware cursor (radeon_cursor, with /home/user/radeoncursor): a
+ *  - a hardware cursor (radeon_cursor, with /etc/drivers/radeoncursor): a
  *    64 x 64 ARGB image in the video memory after the picture.
  *
  * Every register written is logged, with its old value, and the old
- * values are kept: /home/user/noradeon turns it all off (the firmware's
+ * values are kept: /etc/drivers/noradeon turns it all off (the firmware's
  * stretched picture, as before).
  *
  * No AMD documentation: the register map is Linux's (MIT licence, AMD's
@@ -592,7 +592,7 @@ void radeon_probe(int fixed, int w, int h)
       "session's start: the surface at %lx (video memory %llx), %u pixels a row, %lu bytes; the scaler off; the "
       "cursor's image at +%lx\n", pick, aw, ah, t.ht, t.vt, w, h, cpu, surf, npitch, nbytes, cur_at);
   mynos_log("displayd: Radeon 1002:%04x: the panel's own mode %ux%u (the firmware's %dx%d scaled up): "
-            "at the session's start (/home/user/noradeon: kept as it is)\n", device, aw, ah, w, h);
+            "at the session's start (/etc/drivers/noradeon: kept as it is)\n", device, aw, ah, w, h);
 #undef REFUSE
 }
 
@@ -606,11 +606,10 @@ int radeon_session(void)
 int radeon_up(unsigned long phys, unsigned long pitch, int fw, int fh, int * w, int * h, unsigned long * out)
 {
   unsigned int o, i, det3_before, bad = 0;
-  struct stat st;
   if (trace_off || cand < 0 || native) return -1;
   say("the firmware's framebuffer %dx%d at %lx, %lu bytes a row\n", fw, fh, phys, pitch);
-  if (stat("/home/user/noradeon", &st) == 0) {
-    say("/home/user/noradeon: the firmware's picture kept\n");
+  if (mynos_switch("noradeon", NULL, 0) != NULL) {
+    say("/etc/drivers/noradeon: the firmware's picture kept\n");
     return -1;
   }
   o = crtc_off[cand];
@@ -696,11 +695,11 @@ int radeon_up(unsigned long phys, unsigned long pitch, int fw, int fh, int * w, 
   *w = (int)aw;
   *h = (int)ah;
   radeon_surface(out);
-  cur_wanted = stat("/home/user/radeoncursor", &st) == 0;
+  cur_wanted = mynos_switch("radeoncursor", NULL, 0) != NULL;
   cur_kind = -1;                               /* (its image drawn again) */
   if (cur_wanted && !cur_ok && !cur_checked) {
     cur_ok = 1;
-    say("cursor: wanted (/home/user/radeoncursor), its image at %lx (video memory %llx), checked at its first showing\n",
+    say("cursor: wanted (/etc/drivers/radeoncursor), its image at %lx (video memory %llx), checked at its first showing\n",
         cpu + cur_at, surf + cur_at);
   }
   return 0;
@@ -730,7 +729,7 @@ void radeon_down(void)
   give_back("the session's end");
 }
 
-/* ---- the async DMA engine (mynos-6hp8, with /home/user/radeondma) ----
+/* ---- the async DMA engine (mynos-6hp8, with /etc/drivers/radeondma) ----
 
    The GPU's copy engine copies displayd's composed rows into the screen,
    in place of the processor's memcpy through the aperture. From Linux's
@@ -814,8 +813,7 @@ static int dma_saved;
 
 int radeon_dma_wanted(void)
 {
-  struct stat st;
-  return native && stat("/home/user/radeondma", &st) == 0;
+  return native && mynos_switch("radeondma", NULL, 0) != NULL;
 }
 
 int radeon_dma_live(void) { return dma_on; }
@@ -911,7 +909,7 @@ int radeon_dma_up(unsigned long back_phys, unsigned long back_bytes, int w, int 
   unsigned int tmp, agp_top, agp_bot;
   unsigned long long lo, hi;
   if (!radeon_dma_wanted() || dma_on) return dma_on ? 0 : -1;
-  say("dma: /home/user/radeondma: the copy into the screen by the GPU's DMA engine (back %lx, %lu bytes, %dx%d; "
+  say("dma: /etc/drivers/radeondma: the copy into the screen by the GPU's DMA engine (back %lx, %lu bytes, %dx%d; "
       "the screen's rows %d pixels)\n", back_phys, back_bytes, w, h, fbw);
 #define DREFUSE(...) do { say("dma: " __VA_ARGS__); mynos_log("displayd: Radeon: no DMA engine: see radeon.txt\n"); \
                           radeon_dma_down(); return -1; } while (0)

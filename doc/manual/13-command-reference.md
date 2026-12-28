@@ -564,7 +564,7 @@ modes, and each window.
 
 **Description** `displayinfo` names the display's backend and what it
 does in hardware (video layers, windows as the controller's elements,
-planes...), the switches in `/home/user` that change it, then the screen:
+planes...), the switches that change it (files of `/etc/drivers`: 7.4), then the screen:
 the mode it is driven at and its own (from its EDID: its size, refresh and
 name). A screen driven at another mode than its own shows a scaled, perhaps
 distorted, picture. Then each window on the screen, bottom to top, and its

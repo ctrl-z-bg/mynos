@@ -54,7 +54,12 @@ let saver_write v =
       | Some (x, y) -> Printf.fprintf oc "%g %g\n" x y)
   with Sys_error _ -> ()
 
-(* the display's backend switches: the file, what it does *)
+(* the display's backend switches: the file, what it does. The machine's:
+   in /etc/drivers, an administrator's to change (mynos_switch, libmynos:
+   a disk from before may have them in the first user's home) *)
+let place = "/etc/drivers"
+let old_place = "/home/user"
+let may_change = lazy (not (Users.there ()) || Identity.admin (Identity.of_pid 0))
 let switches = [
   "nowinplanes", "Windows composed by displayd, not shown by the display controller itself (a Pi's)";
   "hvs5noscale", "A Pi 4's controller does not scale windows and layers: displayd does";
@@ -172,13 +177,20 @@ let () =
       (* the backend's switches *)
       section "The display's backend (from the next session)";
       List.iter (fun (f, what) ->
-          let path = Filename.concat (Users.home ()) f in
-          let on = exists path in
-          if Gui.button ~h:22 ui 16 (!y - 3) 50 (if on then "On" else "Off") then begin
-            (try if on then Sys.remove path else Save.with_open_bin path (fun _ -> ())
-             with Sys_error _ -> ());
-            st.message <- Printf.sprintf "%s %s: at the next session's start" f (if on then "off" else "on")
-          end;
+          let path = Filename.concat place f and before = Filename.concat old_place f in
+          let on = exists path || exists before in
+          if Gui.button ~h:22 ui 16 (!y - 3) 50 (if on then "On" else "Off") then
+            st.message <-
+              (if not (Lazy.force may_change) then f ^ ": an administrator's to change, it is the machine's"
+               else match
+                   if on then List.iter (fun p -> if exists p then Sys.remove p) [ path; before ]
+                   else begin
+                     if not (exists place) then Sys.mkdir place 0o755;
+                     Save.with_open_bin path (fun _ -> ())
+                   end
+                 with
+                 | () -> Printf.sprintf "%s %s: at the next session's start" f (if on then "off" else "on")
+                 | exception Sys_error m -> m);
           let used = Gui.paragraph ~colour:(if on then Gui.foreground else Gui.muted) ui 74 !y (w - 90) (f ^ ": " ^ what) in
           y := !y + max 26 (used + 8)) switches;
       y := !y + 8;

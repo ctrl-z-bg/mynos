@@ -5874,4 +5874,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   package it installs in /usr/local/pkgdb (+CONTENTS, +REQUIRED_BY, +INSTALLED_INFO...),
   and takes for installed the records it finds alone (pkg_add's): listed, their files kept
   theirs, removable. Lane g checks both.
-
+- **2026-12-28** — (branch `switches`) The drivers' switches (`noradeon`, `igfxwindows`,
+  `athnoht`, `rtobsd`...) are the machine's: `/etc/drivers/NAME`, an administrator's to
+  change (mynos-t6ra.14, doc/decisions/users.md); a disk from before keeps its own in the
+  first user's home, looked at second and said in the log. One function, `mynos_switch`
+  (libmynos), in displayd, jsd, athd and rt2860d; the Settings window writes them there.
+  tests/users/switches.py. The cards themselves (Radeon, Intel, Atheros, Ralink): not tried.

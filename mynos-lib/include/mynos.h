@@ -150,6 +150,11 @@ int mynos_consoleKeyScancodes(int on);
 /* write a line (printf format) to the kernel log: the serial log port, not
    the screen, once the system has started. For services' messages. */
 void mynos_log(const char * fmt, ...);
+/* a driver's switch (switch.c, mynos-t6ra.14): the path of its file,
+   /etc/drivers/NAME, or, on a disk from before, /home/user/NAME (looked at
+   second); NULL if there is none. The path is good until this thread's next
+   call. word (NULL: not wanted): the file's first word, "" if it is empty */
+const char * mynos_switch(const char * name, char * word, int size);
 
 /* EVENT RECORDER (doc/decisions/tracer.md, mynos-core/kernel/trace.h) */
 #define MYNOS_TRACE_START 0
