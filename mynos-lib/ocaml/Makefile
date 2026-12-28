@@ -263,8 +263,14 @@ textarea.cmo: textarea.ml textarea.cmi
 gui.cmi: gui.mli display.cmi clipboard.cmi
 	$(OCAMLC) -c gui.mli
 
-gui.cmo: gui.ml gui.cmi uifont.cmi users.cmi
+gui.cmo: gui.ml gui.cmi uifont.cmi users.cmi frame_rects.cmi
 	$(OCAMLC) -c gui.ml
+
+frame_rects.cmi: frame_rects.mli
+	$(OCAMLC) -c frame_rects.mli
+
+frame_rects.cmo: frame_rects.ml frame_rects.cmi
+	$(OCAMLC) -c frame_rects.ml
 
 # (not in mynos.cma: linked by the system's programs only, its primitive
 # not in 2.0's runtime: mynos-vpe1)
@@ -352,7 +358,7 @@ keysym.cmi: keysym.mli
 keysym.cmo: keysym.ml keysym.cmi
 	$(OCAMLC) -c keysym.ml
 
-MODULES = mynos.cmo person.cmo machine.cmo cpus.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo sectors.cmo fs.cmo console.cmo registry.cmo mount.cmo save.cmo identity.cmo users.cmo fsguard.cmo homes.cmo fslock.cmo net.cmo wifi.cmo usb.cmo gamepad.cmo pistat.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo keysym.cmo clipboard.cmo fontd.cmo uifont.cmo gui.cmo textarea.cmo power.cmo acpi.cmo supervisor.cmo svclog.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
+MODULES = mynos.cmo person.cmo machine.cmo cpus.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo sectors.cmo fs.cmo console.cmo registry.cmo mount.cmo save.cmo identity.cmo users.cmo fsguard.cmo homes.cmo fslock.cmo net.cmo wifi.cmo usb.cmo gamepad.cmo pistat.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo keysym.cmo clipboard.cmo fontd.cmo uifont.cmo frame_rects.cmo gui.cmo textarea.cmo power.cmo acpi.cmo supervisor.cmo svclog.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi

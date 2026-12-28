@@ -603,7 +603,9 @@ let present_damage (window : Display.window) ~x ~y ~w ~h =
 
 (* a frame drawn in [g] (run ~back:true), its changes shown: the rows that
    differ from the last one's ([last], a copy of it; None: all), by bands
-   of 16, copied to the window's pixels, and displayd told of them: most
+   of 16, each narrowed to the columns that differ (Frame_rects, mynos-r3lm:
+   a playhead's 1-pixel line down the window is a rectangle a few pixels
+   wide), copied to the window's pixels, and displayd told of them: most
    frames change little, or nothing (a tick), and it composed the whole
    window for each *)
 let whole = ref false
@@ -614,17 +616,19 @@ let rec present (window : Display.window) (g : Gfx.t) last =
     | Some (p : Gfx.t) when p.width = w && p.height = h -> (p, !whole)
     | _ -> let p = Gfx.create w h in last := Some p; (p, true) in
   let changed = if all then [ (0, h) ] else checked_bands g prev in
+  let rects = if all then [ (0, 0, w, h) ]
+    else Frame_rects.rects ~width:w g.Gfx.pixels g.Gfx.stride prev.Gfx.pixels prev.Gfx.stride changed in
   whole := false;
   unchanged := None;
-  if changed <> [] then
+  if rects <> [] then
     Mutex.protect present_lock (fun () ->
-        List.iter (fun (y, n) ->
-            Gfx.blit g 0 y window.pixels 0 y w n;
-            Gfx.blit g 0 y prev 0 y w n) changed;
+        List.iter (fun (x, y, rw, n) ->
+            Gfx.blit g x y window.pixels x y rw n;
+            Gfx.blit g x y prev x y rw n) rects;
         !present_hook window);
-  List.iter (fun (y, n) -> Display.damage ~y ~h:n window) changed;
+  List.iter (fun (x, y, rw, n) -> Display.damage ~x ~y ~w:rw ~h:n window) rects;
   if !frame_entries <> [] then Mutex.protect present_lock (fun () -> flush_entries window);
-  changed <> []
+  rects <> []
 
 (* the bands of 16 rows where [g] differs from [prev] (the same size), as
    (y, rows) runs; with the frame's promise (unchanged), only the parts
@@ -694,19 +698,24 @@ let present_buffers (window : Display.window) (b : Gfx.t array) k =
   let w = g.Gfx.width and h = g.Gfx.height in
   let all = !whole || !shown_buffer = None in
   let changed = if all then [ (0, h) ] else checked_bands g prev in
+  (* (the columns too: the show is one rectangle, their bounds) *)
+  let rects = if all then [ (0, 0, w, h) ]
+    else Frame_rects.rects ~width:w g.Gfx.pixels g.Gfx.stride prev.Gfx.pixels prev.Gfx.stride changed in
   whole := false;
   unchanged := None;
-  if changed <> [] then begin
-    let y0 = List.fold_left (fun a (y, _) -> min a y) h changed
-    and y1 = List.fold_left (fun a (y, n) -> max a (y + n)) 0 changed in
+  if rects <> [] then begin
+    let x0 = List.fold_left (fun a (x, _, _, _) -> min a x) w rects
+    and y0 = List.fold_left (fun a (_, y, _, _) -> min a y) h rects
+    and x1 = List.fold_left (fun a (x, _, rw, _) -> max a (x + rw)) 0 rects
+    and y1 = List.fold_left (fun a (_, y, _, n) -> max a (y + n)) 0 rects in
     Mutex.protect present_lock (fun () ->
         shown_buffer := Some (g, k);
         !present_hook window;
-        flush_entries ~show:(k, Some (0, y0, w, y1 - y0)) window);
+        flush_entries ~show:(k, Some (x0, y0, x1 - x0, y1 - y0)) window);
     (* (the other is the program's again: the changes copied into it) *)
-    List.iter (fun (y, n) -> Gfx.blit g 0 y prev 0 y w n) changed
+    List.iter (fun (x, y, rw, n) -> Gfx.blit g x y prev x y rw n) rects
   end else if !frame_entries <> [] then Mutex.protect present_lock (fun () -> flush_entries window);
-  changed <> [] || not (!frame_entries = [])
+  rects <> [] || not (!frame_entries = [])
 
 (* how run waits for the window's next event (timeout: Display's): a
    program's own, one that its other threads may cut short with a Tick
