@@ -1,5 +1,8 @@
 # DOSBox
 
+(Since 2026-12-28 not among MyNOS 2.1's packages: pkgsrc's `dosbox-x` is there in its
+place. Those of 1.0 and 2.0 still have it, and the port is kept.)
+
 DOSBox 0.74-3 on MyNOS: a PC of the eighties and nineties (a 386 or 486,
 VGA, a Sound Blaster) with DOS, in a window of the graphical session.
 

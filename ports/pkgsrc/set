@@ -1,0 +1,12 @@
+# The packages asked for by name (mynos-7wqy.47): what
+# ports/pkgsrc/build-set.sh builds, with what they need, for each
+# processor, and what ports/pkgsrc/categories files under ours (the rest,
+# there because one of these needs it: libraries). One PKGPATH a line.
+devel/zlib
+lang/lua54
+misc/less
+devel/git-base
+lang/python313
+games/scummvm
+emulators/dosbox-x
+pkgtools/pkgin
