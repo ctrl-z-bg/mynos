@@ -5897,3 +5897,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   disk and network card with KVM, IDE and an NE2000 without (mynos-hzeq,
   doc/decisions/virtio.md; `DEVICES=pc|virtio`); the checks about those stay on them, and a
   new section, `sec_pcdevices`, has the whole system on them, down to the shutdown.
+- **2026-12-28** — pkgsrc's packages can be published (mynos-7wqy.47, .48): tools/pkg-publish.sh
+  with PKGSRC=DIR, to index-2.1.json and the release pkgsrc-2.1 (an archive of the same name with
+  other contents refused; pkg_summary.gz and SOURCES.txt merged); ports/pkgsrc/sources.sh says
+  where each package's sources are. tests/pkgpublish checks it. Not published yet: asked of Cesare.
+

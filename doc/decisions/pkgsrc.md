@@ -538,6 +538,30 @@ order; one whose PRE-INSTALL fails leaves nothing, its DEINSTALL not run;
 one whose DEINSTALL fails stays, and goes with -f; one whose POST-DEINSTALL
 fails goes, pkg ending with 1.
 
+## Publishing them (mynos-7wqy.47, .48)
+
+`tools/pkg-publish.sh CLONE` with `PKGSRC=DIR` (a directory of
+`tools/pkg-build-pkgsrc.sh`) publishes pkgsrc's packages to their
+generation's index and to the release `pkgsrc-GENERATION` (Cesare,
+2026-12-27: `pkgsrc-2.1`), each publication asked of Cesare. The archives
+the release lacks are uploaded; one of the same name with other contents
+stops the publication before anything is uploaded: the x86-64's are named
+`NAME-VERSION.tgz` (pkgin's names), so a package built again takes a new
+version (`nbN`, PKGREVISION), and an index read before still finds what it
+names. `pkg_summary.gz` and `SOURCES.txt` are the published ones with these
+packages' entries in place of theirs; of the packages published, the
+assets the new and the previous index name stay, older ones go; pkgsrc
+entries a publication does not bring stay. The two merged files go with
+`--clobber`: a release's assets that cannot be listed (but for one this run
+has just made), or one of the two that cannot be downloaded, stops it
+before any upload. `tests/pkgpublish/run.sh` checks it, gh stubbed.
+The sources (binary-packages.md, choice 8): `ports/pkgsrc/sources.sh`, in
+the build's container, writes `SOURCES.txt`, a section for each package:
+pkgsrc's branch and the package's folder (its Makefile, distinfo, patches),
+each distfile with where pkgsrc fetches it and its SHA512, MyNOS's changes
+(`ports/pkgsrc` at a commit of MyNOS on GitHub: `MYNOS_COMMIT`, one pushed
+before the publication). Without a package's section nothing is published.
+
 ## The choice
 
 **Decided (Cesare, 2026-12-26): pkgsrc**, the way Unix programs reach
