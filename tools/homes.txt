@@ -28,7 +28,6 @@ packages/studio/studio.ml 1
 packages/view/view.ml 1
 packages/zmachine/term.ml 1
 pkg/pkg.ml 3
-services/agentd/agentd.ml 2
 services/console/consoled.c 3
 services/display/displayd.c 3
 services/hwinfo/hwinfo.c 1

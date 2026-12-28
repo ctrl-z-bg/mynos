@@ -6280,3 +6280,24 @@ checks at the end say it.
 
 **Lesson.** "0 failed" says how many checks said no, not how many spoke. The list of the
 names is what shows one that is gone.
+
+## 2026-12-28 — Two users' agents, and one /tmp/task-1 (mynos-t6ra.14)
+
+**Symptom.** agentd's tasks moved from `/home/user/agents` to the home of who asks. The new
+test has two users, each with an agentd, both at their first task: the second one's
+`write_file` worked, and its `run_command` left nothing, with no error to see.
+
+**Cause.** A task's `/tmp` is `/tmp/task-N` outside its fence, and each agentd counts from 1.
+In `/tmp` what a user makes is that user's: the second agentd's `mkdir` failed (ignored: the folder
+may be there from before), and its commands could not open their output there.
+
+**Repair.** The user's number in the name: `/tmp/task-1001-1`. The files' folder needed no
+owner to be changed: agentd is started by hand and is its user's (the guide said that init
+starts it: corrected), so `HOME` is the home of who asks.
+
+**Found on the way.** The test's first form called the second task good: it looked for a word
+that was in the command too, and the command is said back. And without KVM the fake model
+refused every request, `"max_tokens":nan`: QEMU's i386 again (mynos-tslc).
+
+**Lesson.** A name in a folder that all share needs its user in it. And a check looks for what
+only the result can say.

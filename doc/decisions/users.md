@@ -194,8 +194,13 @@ another folder for them. Now:
   its next version), with a line of their own and not `Users.home ()`: a package's
   sources are compiled on the MyNOS that installs it, whose library may be from
   before. Left with it, on purpose: Minotaur (a story, and a file's contents in
-  it), a package's `config` (a place in its format), and what runs for no user
-  (sshd, agentd: whose home it is, is a question of its own).
+  it), a package's `config` (a place in its format), and sshd, which runs for no user.
+- **An agent's task** has its files in the home of who asks, `~/agents/task-N`
+  (2026-12-28, Cesare); those from other machines stay with the user whose agentd it
+  is, the first one's as a rule. agentd is started by hand and is its user's, found by
+  no other user, so its `HOME` is the answer. Its `/tmp` has the user's number in the
+  name (`/tmp/task-1001-1`): two users' first tasks had the same folder, and the second
+  one's commands did not run.
 - **The drivers' switches** (`noradeon`, `igfxwindows`, `athnoht`, `rtobsd`...) are the
   machine's and not a person's: `/etc/drivers/NAME`, an administrator's to write
   (2026-12-28, Cesare). A disk from before may have them in the first user's home:

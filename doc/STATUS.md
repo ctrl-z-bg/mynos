@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-27
+Last updated: 2026-12-28
 
 ---
 
@@ -5901,4 +5901,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   with PKGSRC=DIR, to index-2.1.json and the release pkgsrc-2.1 (an archive of the same name with
   other contents refused; pkg_summary.gz and SOURCES.txt merged); ports/pkgsrc/sources.sh says
   where each package's sources are. tests/pkgpublish checks it. Not published yet: asked of Cesare.
-
+- **2026-12-28** — (branch `agents-home`) An agent's task has its files in the home of who asks,
+  `~/agents/task-N` (mynos-t6ra.14, doc/decisions/users.md); those from other machines stay with
+  the user whose agentd it is. Two users' agents work at once: their tasks shared `/tmp/task-1`,
+  and the second one's commands did not run. tests/users/tasks.py, i386, FAT and ext2.
