@@ -190,6 +190,17 @@ Named for the muse of music, as MyNOS's programs are for the myths
   came between. What Euterpe changes by itself (plugins' settings fitted
   to their parameters) is not a step. Checked in QEMU: two turns of an
   encoder undone one by one, the master's undone.
+- **What it costs the display** (the owner's, 2026-12-28: "TOO MUCH";
+  mynos-dchy.38; found by the Js and browser optimizations session):
+  Gui.run without ~back damaged the whole window each 0.05 s tick, so
+  displayd copied 1360 x 840 pixels ~17 times a second, playing or not.
+  Now ~back (only the changed 16-row bands go) and ~settle 0.25 (idle
+  ticks spaced out). The Pi 500, natively, two 90 s tracks, three runs
+  each, share of a core, displayd + Euterpe: stopped 18.5 + 8.5 before,
+  0.1 + 2.2 after; playing 19 + 15 before, 11.6 + 19.7 after (Gui's
+  compare of frames is Euterpe's now; the 1-pixel playhead the whole
+  height still makes every band differ: Gui's per-band x range,
+  mynos-r3lm, the Js session's, takes it to a few pixels).
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with
