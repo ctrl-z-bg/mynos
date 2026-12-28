@@ -6258,3 +6258,25 @@ record is written.
 **Lesson.** A cache keyed on a time is as fine as the file system's clock; and
 two registries agree only if each looks at the other.
 
+## 2026-12-28 — The suite's PCs on virtio, and a check that failed in silence (mynos-hzeq)
+
+**Symptom.** The suites under KVM, since the day before the rule, waited for the i386's disk:
+`sec_pkgbig` ran out of its time.
+
+**Cause.** `ata` writes with `rep outsw`, and KVM gives each word of it to QEMU: 8 MB, 4.28
+million exits, 7.5 s (`info stats vcpu` on QEMU's monitor counts them, no rights needed);
+virtio, 20 thousand and 1 s.
+
+**Repair.** virtio's disk and card under KVM, but for the checks about the PC's own, and one
+more of these: the whole system on IDE and an NE2000 to the shutdown. The two suites
+together: 1361 s before, 1136 after (super6k, KVM; before beside AArch64's, after without).
+
+**Found on the way.** The checks were compared by name with the round before, not by number:
+one was missing on the i386 and nothing had failed. `check-homes.sh` had
+refused (copies that `make test` leaves in `host/`), and the section called `bad`, a
+function of the shell defined further down, after the lanes: "bad: not found" on the
+error's output, and no FAIL. Now the lane keeps a result, as the others do, and the
+checks at the end say it.
+
+**Lesson.** "0 failed" says how many checks said no, not how many spoke. The list of the
+names is what shows one that is gone.

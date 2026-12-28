@@ -41,6 +41,8 @@ tests/abi/abi
 tests/mounts/mounts
 tests/users/identity
 tests/users/switches
+tests/users/duplex.ml
+euterpe/host/
 tests/sound/duptest
 tests/posix/posix
 tests/posix/alone

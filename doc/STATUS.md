@@ -5888,3 +5888,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   FILE_NAME); MyNOS's cross builds record no REQUIRES; pkg reconciles its records with
   pkgsrc's at each start. A suite section waits for the archives' publication.
 
+- **2026-12-28** — (branch `virtio`) The suite's i386 and x86-64 machines have virtio's
+  disk and network card with KVM, IDE and an NE2000 without (mynos-hzeq,
+  doc/decisions/virtio.md; `DEVICES=pc|virtio`); the checks about those stay on them, and a
+  new section, `sec_pcdevices`, has the whole system on them, down to the shutdown.
