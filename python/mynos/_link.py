@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from ._errors import Closed, Denied, Error, Expired, Lost, NotFound
+from ._errors import Closed, Error, Expired, Lost, refusal
 from ._transport import Channel
 
 VERSION = b"mynos-ipc/1"
@@ -24,12 +24,6 @@ _LAST = 1 << 29                       # our channels' numbers are below
 
 def frame(kind, channel, payload=b""):
     return struct.pack(">IBI", 5 + len(payload), kind, channel) + payload
-
-
-def error_of(machine, text):
-    """The exception for a refusal: its first word is for programs."""
-    kind = {"not_found": NotFound, "denied": Denied, "not_allowed": Denied, "read_only": Denied}
-    return kind.get(text.split(":", 1)[0], Error)("%s: %s" % (machine, text))
 
 
 class Link:
@@ -237,7 +231,7 @@ class LinkChannel(Channel):
                 if self._freed:
                     raise Closed("%s/%s: closed here" % (link.machine, self.service))
                 if self._refused:
-                    raise error_of(link.machine, self._refused)
+                    raise refusal("%s/%s" % (link.machine, self.service), self._refused)
                 if link.down is not None:
                     raise Lost(str(link.down))
                 # the service ended the channel: what it had not taken, and only

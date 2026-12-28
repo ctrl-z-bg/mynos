@@ -17,19 +17,25 @@ after a send means it may have been done: the core says Lost and never
 sends it again.
 """
 
-import dataclasses
-
-
-@dataclasses.dataclass(frozen=True)
-class Caller:
+class Caller(tuple):
     """Who is at the other end of a served channel, as the kernel (or, from
-    another machine, ipcd) says it, not as the caller claims. None or ()
-    where it is not known."""
-    pid: "int | None" = None
-    uid: "int | None" = None
-    gids: tuple = ()
-    machine: "str | None" = None      # None: this machine
-    program: "str | None" = None
+    another machine, ipcd) says it, not as the caller claims: pid, uid,
+    gids, machine (None: this one), program; None or () where it is not
+    known."""
+    __slots__ = ()
+    _fields = ("pid", "uid", "gids", "machine", "program")
+
+    def __new__(cls, pid=None, uid=None, gids=(), machine=None, program=None):
+        return tuple.__new__(cls, (pid, uid, tuple(gids), machine, program))
+
+    pid = property(lambda s: s[0])
+    uid = property(lambda s: s[1])
+    gids = property(lambda s: s[2])
+    machine = property(lambda s: s[3])
+    program = property(lambda s: s[4])
+
+    def __repr__(self):
+        return "Caller(%s)" % ", ".join("%s=%r" % kv for kv in zip(self._fields, self))
 
 
 class Channel:
@@ -65,8 +71,8 @@ class Transport:
         raise NotImplementedError
 
     def services(self) -> "list[tuple[str, int | None]]":
-        """The services one can name: (name, the uid that registered it, or
-        None). From another machine, those it exports."""
+        """The services one can name: (name, the pid of the process that
+        registered it, or None). From another machine, those it exports."""
         raise NotImplementedError
 
     def listen(self, name: str, open: bool = False) -> Listener:

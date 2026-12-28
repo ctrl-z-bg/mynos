@@ -1,3 +1,69 @@
 """mynos: MyNOS's services from Python, and Python's as MyNOS's
-(mynos-r0g0, the RFC "MyNOS da Python"). Being written: step 1, the core."""
+(mynos-r0g0, the RFC "MyNOS da Python").
+
+    import mynos
+    net = mynos.service("net")
+    net.config()
+    help(net.resolve)
+
+    class Kv:
+        "A table of strings."
+        def get(self, key: str) -> str: ...
+    mynos.serve("kv", Kv())
+
+The module's functions are this machine's (the kernel's transport, made
+at the first call: importing loads nothing heavy, and works on Linux);
+mynos.connect(machine) gives another machine's, with the same functions.
+"""
+
+import threading as _threading
+
 from ._errors import Error, RemoteError, ProtocolError, NotFound, Denied, Expired, Lost  # noqa: F401
+from ._transport import Caller  # noqa: F401
+from ._calls import caller, safe  # noqa: F401
+from ._system import System, Service  # noqa: F401
+
+__version__ = "0.1.0"
+
+_here = None
+_here_lock = _threading.Lock()
+
+
+def here():
+    """This machine's System (the kernel's transport)."""
+    global _here
+    if _here is None:
+        with _here_lock:
+            if _here is None:
+                from ._local import LocalTransport
+                _here = System(LocalTransport())
+    return _here
+
+
+def service(name, timeout=None):
+    """The service called name ("net", "pi400/time"): each of its
+    requests a method, as it describes them. timeout (seconds) bounds each
+    call's wait for its reply; None, the default: for ever."""
+    return here().service(name, timeout=timeout)
+
+
+def services():
+    """The services one can name here: (name, pid of who registered it)."""
+    return here().services()
+
+
+def serve(name, obj, protocol=None, open=False, to=None):
+    """Offer obj's public methods as the service name, their annotations
+    its protocol (by default "NAME/1"); open: other users find it too
+    (name@user). Served by threads of this process until close() or its
+    end."""
+    return here().serve(name, obj, protocol=protocol, open=open, to=to)
+
+
+def connect(machine, host=None, port=None, user=None, key=None, options=(), timeout=30.0):
+    """Another machine's services, as a System with these same functions,
+    through ssh and its ipcd (mynos-r0g0.2): machine its name, as `ipc
+    peers` says it there; host and port where ssh reaches it, if its
+    announcements do not come; once paired (python3 -m mynos trust NAME)."""
+    from ._ssh import SSHTransport      # (subprocess, tempfile: only here)
+    return System(SSHTransport(machine, host=host, port=port, user=user, key=key, options=options, timeout=timeout))

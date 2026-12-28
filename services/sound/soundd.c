@@ -231,6 +231,28 @@ static int lag = 2;                  /* buffers mixed, the one the card plays th
                                         virtio card's periods */
 static long half_began;              /* when the card began the half it plays (ms) */
 static int nocard;                   /* no card of our own: sinks only (USB) */
+static char card_name[32];           /* the card's, in sound/1's devices */
+/* the input and output preferred (sound.md's 10), by name: the card's, or
+   a USB device's; "": the last offered, as before. Not there: the same */
+static char pref_in[32], pref_out[32];
+
+/* a source's or a sink's device's name, as its driver wrote it */
+static void hdr_name(const struct mynos_sound_ring_header * h, char * out, size_t n)
+{
+  size_t i;
+  for (i = 0; i < sizeof h->name && i + 1 < n && h->name[i]; i++) out[i] = h->name[i];
+  out[i] = 0;
+  if (!i) snprintf(out, n, "USB device %u", h->device);
+}
+
+static int named(const struct mynos_sound_ring_header * h, const char * want)
+{
+  char b[32];
+  hdr_name(h, b, sizeof b);
+  return !strcmp(b, want);
+}
+
+static int card_preferred(const char * pref) { return pref[0] && !strcmp(pref, card_name); }
 
 /* an output another process offers (a USB speaker's): a ring of stereo
    frames at RATE that its driver takes */
@@ -735,17 +757,21 @@ static void source_end(struct source * s)
   s->waiting = -1;
 }
 
-/* the source to record from: the last one offered, or NULL */
+/* the source to record from: the one preferred, the card if it is the
+   one preferred (and records), else the last one offered; or NULL */
 static struct source * source(void)
 {
-  struct source * best = NULL;
+  struct source * best = NULL, * chosen = NULL;
   int i;
   for (i = 0; i < MAXSOURCE; i++) {
     struct source * s = &sources[i];
     if (!s->used || !s->shm) continue;
     if (!owner_alive(s->owner)) { source_end(s); continue; }
     if (!best || s->id > best->id) best = s;
+    if (pref_in[0] && named(s->hdr, pref_in)) chosen = s;
   }
+  if (chosen) return chosen;
+  if (card_preferred(pref_in) && vsnd && vsnd_has_input()) return NULL;
   return best;
 }
 
@@ -845,14 +871,18 @@ static void sink_end(struct sink * k)
    back to the card (started again if something plays) when there is none */
 static void sink_choose(void)
 {
-  struct sink * best = NULL, * was = active_sink;
+  struct sink * best = NULL, * chosen = NULL, * was = active_sink;
   int i;
   for (i = 0; i < MAXSINK; i++) {
     struct sink * k = &sinks[i];
     if (!k->used || !k->shm) continue;
     if (!owner_alive(k->owner)) { sink_end(k); continue; }
     if (!best || k->id > best->id) best = k;
+    if (pref_out[0] && named(k->hdr, pref_out)) chosen = k;
   }
+  /* (the one preferred; the card if preferred; else the last offered) */
+  if (chosen) best = chosen;
+  else if (card_preferred(pref_out) && !nocard) best = NULL;
   active_sink = best;
   if (best == was) return;
   if (best) mynos_log("soundd: the sound goes to process %d's output\n", best->owner);
@@ -1158,9 +1188,16 @@ static struct source * usb_pair(void)
   if (!active_sink || !active_sink->hdr->device) return NULL;
   for (i = 0; i < MAXSOURCE; i++)
     if (sources[i].used && sources[i].hdr->device == active_sink->hdr->device &&
+        (!pref_in[0] || card_preferred(pref_in) || named(sources[i].hdr, pref_in)) &&
         (unsigned int)sources[i].rate == active_sink->hdr->out_rate)
       return &sources[i];
   return NULL;
+}
+
+/* the duplex stream on the card: it records, and no other input is preferred */
+static int card_duplex(void)
+{
+  return vsnd && vsnd_has_input() && (!pref_in[0] || card_preferred(pref_in));
 }
 
 /* the input's periods that the card has filled: taken, offered again; with
@@ -1278,6 +1315,14 @@ static const wire_request_doc requests[] = {
     "The same connection then carries the shared rings (mynos_sound.h's duplex header, then "
     "16 input and 16 output periods, stereo float32), and stays: soundd sends a word on it "
     "for each input period. stop ends it." },
+  { 1, "devices", "U", "(devices:L<(name:S,does:I)>,input:S,output:S)",
+    "The devices: the card, then each USB device (its microphone and speaker under one "
+    "name), each with what it does (1 plays, 2 records, 4 the output now, 8 the input "
+    "now); then the input and the output preferred (\"\": the last offered)." },
+  { 0, "prefer", "(input:S,output:S)", "U",
+    "The input and the output preferred, by name (devices's; \"\": the last offered, as "
+    "before; one not there: the same): the output followed at once, the input from the "
+    "next recording or duplex stream." },
 };
 
 static void describe(int ch)
@@ -1419,7 +1464,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     unsigned int got, need;
     END();
     if (mynos_inFront(caller) != 1) { refuse_ring(ch, "denied: the microphone is for who sits here"); return; }
-    if ((!vsnd || !vsnd_has_input()) && !usb_pair()) { refuse_ring(ch, "no card or USB interface that records and plays on one clock"); return; }
+    if (!card_duplex() && !usb_pair()) { refuse_ring(ch, "no card or USB interface that records and plays on one clock"); return; }
     if (period < 64 || period > 1024 || (period & (period - 1))) { refuse_ring(ch, "a period of 64 to 1024 frames, a power of 2"); return; }
     room_clear();
     if (dx.used) { char t[64]; snprintf(t, sizeof t, "process %d has the duplex stream", dx.owner); refuse_ring(ch, t); return; }
@@ -1449,7 +1494,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     dx.hdr->slots = MYNOS_SOUND_DUPLEX_SLOTS;
     dx.hdr->rate = RATE;
     dx.usb = 0;
-    if (!(vsnd && vsnd_has_input()) && (dx.src = usb_pair()) && (dx.inbuf = malloc((size_t)period * 4))) {
+    if (!card_duplex() && (dx.src = usb_pair()) && (dx.inbuf = malloc((size_t)period * 4))) {
       /* a USB interface: its microphone on, its speaker at its own rate and
          few packets ahead; two silent periods first */
       pthread_t t;
@@ -1899,6 +1944,66 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     reply_int(ch, id);
     break;
   }
+  case 26: {                                       /* devices (sound.md's 10) */
+    /* the card, then each USB device (its source and sink, one name): its
+       name and what it does: 1 plays, 2 records, 4 the output now, 8 the
+       input now; then the input and output preferred */
+    wire_writer o;
+    struct source * in = source();
+    unsigned int devs[MAXSOURCE + MAXSINK];
+    int nd = 0, j;
+    END();
+    sink_choose();                                 /* (sinks whose process ended: gone) */
+    for (i = 0; i < MAXSOURCE; i++)
+      if (sources[i].used && sources[i].shm) devs[nd++] = sources[i].hdr->device;
+    for (i = 0; i < MAXSINK; i++)
+      if (sinks[i].used && sinks[i].shm) {
+        for (j = 0; j < nd && devs[j] != sinks[i].hdr->device; j++) ;
+        if (j == nd) devs[nd++] = sinks[i].hdr->device;
+      }
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, nd + (nocard ? 0 : 1));
+    if (!nocard) {
+      wire_put_string(&o, card_name, (unsigned int)strlen(card_name));
+      wire_put_int(&o, 1 | (vsnd && vsnd_has_input() ? 2 : 0) | (!active_sink ? 4 : 0) |
+                       (!in && vsnd && vsnd_has_input() ? 8 : 0));
+    }
+    for (j = 0; j < nd; j++) {
+      char name[32] = "";
+      int flags = 0;
+      for (i = 0; i < MAXSOURCE; i++)
+        if (sources[i].used && sources[i].shm && sources[i].hdr->device == devs[j]) {
+          flags |= 2 | (in == &sources[i] ? 8 : 0);
+          hdr_name(sources[i].hdr, name, sizeof name);
+        }
+      for (i = 0; i < MAXSINK; i++)
+        if (sinks[i].used && sinks[i].shm && sinks[i].hdr->device == devs[j]) {
+          flags |= 1 | (active_sink == &sinks[i] ? 4 : 0);
+          hdr_name(sinks[i].hdr, name, sizeof name);
+        }
+      wire_put_string(&o, name, (unsigned int)strlen(name));
+      wire_put_int(&o, flags);
+    }
+    wire_put_string(&o, pref_in, (unsigned int)strlen(pref_in));
+    wire_put_string(&o, pref_out, (unsigned int)strlen(pref_out));
+    send_reply(ch, &o);
+    break;
+  }
+  case 27: {                                       /* prefer */
+    /* the input and the output preferred, by name ("": the last offered);
+       the output followed at once, the input from the next recording */
+    unsigned int ni = 0, no = 0;
+    const char * a = wire_get_string(&r, &ni);
+    const char * b = wire_get_string(&r, &no);
+    END();
+    snprintf(pref_in, sizeof pref_in, "%.*s", a ? (int)ni : 0, a ? a : "");
+    snprintf(pref_out, sizeof pref_out, "%.*s", b ? (int)no : 0, b ? b : "");
+    mynos_log("soundd: preferred: input \"%s\", output \"%s\"\n", pref_in, pref_out);
+    sink_choose();
+    reply_unit(ch);
+    break;
+  }
   default:
     reply_error(ch, "unknown request");
   }
@@ -1933,6 +2038,7 @@ int main(void)
     }
     mynos_enableIrq(irq);
     vsnd = 1;
+    snprintf(card_name, sizeof card_name, "Virtio sound card");
     lag = VSND_PERIODS;
     for (i = 0; i < VSND_PERIODS; i++) vsnd_free[vsnd_nfree++] = rec_free[rec_nfree++] = i;
     pthread_create(&t, NULL, vsnd_thread, (void *)(long)sem);
@@ -1944,6 +2050,7 @@ int main(void)
   switch (hdmi_open(what, sizeof what)) {
   case 1:
     hdmi = 1;
+    snprintf(card_name, sizeof card_name, "HDMI");
     pthread_create(&t, NULL, buffer_thread, (void *)&hdmi_out);
     goto serve;
   case -1:
@@ -1955,6 +2062,7 @@ int main(void)
   }
   if (vc_open(RATE, what, sizeof what) == 1) {   /* another Pi: the firmware's audio */
     hdmi = 1;
+    snprintf(card_name, sizeof card_name, "HDMI");
     lag = 4;
     pthread_create(&t, NULL, vc_thread, NULL);
     goto serve;
@@ -1962,6 +2070,7 @@ int main(void)
   switch (hda_open(what, sizeof what)) {        /* a PC's HD Audio (mynos-gx3x.13) */
   case 1:
     hdmi = 1;
+    snprintf(card_name, sizeof card_name, "HD Audio");
     pthread_create(&t, NULL, buffer_thread, (void *)&hda_out);
     goto serve;
   case -1:
@@ -1972,6 +2081,7 @@ int main(void)
     if (!no_card("no sound card", what, sizeof what)) return 0;
     goto serve;
   }
+  snprintf(card_name, sizeof card_name, "Sound Blaster 16");
   dsp_write(0xE1);
   major = dsp_read();
   minor = dsp_read();

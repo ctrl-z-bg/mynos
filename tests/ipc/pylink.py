@@ -62,6 +62,26 @@ print("pylink: (the first call %.2f s; then %.1f ms each, one after the other; e
 w = t.connect("approvals"); w.send(DESCRIBE); w.recv(30); w.send(b""); w.recv(30); w.send(DESCRIBE); w.recv(30)
 got = []; th = threading.Thread(target=lambda: got.append(error(w.recv))); th.start(); time.sleep(0.5); old = t.link(); old._shut.__self__._p.kill(); th.join(20)
 say("the link falls: who waits is told, Lost", got and isinstance(got[0], Lost), repr(got)); say("and the next call makes another", b"time/1" in ask(t, "time") and t.link() is not old)
+# ---- the same by the library's own door, mynos.connect ----
+import mynos, inspect
+with_ = mynos.connect("pi400"); clock = with_.service("time"); st = clock.status()
+say("mynos.connect: a service's requests are methods, with their words", type(st).__name__ and st is not None and "status" in dir(clock) and inspect.getdoc(clock.status), repr(st))
+clip = with_.service("clipboard"); clip.set_item(("text", "da Linux, perché no")) if "set_item" in dir(clip) else None
+say("what is written from here is there", "da Linux, perch" in repr(clip.get_item()), dir(clip))
+e = error(with_.service, "users"); say("one not exported: NotFound", isinstance(e, NotFound), repr(e))
+e = error(with_.service, "llm"); say("one for others: Denied", isinstance(e, Denied), repr(e))
+appr = with_.service("approvals"); names = [n for n in dir(appr) if not n.startswith("_")]
+e = error(lambda: appr.answer(1, True)) if "answer" in names else None
+say("read-only: what changes something, Denied", e is None or isinstance(e, (Denied, TypeError)), (names, repr(e)))
+say("the names there", {"time", "clipboard"} <= {n for n, _ in with_.services()}, with_.services())
+def way(i):
+    for _ in range(20): out.append(clock.status() is not None)
+out = []; ts = [threading.Thread(target=way, args=(i,)) for i in range(6)]
+for x in ts: x.start()
+for x in ts: x.join()
+say("six threads on one service", len(out) == 120 and all(out), len(out)); a = time.time()
+for _ in range(50): clock.status()
+print("pylink: (%.1f ms a call by the library)" % ((time.time() - a) * 20), flush=True)
 t.close(); say("closed: no more", isinstance(error(t.connect, "time"), Lost))
 
 u = _ssh.SSHTransport("127.0.0.1", port=port, user="user", key=D + "/other", options=["-o", "UserKnownHostsFile=" + D + "/known", "-o", "StrictHostKeyChecking=accept-new", "-o", "IdentitiesOnly=yes"])
