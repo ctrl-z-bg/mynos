@@ -1,5 +1,6 @@
 (* Pkgdb: what pkg (pkg.ml) and the Packages window (packages_window.ml)
-   both read: where the packages live, the index, the installed ones
+   both read (and the package imager, which links it: mynos-36y6.2):
+   where the packages live, the index, the installed ones
    (mynos-vcd, doc/decisions/packages.md; native packages:
    doc/decisions/binary-packages.md). *)
 
@@ -50,6 +51,16 @@ let base () =
     match In_channel.with_open_bin (root ^ "/url") In_channel.input_line with
     | Some u when String.trim u <> "" -> slash (String.trim u)
     | _ | exception Sys_error _ -> default_url
+
+(* BLAKE2b-256 by pieces (the standard Digest.BLAKE256's primitives, which
+   it does not show): the archives' sums, as they come (pkg, and the
+   imager's package, which links this file: mynos-36y6.2) *)
+module Blake = struct
+  type state
+  external create : int -> string -> state = "caml_blake2_create"
+  external update : state -> string -> int -> int -> unit = "caml_blake2_update"
+  external final : state -> int -> string = "caml_blake2_final"
+end
 
 let read path = In_channel.with_open_bin path In_channel.input_all
 let write path s = Save.with_open_bin path (fun oc -> output_string oc s)

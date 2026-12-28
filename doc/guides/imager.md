@@ -146,6 +146,34 @@ mynos:/home/user$ wifi
 From the PC, if the profile let your key in and turned sshd on:
 `ssh user@study` (or its address, `ifconfig` on the board).
 
+## From MyNOS itself
+
+The package `imager` (installed on every stick and card the scripts make)
+does the same inside MyNOS, with the same profiles: a card or a stick in a
+USB reader, written from the MyNOS that runs.
+
+```
+mynos:/home/user$ imager devices
+usb0       512 MB  QEMU USB HARDDRIVE           MyNOS started from it (/mnt/disk0)
+usb1      1024 MB  QEMU USB HARDDRIVE
+mynos:/home/user$ imager -n study.profile usb1
+mynos:/home/user$ imager study.profile usb1
+```
+
+- `--from self` (the default): this MyNOS's own disk, copied, then
+  everything of this machine's own taken off the copy (its secrets, logs,
+  caches, homes, name, peers, services, users; `packages/imager/README.md`
+  has the list); `--from release TAG` (or `latest`): the release's image,
+  downloaded, checked, decompressed (a 64-bit MyNOS only);
+  `--from FILE.img`: an image on this MyNOS.
+- The device MyNOS started from is never written; the device is read back
+  and compared; then the profile's files and packages go on it.
+- An administrator's: the command reads the profile and its files, the
+  service `imager` (the system's rights, which a disk's sectors want)
+  writes the device. `filesystem ext2` and a Pi's `verbose` are the PC's
+  only, for now.
+- `tests/imager/inside.sh` runs it under QEMU.
+
 ## When it did not
 
 - **"no build for ... here"**: build the machine's MyNOS first (What you need).

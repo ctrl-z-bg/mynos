@@ -8,6 +8,7 @@ type _ request =
   | Read : int * int -> string request
   | Write : int * string -> unit request
   | Flush : unit request
+  | Model : string request
 
 let read_args = Wire.(pair (field "lba" int) (field "count" int))
 let write_args = Wire.(pair (field "lba" int) (field "bytes" string))
@@ -27,7 +28,12 @@ module Protocol = struct
       request 3 "flush"
         "Write what the device's cache holds to its medium (the driver also does it \
          by itself, half a second after the last write)."
-        Wire.unit Wire.unit ]
+        Wire.unit Wire.unit;
+      request ~safe:true 4 "model"
+        "What the device is, as it names itself (a USB drive's product, a disk's \
+         model); \"\" if it does not say. A driver older than the request \
+         refuses it."
+        Wire.unit Wire.string ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -40,6 +46,7 @@ module Protocol = struct
     | Write (lba, bytes) ->
       Wire.write w Wire.int 2; Wire.write w write_args (lba, bytes)
     | Flush -> Wire.write w Wire.int 3
+    | Model -> Wire.write w Wire.int 4
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -49,6 +56,7 @@ module Protocol = struct
     | 2 -> let lba, bytes = Wire.read r write_args in
       Request (Write (lba, bytes))
     | 3 -> Request Flush
+    | 4 -> Request Model
     | n -> raise (Wire.Error (Printf.sprintf "block: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -56,6 +64,7 @@ module Protocol = struct
     | Read _ -> Wire.string
     | Write _ -> Wire.unit
     | Flush -> Wire.unit
+    | Model -> Wire.string
 end
 
 module I = Ipc.Make (Protocol)

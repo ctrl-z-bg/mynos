@@ -398,7 +398,8 @@ let () =
              | Block.Write (lba, s) ->
                Bytes.blit_string s 0 image (lba * 512) (String.length s);
                put (sectors (Printf.sprintf "WRITE %d %d\n" lba (String.length s / 512)) ^ s)
-             | Block.Flush -> () }) ());
+             | Block.Flush -> ()
+             | Block.Model -> "" }) ());
      ignore (wait_for (service "work0") 100);
      ignore (start "work0");
      let rnd = Random.State.make [| int_of_string seed |] in

@@ -1,0 +1,22 @@
+# The package imager (tools/pkg-build.sh; mynos-36y6.2): the MyNOS Imager
+# inside MyNOS, the PC's profiles and engine (tools/imager/imager.py):
+# a card or a stick written from this MyNOS, from a release's image or an
+# image file. Installed on the PC's stick and the Pi's card by default
+# (tools/make-usb-pc.sh, tools/make-sd-raspi.sh: PKGS). pkg's index code
+# is pkg's own (pkg/pkgdb.ml, compiled in); the machines are the PC's table.
+NAME=imager
+VERSION=0.1
+DESCRIPTION='The MyNOS Imager: a card or a USB stick of MyNOS written from this one, from a release or an image file, with a profile (the machine, its name, Wi-Fi, keys, packages) as the PC imager has them; the device MyNOS started from never written, what is written read back'
+CATEGORY=system
+LICENSE=MIT
+SRC=packages/imager
+SOURCES='../../pkg/pkgdb.ml sha256.ml xz.ml profile.ml repo.ml disks.ml engine.ml imager.ml'
+EXTRA='tools/imager/machines:machines'
+DOC=packages/imager/README.md
+# its service: the system's rights (a disk's sectors are the system's),
+# started by imager's command when an administrator asks
+MANUAL_SERVICES='imager imager.byte serve'
+# (Block, Identity, Mount: the kernel's namespace and identity calls, this
+# tree's primitives)
+PRIMITIVES=tree
+MIN_MYNOS=2.1.1

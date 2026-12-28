@@ -185,15 +185,6 @@ let download url =
     | r -> fail "%s: %d %s" url r.Http.status r.reason
     | exception Http.Error m -> fail "%s: %s" url m
 
-(* BLAKE2b-256 by pieces (the standard Digest.BLAKE256's primitives, which
-   it does not show) *)
-module Blake = struct
-  type state
-  external create : int -> string -> state = "caml_blake2_create"
-  external update : state -> string -> int -> int -> unit = "caml_blake2_update"
-  external final : state -> int -> string = "caml_blake2_final"
-end
-
 (* [url]'s body into [oc], by pieces, the progress of [name] ([size]
    expected) shown as it comes: its hash, taken as it comes too; an archive
    missing, Gone *)
