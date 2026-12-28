@@ -14,8 +14,9 @@
      llm.env        llmd@init
      llm.usage      llmd@init      (its use, counted beside it)
      wifi.env       wifid@init iwmd@init athd@init ath5kd@init
-                    rt2860d@init  (a Pi's Wi-Fi, a PC's Intel one, a PC's
-                    Atheros ones, a PC's Ralink one)
+                    rt2860d@init brcmsd@init  (a Pi's Wi-Fi, a PC's Intel
+                    one, a PC's Atheros ones, a PC's Ralink one, a PC's
+                    Broadcom one)
      telegram.env   telegramd@init
      approvals.key  httpd@init
      wg.key         netd@init nettools
@@ -82,7 +83,7 @@ let disk () =
 let default_rules = [
   "llm.env", [ "llmd@init" ];
   "llm.usage", [ "llmd@init" ];
-  "wifi.env", [ "wifid@init"; "iwmd@init"; "athd@init"; "ath5kd@init"; "rt2860d@init" ];
+  "wifi.env", [ "wifid@init"; "iwmd@init"; "athd@init"; "ath5kd@init"; "rt2860d@init"; "brcmsd@init" ];
   "telegram.env", [ "telegramd@init" ];
   "approvals.key", [ "httpd@init" ];
   "wg.key", [ "netd@init"; "nettools" ];

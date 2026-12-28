@@ -221,6 +221,7 @@ make -C services/iwm
 make -C services/ath
 make -C services/ath5k
 make -C services/rt2860
+make -C services/brcms
 make -C services/wifi
 make -C services/vc
 make -C gui

@@ -162,6 +162,10 @@ driver ath5kd
 # (rt2860d: OpenBSD's ral(4); mynos-9a4o): wifi/1 as athd's, netd's card;
 # its microcode from /usr/local/firmware/wifi; without one it ends at once
 driver rt2860d
+# a PC's Broadcom Wi-Fi, the BCM4313 (the Samsung 305U's; brcmsd: Linux's
+# brcmsmac; mynos-6k1h): wifi/1 as athd's, netd's card; its microcode from
+# /usr/local/firmware/wifi; without one it ends at once
+driver brcmsd
 # a system tried once (a Pi's tryboot: pistatd tryboot) given back unless
 # confirmed (probation ok): on a tryboot boot a restart after 10 minutes,
 # the firmware's config.txt again (init/probation_main.ml); else it ends
@@ -182,3 +186,4 @@ needs iwmd netd
 needs athd netd
 needs ath5kd netd
 needs rt2860d netd
+needs brcmsd netd

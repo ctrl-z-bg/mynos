@@ -134,6 +134,44 @@ if [ -n "$ralfw" ]; then
 else
   echo "make-usb-pc.sh: no rt2860.bin here (linux-firmware): no Wi-Fi for a Ralink RT5390" >&2
 fi
+# Broadcom's Wi-Fi microcode for brcmsd (mynos-6k1h: the Samsung 305U's
+# BCM4313), linux-firmware's brcm/bcm43xx-0.fw and its table
+# bcm43xx_hdr-0.fw, from this machine (BRCM_FW, a folder with them, or
+# /lib/firmware/brcm, as they are or compressed), with their licence
+# (Broadcom's: redistributed complete and unmodified with the agreement
+# beside them; not in MyNOS's repository nor its packages); without them,
+# no Wi-Fi on such a PC
+brcmfw=
+for n in bcm43xx-0.fw bcm43xx_hdr-0.fw; do
+  for f in ${BRCM_FW:+$BRCM_FW/$n} /lib/firmware/brcm/$n /lib/firmware/brcm/$n.zst /lib/firmware/brcm/$n.xz; do
+    [ -f "$f" ] || continue
+    case $f in
+      *.zst) zstd -q -d -c < "$f" > "$w/$n" || continue ;;   # (stdin: zstd skips a link given by name)
+      *.xz) xz -d -c < "$f" > "$w/$n" || continue ;;
+      *) cp "$f" "$w/$n" ;;
+    esac
+    brcmfw="$brcmfw $n"
+    break
+  done
+done
+case $brcmfw in
+  *bcm43xx-0.fw*bcm43xx_hdr-0.fw*) ;;
+  *) [ -n "$brcmfw" ] && echo "make-usb-pc.sh: only$brcmfw of Broadcom's two microcode files here: none taken" >&2
+     brcmfw= ;;
+esac
+if [ -n "$brcmfw" ]; then
+  lic=/usr/share/doc/linux-firmware-broadcom-wireless/copyright
+  [ -f "$lic" ] || lic=/usr/share/doc/linux-firmware/copyright
+  [ -n "${BRCM_FW:-}" ] && [ -f "$BRCM_FW/LICENCE.broadcom_bcm43xx" ] && lic=$BRCM_FW/LICENCE.broadcom_bcm43xx
+  case $lic in
+    *LICENCE.broadcom_bcm43xx) cp "$lic" "$w/LICENCE.broadcom_bcm43xx.txt" ;;
+    *) awk '/^License: Redistributable-broadcom_bcm43xx$/{c++} c==2&&/^License:/&&!/broadcom_bcm43xx$/{exit} c==2' "$lic" \
+         2>/dev/null | sed 's/^ //; s/^\.$//' > "$w/LICENCE.broadcom_bcm43xx.txt" ;;
+  esac
+  [ -s "$w/LICENCE.broadcom_bcm43xx.txt" ] || printf 'Broadcom bcm43xx firmware: see LICENCE.broadcom_bcm43xx in linux-firmware.\n' > "$w/LICENCE.broadcom_bcm43xx.txt"
+else
+  echo "make-usb-pc.sh: no brcm/bcm43xx-0.fw here (linux-firmware): no Wi-Fi for a Broadcom BCM4313" >&2
+fi
 # GRUB's own configuration, built into BOOTX64.EFI: the partition with
 # MyNOS, then its grub.cfg (which can be edited on the stick)
 cat > "$w/embedded.cfg" <<'CFG'
@@ -312,7 +350,7 @@ PY
       mcopy -i \$img $w/round/\$s ::/\$to/\$s
     done
   fi
-  if [ -n '$iwlfw$ralfw' ]; then
+  if [ -n '$iwlfw$ralfw$brcmfw' ]; then
     mmd -i \$img ::/local/firmware ::/local/firmware/wifi
   fi
   if [ -n '$iwlfw' ]; then
@@ -321,6 +359,10 @@ PY
   for n in $ralfw; do mcopy -i \$img $w/\$n ::/local/firmware/wifi/; done
   if [ -n '$ralfw' ]; then
     mcopy -i \$img $w/LICENCE.ralink-firmware.txt ::/local/firmware/wifi/
+  fi
+  for n in $brcmfw; do mcopy -i \$img $w/\$n ::/local/firmware/wifi/; done
+  if [ -n '$brcmfw' ]; then
+    mcopy -i \$img $w/LICENCE.broadcom_bcm43xx.txt ::/local/firmware/wifi/
   fi
 "
 if [ -n "${EXT2:-}" ]; then
