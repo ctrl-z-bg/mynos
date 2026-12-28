@@ -259,5 +259,9 @@ fit by so little is still found midway, as before. An archive without the two nu
 for nine tenths of its size: pkg refuses if not even that fits, and otherwise says how
 much there is to download and nothing of the room.
 
+For what is published already, `tools/pkg-room-index.py INDEX DIR...` puts the numbers in the
+index from the archives themselves, none uploaded again. python313 with its sixteen: 83 MB to
+download, 300 on the disk, 433 on FAT.
+
 Left to decide: what stays installed when one of the packages needed fails (today, those put in
 before it), and manual pages that are links, on FAT (a line `.so` in place of a copy).
