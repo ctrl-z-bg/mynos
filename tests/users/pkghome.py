@@ -16,7 +16,7 @@ def add(name, *places):
     z = gzip.compress(b.getvalue(), 1, mtime=0); open("%s/%s-1.0.tar.gz" % (W, name), "wb").write(z)
     packages.append({"name": name, "version": "1.0", "description": name, "license": "MIT", "kind": "native", "generation": gen, "min_mynos": gen, "depends": [], "programs": [],
                      "archives": {arch: {"url": name + "-1.0.tar.gz", "size": len(z), "blake2b-256": hashlib.blake2b(z, digest_size=32).hexdigest(), "compression": "gzip"}}})
-add("dots", "/home/user/.dots/a.conf", "~/b.conf", "/etc/dots.conf"); add("hers", "/home/user/hers.conf")
+add("dots", "/home/user/.dots/a.conf", "~/b.conf", "/etc/dots.conf"); add("hers", "/home/user/.hers/a.conf")
 bad = {"other": "/home/ale/x", "up": "~/../ale/x", "secret": "/etc/secrets/x", "var": "/var/x"}
 for n, p in bad.items(): add(n, p)
 open("%s/index-%s.json" % (W, gen), "w").write(json.dumps({"format": 2, "packages": packages}))
@@ -31,13 +31,19 @@ c, t = ssh("cesare", "cespass1", "pkg update; pkg install dots; cat /home/cesare
 say("in the home of who installs, by its name; what is there stays", t.count("of dots") == 2 and "my own" in t and "end" in t, t)
 c, t = ssh("cesare", "cespass1", "".join("pkg install %s; " % n for n in bad) + "ls /var /home/cesare; pkg list -i; echo end", 60)
 say("nowhere else", t.count("not a place in /etc or in a home") == len(bad) and "end" in t, t)
-got = []; th = threading.Thread(target=lambda: got.append(ssh("ale", "alepass1", "pkg install hers; ls /home/ale; echo end", 90))); th.start()
+got = []; th = threading.Thread(target=lambda: got.append(ssh("ale", "alepass1", "pkg install hers; ls -a /home/ale; echo end", 90))); th.start()
 for i in range(30):
     c, l = ssh("cesare", "cespass1", "approve")
     n = re.search(r"^\D*(\d+)\D.*(?:\n.*)*?wants to install the package hers", l, re.M)
     if n: break
     time.sleep(1)
 if n: ssh("cesare", "cespass1", "approve %s y" % n[1])
-th.join(); c, t = ssh("cesare", "cespass1", "cat /home/cesare/hers.conf; echo end")
-say("asked for by another user, the system installs it, and writes nothing in her home", "of hers" in t and got and "hers.conf" not in got[0][1] and "end" in got[0][1], t + str(got) + l)
+th.join(); c, t = ssh("cesare", "cespass1", "cat /home/cesare/.hers/a.conf; echo end")
+say("asked for by another user, the system installs it, and writes nothing in her home", "of hers" in t and got and ".hers" not in got[0][1] and "end" in got[0][1], t + str(got) + l)
+# (whose they are, before the user changes anything: FAT keeps no owner, and says the home's)
+for d, how in (("dots", "by its user"), ("hers", "by the system")):
+    c, t = ssh("cesare", "cespass1", "cd /home/cesare/.%s; ocamlrun /usr/local/bin/modes.byte stat,. stat,a.conf; echo more >> a.conf; echo new > b; mv b c; cat a.conf c; rm c a.conf; ls -a; echo end" % d)
+    owners = re.findall(r"^modes: stat,\S+: \d+ (\d+) ", t, re.M)
+    say("installed %s, the file and its folder are the user's to change" % how, owners == ["1000", "1000"] and re.search(r"^more$", t, re.M) and re.search(r"^new$", t, re.M)
+        and "denied" not in t.lower() and "a.conf" not in t.split("new\n")[-1] and "end" in t, t)
 finish(m)
