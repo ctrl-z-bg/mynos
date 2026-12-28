@@ -507,11 +507,14 @@ the prefix and `/etc`.
 The two tools on one registry, in MyNOX (`tryboot-pkgin.sh`): pkg installs
 pkgin; pkgin installs Lua from the same repository, and `pkg list -i` shows
 it ("by pkg_add"); pkg installs less, and `pkgin list` shows it; pkgin
-removes less, and pkg no longer lists it; pkg removes Lua, and pkgin no
-longer lists it; `/usr/local` is then as before but pkgin's own. For that,
-pkg at each start forgets a pkgsrc package of its own whose record pkg_delete
-took away, with its files (or writes the record of one a pkg without the
-registry installed, files there), and sets the registry's folder a second
+removes less, and pkg no longer lists it; pkgin upgrades a less pkg
+installed (704 to 704nb1), and pkg lists the new version and removes it
+with its files; pkg removes Lua, and pkgin no longer lists it; `/usr/local`
+is then as before but pkgin's own. For that, pkg at each start forgets a
+pkgsrc package of its own whose record pkg_delete took away, with its files
+(or writes the record of one a pkg without the registry installed, files
+there), or whose record is of another version (pkg_add -U upgraded it: the
+package is pkg_add's from then on), and sets the registry's folder a second
 on after each change: pkgin reads the installed packages again when its time
 changes, to the nanosecond, and ext2's are seconds.
 A section of the suite (step 4) needs pkgin's and pkg_install's archives,

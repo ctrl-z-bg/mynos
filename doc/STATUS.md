@@ -5870,7 +5870,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   theirs, removable. Lane g checks both.
 - **2026-12-28** — pkgin step 3 (mynos-bn2u.3): pkgsrc's pkgin and pkg_install built for the
   x86-64; in MyNOX (ports/pkgsrc/tryboot-pkgin.sh) pkg and pkgin share one registry: each
-  installs a package the other lists, each removes the other's, /usr/local left as before.
+  installs a package the other lists, each removes the other's, pkgin upgrades one of pkg's
+  (pkg then lists and removes the new version), /usr/local left as before.
   The x86-64's archives are named NAME-VERSION.tgz in the repository (pkgin reads no
   FILE_NAME); MyNOS's cross builds record no REQUIRES; pkg reconciles its records with
   pkgsrc's at each start. A suite section waits for the archives' publication.

@@ -531,8 +531,6 @@ let install_pkgsrc (e : entry) archive { plist = pl; listed } =
     say "pkg: %s: %d @exec command%s of its packing list not run\n%!" name pl.execs
       (if pl.execs = 1 then "" else "s")
 
-(* its files gone: its configurations if still as their examples (the
-   user's changes stay), its files, the folders they leave empty *)
 (* pkgsrc's registry changed: its folder's time one second on, so that
    pkgin, which compares it with what it saw (to the nanosecond; ext2's are
    seconds), reads the installed packages again *)
@@ -540,6 +538,8 @@ let pkgdb_changed () =
   try let t = Unix.gettimeofday () +. 1. in Unix.utimes pkgsrc_db t t
   with Unix.Unix_error _ -> ()
 
+(* its files gone: its configurations if still as their examples (the
+   user's changes stay), its files, the folders they leave empty *)
 let delete_pkgsrc name =
   let meta = Filename.concat root name in
   (match plist_of (read (pkgsrc_meta name)) with
@@ -573,12 +573,28 @@ let delete_pkgsrc name =
   if Sys.file_exists meta then rm_rf meta
 
 (* pkgsrc's registry against pkg's own records, at each pkg (mynos-bn2u.3):
-   one of pkgsrc's packages pkg installed, without its record in
-   /usr/local/pkgdb, was taken away by pkg_delete (pkgin), if none of its
+   one of pkgsrc's packages pkg installed whose record in /usr/local/pkgdb
+   is of another version was upgraded by pkg_add (pkgin upgrade): the record
+   wins, pkg forgets its own (the package is pkg_add's from then on);
+   without a record, it was taken away by pkg_delete (pkgin), if none of its
    files is there: pkg forgets it too; else it was installed by a pkg that
    kept no registry: its record is written *)
 let reconcile_pkgsrc () =
   let changed = ref false in
+  let at_name text =
+    List.find_map (fun l -> let l = String.trim l in
+                    if String.starts_with ~prefix:"@name " l
+                    then Some (String.trim (String.sub l 6 (String.length l - 6))) else None)
+      (String.split_on_char '\n' text) in
+  Array.iter (fun n ->
+      let dir = Filename.concat root n in
+      let own = Filename.concat dir "+CONTENTS" in
+      if Sys.file_exists own && Sys.file_exists (Filename.concat dir "installed") then
+        match record n, (try at_name (read own) with Sys_error _ -> None) with
+        | Some full, Some mine when full <> mine ->
+          rm_rf dir;
+          say "pkg: %s: now %s, upgraded by pkg_add (pkgin)\n%!" n full
+        | _ -> ()) (try Sys.readdir root with Sys_error _ -> [||]);
   Array.iter (fun n ->
       let dir = Filename.concat root n in
       let own = Filename.concat dir "+CONTENTS" in

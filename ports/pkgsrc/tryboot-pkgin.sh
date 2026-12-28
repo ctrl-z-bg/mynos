@@ -3,10 +3,12 @@
 # "pkgin"): an ext2 disk with a repository of pkgsrc's packages in
 # /usr/local/repo (every .tgz of PKGDIR: pkgin, pkg_install, Lua, less and
 # what they need; tools/pkg-build-pkgsrc.sh: pkg's index and pkg_summary.gz)
-# and this tree's pkg.byte. pkg installs pkgin; pkgin, from the same
-# repository, installs Lua, which pkg then lists; pkg installs less, which
-# pkgin then lists; pkgin removes less, pkg removes Lua; /usr/local is
-# listed before and after.
+# and this tree's pkg.byte; in /usr/local/repo2 a later less (704nb1, the
+# same files: its packing list's @name changed). pkg installs pkgin; pkgin,
+# from the same repository, installs Lua, which pkg then lists; pkg installs
+# less, which pkgin then lists; pkgin removes less; pkg installs it again,
+# pkgin upgrades it from repo2, pkg lists the new version (pkg_add's now)
+# and removes it; pkg removes Lua; /usr/local is listed before and after.
 #
 # Usage: ports/pkgsrc/tryboot-pkgin.sh PKGDIR [OUT]
 # Build first: tools/build-x86_64.sh, tools/build-mynox.sh. Needs /dev/kvm,
@@ -19,6 +21,20 @@ rm -rf "$O"; mkdir -p "$O/from/local/repo"; O=$(cd "$O" && pwd)
 "$here/tools/pkg-build-pkgsrc.sh" "$O/from/local/repo" "$P"/*.tgz | tail -2
 cp "$O/from/local/repo/index-2.1.json" "$O/from/local/repo/index.json"
 cp "$T/pkg/pkg.byte" "$O/from/local/repo/"
+# (a later less: the archive again, its @name 704nb1, +CONTENTS first)
+python3 - "$P"/less-*.tgz "$O/less-704nb1.tgz" <<'PY'
+import sys, tarfile, io
+src, dst = sys.argv[1], sys.argv[2]
+with tarfile.open(src) as i, tarfile.open(dst, "w:gz", format=tarfile.PAX_FORMAT) as o:
+    for m in i.getmembers():
+        f = i.extractfile(m) if m.isfile() else None
+        if m.name == "+CONTENTS":
+            data = f.read().decode().replace("@name less-704\n", "@name less-704nb1\n").encode()
+            m.size = len(data); f = io.BytesIO(data)
+        o.addfile(m, f)
+PY
+mkdir -p "$O/from/local/repo2"
+"$here/tools/pkg-build-pkgsrc.sh" "$O/from/local/repo2" "$O/less-704nb1.tgz" "$P"/ncurses-*.tgz | tail -1
 mcopy -s -n -i "$T/tests/fat/fat16.img" ::/* "$O/from/" 2>/dev/null || true
 "$here/tools/ext2-disk.py" make "$O/disk.img" 512 "$O/from" | tail -1
 log=$O/serial.txt; mon=$O/mon; : > "$log"
@@ -29,7 +45,7 @@ ARCH=x86_64 KVM=1 MEM=1024 VIRTIO=1 DISK=$O/disk.img tools/run-qemu.sh mynos-run
 q=$!
 i=0; while [ $i -lt 240 ] && ! grep -aq "init: started /bin/sh" "$log"; do sleep 1; i=$((i+1)); done; sleep 15
 say() { tools/type-keys.py "$mon" "$1\\n"; i=0; while [ $i -lt ${3:-120} ] && ! grep -aq "$2" "$log"; do sleep 1; i=$((i+1)); done; }
-say 'export PATH=/usr/local/sbin:/usr/local/bin:$PATH MYNOS_PKG_URL=/usr/local/repo; alias pkg="ocamlrun /usr/local/repo/pkg.byte"; find /usr/local -path /usr/local/repo -prune -o -print | sort > /tmp/before.txt; echo try-ready-$((1 + 1))' 'try-ready-2' 60
+say 'export PATH=/usr/local/sbin:/usr/local/bin:$PATH MYNOS_PKG_URL=/usr/local/repo; alias pkg="ocamlrun /usr/local/repo/pkg.byte"; find /usr/local -path /usr/local/repo -prune -o -path /usr/local/repo2 -prune -o -print | sort > /tmp/before.txt; echo try-ready-$((1 + 1))' 'try-ready-2' 60
 # 1. pkg installs pkgin (and pkg_install); its record seen by pkg_info
 say 'pkg install pkgin > /tmp/pkg.txt 2>&1; echo try-pkg-$?; tail -2 /tmp/pkg.txt; pkg_info | sort | xargs echo' 'try-pkg-[0-9]' 600
 # 2. pkgin on the same repository
@@ -41,9 +57,13 @@ sleep 3
 say 'pkg install less 2>&1 | tail -1; echo try-pkgless-$?; echo try-pkgin-sees-less-$(pkgin list 2>&1 | grep -c "^less-")' 'try-pkgin-sees-less-[0-9]' 300
 # 5. each removes the other's
 say 'pkgin -y remove less 2>&1 | tail -2; echo try-pkginrm-$?; echo try-pkg-sees-less-$(pkg list -i | grep -c "^less ")' 'try-pkg-sees-less-[0-9]' 300
+# 5b. pkgin upgrades a package of pkg's: pkg then lists the new version, and
+# removes it with its files
+say 'pkg install less 2>&1 | tail -1; echo file:///usr/local/repo2/pkgsrc > /usr/local/etc/pkgin/repositories.conf; pkgin -y update > /dev/null 2>&1; pkgin -y upgrade 2>&1 | tail -2; echo try-pkginup-$?; pkg list -i | grep "^less "; echo try-upgraded-$((1 + 1))' 'try-upgraded-2' 300
+say 'pkg remove less 2>&1 | tail -1; echo try-pkgrm-less-$?; ls /usr/local/bin/less /usr/local/pkgdb | grep -c less; echo try-gone-$((1 + 1))' 'try-gone-2' 120
 say 'pkg remove lua54 2>&1 | tail -1; echo try-pkgrm-$?; echo try-pkgin-sees-lua-$(pkgin list 2>&1 | grep -c "^lua54-")' 'try-pkgin-sees-lua-[0-9]' 300
 # 6. what is left in /usr/local: pkgin's and pkg_install's, and their records
-say 'find /usr/local -path /usr/local/repo -prune -o -print | sort > /tmp/after.txt; diff /tmp/before.txt /tmp/after.txt | grep -v "pkgin\|pkg_install\|libarchive\|sqlite3\|bzip2\|xz\|zlib\|pkgdb\|/usr/local/sbin\|/usr/local/etc\|/usr/local/pkg$" | grep "^[<>]" | head -20; echo try-diff-$((1 + 1))' 'try-diff-2' 120
+say 'find /usr/local -path /usr/local/repo -prune -o -path /usr/local/repo2 -prune -o -print | sort > /tmp/after.txt; diff /tmp/before.txt /tmp/after.txt | grep -v "pkgin\|pkg_install\|libarchive\|sqlite3\|bzip2\|xz\|zlib\|pkgdb\|/usr/local/sbin\|/usr/local/etc\|/usr/local/pkg$" | grep "^[<>]" | head -20; echo try-diff-$((1 + 1))' 'try-diff-2' 120
 printf 'quit\n' | socat - UNIX-CONNECT:"$mon" >/dev/null 2>&1
 wait $q 2>/dev/null
 tr -d '\r' < "$log" | grep -a "try-\|^pkg: \|^lua54\|^less\|pkgin\|rror\|^[0-9]$\|^[<>] " | grep -v "echo try-\|^export\|alias pkg" | cut -c1-200
