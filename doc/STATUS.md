@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-27
+Last updated: 2026-12-28
 
 ---
 
@@ -5901,4 +5901,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   with PKGSRC=DIR, to index-2.1.json and the release pkgsrc-2.1 (an archive of the same name with
   other contents refused; pkg_summary.gz and SOURCES.txt merged); ports/pkgsrc/sources.sh says
   where each package's sources are. tests/pkgpublish checks it. Not published yet: asked of Cesare.
+- **2026-12-28** — The first pkgsrc publication prepared (mynos-7wqy.47, .48): the set built again from
+  5f7b67bc for the three processors (ports/pkgsrc/build-set.sh, 57 packages each, 171 archives,
+  769 MB, SOURCES.txt for all), installed by pkg on MyNOS built from next on each (tryboot-set.sh:
+  Lua, less, git, Python, ScummVM, DOSBox-X, pkgin run; AArch64 emulated). Cesare: pkgsrc's scummvm
+  takes the native one's place in index-2.1.json. DRY_RUN on the real clone: the release pkgsrc-2.1
+  made, 57 entries added, the native scummvm out. Published with Cesare's go (mynos-packages
+  15d3975): the release pkgsrc-2.1, 173 assets; index-2.1.json 57 pkgsrc entries.
 
+- **2026-12-28** — An agent's task has its files in the home of who asks,
+  `~/agents/task-N` (mynos-t6ra.14, doc/decisions/users.md); those from other machines stay with
+  the user whose agentd it is. Two users' agents work at once: their tasks shared `/tmp/task-1`,
+  and the second one's commands did not run. tests/users/tasks.py, i386, FAT and ext2.

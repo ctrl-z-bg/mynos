@@ -109,6 +109,12 @@ struct sta_radio {
      aid) begun (on 1) or ended (0): the chip answers its A-MPDUs and
      BARs with block acks. NULL: sessions declined */
   void (*ba)(const uint8_t * ta, int aid, int tid, int on);
+  /* a join's steps: "start" before its channel is set (the driver's
+     switches read again there), then "on channel", "probed",
+     "authenticated" or "no authentication", "associated" or "no
+     association", "keys" or "no keys": the driver's state at each.
+     NULL: none */
+  void (*join_step)(const char * step);
 };
 
 /* the log: each line "NAME: ..." to the system log and into the record

@@ -263,19 +263,26 @@ static void forget_port(int port)
     if (caches[i]->port == port) caches[i]->port = -2;
 }
 
+/* -3: cut short by a signal (__mynos_intr_next, inside.h): the channel
+   freed by the kernel, the request abandoned, nothing of it done for us */
 static int call(int port, const void * req, int len, mynos_msg_t ** reply,
 		int * channel_out)
 {
-  int channel;
+  int channel, r = 0, intr = __mynos_intr_next && __mynos_thread_signals && __mynos_inside == __mynos_intr_next;
+  __mynos_intr_next = 0;
   __mynos_inside_begin();
   channel = mynos_connectToPort(port);
   if (channel < 0) { __mynos_inside_end(); forget_port(port); return -2; }   /* not delivered */
   if (mynos_send(channel, (void *)req, len, 0) < 0 ||
-      mynos_recv(channel, reply, 0, 0) < 0) {
+      (r = mynos_recv(channel, reply, intr ? MYNOS_IPC_INTR : 0, 0)) < 0) {
+    if (intr) __mynos_intr_window = 0;
+    if (intr && r == MYNOS_ERR_INTR) { __mynos_inside_end(); return -3; }
     mynos_freeChannel(channel);
     __mynos_inside_end();
     return -1;
   }
+  /* (its wait over: one held from here on is not that wait's) */
+  if (intr) __mynos_intr_window = 0;
   if (channel_out) *channel_out = channel;
   else mynos_freeChannel(channel);
   __mynos_inside_end();
@@ -1114,7 +1121,7 @@ static int fs_request(int s, wire_writer * w, wire_reader * r, mynos_msg_t ** ms
     if (again >= 0 && again != port) ret = call(again, w->buf, w->len, msg, NULL);
   }
   wire_writer_free(w);
-  if (ret < 0) { errno = EIO; return -1; }
+  if (ret < 0) { errno = ret == -3 ? EINTR : EIO; return -1; }
   wire_reader_init(r, (*msg)->start, (*msg)->size);
   if (wire_get_int(r) != 0) {              /* Error: its message */
     unsigned int len;
@@ -2993,6 +3000,32 @@ static ssize_t fs_read(int slot, char * buf, size_t count)
   return fs_read_from(slot, files[slot].fd, buf, count);
 }
 
+/* a pipe's read, which a signal sent to the thread cuts short, as Linux's
+   (mynos-m3mx.13): the request given up (tmpfs keeps the bytes), the
+   handler run as the call ends; then read again with SA_RESTART, or if no
+   handler ran (the signal blocked, or one of the process's), else EINTR */
+static ssize_t pipe_read(int slot, char * buf, size_t count)
+{
+  for (;;) {
+    ssize_t n;
+    int e;
+    __mynos_restart = 1;
+    /* (counted here, so that the handler runs below, the request's buffers
+       freed: one that jumps out leaves nothing. The window first: a signal
+       held from the count on is told to the kernel, inside.h) */
+    __mynos_intr_window = 1;
+    __mynos_inside_begin();
+    __mynos_intr_next = __mynos_inside;
+    n = fs_read(slot, buf, count);
+    __mynos_intr_next = 0;
+    __mynos_intr_window = 0;
+    e = errno;
+    __mynos_inside_end();
+    errno = e;
+    if (n >= 0 || errno != EINTR || !__mynos_restart) return n;
+  }
+}
+
 /* the service told the position we have, if it has another */
 static int sync_pos(int slot)
 {
@@ -3168,7 +3201,7 @@ static ssize_t read_of(int fd, void * buf, size_t count)
   }
   if (files[slot].pipe) {                               /* what there is */
     if (count && files[slot].nonblock && !pipe_ready(slot)) { errno = EAGAIN; return -1; }
-    return count ? fs_read(slot, buf, count) : 0;
+    return count ? pipe_read(slot, buf, count) : 0;
   }
   /* like a Linux regular file: all that was asked, unless the file ends */
   while (done < count) {

@@ -214,6 +214,8 @@ another machine's runs on that machine's account in llmd. It answers
 calls for offers by `/etc/agent.env` (`AGENT_TASKS`, `AGENT_LEND`) and
 by the models that fit; with `AGENT_BOARD=SERVICE`, it takes the board's
 open tasks that fit (12.11). `CONFIG`: its rules (`/etc/agent.env`).
+A task's files are in `~/agents/task-N`, in the home of who started agentd: each
+user has an agentd of their own, and other machines' tasks are its user's too.
 `tasks` lists the tasks; `stop` stops them all, here and, passed on, on
 every machine reachable, and drops the board's. `agent -d` hands tasks
 to it and to other machines' (`MACHINE/agent`). Each task's start and

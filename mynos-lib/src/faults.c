@@ -218,6 +218,17 @@ static int on_other(unsigned long sp)
   return base && sp > base && sp <= base + other.ss_size;
 }
 
+/* signals.c, a held signal's handler about to run: the thread's alternate
+   stack, as a record's handler has it (u), and its top if the thread is not
+   on it already (NULL: run where it is) */
+void * __mynos_other_top(stack_t * u)
+{
+  unsigned long sp = (unsigned long)__builtin_frame_address(0);
+  *u = other;
+  if (!other.ss_sp || on_other(sp)) return NULL;
+  return (char *)other.ss_sp + other.ss_size;
+}
+
 static void what_signal(const struct mynos_fault * r, siginfo_t * si)
 {
   int sig = SIGSEGV, code = SI_KERNEL;

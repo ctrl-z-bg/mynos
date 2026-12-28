@@ -109,7 +109,11 @@ Other places it can make the card:
   such an image, nor a card written from it;
 - a folder: a Pi's card made before, its partition mounted (the desktop
   mounts it at `/run/media/$USER/MYNOS`): MyNOS brought up to date, the
-  card's own files kept, the profile's put on it.
+  card's own files kept, the profile's put on it;
+- a folder: a PC's stick made before, mounted the same way: the profile's
+  settings, keys and packages put on it (`verbose` sets GRUB's default
+  entry); its system (kernel, services, GRUB) stays as it was: a newer
+  MyNOS needs the stick written whole.
 
 ## 4. The first boot
 

@@ -11,7 +11,7 @@ reach you (the `approve` command, the Approvals window, Telegram).
   namespaces and secretsd: doc/decisions/filesystem.md, proposals A and
   D);
 - for agentd's tasks: a language model configured (manual 12) and
-  `agentd`, which init starts.
+  `agentd`, started by hand (`agentd.byte &`; manual 12.10).
 
 **How long:** ten minutes.
 
@@ -23,8 +23,8 @@ works this way: `doc/decisions/filesystem.md`, *Step 4 as built*.
 
 agentd runs each task confined, in the profile `task`
 (`/etc/profiles/task` on the RAM disk): its folder
-`/home/user/agents/task-N` read and written; `/`, `/usr/local` and
-`/etc` read-only; a `/tmp` of its own (`/tmp/task-N` outside); and
+`~/agents/task-N` read and written; `/`, `/usr/local` and
+`/etc` read-only; a `/tmp` of its own (`/tmp/task-USER-N` outside, with your number); and
 `/etc/secrets`, each read asked of you.
 To see it for yourself, a shell in the same fence:
 
@@ -126,7 +126,8 @@ bound in the fence goes with it.
 
 - `ns` inside says `namespace N` and the profile's table; outside,
   `namespace 0`.
-- An agentd task's files are in `/home/user/agents/task-N`.
+- An agentd task's files are in `~/agents/task-N`, in the home of who started
+  that agentd: its tasks from other machines too.
 - `log` says `mountd: pid ... confined, profile task` for each task, and
   `secretsd: refused: ...` for each key not given.
 

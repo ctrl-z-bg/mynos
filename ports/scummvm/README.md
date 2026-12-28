@@ -6,6 +6,12 @@ their sound. ScummVM brings the engines, not the games: you need the
 games' files. Three are free: Beneath a Steel Sky, Flight of the Amazon
 Queen, Lure of the Temptress (www.scummvm.org/games).
 
+From MyNOS 2.1 (index-2.1.json) the scummvm that pkg installs is pkgsrc's
+(games/scummvm, built by ports/pkgsrc; Cesare's choice, 2026-12-28,
+doc/decisions/pkgsrc.md): this port's package stays for the generations
+before. Publishing it again for 2.1 takes `NATIVE_OVER=scummvm`
+(tools/pkg-publish.sh refuses it otherwise).
+
 ## Use
 
 1. Put each game's files in a folder of its own, for instance

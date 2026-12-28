@@ -164,8 +164,13 @@ its end (`MYNOS_ERR_BUSY` if another thread is receiving on it), and
 takes the oldest message. If there is none and the other side has freed
 the channel, it returns `MYNOS_ERR_BROKEN`; otherwise it sleeps, for at
 most `timeout` milliseconds if `timeout` is not 0 (counted in 1 ms timer
-ticks), and returns `MYNOS_ERR_EXPIRED` if nothing came. It wakes a
-sender waiting for this message, then writes the description:
+ticks), and returns `MYNOS_ERR_EXPIRED` if nothing came. With
+`MYNOS_IPC_INTR` (x86-64, a process that takes signals by thread) a
+signal sent to the receiving thread ends the sleep: unless the message
+came first, the kernel then frees the channel itself, so that the
+sender's message, sent after, fails with `MYNOS_ERR_BROKEN`, and `recv`
+returns `MYNOS_ERR_INTR` (libmynos's pipe reads: doc/decisions/signals.md).
+It wakes a sender waiting for this message, then writes the description:
 
 ```c
 typedef struct {          /* mynos-lib/include/mynos.h */
@@ -288,7 +293,9 @@ Errors (`mynos.h`): `MYNOS_ERR_FULL` (-1) a table or a queue is full;
 `MYNOS_ERR_BUSY` (-2) taken, or someone else is listening or receiving;
 `MYNOS_ERR_INVALID` (-3) no such object, or a bad pointer;
 `MYNOS_ERR_DENY` (-4) not the caller's; `MYNOS_ERR_BROKEN` (-5) the other
-side is gone; `MYNOS_ERR_EXPIRED` (-6) the timeout passed. While a
+side is gone; `MYNOS_ERR_EXPIRED` (-6) the timeout passed;
+`MYNOS_ERR_INTR` (-7) a signal ended a `recv` with `MYNOS_IPC_INTR`, the
+channel freed. While a
 recording is on, every connection, message sent or received and channel
 freed is also an event for the recorder (appendix G).
 
