@@ -1906,6 +1906,7 @@ struct request {
   int caller;                   /* the pid at the other end */
   char * msg;
   unsigned int len;
+  u32_t at;                     /* when it came (sys_now) */
   struct request * next;
 };
 
@@ -1979,6 +1980,7 @@ static void * listener(void * arg) {
     r->len = m->size;
     r->ch = ch;
     r->caller = mynos_channelPeer(ch);
+    r->at = sys_now();
     r->next = NULL;
     mynos_freeMsg(&m);
     pthread_mutex_lock(&lock);
@@ -2015,6 +2017,52 @@ static int pc_wifi_card(void) {
       }
 #endif
   return 0;
+}
+
+/* requests wait for an address; those that only ask netd's state
+   (Config, Interface, Interfaces, describe) are answered after
+   STATE_WAIT without one, with an empty address: a machine with no network
+   (the Samsung 305U: its RTL8168 without a cable, its Wi-Fi not driven)
+   left them waiting forever, ifconfig and the round's wait with them
+   (mynos-1xfw) */
+#define STATE_WAIT 30000      /* ms */
+
+static int asks_state(const struct request * q) {
+  wire_reader r;
+  unsigned int n;
+  const char * id;
+  long long kind;
+  wire_reader_init(&r, q->msg, q->len);
+  id = wire_get_string(&r, &n);
+  if (r.error) return 0;
+  if (n == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, n)) return 1;
+  if (n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) return 0;
+  kind = wire_get_int(&r);
+  return !r.error && (kind == 0 || kind == 15 || kind == 26);
+}
+
+/* (with the lock held) the queue's state requests, taken out of it
+   once netd has looked for an address for STATE_WAIT (then at once: a
+   program polling "is the network up?" is not held 30 s each time), or
+   once they waited that long themselves */
+static struct request * waited_too_long(void) {
+  struct request * out = NULL, ** out_end = &out, ** p = &queue;
+  u32_t now = sys_now();
+  int late = now - started >= STATE_WAIT;
+  queue_end = &queue;
+  while (*p) {
+    struct request * q = *p;
+    if ((late || now - q->at >= STATE_WAIT) && asks_state(q)) {
+      *p = q->next;
+      q->next = NULL;
+      *out_end = q;
+      out_end = &q->next;
+    } else {
+      p = &q->next;
+      queue_end = p;
+    }
+  }
+  return out;
 }
 
 int main(void) {
@@ -2134,7 +2182,8 @@ int main(void) {
       r = queue;
       queue = NULL;
       queue_end = &queue;
-    }
+    } else if (queue)
+      r = waited_too_long();
     interrupted = 0;
     pthread_mutex_unlock(&lock);
 
