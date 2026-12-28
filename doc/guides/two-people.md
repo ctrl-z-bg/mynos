@@ -154,6 +154,6 @@ ale` deletes the files too, and always asks first.
 - All of this has run in QEMU only: not yet on a PC or a Raspberry, nor with a real
   microphone or camera.
 
-The suite runs these steps in its lane k: 1, 2 and 9 in `tests/users/two.py` and
+The suite runs these steps in its lane l: 1, 2 and 9 in `tests/users/two.py` and
 `doors.py`, 3 in `desks.py` and `switch.py`, 4 in `lock.py`, 5 and 6 in `openings.py`,
 which takes the two programs from this page, 7 in `calls.py`, 8 in `doors.py`.

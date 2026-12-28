@@ -79,6 +79,42 @@
  * lines into the record (each frame's: slow); brcmsnokill, the RF
  * disable input not obeyed; brcmsnops, the PCIe core's power save left
  * as it is (bcma_core_pci_power_save not called).
+ *
+ * Round 24 (the 305U): every stage up, the scan fine, the joins not: the
+ * frames given stayed in FIFO 3 for seconds, the microcode's own TX
+ * counter still for whole joins, then a few sent at once (acknowledged,
+ * no retry: the radio's path is good), the access point answering stale
+ * ones (its deauthentications, reason 6). What holds the transmitter is
+ * looked for from round 25 on: at each join's step and each 10 s the
+ * record gets the MAC (maccontrol's bits by name, the interrupts, the
+ * PSM's state), FIFO 3 (its DMA engine's state and descriptors against
+ * dma.c's), the microcode's counters and its EDCF state, the medium
+ * (carrier sense sampled in phydebug, the IFS block, the noise), the
+ * Bluetooth lines (ChipCommon's GPIOs, the PSM's, the host flags), the
+ * TX power (target, limits, the LCN PHY's index), each frame's time
+ * from queued to its status; the log a summary. The variants, each a
+ * switch read at each join (tests/hwround's brcms_each cycles them):
+ *   brcmsgpio56  GPIOs 5 and 6 to the 802.11 core as outputs:
+ *                brcmsmac sets MHF5_4313_GPIOCTRL for a BT combo board
+ *                from P250 (this one: the microcode's psm_gpio_out had
+ *                bit 6 up), and never routes those pins to the core
+ *                (gpiocontrol 0, psm_gpio_oe 0 in round 24); Broadcom's
+ *                own wl, as remembered (si_btcombo_p250_4313_war, "WL/BT
+ *                control for 4313 btcombo boards >= P250"; no source of
+ *                it here to check), gives them to the core as outputs
+ *   brcmsbtc     that, and the microcode's 2-wire coexistence: GPIO 7
+ *                (the Bluetooth's line in) and 8 (ours out) to the core,
+ *                MHF1's BT coexistence flag (b43's and Broadcom's)
+ *   brcmsbtpull  GPIO 7 (the Bluetooth's line in, high in round 24)
+ *                pulled down, ChipCommon's pull-up on it off: if nothing
+ *                drives it (the Bluetooth has no driver here: never
+ *                reset over USB, as Linux's btusb does), it reads low
+ *   brcmsawake   the MAC never suspended between joins, kept awake (a
+ *                wake override), the PCIe core's power save off
+ *   brcmskick    a frame waiting 200 ms without its status: the MAC
+ *                suspended and enabled again (does that free it?)
+ *   brcmsfresh   the chip brought down and up before each join: empty
+ *                FIFOs, fresh calibrations
  * Next: HT (the A-MPDUs brcmsmac's ampdu.c sends, the block acks it
  * answers), the chip's keys, power save, the interrupt.
  */
@@ -99,6 +135,7 @@
 #include "debug.h"
 #include "phy/phy_hal.h"
 #include "phy/phy_int.h"
+#include "dma.h"
 #include <mynos.h>
 #include <mynos_virtio.h>
 #include "sta.h"
@@ -249,6 +286,9 @@ static u8 * pool;
 static unsigned long pool_pa;
 static struct sk_buff skbs[NSLOTS];
 static int free_slot[NSLOTS], nfree, skb_most, skb_none, skb_bad_free, map_bad;
+/* the frames given to the chip and not given back yet (its status, or
+   reclaimed): when each was given, 0 for a slot not in flight */
+static long long inflight_t[NSLOTS];
 
 static int pool_init(void)
 {
@@ -285,8 +325,21 @@ void dev_kfree_skb_any(struct sk_buff * s)
 {
   if (!s) return;
   if (s->slot < 0 || s->slot >= NSLOTS || &skbs[s->slot] != s || nfree >= NSLOTS) { skb_bad_free++; return; }
+  inflight_t[s->slot] = 0;
   free_slot[nfree++] = s->slot;
   s->slot = -1;
+}
+
+/* the frames waiting for their status: how many, since when the oldest
+   (0: none) */
+static long long oldest_waiting(int * n)
+{
+  long long t = 0;
+  int i, k = 0;
+  for (i = 0; i < NSLOTS; i++)
+    if (inflight_t[i]) { k++; if (!t || inflight_t[i] < t) t = inflight_t[i]; }
+  if (n) *n = k;
+  return t;
 }
 
 dma_addr_t dma_map_single(struct device * d, void * va, size_t size, enum dma_data_direction dir)
@@ -873,6 +926,9 @@ static void dpc(void)
 
 static unsigned rx_given, rx_bad, rx_otherch, rx_discarded, rx_short;
 static unsigned tx_given, tx_queued, tx_nobuf, tx_refused, tx_status, tx_acked;
+/* each frame's time from given to its status (mynos-6k1h): in the 10 s
+   said, and the longest ever */
+static long long lat_sum_ms, lat_max_ms, lat_max_all_ms;
 
 void ieee80211_rx_irqsafe(struct ieee80211_hw * hw, struct sk_buff * skb)
 {
@@ -900,6 +956,17 @@ void ieee80211_tx_status_irqsafe(struct ieee80211_hw * hw, struct sk_buff * skb)
   tx_status++;
   if (ok) tx_acked++;
   for (k = 0; k < 2; k++) if (info->status.rates[k].idx >= 0) tries += info->status.rates[k].count;
+  {
+    long long ms = skb->mynos_t ? (now_us() - skb->mynos_t) / 1000 : -1;
+    if (ms >= 0) {
+      lat_sum_ms += ms;
+      if (ms > lat_max_ms) lat_max_ms = ms;
+      if (ms > lat_max_all_ms) lat_max_all_ms = ms;
+    }
+    if (skb->mynos_kind != STA_TX_DATA)
+      note("TX status: frame %02x (kind %d) %s, %d tries, %lld ms after it was given", skb->len ? skb->data[0] : 0,
+           skb->mynos_kind, ok ? "acknowledged" : "not acknowledged", tries, ms);
+  }
   /* (a group's frame is not acknowledged: sent is all it can be) */
   if (skb->len >= 10 && (skb->data[4] & 1)) ok = 1;
   sta_tx_status(skb->mynos_kind, skb->len ? skb->data[0] : 0, skb->mynos_rate, ok, tries > 0 ? tries - 1 : -1);
@@ -944,6 +1011,7 @@ static int tx(uint8_t * hdr, int hdrlen, const uint8_t * body, int blen, int kin
   info->control.rates[1].count = 3;
   info->control.rates[2].idx = -1;
   info->control.rates[3].idx = -1;
+  inflight_t[skb->slot] = skb->mynos_t;
   if (!brcms_c_sendpkt_mac80211(wlc, skb, &wl.hw)) { tx_refused++; return -1; }   /* (freed by it) */
   tx_queued++;
   return 0;
@@ -957,12 +1025,6 @@ static void drain(void)
   while (!brcms_c_tx_flush_completed(wlc) && now_us() < end && wl.pub->up) { mynos_sleep(1000); dpc(); }
 }
 
-static void rt_poll(void)
-{
-  if (need_restart) { bring_up("after a fatal error"); return; }
-  dpc();
-}
-
 static u16 ms_read(int field_off)
 {
   return brcms_b_read_shm(wlc->hw, M_UCODE_MACSTAT + (uint)field_off);
@@ -970,6 +1032,314 @@ static u16 ms_read(int field_off)
 #define MS(f) ms_read((int)offsetof(struct macstat, f))
 
 static u16 ms_last[6];
+
+/* ---- the variants (mynos-6k1h): switches read at each join ---- */
+
+/* (Broadcom's d11.h, b43's B43_HF_BTCOEX: the microcode's Bluetooth
+   coexistence) */
+#define MHF1_BTCOEXIST 0x0010
+/* GPIOs 5 and 6: the WL/BT switch lines the microcode drives on a BT
+   combo board from P250 (MHF5_4313_GPIOCTRL); 7, the Bluetooth's line in,
+   8 ours out (b43's coexistence pair) */
+#define GPIO_5_6 0x0060
+#define GPIO_7_8 0x0180
+/* the wake override's bit of brcmsawake (main.h's are 0x01 to 0x10) */
+#define WAKE_OVERRIDE_AWAKE 0x20
+
+static int v_gpio56, v_btc, v_btpull, v_awake, v_kick, v_fresh;
+static int awake_on, psm_oe_ours, gpio_saved;
+static u32 cc_gpioctl0, cc_gpiooe0, cc_pullup0, cc_pulldown0;
+static unsigned kicks, kicks_all;
+static char variant[96] = "?";
+
+static void read_variant(void)
+{
+  char v[96];
+  v_btc = switch_on("brcmsbtc");
+  v_gpio56 = v_btc || switch_on("brcmsgpio56");
+  v_btpull = switch_on("brcmsbtpull");
+  v_awake = switch_on("brcmsawake");
+  v_kick = switch_on("brcmskick");
+  v_fresh = switch_on("brcmsfresh");
+  snprintf(v, sizeof v, "%s%s%s%s%s%s", v_btc ? " brcmsbtc" : v_gpio56 ? " brcmsgpio56" : "", v_btpull ? " brcmsbtpull" : "",
+           v_awake ? " brcmsawake" : "", v_kick ? " brcmskick" : "", v_fresh ? " brcmsfresh" : "",
+           v_btc || v_gpio56 || v_btpull || v_awake || v_kick || v_fresh ? "" : " the default");
+  if (strcmp(v, variant)) {
+    snprintf(variant, sizeof variant, "%s", v);
+    say("variant:%s%s%s%s%s", variant, v_gpio56 ? " (GPIOs 5 and 6 to the 802.11 core as outputs" : "",
+        v_btc ? ", 7 and 8 too, the microcode's Bluetooth coexistence on)" : v_gpio56 ? ")" : "",
+        v_btpull ? " (GPIO 7, the Bluetooth's line, pulled down, its pull-up off)" : "",
+        v_awake ? " (the MAC not suspended between joins, kept awake, no PCIe power save)" : "");
+  }
+}
+
+/* the variant onto the chip: after each start (a core reset clears the
+   host flags and the PSM's GPIO registers) and at each join. What a
+   variant changed is put back when it is gone */
+static void apply_variant(void)
+{
+  struct bcma_device * cc = bus.drv_cc.core;
+  u32 ctl = 0, oe = 0;
+  u16 psm_oe = 0;
+  if (!wl.pub || !wl.pub->up || !cc) return;
+  if (!gpio_saved) {
+    cc_gpioctl0 = bcma_read32(cc, CHIPCREGOFFS(gpiocontrol));
+    cc_gpiooe0 = bcma_read32(cc, CHIPCREGOFFS(gpioouten));
+    cc_pullup0 = bcma_read32(cc, CHIPCREGOFFS(gpiopullup));
+    cc_pulldown0 = bcma_read32(cc, CHIPCREGOFFS(gpiopulldown));
+    gpio_saved = 1;
+  }
+  if (v_gpio56) { ctl |= GPIO_5_6; oe |= GPIO_5_6; psm_oe |= GPIO_5_6; }
+  if (v_btc) { ctl |= GPIO_7_8; psm_oe |= 0x0100; }
+  bcma_write32(cc, CHIPCREGOFFS(gpiocontrol), cc_gpioctl0 | ctl);
+  bcma_write32(cc, CHIPCREGOFFS(gpioouten), cc_gpiooe0 | oe);
+  bcma_write32(cc, CHIPCREGOFFS(gpiopullup), v_btpull ? cc_pullup0 & ~0x80u : cc_pullup0);
+  bcma_write32(cc, CHIPCREGOFFS(gpiopulldown), v_btpull ? cc_pulldown0 | 0x80u : cc_pulldown0);
+  if (psm_oe || psm_oe_ours) bcma_maskset16(d11, D11REGOFFS(psm_gpio_oe), (u16)~(GPIO_5_6 | 0x0100), psm_oe);
+  psm_oe_ours = psm_oe != 0;
+  brcms_b_mhf(wlc->hw, MHF1, MHF1_BTCOEXIST, v_btc ? MHF1_BTCOEXIST : 0, BRCM_BAND_ALL);
+  if (v_awake && !awake_on) {
+    brcms_c_ucode_wake_override_set(wlc->hw, WAKE_OVERRIDE_AWAKE);
+    bcma_core_pci_power_save(&bus, false);
+    awake_on = 1;
+  } else if (!v_awake && awake_on) {
+    brcms_c_ucode_wake_override_clear(wlc->hw, WAKE_OVERRIDE_AWAKE);
+    if (!opt_nops) bcma_core_pci_power_save(&bus, true);
+    awake_on = 0;
+  }
+}
+
+/* ---- the diagnostics (mynos-6k1h): what holds the transmitter ---- */
+
+static const char * mctl_names(u32 m, char * b, size_t n)
+{
+  static const struct { u32 bit; const char * name; } names[] = {
+    { MCTL_EN_MAC, "EN_MAC" }, { MCTL_PSM_RUN, "PSM_RUN" }, { MCTL_PSM_JMP_0, "PSM_JMP_0" }, { MCTL_SHM_EN, "SHM_EN" },
+    { MCTL_SHM_UPPER, "SHM_UPPER" }, { MCTL_IHR_EN, "IHR_EN" }, { MCTL_EN_PSMDBG, "PSMDBG" }, { MCTL_BIGEND, "BIGEND" },
+    { MCTL_INFRA, "INFRA" }, { MCTL_AP, "AP" }, { MCTL_LOCK_RADIO, "LOCK_RADIO" }, { MCTL_BCNS_PROMISC, "BCNS_PROMISC" },
+    { MCTL_PHYLOCK, "PHYLOCK" }, { MCTL_KEEPCONTROL, "KEEPCONTROL" }, { MCTL_KEEPBADFCS, "KEEPBADFCS" },
+    { MCTL_PROMISC, "PROMISC" }, { MCTL_HPS, "HPS" }, { MCTL_WAKE, "WAKE" }, { MCTL_TBTTHOLD, "TBTTHOLD" },
+    { MCTL_DISCARD_PMQ, "DISCARD_PMQ" }, { MCTL_GMODE, "GMODE" },
+  };
+  size_t i;
+  b[0] = 0;
+  for (i = 0; i < ARRAY_SIZE(names); i++)
+    if (m & names[i].bit) snprintf(b + strlen(b), n - strlen(b), "%s%s", b[0] ? " " : "", names[i].name);
+  if (m & MCTL_GPOUT_SEL_MASK) snprintf(b + strlen(b), n - strlen(b), " GPOUT_SEL %u", (m & MCTL_GPOUT_SEL_MASK) >> MCTL_GPOUT_SEL_SHIFT);
+  return b;
+}
+
+static const char * dbgst_name(u16 s)
+{
+  switch (s) {
+  case DBGST_INACTIVE: return "inactive";
+  case DBGST_INIT: return "init";
+  case DBGST_ACTIVE: return "active";
+  case DBGST_SUSPENDED: return "suspended";
+  case DBGST_ASLEEP: return "asleep";
+  }
+  return "?";
+}
+
+static const char * xs_name(u32 s0)
+{
+  switch (s0 & 0xf0000000) {
+  case 0x00000000: return "disabled";
+  case 0x10000000: return "active";
+  case 0x20000000: return "idle";
+  case 0x30000000: return "stopped";
+  case 0x40000000: return "suspend pending";
+  }
+  return "?";
+}
+
+/* the medium as the PHY sees it: phydebug read n times about 50 us
+   apart, its bits counted (carrier sense, the MAC sending, a PLCP
+   header received); the GPIOs the PSM sees at the same moments (7: the
+   Bluetooth's line, high in round 24's two reads; 5 and 6) */
+struct crs { unsigned n, crs, txf, rxs, g5, g6, g7; };
+
+static void crs_sample(struct crs * c, unsigned n)
+{
+  unsigned i;
+  memset(c, 0, sizeof *c);
+  for (i = 0; i < n; i++) {
+    u32 d = bcma_read32(d11, D11REGOFFS(phydebug));
+    if (d == 0xffffffff) break;
+    c->n++;
+    if (d & PDBG_CRS) c->crs++;
+    if (d & PDBG_TXF) c->txf++;
+    if (d & PDBG_RXS) c->rxs++;
+    d = bcma_read16(d11, D11REGOFFS(psm_gpio_in));
+    if (d & 0x20) c->g5++;
+    if (d & 0x40) c->g6++;
+    if (d & 0x80) c->g7++;
+    brcms_compat_udelay(50);
+  }
+}
+
+static unsigned pct(unsigned a, unsigned n) { return n ? a * 100 / n : 0; }
+
+static struct brcms_phy * phy(void) { return container_of(wlc->band->pi, struct brcms_phy, pubpi_ro); }
+
+static int noise_dbm(void)
+{
+  struct brcms_phy * pi = phy();
+  return pi->sh->phy_noise_window[(pi->sh->phy_noise_index + MA_WINDOW_SZ - 1) % MA_WINDOW_SZ];
+}
+
+/* FIFO 3's (voice: the management frames') DMA engine against dma.c */
+struct fifo_state { u32 ctl, s0, s1, ptr; uint txin, txout, ntxd, cd, ad, pidx; int pending, susp; };
+
+static void fifo_read(int f, struct fifo_state * st)
+{
+  u32 base;
+  memset(st, 0, sizeof *st);
+  if (!wlc->hw->di[f]) return;
+  st->ctl = bcma_read32(d11, D11REGOFFS(fifo64regs[f].dmaxmt.control));
+  st->ptr = bcma_read32(d11, D11REGOFFS(fifo64regs[f].dmaxmt.ptr));
+  st->s0 = bcma_read32(d11, D11REGOFFS(fifo64regs[f].dmaxmt.status0));
+  st->s1 = bcma_read32(d11, D11REGOFFS(fifo64regs[f].dmaxmt.status1));
+  dma_mynos_txstate(wlc->hw->di[f], &st->txin, &st->txout, &st->ntxd, &base);
+  st->cd = (((st->s0 & 0x1fff) - base) & 0x1fff) / 16;
+  st->ad = (((st->s1 & 0x1fff) - base) & 0x1fff) / 16;
+  st->pidx = (((st->ptr & 0x1fff) - base) & 0x1fff) / 16;
+  st->pending = dma_txpending(wlc->hw->di[f]);
+  st->susp = dma_txsuspended(wlc->hw->di[f]);
+}
+
+/* the counters at a join's start: what moved within it */
+static u16 join_txall, join_txack;
+
+/* the whole state into the record (note: brcms.txt), four lines */
+static void diag(const char * when)
+{
+  char mn[200];
+  u32 mc, mi;
+  struct crs c;
+  struct fifo_state f;
+  struct brcms_phy * pi;
+  int n;
+  long long old;
+  u16 edcf[8];
+  int i;
+  if (!wl.pub || !wl.pub->up) { note("diag %s: the chip down", when); return; }
+  pi = phy();
+  mc = bcma_read32(d11, D11REGOFFS(maccontrol));
+  mi = bcma_read32(d11, D11REGOFFS(macintstatus));
+  note("diag %s: MAC: maccontrol %08x (%s), macintstatus %08x, macintmask %08x (driver's %08x, default %08x), maccommand %08x; "
+       "PSM: microcode %s (%u), psmdebug %08x, psm_brc %04x; suspend depth %u, wake overrides %x, suspended FIFOs %x",
+       when, mc, mctl_names(mc, mn, sizeof mn), mi, bcma_read32(d11, D11REGOFFS(macintmask)), wlc->macintmask, wlc->defmacintmask,
+       bcma_read32(d11, D11REGOFFS(maccommand)), dbgst_name(brcms_b_read_shm(wlc->hw, M_UCODE_DBGST)),
+       brcms_b_read_shm(wlc->hw, M_UCODE_DBGST), bcma_read32(d11, D11REGOFFS(psmdebug)), bcma_read16(d11, D11REGOFFS(psm_brc)),
+       wlc->hw->mac_suspend_depth, wlc->hw->wake_override, wlc->hw->suspended_fifos);
+  fifo_read(TX_AC_VO_FIFO, &f);
+  old = oldest_waiting(&n);
+  for (i = 0; i < 8; i++) edcf[i] = brcms_b_read_shm(wlc->hw, M_EDCF_QINFO + TX_AC_VO_FIFO * M_EDCF_QLEN + i * 2);
+  note("diag %s: TX: FIFO 3: control %08x, status0 %08x (%s, at descriptor %u), status1 %08x (active %u, error %x), ptr %u; "
+       "dma.c: txin %u, txout %u of %u, %d pending%s; %d frames waiting, the oldest %lld ms; txe_ctl %04x txe_status %04x "
+       "xmtfifordy %04x frame_cnt %04x; EDCF of FIFO 3: txop %u cwmin %u cwmax %u cwcur %u aifs %u bslots %u reggap %u status %04x; "
+       "underflows by FIFO %u %u %u %u %u %u",
+       when, f.ctl, f.s0, xs_name(f.s0), f.cd, f.s1, f.ad, f.s1 >> 28, f.pidx, f.txin, f.txout, f.ntxd, f.pending,
+       f.susp ? " (suspended)" : "", n, old ? (now_us() - old) / 1000 : 0LL, bcma_read16(d11, D11REGOFFS(txe_ctl)),
+       bcma_read16(d11, D11REGOFFS(txe_status)), bcma_read16(d11, D11REGOFFS(xmtfifordy)),
+       bcma_read16(d11, D11REGOFFS(xmtfifo_frame_cnt)), edcf[0], edcf[1], edcf[2], edcf[3], edcf[4], edcf[5], edcf[6], edcf[7],
+       MS(txfunfl[0]), MS(txfunfl[1]), MS(txfunfl[2]), MS(txfunfl[3]), MS(txfunfl[4]), MS(txfunfl[5]));
+  crs_sample(&c, 200);
+  note("diag %s: medium: carrier sense %u%% of %u samples (the MAC sending %u%%, a PLCP header %u%%; GPIO 7 high %u%%, 6 %u%%, 5 %u%%); "
+       "ifsstat %04x, ifsmedbusyctl %04x, "
+       "iftxdur %04x, ifs_ctl %04x, ifs_ctl1 %04x, ifs_slot %04x; noise %d dBm; microcode: TX %u (%u since the join), ACKs %u (%u), "
+       "RX starts %u, bad PLCP %u, CRS glitches %u, response timeouts %u, TX status overflows %u, NACKs %u, bursts %u, "
+       "prs timeouts %u, B-PHY glitches %u and bad PLCP %u",
+       when, pct(c.crs, c.n), c.n, pct(c.txf, c.n), pct(c.rxs, c.n), pct(c.g7, c.n), pct(c.g6, c.n), pct(c.g5, c.n),
+       bcma_read16(d11, D11REGOFFS(ifsstat)),
+       bcma_read16(d11, D11REGOFFS(ifsmedbusyctl)), bcma_read16(d11, D11REGOFFS(iftxdur)), bcma_read16(d11, D11REGOFFS(ifs_ctl)),
+       bcma_read16(d11, D11REGOFFS(ifs_ctl1)), bcma_read16(d11, D11REGOFFS(ifs_slot)), noise_dbm(), MS(txallfrm),
+       (u16)(MS(txallfrm) - join_txall), MS(txackfrm), (u16)(MS(txackfrm) - join_txack), MS(rxstrt), MS(rxbadplcp), MS(rxcrsglitch), MS(rxrsptmout), MS(txsfovfl),
+       MS(txnack), MS(txburst), MS(prs_timeout), MS(bphy_rxcrsglitch), MS(bphy_badplcp));
+  note("diag %s: Bluetooth and FEM: ChipCommon gpioin %08x gpioout %08x gpioouten %08x gpiocontrol %08x pullup %08x pulldown %08x "
+       "chipcontrol %08x; psm_gpio in %04x out %04x oe %04x; host flags %04x %04x %04x %04x %04x; TX power (qdBm): ours %u, "
+       "target CCK %u OFDM %u (max %u, min %u), limit %u, LCN 0x4a4 %04x 0x473 %04x 0x4a7 %04x, index %d; kicks %u; variant%s",
+       when, bcma_read32(bus.drv_cc.core, CHIPCREGOFFS(gpioin)), bcma_read32(bus.drv_cc.core, CHIPCREGOFFS(gpioout)),
+       bcma_read32(bus.drv_cc.core, CHIPCREGOFFS(gpioouten)), bcma_read32(bus.drv_cc.core, CHIPCREGOFFS(gpiocontrol)),
+       bcma_read32(bus.drv_cc.core, CHIPCREGOFFS(gpiopullup)), bcma_read32(bus.drv_cc.core, CHIPCREGOFFS(gpiopulldown)),
+       bcma_read32(bus.drv_cc.core, CHIPCREGOFFS(chipcontrol)), bcma_read16(d11, D11REGOFFS(psm_gpio_in)),
+       bcma_read16(d11, D11REGOFFS(psm_gpio_out)), bcma_read16(d11, D11REGOFFS(psm_gpio_oe)),
+       brcms_b_read_shm(wlc->hw, M_HOST_FLAGS1), brcms_b_read_shm(wlc->hw, M_HOST_FLAGS2), brcms_b_read_shm(wlc->hw, M_HOST_FLAGS3),
+       brcms_b_read_shm(wlc->hw, M_HOST_FLAGS4), brcms_b_read_shm(wlc->hw, M_HOST_FLAGS5), pi->tx_user_target[0],
+       pi->tx_power_target[0], pi->tx_power_target[TXP_FIRST_OFDM], pi->tx_power_max, pi->tx_power_min, pi->txpwr_limit[0],
+       read_phy_reg(pi, 0x4a4), read_phy_reg(pi, 0x473), read_phy_reg(pi, 0x4a7), wlc_lcnphy_get_current_tx_pwr_idx(pi), kicks_all,
+       variant);
+}
+
+/* a summary for the log: the frames waiting, the microcode's TX since
+   the join's start, the medium, the MAC and the Bluetooth lines */
+static void say_brief(const char * when)
+{
+  struct crs c;
+  struct fifo_state f;
+  int n;
+  long long old;
+  u32 mc;
+  if (!wl.pub || !wl.pub->up) return;
+  fifo_read(TX_AC_VO_FIFO, &f);
+  old = oldest_waiting(&n);
+  crs_sample(&c, 100);
+  mc = bcma_read32(d11, D11REGOFFS(maccontrol));
+  say("%s: %d frames waiting (the oldest %lld ms), FIFO 3's DMA %s at %u of %u-%u; microcode TX %u since the join; carrier sense %u%%, "
+      "the Bluetooth's line (GPIO 7) high %u%%; MAC %s%s, microcode %s; kicks %u", when, n, old ? (now_us() - old) / 1000 : 0LL,
+      xs_name(f.s0), f.cd, f.txin, f.txout, (u16)(MS(txallfrm) - join_txall), pct(c.crs, c.n), pct(c.g7, c.n),
+      mc & MCTL_EN_MAC ? "on" : "suspended", mc & MCTL_HPS ? " (HPS)" : "", dbgst_name(brcms_b_read_shm(wlc->hw, M_UCODE_DBGST)), kicks);
+}
+
+/* brcmsskick: a frame waiting 200 ms for its status: the MAC suspended
+   and enabled again, at most each 200 ms */
+static void kick_check(void)
+{
+  static long long last;
+  long long now, old;
+  if (!v_kick || mac_suspended || !wl.pub->up) return;
+  now = now_us();
+  old = oldest_waiting(NULL);
+  if (!old || now - old < 200000 || now - last < 200000) return;
+  last = now;
+  kicks++;
+  kicks_all++;
+  brcms_c_suspend_mac_and_wait(wlc);
+  brcms_c_enable_mac(wlc);
+}
+
+static void rt_poll(void)
+{
+  if (need_restart) { bring_up("after a fatal error"); return; }
+  dpc();
+  kick_check();
+}
+
+/* a join's step (sta.c): its start reads the variant again (and with
+   brcmsfresh brings the chip down and up); each step's state into the
+   record; the failures' summary into the log */
+static void join_step(const char * what)
+{
+  char when[64];
+  if (!strcmp(what, "start")) {
+    read_variant();
+    if (v_fresh && wl.pub->up) {
+      if (!opt_nops) bcma_core_pci_power_save(&bus, false);
+      brcms_down(&wl);
+      bring_up("fresh for the join");
+    }
+    apply_variant();
+    kicks = 0;
+    if (wl.pub->up) {
+      join_txall = MS(txallfrm);
+      join_txack = MS(txackfrm);
+    }
+  }
+  snprintf(when, sizeof when, "join, %s", what);
+  diag(when);
+  if (!strcmp(what, "no association") || !strcmp(what, "no keys") || !strcmp(what, "associated")) say_brief(when);
+}
 
 static int tune(int ch, int first)
 {
@@ -1029,7 +1399,15 @@ static void stop(void)
   if (!wl.pub || !wl.pub->up) return;
   drain();
   if (scan_on) { brcms_c_scan_stop(wlc); scan_on = 0; }
-  if (!mac_suspended) { brcms_c_suspend_mac_and_wait(wlc); mac_suspended = 1; }
+  {
+    int n;
+    long long old = oldest_waiting(&n);
+    if (n) note("stop: %d frames still waiting for their status, the oldest %lld ms%s", n, (now_us() - old) / 1000,
+                v_awake ? " (brcmsawake: the MAC left running)" : " (sent at the next join, if the MAC lets them)");
+  }
+  /* (brcmsawake: never suspended, as on Linux, whose MAC runs while
+     idle) */
+  if (!mac_suspended && !v_awake) { brcms_c_suspend_mac_and_wait(wlc); mac_suspended = 1; }
   discard_rx = 1;
   dpc();
   discard_rx = 0;
@@ -1042,7 +1420,15 @@ static void bssid(const uint8_t * b, int aid)
   /* mac80211's bss_info_changed: the BSSID (BSS_CHANGED_BSSID), the
      association (BSS_CHANGED_ASSOC), the scan's end and its filter */
   brcms_c_set_addrmatch(wlc, RCM_BSSID_OFFSET, b ? b : none);
-  if (b && aid) {
+  if (b && !aid) {
+    /* the join's start: mac80211's scan is over by then
+       (sw_scan_complete: brcms_c_scan_stop, the PHY's calibrations and
+       noise samples no longer held) and its filter takes beacons only
+       of the BSSID (FIF_BCN_PRBRESP_PROMISC is a scan's). Round 24's
+       joins ran held, as the scan they followed */
+    if (scan_on) { brcms_c_scan_stop(wlc); scan_on = 0; }
+    brcms_c_mac_promisc(wlc, 0);
+  } else if (b && aid) {
     if (scan_on) { brcms_c_scan_stop(wlc); scan_on = 0; }
     brcms_c_associate_upd(wlc, true);
     brcms_c_mac_promisc(wlc, 0);
@@ -1061,28 +1447,51 @@ static int radio_blocked(void)
 
 static unsigned health_n;
 
+/* qdBm said in dBm */
+static const char * qdb(unsigned q, char * b)
+{
+  snprintf(b, 16, "%u.%02u", q / 4, (q % 4) * 25);
+  return b;
+}
+
 static void say_health(void)
 {
   uint qdbm = 0;
   bool ovr = false;
-  int i;
-  char av[64] = "";
+  int i, n;
+  long long old;
+  char av[64] = "", q1[16], q2[16], q3[16], q4[16];
+  struct crs c;
+  struct fifo_state f;
+  struct brcms_phy * pi;
   if (!wl.pub->up) { say("link: chip: down (%d fatal errors)", fatal_errors); return; }
+  pi = phy();
   for (i = 0; i < NFIFO; i++)
     if (wlc->hw->di[i]) snprintf(av + strlen(av), sizeof av - strlen(av), " %u", *wlc->hw->txavail[i]);
   wlc_phy_txpower_get(wlc->band->pi, &qdbm, &ovr);
-  say("link: chip: TX %u given, %u queued, %u statuses (%u acknowledged), %u without a buffer, %u refused; descriptors free by FIFO:%s; "
-      "buffers in use %d of %d (at most %d, %d times none)", tx_given, tx_queued, tx_status, tx_acked, tx_nobuf, tx_refused, av,
-      NSLOTS - nfree, NSLOTS, skb_most, skb_none);
+  fifo_read(TX_AC_VO_FIFO, &f);
+  old = oldest_waiting(&n);
+  say("link: chip: TX %u given, %u queued, %u statuses (%u acknowledged) %lld ms after they were given on average, %lld at most "
+      "(%lld ever), %u without a buffer, %u refused; %d waiting, the oldest %lld ms; FIFO 3's DMA %s at %u of %u-%u%s; descriptors "
+      "free by FIFO:%s; buffers in use %d of %d (at most %d, %d times none); kicks %u", tx_given, tx_queued, tx_status, tx_acked,
+      tx_status ? lat_sum_ms / tx_status : 0LL, lat_max_ms, lat_max_all_ms, tx_nobuf, tx_refused, n,
+      old ? (now_us() - old) / 1000 : 0LL, xs_name(f.s0), f.cd, f.txin, f.txout, f.susp ? " (suspended)" : "", av, NSLOTS - nfree,
+      NSLOTS, skb_most, skb_none, kicks_all);
   say("link: chip: RX %u to the station (%u of them on another channel by the microcode), %u bad, %u short; %u interrupts read, %u second levels (at most %u a poll), "
       "%u timers fired", rx_given, rx_otherch, rx_bad, rx_short, isr_hits, dpc_rounds, dpc_most, timers_fired);
   say("link: ucode: TX %u frames (%u ACKs, %u RTS, %u underflows BE, %u PHY errors), RX %u starts, %u bad FCS, %u bad PLCP, %u CRS glitches, "
       "%u too long, %u too short, %u FIFO overflows, %u response timeouts, %u PHY watchdogs",
       MS(txallfrm), MS(txackfrm), MS(txrtsfrm), MS(txfunfl[1]), MS(txphyerr), MS(rxstrt), MS(rxbadfcs), MS(rxbadplcp), MS(rxcrsglitch),
       MS(rxfrmtoolong), MS(rxfrmtooshrt), MS(rxf0ovfl), MS(rxrsptmout), MS(phywatchdog));
-  say("link: PHY: TX power %u.%02u dBm%s, chanspec %04x; %d fatal errors, %u warnings, %u lines counted (past their 5th or 20th)", qdbm / 4, (qdbm % 4) * 25,
-      ovr ? " (overridden)" : "", wlc_phy_chanspec_get(wlc->band->pi), fatal_errors, warns, said_more);
+  crs_sample(&c, 200);
+  say("link: PHY: TX power (dBm): ours %s%s, the target %s (CCK) %s (OFDM), the limit %s, the LCN PHY's index %d; carrier sense %u%% "
+      "busy, the Bluetooth's line (GPIO 7) high %u%%, noise %d dBm; chanspec %04x; %d fatal errors, %u warnings, %u lines counted (past their 5th or 20th)",
+      qdb(qdbm, q1), ovr ? " (overridden)" : "", qdb(pi->tx_power_target[0], q2), qdb(pi->tx_power_target[TXP_FIRST_OFDM], q3),
+      qdb(pi->txpwr_limit[0], q4), wlc_lcnphy_get_current_tx_pwr_idx(pi), pct(c.crs, c.n), pct(c.g7, c.n), noise_dbm(),
+      wlc_phy_chanspec_get(wlc->band->pi), fatal_errors, warns, said_more);
+  diag("each 10 s");
   if (health_n++ == 0) note_registers("on the network");
+  lat_sum_ms = lat_max_ms = 0;
   tx_given = tx_queued = tx_status = tx_acked = tx_nobuf = tx_refused = 0;
   rx_given = rx_bad = rx_otherch = rx_short = isr_hits = dpc_rounds = dpc_most = timers_fired = 0;
 }
@@ -1101,6 +1510,7 @@ static const struct sta_radio radio = {
   .tick = NULL,
   .ht_cap = NULL,                               /* (legacy first: brcmsmac's HT next) */
   .ba = NULL,
+  .join_step = join_step,
 };
 
 /* ---- the start: brcms_ops_start and the station's interface ---- */
@@ -1134,11 +1544,34 @@ static int bring_up(const char * why)
   brcms_c_start_station(wlc, sta_mac);
   brcms_c_init_scb(&wlc->pri_scb);              /* (brcms_ops_sta_add's) */
   brcms_c_mac_promisc(wlc, 0);
+  /* what mac80211 gives a driver it brings up (ieee80211_do_open:
+     drv_config with every change, ieee80211_set_wmm_default's
+     drv_conf_tx for each queue), brcms_ops_config's and
+     brcms_ops_conf_tx's calls: the TX power's limit, the channel's 19 dBm
+     (the PHY's target stays the SPROM's, lower: round 24's "31.75 dBm"
+     was brcmsmac's unset 127 qdBm); the retry limits, 7 and 4; a
+     station's queues before QoS, AIFSN 2, CWmin 15, CWmax 1023, no TXOP
+     (brcmsmac's own defaults otherwise, set by 802.11's ACI where
+     brcms_c_wme_setparams takes mac80211's queue: voice's FIFO had best
+     effort's) */
+  brcms_c_set_tx_power(wlc, 19);
+  brcms_c_set_rate_limit(wlc, 7, 4);
+  {
+    struct ieee80211_tx_queue_params q;
+    u16 ac;
+    memset(&q, 0, sizeof q);
+    q.aifs = 2;
+    q.cw_min = 15;
+    q.cw_max = 1023;
+    for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) brcms_c_wme_setparams(wlc, ac, &q, true);
+  }
   mac_suspended = scan_on = assoc = 0;
+  awake_on = psm_oe_ours = 0;                   /* (the core's reset cleared them) */
   if (cur_ch) {
     wl.hw.conf.chandef.chan = &brcms_2ghz_chantable[cur_ch - 1];
     brcms_c_set_channel(wlc, (u16)cur_ch);
   }
+  apply_variant();
   say("start %d (%s): up in %lld ms, the microcode %u.%u running (%s), PHY chanspec %04x", starts, why, (now_us() - t0) / 1000,
       wlc->ucode_rev >> 16, wlc->ucode_rev & 0xffff, wl.wiphy->fw_version, wlc_phy_chanspec_get(wlc->band->pi));
   return 0;
@@ -1192,6 +1625,7 @@ int main(void)
   opt_debug = switch_on("brcmsdebug");
   opt_nokill = switch_on("brcmsnokill");
   opt_nops = switch_on("brcmsnops");
+  read_variant();
   if (opt_debug || opt_nokill || opt_nops)
     say("switches:%s%s%s", opt_debug ? " brcmsdebug (brcmsmac's debugging lines into the record)" : "",
         opt_nokill ? " brcmsnokill (the RF disable input not obeyed)" : "",

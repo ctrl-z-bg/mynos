@@ -91,6 +91,20 @@ static inline int __mynos_mutex_unlock(pthread_mutex_t * m)
    is the thread's (its semaphore, its last channel), which a handler's own
    request in between would take */
 
+/* a request a signal may cut short (doc/decisions/signals.md, "A thread
+   waiting for a service", mynos-m3mx.13): set by the caller (a pipe's read)
+   for the next request, to its own count of __mynos_inside; that request's
+   wait for its answer then ends when a signal comes to the thread (the
+   kernel's MYNOS_IPC_INTR), the request abandoned, unless more of libmynos
+   is held than the caller's own (the count is not that one). While
+   such a request is on its way (__mynos_intr_window: opened by the caller
+   before its count is raised, closed at the wait's end), a signal held for
+   the thread is told to the kernel, so the wait does not begin over it */
+extern __thread volatile int __mynos_intr_next, __mynos_intr_window;
+/* 1 until a handler without SA_RESTART runs on this thread (act_in): a call
+   cut short starts again while it stays 1 */
+extern __thread volatile int __mynos_restart;
+
 /* libmynos's condition variables (cond.c): a signal sent to the waiting
    thread ends their wait */
 int __mynos_cond_init(pthread_cond_t * c, const pthread_condattr_t * a);

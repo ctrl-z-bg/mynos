@@ -1073,13 +1073,15 @@ a channel; flags `MYNOS_IPC_SHARED` (the pages are shared, not copied)
 and `MYNOS_IPC_NONBLOCK` (do not wait for the receiver to take it). It
 returns when the receiver has the message, or it is queued.
 `mynos_recv` waits for the next message, at most `timeout` ms (0:
-forever), and allocates `*pmsg`; the data is at `(*pmsg)->start`.
+forever), and allocates `*pmsg`; the data is at `(*pmsg)->start`. Its
+flag `MYNOS_IPC_INTR` lets a signal sent to the thread end the wait
+(x86-64): the channel is then freed, the message abandoned.
 Free it with `mynos_freeMsg`. `signalSync` and `waitSync` send and
 receive an empty message. `mynos_freeChannel` closes the caller's end.
 
 **RETURN VALUE** — 0 or a positive value on success; a `MYNOS_ERR_*`:
 `BROKEN` when the other end is gone, `EXPIRED` (recv) after the
-timeout, `BUSY` (recv) when another thread receives on the end, `FULL`
+timeout, `INTR` (recv with `MYNOS_IPC_INTR`) when a signal ended it, `BUSY` (recv) when another thread receives on the end, `FULL`
 (send) when the receiver's queue (10 messages) or address space is
 full.
 

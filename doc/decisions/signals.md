@@ -609,3 +609,66 @@ the mask, and blocks the signal as it builds the frame.
   crash). Kicking its processor once till it is back in the program, not at
   each send, made it none at all, not understood, reverted: mynos-m3mx.11.
   thsig's senders, in bursts, get 360,000 handled in 15 s.
+
+## A thread waiting for a service (2026-12-28, mynos-m3mx.13)
+
+**Why.** mynos-m3mx.9 left a thread that waits for a service's answer (a
+read of a pipe) without its signal until the answer came. Wine's threads
+wait so for anything (`WaitForSingleObject`, `Sleep`: a read of their wait
+pipe, `wait_select_reply`), with its signals unblocked. Tried with Wine
+(a Windows program, `SuspendThread`, `GetThreadContext`, `ResumeThread`): of
+a computing thread, 2 ms each; of a thread in `WaitForSingleObject`,
+`GetThreadContext` never returned (wineserver waits for the context the
+thread's SIGUSR1 handler gives it). Waking the thread is not enough: its
+request stays at tmpfs, first in the pipe's line, and the handler then reads
+that same pipe (Wine's `wait_suspend`): what wineserver writes for the
+handler would go to the abandoned read.
+
+**The kernel: a receive a signal may end** (ipc.c, `MYNOS_IPC_INTR`). A
+signal sent to a thread (`tgkill`, `fault_signal_thread`) that waits in
+such a receive ends the wait, unless its message is there; the receive then
+frees its channel itself, in the same step under the big lock, and returns
+`MYNOS_ERR_INTR`. The service's answer, sent after, fails
+(`MYNOS_ERR_BROKEN`), so the service keeps what it would have given; a
+free by the program would come too late, since `freeChannel` releases a
+sender that waits as if its message had been taken. As for futexWait, a
+signal sent on the thread's way to the receive (not handed yet) ends it at
+once, and so does one that libmynos held for the thread meanwhile
+(`MYNOS_FAULTS_HELD`, native 51's 5: a record handed between the request and
+the receive, the thread then inside libmynos). One record at a time holds
+(`fault_handling`: a thread handling one is not cut short).
+
+**libmynos.** A pipe's read asks for it (fileio.c, `pipe_read`), when
+nothing else of libmynos is held (its own count only: inside.h's
+`__mynos_intr_next`). Cut short, the read ends; the handler runs once the
+request's buffers are freed, so one that jumps out leaves nothing; then the
+read starts again with `SA_RESTART` (a handler that clears it: act_in keeps
+`__mynos_restart`), or if no handler ran (the signal blocked, as Wine's
+during its server calls), else it ends with EINTR. Nothing is taken from the
+pipe: what the abandoned read would have had is the next read's.
+
+**tmpfs.** An answer that fails gives the bytes back (`give_back`, already
+so for a program that ended). A read whose channel is gone at its end
+(`channel_peer`) is dropped when another comes to the pipe, so that a thread
+interrupted again and again at a pipe nobody writes does not leave one each
+time.
+
+**A held one's handler, where it runs** (mynos-m3mx.21, found with the
+above). A signal held for a thread (it was inside libmynos, or blocked it)
+ran its handler on the thread's own stack, with a context whose stack
+pointer was the frame of libmynos's `here`, above the handler's own frames.
+Wine's SIGUSR1 handler, for a thread in a call (`is_inside_syscall`), keeps
+its CONTEXT just below that stack pointer, as on Linux, where it runs on
+its alternate stack and nothing of the thread's is there: here it wrote over
+libmynos's live frames, and a return went to the CONTEXT's segment words
+(0x230023001b, the fault seen in every Wine run since m3mx.19; the waiting
+thread's call then failed, `WaitForSingleObject` WAIT_FAILED, error 998).
+Now such a handler runs on the thread's alternate stack if it has one, as a
+record's does (faults.c: SA_ONSTACK or not), and its context's stack pointer
+is the thread's at the switch (`__mynos_on_stack`), with cs and ss.
+
+**Not in this:** writes to a full pipe, sockets, `waitpid` and the other
+services' waits still give the signal at their end; a signal sent to the
+process (`kill`, the signal thread runs it) does not cut a read short, as
+mynos-m3mx.9 left it. Each is the same kernel flag and a service that keeps
+what an abandoned request would have done.

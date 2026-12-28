@@ -22,4 +22,7 @@ DOC=packages/euterpe/README.md
 EXTRA='packages/euterpe/splash.jpg:splash.jpg packages/euterpe/irs/CREDITS.txt:irs/CREDITS.txt packages/euterpe/irs/LICENSE-AACHEN-AIR.txt:irs/LICENSE-AACHEN-AIR.txt packages/euterpe/irs/aachen-aula-carolina.flac:irs/aachen-aula-carolina.flac packages/euterpe/irs/aachen-lecture-room.flac:irs/aachen-lecture-room.flac packages/euterpe/irs/aachen-meeting-room.flac:irs/aachen-meeting-room.flac packages/euterpe/irs/aachen-office.flac:irs/aachen-office.flac packages/euterpe/irs/aachen-stairway.flac:irs/aachen-stairway.flac packages/euterpe/irs/elveden-marble-hall.flac:irs/elveden-marble-hall.flac packages/euterpe/irs/hamilton-mausoleum.flac:irs/hamilton-mausoleum.flac packages/euterpe/irs/terrys-typing-room.flac:irs/terrys-typing-room.flac packages/euterpe/irs/york-minster.flac:irs/york-minster.flac'
 # its plugin hosts, in its native packages (doc/decisions/daw.md, Plugins):
 # built in the tree by ports/clap/build.sh and ports/lv2/build.sh ARCH first
+# Gui's column search in the runtime (caml_gfx_band_columns, installed by
+# Display_buffers; mynos-dchy.41): on a Pi 500 playing, 0.75 ms a frame less
+NATIVE_LINKS="caps display_buffers"
 NATIVE_EXTRA='ports/clap/claphost:bin/claphost ports/lv2/lv2host:bin/lv2host ports/vst3/out/vst3host:bin/vst3host ports/vst3/out/libstdc++.so.6:bin/libstdc++.so.6 ports/vst3/out/libgcc_s.so.1:bin/libgcc_s.so.1'

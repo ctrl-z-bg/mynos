@@ -116,6 +116,7 @@ Native calls return a non-negative result, or a negative error:
 | −4 | `MYNOS_ERR_DENY` | not yours, or a privilege you lack |
 | −5 | `MYNOS_ERR_BROKEN` | the other end has gone |
 | −6 | `MYNOS_ERR_EXPIRED` | a timeout passed |
+| −7 | `MYNOS_ERR_INTR` | a signal ended a receive that allowed it (its channel freed) |
 
 ## 14.3 Building a C program
 

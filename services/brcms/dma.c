@@ -1555,3 +1555,17 @@ void dma_walk_packets(struct dma_pub *dmah, void (*callback_fnc)
 		i = nexttxd(di, i);
 	}
 }
+
+/* MyNOS: the TX ring's indexes (the next to reclaim, the next to post,
+ * its size) and the base its registers' descriptor pointers count from,
+ * read by brcmsd's diagnostics (mynos-6k1h) */
+void dma_mynos_txstate(struct dma_pub *pub, uint *txin, uint *txout,
+		       uint *ntxd, u32 *ptrbase)
+{
+	struct dma_info *di = container_of(pub, struct dma_info, dma);
+
+	*txin = di->txin;
+	*txout = di->txout;
+	*ntxd = di->ntxd;
+	*ptrbase = di->xmtptrbase;
+}

@@ -1,6 +1,7 @@
 """machine.py: a MyNOS in QEMU with nettools' sshd on, for the tests of the users
 (two.py, doors.py; mynos-t6ra): its disk, its keyboard, ssh from here as
-anybody. EXT2=1: the disk an ext2 one. USERS_PORT: the host's port for ssh.
+anybody. EXT2=1: the disk an ext2 one. USERS_PORT: the host's port for ssh;
+it and the nine after it are this test's (a second machine's ssh, a page served, an ssh -L).
 KEEPDIR: the files kept there."""
 from pathlib import Path
 import glob, os, re, shutil, signal, subprocess, sys, tarfile, tempfile, time

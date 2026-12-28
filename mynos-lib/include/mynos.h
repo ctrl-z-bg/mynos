@@ -22,10 +22,17 @@
 #define MYNOS_ERR_DENY     (-4)
 #define MYNOS_ERR_BROKEN   (-5)
 #define MYNOS_ERR_EXPIRED  (-6)
+/* a receive with MYNOS_IPC_INTR ended by a signal sent to the thread: its
+   channel freed by the kernel, the request abandoned (the service's answer
+   fails: doc/decisions/signals.md, "A thread waiting for a service") */
+#define MYNOS_ERR_INTR     (-7)
 
 // IPC FLAGS
 #define MYNOS_IPC_SHARED     0x1
 #define MYNOS_IPC_NONBLOCK   0x2
+/* recv: a signal sent to the receiving thread (tgkill) ends the wait,
+   unless the message is there: MYNOS_ERR_INTR, the channel freed */
+#define MYNOS_IPC_INTR       0x4
 
 /* PREDEFINED PORTS: the ones below MYNOS_FIRST_FREE_PORT are taken by
    number only (allocPortP), by privileged processes */
@@ -326,6 +333,10 @@ int mynos_inGroup(const struct mynos_identity * id, unsigned int group);
    mask): another signal record may come on top from now on; until then, or
    the record's resume, one at a time (the kernel's fault_handling) */
 #define MYNOS_FAULTS_ACCEPT 4
+/* libmynos holds a signal sent to the caller's thread, which came while the
+   thread was on its way to a receive with MYNOS_IPC_INTR: that receive ends
+   at once (MYNOS_ERR_INTR) unless its message is there */
+#define MYNOS_FAULTS_HELD 5
 #define MYNOS_FAULT_NOTHING_THERE 1     /* an access: no memory at addr */
 #define MYNOS_FAULT_NOT_ALLOWED   2     /* memory, but not for this */
 #define MYNOS_FAULT_PROTECTION    3     /* no address: a privileged instruction... */

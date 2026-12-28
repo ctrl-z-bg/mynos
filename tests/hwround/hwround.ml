@@ -22,7 +22,7 @@
    - what the display says it shows (displayinfo's: the backend, each
      window and layer) at each stage;
    - the network's speed: a 9.5 MB file fetched twice, timed; with athd,
-     its refinements one by one;
+     its refinements one by one; with brcmsd, its variants, each joining;
    - vncd, and sshd (nettools) for the keys the stick has (a way in).
 
    Each step is a line "round: ..." in the kernel's log, which hwinfo
@@ -586,12 +586,10 @@ let set_switches on =
       if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
       else (try Sys.remove f with Sys_error _ -> ())) switches
 
+(* (until round 24 the round's own downloads went by athlegacy: HT
+   carried none; since the WMM fix the default carries them) *)
 let athd_legacy () =
-  if athd_here () then begin
-    log "athd: athlegacy for the round's own downloads, the network joined again";
-    set_switches [ "athlegacy" ];
-    rejoin ()
-  end
+  if athd_here () then log "athd: the default (HT) for the round's own downloads" 
 
 let athd_each () =
   if athd_here () then begin
@@ -608,10 +606,16 @@ let athd_each () =
       [ "all the refinements", [];
         "athnoqos", [ "athnoqos" ];
         "athnoampdu", [ "athnoampdu" ] ];
-    log "athd: athlegacy again (it stays), the network joined again";
+    (* round 24 (the WMM fix): HT carries the downloads at last, 19-25
+       Mb/s against athlegacy's 6: the default stays for the round's
+       other steps; athlegacy measured last *)
+    log "athd: athlegacy, the network joined again";
     set_switches [ "athlegacy" ];
     rejoin ();
-    speed ~what:"athlegacy" ()
+    speed ~what:"athlegacy" ();
+    log "athd: the default (HT, it stays), the network joined again";
+    set_switches [];
+    rejoin ()
   end
 
 (* rt2860d's 802.11n (mynos-9a4o): round 13 found HT reception with the
@@ -641,6 +645,60 @@ let rt2860_each () =
         "the default (HT, block acks accepted)", [] ];
     log "rt2860d: the default (it stays): the network's cap measured on it";
     set_rt []
+  end
+
+(* brcmsd's variants (mynos-6k1h): round 24 found the 305U's BCM4313
+   joining never, its frames held in the chip for seconds and sent late.
+   Each variant a switch brcmsd reads at each join (its header says what
+   each does), the network joined again (wifi off and on) and given
+   100 s to join, 30 more for an address, a short fetch if it comes; what
+   held the frames is in brcmsd's lines (brcms.txt has them all). The
+   first variant that joined stays for the rest of the round, else the
+   default; the network's name never logged *)
+let brcms_switches = [ "brcmsbtpull"; "brcmsgpio56"; "brcmsbtc"; "brcmsawake"; "brcmskick"; "brcmsfresh" ]
+let set_brcms on =
+  List.iter (fun s ->
+      let f = "/etc/drivers/" ^ s in
+      if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
+      else (try Sys.remove f with Sys_error _ -> ())) brcms_switches
+
+let brcms_rejoin () =
+  ignore (sh_run "wifi off");
+  Mynos.sleep 2.;
+  ignore (sh_run "wifi on")
+
+let brcms_each () =
+  if (try List.exists (fun p -> p.Mynos.name = "brcmsd") (Mynos.processes ()) with _ -> false) then begin
+    let joined () = try fst (Wifi.call (Wifi.connect ()) Wifi.Status) with _ -> false in
+    let address () = try addressed (Net.call (Net.connect ()) Net.Config) with _ -> false in
+    let kept = ref None in
+    List.iter (fun (what, on) ->
+        log "brcmsd: %s, the network joined again" what;
+        set_brcms on;
+        brcms_rejoin ();
+        let t0 = Mynos.uptime () in
+        if wait_for ("brcmsd: " ^ what ^ ": joined") ~secs:100. joined then begin
+          let tj = Mynos.uptime () -. t0 in
+          (* (netd drops the address it had at the new link's DHCP:
+             a second or two after the join) *)
+          Mynos.sleep 3.;
+          if wait_for ("brcmsd: " ^ what ^ ": an address") ~secs:30. address then begin
+            log "brcmsd: %s: joined in %.0f s, an address in %.0f s" what tj (Mynos.uptime () -. t0);
+            speed ~what ~secs:20. ()
+          end else log "brcmsd: %s: joined in %.0f s, no address" what tj;
+          if !kept = None then kept := Some (what, on)
+        end)
+      [ "the default", [];
+        "brcmsbtpull (the Bluetooth's line pulled down)", [ "brcmsbtpull" ];
+        "brcmsgpio56 (GPIOs 5 and 6 to the 802.11 core)", [ "brcmsgpio56" ];
+        "brcmsbtc (that, and the microcode's Bluetooth coexistence)", [ "brcmsbtc" ];
+        "brcmsawake (the MAC kept running and awake)", [ "brcmsawake" ];
+        "brcmskick (a held frame: the MAC suspended and enabled)", [ "brcmskick" ];
+        "brcmsfresh (the chip down and up before each join)", [ "brcmsfresh" ] ];
+    (match !kept with
+     | Some (what, on) -> log "brcmsd: %s stays for the round" what; set_brcms on
+     | None -> log "brcmsd: no variant joined: the default stays"; set_brcms []);
+    brcms_rejoin ()
   end
 
 (* the cap (mynos-thk3: 15-17 Mb/s in every mode on the ASUS, legacy and
@@ -809,6 +867,7 @@ let () =
   (* then gui's session, Ariadne installed while it opens *)
   ignore (sh_spawn "gui");
   step "athd: athlegacy" athd_legacy;
+  step "brcmsd: each variant" brcms_each;
   install_ariadne ();
   step "remote access" remote;
   step "the network's speed" (fun () -> speed (); speed ());

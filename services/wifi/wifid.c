@@ -980,7 +980,9 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
   put32(s, (unsigned int)n);
   memcpy(s + 4, ssid, (size_t)n);
   keep_alive();
-  mynos_log("wifid: joining \"%s\" (%s)\n", ssid, *pass ? "WPA2" : "open");
+  /* (no network's name in the log) */
+  mynos_log("wifid: joining %s (%s)\n", env_ssid[0] && !strcmp(ssid, env_ssid) ? "wifi.env's network" : "a network asked for",
+            *pass ? "WPA2" : "open");
   snprintf(cur_ssid, sizeof cur_ssid, "%s", ssid);
   ssid_status = -1;
   last_reason = 0;
@@ -996,21 +998,21 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
     mynos_sleep(10000);
   }
   if (CONNECTED()) {
-    mynos_log("wifid: connected to \"%s\"\n", ssid);
+    mynos_log("wifid: connected\n");
     return 0;
   }
-  mynos_log("wifid: not connected to \"%s\" (join status %d, reason %d)\n", ssid,
+  mynos_log("wifid: not connected (join status %d, reason %d)\n",
             ssid_status, last_reason);
   /* brcmfmac's statuses: 1 failed, 2 timeout, 3 no networks; reasons
      (802.11): 2 a stale authentication, 14 a bad MIC, 15 the 4-way
      handshake timed out, 23 IEEE 802.1X failed */
-  if (ssid_status == 3) snprintf(err, (size_t)errlen, "no network \"%s\" in range", ssid);
+  if (ssid_status == 3) snprintf(err, (size_t)errlen, "the network is not in range");
   else if (*pass && (link_up || last_reason == 2 || last_reason == 14 || last_reason == 15 ||
                      last_reason == 23))
     snprintf(err, (size_t)errlen, "the passphrase was not accepted");
   else if (!*pass && ssid_status > 0)
-    snprintf(err, (size_t)errlen, "\"%s\" refused (a passphrase needed?)", ssid);
-  else snprintf(err, (size_t)errlen, "not connected to \"%s\" in 15 s", ssid);
+    snprintf(err, (size_t)errlen, "the network refused us (a passphrase needed?)");
+  else snprintf(err, (size_t)errlen, "not connected in 15 s");
   return -1;
 }
 
@@ -1029,7 +1031,7 @@ static void leave(void)
         handle_frames(-1, dummy, 0, &st);
         mynos_sleep(10000);
       }
-    mynos_log("wifid: left \"%s\"\n", cur_ssid);
+    mynos_log("wifid: left the network\n");
   }
   link_up = keyed = joined = 0;
   neapol = 0;
@@ -1474,7 +1476,7 @@ static void service_loop(void)
        its previous connection more than 90 s after a reboot) */
     if (want_join && enabled && env_ssid[0] && !CONNECTED() && secs() >= next_join) {
       char err[96];
-      mynos_log("wifid: \"%s\" not connected: joining it again\n", env_ssid);
+      mynos_log("wifid: wifi.env's network not connected: joining it again\n");
       leave();
       if (join(env_ssid, env_pass, err, sizeof err) < 0) mynos_log("wifid: %s\n", err);
       next_join = secs() + 20;
