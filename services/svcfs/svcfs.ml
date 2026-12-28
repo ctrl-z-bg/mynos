@@ -124,7 +124,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     | Fs.Write _ | Fs.Remove _ | Fs.Mkdir _ | Fs.Rmdir _ | Fs.Rename _ | Fs.Truncate _ ->
       Fs.fail Fs.read_only
     | Fs.Ready fd -> ignore (file caller fd); Fs.can_read
-    | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
+    | Fs.Wait _ | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
     | Fs.Lend _ | Fs.Lent _ | Fs.Stat _ | Fs.Fstat _ | Fs.Set _ | Fs.Link _ | Fs.Symlink _ | Fs.Readlink _
     | Fs.Finish | Fs.Access _ -> Fs.fail Fs.invalid
     | Fs.Space -> (0, 0) }

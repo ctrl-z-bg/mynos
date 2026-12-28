@@ -1,0 +1,101 @@
+# Decision: the Python library `mynos`
+
+Status: being built (mynos-r0g0; step 1, the core, mynos-r0g0.1). The RFC
+"MyNOS da Python" (Claude Docs, Cesare's, 2026-12-28) and its decisions;
+this file says how it was made and why, step by step.
+
+## Why
+
+Python is there (pkgsrc's python313, mynos-7wqy.40), and MyNOS's services
+describe themselves already (the request `describe`, for the models' tools:
+llm.md): a library of Python alone, with ctypes on libmynos, makes every
+service an object and a Python class a service, with no module written for
+each.
+
+## Cesare's decisions (2026-12-28)
+
+- `import mynos` everywhere; the package `py313-mynos` on MyNOS, `pymynos` on
+  PyPI (each publication asked of him).
+- Python 3.13 on MyNOS; 3.10 and later on Linux.
+- The steps in the RFC's order: the core; from Linux (agent1, mynos-r0g0.2);
+  the recorder and the system; windows and sound; models and agents; the
+  manual's chapter, a guide and the example (a window showing live which
+  programs talk).
+- No byte type in the protocol for now: a string carries bytes (UTF-8 read
+  with surrogateescape, nothing lost; bytes are taken where a string goes).
+
+## The core (step 1)
+
+In `python/mynos`:
+
+| File | What |
+|---|---|
+| `_errors.py` | Error, RemoteError, ProtocolError, NotFound, Denied, Expired, Lost; Closed (the transports'); a refusal's first word (not_found, denied, not_allowed, read_only) as NotFound or Denied |
+| `_transport.py` | what the core asks of a transport: connect, services, listen; a channel's send, recv, close; Caller. Agreed with agent1 for step 2 |
+| `_wire.py` | the wire format (wire.mli's) and its shapes, both ways; protocol names made Python's |
+| `_local.py` | the kernel's transport: ctypes on libc.mynos.2.so, the only module that loads ctypes (from Linux it is never imported) |
+| `_system.py` | System (a machine's services) and its Service objects |
+| `_serve.py`, `_calls.py` | a class served; caller(), safe |
+| `__main__.py` | `python -m mynos`: the services, a service's requests, a call, stubs, trust |
+
+Choices, and why:
+
+1. **The transport apart from the first file.** A message is the bytes the
+   wire format gives, the same here and through ssh to ipcd; a transport
+   knows nothing of protocols. `Closed` from send means not delivered.
+2. **A channel for each call**, as `Ipc.call`. The prototype kept one for
+   each thread; but many services free a channel after one answer (Ipc's
+   `serve`: time, clipboard, the file services) and a description does not
+   say which: a request sent on a channel the service is freeing is taken by
+   no one, and its caller would see Lost for what was never done (agent1
+   found it). A channel for each call costs one connect: net.config 37 us a
+   call on x86-64 under KVM.
+3. **A request is never sent twice**: only when the transport says it was
+   not delivered (send's Closed: the service restarted) does it go once
+   more, on a new channel; a reply that does not come is Lost (or Expired),
+   and the program decides. The prototype sent again after any error.
+4. **Described once**, kept for each System; a service restarted with
+   another protocol answers "protocol ..., expected ..." and the call raises
+   a ProtocolError that says so (mynos.service(name) again describes it
+   anew).
+5. **Names**: a keyword gets `_` (from -> from_), what is not an
+   identifier, or a name met twice, `_N` (its place): a service with odd
+   names is usable, not broken.
+6. **A class served**: its public methods, their annotations checked when it
+   is served (int, float, bool, str, bytes, None, list[T], tuple[...],
+   T | None, an Enum, a NamedTuple, a dataclass), and values converted by
+   them all the way down, both ways (an Enum in a list, a dataclass in a
+   dataclass); the protocol `NAME/1` unless given; an exception goes to the
+   caller as its message, its trace to the service's stderr. Served by
+   threads kept for the next channels, at most `workers` (16) at once, the
+   others waiting their turn; a channel whose first request does not come
+   in 1 s (as Ipc's), or the next in 300 s, is freed; a failed accept (a
+   client gone at the wrong moment) does not end the service, many in a row
+   make it pause.
+6a. **Who calls** (`mynos.caller()`): pid, uid, gids, program, as the kernel
+   says; confined (the kernel's flag: an agent's task); bridged and machine
+   when the call came through ipcd, the bridge itself or a child of its that
+   makes a user's calls (remote-users.md; Ipc.of_bridge's rule), its
+   machine asked of ipc-caller, and if that cannot say, bridged with no
+   machine: never taken for a local caller.
+7. **The import's cost**: 24 ms on MyNOS (the prototype's 300): inspect,
+   typing, dataclasses and traceback are loaded only by what needs them
+   (help and signatures, serve).
+8. **The package**: `py313-mynos` is of pkgsrc's kind (+CONTENTS, needs
+   python313), mynos/ in /usr/local/lib/python3.13/site-packages, the same
+   bytes for each processor but MACHINE_ARCH (`python/package/make.py`);
+   `python/pyproject.toml` for pymynos.
+
+rtc did not describe itself: rtcd answers describe now (its two requests).
+
+## Checks
+
+- `python/tests` (any machine, a transport in memory): never twice, Lost,
+  timeouts, threads, a restarted service, odd names, the encodings.
+- `tests/pymynos/run.py` (on MyNOS; the suite's `sec_pymynos`, lane f,
+  x86-64): python313 from the release pkgsrc-2.1 (fetched once, its disk
+  with it installed kept by the archives' hashes), py313-mynos built from
+  the tree and installed by pkg, then every service described and each
+  request's shapes written and read back with a value of their own (a new
+  service unusable from Python is seen), real calls, a class served and
+  called from another process, the times.

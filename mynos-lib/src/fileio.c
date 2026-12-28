@@ -1495,6 +1495,100 @@ int __mynos_console_ready(int port)
    first look, then 2, 4... up to EVENT_SLICE_MS; tmpfs's pipes too. */
 #define EVENT_SLICE_MS 8
 #define SIGNAL_SLICE_MS 50                /* with handlers: whether one has run */
+
+/* ---- poll's pipes, asked together (mynos-m3mx.26) ----
+
+   A pipe's readiness was one Ready request each, at each look: wineserver
+   waits on a pipe of each of its clients' threads, and asked about 50 of
+   them for each request it served; a request of Wine's took 0.9 ms. Now
+   one FS_WAIT for all of a poll's pipes, which, when nothing else is
+   waited for, also waits: tmpfs answers when one of them is ready, or the
+   receive's timeout gives up (the channel freed: the answer carries
+   nothing to lose). A service without it (an older tmpfs): Ready of each,
+   as before. */
+#define PIPES_MAX 256
+static unsigned char no_wait[FSERVICES];        /* (it answered FS_WAIT invalid) */
+
+/* the Ready of n descriptors (slots) of service s in out; with ms != 0,
+   answered only once one has some of its want, or after ms (-1: no limit):
+   1, an answer; 0, the time passed; -1: the service does not have it */
+static int pipes_ready(int s, int n, const int * slot, const int * want, int * out, long ms)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  int i, port, ch, ret, k;
+  if (no_wait[s]) return -1;
+  fs_start(&w, FS_WAIT);
+  wire_put_int(&w, n);
+  for (i = 0; i < n; i++) { wire_put_int(&w, files[slot[i]].fd); wire_put_int(&w, want[i]); }
+  wire_put_bool(&w, ms != 0);
+  if (w.error || (port = service(s)) < 0) { wire_writer_free(&w); return -1; }
+  __mynos_inside_begin();
+  if ((ch = mynos_connectToPort(port)) < 0) { __mynos_inside_end(); wire_writer_free(&w); return -1; }
+  ret = mynos_send(ch, w.buf, w.len, 0);
+  wire_writer_free(&w);
+  if (ret >= 0) ret = mynos_recv(ch, &msg, 0, ms > 0 ? (unsigned int)ms : 0);
+  mynos_freeChannel(ch);                  /* (a wait given up: its answer fails) */
+  __mynos_inside_end();
+  if (ret == MYNOS_ERR_EXPIRED) return 0;
+  if (ret < 0) return -1;
+  wire_reader_init(&r, msg->start, msg->size);
+  if (wire_get_int(&r) != 0) {            /* an error: invalid, not a service with it */
+    mynos_freeMsg(&msg);
+    no_wait[s] = 1;
+    return -1;
+  }
+  k = (int)wire_get_int(&r);
+  for (i = 0; i < n; i++) out[i] = i < k ? (int)wire_get_int(&r) : FS_CAN_READ | FS_CAN_WRITE;
+  ret = r.error ? -1 : 1;
+  mynos_freeMsg(&msg);
+  return ret;
+}
+
+/* the pipes poll_wait gathered: their Ready, in one request if they are
+   one service's that has it, else one each; revents set (added to); how
+   many fds it made ready. With ms (nothing else waited for), that request
+   also waits, ms at most (-1: no limit): *waited 1 if the time passed (0
+   ready), 2 if it was answered. *together: 0 if they are of more than one
+   service, or it has no FS_WAIT (then no wait here: poll_wait's naps) */
+static int pipes_look(struct pollfd * fds, int np, int * pslot, int * pidx, int * pside,
+                      int * pwant, int * pval, long ms, int * waited, int * together)
+{
+  int i, count = 0, ps = files[pslot[0]].service, r = -1;
+  *waited = 0;
+  for (i = 1; i < np; i++) if (files[pslot[i]].service != ps) *together = 0;
+  if (*together && (r = pipes_ready(ps, np, pslot, pwant, pval, ms)) == 0) {
+    *waited = 1;
+    return 0;                             /* (the time passed, nothing ready) */
+  }
+  if (r < 0) {
+    *together = 0;
+    for (i = 0; i < np; i++) pval[i] = pipe_ready(pslot[i]);
+  } else if (ms) *waited = 2;
+  for (i = 0; i < np; i++) {
+    int k = pidx[i], v = pval[i];
+    short ev = 0, before;
+    if (pside[i] == 0) {                  /* a pipe */
+      if (v & FS_CAN_READ) ev |= POLLIN | POLLRDNORM;
+      if (v & FS_CAN_WRITE) ev |= POLLOUT | POLLWRNORM;
+      if (v & FS_HUNG_UP) ev |= files[pslot[i]].ro ? POLLHUP : POLLERR;
+    } else if (pside[i] == 1) {           /* a local socket's reading pipe */
+      if (v & (FS_CAN_READ | FS_HUNG_UP)) ev |= POLLIN | POLLRDNORM;
+      /* (POLLHUP: that side hung up, and the writing one too, or it has none) */
+      if (v & FS_HUNG_UP && !(i + 1 < np && pidx[i + 1] == k && pside[i + 1] == 2)) ev |= POLLHUP;
+    } else {                              /* its writing pipe */
+      if (v & (FS_CAN_WRITE | FS_HUNG_UP)) ev |= POLLOUT | POLLWRNORM;
+      if (v & FS_HUNG_UP && i > 0 && pidx[i - 1] == k && pside[i - 1] == 1 && pval[i - 1] & FS_HUNG_UP)
+        ev |= POLLHUP;
+    }
+    before = fds[k].revents;
+    fds[k].revents |= ev & (fds[k].events | POLLHUP | POLLERR | POLLNVAL);
+    if (!before && fds[k].revents) count++;
+  }
+  return count;
+}
+
 static int poll_wait(struct pollfd * fds, nfds_t nfds, int timeout)
 {
   long deadline = timeout > 0 ? now_ms() + timeout : 0;
@@ -1502,9 +1596,13 @@ static int poll_wait(struct pollfd * fds, nfds_t nfds, int timeout)
   short sev[POLL_MAX], srev[POLL_MAX];
   long slice = 1;
   unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  /* poll's pipes, asked together after the look at the rest: their slots,
+     which of fds (pidx), which side (0 a pipe; a local socket's: 1 its
+     reading pipe, 2 its writing one), what is waited for, their Ready */
+  int pslot[PIPES_MAX], pidx[PIPES_MAX], pside[PIPES_MAX], pwant[PIPES_MAX], pval[PIPES_MAX];
   if (nfds > POLL_MAX) { errno = EINVAL; return -1; }
   for (;;) {
-    int count = 0, nsock = 0, console = 0, event = 0, pipes = 0, i;
+    int count = 0, nsock = 0, console = 0, event = 0, pipes = 0, i, np = 0, together = 1;
     long due = -1;                      /* a timerfd's */
     unsigned int gen = __mynos_event_ops ? __mynos_event_ops->generation() : 0;
     long left = timeout < 0 ? -1 : timeout == 0 ? 0 : deadline - now_ms();
@@ -1518,13 +1616,32 @@ static int poll_wait(struct pollfd * fds, nfds_t nfds, int timeout)
       if (SOCKET(f)) {
         int in, out;
         if (__mynos_sock_ops->local(f, &in, &out)) {      /* AF_UNIX: pipes */
-          int r = in < 0 ? 0 : __mynos_pipe_ready(in), w = out < 0 ? 0 : __mynos_pipe_ready(out);
+          int si = in < 0 ? -1 : file_slot(std_fd(in)), so = out < 0 ? -1 : file_slot(std_fd(out));
           pipes = 1;
-          if (r & (FS_CAN_READ | FS_HUNG_UP) || in < 0) ev |= POLLIN | POLLRDNORM;
-          if (w & (FS_CAN_WRITE | FS_HUNG_UP) || out < 0) ev |= POLLOUT | POLLWRNORM;
-          if (r & FS_HUNG_UP && (w & FS_HUNG_UP || out < 0)) ev |= POLLHUP;
-          fds[i].revents = ev & (fds[i].events | POLLHUP | POLLERR | POLLNVAL);
+          if ((in >= 0 && si < 0) || (out >= 0 && so < 0) || np + 2 > PIPES_MAX) {
+            /* (a side gone, or too many: asked here, each, as ever) */
+            int r = in < 0 ? 0 : __mynos_pipe_ready(in), w = out < 0 ? 0 : __mynos_pipe_ready(out);
+            together = 0;
+            if (r & (FS_CAN_READ | FS_HUNG_UP) || in < 0) ev |= POLLIN | POLLRDNORM;
+            if (w & (FS_CAN_WRITE | FS_HUNG_UP) || out < 0) ev |= POLLOUT | POLLWRNORM;
+            if (r & FS_HUNG_UP && (w & FS_HUNG_UP || out < 0)) ev |= POLLHUP;
+            fds[i].revents = ev & (fds[i].events | POLLHUP | POLLERR | POLLNVAL);
+            if (fds[i].revents) count++;
+            continue;
+          }
+          /* (asked below, all together; a side that is not there: ready, as ever) */
+          if (in < 0) ev |= POLLIN | POLLRDNORM;
+          if (out < 0) ev |= POLLOUT | POLLWRNORM;
+          fds[i].revents = ev & fds[i].events;
           if (fds[i].revents) count++;
+          if (in >= 0) {
+            pslot[np] = si; pidx[np] = i; pside[np] = 1;
+            pwant[np++] = (fds[i].events & (POLLIN | POLLRDNORM) ? FS_CAN_READ : 0) | FS_HUNG_UP;
+          }
+          if (out >= 0) {
+            pslot[np] = so; pidx[np] = i; pside[np] = 2;
+            pwant[np++] = (fds[i].events & (POLLOUT | POLLWRNORM) ? FS_CAN_WRITE : 0) | FS_HUNG_UP;
+          }
           continue;
         }
         sfd[nsock] = f;
@@ -1545,16 +1662,47 @@ static int poll_wait(struct pollfd * fds, nfds_t nfds, int timeout)
       } else if (f >= FD_BASE && file_slot(f) < 0)
         ev = POLLNVAL;
       else if (f >= FD_BASE && files[file_slot(f)].pipe) {
-        int can = pipe_ready(file_slot(f)), wr = !files[file_slot(f)].ro;
         pipes = 1;
-        if (can & FS_CAN_READ) ev |= POLLIN | POLLRDNORM;
-        if (can & FS_CAN_WRITE) ev |= POLLOUT | POLLWRNORM;
-        if (can & FS_HUNG_UP) ev |= wr ? POLLERR : POLLHUP;
+        if (np < PIPES_MAX) {                             /* (asked below, all together) */
+          pslot[np] = file_slot(f); pidx[np] = i; pside[np] = 0;
+          pwant[np++] = (fds[i].events & (POLLIN | POLLRDNORM) ? FS_CAN_READ : 0)
+                      | (fds[i].events & (POLLOUT | POLLWRNORM) ? FS_CAN_WRITE : 0) | FS_HUNG_UP;
+          continue;
+        }
+        together = 0;
+        {
+          int can = pipe_ready(file_slot(f)), wr = !files[file_slot(f)].ro;
+          if (can & FS_CAN_READ) ev |= POLLIN | POLLRDNORM;
+          if (can & FS_CAN_WRITE) ev |= POLLOUT | POLLWRNORM;
+          if (can & FS_HUNG_UP) ev |= wr ? POLLERR : POLLHUP;
+        }
       }
       else
         ev = POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM;
       fds[i].revents = ev & (fds[i].events | POLLHUP | POLLERR | POLLNVAL);
       if (fds[i].revents) count++;
+    }
+    if (np) {
+      /* only pipes, nothing else ready: tmpfs's look waits for them too, as
+         long as poll may (with handlers, SIGNAL_SLICE_MS at a time: whether
+         one has run, as below); one request a wake-up */
+      long ms = 0;
+      int waited;
+      if (!count && !nsock && !console && !event && due < 0 && timeout != 0) {
+        ms = timeout < 0 ? -1 : deadline - now_ms();
+        if (timeout > 0 && ms <= 0) ms = 0;
+        else if (__mynos_signals_on && (ms < 0 || ms > SIGNAL_SLICE_MS)) ms = SIGNAL_SLICE_MS;
+      }
+      count += pipes_look(fds, np, pslot, pidx, pside, pwant, pval, ms, &waited, &together);
+      if (waited && !count) {             /* (the time passed: as below) */
+        /* (answered for what this poll does not report, a local socket's side
+           hung up: not waited again at once, which would spin) */
+        if (waited == 2) mynos_sleep(1000);
+        if (timeout > 0 && now_ms() >= deadline) return 0;
+        if (__mynos_signals_on) __mynos_wait_look();
+        if (__atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) != run) { errno = EINTR; return -1; }
+        continue;
+      }
     }
     if (nsock) {
       long most = pipes ? slice : POLL_SLICE_MS;

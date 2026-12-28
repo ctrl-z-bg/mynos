@@ -242,6 +242,83 @@ static int status_of(pid_t pid)
   return waitpid(pid, &st, 0) == pid && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
 }
 
+/* poll on many pipes (mynos-m3mx.26): libmynos asked tmpfs about each
+   pipe, one request each, at each look, and napped up to 8 ms between
+   looks; wineserver, waiting on a pipe of each client thread, took 0.9 ms
+   a request. Now one request for all, which waits in tmpfs. The medians
+   of 21 tries, in microseconds (MyNOS's clock moves by milliseconds: the
+   looks timed 20 at a time) */
+static long us_now(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000L + t.tv_nsec / 1000;
+}
+static int long_cmp(const void * a, const void * b)
+{
+  long x = *(const long *)a, y = *(const long *)b;
+  return x < y ? -1 : x > y;
+}
+static int ps_fd;
+static volatile long ps_written;
+static void * ps_writer(void * a)
+{
+  usleep((useconds_t)(long)a);
+  ps_written = us_now();
+  if (write(ps_fd, "w", 1) != 1) ps_written = -1;
+  return NULL;
+}
+/* (compared, not timed against a limit: a loaded machine slows both sides) */
+static long ps_looks(struct pollfd * f, int n)    /* a look with no wait, 20 at a time: us */
+{
+  long t0 = us_now();
+  int bad = 0, j;
+  for (j = 0; j < 20; j++) bad |= poll(f, n, 0) != 0;
+  return bad ? 1000000 : (us_now() - t0) / 20;
+}
+static long ps_wake(int rfd, int wfd, struct pollfd * f, int n, int delay)  /* -1 poll: a read */
+{
+  pthread_t t;
+  long woke;
+  char c;
+  int r;
+  ps_fd = wfd; ps_written = 0;
+  pthread_create(&t, NULL, ps_writer, (void *)(long)delay);
+  if (f) r = poll(f, n, 3000) == 1 && (f[n - 1].revents & POLLIN);
+  else r = read(rfd, &c, 1) == 1;
+  woke = us_now();
+  pthread_join(t, NULL);
+  if (f && read(rfd, &c, 1) != 1) r = 0;
+  return r && ps_written > 0 ? woke - ps_written : 1000000;
+}
+static void poll_speed(void)
+{
+  enum { NP = 64, TRIES = 21 };
+  int p[NP][2], i, k, made = 0;
+  struct pollfd f[NP];
+  long look1[TRIES], look[TRIES], wake[TRIES], rwake[TRIES], l1, lk, w, rw;
+  for (i = 0; i < NP && pipe(p[i]) == 0; i++) made++;
+  if (made < NP) { for (i = 0; i < made; i++) { close(p[i][0]); close(p[i][1]); } check("poll of 64 pipes: made", 0); return; }
+  for (i = 0; i < NP; i++) { f[i].fd = p[i][0]; f[i].events = POLLIN; }
+  for (k = 0; k < TRIES; k++) {
+    look1[k] = ps_looks(f + NP - 1, 1);   /* one pipe */
+    look[k] = ps_looks(f, NP);            /* 64 */
+    wake[k] = ps_wake(p[NP - 1][0], p[NP - 1][1], f, NP, 20000 + 1000 * k);
+    rwake[k] = ps_wake(p[NP - 1][0], p[NP - 1][1], NULL, 0, 20000 + 1000 * k);
+  }
+  for (i = 0; i < NP; i++) { close(p[i][0]); close(p[i][1]); }
+  qsort(look1, TRIES, sizeof look1[0], long_cmp); qsort(look, TRIES, sizeof look[0], long_cmp);
+  qsort(wake, TRIES, sizeof wake[0], long_cmp); qsort(rwake, TRIES, sizeof rwake[0], long_cmp);
+  l1 = look1[TRIES / 2]; lk = look[TRIES / 2]; w = wake[TRIES / 2]; rw = rwake[TRIES / 2];
+  printf("posix: (poll's look: one pipe %ld us, 64 pipes %ld us; a write seen by poll after %ld us, "
+         "by a read after %ld us; medians of %d)\n", l1, lk, w, rw, TRIES);
+  /* (64 requests were 13 times one, unloaded, and more on a loaded machine;
+     one request for 64 is about 2 times one for one, 4 under load) */
+  check("poll of 64 pipes: one request, not one each (as long as of one pipe, 8 times at most)",
+        lk <= 8 * (l1 > 50 ? l1 : 50));
+  check("  a write to one seen as soon as by a read (2 ms more at most)", w <= rw + 2000);
+}
+
 static void pipes(void)
 {
   int p[2], q[2], i, n;
@@ -3136,6 +3213,9 @@ static void nameless(void)
   close(filled(F("n1"), 'x', 1)); remove(F("n1"));     /* (the folder's own room taken) */
   statvfs(dir, &v0);
   a = filled(F("n1"), 'o', 32);
+  /* (a disk's free space, which fatfs counts once and then keeps: mynos-m3mx.26) */
+  check("statvfs: a file's room taken from the free space", tmpfs() || (statvfs(dir, &v1) == 0
+        && v1.f_bfree + 32 * 4096 / v1.f_frsize <= v0.f_bfree));
   check("a file removed while open: gone by name", a >= 0 && unlink(F("n1")) == 0
         && stat(F("n1"), &st) == -1 && errno == ENOENT);
   check("  and there for who has it", has(a, 'o', 32 * 4096));
@@ -3893,7 +3973,8 @@ static void thread_signals(void)
     ts_phase = 7; ts_hw = 0; ts_errno = 0;
     ts_start(ts_loop, (void *)20000L);
     for (sent = 0; !ts_done && sent < 1000; sent++) { pthread_kill(ts_target, SIGUSR1); usleep(50); }   /* (fewer than a pipe holds) */
-    check("  the same descriptor in the handler: no wait for itself", ts_wait(20000) && ts_result == 20000);
+    /* (60 s: a loaded machine took more than 20, every loop done, mynos-m3mx.26) */
+    check("  the same descriptor in the handler: no wait for itself", ts_wait(60000) && ts_result == 20000);
     pthread_join(ts_target, NULL);
     { char drop[4096]; int n, fl = fcntl(ts_pipe[0], F_GETFL);
       fcntl(ts_pipe[0], F_SETFL, fl | O_NONBLOCK);
@@ -4075,6 +4156,7 @@ int main(int argc, char ** argv)
   numbers();
   names();
   pipes();
+  poll_speed();
   files();
   seen();
   open_at_once();

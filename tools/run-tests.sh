@@ -284,6 +284,32 @@ wait $t1 $t2 || true
 cat "$tmp/pkgbig-fat" "$tmp/pkgbig-ext2" >> "$part"
 }
 
+sec_pymynos() {
+# the Python library (python/mynos, mynos-r0g0.1): its own tests on the
+# host (python/tests, a transport in memory), then on MyNOS
+# (tests/pymynos/run.py): pkgsrc's python313 from the release pkgsrc-2.1
+# (fetched once, kept by its hash, its disk with it installed too), every
+# service's description read and each request's shapes written and read
+# back (a new service unusable from Python is seen), real calls, a class
+# served and called from another process, the times. x86-64; without the
+# release's archives, skipped, said
+echo >> "$part"
+if (cd python && timeout 300 python3 -m unittest -q tests.test_core > "$tmp/pyunit" 2>&1); then
+    echo "pymynos: ok    the library's own tests ($(grep -a '^Ran' "$tmp/pyunit"))" >> "$part"
+else
+    echo "pymynos: FAIL  the library's own tests: $(grep -a -m3 '^FAIL:\|^ERROR:' "$tmp/pyunit" | tr '\n' ' ')" >> "$part"
+fi
+USERS_PORT=47470 SLOW=$slow timeout $((1800 * slow)) python3 tests/pymynos/run.py > "$tmp/pymynos.out" 2>&1 || true
+grep -a "^pymynos: \|^  " "$tmp/pymynos.out" >> "$part" || true
+grep -aq "^pymynos: done\|^pymynos: skipped" "$tmp/pymynos.out" || echo "pymynos: done, 1 failed (cut off: $(tail -1 "$tmp/pymynos.out"))" >> "$part"
+# (a caller from another machine, through a user's child of ipcd: two machines)
+if ! grep -aq "^pymynos: skipped" "$tmp/pymynos.out"; then
+    USERS_PORT=47472 SLOW=$slow timeout $((900 * slow)) python3 tests/pymynos/bridge.py > "$tmp/pybridge.out" 2>&1 || true
+    grep -a "^pymynos: bridge: " "$tmp/pybridge.out" >> "$part" || true
+    grep -aq "^pymynos: bridge: done" "$tmp/pybridge.out" || echo "pymynos: bridge: done, 1 failed (cut off: $(tail -1 "$tmp/pybridge.out"))" >> "$part"
+fi
+}
+
 sec_sdl3() {
 # SDL 3's MyNOS driver, a program on its window's surface (mynos-7wqy.46):
 # where SDL 3 is built (ports/sdl3/build.sh x86_64; tools/build-x86_64.sh
@@ -3990,7 +4016,7 @@ for lane in ${LANES:-$lanes_all}; do
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
-            f) timed sec_seventh_b; timed sec_ipclink; [ "${ARCH:-i386}" != x86_64 ] || timed sec_sdl3 ;;
+            f) timed sec_seventh_b; timed sec_ipclink; [ "${ARCH:-i386}" != x86_64 ] || { timed sec_sdl3; timed sec_pymynos; } ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
             k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
@@ -5097,6 +5123,12 @@ PY
         bad "console: input from COM2 (a paste), the same shell goes on"
     fi
     of f
+    if [ "${ARCH:-i386}" = x86_64 ]; then    # the Python library (mynos-r0g0.1)
+        expect "pymynos: ok    the library's own tests"
+        if grep -aq "^pymynos: skipped" "$log"; then grep -a "^pymynos: skipped" "$log" | sed 's/^pymynos: skipped: /skip  pymynos: /'
+        else expect "pymynos: done, 0 failed"; grep -a "^pymynos: FAIL" "$log" | head -5 || true
+             expect "pymynos: bridge: done, 0 failed"; grep -a "^pymynos: bridge: FAIL" "$log" | head -5 || true; fi
+    fi
     if [ "${ARCH:-i386}" = x86_64 ]; then    # SDL 3 on the surface (mynos-7wqy.46)
         if grep -aq "^sdl3: skipped" "$log"; then grep -a "^sdl3: skipped" "$log" | sed 's/^sdl3: skipped: /skip  sdl3: /'
         else expect "sdl3: done, 0 failed"; grep -a "^sdl3: FAIL" "$log" | head -5 || true; fi
