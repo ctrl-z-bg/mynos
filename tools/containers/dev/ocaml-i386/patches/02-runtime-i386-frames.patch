@@ -1,0 +1,33 @@
+--- a/runtime/caml/config.h	2026-12-27 21:34:40.707597106 +0100
++++ b/runtime/caml/config.h	2026-12-27 21:34:40.707959901 +0100
+@@ -254,7 +254,7 @@
+    #define Cache_line_bsize 256
+ #elif defined(TARGET_arm64) || defined(TARGET_power)
+    #define Cache_line_bsize 128
+-#elif defined(TARGET_amd64) || defined(TARGET_riscv)
++#elif defined(TARGET_amd64) || defined(TARGET_riscv) || defined(TARGET_i386)
+    #define Cache_line_bsize 64
+ #elif (!defined(NATIVE_CODE))
+    #define Cache_line_bsize 64
+--- a/runtime/caml/stack.h	2026-12-27 21:34:40.707779190 +0100
++++ b/runtime/caml/stack.h	2026-12-27 21:34:40.708087953 +0100
+@@ -75,6 +75,19 @@
+ #define Stack_header_size 32
+ #endif
+ 
++#ifdef TARGET_i386
++/* (the i386 strand, outside the official sources) Size of the gc_regs
++   structure, in words: the integer registers eax, ebx, ecx, edx, esi,
++   edi, ebp in i386/proc.ml's numbering (floats live only on the x87
++   stack, never across a call or an allocation). The frame layout is
++   amd64's without frame pointers, with 4-byte words: see i386.S */
++#define Wosize_gc_regs 7
++#define Saved_return_address_raw(sp) *((intnat *)((sp) - 4))
++#define First_frame(sp) ((sp) + 4)
++#define Saved_gc_regs(sp) (*(value **)((sp) + 12))
++#define Stack_header_size 16
++#endif
++
+ #ifdef TARGET_arm64
+ /* Size of the gc_regs structure, in words.
+    See arm64.S and arm64/proc.ml for the indices */

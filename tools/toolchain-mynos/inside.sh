@@ -1,7 +1,7 @@
 # tools/build-toolchain-mynos.sh's work, in the dev-ARCH container:
 # /mynos the ARCH tree (built), /w the work directory (the sources
-# unpacked), BINUTILS and OCAML their directories' names, ARCH aarch64
-# or x86_64.
+# unpacked), BINUTILS and OCAML their directories' names, ARCH aarch64,
+# x86_64 or i386 (/s: the i386 strand, tools/containers/dev/ocaml-i386).
 set -eu
 L=/usr/local/ocaml/c                         # on the card: the C start files, libraries
 stage=/w/stage/ocaml
@@ -16,7 +16,12 @@ case ${ARCH:-aarch64} in
         triple=x86_64-linux-musl strip=strip ar=ar ranlib=ranlib
         olib=/opt/ocaml-musl-native/lib/ocaml
         m=/usr/lib/x86_64-linux-musl g=/usr/lib/gcc/x86_64-linux-gnu/14 ;;
+    i386)
+        triple=i686-linux-musl strip=strip ar=ar ranlib=ranlib
+        olib=/opt/ocaml-musl-native/lib/ocaml
+        m=/usr/lib/i386-linux-musl g=/usr/lib/gcc/i686-linux-gnu/14 ;;
 esac
+build=x86_64-linux-gnu; [ "${ARCH:-aarch64}" = i386 ] && build=i686-linux-gnu
 
 # ---- GNU as and ld, with libmynos ----
 cat > /w/mcc <<'EOF'
@@ -33,7 +38,7 @@ if [ ! -f /w/binutils-obj/Makefile ]; then
     (cd /w/binutils-obj &&
      LDFLAGS="-static -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none -Wl,-u,__stdio_read -Wl,-u,__stdio_write -Wl,-u,__stdout_write -Wl,-u,__stdio_seek -Wl,-u,__stdio_close -Wl,-u,__mynos_linux_calls" \
      ../$BINUTILS/configure --host=$triple --target=$triple \
-       --build=x86_64-linux-gnu CC=/w/mcc CFLAGS="-g -O2 -D_LARGEFILE64_SOURCE" \
+       --build=$build CC=/w/mcc CFLAGS="-g -O2 -D_LARGEFILE64_SOURCE" \
        AR=$ar RANLIB=$ranlib CC_FOR_BUILD=gcc \
        --prefix=/usr/local/ocaml --disable-nls --disable-gprofng --disable-plugins \
        --disable-shared --enable-static --disable-werror --disable-gdb --disable-sim \
@@ -53,7 +58,9 @@ echo "inside.sh: as, ld" >&2
 # (the last one's gone first: a build that fails leaves none to package)
 rm -f $stage/bin/ocamlopt
 # (AArch64: a cross one, whose ocamlopt.opt runs on the build host and
-# makes AArch64's code; x86-64: a native one, built with musl)
+# makes AArch64's code; x86-64: a native one, built with musl; the i386:
+# the same, from the sources with the i386 strand, configured as an i686:
+# the container's uname says x86_64)
 x=/w/ocaml-cross
 if [ ! -f $x/.crossopt ]; then
     rm -rf $x
@@ -69,8 +76,9 @@ if [ ! -f $x/.crossopt ]; then
          make crossopt -j8 > /w/ocaml-crossopt.log 2>&1) ||
             { echo "inside.sh: OCaml's cross build failed (/w/ocaml-*.log)" >&2; exit 1; }
     else
+        cfg=; [ "${ARCH:-aarch64}" = i386 ] && { sh /s/apply.sh $x; cfg="setarch i686"; }
         (cd $x &&
-         ./configure --prefix=/opt/ocaml-musl-native CC=musl-gcc LDFLAGS=-static \
+         $cfg ./configure --prefix=/opt/ocaml-musl-native CC=musl-gcc LDFLAGS=-static \
            --disable-shared --disable-ocamldoc --disable-ocamltest \
            --disable-debug-runtime --disable-instrumented-runtime > /w/ocaml-configure.log 2>&1 &&
          make -j8 > /w/ocaml-crossopt.log 2>&1) ||

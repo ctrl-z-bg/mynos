@@ -6,8 +6,9 @@
 # dev-aarch64 container's cross one, AArch64, the Raspberry Pis; the
 # dev-x86_64 container's, x86-64), its data and documentation kept where
 # they were, the same version. A source with a file for each word size
-# (VARIANTS: argb.ml from argb_32.ml or argb_64.ml) gets its 64-bit one:
-# native code is 64-bit only. pkg on an AArch64 MyNOS installs it in place of
+# (VARIANTS: argb.ml from argb_32.ml or argb_64.ml) gets the one of the
+# compiler's word size: 64 bits, or 32 on the i386 (the dev container's
+# ocamlopt, the i386 strand: tools/containers/dev/ocaml-i386). pkg on an AArch64 MyNOS installs it in place of
 # the bytecode one (Pkgdb: a native package of this processor takes the
 # place of the bytecode package of its name); the other processors keep
 # the bytecode. What pkg optimize does on a Pi with TOOLCHAIN=1, done
@@ -33,6 +34,7 @@ root=$(pwd)
 : "${MYNOS_OCAMLOPT:?no cross ocamlopt here: run in the dev-aarch64 container}"
 [ -f tmp/packages/index.json ] || { echo "pkg-build-ocaml-native: no tmp/packages (tools/build-all.sh)" >&2; exit 1; }
 stage=$root/tmp/pkg-ocaml-native
+wsize=$("$MYNOS_OCAMLOPT" -config-var word_size)
 rm -rf "$stage"; mkdir -p "$stage"
 specs=
 for name in "$@"; do
@@ -93,10 +95,11 @@ PY
             *) echo "pkg-build-ocaml-native: $name: unknown library $l" >&2; exit 1 ;;
         esac
     done
-    # (each variant its 64-bit file, as pkg optimize chooses them)
+    # (each variant its file of the compiler's word size, as pkg optimize
+    # chooses them)
     for v in $VARIANTS; do
-        [ -f "$st/src/${v%.ml}_64.ml" ] || { echo "pkg-build-ocaml-native: $name: no ${v%.ml}_64.ml among its sources" >&2; exit 1; }
-        cp "$st/src/${v%.ml}_64.ml" "$st/src/$v"
+        [ -f "$st/src/${v%.ml}_$wsize.ml" ] || { echo "pkg-build-ocaml-native: $name: no ${v%.ml}_$wsize.ml among its sources" >&2; exit 1; }
+        cp "$st/src/${v%.ml}_$wsize.ml" "$st/src/$v"
     done
     bins= first=
     mkdir -p "$st/bin"
