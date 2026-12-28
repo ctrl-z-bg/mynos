@@ -126,9 +126,17 @@ The other machine's key is in it: a proof given to one machine is worth nothing 
 What the machine then says of its programs, **from** and **user**, is its word: who trusts a
 machine trusts who administers it (`remote-users.md`).
 
-**The pairing** is before any link: each machine has the other's key in its peers. The code
+**No key known for that machine, no proof**, to anybody. Who logs in with a name and a password to a machine it
+never paired with has a link that is nobody's: if it signed, that machine could pass on to it a
+challenge just had from another one, that one's key and all, and be it there.
+
+**The pairing** is before any link: each machine has the other's key in its peers. Today the code
 that a person compares on the two screens is made from the two public keys: the SHA-256 of the smaller,
 then the greater, as bytes; its first three bytes as a number, modulo 1 000 000, in six digits, `042 137`.
+How the two find each other: datagrams on UDP 7419, whose form `packages/nettools/ipc_disc.ml` has at its
+head. The signature in them may be, as in the proof, one of ssh-keygen's, with the namespace
+`mynos-ipc-disc`. A machine asks with a datagram of kind `pair` to the other's address; each then has the
+other's key, and nothing is trusted until a person has said yes, on each of the two.
 
 ## 5. What a side may ask
 
@@ -167,13 +175,49 @@ error's first word; words added at the end of **user** and **from** (who reads t
 ones); new services, new requests, new modes.
 
 **What may not**, ever, within `mynos-ipc/1`: the frame's form; what kinds 0 to 10 mean and the order
-in section 3; what is signed; the code of the pairing; the answer to a request that is refused being an
+in section 3; what the proof signs; the answer to a request that is refused being an
 error and not a silence. A kind's number is never used again for something else.
 
 **A new kind that needs an answer, or a change to what one does, takes an ability.** Whoever adds one
 writes it here first, in both tables, with a check in `tests/ipc/link.py`.
 
-## 7. To come
+## 7. The pairing's code: a proposal
+
+**The six digits of today do not stop who stands between the two machines.** They are made from the two public
+keys and nothing else, and whoever is in the middle chooses the keys they show: to A one
+as if it were B's, to B one as if it were A's. They try pairs until the two screens would show the same digits. Among a
+million codes, about a thousand keys for each side are enough: tried on 2026-12-28 with this code, a few
+milliseconds. Comparing the digits then proves nothing. (Pairings already made are as good
+as the network was at that moment: the weakness is in the pairing, not in the links.)
+
+Six digits are enough if each side is bound to its part before it sees the other's, as in
+Bluetooth's numeric comparison. For each pairing a side makes a random number of 32 bytes, `n`, used once:
+
+1. `commit`: its key, and `h = SHA-256("mynos-ipc-pair/1" + key + n)`. Sent when its person types
+   `ipc trust`, again every 2 seconds until the other's is there.
+2. `reveal`: `n`, and the `h` it answers. Sent only by who has sent its commit **and** has the other's.
+   The other checks it against the commit.
+3. The code: `SHA-256("mynos-ipc-pair/1" + key1 + key2 + n1 + n2)`, the smaller key first and each
+   number in its key's place; the first four bytes modulo 1 000 000. Both show it, each person says yes.
+
+Who is in the middle has to choose key and number for each side before that side's number is known:
+the two codes are the same once in a million, and the persons see the other times. For this to hold:
+
+- one commit for a pairing: another one under that name after the reveal ends it, and is said;
+- a pairing that ended, by a no, an error or two minutes, leaves nothing: the next has a new `n`;
+- nothing is revealed for a commit that came when nobody had typed `ipc trust` here.
+
+**The datagrams** are of two new kinds, `commit` and `reveal`, with their field after those there are, and signed
+as those. An `ipcd` of before does not know the kinds, and ignores them.
+
+**With one of before** there is no commit, and nobody can tell it from somebody who hides the commits. So
+the six digits are not shown: the two persons compare the **whole fingerprints**, which cannot be forged. The
+old side has them already: `ipc trust NAME` prints the other's key there, `ipc peers` its own on the first
+line. The new side prints the same two, says that the other is an older version, and asks for both.
+
+Not decided yet; until then `ipc trust` and `python3 -m mynos trust` do as they did.
+
+## 8. To come
 
 - **A connecting machine that offers services** (Linux's to MyNOS, mynos-r0g0.2). On the same link,
   which it opened: MyNOS has no login on Linux. It takes an ability (`offers`), a kind that says what

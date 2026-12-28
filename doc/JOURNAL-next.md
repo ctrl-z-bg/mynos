@@ -6412,3 +6412,24 @@ taken back if the message could not be given: too many is safe, too few is not.
 
 **Lesson.** "Never sent twice" needs that somebody says what was not delivered. And a protocol
 written down shows what its two only programs had agreed on without a word.
+
+## 2026-12-28 — A proof signed for whoever asked, and six digits that prove nothing (mynos-r0g0.2)
+
+Both seen by session next, in review of the bridge's other side for Linux.
+
+**The proof.** The connecting side signs the challenge, the challenger's key in it, so that a proof given to
+one machine is worth nothing to another. That holds only if the key is looked at. With none known
+(a login of a person's own; in ipcd, a peers line of phase 1) it signed for any: a machine one logs in to
+could pass on another's challenge and be taken there for us. Now: no key known, no proof; in ipcd,
+for a line without a key, the key that SSH's known_hosts has for that address.
+
+**The pairing's code.** `ipc trust` shows six digits made from the two public keys. Who stands between chooses the
+keys they show: some 1200 tries for each side, 2 ms with random bytes in place of keys, and the two
+screens agree. It was so since phase 1b. A proposal is in doc/decisions/ipc-link.md, section 7: each side
+bound by a hash before it sees the other's number. Nothing changed yet.
+
+**Found on the way.** A test of the library failed twice in forty runs: the thread that wrote found the pipe broken
+and said so, over the reason that the reading thread was about to give. Now it waits for it.
+
+**Lesson.** A signature says who signed, not for whom, unless who signs looks. And a short code compared by
+persons needs that nobody could choose their part after seeing the others'.

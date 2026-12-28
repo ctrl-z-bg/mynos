@@ -56,7 +56,7 @@ class Machine:
         lib = subprocess.check_output(["tools/ocamlrun-path.sh"], text=True).strip()
         self.q = subprocess.Popen(["tools/run-qemu.sh", lib, "services/registry/registry", "services/fs/memrofs/memrofsd", "system/ramdisk.dsk",
             "--", "-machine", "vmport=off", "-display", "none", "-serial", "null", "-serial", "file:" + self.log, "-monitor", "unix:%s,server,nowait" % self.mon, *qemu],
-            env=dict(os.environ, POINTER="mouse", DISK=img, MEM=str(mem), SOUND="none", NET="1", NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:%d-:22" % port, **more),
+            env={**os.environ, "POINTER": "mouse", "DISK": img, "MEM": str(mem), "SOUND": "none", "NET": "1", "NETDEV": "user,id=n0,hostfwd=tcp:127.0.0.1:%d-:22" % port, **more},
             stdout=open(D + "/qemu%d" % n, "w"), stderr=subprocess.STDOUT, start_new_session=True)
         self.up = self.wait(prompt, 60)
         time.sleep(settle)
