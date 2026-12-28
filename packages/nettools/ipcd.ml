@@ -1081,12 +1081,17 @@ let handle_import machine c kind id payload =
       let nonce = String.sub payload 0 32 and theirs = String.sub payload 32 32 in
       let known = match List.find_opt (fun p -> p.Ipc_disc.pname = machine) (peers ()) with
         | Some { Ipc_disc.key = Some k; _ } -> k = theirs
-        | _ -> true in                 (* phase 1's lines: the key is SSH's known_hosts' *)
+        (* phase 1's lines: the key that SSH knows for that address. Never whichever
+           asks: a machine we log in to could pass on to us another's challenge,
+           and be us there (doc/decisions/ipc-link.md, 4) *)
+        | Some { Ipc_disc.key = None; host = Some h; ssh_port; _ } ->
+          List.mem theirs (try Ssh_keys.known known_file h (Option.value ssh_port ~default:22) with _ -> [])
+        | _ -> false in
       if known then begin
         let k = my_key () in
         send_frame c.link k_proof 0
           (k.Ssh_keys.pub ^ Curve25519.sign ~seed:k.Ssh_keys.seed (who_message nonce theirs))
-      end else warn (machine ^ ": its key is not the one in the peers file: no proof sent")
+      end else warn (machine ^ ": its key is not the one known for it: no proof sent")
     end
   end else if kind = k_msg then begin
     match locked lock (fun () ->

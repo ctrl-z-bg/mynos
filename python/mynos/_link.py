@@ -18,6 +18,7 @@ VERSION = b"mynos-ipc/1"
 ABILITIES = b"known"
 WHO = b"mynos-ipc-who/1"
 MAX_FRAME = 64 << 20
+KEPT = 1 << 20                        # bytes with no answer yet that may be sent again
 _LAST = 1 << 29                       # our channels' numbers are below
 
 
@@ -35,8 +36,9 @@ class Link:
     """One connection. read(n): up to n bytes, b"" at the end; write(bytes): all of
     them; shut(): the connection ends, a read waiting too, and says why it did if it
     knows (a text). prove(message, abilities): the PROOF or PROOF_SSH frame's kind
-    and payload, or None; asked once the other side's key is the one of `key` (None:
-    whichever it is)."""
+    and payload, or None. It is asked only if the challenge has the key known for that
+    machine, `key`: with none known there is no proof, or a machine that we log in to
+    could pass on to us the challenge of another, and be us there."""
 
     def __init__(self, machine, read, write, shut, prove=None, key=None, timeout=30.0):
         self.machine, self._write, self._shut, self._prove, self._key = machine, write, shut, prove, key
@@ -46,8 +48,10 @@ class Link:
         self.down = None                             # why, once it is
         self.known = None                            # our name there, "" none, None not said
         self.abilities = frozenset()
-        self._hello = False
-        threading.Thread(target=self._reader, args=(read,), name="mynos " + machine, daemon=True).start()
+        self._hello, self._why = False, None
+        self._read_all = threading.Event()           # the reader has come to the end
+        self._thread = threading.Thread(target=self._reader, args=(read,), name="mynos " + machine, daemon=True)
+        self._thread.start()
         self.write(frame(HELLO, 0, VERSION) + frame(CAN, 0, ABILITIES))
         with self._lock:
             self._lock.wait_for(lambda: self._hello or self.down is not None, timeout)
@@ -64,6 +68,10 @@ class Link:
             try:
                 self._write(data)
             except (OSError, ValueError) as e:
+                # (what the other side said before it ended is worth more: the reader
+                # comes to it)
+                if threading.current_thread() is not self._thread:
+                    self._read_all.wait(2)
                 self._fall("the connection ended (%s)" % e)
                 raise self.down from None
 
@@ -97,6 +105,8 @@ class Link:
     # ---- receiving
 
     def _fall(self, why):
+        with self._lock:
+            self._why = why = self._why or why       # (the first reason is the reason)
         said = self._shut()
         with self._lock:
             if self.down is None:
@@ -129,11 +139,12 @@ class Link:
         except (OSError, ValueError, Error) as e:
             why = str(e) or why
         self._fall(why)
+        self._read_all.set()
 
     def _frame(self, kind, channel, payload):
         if kind == CHALLENGE:
             # (not under the lock: a key's owner may be asked for a passphrase)
-            if len(payload) == 64 and self._prove and self._key in (None, payload[32:]):
+            if len(payload) == 64 and self._prove and self._key is not None and self._key == payload[32:]:
                 proof = self._prove(WHO + payload, self.abilities)
                 if proof:
                     self.write(frame(proof[0], 0, proof[1]))
@@ -150,6 +161,7 @@ class Link:
                 self.known = payload.decode("utf-8", "replace")
             elif kind == MESSAGE and c:
                 c._messages.append(payload)
+                c._answered()
             elif kind == CLOSE and c:
                 c._ended = True
                 c._taken = int.from_bytes(payload, "big") if len(payload) == 4 else None
@@ -175,8 +187,23 @@ class LinkChannel(Channel):
         self._begin()
 
     def _begin(self):
-        self._messages, self._sent = collections.deque(), []
-        self._ended, self._taken, self._refused, self._answers = False, None, None, 0
+        # (_sent: what may have to go again, from the message number _first on)
+        self._messages, self._sent, self._first = collections.deque(), collections.deque(), 0
+        self._ended, self._taken, self._refused = False, None, None
+
+    def _answered(self):
+        """an answer came (under the lock): all that was sent before it counts as taken,
+        and is not kept. If it was not (two sent at once), the doubt falls on "it may
+        have been done", never on doing it twice"""
+        self._first += len(self._sent)
+        self._sent.clear()
+
+    def _left(self):
+        """what the other side says it did not take, to be sent again"""
+        n = None if self._taken is None else self._taken - self._first
+        if n is None or n < 0:                       # not said, or among those not kept
+            return []
+        return list(self._sent)[n:]
 
     def send(self, data):
         link, data, head = self._link, bytes(data), b""
@@ -190,6 +217,9 @@ class LinkChannel(Channel):
                 if self._who[1]:
                     head += frame(USER, self._n, self._who[1].encode())
             self._sent.append(data)
+            while len(self._sent) > 1 and (len(self._sent) > 64 or sum(map(len, self._sent)) > KEPT):
+                self._sent.popleft()                 # (a service that never answers)
+                self._first += 1
             n = self._n
         link.write(head + frame(MESSAGE, n, data))       # (Lost: it may have left)
 
@@ -201,7 +231,6 @@ class LinkChannel(Channel):
                     lambda: self._messages or self._ended or self._refused or self._freed or link.down is not None,
                     None if end is None else max(0.0, end - time.monotonic()))
                 if self._messages:
-                    self._answers += 1
                     return self._messages.popleft()
                 if not ready:
                     raise Expired("%s/%s: no answer in time" % (link.machine, self.service))
@@ -213,7 +242,7 @@ class LinkChannel(Channel):
                     raise Lost(str(link.down))
                 # the service ended the channel: what it had not taken, and only
                 # that, goes again on another one
-                left = self._sent[self._taken:] if self._taken is not None else []
+                left = self._left()
                 if not left or self._again == 0:
                     raise Closed("%s/%s: the service closed the channel" % (link.machine, self.service))
                 self._again -= 1

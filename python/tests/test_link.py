@@ -36,7 +36,7 @@ class Side:
 
     def shut(self):
         try: self.ours.shutdown(socket.SHUT_RDWR)
-        except OSError: pass
+        except OSError: pass                       # (closed when it goes)
 
     def link(self, **more):
         return L.Link("pi", self.ours.recv, self.ours.sendall, self.shut, timeout=5, **more)
@@ -75,6 +75,24 @@ class Links(unittest.TestCase):
             return [L.frame(L.MESSAGE, c, b"2")]
         s = Side(answer); c, r = self.call(s, b"a"); self.assertEqual(r, b"1"); c.send(b"b"); self.assertEqual(c.recv(5), b"2")
         self.assertEqual(got, [(1, b"a"), (1, b"b"), (2, b"b")])
+
+    def test_what_was_answered_is_not_kept(self):
+        def answer(k, c, p):
+            if k == L.MESSAGE and p == b"last": return [L.frame(L.CLOSE, c, struct.pack(">I", 200))] if c == 1 else [L.frame(L.MESSAGE, c, b"again")]
+            if k == L.MESSAGE: return [L.frame(L.MESSAGE, c, b"ok")]
+        s = Side(answer); c = L.LinkChannel(s.link(), "s")
+        for i in range(200): c.send(bytes(10000)); self.assertEqual(c.recv(5), b"ok"); self.assertEqual(len(c._sent), 0)
+        c.send(b"last"); self.assertEqual(c.recv(5), b"again"); self.assertEqual([f[1] for f in s.of(L.MESSAGE)][-2:], [1, 2])
+        s = Side(lambda k, c, p: []); c = L.LinkChannel(s.link(), "s")         # one that never answers
+        for i in range(300): c.send(bytes(100000))
+        self.assertLessEqual(sum(map(len, c._sent)), L.KEPT); self.assertEqual(c._first + len(c._sent), 300)
+
+    def test_two_answers_for_one_message(self):
+        # a, b sent; two answers to a; closed with one taken: b was not, but it looks answered: in doubt, not sent again
+        def answer(k, c, p):
+            if k == L.MESSAGE and p == b"b": return [L.frame(L.MESSAGE, c, b"1"), L.frame(L.MESSAGE, c, b"2"), L.frame(L.CLOSE, c, struct.pack(">I", 1))]
+        s = Side(answer); c = L.LinkChannel(s.link(), "s"); c.send(b"a"); c.send(b"b")
+        self.assertEqual([c.recv(5), c.recv(5)], [b"1", b"2"]); self.assertRaises(Closed, c.recv, 5); self.assertEqual(len(s.of(L.MESSAGE)), 2)
 
     def test_taken_or_not_known_never_goes_again(self):
         for said in struct.pack(">I", 1), struct.pack(">I", 2), b"", b"\0":
@@ -124,6 +142,8 @@ class Links(unittest.TestCase):
         def known(k, c, p): return [L.frame(L.KNOWN, 0, b"pc")] if k == L.PROOF_SSH else [L.frame(99, 3, b"of the future")] if k == L.CAN else []
         s = Side(known); l = s.link(prove=prove, key=KEY); self.assertTrue(soon(lambda: l.known == "pc"))
         self.assertEqual(asked, [(b"mynos-ipc-who/1" + bytes(32) + KEY, {"sshsig", "known"})])
+        for more in {}, {"key": None}:                 # no key known for the machine: no proof, whoever asks
+            s = Side(known); l = s.link(prove=prove, **more); time.sleep(0.1); self.assertEqual(len(asked), 1); self.assertFalse(s.of(L.PROOF_SSH) + s.of(L.PROOF))
         s = Side(known); l = s.link(prove=prove, key=b"another machine's key, 32 bytes.."[:32]); time.sleep(0.1); self.assertEqual(len(asked), 1); self.assertFalse(s.of(L.PROOF_SSH))
 
 
