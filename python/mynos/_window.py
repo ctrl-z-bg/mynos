@@ -88,7 +88,15 @@ class Window:
         self.id = self._d.create(title, self.width, self.height)
         self._shared = getattr(system.transport, "shares_memory", False)
         self._shadow = None
-        self._attach()
+        try:
+            self._attach()
+        except BaseException:
+            try:                            # (no window left without its pixels)
+                self._d.destroy(self.id)
+            except Error:
+                pass
+            self.id = None
+            raise
         if resizable:
             self._d.resizable(self.id, 1, 1)
 

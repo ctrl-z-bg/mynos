@@ -99,6 +99,16 @@ def clipboard(text=None):
     return here().clipboard(text)
 
 
+def agent(tools=(), **how):
+    """A language model with tools, in this program (mynos.ai.Agent): a
+    tool that changes something is called only once a person said yes;
+    a budget of tokens always.
+
+        a = mynos.agent(tools=["net", "notes"], budget_tokens=20000)
+        print(a.run("Is the network up? Keep a note of the address."))"""
+    return here().ai.Agent(tools, **how)
+
+
 def _load(path):
     from ._trace import load
     return load(path)
@@ -119,6 +129,8 @@ def __getattr__(name):
         return here().system
     if name == "media":
         return here().media
+    if name == "ai":
+        return here().ai
     raise AttributeError("module 'mynos' has no attribute %r" % name)
 
 

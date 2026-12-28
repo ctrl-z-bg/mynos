@@ -94,6 +94,7 @@ class Playing:
 
 class Media:
     """A machine's sound and pictures (mynos.media here)."""
+    Picture = Picture           # (mynos.media.Picture(width, height, pixels))
 
     def __init__(self, system):
         self._system = system

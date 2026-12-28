@@ -21,7 +21,13 @@ from common import D, Machine, arch, kvm, say  # noqa: E402
 got = common.prepare()
 if got is None:
     sys.exit(0)
-img = common.disk(*got, "disk.img")
+# (a model for mynos.ai: tests/ipc/fakellm.byte, inside MyNOS, llmd pointed at it)
+llm_env = ("LLM_DEFAULT=fake\nLLM_FAKE_API=anthropic\nLLM_FAKE_MODEL=fake-claude\nLLM_FAKE_KEY=k\n"
+           "LLM_FAKE_URL=http://127.0.0.1:8090/v1\nLLM_FAKE_PRICE_IN=5\nLLM_FAKE_PRICE_OUT=25\n")
+extra = {"etc/secrets/llm.env": llm_env}
+if os.path.exists("tests/ipc/fakellm.byte"):
+    extra["local/bin/fakellm.byte"] = open("tests/ipc/fakellm.byte", "rb").read()
+img = common.disk(*got, "disk.img", extra)
 m = Machine(img, 1, mem=1024, KVM=kvm, VIRTIO="1", ARCH=arch)
 if not m.up:
     sys.exit("pymynos: FAIL  MyNOS did not start: " + m.said()[-400:])
@@ -61,6 +67,8 @@ def watch():
 
 
 threading.Thread(target=watch, daemon=True).start()
+m.keys("/usr/local/bin/fakellm.byte 8090 0 &\\n")
+m.wait("fakellm: listening", 60)
 out = m.type("cd /home/user/pymynos; python3.13 tests/on_mynos.py 2>/tmp/py.err; tail -5 /tmp/py.err", 900)
 # (the yellow rectangle is 120 x 80 = 9600 pixels; the blue the rest of 320 x 200)
 win_ok = 8000 <= seen.get("yellow", 0) <= 11500 and seen.get("blue", 0) >= 40000

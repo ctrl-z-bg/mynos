@@ -278,7 +278,33 @@ except Exception as e:
     traceback.print_exc()
     say(False, "window and media: %r" % e)
 
-# 7. times
+# 7. a model and its tools (mynos.ai, mynos-r0g0.5; the fake model of
+# tests/ipc/fakellm.ml: it calls the tool named "[name] " in the text)
+try:
+    ms = mynos.ai.models()
+    say(any(getattr(m, "name", None) == "fake" for m in ms), "ai.models(): %s" % [getattr(m, "name", m) for m in ms])
+    said = mynos.ai.ask("hello from Python")
+    say("hello from Python" in said, "ai.ask: %r" % said[:120])
+    kv.set("q", "the answer")
+    a = mynos.agent(tools=["pykv"], budget_tokens=5000)
+    out = a.run("[pykv_get] q")
+    say("the answer" in out and not any(l[0] == "asked" for l in a.log),
+        "agent: a tool that only reads, called without asking: %r" % out[:120])
+    b = mynos.agent(tools=["pykv"], budget_tokens=5000, approve_timeout=3)
+    before = kv.keys()
+    out = b.run("[pykv_set] x")
+    say(kv.keys() == before and any(l[0] == "asked" and l[2] == "no" for l in b.log),
+        "agent: a tool that changes, no answer from a person: not called (%s)" % [l[:3] for l in b.log])
+    c = mynos.agent(tools=["pykv"], confirm=False, budget_tokens=5000)
+    say(all(t.safe for t in c.tools) and "pykv_set" not in [t.name for t in c.tools],
+        "agent: confirm=False offers only what reads: %s" % [t.name for t in c.tools])
+    say(a.tokens > 0, "agent: tokens counted against its budget: %d" % a.tokens)
+except Exception as e:
+    import traceback
+    traceback.print_exc()
+    say(False, "ai: %r" % e)
+
+# 8. times
 for name, f in (("pykv.get", lambda: kv.get("a")), ("net.config", net.config),
                 ("registry list", lambda: mynos.service("registry").list())):
     f()

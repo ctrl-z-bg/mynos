@@ -42,6 +42,15 @@ mynos.media.tone(440, 300)
 p = mynos.media.picture("/home/user/cat.jpg", 400, 0)
 ```
 
+A model, with services as its tools (a tool that changes something is called only after a person's yes):
+
+```python
+a = mynos.agent(tools=["net"], budget_tokens=5000)
+print(a.run("What is this machine's address?"))
+```
+
+The guide: doc/guides/python.md.
+
 From a terminal: `python3.13 -m mynos` (the services), `python3.13 -m mynos
 net` (its requests), `python3.13 -m mynos net resolve example.com`,
 `python3.13 -m mynos stubs` (.pyi files for editors).

@@ -6012,3 +6012,12 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the microphone through soundd, files through mediad); request parameters flat as replies. With
   the next session's two: at most 256 channels open (the one idle longest closed), a recording's
   nesting by pid (ten thousand calls in 80 ms). On MyNOS x86-64 a window's pixels read on the screen.
+- **2026-12-28** — Python library, step 5 (mynos-r0g0.5): `mynos.ai` and `mynos.agent`: llmd's models, an
+  agent whose tools are services' requests and Python functions; a tool that changes something called
+  only after a person's yes (approvals), with confirm=False not offered; a tool's reply data, not
+  orders; a budget always (tokens, money); agentd's fence for fewer rights (mynos.ai.delegate). The
+  Python guide (agent1's doc/guides/python.md) has parts 3, 4 and 5 (trace and system, window and
+  media, models), run by tests/guides/python.py with the fake model. With the next session's two: a
+  window whose attach fails is destroyed; no channel taken past the limit while all are busy. Types
+  in signatures without quotes.
+

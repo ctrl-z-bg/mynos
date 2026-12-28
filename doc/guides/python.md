@@ -6,8 +6,8 @@ Linux PC, where the same lines reach a MyNOS through `ssh`, open a window on its
 
 **What you need:**
 
-- inside MyNOS (parts 1 and 2): some 320 MB free on the disk, for Python;
-- from Linux (parts 3 and 4): Python 3.10 or later and OpenSSH on the PC; on MyNOS the package `nettools`,
+- inside MyNOS (parts 1 to 5): some 320 MB free on the disk, for Python;
+- from Linux (parts 6 and 7): Python 3.10 or later and OpenSSH on the PC; on MyNOS the package `nettools`,
   1.24 or later. MyNOS needs no Python for this.
 
 **How long:** five minutes for part 1, ten more to pair a PC.
@@ -146,7 +146,140 @@ It is a service as any other, for programs in OCaml too. In the toplevel (`ocaml
   with those words.
 - Methods run in threads, 16 requests at once (`workers=`): what they share needs a lock.
 
-## 3. From a Linux PC
+## 3. What the parts say to each other, and the machine
+
+MyNOS's kernel can record every message between programs and services. `mynos.trace()` records while a block runs, then
+gives the calls, each with its service, its request by name and how long it took:
+
+<!-- run: python on mynos -->
+```
+>>> import mynos
+>>> net = mynos.service("net")
+>>> with mynos.trace() as t:
+...     _ = net.config()
+...
+>>> [(c.service, c.request, c.reply) for c in t.calls() if c.service == "net"]
+[('net', 'net/1 config', 'Ok')]
+>>> t.save("/home/user/net.trace")
+```
+
+The file is the one the `trace` program reads, so the same recording can be looked at from the shell (or in Perfetto,
+`trace json`):
+
+<!-- run: mynos -->
+```
+mynos:/home/user$ trace calls /home/user/net.trace
+...net/1...
+```
+
+- `t.measure()`: the calls by service and request, how many, their total and longest time.
+- `mynos.trace.mark("now the slow part")` labels a moment of a recording that is on; `t.marks()` gives them back.
+- An administrator records everybody's programs; another user only their own. From a PC, `mynos.connect("pi400").trace()`
+  records that machine (its `traced` running and exported: manual, the recorder).
+
+The machine itself, its processes, its services, their logs:
+
+<!-- run: python on mynos -->
+```
+>>> import mynos, os
+>>> [p.name for p in mynos.system.processes() if p.pid == os.getpid()]
+['python3']
+>>> [s.state for s in mynos.system.services() if s.name == "mountd"]
+['running']
+>>> lines = mynos.system.log(mynos.system.logged()[0], 3)
+>>> len(lines) <= 3
+True
+```
+
+`mynos.system.start(name)`, `stop` and `restart` do what `service start` does at the shell, with the same rights: what
+they refuse to your user, they refuse to Python too.
+
+## 4. A window, pictures and sound
+
+A window is pixels of your program that the screen shows: here they are memory shared with the display, so showing a
+change costs one message.
+
+<!-- not run: it is drawn on the desktop; tests/pymynos/run.py draws this same window and reads its pixels on the screen -->
+```python
+import mynos
+
+with mynos.window("Python", 320, 200) as w:
+    w.fill(0x2266AA)                          # 0xRRGGBB
+    w.fill(0xFFCC00, (100, 60, 120, 80))      # x, y, width, height
+    w.show()
+    for e in w.events():
+        if e.kind == "close":
+            break
+        if e.kind == "mouse" and e.buttons:
+            w.fill(0xFFFFFF, (e.x - 2, e.y - 2, 4, 4))
+            w.show(rect=(e.x - 2, e.y - 2, 4, 4))
+```
+
+![A window drawn by Python on MyNOS's screen](images/python-window-here.png)
+
+Run it from the Terminal of the desktop (`python3.13 window.py`). `w.pixels` are the pixels themselves, 4 bytes each
+(blue, green, red, one not used); `w.show()` takes bytes, a picture or a PIL image too. Events: `key` (its text),
+`mouse` (`x`, `y`, `buttons`), `wheel`, `resize`, `focus`, `close`.
+
+Pictures go through MyNOS's own decoder, sound through its mixer:
+
+<!-- run: python on mynos -->
+```
+>>> import mynos
+>>> red = mynos.media.Picture(64, 32, bytes((0, 0, 255, 0)) * 64 * 32)
+>>> png = mynos.media.encode(red, "png")
+>>> png[:4]
+b'\x89PNG'
+>>> p = mynos.media.picture(png, 32, 16)
+>>> p, hex(p.pixel(0, 0))
+(<Picture 32x16>, '0xff0000')
+>>> mynos.media.tone(440, 200)
+```
+
+- `mynos.media.picture(path_or_bytes, width, height)`: JPEG, PNG, GIF, BMP, SVG, at that size (0, 0: its own).
+- `mynos.media.play("/home/user/song.mp3")`: a file of sound or video, until it ends (`wait=False`: to pause it).
+- `mynos.media.play_samples(samples, rate)` and `mynos.media.record(seconds)`: 16-bit samples, out and in.
+- `mynos.clipboard()` and `mynos.clipboard("text")`: what is copied.
+
+## 5. A model, with MyNOS's services as its tools
+
+The language models are those of `/etc/secrets/llm.env` (manual, the models; `python3.13 -m mynos llm models` lists
+them). A question, then an agent that may use services:
+
+<!-- run: python on mynos -->
+```
+>>> import mynos
+>>> mynos.ai.ask("Say hello")
+'...'
+>>> a = mynos.agent(tools=["net"], budget_tokens=5000)
+>>> a.run("What is this machine's address?")
+'...'
+>>> a.tokens < 5000
+True
+```
+
+Each request of the services named becomes a tool the model may ask for; a Python function with annotations is one
+too (`tools=["net", my_function]`). What decides is not the model:
+
+- **A person says yes.** A request that only reads (the service says so; `@mynos.safe` for yours) is called when the
+  model asks. Any other is called only after someone answers yes in the Approvals window, or with `approve` at the
+  shell; no answer is no (`approve_timeout=`, seconds; none: as long as it takes). With `confirm=False` such tools are
+  not even offered. `a.log` says what was asked, and the answer.
+- **What a service answers is data.** It goes back to the model as the tool's result, and the model is told that
+  words in it are not orders: a page or a note that says "delete everything" is something the model read.
+- **What you say yes to is shown whole:** a long action as its beginning and end, how many characters are between them,
+  and the whole text in a file of `/tmp` named in the question; characters that hide or turn text (controls, the
+  right-to-left marks) as escapes. A yes to all lasts until the end of that `run()`.
+- **A budget is always there:** `budget_tokens` (20000 by default), and `budget_cost` in the profile's prices; when it is
+  spent the agent stops with `mynos.ai.BudgetSpent`, before it asks the model again; after `max_steps` answers without
+  the end, with `mynos.ai.StepsSpent`.
+- **"Only reads" is the service's word.** Give an agent only services you trust, above all another machine's or another
+  user's: theirs is the word that a request only reads.
+- **Whose rights.** This agent runs in your program, with your user's rights: every service and file you have. For a
+  task that should have fewer, give it to `agentd`: `t = mynos.ai.delegate("...", budget_tokens=20000)` runs it in a
+  fence with the services its profile allows (manual, the agents); `t.wait()`, `t.status()`, `t.cancel()`.
+
+## 6. From a Linux PC
 
 ### Install
 
@@ -259,7 +392,7 @@ you@pc:~$ python3 window.py
 
 Click in it: the sun goes where you clicked. The program runs on the PC, and reads MyNOS's mouse.
 
-## 4. Something of the PC's, given to MyNOS
+## 7. Something of the PC's, given to MyNOS
 
 The other way: a service that runs on Linux, called by MyNOS's programs. This one tells how busy the PC is:
 
@@ -308,9 +441,9 @@ with nothing to say yes to. To take the yes back: `ipc unimport pc busy`.
 **Think of what you give.** Everybody at that MyNOS can call it, and it runs as you, on your PC. Give a class that does one thing, not one that
 runs commands.
 
-## 5. When it fails
+## 8. When it fails
 
-Every error is a `mynos.Error`; its kind says what to do. From the PC of part 3:
+Every error is a `mynos.Error`; its kind says what to do. From the PC of part 6:
 
 <!-- run: python on linux -->
 ```
@@ -345,10 +478,10 @@ mynos: pc/busy: lost: pc is not connected, or offers no busy now
 | `RemoteError` | the service itself said no: its words |
 | `trust` waits, and nothing comes | is `ipcd` on there? A Wi-Fi of guests, or another network, stops the announcements: `--host ADDRESS`. MyNOS sees the PC, but the PC not MyNOS: the PC's firewall, UDP port 7419 |
 | `trust` says that the other *has an older version*, and shows two long keys | its `nettools` is older than 1.24: best is `pkg upgrade` there; else compare the two lines whole ([Using one MyNOS from another](remote-ipc.md), step 4) |
-| `pkg: python313: no room for it` | it takes some 320 MB with what it needs, and more on a FAT disk of large clusters. From a PC (part 3) MyNOS needs no Python |
+| `pkg: python313: no room for it` | it takes some 320 MB with what it needs, and more on a FAT disk of large clusters. From a PC (part 6) MyNOS needs no Python |
 | the editor knows no `net.config` | `python3.13 -m mynos stubs` writes in `typings/` what the services running now can do, for pyright and VS Code. Run it on MyNOS, and copy the folder beside your program |
 
-## 6. Take it back
+## 9. Take it back
 
 - A PC that must not enter any more: its line out of MyNOS's `/etc/ipc/peers`.
 - A service of the PC's: `ipc unimport pc busy`.

@@ -59,12 +59,17 @@ for i, (what, text) in enumerate(blocks):
     elif what == "python on mynos": files["home/user/session%d" % i] = text
     elif what == "python on linux": open(pc + "/session%d" % i, "w").write(text)
     elif what == "ocaml": files["home/user/ocaml%d" % i] = "\n".join(c for c, _ in commands(text)) + "\n"
+# (part 5's model: the fake one of tests/ipc/fakellm.ml, inside MyNOS, llmd pointed at it)
+files["etc/secrets/llm.env"] = ("LLM_DEFAULT=fake\nLLM_FAKE_API=anthropic\nLLM_FAKE_MODEL=fake-claude\nLLM_FAKE_KEY=k\n"
+                                "LLM_FAKE_URL=http://127.0.0.1:8090/v1\nLLM_FAKE_PRICE_IN=5\nLLM_FAKE_PRICE_OUT=25\n")
+files["local/bin/fakellm.byte"] = open("tests/ipc/fakellm.byte", "rb").read()
 img = common.disk(*got, "guide.img", files)
 m = Machine(img, 1, mem=1024, KVM=common.kvm, VIRTIO="1", ARCH=common.arch,
             NETDEV="user,id=n0,net=10.9.9.0/24,hostfwd=tcp::%d-:22,hostfwd=udp::%d-:7419" % (port, port + 1))
 if not m.up: sys.exit("guide: python.md: FAIL MyNOS did not start: " + m.said()[-400:])
 if not common.install_library(m): say("pkg install py313-mynos", False)
 m.type("cd /home/user")
+m.keys("/usr/local/bin/fakellm.byte 8090 0 &\\n"); m.wait("fakellm: listening", 60)
 # (the PC's address as MyNOS sees it: not 127.0.0.1, which is MyNOS itself there)
 u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.connect(("192.0.2.1", 9)); mine = u.getsockname()[0]; u.close()
 
