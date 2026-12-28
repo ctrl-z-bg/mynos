@@ -10,6 +10,7 @@ it says so: the suite keeps it true.
 | Guide | What you get |
 |---|---|
 | [Using one MyNOS from another](remote-ipc.md) | a Pi's files read from a PC, a PC's program with its window on the Pi's screen (remote IPC) |
+| [MyNOS from Python](python.md) | every service of MyNOS a Python object, a Python class a service of MyNOS's; the same from a Linux PC: a window on MyNOS's screen drawn there, something of the PC's given to MyNOS; the suite's lane f runs its blocks (x86-64) |
 | [A MyNOS network between houses](mynos-network.md) | MyNOS machines in different houses reaching each other by name over WireGuard, joined with a code (a hub, `net join`, the MyNOS network window); `tools/wg-join-test.sh` runs its steps against a hub in a container |
 | [Mounting a stick or another machine](mounts.md) | a USB stick at `/mnt/usb0`, another computer's folder at `/net/NAME` (sshfs), another MyNOS's disk at `/net/NAME/disk`; the suite's lanes b and j run its steps |
 | [Two people on one MyNOS](two-people.md) | somebody else on your MyNOS, by `ssh` or at the same screen, with files and a desktop of their own; the screen locked; a folder, a program, the microphone shared (branch `users`); the suite's lane k runs its steps |

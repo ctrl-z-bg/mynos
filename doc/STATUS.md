@@ -6003,3 +6003,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   descriptions, measures, marks, the MYNOSTR1 file the trace program reads) and `mynos.system`
   (processes, kill, supervisor's services, users, the services' log); records of more than three
   fields read flat. On MyNOS x86-64: net.config's call recorded as "net/1 config", 0.039 ms.
+- **2026-12-28** — (branch `pymynos-remote`) A guide, `doc/guides/python.md`: MyNOS from Python, inside it and from a Linux PC (mynos-r0g0.6). Its blocks
+  are run as they are on the page by `tests/guides/python.py` (lane f, x86-64): a block with no mark is an error. The
+  library as a package and on PyPI is not published yet: the page says how to do without.
