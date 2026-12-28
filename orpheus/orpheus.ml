@@ -3,7 +3,7 @@
 
      orpheus FILE          FILE, playing, its folder the list
      orpheus LIST.m3u      a playlist (M3U), played from its first
-     orpheus [FOLDER]      the folder's media (/home/user by default), to choose
+     orpheus [FOLDER]      the folder's media (your home by default), to choose
      orpheus --check FILE  FILE played without a window: its format, a
                            picture of its video, its end (the tests)
 
@@ -11,6 +11,12 @@
    and the previous, Left and Right go five seconds back or on, Up and
    Down change the volume, L shows the list, F the video alone, O opens a
    file or a playlist, Q quits. At its end, the next of the list plays. *)
+
+(* the home of who runs this program (login's HOME); /home/user on a MyNOS
+   of one user, from before *)
+let home = match Sys.getenv_opt "HOME" with
+  | Some h when h <> "" && h.[0] = '/' -> h
+  | _ -> "/home/user"
 
 let width = 720 and height = 480
 let bar = 76                 (* the controls, below *)
@@ -285,14 +291,14 @@ let () =
   | [ "--check"; path ] -> check path
   | args ->
     let p = Player.create () in
-    let st = { p; folder = "/home/user"; list_name = "/home/user"; items = []; advance = false; show_list = true; full = false;
+    let st = { p; folder = home; list_name = home; items = []; advance = false; show_list = true; full = false;
                picker_asked = false; bars = Array.make 32 0. } in
     (match args with
      | [ a ] when (try Sys.is_directory a with Sys_error _ -> false) -> load_folder st a
      | [ a ] -> play_file st a; st.show_list <- Core.is_playlist a
      | [] ->
-       (* (no media in /home/user: the package's sample, to play at once) *)
-       load_folder st "/home/user";
+       (* (no media in the home: the package's sample, to play at once) *)
+       load_folder st home;
        if st.items = [] && (try Sys.is_directory "/usr/local/pkg/orpheus/samples" with Sys_error _ -> false) then
          load_folder st "/usr/local/pkg/orpheus/samples"
      | _ -> prerr_endline "usage: orpheus [FILE | FOLDER] | orpheus --check FILE"; exit 2);

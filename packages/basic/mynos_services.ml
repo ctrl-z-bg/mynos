@@ -88,8 +88,8 @@ let describe svc =
 (* {1 The recorder} *)
 
 let trace_file () =
-  if Sys.file_exists "/home/user/basic" then "/home/user/basic/trace.trc"
-  else if Sys.file_exists "/home/user" then "/home/user/trace.trc" else "/tmp/trace.trc"
+  if Sys.file_exists (Repl.home ^ "/basic") then (Repl.home ^ "/basic/trace.trc")
+  else if Sys.file_exists Repl.home then (Repl.home ^ "/trace.trc") else "/tmp/trace.trc"
 
 (* the calls this process made, and the ones made for them, nested;
    the window's own (display, sound) left out *)

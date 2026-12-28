@@ -765,7 +765,7 @@ let interface_notice t n =
     [ "The DivIDE needs its firmware, ESXDOS, not included with MyNOS.";
       "";
       "Download ESXDOS for the DivIDE from esxdos.org, and put its";
-      "ESXIDE.BIN (8 KB; esxdos.bin is fine too) in /home/user/roms/zx;";
+      "ESXIDE.BIN (8 KB; esxdos.bin is fine too) in roms/zx in your home;";
       "then choose Media, DivIDE again (off, then on).";
       "";
       "The disk needs ESXDOS's BIN and SYS folders, as on a real DivIDE.";
@@ -777,7 +777,7 @@ let interface_notice t n =
       "(make in its installer folder: installer.tap), load it here";
       "(Media, open installer.tap: LOAD \"\" CODE is typed), then";
       "type RANDOMIZE USR 27000: it writes the firmware.";
-      "MyNOS keeps it in /home/user/roms/zx/spectranet.flash;";
+      "MyNOS keeps it in your home, roms/zx/spectranet.flash;";
       "the next reset starts the Spectranet. Its sockets are MyNOS's.";
       "";
       "Until then the Spectranet is attached but does not start." ]

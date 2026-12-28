@@ -53,6 +53,10 @@ val bridged : caller -> bool
 (** The request came through the IPC bridge: from another machine,
     whether or not it proved which ({!remote}). *)
 
+val of_bridge : int -> bool
+(** That process is the bridge, or one it started to make the calls of a
+    user of another machine's (doc/decisions/remote-users.md). *)
+
 val caller_of_channel : int -> caller
 (** The caller at the other end of a service's channel, as {!Make}'s
     servers find it (for a service that receives its messages itself). *)

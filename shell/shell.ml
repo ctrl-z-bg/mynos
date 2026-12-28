@@ -1,21 +1,22 @@
 (* Commands of the MyNOS shell: see shell.mli. *)
 
 let help () =
+  let home = Users.home () in
   print_string
-    "This shell is the OCaml toplevel: type OCaml phrases ended by ;;\n\
+    ("This shell is the OCaml toplevel: type OCaml phrases ended by ;;\n\
      Commands (module Shell, already open):\n\
     \  ls ();;                     list the current directory (/: the RAM disk)\n\
-    \  cd \"/home/user\";; pwd ();;  change, show the current directory\n\
+    \  cd \"" ^ home ^ "\";; pwd ();;  change, show the current directory\n\
     \  ls ~dir:\"/tmp\" ();;         list /tmp (in memory)\n\
-    \  ls ~dir:\"/home/user\" ();;   list your files (on the disk: they stay)\n\
+    \  ls ~dir:\"" ^ home ^ "\" ();;   list your files (on the disk: they stay)\n\
     \  cat \"AUTOEXEC.BAT\";;        print a file\n\
     \  write \"/tmp/a.ml\" \"1+1;;\";; write a file\n\
     \  #use \"/tmp/a.ml\";;          run the phrases in a file\n\
     \  rm \"/tmp/a.ml\";;            remove a file\n\
     \  run \"hello.byte\" [];;       start a program and wait for it\n\
-    \  edit \"/home/user/a.ml\";;         edit a file (full screen)\n\
+    \  edit \"" ^ home ^ "/a.ml\";;         edit a file (full screen)\n\
     \  sh ();;                     a command shell (ls, cp, mv...; exit: back)\n\
-    \  compile \"/home/user/a.ml\";;      compile it into /home/user/a.byte (ocamlc)\n\
+    \  compile \"" ^ home ^ "/a.ml\";;      compile it into " ^ home ^ "/a.byte (ocamlc)\n\
     \  free ();;                   free memory\n\
     \  let d = Block.connect ();;  a service, called with typed IPC:\n\
     \  Block.call d Block.Info;;   the disk's size, in sectors\n\
@@ -23,7 +24,7 @@ let help () =
     \                             record what the system does meanwhile\n\
      The MyNOS system calls are in module Mynos (#show Mynos;;).\n\
      Line editing: Backspace; Up and Down recall previous lines.\n\
-     #quit;; or Ctrl-D leaves the toplevel.\n";
+     #quit;; or Ctrl-D leaves the toplevel.\n");
   flush stdout
 
 let size name =

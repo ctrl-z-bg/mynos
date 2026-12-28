@@ -467,8 +467,11 @@ its process while it runs.
 **SYNOPSIS**
 
 ```ocaml
+type people = { at_once : bool; others : (string * string) list; admins : string list }
 type _ request = Shutdown : unit request | Reboot : unit request
+  | People : people request | Allowed : bool * string * string -> unit request
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
+val call : 'a request -> 'a
 val shutdown : unit -> unit
 val reboot : unit -> unit
 type handler = { handle : 'a. Ipc.caller -> 'a request -> 'a }
@@ -478,7 +481,10 @@ val serve : handler -> 'b
 **DESCRIPTION** — `init` serves it as `power`. `shutdown` and `reboot`
 return once `init` has the request; it ends the graphical session, then
 acts (ACPI, or the keyboard controller's reset line). Any process may
-ask.
+ask; for a user who is no administrator, see 6.14: `People` says
+whether it would be done at once, who else is in and with what, and the
+administrators who have a password; `Allowed (restart, name, password)`
+does it with one's password.
 
 **SEE ALSO** — appendix E.17.
 

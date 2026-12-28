@@ -25,6 +25,12 @@ let version = "1.0"
 
 (* ---- timing ---- *)
 
+(* the home of who runs this program (login's HOME); /home/user on a MyNOS
+   of one user, from before *)
+let home = match Sys.getenv_opt "HOME" with
+  | Some h when h <> "" && h.[0] = '/' -> h
+  | _ -> "/home/user"
+
 let now = Mynos.uptime
 let quick = ref false
 
@@ -273,10 +279,10 @@ let system = [
     reference = 491.0; scored = true; run = fun _ -> file_rate "/tmp" `Read };
   { group = "system"; id = "tmpf"; name = "/tmp: a file made, removed"; kind = Time "us";
     reference = 57.1; scored = true; run = fun _ -> small_files "/tmp" };
-  { group = "system"; id = "diskw"; name = "/home/user: 1 MB written"; kind = Rate "MB/s";
-    reference = 0.627; scored = true; run = fun _ -> file_rate "/home/user" `Write };
-  { group = "system"; id = "diskr"; name = "/home/user: 1 MB read"; kind = Rate "MB/s";
-    reference = 306.0; scored = true; run = fun _ -> file_rate "/home/user" `Read };
+  { group = "system"; id = "diskw"; name = home ^ ": 1 MB written"; kind = Rate "MB/s";
+    reference = 0.627; scored = true; run = fun _ -> file_rate home `Write };
+  { group = "system"; id = "diskr"; name = home ^ ": 1 MB read"; kind = Rate "MB/s";
+    reference = 306.0; scored = true; run = fun _ -> file_rate home `Read };
 ]
 
 (* -- net -- *)
@@ -449,7 +455,7 @@ let last_values () =
   | [] -> []
 
 let save results =
-  if Sys.file_exists "/home/user" then begin
+  if Sys.file_exists home then begin
     (try if not (Sys.file_exists history_dir) then Sys.mkdir history_dir 0o755 with Sys_error _ -> ());
     let num f = Json.Number (Float.round (f *. 1000.) /. 1000.) in
     let values = List.filter_map (fun (t, r) ->

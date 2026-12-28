@@ -7,10 +7,13 @@ CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-all: identity ramdisk.dsk tries.byte keys.byte rec.byte share.byte modes.byte dup
+all: identity ramdisk.dsk tries.byte keys.byte rec.byte share.byte modes.byte whois.byte dup switches
 
 identity: identity.o ../../mynos-lib/lib/libmynos.a
 	$(CC) identity.o -o identity $(LDFLAGS)
+
+switches: switches.o ../../mynos-lib/lib/libmynos.a
+	$(CC) switches.o -o switches $(LDFLAGS)
 
 ramdisk.dsk: identity
 	../../services/fs/memrofs/tool/createDisk identity >/dev/null
@@ -22,6 +25,8 @@ keys.byte: keys.ml ../../mynos-lib/ocaml/mynos.cma
 	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o $@ keys.ml
 rec.byte: rec.ml ../../mynos-lib/ocaml/mynos.cma
 	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o $@ rec.ml
+whois.byte: whois.ml ../../mynos-lib/ocaml/mynos.cma
+	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml mynos.cma -o $@ whois.ml
 share.byte: share.ml ../../mynos-lib/ocaml/mynos.cma
 	ocamlc -use-prims ../../mynos-runtime/primitives -I ../../mynos-lib/ocaml -I +unix -I +threads -noautolink mynos.cma unix.cma threads.cma -o $@ share.ml
 
@@ -38,4 +43,4 @@ dup: dup.ml ../../euterpe/duplex.ml ../../euterpe/wide_64.ml ../../mynos-lib/oca
 .PHONY: dup
 
 clean:
-	rm -f *~ *.o *.cm[io] *.byte identity ramdisk.dsk
+	rm -f *~ *.o *.cm[io] *.byte identity switches ramdisk.dsk

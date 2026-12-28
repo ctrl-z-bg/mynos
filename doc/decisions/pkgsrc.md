@@ -364,9 +364,9 @@ child process, ndbm; 0.4 s. `sys.platform` is `linux2` (pkgsrc's
 `MACHDEP`). Twice, in the first two boots, `import ssl` hung the process
 whole; never again in 60 tries: mynos-7wqy.43.
 For the i386 and AArch64 the same recipe builds it (4 min 27 s, 4 min
-44 s). On MyNOS itself: the i386's, unpacked by hand (pkg cannot install
-an archive over 16 MB there, OCaml's 32-bit strings: mynos-7wqy.44), runs
-python-check.py whole, in 7.5 s from FAT; AArch64's the same, emulated, in
+44 s). On MyNOS itself: the i386's, installed by pkg (its archive by pieces
+since mynos-7wqy.44; with its 15 packages, under KVM, 408 s
+on ext2, 662 on FAT), runs python-check.py whole, in 2.3 s; AArch64's the same, emulated, in
 29 s (pkg installing it there, emulated, on FAT, took too long to wait
 for: by hand too).
 
@@ -375,6 +375,192 @@ programs (`./try`), which a MyNOS program cannot be on the build machine,
 and pkgsrc has no cross way for `lang/perl5`. The ways left: perl-cross (a
 configure written for cross builds, outside pkgsrc), or Perl built in
 MyNOX by its own compiler. Deferred by Cesare (2026-12-27): mynos-7wqy.45.
+
+## ScummVM and DOSBox-X (mynos-7wqy.41)
+
+pkgsrc's `games/scummvm` (2026.3.0) and `emulators/dosbox-x` (0.84.3),
+shared, for the x86-64: ScummVM's package 125 MB (every engine), DOSBox-X's
+7.9 MB, 33 packages under them (SDL3, sdl2-compat, SDL2_net, fluidsynth,
+FLAC, Vorbis, Theora, libmad, FreeType, fribidi, curl and OpenSSL...). On
+MyNOS itself, under KVM, pkg installs them from a local repository, both
+print their versions at the console and open their windows in the graphical
+session (`tryboot-sdl.sh`): ScummVM's launcher, DOSBox-X's `Z:\>` with
+`dir` and `ver`. Cesare tried DOSBox-X there (it works).
+What it took:
+- **SDL with MyNOS's drivers.** `devel/SDL3` with `ports/sdl3`'s patches and
+  its two drivers, as pkgsrc's local patches (`localpatches.sh`,
+  `LOCALPATCHES` in `mk.conf.mynos`), its other drivers off. SDL2 programs
+  take sdl2-compat (a package of MyNOS's, `pkgs/devel/sdl2-compat`: SDL2's
+  interface on SDL3), through `BUILDLINK_PKGSRCDIR.SDL2`; pkgsrc's
+  `devel/SDL2` would bring X11's and ALSA's drivers. SDL3's driver had a
+  defect for programs drawing on the window's surface, which DOSBox-X
+  showed (JOURNAL-next).
+- **Fewer dependencies.** No OpenGL (ScummVM `--opengl-mode=none`, its
+  shaders out of its PLIST; DOSBox-X's option off), no X11, ALSA or ffmpeg
+  (DOSBox-X); no liba52 for ScummVM (its configure of 2002 hung in pkgsrc's
+  environment), no libpcap (it needs flex, which pkgsrc does not
+  cross-build) nor libslirp (glib2) for DOSBox-X: no network for its DOS.
+  fluidsynth without OpenMP: MyNOS has no libgomp, and both programs stopped
+  at load. libsamplerate (Fortran's libtool) left out of SDL2's
+  buildlink3. Changes in `pkgsrc.patch`, settings in `mk.conf.mynos`.
+- **musl.** DOSBox-X counted on glibc's headers bringing others
+  (`mode_t`, `open`: `-include` of `sys/types.h` and `fcntl.h`), on
+  `fopen64` without `_LARGEFILE64_SOURCE`, on C++'s `NULL` not being
+  `nullptr` (compared with an enum: a local patch), and on `sys/perm.h`
+  (musl's `sys/io.h`); its speexdsp on gcc before 14. ScummVM's configure
+  runs what it compiles unless `--host` is given.
+- **Shared, all the way.** libjpeg-turbo was still told to build static
+  only (Emacs's static days); fixed for the shared build.
+- **The other processors.** On the i386, `-fstack-protector` calls
+  `__stack_chk_fail_local`, which musl keeps hidden in its static libc:
+  `libssp_nonshared.a` is now in every shared link (`tooldir.sh`). CMake is
+  not told the target's processor by pkgsrc, so libjpeg-turbo built the
+  build machine's SIMD for the AArch64: off outside the x86-64. DOSBox-X's
+  x86 dynamic core left a text relocation, which MyNOS's loader does not
+  allow (the code is mapped read-only: the program was killed at its first
+  instruction); pkgsrc already turns it off for NetBSD's i386, and now for
+  MyNOS's. DOSBox-X asks for `-latomic` on the AArch64: MyNOS has no
+  libatomic.so, so it is linked in, as libstdc++ (`tooldir.sh`). On the
+  i386 (KVM, unpacked by hand: pkg's 16 MB limit, mynos-7wqy.44) both print
+  their versions and open their windows, as on the x86-64; on the AArch64
+  (emulated, unpacked) both print their versions at the console. Each takes
+  some 35 minutes to build for each processor (`arch.sh` sets no
+  `MAKE_JOBS`: ScummVM's thousands of files one or two at a time).
+- **fatfs.** Installing OpenSSL (5000 man pages in one folder) took more
+  than 20 minutes on FAT: each new file wrote, decoded and searched its
+  whole directory. Fixed on v1.x and next (mynos-35jc): with it, MyNOS
+  boots, pkg installs the 35 packages (155 MB) and both print their
+  versions in under 5 minutes.
+
+## pkgin (mynos-bn2u)
+
+Cesare's decision, 2026-12-27, on an RFC ("RFC: pkgin su MyNOS",
+https://claude.ai/artifact/MBqxaqojGdLkMP4dFi3ECD): **pkg stays MyNOS's
+only package manager, for every kind of package; pkgin and pkg_install come
+to MyNOX only**, on the same registry of the installed packages, pkgsrc's
+`pkgdb` in `/usr/local/pkgdb` (pkgsrc's default with the prefix
+`/usr/local`, on the packages' disk, the cross root's already). In three
+steps: the repository in pkgsrc's format; pkg on the `pkgdb`; pkgin and
+pkg_install cross-built for MyNOX. Not now: pkgin on MyNOS proper (it needs
+a POSIX shell, and pkg does it all there), packages' signatures (the
+archives come from a GitHub release over HTTPS and pkg checks the index's
+BLAKE2b), `pkg_admin audit` (MyNOS is not an exposed server, and the list
+of vulnerabilities would have to be fetched and kept). Wine through pkgsrc
+(mynos-m3mx.8) is not affected.
+
+**Step 1, the repository** (mynos-bn2u.1). `tools/pkg-build-pkgsrc.sh`
+writes, beside the index, `pkgsrc/pkg_summary.gz` (pkg_summary(5), what
+pkgin reads): the x86-64's packages only, MyNOX's processor, with the fields
+of `pkg_info -X` and `FILE_NAME` the archive's name in the repository
+(`NAME-VERSION-ARCH-HASH.tgz`), so that the other processors' archives sit
+in the same release. A package given again replaces its entry.
+Doing it showed that the packages' `REQUIRES` were the build machine's:
+pkgsrc runs `ldd` on what it built, and Linux's ldd took MyNOS's programs
+for its own (`/lib/x86_64-linux-gnu/libc.so.6`...). A `mynos-ldd` reading
+the programs' `NEEDED` gave the right ones (`/usr/local/lib/libz.so.1`), and
+then pkgin's build stopped: pkg_add, installing a dependency into the cross
+root, looks for each `REQUIRES` library on the build machine (a destdir only
+with `-P`, which pkgsrc does not give it). So MyNOS's cross builds record
+none, nor `PROVIDES` (`CHECK_SHLIBS_SUPPORTED=no` in `MyNOS.mk`, as pkgsrc's
+emulator packages); pkgin goes by `DEPENDS`. Packages built before keep
+the wrong lines: they are built again before they are published.
+
+**Step 2, one registry** (mynos-bn2u.2). For each of pkgsrc's packages it
+installs, pkg writes its record in `/usr/local/pkgdb/NAME-VERSION`, as
+pkg_add would: the package's own files (`+CONTENTS`, `+COMMENT`, `+DESC`,
+`+BUILD_INFO`, `+SIZE_PKG`...), `+INSTALLED_INFO` (`automatic=yes`) for one
+installed for another, `+REQUIRED_BY` (the records whose packing lists need
+it), and its name in the `+REQUIRED_BY` of those it needs; removing it
+takes all that away (Pkgdb.record_write, record_forget). pkg's own record
+in `/usr/local/pkg/NAME` stays, with what pkgsrc's has not (the index's
+hash, the dependencies as pkg names them). A record without one of pkg's,
+pkg_add's, is an installed package for pkg: `pkg list -i` shows it ("by
+pkg_add"), its files are its (no other package may put them), it satisfies
+a dependency, `pkg remove` takes it away with its files, and the packages
+its `+REQUIRED_BY` names keep it. A name both have (MyNOS's "lua" by pkg,
+pkgsrc's "lua" by pkg_add): pkg's commands are its own package's, and
+pkg_add's files are "lua (pkg_add)"'s, so that neither goes over the other.
+Installed for another is said once: for one of pkgsrc's, by its record's
+`+INSTALLED_INFO`, which pkgin and `pkg_admin` read and change (pkg's
+`auto` file is for its own kinds); a record's `+REQUIRED_BY` is kept across
+an upgrade (pkg removes the old version first: a dot file beside the
+records). Not written: `pkgdb.byfile.db`, pkg_add's
+index of the files, which `pkg_admin rebuild` makes (step 3). Lane g: the
+records of two packages, one needing the other; the mark taken away as
+pkgin would, and the package kept; one of pkg_add's, listed and removed;
+one of pkg_add's named as a package of pkg's, its files kept.
+
+**Step 3, pkgin and pkg_install in MyNOX** (mynos-bn2u.3). pkgsrc's
+`pkgtools/pkgin` (26.4.0) and `pkgtools/pkg_install` (20260227) build for
+the x86-64, with libarchive, sqlite3 and libfetch; pkg_install keeps its
+records in `/usr/local/pkgdb`, pkgin its database in `/var/db/pkgin` and its
+repositories in `/usr/local/etc/pkgin/repositories.conf`. What it took:
+libnbcompat's run-tests answered (`mk.conf.mynos`); pkg_install's own
+libarchive and netpgp configured with `--host` (`pkgsrc.patch`: they ran what
+they compiled); pkgin told `--with-pkg-install=/usr/local/sbin` (it took the
+build machine's); no `REQUIRES` in cross builds (step 1). pkgin fetches
+`REPOSITORY/NAME-VERSION.tgz` and reads no `FILE_NAME`: the x86-64's
+archives are named so in the repository (`pkg-build-pkgsrc.sh`), the other
+processors' keep `-ARCH-HASH`. pkg installs pkgin's `# DIR: /var/db/pkgin`:
+`/var` is now a place for a package's folders and configurations, beside
+the prefix and `/etc`.
+The two tools on one registry, in MyNOX (`tryboot-pkgin.sh`): pkg installs
+pkgin; pkgin installs Lua from the same repository, and `pkg list -i` shows
+it ("by pkg_add"); pkg installs less, and `pkgin list` shows it; pkgin
+removes less, and pkg no longer lists it; pkgin upgrades a less pkg
+installed (704 to 704nb1), and pkg lists the new version and removes it
+with its files; pkg removes Lua, and pkgin no longer lists it; `/usr/local`
+is then as before but pkgin's own. For that, pkg at each start forgets a
+pkgsrc package of its own whose record pkg_delete took away, with its files
+(or writes the record of one a pkg without the registry installed, files
+there), or whose record is of another version (pkg_add -U upgraded it: the
+package is pkg_add's from then on), and sets the registry's folder a second
+on after each change: pkgin reads the installed packages again when its time
+changes, to the nanosecond, and ext2's are seconds.
+A section of the suite (step 4) needs pkgin's and pkg_install's archives,
+which pkgsrc makes, not the tree: with the first publication, from the
+release.
+
+**Step 5, the scripts.** In MyNOX, where `/bin/sh` is a POSIX one
+(BusyBox's: pkg looks for `/bin/busybox`), pkg runs a pkgsrc package's
+`+INSTALL` and `+DEINSTALL` as pkg_add does: `sh SCRIPT NAME-VERSION STAGE`
+in its folder, with `PKG_PREFIX`, `PKG_METADATA_DIR` and
+`PKG_REFCOUNT_DBDIR`; PRE-INSTALL before the first of its files (once its
+own are in place), POST-INSTALL after its links and modes, DEINSTALL before
+its files go and POST-DEINSTALL after. As pkg_delete: an install script
+that fails stops it, and what was put is taken away without running the
+removal scripts; DEINSTALL failing stops a removal, nothing gone yet, but
+`pkg remove -f` goes on; POST-DEINSTALL failing comes after the files went:
+the removal ends, and pkg with 1. On MyNOS
+itself, whose sh is not POSIX's, their `# FILE:` and `# DIR:` lines are read
+instead, as before. `tryboot-pkgin.sh`: a package's four stages run in
+order; one whose PRE-INSTALL fails leaves nothing, its DEINSTALL not run;
+one whose DEINSTALL fails stays, and goes with -f; one whose POST-DEINSTALL
+fails goes, pkg ending with 1.
+
+## Publishing them (mynos-7wqy.47, .48)
+
+`tools/pkg-publish.sh CLONE` with `PKGSRC=DIR` (a directory of
+`tools/pkg-build-pkgsrc.sh`) publishes pkgsrc's packages to their
+generation's index and to the release `pkgsrc-GENERATION` (Cesare,
+2026-12-27: `pkgsrc-2.1`), each publication asked of Cesare. The archives
+the release lacks are uploaded; one of the same name with other contents
+stops the publication before anything is uploaded: the x86-64's are named
+`NAME-VERSION.tgz` (pkgin's names), so a package built again takes a new
+version (`nbN`, PKGREVISION), and an index read before still finds what it
+names. `pkg_summary.gz` and `SOURCES.txt` are the published ones with these
+packages' entries in place of theirs; of the packages published, the
+assets the new and the previous index name stay, older ones go; pkgsrc
+entries a publication does not bring stay. The two merged files go with
+`--clobber`: a release's assets that cannot be listed (but for one this run
+has just made), or one of the two that cannot be downloaded, stops it
+before any upload. `tests/pkgpublish/run.sh` checks it, gh stubbed.
+The sources (binary-packages.md, choice 8): `ports/pkgsrc/sources.sh`, in
+the build's container, writes `SOURCES.txt`, a section for each package:
+pkgsrc's branch and the package's folder (its Makefile, distinfo, patches),
+each distfile with where pkgsrc fetches it and its SHA512, MyNOS's changes
+(`ports/pkgsrc` at a commit of MyNOS on GitHub: `MYNOS_COMMIT`, one pushed
+before the publication). Without a package's section nothing is published.
 
 ## The choice
 

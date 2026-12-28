@@ -79,7 +79,7 @@ let zeta_highlight =
   { Textarea.start = 0; colour = line }
 
 (* Studio's files: in a folder of their own, unless a path says otherwise *)
-let home = "/home/user/studio"
+let home = Option.value (Sys.getenv_opt "HOME") ~default:"/home/user" ^ "/studio"
 let make_home () = try Sys.mkdir home 0o755 with Sys_error _ -> ()
 
 let absolute p = if Filename.is_relative p then Filename.concat home p else p

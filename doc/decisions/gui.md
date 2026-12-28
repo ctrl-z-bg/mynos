@@ -525,7 +525,7 @@ holds: programs own their buffers, `display/1` is unchanged. Elsewhere
 (QEMU, a PC), with a window on the whole screen, or when the controller
 runs out of elements, handles or line buffer, `displayd` composes as
 before. Viewers (VNC, screenshots) compose the elements in software;
-`/home/user/nowinplanes` turns the elements off.
+`/etc/drivers/nowinplanes` turns the elements off.
 
 **Proposed: `display/1` additions (the owner to decide).** Additions only:
 programs that do not use them keep working.
@@ -659,7 +659,7 @@ CamlBoy's `--lcd`: a flat kernel a little narrower than a pixel both
 ways, a handheld's faint grid.
 
 **Intel's planes (2026-12-20, mynos-pw9k; off until seen on the
-machines: /home/user/igfxwindows).** Intel's screen is its lowest
+machines: /etc/drivers/igfxwindows).** Intel's screen is its lowest
 plane, with few planes above it in a fixed order, so the model is the
 Pis' turned over: the topmost windows are lifted onto planes of their
 own over the screen (vl_ops.lift), the rest composed into it as before.
@@ -688,7 +688,7 @@ see a screen of another size, nothing more: `display/1` unchanged. A
 real mode set (another timing: PLLs, encoders, AtomBIOS) is left out.
 
 **A Radeon's copy engine (2026-12-23, mynos-6hp8; with
-`/home/user/radeondma`).** DCE 4.1 has no overlay plane and no YUV
+`/etc/drivers/radeondma`).** DCE 4.1 has no overlay plane and no YUV
 formats (Linux's evergreen_reg.h): the display controller cannot take a
 window or a video off the processor, as the Pis' and Intel's planes do.
 The GPU's engines can. The first one used is the async DMA engine (no
@@ -726,7 +726,7 @@ terminal or put in `/home/user` by hand is set:
   `displayinfo mode` is (a Pi's `config.txt`, used from the next start).
 - **The screensaver's times**: when the Labyrinth starts and the screen
   goes dark (`screensaver M N`).
-- **The display backend's switches**: the `/home/user` switch files
+- **The display backend's switches**: the switch files of `/etc/drivers`
   (`igfxwindows`, `igfxvideo`, `hvs5noscale`, `radeoncursor`...) as
   toggles, each said what it does, as `displayinfo` lists them.
 - **The others, linked**: Wi-Fi, Services and the sound, their existing

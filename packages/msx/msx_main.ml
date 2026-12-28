@@ -28,7 +28,7 @@ let read_file f =
   let ic = open_in_bin f in
   Fun.protect ~finally:(fun () -> close_in ic) (fun () -> really_input_string ic (in_channel_length ic))
 
-let roms = "/home/user/roms/msx/"
+let roms = Retro_video.home ^ "/roms/msx/"
 
 let sized f n what =
   let s = read_file f in

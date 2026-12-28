@@ -21,7 +21,7 @@ change it and press Enter: that is how lines are corrected.
 
 - `RUN`, `LIST [10-50]`, `NEW`, `CLEAR`, `CONT` (after Esc or `STOP`),
   `RENUM [start, step]`.
-- `SAVE "name"`, `LOAD "name"`, `RUN "name"`, `DIR`: in `/home/user/basic`.
+- `SAVE "name"`, `LOAD "name"`, `RUN "name"`, `DIR`: in `~/basic`.
 - `EDIT`: the whole page, for programs without numbers. Esc goes back
   to Ready., F5 (or Ctrl-R) runs.
 - Esc stops a program: `Break in 20`.

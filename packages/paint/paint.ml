@@ -8,6 +8,12 @@
    Keys: Ctrl-Z (or U) undoes, P B L R F E K pick a tool, [ and ] the
    size, Q quits. *)
 
+(* the home of who runs this program (login's HOME); /home/user on a MyNOS
+   of one user, from before *)
+let home = match Sys.getenv_opt "HOME" with
+  | Some h when h <> "" && h.[0] = '/' -> h
+  | _ -> "/home/user"
+
 let width = 820 and height = 600
 let side = 84                                  (* the tools, on the left *)
 let bar = 36                                   (* the file bar, on top *)
@@ -153,7 +159,7 @@ let () =
   let canvas = Gfx.create cw ch in
   Gfx.fill canvas 0 0 cw ch 0xFFFFFF;
   let st = { canvas; tool = Pencil; colour = 0; size = 3; undo = []; changed = false; start = None; last = None;
-             file = "/home/user/picture.png"; message = "" } in
+             file = (home ^ "/picture.png"); message = "" } in
   (match List.tl (Array.to_list Sys.argv) with f :: _ -> load st f; st.undo <- [] | [] -> ());
   Gui.run ~title:"Paint" ~unsaved:(fun () -> st.changed) width height st (fun ui st ->
       let g = ui.Gui.g in
@@ -216,10 +222,10 @@ let () =
       Gfx.fill g 0 0 width bar Gui.panel_colour;
       if Gui.button ui 6 5 60 "New" then begin
         remember st; st.canvas <- Gfx.create cw ch; Gfx.fill st.canvas 0 0 cw ch 0xFFFFFF;
-        st.file <- "/home/user/picture.png"; st.message <- ""
+        st.file <- (home ^ "/picture.png"); st.message <- ""
       end;
       if Gui.button ui 70 5 60 "Open" then
-        Gui.open_file_picker ~title:"A picture" ~dir:"/home/user"
+        Gui.open_file_picker ~title:"A picture" ~dir:home
           ~filter:(fun n -> List.exists (Filename.check_suffix (String.lowercase_ascii n))
                       [ ".png"; ".ppm"; ".pgm"; ".bmp" ]) 1;
       if Gui.button ui 134 5 60 "Save" then save st;

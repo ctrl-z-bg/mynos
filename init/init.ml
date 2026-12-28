@@ -189,7 +189,7 @@ let clean_end = function
   | Mynos.Exited n -> n = Supervisor.exit_no_device
   | _ -> false
 
-(* ---- the power (Power, "power/1"): any process may ask ---- *)
+(* ---- the power (Power, "power/1"): any process may ask (who may: below, power_service) ---- *)
 
 (* the disks' own caches, written before the power goes; S seconds at most: a
    disk that does not answer does not keep the machine on (mynos-mii0) *)
@@ -336,33 +336,9 @@ let reboot () =
   log "the machine did not restart"
 
 (* what changes the machine is for the system and the administrators
-   (doc/decisions/users.md): at once. Another user's shutdown is asked of
-   one of them, for two minutes *)
+   (doc/decisions/users.md): at once *)
 let allowed (caller : Ipc.caller) =
   not (Ipc.bridged caller && !has_users) && Identity.admin (Identity.of_pid caller.pid)
-
-let ask_power (caller : Ipc.caller) what =
-  let id = Identity.of_pid caller.pid in
-  let who = match List.find_opt (fun (u : Users.user) -> u.number = id.user) (Users.call Users.List) with
-    | Some u -> u.name | None | exception _ -> Printf.sprintf "user %d" id.user in
-  let yes = not id.confined && match Approvals.call (Approvals.connect ())
-        (Approvals.Ask (who, "the machine's power", Printf.sprintf "%s wants to turn the machine %s" who what, 120.)) with
-    | Some ((Approvals.Yes | Approvals.All), _) -> true
-    | _ | exception _ -> false in
-  if not yes then failwith "denied: an administrator did not allow it"
-
-let power_service () =
-  Power.serve { Power.handle = fun (type a) caller (r : a Power.request) : a ->
-      (* the reply first: then act, from another domain *)
-      let act = match r with Power.Shutdown -> shutdown | Power.Reboot -> reboot in
-      if !has_users && not (allowed caller) then ask_power caller (match r with Power.Shutdown -> "off" | Power.Reboot -> "restart");
-      log "%s asked by pid %d" (match r with Power.Shutdown -> "shutdown" | Power.Reboot -> "reboot")
-        caller.Ipc.pid;
-      ignore (Domain.spawn (fun () ->
-          Mynos.sleep 0.2;
-          flush_disks 40.;
-          act ()));
-      match r with Power.Shutdown -> () | Power.Reboot -> () }
 
 (* ---- the services, and who supervises them: this table ---- *)
 
@@ -419,6 +395,129 @@ let launch s =
   | Some pid when s.entry.phase = 2 && not (is_shell s.entry) ->
     (try Svclog.name pid s.name with _ -> ())
   | _ -> ()
+
+(* ---- the power for who is no administrator (mynos-6f9x,
+   doc/decisions/users.md) ----
+   At once, if that user sits at the machine and nobody else is in. Else with an
+   administrator's password (Power.Allowed: the menu's window), or an
+   administrator's yes, for two minutes. We say who is in, not who asks. *)
+
+(* what others wait for no longer than that: displayd's or userd's answer *)
+let within s f =
+  let got = Atomic.make None in
+  ignore (Domain.spawn (fun () -> Atomic.set got (Some (try Some (f ()) with _ -> None))));
+  let rec wait n = match Atomic.get got with
+    | Some r -> r
+    | None -> if n = 0 then None else (Mynos.sleep 0.05; wait (n - 1)) in
+  wait (int_of_float (s /. 0.05))
+
+let the_users () = Option.value (within 5. (fun () -> Users.call Users.List)) ~default:[]
+
+(* the console's shell, by its pid: there with nobody at it *)
+let console_shells () =
+  locked (fun () -> List.filter_map (fun s -> if is_shell s.entry && s.pid <> 0 then Some s.pid else None) !services)
+
+(* the first user's desktop with nothing opened in it is there too whenever
+   somebody sits at the screen: these alone are nobody *)
+let of_an_empty_desktop = [ "gui"; "welcome"; "screensaver" ]
+
+(* the users who are in but that one, each with its programs' names. In is who
+   has a program running, whatever started it (a desktop, ssh, a program left
+   to run), but the above. (A user's desktop that is not the first's was opened
+   with its password: it counts, empty too) *)
+let others me (users : Users.user list) =
+  let ps = List.map (fun (p : Mynos.process) -> (p, (Identity.of_pid p.p_pid).user)) (Mynos.processes ()) in
+  let shells = console_shells () in
+  let first = match users with u :: _ -> u.number | [] -> 0 in
+  List.filter_map (fun (u : Users.user) ->
+      if u.number = me then None
+      else
+        let its = List.filter_map (fun ((p : Mynos.process), user) ->
+            if user = u.number && not (List.mem p.p_pid shells)
+               && not (user = first && List.mem p.name of_an_empty_desktop) then Some p.name
+            (* what the console's shell runs as the system: sudo's *)
+            else if user = 0 && u.number = first && List.mem p.parent shells then Some p.name
+            else None) ps in
+        if its = [] then None
+        else
+          let names = List.sort_uniq compare (List.map (function "displayd" -> "a desktop" | "sh" -> "a shell" | n -> n) its) in
+          let names = if List.length names > 5 then List.filteri (fun i _ -> i < 5) names @ [ "..." ] else names in
+          Some (u, String.concat ", " names)) users
+
+(* that user sits at the machine: at the screen (displayd says who), or, without
+   a graphical session, at the console (a program of its shell's, after su) *)
+let sits pid user =
+  match (match Mynos.lookup "display" with
+      | _ -> within 2. (fun () -> Display.call (Display.connect ()) Display.Sitter)
+      | exception Mynos.Error _ -> Some 0) with
+  | Some 0 ->
+    let ps = Mynos.processes () and shells = console_shells () in
+    let rec up p n = n < 64 && p > 1 && (List.mem p shells || match List.find_opt (fun (x : Mynos.process) -> x.p_pid = p) ps with
+      | Some x -> up x.parent (n + 1) | None -> false) in
+    up pid 0
+  | Some n -> n = user
+  | None -> false
+
+(* a program in a fence, or another machine's (one the bridge started for a user
+   of there too): asked of an administrator, always *)
+let not_from_here (caller : Ipc.caller) = (Identity.of_pid caller.pid).confined || Ipc.of_bridge caller.pid
+
+let people (caller : Ipc.caller) =
+  let id = Identity.of_pid caller.pid in
+  if not !has_users || allowed caller then { Power.at_once = true; others = []; admins = [] }
+  else if not_from_here caller then { Power.at_once = false; others = []; admins = [] }
+  else
+    let users = the_users () in
+    let others = others id.user users in
+    let is_in (u : Users.user) = List.exists (fun ((o : Users.user), _) -> o.number = u.number) others in
+    let admins = List.filter (fun (u : Users.user) -> u.password && List.mem "admin" u.groups) users in
+    let first, then_ = List.partition is_in admins in
+    { Power.at_once = users <> [] && others = [] && sits caller.pid id.user;
+      others = List.map (fun ((u : Users.user), what) -> (u.name, what)) others;
+      admins = List.map (fun (u : Users.user) -> u.name) (first @ then_) }
+
+let ask_power (caller : Ipc.caller) what =
+  let id = Identity.of_pid caller.pid in
+  let who = match List.find_opt (fun (u : Users.user) -> u.number = id.user) (the_users ()) with
+    | Some u -> u.name | None -> Printf.sprintf "user %d" id.user in
+  let yes = not id.confined && match Approvals.call (Approvals.connect ())
+        (Approvals.Ask (who, "the machine's power", Printf.sprintf "%s wants to turn the machine %s" who what, 120.)) with
+    | Some ((Approvals.Yes | Approvals.All), _) -> true
+    | _ | exception _ -> false in
+  if not yes then failwith "denied: an administrator did not allow it"
+
+(* an administrator's password, given by who is none: userd looks at it (a wrong
+   one costs a second there, one at a time) *)
+let with_password (caller : Ipc.caller) name password =
+  if not_from_here caller then failwith "denied: not from a fence, nor from another machine";
+  if not (List.exists (fun (u : Users.user) -> u.name = name && List.mem "admin" u.groups) (the_users ())) then
+    failwith (Printf.sprintf "denied: %s is not an administrator" name);
+  match Users.call (Users.Check (name, password)) with
+  | _ -> ()
+  | exception Ipc.Remote_error _ ->
+    log "power: wrong password for %s, from pid %d" name caller.pid;
+    failwith "denied: wrong password"
+
+let power_service () =
+  (* the reply first: then act, from another domain *)
+  let turn (caller : Ipc.caller) restart how =
+    log "%s asked by pid %d%s" (if restart then "reboot" else "shutdown") caller.pid how;
+    ignore (Domain.spawn (fun () ->
+        Mynos.sleep 0.2;
+        flush_disks 40.;
+        if restart then reboot () else shutdown ())) in
+  let asked caller restart =
+    if !has_users && not (allowed caller) && not (people caller).at_once then
+      ask_power caller (if restart then "restart" else "off");
+    turn caller restart "" in
+  Power.serve { Power.handle = fun (type a) caller (r : a Power.request) : a ->
+      match r with
+      | Power.Shutdown -> asked caller false
+      | Power.Reboot -> asked caller true
+      | Power.People -> people caller
+      | Power.Allowed (restart, name, password) ->
+        if !has_users then with_password caller name password;
+        turn caller restart (if !has_users then ", allowed by " ^ name else "") }
 
 (* ---- what starts at boot: the defaults, and the user's choices
    (/etc/services: "on NAME", "off NAME";

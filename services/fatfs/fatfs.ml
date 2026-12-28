@@ -276,13 +276,6 @@ let load d =
     let cl = chain c in
     { dir = d; clus = cl; data = Bytes.concat Bytes.empty (List.map read_cluster cl) }
 
-let store l =
-  match l.dir with
-  | Root16 -> write_sectors root_start l.data
-  | Chain _ ->
-    List.iteri (fun i c -> write_cluster c (Bytes.sub l.data (i * cluster_bytes) cluster_bytes))
-      l.clus
-
 (* only the sector holding byte [off] of the directory: a file's entry
    changes at each of its writes, and the whole directory written each
    time made most of a small write's requests (mynos-ro7) *)
@@ -294,6 +287,13 @@ let store_sector l off =
       let per = cluster_bytes / bps in
       cluster_lba (List.nth l.clus (s / per)) + s mod per in
   write_sectors lba (Bytes.sub l.data (s * bps) bps)
+
+(* only the sectors holding bytes [first] to [last]: a new entry, or a
+   removed one, is a few slots, and the whole directory written each time
+   made creating N files write O(N^2) bytes (mynos-35jc: openssl's 5000 man
+   pages in one directory, over 700 MB written for a 9 MB package) *)
+let store_range l first last =
+  for s = first / bps to last / bps do store_sector l (s * bps) done
 
 let slots l = Bytes.length l.data / 32
 
@@ -342,7 +342,7 @@ let units_of_utf8 s =
 let lfn_offsets = [ 1; 3; 5; 7; 9; 14; 16; 18; 20; 22; 24; 28; 30 ]
 
 (* the entries of a loaded directory, without "." and ".." *)
-let entries l =
+let decode l =
   let b = l.data in
   let rec go i lfn lfn_start lfn_sum acc =
     if i >= slots l then List.rev acc
@@ -377,9 +377,38 @@ let entries l =
         end in
   go 0 [] (-1) 0 []
 
+(* a directory's entries decoded once for its content: each new file
+   decoded its whole directory two or three times (its path, its name's
+   check, its alias), and 5000 files in a folder took minutes (mynos-35jc).
+   The content is compared (memcmp), not trusted: whatever wrote the
+   directory, a changed byte decodes it again. With the entries, their
+   names in lower case (all of them, the first in the directory found
+   first) and the 11-byte names taken. *)
+type decoded = { bytes : Bytes.t; list : entry list;
+                 by_name : (string, entry) Hashtbl.t;
+                 shorts : (string, unit) Hashtbl.t }
+let decoded_dirs : (dir, decoded) Hashtbl.t = Hashtbl.create 16
+
+let decoded l =
+  match Hashtbl.find_opt decoded_dirs l.dir with
+  | Some d when Bytes.equal d.bytes l.data -> d
+  | _ ->
+    let list = decode l in
+    let by_name = Hashtbl.create 64 and shorts = Hashtbl.create 64 in
+    List.iter (fun e ->
+        Hashtbl.add by_name (String.lowercase_ascii e.name) e;
+        Hashtbl.replace shorts (Bytes.sub_string l.data (32 * e.slot) 11) ())
+      (List.rev list);
+    if Hashtbl.length decoded_dirs >= 64 then Hashtbl.reset decoded_dirs;
+    let d = { bytes = Bytes.copy l.data; list; by_name; shorts } in
+    Hashtbl.replace decoded_dirs l.dir d;
+    d
+
+let entries l = (decoded l).list
+
 let same a b = String.lowercase_ascii a = String.lowercase_ascii b
 
-let find l name = List.find_opt (fun e -> same e.name name) (entries l)
+let find l name = Hashtbl.find_opt (decoded l).by_name (String.lowercase_ascii name)
 
 let entry_dir e = if e.first = 0 then root else Chain e.first
 
@@ -455,15 +484,27 @@ let short_alias l name =
     Buffer.contents b in
   let base = clean base 6 and ext = clean ext 3 in
   let base = if base = "" then "FILE" else base in
-  let taken =
-    List.map (fun e -> String.sub (Bytes.sub_string l.data (32 * e.slot) 11) 0 11)
-      (entries l) in
-  let rec try_n n =
+  (* the aliases taken, in a table (decoded): a list searched for each try
+     made the 5000 man pages of a folder (openssl's) cost billions of
+     comparisons (mynos-35jc) *)
+  let taken = (decoded l).shorts in
+  let alias base n =
     let tail = "~" ^ string_of_int n in
     let b = String.sub base 0 (min (String.length base) (8 - String.length tail)) ^ tail in
-    let raw = b ^ String.make (8 - String.length b) ' ' ^ ext ^ String.make (3 - String.length ext) ' ' in
-    if List.mem raw taken then try_n (n + 1) else raw in
-  try_n 1
+    b ^ String.make (8 - String.length b) ' ' ^ ext ^ String.make (3 - String.length ext) ' ' in
+  let rec free base n last =
+    if n > last then None
+    else let raw = alias base n in
+      if Hashtbl.mem taken raw then free base (n + 1) last else Some raw in
+  (* BASIS~1 to ~4, then, as Windows and Linux do, two letters of the basis
+     and four hexadecimal digits of the long name's hash: names that begin
+     alike (EVP_PKEY_...) do not try ~1, ~2... up to their number *)
+  match free base 1 4 with
+  | Some raw -> raw
+  | None ->
+    let hashed = String.sub base 0 (min 2 (String.length base))
+                 ^ Printf.sprintf "%04X" (Hashtbl.hash name land 0xFFFF) in
+    match free hashed 1 max_int with Some raw -> raw | None -> raise (Status no_space)
 
 (* free consecutive slots in a directory, growing it if needed *)
 let rec free_slots l k =
@@ -491,7 +532,8 @@ let add_entry ?(renaming = -1) d name attr first =
   let l = load d in
   (* the entry being renamed does not count: a new name that differs only
      in case is still that file's *)
-  if List.exists (fun e -> same e.name name && e.slot <> renaming) (entries l) then
+  if List.exists (fun e -> e.slot <> renaming)
+      (Hashtbl.find_all (decoded l).by_name (String.lowercase_ascii name)) then
     raise (Status exists);
   let raw, flags, lfn =
     match fits_short name with
@@ -529,14 +571,14 @@ let add_entry ?(renaming = -1) d name attr first =
   set_u16 b (short_off + 22) time;
   set_u16 b (short_off + 24) date;
   set_u16 b (short_off + 26) (first land 0xFFFF);
-  store l;
+  store_range l (32 * s) (short_off + 31);
   s + n
 
 (* mark an entry and its long name entries deleted *)
 let delete_entry d e =
   let l = load d in
   for i = e.first_slot to e.slot do set_u8 l.data (32 * i) 0xE5 done;
-  store l
+  store_range l (32 * e.first_slot) (32 * e.slot + 31)
 
 (* ---- open files ---- *)
 
@@ -906,7 +948,7 @@ let do_rename name target =
       let slot = add_entry ~renaming:(if d = d2 then e.slot else -1) d2 last2 e.attr e.first in
       let l = load d2 in
       set_u32 l.data (32 * slot + 28) e.size;
-      store l;
+      store_sector l (32 * slot + 28);
       (* the old entry, by its place: by name (case-insensitive) a rename
          that changes only the case would find the new one, delete it, and
          lose the file (mynos-qaw) *)
@@ -926,7 +968,7 @@ let do_rename name target =
         let p = match d2 with Chain c when c <> root_cluster -> c | _ -> 0 in
         set_u16 l.data (32 + 20) (p lsr 16);
         set_u16 l.data (32 + 26) (p land 0xFFFF);
-        store l
+        store_sector l (32 + 20)
       end
     end
 

@@ -31,7 +31,7 @@
    beats from the project's tempo and meter, its beats snapping targets.
    Markers dragged by their flags, regions by their edges or whole. The
    Options menu: what snaps to what, the grid, ripple (kept in
-   /home/user/.euterpe/options). R
+   ~/.euterpe/options). R
    renders the selection (or all).
    Regions: a click chooses one, a double click renames it, the right
    button its menu (rename, play, export it, delete). M adds a marker;
@@ -270,7 +270,7 @@ type st = {
 let load_splash () =
   let places = [ "/usr/local/pkg/euterpe/splash.jpg";
                  Filename.concat (Filename.dirname Sys.executable_name) "splash.jpg";
-                 "/home/user/splash.jpg" ] in
+                 (Source.home ^ "/splash.jpg") ] in
   List.find_map (fun f ->
       match In_channel.with_open_bin f In_channel.input_all with
       | data -> (try Some (Images.decode data).Images.image with _ -> None)
@@ -427,7 +427,7 @@ let record_start st =
    in (its first sample above a quarter of full scale); the median, less
    the round trip soundd said, kept for the rate (~/.euterpe/latency) and
    added where takes go: soundd counts only the queues it knows. *)
-let latency_path = "/home/user/.euterpe/latency"
+let latency_path = Source.home ^ "/.euterpe/latency"
 let latency_fix rate =
   match In_channel.with_open_bin latency_path In_channel.input_all with
   | exception Sys_error _ -> 0
@@ -438,7 +438,7 @@ let latency_keep rate fix =
   let others = match In_channel.with_open_bin latency_path In_channel.input_all with
     | exception Sys_error _ -> []
     | text -> List.filter (fun l -> l <> "" && Scanf.sscanf_opt l "%d %d" (fun r _ -> r) <> Some rate) (String.split_on_char '\n' text) in
-  (try Unix.mkdir "/home/user/.euterpe" 0o755 with Unix.Unix_error _ -> ());
+  (try Unix.mkdir (Source.home ^ "/.euterpe") 0o755 with Unix.Unix_error _ -> ());
   try Out_channel.with_open_bin latency_path (fun oc ->
       List.iter (fun l -> output_string oc (l ^ "\n")) others; Printf.fprintf oc "%d %d\n" rate fix)
   with Sys_error _ -> ()
@@ -1004,9 +1004,9 @@ let contains hay needle =
 
 (* ---- impulse responses: the made spaces, those that come with Euterpe
    (its package's irs/, CREDITS.txt naming each: file|name|kind|author|
-   licence), the user's (/home/user/.euterpe/irs) ---- *)
+   licence), the user's (~/.euterpe/irs) ---- *)
 let ir_bundled_dirs = [ "/usr/local/pkg/euterpe/irs" ]
-let ir_user_dir = "/home/user/.euterpe/irs"
+let ir_user_dir = Source.home ^ "/.euterpe/irs"
 
 (* an IR file's length in seconds, from its header (WAV or FLAC) *)
 let ir_length path =
@@ -1142,7 +1142,7 @@ let draw_ir_picker ui st =
       | Some _ ->
         st.ir_pick <- None; ui.field <- 0;
         st.ir_for <- Some pk.ieid;
-        Gui.open_file_picker ~title:"An impulse response (WAV, FLAC)" ~dir:"/home/user" ~filter:is_ir_file 7
+        Gui.open_file_picker ~title:"An impulse response (WAV, FLAC)" ~dir:Source.home ~filter:is_ir_file 7
       | None -> ()
 
 (* a denoiser's profile learned from the selection: what reaches it there
@@ -1174,12 +1174,12 @@ let learn_noise st eid =
 let curve_side = 326                      (* a dynamics panel's curve and meter, at its left *)
 let dyn_w = 660                           (* its width *)
 (* ---- chains and presets of yours: files of Project.chain_to_string ---- *)
-let chains_dir = "/home/user/.euterpe/chains"
-let presets_dir = "/home/user/.euterpe/presets"
+let chains_dir = Source.home ^ "/.euterpe/chains"
+let presets_dir = Source.home ^ "/.euterpe/presets"
 let file_name s = String.map (fun c -> if c = '/' || c = '\\' || Char.code c < 32 then '-' else c) (String.trim s)
 let preset_dir k = Filename.concat presets_dir (file_name (Fx.key k))
 let mkdirs d = List.iter (fun d -> try Unix.mkdir d 0o755 with Unix.Unix_error _ -> ())
-    [ "/home/user/.euterpe"; Filename.dirname d; d ]
+    [ (Source.home ^ "/.euterpe"); Filename.dirname d; d ]
 let files_in d = try Array.to_list (Sys.readdir d) |> List.filter (fun f -> Filename.check_suffix f ".chain") |> List.sort compare
                      |> List.map (fun f -> (Filename.chop_suffix f ".chain", Filename.concat d f)) with Sys_error _ -> []
 let read_chain path = match In_channel.with_open_bin path In_channel.input_all with
@@ -2241,9 +2241,9 @@ let track_at p y =
 let source_len st c = match Hashtbl.find_opt st.sources c.source with Some s -> s.sframes | None -> c.src_start + c.len
 
 (* ---- MIDI tracks: their instruments (SoundFonts, loaded in threads) ---- *)
-let soundfont_file = "/home/user/.euterpe/soundfont"
-(* SoundFonts of yours: in /home/user/soundfonts, as the emulators' ROMs *)
-let soundfonts_dir = "/home/user/soundfonts"
+let soundfont_file = Source.home ^ "/.euterpe/soundfont"
+(* SoundFonts of yours: in ~/soundfonts, as the emulators' ROMs *)
+let soundfonts_dir = Source.home ^ "/soundfonts"
 let soundfonts () =
   try Array.to_list (Sys.readdir soundfonts_dir) |> List.filter (fun f -> Filename.check_suffix (String.lowercase_ascii f) ".sf2")
       |> List.sort compare |> List.map (Filename.concat soundfonts_dir)
@@ -2257,10 +2257,10 @@ let soundfont_help = [
   "FluidR3_GM (by Frank Wen, MIT licence, 141 MB): every General MIDI instrument and drum kit.";
   "On a PC with Debian or Ubuntu: sudo apt install fluid-soundfont-gm, then take";
   "/usr/share/sounds/sf2/FluidR3_GM.sf2 (other distributions: their fluid-soundfont package).";
-  "Copy it to /home/user/soundfonts/ (a USB stick, or scp), then choose it here.";
+  "Copy it to " ^ Source.home ^ "/soundfonts/ (a USB stick, or scp), then choose it here.";
   "Smaller ones work too (GeneralUser GS, TimGM6mb); a SoundFont's own modulators are not read yet." ]
 let keep_default_font path =
-  (try Unix.mkdir "/home/user/.euterpe" 0o755 with Unix.Unix_error _ -> ());
+  (try Unix.mkdir (Source.home ^ "/.euterpe") 0o755 with Unix.Unix_error _ -> ());
   try Out_channel.with_open_bin soundfont_file (fun oc -> output_string oc (path ^ "\n")) with Sys_error _ -> ()
 let font_pending : (string, unit) Hashtbl.t = Hashtbl.create 2
 let font_failed : (string, string) Hashtbl.t = Hashtbl.create 2
@@ -2913,7 +2913,7 @@ let export_midi st =
                 if n.tick >= stop then None
                 else Some { Smf.ch; key = n.key; vel = n.vel; start = off + n.tick; len = max 1 (min n.dur (stop - n.tick)) }) c.notes) t.mclips in
         { Smf.name = t.name; channel = ch; program = ins.program; notes = List.sort (fun a b -> compare a.Smf.start b.Smf.start) notes }) midi in
-    let base = match st.path with Some f -> Filename.remove_extension f | None -> "/home/user/euterpe" in
+    let base = match st.path with Some f -> Filename.remove_extension f | None -> (Source.home ^ "/euterpe") in
     let path = base ^ ".mid" in
     match Out_channel.with_open_bin path (fun oc -> output_string oc (Smf.to_string { Smf.tempo = p.tempo; parts })) with
     | () -> st.status <- Printf.sprintf "Exported %s (%d part%s)" path (List.length parts) (if List.length parts = 1 then "" else "s")
@@ -3397,7 +3397,7 @@ let render_selection ?(mp3 = false) st =
   let a, b = match st.sel with Some (a, b) -> (a, b) | None -> (0, length p) in
   if b <= a then st.status <- "Nothing to render"
   else if not mp3 || mp3_ok st then begin
-    let base = Printf.sprintf "/home/user/euterpe-%s" (safe_name (time_text p.rate a)) in
+    let base = Source.home ^ Printf.sprintf "/euterpe-%s" (safe_name (time_text p.rate a)) in
     let name = base ^ (if mp3 then ".mp3" else ".wav") in
     start_job st ("Rendering " ^ Filename.basename name) (fun prog ->
         if mp3 then render_mp3 st ~name ~title:(Filename.basename base) a b (fun f -> prog := f)
@@ -3418,7 +3418,7 @@ let export_with st =
     let target = fst export_targets.(ex.loud) in
     let passes = if target = None then 1 else 2 in
     let total = passes * List.fold_left (fun n r -> n + r.rend - r.rstart) 0 rs in
-    let dir = if ex.dir = "" then "/home/user" else ex.dir in
+    let dir = if ex.dir = "" then Source.home else ex.dir in
     start_job st (Printf.sprintf "Exporting %d regions" (List.length rs)) (fun prog ->
         let before = ref 0 and capped = ref 0 in
         List.iteri (fun i r ->
@@ -3908,7 +3908,7 @@ let draw_instr_pick ui st =
     let by = y + bh - 36 in
     if button ui (x + 14) by 170 26 "Another SoundFont..." then begin
       st.instr_pick <- None; ui.field <- 0; st.font_for <- Some tid;
-      Gui.open_file_picker ~title:"A SoundFont (SF2)" ~dir:"/home/user" ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".sf2") 10
+      Gui.open_file_picker ~title:"A SoundFont (SF2)" ~dir:Source.home ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".sf2") 10
     end else begin
       if (button ui (x + bw - 196) by 86 26 "Use" || List.mem "\r" ui.keys || List.mem "\n" ui.keys) && n > 0 then chosen := Some shown.(sel);
       if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.instr_pick <- None; ui.field <- 0)
@@ -4122,7 +4122,7 @@ let open_export ?(mp3 = false) st =
     let still = List.filter (fun rid -> List.exists (fun r -> r.rid = rid) p.regions) ex.chosen in
     ex.chosen <- (if still = [] then List.map (fun r -> r.rid) p.regions else still);
     if mp3 then ex.fmt <- 3 else if ex.fmt = 3 then ex.fmt <- 0;
-    (match st.path with Some f when ex.dir = "/home/user" -> ex.dir <- Filename.dirname f | _ -> ());
+    (match st.path with Some f when ex.dir = Source.home -> ex.dir <- Filename.dirname f | _ -> ());
     ex.shown <- true
   end
 
@@ -4209,7 +4209,7 @@ let save st =
   | Some path -> save_to st path
   | None ->
     let first = match (project st).tracks with t :: _ -> safe_name t.name | [] -> "project" in
-    st.save_as <- Some (Printf.sprintf "/home/user/%s.eut" first)
+    st.save_as <- Some (Source.home ^ Printf.sprintf "/%s.eut" first)
 
 let autosave st =
   if (project st) != st.autosaved && Unix.gettimeofday () > st.autosave_at then begin
@@ -4292,12 +4292,12 @@ let jump st dir =
   | None -> ()
 
 (* ---- the window ---- *)
-(* the options (the menu Options): kept in /home/user/.euterpe/options *)
-let options_path = "/home/user/.euterpe/options"
+(* the options (the menu Options): kept in ~/.euterpe/options *)
+let options_path = Source.home ^ "/.euterpe/options"
 let save_options st =
   let b x = if x then "1" else "0" in
   try
-    (try Unix.mkdir "/home/user/.euterpe" 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+    (try Unix.mkdir (Source.home ^ "/.euterpe") 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
     Out_channel.with_open_bin options_path (fun oc ->
         List.iter (fun (k, v) -> Printf.fprintf oc "%s %s\n" k (b v))
           [ ("snap", st.snap); ("snap-grid", st.snap_grid); ("snap-clips", st.snap_clips); ("snap-marks", st.snap_marks);
@@ -4366,7 +4366,7 @@ let () =
              rta_on = true; mask_on = false; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8; gx = Hashtbl.create 8;
              fx_plugins = []; picker = None; saving = None; stretching = None; riding = None; instr_pick = None; font_for = None; roll = None; steps = None; preset_menu = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
-             ex = { fmt = 0; dir = "/home/user"; numbered = true; loud = 0; chosen = []; shown = false } } in
+             ex = { fmt = 0; dir = Source.home; numbered = true; loud = 0; chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
   let fitted = ref (args = [] || args = [ "--demo" ]) in
@@ -4603,7 +4603,7 @@ let () =
              | 0 -> st.renaming <- Some (r.rid, r.rname); ui.field <- 50
              | 1 -> stop_play st; st.sel <- Some (r.rstart, r.rend); st.playhead <- r.rstart; toggle_play st
              | 2 ->
-               let name = Printf.sprintf "/home/user/%s.wav" (safe_name r.rname) in
+               let name = Source.home ^ Printf.sprintf "/%s.wav" (safe_name r.rname) in
                start_job st ("Exporting " ^ r.rname) (fun prog ->
                    render_file st ~name r.rstart r.rend (fun f -> prog := f);
                    st.status <- "Exported " ^ name)
@@ -4612,7 +4612,7 @@ let () =
          st.region_menu <- None
        | _ -> ());
       (match Gui.menu_bar ui 1 (menus st) with
-       | Some (0, 0) -> Gui.open_file_picker ~title:"Open audio" ~dir:"/home/user" ~filter:(fun n -> let l = String.lowercase_ascii n in Filename.check_suffix l ".wav" || Filename.check_suffix l ".flac" || Filename.check_suffix l ".mid" || Filename.check_suffix l ".midi" || Source.is_compressed n) 2
+       | Some (0, 0) -> Gui.open_file_picker ~title:"Open audio" ~dir:Source.home ~filter:(fun n -> let l = String.lowercase_ascii n in Filename.check_suffix l ".wav" || Filename.check_suffix l ".flac" || Filename.check_suffix l ".mid" || Filename.check_suffix l ".midi" || Source.is_compressed n) 2
        | Some (0, 1) -> render_selection st
        | Some (0, 2) -> open_export st
        | Some (0, 3) -> stop_play st; raise Gui.Quit
@@ -4625,12 +4625,12 @@ let () =
          Clap.reset_states [];
          st.hist <- start p; st.saved <- p; st.autosaved <- p; st.path <- None; st.master <- 1.;
          st.sel <- None; st.sel_clips <- []; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0
-       | Some (0, 9) -> Gui.open_file_picker ~title:"Open a project" ~dir:"/home/user" ~filter:(fun n -> Filename.check_suffix n ".eut") 5
+       | Some (0, 9) -> Gui.open_file_picker ~title:"Open a project" ~dir:Source.home ~filter:(fun n -> Filename.check_suffix n ".eut") 5
        | Some (0, 10) -> save st
        | Some (0, 13) -> export_midi st
        | Some (0, 11) ->
          st.save_as <- Some (match st.path with Some p -> p | None ->
-             Printf.sprintf "/home/user/%s.eut" (match (project st).tracks with t :: _ -> safe_name t.name | [] -> "project"))
+             Source.home ^ Printf.sprintf "/%s.eut" (match (project st).tracks with t :: _ -> safe_name t.name | [] -> "project"))
        | Some (1, 0) -> st.hist <- undo st.hist
        | Some (1, 1) -> st.hist <- redo st.hist
        | Some (1, 2) -> cut st ~copy_only:false

@@ -1982,7 +1982,7 @@ type st = {
          title, loaded again when it is shown *)
 }
 
-(* ---- history and bookmarks (Places): their files on /home/user, beside the
+(* ---- history and bookmarks (Places): their files in the home, beside the
    cookie jar's; read once, at the first frame; a visit a line appended,
    the file rewritten as one line a page when it has grown past twice them
    (and a thousand); the bookmarks' file rewritten at each change. Written
@@ -1990,7 +1990,7 @@ type st = {
    the disk ---- *)
 let places_file name = match Sys.getenv_opt "ARIADNE_PLACES" with
   | Some d -> Some (Filename.concat d name)
-  | None -> if Sys.file_exists "/home/user" then Some ("/home/user/" ^ name) else None
+  | None -> if Sys.file_exists Url.home then Some (Filename.concat Url.home name) else None
 let history_file = places_file "ariadne-history.txt"
 let bookmarks_file = places_file "ariadne-bookmarks.txt"
 let places_io = Mutex.create ()
@@ -3067,7 +3067,7 @@ v.src = "|} ^ url ^ {|";
 </script>|}
 
 let check_video () =
-  match In_channel.with_open_bin "/home/user/media/video-vp9.webm" In_channel.input_all with
+  match In_channel.with_open_bin (Url.home ^ "/media/video-vp9.webm") In_channel.input_all with
   | exception Sys_error _ -> None
   | bytes ->
     let l = load ~html:(video_check_page ("data:video/webm;base64," ^ Svg.base64 bytes)) "http://video.check/" in
@@ -5071,7 +5071,7 @@ let window first =
     if !chooser = None then begin
       chooser := Some (node, session);
       let dir = match Hashtbl.find_opt Nodes.chosen_files node.id with
-        | Some (f :: _) -> f.Nodes.path | _ -> "/home/user" in
+        | Some (f :: _) -> f.Nodes.path | _ -> Url.home in
       Gui.open_file_picker ~title:"A file for the page" ~dir ~filter:(Forms.accepts node) chooser_id
     end in
   (* (chosen: the input's files, then input and change; cancelled:

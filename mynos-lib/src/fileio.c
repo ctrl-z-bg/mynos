@@ -1013,6 +1013,20 @@ static pthread_mutex_t blocks_lock = PTHREAD_MUTEX_INITIALIZER;   /* (a process'
 static pthread_mutex_t rw_lock[FD_MAX];
 #define FILE_LOCK(slot) (files[slot].ro ? &blocks_lock : &rw_lock[slot])
 
+/* the slots given so far are below files_top: what goes through all of
+   them (fork, exec, exit) stops there, and a program that opens a few
+   files touches the table's pages of a few (FD_MAX is 1024: wineserver
+   keeps a descriptor for each file its clients map, mynos-m3mx.18) */
+static int files_top;
+#define FILES_TOP __atomic_load_n(&files_top, __ATOMIC_ACQUIRE)
+
+static void slot_given(int slot)
+{
+  int top = __atomic_load_n(&files_top, __ATOMIC_RELAXED);
+  while (slot >= top &&
+         !__atomic_compare_exchange_n(&files_top, &top, slot + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) ;
+}
+
 static void forget_blocks(int slot)      /* (blocks_lock held) */
 {
   int b;
@@ -1021,9 +1035,9 @@ static void forget_blocks(int slot)      /* (blocks_lock held) */
 
 static int file_slot(int fd)
 {
-  if (fd < FD_BASE || fd >= FD_BASE + FD_MAX || !files[fd - FD_BASE].used)
-    return -1;
-  return fd - FD_BASE;
+  int slot = FILE_SLOT(fd);
+  if (slot < 0 || !files[slot].used) return -1;
+  return slot;
 }
 
 /* ---- fs/1 (mynos_fs.h): requests to the file services ---- */
@@ -1856,7 +1870,7 @@ static int open_device(int dev, const char * path, int flags)
   files[slot].path = strdup(path);
   files[slot].serial = 0;
   files[slot].used = 1;
-  return FD_BASE + slot;
+  return FILE_NAME(slot);
 }
 
 static ssize_t device_read(int slot, void * buf, size_t count)
@@ -2004,10 +2018,10 @@ static int open_here(const char * path, void * arg)
   /* a pipe with a name (mkfifo): until its other end is open too, as on
      Linux. Not a redirection's: who made it may have finished already. Nor
      one open both ways, which is its own other end */
-  if (fd >= FD_BASE && files[fd - FD_BASE].pipe && !redir_opening && !(flags & O_NONBLOCK) && (flags & O_ACCMODE) != O_RDWR) {
+  if (FILE_SLOT(fd) >= 0 && files[FILE_SLOT(fd)].pipe && !redir_opening && !(flags & O_NONBLOCK) && (flags & O_ACCMODE) != O_RDWR) {
     long nap = 1;
     int can;
-    while (can = pipe_ready(fd - FD_BASE), (can & FS_HUNG_UP) && !(can & FS_CAN_READ)) {
+    while (can = pipe_ready(FILE_SLOT(fd)), (can & FS_HUNG_UP) && !(can & FS_CAN_READ)) {
       mynos_sleep(nap * 1000);
       if (nap < 16) nap *= 2;
     }
@@ -2026,7 +2040,7 @@ static int free_slot(void)
   for (slot = 0; slot < limit; slot++)
     if (!__atomic_load_n(&slot_taken[slot], __ATOMIC_ACQUIRE) && !files[slot].used &&
         !__atomic_exchange_n(&slot_taken[slot], 1, __ATOMIC_ACQ_REL)) {
-      if (!files[slot].used) return slot;       /* (a program's first ones: given, not taken) */
+      if (!files[slot].used) { slot_given(slot); return slot; }   /* (a program's first ones: given, not taken) */
       __atomic_store_n(&slot_taken[slot], 0, __ATOMIC_RELEASE);
     }
   return -1;
@@ -2143,10 +2157,10 @@ static int open_file(const char * path, int flags, int mode, int f)
     if (getcwd(cwd, sizeof cwd) != NULL && (files[slot].path = malloc(strlen(cwd) + strlen(path) + 2)))
       sprintf(files[slot].path, "%s%s%s", cwd, cwd[strlen(cwd) - 1] == '/' ? "" : "/", path);
   }
-  __mynos_cloexec[FD_BASE + slot] = (flags & O_CLOEXEC) != 0;
+  __mynos_cloexec[FILE_NAME(slot)] = (flags & O_CLOEXEC) != 0;
   files[slot].used = 1;                 /* (all of it is there: other threads look) */
   __mynos_fork_ready();
-  return FD_BASE + slot;
+  return FILE_NAME(slot);
 }
 
 /* what a pipe's descriptor would be answered at once (FS_CAN_READ...);
@@ -2174,8 +2188,8 @@ static void (*exit_hook)(void);
 
 static void close_pipes(void)
 {
-  int i;
-  for (i = 0; i < FD_MAX; i++)
+  int i, top = FILES_TOP;
+  for (i = 0; i < top; i++)
     if (files[i].used && (files[i].pipe || files[i].temporary)) {
       wire_writer w;
       if (files[i].temporary && files[i].path) unlink(files[i].path);
@@ -2252,7 +2266,7 @@ int mkfifo(const char * path, mode_t mode)
   }
   int fd = open_file(path, O_RDONLY | O_CREAT | O_EXCL, mode, FS_O_MKPIPE | FS_O_KEEP);
   if (fd < 0) return -1;
-  if (!files[fd - FD_BASE].pipe) { unlink(path); close(fd); errno = EPERM; return -1; }
+  if (!files[FILE_SLOT(fd)].pipe) { unlink(path); close(fd); errno = EPERM; return -1; }
   close(fd);
   mode &= ~__mynos_umask & 07777;
   if (mode != 0600 && chmod(path, mode) < 0) { int e = errno; unlink(path); errno = e; return -1; }
@@ -2349,18 +2363,19 @@ void __mynos_give_fd(const char * s, int pid)
    pipe: they come first), stands for: the name's own, a number's any */
 static int given_slot(int number)
 {
-  int slot = number - FD_BASE;
-  if (slot < 0 || slot >= FD_MAX || files[slot].used)
+  int slot = FILE_SLOT(number);
+  if (slot < 0 || files[slot].used)
     for (slot = 0; slot < FD_MAX && files[slot].used; slot++) ;
   if (slot == FD_MAX) return -1;
   memset(&files[slot], 0, sizeof files[slot]);
+  slot_given(slot);
   return slot;
 }
 
 static void given_number(int number, int slot)
 {
-  if (number <= 2) redirected[number] = FD_BASE + slot;
-  else if (number < NUMBERS) stands[number] = FD_BASE + slot + 1;
+  if (number <= 2) redirected[number] = FILE_NAME(slot);
+  else if (number < NUMBERS) stands[number] = FILE_NAME(slot) + 1;
   __mynos_fork_ready();
 }
 
@@ -2470,6 +2485,13 @@ int __mynos_fd_offer(int fd, char * rec, int size)
   if (CLOSED(s, slot)) { errno = EBADF; return -1; }
   if (slot < 0 && s >= 0 && s <= 2) { snprintf(rec, size, "C %s", console_name()); return 0; }
   if (slot < 0) { errno = EOPNOTSUPP; return -1; }
+  /* (a directory is its path here, nothing open at a service: passed so.
+     As "D" it lost the path, and fchdir to it failed: wineserver passes the
+     folders its clients list, mynos-m3mx.17) */
+  if (files[slot].dev == DEV_DIR) {
+    if (!files[slot].path || snprintf(rec, size, "P %d %s", files[slot].oflags, files[slot].path) >= size) { errno = EOPNOTSUPP; return -1; }
+    return 0;
+  }
   if (files[slot].dev) { snprintf(rec, size, "D %d %d", files[slot].dev, files[slot].oflags); return 0; }
   if (__mynos_share_fd(s, tok, sizeof tok, path, sizeof path) < 0) return -1;
   if (!tok[0] || !(c = strchr(tok, ':')) || c - tok >= (int)sizeof name) { errno = EOPNOTSUPP; return -1; }
@@ -2534,6 +2556,13 @@ static int fd_take(const char * rec, int cloexec, int numbered)
     return -1;
   }
   if (!numbered && !(rec[0] == 'F' && rec[1] == ' ')) { errno = EINVAL; return -1; }
+  if (rec[0] == 'P' && rec[1] == ' ') {     /* a directory: opened again by its path */
+    const char * sp = strchr(rec + 2, ' ');
+    if (!sp || !sp[1]) { errno = EINVAL; return -1; }
+    flags = atoi(rec + 2);
+    fd = open(sp + 1, O_RDONLY | O_DIRECTORY | (cloexec ? O_CLOEXEC : 0) | (flags & O_NONBLOCK));
+    return fd;
+  }
   if (rec[0] == 'C' && rec[1] == ' ') {
     char name[64];
     snprintf(name, sizeof name, "%s", rec + 2);
@@ -2590,8 +2619,8 @@ static int fd_take(const char * rec, int cloexec, int numbered)
     files[slot].used = 1;
     if (files[slot].pipe) exit_hook = close_pipes;
   } else { errno = EINVAL; return -1; }
-  if (!numbered) return FD_BASE + slot;
-  num = __mynos_number(FD_BASE + slot);
+  if (!numbered) return FILE_NAME(slot);
+  num = __mynos_number(FILE_NAME(slot));
   if (num >= 0) __mynos_cloexec[num] = cloexec != 0;
   return num;
 }
@@ -2718,7 +2747,7 @@ void __mynos_exec_close(void)
     if (SOCKET(of) || file_slot(of) >= 0) close(n);
     __mynos_cloexec[n] = 0;
   }
-  for (n = 0; n < FD_MAX; n++)
+  for (n = 0; n < FILES_TOP; n++)
     if (files[n].used && !files[n].dev && files[n].apart >= 0)
       fs_close(files[n].service, files[n].apart);
 }
@@ -2761,7 +2790,7 @@ static void before_fork(void)
   int i, e = errno;
   if (children || (children = malloc(CHILDREN * sizeof *children))) nchildren = list_children(children);
   if (__mynos_sock_ops) __mynos_sock_ops->fork(FORK_BEFORE, 0);
-  for (i = 0; i < FD_MAX; i++) {
+  for (i = 0; i < FILES_TOP; i++) {
     if (!files[i].used || files[i].dev) continue;
     pthread_mutex_lock(FILE_LOCK(i));
     /* the service told where we are, then the position is its own */
@@ -2790,7 +2819,7 @@ static void parent_forked(void)
   int i, last = -1, e = errno, pid, tries;
   pid = children ? new_child() : -1;
   if (pid > 0) mappings_told(pid);
-  for (i = 0; i < FD_MAX; i++) if (files[i].used && files[i].given >= 0) last = i;
+  for (i = 0; i < FILES_TOP; i++) if (files[i].used && files[i].given >= 0) last = i;
   if (last < 0 && !__mynos_sock_ops) { errno = e; return; }
   /* the child takes them in order, the files then the sockets: 10 s at
      most, on a machine that has much else to do */
@@ -2802,7 +2831,7 @@ static void parent_forked(void)
     if (info < 0 || !(info & MYNOS_PROC_ALIVE)) { pid = -1; break; }
     mynos_sleep(1000);
   }
-  for (i = 0; i < FD_MAX; i++) {
+  for (i = 0; i < FILES_TOP; i++) {
     if (!files[i].used || files[i].given < 0) continue;
     if (pid < 0) {                      /* what no child took, closed */
       wire_writer w;
@@ -2821,9 +2850,9 @@ static void child_forked(void)
   int i, e = errno;
   /* (locks another thread of the parent held: nobody here gives them back) */
   blocks_lock = dups_lock = mtab_lock = fresh;
-  for (i = 0; i < FD_MAX; i++) rw_lock[i] = fresh;
+  for (i = 0; i < FILES_TOP; i++) rw_lock[i] = fresh;
   mappings_forked();
-  for (i = 0; i < FD_MAX; i++) {
+  for (i = 0; i < FILES_TOP; i++) {
     if (!files[i].used || files[i].dev) continue;
     files[i].temporary = 0;                   /* (two have it: tmpfs takes its name away) */
     files[i].apart = -1;                      /* the parent's */
@@ -4482,7 +4511,7 @@ int __mynos_adopt(const char * service, int fd)
   files[slot].pos = files[slot].spos = 0;
   files[slot].version = -1;
   files[slot].used = 1;
-  return __mynos_number(FD_BASE + slot);
+  return __mynos_number(FILE_NAME(slot));
 }
 
 int __mynos_lent(int fd, int hold, int * writable)

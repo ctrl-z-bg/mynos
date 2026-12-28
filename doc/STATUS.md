@@ -5828,3 +5828,77 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   a flicker at their opening, dashes in Ariadne's bar, a seat's video flashing, /home/user in
   another user's Terminal; Switch user in her menu too. Not tried yet: power cuts on ext2
   (mynos-8byl.4), idlepoll (mynos-er6r).
+- **2026-12-27** — fatfs: a new or removed entry writes only the sectors
+  that hold it, not its whole directory (mynos-35jc). 1000 files with long
+  names in one folder, under KVM: 140 s and 63 MB written before, 27 s and
+  1 MB after. Found installing pkgsrc's openssl on next (5000 man pages in
+  one folder). The five lanes pass.
+- **2026-12-27** — (branch `power`) The machine turned off by who is no administrator
+  (mynos-6f9x, doc/decisions/users.md): at the machine and with nobody else in, at once;
+  else, from the menu, a window (`gui/turnoff.ml`) with who would be interrupted, which
+  takes an administrator's password; by ssh an administrator is asked, as before.
+  power/1 has two requests more, `people` and `allowed`; init decides, userd looks at
+  the password. tests/users/power.py, i386, FAT and ext2. Not tried on a real machine.
+- **2026-12-27** — fatfs: a directory's entries decoded once for its
+  content (compared, then reused), and short aliases looked up in a table,
+  BASIS~1 to ~4 then a hash of the long name as Windows does (mynos-35jc).
+  5000 long names in one folder under KVM: 1076 s, then 393 s with the
+  aliases, 124 s with both (25 ms a file, as for 1000).
+- **2026-12-27** — (branch `homes`) The applications and the packages ask `HOME` instead of
+  having /home/user written in them (mynos-t6ra.14, doc/decisions/users.md): Euterpe,
+  Orpheus, Ariadne, the emulators, BASIC, Studio, bench, feeds, life, paint, pdf, view,
+  zmachine; the OCaml shell's help and the agent's instructions too. No version changed,
+  nothing published: each at its next one. Left: the drivers' switches (to /etc), sshd
+  and agentd. tests/users/first.py has the check, as `cesare` and as `ale`.
+- **2026-12-27** — (branch `bigpkg`) pkg installs archives of any size, on 32 bits too
+  (mynos-7wqy.44, doc/decisions/binary-packages.md): the archive to a file in
+  `/usr/local/pkg/.part`, its hash as it comes, gunzipped and unpacked by pieces
+  (`mynos-runtime/inflate.c`, `gunzip_stubs.c`; `pkg/archive.ml`); damaged, cut short,
+  without room or interrupted, nothing of it stays, and an older version is kept where it
+  can be. python313 (46.7 MB) installed by pkg on the i386, and its check run.
+  tests/pkgbig, i386, FAT and ext2; tests/gunzip on the host.
+- **2026-12-27** — ScummVM 2026.3.0 and DOSBox-X 0.84.3 through pkgsrc (mynos-7wqy.41), shared,
+  with SDL3's MyNOS drivers (local patches from ports/sdl3) and sdl2-compat for SDL2 programs:
+  33 packages under them. On MyNOS itself: x86-64 (pkg installs the 35, boot and install under
+  5 minutes) and i386 (unpacked: mynos-7wqy.44) open both windows in the graphical session;
+  AArch64 (emulated) prints both versions. Cesare tried DOSBox-X on the x86-64. Fixed on the way:
+  SDL3's driver swapped the buffer of a program drawing on its surface (DOSBox-X's text half
+  old, JOURNAL-next); libssp_nonshared and libatomic linked in; libjpeg-turbo shared and without
+  SIMD off the x86-64; DOSBox-X's x86 dynamic core off on the i386 (a text relocation).
+  `ports/pkgsrc/tryboot-sdl.sh` runs the trial; doc/decisions/pkgsrc.md, doc/guides/pkgsrc.md.
+- **2026-12-27** — pkgin in MyNOX beside pkg, one registry (mynos-bn2u, Cesare's decision on
+  an RFC: doc/decisions/pkgsrc.md). Step 1 (mynos-bn2u.1): the pkgsrc repository has
+  `pkg_summary.gz` for the x86-64 (tools/pkg-build-pkgsrc.sh). The packages' REQUIRES were the
+  build machine's libraries (its ldd); MyNOS's cross builds record none (step 3, JOURNAL-next).
+- **2026-12-27** — pkgin step 2 (mynos-bn2u.2): pkg writes pkgsrc's record of each pkgsrc
+  package it installs in /usr/local/pkgdb (+CONTENTS, +REQUIRED_BY, +INSTALLED_INFO...),
+  and takes for installed the records it finds alone (pkg_add's): listed, their files kept
+  theirs, removable. Lane g checks both.
+- **2026-12-28** — (branch `switches`) The drivers' switches (`noradeon`, `igfxwindows`,
+  `athnoht`, `rtobsd`...) are the machine's: `/etc/drivers/NAME`, an administrator's to
+  change (mynos-t6ra.14, doc/decisions/users.md); a disk from before keeps its own in the
+  first user's home, looked at second and said in the log. One function, `mynos_switch`
+  (libmynos), in displayd, jsd, athd and rt2860d; the Settings window writes them there.
+  tests/users/switches.py. The cards themselves (Radeon, Intel, Atheros, Ralink): not tried.
+- **2026-12-28** — pkgin step 3 (mynos-bn2u.3): pkgsrc's pkgin and pkg_install built for the
+  x86-64; in MyNOX (ports/pkgsrc/tryboot-pkgin.sh) pkg and pkgin share one registry: each
+  installs a package the other lists, each removes the other's, pkgin upgrades one of pkg's
+  (pkg then lists and removes the new version), /usr/local left as before.
+  The x86-64's archives are named NAME-VERSION.tgz in the repository (pkgin reads no
+  FILE_NAME); MyNOS's cross builds record no REQUIRES; pkg reconciles its records with
+  pkgsrc's at each start. A suite section waits for the archives' publication.
+- **2026-12-28** — pkgin step 5 (mynos-bn2u.3): in MyNOX (a POSIX sh) pkg runs pkgsrc
+  packages' +INSTALL and +DEINSTALL as pkg_add does (PRE-/POST-INSTALL, DEINSTALL,
+  POST-DEINSTALL); failures as pkg_delete's (DEINSTALL stops a removal but with -f,
+  POST-DEINSTALL lets it end and pkg says 1). On MyNOS itself their
+  "# FILE:"/"# DIR:" lines are read, as before. Tried with tryboot-pkgin.sh on gpu-prencipe.
+
+- **2026-12-28** — (branch `virtio`) The suite's i386 and x86-64 machines have virtio's
+  disk and network card with KVM, IDE and an NE2000 without (mynos-hzeq,
+  doc/decisions/virtio.md; `DEVICES=pc|virtio`); the checks about those stay on them, and a
+  new section, `sec_pcdevices`, has the whole system on them, down to the shutdown.
+- **2026-12-28** — pkgsrc's packages can be published (mynos-7wqy.47, .48): tools/pkg-publish.sh
+  with PKGSRC=DIR, to index-2.1.json and the release pkgsrc-2.1 (an archive of the same name with
+  other contents refused; pkg_summary.gz and SOURCES.txt merged); ports/pkgsrc/sources.sh says
+  where each package's sources are. tests/pkgpublish checks it. Not published yet: asked of Cesare.
+

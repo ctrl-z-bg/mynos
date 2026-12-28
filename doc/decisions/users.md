@@ -20,7 +20,7 @@ is its own, `tmp/two-users.img`. Then, from terminals of this machine:
       cat /home/cesare/cesare.txt        Permission denied
       kill clipboard                     denied; so is: service stop httpd
       sudo ls                            denied: ale is not an administrator
-      shutdown                           asked of cesare, who answers: approve
+      shutdown                           asked of cesare (she is not at the screen), who answers: approve
                                          (the list), approve 1 n
       gui                                a desktop of her own; it says the port
 
@@ -190,9 +190,21 @@ another folder for them. Now:
   session; in the system's table, the first user's, made by userd. A listing of
   `/home` leaves it out. It goes when nobody uses it.
 - `tools/check-homes.sh`, in the suite: no new `/home/user` in the code. The
-  applications and the packages change each at its next version.
-- The drivers' switches (`noradeon`, `rtobsd`...) are still read there, in the first
-  user's home. They are the machine's: their place is `/etc`, another piece of work.
+  applications and the packages ask `HOME` since mynos-t6ra.14 (published each at
+  its next version), with a line of their own and not `Users.home ()`: a package's
+  sources are compiled on the MyNOS that installs it, whose library may be from
+  before. Left with it, on purpose: Minotaur (a story, and a file's contents in
+  it), a package's `config` (a place in its format), and what runs for no user
+  (sshd, agentd: whose home it is, is a question of its own).
+- **The drivers' switches** (`noradeon`, `igfxwindows`, `athnoht`, `rtobsd`...) are the
+  machine's and not a person's: `/etc/drivers/NAME`, an administrator's to write
+  (2026-12-28, Cesare). A disk from before may have them in the first user's home:
+  **`/etc/drivers` is read first, then `/home/user`**, and one found there is said in
+  the log, once. So of two files of a name the one in `/etc/drivers` counts (its word,
+  for `igfxvideo`), and one that is turned on by being there is off only when it is in
+  neither place. One function for all: `mynos_switch` (libmynos, `switch.c`). The
+  Settings window writes them there, for an administrator, and turning one off
+  removes both.
 - The first user is known by the number, 1000, not by the home's path. A second user
   cannot be called `user`.
 
@@ -203,7 +215,7 @@ another folder for them. Now:
 | a disk's sectors | the system: not an administrator either, without `sudo` | the drivers (`mynos_fromSystem`; ata) |
 | the recorder | administrators; another user, for its own programs | the kernel, traced |
 | the kernel's log | administrators | the kernel (`WATCHERS`) |
-| power | administrators at once; for another user one is asked | init |
+| power | administrators at once; another user too, at the machine and with nobody else in; else an administrator's password, or one is asked (below) | init |
 | services: start, stop, on, off | administrators | init |
 | a process of the system ended | administrators, through userd (`kill`, as before) | `users/1` signal |
 | packages | administrators at once; for another user one is asked, then pkg runs as the system and its words come back | pkg, userd |
@@ -252,6 +264,41 @@ that pty answers its user, the system, and who descends from it (a `su` inside),
 else (`mynos_forkptyFor`). And as the system reaches every port, `login -t` says nothing on one
 that is not of the process that asked. The window closed, the terminal hangs up. Who has the window sees what is
 done in it, as with any `su`.
+
+**Turning the machine off, for who is no administrator** (Cesare, 2026-12-27;
+mynos-6f9x). On his Pi 500, ale's Shut down did nothing to be seen: an administrator
+was asked, whose desktop was hidden behind hers. Now:
+
+1. *Nobody else is in*, and she sits at the machine: at once. Who sits there could pull
+   the plug; done by us, the disk is written first.
+2. *Somebody else is in*: the menu's Shut down and Reboot open a window on her desktop
+   (`gui/turnoff.ml`), with who would be interrupted and in what, and a password's
+   field. An administrator's password: it goes on. Cancelled, or wrong: nothing
+   happens, and it says so.
+3. *By ssh*, or typed in a terminal while somebody is in: an administrator is asked, as
+   before. The window seen from afar (her desktop by VNC) asks the password, alone too.
+
+- **Who is in**: a user of the list with a program running, whatever started it: a
+  desktop, ssh, a program left to run. What is there with nobody at it does not count:
+  the console's shell (init knows its pid), and the first user's desktop with nothing
+  opened in it (`gui`, the Welcome window, the screensaver's watch). That desktop is
+  there whenever another user is at the screen, whose seat is inside it: if it counted,
+  1. would never happen. One window opened in it, and the first user is in. Another
+  user's desktop counts, empty too: it was opened with a password. `sudo`'s command at
+  the console counts as the first user's.
+- **Who sits at the machine**: displayd's `sitter`; without a graphical session, a
+  program that descends from the console's shell (`su ale` there).
+- **init decides all of it**, by the kernel's identities, not by what the caller says:
+  `power/1`'s `people` tells the answer to who draws the window, and it is made again when
+  the request comes.
+- **The password** goes from the window to init (`allowed`), which has userd look at
+  it: a system's program may ask for anybody's. The window has no right; who has an
+  administrator's password could do as much with `su`. A wrong one takes a second, one at a
+  time, and is in the log.
+- **Several administrators**: the window has the list of those with a password, one who
+  is in first; the arrows or a click choose. None has one: it says so.
+- A program in a fence, and one of another machine's, get neither 1. nor 2.: asked, or
+  refused, as before; and are not told who is in.
 
 **Another machine**: its programs are here the user of the same name's, or, if an
 administrator opened that machine, the system's (`remote-users.md`).

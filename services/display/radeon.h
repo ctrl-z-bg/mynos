@@ -19,7 +19,7 @@ int radeon_session(void);
 
 /* a session's start on the firmware's framebuffer (its physical address
    phys, pitch bytes a row, fw x fh): the panel's own mode, if
-   radeon_probe found it can be had (and /home/user/noradeon is not
+   radeon_probe found it can be had (and /etc/drivers/noradeon is not
    there): the scaler off, the surface its size at the same place, *w x
    *h set to it, out[0..2] the surface's physical address, size and pitch
    (bytes), as the kernel's screen call gives them: 0. Else -1, nothing
@@ -36,7 +36,7 @@ void radeon_surface(unsigned long * out);
    console drawn on it again */
 void radeon_down(void);
 
-/* the hardware cursor (with /home/user/radeoncursor, the panel's own mode
+/* the hardware cursor (with /etc/drivers/radeoncursor, the panel's own mode
    up): as igfx's (igfx.h), at (x, y) its top left, shape kind (rows: ph
    strings of pw characters, ' ' clear, 'X' its outline, others its
    inside) */
@@ -44,7 +44,7 @@ void radeon_cursor(int x, int y, int serial, const unsigned int * px, int pw, in
 void radeon_cursor_hide(void);
 /* the hardware cursor is the pointer: displayd draws none */
 int radeon_cursor_live(void);
-/* the GPU's async DMA engine copying the screen (/home/user/radeondma,
+/* the GPU's async DMA engine copying the screen (/etc/drivers/radeondma,
    the panel's own mode up, mynos-6hp8): wanted; set up for displayd's
    back buffer (one physical piece back_phys, back_bytes; w x h, rows w
    apart; the screen's rows fbw pixels apart): 0, or -1 (displayd copies

@@ -983,8 +983,8 @@ static const struct menu_item menu[] = {
   { "Settings", "/bin/settings.byte" },
   { NULL, NULL },
   { "Exit", NULL },
-  { "Reboot", "/bin/shutdown.byte", "-r" },
-  { "Shut down", "/bin/shutdown.byte" },
+  { "Reboot", "/bin/turnoff.byte", "-r" },
+  { "Shut down", "/bin/turnoff.byte" },
   { "Switch user", NULL },             /* (the last: only where there are others) */
 };
 static int nusers;
@@ -3720,7 +3720,7 @@ static void compose(int x0, int y0, int x1, int y1)
   stats_say();
 }
 
-/* (with /home/user/displaytimes, read at the first frame: the time
+/* (with /etc/drivers/displaytimes, read at the first frame: the time
    composing into back and copying into the screen, every 10 s in the
    log: where a frame's time goes, before a GPU's copy engine takes the
    copy; the ASUS X501U's, mynos-6hp8) */
@@ -3743,7 +3743,7 @@ static void dtimes_say(long long t)
   dt_compose = dt_copy = dt_bytes = 0; dt_frames = 0; dt_since = t;
 }
 
-/* (with /home/user/displaytimes, at a session's start: 4 MB of ordinary
+/* (with /etc/drivers/displaytimes, at a session's start: 4 MB of ordinary
    memory and 4 MB of DMA memory written and read, timed: the ASUS X501U
    composed 5 times faster into a back buffer of DMA memory) */
 static void mem_bench(void)
@@ -3784,7 +3784,7 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   if (x1 > W) x1 = W;
   if (y1 > H) y1 = H;
   if (x0 >= x1 || y0 >= y1) return;
-  if (dtimes < 0) { struct stat st; dtimes = stat("/home/user/displaytimes", &st) == 0; if (dtimes) mem_bench(); }
+  if (dtimes < 0) { dtimes = mynos_switch("displaytimes", NULL, 0) != NULL; if (dtimes) mem_bench(); }
   if (dtimes) t0 = now_us();
   radeon_dma_wait();                     /* (back read by a Radeon's DMA engine: its last copies done first) */
   cx0 = x0; cy0 = y0; cx1 = x1; cy1 = y1;
@@ -4020,14 +4020,13 @@ static void compose_content(struct window * w, int x, int y, int cw, int chh)
 /* why a window is composed by displayd when nothing of its own says */
 static const char * how_session_why(char * b, size_t n)
 {
-  struct stat st;
   if (!vl_has_windows() && !vl_has_lift()) {
     snprintf(b, n, "this display has no elements nor planes for windows (%s)",
              vl_name() ? vl_name() : "a framebuffer only");
     return b;
   }
   if (vl_has_windows() && !wplanes_session)
-    return stat("/home/user/nowinplanes", &st) == 0 ? "/home/user/nowinplanes" : "no memory for the desktop's element";
+    return mynos_switch("nowinplanes", NULL, 0) ? "the switch nowinplanes (/etc/drivers)" : "no memory for the desktop's element";
   if (wins_why[0]) return wins_why;
   return NULL;
 }
@@ -5409,7 +5408,7 @@ static int screen_make(int w, int h)
     }
   }
   {
-    /* (with a Radeon's DMA engine copying the screen, /home/user/radeondma:
+    /* (with a Radeon's DMA engine copying the screen, /etc/drivers/radeondma:
        back in one physical piece, the GART maps it; kept for the next
        sessions, as the process's DMA memory is never freed; else
        ordinary memory, back's own, grown or shrunk in place) */
@@ -5417,8 +5416,7 @@ static int screen_make(int w, int h)
     static unsigned long dback_bus;
     static size_t dback_bytes;
     size_t need = (size_t)w * h * 4;
-    struct stat dst;
-    int dmaback = stat("/home/user/dmaback", &dst) == 0;   /* (a test: back in DMA memory on any machine) */
+    int dmaback = mynos_switch("dmaback", NULL, 0) != NULL;   /* (a test: back in DMA memory on any machine) */
     if (((radeon_native() && radeon_dma_wanted()) || dmaback) && (dback_bytes >= need ||
         ((dback = mynos_dmaAlloc((int)((need + 4095) / 4096), &dback_bus)) && (dback_bytes = need)))) {
       if (back && back != dback) free(back);
@@ -5489,16 +5487,15 @@ static int screen_make(int w, int h)
   if (px > W - 1) px = W - 1;            /* the pointer stays where it was, */
   if (py > H - 1) py = H - 1;            /* on the screen */
   /* windows as the controller's elements where it has them (mynos-6acg;
-     /home/user/nowinplanes: composed by displayd, as before) */
+     /etc/drivers/nowinplanes: composed by displayd, as before) */
   {
-    struct stat st;
     if (!pifb16 && !mem_screen) igfx_session();          /* (Intel's planes again: let go at the last session's end) */
-    if (!mem_screen && stat("/home/user/testlayers", &st) == 0) vl_test();
-    wplanes = vl_has_windows() && stat("/home/user/nowinplanes", &st) != 0;
+    if (!mem_screen && mynos_switch("testlayers", NULL, 0) != NULL) vl_test();
+    wplanes = vl_has_windows() && !mynos_switch("nowinplanes", NULL, 0);
     wplanes_session = wplanes; wplanes_back = 5000; wplanes_again = 0;
     lift_no_parts = 0;
     if (vl_has_shown()) arenas_reserve();   /* (mynos-glat: the controller reads displayd's buffers) */
-    if (!pifb16 && !mem_screen) igfx_flip_init(fb, FBW, H);   /* (a PC's Intel screen in two buffers: /home/user/igfxflip) */
+    if (!pifb16 && !mem_screen) igfx_flip_init(fb, FBW, H);   /* (a PC's Intel screen in two buffers: /etc/drivers/igfxflip) */
     nplanes = 0;
     nwins_told = -1;
     if (wplanes && desk_ready() < 0) {
@@ -6771,7 +6768,7 @@ static const wire_request_doc requests[] = {
   { 1, "how_all", "viewer:I", "L<((window:I,title:S),items:L<(what:S,how:S,why:S)>)>",
     "how, for every window on the screen, bottom to top: through a viewer (screen_open)." },
   { 1, "backend", "U", "((name:S,can:L<S>),switches:L<S>)",
-    "The display's backend: its name, what it does in hardware, and the switches in /home/user that "
+    "The display's backend: its name, what it does in hardware, and the switches (/etc/drivers) that "
     "change it." },
   { 1, "output", "U", "(driven:(width:I,height:I),(name:S,own:(width:I,height:I),hz:I))",
     "The screen: the mode it is driven at, and its own (from its EDID: its name, its size, its refresh "
@@ -8337,12 +8334,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   }
   case 51: {                                       /* backend */
     static const char * const switches[] = {
-      "/home/user/nowinplanes", "/home/user/hvs5noscale", "/home/user/igfxwindows", "/home/user/igfxflip",
-      "/home/user/igfxvideo", "/home/user/noradeon", "/home/user/radeoncursor", NULL };
+      "nowinplanes", "hvs5noscale", "igfxwindows", "igfxflip", "igfxvideo", "noradeon", "radeoncursor", NULL };
     const char * can[12];
     char lift[64];
     int nc = 0, i, ns = 0;
-    struct stat st;
     wire_writer o;
     END();
     if (vl_ready()) can[nc++] = "video layers";
@@ -8363,9 +8358,12 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
                                                      : "a framebuffer (displayd composes)");
     wire_put_int(&o, nc);
     for (i = 0; i < nc; i++) wire_put_cstring(&o, can[i]);
-    for (i = 0; switches[i]; i++) if (stat(switches[i], &st) == 0) ns++;
+    for (i = 0; switches[i]; i++) if (mynos_switch(switches[i], NULL, 0)) ns++;
     wire_put_int(&o, ns);
-    for (i = 0; switches[i]; i++) if (stat(switches[i], &st) == 0) wire_put_cstring(&o, switches[i]);
+    for (i = 0; switches[i]; i++) {
+      const char * at = mynos_switch(switches[i], NULL, 0);
+      if (at) wire_put_cstring(&o, at);
+    }
     send_reply(ch, &o);
     break;
   }

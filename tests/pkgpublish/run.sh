@@ -17,7 +17,14 @@
 # - ONLY=foo: foo 1.3 alone, qux as published though built anew;
 # - an archive that no index names any more stays; PRUNE=1 removes it
 #   (mynos-5kxj);
-# - DRY_RUN=1 changes neither the clone nor the release.
+# - DRY_RUN=1 changes neither the clone nor the release;
+# - pkgsrc's packages (PKGSRC, mynos-7wqy.47): to index-2.1.json and the
+#   release pkgsrc-2.1, the archives it lacks uploaded, an older version's
+#   asset deleted, others' kept, pkg_summary.gz merged with the published
+#   one; again, nothing uploaded; an archive of the same name with other
+#   contents refused, nothing uploaded; a publication without PKGSRC keeps
+#   the pkgsrc entries; the release's assets that cannot be listed, or its
+#   pkg_summary.gz that cannot be downloaded: nothing uploaded, an error.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 w=$root/tmp/pkgpublish-test
@@ -30,10 +37,28 @@ cat > "$w/bin/gh" <<'EOF'
 #!/bin/sh
 w=$(dirname "$0")/..
 echo "gh $*" >> "$w/gh.log"
+# (GH_FAIL=api or download: that call fails, as on a network's error)
+case "${GH_FAIL:-}" in
+    api) [ "$1" = api ] && exit 1 ;;
+    download) [ "$1 $2" = "release download" ] && exit 1 ;;
+esac
+# pkgsrc's release (pkgsrc-*): its assets in $w/passets.d, "api" says
+# their name, size and sha256, "download" copies one
 case "$1 $2" in
     "release view") case "$*" in *--json*) cat "$w/assets" ;; esac ;;
-    "release upload") for a in "$@"; do case $a in *.tar.gz) basename "$a" >> "$w/assets" ;; esac; done ;;
-    "release delete-asset") grep -vxF "$4" "$w/assets" > "$w/assets.new" || true; mv "$w/assets.new" "$w/assets" ;;
+    "release upload")
+        for a in "$@"; do case $a in
+            *.tar.gz) basename "$a" >> "$w/assets" ;;
+            *.tgz|*pkg_summary.gz|*SOURCES.txt) mkdir -p "$w/passets.d"; cp "$a" "$w/passets.d/" ;;
+        esac; done ;;
+    "release delete-asset") grep -vxF "$4" "$w/assets" > "$w/assets.new" || true; mv "$w/assets.new" "$w/assets"
+        rm -f "$w/passets.d/$4" ;;
+    "release download") shift 2; d=. p=
+        while [ $# -gt 0 ]; do case $1 in -p) p=$2; shift ;; -D) d=$2; shift ;; esac; shift; done
+        [ -f "$w/passets.d/$p" ] || exit 1; mkdir -p "$d"; cp "$w/passets.d/$p" "$d/" ;;
+    "api repos/test/repo/releases/tags/pkgsrc-2.1")
+        for f in "$w"/passets.d/*; do [ -f "$f" ] || continue
+            echo "$(basename "$f") $(stat -c %s "$f") sha256:$(sha256sum "$f" | cut -d' ' -f1)"; done ;;
 esac
 EOF
 chmod +x "$w/bin/gh"
@@ -164,4 +189,69 @@ check "ONLY: a name that was not built is an error" '! PATH=$w/bin:$PATH PKG_GEN
 git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm third
 PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 ONLY=foo PRUNE=1 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/prune.out" 2>&1 || cat "$w/prune.out"
 check "PRUNE=1 removes it, not what an index names" '! ls "$w/clone/packages" | grep -q "^foo-1.0-" && ls "$w/clone/packages" | grep -q "^bar-0.1-"'
+
+# pkgsrc's packages: lua54 1.0 (x86-64 and i386), less 1.0; the release has
+# lua54 0.9's archive (older), other's, and a pkg_summary.gz with other
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm fourth
+python3 - "$w" <<'PY'
+import gzip, io, os, sys, tarfile, time
+w = sys.argv[1]
+def pkg(d, name, version, arch, extra=b""):
+    files = [("+CONTENTS", "@name %s-%s\n@cwd /usr/local\nshare/%s.txt\n" % (name, version, name)),
+             ("+COMMENT", "%s, a test\n" % name), ("+DESC", "%s.\n" % name),
+             ("+BUILD_INFO", "MACHINE_ARCH=%s\nOPSYS=MyNOS\nLICENSE=mit\nPKGPATH=test/%s\n" % (arch, name)),
+             ("share/%s.txt" % name, "%s %s %s\n" % (name, version, arch))]
+    os.makedirs(d, exist_ok=True)
+    with tarfile.open(os.path.join(d, "%s-%s-%s.tgz" % (name, version, arch)), "w:gz") as t:
+        for n, text in files:
+            b = text.encode() + (extra if n.startswith("share/") else b"")
+            i = tarfile.TarInfo(n); i.size = len(b); i.mtime = 1; t.addfile(i, io.BytesIO(b))
+a = os.path.join(w, "pk")
+pkg(a, "lua54", "1.0", "x86_64"); pkg(a, "lua54", "1.0", "i386"); pkg(a, "less", "1.0", "x86_64")
+r = os.path.join(w, "passets.d"); os.makedirs(r, exist_ok=True)
+open(os.path.join(r, "lua54-0.9.tgz"), "wb").write(b"old lua")
+open(os.path.join(r, "other-0.1.tgz"), "wb").write(b"other")
+open(os.path.join(r, "SOURCES.txt"), "w").write("== other-0.1 (test/other; licence: mit)\nother's sources\n\n== lua54-0.9 (test/lua54)\nold\n\n")
+with gzip.open(os.path.join(r, "pkg_summary.gz"), "wt") as f:
+    f.write("PKGNAME=other-0.1\nCOMMENT=other\nFILE_NAME=other-0.1.tgz\nFILE_SIZE=5\n\nPKGNAME=lua54-0.9\nCOMMENT=old\n\n")
+PY
+"$root/tools/pkg-build-pkgsrc.sh" "$w/psrc" "$w"/pk/*.tgz > /dev/null
+# (no sources said for less: refused; then said)
+printf '== lua54-1.0 (test/lua54; licence: mit)\nlua sources\n\n' > "$w/psrc/pkgsrc/SOURCES.txt"
+check "PKGSRC: a package without its sources said refused" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc "$root/tools/pkg-publish.sh" "$w/clone" > "$w/psrc0.out" 2>&1 && grep -q "no sources said for less-1.0" "$w/psrc0.out"'
+printf '== less-1.0 (test/less; licence: gnu-gpl-v3)\nless sources\n\n' >> "$w/psrc/pkgsrc/SOURCES.txt"
+: > "$w/gh.log"
+PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc "$root/tools/pkg-publish.sh" "$w/clone" > "$w/psrc.out" 2>&1 ||
+    { cat "$w/psrc.out"; echo "FAIL  pkgpublish: tools/pkg-publish.sh (PKGSRC) failed"; exit 1; }
+pv() { python3 -c 'import json, sys
+print(" ".join(sorted("%s=%s:%s" % (p["name"], p["version"], "+".join(sorted(p["archives"]))) for p in json.load(open(sys.argv[1]))["packages"] if p.get("kind") == "pkgsrc")))' "$w/clone/$1"; }
+check "PKGSRC: index-2.1.json has less, lua54 (both processors) ($(pv index-2.1.json))" '[ "$(pv index-2.1.json)" = "less=1.0:x86_64 lua54=1.0:i386+x86_64" ] && [ "$(v index-2.1.json)" = "foo=1.3 less=1.0 lua54=1.0 qux=1.0" ]'
+check "PKGSRC: the archives' URLs are the release's" 'grep -q "\"https://github.com/test/repo/releases/download/pkgsrc-2.1/lua54-1.0" "$w/clone/index-2.1.json"'
+check "PKGSRC: the archives uploaded, lua54 0.9's deleted, other's kept" '[ "$(ls "$w/passets.d" | grep -c "^l.*1\.0.*\.tgz$")" = 3 ] && [ ! -f "$w/passets.d/lua54-0.9.tgz" ] && [ -f "$w/passets.d/other-0.1.tgz" ]'
+check "PKGSRC: pkg_summary.gz: other kept, lua54 1.0 and less (x86-64) in place of lua54 0.9" 'gzip -dc "$w/passets.d/pkg_summary.gz" | grep "^PKGNAME=" | sort | tr "\n" " " | grep -qx "PKGNAME=less-1.0 PKGNAME=lua54-1.0 PKGNAME=other-0.1 "'
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm fifth
+: > "$w/gh.log"
+PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc "$root/tools/pkg-publish.sh" "$w/clone" > "$w/psrc2.out" 2>&1 || cat "$w/psrc2.out"
+check "PKGSRC: SOURCES.txt: other kept, lua54 1.0 and less in place of lua54 0.9" 'grep "^== " "$w/passets.d/SOURCES.txt" | cut -d" " -f2 | sort | tr "\n" " " | grep -qx "less-1.0 lua54-1.0 other-0.1 "'
+check "PKGSRC again: no archive uploaded" '! grep "release upload" "$w/gh.log" | grep -q "\.tgz"'
+# less 1.0 built again, other contents, the same name: refused
+python3 - "$w" <<'PY'
+import io, os, sys, tarfile
+w = sys.argv[1]; d = os.path.join(w, "pk2"); os.makedirs(d, exist_ok=True)
+with tarfile.open(os.path.join(d, "less-1.0-x86_64.tgz"), "w:gz") as t:
+    for n, text in [("+CONTENTS", "@name less-1.0\n@cwd /usr/local\nshare/less.txt\n"), ("+COMMENT", "less\n"),
+                    ("+BUILD_INFO", "MACHINE_ARCH=x86_64\nOPSYS=MyNOS\n"), ("share/less.txt", "built again\n")]:
+        b = text.encode(); i = tarfile.TarInfo(n); i.size = len(b); t.addfile(i, io.BytesIO(b))
+PY
+"$root/tools/pkg-build-pkgsrc.sh" "$w/psrc2" "$w"/pk2/*.tgz > /dev/null
+printf '== less-1.0 (test/less)\nless sources\n\n' > "$w/psrc2/pkgsrc/SOURCES.txt"
+: > "$w/gh.log"; cp "$w/clone/index-2.1.json" "$w/index-2.1.json.before"
+check "PKGSRC: an archive of the same name with other contents refused" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc2 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/psrc3.out" 2>&1 && grep -q "asset less-1.0.tgz with other contents" "$w/psrc3.out" && ! grep -q "release upload" "$w/gh.log" && cmp -s "$w/clone/index-2.1.json" "$w/index-2.1.json.before"'
+PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/psrc4.out" 2>&1 || cat "$w/psrc4.out"
+check "a publication without PKGSRC keeps the pkgsrc entries ($(pv index-2.1.json))" '[ "$(pv index-2.1.json)" = "less=1.0:x86_64 lua54=1.0:i386+x86_64" ]'
+# gh failing: the assets not listed, pkg_summary.gz not downloaded
+for f in api download; do
+    : > "$w/gh.log"; cp "$w/clone/index-2.1.json" "$w/index-2.1.json.before"
+    check "PKGSRC, gh's $f failing: an error, nothing uploaded, the index as it was" '! GH_FAIL=$f PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc "$root/tools/pkg-publish.sh" "$w/clone" > "$w/fail-$f.out" 2>&1 && grep -q "nothing published" "$w/fail-$f.out" && ! grep -q "release upload" "$w/gh.log" && cmp -s "$w/clone/index-2.1.json" "$w/index-2.1.json.before"'
+done
 if [ "$fails" = 0 ]; then echo "pkgpublish: all checks passed"; else echo "pkgpublish: $fails checks FAILED"; exit 1; fi

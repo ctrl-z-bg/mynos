@@ -62,6 +62,12 @@ _STRIPFLAG_INSTALL?=	${_INSTALL_UNSTRIPPED:D:U-s}
 _OPSYS_SUPPORTS_CWRAPPERS=	yes
 _OPSYS_SUPPORTS_MKTOOLS=	yes
 _OPSYS_CAN_CHECK_SHLIBS=	no
+# no REQUIRES or PROVIDES in +BUILD_INFO (mk/pkgformat/pkg/metadata.mk): the
+# build machine's ldd read MyNOS's programs as its own, and listed Linux's
+# libraries; the right ones, pkg_add, installing a dependency into the cross
+# root, looks for on the build machine (it reads a destdir only with -P,
+# which pkgsrc does not give it). As pkgsrc's emulator packages (mynos-bn2u.3)
+CHECK_SHLIBS_SUPPORTED=	no
 _OPSYS_CAN_CHECK_SSP=		no
 _OPSYS_SUPPORTS_FORTIFY=	no	# musl has no _FORTIFY_SOURCE
 _OPSYS_SUPPORTS_RELRO=		no	# static, linked at 0x40000000

@@ -7,8 +7,8 @@ ROM-LICENSE).
 ```
 mynos:/home/user$ pkg install zxspectrum
 mynos:/home/user$ zxspectrum glazx             a game that comes with it
-mynos:/home/user$ zxspectrum /home/user/roms/zx/game.tap
-mynos:/home/user$ zx128 /home/user/roms/zx/game.z80 a 128K
+mynos:/home/user$ zxspectrum ~/roms/zx/game.tap
+mynos:/home/user$ zx128 ~/roms/zx/game.z80 a 128K
 ```
 
 **The 128K** (`zx128`, or `zxspectrum --128`): its two ROMs (the menu,
@@ -28,7 +28,7 @@ them.
 **Other games and ROMs.** Nothing proprietary is needed: the Spectrum's
 ROM comes with the package (Amstrad allows it to be given with an
 emulator: `ROM-LICENSE`). Tapes (`.tap`) and snapshots (`.z80`, `.sna`,
-of a 48K; `.z80` of a 128K for `zx128`) of your own: copy them to `/home/user/roms/zx/` (not into
+of a 48K; `.z80` of a 128K for `zx128`) of your own: copy them to `~/roms/zx/` (not into
 `/usr/local/pkg/zxspectrum`, which `pkg` empties when it updates the
 package) and give the path. Many free ones are on
 https://spectrumcomputing.co.uk; `.tzx` tapes are not read.
@@ -62,14 +62,14 @@ says to install it). The MSX and CAMLBOY do the same.
 
 **The menu bar and the picture.** Machine: pause, the sound, the pokes, the manual if any,
 quit (each with its key). Media: Open... a tape (.tap, .tzx), a snapshot
-(.z80, .sna) or a recording (.rzx), from `/home/user/roms/zx` on; the
+(.z80, .sna) or a recording (.rzx), from `~/roms/zx` on; the
 tape played, stopped, rewound, its block shown in the status line; its
 speed, **instant** (the ROM's loads at once, other loaders flat out),
 **fast** (every block played as a signal, flat out) or **normal** (at its
 true pace: the border's stripes, the sound), F3 going round them; Save
-state (a .z80 in `/home/user/roms/zx/states`, named after the game),
+state (a .z80 in `~/roms/zx/states`, named after the game),
 Load state...; Record (RZX) and Stop recording (in
-`/home/user/roms/zx/recordings`), Play recording...; Reset.
+`~/roms/zx/recordings`), Play recording...; Reset.
 
 **The Interface 1 and its Microdrives.** Media, Interface 1 (Microdrives)
 attaches it (off at first: its ROM takes every RST 8, which some games
@@ -77,7 +77,7 @@ do not expect; the machine starts again); opening a cartridge (.mdr,
 the format of Fuse and Spectaculator) attaches it too. Microdrive 1 and
 2: a cartridge inserted (its changes written back to its file when the
 drive stops and on quitting), a new one (blank: `FORMAT "m";1;"name"`
-from BASIC; kept in `/home/user/roms/zx/microdrives`), ejected. Then
+from BASIC; kept in `~/roms/zx/microdrives`), ejected. Then
 BASIC's own: `CAT 1`, `SAVE *"m";1;"name"`, `LOAD *"m";1;"name"`. The
 Interface 1's ROM (version 2) comes with the package, as Fuse ships it
 (ROM-LICENSE).
@@ -86,13 +86,13 @@ Interface 1's ROM (version 2) comes with the package, as Fuse ships it
 Interface 1 off: both take RST 8, and clash on the real machines too); opening a disk
 image (.hdf, Fuse's and RealSpectrum's, or a raw .img) does too, as its
 master. Its firmware is yours: put ESXDOS's for the DivIDE (ESXIDE.BIN,
-8 KB, from esxdos.org) in `/home/user/roms/zx`; the disk then needs
+8 KB, from esxdos.org) in `~/roms/zx`; the disk then needs
 ESXDOS's own folders (BIN, SYS) on its FAT, as on the real thing, and
 from BASIC `.ls`, `.cd`, and a game's `.tap` or `.z80` started from it.
 The emulator says so when you attach the DivIDE without it; the
 firmware is looked for each time the DivIDE is attached. Without the firmware the DivIDE is still there for a program that drives
 it itself, but it never maps itself in. Changes go straight to the
-image's file; disks are kept in `/home/user/roms/zx/disks`.
+image's file; disks are kept in `~/roms/zx/disks`.
 
 **The Spectranet.** Media, Spectranet (network) attaches it (or start
 the emulator with `--spectranet`); it takes the Interface 1 and the
@@ -103,7 +103,7 @@ Its firmware is yours, put in by its own installer as on the real card:
 build `installer.tap` from github.com/spectrumero/spectranet (make in
 its `installer` folder), open it from the Media menu (the emulator
 types `LOAD "" CODE`), then type `RANDOMIZE USR 27000`. The flash is
-kept in `/home/user/roms/zx/spectranet.flash`; the next reset starts
+kept in `~/roms/zx/spectranet.flash`; the next reset starts
 the Spectranet (its banner, its address), and its BASIC commands work:
 `%connect #4,"host",port`, `PRINT #4;...`, `%close #4`. **F5** is the
 NMI button (`NMI` through emu/1): the Spectranet's own menu. After an
@@ -128,7 +128,7 @@ LCD's grid), Left and Right its value, seen at once on the game; F4 or
 Escape closes. The looks are the display's own work (enlarged, softened
 and overlaid: on a Raspberry Pi its display controller's, the tube's too;
 on a PC displayd's). Scanlines show best at 4 times, where the
-screen has room. Kept in `/home/user/.zxspectrum.video`. `zxspectrum --crt
+screen has room. Kept in `~/.zxspectrum.video`. `zxspectrum --crt
 GAME` starts with the television's look. The picture is enlarged by the
 display (displayd's layers and scaling kernels: on a Raspberry Pi 5 by
 its display controller): this version needs MyNOS 2.0.1+1020 or later.

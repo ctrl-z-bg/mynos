@@ -82,22 +82,22 @@ module Machine (P : sig val m128 : bool end) = struct
        there to be put on (the Media menu) *)
     let if1 = let f = rom_path "if1-2.rom" in if Sys.file_exists f then Some (read_file f) else None in
     (* the DivIDE's firmware, the user's (ESXDOS: ESXIDE.BIN, 8 KB), in
-       /home/user/roms/zx (mynos-dlo6); without it the DivIDE does not map
+       ~/roms/zx (mynos-dlo6); without it the DivIDE does not map
        itself, its disk read and written by a program's own *)
     let divide () =
-      let dir = "/home/user/roms/zx" in
+      let dir = Retro_video.home ^ "/roms/zx" in
       match (try Array.to_list (Sys.readdir dir) with Sys_error _ -> []) |> List.find_opt (fun f ->
           List.mem (String.lowercase_ascii f) [ "esxide.bin"; "esxdos.rom"; "divide.rom"; "esxdos.bin" ]
           && (try String.length (read_file (Filename.concat dir f)) = 8192 with _ -> false)) with
       | Some f -> read_file (Filename.concat dir f)
       | None -> "" in
     (* the Spectranet's flash (mynos-rpxa): its firmware, the user's (its
-       installer.tap writes it), kept in /home/user/roms/zx *)
-    let snet_file = "/home/user/roms/zx/spectranet.flash" in
+       installer.tap writes it), kept in ~/roms/zx *)
+    let snet_file = Retro_video.home ^ "/roms/zx/spectranet.flash" in
     let snet_read () = try read_file snet_file with _ -> "" in
     let snet_keep s =
-      (try Sys.mkdir "/home/user/roms" 0o755 with _ -> ());
-      (try Sys.mkdir "/home/user/roms/zx" 0o755 with _ -> ());
+      (try Sys.mkdir (Retro_video.home ^ "/roms") 0o755 with _ -> ());
+      (try Sys.mkdir (Retro_video.home ^ "/roms/zx") 0o755 with _ -> ());
       let tmp = snet_file ^ ".new" in
       Out_channel.with_open_bin tmp (fun oc -> output_string oc s);
       Sys.rename tmp snet_file in

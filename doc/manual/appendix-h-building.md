@@ -213,8 +213,9 @@ and network card (since 2026-12-04 on the i386 too); `VIRTIO=0` gives
 the PC's IDE disk and NE2000, which under KVM are slow: each word a PIO
 write moves is a trip to QEMU, so the disk writes about 0.65 MB a second
 (virtio: 43), and network packets arrive hundreds of milliseconds late.
-`tools/run-qemu.sh` keeps IDE and NE2000 unless `VIRTIO` is set: the
-test suite's i386 lanes run their drivers.
+`tools/run-qemu.sh` keeps IDE and NE2000 unless `VIRTIO` is set. The test
+suite does as `run-demo.sh` when it runs with `KVM=1`, but for the checks about
+those two devices, which have them always (`DEVICES`, below).
 
 **Other architectures.** `ARCH=x86_64 tools/run-demo.sh` runs the
 x86-64 build, with four processors (`SMP=N` for another number);
@@ -501,7 +502,8 @@ recording of appendix G.10.
 | Variable | Effect |
 |---|---|
 | `EXT2DISK` | `1`: the system's disk an ext2 one in every check that has a FAT one (`tools/run-tests-all.sh`: the test container has the tools) |
-| `KVM` | `1`, with `tools/run-tests-all.sh i386`: the host's own processor (`/dev/kvm`). QEMU's emulation can turn an i386 program's numbers into `nan` (a defect of QEMU's: `doc/JOURNAL-next.md`, 2026-12-27) |
+| `KVM` | `1`, with `tools/run-tests-all.sh i386 x86_64`: the host's own processor (`/dev/kvm`). QEMU's emulation can turn an i386 program's numbers into `nan` (a defect of QEMU's: `doc/JOURNAL-next.md`, 2026-12-27) |
+| `DEVICES` | the disk and the network card of the i386's and the x86-64's machines: `virtio` (the default with `KVM=1`) or `pc`, an IDE disk and an NE2000 (the default without). The checks about the PC's devices run on them either way |
 | `LANES` | the lanes to run (default `a b c d e f g h i`); the checks of the others then fail, so read only those of the lanes run |
 | `KEEP` | keep the temporary directory (logs, screens, monitor sockets) and print its name |
 | `SHOTS` | a directory where lane d's screens are copied (PPM) |
