@@ -245,7 +245,7 @@ make -C pkg
 make -C system
 tools/build-examples.sh
 tools/pkg-build.sh tmp/packages
-NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package tests/pkgnative/service tests/pkgnative/user tests/pkgnative/newer tests/pkgnative/older tests/pkgnative/js tests/pkgnative/js-ends tests/pkgnative/js-other tests/pkgnative/net tests/pkgnative/twoclash
+NATIVE_URL=redirect2/native/ tools/pkg-build-native.sh tmp/packages tests/pkgnative/package tests/pkgnative/service tests/pkgnative/user tests/pkgnative/newer tests/pkgnative/older tests/pkgnative/js tests/pkgnative/js-ends tests/pkgnative/js-other tests/pkgnative/net tests/pkgnative/twoclash tests/pkgnative/stale
 mkdir -p tmp/packages/98
 PKG_GENERATION=98.0 tools/pkg-build-native.sh tmp/packages/98 tests/pkgnative/upgraded
 cp tests/pkgnative/pkg98.byte tests/pkgnative/jshold.byte tmp/packages/98/
