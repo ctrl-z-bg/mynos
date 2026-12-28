@@ -200,7 +200,12 @@ Named for the muse of music, as MyNOS's programs are for the myths
   0.1 + 2.2 after; playing 19 + 15 before, 11.6 + 19.7 after (Gui's
   compare of frames is Euterpe's now; the 1-pixel playhead the whole
   height still makes every band differ: Gui's per-band x range,
-  mynos-r3lm, the Js session's, takes it to a few pixels).
+  mynos-r3lm, the Js session's, takes it to a few pixels). With both
+  (Euterpe relinked with dad8a1b5), alternating with 0.5.1: stopped 0.0
+  + 2.4 (from 18.7 + 8.5); playing 2.0-2.6 + ~20 (from 20.1 + 16.6).
+  displayd is nearly free; Euterpe's own ~20% playing is its drawing of
+  the whole window each frame (waveforms included) and Gui's compare:
+  mynos-dchy.39.
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with
