@@ -2,7 +2,7 @@
 """imager.py: the MyNOS Imager's engine (mynos-36y6.1), run by
 tools/mynos-imager.sh: a card or a stick of MyNOS, ready, from a profile.
 
-  tools/mynos-imager.sh [-n] [--with-secrets] [--yes] PROFILE OUT
+  tools/mynos-imager.sh [-n] [--with-secrets] [--yes] [--release TAG] PROFILE OUT
 
   PROFILE  what the card holds (doc/guides/imager.md): the machine, its
            name, network, keys, packages, services. No secret is in it:
@@ -16,6 +16,9 @@ tools/mynos-imager.sh: a card or a stick of MyNOS, ready, from a profile.
                       mounted: brought up to date, its data kept; a PC's
                       stick mounted: its settings and packages, its
                       system as it is
+  --release TAG  the card from a release's base image (TAG, or latest),
+           downloaded and checked, in place of this tree's build: for a
+           machine without a MyNOS build (tools/make-release.sh makes them)
   -n       the checks and the plan only: nothing built, nothing written
   --yes    no question before a device is written (it is named all the same)
 
@@ -31,6 +34,8 @@ from typing import NoReturn
 
 ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 PUBLISHED = "https://raw.githubusercontent.com/ctrl-z-bg/mynos-packages/main/"
+# (MYNOS_IMAGER_RELEASES: another place answering as GitHub's API does: the tests')
+RELEASES = os.environ.get("MYNOS_IMAGER_RELEASES", "https://api.github.com/repos/ctrl-z-bg/mynos/releases/")
 CACHE = os.path.join(ROOT, "build", "imager-cache")
 
 def die(s) -> NoReturn: sys.stderr.write("mynos-imager: %s\n" % s); sys.exit(1)
@@ -292,14 +297,14 @@ def base_image(p, m, img):
     if m["kind"] == "raspi":
         tree = os.path.join(ROOT, "build", "aarch64", "tree")
         if not os.path.isfile(os.path.join(tree, "build", "aarch64", "kernel8.img")):
-            die("no build for the Raspberry Pis here: tools/build-aarch64.sh first")
+            die("no build for the Raspberry Pis here: tools/build-aarch64.sh first, or --release latest")
         # (EXT2: the profile's files go on FAT first, ext2 made of it at the end)
         env = {"SIZE_MB": str(size), "TOOLCHAIN": "1" if p.ocaml_native else "0", "EXT2": "", "PKGS": ""}
         if p.verbose: env["VERBOSE"] = "1"
         run(["tools/make-sd-raspi.sh", rel], env=env)
     elif m["kind"] == "pc":
         if not os.path.isfile(os.path.join(ROOT, "build", "x86_64", "tree", "build", "x86_64", "kernel.elf")):
-            die("no build for a PC here: tools/build-x86_64.sh first (and tools/build-all.sh for the i386's)")
+            die("no build for a PC here: tools/build-x86_64.sh first (and tools/build-all.sh for the i386's), or --release latest")
         run(["tools/make-usb-pc.sh", rel, str(size)], env={"EXT2": "", "ROUND": "0"})
         if p.verbose:          # GRUB's second entry: the kernel's messages on the screen
             cfg = img + ".grub.cfg"
@@ -332,6 +337,54 @@ def pc_folder(p, out, stage, need):
     except OSError: pass
     say("%s: brought up to date (its system as it was%s); unmount it before taking the stick out" %
         (out, ": MyNOS " + version if version else ""))
+
+# a release's base image (tools/make-release.sh: NAME-raspi.img.xz,
+# NAME-pc.img.xz and their .sha256), found among the release's files,
+# checked, kept in the cache (already there: checked again, not fetched)
+def tree_version(m):
+    a = "aarch64" if m["kind"] == "raspi" else "x86_64"
+    try: return open(os.path.join(ROOT, "build", a, "tree", "VERSION")).read().strip()
+    except OSError: return "not built"
+
+def release_image(p, m, img, tag):
+    import lzma
+    kind = {"raspi": "raspi", "pc": "pc"}.get(m["kind"]) or die("%s: no release image for this kind of machine" % m["name"])
+    try: rel = json.loads(fetch(RELEASES + ("latest" if tag == "latest" else "tags/" + tag)))
+    except Exception as e: die("release %s: not found (%s)" % (tag, e))
+    assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
+    name = next((n for n in assets if n.endswith("-%s.img.xz" % kind)), None)
+    if not name or name + ".sha256" not in assets:
+        die("release %s: no %s image in it (made by tools/make-release.sh since 2026-12-28)" % (rel.get("tag_name", tag), kind))
+    want = fetch(assets[name + ".sha256"]).decode().split()[0]
+    os.makedirs(os.path.join(CACHE, "releases"), exist_ok=True)
+    kept = os.path.join(CACHE, "releases", name)
+    def sha(path):
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""): h.update(b)
+        return h.hexdigest()
+    if not (os.path.isfile(kept) and sha(kept) == want):
+        say("downloading %s (release %s)" % (name, rel.get("tag_name", tag)))
+        req = urllib.request.Request(assets[name], headers={"User-Agent": "mynos-imager"})
+        with urllib.request.urlopen(req, timeout=120) as r, open(kept + ".part", "wb") as f:
+            shutil.copyfileobj(r, f, 1 << 20)
+        if sha(kept + ".part") != want:
+            os.remove(kept + ".part")
+            die("%s: its SHA-256 is not the release's: not used" % name)
+        os.replace(kept + ".part", kept)
+    with lzma.open(kept) as src, open(img, "wb") as dst: shutil.copyfileobj(src, dst, 1 << 20)
+    size = os.path.getsize(img) >> 20
+    if p.size and p.size != size: say("note: size %d: the release's image is %d MB, as it is" % (p.size, size))
+    if m["kind"] == "raspi" and not p.ocaml_native:
+        mt("mdeltree", "-i", img + "@@1M", "::/local/ocaml")
+    if m["kind"] == "pc" and p.verbose:
+        cfg = img + ".grub.cfg"
+        mt("mcopy", "-n", "-i", img + "@@1M", "::/boot/grub/grub.cfg", cfg)
+        text = open(cfg).read().replace("set default=0", "set default=1", 1)
+        open(cfg, "w").write(text)
+        mt("mcopy", "-o", "-i", img + "@@1M", cfg, "::/boot/grub/grub.cfg")
+        os.remove(cfg)
+    return size
 
 def copy_stage(stage, img):
     tops = sorted(os.listdir(stage))
@@ -377,20 +430,25 @@ def write_device(img, dev, yes):
 
 def main(argv):
     plan_only = with_secrets = yes = False
+    release = None
     args = []
-    for a in argv:
+    it = iter(argv)
+    for a in it:
         if a == "-n": plan_only = True
         elif a == "--with-secrets": with_secrets = True
         elif a == "--yes": yes = True
-        elif a.startswith("-") and a != "-": die("%s: not an option (-n, --with-secrets, --yes)" % a)
+        elif a == "--release": release = next(it, None) or die("--release: which? (a tag, or latest)")
+        elif a.startswith("-") and a != "-": die("%s: not an option (-n, --with-secrets, --yes, --release TAG)" % a)
         else: args.append(a)
-    if len(args) != 2: die("usage: tools/mynos-imager.sh [-n] [--with-secrets] [--yes] PROFILE OUT")
+    if len(args) != 2: die("usage: tools/mynos-imager.sh [-n] [--with-secrets] [--yes] [--release TAG] PROFILE OUT")
     p = Profile(args[0])
     out = args[1]
     table = machines()
     m = table.get(p.machine) or die("%s: no such machine (tools/imager/machines: %s)" % (p.machine, " ".join(table)))
     to = "device" if out.startswith("/dev/") else "folder" if os.path.isdir(out) else "image"
     if to == "image" and not out.endswith(".img"): die("%s: not a device, a folder, nor FILE.img" % out)
+    if to == "folder" and release and m["kind"] == "raspi": die("a folder and --release: a Pi's card is brought up to date from this tree's build only")
+    if release and m["kind"] == "raspi" and p.verbose: die("verbose: a release's Pi card is made without it (this tree's build: no --release)")
     if to == "folder" and p.filesystem == "ext2": die("a folder: its card made so already (tools/make-sd-raspi.sh brings it up to date)")
     if to == "folder" and m["kind"] == "pc" and not (os.path.isfile(os.path.join(out, "boot", "grub", "grub.cfg"))
                                                     and os.path.isdir(os.path.join(out, "etc"))):
@@ -411,6 +469,7 @@ def main(argv):
                                    p.size or m["size"], out) if to == "image" else
         "%s (%s), %s %s" % (m["name"], m["description"], "the card at" if m["kind"] == "raspi" else "the stick at", out) if to == "folder" else
         "%s (%s) onto %s" % (m["name"], m["description"], out))
+    say("its system: %s" % ("release " + release + "'s image" if release else "this tree's build (%s)" % tree_version(m)))
     say("its name %s; keymap %s; Wi-Fi %s; ssh keys %d; services %s; filesystem %s%s" % (
         p.name or "(none: mynos)", p.keymap or "(the default)", "on" if p.wifi() else "none", len(p.ssh_keys),
         ", ".join(p.services) or "as they come", p.filesystem, ", verbose" if p.verbose else ""))
@@ -453,7 +512,8 @@ def main(argv):
             say("%s: brought up to date; unmount it before taking the card out" % out)
             return
         img = os.path.join(work, "card.img")
-        base_image(p, m, img)
+        if release: release_image(p, m, img, release)
+        else: base_image(p, m, img)
         free = free_bytes(img)
         if free is not None and need > free:
             die("the packages want about %d MB at the first boot, the card has %d MB free: size bigger" % (need >> 20, free >> 20))

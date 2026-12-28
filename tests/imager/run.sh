@@ -92,6 +92,29 @@ pc)
          grep -qx zork1 "$F/local/pkg/firstboot/install" && [ -f "$F/etc/secrets/ssh/authorized_keys" ] &&
          grep -q "its system as it was" "$T/folder"'
     rm -rf "${F:?}"
+    # --release: a release's base image (tools/make-release.sh's NAME-pc.img.xz
+    # and .sha256) served here as GitHub's API serves a release; this
+    # tree's stick stands for it; a wrong sum refused
+    R=$T/rel; mkdir -p "$R/files"
+    EXT2= ROUND=0 tools/make-usb-pc.sh "$R/files/mynos-test-pc.img" >/dev/null 2>&1 && xz -T0 -1 "$R/files/mynos-test-pc.img"
+    (cd "$R/files" && sha256sum mynos-test-pc.img.xz > mynos-test-pc.img.xz.sha256)
+    port=47$(( $$ % 90 + 10 ))1
+    mkdir -p "$R/releases/tags"
+    printf '{"tag_name": "vtest", "assets": [{"name": "mynos-test-pc.img.xz", "browser_download_url": "http://127.0.0.1:%s/files/mynos-test-pc.img.xz"}, {"name": "mynos-test-pc.img.xz.sha256", "browser_download_url": "http://127.0.0.1:%s/files/mynos-test-pc.img.xz.sha256"}]}' \
+        $port $port > "$R/releases/tags/vtest"
+    (cd "$R" && exec python3 -m http.server -b 127.0.0.1 $port >/dev/null 2>&1) & web=$!
+    sleep 1
+    rimg=$T/rel.img
+    rm -rf build/imager-cache/releases/mynos-test-pc.img.xz
+    MYNOS_IMAGER_RELEASES=http://127.0.0.1:$port/releases/ tools/mynos-imager.sh --release vtest "$T/folder.profile" "$rimg" > "$T/rel" 2>&1 || cat "$T/rel"
+    check "--release: the release's image, checked, with the profile's files" \
+        'grep -q "downloading mynos-test-pc.img.xz (release vtest)" "$T/rel" && [ "$(mt mtype -i "$rimg@@1M" ::/etc/ipc/name)" = foldertest ] &&
+         mt mtype -i "$rimg@@1M" ::/boot/grub/grub.cfg | grep -qx "set default=1"'
+    echo 0000 > "$R/files/mynos-test-pc.img.xz.sha256"; rm -f "$rimg" build/imager-cache/releases/mynos-test-pc.img.xz
+    check "--release: an image whose SHA-256 is not the release's refused" \
+        '! MYNOS_IMAGER_RELEASES=http://127.0.0.1:$port/releases/ tools/mynos-imager.sh --release vtest "$T/folder.profile" "$rimg" >/dev/null 2>&1 && [ ! -f "$rimg" ]'
+    kill $web 2>/dev/null; wait $web 2>/dev/null
+    rm -rf "${R:?}" "$rimg" build/imager-cache/releases/mynos-test-pc.img.xz
     printf '[127.0.0.1]:5524 %s\n' "$(cat "$T/host.pub")" > "$T/known"
     boot() {
         : > "$T/s1"; : > "$T/s2"
