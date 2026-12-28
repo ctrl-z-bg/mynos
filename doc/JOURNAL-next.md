@@ -6343,3 +6343,27 @@ old; on today's all are right, and the address is the same over the 63 shows.
 
 **Lesson.** A check of a fix does what the program that broke did: first tried on the code
 before the fix, to see it fail.
+
+## 2026-12-28 — A folder decoded again for each new file (mynos-kn86)
+
+**Symptom.** `pkg install python313` on a FAT disk took minutes: openssl alone 157 s (6204 names
+in two folders), 21 on ext2.
+
+**Cause.** After mynos-35jc fatfs kept a folder's decoded entries, but trusted them only if the
+folder's bytes, read again and compared whole, were the same; and every new file changes them, up to
+three times (its entry, its size, its mode). So each file cost the whole folder: read,
+compared, copied, decoded.
+
+**Repair.** The folder is kept as it is on the disk with its entries by slot, by name and by
+short name, and each change goes to the disk, to the bytes and to the tables at once. The free
+slots are looked for from where a run may first begin, one bound for each length. The disk is the
+same as before, first fit included; a folder kept can be forgotten at any time. openssl 12 s, db4 9.
+
+**How it is held.** The comparison thrown away was also a safety: nothing had to be right but the
+bytes. In its place, `FATFS_CHECK=1` reads each folder again after each change and compares all; the
+suite does it over 500 random changes, on FAT16 and FAT32, and on disks that refuse writes
+(tests/ext2/shaky.py; 50 places tried by hand). Four errors put in on purpose
+(a size not refreshed, free slots forgotten, a bound too far, a short name left) were all said.
+
+**Lesson.** A cache checked by reading what it caches saves the decoding, not the reading. It
+is right by construction, if all the changes pass through one door, or it is not a cache.
