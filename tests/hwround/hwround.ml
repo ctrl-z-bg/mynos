@@ -869,11 +869,25 @@ let remote () =
     end else log "ssh: no sshd (nettools not installed)"
   end
 
+(* the disks as the imager sees them (mynos-85gq, round 27): imager
+   devices, which writes only a probe file on the system's own FAT (the
+   stick) and reads the other disks' first sectors; nothing more is asked
+   of it here: a write's check (sector 0 written back as it is) would reach
+   a disk ata drives in IDE mode, unlocked (mynos-gqdz) *)
+let disks () =
+  let f = "/tmp/round-devices.txt" in
+  let c = sh_run_for 120. ("imager devices > " ^ f ^ " 2>&1") in
+  (try In_channel.with_open_bin f In_channel.input_all with _ -> "")
+  |> String.split_on_char '\n'
+  |> List.iter (fun l -> if String.trim l <> "" then log "imager: %s" l);
+  log "imager devices: %s" (if c = 0 then "done" else Printf.sprintf "exit %d" c)
+
 let () =
   log "started (hwround, mynos-eblt)";
   (try Sys.mkdir "/etc/drivers" 0o755 with Sys_error _ -> ());       (* (the switches' place) *)
   step "the memory types" memory_lines;
   step "viewer.byte" viewer_test;
+  step "the disks (imager devices)" disks;
   (* then gui's session, Ariadne installed while it opens *)
   ignore (sh_spawn "gui");
   step "athd: athlegacy" athd_legacy;
