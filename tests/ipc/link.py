@@ -82,11 +82,13 @@ def text(f): return f[2].decode("utf-8", "replace") if isinstance(f, tuple) else
 
 rc = "/usr/local/pkg/nettools/nettools.byte"
 files = {"etc/secrets/ssh/ssh_host_ed25519_key": Path(me.file), "etc/ipc/name": "pi400\n", "etc/ipc/peers": "pc %s\n" % pc.line, "etc/services": "on sshd\non ipcd\n",
-         "etc/ipc/exports": "time read-only\napprovals read-only\ntmpfs read-only\nclipboard full pc\nllm full elsewhere\n", "home/user/.ssh/authorized_keys": other.line + "\n", "etc/secrets/ssh/authorized_keys": other.line + "\n",
+         "etc/users": "user 1000 /home/user admin,shared\nale 1001 /home/ale shared\nnext 1002\n",
+         "local/pkg/deed/deed.byte": Path("tests/ipc/deed.byte"), "local/pkg/services/deed.rc": "start /usr/local/pkg/deed/deed.byte\n", "etc/ipc/exports": "deed full\ntime read-only\napprovals read-only\ntmpfs read-only\nclipboard full pc\nllm full elsewhere\n", "home/user/.ssh/authorized_keys": other.line + "\n", "etc/secrets/ssh/authorized_keys": other.line + "\n",
          "local/pkg/services/nettools.rc": "manual -n sshd %s sshd -v\nmanual -n ipcd %s ipcd -v\n" % (rc, rc)}
-if os.environ.get("NETTOOLS"): files["local/pkg/nettools/nettools.byte"] = Path(os.environ["NETTOOLS"])
+# (a user's helper is the one in local/bin)
+if os.environ.get("NETTOOLS"): files["local/pkg/nettools/nettools.byte"] = files["local/bin/nettools.byte"] = Path(os.environ["NETTOOLS"])
 open(D + "/known", "w").write("[127.0.0.1]:%d %s\n" % (port, me.line))
-m = Machine(disk(files, ["etc/ipc", "home/user/.ssh"]), 1)
+m = Machine(disk(files, ["etc/ipc", "home/user/.ssh", "home/ale", "local/pkg/deed"]), 1)
 m.wait("ipcd: this machine: pi400", 60); time.sleep(2 * slow)
 
 l = Link(can=b"known something-of-the-future"); a, b, c = l.get(), l.get(), l.get() if not old else None
@@ -126,6 +128,19 @@ if not old:
     l = Link(can=b"known"); l.nonce(); l.send(OPEN, 1, b"clipboard"); t0 = time.time(); l.send(MSG, 1, s_("describe")); f = l.get(MSG)
     say("no proof: refused when its time is over", b"not_allowed: " in f[2] and time.time() - t0 > 2 and (KNOWN, 0, b"") in l.seen, (time.time() - t0, l.seen)); l.end()
     l = Link(hello=b"mynos-ipc/9"); f = l.get(REFUSED); say("another version: told why, then the end", f == (REFUSED, 0, b"this side speaks mynos-ipc/1") and l.get() is None, l.seen); l.end()
+    # what was done is never said not to have been taken: it would be done twice
+    def deeds(l, n): l.send(OPEN, n, b"deed"); l.send(MSG, n, s_("deed/1") + b"\2"); return int(l.get(MSG)[2][2:])
+    for way, user in (("by the bridge itself", None), ("through a user's helper", b"ale")):
+        l = Link(can=b"known"); l.send(PROOF, 0, pc.pub + sign(pc.seed, l.nonce())); l.get(KNOWN); n0, few, N = deeds(l, 1), 0, 400
+        for i in range(2, N + 2):
+            l.send(OPEN, i, b"deed")
+            if user: l.send(USER, i, user)
+            l.send(MSG, i, s_("deed/1") + b"\0")
+            while True:
+                f = l.get(CLOSE)
+                if not isinstance(f, tuple) or f[1] == i: break
+            few += f == (CLOSE, i, b"\0\0\0\0")
+        n = deeds(l, N + 2) - n0; say("%d deeds without an answer, %s: none said not to be taken" % (N, way), n == N and few == 0, "done %d, said not taken %d, last %r" % (n, few, f)); l.end()
 l = Link(key=other); say("ipc's door: a key that is in no peers does not enter", l.get() is None, l.seen); l.end()
 l = Link(); l.nonce(); l.p.stdin.write(b"\0\0\0\2xx"); l.p.stdin.flush(); say("a malformed frame ends the link", l.get(s=10) is None, l.seen); l.end()
 l = Link(); l.nonce(); say("and only that one", True); l.end(); m.end()

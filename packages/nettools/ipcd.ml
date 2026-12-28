@@ -455,6 +455,10 @@ type exported = {
   rules : Ipc.description option;      (* read-only, windows: what may pass *)
   mutable drop : bool;                 (* the next message: refused pixels *)
   mutable closed : bool;
+  (* counted before they are given, and taken back only if they could not be
+     (both under the link's lock): a service may act on a message, and free the
+     channel, before the thread that gave it goes on. Too many says "it may have been
+     done", too few would have it done twice *)
   mutable taken : int;                 (* messages given to the service, or answered here *)
   mutable handed : int;                (* of those, the ones handed to its helper *)
   mutable creating : bool;             (* a display/1 create sent, its reply awaited *)
@@ -727,7 +731,8 @@ let helper_main port =
           | exception e -> say 'x' id (rest ^ ": " ^ message e))
        | 'm' ->
          (match locked lock (fun () -> Hashtbl.find_opt chans id) with
-          | Some (c, given) -> (try Mynos.send c rest; incr given with Mynos.Error _ -> ())
+          (* (counted first: see [exported]) *)
+          | Some (c, given) -> incr given; (try Mynos.send c rest with Mynos.Error _ -> decr given)
           | None -> ())
        | 'c' -> (match take id with Some (c, _) -> (try Mynos.free_channel c with Mynos.Error _ -> ()) | None -> ())
        | _ -> ());
@@ -751,14 +756,14 @@ let let_go id e =
   | None -> if e.ch >= 0 then (try Mynos.free_channel e.ch with Mynos.Error _ -> ())
 
 let ended l chans lock id e =
-  let ours = locked lock (fun () ->
+  let ours, taken = locked lock (fun () ->
       let was = e.closed in
       e.closed <- true;
       Hashtbl.remove chans id;
-      not was) in
+      not was, e.taken) in
   if ours then begin
     opened (-1);
-    (try send_frame l k_close id (u32 e.taken) with _ -> ());
+    (try send_frame l k_close id (u32 taken) with _ -> ());
     channel_freed e;
     let_go id e
   end
@@ -814,7 +819,8 @@ let serve_link (io : Ssh_transport.io) =
             (try send_frame l k_msg id (error_reply ("not_found: " ^ rest)) with _ -> ())
           | 'c' ->
             (* (those it did not give: what it was handed less what it gave) *)
-            if String.length rest = 4 then e.taken <- e.taken - (e.handed - get_u32 rest 0);
+            if String.length rest = 4 then
+              locked lock (fun () -> e.taken <- e.taken - (e.handed - get_u32 rest 0));
             ended l chans lock id e
           | _ -> ()
       end;
@@ -905,12 +911,11 @@ let serve_link (io : Ssh_transport.io) =
           end;
           if e.ch >= 0 || e.via <> None then begin
             if is_create payload then e.creating <- true;
-            (try
-               (match e.via with
-                | Some h -> to_helper h 'm' id payload; e.handed <- e.handed + 1
-                | None -> Mynos.send e.ch payload);
-               e.taken <- e.taken + 1
-             with Mynos.Error _ -> ())
+            let count n = locked lock (fun () ->
+                e.taken <- e.taken + n; if e.via <> None then e.handed <- e.handed + n) in
+            count 1;
+            (try match e.via with Some h -> to_helper h 'm' id payload | None -> Mynos.send e.ch payload
+             with Mynos.Error _ -> count (-1))
           end
           end
         | Some why ->

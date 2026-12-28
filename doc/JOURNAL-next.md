@@ -6404,5 +6404,11 @@ not delivered. Between two machines it has left already, and the bridge dropped 
 **Repair.** The close says how many of the channel's messages were taken; one that was not may be
 sent again, the others not. The Python library opens a channel for each call, as `Ipc.call` does.
 
+**And its own mistake**, seen by session next in review: the count was made after the message was
+given. A service that acts and frees the channel at once could have it closed with the old count: done,
+and said not to be taken. It never showed in 2400 tries; with a pause of 3 ms put there on
+purpose, 400 times of 400, by the bridge and through a user's helper. Counted before now, and
+taken back if the message could not be given: too many is safe, too few is not.
+
 **Lesson.** "Never sent twice" needs that somebody says what was not delivered. And a protocol
 written down shows what its two only programs had agreed on without a word.

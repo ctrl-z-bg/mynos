@@ -91,7 +91,9 @@ that is not there: the two sides may close it at the same moment.
    (`time`, `clipboard`, the file services), others go on for as long as the caller likes. The
    description does not say which. So a message may cross a close on its way, and be given to
    nobody. The number in the close tells: with fewer messages taken than sent, the last ones were not
-   delivered, and may be sent again on a new channel. With as many, or no number, and no
+   delivered, and may be sent again on a new channel. **The number may be too many, never too
+   few**: a side counts a message before it gives it to the service, and takes it back only if it could not
+   give it; the service may act and close before the side that gave it goes on. With as many, or no number, and no
    answer: it may have been done (7).
 7. **The link falls**: every channel has ended. A request that was sent and not answered may
    have been done or not. **Nobody sends it again** by themselves: the program is told.
