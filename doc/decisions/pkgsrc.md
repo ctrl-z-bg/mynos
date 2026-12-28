@@ -607,6 +607,42 @@ the same code. i386 can run the generator the same way (i686 musl's
 loader); AArch64 needs qemu-user. Not published: pkgsrc packages go out on
 Cesare's word.
 
+## Categories (mynos-uu03)
+
+Cesare, 2026-12-28: pkgsrc's packages go into the index's categories, not
+all under Other. `ports/pkgsrc/categories`, the one table: a package's own
+line by name (python313, lua54, git-base, sqlite3: Programming; curl:
+Internet; lame, flac, mpg123: Multimedia; less, pkgin, pkg_install:
+System; zlib: Libraries, though the set has it); else, if it was asked for by name (its PKGPATH in
+`ports/pkgsrc/set`, which `build-set.sh` builds), its pkgsrc category's
+line, which each of pkgsrc's 47 categories has; else it is there because
+another needs it: Libraries, a new category, the last of index-2.1.json's
+list. `tools/pkg-build-pkgsrc.sh` gives each entry its `category` and
+`pkgsrc_category`, pkgsrc's own (the first part of its PKGPATH), so a
+package published later gets its place by itself. In the first
+publication's 57: 44 Libraries, 4 Programming, 3 System, 3 Multimedia, one
+each Internet, Emulators, Games. A package to publish later (Euterpe's LV2
+plugins) needs its line in `set`, or it goes to Libraries.
+`tools/pkg-publish.sh` keeps Libraries in 2.1's list when a publication
+brings no pkgsrc package; index.json, 1.0 and 2.0 do not get it.
+`PKGSRC_INDEX_ONLY=1` makes the index alone again from PKGSRC's entries:
+every archive must be in the release already with the same contents, and
+nothing is uploaded or deleted.
+
+A publication is a dry run first, in a copy of the clone: whatever stops
+that stops it before anything is uploaded. And an index that would lose a
+package of the previous one, by name and kind, stops it, the names said,
+unless `REMOVE` names them (Cesare's word: `REMOVE="dosbox"`, mynos-sn31);
+a name that changes between native and pkgsrc is not lost, a bytecode one
+gone while its native one stays is. The categories' first dry run, with a
+wrong PKG_SRC, would have stopped on euterpe and pdf.
+
+pkg: `pkgsrc_category` is read (`pkg search` and the Packages window's
+search find it; the window's sheet has a line "pkgsrc", and Libraries is
+closed at first). An older pkg ignores the field and shows Libraries as
+any category; the index alone brings the categories, with Update index,
+and the rest comes with the system.
+
 ## The choice
 
 **Decided (Cesare, 2026-12-26): pkgsrc**, the way Unix programs reach
