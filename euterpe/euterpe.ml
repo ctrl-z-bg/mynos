@@ -187,7 +187,6 @@ type st = {
   meter : Meter.t;
   meter_lock : Mutex.t;
   player : Play.t;
-  mutable master : float;
   mutable clipboard : clipboard option;
   lock : Mutex.t;                    (* the sources' table and the queues below *)
   mutable imported : (string * (Source.t, string) result) list;
@@ -297,7 +296,7 @@ let toggle_play st =
   else begin
     Mutex.protect st.meter_lock (fun () -> Meter.reset st.meter);
     Play.start st.player ~project:(fun () -> st.hist.now) ~read:(reader st) ~meter:st.meter
-      ~meter_lock:st.meter_lock ~master:(fun () -> st.master) ~from:st.playhead;
+      ~meter_lock:st.meter_lock ~master:(fun () -> (project st).master_gain) ~from:st.playhead;
     if st.player.Play.failed <> "" then st.status <- st.player.Play.failed
   end
 
@@ -353,13 +352,13 @@ let record_loop st (rc : recording) =
              let p = project st in
              (* (output slot i + lead plays the timeline from rstart + (i - i0) periods) *)
              let t = rc.t0 + (i - i0) * per in
-             if t >= 0 then Mix.render ~master:st.master ~st:mixst p (reader st) t per out
+             if t >= 0 then Mix.render ~master:p.master_gain ~st:mixst p (reader st) t per out
              else begin                              (* (a count-in before the start: silence, then the start) *)
                Array.fill out 0 (2 * per) 0.;
                if t + per > 0 then begin
                  let n = t + per in
                  let part = Array.make (2 * n) 0. in
-                 Mix.render ~master:st.master ~st:mixst p (reader st) 0 n part;
+                 Mix.render ~master:p.master_gain ~st:mixst p (reader st) 0 n part;
                  Array.blit part 0 out (2 * (per - n)) (2 * n)
                end
              end;
@@ -2046,9 +2045,9 @@ let draw_mixer ui st =
     Gfx.fill g x (y + 6) master_w (!mixer_h_r - 12) c_panel;
     Gfx.rect g x (y + 6) master_w (!mixer_h_r - 12) c_line;
     text ~bold:true g (x + 8) (y + 9) "Master";
-    let d = Float.max (-60.) (db_of st.master) in
+    let d = Float.max (-60.) (db_of p.master_gain) in
     let d' = knob ui (x + 24) (y + 60) 15 vol_param d in
-    if d' <> d then st.master <- (if d' <= -60. then 0. else gain_of_db d');
+    if d' <> d then st.hist <- { st.hist with now = { st.hist.now with master_gain = (if d' <= -60. then 0. else gain_of_db d') } };
     let pl, pr, s_, i_, tp = Mutex.protect st.meter_lock (fun () ->
         let r = (st.meter.Meter.peak_l, st.meter.Meter.peak_r, Meter.short_term st.meter, Meter.integrated st.meter,
                  Meter.true_peak_db st.meter) in
@@ -2069,9 +2068,9 @@ let draw_mixer ui st =
   Gfx.rect g x (y + 6) master_w (!mixer_h_r - 12) c_line;
   text ~bold:true g (x + 8) (y + 10) "Master";
   let fy = y + 34 and fh = !mixer_h_r - 72 in
-  let d = db_of st.master in
+  let d = db_of p.master_gain in
   let d' = fader ui (x + 12) fy fh (Float.max (-60.) d) in
-  if d' <> Float.max (-60.) d then st.master <- (if d' <= -60. then 0. else gain_of_db d');
+  if d' <> Float.max (-60.) d then st.hist <- { st.hist with now = { st.hist.now with master_gain = (if d' <= -60. then 0. else gain_of_db d') } };
   let pl, pr, m, s_, i_, pk, tp = Mutex.protect st.meter_lock (fun () ->
       let r = (st.meter.Meter.peak_l, st.meter.Meter.peak_r, Meter.momentary st.meter, Meter.short_term st.meter,
                Meter.integrated st.meter, Meter.peak_db st.meter, Meter.true_peak_db st.meter) in
@@ -3216,7 +3215,7 @@ let render_file ?(depth = Wav.Pcm24) ?(gain = 1.) st ~name a b k =
   let oc = Out_channel.open_bin name in
   output_string oc (Wav.header ~depth ~channels:2 ~rate:p.rate ~frames ());
   let doneb = ref 0 in
-  Mix.render_range ~master:(st.master *. gain) p read a b (fun buf n ->
+  Mix.render_range ~master:(p.master_gain *. gain) p read a b (fun buf n ->
       output_string oc (Wav.encode depth buf 0 (2 * n));
       doneb := !doneb + n;
       k (float !doneb /. float (max 1 frames)));
@@ -3235,7 +3234,7 @@ let render_mp3 ?(gain = 1.) st ~name ~title a b k =
           ~sample:Media.F32 ~rate:p.rate ~channels:2 oc in
       let doneb = ref 0 in
       (try
-         Mix.render_range ~master:(st.master *. gain) p read a b (fun buf n ->
+         Mix.render_range ~master:(p.master_gain *. gain) p read a b (fun buf n ->
              Media.encode enc (Wav.encode Wav.Float32 buf 0 (2 * n));
              doneb := !doneb + n;
              k (float !doneb /. float (max 1 frames)))
@@ -3491,7 +3490,7 @@ let measure_loudness st =
         let m = Meter.create p.rate in
         let read = reader st in
         let doneb = ref 0 in
-        Mix.render_range ~master:st.master p read a b (fun buf n ->
+        Mix.render_range ~master:p.master_gain p read a b (fun buf n ->
             Meter.feed m buf 0 n; doneb := !doneb + n; prog := float !doneb /. float (b - a));
         st.status <- Printf.sprintf "%s: %.1f LUFS integrated, true peak %.1f dBTP, peak %.1f dB"
             (if st.sel = None then "All" else "The selection") (Meter.integrated m) (Meter.true_peak_db m) (Meter.peak_db m))
@@ -3572,7 +3571,7 @@ let export_with st =
               | Some t ->
                 let m = Meter.create p.rate in
                 let doneb = ref 0 in
-                Mix.render_range ~master:st.master p (reader st) r.rstart r.rend (fun buf n ->
+                Mix.render_range ~master:p.master_gain p (reader st) r.rstart r.rend (fun buf n ->
                     Meter.feed m buf 0 n; doneb := !doneb + n; k (float !doneb /. float (max 1 len)));
                 before := !before + len;
                 let l = Meter.integrated m and tp = Meter.true_peak_db m in
@@ -4187,11 +4186,19 @@ let draw_picker ui st =
       | Some it -> st.picker <- None; ui.field <- 0; add_pick st pk.pwhere it
       | None -> ()
 
+(* the project as the frame began; when the last step for changes made
+   with no button held was taken (and what it kept): turns of the wheel
+   less than 0.8 s apart one step (not when another step came between) *)
+let frame_proj = ref (empty 48000)
+let free_at = ref 0.
+let free_top = ref (empty 48000)
+
 (* a gesture one undo step: sliders, faders, knobs change the project as
    they move (no step each move); when the button comes up, a change no
    step was taken for gets one, back to how it was at the press *)
 let gesture_begin (ui : Gui.ui) st =
-  if ui.presses <> st.press_seen then (st.press_seen <- ui.presses; st.press_proj <- project st)
+  if ui.presses <> st.press_seen then (st.press_seen <- ui.presses; st.press_proj <- project st);
+  frame_proj := project st
 
 let gesture_undo (ui : Gui.ui) st =
   let down = ui.buttons land 1 <> 0 in
@@ -4204,6 +4211,24 @@ let gesture_undo (ui : Gui.ui) st =
       | _ -> false in
     if h.now != st.press_proj && not taken then
       st.hist <- { h with before = st.press_proj :: h.before; after = [] }
+  end
+  (* a change with no button held (the wheel on a knob, a plugin's own
+     window, the keys) no step was taken for: one, back to the frame's
+     beginning; joined to the last such if it came less than 0.8 s after
+     it and nothing else since *)
+  else if not down && not st.was_down then begin
+    let h = st.hist in
+    let fp = !frame_proj in
+    if h.now != fp then begin
+      let taken = match h.before with b :: _ -> b == fp | [] -> false in
+      let undone = match h.after with a :: _ -> a == fp | [] -> false in
+      if not taken && not undone then begin
+        let t = Unix.gettimeofday () in
+        let joined = t -. !free_at < 0.8 && (match h.before with b :: _ -> b == !free_top | [] -> false) in
+        if not joined then (st.hist <- { h with before = fp :: h.before; after = [] }; free_top := fp);
+        free_at := t
+      end
+    end
   end;
   st.was_down <- down
 
@@ -4337,7 +4362,7 @@ let sources_of st =
 
 let write_project st path =
   let states eid = match Fx.profile eid with Some p -> Some (Fx.profile_to_string p) | None -> Clap.current_state eid in
-  let text = Project.to_string ~master:st.master ~states (project st) (sources_of st) in
+  let text = Project.to_string ~master:(project st).master_gain ~states (project st) (sources_of st) in
   let tmp = path ^ ".part" in
   Out_channel.with_open_bin tmp (fun oc -> output_string oc text);
   Sys.rename tmp path
@@ -4376,7 +4401,9 @@ let open_project st path =
     Clap.reset_states (List.filter (fun (_, s) -> Fx.profile_of_string s = None) states);
     List.iter (fun (e, s) -> match Fx.profile_of_string s with Some p -> Fx.set_profile e p | None -> ()) states;
     Mutex.protect st.lock (fun () -> Hashtbl.reset st.sources);
-    st.hist <- start p; st.saved <- p; st.autosaved <- p; st.master <- master; st.path <- Some path;
+    let p = { p with master_gain = master } in
+    frame_proj := p;
+    st.hist <- start p; st.saved <- p; st.autosaved <- p; st.path <- Some path;
     st.sel <- None; st.sel_tracks <- []; st.sel_clips <- []; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0;
     st.reopen_left <- List.length srcs;
     st.status <- Printf.sprintf "Opening %s: %d sources" (Filename.basename path) (List.length srcs);
@@ -4510,7 +4537,7 @@ let () =
   let p, sources = if args = [ "--demo" ] then demo () else (empty 48000, Hashtbl.create 8) in
   let st = { hist = start p; sources; zoom = 1.; first = 0; sel = None; sel_tracks = []; selecting = None;
              playhead = 0; playing = None; play_from = 0; status = (if args = [ "--demo" ] then "demo: no sound" else "");
-             meter = Meter.create p.rate; meter_lock = Mutex.create (); player = Play.make (); master = 1.;
+             meter = Meter.create p.rate; meter_lock = Mutex.create (); player = Play.make ();
              clipboard = None; lock = Mutex.create (); imported = []; importing = []; job = None;
              strip_levels = Hashtbl.create 16;
              splash = Option.map (fun i -> (i, Unix.gettimeofday () +. 3.5)) (load_splash ());
@@ -4569,7 +4596,7 @@ let () =
         ui.mx <- -10000; ui.my <- -10000; ui.press <- (-1, -1); ui.clicked <- false; ui.wheel <- 0
       end;
       List.iter (fun f -> st.status <- f) (Clap.take_failures ());
-      (let p = project st in let p' = fit_plugins p in if p' != p then st.hist <- { st.hist with now = p' });
+      (let p = project st in let p' = fit_plugins p in if p' != p then (st.hist <- { st.hist with now = p' }; frame_proj := p'));
       (* the plugins' windows: what was turned there, into the project (an
          undo step for the first change after a quiet second) *)
       if Hashtbl.length Clap.windows > 0 then begin
@@ -4799,7 +4826,8 @@ let () =
          let p = empty 48000 in
          Mutex.protect st.lock (fun () -> Hashtbl.reset st.sources);
          Clap.reset_states [];
-         st.hist <- start p; st.saved <- p; st.autosaved <- p; st.path <- None; st.master <- 1.;
+         frame_proj := p;
+         st.hist <- start p; st.saved <- p; st.autosaved <- p; st.path <- None;
          st.sel <- None; st.sel_clips <- []; st.sel_fx <- None; st.sends_for <- None; st.playhead <- 0
        | Some (0, 9) -> Gui.open_file_picker ~title:"Open a project" ~dir:Source.home ~filter:(fun n -> Filename.check_suffix n ".eut") 5
        | Some (0, 10) -> save st

@@ -175,6 +175,17 @@ Named for the muse of music, as MyNOS's programs are for the myths
   right edge it turns the page, the playhead 2% in; out of view, back to
   it; not while a button is held), in Options and kept: seen paging
   from 0:07-0:09 to 0:11.7-0:14 as it played.
+- **Undo for everything** (the owner's, 2026-12-28; mynos-dchy.37):
+  every edit and each gesture (a fader, knob or slider from press to
+  release) was one step; three things escaped. The master's fader is in
+  the project now (Edit.project.master_gain, saved as before): undone,
+  and it marks the project changed. A change made with no button held
+  (the wheel on a knob or encoder, a plugin's own window, a key) that no
+  step was taken for gets one at the frame's end, back to how the frame
+  began; such changes less than 0.8 s apart are one step, unless another
+  came between. What Euterpe changes by itself (plugins' settings fitted
+  to their parameters) is not a step. Checked in QEMU: two turns of an
+  encoder undone one by one, the master's undone.
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with

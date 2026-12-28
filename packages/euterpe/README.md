@@ -142,6 +142,9 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   names, or the bar at the right) when they do not all fit. While it
   plays or records, the view follows the playhead a page at a time
   (Options, Follow the playhead while playing).
+- **Undo** (Ctrl+Z, Ctrl+Y) takes back everything you change: edits,
+  each move of a fader or knob, a turn of the wheel on one, the master's
+  volume, a plugin's settings changed in its own window.
 - **Several cores:** the tracks, the buses and FX returns are mixed side
   by side on all the processor's cores (up to 8), and playing,
   recording and the background jobs (export, stretch, align) each run on
