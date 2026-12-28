@@ -382,7 +382,7 @@ static JSValue console_print(JSContext * cx, JSValueConst this, int argc, JSValu
   return JS_UNDEFINED;
 }
 
-/* ---- the profiler (mynos-3a9g.89): while /home/user/jsd-profile exists, at
+/* ---- the profiler (mynos-3a9g.89): while /etc/drivers/jsd-profile exists, at
    each interrupt poll (every 10 000 steps of the interpreter) the time
    since the last one, less what the DOM's calls waited, goes to the
    function running (self) and to each one on the stack (inclusive);
@@ -554,7 +554,7 @@ static int by_incl(const void * a, const void * b)
   return x < y ? 1 : x > y ? -1 : 0;
 }
 
-/* every 10 s: told (if on), emptied; on or off as /home/user/jsd-profile is */
+/* every 10 s: told (if on), emptied; on or off as /etc/drivers/jsd-profile is */
 static void prof_tick_(void)
 {
   long long t = now_us();
@@ -602,7 +602,7 @@ static void prof_tick_(void)
   if (pfuncs) memset(pfuncs, 0, PROF_FUNCS * sizeof *pfuncs);
   if (psites) memset(psites, 0, PROF_SITES * sizeof *psites);
   memset(pkinds, 0, sizeof pkinds);
-  prof_on = access("/home/user/jsd-profile", F_OK) == 0;
+  prof_on = mynos_switch("jsd-profile", NULL, 0) != NULL;
   if (prof_on && !pfuncs) pfuncs = calloc(PROF_FUNCS, sizeof *pfuncs);
   if (prof_on && !psites) psites = calloc(PROF_SITES, sizeof *psites);
   if (!pfuncs) prof_on = 0;

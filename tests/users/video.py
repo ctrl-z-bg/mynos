@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """video.py: a video at another user's desktop on the display controller's
 layers (mynos-t6ra.9, doc/decisions/users.md): the layer is the main displayd's, the
-holes ale's displayd's. No controller here: /home/user/testlayers has the main
+holes ale's displayd's. No controller here: /etc/drivers/testlayers has the main
 displayd show a layer as a colour, ff00fe. The window and its layer are of a program
 of ale's; the pictures come from another's, as mediad's do.
 Lines "users: ... ok" or "FAIL". The machine: machine.py."""
@@ -9,7 +9,7 @@ from machine import *
 
 H = {"cesare": "$2b$10$TndZ3xxqRUPjLN6CxC78t.pyNbb2t3m3684ZKrWQyizZ9GUyYjRJy", "ale": "$2b$10$E7xDs96WRU4XmNb1QY0aj.blfl74Xz2F8tATruV4WiGzDjSk.mq9."}
 m = Machine(disk({"etc/users": "cesare 1000 /home/user admin,shared\nale 1001 /home/ale shared\nnext 1002\n", "etc/secrets/users": "".join("%s %s\n" % x for x in H.items()),
-                  "home/user/testlayers": "", "local/bin/vlayer": Path("tests/vlayer/vlayer")}, ["home/ale"]), 5)
+                  "etc/drivers/testlayers": "", "local/bin/vlayer": Path("tests/vlayer/vlayer")}, ["home/ale", "etc/drivers"]), 5)
 answers("ale", "ale-demo")
 m.keys("gui\\n"); time.sleep(20 * slow)
 def key(a): p = a[2]; return sum(1 for i in range(0, len(p), 3 * 5) if p[i:i + 3] == b"\xff\x00\xfe") * 5

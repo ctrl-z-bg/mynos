@@ -66,7 +66,7 @@ rm -rf "$w"; mkdir -p "$w" "$(dirname "$out")"
 # page and viewer.byte in /home/user, /etc/autostart running the program
 # at boot (both named vncd: displayd gives the keys and the pointer to
 # that one only, mynos-ljp7): the stick does the round by itself; ROUND_SWITCHES, files for
-# /home/user (igfxwindows...) that the round wants from the first boot
+# /etc/drivers (igfxwindows...; round...: /home/user) that the round wants from the first boot
 round=
 if [ "${ROUND:-0}" = 1 ]; then
   for f in tests/hwround/hwround.byte tests/hwround/long2.html tests/viewer/viewer.byte; do
@@ -301,13 +301,16 @@ PY
   mcopy -i \$img $w/README.TXT ::/README.TXT
   if [ -n '$round' ]; then
     mcopy -i \$img $w/round/autostart ::/etc/autostart
-    mmd -i \$img ::/home/user/round ::/home/user/viewer
+    mmd -i \$img ::/home/user/round ::/home/user/viewer ::/etc/drivers
     mcopy -i \$img tests/hwround/hwround.byte ::/home/user/round/vncd.byte
     mcopy -i \$img tests/viewer/viewer.byte ::/home/user/viewer/vncd.byte
     mcopy -i \$img tests/hwround/long2.html ::/home/user/
     # (the camera's check: camwatch, the x86-64's, if built)
     [ -f $t/tests/camera/camwatch ] && mcopy -i \$img $t/tests/camera/camwatch ::/home/user/camwatch
-    for s in ${ROUND_SWITCHES:-}; do mcopy -i \$img $w/round/\$s ::/home/user/\$s; done
+    for s in ${ROUND_SWITCHES:-}; do      # (round...: the round's own; the others the drivers')
+      case \$s in round*) to=home/user ;; *) to=etc/drivers ;; esac
+      mcopy -i \$img $w/round/\$s ::/\$to/\$s
+    done
   fi
   if [ -n '$iwlfw$ralfw' ]; then
     mmd -i \$img ::/local/firmware ::/local/firmware/wifi

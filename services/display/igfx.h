@@ -30,7 +30,7 @@ void igfx_backlight_dark(int on);
 void igfx_session(void);
 
 /* the screen in two buffers, flipped at the frame's start (tear-free,
-   paced: mynos-gx3x's PCs, as the Pis' lists): with /home/user/igfxflip,
+   paced: mynos-gx3x's PCs, as the Pis' lists): with /etc/drivers/igfxflip,
    on a linear screen of fbw pixels a row, h rows, its pixels at fb: 0,
    else -1 (displayd writes fb as before) */
 int igfx_flip_init(unsigned int * fb, int fbw, int h);

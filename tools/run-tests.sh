@@ -202,7 +202,7 @@ if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
     # after the other they took 54 minutes on AArch64)
     two_done="$tmp/two-taken"; mkdir -p "$two_done"
     two_worker() {   # PORT: the next test nobody has taken, till there is none
-        for t in switch calls lock window desks two doors machines openings video modes convert power first nodisk; do
+        for t in switch calls lock window desks two doors machines openings video modes convert power switches first nodisk; do
             mkdir "$two_done/$t" 2>/dev/null || continue
             USERS_PORT=$1 EXT2= timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-fat" 2>&1 & t1=$!
             USERS_PORT=$(($1 + 10)) EXT2=1 timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-ext2" 2>&1 & t2=$!
@@ -211,7 +211,7 @@ if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
     }
     two_worker 47260 & w1=$!; two_worker 47280 & w2=$!; two_worker 47300 & w3=$!
     wait $w1 $w2 $w3 || true
-    for t in switch calls lock window desks two doors machines openings video modes convert power first nodisk; do
+    for t in switch calls lock window desks two doors machines openings video modes convert power switches first nodisk; do
         cat "$tmp/$t-fat" "$tmp/$t-ext2" >> "$part"
     done
 else echo "users: NOT RUN: no packages built, or no ssh" >> "$part"; fi
@@ -3979,6 +3979,7 @@ for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
     expect "users: $d: modes: done, 0 failed"
     expect "users: $d: convert: done, 0 failed"
     expect "users: $d: power: done, 0 failed"
+    expect "users: $d: switches: done, 0 failed"
     expect "users: $d: desks: done, 0 failed"
     expect "users: $d: first: done, 0 failed"
     expect "users: $d: nodisk: done, 0 failed"

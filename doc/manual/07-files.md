@@ -92,6 +92,16 @@ directory**: `cd` without a directory goes there. MyNOS's
 web server, `httpd`, shows the files of `/var/www` to a browser
 (chapter 9).
 
+**The drivers' switches** are files of `/etc/drivers`: a name turns something
+of a driver on or off, for a machine that needs it (`noradeon`, the
+firmware's picture kept on a Radeon; `igfxwindows`; `athnoht`...). They are
+the machine's, so an administrator makes them: `mkdir /etc/drivers`, then
+`touch /etc/drivers/noradeon`, and `rm` to go back; the Settings window
+has the display's. They are read when the driver, the graphical session or
+the network starts. On a disk from before they may be in the first user's
+home: they still count there, if `/etc/drivers` has none of that name, and
+the log says where to move them.
+
 ## 7.5 Paths and the current directory
 
 A file is named by its **path**. A path that starts with `/` is

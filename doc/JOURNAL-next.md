@@ -6157,3 +6157,19 @@ were first taken without KVM=1, believed to be with it (the container had been g
 /dev/kvm, QEMU had not been told), and gave fatfs half a second a file in a folder of
 2000 names, where under KVM 900 names cost 18 ms (mynos-kn86); and the test, quick when
 emulated, ran out of its time under KVM.
+
+## 2026-12-28 — The drivers' switches: whose are they? (mynos-t6ra.14)
+
+**Symptom.** With two users, ale's Settings window wrote `igfxwindows` in her home, and
+nothing changed: the driver looks in the first user's.
+
+**Cause.** Twenty switches of displayd, jsd, athd and rt2860d were files of `/home/user`, from
+when there was one person and one place that could be written.
+
+**Repair.** They are the machine's: `/etc/drivers/NAME`, an administrator's. A disk in use
+may have them in the old place, so that is looked at second, and said once in the
+log. One function of libmynos, `mynos_switch`, in the place of a `stat` with a path in each
+driver; three copies of the reading of a word went with it.
+
+**Not tried.** The cards: that the file is found is checked (tests/users/switches.py), what
+a Radeon or an Atheros does with it is as it was.

@@ -30,7 +30,7 @@
  * display buffer was shared); then it is the pointer (displayd draws its
  * own no more: a move is a register, not a redraw), else all goes back as
  * the firmware left it and displayd draws the pointer. A file
- * /home/user/noigfx turns all of it off.
+ * /etc/drivers/noigfx turns all of it off.
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -334,7 +334,7 @@ void igfx_cursor_hide(void)
 
    Gemini Lake on by default (the BMAX Y11). Kaby Lake's class (display
    version 9 with NV12: Kaby, Coffee, Whiskey, Comet, Amber Lake; UHD
-   620/630: mynos-ea1p) with "on" in /home/user/igfxvideo, untested yet:
+   620/630: mynos-ea1p) with "on" in /etc/drivers/igfxvideo, untested yet:
    its colour conversion and alpha in PLANE_CTL (no PLANE_COLOR_CTL), the
    NV12 clock gating workaround (#0827: CLKGATE_DIS_PSL's DUPS1/DUPS2),
    SAGV off through the pcode while a video shows (level 0 watermarks
@@ -372,7 +372,7 @@ void igfx_cursor_hide(void)
 
 static int vid_ok, vid_on, vid_scaler = -1, vid_glk;
 static int vid_v9;                                 /* (Kaby Lake's class: display version 9) */
-/* (PROBE, the Y11's underrun: /home/user/igfxvideo's first word: "desktop",
+/* (PROBE, the Y11's underrun: /etc/drivers/igfxvideo's first word: "desktop",
    only the desktop moved to plane 2, plane 1 off; "rgb", plane 1 the
    desktop's own picture through the scaler at the video's rectangle;
    "nv12", the video's switch; "all", the three in turn at one video; each
@@ -1054,16 +1054,15 @@ static const struct vl_ops lift_ops = { "Intel's planes (Skylake's class)", VL_N
 
 /* the windows' slots (LIFT_PLANES x 8 MB of the GTT, 256 KB aligned)
    below entry top; off until the owner has seen them on the machine:
-   /home/user/igfxwindows turns them on (mynos-pw9k; Skylake's class
+   /etc/drivers/igfxwindows turns them on (mynos-pw9k; Skylake's class
    mynos-7aji, not yet seen on one) */
 static void lift_init(unsigned int top)
 {
-  struct stat st;
   unsigned int k;
   /* (a page of entries, 512, aligned: the mapping's; 2 MB of the GTT's
      space, past the surfaces' 256 KB) */
   lift_gtt_first = (top - LIFT_SLOTS * LIFT_SLOT_PAGES) & ~511u;
-  if (stat("/home/user/igfxwindows", &st) != 0) { say("windows: not on planes (no /home/user/igfxwindows)\n"); return; }
+  if (!mynos_switch("igfxwindows", NULL, 0)) { say("windows: not on planes (no /etc/drivers/igfxwindows)\n"); return; }
   if (!(lift_gtt = mynos_mapPhysical(gtt_base + (unsigned long)lift_gtt_first * 8, LIFT_SLOTS * LIFT_SLOT_PAGES * 8 / 4096))) {
     say("windows: the GTT's entries not mapped: not on planes\n");
     return;
@@ -1084,7 +1083,7 @@ static void lift_init(unsigned int top)
    displayd composes into its own copy, then copies what changed into the
    screen the display scans: a copy across the scan line tears, and a
    program is answered before its frame is on the screen. With
-   /home/user/igfxflip: a second buffer (contiguous memory, mapped in the
+   /etc/drivers/igfxflip: a second buffer (contiguous memory, mapped in the
    GTT below the windows' and the video's slots, the firmware's stride),
    the copy into the one not shown, plane 1's surface flipped to it (taken
    at the next frame's start); before the next copy the flip waited for
@@ -1106,11 +1105,10 @@ static void flip_wait(void)
 
 int igfx_flip_init(unsigned int * fb, int fbw, int h)
 {
-  struct stat st;
   unsigned long phys;
   unsigned int pages, k;
   void * b;
-  if (pipe < 0 || g7 || stat("/home/user/igfxflip", &st) != 0) return -1;
+  if (pipe < 0 || g7 || !mynos_switch("igfxflip", NULL, 0)) return -1;
   if (flip_ok) {                                   /* (a new session: from the firmware's again) */
     flip_cur = 0; flip_pending = 0; flip_held = 0; flip_full = 1;
     return 0;
@@ -1197,7 +1195,7 @@ static void vid_init(int w, int h)
 {
   unsigned int ctl = rd(PLANE_CTL(pipe)), k;
   int id;
-  struct stat st;
+  char word[16];
   {                                      /* (planes 2 to 4 left on by a displayd before, ended without
                                             taking them back: on our GTT slots only, off) */
     unsigned long long hi = (unsigned long long)(gtt_entries - 512) * 4096u;   /* (the GTT's 4 GB: 64 bits) */
@@ -1212,14 +1210,11 @@ static void vid_init(int w, int h)
     }
   }
   vid_glk = device == 0x3184 || device == 0x3185;
-  /* (Kaby Lake's class: with "on" in /home/user/igfxvideo, untested yet:
+  /* (Kaby Lake's class: with "on" in /etc/drivers/igfxvideo, untested yet:
      not Skylake (19xx) nor Apollo Lake (lp), which have no NV12) */
-  if (!vid_glk && !lp && (device & 0xFF00) != 0x1900 && stat("/home/user/igfxvideo", &st) == 0) {
-    FILE * f = fopen("/home/user/igfxvideo", "r");
-    char word[16] = "";
-    if (f) { if (fscanf(f, "%15s", word) != 1) word[0] = 0; fclose(f); }
+  if (!vid_glk && !lp && (device & 0xFF00) != 0x1900 && mynos_switch("igfxvideo", word, sizeof word)) {
     vid_v9 = !strcmp(word, "on");
-    if (vid_v9) say("video: Kaby Lake's class (%04x), \"on\" in /home/user/igfxvideo: video layers tried (untested)\n", device);
+    if (vid_v9) say("video: Kaby Lake's class (%04x), \"on\" in /etc/drivers/igfxvideo: video layers tried (untested)\n", device);
   }
   if (!vid_glk && !vid_v9) {
     /* (Skylake's class, display version 9: windows on its spare planes,
@@ -1235,14 +1230,11 @@ static void vid_init(int w, int h)
     return;
   }
   /* on by default (the owner's word, 2026-12-17: three clean rounds on
-     the Y11); /home/user/igfxvideo, if there: "off" turns the layers off,
+     the Y11); /etc/drivers/igfxvideo, if there: "off" turns the layers off,
      "desktop", "rgb", "nv12" or "all" tries the switch in part, then
      undoes it (the probes, for another chip) */
-  if (stat("/home/user/igfxvideo", &st) == 0) {
-    FILE * f = fopen("/home/user/igfxvideo", "r");
-    char word[16] = "";
-    if (f) { if (fscanf(f, "%15s", word) != 1) word[0] = 0; fclose(f); }
-    if (!strcmp(word, "off")) { say("video: off (\"off\" in /home/user/igfxvideo)\n"); return; }
+  if (mynos_switch("igfxvideo", word, sizeof word)) {
+    if (!strcmp(word, "off")) { say("video: off (\"off\" in /etc/drivers/igfxvideo)\n"); return; }
     vid_diag = !strcmp(word, "desktop") ? 1 : !strcmp(word, "rgb") ? 2 : !strcmp(word, "nv12") ? 3 : !strcmp(word, "all") ? 4 : 0;
     if (vid_diag) say("video: PROBE mode \"%s\": the switch tried in part, then undone\n", word);
   }
@@ -1632,12 +1624,9 @@ static const struct vl_ops g7v_ops = { "Ivy Bridge's sprite", VL_YUYV, g7v_layer
 static void g7v_init(int w, int h)
 {
   unsigned int wm0 = rd(WM0_PIPE_ILK(pipe)), k;
-  struct stat st;
-  if (stat("/home/user/igfxvideo", &st) == 0) {
-    FILE * f = fopen("/home/user/igfxvideo", "r");
-    char word[16] = "";
-    if (f) { if (fscanf(f, "%15s", word) != 1) word[0] = 0; fclose(f); }
-    if (!strcmp(word, "off")) { say("video: off (\"off\" in /home/user/igfxvideo)\n"); return; }
+  char word[16];
+  if (mynos_switch("igfxvideo", word, sizeof word)) {
+    if (!strcmp(word, "off")) { say("video: off (\"off\" in /etc/drivers/igfxvideo)\n"); return; }
   }
   {                                      /* (a displayd before, ended without taking it back: the TravelMate 2026-12-21) */
     unsigned int top = (gtt_entries - 1024 - VID_SLOTS * VID_SLOT_PAGES) & ~1023u, lo = (top - 2 * G7L_PAGES) & ~1023u;
@@ -1661,9 +1650,9 @@ static void g7v_init(int w, int h)
   g7_w = w; g7_h = h;
   g7v_ok = 1;
   /* the window's slot: 2048 entries below the video's. Off until the
-     owner has seen it: /home/user/igfxwindows turns it on (mynos-pw9k) */
+     owner has seen it: /etc/drivers/igfxwindows turns it on (mynos-pw9k) */
   g7l_first = (g7v_first - 2 * G7L_PAGES) & ~1023u;
-  if (stat("/home/user/igfxwindows", &st) != 0) say("windows: not on the sprite (no /home/user/igfxwindows)\n");
+  if (!mynos_switch("igfxwindows", NULL, 0)) say("windows: not on the sprite (no /etc/drivers/igfxwindows)\n");
   else if ((g7l_gtt = mynos_mapPhysical(gtt_base + (unsigned long)g7l_first * 4, 2 * G7L_PAGES * 4 / 4096))) {
     for (k = 0; k < 2 * G7L_PAGES; k++) g7l_saved[k] = g7l_gtt[k];
     g7l_ok = 1;
@@ -1753,12 +1742,11 @@ int igfx_init(int w, int h)
   unsigned int id = pci_read32(0, 2, 0, 0), class = pci_read32(0, 2, 0, 8) >> 16;
   unsigned int ggc, gms, l;
   unsigned long bar0;
-  struct stat st;
   int p;
   trace_off = 1;                                /* (until it is an Intel Gen9) */
   if ((id & 0xFFFF) != 0x8086 || class != 0x0300) return -1;
-  if (stat("/home/user/noigfx", &st) == 0) {              /* (the way back, if it shows wrong) */
-    mynos_log("displayd: Intel graphics: off (/home/user/noigfx)\n");
+  if (mynos_switch("noigfx", NULL, 0) != NULL) {              /* (the way back, if it shows wrong) */
+    mynos_log("displayd: Intel graphics: off (/etc/drivers/noigfx)\n");
     return -1;
   }
   device = id >> 16;

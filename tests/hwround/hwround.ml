@@ -387,7 +387,7 @@ let video_whole () =
 
 (* where displayd's frame time goes (the media session's, mynos-6hp8:
    before a GPU's copy engine takes the copy into the screen): with
-   /home/user/displaytimes displayd logs every 10 s its frames, the time
+   /etc/drivers/displaytimes displayd logs every 10 s its frames, the time
    composing and the time copying into the screen. For 30 s each: a
    window dragged about, the video playing, a page scrolled; then 11 s
    still and the pointer nudged, so the stage's last lines come out (they
@@ -410,7 +410,7 @@ let memory_lines () =
     (log_lines_from 0 "Memory types:" @ log_lines_from 0 "displayd: memory:")
 
 let display_times ?(label = "") () =
-  if exists "/home/user/displaytimes" then begin
+  if (exists "/etc/drivers/displaytimes" || exists "/home/user/displaytimes") then begin
     let lines_since from =
       let b = Buffer.create 4096 in
       let rec read pos =
@@ -560,7 +560,7 @@ let step name f =
 
 (* athd's refinements, one by one (mynos-u03m): round 6 found the
    TravelMate's network crawling with them all and fine with
-   /home/user/athlegacy (athd as it was: legacy rates, CCMP on the host).
+   /etc/drivers/athlegacy (athd as it was: legacy rates, CCMP on the host).
    On a machine whose Wi-Fi is athd's the round works with athlegacy
    (Ariadne and nettools installed, the speed measured), then measures the
    refinements all on, and some taken away alone (athnoqos,
@@ -579,7 +579,7 @@ let rejoin () =
 let switches = [ "athlegacy"; "athnoht"; "athnosgi"; "athswccmp"; "athnoampdu"; "athlegacytx"; "athnoqos" ]
 let set_switches on =
   List.iter (fun s ->
-      let f = "/home/user/" ^ s in
+      let f = "/etc/drivers/" ^ s in
       if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
       else (try Sys.remove f with Sys_error _ -> ())) switches
 
@@ -623,7 +623,7 @@ let athd_each () =
 let rt_switches = [ "rtht"; "rtba"; "rtlegacy"; "rtnotune" ]
 let set_rt on =
   List.iter (fun s ->
-      let f = "/home/user/" ^ s in
+      let f = "/etc/drivers/" ^ s in
       if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
       else (try Sys.remove f with Sys_error _ -> ())) rt_switches
 
@@ -800,6 +800,7 @@ let remote () =
 
 let () =
   log "started (hwround, mynos-eblt)";
+  (try Sys.mkdir "/etc/drivers" 0o755 with Sys_error _ -> ());       (* (the switches' place) *)
   step "the memory types" memory_lines;
   step "viewer.byte" viewer_test;
   (* then gui's session, Ariadne installed while it opens *)
@@ -820,21 +821,21 @@ let () =
       List.iter (fun l -> log "memory: %s" (String.trim l)) (log_lines_from 0 "displayd: memory:"));
   (* the media session's: displayd's frame times again in a second
      session with a switch file (read at a session's start), then a
-     session without it: /home/user/dmaback (displayd's back buffer in
+     session without it: /etc/drivers/dmaback (displayd's back buffer in
      DMA memory: the ASUS's drag 5x faster with it, round 15), and the
-     Radeon's DMA engine (/home/user/radeondma: parked after round 15,
+     Radeon's DMA engine (/etc/drivers/radeondma: parked after round 15,
      the engine never fetched and the display's updates stayed stuck;
      only with /home/user/roundradeondma) *)
   let again_with sw =
     log "%s: on, a second session" sw;
-    Out_channel.with_open_bin ("/home/user/" ^ sw) (fun _ -> ());
+    Out_channel.with_open_bin ("/etc/drivers/" ^ sw) (fun _ -> ());
     close_viewer ();
     (try Display.call (disp ()) Display.Stop with _ -> ());
     Mynos.sleep 3.;
     ignore (sh_spawn "gui");
     step ("the session, " ^ sw) (fun () -> ignore (session ()); describe sw);
     step ("displayd's frame times, " ^ sw) (fun () -> display_times ~label:sw ());
-    (try Sys.remove ("/home/user/" ^ sw) with Sys_error _ -> ());
+    (try Sys.remove ("/etc/drivers/" ^ sw) with Sys_error _ -> ());
     log "%s: taken away, the session again" sw;
     close_viewer ();
     (try Display.call (disp ()) Display.Stop with _ -> ());
@@ -843,7 +844,7 @@ let () =
     step ("the session, after " ^ sw) (fun () -> ignore (session ()); describe ("after " ^ sw)) in
   let radeon = try let _, can, _ = Display.backend ~display:(disp ()) () in
       List.exists (fun c -> contains c "mynos-6hp8") can with _ -> false in
-  if exists "/home/user/displaytimes" then begin
+  if (exists "/etc/drivers/displaytimes" || exists "/home/user/displaytimes") then begin
     (* (the back buffer's memory: noise, the QEMU checks of 2026-12-23;
        only with /home/user/roundbacks) *)
     if exists "/home/user/roundbacks" then again_with "dmaback";
@@ -854,14 +855,14 @@ let () =
     with _ -> false in
   if gemini then begin
     log "igfxflip: on, a second session";
-    Out_channel.with_open_bin "/home/user/igfxflip" (fun oc -> output_string oc "\n");
+    Out_channel.with_open_bin "/etc/drivers/igfxflip" (fun oc -> output_string oc "\n");
     close_viewer ();
     (try Display.call (disp ()) Display.Stop with _ -> ());
     Mynos.sleep 3.;
     ignore (sh_spawn "gui");
     step "the second session" (fun () -> stage "second session, igfxflip");
     step "the dark, igfxflip" (fun () -> dark (); describe "igfxflip, after the dark");
-    (try Sys.remove "/home/user/igfxflip" with Sys_error _ -> ());
+    (try Sys.remove "/etc/drivers/igfxflip" with Sys_error _ -> ());
     log "igfxflip: taken away (the next boot without it)"
   end;
   close_viewer ();                  (* (the top bar no more REMOTE) *)

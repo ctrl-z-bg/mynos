@@ -5857,3 +5857,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   without room or interrupted, nothing of it stays, and an older version is kept where it
   can be. python313 (46.7 MB) installed by pkg on the i386, and its check run.
   tests/pkgbig, i386, FAT and ext2; tests/gunzip on the host.
+- **2026-12-28** — (branch `switches`) The drivers' switches (`noradeon`, `igfxwindows`,
+  `athnoht`, `rtobsd`...) are the machine's: `/etc/drivers/NAME`, an administrator's to
+  change (mynos-t6ra.14, doc/decisions/users.md); a disk from before keeps its own in the
+  first user's home, looked at second and said in the log. One function, `mynos_switch`
+  (libmynos), in displayd, jsd, athd and rt2860d; the Settings window writes them there.
+  tests/users/switches.py. The cards themselves (Radeon, Intel, Atheros, Ralink): not tried.

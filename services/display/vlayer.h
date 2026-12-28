@@ -124,7 +124,7 @@ struct vl_ops {
 /* the backend now in use (its init succeeded), or NULL: none */
 void vl_use(const struct vl_ops * ops);
 
-/* no controller, for the tests (/home/user/testlayers): the layers show nothing,
+/* no controller, for the tests (/etc/drivers/testlayers): the layers show nothing,
    and their holes are a colour, 0xFF00FE, that a picture of the screen has */
 void vl_test(void);
 
