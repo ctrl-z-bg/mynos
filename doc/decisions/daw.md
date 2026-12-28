@@ -152,7 +152,11 @@ Named for the muse of music, as MyNOS's programs are for the myths
   (the checkout's own tree, the dev container, the i686 musl cross
   compilers; vst3host's bundles in Contents/i386-linux), and so do xlibs
   (meson's x86), guitarix-lv2 (SSE2) and mda-vst3: their packages have
-  an i386 archive. Checked on i386 MyNOS (QEMU, KVM): pkg installed
+  an i386 archive (guitarix's and xlibs' once pkg on the i386 took
+  archives past 16 MB, mynos-7wqy.44: mynos-dchy.35; checked on i386
+  MyNOS: Euterpe native, guitarix's Tube Screamer through lv2host took a
+  tone from -15.5 to -23.2 LUFS, and its own window opened, drawn
+  through xlibs and Xmynos). Checked on i386 MyNOS (QEMU, KVM): pkg installed
   euterpe (compiled), euterpe-hosts and mda-vst3; a tone through mda
   Degrade in vst3host measured -14.7 LUFS, peak -14.1 dB, against the
   tone's own -15.5 LUFS, -14.75 dB (its name in the strip: the scan
@@ -186,6 +190,28 @@ Named for the muse of music, as MyNOS's programs are for the myths
   came between. What Euterpe changes by itself (plugins' settings fitted
   to their parameters) is not a step. Checked in QEMU: two turns of an
   encoder undone one by one, the master's undone.
+- **What it costs the display** (the owner's, 2026-12-28: "TOO MUCH";
+  mynos-dchy.38; found by the Js and browser optimizations session):
+  Gui.run without ~back damaged the whole window each 0.05 s tick, so
+  displayd copied 1360 x 840 pixels ~17 times a second, playing or not.
+  Now ~back (only the changed 16-row bands go) and ~settle 0.25 (idle
+  ticks spaced out). The Pi 500, natively, two 90 s tracks, three runs
+  each, share of a core, displayd + Euterpe: stopped 18.5 + 8.5 before,
+  0.1 + 2.2 after; playing 19 + 15 before, 11.6 + 19.7 after (Gui's
+  compare of frames is Euterpe's now; the 1-pixel playhead the whole
+  height still makes every band differ: Gui's per-band x range,
+  mynos-r3lm, the Js session's, takes it to a few pixels). With both
+  (Euterpe relinked with dad8a1b5), alternating with 0.5.1: stopped 0.0
+  + 2.4 (from 18.7 + 8.5); playing 2.0-2.6 + ~20 (from 20.1 + 16.6).
+  displayd is nearly free; Euterpe's own ~20% playing is its drawing of
+  the whole window each frame (waveforms included) and Gui's compare:
+  mynos-dchy.39. Timed on the Pi 500 (a frame 8.2 ms: Euterpe's drawing
+  3.3, tracks 2.05 of it; its other code 1.1; Gui's after it 3.8;
+  playing and the pool the rest): the pool's workers, and its caller,
+  spin only while batches come close together (playing's every 43 ms:
+  spinning for them was ~2 points); each clip's waveform lines kept while
+  the clip, its source's waveform and the view are the same (tracks 2.05
+  -> 1.0 ms). Euterpe playing: ~20.5% -> ~15.3% of a core.
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with
