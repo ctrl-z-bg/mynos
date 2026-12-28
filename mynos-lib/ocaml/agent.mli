@@ -64,7 +64,7 @@ val create :
     [on_behalf]: another machine's name, whose task this is (agentd):
     llmd counts its model calls as that machine's use and holds them to
     its limit ({!Llm.Chat_for}). [confine]: a profile of mountd's and its
-    variables ([("task", [("PROJECT", "/home/user/agents/task-3")])],
+    variables ([("task", [("PROJECT", "/home/ale/agents/task-3")])],
     agentd's; mynos-ewyy.4): what its tools run, runs confined ([ns -p]),
     where the file services let it reach the profile's folders only; the
     files its tools read, write and list, those folders only too.

@@ -230,6 +230,24 @@ let ask_owner j what =
       | None -> wait () in
     wait ()
 
+(* a task's /tmp: a folder of /tmp, made now or this user's already (an agentd of
+   before counted from 1 too). The name can be guessed: one that somebody else
+   made first is left, whatever it is. tmpfs would keep us out of it (commands
+   that do not run), but not a program of the system's: an agentd under sudo *)
+let own_tmp j =
+  let user = (Identity.of_pid 0).user in
+  let name = Printf.sprintf "task-%d-%d" user j.jid in
+  let ours p = match Unix.lstat p with
+    | { Unix.st_kind = S_DIR; st_uid; _ } -> st_uid = user
+    | _ | exception Unix.Unix_error _ -> false in
+  let rec go k =
+    if k > 9 then failwith (Printf.sprintf "no /tmp for this task: /tmp/%s, and eight more names, are somebody else's" name);
+    let task = if k = 1 then name else Printf.sprintf "%s-%d" name k in
+    match Unix.mkdir ("/tmp/" ^ task) 0o700 with
+    | () -> task
+    | exception Unix.Unix_error _ -> if ours ("/tmp/" ^ task) then task else go (k + 1) in
+  go 1
+
 let run j machine =
   let add e = with_lock (fun () -> Dynarray.add_last j.events e) in
   (* for a recording of the machines (trace -m): where a task starts and
@@ -245,13 +263,17 @@ let run j machine =
          let i, o = Agent.tokens a in j.task.max_tokens - i - o
        | _ -> 0 in
      (* confined (mynos-ewyy.4, doc/decisions/filesystem.md, proposal A):
-        its own folder read-write and its own /tmp (/tmp/task-N there),
+        its own folder read-write and its own /tmp (/tmp/task-USER-N there:
+        /tmp is one for all the users, whose agents each have a task 1),
         the system and /etc read-only, each secret asked; more is a bind
         asked of a person *)
-     let project = Printf.sprintf "/home/user/agents/task-%d" j.jid in
-     let task = Printf.sprintf "task-%d" j.jid in
+     (* (whose agentd this is: who started it, and who asks it. Nobody else's
+        programs find it; other machines' tasks have their files there too) *)
+     let agents = Filename.concat (Users.home ()) "agents" in
+     let project = Printf.sprintf "%s/task-%d" agents j.jid in
+     let task = own_tmp j in
      List.iter (fun d -> try Sys.mkdir d 0o755 with Sys_error _ -> ())
-       [ "/home/user/agents"; project; "/tmp/" ^ task ];
+       [ agents; project ];
      let a = Agent.create ~profile:j.task.profile ~services:(task_services ()) ~record:false
          ~confine:("task", [ "PROJECT", project; "TASK", task ])
          ~max_tokens:j.task.max_tokens ~max_cost:j.task.max_cost

@@ -405,7 +405,7 @@ This is how an agent will get only the folders it needs
 namespace made from a profile (`/etc/profiles`), a fence the file
 services keep too: a program that asks fatfs for a file by name, not by
 path, gets only what the namespace shows. agentd's tasks run so
-(profile `task`: their folder `/home/user/agents/task-N` read-write, the
+(profile `task`: their folder `~/agents/task-N` read-write, the
 system and `/etc` read-only); a `mount` or a `bind` there is asked of
 you (`approve`, the Approvals window, Telegram). The other services too
 are only those the profile names (`service NAME`): the clipboard, the
