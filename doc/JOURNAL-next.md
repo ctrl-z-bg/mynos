@@ -6137,23 +6137,27 @@ have named them, and not started on a MyNOS from before.
 of 12 and 17 MB: 46 MB before, 8 MB now; 17 MB: not possible before, 8 MB now.
 
 **Time.** The first version read the archive four times (written, hashed, looked through,
-unpacked), and at 5 MB/s, a FAT disk's here, 12 MB took 20 s where the old pkg took 6. The hash is now
-taken as the bytes come; the look before unpacking is only for an upgrade, which has a
-version to lose; a first installation finds what is wrong as it goes, and takes away
-what it had put. The rest was in the turns: a piece of 64 KB read, one written, on
-the same FAT disk, took 11 s for 12 MB, where the reading alone took 1.6 and the writing
-1.5; by 512 KB, 4 s (mynos-kn86 has it: fatfs loses something at each turn). An upgrade by a
-package of 12 MB, all of it: 6 s before, 12 now on FAT, 5 and 9 on ext2; in a machine
-of 256 MB, not at all before.
+unpacked). The hash is now taken as the bytes come; the look before unpacking is only
+for an upgrade, which has a version to lose; a first installation finds what is wrong
+as it goes, and takes away what it had put. An upgrade by a package of 12 MB, all of it, on the i386's
+ata disk: emulated, 6 s before and 12 now on FAT, 5 and 9 on ext2; under KVM 27 and 37 s, on both: there
+writing is what costs (12 MB in 10.5 s, read in 0.7), and the archive is written once
+more. In a machine of 256 MB, not at all before.
+
+Emulated only: a piece of 64 KB read, one written, on the same FAT disk, took 11 s for
+12 MB, where the reading alone took 1.6 and the writing 1.5; hence the pieces of 512 KB.
 
 **python313** (46.7 MB, 178 MB unpacked, 15 packages before it), by pkg on MyNOS i386,
-an ext2 disk, KVM: 500 s in all, `python-check.py` whole; removed with all it had
+an ext2 disk, emulated: 500 s in all, `python-check.py` whole; removed with all it had
 brought, 174 s.
 
-**Lesson.** By pieces is not only less memory: it is as many readings of the disk as
-the steps written one after the other. And python313 was slow for another reason, found
-only by counting the files on the disk image while pkg ran: fatfs, half a second a file in
-a folder of 2000 names (mynos-kn86), nothing to do with the archive.
+**Lesson.** By pieces is not only less memory: it is as many readings and writings of the
+disk as the steps written one after the other. And a measure says of what machine it is: all of these
+were first taken without KVM=1, believed to be with it (the container had been given
+/dev/kvm, QEMU had not been told), and gave fatfs half a second a file in a folder of
+2000 names, where under KVM 900 names cost 18 ms (mynos-kn86); and the test, quick when
+emulated, ran out of its time under KVM.
+
 ## 2026-12-27 — DOSBox-X's text half old: two buffers for a program that kept one (mynos-7wqy.41)
 
 **Symptom.** pkgsrc's DOSBox-X (through sdl2-compat and SDL3) opened its window in
