@@ -25,7 +25,7 @@ chmod 700 "$T"
 fails=0
 ok() { echo "ok    imager: $*"; }
 no() { echo "FAIL  imager: $*"; fails=$((fails + 1)); }
-check() { if eval "$2"; then ok "$1"; else no "$1"; fi; }
+check() { if eval "$2"; then ok "$1"; else no "$1"; return 1; fi; }
 ssh-keygen -q -t ed25519 -N '' -f "$T/user" -C imager-test
 ssh-keygen -q -t ed25519 -N '' -f "$T/host" -C imager-host
 printf 'not-a-real-passphrase\n' > "$T/pass"
@@ -92,6 +92,32 @@ pc)
          grep -qx zork1 "$F/local/pkg/firstboot/install" && [ -f "$F/etc/secrets/ssh/authorized_keys" ] &&
          grep -q "its system as it was" "$T/folder"'
     rm -rf "${F:?}"
+    # --release: a release's base image (tools/make-release.sh's NAME-pc.img.xz
+    # and .sha256) served here as GitHub's API serves a release; this
+    # tree's stick stands for it; a wrong sum refused
+    R=$T/rel; mkdir -p "$R/files"
+    # (make-usb-pc.sh: a path inside the repository, the container's)
+    EXT2= ROUND=0 tools/make-usb-pc.sh "${R#"$root"/}/files/mynos-test-pc.img" > "$T/relmake" 2>&1 && xz -T0 -1 "$R/files/mynos-test-pc.img" ||
+        { tail -5 "$T/relmake"; no "--release: the test's release image made"; }
+    (cd "$R/files" && sha256sum mynos-test-pc.img.xz > mynos-test-pc.img.xz.sha256)
+    port=47$(( $$ % 90 + 10 ))1
+    mkdir -p "$R/releases/tags"
+    printf '{"tag_name": "vtest", "assets": [{"name": "mynos-test-pc.img.xz", "browser_download_url": "http://127.0.0.1:%s/files/mynos-test-pc.img.xz"}, {"name": "mynos-test-pc.img.xz.sha256", "browser_download_url": "http://127.0.0.1:%s/files/mynos-test-pc.img.xz.sha256"}]}' \
+        $port $port > "$R/releases/tags/vtest"
+    (cd "$R" && exec python3 -m http.server -b 127.0.0.1 $port >/dev/null 2>&1) & web=$!
+    sleep 1
+    rimg=$T/rel.img
+    rm -rf build/imager-cache/releases/mynos-test-pc.img.xz
+    MYNOS_IMAGER_RELEASES=http://127.0.0.1:$port/releases/ tools/mynos-imager.sh --release vtest "$T/folder.profile" "$rimg" > "$T/relout" 2>&1 || cat "$T/relout"
+    check "--release: the release's image, checked, with the profile's files" \
+        'grep -q "downloading mynos-test-pc.img.xz (release vtest)" "$T/relout" && [ "$(mt mtype -i "$rimg@@1M" ::/etc/ipc/name)" = foldertest ] &&
+         mt mtype -i "$rimg@@1M" ::/boot/grub/grub.cfg | grep -qx "set default=1"' ||
+        { sed 's/^/      rel: /' "$T/relout"; echo "      rel: name $(mt mtype -i "$rimg@@1M" ::/etc/ipc/name); $(mt mtype -i "$rimg@@1M" ::/boot/grub/grub.cfg | grep -m1 'set default')"; }
+    echo 0000 > "$R/files/mynos-test-pc.img.xz.sha256"; rm -f "$rimg" build/imager-cache/releases/mynos-test-pc.img.xz
+    check "--release: an image whose SHA-256 is not the release's refused" \
+        '! MYNOS_IMAGER_RELEASES=http://127.0.0.1:$port/releases/ tools/mynos-imager.sh --release vtest "$T/folder.profile" "$rimg" >/dev/null 2>&1 && [ ! -f "$rimg" ]'
+    kill $web 2>/dev/null; wait $web 2>/dev/null
+    rm -rf "${R:?}" "$rimg" build/imager-cache/releases/mynos-test-pc.img.xz
     printf '[127.0.0.1]:5524 %s\n' "$(cat "$T/host.pub")" > "$T/known"
     boot() {
         : > "$T/s1"; : > "$T/s2"

@@ -1,16 +1,19 @@
 # Wine's native package (tools/pkg-build-native.sh,
 # doc/decisions/binary-packages.md): ports/wine/build.sh first. x86-64 only
 # (doc/decisions/wine.md, choice 1).
-# NOT TO BE PUBLISHED: phase 0 of wine.md. Wine starts, but no Windows
-# program runs yet (GS's base for each thread is missing: wine.md, choice 4;
-# the phase 0 results there). tools/pkg-build-native.sh refuses it as it
-# is: it looks for libmynos's generation ("MyNOS native generation 2.1") in
-# each of BINARIES, and Wine's are dynamic programs, whose libmynos is the
-# system's libc.mynos.2.so (mynos-m3mx.7)
+# NOT TO BE PUBLISHED yet (wine.md's phases): 64-bit console programs and
+# windows through X11 run (mynos-m3mx.23). tools/pkg-build-native.sh
+# refuses it as it is: it looks for libmynos's generation ("MyNOS native
+# generation 2.1") in each of BINARIES, and Wine's are dynamic programs,
+# whose libmynos is the system's libc.mynos.2.so (mynos-m3mx.7). Its
+# windows need the packages xlibs and xserver (DEPENDS) and pkgsrc's
+# freetype2 in /usr/local/lib (not a native package: how a native package
+# names a pkgsrc one is to be settled before it is published)
 NAME=wine
 VERSION=11.0
 REVISION=0
-DESCRIPTION='Wine 11.0 for MyNOS, phase 0: built, starts, runs no Windows program yet'
+DESCRIPTION='Wine 11.0 for MyNOS: 64-bit Windows programs, console and windowed (X11 on Xmynos)'
+DEPENDS='xlibs xserver'
 CATEGORY=system
 LICENSE=LGPL-2.1-or-later
 # libmynos's descriptors passed in local sockets (SCM_RIGHTS, 6b281001),

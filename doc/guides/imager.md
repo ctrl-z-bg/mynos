@@ -11,7 +11,13 @@ a **profile**.
 
 - this repository, built for the machine (`tools/build-aarch64.sh` for a
   Pi, `tools/build-x86_64.sh` for a PC; `tools/build-all.sh` too for an
-  i386 PC). The imager makes the card from this build;
+  i386 PC). The imager makes the card from this build; **or**, without a
+  build, `--release TAG` (`--release latest`): the card starts from that
+  release's base image, a Pi's card or a PC's stick, downloaded once
+  (kept in `build/imager-cache/releases`) and checked against the
+  release's SHA-256. Releases carry these images from the first one made
+  by `tools/make-release.sh` after 2026-12-28; a release's Pi card has
+  OCaml's native compiler unless `ocaml-native no`, and no `verbose`;
 - Linux, with `python3`, `mtools`, `lsblk` and `pkexec` (to write the
   card; the desktop asks for your password);
 - the network, the first time, to download the packages (they are kept in

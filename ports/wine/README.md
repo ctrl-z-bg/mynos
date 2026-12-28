@@ -1,9 +1,11 @@
-# Wine 11.0 for MyNOS (phase 0)
+# Wine 11.0 for MyNOS
 
-Wine runs Windows programs by turning their calls into the host's. This is
-phase 0 of doc/decisions/wine.md: Wine **builds** for MyNOS x86-64 and its
-own programs **start**, but no Windows program runs yet. What stops it, and
-what MyNOS must gain first, is in wine.md, "Phase 0 results".
+Wine runs Windows programs by turning their calls into the host's
+(doc/decisions/wine.md). On MyNOS x86-64 it runs 64-bit Windows programs:
+console ones (`wine cmd /c echo hello`), and windowed ones through Wine's
+X11 driver on Xmynos, each Windows window a MyNOS window (`notepad`, typed
+into: mynos-m3mx.23). Not yet: 32-bit programs (mynos-m3mx.10), sound,
+OpenGL and Direct3D.
 
 ## Building
 
@@ -19,7 +21,17 @@ and builds in the mynos-dosbox container:
   ld-mynos with MyNOS's libc (doc/decisions/loader.md);
 - the Windows half (757 PE DLLs and programs) with llvm-mingw.
 
-No display driver (nulldrv), no sound, no X11, no FreeType. The patch
+Its display driver is X11's (`winex11.drv`), built against X's client
+libraries of `ports/xlibs` (libX11, libXext, libXrender: `build.sh`
+builds them first if they are not); FreeType comes from MyNOS's pkgsrc
+packages (pkgsrc-2.1: freetype2, brotli, bzip2, png, zlib, fetched with
+their hashes and unpacked in `build/wine-x86_64/ft` for the headers and the
+link). Without fontconfig Wine uses its own fonts. The X extensions Wine
+loads when they are there (Xrandr, XInput, Xcursor, Xfixes, Xcomposite,
+Xinerama, Xxf86vm) are not: no changes of the screen's mode, the cursor
+X's. The Unix libraries find X's and FreeType's through their RPATH
+(/usr/local/pkg/xlibs/lib, /usr/local/lib): MyNOS's loader takes no
+LD_LIBRARY_PATH. No sound. The patch
 (`patches/wine-mynos.patch`) only changes `configure`: for the host
 `x86_64-mynos-linux-musl` there is no preloader (a static program of raw
 Linux calls) and the programs are position-independent.
@@ -29,7 +41,12 @@ PE files), 65 MB compressed.
 
 ## Trying it
 
-Not published. On a MyNOS with the stage in /usr/local/pkg/wine:
+Not published. `ports/wine/check-x11.sh` boots MyNOS in QEMU with Wine,
+the X server, X's libraries and FreeType on a disk of its own, starts the
+graphical session, Xmynos, `wineboot` and `notepad`, types into it, and
+keeps the screens (`build/wine-x86_64/x11/shots`). By hand, on a MyNOS with
+the stage in /usr/local/pkg/wine, the packages xlibs and xserver, and
+pkgsrc's freetype2:
 
     mkdir /tmp/w
     export WINEPREFIX=/tmp/w/wp
@@ -37,8 +54,13 @@ Not published. On a MyNOS with the stage in /usr/local/pkg/wine:
     /usr/local/pkg/wine/lib/wine/x86_64-unix/wine --version     # wine-11.0
 
 The prefix goes in /tmp: Wine makes symbolic links in it (dosdevices),
-which tmpfs has and fatfs does not. `wine wineboot` creates the prefix and
-then stops (wine.md, "Phase 0 results").
+which tmpfs has and fatfs does not. For windows, in the graphical
+session's terminal:
+
+    /usr/local/pkg/xserver/bin/Xmynos :0 -ac &
+    export DISPLAY=:0
+    /usr/local/pkg/wine/lib/wine/x86_64-unix/wine wineboot     # the prefix: over two minutes
+    /usr/local/pkg/wine/lib/wine/x86_64-unix/wine notepad
 
 ## Licence
 

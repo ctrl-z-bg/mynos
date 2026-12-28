@@ -1667,14 +1667,16 @@ static int lmac_scan(void)
   return 0;
 }
 
+static char env_ssid[33];                       /* (wifi.env's network: named in no log line, recognised) */
+
 static void say_networks(void)
 {
   int i;
   pthread_mutex_lock(&qlock);
-  for (i = 0; i < nbss; i++)
-    say("  %-32s channel %3d, %4d dBm, %s, %02x:%02x:%02x:%02x:%02x:%02x", bsses[i].ssid[0] ? bsses[i].ssid : "(hidden)",
-        bsses[i].channel, bsses[i].rssi, bsses[i].secured == 2 ? "WPA2" : bsses[i].secured ? "secured" : "open",
-        bsses[i].bssid[0], bsses[i].bssid[1], bsses[i].bssid[2], bsses[i].bssid[3], bsses[i].bssid[4], bsses[i].bssid[5]);
+  for (i = 0; i < nbss; i++)          /* (no network's name nor address in the log: it goes onto the round's stick) */
+    say("  %-32s channel %3d, %4d dBm, %s", !bsses[i].ssid[0] ? "(hidden)" :
+        env_ssid[0] && !strcmp(bsses[i].ssid, env_ssid) ? "(wifi.env's network)" : "(another network)",
+        bsses[i].channel, bsses[i].rssi, bsses[i].secured == 2 ? "WPA2" : bsses[i].secured ? "secured" : "open");
   pthread_mutex_unlock(&qlock);
 }
 
@@ -2279,8 +2281,8 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
   if (lk.b.secured == 1) { want("the network is not WPA2 (WEP or WPA1): not supported", err, errlen); return -1; }
   if (lk.rsn && !pass[0]) { want("the network needs a passphrase", err, errlen); return -1; }
   if (lk.rsn && lk.b.group != 4) { want("the network's group cipher is not CCMP (TKIP): not supported", err, errlen); return -1; }
-  say("join: \"%s\", %02x:%02x:%02x:%02x:%02x:%02x, channel %d, %d dBm, %s%s%s, beacon %u TU, DTIM %u",
-      ssid, lk.b.bssid[0], lk.b.bssid[1], lk.b.bssid[2], lk.b.bssid[3], lk.b.bssid[4], lk.b.bssid[5],
+  say("join: %s, channel %d, %d dBm, %s%s%s, beacon %u TU, DTIM %u",
+      env_ssid[0] && !strcmp(ssid, env_ssid) ? "wifi.env's network" : "a network asked for",
       lk.b.channel, lk.b.rssi, lk.rsn ? "WPA2" : "open", lk.b.wmm ? ", WMM" : "", lk.b.ht ? ", HT" : "",
       lk.b.bintval, lk.b.dtim_period);
   if (lk.rsn) wpa_start(ssid, pass, nvm.hw_addr, lk.b.group);
@@ -2357,7 +2359,7 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
   lk.state = L_RUN;
   lk.count++;
   pthread_mutex_unlock(&qlock);
-  say("join: connected to \"%s\" in %lld ms", ssid, (now_us() - t0) / 1000);
+  say("join: connected in %lld ms", (now_us() - t0) / 1000);
   return 0;
 }
 
@@ -2666,7 +2668,7 @@ int main(void)
   start_services();
   read_env();
   if (!enabled) say("the Wi-Fi is off (" ENV_FILE "'s ENABLED=0; wifi on)");
-  else if (env_ssid[0]) { say("%s: \"%s\", a passphrase of %d characters", ENV_FILE, env_ssid, (int)strlen(env_pass)); want_join = 1; }
+  else if (env_ssid[0]) { say("%s: a network to join, a passphrase of %d characters", ENV_FILE, (int)strlen(env_pass)); want_join = 1; }
   else say("no network to join (wifi connect NAME PASSPHRASE)");
   for (;;) {                                    /* the firmware's notifications, what is asked, the frames */
     rx_poll();

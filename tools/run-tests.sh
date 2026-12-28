@@ -3,7 +3,7 @@
 # to COM2) and check the expected output. Build first with tools/build-all.sh.
 #
 # Usage: tools/run-tests.sh            exit status 0 if all checks pass
-# The boots run in nine lanes at once (about 5 minutes in all):
+# The boots run in lanes at once (about 10 minutes in all):
 #   a  the first boots: bytecode, effects, the ATA disk, FAT, domains
 #   b  the library, files, the kernel stress test, spawning, the console,
 #      Ariadne's core, typed IPC between machines (nettools' ipcd)
@@ -16,13 +16,17 @@
 #      then two machines finding and pairing each other (ipcd)
 #   i  the graphical session again: Graphics, keys, resizing, Packages,
 #      Text, Studio
-#   k  ext2 disks, WireGuard, pkg over SSH, two Game Boys
+#   k  ext2 disks, archives of any size, WireGuard, pkg over SSH, two Game
+#      Boys
+#   l  two users on one system (tests/users), several tests at a time
 #   j  (AArch64) a Raspberry Pi 3: its UART, SD card, screen, power off;
 #      a Pi 4: its GIC-400, SD card, power off; the USB (xHCI) on virt
 # Environment: WAIT seconds to let the system run (default 10); SHOTS a
 # directory where the graphical session's screens are kept; LANES the
-# lanes to run (default "a b c d e f g h i k", and j on AArch64): the checks
+# lanes to run (default "a b c d e f g h i k l", and j on AArch64): the checks
 # of the others that find nothing say "skip", and do not count;
+# USERS_AT_ONCE how many of lane l's tests run at a time (3 to 8, by the
+# machine);
 # KEEP keeps the temporary files (logs, screens) and says where;
 # EXT2DISK=1 the system's disk an ext2 one wherever it is a FAT one (the
 # sticks, and lane a's FAT checks, as they are;
@@ -79,7 +83,7 @@ esac
 # AArch64: a Raspberry Pi 3 too (lane j), if its kernel is built
 raspi=
 [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] && raspi=yes
-lanes_all="a b c d e f g h i k${raspi:+ j}"
+lanes_all="a b c d e f g h i k l${raspi:+ j}"
 # the host's ports the suite's servers take (net-peer.py's, QEMU's
 # forwards: 47000-47999 on 127.0.0.1) free, else no check can be trusted:
 # another suite runs here, or a stopped one's servers were left behind and
@@ -204,40 +208,110 @@ if [ -f tests/users/ramdisk.dsk ]; then
 fi
 }
 
+# the tests of the users (tests/users/NAME.py), the longest first: they are
+# taken in this order, several at a time; the lane lasts the first one at least.
+# The seconds beside them (i386 with KVM, 2026-12-28; mostly waits: the
+# processors are idle) say where a new one goes
+users_tests="switch:294 calls:245 window:225 power:212 lock:174 doors:144
+    openings:116 video:102 modes:88 two:85 desks:73 first:54 nodisk:40
+    machines:27 convert:25 tasks:24 switches:21"
+# how many at a time: 3, more on a large machine, 8 at most. One is two
+# machines (FAT, ext2) of 512 MB or 1 GB each: 12 processors and 4 GB
+# free for each. USERS_AT_ONCE=N says it by hand (8 at most: the ports)
+users_at_once() {
+    n=${USERS_AT_ONCE:-}
+    if [ -z "$n" ]; then
+        n=$(($(nproc) / 12))
+        m=$(($(sed -n 's/^MemAvailable: *\([0-9]*\) kB$/\1/p' /proc/meminfo) / 4194304))
+        [ "$m" -ge "$n" ] || n=$m
+        [ "$n" -ge 3 ] || n=3
+    fi
+    [ "$n" -le 8 ] || n=8
+    echo "$n"
+}
+
 sec_two() {
 # two users on one system, through its ssh, each trying what is the other's
 # (mynos-t6ra, tests/users/two.py), and what is the system's (doors.py), and
-# the users of two machines that trust each other (machines.py): on a
-# FAT disk and on an ext2 one, two machines at a time
+# the users of two machines that trust each other (machines.py): each on a
+# FAT disk and on an ext2 one, side by side, users_at_once of them at a time
 homes_ok=
 if homes=$(tools/check-homes.sh); then homes_ok=yes; else echo "check-homes.sh: $homes" >> "$part"; fi
 if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
-    # (three tests at a time, each on both disks, each with ports of its own: one
-    # after the other they took 54 minutes on AArch64)
     two_done="$tmp/two-taken"; mkdir -p "$two_done"
     two_worker() {   # PORT: the next test nobody has taken, till there is none
-        for t in switch calls lock window desks two doors machines openings video modes convert power switches tasks first nodisk; do
+        for t in $users_tests; do
+            t=${t%:*}
             mkdir "$two_done/$t" 2>/dev/null || continue
             USERS_PORT=$1 EXT2= timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-fat" 2>&1 & t1=$!
             USERS_PORT=$(($1 + 10)) EXT2=1 timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-ext2" 2>&1 & t2=$!
             wait $t1 $t2 || true
         done
     }
-    two_worker 47260 & w1=$!; two_worker 47280 & w2=$!; two_worker 47300 & w3=$!
-    wait $w1 $w2 $w3 || true
-    for t in switch calls lock window desks two doors machines openings video modes convert power switches tasks first nodisk; do
-        cat "$tmp/$t-fat" "$tmp/$t-ext2" >> "$part"
-    done
+    # (ten ports each test: 47260 to 47419, and sec_pkgbig's after them)
+    two_n=$(users_at_once); two_pids=; i=0
+    while [ $i -lt "$two_n" ]; do two_worker $((47260 + i * 20)) & two_pids="$two_pids $!"; i=$((i + 1)); done
+    for p in $two_pids; do wait "$p" || true; done
+    echo "users: $two_n tests at a time" >> "$part"
+    for t in $users_tests; do cat "$tmp/${t%:*}-fat" "$tmp/${t%:*}-ext2" >> "$part"; done
 else echo "users: NOT RUN: no packages built, or no ssh" >> "$part"; fi
 }
 
 sec_pkgbig() {
 # pkg and archives over 16 MB, damaged, cut short, interrupted (mynos-7wqy.44,
 # tests/pkgbig/run.py), on a FAT disk and on an ext2 one, side by side
-USERS_PORT=47320 EXT2= timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-fat" 2>&1 & t1=$!
-USERS_PORT=47330 EXT2=1 timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-ext2" 2>&1 & t2=$!
+USERS_PORT=47420 EXT2= timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-fat" 2>&1 & t1=$!
+USERS_PORT=47430 EXT2=1 timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-ext2" 2>&1 & t2=$!
 wait $t1 $t2 || true
 cat "$tmp/pkgbig-fat" "$tmp/pkgbig-ext2" >> "$part"
+}
+
+sec_pkgin() {
+# pkg and pkgin on one registry, in MyNOX (mynos-bn2u.4, the pkgin RFC's
+# step 4: doc/decisions/pkgsrc.md), where MyNOX is built (the x86-64's
+# tree): the release pkgsrc-2.1's archives of pkgin, Lua, less and what
+# they need, fetched at the host into tmp/pkgsrc-cache (once: kept by their
+# hash; without the network the section is skipped, and says so), then
+# ports/pkgsrc/tryboot-pkgin.sh: pkg installs pkgin, each tool installs a
+# package the other lists, pkgin upgrades one of pkg's, each removes the
+# other's, pkgsrc's install scripts run (four stages; one failing), and
+# /usr/local is as before
+[ -f systems/mynox/ramdisk.dsk ] || return 0
+c=tmp/pkgsrc-cache/pkgsrc-2.1
+if ! python3 tests/pkgin/fetch.py "$c" pkgin lua54 less > "$tmp/pkgin-fetch" 2>&1; then
+    echo "pkgin: skipped: the release's archives could not be had ($(tail -1 "$tmp/pkgin-fetch"))" >> "$part"; return 0
+fi
+grep -a "^fetch.py: the published index did not answer" "$tmp/pkgin-fetch" >> "$part" || true
+TREE=$PWD SLOW=$slow timeout $((2400 * slow)) sh ports/pkgsrc/tryboot-pkgin.sh "$c" "$tmp/pkgin" > "$tmp/pkgin.out" 2>&1 || true
+# (the versions: those fetched, and the later less the trial made)
+re() { printf '%s' "$1" | sed 's/[.]/\\./g'; }
+lua=$(re "$(sed -n 's/^lua54=//p' "$c/versions.txt")")
+later=$(re "$(cat "$tmp/pkgin/less-later.txt" 2>/dev/null)")
+f=$tmp/pkgin/serial.txt; [ -f "$f" ] || : > "$f"
+tr -d '\r' < "$f" > "$tmp/pkgin.txt"
+n=0
+pk() {   # NAME PATTERN (grep -E on the console, a line alone where ^...$)
+    if grep -aqE -- "$2" "$tmp/pkgin.txt"; then echo "pkgin: ok    $1"; else echo "pkgin: FAIL  $1"; n=$((n + 1)); fi >> "$part"
+}
+pk "pkg installs pkgin" "try-pkg-0"
+pk "pkgin reads the repository's pkg_summary.gz" "try-update-0"
+pk "pkgin installs Lua, which runs" "try-lua-42"
+pk "pkg lists it, by pkg_add" "^lua54 +${lua:-?} +pkgsrc, by pkg_add"
+pk "pkg installs less, pkgin lists it" "try-pkgin-sees-less-1"
+pk "pkgin removes it, pkg no longer lists it" "try-pkg-sees-less-0"
+pk "pkgin upgrades pkg's less, pkg lists the new version" "^less +${later:-?} +pkgsrc, by pkg_add"
+pk "pkg removes the new version with its files" "try-pkgrm-less-0"
+pk "pkg removes Lua, pkgin no longer lists it" "try-pkgin-sees-lua-0"
+pk "the install scripts' four stages" "^pkgok-1\.0 POST-DEINSTALL\$"
+pk "a PRE-INSTALL failing leaves nothing" "^pkgfail-1\.0 PRE-INSTALL\$"
+pk "a DEINSTALL failing stops a removal" "try-dein-1"
+pk "pkg remove -f goes on" "try-dein-left-0"
+pk "a POST-DEINSTALL failing ends it, pkg says 1" "try-post-1"
+pk "/usr/local as before but pkgin's own" "try-diff-2"
+if grep -aq "^pkgfail-1\.0 DEINSTALL" "$tmp/pkgin.txt" || grep -aqE "^[<>] /usr/local" "$tmp/pkgin.txt"; then
+    echo "pkgin: FAIL  nothing left of pkgfail, nothing else in /usr/local" >> "$part"; n=$((n + 1))
+fi
+echo "pkgin: done, $n failed" >> "$part"
 }
 
 sec_mounts() {
@@ -1838,7 +1912,8 @@ sec_script() {
 # function in a pipe, Ctrl-C in a loop that runs no program; pipes whose
 # commands run at the same time (mynos-nxzl): what comes as it comes, one
 # that has read enough ends those before it, 300 KB through three; and a
-# program stopped before it takes tmpfs's answer, /tmp read by others
+# program stopped before it takes tmpfs's answer, /tmp read by others;
+# mkdir -p, -m, -v; rmdir -p, -v, --ignore-fail-on-non-empty
 script_ok=
 if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/dev/null; then
     : > "$tmp/logs"
@@ -1875,6 +1950,12 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/
     sk 'sh /home/user/pipes.sh\n'; upto_s '^pipes-end'
     sk 'log -f | while read l; do echo "seen-$l"; done\n'; upto_s '^seen-.*tmpfs'; sk '{ctrl-c}'
     sk 'echo follow-$?\n'; upto_s '^follow-'
+    # mkdir and rmdir with GNU's options (sh/mkdir.ml, sh/rmdir.ml; tests/sh/coreutils.sh
+    # compares them with GNU's)
+    sk 'cd /tmp; mkdir -pv mk/a/b; mkdir -m 700 mk/c; mkdir -m u=rwx,g=rx,o= mk/d; mkdir -p mk/a; echo mkdir-$?; mkdir mk/c; echo mkdir2-$?; ls -l mk | cat; echo mkdir-end\n'
+    upto_s '^mkdir-end'
+    sk 'rmdir -pv mk/a/b; echo rmdir-$?; rmdir mk/c mk; echo rmdir2-$?; rmdir --ignore-fail-on-non-empty mk; echo rmdir3-$?; ls mk | cat; echo rmdir-end\n'
+    upto_s '^rmdir-end'
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-s" >/dev/null || true
     wait $qemu || true
     python3 - "$tmp/logs" "$w" <<'PY' && script_ok=yes
@@ -1892,7 +1973,17 @@ for l in ("multi-42", "f-got-x", "f-got-y", "st-3", "loop-130", "follow-130",
           "pipe: two lines, the first before the second was written", "pipe: enough read: 141 or so",
           "pipe: 300000 bytes", "pipe: first a, then b c", "pipe: status 0 1 127 0", "pipe: long 300000 2 it's two", "pipe: after it 0", "pipe: 4000 arguments",
           "tmp-answers",
-          "late: answered", "left: 0"): assert "\n%s\n" % l in s, l
+          "late: answered", "left: 0",
+          "mkdir: created directory 'mk/a/b'", "mkdir-0",
+          "sh: mkdir: cannot create directory 'mk/c': File exists", "mkdir2-1",
+          "rmdir: removing directory, 'mk/a/b'", "rmdir: removing directory, 'mk/a'",
+          "rmdir: removing directory, 'mk'",
+          "sh: rmdir: failed to remove directory 'mk': Directory not empty", "rmdir-1",
+          "sh: rmdir: failed to remove 'mk': Directory not empty", "rmdir2-1", "rmdir3-0",
+          "d/\nrmdir-end"): assert "\n%s\n" % l in s, l
+# (a/: a=rwx less the umask, login's 002 for a user)
+assert re.search(r"\ndrwxr[w-]xr-x .* a/\n", s) and re.search(r"\ndrwx------ .* c/\n", s) \
+    and re.search(r"\ndrwxr-x--- .* d/\n", s), "mkdir: the modes"
 PY
     cat "$tmp/logs" >> "$part"
     rm -f $sdisk
@@ -3861,7 +3952,8 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_two; timed sec_pkgbig; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            l) timed sec_two ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -3888,8 +3980,8 @@ of=
 bad() {
     # (without its lane said, it counts: a failure is never hidden)
     case "$of: ${LANES:-$lanes_all} " in
-        [a-k]:*" $of "*|:*) printf 'FAIL  %s\n' "$1"; fail=1 ;;
-        [a-k]:*) printf 'skip  %s (lane %s)\n' "$1" "$of" ;;
+        [a-l]:*" $of "*|:*) printf 'FAIL  %s\n' "$1"; fail=1 ;;
+        [a-l]:*) printf 'skip  %s (lane %s)\n' "$1" "$of" ;;
         *) printf 'FAIL  %s (of %s: no such lane)\n' "$1" "$of"; fail=1 ;;
     esac
 }
@@ -4033,30 +4125,19 @@ if [ -f tests/users/ramdisk.dsk ]; then
     expect "identity: all checks passed"   # whose a process is (mynos-t6ra.1)
 fi
 of k
-if [ -n "$homes_ok" ]; then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
-else bad "no new /home/user in the code (tools/check-homes.sh)"; grep -a -A9 '^check-homes.sh: ' "$log" | head -10 || true; fi
+if [ -f systems/mynox/ramdisk.dsk ]; then # pkg and pkgin, one registry (mynos-bn2u.4)
+    if grep -aq "^pkgin: skipped" "$log"; then grep -a "^pkgin: skipped" "$log" | sed 's/^pkgin: skipped: /skip  pkgin: /'
+    else expect "pkgin: done, 0 failed"; grep -a "^pkgin: FAIL" "$log" | head -5 || true; fi
+fi
 for d in FAT ext2; do                     # archives of any size (mynos-7wqy.44)
     expect "pkgbig: $d: done, 0 failed"
     grep -a "^pkgbig: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
 done
+of l
+if [ -n "$homes_ok" ]; then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
+else bad "no new /home/user in the code (tools/check-homes.sh)"; grep -a -A9 '^check-homes.sh: ' "$log" | head -10 || true; fi
 for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
-    expect "users: $d: two: done, 0 failed"
-    expect "users: $d: doors: done, 0 failed"
-    expect "users: $d: openings: done, 0 failed"
-    expect "users: $d: machines: done, 0 failed"
-    expect "users: $d: video: done, 0 failed"
-    expect "users: $d: modes: done, 0 failed"
-    expect "users: $d: convert: done, 0 failed"
-    expect "users: $d: power: done, 0 failed"
-    expect "users: $d: switches: done, 0 failed"
-    expect "users: $d: tasks: done, 0 failed"
-    expect "users: $d: desks: done, 0 failed"
-    expect "users: $d: first: done, 0 failed"
-    expect "users: $d: nodisk: done, 0 failed"
-    expect "users: $d: switch: done, 0 failed"
-    expect "users: $d: lock: done, 0 failed"
-    expect "users: $d: window: done, 0 failed"
-    expect "users: $d: calls: done, 0 failed"
+    for t in $users_tests; do expect "users: $d: ${t%:*}: done, 0 failed"; done
     grep -a "^users: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
 done
 if [ -f tests/mounts/ramdisk.dsk ]; then
@@ -4295,7 +4376,7 @@ if [ -f system/ramdisk.dsk ]; then
     if grep -aq '^pkgtwo-1\.0'"$(printf '\r')"'\{0,1\}$' "$log"; then
         echo "ok    pkgsrc's registry: pkgone's +REQUIRED_BY names pkgtwo-1.0"
     else
-        echo "FAIL  pkgsrc's registry: pkgone's +REQUIRED_BY names pkgtwo-1.0"; fail=1
+        bad "pkgsrc's registry: pkgone's +REQUIRED_BY names pkgtwo-1.0"
     fi
     reject "pkgdb-gone-0"                              # the records gone with them
     expect "pkgadd     2.0      pkgsrc, by pkg_add"    # pkg_add's, listed
@@ -4305,7 +4386,7 @@ if [ -f system/ramdisk.dsk ]; then
     if grep -aq "^A test of pkgsrc's packages: a library"'\('"$(printf '\r')"'\)\{0,1\}$' "$log"; then
         echo "ok    pkgsrc's registry: pkgone not removed with pkgtwo, its automatic=yes taken away"
     else
-        echo "FAIL  pkgsrc's registry: pkgone not removed with pkgtwo, its automatic=yes taken away"; fail=1
+        bad "pkgsrc's registry: pkgone not removed with pkgtwo, its automatic=yes taken away"
     fi
     expect "pkgadd-hello-42"                           # pkg_add's pkghello's file, after pkg's
     reject "pkghello   0.1"                            # ... pkghello reinstalled: not listed
@@ -4726,7 +4807,7 @@ PY
     expect "fsdirect: no disk"                         # confined (mynos-belk)
     expect "fsdirect: the disk's sectors: denied"      # and by the driver (mynos-bn4n)
     # nor to a user's program that is not confined, an administrator's neither
-    # (mynos-t6ra.2); with sudo they are read: tests/users/doors.py (lane k)
+    # (mynos-t6ra.2); with sudo they are read: tests/users/doors.py (lane l)
     if expect_count "fsdirect: the disk's sectors: denied" 2; then echo "ok    fsdirect: the disk's sectors: refused to all but the system"
     else bad "fsdirect: the disk's sectors: refused to all but the system"; fi
     # what a fence has, and what it has not (mynos-belk)

@@ -3,7 +3,7 @@
 # "pkgin"): an ext2 disk with a repository of pkgsrc's packages in
 # /usr/local/repo (every .tgz of PKGDIR: pkgin, pkg_install, Lua, less and
 # what they need; tools/pkg-build-pkgsrc.sh: pkg's index and pkg_summary.gz)
-# and this tree's pkg.byte; in /usr/local/repo2 a later less (704nb1, the
+# and this tree's pkg.byte; in /usr/local/repo2 a later less (one nb on, the
 # same files: its packing list's @name changed). pkg installs pkgin; pkgin,
 # from the same repository, installs Lua, which pkg then lists; pkg installs
 # less, which pkgin then lists; pkgin removes less; pkg installs it again,
@@ -16,26 +16,38 @@
 # ends with 1 (as pkg_delete).
 #
 # Usage: ports/pkgsrc/tryboot-pkgin.sh PKGDIR [OUT]
+# TREE, KVM, SLOW: below. tools/run-tests.sh's sec_pkgin runs it on the
+# release's archives (tests/pkgin/fetch.py).
 # Build first: tools/build-x86_64.sh, tools/build-mynox.sh. Needs /dev/kvm,
 # socat, mtools, python3.
 set -u
 here=$(cd "$(dirname "$0")/../.." && pwd)
-T=$here/build/x86_64/tree
+# (TREE: the x86-64's tree, when this runs in it: the suite's sec_pkgin;
+# KVM: empty emulates; SLOW: the waits so many times longer)
+T=${TREE:-$here/build/x86_64/tree}
+kvm=${KVM-1}; [ -w /dev/kvm ] || kvm=
+slow=${SLOW:-1}
 P=$(cd "$1" && pwd); O=${2:-$here/tmp/tryboot-pkgin}
 rm -rf "$O"; mkdir -p "$O/from/local/repo"; O=$(cd "$O" && pwd)
 "$here/tools/pkg-build-pkgsrc.sh" "$O/from/local/repo" "$P"/*.tgz | tail -2
 cp "$O/from/local/repo/index-2.1.json" "$O/from/local/repo/index.json"
 cp "$T/pkg/pkg.byte" "$O/from/local/repo/"
-# (a later less: the archive again, its @name 704nb1, +CONTENTS first)
-python3 - "$P"/less-*.tgz "$O/less-704nb1.tgz" <<'PY'
-import sys, tarfile, io
-src, dst = sys.argv[1], sys.argv[2]
+# (a later less: the archive again, its @name's version one nb on, +CONTENTS
+# first; the version in $O/less-later.txt, for the checks)
+python3 - "$P"/less-*.tgz "$O/less-later.tgz" "$O/less-later.txt" <<'PY'
+import sys, tarfile, io, re
+src, dst, said = sys.argv[1:4]
 with tarfile.open(src) as i, tarfile.open(dst, "w:gz", format=tarfile.PAX_FORMAT) as o:
     for m in i.getmembers():
         f = i.extractfile(m) if m.isfile() else None
         if m.name == "+CONTENTS":
-            data = f.read().decode().replace("@name less-704\n", "@name less-704nb1\n").encode()
+            text = f.read().decode()
+            v = re.search(r"^@name less-(\S+)$", text, re.M).group(1)
+            n = re.match(r"(.*)nb(\d+)$", v)
+            later = "%snb%d" % (n.group(1), int(n.group(2)) + 1) if n else v + "nb1"
+            data = text.replace("@name less-%s\n" % v, "@name less-%s\n" % later).encode()
             m.size = len(data); f = io.BytesIO(data)
+            open(said, "w").write(later + "\n")
         o.addfile(m, f)
 PY
 # (pkgok and pkgfail: their scripts, a file each; +CONTENTS first)
@@ -64,17 +76,17 @@ PY
 "$here/tools/pkg-build-pkgsrc.sh" "$O/from/local/repo" "$O/pkgok-1.0.tgz" "$O/pkgfail-1.0.tgz" "$O/pkgdein-1.0.tgz" "$O/pkgpost-1.0.tgz" | tail -1
 cp "$O/from/local/repo/index-2.1.json" "$O/from/local/repo/index.json"
 mkdir -p "$O/from/local/repo2"
-"$here/tools/pkg-build-pkgsrc.sh" "$O/from/local/repo2" "$O/less-704nb1.tgz" "$P"/ncurses-*.tgz | tail -1
+"$here/tools/pkg-build-pkgsrc.sh" "$O/from/local/repo2" "$O/less-later.tgz" "$P"/ncurses-*.tgz | tail -1
 mcopy -s -n -i "$T/tests/fat/fat16.img" ::/* "$O/from/" 2>/dev/null || true
 "$here/tools/ext2-disk.py" make "$O/disk.img" 512 "$O/from" | tail -1
 log=$O/serial.txt; mon=$O/mon; : > "$log"
 cd "$T"
-ARCH=x86_64 KVM=1 MEM=1024 VIRTIO=1 DISK=$O/disk.img tools/run-qemu.sh mynos-runtime/ocamlrun \
+ARCH=x86_64 KVM=$kvm MEM=1024 VIRTIO=1 DISK=$O/disk.img tools/run-qemu.sh mynos-runtime/ocamlrun \
   services/registry/registry services/fs/memrofs/memrofsd systems/mynox/ramdisk.dsk \
   -- -display none -serial null -serial "file:$log" -monitor "unix:$mon,server,nowait" > "$O/qemu.err" 2>&1 &
 q=$!
-i=0; while [ $i -lt 240 ] && ! grep -aq "init: started /bin/sh" "$log"; do sleep 1; i=$((i+1)); done; sleep 15
-say() { tools/type-keys.py "$mon" "$1\\n"; i=0; while [ $i -lt ${3:-120} ] && ! grep -aq "$2" "$log"; do sleep 1; i=$((i+1)); done; }
+i=0; while [ $i -lt $((240 * slow)) ] && ! grep -aq "init: started /bin/sh" "$log"; do sleep 1; i=$((i+1)); done; sleep $((15 * slow))
+say() { tools/type-keys.py "$mon" "$1\\n"; i=0; while [ $i -lt $(( ${3:-120} * slow )) ] && ! grep -aq "$2" "$log"; do sleep 1; i=$((i+1)); done; }
 say 'export PATH=/usr/local/sbin:/usr/local/bin:$PATH MYNOS_PKG_URL=/usr/local/repo; alias pkg="ocamlrun /usr/local/repo/pkg.byte"; find /usr/local -path /usr/local/repo -prune -o -path /usr/local/repo2 -prune -o -print | sort > /tmp/before.txt; echo try-ready-$((1 + 1))' 'try-ready-2' 60
 # 1. pkg installs pkgin (and pkg_install); its record seen by pkg_info
 say 'pkg install pkgin > /tmp/pkg.txt 2>&1; echo try-pkg-$?; tail -2 /tmp/pkg.txt; pkg_info | sort | xargs echo' 'try-pkg-[0-9]' 600

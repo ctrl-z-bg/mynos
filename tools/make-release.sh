@@ -5,7 +5,16 @@
 # README, llm.env.example, and the licences. Build first
 # (tools/build-all.sh): the version is the build's (VERSION).
 #
-# Usage: tools/make-release.sh        (then upload the .tar.gz to GitHub)
+# Beside it, the MyNOS Imager's base images (mynos-36y6.2; the owner's,
+# 2026-12-28): $name-raspi.img.xz, a Raspberry Pi's card
+# (tools/make-sd-raspi.sh, from the AArch64 build), and $name-pc.img.xz, a
+# PC's stick (tools/make-usb-pc.sh, from the x86-64 and i386 builds), each
+# with its .sha256: tools/mynos-imager.sh --release TAG starts from them
+# where there is no build. Never a secret on them: refused if their
+# /etc/secrets holds anything. NOIMAGES=1 leaves them out.
+#
+# Usage: [NOIMAGES=1] tools/make-release.sh   (then upload the files to GitHub:
+#        the owner's word only)
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -52,3 +61,24 @@ chmod +x "$dir/run-mynos.sh"
 tar -C "$out" -czf "$out/$name.tar.gz" "$name"
 ( cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256" )
 echo "make-release.sh: $out/$name.tar.gz ($(du -h "$out/$name.tar.gz" | cut -f1)), and its .sha256"
+
+# the Imager's base images: each from its build, of this version
+[ -n "${NOIMAGES:-}" ] && exit 0
+tree_version() { cat "build/$1/tree/VERSION" 2>/dev/null || echo "(no build)"; }
+for a in aarch64 x86_64; do
+    [ "$(tree_version $a)" = "$version" ] ||
+        { echo "make-release.sh: build/$a/tree is $(tree_version $a), not $version: tools/build-$a.sh (or NOIMAGES=1)" >&2; exit 1; }
+done
+nosecret() {      # $1 an image: its /etc/secrets empty (but its folders)
+    left=$(MTOOLS_SKIP_CHECK=1 tools/mtools.sh mdir -/ -b -i "$1@@1M" ::/etc/secrets 2>/dev/null </dev/null | grep -v '/$' || true)
+    [ -z "$left" ] || { echo "make-release.sh: REFUSED: $1 has secrets: $left" >&2; rm -f "$1"; exit 1; }
+}
+rm -f "$out/$name-raspi.img" "$out/$name-pc.img" "$out/$name-raspi.img.xz" "$out/$name-pc.img.xz"
+EXT2= PKGS= FIRSTUSER= VERBOSE= tools/make-sd-raspi.sh "$out/$name-raspi.img" >/dev/null
+EXT2= ROUND=0 tools/make-usb-pc.sh "$out/$name-pc.img" >/dev/null
+for k in raspi pc; do
+    nosecret "$out/$name-$k.img"
+    xz -T0 -9 "$out/$name-$k.img"
+    ( cd "$out" && sha256sum "$name-$k.img.xz" > "$name-$k.img.xz.sha256" )
+    echo "make-release.sh: $out/$name-$k.img.xz ($(du -h "$out/$name-$k.img.xz" | cut -f1)), and its .sha256"
+done

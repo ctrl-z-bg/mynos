@@ -422,7 +422,7 @@ which is what the tests do.
 The tests start QEMU, headless, twenty-three times (one of these runs
 restarts MyNOS three times), with different sets of modules and RAM
 disks, and check what each boot did.
-The boots run in nine **lanes** at once, each lane a subshell running its
+The boots run in **lanes** at once, each lane a subshell running its
 boots one after the other; lanes share nothing (each has its own files,
 monitor sockets and host ports). The whole run lasts as long as its
 longest lane: lane d, under 4 minutes without KVM (measured on
@@ -449,6 +449,9 @@ ports do not meet: the i386's and the x86-64's in about 4 minutes.
 | g | its third: packages installed from the host, the tools they bring |
 | h | its fourth: Ctrl-C, a killed service restarted, `fatfs`'s cache, the serial terminal |
 | i | the graphical session again, its own boot: OCaml's Graphics, key releases, a resized window, Packages, Text, Studio (its windows opened in the same order as in lane d's session, so that they are where the clicks expect them) |
+| j | (AArch64) a Raspberry Pi 3 and a Pi 4, emulated; USB on `virt` |
+| k | ext2 disks, `pkg` with archives of any size, WireGuard, `sshfs`, `pkg` over SSH, two Game Boys linked |
+| l | two users on one system: the tests of `tests/users`, the longest first, several at a time, each on a FAT disk and on an ext2 one |
 
 **How a boot is observed.** MyNOS has no test harness inside it; the
 script watches it from outside, in several ways:
@@ -488,6 +491,7 @@ script watches it from outside, in several ways:
 | 47053 | `udpecho` | UDP: a datagram back in capitals |
 | 47080 | `fetch` | the host fetches a page from MyNOS's `httpd` (`HTTP=47080`) |
 | 47443–47445 | `https` | HTTPS with a good, an untrusted and a wrongly named certificate (`tests/net/tls`) |
+| 47260–47439 | — | `ssh` to the machines of lane l (ten ports for each test and disk) and of `tests/pkgbig` (47420 on) |
 | 47101, 47102 | `files` | `tmp/packages`, for `pkg` (seventh boot, lane d) |
 | 47090, 47091 | `llm` | a fake language model provider, speaking both Claude's Messages API and Chat Completions, checking the requests' headers and shapes; 47091 for lane d |
 
@@ -504,7 +508,8 @@ recording of appendix G.10.
 | `EXT2DISK` | `1`: the system's disk an ext2 one in every check that has a FAT one (`tools/run-tests-all.sh`: the test container has the tools) |
 | `KVM` | `1`, with `tools/run-tests-all.sh i386 x86_64`: the host's own processor (`/dev/kvm`). QEMU's emulation can turn an i386 program's numbers into `nan` (a defect of QEMU's: `doc/JOURNAL-next.md`, 2026-12-27) |
 | `DEVICES` | the disk and the network card of the i386's and the x86-64's machines: `virtio` (the default with `KVM=1`) or `pc`, an IDE disk and an NE2000 (the default without). The checks about the PC's devices run on them either way |
-| `LANES` | the lanes to run (default `a b c d e f g h i`); the checks of the others then fail, so read only those of the lanes run |
+| `LANES` | the lanes to run (default `a b c d e f g h i k l`, and `j` on AArch64); the checks of the others say `skip`, and do not count |
+| `USERS_AT_ONCE` | how many of lane l's tests run at a time, 8 at most (default: 3, more where there are 12 processors and 4 GB free for each) |
 | `KEEP` | keep the temporary directory (logs, screens, monitor sockets) and print its name |
 | `SHOTS` | a directory where lane d's screens are copied (PPM) |
 | `WAIT` | how long, in seconds, the boots that run unattended are left running before QEMU is stopped; the default is 10, 15 or 20 depending on the boot |

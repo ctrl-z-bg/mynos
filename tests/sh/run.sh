@@ -7,8 +7,10 @@ cd "$(dirname "$0")/../.."
 root=$PWD
 w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
 cp sh/syntax.mli sh/syntax.ml sh/script.ml tests/sh/host.ml "$w"
+# (Save: MyNOS's, of its services; on the host, Out_channel's)
+echo 'let with_open_bin = Out_channel.with_open_bin' > "$w/save.ml"
 cd "$w" || exit 1
-ocamlc -w +a-4-9-32-40-41-42-44-45-70 -I +unix unix.cma syntax.mli syntax.ml script.ml host.ml -o host || exit 1
+ocamlc -w +a-4-9-32-40-41-42-44-45-70 -I +unix unix.cma syntax.mli syntax.ml save.ml script.ml host.ml -o host || exit 1
 bad=0
 for s in "$root"/tests/sh/scripts/*.sh; do
     n=$(basename "$s" .sh)
@@ -24,4 +26,6 @@ for s in "$root"/tests/sh/scripts/*.sh; do
         head -5 "$n.got2"
     fi
 done
+# mkdir and rmdir, built into sh: next to GNU's
+bash "$root/tests/sh/coreutils.sh" || bad=1
 exit $bad

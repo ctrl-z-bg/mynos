@@ -2414,7 +2414,7 @@ static int scan(struct ath_hw *ah)
   for (i = 0; i < nbss; i++) {                  /* (other people's networks unnamed, no address said) */
     struct bss * x = &bsses[i];
     int ours = x->ssid[0] && ((env_ssid[0] && !strcmp(x->ssid, env_ssid)) || (lk.ssid[0] && !strcmp(x->ssid, lk.ssid)));
-    say("  %-32s channel %2d, %4d dBm, %-14s %s%d beacons", ours ? x->ssid : x->ssid[0] ? "(another network)" : "(hidden)",
+    say("  %-32s channel %2d, %4d dBm, %-14s %s%d beacons", ours ? "(wifi.env's network)" : x->ssid[0] ? "(another network)" : "(hidden)",
         x->channel, x->rssi, x->sec, x->ht ? "HT, " : "", x->beacons);
     n++;
   }
@@ -3367,8 +3367,9 @@ static int join(struct ath_hw *ah, const char * ssid, const char * pass, char * 
   if (lk.rsn && !lk.b.psk) { want("the network's WPA2 is not PSK (802.1X or SAE): not supported", err, errlen); return -1; }
   if (lk.rsn && !pass[0]) { want("the network needs a passphrase", err, errlen); return -1; }
   if (lk.rsn && lk.b.group != 4) { want("the network's group cipher is not CCMP (TKIP): not supported", err, errlen); return -1; }
-  say("join: \"%s\", channel %d, %d dBm, %s%s%s, beacon %u TU, DTIM %u",
-      ssid, lk.b.channel, lk.b.rssi, lk.rsn ? "WPA2-PSK" : "open", lk.b.wmm ? ", WMM" : "", lk.b.ht ? ", HT" : "",
+  /* (no network's name in the log: it goes onto the round's stick) */
+  say("join: %s, channel %d, %d dBm, %s%s%s, beacon %u TU, DTIM %u",
+      env_ssid[0] && !strcmp(ssid, env_ssid) ? "wifi.env's network" : "a network asked for", lk.b.channel, lk.b.rssi, lk.rsn ? "WPA2-PSK" : "open", lk.b.wmm ? ", WMM" : "", lk.b.ht ? ", HT" : "",
       lk.b.bintval, lk.b.dtim_period);
   choose_ht(ah);
   if (lk.rsn) wpa_start(ssid, pass, hw.common.macaddr, lk.b.group);
@@ -3471,7 +3472,7 @@ static int join(struct ath_hw *ah, const char * ssid, const char * pass, char * 
   ccmp_since = now_us();
   ccmp_rx_unicast = ccmp_tx_acked = 0;
   ccmp_rx_chip = ccmp_rx_host = ccmp_tx_chip = ccmp_tx_host = 0;
-  say("join: connected to \"%s\" in %lld ms: the link is up (netd's DHCP next)", ssid, (now_us() - t0) / 1000);
+  say("join: connected in %lld ms: the link is up (netd's DHCP next)", (now_us() - t0) / 1000);
   return 0;
 }
 
@@ -3920,7 +3921,7 @@ int main(void)
   start_services();
   read_env();
   if (!enabled) say("the Wi-Fi is off (" ENV_FILE "'s ENABLED=0; wifi on)");
-  else if (env_ssid[0]) { say("%s: \"%s\", a passphrase of %d characters", ENV_FILE, env_ssid, (int)strlen(env_pass)); want_join = 1; }
+  else if (env_ssid[0]) { say("%s: a network to join, a passphrase of %d characters", ENV_FILE, (int)strlen(env_pass)); want_join = 1; }
   else say("no network to join (wifi connect NAME PASSPHRASE)");
   for (;;) {                                    /* (the link's frames, what is asked, the joins) */
     struct timespec t;

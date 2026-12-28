@@ -517,9 +517,20 @@ there), or whose record is of another version (pkg_add -U upgraded it: the
 package is pkg_add's from then on), and sets the registry's folder a second
 on after each change: pkgin reads the installed packages again when its time
 changes, to the nanosecond, and ext2's are seconds.
-A section of the suite (step 4) needs pkgin's and pkg_install's archives,
-which pkgsrc makes, not the tree: with the first publication, from the
-release.
+**Step 4, the suite** (mynos-bn2u.4). `sec_pkgin`, lane k, where MyNOX is
+built (the x86-64's tree): `tests/pkgin/fetch.py` fetches the release
+pkgsrc-2.1's x86-64 archives of pkgin, Lua, less and what they need (the
+published index-2.1.json says them, with their BLAKE2b: an archive kept in
+`tmp/pkgsrc-cache` with that hash is not fetched again; the tree's
+`third_party/ca-certificates` for TLS, the test container having none),
+then `tryboot-pkgin.sh` runs in MyNOX and each of its checks is a line.
+The index is kept beside the archives: when the published one does not
+answer, the kept one is used, and the output says so; without it, or the
+release, the section is skipped, and says why. The versions checked are
+those fetched (`versions.txt`) and the later less the trial makes (one `nb`
+on): a newer Lua or less in the release changes nothing. The cache is in
+the x86-64 tree's `tmp`, which a build keeps (it copies only tracked
+files), and the only place the suite's container sees. 176 s under KVM.
 
 **Step 5, the scripts.** In MyNOX, where `/bin/sh` is a POSIX one
 (BusyBox's: pkg looks for `/bin/busybox`), pkg runs a pkgsrc package's
