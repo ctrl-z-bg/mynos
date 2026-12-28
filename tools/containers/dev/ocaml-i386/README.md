@@ -4,7 +4,13 @@ OCaml 5 has no 32-bit native backend: 5.0 dropped them, and with them the
 middle end's 32-bit paths. This directory brings OCaml 4.14's i386 backend
 into OCaml 5.5.2 as a **separate strand**: the official sources stay as
 released, and these files are added to a copy of them, or applied to it as
-patches. Nothing in MyNOS's toolchains uses it yet.
+patches (`apply.sh DIR`).
+
+The dev image (`../Containerfile`) builds OCaml 5.5.2 with it, musl,
+static, in `/opt/ocaml-musl-native`, and sets `MYNOS_OCAMLOPT`, as
+dev-x86_64 does for the x86-64: the i386 tree then gets the native
+libraries (libmynosrt.a, mynos.cmxa, nums.cmxa, graphics.cmxa), and
+`tools/pkg-build-ocaml-native.sh` makes native packages for the i386.
 
 ## What is here
 
@@ -17,13 +23,10 @@ patches. Nothing in MyNOS's toolchains uses it yet.
 | `patches/02` | runtime: the i386 frame layout (stack.h) and cache line size (config.h) |
 | `patches/03` | middle end: 4.14's 32-bit paths (int64 in two words or C calls, 32-bit data layouts) and the `caml_int64_*_native` C functions; x86_64 output verified identical |
 | `patches/04` | x87: `Proc.regs_are_volatile` back in CSE, deadcode and liveness (every other backend answers false) |
-| `apply.sh`, `build.sh`, `tests.sh`, `full.sh` | a work tree from the released sources; build; the testsuite (an i386 Debian container: `Containerfile`) |
-| `musl.sh` | the strand built as the dev containers build `MYNOS_OCAMLOPT` (musl-gcc, static), in the i386 dev image |
+| `patches/05` | the i386 block of `.depend`, as the Makefile's `asmcomp.depend` rule makes it |
+| `apply.sh DIR` | OCaml 5.5.2's sources in DIR made the strand's (the dev image's build uses it) |
+| `spike/` | the spike's scripts: a Linux (glibc) build and the compiler's testsuite in an i386 Debian container (`spike/Containerfile`); they expect this directory as `strand/` beside `src-5.5.2/`, and an older `apply.sh` (`sh strand/apply.sh` is now `rm -rf work; cp -a src-5.5.2 work; sh strand/apply.sh work`) |
 | `bench/` | the benchmark, and the programs run on MyNOS |
-
-The scripts expect this directory as `strand/` beside `src-5.5.2/` (the
-release, untouched) and `src-4.14.2/`; on aleforce2 that is
-`~/claude-remote/mynos-jsd/oc386`.
 
 ## Design
 
@@ -62,10 +65,23 @@ release, untouched) and `src-4.14.2/`; on aleforce2 that is
   values in 80 bits (4.14's i386 did the same); 10 and 1000 steps agree to
   15 digits.
 
+* In the dev image (2026-12-28): the i386 tree with the native libraries,
+  and the OCaml packages built native for the i386 (ariadne, pdf, orpheus,
+  euterpe, msx, zxspectrum, camlboy). `check-packages.sh` installs them
+  with pkg on a MyNOS i386 in QEMU and runs them: each "native code for
+  i386"; ariadne lays out a page, pdf reads and draws one, orpheus plays a
+  FLAC through mediad, the emulators run their benchmarks, camlboy a game;
+  in the graphical session ariadne, orpheus and msx open their windows.
+  The emulators' benchmarks in the same VM (KVM), native against the
+  bytecode packages: msx 2400 against 148 frames a second, zxspectrum 2586
+  against 158 (16x).
+  euterpe asks a 1360x840 window, which a 1024x768 screen refuses (in
+  bytecode too: mynos-bowg).
+
 ## Not done
 
-* MyNOS integration: an i386 `MYNOS_OCAMLOPT` in the dev image, libmynosrt.a
-  and mynos.cmxa for it, native packages for the i386.
+* The native i386 packages are not published (pkg-publish.sh, on the
+  owner's word); the RAM disk's services stay bytecode.
+* ocamlopt inside MyNOS (tools/build-toolchain-mynos.sh) is 64-bit only still.
 * Native dynlink (local-exec TLS cannot go in shared objects), PIC.
 * CFI for the inline C calls is approximate (debuggers only).
-* doc/decisions/ocaml-native.md still says "64 bits only".
