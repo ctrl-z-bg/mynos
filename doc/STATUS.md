@@ -5924,3 +5924,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   who installs, whatever its name (mynos-t6ra.16, doc/decisions/users.md); DOSBox, the only one
   with one, makes each user's own and their C:, `~/dos`, at the first start (revision 2, not published).
   tests/users/pkghome.py; ports/dosbox/users.py by hand (i386, FAT and ext2).
+- **2026-12-28** — SDL 3's driver on the single buffer checked (mynos-7wqy.46): `sdl3test --surface`
+  and SDL's testsprite (a renderer) in ports/sdl3/check.sh on x86-64, as before; the suite's
+  sec_sdl3 (lane f, x86-64, where SDL 3 is built; tools/build-x86_64.sh puts sdl3test in the tree):
+  `sdl3test --pattern` drawn in pieces on the surface, the screen read back whole, the pixels'
+  address kept. It fails on the driver before e64b9fac, passes on today's.

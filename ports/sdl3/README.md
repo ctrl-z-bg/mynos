@@ -45,7 +45,17 @@ on the whole screen and back, copies to the clipboard, moves its window,
 goes to 640 x 480 on the whole screen; `sdl3test --surface` draws without
 a renderer; `sdl3test --stretch` enlarges a 320 x 200 texture (in its
 window, then on the whole screen: the display's layer, its log says). Then SDL's `testsprite` runs. `ports/sdl3/bench.sh` measures
-the frames a second with and without displayd's buffers. The screens,
+the frames a second with and without displayd's buffers.
+
+In the suite (lane f, x86-64, where SDL 3 is built: `tools/build-x86_64.sh`
+then puts sdl3test in the tree, linked again when libmynos changes, and
+builds SDL 3 again when its sources differ from the library's, a hash:
+`ports/sdl3/sources.sh`):
+`tests/sdl3/run.sh` runs `sdl3test --pattern`, a known pattern drawn on
+the whole screen on the window's surface in pieces, each shown alone, the
+last ones at the pixels' first address as an SDL 2 program through
+sdl2-compat draws; the surface's pixels must stay where they were, and the
+screen read back whole must be the pattern (`tests/sdl3/pattern.py`). The screens,
 the recorded sound and sdl3test's log go to `build/sdl3-ARCH/shots`.
 
 In MyNOS itself, with the check programs copied to a folder: `./sdl3test

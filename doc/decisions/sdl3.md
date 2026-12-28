@@ -67,6 +67,17 @@ sdl2-compat, so that SDL 2 programs run. It normally loads SDL 3 with
 `dlopen`, which MyNOS has (loader.md); a static build is tried first.
 After that, the first programs built on it. (Done: "SDL 2", below.)
 
+## The suite's check (2026-12-28, mynos-7wqy.46)
+
+`sec_sdl3`, lane f, x86-64 where SDL 3 is built: `sdl3test --pattern` on the
+whole screen, on the window's surface, 12 x 16 cells drawn half a row at a
+time and shown alone, then 20 changed one by one at the pixels' first
+address (an SDL 2 program through sdl2-compat keeps it). The screen read
+back (screendump) must be the pattern, cell by cell, and the surface's
+pixels must keep their address over the 63 shows. On the driver before
+e64b9fac both fail (the pixels move at the second show; 20 cells of 192
+old); on today's both pass.
+
 ## As checked (2026-12-24)
 
 `ports/sdl3/check.sh` on the three architectures (x86-64 and i386 under KVM,
