@@ -138,6 +138,8 @@ type heard = {
   mutable h_time : float;
   mutable h_pair : bool;               (* it asked to pair *)
   mutable h_binds : bool;              (* and has bound itself, now or before: not an ipcd of before *)
+  mutable h_asked : string;            (* the commit that our person was told of... *)
+  mutable h_said : float;              (* ...and when *)
 }
 
 let heard : (string, heard) Hashtbl.t = Hashtbl.create 8
@@ -194,18 +196,30 @@ let hear () =
          let asked = locked heard_lock (fun () ->
              Option.iter (fun p -> Ipc_disc.pair_heard p ~now:(Mynos.uptime ()) addr d) (Hashtbl.find_opt pairings d.name);
              let pair = d.kind <> Ipc_disc.Here in
-             match Hashtbl.find_opt heard d.pub with
-             | Some h when h.h_name = d.name && h.h_addr = addr && h.h_ssh = d.ssh_port ->
-               let first = pair && not h.h_pair in
-               h.h_time <- now; h.h_pair <- h.h_pair || pair;
-               h.h_binds <- h.h_binds || d.kind = Ipc_disc.Commit; first
-             | old ->
-               let was = match old with Some h -> h.h_pair | None -> false in
-               let binds = d.kind = Ipc_disc.Commit || (match old with Some h -> h.h_binds | None -> false) in
-               Hashtbl.replace heard d.pub
-                 { h_name = d.name; h_addr = addr; h_ssh = d.ssh_port; h_pub = d.pub;
-                   h_time = now; h_pair = was || pair; h_binds = binds };
-               pair && not was) in
+             let h = match Hashtbl.find_opt heard d.pub with
+               | Some h when h.h_name = d.name && h.h_addr = addr && h.h_ssh = d.ssh_port -> h
+               | old ->
+                 let h = { h_name = d.name; h_addr = addr; h_ssh = d.ssh_port; h_pub = d.pub; h_time = now;
+                           h_pair = false; h_binds = false; h_asked = ""; h_said = 0. } in
+                 let h = match old with
+                   | Some o -> { h with h_pair = o.h_pair; h_binds = o.h_binds; h_asked = o.h_asked; h_said = o.h_said }
+                   | None -> h in
+                 Hashtbl.replace heard d.pub h; h in
+             h.h_time <- now; h.h_pair <- h.h_pair || pair;
+             h.h_binds <- h.h_binds || d.kind = Ipc_disc.Commit;
+             (* our person is told of each time that somebody types ipc trust there, not
+                only of the first: another commit, or one of before, which asks once; at
+                most every ten seconds; not if they have typed it here already *)
+             let another = match d.kind with
+               | Ipc_disc.Commit -> h.h_asked <> d.hash
+               | Ipc_disc.Pair -> not h.h_binds
+               | _ -> false in
+             another && now -. h.h_said > 10. && begin
+               h.h_asked <- d.hash; h.h_said <- now;
+               match Hashtbl.find_opt pairings d.name with
+               | Some p -> p.Ipc_disc.ended <> None
+               | None -> true
+             end) in
          if asked && not (trusted d.pub) then
            warn (Printf.sprintf "%s (%s) asks to pair: here, ipc trust %s" d.name addr d.name);
          (* a trusted member's exported file services, at /net/NAME by

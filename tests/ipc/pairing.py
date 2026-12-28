@@ -35,8 +35,7 @@ def upto(n, what, s=40):
     while not re.search(what, since(n), re.M) and time.time() < end: time.sleep(0.2)
     return re.search(what, since(n), re.M)
 def begin(first):
-    """both type ipc trust, one after the other; what each is asked (the console says once
-    that the other asks)"""
+    """both type ipc trust, one after the other; what each is asked"""
     for n in "ab": at[n] = len(M[n].said())
     M[first].keys("ipc trust %s\\n" % other[first]); second = other[first]; asked = upto(second, "%s .*asks to pair: here, ipc trust %s" % (first, first))
     time.sleep(3 * slow); early = re.search(r"code: \d", since(first)); M[second].keys("ipc trust %s\\n" % first)
@@ -53,7 +52,7 @@ def peers(n): return M[n].type("cat /etc/ipc/peers")
 if not any(old.values()):
     asked, early, c = begin("a"); say("the other side is told; no code before both have asked", asked and not early, since("a")); one_ = same("the same code on both", c)
     answer("a", "no"); answer("b", "no"); say("two noes: nothing is written", "ssh-ed25519" not in peers("a") + peers("b"))
-    asked, early, c = begin("b"); two = same("begun again, by the other: another code, the same on both", c, one_)
+    asked, early, c = begin("b"); say("the other side is told of the second time too", asked, since("a")); two = same("begun again, by the other: another code, the same on both", c, one_)
     # people in a hurry: what the first attempt still says must not spoil the second
     for n in "ab": at[n] = len(M[n].said()); M[n].keys("no\\nipc trust %s\\n" % other[n])
     three = same("two noes, and both again at once: the same code", codes(), one_, two)
@@ -65,7 +64,7 @@ if not any(old.values()):
 else:
     for first in ("a", "b"):
         asked, early, c = begin(first); new = [n for n in "ab" if not old[n]][0]; o = other[new]; t = since(new)
-        say("one of before, begun by %s: the new side shows no digits, the two whole keys" % ("the old" if first == o else "the new"), (asked or first == "b") and not re.search(r"^code:", t, re.M) and "older version" in t and fp[o] in t and fp[new] in t, t)
+        say("one of before, begun by %s: the new side shows no digits, the two whole keys" % ("the old" if first == o else "the new"), (asked or first == new) and not re.search(r"^code:", t, re.M) and "older version" in t and fp[o] in t and fp[new] in t, t)          # (one of before says it the first time only)
         say("and the old one has them on its screen too", fp[new] in since(o), since(o))
         answer(new, "yes" if first == "b" else "no"); answer(o, "yes" if first == "b" else "no")
         t = M[o].type("ipc peers"); say("its own on the first line of ipc peers", re.search("^this machine: %s \\(%s\\)" % (o, re.escape(fp[o])), t, re.M), t)

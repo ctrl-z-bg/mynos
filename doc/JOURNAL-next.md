@@ -6539,7 +6539,7 @@ without the machine, the program's name in Python's prompt. Nobody would have se
 
 ## 2026-12-28 — A no, and again at once: taken for the one in the middle (mynos-cog0)
 
-**Symptom.** AArch64, emulated: the first pairing is right, both say no, both begin again: no code on either side. i386 and x86-64 pass.
+**Symptom.** Looked for after a failure on AArch64 (which had another cause: below): both say no, both begin again, no code on either side.
 
 **Cause.** A datagram of a's first attempt was still on its way (a slow machine takes a second to sign one). b's second attempt took it for a's
 part and revealed its number; a's good commit came after it, and a commit that comes after the number is out ends the pairing, as
@@ -6551,6 +6551,20 @@ answers a hash that is no more. No attempt is made by itself, which would have g
 **Tests.** The two cases without machines, on both sides (they fail on the rules of before); two MyNOS, plain and with a second of delay for each datagram.
 
 **Lesson.** A rule that ends everything at the first oddity needs that honest people make none: play them in a hurry too, not only the one in the middle.
+
+## 2026-12-28 — The second time, nobody is told (mynos-cog0)
+
+**Symptom.** AArch64, emulated, in the round: the first pairing is right, the second gives no code. i386 and x86-64 pass. With the defect above
+corrected it failed still, twice out of twice: that one was real, and not this.
+
+**Cause.** The console says "b asks to pair: here, ipc trust b" only the first time. The test waits for those words before it types on the
+other side: 40 seconds on a fast machine, 120 on a slow one, and a pairing lasts 120. It was over when the other began. On the fast ones the words
+were missing as well, and the test went on without saying so.
+
+**Fix.** They are said for each time that somebody types `ipc trust` there, at most every ten seconds. The test wants them.
+
+**Lesson.** The first explanation that fits, even proved possible, is not yet the cause: the failing run has to be made to say what it saw. And a wait
+in a test that ends with nothing must say so.
 
 ## 2026-12-28 — A service of ale's, not found from another machine (mynos-65bf)
 
