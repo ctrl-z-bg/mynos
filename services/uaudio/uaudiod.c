@@ -563,6 +563,7 @@ static void * speaker_thread(void * arg)
     if (!mix) break;
     mix->device = (unsigned int)m->id + 1;        /* the device, as its source says (soundd's duplex) */
     mix->out_rate = (unsigned int)m->orate;         /* its output's rate */
+    strncpy(mix->name, m->name, sizeof mix->name);  /* (soundd's devices: by name) */
     begin(&w, "sound/1", 21);                      /* sink */
     wire_put_int(&w, SINK_FRAMES);
     id = call_int(sound, &w, mix, size, why, NULL);
@@ -618,6 +619,7 @@ static void * mic_thread(void * arg)
     out->frames = FRAMES;
     out->rate = m->rate;
     out->device = (unsigned int)m->id + 1;        /* the device (its sink says the same: sound.md's 9) */
+    strncpy(out->name, m->name, sizeof out->name); /* (soundd's devices: by name) */
     begin(&w, "sound/1", 17);                      /* source */
     wire_put_int(&w, m->rate);
     wire_put_int(&w, m->channels);
