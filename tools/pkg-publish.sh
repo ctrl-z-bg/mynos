@@ -202,14 +202,27 @@ print(" ".join(sorted({p.get("generation", "") for p in json.load(open(sys.argv[
     esac
     prelease=$(pkgsrc_release_of "$pgen")
     passets=https://github.com/$repo/releases/download/$prelease/
-    gh release view "$prelease" -R "$repo" >/dev/null 2>&1 ||
+    pnewrel=
+    gh release view "$prelease" -R "$repo" >/dev/null 2>&1 || { pnewrel=1
         gh_change release create "$prelease" -R "$repo" --latest=false --title "pkgsrc's packages (MyNOS $pgen)" \
-           --notes "pkgsrc's binary packages for MyNOS $pgen: $(index_of "$pgen") names them for pkg, pkg_summary.gz (the x86-64's) for pkgin (doc/decisions/pkgsrc.md)."
+           --notes "pkgsrc's binary packages for MyNOS $pgen: $(index_of "$pgen") names them for pkg, pkg_summary.gz (the x86-64's) for pkgin (doc/decisions/pkgsrc.md)."; }
     # (the release's assets: name, size, sha256; one already there with
     # other contents stops everything, before any upload)
     pwork=$(mktemp -d "${TMPDIR:-/tmp}/pkg-publish-pkgsrc.XXXXXX")
-    gh api "repos/$repo/releases/tags/$prelease" --jq '.assets[] | "\(.name) \(.size) \(.digest // "")"' \
-        > "$pwork/have" 2>/dev/null || : > "$pwork/have"
+    # (the list of assets: empty only for a release this run has just made;
+    # a list that cannot be had stops it, else the merged pkg_summary.gz and
+    # SOURCES.txt, sent with --clobber, would lose the others' entries)
+    if ! gh api "repos/$repo/releases/tags/$prelease" --jq '.assets[] | "\(.name) \(.size) \(.digest // "")"' \
+         > "$pwork/have" 2>/dev/null; then
+        [ -n "$pnewrel" ] || { echo "pkg-publish.sh: $prelease: its assets cannot be listed: nothing published" >&2; exit 1; }
+        : > "$pwork/have"
+    fi
+    # (a published one of the two merged files that cannot be downloaded: the same)
+    pget() {
+        awk -v a="$1" '$1 == a' "$pwork/have" | grep -q . || return 1
+        gh release download "$prelease" -R "$repo" -p "$1" -D "$pwork/dl" >/dev/null 2>&1 && [ -f "$pwork/dl/$1" ] ||
+            { echo "pkg-publish.sh: $prelease: its $1 cannot be downloaded: nothing published" >&2; exit 1; }
+    }
     pup=
     for f in "$psrc"/pkgsrc/*.tgz; do
         a=$(basename "$f")
@@ -227,10 +240,7 @@ print(" ".join(sorted({p.get("generation", "") for p in json.load(open(sys.argv[
     done
     # (pkgin's index: the published one, these packages' entries in its place)
     : > "$pwork/old"
-    if awk '$1 == "pkg_summary.gz"' "$pwork/have" | grep -q . &&
-       gh release download "$prelease" -R "$repo" -p pkg_summary.gz -D "$pwork/dl" >/dev/null 2>&1; then
-        gzip -dc "$pwork/dl/pkg_summary.gz" > "$pwork/old"
-    fi
+    if pget pkg_summary.gz; then gzip -dc "$pwork/dl/pkg_summary.gz" > "$pwork/old"; fi
     if [ -f "$psrc/pkgsrc/pkg_summary" ]; then
         awk -v new="$psrc/pkgsrc/pkg_summary" 'BEGIN { RS = ""; ORS = "\n\n"
             while ((getline e < new) > 0) if (e ~ /^PKGNAME=/) { n = e; sub(/\n.*/, "", n); sub(/^PKGNAME=/, "", n); sub(/-[^-]*$/, "", n); seen[n] = 1 } }
@@ -241,10 +251,7 @@ print(" ".join(sorted({p.get("generation", "") for p in json.load(open(sys.argv[
     fi
     # (SOURCES.txt: the published one, these packages' sections in its place)
     : > "$pwork/oldsrc"
-    if awk '$1 == "SOURCES.txt"' "$pwork/have" | grep -q . &&
-       gh release download "$prelease" -R "$repo" -p SOURCES.txt -D "$pwork/dl" >/dev/null 2>&1; then
-        cp "$pwork/dl/SOURCES.txt" "$pwork/oldsrc"
-    fi
+    if pget SOURCES.txt; then cp "$pwork/dl/SOURCES.txt" "$pwork/oldsrc"; fi
     awk -v new="$psrc/pkgsrc/SOURCES.txt" 'function base(s) { sub(/\n.*/, "", s); sub(/^== /, "", s); sub(/ .*/, "", s); sub(/-[^-]*$/, "", s); return s }
         BEGIN { RS = ""; ORS = "\n\n"; while ((getline e < new) > 0) if (e ~ /^== /) seen[base(e)] = 1 }
         { if (!(base($0) in seen)) print }' "$pwork/oldsrc" > "$pwork/SOURCES.txt"

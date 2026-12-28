@@ -23,7 +23,8 @@
 #   asset deleted, others' kept, pkg_summary.gz merged with the published
 #   one; again, nothing uploaded; an archive of the same name with other
 #   contents refused, nothing uploaded; a publication without PKGSRC keeps
-#   the pkgsrc entries.
+#   the pkgsrc entries; the release's assets that cannot be listed, or its
+#   pkg_summary.gz that cannot be downloaded: nothing uploaded, an error.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 w=$root/tmp/pkgpublish-test
@@ -36,6 +37,11 @@ cat > "$w/bin/gh" <<'EOF'
 #!/bin/sh
 w=$(dirname "$0")/..
 echo "gh $*" >> "$w/gh.log"
+# (GH_FAIL=api or download: that call fails, as on a network's error)
+case "${GH_FAIL:-}" in
+    api) [ "$1" = api ] && exit 1 ;;
+    download) [ "$1 $2" = "release download" ] && exit 1 ;;
+esac
 # pkgsrc's release (pkgsrc-*): its assets in $w/passets.d, "api" says
 # their name, size and sha256, "download" copies one
 case "$1 $2" in
@@ -243,4 +249,9 @@ printf '== less-1.0 (test/less)\nless sources\n\n' > "$w/psrc2/pkgsrc/SOURCES.tx
 check "PKGSRC: an archive of the same name with other contents refused" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc2 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/psrc3.out" 2>&1 && grep -q "asset less-1.0.tgz with other contents" "$w/psrc3.out" && ! grep -q "release upload" "$w/gh.log" && cmp -s "$w/clone/index-2.1.json" "$w/index-2.1.json.before"'
 PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/psrc4.out" 2>&1 || cat "$w/psrc4.out"
 check "a publication without PKGSRC keeps the pkgsrc entries ($(pv index-2.1.json))" '[ "$(pv index-2.1.json)" = "less=1.0:x86_64 lua54=1.0:i386+x86_64" ]'
+# gh failing: the assets not listed, pkg_summary.gz not downloaded
+for f in api download; do
+    : > "$w/gh.log"; cp "$w/clone/index-2.1.json" "$w/index-2.1.json.before"
+    check "PKGSRC, gh's $f failing: an error, nothing uploaded, the index as it was" '! GH_FAIL=$f PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc "$root/tools/pkg-publish.sh" "$w/clone" > "$w/fail-$f.out" 2>&1 && grep -q "nothing published" "$w/fail-$f.out" && ! grep -q "release upload" "$w/gh.log" && cmp -s "$w/clone/index-2.1.json" "$w/index-2.1.json.before"'
+done
 if [ "$fails" = 0 ]; then echo "pkgpublish: all checks passed"; else echo "pkgpublish: $fails checks FAILED"; exit 1; fi

@@ -551,8 +551,10 @@ version (`nbN`, PKGREVISION), and an index read before still finds what it
 names. `pkg_summary.gz` and `SOURCES.txt` are the published ones with these
 packages' entries in place of theirs; of the packages published, the
 assets the new and the previous index name stay, older ones go; pkgsrc
-entries a publication does not bring stay. `tests/pkgpublish/run.sh` checks
-it, gh stubbed.
+entries a publication does not bring stay. The two merged files go with
+`--clobber`: a release's assets that cannot be listed (but for one this run
+has just made), or one of the two that cannot be downloaded, stops it
+before any upload. `tests/pkgpublish/run.sh` checks it, gh stubbed.
 The sources (binary-packages.md, choice 8): `ports/pkgsrc/sources.sh`, in
 the build's container, writes `SOURCES.txt`, a section for each package:
 pkgsrc's branch and the package's folder (its Makefile, distinfo, patches),
