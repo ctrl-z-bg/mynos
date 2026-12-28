@@ -217,11 +217,91 @@ line. The new side prints the same two, says that the other is an older version,
 
 Not decided yet; until then `ipc trust` and `python3 -m mynos trust` do as they did.
 
-## 8. To come
+## 8. Services offered by the connecting side: a proposal
 
-- **A connecting machine that offers services** (Linux's to MyNOS, mynos-r0g0.2). On the same link,
-  which it opened: MyNOS has no login on Linux. It takes an ability (`offers`), a kind that says what
-  is offered, and channels opened by the accepting side, numbered from 2^29 to 2^30 - 1 (the numbers must fit
-  the 31 bits of a 32-bit MyNOS), on which open, message, close, refused, from and user go the other way round.
-  Only for a machine that proved its key; its services are there as `NAME/service`.
+A program on Linux lends MyNOS a service: a model on a graphics card, a calculation, a
+database. In Python, `mynos.serve("visione", Visione(), to=["pi400"])`; on the Pi, `pc/visione`, called as any
+other. MyNOS has no login on Linux and is not given one: the calls go back on the link that
+Linux opened. *Written for review on 2026-12-28; nothing of it is in the code.*
+
+### Who says yes
+
+**MyNOS does, once for each service, by the command and the file there are**: `ipc import pc visione`, a line `pc visione` in
+`/etc/ipc/imports`. An offer that nobody imported registers nothing and is seen by nobody but `ipc peers`,
+which shows it (`offers: visione`), so that a person knows what to import. Its program on Linux is told that it waits.
+
+- **The name is always `NAME/service`**, and NAME is that of the peers line whose key the link proved. It is
+  in no frame. A service's name is letters, digits, `-`, `_` and `.`: it cannot hold a `/` or an `@`. So it takes
+  the place of nothing: neither of the system's names, nor of another machine's.
+- **A link that proved no key offers nothing**, a person's own login (`user=`) too: there would be no name to put
+  before it, and whoever can log in would lend services to that person. The program is told why.
+- **Who may call it** is as for an import of today: every user of that MyNOS; a program in a fence, only if its
+  profile names it.
+
+An import of today reaches the other machine by its sshd. The two are one: a call to `pc/visione` goes to a link of pc's
+that offers it, if there is one, else by ssh, as now.
+
+### On the link
+
+The accepting side that takes offers says the ability `offers`. To it only:
+
+| Kind | Name | From | Payload |
+|---|---|---|---|
+| 14 | offer | connecting | the names it offers, all of them, with a space between: it replaces the offer before; empty, none |
+| 15 | offered | accepting | for one of the names: `NAME STATE`, and for `no` why |
+| 16 | ping | both, to who said `ping` | none |
+| 17 | pong | both | none |
+
+**offered** comes for each name after each offer, and again when its state changes: `yes`, imported here and
+called through this link; `waits`, nobody imported it yet; `no WHY`: not a name, no key proved, or another
+program of the same machine offers it now. Of two that offer one name **the last wins**: it is the same machine by
+its key, and most often the same program started again, whose old link has not fallen yet.
+
+The accepting side then opens channels, numbered from 2^29 to 2^30 - 1 (they must fit the 31 bits of a 32-bit MyNOS). On these
+the roles are exchanged, and nothing else changes: it sends open, from, user, messages, close; the
+connecting side sends messages, refused, and close with the number of messages it took (section 3.6).
+
+**Who calls**, as Linux is told it: the machine, by the host's key that ssh checked, not by a word in a frame; the
+program and its user, `from` and `user`, which are MyNOS's word, said by ipcd from the kernel's. In Python
+`mynos.caller()` gives `machine="pi400"`, `program`, `pid`, `user`; `uid` and `gids` are None: they are numbers of another
+machine's.
+
+### What nobody can hold, or fill
+
+- **A call that waits.** ipcd puts no limit of its own: a request may wait by design, on a machine or between two.
+  The caller's timeout counts, as for every service, and frees the channel: the close goes to Linux. What must not happen is to wait for a
+  machine that is no longer there. So the two sides **ping**: every 15 s with nothing received; 45 s with nothing
+  received, and the link has fallen. (ssh's own keep-alive tells Linux; nothing told MyNOS that a PC
+  had lost its power.)
+- **Answers that nobody asked for.** On these channels an answer is taken only while a request waits for it. One more
+  closes the channel, and is dropped. So a program there gives ipcd one message for each request at most; it is
+  handed on at once, and never kept.
+- **Requests that Linux does not read.** The library keeps 16 messages, or 16 MB, for a channel that its service has
+  not taken; at the next one it closes the channel, with the number it took. At most 256 channels on a
+  link: an open past them is refused, `busy: ...`. A link that takes nothing of what ipcd writes for 30 s has
+  fallen; each has threads of its own, so the others do not wait for it.
+- **The bytes of one message**: 16 MB on these channels, on both sides; a longer one closes the channel.
+
+### The link falls, and comes back
+
+Who waits hears an error, `lost: pc: the connection ended`; the request may have been done, and nobody sends it again. In
+Python it is `mynos.Lost`.
+
+**The name stays**, as every import's does while its machine is off, and a call says at once `lost: pc is not
+connected`. It does not go away, for two reasons: a name that comes and goes with a cable makes
+"not there" and "not now" the same thing for who calls; and while it was free another program could take it, and get what was meant
+for pc. `ipc unimport` takes it away.
+
+Linux's program connects again by itself, after 1 second, then 2, 4, up to 30; it offers again, MyNOS has its line in
+imports, and the calls go on. No person is needed. It gives up only if it is told that it may not enter (its key
+taken out of the peers), and says so.
+
+### In the library
+
+`serve(name, obj, to=["pi400", "casa"])` serves one object on several machines, each with a link of its own. It returns or
+raises as `serve` does here; what a machine says (`waits`, `no`) goes to the program's error output, once for each
+change, with what to type there. The same methods, annotations and `mynos.caller()` as on MyNOS.
+
+## 9. To come
+
 - **WireGuard** as the way there (mynos-o6qh): nothing here depends on SSH but sections 1 and 4's host key.
