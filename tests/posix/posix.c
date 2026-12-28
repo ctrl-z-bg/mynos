@@ -44,6 +44,7 @@
 #include <termios.h>
 #include <utmp.h>
 #include <mynos.h>
+#include <mynos_wire.h>
 
 static int job_shell(void);
 
@@ -1179,13 +1180,46 @@ static int again_file(void)
   }
   return fd;
 }
+/* pagerd's budget (pages): n > 0 sets it, else only asked; the budget
+   before, or -1 (no pagerd) */
+static long pager_budget(long n)
+{
+  wire_writer w;
+  wire_reader r;
+  mynos_msg_t * msg;
+  long b = -1, port = mynos_registryLookUp("pager"), c, i;
+  if (port < 0 || (c = mynos_connectToPort((int)port)) < 0) return -1;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "pager/1");
+  wire_put_int(&w, 2);                          /* Stats: 0, then regions, given, refused, resident, budget... */
+  if (!w.error && mynos_send((int)c, w.buf, w.len, 0) >= 0 && mynos_recv((int)c, &msg, 0, 5000) >= 0) {
+    wire_reader_init(&r, msg->start, msg->size);
+    if (wire_get_int(&r) == 0) { for (i = 0; i < 4; i++) wire_get_int(&r); b = (long)wire_get_int(&r); }
+    if (r.error) b = -1;
+    mynos_freeMsg(&msg);
+  }
+  wire_writer_free(&w);
+  mynos_freeChannel((int)c);
+  if (b < 0 || n <= 0) return b;
+  if ((c = mynos_connectToPort((int)port)) < 0) return -1;
+  wire_writer_init(&w);
+  wire_put_cstring(&w, "pager/1");
+  wire_put_int(&w, 5);                          /* Budget n */
+  wire_put_int(&w, n);
+  if (w.error || mynos_send((int)c, w.buf, w.len, 0) < 0 || mynos_recv((int)c, &msg, 0, 5000) < 0) b = -1;
+  else mynos_freeMsg(&msg);
+  wire_writer_free(&w);
+  mynos_freeChannel((int)c);
+  return b;
+}
+
 static void mapped_again(void)
 {
   volatile uint64_t * at, * other;
   volatile char * big;
-  const size_t big_size = 12 << 20;
-  int fd, i, ok = 1, lost;
-  long sum = 0;
+  size_t big_size = 3 << 20;
+  int fd, i, ok = 1, lost, rounds = 1;
+  long sum = 0, budget;
   fd = again_file();
   at = mmap(NULL, AGAIN_PAGES * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (fd < 0 || mmap((void *)at, AGAIN_PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, 0) != (void *)at) ok = 0;
@@ -1202,6 +1236,9 @@ static void mapped_again(void)
      those after it it has, and the written ones must not be the file's
      again (mynos-m3mx.19: explorer's rpcrt4 found as in the file, its call
      to where the DLL would have been) */
+  /* (pagerd short of room soon: its budget 256 pages a moment, 3 MB written
+     enough; without the budget's request, 12 MB twice, 80 s a disk) */
+  if ((budget = pager_budget(256)) <= 0) { big_size = 12 << 20; rounds = 2; }
   fd = again_file();
   at = mmap(NULL, AGAIN_PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
   for (i = 8; i < 16 && at != MAP_FAILED; i++) at[i * 512] = at[i * 512 + 300] = 0x3000 + i;
@@ -1209,7 +1246,7 @@ static void mapped_again(void)
   fd = open("/tmp/px-big", O_RDWR | O_CREAT | O_TRUNC, 0644);
   if (fd < 0 || ftruncate(fd, big_size) < 0) ok = 0;
   big = mmap(NULL, big_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
-  for (i = 0; big != MAP_FAILED && i < 2; i++) {
+  for (i = 0; big != MAP_FAILED && i < rounds; i++) {
     size_t k;
     for (k = 0; k < big_size; k += 4096) big[k] = (char)i;      /* (written first: pagerd's own) */
   }
@@ -1221,6 +1258,7 @@ static void mapped_again(void)
   for (i = 0; other != MAP_FAILED && i < AGAIN_PAGES; i++) sum += (long)(other[i * 512] - (0xF11E + i));
   for (i = 0; i < 8; i++) sum += (long)(at[i * 512] - (0xF11E + i));      /* (read: those after it too) */
   lost = again_lost(at, 8, 16, 0x3000);
+  if (budget > 0) pager_budget(budget);
   if (lost) printf("posix: mapped again: %d of 8 written pages lost (the first %lx)\n", lost, (unsigned long)at[8 * 512]);
   check("  written, to the swap; one before read: the written as written", ok && at != MAP_FAILED
         && other != MAP_FAILED && sum == 0 && lost == 0);
