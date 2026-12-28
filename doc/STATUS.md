@@ -5979,3 +5979,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   here, then `pc/visione`, also after either starts again. ipcd pings its links, and a busy service or a program that does not
   read no longer holds the others of a link. Open: some 230 calls at once slow the whole system (mynos-q0gq); ipcd
   takes 96. tests/ipc/pyoffer.py (lane f). i386, KVM.
+- **2026-12-28** — (branch `pymynos-remote`) `ipc trust` cannot be deceived by who stands between two machines
+  (mynos-cog0, accepted by Cesare): each side binds itself to a number before it sees the other's; typed on both. With an
+  ipcd of before (nettools 1.23) the whole keys are compared, no digits. nettools 1.24, not published yet.
+  Machines paired before go on. tests/ipc/pairing.py, tests/nettools/disctest.ml, python/tests/test_pair.py;
+  mixed with the published 1.23 by hand, both ways. i386, KVM.

@@ -6450,3 +6450,17 @@ a limit, and who is past it is told or closed.
 change nothing. Not understood, and written so (mynos-q0gq).
 
 **Lesson.** Where a send can wait, who reads for many must not send.
+
+## 2026-12-28 — The pairing's code, bound (mynos-cog0)
+
+**What was wrong** is above ("six digits that prove nothing"). **What it is now**: commit, reveal, a code from the two
+keys and two numbers. The rules are a module without I/O on each side (`Ipc_disc.pairing`, `mynos._pair.Pairing`), so that the tests can
+play the one in the middle: a commit changed, a second one, a number that does not match, commits withheld, a machine on each side.
+
+**Found by the tests with the published version.** One of before asks to pair once, with one datagram. If its person types first,
+the new side's person comes after it, and waited for ever: now who asked and never bound itself is remembered.
+What is written is the key that the person was asked about, and not the last one heard: between the
+question and the yes another may come.
+
+**In QEMU's user network** a datagram sent to a forwarded port from 127.0.0.1 has that very address for MyNOS, that
+answers to itself: the test uses another address of the host's.
