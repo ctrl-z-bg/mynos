@@ -28,6 +28,11 @@ type _ request =
       (** the device's cache to its medium: [ata] does it by itself half
           a second after the last write; [init] asks before the power
           goes *)
+  | Model : string request
+      (** what the device is, as it names itself: a USB drive's product
+          (umsd), an ATA disk's model (ata); [""] if it does not say. A
+          driver from before this request refuses it (the imager,
+          mynos-36y6.2, then names the device by its service) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

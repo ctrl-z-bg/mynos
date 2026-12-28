@@ -22,6 +22,11 @@
 # kernels on a small FAT one, BOOT; MyNOS's own disk ext2, MYNOS. Needs
 # e2fsprogs here; a stick already in use: tools/ext2-disk.py card.
 #
+# PKGS="name...": packages installed on the stick already, as pkg install
+# would (tools/pkgs-preinstall.py: bytecode ones, from this build's
+# tmp/packages; their services as pkg writes them). Unset: the imager
+# (mynos-36y6.2), if built; PKGS= none.
+#
 # Usage: tools/make-usb-pc.sh [OUT [SIZE_MB]]   (tmp/mynos-pc.img, 512)
 #   dd if=tmp/mynos-pc.img of=/dev/sdX bs=4M conv=fsync   (the whole stick)
 # Tried in QEMU with UEFI (OVMF), the image as a USB stick:
@@ -62,6 +67,13 @@ if [ "${I386:-1}" != 0 ] && [ -f mynos-core/kernel/kernel.elf ] && [ -f system/r
 fi
 w=tmp/usb-pc
 rm -rf "$w"; mkdir -p "$w" "$(dirname "$out")"
+# PKGS: their files made ready in $w/pkgs (pkg/NAME/..., bin/...)
+pkgs_ready=
+PKGS=${PKGS-?imager}
+if [ -n "$PKGS" ]; then
+  tools/pkgs-preinstall.py "$t/tmp/packages" "$w/pkgs" $PKGS
+  pkgs_ready=yes
+fi
 # a hardware round (mynos-eblt), ROUND=1: tests/hwround's program, its
 # page and viewer.byte in /home/user, /etc/autostart running the program
 # at boot (both named vncd: displayd gives the keys and the pointer to
@@ -349,6 +361,9 @@ PY
       case \$s in round*) to=home/user ;; *) to=etc/drivers ;; esac
       mcopy -i \$img $w/round/\$s ::/\$to/\$s
     done
+  fi
+  if [ -n '$pkgs_ready' ]; then
+    mcopy -s -o -i \$img $w/pkgs/pkg $w/pkgs/bin ::/local/
   fi
   if [ -n '$iwlfw$ralfw$brcmfw' ]; then
     mmd -i \$img ::/local/firmware ::/local/firmware/wifi

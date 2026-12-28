@@ -1,0 +1,13 @@
+# A native package older than the bytecode one of its name (2048 0.9; the
+# bytecode is 1.0): an index published with a native build left behind
+# (mynos-i21l: a Pi given zxspectrum 1.8 when 1.14 was out). pkg takes the
+# newer bytecode (tools/run-tests.sh, lane g: "2048 1.0 installed (its
+# bytecode)"); tools/pkg-publish.sh refuses to publish such an index.
+NAME=2048
+VERSION=0.9
+DESCRIPTION='A test of packages: a native build older than its bytecode'
+CATEGORY=games
+LICENSE=GPL-2.0-or-later
+FILES='tests/pkgnative/pkghello:bin/2048-stale'
+BINARIES='2048-stale:bin/2048-stale'
+SOURCE='tests/pkgnative/pkghello.c in the MyNOS repository'

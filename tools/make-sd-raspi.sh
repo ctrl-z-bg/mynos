@@ -51,6 +51,8 @@
 #   it: PKGS=nettools, then "on sshd" in /etc/services, gives a card sshd
 #   from its first boot); not native ones, nor those that provide a
 #   service or have scripts or settings (pkg install them on the Pi).
+#   (tools/pkgs-preinstall.py.) Unset: the imager (mynos-36y6.2), if built;
+#   PKGS= none.
 # OCaml's native compiler for MyNOS goes in /usr/local/ocaml (about 35 MB:
 # pkg optimize, the Packages window's Optimize), built or brought up to
 # date first by tools/build-toolchain-mynos.sh (15 minutes and two
@@ -187,57 +189,10 @@ printf 'This is the MyNOS disk of a Raspberry Pi: a FAT32 partition, mounted at 
 # a card already made, mounted: its files brought up to date
 # PKGS: their files made ready in $w/pkgs (pkg/NAME/..., bin/...)
 pkgs_ready=
-if [ -n "${PKGS:-}" ]; then
+PKGS=${PKGS-?imager}
+if [ -n "$PKGS" ]; then
     rm -rf "$w/pkgs"; mkdir -p "$w/pkgs"
-    python3 - "$tree/tmp/packages" "$w/pkgs" $PKGS <<'PY' || exit 1
-import json, os, sys, tarfile
-src, out, names = sys.argv[1], sys.argv[2], sys.argv[3:]
-index = {e["name"]: e for e in json.load(open(os.path.join(src, "index.json")))["packages"]}
-for n in names:
-    e = index.get(n)
-    if not e:
-        sys.exit("make-sd-raspi.sh: PKGS: %s is not in %s/index.json" % (n, src))
-    d = os.path.join(out, "pkg", n)
-    os.makedirs(d)
-    with tarfile.open(os.path.join(src, e["archive"])) as t:
-        t.extractall(d, filter="data")
-    m = json.load(open(os.path.join(d, "package.json")))
-    if m.get("native") or m.get("provides") or m.get("scripts") or m.get("config"):
-        sys.exit("make-sd-raspi.sh: PKGS: %s is native, or provides a service, or has scripts "
-                 "or settings: pkg install it on the Pi" % n)
-    for dep in m.get("depends", []):
-        if dep not in names:
-            sys.exit("make-sd-raspi.sh: PKGS: %s needs %s: name it too" % (n, dep))
-    os.makedirs(os.path.join(out, "bin"), exist_ok=True)
-    progs = [p["program"] for p in m.get("programs", [])]
-    for p in progs:
-        with open(os.path.join(d, p), "rb") as f, open(os.path.join(out, "bin", p), "wb") as g:
-            g.write(f.read())
-    line = "/usr/local/bin/" + progs[0] if progs else None
-    for c in m.get("commands", []):
-        if line:
-            open(os.path.join(out, "bin", c), "w").write("#!%s\n" % line)
-    # its services, for init, as pkg writes them (pkg.ml, write_services):
-    # /usr/local/pkg/services/NAME.rc, the manual ones off at boot unless
-    # /etc/services turns them on (service on NAME)
-    def command(l):
-        w = l.split()
-        if not w or w[0].startswith("/") or ".." in w[0].split("/") or not os.path.isfile(os.path.join(d, w[0])):
-            sys.exit("make-sd-raspi.sh: PKGS: %s: a service not in the package: %s" % (n, l))
-        return " ".join(["/usr/local/pkg/%s/%s" % (n, w[0])] + w[1:])
-    rc = ["start %s\n" % command(l) for l in m.get("services", [])]
-    for l in m.get("manual_services", []):
-        w = l.split(None, 1)
-        if len(w) < 2:
-            sys.exit("make-sd-raspi.sh: PKGS: %s: manual_services: NAME PROGRAM ARGS: %s" % (n, l))
-        rc.append("manual -n %s %s\n" % (w[0], command(w[1])))
-    if rc:
-        os.makedirs(os.path.join(out, "pkg", "services"), exist_ok=True)
-        open(os.path.join(out, "pkg", "services", n + ".rc"), "w").write("".join(rc))
-    how = "its bytecode" if progs else "data"
-    open(os.path.join(d, "installed"), "w").write("%s\n%s\n%s\n" % (e["version"], how, e["blake2b-256"]))
-    print("make-sd-raspi.sh: %s %s installed on the card" % (n, e["version"]), file=sys.stderr)
-PY
+    "$root/tools/pkgs-preinstall.py" "$tree/tmp/packages" "$w/pkgs" $PKGS || exit 1
     pkgs_ready=yes
 fi
 # a MyNOS disk's folders (tools/disk-folders.sh's: mynos-ewyy.2)
@@ -265,9 +220,11 @@ if [ -d "$out" ]; then
     cp "$w/mynos.mod" "$w/config.txt" "$w/README.TXT" "$out/"
     # (PKGS: each package replaced by this build's, as pkg install would)
     if [ -n "$pkgs_ready" ] && [ -n "$disk" ]; then
-        for n in $PKGS; do rm -rf "$disk/local/pkg/$n"; done
+        for n in $PKGS; do
+            if [ -d "$w/pkgs/pkg/${n#\?}" ]; then rm -rf "$disk/local/pkg/${n#\?}"; fi
+        done
         cp -r "$w/pkgs/pkg/." "$disk/local/pkg/"
-        cp "$w/pkgs/bin/"* "$disk/local/bin/"
+        for f in "$w/pkgs/bin/"*; do if [ -f "$f" ]; then cp "$f" "$disk/local/bin/"; fi; done
     fi
     if [ -n "$toolchain" ] && [ -n "$disk" ]; then        # only the files that changed
         mkdir -p "$disk/local/ocaml"

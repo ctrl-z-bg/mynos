@@ -398,6 +398,7 @@ static const wire_request_doc docs[] = {
   { 0, "write", "(lba:I,bytes:S)", "U",
     "Write bytes (a whole number of sectors, up to 32) from sector lba." },
   { 0, "flush", "U", "U", "The drive's cache to its medium (SYNCHRONIZE CACHE)." },
+  { 1, "model", "U", "S", "The drive's name, as its USB descriptor says it (\"a USB drive\" if none)." },
 };
 
 static void serve_one(struct unit * u, wire_reader * r, wire_writer * w, unsigned char * data)
@@ -407,10 +408,11 @@ static void serve_one(struct unit * u, wire_reader * r, wire_writer * w, unsigne
   unsigned int blen = 0;
   if (kind == 1) { lba = wire_get_int(r); count = wire_get_int(r); }
   else if (kind == 2) { lba = wire_get_int(r); bytes = wire_get_string(r, &blen); }
-  if (r->error || !wire_at_end(r) || kind < 0 || kind > 3) {
+  if (r->error || !wire_at_end(r) || kind < 0 || kind > 4) {
     wire_reply_error(w, "invalid: a USB drive speaks " PROTOCOL);
     return;
   }
+  if (kind == 4) { wire_reply_ok(w); wire_put_cstring(w, u->d->name); return; }   /* (the imager's: mynos-36y6.2) */
   if (u->d->gone && !wait_back(u->d, 0)) { wire_reply_error(w, "the drive was removed"); return; }
   if (kind == 0) { wire_reply_ok(w); wire_put_int(w, (long long)u->sectors); return; }
   if (kind == 3) { flush(u); wire_reply_ok(w); return; }

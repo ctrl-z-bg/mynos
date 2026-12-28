@@ -149,8 +149,18 @@ let fat_dirty c =
   let i = (if fat32 then 4 else 2) * c / bps in
   if not dirty.(i) then begin dirty.(i) <- true; dirty_list := i :: !dirty_list end
 
+(* the free clusters: counted at the first Space, then kept here (-1: not
+   counted yet). Space scanned the FAT each time, 16 ms on a 768 MB disk,
+   and Wine asks it at many of the files it opens (mynos-m3mx.26) *)
+let free_count = ref (-1)
+
 (* FAT32 entries have 28 bits: the top 4 are kept *)
 let set_fat c v =
+  if !free_count >= 0 && c >= 2 && c <= clusters + 1 then begin
+    let was = get_fat c in
+    if was = 0 && v <> 0 then decr free_count
+    else if was <> 0 && v = 0 then incr free_count
+  end;
   if fat32 then begin
     set_u16 fat (4 * c) (v land 0xFFFF);
     set_u16 fat (4 * c + 2)
@@ -1218,7 +1228,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     if owing () && changes q then Fs.fail Fs.io;
     let answer : a = try
       (match q with
-       | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _
+       | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _ | Fs.Wait _
        | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
        | Fs.Lend _ | Fs.Lent _ | Fs.Fstat _ -> ()
        | _ ->
@@ -1252,16 +1262,21 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
       | Fs.Rmdir name -> remove name ~want_dir:true
       | Fs.Rename (name, target) -> do_rename name target
       | Fs.Space ->
-        (* the clusters, and those the FAT says are free *)
-        let free = ref 0 in
-        for c = 2 to clusters + 1 do if get_fat c = 0 then incr free done;
-        (clusters * (cluster_bytes / 512) / 2, !free * (cluster_bytes / 512) / 2)
+        (* the clusters, and those the FAT says are free (counted once:
+           set_fat keeps the count) *)
+        if !free_count < 0 then begin
+          let free = ref 0 in
+          for c = 2 to clusters + 1 do if get_fat c = 0 then incr free done;
+          free_count := !free
+        end;
+        (clusters * (cluster_bytes / 512) / 2, !free_count * (cluster_bytes / 512) / 2)
       | Fs.Truncate (fd, size) ->
         let f = owned (r ~fd ()) in
         if not f.writable then raise (Status denied);
         elsewhere f;
         truncate f size
       | Fs.Ready fd -> ignore (owned (r ~fd ())); Fs.can_read + Fs.can_write
+      | Fs.Wait _ -> raise (Status invalid)               (* (tmpfs's pipes') *)
       | Fs.Share (fd, own) ->
         let f = owned (r ~fd ()) in
         let n = !next_fd in

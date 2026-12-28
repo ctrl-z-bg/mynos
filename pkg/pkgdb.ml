@@ -1,5 +1,6 @@
 (* Pkgdb: what pkg (pkg.ml) and the Packages window (packages_window.ml)
-   both read: where the packages live, the index, the installed ones
+   both read (and the package imager, which links it: mynos-36y6.2):
+   where the packages live, the index, the installed ones
    (mynos-vcd, doc/decisions/packages.md; native packages:
    doc/decisions/binary-packages.md). *)
 
@@ -50,6 +51,16 @@ let base () =
     match In_channel.with_open_bin (root ^ "/url") In_channel.input_line with
     | Some u when String.trim u <> "" -> slash (String.trim u)
     | _ | exception Sys_error _ -> default_url
+
+(* BLAKE2b-256 by pieces (the standard Digest.BLAKE256's primitives, which
+   it does not show): the archives' sums, as they come (pkg, and the
+   imager's package, which links this file: mynos-36y6.2) *)
+module Blake = struct
+  type state
+  external create : int -> string -> state = "caml_blake2_create"
+  external update : state -> string -> int -> int -> unit = "caml_blake2_update"
+  external final : state -> int -> string = "caml_blake2_final"
+end
 
 let read path = In_channel.with_open_bin path In_channel.input_all
 let write path s = Save.with_open_bin path (fun oc -> output_string oc s)
@@ -211,6 +222,26 @@ let depends_of v =
 let made_for v = match Json.member "generation" v with
   | Json.Null -> "1.0" | g -> Json.to_string_value g
 
+(* two packages' versions, the later the greater: their numbers and their
+   words in turn, numbers as numbers (1.10 after 1.7; 0.74-3 after 0.74;
+   2026.4.0 after 2026.4) *)
+let compare_versions a b =
+  let digit c = c >= '0' && c <= '9' in
+  let parts s =
+    let n = String.length s in
+    let rec go i acc =
+      if i >= n then List.rev acc
+      else if digit s.[i] || (s.[i] >= 'a' && s.[i] <= 'z') || (s.[i] >= 'A' && s.[i] <= 'Z') then begin
+        let j = ref i in
+        let same c = if digit s.[i] then digit c else not (digit c || c = '.' || c = '-' || c = '+') in
+        while !j < n && same s.[!j] do incr j done;
+        let w = String.sub s i (!j - i) in
+        go !j ((match int_of_string_opt ("0u" ^ w) with
+            | Some k when digit s.[i] -> (k, "") | _ -> (-1, w)) :: acc)
+      end else go (i + 1) acc in
+    go 0 [] in
+  compare (parts a) (parts b)
+
 (* The index: format 1 (index.json, bytecode packages, which the pkgs of
    MyNOS 1.0 read), or 2 (index_name: those, and native packages, with
    an archive for each processor: {"url", "size", "blake2b-256",
@@ -219,7 +250,10 @@ let made_for v = match Json.member "generation" v with
    package of the same name (an emulator compiled for the Raspberry Pis
    only, its bytecode for the other processors), unless it cannot run on
    this MyNOS and the bytecode can ([refused]: "generation", a native
-   package's, 1.0 if it is not said; "min_mynos"). *)
+   package's, 1.0 if it is not said; "min_mynos"), or is of an older
+   version than the bytecode (the bytecode published since without it:
+   mynos-i21l, a Pi given zxspectrum 1.8 when 1.14 was out; pkg-publish.sh
+   refuses that now). *)
 let entries text =
   try
     let open Json in
@@ -262,9 +296,16 @@ let entries text =
     let runs native name =
       List.exists (fun e -> e.native = native && e.name = name && e.refused = None) es
     and there native name = List.exists (fun e -> e.native = native && e.name = name) es in
+    (* a native one that runs here and is not older than a bytecode one
+       that runs: it takes the bytecode's place *)
+    let wins n =
+      n.native && n.refused = None
+      && not (List.exists (fun b -> not b.native && b.name = n.name && b.refused = None
+                                    && compare_versions b.version n.version > 0) es) in
     List.filter (fun e ->
-        if e.native then e.refused = None || not (runs false e.name)
-        else not (there true e.name) || (e.refused = None && not (runs true e.name))) es
+        if e.native then wins e || not (runs false e.name)
+        else not (there true e.name)
+             || (e.refused = None && not (List.exists (fun n -> n.name = e.name && wins n) es))) es
   with Json.Error m -> fail "index: %s" m
 
 (* whether an index is another generation's: the copy on /home/user of a system
@@ -648,26 +689,6 @@ let provider_state = function
   | "next" -> "from the next boot"
   | "standby" -> "not in use"
   | s -> s
-
-(* two packages' versions, the later the greater: their numbers and their
-   words in turn, numbers as numbers (1.10 after 1.7; 0.74-3 after 0.74;
-   2026.4.0 after 2026.4) *)
-let compare_versions a b =
-  let digit c = c >= '0' && c <= '9' in
-  let parts s =
-    let n = String.length s in
-    let rec go i acc =
-      if i >= n then List.rev acc
-      else if digit s.[i] || (s.[i] >= 'a' && s.[i] <= 'z') || (s.[i] >= 'A' && s.[i] <= 'Z') then begin
-        let j = ref i in
-        let same c = if digit s.[i] then digit c else not (digit c || c = '.' || c = '-' || c = '+') in
-        while !j < n && same s.[!j] do incr j done;
-        let w = String.sub s i (!j - i) in
-        go !j ((match int_of_string_opt ("0u" ^ w) with
-            | Some k when digit s.[i] -> (k, "") | _ -> (-1, w)) :: acc)
-      end else go (i + 1) acc in
-    go 0 [] in
-  compare (parts a) (parts b)
 
 (* whether the index's [e] is an upgrade of the installed package of its
    name: a later version; the same one built again (another archive); any,

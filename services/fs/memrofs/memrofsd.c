@@ -205,7 +205,10 @@ static const wire_request_doc requests[] = {
     "init's alone, before the power goes: all is written (not this service: "
     "nothing is)." },
   { 1, "access", "(path:S,what:I,pid:I)", "U",
-    "Whether the caller may, as open would say (not this service: all is read)." }
+    "Whether the caller may, as open would say (not this service: all is read)." },
+  { 1, "wait", "(fds:L<(fd:I,want:I)>,block:B)", "L<I>",
+    "Ready for each of the caller's descriptors in one request, waiting with "
+    "block (poll; tmpfs's pipes: not this service)." }
 };
 
 static void describe(int channel)

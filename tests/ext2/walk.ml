@@ -19,7 +19,8 @@ let serve_image name (image : Bytes.t ref) =
           | Block.Info -> Bytes.length !image / 512
           | Block.Read (lba, n) -> Bytes.sub_string !image (lba * 512) (n * 512)
           | Block.Write (lba, s) -> Bytes.blit_string s 0 !image (lba * 512) (String.length s)
-          | Block.Flush -> () }) ());
+          | Block.Flush -> ()
+          | Block.Model -> "" }) ());
   ignore (wait_for (service name) 100)
 
 let digest path size =
