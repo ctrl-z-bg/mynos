@@ -5969,7 +5969,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-28** — (branch `pymynos-remote`) The Python library's transport from Linux
   (mynos-r0g0.2): `python/mynos/_link.py`, the connecting side of mynos-ipc/1, and `_ssh.py`,
   through the user's own ssh; keys never read if ssh-keygen can sign with them. 3 ms a call on
-  super6k, a MyNOS in QEMU (i386, KVM). Pairing from Linux too (`_pair.py`: the code compared on
+  super6k, a MyNOS in QEMU (i386, KVM). `mynos.connect("pi400")` gives that machine's services as
+  objects, by the core's System. Pairing from Linux too (`_pair.py`: the code compared on
   the two screens; ipcd takes ssh-keygen's signature in the datagrams). Tried between Linux and
   QEMU only, by address; a broadcast on a real network not yet. python/tests/test_link.py,
   tests/ipc/pylink.py (lane f).

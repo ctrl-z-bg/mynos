@@ -70,9 +70,10 @@ clip = with_.service("clipboard"); clip.set_item(("text", "da Linux, perché no"
 say("what is written from here is there", "da Linux, perch" in repr(clip.get_item()), dir(clip))
 e = error(with_.service, "users"); say("one not exported: NotFound", isinstance(e, NotFound), repr(e))
 e = error(with_.service, "llm"); say("one for others: Denied", isinstance(e, Denied), repr(e))
-appr = with_.service("approvals"); names = [n for n in dir(appr) if not n.startswith("_")]
-e = error(lambda: appr.answer(1, True)) if "answer" in names else None
-say("read-only: what changes something, Denied", e is None or isinstance(e, (Denied, TypeError)), (names, repr(e)))
+appr = with_.service("approvals"); e = error(appr.answer, 1, "yes", ""); say("read-only: what changes something, Denied; what does not, answered", isinstance(e, Denied) and "read_only" in str(e) and appr.pending() == [], repr(e))
+try: appr.answer(1); e = None
+except TypeError as x: e = x
+say("a parameter forgotten: said here, nothing sent", "missing" in str(e), repr(e))
 say("the names there", {"time", "clipboard"} <= {n for n, _ in with_.services()}, with_.services())
 def way(i):
     for _ in range(20): out.append(clock.status() is not None)
