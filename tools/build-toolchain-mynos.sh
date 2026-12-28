@@ -1,6 +1,7 @@
 #!/bin/sh
-# OCaml's native compiler for use inside MyNOS on AArch64 (btq.4.1) and
-# x86-64 (mynos-p47q; doc/decisions/ocaml-native.md): ocamlopt, GNU as and ld, the native
+# OCaml's native compiler for use inside MyNOS on AArch64 (btq.4.1),
+# x86-64 (mynos-p47q; doc/decisions/ocaml-native.md) and the i386
+# (mynos-k6st: the dev image's i386 strand): ocamlopt, GNU as and ld, the native
 # standard library (with Mynos, Num, unix, threads, str), the C start
 # files and libraries, laid out for the card's /usr/local/ocaml:
 #   bin/ocamlopt  bin/as  bin/ld  bin/tm   lib/ (OCaml)   c/ (C)
@@ -10,6 +11,8 @@
 #
 # Usage: tools/build-toolchain-mynos.sh      (after tools/build-aarch64.sh)
 #        ARCH=x86_64 tools/build-toolchain-mynos.sh  (after build-x86_64.sh)
+#        ARCH=i386 tools/build-toolchain-mynos.sh    (after build-all.sh: the
+#            i386's tree is the checkout; IMAGE: the dev image's name)
 # Output: build/toolchain-ARCH/stage/ocaml. tools/make-sd-raspi.sh runs
 # it for AArch64 and puts it on the card (TOOLCHAIN=0: not);
 # tools/toolchain-to-disk.sh puts it on a disk image (x86-64's).
@@ -28,9 +31,12 @@ arch=${ARCH:-aarch64}
 case $arch in
     aarch64) image=mynos-dev-aarch64 ;;
     x86_64) image=mynos-dev-x86_64 ;;
-    *) echo "build-toolchain-mynos.sh: no native OCaml for $arch (64 bits only)" >&2; exit 1 ;;
+    i386) image=mynos-dev ;;
+    *) echo "build-toolchain-mynos.sh: no native OCaml for $arch" >&2; exit 1 ;;
 esac
-tree=$root/build/$arch/tree
+image=${IMAGE:-$image}
+tree=$root/build/$arch/tree platform=linux/amd64
+[ $arch = i386 ] && tree=$root platform=linux/386
 work=$root/build/toolchain-$arch
 BINUTILS=binutils-2.44
 BINUTILS_SUM=ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237
@@ -57,6 +63,6 @@ get $OCAML.tar.gz https://caml.inria.fr/pub/distrib/ocaml-5.5/$OCAML.tar.gz $OCA
 [ -d "$work/$OCAML" ] || tar xzf "$work/src/$OCAML.tar.gz" -C "$work"
 cp "$root/tools/toolchain-mynos/tm.ml" "$root/tools/toolchain-mynos/README.TXT" "$work/"
 
-exec podman run --rm --platform linux/amd64 -v "$tree:/mynos:Z" -v "$work:/w:Z" \
-    -v "$root/tools/toolchain-mynos:/t:ro,Z" -w /w \
+exec podman run --rm --platform $platform -v "$tree:/mynos:Z" -v "$work:/w:Z" \
+    -v "$root/tools/toolchain-mynos:/t:ro,Z" -v "$root/tools/containers/dev/ocaml-i386:/s:ro,Z" -w /w \
     -e BINUTILS=$BINUTILS -e OCAML=$OCAML -e ARCH=$arch $image sh /t/inside.sh

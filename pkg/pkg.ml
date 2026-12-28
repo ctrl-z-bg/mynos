@@ -867,8 +867,7 @@ let optimize ?(force = false) name =
     say "pkg: %s: optimized already (pkg optimize -f %s compiles it again)\n%!" name name
   | _ ->
   if ocamlopt () = None then
-    fail "no native compiler here: pkg install ocamlopt (on x86-64 and AArch64; \
-          none on the i386)";
+    fail "no native compiler here: pkg install ocamlopt";
   let m = match manifest name with Some m -> m | None -> fail "%s: no package.json" name in
   if m.native_kind then fail "%s: its programs are native code already" name;
   if m.progs = [] then fail "%s: a package of data, nothing to compile" name;

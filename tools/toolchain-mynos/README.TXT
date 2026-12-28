@@ -1,4 +1,4 @@
-OCaml's native compiler for MyNOS on AArch64 (the Raspberry Pis) and x86-64
+OCaml's native compiler for MyNOS on AArch64 (the Raspberry Pis), x86-64 and the i386
 
 The package ocamlopt (pkg install ocamlopt) has it in /usr/local/pkg/ocamlopt,
 and the command ocamlopt; a card or a disk made with it has it in

@@ -1,0 +1,2 @@
+FROM docker.io/i386/debian:trixie
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential binutils make git autoconf parallel >/dev/null && rm -rf /var/lib/apt/lists/*

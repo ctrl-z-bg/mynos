@@ -1,0 +1,119 @@
+--- a/.depend	2026-12-27 21:56:03.753265482 +0100
++++ b/.depend	2026-12-27 21:56:03.766140858 +0100
+@@ -3153,12 +3153,14 @@
+     asmcomp/mach.cmi
+ asmcomp/deadcode.cmo : \
+     asmcomp/reg.cmi \
++    asmcomp/proc.cmi \
+     utils/numbers.cmi \
+     asmcomp/mach.cmi \
+     asmcomp/cmm.cmi \
+     asmcomp/deadcode.cmi
+ asmcomp/deadcode.cmx : \
+     asmcomp/reg.cmx \
++    asmcomp/proc.cmx \
+     utils/numbers.cmx \
+     asmcomp/mach.cmx \
+     asmcomp/cmm.cmx \
+--- a/asmcomp/proc.mli	2026-12-27 21:56:03.753665927 +0100
++++ b/asmcomp/proc.mli	2026-12-27 21:56:03.755346207 +0100
+@@ -50,6 +50,10 @@
+ (* Registers destroyed by operations *)
+ val destroyed_at_oper: Mach.instruction_desc -> Reg.t array
+ val destroyed_at_raise: Reg.t array
++
++(* Registers that behave like a stack (the top of the i386 x87 stack):
++   moves and operations on them must not be removed or shared *)
++val regs_are_volatile: Reg.t array -> bool
+ val destroyed_at_reloadretaddr : Reg.t array
+ 
+ (** For a given register class, the DWARF register numbering for that class.
+--- a/asmcomp/CSEgen.ml	2026-12-27 21:56:03.753845556 +0100
++++ b/asmcomp/CSEgen.ml	2026-12-27 21:56:03.755461124 +0100
+@@ -314,7 +314,8 @@
+               (* This operation was computed earlier. *)
+               (* Are there registers that hold the results computed earlier? *)
+               begin match find_regs_containing n1 vres with
+-              | Some res when (not (self#is_cheap_operation op)) ->
++              | Some res when (not (self#is_cheap_operation op))
++                           && (not (Proc.regs_are_volatile res)) ->
+                   (* We can replace res <- op args with r <- move res,
+                      provided res are stable (non-volatile) registers.
+                      If the operation is very cheap to compute, e.g.
+--- a/asmcomp/deadcode.ml	2026-12-27 21:56:03.754022550 +0100
++++ b/asmcomp/deadcode.ml	2026-12-27 21:56:03.756015630 +0100
+@@ -45,6 +45,8 @@
+       let s = deadcode i.next in
+       if operation_is_pure op                  (* no side effects *)
+       && Reg.disjoint_set_array s.regs i.res   (* results are not used after *)
++      && not (Proc.regs_are_volatile i.arg)    (* no stack-like hard reg *)
++      && not (Proc.regs_are_volatile i.res)    (*            is involved *)
+       then begin
+         assert (Array.length i.res > 0);  (* sanity check *)
+         s
+--- a/asmcomp/liveness.ml	2026-12-27 21:56:03.754183914 +0100
++++ b/asmcomp/liveness.ml	2026-12-27 21:56:03.756074671 +0100
+@@ -35,6 +35,8 @@
+   | Iop op ->
+       if operation_is_pure op                 (* no side effects *)
+       && Reg.disjoint_set_array next i.res    (* results are not used after *)
++      && not (Proc.regs_are_volatile i.arg)   (* no stack-like hard reg *)
++      && not (Proc.regs_are_volatile i.res)   (*            is involved *)
+       then begin
+         (* This operation is dead code.  Ignore its arguments. *)
+         i.live <- next;
+--- a/asmcomp/amd64/proc.ml	2026-12-27 21:56:03.754361179 +0100
++++ b/asmcomp/amd64/proc.ml	2026-12-27 21:56:03.755653657 +0100
+@@ -327,6 +327,8 @@
+       [||]
+ 
+ 
++let regs_are_volatile _ = false
++
+ let destroyed_at_raise = all_phys_regs
+ 
+ let destroyed_at_reloadretaddr = [| |]
+--- a/asmcomp/arm64/proc.ml	2026-12-27 21:56:03.754558771 +0100
++++ b/asmcomp/arm64/proc.ml	2026-12-27 21:56:03.755731043 +0100
+@@ -269,6 +269,8 @@
+       [| reg_d7 |]            (* d7 / s7 destroyed *)
+   | _ -> [||]
+ 
++let regs_are_volatile _ = false
++
+ let destroyed_at_raise = all_phys_regs
+ 
+ let destroyed_at_reloadretaddr = [| |]
+--- a/asmcomp/power/proc.ml	2026-12-27 21:56:03.754755092 +0100
++++ b/asmcomp/power/proc.ml	2026-12-27 21:56:03.755804281 +0100
+@@ -251,6 +251,8 @@
+       [| phys_reg 100 |] (* FPR0 destroyed *)
+   | _ -> [||]
+ 
++let regs_are_volatile _ = false
++
+ let destroyed_at_raise = all_phys_regs
+ 
+ let destroyed_at_reloadretaddr = [| phys_reg 11 |]
+--- a/asmcomp/riscv/proc.ml	2026-12-27 21:56:03.754952564 +0100
++++ b/asmcomp/riscv/proc.ml	2026-12-27 21:56:03.755876958 +0100
+@@ -255,6 +255,8 @@
+   | Iop(Istore(Single, _, _)) -> [| phys_reg 100 |]
+   | _ -> [||]
+ 
++let regs_are_volatile _ = false
++
+ let destroyed_at_raise = all_phys_regs
+ 
+ let destroyed_at_reloadretaddr = [| |]
+--- a/asmcomp/s390x/proc.ml	2026-12-27 21:56:03.755157451 +0100
++++ b/asmcomp/s390x/proc.ml	2026-12-27 21:56:03.755945748 +0100
+@@ -194,6 +194,8 @@
+   | Iop(Iextcall { alloc = false; _ }) -> destroyed_at_c_call
+   | _ -> [||]
+ 
++let regs_are_volatile _ = false
++
+ let destroyed_at_raise = all_phys_regs
+ 
+ (* %r14 is destroyed at [Lreloadretaddr], but %r14 is not used for register

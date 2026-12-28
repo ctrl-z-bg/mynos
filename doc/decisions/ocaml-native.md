@@ -252,3 +252,30 @@ changed; a disk smaller than 256 MB is made larger first
 (`tools/grow-disk.sh`, its files kept); a disk QEMU is using is left
 as it is, said, without failing the build. `TOOLCHAIN=0` builds
 without it. The suites make disks of their own: they do not see it.
+
+## The i386 (2026-12-28, mynos-k6st)
+
+The owner has netbooks with Atom N270s, which are 32-bit only, and asked
+what native code there would take. OCaml 5 has no i386 backend; OCaml
+4.14's was brought to 5.5.2 as a separate strand,
+`tools/containers/dev/ocaml-i386` (its README): the release's sources
+untouched, the backend and the runtime's assembly added, five patches (the
+middle end's 32-bit paths, x86-64's output verified identical). On Linux
+i386 the compiler builds itself with it and its testsuite passes (1467
+passed, 0 failed, 93 skipped: native dynlink, off, and other platforms').
+
+The dev image now builds it as dev-x86_64 builds its compiler (musl,
+static, `/opt/ocaml-musl-native`, `MYNOS_OCAMLOPT`): the i386 tree gets the
+native libraries, and `tools/pkg-build-ocaml-native.sh` (each VARIANT of
+the compiler's word size) the native packages of the i386: ariadne, pdf,
+orpheus, euterpe (with euterpe-hosts' plugin hosts), msx, zxspectrum,
+camlboy. In QEMU (KVM) pkg installs each as "native code for i386", and
+they run (`check-packages.sh` there); euterpe needs a screen wider than
+1361 pixels, in bytecode too (mynos-bowg). Native against bytecode on the
+same processor (Linux i386): allocation 4.3x, floats 10.4x, strings 1.8x,
+effects 3.6x. The emulators in MyNOS (QEMU with KVM), native
+against their bytecode packages: 16x (msx 2400 frames a second against 148). "64 bits only" above no longer holds for the toolchain; the
+packages are not published, and the RAM disk's services stay bytecode.
+ocamlopt inside MyNOS too: `ARCH=i386 tools/build-toolchain-mynos.sh`, the
+package ocamlopt for the i386; in QEMU `pkg optimize msx` compiles it there
+(msx's benchmark from 145 to 2429 frames a second).

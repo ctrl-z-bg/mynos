@@ -1,0 +1,77 @@
+--- a/configure	2026-12-27 22:13:45.194307391 +0100
++++ b/configure	2026-12-27 22:13:45.207486170 +0100
+@@ -16500,6 +16500,8 @@
+   *,x86_64-*-linux*) :
+     printf "%s\n" "#define HAS_ARCH_CODE32 1" >>confdefs.h
+  ;; #(
++  *,i[3456]86-*-linux*) :
++    oc_ldflags="-no-pie" ;; #(
+   xlc-*,powerpc-ibm-aix*) :
+     oc_ldflags='-brtl -bexpfull'
+     printf "%s\n" "#define HAS_ARCH_CODE32 1" >>confdefs.h
+@@ -18785,7 +18787,7 @@
+   *-pc-windows) :
+     natdynlink=true ;; #(
+   i[3456]86-*-linux*) :
+-    natdynlink=true ;; #(
++    natdynlink=false ;; #(
+   x86_64-*-linux*) :
+     natdynlink=true ;; #(
+   arm64-*-darwin*) :
+@@ -18986,7 +18988,7 @@
+ native_ldflags=""
+ case $target in #(
+   i[3456]86-*-linux*) :
+-    arch=i386; system=linux ;; #(
++    has_native_backend=yes; arch=i386; system=linux ;; #(
+   i[3456]86-*-freebsd*) :
+     arch=i386; system=freebsd ;; #(
+   i[3456]86-*-netbsd*) :
+@@ -19103,7 +19105,7 @@
+ esac
+ 
+ case $arch in #(
+-  amd64) :
++  amd64|i386) :
+     arch_specific_SOURCES='$(intel_SOURCES)' ;; #(
+   *) :
+     arch_specific_SOURCES='' ;;
+--- a/configure.ac	2026-12-27 22:13:45.194640149 +0100
++++ b/configure.ac	2026-12-27 22:13:45.208486181 +0100
+@@ -1348,6 +1348,9 @@
+     mkexedebugflag=''],
+   [*,x86_64-*-linux*],
+     AC_DEFINE([HAS_ARCH_CODE32], [1]),
++  [[*,i[3456]86-*-linux*]],
++    # (i386 strand) non-PIC code: no PIE, as 4.14 did
++    [oc_ldflags="-no-pie"],
+   [xlc-*,powerpc-ibm-aix*],
+     [oc_ldflags='-brtl -bexpfull'
+     AC_DEFINE([HAS_ARCH_CODE32], [1])],
+@@ -1591,7 +1594,7 @@
+     [*-*-cygwin], [natdynlink=true],
+     [*-w64-mingw32*], [natdynlink=true],
+     [*-pc-windows], [natdynlink=true],
+-    [[i[3456]86-*-linux*]], [natdynlink=true],
++    [[i[3456]86-*-linux*]], [natdynlink=false],
+     [[x86_64-*-linux*]], [natdynlink=true],
+     [arm64-*-darwin*], [natdynlink=true],
+     [aarch64-*-darwin*], [natdynlink=true],
+@@ -1645,7 +1648,7 @@
+ native_ldflags=""
+ AS_CASE([$target],
+   [[i[3456]86-*-linux*]],
+-    [arch=i386; system=linux],
++    [has_native_backend=yes; arch=i386; system=linux],
+   [[i[3456]86-*-freebsd*]],
+     [arch=i386; system=freebsd],
+   [[i[3456]86-*-netbsd*]],
+@@ -1756,7 +1759,7 @@
+ )
+ 
+ AS_CASE([$arch],
+-  [amd64],
++  [amd64|i386],
+     [arch_specific_SOURCES='$(intel_SOURCES)'],
+   [arch_specific_SOURCES=''])
+ 

@@ -1,0 +1,332 @@
+diff -ru a/asmcomp/cmmgen.ml b/asmcomp/cmmgen.ml
+--- a/asmcomp/cmmgen.ml	2026-12-27 21:34:56.161989879 +0100
++++ b/asmcomp/cmmgen.ml	2026-12-27 21:39:45.251771310 +0100
+@@ -213,6 +213,7 @@
+ 
+ let typ_of_boxed_number = function
+   | Boxed_float _ -> Cmm.typ_float
++  | Boxed_integer (Pint64, _) when Arch.size_int = 4 -> [|Int;Int|]
+   | Boxed_integer _ -> Cmm.typ_int
+ 
+ let equal_unboxed_integer ui1 ui2 =
+@@ -815,6 +816,8 @@
+     match prim.prim_native_repr_res with
+     | Same_as_ocaml_repr -> (typ_val, fun x -> x)
+     | Unboxed_float -> (typ_float, box_float dbg)
++    | Unboxed_integer Pint64 when Arch.size_int = 4 ->
++        ([|Int; Int|], box_int dbg Pint64)
+     | Unboxed_integer bi -> (typ_int, box_int dbg bi)
+     | Untagged_immediate -> (typ_int, (fun i -> tag_int i dbg))
+   in
+diff -ru a/asmcomp/cmm_helpers.ml b/asmcomp/cmm_helpers.ml
+--- a/asmcomp/cmm_helpers.ml	2026-12-27 21:34:56.154989710 +0100
++++ b/asmcomp/cmm_helpers.ml	2026-12-27 21:39:45.249989706 +0100
+@@ -546,7 +546,7 @@
+   bind "dividend" c1 (fun c1 ->
+     let c = mkop c1 c2 is_safe dbg in
+     if Arch.division_crashes_on_overflow
+-    && bi <> Primitive.Pint32
++    && (size_int = 4 || bi <> Primitive.Pint32)
+     && not (is_different_from (-1) c2)
+     then
+       Cifthenelse(Cop(Ccmpi Cne, [c2; Cconst_int (-1, dbg)], dbg),
+@@ -675,7 +675,9 @@
+ 
+ let get_header_masked ptr dbg =
+   if Config.reserved_header_bits > 0 then
+-    let header_mask = (1 lsl (64 - Config.reserved_header_bits)) - 1
++    let header_mask =
++      (1 lsl ((if size_int = 4 then 32 else 64)
++              - Config.reserved_header_bits)) - 1
+     in Cop(Cand, [get_header ptr dbg; Cconst_int (header_mask, dbg)], dbg)
+   else
+     get_header ptr dbg
+@@ -959,8 +961,8 @@
+   | Pbigarray_uint16 -> Sixteen_unsigned
+   | Pbigarray_int32 -> Thirtytwo_signed
+   | Pbigarray_int64 -> Sixtyfour
+-  | Pbigarray_caml_int -> Sixtyfour
+-  | Pbigarray_native_int -> Sixtyfour
++  | Pbigarray_caml_int -> if size_int = 4 then Word_int else Sixtyfour
++  | Pbigarray_native_int -> if size_int = 4 then Word_int else Sixtyfour
+   | Pbigarray_complex32 -> Single
+   | Pbigarray_complex64 -> Double
+ 
+@@ -1003,11 +1005,12 @@
+             [bigarray_indexing unsafe elt_kind layout b args dbg; newval],
+             dbg))
+ 
+-(* the three functions below assume 64-bit words *)
+-let () = assert (size_int = 8)
++(* the three functions below assume either 32-bit or 64-bit words *)
++let () = assert (size_int = 4 || size_int = 8)
+ 
+ (* low_32 x is a value which agrees with x on at least the low 32 bits *)
+ let rec low_32 dbg = function
++  | x when size_int = 4 -> x
+     (* Ignore sign and zero extensions, which do not affect the low bits *)
+   | Cop(Casr, [Cop(Clsl, [x; Cconst_int (32, _)], _);
+                Cconst_int (32, _)], _)
+@@ -1017,13 +1020,17 @@
+     Clet(id, e, low_32 dbg body)
+   | x -> x
+ 
+-(* sign_extend_32 sign-extends values from 32 bits to the word size. *)
++(* sign_extend_32 sign-extends values from 32 bits to the word size.
++   (if the word size is 32, this is a no-op) *)
+ let sign_extend_32 dbg e =
++  if size_int = 4 then e else
+   Cop(Casr, [Cop(Clsl, [low_32 dbg e; Cconst_int(32, dbg)], dbg);
+              Cconst_int(32, dbg)], dbg)
+ 
+-(* zero_extend_32 zero-extends values from 32 bits to the word size. *)
++(* zero_extend_32 zero-extends values from 32 bits to the word size.
++   (if the word size is 32, this is a no-op) *)
+ let zero_extend_32 dbg e =
++  if size_int = 4 then e else
+   Cop(Cand, [low_32 dbg e; natint_const_untagged dbg 0xFFFFFFFFn], dbg)
+ 
+ (* Boxed integers *)
+@@ -1042,7 +1049,7 @@
+ 
+ let box_int_gen dbg (bi : Primitive.boxed_integer) arg =
+   let arg' =
+-    if bi = Primitive.Pint32 then
++    if bi = Primitive.Pint32 && size_int = 8 then
+       if big_endian
+       then Cop(Clsl, [arg; Cconst_int (32, dbg)], dbg)
+       else sign_extend_32 dbg arg
+@@ -1052,6 +1059,13 @@
+                Cconst_symbol(operations_boxed_int bi, dbg);
+                arg'], dbg)
+ 
++let split_int64_for_32bit_target arg dbg =
++  bind "split_int64" arg (fun arg ->
++    let first = Cop (Cadda, [Cconst_int (size_int, dbg); arg], dbg) in
++    let second = Cop (Cadda, [Cconst_int (2 * size_int, dbg); arg], dbg) in
++    Ctuple [Cop (mk_load_mut Thirtytwo_unsigned, [first], dbg);
++            Cop (mk_load_mut Thirtytwo_unsigned, [second], dbg)])
++
+ let alloc_matches_boxed_int bi ~hdr ~ops =
+   match (bi : Primitive.boxed_integer), hdr, ops with
+   | Pnativeint, Cconst_natint (hdr, _dbg), Cconst_symbol (sym, _) ->
+@@ -1067,6 +1081,9 @@
+ 
+ let unbox_int dbg bi =
+   let default arg =
++    if size_int = 4 && bi = Primitive.Pint64 then
++      split_int64_for_32bit_target arg dbg
++    else
+     let memory_chunk = if bi = Primitive.Pint32
+       then Thirtytwo_signed else Word_int
+     in
+@@ -1079,13 +1096,13 @@
+       | Cop(Calloc,
+             [hdr; ops;
+              Cop(Clsl, [contents; Cconst_int (32, _)], _dbg')], _dbg)
+-        when bi = Primitive.Pint32 && big_endian
++        when bi = Primitive.Pint32 && size_int = 8 && big_endian
+              && alloc_matches_boxed_int bi ~hdr ~ops ->
+           (* Force sign-extension of low 32 bits *)
+           sign_extend_32 dbg contents
+       | Cop(Calloc,
+             [hdr; ops; contents], _dbg)
+-        when bi = Primitive.Pint32 && not big_endian
++        when bi = Primitive.Pint32 && size_int = 8 && not big_endian
+              && alloc_matches_boxed_int bi ~hdr ~ops ->
+           (* Force sign-extension of low 32 bits *)
+           sign_extend_32 dbg contents
+@@ -1099,7 +1116,19 @@
+           | Some (Uconst_int32 n), Primitive.Pint32 ->
+               natint_const_untagged dbg (Nativeint.of_int32 n)
+           | Some (Uconst_int64 n), Primitive.Pint64 ->
+-              natint_const_untagged dbg (Int64.to_nativeint n)
++              if size_int = 8 then
++                natint_const_untagged dbg (Int64.to_nativeint n)
++              else
++                let low = Int64.to_nativeint n in
++                let high =
++                  Int64.to_nativeint (Int64.shift_right_logical n 32)
++                in
++                if big_endian then
++                  Ctuple [natint_const_untagged dbg high;
++                          natint_const_untagged dbg low]
++                else
++                  Ctuple [natint_const_untagged dbg low;
++                          natint_const_untagged dbg high]
+           | _ ->
+               default cmm
+           end
+@@ -1108,7 +1137,7 @@
+     )
+ 
+ let make_unsigned_int bi arg dbg =
+-  if bi = Primitive.Pint32
++  if bi = Primitive.Pint32 && size_int = 8
+   then zero_extend_32 dbg arg
+   else arg
+ 
+@@ -1215,6 +1244,7 @@
+                 dbg)))
+ 
+ let unaligned_load_64 ptr idx dbg =
++  assert(size_int = 8);
+   if Arch.allow_unaligned_access
+   then Cop(mk_load_mut Sixtyfour, [offset_addr ptr idx dbg], dbg)
+   else
+@@ -1260,6 +1290,7 @@
+              dbg)], dbg)
+ 
+ let unaligned_set_64 ptr idx newval dbg =
++  assert(size_int = 8);
+   if Arch.allow_unaligned_access
+   then
+     Cop(Cstore (Sixtyfour, Assignment), [offset_addr ptr idx dbg; newval], dbg)
+@@ -1391,6 +1422,64 @@
+ let default_prim name =
+   Primitive.simple ~name ~arity:0(*ignored*) ~alloc:true
+ 
++let int64_native_prim name arity ~alloc =
++  let u64 = Primitive.Unboxed_integer Primitive.Pint64 in
++  let rec make_args = function 0 -> [] | n -> u64 :: make_args (n - 1) in
++  Primitive.make ~name ~native_name:(name ^ "_native")
++    ~alloc
++    ~native_repr_args:(make_args arity)
++    ~native_repr_res:u64
++
++let simplif_primitive_32bits :
++  Clambda_primitives.primitive -> Clambda_primitives.primitive = function
++    Pbintofint Pint64 -> Pccall (default_prim "caml_int64_of_int")
++  | Pintofbint Pint64 -> Pccall (default_prim "caml_int64_to_int")
++  | Pcvtbint(Pint32, Pint64) -> Pccall (default_prim "caml_int64_of_int32")
++  | Pcvtbint(Pint64, Pint32) -> Pccall (default_prim "caml_int64_to_int32")
++  | Pcvtbint(Pnativeint, Pint64) ->
++      Pccall (default_prim "caml_int64_of_nativeint")
++  | Pcvtbint(Pint64, Pnativeint) ->
++      Pccall (default_prim "caml_int64_to_nativeint")
++  | Pnegbint Pint64 -> Pccall (int64_native_prim "caml_int64_neg" 1
++                                 ~alloc:false)
++  | Paddbint Pint64 -> Pccall (int64_native_prim "caml_int64_add" 2
++                                 ~alloc:false)
++  | Psubbint Pint64 -> Pccall (int64_native_prim "caml_int64_sub" 2
++                                 ~alloc:false)
++  | Pmulbint Pint64 -> Pccall (int64_native_prim "caml_int64_mul" 2
++                                 ~alloc:false)
++  | Pdivbint {size=Pint64} -> Pccall (int64_native_prim "caml_int64_div" 2
++                                        ~alloc:true)
++  | Pmodbint {size=Pint64} -> Pccall (int64_native_prim "caml_int64_mod" 2
++                                        ~alloc:true)
++  | Pandbint Pint64 -> Pccall (int64_native_prim "caml_int64_and" 2
++                                 ~alloc:false)
++  | Porbint Pint64 ->  Pccall (int64_native_prim "caml_int64_or" 2
++                                 ~alloc:false)
++  | Pxorbint Pint64 -> Pccall (int64_native_prim "caml_int64_xor" 2
++                                 ~alloc:false)
++  | Plslbint Pint64 -> Pccall (default_prim "caml_int64_shift_left")
++  | Plsrbint Pint64 -> Pccall (default_prim "caml_int64_shift_right_unsigned")
++  | Pasrbint Pint64 -> Pccall (default_prim "caml_int64_shift_right")
++  | Pbintcomp(Pint64, Lambda.Ceq) -> Pccall (default_prim "caml_equal")
++  | Pbintcomp(Pint64, Lambda.Cne) -> Pccall (default_prim "caml_notequal")
++  | Pbintcomp(Pint64, Lambda.Clt) -> Pccall (default_prim "caml_lessthan")
++  | Pbintcomp(Pint64, Lambda.Cgt) -> Pccall (default_prim "caml_greaterthan")
++  | Pbintcomp(Pint64, Lambda.Cle) -> Pccall (default_prim "caml_lessequal")
++  | Pbintcomp(Pint64, Lambda.Cge) -> Pccall (default_prim "caml_greaterequal")
++  | Pcompare_bints Pint64 -> Pccall (default_prim "caml_int64_compare")
++  | Pbigarrayref(_unsafe, n, Pbigarray_int64, _layout) ->
++      Pccall (default_prim ("caml_ba_get_" ^ Int.to_string n))
++  | Pbigarrayset(_unsafe, n, Pbigarray_int64, _layout) ->
++      Pccall (default_prim ("caml_ba_set_" ^ Int.to_string n))
++  | Pstring_load(Sixty_four, _) -> Pccall (default_prim "caml_string_get64")
++  | Pbytes_load(Sixty_four, _) -> Pccall (default_prim "caml_bytes_get64")
++  | Pbytes_set(Sixty_four, _) -> Pccall (default_prim "caml_bytes_set64")
++  | Pbigstring_load(Sixty_four,_) -> Pccall (default_prim "caml_ba_uint8_get64")
++  | Pbigstring_set(Sixty_four,_) -> Pccall (default_prim "caml_ba_uint8_set64")
++  | Pbbswap Pint64 -> Pccall (default_prim "caml_int64_bswap")
++  | p -> p
++
+ let simplif_primitive p : Clambda_primitives.primitive =
+   match (p : Clambda_primitives.primitive) with
+   | Pduprecord _ ->
+@@ -1404,7 +1493,7 @@
+   | Pbigarrayset(_unsafe, n, _kind, Pbigarray_unknown_layout) ->
+       Pccall (default_prim ("caml_ba_set_" ^ string_of_int n))
+   | p ->
+-      p
++      if size_int = 8 then p else simplif_primitive_32bits p
+ 
+ (* Build switchers both for constants and blocks *)
+ 
+@@ -2561,11 +2650,22 @@
+ 
+ let emit_boxed_int32_constant_fields n cont =
+   let n = Nativeint.of_int32 n in
+-  Csymbol_address caml_int32_ops :: Cint32 n :: Cint32 0n :: cont
++  if size_int = 8 then
++    Csymbol_address caml_int32_ops :: Cint32 n :: Cint32 0n :: cont
++  else
++    Csymbol_address caml_int32_ops :: Cint n :: cont
+ 
+ let emit_boxed_int64_constant_fields n cont =
+   let lo = Int64.to_nativeint n in
+-  Csymbol_address caml_int64_ops :: Cint lo :: cont
++  if size_int = 8 then
++    Csymbol_address caml_int64_ops :: Cint lo :: cont
++  else begin
++    let hi = Int64.to_nativeint (Int64.shift_right n 32) in
++    if big_endian then
++      Csymbol_address caml_int64_ops :: Cint hi :: Cint lo :: cont
++    else
++      Csymbol_address caml_int64_ops :: Cint lo :: Cint hi :: cont
++  end
+ 
+ let emit_boxed_nativeint_constant_fields n cont =
+   Csymbol_address caml_nativeint_ops :: Cint n :: cont
+diff -ru a/runtime/ints.c b/runtime/ints.c
+--- a/runtime/ints.c	2026-12-27 21:35:17.608508746 +0100
++++ b/runtime/ints.c	2026-12-27 21:42:14.020507325 +0100
+@@ -836,3 +836,45 @@
+ {
+   return caml_copy_nativeint(parse_intnat(s, 8 * sizeof(value), INTNAT_ERRMSG));
+ }
++
++#ifndef ARCH_SIXTYFOUR
++/* (the i386 strand, outside the official sources) Unboxed int64
++   arithmetic, called by native code on 32-bit targets: see
++   Cmm_helpers.simplif_primitive_32bits. As in OCaml 4.14. */
++CAMLprim int64_t caml_int64_neg_native(int64_t i)
++{ return -i; }
++
++CAMLprim int64_t caml_int64_add_native(int64_t i1, int64_t i2)
++{ return i1 + i2; }
++
++CAMLprim int64_t caml_int64_sub_native(int64_t i1, int64_t i2)
++{ return i1 - i2; }
++
++CAMLprim int64_t caml_int64_mul_native(int64_t i1, int64_t i2)
++{ return i1 * i2; }
++
++CAMLprim int64_t caml_int64_div_native(int64_t dividend, int64_t divisor)
++{
++  if (divisor == 0) caml_raise_zero_divide();
++  /* PR#4740: on some processors, division crashes on overflow.
++     Implement the same behavior as for type "int". */
++  if (dividend == INT64_MIN && divisor == -1) return dividend;
++  return dividend / divisor;
++}
++
++CAMLprim int64_t caml_int64_mod_native(int64_t dividend, int64_t divisor)
++{
++  if (divisor == 0) caml_raise_zero_divide();
++  if (dividend == INT64_MIN && divisor == -1) return 0;
++  return dividend % divisor;
++}
++
++CAMLprim int64_t caml_int64_and_native(int64_t i1, int64_t i2)
++{ return i1 & i2; }
++
++CAMLprim int64_t caml_int64_or_native(int64_t i1, int64_t i2)
++{ return i1 | i2; }
++
++CAMLprim int64_t caml_int64_xor_native(int64_t i1, int64_t i2)
++{ return i1 ^ i2; }
++#endif
