@@ -16,7 +16,10 @@
    back, chosen by the clock: a page used since the last look gets a second
    chance. One given away goes to the swap if it was written (/var/swap,
    slots of 4 KB); one of a file is read again from there, a shared
-   mapping's written first. Shared memory stays.
+   mapping's written first. Shared memory stays. With no swap to be had (no
+   /var that can be written: a system of the RAM disk alone) a written one
+   stays with its process; one taken back already whose write fails is
+   kept here, in memory.
 
    Two threads: the service (map, alloc, sync, unmap, stats, budget) and
    the pages. A page is named by its token: each region has a range of
@@ -73,12 +76,27 @@ let swap_fd = ref None
 let in_swap : (int, int) Hashtbl.t = Hashtbl.create 64     (* token -> slot *)
 let free_slots = ref [] and next_slot = ref 0
 
+(* written pages taken back that the swap did not take (token -> the page):
+   given back from here, as from the swap *)
+let kept : (int, string) Hashtbl.t = Hashtbl.create 16
+
+(* the swap's file, if it can be had; tried again 5 s after it could not (a
+   disk mounted since). Before, an open that failed ended the thread of the
+   pages, and every process waiting for one with it (mynos-m3mx.19) *)
+let swap_failed = ref neg_infinity
 let swap () =
   match !swap_fd with
-  | Some fd -> fd
+  | Some fd -> Some fd
+  | None when Unix.gettimeofday () -. !swap_failed < 5. -> None
   | None ->
-    let fd = Unix.openfile swap_path [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_TRUNC ] 0o600 in
-    swap_fd := Some fd; fd
+    match Unix.openfile swap_path [ Unix.O_RDWR; Unix.O_CREAT; Unix.O_TRUNC ] 0o600 with
+    | fd -> swap_fd := Some fd; Some fd
+    | exception Unix.Unix_error (e, _, _) ->
+      if !swap_failed = neg_infinity then
+        prerr_endline ("pagerd: no swap (" ^ swap_path ^ ": " ^ Unix.error_message e ^
+                       "): written pages stay in memory");
+      swap_failed := Unix.gettimeofday ();
+      None
 
 let write_at fd pos data =
   ignore (Unix.lseek fd pos Unix.SEEK_SET);
@@ -93,23 +111,35 @@ let read_at fd pos n =
   Bytes.sub_string b 0 (go 0)
 
 let to_swap token data =
-  let slot = match Hashtbl.find_opt in_swap token with
-    | Some s -> s
-    | None -> (match !free_slots with
-        | s :: rest -> free_slots := rest; s
-        | [] -> let s = !next_slot in incr next_slot; s) in
-  write_at (swap ()) (slot * 4096) data;
-  Hashtbl.replace in_swap token slot;
-  incr swapped_out
+  match swap () with
+  | None -> Hashtbl.replace kept token data
+  | Some fd ->
+    let had = Hashtbl.find_opt in_swap token in
+    let slot = match had with
+      | Some s -> s
+      | None -> (match !free_slots with
+          | s :: rest -> free_slots := rest; s
+          | [] -> let s = !next_slot in incr next_slot; s) in
+    match write_at fd (slot * 4096) data with
+    | () ->
+      Hashtbl.remove kept token;
+      Hashtbl.replace in_swap token slot;
+      incr swapped_out
+    | exception Unix.Unix_error _ ->        (* (the disk full, or gone) *)
+      if had = None then free_slots := slot :: !free_slots;
+      Hashtbl.replace kept token data
+
+(* whether the token's page is the swap's (or kept here): not the file's *)
+let swapped token = Hashtbl.mem kept token || Hashtbl.mem in_swap token
 
 let from_swap token =
-  match Hashtbl.find_opt in_swap token with
-  | None -> None
-  | Some slot ->
-    incr swapped_in;
-    Some (read_at (swap ()) (slot * 4096) 4096)
+  match Hashtbl.find_opt kept token, Hashtbl.find_opt in_swap token, !swap_fd with
+  | Some d, _, _ -> incr swapped_in; Some d
+  | None, Some slot, Some fd -> incr swapped_in; Some (read_at fd (slot * 4096) 4096)
+  | _ -> None
 
 let forget_swap token =
+  Hashtbl.remove kept token;
   match Hashtbl.find_opt in_swap token with
   | Some slot -> Hashtbl.remove in_swap token; free_slots := slot :: !free_slots
   | None -> ()
@@ -136,6 +166,10 @@ let rec evict_own tries =
     end else
       match region_of token with
       | None -> true
+      | Some _ when q land 4 <> 0 && swap () = None ->
+        (* written, and no swap: it stays (as one used) *)
+        Queue.add (pid, page, token) ring;
+        evict_own (tries - 1)
       | Some r ->
         (match Pager.evict ~pid ~page ~token ~writable:(writable r) with
          (* to the swap only if changed since it was last there (a page
@@ -440,12 +474,18 @@ let give (f : Pager.fault) data =
 
 let most = 16                                  (* pages mapped at one fault *)
 
-(* kept here: mapped, with those after it that are here too *)
+(* kept here: mapped, with those after it that are here too, up to one in
+   the swap: a page of its own once, written, taken back (its token's entry
+   the pager's again), not the file's any more. Mapped with the others it
+   was the file's again, what the program wrote lost: Wine's relocations of
+   a DLL's tables, explorer's call to where rpcrt4 would have been
+   (mynos-m3mx.19) *)
 let lend (f : Pager.fault) r (o : Cache.obj) place mode =
   if not (Hashtbl.mem o.pages place) then Cache.load o place;
   let last = f.token - r.token + most in
   let rec run i acc =
     if i >= most || f.token - r.token + i >= min r.pages last then List.rev acc
+    else if i > 0 && swapped (f.token + i) then List.rev acc
     else match Hashtbl.find_opt o.pages (place + i) with
       | Some p -> run (i + 1) (p :: acc)
       | None -> List.rev acc in
@@ -468,8 +508,8 @@ let serve_pages sem =
         | None -> refuse f
         | Some r ->
           make_room ();
-          let swapped = if Hashtbl.mem in_swap f.token then from_swap f.token else None in
-          match r.kind, swapped with
+          let back = if swapped f.token then from_swap f.token else None in
+          match r.kind, back with
           | _, Some d -> give f d
           | Own, None -> give f ""
           | Kept { o; first; mode }, None ->

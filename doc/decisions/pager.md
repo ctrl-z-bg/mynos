@@ -249,7 +249,10 @@ The same measure, the same day:
 | 8 programs' memory | 1450 to 1900 pages | 25 to 125 |
 
 pagerd stays as it is, in OCaml's bytecode: a trip to it, some 14 us, brings
-16 pages.
+16 pages. They stop at one in the swap (2026-12-28, mynos-m3mx.19): a private
+mapping's page written first was the process's own, and taken back it is
+in the swap, not the file's any more; mapped with the others from the file,
+what the program wrote was lost (Wine's relocations of a DLL's tables).
 
 ### As implemented (2026-12-22)
 

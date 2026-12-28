@@ -1089,6 +1089,147 @@ static void numbered_dirs(void)
    file its clients map, and ran out at 253): those past the first 256 have
    names after the sockets' and eventfds', and go through fork, exec and a
    socket's pipes kept across exec as the others do */
+/* a PE image as Wine maps one (mynos-m3mx.19): room reserved, the file's
+   sections mapped over it private, the pointers in them made right for
+   where it is (relocations), then read only, executable or written; a fork,
+   one more and an exec, as Wine starts a process: every page as written,
+   in the parent and the child. rpcrt4's table of functions was found as in
+   the file in explorer, its call went to where the DLL would have been */
+#define IMG_PAGES 48
+static int img_lost(char * at, long delta)
+{
+  int i, k, lost = 0;
+  static const int where[] = { 0, 8, 0xF50, 0xFF8 };
+  for (i = 0; i < IMG_PAGES; i++)
+    for (k = 0; k < 4; k++) {
+      uint64_t want = 0x180000000ull + i * 4096 + where[k] + delta;
+      if (*(uint64_t *)(at + i * 4096 + where[k]) != want) lost++;
+    }
+  return lost;
+}
+static void image_like(void)
+{
+  static const int sec[4] = { 0, 16, 40, IMG_PAGES };       /* text, rdata, data */
+  static const int prot[3] = { PROT_READ | PROT_EXEC, PROT_READ, PROT_READ | PROT_WRITE };
+  static uint64_t page[512];
+  char * at;
+  long delta;
+  int fd, i, k, ok = 1, before, after, st = -1;
+  pid_t pid;
+  fd = file(F("img"));
+  for (i = 0; i < IMG_PAGES; i++) {
+    for (k = 0; k < 512; k++) page[k] = 0x180000000ull + i * 4096 + k * 8;
+    if (write(fd, page, sizeof page) != sizeof page) ok = 0;
+  }
+  at = mmap(NULL, (IMG_PAGES + 16) * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  for (i = 0; i < 3; i++)
+    if (mmap(at + sec[i] * 4096, (sec[i + 1] - sec[i]) * 4096, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_FIXED, fd, sec[i] * 4096) != at + sec[i] * 4096) ok = 0;
+  check("an image's sections mapped private over room kept for them", ok && at != MAP_FAILED
+        && img_lost(at, 0) == 0);
+  delta = (long)((uintptr_t)at - 0x180000000ull);
+  for (i = 0; i < IMG_PAGES; i++)
+    for (k = 0; k < 4; k++) {
+      static const int where[] = { 0, 8, 0xF50, 0xFF8 };
+      *(uint64_t *)(at + i * 4096 + where[k]) += delta;
+    }
+  before = img_lost(at, delta);
+  for (i = 0; i < 3; i++) if (mprotect(at + sec[i] * 4096, (sec[i + 1] - sec[i]) * 4096, prot[i])) ok = 0;
+  after = img_lost(at, delta);
+  if (before || after) printf("posix: image: %d lost before mprotect, %d after\n", before, after);
+  check("  relocated, then read only and executable: every page as written", ok && !before && !after);
+  fflush(stdout);
+  if ((pid = fork()) == 0) {
+    int lost = img_lost(at, delta), g, gst = -1;
+    if ((g = fork()) == 0) { execl("/posix", "posix", "--five", (char *)NULL); _exit(30); }
+    waitpid(g, &gst, 0);
+    at[sec[2] * 4096 + 100] = 1;          /* (the data's page, written in the child) */
+    lost += img_lost(at, delta);
+    _exit(lost ? (lost > 100 ? 100 : lost) : 0);
+  }
+  waitpid(pid, &st, 0);
+  after = img_lost(at, delta);
+  at[sec[2] * 4096 + 200] = 2;
+  if (!WIFEXITED(st) || WEXITSTATUS(st) || after)
+    printf("posix: image: the child lost %d, the parent %d after the fork\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1, after);
+  check("  a fork, one more and an exec: the same in both", WIFEXITED(st) && WEXITSTATUS(st) == 0 && after == 0
+        && img_lost(at, delta) == 0 && at[sec[2] * 4096 + 100] == 1);   /* (the child's write not here) */
+  munmap(at, (IMG_PAGES + 16) * 4096);
+  close(fd);
+  remove(F("img"));
+}
+
+/* a view given up as Wine does it (unmap_area: anonymous PROT_NONE over it,
+   the room kept), the file mapped there again and written anew */
+#define AGAIN_PAGES 32
+static int again_lost(volatile uint64_t * at, int from, int to, uint64_t mark)
+{
+  int i, lost = 0;
+  for (i = from; i < to; i++) if (at[i * 512] != mark + i || at[i * 512 + 300] != mark + i) lost++;
+  return lost;
+}
+static int again_file(void)
+{
+  static uint64_t page[512];
+  int fd = open("/tmp/px-again", O_RDWR | O_CREAT | O_TRUNC, 0644), i;
+  for (i = 0; i < AGAIN_PAGES; i++) {
+    memset(page, 0, sizeof page);
+    page[0] = page[300] = 0xF11E + i;
+    if (write(fd, page, sizeof page) != sizeof page) { close(fd); return -1; }
+  }
+  return fd;
+}
+static void mapped_again(void)
+{
+  volatile uint64_t * at, * other;
+  volatile char * big;
+  const size_t big_size = 12 << 20;
+  int fd, i, ok = 1, lost;
+  long sum = 0;
+  fd = again_file();
+  at = mmap(NULL, AGAIN_PAGES * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (fd < 0 || mmap((void *)at, AGAIN_PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, 0) != (void *)at) ok = 0;
+  for (i = 0; i < AGAIN_PAGES; i++) at[i * 512] = at[i * 512 + 300] = 0x1000 + i;       /* written first */
+  if (mmap((void *)at, AGAIN_PAGES * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != (void *)at) ok = 0;
+  if (mmap((void *)at, AGAIN_PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, 0) != (void *)at) ok = 0;
+  for (i = 0; i < AGAIN_PAGES; i++) at[i * 512] = at[i * 512 + 300] = 0x2000 + i;       /* and again */
+  check("a file mapped where its view was given up: written anew", ok && again_lost(at, 0, AGAIN_PAGES, 0x2000) == 0);
+  munmap((void *)at, AGAIN_PAGES * 4096);
+  close(fd);
+  /* pages of a private mapping written first (pagerd gives them: its own),
+     taken back to the swap, pagerd short of room; the file's pages read
+     again elsewhere; then a page before them read: pagerd maps it with
+     those after it it has, and the written ones must not be the file's
+     again (mynos-m3mx.19: explorer's rpcrt4 found as in the file, its call
+     to where the DLL would have been) */
+  fd = again_file();
+  at = mmap(NULL, AGAIN_PAGES * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+  for (i = 8; i < 16 && at != MAP_FAILED; i++) at[i * 512] = at[i * 512 + 300] = 0x3000 + i;
+  if (fd < 0) ok = 0; else close(fd);
+  fd = open("/tmp/px-big", O_RDWR | O_CREAT | O_TRUNC, 0644);
+  if (fd < 0 || ftruncate(fd, big_size) < 0) ok = 0;
+  big = mmap(NULL, big_size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+  for (i = 0; big != MAP_FAILED && i < 2; i++) {
+    size_t k;
+    for (k = 0; k < big_size; k += 4096) big[k] = (char)i;      /* (written first: pagerd's own) */
+  }
+  if (big != MAP_FAILED) munmap((void *)big, big_size);
+  close(fd);
+  remove("/tmp/px-big");
+  fd = open("/tmp/px-again", O_RDONLY);
+  other = mmap(NULL, AGAIN_PAGES * 4096, PROT_READ, MAP_PRIVATE, fd, 0);
+  for (i = 0; other != MAP_FAILED && i < AGAIN_PAGES; i++) sum += (long)(other[i * 512] - (0xF11E + i));
+  for (i = 0; i < 8; i++) sum += (long)(at[i * 512] - (0xF11E + i));      /* (read: those after it too) */
+  lost = again_lost(at, 8, 16, 0x3000);
+  if (lost) printf("posix: mapped again: %d of 8 written pages lost (the first %lx)\n", lost, (unsigned long)at[8 * 512]);
+  check("  written, to the swap; one before read: the written as written", ok && at != MAP_FAILED
+        && other != MAP_FAILED && sum == 0 && lost == 0);
+  munmap((void *)at, AGAIN_PAGES * 4096);
+  if (other != MAP_FAILED) munmap((void *)other, AGAIN_PAGES * 4096);
+  close(fd);
+  remove("/tmp/px-again");
+}
+
 #define MANY 600
 static void many_files(void)
 {
@@ -1774,7 +1915,27 @@ static void leave_it(int sig, siginfo_t * si, void * u)
 #define PASS(u, n) ((ucontext_t *)(u))->uc_mcontext.pc += (n)
 #endif
 static volatile int pass_by;
+/* the segments a handler's context has, and the processor's (Wine tells
+   64-bit code by ss, mynos-m3mx.19) */
+#if defined(__x86_64__)
+#define SEGS(u) (((ucontext_t *)(u))->uc_mcontext.gregs[REG_CSGSFS] & 0xFFFF00000000FFFFull)
+#elif defined(__i386__)
+#define SEGS(u) ((unsigned long long)((ucontext_t *)(u))->uc_mcontext.gregs[REG_SS] << 48 | \
+                 (((ucontext_t *)(u))->uc_mcontext.gregs[REG_CS] & 0xFFFF))
+#endif
+#if defined(__x86_64__) || defined(__i386__)
+static volatile unsigned long long segs_got;
+static unsigned long long segs_now(void)
+{
+  unsigned short cs, ss;
+  __asm__ ("movw %%cs, %0\n movw %%ss, %1" : "=r"(cs), "=r"(ss));
+  return (unsigned long long)ss << 48 | cs;
+}
+static void segs(int sig, siginfo_t * si, void * u) { (void)sig; (void)si; segs_got = SEGS(u); }
+static void pass(int sig, siginfo_t * si, void * u) { faults++; fault_code = si->si_code; segs_got = SEGS(u); PASS(u, pass_by); }
+#else
 static void pass(int sig, siginfo_t * si, void * u) { faults++; fault_code = si->si_code; PASS(u, pass_by); }
+#endif
 
 static void on_fault(int sig, void (*f)(int, siginfo_t *, void *), int flags)
 {
@@ -1942,6 +2103,13 @@ static void wrong(void)
   on_fault(SIGILL, pass, 0);
   __asm__ volatile ("ud2");
   check("  SIGILL, the instruction passed over", faults == 1);
+  if (segs_got != segs_now()) printf("posix: the context's segments %llx, not %llx\n", segs_got, segs_now());
+  check("  its context's cs and ss, the processor's", segs_got == segs_now());
+  segs_got = 0;
+  on_fault(SIGUSR2, segs, 0);
+  kill(getpid(), SIGUSR2);
+  check("  a signal sent to the process: cs and ss too", segs_got == segs_now());
+  on_fault(SIGUSR2, NULL, 0);
   on_fault(SIGTRAP, pass, 0);
   pass_by = 0;
   __asm__ volatile ("int3");
@@ -3063,7 +3231,7 @@ static void ts_handler(int sig, siginfo_t * si, void * ctx)
   if (pthread_equal(pthread_self(), ts_target) && si->si_code == SI_TKILL) ts_on_target++;
   ts_from = si->si_pid;
   switch (ts_phase) {
-  case 2: u->uc_mcontext.gregs[REG_R12] = 42; break;             /* a register changed */
+  case 2: u->uc_mcontext.gregs[REG_R12] = 42; segs_got = SEGS(u); break;   /* a register changed */
   case 3: ts_suspended = 1; while (!ts_resume) ; ts_suspended = 0; break;   /* SuspendThread's way */
   case 4: case 8: siglongjmp(ts_jump, 1);
   case 7: if (write(ts_pipe[1], "y", 1) == 1) ts_hw++; break;     /* the same descriptor */
@@ -3382,6 +3550,7 @@ static void thread_signals(void)
   pthread_kill(ts_target, SIGUSR1);
   pthread_join(ts_target, NULL);
   check("  a register changed by the handler", ts_result == 42);
+  check("  its context's cs and ss, the processor's", segs_got == segs_now());
 
   /* SuspendThread's way: the handler waits, the thread is stopped */
   ts_phase = 3; ts_suspended = ts_resume = 0; ts_counter = 0; ts_hits = ts_on_target = 0;
@@ -3639,6 +3808,8 @@ int main(int argc, char ** argv)
   passed_socket();
   passed_dir();
   many_files();
+  image_like();
+  mapped_again();
   spawns();
   execs();
   ptys();
