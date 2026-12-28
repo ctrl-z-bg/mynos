@@ -5913,3 +5913,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `~/agents/task-N` (mynos-t6ra.14, doc/decisions/users.md); those from other machines stay with
   the user whose agentd it is. Two users' agents work at once: their tasks shared `/tmp/task-1`,
   and the second one's commands did not run. tests/users/tasks.py, i386, FAT and ext2.
+
+- **2026-12-28** — ahcid writes a PC's own SATA disk, only when the administrator names it
+  (mynos-85gq, the installer): `WRITE DMA EXT` of up to 32 sectors, `FLUSH CACHE EXT` for
+  block/1's flush, polled as its reads. A write is refused, `denied: ahci0 is read only: no
+  /etc/drivers/ahciwrite` (or `... this disk's serial is not in /etc/drivers/ahciwrite`), unless a
+  line of `/etc/drivers/ahciwrite` is the disk's serial from IDENTIFY DEVICE: an installer stick
+  made for one machine never writes another's disk. Read at each write (an allowance kept one
+  second), `/etc/drivers` only; model and serial in the start-up log line and the description;
+  the first write of a start said in the log; until a write is allowed only IDENTIFY and reads
+  reach the disk. init flushes ahci0 before the power goes. tests/users/ahciwrite.py (lane k, the
+  PC's): a blank disk on QEMU's AHCI with its serial set, QEMU's trace counting the commands that
+  reach it; i386 and x86-64, FAT and ext2. Real disks: not tried.

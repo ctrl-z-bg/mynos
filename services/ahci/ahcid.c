@@ -11,22 +11,40 @@
 
 /*
  * ahcid (mynos-gx3x.4): a PC's SATA disk through its AHCI controller, as
- * the block service "ahci0", protocol block/1 (mynos-lib/ocaml/block.mli),
- * read-only: writes are refused. Most PCs' disks are SATA behind AHCI, a
- * standard interface (the BMAX Y11's SSD: PCI 00:12.0, 8086:31e3); its
- * disk holds another system (Windows), which MyNOS reads and never
- * writes. fatfs does not look for ahci0: the SSD is never /home/user.
+ * the block service "ahci0", protocol block/1 (mynos-lib/ocaml/block.mli).
+ * Most PCs' disks are SATA behind AHCI, a standard interface (the BMAX
+ * Y11's SSD: PCI 00:12.0, 8086:31e3); the disk often holds another system
+ * (Windows), which MyNOS reads. fatfs does not look for ahci0: the SSD is
+ * never /home/user.
+ *
+ * READ ONLY UNLESS THE ADMINISTRATOR NAMES THE DISK (mynos-85gq, the
+ * installer): a write is refused ("denied: ahci0 is read only: ...")
+ * unless the switch file /etc/drivers/ahciwrite exists and one of its
+ * lines is this disk's serial number, as IDENTIFY DEVICE gives it. So a
+ * stick made to install MyNOS on one machine never writes another's disk.
+ * The file is the administrator's (/etc/drivers, mynos_switch's place:
+ * doc/decisions/users.md); unlike the other switches its old place in the
+ * first user's home does not count, and a disk without a serial number
+ * cannot be named. It is read at each write; an allowance is kept for one
+ * second (a refusal is not kept: the file is read again at the next
+ * write), so removing the file closes the disk within a second. The model
+ * and serial are in the start-up log line and in the description
+ * (describe) an app shows; the first write of a boot is said in the log.
+ * Until a write is allowed no command but IDENTIFY DEVICE and READ DMA
+ * EXT reaches the disk (a flush with nothing written does nothing).
  *
  * Polled, one command at a time: the controller found by its class
  * (01.06.01) on any bus, asked of the firmware (BIOS/OS handoff), in
  * AHCI's mode; the first port with a SATA disk; its command list and
- * received FISes in DMA memory; IDENTIFY DEVICE (its size, its model),
- * then READ DMA EXT, up to 32 sectors at a time. Without a controller or
+ * received FISes in DMA memory; IDENTIFY DEVICE (its size, its model, its
+ * serial), then READ DMA EXT and WRITE DMA EXT, up to 32 sectors at a
+ * time, and FLUSH CACHE EXT for block/1's flush. Without a controller or
  * a disk it ends at once, with code 0 (init does not start it again).
  */
 
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include <mynos_virtio.h>
@@ -38,6 +56,7 @@ void pci_write32(int bus, int dev, int fn, int reg, unsigned int v);
 #define PROTOCOL "block/1"
 #define SECTOR   512
 #define MAXCOUNT 32
+#define SWITCH   "/etc/drivers/ahciwrite"   /* the serials of the disks it may write */
 
 /* the HBA's registers, and a port's (0x100 + 0x80 n) */
 #define CAP      0x00
@@ -63,6 +82,10 @@ static volatile unsigned char * port;          /* the disk's port's registers */
 static unsigned char * mem;                    /* DMA: the command list, the FISes, the table, the data */
 static unsigned long mem_bus;
 static unsigned long long capacity;
+static char model[41], serial[21];             /* IDENTIFY DEVICE's, trimmed */
+static char summary[320];                      /* the description's, with them */
+static int written;                            /* a write was done (and said) */
+static long long allowed_until;                /* ms: an allowance, kept a second */
 
 #define R(b, o) (*(volatile unsigned int *)((b) + (o)))
 
@@ -94,8 +117,9 @@ static int find(int * bus, int * dev, int * fn)
 }
 
 /* one command: the FIS's command, its LBA and count, the data's bytes
-   (into mem's data): 0, or -1 */
-static int command(int cmd, unsigned long long lba, int count, int bytes)
+   (in mem's data; 0: none), from the device or to it (write), at most ms
+   milliseconds: 0, or -1 */
+static int command(int cmd, unsigned long long lba, int count, int bytes, int write, int ms)
 {
   unsigned int * hdr = (unsigned int *)(mem + CL_OFF);
   unsigned char * fis = mem + CT_OFF;
@@ -111,14 +135,15 @@ static int command(int cmd, unsigned long long lba, int count, int bytes)
   fis[8] = (unsigned char)(lba >> 24); fis[9] = (unsigned char)(lba >> 32); fis[10] = (unsigned char)(lba >> 40);
   fis[12] = (unsigned char)count; fis[13] = (unsigned char)(count >> 8);
   prd[0] = (unsigned int)data; prd[1] = (unsigned int)((unsigned long long)data >> 32);
-  prd[2] = 0; prd[3] = (unsigned int)(bytes - 1);
-  hdr[0] = 5 | (1u << 16);                      /* the FIS's 5 dwords, one PRD; a read */
+  prd[2] = 0; prd[3] = bytes > 0 ? (unsigned int)(bytes - 1) : 0;
+  /* the FIS's 5 dwords; one PRD, or none; W: to the device */
+  hdr[0] = 5 | (write ? 1u << 6 : 0) | (bytes > 0 ? 1u << 16 : 0);
   hdr[1] = 0;
   hdr[2] = (unsigned int)ct; hdr[3] = (unsigned int)((unsigned long long)ct >> 32);
   R(port, P_IS) = 0xFFFFFFFF;
   wait_clear(port, P_TFD, 0x88, 1000);          /* not busy */
   R(port, P_CI) = 1;
-  for (i = 0; i < 50000; i++) {                 /* 5 s at most */
+  for (i = 0; i < ms * 10; i++) {
     if (!(R(port, P_CI) & 1)) break;
     if (R(port, P_IS) & (1u << 30)) break;      /* a task file error */
     mynos_sleep(100);
@@ -129,6 +154,58 @@ static int command(int cmd, unsigned long long lba, int count, int bytes)
     return -1;
   }
   return 0;
+}
+
+/* IDENTIFY DEVICE's string of n words from word w: its bytes swapped,
+   spaces trimmed at both ends, what is not printable as '?' */
+static void ident(const unsigned short * id, int w, int n, char * out)
+{
+  int i, a = 0, b;
+  for (i = 0; i < n; i++) { out[2 * i] = (char)(id[w + i] >> 8); out[2 * i + 1] = (char)id[w + i]; }
+  out[2 * n] = 0;
+  for (b = 2 * n; b > 0 && (out[b - 1] == ' ' || out[b - 1] == 0); b--) ;
+  while (a < b && out[a] == ' ') a++;
+  memmove(out, out + a, b - a);
+  out[b - a] = 0;
+  for (i = 0; out[i]; i++) if (out[i] < 0x20 || out[i] > 0x7E) out[i] = '?';
+}
+
+static long long now_ms(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* may this disk be written? NULL, or why not. /etc/drivers/ahciwrite: a
+   serial a line, blanks around it ignored; a line longer than any serial,
+   or with a NUL, names none */
+static const char * why_not(void)
+{
+  FILE * f;
+  char line[64];
+  int c, n = 0, over = 0, found = 0;
+  if (!serial[0]) return "this disk has no serial number, which " SWITCH " would name";
+  if (allowed_until && now_ms() < allowed_until) return NULL;
+  allowed_until = 0;
+  f = fopen(SWITCH, "r");
+  if (!f) return "no " SWITCH;
+  do {
+    c = fgetc(f);
+    if (c == '\n' || c == EOF) {
+      while (n > 0 && (line[n - 1] == ' ' || line[n - 1] == '\t' || line[n - 1] == '\r')) n--;
+      line[n] = 0;
+      if (!over && n > 0 && !strcmp(line, serial)) found = 1;
+      n = 0; over = 0;
+    } else if (n == 0 && (c == ' ' || c == '\t')) ;
+    else if (c == 0) over = 1;                  /* (no name has a NUL) */
+    else if (n < (int)sizeof line - 1) line[n++] = (char)c;
+    else over = 1;
+  } while (c != EOF);
+  fclose(f);
+  if (!found) return "this disk's serial is not in " SWITCH;
+  allowed_until = now_ms() + 1000;
+  return NULL;
 }
 
 static int start(void)
@@ -170,19 +247,23 @@ static int start(void)
   R(port, P_CMD) |= 1u << 4;                     /* FRE */
   wait_clear(port, P_TFD, 0x88, 1000);
   R(port, P_CMD) |= 1u;                          /* ST */
-  if (command(0xEC, 0, 0, 512) < 0) return -1;   /* IDENTIFY DEVICE */
+  if (command(0xEC, 0, 0, 512, 0, 5000) < 0) return -1;   /* IDENTIFY DEVICE */
   {
     unsigned short * id = (unsigned short *)(mem + DATA_OFF);
-    char model[41];
-    for (i = 0; i < 20; i++) { model[2 * i] = (char)(id[27 + i] >> 8); model[2 * i + 1] = (char)id[27 + i]; }
-    model[40] = 0;
-    for (i = 40; i > 0 && model[i - 1] == ' '; i--) model[i - 1] = 0;
+    ident(id, 27, 20, model);
+    ident(id, 10, 10, serial);
     capacity = (id[83] & (1 << 10))
       ? (unsigned long long)id[100] | (unsigned long long)id[101] << 16 | (unsigned long long)id[102] << 32
         | (unsigned long long)id[103] << 48
       : (unsigned long long)id[60] | (unsigned long long)id[61] << 16;
-    mynos_log("ahcid: AHCI %02x:%02x.%x, port %d: %s, %llu sectors (%llu MB), read-only, as " SERVICE "\n",
-              bus, dev, fn, n, model, capacity, capacity / 2048);
+    mynos_log("ahcid: AHCI %02x:%02x.%x, port %d: %s, serial %s, %llu sectors (%llu MB), "
+              "read only unless " SWITCH " names it, as " SERVICE "\n",
+              bus, dev, fn, n, model[0] ? model : "(no model)", serial[0] ? serial : "(none)",
+              capacity, capacity / 2048);
+    snprintf(summary, sizeof summary,
+             "A SATA disk through AHCI: %s, serial %s; sectors of 512 bytes, numbered from 0 (LBA). "
+             "Read only unless " SWITCH " names this serial.",
+             model[0] ? model : "(no model)", serial[0] ? serial : "(none)");
   }
   return 0;
 }
@@ -191,28 +272,68 @@ static const wire_request_doc docs[] = {
   { 1, "info", "U", "I", "The number of sectors of the device." },
   { 1, "read", "(lba:I,count:I)", "S",
     "Read count sectors (1 to 32) from sector lba: their bytes." },
-  { 0, "write", "(lba:I,bytes:S)", "U", "Refused: the disk is read only." },
-  { 0, "flush", "U", "U", "Nothing to do (nothing written)." },
+  { 0, "write", "(lba:I,bytes:S)", "U",
+    "Write bytes (a whole number of sectors, up to 32) from sector lba: refused (read only) "
+    "unless " SWITCH " names this disk's serial." },
+  { 0, "flush", "U", "U",
+    "Write what the disk's cache holds to its medium (FLUSH CACHE EXT); nothing to do if "
+    "nothing was written." },
 };
 
 static void serve(wire_reader * r, wire_writer * w)
 {
   long long kind = wire_get_int(r), lba = 0, count = 0;
+  const char * bytes = NULL;
   unsigned int blen = 0;
   if (kind == 1) { lba = wire_get_int(r); count = wire_get_int(r); }
-  else if (kind == 2) { lba = wire_get_int(r); (void)wire_get_string(r, &blen); }
+  else if (kind == 2) { lba = wire_get_int(r); bytes = wire_get_string(r, &blen); }
   if (r->error || !wire_at_end(r) || kind < 0 || kind > 3) {
     wire_reply_error(w, "invalid: " SERVICE " speaks " PROTOCOL);
     return;
   }
   if (kind == 0) { wire_reply_ok(w); wire_put_int(w, (long long)capacity); return; }
-  if (kind == 3) { wire_reply_ok(w); return; }
-  if (kind == 2) { wire_reply_error(w, "denied: " SERVICE " is read only"); return; }
+  if (kind == 3) {
+    /* (only what a write of ours left: else the disk is not touched) */
+    if (written && command(0xEA, 0, 0, 0, 0, 30000) < 0)      /* FLUSH CACHE EXT */
+      wire_reply_error(w, "the device failed to flush");
+    else
+      wire_reply_ok(w);
+    return;
+  }
+  if (kind == 2) {
+    const char * why = why_not();
+    if (why) {
+      static int said;
+      char e[160];
+      if (!said) { said = 1; mynos_log("ahcid: a write refused: %s\n", why); }
+      snprintf(e, sizeof e, "denied: " SERVICE " is read only: %s", why);
+      wire_reply_error(w, e);
+      return;
+    }
+    if (blen == 0 || blen % SECTOR) {
+      wire_reply_error(w, "invalid: not a whole number of sectors");
+      return;
+    }
+    count = blen / SECTOR;
+  }
   if (count < 1 || count > MAXCOUNT || lba < 0 || (unsigned long long)(lba + count) > capacity) {
     wire_reply_error(w, "invalid: sectors out of range");
     return;
   }
-  if (command(0x25, (unsigned long long)lba, (int)count, (int)count * SECTOR) < 0) {   /* READ DMA EXT */
+  if (kind == 2) {
+    if (!written) {
+      written = 1;
+      mynos_log("ahcid: writing to %s %s, as " SWITCH " allows\n", model[0] ? model : "(no model)", serial);
+    }
+    memcpy(mem + DATA_OFF, bytes, blen);
+    if (command(0x35, (unsigned long long)lba, (int)count, (int)blen, 1, 5000) < 0) {   /* WRITE DMA EXT */
+      wire_reply_error(w, "the device failed");
+      return;
+    }
+    wire_reply_ok(w);
+    return;
+  }
+  if (command(0x25, (unsigned long long)lba, (int)count, (int)count * SECTOR, 0, 5000) < 0) {   /* READ DMA EXT */
     wire_reply_error(w, "the device failed");
     return;
   }
@@ -246,9 +367,7 @@ int main(void)
     wire_reader_init(&r, msg->start, msg->size);
     id = wire_get_string(&r, &idlen);
     if (!r.error && idlen == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, idlen) && wire_at_end(&r))
-      wire_reply_description(&w, PROTOCOL,
-                             "A SATA disk through AHCI, read only: sectors of 512 bytes, numbered from 0 (LBA).",
-                             docs, sizeof docs / sizeof docs[0]);
+      wire_reply_description(&w, PROTOCOL, summary, docs, sizeof docs / sizeof docs[0]);
     else if (!mynos_fromSystem(channel))       /* (under the files: mynos-bn4n) */
       wire_reply_error(&w, "denied: a disk's sectors are not for a confined program");
     else if (!r.error && idlen == strlen(PROTOCOL) && !memcmp(id, PROTOCOL, idlen))

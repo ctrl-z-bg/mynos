@@ -192,11 +192,12 @@ let clean_end = function
 (* ---- the power (Power, "power/1"): any process may ask (who may: below, power_service) ---- *)
 
 (* the disks' own caches, written before the power goes; S seconds at most: a
-   disk that does not answer does not keep the machine on (mynos-mii0) *)
+   disk that does not answer does not keep the machine on (mynos-mii0). ahci0
+   flushes only if it was written (/etc/drivers/ahciwrite, mynos-85gq) *)
 let flush_disks s =
   let written = Atomic.make false in
   ignore (Domain.spawn (fun () ->
-      List.iter (fun service -> try Block.flush (Block.connect ~service ()) with _ -> ()) [ "ata0"; "vblk0" ];
+      List.iter (fun service -> try Block.flush (Block.connect ~service ()) with _ -> ()) [ "ata0"; "vblk0"; "ahci0" ];
       Atomic.set written true));
   let until = Mynos.uptime () +. s in
   let rec wait () = Atomic.get written || (Mynos.uptime () < until && (Mynos.sleep 0.05; wait ())) in

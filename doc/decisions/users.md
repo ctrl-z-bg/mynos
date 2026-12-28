@@ -210,7 +210,9 @@ another folder for them. Now:
   for `igfxvideo`), and one that is turned on by being there is off only when it is in
   neither place. One function for all: `mynos_switch` (libmynos, `switch.c`). The
   Settings window writes them there, for an administrator, and turning one off
-  removes both.
+  removes both. One is read in `/etc/drivers` only: `ahciwrite`, the serials of
+  the SATA disks that ahcid may write (mynos-85gq); without it a PC's own disk
+  is read only.
 - The first user is known by the number, 1000, not by the home's path. A second user
   cannot be called `user`.
 
