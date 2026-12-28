@@ -6,6 +6,10 @@
    displayd's buffers; else everything as before. *)
 
 let () =
+  (* a frame's changed columns found by the runtime, at memory speed
+     (Frame_rects, mynos-r3lm), when it can *)
+  if Caps.has "caml_gfx_band_columns" then
+    Frame_rects.fast := Some (fun a b g -> Caps.call3 "caml_gfx_band_columns" a b g);
   if Caps.has "caml_gfx_recv_shared" then begin
     let recv ch w pitch h : Gfx.t = Caps.call4 "caml_gfx_recv_shared" ch w pitch h in
     Display.shared_recv := Some recv;

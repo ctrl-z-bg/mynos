@@ -277,7 +277,7 @@ frame_rects.cmo: frame_rects.ml frame_rects.cmi
 caps.cmo: caps.ml
 	$(OCAMLC) -c caps.ml
 
-display_buffers.cmo: display_buffers.ml caps.cmo gui.cmi display.cmi gfx.cmi
+display_buffers.cmo: display_buffers.ml caps.cmo gui.cmi display.cmi gfx.cmi frame_rects.cmi
 	$(OCAMLC) -c display_buffers.ml
 
 power.cmi: power.mli ipc.cmi
