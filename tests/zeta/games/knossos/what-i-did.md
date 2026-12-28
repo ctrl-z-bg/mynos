@@ -12,24 +12,24 @@ This document sets out who did what. It draws on the project’s own records: 17
 
 ## Who did what
 
-The game design and the art direction are all mine. On the itch.io page’s AI disclosure I put the code at about 20% mine and the art (pictures, music and sound) at about half and half. My 20% of the code is direction: what to build, how to store it, how to make it fast. The AI did the typing.
+The game design and the art direction are all mine. On the itch.io page’s AI disclosure I put the code at about 20% mine and the art (pictures, music and sound) at about half and half. My 20% of the code is direction: what to build, how to store it, how to make it fast. The AI designed and wrote the rest. The pictures and tunes I supplied were made with generative AI tools from my prompts and briefs, then retouched and edited by me.
 
 | Area | My part | The AI’s part |
 | --- | --- | --- |
-| Concept and design | The story, the three parts (labyrinth, duel, escape), every mechanic: the close-ups, Hermes, the bones, the gates and their maps, the map, the pool, the captives | Options when I asked for them, worked out in numbers |
+| Concept and design | The story, the three parts (labyrinth, duel, escape), every mechanic chosen and shaped by me, some first proposed by the AI: the close-ups, Hermes, the bones, the gates and their maps, the map, the pool, the captives | Options when I asked for them and proposals of its own (the first duel ideas, the crane dance, Daedalus’s shell), worked out in numbers |
 | The duel | Its mechanics frame by frame: parries and blows high and low, the openings, the timings and windows, the Minotaur’s moves | The code, and the duel tests run with my values |
 | Faithfulness to the myth | Accuracy to the legend and to Minoan art: Ariadne’s clew, not a spool; the Minotaur’s hooves; black-figure on terracotta | Research when I asked what the legend offered |
-| Pictures | Direction for every picture, reviewed pixel by pixel: colours and attributes, outlines, proportions, the font letter by letter, the HUD’s layout almost to the pixel. I supplied the loading and end screens, the close-ups, the duel’s fighters and Theseus’s walk there, his swimming frames, Ariadne in the courtyard and the captives | Drawing the labyrinth’s blocks and objects and Theseus walking in it, to my notes, and redrawing until I approved |
-| Music | The death and victory cues, the underwater tune, the labyrinth tune’s revisions. For every tune: which voice on which channel, the instruments, how they fade in and by how much, the echo played on the AY | The first labyrinth tune, the duel, escape and close-up tunes, from my briefs; the player that plays them |
+| Pictures | Direction for every picture, reviewed pixel by pixel: colours and attributes, outlines, proportions, the font letter by letter, the HUD’s layout almost to the pixel. I supplied the loading and end screens, the close-ups, the duel’s fighters and Theseus’s walk there, his swimming frames, Ariadne in the courtyard and the captives, generated with an image tool from my prompts and retouched by me pixel by pixel | Drawing the labyrinth’s blocks and objects and Theseus walking in it, to my notes, and redrawing until I approved |
+| Music | The death and victory cues, the underwater tune and the labyrinth tune’s revisions, generated with an AI music tool from my briefs and edited by me. For every tune: which voice on which channel, the instruments, how they fade in and by how much, the echo played on the AY | The first labyrinth tune, the duel, escape and close-up tunes, from my briefs; the player that plays them |
 | Sound effects | Every one retouched by ear, saying what each should sound like and what was wrong | Making them on the AY chip until I approved them |
 | Memory and speed | The techniques: compression, run-length encoding of the duel’s frames (they were so similar), Knight Lore’s way of storing pictures, the dark rooms’ light done with attributes alone | Carrying them out and measuring the savings |
 | Words | Many of the messages and cards, every line approved | Drafts of the rest |
 | Manual | Its style, what it tells and hides, its pictures, many lines | The text drafted to my direction, the layout, the PDF |
-| Code | The architecture’s big choices | Writing the code, in Zeta and Z80 assembly |
+| Code | The big technical choices I steered: Knight Lore’s ways, compression, light by attributes, what may move between banks | Designing and writing the rest: the labyrinth generator, the isometric engine, the bank layout, the turbo loader, the test harness, in Zeta and Z80 assembly |
 | Testing | The playtests that found most gameplay problems | 92 automatic test scenarios, kept passing after every change |
 | Release | The decisions, the itch.io page and its text | The builds, the uploads, the devlog post on my word |
 
-Knossos is written in Zeta, our language for 8-bit games inside the MyNOS project, Cesare’s and mine, begun on 28 November 2026. Its isometric engine and the 128K features the game uses were added to it for Knossos.
+Knossos is written in Zeta, our language for 8-bit games inside the MyNOS project, Cesare’s and mine, begun on 28 November 2026. Cesare’s work in its first ten days laid its foundations: the language’s design (its SPEC and LIBRARY), its Z80 assembler, the compiler and its MSX and Spectrum targets. Zeta, like the game, was designed by us and implemented with AI. Its isometric engine and the 128K features the game uses were added to it for Knossos.
 
 ## Development history
 
@@ -111,8 +111,8 @@ My direction went down to single pixels, attributes and notes. A few of countles
 - The font, letter by letter: “Let’s make the A sides a little more straight... The ‘E’ crossbar, let’s put it in the middle and longer. The F’s crossbar, lower and more straight.”
 - Attributes: “Less red on his helmet”, the maiden’s face yellow and not red, the HUD’s tablet “dark red for the tablet, cyan for the symbol”.
 - The pool’s walls: “I did not mean long continuous waves I mean small ripples in each block.”
-- Sound: the shield’s parry “should sound like a clang”, the Minotaur’s cry “now sounds like a laser gun... let’s use its roar shortened, so we save bytes”.
-- Memory: “I think 1.4kb for darkness effect is madness. Let’s just use attributes to darken.”
+- Sound: the parry was to sound like a clang against his shield; the Minotaur’s cry, which sounded like a laser gun, became his roar shortened, which also saved bytes.
+- Memory, on the dark rooms: “I think 1.4kb for darkness is madness. There \*HAS\* to be a better way to achieve the same.” and “I mean, it’s attribute work.”
 
 Ideas also went the other way. When I asked, the AI listed what the legend offered (Ariadne’s crown, the captives, the crane dance, Hecate, Minos’s ring), and I chose which went in and how each works. Daedalus’s false lever came from both of us.
 
@@ -124,7 +124,7 @@ I also set the rules it worked under:
 
 ## What the AI did
 
-The AI did the implementation: about 9,900 lines of Zeta and Z80 assembly for the game, and 3,300 lines of Python tools for its pictures, music and labyrinths. All of it was written to my direction and checked against my playtests.
+The AI designed and wrote the implementation: about 9,900 lines of Zeta and Z80 assembly for the game, and 3,300 lines of Python tools for its pictures, music and labyrinths. All of it was written to my direction and checked against my playtests.
 
 - **The game’s code.** The labyrinth generator (128 rooms, new each game), the rooms and their objects, the duel, the escape, the map, the messages, the close-ups, the HUD.
 - **Zeta’s new features for the game.** The isometric engine, large sprites, the 128K’s memory banks, the AY music and sound player, the turbo tape loader, and cheats with a poke file for emulators.
@@ -136,6 +136,6 @@ The AI did the implementation: about 9,900 lines of Zeta and Z80 assembly for th
 
 ## Credits and disclosure
 
-The game is credited to the MyNOS team: Alessandro Tommasi and Cesare Zavattari, as the manual’s last page says. The itch.io page says plainly that AI was used, and how much: the game design is human, about 20% of the code is human, and the art, music and sound are about half and half. The AI is a tool I directed, not a co-author.
+The game is credited to the MyNOS team: Alessandro Tommasi and Cesare Zavattari, as the manual’s last page says. The itch.io page says plainly that AI was used, and how much: the game design is human, about 20% of the code is human, and the art, music and sound are about half and half. In my view, the AI was a tool I directed, not a co-author.
 
 The game: [Knossos on itch.io](https://aaaaale.itch.io/knossos). The first bugfix, found by me while playing on 24 December, is in its [devlog](https://aaaaale.itch.io/knossos/devlog/1905703/bugfix-the-map-on-top-of-a-larnax).
