@@ -78,7 +78,8 @@ potrebbe essere MIT."
   Linux's bcma (the BCM4313's backplane, services/brcms/bcma.c and
   linux/): written again it would have been a second, untried copy of
   the code the card runs under on Linux, so brcmsd as built is GPL-2.0
-  (COPYING says so); the rest of the system is unchanged.
+  (COPYING says so; accepted by the owner, 2026-12-28: "GPL v2 only is
+  fine"); the rest of the system is unchanged.
 - Each spec's `LICENSE`, in the index and in `pkg info`. An archive
   without a `LICENSE` file gets its licence's text (`tools/pkg-build.sh`).
 - A release's `licenses/` (`tools/make-release.sh`).
