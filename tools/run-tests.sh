@@ -305,7 +305,10 @@ if (cd python && timeout 300 python3 -m unittest -q tests.test_core > "$tmp/pyun
 else
     echo "pymynos: FAIL  the library's own tests: $(grep -a -m3 '^FAIL:\|^ERROR:' "$tmp/pyunit" | tr '\n' ' ')" >> "$part"
 fi
-USERS_PORT=47470 SLOW=$slow timeout $((1800 * slow)) python3 tests/pymynos/run.py > "$tmp/pymynos.out" 2>&1 || true
+# (on MyNOS with KVM only: the x86-64's round on the ext2 disk is emulated on purpose)
+if [ -w /dev/kvm ]; then
+    USERS_PORT=47470 SLOW=$slow timeout $((1800 * slow)) python3 tests/pymynos/run.py > "$tmp/pymynos.out" 2>&1 || true
+else echo "pymynos: skipped: on MyNOS, no KVM here" > "$tmp/pymynos.out"; fi
 grep -a "^pymynos: \|^  " "$tmp/pymynos.out" >> "$part" || true
 grep -aq "^pymynos: done\|^pymynos: skipped" "$tmp/pymynos.out" || echo "pymynos: done, 1 failed (cut off: $(tail -1 "$tmp/pymynos.out"))" >> "$part"
 # (a caller from another machine, through a user's child of ipcd: two machines)
