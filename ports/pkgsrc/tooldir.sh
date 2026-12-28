@@ -59,9 +59,18 @@ if [ "${MYNOS_SHARED:-yes}" != no ]; then
 L=$T/loader/out
 DYNLINK="-Wl,--dynamic-linker=/lib/libc.mynos.2.so -Wl,-z,max-page-size=4096 -Wl,--hash-style=gnu -Wl,--build-id=none"
 CRTB=$($X-gcc -print-file-name=crtbeginS.o)
-DYNEND="$DYNLINK $L/libc.mynos.2.so $($X-gcc -print-libgcc-file-name) $($X-gcc -print-file-name=crtendS.o) $L/crtn.o"
 for c in gcc g++; do
-xl=; [ $c = g++ ] && xl="-lstdc++ -lm"      # (g++'s own libraries, -nostdlib took them away)
+# (g++'s own libraries, -nostdlib took them away: libstdc++ linked in, as
+# MyNOS has no libstdc++.so, with libgcc_eh for exceptions; mynos-7wqy.41)
+xl= xe=
+[ $c = g++ ] && xl="-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic -lm" xe=$($X-gcc -print-file-name=libgcc_eh.a)
+# (libssp_nonshared: the i386's __stack_chk_fail_local, which -fstack-protector
+# calls there and musl keeps hidden in its static libc; FLAC's, mynos-7wqy.41)
+ssp=$($X-gcc -print-file-name=libssp_nonshared.a); [ -f "$ssp" ] || ssp=
+# (libatomic linked in, as libstdc++: MyNOS has no libatomic.so; DOSBox-X's
+# on the AArch64, mynos-7wqy.41)
+atomic=$($X-gcc -print-file-name=libatomic.a)
+DYNEND="$DYNLINK $ssp $L/libc.mynos.2.so $($X-gcc -print-libgcc-file-name) $xe $($X-gcc -print-file-name=crtendS.o) $L/crtn.o"
 cat > $D/bin/$P-$c <<EOS
 #!/bin/sh
 # MyNOS's compiler, dynamic (mynos-7wqy.39): position-independent code; a
@@ -73,13 +82,13 @@ for a; do case \$a in -c|-S|-E|-M|-MM) link= ;; -shared) shared=yes ;; -nostdlib
 first=1
 for a; do
   [ -n "\$first" ] && { set --; first=; }
-  case \$a in -I/usr/include|-L/usr/lib|-static) ;; -lc) [ -n "\$link" ] || set -- "\$@" "\$a" ;; *) set -- "\$@" "\$a" ;; esac
+  case \$a in -I/usr/include|-L/usr/lib|-static) ;; -lc) [ -n "\$link" ] || set -- "\$@" "\$a" ;; -latomic) set -- "\$@" $atomic ;; *) set -- "\$@" "\$a" ;; esac
 done
 # (the start files, the C library and libgcc named here: the compiler's
 # own, musl's, come before the cross root's otherwise)
 # (-nostdlib given: libtool's, which names them itself, as it saw them here)
 if [ -n "\$link" ] && [ -n "\$own" ]; then
-  exec $X-$c -fPIC $TARGET_CPPFLAGS "\$@" $DYNLINK
+  exec $X-$c -fPIC $TARGET_CPPFLAGS "\$@" $ssp $DYNLINK
 elif [ -n "\$link" ] && [ -z "\$shared" ]; then
   exec $X-$c -fPIC $TARGET_CPPFLAGS -pie -nostdlib $L/Scrt1.o $L/crti.o $CRTB "\$@" $xl $DYNEND
 elif [ -n "\$link" ]; then
@@ -99,6 +108,24 @@ exec $X-gcc -E $TARGET_CPPFLAGS "\$@"
 EOS
 ln -sf $P-gcc $D/bin/$P-cc
 ln -sf $P-g++ $D/bin/$P-c++
+# ldd as pkgsrc reads it for a package's REQUIRES (mk/pkgformat/pkg/
+# metadata.mk): the build machine's ldd took MyNOS's programs for its own and
+# listed Linux's libraries (mynos-bn2u.1). Each NEEDED library, from the
+# program's dynamic section, looked for in MYNOS_LDD_PATH (the package's
+# DESTDIR and the cross root: LDD_ENV, cross.MyNOS.mk), named by its place in
+# MyNOS: /usr/local/lib, or /lib for MyNOS's C library.
+cat > $D/bin/mynos-ldd <<EOS
+#!/bin/sh
+for f; do
+  $X-readelf -dW "\$f" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | while read n; do
+    case \$n in libc.mynos.*) printf '\t%s => /lib/%s (0)\n' "\$n" "\$n"; continue ;; esac
+    w=
+    IFS=:; for d in \${MYNOS_LDD_PATH:-}; do [ -e "\$d/\$n" ] && { w=/usr/local/lib/\$n; break; }; done; unset IFS
+    printf '\t%s => %s (0)\n' "\$n" "\${w:-not found}"
+  done
+done
+EOS
+chmod +x $D/bin/mynos-ldd
 for t in ar as ld nm objcopy objdump ranlib readelf strip; do ln -sf $X-$t $D/bin/$P-$t; done
 chmod +x $D/bin/$P-gcc $D/bin/$P-g++ $D/bin/$P-cpp
 # the build machine's compilers (NATIVE_CC, a package's BUILD_CC): its own

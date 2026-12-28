@@ -1259,7 +1259,7 @@ static bool MYNOS_UpdateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *wi
                                           const SDL_Rect *rects, int numrects)
 {
     SDL_WindowData *data = window->internal;
-    int i, x0 = SDL_MAX_SINT32, y0 = SDL_MAX_SINT32, x1 = -1, y1 = -1, shown;
+    int i, x0 = SDL_MAX_SINT32, y0 = SDL_MAX_SINT32, x1 = -1, y1 = -1;
     wire_writer w;
     if (data->way == F_NONE || data->gone) {
         return true;
@@ -1320,19 +1320,16 @@ static bool MYNOS_UpdateWindowFramebuffer(SDL_VideoDevice *_this, SDL_Window *wi
     }
     data->first = false;
 
-    /* the other buffer is SDL's now. A renderer draws its frames whole (its
-       back buffer is undefined after a present); a program drawing on the
-       surface keeps its picture: what it changed, copied over */
-    shown = data->back;
-    data->back ^= 1;
+    /* A program drawing on the surface keeps its one buffer, the one shown:
+       SDL2's programs (through sdl2-compat) keep the surface's pixels as
+       they got them, and drew into a buffer no longer theirs while the
+       other was shown, half old (DOSBox-X's text, mynos-7wqy.41). Its
+       picture may tear for a frame; it is never wrong. A renderer draws
+       its frames whole: the other buffer is SDL's now. */
     if (!SDL_GetRenderer(window)) {
-        Uint32 *src = (Uint32 *)data->buf[shown]->start, *dst = (Uint32 *)data->buf[data->back]->start;
-        int y;
-        for (y = y0; y < y1; y++) {
-            SDL_memcpy(dst + (size_t)y * data->pitch + x0, src + (size_t)y * data->pitch + x0,
-                       (size_t)(x1 - x0) * 4);
-        }
+        return true;
     }
+    data->back ^= 1;
     if (window->surface) {
         window->surface->pixels = back_pixels(data);
     }

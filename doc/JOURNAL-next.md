@@ -6157,3 +6157,76 @@ were first taken without KVM=1, believed to be with it (the container had been g
 /dev/kvm, QEMU had not been told), and gave fatfs half a second a file in a folder of
 2000 names, where under KVM 900 names cost 18 ms (mynos-kn86); and the test, quick when
 emulated, ran out of its time under KVM.
+
+## 2026-12-27 — DOSBox-X's text half old: two buffers for a program that kept one (mynos-7wqy.41)
+
+**Symptom.** pkgsrc's DOSBox-X (through sdl2-compat and SDL3) opened its window in
+the graphical session, but its text came out in pieces: lines half redrawn, the
+old ones showing through the new, more at each `dir`. ScummVM, on the same
+SDL3, was clean.
+
+**Diagnosis.** ScummVM draws with SDL's renderer, whole frames; DOSBox-X's
+`output=surface` draws on the window's surface and shows only the rectangles it
+changed. SDL3's driver for MyNOS (`ports/sdl3/SDL_mynosvideo.c`) has two
+buffers: at each show it gave SDL the other one, copied over it what had
+changed, and set `window->surface->pixels` to it.
+
+**Cause.** DOSBox-X is an SDL2 program: sdl2-compat gives it a surface of SDL2's
+own, which took the pixels' address once, and the program keeps it too. So it
+always drew in the first buffer, while the driver showed the two in turn, and
+then copied the shown one's rectangle over the first: its new lines overwritten
+by older ones.
+
+**Fix.** A program without a renderer keeps one buffer, the one shown: no swap,
+no copy. Its picture may tear for a frame, never be wrong. A renderer's frames
+are still double-buffered. DOSBox-X: three `dir` and `ver`, clean.
+
+**Lesson.** A buffer handed to a program is the program's for good: whatever
+layer sits between (sdl2-compat here) may have taken its address. Swap only
+what the program asks for again each frame.
+
+## 2026-12-27 — ScummVM needed libgnutls: the build machine's ldd in a cross build (mynos-bn2u.1)
+
+**Symptom.** The first `pkg_summary` of the pkgsrc repository said that ScummVM
+needs `/lib/x86_64-linux-gnu/libgnutls.so.30`, `libkrb5.so.3`, `libc.so.6` and
+30 more: 94 such lines in 35 packages. None of them is in MyNOS.
+
+**Diagnosis.** The lines come from each package's `+BUILD_INFO`, `REQUIRES=`,
+which pkgsrc writes when it packs (mk/pkgformat/pkg/metadata.mk): it runs `ldd`
+on the programs and libraries it built and keeps what `=>` points to.
+
+**Cause.** In a cross build that `ldd` is the build machine's. Linux's ldd ran
+MyNOS's programs through its own loader, which found its own libraries for
+the names they need (curl's, by way of libcurl.so.4, brings gnutls and
+Kerberos on Debian). pkgsrc's metadata.mk has no cross way for it.
+
+**Fix.** `tooldir.sh` writes `mynos-ldd`: each `NEEDED` of the dynamic section
+(`readelf -d`), looked for in the package's DESTDIR and the cross root, named by
+its place in MyNOS. `cross.MyNOS.mk` sets `LDD` and its path. libpng says now
+`/usr/local/lib/libz.so.1` and `/lib/libc.mynos.2.so`.
+
+**Lesson.** In a cross build every tool that reads a program has to be asked:
+whose is it?
+
+## 2026-12-28 — The suite's PCs on virtio, and a check that failed in silence (mynos-hzeq)
+
+**Symptom.** The suites under KVM, since the day before the rule, waited for the i386's disk:
+`sec_pkgbig` ran out of its time.
+
+**Cause.** `ata` writes with `rep outsw`, and KVM gives each word of it to QEMU: 8 MB, 4.28
+million exits, 7.5 s (`info stats vcpu` on QEMU's monitor counts them, no rights needed);
+virtio, 20 thousand and 1 s.
+
+**Repair.** virtio's disk and card under KVM, but for the checks about the PC's own, and one
+more of these: the whole system on IDE and an NE2000 to the shutdown. The two suites
+together: 1361 s before, 1136 after (super6k, KVM; before beside AArch64's, after without).
+
+**Found on the way.** The checks were compared by name with the round before, not by number:
+one was missing on the i386 and nothing had failed. `check-homes.sh` had
+refused (copies that `make test` leaves in `host/`), and the section called `bad`, a
+function of the shell defined further down, after the lanes: "bad: not found" on the
+error's output, and no FAIL. Now the lane keeps a result, as the others do, and the
+checks at the end say it.
+
+**Lesson.** "0 failed" says how many checks said no, not how many spoke. The list of the
+names is what shows one that is gone.

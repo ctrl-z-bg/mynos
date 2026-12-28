@@ -40,6 +40,9 @@ tests/lwip/ackheld
 tests/abi/abi
 tests/mounts/mounts
 tests/users/identity
+tests/users/duplex.ml
+euterpe/host/
+tests/sound/duptest
 tests/posix/posix
 tests/posix/alone
 tests/posix/ocamlrun

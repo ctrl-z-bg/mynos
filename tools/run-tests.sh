@@ -142,7 +142,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="pc_disk pc_net pc_off virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown ws_keys_ok"
+results="homes_ok pc_disk pc_net pc_off virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown ws_keys_ok"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -209,8 +209,8 @@ sec_two() {
 # (mynos-t6ra, tests/users/two.py), and what is the system's (doors.py), and
 # the users of two machines that trust each other (machines.py): on a
 # FAT disk and on an ext2 one, two machines at a time
-if homes=$(tools/check-homes.sh); then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
-else bad "no new /home/user in the code (tools/check-homes.sh): $homes"; fi
+homes_ok=
+if homes=$(tools/check-homes.sh); then homes_ok=yes; else echo "check-homes.sh: $homes" >> "$part"; fi
 if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
     # (three tests at a time, each on both disks, each with ports of its own: one
     # after the other they took 54 minutes on AArch64)
@@ -3622,7 +3622,16 @@ s7_packages() {
     # is pkghello's command, a command of MyNOS's package that is pkgtwo's
     # file; both refused, before anything changed
     shcmd 'pkg install pkgclash; echo clash-$?; pkg install pkgtwoclash; echo clash2-$?; cat /usr/local/bin/pkghello' 30
-    shcmd 'pkg list -i; echo pkgtwo-$((40 + 2)) >> /usr/local/etc/pkgtwo.conf; pkg remove pkgtwo pkgone; ls /usr/local/lib /usr/local/share/pkgtwo /usr/local/bin/pkgtwo; cat /usr/local/etc/pkgtwo.conf; echo pkgsrc-done' 30
+    # pkgsrc's registry (mynos-bn2u.2): a record of each in /usr/local/pkgdb,
+    # pkgone's saying that pkgtwo needs it and that it was installed for it
+    shcmd 'cat /usr/local/pkgdb/pkgone-1.0/+REQUIRED_BY /usr/local/pkgdb/pkgone-1.0/+INSTALLED_INFO /usr/local/pkgdb/pkgtwo-1.0/+COMMENT' 20
+    # pkgone's mark of installed for another taken away as pkgin would, in
+    # its record: pkgtwo removed, pkgone stays (pkg reads the record's mark)
+    shcmd 'pkg list -i; echo pkgtwo-$((40 + 2)) >> /usr/local/etc/pkgtwo.conf; echo > /usr/local/pkgdb/pkgone-1.0/+INSTALLED_INFO; pkg remove pkgtwo; cat /usr/local/pkgdb/pkgone-1.0/+COMMENT; pkg remove pkgone; ls /usr/local/lib /usr/local/share/pkgtwo /usr/local/bin/pkgtwo; cat /usr/local/etc/pkgtwo.conf; echo pkgsrc-done' 30
+    # the records gone with them; one of pkg_add's (a record alone, made here)
+    # listed by pkg and removed with its file
+    shcmd 'cat /usr/local/pkgdb/pkgtwo-1.0/+COMMENT; echo pkgdb-gone-$?; mkdir /usr/local/pkgdb/pkgadd-2.0; echo @name pkgadd-2.0 > /usr/local/pkgdb/pkgadd-2.0/+CONTENTS; echo @cwd /usr/local >> /usr/local/pkgdb/pkgadd-2.0/+CONTENTS; echo pkgadd.txt >> /usr/local/pkgdb/pkgadd-2.0/+CONTENTS; echo by-pkg-add > /usr/local/pkgadd.txt; cat /usr/local/pkgadd.txt' 20
+    shcmd 'pkg list -i; pkg remove pkgadd; cat /usr/local/pkgadd.txt; echo pkgadd-gone-$?; ls /usr/local/pkgdb' 30
     # packages this MyNOS cannot run (mynos-dlno): one for a newer MyNOS,
     # one of native programs of an older one: refused, nothing downloaded
     shcmd 'pkg install pkgnewer; echo newer-$?; pkg install pkgolder; echo older-$?' 20
@@ -3642,7 +3651,11 @@ s7_packages() {
     # an installed version later than the index's (mynos-g7ft): pkg upgrade
     # leaves it, and says so; pkg install, asked by name, puts the index's
     shcmd 'F=/usr/local/pkg/pkghello/installed; echo 1.10 > $F; echo native >> $F; echo x >> $F; pkg upgrade; pkg list -i' 30
+    # a record of pkg_add's named as a package of pkg's (pkghello, native):
+    # pkg's commands are pkg's package's, pkg_add's files stay
+    shcmd 'mkdir /usr/local/pkgdb/pkghello-0.1; echo @name pkghello-0.1 > /usr/local/pkgdb/pkghello-0.1/+CONTENTS; echo @cwd /usr/local >> /usr/local/pkgdb/pkghello-0.1/+CONTENTS; echo hello-pkgadd.txt >> /usr/local/pkgdb/pkghello-0.1/+CONTENTS; echo pkgadd-hello-$((6 * 7)) > /usr/local/hello-pkgadd.txt' 20
     shcmd 'pkg install pkghello; pkg list -i' 30
+    shcmd 'cat /usr/local/hello-pkgadd.txt; rm /usr/local/hello-pkgadd.txt /usr/local/pkgdb/pkghello-0.1/+CONTENTS; rmdir /usr/local/pkgdb/pkghello-0.1' 20
     # a package that needs a service's (doc/decisions/package-services.md):
     # the service installed first and started, by init; the install script
     # restarts it; killed, it comes back; needed, it is not removed; the
@@ -4020,6 +4033,8 @@ if [ -f tests/users/ramdisk.dsk ]; then
     expect "identity: all checks passed"   # whose a process is (mynos-t6ra.1)
 fi
 of k
+if [ -n "$homes_ok" ]; then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
+else bad "no new /home/user in the code (tools/check-homes.sh)"; grep -a -A9 '^check-homes.sh: ' "$log" | head -10 || true; fi
 for d in FAT ext2; do                     # archives of any size (mynos-7wqy.44)
     expect "pkgbig: $d: done, 0 failed"
     grep -a "^pkgbig: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
@@ -4272,6 +4287,27 @@ if [ -f system/ramdisk.dsk ]; then
     reject "pkgclash   1.0      pkgsrc"
     reject "pkgtwoclash 1.0      native"
     expect "pkgtwo     1.0      pkgsrc, "              # pkg list -i
+    expect "automatic=yes"                             # pkgsrc's registry: pkgone's record
+    expect "A test of pkgsrc's packages: a program, its links, its configuration"   # (pkgtwo's +COMMENT)
+    # (its +REQUIRED_BY, a line alone: the command typed names the file too)
+    if grep -aq '^pkgtwo-1\.0'"$(printf '\r')"'\{0,1\}$' "$log"; then
+        echo "ok    pkgsrc's registry: pkgone's +REQUIRED_BY names pkgtwo-1.0"
+    else
+        echo "FAIL  pkgsrc's registry: pkgone's +REQUIRED_BY names pkgtwo-1.0"; fail=1
+    fi
+    reject "pkgdb-gone-0"                              # the records gone with them
+    expect "pkgadd     2.0      pkgsrc, by pkg_add"    # pkg_add's, listed
+    expect "pkg: pkgadd removed"                       # and removed
+    expect "by-pkg-add"                                # (its file, there before)
+    # (pkgone kept when pkgtwo went: its record's mark taken away)
+    if grep -aq "^A test of pkgsrc's packages: a library"'\('"$(printf '\r')"'\)\{0,1\}$' "$log"; then
+        echo "ok    pkgsrc's registry: pkgone not removed with pkgtwo, its automatic=yes taken away"
+    else
+        echo "FAIL  pkgsrc's registry: pkgone not removed with pkgtwo, its automatic=yes taken away"; fail=1
+    fi
+    expect "pkgadd-hello-42"                           # pkg_add's pkghello's file, after pkg's
+    reject "pkghello   0.1"                            # ... pkghello reinstalled: not listed
+    reject "pkgadd-gone-0"
     expect "pkg: pkgtwo removed"
     expect "pkg: pkgone removed"
     expect "pkgtwo-42"                                 # changed: it stays
