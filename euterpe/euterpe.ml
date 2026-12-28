@@ -4602,6 +4602,51 @@ let load_options st =
            | "punch" -> st.punch <- v | "clickless" -> Mix.clickless := v | "mixer-hidden" -> mixer_shown := not v | "follow" -> follow := v | _ -> ())
         | _ -> ()) (String.split_on_char '\n' text)
 
+(* ---- the sound devices (sound/1's devices and prefer, sound.md's 10):
+   the input and the output chosen in Options, kept in ~/.euterpe/devices
+   and given soundd at the start. soundd has one mix: the output chosen is
+   every program's ---- *)
+let devices_path = Source.home ^ "/.euterpe/devices"
+let dev_choice = ref ("", "")                 (* input, output: "" the last plugged in *)
+let dev_names = ref []                        (* the open menu's names, "" first *)
+let devices_apply st =
+  let i, o = !dev_choice in
+  try Sound.prefer ~input:i ~output:o ()
+  with _ -> st.status <- "This MyNOS's sound cannot choose devices (an older soundd)"
+let devices_load st =
+  match In_channel.with_open_bin devices_path In_channel.input_all with
+  | exception Sys_error _ -> ()
+  | t -> (match String.split_on_char '\n' t with
+      | i :: o :: _ -> dev_choice := (i, o); devices_apply st
+      | _ -> ())
+let devices_keep () =
+  (try Unix.mkdir (Source.home ^ "/.euterpe") 0o755 with Unix.Unix_error _ -> ());
+  try Out_channel.with_open_bin devices_path (fun oc -> let i, o = !dev_choice in Printf.fprintf oc "%s\n%s\n" i o)
+  with Sys_error _ -> ()
+let open_devices ui st input =
+  match Sound.devices () with
+  | exception _ -> st.status <- "This MyNOS's sound has no list of devices (an older soundd)"
+  | devs, pi, po ->
+    let does = if input then 2 else 1 and now = if input then 8 else 4 in
+    let pref = if input then pi else po in
+    let ds = List.filter (fun (_, f) -> f land does <> 0) devs in
+    let mark on s = (if on then "\xe2\x97\x8f  " else "\xe2\x97\x8b  ") ^ s in
+    dev_names := "" :: List.map fst ds;
+    Gui.open_menu ui (if input then 12 else 13)
+      (mark (pref = "") "Automatic: the last plugged in"
+       :: List.map (fun (n, f) -> mark (pref = n) (if f land now <> 0 then n ^ "  (in use)" else n)) ds);
+    ui.clicked <- false
+let devices_chosen st input i =
+  match List.nth_opt !dev_names i with
+  | Some n ->
+    let ci, co = !dev_choice in
+    dev_choice := (if input then (n, co) else (ci, n));
+    devices_keep (); devices_apply st;
+    let what = if n = "" then "the last plugged in" else n in
+    st.status <- if input then "Recording from " ^ what ^ " (from the next take)"
+      else "Playing through " ^ what ^ " (every program's sound: soundd has one mix)"
+  | None -> ()
+
 let options_menu st =
   let mark on s = (if on then "\xe2\x97\x8f  " else "\xe2\x97\x8b  ") ^ s in
   [ mark st.snap "Snap  G"; "-";
@@ -4612,7 +4657,9 @@ let options_menu st =
     mark st.monitor "Hear armed tracks while recording"; mark st.click "Metronome while recording";
     mark st.count_in "Count in one bar"; mark st.punch "Punch in and out on the selection"; "-";
     mark !Mix.clickless "Clickless edges: joins crossfaded, free edges faded"; "-";
-    mark !follow "Follow the playhead while playing" ]
+    mark !follow "Follow the playhead while playing"; "-";
+    "     Sound input...  (" ^ (match fst !dev_choice with "" -> "automatic" | n -> n) ^ ")";
+    "     Sound output...  (" ^ (match snd !dev_choice with "" -> "automatic" | n -> n) ^ ")" ]
 
 let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions..."; "Quit"; "-";
                          "Render selection as MP3"; "Export regions as MP3..."; "-";
@@ -4662,6 +4709,7 @@ let () =
   Mix.clip_source := (fun c -> if plain c then c.source
                        else Mutex.protect st.lock (fun () -> match Hashtbl.find_opt made (made_key c) with Some (Made id) -> id | _ -> -1));
   load_options st;
+  devices_load st;
   Fx.ir_file := read_ir;
   Fx.ir_failed := (fun f -> Clap.failed (Filename.basename f ^ ": not a response Euterpe can read (WAV); a space made instead"));
   ignore (Thread.create (fun () -> try Clap.scan () with e -> Clap.failed (Printexc.to_string e)) ());
@@ -4769,7 +4817,7 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && st.saving = None && st.stretching = None && st.riding = None && st.instr_pick = None && st.roll = None && st.steps = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && not (Gui.menu_open 12) && not (Gui.menu_open 13) && st.saving = None && st.stretching = None && st.riding = None && st.instr_pick = None && st.roll = None && st.steps = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
          && ui.field <> 61 && ui.field <> 62 then
         List.iter (function
             | " " -> toggle_play st
@@ -4877,6 +4925,8 @@ let () =
           | None -> ());
          st.auto_menu <- None
        | _ -> ());
+      (match Gui.menu ui 12 with Some i -> devices_chosen st true i | None -> ());
+      (match Gui.menu ui 13 with Some i -> devices_chosen st false i | None -> ());
       (match Gui.menu ui 8 with
        | Some i ->
          (match List.nth_opt returns i with
@@ -5007,6 +5057,8 @@ let () =
           | 16 -> st.punch <- not st.punch
           | 18 -> Mix.clickless := not !Mix.clickless
           | 20 -> follow := not !follow
+          | 22 -> open_devices ui st true
+          | 23 -> open_devices ui st false
           | _ -> ())
        | Some (_, _) | None -> ());
       (* the options kept when changed (the menu, the buttons, the keys) *)

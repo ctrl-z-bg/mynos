@@ -6367,3 +6367,26 @@ suite does it over 500 random changes, on FAT16 and FAT32, and on disks that ref
 
 **Lesson.** A cache checked by reading what it caches saves the decoding, not the reading. It
 is right by construction, if all the changes pass through one door, or it is not a cache.
+
+## 2026-12-28 — A dry run that took euterpe out (mynos-uu03)
+
+**Symptom.** The dry run of index-2.1.json made again with the categories said `euterpe bytecode
+0.5.2 -> -`: a package no one had touched, gone from the index.
+
+**Diagnosis.** For a generation of the hierarchy without /disk (2.1), pkg-publish.sh takes the
+bytecode packages from PKG_SRC's index.json alone. I had given it a copy of the clone's index.json,
+1.0's list, as the script's own comment said for publishing "the bytecode ones as they were": the
+bytecode packages only 2.1 has (euterpe 0.5.2) were not in it.
+
+**Fix.** PKG_SRC's index.json made from index-2.1.json's bytecode entries; the dry run then changed
+the pkgsrc entries' two category fields and the list's last category, and nothing else (108
+entries, the same order, names, versions, URLs and hashes, checked entry by entry). The comment now
+says what to give for 2.1.
+
+**And a guard** (the next session's review). Every publication is a dry run first, and an index
+that would lose a package of the previous one stops it, its names said, unless REMOVE names them.
+By name alone it did not see euterpe, whose native entry stays: by name and kind it does (the wrong
+PKG_SRC now stops on euterpe and pdf), a change between native and pkgsrc aside.
+
+**Lesson.** A dry run is read whole before a publication: one line out of fifty-eight was the one
+that mattered.

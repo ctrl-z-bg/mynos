@@ -281,3 +281,37 @@ Euterpe, "any ASIO card"). What ASIO and JACK give a DAW, in sound/1's way:
   PC's HD Audio (mynos-gx3x.13) and USB audio interfaces both ways
   (above). HDMI out with a USB microphone are two clocks: refused for
   `duplex` until a drift follower is worth it.
+  Euterpe records there all the same (mynos-dchy.45): the microphone's
+  `record` against its ordinary playing, the take placed where the
+  playing is heard when the first input comes; no metronome or
+  monitoring then.
+
+### 10. Choosing the devices: `devices` and `prefer` (mynos-dchy.46, 2026-12-28)
+
+**Status:** built (the owner, 2026-12-28: "Euterpe should choose between
+available devices for rec/playback, from an options entry").
+
+- **Names, not numbers.** Each device is named: the card by soundd (its
+  kind: "HDMI", "Virtio sound card", "HD Audio", "Sound Blaster 16"), a
+  USB one by its driver, who writes the product's name in its ring's
+  header (`name`, 20 bytes: uaudiod's, from usbd's device list). A USB
+  device plugged again gets new numbers and the same name: a choice
+  outlives the plug.
+- **`devices`** (safe: `/svc/sound/devices`) lists them, the card first,
+  then each USB device once (its microphone and speaker together), each
+  with what it does: 1 plays, 2 records, 4 the output now, 8 the input
+  now; then the input and the output preferred.
+- **`prefer (input, output)`**, by those names; `""` is the rule before
+  this: the last one plugged in. A preferred device that is not there
+  counts as `""` until it comes back. The output is followed at once
+  (`sink_choose`), the input from the next recording or duplex stream; a
+  duplex stream on the card only if the card is not passed over for
+  another input, over a USB interface only through the preferred one.
+- **For the whole machine, not a program:** soundd has one mix and one
+  recording at a time, so one output and one input; a program that
+  prefers changes them for all (Euterpe says so). Separate outputs per
+  program would be a mix per output: not now.
+- **Nothing kept by soundd:** a program that wants its choice keeps it
+  and says it again (Euterpe: `~/.euterpe/devices`, at its start). A
+  settings panel for the whole system can come later on the same two
+  requests.

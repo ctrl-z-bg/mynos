@@ -31,7 +31,7 @@ def tar(files, fmt=tarfile.USTAR_FORMAT):
             if isinstance(what, tuple): i.type, i.linkname = what; t.addfile(i)
             else: i.size = len(what); i.mode = 0o755; t.addfile(i, io.BytesIO(what))
     return b.getvalue()
-def add(name, version, files, spoil=lambda z: z, size=None, hash=None, pkgsrc=False, listed=None, needs=()):
+def add(name, version, files, spoil=lambda z: z, size=None, hash=None, pkgsrc=False, listed=None, needs=(), room=None):
     """a package: its archive, as [spoil] leaves it, and its entry in the index (that of the spoiled one)"""
     if pkgsrc:
         plist = "@name %s-%s\n@cwd /usr/local\n" % (name, version) + "".join(f + "\n" for f in listed or [f for f, _ in files])
@@ -43,13 +43,14 @@ def add(name, version, files, spoil=lambda z: z, size=None, hash=None, pkgsrc=Fa
     packages[:] = [p for p in packages if p["name"] != name] + [
         {"name": name, "version": version, "description": name, "license": "MIT", "kind": "pkgsrc" if pkgsrc else "native",
          "generation": gen, "min_mynos": gen, "depends": list(needs), "programs": [],
-         "archives": {arch: {"url": f, "size": size or len(z), "blake2b-256": hash or hashlib.blake2b(z, digest_size=32).hexdigest(), "compression": "gzip"}}}]
+         "archives": {arch: {"url": f, "size": size or len(z), "blake2b-256": hash or hashlib.blake2b(z, digest_size=32).hexdigest(), "compression": "gzip", **({"installed": room[0] * 1024, "links": room[1] * 1024} if room else {})}}}]
 def index(): open("%s/index-%s.json" % (W, gen), "w").write(json.dumps({"format": 2, "packages": packages}))
 
 class Web(http.server.BaseHTTPRequestHandler):
     pace = 0                                                   # (seconds between two pieces of 256 KB)
+    asked = []
     def do_GET(self):
-        f = W + self.path
+        f = W + self.path; Web.asked.append(self.path)
         if not os.path.exists(f): self.send_error(404); return
         b = open(f, "rb").read(); n = len(b)
         self.send_response(200); self.send_header("Content-Length", str(n)); self.end_headers()
@@ -82,6 +83,9 @@ add("many", "1.0", [("lib/many0", noise[:4 * MB])] + [("lib/many%d" % i, (tarfil
 add("bent", "1.0", little, spoil=flip)
 add("cut", "1.0", [("lib/cut%d" % i, noise[:MB]) for i in range(3)], spoil=lambda z: gzip.compress(gzip.decompress(z)[:5 * MB // 2], 1, mtime=0), pkgsrc=True)
 add("huge", "1.0", [("./a", b"x")], size=900 * MB)
+# (what the index says they take, in MB, and their links as copies: mynos-k760)
+add("wing", "1.0", [("./a", b"x")], room=(40, 0)); add("tail", "1.0", [("./a", b"x")], room=(30, 0)); add("plane", "1.0", [("./a", b"x")], needs=["wing", "tail"], room=(1, 0))
+add("pages", "1.0", [("./a", b"x")], room=(1, 70)); add("oar", "1.0", [("./a", b"x")], room=(1, 0)); add("boat", "1.0", [("./a", b"x")], needs=["oar"], room=(2, 0))
 if os.environ.get("MEMORY"): add("fit", "1.0", [("./noise", noise[:12 * MB]), ("./zeros", bytes(3 * MB))])
 index()
 
@@ -129,10 +133,17 @@ say("big: over 16 MB, both the archive and a file in it", "pkg: big 1.0 installe
 t = m.type("pkg install bigsrc; echo status-$?; ls /usr/local/lib; cat /usr/local/%s /usr/local/lib/libbig.so.1 /usr/local/lib/hard" % long, 200)
 say("bigsrc: the same of pkgsrc's, its links", t.count("library\n") == 2 and "pkg: bigsrc 1.0 installed" in t and "status-0" in t and "libbig.so.1.0" in t and "libbig.so.1\n" in t.replace("@", "") + "\n" and re.search("^long", t, re.M), t)
 t = m.type("pkg install tree; pkg remove tree; pkg list -i", 60)
+say("tree: an index that does not say the room: nothing said of it", re.search(r"^pkg: tree and 1 more: \d+ KB to download, the disk has \d+ MB free$", t, re.M), t)
 say("what a removed package had brought goes too (.part is no package)", "leaf 1.0 installed" in t and "leaf removed" in t and not re.search("^leaf +1", t, re.M), t)
 refused("other", "hash is not the index's")
 refused("broken", "the connection ended after")
-refused("huge", "no room for its archive")
+refused("huge", "huge: no room for it: at least .*Nothing was installed")
+Web.asked.clear(); t = refused("plane", r"plane: no room for it and the 2 packages it needs: about 71 MB, the disk has \d+ MB free. Nothing was installed")
+say("plane: refused before anything was fetched, or put there", not [a for a in Web.asked if a.endswith(".gz")] and "wing" not in t.split("status-")[-1], str(Web.asked) + t)
+t = m.type("pkg install boat; pkg remove boat", 60)
+say("boat: what it takes with what it needs, said before", re.search(r"^pkg: boat and 1 more: \d+ KB to download, about 3 MB on the disk, which has \d+ MB free\n(.*\n)*pkg: boat 1.0: downloading", t, re.M) and "boat 1.0 installed" in t, t)
+if ext2: t = m.type("pkg install pages; pkg remove pages", 60); say("pages: links are links, there is room", "pages 1.0 installed" in t, t)
+else: refused("pages", "pages: no room for it: about 71 MB")
 refused("wide", "no room for it")
 refused("bent", "CRC-32|a code|a distance|a stored|not its complement")
 refused("cut", "cut short"); t = m.type("ls /usr/local/lib"); say("cut: the files it had put are gone", "cut0" not in t, t)
