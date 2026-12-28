@@ -185,6 +185,10 @@ let flusher () =
             last_write := Mynos.uptime () +. 5.)        (* (again, not at once) *)
   done
 
+(* the disk's model (IDENTIFY's words 27 to 46, two characters a word, the
+   first in the high byte), for Block.Model *)
+let model = ref ""
+
 (* the number of sectors, or None if there is no ATA disk *)
 let identify () =
   Mynos.outb (control ()) 0x02;                         (* no interrupts *)
@@ -202,6 +206,10 @@ let identify () =
       wait_data ();
       let id = Mynos.insw (data ()) 256 in
       let word n = Char.code id.[2 * n] lor (Char.code id.[2 * n + 1] lsl 8) in
+      model := String.trim (String.init 40 (fun i ->
+          let w = word (27 + i / 2) in
+          let c = if i land 1 = 0 then w lsr 8 else w land 0xFF in
+          if c >= 32 && c < 127 then Char.chr c else ' '));
       (* the largest block WRITE MULTIPLE takes (word 47), up to 16 *)
       let most = min 16 (word 47 land 0xFF) in
       if most >= 2 && set_multiple most then multiple := most;
@@ -228,6 +236,7 @@ let handle sectors : Block.handler = {
     match r with
     | Block.Info -> sectors
     | Block.Flush -> device "flush" flush_now
+    | Block.Model -> !model
     | Block.Read (lba, count) ->
       check lba count;
       device "read" (fun () -> again "read" (fun () -> read_sectors lba count))

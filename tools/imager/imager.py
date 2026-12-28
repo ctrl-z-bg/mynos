@@ -299,13 +299,14 @@ def base_image(p, m, img):
         if not os.path.isfile(os.path.join(tree, "build", "aarch64", "kernel8.img")):
             die("no build for the Raspberry Pis here: tools/build-aarch64.sh first, or --release latest")
         # (EXT2: the profile's files go on FAT first, ext2 made of it at the end)
-        env = {"SIZE_MB": str(size), "TOOLCHAIN": "1" if p.ocaml_native else "0", "EXT2": "", "PKGS": ""}
+        # (PKGS: the imager on the card, as on every card: mynos-36y6.2)
+        env = {"SIZE_MB": str(size), "TOOLCHAIN": "1" if p.ocaml_native else "0", "EXT2": "", "PKGS": "?imager"}
         if p.verbose: env["VERBOSE"] = "1"
         run(["tools/make-sd-raspi.sh", rel], env=env)
     elif m["kind"] == "pc":
         if not os.path.isfile(os.path.join(ROOT, "build", "x86_64", "tree", "build", "x86_64", "kernel.elf")):
             die("no build for a PC here: tools/build-x86_64.sh first (and tools/build-all.sh for the i386's), or --release latest")
-        run(["tools/make-usb-pc.sh", rel, str(size)], env={"EXT2": "", "ROUND": "0"})
+        run(["tools/make-usb-pc.sh", rel, str(size)], env={"EXT2": "", "ROUND": "0", "PKGS": "?imager"})
         if p.verbose:          # GRUB's second entry: the kernel's messages on the screen
             cfg = img + ".grub.cfg"
             mt("mcopy", "-n", "-i", img + "@@1M", "::/boot/grub/grub.cfg", cfg)
