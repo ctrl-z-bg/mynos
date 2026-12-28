@@ -211,7 +211,11 @@ Named for the muse of music, as MyNOS's programs are for the myths
   spin only while batches come close together (playing's every 43 ms:
   spinning for them was ~2 points); each clip's waveform lines kept while
   the clip, its source's waveform and the view are the same (tracks 2.05
-  -> 1.0 ms). Euterpe playing: ~20.5% -> ~15.3% of a core.
+  -> 1.0 ms). Euterpe playing: ~20.5% -> ~15.3% of a core. Its native
+  builds link Display_buffers (NATIVE_LINKS, as Ariadne's), so Gui's band
+  search runs in the runtime's routine (the Js session's ffb12f4b):
+  three alternating runs each, the whole frame 7.5 -> 6.75 ms, Euterpe
+  ~16.1% -> ~14.5% (mynos-dchy.41).
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with
