@@ -23,7 +23,8 @@
 #   asset deleted, others' kept, pkg_summary.gz merged with the published
 #   one; again, nothing uploaded; an archive of the same name with other
 #   contents refused, nothing uploaded; a publication without PKGSRC keeps
-#   the pkgsrc entries; the release's assets that cannot be listed, or its
+#   the pkgsrc entries; a native less in index-2.1.json gives way to
+#   pkgsrc's; the release's assets that cannot be listed, or its
 #   pkg_summary.gz that cannot be downloaded: nothing uploaded, an error.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -192,6 +193,15 @@ check "PRUNE=1 removes it, not what an index names" '! ls "$w/clone/packages" | 
 
 # pkgsrc's packages: lua54 1.0 (x86-64 and i386), less 1.0; the release has
 # lua54 0.9's archive (older), other's, and a pkg_summary.gz with other
+# (index-2.1.json: a native less, which pkgsrc's less replaces)
+python3 - "$w/clone/index-2.1.json" <<'PY'
+import json, sys
+f = sys.argv[1]; d = json.load(open(f))
+d["packages"].append({"name": "less", "version": "9.0", "kind": "native", "generation": "2.1", "depends": [], "programs": ["less"],
+                      "archives": {"x86_64": {"url": "https://github.com/test/repo/releases/download/native-2.1/less-9.0-x86_64-eeeeeeeeeeee.tar.gz",
+                                              "size": 1, "blake2b-256": "e" * 64, "compression": "gzip"}}})
+json.dump(d, open(f, "w"), indent=1)
+PY
 git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm fourth
 python3 - "$w" <<'PY'
 import gzip, io, os, sys, tarfile, time
@@ -226,6 +236,7 @@ PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc "$root/tool
 pv() { python3 -c 'import json, sys
 print(" ".join(sorted("%s=%s:%s" % (p["name"], p["version"], "+".join(sorted(p["archives"]))) for p in json.load(open(sys.argv[1]))["packages"] if p.get("kind") == "pkgsrc")))' "$w/clone/$1"; }
 check "PKGSRC: index-2.1.json has less, lua54 (both processors) ($(pv index-2.1.json))" '[ "$(pv index-2.1.json)" = "less=1.0:x86_64 lua54=1.0:i386+x86_64" ] && [ "$(v index-2.1.json)" = "foo=1.3 less=1.0 lua54=1.0 qux=1.0" ]'
+check "PKGSRC: the native less gave way to pkgsrc's, said" '! grep -q "less-9.0-x86_64" "$w/clone/index-2.1.json" && grep -q "pkgsrc.s less in place of the native one" "$w/psrc.out"'
 check "PKGSRC: the archives' URLs are the release's" 'grep -q "\"https://github.com/test/repo/releases/download/pkgsrc-2.1/lua54-1.0" "$w/clone/index-2.1.json"'
 check "PKGSRC: the archives uploaded, lua54 0.9's deleted, other's kept" '[ "$(ls "$w/passets.d" | grep -c "^l.*1\.0.*\.tgz$")" = 3 ] && [ ! -f "$w/passets.d/lua54-0.9.tgz" ] && [ -f "$w/passets.d/other-0.1.tgz" ]'
 check "PKGSRC: pkg_summary.gz: other kept, lua54 1.0 and less (x86-64) in place of lua54 0.9" 'gzip -dc "$w/passets.d/pkg_summary.gz" | grep "^PKGNAME=" | sort | tr "\n" " " | grep -qx "PKGNAME=less-1.0 PKGNAME=lua54-1.0 PKGNAME=other-0.1 "'

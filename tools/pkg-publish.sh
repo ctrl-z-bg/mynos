@@ -54,7 +54,11 @@
 # sources are (ports/pkgsrc/sources.sh: what the licences ask; without it,
 # nothing is published), the same with their sections. Of the packages published,
 # the assets the new and the previous index name stay, older ones go;
-# pkgsrc entries a publication does not bring stay as they were.
+# pkgsrc entries a publication does not bring stay as they were. A
+# package of one name is one kind in an index: a pkgsrc one published takes
+# the place of a native one of that name, and a native one of a pkgsrc one
+# (Cesare, 2026-12-28: pkgsrc's scummvm in place of the native); the other
+# kind's assets stay in their release.
 #
 # Usage: tools/pkg-publish.sh CLONE [NATIVE]
 #   (NATIVE uploads to GitHub with gh, logged in: only on the owner's go)
@@ -351,6 +355,7 @@ if native:
             a["url"] = assets + os.path.basename(a["url"])
     names = {p["name"] for p in new}
     natives = [p for p in natives if p["name"] not in names] + new
+    pkgsrcs = [p for p in pkgsrcs if p["name"] not in names]
 for p in natives:
     assert p.get("generation", "1.0") == generation, p["name"]
 # a native package kept from the previous index, made before the
@@ -372,6 +377,10 @@ if psrc:
             p["archives"] = dict(have[p["name"]]["archives"], **p["archives"])
         have[p["name"]] = p
     pkgsrcs = list(have.values())
+    gone = [p["name"] for p in natives if p["name"] in have]
+    for n in gone:
+        print("pkg-publish.sh: %s: pkgsrc's %s in place of the native one" % (os.path.basename(old), n), file=sys.stderr)
+    natives = [p for p in natives if p["name"] not in have]
 for p in pkgsrcs:
     assert p.get("generation") == generation, p["name"]
 json.dump({"format": 2, "generation": generation, "categories": categories,
