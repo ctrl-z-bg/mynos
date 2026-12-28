@@ -268,10 +268,16 @@ if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
     USERS_PORT=47450 timeout $((280 * slow)) python3 tests/ipc/link.py > "$tmp/ipclink" 2>&1 & t1=$!
     # (and by the Python library, from Linux: python/mynos/_ssh.py)
     USERS_PORT=47460 timeout $((280 * slow)) python3 tests/ipc/pylink.py > "$tmp/pylink" 2>&1 & t2=$!
-    wait $t1 $t2 || true
-    cat "$tmp/ipclink" "$tmp/pylink" >> "$part"
-    if python3 python/tests/test_link.py > "$tmp/testlink" 2>&1; then echo "pylink: the link's rules: ok" >> "$part"
-    else { echo "pylink: the link's rules: FAIL"; tail -20 "$tmp/testlink"; } >> "$part"; fi
+    # (and Linux's services offered to MyNOS)
+    USERS_PORT=47470 timeout $((400 * slow)) python3 tests/ipc/pyoffer.py > "$tmp/pyoffer" 2>&1 & t3=$!
+    # (two MyNOS that pair, as two persons do)
+    USERS_PORT=47480 timeout $((300 * slow)) python3 tests/ipc/pairing.py > "$tmp/pairing" 2>&1 & t4=$!
+    wait $t1 $t2 $t3 $t4 || true
+    cat "$tmp/ipclink" "$tmp/pylink" "$tmp/pyoffer" "$tmp/pairing" >> "$part"
+    for t in link core pair; do                    # (their rules, with no MyNOS)
+        if python3 python/tests/test_$t.py > "$tmp/test$t" 2>&1; then echo "pylink: test_$t: ok" >> "$part"
+        else { echo "pylink: test_$t: FAIL"; tail -20 "$tmp/test$t"; } >> "$part"; fi
+    done
 else echo "ipclink: NOT RUN: no packages built, or no ssh" >> "$part"; fi
 }
 
@@ -2962,17 +2968,19 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # is busy may be lost: "ipc trust" without its " a" only listed the
     # machines, B never trusted A, and every later step waited out its
     # limit, 40 minutes and more, mynos-bi6o)
-    trust_on() {
+    # Both ask before either sees the code (mynos-cog0); B says yes, A only later
+    ask_on() {
         for try in 1 2; do
-            tk "$1" "/home/user/nettools.byte ipc trust $2\\n"; upto "$1" 60 'The same \(yes/no\)'
-            seen "$1" 'The same \(yes/no\)' && break
+            tk "$1" "/home/user/nettools.byte ipc trust $2\\n"; upto "$1" 30 "^Waiting for $2,"
+            seen "$1" "^Waiting for $2," && break
         done
-        tk "$1" 'yes\n'; upto "$1" 20 "^$2 trusted"
     }
-    trust_on b a
+    ask_on b a; upto a 30 'b .*asks to pair'; ask_on a b
+    for m in a b; do upto $m 60 'The same \(yes/no\)'; done
+    tk b 'yes\n'; upto b 20 '^a trusted'
     tk b '/home/user/nettools.byte ipc import a '$fs' tmpfs\n'; upto b 30 '^a/tmpfs$'
     tk b '/home/user/ipctest.byte a untrusted\n'; upto b 120 'ipctest: (ok|FAIL) refused'
-    trust_on a b
+    tk a 'yes\n'; upto a 20 '^b trusted'
     ca=$(tr -d '\r' < "$tmp/logipc-a" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     cb=$(tr -d '\r' < "$tmp/logipc-b" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     [ -n "$ca" ] && [ "$ca" = "$cb" ] && echo "ipcpair: ok the same code on both" >> "$part"
@@ -4203,8 +4211,12 @@ done
 of f
 expect "ipclink: done, 0 failed"           # the bridge from outside (mynos-r0g0.2)
 expect "pylink: done, 0 failed"            # the Python library from Linux
-expect "pylink: the link's rules: ok"
-grep -aE "^(ipc|py)link: .*FAIL" "$log" 2>/dev/null | head -5 || true
+expect "pyoffer: done, 0 failed"           # Linux's services offered to MyNOS
+expect "pairing: done, 0 failed"           # two MyNOS pair (mynos-cog0)
+expect "pylink: test_pair: ok"
+expect "pylink: test_link: ok"
+expect "pylink: test_core: ok"
+grep -aE "^(ipclink|pylink|pyoffer|pairing): .*FAIL" "$log" 2>/dev/null | head -5 || true
 of l
 if [ -n "$homes_ok" ]; then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
 else bad "no new /home/user in the code (tools/check-homes.sh)"; grep -a -A9 '^check-homes.sh: ' "$log" | head -10 || true; fi

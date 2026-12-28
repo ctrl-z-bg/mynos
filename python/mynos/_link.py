@@ -4,32 +4,30 @@ bytes travel (mynos._ssh) nor of what the messages say (the core)."""
 
 import collections
 import os
+import queue
 import struct
 import sys
 import threading
 import time
 
-from ._errors import Closed, Denied, Error, Expired, Lost, NotFound
+from ._errors import Closed, Error, Expired, Lost, refusal
 from ._transport import Channel
 
 VERSION = b"mynos-ipc/1"
 (HELLO, OPEN, MESSAGE, CLOSE, REFUSED, LIST, LISTED, CHALLENGE, PROOF, FROM, USER,
- CAN, PROOF_SSH, KNOWN) = range(14)
-ABILITIES = b"known"
+ CAN, PROOF_SSH, KNOWN, OFFER, OFFERED, PING, PONG) = range(18)
+ABILITIES = b"known ping"
 WHO = b"mynos-ipc-who/1"
 MAX_FRAME = 64 << 20
 KEPT = 1 << 20                        # bytes with no answer yet that may be sent again
-_LAST = 1 << 29                       # our channels' numbers are below
+_LAST = REVERSE = 1 << 29             # our channels' numbers are below; the other side's, from here
+LONGEST = 16 << 20                    # a message on those, and what waits on one
+WAITING, CHANNELS = 16, 64           # messages that wait on one; how many of them
+SILENCE, DEAD, STUCK = 15.0, 45.0, 30.0
 
 
 def frame(kind, channel, payload=b""):
     return struct.pack(">IBI", 5 + len(payload), kind, channel) + payload
-
-
-def error_of(machine, text):
-    """The exception for a refusal: its first word is for programs."""
-    kind = {"not_found": NotFound, "denied": Denied, "not_allowed": Denied, "read_only": Denied}
-    return kind.get(text.split(":", 1)[0], Error)("%s: %s" % (machine, text))
 
 
 class Link:
@@ -40,11 +38,14 @@ class Link:
     machine, `key`: with none known there is no proof, or a machine that we log in to
     could pass on to us the challenge of another, and be us there."""
 
-    def __init__(self, machine, read, write, shut, prove=None, key=None, timeout=30.0):
+    def __init__(self, machine, read, write, shut, prove=None, key=None, timeout=30.0, serving=None):
         self.machine, self._write, self._shut, self._prove, self._key = machine, write, shut, prove, key
         self._lock = threading.Condition()           # all that follows
         self._wlock = threading.Lock()               # one frame, or a few, at a time
         self._channels, self._lists, self._next = {}, {}, 1
+        self._serving, self._served = serving, {}    # (who serves what the other side opens: _ssh)
+        self._errands = queue.SimpleQueue()          # what the reader has others do: it never writes
+        self._heard, self._writing, self._challenged = time.monotonic(), None, False
         self.down = None                             # why, once it is
         self.known = None                            # our name there, "" none, None not said
         self.abilities = frozenset()
@@ -52,6 +53,7 @@ class Link:
         self._read_all = threading.Event()           # the reader has come to the end
         self._thread = threading.Thread(target=self._reader, args=(read,), name="mynos " + machine, daemon=True)
         self._thread.start()
+        threading.Thread(target=self._errand_boy, name="mynos %s, errands" % machine, daemon=True).start()
         self.write(frame(HELLO, 0, VERSION) + frame(CAN, 0, ABILITIES))
         with self._lock:
             self._lock.wait_for(lambda: self._hello or self.down is not None, timeout)
@@ -66,7 +68,11 @@ class Link:
     def write(self, data):
         with self._wlock:
             try:
-                self._write(data)
+                # (in pieces: the watch looks whether the other side goes on taking them)
+                for i in range(0, len(data), 65536):
+                    self._writing = time.monotonic()
+                    self._write(data[i:i + 65536] if len(data) > 65536 else data)
+                self._writing = None
             except (OSError, ValueError) as e:
                 # (what the other side said before it ended is worth more: the reader
                 # comes to it)
@@ -102,6 +108,45 @@ class Link:
     def close(self):
         self._fall("closed here")
 
+    def ready(self, timeout=30.0):
+        """the abilities, once they are all said (the challenge comes after them)"""
+        with self._lock:
+            self._lock.wait_for(lambda: self._challenged or self.down is not None, timeout)
+            return self.abilities
+
+    def wait_down(self):
+        with self._lock:
+            self._lock.wait_for(lambda: self.down is not None)
+
+    def _errand_boy(self):
+        """writes for the reader; and watches a side that says nothing (a machine that lost
+        its power) or takes nothing"""
+        pinged = 0.0
+        while self.down is None:
+            try:
+                self._errands.get(timeout=2.0)()
+                continue
+            except queue.Empty:
+                pass
+            except Error:
+                return
+            if "ping" not in self.abilities:
+                continue
+            now, writing = time.monotonic(), self._writing
+            if writing is not None and now - writing > STUCK:
+                self._fall("it takes nothing any more")
+            elif now - self._heard > DEAD:
+                self._fall("nothing heard for %d s" % DEAD)
+            elif now - self._heard > SILENCE and now - pinged > SILENCE / 2 and writing is None:
+                pinged = now
+                try:
+                    self.write(frame(PING, 0))
+                except Error:
+                    return
+
+    def _later(self, *a):
+        self._errands.put(lambda: self.write(frame(*a)))
+
     # ---- receiving
 
     def _fall(self, why):
@@ -124,6 +169,7 @@ class Link:
                 data = read(65536)
                 if not data:
                     break
+                self._heard = time.monotonic()
                 buf += data
                 at = 0
                 while len(buf) - at >= 4:
@@ -143,12 +189,26 @@ class Link:
 
     def _frame(self, kind, channel, payload):
         if kind == CHALLENGE:
-            # (not under the lock: a key's owner may be asked for a passphrase)
+            with self._lock:
+                self._challenged = True
+                self._lock.notify_all()
             if len(payload) == 64 and self._prove and self._key is not None and self._key == payload[32:]:
-                proof = self._prove(WHO + payload, self.abilities)
-                if proof:
-                    self.write(frame(proof[0], 0, proof[1]))
+                # (a key's owner may be asked for a passphrase)
+                def answer():
+                    proof = self._prove(WHO + payload, self.abilities)
+                    if proof:
+                        self.write(frame(proof[0], 0, proof[1]))
+                self._errands.put(answer)
             return
+        if kind == PING:
+            return self._later(PONG, 0)
+        if kind == OFFERED:
+            if self._serving:
+                text = payload.decode("utf-8", "replace")
+                self._errands.put(lambda: self._serving.offered(self, *(text.split(" ", 2) + ["", ""])[:3]))
+            return
+        if channel >= REVERSE:
+            return self._incoming(kind, channel, payload)
         with self._lock:
             c = self._channels.get(channel)
             if kind == HELLO:
@@ -172,6 +232,89 @@ class Link:
             elif kind == LISTED and channel in self._lists:
                 self._lists[channel] = payload
             self._lock.notify_all()
+
+
+    def _incoming(self, kind, n, payload):
+        """a frame on a channel that the other side opened, to a service offered here"""
+        with self._lock:
+            c = self._served.get(n)
+            if kind == OPEN:
+                name = payload.decode("utf-8", "replace")
+                if not self._serving or not self._serving.has(name):
+                    self._later(REFUSED, n, ("not_found: %s is not offered here now" % name).encode())
+                elif len(self._served) >= CHANNELS:
+                    self._later(REFUSED, n, ("busy: %d calls to this program wait already" % CHANNELS).encode())
+                else:
+                    self._served[n] = ServedChannel(self, n, name)
+            elif c is None:
+                pass
+            elif kind == FROM:
+                pid, _, program = payload.decode("utf-8", "replace").partition(" ")
+                c.pid, c.program = int(pid) if pid.lstrip("-").isdigit() else None, program or None
+            elif kind == USER:
+                c.user = payload.decode("utf-8", "replace").split(" ")[0] or None
+            elif kind == CLOSE:
+                c._ended = True                      # (what it had sent is served all the same)
+                del self._served[n]
+            elif kind == MESSAGE:
+                if len(c._waiting) >= WAITING or sum(map(len, c._waiting)) + len(payload) > LONGEST:
+                    # its service does not take them: no more is kept
+                    c._waiting.clear()
+                    c._ended = True
+                    del self._served[n]
+                    self._later(CLOSE, n, struct.pack(">I", c._taken))
+                else:
+                    c._waiting.append(payload)
+                    if not c._given:                 # (who calls was said before the first message)
+                        c._given = True
+                        self._serving.accept(c)
+            self._lock.notify_all()
+
+
+class ServedChannel(Channel):
+    """A channel that a program of the other machine opened to a service offered here."""
+
+    def __init__(self, link, n, service):
+        self._link, self._n, self.service = link, n, service
+        self.pid = self.program = self.user = None
+        self._waiting, self._taken, self._ended, self._freed, self._given = collections.deque(), 0, False, False, False
+
+    def recv(self, timeout=None):
+        link = self._link
+        with link._lock:
+            if not link._lock.wait_for(lambda: self._waiting or self._ended or self._freed or link.down is not None, timeout):
+                raise Expired("%s: no request in time" % self.service)
+            if self._freed or not self._waiting:
+                raise Closed("%s: its client is gone" % self.service)
+            self._taken += 1                         # (counted before it is given: too many is safe, too few is not)
+            return self._waiting.popleft()
+
+    def send(self, data):
+        with self._link._lock:
+            if self._ended or self._freed or self._link.down is not None:
+                raise Closed("%s: its client is gone" % self.service)
+        if len(data) > LONGEST:
+            why = b"invalid: an answer of %d bytes: %d at most from another machine" % (len(data), LONGEST)
+            data = b"\2" + bytes([len(why) * 2 & 127 | 128, len(why) * 2 >> 7]) + why      # (the wire's Error string)
+        try:
+            self._link.write(frame(MESSAGE, self._n, data))
+        except Lost as e:
+            raise Closed(str(e)) from None
+
+    def close(self):
+        link = self._link
+        with link._lock:
+            if self._freed:
+                return
+            self._freed = True
+            tell = not self._ended and link.down is None
+            link._served.pop(self._n, None)
+            link._lock.notify_all()
+        if tell:
+            try:
+                link.write(frame(CLOSE, self._n, struct.pack(">I", self._taken)))
+            except Error:
+                pass
 
 
 class LinkChannel(Channel):
@@ -237,7 +380,7 @@ class LinkChannel(Channel):
                 if self._freed:
                     raise Closed("%s/%s: closed here" % (link.machine, self.service))
                 if self._refused:
-                    raise error_of(link.machine, self._refused)
+                    raise refusal("%s/%s" % (link.machine, self.service), self._refused)
                 if link.down is not None:
                     raise Lost(str(link.down))
                 # the service ended the channel: what it had not taken, and only

@@ -127,7 +127,7 @@ let two_at_once () =
   let t = { Xclient.fd; m = Mutex.create (); seq = 0; free_id = 1; id_step = 1; root = 1; width = 1; height = 1;
             max = 65536; swap = false; bitmap_pad = 32; bitmap_msb = false; first_key = 8; last_key = 9; keys = [||];
             xkb_event = 0; atoms = Hashtbl.create 1; gc = 2; paint = 3; painting = Mutex.create (); cursors = [||];
-            buffered = ""; asked = Hashtbl.create 1; mail = 0 } in
+            buffered = ""; asked = Hashtbl.create 1; mail = 0; gone = false } in
   (* window 100 is of colour 1 and 100's text of 1 and 3; 200's of 2 and 4 *)
   let picture c = String.concat "" (List.init 1024 (fun i ->
       Xclient.b32 (if i < 512 || i land 1 = 0 then c else c + 2))) in

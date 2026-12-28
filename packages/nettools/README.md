@@ -278,9 +278,11 @@ reachable.
 Finding and trusting: an ipcd that exports announces its machine on the
 local network (a UDP broadcast, port 7419: its name, `/etc/ipc/name`,
 and its key, sshd's host key, signed). On the other machine, `ipcd &`
-and `ipc peers` list it as new; `ipc trust NAME`, on both machines,
-shows a code made from the two keys: if it is the same, each key goes
-into the other's `/etc/ipc/peers`. sshd lets those keys log in as the
+and `ipc peers` list it as new; `ipc trust NAME`, typed on both machines,
+shows a code on both screens: if it is the same, each key goes into the
+other's `/etc/ipc/peers`. (Since 1.24 nobody who stands between can make the
+two codes agree; before, they could: with a machine of an older version the
+two whole keys are shown, to be compared.) sshd lets those keys log in as the
 user `ipc`, only to reach ipcd (no shell, no files). `/etc/ipc/group`
 (`NAME SECRET`) keeps to one group's machines (an HMAC on each
 announcement).

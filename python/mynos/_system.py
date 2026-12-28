@@ -272,7 +272,10 @@ class System:
         workers: the requests served at once (16), the others waiting."""
         from ._serve import WORKERS, Served
         if to is not None:
-            raise Error("serve(to=...): from another machine, step 2 (mynos-r0g0.2)")
+            from ._ssh import ServedThere
+            s = ServedThere(name, obj, to, protocol=protocol, workers=workers)
+            self._served.append(s)
+            return s
         s = Served(self.transport, name, obj, protocol=protocol, open=open, workers=workers or WORKERS)
         self._served.append(s)
         return s

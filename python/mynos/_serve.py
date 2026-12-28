@@ -205,7 +205,7 @@ class Served:
                 ch, who = self.listener.accept()
                 errors = 0
             except Closed:
-                if self._closed:
+                if self._closed or self.listener.over:
                     break
                 continue            # (one client gone at the wrong moment)
             except Exception as e:

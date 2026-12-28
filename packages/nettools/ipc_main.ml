@@ -30,15 +30,23 @@ let main args =
      | l -> List.iter (fun (n, h, p, state) ->
          Printf.printf "%-20s %-21s %s\n" n (if h = "-" then "-" else Printf.sprintf "%s:%d" h p) state) l)
   | [ "trust"; m ] ->
-    let me, _ = call Ipcd.Me in
+    let me, my_fp = call Ipcd.Me in
+    Printf.printf "Waiting for %s, two minutes at most. There, type: ipc trust %s\n%!" m me;
     let code, fp = call (Ipcd.Trust m) in
-    Printf.printf "%s: key %s\ncode: %s\n" m fp code;
-    Printf.printf "On %s, ipc trust %s must show the same code.\nThe same (yes/no)? %!" m me;
+    if code <> "" then
+      Printf.printf "code: %s\n%s must show the same code. The same (yes/no)? %!" code m
+    else
+      (* (its six digits can be made to agree by who stands between: mynos-cog0) *)
+      Printf.printf "%s has an older version of ipcd, or somebody makes it look so. Its six digits prove\n\
+                     nothing: do not look at them. Compare the two keys, whole:\n\
+                     \  %s's:  %s\n\    (there, ipc peers, the first line)\n\
+                     \  this one's:  %s\n\    (there, ipc trust %s says it, after \"key\")\n\
+                     Both the same (yes/no)? %!" m m fp my_fp me;
     (match In_channel.input_line stdin with
      | Some a when String.lowercase_ascii (String.trim a) = "yes" ->
        call (Ipcd.Accept m);
        Printf.printf "%s trusted (%s)\n" m Ipcd.peers_file
-     | _ -> print_endline "not trusted")
+     | _ -> call (Ipcd.Refuse m); print_endline "not trusted")
   | [ "exports" ] ->
     (match call Ipcd.Exports with
      | [] -> print_endline ("nothing exported: write it in " ^ Ipcd.exports_file)
@@ -49,7 +57,15 @@ let main args =
      | l -> List.iter (fun (s, md, sum) ->
          Printf.printf "%-20s %-10s %s\n" s md sum) l)
   | "import" :: m :: (_ :: _ as services) ->
-    List.iter (fun s -> print_endline (call (Ipcd.Import (m, s)))) services
+    (* (who offers, says the machine's state: "..., offers: A B") *)
+    let offered s = List.exists (fun (n, _, _, state) ->
+        n = m && match String.index_opt state ':' with
+        | Some i -> List.mem s (String.split_on_char ' ' (String.sub state i (String.length state - i)))
+        | None -> false) (call Ipcd.Peers) in
+    List.iter (fun s ->
+        let o = offered s in
+        let name = call (Ipcd.Import (m, s)) in
+        print_endline (if o then name ^ " (offered by a program of " ^ m ^ "'s: kept in " ^ Ipcd.imports_file ^ ")" else name)) services
   | "unimport" :: m :: (_ :: _ as services) ->
     List.iter (fun s -> call (Ipcd.Unimport (m, s)); Printf.printf "%s/%s: not imported any more\n" m s)
       services

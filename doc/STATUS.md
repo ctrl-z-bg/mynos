@@ -5969,7 +5969,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-28** — (branch `pymynos-remote`) The Python library's transport from Linux
   (mynos-r0g0.2): `python/mynos/_link.py`, the connecting side of mynos-ipc/1, and `_ssh.py`,
   through the user's own ssh; keys never read if ssh-keygen can sign with them. 3 ms a call on
-  super6k, a MyNOS in QEMU (i386, KVM). Pairing from Linux too (`_pair.py`: the code compared on
+  super6k, a MyNOS in QEMU (i386, KVM). `mynos.connect("pi400")` gives that machine's services as
+  objects, by the core's System. Pairing from Linux too (`_pair.py`: the code compared on
   the two screens; ipcd takes ssh-keygen's signature in the datagrams). Tried between Linux and
   QEMU only, by address; a broadcast on a real network not yet. python/tests/test_link.py,
   tests/ipc/pylink.py (lane f).
@@ -5985,3 +5986,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   their annotations all the way down; a silent client freed after 1 s; at most 16 requests served at
   once; a failed accept does not end a service. Found: a shared program does not start for a user
   other than the first (mynos-8gdj).
+- **2026-12-28** — (branch `pymynos-remote`) A program on Linux lends MyNOS a service (mynos-r0g0.2,
+  doc/decisions/ipc-link.md, 8): `mynos.serve("visione", obj, to=["pi400"])` there, `ipc import pc visione` once
+  here, then `pc/visione`, also after either starts again. ipcd pings its links, and a busy service or a program that does not
+  read no longer holds the others of a link. Open: some 230 calls at once slow the whole system (mynos-q0gq); ipcd
+  takes 96. tests/ipc/pyoffer.py (lane f). i386, KVM.
+- **2026-12-28** — (branch `pymynos-remote`) `ipc trust` cannot be deceived by who stands between two machines
+  (mynos-cog0, accepted by Cesare): each side binds itself to a number before it sees the other's; typed on both. With an
+  ipcd of before (nettools 1.23) the whole keys are compared, no digits. nettools 1.24, not published yet.
+  Machines paired before go on. tests/ipc/pairing.py, tests/nettools/disctest.ml, python/tests/test_pair.py;
+  mixed with the published 1.23 by hand, both ways. i386, KVM.
+- **2026-12-28** — (branch `pymynos-remote`) ipcd: a channel cut because its line is full gives nothing to its service
+  after the count of the messages taken was said (tests/ipc/link.py, a busy service, by the bridge and through a user's helper).

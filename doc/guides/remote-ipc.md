@@ -67,31 +67,45 @@ not appear within twenty seconds, see *If something does not work*.
 
 ## 4. Pair them: the same code on both
 
-On the PC:
+You need both screens. On the PC:
 
 ```
 mynos:/home/user$ ipc trust pi400
-pi400: key SHA256:0E8YylUA3YuXtHt9C43WrETW9bWzidiiRjB6ryhdqXQ
-code: 845 438
-On pi400, ipc trust pc must show the same code.
-The same (yes/no)?
+Waiting for pi400, two minutes at most. There, type: ipc trust pc
 ```
 
-Leave it there. The Pi's console says
-`ipcd: pc (192.168.1.41) asks to pair: here, ipc trust pc`. On the Pi:
+The Pi's console says `ipcd: pc (192.168.1.41) asks to pair: here, ipc trust pc`. On the Pi:
 
 ```
 mynos:/home/user$ ipc trust pc
-pc: key SHA256:3j+19v80oNcrqFrrJ9snAKTmQBWfnEc/RVHTS+20Ps0
+Waiting for pc, two minutes at most. There, type: ipc trust pi400
 code: 845 438
-On pc, ipc trust pi400 must show the same code.
-The same (yes/no)? yes
-pc trusted (/etc/ipc/peers)
+pc must show the same code. The same (yes/no)?
 ```
 
-The code is made from the two machines' keys: if the two screens show
-the same, nobody is in the middle. Answer `yes` on both. If they differ,
-answer `no` on both, and look for the machine that is pretending.
+The PC now shows a code too. **Look at the two screens**: if the digits are the same, nobody is in
+the middle; answer `yes` on both. If they are not, answer `no` on both, and look for the machine that is
+pretending. Each time you begin again the code is another one.
+
+### If one of the two has an older version
+
+An `ipcd` of before nettools 1.24 shows six digits that **prove nothing**: who stands between the two machines
+can make them agree. The new one says so, and shows the two keys instead:
+
+```
+pi400 has an older version of ipcd, or somebody makes it look so. Its six digits prove
+nothing: do not look at them. Compare the two keys, whole:
+  pi400's:  SHA256:0E8YylUA3YuXtHt9C43WrETW9bWzidiiRjB6ryhdqXQ
+    (there, ipc peers, the first line)
+  this one's:  SHA256:3j+19v80oNcrqFrrJ9snAKTmQBWfnEc/RVHTS+20Ps0
+    (there, ipc trust pc says it, after "key")
+Both the same (yes/no)?
+```
+
+Best is to bring the old one up to date first (`pkg upgrade` there), and pair then. If you cannot, compare the two
+lines whole, from the first letter to the last; then `yes` on both. Machines that you paired in the past go on as they
+are: only the moment of pairing was weak, and only to somebody on the same network. If you have a
+doubt about that moment, take the machine's line out of `/etc/ipc/peers` on both, and pair them again.
 
 Each key is now in the other's `/etc/ipc/peers`. The machines log in
 to each other's `sshd` as the user `ipc`, which only those keys may
