@@ -7,7 +7,8 @@ Lines "users: ... ok" or "FAIL". The machine: machine.py."""
 from machine import *
 import machine
 
-m = Machine(disk(), 1)
+# (notls: a shared program, tests/dyn: its libc from the RAM disk, itself from the disk)
+m = Machine(disk({"local/bin/notls": Path("tests/dyn/notls")}), 1)
 say("started, a prompt without a password", m.up, m.said())
 t = m.type("cat /proc/self/status; cat mine.txt; user")
 say("the console is the first user's, an administrator", re.search(r"^Uid:\s1000", t, re.M) and re.search(r"^Groups:\s10 100", t, re.M)
@@ -26,6 +27,10 @@ c, t = ssh("old", "0ldpass", "cat /proc/self/status")
 say("an account of before is the first user's", re.search(r"^Uid:\s1000", t, re.M), t)
 for who, pw, what in (("ale", "cespass1", "another's password"), ("ale", "", "an empty one"), ("nobody", "alepass1", "no such user")):
     c, t = ssh(who, pw, "echo entered"); say("%s does not let in" % what, c == 255 and "entered" not in t, t)
+
+for who, pw in (("user", "cespass1"), ("ale", "alepass1")):
+    c, t = ssh(who, pw, "ln -s /lib/libc.mynos.2.so /tmp/libc-%s; /usr/local/bin/notls /tmp/libc-%s; echo shared-$?" % (who, who))
+    say("a shared program starts for %s" % who, "shared-0" in t, t)
 
 # ---- each at the other's files, by every road ----
 c, t = ssh("user", "cespass1", "cat a.txt; cat /home/ale/a.txt; ls /home/ale; echo x > /home/ale/b.txt; rm /home/ale/a.txt; mv /home/ale /home/x; ls /home")
