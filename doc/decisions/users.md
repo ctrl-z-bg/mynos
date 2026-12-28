@@ -199,8 +199,9 @@ another folder for them. Now:
   who installs, `HOME`; the first user's when the system does (a card's first boot, `sudo`
   without a `HOME`, a package asked for by who is no administrator). Never in the home
   of who asked: the system would follow a link left there. The other users' files are for the
-  program to make at their first start, as DOSBox does from its revision 2; it was the only
-  package with one.
+  program to make at their first start. The native DOSBox was the only package with one: its
+  revision 2 did so, but was not published, as pkgsrc's DOSBox-X took its place
+  (mynos-sn31), whose C: is the folder it is started with: `dosbox-x -fastlaunch ~/dos`.
 - **The second name stays for now**: packages published before still have it written in, and
   so have disks in use (DOSBox's `mount c /home/user/dos`). It can go once the
   packages are published again.

@@ -1315,7 +1315,10 @@ pkg boot
 **Description** Reads the index of the packages' repository
 (`ctrl-z-bg/mynos-packages` on GitHub, or the one `MYNOS_PKG_URL`, or
 else the first line of `/usr/local/pkg/url`, names) and keeps a copy in `/usr/local/pkg/index.json`; `update` reads it
-again. `install` downloads a package's archive (on the console or a
+again. `install` first says what the package and those it needs take: how much to
+download, how much on the disk, how much is free there; if the disk has not the
+room, it stops with nothing done. (On a FAT disk symbolic links are copies, and
+count.) Then it downloads each package's archive (on the console or a
 Terminal, a bar shows how much has come: not when the output goes to a
 file; for the Packages window, given `MYNOS_PKG_PROGRESS=FILE`, `pkg`
 writes `NAME RECEIVED TOTAL` into `FILE` as it comes, and removes it at
@@ -1334,7 +1337,7 @@ when it is installed and removed, which may start, stop and restart
 services (doc/decisions/package-services.md).
 A *native* package (in the index of this MyNOS's native generation,
 `index-1.0.json` for 1.0, which `pkg` reads before
-`index.json`: DOSBox, ScummVM) holds programs for one processor: `pkg`
+`index.json`: DOSBox-X, ScummVM) holds programs for one processor: `pkg`
 takes the archive for this machine's (`i386`, `x86_64`, `aarch64`), from
 the URL the index gives (a GitHub release's asset: redirects followed),
 a `.tar.gz`, checked, then unpacked; its commands in `/usr/local/bin` are
@@ -1420,9 +1423,14 @@ pkg list -i
 pkg info windtree
 pkg optimize zxspectrum
 MYNOS_PKG_URL=http://10.0.2.2:8000/ pkg install -s windtree
-pkg install dosbox
+pkg install dosbox-x
 pkg remove 2048
 ```
+
+`dosbox-x`, a PC with DOS in a window of the graphical session, takes on its command
+line the folder that is to be its drive C: `dosbox-x -fastlaunch ~/dos` opens at
+`C:\>`, in the folder `dos` of your home, which must be there. Without `-fastlaunch` it may
+first ask, in the Terminal, which folder to work in.
 
 **See also** FETCH, PACKAGES, WHICH; chapter 9, 9.8; chapter 10, 10.14;
 appendix H, H.9.

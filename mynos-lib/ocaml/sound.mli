@@ -56,6 +56,12 @@ type _ request =
   | Open_pass : string * int -> int request  (** [(pass, rate)]: a stream: its number *)
   | Pass_over : string -> unit request  (** the pass and its stream are no more *)
   | Duplex : int -> (int * int * int) request
+  | Devices : ((string * int) list * string * string) request
+      (** the devices: each one's name and what it does (1 plays, 2 records,
+          4 the output now, 8 the input now); the input and output
+          preferred (sound.md's 10) *)
+  | Prefer : string * string -> unit request
+      (** [(input, output)]: preferred by name; [""]: the last offered *)
       (** [period]: a low-latency stream both ways (sound.md's 9): its number, the
           card's rate, the round trip in frames; its rings follow as a shared
           message, and the connection stays (C programs: mynos_sound.h) *)
@@ -83,6 +89,16 @@ val volume : ?sound:t -> int -> int
 
 val input_volume : ?sound:t -> int -> int
 (** [input_volume level] (0 to 100; -1 asks): the microphone's level in use. *)
+
+val devices : ?sound:t -> unit -> (string * int) list * string * string
+(** The devices that play and record (the card's, USB ones'): each one's
+    name and what it does: [1] plays, [2] records, [4] the output now, [8]
+    the input now; then the input and the output preferred ([""]: none). *)
+
+val prefer : ?sound:t -> input:string -> output:string -> unit -> unit
+(** The input and the output to use, by {!devices}'s names ([""]: the last
+    one plugged in, as without a choice), for every program: soundd has
+    one mix and one recording at a time. *)
 
 (** {2 Streams} *)
 

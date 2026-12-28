@@ -57,7 +57,9 @@ struct mynos_sound_ring_header {
   unsigned int level;            /* a source's: the microphone's level asked,
                                     0 to 100 (sound/1's input_volume), which
                                     its driver gives the device */
-  unsigned int pad1[5];
+  char name[20];                 /* a source's and a sink's: its device's name (uaudiod's:
+                                    the USB product's), NUL-ended if shorter: what
+                                    sound/1's devices lists and prefer chooses */
 };
 
 typedef struct {
