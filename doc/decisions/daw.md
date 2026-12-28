@@ -152,7 +152,11 @@ Named for the muse of music, as MyNOS's programs are for the myths
   (the checkout's own tree, the dev container, the i686 musl cross
   compilers; vst3host's bundles in Contents/i386-linux), and so do xlibs
   (meson's x86), guitarix-lv2 (SSE2) and mda-vst3: their packages have
-  an i386 archive. Checked on i386 MyNOS (QEMU, KVM): pkg installed
+  an i386 archive (guitarix's and xlibs' once pkg on the i386 took
+  archives past 16 MB, mynos-7wqy.44: mynos-dchy.35; checked on i386
+  MyNOS: Euterpe native, guitarix's Tube Screamer through lv2host took a
+  tone from -15.5 to -23.2 LUFS, and its own window opened, drawn
+  through xlibs and Xmynos). Checked on i386 MyNOS (QEMU, KVM): pkg installed
   euterpe (compiled), euterpe-hosts and mda-vst3; a tone through mda
   Degrade in vst3host measured -14.7 LUFS, peak -14.1 dB, against the
   tone's own -15.5 LUFS, -14.75 dB (its name in the strip: the scan
