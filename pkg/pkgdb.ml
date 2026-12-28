@@ -12,7 +12,7 @@ let prefix = "/usr/local"
 
 (* MyNOS's native compiler, for pkg optimize: the package ocamlopt's
    (mynos-gbwv), else a card's or a disk's /usr/local/ocaml
-   (make-sd-raspi.sh, toolchain-to-disk.sh); none on the i386 *)
+   (make-sd-raspi.sh, toolchain-to-disk.sh) *)
 let ocamlopt () =
   List.find_opt Sys.file_exists
     [ root ^ "/ocamlopt/bin/ocamlopt"; "/usr/local/ocaml/bin/ocamlopt" ]
