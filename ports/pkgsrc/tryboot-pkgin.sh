@@ -11,7 +11,9 @@
 # and removes it; pkg removes Lua; /usr/local is listed before and after.
 # And pkgsrc's install scripts, which pkg runs here (a POSIX sh): pkgok's
 # leave a mark at each of their four stages; pkgfail's PRE-INSTALL fails,
-# and nothing of it stays, its DEINSTALL not run.
+# and nothing of it stays, its DEINSTALL not run; pkgdein's DEINSTALL fails:
+# not removed, but with -f; pkgpost's POST-DEINSTALL fails: removed, pkg
+# ends with 1 (as pkg_delete).
 #
 # Usage: ports/pkgsrc/tryboot-pkgin.sh PKGDIR [OUT]
 # Build first: tools/build-x86_64.sh, tools/build-mynox.sh. Needs /dev/kvm,
@@ -56,8 +58,10 @@ def pkg(name, install, deinstall):
 mark = '#!/bin/sh\necho "$1 $2" >> /tmp/scripts.txt\n'
 pkg("pkgok", mark, mark)
 pkg("pkgfail", '#!/bin/sh\necho "$1 $2" >> /tmp/scripts.txt\n[ "$2" = PRE-INSTALL ] && exit 1\nexit 0\n', mark)
+pkg("pkgdein", mark, '#!/bin/sh\necho "$1 $2" >> /tmp/scripts.txt\n[ "$2" = DEINSTALL ] && exit 1\nexit 0\n')
+pkg("pkgpost", mark, '#!/bin/sh\necho "$1 $2" >> /tmp/scripts.txt\n[ "$2" = POST-DEINSTALL ] && exit 1\nexit 0\n')
 PY
-"$here/tools/pkg-build-pkgsrc.sh" "$O/from/local/repo" "$O/pkgok-1.0.tgz" "$O/pkgfail-1.0.tgz" | tail -1
+"$here/tools/pkg-build-pkgsrc.sh" "$O/from/local/repo" "$O/pkgok-1.0.tgz" "$O/pkgfail-1.0.tgz" "$O/pkgdein-1.0.tgz" "$O/pkgpost-1.0.tgz" | tail -1
 cp "$O/from/local/repo/index-2.1.json" "$O/from/local/repo/index.json"
 mkdir -p "$O/from/local/repo2"
 "$here/tools/pkg-build-pkgsrc.sh" "$O/from/local/repo2" "$O/less-704nb1.tgz" "$P"/ncurses-*.tgz | tail -1
@@ -91,8 +95,12 @@ say 'pkg remove lua54 2>&1 | tail -1; echo try-pkgrm-$?; echo try-pkgin-sees-lua
 # 5c. pkgsrc's scripts: pkgok's four stages; pkgfail's PRE-INSTALL fails,
 # nothing of it left, its DEINSTALL not run
 say 'pkg install pkgok 2>&1 | tail -1; pkg remove pkgok 2>&1 | tail -1; pkg install pkgfail 2>&1 | tail -1; echo try-fail-$?; ls /usr/local/share/pkgfail.txt /usr/local/pkg /usr/local/pkgdb 2>&1 | grep -c "^pkgfail"; cat /tmp/scripts.txt; echo try-scripts-$((1 + 1))' 'try-scripts-2' 300
+# 5d. a removal script that fails: DEINSTALL stops it (nothing gone; -f goes
+# on); POST-DEINSTALL comes after the files: the removal ends, pkg says 1
+say 'pkg install pkgdein > /dev/null 2>&1; pkg remove pkgdein; echo try-dein-$?; cat /usr/local/share/pkgdein.txt; pkg remove -f pkgdein; echo try-deinf-$?; echo try-dein-left-$(ls /usr/local/share /usr/local/pkgdb | grep -c pkgdein)' 'try-dein-left-[0-9]' 300
+say 'pkg install pkgpost > /dev/null 2>&1; pkg remove pkgpost; echo try-post-$?; echo try-post-left-$(ls /usr/local/share /usr/local/pkg /usr/local/pkgdb | grep -c pkgpost)' 'try-post-left-[0-9]' 300
 # 6. what is left in /usr/local: pkgin's and pkg_install's, and their records
 say 'find /usr/local -path /usr/local/repo -prune -o -path /usr/local/repo2 -prune -o -print | sort > /tmp/after.txt; diff /tmp/before.txt /tmp/after.txt | grep -v "pkgin\|pkg_install\|libarchive\|sqlite3\|bzip2\|xz\|zlib\|pkgdb\|/usr/local/sbin\|/usr/local/etc\|/usr/local/pkg$" | grep "^[<>]" | head -20; echo try-diff-$((1 + 1))' 'try-diff-2' 120
 printf 'quit\n' | socat - UNIX-CONNECT:"$mon" >/dev/null 2>&1
 wait $q 2>/dev/null
-tr -d '\r' < "$log" | grep -a "try-\|^pkg: \|^lua54\|^less\|pkgin\|rror\|^[0-9]$\|^[<>] \|^pkg[a-z]*-1.0 " | grep -v "echo try-\|^export\|alias pkg" | cut -c1-200
+tr -d '\r' < "$log" | grep -a "try-\|^pkg: \|^lua54\|^less\|pkgin\|rror\|^[0-9]$\|^[<>] \|^pkg[a-z]*-1.0 \|'s file$" | grep -v "echo try-\|^export\|alias pkg" | cut -c1-200

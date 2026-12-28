@@ -527,11 +527,16 @@ release.
 in its folder, with `PKG_PREFIX`, `PKG_METADATA_DIR` and
 `PKG_REFCOUNT_DBDIR`; PRE-INSTALL before the first of its files (once its
 own are in place), POST-INSTALL after its links and modes, DEINSTALL before
-its files go and POST-DEINSTALL after; a script that fails stops it, and
-what was put is taken away without running its removal scripts. On MyNOS
+its files go and POST-DEINSTALL after. As pkg_delete: an install script
+that fails stops it, and what was put is taken away without running the
+removal scripts; DEINSTALL failing stops a removal, nothing gone yet, but
+`pkg remove -f` goes on; POST-DEINSTALL failing comes after the files went:
+the removal ends, and pkg with 1. On MyNOS
 itself, whose sh is not POSIX's, their `# FILE:` and `# DIR:` lines are read
 instead, as before. `tryboot-pkgin.sh`: a package's four stages run in
-order; one whose PRE-INSTALL fails leaves nothing, its DEINSTALL not run.
+order; one whose PRE-INSTALL fails leaves nothing, its DEINSTALL not run;
+one whose DEINSTALL fails stays, and goes with -f; one whose POST-DEINSTALL
+fails goes, pkg ending with 1.
 
 ## The choice
 

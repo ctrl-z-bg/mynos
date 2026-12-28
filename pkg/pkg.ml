@@ -58,6 +58,12 @@ open Pkgdb
    while sh shows its prompt), into the system's log (the Log window,
    log), a line each, so that the console keeps its prompt *)
 let quiet = ref false
+
+(* a removal whose files went but whose POST-DEINSTALL failed: pkg goes on,
+   and ends with 1 (as pkg_delete; mynos-bn2u.3) *)
+let late_error = ref false
+(* pkg remove -f: a DEINSTALL that fails does not stop the removal *)
+let forcing = ref false
 let to_log s =
   List.iter (fun l -> if String.trim l <> "" then Mynos.log l) (String.split_on_char '\n' s)
 (* (its terminal gone meanwhile: an ssh session whose sshd pkg restarted,
@@ -474,10 +480,11 @@ let pkgsrc_check (e : entry) archive native =
    POSIX one: MyNOX's, BusyBox's (mynos-bn2u.3); elsewhere their "# FILE:"
    and "# DIR:" lines are read instead (install_lines). "sh SCRIPT
    NAME-VERSION STAGE" in the package's folder, with pkg_add's PKG_PREFIX,
-   PKG_METADATA_DIR and PKG_REFCOUNT_DBDIR; Fail if it fails *)
+   PKG_METADATA_DIR and PKG_REFCOUNT_DBDIR; whether it ended with 0 (or
+   did not run) *)
 let posix_sh () = Sys.file_exists "/bin/busybox"
 
-let pkgsrc_script name script stage =
+let pkgsrc_run name script stage =
   (* (pkg's copy of its files; pkg_add's record's, for one pkg_add installed) *)
   let dir =
     let own = Filename.concat root name in
@@ -502,8 +509,12 @@ let pkgsrc_script name script stage =
     Sys.chdir dir;
     let status = Fun.protect ~finally:(fun () -> Sys.chdir here) (fun () ->
         Mynos.wait (Mynos.spawn ~env "/bin/sh" [| "/bin/sh"; path; full; stage |])) in
-    if status <> Mynos.Exited 0 then fail "%s: its %s %s failed" name script stage
-  end
+    status = Mynos.Exited 0
+  end else true
+
+(* the same, Fail if it fails *)
+let pkgsrc_script name script stage =
+  if not (pkgsrc_run name script stage) then fail "%s: its %s %s failed" name script stage
 
 let install_pkgsrc (e : entry) archive { plist = pl; listed } =
   let name = e.name in
@@ -589,7 +600,12 @@ let delete_pkgsrc ?(scripts = true) name =
   (* (its DEINSTALL and POST-DEINSTALL where a POSIX sh is, not when what
      an installation stopped midway put is taken away: [scripts]) *)
   let run = scripts && posix_sh () in
-  if run then pkgsrc_script name "+DEINSTALL" "DEINSTALL";
+  (* (DEINSTALL failing: nothing has gone, it stops, but with -f; as
+     pkg_delete) *)
+  if run && not (pkgsrc_run name "+DEINSTALL" "DEINSTALL") then begin
+    if !forcing then say "pkg: %s: its +DEINSTALL DEINSTALL failed: removed all the same (-f)\n%!" name
+    else fail "%s: its +DEINSTALL DEINSTALL failed: not removed (pkg remove -f %s: all the same)" name name
+  end;
   (match plist_of (read (pkgsrc_meta name)) with
    | exception (Sys_error _ | Fail _) -> ()
    | pl ->
@@ -616,7 +632,12 @@ let delete_pkgsrc ?(scripts = true) name =
      List.iter (fun (d, flags, _, _) -> if String.contains flags 'm' then dirs := d :: !dirs)
        (install_lines name "DIR");
      List.iter up (List.sort_uniq (fun a b -> compare (String.length b, b) (String.length a, a)) !dirs));
-  if run then pkgsrc_script name "+DEINSTALL" "POST-DEINSTALL";
+  (* (POST-DEINSTALL failing: its files are gone, the rest goes too; pkg
+     ends with 1) *)
+  if run && not (pkgsrc_run name "+DEINSTALL" "POST-DEINSTALL") then begin
+    say "pkg: %s: its +DEINSTALL POST-DEINSTALL failed\n%!" name;
+    late_error := true
+  end;
   record_forget name;                   (* (pkgsrc's registry: mynos-bn2u.2) *)
   pkgdb_changed ();
   if Sys.file_exists meta then rm_rf meta
@@ -1462,6 +1483,7 @@ let rec remove_unneeded () =
 (* all checked before any goes: not one that a package which stays needs
    (-f: all the same); those that need others of them first *)
 let remove ~force names =
+  forcing := force;
   let names = List.sort_uniq compare names in
   List.iter (fun n ->
       (* (pkg's, or pkg_add's: its record in pkgsrc's registry, mynos-bn2u.2) *)
@@ -1698,7 +1720,7 @@ let () =
   (* (Ctrl-C: Break, so that what is on its way is taken away) *)
   Sys.catch_break true;
   try
-    Fun.protect ~finally:(fun () -> try restart_pending () with _ -> ()) @@ fun () ->
+    (Fun.protect ~finally:(fun () -> try restart_pending () with _ -> ()) @@ fun () ->
     (try reconcile_pkgsrc () with Fail _ | Sys_error _ | Unix.Unix_error _ -> ());
     match List.tl (Array.to_list Sys.argv) with
     | [ "list" ] -> list ()
@@ -1728,7 +1750,8 @@ let () =
     | [ "boot" ] -> boot ()
     | [ "check"; name ] -> check name
     | [ "search"; word ] -> search word
-    | _ -> usage ()
+    | _ -> usage ());
+    if !late_error then exit 1
   with
   | Fail m | Sys_error m -> prerr_endline ("pkg: " ^ m); exit 1
   | Sys.Break -> prerr_endline "pkg: interrupted"; exit 130
