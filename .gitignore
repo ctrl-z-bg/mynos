@@ -110,6 +110,7 @@ services/iwm/mbedtls/
 services/ath/mbedtls/
 services/ath5k/mbedtls/
 services/rt2860/mbedtls/
+services/brcms/mbedtls/
 system/usbd
 system/uaudiod
 system/uvcd
@@ -128,6 +129,7 @@ services/iwm/iwmd
 services/ath/athd
 services/ath5k/ath5kd
 services/rt2860/rt2860d
+services/brcms/brcmsd
 system/ahcid
 system/hwinfo
 system/i2chid
@@ -137,6 +139,7 @@ system/iwmd
 system/athd
 system/ath5kd
 system/rt2860d
+system/brcmsd
 services/net/netd
 tests/net/sockets
 tests/net/fdio

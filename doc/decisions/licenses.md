@@ -71,6 +71,14 @@ potrebbe essere MIT."
   `doc/`, `tests/zeta/games/`.
 - The libraries' source headers say LGPL with the exception (SPDX).
   The other headers are unchanged: the GPL's.
+- Code ported from elsewhere keeps its notices: athd's (ath9k's) and
+  brcmsd's (brcmsmac's) files their ISC license, rt2860d's OpenBSD's
+  ISC one. brcmsd
+  (mynos-6k1h, 2026-12-28) is the first to take GPL-2.0-only code,
+  Linux's bcma (the BCM4313's backplane, services/brcms/bcma.c and
+  linux/): written again it would have been a second, untried copy of
+  the code the card runs under on Linux, so brcmsd as built is GPL-2.0
+  (COPYING says so); the rest of the system is unchanged.
 - Each spec's `LICENSE`, in the index and in `pkg info`. An archive
   without a `LICENSE` file gets its licence's text (`tools/pkg-build.sh`).
 - A release's `licenses/` (`tools/make-release.sh`).

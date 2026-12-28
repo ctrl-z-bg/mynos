@@ -33,6 +33,12 @@ Some parts have licenses of their own:
   copied into programs freely. The book (doc/book, tag v1.0-book) keeps
   the terms it was written under.
 
+- services/brcms (brcmsd, a Broadcom BCM4313's driver) is ported from
+  Linux: its brcmsmac files keep Broadcom's ISC license, its backplane
+  (bcma.c, linux/) is Linux's bcma, under the GPL version 2 only
+  (SPDX: GPL-2.0-only); brcmsd as built is therefore under the GPL
+  version 2.
+
 - The code under third_party/ keeps its own license (each directory's
   LICENSE, COPYING or README). The OCaml runtime and compiler, built in
   the container, are INRIA's: LGPL-2.1 with the same exception.
