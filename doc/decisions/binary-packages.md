@@ -240,3 +240,24 @@ which knows the users, on a 2.1 of before them. The version does not tell the tw
 `Pkgdb.level`, now 2.1.1, raised when bytecode built there no longer starts on the
 level before; the package's `MIN_MYNOS` is that. The `pkg` of a system without it
 compares 2.1.1 with its own 2.1, refuses the package, and keeps the one it has.
+
+## The room, said before (mynos-k760, 2026-12-28)
+
+`pkg install python313` on a disk of 256 MB stopped at the twelfth of its sixteen
+packages, after minutes: *No space left on device*. Now the index says of each archive, beside
+`size`, two numbers in KB (`tools/pkg-room.sh`):
+
+- `installed`: its files, each in whole sectors of 512 bytes;
+- `links`: what its links would take as copies of the files they lead to, which is what pkg makes
+  of them on FAT. openssl: 32 MB of files, 94 of links; measured on a FAT disk, 127 in all.
+
+pkg adds up what is to be installed, the last archive (there until its files are) and, on FAT, the
+links; takes away the older versions that go; and refuses before the first download if the disk
+has less. The sum is never more than what they do take, so nothing that fits is refused: on a disk of
+larger blocks it is less (db4's 4600 files, blocks of 4 KB: 83 said, 110 taken), and what does not
+fit by so little is still found midway, as before. An archive without the two numbers counts
+for nine tenths of its size: pkg refuses if not even that fits, and otherwise says how
+much there is to download and nothing of the room.
+
+Left to decide: what stays installed when one of the packages needed fails (today, those put in
+before it), and manual pages that are links, on FAT (a line `.so` in place of a copy).

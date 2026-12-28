@@ -237,7 +237,8 @@ let details ui st x =
       | Some e ->
         Gui.paragraph ui x 40 w e.description,
         [ "Licence", e.license;
-          "Size", Gui.size_text e.size;
+          "Size", Gui.size_text e.size
+                  ^ (if e.room < 0 then "" else Printf.sprintf " to download, %s on the disk" (kb_text e.room));
           "Built on", "MyNOS " ^ e.mynos ]
         @ (if e.min_mynos = "" then [] else [ "Runs on", "MyNOS " ^ e.min_mynos ^ " or later" ])
         @ (if e.depends = [] then [] else [ "Needs", String.concat ", " e.depends ])

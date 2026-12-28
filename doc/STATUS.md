@@ -5925,3 +5925,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   256 MB: openssl installs in 12 s, 157 before; db4 in 9, 52 before (ext2: 21 and 12). The disk's
   format and the order of the writes are as before. tests/fat: 500 changes at random, the
   tables compared with the disk after each (`FATFS_CHECK=1`).
+- **2026-12-28** — (branch `pkg-room`) pkg says the room a package and what it needs take before
+  the first download, and stops there if the disk has not got it (mynos-k760): the index's
+  archives have `installed` and `links` (KB; tools/pkg-room.sh, both builders). What is
+  published does not have them yet: there pkg says only what there is to download. The Packages
+  window shows a package's. tests/pkgbig, i386, FAT and ext2.

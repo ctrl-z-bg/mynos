@@ -156,6 +156,9 @@ type entry = {
   archive : string;       (* its path, from the repository's root, or (a
                              native package's) its URL *)
   size : int;
+  room : int;             (* its files on the disk, in KB, at least; -1: the index
+                             does not say *)
+  links : int;            (* and what its links take where they are copies (FAT) *)
   hash : string;          (* BLAKE2b-256 of the archive, in hexadecimal *)
   mynos : string;         (* the MyNOS its bytecode was built on *)
   depends : string list;  (* the packages it needs, installed first *)
@@ -223,7 +226,7 @@ let entries text =
         let s k = member k p |> to_string_value in
         let so k = match member k p with Null -> "" | x -> to_string_value x in
         let base = { name = s "name"; version = s "version"; revision = revision_of p; description = s "description";
-                     license = so "license"; archive = ""; size = 0; hash = ""; mynos = so "mynos";
+                     license = so "license"; archive = ""; size = 0; room = -1; links = 0; hash = ""; mynos = so "mynos";
                      depends = depends_of p; programs = strings "programs" p;
                      native = false; pkgsrc = false; compression = "none"; category = so "category";
                      min_mynos = so "min_mynos"; refused = refusal None (so "min_mynos") } in
@@ -233,7 +236,9 @@ let entries text =
                | Object _ as a -> member (machine ()) a | _ -> Null) with
            | Object _ as a ->
              let s k = member k a |> to_string_value in
+             let kb k none = match member k a with Null -> none | n -> to_int n in
              Some { base with archive = s "url"; size = member "size" a |> to_int;
+                              room = kb "installed" (-1); links = kb "links" 0;
                               hash = s "blake2b-256"; native = true; pkgsrc = kind = "pkgsrc";
                               refused = refusal (Some (made_for p)) base.min_mynos;
                               compression = (match member "compression" a with
@@ -671,6 +676,49 @@ let upgrades (e : entry) =
     || (match compare_versions e.version v with
         | 0 -> installed_hash e.name <> e.hash
         | c -> c > 0)
+
+(* {1 Room} (mynos-k760) *)
+
+(* what installing [name] puts on the disk: the packages it needs that are not
+   there in the index's version, those needed first, then itself *)
+let to_install index name =
+  let rec go (seen, todo) name =
+    if List.mem name seen then (seen, todo)
+    else match List.find_opt (fun (e : entry) -> e.name = name) index with
+      | None -> (name :: seen, todo)                  (* (pkg says so, installing) *)
+      | Some e ->
+        let there (d : entry) = match installed d.name with
+          | Some (v, _) -> compare_versions v d.version >= 0 && outdated d.name = None
+          | None -> false in
+        let needs = List.filter (fun n -> match List.find_opt (fun (d : entry) -> d.name = n) index with
+            | Some d -> not (there d) | None -> false) e.depends in
+        let seen, todo = List.fold_left go (name :: seen, todo) needs in
+        (seen, e :: todo) in
+  List.rev (snd (go ([], []) name))
+
+(* the room those take, in KB, and whether all of them say it. It is never more
+   than they do take: one that does not say it takes its archive's size, about.
+   [copies]: the disk has no links, FAT *)
+let room_of ~copies es =
+  List.fold_left (fun (kb, known) (e : entry) ->
+      if e.room >= 0 then (kb + e.room + (if copies then e.links else 0), known)
+      else (kb + e.size / 1024 * 9 / 10, false)) (0, true) es
+
+(* the space free on the disk of a folder, in KB; none said: None *)
+let free_kb dir =
+  match
+    let service, _, _ = Mount.call (Mount.Resolve dir) in
+    Fs.call (Fs.connect service) Fs.Space
+  with
+  | _, free -> Some free
+  | exception _ -> None
+
+(* whether links are copies there *)
+let copies_links dir = match Mount.call (Mount.Resolve dir) with
+  | service, _, _ -> String.starts_with ~prefix:"fatfs" service
+  | exception _ -> false
+
+let kb_text kb = if kb < 1024 then Printf.sprintf "%d KB" kb else Printf.sprintf "%.0f MB" (float kb /. 1024.)
 
 (* a program to start, as a package's "run" names it: in /usr/local/bin, or
    (a native package's) its absolute path *)

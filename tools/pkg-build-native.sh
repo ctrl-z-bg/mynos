@@ -168,8 +168,9 @@ JSON
         hash=$(b2sum -l 256 "$tmpa" | cut -d' ' -f1)
         file=$NAME-$VERSION-$ARCH-$(printf '%s' "$hash" | cut -c1-12).tar.gz
         mv "$tmpa" "$out/native/$file"
+        room=$(tools/pkg-room.sh "$out/native/$file")
         archives=${archives:+$archives,
-}"       \"$ARCH\": {\"url\": \"$(json "$url$file")\", \"size\": $size, \"blake2b-256\": \"$hash\", \"compression\": \"gzip\"}"
+}"       \"$ARCH\": {\"url\": \"$(json "$url$file")\", \"size\": $size, $room, \"blake2b-256\": \"$hash\", \"compression\": \"gzip\"}"
         echo "pkg-build-native: native/$file, $size bytes"
         rm -rf "$d"
     done
