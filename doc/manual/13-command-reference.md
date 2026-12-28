@@ -1306,7 +1306,7 @@ pkg optimize [-u | -f] NAME...
 pkg use SERVICE [PROVIDER]
 pkg update
 pkg upgrade
-pkg check NAME
+pkg check [-o | NAME]
 pkg boot
 ```
 
@@ -1384,10 +1384,10 @@ packages, with their version when it is older than the index's;
 network. `optimize` compiles an installed package's programs to native
 code, here, from the sources it keeps in `/usr/local/pkg/NAME/src`, with
 MyNOS's own native compiler: the package `ocamlopt`'s (`pkg install
-ocamlopt`, x86-64 and AArch64), else `/usr/local/ocaml/bin/ocamlopt` (on a
+ocamlopt`, x86-64, AArch64 and the i386), else `/usr/local/ocaml/bin/ocamlopt` (on a
 Raspberry Pi's card, unless it was made with `TOOLCHAIN=0`; on x86-64 and
 AArch64 in QEMU, on the disk the build makes, unless built with
-`TOOLCHAIN=0`; appendix H. Not on the i386):
+`TOOLCHAIN=0`; appendix H):
 `PROG.opt` beside
 `PROG.byte` in `/usr/local/bin`, which `sh` prefers, and the commands'
 scripts name it; tens of seconds on a Pi 4, a program several times as
@@ -1397,9 +1397,19 @@ again (`optimize -f` compiles it all the same: after a new compiler);
 compiles a native package again. Status 0
 on success, 1 on an error (`pkg: REASON`), 2 for a bad command line.
 
-`check` says whether an installed package's native programs were built for
+`check NAME` says whether an installed package's native programs were built for
 this MyNOS (`pkg upgrade` replaces those that were not); the shell asks it
-when a package's program has crashed.
+when a package's program has crashed. `check` alone goes through every
+installed package, a line each: its version, its kind (`bytecode`,
+`optimized`: compiled here by `optimize`, `native`: a native package,
+`pkgsrc`, `data`) and `ok`, or what is wrong with its native programs:
+built for another MyNOS (`pkg upgrade` makes them again), a program
+missing, or another processor's; status 1 if any is wrong. `check -o`
+also compiles each bytecode or optimized package as `optimize` would,
+into `/tmp`, nothing installed: `ok, compiles`, or `pkg optimize would
+fail` and why (the compiler's messages shown as it goes), as when a
+package uses a module of the Mynos library newer than the installed
+`ocamlopt`'s.
 
 **Examples**
 
