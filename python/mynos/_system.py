@@ -48,6 +48,15 @@ def shape_text(s):
     return "object"           # (var: the recursive type)
 
 
+class _Type(str):
+    """A type as a signature shows it: its text, not its repr in quotes
+    (add(text: str) -> int, not add(text: 'str') -> 'int')."""
+    __slots__ = ()
+
+    def __repr__(self):
+        return str(self)
+
+
 def parts_of(args):
     """A request's arguments: [(python name, shape to write)]."""
     if args == _wire.UNIT:
@@ -79,8 +88,8 @@ class Request:
             import inspect
             P = inspect.Parameter
             self._sig = inspect.Signature(
-                [P(n, P.POSITIONAL_OR_KEYWORD, annotation=shape_text(s)) for n, s in self.parts],
-                return_annotation=shape_text(self.reply))
+                [P(n, P.POSITIONAL_OR_KEYWORD, annotation=_Type(shape_text(s))) for n, s in self.parts],
+                return_annotation=_Type(shape_text(self.reply)))
         return self._sig
 
     def bind(self, a, k):
@@ -295,6 +304,12 @@ class System:
         """The clipboard's text; given text, copied."""
         from ._window import clipboard
         return clipboard(self, text)
+
+    @property
+    def ai(self):
+        """The machine's language models, its agents' tools, a person's yes (mynos._ai)."""
+        from ._ai import AI
+        return AI(self)
 
     @property
     def media(self):

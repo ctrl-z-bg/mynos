@@ -6525,3 +6525,14 @@ is dropped. Not `closed`: a caller that closes has what it sent given still. And
 user's helper, twice out of twice (by the bridge itself the channel was freed in time); now 0 and 0, in both ways.
 
 **Lesson.** A number told to somebody ends something: what may still change it must look whether it was told.
+
+## 2026-12-28 — A guide that the suite reads (mynos-r0g0.6)
+
+**What.** `doc/guides/python.md` is read by its test, block by block: files put on the disk, commands typed at the console, Python's sessions run and compared, the
+pairing done on both sides, a window drawn from the PC looked for on the screen by its colour, and moved by a click. Until now a guide's steps were written twice, on the
+page and in a section of the suite, and only the second was checked.
+
+**What it found on the first day.** Not defects, but five lines of mine that MyNOS does not say so: the words of an offer that waits, a refusal's name
+without the machine, the program's name in Python's prompt. Nobody would have seen them by reading.
+
+**Lesson.** The answers on a page are to be taken from a run, not from the code that prints them.

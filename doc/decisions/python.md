@@ -143,6 +143,40 @@ played, waited for).
 Request parameters are flat as replies are (7a): `display.damage(window,
 x, y, width, height)`, the same bytes as the nested form.
 
+## Models and agents (step 5, mynos-r0g0.5)
+
+`mynos.ai` (`_ai.py`): llmd's models (llm/1: `models`, `usage`, `ask` a
+question), an agent in the program (`mynos.agent(tools=[...])`), a
+person's yes (approvals/1), and tasks given to agentd (agent/1:
+`delegate`). The rules, as agentd's:
+
+1. **Who says yes.** A tool is a service's request (named
+   SERVICE_REQUEST, its arguments a JSON Schema made from its shape, as
+   OCaml's Tools does) or a Python function with annotations. One that
+   only reads (the description's `safe`, `@mynos.safe`) is called when the
+   model asks; any other only once a person answered yes (approvals' ask;
+   `all`: yes to the rest of the task), whatever the model wrote; no answer
+   in `approve_timeout` is no. With `confirm=False` they are not offered at
+   all: there is no way to let them run unasked.
+2. **What comes back is data.** A tool's reply goes to the model as its
+   tool_result, and the system prompt says such results are not
+   instructions.
+2a. **What is asked is seen**: the action (and the task) whole when
+   short; else their beginning and end, the number of characters between,
+   and the whole text in a file of /tmp named in the question; controls
+   and right-to-left marks (Unicode Cc, Cf) as escapes. A yes to all lasts
+   one run(). (The next session's review: four hundred harmless characters
+   before the rest was the way past a cut.)
+3. **A budget always**: `budget_tokens` (20000 by default; 0 refused) and,
+   if given, `budget_cost` (the profile's prices, through billed_chat);
+   spent, the agent stops before it asks the model again (BudgetSpent).
+3a. **"Only reads" is the service's word**: give an agent only services
+   one trusts, above all another machine's or another user's.
+4. **Whose rights.** An agent in a Python program has its user's rights.
+   For fewer, a task given to agentd (`mynos.ai.delegate`) runs in a fence
+   with the services its profile allows (fence-services.md), its own
+   budget.
+
 ## Checks
 
 - `python/tests` (any machine, a transport in memory): never twice, Lost,
@@ -157,5 +191,8 @@ x, y, width, height)`, the same bytes as the nested form.
   named, a mark, its file read by the trace program), the system's
   processes, services, log and users; a window, its pixels shared and read
   on the screen from the host (tests/pymynos/run.py), a picture encoded and
-  decoded, a tone, samples and a WAV played; the times; `tests/pymynos/bridge.py`:
+  decoded, a tone, samples and a WAV played; with the fake model of
+  tests/ipc/fakellm.ml, a question, an agent's tool that reads called
+  unasked, one that changes not called without a person's yes, confirm=False
+  offering only what reads, its tokens counted; the times; `tests/pymynos/bridge.py`:
   a caller from another machine through ipcd's child.

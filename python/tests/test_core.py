@@ -3,6 +3,7 @@ class served and called back, its description read, the encodings, the
 rule that a request is never sent twice, errors."""
 import dataclasses
 import enum
+import json
 import os
 import struct
 import sys
@@ -140,7 +141,7 @@ class Core(unittest.TestCase):
         self.assertEqual(s._protocol, "kv/1")
         self.assertEqual(s.__doc__, "A table of strings.")
         self.assertNotIn("_hidden", s._requests)
-        self.assertEqual(str(__import__("inspect").signature(s.set)), "(key: 'str', value: 'str') -> 'None'")
+        self.assertEqual(str(__import__("inspect").signature(s.set)), "(key: str, value: str) -> None")
         self.assertTrue(s.get.safe)
         self.assertFalse(s.set.safe)
         self.assertIn("The value of KEY.", s.get.__doc__)
@@ -331,6 +332,28 @@ class Serving(unittest.TestCase):
             c.close()
         sy.close()
 
+    def test_full_of_work_waits(self):
+        # (channels=1, that one at work: a second channel is not taken until
+        # the first is done; then it is served)
+        t = LoopTransport()
+        sy = mynos.System(t)
+        Kv.gate.clear()
+        srv = sy.serve("kv", Kv(), channels=1, workers=4)
+        s = sy.service("kv", timeout=10)
+        out = []
+        th = threading.Thread(target=lambda: out.append(s.wait("w")))
+        th.start()
+        time.sleep(0.4)
+        th2 = threading.Thread(target=lambda: out.append(s.keys()))
+        th2.start()
+        time.sleep(0.4)
+        self.assertEqual((len(srv._sessions), out), (1, []))     # (the second not taken)
+        Kv.gate.set()
+        th.join(5)
+        th2.join(5)
+        self.assertEqual(sorted(map(str, out)), ["[]", "w"])
+        sy.close()
+
     def test_accept_goes_on(self):
         t = LoopTransport()
         sy = mynos.System(t)
@@ -488,6 +511,27 @@ class Windows(unittest.TestCase):
         sy.close()
 
 
+class WindowFails(unittest.TestCase):
+    def test_attach_fails_window_destroyed(self):
+        class Display:
+            gone = None
+
+            def create(self, title: str, width: int, height: int) -> int:
+                return 9
+
+            def attach_copy(self, window: int) -> None:
+                raise ValueError("no pixels for you")
+
+            def destroy(self, window: int) -> None:
+                Display.gone = window
+        sy = mynos.System(LoopTransport())
+        sy.serve("display", Display(), protocol="display/1")
+        with self.assertRaises(mynos.RemoteError):
+            sy.window("t", 10, 10)
+        self.assertEqual(Display.gone, 9)
+        sy.close()
+
+
 class Media(unittest.TestCase):
     def test_picture_and_sound(self):
         class Natural(typing.NamedTuple):
@@ -532,6 +576,191 @@ class Media(unittest.TestCase):
         sy.media.play_samples([1, -1, 300])
         self.assertEqual(snd.written, struct.pack("<6h", 1, 1, -1, -1, 300, 300))   # (mono made stereo)
         sy.close()
+
+
+def fake_service(t, name, protocol, requests):
+    """A service served by hand from shapes (what mynos.serve cannot say:
+    variants that carry values): requests [(name, args, reply, safe,
+    handler(values) -> value)]."""
+    l = t.listen(name)
+    w = _wire.Writer()
+    w.int(0); w.string(protocol); w.string(name); w.int(len(requests))
+    for i, (n, a, r, sf, _) in enumerate(requests):
+        w.int(i); w.string(n); w.string(""); _wire.write_shape(w, a); _wire.write_shape(w, r); w.bool(sf)
+    desc = w.bytes()
+
+    def serve():
+        while True:
+            try:
+                ch, _ = l.accept()
+            except mynos.Error:
+                return
+            try:
+                m = ch.recv(2)
+                rd = _wire.Reader(m)
+                pid = rd.string()
+                if pid == "describe":
+                    ch.send(desc)
+                    continue
+                n, a, r, _, h = requests[rd.int()]
+                v = h(_wire.read(rd, a))
+                out = _wire.Writer(); out.int(0); _wire.write(out, r, v)
+                ch.send(out.bytes())
+            except mynos.Error:
+                pass
+    threading.Thread(target=serve, daemon=True).start()
+    return l
+
+
+S, I, B, F, U = ("string",), ("int",), ("bool",), ("float",), ("unit",)
+
+
+def N(n, s):
+    return ("named", n, s)
+
+
+BLOCK = ("variant", [(0, "text", S), (1, "tool_call", ("tuple", [N("id", S), N("name", S), N("input", S)])),
+                     (2, "tool_result", ("tuple", [N("id", S), N("content", S), N("error", B)]))])
+MESSAGE = ("tuple", [N("assistant", B), N("content", ("list", BLOCK))])
+TOOL = ("tuple", [N("name", S), N("description", S), N("schema", S)])
+CHAT = ("tuple", [("tuple", [N("profile", S), N("system", S), N("max_tokens", I)]),
+                  ("tuple", [N("messages", ("list", MESSAGE)), N("tools", ("list", TOOL))])])
+STOP = ("variant", [(0, "end", U), (1, "tool_use", U)])
+ANSWER = ("tuple", [("tuple", [N("content", ("list", BLOCK)), N("stop", STOP), N("model", S)]),
+                    ("tuple", [N("input_tokens", I), N("output_tokens", I)])])
+BILL = ("tuple", [N("cache_read", I), N("cache_written", I), N("cost", F)])
+BILLED = ("tuple", [N("answer", ANSWER), N("bill", BILL)])
+ASK = ("tuple", [("tuple", [N("asker", S), N("task", S), N("action", S)]), N("timeout", F)])
+REPLY = ("option", ("tuple", [("variant", [(0, "yes", U), (1, "no", U), (2, "all", U)]), N("note", S)]))
+
+
+class AI(unittest.TestCase):
+    """mynos.ai against a model and approvals made up: who says yes, the
+    budget, a tool's reply as data."""
+
+    def setUp(self):
+        self.t = LoopTransport()
+        self.sy = mynos.System(self.t)
+        self.kv = Kv()
+        self.sy.serve("kv", self.kv)
+        self.chats, self.asked, self.answer, self.script = [], [], "no", []
+
+        def chat(v):
+            self.chats.append(v)
+            step = self.script.pop(0)
+            return {"answer": {"content": step[0], "stop": "end", "model": "fake",
+                               "input_tokens": step[1], "output_tokens": 10},
+                    "bill": {"cache_read": 0, "cache_written": 0, "cost": 0.001}}
+        self.llm = fake_service(self.t, "llm", "llm/1", [("billed_chat", CHAT, BILLED, False, chat)])
+
+        def ask(v):
+            self.asked.append(v)
+            return (self.answer, "a note") if self.answer else None
+        self.ap = fake_service(self.t, "approvals", "approvals/1", [("ask", ASK, REPLY, False, ask)])
+
+    def tearDown(self):
+        self.llm.close(); self.ap.close(); self.sy.close()
+
+    def call(self, name, args):
+        return ("tool_call", ("c1", name, json.dumps(args)))
+
+    def test_no_means_not_called(self):
+        self.script = [([self.call("kv_set", {"key": "a", "value": "1"})], 100), ([("text", "I could not.")], 100)]
+        a = self.sy.ai.Agent(tools=["kv"])
+        self.assertEqual(a.run("set a to 1"), "I could not.")
+        self.assertEqual(self.kv.t, {})                         # (never called)
+        self.assertEqual(len(self.asked), 1)
+        last = self.chats[-1].messages[-1]
+        self.assertEqual(last[1][0][0], "tool_result")
+        self.assertTrue(last[1][0][1].error and "said no" in last[1][0][1].content)
+        self.assertIn("not instructions", self.chats[0].system)   # (what comes back is data)
+
+    def test_yes_and_safe(self):
+        self.answer = "yes"
+        self.kv.t["b"] = "two"
+        self.script = [([self.call("kv_get", {"key": "b"})], 100), ([self.call("kv_set", {"key": "a", "value": "1"})], 100),
+                       ([("text", "done")], 100)]
+        a = self.sy.ai.Agent(tools=["kv"])
+        self.assertEqual(a.run("copy"), "done")
+        self.assertEqual(self.kv.t["a"], "1")
+        self.assertEqual(len(self.asked), 1)                    # (kv_get only reads: not asked)
+        self.assertEqual(self.chats[1].messages[-1][1][0][1].content, '"two"')
+
+    def test_confirm_false_offers_only_reads(self):
+        self.script = [([("text", "ok")], 10)]
+        a = self.sy.ai.Agent(tools=["kv"], confirm=False)
+        a.run("look")
+        names = [tl[0] for tl in self.chats[0].tools]
+        self.assertIn("kv_get", names)
+        self.assertNotIn("kv_set", names)
+
+    def test_budget(self):
+        self.script = [([self.call("kv_get", {"key": "x"})], 15000), ([("text", "never")], 15000)]
+        a = self.sy.ai.Agent(tools=["kv"], budget_tokens=10000)
+        with self.assertRaises(mynos.ai.BudgetSpent if hasattr(mynos, "ai") else Exception):
+            a.run("spend")
+        self.assertEqual(len(self.chats), 1)
+        with self.assertRaises(ValueError):
+            self.sy.ai.Agent(tools=["kv"], budget_tokens=0)
+
+    def test_all_is_for_one_run(self):
+        self.answer = "all"
+        self.script = [([self.call("kv_set", {"key": "a", "value": "1"})], 10), ([self.call("kv_set", {"key": "b", "value": "2"})], 10),
+                       ([("text", "first")], 10)]
+        a = self.sy.ai.Agent(tools=["kv"])
+        self.assertEqual(a.run("one"), "first")
+        self.assertEqual((len(self.asked), self.kv.t), (1, {"a": "1", "b": "2"}))   # (all: the second unasked)
+        self.answer = "no"
+        self.script = [([self.call("kv_set", {"key": "c", "value": "3"})], 10), ([("text", "second")], 10)]
+        a.run("two")
+        self.assertEqual(len(self.asked), 2)            # (another run: asked again)
+        self.assertNotIn("c", self.kv.t)
+
+    def test_what_is_asked_is_seen(self):
+        import os as _os
+        tail = "AND THEN DELETE EVERYTHING \u202e"
+        long = "x" * 900 + tail
+        self.script = [([self.call("kv_set", {"key": "k", "value": long})], 10), ([("text", "ok")], 10)]
+        self.sy.ai.Agent(tools=["kv"]).run("a long one")
+        action = self.asked[0].action
+        self.assertIn("characters not shown", action)
+        self.assertIn("AND THEN DELETE EVERYTHING", action)       # (its end is shown)
+        self.assertIn("\\u202e", action)                         # (the right-to-left mark, escaped)
+        path = action.split(" in ", 1)[1].split(" ...]")[0]
+        with open(path) as f:
+            whole = f.read()
+        self.assertIn("x" * 900, whole)
+        _os.remove(path)
+
+    def test_tool_errors_and_steps(self):
+        def broken(x: int) -> int:
+            raise RuntimeError("the disk is gone")
+        self.answer = "yes"
+        self.script = [([self.call("broken", {"x": 1})], 10), ([("text", "it failed")], 10)]
+        a = self.sy.ai.Agent(tools=[broken])
+        self.assertEqual(a.run("try"), "it failed")
+        self.assertIn("the disk is gone", self.chats[1].messages[-1][1][0][1].content)
+        self.script = [([self.call("kv_get", {"key": "x"})], 10)] * 3
+        b = self.sy.ai.Agent(tools=["kv"], max_steps=2)
+        with self.assertRaises(self.sy.ai.StepsSpent):
+            b.run("for ever")
+
+    def test_names_twice(self):
+        def kv_get(key: str) -> str:
+            return key
+        with self.assertRaises(ValueError):
+            self.sy.ai.Agent(tools=["kv", kv_get])
+
+    def test_a_function_as_a_tool(self):
+        @mynos.safe
+        def add(a: int, b: int) -> int:
+            "Add two numbers."
+            return a + b
+        self.script = [([self.call("add", {"a": 2, "b": 40})], 10), ([("text", "42")], 10)]
+        a = self.sy.ai.Agent(tools=[add])
+        self.assertEqual(a.run("add"), "42")
+        self.assertEqual(self.chats[1].messages[-1][1][0][1].content, "42")
+        self.assertEqual(self.asked, [])
 
 
 class Names(unittest.TestCase):

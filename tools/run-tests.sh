@@ -313,7 +313,13 @@ grep -a "^pymynos: \|^  " "$tmp/pymynos.out" >> "$part" || true
 grep -aq "^pymynos: done\|^pymynos: skipped" "$tmp/pymynos.out" || echo "pymynos: done, 1 failed (cut off: $(tail -1 "$tmp/pymynos.out"))" >> "$part"
 # (a caller from another machine, through a user's child of ipcd: two machines)
 if ! grep -aq "^pymynos: skipped" "$tmp/pymynos.out"; then
+    # (and the guide, doc/guides/python.md: its blocks run as they are on the page; beside it, a machine of its own)
+    USERS_PORT=47474 SLOW=$slow timeout $((600 * slow)) python3 tests/guides/python.py > "$tmp/pyguide.out" 2>&1 &
+    pyguide=$!
     USERS_PORT=47472 SLOW=$slow timeout $((900 * slow)) python3 tests/pymynos/bridge.py > "$tmp/pybridge.out" 2>&1 || true
+    wait $pyguide || true
+    grep -a "^guide: " "$tmp/pyguide.out" >> "$part" || true
+    grep -aq "^guide: python.md: done" "$tmp/pyguide.out" || echo "guide: python.md: done, 1 failed (cut off: $(tail -1 "$tmp/pyguide.out"))" >> "$part"
     grep -a "^pymynos: bridge: " "$tmp/pybridge.out" >> "$part" || true
     grep -aq "^pymynos: bridge: done" "$tmp/pybridge.out" || echo "pymynos: bridge: done, 1 failed (cut off: $(tail -1 "$tmp/pybridge.out"))" >> "$part"
 fi
@@ -5142,7 +5148,8 @@ PY
         expect "pymynos: ok    the library's own tests"
         if grep -aq "^pymynos: skipped" "$log"; then grep -a "^pymynos: skipped" "$log" | sed 's/^pymynos: skipped: /skip  pymynos: /'
         else expect "pymynos: done, 0 failed"; grep -a "^pymynos: FAIL" "$log" | head -5 || true
-             expect "pymynos: bridge: done, 0 failed"; grep -a "^pymynos: bridge: FAIL" "$log" | head -5 || true; fi
+             expect "pymynos: bridge: done, 0 failed"; grep -a "^pymynos: bridge: FAIL" "$log" | head -5 || true
+             expect "guide: python.md: done, 0 failed"; grep -a "^guide: python.md: .*FAIL" "$log" | head -5 || true; fi
     fi
     if [ "${ARCH:-i386}" = x86_64 ]; then    # SDL 3 on the surface (mynos-7wqy.46)
         if grep -aq "^sdl3: skipped" "$log"; then grep -a "^sdl3: skipped" "$log" | sed 's/^sdl3: skipped: /skip  sdl3: /'

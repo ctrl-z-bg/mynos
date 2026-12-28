@@ -221,6 +221,7 @@ class Served:
         self.busy = 0                       # (requests at work now)
         self.channels = max(1, int(channels))
         self._idle_since = {}               # (channel -> when it began waiting; absent: at work)
+        self._room = threading.Condition(self._lock)   # (a channel ended, or one began to wait)
         self._closed = False
         self.thread = threading.Thread(target=self._accept, name="mynos.serve " + name, daemon=True)
         self.thread.start()
@@ -228,6 +229,11 @@ class Served:
     def _accept(self):
         errors = 0
         while True:
+            # (past `channels`, with none idle: no channel taken until one is,
+            # or ends; the kernel keeps the others waiting meanwhile)
+            with self._room:
+                while len(self._sessions) >= self.channels and not self._idle_since and not self._closed:
+                    self._room.wait(1.0)
             try:
                 ch, who = self.listener.accept()
                 errors = 0
@@ -320,6 +326,7 @@ class Served:
             while True:
                 with self._lock:
                     self._idle_since[ch] = time.monotonic()
+                    self._room.notify_all()
                 try:
                     msg = ch.recv(wait)
                 except (Closed, Expired):
@@ -346,6 +353,7 @@ class Served:
             with self._lock:
                 self._sessions.discard(ch)
                 self._idle_since.pop(ch, None)
+                self._room.notify_all()
             ch.close()
 
     def close(self):
