@@ -292,7 +292,7 @@ to fatfs by name); the services check their callers.
   sectors are all its files (mynos-bn4n, 2026-12-24; till then a confined
   program could read them). `ns -p PROFILE NAME=VALUE... [COMMAND]`
   runs a command confined. agentd's tasks are confined, each in
-  `/home/user/agents/task-N`: what their tools run goes through `ns -p`,
+  `agents/task-N` in the home of who asks: what their tools run goes through `ns -p`,
   and the files the agent's own tools read and write are checked against
   the profile's table (`profile`). The interactive `agent` stays the
   user's, unconfined.

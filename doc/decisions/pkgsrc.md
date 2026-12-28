@@ -554,7 +554,15 @@ assets the new and the previous index name stay, older ones go; pkgsrc
 entries a publication does not bring stay. The two merged files go with
 `--clobber`: a release's assets that cannot be listed (but for one this run
 has just made), or one of the two that cannot be downloaded, stops it
-before any upload. `tests/pkgpublish/run.sh` checks it, gh stubbed.
+before any upload. A name is one kind in an index: a pkgsrc package
+published takes the place of a native one of its name, and the other way
+(Cesare, 2026-12-28: pkgsrc's scummvm 2026.3.0 in place of the native
+2026.4.0; who has the native one keeps it, pkg goes back to no older
+version, and a later pkgsrc version replaces it at an upgrade); the other
+kind's assets stay in their release. A native package over a pkgsrc one
+only if asked by name (`NATIVE_OVER="scummvm"`): else it is refused before
+anything is uploaded, so that a NATIVE folder does not undo a choice by
+chance. `tests/pkgpublish/run.sh` checks it, gh stubbed.
 The sources (binary-packages.md, choice 8): `ports/pkgsrc/sources.sh`, in
 the build's container, writes `SOURCES.txt`, a section for each package:
 pkgsrc's branch and the package's folder (its Makefile, distinfo, patches),
