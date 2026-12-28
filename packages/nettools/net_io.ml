@@ -43,8 +43,10 @@ let io sock =
           end in
         go 0);
     close = (fun () ->
+        (* (by a connection of its own: a write that nobody takes holds [w], and it
+           is that one that is to end) *)
         if not (Atomic.exchange closed true) then
-          try Net.call w (Net.Close sock) with _ -> ()) }
+          try Net.call (Net.connect ()) (Net.Close sock) with _ -> ()) }
 
 let ssh_dir = "/etc/secrets/ssh"
 

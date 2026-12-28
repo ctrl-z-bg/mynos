@@ -5974,3 +5974,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the two screens; ipcd takes ssh-keygen's signature in the datagrams). Tried between Linux and
   QEMU only, by address; a broadcast on a real network not yet. python/tests/test_link.py,
   tests/ipc/pylink.py (lane f).
+- **2026-12-28** — (branch `pymynos-remote`) A program on Linux lends MyNOS a service (mynos-r0g0.2,
+  doc/decisions/ipc-link.md, 8): `mynos.serve("visione", obj, to=["pi400"])` there, `ipc import pc visione` once
+  here, then `pc/visione`, also after either starts again. ipcd pings its links, and a busy service or a program that does not
+  read no longer holds the others of a link. Open: some 230 calls at once slow the whole system (mynos-q0gq); ipcd
+  takes 96. tests/ipc/pyoffer.py (lane f). i386, KVM.

@@ -42,7 +42,8 @@ class Lost(Error, ConnectionError):
 
 
 # (a refusal's first word, for programs: ipcd's, and the registry's own)
-_KINDS = {"not_found": "NotFound", "denied": "Denied", "not_allowed": "Denied", "read_only": "Denied"}
+_KINDS = {"not_found": "NotFound", "denied": "Denied", "not_allowed": "Denied", "read_only": "Denied",
+          "lost": "Lost"}
 
 
 def refusal(service, message):

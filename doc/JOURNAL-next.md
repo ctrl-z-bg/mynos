@@ -6433,3 +6433,20 @@ and said so, over the reason that the reading thread was about to give. Now it w
 
 **Lesson.** A signature says who signed, not for whom, unless who signs looks. And a short code compared by
 persons needs that nobody could choose their part after seeing the others'.
+
+## 2026-12-28 — A program that does not read its answer stops a whole link (mynos-r0g0.2)
+
+**Symptom.** The new test for services offered from Linux asks 257 times at once and reads the last answer first: nothing
+moved any more, then "nothing heard for 45 s: the link has fallen".
+
+**Cause.** In MyNOS a send waits until its message is taken. The thread of ipcd's that reads a link gave each answer to its
+program itself: at the first one that did not read, it stood there, and with it every other channel of the link. So it was since phase 1,
+for imports, and for exports with a service that is busy; the new pings made of a slow service a fallen link.
+
+**Repair.** Each channel has a line and a thread that gives what is in it, there only while there is something. Lines and calls have
+a limit, and who is past it is told or closed.
+
+**A cause that was not one.** With 230 calls the machine crawls. I took it for the threads: 300 idle ones, in a program made to see,
+change nothing. Not understood, and written so (mynos-q0gq).
+
+**Lesson.** Where a send can wait, who reads for many must not send.

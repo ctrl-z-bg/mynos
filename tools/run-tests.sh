@@ -268,8 +268,10 @@ if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
     USERS_PORT=47450 timeout $((280 * slow)) python3 tests/ipc/link.py > "$tmp/ipclink" 2>&1 & t1=$!
     # (and by the Python library, from Linux: python/mynos/_ssh.py)
     USERS_PORT=47460 timeout $((280 * slow)) python3 tests/ipc/pylink.py > "$tmp/pylink" 2>&1 & t2=$!
-    wait $t1 $t2 || true
-    cat "$tmp/ipclink" "$tmp/pylink" >> "$part"
+    # (and Linux's services offered to MyNOS)
+    USERS_PORT=47470 timeout $((400 * slow)) python3 tests/ipc/pyoffer.py > "$tmp/pyoffer" 2>&1 & t3=$!
+    wait $t1 $t2 $t3 || true
+    cat "$tmp/ipclink" "$tmp/pylink" "$tmp/pyoffer" >> "$part"
     for t in link core; do                    # (their rules, with no MyNOS)
         if python3 python/tests/test_$t.py > "$tmp/test$t" 2>&1; then echo "pylink: test_$t: ok" >> "$part"
         else { echo "pylink: test_$t: FAIL"; tail -20 "$tmp/test$t"; } >> "$part"; fi
@@ -4199,9 +4201,10 @@ done
 of f
 expect "ipclink: done, 0 failed"           # the bridge from outside (mynos-r0g0.2)
 expect "pylink: done, 0 failed"            # the Python library from Linux
+expect "pyoffer: done, 0 failed"           # Linux's services offered to MyNOS
 expect "pylink: test_link: ok"
 expect "pylink: test_core: ok"
-grep -aE "^(ipc|py)link: .*FAIL" "$log" 2>/dev/null | head -5 || true
+grep -aE "^(ipclink|pylink|pyoffer): .*FAIL" "$log" 2>/dev/null | head -5 || true
 of l
 if [ -n "$homes_ok" ]; then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
 else bad "no new /home/user in the code (tools/check-homes.sh)"; grep -a -A9 '^check-homes.sh: ' "$log" | head -10 || true; fi

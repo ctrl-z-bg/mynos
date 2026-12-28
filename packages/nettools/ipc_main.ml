@@ -49,7 +49,15 @@ let main args =
      | l -> List.iter (fun (s, md, sum) ->
          Printf.printf "%-20s %-10s %s\n" s md sum) l)
   | "import" :: m :: (_ :: _ as services) ->
-    List.iter (fun s -> print_endline (call (Ipcd.Import (m, s)))) services
+    (* (who offers, says the machine's state: "..., offers: A B") *)
+    let offered s = List.exists (fun (n, _, _, state) ->
+        n = m && match String.index_opt state ':' with
+        | Some i -> List.mem s (String.split_on_char ' ' (String.sub state i (String.length state - i)))
+        | None -> false) (call Ipcd.Peers) in
+    List.iter (fun s ->
+        let o = offered s in
+        let name = call (Ipcd.Import (m, s)) in
+        print_endline (if o then name ^ " (offered by a program of " ^ m ^ "'s: kept in " ^ Ipcd.imports_file ^ ")" else name)) services
   | "unimport" :: m :: (_ :: _ as services) ->
     List.iter (fun s -> call (Ipcd.Unimport (m, s)); Printf.printf "%s/%s: not imported any more\n" m s)
       services

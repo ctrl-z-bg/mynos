@@ -29,6 +29,7 @@
 #   tests/ipc/wintest.byte           a window on another machine's screen
 #   tests/ipc/whotest.byte           the remote caller's identity
 #   tests/ipc/deed.byte              a service that acts and does not answer
+#   tests/ipc/ask.byte               one request with a string, to any service
 #   tests/ipc/tracetest.byte         two machines recorded together
 #   tests/ipc/fakellm.byte           a fake model provider inside MyNOS (lane h)
 #   tests/cpu/ticks.byte             each process's CPU ticks (measurements)
@@ -142,6 +143,8 @@ make -C tests/spawn
    -I ../../mynos-lib/ocaml mynos.cma -o whotest.byte whotest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o deed.byte deed.ml)
+(cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
+   -I ../../mynos-lib/ocaml mynos.cma -o ask.byte ask.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \
    -I ../../mynos-lib/ocaml mynos.cma -o tracetest.byte tracetest.ml)
 (cd tests/ipc && ocamlc -use-prims ../../mynos-runtime/primitives \

@@ -45,7 +45,7 @@ ended by a zero.
 
 **The connecting side** is the one that opened the link, and calls services; **the accepting
 side** has them. The connecting side numbers the channels: from 1, below 2^29, never the same
-number twice on a link.
+number twice on a link. (From 2^29 on they are the accepting side's, for the services that the other offers: section 8.)
 
 | Kind | Name | From | Payload |
 |---|---|---|---|
@@ -63,6 +63,10 @@ number twice on a link.
 | 11 | can | both, after hello | the side's abilities, words with a space between |
 | 12 | proof-ssh | connecting | as 8; the signature is one of `ssh-keygen -Y sign`'s |
 | 13 | known | accepting | the name it has for the connecting machine; empty: none proved |
+| 14 | offer | connecting | section 8 |
+| 15 | offered | accepting | section 8 |
+| 16 | ping | both, to who said `ping` | none |
+| 17 | pong | both | none: the answer to a ping |
 
 **A kind that is not in this table is ignored, whatever it holds.** So is a frame about a channel
 that is not there: the two sides may close it at the same moment.
@@ -169,6 +173,8 @@ negotiation: each side knows all it needs from one frame.
 |---|---|---|
 | `sshsig` | accepting | prove the key with proof-ssh |
 | `known` | connecting | be sent **known**, once, when the proof has held, failed or not come |
+| `offers` | accepting | offer services (section 8) |
+| `ping` | both | ping it; and take it for gone if it is silent for 45 s, or takes nothing for 30 |
 
 **What may change** without an ability: a new kind that can be ignored with no harm; a longer text after an
 error's first word; words added at the end of **user** and **from** (who reads them takes the first
@@ -217,18 +223,19 @@ line. The new side prints the same two, says that the other is an older version,
 
 Not decided yet; until then `ipc trust` and `python3 -m mynos trust` do as they did.
 
-## 8. Services offered by the connecting side: a proposal
+## 8. Services offered by the connecting side
 
 A program on Linux lends MyNOS a service: a model on a graphics card, a calculation, a
 database. In Python, `mynos.serve("visione", Visione(), to=["pi400"])`; on the Pi, `pc/visione`, called as any
 other. MyNOS has no login on Linux and is not given one: the calls go back on the link that
-Linux opened. *Written for review on 2026-12-28; nothing of it is in the code.*
+Linux opened. *Written, reviewed and built on 2026-12-28; `tests/ipc/pyoffer.py`.*
 
 ### Who says yes
 
-**MyNOS does, once for each service, by the command and the file there are**: `ipc import pc visione`, a line `pc visione` in
-`/etc/ipc/imports`. An offer that nobody imported registers nothing and is seen by nobody but `ipc peers`,
-which shows it (`offers: visione`), so that a person knows what to import. Its program on Linux is told that it waits.
+**MyNOS does, once for each service**, by the command there is, `ipc import pc visione`, while pc offers it.
+`ipc import` then writes `pc visione offered` in `/etc/ipc/imports`, and MyNOS has it again at each start. An offer that nobody
+imported registers nothing and is seen by nobody but `ipc peers`, which shows it (`offers: visione`), so that a person knows
+what to import. Its program on Linux is told that it waits, and what to type.
 
 - **The name is always `NAME/service`**, and NAME is that of the peers line whose key the link proved. It is
   in no frame. A service's name is letters, digits, `-`, `_` and `.`: it cannot hold a `/` or an `@`. So it takes
@@ -238,8 +245,12 @@ which shows it (`offers: visione`), so that a person knows what to import. Its p
 - **Who may call it** is as for an import of today: every user of that MyNOS; a program in a fence, only if its
   profile names it.
 
-An import of today reaches the other machine by its sshd. The two are one: a call to `pc/visione` goes to a link of pc's
-that offers it, if there is one, else by ssh, as now.
+**The word `offered` says which kind an import is, and it does not change by itself.** With it, a call goes to a link of
+pc's that offers the service, or to nothing: never by ssh, which would knock at pc's own sshd each time its program is off, slowly,
+and give an error about something else. Without it, an import is what it always was, by ssh to that machine's own ipcd, and waits for
+no offer. So `ipc import` of a service that the machine does not offer at that moment is an import by ssh, as today, even if
+the machine is not connected; if it was meant for an offer, `ipc unimport` and again when `ipc peers` shows it (the program on Linux
+is told so too). An `ipcd` of before says that it does not understand the line, and leaves it.
 
 ### On the link
 
@@ -249,13 +260,12 @@ The accepting side that takes offers says the ability `offers`. To it only:
 |---|---|---|---|
 | 14 | offer | connecting | the names it offers, all of them, with a space between: it replaces the offer before; empty, none |
 | 15 | offered | accepting | for one of the names: `NAME STATE`, and for `no` why |
-| 16 | ping | both, to who said `ping` | none |
-| 17 | pong | both | none |
 
 **offered** comes for each name after each offer, and again when its state changes: `yes`, imported here and
 called through this link; `waits`, nobody imported it yet; `no WHY`: not a name, no key proved, or another
 program of the same machine offers it now. Of two that offer one name **the last wins**: it is the same machine by
-its key, and most often the same program started again, whose old link has not fallen yet.
+its key, and most often the same program started again, whose old link has not fallen yet. The first **ends its offer**
+at that `no`, and does not make it again when it next connects: or the two would take the name from each other for ever.
 
 The accepting side then opens channels, numbered from 2^29 to 2^30 - 1 (they must fit the 31 bits of a 32-bit MyNOS). On these
 the roles are exchanged, and nothing else changes: it sends open, from, user, messages, close; the
@@ -277,9 +287,15 @@ machine's.
   closes the channel, and is dropped. So a program there gives ipcd one message for each request at most; it is
   handed on at once, and never kept.
 - **Requests that Linux does not read.** The library keeps 16 messages, or 16 MB, for a channel that its service has
-  not taken; at the next one it closes the channel, with the number it took. At most 256 channels on a
-  link: an open past them is refused, `busy: ...`. A link that takes nothing of what ipcd writes for 30 s has
-  fallen; each has threads of its own, so the others do not wait for it.
+  not taken; at the next one it closes the channel, with the number it took. At most 64 channels on a
+  link: an open past them is refused, `busy: ...`.
+- **Many calls at once.** ipcd takes 96 at a time towards other machines and 96 from them, over all its links. Who is one more hears
+  `busy: ...`; past 32 who are told so together, the others find their channel closed.
+- **Who does not listen.** In MyNOS a send waits until its message is taken. The thread that reads a link never sends to
+  a program or a service itself: each channel has its line, 64 messages or 16 MB, and a thread that gives them. A
+  busy service, a program that does not read its answer, hold their own channel and no other. (Before this they held the link,
+  exports and imports alike.)
+- **A link that takes nothing** of what ipcd writes for 30 s has fallen, if it said `ping`.
 - **The bytes of one message**: 16 MB on these channels, on both sides; a longer one closes the channel.
 
 ### The link falls, and comes back

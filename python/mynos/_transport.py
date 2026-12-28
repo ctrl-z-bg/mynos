@@ -20,18 +20,19 @@ sends it again.
 class Caller(tuple):
     """Who is at the other end of a served channel, as the kernel (or, from
     another machine, ipcd) says it, not as the caller claims: pid, uid,
-    gids, machine (None: this one), program; None or () where it is not
-    known."""
+    gids, machine (None: this one), program, user (its name, where a name is
+    what is said: another machine's); None or () where it is not known."""
     __slots__ = ()
-    _fields = ("pid", "uid", "gids", "machine", "program")
+    _fields = ("pid", "uid", "gids", "machine", "program", "user")
 
-    def __new__(cls, pid=None, uid=None, gids=(), machine=None, program=None):
-        return tuple.__new__(cls, (pid, uid, tuple(gids), machine, program))
+    def __new__(cls, pid=None, uid=None, gids=(), machine=None, program=None, user=None):
+        return tuple.__new__(cls, (pid, uid, tuple(gids), machine, program, user))
 
     pid = property(lambda s: s[0])
     uid = property(lambda s: s[1])
     gids = property(lambda s: s[2])
     machine = property(lambda s: s[3])
+    user = property(lambda s: s[5])
     program = property(lambda s: s[4])
 
     def __repr__(self):
