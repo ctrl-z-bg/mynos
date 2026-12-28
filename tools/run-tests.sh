@@ -1912,7 +1912,8 @@ sec_script() {
 # function in a pipe, Ctrl-C in a loop that runs no program; pipes whose
 # commands run at the same time (mynos-nxzl): what comes as it comes, one
 # that has read enough ends those before it, 300 KB through three; and a
-# program stopped before it takes tmpfs's answer, /tmp read by others
+# program stopped before it takes tmpfs's answer, /tmp read by others;
+# mkdir -p, -m, -v
 script_ok=
 if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/dev/null; then
     : > "$tmp/logs"
@@ -1949,6 +1950,9 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/
     sk 'sh /home/user/pipes.sh\n'; upto_s '^pipes-end'
     sk 'log -f | while read l; do echo "seen-$l"; done\n'; upto_s '^seen-.*tmpfs'; sk '{ctrl-c}'
     sk 'echo follow-$?\n'; upto_s '^follow-'
+    # mkdir with GNU's options (sh/mkdir.ml; tests/sh/mkdir.sh compares it with GNU's)
+    sk 'cd /tmp; mkdir -pv mk/a/b; mkdir -m 700 mk/c; mkdir -m u=rwx,g=rx,o= mk/d; mkdir -p mk/a; echo mkdir-$?; mkdir mk/c; echo mkdir2-$?; ls -l mk | cat; echo mkdir-end\n'
+    upto_s '^mkdir-end'
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-s" >/dev/null || true
     wait $qemu || true
     python3 - "$tmp/logs" "$w" <<'PY' && script_ok=yes
@@ -1966,7 +1970,12 @@ for l in ("multi-42", "f-got-x", "f-got-y", "st-3", "loop-130", "follow-130",
           "pipe: two lines, the first before the second was written", "pipe: enough read: 141 or so",
           "pipe: 300000 bytes", "pipe: first a, then b c", "pipe: status 0 1 127 0", "pipe: long 300000 2 it's two", "pipe: after it 0", "pipe: 4000 arguments",
           "tmp-answers",
-          "late: answered", "left: 0"): assert "\n%s\n" % l in s, l
+          "late: answered", "left: 0",
+          "mkdir: created directory 'mk/a/b'", "mkdir-0",
+          "sh: mkdir: cannot create directory 'mk/c': File exists", "mkdir2-1"): assert "\n%s\n" % l in s, l
+# (a/: a=rwx less the umask, login's 002 for a user)
+assert re.search(r"\ndrwxr[w-]xr-x .* a/\n", s) and re.search(r"\ndrwx------ .* c/\n", s) \
+    and re.search(r"\ndrwxr-x--- .* d/\n", s), "mkdir: the modes"
 PY
     cat "$tmp/logs" >> "$part"
     rm -f $sdisk
