@@ -32,7 +32,9 @@
 # too, before the command's arguments (#!: a program that tells its
 # commands apart by their names, as a bytecode package's); RUN,
 # the window the Packages window starts (PATH ARGS); CONFIG, files copied
-# where its programs look if not there yet, PATH:PLACE (PLACE on /home/user);
+# where its programs look if not there yet, PATH:PLACE (PLACE in /etc, or
+# /home/user/X, which is X in the home of who installs: the other users'
+# the program makes when they first start it);
 # SERVICES, one per line, "PATH ARGS", started by init at each boot (never
 # as drivers); PROVIDES, one per line, "NAME PROGRAM ARGS": a service of the
 # system's that the package provides in its place, if init.rc lets it (js:
@@ -168,8 +170,9 @@ JSON
         hash=$(b2sum -l 256 "$tmpa" | cut -d' ' -f1)
         file=$NAME-$VERSION-$ARCH-$(printf '%s' "$hash" | cut -c1-12).tar.gz
         mv "$tmpa" "$out/native/$file"
+        room=$(tools/pkg-room.sh "$out/native/$file")
         archives=${archives:+$archives,
-}"       \"$ARCH\": {\"url\": \"$(json "$url$file")\", \"size\": $size, \"blake2b-256\": \"$hash\", \"compression\": \"gzip\"}"
+}"       \"$ARCH\": {\"url\": \"$(json "$url$file")\", \"size\": $size, $room, \"blake2b-256\": \"$hash\", \"compression\": \"gzip\"}"
         echo "pkg-build-native: native/$file, $size bytes"
         rm -rf "$d"
     done

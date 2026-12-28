@@ -457,7 +457,7 @@ let date_of text =
 let help out =
   output_string out
     "MyNOS sh. Built in: cd pwd echo cat head tail [-n N] ls [-l] [-a] cp [-r] mv rm\n\
-     mkdir [-p] [-m MODE] [-v] rmdir touch [-d DATE] md5sum \
+     mkdir [-p] [-m MODE] [-v] rmdir [-p] [-v] touch [-d DATE] md5sum \
      export unset env which source free nproc ps kill clear help exit version;\n\
      Ctrl-C ends the program running, Ctrl-Z stops it: fg goes on with it, bg\n\
      too, in the background, as PROGRAM & starts one ($! its pid); jobs: them;\n\
@@ -653,7 +653,7 @@ let ask_context () =
      pipes |, file name patterns, test, printf. It \
      is not bash: no arrays, no [[ ]]. There are no sed and awk.";
     "Built in: cd pwd echo cat head tail ([-n N] [FILE...]: the first or last N \
-     lines, 10 by default) ls (ls -l: sizes) cp mv rm mkdir (GNU's options: -p, -m MODE, -v) rmdir touch md5sum (FILE...: \
+     lines, 10 by default) ls (ls -l: sizes) cp mv rm mkdir (GNU's options: -p, -m MODE, -v) rmdir (GNU's: -p, -v, --ignore-fail-on-non-empty) touch md5sum (FILE...: \
      each one's MD5, as Linux's md5sum) export unset env which source free nproc clear help exit true false; \
      ifconfig, ping HOST [COUNT], host NAME (DNS), wifi [scan | connect NAME \
      [PASSPHRASE] | disconnect | on | off] (a Raspberry Pi's Wi-Fi). Programs: fetch [-i] [-o \
@@ -816,7 +816,10 @@ let rec builtin name args (io : Script.io) out =
      (* GNU's arguments: -p -m MODE -v... (mkdir.ml) *)
      ok := Mkdir.run ~out:(output_string out) ~err:(fun s -> error "%s" s)
          ~version:(Mynos.version ()) args
-   | "rmdir", _ -> each Sys.rmdir
+   | "rmdir", _ ->
+     (* GNU's arguments: -p -v --ignore-fail-on-non-empty (rmdir.ml) *)
+     ok := Rmdir.run ~out:(output_string out) ~err:(fun s -> error "%s" s)
+         ~version:(Mynos.version ()) args
    | "touch", _ ->
      let date, each = match args with
        | "-d" :: text :: (_ :: _ as files) ->

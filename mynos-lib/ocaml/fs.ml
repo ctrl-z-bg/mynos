@@ -37,6 +37,7 @@ type _ request =
   | Readlink : string -> string request
   | Finish : unit request
   | Access : string * int * int -> unit request
+  | Wait : (int * int) list * bool -> int list request
 
 let o_write = 1 and o_creat = 2 and o_trunc = 4 and o_append = 8
 and o_excl = 16 and o_pipe = 32 and o_mkpipe = 64 and o_look = 128
@@ -104,6 +105,7 @@ let lock_reply = Wire.(triple (field "pid" int) (field "how" int) lock_bytes)
 let rename_args = Wire.(pair (field "from" string) (field "to" string))
 let access_args = Wire.(triple path (field "what" int) (field "pid" int))
 let entries = Wire.(list (pair (field "name" string) (field "size" int)))
+let wait_args = Wire.(pair (field "fds" (list (pair fd (field "want" int)))) (field "block" bool))
 
 module Protocol = struct
   let id = "fs/1"
@@ -180,7 +182,12 @@ module Protocol = struct
       request ~safe:true 26 "access"
         "Whether the caller may (what: 1 run it, or pass through a folder, 2 write, 4 read, added \
          up; 0: whether it is there) as open would say: denied if not. For the system's \
-         programs, whether process pid may (0: the caller)." access_args Wire.unit ]
+         programs, whether process pid may (0: the caller)." access_args Wire.unit;
+      request ~safe:true 27 "wait"
+        "Ready for each of the caller's descriptors, as ready answers it, in one \
+         request (poll). block: answered only once one of them has some of its want \
+         (ready's bits), however long that takes; the caller gives up by freeing \
+         the channel (tmpfs's pipes; mynos-m3mx.26)." wait_args Wire.(list int) ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -215,6 +222,7 @@ module Protocol = struct
     | Readlink p -> case 24; Wire.write w path p
     | Finish -> case 25
     | Access (p, w', d) -> case 26; Wire.write w access_args (p, w', d)
+    | Wait (l, b) -> case 27; Wire.write w wait_args (l, b)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -245,6 +253,7 @@ module Protocol = struct
     | 24 -> Request (Readlink (Wire.read r path))
     | 25 -> Request Finish
     | 26 -> let p, w, d = Wire.read r access_args in Request (Access (p, w, d))
+    | 27 -> let l, b = Wire.read r wait_args in Request (Wait (l, b))
     | n -> raise (Wire.Error (Printf.sprintf "fs: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -275,6 +284,7 @@ module Protocol = struct
     | Readlink _ -> Wire.string
     | Finish -> Wire.unit
     | Access _ -> Wire.unit
+    | Wait _ -> Wire.(list int)
 end
 
 module I = Ipc.Make (Protocol)

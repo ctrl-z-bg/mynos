@@ -6,7 +6,8 @@
    drawing while pkg works, and shows pkg's output as it comes, and a
    bar while it downloads (the file MYNOS_PKG_PROGRESS names). The list
    is under the index's categories (mynos-944j), each heading closed or
-   opened by a click, one with no package yet greyed. A field above it
+   opened by a click, one with no package yet greyed; Libraries (pkgsrc's
+   packages there for another's sake, mynos-uu03) closed at first. A field above it
    searches (mynos-c332): the packages whose name, description or
    category has the words, as pkg search, the list filtered as one types
    (typing anywhere in the window types there; Esc clears it, Enter
@@ -237,10 +238,12 @@ let details ui st x =
       | Some e ->
         Gui.paragraph ui x 40 w e.description,
         [ "Licence", e.license;
-          "Size", Gui.size_text e.size;
+          "Size", Gui.size_text e.size
+                  ^ (if e.room < 0 then "" else Printf.sprintf " to download, %s on the disk" (kb_text e.room));
           "Built on", "MyNOS " ^ e.mynos ]
         @ (if e.min_mynos = "" then [] else [ "Runs on", "MyNOS " ^ e.min_mynos ^ " or later" ])
         @ (if e.depends = [] then [] else [ "Needs", String.concat ", " e.depends ])
+        @ (if e.pkgsrc_category = "" then [] else [ "pkgsrc", e.pkgsrc_category ])
         @ (match e.programs with
             | [] -> []
             | ps -> [ "Commands", String.concat " " ps ]) in
@@ -304,7 +307,7 @@ let details ui st x =
     y + 40
 
 let () =
-  let st = { index = []; installed = []; runs = []; outdated = []; provides = []; natives = []; revisions = []; cats = []; closed = []; search = "";
+  let st = { index = []; installed = []; runs = []; outdated = []; provides = []; natives = []; revisions = []; cats = []; closed = [ "libraries" ]; search = "";
              selected = ""; job = None; output = []; verdict = None; download = None } in
   reload st;
   if not (Sys.file_exists index_file) then start st "Reading the index" [ "update" ];

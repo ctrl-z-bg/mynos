@@ -7,11 +7,12 @@
 # /t/set-ARCH.times, each package's log /t/set-ARCH-NAME.log.
 #
 # Usage: build-set.sh ARCH [PKGPATH...]     ARCH: x86_64, i386, aarch64
-# The default set: what the trial built and tried (doc/decisions/pkgsrc.md),
-# Emacs aside (its build needs its dump made in MyNOX: emacs.sh).
+# The default set: ports/pkgsrc/set, what the trial built and tried
+# (doc/decisions/pkgsrc.md), Emacs aside (its build needs its dump made in
+# MyNOX: emacs.sh); ports/pkgsrc/categories reads it too.
 set -u
 arch=${1:?usage: build-set.sh ARCH [PKGPATH...]}; shift
-set_=${*:-devel/zlib lang/lua54 misc/less devel/git-base lang/python313 games/scummvm emulators/dosbox-x pkgtools/pkgin}
+set_=${*:-$(grep -v '^#' /mynos/ports/pkgsrc/set | tr '\n' ' ')}
 export MAKE_JOBS=${MAKE_JOBS:-16}
 cd /t
 export PATH=/t/pkg/bin:/t/pkg/sbin:$PATH TAR_OPTIONS=--no-same-owner

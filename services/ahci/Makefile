@@ -1,4 +1,4 @@
-# MyNOS: ahcid, a SATA disk through AHCI, read only (mynos-gx3x.4)
+# MyNOS: ahcid, a SATA disk through AHCI, read only unless /etc/drivers/ahciwrite names it (mynos-gx3x.4, mynos-85gq)
 
 include ../../mynos.mk
 CC = $(MYNOS_CC)

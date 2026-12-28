@@ -581,6 +581,68 @@ each distfile with where pkgsrc fetches it and its SHA512, MyNOS's changes
 (`ports/pkgsrc` at a commit of MyNOS on GitHub: `MYNOS_COMMIT`, one pushed
 before the publication). Without a package's section nothing is published.
 
+## Audio plugins (mynos-dchy.42)
+
+Euterpe's LV2 plugins from pkgsrc, cross-built like the rest: lv2, serd,
+sord, sratom, zix, lilv 0.28.0 and zam-plugins 3.14 (15 LV2 plugins, with
+fftw and libsamplerate) for x86-64. Three changes in `ports/pkgsrc`:
+- DPF, zam-plugins' framework, writes its plugins' `.ttl` files at build
+  time by running a program it has just built: a MyNOS program, on the
+  Linux build machine. It runs there under musl's loader (`MYNOS_RUN`,
+  mk.conf.mynos), with `libc.mynos.2.so` a link to musl's `libc.so` in the
+  tool directory (tooldir.sh): MyNOS's libc is musl's interface, and what
+  the generator calls (files, memory) is the same on both.
+- zix builds glib only for its benchmarks: they are left out
+  (pkgsrc.patch), and glib with them.
+- zam-plugins without JACK, fftw without Fortran, lv2 without its
+  documentation and GTK2 (PKG_OPTIONS).
+On MyNOS x86-64 (QEMU, a test repository): `pkg install zam-plugins` puts
+the bundles in `/usr/local/lib/lv2`, where Euterpe looks (mynos-dchy.40),
+and a project's ZaMaximX2 insert loads from there. fftw, gdbm, libffi and
+readline name `pkg_install-info` as a dependency, which pkg did not find in
+the test index; the test dropped it from the entries (to look into before
+a publication). Euterpe keeps its own lilv: its native package is whole
+by itself, while pkgsrc's lilv would make it depend on five packages for
+the same code. i386 can run the generator the same way (i686 musl's
+loader); AArch64 needs qemu-user. Not published: pkgsrc packages go out on
+Cesare's word.
+
+## Categories (mynos-uu03)
+
+Cesare, 2026-12-28: pkgsrc's packages go into the index's categories, not
+all under Other. `ports/pkgsrc/categories`, the one table: a package's own
+line by name (python313, lua54, git-base, sqlite3: Programming; curl:
+Internet; lame, flac, mpg123: Multimedia; less, pkgin, pkg_install:
+System; zlib: Libraries, though the set has it); else, if it was asked for by name (its PKGPATH in
+`ports/pkgsrc/set`, which `build-set.sh` builds), its pkgsrc category's
+line, which each of pkgsrc's 47 categories has; else it is there because
+another needs it: Libraries, a new category, the last of index-2.1.json's
+list. `tools/pkg-build-pkgsrc.sh` gives each entry its `category` and
+`pkgsrc_category`, pkgsrc's own (the first part of its PKGPATH), so a
+package published later gets its place by itself. In the first
+publication's 57: 44 Libraries, 4 Programming, 3 System, 3 Multimedia, one
+each Internet, Emulators, Games. A package to publish later (Euterpe's LV2
+plugins) needs its line in `set`, or it goes to Libraries.
+`tools/pkg-publish.sh` keeps Libraries in 2.1's list when a publication
+brings no pkgsrc package; index.json, 1.0 and 2.0 do not get it.
+`PKGSRC_INDEX_ONLY=1` makes the index alone again from PKGSRC's entries:
+every archive must be in the release already with the same contents, and
+nothing is uploaded or deleted.
+
+A publication is a dry run first, in a copy of the clone: whatever stops
+that stops it before anything is uploaded. And an index that would lose a
+package of the previous one, by name and kind, stops it, the names said,
+unless `REMOVE` names them (Cesare's word: `REMOVE="dosbox"`, mynos-sn31);
+a name that changes between native and pkgsrc is not lost, a bytecode one
+gone while its native one stays is. The categories' first dry run, with a
+wrong PKG_SRC, would have stopped on euterpe and pdf.
+
+pkg: `pkgsrc_category` is read (`pkg search` and the Packages window's
+search find it; the window's sheet has a line "pkgsrc", and Libraries is
+closed at first). An older pkg ignores the field and shows Libraries as
+any category; the index alone brings the categories, with Update index,
+and the rest comes with the system.
+
 ## The choice
 
 **Decided (Cesare, 2026-12-26): pkgsrc**, the way Unix programs reach

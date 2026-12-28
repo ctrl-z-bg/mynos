@@ -70,6 +70,9 @@ stays in its history for ever.
    the package is removed. A program's own data stays in the package,
    found by an argument (`scummvm --extrapath=/disk/pkg/scummvm/data`,
    in its command's `#!!` line): no stale copy after an upgrade.
+   (Since there are several users: in `/etc`, or `/home/user/X`, which is X in
+   the home of who installs; the others' the program makes at their first
+   start. users.md, *A home is /home/NAME*; mynos-t6ra.16.)
 7. **Services** (`"services"`): `PROGRAM ARGS` lines, PROGRAM in the
    package. pkg writes `/disk/pkg/services/NAME.rc` (`start` lines) and
    starts them at once; `init` reads that directory at each boot, once
@@ -144,6 +147,20 @@ on the host, 2026-11-30):
   `/disk/pkg/NAME`).
 - On a processor that has it, the native entry takes the place of the
   bytecode one of the same name (Pkgdb); the others keep the bytecode.
+- **A package published: its native builds of the same version** (the
+  owner's, 2026-12-28, mynos-i21l). zxspectrum, msx and camlboy had
+  their bytecode published six times over without their aarch64 builds:
+  a Pi was given zxspectrum 1.8 when 1.14 was out. `tools/pkg-publish.sh`
+  makes every index first and, before uploading anything, refuses a
+  publication in which a package it publishes (an entry changed, or
+  NATIVE's) has a native entry of another version than its bytecode one
+  (older or newer): the native builds go with it, as NATIVE. Other
+  packages' such entries, from before, are only said. A clone of the
+  packages' repository changed by hand (entries swapped into
+  index-2.1.json) is checked the same way before it is pushed:
+  `tools/pkg-index-check.sh CLONE` (both run `tools/pkg-index-check.py`). And should one reach an index all the same, pkg
+  never takes a native entry older than the bytecode one (Pkgdb.entries):
+  the newer bytecode is installed.
 - Commands that tell themselves apart by their script's name (`zx128`,
   `msx2`) are `#!` scripts (`"script": true`, a spec's
   `SCRIPT_COMMANDS`): the program gets the script's path as the
@@ -240,3 +257,28 @@ which knows the users, on a 2.1 of before them. The version does not tell the tw
 `Pkgdb.level`, now 2.1.1, raised when bytecode built there no longer starts on the
 level before; the package's `MIN_MYNOS` is that. The `pkg` of a system without it
 compares 2.1.1 with its own 2.1, refuses the package, and keeps the one it has.
+
+## The room, said before (mynos-k760, 2026-12-28)
+
+`pkg install python313` on a disk of 256 MB stopped at the twelfth of its sixteen
+packages, after minutes: *No space left on device*. Now the index says of each archive, beside
+`size`, two numbers in KB (`tools/pkg-room.sh`):
+
+- `installed`: its files, each in whole sectors of 512 bytes;
+- `links`: what its links would take as copies of the files they lead to, which is what pkg makes
+  of them on FAT. openssl: 32 MB of files, 94 of links; measured on a FAT disk, 127 in all.
+
+pkg adds up what is to be installed, the last archive (there until its files are) and, on FAT, the
+links; takes away the older versions that go; and refuses before the first download if the disk
+has less. The sum is never more than what they do take, so nothing that fits is refused: on a disk of
+larger blocks it is less (db4's 4600 files, blocks of 4 KB: 83 said, 110 taken), and what does not
+fit by so little is still found midway, as before. An archive without the two numbers counts
+for nine tenths of its size: pkg refuses if not even that fits, and otherwise says how
+much there is to download and nothing of the room.
+
+For what is published already, `tools/pkg-room-index.py INDEX DIR...` puts the numbers in the
+index from the archives themselves, none uploaded again. python313 with its sixteen: 83 MB to
+download, 300 on the disk, 433 on FAT.
+
+Left to decide: what stays installed when one of the packages needed fails (today, those put in
+before it), and manual pages that are links, on FAT (a line `.so` in place of a copy).

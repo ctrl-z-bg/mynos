@@ -167,6 +167,9 @@ type entry = {
   archive : string;       (* its path, from the repository's root, or (a
                              native package's) its URL *)
   size : int;
+  room : int;             (* its files on the disk, in KB, at least; -1: the index
+                             does not say *)
+  links : int;            (* and what its links take where they are copies (FAT) *)
   hash : string;          (* BLAKE2b-256 of the archive, in hexadecimal *)
   mynos : string;         (* the MyNOS its bytecode was built on *)
   depends : string list;  (* the packages it needs, installed first *)
@@ -177,6 +180,10 @@ type entry = {
                              /usr/local: mynos-7wqy.37 *)
   compression : string;   (* "none", or "gzip": a .tar.gz *)
   category : string;      (* one of the index's categories; "": none said *)
+  pkgsrc_category : string;  (* a pkgsrc package's own category, the first
+                             part of its PKGPATH ("lang"): shown in its
+                             sheet, found by the search; "": none
+                             (mynos-uu03) *)
   min_mynos : string;     (* the oldest MyNOS it runs on; "": none said *)
   refused : string option;   (* why it cannot run on this one *)
 }
@@ -215,6 +222,26 @@ let depends_of v =
 let made_for v = match Json.member "generation" v with
   | Json.Null -> "1.0" | g -> Json.to_string_value g
 
+(* two packages' versions, the later the greater: their numbers and their
+   words in turn, numbers as numbers (1.10 after 1.7; 0.74-3 after 0.74;
+   2026.4.0 after 2026.4) *)
+let compare_versions a b =
+  let digit c = c >= '0' && c <= '9' in
+  let parts s =
+    let n = String.length s in
+    let rec go i acc =
+      if i >= n then List.rev acc
+      else if digit s.[i] || (s.[i] >= 'a' && s.[i] <= 'z') || (s.[i] >= 'A' && s.[i] <= 'Z') then begin
+        let j = ref i in
+        let same c = if digit s.[i] then digit c else not (digit c || c = '.' || c = '-' || c = '+') in
+        while !j < n && same s.[!j] do incr j done;
+        let w = String.sub s i (!j - i) in
+        go !j ((match int_of_string_opt ("0u" ^ w) with
+            | Some k when digit s.[i] -> (k, "") | _ -> (-1, w)) :: acc)
+      end else go (i + 1) acc in
+    go 0 [] in
+  compare (parts a) (parts b)
+
 (* The index: format 1 (index.json, bytecode packages, which the pkgs of
    MyNOS 1.0 read), or 2 (index_name: those, and native packages, with
    an archive for each processor: {"url", "size", "blake2b-256",
@@ -223,7 +250,10 @@ let made_for v = match Json.member "generation" v with
    package of the same name (an emulator compiled for the Raspberry Pis
    only, its bytecode for the other processors), unless it cannot run on
    this MyNOS and the bytecode can ([refused]: "generation", a native
-   package's, 1.0 if it is not said; "min_mynos"). *)
+   package's, 1.0 if it is not said; "min_mynos"), or is of an older
+   version than the bytecode (the bytecode published since without it:
+   mynos-i21l, a Pi given zxspectrum 1.8 when 1.14 was out; pkg-publish.sh
+   refuses that now). *)
 let entries text =
   try
     let open Json in
@@ -234,9 +264,10 @@ let entries text =
         let s k = member k p |> to_string_value in
         let so k = match member k p with Null -> "" | x -> to_string_value x in
         let base = { name = s "name"; version = s "version"; revision = revision_of p; description = s "description";
-                     license = so "license"; archive = ""; size = 0; hash = ""; mynos = so "mynos";
+                     license = so "license"; archive = ""; size = 0; room = -1; links = 0; hash = ""; mynos = so "mynos";
                      depends = depends_of p; programs = strings "programs" p;
                      native = false; pkgsrc = false; compression = "none"; category = so "category";
+                     pkgsrc_category = so "pkgsrc_category";
                      min_mynos = so "min_mynos"; refused = refusal None (so "min_mynos") } in
         match member "kind" p with
         | String ("native" | "pkgsrc" as kind) when format = 2 ->
@@ -244,7 +275,9 @@ let entries text =
                | Object _ as a -> member (machine ()) a | _ -> Null) with
            | Object _ as a ->
              let s k = member k a |> to_string_value in
+             let kb k none = match member k a with Null -> none | n -> to_int n in
              Some { base with archive = s "url"; size = member "size" a |> to_int;
+                              room = kb "installed" (-1); links = kb "links" 0;
                               hash = s "blake2b-256"; native = true; pkgsrc = kind = "pkgsrc";
                               refused = refusal (Some (made_for p)) base.min_mynos;
                               compression = (match member "compression" a with
@@ -263,9 +296,16 @@ let entries text =
     let runs native name =
       List.exists (fun e -> e.native = native && e.name = name && e.refused = None) es
     and there native name = List.exists (fun e -> e.native = native && e.name = name) es in
+    (* a native one that runs here and is not older than a bytecode one
+       that runs: it takes the bytecode's place *)
+    let wins n =
+      n.native && n.refused = None
+      && not (List.exists (fun b -> not b.native && b.name = n.name && b.refused = None
+                                    && compare_versions b.version n.version > 0) es) in
     List.filter (fun e ->
-        if e.native then e.refused = None || not (runs false e.name)
-        else not (there true e.name) || (e.refused = None && not (runs true e.name))) es
+        if e.native then wins e || not (runs false e.name)
+        else not (there true e.name)
+             || (e.refused = None && not (List.exists (fun n -> n.name = e.name && wins n) es))) es
   with Json.Error m -> fail "index: %s" m
 
 (* whether an index is another generation's: the copy on /home/user of a system
@@ -319,9 +359,9 @@ let group cs category_of items =
       | [] -> []
       | xs -> [ (other, xs) ])
 
-(* the package is about WORD: in its name, its description or its
-   category's name or title, in any case (pkg search, the Packages
-   window's search field, mynos-c332) *)
+(* the package is about WORD: in its name, its description, its
+   category's name or title or pkgsrc's category (mynos-uu03), in any case
+   (pkg search, the Packages window's search field, mynos-c332) *)
 let about cs word e =
   let w = String.lowercase_ascii word in
   let has s =
@@ -331,7 +371,7 @@ let about cs word e =
     go 0 in
   let title = match List.find_opt (fun c -> c.id = e.category) cs with
     | Some c -> c.id ^ " " ^ c.title | None -> e.category in
-  has e.name || has e.description || has title
+  has e.name || has e.description || has title || has e.pkgsrc_category
 
 (* a category named by its name or its title, in any case *)
 let find_category cs word =
@@ -525,8 +565,9 @@ type manifest = {
      ARGS", or "#!PROGRAM ARGS" for a program that tells its commands
      apart by their scripts' names, as zxspectrum and zx128) *)
   config : (string * string) list;
-  (* files of the package copied, if not there yet, to a place on /home/user
-     where its programs look (a configuration): path in the package, place *)
+  (* files of the package copied, if not there yet, to a place where its programs
+     look (a configuration), in /etc or (/home/user/X, ~/X) the home of who
+     installs: path in the package, place *)
   services : string list;
   (* its services: "PROGRAM ARGS" lines (PROGRAM in the package), started
      by init at each boot (/usr/local/pkg/services/NAME.rc), never as drivers *)
@@ -649,26 +690,6 @@ let provider_state = function
   | "standby" -> "not in use"
   | s -> s
 
-(* two packages' versions, the later the greater: their numbers and their
-   words in turn, numbers as numbers (1.10 after 1.7; 0.74-3 after 0.74;
-   2026.4.0 after 2026.4) *)
-let compare_versions a b =
-  let digit c = c >= '0' && c <= '9' in
-  let parts s =
-    let n = String.length s in
-    let rec go i acc =
-      if i >= n then List.rev acc
-      else if digit s.[i] || (s.[i] >= 'a' && s.[i] <= 'z') || (s.[i] >= 'A' && s.[i] <= 'Z') then begin
-        let j = ref i in
-        let same c = if digit s.[i] then digit c else not (digit c || c = '.' || c = '-' || c = '+') in
-        while !j < n && same s.[!j] do incr j done;
-        let w = String.sub s i (!j - i) in
-        go !j ((match int_of_string_opt ("0u" ^ w) with
-            | Some k when digit s.[i] -> (k, "") | _ -> (-1, w)) :: acc)
-      end else go (i + 1) acc in
-    go 0 [] in
-  compare (parts a) (parts b)
-
 (* whether the index's [e] is an upgrade of the installed package of its
    name: a later version; the same one built again (another archive); any,
    if it is a native package whose programs do not run on this MyNOS. Not an
@@ -682,6 +703,49 @@ let upgrades (e : entry) =
     || (match compare_versions e.version v with
         | 0 -> installed_hash e.name <> e.hash
         | c -> c > 0)
+
+(* {1 Room} (mynos-k760) *)
+
+(* what installing [name] puts on the disk: the packages it needs that are not
+   there in the index's version, those needed first, then itself *)
+let to_install index name =
+  let rec go (seen, todo) name =
+    if List.mem name seen then (seen, todo)
+    else match List.find_opt (fun (e : entry) -> e.name = name) index with
+      | None -> (name :: seen, todo)                  (* (pkg says so, installing) *)
+      | Some e ->
+        let there (d : entry) = match installed d.name with
+          | Some (v, _) -> compare_versions v d.version >= 0 && outdated d.name = None
+          | None -> false in
+        let needs = List.filter (fun n -> match List.find_opt (fun (d : entry) -> d.name = n) index with
+            | Some d -> not (there d) | None -> false) e.depends in
+        let seen, todo = List.fold_left go (name :: seen, todo) needs in
+        (seen, e :: todo) in
+  List.rev (snd (go ([], []) name))
+
+(* the room those take, in KB, and whether all of them say it. It is never more
+   than they do take: one that does not say it takes its archive's size, about.
+   [copies]: the disk has no links, FAT *)
+let room_of ~copies es =
+  List.fold_left (fun (kb, known) (e : entry) ->
+      if e.room >= 0 then (kb + e.room + (if copies then e.links else 0), known)
+      else (kb + e.size / 1024 * 9 / 10, false)) (0, true) es
+
+(* the space free on the disk of a folder, in KB; none said: None *)
+let free_kb dir =
+  match
+    let service, _, _ = Mount.call (Mount.Resolve dir) in
+    Fs.call (Fs.connect service) Fs.Space
+  with
+  | _, free -> Some free
+  | exception _ -> None
+
+(* whether links are copies there *)
+let copies_links dir = match Mount.call (Mount.Resolve dir) with
+  | service, _, _ -> String.starts_with ~prefix:"fatfs" service
+  | exception _ -> false
+
+let kb_text kb = if kb < 1024 then Printf.sprintf "%d KB" kb else Printf.sprintf "%.0f MB" (float kb /. 1024.)
 
 (* a program to start, as a package's "run" names it: in /usr/local/bin, or
    (a native package's) its absolute path *)

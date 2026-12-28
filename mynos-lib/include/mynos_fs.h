@@ -100,6 +100,10 @@
 #define FS_SYMLINK  23 /* (text:S,path:S) */
 #define FS_READLINK 24 /* (path:S) -> S. 19 to 24: ext2, tmpfs; FAT 19 to 21 */
 #define FS_FINISH   25 /* () -> (): init's, before the power goes (ext2, FAT) */
+#define FS_WAIT     27 /* (fds:L<(fd:I,want:I)>,block:B) -> L<I>: Ready of each, in
+                           one request (poll); with block, answered once one has
+                           some of its want, the caller giving up by freeing the
+                           channel. tmpfs's pipes; the others: invalid (mynos-m3mx.26) */
 #define FS_ACCESS   26 /* (path:S,what:I,pid:I) -> U: whether the caller may
                           (FS_A_*; 0: is it there), as open would say. pid: for
                           the system's programs, whether that process may */

@@ -194,7 +194,17 @@ another folder for them. Now:
   its next version), with a line of their own and not `Users.home ()`: a package's
   sources are compiled on the MyNOS that installs it, whose library may be from
   before. Left with it, on purpose: Minotaur (a story, and a file's contents in
-  it), a package's `config` (a place in its format), and sshd, which runs for no user.
+  it), and sshd, which runs for no user.
+- **A package's `config`** (mynos-t6ra.16): `/home/user/X` in a package is X in the home of
+  who installs, `HOME`; the first user's when the system does (a card's first boot, `sudo`
+  without a `HOME`, a package asked for by who is no administrator). Never in the home
+  of who asked: the system would follow a link left there. The other users' files are for the
+  program to make at their first start. The native DOSBox was the only package with one: its
+  revision 2 did so, but was not published, as pkgsrc's DOSBox-X took its place
+  (mynos-sn31), whose C: is the folder it is started with: `dosbox-x -fastlaunch ~/dos`.
+- **The second name stays for now**: packages published before still have it written in, and
+  so have disks in use (DOSBox's `mount c /home/user/dos`). It can go once the
+  packages are published again.
 - **An agent's task** has its files in the home of who asks, `~/agents/task-N`
   (2026-12-28, Cesare); those from other machines stay with the user whose agentd it
   is, the first one's as a rule. agentd is started by hand and is its user's, found by
@@ -210,7 +220,9 @@ another folder for them. Now:
   for `igfxvideo`), and one that is turned on by being there is off only when it is in
   neither place. One function for all: `mynos_switch` (libmynos, `switch.c`). The
   Settings window writes them there, for an administrator, and turning one off
-  removes both.
+  removes both. One is read in `/etc/drivers` only: `ahciwrite`, the serials of
+  the SATA disks that ahcid may write (mynos-85gq); without it a PC's own disk
+  is read only.
 - The first user is known by the number, 1000, not by the home's path. A second user
   cannot be called `user`.
 

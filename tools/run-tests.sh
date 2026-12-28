@@ -11,7 +11,8 @@
 #   d  the graphical session: its windows, the recorder, Files, the Tour
 #   e  the network, then the whole system driven by the keyboard, in four
 #      parts that boot at once: e the shell, the toplevel and the editors;
-#   f  the agent, services, httpd, stdio; g packages, sound and media;
+#   f  the agent, services, httpd, stdio, the bridge's protocol from the host;
+#      g packages, sound and media;
 #      h Ctrl-C, fatfs coming back, the disk's reads, the serial terminal,
 #      then two machines finding and pairing each other (ipcd)
 #   i  the graphical session again: Graphics, keys, resizing, Packages,
@@ -213,8 +214,11 @@ fi
 # The seconds beside them (i386 with KVM, 2026-12-28; mostly waits: the
 # processors are idle) say where a new one goes
 users_tests="switch:294 calls:245 window:225 power:212 lock:174 doors:144
-    openings:116 video:102 modes:88 two:85 desks:73 first:54 nodisk:40
+    openings:116 video:102 modes:88 two:85 desks:73 first:54 pkghome:45 nodisk:40
     machines:27 convert:25 tasks:24 switches:21"
+# (ahciwrite: a SATA disk written only when /etc/drivers/ahciwrite names it,
+# mynos-85gq; ahcid is the PC's)
+if [ -n "$pc" ]; then users_tests="$users_tests ahciwrite:30"; fi
 # how many at a time: 3, more on a large machine, 8 at most. One is two
 # machines (FAT, ext2) of 512 MB or 1 GB each: 12 processors and 4 GB
 # free for each. USERS_AT_ONCE=N says it by hand (8 at most: the ports)
@@ -257,6 +261,20 @@ if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
 else echo "users: NOT RUN: no packages built, or no ssh" >> "$part"; fi
 }
 
+sec_ipclink() {
+# the bridge's protocol spoken from the host, through its own ssh, with none of
+# MyNOS's code (mynos-r0g0.2, tests/ipc/link.py, doc/decisions/ipc-link.md)
+if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
+    USERS_PORT=47450 timeout $((280 * slow)) python3 tests/ipc/link.py > "$tmp/ipclink" 2>&1 & t1=$!
+    # (and by the Python library, from Linux: python/mynos/_ssh.py)
+    USERS_PORT=47460 timeout $((280 * slow)) python3 tests/ipc/pylink.py > "$tmp/pylink" 2>&1 & t2=$!
+    wait $t1 $t2 || true
+    cat "$tmp/ipclink" "$tmp/pylink" >> "$part"
+    if python3 python/tests/test_link.py > "$tmp/testlink" 2>&1; then echo "pylink: the link's rules: ok" >> "$part"
+    else { echo "pylink: the link's rules: FAIL"; tail -20 "$tmp/testlink"; } >> "$part"; fi
+else echo "ipclink: NOT RUN: no packages built, or no ssh" >> "$part"; fi
+}
+
 sec_pkgbig() {
 # pkg and archives over 16 MB, damaged, cut short, interrupted (mynos-7wqy.44,
 # tests/pkgbig/run.py), on a FAT disk and on an ext2 one, side by side
@@ -264,6 +282,22 @@ USERS_PORT=47420 EXT2= timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$t
 USERS_PORT=47430 EXT2=1 timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-ext2" 2>&1 & t2=$!
 wait $t1 $t2 || true
 cat "$tmp/pkgbig-fat" "$tmp/pkgbig-ext2" >> "$part"
+}
+
+sec_sdl3() {
+# SDL 3's MyNOS driver, a program on its window's surface (mynos-7wqy.46):
+# where SDL 3 is built (ports/sdl3/build.sh x86_64; tools/build-x86_64.sh
+# then puts sdl3test in the tree), tests/sdl3/run.sh: sdl3test --pattern
+# draws a known pattern in pieces on the whole screen, its surface's pixels
+# where they were from show to show, the screen read back whole the
+# pattern; without sdl3test, skipped, said
+echo >> "$part"      # (the console's last line, before, may have no end: a prompt)
+if [ ! -x build/sdl3-x86_64/stage/sdl3test ]; then
+    echo "sdl3: skipped: SDL 3 not built here (ports/sdl3/build.sh x86_64)" >> "$part"; return 0
+fi
+SLOW=$slow timeout $((600 * slow)) sh tests/sdl3/run.sh build/sdl3-x86_64/stage/sdl3test "$tmp/sdl3" > "$tmp/sdl3.out" 2>&1 || true
+grep -a "^sdl3: " "$tmp/sdl3.out" >> "$part" || echo "sdl3: FAIL  tests/sdl3/run.sh said nothing" >> "$part"
+grep -aq "^sdl3: done" "$tmp/sdl3.out" || echo "sdl3: done, 1 failed (cut off)" >> "$part"
 }
 
 sec_pkgin() {
@@ -277,6 +311,7 @@ sec_pkgin() {
 # other's, pkgsrc's install scripts run (four stages; one failing), and
 # /usr/local is as before
 [ -f systems/mynox/ramdisk.dsk ] || return 0
+echo >> "$part"      # (a line of its own, as sec_sdl3)
 c=tmp/pkgsrc-cache/pkgsrc-2.1
 if ! python3 tests/pkgin/fetch.py "$c" pkgin lua54 less > "$tmp/pkgin-fetch" 2>&1; then
     echo "pkgin: skipped: the release's archives could not be had ($(tail -1 "$tmp/pkgin-fetch"))" >> "$part"; return 0
@@ -375,10 +410,16 @@ fat_checks=
 if [ -f tests/fat/ramdisk.dsk ]; then
     for img in fat16 fat32; do
         cp tests/fat/$img.img tests/fat/run-$img.img
-        DISK=tests/fat/run-$img.img MEM=64 timeout "${WAIT:-20}" tools/run-qemu.sh "$ocamlrun" \
+        : > "$logf"
+        DISK=tests/fat/run-$img.img MEM=64 timeout $((90 * slow)) tools/run-qemu.sh "$ocamlrun" \
             services/registry/registry services/fs/memrofs/memrofsd \
             tests/fat/ramdisk.dsk \
-            -- -display none -serial null -serial "file:$logf" || true
+            -- -display none -serial null -serial "file:$logf" &
+        qemu=$!
+        while kill -0 $qemu 2>/dev/null && ! grep -aqE '^fat: (all checks passed|FAIL)' "$logf"; do sleep 0.5; done
+        sleep $((4 * slow))                       # (fatfs's ticker writes what was left open)
+        kill $qemu 2>/dev/null || true
+        wait $qemu 2>/dev/null || true
         sed "s/^fat: /fat ($img): /" "$logf" >> "$part"
         if fsck.fat -n tests/fat/run-$img.img >/dev/null 2>&1; then
             fat_checks="$fat_checks $img:fsck-ok"
@@ -1913,7 +1954,7 @@ sec_script() {
 # commands run at the same time (mynos-nxzl): what comes as it comes, one
 # that has read enough ends those before it, 300 KB through three; and a
 # program stopped before it takes tmpfs's answer, /tmp read by others;
-# mkdir -p, -m, -v
+# mkdir -p, -m, -v; rmdir -p, -v, --ignore-fail-on-non-empty
 script_ok=
 if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/dev/null; then
     : > "$tmp/logs"
@@ -1950,9 +1991,12 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/
     sk 'sh /home/user/pipes.sh\n'; upto_s '^pipes-end'
     sk 'log -f | while read l; do echo "seen-$l"; done\n'; upto_s '^seen-.*tmpfs'; sk '{ctrl-c}'
     sk 'echo follow-$?\n'; upto_s '^follow-'
-    # mkdir with GNU's options (sh/mkdir.ml; tests/sh/mkdir.sh compares it with GNU's)
+    # mkdir and rmdir with GNU's options (sh/mkdir.ml, sh/rmdir.ml; tests/sh/coreutils.sh
+    # compares them with GNU's)
     sk 'cd /tmp; mkdir -pv mk/a/b; mkdir -m 700 mk/c; mkdir -m u=rwx,g=rx,o= mk/d; mkdir -p mk/a; echo mkdir-$?; mkdir mk/c; echo mkdir2-$?; ls -l mk | cat; echo mkdir-end\n'
     upto_s '^mkdir-end'
+    sk 'rmdir -pv mk/a/b; echo rmdir-$?; rmdir mk/c mk; echo rmdir2-$?; rmdir --ignore-fail-on-non-empty mk; echo rmdir3-$?; ls mk | cat; echo rmdir-end\n'
+    upto_s '^rmdir-end'
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-s" >/dev/null || true
     wait $qemu || true
     python3 - "$tmp/logs" "$w" <<'PY' && script_ok=yes
@@ -1972,7 +2016,12 @@ for l in ("multi-42", "f-got-x", "f-got-y", "st-3", "loop-130", "follow-130",
           "tmp-answers",
           "late: answered", "left: 0",
           "mkdir: created directory 'mk/a/b'", "mkdir-0",
-          "sh: mkdir: cannot create directory 'mk/c': File exists", "mkdir2-1"): assert "\n%s\n" % l in s, l
+          "sh: mkdir: cannot create directory 'mk/c': File exists", "mkdir2-1",
+          "rmdir: removing directory, 'mk/a/b'", "rmdir: removing directory, 'mk/a'",
+          "rmdir: removing directory, 'mk'",
+          "sh: rmdir: failed to remove directory 'mk': Directory not empty", "rmdir-1",
+          "sh: rmdir: failed to remove 'mk': Directory not empty", "rmdir2-1", "rmdir3-0",
+          "d/\nrmdir-end"): assert "\n%s\n" % l in s, l
 # (a/: a=rwx less the umask, login's 002 for a user)
 assert re.search(r"\ndrwxr[w-]xr-x .* a/\n", s) and re.search(r"\ndrwx------ .* c/\n", s) \
     and re.search(r"\ndrwxr-x--- .* d/\n", s), "mkdir: the modes"
@@ -3941,7 +3990,7 @@ for lane in ${LANES:-$lanes_all}; do
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
-            f) timed sec_seventh_b ;;
+            f) timed sec_seventh_b; timed sec_ipclink; [ "${ARCH:-i386}" != x86_64 ] || timed sec_sdl3 ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
             k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
@@ -4125,6 +4174,11 @@ for d in FAT ext2; do                     # archives of any size (mynos-7wqy.44)
     expect "pkgbig: $d: done, 0 failed"
     grep -a "^pkgbig: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
 done
+of f
+expect "ipclink: done, 0 failed"           # the bridge from outside (mynos-r0g0.2)
+expect "pylink: done, 0 failed"            # the Python library from Linux
+expect "pylink: the link's rules: ok"
+grep -aE "^(ipc|py)link: .*FAIL" "$log" 2>/dev/null | head -5 || true
 of l
 if [ -n "$homes_ok" ]; then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
 else bad "no new /home/user in the code (tools/check-homes.sh)"; grep -a -A9 '^check-homes.sh: ' "$log" | head -10 || true; fi
@@ -4212,6 +4266,7 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     of a
     expect "fat (fat16): all checks passed"
     expect "fat (fat32): all checks passed"
+    reject "fatfs: CHECK"                  # a directory kept is the disk's (mynos-kn86)
     for c in fat16:fsck-ok fat32:fsck-ok fat16:mtools-ok fat32:mtools-ok \
              fat16:date-ok fat32:date-ok fat16:open-ok fat32:open-ok; do
         case " $fat_checks " in
@@ -5042,6 +5097,10 @@ PY
         bad "console: input from COM2 (a paste), the same shell goes on"
     fi
     of f
+    if [ "${ARCH:-i386}" = x86_64 ]; then    # SDL 3 on the surface (mynos-7wqy.46)
+        if grep -aq "^sdl3: skipped" "$log"; then grep -a "^sdl3: skipped" "$log" | sed 's/^sdl3: skipped: /skip  sdl3: /'
+        else expect "sdl3: done, 0 failed"; grep -a "^sdl3: FAIL" "$log" | head -5 || true; fi
+    fi
     expect "42-from-ocaml"
     expect "It does not compile"
     of e

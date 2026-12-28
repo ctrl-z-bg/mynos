@@ -163,7 +163,7 @@ def archive(name, version):
 json.dump({"format": 1, "packages": [archive("foo", "1.2"), archive("qux", "1.0")]}, open(os.path.join(s, "index.json"), "w"), indent=1)
 open(os.path.join(s, "docs", "foo.md"), "w").write("foo of 2.1")
 PY
-git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm first
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm first || true
 cp "$w/clone/index.json" "$w/index.json.before"; cp "$w/clone/index-2.0.json" "$w/index-2.0.json.before"
 PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/run21.out" 2>&1 ||
     { cat "$w/run21.out"; echo "FAIL  pkgpublish: tools/pkg-publish.sh (2.1) failed"; exit 1; }
@@ -171,7 +171,7 @@ check "a tree of 2.1: index-2.1.json foo 1.2, qux 1.0 ($(v index-2.1.json))" '[ 
 check "a tree of 2.1: index.json and index-2.0.json as they were, the docs too" 'cmp -s "$w/clone/index.json" "$w/index.json.before" && cmp -s "$w/clone/index-2.0.json" "$w/index-2.0.json.before" && [ "$(cat "$w/clone/docs/foo.md")" = foo ]'
 # foo 1.3 alone: qux, built anew (another hash), stays as published; foo
 # 1.0's archive, which no index names since the first publication, stays
-git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm second
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm second || true
 python3 - "$w" <<'PY'
 import hashlib, json, os, sys
 s = os.path.join(sys.argv[1], "src21"); i = json.load(open(os.path.join(s, "index.json")))
@@ -188,7 +188,7 @@ PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 ONLY=foo "$root/tools/pkg-
 check "ONLY=foo: foo 1.3, qux as published ($(v index-2.1.json))" '[ "$(v index-2.1.json)" = "foo=1.3 qux=1.0" ] && grep -q "$qux" "$w/clone/index-2.1.json" && [ "$(ls "$w/clone/packages" | grep -c "^qux-")" = 1 ]'
 check "an archive no index names stays, and is counted" 'ls "$w/clone/packages" | grep -q "^foo-1.0-" && grep -q " [1-9][0-9]* that no index names kept" "$w/only.out" && ! git -C "$w/clone" status --short | grep -q "^ *D"'
 check "ONLY: a name that was not built is an error" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 ONLY=nofoo "$root/tools/pkg-publish.sh" "$w/clone" > "$w/nofoo.out" 2>&1 && grep -q "not in .*nofoo" "$w/nofoo.out"'
-git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm third
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm third || true
 PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 ONLY=foo PRUNE=1 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/prune.out" 2>&1 || cat "$w/prune.out"
 check "PRUNE=1 removes it, not what an index names" '! ls "$w/clone/packages" | grep -q "^foo-1.0-" && ls "$w/clone/packages" | grep -q "^bar-0.1-"'
 
@@ -203,7 +203,7 @@ d["packages"].append({"name": "less", "version": "9.0", "kind": "native", "gener
                                               "size": 1, "blake2b-256": "e" * 64, "compression": "gzip"}}})
 json.dump(d, open(f, "w"), indent=1)
 PY
-git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm fourth
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm fourth || true
 python3 - "$w" <<'PY'
 import gzip, io, os, sys, tarfile, time
 w = sys.argv[1]
@@ -241,7 +241,7 @@ check "PKGSRC: the native less gave way to pkgsrc's, said" '! grep -q "less-9.0-
 check "PKGSRC: the archives' URLs are the release's" 'grep -q "\"https://github.com/test/repo/releases/download/pkgsrc-2.1/lua54-1.0" "$w/clone/index-2.1.json"'
 check "PKGSRC: the archives uploaded, lua54 0.9's deleted, other's kept" '[ "$(ls "$w/passets.d" | grep -c "^l.*1\.0.*\.tgz$")" = 3 ] && [ ! -f "$w/passets.d/lua54-0.9.tgz" ] && [ -f "$w/passets.d/other-0.1.tgz" ]'
 check "PKGSRC: pkg_summary.gz: other kept, lua54 1.0 and less (x86-64) in place of lua54 0.9" 'gzip -dc "$w/passets.d/pkg_summary.gz" | grep "^PKGNAME=" | sort | tr "\n" " " | grep -qx "PKGNAME=less-1.0 PKGNAME=lua54-1.0 PKGNAME=other-0.1 "'
-git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm fifth
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm fifth || true
 : > "$w/gh.log"
 PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc "$root/tools/pkg-publish.sh" "$w/clone" > "$w/psrc2.out" 2>&1 || cat "$w/psrc2.out"
 check "PKGSRC: SOURCES.txt: other kept, lua54 1.0 and less in place of lua54 0.9" 'grep "^== " "$w/passets.d/SOURCES.txt" | cut -d" " -f2 | sort | tr "\n" " " | grep -qx "less-1.0 lua54-1.0 other-0.1 "'
@@ -275,9 +275,169 @@ json.dump([{"name": "lua54", "version": "5.0", "kind": "native", "generation": "
             "archives": {"x86_64": {"url": "native/lua54-5.0-x86_64-ffffffffffff.tar.gz", "size": 1, "blake2b-256": "f" * 64, "compression": "gzip"}}}],
           open(os.path.join(n, "native.json"), "w"))
 PY
-git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm sixth
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm sixth || true
 : > "$w/gh.log"
 check "NATIVE over a pkgsrc package: refused before any upload" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 "$root/tools/pkg-publish.sh" "$w/clone" "$w/native21" > "$w/nover.out" 2>&1 && grep -q "lua54 published from pkgsrc there" "$w/nover.out" && ! grep -q "release upload" "$w/gh.log"'
 PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 NATIVE_OVER=lua54 "$root/tools/pkg-publish.sh" "$w/clone" "$w/native21" > "$w/over.out" 2>&1 || cat "$w/over.out"
 check "NATIVE_OVER=lua54: the native lua54 in place of pkgsrc's ($(v index-2.1.json))" 'grep -q "the native lua54 in place of pkgsrc" "$w/over.out" && [ "$(pv index-2.1.json)" = "less=1.0:x86_64" ] && [ "$(v index-2.1.json)" = "foo=1.3 less=1.0 lua54=5.0n qux=1.0" ]'
+# (the state before these checks, given back after them)
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm before-i21l || true
+pre=$(git -C "$w/clone" rev-parse HEAD); rm -rf "$w/src21.pre"; cp -a "$w/src21" "$w/src21.pre"; cp "$w/assets" "$w/assets.pre"
+# a package published: its native builds of the same version (mynos-i21l):
+# index-2.1.json given a native foo 1.3 (as its bytecode) and a native qux
+# 0.9 (older than its bytecode, from before); foo 1.4 published
+python3 - "$w/clone/index-2.1.json" <<'PY'
+import json, sys
+f = sys.argv[1]; d = json.load(open(f))
+for n, v in (("foo", "1.3"), ("qux", "0.9")):
+    d["packages"].append({"name": n, "version": v, "kind": "native", "generation": "2.1", "min_mynos": "2.1", "depends": [], "programs": [n],
+                          "archives": {"aarch64": {"url": "https://github.com/test/repo/releases/download/native-2.1/%s-%s-aarch64-%s.tar.gz" % (n, v, "1" * 12),
+                                                   "size": 1, "blake2b-256": "1" * 64, "compression": "gzip"}}})
+json.dump(d, open(f, "w"), indent=1)
+PY
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm seventh
+python3 - "$w" <<'PY'
+import hashlib, json, os, sys
+w = sys.argv[1]; s = os.path.join(w, "src21"); i = json.load(open(os.path.join(s, "index.json")))
+for p in i["packages"]:
+    if p["name"] != "foo": continue
+    d = open(os.path.join(s, p["archive"]), "rb").read() + b"\1" * 512
+    p["version"] = "1.4"; h = hashlib.blake2b(d, digest_size=32).hexdigest()
+    p.update({"size": len(d), "blake2b-256": h, "archive": "packages/foo-1.4-%s.tar" % h[:12]})
+    open(os.path.join(s, p["archive"]), "wb").write(d)
+json.dump(i, open(os.path.join(s, "index.json"), "w"), indent=1)
+for v in ("1.4", "1.5"):   # NATIVE: foo 1.4, foo 1.5, for 2.1
+    n = os.path.join(w, "nfoo" + v); os.makedirs(os.path.join(n, "native"), exist_ok=True)
+    a = "foo-%s-aarch64-%s.tar.gz" % (v, v.replace(".", "") * 6)
+    open(os.path.join(n, "native", a), "wb").write(v.encode())
+    json.dump([{"name": "foo", "version": v, "kind": "native", "generation": "2.1", "min_mynos": "2.1", "depends": [], "programs": ["foo"],
+                "archives": {"aarch64": {"url": "native/" + a, "size": 3, "blake2b-256": "2" * 64, "compression": "gzip"}}}],
+              open(os.path.join(n, "native.json"), "w"))
+PY
+cp "$w/clone/index-2.1.json" "$w/index-2.1.json.before"; : > "$w/gh.log"
+check "foo 1.4 published, its native 1.3: refused, nothing uploaded, the index as it was" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 ONLY=foo "$root/tools/pkg-publish.sh" "$w/clone" > "$w/stale.out" 2>&1 && grep -q "index-2.1.json: foo 1.4, its native build 1.3 (aarch64)" "$w/stale.out" && grep -q "nothing published" "$w/stale.out" && ! grep -q "release upload" "$w/gh.log" && cmp -s "$w/clone/index-2.1.json" "$w/index-2.1.json.before"'
+check "a native build ahead of its bytecode (foo 1.5, 1.4): refused" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 ONLY=foo "$root/tools/pkg-publish.sh" "$w/clone" "$w/nfoo1.5" > "$w/ahead.out" 2>&1 && grep -q "index-2.1.json: foo 1.4, its native build 1.5" "$w/ahead.out" && ! grep -q "release upload" "$w/gh.log"'
+git -C "$w/clone" checkout -q -- . && git -C "$w/clone" clean -qfd
+PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 ONLY=foo "$root/tools/pkg-publish.sh" "$w/clone" "$w/nfoo1.4" > "$w/same.out" 2>&1 || cat "$w/same.out"
+check "foo 1.4 with its native 1.4: published ($(v index-2.1.json))" '[ "$(v index-2.1.json)" = "foo=1.4 foo=1.4n less=1.0 lua54=5.0n qux=0.9n qux=1.0" ] && grep -q "release upload native-2.1 .*foo-1.4-aarch64" "$w/gh.log"'
+check "another package's older native (qux 0.9) said, not in the way" 'grep -q "not published now, of other versions: index-2.1.json: qux 1.0, its native build 0.9" "$w/same.out"'
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm eighth
+check "qux as published, its native 0.9 from before: not in the way" 'PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/qux0.out" 2>&1 && grep -q "not published now, of other versions: index-2.1.json: qux 1.0, its native build 0.9" "$w/qux0.out"'
+git -C "$w/clone" checkout -q -- . && git -C "$w/clone" clean -qfd
+python3 - "$w" <<'PY'
+import hashlib, json, os, sys
+s = os.path.join(sys.argv[1], "src21"); i = json.load(open(os.path.join(s, "index.json")))
+for p in i["packages"]:
+    if p["name"] != "qux": continue
+    d = open(os.path.join(s, p["archive"]), "rb").read() + b"\2" * 512
+    p["version"] = "1.1"; h = hashlib.blake2b(d, digest_size=32).hexdigest()
+    p.update({"size": len(d), "blake2b-256": h, "archive": "packages/qux-1.1-%s.tar" % h[:12]})
+    open(os.path.join(s, p["archive"]), "wb").write(d)
+json.dump(i, open(os.path.join(s, "index.json"), "w"), indent=1)
+PY
+check "qux 1.1 published, its native 0.9: refused" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/qux.out" 2>&1 && grep -q "index-2.1.json: qux 1.1, its native build 0.9" "$w/qux.out"'
+git -C "$w/clone" checkout -q -- . && git -C "$w/clone" clean -qfd
+# a clone changed by hand (tools/pkg-index-check.sh): foo's bytecode entry
+# swapped for 1.5, its native left at 1.4: refused; qux's 0.9, from before, said
+python3 - "$w/clone/index-2.1.json" <<'PY'
+import json, sys
+f = sys.argv[1]; d = json.load(open(f))
+for p in d["packages"]:
+    if p["name"] == "foo" and p.get("kind", "bytecode") == "bytecode": p["version"] = "1.5"
+json.dump(d, open(f, "w"), indent=1)
+PY
+check "pkg-index-check.sh: a hand-made foo 1.5, its native 1.4: refused" '! "$root/tools/pkg-index-check.sh" "$w/clone" HEAD > "$w/hand.out" 2>&1 && grep -q "^  index-2.1.json: foo 1.5, its native build 1.4" "$w/hand.out" && ! grep -q "^  .*qux" "$w/hand.out"'
+git -C "$w/clone" checkout -q -- .
+check "pkg-index-check.sh: the clone as published: no error" '"$root/tools/pkg-index-check.sh" "$w/clone" HEAD > "$w/hand0.out" 2>&1 && grep -q "not published now.*qux 1.0, its native build 0.9" "$w/hand0.out"'
+git -C "$w/clone" reset -q --hard "$pre"; git -C "$w/clone" clean -qfd
+rm -rf "$w/src21"; mv "$w/src21.pre" "$w/src21"; mv "$w/assets.pre" "$w/assets"
+# the categories (mynos-uu03): lua54 and less by their names; a package no
+# one asked for (libq, test/libq), Libraries, the 2.1 index's last
+# category; index.json's list as it was
+python3 - "$w" <<'PY'
+import io, os, sys, tarfile
+w = sys.argv[1]; d = os.path.join(w, "pk3"); os.makedirs(d, exist_ok=True)
+with tarfile.open(os.path.join(d, "libq-2.0-x86_64.tgz"), "w:gz") as t:
+    for n, text in [("+CONTENTS", "@name libq-2.0\n@cwd /usr/local\nlib/libq.txt\n"), ("+COMMENT", "libq\n"),
+                    ("+BUILD_INFO", "MACHINE_ARCH=x86_64\nOPSYS=MyNOS\nLICENSE=mit\nPKGPATH=devel/libq\n"), ("lib/libq.txt", "q\n")]:
+        b = text.encode(); i = tarfile.TarInfo(n); i.size = len(b); i.mtime = 1; t.addfile(i, io.BytesIO(b))
+PY
+"$root/tools/pkg-build-pkgsrc.sh" "$w/psrc5" "$w"/pk3/*.tgz > /dev/null
+printf '== libq-2.0 (devel/libq; licence: mit)\nlibq sources\n\n' > "$w/psrc5/pkgsrc/SOURCES.txt"
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm seventh || true
+PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc5 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/cat.out" 2>&1 || cat "$w/cat.out"
+cats() { python3 -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+print(" ".join(c["name"] for c in d.get("categories", [])), "|", " ".join(sorted("%s=%s/%s" % (p["name"], p.get("category"), p.get("pkgsrc_category"))
+      for p in d["packages"] if p.get("kind") == "pkgsrc")))' "$w/clone/$1"; }
+check "categories: libq in libraries, less in system, devel pkgsrc's ($(cats index-2.1.json))" '[ "$(cats index-2.1.json | cut -d"|" -f2)" = " less=system/test libq=libraries/devel" ]'
+check "categories: libraries the 2.1 index's last" '[ "$(cats index-2.1.json | cut -d"|" -f1 | tr " " "\n" | grep . | tail -1)" = libraries ]'
+check "categories: index.json and index-2.0.json without libraries" '! cats index.json | cut -d"|" -f1 | grep -qw libraries && { [ ! -f "$w/clone/index-2.0.json" ] || ! cats index-2.0.json | cut -d"|" -f1 | grep -qw libraries; }'
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm eighth || true
+PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/cat2.out" 2>&1 || cat "$w/cat2.out"
+check "categories: libraries kept by a publication without PKGSRC" '[ "$(cats index-2.1.json | cut -d"|" -f1 | tr " " "\n" | grep . | tail -1)" = libraries ]'
+# PKGSRC_INDEX_ONLY: the index alone again, the release not touched; an
+# archive not in it, or one of other contents: refused, the index as it was
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm ninth || true
+python3 - "$w/clone/index-2.1.json" <<'PY'
+import json, sys
+f = sys.argv[1]; d = json.load(open(f))
+for p in d["packages"]:
+    if p["name"] == "libq": p["category"] = ""; p.pop("pkgsrc_category", None)
+json.dump(d, open(f, "w"), indent=1)
+PY
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm tenth || true
+: > "$w/gh.log"; ls -l "$w/passets.d" > "$w/assets.before"
+PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc5 PKGSRC_INDEX_ONLY=1 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/ionly.out" 2>&1 || cat "$w/ionly.out"
+check "PKGSRC_INDEX_ONLY: the categories made again ($(cats index-2.1.json | cut -d"|" -f2))" '[ "$(cats index-2.1.json | cut -d"|" -f2)" = " less=system/test libq=libraries/devel" ]'
+check "PKGSRC_INDEX_ONLY: nothing uploaded or deleted in the release" '! grep -q "release upload\|delete-asset\|release create" "$w/gh.log" && ls -l "$w/passets.d" | cmp -s - "$w/assets.before"'
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm eleventh || true
+cp "$w/clone/index-2.1.json" "$w/index-2.1.json.before"
+check "PKGSRC_INDEX_ONLY: an archive of other contents refused, the index as it was" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc2 PKGSRC_INDEX_ONLY=1 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/ionly2.out" 2>&1 && cmp -s "$w/clone/index-2.1.json" "$w/index-2.1.json.before"'
+python3 - "$w" <<'PY'
+import io, os, sys, tarfile
+w = sys.argv[1]; d = os.path.join(w, "pk4"); os.makedirs(d, exist_ok=True)
+with tarfile.open(os.path.join(d, "newq-1.0-x86_64.tgz"), "w:gz") as t:
+    for n, text in [("+CONTENTS", "@name newq-1.0\n@cwd /usr/local\nlib/newq.txt\n"), ("+COMMENT", "newq\n"),
+                    ("+BUILD_INFO", "MACHINE_ARCH=x86_64\nOPSYS=MyNOS\nPKGPATH=devel/newq\n"), ("lib/newq.txt", "n\n")]:
+        b = text.encode(); i = tarfile.TarInfo(n); i.size = len(b); i.mtime = 1; t.addfile(i, io.BytesIO(b))
+PY
+"$root/tools/pkg-build-pkgsrc.sh" "$w/psrc6" "$w"/pk4/*.tgz > /dev/null
+printf '== newq-1.0 (devel/newq)\nnewq sources\n\n' > "$w/psrc6/pkgsrc/SOURCES.txt"
+: > "$w/gh.log"
+check "PKGSRC_INDEX_ONLY: an archive not in the release refused, nothing uploaded" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc6 PKGSRC_INDEX_ONLY=1 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/ionly3.out" 2>&1 && grep -q "not in pkgsrc-2.1: newq-1.0.tgz" "$w/ionly3.out" && ! grep -q "release upload" "$w/gh.log" && cmp -s "$w/clone/index-2.1.json" "$w/index-2.1.json.before"'
+# a package the new index would lose (the categories' dry run, a wrong
+# PKG_SRC: mynos-uu03): refused before anything is uploaded, its name
+# said; REMOVE names it, and it goes
+python3 - "$w" <<'PY'
+import json, os, shutil, sys
+w = sys.argv[1]; s = os.path.join(w, "src21"); b = os.path.join(w, "src21b")
+shutil.rmtree(b, ignore_errors=True); shutil.copytree(s, b)
+i = json.load(open(os.path.join(b, "index.json")))
+i["packages"] = [p for p in i["packages"] if p["name"] != "qux"]
+json.dump(i, open(os.path.join(b, "index.json"), "w"), indent=1)
+PY
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm twelfth || true
+: > "$w/gh.log"; cp "$w/clone/index-2.1.json" "$w/index-2.1.json.before"
+check "a package lost from an index (qux, a wrong PKG_SRC): refused before any upload, said" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21b PKGSRC=$w/psrc5 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/lose.out" 2>&1 && grep -q "index-2.1.json would lose qux; REMOVE=" "$w/lose.out" && ! grep -q "release upload\|delete-asset\|release create" "$w/gh.log" && cmp -s "$w/clone/index-2.1.json" "$w/index-2.1.json.before"'
+# (a bytecode package lost though its native one stays, as euterpe was:
+# lost too)
+python3 - "$w" <<'PY'
+import json, os, shutil, sys
+w = sys.argv[1]; f = os.path.join(w, "clone", "index-2.1.json"); d = json.load(open(f))
+d["packages"].append({"name": "foo", "version": "1.3", "kind": "native", "generation": "2.1", "min_mynos": "2.1", "depends": [], "programs": ["foo"],
+                      "archives": {"x86_64": {"url": "https://github.com/test/repo/releases/download/native-2.1/foo-1.3-x86_64-dddddddddddd.tar.gz",
+                                              "size": 1, "blake2b-256": "d" * 64, "compression": "gzip"}}})
+json.dump(d, open(f, "w"), indent=1)
+s = os.path.join(w, "src21"); b = os.path.join(w, "src21c")
+shutil.rmtree(b, ignore_errors=True); shutil.copytree(s, b)
+i = json.load(open(os.path.join(b, "index.json")))
+i["packages"] = [p for p in i["packages"] if p["name"] != "foo"]
+json.dump(i, open(os.path.join(b, "index.json"), "w"), indent=1)
+PY
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm thirteenth || true
+: > "$w/gh.log"; cp "$w/clone/index-2.1.json" "$w/index-2.1.json.before"
+check "a bytecode package lost, its native one kept (foo): refused, said" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21c "$root/tools/pkg-publish.sh" "$w/clone" > "$w/lose2.out" 2>&1 && grep -q "index-2.1.json would lose foo;" "$w/lose2.out" && cmp -s "$w/clone/index-2.1.json" "$w/index-2.1.json.before"'
+PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21b REMOVE=qux "$root/tools/pkg-publish.sh" "$w/clone" > "$w/remove.out" 2>&1 || cat "$w/remove.out"
+check "REMOVE=qux: qux out of index-2.1.json, the rest as it was ($(v index-2.1.json))" '! v index-2.1.json | grep -qw "qux=1.0" && [ "$(v index-2.1.json | wc -w)" -gt 0 ]'
 if [ "$fails" = 0 ]; then echo "pkgpublish: all checks passed"; else echo "pkgpublish: $fails checks FAILED"; exit 1; fi

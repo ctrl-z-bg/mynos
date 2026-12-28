@@ -1,0 +1,74 @@
+# pkgsrc's packages in the index's categories (mynos-uu03, Cesare
+# 2026-12-28). tools/pkg-build-pkgsrc.sh gives each entry its "category"
+# and "pkgsrc_category" (the first part of its PKGPATH, pkgsrc's own,
+# shown in Packages' sheet and found by the search):
+#   1. a "name" line for the package: that category;
+#   2. else, a package asked for by name (its PKGPATH in ports/pkgsrc/set,
+#      what build-set.sh builds): its pkgsrc category's "pkgsrc" line, which
+#      every one of pkgsrc's categories has;
+#   3. else, a package there because another needs it: libraries (the
+#      index's last category, closed at first in Packages).
+# Ours: productivity internet multimedia games emulators programming
+# system documentation demos libraries.
+
+# 1. by name
+name python313    programming
+name lua54        programming
+name git-base     programming
+name sqlite3      programming
+name curl         internet
+name lame         multimedia
+name flac         multimedia
+name mpg123       multimedia
+name less         system
+name pkgin        system
+name pkg_install  system
+name zlib         libraries
+
+# 2. pkgsrc's categories, all of them (pkgsrc-2026Q3)
+pkgsrc lang         programming
+pkgsrc devel        programming
+pkgsrc cross        programming
+pkgsrc regress      programming
+pkgsrc parallel     programming
+pkgsrc www          internet
+pkgsrc net          internet
+pkgsrc chat         internet
+pkgsrc mail         internet
+pkgsrc news         internet
+pkgsrc comms        internet
+pkgsrc mbone        internet
+pkgsrc ham          internet
+pkgsrc audio        multimedia
+pkgsrc multimedia   multimedia
+pkgsrc graphics     multimedia
+pkgsrc games        games
+pkgsrc emulators    emulators
+pkgsrc sysutils     system
+pkgsrc pkgtools     system
+pkgsrc misc         system
+pkgsrc shells       system
+pkgsrc archivers    system
+pkgsrc filesystems  system
+pkgsrc security     system
+pkgsrc converters   system
+pkgsrc bootstrap    system
+pkgsrc meta-pkgs    system
+pkgsrc benchmarks   system
+pkgsrc fonts        system
+pkgsrc inputmethod  system
+pkgsrc x11          system
+pkgsrc wm           system
+pkgsrc wayland      system
+pkgsrc editors      productivity
+pkgsrc print        productivity
+pkgsrc textproc     productivity
+pkgsrc databases    productivity
+pkgsrc finance      productivity
+pkgsrc time         productivity
+pkgsrc cad          productivity
+pkgsrc math         productivity
+pkgsrc science      productivity
+pkgsrc biology      productivity
+pkgsrc geography    productivity
+pkgsrc doc          documentation

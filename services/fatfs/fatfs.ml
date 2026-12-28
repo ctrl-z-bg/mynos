@@ -149,8 +149,18 @@ let fat_dirty c =
   let i = (if fat32 then 4 else 2) * c / bps in
   if not dirty.(i) then begin dirty.(i) <- true; dirty_list := i :: !dirty_list end
 
+(* the free clusters: counted at the first Space, then kept here (-1: not
+   counted yet). Space scanned the FAT each time, 16 ms on a 768 MB disk,
+   and Wine asks it at many of the files it opens (mynos-m3mx.26) *)
+let free_count = ref (-1)
+
 (* FAT32 entries have 28 bits: the top 4 are kept *)
 let set_fat c v =
+  if !free_count >= 0 && c >= 2 && c <= clusters + 1 then begin
+    let was = get_fat c in
+    if was = 0 && v <> 0 then decr free_count
+    else if was <> 0 && v = 0 then incr free_count
+  end;
   if fat32 then begin
     set_u16 fat (4 * c) (v land 0xFFFF);
     set_u16 fat (4 * c + 2)
@@ -267,14 +277,33 @@ type dir = Root16 | Chain of int
 
 let root = if fat32 then Chain root_cluster else Root16
 
-type loaded = { dir : dir; clus : int list; data : Bytes.t }
+type entry = {
+  name : string;          (* long name, or the short one *)
+  mutable attr : int;
+  mutable first : int;    (* first cluster *)
+  mutable size : int;
+  slot : int;             (* slot of the 8.3 entry *)
+  first_slot : int;       (* first slot of its long name entries *)
+}
 
-let load d =
-  match d with
-  | Root16 -> { dir = d; clus = []; data = read_sectors root_start root_sectors }
-  | Chain c ->
-    let cl = chain c in
-    { dir = d; clus = cl; data = Bytes.concat Bytes.empty (List.map read_cluster cl) }
+(* a directory, kept as it is on the disk, with its entries decoded: made at its
+   first use, and every change of ours goes to the disk, to [data] and to the
+   tables at once ([indexed], [unindexed], [refresh]): what a new file costs does
+   not grow with the files there. It was read and compared whole at each use, and
+   decoded again after each change: 2009 files took 40 s (mynos-kn86). It can be
+   forgotten at any time ([forget_dir]), and must be when its clusters go *)
+type loaded = {
+  dir : dir;
+  mutable clus : int array;
+  mutable data : Bytes.t;
+  by_slot : (int, entry) Hashtbl.t;
+  by_name : (string, entry) Hashtbl.t;    (* in lower case *)
+  shorts : (string, unit) Hashtbl.t;      (* the 11-byte names taken, one binding for each *)
+  mutable listed : entry list option;     (* in the directory's order, once asked for *)
+  from : int array;       (* no run of k free slots begins before slot from.(k) *)
+  tidy : bool;            (* nothing after the end's mark: else a new entry may bring
+                             back what is there, and the tables are made again *)
+}
 
 (* only the sector holding byte [off] of the directory: a file's entry
    changes at each of its writes, and the whole directory written each
@@ -285,7 +314,7 @@ let store_sector l off =
     | Root16 -> root_start + s
     | Chain _ ->
       let per = cluster_bytes / bps in
-      cluster_lba (List.nth l.clus (s / per)) + s mod per in
+      cluster_lba l.clus.(s / per) + s mod per in
   write_sectors lba (Bytes.sub l.data (s * bps) bps)
 
 (* only the sectors holding bytes [first] to [last]: a new entry, or a
@@ -296,15 +325,7 @@ let store_range l first last =
   for s = first / bps to last / bps do store_sector l (s * bps) done
 
 let slots l = Bytes.length l.data / 32
-
-type entry = {
-  name : string;          (* long name, or the short one *)
-  attr : int;
-  first : int;            (* first cluster *)
-  size : int;
-  slot : int;             (* slot of the 8.3 entry *)
-  first_slot : int;       (* first slot of its long name entries *)
-}
+let longest_run = 21                      (* 20 slots of 13 units, and the 8.3 entry *)
 
 let attr_dir = 0x10 and attr_lfn = 0x0F and attr_volume = 0x08
 
@@ -341,11 +362,11 @@ let units_of_utf8 s =
 
 let lfn_offsets = [ 1; 3; 5; 7; 9; 14; 16; 18; 20; 22; 24; 28; 30 ]
 
-(* the entries of a loaded directory, without "." and ".." *)
-let decode l =
-  let b = l.data in
+(* the entries in slots [i] to [stop] (not included) of a directory's bytes, in
+   their order, without "." and ".." *)
+let decode b i stop =
   let rec go i lfn lfn_start lfn_sum acc =
-    if i >= slots l then List.rev acc
+    if i >= stop then List.rev acc
     else
       let off = 32 * i in
       let first_byte = u8 b off in
@@ -375,40 +396,96 @@ let decode l =
           let acc = if short = "." || short = ".." then acc else e :: acc in
           go (i + 1) [] (-1) 0 acc
         end in
-  go 0 [] (-1) 0 []
+  go i [] (-1) 0 []
 
-(* a directory's entries decoded once for its content: each new file
-   decoded its whole directory two or three times (its path, its name's
-   check, its alias), and 5000 files in a folder took minutes (mynos-35jc).
-   The content is compared (memcmp), not trusted: whatever wrote the
-   directory, a changed byte decodes it again. With the entries, their
-   names in lower case (all of them, the first in the directory found
-   first) and the 11-byte names taken. *)
-type decoded = { bytes : Bytes.t; list : entry list;
-                 by_name : (string, entry) Hashtbl.t;
-                 shorts : (string, unit) Hashtbl.t }
-let decoded_dirs : (dir, decoded) Hashtbl.t = Hashtbl.create 16
+let raw_short l e = Bytes.sub_string l.data (32 * e.slot) 11
 
-let decoded l =
-  match Hashtbl.find_opt decoded_dirs l.dir with
-  | Some d when Bytes.equal d.bytes l.data -> d
-  | _ ->
-    let list = decode l in
-    let by_name = Hashtbl.create 64 and shorts = Hashtbl.create 64 in
-    List.iter (fun e ->
-        Hashtbl.add by_name (String.lowercase_ascii e.name) e;
-        Hashtbl.replace shorts (Bytes.sub_string l.data (32 * e.slot) 11) ())
-      (List.rev list);
-    if Hashtbl.length decoded_dirs >= 64 then Hashtbl.reset decoded_dirs;
-    let d = { bytes = Bytes.copy l.data; list; by_name; shorts } in
-    Hashtbl.replace decoded_dirs l.dir d;
-    d
+(* an entry that is on the disk and in [data], put in the tables; and taken out
+   (its bytes still there) *)
+let indexed l e =
+  Hashtbl.replace l.by_slot e.slot e;
+  Hashtbl.add l.by_name (String.lowercase_ascii e.name) e;
+  Hashtbl.add l.shorts (raw_short l e) ();
+  l.listed <- None
 
-let entries l = (decoded l).list
+let unindexed l e =
+  Hashtbl.remove l.by_slot e.slot;
+  let key = String.lowercase_ascii e.name in
+  let same = Hashtbl.find_all l.by_name key in
+  List.iter (fun _ -> Hashtbl.remove l.by_name key) same;
+  List.iter (fun x -> if x.slot <> e.slot then Hashtbl.add l.by_name key x) (List.rev same);
+  Hashtbl.remove l.shorts (raw_short l e);
+  l.listed <- None
+
+(* a slot's attributes, first cluster and size changed in [data] *)
+let refresh l slot = match Hashtbl.find_opt l.by_slot slot with
+  | None -> ()                                       (* ("..") *)
+  | Some e ->
+    let off = 32 * slot in
+    e.attr <- u8 l.data (off + 11);
+    e.first <- u16 l.data (off + 26) lor (if fat32 then u16 l.data (off + 20) lsl 16 else 0);
+    e.size <- u32 l.data (off + 28)
+
+let read_dir d =
+  let clus, data = match d with
+    | Root16 -> [], read_sectors root_start root_sectors
+    | Chain c ->
+      let cl = chain c in
+      cl, Bytes.concat Bytes.empty (List.map read_cluster cl) in
+  let n = Bytes.length data / 32 in
+  let rec ends i = if i >= n || u8 data (32 * i) = 0 then i else ends (i + 1) in
+  let rec empty i = i >= n || (u8 data (32 * i) = 0 && empty (i + 1)) in
+  let l = { dir = d; clus = Array.of_list clus; data; by_slot = Hashtbl.create 64; by_name = Hashtbl.create 64;
+            shorts = Hashtbl.create 64; listed = None; from = Array.make (longest_run + 1) 0; tidy = empty (ends 0) } in
+  List.iter (indexed l) (decode data 0 n);
+  l
+
+let loaded_dirs : (dir, loaded) Hashtbl.t = Hashtbl.create 64
+let forget_dir d = Hashtbl.remove loaded_dirs d
+
+let load d = match Hashtbl.find_opt loaded_dirs d with
+  | Some l -> l
+  | None ->
+    let l = read_dir d in
+    if Hashtbl.length loaded_dirs >= 64 then Hashtbl.reset loaded_dirs;
+    Hashtbl.replace loaded_dirs d l;
+    l
+
+let by_slot a b = compare a.slot b.slot
+let entries l = match l.listed with
+  | Some es -> es
+  | None ->
+    let es = List.sort by_slot (Hashtbl.fold (fun _ e es -> e :: es) l.by_slot []) in
+    l.listed <- Some es;
+    es
+
+(* the tables against the disk read again: after each change, for the tests
+   (tests/fat: FATFS_CHECK=1) *)
+let checking = Sys.getenv_opt "FATFS_CHECK" <> None
+let check_dirs () =
+  Hashtbl.iter (fun d l ->
+      let n = read_dir d in
+      let sorted h = List.sort compare (Hashtbl.fold (fun k v a -> (k, v) :: a) h []) in
+      let wrong what = Mynos.log (Printf.sprintf "fatfs: CHECK: a directory's %s are not the disk's\n" what) in
+      if not (Bytes.equal l.data n.data) || l.clus <> n.clus then wrong "bytes";
+      if entries l <> entries n || sorted l.by_slot <> sorted n.by_slot then wrong "entries";
+      if sorted l.by_name <> sorted n.by_name then wrong "names";
+      if sorted l.shorts <> sorted n.shorts then wrong "short names";
+      Array.iteri (fun k from ->
+          let run = ref 0 in
+          for i = 0 to min (slots l) (from + k - 1) - 1 do
+            let b = u8 l.data (32 * i) in
+            if b = 0 || b = 0xE5 then incr run else run := 0;
+            if k > 0 && !run >= k && i - k + 1 < from then (run := min_int; wrong "free slots")
+          done) l.from) loaded_dirs
 
 let same a b = String.lowercase_ascii a = String.lowercase_ascii b
 
-let find l name = Hashtbl.find_opt (decoded l).by_name (String.lowercase_ascii name)
+(* (of two of one name, on a disk with a mistake, the first in the directory) *)
+let find l name = match Hashtbl.find_all l.by_name (String.lowercase_ascii name) with
+  | [] -> None
+  | [ e ] -> Some e
+  | e :: es -> Some (List.fold_left (fun a b -> if b.slot < a.slot then b else a) e es)
 
 let entry_dir e = if e.first = 0 then root else Chain e.first
 
@@ -484,10 +561,10 @@ let short_alias l name =
     Buffer.contents b in
   let base = clean base 6 and ext = clean ext 3 in
   let base = if base = "" then "FILE" else base in
-  (* the aliases taken, in a table (decoded): a list searched for each try
+  (* the aliases taken, in a table: a list searched for each try
      made the 5000 man pages of a folder (openssl's) cost billions of
      comparisons (mynos-35jc) *)
-  let taken = (decoded l).shorts in
+  let taken = l.shorts in
   let alias base n =
     let tail = "~" ^ string_of_int n in
     let b = String.sub base 0 (min (String.length base) (8 - String.length tail)) ^ tail in
@@ -506,7 +583,7 @@ let short_alias l name =
                  ^ Printf.sprintf "%04X" (Hashtbl.hash name land 0xFFFF) in
     match free hashed 1 max_int with Some raw -> raw | None -> raise (Status no_space)
 
-(* free consecutive slots in a directory, growing it if needed *)
+(* the first k free slots in a row, the directory grown if there are none *)
 let rec free_slots l k =
   let n = slots l in
   let free i = let b = u8 l.data (32 * i) in b = 0 || b = 0xE5 in
@@ -514,15 +591,27 @@ let rec free_slots l k =
     if i >= n then None
     else if free i then (if run + 1 = k then Some (i - k + 1) else scan (i + 1) (run + 1))
     else scan (i + 1) 0 in
-  match scan 0 0, l.dir with
-  | Some s, _ -> (l, s)
+  match scan l.from.(k) 0, l.dir with
+  | Some s, _ -> s
   | None, Root16 -> raise (Status no_space)
   | None, Chain _ ->
+    l.from.(k) <- max l.from.(k) (n - k + 1);
     let c = alloc_cluster () in
     zero_cluster c;
-    set_fat (List.nth l.clus (List.length l.clus - 1)) c;
+    set_fat l.clus.(Array.length l.clus - 1) c;
     flush_fat ();
-    free_slots (load l.dir) k
+    l.clus <- Array.append l.clus [| c |];
+    l.data <- Bytes.cat l.data (Bytes.make cluster_bytes '\000');
+    free_slots l k
+
+(* the first k free slots, at s, are taken: no longer run begins before their end *)
+let slots_taken l s k =
+  for j = 1 to longest_run do
+    if j >= k || (l.from.(j) >= s && l.from.(j) < s + k) then l.from.(j) <- max l.from.(j) (s + k)
+  done
+(* slots free from s on: a run may begin with those before them *)
+let slots_freed l s =
+  for j = 1 to longest_run do l.from.(j) <- min l.from.(j) (max 0 (s - j + 1)) done
 
 (* write an entry (and its long name) for name in directory d *)
 let add_entry ?(renaming = -1) d name attr first =
@@ -533,7 +622,7 @@ let add_entry ?(renaming = -1) d name attr first =
   (* the entry being renamed does not count: a new name that differs only
      in case is still that file's *)
   if List.exists (fun e -> e.slot <> renaming)
-      (Hashtbl.find_all (decoded l).by_name (String.lowercase_ascii name)) then
+      (Hashtbl.find_all l.by_name (String.lowercase_ascii name)) then
     raise (Status exists);
   let raw, flags, lfn =
     match fits_short name with
@@ -546,8 +635,8 @@ let add_entry ?(renaming = -1) d name attr first =
       List.iteri (fun i u -> padded.(i) <- u) units;
       if List.length units < 13 * n then padded.(List.length units) <- 0;
       (short_alias l name, 0, List.init n (fun k -> Array.sub padded (13 * k) 13)) in
-  let l, s = free_slots l (List.length lfn + 1) in
-  let b = l.data in
+  let s = free_slots l (List.length lfn + 1) in
+  let b = l.data in                            (* (it may have grown) *)
   let short_off = 32 * (s + List.length lfn) in
   Bytes.fill b short_off 32 '\000';
   Bytes.blit_string raw 0 b short_off 11;
@@ -572,11 +661,15 @@ let add_entry ?(renaming = -1) d name attr first =
   set_u16 b (short_off + 24) date;
   set_u16 b (short_off + 26) (first land 0xFFFF);
   store_range l (32 * s) (short_off + 31);
+  slots_taken l s (n + 1);
+  if l.tidy then List.iter (indexed l) (decode b s (s + n + 1)) else forget_dir d;
   s + n
 
 (* mark an entry and its long name entries deleted *)
 let delete_entry d e =
   let l = load d in
+  unindexed l e;
+  slots_freed l e.first_slot;
   for i = e.first_slot to e.slot do set_u8 l.data (32 * i) 0xE5 done;
   store_range l (32 * e.first_slot) (32 * e.slot + 31)
 
@@ -703,6 +796,7 @@ let update_entry (f : file) =
     set_u16 l.data (off + 22) time;
     set_u16 l.data (off + 24) date;
     set_u16 l.data (off + 18) date;
+    refresh l f.fslot;
     store_sector l off
   end
 
@@ -898,6 +992,7 @@ let do_mkdir name =
   let parent_cluster = match d with Chain p when p <> root_cluster -> p | _ -> 0 in
   dot 0 ".          " c;
   dot 32 "..         " parent_cluster;
+  forget_dir (Chain c);
   write_cluster c b;
   flush_fat ();
   (try ignore (add_entry d last attr_dir c)
@@ -911,10 +1006,12 @@ let remove name ~want_dir =
     let dir = e.attr land attr_dir <> 0 in
     if want_dir && not dir then raise (Status not_dir);
     if (not want_dir) && dir then raise (Status is_dir);
-    if dir && entries (load (entry_dir e)) <> [] then raise (Status not_empty);
+    if dir && Hashtbl.length (load (entry_dir e)).by_slot > 0 then raise (Status not_empty);
     (match opened d e.slot with
      | Some f -> delete_entry d e; take_name f
-     | None -> delete_entry d e; forget_ident d e.slot; free_chain e.first);
+     | None -> delete_entry d e; forget_ident d e.slot;
+       if dir then forget_dir (entry_dir e);
+       free_chain e.first);
     flush_fat ()
 
 (* rename (or move) an entry; an existing file of the new name goes *)
@@ -948,11 +1045,12 @@ let do_rename name target =
       let slot = add_entry ~renaming:(if d = d2 then e.slot else -1) d2 last2 e.attr e.first in
       let l = load d2 in
       set_u32 l.data (32 * slot + 28) e.size;
+      refresh l slot;
       store_sector l (32 * slot + 28);
       (* the old entry, by its place: by name (case-insensitive) a rename
          that changes only the case would find the new one, delete it, and
          lose the file (mynos-qaw) *)
-      let e = match List.find_opt (fun x -> x.slot = e.slot) (entries (load d)) with
+      let e = match Hashtbl.find_opt (load d).by_slot e.slot with
         | Some e -> e | None -> raise (Status not_found) in
       delete_entry d e;
       (* (the file is the same at its new place: its number with it, and
@@ -1065,6 +1163,7 @@ let set d slot (c : Fs.change) =
       set_u16 b (off + 22) time;
       set_u16 b (off + 24) date
     end;
+    refresh l slot;
     store_sector l off
   end
 
@@ -1129,7 +1228,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
     if owing () && changes q then Fs.fail Fs.io;
     let answer : a = try
       (match q with
-       | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _
+       | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _ | Fs.Wait _
        | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
        | Fs.Lend _ | Fs.Lent _ | Fs.Fstat _ -> ()
        | _ ->
@@ -1163,16 +1262,21 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
       | Fs.Rmdir name -> remove name ~want_dir:true
       | Fs.Rename (name, target) -> do_rename name target
       | Fs.Space ->
-        (* the clusters, and those the FAT says are free *)
-        let free = ref 0 in
-        for c = 2 to clusters + 1 do if get_fat c = 0 then incr free done;
-        (clusters * (cluster_bytes / 512) / 2, !free * (cluster_bytes / 512) / 2)
+        (* the clusters, and those the FAT says are free (counted once:
+           set_fat keeps the count) *)
+        if !free_count < 0 then begin
+          let free = ref 0 in
+          for c = 2 to clusters + 1 do if get_fat c = 0 then incr free done;
+          free_count := !free
+        end;
+        (clusters * (cluster_bytes / 512) / 2, !free_count * (cluster_bytes / 512) / 2)
       | Fs.Truncate (fd, size) ->
         let f = owned (r ~fd ()) in
         if not f.writable then raise (Status denied);
         elsewhere f;
         truncate f size
       | Fs.Ready fd -> ignore (owned (r ~fd ())); Fs.can_read + Fs.can_write
+      | Fs.Wait _ -> raise (Status invalid)               (* (tmpfs's pipes') *)
       | Fs.Share (fd, own) ->
         let f = owned (r ~fd ()) in
         let n = !next_fd in
@@ -1225,7 +1329,10 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
         reply
     with
     | Status st -> Fs.fail st
-    | Invalid_argument e -> Mynos.log ("fatfs: " ^ e); Fs.fail Fs.invalid in
+    (* (stopped midway: the directories are read again) *)
+    | Invalid_argument e -> Hashtbl.reset loaded_dirs; Mynos.log ("fatfs: " ^ e); Fs.fail Fs.invalid
+    | (Out_of_memory | Stack_overflow | Not_found | Failure _) as e -> Hashtbl.reset loaded_dirs; raise e in
+    if checking && changes q then check_dirs ();
     if Sectors.owes sectors > 0 && (ignore (owing ()); answers_for q) then Fs.fail Fs.io;
     answer }
 

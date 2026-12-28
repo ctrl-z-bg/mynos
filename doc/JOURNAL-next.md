@@ -6324,3 +6324,112 @@ the range that the container keeps for them. Now each test and disk has ten in a
 
 **Lesson.** Before making a slow thing faster, look whether it works or waits: what waits can be
 done side by side.
+
+## 2026-12-28 — A check of SDL 3's single buffer that the old driver passed (mynos-7wqy.46)
+
+**Symptom.** The first form of `sdl3test --pattern` (a pattern drawn in pieces on the window's
+surface, the screen read back) found the screen right on the driver before e64b9fac too, the one
+whose double buffer had DOSBox-X's text half old. Only its second check, the pixels' address,
+failed there.
+
+**Diagnosis.** The program asked SDL for the window's surface again after each show, as SDL 3's
+own programs do: the old driver gave it the other buffer, with the changes copied over, and what
+it drew was shown. An SDL 2 program through sdl2-compat keeps the first address and draws there
+for ever: on the old driver, into the buffer not shown.
+
+**Fix.** The pattern's last pieces (20 cells, each shown alone) are drawn on a surface made on
+the pixels' first address (`SDL_CreateSurfaceFrom`). On the old driver 20 cells of 192 come out
+old; on today's all are right, and the address is the same over the 63 shows.
+
+**Lesson.** A check of a fix does what the program that broke did: first tried on the code
+before the fix, to see it fail.
+
+## 2026-12-28 — A folder decoded again for each new file (mynos-kn86)
+
+**Symptom.** `pkg install python313` on a FAT disk took minutes: openssl alone 157 s (6204 names
+in two folders), 21 on ext2.
+
+**Cause.** After mynos-35jc fatfs kept a folder's decoded entries, but trusted them only if the
+folder's bytes, read again and compared whole, were the same; and every new file changes them, up to
+three times (its entry, its size, its mode). So each file cost the whole folder: read,
+compared, copied, decoded.
+
+**Repair.** The folder is kept as it is on the disk with its entries by slot, by name and by
+short name, and each change goes to the disk, to the bytes and to the tables at once. The free
+slots are looked for from where a run may first begin, one bound for each length. The disk is the
+same as before, first fit included; a folder kept can be forgotten at any time. openssl 12 s, db4 9.
+
+**How it is held.** The comparison thrown away was also a safety: nothing had to be right but the
+bytes. In its place, `FATFS_CHECK=1` reads each folder again after each change and compares all; the
+suite does it over 500 random changes, on FAT16 and FAT32, and on disks that refuse writes
+(tests/ext2/shaky.py; 50 places tried by hand). Four errors put in on purpose
+(a size not refreshed, free slots forgotten, a bound too far, a short name left) were all said.
+
+**Lesson.** A cache checked by reading what it caches saves the decoding, not the reading. It
+is right by construction, if all the changes pass through one door, or it is not a cache.
+
+## 2026-12-28 — A dry run that took euterpe out (mynos-uu03)
+
+**Symptom.** The dry run of index-2.1.json made again with the categories said `euterpe bytecode
+0.5.2 -> -`: a package no one had touched, gone from the index.
+
+**Diagnosis.** For a generation of the hierarchy without /disk (2.1), pkg-publish.sh takes the
+bytecode packages from PKG_SRC's index.json alone. I had given it a copy of the clone's index.json,
+1.0's list, as the script's own comment said for publishing "the bytecode ones as they were": the
+bytecode packages only 2.1 has (euterpe 0.5.2) were not in it.
+
+**Fix.** PKG_SRC's index.json made from index-2.1.json's bytecode entries; the dry run then changed
+the pkgsrc entries' two category fields and the list's last category, and nothing else (108
+entries, the same order, names, versions, URLs and hashes, checked entry by entry). The comment now
+says what to give for 2.1.
+
+**And a guard** (the next session's review). Every publication is a dry run first, and an index
+that would lose a package of the previous one stops it, its names said, unless REMOVE names them.
+By name alone it did not see euterpe, whose native entry stays: by name and kind it does (the wrong
+PKG_SRC now stops on euterpe and pdf), a change between native and pkgsrc aside.
+
+**Lesson.** A dry run is read whole before a publication: one line out of fifty-eight was the one
+that mattered.
+
+## 2026-12-28 — A request that crosses a close (mynos-r0g0.2)
+
+**Found** writing down the bridge's protocol, with a test that speaks it by hand. A second request
+on a channel had no answer and no error: only a close.
+
+**Cause.** Half the services take one request for a channel and free it after the answer
+(`Ipc.serve`), the others go on (`serve_sessions`); the description does not say which. On one machine
+the kernel refuses a message to a channel whose other end is gone, and the caller knows that it was
+not delivered. Between two machines it has left already, and the bridge dropped it in silence.
+
+**Repair.** The close says how many of the channel's messages were taken; one that was not may be
+sent again, the others not. The Python library opens a channel for each call, as `Ipc.call` does.
+
+**And its own mistake**, seen by session next in review: the count was made after the message was
+given. A service that acts and frees the channel at once could have it closed with the old count: done,
+and said not to be taken. It never showed in 2400 tries; with a pause of 3 ms put there on
+purpose, 400 times of 400, by the bridge and through a user's helper. Counted before now, and
+taken back if the message could not be given: too many is safe, too few is not.
+
+**Lesson.** "Never sent twice" needs that somebody says what was not delivered. And a protocol
+written down shows what its two only programs had agreed on without a word.
+
+## 2026-12-28 — A proof signed for whoever asked, and six digits that prove nothing (mynos-r0g0.2)
+
+Both seen by session next, in review of the bridge's other side for Linux.
+
+**The proof.** The connecting side signs the challenge, the challenger's key in it, so that a proof given to
+one machine is worth nothing to another. That holds only if the key is looked at. With none known
+(a login of a person's own; in ipcd, a peers line of phase 1) it signed for any: a machine one logs in to
+could pass on another's challenge and be taken there for us. Now: no key known, no proof; in ipcd,
+for a line without a key, the key that SSH's known_hosts has for that address.
+
+**The pairing's code.** `ipc trust` shows six digits made from the two public keys. Who stands between chooses the
+keys they show: some 1200 tries for each side, 2 ms with random bytes in place of keys, and the two
+screens agree. It was so since phase 1b. A proposal is in doc/decisions/ipc-link.md, section 7: each side
+bound by a hash before it sees the other's number. Nothing changed yet.
+
+**Found on the way.** A test of the library failed twice in forty runs: the thread that wrote found the pipe broken
+and said so, over the reason that the reading thread was about to give. Now it waits for it.
+
+**Lesson.** A signature says who signed, not for whom, unless who signs looks. And a short code compared by
+persons needs that nobody could choose their part after seeing the others'.

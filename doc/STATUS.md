@@ -5920,3 +5920,56 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-28** — (branch `two-faster`) The users' tests are a lane of the suite's own, `l`, the
   longest first and up to 8 at a time (`USERS_AT_ONCE`; 3 on a PC): 287 s for 699 on the i386
   with KVM, 737 for 1813 on AArch64 (mynos-dp1l, super6k). The tests themselves wait as before.
+- **2026-12-28** — (branch `last-homes`) A package's configuration for a home goes in the home of
+  who installs, whatever its name (mynos-t6ra.16, doc/decisions/users.md); DOSBox, the only one
+  with one, makes each user's own and their C:, `~/dos`, at the first start (revision 2, not published).
+  tests/users/pkghome.py; ports/dosbox/users.py by hand (i386, FAT and ext2).
+- **2026-12-28** — SDL 3's driver on the single buffer checked (mynos-7wqy.46): `sdl3test --surface`
+  and SDL's testsprite (a renderer) in ports/sdl3/check.sh on x86-64, as before; the suite's
+  sec_sdl3 (lane f, x86-64, where SDL 3 is built; tools/build-x86_64.sh puts sdl3test in the tree):
+  `sdl3test --pattern` drawn in pieces on the surface, the screen read back whole, the pixels'
+  address kept. It fails on the driver before e64b9fac, passes on today's.
+- **2026-12-28** — (branch `fat-folders`) fatfs keeps a folder with its entries indexed, and changes
+  them one by one, not decoded again after each change (mynos-kn86). x86-64, KVM, a FAT32 of
+  256 MB: openssl installs in 12 s, 157 before; db4 in 9, 52 before (ext2: 21 and 12). The disk's
+  format and the order of the writes are as before. tests/fat: 500 changes at random, the
+  tables compared with the disk after each (`FATFS_CHECK=1`).
+- **2026-12-28** — ahcid writes a PC's own SATA disk, only when the administrator names it
+  (mynos-85gq, the installer): `WRITE DMA EXT` of up to 32 sectors, `FLUSH CACHE EXT` for
+  block/1's flush, polled as its reads. A write is refused, `denied: ahci0 is read only: no
+  /etc/drivers/ahciwrite` (or `... this disk's serial is not in /etc/drivers/ahciwrite`), unless a
+  line of `/etc/drivers/ahciwrite` is the disk's serial from IDENTIFY DEVICE: an installer stick
+  made for one machine never writes another's disk. Read at each write (an allowance kept one
+  second), `/etc/drivers` only; model and serial in the start-up log line and the description;
+  the first write of a start said in the log; until a write is allowed only IDENTIFY and reads
+  reach the disk. init flushes ahci0 before the power goes. tests/users/ahciwrite.py (lane k, the
+  PC's): a blank disk on QEMU's AHCI with its serial set, QEMU's trace counting the commands that
+  reach it; i386 and x86-64, FAT and ext2. Real disks: not tried.
+- **2026-12-28** — pkgsrc's packages in categories (mynos-uu03, Cesare): ports/pkgsrc/categories (the
+  table, by name and by pkgsrc's category) and ports/pkgsrc/set (the packages asked for, which
+  build-set.sh builds); the rest in Libraries, index-2.1.json's last category; `pkgsrc_category` in
+  each entry, found by the search, shown in Packages' sheet; Libraries closed at first.
+  pkg-publish.sh's `PKGSRC_INDEX_ONLY=1`: the index alone again, the release untouched; every
+  publication a dry run first, and an index that would lose a package (by name and kind) stops it
+  unless REMOVE names it. zlib in Libraries, by name.
+- **2026-12-28** — (branch `pkg-room`) pkg says the room a package and what it needs take before
+  the first download, and stops there if the disk has not got it (mynos-k760): the index's
+  archives have `installed` and `links` (KB; tools/pkg-room.sh, both builders). What is
+  published does not have them yet: there pkg says only what there is to download. The Packages
+  window shows a package's. tests/pkgbig, i386, FAT and ext2.
+- **2026-12-28** — The native `dosbox` is out of MyNOS 2.1's packages, pkgsrc's `dosbox-x` in its
+  place (Cesare; mynos-sn31, mynos-packages 56b8d51). Tried as published, x86-64: it installs
+  and runs; no C: by itself: the folder on its command line is C:, `dosbox-x -fastlaunch ~/dos`
+  (Cesare: enough so, the package stays as it is).
+- **2026-12-28** — (branch `pymynos-remote`) The bridge's protocol between machines, mynos-ipc/1,
+  is written down (doc/decisions/ipc-link.md, mynos-r0g0.2) and has what two versions need: each
+  side says its abilities after the hello, one of another version is told why, a close says how
+  many messages were taken, a key may prove itself by `ssh-keygen -Y sign`. With an ipcd of before
+  it works as it did. tests/ipc/link.py speaks it from Linux by hand (lane f).
+- **2026-12-28** — (branch `pymynos-remote`) The Python library's transport from Linux
+  (mynos-r0g0.2): `python/mynos/_link.py`, the connecting side of mynos-ipc/1, and `_ssh.py`,
+  through the user's own ssh; keys never read if ssh-keygen can sign with them. 3 ms a call on
+  super6k, a MyNOS in QEMU (i386, KVM). Pairing from Linux too (`_pair.py`: the code compared on
+  the two screens; ipcd takes ssh-keygen's signature in the datagrams). Tried between Linux and
+  QEMU only, by address; a broadcast on a real network not yet. python/tests/test_link.py,
+  tests/ipc/pylink.py (lane f).

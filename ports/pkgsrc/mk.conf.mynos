@@ -26,6 +26,19 @@ NATIVE_CC:=		/t/native/gcc	# (tooldir.sh's: the build machine's own linker first
 NATIVE_CXX:=		/t/native/g++
 READLINE_DEFAULT=	editline	# readline has info files: install-info:run is not cross
 PKG_OPTIONS.curl=	-idn	# libidn2 has info files (install-info:run)
+# a MyNOS program run while a package builds (DPF's lv2_ttl_generator,
+# which loads the plugins just built to write their TTL): musl's loader,
+# MyNOS's libc answered by musl's (tooldir.sh's run/), the cross root's
+# libraries. The i386's runs on an x86-64 build machine too; AArch64's
+# would need qemu-user (mynos-dchy.42)
+MYNOS_MUSL.x86_64=	/opt/cross/x86_64-linux-musl/lib
+MYNOS_MUSL.i386=	/opt/cross/i686-linux-musl/lib
+MYNOS_RUN=	${MYNOS_MUSL.${CROSS_MACHINE_ARCH}}/libc.so --library-path ${TOOLDIR}/run:${MYNOS_MUSL.${CROSS_MACHINE_ARCH}}:${CROSS_DESTDIR}${CROSS_LOCALBASE}/lib
+# the audio packages (Euterpe's plugins, mynos-dchy.42): no JACK, no
+# Fortran (fftw: cross Fortran with libtool is NYI), no docs or GTK2 (lv2)
+PKG_OPTIONS.zam-plugins=	-jack
+PKG_OPTIONS.fftw=	-fftw-fortran
+PKG_OPTIONS.lv2=	-doc -gtk2
 .if ${MYNOS_SHARED:Uyes} != "no"
 OPENSSL_HOST.MyNOS-x86_64=	linux-x86_64 no-afalgeng	# OpenSSL s own target names; no AF_ALG (Linux s kernel crypto sockets)
 OPENSSL_HOST.MyNOS-i386=	linux-elf no-afalgeng
@@ -34,6 +47,14 @@ OPENSSL_HOST.MyNOS-aarch64=	linux-aarch64 no-afalgeng
 OPENSSL_HOST.MyNOS-x86_64=	linux-x86_64 no-shared no-module	# OpenSSL s own target names; static, providers inside libcrypto
 OPENSSL_HOST.MyNOS-i386=	linux-elf no-shared no-module
 OPENSSL_HOST.MyNOS-aarch64=	linux-aarch64 no-shared no-module
+.endif
+.if ${PKGPATH:U} == "audio/zam-plugins"
+# DPF's TTL generator run through MYNOS_RUN (above)
+SUBST_CLASSES+=		mynosgen
+SUBST_STAGE.mynosgen=	pre-build
+SUBST_MESSAGE.mynosgen=	Running DPF's TTL generator through musl's loader.
+SUBST_FILES.mynosgen=	dpf/utils/generate-ttl.sh
+SUBST_SED.mynosgen=	-e 's,"$$GEN" "./$$FILE",${MYNOS_RUN} "$$GEN" "./$$FILE",'
 .endif
 .if ${PKGPATH:U} == "devel/git-base"
 # answers to the tests configure would run on MyNOS (musl, libmynos)

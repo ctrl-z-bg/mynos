@@ -4717,3 +4717,18 @@ for the data. Questions belong to the terminal.
   of its own that read `HOME`, with `/home/user` when there is none.
 - **What stays the same:** files kept before are found, since both names are the
   same folder; a project of Euterpe's with the old paths in it opens.
+
+## 2026-12-28 — DOSBox for the second user (mynos-t6ra.16)
+
+**Symptom.** DOSBox's configuration and its C: were put in place by `pkg install`, in one
+home. Another user who typed `dosbox` got DOSBox's own defaults, and no C:.
+
+**Cause.** From the days of one user: what is each person's was made when the package came, and
+not when the person did.
+
+**Repair.** `dosbox-firststart.patch`: without a configuration in `~/.dosbox`, the package's is
+copied there, with `~/dos`; what is there stays. It mounts `~/dos`, which DOSBox resolves
+itself. pkg does not do it for all: as the system it would write in homes where a
+user may have left a link. Tried with two users, each writing a file on their C:.
+
+**Lesson.** An installation is the machine's; what is a person's is made at that person's first start.

@@ -26,6 +26,12 @@
      pkg check NAME            whether an installed package's native programs
                                are for this MyNOS; if not, it says so (sh
                                asks when one has crashed)
+     pkg check [-o]            every installed package: bytecode, optimized
+                               or native, and whether its native programs
+                               are there and this MyNOS's (generation,
+                               processor); -o: each bytecode or optimized one
+                               also compiled, nothing installed: whether
+                               pkg optimize would work with this ocamlopt
      pkg boot                  at the first boot of a card the imager made, the
                                packages it put on the card (/usr/local/pkg/firstboot);
                                pkg upgrade if /usr/local/pkg/autoupgrade is there
@@ -113,15 +119,6 @@ let copy_file src path =
             | 0 -> ()
             | n -> output oc piece 0 n; go () in
           go ()))
-
-(* the space free on the disk of a folder, in KB; none said: None *)
-let free_kb dir =
-  match
-    let service, _, _ = Mount.call (Mount.Resolve dir) in
-    Fs.call (Fs.connect service) Fs.Space
-  with
-  | _, free -> Some free
-  | exception _ -> None
 
 (* {1 Archives on their way}
 
@@ -1162,6 +1159,26 @@ let run_script name version ~old file =
 
 (* {1 Native packages} *)
 
+(* the home of who installs: HOME; without it (the system's: the first boot of a
+   card, a package asked for by who is no administrator), the first user's. Not the
+   home of who asked: the system writes nothing where another user may have put a link *)
+let home () = match Sys.getenv_opt "HOME" with
+  | Some h when String.starts_with ~prefix:"/home/" h -> h
+  | _ ->
+    match Users.parse (read "/etc/users") with
+    | u :: _, _ -> u.Users.e_home
+    | [], _ | exception _ -> (List.hd Users.default).Users.e_home
+
+(* where a configuration goes: "/home/user/X" in a package is X in the home of who
+   installs, whatever its name (the format's from before the users; "~/X" too) *)
+let config_dest dest =
+  let old = "/home/user/" in
+  let under p = String.sub dest (String.length p) (String.length dest - String.length p) in
+  if String.starts_with ~prefix:old dest then Some (Filename.concat (home ()) (under old))
+  else if String.starts_with ~prefix:"~/" dest then Some (Filename.concat (home ()) (under "~/"))
+  else if String.starts_with ~prefix:"/etc/" dest && not (String.starts_with ~prefix:"/etc/secrets/" dest) then Some dest
+  else None
+
 (* its commands and configuration, once its files are in dir *)
 let install_native name pkgsrc dir m =
   if m.binaries <> [] then mkdir_p bin;
@@ -1180,14 +1197,14 @@ let install_native name pkgsrc dir m =
         (Printf.sprintf "%s%s\n" (if script then "#!" else "#!!")
            (String.concat " " (path :: args)))) m.binaries;
   (* a configuration: where its programs look, if not there yet (the
-     user's own stays); only in /etc (the machine's) or /home/user (the
-     user's: a program's dot file), not /etc/secrets (mynos-ewyy.2) *)
+     user's own stays); only in /etc (the machine's) or the home of who
+     installs (a program's dot file), not /etc/secrets (mynos-ewyy.2). The
+     other users' the program makes itself, when they first start it *)
   List.iter (fun (f, dest) ->
       inside name "config" f;
-      if not (String.starts_with ~prefix:"/etc/" dest || String.starts_with ~prefix:"/home/user/" dest)
-         || String.starts_with ~prefix:"/etc/secrets/" dest
-         || List.mem ".." (String.split_on_char '/' dest) then
-        fail "%s: config: not a place in /etc or /home/user: %s" name dest;
+      let dest = match config_dest dest with
+        | Some d when not (List.mem ".." (String.split_on_char '/' dest)) -> d
+        | _ -> fail "%s: config: not a place in /etc or in a home: %s" name dest in
       if not (Sys.file_exists dest) then begin
         mkdir_p (Filename.dirname dest);
         write dest (read (Filename.concat dir f))
@@ -1213,6 +1230,45 @@ let check_runs name =
     end in
   ignore (go [] name)
 
+(* what an installed package leaves free if it goes, in KB: its folder, its files
+   elsewhere *)
+let kb_there name =
+  kb_of (Filename.concat root name)
+  + (match plist_of (read (pkgsrc_meta name)) with
+      | pl -> List.fold_left (fun n f -> n + kb_of (Filename.concat pl.cwd f)) 0 pl.files
+      | exception (Sys_error _ | Fail _) -> 0)
+  + (match manifest name with
+      | Some m -> List.fold_left (fun n f -> n + kb_of (Filename.concat bin f)) 0 (bin_files m)
+      | None -> 0)
+
+(* before the first download: the room [name] and what it needs take, said if
+   they are more than one; refused, with nothing done, if the disk has not got it
+   (python313 stopped at its twelfth package, after minutes: mynos-k760) *)
+let look_for_room name =
+  let todo = to_install (index ()) name in
+  match free_kb root with
+  | None -> ()
+  | Some free ->
+    let kb, known = room_of ~copies:(copies_links root) todo in
+    let download = List.fold_left (fun n (e : entry) -> n + e.size / 1024) 0 todo in
+    let others = List.length todo - 1 in
+    let least = if known then "about " else "at least " in
+    (* (the last one's archive is there until its files are) *)
+    let last = if local_repository (base ()) then 0
+      else match List.rev todo with e :: _ -> e.size / 1024 | [] -> 0 in
+    if kb + last > free
+    && kb + last > free + List.fold_left (fun n (e : entry) -> if installed e.name = None then n else n + kb_there e.name) 0 todo then
+      fail "%s: no room for it%s: %s%s, the disk has %s free. Nothing was installed" name
+        (match others with 0 -> "" | 1 -> " and the package it needs" | n -> Printf.sprintf " and the %d packages it needs" n)
+        least (kb_text (kb + last)) (kb_text free);
+    if others > 0 then
+      (* (what they take only if the index says it of all: "at least" would be far
+         from it) *)
+      if known then
+        say "pkg: %s and %d more: %s to download, about %s on the disk, which has %s free\n%!" name others
+          (kb_text download) (kb_text kb) (kb_text free)
+      else say "pkg: %s and %d more: %s to download, the disk has %s free\n%!" name others (kb_text download) (kb_text free)
+
 (* [name] and the packages it needs, not yet installed in the index's
    version, those it needs first. [why]: asked for by its name, upgraded,
    or (with a [chain]) needed by another: marked so (Pkgdb.auto), unless it
@@ -1220,7 +1276,7 @@ let check_runs name =
 let rec install ~source ?(chain = []) ?(why = `Asked) name =
   if List.mem name chain then
     fail "%s: the packages need each other (%s)" name (String.concat ", " (List.rev chain));
-  if chain = [] then check_runs name;
+  if chain = [] then (check_runs name; look_for_room name);
   let e = find name in
   List.iter (fun d ->
       match installed d with
@@ -1268,16 +1324,7 @@ and put_in_place ~source ~why (e : entry) archive hash =
   (* what may refuse it, before an older version goes: another package's
      files (pkgsrc's), or its commands a pkgsrc package's files *)
   let pkgsrc = pkgsrc_owners () in
-  (* (what the older version leaves free: its folder, its files elsewhere) *)
-  let old_kb () =
-    kb_of dir
-    + (match plist_of (read (pkgsrc_meta name)) with
-        | pl -> List.fold_left (fun n f -> n + kb_of (Filename.concat pl.cwd f)) 0 pl.files
-        | exception (Sys_error _ | Fail _) -> 0)
-    + (match manifest name with
-        | Some m -> List.fold_left (fun n f -> n + kb_of (Filename.concat bin f)) 0 (bin_files m)
-        | None -> 0) in
-  room_for e archive ~old:old_kb;
+  room_for e archive ~old:(fun () -> kb_there name);
   if old <> "" then look_through e archive;
   let checked =
     if e.pkgsrc then Some (pkgsrc_check e archive (native_owners ()))
@@ -1667,6 +1714,80 @@ let check name =
       raise (Fail (Printf.sprintf "%s was built for MyNOS %s and does not run on this one: pkg upgrade"
                      name g))) (outdated name)
 
+(* an ELF file's processor (its header's e_machine), or None: not one *)
+let elf_machine path =
+  match In_channel.with_open_bin path (fun ic -> really_input_string ic 20) with
+  | h when String.sub h 0 4 = "\127ELF" ->
+    (match Char.code h.[18] lor (Char.code h.[19] lsl 8) with
+     | 3 -> Some "i386" | 62 -> Some "x86_64" | 183 -> Some "aarch64"
+     | n -> Some (Printf.sprintf "processor %d" n))
+  | _ -> None
+  | exception (Sys_error _ | End_of_file) -> None
+
+(* pkg optimize's compilation tried, nothing installed: its programs
+   compiled into /tmp and deleted; None, or why it fails (ocamlopt's own
+   messages are shown as it compiles) *)
+let try_optimize name (m : Pkgdb.manifest) =
+  match ocamlopt () with
+  | None -> Some "no native compiler here: pkg install ocamlopt"
+  | Some _ ->
+    let dir = Filename.concat (Filename.concat root name) "src" in
+    try
+      choose_variants dir m.variants;
+      List.iter (fun (p : Pkgdb.program) ->
+          let target = Filename.concat "/tmp" ("pkg-check-" ^ Filename.basename (native_file p)) in
+          Fun.protect ~finally:(fun () -> if Sys.file_exists target then remove_file target)
+            (fun () -> compile_native dir p.sources m.libraries target)) m.progs;
+      None
+    with Fail msg | Sys_error msg -> Some msg
+
+(* pkg check: every installed package, a line each: its version, its kind
+   (bytecode; optimized: pkg optimize compiled it here; native: a native
+   package; pkgsrc's), and what is wrong with its native programs, if
+   anything: made for another generation (pkg upgrade makes them again),
+   or a program missing or not this processor's; with [compile] each
+   bytecode or optimized one compiled too (try_optimize) *)
+let check_all ~compile =
+  let names = installed_names () in
+  let wrong = ref 0 in
+  List.iter (fun name ->
+      Option.iter (fun (v, how) ->
+          let problems = ref [] in
+          let add fmt = Printf.ksprintf (fun s -> problems := s :: !problems) fmt in
+          Option.iter (fun g -> add "made for MyNOS %s, not this one: pkg upgrade" g) (outdated name);
+          let program path = match elf_machine path with
+            | Some a when a = machine () -> ()
+            | Some a -> add "%s: %s code" (Filename.basename path) a
+            | None -> add "%s: %s" (Filename.basename path)
+                        (if Sys.file_exists path then "not native code" else "missing") in
+          let m = manifest name in
+          let kind = match m with
+            | _ when String.length how >= 6 && String.sub how 0 6 = "pkgsrc" -> "pkgsrc"
+            | Some m when m.native_kind ->
+              List.iter (fun (_, p, _, _) -> program (Filename.concat (Filename.concat root name) p)) m.binaries;
+              "native"
+            | Some m when native name ->
+              List.iter (fun p -> program (Filename.concat bin (native_file p))) m.progs;
+              "optimized"
+            | Some m when m.progs = [] -> "data"
+            | Some _ -> "bytecode"
+            | None -> how in
+          let tried = compile && (kind = "bytecode" || kind = "optimized") in
+          (match m with
+           | Some m when tried ->
+             say "pkg: %s: compiling to try (nothing installed)\n%!" name;
+             (match try_optimize name m with
+              | None -> ()
+              | Some why -> add "pkg optimize would fail: %s" why)
+           | _ -> ());
+          if !problems <> [] then incr wrong;
+          say "%-12s %-10s %-9s %s\n%!" name v kind
+            (if !problems = [] then (if tried then "ok, compiles" else "ok")
+             else String.concat "; " (List.rev !problems))) (installed name)) names;
+  if names = [] then say_line "pkg: no package is installed"
+  else if !wrong = 0 then say "pkg: %d packages, all as they should be\n" (List.length names)
+  else fail "%d of %d packages with something wrong (above)" !wrong (List.length names)
+
 let info name =
   let e = find name in
   say "%s %s\n%s\nlicence: %s\narchive: %s, %d bytes%s\nbuilt on MyNOS %s\n"
@@ -1702,7 +1823,7 @@ let info name =
   | None -> say_line "not installed"
 
 let usage () =
-  prerr_endline "usage: pkg list [-i | -c CATEGORY] | categories | search WORD | info NAME | install [-s] NAME... | remove [-f] NAME... | optimize [-u | -f] NAME... | use SERVICE [PROVIDER] | update | upgrade | check NAME";
+  prerr_endline "usage: pkg list [-i | -c CATEGORY] | categories | search WORD | info NAME | install [-s] NAME... | remove [-f] NAME... | optimize [-u | -f] NAME... | use SERVICE [PROVIDER] | update | upgrade | check [-o | NAME]";
   exit 2
 
 let () =
@@ -1738,6 +1859,8 @@ let () =
     | [ "update" ] -> update ()
     | [ "upgrade" ] -> upgrade ()
     | [ "boot" ] -> boot ()
+    | [ "check" ] -> check_all ~compile:false
+    | [ "check"; "-o" ] -> check_all ~compile:true
     | [ "check"; name ] -> check name
     | [ "search"; word ] -> search word
     | _ -> usage ());

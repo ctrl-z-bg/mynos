@@ -196,6 +196,7 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `clipboard` | `services/clipboard/clipboard_service.ml` | OCaml | — | `start` | clipboard/1: `get`, `set` (a text), `get_item`, `set_item` (a text, files or a PNG picture), `history`, `choose`, `forget` (what was copied before: 20 things, 8 MB) |
 | `ata0` | `services/ata/ata.ml` | OCaml | io | `driver` | block/1 |
 | `vblk0` | `services/virtio/vblkd.c` | C | io | `driver` | block/1 (a virtio disk, E.8) |
+| `ahci0` | `services/ahci/ahcid.c` | C | io | `driver` | block/1 (a PC's SATA disk, read only unless `/etc/drivers/ahciwrite` names it, E.8) |
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |
 | `ext2-DEVICE` | `services/ext2/ext2fs.ml` | OCaml | — | fatfs, when an ext2 drive comes | fs/1 |
 | `pager` | `services/pager/pagerd.ml` | OCaml | io | `driver` | pager/1: files mapped and memory that may go to the swap, the external pager (E.16) |
@@ -371,6 +372,7 @@ without a leading slash; `""` is its root.
 | 24 | `readlink` | `path:S` | `S`: what the link says | yes |
 | 25 | `finish` | nothing | nothing: init's alone, before the power goes; all is on the disk, and (ext2) no change is taken for 30 s at most | |
 | 26 | `access` | `(path:S,what:I,pid:I)` | `U`: the caller may (what: 1 run or pass, 2 write, 4 read; 0: it is there), or `denied`, as an open would say. For the system's programs, whether process `pid` may | yes |
+| 27 | `wait` | `(fds:L<(fd:I,want:I)>,block:B)` | `L<I>`: `ready` of each descriptor, in one request (`poll`); with `block`, answered only once one of them has some of its `want` (`ready`'s bits), the caller giving up by freeing the channel. tmpfs's pipes; the others answer `invalid` | yes |
 
 Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read), 128 a look
 (its close leaves the process's locks: `stat`'s), 256 the caller
@@ -481,6 +483,29 @@ transport (`mynos-lib/src/virtio.c`, virtio 1.x over PCI): one queue in
 DMA memory (B.9), one request at a time, a header, the data and a status
 byte; the device's interrupt, on a shared PCI line (A.7), wakes it.
 Without a virtio disk it logs it and ends with code 0, as `ata` does.
+
+**ahcid** (`services/ahci/ahcid.c`, C, a `driver`) serves a PC's own SATA
+disk, behind its AHCI controller (most laptops and mini PCs), as `ahci0`:
+the controller found by its PCI class (01.06.01), the first port with a
+disk, one command at a time, polled; `READ DMA EXT` and `WRITE DMA EXT`
+of up to 32 sectors, `FLUSH CACHE EXT` for `flush`. That disk often holds
+another system (Windows), so **it is read only unless the administrator
+names it**: a `write` is refused, `denied: ahci0 is read only: no
+/etc/drivers/ahciwrite` (or `... this disk's serial is not in
+/etc/drivers/ahciwrite`), unless the file `/etc/drivers/ahciwrite` exists
+and one of its lines is the disk's serial number, as the disk itself gives
+it (`IDENTIFY DEVICE`; blanks around it are ignored). A stick made to install
+MyNOS on one machine never writes another machine's disk. The file is
+read at each write (an allowance is kept one second), so removing it closes
+the disk again; only `/etc/drivers` counts, not the old place of the
+switches (7.4). The start-up line in the log and the description
+(`describe`, `/svc/ahci0/schema.json`) say the disk's model and serial,
+for the administrator to copy and an app to show; the first write of a
+start is said in the log (`ahcid: writing to MODEL SERIAL, as
+/etc/drivers/ahciwrite allows`). Until a write is allowed only `IDENTIFY`
+and reads reach the disk: a `flush` with nothing written does nothing.
+`fatfs` does not look for `ahci0`. Without a controller or a disk it ends
+with code 0.
 
 ## E.9 fatfs: the disk's file system
 

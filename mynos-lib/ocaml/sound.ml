@@ -28,6 +28,8 @@ type _ request =
   | Open_pass : string * int -> int request
   | Pass_over : string -> unit request
   | Duplex : int -> (int * int * int) request
+  | Devices : ((string * int) list * string * string) request
+  | Prefer : string * string -> unit request
 
 let stream_f = Wire.(field "stream" int)
 let info_codec = Wire.(pair (field "rate" int) (field "channels" int))
@@ -41,6 +43,10 @@ let open_shared_args = Wire.(pair rate_f (field "frames" int))
 let wait_args = Wire.(pair stream_f (field "frames" int))
 let pause_args = Wire.(pair stream_f (field "paused" int))
 let input_codec = Wire.(triple (field "rate" int) (field "channels" int) (field "recorder" int))
+let devices_codec =
+  Wire.(triple (field "devices" (list (pair (field "name" string) (field "does" int))))
+          (field "input" string) (field "output" string))
+let prefer_args = Wire.(pair (field "input" string) (field "output" string))
 let read_codec = Wire.(pair (field "samples" string) (field "lost" int))
 let source_args = Wire.(triple (field "rate" int) (field "channels" int) (field "frames" int))
 let source_f = Wire.(field "source" int)
@@ -148,7 +154,17 @@ module Protocol = struct
          The same connection then carries the shared rings (mynos_sound.h's duplex header, then \
          16 input and 16 output periods, stereo float32), and stays: soundd sends a word on it \
          for each input period. stop ends it."
-        period_f duplex_codec ]
+        period_f duplex_codec;
+      request ~safe:true 26 "devices"
+        "The devices: the card, then each USB device (its microphone and speaker under one \
+         name), each with what it does (1 plays, 2 records, 4 the output now, 8 the input \
+         now); then the input and the output preferred (\"\": the last offered)."
+        Wire.unit devices_codec;
+      request 27 "prefer"
+        "The input and the output preferred, by name (devices's; \"\": the last offered, as \
+         before; one not there: the same): the output followed at once, the input from the \
+         next recording or duplex stream."
+        prefer_args Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -182,6 +198,8 @@ module Protocol = struct
     | Open_pass (p, r) -> case 23; Wire.write w open_pass_args (p, r)
     | Pass_over p -> case 24; Wire.write w pass_f p
     | Duplex p -> case 25; Wire.write w period_f p
+    | Devices -> case 26
+    | Prefer (i, o) -> case 27; Wire.write w prefer_args (i, o)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -211,6 +229,8 @@ module Protocol = struct
     | 23 -> let p, rate = Wire.read r open_pass_args in Request (Open_pass (p, rate))
     | 24 -> Request (Pass_over (Wire.read r pass_f))
     | 25 -> Request (Duplex (Wire.read r period_f))
+    | 26 -> Request Devices
+    | 27 -> let i, o = Wire.read r prefer_args in Request (Prefer (i, o))
     | n -> raise (Wire.Error (Printf.sprintf "sound: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -240,6 +260,8 @@ module Protocol = struct
     | Open_pass _ -> Wire.int
     | Pass_over _ -> Wire.unit
     | Duplex _ -> duplex_codec
+    | Devices -> devices_codec
+    | Prefer _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -266,6 +288,8 @@ let get = function Some s -> s | None -> connect ()
 let tone ?sound hz ms = call (get sound) (Tone (hz, ms))
 let volume ?sound level = call (get sound) (Volume level)
 let input_volume ?sound level = call (get sound) (Input_volume level)
+let devices ?sound () = call (get sound) Devices
+let prefer ?sound ~input ~output () = call (get sound) (Prefer (input, output))
 
 type stream = { sound : t; id : int }
 
