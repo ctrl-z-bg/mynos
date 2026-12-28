@@ -62,6 +62,7 @@ if not re.search(r"^ops: ended", L, re.M): wrong.append("the boot did not come t
 # (the program is not always told: a write that was taken in part goes on, and
 # the rest finds other clusters)
 if drv == "ata" and not re.search(r"^ata: write: error", L, re.M): wrong.append("no write was refused")
+if "fatfs: CHECK" in L: wrong.append("a directory that fatfs keeps is not the disk's")          # (FATFS_CHECK, ops.ml)
 model = {m[1]: ("D",) for m in re.finditer(r"^model: D (.*)$", L, re.M)}
 model.update({m[1]: ("L", m[2]) for m in re.finditer(r"^model: L (.*) (\S+)$", L, re.M)})
 model.update({m[1]: ("F", int(m[2]), m[3]) for m in re.finditer(r"^model: F (.*) (\d+) ([0-9a-f]{32})$", L, re.M)})

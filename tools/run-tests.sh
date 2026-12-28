@@ -375,10 +375,16 @@ fat_checks=
 if [ -f tests/fat/ramdisk.dsk ]; then
     for img in fat16 fat32; do
         cp tests/fat/$img.img tests/fat/run-$img.img
-        DISK=tests/fat/run-$img.img MEM=64 timeout "${WAIT:-20}" tools/run-qemu.sh "$ocamlrun" \
+        : > "$logf"
+        DISK=tests/fat/run-$img.img MEM=64 timeout $((90 * slow)) tools/run-qemu.sh "$ocamlrun" \
             services/registry/registry services/fs/memrofs/memrofsd \
             tests/fat/ramdisk.dsk \
-            -- -display none -serial null -serial "file:$logf" || true
+            -- -display none -serial null -serial "file:$logf" &
+        qemu=$!
+        while kill -0 $qemu 2>/dev/null && ! grep -aqE '^fat: (all checks passed|FAIL)' "$logf"; do sleep 0.5; done
+        sleep $((4 * slow))                       # (fatfs's ticker writes what was left open)
+        kill $qemu 2>/dev/null || true
+        wait $qemu 2>/dev/null || true
         sed "s/^fat: /fat ($img): /" "$logf" >> "$part"
         if fsck.fat -n tests/fat/run-$img.img >/dev/null 2>&1; then
             fat_checks="$fat_checks $img:fsck-ok"
@@ -4220,6 +4226,7 @@ if [ -f tests/fat/ramdisk.dsk ]; then
     of a
     expect "fat (fat16): all checks passed"
     expect "fat (fat32): all checks passed"
+    reject "fatfs: CHECK"                  # a directory kept is the disk's (mynos-kn86)
     for c in fat16:fsck-ok fat32:fsck-ok fat16:mtools-ok fat32:mtools-ok \
              fat16:date-ok fat32:date-ok fat16:open-ok fat32:open-ok; do
         case " $fat_checks " in

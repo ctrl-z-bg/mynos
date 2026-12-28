@@ -27,7 +27,10 @@ let () =
      | _ -> () | exception Mynos.Error _ when n > 0 -> Mynos.sleep 0.01; mounted (n - 1)
      | exception Mynos.Error _ -> () in mounted 300);
   ignore (Mynos.spawn ~io:true "vblkd" [| "vblkd" |]);
-  List.iter (fun p -> ignore (Mynos.spawn ~io:(p = "ata.byte") "ocamlrun" [| "ocamlrun"; p |]))
+  (* (FATFS_CHECK: fatfs compares, after each change, the directories it keeps with
+     the disk's, and says "fatfs: CHECK" of one that is not the same) *)
+  let env = Array.append (Mynos.environment ()) [| "FATFS_CHECK=1" |] in
+  List.iter (fun p -> ignore (Mynos.spawn ~env ~io:(p = "ata.byte") "ocamlrun" [| "ocamlrun"; p |]))
     [ "ata.byte"; "fatfs.byte" ];
   wait_for "/home/user" 100;
   ok &&& check "/home/user is a directory" (Sys.is_directory "/home/user");
@@ -164,6 +167,55 @@ let () =
   done;
   close_out oc;
   ok &&& check "appended in pieces of 777 bytes" (read "/home/user/pieces.dat" = Buffer.contents expect);
+  (* many changes at random in two directories (mynos-kn86: fatfs keeps their
+     entries, and changes them one by one): names short and long, alike in their
+     first letters, or but for the capitals; what is there is what a table says *)
+  Random.init 86;
+  let base = "/home/user/many" in
+  Sys.mkdir base 0o755; Sys.mkdir (base ^ "/Another directory") 0o755;
+  let dirs = [| base; base ^ "/Another directory" |] in
+  let model = Hashtbl.create 64 in                   (* directory, name in lower case: name, contents (None: a directory) *)
+  let some_name () = let n = Random.int 60 in match Random.int 5 with
+    | 0 -> Printf.sprintf "F%d.TXT" n
+    | 1 -> Printf.sprintf "f%d.txt" n
+    | 2 -> Printf.sprintf "EVP_PKEY_CTX_set_something_%d.3" n
+    | 3 -> Printf.sprintf "evp_pkey_ctx_SET_something_%d.3" n
+    | _ -> Printf.sprintf "perch\195\169 %s %d" (String.make (n * 2) 'x') n in
+  let key d n = (d, String.lowercase_ascii n) in
+  let there () =
+    let sound = ref true in
+    Array.iteri (fun i d ->
+        let want = Hashtbl.fold (fun (d, _) (n, _) l -> if d = i then n :: l else l) model
+            (if i = 0 then [ "Another directory" ] else []) in
+        if List.sort compare want <> List.sort compare (Array.to_list (Sys.readdir d)) then sound := false) dirs;
+    Hashtbl.iter (fun (d, _) (n, c) ->
+        let f = dirs.(d) ^ "/" ^ n in
+        if (match c with None -> not (Sys.is_directory f) | Some c -> read f <> c) then sound := false) model;
+    !sound in
+  let sound = ref true in
+  for i = 1 to 500 do
+    let d = Random.int 2 and n = some_name () in
+    let f = dirs.(d) ^ "/" ^ n in
+    (match Hashtbl.find_opt model (key d n), Random.int 10 with
+     | None, (0 | 1) -> Sys.mkdir f 0o755; Hashtbl.replace model (key d n) (n, None)
+     | None, _ ->
+       let c = String.make (Random.int 3 * 700) 'm' ^ string_of_int i in
+       write f c; Hashtbl.replace model (key d n) (n, Some c)
+     | Some (old, Some _), (0 | 1 | 2) -> let c = string_of_int i in write f c; Hashtbl.replace model (key d n) (old, Some c)
+     | Some (_, Some _), (3 | 4 | 5) -> Sys.remove f; Hashtbl.remove model (key d n)
+     | Some (_, None), (0 | 1 | 2 | 3) -> Sys.rmdir f; Hashtbl.remove model (key d n)
+     | Some (_, c), _ ->
+       let d2 = Random.int 2 and n2 = some_name () in
+       (match Hashtbl.find_opt model (key d2 n2), c with
+        | Some (_, None), Some _ | Some (_, Some _), None -> ()
+        | _ ->
+          Sys.rename f (dirs.(d2) ^ "/" ^ n2);
+          if key d n <> key d2 n2 || n <> n2 then begin
+            Hashtbl.remove model (key d n); Hashtbl.replace model (key d2 n2) (n2, c)
+          end));
+    if i mod 100 = 0 && not (there ()) then sound := false
+  done;
+  ok &&& check "500 changes at random in two directories" !sound;
   (* written, flushed, never closed (as by a program that ends without
      closing it): fatfs puts its entry and the FAT on the disk within a
      second (its ticker); run-tests.sh reads it with mtools afterwards *)
