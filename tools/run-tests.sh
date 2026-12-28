@@ -54,6 +54,20 @@ case ${ARCH:-i386} in
     aarch64) pc= disk_drv=vblkd slow=2 ;;    # (emulated: some waits doubled)
     *)       pc=yes disk_drv=ata slow=1 ;;
 esac
+# a PC's disk and network card (mynos-hzeq; doc/decisions/virtio.md): virtio's
+# with KVM, where each 16-bit word written to an IDE disk is an exit to the host
+# (1.2 MB/s), IDE and an NE2000 without; DEVICES=pc or virtio chooses. The checks
+# about ata and the NE2000 have them always ("VIRTIO= " before the section, in
+# the lanes below): sec_storage, sec_fat, sec_pcdevices, sec_net, some of sec_ext2's.
+# The sound card stays a Sound Blaster, as without VIRTIO.
+if [ -n "$pc" ] && [ -z "${VIRTIO:-}" ]; then
+    case ${DEVICES:-$([ -n "${KVM:-}" ] && echo virtio || echo pc)} in
+        virtio) export VIRTIO=1 SOUNDCARD="${SOUNDCARD:-sb16}" ;;
+        pc) ;;
+        *) echo "run-tests.sh: DEVICES is pc or virtio" >&2; exit 2 ;;
+    esac
+fi
+[ -n "$pc" ] && [ -n "${VIRTIO:-}" ] && disk_drv=vblkd
 # the sound card (run-qemu.sh's choice): virtio on AArch64, and on the
 # x86-64 with VIRTIO; the Sound Blaster 16 else
 vsound=
@@ -128,7 +142,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown ws_keys_ok"
+results="homes_ok pc_disk pc_net pc_off virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown ws_keys_ok"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -195,14 +209,14 @@ sec_two() {
 # (mynos-t6ra, tests/users/two.py), and what is the system's (doors.py), and
 # the users of two machines that trust each other (machines.py): on a
 # FAT disk and on an ext2 one, two machines at a time
-if homes=$(tools/check-homes.sh); then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
-else bad "no new /home/user in the code (tools/check-homes.sh): $homes"; fi
+homes_ok=
+if homes=$(tools/check-homes.sh); then homes_ok=yes; else echo "check-homes.sh: $homes" >> "$part"; fi
 if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
     # (three tests at a time, each on both disks, each with ports of its own: one
     # after the other they took 54 minutes on AArch64)
     two_done="$tmp/two-taken"; mkdir -p "$two_done"
     two_worker() {   # PORT: the next test nobody has taken, till there is none
-        for t in switch calls lock window desks two doors machines openings video modes convert power first nodisk; do
+        for t in switch calls lock window desks two doors machines openings video modes convert power switches first nodisk; do
             mkdir "$two_done/$t" 2>/dev/null || continue
             USERS_PORT=$1 EXT2= timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-fat" 2>&1 & t1=$!
             USERS_PORT=$(($1 + 10)) EXT2=1 timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-ext2" 2>&1 & t2=$!
@@ -211,10 +225,19 @@ if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
     }
     two_worker 47260 & w1=$!; two_worker 47280 & w2=$!; two_worker 47300 & w3=$!
     wait $w1 $w2 $w3 || true
-    for t in switch calls lock window desks two doors machines openings video modes convert power first nodisk; do
+    for t in switch calls lock window desks two doors machines openings video modes convert power switches first nodisk; do
         cat "$tmp/$t-fat" "$tmp/$t-ext2" >> "$part"
     done
 else echo "users: NOT RUN: no packages built, or no ssh" >> "$part"; fi
+}
+
+sec_pkgbig() {
+# pkg and archives over 16 MB, damaged, cut short, interrupted (mynos-7wqy.44,
+# tests/pkgbig/run.py), on a FAT disk and on an ext2 one, side by side
+USERS_PORT=47320 EXT2= timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-fat" 2>&1 & t1=$!
+USERS_PORT=47330 EXT2=1 timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-ext2" 2>&1 & t2=$!
+wait $t1 $t2 || true
+cat "$tmp/pkgbig-fat" "$tmp/pkgbig-ext2" >> "$part"
 }
 
 sec_mounts() {
@@ -317,7 +340,10 @@ if [ -f tests/ext2/init.byte ]; then
         echo "ext2: the images: FAIL ($(tail -n 1 "$tmp/ext2-images"))" >> "$part"
     else
         for p in "1k disk posix fence held1 system" "2k refuse stick cuts2 links check0 unread" "4k broken0 write1 programs save savefat shaky"; do
-            ( for i in $p; do OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true; done ) &
+            ( for i in $p; do
+                  v=${VIRTIO:-}; case $i in disk|unread|shaky|held*) v= ;; esac    # (about the driver: ata on a PC)
+                  VIRTIO=$v OPS=300 LIMIT=$((240 * slow)) tests/ext2/run.sh $i > "$tmp/ext2-$i" 2>&1 || true
+              done ) &
         done
         wait
         for i in 1k 2k 4k disk refuse stick broken0 posix write1 cuts2 links fence programs check0 held1 unread shaky save savefat system; do cat "$tmp/ext2-$i" >> "$part"; done
@@ -930,6 +956,43 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && [ -x build/
     python3 -c 'import sys; d = open(sys.argv[1], "rb").read(1084); print("mynox-ext2: the superblock clean after poweroff: " + ("yes" if d[1082] & 1 else "no"))' "$mx2" >> "$part" 2>/dev/null || true
     cat "$tmp/logmx2-1" "$tmp/logmx2-2" | tr -d '\r' | grep -aoE 'mx2-(fs|git|make|uid|back)-[^ ]*' | sed 's/^/mynox-ext2: /' >> "$part"
     rm -f "$mx2"
+fi
+}
+
+sec_pcdevices() {
+# the PC's own devices under the whole system, whatever the others have
+# (mynos-hzeq): the IDE disk (ata), the NE2000. The host fetches a page
+# through the card; a file written just before the shutdown is on the image
+# the host reads, whose file system is whole
+pc_disk= pc_net= pc_off=
+if [ -n "$pc" ] && [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
+    cp $disk16 tests/fat/run-pc.img
+    : > "$tmp/logpc"
+    MEM=512 NET=1 HTTP=47186 DISK=tests/fat/run-pc.img tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/logpc" \
+           -monitor "unix:$tmp/mon-pc,server,nowait" &
+    qemu=$!
+    i=0
+    while [ $i -lt 60 ] && ! grep -aq 'mynos:/' "$tmp/logpc" 2>/dev/null; do sleep 0.5; i=$((i + 1)); done
+    i=0
+    while [ $i -lt 40 ] && ! grep -aq 'netd: address' "$tmp/logpc"; do sleep 0.5; i=$((i + 1)); done
+    i=0
+    while [ $i -lt 10 ] && [ -z "$pc_net" ]; do
+        curl -s -m 5 -i http://127.0.0.1:47186/ | grep -q 'Server: MyNOS httpd' && pc_net=yes
+        i=$((i + 1)); [ -n "$pc_net" ] || sleep 1
+    done
+    tools/type-keys.py "$tmp/mon-pc" 'X=ok; echo pc-$X > /home/user/pc.txt; cat /home/user/pc.txt; shutdown\n'
+    i=0
+    while [ $i -lt 80 ] && kill -0 $qemu 2>/dev/null; do sleep 0.5; i=$((i + 1)); done
+    if kill -0 $qemu 2>/dev/null; then printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-pc" >/dev/null || true
+    else pc_off=yes; fi
+    wait $qemu || true
+    [ "$(tools/in-container.sh dev mtype -i tests/fat/run-pc.img ::/home/user/pc.txt 2>/dev/null)" = pc-ok ] &&
+        fsck.fat -n tests/fat/run-pc.img >/dev/null 2>&1 && pc_disk=yes
+    cat "$tmp/logpc" >> "$part"
+    rm -f tests/fat/run-pc.img
 fi
 }
 
@@ -3559,7 +3622,16 @@ s7_packages() {
     # is pkghello's command, a command of MyNOS's package that is pkgtwo's
     # file; both refused, before anything changed
     shcmd 'pkg install pkgclash; echo clash-$?; pkg install pkgtwoclash; echo clash2-$?; cat /usr/local/bin/pkghello' 30
-    shcmd 'pkg list -i; echo pkgtwo-$((40 + 2)) >> /usr/local/etc/pkgtwo.conf; pkg remove pkgtwo pkgone; ls /usr/local/lib /usr/local/share/pkgtwo /usr/local/bin/pkgtwo; cat /usr/local/etc/pkgtwo.conf; echo pkgsrc-done' 30
+    # pkgsrc's registry (mynos-bn2u.2): a record of each in /usr/local/pkgdb,
+    # pkgone's saying that pkgtwo needs it and that it was installed for it
+    shcmd 'cat /usr/local/pkgdb/pkgone-1.0/+REQUIRED_BY /usr/local/pkgdb/pkgone-1.0/+INSTALLED_INFO /usr/local/pkgdb/pkgtwo-1.0/+COMMENT' 20
+    # pkgone's mark of installed for another taken away as pkgin would, in
+    # its record: pkgtwo removed, pkgone stays (pkg reads the record's mark)
+    shcmd 'pkg list -i; echo pkgtwo-$((40 + 2)) >> /usr/local/etc/pkgtwo.conf; echo > /usr/local/pkgdb/pkgone-1.0/+INSTALLED_INFO; pkg remove pkgtwo; cat /usr/local/pkgdb/pkgone-1.0/+COMMENT; pkg remove pkgone; ls /usr/local/lib /usr/local/share/pkgtwo /usr/local/bin/pkgtwo; cat /usr/local/etc/pkgtwo.conf; echo pkgsrc-done' 30
+    # the records gone with them; one of pkg_add's (a record alone, made here)
+    # listed by pkg and removed with its file
+    shcmd 'cat /usr/local/pkgdb/pkgtwo-1.0/+COMMENT; echo pkgdb-gone-$?; mkdir /usr/local/pkgdb/pkgadd-2.0; echo @name pkgadd-2.0 > /usr/local/pkgdb/pkgadd-2.0/+CONTENTS; echo @cwd /usr/local >> /usr/local/pkgdb/pkgadd-2.0/+CONTENTS; echo pkgadd.txt >> /usr/local/pkgdb/pkgadd-2.0/+CONTENTS; echo by-pkg-add > /usr/local/pkgadd.txt; cat /usr/local/pkgadd.txt' 20
+    shcmd 'pkg list -i; pkg remove pkgadd; cat /usr/local/pkgadd.txt; echo pkgadd-gone-$?; ls /usr/local/pkgdb' 30
     # packages this MyNOS cannot run (mynos-dlno): one for a newer MyNOS,
     # one of native programs of an older one: refused, nothing downloaded
     shcmd 'pkg install pkgnewer; echo newer-$?; pkg install pkgolder; echo older-$?' 20
@@ -3579,7 +3651,11 @@ s7_packages() {
     # an installed version later than the index's (mynos-g7ft): pkg upgrade
     # leaves it, and says so; pkg install, asked by name, puts the index's
     shcmd 'F=/usr/local/pkg/pkghello/installed; echo 1.10 > $F; echo native >> $F; echo x >> $F; pkg upgrade; pkg list -i' 30
+    # a record of pkg_add's named as a package of pkg's (pkghello, native):
+    # pkg's commands are pkg's package's, pkg_add's files stay
+    shcmd 'mkdir /usr/local/pkgdb/pkghello-0.1; echo @name pkghello-0.1 > /usr/local/pkgdb/pkghello-0.1/+CONTENTS; echo @cwd /usr/local >> /usr/local/pkgdb/pkghello-0.1/+CONTENTS; echo hello-pkgadd.txt >> /usr/local/pkgdb/pkghello-0.1/+CONTENTS; echo pkgadd-hello-$((6 * 7)) > /usr/local/hello-pkgadd.txt' 20
     shcmd 'pkg install pkghello; pkg list -i' 30
+    shcmd 'cat /usr/local/hello-pkgadd.txt; rm /usr/local/hello-pkgadd.txt /usr/local/pkgdb/pkghello-0.1/+CONTENTS; rmdir /usr/local/pkgdb/pkghello-0.1' 20
     # a package that needs a service's (doc/decisions/package-services.md):
     # the service installed first and started, by init; the install script
     # restarts it; killed, it comes back; needed, it is not removed; the
@@ -3776,16 +3852,16 @@ for lane in ${LANES:-$lanes_all}; do
         part=$tmp/part-$lane
         : > "$part"
         case $lane in
-            a) timed sec_first; timed sec_users; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; timed sec_storage; timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
+            a) timed sec_first; timed sec_users; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; VIRTIO= timed sec_storage; VIRTIO= timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; timed sec_virtio; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_virtio; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
-            e) timed sec_net; timed sec_seventh_a ;;
+            e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_two; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_two; timed sec_pkgbig; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -3957,6 +4033,12 @@ if [ -f tests/users/ramdisk.dsk ]; then
     expect "identity: all checks passed"   # whose a process is (mynos-t6ra.1)
 fi
 of k
+if [ -n "$homes_ok" ]; then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
+else bad "no new /home/user in the code (tools/check-homes.sh)"; grep -a -A9 '^check-homes.sh: ' "$log" | head -10 || true; fi
+for d in FAT ext2; do                     # archives of any size (mynos-7wqy.44)
+    expect "pkgbig: $d: done, 0 failed"
+    grep -a "^pkgbig: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
+done
 for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
     expect "users: $d: two: done, 0 failed"
     expect "users: $d: doors: done, 0 failed"
@@ -3966,6 +4048,7 @@ for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
     expect "users: $d: modes: done, 0 failed"
     expect "users: $d: convert: done, 0 failed"
     expect "users: $d: power: done, 0 failed"
+    expect "users: $d: switches: done, 0 failed"
     expect "users: $d: desks: done, 0 failed"
     expect "users: $d: first: done, 0 failed"
     expect "users: $d: nodisk: done, 0 failed"
@@ -4205,6 +4288,27 @@ if [ -f system/ramdisk.dsk ]; then
     reject "pkgclash   1.0      pkgsrc"
     reject "pkgtwoclash 1.0      native"
     expect "pkgtwo     1.0      pkgsrc, "              # pkg list -i
+    expect "automatic=yes"                             # pkgsrc's registry: pkgone's record
+    expect "A test of pkgsrc's packages: a program, its links, its configuration"   # (pkgtwo's +COMMENT)
+    # (its +REQUIRED_BY, a line alone: the command typed names the file too)
+    if grep -aq '^pkgtwo-1\.0'"$(printf '\r')"'\{0,1\}$' "$log"; then
+        echo "ok    pkgsrc's registry: pkgone's +REQUIRED_BY names pkgtwo-1.0"
+    else
+        echo "FAIL  pkgsrc's registry: pkgone's +REQUIRED_BY names pkgtwo-1.0"; fail=1
+    fi
+    reject "pkgdb-gone-0"                              # the records gone with them
+    expect "pkgadd     2.0      pkgsrc, by pkg_add"    # pkg_add's, listed
+    expect "pkg: pkgadd removed"                       # and removed
+    expect "by-pkg-add"                                # (its file, there before)
+    # (pkgone kept when pkgtwo went: its record's mark taken away)
+    if grep -aq "^A test of pkgsrc's packages: a library"'\('"$(printf '\r')"'\)\{0,1\}$' "$log"; then
+        echo "ok    pkgsrc's registry: pkgone not removed with pkgtwo, its automatic=yes taken away"
+    else
+        echo "FAIL  pkgsrc's registry: pkgone not removed with pkgtwo, its automatic=yes taken away"; fail=1
+    fi
+    expect "pkgadd-hello-42"                           # pkg_add's pkghello's file, after pkg's
+    reject "pkghello   0.1"                            # ... pkghello reinstalled: not listed
+    reject "pkgadd-gone-0"
     expect "pkg: pkgtwo removed"
     expect "pkg: pkgone removed"
     expect "pkgtwo-42"                                 # changed: it stays
@@ -4748,6 +4852,14 @@ PY
     expect "keys: up ESC[C, held"
     expect "keys: up q, held"
     of c
+    if [ -n "$pc" ]; then
+        expect "ata: disk of 32768 sectors"            # the PC's own devices
+        expect "netd: NE2000 at 0x300"
+        for v in "$pc_net:netd on an NE2000, httpd reached by the host" "$pc_off:shutdown turns the machine off" \
+                 "$pc_disk:a file written just before the shutdown, read by the host; the file system whole"; do
+            if [ "${v%%:*}" = yes ]; then echo "ok    PC devices: ${v#*:}"; else bad "PC devices: ${v#*:}"; fi
+        done
+    fi
     expect "vblkd: virtio disk, 32768 sectors"
     expect "netd: virtio card, IRQ"
     expect "consoled: virtio keyboard, IRQ"

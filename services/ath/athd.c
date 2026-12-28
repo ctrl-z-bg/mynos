@@ -78,7 +78,7 @@
  *      with the rates received; the access point's block ack sessions
  *      accepted, its A-MPDUs received (the chip's block acks, MyNOS's
  *      reordering). The switches athlegacy, athnoht, athnosgi,
- *      athnoampdu in /home/user take it back;
+ *      athnoampdu in /etc/drivers take it back;
  *   7. CCMP in the chip: the pairwise and group keys in its key cache
  *      (key.c's ath_hw_set_keycache_entry) after the 4-way handshake,
  *      sent frames given the entry (the CCMP header the host's, the MIC
@@ -1760,7 +1760,7 @@ static u16 seqno, seqno_qos;
 static int qos_tx;                              /* (this link's data sent as QoS data) */
 static int data_rate = RATE_24M, ok_run, fail_run, tx_ok, tx_fail, tx_said;
 
-/* the switches, files of /home/user read at each join (as other drivers'
+/* the switches, files of /etc/drivers read at each join (as other drivers'
    are): athlegacy, stage 3's ways (legacy rates stepped, no HT, CCMP on
    the host); athnoht, no HT (the legacy rates under the rate control);
    athnosgi, no short GI either way (our MCS rates without it, our HT
@@ -3190,16 +3190,9 @@ static void leave(struct ath_hw *ah, int deauth)
   pthread_mutex_unlock(&qlock);
 }
 
-/* a switch: /home/user/NAME there */
+/* a switch: /etc/drivers/NAME there (or, as before, in the first user's home) */
 static int switch_on(const char * name)
-{
-  char path[64];
-  FILE * f;
-  snprintf(path, sizeof path, "/home/user/%s", name);
-  if (!(f = fopen(path, "r"))) return 0;
-  fclose(f);
-  return 1;
-}
+{ return mynos_switch(name, NULL, 0) != NULL; }
 
 /* the switches read; HT chosen for the link, the access point's HT and
    ours said (capabilities, never an address) */
@@ -3218,7 +3211,7 @@ static void choose_ht(struct ath_hw *ah)
   opt_legacytx = switch_on("athlegacytx");
   opt_noqos = switch_on("athnoqos");
   if (opt_legacy || opt_noht || opt_nosgi || opt_swccmp || opt_noampdu || opt_legacytx || opt_noqos)
-    say("switches in /home/user:%s%s%s%s%s%s%s", opt_legacy ? " athlegacy (stage 3's legacy rates, CCMP on the host)" : "",
+    say("switches:%s%s%s%s%s%s%s", opt_legacy ? " athlegacy (stage 3's legacy rates, CCMP on the host)" : "",
         opt_noht ? " athnoht (no HT)" : "", opt_nosgi ? " athnosgi (no short GI, either way)" : "",
         opt_swccmp ? " athswccmp (CCMP on the host)" : "", opt_noampdu ? " athnoampdu (no A-MPDU received)" : "",
         opt_legacytx ? " athlegacytx (HT received, legacy rates sent)" : "", opt_noqos ? " athnoqos (no QoS data sent)" : "");

@@ -1,13 +1,18 @@
 (* feeds: a reader of news feeds, RSS and Atom, in a window (or in the
    terminal).
 
-     feeds              a window: the feeds of /home/user/feeds.txt, their items
+     feeds              a window: the feeds of ~/feeds.txt, their items
      feeds URL          a feed's items, in the terminal
 
-   /home/user/feeds.txt has a feed's address a line (# starts a comment); the
+   ~/feeds.txt has a feed's address a line (# starts a comment); the
    window adds and removes them. *)
 
-let file = "/home/user/feeds.txt"
+(* the home of who runs this program (login's HOME); /home/user on a MyNOS
+   of one user, from before *)
+let home = match Sys.getenv_opt "HOME" with
+  | Some h when h <> "" && h.[0] = '/' -> h
+  | _ -> "/home/user"
+let file = home ^ "/feeds.txt"
 let defaults = [
   "https://github.com/ctrl-z-bg/mynos/commits/main.atom";
   "https://discuss.ocaml.org/latest.rss";

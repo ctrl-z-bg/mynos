@@ -260,8 +260,11 @@ to the kernel:
 
 - **Descriptors** are the lowest numbers free, up to 1023, whatever is
   opened; a table says what each stands for. **Files** have names of
-  libmynos's own from 1024 up (`FD_BASE`), 253 at most
-  (`FD_MAX`), then the sockets. A number not open gives `EBADF`.
+  libmynos's own from 1024 up (`FD_BASE`), 1021 at most
+  (`FD_MAX`, as Linux's default; wineserver keeps one for each file its
+  clients map): the first 256 names, then the sockets', the eventfds', and
+  the other files'. A program run is told of them by those names, which
+  stay where an older libmynos has them. A number not open gives `EBADF`.
   `libmynos` keeps, for each, the service and the service's
   own descriptor. A `read` loops until it has everything asked for, as a
   regular file on Linux does: the OCaml runtime reads whole bytecode

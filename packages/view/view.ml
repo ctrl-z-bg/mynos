@@ -8,6 +8,12 @@
    and Page Down (or N and P) go to the next or previous image of its
    folder; O opens another, Q quits. *)
 
+(* the home of who runs this program (login's HOME); /home/user on a MyNOS
+   of one user, from before *)
+let home = match Sys.getenv_opt "HOME" with
+  | Some h when h <> "" && h.[0] = '/' -> h
+  | _ -> "/home/user"
+
 let width = 800 and height = 600
 let bar = 34
 
@@ -89,7 +95,7 @@ let () =
       Gfx.fill g 0 bar width (height - bar) 0x2B2F33;
       let open_picker () =
         Gui.open_file_picker ~title:"An image"
-          ?dir:(match st.path with Some p -> Some p | None -> Some "/home/user")
+          ?dir:(match st.path with Some p -> Some p | None -> Some home)
           ~filter:(fun n -> List.exists (Filename.check_suffix (String.lowercase_ascii n))
                       [ ".png"; ".ppm"; ".pgm"; ".pbm"; ".pnm"; ".bmp" ]) 1 in
       if st.path = None && not st.picker_asked then begin st.picker_asked <- true; open_picker () end;

@@ -138,3 +138,15 @@ LIBS+=		-liconv	# (its configure finds GNU libiconv, lame's, and links it only i
 .if ${PKGPATH:U} == "audio/fluidsynth"
 CMAKE_CONFIGURE_ARGS+=	-Denable-openmp=OFF
 .endif
+
+# libnbcompat (pkg_install's, pkgin's): its tests that run what they compile
+# answered for musl (mynos-bn2u.3)
+.if ${PKGPATH:U} == "pkgtools/libnbcompat"
+CONFIGURE_ENV+=	nb_cv_printf_lld=yes nb_cv_std_vsnprintf=yes
+.endif
+# pkgin: the pkg_install it runs is MyNOS's, in the prefix (PKG_TOOLS_BIN is
+# the build machine's; mynos-bn2u.3)
+.if ${PKGPATH:U} == "pkgtools/pkgin"
+CONFIGURE_ARGS.MyNOS+=	--with-pkg-install=${PREFIX}/sbin
+.endif
+

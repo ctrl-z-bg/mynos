@@ -4704,3 +4704,16 @@ for the data. Questions belong to the terminal.
 - **Fix:** one list, with `ext2` in it, whose folder is `disk` too; the window
   asks mountd who has `/mnt/disk0`.
 - **Not published** yet.
+
+## 2026-12-27 — A package's home: HOME, and not Users.home () (mynos-t6ra.14)
+
+- **Symptom:** an application of ale's said and kept its files at `/home/user/...`:
+  the right folder (a second name of each one's home), with a name that tells
+  another person nothing.
+- **Cause:** the path was written in 16 applications, 25 times in Euterpe alone.
+- **Choice:** the library has `Users.home ()`, but a package's sources are compiled on
+  the MyNOS that installs it (Optimize, or bytecode of the other word size): with
+  a library from before it they would not compile. So each has three lines
+  of its own that read `HOME`, with `/home/user` when there is none.
+- **What stays the same:** files kept before are found, since both names are the
+  same folder; a project of Euterpe's with the old paths in it opens.

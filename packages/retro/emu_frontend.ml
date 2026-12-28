@@ -6,7 +6,7 @@
 type stop = Frame_done | Breakpoint of int | Watch of int * int
 
 (** A drive, as the Media menu shows it: its name ("Microdrive 1"), the
-    files it takes (".mdr"), the folder of /home/user/roms/NAME they are
+    files it takes (".mdr"), the folder of ~/roms/NAME they are
     in ("microdrives"), a new medium's word ("cartridge"; None: none made
     here) *)
 type drive = { label : string; exts : string list; dir : string; blank : string option }
@@ -677,7 +677,7 @@ module Make (M : MACHINE) = struct
        a game, 8: a state, 9: a recording, all of them loaded alike), the
        states and the recordings kept beside the games, named after the
        last file opened *)
-    let roms = "/home/user/roms/" ^ (match M.program with "zxspectrum" -> "zx" | p -> p) in
+    let roms = Retro_video.home ^ "/roms/" ^ (match M.program with "zxspectrum" -> "zx" | p -> p) in
     let last_file = ref (match file with Some f -> Filename.remove_extension (Filename.basename f) | None -> "machine") in
     let picking = ref false and recording = ref false in
     let rec mkdirs d = if not (Sys.file_exists d) then (mkdirs (Filename.dirname d); try Sys.mkdir d 0o755 with _ -> ()) in

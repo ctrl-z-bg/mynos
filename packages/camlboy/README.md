@@ -6,7 +6,7 @@ linoscope (MIT licence), with a window of MyNOS's.
 ```
 mynos:/home/user$ pkg install camlboy
 mynos:/home/user$ camlboy tobutobugirl         the game that comes with it
-mynos:/home/user$ camlboy /home/user/roms/gb/game.gb
+mynos:/home/user$ camlboy ~/roms/gb/game.gb
 ```
 
 Arrows: the cross; X: A; Z: B; Enter: Start; Space: Select; P pauses;
@@ -17,14 +17,14 @@ and the Spectrum's `--record` notation.
 
 **The menu bar and the picture.** Game Boy: pause, the sound, the link
 cable, quit.
-Media: Open cartridge... (from `/home/user/roms/gb`: CamlBoy starts again
+Media: Open cartridge... (from `~/roms/gb`: CamlBoy starts again
 on it), Reset.
 Video: the picture's look, **Crisp**, **LCD** (a faint grid between the
 pixels, as the Game Boy's own screen) or Television (scanlines, glowing or not; or a
 tube's, strong, classic or soft); its size, 2, 3
 or 4 times (from the next start); Adjust... (F4), the looks' numbers in
 the status line (Up and Down a setting, Left and Right its value).
-Kept in `/home/user/.camlboy.video`; `camlboy --lcd GAME` starts with the
+Kept in `~/.camlboy.video`; `camlboy --lcd GAME` starts with the
 LCD's look. Enlarged by the display (displayd's layers): this version
 needs MyNOS 2.0.1+1020 or later.
 
@@ -59,7 +59,7 @@ art and music CC BY 4.0), an arcade platformer.
 
 **Other games and ROMs.** No boot ROM is needed (the machine starts
 where Nintendo's would leave it). Cartridges (`.gb`) of your own: copy
-them to `/home/user/roms/gb/` (not into `/usr/local/pkg/camlboy`, which `pkg`
+them to `~/roms/gb/` (not into `/usr/local/pkg/camlboy`, which `pkg`
 empties when it updates the package) and give the path. The cartridges
 it knows: no mapper, MBC1, MBC2, MBC3 (without its clock); not MBC5, nor
 the Game Boy Color's. Many free homebrew games are on

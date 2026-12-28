@@ -18,9 +18,15 @@ let story_path arg =
        | None -> failwith (arg ^ ": no story file in " ^ dir))
     | exception Sys_error _ -> failwith (arg ^ ": no such file, nor package")
 
+(* the home of who runs this program (login's HOME); /home/user on a MyNOS
+   of one user, from before *)
+let home = match Sys.getenv_opt "HOME" with
+  | Some h when h <> "" && h.[0] = '/' -> h
+  | _ -> "/home/user"
+
 let default_save story =
   let base = Filename.remove_extension (Filename.basename story) in
-  "/home/user/" ^ base ^ ".sav"
+  home ^ "/" ^ base ^ ".sav"
 
 (* the number of characters (code points) of a UTF-8 string *)
 let length s =

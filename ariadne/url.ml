@@ -2,6 +2,12 @@
    against the page's address, what the user typed. From
    packages/browser; M3 replaces it with the WHATWG URL parser. *)
 
+(* the home of who runs this program (login's HOME); /home/user on a MyNOS
+   of one user, from before *)
+let home = match Sys.getenv_opt "HOME" with
+  | Some h when h <> "" && h.[0] = '/' -> h
+  | _ -> "/home/user"
+
 let scheme_of u =
   match String.index_opt u ':' with
   | Some i when i > 0 && String.for_all (fun c ->

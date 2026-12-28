@@ -6116,6 +6116,48 @@ to run counts, which a list of sessions would have missed.
 looking. And a condition is to be tried on the case that asked for it: "nobody else
 has a desktop" is never true there.
 
+## 2026-12-27 — pkg: archives larger than a string (mynos-7wqy.44)
+
+**Symptom.** On the i386 `pkg install python313` (46.7 MB) died: "Buffer.add: cannot
+grow buffer". And a machine of 256 MB could not install one of 12 MB: out of memory.
+
+**Cause.** The archive was a string, its tar another, each file a third. A string is
+16 MB at most on 32 bits; and a buffer that grows, a string that is copied, take
+several times the archive.
+
+**Repair.** The archive goes to a file and is read by pieces of 512 KB. The gunzip was
+puff.c's, from memory to memory: `inflate.c` stops where the caller's buffer is full
+and goes on from there, its last 32 KB its own; only the output has to be able to stop
+(the input is a file: it is read when needed), so its state is a mode and two numbers. A table
+for the codes up to 9 bits, and it does 200 MB/s on the host. pkg calls the new
+primitives by name (Caps): in the runtime's list, every package built after would
+have named them, and not started on a MyNOS from before.
+
+**Memory** (i386, FAT, the most pkg took, looked at ten times a second), archives
+of 12 and 17 MB: 46 MB before, 8 MB now; 17 MB: not possible before, 8 MB now.
+
+**Time.** The first version read the archive four times (written, hashed, looked through,
+unpacked). The hash is now taken as the bytes come; the look before unpacking is only
+for an upgrade, which has a version to lose; a first installation finds what is wrong
+as it goes, and takes away what it had put. An upgrade by a package of 12 MB, all of it, on the i386's
+ata disk: emulated, 6 s before and 12 now on FAT, 5 and 9 on ext2; under KVM 27 and 37 s, on both: there
+writing is what costs (12 MB in 10.5 s, read in 0.7), and the archive is written once
+more. In a machine of 256 MB, not at all before.
+
+Emulated only: a piece of 64 KB read, one written, on the same FAT disk, took 11 s for
+12 MB, where the reading alone took 1.6 and the writing 1.5; hence the pieces of 512 KB.
+
+**python313** (46.7 MB, 178 MB unpacked, 15 packages before it), by pkg on MyNOS i386
+under KVM, from a repository on the same disk: 408 s in all on ext2, 662 on FAT;
+`python-check.py` whole on both. Removed with all it had brought, on ext2: 92 s.
+
+**Lesson.** By pieces is not only less memory: it is as many readings and writings of the
+disk as the steps written one after the other. And a measure says of what machine it is: all of these
+were first taken without KVM=1, believed to be with it (the container had been given
+/dev/kvm, QEMU had not been told), and gave fatfs half a second a file in a folder of
+2000 names, where under KVM 900 names cost 18 ms (mynos-kn86); and the test, quick when
+emulated, ran out of its time under KVM.
+
 ## 2026-12-27 — DOSBox-X's text half old: two buffers for a program that kept one (mynos-7wqy.41)
 
 **Symptom.** pkgsrc's DOSBox-X (through sdl2-compat and SDL3) opened its window in
@@ -6142,3 +6184,99 @@ are still double-buffered. DOSBox-X: three `dir` and `ver`, clean.
 **Lesson.** A buffer handed to a program is the program's for good: whatever
 layer sits between (sdl2-compat here) may have taken its address. Swap only
 what the program asks for again each frame.
+
+## 2026-12-27 — ScummVM needed libgnutls: the build machine's ldd in a cross build (mynos-bn2u.1)
+
+**Symptom.** The first `pkg_summary` of the pkgsrc repository said that ScummVM
+needs `/lib/x86_64-linux-gnu/libgnutls.so.30`, `libkrb5.so.3`, `libc.so.6` and
+30 more: 94 such lines in 35 packages. None of them is in MyNOS.
+
+**Diagnosis.** The lines come from each package's `+BUILD_INFO`, `REQUIRES=`,
+which pkgsrc writes when it packs (mk/pkgformat/pkg/metadata.mk): it runs `ldd`
+on the programs and libraries it built and keeps what `=>` points to.
+
+**Cause.** In a cross build that `ldd` is the build machine's. Linux's ldd ran
+MyNOS's programs through its own loader, which found its own libraries for
+the names they need (curl's, by way of libcurl.so.4, brings gnutls and
+Kerberos on Debian). pkgsrc's metadata.mk has no cross way for it.
+
+**Fix.** First a `mynos-ldd` (each `NEEDED` of the dynamic section, looked for
+in the package and the cross root): libpng said `/usr/local/lib/libz.so.1`, right.
+Then pkgin's build stopped at libarchive: `missing required library:
+/usr/local/lib/libz.so.1`. pkg_add, installing a dependency into the cross root,
+looks for each `REQUIRES` file on the build machine (pkg_install's
+`check_requires` reads a destdir only with `-P`, and pkgsrc installs there with
+`-K` and `-p`): the wrong lines had passed because they named the build
+machine's libraries. MyNOS's cross builds now record no `REQUIRES` nor
+`PROVIDES` (`CHECK_SHLIBS_SUPPORTED=no` in MyNOS.mk, as pkgsrc's emulator
+packages do); mynos-ldd went.
+
+**Lesson.** In a cross build every tool that reads a program has to be asked:
+whose is it?
+
+## 2026-12-28 — The drivers' switches: whose are they? (mynos-t6ra.14)
+
+**Symptom.** With two users, ale's Settings window wrote `igfxwindows` in her home, and
+nothing changed: the driver looks in the first user's.
+
+**Cause.** Twenty switches of displayd, jsd, athd and rt2860d were files of `/home/user`, from
+when there was one person and one place that could be written.
+
+**Repair.** They are the machine's: `/etc/drivers/NAME`, an administrator's. A disk in use
+may have them in the old place, so that is looked at second, and said once in the
+log. One function of libmynos, `mynos_switch`, in the place of a `stat` with a path in each
+driver; three copies of the reading of a word went with it.
+
+**Not tried.** The cards: that the file is found is checked (tests/users/switches.py), what
+a Radeon or an Atheros does with it is as it was.
+
+whose is it? And a fix to data is tried by what reads it: the right REQUIRES
+broke the first package that had a dependency.
+
+## 2026-12-28 — pkgin still listed Lua after pkg removed it: a second's time (mynos-bn2u.3)
+
+**Symptom.** In MyNOX, pkg and pkgin on one registry: `pkg remove lua54`, then
+`pkgin list` still showed lua54, and after a reboot too. And `pkgin remove less`
+(a package pkg had installed) left less in `pkg list -i`.
+
+**Diagnosis.** pkgin keeps the installed packages in its own database and reads
+the registry again only when the time of `/usr/local/pkgdb` differs from the one
+it saw, seconds and nanoseconds (pkgindb.c, pkg_db_mtime). pkg's change came in
+the same second as pkgin's last look. The other way, pkg_delete took away the
+files and pkgsrc's record, and pkg's own record in `/usr/local/pkg/less` stayed.
+
+**Cause.** MyNOS's ext2 keeps times in whole seconds (ext2fs.ml has no nanoseconds):
+two changes in one second look like none. And two records of one package, one
+for each tool, part when a tool that knows only one changes it.
+
+**Fix.** After each change to the registry pkg sets its folder's time one second
+on (`pkgdb_changed`). At each start pkg reconciles: a pkgsrc package of its own
+without pkgsrc's record and without its files was removed by pkg_delete, and pkg
+forgets it; with its files there, it was installed before the registry, and its
+record is written.
+
+**Lesson.** A cache keyed on a time is as fine as the file system's clock; and
+two registries agree only if each looks at the other.
+
+## 2026-12-28 — The suite's PCs on virtio, and a check that failed in silence (mynos-hzeq)
+
+**Symptom.** The suites under KVM, since the day before the rule, waited for the i386's disk:
+`sec_pkgbig` ran out of its time.
+
+**Cause.** `ata` writes with `rep outsw`, and KVM gives each word of it to QEMU: 8 MB, 4.28
+million exits, 7.5 s (`info stats vcpu` on QEMU's monitor counts them, no rights needed);
+virtio, 20 thousand and 1 s.
+
+**Repair.** virtio's disk and card under KVM, but for the checks about the PC's own, and one
+more of these: the whole system on IDE and an NE2000 to the shutdown. The two suites
+together: 1361 s before, 1136 after (super6k, KVM; before beside AArch64's, after without).
+
+**Found on the way.** The checks were compared by name with the round before, not by number:
+one was missing on the i386 and nothing had failed. `check-homes.sh` had
+refused (copies that `make test` leaves in `host/`), and the section called `bad`, a
+function of the shell defined further down, after the lanes: "bad: not found" on the
+error's output, and no FAIL. Now the lane keeps a result, as the others do, and the
+checks at the end say it.
+
+**Lesson.** "0 failed" says how many checks said no, not how many spoke. The list of the
+names is what shows one that is gone.

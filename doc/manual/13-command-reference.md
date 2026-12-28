@@ -564,7 +564,7 @@ modes, and each window.
 
 **Description** `displayinfo` names the display's backend and what it
 does in hardware (video layers, windows as the controller's elements,
-planes...), the switches in `/home/user` that change it, then the screen:
+planes...), the switches that change it (files of `/etc/drivers`: 7.4), then the screen:
 the mode it is driven at and its own (from its EDID: its size, refresh and
 name). A screen driven at another mode than its own shows a scaled, perhaps
 distorted, picture. Then each window on the screen, bottom to top, and its
@@ -1318,7 +1318,8 @@ Terminal, a bar shows how much has come: not when the output goes to a
 file; for the Packages window, given `MYNOS_PKG_PROGRESS=FILE`, `pkg`
 writes `NAME RECEIVED TOTAL` into `FILE` as it comes, and removes it at
 the end), checks its size and
-BLAKE2b hash against the index, unpacks it in `/usr/local/pkg/NAME` and puts
+BLAKE2b hash against the index, reads it through (a damaged archive, or one
+the disk has no room for, is refused, and an older version stays), unpacks it in `/usr/local/pkg/NAME` and puts
 its program in `/usr/local/bin`, on `PATH`: the bytecode it holds if this
 MyNOS can run it, otherwise (or with `-s`) the program compiled from its
 sources by `ocamlc`; the packages it needs come first, and its commands

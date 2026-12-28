@@ -20,7 +20,7 @@ let host_for file =
   (* (its own native package's; on a 32-bit MyNOS, where Euterpe is
      compiled on install, the euterpe-hosts package's: mynos-dchy.34) *)
   List.find_opt Sys.file_exists [ "/usr/local/pkg/euterpe/bin/" ^ name; "/usr/local/pkg/euterpe-hosts/bin/" ^ name;
-                                  "/home/user/.euterpe/bin/" ^ name ]
+                                  (Source.home ^ "/.euterpe/bin/") ^ name ]
 
 (* where plugins are: the user's, the packages' (clap/, lv2/ and vst3/) *)
 let plugin_dirs () =
@@ -28,8 +28,8 @@ let plugin_dirs () =
   let pkgs = try Array.to_list (Sys.readdir pkg) |> List.sort compare
                  |> List.concat_map (fun d -> List.map (Filename.concat (Filename.concat pkg d)) [ "clap"; "lv2"; "vst3" ])
     with Sys_error _ -> [] in
-  (* (the user's: Euterpe's own folder, /home/user/.euterpe) *)
-  "/home/user/.euterpe/clap" :: "/home/user/.euterpe/lv2" :: "/home/user/.euterpe/vst3" :: pkgs
+  (* (the user's: Euterpe's own folder, ~/.euterpe) *)
+  (Source.home ^ "/.euterpe/clap") :: (Source.home ^ "/.euterpe/lv2") :: (Source.home ^ "/.euterpe/vst3") :: pkgs
 
 let failures = ref []
 let failures_lock = Mutex.create ()

@@ -7,10 +7,13 @@ CC = $(MYNOS_CC)
 CFLAGS = -Wall -O2 -I../../mynos-lib/include
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-all: identity ramdisk.dsk tries.byte keys.byte rec.byte share.byte modes.byte whois.byte dup
+all: identity ramdisk.dsk tries.byte keys.byte rec.byte share.byte modes.byte whois.byte dup switches
 
 identity: identity.o ../../mynos-lib/lib/libmynos.a
 	$(CC) identity.o -o identity $(LDFLAGS)
+
+switches: switches.o ../../mynos-lib/lib/libmynos.a
+	$(CC) switches.o -o switches $(LDFLAGS)
 
 ramdisk.dsk: identity
 	../../services/fs/memrofs/tool/createDisk identity >/dev/null
@@ -40,4 +43,4 @@ dup: dup.ml ../../euterpe/duplex.ml ../../euterpe/wide_64.ml ../../mynos-lib/oca
 .PHONY: dup
 
 clean:
-	rm -f *~ *.o *.cm[io] *.byte identity ramdisk.dsk
+	rm -f *~ *.o *.cm[io] *.byte identity switches ramdisk.dsk

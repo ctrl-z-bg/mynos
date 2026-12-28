@@ -25,7 +25,7 @@ box on the right while they run. Escape quits.
 - *system*: a system call (getpid), an IPC round trip to another
   process (4 bytes and 4 KB), a switch between two threads, a program
   started and waited for, 1 MB written and read on `/tmp` (the RAM file
-  system) and on `/home/user` (FAT), a file made and removed.
+  system) and on your home, a file made and removed.
 - *net*: a request to the network service (netd), a ping to the
   gateway, TCP through netd to ourselves; the time of a DNS lookup and
   of the packages' index fetched over HTTPS, shown but not scored: they

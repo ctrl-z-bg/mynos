@@ -615,7 +615,7 @@ let load t file =
         t.cas <- Some c;
         Printf.sprintf "tape %s: a binary file, %d bytes at %04X, run at %04X" name (String.length bytes) start run
       | None ->
-        failwith "cas: no binary file on it: BASIC's and ASCII files need MSX-BASIC (a real BIOS in /home/user/roms/msx)"
+        failwith "cas: no binary file on it: BASIC's and ASCII files need MSX-BASIC (a real BIOS in roms/msx in your home)"
     end else begin
       reset t;
       t.cas <- Some c;

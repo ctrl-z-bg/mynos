@@ -15,6 +15,12 @@
    Render...) do no input or output: the fonts of the system and the JPEG
    pictures (imaged) come from here. *)
 
+(* the home of who runs this program (login's HOME); /home/user on a MyNOS
+   of one user, from before *)
+let home = match Sys.getenv_opt "HOME" with
+  | Some h when h <> "" && h.[0] = '/' -> h
+  | _ -> "/home/user"
+
 let bar = 34
 let gap = 12
 let back = 0x525659
@@ -241,7 +247,7 @@ let () =
       Gfx.fill g 0 bar width view_h back;
       let open_picker () =
         Gui.open_file_picker ~title:"A PDF document"
-          ?dir:(match st.path with Some p -> Some p | None -> Some "/home/user")
+          ?dir:(match st.path with Some p -> Some p | None -> Some home)
           ~filter:(fun n -> Filename.check_suffix (String.lowercase_ascii n) ".pdf") 1 in
       if st.path = None && not st.picker_asked then begin st.picker_asked <- true; open_picker () end;
       let ps = pages st in

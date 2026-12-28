@@ -388,7 +388,7 @@ module Protocol = struct
         "how, for every window on the screen, bottom to top: through a viewer (screen_open)."
         viewer_f how_all_r;
       request ~safe:true 51 "backend"
-        "The display's backend: its name, what it does in hardware, and the switches in /home/user that change it."
+        "The display's backend: its name, what it does in hardware, and the switches (/etc/drivers) that change it."
         Wire.unit backend_r;
       request ~safe:true 52 "output"
         "The screen: the mode it is driven at, and its own (from its EDID: its name, its size, its refresh in Hz); 0 x 0 where not known. A screen driven at another mode than its own shows a scaled, perhaps distorted, picture."

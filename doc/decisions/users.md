@@ -190,9 +190,21 @@ another folder for them. Now:
   session; in the system's table, the first user's, made by userd. A listing of
   `/home` leaves it out. It goes when nobody uses it.
 - `tools/check-homes.sh`, in the suite: no new `/home/user` in the code. The
-  applications and the packages change each at its next version.
-- The drivers' switches (`noradeon`, `rtobsd`...) are still read there, in the first
-  user's home. They are the machine's: their place is `/etc`, another piece of work.
+  applications and the packages ask `HOME` since mynos-t6ra.14 (published each at
+  its next version), with a line of their own and not `Users.home ()`: a package's
+  sources are compiled on the MyNOS that installs it, whose library may be from
+  before. Left with it, on purpose: Minotaur (a story, and a file's contents in
+  it), a package's `config` (a place in its format), and what runs for no user
+  (sshd, agentd: whose home it is, is a question of its own).
+- **The drivers' switches** (`noradeon`, `igfxwindows`, `athnoht`, `rtobsd`...) are the
+  machine's and not a person's: `/etc/drivers/NAME`, an administrator's to write
+  (2026-12-28, Cesare). A disk from before may have them in the first user's home:
+  **`/etc/drivers` is read first, then `/home/user`**, and one found there is said in
+  the log, once. So of two files of a name the one in `/etc/drivers` counts (its word,
+  for `igfxvideo`), and one that is turned on by being there is off only when it is in
+  neither place. One function for all: `mynos_switch` (libmynos, `switch.c`). The
+  Settings window writes them there, for an administrator, and turning one off
+  removes both.
 - The first user is known by the number, 1000, not by the home's path. A second user
   cannot be called `user`.
 

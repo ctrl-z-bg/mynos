@@ -12,8 +12,11 @@ all: pkg.byte packages.byte apps.byte
 pkgdb.cmo: pkgdb.ml $(MYNOS)
 	$(OCAMLC) -c pkgdb.ml
 
-pkg.byte: pkg.ml pkgdb.cmo
-	$(OCAMLC) -I +unix -noautolink mynos.cma unix.cma pkgdb.cmo -o $@ pkg.ml
+archive.cmi: archive.mli
+	$(OCAMLC) -c archive.mli
+
+pkg.byte: pkg.ml archive.ml archive.cmi pkgdb.cmo ../mynos-lib/ocaml/caps.cmo
+	$(OCAMLC) -I +unix -noautolink mynos.cma unix.cma caps.cmo pkgdb.cmo -o $@ archive.ml pkg.ml
 
 packages.byte: packages_window.ml pkgdb.cmo
 	$(OCAMLC) mynos.cma pkgdb.cmo -o $@ packages_window.ml

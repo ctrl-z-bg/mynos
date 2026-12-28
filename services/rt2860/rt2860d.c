@@ -36,7 +36,7 @@
   and Linux has the PCI card's (the RT5390's RF defaults, its R55 and
   R59 by revision, the frequency offset stepped in R17, AUX_CTRL before
   the microcode, the TX descriptor's WIV), Linux's values are taken,
-  each marked "Linux:" below; the switch /home/user/rtobsd takes
+  each marked "Linux:" below; the switch /etc/drivers/rtobsd takes
   OpenBSD's instead. The firmware's CRC check and its version are
   rt2800lib.c's and rt2x00firmware.c's.
 */
@@ -222,7 +222,7 @@ struct rt2860_softc {
 static struct rt2860_softc softc;
 static struct rt2860_softc * const sc = &softc;
 
-/* the switches in /home/user (read at the start): rtobsd, OpenBSD's
+/* the switches (read at the start): rtobsd, OpenBSD's
    values where Linux's PCI ones are taken (the RT5390's RF defaults,
    R55/R59, the frequency offset by the MCU, WIV 0, no AUX_CTRL; a block
    ack session's WCID entry at the AID with one TID's bit) */
@@ -247,14 +247,7 @@ static uint32_t ba_mask;
 static int ba_wcid;
 
 static int switch_on(const char * name)
-{
-  char path[64];
-  FILE * f;
-  snprintf(path, sizeof path, "/home/user/%s", name);
-  if (!(f = fopen(path, "r"))) return 0;
-  fclose(f);
-  return 1;
-}
+{ return mynos_switch(name, NULL, 0) != NULL; }
 
 static const struct {
   uint32_t reg;
@@ -2287,7 +2280,7 @@ static int ht_cap(uint8_t * e, int * ba)
      channel set (rt2860_select_chan_group), after this */
   opt_notune = switch_on("rtnotune");
   sc->lna[0] = !opt_notune && sc->lna_eeprom != 0 && sc->lna_eeprom != 0xff ? (uint8_t)sc->lna_eeprom : lna_obsd;
-  say("switches in /home/user at this join:%s%s%s%s%s%s", opt_legacy ? " rtlegacy" : "", opt_ht ? " rtht" : "", opt_ba ? " rtba" : "",
+  say("switches at this join:%s%s%s%s%s%s", opt_legacy ? " rtlegacy" : "", opt_ht ? " rtht" : "", opt_ba ? " rtba" : "",
       opt_notune ? " rtnotune" : "", !(opt_legacy || opt_ht || opt_ba || opt_notune) ? " none" : "",
       opt_legacy ? " (legacy)" : opt_ht ? " (HT, block acks declined)" : opt_ba ? " (HT, block acks accepted)" : " (HT, block acks accepted: the default)");
   *ba = !opt_ht;
@@ -2379,7 +2372,7 @@ int main(void)
   opt_obsd = switch_on("rtobsd");
   opt_notune = switch_on("rtnotune");
   if (opt_obsd || opt_notune)
-    say("switches in /home/user:%s%s", opt_obsd ? " rtobsd (OpenBSD's RT5390 values where Linux's PCI ones were taken)" : "",
+    say("switches:%s%s", opt_obsd ? " rtobsd (OpenBSD's RT5390 values where Linux's PCI ones were taken)" : "",
         opt_notune ? " rtnotune (the receiver's gain fixed, OpenBSD's LNA gain: rounds 12-18)" : "");
   if (wpci_setup(&pc, 0x10000) < 0) { say("stopped at PCI"); sta_log_close(); return 1; }
   wpci_diag(&pc, "after the setup");

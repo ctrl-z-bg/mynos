@@ -514,7 +514,7 @@ let () =
         | Some (0, 5) -> unplug (); note := ("link cable unplugged", now +. 4.)
         | Some (0, 7) -> raise Gui.Quit
         | Some (1, 0) ->
-          let dir = "/home/user/roms/gb" in
+          let dir = Retro_video.home ^ "/roms/gb" in
           (try if not (Sys.file_exists dir) then Sys.mkdir dir 0o755 with _ -> ());
           picking := true;
           Gui.open_file_picker ~title:"A Game Boy cartridge" ~dir

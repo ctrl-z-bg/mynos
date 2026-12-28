@@ -4,7 +4,10 @@ the first start of a disk that says so, once; taken from the disk without a
 question where it is there.
 Lines "users: ... ok" or "FAIL". The machine: machine.py."""
 from machine import *
-img = disk({"etc/firstuser": "ask\n"})
+with tarfile.open(sorted(glob.glob("tmp/packages/packages/ariadne-*.tar"))[-1]) as t:
+    for f in t.getmembers():
+        if os.path.basename(f.name) == "ariadne.byte": open(D + "/ariadne.byte", "wb").write(t.extractfile(f).read())
+img = disk({"etc/firstuser": "ask\n", "local/bin/ariadne.byte": Path(D + "/ariadne.byte")})
 m = Machine(img, 1, prompt=r"Your name here")
 say("asked at the first start", m.up, m.said())
 m.keys("Cesare!\\n"); again = m.wait(r"invalid[\s\S]*Your name here", 20); m.keys("cesare\\n"); m.wait("Password for cesare", 20); time.sleep(0.5 * slow)
@@ -21,6 +24,12 @@ say("by ssh too", "/home/cesare" in t and "cesare's own" in t and "by-the-old-na
 twice(m, "user add ale", "New password:", "Again:", "alepass1"); m.wait("^ale, 1001", 40); answers("ale", "alepass1")
 c, t = ssh("ale", "alepass1", "pwd; echo hers > /home/user/a.txt; cat /home/ale/a.txt; cat /home/user/mine.txt /home/cesare/mine.txt; echo end")
 say("another user's /home/user is their own, not the first's", "/home/ale" in t and "hers" in t and "cesare's own" not in t and "end" in t, t)
+# (what a program writes of the home, and where it keeps its files: HOME's, mynos-t6ra.14)
+for who, pw in (("cesare", "cespass1"), ("ale", "alepass1")):
+    c, t = ssh(who, pw, "ariadne.byte --dump about:start; ariadne.byte --dump about:history; echo end", 90)
+    say("%s's browser names the home /home/%s" % (who, who), "file:/home/%s/" % who in t and "in /home/%s/ariadne-history.txt" % who in t and "/home/user" not in t and "end" in t, t)
+    c, t = ssh(who, pw, "echo 'Shell.help ();;' | ocaml; echo end", 60)
+    say("the OCaml shell's help too", 'cd "/home/%s"' % who in t and "/home/user" not in t and "end" in t, t)
 twice(m, "user add user", "New password:", "Again:", "userpass1"); say("no second user is called user", m.wait("exists: user", 40), m.said()[-500:])
 time.sleep(4 * slow); m.type("ls > /dev/null"); time.sleep(3 * slow); m.end()
 m = Machine(img, 2); t = m.type("user")
