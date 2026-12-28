@@ -33,6 +33,12 @@ for a; do
     licence=$(sed -n 's/^LICENSE=//p' "$t/+BUILD_INFO" | head -1)
     d=$P/$path
     [ -n "$licence" ] || licence=$( (cd "$d" && bmake show-var VARNAME=LICENSE) 2>/dev/null || true)
+    # (where pkgsrc says none: read from the package's own sources)
+    if [ -z "$licence" ]; then
+        case $path in
+            multimedia/libmpeg2) licence="gnu-gpl-v2 or later (from its COPYING and its files' headers: pkgsrc says none)" ;;
+        esac
+    fi
     {
         echo "== $full ($path; licence: ${licence:-not said})"
         if [ -d "$M/ports/pkgsrc/pkgs/$path" ]; then
