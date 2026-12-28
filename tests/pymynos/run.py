@@ -67,6 +67,36 @@ def watch():
 
 
 threading.Thread(target=watch, daemon=True).start()
+# (the example, mynos.talkers, which on_mynos.py runs while a program calls
+# net: the screen read meanwhile, its nodes in NODE's colour, 0x3FA34D:
+# not the blue of a focused window's title bar)
+tk = {}
+
+
+def shoot():
+    if not m.wait("^pymynos: talkers-shown", 900):
+        return
+    import time
+    f = D + "/talkers.ppm"
+    end = time.time() + 60 * common.machine.slow
+    while time.time() < end and tk.get("nodes", 0) < 81 * 2:
+        time.sleep(2)               # (a screen every 2 s until the window is there: slow on AArch64)
+        common.run("socat", "-", "UNIX-CONNECT:" + m.mon, input=("screendump %s\n" % f).encode())
+        time.sleep(1)
+        try:
+            b = open(f, "rb").read()
+            head = b.split(b"\n", 3)
+            Wd, Hd = map(int, head[1].split())
+            pxs = head[3]
+            tk["nodes"] = sum(1 for i in range(0, Wd * Hd * 3, 3) if pxs[i:i + 3] == bytes((0x3F, 0xA3, 0x4D)))
+        except Exception as e:
+            tk["error"] = repr(e)
+    if os.environ.get("SHOTS") and os.path.exists(f):
+        import shutil as _s
+        _s.copy(f, os.environ["SHOTS"] + "/pymynos-talkers.ppm")
+
+
+threading.Thread(target=shoot, daemon=True).start()
 m.keys("/usr/local/bin/fakellm.byte 8090 0 &\\n")
 m.wait("fakellm: listening", 60)
 out = m.type("cd /home/user/pymynos; python3.13 tests/on_mynos.py 2>/tmp/py.err; tail -5 /tmp/py.err", 900)
@@ -75,6 +105,11 @@ win_ok = 8000 <= seen.get("yellow", 0) <= 11500 and seen.get("blue", 0) >= 40000
 out = out.replace("pymynos: window-shown", "pymynos: %s  window: its pixels on the screen (yellow %d, blue %d, about 9600 and 54400)%s"
                   % ("ok  " if win_ok else "FAIL", seen.get("yellow", 0), seen.get("blue", 0),
                      " " + seen.get("error", "") if "error" in seen else ""))
+tk_ok = tk.get("nodes", 0) >= 81 * 2           # (two nodes at least: 9 x 9 pixels each)
+out = out.replace("pymynos: talkers-shown", "pymynos: %s  example: its window on the screen (node pixels %d)%s"
+                  % ("ok  " if tk_ok else "FAIL", tk.get("nodes", 0), " " + tk.get("error", "") if "error" in tk else ""))
+if not tk_ok:
+    out = re.sub(r"pymynos: done, (\d+) failed", lambda mm: "pymynos: done, %d failed" % (int(mm.group(1)) + 1), out, count=1)
 if not win_ok:      # (one more failed: the screen's)
     out = re.sub(r"pymynos: done, (\d+) failed", lambda mm: "pymynos: done, %d failed" % (int(mm.group(1)) + 1), out, count=1)
 lines = [l for l in out.splitlines() if l.startswith(("pymynos:", "  "))]

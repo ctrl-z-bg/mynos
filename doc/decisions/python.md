@@ -177,6 +177,18 @@ person's yes (approvals/1), and tasks given to agentd (agent/1:
    with the services its profile allows (fence-services.md), its own
    budget.
 
+## The manual and the example (step 6, mynos-r0g0.6)
+
+The manual's chapter 26 is the library's reference (after the printed
+edition, as 25); the guide (agent1's, with parts 3 to 5 of mine) is
+where one begins. The example, Cesare's choice: a window showing live
+which programs talk to which services, `mynos/talkers.py`, installed with
+the library (`python3.13 -m mynos.talkers`): a second of the recorder at a
+time, the calls counted by caller and service, nodes on a circle and
+lines as thick as the talk, fading; its own calls left out by its pid;
+its letters from a 5 x 7 font of its own (the library gives pixels, not
+text).
+
 ## Checks
 
 - `python/tests` (any machine, a transport in memory): never twice, Lost,
@@ -194,5 +206,7 @@ person's yes (approvals/1), and tasks given to agentd (agent/1:
   decoded, a tone, samples and a WAV played; with the fake model of
   tests/ipc/fakellm.ml, a question, an agent's tool that reads called
   unasked, one that changes not called without a person's yes, confirm=False
-  offering only what reads, its tokens counted; the times; `tests/pymynos/bridge.py`:
+  offering only what reads, its tokens counted; the example, its window
+  read on the screen and the calls it saw (python3 -> net, made by
+  another program meanwhile); the times; `tests/pymynos/bridge.py`:
   a caller from another machine through ipcd's child.

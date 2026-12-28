@@ -261,6 +261,15 @@ try:
         w.show(small.__class__(320, 200, bytes(p.pixels), (320, 200)))
         e = w.next_event(0.5)
         say(e is None or hasattr(e, "kind"), "window: next_event, in time: %r" % (e,))
+    # (the example, mynos.talkers, while another program calls net; the
+    # host reads the screen after "talkers-shown": tests/pymynos/run.py)
+    caller = subprocess.Popen([py, "-c", "import mynos, time; n = mynos.service('net')\n"
+                               "for _ in range(400): n.config(); time.sleep(0.05)"])
+    print("pymynos: talkers-shown", flush=True)
+    r = subprocess.run([py, "-m", "mynos.talkers", "10"], capture_output=True, text=True, timeout=300)
+    caller.kill()
+    line = next((l for l in r.stdout.splitlines() if l.startswith("talkers:")), "")
+    say("python3->net" in line, "example: who talks to whom, the calls seen live: %s %s" % (line[:200], r.stderr.strip()[-200:]))
     mynos.media.tone(440, 150)
     say(True, "media: a tone")
     import math

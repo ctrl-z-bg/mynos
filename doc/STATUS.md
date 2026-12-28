@@ -6020,4 +6020,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   media, models), run by tests/guides/python.py with the fake model. With the next session's two: a
   window whose attach fails is destroyed; no channel taken past the limit while all are busy. Types
   in signatures without quotes.
+- **2026-12-28** — Python library, step 6 (mynos-r0g0.6): the manual's chapter 26, Python (the library's
+  reference); the example application, `python3.13 -m mynos.talkers`: a live window of which programs
+  call which services (the recorder a second at a time, nodes on a circle, lines as thick as the talk),
+  checked on MyNOS by its window on the screen and the calls it saw.
 

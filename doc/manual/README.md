@@ -55,6 +55,7 @@ Conventions:
 24. [Reference pages](24-reference.md)
 25. [Emulators as services: emu/1](25-emulators.md) (after the printed
     edition: not in `doc/book`)
+26. [Python](26-python.md) (after the printed edition: not in `doc/book`)
 
 **Appendices — Architecture**
 
