@@ -28,8 +28,11 @@ let plugin_dirs () =
   let pkgs = try Array.to_list (Sys.readdir pkg) |> List.sort compare
                  |> List.concat_map (fun d -> List.map (Filename.concat (Filename.concat pkg d)) [ "clap"; "lv2"; "vst3" ])
     with Sys_error _ -> [] in
-  (* (the user's: Euterpe's own folder, ~/.euterpe) *)
+  (* (the user's: Euterpe's own folder, ~/.euterpe; then the packages';
+     then pkgsrc's, in its shared prefix, as on other Unix systems:
+     /usr/local/lib/clap, lv2, vst3, mynos-dchy.40) *)
   (Source.home ^ "/.euterpe/clap") :: (Source.home ^ "/.euterpe/lv2") :: (Source.home ^ "/.euterpe/vst3") :: pkgs
+  @ [ "/usr/local/lib/clap"; "/usr/local/lib/lv2"; "/usr/local/lib/vst3" ]
 
 let failures = ref []
 let failures_lock = Mutex.create ()

@@ -84,7 +84,8 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   or your own WAV or FLAC impulse responses (in ~/.euterpe/irs).
 - **Plugins:** CLAP, LV2 and VST3 plugins built for MyNOS, yours in
   ~/.euterpe/clap, .euterpe/lv2 and .euterpe/vst3, or packages'
-  (guitarix-lv2: guitarix's effects; mda-vst3: mda's); each in a process
+  (guitarix-lv2: guitarix's effects; mda-vst3: mda's), or those pkgsrc
+  installs (in /usr/local/lib/clap, lv2 and vst3); each in a process
   of its own (claphost, lv2host, vst3host, in this package): one that crashes stops only itself. A plugin's own
   window opens from its panel's Window button (with the xserver and
   xlibs packages): what is turned there is part of the project (undo,
