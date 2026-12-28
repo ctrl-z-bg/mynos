@@ -108,11 +108,11 @@ pc)
     sleep 1
     rimg=$T/rel.img
     rm -rf build/imager-cache/releases/mynos-test-pc.img.xz
-    MYNOS_IMAGER_RELEASES=http://127.0.0.1:$port/releases/ tools/mynos-imager.sh --release vtest "$T/folder.profile" "$rimg" > "$T/rel" 2>&1 || cat "$T/rel"
+    MYNOS_IMAGER_RELEASES=http://127.0.0.1:$port/releases/ tools/mynos-imager.sh --release vtest "$T/folder.profile" "$rimg" > "$T/relout" 2>&1 || cat "$T/relout"
     check "--release: the release's image, checked, with the profile's files" \
-        'grep -q "downloading mynos-test-pc.img.xz (release vtest)" "$T/rel" && [ "$(mt mtype -i "$rimg@@1M" ::/etc/ipc/name)" = foldertest ] &&
+        'grep -q "downloading mynos-test-pc.img.xz (release vtest)" "$T/relout" && [ "$(mt mtype -i "$rimg@@1M" ::/etc/ipc/name)" = foldertest ] &&
          mt mtype -i "$rimg@@1M" ::/boot/grub/grub.cfg | grep -qx "set default=1"' ||
-        { sed 's/^/      rel: /' "$T/rel"; echo "      rel: name $(mt mtype -i "$rimg@@1M" ::/etc/ipc/name); $(mt mtype -i "$rimg@@1M" ::/boot/grub/grub.cfg | grep -m1 'set default')"; }
+        { sed 's/^/      rel: /' "$T/relout"; echo "      rel: name $(mt mtype -i "$rimg@@1M" ::/etc/ipc/name); $(mt mtype -i "$rimg@@1M" ::/boot/grub/grub.cfg | grep -m1 'set default')"; }
     echo 0000 > "$R/files/mynos-test-pc.img.xz.sha256"; rm -f "$rimg" build/imager-cache/releases/mynos-test-pc.img.xz
     check "--release: an image whose SHA-256 is not the release's refused" \
         '! MYNOS_IMAGER_RELEASES=http://127.0.0.1:$port/releases/ tools/mynos-imager.sh --release vtest "$T/folder.profile" "$rimg" >/dev/null 2>&1 && [ ! -f "$rimg" ]'
