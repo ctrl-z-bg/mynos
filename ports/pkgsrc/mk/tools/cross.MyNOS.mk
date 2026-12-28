@@ -19,8 +19,3 @@ CC=		${TOOLDIR}/bin/${MACHINE_GNU_PLATFORM}-gcc
 CXX=		${TOOLDIR}/bin/${MACHINE_GNU_PLATFORM}-g++
 CPP=		${TOOLDIR}/bin/${MACHINE_GNU_PLATFORM}-cpp
 LD=		${TOOLDIR}/bin/${MACHINE_GNU_PLATFORM}-ld
-
-# a package's REQUIRES: MyNOS's libraries its programs need, read by
-# tooldir.sh's mynos-ldd (the build machine's ldd listed its own)
-LDD=		${TOOLDIR}/bin/mynos-ldd
-LDD_ENV=	MYNOS_LDD_PATH=${DESTDIR}${PREFIX}/lib:${_CROSS_DESTDIR}${PREFIX}/lib

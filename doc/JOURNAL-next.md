@@ -6196,11 +6196,43 @@ MyNOS's programs through its own loader, which found its own libraries for
 the names they need (curl's, by way of libcurl.so.4, brings gnutls and
 Kerberos on Debian). pkgsrc's metadata.mk has no cross way for it.
 
-**Fix.** `tooldir.sh` writes `mynos-ldd`: each `NEEDED` of the dynamic section
-(`readelf -d`), looked for in the package's DESTDIR and the cross root, named by
-its place in MyNOS. `cross.MyNOS.mk` sets `LDD` and its path. libpng says now
-`/usr/local/lib/libz.so.1` and `/lib/libc.mynos.2.so`.
+**Fix.** First a `mynos-ldd` (each `NEEDED` of the dynamic section, looked for
+in the package and the cross root): libpng said `/usr/local/lib/libz.so.1`, right.
+Then pkgin's build stopped at libarchive: `missing required library:
+/usr/local/lib/libz.so.1`. pkg_add, installing a dependency into the cross root,
+looks for each `REQUIRES` file on the build machine (pkg_install's
+`check_requires` reads a destdir only with `-P`, and pkgsrc installs there with
+`-K` and `-p`): the wrong lines had passed because they named the build
+machine's libraries. MyNOS's cross builds now record no `REQUIRES` nor
+`PROVIDES` (`CHECK_SHLIBS_SUPPORTED=no` in MyNOS.mk, as pkgsrc's emulator
+packages do); mynos-ldd went.
 
 **Lesson.** In a cross build every tool that reads a program has to be asked:
-whose is it?
+whose is it? And a fix to data is tried by what reads it: the right REQUIRES
+broke the first package that had a dependency.
+
+## 2026-12-28 — pkgin still listed Lua after pkg removed it: a second's time (mynos-bn2u.3)
+
+**Symptom.** In MyNOX, pkg and pkgin on one registry: `pkg remove lua54`, then
+`pkgin list` still showed lua54, and after a reboot too. And `pkgin remove less`
+(a package pkg had installed) left less in `pkg list -i`.
+
+**Diagnosis.** pkgin keeps the installed packages in its own database and reads
+the registry again only when the time of `/usr/local/pkgdb` differs from the one
+it saw, seconds and nanoseconds (pkgindb.c, pkg_db_mtime). pkg's change came in
+the same second as pkgin's last look. The other way, pkg_delete took away the
+files and pkgsrc's record, and pkg's own record in `/usr/local/pkg/less` stayed.
+
+**Cause.** MyNOS's ext2 keeps times in whole seconds (ext2fs.ml has no nanoseconds):
+two changes in one second look like none. And two records of one package, one
+for each tool, part when a tool that knows only one changes it.
+
+**Fix.** After each change to the registry pkg sets its folder's time one second
+on (`pkgdb_changed`). At each start pkg reconciles: a pkgsrc package of its own
+without pkgsrc's record and without its files was removed by pkg_delete, and pkg
+forgets it; with its files there, it was installed before the registry, and its
+record is written.
+
+**Lesson.** A cache keyed on a time is as fine as the file system's clock; and
+two registries agree only if each looks at the other.
 

@@ -5862,10 +5862,16 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `ports/pkgsrc/tryboot-sdl.sh` runs the trial; doc/decisions/pkgsrc.md, doc/guides/pkgsrc.md.
 - **2026-12-27** — pkgin in MyNOX beside pkg, one registry (mynos-bn2u, Cesare's decision on
   an RFC: doc/decisions/pkgsrc.md). Step 1 (mynos-bn2u.1): the pkgsrc repository has
-  `pkg_summary.gz` for the x86-64 (tools/pkg-build-pkgsrc.sh); pkgsrc's REQUIRES come from a
-  `mynos-ldd` of tooldir.sh, not the build machine's ldd, which listed Linux's libraries.
+  `pkg_summary.gz` for the x86-64 (tools/pkg-build-pkgsrc.sh). The packages' REQUIRES were the
+  build machine's libraries (its ldd); MyNOS's cross builds record none (step 3, JOURNAL-next).
 - **2026-12-27** — pkgin step 2 (mynos-bn2u.2): pkg writes pkgsrc's record of each pkgsrc
   package it installs in /usr/local/pkgdb (+CONTENTS, +REQUIRED_BY, +INSTALLED_INFO...),
   and takes for installed the records it finds alone (pkg_add's): listed, their files kept
   theirs, removable. Lane g checks both.
+- **2026-12-28** — pkgin step 3 (mynos-bn2u.3): pkgsrc's pkgin and pkg_install built for the
+  x86-64; in MyNOX (ports/pkgsrc/tryboot-pkgin.sh) pkg and pkgin share one registry: each
+  installs a package the other lists, each removes the other's, /usr/local left as before.
+  The x86-64's archives are named NAME-VERSION.tgz in the repository (pkgin reads no
+  FILE_NAME); MyNOS's cross builds record no REQUIRES; pkg reconciles its records with
+  pkgsrc's at each start. A suite section waits for the archives' publication.
 
