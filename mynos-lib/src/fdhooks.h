@@ -26,11 +26,15 @@
 
 /* a program's descriptors are numbers below NUMBERS (select's FD_SETSIZE);
    the names of what libmynos opened begin there (__mynos_dup_of, below):
-   the files' first, then the sockets' */
+   the files' first FD_LOW, then the sockets', the eventfds', and the files'
+   others (FILE_NAME, FILE_SLOT). The names go to a program run (MYNOS_FDS,
+   MYNOS_SOCKS), which may have an older libmynos: those it knew stay where
+   they were when files had 256 slots (mynos-m3mx.18) */
 #define NUMBERS      1024
 #define FD_BASE      NUMBERS
-#define FD_MAX       256                  /* 3 of them kept for 0-2's redirections */
-#define SOCK_FD_BASE (FD_BASE + FD_MAX)
+#define FD_MAX       1024                 /* 3 of them kept for 0-2's redirections */
+#define FD_LOW       256
+#define SOCK_FD_BASE (FD_BASE + FD_LOW)
 #define SOCK_FD_MAX  64                   /* (netd polls as many at once) */
 
 struct mynos_sock_ops {
@@ -206,7 +210,13 @@ extern const struct mynos_event_ops * __mynos_event_ops;
    the calls take libmynos's own names too. __mynos_number: a number for what
    was opened (what it has of O_CLOEXEC goes to the number); none left: it is
    closed, -1 */
-#define FDS (EVENT_FD_BASE + EVENT_FD_MAX)
+#define FD_HIGH_BASE (EVENT_FD_BASE + EVENT_FD_MAX)
+#define FDS (FD_HIGH_BASE + FD_MAX - FD_LOW)
+
+/* a file's slot, its name, and back (-1: not a file's name) */
+#define FILE_NAME(slot) ((slot) < FD_LOW ? FD_BASE + (slot) : FD_HIGH_BASE + (slot) - FD_LOW)
+#define FILE_SLOT(name) ((name) >= FD_BASE && (name) < FD_BASE + FD_LOW ? (name) - FD_BASE : \
+                         (name) >= FD_HIGH_BASE && (name) < FDS ? (name) - FD_HIGH_BASE + FD_LOW : -1)
 
 int __mynos_number(int of);
 

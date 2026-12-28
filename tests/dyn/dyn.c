@@ -14,6 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <mynos.h>
 
@@ -64,6 +65,24 @@ static double start_cost(const char * path)
 
 /* execve, n times over: a dynamic program and a static one in turn, each
    with a file mapped, its pages read and written; 33 at the end */
+/* a program just started: fork, then a read of a pipe that waits for the
+   child, and calls to services. 0 if all went well */
+static int forked_status = 7;         /* (the program's data: a page of the file) */
+static int fork_then_wait(void)
+{
+  int q[2], i, bad = 0;
+  pid_t pid;
+  struct stat sb;
+  char c = 0;
+  if (pipe(q) != 0) return 2;
+  if ((pid = fork()) == 0) { usleep(300000); _exit(write(q[1], "w", 1) == 1 ? 0 : 1); }
+  close(q[1]);
+  if (read(q[0], &c, 1) != 1 || c != 'w') { printf("dyn: (the read after a fork: %s)\n", strerror(errno)); bad |= 4; }
+  for (i = 0; i < 20; i++) if (stat("/tmp", &sb) != 0) { if (!(bad & 8)) printf("dyn: (a stat after a fork: %s)\n", strerror(errno)); bad |= 8; }
+  if (waitpid(pid, &forked_status, 0) != pid) { printf("dyn: (waitpid into the program's data, after a fork: %s)\n", strerror(errno)); bad |= 16; }
+  return bad;
+}
+
 static int again(int n, const char * me)
 {
   const char * next = n & 1 ? "/plain" : "/dyn/dyn";
@@ -137,6 +156,7 @@ int main(int argc, char ** argv)
   int fd, st, p[2], pid;
   if (argc > 1 && !strcmp(argv[1], "quit")) return 3;
   if (argc > 1 && !strcmp(argv[1], "child")) return child(argc, argv);
+  if (argc > 1 && !strcmp(argv[1], "forkwait")) return fork_then_wait();
   if (argc > 3 && !strcmp(argv[1], "again")) return again(atoi(argv[2]), argv[3]);
 
   check("it runs, by its own name", argc == 1 && strstr(argv[0], "dyn") != NULL);
@@ -192,6 +212,25 @@ int main(int argc, char ** argv)
   pid = fork();
   if (pid == 0) _exit(greet("x", b, sizeof b) == 10 && greet_count == 7 ? 21 : 22);
   check("fork", pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 21);
+
+  /* calls to services right after a fork, one waiting for long, in a
+     program just started: the kernel writes their answers after the
+     wait, into libmynos's records, which were in the pages of the loaded
+     objects (malloc had the rest of their last page) that the fork made
+     the pager's to copy: the kernel's copy failed, and the call with it,
+     EIO (Wine's first process, mynos-m3mx.18) */
+  {
+    int i, fails = 0;
+    for (i = 0; i < 5; i++) {
+      char * av[] = { argv[0], "forkwait", NULL };
+      if ((pid = fork()) == 0) { execv(argv[0], av); _exit(30); }
+      if (pid < 0 || waitpid(pid, &st, 0) != pid || !WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        fails++;
+        printf("dyn: (forkwait: %d)\n", pid > 0 && WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+      }
+    }
+    check("a program just started: a fork, a read that waits, calls to services (5 times)", fails == 0);
+  }
 
   if (pipe(p) == 0) {
     posix_spawn_file_actions_t fa;
@@ -295,6 +334,6 @@ int main(int argc, char ** argv)
   return failed != 0;
 }
 #else
-int main(int argc, char ** argv) { (void)start_cost; (void)check; (void)on_usr1; return argc > 1 && !strcmp(argv[1], "quit") ? 3 :
+int main(int argc, char ** argv) { (void)start_cost; (void)check; (void)on_usr1; (void)fork_then_wait; return argc > 1 && !strcmp(argv[1], "quit") ? 3 :
     argc > 3 && !strcmp(argv[1], "again") ? again(atoi(argv[2]), argv[3]) : child(argc, argv); }
 #endif

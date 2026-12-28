@@ -1085,6 +1085,64 @@ static void numbered_dirs(void)
 /* a directory passed (SCM_RIGHTS), as wineserver passes its client the
    folder it lists: fchdir to it, a file of it found by name and by readdir
    (mynos-m3mx.17) */
+/* more than 256 files open (mynos-m3mx.18: wineserver keeps one for each
+   file its clients map, and ran out at 253): those past the first 256 have
+   names after the sockets' and eventfds', and go through fork, exec and a
+   socket's pipes kept across exec as the others do */
+#define MANY 600
+static void many_files(void)
+{
+  static int r[MANY];
+  struct rlimit rl;
+  int i, opened = 0, w = -1, s[2], k, n, fds[1];
+  char c = 0, b[4], num[16];
+  pid_t pid;
+  check("files: getrlimit says 1000 and more may be open", getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur >= 1000);
+  k = file(F("many"));
+  write(k, "m", 1);
+  close(k);
+  for (i = 0; i < MANY; i++) if ((r[i] = open(F("many"), O_RDONLY)) >= 0) opened++; else break;
+  check("  600 open at once", opened == MANY);
+  if (opened == MANY) {
+    check("  the last read", read(r[MANY - 1], &c, 1) == 1 && c == 'm');
+    w = open(F("manyw"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    fflush(stdout);
+    if (w >= 0 && (pid = fork()) == 0) {
+      c = 0;
+      if (lseek(r[MANY - 2], 0, SEEK_SET) != 0 || read(r[MANY - 2], &c, 1) != 1 || c != 'm') _exit(2);
+      if (write(w, "a", 1) != 1) _exit(3);
+      if (dup2(w, 5) != 5) _exit(4);
+      execl("/posix", "posix", "--five", (char *)NULL);
+      _exit(6);
+    }
+    k = w >= 0 ? status_of(pid) : -1;
+    if (k != 5) printf("posix: (the child with 600 files: %d: 2 a read, 3 a write, 4 dup2, 6 exec)\n", k);
+    check("  a child has them, and the program it runs one of them", k == 5 && holds(F("manyw"), "afive"));
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0) {
+      snprintf(num, sizeof num, "%d", s[1]);
+      fflush(stdout);
+      if ((pid = fork()) == 0) { close(s[0]); execl("/posix", "posix", "--sock", num, (char *)NULL); _exit(30); }
+      close(s[1]);
+      n = 0;
+      if (recv_fds(s[0], b, sizeof b, fds, &n) >= 1 && n == 1) {
+        if (write(fds[0], "x", 1) != 1) n = -1;
+        close(fds[0]);
+      }
+      k = status_of(pid);
+      if (k != 9) printf("posix: (the program after exec, 600 files open: %d: 3 its sendmsg, 4 the byte)\n", k);
+      check("  a socket made then, kept across exec, passes descriptors", n == 1 && k == 9);
+      close(s[0]);
+    } else check("  a socket made then", 0);
+  }
+  for (i = 0; i < opened; i++) close(r[i]);
+  if (w >= 0) close(w);
+  k = open(F("many"), O_RDONLY);
+  check("  all closed, a file opens again", k >= 0 && k < 64);
+  if (k >= 0) close(k);
+  unlink(F("many"));
+  unlink(F("manyw"));
+}
+
 static void passed_dir(void)
 {
   int p[2], d, f, st = -1;
@@ -3580,6 +3638,7 @@ int main(int argc, char ** argv)
   passed_mapped();
   passed_socket();
   passed_dir();
+  many_files();
   spawns();
   execs();
   ptys();
