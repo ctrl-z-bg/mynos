@@ -27,7 +27,7 @@ with `/t` the trial's folder and `/mynos` MyNOS's tree.
 | `trydisk-python.sh`, `tryboot-python.sh`, `python-check.py` | pkgsrc's Python in MyNOX: installed by pkg with what it needs, its modules tried (mynos-7wqy.40) |
 | `tryboot-unpacked.sh` | on MyNOS itself, the packages unpacked by hand (pkg's limit on the i386, mynos-7wqy.44), Python's checks run |
 | `tryboot-sdl.sh` | on MyNOS itself (x86-64 and i386 under KVM, AArch64 emulated, at the console): pkg installs (or, ARCH=i386, unpacks by hand) ScummVM and DOSBox-X from a local repository, both print their versions, then open their windows in the graphical session; three screens kept (mynos-7wqy.41) |
-| `tryboot-pkgin.sh` | in MyNOX under KVM: pkg and pkgin on one registry (mynos-bn2u.3): pkg installs pkgin, each installs a package the other then lists, each removes the other's |
+| `tryboot-pkgin.sh` | in MyNOX under KVM: pkg and pkgin on one registry (mynos-bn2u.3): pkg installs pkgin, each installs a package the other then lists, each removes the other's, pkgin upgrades one of pkg's; pkgsrc's install scripts run by pkg (four stages; a failing PRE-INSTALL leaves nothing) |
 | `trydisk-emacs.sh`, `tryboot-emacs.sh` | Emacs's package tried in MyNOX: batch, then edited, saved and ended at the console |
 
 The steps:

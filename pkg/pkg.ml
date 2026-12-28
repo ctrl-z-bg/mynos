@@ -58,6 +58,12 @@ open Pkgdb
    while sh shows its prompt), into the system's log (the Log window,
    log), a line each, so that the console keeps its prompt *)
 let quiet = ref false
+
+(* a removal whose files went but whose POST-DEINSTALL failed: pkg goes on,
+   and ends with 1 (as pkg_delete; mynos-bn2u.3) *)
+let late_error = ref false
+(* pkg remove -f: a DEINSTALL that fails does not stop the removal *)
+let forcing = ref false
 let to_log s =
   List.iter (fun l -> if String.trim l <> "" then Mynos.log l) (String.split_on_char '\n' s)
 (* (its terminal gone meanwhile: an ssh session whose sshd pkg restarted,
@@ -470,17 +476,62 @@ let pkgsrc_check (e : entry) archive native =
   List.iter (fun f -> not_theirs name native pkgsrc (Filename.concat prefix f)) pl.files;
   { plist = pl; listed }
 
+(* pkgsrc's install scripts run as pkg_add runs them, where /bin/sh is a
+   POSIX one: MyNOX's, BusyBox's (mynos-bn2u.3); elsewhere their "# FILE:"
+   and "# DIR:" lines are read instead (install_lines). "sh SCRIPT
+   NAME-VERSION STAGE" in the package's folder, with pkg_add's PKG_PREFIX,
+   PKG_METADATA_DIR and PKG_REFCOUNT_DBDIR; whether it ended with 0 (or
+   did not run) *)
+let posix_sh () = Sys.file_exists "/bin/busybox"
+
+let pkgsrc_run name script stage =
+  (* (pkg's copy of its files; pkg_add's record's, for one pkg_add installed) *)
+  let dir =
+    let own = Filename.concat root name in
+    match pkgsrc_record name with
+    | Some full when not (Sys.file_exists (Filename.concat own "+CONTENTS")) -> Filename.concat pkgsrc_db full
+    | _ -> own in
+  let path = Filename.concat dir script in
+  if posix_sh () && Sys.file_exists path then begin
+    let full = match List.find_map (fun l -> let l = String.trim l in
+                  if String.starts_with ~prefix:"@name " l
+                  then Some (String.trim (String.sub l 6 (String.length l - 6))) else None)
+                  (String.split_on_char '\n' (read (Filename.concat dir "+CONTENTS"))) with
+      | Some f -> f | None -> name
+      | exception Sys_error _ -> name in
+    let vars = [ "PKG_PREFIX", prefix; "PKG_METADATA_DIR", dir;
+                 "PKG_REFCOUNT_DBDIR", pkgsrc_db ^ ".refcount" ] in
+    let env = Array.of_list (
+        List.filter (fun kv -> not (List.exists (fun (k, _) -> String.starts_with ~prefix:(k ^ "=") kv) vars))
+          (Array.to_list (Mynos.environment ()))
+        @ List.map (fun (k, v) -> k ^ "=" ^ v) vars) in
+    let here = Sys.getcwd () in
+    Sys.chdir dir;
+    let status = Fun.protect ~finally:(fun () -> Sys.chdir here) (fun () ->
+        Mynos.wait (Mynos.spawn ~env "/bin/sh" [| "/bin/sh"; path; full; stage |])) in
+    status = Mynos.Exited 0
+  end else true
+
+(* the same, Fail if it fails *)
+let pkgsrc_script name script stage =
+  if not (pkgsrc_run name script stage) then fail "%s: its %s %s failed" name script stage
+
 let install_pkgsrc (e : entry) archive { plist = pl; listed } =
   let name = e.name in
   let meta = Filename.concat root name in
   mkdir_p meta;
   let links = ref [] in
+  (* (PRE-INSTALL once its own files are in meta: before the first other
+     entry, or after the loop if there is none) *)
+  let pre_done = ref false in
+  let pre () = if not !pre_done then begin pre_done := true; pkgsrc_script name "+INSTALL" "PRE-INSTALL" end in
   Archive.iter ~compression:e.compression archive (fun t c ->
       let parts = Archive.parts t.name in
       match parts with
       | [ m ] when String.length m > 0 && m.[0] = '+' -> write (Filename.concat meta m) (Archive.text c)
       | [] -> ()
       | _ ->
+        pre ();
         let rel = String.concat "/" parts in
         let path = Filename.concat prefix rel in
         (match t.kind with
@@ -513,6 +564,9 @@ let install_pkgsrc (e : entry) archive { plist = pl; listed } =
           copy_of (if Filename.is_relative t.link
                    then Filename.concat (Filename.dirname path) t.link else t.link))
     (List.rev !links);
+  pre ();
+  if posix_sh () then pkgsrc_script name "+INSTALL" "POST-INSTALL"
+  else begin
   (* what its install script would have done for its files *)
   List.iter (fun (d, flags, _, mode) ->
       if String.contains flags 'm' then begin
@@ -526,7 +580,8 @@ let install_pkgsrc (e : entry) archive { plist = pl; listed } =
           write f (read example);
           Option.iter (chmod_ok f) mode
         end
-      end) (install_lines name "FILE");
+      end) (install_lines name "FILE")
+  end;
   if pl.execs > 0 then
     say "pkg: %s: %d @exec command%s of its packing list not run\n%!" name pl.execs
       (if pl.execs = 1 then "" else "s")
@@ -540,12 +595,21 @@ let pkgdb_changed () =
 
 (* its files gone: its configurations if still as their examples (the
    user's changes stay), its files, the folders they leave empty *)
-let delete_pkgsrc name =
+let delete_pkgsrc ?(scripts = true) name =
   let meta = Filename.concat root name in
+  (* (its DEINSTALL and POST-DEINSTALL where a POSIX sh is, not when what
+     an installation stopped midway put is taken away: [scripts]) *)
+  let run = scripts && posix_sh () in
+  (* (DEINSTALL failing: nothing has gone, it stops, but with -f; as
+     pkg_delete) *)
+  if run && not (pkgsrc_run name "+DEINSTALL" "DEINSTALL") then begin
+    if !forcing then say "pkg: %s: its +DEINSTALL DEINSTALL failed: removed all the same (-f)\n%!" name
+    else fail "%s: its +DEINSTALL DEINSTALL failed: not removed (pkg remove -f %s: all the same)" name name
+  end;
   (match plist_of (read (pkgsrc_meta name)) with
    | exception (Sys_error _ | Fail _) -> ()
    | pl ->
-     List.iter (fun (f, flags, example, _) ->
+     if not run then List.iter (fun (f, flags, example, _) ->
          if String.contains flags 'c' && Sys.file_exists f && Sys.file_exists example
             && (try read f = read example with Sys_error _ -> false) then remove_file f)
        (install_lines name "FILE");
@@ -568,6 +632,12 @@ let delete_pkgsrc name =
      List.iter (fun (d, flags, _, _) -> if String.contains flags 'm' then dirs := d :: !dirs)
        (install_lines name "DIR");
      List.iter up (List.sort_uniq (fun a b -> compare (String.length b, b) (String.length a, a)) !dirs));
+  (* (POST-DEINSTALL failing: its files are gone, the rest goes too; pkg
+     ends with 1) *)
+  if run && not (pkgsrc_run name "+DEINSTALL" "POST-DEINSTALL") then begin
+    say "pkg: %s: its +DEINSTALL POST-DEINSTALL failed\n%!" name;
+    late_error := true
+  end;
   record_forget name;                   (* (pkgsrc's registry: mynos-bn2u.2) *)
   pkgdb_changed ();
   if Sys.file_exists meta then rm_rf meta
@@ -1337,7 +1407,7 @@ and put_in_place ~source ~why (e : entry) archive hash =
     let quietly f = try f () with Fail _ | Sys_error _ | Unix.Unix_error _ -> () in
     pending := List.map (fun p -> if p.p_name = name then { p with p_start = false } else p) !pending;
     List.iter (fun f -> quietly (fun () -> if Sys.file_exists f then remove_file f)) !made;
-    if e.pkgsrc then quietly (fun () -> delete_pkgsrc name);
+    if e.pkgsrc then quietly (fun () -> delete_pkgsrc ~scripts:false name);
     quietly (fun () -> if Sys.file_exists (services_file name) then remove_file (services_file name));
     quietly (fun () -> if Sys.file_exists dir then rm_rf dir);
     let gone = if old = "" then "" else Printf.sprintf "; its version %s is gone" old in
@@ -1413,6 +1483,7 @@ let rec remove_unneeded () =
 (* all checked before any goes: not one that a package which stays needs
    (-f: all the same); those that need others of them first *)
 let remove ~force names =
+  forcing := force;
   let names = List.sort_uniq compare names in
   List.iter (fun n ->
       (* (pkg's, or pkg_add's: its record in pkgsrc's registry, mynos-bn2u.2) *)
@@ -1649,7 +1720,7 @@ let () =
   (* (Ctrl-C: Break, so that what is on its way is taken away) *)
   Sys.catch_break true;
   try
-    Fun.protect ~finally:(fun () -> try restart_pending () with _ -> ()) @@ fun () ->
+    (Fun.protect ~finally:(fun () -> try restart_pending () with _ -> ()) @@ fun () ->
     (try reconcile_pkgsrc () with Fail _ | Sys_error _ | Unix.Unix_error _ -> ());
     match List.tl (Array.to_list Sys.argv) with
     | [ "list" ] -> list ()
@@ -1679,7 +1750,8 @@ let () =
     | [ "boot" ] -> boot ()
     | [ "check"; name ] -> check name
     | [ "search"; word ] -> search word
-    | _ -> usage ()
+    | _ -> usage ());
+    if !late_error then exit 1
   with
   | Fail m | Sys_error m -> prerr_endline ("pkg: " ^ m); exit 1
   | Sys.Break -> prerr_endline "pkg: interrupted"; exit 130
