@@ -1,0 +1,19 @@
+# pymynos on PyPI (the RFC's name; publishing it is Cesare's word): the same
+# code as MyNOS's py313-mynos (python/package/make.py), import mynos.
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pymynos"
+dynamic = ["version"]
+description = "MyNOS's services from Python, and Python's as MyNOS's"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "LGPL-2.1-only WITH OCaml-LGPL-linking-exception"}
+
+[tool.setuptools]
+packages = ["mynos"]
+
+[tool.setuptools.dynamic]
+version = {attr = "mynos.__version__"}

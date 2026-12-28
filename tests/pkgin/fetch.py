@@ -13,6 +13,7 @@ Usage: tests/pkgin/fetch.py CACHE NAME...
 INDEX_URL: the index (default the published one).
 """
 import hashlib, json, os, ssl, sys, urllib.request
+ARCH = os.environ.get("FETCH_ARCH", "x86_64")   # (the processor whose archives: x86_64 by default)
 
 INDEX = os.environ.get("INDEX_URL",
     "https://raw.githubusercontent.com/ctrl-z-bg/mynos-packages/main/index-2.1.json")
@@ -46,8 +47,8 @@ while want:
     if n not in pkgsrc: sys.exit("fetch.py: %s: not one of pkgsrc's packages in the index" % n)
     have.append(n); want += pkgsrc[n].get("depends", [])
 for n in sorted(have):
-    a = pkgsrc[n]["archives"].get("x86_64")
-    if not a: sys.exit("fetch.py: %s: no archive for the x86-64" % n)
+    a = pkgsrc[n]["archives"].get(ARCH)
+    if not a: sys.exit("fetch.py: %s: no archive for %s" % (n, ARCH))
     f = os.path.join(cache, os.path.basename(a["url"]))
     ok = lambda b: len(b) == a["size"] and hashlib.blake2b(b, digest_size=32).hexdigest() == a["blake2b-256"]
     if os.path.exists(f) and ok(open(f, "rb").read()): continue
@@ -58,7 +59,7 @@ for n in sorted(have):
     if not ok(b): sys.exit("fetch.py: %s: not the index's size and hash" % a["url"])
     open(f + ".part", "wb").write(b); os.replace(f + ".part", f)
 # (only the packages asked for and theirs: an archive of an earlier run goes)
-keep = {os.path.basename(pkgsrc[n]["archives"]["x86_64"]["url"]) for n in have}
+keep = {os.path.basename(pkgsrc[n]["archives"][ARCH]["url"]) for n in have}
 for f in os.listdir(cache):
     if f.endswith(".tgz") and f not in keep: os.remove(os.path.join(cache, f))
 open(os.path.join(cache, "versions.txt"), "w").write("".join("%s=%s\n" % (n, pkgsrc[n]["version"]) for n in sorted(have)))

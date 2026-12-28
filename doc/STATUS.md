@@ -5973,3 +5973,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   the two screens; ipcd takes ssh-keygen's signature in the datagrams). Tried between Linux and
   QEMU only, by address; a broadcast on a real network not yet. python/tests/test_link.py,
   tests/ipc/pylink.py (lane f).
+- **2026-12-28** — The Python library `mynos`, step 1, the core (mynos-r0g0.1;
+  doc/decisions/python.md): python/mynos, pure Python (ctypes on libmynos only in the kernel's
+  transport), the transport apart (agreed with agent1's step 2), every service described once and its
+  requests methods, a channel for each call, a request never sent twice, a class served from its
+  annotations, caller(), `python -m mynos` (calls, stubs, trust); rtcd answers describe; py313-mynos,
+  a package of pkgsrc's kind; sec_pymynos (lane f, x86-64). On MyNOS x86-64: 32 of 32 services
+  described, 878 shapes both ways, net.config 37 us a call, import 24 ms.
+- **2026-12-28** — Python library, step 1 after the next session's review: caller() bridged through
+  ipcd's children too (a call from B's first user: machine b), confined; served values converted by
+  their annotations all the way down; a silent client freed after 1 s; at most 16 requests served at
+  once; a failed accept does not end a service. Found: a shared program does not start for a user
+  other than the first (mynos-8gdj).
