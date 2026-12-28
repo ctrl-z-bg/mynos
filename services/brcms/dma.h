@@ -99,6 +99,9 @@ void dma_detach(struct dma_pub *pub);
 unsigned long dma_getvar(struct dma_pub *pub, const char *name);
 struct sk_buff *dma_getnexttxp(struct dma_pub *pub, enum txd_range range);
 void dma_counterreset(struct dma_pub *pub);
+/* MyNOS: the TX ring's indexes, for brcmsd's diagnostics */
+void dma_mynos_txstate(struct dma_pub *pub, uint *txin, uint *txout,
+		       uint *ntxd, u32 *ptrbase);
 
 void dma_walk_packets(struct dma_pub *dmah, void (*callback_fnc)
 		      (void *pkt, void *arg_a), void *arg_a);
