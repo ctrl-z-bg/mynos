@@ -26,6 +26,6 @@ for s in "$root"/tests/sh/scripts/*.sh; do
         head -5 "$n.got2"
     fi
 done
-# mkdir, built into sh: next to GNU's
-bash "$root/tests/sh/mkdir.sh" || bad=1
+# mkdir and rmdir, built into sh: next to GNU's
+bash "$root/tests/sh/coreutils.sh" || bad=1
 exit $bad
