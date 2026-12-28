@@ -5857,3 +5857,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   without room or interrupted, nothing of it stays, and an older version is kept where it
   can be. python313 (46.7 MB) installed by pkg on the i386, and its check run.
   tests/pkgbig, i386, FAT and ext2; tests/gunzip on the host.
+- **2026-12-28** — (branch `virtio`) The suite's i386 and x86-64 machines have virtio's
+  disk and network card with KVM, IDE and an NE2000 without (mynos-hzeq,
+  doc/decisions/virtio.md; `DEVICES=pc|virtio`); the checks about those stay on them, and a
+  new section, `sec_pcdevices`, has the whole system on them, down to the shutdown.

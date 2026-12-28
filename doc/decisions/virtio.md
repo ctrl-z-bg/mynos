@@ -57,8 +57,20 @@ drivers written once on i386 are the drivers of every port.
   devices. `tools/run-demo.sh` and the release's `run-mynos.sh` give them
   by default, on the i386 too since 2026-12-04 (`VIRTIO=0`,
   `--pc-devices`: IDE and NE2000): under KVM the IDE disk wrote 0.65 MB/s
-  against virtio's 43 (mynos-ro7, mynos-5v0). `run-qemu.sh` and the
-  suite's i386 lanes keep IDE and NE2000, whose drivers they test.
+  against virtio's 43 (mynos-ro7, mynos-5v0). `run-qemu.sh` keeps IDE and
+  NE2000 unless `VIRTIO` is set.
+- **The suite** (2026-12-28, Cesare; mynos-hzeq): with KVM, the i386's and the
+  x86-64's machines have virtio's disk and card; without, a PC's own. What
+  runs above a disk service does not know which driver is below, and under
+  KVM `ata` paid an exit to the host for each word written (8 MB: 4.28 million
+  of them, 7.5 s; virtio 20 thousand, 1 s). The checks about the PC's devices have
+  them always: `sec_storage` (sectors read and written, a write refused),
+  `sec_fat` (images the host reads after), `sec_net` (the network's own lane,
+  on the NE2000), of `sec_ext2` those about the driver (`disk`, `unread`,
+  `shaky`, `held`), and `sec_pcdevices`: the whole system on IDE and an NE2000, a
+  page fetched by the host, a file written just before the shutdown and
+  read from the image. And the x86-64's round on an ext2 disk, emulated,
+  is on them whole. `DEVICES=pc` or `virtio` chooses for all the others.
 
 - **virtio-input**: a keyboard in `consoled` (Linux's key codes turned
   into the PC's scan codes, so that layouts and line editing are the

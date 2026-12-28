@@ -35,7 +35,7 @@ else: # (QEMU's rules by states, one for each write)
     for s in range(at, last): f.write('[inject-error]\nevent = "write_aio"\nstate = "%d"\nerrno = "5"\nonce = "on"\n' % s)
     if not count: f.write('[inject-error]\nevent = "write_aio"\nstate = "%d"\nerrno = "5"\nonce = "off"\n' % (last + 1))
 arm = os.environ.get("ARCH") == "aarch64"
-drv, dev = ("vblkd", "vblk0") if arm else ("ata", "ata0")
+drv, dev = ("vblkd", "vblk0") if arm or os.environ.get("VIRTIO") else ("ata", "ata0")
 open(D + "/plan", "w").write("shaky %s %s %s %s %s\n" % ("ext2fs.byte" if kind == "ext2" else "fatfs.byte", seed, os.environ.get("OPS", "300"), drv, dev))
 files = {"init.byte": "tests/ext2/ops.byte", "ocamlrun": "tests/ext2/ocamlrun", "vblkd": "tests/ext2/vblkd", "ata.byte": "services/ata/ata.byte",
          "ext2fs.byte": "services/ext2/ext2fs.byte", "fatfs.byte": os.environ.get("FATFS", "services/fatfs/fatfs.byte"),
