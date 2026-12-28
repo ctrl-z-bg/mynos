@@ -6571,3 +6571,24 @@ in a test that ends with nothing must say so.
 ipcd looked a name up when a channel was opened, by itself; whose the call is comes just after, and only a program of ale's finds the names that ale registered.
 Now, with several users, a name not found is left to the first request, made by that user's program. For exports `read-only` the
 rules are the service's description, which ipcd cannot ask for: such a line for a user's own name is refused, and says why.
+
+## 2026-12-28 — tmpfs: a folder's work cost every file of /tmp (mynos-wkfo)
+
+**Symptom.** In Wine's prefix, a listing of a folder of /tmp took 1.4 ms, and tmpfs was the busiest
+process of a wineboot. A measure of tmpfs's own (`tools/bench-files.sh`, x86-64 under KVM) found it
+for every program: with 10000 files elsewhere in /tmp, a listing of a folder of 20 files went from
+62 us to 3.4 ms, a folder's stat from 18 us to 0.7 ms, mkdir and rmdir 1.7 ms, a pipe() 1.5 ms,
+statvfs 1 ms. A file's stat, open and create did not change.
+
+**Cause.** tmpfs keeps its files in one table by whole path, and found a folder's entries by
+looking at every name: a listing, a folder's link count (each stat of a folder), rmdir and a
+folder's rename. pipe() and the close of a memfd swept every file for the dead pipes; statvfs added
+up every file, and the ticker asked for it ten times a second while anybody waited at a pipe.
+
+**Fix.** Each folder has the names of its entries and how many are folders; a name is put and
+dropped through one pair of functions that keep them. The sweep looks at the pipes and nameless
+files only. statvfs's total is counted again only after a change, and the ticker asks for nothing
+that counts. With 10000 files the cases cost what they cost with few; a rename costs some 2 us more
+(about 10%), the index's upkeep, and the rest the same or less.
+
+**Lesson.** A measure with few files hides what grows with the files: the bench has both.

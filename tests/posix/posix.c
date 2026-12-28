@@ -3204,6 +3204,62 @@ static int filled(const char * path, char with, int pages)
   return ok ? fd : -1;
 }
 static int tmpfs(void) { return !strcmp(dir, "/tmp"); }
+
+/* a folder's entries, sorted, between commas: ",a,x," */
+static const char * listed(const char * path)
+{
+  static char out[256];
+  char names[16][64];
+  int n = 0, i, j;
+  struct dirent * e;
+  DIR * d = opendir(path);
+  if (!d) return "none";
+  while ((e = readdir(d)) && n < 16)
+    if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) snprintf(names[n++], 64, "%s", e->d_name);
+  closedir(d);
+  for (i = 0; i < n; i++)
+    for (j = i + 1; j < n; j++)
+      if (strcmp(names[j], names[i]) < 0) { char t[64]; memcpy(t, names[i], 64); memcpy(names[i], names[j], 64); memcpy(names[j], t, 64); }
+  strcpy(out, ",");
+  for (i = 0; i < n; i++) { strcat(out, names[i]); strcat(out, ","); }
+  return out;
+}
+
+/* a folder's entries where a tree was renamed, made, removed: tmpfs keeps
+   each folder's (mynos-wkfo), and its link count (2 and its folders) */
+static void folders(void)
+{
+  struct stat st;
+  struct statvfs v0, v1;
+  int fd;
+  char top[128];
+  mkdir(F("t"), 0755); mkdir(F("t/a"), 0755); mkdir(F("t/a/b"), 0755);
+  close(open(F("t/x"), O_CREAT | O_WRONLY, 0644));
+  close(open(F("t/a/y"), O_CREAT | O_WRONLY, 0644));
+  close(open(F("t/a/b/z"), O_CREAT | O_WRONLY, 0644));
+  check("folders: a tree renamed", rename(F("t"), F("t2")) == 0 && stat(F("t"), &st) < 0 && errno == ENOENT
+        && !strcmp(listed(F("t2")), ",a,x,") && !strcmp(listed(F("t2/a")), ",b,y,") && !strcmp(listed(F("t2/a/b")), ",z,"));
+  check("  its folders' links", !tmpfs() || (stat(F("t2"), &st) == 0 && st.st_nlink == 3
+        && stat(F("t2/a"), &st) == 0 && st.st_nlink == 3 && stat(F("t2/a/b"), &st) == 0 && st.st_nlink == 2));
+  check("  one of its old name is empty", mkdir(F("t"), 0755) == 0 && !strcmp(listed(F("t")), ",")
+        && mkdir(F("t/a"), 0755) == 0 && !strcmp(listed(F("t/a")), ",") && rmdir(F("t/a")) == 0 && rmdir(F("t")) == 0);
+  check("  a file of its old name", (fd = open(F("t"), O_CREAT | O_WRONLY, 0644)) >= 0 && close(fd) == 0
+        && stat(F("t"), &st) == 0 && S_ISREG(st.st_mode) && unlink(F("t")) == 0);
+  snprintf(top, sizeof top, "%s", F("ta"));
+  check("  a folder of it moved out", rename(F("t2/a"), top) == 0 && !strcmp(listed(F("t2")), ",x,")
+        && !strcmp(listed(top), ",b,y,") && (!tmpfs() || (stat(F("t2"), &st) == 0 && st.st_nlink == 2)));
+  check("  not removed with something in it", rmdir(F("t2")) < 0 && errno == ENOTEMPTY && rmdir(F("ta/b")) < 0 && errno == ENOTEMPTY);
+  check("  emptied, removed", unlink(F("t2/x")) == 0 && rmdir(F("t2")) == 0 && unlink(F("ta/b/z")) == 0 && rmdir(F("ta/b")) == 0
+        && unlink(F("ta/y")) == 0 && rmdir(F("ta")) == 0 && stat(F("ta"), &st) < 0 && errno == ENOENT);
+  check("  made again where it was: empty", mkdir(F("ta"), 0755) == 0 && !strcmp(listed(F("ta")), ",")
+        && (!tmpfs() || (stat(F("ta"), &st) == 0 && st.st_nlink == 2)) && rmdir(F("ta")) == 0);
+  /* (tmpfs counts its files' room again after a change) */
+  statvfs(dir, &v0); statvfs(dir, &v0);
+  close(filled(F("room"), 'r', 32));
+  check("  statvfs: a file written counts", statvfs(dir, &v1) == 0
+        && (!tmpfs() || (v1.f_blocks - v1.f_bfree) * v1.f_frsize >= (v0.f_blocks - v0.f_bfree) * v0.f_frsize + 32 * 4096));
+  unlink(F("room"));
+}
 static void nameless(void)
 {
   struct statvfs v0, v1, v2;
@@ -4186,6 +4242,7 @@ int main(int argc, char ** argv)
   shared();
   memfds_left();
   nameless();
+  folders();
   remove(F("a")); remove(F("b")); remove(F("c"));
   fprintf(stderr, failures ? "posix: SOME CHECKS FAILED (%s)\n" : "posix: all checks passed (%s)\n", dir);
   return failures != 0;
