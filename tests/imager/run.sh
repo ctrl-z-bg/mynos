@@ -96,7 +96,9 @@ pc)
     # and .sha256) served here as GitHub's API serves a release; this
     # tree's stick stands for it; a wrong sum refused
     R=$T/rel; mkdir -p "$R/files"
-    EXT2= ROUND=0 tools/make-usb-pc.sh "$R/files/mynos-test-pc.img" >/dev/null 2>&1 && xz -T0 -1 "$R/files/mynos-test-pc.img"
+    # (make-usb-pc.sh: a path inside the repository, the container's)
+    EXT2= ROUND=0 tools/make-usb-pc.sh "${R#"$root"/}/files/mynos-test-pc.img" > "$T/relmake" 2>&1 && xz -T0 -1 "$R/files/mynos-test-pc.img" ||
+        { tail -5 "$T/relmake"; no "--release: the test's release image made"; }
     (cd "$R/files" && sha256sum mynos-test-pc.img.xz > mynos-test-pc.img.xz.sha256)
     port=47$(( $$ % 90 + 10 ))1
     mkdir -p "$R/releases/tags"
