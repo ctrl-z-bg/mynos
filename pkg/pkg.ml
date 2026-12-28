@@ -432,12 +432,15 @@ let install_lines name kind =
           Some (abs path, flags, example, mode)
         | _ -> None) (String.split_on_char '\n' text)
 
-(* a place a configuration may go: the prefix, or /etc (not /etc/secrets) *)
+(* a place a configuration may go: the prefix, /etc (not /etc/secrets), or
+   /var, where pkgsrc's packages keep their state (pkgin's /var/db/pkgin,
+   mynos-bn2u.3) *)
 let config_place p =
   let ok = String.starts_with ~prefix:(prefix ^ "/") p
-           || (String.starts_with ~prefix:"/etc/" p && not (String.starts_with ~prefix:"/etc/secrets/" p)) in
+           || (String.starts_with ~prefix:"/etc/" p && not (String.starts_with ~prefix:"/etc/secrets/" p))
+           || String.starts_with ~prefix:"/var/" p in
   if not ok || List.mem ".." (String.split_on_char '/' p) then
-    fail "a configuration outside %s and /etc: %s" prefix p
+    fail "a configuration outside %s, /etc and /var: %s" prefix p
 
 let chmod_ok path mode = try Unix.chmod path (mode land 0o7777) with Unix.Unix_error _ -> ()
 
@@ -528,6 +531,13 @@ let install_pkgsrc (e : entry) archive { plist = pl; listed } =
     say "pkg: %s: %d @exec command%s of its packing list not run\n%!" name pl.execs
       (if pl.execs = 1 then "" else "s")
 
+(* pkgsrc's registry changed: its folder's time one second on, so that
+   pkgin, which compares it with what it saw (to the nanosecond; ext2's are
+   seconds), reads the installed packages again *)
+let pkgdb_changed () =
+  try let t = Unix.gettimeofday () +. 1. in Unix.utimes pkgsrc_db t t
+  with Unix.Unix_error _ -> ()
+
 (* its files gone: its configurations if still as their examples (the
    user's changes stay), its files, the folders they leave empty *)
 let delete_pkgsrc name =
@@ -559,7 +569,50 @@ let delete_pkgsrc name =
        (install_lines name "DIR");
      List.iter up (List.sort_uniq (fun a b -> compare (String.length b, b) (String.length a, a)) !dirs));
   record_forget name;                   (* (pkgsrc's registry: mynos-bn2u.2) *)
+  pkgdb_changed ();
   if Sys.file_exists meta then rm_rf meta
+
+(* pkgsrc's registry against pkg's own records, at each pkg (mynos-bn2u.3):
+   one of pkgsrc's packages pkg installed whose record in /usr/local/pkgdb
+   is of another version was upgraded by pkg_add (pkgin upgrade): the record
+   wins, pkg forgets its own (the package is pkg_add's from then on);
+   without a record, it was taken away by pkg_delete (pkgin), if none of its
+   files is there: pkg forgets it too; else it was installed by a pkg that
+   kept no registry: its record is written *)
+let reconcile_pkgsrc () =
+  let changed = ref false in
+  let at_name text =
+    List.find_map (fun l -> let l = String.trim l in
+                    if String.starts_with ~prefix:"@name " l
+                    then Some (String.trim (String.sub l 6 (String.length l - 6))) else None)
+      (String.split_on_char '\n' text) in
+  Array.iter (fun n ->
+      let dir = Filename.concat root n in
+      let own = Filename.concat dir "+CONTENTS" in
+      if Sys.file_exists own && Sys.file_exists (Filename.concat dir "installed") then
+        match record n, (try at_name (read own) with Sys_error _ -> None) with
+        | Some full, Some mine when full <> mine ->
+          rm_rf dir;
+          say "pkg: %s: now %s, upgraded by pkg_add (pkgin)\n%!" n full
+        | _ -> ()) (try Sys.readdir root with Sys_error _ -> [||]);
+  Array.iter (fun n ->
+      let dir = Filename.concat root n in
+      let own = Filename.concat dir "+CONTENTS" in
+      if Sys.file_exists own && Sys.file_exists (Filename.concat dir "installed") && record n = None then
+        match plist_of (read own) with
+        | exception (Sys_error _ | Fail _) -> ()
+        | pl ->
+          changed := true;
+          if pl.files = [] || List.exists (fun f -> Sys.file_exists (Filename.concat pl.cwd f)) pl.files
+          then begin
+            record_write ~from:dir ~auto:(Sys.file_exists (auto_file n)) n;
+            (try Sys.remove (auto_file n) with Sys_error _ -> ())
+          end else begin
+            rm_rf dir;
+            say "pkg: %s was removed by pkg_delete (pkgin): forgotten\n%!" n
+          end)
+    (try Sys.readdir root with Sys_error _ -> [||]);
+  if !changed then pkgdb_changed ()
 
 (* {1 Bytecode: can this MyNOS run it?} *)
 
@@ -1191,6 +1244,7 @@ and put_in_place ~source ~why (e : entry) archive hash =
     (* (installed for another: its record says it, below, not an auto file) *)
     write (Filename.concat dir "installed") (e.version ^ "\npkgsrc, " ^ machine () ^ "\n" ^ e.hash ^ "\n");
     record_write ~from:dir ~auto:mark_auto name;   (* (pkgsrc's registry: mynos-bn2u.2) *)
+    pkgdb_changed ();
     say "pkg: %s %s installed (pkgsrc, %s)%s\n%!" name e.version (machine ())
       (match e.programs with [] -> "" | ps -> ": " ^ String.concat " " ps)
   end else begin
@@ -1596,6 +1650,7 @@ let () =
   Sys.catch_break true;
   try
     Fun.protect ~finally:(fun () -> try restart_pending () with _ -> ()) @@ fun () ->
+    (try reconcile_pkgsrc () with Fail _ | Sys_error _ | Unix.Unix_error _ -> ());
     match List.tl (Array.to_list Sys.argv) with
     | [ "list" ] -> list ()
     | [ "list"; "-i" ] -> list_installed ()

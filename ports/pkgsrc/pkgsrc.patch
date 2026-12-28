@@ -200,3 +200,36 @@
  .include "../../sysutils/desktop-file-utils/desktopdb.mk"
  .include "../../mk/atomic64.mk"
  .include "../../mk/curses.buildlink3.mk"
+--- a/pkgtools/pkg_install/Makefile
++++ b/pkgtools/pkg_install/Makefile
+@@ -197,6 +197,12 @@
+ 	@${CP} -R ${FILESDIR.libfetch} ${WRKDIR}/libfetch
+ 	@${CP} -R ${FILESDIR.netpgpverify} ${WRKDIR}/netpgp
+ 
++# (the configures of its own libarchive and netpgp told the target in a
++# cross build: they ran what they compiled; MyNOS, mynos-bn2u.3)
++.if !empty(USE_CROSS_COMPILE:M[yY][eE][sS])
++_MYNOS_CROSS_HOST=	--host=${MACHINE_GNU_PLATFORM} --build=${NATIVE_MACHINE_GNU_PLATFORM}
++.endif
++
+ pre-configure:
+ .if empty(USE_BUILTIN.bzip2:M[yY][eE][sS])
+ 	cd ${WRKDIR}/bzip2 && ${BUILD_MAKE_CMD} libbz2.a
+@@ -212,7 +218,7 @@
+ 		--disable-dependency-tracking --disable-maintainer-mode	\
+ 		--without-expat --without-xml2 --without-lz4 --without-lzo2 \
+ 		--without-iconv --without-nettle --without-zstd --without-cng \
+-		${LIBARCHIVE_CONFIGURE_ARGS}
++		${LIBARCHIVE_CONFIGURE_ARGS} ${_MYNOS_CROSS_HOST}
+ 	cd ${WRKDIR}/libarchive && ${BUILD_MAKE_CMD}
+ .endif
+ 	cd ${WRKDIR}/libfetch && ${TOUCH} fetch.cat3 &&			\
+@@ -220,7 +226,7 @@
+ 		${MAKE_PROGRAM} ${MAKE_FLAGS} ${BUILD_MAKE_FLAGS}	\
+ 			-f ${MAKE_FILE} depend all
+ 	cd ${WRKDIR}/netpgp && ${CP} Makefile.lib.in Makefile.in &&	\
+-	${CONFIG_SHELL} ${CONFIG_SHELL_FLAGS} ./configure &&		\
++	${SETENV} ${_CONFIGURE_SCRIPT_ENV} ${CONFIG_SHELL} ${CONFIG_SHELL_FLAGS} ./configure ${_MYNOS_CROSS_HOST} && \
+ 	${SETENV} ${MAKE_ENV} ${BSD_MAKE_ENV} ${MAKE_PROGRAM}		\
+ 		${MAKE_FLAGS} ${BUILD_MAKE_FLAGS} -f ${MAKE_FILE} all
+ 

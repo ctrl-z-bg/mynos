@@ -2,7 +2,8 @@
 # pkgsrc's binary packages into a repository of pkg's (mynos-7wqy.37,
 # doc/decisions/pkgsrc.md): each .tgz copied as
 # OUTDIR/pkgsrc/NAME-VERSION-ARCH-HASH.tgz (HASH: the first 12 hexadecimal
-# digits of its BLAKE2b-256), and an entry for each package, "kind":
+# digits of its BLAKE2b-256; PKGSRC_SUMMARY_ARCH's, below, as
+# NAME-VERSION.tgz), and an entry for each package, "kind":
 # "pkgsrc", added to the generation's index, OUTDIR/index-GEN.json
 # (tools/pkg-build-native.sh writes it first; made here if it is not
 # there), and alone to OUTDIR/pkgsrc.json. A package's archives for
@@ -21,7 +22,8 @@
 # And pkgsrc's own index of the repository, OUTDIR/pkgsrc/pkg_summary.gz
 # (pkg_summary(5), what pkgin reads; mynos-bn2u.1): an entry for each
 # archive of PKGSRC_SUMMARY_ARCH (default x86_64: pkgin is for MyNOX), the
-# fields pkg_info -X gives, FILE_NAME the archive's name here. An entry of a
+# fields pkg_info -X gives, FILE_NAME the archive's name here (NAME-VERSION.tgz:
+# pkgin reads no FILE_NAME and fetches that name). An entry of a
 # package given again replaces the one before; pkg_summary beside it is the
 # same, uncompressed, and is read at the next run.
 set -eu
@@ -48,7 +50,10 @@ for a in "$@"; do
     progs=$(grep '^bin/[^/]*$' "$t/+CONTENTS" | sed 's|^bin/||' | tr '\n' ' ')
     [ -n "$name" ] && [ -n "$arch" ] || { echo "pkg-build-pkgsrc.sh: $a: no @name or MACHINE_ARCH" >&2; exit 1; }
     hash=$(b2sum -l 256 "$a" | cut -d' ' -f1)
-    file=$name-$version-$arch-$(printf %.12s "$hash").tgz
+    # (the summary's processor's archives as pkgsrc names them: pkgin fetches
+    # REPOSITORY/NAME-VERSION.tgz and reads no FILE_NAME, mynos-bn2u.3)
+    if [ "$arch" = "$sumarch" ]; then file=$name-$version.tgz
+    else file=$name-$version-$arch-$(printf %.12s "$hash").tgz; fi
     cp "$a" "$out/pkgsrc/$file"
     size=$(stat -c %s "$a")
     if [ "$arch" = "$sumarch" ]; then

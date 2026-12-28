@@ -456,11 +456,14 @@ of `pkg_info -X` and `FILE_NAME` the archive's name in the repository
 in the same release. A package given again replaces its entry.
 Doing it showed that the packages' `REQUIRES` were the build machine's:
 pkgsrc runs `ldd` on what it built, and Linux's ldd took MyNOS's programs
-for its own (`/lib/x86_64-linux-gnu/libc.so.6`...). `tooldir.sh` makes a
-`mynos-ldd` (each `NEEDED` library looked for in the package and the cross
-root: `/usr/local/lib/...`, `/lib/libc.mynos.2.so`), `cross.MyNOS.mk` gives
-it to pkgsrc as `LDD`. Packages built before keep the wrong lines: they are
-built again before they are published.
+for its own (`/lib/x86_64-linux-gnu/libc.so.6`...). A `mynos-ldd` reading
+the programs' `NEEDED` gave the right ones (`/usr/local/lib/libz.so.1`), and
+then pkgin's build stopped: pkg_add, installing a dependency into the cross
+root, looks for each `REQUIRES` library on the build machine (a destdir only
+with `-P`, which pkgsrc does not give it). So MyNOS's cross builds record
+none, nor `PROVIDES` (`CHECK_SHLIBS_SUPPORTED=no` in `MyNOS.mk`, as pkgsrc's
+emulator packages); pkgin goes by `DEPENDS`. Packages built before keep
+the wrong lines: they are built again before they are published.
 
 **Step 2, one registry** (mynos-bn2u.2). For each of pkgsrc's packages it
 installs, pkg writes its record in `/usr/local/pkgdb/NAME-VERSION`, as
@@ -486,6 +489,37 @@ index of the files, which `pkg_admin rebuild` makes (step 3). Lane g: the
 records of two packages, one needing the other; the mark taken away as
 pkgin would, and the package kept; one of pkg_add's, listed and removed;
 one of pkg_add's named as a package of pkg's, its files kept.
+
+**Step 3, pkgin and pkg_install in MyNOX** (mynos-bn2u.3). pkgsrc's
+`pkgtools/pkgin` (26.4.0) and `pkgtools/pkg_install` (20260227) build for
+the x86-64, with libarchive, sqlite3 and libfetch; pkg_install keeps its
+records in `/usr/local/pkgdb`, pkgin its database in `/var/db/pkgin` and its
+repositories in `/usr/local/etc/pkgin/repositories.conf`. What it took:
+libnbcompat's run-tests answered (`mk.conf.mynos`); pkg_install's own
+libarchive and netpgp configured with `--host` (`pkgsrc.patch`: they ran what
+they compiled); pkgin told `--with-pkg-install=/usr/local/sbin` (it took the
+build machine's); no `REQUIRES` in cross builds (step 1). pkgin fetches
+`REPOSITORY/NAME-VERSION.tgz` and reads no `FILE_NAME`: the x86-64's
+archives are named so in the repository (`pkg-build-pkgsrc.sh`), the other
+processors' keep `-ARCH-HASH`. pkg installs pkgin's `# DIR: /var/db/pkgin`:
+`/var` is now a place for a package's folders and configurations, beside
+the prefix and `/etc`.
+The two tools on one registry, in MyNOX (`tryboot-pkgin.sh`): pkg installs
+pkgin; pkgin installs Lua from the same repository, and `pkg list -i` shows
+it ("by pkg_add"); pkg installs less, and `pkgin list` shows it; pkgin
+removes less, and pkg no longer lists it; pkgin upgrades a less pkg
+installed (704 to 704nb1), and pkg lists the new version and removes it
+with its files; pkg removes Lua, and pkgin no longer lists it; `/usr/local`
+is then as before but pkgin's own. For that, pkg at each start forgets a
+pkgsrc package of its own whose record pkg_delete took away, with its files
+(or writes the record of one a pkg without the registry installed, files
+there), or whose record is of another version (pkg_add -U upgraded it: the
+package is pkg_add's from then on), and sets the registry's folder a second
+on after each change: pkgin reads the installed packages again when its time
+changes, to the nanosecond, and ext2's are seconds.
+A section of the suite (step 4) needs pkgin's and pkg_install's archives,
+which pkgsrc makes, not the tree: with the first publication, from the
+release.
 
 ## The choice
 
