@@ -5,7 +5,8 @@
    trust` once the user has compared the code on both screens.
 
    A datagram (UDP, port 7419): the body, then the Ed25519 signature of
-   the body by the key it carries, then, for a group, the HMAC-SHA-256 of
+   the body by the key it carries (or, from Linux, of what ssh-keygen signs for
+   it: [sshsig]), then, for a group, the HMAC-SHA-256 of
    the body with the group's secret ("" without one). The body:
    "mynos-ipc-disc/1", the kind ("here": an announcement; "pair": a
    pairing asked), the machine's name, its SSH port, its public key (32
@@ -45,6 +46,13 @@ let body ~group d =
   ^ str (match group with Some (g, _) -> g | None -> "")
   ^ str (String.concat " " d.files)
 
+(* what ssh-keygen -Y sign -n NAMESPACE signs, for a message (OpenSSH's
+   PROTOCOL.sshsig): its hash, wrapped, so that a signature made for another
+   purpose with the same key is worth nothing here. For machines whose key a
+   program does not hold (Linux's: doc/decisions/ipc-link.md) *)
+let sshsig namespace m =
+  String.concat "" [ "SSHSIG"; str namespace; str ""; str "sha512"; str (Sha2.sha512 m) ]
+
 let encode ~group ~seed d =
   let b = body ~group d in
   b ^ str (Curve25519.sign ~seed b)
@@ -81,7 +89,8 @@ let decode ~group s =
           if String.length pub <> 32 then Error "a bad key"
           else if not (valid_name name) then Error "a bad name"
           else if not (List.for_all valid_name files) then Error "a bad service's name"
-          else if not (Curve25519.verify ~pub b signature) then Error "a bad signature"
+          else if not (Curve25519.verify ~pub b signature
+                       || Curve25519.verify ~pub (sshsig "mynos-ipc-disc" b) signature) then Error "a bad signature"
           else match group with
             | None -> if g = "" then Ok { kind; name; ssh_port; pub; files } else Error "another group's"
             | Some (gname, secret) ->

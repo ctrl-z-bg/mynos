@@ -310,12 +310,6 @@ let abilities = [ "sshsig"; "known" ]
 
 let words_of payload = List.filter (( <> ) "") (String.split_on_char ' ' payload)
 
-(* what ssh-keygen -Y sign -n mynos-ipc-who signs, for a message (OpenSSH's
-   PROTOCOL.sshsig): its hash, wrapped, so that a signature made for another
-   purpose with the same key is worth nothing here *)
-let sshsig_message m =
-  String.concat "" [ "SSHSIG"; Ssh_wire.str "mynos-ipc-who"; Ssh_wire.str ""; Ssh_wire.str "sha512"; Ssh_wire.str (Sha2.sha512 m) ]
-
 let max_frame = 64 * 1024 * 1024
 
 let u32 n = String.init 4 (fun i -> Char.chr ((n lsr (8 * (3 - i))) land 255))
@@ -844,7 +838,7 @@ let serve_link (io : Ssh_transport.io) =
         let pub = String.sub payload 0 32 and signature = String.sub payload 32 64 in
         match List.find_opt (fun p -> p.Ipc_disc.key = Some pub) (peers ()) with
         | Some p when (let m = who_message nonce (my_key ()).Ssh_keys.pub in
-                       Curve25519.verify ~pub (if kind = k_proof_ssh then sshsig_message m else m) signature) ->
+                       Curve25519.verify ~pub (if kind = k_proof_ssh then Ipc_disc.sshsig "mynos-ipc-who" m else m) signature) ->
           ident.who <- Some (p.Ipc_disc.pname, Ssh_keys.fingerprint pub);
           log ("the link is " ^ p.Ipc_disc.pname ^ "'s")
         | Some _ -> warn "a link's proof does not hold"

@@ -75,5 +75,30 @@ agent = run("ssh-agent", "-s").stdout.decode(); os.environ["SSH_AUTH_SOCK"] = re
 open(D + "/phrase", "w").write("#!/bin/sh\necho 'a phrase'\n"); os.chmod(D + "/phrase", 0o755)
 run("ssh-add", D + "/locked", env=dict(os.environ, SSH_ASKPASS=D + "/phrase", SSH_ASKPASS_REQUIRE="force"))
 v = _ssh.SSHTransport("pi400", key=D + "/locked"); r = ask(v, "clipboard"); say("a key with a passphrase, in an agent", b"clipboard/1" in r and v.link().known == "locked", (r, v.link().known)); v.close(); os.kill(pid, signal.SIGTERM)
+m.end()
+
+# ---- pairing: a MyNOS that knows nobody, this side with a key of its own; the code compared, as a person does ----
+os.environ["MYNOS_CONFIG"] = D + "/new"; os.makedirs(D + "/new"); run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "new", "-f", D + "/new/id_ed25519", check=True)
+del files["etc/ipc/peers"]; files["local/bin/ipc"] = "#!/usr/local/bin/nettools.byte\n"
+m = Machine(disk(files, ["etc/ipc", "local/pkg/deed"], "new.img"), 2, NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:%d-:22,hostfwd=udp:127.0.0.1:%d-:7419" % (port, port + 1))
+m.wait("ipcd: this machine: pi400", 60); time.sleep(2 * slow)
+def pair(answer, there):
+    p = subprocess.Popen([sys.executable, "-m", "mynos._pair", "pi400", "--name", "newpc", "--host", "127.0.0.1", "--ssh-port", str(port), "--port", str(port + 1)], cwd=root + "/python",
+                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    m.wait("newpc .* asks to pair: here, ipc trust newpc", 40); was = len(m.said()); m.keys("ipc trust newpc\\n")
+    end = time.time() + 30 * slow
+    while not re.search(r"code: \d{3} \d{3}[\s\S]*yes/no", m.said()[was:]) and time.time() < end: time.sleep(0.2)
+    m.keys(there + "\\n"); time.sleep(2 * slow); out = p.communicate(answer + "\n", timeout=70 * slow)[0]
+    return p.returncode, out, m.said()[was:]
+c, out, t = pair("no", "no"); codes = re.findall(r"code: (\d{3} \d{3})", out), re.findall(r"code: (\d{3} \d{3})", t)
+say("paired by nobody's yes: the same code on both, and nothing written", c == 1 and codes[0] and codes[0] == codes[1] and not os.path.exists(D + "/new/machines") and isinstance(error(lambda: _ssh.SSHTransport("pi400")), NotFound), (c, out, t))
+c, out, t = pair("yes", "yes"); say("yes on both: each has the other's key", c == 0 and "pi400 trusted" in out and "newpc trusted" in t, (c, out, t))
+t = _ssh.SSHTransport("pi400"); r = error(ask, t, "time"); end = time.time() + 20 * slow
+while t._link and t.link().known is None and time.time() < end: time.sleep(0.1)
+say("and its services are there, by that name", "time/1" in str(r) and t.link().known == "newpc", (r, t._link and t.link().known)); t.close()
+from mynos import _pair
+i = _ssh.Identity(); d = _pair.datagrams(i, "newpc"); h = _pair.heard(d[-1], "x"); bad = bytearray(d[-1]); bad[30] ^= 1
+say("what is no datagram is not heard", (h is None or h.name == "newpc") and all(_pair.heard(x, "x") is None for x in (b"", b"hello", d[-1][:-3], d[-1] + b"x", bytes(300))), h)
+e = error(_pair.remember, _ssh.Machine("pi400", _ssh.public(line["other"].split()[1]))); say("another key for a name that is there: refused", "another key" in str(e), repr(e))
 m.end(); print("pylink: done, %d failed" % machine.failed, flush=True)
 if not os.environ.get("KEEPDIR"): shutil.rmtree(D)

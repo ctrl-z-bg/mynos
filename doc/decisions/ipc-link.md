@@ -129,6 +129,10 @@ machine trusts who administers it (`remote-users.md`).
 **The pairing** is before any link: each machine has the other's key in its peers. The code
 that a person compares on the two screens is made from the two public keys: the SHA-256 of the smaller,
 then the greater, as bytes; its first three bytes as a number, modulo 1 000 000, in six digits, `042 137`.
+How the two find each other: datagrams on UDP 7419, whose form `packages/nettools/ipc_disc.ml` has at its
+head. The signature in them may be, as in the proof, one of ssh-keygen's, with the namespace
+`mynos-ipc-disc`. A machine asks with a datagram of kind `pair` to the other's address; each then has the
+other's key, and nothing is trusted until a person has said yes, on each of the two.
 
 ## 5. What a side may ask
 
