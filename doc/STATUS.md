@@ -5996,15 +5996,19 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   ipcd of before (nettools 1.23) the whole keys are compared, no digits. nettools 1.24, not published yet.
   Machines paired before go on. tests/ipc/pairing.py, tests/nettools/disctest.ml, python/tests/test_pair.py;
   mixed with the published 1.23 by hand, both ways. i386, KVM.
+- **2026-12-28** — (branch `pymynos-remote`) ipcd: a channel cut because its line is full gives nothing to its service
+  after the count of the messages taken was said (tests/ipc/link.py, a busy service, by the bridge and through a user's helper).
 - **2026-12-28** — Python library, step 3 (mynos-r0g0.3): `mynos.trace()` (the kernel's recorder here,
   traced's trace/1 elsewhere: the events, the calls rebuilt and named from the services'
   descriptions, measures, marks, the MYNOSTR1 file the trace program reads) and `mynos.system`
   (processes, kill, supervisor's services, users, the services' log); records of more than three
   fields read flat. On MyNOS x86-64: net.config's call recorded as "net/1 config", 0.039 ms.
+- **2026-12-28** — (branch `pymynos-remote`) A guide, `doc/guides/python.md`: MyNOS from Python, inside it and from a Linux PC (mynos-r0g0.6). Its blocks
+  are run as they are on the page by `tests/guides/python.py` (lane f, x86-64): a block with no mark is an error. The
+  library as a package and on PyPI is not published yet: the page says how to do without.
 - **2026-12-28** — Python library, step 4 (mynos-r0g0.4): `mynos.window` (pixels shared with displayd
   through attach's shared message here; attach_copy and the changed tiles put from another machine;
   events, fullscreen, the clipboard) and `mynos.media` (pictures through imaged, a tone, samples and
   the microphone through soundd, files through mediad); request parameters flat as replies. With
   the next session's two: at most 256 channels open (the one idle longest closed), a recording's
   nesting by pid (ten thousand calls in 80 ms). On MyNOS x86-64 a window's pixels read on the screen.
-

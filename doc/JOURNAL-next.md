@@ -6509,3 +6509,30 @@ question and the yes another may come.
 
 **In QEMU's user network** a datagram sent to a forwarded port from 127.0.0.1 has that very address for MyNOS, that
 answers to itself: the test uses another address of the host's.
+
+## 2026-12-28 — Done, and said not to be: the count of a line that is full (mynos-r0g0.2)
+
+**Symptom.** Found by the next session reading, then by a test: 200 messages to a service busy with another call. The line fills at
+64, ipcd closes the channel and says "0 taken"; when the service is free, the first one is given to it all the same: done 1, said 0. Who asked
+may send it again.
+
+**Cause.** The thread that feeds the service had taken the message out of the line and was waiting in connect. "Counted before
+it is given" says nothing about a message that is given after the count was said.
+
+**Fix.** `told`, set under the link's lock where the count is read, looked at under the same lock where a message is counted: after it, the message
+is dropped. Not `closed`: a caller that closes has what it sent given still. And a service connected after the channel's end is freed
+(it stayed connected, without a word, for ever). With a pause of 0.3 s between taking and counting and a service that is free: before, done 1, said 0 through a
+user's helper, twice out of twice (by the bridge itself the channel was freed in time); now 0 and 0, in both ways.
+
+**Lesson.** A number told to somebody ends something: what may still change it must look whether it was told.
+
+## 2026-12-28 — A guide that the suite reads (mynos-r0g0.6)
+
+**What.** `doc/guides/python.md` is read by its test, block by block: files put on the disk, commands typed at the console, Python's sessions run and compared, the
+pairing done on both sides, a window drawn from the PC looked for on the screen by its colour, and moved by a click. Until now a guide's steps were written twice, on the
+page and in a section of the suite, and only the second was checked.
+
+**What it found on the first day.** Not defects, but five lines of mine that MyNOS does not say so: the words of an offer that waits, a refusal's name
+without the machine, the program's name in Python's prompt. Nobody would have seen them by reading.
+
+**Lesson.** The answers on a page are to be taken from a run, not from the code that prints them.
