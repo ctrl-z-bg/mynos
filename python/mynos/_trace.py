@@ -155,6 +155,14 @@ class Recording:
     def name(self, pid, seq=None):
         return "%s(%d)" % (self.program(pid, seq), pid) if pid >= 0 else "-"
 
+    def label(self, pid):
+        """A process's name: the service it registered ("display" for
+        displayd), else its program ("sh")."""
+        for n, owner in self._registered or ():
+            if owner == pid:
+                return n
+        return self.program(pid)
+
     def _service_name(self, pid):
         for n, owner in self._registered or ():
             if owner == pid:

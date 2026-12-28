@@ -5,11 +5,14 @@ chapter 26).
     python3.13 -m mynos.talkers [SECONDS]
 
 Each second the kernel's recorder (mynos.trace) records the machine; the
-calls rebuilt from it are counted by caller and service; programs and
-services are drawn on a circle, a line between two that talked, as
-thick as they talked, fading when they stop. An administrator sees
-every program's calls, another user their own. Close the window, or Esc,
-to end it; SECONDS, to end by itself (and print what it saw).
+calls rebuilt from it are counted by caller and service; each process is
+one node, named by the service it registered (displayd is "display"),
+else by its program; a line between two that talked, as thick as they
+talked, fading when they stop. An administrator sees every program's
+calls, another user their own. The recorder is one for the machine:
+while this runs, `trace` finds it busy (or, an administrator's, takes it
+from a user's). Close the window, or Esc, to end it; SECONDS, to end by
+itself (and print what it saw).
 """
 
 import math
@@ -89,14 +92,13 @@ def dim(colour, f):
     return out
 
 
-def program_of(name):
-    """sh(14) -> sh; fatfs -> fatfs."""
-    return name.split("(")[0] if name.endswith(")") else name
+
 
 
 def main(seconds=None):
     me = os.getpid()
-    links = {}            # (caller, service) -> recent weight
+    links = {}            # (caller's pid, server's pid) -> recent weight
+    names = {}            # pid -> its name (the service it registered, or its program)
     t0 = time.time()
     seen = set()
     with mynos.window("Who talks to whom", W, H) as w:
@@ -110,23 +112,26 @@ def main(seconds=None):
             for c in t.calls():
                 if c.client_pid == me or c.service_pid == me:
                     continue                # (not our own calls: the window, the recorder)
-                k = (program_of(c.client), c.service)
+                k = (c.client_pid, c.service_pid)
+                for p in k:                 # (one node a process: displayd is "display")
+                    names[p] = t.label(p)
                 links[k] = links.get(k, 0) + 1
-                seen.add(k)
+                seen.add((names[c.client_pid], names[c.service_pid]))
             links = {k: v for k, v in links.items() if v > 0.05}
-            names = sorted({n for k in links for n in k})
+            pids = sorted({p for k in links for p in k}, key=lambda p: names.get(p, "?"))
             w.fill(BACK)
-            text(w, 10, 8, "who talks to whom: %d programs and services, %d links" % (len(names), len(links)))
+            text(w, 10, 8, "who talks to whom: %d processes, %d links" % (len(pids), len(links)))
             cx, cy, r = W // 2, H // 2 + 10, min(W, H) // 2 - 50
             at = {}
-            for i, n in enumerate(names):
-                a = 2 * math.pi * i / max(1, len(names)) - math.pi / 2
-                at[n] = (int(cx + r * math.cos(a)), int(cy + r * math.sin(a)))
+            for i, p in enumerate(pids):
+                a = 2 * math.pi * i / max(1, len(pids)) - math.pi / 2
+                at[p] = (int(cx + r * math.cos(a)), int(cy + r * math.sin(a)))
             top = max(links.values(), default=1)
             for (a, b), v in links.items():
                 (x0, y0), (x1, y1) = at[a], at[b]
                 line(w, x0, y0, x1, y1, dim(LINE, 0.35 + 0.65 * min(1, v / top)), 1 + int(4 * v / top))
-            for n, (x, y) in at.items():
+            for p, (x, y) in at.items():
+                n = names.get(p, "?")
                 w.fill(NODE, (x - 4, y - 4, 9, 9))
                 text(w, x + 8 if x >= cx else x - 8 - 6 * len(n), y - 3, n)
             w.show()
