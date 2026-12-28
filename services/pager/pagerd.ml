@@ -322,18 +322,24 @@ let new_region ?(exec = false) ?(at = 0) (caller : Ipc.caller) pages kind =
    the system's so, to read and to write (mynos-ih0t). What it asks for is
    held to what its namespace shows, as if it had opened it itself; mountd
    not answering, refused *)
+(* (the path to open) *)
 let permit (caller : Ipc.caller) path mode =
   (* a user's program (doc/decisions/users.md). The path is looked up in our
      namespace, the system's: from another a file is lent (map_lent), as
      libmynos does: its service has checked who opened it. From the system's,
-     the first user's: the services' checks, made here *)
+     the first user's: the services' checks, made here. The RAM disk lends
+     nothing, and its files are everybody's to read, and never change: from
+     any namespace, but by the name where they are, no link followed after
+     this (libc.mynos.2.so's: no shared program started but the first
+     user's, mynos-8gdj) *)
   let id = Identity.of_pid caller.pid in
-  if id.user <> 0 && not id.confined then begin
-    if Fsguard.ns_of caller.pid <> 0 then Fs.fail Fs.denied;
+  let path = if id.user = 0 || id.confined then path else begin
     let real = try Unix.realpath path with Unix.Unix_error _ -> path in
     let service, name, _ = Mount.call (Mount.Resolve real) in
     let write = mode = Pager.Shared in
-    match service with
+    if Fsguard.ns_of caller.pid <> 0 then begin
+      if service = "memrofs" && not write then real else Fs.fail Fs.denied
+    end else begin (match service with
     | "fatfs" | "ext2" ->
       (* (the disk's service says: the homes, or the files' modes) *)
       (try Fs.call (Fs.connect service) (Fs.Access (name, Fs.a_read lor (if write then Fs.a_write else 0), caller.pid))
@@ -342,12 +348,15 @@ let permit (caller : Ipc.caller) path mode =
       let u = try (Unix.stat real).Unix.st_uid with Unix.Unix_error _ -> 0 in
       if u <> id.user && (u <> 0 || write) then Fs.fail Fs.denied
     | "memrofs" -> ()
-    | _ -> Fs.fail Fs.denied
-  end;
+    | _ -> Fs.fail Fs.denied);
+      path
+    end
+  end in
   if Fsguard.confined caller.pid ~service:"" then begin
     let service, name, _ = Mount.call (Mount.Resolve path) in
     Fsguard.guard caller ~service (Fs.Open (name, if mode = Pager.Shared then Fs.o_write else 0))
-  end
+  end;
+  path
 
 (* opened by name: by us no link is followed (libmynos: ELOOP). Where one
    leads is asked for as the path was, and opened as it is then: a link in a
@@ -358,12 +367,11 @@ let of_file caller path mode =
     try opened path
     with Unix.Unix_error (Unix.ELOOP, _, _) ->
       let real = Unix.realpath path in
-      permit caller real mode;
-      opened real
+      opened (permit caller real mode)
   with Unix.Unix_error (e, _, _) -> failwith (Unix.error_message e)
 
 let map caller path offset length mode =
-  permit caller path mode;
+  let path = permit caller path mode in
   if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
   Mutex.protect lock (fun () ->
       let o = of_file caller path mode in
@@ -375,7 +383,7 @@ let map caller path offset length mode =
       | exception e -> Cache.leave o; raise e)
 
 let map_at caller (path, offset, length) (mode, exec, at) =
-  permit caller path mode;
+  let path = permit caller path mode in
   if offset < 0 || offset land 4095 <> 0 then failwith "the offset is not a multiple of 4096";
   if length <= 0 || at < 0 then failwith "nothing to map there";
   Mutex.protect lock (fun () ->

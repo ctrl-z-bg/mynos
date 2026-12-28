@@ -45,7 +45,8 @@ class Visione:
     def grande(self) -> str: return "x" * (17 << 20)
 def ask(rest, s=30): return m.type("ask.byte pc/visione visione/1 " + rest, s)
 
-v = mynos.serve("visione", Visione(), to=["pi400"])
+# (workers: as many as the calls below that wait at once; a channel holds one until its client closes it)
+v = mynos.serve("visione", Visione(), to=["pi400"], workers=L.CHANNELS)
 say("offered, and nobody said yes: it waits, and says what to type there", told("waits for a yes. There: ipc import pc visione"), err.t)
 t = m.type("ipc peers; ask.byte pc/visione visione/1 0 x"); say("there, no name; ipc peers says what is offered", "ask: no such name" in t and re.search("^pc .*offers: visione", t, re.M), t)
 t = m.type("ipc import pc visione; cat /etc/ipc/imports"); say("one yes: the name, and a line that keeps it", "pc/visione (offered by" in t and re.search("^pc visione offered$", t, re.M) and told("pi400 has it, as pc/visione"), t + err.t)

@@ -6460,6 +6460,25 @@ dataclasses and traceback loaded only where needed.
 **Lesson.** A client cannot keep a channel unless the service says it keeps one: what the protocol
 does not say, the client must not guess.
 
+## 2026-12-28 — No shared program for the second user (mynos-8gdj)
+
+**Symptom.** Python from pkgsrc, and every dynamic program, started for the first user and for
+nobody else: `/lib/libc.mynos.2.so: no room in memory`, exit 127. Found by agent2's check of the
+Python library between two machines with several users.
+
+**Cause.** Each user but the first runs in a namespace, where /home/user is their own home. pagerd
+maps a file for a program of another namespace only if the file's service lent it (map_lent). The
+RAM disk's service lends nothing, so libmynos asks for its files by path, and `permit` refused any
+path from another namespace. The libc is on the RAM disk. The loader says "no room" of any mmap that
+fails.
+
+**Fix.** A file of the RAM disk is mapped to read from any namespace, by the name where it is with
+every link followed: it is everybody's to read and never changes. The rest is refused as before, and
+a fence's check still comes after.
+
+**Lesson.** The tests of the users ran static programs and bytecode only. What a user can start is
+part of what a user has: `two.py` now starts a shared one for each.
+
 ## 2026-12-28 — A program that does not read its answer stops a whole link (mynos-r0g0.2)
 
 **Symptom.** The new test for services offered from Linux asks 257 times at once and reads the last answer first: nothing
