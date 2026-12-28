@@ -213,7 +213,7 @@ fi
 # The seconds beside them (i386 with KVM, 2026-12-28; mostly waits: the
 # processors are idle) say where a new one goes
 users_tests="switch:294 calls:245 window:225 power:212 lock:174 doors:144
-    openings:116 video:102 modes:88 two:85 desks:73 first:54 nodisk:40
+    openings:116 video:102 modes:88 two:85 desks:73 first:54 pkghome:45 nodisk:40
     machines:27 convert:25 tasks:24 switches:21"
 # how many at a time: 3, more on a large machine, 8 at most. One is two
 # machines (FAT, ext2) of 512 MB or 1 GB each: 12 processors and 4 GB
