@@ -25,7 +25,8 @@
 #define ARCH_TEXT_ON_FB
 #define ARCH_PIC_NAME   "a Raspberry Pi's interrupt controllers"
 #else
-#define ARCH_PIC_NAME   "the GICv2 interrupt controller"
+/* (GICv2, or GICv3 when the machine has one: pic.c) */
+#define ARCH_PIC_NAME   gic_pic_name()
 #endif
 #define ARCH_TIMER_NAME "the generic timer (virtual, 1000 Hz)"
 
