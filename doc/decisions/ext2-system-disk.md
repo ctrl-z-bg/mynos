@@ -47,8 +47,10 @@ there. In QEMU the disk image is ext2 whole, without partitions.
 
 GPT is not needed: cards and sticks made by our scripts have an MBR, which
 both services read. It matters for a PC's internal disk, which is Alessandro's
-work (mynos-gx3x.4) and is read only for now. When it comes, finding the
-partition should be one module that both services use.
+work (mynos-gx3x.4): ahcid serves it read only unless the administrator names
+it, by its serial, in `/etc/drivers/ahciwrite` (mynos-85gq, the installer).
+When it comes, finding the partition should be one module that both services
+use.
 
 **Choice 1.** *Chosen:* two partitions, `/boot`. The other way is the FAT
 partition left as it is, with an ext2 image inside a file: no partitions to
