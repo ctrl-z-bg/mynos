@@ -262,7 +262,13 @@ sec_ipclink() {
 # the bridge's protocol spoken from the host, through its own ssh, with none of
 # MyNOS's code (mynos-r0g0.2, tests/ipc/link.py, doc/decisions/ipc-link.md)
 if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
-    USERS_PORT=47450 timeout $((200 * slow)) python3 tests/ipc/link.py >> "$part" 2>&1 || true
+    USERS_PORT=47450 timeout $((280 * slow)) python3 tests/ipc/link.py > "$tmp/ipclink" 2>&1 & t1=$!
+    # (and by the Python library, from Linux: python/mynos/_ssh.py)
+    USERS_PORT=47460 timeout $((280 * slow)) python3 tests/ipc/pylink.py > "$tmp/pylink" 2>&1 & t2=$!
+    wait $t1 $t2 || true
+    cat "$tmp/ipclink" "$tmp/pylink" >> "$part"
+    if python3 python/tests/test_link.py > "$tmp/testlink" 2>&1; then echo "pylink: the link's rules: ok" >> "$part"
+    else { echo "pylink: the link's rules: FAIL"; tail -20 "$tmp/testlink"; } >> "$part"; fi
 else echo "ipclink: NOT RUN: no packages built, or no ssh" >> "$part"; fi
 }
 
@@ -4167,7 +4173,9 @@ for d in FAT ext2; do                     # archives of any size (mynos-7wqy.44)
 done
 of f
 expect "ipclink: done, 0 failed"           # the bridge from outside (mynos-r0g0.2)
-grep -a "^ipclink: .*FAIL" "$log" 2>/dev/null | head -5 || true
+expect "pylink: done, 0 failed"            # the Python library from Linux
+expect "pylink: the link's rules: ok"
+grep -aE "^(ipc|py)link: .*FAIL" "$log" 2>/dev/null | head -5 || true
 of l
 if [ -n "$homes_ok" ]; then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
 else bad "no new /home/user in the code (tools/check-homes.sh)"; grep -a -A9 '^check-homes.sh: ' "$log" | head -10 || true; fi
