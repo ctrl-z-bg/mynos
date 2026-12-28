@@ -13,6 +13,7 @@
 #include "../include/mynos.h"
 #include "syscall.h"
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 
@@ -30,9 +31,60 @@ int mynos_send(int channel, void * buf, unsigned int size,
 struct record {
   mynos_msg_t msg;                 /* (first: the program has its address) */
   char bytes[MYNOS_SHORT_MESSAGE_SIZE] __attribute__((aligned(8)));
+  struct record * next;            /* (on the list of those not in use) */
 };
 #define RECORDS 4
 static struct record * records[RECORDS];
+
+/* The kernel writes a record after the wait (recv), and a copy into a
+   page of the external pager's fails there: the kernel does not wait in
+   a call (mem.c). A record from malloc may be one: musl gives malloc the
+   rest of the last page of each object the dynamic loader maps, and
+   ld-mynos maps them through pagerd. A process that had forked, its page
+   not copied yet: the recv failed (MYNOS_ERR_INVALID), the read waiting
+   on it gave EIO (Wine's first process, waiting for wineboot: it ended,
+   mynos-m3mx.18). So records come from memory of their own, anonymous,
+   which the kernel's copy takes as a program's write does (the page made
+   at the first touch, copied after a fork); one not used goes on a list,
+   for the next */
+#define ARENA (16 * 4096)
+static struct record * spare, * arena, * arena_end;
+static int arena_lock;
+
+/* (never waited for: a handler of a signal that came while its thread had
+   it may receive too; then a page of its own, and one not given back is
+   left. A fork's child has no other thread: it starts unlocked) */
+static int lock(void)
+{
+  int tries;
+  for (tries = 0; tries < 1000; tries++)
+    if (!__atomic_exchange_n(&arena_lock, 1, __ATOMIC_ACQUIRE)) return 1;
+  return 0;
+}
+static void unlock(void) { __atomic_store_n(&arena_lock, 0, __ATOMIC_RELEASE); }
+static void forked(void) { arena_lock = 0; }
+__attribute__((constructor)) static void records_init(void) { pthread_atfork(NULL, NULL, forked); }
+
+static struct record * newRecord(void) {
+  struct record * r;
+  void * p;
+  if (!lock()) {
+    p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+  }
+  if ((r = spare) != NULL) spare = r->next;
+  else {
+    if (arena == NULL || arena == arena_end) {
+      p = mmap(NULL, ARENA, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (p == MAP_FAILED) { unlock(); return NULL; }
+      arena = p;
+      arena_end = arena + ARENA / sizeof *arena;
+    }
+    r = arena++;
+  }
+  unlock();
+  return r;
+}
 
 static struct record * takeRecord(void) {
   int i;
@@ -41,7 +93,7 @@ static struct record * takeRecord(void) {
       struct record * r = __atomic_exchange_n(&records[i], NULL, __ATOMIC_ACQUIRE);
       if (r) return r;
     }
-  return malloc(sizeof(struct record));
+  return newRecord();
 }
 
 static void giveRecord(struct record * r) {
@@ -52,7 +104,10 @@ static void giveRecord(struct record * r) {
         __atomic_compare_exchange_n(&records[i], &none, r, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
       return;
   }
-  free(r);
+  if (!lock()) return;
+  r->next = spare;
+  spare = r;
+  unlock();
 }
 
 int mynos_recv(int channel, mynos_msg_t **pmsg, 

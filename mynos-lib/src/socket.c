@@ -323,7 +323,7 @@ static struct msock * opened_sock(int fd)
   if (fd >= 0 && fd < SOCK_FD_BASE + SOCK_FD_MAX && fd >= SOCK_FD_BASE &&
       socks[fd - SOCK_FD_BASE].used == 1)
     return &socks[fd - SOCK_FD_BASE];
-  errno = (fd >= 0 && fd < SOCK_FD_BASE) ? ENOTSOCK : EBADF;
+  errno = (fd >= 0 && (fd < SOCK_FD_BASE || (fd >= FD_HIGH_BASE && fd < FDS))) ? ENOTSOCK : EBADF;
   return NULL;
 }
 

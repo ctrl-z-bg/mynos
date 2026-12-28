@@ -9,7 +9,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe gig.wav ...          those files, a track each
     euterpe song.eut             a project saved before
 
-## What it does (version 0.5)
+## What it does (version 0.5.1)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
@@ -132,6 +132,19 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   just makes it even. Range (6 dB) and speed (Fast, Medium, Slow) are
   set in the dialog; gaps and breaths are not pushed up. The points can
   be edited by hand afterwards; Undo takes them all back.
+- **The mixer to your screen:** drag the top edge of the transport bar
+  to make the mixer taller or shorter (its faders follow); below a
+  height it turns compact (each channel: its name, M S, a volume
+  encoder, a light that shows sound, red when it clipped, and its
+  effects); View, Show or hide the mixer (X) takes it away. Kept between
+  sessions; a small screen begins compact. The channels scroll sideways
+  (the wheel over them) and the tracks up and down (the wheel over their
+  names, or the bar at the right) when they do not all fit. While it
+  plays or records, the view follows the playhead a page at a time
+  (Options, Follow the playhead while playing).
+- **Undo** (Ctrl+Z, Ctrl+Y) takes back everything you change: edits,
+  each move of a fader or knob, a turn of the wheel on one, the master's
+  volume, a plugin's settings changed in its own window.
 - **Several cores:** the tracks, the buses and FX returns are mixed side
   by side on all the processor's cores (up to 8), and playing,
   recording and the background jobs (export, stretch, align) each run on

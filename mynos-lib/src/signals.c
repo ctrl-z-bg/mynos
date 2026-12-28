@@ -225,6 +225,20 @@ static void act_in(int sig, int pid, int how, union sigval v, ucontext_t * given
     si.si_code = how;
     si.si_pid = pid;
     si.si_value = v;
+    /* none: zeros, but the segments as they are (Wine reads ss, faults.c) */
+#if defined(__x86_64__)
+    {
+      unsigned short cs, ss;
+      __asm__ ("movw %%cs, %0\n movw %%ss, %1" : "=r"(cs), "=r"(ss));
+      uc.uc_mcontext.gregs[REG_CSGSFS] = (greg_t)(cs | (unsigned long)ss << 48);
+    }
+#elif defined(__i386__)
+    {
+      unsigned short cs, ss;
+      __asm__ ("movw %%cs, %0\n movw %%ss, %1" : "=r"(cs), "=r"(ss));
+      uc.uc_mcontext.gregs[REG_CS] = cs; uc.uc_mcontext.gregs[REG_SS] = ss;
+    }
+#endif
     a.sa_sigaction(sig, &si, given ? given : &uc);
   } else a.sa_handler(sig);
   /* one sent to this thread: from here to its record's end (faults.c's

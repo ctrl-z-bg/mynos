@@ -33,7 +33,7 @@ RUN curl -fsSLO https://caml.inria.fr/pub/distrib/ocaml-5.5/ocaml-${OCAML_VERSIO
 FROM docker.io/library/debian:trixie-slim AS ocaml
 ARG OCAML_VERSION
 RUN apt-get update \
- && apt-get install -y --no-install-recommends gcc libc6-dev make musl-tools musl-dev \
+ && apt-get install -y --no-install-recommends gcc libc6-dev make musl-tools musl-dev patch \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=fetch /src/ocaml-${OCAML_VERSION}.tar.gz /tmp/
 # the compiler, for the build host (glibc), bytecode only
@@ -61,6 +61,20 @@ RUN mkdir /tmp/musl && cd /tmp/musl \
 # the C sources of str too (mynos-rld): a layer of its own, so that the
 # runtime above is not built again
 RUN cp -r /tmp/musl/otherlibs/str /opt/ocaml-runtime-musl/otherlibs/
+# The native compiler for MyNOS (MYNOS_OCAMLOPT, as dev-x86_64's): OCaml 5
+# has no i386 backend, so the same sources with the i386 strand added
+# (ocaml-i386/README.md: 4.14's backend brought to 5.5.2, mynos-k6st),
+# built with musl, static (setarch: the i386 to configure; with --host the
+# native compiler would call i686-pc-linux-gnu-as)
+COPY ocaml-i386 /tmp/ocaml-i386
+RUN mkdir /tmp/native && cd /tmp/native \
+ && tar xzf /tmp/ocaml-${OCAML_VERSION}.tar.gz --strip-components=1 \
+ && sh /tmp/ocaml-i386/apply.sh /tmp/native \
+ && setarch i686 ./configure \
+      --prefix=/opt/ocaml-musl-native CC=musl-gcc LDFLAGS=-static \
+      --disable-shared --disable-ocamldoc --disable-ocamltest \
+      --disable-debug-runtime --disable-instrumented-runtime \
+ && make -j8 world.opt && make install
 
 # --- Stage 3: the toolchain --------------------------------------------------
 FROM docker.io/library/debian:trixie-slim
@@ -72,6 +86,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=ocaml /opt/ocaml-${OCAML_VERSION} /opt/ocaml-${OCAML_VERSION}
 COPY --from=ocaml /opt/ocaml-runtime-musl /opt/ocaml-runtime-musl
+COPY --from=ocaml /opt/ocaml-musl-native /opt/ocaml-musl-native
 ENV PATH=/opt/ocaml-${OCAML_VERSION}/bin:$PATH
 # Read by the user-space Makefiles (see mynos.mk) and tools/build-all.sh.
 # -Ttext-segment moves the whole image (musl's crti has an .init section
@@ -79,7 +94,8 @@ ENV PATH=/opt/ocaml-${OCAML_VERSION}/bin:$PATH
 # segments as one contiguous image and jumps to the ELF entry point.
 ENV MYNOS_CC=musl-gcc \
     MYNOS_LDFLAGS="-static -Wl,-Ttext-segment=0x40000000 -Wl,-z,noseparate-code -Wl,--build-id=none" \
-    OCAML_RUNTIME_LIB=/opt/ocaml-runtime-musl
+    OCAML_RUNTIME_LIB=/opt/ocaml-runtime-musl \
+    MYNOS_OCAMLOPT=/opt/ocaml-musl-native/bin/ocamlopt
 # GRUB for PC BIOS, for the bootable ISO (tools/make-iso.sh, mynos-sc9);
 # last, so that adding it reuses every layer above
 RUN apt-get update \
@@ -95,3 +111,10 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 ENV MYNOS_GXX=i686-linux-gnu-g++
 WORKDIR /mynos
+# python3, for tools/pkg-build-ocaml-native.sh (the native packages of the
+# i386, built here as dev-x86_64 builds x86-64's); patch, for
+# tools/build-toolchain-mynos.sh's i386 compiler (ocaml-i386/apply.sh); last,
+# so that adding them reuses every layer above
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 patch \
+ && rm -rf /var/lib/apt/lists/*

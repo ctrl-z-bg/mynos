@@ -10,7 +10,11 @@
    the same time (sh's a | b): its reads and writes are answered when they
    can be. *)
 
-let max_open = 1000
+(* all its callers' together, below Fs.pipe_fd (100000): a program may
+   have 1021 (libmynos's FD_MAX), and a fork shares each of them with the
+   child (wineserver keeps one for each file its clients map: Wine's prefix
+   is here, mynos-m3mx.18) *)
+let max_open = 8192
 
 (* what is known of a file, a folder, a link, a pipe, whatever its names
    (doc/decisions/ext2.md: kept and told, they stop nobody) *)

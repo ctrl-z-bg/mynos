@@ -66,12 +66,13 @@ type project = {
   markers : marker list;   (* by [mat] *)
   master_fx : insert list; (* the master's chain, before its fader *)
   master_fx_off : bool;    (* the master's chain bypassed (A/B) *)
+  master_gain : float;     (* the master's fader, linear (in the project: undone with the rest) *)
   next : int;              (* the next number for a clip, track, region, marker, effect *)
   tempo : float;           (* beats a minute (the grid: mynos-dchy.14) *)
   meter : int * int;       (* beats a bar, the note a beat *)
 }
 
-let empty rate = { rate; tracks = []; regions = []; markers = []; master_fx = []; master_fx_off = false; next = 1;
+let empty rate = { rate; tracks = []; regions = []; markers = []; master_fx = []; master_fx_off = false; master_gain = 1.; next = 1;
                    tempo = 120.; meter = (4, 4) }
 
 (* ---- the grid: bars and beats from the tempo and meter ---- *)

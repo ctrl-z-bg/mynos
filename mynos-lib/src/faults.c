@@ -154,7 +154,10 @@ static void to_context(const struct mynos_fault * r, ucontext_t * u, char * fp)
   g[REG_R12] = r->r12; g[REG_R13] = r->r13; g[REG_R14] = r->r14; g[REG_R15] = r->r15;
   g[REG_RDI] = r->rdi; g[REG_RSI] = r->rsi; g[REG_RBP] = r->rbp; g[REG_RBX] = r->rbx;
   g[REG_RDX] = r->rdx; g[REG_RAX] = r->rax; g[REG_RCX] = r->rcx; g[REG_RSP] = r->rsp;
-  g[REG_RIP] = r->rip; g[REG_EFL] = r->rflags; g[REG_CSGSFS] = r->cs;
+  g[REG_RIP] = r->rip; g[REG_EFL] = r->rflags;
+  /* Linux's word: cs, gs, fs, ss, 16 bits each; Wine tells 64-bit code by
+     ss (is_16bit: ss not its own, a WOW64 thread's), mynos-m3mx.19 */
+  g[REG_CSGSFS] = (greg_t)((r->cs & 0xFFFF) | (r->ss & 0xFFFF) << 48);
   g[REG_ERR] = r->error; g[REG_TRAPNO] = r->number; g[REG_CR2] = r->addr;
   u->uc_mcontext.fpregs = (fpregset_t)fp;
 #elif defined(__aarch64__)

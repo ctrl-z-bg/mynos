@@ -83,12 +83,13 @@ int main(void)
   check("a missing file: NULL and ENOENT",
         fopen("/tmp/no-such-file", "r") == NULL && errno == ENOENT);
   /* descriptors: getrlimit says how many (GNU ld keeps an eighth of
-     them open, mynos-ejb8), and more than the old 64 open at once */
+     them open, mynos-ejb8; 1021 since wineserver needed more than 253,
+     mynos-m3mx.18), and more than the old 64 open at once */
   {
     struct rlimit rl;
     int fds[100], n = 0, i;
-    check("getrlimit(RLIMIT_NOFILE): 253",
-          getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur == 253);
+    check("getrlimit(RLIMIT_NOFILE): 1021",
+          getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur == 1021);
     while (n < 100 && (fds[n] = open("/tmp/stdio.txt", O_RDONLY)) >= 0) n++;
     check("100 files open at once", n == 100);
     for (i = 0; i < n; i++) close(fds[i]);
