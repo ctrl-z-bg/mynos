@@ -6,7 +6,8 @@
 # tools/pkg-ssh-test.sh does; then, through ssh, pkg install, pkg info, and
 # each program run without a window. From the tree's root, on the host:
 #   sh tools/containers/dev/ocaml-i386/check-packages.sh
-# KVM=1, PKGS="a b", NC_BYTECODE="a" (its bytecode instead), ONLY="commands"
+# KVM=1, PKGS="a b", NC_BYTECODE="a" (its bytecode instead), REPO=FOLDER,
+# ONLY="commands"
 # (ONLY_SECONDS: their time limit, 300).
 # Lines "nc: ok ..." / "nc: FAIL ...".
 set -u
@@ -23,7 +24,12 @@ trap cleanup EXIT
 failed=0
 ok() { echo "nc: ok   $1"; }
 fail() { echo "nc: FAIL $1"; failed=$((failed + 1)); }
-# the repository: tmp/packages, with the native archives and their entries
+# the repository: REPO (a folder ready to serve: the live one and the new
+# archives, before a publish), else tmp/packages, with the native archives
+# and their entries
+if [ -n "${REPO:-}" ]; then
+cp -r "$REPO" "$tmp/repo"
+else
 cp -r tmp/packages "$tmp/repo"
 mkdir -p "$tmp/repo/native"
 cp tmp/native-i386-*/native/*.tar.gz "$tmp/repo/native/"
@@ -36,6 +42,7 @@ for f in sys.argv[2:]:
     idx["packages"] += [e for e in json.load(open(f)) if e["name"] not in keep]
 json.dump(idx, open(sys.argv[1], "w"), indent=1)
 PY
+fi
 # the disk: the key, the repository's URL, sshd on, files to work on
 ssh-keygen -q -t ed25519 -N '' -C nativecheck -f "$tmp/key"
 cp tests/fat/fat32.img "$tmp/disk.img"
