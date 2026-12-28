@@ -4380,8 +4380,18 @@ let () =
   Fx.ir_file := read_ir;
   Fx.ir_failed := (fun f -> Clap.failed (Filename.basename f ^ ": not a response Euterpe can read (WAV); a space made instead"));
   ignore (Thread.create (fun () -> try Clap.scan () with e -> Clap.failed (Printexc.to_string e)) ());
-  Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(960, 640) ~unsaved:(fun () -> project st != st.saved && (project st).tracks <> [])
-    1360 840 st (fun ui st ->
+  (* its window: 1360 x 840, or the screen's room where that is less (QEMU's
+     1024 x 768, a netbook's 1024 x 600: displayd refuses a window wider than
+     the screen's and 1280, mynos-bowg): the width less its edges, the
+     height less the top bar, the title and the edges; its least size so
+     too *)
+  let win_w, win_h =
+    match Display.screen_size (Display.connect ()) with
+    | sw, sh when sw > 0 && sh > 0 -> (max 320 (min 1360 (sw - 2)), max 240 (min 840 (sh - 24 - 22 - 2)))
+    | _ -> (1360, 840)
+    | exception _ -> (1360, 840) in            (* (no graphical session: Gui.run says so) *)
+  Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(min 960 win_w, min 640 win_h) ~unsaved:(fun () -> project st != st.saved && (project st).tracks <> [])
+    win_w win_h st (fun ui st ->
       gesture_begin ui st;                    (* (before anything the press moves) *)
       (* a box of ours open (the picker, export, save as): the mouse is its
          alone; what is drawn under it does not see it *)
