@@ -38,12 +38,13 @@ static char prefix[24] = "sta";
 
 static void say_line(int to_log, const char * fmt, va_list ap)
 {
-  char line[320];
+  char line[1024];
   int n;
   vsnprintf(line, sizeof line, fmt, ap);
   n = (int)strlen(line);
   while (n > 0 && line[n - 1] == '\n') line[--n] = 0;
-  if (to_log) mynos_log("%s: %s\n", prefix, line);
+  /* (the log's lines 320 bytes at most, as before; the record's whole) */
+  if (to_log) mynos_log("%s: %.*s\n", prefix, 319, line);
   if (trace) { fprintf(trace, "%s\n", line); fflush(trace); }
 }
 

@@ -115,6 +115,40 @@
  *                suspended and enabled again (does that free it?)
  *   brcmsfresh   the chip brought down and up before each join: empty
  *                FIFOs, fresh calibrations
+ * Round 25: carrier sense (phydebug) 99-100% busy in every variant, the
+ * Bluetooth's line low, the noise -92 dBm: the MAC never finds the
+ * medium idle. Round 26: the delays were the millisecond clock's (a
+ * udelay under 1 ms anywhere from nothing to 1 ms): now the cycle
+ * counter's, checked against the chip's TSF (brcms_compat_udelay). The
+ * probe: after the first start and at the first join under each
+ * variant, experiments on the live chip, each set with the MAC
+ * suspended, carrier sense sampled, everything put back; the log's
+ * line "probe N (where), carrier sense %: ..." by their short names:
+ * base, off (the MAC suspended), deaf (the PHY deaf: carrier sense
+ * should fall), a0/a1 (the RX antenna forced), tone (any sample play
+ * stopped, the TX powered down), ovr (the RF and AFE overrides off),
+ * gain (the RX gain forced lowest), ed/edoff (0x432, the CRS energy
+ * threshold, 20 dB up / off), sup (crsuprs's bits off), g00 g01 g10 g11
+ * (GPIOs 5 and 6 driven by ChipCommon: 6 then 5), gcore (5 and 6 to the
+ * 802.11 core), epa (the plain ePA path: MHF4_EXTPA_ENABLE, GPIO 6 to
+ * the core, the epa switch table), swbtepa swepa swipa swbtipa (the
+ * switch table 15 replaced), r448 (0x448's bit 14 pulsed 100 us, as
+ * the PHY's init does) and r44a (0x44a's reset, as the baseband's init
+ * does): these two not undone, base2 (after all: put back right?). The
+ * record has each experiment's line, the PHY's and radio's registers,
+ * the tables read back against Linux's, the PMU's control words, and a
+ * PHY line at each diag. Round 26's variants (a change among them
+ * brings the chip down and up at the join's start):
+ *   brcmsbest    the experiment the last probe found best (30 points
+ *                under the base and under 60%), kept on
+ *   brcmsnotone  a sample play found running stopped (each 200 ms), the
+ *                TX powered down at each join's step
+ *   brcmsnocal   no periodic calibration (the LCN watchdog's)
+ *   brcmsed      the CRS energy threshold 20 dB up
+ *   brcmsslow    every delay 4 times longer (the start too)
+ *   brcmsepa     the plain ePA path in place of the BT combo's
+ *   brcmsswbt    the older (before P250) BT combo switch table
+ *   brcmsant0    the RX antenna forced to 0; brcmsant1 to 1
  * Next: HT (the A-MPDUs brcmsmac's ampdu.c sends, the block acks it
  * answers), the chip's keys, power save, the interrupt.
  */
@@ -135,6 +169,9 @@
 #include "debug.h"
 #include "phy/phy_hal.h"
 #include "phy/phy_int.h"
+#include "phy/phytbl_lcn.h"
+#include "phy/phy_lcn.h"
+#include "phy/phy_radio.h"
 #include "dma.h"
 #include <mynos.h>
 #include <mynos_virtio.h>
@@ -218,11 +255,78 @@ long long brcms_compat_now_us(void)
   return now_us();
 }
 
-void brcms_compat_udelay(unsigned long us)
+/* ---- delays (mynos-6k1h, round 26) ----
+
+   udelay was a spin on CLOCK_MONOTONIC, whose ticks are a millisecond
+   (the kernel's PIT_FREQ, 1000): a delay under 1 ms ended at the next
+   tick, anywhere from nothing to 1 ms later, and one of n ms lasted n-1
+   to n. Linux's udelay never ends early: the PHY's and radio's settle
+   times (udelay(1) to udelay(999) all through phy_lcn.c), SPINWAIT's
+   steps of 10 us and the calibrations' waits were often far too short,
+   or 100 times too long. Now the processor's cycle counter, measured at
+   the start against the clock (and then against the chip's own TSF, a
+   microsecond counter from its crystal): a delay never shorter than
+   asked. Without a usable counter, the clock rounded up (a tick more).
+   brcmsslow (a variant) multiplies every delay by 4. */
+
+static u64 tsc_per_ms;                          /* 0: none */
+static unsigned delay_scale = 1;
+static unsigned long long delays_n;
+
+static inline u64 rdtsc_(void)
+{
+  u32 lo, hi;
+  __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+  return (u64)hi << 32 | lo;
+}
+
+/* the old one (round 25's), kept for the comparison with the TSF */
+static void udelay_ms_clock(unsigned long us)
 {
   long long end = now_us() + (long long)us;
-  if (us >= 2000) { mynos_sleep(us); return; }
   while (now_us() < end) ;
+}
+
+void brcms_compat_udelay(unsigned long us)
+{
+  u64 t0, end;
+  delays_n++;
+  us *= delay_scale;
+  if (!tsc_per_ms) {
+    long long e = now_us() + (long long)us + 1000;
+    if (us >= 3000) mynos_sleep(us);
+    while (now_us() < e) ;
+    return;
+  }
+  t0 = rdtsc_();
+  end = t0 + (us * tsc_per_ms + 999) / 1000 + 1;
+  if (us >= 3000) mynos_sleep(us - 1000);       /* (the rest spun: never short) */
+  while (rdtsc_() < end) __asm__ volatile("pause");
+}
+
+/* the cycle counter's rate against the clock: three edge-to-edge spans
+   of 40 ticks, the middle one taken */
+static void tsc_calibrate(void)
+{
+  u64 r[3], c0, c1, t;
+  long long a, e0, e1;
+  int i, j;
+  for (i = 0; i < 3; i++) {
+    a = now_us();
+    while ((e0 = now_us()) == a) ;
+    c0 = rdtsc_();
+    while ((e1 = now_us()) < e0 + 40000) ;
+    c1 = rdtsc_();
+    r[i] = c1 > c0 && e1 > e0 ? (c1 - c0) * 1000 / (u64)(e1 - e0) : 0;
+  }
+  for (i = 0; i < 3; i++)
+    for (j = i + 1; j < 3; j++)
+      if (r[j] < r[i]) { t = r[i]; r[i] = r[j]; r[j] = t; }
+  /* (between 100 MHz and 10 GHz, the three within 5%: else none) */
+  if (r[1] >= 100000 && r[1] <= 10000000 && r[2] - r[0] <= r[1] / 20) tsc_per_ms = r[1];
+  say("delays: the cycle counter %s (%llu, %llu, %llu a ms against the clock)",
+      tsc_per_ms ? "used" : "not usable: the clock rounded up instead", (unsigned long long)r[0], (unsigned long long)r[1],
+      (unsigned long long)r[2]);
 }
 
 /* ---- PCI configuration ---- */
@@ -1047,23 +1151,37 @@ static u16 ms_last[6];
 #define WAKE_OVERRIDE_AWAKE 0x20
 
 static int v_gpio56, v_btc, v_btpull, v_awake, v_kick, v_fresh;
+/* round 26's (mynos-6k1h): carrier sense stuck busy */
+static int v_best, v_notone, v_nocal, v_ed, v_slow, v_epa, v_swbt, v_ant0, v_ant1;
 static int awake_on, psm_oe_ours, gpio_saved;
 static u32 cc_gpioctl0, cc_gpiooe0, cc_pullup0, cc_pulldown0;
 static unsigned kicks, kicks_all;
-static char variant[96] = "?";
+static char variant[160] = "?";
 
 static void read_variant(void)
 {
-  char v[96];
+  char v[160];
   v_btc = switch_on("brcmsbtc");
   v_gpio56 = v_btc || switch_on("brcmsgpio56");
   v_btpull = switch_on("brcmsbtpull");
   v_awake = switch_on("brcmsawake");
   v_kick = switch_on("brcmskick");
   v_fresh = switch_on("brcmsfresh");
-  snprintf(v, sizeof v, "%s%s%s%s%s%s", v_btc ? " brcmsbtc" : v_gpio56 ? " brcmsgpio56" : "", v_btpull ? " brcmsbtpull" : "",
-           v_awake ? " brcmsawake" : "", v_kick ? " brcmskick" : "", v_fresh ? " brcmsfresh" : "",
-           v_btc || v_gpio56 || v_btpull || v_awake || v_kick || v_fresh ? "" : " the default");
+  v_best = switch_on("brcmsbest");
+  v_notone = switch_on("brcmsnotone");
+  v_nocal = switch_on("brcmsnocal");
+  v_ed = switch_on("brcmsed");
+  v_slow = switch_on("brcmsslow");
+  v_epa = switch_on("brcmsepa");
+  v_swbt = switch_on("brcmsswbt");
+  v_ant0 = switch_on("brcmsant0");
+  v_ant1 = !v_ant0 && switch_on("brcmsant1");
+  snprintf(v, sizeof v, "%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s", v_btc ? " brcmsbtc" : v_gpio56 ? " brcmsgpio56" : "", v_btpull ? " brcmsbtpull" : "",
+           v_awake ? " brcmsawake" : "", v_kick ? " brcmskick" : "", v_fresh ? " brcmsfresh" : "", v_best ? " brcmsbest" : "",
+           v_notone ? " brcmsnotone" : "", v_nocal ? " brcmsnocal" : "", v_ed ? " brcmsed" : "", v_slow ? " brcmsslow" : "",
+           v_epa ? " brcmsepa" : "", v_swbt ? " brcmsswbt" : "", v_ant0 ? " brcmsant0" : "", v_ant1 ? " brcmsant1" : "",
+           v_btc || v_gpio56 || v_btpull || v_awake || v_kick || v_fresh || v_best || v_notone || v_nocal || v_ed || v_slow ||
+           v_epa || v_swbt || v_ant0 || v_ant1 ? "" : " the default");
   if (strcmp(v, variant)) {
     snprintf(variant, sizeof variant, "%s", v);
     say("variant:%s%s%s%s%s", variant, v_gpio56 ? " (GPIOs 5 and 6 to the 802.11 core as outputs" : "",
@@ -1211,7 +1329,9 @@ static void fifo_read(int f, struct fifo_state * st)
 /* the counters at a join's start: what moved within it */
 static u16 join_txall, join_txack;
 
-/* the whole state into the record (note: brcms.txt), four lines */
+static void diag_phy(const char * when);
+
+/* the whole state into the record (note: brcms.txt), five lines */
 static void diag(const char * when)
 {
   char mn[200];
@@ -1270,6 +1390,7 @@ static void diag(const char * when)
        pi->tx_power_target[0], pi->tx_power_target[TXP_FIRST_OFDM], pi->tx_power_max, pi->tx_power_min, pi->txpwr_limit[0],
        read_phy_reg(pi, 0x4a4), read_phy_reg(pi, 0x473), read_phy_reg(pi, 0x4a7), wlc_lcnphy_get_current_tx_pwr_idx(pi), kicks_all,
        variant);
+  diag_phy(when);
 }
 
 /* a summary for the log: the frames waiting, the microcode's TX since
@@ -1309,31 +1430,536 @@ static void kick_check(void)
   brcms_c_enable_mac(wlc);
 }
 
+/* ---- the medium, round 26 (mynos-6k1h): why carrier sense never drops ----
+
+   Round 25: carrier sense (phydebug's PDBG_CRS) 99-100% busy in every
+   variant, from the first start on, on every channel, the noise a normal
+   -92 dBm, frames received, the rare frames sent acknowledged at once.
+   The LCN PHY's registers here have b43's LP-PHY names where the two
+   are the same (0x434 INPUT_PWRDB and 0x424/0x425 LOW/VERYLOWGAINDB are
+   read as such by phy_lcn.c's agc_temp_init): 0x410 crsgain control
+   (deafness, the RX antenna), 0x432 CRS ED threshold (LP-PHY: 0xADB3,
+   -77 dBm up, -83 down), 0x43b/0x43c AFE override and value, 0x44c/0x44d
+   RF override 0 and value (the TR switch, the TX power-up),
+   0x4b0/0x4b1 RF override 2 and value (the RX gain override),
+   0x4b6/0x4b7 the gain forced, 0x4f9/0x4fa the PA's, 0x453 IQ cal mode,
+   0x63f-0x642 the sample play, 0x644 its status, 0x6da the calibration
+   clocks, 0x00a crsuprs's; 0x448 LP PHY control (wlc_phy_init_lcnphy
+   pulses its bit 14 for 100 us), 0x44a reset control, 0x458 CRS enable,
+   0x459-0x45d the idle time's CRS-on counters (LP-PHY's), 0x4ad/0x4ae
+   the RX radio control. */
+
+static unsigned tone_stops, keeps;          /* (round 26's variants') */
+
+static const u16 phy_watch[] = {
+  0x00a, 0x410, 0x411, 0x414, 0x415, 0x420, 0x423, 0x424, 0x425, 0x429, 0x432, 0x434, 0x43b, 0x43c, 0x448, 0x44a, 0x44c, 0x44d,
+  0x458, 0x459, 0x45a, 0x45b, 0x45c, 0x45d, 0x4ad, 0x4ae,
+  0x4b0, 0x4b1, 0x4b6, 0x4b7, 0x4df, 0x4e5, 0x4e6, 0x4f9, 0x4fa, 0x453, 0x4a4, 0x634, 0x63f, 0x640, 0x641, 0x642, 0x644,
+  0x6d6, 0x6da, 0x942,
+};
+static const u16 radio_watch[] = { 0x005, 0x007, 0x025, 0x09b, 0x0ff, 0x112, 0x11f };
+/* what the probe puts back after each experiment (no side effects
+   written: not 0x63f, the sample play's start and stop) */
+static const u16 phy_restore[] = {
+  0x00a, 0x410, 0x432, 0x43b, 0x43c, 0x44c, 0x44d, 0x4b0, 0x4b1, 0x4b6, 0x4b7, 0x4e5, 0x4e6, 0x4f9, 0x4fa, 0x453, 0x6d6, 0x6da,
+};
+
+/* the PSM's program counter (psmdebug's low 12 bits) sampled: the most
+   seen, "pc:count" (where the microcode waits) */
+static void psm_pcs(char * b, size_t n, unsigned samples)
+{
+  u16 pc[16];
+  unsigned cnt[16], i, k, used = 0;
+  b[0] = 0;
+  for (i = 0; i < samples; i++) {
+    u16 p = (u16)(bcma_read32(d11, D11REGOFFS(psmdebug)) & 0xfff);
+    for (k = 0; k < used && pc[k] != p; k++) ;
+    if (k == used) { if (used == 16) continue; pc[used] = p; cnt[used++] = 0; }
+    cnt[k]++;
+  }
+  for (i = 0; i < 5 && used; i++) {
+    unsigned best = 0;
+    for (k = 1; k < used; k++) if (cnt[k] > cnt[best]) best = k;
+    snprintf(b + strlen(b), n - strlen(b), "%s%03x:%u", i ? " " : "", pc[best], cnt[best]);
+    pc[best] = pc[--used];
+    cnt[best] = cnt[used];
+  }
+}
+
+/* the PHY line of diag(): the watched registers, the radio's, the PCs */
+static void diag_phy(const char * when)
+{
+  struct brcms_phy * pi = phy();
+  char b[700], pcs[80];
+  size_t i;
+  b[0] = 0;
+  for (i = 0; i < ARRAY_SIZE(phy_watch); i++)
+    snprintf(b + strlen(b), sizeof b - strlen(b), "%s%03x=%04x", i ? " " : "", phy_watch[i], read_phy_reg(pi, phy_watch[i]));
+  snprintf(b + strlen(b), sizeof b - strlen(b), "; radio");
+  for (i = 0; i < ARRAY_SIZE(radio_watch); i++)
+    snprintf(b + strlen(b), sizeof b - strlen(b), " %03x=%02x", radio_watch[i], read_radio_reg(pi, radio_watch[i]));
+  psm_pcs(pcs, sizeof pcs, 200);
+  note("diag %s: PHY: %s", when, b);
+  note("diag %s: PHY: tone %u kHz, RX antenna setting %u, spur mode %d; the microcode's PCs %s; delays %llu so far; "
+       "the variants' tone stops %u, registers put back %u", when, pi->phy_tx_tone_freq, pi->sh->rx_antdiv,
+       pi->u.pi_lcnphy->lcnphy_spurmod, pcs, delays_n, tone_stops, keeps);
+}
+
+/* Linux's switch table for this board (wlc_lcnphy_tbl_init's choice) */
+static const struct phytbl_info * linux_sw_tbl(void)
+{
+  struct brcms_phy * pi = phy();
+  if (pi->sh->boardflags & BFL_FEM) {
+    if (pi->sh->boardflags & BFL_FEM_BT)
+      return pi->sh->boardrev < 0x1250 ? &dot11lcn_sw_ctrl_tbl_info_4313_bt_epa : &dot11lcn_sw_ctrl_tbl_info_4313_bt_epa_p250;
+    return &dot11lcn_sw_ctrl_tbl_info_4313_epa;
+  }
+  return pi->sh->boardflags & BFL_FEM_BT ? &dot11lcn_sw_ctrl_tbl_info_4313_bt_ipa : &dot11lcn_sw_ctrl_tbl_info_4313;
+}
+
+/* a table read back against what was written: the entries that differ
+   (-1: not read) */
+static int table_diff(const struct phytbl_info * t, char * first, size_t n)
+{
+  struct phytbl_info r = *t;
+  u32 * buf;
+  int bad = 0;
+  u32 i;
+  first[0] = 0;
+  if (t->tbl_len > 4096) return -1;
+  buf = calloc(t->tbl_len ? t->tbl_len : 1, 4);
+  if (!buf) return -1;
+  r.tbl_ptr = buf;
+  wlc_lcnphy_read_table(phy(), &r);
+  for (i = 0; i < t->tbl_len; i++) {
+    u32 want, got;
+    if (t->tbl_width == 8) { want = ((const u8 *)t->tbl_ptr)[i]; got = ((u8 *)buf)[i]; }
+    else if (t->tbl_width == 16) { want = ((const u16 *)t->tbl_ptr)[i]; got = ((u16 *)buf)[i]; }
+    else { want = ((const u32 *)t->tbl_ptr)[i]; got = buf[i]; }
+    if (want != got) {
+      if (!bad) snprintf(first, n, " (the first at %u: %x, written %x)", i, got, want);
+      bad++;
+    }
+  }
+  free(buf);
+  return bad;
+}
+
+/* the whole PHY and radio and the PMU's control words into the record,
+   the tables read back (the MAC suspended: the PHY's address register
+   is the microcode's too) */
+static void phy_dump(const char * when)
+{
+  static const u16 ranges[][2] = { { 0x000, 0x040 }, { 0x400, 0x500 }, { 0x600, 0x700 }, { 0x800, 0x810 }, { 0x900, 0x950 } };
+  struct brcms_phy * pi = phy();
+  struct bcma_drv_cc * cc = &bus.drv_cc;
+  char line[200], first[80];
+  const struct phytbl_info * sw;
+  size_t r;
+  u32 a, i;
+  int bad;
+  if (!wl.pub || !wl.pub->up) return;
+  brcms_c_suspend_mac_and_wait(wlc);
+  note("-- the LCN PHY's registers %s (0x455-0x457, the table port, not read) --", when);
+  for (r = 0; r < ARRAY_SIZE(ranges); r++)
+    for (a = ranges[r][0]; a < ranges[r][1]; a += 16) {
+      line[0] = 0;
+      for (i = a; i < a + 16 && i < ranges[r][1]; i++) {
+        if (i >= 0x455 && i <= 0x457) snprintf(line + strlen(line), sizeof line - strlen(line), " ----");
+        else snprintf(line + strlen(line), sizeof line - strlen(line), " %04x", read_phy_reg(pi, (u16)i));
+      }
+      note("phy %03x:%s", a, line);
+    }
+  note("-- the radio's (2064) registers %s --", when);
+  for (a = 0; a < 0x140; a += 16) {
+    line[0] = 0;
+    for (i = a; i < a + 16; i++) snprintf(line + strlen(line), sizeof line - strlen(line), " %02x", read_radio_reg(pi, (u16)i));
+    note("radio %03x:%s", a, line);
+  }
+  line[0] = 0;
+  for (i = 0; i < dot11lcnphytbl_info_sz_rev0; i++) {
+    const struct phytbl_info * t = &dot11lcnphytbl_info_rev0[i];
+    bad = table_diff(t, first, sizeof first);
+    note("table %u (%u entries of %u bits, at %u): %d differ from Linux's init%s", t->tbl_id, t->tbl_len, t->tbl_width,
+         t->tbl_offset, bad, first);
+  }
+  sw = linux_sw_tbl();
+  bad = table_diff(sw, first, sizeof first);
+  note("the switch table (15) against the board's (%s): %d entries differ%s", sw == &dot11lcn_sw_ctrl_tbl_info_4313_bt_epa_p250 ?
+       "bt_epa_p250" : "another", bad, first);
+  if (cc->core && cc->pmu.core) {
+    line[0] = 0;
+    for (i = 0; i < 4; i++) {
+      bcma_pmu_write32(cc, BCMA_CC_PMU_CHIPCTL_ADDR, i);
+      (void)bcma_pmu_read32(cc, BCMA_CC_PMU_CHIPCTL_ADDR);
+      snprintf(line + strlen(line), sizeof line - strlen(line), " %08x", bcma_pmu_read32(cc, BCMA_CC_PMU_CHIPCTL_DATA));
+    }
+    note("PMU: chip control 0-3:%s", line);
+    line[0] = 0;
+    for (i = 0; i < 8; i++) {
+      bcma_pmu_write32(cc, BCMA_CC_PMU_REGCTL_ADDR, i);
+      (void)bcma_pmu_read32(cc, BCMA_CC_PMU_REGCTL_ADDR);
+      snprintf(line + strlen(line), sizeof line - strlen(line), " %08x", bcma_pmu_read32(cc, BCMA_CC_PMU_REGCTL_DATA));
+    }
+    note("PMU: regulator control 0-7:%s", line);
+    line[0] = 0;
+    for (i = 0; i < 8; i++)
+      snprintf(line + strlen(line), sizeof line - strlen(line), " %08x", bcma_chipco_pll_read(cc, i));
+    note("PMU: PLL control 0-7:%s", line);
+  }
+  brcms_c_enable_mac(wlc);
+}
+
+/* the delays against the chip's TSF (a microsecond counter from its own
+   crystal): the cycle counter's rate measured again on it, then each
+   delay's least, mean and most of 8, and round 25's (the millisecond
+   clock's spin) beside */
+static u32 tsf(void) { return bcma_read32(d11, D11REGOFFS(tsf_timerlow)); }
+
+static void delay_check(void)
+{
+  static const unsigned ds[] = { 1, 10, 100, 500, 999, 1500, 5000 };
+  char b[600];
+  size_t i;
+  int k, old;
+  if (!wl.pub || !wl.pub->up) return;
+  if (tsc_per_ms) {
+    u32 t0 = tsf(), t1;
+    u64 c0 = rdtsc_(), c1, r;
+    long long give_up = now_us() + 300000;
+    while ((t1 = tsf()) - t0 < 30000)
+      if (now_us() > give_up) { say("delays: the chip's TSF does not count (%08x): not checked", t1); return; }
+    c1 = rdtsc_();
+    r = (c1 - c0) * 1000 / (t1 - t0);
+    say("delays: the cycle counter %llu a ms against the chip's TSF, %llu against the clock%s", (unsigned long long)r,
+        (unsigned long long)tsc_per_ms, r > tsc_per_ms * 21 / 20 || r < tsc_per_ms * 19 / 20 ?
+        ": more than 5% apart, the TSF's taken" : ": the TSF's taken");
+    tsc_per_ms = r;
+  }
+  b[0] = 0;
+  for (i = 0; i < ARRAY_SIZE(ds); i++)
+    for (old = 0; old < 2; old++) {
+      u32 lo = ~0u, hi = 0, sum = 0;
+      if (old && ds[i] >= 2000) break;
+      for (k = 0; k < 8; k++) {
+        u32 t0 = tsf(), d;
+        if (old) udelay_ms_clock(ds[i]); else brcms_compat_udelay(ds[i]);
+        d = tsf() - t0;
+        if (d < lo) lo = d;
+        if (d > hi) hi = d;
+        sum += d;
+      }
+      if (old) snprintf(b + strlen(b), sizeof b - strlen(b), " (round 25's %u/%u/%u)", lo, sum / 8, hi);
+      else snprintf(b + strlen(b), sizeof b - strlen(b), "%s%u: %u/%u/%u", i ? ", " : "", ds[i], lo, sum / 8, hi);
+    }
+  say("delays against the chip's TSF (us asked: least/mean/most of 8, in us; %s): %s", delay_scale > 1 ? "brcmsslow: x4" : "x1", b);
+}
+
+/* ---- the probe: experiments on the live chip, carrier sense measured
+   after each (the MAC suspended while each is set and put back) ---- */
+
+enum {
+  X_BASE, X_MACOFF, X_DEAF, X_ANT0, X_ANT1, X_TONE, X_OVR, X_LOWGAIN, X_ED, X_EDMAX, X_CRSUP,
+  X_G56_00, X_G56_01, X_G56_10, X_G56_11, X_G56CORE, X_EPA, X_SW_BTEPA, X_SW_EPA, X_SW_IPA, X_SW_BTIPA, X_R448, X_R44A, X_BASE2,
+  X_N
+};
+static const char * const x_name[X_N] = {
+  "base", "MAC off", "deaf", "antenna 0", "antenna 1", "tone stopped", "overrides off", "RX gain low", "ED +20 dB", "ED off",
+  "crsuprs off", "GPIO 5,6 low", "GPIO 5 high", "GPIO 6 high", "GPIO 5,6 high", "GPIO 5,6 to the core", "ePA path",
+  "switch bt_epa", "switch epa", "switch ipa", "switch bt_ipa", "0x448 bit 14 pulsed 100 us (kept)",
+  "0x44a reset as the init does (kept)", "base again",
+};
+/* (in the log: the short names) */
+static const char * const x_short[X_N] = {
+  "base", "off", "deaf", "a0", "a1", "tone", "ovr", "gain", "ed", "edoff", "sup", "g00", "g01", "g10", "g11", "gcore", "epa",
+  "swbtepa", "swepa", "swipa", "swbtipa", "r448", "r44a", "base2",
+};
+static int probe_best = -1;                     /* brcmsbest's experiment, -1 none */
+static unsigned probe_n;
+
+struct chip_save {
+  u16 phy[ARRAY_SIZE(phy_restore)];
+  u16 r112, psm_oe, mhf[5];
+  u32 ctl, out, oe;
+  u8 antdiv;
+};
+
+static void chip_save(struct chip_save * s)
+{
+  struct brcms_phy * pi = phy();
+  struct bcma_device * cc = bus.drv_cc.core;
+  size_t i;
+  for (i = 0; i < ARRAY_SIZE(phy_restore); i++) s->phy[i] = read_phy_reg(pi, phy_restore[i]);
+  s->r112 = read_radio_reg(pi, RADIO_2064_REG112);
+  s->psm_oe = bcma_read16(d11, D11REGOFFS(psm_gpio_oe));
+  for (i = 0; i < 5; i++) s->mhf[i] = wlc->hw->band->mhfs[i];
+  s->ctl = bcma_read32(cc, CHIPCREGOFFS(gpiocontrol));
+  s->out = bcma_read32(cc, CHIPCREGOFFS(gpioout));
+  s->oe = bcma_read32(cc, CHIPCREGOFFS(gpioouten));
+  s->antdiv = pi->sh->rx_antdiv;
+}
+
+static void chip_restore(const struct chip_save * s, int sw)
+{
+  struct brcms_phy * pi = phy();
+  struct bcma_device * cc = bus.drv_cc.core;
+  size_t i;
+  if (pi->sh->rx_antdiv != s->antdiv) wlc_phy_ant_rxdiv_set(wlc->band->pi, s->antdiv);
+  if (sw) wlc_lcnphy_write_table(pi, linux_sw_tbl());
+  for (i = 0; i < ARRAY_SIZE(phy_restore); i++) write_phy_reg(pi, phy_restore[i], s->phy[i]);
+  write_radio_reg(pi, RADIO_2064_REG112, s->r112);
+  bcma_write16(d11, D11REGOFFS(psm_gpio_oe), s->psm_oe);
+  for (i = 0; i < 5; i++) brcms_b_mhf(wlc->hw, (u8)i, 0xffff, s->mhf[i], BRCM_BAND_ALL);
+  bcma_write32(cc, CHIPCREGOFFS(gpioout), s->out);
+  bcma_write32(cc, CHIPCREGOFFS(gpioouten), s->oe);
+  bcma_write32(cc, CHIPCREGOFFS(gpiocontrol), s->ctl);
+}
+
+/* the sample play stopped, as wlc_lcnphy_stop_tx_tone stops it (its
+   spur mode's and deafness's parts left out) */
+static void tone_stop(void)
+{
+  struct brcms_phy * pi = phy();
+  u16 st = read_phy_reg(pi, 0x644);
+  if (st & 1) {
+    wlc_lcnphy_tx_pu(pi, 0);
+    mod_phy_reg(pi, 0x63f, (0x1 << 1), 1 << 1);
+  } else if (st & 2)
+    mod_phy_reg(pi, 0x453, (0x1 << 15), 0 << 15);
+  mod_phy_reg(pi, 0x6d6, (0x3 << 0), 1 << 0);
+  mod_phy_reg(pi, 0x6da, (0x1 << 3), 0 << 3);
+  mod_phy_reg(pi, 0x6da, (0x1 << 7), 0 << 7);
+  and_radio_reg(pi, RADIO_2064_REG112, 0xFFF9);
+}
+
+/* the CRS ED threshold 0x432 (two signed dBm bytes) raised by db */
+static u16 ed_raised(u16 v, int db)
+{
+  int lo = (s8)(v & 0xff) + db, hi = (s8)(v >> 8) + db;
+  if (lo > 127) lo = 127;
+  if (hi > 127) hi = 127;
+  return (u16)((u8)hi << 8 | (u8)lo);
+}
+
+/* one experiment set (the MAC suspended) */
+static void x_apply(int x)
+{
+  struct brcms_phy * pi = phy();
+  struct bcma_device * cc = bus.drv_cc.core;
+  u32 ctl;
+  switch (x) {
+  case X_DEAF: wlc_lcnphy_deaf_mode(pi, true); break;
+  case X_ANT0: wlc_phy_ant_rxdiv_set(wlc->band->pi, ANT_RX_DIV_FORCE_0); break;
+  case X_ANT1: wlc_phy_ant_rxdiv_set(wlc->band->pi, ANT_RX_DIV_FORCE_1); break;
+  case X_TONE: tone_stop(); wlc_lcnphy_tx_pu(pi, 0); break;
+  case X_OVR:
+    /* (wlc_lcnphy_rev0_baseband_init's values) */
+    write_phy_reg(pi, 0x43b, 0);
+    write_phy_reg(pi, 0x43c, 0);
+    write_phy_reg(pi, 0x44c, 0);
+    write_phy_reg(pi, 0x4e6, 0);
+    write_phy_reg(pi, 0x4f9, 0);
+    write_phy_reg(pi, 0x4b0, 0);
+    break;
+  case X_LOWGAIN:
+    /* (wlc_lcnphy_set_rx_gain_by_distribution(pi, 0, 0, 0, 0, 0, 0, 0)
+       and wlc_lcnphy_rx_gain_override_enable(pi, true), revision 1) */
+    write_phy_reg(pi, 0x4b6, 0);
+    mod_phy_reg(pi, 0x4b7, 0xf, 0);
+    mod_phy_reg(pi, 0x4b1, (0x3 << 11) | (0x1 << 9) | (0x1 << 10), 0);
+    mod_phy_reg(pi, 0x44d, 0x1, 1);
+    mod_phy_reg(pi, 0x4b0, (0x1 << 8) | (0x1 << 5) | (0x1 << 6) | (0x1 << 10), (0x1 << 8) | (0x1 << 5) | (0x1 << 6) | (0x1 << 10));
+    mod_phy_reg(pi, 0x44c, (0x1 << 0) | (0x1 << 4) | (0x1 << 6), (0x1 << 0) | (0x1 << 4) | (0x1 << 6));
+    mod_phy_reg(pi, 0x4e5, (0x1 << 3), 1 << 3);
+    break;
+  case X_ED: write_phy_reg(pi, 0x432, ed_raised(read_phy_reg(pi, 0x432), 20)); break;
+  case X_EDMAX: write_phy_reg(pi, 0x432, 0x7f7f); break;
+  case X_CRSUP: and_phy_reg(pi, 0x00a, (u16)~0x228); break;
+  case X_G56_00: case X_G56_01: case X_G56_10: case X_G56_11:
+    bcma_write32(cc, CHIPCREGOFFS(gpiocontrol), bcma_read32(cc, CHIPCREGOFFS(gpiocontrol)) & ~0x60u);
+    bcma_write32(cc, CHIPCREGOFFS(gpioout), (bcma_read32(cc, CHIPCREGOFFS(gpioout)) & ~0x60u) |
+                 (x == X_G56_01 || x == X_G56_11 ? 0x20u : 0) | (x == X_G56_10 || x == X_G56_11 ? 0x40u : 0));
+    bcma_write32(cc, CHIPCREGOFFS(gpioouten), bcma_read32(cc, CHIPCREGOFFS(gpioouten)) | 0x60u);
+    break;
+  case X_G56CORE:
+    bcma_write32(cc, CHIPCREGOFFS(gpiocontrol), bcma_read32(cc, CHIPCREGOFFS(gpiocontrol)) | 0x60u);
+    bcma_write32(cc, CHIPCREGOFFS(gpioouten), bcma_read32(cc, CHIPCREGOFFS(gpioouten)) | 0x60u);
+    bcma_set16(d11, D11REGOFFS(psm_gpio_oe), 0x60);
+    break;
+  case X_EPA:
+    /* (brcms_c_up's and brcms_b_corereset's other path: a 4313 ePA board
+       not a BT combo from P250: MHF4_EXTPA_ENABLE, ai_epa_4313war's
+       GPIO 6 to the core, the plain ePA switch table) */
+    brcms_b_mhf(wlc->hw, MHF5, MHF5_4313_GPIOCTRL, 0, BRCM_BAND_ALL);
+    brcms_b_mhf(wlc->hw, MHF4, MHF4_EXTPA_ENABLE, MHF4_EXTPA_ENABLE, BRCM_BAND_ALL);
+    ctl = bcma_read32(cc, CHIPCREGOFFS(gpiocontrol));
+    bcma_write32(cc, CHIPCREGOFFS(gpiocontrol), ctl | 0x40u);
+    wlc_lcnphy_write_table(pi, &dot11lcn_sw_ctrl_tbl_info_4313_epa);
+    break;
+  case X_SW_BTEPA: wlc_lcnphy_write_table(pi, &dot11lcn_sw_ctrl_tbl_info_4313_bt_epa); break;
+  case X_SW_EPA: wlc_lcnphy_write_table(pi, &dot11lcn_sw_ctrl_tbl_info_4313_epa); break;
+  case X_SW_IPA: wlc_lcnphy_write_table(pi, &dot11lcn_sw_ctrl_tbl_info_4313); break;
+  case X_SW_BTIPA: wlc_lcnphy_write_table(pi, &dot11lcn_sw_ctrl_tbl_info_4313_bt_ipa); break;
+  case X_R448:
+    /* (wlc_phy_init_lcnphy's pulse, the delay now a true 100 us) */
+    mod_phy_reg(pi, 0x448, (0x1 << 14), (1) << 14);
+    brcms_compat_udelay(100);
+    mod_phy_reg(pi, 0x448, (0x1 << 14), (0) << 14);
+    break;
+  case X_R44A:
+    /* (wlc_lcnphy_rev0_baseband_init's) */
+    or_phy_reg(pi, 0x44a, 0x44);
+    write_phy_reg(pi, 0x44a, 0x80);
+    break;
+  }
+}
+
+static int x_sw(int x) { return x == X_EPA || (x >= X_SW_BTEPA && x <= X_SW_BTIPA); }
+
+/* every experiment in turn: carrier sense, PLCP headers, 0x644 after
+   it; the record a line each, the log one; brcmsbest's choice: the one
+   that brought carrier sense lowest, if 30 points below the base and
+   under 60% */
+static void probe(const char * where)
+{
+  struct chip_save s;
+  struct crs c;
+  unsigned res[X_N];
+  char b[900];
+  int x, base;
+  if (!wl.pub || !wl.pub->up) return;
+  probe_n++;
+  brcms_c_suspend_mac_and_wait(wlc);
+  chip_save(&s);
+  brcms_c_enable_mac(wlc);
+  for (x = 0; x < X_N; x++) {
+    u16 st;
+    brcms_c_suspend_mac_and_wait(wlc);
+    x_apply(x);
+    if (x != X_MACOFF) brcms_c_enable_mac(wlc);
+    brcms_compat_udelay(3000);
+    crs_sample(&c, 200);
+    st = read_phy_reg(phy(), 0x644);
+    if (x != X_MACOFF) brcms_c_suspend_mac_and_wait(wlc);
+    if (x != X_BASE && x != X_MACOFF && x != X_BASE2 && x != X_R448 && x != X_R44A) chip_restore(&s, x_sw(x));
+    brcms_c_enable_mac(wlc);
+    res[x] = pct(c.crs, c.n);
+    note("probe %u (%s): %s: carrier sense %u%% of %u, PLCP headers %u%%, the MAC sending %u%%, sample play 0x644 %04x", probe_n,
+         where, x_name[x], res[x], c.n, pct(c.rxs, c.n), pct(c.txf, c.n), st);
+  }
+  b[0] = 0;
+  for (x = 0; x < X_N; x++) snprintf(b + strlen(b), sizeof b - strlen(b), "%s%s %u", x ? " " : "", x_short[x], res[x]);
+  base = (int)res[X_BASE];
+  probe_best = -1;
+  for (x = X_ANT0; x < X_BASE2; x++)
+    if ((int)res[x] <= base - 30 && res[x] < 60 && (probe_best < 0 || res[x] < res[probe_best])) probe_best = x;
+  say("probe %u (%s), carrier sense %%: %s; best: %s", probe_n, where, b, probe_best >= 0 ? x_short[probe_best] : "none");
+}
+
+/* ---- round 26's variants on the chip (switches read at each join's
+   start): a change among them brings the chip down and up first (what
+   one set is then Linux's again) ---- */
+
+static u16 ed_linux;                            /* 0x432 after the start */
+static int best_x = -1;                         /* brcmsbest's, chosen when it came on */
+
+static unsigned chip_key(void)
+{
+  return (unsigned)(v_best << 0 | v_ed << 1 | v_slow << 2 | v_epa << 3 | v_swbt << 4 | v_ant0 << 5 | v_ant1 << 6 | v_notone << 7);
+}
+
+/* what the variants set, onto the chip (after each start, at the join's
+   start and on its channel) */
+static void apply_chip_variants(void)
+{
+  struct brcms_phy * pi;
+  if (!wl.pub || !wl.pub->up) return;
+  if (!(v_best || v_ed || v_epa || v_swbt || v_ant0 || v_ant1 || v_notone)) return;
+  pi = phy();
+  brcms_c_suspend_mac_and_wait(wlc);
+  if (v_best && best_x >= 0) x_apply(best_x);
+  if (v_ed) write_phy_reg(pi, 0x432, ed_raised(ed_linux, 20));
+  if (v_epa) x_apply(X_EPA);
+  if (v_swbt) x_apply(X_SW_BTEPA);
+  if (v_ant0) x_apply(X_ANT0);
+  if (v_ant1) x_apply(X_ANT1);
+  if (v_notone) { tone_stop(); wlc_lcnphy_tx_pu(pi, 0); }
+  brcms_c_enable_mac(wlc);
+}
+
+/* from the polls: brcmsnocal holds the periodic calibrations off (the
+   watchdog's LCN branch waits for its glacial timer from phy_lastcal);
+   each 200 ms brcmsnotone stops a sample play found running, brcmsed and
+   brcmsant* put their register back if something changed it */
+static void keep_variants(void)
+{
+  static long long last;
+  struct brcms_phy * pi;
+  long long now = now_us();
+  if (!wl.pub || !wl.pub->up) return;
+  pi = phy();
+  if (v_nocal) { pi->phy_lastcal = pi->sh->now; pi->phy_forcecal = false; }
+  if (now - last < 200000) return;
+  last = now;
+  if (v_notone && (read_phy_reg(pi, 0x644) & 3)) {
+    brcms_c_suspend_mac_and_wait(wlc);
+    tone_stop();
+    brcms_c_enable_mac(wlc);
+    tone_stops++;
+  }
+  if (v_ed && read_phy_reg(pi, 0x432) != ed_raised(ed_linux, 20)) { write_phy_reg(pi, 0x432, ed_raised(ed_linux, 20)); keeps++; }
+  if ((v_ant0 || v_ant1) && (read_phy_reg(pi, 0x410) & 3) != (v_ant1 ? 1 : 0)) {
+    wlc_phy_ant_rxdiv_set(wlc->band->pi, v_ant1 ? ANT_RX_DIV_FORCE_1 : ANT_RX_DIV_FORCE_0);
+    keeps++;
+  }
+}
+
 static void rt_poll(void)
 {
   if (need_restart) { bring_up("after a fatal error"); return; }
   dpc();
   kick_check();
+  keep_variants();
 }
 
 /* a join's step (sta.c): its start reads the variant again (and with
    brcmsfresh brings the chip down and up); each step's state into the
    record; the failures' summary into the log */
+static unsigned applied_key;                    /* chip_key() of the start the chip had */
+static char probed_variant[160];                /* the variant the last join probe was under */
+
 static void join_step(const char * what)
 {
   char when[64];
   if (!strcmp(what, "start")) {
+    unsigned key;
     read_variant();
-    if (v_fresh && wl.pub->up) {
+    if (v_best && best_x < 0) best_x = probe_best;
+    if (!v_best) best_x = -1;
+    delay_scale = v_slow ? 4 : 1;
+    key = chip_key();
+    if ((v_fresh || key != applied_key) && wl.pub->up) {
       if (!opt_nops) bcma_core_pci_power_save(&bus, false);
       brcms_down(&wl);
-      bring_up("fresh for the join");
+      bring_up(v_fresh ? "fresh for the join" : "the variant changed: the chip down and up");
     }
     apply_variant();
+    apply_chip_variants();
     kicks = 0;
     if (wl.pub->up) {
       join_txall = MS(txallfrm);
       join_txack = MS(txackfrm);
+    }
+    if (v_best) say("variant: brcmsbest: %s", best_x >= 0 ? x_name[best_x] : "no experiment chosen by the probes: the default's state");
+  }
+  if (!strcmp(what, "on channel")) {
+    apply_chip_variants();
+    /* a probe under each new variant, on the join's channel; the
+       whole PHY into the record at the first */
+    if (strcmp(probed_variant, variant)) {
+      if (!probed_variant[0]) phy_dump("at the first join, on its channel");
+      snprintf(probed_variant, sizeof probed_variant, "%s", variant);
+      probe("the join's channel");
     }
   }
   snprintf(when, sizeof when, "join, %s", what);
@@ -1572,6 +2198,9 @@ static int bring_up(const char * why)
     brcms_c_set_channel(wlc, (u16)cur_ch);
   }
   apply_variant();
+  ed_linux = read_phy_reg(phy(), 0x432);
+  applied_key = chip_key();
+  apply_chip_variants();
   say("start %d (%s): up in %lld ms, the microcode %u.%u running (%s), PHY chanspec %04x", starts, why, (now_us() - t0) / 1000,
       wlc->ucode_rev >> 16, wlc->ucode_rev & 0xffff, wl.wiphy->fw_version, wlc_phy_chanspec_get(wlc->band->pi));
   return 0;
@@ -1626,6 +2255,8 @@ int main(void)
   opt_nokill = switch_on("brcmsnokill");
   opt_nops = switch_on("brcmsnops");
   read_variant();
+  delay_scale = v_slow ? 4 : 1;
+  tsc_calibrate();
   if (opt_debug || opt_nokill || opt_nops)
     say("switches:%s%s%s", opt_debug ? " brcmsdebug (brcmsmac's debugging lines into the record)" : "",
         opt_nokill ? " brcmsnokill (the RF disable input not obeyed)" : "",
@@ -1712,6 +2343,9 @@ int main(void)
   if (bring_up("the first") < 0 || (!wl.pub->up && !wl.pub->radio_disabled)) { stopped("brcms_c_up failed (stage 1)"); return 1; }
   if (wl.pub->up) {
     note_registers("after the start");
+    delay_check();
+    phy_dump("after the start");
+    probe("after the start, channel 1");
     say("stage 1 done in %lld ms: the microcode running, the LCN PHY on channel %u, DMA on", (now_us() - t0) / 1000,
         CHSPEC_CHANNEL(wlc_phy_chanspec_get(wlc->band->pi)));
   } else
