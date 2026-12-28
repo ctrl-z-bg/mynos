@@ -103,8 +103,8 @@ if ok:
         a.said()[-600:] + b.said()[-600:])
     # (each user's calls come through a program of ipcd's for that user, its
     # child: remote-users.md)
-    # (ale's: BRIDGE_ALE=1, until mynos-65bf: ipcd looks her name up without her program)
-    for who, name in (("user", "pykv"),) + ((("ale", "alekv"),) if os.environ.get("BRIDGE_ALE") else ()):
+    # (ale's own name, that ipcd by itself does not find: mynos-65bf)
+    for who, name in (("user", "pykv"), ("ale", "alekv")):
         machine.port = PB
         rc, t = machine.ssh(who, "cesare-demo", "python3.13 -m mynos a/%s who" % name, 120)
         line = next((l for l in t.splitlines() if l.startswith("who ")), "")

@@ -6020,4 +6020,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   media, models), run by tests/guides/python.py with the fake model. With the next session's two: a
   window whose attach fails is destroyed; no channel taken past the limit while all are busy. Types
   in signatures without quotes.
-
+- **2026-12-28** — (branch `pymynos-remote`) Pairing: who says no and begins again at once is not taken for another machine (mynos-cog0), and the other
+  side is told of each attempt, not only of the first (found by the round on AArch64): the number is revealed only to a commit that answers ours of this pairing. nettools 1.24, not published
+  before, has it. ipcd: the services of a user other than the first are reached by that user from another machine (mynos-65bf).

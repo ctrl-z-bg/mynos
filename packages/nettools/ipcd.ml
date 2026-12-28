@@ -138,6 +138,8 @@ type heard = {
   mutable h_time : float;
   mutable h_pair : bool;               (* it asked to pair *)
   mutable h_binds : bool;              (* and has bound itself, now or before: not an ipcd of before *)
+  mutable h_asked : string;            (* the commit that our person was told of... *)
+  mutable h_said : float;              (* ...and when *)
 }
 
 let heard : (string, heard) Hashtbl.t = Hashtbl.create 8
@@ -194,18 +196,30 @@ let hear () =
          let asked = locked heard_lock (fun () ->
              Option.iter (fun p -> Ipc_disc.pair_heard p ~now:(Mynos.uptime ()) addr d) (Hashtbl.find_opt pairings d.name);
              let pair = d.kind <> Ipc_disc.Here in
-             match Hashtbl.find_opt heard d.pub with
-             | Some h when h.h_name = d.name && h.h_addr = addr && h.h_ssh = d.ssh_port ->
-               let first = pair && not h.h_pair in
-               h.h_time <- now; h.h_pair <- h.h_pair || pair;
-               h.h_binds <- h.h_binds || d.kind = Ipc_disc.Commit; first
-             | old ->
-               let was = match old with Some h -> h.h_pair | None -> false in
-               let binds = d.kind = Ipc_disc.Commit || (match old with Some h -> h.h_binds | None -> false) in
-               Hashtbl.replace heard d.pub
-                 { h_name = d.name; h_addr = addr; h_ssh = d.ssh_port; h_pub = d.pub;
-                   h_time = now; h_pair = was || pair; h_binds = binds };
-               pair && not was) in
+             let h = match Hashtbl.find_opt heard d.pub with
+               | Some h when h.h_name = d.name && h.h_addr = addr && h.h_ssh = d.ssh_port -> h
+               | old ->
+                 let h = { h_name = d.name; h_addr = addr; h_ssh = d.ssh_port; h_pub = d.pub; h_time = now;
+                           h_pair = false; h_binds = false; h_asked = ""; h_said = 0. } in
+                 let h = match old with
+                   | Some o -> { h with h_pair = o.h_pair; h_binds = o.h_binds; h_asked = o.h_asked; h_said = o.h_said }
+                   | None -> h in
+                 Hashtbl.replace heard d.pub h; h in
+             h.h_time <- now; h.h_pair <- h.h_pair || pair;
+             h.h_binds <- h.h_binds || d.kind = Ipc_disc.Commit;
+             (* our person is told of each time that somebody types ipc trust there, not
+                only of the first: another commit, or one of before, which asks once; at
+                most every ten seconds; not if they have typed it here already *)
+             let another = match d.kind with
+               | Ipc_disc.Commit -> h.h_asked <> d.hash
+               | Ipc_disc.Pair -> not h.h_binds
+               | _ -> false in
+             another && now -. h.h_said > 10. && begin
+               h.h_asked <- d.hash; h.h_said <- now;
+               match Hashtbl.find_opt pairings d.name with
+               | Some p -> p.Ipc_disc.ended <> None
+               | None -> true
+             end) in
          if asked && not (trusted d.pub) then
            warn (Printf.sprintf "%s (%s) asks to pair: here, ipc trust %s" d.name addr d.name);
          (* a trusted member's exported file services, at /net/NAME by
@@ -254,6 +268,10 @@ let candidate name =
    whole key is to be compared then); and its key's fingerprint *)
 let pairing_time = 120.0
 
+(* one datagram of a pairing at a time: none of a pairing that ended is sent after the
+   first of the one in its place *)
+let pairing_sends = Mutex.create ()
+
 let trust name =
   let h = candidate name in
   let p = Ipc_disc.pairing ~who:name ~key:(my_key ()).Ssh_keys.pub ~number:(Ssh_wire.random 32) in
@@ -270,12 +288,17 @@ let trust name =
         match locked heard_lock (fun () -> if there () then Ipc_disc.pair_says p else []) with
         | [] -> ()
         | says ->
+          (* (the plain asking last: one of before asks its person by it) *)
           (try
-             List.iter (fun (kind, hash, number) -> send_datagram ~hash ~number kind h.h_addr) says;
-             (* (after them: one of before asks its person by this) *)
-             send_datagram Ipc_disc.Pair h.h_addr
+             List.iter (fun (kind, hash, number) ->
+                 locked pairing_sends (fun () ->
+                     if locked heard_lock there then send_datagram ~hash ~number kind h.h_addr))
+               (says @ [ Ipc_disc.Pair, "", "" ])
            with e -> log ("pairing with " ^ name ^ ": " ^ message_of e));
-          Thread.delay 2.0;
+          let rec pause n =
+            if n > 0 && not (locked heard_lock (fun () -> p.news || not (there ()))) then begin
+              Thread.delay 0.1; pause (n - 1) end in
+          pause 20;
           if over () then locked heard_lock (fun () -> if there () then Hashtbl.remove pairings name)
           else go () in
       go ()) ());
@@ -740,10 +763,18 @@ let open_export ident service =
   match if is_open then Some (service, Full, []) else List.find_opt (fun (s, _, _) -> s = service) (export_rules ()) with
   | None -> Error ("not_found: " ^ service ^ " is not exported")
   | Some (_, mode, machines) ->
+    (* a name that we do not find may be a user's own: when there are several here,
+       it is looked for by the program of the user whose the call is, which comes to be
+       known after this (k_user, way_of); not there either, its first request is told
+       so. In full only: the rules of the other modes are the service's description,
+       and we cannot ask for it (mynos-65bf) *)
+    let several () = match Sshd.users () with [] | [ _ ] -> false | _ -> true in
     match
-      let rules = if mode = Full then None else Some (description service) in
-      ignore (Mynos.lookup service);
-      rules
+      match Mynos.lookup service with
+      | _ -> if mode = Full then None else Some (description service)
+      | exception Mynos.Error _ when mode = Full && several () -> None
+      | exception e when mode <> Full && several () ->
+        failwith (message e ^ " (a name of a user's own can be exported in full only)")
     with
     | rules -> Ok { ch = -1; via = None; user = None; way = None; is_open; service; mode; rules; drop = false; closed = false; inbox = new_line (); gone = false; told = false; taken = 0; handed = 0; creating = false;
                     ident; rpid = -1; program = ""; machines }

@@ -615,7 +615,10 @@ its line leaves `/etc/ipc/imports`. `ipc peers`, `ipc exports` and
 program of ale's here is ale's there: the same name is the same person, and it
 reaches what ale may reach there, within the exports. The first users of the two
 machines are the same person too while one of them is still called `user`. A name
-the other machine does not have is refused, and the message says so.
+the other machine does not have is refused, and the message says so. A service
+that a user other than the first serves there is reached by that same user's
+programs from here; its line in the other machine's `/etc/ipc/exports` must say
+`full`.
 
 To let a machine of yours do everything, open it, on the machine that is called:
 

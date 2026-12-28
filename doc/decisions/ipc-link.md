@@ -201,9 +201,10 @@ Six digits are enough if each side is bound to its part before it sees the other
 Bluetooth's numeric comparison. For each pairing a side makes a random number of 32 bytes, `n`, used once:
 
 1. `commit`: its key, and `h = SHA-256("mynos-ipc-pair/1" + key + n)`. Sent when its person types
-   `ipc trust`, again every 2 seconds until the other's is there.
-2. `reveal`: `n`, and the `h` it answers. Sent only by who has sent its commit **and** has the other's.
-   The other checks it against the commit.
+   `ipc trust`, again every 2 seconds while the pairing lasts. With it goes the `h` of the other's that it
+   answers, once one has come.
+2. `reveal`: `n`, and the `h` it answers. Sent only by who has sent its commit, has the other's, **and** sees that
+   the other's answers its own `h` of this pairing. The other checks it against the commit.
 3. The code: `SHA-256("mynos-ipc-pair/1" + key1 + key2 + n1 + n2)`, the smaller key first and each
    number in its key's place; the first three bytes modulo 1 000 000. Both show it, each person says yes.
 
@@ -212,9 +213,13 @@ the two codes are the same once in a million, and the persons see the other time
 
 - one commit for a pairing: another one under that name after the reveal ends it, and is said;
 - a pairing that ended, by a no, an error or two minutes, leaves nothing: the next has a new `n`;
-- nothing is revealed for a commit that came when nobody had typed `ipc trust` here.
+- nothing is revealed for a commit that came when nobody had typed `ipc trust` here;
+- nor for one of a pairing of before, which cannot answer the `h` of this one. Without this, whoever said no and began again
+  at once was taken for another machine (found on a slow one, 2026-12-28): a commit left over was
+  answered with our number, and the good one, coming after it, ended the pairing. Until the number is out a newer commit takes
+  the place of the one before, whose hash is not heard again.
 
-**The datagrams** are of two new kinds, `commit` and `reveal`, with their field after those there are, and signed
+**The datagrams** are of two new kinds, `commit` (its hash; the hash it answers, or nothing) and `reveal` (the hash it answers; the number), with their fields after those there are, and signed
 as those. An `ipcd` of before does not know the kinds, and ignores them.
 
 **With one of before** there is no commit, and nobody can tell it from somebody who hides the commits. So

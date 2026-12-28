@@ -39,7 +39,8 @@ type datagram = {
                                           (mynos-5igf) *)
   hash : string;                       (* Commit: what binds the sender; Reveal: the
                                           other's Commit that it answers *)
-  number : string;                     (* Reveal: the number bound *)
+  number : string;                     (* Reveal: the number bound; Commit: the other's
+                                          Commit that it answers, or "" *)
 }
 
 (* a group: its name and secret, or none *)
@@ -50,7 +51,7 @@ let body ~group d =
   ^ str d.name ^ u32 d.ssh_port ^ str d.pub
   ^ str (match group with Some (g, _) -> g | None -> "")
   ^ str (String.concat " " d.files)
-  ^ (match d.kind with Here | Pair -> "" | Commit -> str d.hash | Reveal -> str d.hash ^ str d.number)
+  ^ (match d.kind with Here | Pair -> "" | Commit | Reveal -> str d.hash ^ str d.number)
 
 (* what ssh-keygen -Y sign -n NAMESPACE signs, for a message (OpenSSH's
    PROTOCOL.sshsig): its hash, wrapped, so that a signature made for another
@@ -87,7 +88,7 @@ let decode ~group s =
       let g = get_str r in
       let files = List.filter (( <> ) "") (String.split_on_char ' ' (get_str r)) in
       let hash = match kind with Some (Commit | Reveal) -> get_str r | _ -> "" in
-      let number = match kind with Some Reveal -> get_str r | _ -> "" in
+      let number = match kind with Some (Commit | Reveal) -> get_str r | _ -> "" in
       let b = String.sub s 0 r.pos in
       let signature = get_str r in
       let mac = get_str r in
@@ -98,7 +99,7 @@ let decode ~group s =
           if String.length pub <> 32 then Error "a bad key"
           else if not (valid_name name) then Error "a bad name"
           else if (match kind with
-              | Commit -> String.length hash <> 32
+              | Commit -> String.length hash <> 32 || not (List.mem (String.length number) [ 0; 32 ])
               | Reveal -> String.length hash <> 32 || String.length number <> 32
               | Here | Pair -> false) then Error "a bad pairing"
           else if not (List.for_all valid_name files) then Error "a bad service's name"
@@ -119,7 +120,10 @@ let decode ~group s =
    persons stop who stands between the machines only if nobody can choose their part
    after seeing the others': so each side first says a hash that binds it to its key and
    to a number made for this pairing (Commit), and says the number (Reveal) only once it
-   has the other's hash. Until nettools 1.23 the code was made from the two keys alone:
+   has the other's hash, and the other says that it has ours: with its commit each says
+   the hash that it answers. So the number is never said to a datagram left over from a
+   pairing of before, which answers a hash of before: somebody who says no and begins
+   again at once, or a slow machine, is not taken for another. Until nettools 1.23 the code was made from the two keys alone:
    who stands between tried keys until the two codes were the same.
 
    Without I/O, the time given: the host's tests play the one in the middle *)
@@ -141,7 +145,10 @@ type pairing = {
   mutable theirs : (string * string) option;        (* its key, its hash *)
   mutable their_number : string option;
   mutable where : string * int;        (* its address, its sshd's port *)
+  mutable answered : bool;             (* the commit in [theirs] answers ours, of this pairing *)
   mutable revealed : bool;
+  mutable past : string list;          (* the hashes that another took the place of: not heard again *)
+  mutable news : bool;                 (* something to say at once, without waiting for the two seconds *)
   mutable before : (float * string) option;         (* it asks to pair and binds itself to
                                                        nothing: since when, its key *)
   mutable ended : string option;       (* why *)
@@ -150,33 +157,46 @@ type pairing = {
 }
 
 let pairing ~who ~key ~number =
-  { who; key; mine = number; theirs = None; their_number = None; where = "", 22; revealed = false;
+  { who; key; mine = number; theirs = None; their_number = None; where = "", 22; answered = false; revealed = false; past = []; news = true;
     before = None; ended = None; shown = None }
 
 (* a datagram heard, from an address *)
 let pair_heard p ~now addr d =
   if d.name = p.who && d.pub <> p.key && p.ended = None then
+    let ours = bound p.key p.mine in
     match d.kind, p.theirs with
-    | Commit, Some (k, h) when k = d.pub && h = d.hash -> ()
+    | Commit, Some (k, h) when k = d.pub && h = d.hash ->
+      if d.number = ours && not p.answered then begin p.answered <- true; p.news <- true end
+    | Commit, _ when List.mem d.hash p.past -> ()
     | Commit, Some _ when p.revealed ->
       (* our number is out: who binds themselves now has seen it *)
       p.ended <- Some (Printf.sprintf "another pairing began under the name %s, or another machine uses it" p.who)
     | Commit, _ ->
-      p.theirs <- Some (d.pub, d.hash); p.their_number <- None; p.where <- addr, d.ssh_port
-    | Reveal, Some (k, h) when k = d.pub && d.hash = bound p.key p.mine ->
-      if bound k d.number = h then p.their_number <- Some d.number
+      (match p.theirs with
+       | Some (_, h) -> p.past <- h :: List.filteri (fun i _ -> i < 15) p.past | None -> ());
+      p.theirs <- Some (d.pub, d.hash); p.their_number <- None; p.where <- addr, d.ssh_port;
+      p.answered <- d.number = ours; p.news <- true
+    | Reveal, Some (k, h) when k = d.pub && d.hash = ours ->
+      if bound k d.number = h then begin
+        p.their_number <- Some d.number;
+        (* (it answers ours by this too) *)
+        if not p.answered then begin p.answered <- true; p.news <- true end
+      end
       else p.ended <- Some (Printf.sprintf "the number of %s is not the one it was bound to: somebody may be in the middle" p.who)
     | Pair, None when p.before = None -> p.before <- Some (now, d.pub); p.where <- addr, d.ssh_port
     | _ -> ()
 
-(* what to send now, and again every two seconds: kind, hash, number. The number
-   only to who has bound themselves *)
+(* what to send now, and again every two seconds, or at once when there is news: kind,
+   hash, number (a commit's: the hash it answers, "" with none yet). Our number only to
+   who has bound themselves, and to our hash of now *)
 let pair_says p =
+  p.news <- false;
   if p.ended <> None then []
-  else (Commit, bound p.key p.mine, "")
-       :: (match p.theirs with
-           | Some (_, h) -> p.revealed <- true; [ Reveal, h, p.mine ]
-           | None -> [])
+  else match p.theirs with
+    | None -> [ Commit, bound p.key p.mine, "" ]
+    | Some (_, h) ->
+      (Commit, bound p.key p.mine, h)
+      :: (if p.answered then begin p.revealed <- true; [ Reveal, h, p.mine ] end else [])
 
 (* how long who asks to pair may take to bind themselves, before they count as one
    of before, or as somebody who hides that: no six digits then *)
