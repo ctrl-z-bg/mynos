@@ -300,6 +300,11 @@ sec_pymynos() {
 # served and called from another process, the times. x86-64; without the
 # release's archives, skipped, said
 echo >> "$part"
+if cmp -s mynos-lib/COPYING.LIB python/LICENSE; then
+    echo "pymynos: ok    python/LICENSE is mynos-lib/COPYING.LIB, the same bytes" >> "$part"
+else
+    echo "pymynos: FAIL  python/LICENSE is mynos-lib/COPYING.LIB, the same bytes (cp mynos-lib/COPYING.LIB python/LICENSE)" >> "$part"
+fi
 if (cd python && timeout 300 python3 -m unittest -q tests.test_core > "$tmp/pyunit" 2>&1); then
     echo "pymynos: ok    the library's own tests ($(grep -a '^Ran' "$tmp/pyunit"))" >> "$part"
 else
@@ -5149,6 +5154,7 @@ PY
     of f
     if [ "${ARCH:-i386}" = x86_64 ]; then    # the Python library (mynos-r0g0.1)
         expect "pymynos: ok    the library's own tests"
+        expect "pymynos: ok    python/LICENSE is mynos-lib/COPYING.LIB, the same bytes"
         if grep -aq "^pymynos: skipped" "$log"; then grep -a "^pymynos: skipped" "$log" | sed 's/^pymynos: skipped: /skip  pymynos: /'
         else expect "pymynos: done, 0 failed"; grep -a "^pymynos: FAIL" "$log" | head -5 || true
              expect "pymynos: bridge: done, 0 failed"; grep -a "^pymynos: bridge: FAIL" "$log" | head -5 || true

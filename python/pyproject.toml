@@ -1,7 +1,9 @@
 # pymynos on PyPI (the RFC's name; publishing it is Cesare's word): the same
 # code as MyNOS's py313-mynos (python/package/make.py), import mynos.
+# LICENSE: mynos-lib/COPYING.LIB, the same bytes (the suite's sec_pymynos
+# checks it); no person named: Cesare decides whether and how.
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -10,7 +12,23 @@ dynamic = ["version"]
 description = "MyNOS's services from Python, and Python's as MyNOS's"
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "LGPL-2.1-only WITH OCaml-LGPL-linking-exception"}
+license = "LGPL-2.1-only WITH OCaml-LGPL-linking-exception"
+license-files = ["LICENSE"]
+keywords = ["mynos", "microkernel", "ipc", "operating system"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: POSIX :: Linux",
+    "Topic :: System :: Operating System",
+]
+
+[project.urls]
+Repository = "https://github.com/ctrl-z-bg/mynos"
+Guide = "https://github.com/ctrl-z-bg/mynos/blob/main/doc/guides/python.md"
+Reference = "https://github.com/ctrl-z-bg/mynos/blob/main/doc/manual/26-python.md"
 
 [tool.setuptools]
 packages = ["mynos"]
