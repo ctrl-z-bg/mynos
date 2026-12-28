@@ -41,7 +41,7 @@ for p in lua54:'lua5.4 -v' less:'less --version' git-base:'git --version' python
          scummvm:'scummvm --version' dosbox-x:'dosbox-x -version' pkgin:'pkgin -v'; do
   name=${p%%:*} cmd=${p#*:}; n=$((n + 1))
   if ! ls "$P/$name"-[0-9]*.tgz > /dev/null 2>&1; then echo "set: $name: not built for $arch"; continue; fi
-  say "pkg install $name > /tmp/pkg-$n.txt 2>&1; echo set-pkg-$name-\$?; tail -2 /tmp/pkg-$n.txt; $cmd 2>&1 | head -2; echo set-ran-\$((40 + $n))" "set-ran-$((40 + n))" 1500
+  say "pkg install $name > /tmp/pkg-$n.txt 2>&1; echo set-pkg-$name-\$?; tail -2 /tmp/pkg-$n.txt; $cmd 2>&1 | head -4; echo set-ran-\$((40 + $n))" "set-ran-$((40 + n))" 1500
 done
 say 'pkg list -i; echo set-done-$((1 + 1))' 'set-done-2' 120
 mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$mon" >/dev/null; }
