@@ -1007,6 +1007,9 @@ static int wait_flag(volatile int * flag, int ms)
   return *flag ? 0 : -1;
 }
 
+/* the driver told a join's step (struct sta_radio's join_step) */
+static void step(const char * what) { if (R->join_step) R->join_step(what); }
+
 static void want(const char * why, char * err, int errlen) { snprintf(err, (size_t)errlen, "%s", why); say("join: %s", why); }
 
 /* the network named, its strongest access point: 0 joined, or -1 and
@@ -1071,6 +1074,7 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
   /* the channel; the BSSID for the receive filter, beacons kept for the
      link's watch */
   scan_ch = lk.b.channel;
+  step("start");
   if (R->tune(lk.b.channel, 1) < 0) {
     R->stop();
     want("the chip did not take the channel", err, errlen);
@@ -1083,12 +1087,14 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
   lk.last_beacon = now_us();
   pthread_mutex_unlock(&qlock);
   say("join: on channel %d", lk.b.channel);
+  step("on channel");
   for (i = 0, lk.got_probe = 0; i < 2 && !lk.got_probe; i++) {      /* (an active probe: the AP there) */
     if (send_probe() < 0) say("join: the probe request not queued");
     wait_flag(&lk.got_probe, 60);
   }
   say("join: probe %s (TX: %u acknowledged, %u not)", lk.got_probe ? "answered" : "not answered (going on: its beacons were heard)",
       tx_ok - ok0, tx_fail - fail0);
+  step("probed");
   for (i = 0, lk.got_auth = 0; i < 4 && !lk.got_auth && !lk.lost; i++) {
     if (send_auth() < 0) say("join: the authentication not queued");
     wait_flag(&lk.got_auth, 300);
@@ -1097,17 +1103,20 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
     snprintf(err, (size_t)errlen, lk.got_auth ? "the access point refused the authentication (status %d)" :
              "no answer from the access point", lk.auth_status);
     say("join: %s (TX: %u acknowledged, %u not)", err, tx_ok - ok0, tx_fail - fail0);
+    step("no authentication");
     if (R->say_health) R->say_health();
     leave(0);
     return -1;
   }
   say("join: authenticated (open system)");
+  step("authenticated");
   lk.state = L_ASSOC;
   for (i = 0, lk.got_assoc = 0; i < 4 && !lk.got_assoc && !lk.lost; i++) {
     if (send_assoc() < 0) say("join: the association request not queued");
     wait_flag(&lk.got_assoc, 500);
   }
   if (!lk.got_assoc || lk.assoc_status) {
+    step("no association");
     leave(1);
     snprintf(err, (size_t)errlen, lk.got_assoc ? "the access point refused the association (status %d)" :
              "no answer to the association", lk.assoc_status);
@@ -1117,6 +1126,7 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
   }
   R->bssid(lk.b.bssid, lk.aid);
   say("join: associated (AID %u) in %lld ms", lk.aid, (now_us() - t0) / 1000);
+  step("associated");
   lk.state = L_KEYS;
   if (lk.rsn) {
     long long end = now_us() + 8000000LL;
@@ -1125,11 +1135,13 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
       mynos_sleep(1000);
     }
     if (!(lk.have_ptk && lk.have_gtk)) {
+      step("no keys");
       leave(1);
       want(lk.have_ptk ? "no group key from the access point" : "the WPA2 handshake failed (a wrong passphrase?)", err, errlen);
       return -1;
     }
     say("join: the keys installed (CCMP on the host, ccmp.c)");
+    step("keys");
   }
   pthread_mutex_lock(&qlock);
   lk.state = L_RUN;
