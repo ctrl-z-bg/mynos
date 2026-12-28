@@ -6003,3 +6003,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   descriptions, measures, marks, the MYNOSTR1 file the trace program reads) and `mynos.system`
   (processes, kill, supervisor's services, users, the services' log); records of more than three
   fields read flat. On MyNOS x86-64: net.config's call recorded as "net/1 config", 0.039 ms.
+- **2026-12-28** — Python library, step 4 (mynos-r0g0.4): `mynos.window` (pixels shared with displayd
+  through attach's shared message here; attach_copy and the changed tiles put from another machine;
+  events, fullscreen, the clipboard) and `mynos.media` (pictures through imaged, a tone, samples and
+  the microphone through soundd, files through mediad); request parameters flat as replies. With
+  the next session's two: at most 256 channels open (the one idle longest closed), a recording's
+  nesting by pid (ten thousand calls in 80 ms). On MyNOS x86-64 a window's pixels read on the screen.
+

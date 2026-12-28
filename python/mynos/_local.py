@@ -13,6 +13,7 @@ FULL, BUSY, INVALID, DENY, BROKEN, EXPIRED, INTR = -1, -2, -3, -4, -5, -6, -7
 USER_CALLER = 1
 GROUPS_MAX = 32
 IDENTITY_CONFINED = 0x100
+SHARED = 0x1          # (MYNOS_IPC_SHARED)
 
 
 class _Msg(C.Structure):
@@ -90,6 +91,17 @@ class LocalChannel(Channel):
             return C.string_at(p.contents.start, p.contents.size)
         finally:
             lib().mynos_freeMsg(C.byref(p))
+
+    def send_shared(self, address, size):
+        """Send memory as a shared message (MYNOS_IPC_SHARED): it stays
+        shared with the receiver (a window's pixels, displayd's). address
+        page-aligned."""
+        ch = self.ch
+        if ch < 0:
+            raise Closed(self.what)
+        f = lib().mynos_send
+        r = C.CFUNCTYPE(C.c_int, C.c_int, C.c_void_p, C.c_uint, C.c_uint)(C.cast(f, C.c_void_p).value)(ch, address, size, SHARED)
+        _check(r, self.what)
 
     def close(self):
         with self._lock:
@@ -205,6 +217,7 @@ _EVENT = 96
 
 class LocalTransport(Transport):
     name = ""
+    shares_memory = True        # (its channels send shared messages: a window's pixels)
 
     def trace(self, what, label=b""):
         """The kernel's recorder (native call 32, as Tracer): "start";

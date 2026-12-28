@@ -52,18 +52,19 @@ def services():
     return here().services()
 
 
-def serve(name, obj, protocol=None, open=False, to=None, workers=None):
+def serve(name, obj, protocol=None, open=False, to=None, workers=None, channels=None):
     """Offer obj's public methods as the service name, their annotations
     its protocol (by default "NAME/1"); open: other users find it too
     (name@user). Served by threads of this process until close() or its
-    end, at most workers requests at once (16), the others waiting. to:
+    end, at most workers requests at once (16), the others waiting; at
+    most channels open (256), past it the one idle longest closed. to:
     names of machines this one is paired with ("pi400"): the service is
     offered to those, as THIS-MACHINE/NAME there, once a person has said
     yes (ipc import THIS-MACHINE NAME)."""
     if to is not None:
         from ._ssh import ServedThere
         return ServedThere(name, obj, to, protocol=protocol, workers=workers)
-    return here().serve(name, obj, protocol=protocol, open=open, to=to, workers=workers)
+    return here().serve(name, obj, protocol=protocol, open=open, to=to, workers=workers, channels=channels)
 
 
 def trace(seconds=None):
@@ -80,6 +81,22 @@ def trace(seconds=None):
     of a recording that is on. Another machine's: mynos.connect(m).trace()."""
     from ._trace import Recorder
     return Recorder(here(), seconds)
+
+
+def window(title, width, height, resizable=False):
+    """A window of the graphical session, its pixels Python's to draw
+    (w.pixels, w.show(...)), its events (w.events()): a context manager.
+
+        with mynos.window("Temperature", 400, 260) as w:
+            w.fill(0x2266aa); w.show()
+            for e in w.events():
+                if e.kind == "close": break"""
+    return here().window(title, width, height, resizable=resizable)
+
+
+def clipboard(text=None):
+    """The clipboard's text; given text, it is copied."""
+    return here().clipboard(text)
 
 
 def _load(path):
@@ -100,6 +117,8 @@ def __getattr__(name):
     (here().system), made at its first use."""
     if name == "system":
         return here().system
+    if name == "media":
+        return here().media
     raise AttributeError("module 'mynos' has no attribute %r" % name)
 
 

@@ -53,7 +53,9 @@ def parts_of(args):
     if args == _wire.UNIT:
         return []
     if args[0] == "tuple":
-        parts = args[1]
+        # (named all the way down, through the unnamed tuples between:
+        # each leaf a parameter, written in the same order, the same bytes)
+        parts = _wire.flat(args) or args[1]
     else:
         parts = [args]
     raw = [p[1] if p[0] == "named" else "arg%d" % i for i, p in enumerate(parts)]
@@ -267,18 +269,38 @@ class System:
         """The services' names (and who registered each)."""
         return self.transport.services()
 
-    def serve(self, name, obj, protocol=None, open=False, to=None, workers=None):
+    def serve(self, name, obj, protocol=None, open=False, to=None, workers=None, channels=None):
         """Offer obj's public methods as the service name (mynos._serve);
-        workers: the requests served at once (16), the others waiting."""
+        workers: the requests served at once (16), the others waiting;
+        channels: the channels open at once (256), past it the one idle
+        longest closed."""
         from ._serve import WORKERS, Served
         if to is not None:
             from ._ssh import ServedThere
             s = ServedThere(name, obj, to, protocol=protocol, workers=workers)
             self._served.append(s)
             return s
-        s = Served(self.transport, name, obj, protocol=protocol, open=open, workers=workers or WORKERS)
+        from ._serve import CHANNELS
+        s = Served(self.transport, name, obj, protocol=protocol, open=open, workers=workers or WORKERS,
+                   channels=channels or CHANNELS)
         self._served.append(s)
         return s
+
+    def window(self, title, width, height, resizable=False):
+        """A window of this machine's graphical session (mynos._window)."""
+        from ._window import Window
+        return Window(self, title, width, height, resizable=resizable)
+
+    def clipboard(self, text=None):
+        """The clipboard's text; given text, copied."""
+        from ._window import clipboard
+        return clipboard(self, text)
+
+    @property
+    def media(self):
+        """The machine's sound and pictures (mynos._media)."""
+        from ._media import Media
+        return Media(self)
 
     @property
     def system(self):

@@ -30,6 +30,18 @@ t.save("/tmp/net.trace")     # trace calls /tmp/net.trace
 mynos.system.processes(); mynos.system.services(); mynos.system.log("netd", 10)
 ```
 
+A window, and sound:
+
+```python
+with mynos.window("Python", 320, 200) as w:
+    w.fill(0x2266AA); w.fill(0xFFCC00, (100, 60, 120, 80)); w.show()
+    for e in w.events():
+        if e.kind == "close": break
+
+mynos.media.tone(440, 300)
+p = mynos.media.picture("/home/user/cat.jpg", 400, 0)
+```
+
 From a terminal: `python3.13 -m mynos` (the services), `python3.13 -m mynos
 net` (its requests), `python3.13 -m mynos net resolve example.com`,
 `python3.13 -m mynos stubs` (.pyi files for editors).
