@@ -586,12 +586,10 @@ let set_switches on =
       if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
       else (try Sys.remove f with Sys_error _ -> ())) switches
 
+(* (until round 24 the round's own downloads went by athlegacy: HT
+   carried none; since the WMM fix the default carries them) *)
 let athd_legacy () =
-  if athd_here () then begin
-    log "athd: athlegacy for the round's own downloads, the network joined again";
-    set_switches [ "athlegacy" ];
-    rejoin ()
-  end
+  if athd_here () then log "athd: the default (HT) for the round's own downloads" 
 
 let athd_each () =
   if athd_here () then begin
@@ -608,10 +606,16 @@ let athd_each () =
       [ "all the refinements", [];
         "athnoqos", [ "athnoqos" ];
         "athnoampdu", [ "athnoampdu" ] ];
-    log "athd: athlegacy again (it stays), the network joined again";
+    (* round 24 (the WMM fix): HT carries the downloads at last, 19-25
+       Mb/s against athlegacy's 6: the default stays for the round's
+       other steps; athlegacy measured last *)
+    log "athd: athlegacy, the network joined again";
     set_switches [ "athlegacy" ];
     rejoin ();
-    speed ~what:"athlegacy" ()
+    speed ~what:"athlegacy" ();
+    log "athd: the default (HT, it stays), the network joined again";
+    set_switches [];
+    rejoin ()
   end
 
 (* rt2860d's 802.11n (mynos-9a4o): round 13 found HT reception with the
