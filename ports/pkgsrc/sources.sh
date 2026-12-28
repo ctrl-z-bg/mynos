@@ -32,6 +32,7 @@ for a; do
     path=$(sed -n 's/^PKGPATH=//p' "$t/+BUILD_INFO" | head -1)
     licence=$(sed -n 's/^LICENSE=//p' "$t/+BUILD_INFO" | head -1)
     d=$P/$path
+    [ -n "$licence" ] || licence=$( (cd "$d" && bmake show-var VARNAME=LICENSE) 2>/dev/null || true)
     {
         echo "== $full ($path; licence: ${licence:-not said})"
         if [ -d "$M/ports/pkgsrc/pkgs/$path" ]; then
@@ -42,12 +43,15 @@ for a; do
         # (each distfile: where pkgsrc fetches it, its SHA512; none: the
         # sources are the folder's own files)
         v() { (cd "$d" && bmake show-var VARNAME="$1" 2>/dev/null) || true; }
-        files=$(v DISTFILES) info=$(v DISTINFO_FILE) master=$(v MASTER_SITES)
+        files=$(v DISTFILES) info=$(v DISTINFO_FILE) master=$(v MASTER_SITES) sub=$(v DIST_SUBDIR)
         [ -n "$files" ] || echo "  its sources: the folder's own files (files/)"
         for f in $files; do
             site=$(v "SITES.$f"); [ -n "$site" ] || site=${master%% *}
-            sum=$(awk -v f="($f)" '$1 == "SHA512" && $2 == f { print $4 }' "$info" 2>/dev/null)
-            echo "  $f: $site$f (sha512 ${sum:-not in distinfo})"
+            # (a site "-URL": the whole URL, the file renamed so; distinfo
+            # names it in its DIST_SUBDIR)
+            case $site in -*) url=${site#-} ;; *) url=$site$f ;; esac
+            sum=$(awk -v f="(${sub:+$sub/}$f)" '$1 == "SHA512" && $2 == f { print $4 }' "$info" 2>/dev/null)
+            echo "  $f: $url (sha512 ${sum:-not in distinfo})"
         done
         echo "MyNOS's changes: $mynos"
         echo
