@@ -5934,3 +5934,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   256 MB: openssl installs in 12 s, 157 before; db4 in 9, 52 before (ext2: 21 and 12). The disk's
   format and the order of the writes are as before. tests/fat: 500 changes at random, the
   tables compared with the disk after each (`FATFS_CHECK=1`).
+- **2026-12-28** — pkgsrc's packages in categories (mynos-uu03, Cesare): ports/pkgsrc/categories (the
+  table, by name and by pkgsrc's category) and ports/pkgsrc/set (the packages asked for, which
+  build-set.sh builds); the rest in Libraries, index-2.1.json's last category; `pkgsrc_category` in
+  each entry, found by the search, shown in Packages' sheet; Libraries closed at first.
+  pkg-publish.sh's `PKGSRC_INDEX_ONLY=1`: the index alone again, the release untouched; every
+  publication a dry run first, and an index that would lose a package (by name and kind) stops it
+  unless REMOVE names it. zlib in Libraries, by name.

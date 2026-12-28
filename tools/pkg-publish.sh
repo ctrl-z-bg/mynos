@@ -61,12 +61,30 @@
 # kind's assets stay in their release. A native one in place of a pkgsrc
 # one only if NATIVE_OVER names it ("scummvm"): else an error, before
 # anything is uploaded, so that a choice is not undone by a NATIVE folder.
+# A package of an index that the new one lacks (by name and kind: a
+# bytecode package whose native one stays is lost too) stops the
+# publication before anything is uploaded, its name said, unless REMOVE
+# names it (REMOVE="dosbox": Cesare's word, mynos-sn31): a wrong PKG_SRC,
+# or NATIVE, does not take packages out unseen. A name that only changes
+# between native and pkgsrc (pkgsrc's scummvm in place of the native) is
+# not lost.
+# PKGSRC_INDEX_ONLY=1 (with PKGSRC): the index alone made again, its
+# entries PKGSRC's (their categories, mynos-uu03), the release not touched:
+# every archive must be in it already with the same contents, and nothing
+# is uploaded or deleted (pkg_summary.gz and SOURCES.txt as they are).
+# From generation 2.1 the index's categories end with libraries (pkgsrc's
+# packages there because another needs them: ports/pkgsrc/categories),
+# kept by a publication without PKGSRC.
 #
 # Usage: tools/pkg-publish.sh CLONE [NATIVE]
 #   (NATIVE uploads to GitHub with gh, logged in: only on the owner's go)
 # PKG_SRC: where the bytecode packages come from (tmp/packages); a copy of
 # the clone's own (its index.json, packages/, docs/) publishes the native
-# packages alone, the bytecode ones as they were.
+# packages alone, the bytecode ones as they were. For generation 2.1 or
+# later its index.json is that generation's bytecode list: a copy of the
+# clone's index.json (1.0's) would take out of index-2.1.json the bytecode
+# packages only it has (euterpe, in the categories' dry run, mynos-uu03);
+# its bytecode entries are the copy to give.
 # DRY_RUN=1: nothing published, nothing changed in CLONE: the publication
 # done in a copy of it (tmp/pkg-publish-dry), gh only asked (the uploads
 # and deletions it would make printed), then what changed in each index,
@@ -84,6 +102,8 @@ if [ -n "$native" ]; then
         { echo "pkg-publish.sh: no $native/native.json (tools/pkg-build-native.sh $native ports/*/package)" >&2; exit 1; }
 fi
 psrc=${PKGSRC:-}
+ionly=${PKGSRC_INDEX_ONLY:-}
+[ -z "$ionly" ] || [ -n "$psrc" ] || { echo "pkg-publish.sh: PKGSRC_INDEX_ONLY needs PKGSRC" >&2; exit 1; }
 if [ -n "$psrc" ]; then
     [ -f "$psrc/pkgsrc.json" ] ||
         { echo "pkg-publish.sh: no $psrc/pkgsrc.json (tools/pkg-build-pkgsrc.sh $psrc ARCHIVE.tgz...)" >&2; exit 1; }
@@ -101,6 +121,16 @@ if lost: sys.exit("pkg-publish.sh: %s: no sources said for %s (ports/pkgsrc/sour
 PY
 fi
 dry=${DRY_RUN:-}
+# (a publication is a dry run first, in a copy of the clone: whatever
+# would stop it there, an index that loses a package above all, stops it
+# before anything is uploaded)
+if [ -z "$dry" ]; then
+    mkdir -p tmp
+    DRY_RUN=1 DRY_DIR=tmp/pkg-publish-check tools/pkg-publish.sh "$@" > tmp/pkg-publish-check.out 2>&1 ||
+        { grep -v 'DRY_RUN: would run' tmp/pkg-publish-check.out >&2
+          echo "pkg-publish.sh: its dry run failed (tmp/pkg-publish-check.out): nothing published" >&2; exit 1; }
+    rm -rf tmp/pkg-publish-check
+fi
 if [ -n "$dry" ]; then
     # a copy, its origin the clone's (gh reads the release from it)
     real=$clone clone=${DRY_DIR:-tmp/pkg-publish-dry}
@@ -219,6 +249,9 @@ print(" ".join(sorted({p.get("generation", "") for p in json.load(open(sys.argv[
     prelease=$(pkgsrc_release_of "$pgen")
     passets=https://github.com/$repo/releases/download/$prelease/
     pnewrel=
+    if [ -n "$ionly" ] && ! gh release view "$prelease" -R "$repo" >/dev/null 2>&1; then
+        echo "pkg-publish.sh: PKGSRC_INDEX_ONLY: no release $prelease: nothing published" >&2; exit 1
+    fi
     gh release view "$prelease" -R "$repo" >/dev/null 2>&1 || { pnewrel=1
         gh_change release create "$prelease" -R "$repo" --latest=false --title "pkgsrc's packages (MyNOS $pgen)" \
            --notes "pkgsrc's binary packages for MyNOS $pgen: $(index_of "$pgen") names them for pkg, pkg_summary.gz (the x86-64's) for pkgin (doc/decisions/pkgsrc.md)."; }
@@ -272,9 +305,14 @@ print(" ".join(sorted({p.get("generation", "") for p in json.load(open(sys.argv[
         BEGIN { RS = ""; ORS = "\n\n"; while ((getline e < new) > 0) if (e ~ /^== /) seen[base(e)] = 1 }
         { if (!(base($0) in seen)) print }' "$pwork/oldsrc" > "$pwork/SOURCES.txt"
     cat "$psrc/pkgsrc/SOURCES.txt" >> "$pwork/SOURCES.txt"
+    if [ -n "$ionly" ]; then
+        [ -z "$pup" ] || { echo "pkg-publish.sh: PKGSRC_INDEX_ONLY: not in $prelease:$(for f in $pup; do printf ' %s' "$(basename "$f")"; done): nothing published" >&2; exit 1; }
+        echo "pkg-publish.sh: PKGSRC_INDEX_ONLY: every archive in $prelease already, the same; the release not touched" >&2
+    else
     [ -n "$pup" ] && gh_change release upload "$prelease" -R "$repo" $pup
     [ -f "$pwork/pkg_summary.gz" ] && gh_change release upload "$prelease" -R "$repo" --clobber "$pwork/pkg_summary.gz"
     gh_change release upload "$prelease" -R "$repo" --clobber "$pwork/SOURCES.txt"
+    fi
 fi
 # the generations: those the clone has an index of, and NATIVE's
 gens=$( { [ -z "$ngen" ] || echo "$ngen"
@@ -295,7 +333,7 @@ for g in $gens; do
     [ -n "$layout" ] && [ "$g" = "$layout" ] && bc=$src/index.json
     pnew=
     [ "$g" = "$pgen" ] && pnew=$psrc
-    python3 - "$index" "$clone" "$new" "${assets:-}" "$g" "$(echo $gens)" "$bc" "$pnew" "${passets:-}" <<'PY' > "$index.new"
+    python3 - "$index" "$clone" "$new" "${assets:-}" "$g" "$(echo $gens)" "$bc" "$pnew" "${passets:-}" <<'PY' > "$index.new" || exit 1
 import json, os, struct, sys, tarfile
 old, clone, native, assets, generation, gens, bc, psrc, passets = sys.argv[1:10]
 index1 = json.load(open(bc))
@@ -398,6 +436,24 @@ if psrc:
     natives = [p for p in natives if p["name"] not in have]
 for p in pkgsrcs:
     assert p.get("generation") == generation, p["name"]
+# (libraries, the last category, from 2.1: pkgsrc's packages there for
+# another's sake, mynos-uu03; kept when this publication brings none)
+had = json.load(open(old)).get("categories", []) if os.path.exists(old) else []
+if key(generation) >= key("2.1") and not any(c.get("name") == "libraries" for c in categories) and (
+        any(c.get("name") == "libraries" for c in had) or any(p.get("category") == "libraries" for p in pkgsrcs)):
+    categories = categories + [{"name": "libraries", "title": "Libraries"}]
+# (a package of the old index the new one lacks, by name and kind: only
+# if REMOVE names it; a native one in place of pkgsrc's or the other way is
+# not lost, a bytecode one is, though its native one stays: euterpe)
+def kind(p): return p.get("kind") or "bytecode"
+now = {(p["name"], kind(p)) for p in packages + natives + pkgsrcs}
+swap = {"native": "pkgsrc", "pkgsrc": "native"}
+gone = sorted({p["name"] for p in before if (p["name"], kind(p)) not in now
+               and (p["name"], swap.get(kind(p))) not in now}
+              - set(os.environ.get("REMOVE", "").split()))
+if gone:
+    sys.exit("pkg-publish.sh: %s would lose %s; REMOVE=\"%s\" if that is meant: nothing published"
+             % (os.path.basename(old), " ".join(gone), " ".join(gone)))
 json.dump({"format": 2, "generation": generation, "categories": categories,
            "packages": packages + natives + pkgsrcs}, sys.stdout, indent=1)
 print()
@@ -421,7 +477,7 @@ for p in json.load(open(sys.argv[1])): print(p["name"])' "$new/native.json")
             done
         done
     fi
-    if [ -n "$pnew" ]; then
+    if [ -n "$pnew" ] && [ -z "$ionly" ]; then
         # the release's assets of the pkgsrc packages published: the new
         # index's and the previous one's stay, older ones go; pkg_summary.gz
         # and others' are not touched

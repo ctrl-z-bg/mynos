@@ -166,6 +166,10 @@ type entry = {
                              /usr/local: mynos-7wqy.37 *)
   compression : string;   (* "none", or "gzip": a .tar.gz *)
   category : string;      (* one of the index's categories; "": none said *)
+  pkgsrc_category : string;  (* a pkgsrc package's own category, the first
+                             part of its PKGPATH ("lang"): shown in its
+                             sheet, found by the search; "": none
+                             (mynos-uu03) *)
   min_mynos : string;     (* the oldest MyNOS it runs on; "": none said *)
   refused : string option;   (* why it cannot run on this one *)
 }
@@ -226,6 +230,7 @@ let entries text =
                      license = so "license"; archive = ""; size = 0; hash = ""; mynos = so "mynos";
                      depends = depends_of p; programs = strings "programs" p;
                      native = false; pkgsrc = false; compression = "none"; category = so "category";
+                     pkgsrc_category = so "pkgsrc_category";
                      min_mynos = so "min_mynos"; refused = refusal None (so "min_mynos") } in
         match member "kind" p with
         | String ("native" | "pkgsrc" as kind) when format = 2 ->
@@ -308,9 +313,9 @@ let group cs category_of items =
       | [] -> []
       | xs -> [ (other, xs) ])
 
-(* the package is about WORD: in its name, its description or its
-   category's name or title, in any case (pkg search, the Packages
-   window's search field, mynos-c332) *)
+(* the package is about WORD: in its name, its description, its
+   category's name or title or pkgsrc's category (mynos-uu03), in any case
+   (pkg search, the Packages window's search field, mynos-c332) *)
 let about cs word e =
   let w = String.lowercase_ascii word in
   let has s =
@@ -320,7 +325,7 @@ let about cs word e =
     go 0 in
   let title = match List.find_opt (fun c -> c.id = e.category) cs with
     | Some c -> c.id ^ " " ^ c.title | None -> e.category in
-  has e.name || has e.description || has title
+  has e.name || has e.description || has title || has e.pkgsrc_category
 
 (* a category named by its name or its title, in any case *)
 let find_category cs word =
