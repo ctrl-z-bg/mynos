@@ -200,7 +200,8 @@ another folder for them. Now:
   is, the first one's as a rule. agentd is started by hand and is its user's, found by
   no other user, so its `HOME` is the answer. Its `/tmp` has the user's number in the
   name (`/tmp/task-1001-1`): two users' first tasks had the same folder, and the second
-  one's commands did not run.
+  one's commands did not run. The name can be guessed: a folder that is not this user's is
+  left, and another name taken.
 - **The drivers' switches** (`noradeon`, `igfxwindows`, `athnoht`, `rtobsd`...) are the
   machine's and not a person's: `/etc/drivers/NAME`, an administrator's to write
   (2026-12-28, Cesare). A disk from before may have them in the first user's home:

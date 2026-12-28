@@ -6291,7 +6291,9 @@ test has two users, each with an agentd, both at their first task: the second on
 In `/tmp` what a user makes is that user's: the second agentd's `mkdir` failed (ignored: the folder
 may be there from before), and its commands could not open their output there.
 
-**Repair.** The user's number in the name: `/tmp/task-1001-1`. The files' folder needed no
+**Repair.** The user's number in the name, `/tmp/task-1001-1`; and a name that another user took
+first is left for the next one (`-2`...): tmpfs keeps each user's things from the others, so nothing
+could be read there, but the task's commands would not have run (seen by session next, in review). The files' folder needed no
 owner to be changed: agentd is started by hand and is its user's (the guide said that init
 starts it: corrected), so `HOME` is the home of who asks.
 
