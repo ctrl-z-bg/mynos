@@ -5950,3 +5950,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   place (Cesare; mynos-sn31, mynos-packages 56b8d51). Tried as published, x86-64: it installs
   and runs; no C: by itself: the folder on its command line is C:, `dosbox-x -fastlaunch ~/dos`
   (Cesare: enough so, the package stays as it is).
+- **2026-12-28** — (branch `pymynos-remote`) The bridge's protocol between machines, mynos-ipc/1,
+  is written down (doc/decisions/ipc-link.md, mynos-r0g0.2) and has what two versions need: each
+  side says its abilities after the hello, one of another version is told why, a close says how
+  many messages were taken, a key may prove itself by `ssh-keygen -Y sign`. With an ipcd of before
+  it works as it did. tests/ipc/link.py speaks it from Linux by hand (lane f).
