@@ -52,3 +52,5 @@ copy ports/sdl3/SDL_mynosaudio.c $w/$sdl/src/audio/mynos/SDL_mynosaudio.c
 
 podman image exists mynos-dosbox || tools/containers/build-image.sh dosbox
 tools/in-container.sh dosbox sh ports/sdl3/inside.sh "$arch" "$tree"
+# (what it was built from: tools/build-x86_64.sh builds it again if that changes)
+ports/sdl3/sources.sh > $w/inst/lib/libSDL3.sources

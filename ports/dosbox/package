@@ -5,8 +5,10 @@ NAME=dosbox
 VERSION=0.74-3
 # (revision 1: a small mode enlarged by the display, a layer, where MyNOS
 # has them, by SDL's driver elsewhere; the zoom kept at a change of mode)
-REVISION=1
-DESCRIPTION='DOSBox 0.74-3, a PC with DOS in a window: games and programs of the eighties and nineties, the Sound Blaster heard; C: is /home/user/dos; type dosbox'
+# (revision 2: each user has a configuration and a C: of their own, made at
+# the first start; mynos-t6ra.16)
+REVISION=2
+DESCRIPTION='DOSBox 0.74-3, a PC with DOS in a window: games and programs of the eighties and nineties, the Sound Blaster heard; C: is the folder dos of your home; type dosbox'
 CATEGORY=emulators
 LICENSE=GPL-2.0-or-later
 ARCHS='i386 x86_64 aarch64'

@@ -5920,3 +5920,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-28** — (branch `two-faster`) The users' tests are a lane of the suite's own, `l`, the
   longest first and up to 8 at a time (`USERS_AT_ONCE`; 3 on a PC): 287 s for 699 on the i386
   with KVM, 737 for 1813 on AArch64 (mynos-dp1l, super6k). The tests themselves wait as before.
+- **2026-12-28** — (branch `last-homes`) A package's configuration for a home goes in the home of
+  who installs, whatever its name (mynos-t6ra.16, doc/decisions/users.md); DOSBox, the only one
+  with one, makes each user's own and their C:, `~/dos`, at the first start (revision 2, not published).
+  tests/users/pkghome.py; ports/dosbox/users.py by hand (i386, FAT and ext2).
+- **2026-12-28** — SDL 3's driver on the single buffer checked (mynos-7wqy.46): `sdl3test --surface`
+  and SDL's testsprite (a renderer) in ports/sdl3/check.sh on x86-64, as before; the suite's
+  sec_sdl3 (lane f, x86-64, where SDL 3 is built; tools/build-x86_64.sh puts sdl3test in the tree):
+  `sdl3test --pattern` drawn in pieces on the surface, the screen read back whole, the pixels'
+  address kept. It fails on the driver before e64b9fac, passes on today's.
+- **2026-12-28** — (branch `fat-folders`) fatfs keeps a folder with its entries indexed, and changes
+  them one by one, not decoded again after each change (mynos-kn86). x86-64, KVM, a FAT32 of
+  256 MB: openssl installs in 12 s, 157 before; db4 in 9, 52 before (ext2: 21 and 12). The disk's
+  format and the order of the writes are as before. tests/fat: 500 changes at random, the
+  tables compared with the disk after each (`FATFS_CHECK=1`).

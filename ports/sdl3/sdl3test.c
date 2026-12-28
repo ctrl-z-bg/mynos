@@ -18,7 +18,16 @@
  *   Esc, or the window's close: the end
  *
  *   sdl3test [--frames N] [--log FILE] [--tone] [--surface] [--stretch]
- *            [--fast] [--full] [--no-buffers]
+ *            [--fast] [--full] [--no-buffers] [--pattern]
+ *
+ * --pattern (the suite's check, tests/sdl3: mynos-7wqy.46): on the whole
+ * screen, on the window's surface, a known pattern of cells drawn in
+ * pieces, each piece shown alone (half a row at a time, then some cells
+ * changed one by one, these drawn at the pixels' first address, as an SDL 2
+ * program through sdl2-compat does: DOSBox-X's text half old before
+ * e64b9fac); the surface's pixels must keep their address from one show to
+ * the next, and the screen, read back whole, must be the pattern (tests/sdl3/pattern.py, the same cells' colours). "pattern: drawn"
+ * in the log, then Esc ends it.
  *
  * --fast: no wait between frames and no vsync, the frames a second said at
  * the end (with --frames and --full: a measure); --no-buffers: the driver's
@@ -102,6 +111,101 @@ static void surface_bars(SDL_Window *win, long n)
     SDL_UpdateWindowSurface(win);
 }
 
+/* --pattern: the cells, and their colours (tests/sdl3/pattern.py: the same) */
+#define PAT_ROWS 12
+#define PAT_COLS 16
+static void pattern_colour(int r, int c, int changed, Uint8 *cr, Uint8 *cg, Uint8 *cb)
+{
+    *cr = (Uint8)(c * 16 + 8);
+    *cg = (Uint8)(r * 20 + 10);
+    *cb = (Uint8)(((r * PAT_COLS + c) * 37) & 255);
+    if (changed) {
+        *cr ^= 255; *cg ^= 255; *cb ^= 255;
+    }
+}
+
+static SDL_Rect pattern_cell(SDL_Surface *s, int r, int c)
+{
+    SDL_Rect x;
+    x.x = c * s->w / PAT_COLS;
+    x.y = r * s->h / PAT_ROWS;
+    x.w = (c + 1) * s->w / PAT_COLS - x.x;
+    x.h = (r + 1) * s->h / PAT_ROWS - x.y;
+    return x;
+}
+
+static int pattern(void)
+{
+    SDL_Window *win = SDL_CreateWindow("SDL 3 on MyNOS (pattern)", 640, 480, SDL_WINDOW_FULLSCREEN);
+    SDL_Surface *s, *kept;
+    void *first;
+    int r, c, h, shows = 0, moved = 0, done = 0;
+    Uint64 t0;
+    if (!win) {
+        say("window: %s", SDL_GetError());
+        return 1;
+    }
+    SDL_Delay(500);
+    SDL_PumpEvents();
+    s = SDL_GetWindowSurface(win);
+    if (!s) {
+        say("surface: %s", SDL_GetError());
+        return 1;
+    }
+    first = s->pixels;
+    kept = SDL_CreateSurfaceFrom(s->w, s->h, s->format, first, s->pitch);   /* the first address */
+    if (!kept) {
+        say("surface: %s", SDL_GetError());
+        return 1;
+    }
+    say("pattern: surface %dx%d, %s", s->w, s->h, SDL_GetPixelFormatName(s->format));
+    SDL_FillSurfaceRect(s, NULL, SDL_MapSurfaceRGB(s, 0, 0, 0));
+    SDL_UpdateWindowSurface(win);
+    /* show after show, the surface the same: its pixels where they were */
+#define PAT_SHOWN(rects, n) do { \
+        SDL_UpdateWindowSurfaceRects(win, rects, n); shows++; SDL_Delay(15); SDL_PumpEvents(); \
+        s = SDL_GetWindowSurface(win); \
+        if (!s) { say("surface: %s", SDL_GetError()); return 1; } \
+        if (s->pixels != first && !moved++) say("pattern: the pixels moved at show %d", shows); \
+    } while (0)
+    for (r = 0; r < PAT_ROWS; r++)
+        for (h = 0; h < 2; h++) {             /* half a row, shown alone */
+            SDL_Rect u = pattern_cell(s, r, h * PAT_COLS / 2), last = pattern_cell(s, r, h * PAT_COLS / 2 + PAT_COLS / 2 - 1);
+            u.w = last.x + last.w - u.x;
+            for (c = h * PAT_COLS / 2; c < (h + 1) * PAT_COLS / 2; c++) {
+                SDL_Rect x = pattern_cell(s, r, c);
+                Uint8 cr, cg, cb;
+                pattern_colour(r, c, 0, &cr, &cg, &cb);
+                SDL_FillSurfaceRect(s, &x, SDL_MapSurfaceRGB(s, cr, cg, cb));
+            }
+            PAT_SHOWN(&u, 1);
+        }
+    for (r = 0; r < PAT_ROWS; r++)            /* some cells changed, each shown alone, */
+        for (c = 0; c < PAT_COLS; c++)        /* drawn at the first address */
+            if ((r + c) % 5 == 0) {
+                SDL_Rect x = pattern_cell(kept, r, c);
+                Uint8 cr, cg, cb;
+                pattern_colour(r, c, 1, &cr, &cg, &cb);
+                SDL_FillSurfaceRect(kept, &x, SDL_MapSurfaceRGB(kept, cr, cg, cb));
+                PAT_SHOWN(&x, 1);
+            }
+    say("pattern: drawn, %d shows, the pixels %s", shows, moved ? "moved" : "kept");
+    t0 = SDL_GetTicks();
+    while (!done && SDL_GetTicks() - t0 < 300000) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e))
+            if ((e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) || e.type == SDL_EVENT_QUIT ||
+                e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+                done = 1;
+        SDL_Delay(20);
+    }
+    say("pattern: the end");
+    SDL_DestroySurface(kept);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    return moved ? 2 : 0;
+}
+
 int main(int argc, char **argv)
 {
     SDL_Window *win;
@@ -109,7 +213,7 @@ int main(int argc, char **argv)
     SDL_AudioStream *audio = NULL;
     SDL_AudioSpec spec = { SDL_AUDIO_F32, 1, 48000 };
     long frames = -1, n = 0;
-    int i, done = 0, want_tone = 0, surface = 0, modes = 0, redraw = 1, fast = 0, full = 0, stretch = 0;
+    int i, done = 0, want_tone = 0, surface = 0, modes = 0, redraw = 1, fast = 0, full = 0, stretch = 0, pat = 0;
     SDL_Texture *tex = NULL;
     Uint64 t0;
     float px = -100, py = -100;
@@ -131,6 +235,8 @@ int main(int argc, char **argv)
             fast = 1;
         } else if (!strcmp(argv[i], "--full")) {
             full = 1;
+        } else if (!strcmp(argv[i], "--pattern")) {
+            pat = 1;
         } else if (!strcmp(argv[i], "--no-buffers")) {
             SDL_setenv_unsafe("SDL_MYNOS_NO_BUFFERS", "1", 1);
         }
@@ -144,6 +250,8 @@ int main(int argc, char **argv)
     }
     say("SDL %d.%d.%d, video %s, audio %s", SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_MICRO_VERSION,
         SDL_GetCurrentVideoDriver(), SDL_GetCurrentAudioDriver());
+    if (pat)
+        return pattern();
     list = SDL_GetFullscreenDisplayModes(SDL_GetPrimaryDisplay(), &modes);
     say("%d modes, the largest %dx%d", modes, list && modes ? list[0]->w : 0, list && modes ? list[0]->h : 0);
     SDL_free(list);
