@@ -5920,3 +5920,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-28** — (branch `two-faster`) The users' tests are a lane of the suite's own, `l`, the
   longest first and up to 8 at a time (`USERS_AT_ONCE`; 3 on a PC): 287 s for 699 on the i386
   with KVM, 737 for 1813 on AArch64 (mynos-dp1l, super6k). The tests themselves wait as before.
+- **2026-12-28** — (branch `last-homes`) A package's configuration for a home goes in the home of
+  who installs, whatever its name (mynos-t6ra.16, doc/decisions/users.md); DOSBox, the only one
+  with one, makes each user's own and their C:, `~/dos`, at the first start (revision 2, not published).
+  tests/users/pkghome.py; ports/dosbox/users.py by hand (i386, FAT and ext2).
