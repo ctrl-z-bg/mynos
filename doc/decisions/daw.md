@@ -157,6 +157,20 @@ Named for the muse of music, as MyNOS's programs are for the myths
   Degrade in vst3host measured -14.7 LUFS, peak -14.1 dB, against the
   tone's own -15.5 LUFS, -14.75 dB (its name in the strip: the scan
   through vst3host too).
+- **The window to the screen** (the owner's, 2026-12-28; mynos-bowg,
+  mynos-dchy.36): it opens at 1360 x 840 or the screen's room (displayd
+  refuses one wider than the screen's and 1280); the mixer's height is
+  the user's (the transport bar's top edge dragged; the strips' faders
+  and the master's rows follow), compact under 240 pixels (96 high: a
+  strip's name, M S Ø, an encoder for its volume, a light, green with
+  sound and red, held 1.5 s, when it clipped, its effects' button),
+  hidden (View, X); kept in the options; a window under 700 pixels high
+  begins compact. An effect's or the sends' panel takes 300 at least
+  while open, and on a window under 1200 wide the master's room too.
+  The strips scroll sideways (a bar, the wheel over them), the tracks
+  up and down (a bar at the right, the wheel over their names: the
+  wheel elsewhere stays the time's, Shift the amplitude's, Ctrl the
+  zoom's). Seen at 1024 x 600 with ten tracks in QEMU.
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with

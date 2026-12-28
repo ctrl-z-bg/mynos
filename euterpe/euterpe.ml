@@ -541,13 +541,28 @@ let track_h_r = ref 84                (* the tracks' height: [ and ] *)
 let amp = ref 1.                      (* the waveforms' vertical zoom: Shift+wheel, Up, Down *)
 let scroll_h = 12                     (* the scroll bar under the tracks *)
 let status_h = 20
-let mixer_h = 300
+(* the mixer's height: the user's (its top edge dragged), its strips
+   drawn to it; under [mixer_full_min] it is compact (a strip's name, M S,
+   an encoder, a light: [mixer_compact_h] high); hidden (View, X). While an
+   effect's or the sends' panel is open, [mixer_panel_h] at least (they
+   need it). Small screens begin compact (mynos-bowg). *)
+let mixer_full_min = 240
+let mixer_compact_h = 96
+let mixer_panel_h = 300
+let mixer_size = ref 300                   (* the user's height (kept in the options) *)
+let mixer_shown = ref true
+let mixer_size_set = ref false             (* (read from the options: not the small screen's default) *)
+let mixer_h_r = ref 300                    (* (this frame's: set as it begins) *)
+let mixer_drag = ref None                  (* its edge being dragged: the press's y, the height then *)
+let save_options_r : (st -> unit) ref = ref (fun _ -> ())     (* (save_options, defined later) *)
+let mix_first = ref 0                      (* the first strip shown (the mixer scrolled sideways) *)
+let vfirst = ref 0                         (* the first track shown (the tracks scrolled) *)
 let strip_w = 92
 let master_w = 230
 
 let timeline_y () = Gui.menu_bar_height
 let tracks_y () = timeline_y () + ruler_h + regions_h
-let transport_y (ui : Gui.ui) = Gui.height ui - status_h - mixer_h - transport_h
+let transport_y (ui : Gui.ui) = Gui.height ui - status_h - !mixer_h_r - transport_h
 let mixer_y (ui : Gui.ui) = transport_y ui + transport_h
 
 (* ---- times ---- *)
@@ -636,6 +651,21 @@ let draw_transport ui st =
   let p = project st in
   Gfx.fill g 0 y w transport_h c_panel;
   Gfx.fill g 0 y w 1 c_line;
+  (* its top edge: dragged, the mixer's height (up: taller); under its
+     least it becomes compact; a grip in the middle *)
+  for k = 0 to 2 do Gfx.fill g (w / 2 - 12) (y + 2 + 2 * k) 24 1 c_dim done;
+  let _, py = ui.press in
+  (match !mixer_drag with
+   | None when ui.buttons land 1 <> 0 && !mixer_shown && py >= y && py <= y + 6 -> mixer_drag := Some (py, !mixer_h_r)
+   | Some (y0, h0) when ui.buttons land 1 <> 0 ->
+     let want = h0 + (y0 - ui.my) in
+     mixer_size := (if want >= mixer_full_min then want
+                    else if want >= (mixer_full_min + mixer_compact_h) / 2 then mixer_full_min else mixer_compact_h);
+     mixer_size_set := true;
+     st.status <- (if !mixer_size < mixer_full_min then "The mixer: compact (drag its edge up for the full one)"
+                   else Printf.sprintf "The mixer: %d pixels high" !mixer_size)
+   | Some _ -> mixer_drag := None; !save_options_r st
+   | None -> ());
   Gfx.fill g 0 (y + transport_h - 1) w 1 c_line;
   let by = y + 7 and bh = 30 in
   if button ui 10 by 40 bh "|<" then (if Play.playing st.player then (stop_play st; st.playhead <- 0; toggle_play st) else st.playhead <- 0);
@@ -963,7 +993,7 @@ let draw_sends_panel ui st x0 x1 =
     match find_track p tid with
     | None -> st.sends_for <- None
     | Some tr ->
-      let g = ui.Gui.g and y = mixer_y ui + 6 and h = mixer_h - 12 in
+      let g = ui.Gui.g and y = mixer_y ui + 6 and h = !mixer_h_r - 12 in
       let x0 = if x1 - x0 < 620 then max 6 (x1 - 720) else x0 in
       let w = x1 - x0 in
       Gfx.fill g x0 y w h c_panel_hi;
@@ -1280,7 +1310,7 @@ let draw_fx_panel ui st x0 x1 =
     match find_effect (project st) eid with
     | None -> st.sel_fx <- None
     | Some (where, e) ->
-      let g = ui.Gui.g and y = mixer_y ui + 6 and h = mixer_h - 12 in
+      let g = ui.Gui.g and y = mixer_y ui + 6 and h = !mixer_h_r - 12 in
       let x0 = if x1 - x0 < 520 then max 6 (x1 - 620) else x0 in
       (* (the dynamics: as wide as their curve, meter and knobs) *)
       (* (built-in effects but the EQ: as wide as their knobs, or their
@@ -1875,10 +1905,14 @@ let draw_fx_panel ui st x0 x1 =
 let gx_now : (int, unit) Hashtbl.t = Hashtbl.create 4
 
 (* ---- the mixer: a strip a track, the master's at the right ---- *)
+let vol_param = Fx.p "volume" (-60.) 12. 0. "dB"     (* (a compact strip's encoder: double click, 0 dB) *)
+let clip_lights : (int, float) Hashtbl.t = Hashtbl.create 8     (* a strip's clip light held till then (the master: -1) *)
+
 let draw_mixer ui st =
   let g = ui.Gui.g and w = Gui.width ui and y = mixer_y ui in
   let p = project st in
-  Gfx.fill g 0 y w mixer_h c_bg;
+  if !mixer_h_r > 0 then begin
+  Gfx.fill g 0 y w !mixer_h_r c_bg;
   (* the tracks' meters: their levels since the last frame, falling back *)
   List.iter (fun (tid, (l, r)) ->
       let l0, r0 = Option.value (Hashtbl.find_opt st.strip_levels tid) ~default:(0., 0.) in
@@ -1901,11 +1935,58 @@ let draw_mixer ui st =
         Hashtbl.replace st.gx eid (Array.mapi (fun i v -> Float.max v (if i < Array.length prev then prev.(i) else 0.)) a))
     (Mix.take_extras ());
   let hist = ref st.hist in
+  let compact = !mixer_h_r < mixer_full_min in
+  (* (an effect's panel on a narrow window: the master's room too) *)
+  let panel = st.sel_fx <> None || st.sends_for <> None in
+  let master_shown = not panel || w >= 1200 in
+  let room = (if master_shown then w - master_w - 10 else w - 8) - 6 in
+  let per = strip_w + 4 in
+  let n = List.length p.tracks in
+  let fits = max 1 (room / per) in
+  mix_first := max 0 (min !mix_first (n - fits));
   List.iteri (fun i tr ->
-      let x = 6 + i * (strip_w + 4) in
-      if x + strip_w < w - master_w - 10 then begin
-        Gfx.fill g x (y + 6) strip_w (mixer_h - 12) (if tr.bus then 0x2A2433 else c_panel);
-        Gfx.rect g x (y + 6) strip_w (mixer_h - 12) (if st.sends_for = Some tr.tid then c_play else c_line);
+      let x = 6 + (i - !mix_first) * per in
+      if i >= !mix_first && x + strip_w < 6 + room && compact then begin
+        (* compact: its name, M S (Ø), its volume on an encoder, a light
+           (green: sound; red: it clipped, held a second and a half) *)
+        Gfx.fill g x (y + 6) strip_w (!mixer_h_r - 12) (if tr.bus then 0x2A2433 else c_panel);
+        Gfx.rect g x (y + 6) strip_w (!mixer_h_r - 12) (if st.sends_for = Some tr.tid then c_play else c_line);
+        Gfx.with_clip x (y + 6) (strip_w - 4) 20 (fun () -> text ~bold:true ~c:(if tr.bus then 0xC9A8F0 else c_text) g (x + 6) (y + 9) tr.name);
+        if not tr.bus && ui.clicked && Gui.hovered ui x (y + 6) strip_w 18 then
+          (st.sends_for <- (if st.sends_for = Some tr.tid then None else Some tr.tid); st.sel_fx <- None);
+        let set p' = hist := apply !hist p' in
+        if button ~on:tr.mute ~on_colour:c_mute ui (x + 6) (y + 27) 26 18 "M" then set (toggle_mute (!hist).now tr.tid);
+        if button ~on:tr.solo ~on_colour:c_solo ui (x + 34) (y + 27) 26 18 "S" then set (toggle_solo (!hist).now tr.tid);
+        if not tr.bus && button ~on:tr.invert ~on_colour:c_play ui (x + 62) (y + 27) 24 18 "\xc3\x98" then
+          set (toggle_invert (!hist).now tr.tid);
+        let auto_vol = lane_of tr Volume in
+        let d = match auto_vol with Some a -> Float.max (-60.) (value_at a.points st.playhead) | None -> Float.max (-60.) (db_of tr.volume) in
+        let d' = knob ui (x + 22) (y + 68) 15 vol_param d in
+        if d' <> d then
+          hist := { !hist with now = (if auto_vol <> None then set_point (!hist).now tr.tid Volume st.playhead d'
+                                      else set_volume (!hist).now tr.tid (if d' <= -60. then 0. else gain_of_db d')) };
+        let l, r = Option.value (Hashtbl.find_opt st.strip_levels tr.tid) ~default:(0., 0.) in
+        let now = Unix.gettimeofday () in
+        if Float.max l r >= 0.999 then Hashtbl.replace clip_lights tr.tid (now +. 1.5);
+        let clipped = match Hashtbl.find_opt clip_lights tr.tid with Some t -> t > now | None -> false in
+        let lit = if clipped then c_meter_clip else if Float.max l r > 0.001 then c_meter_ok else 0x1E2A22 in
+        Gfx.fill g (x + 42) (y + 52) 8 8 lit;
+        Gfx.rect g (x + 42) (y + 52) 8 8 c_line;
+        Hashtbl.replace st.strip_levels tr.tid (l *. 0.85, r *. 0.85);
+        let dt = if d <= -60. then "-inf" else Printf.sprintf "%+.1f" d in
+        text ~c:c_dim g (x + 41) (y + 64) dt;
+        (* its effects: + FX, or how many (its first's panel opened) *)
+        let fl = if tr.fx = [] then "+ FX" else Printf.sprintf "%d FX" (List.length tr.fx) in
+        if button ~on:(match st.sel_fx with Some e -> List.exists (fun i -> i.eid = e) tr.fx | None -> false)
+            ui (x + strip_w - 40) (y + 49) 34 16 fl then
+          (match tr.fx with
+           | [] -> open_fx_menu ui st (Some tr.tid)
+           | e :: _ -> st.sel_fx <- Some e.eid; st.sends_for <- None);
+        if auto_vol <> None then text ~bold:true ~c:c_auto g (x + strip_w - 14) (y + 9) "A"
+      end
+      else if i >= !mix_first && x + strip_w < 6 + room then begin
+        Gfx.fill g x (y + 6) strip_w (!mixer_h_r - 12) (if tr.bus then 0x2A2433 else c_panel);
+        Gfx.rect g x (y + 6) strip_w (!mixer_h_r - 12) (if st.sends_for = Some tr.tid then c_play else c_line);
         Gfx.with_clip x (y + 6) strip_w 20 (fun () -> text ~bold:true ~c:(if tr.bus then 0xC9A8F0 else c_text) g (x + 6) (y + 10) tr.name);
         (* its name clicked: its sends shown (a bus has none) *)
         if not tr.bus && ui.clicked && Gui.hovered ui x (y + 6) strip_w 20 then
@@ -1927,7 +2008,7 @@ let draw_mixer ui st =
         text ~c:c_dim g (x + (strip_w - Gfx.label_width pan_text) / 2) (y + 70) pan_text;
         draw_inserts ui st (x + 4) (y + 82) (strip_w - 8) 2 (Some tr.tid) tr.fx;
         let fy = y + 150 in
-        let fh = mixer_h - 34 - (fy - y) in
+        let fh = !mixer_h_r - 34 - (fy - y) in
         let d = match auto_vol with Some a -> Float.max (-60.) (value_at a.points st.playhead) | None -> Float.max (-60.) (db_of tr.volume) in
         let d' = fader ui (x + 14) fy fh d in
         if d' <> d then
@@ -1939,16 +2020,54 @@ let draw_mixer ui st =
         vmeter g (x + 60) fy fh r;
         Hashtbl.replace st.strip_levels tr.tid (l *. 0.85, r *. 0.85);
         let dt = if d <= -60. then "-inf" else Printf.sprintf "%+.1f" d in
-        text ~c:c_text g (x + (strip_w - Gfx.label_width dt) / 2) (y + mixer_h - 30) dt
+        text ~c:c_text g (x + (strip_w - Gfx.label_width dt) / 2) (y + !mixer_h_r - 30) dt
       end)
     p.tracks;
   st.hist <- !hist;
+  (* the strips scrolled sideways: a bar under them where they do not all
+     fit; the wheel over them *)
+  if n > fits then begin
+    let by = y + !mixer_h_r - 6 and bw = room in
+    Gfx.fill g 6 by bw 5 c_panel;
+    let tw = max 16 (bw * fits / n) in
+    let tx = 6 + (bw - tw) * !mix_first / max 1 (n - fits) in
+    Gfx.fill g tx by tw 5 c_panel_hi;
+    if ui.clicked && Gui.hovered ui 6 (by - 2) bw 9 then
+      mix_first := max 0 (min (n - fits) ((ui.mx - 6) * n / bw - fits / 2))
+  end;
+  if ui.wheel <> 0 && ui.my >= y && ui.mx < 6 + room then begin
+    mix_first := max 0 (min (n - fits) (!mix_first + ui.wheel));
+    ui.wheel <- 0
+  end;
   (* the master *)
   let x = w - master_w - 6 in
-  Gfx.fill g x (y + 6) master_w (mixer_h - 12) c_panel;
-  Gfx.rect g x (y + 6) master_w (mixer_h - 12) c_line;
+  if master_shown && compact then begin
+    Gfx.fill g x (y + 6) master_w (!mixer_h_r - 12) c_panel;
+    Gfx.rect g x (y + 6) master_w (!mixer_h_r - 12) c_line;
+    text ~bold:true g (x + 8) (y + 9) "Master";
+    let d = Float.max (-60.) (db_of st.master) in
+    let d' = knob ui (x + 24) (y + 60) 15 vol_param d in
+    if d' <> d then st.master <- (if d' <= -60. then 0. else gain_of_db d');
+    let pl, pr, s_, i_, tp = Mutex.protect st.meter_lock (fun () ->
+        let r = (st.meter.Meter.peak_l, st.meter.Meter.peak_r, Meter.short_term st.meter, Meter.integrated st.meter,
+                 Meter.true_peak_db st.meter) in
+        st.meter.Meter.peak_l <- st.meter.Meter.peak_l *. 0.85; st.meter.Meter.peak_r <- st.meter.Meter.peak_r *. 0.85;
+        r) in
+    let now = Unix.gettimeofday () in
+    if Float.max pl pr >= 0.999 then Hashtbl.replace clip_lights (-1) (now +. 1.5);
+    let clipped = match Hashtbl.find_opt clip_lights (-1) with Some t -> t > now | None -> false in
+    Gfx.fill g (x + 46) (y + 30) 8 8 (if clipped then c_meter_clip else if Float.max pl pr > 0.001 then c_meter_ok else 0x1E2A22);
+    Gfx.rect g (x + 46) (y + 30) 8 8 c_line;
+    text ~c:c_dim g (x + 46) (y + 46) (if d <= -60. then "-inf" else Printf.sprintf "%+.1f" d);
+    let fmt v = if v = neg_infinity then "--" else Printf.sprintf "%.1f" v in
+    text ~c:c_dim g (x + 100) (y + 28) "Short"; text ~bold:true g (x + 170) (y + 28) (fmt s_);
+    text ~c:c_dim g (x + 100) (y + 48) "Integr."; text ~bold:true g (x + 170) (y + 48) (fmt i_);
+    text ~c:c_dim g (x + 100) (y + 68) "True pk"; text ~bold:true ~c:(if tp > -1. then c_meter_clip else c_text) g (x + 170) (y + 68) (fmt tp)
+  end else if master_shown then begin
+  Gfx.fill g x (y + 6) master_w (!mixer_h_r - 12) c_panel;
+  Gfx.rect g x (y + 6) master_w (!mixer_h_r - 12) c_line;
   text ~bold:true g (x + 8) (y + 10) "Master";
-  let fy = y + 34 and fh = mixer_h - 72 in
+  let fy = y + 34 and fh = !mixer_h_r - 72 in
   let d = db_of st.master in
   let d' = fader ui (x + 12) fy fh (Float.max (-60.) d) in
   if d' <> Float.max (-60.) d then st.master <- (if d' <= -60. then 0. else gain_of_db d');
@@ -1960,7 +2079,7 @@ let draw_mixer ui st =
   vmeter g (x + 52) fy fh pl;
   vmeter g (x + 60) fy fh pr;
   let dt = if d = neg_infinity then "-inf" else Printf.sprintf "%+.1f" d in
-  text g (x + 10) (y + mixer_h - 30) dt;
+  text g (x + 10) (y + !mixer_h_r - 30) dt;
   (* (the numbers right-aligned: a proportional face's spaces are not its digits) *)
   let fmt v = if v = neg_infinity then "--" else Printf.sprintf "%.1f" v in
   let lx_r = x + 84 + 134 in
@@ -1974,8 +2093,10 @@ let draw_mixer ui st =
   text ~c:c_dim g lx (ly + 118) "True peak";
   num ~c:(if tp > -1. then c_meter_clip else c_text) (ly + 118) tp;
   text ~c:c_dim g lx (ly + 146) "Effects";
-  draw_inserts ui st lx (ly + 166) 136 4 None p.master_fx;
-  draw_fx_panel ui st (6 + List.length p.tracks * (strip_w + 4) + 4) (x - 8)
+  draw_inserts ui st lx (ly + 166) 136 (max 1 (min 4 ((y + !mixer_h_r - 10 - (ly + 166)) / 16))) None p.master_fx;
+  end;
+  draw_fx_panel ui st (6 + min fits (n - !mix_first) * per + 4) (if master_shown then x - 8 else w - 8)
+  end
 
 (* ---- the ruler and the regions ---- *)
 
@@ -2229,13 +2350,14 @@ let targets_of tr =
 let shown_lane st tid = List.assoc_opt tid st.auto_shown
 
 (* a lane's area on its track: the y of a value, the value of a y *)
-let lane_box i = let y = tracks_y () + i * !track_h_r in (y + 3, !track_h_r - 7)
+let row_y i = tracks_y () + (i - !vfirst) * !track_h_r      (* (a track's row: the tracks scrolled) *)
+let lane_box i = let y = row_y i in (y + 3, !track_h_r - 7)
 let y_of_value i range v = let top, h = lane_box i in top + h - 1 - int_of_float (norm range v *. float (h - 1))
 let value_of_y i range y = let top, h = lane_box i in denorm range (float (top + h - 1 - y) /. float (h - 1))
 
 (* the track under a y, by its index, or None *)
 let track_at p y =
-  let i = (y - tracks_y ()) / !track_h_r in
+  let i = !vfirst + (y - tracks_y ()) / !track_h_r in
   if y < tracks_y () || i < 0 || i >= List.length p.tracks then None else Some (i, List.nth p.tracks i)
 
 let source_len st c = match Hashtbl.find_opt st.sources c.source with Some s -> s.sframes | None -> c.src_start + c.len
@@ -2304,13 +2426,13 @@ let drag_at st (ui : Gui.ui) p px py =
      | None -> Point (tr.tid, target, max 0 (frame_at st px), true))
   | Some (i, tr) when tr.instr <> None ->
     (* a MIDI track: a clip's header moves it, its right edge sizes it *)
-    let top = tracks_y () + i * !track_h_r + 3 in
+    let top = row_y i + 3 in
     (match List.find_opt (fun c -> px >= x_of st c.m_at && px < x_of st (c.m_at + c.m_len) + 4) (List.rev tr.mclips) with
      | Some c when abs (px - x_of st (c.m_at + c.m_len)) <= 5 -> MRight c.mcid
      | Some c when py < top + 14 -> MMove c.mcid
      | _ -> Select)
   | Some (i, tr) ->
-    let y = tracks_y () + i * !track_h_r in
+    let y = row_y i in
     let top = y + 3 in
     let hit = List.find_opt (fun c -> px >= x_of st c.at - 4 && px < x_of st (clip_end c) + 4) (List.rev tr.clips) in
     match hit with
@@ -2381,7 +2503,7 @@ let dragged st (ui : Gui.ui) p =
           set_stretch p cid ~stretch:(c.stretch *. float len /. float c.len) ~pitch:c.pitch
         | None -> p)
     | Gain (cid, i) ->
-      let bt = tracks_y () + i * !track_h_r + 3 + 14 and bh = !track_h_r - 7 - 14 in
+      let bt = row_y i + 3 + 14 and bh = !track_h_r - 7 - 14 in
       set_gain p cid (gain_of_line_y bt bh (max bt (min (bt + bh - 1) ui.my)))
     | Point (tid, target, f0, fresh) ->
       (match List.find_index (fun t -> t.tid = tid) p.tracks with
@@ -2435,9 +2557,12 @@ let draw_tracks ui st =
          | Select | Box | Nothing -> "")
    | _ -> ());
   let hist = ref st.hist in
+  (* (the first shown kept within reach: tracks removed, rows taller) *)
+  let fits = max 1 ((bottom - y0) / !track_h_r) in
+  vfirst := max 0 (min !vfirst (List.length p.tracks - fits));
   List.iteri (fun i tr ->
-      let y = y0 + i * !track_h_r in
-      if y + !track_h_r <= bottom then begin
+      let y = row_y i in
+      if i >= !vfirst && y + !track_h_r <= bottom then begin
         Gfx.fill g header_w y (w - header_w) !track_h_r (if i mod 2 = 0 then c_lane else c_lane_alt);
         (* its header *)
         Gfx.fill g 0 y header_w !track_h_r c_panel;
@@ -2689,7 +2814,24 @@ let draw_tracks ui st =
   Gfx.rect g tx (sy + 2) tw (scroll_h - 4) c_dim;
   let px0, py0 = ui.press in
   if ui.buttons land 1 <> 0 && py0 >= sy && py0 < sy + scroll_h && px0 >= header_w then
-    st.first <- max 0 (int_of_float (float (ui.mx - header_w - tw / 2) /. float sw *. float total))
+    st.first <- max 0 (int_of_float (float (ui.mx - header_w - tw / 2) /. float sw *. float total));
+  (* the tracks scrolled: a bar at the right where they do not all fit;
+     the wheel over their names *)
+  let n = List.length p.tracks in
+  let fits = max 1 ((bottom - y0) / !track_h_r) in
+  if n > fits then begin
+    let bx = w - 8 and bh = bottom - y0 in
+    Gfx.fill g bx y0 8 bh c_panel;
+    let th = max 16 (bh * fits / n) in
+    let ty = y0 + (bh - th) * !vfirst / max 1 (n - fits) in
+    Gfx.fill g (bx + 1) ty 6 th c_panel_hi;
+    if ui.clicked && Gui.hovered ui bx y0 8 bh then
+      vfirst := max 0 (min (n - fits) ((ui.my - y0) * n / bh - fits / 2))
+  end;
+  if ui.wheel <> 0 && ui.mx < header_w && ui.my >= y0 && ui.my < bottom then begin
+    vfirst := max 0 (min (n - fits) (!vfirst + ui.wheel));
+    ui.wheel <- 0
+  end
 
 let draw_status ui st =
   let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
@@ -4303,20 +4445,30 @@ let save_options st =
           [ ("snap", st.snap); ("snap-grid", st.snap_grid); ("snap-clips", st.snap_clips); ("snap-marks", st.snap_marks);
             ("snap-playhead", st.snap_playhead); ("grid", st.grid); ("ripple", st.ripple); ("ripple-all", st.ripple_all);
             ("monitor", st.monitor); ("metronome", st.click); ("count-in", st.count_in); ("punch", st.punch);
-            ("clickless", !Mix.clickless) ])
+            ("clickless", !Mix.clickless); ("mixer-hidden", not !mixer_shown) ];
+        Printf.fprintf oc "mixer-size %d\n" !mixer_size)
   with Sys_error _ | Unix.Unix_error _ -> ()
+let () = save_options_r := save_options
+
+(* the mixer shown or hidden (View, X): kept *)
+let toggle_mixer st =
+  mixer_shown := not !mixer_shown;
+  st.status <- (if !mixer_shown then "The mixer shown (drag its edge to size it)" else "The mixer hidden (X shows it)");
+  save_options st
+
 let load_options st =
   match In_channel.with_open_bin options_path In_channel.input_all with
   | exception Sys_error _ -> ()
   | text ->
     List.iter (fun l -> match String.split_on_char ' ' (String.trim l) with
+        | [ "mixer-size"; v ] -> (match int_of_string_opt v with Some n -> mixer_size := n; mixer_size_set := true | None -> ())
         | [ k; v ] -> let v = v = "1" in
           (match k with
            | "snap" -> st.snap <- v | "snap-grid" -> st.snap_grid <- v | "snap-clips" -> st.snap_clips <- v
            | "snap-marks" -> st.snap_marks <- v | "snap-playhead" -> st.snap_playhead <- v | "grid" -> st.grid <- v
            | "ripple" -> st.ripple <- v | "ripple-all" -> st.ripple_all <- v
            | "monitor" -> st.monitor <- v | "metronome" -> st.click <- v | "count-in" -> st.count_in <- v
-           | "punch" -> st.punch <- v | "clickless" -> Mix.clickless := v | _ -> ())
+           | "punch" -> st.punch <- v | "clickless" -> Mix.clickless := v | "mixer-hidden" -> mixer_shown := not v | _ -> ())
         | _ -> ()) (String.split_on_char '\n' text)
 
 let options_menu st =
@@ -4342,7 +4494,8 @@ let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export 
               ("Mix", [ "Add FX return..."; "Add bus"; "Remove the selected track or bus"; "Add track"; "Add MIDI track"; "Add drum track"; "-";
                         "Align tracks (to the first chosen)"; "Gain staging: every track to -18 dBFS"; "Ride vocal (the chosen track)..."; "-";
                         "Measure the latency (a cable from output to input)" ]);
-              ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  [" ]) ]
+              ("View", [ "Zoom in  +"; "Zoom out  -"; "Zoom to fit  0"; "Zoom to selection  Z"; "Amplitude up  Up"; "Amplitude down  Down"; "Taller tracks  ]"; "Shorter tracks  ["; "-";
+                         "Show or hide the mixer  X" ]) ]
 
 let menus st = menus_static @ [ ("Options", options_menu st) ]
 let options_sign = ref ""
@@ -4390,9 +4543,21 @@ let () =
     | sw, sh when sw > 0 && sh > 0 -> (max 320 (min 1360 (sw - 2)), max 240 (min 840 (sh - 24 - 22 - 2)))
     | _ -> (1360, 840)
     | exception _ -> (1360, 840) in            (* (no graphical session: Gui.run says so) *)
+  (* (a short window begins with the mixer compact, unless the user set it) *)
+  if not !mixer_size_set && win_h < 700 then mixer_size := mixer_compact_h;
   Gui.run ~title:"Euterpe" ~tick:0.05 ~resizable:(min 960 win_w, min 640 win_h) ~unsaved:(fun () -> project st != st.saved && (project st).tracks <> [])
     win_w win_h st (fun ui st ->
       gesture_begin ui st;                    (* (before anything the press moves) *)
+      (* (the mixer's edge dragged: its press is no widget's, the strips
+         grown under it) *)
+      if !mixer_drag <> None then ui.press <- (-10000, -10000);
+      (* the mixer's height this frame: the user's, a panel's at least, a
+         row of tracks left above it; compact under its least *)
+      (let room = Gui.height ui - status_h - transport_h - tracks_y () - scroll_h - 60 in
+       let panel = st.sel_fx <> None || st.sends_for <> None in
+       let want = if !mixer_shown then !mixer_size else 0 in
+       let h = max 0 (min (if panel then max want mixer_panel_h else want) room) in
+       mixer_h_r := (if not panel && h > 0 && h < mixer_full_min then min h mixer_compact_h else h));
       (* a box of ours open (the picker, export, save as): the mouse is its
          alone; what is drawn under it does not see it *)
       let boxed = st.picker <> None || st.ir_pick <> None || st.ex.shown || st.save_as <> None
@@ -4452,7 +4617,7 @@ let () =
       (match st.job with
        | Some (_, _, f) when !f -> st.job <- None
        | _ -> ());
-      if ui.wheel <> 0 && ui.my < transport_y ui then begin
+      if ui.wheel <> 0 && ui.my < transport_y ui && not (ui.mx < header_w && ui.my >= tracks_y ()) then begin
         let shift, ctrl = Gui.modifiers ui in
         if ctrl then zoom_by st (if ui.wheel < 0 then 0.8 else 1.25) (frame_at st (max header_w ui.mx))
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
@@ -4488,6 +4653,7 @@ let () =
                | None -> st.status <- "Show a channel's page first (a click on its name)")
             | "\019" -> save st
             | "l" | "L" -> measure_loudness st
+            | "x" | "X" -> toggle_mixer st
             | "m" | "M" -> add_marker_here st
             | "\027[5~" -> jump st (-1)
             | "\027[6~" -> jump st 1
@@ -4678,6 +4844,7 @@ let () =
        | Some (4, 5) -> amp_by 0.5
        | Some (4, 6) -> height_by 16
        | Some (4, 7) -> height_by (-16)
+       | Some (4, 9) -> toggle_mixer st
        | Some (5, i) ->
          (match i with
           | 0 -> st.snap <- not st.snap

@@ -132,6 +132,14 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   just makes it even. Range (6 dB) and speed (Fast, Medium, Slow) are
   set in the dialog; gaps and breaths are not pushed up. The points can
   be edited by hand afterwards; Undo takes them all back.
+- **The mixer to your screen:** drag the top edge of the transport bar
+  to make the mixer taller or shorter (its faders follow); below a
+  height it turns compact (each channel: its name, M S, a volume
+  encoder, a light that shows sound, red when it clipped, and its
+  effects); View, Show or hide the mixer (X) takes it away. Kept between
+  sessions; a small screen begins compact. The channels scroll sideways
+  (the wheel over them) and the tracks up and down (the wheel over their
+  names, or the bar at the right) when they do not all fit.
 - **Several cores:** the tracks, the buses and FX returns are mixed side
   by side on all the processor's cores (up to 8), and playing,
   recording and the background jobs (export, stretch, align) each run on
