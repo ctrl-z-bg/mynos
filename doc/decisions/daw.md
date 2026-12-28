@@ -387,7 +387,10 @@ Named for the muse of music, as MyNOS's programs are for the myths
     the window's. Win32's and Cocoa's windows: none.
   - **Where plugins are:** /home/user/.euterpe/clap and the packages'
     /usr/local/pkg/NAME/clap (a plugin collection is a native package of
-    its own, its own license); found when Euterpe starts, in a thread.
+    its own, its own license), then pkgsrc's shared prefix's
+    /usr/local/lib/clap, lv2, vst3 (as on other Unix systems; 2026-12-28,
+    mynos-dchy.40: checked with guitarix's Tube Screamer put there, found
+    in QEMU); found when Euterpe starts, in a thread.
     Everything of Euterpe's in the user's home is in /home/user/.euterpe
     (the owner's, 2026-12-25): its cache, autosave, clap/, lv2/, irs/.
   - **In the mix:** an insert like the others: its settings the plugin's

@@ -187,11 +187,14 @@ let ariadne_bin = "/usr/local/bin/ariadne"
 
 (* an address from DHCP (netd's config), within a minute: Wi-Fi joins some
    seconds after boot, and pkg run before it died in the console (the Y11) *)
+(* netd says "0.0.0.0" when it has none: it answers without an address
+   after 30 s (mynos-1xfw: the Samsung 305U, no cable and its Wi-Fi not
+   driven, had the round wait forever) *)
+let addressed (c : Net.config) = c.Net.address <> "" && c.Net.address <> "0.0.0.0"
+
 let network () =
   let up () =
-    try
-      let c = Net.call (Net.connect ()) Net.Config in
-      c.Net.address <> "" && c.Net.address <> "0.0.0.0"
+    try addressed (Net.call (Net.connect ()) Net.Config)
     with _ -> false in
   if wait_for "a network address" ~secs:60. up then begin
     log "the network: up";
@@ -236,7 +239,7 @@ let speed_url =
    is a speed too *)
 let speed ?(what = "") ?(secs = 60.) () =
   let what = if what = "" then "" else " (" ^ what ^ ")" in
-  let up = try let c = Net.call (Net.connect ()) Net.Config in c.Net.address <> "" with _ -> false in
+  let up = try addressed (Net.call (Net.connect ()) Net.Config) with _ -> false in
   if not up then log "speed%s: no network: left out" what
   else begin
     let f = "/tmp/round-speed.bin" in
@@ -760,7 +763,7 @@ let camera () =
 let net_cap () =
   match Net.call (Net.connect ()) Net.Config with
   | exception _ -> log "cap: no network: left out"
-  | c when c.Net.address = "" -> log "cap: no network: left out"
+  | c when not (addressed c) -> log "cap: no network: left out"
   | c ->
     if c.Net.gateway <> "" then cap_rtts "the gateway" c.Net.gateway;
     (match Net.call (Net.connect ()) (Net.Resolve "raw.githubusercontent.com") with

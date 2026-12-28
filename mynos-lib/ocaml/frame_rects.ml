@@ -9,32 +9,45 @@ let same (a : pixels) sa (b : pixels) sb r x0 x1 =
   x1 <= x0 || compare (Bigarray.Array1.sub a (r * sa + x0) (x1 - x0))
                 (Bigarray.Array1.sub b (r * sb + x0) (x1 - x0)) = 0
 
+(* the runtime's search (caml_gfx_band_columns, set by Display_buffers when
+   the runtime has it): first * 65536 + end, or -1 *)
+let fast : (pixels -> pixels -> int * int * int * int * int -> int) option ref = ref None
+
 (* the columns where rows y .. y + n - 1 differ: (first, end excluded), or
-   None. Each row costs two comparisons (C's), a search by halves only when
-   it differs beyond the columns found so far *)
-let columns ~width a sa b sb y n =
+   None. In OCaml: each row costs two comparisons (C's, of Bigarray views),
+   a search by halves only when it differs beyond the columns found so far *)
+let columns_ml ~width a sa b sb y n =
   let l = ref width and e = ref 0 in
   for r = y to y + n - 1 do
     if !l > 0 && not (same a sa b sb r 0 !l) then begin
-      (* [0, lo) the same, [0, hi) not: column lo is the first that differs *)
+      (* [0, lo) the same, [lo, hi) not: column lo is the first that
+         differs once hi = lo + 1 (each step compares only [lo, m)) *)
       let lo = ref 0 and hi = ref !l in
       while !hi - !lo > 1 do
         let m = (!lo + !hi) / 2 in
-        if same a sa b sb r 0 m then lo := m else hi := m
+        if same a sa b sb r !lo m then lo := m else hi := m
       done;
       l := !lo
     end;
     if !e < width && not (same a sa b sb r !e width) then begin
-      (* [lo, width) not the same, [hi, width) the same: lo is the last *)
+      (* [lo, hi) not the same, [hi, width) the same: lo is the last
+         once hi = lo + 1 (each step compares only [m, hi)) *)
       let lo = ref !e and hi = ref width in
       while !hi - !lo > 1 do
         let m = (!lo + !hi) / 2 in
-        if same a sa b sb r m width then hi := m else lo := m
+        if same a sa b sb r m !hi then hi := m else lo := m
       done;
       e := !hi
     end
   done;
   if !l < !e then Some (!l, !e) else None
+
+let columns ~width a sa b sb y n =
+  match !fast with
+  | Some f when width <= 65535 ->
+    let r = f a b (sa, sb, y, n, width) in
+    if r < 0 then None else Some (r lsr 16, r land 0xFFFF)
+  | _ -> columns_ml ~width a sa b sb y n
 
 (* rectangles as (x0, y0, x1, y1), ends excluded *)
 let area (x0, y0, x1, y1) = (x1 - x0) * (y1 - y0)

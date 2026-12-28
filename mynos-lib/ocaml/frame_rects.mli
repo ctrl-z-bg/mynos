@@ -20,3 +20,9 @@ val rects : ?max:int -> width:int -> pixels -> int -> pixels -> int -> (int * in
 
 (** [band] rows in a band (16, Gui's) *)
 val band : int
+
+(** the runtime's search of a band's columns, when it has one
+    (caml_gfx_band_columns, called by name: Display_buffers sets it):
+    [f a b (sa, sb, y, n, width)] is first * 65536 + end, or -1; None: in
+    OCaml, Bigarray views compared *)
+val fast : (pixels -> pixels -> int * int * int * int * int -> int) option ref
