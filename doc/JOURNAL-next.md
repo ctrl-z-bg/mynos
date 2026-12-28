@@ -6592,3 +6592,22 @@ that counts. With 10000 files the cases cost what they cost with few; a rename c
 (about 10%), the index's upkeep, and the rest the same or less.
 
 **Lesson.** A measure with few files hides what grows with the files: the bench has both.
+
+## 2026-12-29 — Tab did not complete python3.13 (mynos-mfyx)
+
+- **Symptom:** with python313 installed from pkgsrc, `python<Tab>` in
+  MyNOS's terminal completed nothing; `python3.13` typed whole ran.
+- **Cause:** sh's list of commands for completion took from PATH only
+  `NAME.byte`, `NAME.opt` and names without a dot, so that the RAM disk's
+  data files would not be offered. pkgsrc's programs carry their version
+  in their name (python3.13, pydoc3.13, idle3.13).
+- **Fix:** every file of PATH that `is_command` recognizes (ELF, OCaml
+  bytecode, a script with `#!`) is offered by its whole name; data files
+  are still left out by that test, not by their name.
+- **Checked:** lane e, the seventh boot: hello.byte copied as
+  `/home/user/dot/hello3.13`, `/home/user/dot` put in PATH, `hello3<Tab>`
+  completes and runs it.
+- **Lesson:** a test on a file's name stood in for a test on its content
+  that already existed; when Unix programs arrive, names with dots are
+  ordinary.
+
