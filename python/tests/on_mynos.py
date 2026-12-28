@@ -5,6 +5,7 @@ called from another process, the import's and the calls' times. One line
 "pymynos: ok ..." or "pymynos: FAIL ..." for each check, and
 "pymynos: done, N failed" at the end."""
 import os
+import struct
 import subprocess
 import sys
 import time
@@ -238,7 +239,46 @@ try:
 except Exception as e:
     say(False, "system: %r" % e)
 
-# 6. times
+# 6. a window and sound (mynos.window, mynos.media: mynos-r0g0.4)
+try:
+    d = mynos.service("display")
+    d.start()
+    time.sleep(4)                       # (the graphical session)
+    with mynos.window("pymynos", 320, 200) as w:
+        w.fill(0x2266AA)
+        w.fill(0xFFCC00, (100, 60, 120, 80))
+        w.show()
+        say(len(w.pixels) == 320 * 200 * 4 and w._shared, "window: 320x200, its pixels shared with the display")
+        print("pymynos: window-shown", flush=True)
+        time.sleep(5)                   # (the host reads the screen meanwhile: tests/pymynos/run.py)
+        png = mynos.media.encode(w, "png")
+        p = mynos.media.picture(png)
+        say(png[:8] == b"\x89PNG\r\n\x1a\n" and (p.width, p.height) == (320, 200)
+            and p.pixel(110, 70) == 0xFFCC00 and p.pixel(10, 10) == 0x2266AA,
+            "media: the window's pixels encoded as PNG and decoded back: %r, %06x" % (p, p.pixel(110, 70)))
+        small = mynos.media.picture(png, 160, 100)
+        say((small.width, small.height, small.natural_width) == (160, 100, 320), "media: a picture decoded smaller: %r" % small)
+        w.show(small.__class__(320, 200, bytes(p.pixels), (320, 200)))
+        e = w.next_event(0.5)
+        say(e is None or hasattr(e, "kind"), "window: next_event, in time: %r" % (e,))
+    mynos.media.tone(440, 150)
+    say(True, "media: a tone")
+    import math
+    rate = 22050
+    tone = [int(8000 * math.sin(2 * math.pi * 330 * i / rate)) for i in range(rate // 5)]
+    t1 = time.time()
+    mynos.media.play_samples(tone, rate)
+    say(time.time() - t1 >= 0.1, "media: 0.2 s of samples played (%.2f s)" % (time.time() - t1))
+    wav = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(tone) * 2, b"WAVE", b"fmt ", 16, 1, 1, rate,
+                      rate * 2, 2, 16, b"data", len(tone) * 2) + struct.pack("<%dh" % len(tone), *tone)
+    st = mynos.media.play(wav, hint="tone.wav")
+    say(not st.error, "media: a WAV played by mediad: %r" % (st,))
+except Exception as e:
+    import traceback
+    traceback.print_exc()
+    say(False, "window and media: %r" % e)
+
+# 7. times
 for name, f in (("pykv.get", lambda: kv.get("a")), ("net.config", net.config),
                 ("registry list", lambda: mynos.service("registry").list())):
     f()

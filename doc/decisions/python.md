@@ -119,6 +119,30 @@ details, start, stop, restart: supervisor/1); the users and groups
 Thin over those services: what they refuse (an administrator's
 requests) they refuse to Python too.
 
+## Windows and sound (step 4, mynos-r0g0.4)
+
+`mynos.window(title, width, height)` (`_window.py`): a window of the
+graphical session. Here its pixels are shared with the display, as
+OCaml's Display does: memory of this process, page-aligned (an anonymous
+mmap), sent as a shared message on the channel of `attach` (`send_shared`,
+the kernel transport's alone: `shares_memory`); showing a change is then
+one `damage` of its rectangle. From another machine (mynos.connect) they
+cannot be shared: `attach_copy`, and `show` sends the 16 x 16 tiles that
+changed since the last time (`put`), from a copy of what was sent. A pixel
+is BGRX (0xRRGGBB little endian); `show` takes bytes, a PIL Image, a
+function (x, y) -> colour, or a Picture of mynos.media. Events
+(`next_event`, `events`) as display/1's variant, a resize giving the window
+its new pixels first; `fullscreen`, `move`, `title`; `mynos.clipboard()`.
+
+`mynos.media` (`_media.py`): pictures through imaged (image/1: decode at a
+size, its own size, encode PNG or JPEG: a window's pixels too); sound
+through soundd (sound/1: a tone, samples played, mono made stereo, the
+microphone recorded) and mediad (media/1: a file of sound or video fed,
+played, waited for).
+
+Request parameters are flat as replies are (7a): `display.damage(window,
+x, y, width, height)`, the same bytes as the nested form.
+
 ## Checks
 
 - `python/tests` (any machine, a transport in memory): never twice, Lost,
@@ -131,5 +155,7 @@ requests) they refuse to Python too.
   service unusable from Python is seen), real calls, a class served and
   called from another process and from a fence, a recording (its calls
   named, a mark, its file read by the trace program), the system's
-  processes, services, log and users, the times; `tests/pymynos/bridge.py`:
+  processes, services, log and users; a window, its pixels shared and read
+  on the screen from the host (tests/pymynos/run.py), a picture encoded and
+  decoded, a tone, samples and a WAV played; the times; `tests/pymynos/bridge.py`:
   a caller from another machine through ipcd's child.

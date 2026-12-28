@@ -125,6 +125,7 @@ class Recording:
     def __init__(self, raw, khz, dropped=0, system=None):
         self.raw, self.khz, self.dropped = bytes(raw), float(khz), int(dropped)
         self._events = None
+        self._named = None
         self._system = system
         self._registered = None       # (name, pid) at its end, for the services' names
         self._protocols = {}
@@ -139,11 +140,16 @@ class Recording:
         """The program pid ran, as the recording names it ("?" if not)."""
         if pid == 0:
             return "kernel"
+        if self._named is None:             # (pid -> [(seq, name)], once)
+            self._named = {}
+            for e in self.events:
+                if e.kind in ("process", "spawn"):
+                    p = e.pid if e.kind == "process" else e.peer
+                    self._named.setdefault(p, []).append((e.seq, e.data.split(b"\0")[0].decode(errors="replace")))
         best = None
-        for e in self.events:
-            if (e.kind == "process" and e.pid == pid) or (e.kind == "spawn" and e.peer == pid):
-                if seq is None or e.seq <= seq:
-                    best = e.data.split(b"\0")[0].decode(errors="replace")
+        for sq, n in self._named.get(pid, ()):
+            if seq is None or sq <= seq:
+                best = n
         return best or "?"
 
     def name(self, pid, seq=None):
@@ -214,17 +220,27 @@ class Recording:
                 ends = channels.get(e.channel)
                 if ends is not None and ends[0] == e.pid:
                     current.pop(e.channel, None)
-        placed = []
+        # (nesting: a call is inside the call its client was serving; the
+        # calls each pid serves kept by pid, those over dropped as the
+        # calls go by in the order they began: a long recording in
+        # seconds, not minutes)
+        serving = {}
+        names = {}
         for c in built:
-            c.service = self._service_name(c.service_pid)
+            sn = names.get(c.service_pid)
+            if sn is None:
+                sn = names[c.service_pid] = self._service_name(c.service_pid)
+            c.service = sn
             parent = None
-            for p in reversed(placed):
-                if p.service_pid == c.client_pid and not math.isnan(p.server_start) and p.server_start <= c.start \
-                        and (math.isnan(p.server_finish) or c.start <= p.server_finish):
-                    parent = p
-                    break
+            mine = serving.get(c.client_pid)
+            if mine:
+                mine[:] = [p for p in mine if math.isnan(p.server_finish) or c.start <= p.server_finish]
+                for p in reversed(mine):
+                    if not math.isnan(p.server_start) and p.server_start <= c.start:
+                        parent = p
+                        break
             c.depth = parent.depth + 1 if parent is not None else 0
-            placed.append(c)
+            serving.setdefault(c.service_pid, []).append(c)
         return built
 
     def measure(self):

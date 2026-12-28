@@ -149,6 +149,7 @@ def _of_wire(t, v):
 FIRST_WAIT = 1.0      # (seconds a new channel's first request may take, as Ipc's)
 NEXT_WAIT = 300.0     # (and the next one, for a client that keeps a session)
 WORKERS = 16          # (requests at work at once by default; the others wait their turn)
+CHANNELS = 256        # (channels open at once: past it the one idle longest is closed)
 
 
 class Served:
@@ -160,7 +161,7 @@ class Served:
     one's turn (agent1's case). A channel whose first request does not come
     in FIRST_WAIT, or the next in NEXT_WAIT, is freed."""
 
-    def __init__(self, transport, name, obj, protocol=None, open=False, workers=WORKERS):
+    def __init__(self, transport, name, obj, protocol=None, open=False, workers=WORKERS, channels=CHANNELS):
         self.name, self.obj = name, obj
         self.protocol = protocol or name.split("@")[0] + "/1"
         self.summary = inspect.getdoc(type(obj)) or ""
@@ -218,6 +219,8 @@ class Served:
         self.workers = max(1, int(workers))
         self._turn = threading.BoundedSemaphore(self.workers)
         self.busy = 0                       # (requests at work now)
+        self.channels = max(1, int(channels))
+        self._idle_since = {}               # (channel -> when it began waiting; absent: at work)
         self._closed = False
         self.thread = threading.Thread(target=self._accept, name="mynos.serve " + name, daemon=True)
         self.thread.start()
@@ -240,13 +243,20 @@ class Served:
                 if errors >= 10:
                     time.sleep(1.0)     # (many in a row: a pause, then on)
                 continue
+            oldest = None
             with self._lock:
+                if len(self._sessions) >= self.channels and self._idle_since:
+                    # (too many: the one idle longest goes, never one at work)
+                    oldest = min(self._idle_since, key=self._idle_since.get)
+                    del self._idle_since[oldest]
                 self._sessions.add(ch)
                 start = self._free == 0
                 if start:
                     self._threads += 1
                 else:
                     self._free -= 1
+            if oldest is not None:
+                oldest.close()
             self._queue.put((ch, who))
             if start:
                 threading.Thread(target=self._worker, name="mynos.serve " + self.name, daemon=True).start()
@@ -308,10 +318,15 @@ class Served:
         wait = FIRST_WAIT
         try:
             while True:
+                with self._lock:
+                    self._idle_since[ch] = time.monotonic()
                 try:
                     msg = ch.recv(wait)
                 except (Closed, Expired):
                     return
+                with self._lock:
+                    if self._idle_since.pop(ch, None) is None:
+                        return              # (closed for another, as the one idle longest)
                 wait = NEXT_WAIT
                 with self._turn:            # (at most `workers` requests at work)
                     with self._lock:
@@ -330,6 +345,7 @@ class Served:
         finally:
             with self._lock:
                 self._sessions.discard(ch)
+                self._idle_since.pop(ch, None)
             ch.close()
 
     def close(self):

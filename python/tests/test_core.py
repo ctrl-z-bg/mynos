@@ -4,6 +4,7 @@ rule that a request is never sent twice, errors."""
 import dataclasses
 import enum
 import os
+import struct
 import sys
 import threading
 import time
@@ -304,6 +305,32 @@ class Serving(unittest.TestCase):
             ch.close()
         sy.close()
 
+    def test_channel_limit(self):
+        # (channels=2: a third client's channel closes the one idle longest)
+        t = LoopTransport()
+        sy = mynos.System(t)
+        srv = sy.serve("kv", Kv(), channels=2)
+        keys = _wire.encode(("tuple", [("string",), ("int",)]), ("kv/1", 2))
+        chans = []
+        for _ in range(2):
+            ch = t.connect("kv")
+            ch.send(keys)
+            ch.recv(3)
+            chans.append(ch)
+            time.sleep(0.1)
+        ch = t.connect("kv")                    # (a third)
+        ch.send(keys)
+        ch.recv(3)
+        time.sleep(0.2)
+        with self.assertRaises(mynos.Error):    # (the first, idle longest: closed)
+            chans[0].send(keys)
+            chans[0].recv(1)
+        chans[1].send(keys)                     # (the second still served)
+        self.assertEqual(_wire.decode(("tuple", [("int",), ("list", ("string",))]), chans[1].recv(3)), (0, []))
+        for c in chans[1:] + [ch]:
+            c.close()
+        sy.close()
+
     def test_accept_goes_on(self):
         t = LoopTransport()
         sy = mynos.System(t)
@@ -349,6 +376,27 @@ class Trace(unittest.TestCase):
         self.assertEqual([m[2] for m in r.marks()], ["done"])
         self.assertEqual([row[:3] for row in r.measure()], [("fatfs", "fs/1 #2", 1), ("ata0", "block/1 #0", 1)])
 
+    def test_long(self):
+        # (ten thousand calls: seconds, not minutes)
+        import struct
+        from mynos import _trace as T
+
+        def ev(seq, us, kind, pid, peer=0, ch=0, data=b""):
+            return struct.pack("<IIIHHiiiIiH2x56s", seq, us, 0, kind, pid, 0, peer, ch, len(data), 0, len(data), data.ljust(56, b"\0"))
+        req = _wire.Writer(); req.string("fs/1"); req.int(2)
+        ok = _wire.Writer(); ok.int(0)
+        evs, seq = [ev(1, 0, 1, 14, data=b"sh"), ev(2, 0, 1, 7, data=b"fatfs")], 3
+        for i in range(10000):
+            t = 10 * i
+            for k, pid, peer, data in ((5, 14, 7, req.bytes()), (6, 7, 14, b""), (5, 7, 14, ok.bytes()), (6, 14, 7, b"")):
+                evs.append(ev(seq, t, k, pid, peer, 100 + i, data))
+                seq, t = seq + 1, t + 1
+        r = T.Recording(b"".join(evs), 1000.0)
+        t0 = time.time()
+        cs = r.calls()
+        self.assertEqual(len(cs), 10000)
+        self.assertLess(time.time() - t0, 20)
+
     def test_file(self):
         import tempfile
         r, T = self.recording()
@@ -392,6 +440,97 @@ class Admin(unittest.TestCase):
         self.assertEqual(m.logged(), ["netd"])
         with self.assertRaises(mynos.Error):
             m.processes()                   # (the kernel's list: here only)
+        sy.close()
+
+
+class Windows(unittest.TestCase):
+    """A window through a display made up, as from another machine (no
+    shared memory: attach_copy, then the tiles that changed, put)."""
+
+    def test_copy_window(self):
+        import enum as _e
+
+        class Display:
+            def __init__(self):
+                self.puts, self.events = [], [("mouse", (5, 6, 1)), "close"]
+
+            def create(self, title: str, width: int, height: int) -> int:
+                self.size = (width, height)
+                return 7
+
+            def attach_copy(self, window: int) -> None:
+                pass
+
+            def put(self, window: int, tiles: list[tuple[tuple[int, int], tuple[int, int], bytes]]) -> None:
+                self.puts.append([(t[0], t[1], len(t[2])) for t in tiles])
+
+            def next_event(self, window: int, timeout_ms: int) -> str:
+                e = self.events.pop(0) if self.events else "tick"
+                return repr(e)
+
+            def destroy(self, window: int) -> None:
+                self.gone = window
+        d = Display()
+        sy = mynos.System(LoopTransport())
+        sy.serve("display", d, protocol="display/1")
+        with sy.window("t", 40, 20) as w:
+            self.assertEqual((w.id, d.size, len(w.pixels)), (7, (40, 20), 40 * 20 * 4))
+            w.fill(0x112233)
+            w.show()
+            self.assertEqual(len(d.puts[-1]), 6)            # (all six tiles of 16 x 16 changed)
+            w.fill(0xffffff, (20, 4, 4, 4))
+            w.show()
+            self.assertEqual(d.puts[-1], [((16, 0), (16, 16), 16 * 16 * 4)])   # (only the tile that changed)
+            w.show()
+            self.assertEqual(len(d.puts), 2)                # (nothing changed: nothing sent)
+            self.assertEqual(bytes(w.pixels[:4]), bytes((0x33, 0x22, 0x11, 0)))
+        self.assertEqual(d.gone, 7)
+        sy.close()
+
+
+class Media(unittest.TestCase):
+    def test_picture_and_sound(self):
+        class Natural(typing.NamedTuple):
+            natural_width: int
+            natural_height: int
+
+        class Pixels(typing.NamedTuple):
+            width: int
+            height: int
+            pixels: bytes
+
+        class Image:
+            def decode(self, data: bytes, width: int, height: int) -> tuple[Natural, Pixels]:
+                return Natural(4, 2), Pixels(2, 1, bytes((1, 2, 3, 255, 4, 5, 6, 255)))
+
+        class Sound:
+            def __init__(self):
+                self.written = b""
+
+            def tone(self, hz: int, ms: int) -> None:
+                self.toned = (hz, ms)
+
+            def open_at(self, rate: int) -> int:
+                return 3
+
+            def write(self, stream: int, samples: bytes) -> None:
+                self.written += samples
+
+            def position(self, stream: int) -> tuple[int, int]:
+                return len(self.written) // 4, 0
+
+            def close(self, stream: int) -> None:
+                pass
+        sy = mynos.System(LoopTransport())
+        sy.serve("image", Image(), protocol="image/1")
+        snd = Sound()
+        sy.serve("sound", snd, protocol="sound/1")
+        p = sy.media.picture(b"...", 2, 1)
+        self.assertEqual((p.width, p.height, p.natural_width, p.pixel(1, 0)), (2, 1, 4, 0x060504))
+        sy.media.tone(440, 100)
+        self.assertEqual(snd.toned, (440, 100))
+        sy.media.play_samples([1, -1, 300])
+        self.assertEqual(snd.written, struct.pack("<6h", 1, 1, -1, -1, 300, 300))   # (mono made stereo)
         sy.close()
 
 
