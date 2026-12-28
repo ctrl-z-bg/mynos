@@ -23,7 +23,9 @@
 #   asset deleted, others' kept, pkg_summary.gz merged with the published
 #   one; again, nothing uploaded; an archive of the same name with other
 #   contents refused, nothing uploaded; a publication without PKGSRC keeps
-#   the pkgsrc entries; the release's assets that cannot be listed, or its
+#   the pkgsrc entries; a native less in index-2.1.json gives way to
+#   pkgsrc's, and a native lua54 for 2.1 does not take pkgsrc's place but
+#   with NATIVE_OVER=lua54; the release's assets that cannot be listed, or its
 #   pkg_summary.gz that cannot be downloaded: nothing uploaded, an error.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -192,6 +194,15 @@ check "PRUNE=1 removes it, not what an index names" '! ls "$w/clone/packages" | 
 
 # pkgsrc's packages: lua54 1.0 (x86-64 and i386), less 1.0; the release has
 # lua54 0.9's archive (older), other's, and a pkg_summary.gz with other
+# (index-2.1.json: a native less, which pkgsrc's less replaces)
+python3 - "$w/clone/index-2.1.json" <<'PY'
+import json, sys
+f = sys.argv[1]; d = json.load(open(f))
+d["packages"].append({"name": "less", "version": "9.0", "kind": "native", "generation": "2.1", "depends": [], "programs": ["less"],
+                      "archives": {"x86_64": {"url": "https://github.com/test/repo/releases/download/native-2.1/less-9.0-x86_64-eeeeeeeeeeee.tar.gz",
+                                              "size": 1, "blake2b-256": "e" * 64, "compression": "gzip"}}})
+json.dump(d, open(f, "w"), indent=1)
+PY
 git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm fourth
 python3 - "$w" <<'PY'
 import gzip, io, os, sys, tarfile, time
@@ -226,6 +237,7 @@ PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc "$root/tool
 pv() { python3 -c 'import json, sys
 print(" ".join(sorted("%s=%s:%s" % (p["name"], p["version"], "+".join(sorted(p["archives"]))) for p in json.load(open(sys.argv[1]))["packages"] if p.get("kind") == "pkgsrc")))' "$w/clone/$1"; }
 check "PKGSRC: index-2.1.json has less, lua54 (both processors) ($(pv index-2.1.json))" '[ "$(pv index-2.1.json)" = "less=1.0:x86_64 lua54=1.0:i386+x86_64" ] && [ "$(v index-2.1.json)" = "foo=1.3 less=1.0 lua54=1.0 qux=1.0" ]'
+check "PKGSRC: the native less gave way to pkgsrc's, said" '! grep -q "less-9.0-x86_64" "$w/clone/index-2.1.json" && grep -q "pkgsrc.s less in place of the native one" "$w/psrc.out"'
 check "PKGSRC: the archives' URLs are the release's" 'grep -q "\"https://github.com/test/repo/releases/download/pkgsrc-2.1/lua54-1.0" "$w/clone/index-2.1.json"'
 check "PKGSRC: the archives uploaded, lua54 0.9's deleted, other's kept" '[ "$(ls "$w/passets.d" | grep -c "^l.*1\.0.*\.tgz$")" = 3 ] && [ ! -f "$w/passets.d/lua54-0.9.tgz" ] && [ -f "$w/passets.d/other-0.1.tgz" ]'
 check "PKGSRC: pkg_summary.gz: other kept, lua54 1.0 and less (x86-64) in place of lua54 0.9" 'gzip -dc "$w/passets.d/pkg_summary.gz" | grep "^PKGNAME=" | sort | tr "\n" " " | grep -qx "PKGNAME=less-1.0 PKGNAME=lua54-1.0 PKGNAME=other-0.1 "'
@@ -254,4 +266,18 @@ for f in api download; do
     : > "$w/gh.log"; cp "$w/clone/index-2.1.json" "$w/index-2.1.json.before"
     check "PKGSRC, gh's $f failing: an error, nothing uploaded, the index as it was" '! GH_FAIL=$f PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 PKGSRC=$w/psrc "$root/tools/pkg-publish.sh" "$w/clone" > "$w/fail-$f.out" 2>&1 && grep -q "nothing published" "$w/fail-$f.out" && ! grep -q "release upload" "$w/gh.log" && cmp -s "$w/clone/index-2.1.json" "$w/index-2.1.json.before"'
 done
+# a native lua54 for 2.1: refused, pkgsrc's published there; with NATIVE_OVER
+python3 - "$w" <<'PY'
+import json, os, sys
+w = sys.argv[1]; n = os.path.join(w, "native21"); os.makedirs(os.path.join(n, "native"), exist_ok=True)
+open(os.path.join(n, "native", "lua54-5.0-x86_64-ffffffffffff.tar.gz"), "wb").write(b"y")
+json.dump([{"name": "lua54", "version": "5.0", "kind": "native", "generation": "2.1", "min_mynos": "2.1", "depends": [], "programs": ["lua"],
+            "archives": {"x86_64": {"url": "native/lua54-5.0-x86_64-ffffffffffff.tar.gz", "size": 1, "blake2b-256": "f" * 64, "compression": "gzip"}}}],
+          open(os.path.join(n, "native.json"), "w"))
+PY
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm sixth
+: > "$w/gh.log"
+check "NATIVE over a pkgsrc package: refused before any upload" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 "$root/tools/pkg-publish.sh" "$w/clone" "$w/native21" > "$w/nover.out" 2>&1 && grep -q "lua54 published from pkgsrc there" "$w/nover.out" && ! grep -q "release upload" "$w/gh.log"'
+PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 NATIVE_OVER=lua54 "$root/tools/pkg-publish.sh" "$w/clone" "$w/native21" > "$w/over.out" 2>&1 || cat "$w/over.out"
+check "NATIVE_OVER=lua54: the native lua54 in place of pkgsrc's ($(v index-2.1.json))" 'grep -q "the native lua54 in place of pkgsrc" "$w/over.out" && [ "$(pv index-2.1.json)" = "less=1.0:x86_64" ] && [ "$(v index-2.1.json)" = "foo=1.3 less=1.0 lua54=5.0n qux=1.0" ]'
 if [ "$fails" = 0 ]; then echo "pkgpublish: all checks passed"; else echo "pkgpublish: $fails checks FAILED"; exit 1; fi
