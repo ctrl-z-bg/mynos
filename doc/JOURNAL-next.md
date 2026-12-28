@@ -6390,3 +6390,19 @@ PKG_SRC now stops on euterpe and pdf), a change between native and pkgsrc aside.
 
 **Lesson.** A dry run is read whole before a publication: one line out of fifty-eight was the one
 that mattered.
+
+## 2026-12-28 — A request that crosses a close (mynos-r0g0.2)
+
+**Found** writing down the bridge's protocol, with a test that speaks it by hand. A second request
+on a channel had no answer and no error: only a close.
+
+**Cause.** Half the services take one request for a channel and free it after the answer
+(`Ipc.serve`), the others go on (`serve_sessions`); the description does not say which. On one machine
+the kernel refuses a message to a channel whose other end is gone, and the caller knows that it was
+not delivered. Between two machines it has left already, and the bridge dropped it in silence.
+
+**Repair.** The close says how many of the channel's messages were taken; one that was not may be
+sent again, the others not. The Python library opens a channel for each call, as `Ipc.call` does.
+
+**Lesson.** "Never sent twice" needs that somebody says what was not delivered. And a protocol
+written down shows what its two only programs had agreed on without a word.

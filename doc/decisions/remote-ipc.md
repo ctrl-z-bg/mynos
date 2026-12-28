@@ -211,6 +211,9 @@ Phase 2: a window of B's program on A's screen, checked with a viewer.
    that need them (fs/1 first: `open` with the read flag only);
    `/disk/ipc/exports` says only `full` or `read-only`, for now.
 
+The frames, the proof and what lets two versions talk are written down in
+`ipc-link.md` (2026-12-28), for programs that are not `ipcd`.
+
 ## Phase 1, as built (2026-12-01, mynos-3vfk.2)
 
 - `ipcd` and `ipc` in the package nettools (1.2): `packages/nettools/ipcd.ml`,

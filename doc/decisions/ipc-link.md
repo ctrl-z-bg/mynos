@@ -1,0 +1,181 @@
+# The link between two machines: mynos-ipc/1
+
+- **Issue:** mynos-r0g0.2 (MyNOS from Python, step 2: from Linux)
+- **Date:** 2026-12-28
+- **Status:** the protocol as `ipcd` speaks it since December 2026 (nettools 1.2 and
+  later), written down, with what lets the two sides be of different versions, new in
+  this document (*Abilities*). Why there is a bridge, and what it may do:
+  `remote-ipc.md`; whose a call is: `remote-users.md`.
+
+Until now both sides were the same program. From now on one may be a library on Linux,
+installed years after or before the MyNOS it calls. This page is what the two agree on;
+`tests/ipc/link.py` checks it from outside, with no code of MyNOS's.
+
+## 1. How to get there
+
+`ipcd` listens on TCP 7419 and takes links from 127.0.0.1 only. The caller goes
+through the machine's sshd, with a forwarded channel (`direct-tcpip`) to 127.0.0.1:7419:
+
+```
+ssh -l ipc -i KEY -W 127.0.0.1:7419 pi400
+```
+
+- The user `ipc` has no shell and reaches nothing but this port. Its keys are those of
+  `/etc/ipc/peers`, Ed25519 only, written there by `ipc trust`.
+- Any other user of that machine's may open the same channel with its own login. Its
+  link works, and is nobody's until it proves a key of that file.
+- **The host's key is the machine's identity** (section 4): the caller must check it,
+  as SSH does, against the one it knows for that machine.
+
+What goes through is a stream of bytes, both ways. Its end is the link's end: there is
+no farewell.
+
+## 2. Frames
+
+| Bytes | |
+|---|---|
+| 4 | length of what follows, big-endian: 5 plus the payload's |
+| 1 | kind |
+| 4 | channel, big-endian; 0 where a frame is not about one |
+| ... | payload |
+
+A length under 5 or over 64 MB is an error: the link ends. (A message over 16 MB does not
+reach a 32-bit MyNOS, whose strings end there.) Frames keep their order. Text is UTF-8, not
+ended by a zero.
+
+**The connecting side** is the one that opened the link, and calls services; **the accepting
+side** has them. The connecting side numbers the channels: from 1, below 2^29, never the same
+number twice on a link.
+
+| Kind | Name | From | Payload |
+|---|---|---|---|
+| 0 | hello | both, first | `mynos-ipc/1` |
+| 1 | open | connecting | a service's name; the channel is the new one |
+| 2 | message | both | one message of the channel's, whole |
+| 3 | close | both | the channel has ended; from the accepting side, 4 bytes, big-endian: how many of the channel's messages it had taken (none from an `ipcd` of before) |
+| 4 | refused | accepting (channel 0: both) | why the channel cannot be; on channel 0, why the link ends |
+| 5 | list | connecting | none; the channel is any number not in use, for the answer |
+| 6 | listed | accepting | on that number: what is exported (below) |
+| 7 | challenge | accepting | 32 random bytes, then its Ed25519 public key, 32 bytes |
+| 8 | proof | connecting | its public key, 32 bytes, then the signature, 64 |
+| 9 | from | connecting | `PID PROGRAM`: the program there that opened the channel |
+| 10 | user | connecting | whose that program is there: `NAME`, or `NAME first` for the machine's first user |
+| 11 | can | both, after hello | the side's abilities, words with a space between |
+| 12 | proof-ssh | connecting | as 8; the signature is one of `ssh-keygen -Y sign`'s |
+| 13 | known | accepting | the name it has for the connecting machine; empty: none proved |
+
+**A kind that is not in this table is ignored, whatever it holds.** So is a frame about a channel
+that is not there: the two sides may close it at the same moment.
+
+## 3. A link's life
+
+1. Each side sends **hello** at once, without waiting for the other's, then **can**. The
+   accepting side goes on with **challenge**.
+2. The connecting side answers with **proof**, or proof-ssh. It may send opens and messages
+   before: what needs the proof (a service exported to some machines only; anything, where a
+   machine is open) waits for it, and all that comes after waits behind it, in order. After 5
+   seconds without a proof the machine counts as unknown.
+3. **open**, then **from** and **user**, then messages. No answer comes to an open: a service
+   that is not exported is said by **refused**, and one that is not running, or not this
+   user's to use, by an error in answer to the first message.
+4. **message** carries what goes on a channel between a program and a service on one
+   machine, unchanged: for a request, a string (the protocol's name), an integer (the
+   request's number), the arguments; for its answer, a result. The wire format is
+   `mynos-lib/ocaml/wire.mli`'s; `describe` alone, as a string, asks a service what
+   it does. The bridge refuses with an answer of its own, an error, whatever the mode
+   does not let through (section 5).
+5. A request may wait (a window's next event). The other channels go on: one thread for a
+   channel, or none that blocks. Nothing says that each message has one answer.
+6. **close** from either side frees the channel. The accepting side sends it when the
+   service freed its end. **Many services do so after each answer**: they take one request for a channel
+   (`time`, `clipboard`, the file services), others go on for as long as the caller likes. The
+   description does not say which. So a message may cross a close on its way, and be given to
+   nobody. The number in the close tells: with fewer messages taken than sent, the last ones were not
+   delivered, and may be sent again on a new channel. With as many, or no number, and no
+   answer: it may have been done (7).
+7. **The link falls**: every channel has ended. A request that was sent and not answered may
+   have been done or not. **Nobody sends it again** by themselves: the program is told.
+   The accepting side closes the windows that the link's programs had opened.
+
+The payload of **listed** is a list of triples of strings in the wire format: name, mode (`full`,
+`read-only`, `windows`), summary.
+
+## 4. Who is there
+
+**The accepting side** is known by its SSH host key: the connecting side has it from the
+pairing, and checks it in the login. The same key is in the challenge. If it is not the one it
+knows for that machine, the connecting side sends no proof.
+
+**The connecting side** proves its key to `ipcd` itself, which cannot see who logged in to sshd.
+It signs, with the key that the other has in `/etc/ipc/peers`:
+
+```
+"mynos-ipc-who/1" + the challenge's 32 random bytes + the challenge's key
+```
+
+The other machine's key is in it: a proof given to one machine is worth nothing to another.
+
+- **proof** (8): the Ed25519 signature of those 79 bytes.
+- **proof-ssh** (12), only to a side that said `sshsig`: the Ed25519 signature inside what
+  `ssh-keygen -Y sign -n mynos-ipc-who -f KEY` makes of those 79 bytes, by SHA-512
+  (OpenSSH's PROTOCOL.sshsig; the 64 bytes alone, without its envelope). It is for keys that a program
+  does not hold: with a passphrase, in an agent, on a token.
+
+What the machine then says of its programs, **from** and **user**, is its word: who trusts a
+machine trusts who administers it (`remote-users.md`).
+
+**The pairing** is before any link: each machine has the other's key in its peers. The code
+that a person compares on the two screens is made from the two public keys: the SHA-256 of the smaller,
+then the greater, as bytes; its first three bytes as a number, modulo 1 000 000, in six digits, `042 137`.
+
+## 5. What a side may ask
+
+The accepting side decides, for each request, by its own files; the connecting one cannot
+ask for more. What it can expect:
+
+| | |
+|---|---|
+| a service not in `/etc/ipc/exports` | refused, `not_found: ...` |
+| exported to other machines | an error, `not_allowed: ...` |
+| `read-only`, and the request changes something | an error, `read_only: ...` |
+| `windows` (display/1), and the request is not a window's | an error, `denied: ...` |
+| a window's pixels in shared memory (attach, resize) | an error, `invalid: ...`: attach_copy, put and resize_copy are there for this |
+| a user who is nobody there | an error, `denied: ...` |
+
+An error's first word, before the colon, is for programs; the rest for a person.
+
+## 6. Versions
+
+**The hello says `mynos-ipc/1`, and goes on saying it.** Every `ipcd` there is ends the link at any
+other text; since this document it says why first, by **refused** on channel 0. `mynos-ipc/2` would be a
+protocol that a side of today could not follow even in part. It is the last resort.
+
+**What is new is agreed by abilities.** After its hello each side says in **can** which of the things
+below it understands. A side uses with the other only what the other has said; one that says nothing, an
+`ipcd` from before, has none of them. A word that is not known is ignored. No answer, no
+negotiation: each side knows all it needs from one frame.
+
+| Ability | Who says it | What the other may then do |
+|---|---|---|
+| `sshsig` | accepting | prove the key with proof-ssh |
+| `known` | connecting | be sent **known**, once, when the proof has held, failed or not come |
+
+**What may change** without an ability: a new kind that can be ignored with no harm; a longer text after an
+error's first word; words added at the end of **user** and **from** (who reads them takes the first
+ones); new services, new requests, new modes.
+
+**What may not**, ever, within `mynos-ipc/1`: the frame's form; what kinds 0 to 10 mean and the order
+in section 3; what is signed; the code of the pairing; the answer to a request that is refused being an
+error and not a silence. A kind's number is never used again for something else.
+
+**A new kind that needs an answer, or a change to what one does, takes an ability.** Whoever adds one
+writes it here first, in both tables, with a check in `tests/ipc/link.py`.
+
+## 7. To come
+
+- **A connecting machine that offers services** (Linux's to MyNOS, mynos-r0g0.2). On the same link,
+  which it opened: MyNOS has no login on Linux. It takes an ability (`offers`), a kind that says what
+  is offered, and channels opened by the accepting side, numbered from 2^29 to 2^30 - 1 (the numbers must fit
+  the 31 bits of a 32-bit MyNOS), on which open, message, close, refused, from and user go the other way round.
+  Only for a machine that proved its key; its services are there as `NAME/service`.
+- **WireGuard** as the way there (mynos-o6qh): nothing here depends on SSH but sections 1 and 4's host key.

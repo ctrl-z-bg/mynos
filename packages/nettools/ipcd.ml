@@ -279,7 +279,10 @@ let accept name =
 let k_hello = 0      (* the version: each side's first frame *)
 let k_open = 1       (* a channel to a service: its name *)
 let k_msg = 2        (* a message on a channel, either way *)
-let k_close = 3      (* a channel freed, either way *)
+let k_close = 3      (* a channel freed, either way; from the exporter, with how many of
+                        its messages were taken (4 bytes): one that crossed the close
+                        was not, and may be sent again (many services end a channel
+                        after one answer) *)
 let k_refused = 4    (* exporter: the channel's service cannot be called: why *)
 let k_list = 5       (* importer: what do you export? *)
 let k_listed = 6     (* exporter: the answer, as [listing] *)
@@ -293,6 +296,25 @@ let k_user = 10      (* importer, after an open: "NAME", whose that program is t
 (* what an importer signs: the exporter's nonce and key, so that a proof
    given to one machine is worth nothing to another *)
 let who_message nonce exporter_key = "mynos-ipc-who/1" ^ nonce ^ exporter_key
+
+(* what a side understands beyond mynos-ipc/1 as it was (doc/decisions/ipc-link.md):
+   said once, right after the hello, in words; who does not say it has none of
+   it, and a side uses with the other only what the other said. An older ipcd
+   ignores these frames, as every kind it does not know *)
+let k_can = 11       (* either side, after its hello: "sshsig known ..." *)
+let k_proof_ssh = 12 (* importer, to who said "sshsig": as k_proof, the signature one
+                        of ssh-keygen -Y sign's (a key in an agent, or with a passphrase) *)
+let k_known = 13     (* exporter, to who said "known", once the proof settled: the name
+                        this machine has here, "" if it proved none *)
+let abilities = [ "sshsig"; "known" ]
+
+let words_of payload = List.filter (( <> ) "") (String.split_on_char ' ' payload)
+
+(* what ssh-keygen -Y sign -n mynos-ipc-who signs, for a message (OpenSSH's
+   PROTOCOL.sshsig): its hash, wrapped, so that a signature made for another
+   purpose with the same key is worth nothing here *)
+let sshsig_message m =
+  String.concat "" [ "SSHSIG"; Ssh_wire.str "mynos-ipc-who"; Ssh_wire.str ""; Ssh_wire.str "sha512"; Ssh_wire.str (Sha2.sha512 m) ]
 
 let max_frame = 64 * 1024 * 1024
 
@@ -370,6 +392,14 @@ let frames handle =
       Buffer.add_substring buf s o (len - o)
     end
 
+(* the other side's hello: another version is told why before the link ends (it
+   ended without a word: to a person, a connection that drops) *)
+let other_version l payload =
+  if payload <> version then begin
+    (try send_frame l k_refused 0 ("this side speaks " ^ version) with _ -> ());
+    failwith ("another version: " ^ String.escaped payload)
+  end
+
 (* the reply a caller reads as an error (Ipc's: Error message) *)
 let error_reply m = Wire.to_string (Wire.result Wire.unit Wire.string) (Error m)
 
@@ -425,6 +455,8 @@ type exported = {
   rules : Ipc.description option;      (* read-only, windows: what may pass *)
   mutable drop : bool;                 (* the next message: refused pixels *)
   mutable closed : bool;
+  mutable taken : int;                 (* messages given to the service, or answered here *)
+  mutable handed : int;                (* of those, the ones handed to its helper *)
   mutable creating : bool;             (* a display/1 create sent, its reply awaited *)
   ident : identity;                    (* the link's machine *)
   mutable rpid : int;                  (* the program there: k_from; -1 not said *)
@@ -447,7 +479,8 @@ and way = Direct | As of string | Nobody of string
 (* a program of a user's that makes a link's calls for it: messages of one
    byte, what; four, the link's channel; the rest. To it: "o" SERVICE, "m"
    MESSAGE, "c" (the channel's end); from it: "o" its channel's number, "m"
-   MESSAGE, "x" WHY (no such service for this user), "c" *)
+   MESSAGE, "x" WHY (no such service for this user), "c" and how many messages
+   the service took *)
 and helper = {
   hc : int;                            (* our channel to it *)
   hpid : int;
@@ -568,7 +601,7 @@ let open_export ident service =
       ignore (Mynos.lookup service);
       rules
     with
-    | rules -> Ok { ch = -1; via = None; user = None; way = None; is_open; service; mode; rules; drop = false; closed = false; creating = false;
+    | rules -> Ok { ch = -1; via = None; user = None; way = None; is_open; service; mode; rules; drop = false; closed = false; taken = 0; handed = 0; creating = false;
                     ident; rpid = -1; program = ""; machines }
     | exception e -> Error (Printf.sprintf "not_found: %s: %s" service (message e))
 
@@ -669,13 +702,13 @@ let helper_main port =
   let chans = Hashtbl.create 16 and lock = Mutex.create () in
   let take id = locked lock (fun () ->
       let c = Hashtbl.find_opt chans id in Hashtbl.remove chans id; c) in
-  let rec replies id c =
+  let rec replies id c given =
     match Mynos.recv c with
-    | m -> say 'm' id m; replies id c
+    | m -> say 'm' id m; replies id c given
     | exception Mynos.Error _ ->
       if take id <> None then begin
         (try Mynos.free_channel c with Mynos.Error _ -> ());
-        say 'c' id ""
+        say 'c' id (u32 !given)
       end in
   let rec go () =
     match Mynos.recv up with
@@ -687,15 +720,16 @@ let helper_main port =
        | 'o' ->
          (match Mynos.connect (Mynos.lookup rest) with
           | c ->
-            locked lock (fun () -> Hashtbl.replace chans id c);
+            let given = ref 0 in
+            locked lock (fun () -> Hashtbl.replace chans id (c, given));
             say 'o' id (u32 c);
-            ignore (Thread.create (fun () -> try replies id c with Mynos.Error _ -> ()) ())
+            ignore (Thread.create (fun () -> try replies id c given with Mynos.Error _ -> ()) ())
           | exception e -> say 'x' id (rest ^ ": " ^ message e))
        | 'm' ->
          (match locked lock (fun () -> Hashtbl.find_opt chans id) with
-          | Some c -> (try Mynos.send c rest with Mynos.Error _ -> ())
+          | Some (c, given) -> (try Mynos.send c rest; incr given with Mynos.Error _ -> ())
           | None -> ())
-       | 'c' -> (match take id with Some c -> (try Mynos.free_channel c with Mynos.Error _ -> ()) | None -> ())
+       | 'c' -> (match take id with Some (c, _) -> (try Mynos.free_channel c with Mynos.Error _ -> ()) | None -> ())
        | _ -> ());
       go () in
   go ()
@@ -724,7 +758,7 @@ let ended l chans lock id e =
       not was) in
   if ours then begin
     opened (-1);
-    (try send_frame l k_close id "" with _ -> ());
+    (try send_frame l k_close id (u32 e.taken) with _ -> ());
     channel_freed e;
     let_go id e
   end
@@ -744,6 +778,12 @@ let serve_link (io : Ssh_transport.io) =
       (fun () -> match ident.who with Some (m, _) -> m | None -> "?") in
   let chans = Hashtbl.create 16 and lock = Mutex.create () in
   let nonce = Ssh_wire.random 32 in
+  let theirs = ref [] in               (* the other side's k_can *)
+  (* the proof held, failed or did not come: said to who wants to know *)
+  let settle () =
+    ident.settled <- true;
+    if List.mem "known" !theirs then
+      send_frame l k_known 0 (match ident.who with Some (m, _) -> m | None -> "") in
   let windows = ref [] in              (* display/1's windows opened through the link *)
   let find id = locked lock (fun () -> Hashtbl.find_opt chans id) in
   (* this link's helpers, by user; each one's messages to the link *)
@@ -772,7 +812,10 @@ let serve_link (io : Ssh_transport.io) =
             (* not there for this user: said to every request, and looked for again *)
             channel_freed e; e.ch <- -1; e.via <- None;
             (try send_frame l k_msg id (error_reply ("not_found: " ^ rest)) with _ -> ())
-          | 'c' -> ended l chans lock id e
+          | 'c' ->
+            (* (those it did not give: what it was handed less what it gave) *)
+            if String.length rest = 4 then e.taken <- e.taken - (e.handed - get_u32 rest 0);
+            ended l chans lock id e
           | _ -> ()
       end;
       from_helper user h in
@@ -786,21 +829,22 @@ let serve_link (io : Ssh_transport.io) =
       ignore (Thread.create (fun () -> from_helper user h) ());
       h in
   let handle kind id payload =
-    if kind = k_hello then begin
-      if payload <> version then failwith ("another version: " ^ payload)
-    end else if kind = k_proof then begin
+    if kind = k_hello then other_version l payload
+    else if kind = k_can then theirs := words_of payload
+    else if kind = k_proof || kind = k_proof_ssh then begin
       (* the other machine's key, and its signature of our nonce: it must
          be a key of the peers file, and the signature must hold *)
       if String.length payload = 96 then begin
         let pub = String.sub payload 0 32 and signature = String.sub payload 32 64 in
         match List.find_opt (fun p -> p.Ipc_disc.key = Some pub) (peers ()) with
-        | Some p when Curve25519.verify ~pub (who_message nonce (my_key ()).Ssh_keys.pub) signature ->
+        | Some p when (let m = who_message nonce (my_key ()).Ssh_keys.pub in
+                       Curve25519.verify ~pub (if kind = k_proof_ssh then sshsig_message m else m) signature) ->
           ident.who <- Some (p.Ipc_disc.pname, Ssh_keys.fingerprint pub);
           log ("the link is " ^ p.Ipc_disc.pname ^ "'s")
         | Some _ -> warn "a link's proof does not hold"
         | None -> warn "a link's proof: a key not in the peers file"
       end;
-      ident.settled <- true
+      settle ()
     end else if kind = k_from then begin
       match find id, String.index_opt payload ' ' with
       | Some e, Some i ->
@@ -822,7 +866,7 @@ let serve_link (io : Ssh_transport.io) =
     end else if kind = k_msg then begin
       match find id with
       | None -> ()
-      | Some e when e.drop -> e.drop <- false
+      | Some e when e.drop -> e.drop <- false; e.taken <- e.taken + 1
       | Some e ->
         touch ();
         if e.way = None then e.way <- Some (way_of e);
@@ -835,9 +879,8 @@ let serve_link (io : Ssh_transport.io) =
                         (match e.ident.who with
                          | Some (m, _) -> List.mem m e.machines
                          | None -> false) in
-          if not allowed then
-            send_frame l k_msg id (error_reply ("not_allowed: " ^ e.service
-                                                ^ " is not exported to this machine"))
+          let answer why = e.taken <- e.taken + 1; send_frame l k_msg id (error_reply why) in
+          if not allowed then answer ("not_allowed: " ^ e.service ^ " is not exported to this machine")
           else begin
           (* the service's channel made at the first request that passes
              (a service connected and left without a word may complain) *)
@@ -848,21 +891,25 @@ let serve_link (io : Ssh_transport.io) =
                | ch -> e.ch <- ch; channel_opened e;
                  ignore (Thread.create (fun () -> pump l chans lock windows id e) ())
                | exception ex ->
-                 send_frame l k_msg id (error_reply ("not_found: " ^ e.service ^ ": " ^ message ex)))
+                 answer ("not_found: " ^ e.service ^ ": " ^ message ex))
             | As user ->
               (match let h = helper_of user in to_helper h 'o' id e.service; h with
                | h -> e.via <- Some h
-               | exception ex -> send_frame l k_msg id (error_reply ("denied: " ^ message ex)))
+               | exception ex -> answer ("denied: " ^ message ex))
             | Nobody name ->
               (* (said here too: a file's error is a word, "denied") *)
               nobody_said (match ident.who with Some (m, _) -> m | None -> "a machine") name;
-              send_frame l k_msg id (error_reply (Printf.sprintf
+              answer (Printf.sprintf
                 "denied: there is no user %s on %s (there: user add %s; or ipc open, for this whole machine)"
-                name (my_name ()) name))
+                name (my_name ()) name)
           end;
           if e.ch >= 0 || e.via <> None then begin
             if is_create payload then e.creating <- true;
-            (try match e.via with Some h -> to_helper h 'm' id payload | None -> Mynos.send e.ch payload
+            (try
+               (match e.via with
+                | Some h -> to_helper h 'm' id payload; e.handed <- e.handed + 1
+                | None -> Mynos.send e.ch payload);
+               e.taken <- e.taken + 1
              with Mynos.Error _ -> ())
           end
           end
@@ -873,6 +920,7 @@ let serve_link (io : Ssh_transport.io) =
              && (try let r = Wire.reader payload in
                    Wire.read r Wire.string = "display/1"
                  with _ -> false) then e.drop <- true;
+          e.taken <- e.taken + 1;
           send_frame l k_msg id (error_reply why)
     end else if kind = k_close then begin
       match locked lock (fun () ->
@@ -915,14 +963,14 @@ let serve_link (io : Ssh_transport.io) =
         Thread.delay (max 0.0 (ident.since +. proof_time -. Unix.gettimeofday ()));
         try locked hlock (fun () ->
             if not ident.settled then begin
-              ident.settled <- true;
               warn "a link's proof did not come";
+              settle ();
               flush ()
             end)
         with e -> log ("link: " ^ message e); io.close ()) ()) in
   let dispatch kind id payload =
     locked hlock (fun () ->
-        if kind = k_proof then begin handle kind id payload; flush () end
+        if kind = k_proof || kind = k_proof_ssh then begin handle kind id payload; flush () end
         else if not (Queue.is_empty held) then Queue.push (kind, id, payload) held
         else if needs_proof kind id then begin
           Queue.push (kind, id, payload) held; settle_later ()
@@ -930,6 +978,7 @@ let serve_link (io : Ssh_transport.io) =
   let feed = frames (counted l dispatch) in
   (try
      send_frame l k_hello 0 version;
+     send_frame l k_can 0 (String.concat " " abilities);
      ident.since <- Unix.gettimeofday ();
      send_frame l k_challenge 0 (nonce ^ (my_key ()).Ssh_keys.pub);
      let rec go () = match io.read () with "" -> () | d -> feed d; go () in
@@ -1024,9 +1073,8 @@ let remember_window pid machine service w =
     locked lock (fun () -> remote_windows := (pid, machine, service, w) :: !remote_windows)
 
 let handle_import machine c kind id payload =
-  if kind = k_hello then begin
-    if payload <> version then failwith ("another version: " ^ payload)
-  end else if kind = k_challenge then begin
+  if kind = k_hello then other_version c.link payload
+  else if kind = k_challenge then begin
     (* the other machine asks who we are: our key's signature of its
        nonce and key, if that key is the one we know for it (a key we do
        not know for it: no proof; its services see us as unknown) *)
@@ -1149,6 +1197,7 @@ let conn_of machine =
                          raise (Ssh_transport.Disconnected "the channel closed")) in
           let c = { link; clients = Hashtbl.create 16; lists = Hashtbl.create 2; up = true } in
           send_frame link k_hello 0 version;
+          send_frame link k_can 0 (String.concat " " abilities);
           let feed = frames (counted link (handle_import machine c)) in
           ignore (Thread.create (fun () ->
               let why = match Ssh_client.run s ~output:feed ~errors:ignore with

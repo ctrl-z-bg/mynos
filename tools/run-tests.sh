@@ -11,7 +11,8 @@
 #   d  the graphical session: its windows, the recorder, Files, the Tour
 #   e  the network, then the whole system driven by the keyboard, in four
 #      parts that boot at once: e the shell, the toplevel and the editors;
-#   f  the agent, services, httpd, stdio; g packages, sound and media;
+#   f  the agent, services, httpd, stdio, the bridge's protocol from the host;
+#      g packages, sound and media;
 #      h Ctrl-C, fatfs coming back, the disk's reads, the serial terminal,
 #      then two machines finding and pairing each other (ipcd)
 #   i  the graphical session again: Graphics, keys, resizing, Packages,
@@ -255,6 +256,14 @@ if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
     echo "users: $two_n tests at a time" >> "$part"
     for t in $users_tests; do cat "$tmp/${t%:*}-fat" "$tmp/${t%:*}-ext2" >> "$part"; done
 else echo "users: NOT RUN: no packages built, or no ssh" >> "$part"; fi
+}
+
+sec_ipclink() {
+# the bridge's protocol spoken from the host, through its own ssh, with none of
+# MyNOS's code (mynos-r0g0.2, tests/ipc/link.py, doc/decisions/ipc-link.md)
+if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
+    USERS_PORT=47450 timeout $((200 * slow)) python3 tests/ipc/link.py >> "$part" 2>&1 || true
+else echo "ipclink: NOT RUN: no packages built, or no ssh" >> "$part"; fi
 }
 
 sec_pkgbig() {
@@ -3972,7 +3981,7 @@ for lane in ${LANES:-$lanes_all}; do
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
-            f) timed sec_seventh_b; [ "${ARCH:-i386}" != x86_64 ] || timed sec_sdl3 ;;
+            f) timed sec_seventh_b; timed sec_ipclink; [ "${ARCH:-i386}" != x86_64 ] || timed sec_sdl3 ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
             k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
@@ -4156,6 +4165,9 @@ for d in FAT ext2; do                     # archives of any size (mynos-7wqy.44)
     expect "pkgbig: $d: done, 0 failed"
     grep -a "^pkgbig: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
 done
+of f
+expect "ipclink: done, 0 failed"           # the bridge from outside (mynos-r0g0.2)
+grep -a "^ipclink: .*FAIL" "$log" 2>/dev/null | head -5 || true
 of l
 if [ -n "$homes_ok" ]; then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
 else bad "no new /home/user in the code (tools/check-homes.sh)"; grep -a -A9 '^check-homes.sh: ' "$log" | head -10 || true; fi
