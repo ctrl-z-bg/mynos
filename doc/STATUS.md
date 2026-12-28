@@ -5913,3 +5913,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `~/agents/task-N` (mynos-t6ra.14, doc/decisions/users.md); those from other machines stay with
   the user whose agentd it is. Two users' agents work at once: their tasks shared `/tmp/task-1`,
   and the second one's commands did not run. tests/users/tasks.py, i386, FAT and ext2.
+- **2026-12-28** — (branch `two-faster`) The users' tests are a lane of the suite's own, `l`, the
+  longest first and up to 8 at a time (`USERS_AT_ONCE`; 3 on a PC): 287 s for 699 on the i386
+  with KVM, 737 for 1813 on AArch64 (mynos-dp1l, super6k). The tests themselves wait as before.

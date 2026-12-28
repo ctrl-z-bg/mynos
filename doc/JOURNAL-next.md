@@ -6303,3 +6303,24 @@ refused every request, `"max_tokens":nan`: QEMU's i386 again (mynos-tslc).
 
 **Lesson.** A name in a folder that all share needs its user in it. And a check looks for what
 only the result can say.
+
+## 2026-12-28 — The suite's longest section was waiting (mynos-dp1l)
+
+**Symptom.** `sec_two`, the tests of the users, took 699 s of the 1133 of the suite's longest
+lane (i386, KVM), and 1813 of 2442 on AArch64.
+
+**Diagnosis.** A profiler round `time.sleep` and `subprocess.run` (a sitecustomize.py): 1949 s of
+tests one after the other, of which some 1030 in the tests' own sleeps and polling, 260 of keys
+typed, 240 of ssh, 115 of boots. The machine's load was under 1.
+
+**Repair.** No wait was touched, as each one shortened may fail now and then. The tests run
+8 at a time where the machine is large, the longest first (the last to start is a short one), in a
+lane of their own: 287 s, and 737 on AArch64, where sixteen emulated machines ran beside
+lane k. In the whole suite's load: not tried yet.
+
+**Found on the way.** The tests worked out their second ports with formulas that met with
+more of them at once (a page served at another test's ssh port), and some were past 47999, out of
+the range that the container keeps for them. Now each test and disk has ten in a row.
+
+**Lesson.** Before making a slow thing faster, look whether it works or waits: what waits can be
+done side by side.

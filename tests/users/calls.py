@@ -18,7 +18,7 @@ class Page(http.server.BaseHTTPRequestHandler):
         said.append((time.time(), self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()))
         self.send_response(204); self.end_headers()
     def log_message(self, *a): pass
-web = 47350 + port - 47260
+web = port + 5
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", web), Page); threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 with tarfile.open(sorted(glob.glob("tmp/packages/packages/ariadne-*.tar"))[-1]) as t:

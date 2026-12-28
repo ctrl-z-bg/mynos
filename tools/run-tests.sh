@@ -3,7 +3,7 @@
 # to COM2) and check the expected output. Build first with tools/build-all.sh.
 #
 # Usage: tools/run-tests.sh            exit status 0 if all checks pass
-# The boots run in nine lanes at once (about 5 minutes in all):
+# The boots run in lanes at once (about 10 minutes in all):
 #   a  the first boots: bytecode, effects, the ATA disk, FAT, domains
 #   b  the library, files, the kernel stress test, spawning, the console,
 #      Ariadne's core, typed IPC between machines (nettools' ipcd)
@@ -16,13 +16,17 @@
 #      then two machines finding and pairing each other (ipcd)
 #   i  the graphical session again: Graphics, keys, resizing, Packages,
 #      Text, Studio
-#   k  ext2 disks, WireGuard, pkg over SSH, two Game Boys
+#   k  ext2 disks, archives of any size, WireGuard, pkg over SSH, two Game
+#      Boys
+#   l  two users on one system (tests/users), several tests at a time
 #   j  (AArch64) a Raspberry Pi 3: its UART, SD card, screen, power off;
 #      a Pi 4: its GIC-400, SD card, power off; the USB (xHCI) on virt
 # Environment: WAIT seconds to let the system run (default 10); SHOTS a
 # directory where the graphical session's screens are kept; LANES the
-# lanes to run (default "a b c d e f g h i k", and j on AArch64): the checks
+# lanes to run (default "a b c d e f g h i k l", and j on AArch64): the checks
 # of the others that find nothing say "skip", and do not count;
+# USERS_AT_ONCE how many of lane l's tests run at a time (3 to 8, by the
+# machine);
 # KEEP keeps the temporary files (logs, screens) and says where;
 # EXT2DISK=1 the system's disk an ext2 one wherever it is a FAT one (the
 # sticks, and lane a's FAT checks, as they are;
@@ -79,7 +83,7 @@ esac
 # AArch64: a Raspberry Pi 3 too (lane j), if its kernel is built
 raspi=
 [ "${ARCH:-i386}" = aarch64 ] && [ -f build/aarch64/kernel8.img ] && raspi=yes
-lanes_all="a b c d e f g h i k${raspi:+ j}"
+lanes_all="a b c d e f g h i k l${raspi:+ j}"
 # the host's ports the suite's servers take (net-peer.py's, QEMU's
 # forwards: 47000-47999 on 127.0.0.1) free, else no check can be trusted:
 # another suite runs here, or a stopped one's servers were left behind and
@@ -204,38 +208,60 @@ if [ -f tests/users/ramdisk.dsk ]; then
 fi
 }
 
+# the tests of the users (tests/users/NAME.py), the longest first: they are
+# taken in this order, several at a time; the lane lasts the first one at least.
+# The seconds beside them (i386 with KVM, 2026-12-28; mostly waits: the
+# processors are idle) say where a new one goes
+users_tests="switch:294 calls:245 window:225 power:212 lock:174 doors:144
+    openings:116 video:102 modes:88 two:85 desks:73 first:54 nodisk:40
+    machines:27 convert:25 tasks:24 switches:21"
+# how many at a time: 3, more on a large machine, 8 at most. One is two
+# machines (FAT, ext2) of 512 MB or 1 GB each: 12 processors and 4 GB
+# free for each. USERS_AT_ONCE=N says it by hand (8 at most: the ports)
+users_at_once() {
+    n=${USERS_AT_ONCE:-}
+    if [ -z "$n" ]; then
+        n=$(($(nproc) / 12))
+        m=$(($(sed -n 's/^MemAvailable: *\([0-9]*\) kB$/\1/p' /proc/meminfo) / 4194304))
+        [ "$m" -ge "$n" ] || n=$m
+        [ "$n" -ge 3 ] || n=3
+    fi
+    [ "$n" -le 8 ] || n=8
+    echo "$n"
+}
+
 sec_two() {
 # two users on one system, through its ssh, each trying what is the other's
 # (mynos-t6ra, tests/users/two.py), and what is the system's (doors.py), and
-# the users of two machines that trust each other (machines.py): on a
-# FAT disk and on an ext2 one, two machines at a time
+# the users of two machines that trust each other (machines.py): each on a
+# FAT disk and on an ext2 one, side by side, users_at_once of them at a time
 homes_ok=
 if homes=$(tools/check-homes.sh); then homes_ok=yes; else echo "check-homes.sh: $homes" >> "$part"; fi
 if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
-    # (three tests at a time, each on both disks, each with ports of its own: one
-    # after the other they took 54 minutes on AArch64)
     two_done="$tmp/two-taken"; mkdir -p "$two_done"
     two_worker() {   # PORT: the next test nobody has taken, till there is none
-        for t in switch calls lock window desks two doors machines openings video modes convert power switches tasks first nodisk; do
+        for t in $users_tests; do
+            t=${t%:*}
             mkdir "$two_done/$t" 2>/dev/null || continue
             USERS_PORT=$1 EXT2= timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-fat" 2>&1 & t1=$!
             USERS_PORT=$(($1 + 10)) EXT2=1 timeout $((420 * slow)) python3 tests/users/$t.py > "$tmp/$t-ext2" 2>&1 & t2=$!
             wait $t1 $t2 || true
         done
     }
-    two_worker 47260 & w1=$!; two_worker 47280 & w2=$!; two_worker 47300 & w3=$!
-    wait $w1 $w2 $w3 || true
-    for t in switch calls lock window desks two doors machines openings video modes convert power switches tasks first nodisk; do
-        cat "$tmp/$t-fat" "$tmp/$t-ext2" >> "$part"
-    done
+    # (ten ports each test: 47260 to 47419, and sec_pkgbig's after them)
+    two_n=$(users_at_once); two_pids=; i=0
+    while [ $i -lt "$two_n" ]; do two_worker $((47260 + i * 20)) & two_pids="$two_pids $!"; i=$((i + 1)); done
+    for p in $two_pids; do wait "$p" || true; done
+    echo "users: $two_n tests at a time" >> "$part"
+    for t in $users_tests; do cat "$tmp/${t%:*}-fat" "$tmp/${t%:*}-ext2" >> "$part"; done
 else echo "users: NOT RUN: no packages built, or no ssh" >> "$part"; fi
 }
 
 sec_pkgbig() {
 # pkg and archives over 16 MB, damaged, cut short, interrupted (mynos-7wqy.44,
 # tests/pkgbig/run.py), on a FAT disk and on an ext2 one, side by side
-USERS_PORT=47320 EXT2= timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-fat" 2>&1 & t1=$!
-USERS_PORT=47330 EXT2=1 timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-ext2" 2>&1 & t2=$!
+USERS_PORT=47420 EXT2= timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-fat" 2>&1 & t1=$!
+USERS_PORT=47430 EXT2=1 timeout $((900 * slow)) python3 tests/pkgbig/run.py > "$tmp/pkgbig-ext2" 2>&1 & t2=$!
 wait $t1 $t2 || true
 cat "$tmp/pkgbig-fat" "$tmp/pkgbig-ext2" >> "$part"
 }
@@ -3861,7 +3887,8 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_two; timed sec_pkgbig; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_pkgbig; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            l) timed sec_two ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -3888,8 +3915,8 @@ of=
 bad() {
     # (without its lane said, it counts: a failure is never hidden)
     case "$of: ${LANES:-$lanes_all} " in
-        [a-k]:*" $of "*|:*) printf 'FAIL  %s\n' "$1"; fail=1 ;;
-        [a-k]:*) printf 'skip  %s (lane %s)\n' "$1" "$of" ;;
+        [a-l]:*" $of "*|:*) printf 'FAIL  %s\n' "$1"; fail=1 ;;
+        [a-l]:*) printf 'skip  %s (lane %s)\n' "$1" "$of" ;;
         *) printf 'FAIL  %s (of %s: no such lane)\n' "$1" "$of"; fail=1 ;;
     esac
 }
@@ -4033,30 +4060,15 @@ if [ -f tests/users/ramdisk.dsk ]; then
     expect "identity: all checks passed"   # whose a process is (mynos-t6ra.1)
 fi
 of k
-if [ -n "$homes_ok" ]; then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
-else bad "no new /home/user in the code (tools/check-homes.sh)"; grep -a -A9 '^check-homes.sh: ' "$log" | head -10 || true; fi
 for d in FAT ext2; do                     # archives of any size (mynos-7wqy.44)
     expect "pkgbig: $d: done, 0 failed"
     grep -a "^pkgbig: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
 done
+of l
+if [ -n "$homes_ok" ]; then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
+else bad "no new /home/user in the code (tools/check-homes.sh)"; grep -a -A9 '^check-homes.sh: ' "$log" | head -10 || true; fi
 for d in FAT ext2; do                     # two users on one system (mynos-t6ra)
-    expect "users: $d: two: done, 0 failed"
-    expect "users: $d: doors: done, 0 failed"
-    expect "users: $d: openings: done, 0 failed"
-    expect "users: $d: machines: done, 0 failed"
-    expect "users: $d: video: done, 0 failed"
-    expect "users: $d: modes: done, 0 failed"
-    expect "users: $d: convert: done, 0 failed"
-    expect "users: $d: power: done, 0 failed"
-    expect "users: $d: switches: done, 0 failed"
-    expect "users: $d: tasks: done, 0 failed"
-    expect "users: $d: desks: done, 0 failed"
-    expect "users: $d: first: done, 0 failed"
-    expect "users: $d: nodisk: done, 0 failed"
-    expect "users: $d: switch: done, 0 failed"
-    expect "users: $d: lock: done, 0 failed"
-    expect "users: $d: window: done, 0 failed"
-    expect "users: $d: calls: done, 0 failed"
+    for t in $users_tests; do expect "users: $d: ${t%:*}: done, 0 failed"; done
     grep -a "^users: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
 done
 if [ -f tests/mounts/ramdisk.dsk ]; then
@@ -4726,7 +4738,7 @@ PY
     expect "fsdirect: no disk"                         # confined (mynos-belk)
     expect "fsdirect: the disk's sectors: denied"      # and by the driver (mynos-bn4n)
     # nor to a user's program that is not confined, an administrator's neither
-    # (mynos-t6ra.2); with sudo they are read: tests/users/doors.py (lane k)
+    # (mynos-t6ra.2); with sudo they are read: tests/users/doors.py (lane l)
     if expect_count "fsdirect: the disk's sectors: denied" 2; then echo "ok    fsdirect: the disk's sectors: refused to all but the system"
     else bad "fsdirect: the disk's sectors: refused to all but the system"; fi
     # what a fence has, and what it has not (mynos-belk)
