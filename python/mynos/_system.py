@@ -280,6 +280,18 @@ class System:
         self._served.append(s)
         return s
 
+    @property
+    def system(self):
+        """The machine's processes, services, users and log (mynos._admin)."""
+        from ._admin import Machine
+        return Machine(self)
+
+    def trace(self, seconds=None):
+        """A recording of this machine (mynos.trace's): the kernel's here,
+        another machine's traced (its service "trace") through mynos.connect."""
+        from ._trace import Recorder
+        return Recorder(self, seconds)
+
     def close(self):
         for s in self._served:
             s.close()

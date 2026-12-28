@@ -18,6 +18,18 @@ class Kv:
 mynos.serve("kv", Kv())      # mynos.service("kv").get("a"), from any program
 ```
 
+What the machine's parts say to each other, and the machine itself:
+
+```python
+with mynos.trace() as t:
+    net.config()
+for c in t.calls():
+    print(c.client, "->", c.service, c.request, c.ms)
+t.save("/tmp/net.trace")     # trace calls /tmp/net.trace
+
+mynos.system.processes(); mynos.system.services(); mynos.system.log("netd", 10)
+```
+
 From a terminal: `python3.13 -m mynos` (the services), `python3.13 -m mynos
 net` (its requests), `python3.13 -m mynos net resolve example.com`,
 `python3.13 -m mynos stubs` (.pyi files for editors).

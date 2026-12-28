@@ -60,6 +60,23 @@ def _bad(t, where):
                     "list[T], tuple[...], T | None, an Enum, a NamedTuple or a dataclass)" % (where, t))
 
 
+def _hints_of(f):
+    """A method's annotations. On Python 3.14 they are evaluated late, in
+    the class's scope: a method called list hides the builtin from every
+    "list[str]" of the class; then they are read as text and evaluated in
+    the module's scope, where list is Python's."""
+    try:
+        return typing.get_type_hints(f)
+    except Exception:
+        try:
+            import annotationlib
+        except ImportError:
+            raise
+        texts = annotationlib.get_annotations(f, format=annotationlib.Format.STRING)
+        scope = dict(vars(__import__("builtins")), **getattr(f, "__globals__", {}))
+        return {k: eval(v, scope) for k, v in texts.items()}
+
+
 _hints = {}
 
 
@@ -131,14 +148,17 @@ def _of_wire(t, v):
 
 FIRST_WAIT = 1.0      # (seconds a new channel's first request may take, as Ipc's)
 NEXT_WAIT = 300.0     # (and the next one, for a client that keeps a session)
-WORKERS = 16          # (requests served at once by default; the others wait their turn)
+WORKERS = 16          # (requests at work at once by default; the others wait their turn)
 
 
 class Served:
     """A service of Python's, being served (System.serve's result):
-    close() ends it. At most `workers` channels are served at once (the
-    others wait in a queue); a channel whose first request does not come in
-    FIRST_WAIT, or the next in NEXT_WAIT, is freed."""
+    close() ends it. Each channel has a thread (kept for the next channel
+    when it ends), and at most `workers` requests are at work at once, the
+    others waiting their turn: what is counted is the requests, not the
+    channels, so that clients that keep a session open and idle hold no
+    one's turn (agent1's case). A channel whose first request does not come
+    in FIRST_WAIT, or the next in NEXT_WAIT, is freed."""
 
     def __init__(self, transport, name, obj, protocol=None, open=False, workers=WORKERS):
         self.name, self.obj = name, obj
@@ -156,10 +176,14 @@ class Served:
         for n in names:
             f = getattr(obj, n)
             try:
-                hints = typing.get_type_hints(f)
+                hints = _hints_of(f)
             except Exception as e:
                 raise TypeError("%s.%s: its annotations: %s" % (name, n, e)) from None
-            sig = inspect.signature(f)
+            try:
+                sig = inspect.signature(f)
+            except Exception:           # (3.14's late annotations, as above: only the names are wanted)
+                import annotationlib
+                sig = inspect.signature(f, annotation_format=annotationlib.Format.STRING)
             ps = [p for p in sig.parameters.values() if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
             if len(ps) != len(sig.parameters):
                 raise TypeError("%s.%s: *args, **kwargs and keyword-only arguments cannot be served" % (name, n))
@@ -188,12 +212,12 @@ class Served:
         # (a channel for each call, as the core's clients make them: served
         # by threads kept for the next ones, a new one only when all are busy)
         self._queue = queue.SimpleQueue()
-        # (each channel accepted goes to a free worker, or to a new one under
-        # the limit, or waits: backlog; a worker done takes the backlog first)
+        # (each channel accepted goes to a free thread, or to a new one)
         self._free = 0
-        self._backlog = 0
-        self._workers = 0
+        self._threads = 0
         self.workers = max(1, int(workers))
+        self._turn = threading.BoundedSemaphore(self.workers)
+        self.busy = 0                       # (requests at work now)
         self._closed = False
         self.thread = threading.Thread(target=self._accept, name="mynos.serve " + name, daemon=True)
         self.thread.start()
@@ -218,14 +242,11 @@ class Served:
                 continue
             with self._lock:
                 self._sessions.add(ch)
-                start = False
-                if self._free > 0:
-                    self._free -= 1
-                elif self._workers < self.workers:
-                    self._workers += 1
-                    start = True
+                start = self._free == 0
+                if start:
+                    self._threads += 1
                 else:
-                    self._backlog += 1
+                    self._free -= 1
             self._queue.put((ch, who))
             if start:
                 threading.Thread(target=self._worker, name="mynos.serve " + self.name, daemon=True).start()
@@ -239,10 +260,7 @@ class Served:
                 return
             self._session(*job)
             with self._lock:
-                if self._backlog > 0:
-                    self._backlog -= 1
-                else:
-                    self._free += 1
+                self._free += 1
 
     def _error(self, m):
         w = _wire.Writer()
@@ -295,8 +313,16 @@ class Served:
                 except (Closed, Expired):
                     return
                 wait = NEXT_WAIT
+                with self._turn:            # (at most `workers` requests at work)
+                    with self._lock:
+                        self.busy += 1
+                    try:
+                        reply = self.answer(msg, who)
+                    finally:
+                        with self._lock:
+                            self.busy -= 1
                 try:
-                    ch.send(self.answer(msg, who))
+                    ch.send(reply)
                 except Closed:
                     return
         except Error as e:

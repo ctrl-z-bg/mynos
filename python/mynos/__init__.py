@@ -66,6 +66,43 @@ def serve(name, obj, protocol=None, open=False, to=None, workers=None):
     return here().serve(name, obj, protocol=protocol, open=open, to=to, workers=workers)
 
 
+def trace(seconds=None):
+    """Record what this machine's programs and services say to each other
+    (the kernel's recorder; an administrator's has everybody's, another
+    user's its own programs'): a context manager, the Recording within.
+
+        with mynos.trace() as t:
+            ...
+        for c in t.calls(): print(c.client, "->", c.service, c.request, c.ms)
+        t.save("/tmp/x.trace")                 # trace calls /tmp/x.trace
+
+    trace.load(path) reads one back; trace.mark(label) labels this moment
+    of a recording that is on. Another machine's: mynos.connect(m).trace()."""
+    from ._trace import Recorder
+    return Recorder(here(), seconds)
+
+
+def _load(path):
+    from ._trace import load
+    return load(path)
+
+
+def _mark(label):
+    here().transport.trace("mark", label)
+
+
+trace.load = _load
+trace.mark = _mark
+
+
+def __getattr__(name):
+    """mynos.system: this machine's processes, services, users and log
+    (here().system), made at its first use."""
+    if name == "system":
+        return here().system
+    raise AttributeError("module 'mynos' has no attribute %r" % name)
+
+
 def connect(machine, host=None, port=None, user=None, key=None, options=(), timeout=30.0):
     """Another machine's services, as a System with these same functions,
     through ssh and its ipcd (mynos-r0g0.2): machine its name, as `ipc

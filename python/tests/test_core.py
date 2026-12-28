@@ -279,11 +279,29 @@ class Serving(unittest.TestCase):
         for th in ths:
             th.start()
         time.sleep(0.5)
-        self.assertEqual((srv._workers, srv._backlog), (2, 1))    # (two at work, the third waits)
+        self.assertEqual(srv.busy, 2)          # (two at work, the third waits its turn)
         Kv.gate.set()
         for th in ths:
             th.join(10)
         self.assertEqual(sorted(out), ["0", "1", "2"])
+        sy.close()
+
+    def test_idle_sessions_hold_no_turn(self):
+        # (agent1's case: clients that keep a channel open and idle; with
+        # workers=1, one more client's call is not kept waiting)
+        t = LoopTransport()
+        sy = mynos.System(t)
+        sy.serve("kv", Kv(), workers=1)
+        s = sy.service("kv", timeout=3)
+        idle = []
+        for _ in range(3):                     # (a session, one call, then idle)
+            ch = t.connect("kv")
+            ch.send(_wire.encode(("tuple", [("string",), ("int",)]), ("kv/1", 2)))   # (keys)
+            ch.recv(3)
+            idle.append(ch)
+        self.assertEqual(s.keys(), [])          # (in time: no Expired)
+        for ch in idle:
+            ch.close()
         sy.close()
 
     def test_accept_goes_on(self):
@@ -296,6 +314,84 @@ class Serving(unittest.TestCase):
             with self.assertRaises(mynos.Lost):      # (those two clients: their channels gone)
                 s.keys()
         self.assertEqual(s.keys(), [])               # (the service goes on)
+        sy.close()
+
+
+class Trace(unittest.TestCase):
+    """A recording made up: sh(14) calls fatfs(7) on channel 40, fatfs
+    meanwhile calls ata0(6) on channel 41; a mark."""
+
+    def recording(self):
+        import struct
+        from mynos import _trace as T
+
+        def ev(seq, us, kind, pid, peer=0, ch=0, size=0, data=b""):
+            return struct.pack("<IIIHHiiiIiH2x56s", seq, us * 1000, 0, kind, pid, 0, peer, ch, size, 0, len(data), data.ljust(56, b"\0"))
+        req = _wire.Writer(); req.string("fs/1"); req.int(2); req.string("a.txt")
+        blk = _wire.Writer(); blk.string("block/1"); blk.int(0); blk.int(2061)
+        ok = _wire.Writer(); ok.int(0); ok.int(3)
+        err = _wire.Writer(); err.int(1); err.string("no")
+        raw = b"".join([ev(1, 0, 1, 14, data=b"sh"), ev(2, 0, 1, 7, data=b"fatfs"), ev(3, 0, 1, 6, data=b"ata0"),
+                        ev(4, 1, 4, 14, 7, 40), ev(5, 2, 5, 14, 7, 40, 12, req.bytes()), ev(6, 3, 6, 7, 14, 40, 12),
+                        ev(7, 4, 4, 7, 6, 41), ev(8, 5, 5, 7, 6, 41, 9, blk.bytes()), ev(9, 6, 6, 6, 7, 41, 9),
+                        ev(10, 8, 5, 6, 7, 41, 3, err.bytes()), ev(11, 9, 6, 7, 6, 41, 3),
+                        ev(12, 10, 5, 7, 14, 40, 2, ok.bytes()), ev(13, 11, 6, 14, 7, 40, 2), ev(14, 12, 9, 14, data=b"done")])
+        r = T.Recording(raw, 1000.0)            # (1000 kHz: a thousand ticks a millisecond)
+        r._registered = [("fatfs", 7), ("ata0", 6)]
+        return r, T
+
+    def test_calls(self):
+        r, T = self.recording()
+        cs = r.calls()
+        self.assertEqual([(c.client, c.service, c.request, c.reply, c.depth) for c in cs],
+                         [("sh(14)", "fatfs", "fs/1 #2", "Ok", 0), ("fatfs(7)", "ata0", "block/1 #0", "Error: no", 1)])
+        self.assertAlmostEqual(cs[0].ms, 9.0)        # (us * 1000 ticks at 1000 kHz: ms)
+        self.assertEqual([m[2] for m in r.marks()], ["done"])
+        self.assertEqual([row[:3] for row in r.measure()], [("fatfs", "fs/1 #2", 1), ("ata0", "block/1 #0", 1)])
+
+    def test_file(self):
+        import tempfile
+        r, T = self.recording()
+        with tempfile.TemporaryDirectory() as d:
+            r.save(d + "/x.trace")
+            b = open(d + "/x.trace", "rb").read()
+            self.assertEqual(b[:8], b"MYNOSTR1")
+            r2 = T.load(d + "/x.trace")
+            self.assertEqual((len(r2.events), r2.khz, r2.raw), (14, 1000.0, r.raw))
+            open(d + "/y", "wb").write(b"nothing")
+            with self.assertRaises(mynos.Error):
+                T.load(d + "/y")
+
+
+class Admin(unittest.TestCase):
+    """mynos.system over the services, made up here."""
+
+    def test_wrappers(self):
+        class Supervisor:
+            # (a method called list: on Python 3.14 it hides the builtin in
+            # the class's late annotations; _serve reads them as text then)
+            def list(self) -> list[str]:
+                return ["netd", "fatfs"]
+
+            def start(self, name: str) -> str:
+                return "started " + name
+
+        class Svclog:
+            def lines(self, name: str, n: int) -> list[str]:
+                return ["%s %d" % (name, n)]
+
+            def names(self) -> list[str]:
+                return ["netd"]
+        sy = mynos.System(LoopTransport())
+        sy.serve("supervisor", Supervisor(), protocol="supervisor/1")
+        sy.serve("svclog", Svclog(), protocol="svclog/1")
+        m = sy.system
+        self.assertEqual(m.services(), ["netd", "fatfs"])
+        self.assertEqual(m.start("netd"), "started netd")
+        self.assertEqual(m.log("netd", 3), ["netd 3"])
+        self.assertEqual(m.logged(), ["netd"])
+        with self.assertRaises(mynos.Error):
+            m.processes()                   # (the kernel's list: here only)
         sy.close()
 
 
@@ -344,6 +440,18 @@ class Names(unittest.TestCase):
 
 
 class Wire(unittest.TestCase):
+    def test_flat_records(self):
+        # (OCaml's record of five fields: a pair of a triple and a pair)
+        sh = ("tuple", [("tuple", [("named", "name", ("string",)), ("named", "command", ("string",)),
+                                   ("named", "package", ("string",))]),
+                        ("tuple", [("named", "pid", ("int",)), ("named", "state", ("string",))])])
+        v = _wire.decode(sh, _wire.encode(sh, (("netd", "netd", ""), (21, "running"))))
+        self.assertEqual((v.name, v.pid, len(v)), ("netd", 21, 5))
+        self.assertEqual(_wire.decode(sh, _wire.encode(sh, v)), v)
+        self.assertEqual(_wire.decode(sh, _wire.encode(sh, v._asdict())), v)
+        mixed = ("tuple", [("string",), ("tuple", [("named", "a", ("int",))])])
+        self.assertEqual(_wire.decode(mixed, _wire.encode(mixed, ("x", (1,)))), ("x", (1,)))
+
     def test_round_trip(self):
         tree = ("rec", "t", ("variant", [(0, "leaf", ("unit",)), (1, "node", ("list", ("var", "t")))]))
         for s, v in [(("int",), -(2 ** 62)), (("string",), "é"), (("float",), -0.5), (("list", ("bool",)), [True, False]),

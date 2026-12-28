@@ -5998,3 +5998,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   mixed with the published 1.23 by hand, both ways. i386, KVM.
 - **2026-12-28** — (branch `pymynos-remote`) ipcd: a channel cut because its line is full gives nothing to its service
   after the count of the messages taken was said (tests/ipc/link.py, a busy service, by the bridge and through a user's helper).
+- **2026-12-28** — Python library, step 3 (mynos-r0g0.3): `mynos.trace()` (the kernel's recorder here,
+  traced's trace/1 elsewhere: the events, the calls rebuilt and named from the services'
+  descriptions, measures, marks, the MYNOSTR1 file the trace program reads) and `mynos.system`
+  (processes, kill, supervisor's services, users, the services' log); records of more than three
+  fields read flat. On MyNOS x86-64: net.config's call recorded as "net/1 config", 0.039 ms.
