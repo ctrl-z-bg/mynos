@@ -58,6 +58,7 @@ for a in "$@"; do
     else file=$name-$version-$arch-$(printf %.12s "$hash").tgz; fi
     cp "$a" "$out/pkgsrc/$file"
     size=$(stat -c %s "$a")
+    room=$(tools/pkg-room.sh "$a")
     if [ "$arch" = "$sumarch" ]; then
         mkdir -p "$t/sum"
         {
@@ -71,8 +72,8 @@ for a in "$@"; do
         } > "$t/sum/$name"
     fi
     mkdir -p "$t/by/$name"
-    printf '       "%s": {"url": "%s", "size": %s, "blake2b-256": "%s", "compression": "gzip"}' \
-        "$arch" "$(json "$url$file")" "$size" "$hash" > "$t/by/$name/$arch"
+    printf '       "%s": {"url": "%s", "size": %s, %s, "blake2b-256": "%s", "compression": "gzip"}' \
+        "$arch" "$(json "$url$file")" "$size" "$room" "$hash" > "$t/by/$name/$arch"
     printf '    {"name": "%s", "version": "%s", "description": "%s",\n     "license": "%s", "kind": "pkgsrc", "mynos": "", "category": "%s", "pkgsrc_category": "%s",\n     "generation": "%s", "min_mynos": "",\n     "depends": [%s], "programs": [%s],\n     "archives": {\n' \
         "$(json "$name")" "$(json "$version")" "$(json "$comment")" "$(json "$license")" "${cats% *}" "${cats#* }" \
         "$generation" "$(jlist "$deps")" "$(jlist "$progs")" > "$t/by/$name/.head"

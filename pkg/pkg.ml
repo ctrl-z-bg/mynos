@@ -114,15 +114,6 @@ let copy_file src path =
             | n -> output oc piece 0 n; go () in
           go ()))
 
-(* the space free on the disk of a folder, in KB; none said: None *)
-let free_kb dir =
-  match
-    let service, _, _ = Mount.call (Mount.Resolve dir) in
-    Fs.call (Fs.connect service) Fs.Space
-  with
-  | _, free -> Some free
-  | exception _ -> None
-
 (* {1 Archives on their way}
 
    An archive comes to a file, by pieces, in root/.part: /tmp is memory. It
@@ -1242,6 +1233,45 @@ let check_runs name =
     end in
   ignore (go [] name)
 
+(* what an installed package leaves free if it goes, in KB: its folder, its files
+   elsewhere *)
+let kb_there name =
+  kb_of (Filename.concat root name)
+  + (match plist_of (read (pkgsrc_meta name)) with
+      | pl -> List.fold_left (fun n f -> n + kb_of (Filename.concat pl.cwd f)) 0 pl.files
+      | exception (Sys_error _ | Fail _) -> 0)
+  + (match manifest name with
+      | Some m -> List.fold_left (fun n f -> n + kb_of (Filename.concat bin f)) 0 (bin_files m)
+      | None -> 0)
+
+(* before the first download: the room [name] and what it needs take, said if
+   they are more than one; refused, with nothing done, if the disk has not got it
+   (python313 stopped at its twelfth package, after minutes: mynos-k760) *)
+let look_for_room name =
+  let todo = to_install (index ()) name in
+  match free_kb root with
+  | None -> ()
+  | Some free ->
+    let kb, known = room_of ~copies:(copies_links root) todo in
+    let download = List.fold_left (fun n (e : entry) -> n + e.size / 1024) 0 todo in
+    let others = List.length todo - 1 in
+    let least = if known then "about " else "at least " in
+    (* (the last one's archive is there until its files are) *)
+    let last = if local_repository (base ()) then 0
+      else match List.rev todo with e :: _ -> e.size / 1024 | [] -> 0 in
+    if kb + last > free
+    && kb + last > free + List.fold_left (fun n (e : entry) -> if installed e.name = None then n else n + kb_there e.name) 0 todo then
+      fail "%s: no room for it%s: %s%s, the disk has %s free. Nothing was installed" name
+        (match others with 0 -> "" | 1 -> " and the package it needs" | n -> Printf.sprintf " and the %d packages it needs" n)
+        least (kb_text (kb + last)) (kb_text free);
+    if others > 0 then
+      (* (what they take only if the index says it of all: "at least" would be far
+         from it) *)
+      if known then
+        say "pkg: %s and %d more: %s to download, about %s on the disk, which has %s free\n%!" name others
+          (kb_text download) (kb_text kb) (kb_text free)
+      else say "pkg: %s and %d more: %s to download, the disk has %s free\n%!" name others (kb_text download) (kb_text free)
+
 (* [name] and the packages it needs, not yet installed in the index's
    version, those it needs first. [why]: asked for by its name, upgraded,
    or (with a [chain]) needed by another: marked so (Pkgdb.auto), unless it
@@ -1249,7 +1279,7 @@ let check_runs name =
 let rec install ~source ?(chain = []) ?(why = `Asked) name =
   if List.mem name chain then
     fail "%s: the packages need each other (%s)" name (String.concat ", " (List.rev chain));
-  if chain = [] then check_runs name;
+  if chain = [] then (check_runs name; look_for_room name);
   let e = find name in
   List.iter (fun d ->
       match installed d with
@@ -1297,16 +1327,7 @@ and put_in_place ~source ~why (e : entry) archive hash =
   (* what may refuse it, before an older version goes: another package's
      files (pkgsrc's), or its commands a pkgsrc package's files *)
   let pkgsrc = pkgsrc_owners () in
-  (* (what the older version leaves free: its folder, its files elsewhere) *)
-  let old_kb () =
-    kb_of dir
-    + (match plist_of (read (pkgsrc_meta name)) with
-        | pl -> List.fold_left (fun n f -> n + kb_of (Filename.concat pl.cwd f)) 0 pl.files
-        | exception (Sys_error _ | Fail _) -> 0)
-    + (match manifest name with
-        | Some m -> List.fold_left (fun n f -> n + kb_of (Filename.concat bin f)) 0 (bin_files m)
-        | None -> 0) in
-  room_for e archive ~old:old_kb;
+  room_for e archive ~old:(fun () -> kb_there name);
   if old <> "" then look_through e archive;
   let checked =
     if e.pkgsrc then Some (pkgsrc_check e archive (native_owners ()))

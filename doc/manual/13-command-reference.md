@@ -1315,7 +1315,10 @@ pkg boot
 **Description** Reads the index of the packages' repository
 (`ctrl-z-bg/mynos-packages` on GitHub, or the one `MYNOS_PKG_URL`, or
 else the first line of `/usr/local/pkg/url`, names) and keeps a copy in `/usr/local/pkg/index.json`; `update` reads it
-again. `install` downloads a package's archive (on the console or a
+again. `install` first says what the package and those it needs take: how much to
+download, how much on the disk, how much is free there; if the disk has not the
+room, it stops with nothing done. (On a FAT disk symbolic links are copies, and
+count.) Then it downloads each package's archive (on the console or a
 Terminal, a bar shows how much has come: not when the output goes to a
 file; for the Packages window, given `MYNOS_PKG_PROGRESS=FILE`, `pkg`
 writes `NAME RECEIVED TOTAL` into `FILE` as it comes, and removes it at
