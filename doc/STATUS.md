@@ -5934,3 +5934,14 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   256 MB: openssl installs in 12 s, 157 before; db4 in 9, 52 before (ext2: 21 and 12). The disk's
   format and the order of the writes are as before. tests/fat: 500 changes at random, the
   tables compared with the disk after each (`FATFS_CHECK=1`).
+- **2026-12-28** — ahcid writes a PC's own SATA disk, only when the administrator names it
+  (mynos-85gq, the installer): `WRITE DMA EXT` of up to 32 sectors, `FLUSH CACHE EXT` for
+  block/1's flush, polled as its reads. A write is refused, `denied: ahci0 is read only: no
+  /etc/drivers/ahciwrite` (or `... this disk's serial is not in /etc/drivers/ahciwrite`), unless a
+  line of `/etc/drivers/ahciwrite` is the disk's serial from IDENTIFY DEVICE: an installer stick
+  made for one machine never writes another's disk. Read at each write (an allowance kept one
+  second), `/etc/drivers` only; model and serial in the start-up log line and the description;
+  the first write of a start said in the log; until a write is allowed only IDENTIFY and reads
+  reach the disk. init flushes ahci0 before the power goes. tests/users/ahciwrite.py (lane k, the
+  PC's): a blank disk on QEMU's AHCI with its serial set, QEMU's trace counting the commands that
+  reach it; i386 and x86-64, FAT and ext2. Real disks: not tried.
