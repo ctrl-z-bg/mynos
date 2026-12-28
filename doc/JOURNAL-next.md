@@ -6509,3 +6509,19 @@ question and the yes another may come.
 
 **In QEMU's user network** a datagram sent to a forwarded port from 127.0.0.1 has that very address for MyNOS, that
 answers to itself: the test uses another address of the host's.
+
+## 2026-12-28 — Done, and said not to be: the count of a line that is full (mynos-r0g0.2)
+
+**Symptom.** Found by the next session reading, then by a test: 200 messages to a service busy with another call. The line fills at
+64, ipcd closes the channel and says "0 taken"; when the service is free, the first one is given to it all the same: done 1, said 0. Who asked
+may send it again.
+
+**Cause.** The thread that feeds the service had taken the message out of the line and was waiting in connect. "Counted before
+it is given" says nothing about a message that is given after the count was said.
+
+**Fix.** `told`, set under the link's lock where the count is read, looked at under the same lock where a message is counted: after it, the message
+is dropped. Not `closed`: a caller that closes has what it sent given still. And a service connected after the channel's end is freed
+(it stayed connected, without a word, for ever). With a pause of 0.3 s between taking and counting and a service that is free: before, done 1, said 0 through a
+user's helper, twice out of twice (by the bridge itself the channel was freed in time); now 0 and 0, in both ways.
+
+**Lesson.** A number told to somebody ends something: what may still change it must look whether it was told.

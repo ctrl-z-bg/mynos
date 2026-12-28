@@ -5996,3 +5996,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   ipcd of before (nettools 1.23) the whole keys are compared, no digits. nettools 1.24, not published yet.
   Machines paired before go on. tests/ipc/pairing.py, tests/nettools/disctest.ml, python/tests/test_pair.py;
   mixed with the published 1.23 by hand, both ways. i386, KVM.
+- **2026-12-28** — (branch `pymynos-remote`) ipcd: a channel cut because its line is full gives nothing to its service
+  after the count of the messages taken was said (tests/ipc/link.py, a busy service, by the bridge and through a user's helper).

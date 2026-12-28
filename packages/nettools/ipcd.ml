@@ -591,7 +591,10 @@ type exported = {
   mutable drop : bool;                 (* the next message: refused pixels *)
   mutable closed : bool;
   inbox : line;                        (* its messages, for the thread that gives them (feed) *)
-  mutable gone : bool;                 (* our end of its channel freed *)
+  mutable gone : bool;                 (* our end of its channel freed (under inbox.lm, with ch and via) *)
+  mutable told : bool;                 (* [taken] was said to the other side, under the link's
+                                          lock: nothing is given after it. Not [closed]: a
+                                          caller that closes has its messages given still *)
   (* counted before they are given, and taken back only if they could not be
      (both under the link's lock): a service may act on a message, and free the
      channel, before the thread that gave it goes on. Too many says "it may have been
@@ -742,7 +745,7 @@ let open_export ident service =
       ignore (Mynos.lookup service);
       rules
     with
-    | rules -> Ok { ch = -1; via = None; user = None; way = None; is_open; service; mode; rules; drop = false; closed = false; inbox = new_line (); gone = false; taken = 0; handed = 0; creating = false;
+    | rules -> Ok { ch = -1; via = None; user = None; way = None; is_open; service; mode; rules; drop = false; closed = false; inbox = new_line (); gone = false; told = false; taken = 0; handed = 0; creating = false;
                     ident; rpid = -1; program = ""; machines }
     | exception e -> Error (Printf.sprintf "not_found: %s: %s" service (message e))
 
@@ -859,6 +862,9 @@ let helper_main port =
           if take id <> None then begin
             finish ~drop:true ln; go_on id;
             locked lock (fun () -> Hashtbl.remove givers id);
+            (* (read with the service's end freed: a message that [give] counts from
+               here on cannot arrive. When the bridge ends the channel, its 'c', no
+               count is said: it has told its own, all that it handed to us) *)
             say 'c' id (u32 !given)
           end in
       ignore (Thread.create (fun () -> try replies () with Mynos.Error _ -> ()) ());
@@ -901,18 +907,26 @@ let reply_out l lock windows id e m =
 
 (* our end of a channel to a service freed, ours or its helper's: once *)
 let let_go id (e : exported) =
-  if not e.gone then begin
-    e.gone <- true;
-    channel_freed e;
-    match e.via with
-    | Some h -> (try to_helper h 'c' id "" with Mynos.Error _ -> ())
-    | None -> if e.ch >= 0 then (try Mynos.free_channel e.ch with Mynos.Error _ -> ())
-  end
+  match locked e.inbox.lm (fun () ->
+      if e.gone then `Nothing
+      else begin
+        e.gone <- true;
+        channel_freed e;
+        match e.via with Some h -> `Helper h | None -> if e.ch >= 0 then `Own e.ch else `Nothing
+      end) with
+  | `Helper h -> (try to_helper h 'c' id "" with Mynos.Error _ -> ())
+  | `Own ch -> (try Mynos.free_channel ch with Mynos.Error _ -> ())
+  | `Nothing -> ()
+
+(* a service connected, for a channel that may have ended meanwhile (a busy one lets
+   wait): false, and who connected frees it *)
+let still_there (e : exported) set = locked e.inbox.lm (fun () -> if not e.gone then set (); not e.gone)
 
 let ended l chans lock id e =
   let ours, taken = locked lock (fun () ->
       let was = e.closed in
       e.closed <- true;
+      if not was then e.told <- true;
       Hashtbl.remove chans id;
       not was, e.taken) in
   if ours then begin
@@ -1206,8 +1220,11 @@ let serve_link (io : Ssh_transport.io) =
       log ("a program of " ^ user ^ "'s for the link");
       ignore (Thread.create (fun () -> from_helper user h) ());
       h in
+  (* (false: the count was said already, the message is not to be given) *)
   let count (e : exported) n = locked lock (fun () ->
-      e.taken <- e.taken + n; if e.via <> None then e.handed <- e.handed + n) in
+      not e.told && begin
+        e.taken <- e.taken + n; if e.via <> None then e.handed <- e.handed + n; true
+      end) in
   let answer id (e : exported) why =
     locked lock (fun () -> e.taken <- e.taken + 1);
     send_frame l k_msg id (error_reply why) in
@@ -1219,12 +1236,14 @@ let serve_link (io : Ssh_transport.io) =
           match Option.get e.way with
           | Direct ->
             (match Mynos.connect (Mynos.lookup e.service) with
-             | ch -> e.ch <- ch; channel_opened e;
-               ignore (Thread.create (fun () -> pump l chans lock windows id e) ())
+             | ch ->
+               if still_there e (fun () -> e.ch <- ch; channel_opened e) then
+                 ignore (Thread.create (fun () -> pump l chans lock windows id e) ())
+               else (try Mynos.free_channel ch with Mynos.Error _ -> ())
              | exception ex -> answer id e ("not_found: " ^ e.service ^ ": " ^ message ex))
           | As user ->
             (match let h = helper_of user in to_helper h 'o' id e.service; h with
-             | h -> e.via <- Some h
+             | h -> if not (still_there e (fun () -> e.via <- Some h)) then to_helper h 'c' id ""
              | exception ex -> answer id e ("denied: " ^ message ex))
           | Nobody name ->
             (* (said here too: a file's error is a word, "denied") *)
@@ -1233,11 +1252,10 @@ let serve_link (io : Ssh_transport.io) =
               "denied: there is no user %s on %s (there: user add %s; or ipc open, for this whole machine)"
               name (my_name ()) name)
         end;
-        if e.ch >= 0 || e.via <> None then begin
+        if (e.ch >= 0 || e.via <> None) && count e 1 then begin
           if is_create payload then e.creating <- true;
-          count e 1;
           (try match e.via with Some h -> to_helper h 'm' id payload | None -> Mynos.send e.ch payload
-           with Mynos.Error _ -> count e (-1))
+           with Mynos.Error _ -> ignore (count e (-1)))
         end in
   let feed id (e : exported) = work e.inbox (feed_service id e) (fun () -> let_go id e) in
   let handle kind id payload =
@@ -1285,7 +1303,7 @@ let serve_link (io : Ssh_transport.io) =
     end else if kind = k_msg then begin
       match find id with
       | None -> ()
-      | Some e when e.drop -> e.drop <- false; e.taken <- e.taken + 1
+      | Some e when e.drop -> e.drop <- false; locked lock (fun () -> e.taken <- e.taken + 1)
       | Some e ->
         touch ();
         if e.way = None then e.way <- Some (way_of e);
