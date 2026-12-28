@@ -6006,3 +6006,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-28** — (branch `pymynos-remote`) A guide, `doc/guides/python.md`: MyNOS from Python, inside it and from a Linux PC (mynos-r0g0.6). Its blocks
   are run as they are on the page by `tests/guides/python.py` (lane f, x86-64): a block with no mark is an error. The
   library as a package and on PyPI is not published yet: the page says how to do without.
+- **2026-12-28** — (branch `pymynos-remote`) Pairing: who says no and begins again at once is not taken for another machine (mynos-cog0; found by
+  the round on AArch64): the number is revealed only to a commit that answers ours of this pairing. nettools 1.24, not published
+  before, has it. ipcd: the services of a user other than the first are reached by that user from another machine (mynos-65bf).

@@ -65,38 +65,52 @@ def fingerprint(key):
 class Pairing:
     """One pairing, as packages/nettools/ipc_disc.ml's: each side first says a hash that binds
     it to its key and to a number made for this time (commit), and the number (reveal) only
-    to who has bound itself. So nobody can choose their part after seeing the other's, and
-    six digits are enough. Without I/O."""
+    to who has bound itself, and says that it has our hash of now (a commit says the hash it
+    answers): a datagram left from a pairing of before gets nothing. So nobody can choose
+    their part after seeing the other's, and six digits are enough. Without I/O."""
 
     def __init__(self, who, key, number=None):
         self.who, self.key, self.number = who, key, number or os.urandom(32)
         self.theirs = self.their_number = self.before = self.ended = None
-        self.where, self.revealed = None, False
+        self.where, self.answered, self.revealed = None, False, False
+        self.past, self.news = [], True              # (the hashes another took the place of; something to say at once)
 
     def heard(self, h, now):
         if h.name != self.who or h.key == self.key or self.ended:
             return
+        ours = bound(self.key, self.number)
         if h.kind == b"commit":
             if self.theirs == (h.key, h.hash):
+                if h.number == ours and not self.answered:
+                    self.answered = self.news = True
+                return
+            if h.hash in self.past:
                 return
             if self.theirs and self.revealed:        # our number is out: who binds themselves now has seen it
                 self.ended = "another pairing began under the name %s, or another machine uses it" % self.who
             else:
+                if self.theirs:
+                    self.past = [self.theirs[1]] + self.past[:15]
                 self.theirs, self.their_number, self.where = (h.key, h.hash), None, h
-        elif h.kind == b"reveal" and self.theirs and self.theirs[0] == h.key and h.hash == bound(self.key, self.number):
+                self.answered, self.news = h.number == ours, True
+        elif h.kind == b"reveal" and self.theirs and self.theirs[0] == h.key and h.hash == ours:
             if bound(h.key, h.number) == self.theirs[1]:
                 self.their_number = h.number
+                if not self.answered:                # (it answers ours by this too)
+                    self.answered = self.news = True
             else:
                 self.ended = "the number of %s is not the one it was bound to: somebody may be in the middle" % self.who
         elif h.kind == b"pair" and self.theirs is None and self.before is None:
             self.before, self.where = (now, h.key), h
 
     def says(self):
-        """what to send now, and again every two seconds: (kind, hash, number)"""
+        """what to send now, and again every two seconds, or at once when there is news:
+        (kind, hash, number; a commit's: the hash it answers)"""
+        self.news = False
         if self.ended:
             return []
-        out = [(b"commit", bound(self.key, self.number), b"")]
-        if self.theirs:
+        out = [(b"commit", bound(self.key, self.number), self.theirs[1] if self.theirs else b"")]
+        if self.theirs and self.answered:
             self.revealed = True
             out.append((b"reveal", self.theirs[1], self.number))
         return out
@@ -119,7 +133,7 @@ def datagrams(identity, name, kind=b"pair", hash=b"", number=b""):
     g, s = group(), _ssh._string
     body = (s(MAGIC) + s(kind) + s(name.encode()) + struct.pack(">I", 22) + s(identity.public)
             + s(g[0].encode() if g else b"") + s(b"")
-            + (s(hash) if kind in (b"commit", b"reveal") else b"") + (s(number) if kind == b"reveal" else b""))
+            + (s(hash) if kind in (b"commit", b"reveal") else b"") + (s(number) if kind in (b"commit", b"reveal") else b""))
     mac = s(hmac.new(g[1], body, hashlib.sha256).digest() if g else b"")
     signed = [identity.raw_signature(body), identity.ssh_signature(body, NAMESPACE)]
     out = [body + s(x) + mac for x in signed if x]
@@ -152,7 +166,7 @@ def heard(data, address):
         port, at = int.from_bytes(data[at:at + 4], "big"), at + 4
         key, g, _ = string(), string().decode("utf-8", "replace"), string()
         h = string() if kind in (b"commit", b"reveal") else b""
-        n = string() if kind == b"reveal" else b""
+        n = string() if kind in (b"commit", b"reveal") else b""
         body = data[:at]
         signature, mac = string(), string()
     except ValueError:
@@ -227,9 +241,8 @@ class Session(threading.Thread):
                     raise Denied("%s is of the group %r: its name and secret go in %s" % (h.name, h.group, os.path.join(_ssh.config_dir(), "group"))
                                  if h.group else "%s is in no group, this machine is in %s" % (h.name, g[0]))
                 with self.lock:
-                    was = self.pairing.theirs
                     self.pairing.heard(h, time.monotonic())
-                    if to is None or self.pairing.theirs != was:
+                    if to is None or self.pairing.news:
                         to, again = to or address, 0.0
         except (Error, OSError) as e:
             self.error = e if isinstance(e, Error) else Error("%s: %s" % (to, e))

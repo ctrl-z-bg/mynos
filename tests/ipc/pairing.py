@@ -2,7 +2,8 @@
 """pairing.py: two MyNOS that pair, as two persons do (mynos-cog0, doc/decisions/ipc-link.md, 7): on one
 segment, each finding the other by its broadcast. A no; then again, another code; a yes on each, at
 different moments; what is written, and that it works. NETTOOLS_A, NETTOOLS_B: another version of nettools
-on that machine (one of before: the whole keys are compared, by the new side). EXT2, KEEPDIR, USERS_PORT, ARCH:
+on that machine (one of before: the whole keys are compared, by the new side). NETTOOLS_BOTH: another
+build, of these same rules, on both. EXT2, KEEPDIR, USERS_PORT, ARCH:
 as tests/users/machine.py. Lines "pairing: ... ok" or "FAIL"."""
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../users"))
@@ -17,6 +18,7 @@ for n in "ab":
 def one(n, i):
     f = {"etc/secrets/ssh/ssh_host_ed25519_key": Path(D + "/key-" + n), "etc/ipc/name": n + "\n", "etc/ipc/exports": "time read-only\n", "etc/address": "10.0.9.%d/24\n" % i, "etc/services": "on sshd\non ipcd\n",
          "local/bin/ipc": "#!/usr/local/bin/nettools.byte\n", "local/pkg/services/nettools.rc": "manual -n sshd %s sshd -v\nmanual -n ipcd %s ipcd -v\n" % (rc, rc)}
+    if os.environ.get("NETTOOLS_BOTH"): f["local/pkg/nettools/nettools.byte"] = f["local/bin/nettools.byte"] = Path(os.environ["NETTOOLS_BOTH"])
     if old[n]: f["local/pkg/nettools/nettools.byte"] = f["local/bin/nettools.byte"] = Path(old[n])
     return Machine(disk(f, ["etc/ipc"], n + ".img"), i, NETDEV="socket,id=n0,mcast=230.0.0.1:%d" % port, MAC="52:54:00:12:34:%02x" % (0x60 + i))
 M = {"a": one("a", 1), "b": one("b", 2)}
@@ -39,13 +41,25 @@ def begin(first):
     M[first].keys("ipc trust %s\\n" % other[first]); second = other[first]; asked = upto(second, "%s .*asks to pair: here, ipc trust %s" % (first, first))
     time.sleep(3 * slow); early = re.search(r"code: \d", since(first)); M[second].keys("ipc trust %s\\n" % first)
     for n in "ab": upto(n, r"\(yes/no\)\?")
-    return asked, early, {n: (re.findall(r"^code: (\d{3} \d{3})", since(n), re.M) or [None])[-1] for n in "ab"}
+    return asked, early, codes()
+def codes():
+    for n in "ab": upto(n, r"\(yes/no\)\?")
+    return {n: (re.findall(r"^code: (\d{3} \d{3})", since(n), re.M) or [None])[-1] for n in "ab"}
+def said(): return "".join("\n---- %s: %s" % (n, since(n)[-900:]) for n in "ab")
+def same(what, c, *before):
+    say(what, c["a"] and c["a"] == c["b"] and c["a"] not in before, "%r, before: %r%s" % (c, before, said())); return c["a"]
 def answer(n, what): M[n].keys(what + "\\n"); return upto(n, r"^%s trusted|^not trusted|^ipc: " % other[n], 15)
 def peers(n): return M[n].type("cat /etc/ipc/peers")
 if not any(old.values()):
-    asked, early, c = begin("a"); say("the other side is told; no code before both have asked", asked and not early, since("a")); say("the same code on both", c["a"] and c["a"] == c["b"], c); one_ = c["a"]
+    asked, early, c = begin("a"); say("the other side is told; no code before both have asked", asked and not early, since("a")); one_ = same("the same code on both", c)
     answer("a", "no"); answer("b", "no"); say("two noes: nothing is written", "ssh-ed25519" not in peers("a") + peers("b"))
-    asked, early, c = begin("b"); say("begun again, by the other: another code, the same on both", c["a"] and c["a"] == c["b"] != one_, (one_, c))
+    asked, early, c = begin("b"); two = same("begun again, by the other: another code, the same on both", c, one_)
+    # people in a hurry: what the first attempt still says must not spoil the second
+    for n in "ab": at[n] = len(M[n].said()); M[n].keys("no\\nipc trust %s\\n" % other[n])
+    three = same("two noes, and both again at once: the same code", codes(), one_, two)
+    for n in "ab": at[n] = len(M[n].said())
+    M["a"].keys("no\\nipc trust b\\n"); time.sleep(6 * slow); M["b"].keys("no\\n"); time.sleep(slow); M["b"].keys("ipc trust a\\n")
+    same("one again while the other has not answered yet: the same code, once both have begun again", codes(), one_, two, three)
     answer("b", "yes"); time.sleep(8 * slow); t = M["b"].type("ipc list a"); say("one yes only: the other does not let in yet", "does not trust this machine yet" in t, t)
     answer("a", "yes")
 else:

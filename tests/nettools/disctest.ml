@@ -46,29 +46,48 @@ let () =
   let ended p = match pair_state p ~now:0. with `Ended _ -> true | _ -> false in
   let pa = begin_ a "b" (n '1') and pb = begin_ b "a" (n '2') in
   List.iter (fun x -> check "commit and reveal: round trip" (decode ~group:None (enc (dg a "a" x)) = Ok (dg a "a" x)))
-    [ Commit, n 'h', ""; Reveal, n 'h', n 'r' ];
+    [ Commit, n 'h', ""; Commit, n 'h', n 'o'; Reveal, n 'h', n 'r' ];
+  let reveals p = List.exists (fun (k, _, _) -> k = Reveal) (pair_says p) in
+  (* what goes to and fro, [t] times each way *)
+  let talk ?(t = 3) ka pa kb pb = for _ = 1 to t do pass ka "a" pa pb; pass kb "b" pb pa done in
   check "a short number" (Result.is_error (decode ~group:None (enc (dg a "a" (Reveal, n 'h', "short")))));
-  check "before the other binds itself, no number is said" (List.for_all (fun (k, _, _) -> k = Commit) (pair_says pa));
-  pass a "a" pa pb; check "who has a commit reveals" (List.exists (fun (k, _, _) -> k = Reveal) (pair_says pb));
+  check "before the other binds itself, no number is said" (not (reveals pa));
+  pass a "a" pa pb; check "nor to a commit that does not answer ours" (not (reveals pb));
+  pass b "b" pb pa; check "who has a commit that answers ours reveals" (reveals pa);
   check "no code yet" (code_of pa = None && code_of pb = None);
-  pass b "b" pb pa; pass a "a" pa pb; pass b "b" pb pa;
+  talk a pa b pb;
   check "the same code on both" (code_of pa <> None && code_of pa = code_of pb);
   check "it is this one (python/tests/test_pair.py has the same)"
     (code (n 'a', n '1') (n 'b', n '2') = code (n 'b', n '2') (n 'a', n '1') && code (n 'a', n '1') (n 'b', n '2') = "397 682");
   let again = begin_ a "b" (n '3') and pb' = begin_ b "a" (n '4') in
-  pass a "a" again pb'; pass b "b" pb' again; pass a "a" again pb'; pass b "b" pb' again;
+  talk a again b pb';
   check "another pairing, another code" (code_of again <> None && code_of again = code_of pb' && code_of again <> code_of pa);
+  (* people in a hurry. What the first attempt still says is heard by the second *)
+  let pa = begin_ a "b" (n '1') and pb = begin_ b "a" (n '2') in talk a pa b pb;
+  let pb' = begin_ b "a" (n '4') in pass a "a" pa pb'; ignore (pair_says pb');
+  let pa' = begin_ a "b" (n '3') in talk a pa' b pb';
+  check "a late datagram of the pairing before: the same code, a new one" (code_of pa' <> None && code_of pa' = code_of pb' && code_of pa' <> code_of pa);
+  pass a "a" pa pb'; check "and one that comes later still is nothing" (code_of pa' = code_of pb' && not (ended pb'));
+  (* one begins again while the other is still asked about the first *)
+  let pa = begin_ a "b" (n '1') and pb = begin_ b "a" (n '2') in talk a pa b pb;
+  let pa' = begin_ a "b" (n '3') in pass b "b" pb pa'; check "no number for the pairing before" (not (reveals pa'));
+  pass a "a" pa' pb; check "the other's first one is over" (ended pb);
+  let pb' = begin_ b "a" (n '4') in talk a pa' b pb';
+  check "and once it has begun again too, the same code" (code_of pa' <> None && code_of pa' = code_of pb');
   (* the one in the middle, m, who is b for a, with a key and numbers of its own *)
   let m = Ssh_keys.generate ~comment:"m" in
   let to_a = begin_ a "b" (n '5') in
   let first = begin_ m "a" (n '6') and second = begin_ m "a" (n '7') in
-  pass m "b" first to_a; ignore (pair_says to_a);
+  (* (m answers: it has heard a's commit) *)
+  let answering p to_ = pass a "a" to_ p; pass m "b" p to_; ignore (pair_says to_) in
+  answering first to_a;
   pass m "b" second to_a; check "a second commit after our number is out: ended" (ended to_a);
+  check "and it takes nobody's place" (to_a.theirs = Some (m.pub, bound m.pub (n '6')) && code_of to_a = None && pair_says to_a = []);
   let to_a = begin_ a "b" (n '5') in
-  pass m "b" first to_a; let h = match pair_says to_a with [ _; _ ] -> bound a.pub (n '5') | _ -> "" in
+  let first = begin_ m "a" (n '6') in answering first to_a; let h = match pair_says to_a with [ _; _ ] -> bound a.pub (n '5') | _ -> "" in
   pair_heard to_a ~now:0. "addr" (dg m "b" (Reveal, h, n '9')); check "a number that is not the one bound: ended" (ended to_a);
   let to_a = begin_ a "b" (n '5') in
-  pass m "b" first to_a; ignore (pair_says to_a);
+  let first = begin_ m "a" (n '6') in answering first to_a;
   pair_heard to_a ~now:0. "addr" (dg b "b" (Reveal, h, n '6')); check "a reveal by another key is nothing" (code_of to_a = None && not (ended to_a));
   pair_heard to_a ~now:0. "addr" (dg m "b" (Reveal, n 'x', n '6')); check "nor one that answers another pairing" (code_of to_a = None && not (ended to_a));
   let to_a = begin_ a "b" (n '5') in
@@ -80,7 +99,7 @@ let () =
   pass ~now:21. m "b" first to_a; check "and a commit that comes late is a pairing as any" (pair_state to_a ~now:22. = `Waiting);
   let to_a = begin_ a "b" (n '5') in
   pair_heard to_a ~now:0. "addr" (dg b "b" (Pair, "", "")); (match pair_state to_a ~now:20. with `Before k -> pair_shown to_a k | _ -> ());
-  pass m "b" first to_a; pass a "a" to_a first; pass m "b" first to_a;
+  let first = begin_ m "a" (n '6') in for _ = 1 to 3 do pass m "b" first to_a; pass a "a" to_a first done;
   check "what the person was asked about is what may be trusted" (Option.map fst to_a.shown = Some b.pub && code_of to_a <> None);
   let other = begin_ a "b" (n '5') in
   pass m "c" first other; check "another name's is not heard" (pair_state other ~now:0. = `Waiting && other.theirs = None);
@@ -89,8 +108,7 @@ let () =
   for i = 1 to 300 do
     let r c = Sha2.sha256 (Printf.sprintf "%c%d" c i) in
     let pa = begin_ a "b" (r 'a') and pb = begin_ b "a" (r 'b') and ma = begin_ m "a" (r 'x') and mb = begin_ m "b" (r 'y') in
-    pass m "b" ma pa; pass a "a" pa ma; pass m "b" ma pa; pass m "a" mb pb; pass b "b" pb mb; pass m "a" mb pb;
-    ignore (pair_says pa); ignore (pair_says pb);
+    for _ = 1 to 3 do pass m "b" ma pa; pass a "a" pa ma; pass m "a" mb pb; pass b "b" pb mb done;
     if code_of pa = None || code_of pa = code_of pb then incr same
   done;
   check "300 times in the middle: never the same code" (!same = 0);

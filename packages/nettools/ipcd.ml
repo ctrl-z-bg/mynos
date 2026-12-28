@@ -254,6 +254,10 @@ let candidate name =
    whole key is to be compared then); and its key's fingerprint *)
 let pairing_time = 120.0
 
+(* one datagram of a pairing at a time: none of a pairing that ended is sent after the
+   first of the one in its place *)
+let pairing_sends = Mutex.create ()
+
 let trust name =
   let h = candidate name in
   let p = Ipc_disc.pairing ~who:name ~key:(my_key ()).Ssh_keys.pub ~number:(Ssh_wire.random 32) in
@@ -270,12 +274,17 @@ let trust name =
         match locked heard_lock (fun () -> if there () then Ipc_disc.pair_says p else []) with
         | [] -> ()
         | says ->
+          (* (the plain asking last: one of before asks its person by it) *)
           (try
-             List.iter (fun (kind, hash, number) -> send_datagram ~hash ~number kind h.h_addr) says;
-             (* (after them: one of before asks its person by this) *)
-             send_datagram Ipc_disc.Pair h.h_addr
+             List.iter (fun (kind, hash, number) ->
+                 locked pairing_sends (fun () ->
+                     if locked heard_lock there then send_datagram ~hash ~number kind h.h_addr))
+               (says @ [ Ipc_disc.Pair, "", "" ])
            with e -> log ("pairing with " ^ name ^ ": " ^ message_of e));
-          Thread.delay 2.0;
+          let rec pause n =
+            if n > 0 && not (locked heard_lock (fun () -> p.news || not (there ()))) then begin
+              Thread.delay 0.1; pause (n - 1) end in
+          pause 20;
           if over () then locked heard_lock (fun () -> if there () then Hashtbl.remove pairings name)
           else go () in
       go ()) ());
@@ -740,10 +749,18 @@ let open_export ident service =
   match if is_open then Some (service, Full, []) else List.find_opt (fun (s, _, _) -> s = service) (export_rules ()) with
   | None -> Error ("not_found: " ^ service ^ " is not exported")
   | Some (_, mode, machines) ->
+    (* a name that we do not find may be a user's own: when there are several here,
+       it is looked for by the program of the user whose the call is, which comes to be
+       known after this (k_user, way_of); not there either, its first request is told
+       so. In full only: the rules of the other modes are the service's description,
+       and we cannot ask for it (mynos-65bf) *)
+    let several () = match Sshd.users () with [] | [ _ ] -> false | _ -> true in
     match
-      let rules = if mode = Full then None else Some (description service) in
-      ignore (Mynos.lookup service);
-      rules
+      match Mynos.lookup service with
+      | _ -> if mode = Full then None else Some (description service)
+      | exception Mynos.Error _ when mode = Full && several () -> None
+      | exception e when mode <> Full && several () ->
+        failwith (message e ^ " (a name of a user's own can be exported in full only)")
     with
     | rules -> Ok { ch = -1; via = None; user = None; way = None; is_open; service; mode; rules; drop = false; closed = false; inbox = new_line (); gone = false; told = false; taken = 0; handed = 0; creating = false;
                     ident; rpid = -1; program = ""; machines }

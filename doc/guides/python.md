@@ -25,7 +25,8 @@ mynos:/home/user$ pkg install py313-mynos
 ```
 
 *Today `py313-mynos` is not published yet. From a PC with MyNOS's sources, copy the library beside your programs:
-`scp -r python/mynos user@ADDRESS:` (MyNOS's `sshd` on). Python finds it from your home folder.*
+`scp -r python/mynos user@ADDRESS:` (MyNOS's `sshd` on). Python finds it when you start it in your home folder, or for a program that is there; for one elsewhere,
+`export PYTHONPATH=/home/user`.*
 
 What is there, without writing a line:
 
@@ -69,8 +70,8 @@ The same from Python:
 '192.168.1.40'
 ```
 
-Each request of the service is a method. What comes back is a Python value: a number, a string, a list, a record with names.
-`help` says what the service itself says of the request:
+Each request of the service is a method. What comes back is a Python value: a number, a string, a list, a record with names
+(which is a tuple too: `net.config()[1]` is the address). `help` says what the service itself says of the request:
 
 <!-- run: python on mynos -->
 ```
@@ -139,12 +140,16 @@ It is a service as any other, for programs in OCaml too. In the toplevel (`ocaml
 - **Types.** `int`, `float`, `bool`, `str`, `bytes`, `list[T]`, `tuple[...]`, `T | None`, an `Enum`, a `NamedTuple`, a
   dataclass. A method without them, or with another one, is an error when you serve the class, not at the first call.
 - **`@mynos.safe`** marks a request that only reads: the assistant calls it without asking you.
-- **`mynos.caller()`** says who asks: the program, its user, the machine when it is another one.
+- **`mynos.caller()`**, inside a method, says who asks: the program, its user, the machine when it is another one. Elsewhere it is `None`.
 - **Who sees it.** The programs of your user. `mynos.serve("notes", Notes(), open=True)`: the other users of this MyNOS
   too, as `notes@user`.
 - **An error** raised in a method (`raise ValueError("no such note")`) reaches the caller as `mynos.RemoteError`,
-  with those words.
-- Methods run in threads, 16 requests at once (`workers=`): what they share needs a lock.
+  with those words. If the first word is `not_found:` or `denied:`, as `mynos.NotFound` or `mynos.Denied`.
+- **Threads.** Methods run in threads, 16 requests at once (`workers=`): what they share needs a lock.
+- **Its end.** The name goes when the program ends: Ctrl-C, or `kill %1` for the one started with `&`. In a program that goes on:
+  `s = mynos.serve(...)`, then `s.close()`.
+- **Its version.** The protocol is called `notes/1`. When a method's arguments change, `mynos.serve(..., protocol="notes/2")`: a
+  program that knew the old one gets a `ProtocolError` that says so, not a wrong answer.
 
 ## 3. From a Linux PC
 
