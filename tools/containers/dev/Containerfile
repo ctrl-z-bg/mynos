@@ -112,8 +112,9 @@ RUN apt-get update \
 ENV MYNOS_GXX=i686-linux-gnu-g++
 WORKDIR /mynos
 # python3, for tools/pkg-build-ocaml-native.sh (the native packages of the
-# i386, built here as dev-x86_64 builds x86-64's); last, so that adding it
-# reuses every layer above
+# i386, built here as dev-x86_64 builds x86-64's); patch, for
+# tools/build-toolchain-mynos.sh's i386 compiler (ocaml-i386/apply.sh); last,
+# so that adding them reuses every layer above
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 \
+ && apt-get install -y --no-install-recommends python3 patch \
  && rm -rf /var/lib/apt/lists/*

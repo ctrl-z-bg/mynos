@@ -6,7 +6,8 @@
 # tools/pkg-ssh-test.sh does; then, through ssh, pkg install, pkg info, and
 # each program run without a window. From the tree's root, on the host:
 #   sh tools/containers/dev/ocaml-i386/check-packages.sh
-# KVM=1, PKGS="a b", NC_BYTECODE="a" (its bytecode instead), ONLY="commands".
+# KVM=1, PKGS="a b", NC_BYTECODE="a" (its bytecode instead), ONLY="commands"
+# (ONLY_SECONDS: their time limit, 300).
 # Lines "nc: ok ..." / "nc: FAIL ...".
 set -u
 root=$(pwd)
@@ -101,7 +102,7 @@ run() {   # NAME EXPECTED(regex) COMMAND [SECONDS]
     if echo "$out" | grep -qE "$2"; then ok "$1"; else fail "$1"; fi
 }
 if [ -n "${ONLY:-}" ]; then
-    SHOW=${SHOW:-40} run "commands" '.' "$ONLY" 300
+    SHOW=${SHOW:-40} run "commands" '.' "$ONLY" "${ONLY_SECONDS:-300}"
     echo "nc: done $failed failed"; exit 0
 fi
 run "ariadne --version" '^Ariadne ' 'ariadne --version'
