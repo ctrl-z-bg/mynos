@@ -5941,4 +5941,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   window shows a package's. tests/pkgbig, i386, FAT and ext2.
 - **2026-12-28** — The native `dosbox` is out of MyNOS 2.1's packages, pkgsrc's `dosbox-x` in its
   place (Cesare; mynos-sn31, mynos-packages 56b8d51). Tried as published, x86-64: it installs
-  and runs; no C: by itself, `mount c ~/dos` gives it.
+  and runs; no C: by itself: the folder on its command line is C:, `dosbox-x -fastlaunch ~/dos`
+  (Cesare: enough so, the package stays as it is).

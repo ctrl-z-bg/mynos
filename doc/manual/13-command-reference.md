@@ -1417,6 +1417,11 @@ pkg install dosbox-x
 pkg remove 2048
 ```
 
+`dosbox-x`, a PC with DOS in a window of the graphical session, takes on its command
+line the folder that is to be its drive C: `dosbox-x -fastlaunch ~/dos` opens at
+`C:\>`, in the folder `dos` of your home, which must be there. Without `-fastlaunch` it may
+first ask, in the Terminal, which folder to work in.
+
 **See also** FETCH, PACKAGES, WHICH; chapter 9, 9.8; chapter 10, 10.14;
 appendix H, H.9.
 
