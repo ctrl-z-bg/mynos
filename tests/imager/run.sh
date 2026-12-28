@@ -79,6 +79,19 @@ pc)
     check "the packages on the card, a native one for each processor" \
         'mt mdir -b -i "$I" ::/local/pkg/firstboot/native | grep -q i386 && mt mdir -b -i "$I" ::/local/pkg/firstboot/native | grep -q x86_64 &&
          mt mdir -b -i "$I" ::/local/pkg/firstboot/packages | grep -q zmachine'
+    # a stick made before, its partition as the desktop mounts it (a folder
+    # here, unpacked from the image): the profile's files and packages
+    # onto it, its system kept
+    F=$T/stick; mkdir -p "$F"
+    mt mcopy -s -i "$I" ::/EFI ::/boot ::/etc ::/home ::/local "$F/" 2>/dev/null
+    rm -rf "${F:?}/etc/secrets" "${F:?}/local/pkg/firstboot" "${F:?}/etc/ipc/name"
+    { grep -v "^name\|^verbose" "$T/pc.profile"; echo "name foldertest"; echo "verbose yes"; } > "$T/folder.profile"
+    tools/mynos-imager.sh "$T/folder.profile" "$F" > "$T/folder" 2>&1 || cat "$T/folder"
+    check "a stick's folder brought up to date: its name, GRUB's verbose entry, its packages, its keys" \
+        '[ "$(cat "$F/etc/ipc/name")" = foldertest ] && grep -qx "set default=1" "$F/boot/grub/grub.cfg" &&
+         grep -qx zork1 "$F/local/pkg/firstboot/install" && [ -f "$F/etc/secrets/ssh/authorized_keys" ] &&
+         grep -q "its system as it was" "$T/folder"'
+    rm -rf "${F:?}"
     printf '[127.0.0.1]:5524 %s\n' "$(cat "$T/host.pub")" > "$T/known"
     boot() {
         : > "$T/s1"; : > "$T/s2"

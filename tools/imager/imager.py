@@ -13,7 +13,9 @@ tools/mynos-imager.sh: a card or a stick of MyNOS, ready, from a profile.
            FILE.img   an image, for dd later; without the profile's
                       secrets unless --with-secrets (never share it then)
            FOLDER     a Raspberry Pi's card made so before, its partition
-                      mounted: brought up to date, its data kept
+                      mounted: brought up to date, its data kept; a PC's
+                      stick mounted: its settings and packages, its
+                      system as it is
   -n       the checks and the plan only: nothing built, nothing written
   --yes    no question before a device is written (it is named all the same)
 
@@ -309,6 +311,28 @@ def base_image(p, m, img):
     else: die("%s: a kind of machine this imager does not know: %s" % (m["name"], m["kind"]))
     return size
 
+# a PC's stick made before, its partition mounted: the profile's files and
+# packages onto it; its system (kernel, services, GRUB) as it is: a newer
+# MyNOS needs the stick written whole
+def pc_folder(p, out, stage, need):
+    st = os.statvfs(out)
+    free = st.f_bavail * st.f_frsize
+    if need > free:
+        die("the packages want about %d MB at the first boot, the stick has %d MB free" % (need >> 20, free >> 20))
+    cfg = os.path.join(out, "boot", "grub", "grub.cfg")
+    text = open(cfg).read()
+    want = "set default=1" if p.verbose else "set default=0"
+    new = re.sub(r"set default=[01]", want, text, count=1)
+    if new != text:
+        with open(cfg, "w") as f: f.write(new)
+    shutil.copytree(stage, out, dirs_exist_ok=True, copy_function=shutil.copyfile)
+    subprocess.run(["sync"])
+    version = ""
+    try: version = open(os.path.join(out, "VERSION")).read().strip()
+    except OSError: pass
+    say("%s: brought up to date (its system as it was%s); unmount it before taking the stick out" %
+        (out, ": MyNOS " + version if version else ""))
+
 def copy_stage(stage, img):
     tops = sorted(os.listdir(stage))
     if tops: mt("mcopy", "-s", "-o", "-i", img + "@@1M", *[os.path.join(stage, t) for t in tops], "::/")
@@ -367,8 +391,10 @@ def main(argv):
     m = table.get(p.machine) or die("%s: no such machine (tools/imager/machines: %s)" % (p.machine, " ".join(table)))
     to = "device" if out.startswith("/dev/") else "folder" if os.path.isdir(out) else "image"
     if to == "image" and not out.endswith(".img"): die("%s: not a device, a folder, nor FILE.img" % out)
-    if to == "folder" and m["kind"] != "raspi": die("a folder: only a Raspberry Pi's card is brought up to date so")
     if to == "folder" and p.filesystem == "ext2": die("a folder: its card made so already (tools/make-sd-raspi.sh brings it up to date)")
+    if to == "folder" and m["kind"] == "pc" and not (os.path.isfile(os.path.join(out, "boot", "grub", "grub.cfg"))
+                                                    and os.path.isdir(os.path.join(out, "etc"))):
+        die("%s: not a MyNOS stick's partition (no boot/grub/grub.cfg, no etc)" % out)
     if to != "image": with_secrets = True              # a card's own: its secrets on it
     notes = []
     # the checks: the network, the Wi-Fi
@@ -381,8 +407,10 @@ def main(argv):
         index, gen = read_index(p.packages_from)
         index["_base"] = p.packages_from
         chosen, archives = resolve(index, p.packages, m, notes)
-    say("%s (%s), %s %d MB, %s" % (m["name"], m["description"], {"device": "the device", "folder": "the card at", "image": "the image"}[to],
-                                   p.size or m["size"], out) if to != "device" else "%s (%s) onto %s" % (m["name"], m["description"], out))
+    say("%s (%s), %s %d MB, %s" % (m["name"], m["description"], {"device": "the device", "folder": "the card at" if m["kind"] == "raspi" else "the stick at", "image": "the image"}[to],
+                                   p.size or m["size"], out) if to == "image" else
+        "%s (%s), %s %s" % (m["name"], m["description"], "the card at" if m["kind"] == "raspi" else "the stick at", out) if to == "folder" else
+        "%s (%s) onto %s" % (m["name"], m["description"], out))
     say("its name %s; keymap %s; Wi-Fi %s; ssh keys %d; services %s; filesystem %s%s" % (
         p.name or "(none: mynos)", p.keymap or "(the default)", "on" if p.wifi() else "none", len(p.ssh_keys),
         ", ".join(p.services) or "as they come", p.filesystem, ", verbose" if p.verbose else ""))
@@ -411,6 +439,9 @@ def main(argv):
             with open(os.path.join(repo, "install"), "w") as f: f.write("".join(n + "\n" for n in p.packages))
             # the archives, and what they become, both there at the first boot
             need = sum(a[1] * (4 if a[3].endswith(".gz") else 2) for a in archives)
+        if to == "folder" and m["kind"] == "pc":
+            pc_folder(p, out, stage, need)
+            return
         if to == "folder":
             env = {"TOOLCHAIN": "1" if p.ocaml_native else "0"}
             if p.verbose: env["VERBOSE"] = "1"
