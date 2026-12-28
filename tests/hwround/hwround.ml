@@ -648,14 +648,21 @@ let rt2860_each () =
   end
 
 (* brcmsd's variants (mynos-6k1h): round 24 found the 305U's BCM4313
-   joining never, its frames held in the chip for seconds and sent late.
-   Each variant a switch brcmsd reads at each join (its header says what
-   each does), the network joined again (wifi off and on) and given
-   100 s to join, 30 more for an address, a short fetch if it comes; what
-   held the frames is in brcmsd's lines (brcms.txt has them all). The
-   first variant that joined stays for the rest of the round, else the
-   default; the network's name never logged *)
-let brcms_switches = [ "brcmsbtpull"; "brcmsgpio56"; "brcmsbtc"; "brcmsawake"; "brcmskick"; "brcmsfresh" ]
+   joining never, its frames held in the chip for seconds and sent late;
+   round 25 that its carrier sense never drops (99-100% busy), Bluetooth
+   ruled out. Round 26: brcmsd's delays fixed (the cycle counter, not the
+   millisecond clock), its probe's experiments in its lines, and a
+   variant for each remaining suspect. Each variant a switch brcmsd reads
+   at each join (its header says what each does), the network joined
+   again (wifi off and on) and given 100 s to join, 30 more for an
+   address, a short fetch if it comes; brcms.txt has the rest. The first
+   variant that joined stays for the rest of the round, else the
+   default; the network's name never logged. Round 25's variants
+   (brcmsbtpull, brcmsgpio56, brcmsbtc, brcmsawake, brcmskick) are left
+   out of the cycle: none changed carrier sense *)
+let brcms_switches = [ "brcmsbtpull"; "brcmsgpio56"; "brcmsbtc"; "brcmsawake"; "brcmskick"; "brcmsfresh";
+                       "brcmsbest"; "brcmsnotone"; "brcmsnocal"; "brcmsed"; "brcmsslow"; "brcmsepa"; "brcmsswbt";
+                       "brcmsant0"; "brcmsant1" ]
 let set_brcms on =
   List.iter (fun s ->
       let f = "/etc/drivers/" ^ s in
@@ -689,12 +696,15 @@ let brcms_each () =
           if !kept = None then kept := Some (what, on)
         end)
       [ "the default", [];
-        "brcmsbtpull (the Bluetooth's line pulled down)", [ "brcmsbtpull" ];
-        "brcmsgpio56 (GPIOs 5 and 6 to the 802.11 core)", [ "brcmsgpio56" ];
-        "brcmsbtc (that, and the microcode's Bluetooth coexistence)", [ "brcmsbtc" ];
-        "brcmsawake (the MAC kept running and awake)", [ "brcmsawake" ];
-        "brcmskick (a held frame: the MAC suspended and enabled)", [ "brcmskick" ];
-        "brcmsfresh (the chip down and up before each join)", [ "brcmsfresh" ] ];
+        "brcmsbest (the probe's best experiment kept)", [ "brcmsbest" ];
+        "brcmsnotone (any sample play stopped)", [ "brcmsnotone" ];
+        "brcmsnocal (no periodic calibration)", [ "brcmsnocal" ];
+        "brcmsed (the energy threshold 20 dB up)", [ "brcmsed" ];
+        "brcmsslow (every delay 4 times longer)", [ "brcmsslow" ];
+        "brcmsepa (the plain ePA path)", [ "brcmsepa" ];
+        "brcmsswbt (the older BT combo switch table)", [ "brcmsswbt" ];
+        "brcmsant0 (antenna 0)", [ "brcmsant0" ];
+        "brcmsant1 (antenna 1)", [ "brcmsant1" ] ];
     (match !kept with
      | Some (what, on) -> log "brcmsd: %s stays for the round" what; set_brcms on
      | None -> log "brcmsd: no variant joined: the default stays"; set_brcms []);
