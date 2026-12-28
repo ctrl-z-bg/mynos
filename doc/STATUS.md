@@ -5875,4 +5875,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   The x86-64's archives are named NAME-VERSION.tgz in the repository (pkgin reads no
   FILE_NAME); MyNOS's cross builds record no REQUIRES; pkg reconciles its records with
   pkgsrc's at each start. A suite section waits for the archives' publication.
+- **2026-12-28** — pkgin step 5 (mynos-bn2u.3): in MyNOX (a POSIX sh) pkg runs pkgsrc
+  packages' +INSTALL and +DEINSTALL as pkg_add does (PRE-/POST-INSTALL, DEINSTALL,
+  POST-DEINSTALL); a failing script stops it and leaves nothing. On MyNOS itself their
+  "# FILE:"/"# DIR:" lines are read, as before. Tried with tryboot-pkgin.sh on gpu-prencipe.
 

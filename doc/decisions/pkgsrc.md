@@ -521,6 +521,18 @@ A section of the suite (step 4) needs pkgin's and pkg_install's archives,
 which pkgsrc makes, not the tree: with the first publication, from the
 release.
 
+**Step 5, the scripts.** In MyNOX, where `/bin/sh` is a POSIX one
+(BusyBox's: pkg looks for `/bin/busybox`), pkg runs a pkgsrc package's
+`+INSTALL` and `+DEINSTALL` as pkg_add does: `sh SCRIPT NAME-VERSION STAGE`
+in its folder, with `PKG_PREFIX`, `PKG_METADATA_DIR` and
+`PKG_REFCOUNT_DBDIR`; PRE-INSTALL before the first of its files (once its
+own are in place), POST-INSTALL after its links and modes, DEINSTALL before
+its files go and POST-DEINSTALL after; a script that fails stops it, and
+what was put is taken away without running its removal scripts. On MyNOS
+itself, whose sh is not POSIX's, their `# FILE:` and `# DIR:` lines are read
+instead, as before. `tryboot-pkgin.sh`: a package's four stages run in
+order; one whose PRE-INSTALL fails leaves nothing, its DEINSTALL not run.
+
 ## The choice
 
 **Decided (Cesare, 2026-12-26): pkgsrc**, the way Unix programs reach
