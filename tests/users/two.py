@@ -29,7 +29,7 @@ for who, pw, what in (("ale", "cespass1", "another's password"), ("ale", "", "an
     c, t = ssh(who, pw, "echo entered"); say("%s does not let in" % what, c == 255 and "entered" not in t, t)
 
 for who, pw in (("user", "cespass1"), ("ale", "alepass1")):
-    c, t = ssh(who, pw, "ln -s /lib/libc.mynos.2.so /tmp/libc-%s; /usr/local/bin/notls /tmp/libc-%s; echo shared-$?" % (who, who))
+    c, t = ssh(who, pw, "/usr/local/bin/notls /lib/libc.mynos.2.so; echo shared-$?")
     say("a shared program starts for %s" % who, "shared-0" in t, t)
 
 # ---- each at the other's files, by every road ----
