@@ -130,3 +130,7 @@ if [ "${MYNOS_SHARED:-yes}" != no ]; then
 else
   for d in include lib; do ln -sfn $S/$d $R/$d; ln -sfn $S/$d $R/usr/$d; done
 fi
+# (a program a package builds and runs while it builds, MyNOS's own:
+# DPF's lv2_ttl_generator. musl's loader runs it here, MyNOS's libc
+# answered by musl's: mk.conf.mynos's MYNOS_RUN; mynos-dchy.42)
+mkdir -p $D/run && ln -sf $S/lib/libc.so $D/run/libc.mynos.2.so

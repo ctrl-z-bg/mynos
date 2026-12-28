@@ -213,7 +213,7 @@ fi
 # The seconds beside them (i386 with KVM, 2026-12-28; mostly waits: the
 # processors are idle) say where a new one goes
 users_tests="switch:294 calls:245 window:225 power:212 lock:174 doors:144
-    openings:116 video:102 modes:88 two:85 desks:73 first:54 nodisk:40
+    openings:116 video:102 modes:88 two:85 desks:73 first:54 pkghome:45 nodisk:40
     machines:27 convert:25 tasks:24 switches:21"
 # how many at a time: 3, more on a large machine, 8 at most. One is two
 # machines (FAT, ext2) of 512 MB or 1 GB each: 12 processors and 4 GB
@@ -266,6 +266,22 @@ wait $t1 $t2 || true
 cat "$tmp/pkgbig-fat" "$tmp/pkgbig-ext2" >> "$part"
 }
 
+sec_sdl3() {
+# SDL 3's MyNOS driver, a program on its window's surface (mynos-7wqy.46):
+# where SDL 3 is built (ports/sdl3/build.sh x86_64; tools/build-x86_64.sh
+# then puts sdl3test in the tree), tests/sdl3/run.sh: sdl3test --pattern
+# draws a known pattern in pieces on the whole screen, its surface's pixels
+# where they were from show to show, the screen read back whole the
+# pattern; without sdl3test, skipped, said
+echo >> "$part"      # (the console's last line, before, may have no end: a prompt)
+if [ ! -x build/sdl3-x86_64/stage/sdl3test ]; then
+    echo "sdl3: skipped: SDL 3 not built here (ports/sdl3/build.sh x86_64)" >> "$part"; return 0
+fi
+SLOW=$slow timeout $((600 * slow)) sh tests/sdl3/run.sh build/sdl3-x86_64/stage/sdl3test "$tmp/sdl3" > "$tmp/sdl3.out" 2>&1 || true
+grep -a "^sdl3: " "$tmp/sdl3.out" >> "$part" || echo "sdl3: FAIL  tests/sdl3/run.sh said nothing" >> "$part"
+grep -aq "^sdl3: done" "$tmp/sdl3.out" || echo "sdl3: done, 1 failed (cut off)" >> "$part"
+}
+
 sec_pkgin() {
 # pkg and pkgin on one registry, in MyNOX (mynos-bn2u.4, the pkgin RFC's
 # step 4: doc/decisions/pkgsrc.md), where MyNOX is built (the x86-64's
@@ -277,6 +293,7 @@ sec_pkgin() {
 # other's, pkgsrc's install scripts run (four stages; one failing), and
 # /usr/local is as before
 [ -f systems/mynox/ramdisk.dsk ] || return 0
+echo >> "$part"      # (a line of its own, as sec_sdl3)
 c=tmp/pkgsrc-cache/pkgsrc-2.1
 if ! python3 tests/pkgin/fetch.py "$c" pkgin lua54 less > "$tmp/pkgin-fetch" 2>&1; then
     echo "pkgin: skipped: the release's archives could not be had ($(tail -1 "$tmp/pkgin-fetch"))" >> "$part"; return 0
@@ -3955,7 +3972,7 @@ for lane in ${LANES:-$lanes_all}; do
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
-            f) timed sec_seventh_b ;;
+            f) timed sec_seventh_b; [ "${ARCH:-i386}" != x86_64 ] || timed sec_sdl3 ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
             k) timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
@@ -5057,6 +5074,10 @@ PY
         bad "console: input from COM2 (a paste), the same shell goes on"
     fi
     of f
+    if [ "${ARCH:-i386}" = x86_64 ]; then    # SDL 3 on the surface (mynos-7wqy.46)
+        if grep -aq "^sdl3: skipped" "$log"; then grep -a "^sdl3: skipped" "$log" | sed 's/^sdl3: skipped: /skip  sdl3: /'
+        else expect "sdl3: done, 0 failed"; grep -a "^sdl3: FAIL" "$log" | head -5 || true; fi
+    fi
     expect "42-from-ocaml"
     expect "It does not compile"
     of e

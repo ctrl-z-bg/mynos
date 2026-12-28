@@ -6325,6 +6325,25 @@ the range that the container keeps for them. Now each test and disk has ten in a
 **Lesson.** Before making a slow thing faster, look whether it works or waits: what waits can be
 done side by side.
 
+## 2026-12-28 — A check of SDL 3's single buffer that the old driver passed (mynos-7wqy.46)
+
+**Symptom.** The first form of `sdl3test --pattern` (a pattern drawn in pieces on the window's
+surface, the screen read back) found the screen right on the driver before e64b9fac too, the one
+whose double buffer had DOSBox-X's text half old. Only its second check, the pixels' address,
+failed there.
+
+**Diagnosis.** The program asked SDL for the window's surface again after each show, as SDL 3's
+own programs do: the old driver gave it the other buffer, with the changes copied over, and what
+it drew was shown. An SDL 2 program through sdl2-compat keeps the first address and draws there
+for ever: on the old driver, into the buffer not shown.
+
+**Fix.** The pattern's last pieces (20 cells, each shown alone) are drawn on a surface made on
+the pixels' first address (`SDL_CreateSurfaceFrom`). On the old driver 20 cells of 192 come out
+old; on today's all are right, and the address is the same over the 63 shows.
+
+**Lesson.** A check of a fix does what the program that broke did: first tried on the code
+before the fix, to see it fail.
+
 ## 2026-12-28 — A folder decoded again for each new file (mynos-kn86)
 
 **Symptom.** `pkg install python313` on a FAT disk took minutes: openssl alone 157 s (6204 names

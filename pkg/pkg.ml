@@ -1162,6 +1162,26 @@ let run_script name version ~old file =
 
 (* {1 Native packages} *)
 
+(* the home of who installs: HOME; without it (the system's: the first boot of a
+   card, a package asked for by who is no administrator), the first user's. Not the
+   home of who asked: the system writes nothing where another user may have put a link *)
+let home () = match Sys.getenv_opt "HOME" with
+  | Some h when String.starts_with ~prefix:"/home/" h -> h
+  | _ ->
+    match Users.parse (read "/etc/users") with
+    | u :: _, _ -> u.Users.e_home
+    | [], _ | exception _ -> (List.hd Users.default).Users.e_home
+
+(* where a configuration goes: "/home/user/X" in a package is X in the home of who
+   installs, whatever its name (the format's from before the users; "~/X" too) *)
+let config_dest dest =
+  let old = "/home/user/" in
+  let under p = String.sub dest (String.length p) (String.length dest - String.length p) in
+  if String.starts_with ~prefix:old dest then Some (Filename.concat (home ()) (under old))
+  else if String.starts_with ~prefix:"~/" dest then Some (Filename.concat (home ()) (under "~/"))
+  else if String.starts_with ~prefix:"/etc/" dest && not (String.starts_with ~prefix:"/etc/secrets/" dest) then Some dest
+  else None
+
 (* its commands and configuration, once its files are in dir *)
 let install_native name pkgsrc dir m =
   if m.binaries <> [] then mkdir_p bin;
@@ -1180,14 +1200,14 @@ let install_native name pkgsrc dir m =
         (Printf.sprintf "%s%s\n" (if script then "#!" else "#!!")
            (String.concat " " (path :: args)))) m.binaries;
   (* a configuration: where its programs look, if not there yet (the
-     user's own stays); only in /etc (the machine's) or /home/user (the
-     user's: a program's dot file), not /etc/secrets (mynos-ewyy.2) *)
+     user's own stays); only in /etc (the machine's) or the home of who
+     installs (a program's dot file), not /etc/secrets (mynos-ewyy.2). The
+     other users' the program makes itself, when they first start it *)
   List.iter (fun (f, dest) ->
       inside name "config" f;
-      if not (String.starts_with ~prefix:"/etc/" dest || String.starts_with ~prefix:"/home/user/" dest)
-         || String.starts_with ~prefix:"/etc/secrets/" dest
-         || List.mem ".." (String.split_on_char '/' dest) then
-        fail "%s: config: not a place in /etc or /home/user: %s" name dest;
+      let dest = match config_dest dest with
+        | Some d when not (List.mem ".." (String.split_on_char '/' dest)) -> d
+        | _ -> fail "%s: config: not a place in /etc or in a home: %s" name dest in
       if not (Sys.file_exists dest) then begin
         mkdir_p (Filename.dirname dest);
         write dest (read (Filename.concat dir f))
