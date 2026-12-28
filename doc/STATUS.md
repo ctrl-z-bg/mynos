@@ -5920,3 +5920,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-28** — (branch `two-faster`) The users' tests are a lane of the suite's own, `l`, the
   longest first and up to 8 at a time (`USERS_AT_ONCE`; 3 on a PC): 287 s for 699 on the i386
   with KVM, 737 for 1813 on AArch64 (mynos-dp1l, super6k). The tests themselves wait as before.
+- **2026-12-28** — SDL 3's driver on the single buffer checked (mynos-7wqy.46): `sdl3test --surface`
+  and SDL's testsprite (a renderer) in ports/sdl3/check.sh on x86-64, as before; the suite's
+  sec_sdl3 (lane f, x86-64, where SDL 3 is built; tools/build-x86_64.sh puts sdl3test in the tree):
+  `sdl3test --pattern` drawn in pieces on the surface, the screen read back whole, the pixels'
+  address kept. It fails on the driver before e64b9fac, passes on today's.
