@@ -297,3 +297,39 @@ allocations above 0x68000000.
 received descriptor (5); GS's base (6); then `wineboot` again. The minor
 calls above are for later (mynos-m3mx.6), and so is the package's check
 for dynamic programs (mynos-m3mx.7).
+
+## Windows on the screen: X11 first (2026-12-28, mynos-m3mx.23)
+
+**Decided by the owner:** Wine's own X11 driver (`winex11.drv`) on Xmynos
+first, rather than choice 6's driver of MyNOS's own. Xmynos is there
+(ports/xserver: each X window a MyNOS window, the clipboard both ways),
+and so are X's client libraries (ports/xlibs) and FreeType (pkgsrc's
+freetype2): building Wine with them was days of work, not weeks.
+`winemynos.drv` stays possible as a speedup, and may never be needed
+(mynos-m3mx.24).
+
+**What changed:** ports/wine builds with `--with-x` against ports/xlibs's
+headers and libraries and with FreeType from MyNOS's pkgsrc packages; its
+RPATH adds /usr/local/pkg/xlibs/lib and /usr/local/lib, where MyNOS's
+loader looks for what Wine loads by name (libfreetype.so.6,
+libXrender.so.1). The build machine's tools have FreeType too: with it on
+MyNOS's side, Wine makes its bitmap fonts with `sfnt2fon`.
+
+**Results** (ports/wine/check-x11.sh, x86-64 under KVM): `wineboot`'s
+window ("The Wine configuration is being updated") and then `notepad` are
+MyNOS windows, with their titles in the top bar; notepad's menus, status
+bar and text are drawn with Wine's fonts; keys typed in MyNOS reach it
+("Hello from MyNOS", Ln 1, Col 17). It took the signals of mynos-m3mx.13
+and the alternate stack of mynos-m3mx.21 (a thread suspended in a wait).
+
+**What is missing, seen there:**
+- the first `wineboot` takes over two minutes (the prefix: a registry of
+  thousands of keys, written through wineserver);
+- 32-bit programs: `wineboot` cannot start `syswow64\rundll32.exe`
+  (mynos-m3mx.10 and the segments it needs);
+- the X extensions Wine loads when they are there (Xrandr, XInput, Xcursor,
+  Xfixes, Xcomposite, Xinerama, Xxf86vm): ports/xlibs has none of them, so
+  no mode changes, X's own cursor, no raw input;
+- fontconfig: only Wine's own fonts;
+- the package: Wine's dynamic programs (mynos-m3mx.7), and how a native
+  package depends on a pkgsrc one (freetype2).
