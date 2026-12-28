@@ -84,6 +84,7 @@ let panel ?(colour = panel_colour) ui x y w h =
 let modals = ref 0
 let in_modal = ref false
 let blocked () = !modals > 0 && not !in_modal
+let modal_open () = !modals > 0
 
 (* ---- the selection: a drag over the pieces, from the point pressed to
    the pointer; a double click, a word. Copied to the clipboard when the
@@ -1153,12 +1154,21 @@ let menu_bar ui id bar =
       if opened || over then Gfx.fill ui.g !x 0 tw (h - 1) (if opened then 0x1B3A57 else 0xDDE3E8);
       ignore (Gfx.label ui.g (!x + 8) ((h - Gfx.char_h) / 2) title (if opened then 0xFFFFFF else 0x1B2A38));
       let px, py = ui.press in
+      let open_it () =
+        incr modals;
+        Hashtbl.replace menus mid { mx0 = !x; my0 = h; labels = items; opened = ui.presses } in
       if ui.clicked && over && px >= !x && py >= 0 && px < !x + tw && py < h then begin
-        if not opened then begin
-          incr modals;
-          Hashtbl.replace menus mid { mx0 = !x; my0 = h; labels = items; opened = ui.presses }
-        end;
+        if not opened then open_it ();
         ui.clicked <- false
+      end
+      (* a sibling's menu open, the pointer over this title: this one
+         opens in its place, without a click (as menu bars do) *)
+      else if not opened && menu_bar_open id
+              && ui.mx >= !x && ui.mx < !x + tw && ui.my >= 0 && ui.my < h - 1 then begin
+        List.iteri (fun m' _ ->
+            let k = bar_menu id m' in
+            if Hashtbl.mem menus k then (Hashtbl.remove menus k; decr modals; menu_layer_drop k)) bar;
+        open_it ()
       end;
       x := !x + tw) bar;
   (* the open one, over the rest: its item chosen *)

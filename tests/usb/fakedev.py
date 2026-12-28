@@ -9,7 +9,8 @@ usbd and the QEMU port's usb-host (mynos-z9hq).
 
 Full speed, 1209:0001 "MyNOS test device"; with "high", high speed,
 1209:0002, the same packets (one a millisecond: bInterval 4), for EHCI,
-whose own ports take no full-speed device (mynos-3a9g.116.3.1.1):
+whose own ports take no full-speed device (mynos-3a9g.116.3.1.1); with
+"miconly", interfaces 0 and 1 alone (a USB microphone, as a Pi's K38):
   interface 0, 1   a microphone: 48000 Hz, mono, 16 bits. Its samples
                    count: 0, 1, 2... (mod 65536): a hole is seen at once
   interface 2      a speaker: 48000 Hz, stereo, 16 bits, asynchronous, with
@@ -24,6 +25,7 @@ import socket, struct, sys, time, select
 
 HIGH = 'high' in sys.argv[3:]
 LOOP = 'loop' in sys.argv[3:]            # its microphone sends what its speaker got: a cable from out to in
+MICONLY = 'miconly' in sys.argv[3:]      # interfaces 0, 1 only: a USB microphone, no speaker, no HID (a Pi's K38)
 IV = 4 if HIGH else 1                   # an isochronous endpoint's bInterval: a packet a ms
 
 HELLO, CONNECT, _, RESET, IFACES, EPS, SET_CONF, GET_CONF, CONF_ST, SET_ALT, GET_ALT, ALT_ST, \
@@ -43,13 +45,17 @@ def audio_stream(iface, terminal, channels, ep, attr, mps, sync):
 
 HID_REPORT = bytes([6, 0, 0xFF, 9, 1, 0xA1, 1, 0x15, 0, 0x26, 0xFF, 0, 0x75, 8, 0x95, 64,
                     9, 1, 0x81, 2, 9, 1, 0x91, 2, 0xC0])
-ac = (desc(0x24, 2, 1, 1, 2, 0, 1, 0, 0, 0, 0) + desc(0x24, 3, 2, 1, 1, 0, 1, 0) +       # mic -> USB
-      desc(0x24, 2, 3, 1, 1, 0, 2, 3, 0, 0, 0) + desc(0x24, 3, 4, 1, 3, 0, 3, 0))        # USB -> speaker
-body = desc(4, 0, 0, 0, 1, 1, 0, 0) + desc(0x24, 1, 0, 1, *u16(10 + len(ac)), 2, 1, 2) + ac
-body += audio_stream(1, 2, 1, 0x81, 0x05, 100, 0) + audio_stream(2, 3, 2, 0x02, 0x05, 196, 0x83)
-body += desc(4, 3, 0, 2, 3, 0, 0, 0) + desc(0x21, 0x11, 1, 0, 1, 0x22, *u16(len(HID_REPORT)))
-body += desc(5, 0x84, 3, 64, 0, 4) + desc(5, 0x04, 3, 64, 0, 4)
-CONFIG = desc(2, *u16(9 + len(body)), 4, 1, 0, 0x80, 50) + body
+ac = desc(0x24, 2, 1, 1, 2, 0, 1, 0, 0, 0, 0) + desc(0x24, 3, 2, 1, 1, 0, 1, 0)         # mic -> USB
+if not MICONLY:
+    ac += desc(0x24, 2, 3, 1, 1, 0, 2, 3, 0, 0, 0) + desc(0x24, 3, 4, 1, 3, 0, 3, 0)    # USB -> speaker
+if MICONLY: body = desc(4, 0, 0, 0, 1, 1, 0, 0) + desc(0x24, 1, 0, 1, *u16(9 + len(ac)), 1, 1) + ac
+else: body = desc(4, 0, 0, 0, 1, 1, 0, 0) + desc(0x24, 1, 0, 1, *u16(10 + len(ac)), 2, 1, 2) + ac
+body += audio_stream(1, 2, 1, 0x81, 0x05, 100, 0)
+if not MICONLY:
+    body += audio_stream(2, 3, 2, 0x02, 0x05, 196, 0x83)
+    body += desc(4, 3, 0, 2, 3, 0, 0, 0) + desc(0x21, 0x11, 1, 0, 1, 0x22, *u16(len(HID_REPORT)))
+    body += desc(5, 0x84, 3, 64, 0, 4) + desc(5, 0x04, 3, 64, 0, 4)
+CONFIG = desc(2, *u16(9 + len(body)), 2 if MICONLY else 4, 1, 0, 0x80, 50) + body
 DEVICE = desc(1, 0, 2, 0, 0, 0, 64, *u16(0x1209), *u16(2 if HIGH else 1), 0, 1, 1, 2, 0, 1)
 STRINGS = [None, 'MyNOS', 'MyNOS test device' + (' (high speed)' if HIGH else '')]
 
