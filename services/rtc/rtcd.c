@@ -796,6 +796,29 @@ static const char * call(int group, const char * op, const double * n, int nn, c
   return "unknown operation";
 }
 
+/* its description (Ipc.describe): the two requests above, so that a
+   program that knows nothing of rtc/1 (the Python library, mynos-r0g0.1;
+   a model's tools) can call it */
+static const wire_request_doc requests[] = {
+  { 0, "call", "(op:S,group:I,numbers:L<F>,blobs:L<S>)", "(numbers:L<F>,blobs:L<S>)",
+    "An operation on the group's calls (a page's RTCPeerConnections): new, gather, offer, answer, "
+    "remote, candidate, send, events, stats, vring, vbind, vsend, vtstats, vstats, dc.open, dc.send, "
+    "dc.buffered, dc.close, close, forget; its numbers and blobs as rtcd.c's head says." },
+  { 0, "call_for", "(op:S,group:I,numbers:L<F>,blobs:L<S>,pid:I)", "(numbers:L<F>,blobs:L<S>)",
+    "As call, for the process pid (jsd's, for a page's program): taken from the system's only." },
+};
+
+static void describe(int ch)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_description(&w, PROTOCOL,
+    "Calls (rtcd, in C): WebRTC's peer connections, ICE, DTLS-SRTP, RTP and Opus, their sound "
+    "through mediad, for a page's RTCPeerConnection.",
+    requests, sizeof requests / sizeof requests[0]);
+  send_reply(ch, &w);
+}
+
 static void handle(int ch, const char * msg, unsigned int len)
 {
   wire_reader r;
@@ -811,6 +834,10 @@ static void handle(int ch, const char * msg, unsigned int len)
   struct out o;
   wire_reader_init(&r, msg, len);
   id = wire_get_string(&r, &n);
+  if (!r.error && n == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, n) && wire_at_end(&r)) {
+    describe(ch);
+    return;
+  }
   if (r.error || n != strlen(PROTOCOL) || memcmp(id, PROTOCOL, n)) { reply_error(ch, "protocol: rtcd speaks " PROTOCOL); return; }
   request = (int)wire_get_int(&r);                 /* 0 call; 1 call_for: the process it is for, last */
   wire_get_cstring(&r, op, sizeof op);

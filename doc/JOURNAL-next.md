@@ -6390,3 +6390,91 @@ PKG_SRC now stops on euterpe and pdf), a change between native and pkgsrc aside.
 
 **Lesson.** A dry run is read whole before a publication: one line out of fifty-eight was the one
 that mattered.
+
+## 2026-12-28 — A request that crosses a close (mynos-r0g0.2)
+
+**Found** writing down the bridge's protocol, with a test that speaks it by hand. A second request
+on a channel had no answer and no error: only a close.
+
+**Cause.** Half the services take one request for a channel and free it after the answer
+(`Ipc.serve`), the others go on (`serve_sessions`); the description does not say which. On one machine
+the kernel refuses a message to a channel whose other end is gone, and the caller knows that it was
+not delivered. Between two machines it has left already, and the bridge dropped it in silence.
+
+**Repair.** The close says how many of the channel's messages were taken; one that was not may be
+sent again, the others not. The Python library opens a channel for each call, as `Ipc.call` does.
+
+**And its own mistake**, seen by session next in review: the count was made after the message was
+given. A service that acts and frees the channel at once could have it closed with the old count: done,
+and said not to be taken. It never showed in 2400 tries; with a pause of 3 ms put there on
+purpose, 400 times of 400, by the bridge and through a user's helper. Counted before now, and
+taken back if the message could not be given: too many is safe, too few is not.
+
+**Lesson.** "Never sent twice" needs that somebody says what was not delivered. And a protocol
+written down shows what its two only programs had agreed on without a word.
+
+## 2026-12-28 — A proof signed for whoever asked, and six digits that prove nothing (mynos-r0g0.2)
+
+Both seen by session next, in review of the bridge's other side for Linux.
+
+**The proof.** The connecting side signs the challenge, the challenger's key in it, so that a proof given to
+one machine is worth nothing to another. That holds only if the key is looked at. With none known
+(a login of a person's own; in ipcd, a peers line of phase 1) it signed for any: a machine one logs in to
+could pass on another's challenge and be taken there for us. Now: no key known, no proof; in ipcd,
+for a line without a key, the key that SSH's known_hosts has for that address.
+
+**The pairing's code.** `ipc trust` shows six digits made from the two public keys. Who stands between chooses the
+keys they show: some 1200 tries for each side, 2 ms with random bytes in place of keys, and the two
+screens agree. It was so since phase 1b. A proposal is in doc/decisions/ipc-link.md, section 7: each side
+bound by a hash before it sees the other's number. Nothing changed yet.
+
+**Found on the way.** A test of the library failed twice in forty runs: the thread that wrote found the pipe broken
+and said so, over the reason that the reading thread was about to give. Now it waits for it.
+
+**Lesson.** A signature says who signed, not for whom, unless who signs looks. And a short code compared by
+persons needs that nobody could choose their part after seeing the others'.
+
+## 2026-12-28 — A channel kept for the next call, and a service that frees it (mynos-r0g0.1)
+
+**Symptom.** None seen yet: found by agent1, reading Ipc while writing the Python library's
+transport from Linux. The prototype of the library kept a channel for each thread and service, as
+OCaml's sessions do, and sent a request again after any error.
+
+**Diagnosis.** Ipc has two servers: `serve` answers one request on a channel and frees it (time,
+clipboard, the file services, power, svclog), `serve_sessions` goes on. A description does not say
+which. On a one-answer service the second call on a kept channel races with the free: mostly its
+send finds the channel broken and goes again on a new one; but if it gets in before the free, the
+send succeeds and nobody reads it, the receive finds the channel gone, and the caller is told Lost
+(or, with the prototype's rule, the request goes twice).
+
+**Fix.** A channel for each call, as Ipc.call: connect, send, receive, free. A request goes again
+only when its send says not delivered. A call that waits holds its own channel and nobody else's.
+It costs a connect: net.config 37 us a call on x86-64 under KVM, a Python service 127 (its threads
+kept for the next channels; 290 when each channel had a new thread).
+
+**Found on the way.** The trial's first disk, 512 MB of FAT, could not take python313: pkg said
+"no room for it: 171.1 MB, the disk has 128.2 MB free", which the trial did not show; it shows
+pkg's output now. And `import mynos` went from 300 ms (the prototype) to 24: inspect, typing,
+dataclasses and traceback loaded only where needed.
+
+**Lesson.** A client cannot keep a channel unless the service says it keeps one: what the protocol
+does not say, the client must not guess.
+
+## 2026-12-28 — No shared program for the second user (mynos-8gdj)
+
+**Symptom.** Python from pkgsrc, and every dynamic program, started for the first user and for
+nobody else: `/lib/libc.mynos.2.so: no room in memory`, exit 127. Found by agent2's check of the
+Python library between two machines with several users.
+
+**Cause.** Each user but the first runs in a namespace, where /home/user is their own home. pagerd
+maps a file for a program of another namespace only if the file's service lent it (map_lent). The
+RAM disk's service lends nothing, so libmynos asks for its files by path, and `permit` refused any
+path from another namespace. The libc is on the RAM disk. The loader says "no room" of any mmap that
+fails.
+
+**Fix.** A file of the RAM disk is mapped to read from any namespace, by the name where it is with
+every link followed: it is everybody's to read and never changes. The rest is refused as before, and
+a fence's check still comes after.
+
+**Lesson.** The tests of the users ran static programs and bytecode only. What a user can start is
+part of what a user has: `two.py` now starts a shared one for each.

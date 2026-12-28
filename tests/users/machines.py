@@ -26,6 +26,8 @@ def one(n, users, peers, **more):
     for u, k in users:
         if k != 1000: f["home/%s/hers.txt" % u] = "%s's on %s\n" % (u, n)
     f["home/user/first.txt"] = "the first user's on %s\n" % n
+    # (NETTOOLS_A, NETTOOLS_B: another version of nettools on that machine)
+    if os.environ.get("NETTOOLS_" + n.upper()): f["local/pkg/nettools/nettools.byte"] = f["local/bin/nettools.byte"] = Path(os.environ["NETTOOLS_" + n.upper()])
     f.update(more.get("files", {}))
     return disk(f, ["etc/ipc"] + ["home/" + u for u, k in users if k != 1000], n + ".img")
 

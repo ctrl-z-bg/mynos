@@ -102,6 +102,19 @@ the network starts. On a disk from before they may be in the first user's
 home: they still count there, if `/etc/drivers` has none of that name, and
 the log says where to move them.
 
+One switch guards a disk: **a PC's own SATA disk** (`ahci0`, often another
+system's) is read only, unless `/etc/drivers/ahciwrite` names it by its
+serial number, a line of the file for each disk that may be written. The
+serial is in the log (`log | grep ahcid`):
+
+```
+echo S4EWNX0R123456 > /etc/drivers/ahciwrite
+```
+
+Only `/etc/drivers` counts for this one, and `rm` makes the disk read only
+again at once. An installer stick made for one machine does not write
+another's disk: its serial is not in the file.
+
 ## 7.5 Paths and the current directory
 
 A file is named by its **path**. A path that starts with `/` is

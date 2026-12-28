@@ -126,13 +126,15 @@ let () =
         Bytes.sub_string disk (lba * 512) (n * 512)
       | Block.Write (lba, s) -> Bytes.blit_string s 0 disk (lba * 512)
                                   (String.length s)
-      | Block.Flush -> () } in
+      | Block.Flush -> ()
+      | Block.Model -> "a test disk" } in
   let via r = Block.read_reply (Block.answer h (Block.request_message r)) r in
   ok &&& check "ipc: block requests round trip"
     (via Block.Info = 4
      && (via (Block.Write (1, String.make 512 'w')); true)
      && via (Block.Read (1, 1)) = String.make 512 'w'
-     && String.length (via (Block.Read (0, 4))) = 2048);
+     && String.length (via (Block.Read (0, 4))) = 2048
+     && via Block.Model = "a test disk");
   ok &&& check "ipc: an exception in the service is the client's error"
     (match via (Block.Read (3, 2)) with
      | _ -> false
@@ -159,7 +161,7 @@ let () =
              (Block.answer h (Wire.to_string Wire.string "describe")) with
      | Ok d -> d.Ipc.protocol = "block/1" && d.requests = Block.Protocol.requests
                && List.map (fun (r : Ipc.request_doc) -> r.name) d.requests
-                  = [ "info"; "read"; "write"; "flush" ]
+                  = [ "info"; "read"; "write"; "flush"; "model" ]
      | Error _ -> false);
   let via_json shape json =
     let w = Wire.writer () in

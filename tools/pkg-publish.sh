@@ -75,6 +75,14 @@
 # From generation 2.1 the index's categories end with libraries (pkgsrc's
 # packages there because another needs them: ports/pkgsrc/categories),
 # kept by a publication without PKGSRC.
+# A package published: its native builds of the same version (the owner's,
+# 2026-12-28, mynos-i21l: a Pi was given zxspectrum 1.8, its native, when
+# its bytecode was 1.14). The new indexes are checked against the clone's
+# (tools/pkg-index-check.py): in one where a package published (an entry
+# changed, or NATIVE's) has a native entry and a bytecode one of other
+# versions, older or newer, nothing is published (the dry run fails first,
+# before any upload): give its native builds as NATIVE. Other packages'
+# such entries, from before, are said.
 #
 # Usage: tools/pkg-publish.sh CLONE [NATIVE]
 #   (NATIVE uploads to GitHub with gh, logged in: only on the owner's go)
@@ -156,7 +164,8 @@ new = json.load(open(os.path.join(s, "index.json")))
 # (as below: from 2.1 a tree's packages are its generation's index's only)
 base = index if [int(x) for x in generation.split(".")[:2]] >= [2, 1] else "index.json"
 base = os.path.join(c, base)
-old = [p for p in json.load(open(base))["packages"] if p.get("kind") != "native"] if os.path.exists(base) else []
+# (the bytecode ones: native and pkgsrc entries have no archive here)
+old = [p for p in json.load(open(base))["packages"] if p.get("kind", "bytecode") == "bytecode"] if os.path.exists(base) else []
 ours = {p["name"]: p for p in new["packages"] if p["name"] in names}
 lost = [n for n in names if n not in ours]
 if lost: sys.exit("pkg-publish.sh: ONLY: not in %s/index.json: %s" % (s, " ".join(lost)))
@@ -323,6 +332,9 @@ gens=$( { [ -z "$ngen" ] || echo "$ngen"
               g=${f##*/index-}; g=${g%.json}
               echo "$g"
           done; } | sort -uV)
+# (the indexes as they were, for tools/pkg-index-check.py below)
+was=$(mktemp -d "${TMPDIR:-/tmp}/pkg-publish-was.XXXXXX")
+for f in "$clone"/index-*.json; do [ -f "$f" ] && cp "$f" "$was/"; done
 counts=
 for g in $gens; do
     index=$clone/$(index_of "$g") new=
@@ -503,6 +515,10 @@ for p in json.load(open(sys.argv[1])): print(p["name"])' "$psrc/pkgsrc.json")
 print(sum(1 for p in json.load(open(sys.argv[1]))["packages"] if p.get("kind") == "native"))' "$index") native for MyNOS $g"
 done
 [ -z "$pgen" ] || rm -rf "$pwork"
+# a package published: its native builds of the same version (mynos-i21l)
+python3 tools/pkg-index-check.py "$clone" "$was" ${native:+$(python3 -c 'import json, sys
+print(" ".join(p["name"] for p in json.load(open(sys.argv[1]))))' "$native/native.json")} || { rm -rf "$was"; exit 1; }
+rm -rf "$was"
 # the archives: those the indexes name now, those they named before; the
 # others go if this publication brought them (a package that no index took),
 # or with PRUNE=1

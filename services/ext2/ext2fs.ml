@@ -1430,7 +1430,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
     began := false;
     let answer : a = try
       (match r with
-       | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _ | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
+       | Fs.Read _ | Fs.Write _ | Fs.Seek _ | Fs.Ready _ | Fs.Wait _ | Fs.Share _ | Fs.Take _ | Fs.Lock _ | Fs.Identity _
        | Fs.Lend _ | Fs.Lent _ | Fs.Stat _ | Fs.Fstat _ | Fs.Readlink _ | Fs.Access _ -> ()
        | _ -> sync ());
       match r with
@@ -1483,6 +1483,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
       | Fs.Ready fd ->
         let d = owned me fd in
         (if d.reads then Fs.can_read else 0) + (if d.writes then Fs.can_write else 0)
+      | Fs.Wait _ -> Fs.fail Fs.invalid                   (* (tmpfs's pipes') *)
       | Fs.Share (fd, own) ->
         let d = owned me fd in
         new_desc { d with holds = false; pos = if own then ref !(d.pos) else d.pos }

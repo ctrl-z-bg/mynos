@@ -188,7 +188,7 @@ type arg = I | S | B
    the replies' types (mynos-lib/ocaml/block.ml, net.ml, llm.ml) *)
 let protocols = [
   "block/1", [| "Info", [], [ I ]; "Read", [ I; I ], [ S ]; "Write", [ I; S ], [];
-                "Flush", [], [] |];
+                "Flush", [], []; "Model", [], [ S ] |];
   "net/1", [| "Config", [], [ S; S; S; S; S ]; "Ping", [ S; I ], [ I ];
               "Resolve", [ S ], [ S ]; "Connect", [ S; I ], [ I ]; "Listen", [ I ], [ I ];
               "Accept", [ I ], [ I; S; I ]; "Send", [ I; S ], [ I ];

@@ -5934,6 +5934,17 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   256 MB: openssl installs in 12 s, 157 before; db4 in 9, 52 before (ext2: 21 and 12). The disk's
   format and the order of the writes are as before. tests/fat: 500 changes at random, the
   tables compared with the disk after each (`FATFS_CHECK=1`).
+- **2026-12-28** — ahcid writes a PC's own SATA disk, only when the administrator names it
+  (mynos-85gq, the installer): `WRITE DMA EXT` of up to 32 sectors, `FLUSH CACHE EXT` for
+  block/1's flush, polled as its reads. A write is refused, `denied: ahci0 is read only: no
+  /etc/drivers/ahciwrite` (or `... this disk's serial is not in /etc/drivers/ahciwrite`), unless a
+  line of `/etc/drivers/ahciwrite` is the disk's serial from IDENTIFY DEVICE: an installer stick
+  made for one machine never writes another's disk. Read at each write (an allowance kept one
+  second), `/etc/drivers` only; model and serial in the start-up log line and the description;
+  the first write of a start said in the log; until a write is allowed only IDENTIFY and reads
+  reach the disk. init flushes ahci0 before the power goes. tests/users/ahciwrite.py (lane k, the
+  PC's): a blank disk on QEMU's AHCI with its serial set, QEMU's trace counting the commands that
+  reach it; i386 and x86-64, FAT and ext2. Real disks: not tried.
 - **2026-12-28** — pkgsrc's packages in categories (mynos-uu03, Cesare): ports/pkgsrc/categories (the
   table, by name and by pkgsrc's category) and ports/pkgsrc/set (the packages asked for, which
   build-set.sh builds); the rest in Libraries, index-2.1.json's last category; `pkgsrc_category` in
@@ -5950,3 +5961,27 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   place (Cesare; mynos-sn31, mynos-packages 56b8d51). Tried as published, x86-64: it installs
   and runs; no C: by itself: the folder on its command line is C:, `dosbox-x -fastlaunch ~/dos`
   (Cesare: enough so, the package stays as it is).
+- **2026-12-28** — (branch `pymynos-remote`) The bridge's protocol between machines, mynos-ipc/1,
+  is written down (doc/decisions/ipc-link.md, mynos-r0g0.2) and has what two versions need: each
+  side says its abilities after the hello, one of another version is told why, a close says how
+  many messages were taken, a key may prove itself by `ssh-keygen -Y sign`. With an ipcd of before
+  it works as it did. tests/ipc/link.py speaks it from Linux by hand (lane f).
+- **2026-12-28** — (branch `pymynos-remote`) The Python library's transport from Linux
+  (mynos-r0g0.2): `python/mynos/_link.py`, the connecting side of mynos-ipc/1, and `_ssh.py`,
+  through the user's own ssh; keys never read if ssh-keygen can sign with them. 3 ms a call on
+  super6k, a MyNOS in QEMU (i386, KVM). Pairing from Linux too (`_pair.py`: the code compared on
+  the two screens; ipcd takes ssh-keygen's signature in the datagrams). Tried between Linux and
+  QEMU only, by address; a broadcast on a real network not yet. python/tests/test_link.py,
+  tests/ipc/pylink.py (lane f).
+- **2026-12-28** — The Python library `mynos`, step 1, the core (mynos-r0g0.1;
+  doc/decisions/python.md): python/mynos, pure Python (ctypes on libmynos only in the kernel's
+  transport), the transport apart (agreed with agent1's step 2), every service described once and its
+  requests methods, a channel for each call, a request never sent twice, a class served from its
+  annotations, caller(), `python -m mynos` (calls, stubs, trust); rtcd answers describe; py313-mynos,
+  a package of pkgsrc's kind; sec_pymynos (lane f, x86-64). On MyNOS x86-64: 32 of 32 services
+  described, 878 shapes both ways, net.config 37 us a call, import 24 ms.
+- **2026-12-28** — Python library, step 1 after the next session's review: caller() bridged through
+  ipcd's children too (a call from B's first user: machine b), confined; served values converted by
+  their annotations all the way down; a silent client freed after 1 s; at most 16 requests served at
+  once; a failed accept does not end a service. Found: a shared program does not start for a user
+  other than the first (mynos-8gdj).

@@ -135,8 +135,17 @@ let owned me fd =
   | Some d when d.client <> me -> Fs.fail Fs.denied
   | Some d -> d
 
-let alive pid = match Mynos.process_info pid with
-  | Some { Mynos.alive; _ } -> alive | None -> false
+(* each process asked once a request (the main loop forgets them before
+   the next): poll's waits look at the pipes of all of wineserver's
+   clients after each request, and asked the kernel for each of their
+   descriptors (mynos-m3mx.26) *)
+let alive_seen : (int, bool) Hashtbl.t = Hashtbl.create 16
+let alive pid = match Hashtbl.find_opt alive_seen pid with
+  | Some a -> a
+  | None ->
+    let a = match Mynos.process_info pid with Some { Mynos.alive; _ } -> alive | None -> false in
+    Hashtbl.replace alive_seen pid a;
+    a
 
 (* a pipe knows its descriptors: whether somebody reads it, or writes it, is
    asked at each of its reads and writes, and every descriptor there is was
@@ -345,6 +354,42 @@ let ready d = match d.node with
     let over = p.writes = [] && not (opened d.node true) in
     (if p.size > 0 then Fs.can_read else 0) + (if over then Fs.hung_up else 0)
   | File _ | Nowhere | Dir _ | Link _ -> Fs.can_read + Fs.can_write
+
+(* poll's waits (Fs.Wait with block, mynos-m3mx.26): one request for all
+   of a poll's pipes, answered once one of them is ready for some of what it
+   is waited for. Before, libmynos asked Ready of each pipe in turn, then
+   again after a nap: wineserver, which waits on a pipe of each of its
+   clients' threads, asked about 50 of them for each request it served,
+   and a request of Wine's took 0.9 ms. The channel is kept as a pipe's
+   read keeps it; the caller gives up (a timeout) by freeing it. *)
+type poll_wait = { wch : int; wclient : int; wfds : (int * int) list }
+let waits : poll_wait list ref = ref []
+
+(* (a descriptor that is not the caller's: answered at once, as Ready's
+   error was, so that libmynos sees what it is) *)
+let readiness client (fd, _) =
+  match Hashtbl.find_opt descs fd with
+  | Some d when d.client = client -> ready d
+  | _ -> Fs.can_read + Fs.can_write + Fs.hung_up
+
+let wait_values client fds = List.map (readiness client) fds
+let wanted fds vs = List.exists2 (fun (_, want) v -> v land want <> 0) fds vs
+
+(* after anything that may have changed a pipe (pipes_changed): the waits
+   that can be answered are *)
+let pipes_changed = ref false
+let answer_waits () =
+  if !waits <> [] && !pipes_changed then begin
+    waits := List.filter (fun w ->
+        if given_up w.wch then false
+        else begin
+          let vs = wait_values w.wclient w.wfds in
+          if wanted w.wfds vs then (ignore (sent w.wch (Fs.reply (Fs.Wait ([], true)) vs)); false)
+          else true
+        end) !waits;
+    if !waits <> [] then waited := true      (* (the ticker looks: a writer killed) *)
+  end;
+  pipes_changed := false
 
 (* ---- files ---- *)
 
@@ -661,6 +706,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
       (match d.node with
        | File f -> elsewhere d f; do_truncate d f size | Nowhere | Pipe _ | Dir _ | Link _ -> Fs.fail Fs.invalid)
     | Fs.Ready fd -> ready (owned me fd)
+    | Fs.Wait (fds, _) -> wait_values me fds         (* (block: request, below) *)
     | Fs.Share (fd, own) -> share me fd own
     | Fs.Take (fd, pid) -> take me fd pid
     | Fs.Finish -> Fs.fail Fs.invalid
@@ -708,9 +754,10 @@ let ticker () =
   done
 
 let look_again () =
-  if !due then (due := false; sweep ());
+  if !due then (due := false; sweep (); pipes_changed := true);
   if !look then begin
     look := false;
+    pipes_changed := true;                   (* (a writer killed: answer_waits) *)
     waited := false;                         (* (serve_pipe says it again) *)
     let l = Hashtbl.fold (fun _ d l -> match d.node with
         | Pipe p when (p.reads <> [] || p.writes <> []) && not (List.memq d.node l) -> d.node :: l
@@ -730,9 +777,17 @@ let request ch msg =
   match Fs.decode msg with
   | Error reply -> ignore (sent ch reply)
   | Ok (Fs.Protocol.Request r) ->
+    (match r with                           (* (what changes no pipe: answer_waits) *)
+     | Fs.Stat _ | Fs.Fstat _ | Fs.List _ | Fs.Ready _ | Fs.Wait _ | Fs.Readlink _
+     | Fs.Access _ | Fs.Space | Fs.Identity _ -> ()
+     | _ -> pipes_changed := true);
     let later = !pipes && match r with
       | Fs.Read (fd, max) -> pipe fd false (fun n p d -> pipe_read n p d ch fd max)
       | Fs.Write (fd, data) -> pipe fd true (fun n p d -> pipe_write n p d ch fd data)
+      | Fs.Wait (fds, true) when not (wanted fds (wait_values caller.Ipc.pid fds)) ->
+        waits := { wch = ch; wclient = caller.Ipc.pid; wfds = fds } :: !waits;
+        waited := true;
+        true
       | _ -> false in
     if not later then ignore (sent ch (Fs.answer_request caller handle r))
 
@@ -745,7 +800,9 @@ let () =
     | ch ->
       (* a client that connects and sends nothing must not stop us *)
       (match Mynos.recv ~timeout:1.0 ch with
-       | msg -> request ch msg; look_again ()
+       | msg ->
+         Hashtbl.reset alive_seen;
+         request ch msg; look_again (); answer_waits ()
        | exception Mynos.Error _ -> (try Mynos.free_channel ch with Mynos.Error _ -> ()))
     | exception Mynos.Error _ -> ()
   done
