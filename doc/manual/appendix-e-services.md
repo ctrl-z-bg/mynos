@@ -372,6 +372,7 @@ without a leading slash; `""` is its root.
 | 24 | `readlink` | `path:S` | `S`: what the link says | yes |
 | 25 | `finish` | nothing | nothing: init's alone, before the power goes; all is on the disk, and (ext2) no change is taken for 30 s at most | |
 | 26 | `access` | `(path:S,what:I,pid:I)` | `U`: the caller may (what: 1 run or pass, 2 write, 4 read; 0: it is there), or `denied`, as an open would say. For the system's programs, whether process `pid` may | yes |
+| 27 | `wait` | `(fds:L<(fd:I,want:I)>,block:B)` | `L<I>`: `ready` of each descriptor, in one request (`poll`); with `block`, answered only once one of them has some of its `want` (`ready`'s bits), the caller giving up by freeing the channel. tmpfs's pipes; the others answer `invalid` | yes |
 
 Open flags: 1 write, 2 create, 4 truncate, 8 append (0: read), 128 a look
 (its close leaves the process's locks: `stat`'s), 256 the caller

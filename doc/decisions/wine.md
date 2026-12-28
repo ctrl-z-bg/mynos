@@ -333,3 +333,31 @@ and the alternate stack of mynos-m3mx.21 (a thread suspended in a wait).
 - fontconfig: only Wine's own fonts;
 - the package: Wine's dynamic programs (mynos-m3mx.7), and how a native
   package depends on a pkgsrc one (freetype2).
+
+## Speed: the first wineboot (2026-12-28, mynos-m3mx.26)
+
+The first `wineboot` took 113 s (console, x86-64 under KVM, 4
+processors), the processors 26% busy: fatfs and tmpfs about 50 s of CPU
+each, wineserver 11 s. Measured, not guessed (pagerd's budget was a first
+suspect: 256 MB, no swap, the same time): a Windows benchmark of Wine's
+calls, the recorder (appendix G) in the middle of wineboot, `/proc`'s
+times.
+
+- **One wineserver round trip took 920 us** (Linux: about 10). wineserver
+  waits with epoll on a pipe of each of its clients' threads, and
+  libmynos's `poll` asked tmpfs `ready` of each pipe in turn (about 50
+  each time it served a request), napping 1 to 8 ms between looks. Now
+  fs/1's `wait` (27): all of a poll's pipes in one request, which also
+  waits in tmpfs until one is ready (the receive's timeout gives up), one
+  request a wake-up; tmpfs asks each process's liveness once a request,
+  and looks at the waits only after something changed a pipe.
+- **fatfs scanned its whole FAT at each `space`** (16 ms on a 768 MB
+  disk), which Wine asks at many files it opens. Now the free clusters are
+  counted once and kept.
+
+After: wineboot 45 s; a round trip 200-350 us; registry open, query and
+close 3.8 to 0.8 ms; free space on Z: 23 to 2 ms; `CreateFile` on Z: 14.5
+to 2.1 ms. What is left: tmpfs is the bottleneck now (28 s of CPU in 45 s):
+`list` looks at every file of the prefix (1.4 ms; Wine's case-insensitive
+search for a name not found), `stat` about 70 us, and a server call is
+still about ten tmpfs requests in OCaml bytecode.

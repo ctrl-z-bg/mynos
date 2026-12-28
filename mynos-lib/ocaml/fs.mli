@@ -89,6 +89,11 @@ type _ request =
       (** path, what ({!a_read} and the like, 0: only whether it is there), pid:
           whether {!Open}, or a change there, would be [denied] to the caller; for
           the system's programs, to process pid (0: the caller) *)
+  | Wait : (int * int) list * bool -> int list request
+      (** (fd, want) list, block: {!Ready} of each, in one request (poll's,
+          mynos-m3mx.26). With block, answered only once one of them has some
+          of its want (ready's bits); the caller gives up by freeing the
+          channel. tmpfs's; the others answer [invalid] *)
 
 (** Open flags *)
 
