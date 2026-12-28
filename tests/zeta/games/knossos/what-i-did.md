@@ -136,6 +136,6 @@ The AI designed and wrote the implementation: about 9,900 lines of Zeta and Z80 
 
 ## Credits and disclosure
 
-The game is credited to the MyNOS team: Alessandro Tommasi and Cesare Zavattari, as the manual’s last page says. The itch.io page says plainly that AI was used, and how much: the game design is human, about 20% of the code is human, and the art, music and sound are about half and half. I am happy to call the AI a co-author. On a machine like the Spectrum, a game is not only what it does but the clever ways it gets round the machine’s limits, and there the AI was instrumental, the way a very smart 1980s coder on the team would have been.
+The game is credited to the MyNOS team: Alessandro Tommasi and Cesare Zavattari, as the manual’s last page says. The itch.io page says plainly that AI was used, and how much: the game design is human, about 20% of the code is human, and the art, music and sound are about half and half. I am happy to call the AI a co-author. On a machine like the Spectrum, a game is not only what it does but the clever ways it gets round the machine’s limits, I found some of those ways myself, but the AI found more of them, the way a very smart 1980s coder on the team would have.
 
 The game: [Knossos on itch.io](https://aaaaale.itch.io/knossos). The first bugfix, found by me while playing on 24 December, is in its [devlog](https://aaaaale.itch.io/knossos/devlog/1905703/bugfix-the-map-on-top-of-a-larnax).
