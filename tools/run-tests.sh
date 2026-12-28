@@ -1913,7 +1913,7 @@ sec_script() {
 # commands run at the same time (mynos-nxzl): what comes as it comes, one
 # that has read enough ends those before it, 300 KB through three; and a
 # program stopped before it takes tmpfs's answer, /tmp read by others;
-# mkdir -p, -m, -v
+# mkdir -p, -m, -v; rmdir -p, -v, --ignore-fail-on-non-empty
 script_ok=
 if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/dev/null; then
     : > "$tmp/logs"
@@ -1950,9 +1950,12 @@ if [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ] && command -v dash >/
     sk 'sh /home/user/pipes.sh\n'; upto_s '^pipes-end'
     sk 'log -f | while read l; do echo "seen-$l"; done\n'; upto_s '^seen-.*tmpfs'; sk '{ctrl-c}'
     sk 'echo follow-$?\n'; upto_s '^follow-'
-    # mkdir with GNU's options (sh/mkdir.ml; tests/sh/mkdir.sh compares it with GNU's)
+    # mkdir and rmdir with GNU's options (sh/mkdir.ml, sh/rmdir.ml; tests/sh/coreutils.sh
+    # compares them with GNU's)
     sk 'cd /tmp; mkdir -pv mk/a/b; mkdir -m 700 mk/c; mkdir -m u=rwx,g=rx,o= mk/d; mkdir -p mk/a; echo mkdir-$?; mkdir mk/c; echo mkdir2-$?; ls -l mk | cat; echo mkdir-end\n'
     upto_s '^mkdir-end'
+    sk 'rmdir -pv mk/a/b; echo rmdir-$?; rmdir mk/c mk; echo rmdir2-$?; rmdir --ignore-fail-on-non-empty mk; echo rmdir3-$?; ls mk | cat; echo rmdir-end\n'
+    upto_s '^rmdir-end'
     printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-s" >/dev/null || true
     wait $qemu || true
     python3 - "$tmp/logs" "$w" <<'PY' && script_ok=yes
@@ -1972,7 +1975,12 @@ for l in ("multi-42", "f-got-x", "f-got-y", "st-3", "loop-130", "follow-130",
           "tmp-answers",
           "late: answered", "left: 0",
           "mkdir: created directory 'mk/a/b'", "mkdir-0",
-          "sh: mkdir: cannot create directory 'mk/c': File exists", "mkdir2-1"): assert "\n%s\n" % l in s, l
+          "sh: mkdir: cannot create directory 'mk/c': File exists", "mkdir2-1",
+          "rmdir: removing directory, 'mk/a/b'", "rmdir: removing directory, 'mk/a'",
+          "rmdir: removing directory, 'mk'",
+          "sh: rmdir: failed to remove directory 'mk': Directory not empty", "rmdir-1",
+          "sh: rmdir: failed to remove 'mk': Directory not empty", "rmdir2-1", "rmdir3-0",
+          "d/\nrmdir-end"): assert "\n%s\n" % l in s, l
 # (a/: a=rwx less the umask, login's 002 for a user)
 assert re.search(r"\ndrwxr[w-]xr-x .* a/\n", s) and re.search(r"\ndrwx------ .* c/\n", s) \
     and re.search(r"\ndrwxr-x--- .* d/\n", s), "mkdir: the modes"

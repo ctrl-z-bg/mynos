@@ -17,53 +17,9 @@
    (-pv, -m755), long ones shortened (--par). A folder in a setgid one is
    setgid too, unless MODE says otherwise (g-s, 00755, =755), as on Linux.
    The messages are GNU's, the names quoted as it quotes them:
-   tests/sh/mkdir.sh compares the two. *)
+   tests/sh/coreutils.sh compares the two. *)
 
-(* a name as GNU's messages quote it (shell-escape-always): 'a b', "a'b",
-   'n'$'\n''l' *)
-let quote s =
-  let printable c = c >= ' ' && c <= '~' in
-  if String.for_all printable s then
-    if not (String.contains s '\'') then "'" ^ s ^ "'"
-    else if not (String.exists (fun c -> String.contains "\"$`\\" c) s) then "\"" ^ s ^ "\""
-    else "'" ^ String.concat "'\\''" (String.split_on_char '\'' s) ^ "'"
-  else begin
-    let b = Buffer.create (String.length s * 2) in
-    let dollar = ref false in
-    Buffer.add_char b '\'';
-    String.iter (fun c ->
-        if printable c then begin
-          if !dollar then (Buffer.add_string b "''"; dollar := false);
-          if c = '\'' then Buffer.add_string b "'\\''" else Buffer.add_char b c
-        end else begin
-          if not !dollar then (Buffer.add_string b "'$'"; dollar := true);
-          match c with
-          | '\n' -> Buffer.add_string b "\\n"
-          | '\t' -> Buffer.add_string b "\\t"
-          | '\r' -> Buffer.add_string b "\\r"
-          | '\007' -> Buffer.add_string b "\\a"
-          | '\b' -> Buffer.add_string b "\\b"
-          | '\012' -> Buffer.add_string b "\\f"
-          | '\011' -> Buffer.add_string b "\\v"
-          | c -> Buffer.add_string b (Printf.sprintf "\\%03o" (Char.code c))
-        end) s;
-    Buffer.add_char b '\'';
-    Buffer.contents b
-  end
-
-(* a word as GNU's quote() writes it, in the C locale: 'a\'b' *)
-let quote_c s =
-  let b = Buffer.create (String.length s + 2) in
-  Buffer.add_char b '\'';
-  String.iter (function
-      | '\'' -> Buffer.add_string b "\\'"
-      | '\\' -> Buffer.add_string b "\\\\"
-      | '\n' -> Buffer.add_string b "\\n"
-      | '\t' -> Buffer.add_string b "\\t"
-      | c when c >= ' ' && c <= '~' -> Buffer.add_char b c
-      | c -> Buffer.add_string b (Printf.sprintf "\\%03o" (Char.code c))) s;
-  Buffer.add_char b '\'';
-  Buffer.contents b
+open Gnu
 
 (* ---- MODE (GNU's mode_compile and mode_adjust, for a folder) ---- *)
 
@@ -164,69 +120,30 @@ let help = "Usage: mkdir [OPTION]... DIRECTORY...\n\
            \      --help        display this help and exit\n\
            \      --version     output version information and exit\n"
 
-let longs = [ "mode", `Arg; "parents", `None; "verbose", `None; "context", `Optional;
-              "help", `None; "version", `None ]
 
-exception Usage of string
-exception Done
+let shorts = [ 'm', ("mode", Arg); 'p', ("parents", No); 'v', ("verbose", No);
+               'Z', ("context", No) ]
+let longs = [ "mode", Arg; "parents", No; "verbose", No; "context", Optional;
+              "help", No; "version", No ]
 
 (* run ARGS: what it says, on out (-v, --help) and err (a line each, as
    GNU's: "mkdir: ..."); the status *)
 let run ~out ~err ~version args =
+  command "mkdir" ~err @@ fun () ->
   let o = { parents = false; verbose = false; mode = None } in
   let status = ref 0 in
   let failed fmt = Printf.ksprintf (fun s -> err ("mkdir: " ^ s); status := 1) fmt in
-  let set_long name arg rest =
-    match name, arg with
-    | "mode", Some m -> o.mode <- Some m; rest
-    | "mode", None ->
-      (match rest with m :: rest -> o.mode <- Some m; rest
-                     | [] -> raise (Usage "option '--mode' requires an argument"))
+  let set l arg = match l, arg with
+    | "mode", m -> o.mode <- m
     | "context", Some _ ->
-      err "mkdir: warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel"; rest
-    | "context", None -> rest
-    | ("parents" | "verbose" | "help" | "version"), Some _ ->
-      raise (Usage (Printf.sprintf "option '--%s' doesn't allow an argument" name))
-    | "parents", None -> o.parents <- true; rest
-    | "verbose", None -> o.verbose <- true; rest
-    | "help", None -> out help; raise Done
-    | _ -> out (Printf.sprintf "mkdir (MyNOS sh) %s\n" version); raise Done in
-  let rec parse dirs = function
-    | [] -> List.rev dirs
-    | "--" :: rest -> List.rev_append dirs rest
-    | a :: rest when String.length a > 2 && a.[0] = '-' && a.[1] = '-' ->
-      let body = String.sub a 2 (String.length a - 2) in
-      let name, arg = match String.index_opt body '=' with
-        | Some i -> String.sub body 0 i, Some (String.sub body (i + 1) (String.length body - i - 1))
-        | None -> body, None in
-      let full = match List.filter (fun (l, _) -> l = name) longs with
-        | [ m ] -> [ m ]
-        | _ -> List.filter (fun (l, _) -> String.starts_with ~prefix:name l) longs in
-      (match full with
-       | [ (l, _) ] -> parse dirs (set_long l arg rest)
-       | [] -> raise (Usage (Printf.sprintf "unrecognized option '%s'" a))
-       | l -> raise (Usage (Printf.sprintf "option '--%s' is ambiguous; possibilities:%s" name
-                              (String.concat "" (List.map (fun (l, _) -> " '--" ^ l ^ "'") l)))))
-    | a :: rest when String.length a > 1 && a.[0] = '-' ->
-      let n = String.length a in
-      let rec short i rest =
-        if i = n then rest
-        else match a.[i] with
-          | 'p' -> o.parents <- true; short (i + 1) rest
-          | 'v' -> o.verbose <- true; short (i + 1) rest
-          | 'Z' -> short (i + 1) rest
-          | 'm' when i + 1 < n -> o.mode <- Some (String.sub a (i + 1) (n - i - 1)); rest
-          | 'm' -> (match rest with
-              | m :: rest -> o.mode <- Some m; rest
-              | [] -> raise (Usage "option requires an argument -- 'm'"))
-          | c -> raise (Usage (Printf.sprintf "invalid option -- '%c'" c)) in
-      parse dirs (short 1 rest)
-    | a :: rest -> parse (a :: dirs) rest in
-  match parse [] args with
-  | exception Done -> 0
-  | exception Usage e ->
-    err ("mkdir: " ^ e); err "Try 'mkdir --help' for more information."; 1
-  | [] -> err "mkdir: missing operand"; err "Try 'mkdir --help' for more information."; 1
+      err "mkdir: warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel"
+    | "parents", _ -> o.parents <- true
+    | "verbose", _ -> o.verbose <- true
+    | "help", _ -> out help; raise Done
+    | "version", _ -> out (Printf.sprintf "mkdir (MyNOS sh) %s\n" version); raise Done
+    | _ -> () in
+  match getopt ~shorts ~longs ~set args with
+  | [] -> raise (Usage "missing operand")
   | dirs ->
     match (match o.mode with None -> Some [] | Some m -> compile m) with
     | None -> err ("mkdir: invalid mode " ^ quote_c (Option.get o.mode)); 1
