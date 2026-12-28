@@ -2277,22 +2277,47 @@ let draw_ruler ui st =
     p.markers
 
 (* ---- the tracks ---- *)
+(* a clip's waveform: each column's line, per channel, from the waveform's
+   levels through the clip's gain and fades; kept while the clip, its
+   source's waveform and the view are the same (playing, only the playhead
+   moves: the lines not worked out again each frame, mynos-dchy.39) *)
+type wave_lines = { w_clip : clip; w_peaks : Peaks.t; w_x0 : int; w_x1 : int; w_top : int; w_h : int;
+                    w_first : int; w_zoom : float; w_amp : float; w_ys : int array }   (* y0, y1 a column a channel *)
+let wave_lines : (int, wave_lines) Hashtbl.t = Hashtbl.create 32
+
 let draw_waveform g st (src : source) (c : clip) x0 x1 top h selected_cols =
   let chans = min 2 src.schannels in
   let lane_h = h / chans in
+  let lines = match Hashtbl.find_opt wave_lines c.cid with
+    | Some w when w.w_clip == c && w.w_peaks == src.peaks && w.w_x0 = x0 && w.w_x1 = x1 && w.w_top = top && w.w_h = h
+                  && w.w_first = st.first && w.w_zoom = st.zoom && w.w_amp = !amp -> w.w_ys
+    | _ ->
+      let ys = Array.make (2 * chans * max 0 (x1 - x0)) 0 in
+      for x = x0 to x1 - 1 do
+        let fa = frame_at st x and fb = frame_at st (x + 1) in
+        let a = c.src_start + (fa - c.at) and b = c.src_start + (fb - c.at) in
+        (* (the clip's gain through its fades, as the mix applies it) *)
+        let k = Mix.clip_gain c (max 0 (min (c.len - 1) (fa - c.at))) *. !amp in
+        for ch = 0 to chans - 1 do
+          let lo, hi = Peaks.range src.peaks ch a (max b (a + 1)) in
+          let lo = lo *. k and hi = hi *. k in
+          let mid = top + ch * lane_h + lane_h / 2 and half = float (lane_h / 2 - 1) in
+          let clampf v = Float.max (-1.) (Float.min 1. v) in
+          let i = 2 * ((x - x0) * chans + ch) in
+          ys.(i) <- mid - int_of_float (clampf hi *. half);
+          ys.(i + 1) <- mid - int_of_float (clampf lo *. half)
+        done
+      done;
+      if Hashtbl.length wave_lines > 512 then Hashtbl.reset wave_lines;
+      Hashtbl.replace wave_lines c.cid { w_clip = c; w_peaks = src.peaks; w_x0 = x0; w_x1 = x1; w_top = top; w_h = h;
+                                         w_first = st.first; w_zoom = st.zoom; w_amp = !amp; w_ys = ys };
+      ys in
   for x = x0 to x1 - 1 do
-    let fa = frame_at st x and fb = frame_at st (x + 1) in
-    let a = c.src_start + (fa - c.at) and b = c.src_start + (fb - c.at) in
     let sel = selected_cols x in
     if sel then Gfx.fill g x top 1 h c_clip_sel;
     for ch = 0 to chans - 1 do
-      let lo, hi = Peaks.range src.peaks ch a (max b (a + 1)) in
-      (* (the clip's gain through its fades, as the mix applies it) *)
-      let k = Mix.clip_gain c (max 0 (min (c.len - 1) (fa - c.at))) *. !amp in
-      let lo = lo *. k and hi = hi *. k in
-      let mid = top + ch * lane_h + lane_h / 2 and half = float (lane_h / 2 - 1) in
-      let clampf v = Float.max (-1.) (Float.min 1. v) in
-      let y0 = mid - int_of_float (clampf hi *. half) and y1 = mid - int_of_float (clampf lo *. half) in
+      let i = 2 * ((x - x0) * chans + ch) in
+      let y0 = lines.(i) and y1 = lines.(i + 1) in
       Gfx.fill g x y0 1 (max 1 (y1 - y0 + 1)) (if sel then c_wave_sel else c_wave)
     done;
     if chans = 2 then Gfx.fill g x (top + lane_h) 1 1 c_clip_head

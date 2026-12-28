@@ -205,7 +205,13 @@ Named for the muse of music, as MyNOS's programs are for the myths
   + 2.4 (from 18.7 + 8.5); playing 2.0-2.6 + ~20 (from 20.1 + 16.6).
   displayd is nearly free; Euterpe's own ~20% playing is its drawing of
   the whole window each frame (waveforms included) and Gui's compare:
-  mynos-dchy.39.
+  mynos-dchy.39. Timed on the Pi 500 (a frame 8.2 ms: Euterpe's drawing
+  3.3, tracks 2.05 of it; its other code 1.1; Gui's after it 3.8;
+  playing and the pool the rest): the pool's workers, and its caller,
+  spin only while batches come close together (playing's every 43 ms:
+  spinning for them was ~2 points); each clip's waveform lines kept while
+  the clip, its source's waveform and the view are the same (tracks 2.05
+  -> 1.0 ms). Euterpe playing: ~20.5% -> ~15.3% of a core.
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with

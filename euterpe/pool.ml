@@ -45,12 +45,21 @@ let work b =
     end in
   go ()
 
+(* (a worker spins only while batches come close together: an export's,
+   automation's 64-frame blocks; playing's come every 43 ms, and spinning
+   for them cost a Pi 5 ~5% of a core for nothing, mynos-dchy.39: after a
+   spin that found no batch, the next is short, then it sleeps) *)
+let cold_spins = 200
+let caller_spin = ref spins
+
 let worker () =
   small_heap ();
   let seen = ref (Atomic.get gen) in
+  let spin = ref spins in
   while true do
     let k = ref 0 in
-    while Atomic.get gen = !seen && !k < spins do Domain.cpu_relax (); incr k done;
+    while Atomic.get gen = !seen && !k < !spin do Domain.cpu_relax (); incr k done;
+    spin := (if Atomic.get gen <> !seen then spins else cold_spins);
     if Atomic.get gen = !seen then
       Mutex.protect lock (fun () -> while Atomic.get gen = !seen do Condition.wait wake lock done);
     seen := Atomic.get gen;
@@ -71,7 +80,9 @@ let run (tasks : (unit -> unit) array) =
         Mutex.protect lock (fun () -> Atomic.incr gen; Condition.broadcast wake);
         work b;
         let k = ref 0 in
-        while Atomic.get b.left > 0 && !k < spins do Domain.cpu_relax (); incr k done;
+        while Atomic.get b.left > 0 && !k < !caller_spin do Domain.cpu_relax (); incr k done;
+        (* (the caller's wait as the workers': long while it pays) *)
+        caller_spin := (if Atomic.get b.left = 0 then spins else cold_spins);
         if Atomic.get b.left > 0 then
           Mutex.protect lock (fun () -> while Atomic.get b.left > 0 do Condition.wait finished lock done);
         Atomic.set current None;
