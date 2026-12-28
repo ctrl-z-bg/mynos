@@ -5996,3 +5996,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   ipcd of before (nettools 1.23) the whole keys are compared, no digits. nettools 1.24, not published yet.
   Machines paired before go on. tests/ipc/pairing.py, tests/nettools/disctest.ml, python/tests/test_pair.py;
   mixed with the published 1.23 by hand, both ways. i386, KVM.
+- **2026-12-28** — Python library, step 3 (mynos-r0g0.3): `mynos.trace()` (the kernel's recorder here,
+  traced's trace/1 elsewhere: the events, the calls rebuilt and named from the services'
+  descriptions, measures, marks, the MYNOSTR1 file the trace program reads) and `mynos.system`
+  (processes, kill, supervisor's services, users, the services' log); records of more than three
+  fields read flat. On MyNOS x86-64: net.config's call recorded as "net/1 config", 0.039 ms.

@@ -214,6 +214,37 @@ def _named(parts):
     return bool(parts) and all(p[0] == "named" for p in parts)
 
 
+_flat = {}
+
+
+def flat(s):
+    """A tuple's named components, through the unnamed tuples between
+    them (OCaml writes a record of more than three fields as pairs of
+    triples): [("named", name, shape)...] in the wire's order, or None if
+    some component has no name."""
+    k = id(s)
+    got = _flat.get(k)
+    if got is not None and got[0] is s:
+        return got[1]
+    out = []
+    for p in s[1]:
+        if p[0] == "named":
+            out.append(p)
+        elif p[0] == "tuple" and p[1]:
+            f = flat(p)
+            if f is None:
+                out = None
+                break
+            out += f
+        else:
+            out = None
+            break
+    if out is not None and not out:
+        out = None
+    _flat[k] = (s, out)
+    return out
+
+
 # {1 Values}
 
 def write(w, s, v, env=None):
@@ -248,6 +279,9 @@ def write(w, s, v, env=None):
             write(w, s[1], x, env)
     elif k == "tuple":
         parts = s[1]
+        leaves = flat(s)
+        if leaves is not None and len(leaves) != len(parts) and (isinstance(v, dict) or len(tuple(v)) == len(leaves)):
+            parts = leaves                  # (a record's fields, flat: as read)
         if isinstance(v, dict) and _named(parts):
             names = python_names([p[1] for p in parts])
             missing = [n for n, p in zip(names, parts) if n not in v and p[1] not in v]
@@ -298,10 +332,10 @@ def read(r, s, env=None):
             raise ProtocolError("a list of %d" % n)
         return [read(r, s[1], env) for _ in range(n)]
     if k == "tuple":
-        v = [read(r, p, env) for p in s[1]]
-        if _named(s[1]):
-            return record_type(tuple(p[1] for p in s[1]))(v)
-        return tuple(v)
+        leaves = flat(s)
+        if leaves is not None:
+            return record_type(tuple(p[1] for p in leaves))([read(r, p, env) for p in leaves])
+        return tuple(read(r, p, env) for p in s[1])
     if k == "named":
         return read(r, s[2], env)
     if k == "rec":

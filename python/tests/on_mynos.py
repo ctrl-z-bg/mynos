@@ -100,8 +100,11 @@ for n in names:
                 w = _wire.Writer(); _wire.write_shape(w, sh)
                 assert _wire.read_shape(_wire.Reader(w.bytes())) == sh, "its shape again"
                 v = sample(sh)
-                back = _wire.decode(sh, _wire.encode(sh, v))
-                assert same(back, v), "%r read back as %r" % (v, back)
+                b = _wire.encode(sh, v)
+                back = _wire.decode(sh, b)
+                # (the value read back writes the same bytes: a record of
+                # nested pairs is read flat, mynos-r0g0.3)
+                assert _wire.encode(sh, back) == b, "%r read back as %r" % (v, back)
                 shapes += 1
             except Exception as e:
                 bad.append("%s.%s %s: %s" % (n, q.name, what, e))
@@ -195,7 +198,47 @@ r = subprocess.run([py, "-m", "mynos", "stubs", "/tmp/stubs"], capture_output=Tr
 st = open("/tmp/stubs/mynos/_services.pyi").read() if os.path.exists("/tmp/stubs/mynos/_services.pyi") else ""
 say("class NetService" in st and "def resolve(self" in st, "stubs: %s (%d lines)" % (r.stdout.strip(), st.count("\n")))
 
-# 4. times
+# 4. the recorder (mynos.trace, mynos-r0g0.3)
+try:
+    with mynos.trace() as t:
+        net.config()
+        kv.get("a")
+        mynos.trace.mark("pymynos mark")
+    cs = t.calls()
+    seen = [(c.service, c.request, c.reply) for c in cs]
+    netc = [c for c in cs if c.service == "net" and c.request == "net/1 config"]
+    say(bool(netc) and netc[0].reply == "Ok" and netc[0].ms > 0,
+        "trace: net.config's call, named from net's description: %s" % (netc[:1] or seen[:6]))
+    say(any(c.service == "pykv" and c.request == "pykv/1 get" for c in cs), "trace: a call to a Python service too")
+    say("pymynos mark" in [m[2] for m in t.marks()], "trace.mark: in the recording")
+    t.save("/tmp/py.trace")
+    r = subprocess.run("trace calls /tmp/py.trace", shell=True, capture_output=True, text=True, timeout=120)
+    say("net/1" in r.stdout and "pymynos mark" in r.stdout,
+        "the trace program reads its file (trace calls): %d lines %s" % (r.stdout.count("\n"), r.stderr.strip()[-160:]))
+    back = mynos.trace.load("/tmp/py.trace")
+    say(len(back.events) == len(t.events) and back.khz == t.khz, "trace.load: %d events, %.0f kHz" % (len(back.events), back.khz))
+    m = t.measure()
+    say(any(row[0] == "net" for row in m), "trace: measures by service and request: %s" % (m[:2],))
+except Exception as e:
+    say(False, "trace: %r" % e)
+
+# 5. the system (mynos.system)
+try:
+    ps = mynos.system.processes()
+    me = [p for p in ps if p.pid == os.getpid()]
+    say(bool(me) and me[0].name.startswith("python"), "system.processes(): %d, this one %r" % (len(ps), me[:1]))
+    sv = mynos.system.services()
+    say(len(sv) > 3, "system.services(): %d, the first %r" % (len(sv), sv[:1]))
+    logged = mynos.system.logged()
+    first = logged[0] if logged else None
+    lines = mynos.system.log(first, 3) if first else []
+    say(bool(logged) and isinstance(lines, list), "system.log(%r, 3): %r" % (first, lines[-1:]))
+    us = mynos.system.users()
+    say(isinstance(us, list), "system.users(): %d %r" % (len(us), us[:1]))
+except Exception as e:
+    say(False, "system: %r" % e)
+
+# 6. times
 for name, f in (("pykv.get", lambda: kv.get("a")), ("net.config", net.config),
                 ("registry list", lambda: mynos.service("registry").list())):
     f()

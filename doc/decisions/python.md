@@ -88,6 +88,37 @@ Choices, and why:
 
 rtc did not describe itself: rtcd answers describe now (its two requests).
 
+7a. **Records flat**: OCaml writes a record of more than three fields as
+   pairs of triples; when every leaf has a name, Python reads one record
+   with all of them (`s.pid`, `s.state`), and takes it back the same way
+   (the nested form too).
+7b. **Python 3.14**: a method's annotations are evaluated late, in the
+   class's scope, where a method called `list` hides the builtin; `serve`
+   then reads them as text and evaluates them in the module's scope.
+
+## The recorder and the system (step 3, mynos-r0g0.3)
+
+`mynos.trace()` records what the machine's programs and services say to
+each other: here the kernel's recorder itself (native call 32, as the
+trace program: an administrator's recording has everybody's events,
+another user's its own programs'), on another machine (mynos.connect)
+its traced, the service `trace` (trace/1: start, stop, chunk). The
+Recording (`_trace.py`) has the events (96 bytes each, trace.h's
+layout), the calls rebuilt from them as Tracer.calls does (a channel's
+request and reply; calls a server makes meanwhile nested in its), each
+request named from its first bytes and the service's description
+(`net/1 config`), measures by service and request, the marks
+(`mynos.trace.mark`), and `save`: the file the trace program reads
+(MYNOSTR1: `trace show`, `trace calls`, `trace json`); `mynos.trace.load`
+reads one back.
+
+`mynos.system` (`_admin.py`): the processes (the kernel's list, with
+each one's user: here only), kill; the services init supervises (list,
+details, start, stop, restart: supervisor/1); the users and groups
+(users/1); the services' log (svclog/1: a service's lines, who wrote).
+Thin over those services: what they refuse (an administrator's
+requests) they refuse to Python too.
+
 ## Checks
 
 - `python/tests` (any machine, a transport in memory): never twice, Lost,
@@ -98,4 +129,7 @@ rtc did not describe itself: rtcd answers describe now (its two requests).
   the tree and installed by pkg, then every service described and each
   request's shapes written and read back with a value of their own (a new
   service unusable from Python is seen), real calls, a class served and
-  called from another process, the times.
+  called from another process and from a fence, a recording (its calls
+  named, a mark, its file read by the trace program), the system's
+  processes, services, log and users, the times; `tests/pymynos/bridge.py`:
+  a caller from another machine through ipcd's child.
