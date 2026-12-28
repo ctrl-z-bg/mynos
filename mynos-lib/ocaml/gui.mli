@@ -178,6 +178,10 @@ val menu : ui -> int -> int option
 
 val menu_open : int -> bool
 
+val modal_open : unit -> bool
+(** A picker, menu or dialog of Gui's is open: what a program draws under
+    it and reads the pointer itself (a press, a drag) should not see it. *)
+
 val menus_over_layers : bool ref
 (** Set by a program whose window has layers (display/1's): its menus
     (the menu bar's too) shown in a layer of their own while open, over
