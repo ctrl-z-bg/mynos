@@ -144,6 +144,20 @@ on the host, 2026-11-30):
   `/disk/pkg/NAME`).
 - On a processor that has it, the native entry takes the place of the
   bytecode one of the same name (Pkgdb); the others keep the bytecode.
+- **A package published: its native builds of the same version** (the
+  owner's, 2026-12-28, mynos-i21l). zxspectrum, msx and camlboy had
+  their bytecode published six times over without their aarch64 builds:
+  a Pi was given zxspectrum 1.8 when 1.14 was out. `tools/pkg-publish.sh`
+  makes every index first and, before uploading anything, refuses a
+  publication in which a package it publishes (an entry changed, or
+  NATIVE's) has a native entry of another version than its bytecode one
+  (older or newer): the native builds go with it, as NATIVE. Other
+  packages' such entries, from before, are only said. A clone of the
+  packages' repository changed by hand (entries swapped into
+  index-2.1.json) is checked the same way before it is pushed:
+  `tools/pkg-index-check.sh CLONE` (both run `tools/pkg-index-check.py`). And should one reach an index all the same, pkg
+  never takes a native entry older than the bytecode one (Pkgdb.entries):
+  the newer bytecode is installed.
 - Commands that tell themselves apart by their script's name (`zx128`,
   `msx2`) are `#!` scripts (`"script": true`, a spec's
   `SCRIPT_COMMANDS`): the program gets the script's path as the

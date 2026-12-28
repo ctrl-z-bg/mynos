@@ -280,4 +280,70 @@ git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t com
 check "NATIVE over a pkgsrc package: refused before any upload" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 "$root/tools/pkg-publish.sh" "$w/clone" "$w/native21" > "$w/nover.out" 2>&1 && grep -q "lua54 published from pkgsrc there" "$w/nover.out" && ! grep -q "release upload" "$w/gh.log"'
 PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 NATIVE_OVER=lua54 "$root/tools/pkg-publish.sh" "$w/clone" "$w/native21" > "$w/over.out" 2>&1 || cat "$w/over.out"
 check "NATIVE_OVER=lua54: the native lua54 in place of pkgsrc's ($(v index-2.1.json))" 'grep -q "the native lua54 in place of pkgsrc" "$w/over.out" && [ "$(pv index-2.1.json)" = "less=1.0:x86_64" ] && [ "$(v index-2.1.json)" = "foo=1.3 less=1.0 lua54=5.0n qux=1.0" ]'
+# a package published: its native builds of the same version (mynos-i21l):
+# index-2.1.json given a native foo 1.3 (as its bytecode) and a native qux
+# 0.9 (older than its bytecode, from before); foo 1.4 published
+python3 - "$w/clone/index-2.1.json" <<'PY'
+import json, sys
+f = sys.argv[1]; d = json.load(open(f))
+for n, v in (("foo", "1.3"), ("qux", "0.9")):
+    d["packages"].append({"name": n, "version": v, "kind": "native", "generation": "2.1", "min_mynos": "2.1", "depends": [], "programs": [n],
+                          "archives": {"aarch64": {"url": "https://github.com/test/repo/releases/download/native-2.1/%s-%s-aarch64-%s.tar.gz" % (n, v, "1" * 12),
+                                                   "size": 1, "blake2b-256": "1" * 64, "compression": "gzip"}}})
+json.dump(d, open(f, "w"), indent=1)
+PY
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm seventh
+python3 - "$w" <<'PY'
+import hashlib, json, os, sys
+w = sys.argv[1]; s = os.path.join(w, "src21"); i = json.load(open(os.path.join(s, "index.json")))
+for p in i["packages"]:
+    if p["name"] != "foo": continue
+    d = open(os.path.join(s, p["archive"]), "rb").read() + b"\1" * 512
+    p["version"] = "1.4"; h = hashlib.blake2b(d, digest_size=32).hexdigest()
+    p.update({"size": len(d), "blake2b-256": h, "archive": "packages/foo-1.4-%s.tar" % h[:12]})
+    open(os.path.join(s, p["archive"]), "wb").write(d)
+json.dump(i, open(os.path.join(s, "index.json"), "w"), indent=1)
+for v in ("1.4", "1.5"):   # NATIVE: foo 1.4, foo 1.5, for 2.1
+    n = os.path.join(w, "nfoo" + v); os.makedirs(os.path.join(n, "native"), exist_ok=True)
+    a = "foo-%s-aarch64-%s.tar.gz" % (v, v.replace(".", "") * 6)
+    open(os.path.join(n, "native", a), "wb").write(v.encode())
+    json.dump([{"name": "foo", "version": v, "kind": "native", "generation": "2.1", "min_mynos": "2.1", "depends": [], "programs": ["foo"],
+                "archives": {"aarch64": {"url": "native/" + a, "size": 3, "blake2b-256": "2" * 64, "compression": "gzip"}}}],
+              open(os.path.join(n, "native.json"), "w"))
+PY
+cp "$w/clone/index-2.1.json" "$w/index-2.1.json.before"; : > "$w/gh.log"
+check "foo 1.4 published, its native 1.3: refused, nothing uploaded, the index as it was" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 ONLY=foo "$root/tools/pkg-publish.sh" "$w/clone" > "$w/stale.out" 2>&1 && grep -q "index-2.1.json: foo 1.4, its native build 1.3 (aarch64)" "$w/stale.out" && grep -q "nothing published" "$w/stale.out" && ! grep -q "release" "$w/gh.log" && cmp -s "$w/clone/index-2.1.json" "$w/index-2.1.json.before"'
+check "a native build ahead of its bytecode (foo 1.5, 1.4): refused" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 ONLY=foo "$root/tools/pkg-publish.sh" "$w/clone" "$w/nfoo1.5" > "$w/ahead.out" 2>&1 && grep -q "index-2.1.json: foo 1.4, its native build 1.5" "$w/ahead.out" && ! grep -q "release upload" "$w/gh.log"'
+git -C "$w/clone" checkout -q -- . && git -C "$w/clone" clean -qfd
+PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 ONLY=foo "$root/tools/pkg-publish.sh" "$w/clone" "$w/nfoo1.4" > "$w/same.out" 2>&1 || cat "$w/same.out"
+check "foo 1.4 with its native 1.4: published ($(v index-2.1.json))" '[ "$(v index-2.1.json)" = "foo=1.4 foo=1.4n less=1.0 lua54=5.0n qux=0.9n qux=1.0" ] && grep -q "release upload native-2.1 .*foo-1.4-aarch64" "$w/gh.log"'
+check "another package's older native (qux 0.9) said, not in the way" 'grep -q "not published now, of other versions: index-2.1.json: qux 1.0, its native build 0.9" "$w/same.out"'
+git -C "$w/clone" add -A; git -C "$w/clone" -c user.name=t -c user.email=t@t commit -qm eighth
+check "qux as published, its native 0.9 from before: not in the way" 'PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/qux0.out" 2>&1 && grep -q "not published now, of other versions: index-2.1.json: qux 1.0, its native build 0.9" "$w/qux0.out"'
+git -C "$w/clone" checkout -q -- . && git -C "$w/clone" clean -qfd
+python3 - "$w" <<'PY'
+import hashlib, json, os, sys
+s = os.path.join(sys.argv[1], "src21"); i = json.load(open(os.path.join(s, "index.json")))
+for p in i["packages"]:
+    if p["name"] != "qux": continue
+    d = open(os.path.join(s, p["archive"]), "rb").read() + b"\2" * 512
+    p["version"] = "1.1"; h = hashlib.blake2b(d, digest_size=32).hexdigest()
+    p.update({"size": len(d), "blake2b-256": h, "archive": "packages/qux-1.1-%s.tar" % h[:12]})
+    open(os.path.join(s, p["archive"]), "wb").write(d)
+json.dump(i, open(os.path.join(s, "index.json"), "w"), indent=1)
+PY
+check "qux 1.1 published, its native 0.9: refused" '! PATH=$w/bin:$PATH PKG_GENERATION=2.1 PKG_SRC=$w/src21 "$root/tools/pkg-publish.sh" "$w/clone" > "$w/qux.out" 2>&1 && grep -q "index-2.1.json: qux 1.1, its native build 0.9" "$w/qux.out"'
+git -C "$w/clone" checkout -q -- . && git -C "$w/clone" clean -qfd
+# a clone changed by hand (tools/pkg-index-check.sh): foo's bytecode entry
+# swapped for 1.5, its native left at 1.4: refused; qux's 0.9, from before, said
+python3 - "$w/clone/index-2.1.json" <<'PY'
+import json, sys
+f = sys.argv[1]; d = json.load(open(f))
+for p in d["packages"]:
+    if p["name"] == "foo" and p.get("kind", "bytecode") == "bytecode": p["version"] = "1.5"
+json.dump(d, open(f, "w"), indent=1)
+PY
+check "pkg-index-check.sh: a hand-made foo 1.5, its native 1.4: refused" '! "$root/tools/pkg-index-check.sh" "$w/clone" HEAD > "$w/hand.out" 2>&1 && grep -q "^  index-2.1.json: foo 1.5, its native build 1.4" "$w/hand.out" && ! grep -q "^  .*qux" "$w/hand.out"'
+git -C "$w/clone" checkout -q -- .
+check "pkg-index-check.sh: the clone as published: no error" '"$root/tools/pkg-index-check.sh" "$w/clone" HEAD > "$w/hand0.out" 2>&1 && grep -q "not published now.*qux 1.0, its native build 0.9" "$w/hand0.out"'
 if [ "$fails" = 0 ]; then echo "pkgpublish: all checks passed"; else echo "pkgpublish: $fails checks FAILED"; exit 1; fi

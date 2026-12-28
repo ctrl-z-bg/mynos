@@ -62,6 +62,11 @@
 # one only if NATIVE_OVER names it ("scummvm"): else an error, before
 # anything is uploaded, so that a choice is not undone by a NATIVE folder.
 #
+# A package published: its native builds of the same version (mynos-i21l).
+# Every index is made before anything is uploaded; if in one a package
+# published here has a native entry of another version than its bytecode
+# one, nothing is published: give its native builds as NATIVE.
+#
 # Usage: tools/pkg-publish.sh CLONE [NATIVE]
 #   (NATIVE uploads to GitHub with gh, logged in: only on the owner's go)
 # PKG_SRC: where the bytecode packages come from (tmp/packages); a copy of
@@ -126,7 +131,8 @@ new = json.load(open(os.path.join(s, "index.json")))
 # (as below: from 2.1 a tree's packages are its generation's index's only)
 base = index if [int(x) for x in generation.split(".")[:2]] >= [2, 1] else "index.json"
 base = os.path.join(c, base)
-old = [p for p in json.load(open(base))["packages"] if p.get("kind") != "native"] if os.path.exists(base) else []
+# (the bytecode ones: native and pkgsrc entries have no archive here)
+old = [p for p in json.load(open(base))["packages"] if p.get("kind", "bytecode") == "bytecode"] if os.path.exists(base) else []
 ours = {p["name"]: p for p in new["packages"] if p["name"] in names}
 lost = [n for n in names if n not in ours]
 if lost: sys.exit("pkg-publish.sh: ONLY: not in %s/index.json: %s" % (s, " ".join(lost)))
@@ -198,17 +204,8 @@ if clash:
 PY
     release=$(release_of "$ngen")
     assets=https://github.com/$repo/releases/download/$release/
-    gh release view "$release" -R "$repo" >/dev/null 2>&1 ||
-        gh_change release create "$release" -R "$repo" --latest=false --title "Native packages (MyNOS $ngen)" \
-           --notes "The archives of the native packages for MyNOS $ngen ($(index_of "$ngen") names them; doc/decisions/binary-packages.md)."
-    have=$(gh release view "$release" -R "$repo" --json assets -q '.assets[].name' 2>/dev/null || true)
-    up=
-    for f in "$native"/native/*.tar.gz; do
-        printf '%s\n' "$have" | grep -qxF "$(basename "$f")" || up="$up $f"
-    done
-    [ -n "$up" ] && gh_change release upload "$release" -R "$repo" $up
 fi
-# pkgsrc's packages: their assets checked and uploaded, pkg_summary.gz merged
+# pkgsrc's generation, its release (their assets uploaded below)
 pgen=
 if [ -n "$psrc" ]; then
     pgen=$(python3 -c 'import json, sys
@@ -218,63 +215,6 @@ print(" ".join(sorted({p.get("generation", "") for p in json.load(open(sys.argv[
     esac
     prelease=$(pkgsrc_release_of "$pgen")
     passets=https://github.com/$repo/releases/download/$prelease/
-    pnewrel=
-    gh release view "$prelease" -R "$repo" >/dev/null 2>&1 || { pnewrel=1
-        gh_change release create "$prelease" -R "$repo" --latest=false --title "pkgsrc's packages (MyNOS $pgen)" \
-           --notes "pkgsrc's binary packages for MyNOS $pgen: $(index_of "$pgen") names them for pkg, pkg_summary.gz (the x86-64's) for pkgin (doc/decisions/pkgsrc.md)."; }
-    # (the release's assets: name, size, sha256; one already there with
-    # other contents stops everything, before any upload)
-    pwork=$(mktemp -d "${TMPDIR:-/tmp}/pkg-publish-pkgsrc.XXXXXX")
-    # (the list of assets: empty only for a release this run has just made;
-    # a list that cannot be had stops it, else the merged pkg_summary.gz and
-    # SOURCES.txt, sent with --clobber, would lose the others' entries)
-    if ! gh api "repos/$repo/releases/tags/$prelease" --jq '.assets[] | "\(.name) \(.size) \(.digest // "")"' \
-         > "$pwork/have" 2>/dev/null; then
-        [ -n "$pnewrel" ] || { echo "pkg-publish.sh: $prelease: its assets cannot be listed: nothing published" >&2; exit 1; }
-        : > "$pwork/have"
-    fi
-    # (a published one of the two merged files that cannot be downloaded: the same)
-    pget() {
-        awk -v a="$1" '$1 == a' "$pwork/have" | grep -q . || return 1
-        gh release download "$prelease" -R "$repo" -p "$1" -D "$pwork/dl" >/dev/null 2>&1 && [ -f "$pwork/dl/$1" ] ||
-            { echo "pkg-publish.sh: $prelease: its $1 cannot be downloaded: nothing published" >&2; exit 1; }
-    }
-    pup=
-    for f in "$psrc"/pkgsrc/*.tgz; do
-        a=$(basename "$f")
-        line=$(awk -v a="$a" '$1 == a' "$pwork/have")
-        if [ -z "$line" ]; then pup="$pup $f"; continue; fi
-        size=$(stat -c %s "$f") sum=sha256:$(sha256sum "$f" | cut -d' ' -f1)
-        hsize=$(echo "$line" | cut -d' ' -f2) hsum=$(echo "$line" | cut -d' ' -f3)
-        if [ "$hsize" = "$size" ] && { [ "$hsum" = "$sum" ] || { [ -z "$hsum" ] &&
-               gh release download "$prelease" -R "$repo" -p "$a" -D "$pwork" >/dev/null 2>&1 &&
-               cmp -s "$pwork/$a" "$f"; }; }; then
-            continue    # (the same archive: published already)
-        fi
-        echo "pkg-publish.sh: $prelease has an asset $a with other contents: not replaced (a package built again takes a new version, nbN)" >&2
-        exit 1
-    done
-    # (pkgin's index: the published one, these packages' entries in its place)
-    : > "$pwork/old"
-    if pget pkg_summary.gz; then gzip -dc "$pwork/dl/pkg_summary.gz" > "$pwork/old"; fi
-    if [ -f "$psrc/pkgsrc/pkg_summary" ]; then
-        awk -v new="$psrc/pkgsrc/pkg_summary" 'BEGIN { RS = ""; ORS = "\n\n"
-            while ((getline e < new) > 0) if (e ~ /^PKGNAME=/) { n = e; sub(/\n.*/, "", n); sub(/^PKGNAME=/, "", n); sub(/-[^-]*$/, "", n); seen[n] = 1 } }
-            { n = $0; sub(/\n.*/, "", n); sub(/^PKGNAME=/, "", n); sub(/-[^-]*$/, "", n); if (!(n in seen)) print }' \
-            "$pwork/old" > "$pwork/pkg_summary"
-        cat "$psrc/pkgsrc/pkg_summary" >> "$pwork/pkg_summary"
-        gzip -9n < "$pwork/pkg_summary" > "$pwork/pkg_summary.gz"
-    fi
-    # (SOURCES.txt: the published one, these packages' sections in its place)
-    : > "$pwork/oldsrc"
-    if pget SOURCES.txt; then cp "$pwork/dl/SOURCES.txt" "$pwork/oldsrc"; fi
-    awk -v new="$psrc/pkgsrc/SOURCES.txt" 'function base(s) { sub(/\n.*/, "", s); sub(/^== /, "", s); sub(/ .*/, "", s); sub(/-[^-]*$/, "", s); return s }
-        BEGIN { RS = ""; ORS = "\n\n"; while ((getline e < new) > 0) if (e ~ /^== /) seen[base(e)] = 1 }
-        { if (!(base($0) in seen)) print }' "$pwork/oldsrc" > "$pwork/SOURCES.txt"
-    cat "$psrc/pkgsrc/SOURCES.txt" >> "$pwork/SOURCES.txt"
-    [ -n "$pup" ] && gh_change release upload "$prelease" -R "$repo" $pup
-    [ -f "$pwork/pkg_summary.gz" ] && gh_change release upload "$prelease" -R "$repo" --clobber "$pwork/pkg_summary.gz"
-    gh_change release upload "$prelease" -R "$repo" --clobber "$pwork/SOURCES.txt"
 fi
 # the generations: those the clone has an index of, and NATIVE's
 gens=$( { [ -z "$ngen" ] || echo "$ngen"
@@ -285,9 +225,9 @@ gens=$( { [ -z "$ngen" ] || echo "$ngen"
               g=${f##*/index-}; g=${g%.json}
               echo "$g"
           done; } | sort -uV)
-counts=
-for g in $gens; do
-    index=$clone/$(index_of "$g") new=
+# a generation's index, as this publication makes it, on stdout
+gen_index() {
+    g=$1 index=$clone/$(index_of "$1") new=
     [ "$g" = "$ngen" ] && new=$native
     # (the bytecode packages: the clone's index.json; this tree's, for its
     # own generation of the new hierarchy)
@@ -295,7 +235,7 @@ for g in $gens; do
     [ -n "$layout" ] && [ "$g" = "$layout" ] && bc=$src/index.json
     pnew=
     [ "$g" = "$pgen" ] && pnew=$psrc
-    python3 - "$index" "$clone" "$new" "${assets:-}" "$g" "$(echo $gens)" "$bc" "$pnew" "${passets:-}" <<'PY' > "$index.new"
+    python3 - "$index" "$clone" "$new" "${assets:-}" "$g" "$(echo $gens)" "$bc" "$pnew" "${passets:-}" <<'PY'
 import json, os, struct, sys, tarfile
 old, clone, native, assets, generation, gens, bc, psrc, passets = sys.argv[1:10]
 index1 = json.load(open(bc))
@@ -402,6 +342,100 @@ json.dump({"format": 2, "generation": generation, "categories": categories,
            "packages": packages + natives + pkgsrcs}, sys.stdout, indent=1)
 print()
 PY
+}
+# A package published: its native builds of the same version (the owner's,
+# 2026-12-28, mynos-i21l: a Pi was given zxspectrum 1.8, its native, when
+# its bytecode was 1.14). Every index is made first, before anything is
+# uploaded, and checked against the clone's (tools/pkg-index-check.py): in
+# one where a package published here (an entry changed, or NATIVE's) has a
+# native entry and a bytecode one of other versions, nothing is published.
+# Other packages' such entries, from before, are said.
+check=$(mktemp -d "${TMPDIR:-/tmp}/pkg-publish-check.XXXXXX")
+for g in $gens; do
+    gen_index "$g" > "$check/$(index_of "$g")" 2> "$check/err" || { cat "$check/err" >&2; rm -rf "$check"; exit 1; }
+done
+# (a package published: one whose entry changes, or NATIVE's)
+python3 tools/pkg-index-check.py "$check" "$clone" ${native:+$(python3 -c 'import json, sys
+print(" ".join(p["name"] for p in json.load(open(sys.argv[1]))))' "$native/native.json")} || { rm -rf "$check"; exit 1; }
+rm -rf "$check"
+if [ -n "$native" ]; then
+    gh release view "$release" -R "$repo" >/dev/null 2>&1 ||
+        gh_change release create "$release" -R "$repo" --latest=false --title "Native packages (MyNOS $ngen)" \
+           --notes "The archives of the native packages for MyNOS $ngen ($(index_of "$ngen") names them; doc/decisions/binary-packages.md)."
+    have=$(gh release view "$release" -R "$repo" --json assets -q '.assets[].name' 2>/dev/null || true)
+    up=
+    for f in "$native"/native/*.tar.gz; do
+        printf '%s\n' "$have" | grep -qxF "$(basename "$f")" || up="$up $f"
+    done
+    [ -n "$up" ] && gh_change release upload "$release" -R "$repo" $up
+fi
+# pkgsrc's packages: their assets checked and uploaded, pkg_summary.gz merged
+if [ -n "$psrc" ]; then
+    pnewrel=
+    gh release view "$prelease" -R "$repo" >/dev/null 2>&1 || { pnewrel=1
+        gh_change release create "$prelease" -R "$repo" --latest=false --title "pkgsrc's packages (MyNOS $pgen)" \
+           --notes "pkgsrc's binary packages for MyNOS $pgen: $(index_of "$pgen") names them for pkg, pkg_summary.gz (the x86-64's) for pkgin (doc/decisions/pkgsrc.md)."; }
+    # (the release's assets: name, size, sha256; one already there with
+    # other contents stops everything, before any upload)
+    pwork=$(mktemp -d "${TMPDIR:-/tmp}/pkg-publish-pkgsrc.XXXXXX")
+    # (the list of assets: empty only for a release this run has just made;
+    # a list that cannot be had stops it, else the merged pkg_summary.gz and
+    # SOURCES.txt, sent with --clobber, would lose the others' entries)
+    if ! gh api "repos/$repo/releases/tags/$prelease" --jq '.assets[] | "\(.name) \(.size) \(.digest // "")"' \
+         > "$pwork/have" 2>/dev/null; then
+        [ -n "$pnewrel" ] || { echo "pkg-publish.sh: $prelease: its assets cannot be listed: nothing published" >&2; exit 1; }
+        : > "$pwork/have"
+    fi
+    # (a published one of the two merged files that cannot be downloaded: the same)
+    pget() {
+        awk -v a="$1" '$1 == a' "$pwork/have" | grep -q . || return 1
+        gh release download "$prelease" -R "$repo" -p "$1" -D "$pwork/dl" >/dev/null 2>&1 && [ -f "$pwork/dl/$1" ] ||
+            { echo "pkg-publish.sh: $prelease: its $1 cannot be downloaded: nothing published" >&2; exit 1; }
+    }
+    pup=
+    for f in "$psrc"/pkgsrc/*.tgz; do
+        a=$(basename "$f")
+        line=$(awk -v a="$a" '$1 == a' "$pwork/have")
+        if [ -z "$line" ]; then pup="$pup $f"; continue; fi
+        size=$(stat -c %s "$f") sum=sha256:$(sha256sum "$f" | cut -d' ' -f1)
+        hsize=$(echo "$line" | cut -d' ' -f2) hsum=$(echo "$line" | cut -d' ' -f3)
+        if [ "$hsize" = "$size" ] && { [ "$hsum" = "$sum" ] || { [ -z "$hsum" ] &&
+               gh release download "$prelease" -R "$repo" -p "$a" -D "$pwork" >/dev/null 2>&1 &&
+               cmp -s "$pwork/$a" "$f"; }; }; then
+            continue    # (the same archive: published already)
+        fi
+        echo "pkg-publish.sh: $prelease has an asset $a with other contents: not replaced (a package built again takes a new version, nbN)" >&2
+        exit 1
+    done
+    # (pkgin's index: the published one, these packages' entries in its place)
+    : > "$pwork/old"
+    if pget pkg_summary.gz; then gzip -dc "$pwork/dl/pkg_summary.gz" > "$pwork/old"; fi
+    if [ -f "$psrc/pkgsrc/pkg_summary" ]; then
+        awk -v new="$psrc/pkgsrc/pkg_summary" 'BEGIN { RS = ""; ORS = "\n\n"
+            while ((getline e < new) > 0) if (e ~ /^PKGNAME=/) { n = e; sub(/\n.*/, "", n); sub(/^PKGNAME=/, "", n); sub(/-[^-]*$/, "", n); seen[n] = 1 } }
+            { n = $0; sub(/\n.*/, "", n); sub(/^PKGNAME=/, "", n); sub(/-[^-]*$/, "", n); if (!(n in seen)) print }' \
+            "$pwork/old" > "$pwork/pkg_summary"
+        cat "$psrc/pkgsrc/pkg_summary" >> "$pwork/pkg_summary"
+        gzip -9n < "$pwork/pkg_summary" > "$pwork/pkg_summary.gz"
+    fi
+    # (SOURCES.txt: the published one, these packages' sections in its place)
+    : > "$pwork/oldsrc"
+    if pget SOURCES.txt; then cp "$pwork/dl/SOURCES.txt" "$pwork/oldsrc"; fi
+    awk -v new="$psrc/pkgsrc/SOURCES.txt" 'function base(s) { sub(/\n.*/, "", s); sub(/^== /, "", s); sub(/ .*/, "", s); sub(/-[^-]*$/, "", s); return s }
+        BEGIN { RS = ""; ORS = "\n\n"; while ((getline e < new) > 0) if (e ~ /^== /) seen[base(e)] = 1 }
+        { if (!(base($0) in seen)) print }' "$pwork/oldsrc" > "$pwork/SOURCES.txt"
+    cat "$psrc/pkgsrc/SOURCES.txt" >> "$pwork/SOURCES.txt"
+    [ -n "$pup" ] && gh_change release upload "$prelease" -R "$repo" $pup
+    [ -f "$pwork/pkg_summary.gz" ] && gh_change release upload "$prelease" -R "$repo" --clobber "$pwork/pkg_summary.gz"
+    gh_change release upload "$prelease" -R "$repo" --clobber "$pwork/SOURCES.txt"
+fi
+counts=
+for g in $gens; do
+    gen_index "$g" > "$clone/$(index_of "$g").new"
+    index=$clone/$(index_of "$g") new=
+    [ "$g" = "$ngen" ] && new=$native
+    pnew=
+    [ "$g" = "$pgen" ] && pnew=$psrc
     if [ -n "$new" ]; then
         # the release's assets of the packages published: the new index's
         # and the previous one's stay, older ones go; others' are not ours
