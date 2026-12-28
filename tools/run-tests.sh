@@ -240,6 +240,54 @@ wait $t1 $t2 || true
 cat "$tmp/pkgbig-fat" "$tmp/pkgbig-ext2" >> "$part"
 }
 
+sec_pkgin() {
+# pkg and pkgin on one registry, in MyNOX (mynos-bn2u.4, the pkgin RFC's
+# step 4: doc/decisions/pkgsrc.md), where MyNOX is built (the x86-64's
+# tree): the release pkgsrc-2.1's archives of pkgin, Lua, less and what
+# they need, fetched at the host into tmp/pkgsrc-cache (once: kept by their
+# hash; without the network the section is skipped, and says so), then
+# ports/pkgsrc/tryboot-pkgin.sh: pkg installs pkgin, each tool installs a
+# package the other lists, pkgin upgrades one of pkg's, each removes the
+# other's, pkgsrc's install scripts run (four stages; one failing), and
+# /usr/local is as before
+[ -f systems/mynox/ramdisk.dsk ] || return 0
+c=tmp/pkgsrc-cache/pkgsrc-2.1
+if ! python3 tests/pkgin/fetch.py "$c" pkgin lua54 less > "$tmp/pkgin-fetch" 2>&1; then
+    echo "pkgin: skipped: the release's archives could not be had ($(tail -1 "$tmp/pkgin-fetch"))" >> "$part"; return 0
+fi
+grep -a "^fetch.py: the published index did not answer" "$tmp/pkgin-fetch" >> "$part" || true
+TREE=$PWD SLOW=$slow timeout $((2400 * slow)) sh ports/pkgsrc/tryboot-pkgin.sh "$c" "$tmp/pkgin" > "$tmp/pkgin.out" 2>&1 || true
+# (the versions: those fetched, and the later less the trial made)
+re() { printf '%s' "$1" | sed 's/[.]/\\./g'; }
+lua=$(re "$(sed -n 's/^lua54=//p' "$c/versions.txt")")
+later=$(re "$(cat "$tmp/pkgin/less-later.txt" 2>/dev/null)")
+f=$tmp/pkgin/serial.txt; [ -f "$f" ] || : > "$f"
+tr -d '\r' < "$f" > "$tmp/pkgin.txt"
+n=0
+pk() {   # NAME PATTERN (grep -E on the console, a line alone where ^...$)
+    if grep -aqE -- "$2" "$tmp/pkgin.txt"; then echo "pkgin: ok    $1"; else echo "pkgin: FAIL  $1"; n=$((n + 1)); fi >> "$part"
+}
+pk "pkg installs pkgin" "try-pkg-0"
+pk "pkgin reads the repository's pkg_summary.gz" "try-update-0"
+pk "pkgin installs Lua, which runs" "try-lua-42"
+pk "pkg lists it, by pkg_add" "^lua54 +${lua:-?} +pkgsrc, by pkg_add"
+pk "pkg installs less, pkgin lists it" "try-pkgin-sees-less-1"
+pk "pkgin removes it, pkg no longer lists it" "try-pkg-sees-less-0"
+pk "pkgin upgrades pkg's less, pkg lists the new version" "^less +${later:-?} +pkgsrc, by pkg_add"
+pk "pkg removes the new version with its files" "try-pkgrm-less-0"
+pk "pkg removes Lua, pkgin no longer lists it" "try-pkgin-sees-lua-0"
+pk "the install scripts' four stages" "^pkgok-1\.0 POST-DEINSTALL\$"
+pk "a PRE-INSTALL failing leaves nothing" "^pkgfail-1\.0 PRE-INSTALL\$"
+pk "a DEINSTALL failing stops a removal" "try-dein-1"
+pk "pkg remove -f goes on" "try-dein-left-0"
+pk "a POST-DEINSTALL failing ends it, pkg says 1" "try-post-1"
+pk "/usr/local as before but pkgin's own" "try-diff-2"
+if grep -aq "^pkgfail-1\.0 DEINSTALL" "$tmp/pkgin.txt" || grep -aqE "^[<>] /usr/local" "$tmp/pkgin.txt"; then
+    echo "pkgin: FAIL  nothing left of pkgfail, nothing else in /usr/local" >> "$part"; n=$((n + 1))
+fi
+echo "pkgin: done, $n failed" >> "$part"
+}
+
 sec_mounts() {
 # the mount tables and namespaces (mynos-ewyy.1): mountd as a module,
 # tests/mounts mounts and unmounts memrofs, binds /etc, and a child of its
@@ -3861,7 +3909,7 @@ for lane in ${LANES:-$lanes_all}; do
             f) timed sec_seventh_b ;;
             g) timed sec_seventh_c ;;
             h) timed sec_seventh_d; timed sec_ipc_pair; timed sec_record ;;
-            k) timed sec_two; timed sec_pkgbig; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
+            k) timed sec_two; timed sec_pkgbig; timed sec_pkgin; timed sec_ext2; timed sec_wgnet; timed sec_sshfs; timed sec_pkgssh; timed sec_gblink2 ;;
             # (j, three emulated boots more, starts once the short lanes
             # are done: at the start, with all of them, the machine was so
             # loaded that other lanes' timed checks failed; it still ends
@@ -4035,6 +4083,10 @@ fi
 of k
 if [ -n "$homes_ok" ]; then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
 else bad "no new /home/user in the code (tools/check-homes.sh)"; grep -a -A9 '^check-homes.sh: ' "$log" | head -10 || true; fi
+if [ -f systems/mynox/ramdisk.dsk ]; then # pkg and pkgin, one registry (mynos-bn2u.4)
+    if grep -aq "^pkgin: skipped" "$log"; then grep -a "^pkgin: skipped" "$log" | sed 's/^pkgin: skipped: /skip  pkgin: /'
+    else expect "pkgin: done, 0 failed"; grep -a "^pkgin: FAIL" "$log" | head -5 || true; fi
+fi
 for d in FAT ext2; do                     # archives of any size (mynos-7wqy.44)
     expect "pkgbig: $d: done, 0 failed"
     grep -a "^pkgbig: $d: .*FAIL" "$log" 2>/dev/null | head -5 || true
@@ -4295,7 +4347,7 @@ if [ -f system/ramdisk.dsk ]; then
     if grep -aq '^pkgtwo-1\.0'"$(printf '\r')"'\{0,1\}$' "$log"; then
         echo "ok    pkgsrc's registry: pkgone's +REQUIRED_BY names pkgtwo-1.0"
     else
-        echo "FAIL  pkgsrc's registry: pkgone's +REQUIRED_BY names pkgtwo-1.0"; fail=1
+        bad "pkgsrc's registry: pkgone's +REQUIRED_BY names pkgtwo-1.0"
     fi
     reject "pkgdb-gone-0"                              # the records gone with them
     expect "pkgadd     2.0      pkgsrc, by pkg_add"    # pkg_add's, listed
@@ -4305,7 +4357,7 @@ if [ -f system/ramdisk.dsk ]; then
     if grep -aq "^A test of pkgsrc's packages: a library"'\('"$(printf '\r')"'\)\{0,1\}$' "$log"; then
         echo "ok    pkgsrc's registry: pkgone not removed with pkgtwo, its automatic=yes taken away"
     else
-        echo "FAIL  pkgsrc's registry: pkgone not removed with pkgtwo, its automatic=yes taken away"; fail=1
+        bad "pkgsrc's registry: pkgone not removed with pkgtwo, its automatic=yes taken away"
     fi
     expect "pkgadd-hello-42"                           # pkg_add's pkghello's file, after pkg's
     reject "pkghello   0.1"                            # ... pkghello reinstalled: not listed

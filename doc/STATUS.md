@@ -5908,6 +5908,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   takes the native one's place in index-2.1.json. DRY_RUN on the real clone: the release pkgsrc-2.1
   made, 57 entries added, the native scummvm out. Published with Cesare's go (mynos-packages
   15d3975): the release pkgsrc-2.1, 173 assets; index-2.1.json 57 pkgsrc entries.
+- **2026-12-28** — pkgin step 4 (mynos-bn2u.4): the suite's sec_pkgin (lane k, x86-64): the release
+  pkgsrc-2.1's archives of pkgin, Lua and less fetched (tests/pkgin/fetch.py, by the index's
+  BLAKE2b, kept between runs; skipped without the network), then tryboot-pkgin.sh in MyNOX: pkg and
+  pkgin on one registry, upgrades, removals, install scripts. The pkgin RFC's five steps done.
 
 - **2026-12-28** — An agent's task has its files in the home of who asks,
   `~/agents/task-N` (mynos-t6ra.14, doc/decisions/users.md); those from other machines stay with
