@@ -24,6 +24,7 @@ name less         system
 name pkgin        system
 name pkg_install  system
 name zlib         libraries
+name py313-mynos  programming
 
 # 2. pkgsrc's categories, all of them (pkgsrc-2026Q3)
 pkgsrc lang         programming

@@ -20,20 +20,33 @@ sends it again.
 class Caller(tuple):
     """Who is at the other end of a served channel, as the kernel (or, from
     another machine, ipcd) says it, not as the caller claims: pid, uid,
-    gids, machine (None: this one), program, user (its name, where a name is
-    what is said: another machine's); None or () where it is not known."""
+    gids, machine, program, user (the user's name: from another machine
+    the bridge says a name, not a number), confined (in a fence: an
+    agent's task), bridged (the call came through the IPC bridge, ipcd:
+    from another machine, machine its name, None if the bridge could not
+    say it). Local: bridged False and machine None. None or () where it is
+    not known."""
     __slots__ = ()
-    _fields = ("pid", "uid", "gids", "machine", "program", "user")
+    _fields = ("pid", "uid", "gids", "machine", "program", "user", "confined", "bridged")
 
-    def __new__(cls, pid=None, uid=None, gids=(), machine=None, program=None, user=None):
-        return tuple.__new__(cls, (pid, uid, tuple(gids), machine, program, user))
+    def __new__(cls, pid=None, uid=None, gids=(), machine=None, program=None, user=None,
+                confined=False, bridged=False):
+        return tuple.__new__(cls, (pid, uid, tuple(gids), machine, program, user, bool(confined),
+                                   bool(bridged or machine is not None)))
+
+    @property
+    def local(self):
+        """A caller of this machine's: not through the bridge."""
+        return not self[7]
 
     pid = property(lambda s: s[0])
     uid = property(lambda s: s[1])
     gids = property(lambda s: s[2])
     machine = property(lambda s: s[3])
-    user = property(lambda s: s[5])
     program = property(lambda s: s[4])
+    user = property(lambda s: s[5])
+    confined = property(lambda s: s[6])
+    bridged = property(lambda s: s[7])
 
     def __repr__(self):
         return "Caller(%s)" % ", ".join("%s=%r" % kv for kv in zip(self._fields, self))
@@ -55,6 +68,8 @@ class Channel:
 
 
 class Listener:
+    over = False       # nobody will come any more, though who serves has not closed it (an offer refused)
+
     def accept(self) -> "tuple[Channel, Caller]":
         """The next client's channel, and who it is."""
         raise NotImplementedError

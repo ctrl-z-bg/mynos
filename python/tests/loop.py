@@ -5,7 +5,7 @@ recv)."""
 import queue
 import threading
 
-from mynos._errors import Closed, Expired, NotFound
+from mynos._errors import Closed, Error, Expired, NotFound
 from mynos._transport import Caller, Channel, Listener, Transport
 
 _GONE = object()
@@ -55,6 +55,10 @@ class LoopListener(Listener):
         c = self.q.get()
         if c is _GONE:
             raise Closed(self.name)
+        if self.t.faults.get("accept", 0) > 0:      # (a client gone at the wrong moment)
+            self.t.faults["accept"] -= 1
+            c.close()
+            raise Error("accept: the client is gone")
         return c, Caller(pid=42, uid=1000, gids=(1000,), program="test")
 
     def close(self):

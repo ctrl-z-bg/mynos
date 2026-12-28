@@ -12,6 +12,7 @@ from ._transport import Caller, Channel, Listener, Transport
 FULL, BUSY, INVALID, DENY, BROKEN, EXPIRED, INTR = -1, -2, -3, -4, -5, -6, -7
 USER_CALLER = 1
 GROUPS_MAX = 32
+IDENTITY_CONFINED = 0x100
 
 
 class _Msg(C.Structure):
@@ -156,20 +157,27 @@ class LocalListener(Listener):
         ch = _check(lib().mynos_listenPort(self.port), self.name)
         pid = lib().mynos_channelPeer(ch)
         ident = _Identity()
-        uid, gids = None, ()
+        uid, gids, confined = None, (), False
         if lib().mynos_user(USER_CALLER, ch, C.byref(ident)) >= 0:
             uid, gids = ident.user, tuple(ident.groups[:min(ident.ngroups, GROUPS_MAX)])
+            confined = bool(ident.flags & IDENTITY_CONFINED)
         procs = _processes()
         p = procs.get(pid)
         program = p.name.decode(errors="replace") if p else None
-        machine = None
+        machine, bridged = None, False
+        # (the bridge, or a program it started to make a user's calls,
+        # remote-users.md: a child of its; Ipc.of_bridge's rule)
         bridge = next((o for n, _, o in _registered() if n == "ipc-caller"), -1)
-        if pid >= 0 and pid == bridge:
+        if pid >= 0 and bridge >= 0 and (pid == bridge or (p is not None and p.ppid == bridge)):
+            bridged = True
             rem = _remote(ch)
             if rem is not None:
                 (machine, _key), (rpid, prog) = rem
                 pid, program = rpid, prog
-        return LocalChannel(ch, self.name), Caller(pid if pid >= 0 else None, uid, gids, machine, program)
+            else:
+                pid, program = None, None       # (the bridge's, not the caller's: not said)
+        return LocalChannel(ch, self.name), Caller(pid if pid is None or pid >= 0 else None, uid, gids, machine,
+                                                   program, None, confined, bridged)
 
     def close(self):
         port, self.port = self.port, -1
@@ -211,6 +219,11 @@ class LocalTransport(Transport):
         port = lib().mynos_registryRegister(name.encode())
         if port < 0:
             raise (Denied if port == DENY else Error)("%s: the name cannot be had (taken?)" % name)
+        listener = LocalListener(name, port)
         if open:
-            _check(lib().mynos_openPort(port, 1), name)
-        return LocalListener(name, port)
+            try:
+                _check(lib().mynos_openPort(port, 1), name)
+            except Error:
+                listener.close()            # (the name given back)
+                raise
+        return listener

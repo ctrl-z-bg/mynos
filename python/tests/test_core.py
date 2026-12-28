@@ -6,6 +6,7 @@ import enum
 import os
 import sys
 import threading
+import time
 import typing
 import unittest
 
@@ -30,6 +31,42 @@ class Point(typing.NamedTuple):
 class Box:
     name: str
     size: float
+
+
+@dataclasses.dataclass
+class Shelf:
+    label: str
+    box: Box
+    colours: list[Colour]
+
+
+class Tagged(typing.NamedTuple):
+    colour: Colour
+    point: Point
+
+
+class Nest:
+    "Values inside values."
+
+    def colours(self, cs: list[Colour]) -> list[Colour]:
+        assert all(isinstance(c, Colour) for c in cs)
+        return list(reversed(cs))
+
+    def maybe(self, c: Colour | None) -> Colour | None:
+        assert c is None or isinstance(c, Colour)
+        return c
+
+    def shelf(self, s: Shelf) -> Shelf:
+        assert isinstance(s.box, Box) and all(isinstance(c, Colour) for c in s.colours)
+        return Shelf(s.label + "!", Box(s.box.name, s.box.size + 1), s.colours + [Colour.green])
+
+    def tagged(self, t: Tagged) -> list[Tagged]:
+        assert isinstance(t.colour, Colour) and isinstance(t.point, Point)
+        return [t, Tagged(Colour.green, Point(0, 0))]
+
+    def boxes(self, bs: tuple[Box, ...]) -> tuple[Box, ...]:
+        assert all(isinstance(b, Box) for b in bs)
+        return bs[::-1]
 
 
 class Kv:
@@ -198,6 +235,68 @@ class Core(unittest.TestCase):
         for k in Bad, Bad2:
             with self.assertRaises(TypeError):
                 self.sys.serve("bad", k())
+
+
+class Nesting(unittest.TestCase):
+    def setUp(self):
+        self.sys = mynos.System(LoopTransport())
+        self.sys.serve("nest", Nest())
+        self.n = self.sys.service("nest", timeout=5)
+
+    def tearDown(self):
+        self.sys.close()
+
+    def test_both_ways(self):
+        n = self.n
+        self.assertEqual(n.colours(["red", "green", "red"]), ["red", "green", "red"][::-1])
+        self.assertIsNone(n.maybe(None))
+        self.assertEqual(n.maybe("green"), "green")
+        r = n.shelf(("top", ("ab", 1.0), ["red"]))
+        self.assertEqual((r.label, tuple(r.box), r.colours), ("top!", ("ab", 2.0), ["red", "green"]))
+        self.assertEqual([tuple(t) for t in n.tagged(("red", (1, 2)))], [("red", (1, 2)), ("green", (0, 0))])
+        self.assertEqual([tuple(b) for b in n.boxes([("a", 1.0), ("b", 2.0)])], [("b", 2.0), ("a", 1.0)])
+
+
+class Serving(unittest.TestCase):
+    def test_silent_client_freed(self):
+        t = LoopTransport()
+        sy = mynos.System(t)
+        srv = sy.serve("kv", Kv(), workers=1)
+        sy.service("kv", timeout=5)        # (its describe)
+        ch = t.connect("kv")                # (connects, sends nothing)
+        time.sleep(1.5)                     # (FIRST_WAIT: freed by now)
+        self.assertEqual(sy.service("kv", timeout=5).keys(), [])   # (the one worker free again)
+        ch.close()
+        sy.close()
+
+    def test_limit(self):
+        t = LoopTransport()
+        sy = mynos.System(t)
+        Kv.gate.clear()
+        srv = sy.serve("kv", Kv(), workers=2)
+        s = sy.service("kv", timeout=10)
+        out, ths = [], [threading.Thread(target=lambda i=i: out.append(s.wait(str(i)))) for i in range(3)]
+        for th in ths:
+            th.start()
+        time.sleep(0.5)
+        self.assertEqual((srv._workers, srv._backlog), (2, 1))    # (two at work, the third waits)
+        Kv.gate.set()
+        for th in ths:
+            th.join(10)
+        self.assertEqual(sorted(out), ["0", "1", "2"])
+        sy.close()
+
+    def test_accept_goes_on(self):
+        t = LoopTransport()
+        sy = mynos.System(t)
+        sy.serve("kv", Kv())
+        s = sy.service("kv", timeout=2)
+        t.faults["accept"] = 2
+        for _ in range(2):
+            with self.assertRaises(mynos.Lost):      # (those two clients: their channels gone)
+                s.keys()
+        self.assertEqual(s.keys(), [])               # (the service goes on)
+        sy.close()
 
 
 class Names(unittest.TestCase):

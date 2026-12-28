@@ -267,15 +267,16 @@ class System:
         """The services' names (and who registered each)."""
         return self.transport.services()
 
-    def serve(self, name, obj, protocol=None, open=False, to=None):
-        """Offer obj's public methods as the service name (mynos._serve)."""
-        from ._serve import Served
+    def serve(self, name, obj, protocol=None, open=False, to=None, workers=None):
+        """Offer obj's public methods as the service name (mynos._serve);
+        workers: the requests served at once (16), the others waiting."""
+        from ._serve import WORKERS, Served
         if to is not None:
             from ._ssh import ServedThere
-            s = ServedThere(name, obj, to, protocol=protocol)
+            s = ServedThere(name, obj, to, protocol=protocol, workers=workers)
             self._served.append(s)
             return s
-        s = Served(self.transport, name, obj, protocol=protocol, open=open)
+        s = Served(self.transport, name, obj, protocol=protocol, open=open, workers=workers or WORKERS)
         self._served.append(s)
         return s
 

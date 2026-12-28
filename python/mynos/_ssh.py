@@ -317,6 +317,7 @@ class SSHTransport(Transport):
         # (who serves goes on through any error but Closed: why it ends is said here)
         if not isinstance(why, Closed):
             say(o.name, str(why))
+        o.over = True
         o._queue.put(Closed(str(why)))
         self._say_offers()
 
@@ -374,15 +375,15 @@ class SSHTransport(Transport):
 class ServedThere:
     """What serve(..., to=[...]) gives: one object served on several machines."""
 
-    def __init__(self, name, obj, machines, protocol=None, **ssh):
-        from ._serve import Served
+    def __init__(self, name, obj, machines, protocol=None, workers=None, **ssh):
+        from ._serve import WORKERS, Served
         self.name, self._transports, self._served = name, [], []
         try:
             for m in [machines] if isinstance(machines, str) else list(machines):
                 t = m.transport if hasattr(m, "transport") else SSHTransport(m, **ssh)
                 if not hasattr(m, "transport"):
                     self._transports.append(t)
-                self._served.append(Served(t, name, obj, protocol=protocol))
+                self._served.append(Served(t, name, obj, protocol=protocol, workers=workers or WORKERS))
         except BaseException:
             self.close()
             raise

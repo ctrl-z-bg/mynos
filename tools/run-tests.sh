@@ -305,9 +305,15 @@ if (cd python && timeout 300 python3 -m unittest -q tests.test_core > "$tmp/pyun
 else
     echo "pymynos: FAIL  the library's own tests: $(grep -a -m3 '^FAIL:\|^ERROR:' "$tmp/pyunit" | tr '\n' ' ')" >> "$part"
 fi
-USERS_PORT=47460 SLOW=$slow timeout $((1800 * slow)) python3 tests/pymynos/run.py > "$tmp/pymynos.out" 2>&1 || true
+USERS_PORT=47470 SLOW=$slow timeout $((1800 * slow)) python3 tests/pymynos/run.py > "$tmp/pymynos.out" 2>&1 || true
 grep -a "^pymynos: \|^  " "$tmp/pymynos.out" >> "$part" || true
 grep -aq "^pymynos: done\|^pymynos: skipped" "$tmp/pymynos.out" || echo "pymynos: done, 1 failed (cut off: $(tail -1 "$tmp/pymynos.out"))" >> "$part"
+# (a caller from another machine, through a user's child of ipcd: two machines)
+if ! grep -aq "^pymynos: skipped" "$tmp/pymynos.out"; then
+    USERS_PORT=47472 SLOW=$slow timeout $((900 * slow)) python3 tests/pymynos/bridge.py > "$tmp/pybridge.out" 2>&1 || true
+    grep -a "^pymynos: bridge: " "$tmp/pybridge.out" >> "$part" || true
+    grep -aq "^pymynos: bridge: done" "$tmp/pybridge.out" || echo "pymynos: bridge: done, 1 failed (cut off: $(tail -1 "$tmp/pybridge.out"))" >> "$part"
+fi
 }
 
 sec_sdl3() {
@@ -5132,7 +5138,8 @@ PY
     if [ "${ARCH:-i386}" = x86_64 ]; then    # the Python library (mynos-r0g0.1)
         expect "pymynos: ok    the library's own tests"
         if grep -aq "^pymynos: skipped" "$log"; then grep -a "^pymynos: skipped" "$log" | sed 's/^pymynos: skipped: /skip  pymynos: /'
-        else expect "pymynos: done, 0 failed"; grep -a "^pymynos: FAIL" "$log" | head -5 || true; fi
+        else expect "pymynos: done, 0 failed"; grep -a "^pymynos: FAIL" "$log" | head -5 || true
+             expect "pymynos: bridge: done, 0 failed"; grep -a "^pymynos: bridge: FAIL" "$log" | head -5 || true; fi
     fi
     if [ "${ARCH:-i386}" = x86_64 ]; then    # SDL 3 on the surface (mynos-7wqy.46)
         if grep -aq "^sdl3: skipped" "$log"; then grep -a "^sdl3: skipped" "$log" | sed 's/^sdl3: skipped: /skip  sdl3: /'

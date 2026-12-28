@@ -6434,6 +6434,32 @@ and said so, over the reason that the reading thread was about to give. Now it w
 **Lesson.** A signature says who signed, not for whom, unless who signs looks. And a short code compared by
 persons needs that nobody could choose their part after seeing the others'.
 
+## 2026-12-28 — A channel kept for the next call, and a service that frees it (mynos-r0g0.1)
+
+**Symptom.** None seen yet: found by agent1, reading Ipc while writing the Python library's
+transport from Linux. The prototype of the library kept a channel for each thread and service, as
+OCaml's sessions do, and sent a request again after any error.
+
+**Diagnosis.** Ipc has two servers: `serve` answers one request on a channel and frees it (time,
+clipboard, the file services, power, svclog), `serve_sessions` goes on. A description does not say
+which. On a one-answer service the second call on a kept channel races with the free: mostly its
+send finds the channel broken and goes again on a new one; but if it gets in before the free, the
+send succeeds and nobody reads it, the receive finds the channel gone, and the caller is told Lost
+(or, with the prototype's rule, the request goes twice).
+
+**Fix.** A channel for each call, as Ipc.call: connect, send, receive, free. A request goes again
+only when its send says not delivered. A call that waits holds its own channel and nobody else's.
+It costs a connect: net.config 37 us a call on x86-64 under KVM, a Python service 127 (its threads
+kept for the next channels; 290 when each channel had a new thread).
+
+**Found on the way.** The trial's first disk, 512 MB of FAT, could not take python313: pkg said
+"no room for it: 171.1 MB, the disk has 128.2 MB free", which the trial did not show; it shows
+pkg's output now. And `import mynos` went from 300 ms (the prototype) to 24: inspect, typing,
+dataclasses and traceback loaded only where needed.
+
+**Lesson.** A client cannot keep a channel unless the service says it keeps one: what the protocol
+does not say, the client must not guess.
+
 ## 2026-12-28 — A program that does not read its answer stops a whole link (mynos-r0g0.2)
 
 **Symptom.** The new test for services offered from Linux asks 257 times at once and reads the last answer first: nothing

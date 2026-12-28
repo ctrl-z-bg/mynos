@@ -149,9 +149,9 @@ class Kv:
         return sorted(self.t)
 
     def who(self) -> str:
-        "Who calls: pid, user, program."
+        "Who calls: pid, uid, program, machine, confined, bridged."
         c = mynos.caller()
-        return "%s %s %s %s" % (c.pid, c.uid, c.program, c.machine)
+        return "%s %s %s %s %s %s" % (c.pid, c.uid, c.program, c.machine, c.confined, c.bridged)
 
     def fail(self) -> int:
         "Always an error."
@@ -169,12 +169,26 @@ try:
 except mynos.RemoteError as e:
     say(e.message == "as asked", "its exception: the caller's RemoteError (%s)" % e.message)
 me = kv.who().split()
-say(me[0] == str(os.getpid()), "caller(): %s (this process: %d)" % (" ".join(me), os.getpid()))
+say(me[0] == str(os.getpid()) and me[4:] == ["False", "False"], "caller(): %s (this process: %d; not confined, not bridged)"
+    % (" ".join(me), os.getpid()))
 py = sys.executable or "python3.13"
 r = subprocess.run([py, "-m", "mynos", "pykv", "get", "a"], capture_output=True, text=True, timeout=120)
 say(r.stdout.strip() == "uno", "python -m mynos pykv get a, from another process: %r %s" % (r.stdout.strip(), r.stderr.strip()[-200:]))
 r = subprocess.run([py, "-m", "mynos", "pykv", "who"], capture_output=True, text=True, timeout=120)
 say(r.stdout.split()[:1] != [str(os.getpid())] and "python" in r.stdout, "caller() of another process: %s" % r.stdout.strip())
+# (from a fence, the service granted to it: the kernel's flag, confined)
+# (ns is the shell's own command: through sh)
+try:
+    open("/etc/fences", "w").write("task pykv\n")
+    r = subprocess.run("ns -p task PROJECT=/home/user/pymynos %s -m mynos pykv who" % py, shell=True,
+                       capture_output=True, text=True, timeout=120)
+    say(r.stdout.split()[4:5] == ["True"], "caller() of a program in a fence (ns -p task): confined: %s %s"
+        % (r.stdout.strip(), r.stderr.strip()[-200:]))
+except Exception as e:
+    say(False, "caller() of a program in a fence (ns -p task): %r" % e)
+finally:
+    if os.path.exists("/etc/fences"):
+        os.remove("/etc/fences")
 r = subprocess.run([py, "-m", "mynos", "net", "config"], capture_output=True, text=True, timeout=120)
 say(r.returncode == 0 and "{" in r.stdout, "python -m mynos net config: %s" % r.stdout.replace("\n", " ")[:120])
 r = subprocess.run([py, "-m", "mynos", "stubs", "/tmp/stubs"], capture_output=True, text=True, timeout=300)

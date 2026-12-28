@@ -52,17 +52,18 @@ def services():
     return here().services()
 
 
-def serve(name, obj, protocol=None, open=False, to=None):
+def serve(name, obj, protocol=None, open=False, to=None, workers=None):
     """Offer obj's public methods as the service name, their annotations
     its protocol (by default "NAME/1"); open: other users find it too
     (name@user). Served by threads of this process until close() or its
-    end. to: names of machines this one is paired with ("pi400"), the
-    service offered to those instead, as THIS-MACHINE/NAME there, once a
-    person has said yes (ipc import THIS-MACHINE NAME)."""
+    end, at most workers requests at once (16), the others waiting. to:
+    names of machines this one is paired with ("pi400"): the service is
+    offered to those, as THIS-MACHINE/NAME there, once a person has said
+    yes (ipc import THIS-MACHINE NAME)."""
     if to is not None:
         from ._ssh import ServedThere
-        return ServedThere(name, obj, to, protocol=protocol)
-    return here().serve(name, obj, protocol=protocol, open=open, to=to)
+        return ServedThere(name, obj, to, protocol=protocol, workers=workers)
+    return here().serve(name, obj, protocol=protocol, open=open, to=to, workers=workers)
 
 
 def connect(machine, host=None, port=None, user=None, key=None, options=(), timeout=30.0):
