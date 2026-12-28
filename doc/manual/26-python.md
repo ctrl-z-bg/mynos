@@ -220,13 +220,17 @@ with mynos.window("Who talks to whom", W, H) as w:
             e = w.next_event(1.0)              # a second of the machine
         if e is not None and e.kind == "close":
             break
-        for c in t.calls():                    # counted by caller and service
+        for c in t.calls():                    # counted by caller and server, by pid
             if c.client_pid != me and c.service_pid != me:
-                links[(program_of(c.client), c.service)] += 1
+                links[(c.client_pid, c.service_pid)] += 1
         ...                                    # nodes on a circle, lines, names
         w.show()
 ```
 
-Its letters are drawn by the program itself, from a font of 5 x 7 pixels
-in its source: the library gives pixels, not text. Its own calls (the
-window, the recorder) are left out by its pid.
+Each process is one node, found by its pid and named by the service it
+registered (`displayd` is `display`), else by its program. Its letters
+are drawn by the program itself, from a font of 5 x 7 pixels in its
+source: the library gives pixels, not text. Its own calls (the window,
+the recorder) are left out by its pid. The recorder is one for the
+machine: while `talkers` runs, `trace` finds it busy (an administrator's
+recording takes it from a user's).

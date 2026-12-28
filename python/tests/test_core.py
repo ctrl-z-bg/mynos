@@ -396,6 +396,7 @@ class Trace(unittest.TestCase):
         self.assertEqual([(c.client, c.service, c.request, c.reply, c.depth) for c in cs],
                          [("sh(14)", "fatfs", "fs/1 #2", "Ok", 0), ("fatfs(7)", "ata0", "block/1 #0", "Error: no", 1)])
         self.assertAlmostEqual(cs[0].ms, 9.0)        # (us * 1000 ticks at 1000 kHz: ms)
+        self.assertEqual((r.label(7), r.label(14)), ("fatfs", "sh"))   # (a service's name, else its program)
         self.assertEqual([m[2] for m in r.marks()], ["done"])
         self.assertEqual([row[:3] for row in r.measure()], [("fatfs", "fs/1 #2", 1), ("ata0", "block/1 #0", 1)])
 
