@@ -1,7 +1,8 @@
 """machine.py: a MyNOS in QEMU with nettools' sshd on, for the tests of the users
 (two.py, doors.py; mynos-t6ra): its disk, its keyboard, ssh from here as
-anybody. EXT2=1: the disk an ext2 one. USERS_PORT: the host's port for ssh;
-it and the nine after it are this test's (a second machine's ssh, a page served, an ssh -L).
+anybody; Machine's qemu: more of QEMU's arguments (devices). EXT2=1: the disk
+an ext2 one. USERS_PORT: the host's port for ssh; it and the nine after it are
+this test's (a second machine's ssh, a page served, an ssh -L).
 KEEPDIR: the files kept there."""
 from pathlib import Path
 import glob, os, re, shutil, signal, subprocess, sys, tarfile, tempfile, time
@@ -49,12 +50,12 @@ def disk(more={}, folders=(), name="disk.img"):
     return img
 
 class Machine:
-    def __init__(self, img, n, prompt=r"mynos:/", mem=512, settle=slow, **more):
+    def __init__(self, img, n, prompt=r"mynos:/", mem=512, settle=slow, qemu=(), **more):
         self.log, self.mon, self.typed = D + "/log%d" % n, D + "/mon%d" % n, 100
         open(self.log, "w").close()
         lib = subprocess.check_output(["tools/ocamlrun-path.sh"], text=True).strip()
         self.q = subprocess.Popen(["tools/run-qemu.sh", lib, "services/registry/registry", "services/fs/memrofs/memrofsd", "system/ramdisk.dsk",
-            "--", "-machine", "vmport=off", "-display", "none", "-serial", "null", "-serial", "file:" + self.log, "-monitor", "unix:%s,server,nowait" % self.mon],
+            "--", "-machine", "vmport=off", "-display", "none", "-serial", "null", "-serial", "file:" + self.log, "-monitor", "unix:%s,server,nowait" % self.mon, *qemu],
             env=dict(os.environ, POINTER="mouse", DISK=img, MEM=str(mem), SOUND="none", NET="1", NETDEV="user,id=n0,hostfwd=tcp:127.0.0.1:%d-:22" % port, **more),
             stdout=open(D + "/qemu%d" % n, "w"), stderr=subprocess.STDOUT, start_new_session=True)
         self.up = self.wait(prompt, 60)
