@@ -5906,5 +5906,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   769 MB, SOURCES.txt for all), installed by pkg on MyNOS built from next on each (tryboot-set.sh:
   Lua, less, git, Python, ScummVM, DOSBox-X, pkgin run; AArch64 emulated). Cesare: pkgsrc's scummvm
   takes the native one's place in index-2.1.json. DRY_RUN on the real clone: the release pkgsrc-2.1
-  made, 57 entries added, the native scummvm out. Waiting for Cesare's go.
+  made, 57 entries added, the native scummvm out. Published with Cesare's go (mynos-packages
+  15d3975): the release pkgsrc-2.1, 173 assets; index-2.1.json 57 pkgsrc entries.
 
