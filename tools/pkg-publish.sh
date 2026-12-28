@@ -58,7 +58,9 @@
 # package of one name is one kind in an index: a pkgsrc one published takes
 # the place of a native one of that name, and a native one of a pkgsrc one
 # (Cesare, 2026-12-28: pkgsrc's scummvm in place of the native); the other
-# kind's assets stay in their release.
+# kind's assets stay in their release. A native one in place of a pkgsrc
+# one only if NATIVE_OVER names it ("scummvm"): else an error, before
+# anything is uploaded, so that a choice is not undone by a NATIVE folder.
 #
 # Usage: tools/pkg-publish.sh CLONE [NATIVE]
 #   (NATIVE uploads to GitHub with gh, logged in: only on the owner's go)
@@ -184,6 +186,16 @@ print(" ".join(sorted({p.get("generation", "1.0") for p in json.load(open(sys.ar
     case $ngen in
         ""|*" "*) echo "pkg-publish.sh: $native/native.json: packages of one generation, not '$ngen'" >&2; exit 1 ;;
     esac
+    # (a native package in place of a pkgsrc one: asked by name, NATIVE_OVER)
+    python3 - "$clone/$(index_of "$ngen")" "$native/native.json" "${NATIVE_OVER:-}" <<'PY' || exit 1
+import json, os, sys
+idx, nat, over = sys.argv[1], sys.argv[2], sys.argv[3].split()
+ps = {p["name"] for p in json.load(open(idx))["packages"] if p.get("kind") == "pkgsrc"} if os.path.exists(idx) else set()
+clash = sorted(p["name"] for p in json.load(open(nat)) if p["name"] in ps and p["name"] not in over)
+if clash:
+    sys.exit("pkg-publish.sh: %s: %s published from pkgsrc there; a native one in its place only with NATIVE_OVER=\"%s\""
+             % (os.path.basename(idx), " ".join(clash), " ".join(clash)))
+PY
     release=$(release_of "$ngen")
     assets=https://github.com/$repo/releases/download/$release/
     gh release view "$release" -R "$repo" >/dev/null 2>&1 ||
@@ -355,6 +367,9 @@ if native:
             a["url"] = assets + os.path.basename(a["url"])
     names = {p["name"] for p in new}
     natives = [p for p in natives if p["name"] not in names] + new
+    for p in pkgsrcs:
+        if p["name"] in names:
+            print("pkg-publish.sh: %s: the native %s in place of pkgsrc's (NATIVE_OVER)" % (os.path.basename(old), p["name"]), file=sys.stderr)
     pkgsrcs = [p for p in pkgsrcs if p["name"] not in names]
 for p in natives:
     assert p.get("generation", "1.0") == generation, p["name"]
