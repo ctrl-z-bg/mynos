@@ -30,15 +30,23 @@ let main args =
      | l -> List.iter (fun (n, h, p, state) ->
          Printf.printf "%-20s %-21s %s\n" n (if h = "-" then "-" else Printf.sprintf "%s:%d" h p) state) l)
   | [ "trust"; m ] ->
-    let me, _ = call Ipcd.Me in
+    let me, my_fp = call Ipcd.Me in
+    Printf.printf "Waiting for %s, two minutes at most. There, type: ipc trust %s\n%!" m me;
     let code, fp = call (Ipcd.Trust m) in
-    Printf.printf "%s: key %s\ncode: %s\n" m fp code;
-    Printf.printf "On %s, ipc trust %s must show the same code.\nThe same (yes/no)? %!" m me;
+    if code <> "" then
+      Printf.printf "code: %s\n%s must show the same code. The same (yes/no)? %!" code m
+    else
+      (* (its six digits can be made to agree by who stands between: mynos-cog0) *)
+      Printf.printf "%s has an older version of ipcd, or somebody makes it look so. Its six digits prove\n\
+                     nothing: do not look at them. Compare the two keys, whole:\n\
+                     \  %s's:  %s\n\    (there, ipc peers, the first line)\n\
+                     \  this one's:  %s\n\    (there, ipc trust %s says it, after \"key\")\n\
+                     Both the same (yes/no)? %!" m m fp my_fp me;
     (match In_channel.input_line stdin with
      | Some a when String.lowercase_ascii (String.trim a) = "yes" ->
        call (Ipcd.Accept m);
        Printf.printf "%s trusted (%s)\n" m Ipcd.peers_file
-     | _ -> print_endline "not trusted")
+     | _ -> call (Ipcd.Refuse m); print_endline "not trusted")
   | [ "exports" ] ->
     (match call Ipcd.Exports with
      | [] -> print_endline ("nothing exported: write it in " ^ Ipcd.exports_file)

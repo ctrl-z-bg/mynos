@@ -11,7 +11,7 @@ let check name ok =
 
 let () =
   let a = Ssh_keys.generate ~comment:"a" and b = Ssh_keys.generate ~comment:"b" in
-  let d = { Ipc_disc.kind = Ipc_disc.Here; name = "pi400"; ssh_port = 22; pub = a.pub; files = [] } in
+  let d = { Ipc_disc.kind = Ipc_disc.Here; name = "pi400"; ssh_port = 22; pub = a.pub; files = []; hash = ""; number = "" } in
   let enc ?(group = None) ?(seed = a.seed) d = Ipc_disc.encode ~group ~seed d in
   check "round trip" (Ipc_disc.decode ~group:None (enc d) = Ok d);
   let p = { d with kind = Ipc_disc.Pair; ssh_port = 2222 } in
@@ -36,11 +36,64 @@ let () =
                              (Ipc_disc.decode ~group:(Some ("aula-4", "secret")) gd));
   check "the group's name, another secret"
     (Result.is_error (Ipc_disc.decode ~group:(Some ("aula-3", "guess")) gd));
-  (* the code *)
-  let c = Ipc_disc.code a.pub b.pub in
-  check "the code is the same both ways" (c = Ipc_disc.code b.pub a.pub);
-  check "the code: six digits" (String.length c = 7 && c.[3] = ' ');
-  check "another pair, another code" (c <> Ipc_disc.code a.pub a.pub);
+  (* a pairing: two sides, and what goes from one to the other; [between] may change it *)
+  let open Ipc_disc in
+  let n c = String.make 32 c in
+  let dg (k : Ssh_keys.key) name (kind, hash, number) = { d with kind; name; pub = k.pub; hash; number } in
+  let begin_ (k : Ssh_keys.key) who number = pairing ~who ~key:k.pub ~number in
+  let pass ?(now = 0.) from_k name from to_ = List.iter (fun x -> pair_heard to_ ~now "addr" (dg from_k name x)) (pair_says from) in
+  let code_of p = match pair_state p ~now:0. with `Code (c, _) -> Some c | _ -> None in
+  let ended p = match pair_state p ~now:0. with `Ended _ -> true | _ -> false in
+  let pa = begin_ a "b" (n '1') and pb = begin_ b "a" (n '2') in
+  List.iter (fun x -> check "commit and reveal: round trip" (decode ~group:None (enc (dg a "a" x)) = Ok (dg a "a" x)))
+    [ Commit, n 'h', ""; Reveal, n 'h', n 'r' ];
+  check "a short number" (Result.is_error (decode ~group:None (enc (dg a "a" (Reveal, n 'h', "short")))));
+  check "before the other binds itself, no number is said" (List.for_all (fun (k, _, _) -> k = Commit) (pair_says pa));
+  pass a "a" pa pb; check "who has a commit reveals" (List.exists (fun (k, _, _) -> k = Reveal) (pair_says pb));
+  check "no code yet" (code_of pa = None && code_of pb = None);
+  pass b "b" pb pa; pass a "a" pa pb; pass b "b" pb pa;
+  check "the same code on both" (code_of pa <> None && code_of pa = code_of pb);
+  check "it is this one (python/tests/test_pair.py has the same)"
+    (code (n 'a', n '1') (n 'b', n '2') = code (n 'b', n '2') (n 'a', n '1') && code (n 'a', n '1') (n 'b', n '2') = "397 682");
+  let again = begin_ a "b" (n '3') and pb' = begin_ b "a" (n '4') in
+  pass a "a" again pb'; pass b "b" pb' again; pass a "a" again pb'; pass b "b" pb' again;
+  check "another pairing, another code" (code_of again <> None && code_of again = code_of pb' && code_of again <> code_of pa);
+  (* the one in the middle, m, who is b for a, with a key and numbers of its own *)
+  let m = Ssh_keys.generate ~comment:"m" in
+  let to_a = begin_ a "b" (n '5') in
+  let first = begin_ m "a" (n '6') and second = begin_ m "a" (n '7') in
+  pass m "b" first to_a; ignore (pair_says to_a);
+  pass m "b" second to_a; check "a second commit after our number is out: ended" (ended to_a);
+  let to_a = begin_ a "b" (n '5') in
+  pass m "b" first to_a; let h = match pair_says to_a with [ _; _ ] -> bound a.pub (n '5') | _ -> "" in
+  pair_heard to_a ~now:0. "addr" (dg m "b" (Reveal, h, n '9')); check "a number that is not the one bound: ended" (ended to_a);
+  let to_a = begin_ a "b" (n '5') in
+  pass m "b" first to_a; ignore (pair_says to_a);
+  pair_heard to_a ~now:0. "addr" (dg b "b" (Reveal, h, n '6')); check "a reveal by another key is nothing" (code_of to_a = None && not (ended to_a));
+  pair_heard to_a ~now:0. "addr" (dg m "b" (Reveal, n 'x', n '6')); check "nor one that answers another pairing" (code_of to_a = None && not (ended to_a));
+  let to_a = begin_ a "b" (n '5') in
+  pass m "b" first to_a; pass m "b" second to_a; check "before our number is out, the last commit counts" (not (ended to_a));
+  let to_a = begin_ a "b" (n '5') in
+  pair_heard to_a ~now:0. "addr" (dg m "b" (Pair, "", ""));
+  check "commits withheld: first it is waited for" (pair_state to_a ~now:1. = `Waiting);
+  check "then the whole key, never six digits" (pair_state to_a ~now:20. = `Before m.pub);
+  pass ~now:21. m "b" first to_a; check "and a commit that comes late is a pairing as any" (pair_state to_a ~now:22. = `Waiting);
+  let to_a = begin_ a "b" (n '5') in
+  pair_heard to_a ~now:0. "addr" (dg b "b" (Pair, "", "")); (match pair_state to_a ~now:20. with `Before k -> pair_shown to_a k | _ -> ());
+  pass m "b" first to_a; pass a "a" to_a first; pass m "b" first to_a;
+  check "what the person was asked about is what may be trusted" (Option.map fst to_a.shown = Some b.pub && code_of to_a <> None);
+  let other = begin_ a "b" (n '5') in
+  pass m "c" first other; check "another name's is not heard" (pair_state other ~now:0. = `Waiting && other.theirs = None);
+  (* who is in the middle, with a machine on each side, cannot make the two codes agree *)
+  let same = ref 0 in
+  for i = 1 to 300 do
+    let r c = Sha2.sha256 (Printf.sprintf "%c%d" c i) in
+    let pa = begin_ a "b" (r 'a') and pb = begin_ b "a" (r 'b') and ma = begin_ m "a" (r 'x') and mb = begin_ m "b" (r 'y') in
+    pass m "b" ma pa; pass a "a" pa ma; pass m "b" ma pa; pass m "a" mb pb; pass b "b" pb mb; pass m "a" mb pb;
+    ignore (pair_says pa); ignore (pair_says pb);
+    if code_of pa = None || code_of pa = code_of pb then incr same
+  done;
+  check "300 times in the middle: never the same code" (!same = 0);
   (* peers' lines *)
   let pa = { Ipc_disc.pname = "pi400"; key = Some a.pub; host = Some "192.168.1.40";
              ssh_port = Some 2222; user = None } in

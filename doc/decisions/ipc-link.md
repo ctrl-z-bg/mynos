@@ -134,9 +134,8 @@ machine trusts who administers it (`remote-users.md`).
 never paired with has a link that is nobody's: if it signed, that machine could pass on to it a
 challenge just had from another one, that one's key and all, and be it there.
 
-**The pairing** is before any link: each machine has the other's key in its peers. Today the code
-that a person compares on the two screens is made from the two public keys: the SHA-256 of the smaller,
-then the greater, as bytes; its first three bytes as a number, modulo 1 000 000, in six digits, `042 137`.
+**The pairing** is before any link: each machine has the other's key in its peers. How two persons make sure that
+the keys are the right ones: section 7.
 How the two find each other: datagrams on UDP 7419, whose form `packages/nettools/ipc_disc.ml` has at its
 head. The signature in them may be, as in the proof, one of ssh-keygen's, with the namespace
 `mynos-ipc-disc`. A machine asks with a datagram of kind `pair` to the other's address; each then has the
@@ -187,9 +186,11 @@ error and not a silence. A kind's number is never used again for something else.
 **A new kind that needs an answer, or a change to what one does, takes an ability.** Whoever adds one
 writes it here first, in both tables, with a check in `tests/ipc/link.py`.
 
-## 7. The pairing's code: a proposal
+## 7. The pairing's code
 
-**The six digits of today do not stop who stands between the two machines.** They are made from the two public
+*Accepted by Cesare on 2026-12-28 (mynos-cog0), and built: `Ipc_disc.pairing`, `python/mynos/_pair.py`.*
+
+**The six digits of before (nettools 1.23 and earlier) did not stop who stands between the two machines.** They were made from the two public
 keys and nothing else, and whoever is in the middle chooses the keys they show: to A one
 as if it were B's, to B one as if it were A's. They try pairs until the two screens would show the same digits. Among a
 million codes, about a thousand keys for each side are enough: tried on 2026-12-28 with this code, a few
@@ -204,7 +205,7 @@ Bluetooth's numeric comparison. For each pairing a side makes a random number of
 2. `reveal`: `n`, and the `h` it answers. Sent only by who has sent its commit **and** has the other's.
    The other checks it against the commit.
 3. The code: `SHA-256("mynos-ipc-pair/1" + key1 + key2 + n1 + n2)`, the smaller key first and each
-   number in its key's place; the first four bytes modulo 1 000 000. Both show it, each person says yes.
+   number in its key's place; the first three bytes modulo 1 000 000. Both show it, each person says yes.
 
 Who is in the middle has to choose key and number for each side before that side's number is known:
 the two codes are the same once in a million, and the persons see the other times. For this to hold:
@@ -221,7 +222,8 @@ the six digits are not shown: the two persons compare the **whole fingerprints**
 old side has them already: `ipc trust NAME` prints the other's key there, `ipc peers` its own on the first
 line. The new side prints the same two, says that the other is an older version, and asks for both.
 
-Not decided yet; until then `ipc trust` and `python3 -m mynos trust` do as they did.
+A side that asks to pair (`pair`) and has not bound itself after 8 seconds counts as one of before. What a person
+was asked about, code or key, is what is written: whatever comes meanwhile.
 
 ## 8. Services offered by the connecting side
 

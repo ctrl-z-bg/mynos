@@ -24,7 +24,9 @@ let dir = "/etc/ipc"
 let peers_file = Filename.concat dir "peers"
 let group_file = Filename.concat dir "group"
 
-type kind = Here | Pair
+(* Commit and Reveal: a pairing's (below); an ipcd before nettools 1.24 does not
+   know them, and hears nothing *)
+type kind = Here | Pair | Commit | Reveal
 
 type datagram = {
   kind : kind;
@@ -35,16 +37,20 @@ type datagram = {
                                           (fatfs...): a trusted member's
                                           come at /net/NAME by themselves
                                           (mynos-5igf) *)
+  hash : string;                       (* Commit: what binds the sender; Reveal: the
+                                          other's Commit that it answers *)
+  number : string;                     (* Reveal: the number bound *)
 }
 
 (* a group: its name and secret, or none *)
 type group = (string * string) option
 
 let body ~group d =
-  str magic ^ str (match d.kind with Here -> "here" | Pair -> "pair")
+  str magic ^ str (match d.kind with Here -> "here" | Pair -> "pair" | Commit -> "commit" | Reveal -> "reveal")
   ^ str d.name ^ u32 d.ssh_port ^ str d.pub
   ^ str (match group with Some (g, _) -> g | None -> "")
   ^ str (String.concat " " d.files)
+  ^ (match d.kind with Here | Pair -> "" | Commit -> str d.hash | Reveal -> str d.hash ^ str d.number)
 
 (* what ssh-keygen -Y sign -n NAMESPACE signs, for a message (OpenSSH's
    PROTOCOL.sshsig): its hash, wrapped, so that a signature made for another
@@ -73,12 +79,15 @@ let decode ~group s =
     if get_str r <> magic then Error "not an announcement"
     else
       let kind = match get_str r with
-        | "here" -> Some Here | "pair" -> Some Pair | _ -> None in
+        | "here" -> Some Here | "pair" -> Some Pair | "commit" -> Some Commit | "reveal" -> Some Reveal
+        | _ -> None in
       let name = get_str r in
       let ssh_port = get_u32 r in
       let pub = get_str r in
       let g = get_str r in
       let files = List.filter (( <> ) "") (String.split_on_char ' ' (get_str r)) in
+      let hash = match kind with Some (Commit | Reveal) -> get_str r | _ -> "" in
+      let number = match kind with Some Reveal -> get_str r | _ -> "" in
       let b = String.sub s 0 r.pos in
       let signature = get_str r in
       let mac = get_str r in
@@ -88,27 +97,99 @@ let decode ~group s =
         | Some kind ->
           if String.length pub <> 32 then Error "a bad key"
           else if not (valid_name name) then Error "a bad name"
+          else if (match kind with
+              | Commit -> String.length hash <> 32
+              | Reveal -> String.length hash <> 32 || String.length number <> 32
+              | Here | Pair -> false) then Error "a bad pairing"
           else if not (List.for_all valid_name files) then Error "a bad service's name"
           else if not (Curve25519.verify ~pub b signature
                        || Curve25519.verify ~pub (sshsig "mynos-ipc-disc" b) signature) then Error "a bad signature"
           else match group with
-            | None -> if g = "" then Ok { kind; name; ssh_port; pub; files } else Error "another group's"
+            | None -> if g = "" then Ok { kind; name; ssh_port; pub; files; hash; number } else Error "another group's"
             | Some (gname, secret) ->
               if g <> gname then Error "another group's"
               else if mac <> Sha2.hmac_sha256 ~key:secret b then Error "a bad group code"
-              else Ok { kind; name; ssh_port; pub; files }
+              else Ok { kind; name; ssh_port; pub; files; hash; number }
   with
   | x -> x
   | exception (Bad m) -> Error m
   | exception Invalid_argument _ -> Error "malformed"
 
-(* the code both machines show: six digits made from their two keys, in
-   either order *)
-let code a b =
-  let x, y = if a < b then a, b else b, a in
-  let h = Sha2.sha256 (x ^ y) in
+(* ---- pairing (doc/decisions/ipc-link.md, 7; mynos-cog0). Six digits compared by two
+   persons stop who stands between the machines only if nobody can choose their part
+   after seeing the others': so each side first says a hash that binds it to its key and
+   to a number made for this pairing (Commit), and says the number (Reveal) only once it
+   has the other's hash. Until nettools 1.23 the code was made from the two keys alone:
+   who stands between tried keys until the two codes were the same.
+
+   Without I/O, the time given: the host's tests play the one in the middle *)
+
+let pair_magic = "mynos-ipc-pair/1"
+let bound key number = Sha2.sha256 (pair_magic ^ key ^ number)
+
+(* the code: six digits from the two keys, the smaller first, and their numbers *)
+let code (key, number) (key', number') =
+  let k1, n1, k2, n2 = if key < key' then key, number, key', number' else key', number', key, number in
+  let h = Sha2.sha256 (pair_magic ^ k1 ^ k2 ^ n1 ^ n2) in
   let n = ((Char.code h.[0] lsl 16) lor (Char.code h.[1] lsl 8) lor Char.code h.[2]) mod 1_000_000 in
   Printf.sprintf "%03d %03d" (n / 1000) (n mod 1000)
+
+type pairing = {
+  who : string;                        (* the other machine's name *)
+  key : string;                        (* ours *)
+  mine : string;                       (* our number, for this pairing only *)
+  mutable theirs : (string * string) option;        (* its key, its hash *)
+  mutable their_number : string option;
+  mutable where : string * int;        (* its address, its sshd's port *)
+  mutable revealed : bool;
+  mutable before : (float * string) option;         (* it asks to pair and binds itself to
+                                                       nothing: since when, its key *)
+  mutable ended : string option;       (* why *)
+  mutable shown : (string * (string * int)) option;      (* the key that the person is asked
+                                          about, and where: it, and no other, may be trusted *)
+}
+
+let pairing ~who ~key ~number =
+  { who; key; mine = number; theirs = None; their_number = None; where = "", 22; revealed = false;
+    before = None; ended = None; shown = None }
+
+(* a datagram heard, from an address *)
+let pair_heard p ~now addr d =
+  if d.name = p.who && d.pub <> p.key && p.ended = None then
+    match d.kind, p.theirs with
+    | Commit, Some (k, h) when k = d.pub && h = d.hash -> ()
+    | Commit, Some _ when p.revealed ->
+      (* our number is out: who binds themselves now has seen it *)
+      p.ended <- Some (Printf.sprintf "another pairing began under the name %s, or another machine uses it" p.who)
+    | Commit, _ ->
+      p.theirs <- Some (d.pub, d.hash); p.their_number <- None; p.where <- addr, d.ssh_port
+    | Reveal, Some (k, h) when k = d.pub && d.hash = bound p.key p.mine ->
+      if bound k d.number = h then p.their_number <- Some d.number
+      else p.ended <- Some (Printf.sprintf "the number of %s is not the one it was bound to: somebody may be in the middle" p.who)
+    | Pair, None when p.before = None -> p.before <- Some (now, d.pub); p.where <- addr, d.ssh_port
+    | _ -> ()
+
+(* what to send now, and again every two seconds: kind, hash, number. The number
+   only to who has bound themselves *)
+let pair_says p =
+  if p.ended <> None then []
+  else (Commit, bound p.key p.mine, "")
+       :: (match p.theirs with
+           | Some (_, h) -> p.revealed <- true; [ Reveal, h, p.mine ]
+           | None -> [])
+
+(* how long who asks to pair may take to bind themselves, before they count as one
+   of before, or as somebody who hides that: no six digits then *)
+let patience = 8.0
+
+let pair_shown p key = p.shown <- Some (key, p.where)
+
+let pair_state p ~now =
+  match p.ended, p.theirs, p.their_number, p.before with
+  | Some why, _, _, _ -> `Ended why
+  | None, Some (k, _), Some n, _ when p.revealed -> `Code (code (p.key, p.mine) (k, n), k)
+  | None, None, _, Some (since, k) when now -. since > patience -> `Before k
+  | _ -> `Waiting
 
 (* /etc/ipc/peers: lines "NAME ssh-ed25519 KEY [ADDRESS [PORT]]" (a
    trusted machine), or, as phase 1 wrote them, "NAME ADDRESS [SSHPORT

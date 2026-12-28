@@ -19,7 +19,7 @@
    too (a MyNOS network's members, whom a broadcast does not reach): a UDP broadcast with
    its name (/etc/ipc/name, else mynos-XXXX), its SSH port and its key
    (sshd's host key, the machine's identity), signed. `ipc peers` lists
-   the machines heard as new until `ipc trust NAME` (on both machines,
+   the machines heard as new until `ipc trust NAME` (on both machines, Ipc_disc's pairing,
    comparing the code both show) writes their keys in /etc/ipc/peers.
    /etc/ipc/group ("NAME SECRET") keeps to the machines of one group.
 
@@ -137,10 +137,13 @@ type heard = {
   h_pub : string;
   mutable h_time : float;
   mutable h_pair : bool;               (* it asked to pair *)
+  mutable h_binds : bool;              (* and has bound itself, now or before: not an ipcd of before *)
 }
 
 let heard : (string, heard) Hashtbl.t = Hashtbl.create 8
 let heard_lock = Mutex.create ()
+(* the pairings that a person began here (ipc trust), by the other's name; under heard_lock *)
+let pairings : (string, Ipc_disc.pairing) Hashtbl.t = Hashtbl.create 2
 let forget_after = 60.0
 
 let heard_now () =
@@ -169,9 +172,9 @@ let exported_files () =
    and so mounted at /net/NAME *)
 let auto_import : (string -> string -> unit) ref = ref (fun _ _ -> ())
 
-let send_datagram kind addr =
+let send_datagram ?(hash = "") ?(number = "") kind addr =
   let key = my_key () in
-  let d = { Ipc_disc.kind; name = my_name (); ssh_port = !sshd_port; pub = key.Ssh_keys.pub;
+  let d = { Ipc_disc.kind; name = my_name (); ssh_port = !sshd_port; pub = key.Ssh_keys.pub; hash; number;
             files = (if kind = Ipc_disc.Here then exported_files () else []) } in
   let data = Ipc_disc.encode ~group:(Ipc_disc.group ()) ~seed:key.Ssh_keys.seed d in
   ignore (Net_io.call (Net.Send_to (!udp, addr, default_port, data)))
@@ -189,16 +192,19 @@ let hear () =
        | Ok d ->
          let now = Unix.gettimeofday () in
          let asked = locked heard_lock (fun () ->
-             let pair = d.kind = Ipc_disc.Pair in
+             Option.iter (fun p -> Ipc_disc.pair_heard p ~now:(Mynos.uptime ()) addr d) (Hashtbl.find_opt pairings d.name);
+             let pair = d.kind <> Ipc_disc.Here in
              match Hashtbl.find_opt heard d.pub with
              | Some h when h.h_name = d.name && h.h_addr = addr && h.h_ssh = d.ssh_port ->
                let first = pair && not h.h_pair in
-               h.h_time <- now; h.h_pair <- h.h_pair || pair; first
+               h.h_time <- now; h.h_pair <- h.h_pair || pair;
+               h.h_binds <- h.h_binds || d.kind = Ipc_disc.Commit; first
              | old ->
                let was = match old with Some h -> h.h_pair | None -> false in
+               let binds = d.kind = Ipc_disc.Commit || (match old with Some h -> h.h_binds | None -> false) in
                Hashtbl.replace heard d.pub
                  { h_name = d.name; h_addr = addr; h_ssh = d.ssh_port; h_pub = d.pub;
-                   h_time = now; h_pair = was || pair };
+                   h_time = now; h_pair = was || pair; h_binds = binds };
                pair && not was) in
          if asked && not (trusted d.pub) then
            warn (Printf.sprintf "%s (%s) asks to pair: here, ipc trust %s" d.name addr d.name);
@@ -241,18 +247,69 @@ let candidate name =
     | _ -> failwith (Printf.sprintf "invalid: %d machines call themselves %s: rename one \
                                      (/etc/ipc/name)" (List.length l) name)
 
-(* ipc trust, first half: the other machine asked to pair with this one
-   (so that it hears this one even if this one exports nothing); the code
-   and the other's fingerprint, to show *)
+(* ipc trust, first half (Ipc_disc, "pairing"): a pairing begun with the machine
+   heard, in place of one before; it goes on by itself, as the other side may need what we
+   say after we have what it says. Waited for: a person has to type the same there. The
+   code, or "" if that machine is one of before and binds itself to nothing (its
+   whole key is to be compared then); and its key's fingerprint *)
+let pairing_time = 120.0
+
 let trust name =
   let h = candidate name in
-  send_datagram Ipc_disc.Pair h.h_addr;
-  Ipc_disc.code (my_key ()).Ssh_keys.pub h.h_pub, Ssh_keys.fingerprint h.h_pub
+  let p = Ipc_disc.pairing ~who:name ~key:(my_key ()).Ssh_keys.pub ~number:(Ssh_wire.random 32) in
+  let began = Mynos.uptime () in
+  (* (one of before asks once, and may have asked already: its commit, if it is not one
+     of before, comes in two seconds and counts more) *)
+  if h.h_pair && not h.h_binds then p.before <- Some (began, h.h_pub);
+  p.where <- h.h_addr, h.h_ssh;
+  let over () = Mynos.uptime () -. began > pairing_time in
+  locked heard_lock (fun () -> Hashtbl.replace pairings name p);
+  let there () = match Hashtbl.find_opt pairings name with Some p' -> p' == p | None -> false in
+  ignore (Thread.create (fun () ->
+      let rec go () =
+        match locked heard_lock (fun () -> if there () then Ipc_disc.pair_says p else []) with
+        | [] -> ()
+        | says ->
+          (try
+             List.iter (fun (kind, hash, number) -> send_datagram ~hash ~number kind h.h_addr) says;
+             (* (after them: one of before asks its person by this) *)
+             send_datagram Ipc_disc.Pair h.h_addr
+           with e -> log ("pairing with " ^ name ^ ": " ^ message_of e));
+          Thread.delay 2.0;
+          if over () then locked heard_lock (fun () -> if there () then Hashtbl.remove pairings name)
+          else go () in
+      go ()) ());
+  let rec wait () =
+    match locked heard_lock (fun () ->
+        if not (there ()) then `Ended "another ipc trust began here, or its time was over"
+        else begin
+          let s = Ipc_disc.pair_state p ~now:(Mynos.uptime ()) in
+          (match s with `Code (_, key) | `Before key -> Ipc_disc.pair_shown p key | _ -> ());
+          s
+        end) with
+    | `Code (code, key) -> code, Ssh_keys.fingerprint key
+    | `Before key -> "", Ssh_keys.fingerprint key
+    | `Ended why ->
+      locked heard_lock (fun () -> if there () then Hashtbl.remove pairings name);
+      failwith (Printf.sprintf "denied: %s. Nothing is trusted; to try again, ipc trust on both" why)
+    | `Waiting when over () -> failwith (Printf.sprintf "expired: %s did not answer: there, ipc trust %s" name (my_name ()))
+    | `Waiting -> Thread.delay 0.1; wait () in
+  wait ()
 
-(* ipc trust, second half, once the user saw the same code on both:
-   the other's key in /etc/ipc/peers *)
+(* a no: nothing is left of the pairing, and the next has a new number *)
+let refuse name = locked heard_lock (fun () -> Hashtbl.remove pairings name)
+
+(* ipc trust, second half, once the person saw the same on both: the other's key in
+   /etc/ipc/peers; the one that was compared, whatever was heard since *)
 let accept name =
-  let h = candidate name in
+  let key, (addr, ssh_port) = locked heard_lock (fun () ->
+      match Hashtbl.find_opt pairings name with
+      | None -> failwith (Printf.sprintf "not_found: no pairing with %s goes on (it lasts two minutes): ipc trust %s" name name)
+      | Some p ->
+        match p.ended, p.shown with
+        | Some why, _ -> failwith (Printf.sprintf "denied: %s. Nothing is trusted; to try again, ipc trust on both" why)
+        | None, Some shown -> shown
+        | None, None -> failwith "invalid: nothing was compared yet") in
   let lines = Ipc_disc.read_lines peers_file in
   let others = List.filter (fun l ->
       match Ipc_disc.peer_of_line l with
@@ -263,11 +320,12 @@ let accept name =
         false                          (* phase 1's line, without a key: replaced *)
       | _ -> String.trim l <> "") lines in
   let line = Ipc_disc.peer_line
-      { Ipc_disc.pname = name; key = Some h.h_pub; host = Some h.h_addr;
-        ssh_port = (if h.h_ssh = 22 then None else Some h.h_ssh); user = None } in
+      { Ipc_disc.pname = name; key = Some key; host = Some addr;
+        ssh_port = (if ssh_port = 22 then None else Some ssh_port); user = None } in
   if not (Sys.file_exists dir) then Sys.mkdir dir 0o755;
   Net_io.write_file ~perm:0o644 peers_file (String.concat "\n" (others @ [ line ]) ^ "\n");
-  locked heard_lock (fun () -> h.h_pair <- false);
+  (* (the pairing goes on to its end: the other side may still be without our number) *)
+  locked heard_lock (fun () -> match Hashtbl.find_opt heard key with Some h -> h.h_pair <- false | None -> ());
   log ("trusted " ^ name)
 
 (* ---------------------------------------------------------------- the link
@@ -1717,6 +1775,7 @@ type _ request =
   | Accept : string -> unit request
   | Unimport : string * string -> unit request
   | Set_open : string * bool -> unit request
+  | Refuse : string -> unit request
 
 module Protocol = struct
   let id = "ipc/1"
@@ -1744,8 +1803,10 @@ module Protocol = struct
       request ~safe:true 4 "imports" "The proxy names registered here." Wire.unit imports_r;
       request ~safe:true 5 "me" "This machine: its name and its key's fingerprint." Wire.unit
         Wire.(pair (field "name" string) (field "fingerprint" string));
-      request 6 "trust" "Pairing with a machine heard, first half: it is asked to pair; the \
-                         code both machines show, and its key's fingerprint."
+      request 6 "trust" "Pairing with a machine heard, first half: waits until a person has \
+                         asked the same there (two minutes); the code both machines show, \
+                         and its key's fingerprint. An empty code: that machine is of an \
+                         older version, and the two whole keys are to be compared."
         Wire.(field "machine" string) Wire.(pair (field "code" string) (field "fingerprint" string));
       request 7 "accept" "Pairing, second half, once the code was the same on both: the \
                           machine's key into /etc/ipc/peers." Wire.(field "machine" string) Wire.unit;
@@ -1754,7 +1815,8 @@ module Protocol = struct
       request 9 "open" "A trusted machine open (true): it may call every service here, in full, \
                         as this system's own programs; or no more (false): what is exported, \
                         each of its users as the one of the same name here."
-        Wire.(pair (field "machine" string) (field "open" bool)) Wire.unit ]
+        Wire.(pair (field "machine" string) (field "open" bool)) Wire.unit;
+      request 10 "refuse" "Pairing: a no; nothing is left of it." Wire.(field "machine" string) Wire.unit ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -1775,6 +1837,7 @@ module Protocol = struct
     | Accept m -> case 7; Wire.write w Wire.string m
     | Unimport (m, sv) -> case 8; Wire.write w import_a (m, sv)
     | Set_open (m, b) -> case 9; Wire.write w Wire.(pair string bool) (m, b)
+    | Refuse m -> case 10; Wire.write w Wire.string m
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -1788,6 +1851,7 @@ module Protocol = struct
     | 7 -> Request (Accept (Wire.read r Wire.string))
     | 8 -> let m, sv = Wire.read r import_a in Request (Unimport (m, sv))
     | 9 -> let m, b = Wire.read r Wire.(pair string bool) in Request (Set_open (m, b))
+    | 10 -> Request (Refuse (Wire.read r Wire.string))
     | n -> raise (Wire.Error (Printf.sprintf "ipc: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -1801,6 +1865,7 @@ module Protocol = struct
     | Accept _ -> Wire.unit
     | Unimport _ -> Wire.unit
     | Set_open _ -> Wire.unit
+    | Refuse _ -> Wire.unit
 end
 
 module I = Ipc.Make (Protocol)
@@ -1827,7 +1892,7 @@ let set_open machine on =
 
 let handle : I.handler = { handle = fun (type a) caller (r : a request) : a ->
     (match r with
-     | (Trust _ | Accept _ | Set_open _ | Import _ | Unimport _) when not (may_manage caller) ->
+     | (Trust _ | Accept _ | Refuse _ | Set_open _ | Import _ | Unimport _) when not (may_manage caller) ->
        failwith "denied: only an administrator says which machines are trusted, open or imported"
      | _ -> ());
     match r with
@@ -1853,6 +1918,7 @@ let handle : I.handler = { handle = fun (type a) caller (r : a request) : a ->
     | Me -> my_name (), Ssh_keys.fingerprint (my_key ()).Ssh_keys.pub
     | Trust m -> trust m
     | Accept m -> accept m
+    | Refuse m -> refuse m
     | Exports -> List.map (fun (s, m) -> s, mode_name m) (exports ())
     | Import (m, s) -> import_now m s
     | Unimport (m, s) -> unimport m s
