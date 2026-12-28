@@ -570,6 +570,32 @@ each distfile with where pkgsrc fetches it and its SHA512, MyNOS's changes
 (`ports/pkgsrc` at a commit of MyNOS on GitHub: `MYNOS_COMMIT`, one pushed
 before the publication). Without a package's section nothing is published.
 
+## Audio plugins (mynos-dchy.42)
+
+Euterpe's LV2 plugins from pkgsrc, cross-built like the rest: lv2, serd,
+sord, sratom, zix, lilv 0.28.0 and zam-plugins 3.14 (15 LV2 plugins, with
+fftw and libsamplerate) for x86-64. Three changes in `ports/pkgsrc`:
+- DPF, zam-plugins' framework, writes its plugins' `.ttl` files at build
+  time by running a program it has just built: a MyNOS program, on the
+  Linux build machine. It runs there under musl's loader (`MYNOS_RUN`,
+  mk.conf.mynos), with `libc.mynos.2.so` a link to musl's `libc.so` in the
+  tool directory (tooldir.sh): MyNOS's libc is musl's interface, and what
+  the generator calls (files, memory) is the same on both.
+- zix builds glib only for its benchmarks: they are left out
+  (pkgsrc.patch), and glib with them.
+- zam-plugins without JACK, fftw without Fortran, lv2 without its
+  documentation and GTK2 (PKG_OPTIONS).
+On MyNOS x86-64 (QEMU, a test repository): `pkg install zam-plugins` puts
+the bundles in `/usr/local/lib/lv2`, where Euterpe looks (mynos-dchy.40),
+and a project's ZaMaximX2 insert loads from there. fftw, gdbm, libffi and
+readline name `pkg_install-info` as a dependency, which pkg did not find in
+the test index; the test dropped it from the entries (to look into before
+a publication). Euterpe keeps its own lilv: its native package is whole
+by itself, while pkgsrc's lilv would make it depend on five packages for
+the same code. i386 can run the generator the same way (i686 musl's
+loader); AArch64 needs qemu-user. Not published: pkgsrc packages go out on
+Cesare's word.
+
 ## The choice
 
 **Decided (Cesare, 2026-12-26): pkgsrc**, the way Unix programs reach
