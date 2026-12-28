@@ -186,7 +186,7 @@ may have any license. [`COPYING`](COPYING) says it in full:
   program that uses MyNOS through its system calls and its services' IPC
   messages is not a derived work;
 - the libraries that go inside programs (`mynos-lib/`, `mynos-runtime/`,
-  `graphics/`): the GNU Lesser General Public License, version 2.1, with
+  `graphics/`, the Python library `python/mynos/`): the GNU Lesser General Public License, version 2.1, with
   the OCaml static linking exception, as OCaml's runtime
   ([`mynos-lib/COPYING.LIB`](mynos-lib/COPYING.LIB));
 - the applications (`packages/`, `ariadne/`, Zeta's examples): the MIT

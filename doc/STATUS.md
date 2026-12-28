@@ -6032,4 +6032,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   machine (while talkers runs, trace finds it busy). py313-mynos (dry run on mynos-packages d38d371: one
   entry added, nothing else) and pymynos's sdist and wheel (installed and tested with Python 3.10 and
   3.13) are ready, not published.
+- **2026-12-28** — The Python library's licence: python/mynos/ named in mynos-lib/COPYING.LIB's "the Library"
+  (and in COPYING, README, licenses.md); python/LICENSE its copy, the same bytes (sec_pymynos checks it), in
+  pymynos's wheel and sdist (license-files) and in py313-mynos (share/doc/py313-mynos/LICENSE); pyproject's
+  urls (the repository, the guide, the reference) and classifiers, no person named. Both rebuilt, not
+  published.
 

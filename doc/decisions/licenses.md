@@ -39,7 +39,7 @@ potrebbe essere MIT."
    microkernel almost everything is a service's message, so the note
    names IPC, not only system calls.
 2. **The libraries that go inside programs** (`mynos-lib/`,
-   `mynos-runtime/`, `graphics/`): **LGPL-2.1 with OCaml's static
+   `mynos-runtime/`, `graphics/`, `python/mynos/`, 2026-12-28): **LGPL-2.1 with OCaml's static
    linking exception** (SPDX: `LGPL-2.1-only WITH
    OCaml-LGPL-linking-exception`), `mynos-lib/COPYING.LIB`. Plain LGPL
    asks a program linked statically to be relinkable (its clause 6),
