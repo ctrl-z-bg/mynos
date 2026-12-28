@@ -273,6 +273,7 @@ sec_sdl3() {
 # draws a known pattern in pieces on the whole screen, its surface's pixels
 # where they were from show to show, the screen read back whole the
 # pattern; without sdl3test, skipped, said
+echo >> "$part"      # (the console's last line, before, may have no end: a prompt)
 if [ ! -x build/sdl3-x86_64/stage/sdl3test ]; then
     echo "sdl3: skipped: SDL 3 not built here (ports/sdl3/build.sh x86_64)" >> "$part"; return 0
 fi
@@ -292,6 +293,7 @@ sec_pkgin() {
 # other's, pkgsrc's install scripts run (four stages; one failing), and
 # /usr/local is as before
 [ -f systems/mynox/ramdisk.dsk ] || return 0
+echo >> "$part"      # (a line of its own, as sec_sdl3)
 c=tmp/pkgsrc-cache/pkgsrc-2.1
 if ! python3 tests/pkgin/fetch.py "$c" pkgin lua54 less > "$tmp/pkgin-fetch" 2>&1; then
     echo "pkgin: skipped: the release's archives could not be had ($(tail -1 "$tmp/pkgin-fetch"))" >> "$part"; return 0
