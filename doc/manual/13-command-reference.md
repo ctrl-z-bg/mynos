@@ -1337,7 +1337,7 @@ when it is installed and removed, which may start, stop and restart
 services (doc/decisions/package-services.md).
 A *native* package (in the index of this MyNOS's native generation,
 `index-1.0.json` for 1.0, which `pkg` reads before
-`index.json`: DOSBox, ScummVM) holds programs for one processor: `pkg`
+`index.json`: DOSBox-X, ScummVM) holds programs for one processor: `pkg`
 takes the archive for this machine's (`i386`, `x86_64`, `aarch64`), from
 the URL the index gives (a GitHub release's asset: redirects followed),
 a `.tar.gz`, checked, then unpacked; its commands in `/usr/local/bin` are
@@ -1413,7 +1413,7 @@ pkg list -i
 pkg info windtree
 pkg optimize zxspectrum
 MYNOS_PKG_URL=http://10.0.2.2:8000/ pkg install -s windtree
-pkg install dosbox
+pkg install dosbox-x
 pkg remove 2048
 ```
 
