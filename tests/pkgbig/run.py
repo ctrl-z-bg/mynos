@@ -61,7 +61,7 @@ class Web(http.server.BaseHTTPRequestHandler):
         except OSError: pass
         self.close_connection = True
     def log_message(self, *a): pass
-web = 47600 + port - 47260
+web = port + 5
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", web), Web); threading.Thread(target=srv.serve_forever, daemon=True).start()
 
 # (17 MB only where that is the point: under KVM an ata disk takes 1.2 MB a second, each word written an exit to the host)
