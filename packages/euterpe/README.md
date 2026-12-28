@@ -139,7 +139,9 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   effects); View, Show or hide the mixer (X) takes it away. Kept between
   sessions; a small screen begins compact. The channels scroll sideways
   (the wheel over them) and the tracks up and down (the wheel over their
-  names, or the bar at the right) when they do not all fit.
+  names, or the bar at the right) when they do not all fit. While it
+  plays or records, the view follows the playhead a page at a time
+  (Options, Follow the playhead while playing).
 - **Several cores:** the tracks, the buses and FX returns are mixed side
   by side on all the processor's cores (up to 8), and playing,
   recording and the background jobs (export, stretch, align) each run on

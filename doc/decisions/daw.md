@@ -170,7 +170,11 @@ Named for the muse of music, as MyNOS's programs are for the myths
   The strips scroll sideways (a bar, the wheel over them), the tracks
   up and down (a bar at the right, the wheel over their names: the
   wheel elsewhere stays the time's, Shift the amplitude's, Ctrl the
-  zoom's). Seen at 1024 x 600 with ten tracks in QEMU.
+  zoom's). Seen at 1024 x 600 with ten tracks in QEMU. While playing
+  or recording the view follows the playhead a page at a time (at the
+  right edge it turns the page, the playhead 2% in; out of view, back to
+  it; not while a button is held), in Options and kept: seen paging
+  from 0:07-0:09 to 0:11.7-0:14 as it played.
 - **No clicks at clips' edges** (the owner's, 2026-12-26: "there should be
   clickless joins"): where clips overlap, an equal-power crossfade over
   the overlap; where two are butted together (a split, a delete with

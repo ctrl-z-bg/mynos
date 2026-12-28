@@ -550,6 +550,7 @@ let mixer_full_min = 240
 let mixer_compact_h = 96
 let mixer_panel_h = 300
 let mixer_size = ref 300                   (* the user's height (kept in the options) *)
+let follow = ref true                      (* the view following the playhead while playing, a page at a time (Options) *)
 let mixer_shown = ref true
 let mixer_size_set = ref false             (* (read from the options: not the small screen's default) *)
 let mixer_h_r = ref 300                    (* (this frame's: set as it begins) *)
@@ -4445,7 +4446,7 @@ let save_options st =
           [ ("snap", st.snap); ("snap-grid", st.snap_grid); ("snap-clips", st.snap_clips); ("snap-marks", st.snap_marks);
             ("snap-playhead", st.snap_playhead); ("grid", st.grid); ("ripple", st.ripple); ("ripple-all", st.ripple_all);
             ("monitor", st.monitor); ("metronome", st.click); ("count-in", st.count_in); ("punch", st.punch);
-            ("clickless", !Mix.clickless); ("mixer-hidden", not !mixer_shown) ];
+            ("clickless", !Mix.clickless); ("mixer-hidden", not !mixer_shown); ("follow", !follow) ];
         Printf.fprintf oc "mixer-size %d\n" !mixer_size)
   with Sys_error _ | Unix.Unix_error _ -> ()
 let () = save_options_r := save_options
@@ -4468,7 +4469,7 @@ let load_options st =
            | "snap-marks" -> st.snap_marks <- v | "snap-playhead" -> st.snap_playhead <- v | "grid" -> st.grid <- v
            | "ripple" -> st.ripple <- v | "ripple-all" -> st.ripple_all <- v
            | "monitor" -> st.monitor <- v | "metronome" -> st.click <- v | "count-in" -> st.count_in <- v
-           | "punch" -> st.punch <- v | "clickless" -> Mix.clickless := v | "mixer-hidden" -> mixer_shown := not v | _ -> ())
+           | "punch" -> st.punch <- v | "clickless" -> Mix.clickless := v | "mixer-hidden" -> mixer_shown := not v | "follow" -> follow := v | _ -> ())
         | _ -> ()) (String.split_on_char '\n' text)
 
 let options_menu st =
@@ -4480,7 +4481,8 @@ let options_menu st =
     mark st.ripple "Ripple"; mark (st.ripple && st.ripple_all) "Ripple on all tracks"; "-";
     mark st.monitor "Hear armed tracks while recording"; mark st.click "Metronome while recording";
     mark st.count_in "Count in one bar"; mark st.punch "Punch in and out on the selection"; "-";
-    mark !Mix.clickless "Clickless edges: joins crossfaded, free edges faded" ]
+    mark !Mix.clickless "Clickless edges: joins crossfaded, free edges faded"; "-";
+    mark !follow "Follow the playhead while playing" ]
 
 let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions..."; "Quit"; "-";
                          "Render selection as MP3"; "Export regions as MP3..."; "-";
@@ -4614,6 +4616,14 @@ let () =
       if not !fitted && Mutex.protect st.lock (fun () -> st.importing = []) && (project st).tracks <> [] then (fit ui st; fitted := true);
       if Play.playing st.player then st.playhead <- Play.position st.player
       else if st.player.Play.failed <> "" then (st.status <- st.player.Play.failed; st.player.Play.failed <- "");
+      (* the view following the playhead while playing or recording: a page
+         on when it reaches the right edge, back to it if it is out of view
+         (Options; not while a drag goes on) *)
+      if !follow && (Play.playing st.player || st.recording <> None) && ui.buttons land 1 = 0 then begin
+        let seen = max 1 (int_of_float (float (Gui.width ui - header_w) *. st.zoom)) in
+        if st.playhead >= st.first + seen - seen / 50 || st.playhead < st.first then
+          st.first <- max 0 (st.playhead - seen / 50)
+      end;
       (match st.job with
        | Some (_, _, f) when !f -> st.job <- None
        | _ -> ());
@@ -4861,6 +4871,7 @@ let () =
           | 15 -> st.count_in <- not st.count_in
           | 16 -> st.punch <- not st.punch
           | 18 -> Mix.clickless := not !Mix.clickless
+          | 20 -> follow := not !follow
           | _ -> ())
        | Some (_, _) | None -> ());
       (* the options kept when changed (the menu, the buttons, the keys) *)
