@@ -276,3 +276,6 @@ same processor (Linux i386): allocation 4.3x, floats 10.4x, strings 1.8x,
 effects 3.6x. The emulators in MyNOS (QEMU with KVM), native
 against their bytecode packages: 16x (msx 2400 frames a second against 148). "64 bits only" above no longer holds for the toolchain; the
 packages are not published, and the RAM disk's services stay bytecode.
+ocamlopt inside MyNOS too: `ARCH=i386 tools/build-toolchain-mynos.sh`, the
+package ocamlopt for the i386; in QEMU `pkg optimize msx` compiles it there
+(msx's benchmark from 145 to 2429 frames a second).

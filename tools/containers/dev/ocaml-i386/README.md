@@ -78,10 +78,17 @@ libraries (libmynosrt.a, mynos.cmxa, nums.cmxa, graphics.cmxa), and
   euterpe asks a 1360x840 window, which a 1024x768 screen refuses (in
   bytecode too: mynos-bowg).
 
+* ocamlopt inside MyNOS, so pkg optimize (2026-12-28):
+  `ARCH=i386 tools/build-toolchain-mynos.sh` (IMAGE: the dev image) builds
+  the toolchain (ocamlopt, GNU as and ld for i686-linux-musl, the
+  libraries: 31 MB), the package ocamlopt takes it (ARCHS has the i386). In
+  QEMU (KVM), with the package ocamlopt and msx's bytecode: `pkg optimize
+  msx` compiles its 31 files in MyNOS, msx --bench from 145 to 2429 frames
+  a second; a program compiled there with ocamlopt runs.
+
 ## Not done
 
 * The native i386 packages are not published (pkg-publish.sh, on the
   owner's word); the RAM disk's services stay bytecode.
-* ocamlopt inside MyNOS (tools/build-toolchain-mynos.sh) is 64-bit only still.
 * Native dynlink (local-exec TLS cannot go in shared objects), PIC.
 * CFI for the inline C calls is approximate (debuggers only).
