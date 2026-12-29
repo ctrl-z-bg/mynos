@@ -196,6 +196,7 @@ make -C displayinfo
 make -C vncd
 make -C services/llm
 make -C services/approvals
+make -C services/smb
 make -C services/telegram
 make -C services/time
 make -C services/dev

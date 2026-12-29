@@ -389,6 +389,24 @@ services do not keep one.
 
 Names starting with `.` are shown, unlike in `ls`.
 
+**The network.** The place **Network** lists the machines of the local
+network that share files: a NAS, a Windows PC with shared folders, a Mac
+or Linux machine running Samba. MyNOS finds them as other systems' file
+managers do (mDNS's `_smb._tcp`, and NetBIOS for older machines); a
+machine that does not announce itself can be reached by its address
+(`192.168.1.50`, or `ADDRESS:PORT`), typed at the bottom. Click a machine
+to see its shared folders, and a folder to open it: it is mounted at
+`/net/MACHINE-FOLDER`, served by `smbfs`, and appears with the other
+places. If the machine wants a login, Files asks for the user and the
+password at the bottom; **Keep it** keeps them for the next time (in
+`/etc/secrets/smb/`, which only Files and `smbfs` may read). **Log
+in...** changes from the guest's access to an account's.
+
+Files speaks SMB 2, which every NAS and Windows since Vista does. An old
+NAS that offers nothing newer than SMB1 (a D-Link DNS-320, for one) is
+opened with SMB1, and Files says so: SMB1 is an old protocol with known
+weaknesses, used only when there is no other way.
+
 **The file picker.** Recordings and System have a **Files** button that
 opens a picker over their window, to choose a recording:
 

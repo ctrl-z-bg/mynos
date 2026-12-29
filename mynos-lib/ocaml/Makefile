@@ -95,6 +95,12 @@ net.cmi: net.mli ipc.cmi
 net.cmo: net.ml net.cmi
 	$(OCAMLC) -c net.ml
 
+netbrowse.cmi: netbrowse.mli
+	$(OCAMLC) -c netbrowse.mli
+
+netbrowse.cmo: netbrowse.ml netbrowse.cmi net.cmi
+	$(OCAMLC) -c netbrowse.ml
+
 wifi.cmi: wifi.mli ipc.cmi
 	$(OCAMLC) -c wifi.mli
 
@@ -358,7 +364,7 @@ keysym.cmi: keysym.mli
 keysym.cmo: keysym.ml keysym.cmi
 	$(OCAMLC) -c keysym.ml
 
-MODULES = mynos.cmo person.cmo machine.cmo cpus.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo sectors.cmo fs.cmo console.cmo registry.cmo mount.cmo save.cmo identity.cmo users.cmo fsguard.cmo homes.cmo fslock.cmo net.cmo wifi.cmo usb.cmo gamepad.cmo pistat.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo keysym.cmo clipboard.cmo fontd.cmo uifont.cmo frame_rects.cmo gui.cmo textarea.cmo power.cmo acpi.cmo supervisor.cmo svclog.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
+MODULES = mynos.cmo person.cmo machine.cmo cpus.cmo thread_info.cmo jobs.cmo gzip.cmo wire.cmo ipc.cmo block.cmo sectors.cmo fs.cmo console.cmo registry.cmo mount.cmo save.cmo identity.cmo users.cmo fsguard.cmo homes.cmo fslock.cmo net.cmo netbrowse.cmo wifi.cmo usb.cmo gamepad.cmo pistat.cmo json.cmo hpack.cmo http2.cmo http.cmo llm.cmo tools.cmo tracer.cmo gfx.cmo picture.cmo display.cmo keysym.cmo clipboard.cmo fontd.cmo uifont.cmo frame_rects.cmo gui.cmo textarea.cmo power.cmo acpi.cmo supervisor.cmo svclog.cmo timed.cmo sound.cmo media.cmo images.cmo agent.cmo voice.cmo comp.cmo js.cmo pager.cmo approvals.cmo agents.cmo board.cmo tracing.cmo
 
 # every module but Mynos uses Mynos: a change in mynos.mli recompiles them
 $(filter-out mynos.cmo,$(MODULES)) $(filter-out mynos.cmi,$(MODULES:.cmo=.cmi)): mynos.cmi

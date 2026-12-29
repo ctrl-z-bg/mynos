@@ -1,0 +1,10 @@
+# The SMB client's test server (tests/smb/run.sh): Samba, SMB1 to 3.1.1.
+#   podman build -t mynos-smbtest tests/smb/server
+#   podman run -d --name mynos-smbtest --network host mynos-smbtest   (port 14450)
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends samba && rm -rf /var/lib/apt/lists/*
+COPY smb.conf /etc/samba/smb.conf
+RUN useradd -M -s /usr/sbin/nologin tester && (printf 'mynos-test-pw\nmynos-test-pw\n' | smbpasswd -a -s tester) \
+ && mkdir -p /srv/public/sub /srv/private && echo hello > /srv/public/hello.txt && echo secret > /srv/private/secret.txt \
+ && chmod -R 0777 /srv/public /srv/private
+CMD ["smbd", "--foreground", "--no-process-group", "--debug-stdout", "-d", "1"]
