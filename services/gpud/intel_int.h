@@ -104,6 +104,20 @@ long long ig_now_us(void);
 void ig_udelay(unsigned int us);
 /* until (reg & mask) == value, us at most: 0, or -1 */
 int ig_wait_reg(unsigned int reg, unsigned int mask, unsigned int value, unsigned int us);
+/* a wait's pause, the wait begun at since (ig_now_us): spun on the cycle
+   counter (2 us) for its first ig_spin_us, then slept (the 1 ms clock's
+   ticks). ig_spin_us: 400, or gpubltspin's (a word: us, 5000 if none) */
+extern unsigned int ig_spin_us;
+void ig_pause(long long since);
+
+/* the GT's power and clock logged (read only: RC6's state and residency,
+   the power wells' gating, the actual frequency, RP_STATE_CAP) */
+void ig_power_log(const char * when);
+/* the GT's state (GEN6_GT_CORE_STATUS 2:0), read without forcewake */
+unsigned int ig_rc_state(void);
+const char * ig_rc_name(unsigned int st);
+/* the variant switches on (for the logs): "" or e.g. "gpubltspin 5000 us, gpubltrc6" */
+const char * ig_variant(void);
 
 /* the processor's caches written back and dropped over [p, p + n) (the
    GT does not see them on a Gemini Lake unless snooped) */
@@ -139,6 +153,11 @@ int ig_gtt_test(void);
 int ig_blt_up(void);
 void ig_blt_down(void);
 void ig_blt_status(char * out, int n);
+/* after the ladder, forcewake let go: a few batches' phases timed (the
+   cycle counter, the GT's RING_TIMESTAMP), then the service path's 4 KB
+   fills and 2 MB copies (gpu/1's own: forcewake from none, gpud's waits),
+   each in a line; the tests' memory freed */
+void ig_blt_probe(void);
 /* whether the GT sees the processor's caches (the blitter's test): 1, 0,
    -1 not known */
 int ig_coherent(void);

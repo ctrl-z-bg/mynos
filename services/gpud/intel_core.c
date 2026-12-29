@@ -113,14 +113,21 @@ static void raw_w(unsigned int reg, unsigned int v) { mmio[reg / 4] = v; }
 
 unsigned int ig_rreg(unsigned int reg) { return REG_OK(reg) ? raw_r(reg) : 0xFFFFFFFFu; }
 
+unsigned int ig_spin_us = 400;
+
+void ig_pause(long long since)
+{
+  if (ig_now_us() - since < (long long)ig_spin_us) ig_udelay(2);
+  else mynos_sleep(1000);
+}
+
 int ig_wait_reg(unsigned int reg, unsigned int mask, unsigned int value, unsigned int us)
 {
-  long long end = ig_now_us() + us;
-  int spins = 0;
+  long long t0 = ig_now_us(), end = t0 + us;
   for (;;) {
     if ((ig_rreg(reg) & mask) == value) return 0;
     if (ig_now_us() > end) return (ig_rreg(reg) & mask) == value ? 0 : -1;
-    if (++spins < 200) ig_udelay(1); else mynos_sleep(1000);
+    ig_pause(t0);
   }
 }
 
@@ -762,6 +769,85 @@ int ig_gtt_test(void)
   return bad0 || bad1 || bad2 ? -1 : 0;
 }
 
+/* ---- the GT's power and clock (read only) ---- */
+
+unsigned int ig_rc_state(void) { return ig_rreg(GEN6_GT_CORE_STATUS) & 7; }
+
+const char * ig_rc_name(unsigned int st)
+{
+  return st == 0 ? "RC0" : st == 2 ? "RC3" : st == 3 ? "RC6" : st == 4 ? "RC7" : "RC?";
+}
+
+void ig_power_log(const char * when)
+{
+  unsigned int rp = ig_rreg(GEN6_RPSTAT1), cap, cagf, mhz, rp0, rp1, rpn, st = ig_rc_state();
+  if (info.gen >= 9) {
+    cagf = rp >> 23 & 0x1FF;
+    mhz = cagf * 50 / 3;
+    if (info.lp) {
+      cap = ig_rreg(BXT_RP_STATE_CAP);
+      rp0 = (cap >> 16 & 0xFF) * 50 / 3; rp1 = (cap >> 8 & 0xFF) * 50 / 3; rpn = (cap & 0xFF) * 50 / 3;
+    } else {
+      cap = ig_rreg(GEN6_RP_STATE_CAP);
+      rp0 = (cap & 0xFF) * 50; rp1 = (cap >> 8 & 0xFF) * 50; rpn = (cap >> 16 & 0xFF) * 50;
+    }
+  } else {
+    cagf = rp >> 8 & 0x7F;
+    mhz = cagf * 50;
+    cap = ig_rreg(GEN6_RP_STATE_CAP);
+    rp0 = (cap & 0xFF) * 50; rp1 = (cap >> 8 & 0xFF) * 50; rpn = (cap >> 16 & 0xFF) * 50;
+  }
+  rc_say("the GT's power (%s): %s (GT_CORE_STATUS %08x), RC_CONTROL %08x, RC_STATE %08x, RC6 residency %08x, %s %08x, "
+         "the power wells %08x; its clock: CAGF %u, %u MHz (RPSTAT1 %08x), asked RPNSWREQ %08x, RP_CONTROL %08x, "
+         "RP_STATE_CAP %08x (RP0 %u, RP1 %u, RPn %u MHz)\n", when, ig_rc_name(st), ig_rreg(GEN6_GT_CORE_STATUS),
+         ig_rreg(GEN6_RC_CONTROL), ig_rreg(GEN6_RC_STATE), ig_rreg(GEN6_GT_GFX_RC6),
+         info.gen >= 9 ? "PG_ENABLE" : "PG_ENABLE (none on Gen7)", info.gen >= 9 ? ig_rreg(GEN9_PG_ENABLE) : 0,
+         info.gen >= 9 ? ig_rreg(GEN9_PWRGT_DOMAIN_STATUS) : 0, cagf, mhz, rp, ig_rreg(GEN6_RPNSWREQ),
+         ig_rreg(GEN6_RP_CONTROL), cap, rp0, rp1, rpn);
+}
+
+/* the variants (mynos-rawl.5's round 29c: a batch's ~7 ms on the Y11),
+   each its own switch, so one round compares them: gpubltspin (waits spun
+   longer), gpubltfw (forcewake held while the blitter is up: intel_blt.c),
+   gpubltrc6 (RC6 off while gpud's engines are up), gpubltpg (Gen9: the
+   render's and media's power gating off) */
+static char variant[160];
+
+const char * ig_variant(void) { return variant; }
+
+static void variants_read(void)
+{
+  char w[16];
+  int n = 0;
+  ig_spin_us = 400;
+  variant[0] = 0;
+  if (mynos_switch("gpubltspin", w, sizeof w)) {
+    long v = strtol(w, NULL, 10);
+    ig_spin_us = v > 0 && v <= 100000 ? (unsigned int)v : 5000;
+    n += snprintf(variant + n, sizeof variant - (size_t)n, "gpubltspin %u us", ig_spin_us);
+  }
+  if (mynos_switch("gpubltfw", NULL, 0)) n += snprintf(variant + n, sizeof variant - (size_t)n, "%sgpubltfw", n ? ", " : "");
+  if (mynos_switch("gpubltrc6", NULL, 0)) n += snprintf(variant + n, sizeof variant - (size_t)n, "%sgpubltrc6", n ? ", " : "");
+  if (mynos_switch("gpubltpg", NULL, 0)) n += snprintf(variant + n, sizeof variant - (size_t)n, "%sgpubltpg", n ? ", " : "");
+  (void)n;
+}
+
+/* RC6 and the power gating off while gpud's engines are up (forcewake
+   held: i915's __intel_rc6_disable), journaled: given back at the end */
+static void variants_apply(void)
+{
+  if (mynos_switch("gpubltrc6", NULL, 0)) {
+    rc_say("gpubltrc6: RC6 off while gpud's engines are up (RC_CONTROL %08x -> 0)\n", ig_rreg(GEN6_RC_CONTROL));
+    ig_wreg(GEN6_RC_CONTROL, 0);
+  }
+  if (mynos_switch("gpubltpg", NULL, 0)) {
+    if (info.gen >= 9) {
+      rc_say("gpubltpg: the render's and media's power gating off (PG_ENABLE %08x -> 0)\n", ig_rreg(GEN9_PG_ENABLE));
+      ig_wreg(GEN9_PG_ENABLE, 0);
+    } else rc_say("gpubltpg: not applicable (Gen7: no power wells' gating)\n");
+  }
+}
+
 /* ---- up and down ---- */
 
 void ig_up(void)
@@ -770,7 +856,8 @@ void ig_up(void)
   long long t0 = ig_now_us();
   up_gtt = 0; gtt_tested = -2;
   if (blt) gtt = 1;
-  rc_say("switches: gpugtt %s, gpublt %s\n", gtt ? "on" : "off", blt ? "on" : "off");
+  variants_read();
+  rc_say("switches: gpugtt %s, gpublt %s%s%s\n", gtt ? "on" : "off", blt ? "on" : "off", variant[0] ? "; " : "", variant);
   if (!gtt) { rc_say("up: nothing asked (the GPU found and logged only)\n"); return; }
   if (ig_fw_get() < 0) return;
   probe_engine_regs("with forcewake");
@@ -789,6 +876,10 @@ void ig_up(void)
       ig_wreg(GEN8_PRIVATE_PAT_LO, pat | CHV_PPAT_SNOOP);
     } else rc_say("PPAT: entry 0 (%02x) snooped already\n", pat & 0xFF);
   }
+  if (blt) {
+    ig_power_log("as found");
+    variants_apply();
+  }
   if (ig_win_up() < 0) { ig_fw_put(); return; }
   gtt_tested = ig_gtt_test();
   up_gtt = gtt_tested >= 0;
@@ -797,6 +888,7 @@ void ig_up(void)
   ig_fw_put();
   rc_say("up in %lld ms: in hardware: %s\n", (ig_now_us() - t0) / 1000,
          ig_blt_live() ? "copies, fills (the blitter: no scaling, no YUV, no blending)" : "nothing");
+  if (ig_blt_live()) ig_blt_probe();
 }
 
 void ig_down(void)
