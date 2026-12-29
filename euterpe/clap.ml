@@ -254,45 +254,90 @@ let category_of feats =
 let found : entry list ref = ref []
 let found_lock = Mutex.create ()
 
+(* the scan (mynos-dchy.53): what each plugin file holds, kept in
+   ~/.euterpe/plugins (the file's modification time beside it): a start
+   reads it at once and asks hosts only about files new or changed; those
+   several at a time; its progress for the picker *)
+let progress = Atomic.make 0 and progress_of = Atomic.make 0   (* files looked at, of *)
+let scanning () = Atomic.get progress < Atomic.get progress_of
+let cache_path = Source.home ^ "/.euterpe/plugins"
+let cache_tag = "euterpe-plugins 1 " ^ Sys.ocaml_version ^ " " ^ string_of_int Sys.word_size
+type cached = { mtime : float; got : (entry * Fx.plugin_info) list }
+
+let add_found (e, info) =
+  Mutex.protect found_lock (fun () ->
+      Mutex.protect Fx.plugins_lock (fun () -> Hashtbl.replace Fx.plugins e.key info);
+      found := List.sort (fun a b -> compare (String.lowercase_ascii a.name) (String.lowercase_ascii b.name))
+          (e :: List.filter (fun x -> x.key <> e.key) !found))
+
+let read_cache () : (string, cached) Hashtbl.t =
+  try In_channel.with_open_bin cache_path (fun ic ->
+      if In_channel.input_line ic = Some cache_tag then (Marshal.from_channel ic : (string, cached) Hashtbl.t)
+      else Hashtbl.create 1)
+  with _ -> Hashtbl.create 1
+
+let write_cache (c : (string, cached) Hashtbl.t) =
+  (try Unix.mkdir (Source.home ^ "/.euterpe") 0o755 with Unix.Unix_error _ -> ());
+  try Out_channel.with_open_bin (cache_path ^ ".new") (fun oc ->
+      output_string oc (cache_tag ^ "\n"); Marshal.to_channel oc c []);
+    Sys.rename (cache_path ^ ".new") cache_path
+  with _ -> ()
+
+(* a file's effects, asked of its host: each created once to learn its
+   parameters *)
+let ask file =
+  let c = start file in
+  let ds = Fun.protect ~finally:(fun () -> quit c) (fun () -> list c) in
+  List.filter_map (fun d ->
+      (* effects only (no instruments yet) *)
+      if List.mem "instrument" d.features then None
+      else match
+          let c = start file in
+          Fun.protect ~finally:(fun () -> quit c) (fun () -> create c d.id; info c)
+        with
+        | exception Failed why -> failed (d.name ^ ": " ^ why); None
+        | exception e -> failed (d.name ^ ": " ^ Printexc.to_string e); None
+        | inf when inf.outs = 0 -> None
+        | inf ->
+          let key = file ^ "#" ^ d.id in
+          let ps = Array.to_list inf.params |> List.map (fun p ->
+              (* (its module before its name, unless it only repeats it: DPF puts the symbol there) *)
+              let lc = String.lowercase_ascii in
+              let same = lc p.pmodule = lc p.pname || String.starts_with ~prefix:(lc p.pmodule) (lc p.pname) in
+              { Fx.pname = (if p.pmodule = "" || same then p.pname else p.pmodule ^ " " ^ p.pname);
+                lo = p.lo; hi = p.hi; def = p.value; unit_ = ""; log = false; stepped = stepped p }) in
+          Some ({ key; name = d.name; vendor = d.vendor; format = format_of file; ins = inf.ins; outs = inf.outs;
+                  category = category_of (d.name :: d.features) }, { Fx.p_name = d.name; p_params = ps })) ds
+
 let scan () =
   let files = List.concat_map (fun d ->
       try Array.to_list (Sys.readdir d) |> List.sort compare
           |> List.filter (fun f -> Filename.check_suffix f ".clap" || is_lv2 f || is_vst3 f) |> List.map (Filename.concat d)
       with Sys_error _ -> []) (plugin_dirs ()) in
-  List.iter (fun file ->
-      match
-        let c = start file in
-        Fun.protect ~finally:(fun () -> quit c) (fun () -> list c)
-      with
-      | exception Failed why -> failed why
-      | exception e -> failed (Filename.basename file ^ ": " ^ Printexc.to_string e)
-      | ds ->
-        List.iter (fun d ->
-            (* effects only (no instruments yet): each created once to learn its parameters *)
-            if not (List.mem "instrument" d.features) then
-              match
-                let c = start file in
-                Fun.protect ~finally:(fun () -> quit c) (fun () -> create c d.id; info c)
-              with
-              | exception Failed why -> failed (d.name ^ ": " ^ why)
-              | exception e -> failed (d.name ^ ": " ^ Printexc.to_string e)
-              | inf when inf.outs = 0 -> ()
-              | inf ->
-                let key = file ^ "#" ^ d.id in
-                let ps = Array.to_list inf.params |> List.map (fun p ->
-                    (* (its module before its name, unless it only repeats it: DPF puts the symbol there) *)
-                    let lc = String.lowercase_ascii in
-                    let same = lc p.pmodule = lc p.pname || String.starts_with ~prefix:(lc p.pmodule) (lc p.pname) in
-                    { Fx.pname = (if p.pmodule = "" || same then p.pname else p.pmodule ^ " " ^ p.pname);
-                      lo = p.lo; hi = p.hi; def = p.value; unit_ = ""; log = false; stepped = stepped p }) in
-                let e = { key; name = d.name; vendor = d.vendor; format = format_of file; ins = inf.ins; outs = inf.outs;
-                          category = category_of (d.name :: d.features) } in
-                Mutex.protect found_lock (fun () ->
-                    Mutex.protect Fx.plugins_lock (fun () -> Hashtbl.replace Fx.plugins key { Fx.p_name = d.name; p_params = ps });
-                    found := List.sort (fun a b -> compare (String.lowercase_ascii a.name) (String.lowercase_ascii b.name))
-                        (e :: List.filter (fun x -> x.key <> key) !found)))
-          ds)
-    files
+  let mtime f = try (Unix.stat f).Unix.st_mtime with Unix.Unix_error _ -> 0. in
+  let old = read_cache () and fresh = Hashtbl.create 16 and lock = Mutex.create () in
+  (* what is known at once; the rest asked *)
+  let todo = List.filter (fun f ->
+      match Hashtbl.find_opt old f with
+      | Some c when c.mtime = mtime f -> List.iter add_found c.got; Hashtbl.replace fresh f c; false
+      | _ -> true) files in
+  Atomic.set progress 0; Atomic.set progress_of (List.length todo);
+  let queue = ref todo in
+  let next () = Mutex.protect lock (fun () -> match !queue with f :: r -> queue := r; Some f | [] -> None) in
+  let worker () =
+    let rec go () = match next () with
+      | None -> ()
+      | Some file ->
+        (match ask file with
+         | exception Failed why -> failed why
+         | exception e -> failed (Filename.basename file ^ ": " ^ Printexc.to_string e)
+         | got -> List.iter add_found got; Mutex.protect lock (fun () -> Hashtbl.replace fresh file { mtime = mtime file; got }));
+        Atomic.incr progress;
+        go () in
+    go () in
+  let ts = List.init (min 4 (max 1 (List.length todo))) (fun _ -> Thread.create worker ()) in
+  List.iter Thread.join ts;
+  if todo <> [] || Hashtbl.length old <> Hashtbl.length fresh then write_cache fresh
 
 let plugins () = Mutex.protect found_lock (fun () -> !found)
 

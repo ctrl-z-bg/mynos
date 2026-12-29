@@ -294,6 +294,13 @@ let utf8_offset s k =
    non-ASCII character (as browsers: dots and slashes end a word) *)
 let word_char c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' || Char.code c >= 0x80
 
+(* the field [id] given the keys, [value] in it all selected: typing replaces
+   it (a name being renamed) *)
+let field_select_all ui id value =
+  let n = String.length value in
+  Hashtbl.replace field_state id { cur = n; anchor = Some 0; first = 0; last = value; press_seen = ui.presses; drag = false };
+  ui.field <- id
+
 let text_field ?(select_on_focus = false) ?(secret = false) ui id x y w value =
   let h = 22 in
   let inside (px, py) = px >= x && py >= y && px < x + w && py < y + h in
