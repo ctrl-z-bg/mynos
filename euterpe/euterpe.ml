@@ -46,6 +46,10 @@
    one shown; the chain's A/B button, or Shift+B, bypasses it whole. Ctrl+S saves; L
    measures the loudness. *)
 
+(* (no user scale: Gui.run ~scale:false below; Gfx's primitives without
+   the scale's test, exactly as before it: Euterpe draws much, mynos-69ff) *)
+module Gfx = struct include Gfx include Gfx.Raw end
+
 open Edit
 
 (* ---- colours: a dark studio's ---- *)
