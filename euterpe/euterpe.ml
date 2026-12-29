@@ -682,6 +682,39 @@ let clicked_in (ui : Gui.ui) x y w h =
   let px, py = ui.press in
   ui.clicked && Gui.hovered ui x y w h && px >= x && px < x + w && py >= y && py < y + h
 
+(* a long list, as any list goes (the owner's, 2026-12-29): the wheel and
+   the scroll bar move the view, whatever is chosen; the keys (Up, Down,
+   Page Up, Page Down, Home, End) move the choice, the view following it
+   only to keep it in sight. [top], [sel]: its first row shown, its chosen
+   one (-1: none). The new ones, and the rows' width (the bar's room taken) *)
+let long_list ?(keys = true) (ui : Gui.ui) ~x ~y ~w ~rowh ~rows ~n ~top ~sel =
+  let h = rows * rowh in
+  let last_top = max 0 (n - rows) in
+  let sel0 = sel in
+  let sel = if not keys || n = 0 then sel else List.fold_left (fun s k -> match k with
+      | "\027[A" -> max 0 (s - 1) | "\027[B" -> min (n - 1) (s + 1)
+      | "\027[5~" -> max 0 (s - rows) | "\027[6~" -> min (n - 1) (s + rows)
+      | "\027[H" | "\027[1~" -> 0 | "\027[F" | "\027[4~" -> n - 1
+      | _ -> s) sel ui.keys in
+  let sel = if n = 0 then -1 else min sel (n - 1) in
+  let top = if sel <> sel0 && sel >= 0 then (if sel < top then sel else if sel >= top + rows then sel - rows + 1 else top) else top in
+  let top = if Gui.hovered ui x y w h && ui.wheel <> 0 then (let t = top + ui.wheel * 3 in ui.wheel <- 0; t) else top in
+  let top = max 0 (min last_top top) in
+  if n <= rows then (top, sel, w)
+  else begin
+    (* the bar: its thumb dragged, or a press on it going there *)
+    let g = ui.Gui.g and bx = x + w - 10 in
+    let th = max 24 (h * rows / n) in
+    let px, py = ui.press in
+    let held = ui.buttons land 1 <> 0 && px >= bx && px < bx + 10 && py >= y && py < y + h in
+    let top = if held then max 0 (min last_top ((ui.my - y - th / 2) * last_top / max 1 (h - th))) else top in
+    let ty = y + (h - th) * top / max 1 last_top in
+    Gfx.fill g bx y 10 h c_panel;
+    Gfx.fill g (bx + 2) ty 6 th (if held || Gui.hovered ui bx y 10 h then c_text else c_dim);
+    if held then ui.clicked <- false;
+    (top, sel, w - 12)
+  end
+
 (* a flat button of ours: [true] when clicked *)
 let button ?(on = false) ?(on_colour = c_clip_head) (ui : Gui.ui) x y w h label =
   let hov = Gui.hovered ui x y w h in
@@ -906,16 +939,18 @@ let open_fx_menu (ui : Gui.ui) st where =
 
 (* a chain's inserts in a strip: as many as [rows] (past them, a row that
    says how many more and shows the next), then + FX *)
-let draw_inserts ?(in_window = false) ui st x y w rows where (l : insert list) =
+let draw_inserts ?(in_window = false) ?(first = 0) ui st x y w rows where (l : insert list) =
   let g = ui.Gui.g in
   (* (rows: a strip's 16 pixels; a chain window's 26, to take and drag) *)
   let rh = if in_window then 26 else 16 in
   let mid = (rh - 16) / 2 in
   let n = List.length l in
-  let shown = if n <= rows then n else rows - 1 in
+  (* (a window's list scrolls from [first]: all of it reached; a strip's
+     shows the first ones and how many more) *)
+  let shown = if in_window then min rows (n - first) else if n <= rows then n else rows - 1 in
   List.iteri (fun i e ->
-      if i < shown then begin
-        let yy = y + rh * i in
+      if i >= first && i < first + shown then begin
+        let yy = y + rh * (i - first) in
         let on = st.sel_fx = Some e.eid in
         let off = e.bypass || (match where with Some tid -> (match find_track (project st) tid with Some t -> t.fx_off | None -> false)
                                                 | None -> (project st).master_fx_off) in
@@ -935,11 +970,11 @@ let draw_inserts ?(in_window = false) ui st x y w rows where (l : insert list) =
         let px, py = ui.press in
         let here = px >= x && px < x + w && py >= yy && py < yy + rh - 1 in
         let moved = abs (ui.my - py) > 5 in
-        let k = max 0 (min (shown - 1) ((ui.my - y) / rh)) in
+        let k = first + max 0 (min (shown - 1) ((ui.my - y) / rh)) in
         (* (dragged: where it goes, a line; the row itself faded) *)
         if here && moved && ui.buttons land 1 <> 0 then begin
           Gfx.rect g x yy w (rh - 1) c_dim;
-          Gfx.fill g x (if k > i then y + rh * k + rh - 2 else y + rh * k - 1) w 3 c_play;
+          Gfx.fill g x (if k > i then y + rh * (k - first) + rh - 2 else y + rh * (k - first) - 1) w 3 c_play;
           if in_window then st.status <- "Moving the effect: let go where it goes"
         end;
         if here && ui.clicked && not dot then begin
@@ -949,7 +984,7 @@ let draw_inserts ?(in_window = false) ui st x y w rows where (l : insert list) =
         end
       end)
     l;
-  if n > shown then begin
+  if not in_window && n > shown then begin
     let yy = y + rh * shown in
     let label = Printf.sprintf "+ %d more" (n - shown) in
     Gfx.fill g x yy w (rh - 1) c_bg;
@@ -1235,20 +1270,14 @@ let draw_ir_picker ui st =
     Array.iteri (fun i hd -> text ~c:c_dim g (x + cols.(i)) ly hd) [| "Name"; "Kind"; "From (licence)"; "Length" |];
     let ly = ly + 20 in
     Gfx.fill g (x + 8) ly (bw - 16) (rows * rowh) c_bg;
-    List.iter (function
-        | "\027[A" -> pk.isel <- max 0 (pk.isel - 1)
-        | "\027[B" -> pk.isel <- min (n - 1) (pk.isel + 1)
-        | _ -> ()) ui.keys;
-    if Gui.hovered ui (x + 8) ly (bw - 16) (rows * rowh) && ui.wheel <> 0 then
-      (pk.itop <- max 0 (min (n - rows) (pk.itop + ui.wheel * 3)); ui.wheel <- 0);
-    if pk.isel < pk.itop then pk.itop <- pk.isel;
-    if pk.isel >= pk.itop + rows then pk.itop <- pk.isel - rows + 1;
+    let top, sel, lw = long_list ui ~x:(x + 8) ~y:ly ~w:(bw - 16) ~rowh ~rows ~n ~top:pk.itop ~sel:pk.isel in
+    pk.itop <- top; pk.isel <- sel;
     let chosen = ref None in
     for r = 0 to rows - 1 do
       let i = pk.itop + r in
       if i < n then begin
         let ry = ly + r * rowh in
-        if i = pk.isel then Gfx.fill g (x + 8) ry (bw - 16) rowh c_clip_head;
+        if i = pk.isel then Gfx.fill g (x + 8) ry lw rowh c_clip_head;
         let cell k s c = Gfx.with_clip (x + cols.(k)) ry ((if k + 1 < Array.length cols then cols.(k + 1) else bw - 10) - cols.(k) - 8) rowh
             (fun () -> text ~c g (x + cols.(k)) (ry + 2) s) in
         if i < Array.length shown then begin
@@ -1256,7 +1285,7 @@ let draw_ir_picker ui st =
           cell 0 e.iname c_text; cell 1 e.ikind (if e.ikind = "Made" then c_auto else c_dim); cell 2 e.isource c_dim;
           cell 3 (if e.ilen > 0. then Printf.sprintf "%.1f s" e.ilen else "") c_dim
         end else cell 0 "Another file..." c_dim;
-        if clicked_in ui (x + 8) ry (bw - 16) rowh then begin
+        if clicked_in ui (x + 8) ry lw rowh then begin
           if ui.clicks >= 2 && pk.isel = i then chosen := Some i;
           pk.isel <- i
         end
@@ -4314,6 +4343,7 @@ let draw_steps ui st =
 
 (* a MIDI track's instrument: its SoundFont's presets (drums: bank 128),
    searched; another SoundFont *)
+let instr_top = ref 0
 let draw_instr_pick ui st =
   match st.instr_pick with
   | None -> ()
@@ -4340,11 +4370,11 @@ let draw_instr_pick ui st =
       | None -> [] in
     let shown = Array.of_list all in
     let n = Array.length shown in
-    let sel = max 0 (min (n - 1) sel) in
-    if List.mem "\027[B" ui.keys then st.instr_pick <- Some (tid, q, min (n - 1) (sel + 1))
-    else if List.mem "\027[A" ui.keys then st.instr_pick <- Some (tid, q, max 0 (sel - 1))
-    else st.instr_pick <- Some (tid, q, sel);
-    let top = max 0 (min (sel - rows / 2) (n - rows)) in
+    (* (a long list: the wheel and the bar scroll it, the keys choose) *)
+    let top, sel, lw = long_list ui ~x:(x + 10) ~y:(y + 70) ~w:(bw - 20) ~rowh:20 ~rows ~n ~top:!instr_top ~sel:(max 0 (min (n - 1) sel)) in
+    let sel = max 0 sel in
+    instr_top := top;
+    st.instr_pick <- Some (tid, q, sel);
     (* the SoundFonts in the folder: one clicked, the track's *)
     let files = soundfonts () in
     let cur = match ins with Some i -> i.font | None -> "" in
@@ -4375,10 +4405,10 @@ let draw_instr_pick ui st =
         let pr = shown.(i) in
         let ry = y + 70 + k * 20 in
         let cur = match ins with Some c -> c.bank = pr.Sf2.p_bank && c.program = pr.Sf2.p_program | None -> false in
-        if i = sel then Gfx.fill g (x + 10) ry (bw - 20) 20 c_clip_head;
+        if i = sel then Gfx.fill g (x + 10) ry lw 20 c_clip_head;
         text ~c:(if cur then c_play else c_text) g (x + 16) (ry + 2)
           (Printf.sprintf "%s%3d  %s" (if pr.Sf2.p_bank = 128 then "Drums " else Printf.sprintf "%3d:" pr.Sf2.p_bank) pr.Sf2.p_program pr.Sf2.p_name);
-        if ui.clicked && Gui.hovered ui (x + 10) ry (bw - 20) 20 then begin
+        if ui.clicked && Gui.hovered ui (x + 10) ry lw 20 then begin
           st.instr_pick <- Some (tid, q, i);
           if ui.clicks >= 2 then chosen := Some pr
         end
@@ -4490,29 +4520,21 @@ let draw_picker ui st =
     Array.iteri (fun i hd -> text ~c:c_dim g (x + cols.(i)) (ly - 2) hd) [| "Name"; "Kind"; "From"; "Format"; "Channels" |];
     let ly = ly + 18 in
     Gfx.fill g (x + 8) ly (bw - 16) (rows * rowh) c_bg;
-    (* the keys: Up, Down, Page Up/Down; Enter adds; Esc closes *)
-    List.iter (function
-        | "\027[A" -> pk.psel <- max 0 (pk.psel - 1)
-        | "\027[B" -> pk.psel <- min (n - 1) (pk.psel + 1)
-        | "\027[5~" -> pk.psel <- max 0 (pk.psel - rows)
-        | "\027[6~" -> pk.psel <- min (n - 1) (pk.psel + rows)
-        | _ -> ()) ui.keys;
-    if Gui.hovered ui (x + 8) ly (bw - 16) (rows * rowh) && ui.wheel <> 0 then
-      (pk.ptop <- max 0 (min (n - rows) (pk.ptop + ui.wheel * 3)); ui.wheel <- 0);
-    if pk.psel < pk.ptop then pk.ptop <- pk.psel;
-    if pk.psel >= pk.ptop + rows then pk.ptop <- pk.psel - rows + 1;
+    (* the keys: Up, Down, Page Up/Down, Home, End; Enter adds; Esc closes *)
+    let top, sel, lw = long_list ui ~x:(x + 8) ~y:ly ~w:(bw - 16) ~rowh ~rows ~n ~top:pk.ptop ~sel:pk.psel in
+    pk.ptop <- top; pk.psel <- max 0 sel;
     let add = ref None in
     for r = 0 to rows - 1 do
       let i = pk.ptop + r in
       if i < n then begin
         let it = shown.(i) and ry = ly + r * rowh in
-        if i = pk.psel then Gfx.fill g (x + 8) ry (bw - 16) rowh c_clip_head;
+        if i = pk.psel then Gfx.fill g (x + 8) ry lw rowh c_clip_head;
         let cell k s c = Gfx.with_clip (x + cols.(k)) ry ((if k + 1 < Array.length cols then cols.(k + 1) else bw - 10) - cols.(k) - 8) rowh
             (fun () -> text ~c g (x + cols.(k)) (ry + 2) s) in
         cell 0 it.pname c_text; cell 1 it.pcat c_dim; cell 2 it.pvendor c_dim;
         cell 3 it.pformat (match it.pformat with "LV2" -> 0x9FD37A | "CLAP" -> 0xC9A8F0 | "VST3" -> 0x7FC4E8 | "Chain" -> c_auto | _ -> c_dim);
         cell 4 it.pch c_dim;
-        if clicked_in ui (x + 8) ry (bw - 16) rowh then begin
+        if clicked_in ui (x + 8) ry lw rowh then begin
           if ui.clicks >= 2 && pk.psel = i then add := Some it;
           pk.psel <- i
         end
@@ -4520,7 +4542,7 @@ let draw_picker ui st =
     done;
     let by = y + bh - 36 in
     text ~c:c_dim g (x + 14) (by + 4)
-      (Printf.sprintf "%d of %d   Up/Down, Enter adds; Esc closes" n (List.length all));
+      (Printf.sprintf "%d of %d   the wheel scrolls; Up/Down chooses, Enter adds; Esc closes" n (List.length all));
     if button ui (x + bw - 372) by 166 26 "Save this chain..." then begin
       let owner = match pk.pwhere with Some tid -> (match find_track (project st) tid with Some t -> t.name | None -> "Track") | None -> "Master" in
       st.picker <- None; st.saving <- Some { sj_where = pk.pwhere; sj_eid = None; sj_name = owner ^ " chain" }; ui.field <- 91
@@ -4929,7 +4951,7 @@ let last_playhead = ref 0
    chosen one's settings beside them, Add effect at the top (the picker,
    a window of its own too). What an effect's panel opens (an impulse
    response's picker, its presets' menu and box) in that window ---- *)
-type chain_win = { cw : Gui.sub; mutable wsel : int option }
+type chain_win = { cw : Gui.sub; mutable wsel : int option; mutable wtop : int }
 let chain_wins : (int option, chain_win) Hashtbl.t = Hashtbl.create 4
 let picker_win : Gui.sub option ref = ref None
 
@@ -4948,7 +4970,7 @@ let open_chain st where sel =
     | Some (name, fx, _) ->
       let sel = match sel, fx with Some _, _ -> sel | None, e :: _ -> Some e.eid | None, [] -> None in
       (match Gui.open_window ~title:("Euterpe: " ^ name ^ ", effects") ~resizable:(640, 300) 1040 460 with
-       | cw -> Hashtbl.replace chain_wins where { cw; wsel = sel }
+       | cw -> Hashtbl.replace chain_wins where { cw; wsel = sel; wtop = 0 }
        | exception e -> st.status <- "No window for the effects: " ^ Printexc.to_string e)
 
 (* the effect a popup of the panels is for: in which chain's window it shows *)
@@ -5006,7 +5028,11 @@ let draw_chain_window st where w (ui : Gui.ui) =
     let main_sel = st.sel_fx in
     st.sel_fx <- (match w.wsel with Some e when List.exists (fun i -> i.eid = e) chain -> Some e | _ -> None);
     Gfx.fill g 8 38 224 (wh - 46) c_panel;
-    draw_inserts ~in_window:true ui st 12 42 216 (max 1 ((wh - 56) / 26)) where chain;
+    (* (a long list: the wheel and its bar scroll it) *)
+    let rows = max 1 ((wh - 56) / 26) in
+    let top, _, lw = long_list ~keys:false ui ~x:12 ~y:42 ~w:216 ~rowh:26 ~rows ~n:(List.length chain) ~top:w.wtop ~sel:(-1) in
+    w.wtop <- top;
+    draw_inserts ~in_window:true ~first:top ui st 12 42 lw rows where chain;
     (match st.sel_fx with
      | Some _ ->
        panel_box := Some (36, wh - 42);
