@@ -24,6 +24,7 @@
 #include <netinet/in.h>
 #include <stddef.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/xattr.h>
 #include <sys/file.h>
 #include <ucontext.h>
@@ -299,6 +300,13 @@ static void small_ones(void)
           && read(q[0], b, 1) == -1 && errno == EAGAIN && ioctl(q[0], FIONBIO, &off) == 0 && !(fcntl(q[0], F_GETFL) & O_NONBLOCK)
           && ioctl(9999, FIONBIO, &on) == -1 && errno == EBADF);
     close(q[0]); close(q[1]);
+  }
+  {
+    int q[2]; char b[4];
+    check("syscall(2): a pipe made, written and closed by number", syscall(SYS_pipe2, q, O_CLOEXEC) == 0 && syscall(SYS_write, q[1], "ab", 2L) == 2
+          && syscall(SYS_close, q[1]) == 0 && syscall(SYS_read, q[0], b, 4L) == 2 && b[1] == 'b' && read(q[0], b, 4) == 0
+          && close(q[0]) == 0 && syscall(SYS_close, q[0]) == -1 && errno == EBADF);
+    check("  the kernel's own, and none", syscall(SYS_getpid) == getpid() && syscall(100000L) == -1 && errno == ENOSYS);
   }
   {
     char b[16];

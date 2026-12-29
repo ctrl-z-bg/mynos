@@ -28,6 +28,8 @@
 #include <string.h>
 #include <errno.h>
 #include <unistd.h>
+#include <sys/syscall.h>
+#include <sys/ioctl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/prctl.h>
@@ -588,3 +590,70 @@ int mlockall(int flags)
   return 0;
 }
 int munlockall(void) { return 0; }
+
+/* ---- syscall(2) ---- */
+
+static long raw_syscall(long n, long a, long b, long c, long d, long e, long f)
+{
+#if defined(__x86_64__)
+  register long r10 __asm__("r10") = d, r8 __asm__("r8") = e, r9 __asm__("r9") = f;
+  long r;
+  __asm__ volatile ("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+  return r;
+#elif defined(__aarch64__)
+  register long x8 __asm__("x8") = n, x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c,
+    x3 __asm__("x3") = d, x4 __asm__("x4") = e, x5 __asm__("x5") = f;
+  __asm__ volatile ("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+  return x0;
+#else
+  /* (ebx may hold the GOT, ebp the frame: both from memory, put back) */
+  long af[2] = { a, f }, r;
+  __asm__ volatile ("pushl %1; pushl %%ebx; pushl %%ebp; movl 8(%%esp), %%ebx; movl 4(%%ebx), %%ebp; movl (%%ebx), %%ebx; "
+                    "int $128; popl %%ebp; popl %%ebx; addl $4, %%esp"
+                    : "=a"(r) : "g"(&af), "a"(n), "c"(b), "d"(c), "S"(d), "D"(e) : "memory");
+  return r;
+#endif
+}
+
+/* a call made by its number, past the C library: what is about descriptors
+   and files is ours, the kernel has none of them. (libuv closes so, that a
+   thread be not cancelled there: the pipe stayed open and its reader, waiting
+   for the end, waited for ever: CMake, mynos-7wqy.56.) The rest to the kernel */
+long syscall(long n, ...)
+{
+  va_list ap;
+  long a, b, c, d, e, f, r;
+  va_start(ap, n);
+  a = va_arg(ap, long); b = va_arg(ap, long); c = va_arg(ap, long);
+  d = va_arg(ap, long); e = va_arg(ap, long); f = va_arg(ap, long);
+  va_end(ap);
+  switch (n) {
+  case SYS_close: return close((int)a);
+  case SYS_read: return read((int)a, (void *)b, (size_t)c);
+  case SYS_write: return write((int)a, (const void *)b, (size_t)c);
+  case SYS_openat: return openat((int)a, (const char *)b, (int)c, (mode_t)d);
+  case SYS_dup: return dup((int)a);
+  case SYS_dup3: return dup3((int)a, (int)b, (int)c);
+  case SYS_pipe2: return pipe2((int *)a, (int)b);
+  case SYS_ioctl: return ioctl((int)a, (int)b, (void *)c);
+#ifdef SYS_fcntl
+  case SYS_fcntl:
+#endif
+#ifdef SYS_fcntl64
+  case SYS_fcntl64:
+#endif
+    return fcntl((int)a, (int)b, c);
+#ifdef SYS_open
+  case SYS_open: return open((const char *)a, (int)b, (mode_t)c);
+#endif
+#ifdef SYS_dup2
+  case SYS_dup2: return dup2((int)a, (int)b);
+#endif
+#ifdef SYS_pipe
+  case SYS_pipe: return pipe((int *)a);
+#endif
+  }
+  r = raw_syscall(n, a, b, c, d, e, f);
+  if (r < 0 && r > -4096) { errno = (int)-r; return -1; }
+  return r;
+}

@@ -6928,3 +6928,19 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
 - **Lesson:** a call that is missing is an interface too: programs have a way
   round "not supported here", seldom round "no such call". python-check.py had
   tried a dozen modules and copied no file.
+
+## 2026-12-29 — A close made by number closed nothing (mynos-7wqy.56)
+
+- **Symptom:** CMake, built inside MyNOX, stopped for ever at the first program
+  it started; the program had run and ended.
+- **Diagnosis:** a C program that waits for a child as libuv does was well in
+  every variant. libuv itself was not: its calls written down one by one, by
+  functions of the same names in the program, had a `pipe2` and no `close`. It
+  waits for the end of a pipe that it still holds open itself.
+- **Cause:** libuv closes with `syscall(SYS_close, fd)`. The descriptors are
+  libmynos's; the kernel, asked directly, knows none and says so, and libuv
+  does not look.
+- **Fix:** `syscall` is libmynos's: the calls about descriptors and files go to
+  its own functions, the rest to the kernel. tests/posix.
+- **Lesson:** where the library is the system, every door to the kernel is
+  part of the library.

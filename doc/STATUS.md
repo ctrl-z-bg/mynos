@@ -6082,3 +6082,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-29** — Python's `shutil.copy2` and `asyncio`'s child processes work, the published python313's too (mynos-7wqy.55, .54):
   extended attributes answer ENOTSUP, not ENOSYS; `ioctl(FIONBIO)` works on pipes and files. Still missing: `multiprocessing.Pool`
   (named semaphores).
+- **2026-12-29** — `syscall(2)` with a call about descriptors or files is libmynos's (mynos-7wqy.56): programs on libuv, CMake the
+  first, waited for ever, their closes lost.
