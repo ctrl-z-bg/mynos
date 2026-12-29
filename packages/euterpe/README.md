@@ -109,8 +109,10 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   settings or loads them (~/.euterpe/presets).
 - **A channel's effects:** a chain of inserts (any number; its page,
   the channel's name clicked, shows them as tabs) and an FX bank: Mix,
-  Add FX return (Hall, Plate, Room, Cathedral by convolution, Delay,
-  Chorus...); each channel's page has a send knob for each return.
+  Add FX return opens the same picker as the effects (any effect or
+  plugin, set all wet; or an empty return). A track's Add effect offers
+  its sends there too: Send to each return, or to a new one; each
+  channel's page has a send knob for each return.
 - **A convolution reverb** of its own, with no latency: spaces made
   (hall, room, plate, chamber, cathedral), real spaces that come with it
   (York Minster, Hamilton Mausoleum, Elveden Hall, a typing room, from

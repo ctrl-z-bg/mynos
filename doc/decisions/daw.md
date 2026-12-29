@@ -293,7 +293,11 @@ Named for the muse of music, as MyNOS's programs are for the myths
   a chorus...), each channel choosing which of them it feeds and how much
   (a send knob a return, before or after its fader). Any effect is both:
   an insert in a chain, or a return's. A channel's page (its name
-  clicked) shows its chain as tabs and its send knobs.
+  clicked) shows its chain as tabs and its send knobs. One picker for
+  both (the owner's, 2026-12-29): Add FX return opens the effects'
+  picker, the chosen effect made all wet (its "mix" at 1; a plugin keeps
+  its own), and a track's picker lists its sends first (to each return,
+  to a new one), a send placed where an insert is.
 - **MIDI tracks and a SoundFont player** (the owner's, 2026-12-26,
   mynos-dchy.23, .24): a track may have an instrument (a SoundFont's
   preset) and MIDI clips: on the timeline in frames as audio clips,
