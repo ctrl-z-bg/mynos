@@ -22,7 +22,7 @@ mkdir -p "$out/pkgsrc"
 S=$out/pkgsrc/SOURCES.txt
 branch=$(sed -n 's/^T//p' "$P/CVS/Tag" 2>/dev/null | head -1); branch=${branch:-pkgsrc-current}
 commit=${MYNOS_COMMIT:-$(git -C "$M" rev-parse HEAD 2>/dev/null || echo unknown)}
-mynos="ports/pkgsrc (pkgsrc.patch, localpatches.sh, mk.conf.mynos, mk/, pkgs/) of MyNOS, https://github.com/ctrl-z-bg/mynos, commit $commit"
+mynos="ports/pkgsrc (pkgsrc.patch, localpatches.sh, mk.conf.mynos or, built inside MyNOX, mk.conf.native, mk/, pkgs/) of MyNOS, https://github.com/ctrl-z-bg/mynos, commit $commit"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir "$t/sec"
 for a; do
