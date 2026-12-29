@@ -50,6 +50,10 @@ case ${ARCH:-i386} in
         fi ;;
 esac
 
+# AArch64's archives of modules (run-qemu.sh, 80 MB each) that machines killed
+# with their container left behind: 96 GB in four days on a build machine
+find tmp -maxdepth 1 -type f -name 'modules-??????' -mmin +60 -delete 2>/dev/null || true
+
 ocamlrun=$(tools/ocamlrun-path.sh)
 tomorrow=$(LC_ALL=C date -u -d '+1 day' '+%a %Y-%m-%d')
 # the machine: the PC's devices (PS/2 keyboard, COM1, IDE and ata, the
