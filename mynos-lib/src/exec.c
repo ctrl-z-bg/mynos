@@ -58,7 +58,7 @@ int execve(const char * path, char * const argv[], char * const envp[])
   if (!envp) envp = none;
   while (argv[argc]) argc++;
   while (envp[envc]) envc++;
-  av = calloc(argc + 13, sizeof *av);
+  av = calloc(argc + 1 + COMMAND_ROOM, sizeof *av);
   ev = calloc(envc + 8, sizeof *ev);
   prog = malloc(PATH_MAX);
   memset(&x, 0, sizeof x);
