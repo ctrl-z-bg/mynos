@@ -27,8 +27,9 @@ gmp-6.3.0.tar.xz $gnu/gmp
 mpfr-4.2.2.tar.xz $gnu/mpfr
 mpc-1.3.1.tar.gz $gnu/mpc
 musl-1.2.5.tar.gz https://musl.libc.org/releases
-linux-headers-4.19.88-2.tar.xz https://ftp.barfooze.de/pub/sabotage/tarballs
 L
+    echo "Linux's user headers (linux/, asm/...; GPL-2.0 WITH Linux-syscall-note), in the package as they are:"
+    echo "  Debian's linux-libc-dev $(cat build/gcc-*/linux-headers.version 2>/dev/null | head -1), https://packages.debian.org/trixie/linux-libc-dev"
     echo "musl-cross-make's patches to them: https://github.com/richfelker/musl-cross-make at $MCM"
     echo "the build: ports/gcc in https://github.com/ctrl-z-bg/mynos at $commit"
 }
@@ -38,6 +39,7 @@ archive)
     out=${2:?usage: sources.sh archive OUT [ARCH]}; S=build/gcc-${3:-x86_64}/sources
     d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; mkdir -p "$d/$name" "$out"
     cp -L "$S"/*.tar.* "$d/$name/"
+    rm -f "$d/$name"/linux-headers-*         # (musl-cross-make's own, not in the package)
     (cd "build/gcc-${3:-x86_64}/mcm" && tar -cf - Makefile litecross patches hashes cowpatch.sh config.mak.dist LICENSE COPYRIGHT README.md presets) |
         (mkdir "$d/$name/musl-cross-make" && tar -C "$d/$name/musl-cross-make" -xf -)
     git archive HEAD ports/gcc ports/target.sh ports/pkgsrc/tooldir.sh tools/containers/dosbox loader mynos-lib mynos.mk | (mkdir "$d/$name/mynos" && tar -C "$d/$name/mynos" -xf -)

@@ -21,6 +21,8 @@
      approvals.key  httpd@init
      wg.key         netd@init nettools
      ssh/           nettools
+     smb/           smbfs files    (the logins kept for SMB servers: smbfs
+                    reads them, Files writes them)
      users          userd@init     (the users' passwords, hashes)
      *              sh@init sh@terminal sh@nettools sh@sh
                     (every secret: the shells of the console, of the
@@ -89,6 +91,7 @@ let default_rules = [
   "wg.key", [ "netd@init"; "nettools" ];
   "users", [ "userd@init" ];
   "ssh/", [ "nettools" ];
+  "smb/", [ "smbfs"; "files" ];
   "*", [ "sh@init"; "sh@terminal"; "sh@nettools"; "sh@sh"; "sh@su" ];
 ]
 

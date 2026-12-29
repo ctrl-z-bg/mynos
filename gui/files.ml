@@ -7,7 +7,9 @@
    or a text shown here. Copy and Cut put the files in the system's
    clipboard, so another Files window pastes them; folders go with what is
    in them (fileops.ml, a step at a time: the window answers meanwhile).
-   / is the RAM disk: read-only.
+   / is the RAM disk: read-only. Network: the machines of the local
+   network that share files (a NAS), their shares opened at /net/NAME
+   (netplace.ml, smbfs: mynos-iydl).
 
      files [DIR] *)
 
@@ -25,6 +27,7 @@ type mode =
   | Clash of { paths : string list; cut : bool; there : string list }
   | Working of work
   | Viewing of string * shown
+  | Network                                              (* the machines sharing files: netplace.ml *)
 
 and work = {
   job : Fileops.job;
@@ -653,6 +656,7 @@ let draw_bottom ui st by list_w h =
              else Printf.sprintf ", %.1f MB" (Int64.to_float w.job.bytes /. 1048576.)));
     if b 400 80 "Stop" || typed "\027" then Fileops.stop w.job;
     if w.job.state <> `Running then ended st w
+  | Network -> ignore (Netplace.draw_bottom ui ~x ~y:by ~cells)
   | Browse | Viewing _ ->
     let info = match st.mode, chosen_entries st with
       | Viewing _, _ -> ""
@@ -770,31 +774,51 @@ let () =
       Gui.panel ui 8 40 (side_w - 8) (height - 48);
       Gui.label ~colour:Gui.muted ~bold:true ui 18 48 "Places";
       let here = st.dir and ps = places () in
+      let in_net = st.mode = Network in
       List.iteri (fun i (p, label) ->
-          if Gui.list_item ui 10 (70 + i * 24) (side_w - 12) ~selected:(p = here) label && not busy then
+          if Gui.list_item ui 10 (70 + i * 24) (side_w - 12) ~selected:(p = here && not in_net) label && not busy then
             go st p) ps;
-      ignore (Gui.paragraph ~colour:Gui.muted ui 18 (max 160 (82 + List.length ps * 24)) (side_w - 28)
-                (served st st.dir));
+      let ny = 70 + List.length ps * 24 in
+      if Gui.list_item ui 10 ny (side_w - 12) ~selected:in_net "Network  shared folders" && not busy
+         && not in_net then begin
+        no_search st; choose st []; st.mode <- Network;
+        if Netplace.(locked (fun () -> st.hosts)) = None || Netplace.(locked (fun () -> st.at)) = None then Netplace.look ()
+      end;
+      ignore (Gui.paragraph ~colour:Gui.muted ui 18 (max 160 (ny + 36)) (side_w - 28)
+                (if in_net then "The network: the machines that share files (SMB), found by mDNS and NetBIOS. A folder opened is served by smbfs, at /net."
+                 else served st st.dir));
       if st.copied <> "" then begin
         ignore (Gfx.text g 18 (height - 64) "Clipboard:" Gui.muted);
         ignore (Gfx.text ~max:19 g 18 (height - 46) st.copied Gui.foreground)
       end;
       (* the toolbar *)
       let b x w label = Gui.button ui (list_x + x) 42 w label && not busy in
-      if b 0 48 "Up" then go st (Gui.parent st.dir);
-      if b 54 64 "Open" then (match chosen_entries st with [ e ] -> open_entry st e | _ -> ());
-      if b 124 104 "New folder" then begin no_search st; st.mode <- Naming (`Folder, "") end;
-      if b 234 72 "Rename" then ask_rename st;
-      if b 312 72 "Delete" then ask_delete st;
-      if b 390 56 "Copy" then copy st ~cut:false;
-      if b 452 48 "Cut" then copy st ~cut:true;
-      if b 506 64 "Paste" then paste st;
-      if b 576 76 "Refresh" then begin refresh st; look_at_clipboard st end;
+      let in_net = st.mode = Network in
+      let fb x w label = b x w label && not in_net in
+      if b 0 48 "Up" then (if in_net then ignore (Netplace.up ()) else go st (Gui.parent st.dir));
+      if fb 54 64 "Open" then (match chosen_entries st with [ e ] -> open_entry st e | _ -> ());
+      if fb 124 104 "New folder" then begin no_search st; st.mode <- Naming (`Folder, "") end;
+      if fb 234 72 "Rename" then ask_rename st;
+      if fb 312 72 "Delete" then ask_delete st;
+      if fb 390 56 "Copy" then copy st ~cut:false;
+      if fb 452 48 "Cut" then copy st ~cut:true;
+      if fb 506 64 "Paste" then paste st;
+      if b 576 76 "Refresh" then begin
+        if in_net then Netplace.look () else (refresh st; look_at_clipboard st)
+      end;
       (* this frame's keys: the list's, unless a menu is open *)
       if st.menu = [] then keys ui st (list_h - row);
       (match st.mode with
        | Viewing (path, shown) -> draw_viewed ui st path shown list_w list_h
+       | Network ->
+         (match Netplace.draw ui ~x:list_x ~y:list_y ~w:list_w ~h:list_h with
+          | Some (`Host h) -> Netplace.choose_host h
+          | Some (`Share sh) -> (match Netplace.open_chosen sh with Some p -> go st p | None -> ())
+          | None -> ());
+         Gui.set_tick (if Netplace.busy () then Some 0.2 else None)
        | _ -> draw_entries ui st list_w list_h modifiers);
+      (* a share being opened (smbfs): entered once mounted *)
+      (match Netplace.arrived () with Some p -> go st p | None -> ());
       let by = list_y + list_h + 10 in
       draw_bottom ui st by list_w (height - by - 8);
       if st.menu <> [] then begin

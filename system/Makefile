@@ -108,7 +108,7 @@ BIN = ocamlrun kilo ../services/users/login ../services/users/su ../services/use
 	../gui/tour.byte ../gui/screensaver.byte ../gui/copied.byte ../gui/settings.byte ../gui/turnoff.byte \
 	../trace/trace.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
 	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../encode/encode.byte ../usb/usb.byte ../mounts/mount.byte ../mounts/umount ../mounts/bind ../mounts/ns ../mounts/df ../screenshot/screenshot.byte ../displayinfo/displayinfo.byte \
-	../services/approvals/approve.byte ../services/agentd/agentbench.byte ../services/board/board.byte \
+	../services/approvals/approve.byte ../services/smb/smbfs.byte ../services/agentd/agentbench.byte ../services/board/board.byte \
 	../services/pager/mapcat.byte ../editor/edit.byte ../sh/sh.byte ../shell/shell.byte \
 	../pkg/pkg.byte ../pkg/packages.byte ../pkg/apps.byte ocamlc.byte \
 	../tests/hello/hello.byte ../tests/spawn/child.byte
@@ -130,7 +130,7 @@ LIB = ../shell/shell.cmi ../mynos-lib/ocaml/mynos.cmi \
 	../mynos-lib/ocaml/gfx.cmi ../mynos-lib/ocaml/display.cmi ../mynos-lib/ocaml/gui.cmi \
 	../mynos-lib/ocaml/sound.cmi ../mynos-lib/ocaml/media.cmi ../mynos-lib/ocaml/machine.cmi ../mynos-lib/ocaml/cpus.cmi ../mynos-lib/ocaml/thread_info.cmi ../mynos-lib/ocaml/jobs.cmi ../mynos-lib/ocaml/images.cmi ../mynos-lib/ocaml/picture.cmi ../mynos-lib/ocaml/js.cmi ../mynos-lib/ocaml/textarea.cmi ../mynos-lib/ocaml/clipboard.cmi ../mynos-lib/ocaml/pager.cmi \
 	../mynos-lib/ocaml/power.cmi ../mynos-lib/ocaml/supervisor.cmi ../mynos-lib/ocaml/svclog.cmi ../mynos-lib/ocaml/timed.cmi ../mynos-lib/ocaml/agent.cmi ../mynos-lib/ocaml/voice.cmi ../mynos-lib/ocaml/approvals.cmi ../mynos-lib/ocaml/agents.cmi ../mynos-lib/ocaml/board.cmi ../mynos-lib/ocaml/tracing.cmi \
-	../mynos-lib/ocaml/comp.cmi ../mynos-lib/ocaml/fontd.cmi ../mynos-lib/ocaml/uifont.cmi
+	../mynos-lib/ocaml/comp.cmi ../mynos-lib/ocaml/fontd.cmi ../mynos-lib/ocaml/uifont.cmi ../mynos-lib/ocaml/netbrowse.cmi
 
 SHARE = ../gui/tour.txt ../gui/mynos-logo.pgm ../gui/mynos-logo-2x.pgm ../httpd/screen.html \
 	../third_party/ca-certificates/cacert.pem ../tests/ramdisk/AUTOEXEC.BAT

@@ -454,12 +454,21 @@ namespace's processes only (`doc/decisions/proc.md`).
 MyNOS runs is mounted at `/mnt/usb0` (`usb1`... for the next ones) by a
 `fatfs` of its own, which the disk's `fatfs` starts when it sees the
 drive; taken out, it is unmounted. Another machine's folder comes at
-`/net/NAME` with `sshfs` (package `nettools`):
+`/net/NAME` with `sshfs` (package `nettools`), and a shared folder of a
+NAS or of a Windows machine (SMB) with `smbfs`, which Files' Network
+place starts for you (10.9):
 
 ```
   mynos:/home/user$ ls /mnt/usb0
   photos/
   mynos:/home/user$ sshfs alice@example.org:projects work &
   mynos:/home/user$ cat /net/work/notes.txt
+  mynos:/home/user$ smbfs -l 192.168.1.100
+  mynos:/home/user$ smbfs -U alice //192.168.1.100/photos nas &
+  mynos:/home/user$ ls /net/nas
 ```
+
+`smbfs -l HOST` lists a machine's shared folders; `smbfs -u NAME`
+unmounts one. The password: asked on the terminal, or the one Files
+kept (`/etc/secrets/smb/`).
 
