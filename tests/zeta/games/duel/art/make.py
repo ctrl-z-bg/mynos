@@ -33,7 +33,11 @@ def body(rows):
     g = ndimage.binary_opening(g, structure=np.ones((3, 3)))
     return [''.join('X' if v else '.' for v in r) for r in g]
 t_body = [body(r) for r in t_rows]
-with open(os.path.join(out, 'theseus.txt'), 'w') as f: f.write(sheet(t_rows))
+# the bull's head on his shield, not the sheet's studs (the owner's,
+# 2026-12-29: shield.py); only in the pictures: where blows land is
+# measured on the frames as cut, as before
+import shield
+with open(os.path.join(out, 'theseus.txt'), 'w') as f: f.write(sheet([shield.bull(r) for r in t_rows]))
 with open(os.path.join(out, 'minotaur.txt'), 'w') as f: f.write(sheet(m_rows))
 # each sequence's first frame and its length; where blows land, measured
 # on the pictures: each frame's body front at the head's, the chest's and

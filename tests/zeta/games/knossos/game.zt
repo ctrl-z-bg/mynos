@@ -6,7 +6,7 @@
 
 
 const DUEL_LOG = false                      # (the duel's blows not logged here: the room's)
-const DUEL_ALONE = false                    # (the scrolls always set: the duel-alone code left out, bank 4 full)
+const DUEL_TESTS = false                    # (the fight's test modes, g_ai 2 and 3: the Duel Trial's only; bank 4 full)
 
 # the letters (mynos-4zav.11): angular capitals, as painted on the vases
 # (knossos/art/font.py), not the Spectrum's

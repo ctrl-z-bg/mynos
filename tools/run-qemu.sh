@@ -23,6 +23,10 @@
 #            dev-aarch64 container's (no window from there)
 #   KVM      set: the host's processor runs the guest (-accel kvm); aarch64
 #            on an AArch64 host (a Raspberry Pi 4): -cpu host
+#   HVF      set: the host's processor through macOS's Hypervisor.framework
+#            (-accel hvf, -cpu host); automatic on macOS when QEMU has hvf
+#            and the host's processor matches the guest's (arm64/aarch64 or
+#            x86_64/x86_64); HVF= emulates the processor
 #   MACHINE  aarch64: virt (the default), raspi3b, QEMU's Raspberry Pi 3,
 #            raspi3ap, its Pi 3 A+ (512 MB, the nearest to a Zero 2 W:
 #            mynos-b66o.1), or raspi4b, its Pi 4 (the same kernel8.img; 2 GB: its device
@@ -148,11 +152,11 @@ esac
 # virt always has here (keyboard, tablet, GPU) are not added twice
 if [ "${ARCH:-i386}" = aarch64 ]; then
     VIRTIO=1 rom=,romfile=     # (no network boot ROM: no firmware)
-    [ "$(uname -m)" = aarch64 ] || KVM=
+    if [ "$(uname -m)" != aarch64 ] && [ -n "${KVM:-}" ]; then KVM=; fi
     case ${MACHINE:-virt} in raspi*) NET= audio= ;; esac   # (a Pi's network, its sound: not yet)
     # (QEMU's Pis are emulated only: no KVM, on an AArch64 host either;
     # with it lane j failed there, whatever the kernel)
-    case ${MACHINE:-virt} in raspi*) KVM= ;; esac
+    case ${MACHINE:-virt} in raspi*) KVM=; HVF= ;; esac
     n=0
     for a; do [ "$a" = -serial ] && n=$((n + 1)); done
     drop=$((n >= 2)) skip= prev=
@@ -170,6 +174,26 @@ if [ "${ARCH:-i386}" = aarch64 ]; then
         prev=
         set -- "$@" "$a"
     done
+fi
+
+# acceleration: KVM (Linux), HVF (macOS), or QEMU's TCG. On macOS, HVF is
+# automatic when QEMU has it and the guest's architecture is the host's.
+accel=
+if [ -n "${KVM:-}" ]; then
+    accel=kvm
+elif [ -n "${HVF:-}" ]; then
+    accel=hvf
+elif [ -z "${KVM+set}" ] && [ -z "${HVF+set}" ] && [ "$(uname -s)" = Darwin ]; then
+    case "$(uname -m):${ARCH:-i386}" in
+        arm64:aarch64|aarch64:aarch64|x86_64:x86_64)
+            if command -v "$qemu" >/dev/null 2>&1 &&
+               "$qemu" -accel help 2>/dev/null | grep -qx hvf; then
+                accel=hvf
+            fi ;;
+    esac
+fi
+if [ "$accel" = hvf ] && [ -z "${CPU:-}" ]; then
+    case ${ARCH:-i386} in aarch64|x86_64) cpu=host ;; esac
 fi
 
 # the disk and the network card: virtio devices, or the PC's IDE and NE2000;
@@ -192,7 +216,7 @@ fi
 # 1 GB (the kernel's physical numbering, choice 3)
 # shellcheck disable=SC2086
 set -- ${cpu:+-cpu "${CPU:-$cpu}"} \
-    ${KVM:+-accel kvm} ${smp:+-smp $smp} \
+    ${accel:+-accel $accel} ${smp:+-smp $smp} \
     ${DISK:+-drive file=${BLKDEBUG+blkdebug:$BLKDEBUG:}$DISK,format=raw,if=$disk_if} ${DISK:+$disk_dev} \
     ${NET:+-netdev ${NETDEV:-user,id=n0${HTTP:+,hostfwd=tcp:127.0.0.1:$HTTP-:80}${UDP:+,hostfwd=udp::$UDP-:$UDP}}} \
     ${NET:+-device $net_dev${MAC:+,mac=$MAC}} $audio \
@@ -228,8 +252,16 @@ if [ "${ARCH:-i386}" = aarch64 ]; then
     # shellcheck disable=SC2086
     input="-device virtio-keyboard-pci -device virtio-${POINTER:-tablet}-pci"
     [ -n "${USB:-}" ] && input=
+    # GICv3 where QEMU provides it (HVF on Apple Silicon needs it, and TCG
+    # runs it too); the kernel detects GICv2 or GICv3 from the device tree.
+    # KVM uses its host's GIC (a Pi 4's is a GICv2).
+    virt_machine=virt
+    if [ "$accel" != kvm ] && command -v "$qemu" >/dev/null 2>&1 &&
+       "$qemu" -M virt,help 2>/dev/null | grep -q 'gic-version'; then
+        virt_machine=virt,gic-version=3
+    fi
     # shellcheck disable=SC2086
-    set -- -M virt -kernel "$kernel" -m "$mem" $nonic \
+    set -- -M "$virt_machine" -kernel "$kernel" -m "$mem" $nonic \
         -device "loader,file=$archive,addr=0x44000000,force-raw=on" \
         $input -device virtio-gpu-pci "$@"
     fi

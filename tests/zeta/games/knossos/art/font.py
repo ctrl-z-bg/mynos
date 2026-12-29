@@ -6,7 +6,7 @@
 # with a dot). Each glyph its strokes, lines between points of a 7 x 7
 # grid (x right, y down), drawn a pixel wide; in an 8 x 8 cell, a pixel's
 # gap right and below. The tiles of knossos/font.txt, in the order of
-# CHARS (knossos.zt and duel.zt: font greek chars ...). python3 art/font.py
+# CHARS (knossos.zt and dueltrial.zt: font greek chars ...). python3 art/font.py
 CHARS = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ!'.,:-?"
 S = {   # each glyph: polylines (a list of points each)
 ' ': [],
