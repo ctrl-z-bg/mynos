@@ -6571,3 +6571,58 @@ in a test that ends with nothing must say so.
 ipcd looked a name up when a channel was opened, by itself; whose the call is comes just after, and only a program of ale's finds the names that ale registered.
 Now, with several users, a name not found is left to the first request, made by that user's program. For exports `read-only` the
 rules are the service's description, which ipcd cannot ask for: such a line for a user's own name is refused, and says why.
+
+## 2026-12-28 — tmpfs: a folder's work cost every file of /tmp (mynos-wkfo)
+
+**Symptom.** In Wine's prefix, a listing of a folder of /tmp took 1.4 ms, and tmpfs was the busiest
+process of a wineboot. A measure of tmpfs's own (`tools/bench-files.sh`, x86-64 under KVM) found it
+for every program: with 10000 files elsewhere in /tmp, a listing of a folder of 20 files went from
+62 us to 3.4 ms, a folder's stat from 18 us to 0.7 ms, mkdir and rmdir 1.7 ms, a pipe() 1.5 ms,
+statvfs 1 ms. A file's stat, open and create did not change.
+
+**Cause.** tmpfs keeps its files in one table by whole path, and found a folder's entries by
+looking at every name: a listing, a folder's link count (each stat of a folder), rmdir and a
+folder's rename. pipe() and the close of a memfd swept every file for the dead pipes; statvfs added
+up every file, and the ticker asked for it ten times a second while anybody waited at a pipe.
+
+**Fix.** Each folder has the names of its entries and how many are folders; a name is put and
+dropped through one pair of functions that keep them. The sweep looks at the pipes and nameless
+files only. statvfs's total is counted again only after a change, and the ticker asks for nothing
+that counts. With 10000 files the cases cost what they cost with few; a rename costs some 2 us more
+(about 10%), the index's upkeep, and the rest the same or less.
+
+**Lesson.** A measure with few files hides what grows with the files: the bench has both.
+
+## 2026-12-29 — A signal for a thread that had ended ran on another thread (mynos-m3mx.27)
+
+**Symptom.** Once in the x86-64 suite, posix's flood to one thread failed: "the deepest 144752
+bytes", its limit 64 KB. Never seen with KVM, nor in m3mx.13's stress: only under load, the suite's
+emulated machines all at once.
+
+**Diagnosis.** The depth was not handlers nested: 144752 bytes is the distance between two
+threads' stacks. With the handler told to say on which thread it ran, six loaded boots, 30 floods
+each: in 10 of 300 one handler had run on another thread, with SI_USER. With the senders calling
+MYNOS_FAULTS_KILL themselves: no handler elsewhere, but one or two refusals in those floods, never
+more than the three senders.
+
+**Cause.** As the flood ended its target returned, and a sender's last pthread_kill found no such
+thread: the kernel said MYNOS_ERR_INVALID, as for a process without signals by thread, and
+pthread_kill sent the signal to the process instead, whose signal thread ran the handler. Under
+load the window between the target's end and the senders' stop is wider.
+
+**Fix.** MYNOS_FAULTS_KILL says MYNOS_ERR_BROKEN for a thread that is not there; pthread_kill says
+ESRCH then, as Linux's tgkill, and keeps the process's signal for a kernel that cannot. posix: a
+pthread_kill to a thread that has ended and is not joined runs no handler (it failed on the old
+code at each run), and the flood fails if any handler runs off its target.
+
+**Checks.** Six loaded boots, 60 floods each: 0 of 360 with a handler elsewhere (10 of 300 before).
+Three 300 s thsig runs with KVM, some 32 million sends each, 372-391 of them to threads gone: all
+checks passed; ten posix runs: all passed. The posix boot alone without KVM: 128 s before, 128-130
+after (the new check's two sleeps). In the suite it took 181 s, and the 180 s limit cut
+/home/user's run short twice, alone, links and secrets with it: 300 s now (276 s taken in
+the next suite, load 52 on 16 processors). That suite's other failures: posix's "goes on after
+SIGCONT" (50 ms for the continued process's thread, at that load), spawn's own 200 s limit, and
+pyoffer and users' calls, as before. i386 and AArch64 build.
+
+**Lesson.** A fallback for "the kernel cannot" must not catch "the thread is gone": one error code
+for two reasons let the second take the first's way.

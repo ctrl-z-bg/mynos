@@ -49,7 +49,8 @@ a = mynos.agent(tools=["net"], budget_tokens=5000)
 print(a.run("What is this machine's address?"))
 ```
 
-The guide: doc/guides/python.md.
+The guide: doc/guides/python.md; the reference: the manual's chapter 26; an
+example: `python3.13 -m mynos.talkers`, a live window of who talks to whom.
 
 From a terminal: `python3.13 -m mynos` (the services), `python3.13 -m mynos
 net` (its requests), `python3.13 -m mynos net resolve example.com`,

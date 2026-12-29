@@ -300,6 +300,11 @@ sec_pymynos() {
 # served and called from another process, the times. x86-64; without the
 # release's archives, skipped, said
 echo >> "$part"
+if cmp -s mynos-lib/COPYING.LIB python/LICENSE; then
+    echo "pymynos: ok    python/LICENSE is mynos-lib/COPYING.LIB, the same bytes" >> "$part"
+else
+    echo "pymynos: FAIL  python/LICENSE is mynos-lib/COPYING.LIB, the same bytes (cp mynos-lib/COPYING.LIB python/LICENSE)" >> "$part"
+fi
 if (cd python && timeout 300 python3 -m unittest -q tests.test_core > "$tmp/pyunit" 2>&1); then
     echo "pymynos: ok    the library's own tests ($(grep -a '^Ran' "$tmp/pyunit"))" >> "$part"
 else
@@ -604,11 +609,14 @@ fi
 sec_posix() {
 # POSIX in libmynos (mynos-otuj.2): init.byte from the RAM disk starts
 # mountd, tmpfs and fatfs, then runs tests/posix/posix on /tmp and on a
-# FAT disk, which fsck.fat must then find consistent
+# FAT disk, which fsck.fat must then find consistent. 300 s: the boot takes
+# 128 s alone without KVM, 181 s in the whole suite (load 53 on 16
+# processors, 2026-12-29), where 180 s cut /home/user's run short; the loop
+# below ends at "ended with", so a boot that passes waits no longer
 if [ -f tests/posix/ramdisk.dsk ]; then
     : > "$tmp/logpx"
     cp tests/fat/fat16.img tests/posix/run-disk.img
-    DISK=tests/posix/run-disk.img MEM=128 timeout $((180 * slow)) tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/posix/run-disk.img MEM=128 timeout $((300 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/posix/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logpx" &
@@ -2432,7 +2440,10 @@ assert len(m10) >= 2 and m10[0][1] <= 2 and m10[1][0] - m10[0][0] > 600, \
 # text is indented by its depth)
 # (at the row's upper edge: across its letters a long call left 599 of blue)
 assert any(sum(1 for x in range(90, 990) if px(g9, x, y) == 0x2D6CA2) > 800 for y in range(226, 520, 22)), "a call selected in the list"
-assert sum(1 for x in range(98, 900) if px(g9, x, 606) == 0x1A2228) > 20, "its details"
+# (the second line, the reply, is dark there; grey in the help shown with no call
+# selected. Not the title's row: a call of few letters left under 20 of it)
+def dark(img): return sum(1 for x in range(98, 900) for y in range(619, 636) if px(img, x, y) >> 16 < 0x48)
+assert dark(g9) > 20 and dark(g8) == 0, "its details"
 # the System window (content at 20,64): its layers, live
 def count(img, colour, x0, y0, x1, y1, step=2):
     return sum(1 for x in range(x0, x1, step) for y in range(y0, y1, step) if px(img, x, y) == colour)
@@ -5146,6 +5157,7 @@ PY
     of f
     if [ "${ARCH:-i386}" = x86_64 ]; then    # the Python library (mynos-r0g0.1)
         expect "pymynos: ok    the library's own tests"
+        expect "pymynos: ok    python/LICENSE is mynos-lib/COPYING.LIB, the same bytes"
         if grep -aq "^pymynos: skipped" "$log"; then grep -a "^pymynos: skipped" "$log" | sed 's/^pymynos: skipped: /skip  pymynos: /'
         else expect "pymynos: done, 0 failed"; grep -a "^pymynos: FAIL" "$log" | head -5 || true
              expect "pymynos: bridge: done, 0 failed"; grep -a "^pymynos: bridge: FAIL" "$log" | head -5 || true

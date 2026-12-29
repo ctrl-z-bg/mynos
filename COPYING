@@ -11,7 +11,8 @@ Some parts have licenses of their own:
 - The libraries that go inside programs, so that a program for MyNOS
   may have any license: mynos-lib/ (its OCaml modules and libmynos),
   mynos-runtime/ (ocamlrun and libmynosrt.a, the stubs of native
-  programs) and graphics/ (the Graphics module). They are under the GNU
+  programs), graphics/ (the Graphics module) and python/mynos/ (the
+  Python library, python/LICENSE a copy). They are under the GNU
   Lesser General Public License, version 2.1, with the OCaml static
   linking exception (SPDX: LGPL-2.1-only WITH
   OCaml-LGPL-linking-exception), like OCaml's runtime and standard

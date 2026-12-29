@@ -6023,3 +6023,18 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-28** — (branch `pymynos-remote`) Pairing: who says no and begins again at once is not taken for another machine (mynos-cog0), and the other
   side is told of each attempt, not only of the first (found by the round on AArch64): the number is revealed only to a commit that answers ours of this pairing. nettools 1.24, not published
   before, has it. ipcd: the services of a user other than the first are reached by that user from another machine (mynos-65bf).
+- **2026-12-28** — Python library, step 6 (mynos-r0g0.6): the manual's chapter 26, Python (the library's
+  reference); the example application, `python3.13 -m mynos.talkers`: a live window of which programs
+  call which services (the recorder a second at a time, nodes on a circle, lines as thick as the talk),
+  checked on MyNOS by its window on the screen and the calls it saw.
+- **2026-12-28** — mynos.talkers: one node a process, named by the service it registered (display, not
+  displayd beside it), else its program (Recording.label); the manual says the recorder is one for the
+  machine (while talkers runs, trace finds it busy). py313-mynos (dry run on mynos-packages d38d371: one
+  entry added, nothing else) and pymynos's sdist and wheel (installed and tested with Python 3.10 and
+  3.13) are ready, not published.
+- **2026-12-28** — The Python library's licence: python/mynos/ named in mynos-lib/COPYING.LIB's "the Library"
+  (and in COPYING, README, licenses.md); python/LICENSE its copy, the same bytes (sec_pymynos checks it), in
+  pymynos's wheel and sdist (license-files) and in py313-mynos (share/doc/py313-mynos/LICENSE); pyproject's
+  urls (the repository, the guide, the reference) and classifiers, no person named. Both rebuilt, not
+  published.
+

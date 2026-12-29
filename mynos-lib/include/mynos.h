@@ -327,7 +327,9 @@ int mynos_inGroup(const struct mynos_identity * id, unsigned int group);
    now; elsewhere they stay the process's) */
 #define MYNOS_FAULTS_THREADS 1
 /* the caller's thread whose thread pointer (x86-64: FS's base) is a given
-   signal b, as tgkill would (pthread_kill) */
+   signal b, as tgkill would (pthread_kill): 0; no such thread (it has
+   ended) MYNOS_ERR_BROKEN; a kernel or process without signals by thread
+   MYNOS_ERR_INVALID */
 #define MYNOS_FAULTS_KILL   3
 /* the caller's handler of a signal sent to it starts (libmynos has set its
    mask): another signal record may come on top from now on; until then, or

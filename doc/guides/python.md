@@ -78,7 +78,7 @@ Each request of the service is a method. What comes back is a Python value: a nu
 >>> import mynos
 >>> help(mynos.service("net").resolve)
 Help on function resolve in module mynos._system:
-resolve(name: ...) -> ...
+resolve(name: str) -> str
     A host name's IPv4 address (DNS).
     (only reads)
 >>> "net" in [name for name, pid in mynos.services()]
@@ -119,9 +119,9 @@ Start it, and call it from the shell:
 mynos:/home/user$ python3.13 notes.py &
 mynos:/home/user$ python3.13 -m mynos notes
 notes (notes/1): Notes, kept while this program runs.
-  add(text: ...) -> ...
+  add(text: str) -> int
       Keep a note. How many there are now.
-  read(containing: ...) -> ...  (only reads)
+  read(containing: str) -> list[tuple[str, str]]  (only reads)
       The notes with these words in them, and which program wrote each.
 mynos:/home/user$ python3.13 -m mynos notes add "buy bread"
 1
@@ -146,6 +146,7 @@ It is a service as any other, for programs in OCaml too. In the toplevel (`ocaml
 - **An error** raised in a method (`raise ValueError("no such note")`) reaches the caller as `mynos.RemoteError`,
   with those words. If the first word is `not_found:` or `denied:`, as `mynos.NotFound` or `mynos.Denied`.
 - **Threads.** Methods run in threads, 16 requests at once (`workers=`): what they share needs a lock.
+  A program that keeps its channel open and asks nothing takes no turn.
 - **Its end.** The name goes when the program ends: Ctrl-C, or `kill %1` for the one started with `&`. In a program that goes on:
   `s = mynos.serve(...)`, then `s.close()`.
 - **Its version.** The protocol is called `notes/1`. When a method's arguments change, `mynos.serve(..., protocol="notes/2")`: a
@@ -366,26 +367,21 @@ With MyNOS's desktop on (`gui`):
 import mynos
 
 W, H = 320, 200
-screen = mynos.connect("pi400").service("display")
-win = screen.create("Drawn by a PC", W, H)
-screen.attach_copy(win)
 
-def draw(cx, cy):
-    rows = []
-    for y in range(H):
-        for x in range(W):
-            d = (x - cx) ** 2 + (y - cy) ** 2
-            rows.append((0xFFB000 if d < 900 else (x * 255 // W) << 8 | y * 255 // H).to_bytes(4, "little"))
-    screen.put(win, [((0, 0), (W, H), b"".join(rows))])
+def sun(cx, cy):
+    "The colour of each pixel, with the sun at cx, cy."
+    def colour(x, y):
+        near = (x - cx) ** 2 + (y - cy) ** 2 < 900
+        return 0xFFB000 if near else (x * 255 // W) << 8 | y * 255 // H
+    return colour
 
-draw(W // 2, H // 2)
-while True:
-    event = screen.next_event(win, 0)
-    if event == "close":
-        break
-    if event[0] == "mouse" and event[1][2]:         # a button pressed: the sun goes there
-        draw(event[1][0], event[1][1])
-screen.destroy(win)
+with mynos.connect("pi400").window("Drawn by a PC", W, H) as w:
+    w.show(sun(W // 2, H // 2))
+    for e in w.events():
+        if e.kind == "close":
+            break
+        if e.kind == "mouse" and e.buttons:         # a button pressed: the sun goes there
+            w.show(sun(e.x, e.y))
 ```
 
 <!-- run: window -->
@@ -395,7 +391,8 @@ you@pc:~$ python3 window.py
 
 ![A window on MyNOS's screen, drawn by a Python program of the PC](images/python-window.png)
 
-Click in it: the sun goes where you clicked. The program runs on the PC, and reads MyNOS's mouse.
+Click in it: the sun goes where you clicked. The program runs on the PC, and reads MyNOS's mouse. It is the window of part 4;
+only the squares that changed go over the network.
 
 ## 7. Something of the PC's, given to MyNOS
 

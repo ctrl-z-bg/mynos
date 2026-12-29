@@ -21,11 +21,13 @@ out, archs = sys.argv[1], sys.argv[2:] or ["x86_64", "i386", "aarch64"]
 os.makedirs(out, exist_ok=True)
 site = "lib/python3.13/site-packages/mynos/"
 files = sorted(f for f in os.listdir(src) if f.endswith(".py"))
+licence = open(os.path.join(here, "..", "LICENSE"), "rb").read()       # (mynos-lib/COPYING.LIB, the same)
+doc = "share/doc/py313-mynos/LICENSE"
 size = sum(os.path.getsize(os.path.join(src, f)) for f in files)
 name = "py313-mynos-" + version
 for arch in archs:
     meta = [
-        ("+CONTENTS", "@name %s\n@pkgdep python313>=3.13\n@cwd /usr/local\n%s" % (name, "".join(site + f + "\n" for f in files))),
+        ("+CONTENTS", "@name %s\n@pkgdep python313>=3.13\n@cwd /usr/local\n%s%s\n" % (name, "".join(site + f + "\n" for f in files), doc)),
         ("+COMMENT", "MyNOS's services from Python, and Python's as MyNOS's (import mynos)\n"),
         ("+DESC", "The Python library mynos: every service of MyNOS an object, its requests\n"
                   "methods (from their descriptions), and a Python class a service of MyNOS's.\n"
@@ -45,6 +47,7 @@ for arch in archs:
             add(n, text.encode(), 0o644)
         for f in files:
             add(site + f, open(os.path.join(src, f), "rb").read(), 0o644)
+        add(doc, licence, 0o644)
     import gzip
     with open(path, "wb") as fh, gzip.GzipFile(fileobj=fh, mode="wb", mtime=0, filename="") as g:
         g.write(raw.getvalue())

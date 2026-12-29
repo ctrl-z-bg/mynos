@@ -85,7 +85,6 @@ type desc = {
 let files : (string, node) Hashtbl.t = Hashtbl.create 16
 let descs : (int, desc) Hashtbl.t = Hashtbl.create 16
 let next_fd = ref 3
-let () = Hashtbl.replace files ".null" Nowhere
 let pipes = ref false                        (* there may be some: look *)
 let unnamed = ref false                      (* and of these files *)
 
@@ -96,6 +95,67 @@ let is_unnamed n =
 
 (* the directory of a path, "" the first one *)
 let parent n = match String.rindex_opt n '/' with Some i -> String.sub n 0 i | None -> ""
+
+(* what a folder holds, by its whole path ("" /tmp itself): its entries'
+   whole paths, and how many of them are folders (its links). A listing,
+   a folder's stat, rmdir and a folder's rename cost its own entries, not
+   every file of /tmp (mynos-wkfo: with 10000 files elsewhere a listing
+   took 3.4 ms). Every name is put and dropped through put and drop *)
+type entries = { names : (string, unit) Hashtbl.t; mutable dirs : int }
+let folders : (string, entries) Hashtbl.t = Hashtbl.create 16
+
+(* the names of pipes and of files without a name: what sweep looks at *)
+let special : (string, unit) Hashtbl.t = Hashtbl.create 16
+
+(* the room the files take, counted again after a change (Space) *)
+let used_kb = ref None
+
+let is_special = function Pipe _ -> true | File f -> f.unnamed | Nowhere | Dir _ | Link _ -> false
+
+let drop n =
+  match Hashtbl.find_opt files n with
+  | None -> ()
+  | Some old ->
+    Hashtbl.remove files n;
+    if is_special old then Hashtbl.remove special n;
+    used_kb := None;
+    let up = parent n in
+    (match Hashtbl.find_opt folders up with
+     | Some e ->
+       Hashtbl.remove e.names n;
+       (match old with Dir _ -> e.dirs <- e.dirs - 1 | _ -> ());
+       (* (a folder renamed: its old entries go one by one) *)
+       if Hashtbl.length e.names = 0 && up <> ""
+          && (match Hashtbl.find_opt files up with Some (Dir _) -> false | _ -> true)
+       then Hashtbl.remove folders up
+     | None -> ());
+    (match old with
+     | Dir _ -> (match Hashtbl.find_opt folders n with
+         | Some e when Hashtbl.length e.names = 0 -> Hashtbl.remove folders n
+         | _ -> ())
+     | _ -> ())
+
+let put n node =
+  drop n;
+  Hashtbl.add files n node;                  (* (not there: dropped) *)
+  used_kb := None;
+  let up = parent n in
+  let e = match Hashtbl.find_opt folders up with
+    | Some e -> e
+    | None -> let e = { names = Hashtbl.create 8; dirs = 0 } in Hashtbl.add folders up e; e in
+  Hashtbl.add e.names n ();
+  (match node with Dir _ -> e.dirs <- e.dirs + 1 | _ -> ());
+  if is_special node then Hashtbl.replace special n ()
+
+let () = put ".null" Nowhere
+
+(* a folder's entries, and all that is below it *)
+let entries_in dir = match Hashtbl.find_opt folders dir with
+  | Some e -> Hashtbl.fold (fun n () l -> (n, Hashtbl.find files n) :: l) e.names []
+  | None -> []
+let empty dir = match Hashtbl.find_opt folders dir with Some e -> Hashtbl.length e.names = 0 | None -> true
+let rec below dir =
+  List.fold_left (fun l ((n, f) as e) -> match f with Dir _ -> e :: below n @ l | _ -> e :: l) [] (entries_in dir)
 
 let top = new_about 0o1777                   (* /tmp itself *)
 let dir_about n = if n = "" then Some top else match Hashtbl.find_opt files n with Some (Dir a) -> Some a | _ -> None
@@ -126,7 +186,6 @@ let check_new n =
     Fs.fail (if Hashtbl.mem files (parent n) then Fs.not_dir else Fs.not_found)
 
 let inside dir n = String.starts_with ~prefix:(dir ^ "/") n
-let below dir = Hashtbl.fold (fun n f l -> if inside dir n then (n, f) :: l else l) files []
 
 (* the open file fd of the caller *)
 let owned me fd =
@@ -161,13 +220,14 @@ let sweep () =
       Option.iter (fun d -> not_of_pipe d.node fd) (Hashtbl.find_opt descs fd);
       Hashtbl.remove descs fd) dead;
   let used p = Hashtbl.fold (fun _ d u -> u || d.node == p) descs false in
-  let gone = Hashtbl.fold (fun n f l -> match f with
-      | Pipe p when not p.kept && (p.anonymous <> "" || not (alive p.maker)) && not (used f) -> n :: l
-      | File { unnamed = true; _ } when is_unnamed n && not (used f) -> n :: l
-      | _ -> l) files [] in
-  List.iter (Hashtbl.remove files) gone;
+  let gone = Hashtbl.fold (fun n () l -> match Hashtbl.find files n with
+      | Pipe p as f when not p.kept && (p.anonymous <> "" || not (alive p.maker)) && not (used f) -> n :: l
+      | File { unnamed = true; _ } as f when is_unnamed n && not (used f) -> n :: l
+      | _ -> l) special [] in
+  List.iter drop gone;
   let pipe _ n yes = yes || (match n with Pipe _ -> true | _ -> false) in
-  pipes := Hashtbl.fold pipe files false || Hashtbl.fold (fun k d -> pipe k d.node) descs false;
+  pipes := Hashtbl.fold (fun n () -> pipe n (Hashtbl.find files n)) special false
+           || Hashtbl.fold (fun k d -> pipe k d.node) descs false;
   unnamed := Hashtbl.fold (fun _ d yes ->
       yes || match d.node with File f -> f.unnamed | _ -> false) descs false
 
@@ -211,7 +271,7 @@ let do_open me name flags =
           File { about = { (new_about (Fs.new_mode flags)) with names = if is_unnamed name then 0 else 1 }; data = Bytes.create 256; size = 0; locks = []; held = Fsguard.not_held (); id = 0; version = 0;
                  unnamed = is_unnamed name }
         end in
-      Hashtbl.replace files name f;
+      put name f;
       entry_changed name;
       Some f
     | None -> None in
@@ -500,7 +560,7 @@ let info name n =
   | Pipe p -> say p.pabout 0o010000 0 1
   | Link (a, text) -> say a 0o120000 (String.length text) a.names
   | Dir a ->
-    let inner = Hashtbl.fold (fun k f l -> match f with Dir _ when parent k = name -> l + 1 | _ -> l) files 0 in
+    let inner = match Hashtbl.find_opt folders name with Some e -> e.dirs | None -> 0 in
     say a 0o040000 0 (2 + inner)
   | Nowhere -> { (say top 0o020000 0 1) with Fs.mode = 0o020666; ino = 0 }
 
@@ -560,7 +620,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
       (match d.node with
        | Pipe p ->
          if p.anonymous <> "" && p.fds = []
-         then Hashtbl.remove files p.anonymous;
+         then drop p.anonymous;
          serve_pipe d.node p
        | File { unnamed = true; _ } -> sweep ()
        | _ -> ())
@@ -583,14 +643,14 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
       let dir = if dir = "/" then "" else dir in        (* (libmynos's fsync) *)
       walk dir;
       if not (is_dir dir) then Fs.fail (if Hashtbl.mem files dir then Fs.not_dir else Fs.not_found);
-      List.sort compare (Hashtbl.fold (fun n f acc ->
-          if parent n <> dir || (user <> 0 && foreign user f) then acc
+      List.sort compare (List.fold_left (fun acc (n, f) ->
+          if user <> 0 && foreign user f then acc
           else match f with
             | File f -> (Filename.basename n, f.size) :: acc
             | Link (_, text) -> (Filename.basename n, String.length text) :: acc
             | Dir _ -> (Filename.basename n, -1) :: acc
             | Pipe { kept = true; _ } -> (Filename.basename n, 0) :: acc
-            | Pipe _ | Nowhere -> acc) files [])
+            | Pipe _ | Nowhere -> acc) [] (entries_in dir))
     | Fs.Remove name ->
       walk name ~follow:false;
       (* files still open stay readable through their descriptors *)
@@ -598,7 +658,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
        | None -> Fs.fail (if name = "" then Fs.is_dir else Fs.not_found)
        | Some Nowhere -> Fs.fail Fs.denied
        | Some (Dir _) -> Fs.fail Fs.is_dir
-       | Some n -> Hashtbl.remove files name; one_less n; entry_changed name)
+       | Some n -> drop name; one_less n; entry_changed name)
     | Fs.Rename (name, target) ->
       walk name ~follow:false;
       walk target ~follow:false;
@@ -612,7 +672,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
          (match f, old with
           | _, Some Nowhere -> Fs.fail Fs.denied
           | Dir _, _ when inside name target -> Fs.fail Fs.invalid      (* into itself *)
-          | Dir _, Some (Dir _) -> if below target <> [] then Fs.fail Fs.not_empty
+          | Dir _, Some (Dir _) -> if not (empty target) then Fs.fail Fs.not_empty
           | Dir _, Some _ -> Fs.fail Fs.not_dir
           | _, Some (Dir _) -> Fs.fail Fs.is_dir
           | _, (Some _ | None) -> ());
@@ -621,27 +681,27 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
          | Link (a, _), Some (Link (b, _)) when a == b -> ()
          | _ ->
          let moved = match f with Dir _ -> below name | _ -> [] in
-         Hashtbl.remove files name;
+         drop name;
          Option.iter one_less old;
-         Hashtbl.replace files target f;          (* replaces an existing one *)
+         put target f;                            (* replaces an existing one *)
          entry_changed name;
          entry_changed target;
          let from = String.length name in
-         List.iter (fun (n, _) -> Hashtbl.remove files n) moved;
+         List.iter (fun (n, _) -> drop n) moved;
          List.iter (fun (n, f) ->
-             Hashtbl.replace files (target ^ String.sub n from (String.length n - from)) f) moved)
+             put (target ^ String.sub n from (String.length n - from)) f) moved)
     | Fs.Mkdir name ->
       walk name ~follow:false;
       if is_dir name || Hashtbl.mem files name then Fs.fail Fs.exists;
       check_new name;
-      Hashtbl.replace files name (Dir (new_about 0o755));
+      put name (Dir (new_about 0o755));
       entry_changed name
     | Fs.Rmdir name ->
       if name = "" then Fs.fail Fs.denied;
       walk name ~follow:false;
       (match Hashtbl.find_opt files name with
        | None -> Fs.fail Fs.not_found
-       | Some (Dir _) -> if below name <> [] then Fs.fail Fs.not_empty else (Hashtbl.remove files name; entry_changed name)
+       | Some (Dir _) -> if not (empty name) then Fs.fail Fs.not_empty else (drop name; entry_changed name)
        | Some _ -> Fs.fail Fs.not_dir)
     | Fs.Stat (name, follow) ->
       walk name ~follow;
@@ -679,14 +739,14 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
          let a = about_of n in
          a.names <- a.names + 1;
          a.ctime <- now ();
-         Hashtbl.replace files target n;
+         put target n;
          entry_changed target)
     | Fs.Symlink (text, name) ->
       walk name ~follow:false;
       if text = "" || String.length text >= 1024 || String.contains text '\000' then Fs.fail Fs.invalid;
       if is_dir name || Hashtbl.mem files name then Fs.fail Fs.exists;
       check_new name;
-      Hashtbl.replace files name (Link (new_about 0o777, text));
+      put name (Link (new_about 0o777, text));
       entry_changed name
     | Fs.Readlink name ->
       walk name ~follow:false;
@@ -696,9 +756,14 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
        | _ -> Fs.fail Fs.invalid)
     | Fs.Space ->
       (* in memory: what its files take, and the machine's free memory *)
-      let used = Hashtbl.fold (fun _ f acc ->
-          acc + ((match f with File f -> f.size / Stdlib.max 1 f.about.names | Pipe p -> p.size | Nowhere | Dir _ | Link _ -> 0) + 1023) / 1024)
-          files 0 in
+      let used = match !used_kb with
+        | Some kb -> kb
+        | None ->
+          let kb = Hashtbl.fold (fun _ f acc ->
+              acc + ((match f with File f -> f.size / Stdlib.max 1 f.about.names | Pipe p -> p.size | Nowhere | Dir _ | Link _ -> 0) + 1023) / 1024)
+              files 0 in
+          used_kb := Some kb;
+          kb in
       let free = try (Mynos.stats ()).Mynos.free_pages * 4 with _ -> 0 in
       (used + free, free)
     | Fs.Truncate (fd, size) ->
@@ -749,7 +814,7 @@ let ticker () =
         let c = match !client with
           | Some c -> c
           | None -> let c = Fs.connect "tmpfs" in client := Some c; c in
-        ignore (Fs.call c Fs.Space)
+        ignore (Fs.call c (Fs.Access ("", 0, 0)))
       with _ -> client := None
   done
 
@@ -758,6 +823,7 @@ let look_again () =
   if !look then begin
     look := false;
     pipes_changed := true;                   (* (a writer killed: answer_waits) *)
+    used_kb := None;                         (* (and what its pipes held) *)
     waited := false;                         (* (serve_pipe says it again) *)
     let l = Hashtbl.fold (fun _ d l -> match d.node with
         | Pipe p when (p.reads <> [] || p.writes <> []) && not (List.memq d.node l) -> d.node :: l
@@ -780,7 +846,7 @@ let request ch msg =
     (match r with                           (* (what changes no pipe: answer_waits) *)
      | Fs.Stat _ | Fs.Fstat _ | Fs.List _ | Fs.Ready _ | Fs.Wait _ | Fs.Readlink _
      | Fs.Access _ | Fs.Space | Fs.Identity _ -> ()
-     | _ -> pipes_changed := true);
+     | _ -> pipes_changed := true; used_kb := None);
     let later = !pipes && match r with
       | Fs.Read (fd, max) -> pipe fd false (fun n p d -> pipe_read n p d ch fd max)
       | Fs.Write (fd, data) -> pipe fd true (fun n p d -> pipe_write n p d ch fd data)
