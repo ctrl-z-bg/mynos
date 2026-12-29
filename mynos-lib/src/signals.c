@@ -740,6 +740,13 @@ int __mynos_fault_action(int sig, struct sigaction * a, sigset_t * mask)
   return 1;
 }
 
+void __mynos_mask_set(const sigset_t * set, sigset_t * old)
+{
+  int e = errno;
+  pthread_sigmask(SIG_SETMASK, set, old);
+  errno = e;
+}
+
 int sigprocmask(int how, const sigset_t * restrict set, sigset_t * restrict old)
 {
   int e = pthread_sigmask(how, set, old);

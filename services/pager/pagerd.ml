@@ -45,7 +45,11 @@ let regions : region list ref = ref []
 
 (* the pages given away, in the clock's order: (pid, page, token) *)
 let ring : (int * int * int) Queue.t = Queue.create ()
-let budget = ref 2048
+(* an eighth of the memory that is free at the start, from 8 to 256 MB: with
+   8 MB for any machine, gcc's cc1, which touches more, was read from the disk
+   again at each start (0.7 s for a file of one line, 0.05 since;
+   mynos-7wqy.49) *)
+let budget = ref (max 2048 (min 65536 ((Mynos.stats ()).free_pages / 8)))
 let given = ref 0 and refused = ref 0
 let swapped_out = ref 0 and swapped_in = ref 0
 

@@ -1186,7 +1186,16 @@ type desc = {
 }
 
 let descs : (int, desc) Hashtbl.t = Hashtbl.create 16
-let next_fd = ref 1
+(* a descriptor's number: below Fs.pipe_fd, from where libmynos takes one for
+   a pipe's; the numbers go round, those in use passed over. (They only grew:
+   after 100,000 files opened no program could seek in one, nor a shared
+   program start, until the next boot; mynos-7wqy.51.) They begin 200 below
+   the end, so that every boot goes round *)
+let next_fd = ref (Fs.pipe_fd - 200)
+let rec new_fd () =
+  let n = !next_fd in
+  next_fd := if n + 1 >= Fs.pipe_fd then 3 else n + 1;
+  if Hashtbl.mem descs n then new_fd () else n
 
 let alive pid = match Mynos.process_info pid with
   | Some { Mynos.alive; _ } -> alive | None -> false | exception Mynos.Error _ -> false
@@ -1207,8 +1216,7 @@ let sweep () =
 
 let new_desc d =
   if Hashtbl.length descs >= 256 then sweep ();
-  let n = !next_fd in
-  incr next_fd;
+  let n = new_fd () in
   Hashtbl.replace descs n d;
   n
 
