@@ -6071,3 +6071,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   partly or not, by kind, each driver running this boot or not; the Hardware window from Settings. Its table,
   `system/hwsupport.txt` (`/share/hwsupport.txt`, about 190 lines): **a new driver changes its lines there in the same
   change**. hwinfo writes `/tmp/hwinfo/pci.txt` at every boot; sound/1's `card` (the codecs) and acpi/1's `parts` are new.
+- **2026-12-29** — pkgsrc builds packages inside MyNOX on x86-64 (mynos-7wqy.51): its bootstrap, then Perl 5.44, Python 3.13 and
+  Emacs 30.2 without X, which runs, edits, compiles its Lisp and starts programs. `ports/pkgsrc/native-tree.sh`, `mk.conf.native`;
+  the steps in doc/guides/pkgsrc.md, 9. Not published yet. Emacs with X: being built.
+- **2026-12-29** — displayd: the pointer over a window with the whole screen, and in the second user's
+  session, was at a quarter of its place since the zoom in quarters (mynos-69ff.4: one division left in
+  whole factors). Corrected; a small window zoomed to the whole screen goes past 4x again (an emulator's
+  on a large screen). tests/viewer follows the quarters.

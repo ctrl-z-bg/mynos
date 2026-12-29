@@ -100,12 +100,13 @@ let () =
   let win = Display.resize full 200 100 in
   Gfx.fill win.Display.pixels 0 0 200 100 0xFF0000;
   Display.damage win;
-  (* the zoom (mynos-1jx1): Ctrl-Alt-PgUp makes each of the window's
-     pixels 2 x 2 on the screen, the program unaware (no resize); a click
-     there reaches it at its own coordinates, halved. The whole screen,
+  (* the zoom (mynos-1jx1, in quarters mynos-69ff.4): Ctrl-Alt-PgUp makes
+     the window a quarter larger, the fourth time each of its pixels 2 x 2
+     on the screen, the program unaware (no resize); a click there reaches
+     it at its own coordinates, at 1¼ and halved. The whole screen,
      entered zoomed: no resize, the largest whole factor that fits, in
      the middle, the clicks there at the window's coordinates. Then
-     Ctrl-Alt-PgDn: 1 x 1 again *)
+     Ctrl-Alt-PgDn, four times: 1 x 1 again *)
   let screen () = ignore (Display.changes ~timeout:1. v); Display.frame v 0 0 w h in
   let first_red s =
     let r = ref None in
@@ -114,8 +115,20 @@ let () =
     !r in
   let before = count (screen ()) w h 0xFF0000 in
   Display.inject_keys v "\027[5;7~";
+  let s1 = screen () in
+  let n = count s1 w h 0xFF0000 in
+  check "zoom: Ctrl-Alt-PgUp, the window a quarter larger" (n >= 250 * 125 && n < 300 * 150);
+  (match first_red s1 with
+   | Some (zx, zy) ->
+     Display.inject_pointer v (zx + 101) (zy + 51) 1;
+     Display.inject_pointer v (zx + 101) (zy + 51) 0;
+     check "zoom: a click at the window's coordinates, at 1¼"
+       (event_until win (function Display.Mouse { x = 80; y = 40; buttons = 1 } -> true | _ -> false) <> None)
+   | None -> check "zoom: a click at the window's coordinates, at 1¼" false);
+  for _ = 1 to 3 do Display.inject_keys v "\027[5;7~" done;
+  Display.inject_pointer v 5 5 0;              (* (off the window: it hides some of its pixels) *)
   let s2 = screen () in
-  check "zoom: Ctrl-Alt-PgUp, the window's pixels 2 x 2"
+  check "zoom: Ctrl-Alt-PgUp four times, the window's pixels 2 x 2"
     (before >= 200 * 100 && before < 2 * 200 * 100 && count s2 w h 0xFF0000 >= 4 * 200 * 100);
   check "zoom: the program is not told (no resize)"
     (event_until ~tries:3 win (function Display.Resize _ -> true | _ -> false) = None);
@@ -141,7 +154,7 @@ let () =
   Display.fullscreen win false;
   check "zoom, the whole screen left: no resize"
     (event_until ~tries:3 win (function Display.Resize _ -> true | _ -> false) = None);
-  Display.inject_keys v "\027[6;7~";
+  for _ = 1 to 4 do Display.inject_keys v "\027[6;7~" done;
   let n = count (screen ()) w h 0xFF0000 in
   check "zoom: Ctrl-Alt-PgDn, 1 x 1 again" (n >= 200 * 100 && n < 2 * 200 * 100);
   (* display/1's buffers and layers (mynos-vpe1, mynos-irm1): a window

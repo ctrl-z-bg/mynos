@@ -3719,15 +3719,16 @@ static void pointer_redraw(void)
 
 /* the window that has the whole screen: its zoom (quarters) and where its
    pixels start. Zoomed to fit (entered with a zoom), the largest step
-   that fits, in the middle; else at its size, at the top left */
+   that fits, or whole factor past the steps' (an emulator's small
+   window), in the middle; else at its size, at the top left */
 static void full_geometry(struct window * w, int * q, int * ox, int * oy)
 {
   *q = 4; *ox = 0; *oy = 0;
   if (w->fit && w->w > 0 && w->h > 0) {
-    int i;
+    int i, kx = W / w->w, ky = H / w->h, k = kx < ky ? kx : ky;
     for (i = NZSTEPS - 1; i > 0; i--)
       if (ZM(w->w, zoom_steps[i]) <= W && ZM(w->h, zoom_steps[i]) <= H) break;
-    *q = zoom_steps[i];
+    *q = 4 * k > zoom_steps[i] ? 4 * k : zoom_steps[i];
     *ox = (W - ZM(w->w, *q)) / 2;
     *oy = (H - ZM(w->h, *q)) / 2;
     if (*ox < 0) *ox = 0;
@@ -6040,15 +6041,15 @@ static void pointer_move(int x, int y, int buttons)
   mouse_outside(x, y, buttons, changed);
   if (fullscreen >= 0 && win[fullscreen].used) {   /* all to that window */
     struct event e;
-    int k, fox, foy;
+    int q, fox, foy;
     if (mouse_route(x, y, buttons, changed)) {
       if (win[fullscreen].pimg) pointer_redraw();
       return;
     }
-    full_geometry(&win[fullscreen], &k, &fox, &foy);
+    full_geometry(&win[fullscreen], &q, &fox, &foy);
     memset(&e, 0, sizeof e);
     e.kind = EV_MOUSE;
-    e.x = (x - fox) / k; e.y = (y - foy) / k;
+    e.x = ZD(x - fox, q); e.y = ZD(y - foy, q);
     if (x < fox) e.x = -1;
     if (y < foy) e.y = -1;
     e.buttons = buttons;

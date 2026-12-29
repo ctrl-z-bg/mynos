@@ -158,8 +158,8 @@ right:
   emulator, a game, an old package. (Settings' Text and controls, below,
   makes a Gui program's own text larger instead: sharp at any size.) A
   window zoomed when it takes the whole screen (an emulator's fullscreen)
-  is shown as large as fits, in the middle: an MSX's 256 x 192 on 1024 x
-  768 is 4 x 4, the screen exactly.
+  is shown as large as fits, in the middle, past 4 x 4 too: an MSX's 256
+  x 192 on 1024 x 768 is 4 x 4, the screen exactly.
 - **Copy and paste.** One clipboard for every window and the console:
   a service (`clipboard`), so what Text copies Studio pastes, and back.
   Ctrl-C, Ctrl-X, Ctrl-V in the text boxes and fields; in a Terminal a
