@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
 ---
 
@@ -6091,3 +6091,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-29** — Emacs 30.2 published, x86-64: `emacs30` (X with Athena, images, XML, SQLite, threads in Lisp) and `emacs30-nox11`,
   built inside MyNOX by pkgsrc, with fifteen libraries (X's, tiff) that they need. Installed from the public index on a clean MyNOX,
   `startx`, a window, a file saved; and in the terminal on MyNOS itself. Perl is ready (it asks for the level 2.1.2: `ports/pkgsrc/levels`).
+- **2026-12-30** — On one processor (the i386) a message's receiver runs next, as on several since November: beside four threads
+  that only compute a request takes 2.9 ms, 98 before, a file mapped 7.8, 590 before (mynos-5c35; `tools/bench-turns.sh`).

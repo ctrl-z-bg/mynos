@@ -6981,3 +6981,23 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
 - **Lesson:** cross the gaps list with the program's imports, after a pull:
   the xattr calls and clock_getres, on .6's list, had been answered by another
   session the same day.
+
+## 2026-12-30 — On one processor a request waited for everyone who computes (mynos-5c35)
+
+- **Symptom:** on the i386, or on x86-64 with one processor, everything that
+  asks a service slows down a great deal while other threads compute: with
+  four of them a `stat` on /tmp took 98 ms, a file mapped at a fixed address
+  590 ms.
+- **Diagnosis:** `tests/bench/turns` (new) times a request, a mapping, a pipe
+  and a fault beside 0 to 4 threads that only compute: some 12 ms more for
+  each thread and each hop of a message, that is the 10 ms quantum.
+- **Cause:** `readyQueueInsert` keeps a message's receiver to run next on its
+  sender's processor (mynos-ccl7), but only if there were several processors.
+  On one it went to the end of the ready queue, behind each busy thread, and
+  the answer did the same.
+- **Fix:** the condition `ncpus > 1` taken out. A request 2.9 ms, a mapping
+  7.8; the busy threads keep 91% or more; the idle machine as before.
+- **Left:** pipes (305 to 47 ms only: one thread can be next, and tmpfs wakes
+  two) and faults (the kernel's message to pagerd is no `sync_wake`).
+- **Lesson:** ccl7 was measured on an idle machine, where one processor needed
+  nothing. A scheduler's change is measured beside busy threads too.

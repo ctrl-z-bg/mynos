@@ -191,3 +191,16 @@ ms. Left: the futex's thread switch, a wake-up on an idle processor.
 
 The suite (TCG, multi-threaded) takes the same 230 s at four processors:
 its time is set by fixed waits, not by the processor.
+
+2026-12-30 (mynos-5c35, the owner's yes): the same on one processor, the
+i386's case, where ccl7's handoff was left out (`ncpus > 1`) and the
+receiver went to the queue's end: beside threads that only compute, each
+hop of a message cost 10 ms for each of them. i386, KVM, four such
+threads, before and after: a request 98 and 2.9 ms, a file mapped 590
+and 7.8 ms, a pipe's byte there and back 305 and 47 ms, a fault on a
+mapped file 6.7 and 3.5 ms; the four keep 91% or more of what they
+computed (one alone, at worst, 75 to 83%). With nobody computing, as
+before; x86-64 with `SMP=1` the same as the i386; several processors run
+the code they ran. `tools/bench-turns.sh` measures it. Left: a pipe's
+reader (`/tmp` wakes it and answers the writer, and only one thread can
+be next), and a fault's message to pagerd, which is not a send's.

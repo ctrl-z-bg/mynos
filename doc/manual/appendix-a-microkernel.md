@@ -236,7 +236,11 @@ running, and whenever a thread blocks. Each time it:
    next tick;
 4. switches to it.
 
-There are no priorities. A thread that waits (for a message, a
+There are no priorities, but one thing goes before the queue: the
+thread that receives a message, or a connection, runs next, as soon as
+its sender waits (for the answer, most often), and so does the sender
+when the answer comes. A request to a service therefore does not wait
+for the turn of each thread that only computes. A thread that waits (for a message, a
 semaphore, a child, a tick) leaves the ready queue and costs nothing
 until it is woken.
 
