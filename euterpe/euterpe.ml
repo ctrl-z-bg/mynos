@@ -326,21 +326,28 @@ let write_floats oc (m : Duplex.floats) at n =
 
 (* the metronome into a period from timeline frame [t]: a click of 20 ms
    on each beat, higher on a bar's first; heard, never recorded *)
-let click_into (rc : recording) t per out =
+(* (its beats the tempo map's from 0, a change moving them; before 0, a
+   count-in, the start's) *)
+let click_into p (rc : recording) t per out =
   let rate = float rc.rrate in
   let len = 0.02 *. rate in
-  for f = 0 to per - 1 do
-    let x = float (t + f) in
-    let n = Float.floor (x /. rc.beat) in
-    let ph = x -. n *. rc.beat in
-    if ph < len then begin
-      let first = (int_of_float n mod rc.beats + rc.beats) mod rc.beats = 0 in
-      let hz = if first then 1600. else 1000. in
+  let tick b first =
+    let hz = if first then 1600. else 1000. in
+    for f = max 0 (b - t) to min (per - 1) (b - t + int_of_float len) do
+      let ph = float (t + f - b) in
       let v = 0.35 *. sin (2. *. Float.pi *. hz *. ph /. rate) *. exp (-. ph /. (0.004 *. rate)) in
       out.(2 * f) <- out.(2 * f) +. v;
       out.(2 * f + 1) <- out.(2 * f + 1) +. v
-    end
-  done
+    done in
+  if t < 0 then begin
+    let k0 = int_of_float (Float.floor (float (t - int_of_float len) /. rc.beat)) in
+    let k = ref k0 in
+    while float !k *. rc.beat < float (min 0 (t + per)) do
+      tick (int_of_float (float !k *. rc.beat)) ((!k mod rc.beats + rc.beats) mod rc.beats = 0); incr k
+    done
+  end;
+  if t + per > 0 then
+    List.iter (fun (b, first, _) -> tick b first) (beats_between p (max 0 (t - int_of_float len)) (t + per))
 
 let record_loop st (rc : recording) d =
   let per = d.Duplex.period in
@@ -376,7 +383,7 @@ let record_loop st (rc : recording) d =
                  Array.blit part 0 out (2 * (per - n)) (2 * n)
                end
              end;
-             if st.click || t < rc.rec_at then click_into rc t per out;
+             if st.click || t < rc.rec_at then click_into p rc t per out;
              if st.monitor then
                List.iter (fun tid -> match find_track p tid with
                    | Some tr when not tr.mute ->
@@ -475,7 +482,7 @@ let record_start st =
       | exception Sys_error e -> close (); st.status <- "Not recording: " ^ e
       | oc ->
         output_string oc (Wav.header ~depth:Wav.Float32 ~channels:(if mono then 1 else 2) ~rate ~frames:0 ());
-        let bar = int_of_float (bar_frames p) in
+        let bar = int_of_float (bar_frames ~at:st.playhead p) in
         let punch = match st.sel with Some (a, b) when st.punch && b > a -> Some (a, b) | _ -> None in
         (* (punched: from the playhead if it is before the punch, else a bar before it) *)
         let rec_at = match punch with Some (a, _) when st.playhead >= a -> max 0 (a - bar) | _ -> st.playhead in
@@ -2250,9 +2257,9 @@ let snap_targets st p ~exclude =
   end;
   (* the grid's beats, those in sight, when it is shown (mynos-dchy.14) *)
   if st.grid && st.snap_grid then begin
-    let b = beat_frames p in
-    let k0 = int_of_float (float st.first /. b) and k1 = int_of_float ((float st.first +. 4000. *. st.zoom) /. b) + 1 in
-    for k = k0 to k1 do l := int_of_float (float k *. b) :: !l done
+    (* (through the tempo map: its changes move the beats) *)
+    List.iter (fun (f, _, _) -> l := f :: !l)
+      (beats_between p (max 0 (st.first - int_of_float (100. *. st.zoom))) (st.first + int_of_float (4000. *. st.zoom)))
   end;
   !l
 
@@ -2292,6 +2299,21 @@ let ruler_dragged st ui p =
       let d = if a' = a + df then (let b' = sn (b + df) in b' - b) else d in
       set_region p rid (a + d) (b + d)
 
+(* the time bar in bars and beats (its label clicked, or View), else in
+   time unless the grid is shown (mynos-dchy.61); a drag on it chooses
+   that range on every track (.59) *)
+let ruler_bars = ref false
+let ruler_sel : int option ref = ref None
+(* the tempo map edited (mynos-dchy.62): a bar's menu on the time bar, a
+   box for the tempo and the meter from there (or for that bar alone) *)
+let tempo_menu_bar : int option ref = ref None
+type tdialog = { tdbar : int; mutable tdbpm : string; mutable tdmeter : string; tdone : bool }
+let tempo_dialog : tdialog option ref = ref None
+let open_tempo_dialog (ui : Gui.ui) st b one =
+  let s = seg_at_bar (project st) b in
+  tempo_dialog := Some { tdbar = b; tdbpm = Printf.sprintf "%g" s.s_bpm;
+                         tdmeter = Printf.sprintf "%d/%d" (fst s.s_meter) (snd s.s_meter); tdone = one };
+  Gui.field_select_all ui 63 (Printf.sprintf "%g" s.s_bpm)
 let draw_ruler ui st =
   let g = ui.Gui.g and w = Gui.width ui and y = timeline_y () in
   let p0 = project st in
@@ -2306,7 +2328,7 @@ let draw_ruler ui st =
       if py >= y && py < y + ruler_h then
         (match List.find_opt (fun m -> let x = x_of st m.mat in px >= x - 2 && px <= x + 8) p0.markers with
          | Some m -> st.ruler_drag <- Some (RMarker (m.mid, m.mat), px)
-         | None -> ())
+         | None -> ruler_sel := Some px)
       else if py >= ry && py < ry + regions_h then
         match List.find_opt (fun r -> px >= x_of st r.rstart - 4 && px <= x_of st r.rend + 4) p0.regions with
         | Some r ->
@@ -2317,6 +2339,16 @@ let draw_ruler ui st =
         | None -> ()
     end
   end;
+  (* (a drag on the bar: the range on every track, snapped as a selection) *)
+  (match !ruler_sel with
+   | Some px when abs (ui.mx - px) > 2 ->
+     let a = snap_frame st ui p0 (max 0 (frame_at st px)) and b = snap_frame st ui p0 (max 0 (frame_at st (max header_w ui.mx))) in
+     st.sel <- Some (min a b, max a b);
+     st.sel_tracks <- List.map (fun t -> t.tid) p0.tracks;
+     st.playhead <- min a b;
+     if ui.buttons land 1 = 0 then (ruler_sel := None; ui.clicked <- false)
+   | Some _ when ui.buttons land 1 = 0 -> ruler_sel := None
+   | _ -> ());
   let moved = match st.ruler_drag with Some (_, px) -> abs (ui.mx - px) > 2 | None -> false in
   let p = if moved then ruler_dragged st ui p0 else p0 in
   (match st.ruler_drag with
@@ -2327,24 +2359,28 @@ let draw_ruler ui st =
    | _ -> ());
   Gfx.fill g 0 y w ruler_h c_panel;
   Gfx.fill g 0 (y + ruler_h - 1) w 1 c_line;
-  text ~c:c_dim g 10 (y + 3) (if st.grid then "Bars" else "Time");
-  if st.grid then begin
-    (* bars and beats: a bar's number at its start, ticks at its beats *)
-    let b = beat_frames p and per = max 1 (fst p.meter) in
-    let beat_px = b /. st.zoom in
-    let k = ref (int_of_float (float st.first /. b)) in
-    while x_of st (int_of_float (float !k *. b)) < w do
-      let x = x_of st (int_of_float (float !k *. b)) in
-      if x >= header_w then begin
-        if !k mod per = 0 then begin
-          Gfx.fill g x (y + 6) 1 (ruler_h - 6) c_text;
-          let label = string_of_int (!k / per + 1) in
-          if bar_frames p /. st.zoom >= float (Gfx.label_width label + 8) && x + 3 + Gfx.label_width label <= w then
-            text ~c:c_text g (x + 3) (y + 3) label
-        end else if beat_px >= 6. then Gfx.fill g x (y + 15) 1 (ruler_h - 15) c_dim
-      end;
-      k := !k + (if beat_px >= 6. then 1 else per)
-    done
+  let bars = st.grid || !ruler_bars in
+  text ~c:c_dim g 10 (y + 3) (if bars then "Bars  (time)" else "Time  (bars)");
+  if clicked_in ui 0 y header_w ruler_h then (ruler_bars := not bars; if not !ruler_bars then st.grid <- false);
+  if bars then begin
+    (* bars and beats through the tempo map: a bar's number at its start
+       (where the tempo or the meter changes: the new ones beside it),
+       ticks at its beats *)
+    let last = frame_at st w in
+    let changes = List.map (fun c -> c.tbar) p.tmap in
+    List.iter (fun (f, bar, n) ->
+        let x = x_of st f in
+        let beat_px = beat_frames ~at:f p /. st.zoom in
+        if x >= header_w then begin
+          if bar then begin
+            Gfx.fill g x (y + 6) 1 (ruler_h - 6) c_text;
+            let label = string_of_int n in
+            let label = if List.mem (n - 1) changes then
+                (let s = seg_at_bar p (n - 1) in Printf.sprintf "%s  %g %d/%d" label s.s_bpm (fst s.s_meter) (snd s.s_meter)) else label in
+            if bar_frames ~at:f p /. st.zoom >= float (Gfx.label_width (string_of_int n) + 8) && x + 3 + Gfx.label_width label <= w then
+              text ~c:(if List.mem (n - 1) changes then c_auto else c_text) g (x + 3) (y + 3) label
+          end else if beat_px >= 6. then Gfx.fill g x (y + 15) 1 (ruler_h - 15) c_dim
+        end) (beats_between p (max 0 st.first) (last + 1))
   end else begin
   let step = ruler_step p.rate st.zoom in
   let step_f = max 1 (int_of_float (step *. float p.rate)) in
@@ -2358,6 +2394,17 @@ let draw_ruler ui st =
     end;
     f := !f + step_f
   done
+  end;
+  (* (in bars: the right button on a bar, its tempo menu) *)
+  if bars && Gui.right_clicked ui header_w y (w - header_w) ruler_h then begin
+    let b = fst (bar_beat p (max 0 (frame_at st ui.mx))) - 1 in
+    let here = List.exists (fun c -> c.tbar = b) p.tmap in
+    tempo_menu_bar := Some b;
+    Gui.open_menu ui 16 [ Printf.sprintf "Tempo and meter from bar %d..." (b + 1);
+                          Printf.sprintf "Bar %d alone in another meter..." (b + 1);
+                          (if here then Printf.sprintf "Remove the change at bar %d" (b + 1)
+                           else Printf.sprintf "(no change at bar %d)" (b + 1)) ];
+    ui.clicked <- false
   end;
   (* a click on the ruler: the playhead there *)
   if ui.clicked && Gui.hovered ui header_w y (w - header_w) ruler_h then begin
@@ -2389,7 +2436,7 @@ let draw_ruler ui st =
               click renames it, the right button opens its menu *)
            if Gui.right_clicked ui x0 ry (x1 - x0) regions_h then begin
              st.region_menu <- Some r.rid;
-             Gui.open_menu ui 3 [ "Rename"; "Play"; "Export this region"; "-"; "Delete" ]; ui.clicked <- false
+             Gui.open_menu ui 3 [ "Rename"; "Play"; "Export this region..."; "-"; "Delete" ]; ui.clicked <- false
            end else if ui.clicked && Gui.hovered ui x0 ry (x1 - x0) regions_h && st.renaming = None then begin
              if ui.clicks >= 2 then (st.renaming <- Some (r.rid, r.rname); ui.field <- 50)   (* (the keys its field's) *)
              else begin
@@ -3003,20 +3050,18 @@ let draw_tracks ui st =
             (* the grid's lines, over the clips (the owner's): bars solid,
                beats dotted when they are far enough apart *)
             if st.grid then begin
-              let b = beat_frames p and per = max 1 (fst p.meter) in
-              let beats = b /. st.zoom >= 12. in
-              let k = ref (max 0 (int_of_float (float st.first /. b))) in
-              while x_of st (int_of_float (float !k *. b)) < w do
-                let x = x_of st (int_of_float (float !k *. b)) in
-                if x >= header_w then begin
-                  if !k mod per = 0 then Gfx.fill g x y 1 (th - 1) 0x8A96A3
-                  else begin
-                    let yy = ref (y + 1) in
-                    while !yy < y + th - 1 do Gfx.fill g x !yy 1 1 0x5E6975; yy := !yy + 3 done
-                  end
-                end;
-                k := !k + (if beats then 1 else per)
-              done
+              (* (the tempo map's beats: a change moves them) *)
+              let last = frame_at st w in
+              List.iter (fun (f, bar, _) ->
+                  let x = x_of st f in
+                  let beats = beat_frames ~at:f p /. st.zoom >= 12. in
+                  if x >= header_w && (bar || beats) then begin
+                    if bar then Gfx.fill g x y 1 (th - 1) 0x8A96A3
+                    else begin
+                      let yy = ref (y + 1) in
+                      while !yy < y + th - 1 do Gfx.fill g x !yy 1 1 0x5E6975; yy := !yy + 3 done
+                    end
+                  end) (beats_between p (max 0 st.first) (last + 1))
             end;
             (* the crossfades where clips overlap: an X over each *)
             if List.length tr.clips > 1 then
@@ -3122,7 +3167,10 @@ let draw_tracks ui st =
           let n = List.length st.sel_clips in
           let s = if n > 1 then Printf.sprintf " (%d clips)" n else "" in
           Gui.open_menu ui 14 [ "Normalize: peak to -1 dB" ^ s; "Normalize to -14 LUFS" ^ s; "Gain +1 dB" ^ s; "Gain -1 dB" ^ s;
-                                "Stretch and transpose..."; "-"; "Split here"; "-"; "Remove" ^ s ];
+                                "Stretch and transpose..."; "-"; "Split here";
+                                (match st.sel with Some _ -> "Split at the selection's edges" | None -> "Split at the selection (drag one first)");
+                                "Remove the split (join the clips)" ^ s;
+                                "-"; "Remove" ^ s ];
           ui.clicked <- false
         | None -> ())
      | _ -> ());
@@ -4950,6 +4998,57 @@ let menus st = menus_static @ [ ("Options", options_menu st) ]
 let options_sign = ref ""
 let last_playhead = ref 0
 
+(* the tempo box: the tempo and the meter from a bar (or for it alone: the
+   next bar back to what was in force) *)
+let draw_tempo_dialog (ui : Gui.ui) st =
+  match !tempo_dialog with
+  | None -> ()
+  | Some d ->
+    let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
+    let bw = 460 and bh = 150 in
+    let x = (w - bw) / 2 and y = (h - bh) / 2 in
+    Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
+    Gfx.fill g x y bw bh c_panel_hi;
+    Gfx.rect g x y bw bh c_text;
+    text ~bold:true g (x + 14) (y + 10)
+      (if d.tdone then Printf.sprintf "Bar %d alone: its meter" (d.tdbar + 1)
+       else Printf.sprintf "From bar %d: tempo and meter" (d.tdbar + 1));
+    text ~c:c_dim g (x + 14) (y + 43) "Tempo (BPM)";
+    d.tdbpm <- Gui.text_field ui 63 (x + 120) (y + 40) 90 d.tdbpm;
+    text ~c:c_dim g (x + 230) (y + 43) "Meter";
+    d.tdmeter <- Gui.text_field ui 64 (x + 290) (y + 40) 70 d.tdmeter;
+    text ~c:c_dim g (x + 14) (y + 74) "Meter as beats/note: 4/4, 3/4, 7/8, 5/4... Tab: the next field";
+    (* (Tab: the other field, its text chosen: typing replaces it) *)
+    if List.mem "\t" ui.keys then
+      (if ui.field = 63 then Gui.field_select_all ui 64 d.tdmeter else Gui.field_select_all ui 63 d.tdbpm);
+    let by = y + bh - 36 in
+    let ok = button ui (x + bw - 196) by 86 26 "Set" || List.mem "\r" ui.keys || List.mem "\n" ui.keys in
+    if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (tempo_dialog := None; ui.field <- 0)
+    else if ok then begin
+      let bpm = float_of_string_opt (String.trim d.tdbpm) in
+      let meter = match String.split_on_char '/' (String.trim d.tdmeter) with
+        | [ a; b ] -> (match int_of_string_opt (String.trim a), int_of_string_opt (String.trim b) with
+            | Some a, Some b when a >= 1 && a <= 32 && List.mem b [ 1; 2; 4; 8; 16; 32 ] -> Some (a, b)
+            | _ -> None)
+        | _ -> None in
+      match bpm, meter with
+      | Some bpm, Some m when bpm >= 20. && bpm <= 400. ->
+        let p = project st in
+        let b = d.tdbar in
+        let p' =
+          if d.tdone then begin
+            (* (this bar in its meter; the next back to what was in force here) *)
+            let before = seg_at_bar p b in
+            let p = set_tchange p b bpm m in
+            if List.exists (fun c -> c.tbar = b + 1) p.tmap then p else set_tchange p (b + 1) before.s_bpm before.s_meter
+          end else set_tchange p b bpm m in
+        st.hist <- apply st.hist p';
+        tempo_dialog := None; ui.field <- 0;
+        st.status <- (if d.tdone then Printf.sprintf "Bar %d alone in %d/%d" (b + 1) (fst m) (snd m)
+                      else Printf.sprintf "From bar %d: %g BPM, %d/%d" (b + 1) bpm (fst m) (snd m))
+      | _ -> st.status <- "The tempo: 20 to 400 BPM; the meter: beats/note, the note 1, 2, 4, 8, 16 or 32"
+    end
+
 (* ---- effect chains in windows of their own (the owner's, 2026-12-29,
    mynos-dchy.50): a channel's FX opens its chain's window, its effects
    listed (a dot bypasses one, a click chooses it, a drag moves it), the
@@ -5173,7 +5272,7 @@ let () =
        mixer_h_r := (if not panel && h > 0 && h < mixer_full_min then min h mixer_compact_h else h));
       (* a box of ours open (the picker, export, save as): the mouse is its
          alone; what is drawn under it does not see it *)
-      let boxed = st.ir_pick <> None || st.ex.shown || st.save_as <> None
+      let boxed = st.ir_pick <> None || st.ex.shown || st.save_as <> None || !tempo_dialog <> None
                   || st.saving <> None || st.stretching <> None || st.riding <> None || st.instr_pick <> None || st.roll <> None || st.steps <> None
                   || Gui.modal_open () (* Gui's file pickers and menus: the tracks under them do not see a press *) in
       let mouse = (ui.mx, ui.my, ui.press, ui.clicked, ui.wheel) in
@@ -5253,7 +5352,7 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && not (Gui.menu_open 12) && not (Gui.menu_open 13) && not (Gui.menu_open 14) && not (Gui.menu_open 15) && !track_renaming = None && st.saving = None && st.stretching = None && st.riding = None && st.instr_pick = None && st.roll = None && st.steps = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && not (Gui.menu_open 12) && not (Gui.menu_open 13) && not (Gui.menu_open 14) && not (Gui.menu_open 15) && not (Gui.menu_open 16) && !track_renaming = None && !tempo_dialog = None && st.saving = None && st.stretching = None && st.riding = None && st.instr_pick = None && st.roll = None && st.steps = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
          && ui.field <> 61 && ui.field <> 62 then
         List.iter (function
             | " " -> toggle_play st
@@ -5339,6 +5438,7 @@ let () =
        | _ -> ());
       draw_save_as ui st;
       draw_export_box ui st;
+      draw_tempo_dialog ui st;
       if popup_where st = None then fx_popups ui st;
       chain_windows st;
       draw_stretch_dialog ui st;
@@ -5355,6 +5455,12 @@ let () =
          st.auto_menu <- None
        | _ -> ());
       (match Gui.menu ui 12 with Some i -> devices_chosen st true i | None -> ());
+      (match Gui.menu ui 16, !tempo_menu_bar with
+       | Some 0, Some b -> open_tempo_dialog ui st b false
+       | Some 1, Some b -> open_tempo_dialog ui st b true
+       | Some 2, Some b when List.exists (fun c -> c.tbar = b) (project st).tmap ->
+         edit st (fun p -> remove_tchange p b); st.status <- Printf.sprintf "The change at bar %d taken away" (b + 1)
+       | _ -> ());
       (match Gui.menu ui 14, !clip_menu_at with
        | Some i, Some (tid, f) ->
          (match i with
@@ -5364,7 +5470,24 @@ let () =
           | 3 -> clip_gain st (-1.)
           | 4 -> open_stretch st
           | 6 -> edit st (fun p -> split p tid f)
-          | 8 -> remove_chosen st
+          | 7 ->
+            (* (the selection's range its own clips: cut at both its edges,
+               on its tracks, or this one) *)
+            (match st.sel with
+             | Some (a, b) ->
+               let tids = if st.sel_tracks <> [] then st.sel_tracks else [ tid ] in
+               edit st (fun p -> List.fold_left (fun p t -> split (split p t a) t b) p tids);
+               st.status <- Printf.sprintf "Split at %s and %s" (short_time (project st).rate a) (short_time (project st).rate b)
+             | None -> st.status <- "No selection: drag across a track (or the time bar), then split there")
+          | 8 ->
+            let p, n = join_clips (project st) st.sel_clips in
+            if n = 0 then st.status <- "Nothing to join: choose clips side by side, cut from one recording (Shift+click, or Ctrl+drag)"
+            else begin
+              st.hist <- apply st.hist p;
+              st.sel_clips <- List.filter (fun cid -> find_clip p cid <> None) st.sel_clips;
+              st.status <- Printf.sprintf "%d split%s removed" n (if n = 1 then "" else "s")
+            end
+          | 10 -> remove_chosen st
           | _ -> ());
          clip_menu_at := None
        | _ -> ());
@@ -5406,10 +5529,9 @@ let () =
              | 0 -> st.renaming <- Some (r.rid, r.rname); ui.field <- 50
              | 1 -> stop_play st; st.sel <- Some (r.rstart, r.rend); st.playhead <- r.rstart; toggle_play st
              | 2 ->
-               let name = Source.home ^ Printf.sprintf "/%s.wav" (safe_name r.rname) in
-               start_job st ("Exporting " ^ r.rname) (fun prog ->
-                   render_file st ~name r.rstart r.rend (fun f -> prog := f);
-                   st.status <- "Exported " ^ name)
+               (* (the export box, this region alone chosen: where and how
+                  said, not a file written silently, mynos-dchy.60) *)
+               open_export st; st.ex.chosen <- [ r.rid ]
              | 4 -> edit st (fun p -> remove_region p r.rid)
              | _ -> ()));
          st.region_menu <- None

@@ -70,23 +70,105 @@ type project = {
   master_fx_off : bool;    (* the master's chain bypassed (A/B) *)
   master_gain : float;     (* the master's fader, linear (in the project: undone with the rest) *)
   next : int;              (* the next number for a clip, track, region, marker, effect *)
-  tempo : float;           (* beats a minute (the grid: mynos-dchy.14) *)
-  meter : int * int;       (* beats a bar, the note a beat *)
+  tempo : float;           (* beats a minute (the grid: mynos-dchy.14), from the start *)
+  meter : int * int;       (* beats a bar, the note a beat, from the start *)
+  tmap : tchange list;     (* the tempo map: changes at bars' starts, by bar (mynos-dchy.62) *)
 }
 
-let empty rate = { rate; tracks = []; regions = []; markers = []; master_fx = []; master_fx_off = false; master_gain = 1.; next = 1;
-                   tempo = 120.; meter = (4, 4) }
+(* a change of tempo and meter at a bar's start (counted from 0): from
+   there on, until the next. A shortened bar: a meter for one bar, the
+   next bar's change back *)
+and tchange = { tbar : int; bpm : float; tmeter : int * int }
 
-(* ---- the grid: bars and beats from the tempo and meter ---- *)
-let beat_frames p = float p.rate *. 60. /. Float.max 1. p.tempo *. 4. /. float (max 1 (snd p.meter))
-let bar_frames p = beat_frames p *. float (max 1 (fst p.meter))
+let empty rate = { rate; tracks = []; regions = []; markers = []; master_fx = []; master_fx_off = false; master_gain = 1.; next = 1;
+                   tempo = 120.; meter = (4, 4); tmap = [] }
+
+(* ---- the grid: bars and beats from the tempo map ----
+   The map in segments: each from a bar where the tempo or the meter
+   changes, where it begins in frames and in MIDI ticks (960 a quarter
+   note), its tempo and meter *)
+type seg = { s_bar : int; s_frame : float; s_tick : float; s_bpm : float; s_meter : int * int }
+let ppq = 960
+let seg_beat rate s = float rate *. 60. /. Float.max 1. s.s_bpm *. 4. /. float (max 1 (snd s.s_meter))
+let seg_bar rate s = seg_beat rate s *. float (max 1 (fst s.s_meter))
+let seg_bar_ticks s = float (ppq * 4 * max 1 (fst s.s_meter)) /. float (max 1 (snd s.s_meter))
+let seg_frames_per_tick rate s = float rate *. 60. /. (Float.max 1. s.s_bpm *. float ppq)
+
+let segs_cache = ref (0, 0., (4, 4), [], [||])
+let segs p : seg array =
+  let r, t, m, map, a = !segs_cache in
+  if r = p.rate && t = p.tempo && m = p.meter && map == p.tmap && a <> [||] then a
+  else begin
+    let changes = List.sort_uniq (fun a b -> compare a.tbar b.tbar) (List.filter (fun c -> c.tbar > 0) p.tmap) in
+    let s0 = { s_bar = 0; s_frame = 0.; s_tick = 0.; s_bpm = p.tempo; s_meter = p.meter } in
+    let l = List.fold_left (fun acc c ->
+        let s = List.hd acc in
+        let bars = float (c.tbar - s.s_bar) in
+        { s_bar = c.tbar; s_frame = s.s_frame +. bars *. seg_bar p.rate s; s_tick = s.s_tick +. bars *. seg_bar_ticks s;
+          s_bpm = c.bpm; s_meter = c.tmeter } :: acc) [ s0 ] changes in
+    let a = Array.of_list (List.rev l) in
+    segs_cache := (p.rate, p.tempo, p.meter, p.tmap, a);
+    a
+  end
+(* the segment in force at frame [f], at tick [t], at bar [b] *)
+let seg_find a key v = let i = ref 0 in Array.iteri (fun k s -> if key s <= v then i := k) a; a.(!i)
+let seg_at p f = seg_find (segs p) (fun s -> s.s_frame) (float f)
+let seg_at_tick p t = seg_find (segs p) (fun s -> s.s_tick) t
+let seg_at_bar p b = seg_find (segs p) (fun s -> float s.s_bar) (float b)
+
+(* a beat's and a bar's length where frame [f] is (the start by default) *)
+let beat_frames ?(at = 0) p = seg_beat p.rate (seg_at p at)
+let bar_frames ?(at = 0) p = seg_bar p.rate (seg_at p at)
+(* where bar [b] (from 0) begins *)
+let frame_of_bar p b = let s = seg_at_bar p b in s.s_frame +. float (b - s.s_bar) *. seg_bar p.rate s
 (* the beat nearest frame [f] *)
-let nearest_beat p f = let b = beat_frames p in int_of_float (Float.round (float f /. b) *. b)
+let nearest_beat p f =
+  let s = seg_at p f in
+  let b = seg_beat p.rate s in
+  int_of_float (s.s_frame +. Float.round ((float f -. s.s_frame) /. b) *. b)
 (* bar.beat (from 1) of frame [f] *)
 let bar_beat p f =
-  let b = beat_frames p in
-  let k = int_of_float (Float.floor (float f /. b +. 1e-9)) in
-  (k / max 1 (fst p.meter) + 1, k mod max 1 (fst p.meter) + 1)
+  let s = seg_at p f in
+  let b = seg_beat p.rate s and per = max 1 (fst s.s_meter) in
+  let k = int_of_float (Float.floor ((float f -. s.s_frame) /. b +. 1e-9)) in
+  (s.s_bar + k / per + 1, k mod per + 1)
+(* the beats in [a, b): each one's frame, whether a bar begins there, and
+   that bar's number (from 1) *)
+let beats_between p a b =
+  let acc = ref [] and a = float a and b = float b in
+  let ss = segs p in
+  Array.iteri (fun i s ->
+      let e = if i + 1 < Array.length ss then ss.(i + 1).s_frame else infinity in
+      if e > a && s.s_frame < b then begin
+        let bt = seg_beat p.rate s and per = max 1 (fst s.s_meter) in
+        let k = ref (max 0 (int_of_float (Float.floor ((Float.max a s.s_frame -. s.s_frame) /. bt)))) in
+        let stop = ref false in
+        while not !stop do
+          let f = s.s_frame +. float !k *. bt in
+          if f >= Float.min b e then stop := true
+          else begin
+            if f >= a then acc := (int_of_float f, !k mod per = 0, s.s_bar + !k / per + 1) :: !acc;
+            incr k
+          end
+        done
+      end) ss;
+  List.rev !acc
+(* MIDI ticks from the start, and back, through the map *)
+let tick_of_frame p f =
+  let s = seg_at p f in s.s_tick +. (float f -. s.s_frame) /. seg_frames_per_tick p.rate s
+let frame_of_tick p t =
+  let s = seg_at_tick p t in s.s_frame +. (t -. s.s_tick) *. seg_frames_per_tick p.rate s
+(* frames of [ticks] from frame [at], and the ticks of [frames] from [at] *)
+let frames_of_ticks_at p at ticks =
+  int_of_float (Float.round (frame_of_tick p (tick_of_frame p at +. float ticks))) - at
+let ticks_of_frames_at p at frames =
+  int_of_float (Float.round (tick_of_frame p (at + frames) -. tick_of_frame p at))
+(* the change at bar [b] set (bar 0: the start's tempo and meter), or taken away *)
+let set_tchange p b bpm meter =
+  if b <= 0 then { p with tempo = bpm; meter }
+  else { p with tmap = List.sort (fun a b -> compare a.tbar b.tbar)
+                    ({ tbar = b; bpm; tmeter = meter } :: List.filter (fun c -> c.tbar <> b) p.tmap) }
+let remove_tchange p b = { p with tmap = List.filter (fun c -> c.tbar <> b) p.tmap }
 
 let fresh p = (p.next, { p with next = p.next + 1 })
 
@@ -112,10 +194,9 @@ let add_track ?(name = "") p =
                                     bus = false; sends = []; auto = []; fx_off = false; instr = None; mclips = []; invert = false } ] }, tid)
 
 (* ---- MIDI ---- *)
-let ppq = 960
-(* frames of [ticks] at the project's tempo *)
-let frames_of_ticks p ticks = int_of_float (Float.round (float ticks *. float p.rate *. 60. /. (Float.max 1. p.tempo *. float ppq)))
-let ticks_of_frames p frames = int_of_float (Float.round (float frames *. Float.max 1. p.tempo *. float ppq /. (60. *. float p.rate)))
+(* frames of [ticks] (and back) from the start, through the tempo map *)
+let frames_of_ticks p ticks = frames_of_ticks_at p 0 ticks
+let ticks_of_frames p frames = ticks_of_frames_at p 0 frames
 
 let add_midi_track ?(name = "") p instr =
   let p, tid = add_track ~name p in
@@ -132,7 +213,9 @@ let add_mclip p tid ~at ~len notes =
    end, key, velocity) in frames, repeated by its loop, the swing applied,
    cut at the clip's end *)
 let sounding p c ~from ~upto =
-  let fr = frames_of_ticks p in
+  (* (ticks from the clip's start through the tempo map: a change in the
+     clip moves the notes after it) *)
+  let fr = frames_of_ticks_at p c.m_at in
   let stop = c.m_at + c.m_len in
   let sw tk = if c.swing > 0 && tk mod (ppq / 2) = ppq / 4 then tk + c.swing * (ppq / 4) / 200 else tk in
   let one base acc (n : note) =
@@ -239,6 +322,26 @@ let slice c a b =
     Some { c with at = a; src_start = c.src_start + cut_left; len = b - a;
                   fade_in = (if cut_left = 0 then min c.fade_in (b - a) else 0);
                   fade_out = (if cut_right = 0 then min c.fade_out (b - a) else 0) }
+
+(* splits removed (the owner's, 2026-12-29): of the clips [cids], those that
+   follow each other on a track with nothing between, the second going on
+   where the first ends in the same source (the same gain, stretch, pitch,
+   channel), joined into one: the first's fade in, the last's fade out.
+   The project, and how many joints went *)
+let join_clips p cids =
+  let joinable d c =
+    clip_end d = c.at && d.source = c.source && d.src_start + d.len = c.src_start
+    && d.gain = c.gain && d.stretch = c.stretch && d.pitch = c.pitch && d.chan = c.chan in
+  let n = ref 0 in
+  let p = { p with tracks = List.map (fun t ->
+      let rec go = function
+        | d :: c :: rest when List.mem d.cid cids && List.mem c.cid cids && joinable d c ->
+          incr n;
+          go ({ d with len = d.len + c.len; fade_out = c.fade_out } :: rest)
+        | x :: rest -> x :: go rest
+        | [] -> [] in
+      { t with clips = go (sort_clips t.clips) }) p.tracks } in
+  (p, !n)
 
 (* the clips of [l] with [a, b) taken out; those cut in two keep both
    sides, the right one renumbered *)
