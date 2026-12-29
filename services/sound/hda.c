@@ -255,11 +255,26 @@ static void pin_out(const struct out * o, int on)
   if (x->pincaps & 0x10000) verb(pin, 0x70C, 2);            /* EAPD */
 }
 
+/* the codecs asked, their vendor and device (10ec0269), for sound/1's
+   card (hwsupport: what the machine's sound is): each controller's
+   codecs tried in turn, the one driven last */
+#define MAXSEEN 8
+static unsigned int seen[MAXSEEN];
+static int nseen;
+
+int hda_codecs(unsigned int * out, int max)
+{
+  int i;
+  for (i = 0; i < nseen && i < max; i++) out[i] = seen[i];
+  return i;
+}
+
 static int setup_codec(char * what, int len)
 {
   unsigned int vid = PARAM(0, 0x00), sub = PARAM(0, 0x04);
   int fg, n, k, i;
   static const char * devname[3] = { "line out", "speaker", "headphones" };
+  if (nseen < MAXSEEN && vid != 0xFFFFFFFFu && vid) seen[nseen++] = vid;
   afg = -1;
   for (fg = (sub >> 16) & 0xFF, n = 0; n < (int)(sub & 0xFF); n++, fg++)
     if ((PARAM(fg, 0x05) & 0xFF) == 1) { afg = fg; break; }
@@ -689,6 +704,7 @@ void hda_tick(void)
 
 #else                                           /* elsewhere: none */
 int hda_open(char * what, int len) { (void)what; (void)len; return 0; }
+int hda_codecs(unsigned int * out, int max) { (void)out; (void)max; return 0; }
 int hda_current(void) { return -1; }
 void hda_put(int h, const short * pcm) { (void)h; (void)pcm; }
 void hda_tick(void) {}

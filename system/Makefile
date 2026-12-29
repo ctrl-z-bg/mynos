@@ -107,7 +107,7 @@ BIN = ocamlrun kilo ../services/users/login ../services/users/su ../services/use
 	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
 	../gui/tour.byte ../gui/screensaver.byte ../gui/copied.byte ../gui/settings.byte ../gui/turnoff.byte \
 	../trace/trace.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
-	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../encode/encode.byte ../usb/usb.byte ../mounts/mount.byte ../mounts/umount ../mounts/bind ../mounts/ns ../mounts/df ../screenshot/screenshot.byte ../displayinfo/displayinfo.byte \
+	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../encode/encode.byte ../usb/usb.byte ../mounts/mount.byte ../mounts/umount ../mounts/bind ../mounts/ns ../mounts/df ../screenshot/screenshot.byte ../displayinfo/displayinfo.byte ../hwsupport/hwsupport.byte ../hwsupport/hardware.byte \
 	../services/approvals/approve.byte ../services/smb/smbfs.byte ../services/agentd/agentbench.byte ../services/board/board.byte \
 	../services/pager/mapcat.byte ../editor/edit.byte ../sh/sh.byte ../shell/shell.byte \
 	../pkg/pkg.byte ../pkg/packages.byte ../pkg/apps.byte ocamlc.byte \
@@ -133,7 +133,7 @@ LIB = ../shell/shell.cmi ../mynos-lib/ocaml/mynos.cmi \
 	../mynos-lib/ocaml/comp.cmi ../mynos-lib/ocaml/fontd.cmi ../mynos-lib/ocaml/uifont.cmi ../mynos-lib/ocaml/netbrowse.cmi ../mynos-lib/ocaml/guiscale.cmi
 
 SHARE = ../gui/tour.txt ../gui/mynos-logo.pgm ../gui/mynos-logo-2x.pgm ../httpd/screen.html \
-	../third_party/ca-certificates/cacert.pem ../tests/ramdisk/AUTOEXEC.BAT
+	../third_party/ca-certificates/cacert.pem ../tests/ramdisk/AUTOEXEC.BAT hwsupport.txt
 
 FONTS = ../third_party/fonts/terminus16.psf ../third_party/fonts/terminus16-bold.psf \
 	$(wildcard ../third_party/liberation-fonts/*.ttf) ../third_party/dejavu-fonts/DejaVuSans.ttf ../third_party/noto-emoji/NotoEmoji.ttf

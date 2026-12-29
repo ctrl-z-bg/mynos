@@ -893,10 +893,32 @@ static unsigned int ty(unsigned int x, unsigned int y) { return 16 + (x * 3 + y 
 static unsigned int tu(unsigned int x, unsigned int y) { return 40 + (x * 5 + y) % 180; }
 static unsigned int tvv(unsigned int x, unsigned int y) { return 200 - (x + y * 3) % 170; }
 static unsigned int clampb(float f) { return f <= 0 ? 0 : f >= 255 ? 255 : (unsigned int)(f + 0.5f); }
+/* the chroma at pixel (x, y) of a 2x2-subsampled plane: the nearest sample
+   (displayd's video_fill), or bilinear with centred siting and the edges
+   clamped (what the texture unit's filter gives: round 33 on the 305U,
+   1706 of 4096 pixels a few levels from the nearest's) */
+static int chroma_bil;
+static float chroma(unsigned int (*c)(unsigned int, unsigned int), unsigned int x, unsigned int y)
+{
+  float fx, fy, ax, ay;
+  int x0, y0, x1, y1;
+  if (!chroma_bil) return (float)c(x / 2, y / 2);
+  fx = ((float)x + 0.5f) / 2.0f - 0.5f; fy = ((float)y + 0.5f) / 2.0f - 0.5f;
+  x0 = (int)(fx < 0 ? -1 : fx); y0 = (int)(fy < 0 ? -1 : fy);
+  ax = fx - (float)x0; ay = fy - (float)y0;
+  x1 = x0 + 1; y1 = y0 + 1;
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 > 31) x1 = 31;
+  if (y1 > 31) y1 = 31;
+  return (1 - ay) * ((1 - ax) * (float)c((unsigned)x0, (unsigned)y0) + ax * (float)c((unsigned)x1, (unsigned)y0))
+       + ay * ((1 - ax) * (float)c((unsigned)x0, (unsigned)y1) + ax * (float)c((unsigned)x1, (unsigned)y1));
+}
+
 static unsigned int want_yuv(unsigned int x, unsigned int y)
 {
   /* (the processor's sums, as displayd's video_fill: BT.601 or 709, studio range) */
-  float Y = (float)ty(x, y), U = (float)tu(x / 2, y / 2) - 128.0f, V = (float)tvv(x / 2, y / 2) - 128.0f;
+  float Y = (float)ty(x, y), U = chroma(tu, x, y) - 128.0f, V = chroma(tvv, x, y) - 128.0f;
   float ky = 255.0f / 219.0f, c = 255.0f / 224.0f, kvr, kug, kvg, kub;
   if (test_colours == 1) { kvr = 1.5748f; kug = -0.187324f; kvg = -0.468124f; kub = 1.8556f; }
   else { kvr = 1.402f; kug = -0.344136f; kvg = -0.714136f; kub = 1.772f; }
@@ -1363,11 +1385,20 @@ int r3d_up(int yuv)
         s = rcp_fence();
         if (rcp_wait(s, 200000) < 0) YFAIL("rung 8: its fence not reached in 200 ms\n");
         test_colours = col;
-        if (compare(lay ? (col ? "rung 8, NV12, BT.709" : "rung 8, NV12, BT.601") : (col ? "rung 8, three planes, BT.709" :
-                    "rung 8, three planes, BT.601"), d, 64, 64, 64, want_yuv, 3) < 0)
-          YFAIL("rung 8: the converter is wrong (%s, %s)\n", lay ? "NV12" : "three planes", col ? "BT.709" : "BT.601");
-        rc_say("3D: rung 8: 64x64 %s, %s: within 3 of the processor's, in %lld us\n", lay ? "NV12" : "three planes",
-               col ? "BT.709" : "BT.601", rc_now_us() - t0);
+        {
+          const char * what = lay ? (col ? "rung 8, NV12, BT.709" : "rung 8, NV12, BT.601") :
+                              (col ? "rung 8, three planes, BT.709" : "rung 8, three planes, BT.601");
+          /* (the nearest chroma first, then the filter's bilinear one) */
+          chroma_bil = 0;
+          if (compare(what, d, 64, 64, 64, want_yuv, 3) < 0) {
+            chroma_bil = 1;
+            if (compare(what, d, 64, 64, 64, want_yuv, 3) < 0)
+              YFAIL("rung 8: the converter is wrong (%s, %s): neither the nearest chroma nor the bilinear one\n",
+                    lay ? "NV12" : "three planes", col ? "BT.709" : "BT.601");
+          }
+        }
+        rc_say("3D: rung 8: 64x64 %s, %s: within 3 of the processor's (%s chroma), in %lld us\n", lay ? "NV12" : "three planes",
+               col ? "BT.709" : "BT.601", chroma_bil ? "bilinear" : "nearest", rc_now_us() - t0);
       }
     /* keyed: the under picture in system memory, rows 70 pixels apart
        (staged as displayd's back buffer is) */

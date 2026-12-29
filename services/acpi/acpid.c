@@ -175,6 +175,7 @@ static ACPI_STATUS ec_resource(ACPI_RESOURCE * r, void * ctx)
 }
 
 static ACPI_HANDLE ec_dev;
+static int ec_served;                            /* its address space ours (acpi/1's parts) */
 static ACPI_STATUS found_ec(ACPI_HANDLE h, UINT32 level, void * ctx, void ** ret)
 {
   (void)level; (void)ctx; (void)ret;
@@ -202,6 +203,7 @@ static void ec_start(void)
   if (AcpiGetName(ec_dev, ACPI_FULL_PATHNAME, &b) != AE_OK) strcpy(path, "?");
   /* (its _REG run here: the firmware told the EC is ours, ECAV on the Y11) */
   s = AcpiInstallAddressSpaceHandler(ec_dev, ACPI_ADR_SPACE_EC, ec_space, ec_setup, NULL);
+  ec_served = s == AE_OK;
   mynos_log("acpid: the embedded controller %s, ports %x (data) and %x (command), status %02x: %s\n", path,
             ec_data, ec_cmd, ec_status(), s == AE_OK ? "served" : AcpiFormatException(s));
 }
@@ -625,11 +627,13 @@ static void * events_thread(void * arg)
   return NULL;
 }
 
+static int fixed_button;                        /* the fixed power button served */
 static void events(void)
 {
   ACPI_STATUS s;
   AcpiInstallGlobalEventHandler(any_event, NULL);
   s = AcpiInstallFixedEventHandler(ACPI_EVENT_POWER_BUTTON, power_event, NULL);
+  fixed_button = s == AE_OK;
   mynos_log("acpid: the power button (fixed): %s\n", s == AE_OK ? "served" : AcpiFormatException(s));
   AcpiGetDevices("PNP0C0C", found_button, NULL, NULL);
   AcpiGetDevices("PNP0C0D", found_lid, NULL, NULL);
@@ -706,7 +710,50 @@ static const wire_request_doc acpi_docs[] = {
   { 0, "power_off", "U", "U",
     "Turn the machine off: the firmware's _PTS, every GPE disabled and cleared, then sleep "
     "state 5. Answered first, then done." },
+  { 1, "parts", "U", "L<(kind:S,path:S,(hid:S,state:S))>",
+    "What acpid found and serves (hwsupport): each battery (PNP0C0A), AC adapter (ACPI0003), "
+    "lid (PNP0C0D), power button (PNP0C0C, or the fixed one: hid \"fixed\") and embedded "
+    "controller (PNP0C09): its kind (battery, ac, lid, button, ec), its path in the namespace, "
+    "its _HID, and its state in a few words." },
 };
+
+/* one of parts's: kind, h's path, hid, state */
+static void part(wire_writer * w, const char * kind, ACPI_HANDLE h, const char * hid, const char * state)
+{
+  char path[128];
+  ACPI_BUFFER b = { sizeof path, path };
+  if (!h || AcpiGetName(h, ACPI_FULL_PATHNAME, &b) != AE_OK) strcpy(path, "");
+  wire_put_cstring(w, kind);
+  wire_put_cstring(w, path);
+  wire_put_cstring(w, hid);
+  wire_put_cstring(w, state);
+}
+
+static void parts(wire_writer * w)
+{
+  struct status s;
+  char line[64];
+  int i, open;
+  pthread_mutex_lock(&st_mx);
+  s = st;
+  pthread_mutex_unlock(&st_mx);
+  pthread_mutex_lock(&lid_mx);
+  open = lid_state;
+  pthread_mutex_unlock(&lid_mx);
+  wire_put_int(w, nbats + nacs + (lid != NULL) + npbuttons + fixed_button + (ec_dev != NULL));
+  for (i = 0; i < nbats; i++) {
+    if (s.percent >= 0) snprintf(line, sizeof line, "%d%%%s", s.percent,
+                                 s.state & 2 ? ", charging" : s.state & 1 ? ", discharging" : "");
+    else snprintf(line, sizeof line, "its charge not known");
+    part(w, "battery", bats[i], "PNP0C0A", line);
+  }
+  for (i = 0; i < nacs; i++)
+    part(w, "ac", acs[i], "ACPI0003", s.ac == 1 ? "on the mains" : s.ac == 0 ? "not on the mains" : "not known");
+  if (lid) part(w, "lid", lid, "PNP0C0D", open == 1 ? "open" : open == 0 ? "closed" : "its state not known");
+  if (fixed_button) part(w, "button", NULL, "fixed", "served");
+  for (i = 0; i < npbuttons; i++) part(w, "button", pbuttons[i], "PNP0C0C", "served");
+  if (ec_dev) part(w, "ec", ec_dev, "PNP0C09", ec_served ? "served" : ec_cmd ? "not served" : "without its ports");
+}
 
 /* sleep state 5 as ACPICA's (Linux's acpi_power_off): _PTS(5), then
    every GPE off and every status cleared (an event pending woke the Y11
@@ -743,10 +790,16 @@ static void * serve_acpi(void * arg)
     if (!r.error && idlen == strlen(WIRE_DESCRIBE) && !memcmp(id, WIRE_DESCRIBE, idlen) && wire_at_end(&r))
       wire_reply_description(&w, "acpi/1", "A PC's ACPI (acpid, ACPICA): the machine turned off as its firmware says.",
                              acpi_docs, sizeof acpi_docs / sizeof acpi_docs[0]);
-    else if (!r.error && idlen == strlen("acpi/1") && !memcmp(id, "acpi/1", idlen) &&
-             wire_get_int(&r) == 0 && wire_at_end(&r) && !r.error) {
-      wire_reply_ok(&w);
-      off = 1;
+    else if (!r.error && idlen == strlen("acpi/1") && !memcmp(id, "acpi/1", idlen)) {
+      long long op = wire_get_int(&r);
+      if (op == 0 && wire_at_end(&r) && !r.error) {
+        wire_reply_ok(&w);
+        off = 1;
+      } else if (op == 1 && wire_at_end(&r) && !r.error) {
+        wire_reply_ok(&w);
+        parts(&w);
+      } else
+        wire_reply_error(&w, "invalid: acpi speaks acpi/1");
     } else
       wire_reply_error(&w, "invalid: acpi speaks acpi/1");
     if (!w.error) mynos_send(ch, w.buf, w.len, 0);

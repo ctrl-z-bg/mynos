@@ -6843,3 +6843,109 @@ What stopped it, after gcc (mynos-7wqy.49), and what it took:
   (`localpatches.sh`), as Python does.
 - **Lesson:** a cross build answers for the target, a native one asks it: what
   was told to one must be told to the other in another way.
+
+## 2026-12-29 — A click in full screen landed at a quarter of its place
+
+- **Symptom:** on next, tests/viewer's click in full screen and, in the users'
+  tests, everything clicked in the second user's session (Switch user, Shut
+  down, the video) failed; the ordinary desktop was right.
+- **Cause:** the window's zoom went from whole factors to quarters
+  (mynos-69ff.4), and `full_geometry` with it: 4 now means none.
+  `pointer_move`'s own branch for the full screen still divided by it. The
+  name (`int k`) and the type were the same, so nothing complained.
+- **Fix:** `ZD(x - fox, q)`, as `mouse_tell`. The fit to the whole screen also
+  takes a whole factor past 4x again, as before the quarters.
+- **Lesson:** when a value changes its unit, change the name of the function
+  or its type too: the compiler then finds the callers left behind. And a
+  change to displayd wants lanes c and l, not only a look at the desktop.
+
+
+## 2026-12-29 — A server at 127.0.0.1, reached from the network (mynos-v4my)
+
+- **Symptom:** none seen: read in libmynos's `bind` while looking at Perl's
+  socket tests, then tried: a server bound to 127.0.0.1:7777 answered a
+  connection from another machine (10.0.2.2).
+- **Cause:** net/1's `listen` and `udp_bind` take a port and no address;
+  libmynos kept the port and dropped the address, and netd listened at all.
+- **Fix:** net/1's `listen_at` and `udp_bind_at` (27, 28) take the address, one
+  of the machine's; `bind` sends it, refuses one that is not ours
+  (EADDRNOTAVAIL), and `getsockname` says it. netd refuses a port listened on
+  already at that address or at all of them: lwIP allows both and gives the
+  connections to the narrower, so a program could have taken another's.
+- **Checked:** tests/net/forksock's `bound`; from outside, by hand.
+- **Lesson:** an argument that cannot be passed on must be an error, not
+  forgotten: this one was somebody's only door lock.
+
+## 2026-12-29 — A library loaded, another thread's memory gone (mynos-94i8)
+
+- **Symptom:** Perl's op/threads.t crashed now and then; ten threads that each
+  `require IO` crashed 17 times in 25, at addresses of their own heap.
+- **Not it:** the threads' stacks (128 KB with musl): with 2 MB the same.
+- **Diagnosis:** a SIGSEGV handler that names the place: malloc's memory, in
+  several threads at once, while one was in `dlopen`.
+- **Cause:** `mmap` of a file with MAP_FIXED, each segment of a library,
+  unmapped the range and then asked pagerd for it: between the two the kernel
+  gave it to another thread's `mmap`. Also two threads mapping files at once
+  took the same place in `pmaps`.
+- **Fix:** the range is made reserved in one call of the kernel's, so it is
+  never free, and a region of the pager's takes a range that is all reserved.
+  The places in `pmaps` are taken by compare-and-swap. 0 crashes in 50.
+- **Checked:** tests/dyn's `fixed_race`: four threads use their memory while a
+  file is mapped 400 times in one place, four seconds at most. (400 took over
+  four minutes on the i386's one processor and looked like a deadlock: each
+  message to pagerd waits for the four busy threads' turns, 0.7 s a mapping.)
+- **Lesson:** "unmap, then map there" is two steps for the other threads too.
+
+## 2026-12-29 — What Perl's own tests said of libmynos (mynos-7wqy.51)
+
+Perl 5.44 built in MyNOX by pkgsrc, its suite run there: 2934 files, 1.3
+million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
+
+- `dirfd` was musl's, on a DIR of ours: a number out of our structure. `perl
+  -i` failed ("Bad file descriptor"). Ours opens the folder when asked.
+- `accept` passed over a client that had connected, written and ended: the
+  server waited for ever. It is a connection, its bytes there (tmpfs keeps a
+  gone program's named pipes five seconds).
+- `ftruncate` of a file opened to append: EINVAL. `listen` with port 0:
+  EINVAL, now a free port of 49152 to 65535. An orphan's `getppid` 0, now 1.
+  Socket options taken and not said back; SO_DOMAIN, SO_PROTOCOL,
+  SO_ACCEPTCONN.
+- `clock_getres` was musl's, a call the kernel has not: Python's `asyncio` did
+  not start (mynos-7wqy.54). A millisecond, the kernel's tick.
+- An orphan's parent being 1, tests/dyn's `orphan`, which waited for 0, took
+  its whole limit, ten seconds more, and passed: seen only by comparing times.
+- **Lesson:** a big program's own suite is a test suite for the system: it
+  asks what nobody here thought to.
+
+## 2026-12-29 — "No such call" where a program expects "not here" (mynos-7wqy.55, .54)
+
+- **Symptom:** pkgsrc's setuptools did not install in MyNOX: "Function not
+  implemented" on a file that was there. Then, the same: Python's
+  `shutil.copy2`, any copy of a file with its times, the published python313's
+  too. And `asyncio` could not read what a child process writes: "Not a tty".
+- **Cause:** `listxattr` was musl's, a call the kernel has not: ENOSYS. Python,
+  as other programs, passes over ENOTSUP, no attributes on this file system,
+  and takes the rest for a failure. `ioctl(FIONBIO)`, by which Python makes a
+  descriptor not wait, was known on sockets only.
+- **Fix:** the twelve calls of extended attributes in libmynos: ENOTSUP for a
+  file that is there, its own error for one that is not. FIONBIO on any
+  descriptor is `fcntl`'s O_NONBLOCK. tests/posix.
+- **Lesson:** a call that is missing is an interface too: programs have a way
+  round "not supported here", seldom round "no such call". python-check.py had
+  tried a dozen modules and copied no file.
+
+## 2026-12-29 — A close made by number closed nothing (mynos-7wqy.56)
+
+- **Symptom:** CMake, built inside MyNOX, stopped for ever at the first program
+  it started; the program had run and ended.
+- **Diagnosis:** a C program that waits for a child as libuv does was well in
+  every variant. libuv itself was not: its calls written down one by one, by
+  functions of the same names in the program, had a `pipe2` and no `close`. It
+  waits for the end of a pipe that it still holds open itself.
+- **Cause:** libuv closes with `syscall(SYS_close, fd)`. The descriptors are
+  libmynos's; the kernel, asked directly, knows none and says so, and libuv
+  does not look.
+- **Fix:** `syscall` is libmynos's: the calls about descriptors and files go to
+  its own functions, the rest to the kernel. tests/posix.
+- **Lesson:** where the library is the system, every door to the kernel is
+  part of the library.

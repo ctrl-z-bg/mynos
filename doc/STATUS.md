@@ -6067,6 +6067,24 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-29** — pkgsrc's Python is 3.13.15nb1: `sys.platform` is `linux`, not `linux2` (mynos-7wqy.53; `ports/pkgsrc/pkgsrc.patch`).
   Installed from the public index and upgraded with `pkg upgrade` on MyNOS (FAT); its modules tried before and after, the same.
   Still missing in libmynos, found by it: `clock_getres` (so `asyncio` does not start) and `sem_open`'s `/dev/shm` (`multiprocessing.Pool`).
+- **2026-12-29** — `hwsupport` (mynos-ypwd; doc/decisions/hwsupport.md): which of this machine's hardware MyNOS supports,
+  partly or not, by kind, each driver running this boot or not; the Hardware window from Settings. Its table,
+  `system/hwsupport.txt` (`/share/hwsupport.txt`, about 190 lines): **a new driver changes its lines there in the same
+  change**. hwinfo writes `/tmp/hwinfo/pci.txt` at every boot; sound/1's `card` (the codecs) and acpi/1's `parts` are new.
 - **2026-12-29** — pkgsrc builds packages inside MyNOX on x86-64 (mynos-7wqy.51): its bootstrap, then Perl 5.44, Python 3.13 and
   Emacs 30.2 without X, which runs, edits, compiles its Lisp and starts programs. `ports/pkgsrc/native-tree.sh`, `mk.conf.native`;
   the steps in doc/guides/pkgsrc.md, 9. Not published yet. Emacs with X: being built.
+- **2026-12-29** — displayd: the pointer over a window with the whole screen, and in the second user's
+  session, was at a quarter of its place since the zoom in quarters (mynos-69ff.4: one division left in
+  whole factors). Corrected; a small window zoomed to the whole screen goes past 4x again (an emulator's
+  on a large screen). tests/viewer follows the quarters.
+- **2026-12-29** — a server bound to 127.0.0.1 is reached from this machine only (mynos-v4my: from the network too, before):
+  net/1's `listen_at`, `udp_bind_at`. A library loaded by a thread no longer takes another thread's memory (mynos-94i8: a file
+  mapped with MAP_FIXED left its range free for a moment). And what Perl's own test suite, run in MyNOX, found in libmynos:
+  `dirfd`, `accept` of a client already gone, `ftruncate` on O_APPEND, `listen` on port 0, an orphan's parent (mynos-7wqy.51);
+  and `clock_getres`, without which Python's `asyncio` did not start (mynos-7wqy.54).
+- **2026-12-29** — Python's `shutil.copy2` and `asyncio`'s child processes work, the published python313's too (mynos-7wqy.55, .54):
+  extended attributes answer ENOTSUP, not ENOSYS; `ioctl(FIONBIO)` works on pipes and files. Still missing: `multiprocessing.Pool`
+  (named semaphores).
+- **2026-12-29** — `syscall(2)` with a call about descriptors or files is libmynos's (mynos-7wqy.56): programs on libuv, CMake the
+  first, waited for ever, their closes lost.

@@ -12,6 +12,9 @@
    or the headphones when plugged in), playing silence: 1 (in what, a
    line on it); 0 none; -1 found but not usable (said in what) */
 int hda_open(char * what, int len);
+/* the codecs asked by hda_open (vendor << 16 | device), the one driven
+   last: how many, at most max */
+int hda_codecs(unsigned int * out, int max);
 /* the buffer the DMA plays now (0, 1), or -1 */
 int hda_current(void);
 /* HDA_FRAMES of the mix into buffer h (the one not playing) */

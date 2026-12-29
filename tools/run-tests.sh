@@ -1449,6 +1449,46 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then
 fi
 }
 
+sec_hwsupport() {
+# hwsupport (mynos-ypwd): its table on the host (tests/hwsupport, run at
+# the build: made-up and QEMU devices classified, the repository's table
+# without faults),
+# then in a PC with virtio's disk and network card, an e1000 (no driver),
+# QEMU's xHCI with a keyboard and a mouse behind a hub, an HD Audio card,
+# its standard VGA and a pci-testdev (not in the table): each classified,
+# its driver running or not; and a table of the test's own, whose drivers
+# are not there or found nothing
+if [ -n "$pc" ] && [ -f system/ramdisk.dsk ] && [ -f system/usbd ] && [ -f tests/fat/fat16.img ]; then
+    : > "$tmp/loghw"
+    # (the host's result into the lane's log itself: QEMU's serial file
+    # begins empty)
+    cat tests/hwsupport/result.txt >> "$part" 2>/dev/null || echo "hwsupport-host: no result (make -C tests/hwsupport)" >> "$part"
+    cp $disk16 "$tmp/hwdisk.img"
+    tools/in-container.sh dev mcopy -i "$tmp/hwdisk.img" tests/hwsupport/qemu-table.txt ::/home/user/hwt.txt
+    VIRTIO=1 USB=1 NET=1 SOUNDCARD=hda SOUND="wav:$tmp/hw.wav" DISK=$tmp/hwdisk.img MEM=512 tools/run-qemu.sh "$ocamlrun" \
+        services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/loghw" \
+           -monitor "unix:$tmp/mon-hw,server,nowait" \
+           -netdev user,id=e1 -device e1000,netdev=e1 -device pci-testdev &
+    qemu=$!
+    i=0
+    while [ $i -lt 90 ] && ! { grep -aq 'mynos:/' "$tmp/loghw" && grep -aq 'netd: address' "$tmp/loghw"; } 2>/dev/null; do
+        sleep 1; i=$((i + 1))
+    done
+    sleep $((5 * slow))
+    tools/type-keys.py "$tmp/mon-hw" 'hwsupport --check; hwsupport; echo hw-end-1\n'
+    i=0; while [ $i -lt 60 ] && ! grep -aq '^hw-end-1' "$tmp/loghw"; do sleep 1; i=$((i + 1)); done
+    tools/type-keys.py "$tmp/mon-hw" 'hwsupport --all; echo hw-end-2\n'
+    i=0; while [ $i -lt 60 ] && ! grep -aq '^hw-end-2' "$tmp/loghw"; do sleep 1; i=$((i + 1)); done
+    tools/type-keys.py "$tmp/mon-hw" 'hwsupport --table /home/user/hwt.txt; echo hw-end-3\n'
+    i=0; while [ $i -lt 60 ] && ! grep -aq '^hw-end-3' "$tmp/loghw"; do sleep 1; i=$((i + 1)); done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-hw" >/dev/null || true
+    wait $qemu || true
+    cat "$tmp/loghw" >> "$part"
+fi
+}
+
 sec_usbdev() {
 # A USB device made of a script (tests/usb/fakedev.py, QEMU's usb-redir),
 # borrowed from usbd by tests/usb/usbdev after a person's yes (mynos-z9hq):
@@ -2313,7 +2353,9 @@ PY
     # seconds; the System window under it has a header where Files has its)
     waitpx 30 'px(500, 59) == 0x2D6CA2 and sum(1 for x in range(52, 212, 4) if px(x, 174) == 0x2D6CA2) > 20'; sleep 1
     mon "screendump $tmp/gui18.ppm"
-    click 100 199; sleep $((2 * slow)); click 324 201; sleep $slow; click 642 125; sleep $slow
+    # (on a PC /tmp has hwinfo's folder too, before the files: hwinfo.c)
+    aw_row=201; [ -n "$pc" ] && aw_row=223
+    click 100 199; sleep $((2 * slow)); click 324 $aw_row; sleep $slow; click 642 125; sleep $slow
     click 100 151; sleep $((2 * slow)); click 762 125; sleep $((2 * slow)); click 310 125; sleep $((2 * slow))
     mon "screendump $tmp/gui19.ppm"
     click 848 161; sleep $slow; click 400 125; sleep $slow
@@ -4069,7 +4111,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_users; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; VIRTIO= timed sec_storage; VIRTIO= timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_virtio; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_virtio; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_hwsupport ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
@@ -5316,6 +5358,39 @@ if [ "${ARCH:-i386}" != aarch64 ] && [ -f system/usbd ]; then     # OHCI (mynos-
     expect "ohcikeys-ok"
     expect "fatfs: fatfs-usb0 mounted at /mnt/usb0"
     expect "ohci-stick-read-0"
+fi
+if [ -n "$pc" ] && [ -f system/usbd ]; then                       # hwsupport (mynos-ypwd)
+    of c
+    expect "hwsupport-host: "
+    if grep -aq '^hwsupport-host: [0-9]* lines, 0 failed' "$log"; then echo "ok    hwsupport: the table on the host"
+    else bad "hwsupport: the table on the host (tests/hwsupport: make test)"; fi
+    expect "/share/hwsupport.txt: "
+    expect "lines, no faults"
+    if grep -aEq '^hwsupport: [0-9]+ supported, [0-9]+ partial, [0-9]+ unsupported \(1 not in the table\); [0-9]+ internal not shown' "$log"
+    then echo "ok    hwsupport: the summary line (one device not in the table)"
+    else bad "hwsupport: the summary line (one device not in the table)"; fi
+    expect "1af4:1000  supported: Virtio network card"
+    expect "1af4:1001  supported: Virtio block device"
+    expect "driver: netd running"
+    expect "driver: vblkd running"
+    expect "1234:1111  supported: QEMU's standard VGA"
+    expect "driver: displayd running"
+    expect "8086:100e  unsupported: Intel 82540EM Gigabit (e1000)"
+    expect "1b36:000d  supported: QEMU's xHCI controller"
+    expect "driver: usbd running"
+    expect "1b36:0005  unsupported (not in the table): Device of no class"
+    expect "not in the table: report it, with its ids"
+    expect "0627:0001  supported: "
+    expect "partial: HD Audio controller"
+    expect "supported: QEMU's HD Audio codec"
+    expect "soundd drives it"
+    expect "* displayd: "
+    expect "* eth0: the card virtio, up"
+    expect "* vblk0 (vblkd)"
+    expect "8086:1237  internal: QEMU's i440FX host bridge"
+    [ "${ARCH:-i386}" = x86_64 ] && expect "supported: Power button (ACPI's fixed one)"
+    expect "but: nosuchd: not a service of this system"
+    expect "but: athd found nothing it drives: see service log athd"
 fi
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's device, borrowed (mynos-z9hq)
     for n in 1 ${pc:+2 3}; do

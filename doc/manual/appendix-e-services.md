@@ -763,6 +763,8 @@ not connected. Protocol **net/1**
 | 24 | `peers` | `socket:I` | `L<pid:I>`: the processes at a connection's other end, if it is on this machine; empty: another machine's; an error once that end has closed (`vncd` and `httpd`'s `/screen` ask it) | yes |
 | 25 | `nodelay` | `(socket:I,on:I)` | `U`: a TCP socket's small sends go at once (1), or wait for the acknowledgement of those before, to go together (0, as sockets begin). SSH and `ipcd` ask it: a call through `ipcd` took 300 ms without | |
 | 26 | `interfaces` | `U` | `L<((name:S,card:S,up:B),(mac:S,address:S,netmask:S),(gateway:S,mtu:I,(rx_bytes:F,rx_packets:F,(tx_bytes:F,tx_packets:F))))>`: the interfaces, `lo`, the card as `eth0`, `wg0` when up; each one's card, whether it is up, MAC, address, netmask, gateway, MTU, and the bytes and packets in and out since netd started (`lo`'s 0). libmynos's `SIOCGIF*` ioctls and procfs's `/proc/net/dev` and `route` are made of it (`ifconfig`, `route`: mynos-7wqy.16) | safe |
+| 27 | `listen_at` | `(address:S,port:I)` | `I`: `listen`, reached at one of this machine's addresses only (127.0.0.1: from this machine): C's `bind` with an address. A port is one listener's at an address: 0.0.0.0 is all of them | |
+| 28 | `udp_bind_at` | `(address:S,port:I)`, 0 any | `I`: `udp_bind`, the same | |
 
 - *One thread runs lwIP* (its raw API, `NO_SYS`): the main loop, which
   wakes on a request, an interrupt or every 100 ms. A listener thread

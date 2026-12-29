@@ -65,6 +65,12 @@ type _ request =
       (** [period]: a low-latency stream both ways (sound.md's 9): its number, the
           card's rate, the round trip in frames; its rings follow as a shared
           message, and the connection stays (C programs: mynos_sound.h) *)
+  | Card : (string * string * (int * int * bool) list) request
+      (** the card's name ({!Devices}'s; [""]: none), what was set up on it
+          as the log says it, and an HD Audio controller's codecs that were
+          asked (vendor and device: [0x10ec, 0x0269]), the one driven [true]
+          (hwsupport). A soundd older than 2026-12-29 answers ["unknown
+          request"]. *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -94,6 +100,9 @@ val devices : ?sound:t -> unit -> (string * int) list * string * string
 (** The devices that play and record (the card's, USB ones'): each one's
     name and what it does: [1] plays, [2] records, [4] the output now, [8]
     the input now; then the input and the output preferred ([""]: none). *)
+
+val card : ?sound:t -> unit -> string * string * (int * int * bool) list
+(** {!Card}. *)
 
 val prefer : ?sound:t -> input:string -> output:string -> unit -> unit
 (** The input and the output to use, by {!devices}'s names ([""]: the last

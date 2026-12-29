@@ -1,0 +1,235 @@
+# hwsupport's table: which hardware MyNOS drives, and how well
+# (hwsupport/table.ml reads it; doc/decisions/hwsupport.md). On every
+# image as /share/hwsupport.txt. A new driver, or one that drives more,
+# changes its lines here in the same change.
+#
+#   BUS MATCH KIND STATUS DRIVERS NAME | NOTE
+#
+# BUS     pci, usb, hda (an HD Audio codec), acpi (a _HID)
+# MATCH   VVVV:DDDD, VVVV:DDDD-EEEE, VVVV:* (hexadecimal), each perhaps
+#         /CC[.SS[.PP]] (of that class too); CC[.SS[.PP]] a class alone
+#         (USB: class, subclass, protocol); acpi: the _HID
+# KIND    display network wifi storage sound usb input power other
+# STATUS  supported; partial (works, with limits the note says);
+#         unsupported (known, no driver: why, or the bead that plans it);
+#         internal (needs no driver: shown with hwsupport --all);
+#         unknown (a class's name only: what only it matches is "not in
+#         the table", for the owner to report)
+# DRIVERS the services that drive it, apart by commas; "-" none
+#
+# The most precise line wins: a device, a range (the narrowest), a
+# vendor, then a class of more parts. Ids of devices, never a machine's
+# serials or addresses.
+
+# ---- PCI classes: the names, and what any device of a class gets ----
+pci 00       other    unknown     -        Device of no class
+pci ff       other    unknown     -        Device of no class
+pci 01       storage  unknown     -        Mass storage controller
+pci 01.00    storage  unknown     -        SCSI controller
+pci 01.01    storage  partial     ata      IDE controller | ata: the disks on the legacy ports (0x1F0, 0x170), PIO, 28-bit LBA; no DMA, no CD drives
+pci 01.04    storage  unknown     -        RAID controller
+pci 01.05    storage  unknown     -        ATA controller (ADMA)
+pci 01.06    storage  unknown     -        SATA controller
+pci 01.06.01 storage  partial     ahcid    SATA controller (AHCI) | ahcid: the first port's disk, polled; read only unless /etc/drivers/ahciwrite names it; GPT: mynos-gx3x.4
+pci 01.07    storage  unknown     -        SAS controller
+pci 01.08    storage  unsupported -        NVMe controller | no NVMe driver yet
+pci 01.80    storage  unknown     -        Storage controller
+pci 02       network  unknown     -        Network controller
+pci 02.00    network  unknown     -        Ethernet controller
+pci 02.80    wifi     unknown     -        Network controller (Wi-Fi)
+pci 03       display  unknown     -        Display controller
+pci 03.00    display  partial     displayd VGA-compatible controller | the firmware's (or GRUB's) framebuffer at its mode, displayd composing; no driver of its own for this model
+pci 03.80    display  unknown     -        Display controller
+pci 04       sound    unknown     -        Multimedia controller
+pci 04.00    other    unknown     -        Video device
+pci 04.01    sound    unsupported -        Audio device (AC'97) | no AC'97 driver
+pci 04.03    sound    partial     soundd   HD Audio controller | soundd: the first controller with an analog codec, to the speaker and the headphones (the jack sensed); no recording, no HDMI sound: mynos-gx3x.13
+pci 05       other    internal    -        Memory controller
+pci 06       other    internal    -        Bridge
+pci 06.00    other    internal    -        Host bridge
+pci 06.01    other    internal    -        ISA bridge (LPC)
+pci 06.04    other    internal    -        PCI bridge
+pci 06.80    other    internal    -        Bridge
+pci 07       other    unknown     -        Communication controller
+pci 07.00    other    unsupported -        Serial port controller | no driver for a PCI serial card (the PC's own COM ports are the kernel's)
+pci 08       other    unknown     -        System peripheral
+pci 08.00    other    internal    -        Interrupt controller
+pci 08.01    other    internal    -        DMA controller
+pci 08.02    other    internal    -        Timer
+pci 08.03    other    internal    -        Real-time clock
+pci 08.05    storage  unsupported -        SD card reader (SDHCI) | no driver for a PC's SD host yet (sdhcid drives a Raspberry Pi's): a USB card reader works (umsd): mynos-xguh
+pci 09       input    unknown     -        Input device controller
+pci 0b       other    internal    -        Processor
+pci 0c       other    unknown     -        Serial bus controller
+pci 0c.00    other    unsupported -        FireWire (IEEE 1394) controller | no driver
+pci 0c.03    usb      unknown     -        USB controller
+pci 0c.03.00 usb      unsupported -        USB 1.1 controller (UHCI) | no UHCI driver: a keyboard or mouse that its EHCI hands it does not work: mynos-r9g1
+pci 0c.03.10 usb      supported   usbd     USB 1.1 controller (OHCI) | usbd: keyboards, mice, drives through EHCI's companion or alone; no isochronous transfers (no USB sound or cameras on it): mynos-gnfg
+pci 0c.03.20 usb      supported   usbd     USB 2.0 controller (EHCI) | usbd: high-speed devices, isochronous streams (mynos-3a9g.116.3.1.1); full-speed devices behind a hub not yet; low and full speed go to its companion
+pci 0c.03.30 usb      supported   usbd     USB 3 controller (xHCI) | usbd: keyboards, mice, USB 2 hubs, drives, sound, cameras, devices plugged in later; USB 3 hubs not yet: mynos-gx3x.2
+pci 0c.03.fe usb      internal    -        USB device (not a controller)
+pci 0c.05    other    internal    -        SMBus controller
+pci 0c.80    other    unknown     -        Serial bus controller
+pci 0d       other    unknown     -        Wireless controller
+pci 0d.11    other    unsupported -        Bluetooth controller | no Bluetooth driver: mynos-x2pf
+pci 10       other    unknown     -        Encryption controller
+pci 11       other    unknown     -        Signal processing controller
+pci 12       other    unknown     -        Processing accelerator
+pci 13       other    unknown     -        Instrumentation
+
+# ---- QEMU's devices ----
+pci 1234:1111 display supported   displayd QEMU's standard VGA (Bochs display) | displayd sets its modes (1024x768, or the size asked)
+pci 1af4:1000 network supported   netd     Virtio network card | netd: 32 receive and 16 send buffers, its interrupt; no checksum offload
+pci 1af4:1041 network supported   netd     Virtio network card | netd: 32 receive and 16 send buffers, its interrupt; no checksum offload
+pci 1af4:1001 storage supported   vblkd    Virtio block device | vblkd: the block service vblk0
+pci 1af4:1042 storage supported   vblkd    Virtio block device | vblkd: the block service vblk0
+pci 1af4:1050 display supported   displayd Virtio GPU | its framebuffer, displayd composing; no 3D
+pci 1af4:1052 input   supported   consoled,displayd Virtio input device (keyboard, tablet, mouse) | consoled the keyboard, displayd the pointer
+pci 1af4:1059 sound   supported   soundd   Virtio sound card | soundd: playing and recording
+pci 1af4:*    other   unsupported -        Virtio device | MyNOS drives virtio's network, block, GPU, input and sound devices only
+pci 8086:1237 other   internal    -        QEMU's i440FX host bridge
+pci 8086:7000 other   internal    -        QEMU's PIIX3 ISA bridge
+pci 8086:7010 storage partial     ata      QEMU's PIIX3 IDE controller | ata: the disks on the legacy ports, PIO, 28-bit LBA; no DMA, no CD drives
+pci 8086:7113 other   internal    -        QEMU's PIIX4 power management
+pci 8086:29c0 other   internal    -        QEMU's Q35 host bridge
+pci 8086:2918 other   internal    -        QEMU's ICH9 LPC bridge
+pci 8086:2930 other   internal    -        QEMU's ICH9 SMBus controller
+pci 1b36:000d usb     supported   usbd     QEMU's xHCI controller | usbd: keyboards, mice, USB 2 hubs, drives, sound, cameras, devices plugged in later; USB 3 hubs not yet: mynos-gx3x.2
+pci 8086:100e network unsupported -        Intel 82540EM Gigabit (e1000) | no e1000 driver: netd drives virtio, the RTL8111/8168 and RTL810x, an NE2000 (QEMU: virtio-net-pci)
+pci 8086:10d3 network unsupported -        Intel 82574L Gigabit (e1000e) | no e1000e driver: netd drives virtio, the RTL8111/8168 and RTL810x, an NE2000
+pci 15ad:0405 display partial     displayd VMware SVGA II | the firmware's framebuffer only (no driver of its own)
+pci 1013:00b8 display unsupported -        Cirrus CLGD 54xx | no driver (QEMU: -vga std or virtio)
+
+# ---- display ----
+pci 1002:9802-980a/03 display partial displayd,gpud AMD Radeon HD 6250/6290/6310/6320 (Palm) | the panel's own mode, all restored at the end; GPU copies, 3D blits, colour conversion, H.264 decode with the uvd switch (gpud); its cursor only with radeoncursor; no interrupts yet, windows not by the GPU: mynos-6hp8, mynos-rawl.3, mynos-rawl.4
+pci 1002:*/03  display partial    displayd AMD Radeon | the firmware's framebuffer only: displayd's radeon drives the Palm (9802-980A) alone
+pci 1002:1314 sound   unsupported -        AMD Wrestler HDMI audio | HDMI sound on a PC: not yet (soundd plays on the analog codec)
+pci 8086:0152 display partial     displayd,gpud Intel HD Graphics 2500 (Ivy Bridge) | the firmware's mode; a hardware cursor, the backlight, flips (igfxflip), its sprite for video; GPU copies (gpud); no mode setting, no video decode: mynos-rawl.6
+pci 8086:0156 display partial     displayd,gpud Intel HD Graphics 2500 (Ivy Bridge) | the firmware's mode; a hardware cursor, the backlight, flips (igfxflip), its sprite for video; GPU copies (gpud); no mode setting, no video decode: mynos-rawl.6
+pci 8086:015a display partial     displayd,gpud Intel HD Graphics (Ivy Bridge) | the firmware's mode; a hardware cursor, the backlight, flips (igfxflip), its sprite for video; GPU copies (gpud); no mode setting, no video decode: mynos-rawl.6
+pci 8086:0162 display partial     displayd,gpud Intel HD Graphics 4000 (Ivy Bridge) | the firmware's mode; a hardware cursor, the backlight, flips (igfxflip), its sprite for video; GPU copies (gpud); no mode setting, no video decode: mynos-rawl.6
+pci 8086:0166 display partial     displayd,gpud Intel HD Graphics 4000 (Ivy Bridge) | the firmware's mode; a hardware cursor, the backlight, flips (igfxflip), its sprite for video; GPU copies (gpud); no mode setting, no video decode: mynos-rawl.6
+pci 8086:016a display partial     displayd,gpud Intel HD Graphics P4000 (Ivy Bridge) | the firmware's mode; a hardware cursor, the backlight, flips (igfxflip), its sprite for video; GPU copies (gpud); no mode setting, no video decode: mynos-rawl.6
+pci 8086:3184-3185/03 display partial displayd,gpud Intel UHD Graphics 600/605 (Gemini Lake) | the firmware's mode; a hardware cursor, the backlight, flips (igfxflip), NV12 video planes; GPU copies (gpud); no mode setting, no video decode: mynos-gx3x.10, mynos-rawl.6
+pci 8086:5a84-5a85/03 display partial displayd,gpud Intel HD Graphics 500/505 (Apollo Lake) | the firmware's mode; a hardware cursor, the backlight, flips (igfxflip); no NV12 planes; GPU copies (gpud); no mode setting: mynos-gx3x.10
+pci 8086:1900-19ff/03 display partial displayd,gpud Intel HD Graphics (Skylake) | the firmware's mode; a hardware cursor, the backlight, flips (igfxflip); untried; no mode setting: mynos-gx3x.10
+pci 8086:5900-59ff/03 display partial displayd,gpud Intel HD Graphics (Kaby Lake) | the firmware's mode; a hardware cursor, the backlight, flips; NV12 planes with igfxvideo, untried; no mode setting: mynos-gx3x.10
+pci 8086:3e00-3eff/03 display partial displayd,gpud Intel UHD Graphics (Coffee Lake) | the firmware's mode; a hardware cursor, the backlight, flips; untried; no mode setting: mynos-gx3x.10
+pci 8086:9b00-9bff/03 display partial displayd,gpud Intel UHD Graphics (Comet Lake) | the firmware's mode; a hardware cursor, the backlight, flips; untried; no mode setting: mynos-gx3x.10
+pci 8086:27ae display partial     displayd Intel GMA 950 | GRUB's framebuffer at its mode; no driver of its own
+pci 8086:27a6 display internal    -        Intel GMA 950 (its second function)
+pci 8086:*/03 display partial     displayd Intel graphics | the firmware's framebuffer only; displayd's igfx drives Ivy Bridge and Gen9 (Skylake to Comet Lake, Apollo and Gemini Lake); Gen11/12: mynos-pdj9
+pci 10de:*/03 display partial     displayd NVIDIA graphics | the firmware's framebuffer only; nvdisp reads its display engine and changes nothing: mynos-8l8z
+
+# ---- network ----
+pci 10ec:8168 network supported   netd     Realtek RTL8111/8168 Gigabit Ethernet | netd: polled; the RTL8168E-VL set up as Linux's r8169 does, other versions a generic start (said in the log); no firmware patch: mynos-nc3g
+pci 10ec:8161 network supported   netd     Realtek RTL8111/8168 Gigabit Ethernet | netd: polled; the RTL8168E-VL set up as Linux's r8169 does, other versions a generic start (said in the log); no firmware patch: mynos-nc3g
+pci 10ec:8136 network supported   netd     Realtek RTL810x Fast Ethernet | netd: polled, 100 Mb/s
+pci 10ec:8169 network unsupported -        Realtek RTL8169 Gigabit Ethernet | no driver: netd drives the RTL8111/8168 and RTL810x
+pci 10ec:8125 network unsupported -        Realtek RTL8125 2.5G Ethernet | no driver: netd drives the RTL8111/8168 and RTL810x
+pci 10ec:8029 network unsupported -        Realtek RTL8029 (a PCI NE2000) | no driver: netd's NE2000 is the ISA card (QEMU's ne2k_isa)
+pci 14e4:16b5 network unsupported -        Broadcom NetLink BCM57785 Gigabit Ethernet | no tg3 driver yet: mynos-vta5
+pci 14e4:16bc storage unsupported -        Broadcom BCM57785 SD card reader | no driver for a PC's SD host yet: mynos-xguh
+pci 14e4:16be-16bf storage unsupported - Broadcom BCM57785 memory card reader (MS, xD) | no driver
+pci 11ab:4354 network unsupported -        Marvell Yukon 88E8040 Fast Ethernet | no driver yet (msk): mynos-8h8o
+
+# ---- Wi-Fi (netd's card, through wifi/1) ----
+pci 168c:0032 wifi    supported   athd     Qualcomm Atheros AR9485 | athd: scan, WPA2-PSK, 802.11n at 20 MHz, CCMP in the chip; no 40 MHz, no power save: mynos-u03m
+pci 168c:0030 wifi    partial     athd     Qualcomm Atheros AR9300 | athd's AR9003 family, untried: mynos-u03m
+pci 168c:0033 wifi    partial     athd     Qualcomm Atheros AR9580 | athd's AR9003 family, untried: mynos-u03m
+pci 168c:0034 wifi    partial     athd     Qualcomm Atheros AR9462 | athd's AR9003 family, untried: mynos-u03m
+pci 168c:0036 wifi    partial     athd     Qualcomm Atheros AR9565 | athd's AR9003 family, untried: mynos-u03m
+pci 168c:0037 wifi    partial     athd     Qualcomm Atheros AR1111 | athd's AR9003 family, untried: mynos-u03m
+pci 168c:001c wifi    supported   ath5kd   Atheros AR242x/AR542x (AR5007EG) | ath5kd: scan, WPA2-PSK (CCMP on the host), 802.11g rates; no power save: mynos-4gob
+pci 168c:001d wifi    partial     ath5kd   Atheros AR2417 | ath5kd, untried: mynos-4gob
+pci 168c:*/02 wifi    unsupported -        Atheros Wi-Fi | a family MyNOS has no driver for (athd: AR9003; ath5kd: AR242x, AR2417)
+pci 8086:3165-3166 wifi partial   iwmd     Intel Dual Band Wireless-AC 3165 | iwmd: its firmware (iwlwifi-7265D-29.ucode) from /usr/local/firmware/wifi; scan; joining with WPA2 in progress: mynos-gx3x.8
+pci 8086:*/02.80 wifi unsupported -        Intel Wi-Fi | iwmd drives the Wireless-AC 3165 only
+pci 1814:5390 wifi    partial     rt2860d  Ralink RT5390 | rt2860d: scan, WPA2-PSK, 802.11n received; sends at legacy rates (15-17 Mb/s); its microcode from /usr/local/firmware/wifi: mynos-thk3, mynos-9a4o
+pci 1814:5392 wifi    partial     rt2860d  Ralink RT5392 | rt2860d, untried: mynos-9a4o
+pci 1814:5360-5362 wifi partial   rt2860d  Ralink RT5360/RT5362 | rt2860d, untried: mynos-9a4o
+pci 1814:539a-539f wifi partial   rt2860d  Ralink RT539x | rt2860d, untried: mynos-9a4o
+pci 1814:3290 wifi    partial     rt2860d  Ralink RT3290 | rt2860d, untried: mynos-9a4o
+pci 1814:*/02 wifi    unsupported -        Ralink Wi-Fi | rt2860d drives the RT5390/5392/5360/5362/539x and RT3290
+pci 14e4:4727 wifi    partial     brcmsd   Broadcom BCM4313 | brcmsd (Linux's brcmsmac): WPA2-PSK, legacy rates (8-11 Mb/s); its microcode from /usr/local/firmware/wifi; no 802.11n: mynos-6k1h
+pci 14e4:*/02.80 wifi unsupported -        Broadcom Wi-Fi | brcmsd drives the BCM4313 only
+
+# ---- the chipsets' parts that want a driver, or none ----
+pci 8086:1e3a other   internal    -        Intel Management Engine interface
+pci 8086:1c3a other   internal    -        Intel Management Engine interface
+pci 8086:319a other   internal    -        Intel Trusted Execution Engine interface
+pci 8086:*/07.80 other internal   -        Intel Management Engine interface
+pci 8086:318c other   internal    -        Intel Dynamic Platform and Thermal Framework
+pci 8086:31ac-31ba/11.80 input partial i2chid Intel LPSS I2C controller | i2chid: a HID touchpad or mouse on it when /etc/i2chid.conf says where (one finger); no touchscreen: mynos-gx3x.7
+pci 8086:5aac-5aba/11.80 input partial i2chid Intel LPSS I2C controller | i2chid: a HID touchpad or mouse on it when /etc/i2chid.conf says where (one finger); no touchscreen: mynos-gx3x.7
+pci 8086:31bc-31c6/11.80 other internal - Intel LPSS UART/SPI controller | no driver; nothing MyNOS uses is behind it on the machines met
+pci 8086:31ee/11.80 other internal -      Intel LPSS UART controller | no driver; nothing MyNOS uses is behind it on the machines met
+pci 10de:0aa3 other   internal    -        NVIDIA MCP79 co-processor
+pci 8086:31cc storage unsupported -        Intel Gemini Lake eMMC controller | no eMMC driver yet: a built-in eMMC disk is not seen (MyNOS starts from a stick or SATA): mynos-xguh
+pci 8086:5acc storage unsupported -        Intel Apollo Lake eMMC controller | no eMMC driver yet: a built-in eMMC disk is not seen (MyNOS starts from a stick or SATA): mynos-xguh
+
+# ---- USB: classes (CLASS.SUBCLASS.PROTOCOL of an interface) ----
+usb 00       usb      unknown     -        USB device
+usb 01       sound    unknown     -        USB audio
+usb 01.01    sound    supported   uaudiod  USB audio (microphone, speaker, headset) | uaudiod: UAC1, offered to soundd; not UAC2: mynos-7xhb
+usb 01.02    sound    internal    -        USB audio stream (its control's)
+usb 01.03    sound    unsupported -        USB MIDI | no driver yet: mynos-e35k.10
+usb 02       network  unknown     -        USB communications device
+usb 02.02    other    unsupported -        USB modem or serial (CDC ACM) | no driver
+usb 02.02.ff network  supported   ucdcd    USB Ethernet or tethering (RNDIS) | ucdcd: netd's card when it has no other
+usb 02.06    network  supported   ucdcd    USB Ethernet (CDC ECM) | ucdcd: netd's card when it has no other
+usb 02.0d    network  unsupported -        USB Ethernet (CDC NCM) | no NCM yet: mynos-gx3x.3
+usb 03       input    partial     hidpadd  USB HID device | hidpadd: joysticks and game pads; other HID devices (tablets, keys of their own) not yet; Xbox pads: mynos-e35k.7
+usb 03.01.01 input    supported   usbd     USB keyboard | usbd: its keys to consoled; media keys not yet: mynos-e35k.4
+usb 03.01.02 input    supported   usbd     USB mouse | usbd: moves and buttons; the wheel not yet: mynos-btq.8.7
+usb 05       other    unknown     -        USB physical interface device
+usb 06       other    unsupported -        USB camera (still images, PTP) | no driver
+usb 07       other    unsupported -        USB printer | no driver
+usb 08       storage  unknown     -        USB mass storage
+usb 08.06.50 storage  supported   umsd     USB drive (mass storage) | umsd: sticks, disks, card readers (Bulk-Only, 512-byte sectors), mounted at /mnt/usb0...
+usb 08.06.62 storage  internal    -        USB drive (UAS: its Bulk-Only setting is used)
+usb 09       usb      supported   usbd     USB hub | usbd: USB 2 hubs; USB 3 hubs not yet: mynos-gx3x.2
+usb 0a       network  internal    -        USB communications data (its control's)
+usb 0b       other    unsupported -        USB smart card reader | no driver
+usb 0e       other    unknown     -        USB video
+usb 0e.01    other    supported   uvcd     USB camera (video class) | uvcd: UVC 1.0/1.1, YUY2 and MJPEG, one camera at a time: mynos-3a9g.116.3.1
+usb 0e.02    other    internal    -        USB video stream (its control's)
+usb 0e.03    other    internal    -        USB video interface collection
+usb e0       other    unknown     -        USB wireless controller
+usb e0.01.01 other    unsupported -        Bluetooth adapter | no Bluetooth driver: mynos-x2pf
+usb e0.01.03 network  supported   ucdcd    USB Ethernet or tethering (RNDIS) | ucdcd: netd's card when it has no other
+usb ef.04.01 network  supported   ucdcd    USB Ethernet or tethering (RNDIS) | ucdcd: netd's card when it has no other
+usb fe       other    internal    -        USB firmware update interface (DFU)
+usb ff       other    unknown     -        Vendor-specific USB device
+# ---- USB: devices ----
+usb 0627:0001 input   supported   usbd     QEMU USB keyboard, mouse or tablet | usbd: boot keyboards and mice
+usb 0409:55aa usb     supported   usbd     USB hub (QEMU's) | usbd: USB 2 hubs
+usb 148f:5370 wifi    unsupported -        Ralink RT5370 USB Wi-Fi | no USB Wi-Fi driver yet: mynos-gx3x.9
+usb 148f:3070 wifi    unsupported -        Ralink RT3070 USB Wi-Fi | no USB Wi-Fi driver yet: mynos-gx3x.9
+usb 0e8d:7601 wifi    unsupported -        MediaTek MT7601U USB Wi-Fi | no USB Wi-Fi driver yet: mynos-gx3x.9
+usb 0bda:8179 wifi    unsupported -        Realtek RTL8188EUS USB Wi-Fi | no USB Wi-Fi driver yet: mynos-gx3x.9
+usb 0a5c:219c other   unsupported -        Broadcom BCM2070 Bluetooth | no Bluetooth driver: mynos-x2pf
+
+# ---- HD Audio codecs (vendor and device) ----
+hda 1af4:*    sound   supported   soundd   QEMU's HD Audio codec | soundd: its output
+hda 10ec:0282 sound   partial     soundd   Realtek ALC282 | soundd: the speaker and the headphones (the jack sensed); no recording: mynos-gx3x.13
+hda 10ec:0269 sound   partial     soundd   Realtek ALC269/ALC270 | soundd: the speaker and the headphones (the jack sensed); no recording; on a second controller: mynos-mol8
+hda 10ec:0268 sound   partial     soundd   Realtek ALC268 | soundd: the speaker and the headphones (the jack sensed); no recording
+hda 10ec:*    sound   partial     soundd   Realtek codec | soundd's generic setup: line out, speaker, headphones; no recording
+hda 14f1:*    sound   partial     soundd   Conexant codec | soundd's generic setup, untried; no recording
+hda 111d:*    sound   partial     soundd   IDT codec | soundd's generic setup, untried; no recording
+hda 8384:*    sound   partial     soundd   SigmaTel codec | soundd's generic setup, untried; no recording
+hda 11d4:*    sound   partial     soundd   Analog Devices codec | soundd's generic setup, untried; no recording
+hda 1106:*    sound   partial     soundd   VIA codec | soundd's generic setup, untried; no recording
+hda 1002:aa01 sound   unsupported -        AMD HDMI codec | HDMI sound on a PC: not yet
+hda 1002:*    sound   unsupported -        AMD HDMI codec | HDMI sound on a PC: not yet
+hda 8086:2800-28ff sound unsupported -     Intel HDMI codec | HDMI sound on a PC: not yet
+hda 10de:*    sound   unsupported -        NVIDIA HDMI codec | HDMI sound on a PC: not yet
+
+# ---- ACPI's parts (acpid) ----
+acpi PNP0C0A  power   supported   acpid    Battery | its charge and state every 15 s, in the top bar; shut down when critical
+acpi ACPI0003 power   supported   acpid    AC adapter | on the mains or not, in the top bar
+acpi PNP0C0D  power   supported   acpid    Lid | closed: the screen off; open: on again; no suspend
+acpi PNP0C0C  power   supported   acpid    Power button | shuts the machine down
+acpi FIXED    power   supported   acpid    Power button (ACPI's fixed one) | shuts the machine down
+acpi PNP0C09  power   supported   acpid    Embedded controller | its events served (the battery's, the brightness keys)

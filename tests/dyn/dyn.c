@@ -148,6 +148,41 @@ static volatile int link_go;
 static void * link_later(void * a) { (void)a; while (!link_go) usleep(1000); return (void *)(long)through_link(); }
 static void * link_and_more(void * c) { return (void *)(long)(through_link() && ((int (*)(void))c)() == 101); }
 
+/* fixed_race's threads: memory of their own, written, looked at, left */
+static volatile int race_over, race_bad;
+static void * own_memory(void * v)
+{
+  unsigned char tag = (unsigned char)(long)v;
+  while (!race_over) {
+    unsigned char * m = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int i;
+    if (m == MAP_FAILED) { race_bad = 2; break; }
+    memset(m, tag, 65536);
+    for (i = 0; i < 65536; i += 4096) if (m[i] != tag || m[i + 4095] != tag) race_bad = 3;
+    munmap(m, 65536);
+  }
+  return NULL;
+}
+
+static int fixed_race(void)
+{
+  pthread_t t[4];
+  char * at = mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  int fd = open("/lib/libc.mynos.2.so", O_RDONLY), i;
+  time_t end = time(NULL) + 4;
+  if (at == MAP_FAILED || fd < 0) return 4;
+  for (i = 0; i < 4; i++) pthread_create(&t[i], NULL, own_memory, (void *)(long)(i + 1));
+  /* (four seconds at most: on one processor each mapping waits for the four
+     threads' turns at every message to pagerd, 0.7 s, and the first shows it) */
+  for (i = 0; i < 400 && !race_bad && time(NULL) < end; i++) {
+    char * m = mmap(at, 65536, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, (i & 1) * 4096);
+    if (m != at || (!(i & 1) && memcmp(m, "\177ELF", 4))) { race_bad = 5; break; }
+  }
+  race_over = 1;
+  for (i = 0; i < 4; i++) pthread_join(t[i], NULL);
+  return race_bad;
+}
+
 int main(int argc, char ** argv)
 {
   char b[64];
@@ -329,6 +364,16 @@ int main(int argc, char ** argv)
       if (posix_spawn(&pid, a3[0], NULL, NULL, a3, NULL) == 0) waitpid(pid, &st2, 0);
       check("the process's signals, a flood, 8 s (thsig kill)", WIFEXITED(st2) && WEXITSTATUS(st2) == 0);
     }
+  }
+  {
+    /* a file mapped where something is (MAP_FIXED: a library's segments),
+       while other threads take and leave memory: nobody is given that range
+       for a moment (mynos-7wqy.51: Perl's threads loading IO.so together). In
+       a child: before, it was killed */
+    int st2 = -1, pid;
+    if ((pid = fork()) == 0) _exit(fixed_race());
+    waitpid(pid, &st2, 0);
+    check("a file mapped in place, other threads' memory whole", WIFEXITED(st2) && WEXITSTATUS(st2) == 0);
   }
   printf(failed ? "dyn: %d checks FAILED\n" : "dyn: all checks passed\n", failed);
   return failed != 0;

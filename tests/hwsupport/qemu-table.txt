@@ -1,0 +1,5 @@
+# a table for sec_hwsupport (tools/run-tests.sh): QEMU's display given to
+# a service that is not there, its e1000 to a driver that found nothing
+pci 1234:1111 display supported nosuchd A display of no service
+pci 8086:100e network partial athd An e1000 given to athd
+pci 03 display unknown - Display controller

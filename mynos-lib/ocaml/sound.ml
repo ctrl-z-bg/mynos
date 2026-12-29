@@ -30,6 +30,7 @@ type _ request =
   | Duplex : int -> (int * int * int) request
   | Devices : ((string * int) list * string * string) request
   | Prefer : string * string -> unit request
+  | Card : (string * string * (int * int * bool) list) request
 
 let stream_f = Wire.(field "stream" int)
 let info_codec = Wire.(pair (field "rate" int) (field "channels" int))
@@ -47,6 +48,9 @@ let devices_codec =
   Wire.(triple (field "devices" (list (pair (field "name" string) (field "does" int))))
           (field "input" string) (field "output" string))
 let prefer_args = Wire.(pair (field "input" string) (field "output" string))
+let card_codec =
+  Wire.(triple (field "name" string) (field "what" string)
+          (field "codecs" (list (triple (field "vendor" int) (field "device" int) (field "driven" bool)))))
 let read_codec = Wire.(pair (field "samples" string) (field "lost" int))
 let source_args = Wire.(triple (field "rate" int) (field "channels" int) (field "frames" int))
 let source_f = Wire.(field "source" int)
@@ -164,7 +168,13 @@ module Protocol = struct
         "The input and the output preferred, by name (devices's; \"\": the last offered, as \
          before; one not there: the same): the output followed at once, the input from the \
          next recording or duplex stream."
-        prefer_args Wire.unit ]
+        prefer_args Wire.unit;
+      request ~safe:true 28 "card"
+        "The card: its name (devices's), what was set up on it as the log says it (\"HD Audio, \
+         codec 10ec:0269: speaker 14 (DAC 02)\"), and an HD Audio controller's codecs that were \
+         asked, their vendor and device (0x10ec, 0x0269), and whether it is the one driven \
+         (hwsupport)."
+        Wire.unit card_codec ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -200,6 +210,7 @@ module Protocol = struct
     | Duplex p -> case 25; Wire.write w period_f p
     | Devices -> case 26
     | Prefer (i, o) -> case 27; Wire.write w prefer_args (i, o)
+    | Card -> case 28
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -231,6 +242,7 @@ module Protocol = struct
     | 25 -> Request (Duplex (Wire.read r period_f))
     | 26 -> Request Devices
     | 27 -> let i, o = Wire.read r prefer_args in Request (Prefer (i, o))
+    | 28 -> Request Card
     | n -> raise (Wire.Error (Printf.sprintf "sound: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -262,6 +274,7 @@ module Protocol = struct
     | Duplex _ -> duplex_codec
     | Devices -> devices_codec
     | Prefer _ -> Wire.unit
+    | Card -> card_codec
 end
 
 module I = Ipc.Make (Protocol)
@@ -290,6 +303,7 @@ let volume ?sound level = call (get sound) (Volume level)
 let input_volume ?sound level = call (get sound) (Input_volume level)
 let devices ?sound () = call (get sound) Devices
 let prefer ?sound ~input ~output () = call (get sound) (Prefer (input, output))
+let card ?sound () = call (get sound) Card
 
 type stream = { sound : t; id : int }
 
