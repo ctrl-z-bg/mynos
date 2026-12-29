@@ -286,6 +286,11 @@ tools/ext2-disk.py card old.img new.img        # MB after it: another size
 `tools/ext2-disk.py make disk.img 256` makes a disk for QEMU
 (`DISK=disk.img`). These commands need e2fsprogs, dosfstools and mtools.
 
+**C and C++ inside MyNOS.** `pkg install gcc`: GCC 14.2 (`gcc`, `g++`) and
+GNU binutils, with the C headers and the C++ library, for the three
+processors; `gcc -O2 prog.c -o prog`, from `sh` or from MyNOX. Its recipe is
+`ports/gcc`.
+
 **Native OCaml.** The dev-aarch64 container has a cross `ocamlopt`
 (`MYNOS_OCAMLOPT`): the build makes `mynos.cmxa`, `nums.cmxa` and their
 stubs (`mynos-runtime/libmynosrt.a`), and `tools/ocamlopt-mynos.sh`

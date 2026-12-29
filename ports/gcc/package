@@ -1,0 +1,17 @@
+# GCC and GNU binutils for MyNOS, as a native package (mynos-7wqy.49):
+# ports/gcc/build.sh ARCH's folder, which finds its files beside itself: in
+# /usr/local/pkg/gcc once installed. Its sources go beside it in the release,
+# as one archive (ports/gcc/sources.sh). No cc: in MyNOX that is tcc.
+# Built: ports/gcc/build.sh, then tools/pkg-build-native.sh OUT ports/gcc/package.
+NAME=gcc
+VERSION=14.2.0
+REVISION=1
+DESCRIPTION='The GNU C and C++ compilers (gcc, g++) with the GNU assembler, linker and binutils, to compile C and C++ programs on MyNOS; C11, C17, C++17, C++20 and later, the standard library, threads and exceptions'
+CATEGORY=programming
+LICENSE='GCC, GNU binutils: GPL-3.0-or-later; libgcc, libstdc++: GPL-3.0-or-later WITH GCC-exception-3.1; GMP, MPFR, MPC: LGPL-3.0-or-later; musl: MIT; MyNOS libraries: LGPL-2.1-only WITH OCaml-LGPL-linking-exception'
+ARCHS='x86_64 i386 aarch64'
+TREES='build/gcc-$ARCH/root/usr/local/gcc:.'
+BINARIES='gcc:bin/gcc g++:bin/g++ cpp:bin/cpp as:bin/as ld:bin/ld ar:bin/ar nm:bin/nm ranlib:bin/ranlib strip:bin/strip objdump:bin/objdump objcopy:bin/objcopy readelf:bin/readelf size:bin/size strings:bin/strings addr2line:bin/addr2line c++filt:bin/c++filt gcov:bin/gcov'
+DOC=ports/gcc/README.md
+MIN_MYNOS=${GCC_MIN_MYNOS:-}      # (set when it is published: make -j's pselect, the #!! commands)
+SOURCE="$(ports/gcc/sources.sh text)"

@@ -135,7 +135,12 @@ type ir_picker = { ieid : int; mutable iq : string; mutable isel : int; mutable 
 
 (* ---- the export box's settings (kept from one opening to the next) ---- *)
 type export = {
-  mutable fmt : int;                 (* 0 WAV 24 bits, 1 WAV 16 bits (dithered), 2 WAV floats, 3 MP3 *)
+  mutable fmt : int;                 (* render_formats': 0 WAV, 1 MP3 *)
+  mutable depth : int;               (* a WAV's: render_depths' *)
+  mutable mp3q : int;                (* an MP3's: render_mp3q's *)
+  mutable rate_i : int;              (* render_rates': 0 the project's *)
+  mutable what : int;                (* 0 the selection (or the song), 1 regions *)
+  mutable fname : string;            (* the selection's file, its name without the extension *)
   mutable dir : string;
   mutable numbered : bool;           (* "01 Song 1" *)
   mutable loud : int;                (* 0 none, else a loudness: -14, -16, -23 LUFS *)
@@ -143,7 +148,13 @@ type export = {
   mutable shown : bool;
 }
 
-let export_formats = [| "WAV 24 bits"; "WAV 16 bits (dithered)"; "WAV 32-bit float"; "MP3 (best VBR)" |]
+(* the render box's choices (the owner's, 2026-12-29, mynos-dchy.64) *)
+let render_formats = [| ("WAV", "wav"); ("MP3", "mp3") |]
+let render_depths = [| ("24 bits", Wav.Pcm24); ("16 bits, dithered", Wav.Pcm16); ("32-bit float", Wav.Float32) |]
+let render_mp3q = [| ("best (VBR ~245 kbps)", Media.Variable 0); ("high (VBR ~190)", Media.Variable 2);
+                     ("good (VBR ~165)", Media.Variable 4); ("320 kbps", Media.Constant 320); ("256 kbps", Media.Constant 256);
+                     ("192 kbps", Media.Constant 192); ("128 kbps", Media.Constant 128) |]
+let render_rates = [| 0; 44100; 48000; 88200; 96000 |]
 let export_targets = [| (None, "as mixed"); (Some (-14.), "-14 LUFS (streaming)"); (Some (-16.), "-16 LUFS");
                         (Some (-23.), "-23 LUFS (EBU R 128)") |]
 
@@ -3631,37 +3642,66 @@ let find_songs st =
     st.status <- Printf.sprintf "%d songs found (silences of 3 s, songs of 30 s at least)" (List.length spans)
 
 (* ---- rendering: the mix of [a, b) to a WAV file, 24 bits, in a thread ---- *)
-let render_file ?(depth = Wav.Pcm24) ?(gain = 1.) st ~name a b k =
+(* [a, b) of the mix into a file (mynos-dchy.64): WAV (24 or 16 bits,
+   dithered, or floats) or MP3 (mediad's encoder: its quality), at the
+   project's rate or [rate] (the mix resampled as it is rendered: a
+   window of it in memory, never the whole); [k] told how far *)
+let render_to ?(gain = 1.) ?(fmt = 0) ?(depth = Wav.Pcm24) ?(mp3q = Media.Variable 0) ?(rate = 0) ?(title = "") st ~name a b k =
   let p = project st and read = reader st in
+  let rate = if rate = 0 then p.rate else rate in
   let frames = b - a in
-  let oc = Out_channel.open_bin name in
-  output_string oc (Wav.header ~depth ~channels:2 ~rate:p.rate ~frames ());
-  let doneb = ref 0 in
-  Mix.render_range ~master:(p.master_gain *. gain) p read a b (fun buf n ->
-      output_string oc (Wav.encode depth buf 0 (2 * n));
-      doneb := !doneb + n;
-      k (float !doneb /. float (max 1 frames)));
-  Out_channel.close oc
-
-(* the same, as an MP3 (mediad's encoder as it is: floats, the best
-   variable quality; [title] its tag). MP3 takes only its own rates *)
-let mp3_rates = [ 8000; 11025; 12000; 16000; 22050; 24000; 32000; 44100; 48000 ]
-
-let render_mp3 ?(gain = 1.) st ~name ~title a b k =
-  let p = project st and read = reader st in
-  let frames = b - a in
+  let total = if rate = p.rate then frames else Resample.frames_out ~from_rate:p.rate ~to_rate:rate frames in
   let oc = Out_channel.open_bin name in
   Fun.protect ~finally:(fun () -> Out_channel.close oc) (fun () ->
-      let enc = Media.encoder ~format:"mp3" ~quality:(Media.Variable 0) ~tags:[ ("title", title) ]
-          ~sample:Media.F32 ~rate:p.rate ~channels:2 oc in
+      let enc = if fmt = 1 then Some (Media.encoder ~format:"mp3" ~quality:mp3q ~tags:(if title = "" then [] else [ ("title", title) ])
+                                        ~sample:Media.F32 ~rate ~channels:2 oc) else None in
+      if enc = None then output_string oc (Wav.header ~depth ~channels:2 ~rate ~frames:total ());
+      let dither () = Random.float 1. in
+      let put (buf : float array) n =
+        match enc with
+        | Some e -> Media.encode e (Wav.encode Wav.Float32 buf 0 (2 * n))
+        | None -> output_string oc (Wav.encode ~dither depth buf 0 (2 * n)) in
       let doneb = ref 0 in
       (try
-         Mix.render_range ~master:(p.master_gain *. gain) p read a b (fun buf n ->
-             Media.encode enc (Wav.encode Wav.Float32 buf 0 (2 * n));
-             doneb := !doneb + n;
-             k (float !doneb /. float (max 1 frames)))
-       with e -> Media.encoder_close enc; raise e);
-      Media.encoder_end enc)
+         if rate = p.rate then
+           Mix.render_range ~master:(p.master_gain *. gain) p read a b (fun buf n ->
+               put buf n; doneb := !doneb + n; k (float !doneb /. float (max 1 total)))
+         else begin
+           (* (the mix in blocks, kept from where the next output needs it) *)
+           let r = Resample.make ~from_rate:p.rate ~to_rate:rate in
+           let mst = Mix.state p.rate in
+           let blk = 4096 in
+           let inb = ref [||] and ib0 = ref 0 and rendered = ref 0 in   (* input frames from a *)
+           let more () =
+             let n = min blk (frames - !rendered) in
+             let out = Array.make (2 * n) 0. in
+             Mix.render ~master:(p.master_gain *. gain) ~st:mst p read (a + !rendered) n out;
+             inb := Array.append !inb out; rendered := !rendered + n in
+           let o = ref 0 in
+           while !o < total do
+             let n = min blk (total - !o) in
+             let s, kk = Resample.needs r !o n in
+             while !rendered < min frames (s + kk) do more () done;
+             let s0 = max 0 s in
+             (* (what is no longer needed let go) *)
+             if s0 > !ib0 then begin
+               let drop = min (s0 - !ib0) (Array.length !inb / 2) in
+               inb := Array.sub !inb (2 * drop) (Array.length !inb - 2 * drop); ib0 := !ib0 + drop
+             end;
+             let out = Resample.run r ~ch:2 ~inp:!inb ~in_start:!ib0 !o n in
+             put out n; o := !o + n; doneb := !o; k (float !o /. float (max 1 total))
+           done;
+           Mix.close mst
+         end;
+         Option.iter Media.encoder_end enc
+       with e -> Option.iter (fun e -> try Media.encoder_close e with _ -> ()) enc; raise e))
+
+(* the rates MP3 takes *)
+let mp3_rates = [ 8000; 11025; 12000; 16000; 22050; 24000; 32000; 44100; 48000 ]
+
+(* the old names: a WAV at the project's rate; an MP3, the best VBR *)
+let render_file ?(depth = Wav.Pcm24) ?(gain = 1.) st ~name a b k = render_to ~gain ~depth st ~name a b k
+let render_mp3 ?(gain = 1.) st ~name ~title a b k = render_to ~gain ~fmt:1 ~title st ~name a b k
 
 (* edits a job worked out, applied by the main loop (one undo step each) *)
 let pending_edits : (string * (project -> project)) list ref = ref []
@@ -3953,47 +3993,65 @@ let normalize_clip_lufs ?(target = -14.) st =
 (* a file name FAT takes: none of FAT's forbidden characters, no spaces *)
 let safe_name s = String.map (fun c -> if String.contains "/\\:*?\"<>| " c then '-' else c) s
 
-let mp3_ok st = List.mem (project st).rate mp3_rates ||
-                (st.status <- Printf.sprintf "MP3 takes 8, 11.025, 12, 16, 22.05, 24, 32, 44.1 or 48 kHz: this project is %d Hz" (project st).rate; false)
+let mp3_ok ?rate st =
+  let r = match rate with Some r when r > 0 -> r | _ -> (project st).rate in
+  List.mem r mp3_rates ||
+  (st.status <- Printf.sprintf "MP3 takes 8, 11.025, 12, 16, 22.05, 24, 32, 44.1 or 48 kHz: not %d Hz (the box's Rate)" r; false)
 
 let render_selection ?(mp3 = false) st =
+  (* (the render box, for the selection or else the whole song: how said
+     there, mynos-dchy.64) *)
   let p = project st in
-  let a, b = match st.sel with Some (a, b) -> (a, b) | None -> (0, length p) in
-  if b <= a then st.status <- "Nothing to render"
-  else if not mp3 || mp3_ok st then begin
-    let base = Source.home ^ Printf.sprintf "/euterpe-%s" (safe_name (time_text p.rate a)) in
-    let name = base ^ (if mp3 then ".mp3" else ".wav") in
-    start_job st ("Rendering " ^ Filename.basename name) (fun prog ->
-        if mp3 then render_mp3 st ~name ~title:(Filename.basename base) a b (fun f -> prog := f)
-        else render_file st ~name a b (fun f -> prog := f);
-        st.status <- "Rendered " ^ name)
-  end
+  let a, _ = match st.sel with Some r -> r | None -> (0, length p) in
+  st.ex.what <- 0;
+  if mp3 then st.ex.fmt <- 1;
+  if st.ex.fname = "" || String.starts_with ~prefix:"euterpe-" st.ex.fname then
+    st.ex.fname <- (match st.path with Some f -> Filename.remove_extension (Filename.basename f) | None -> "euterpe-" ^ safe_name (time_text p.rate a));
+  (match st.path with Some f when st.ex.dir = Source.home -> st.ex.dir <- Filename.dirname f | _ -> ());
+  st.ex.shown <- true
 
 (* the regions chosen, as the export box says: each measured first (its
    loudness through everything) when it has a target, its gain then set
    to reach it, but its true peak kept at -1 dBTP at most *)
 let export_with st =
   let p = project st and ex = st.ex in
-  let rs = List.filter (fun r -> List.mem r.rid ex.chosen) p.regions in
-  let mp3 = ex.fmt = 3 in
-  if rs = [] then st.status <- "No region chosen"
-  else if mp3 && not (mp3_ok st) then ()
+  let rate = render_rates.(ex.rate_i) in
+  let out_rate = if rate = 0 then p.rate else rate in
+  let ext = snd render_formats.(ex.fmt) in
+  let dir = if ex.dir = "" then Source.home else ex.dir in
+  (* (what: the selection or the song as one file; or the chosen regions) *)
+  let jobs =
+    if ex.what = 0 then begin
+      let a, b = match st.sel with Some r -> r | None -> (0, length p) in
+      let base = if String.trim ex.fname = "" then "euterpe" else safe_name (String.trim ex.fname) in
+      if b > a then [ (Printf.sprintf "%s/%s.%s" dir base ext, base, a, b) ] else []
+    end else
+      List.filter_map (fun r ->
+          if not (List.mem r.rid ex.chosen) then None
+          else begin
+            (* (numbered by its place among all the regions: a song keeps its number) *)
+            let num = match List.find_index (fun x -> x.rid = r.rid) p.regions with Some k -> k + 1 | None -> 0 in
+            let base = (if ex.numbered then Printf.sprintf "%02d-" num else "") ^ safe_name r.rname in
+            Some (Printf.sprintf "%s/%s.%s" dir base ext, r.rname, r.rstart, r.rend)
+          end) p.regions in
+  if jobs = [] then st.status <- (if ex.what = 0 then "Nothing to render" else "No region chosen")
+  else if ex.fmt = 1 && not (mp3_ok ~rate:out_rate st) then ()
   else begin
     let target = fst export_targets.(ex.loud) in
     let passes = if target = None then 1 else 2 in
-    let total = passes * List.fold_left (fun n r -> n + r.rend - r.rstart) 0 rs in
-    let dir = if ex.dir = "" then Source.home else ex.dir in
-    start_job st (Printf.sprintf "Exporting %d regions" (List.length rs)) (fun prog ->
+    let total = passes * List.fold_left (fun n (_, _, a, b) -> n + b - a) 0 jobs in
+    start_job st (if List.length jobs = 1 then "Rendering " ^ Filename.basename (let n, _, _, _ = List.hd jobs in n)
+                  else Printf.sprintf "Rendering %d regions" (List.length jobs)) (fun prog ->
         let before = ref 0 and capped = ref 0 in
-        List.iteri (fun i r ->
-            let len = r.rend - r.rstart in
+        List.iter (fun (name, title, a, b) ->
+            let len = b - a in
             let k f = prog := (float !before +. f *. float len) /. float (max 1 total) in
             let gain = match target with
               | None -> 1.
               | Some t ->
                 let m = Meter.create p.rate in
                 let doneb = ref 0 in
-                Mix.render_range ~master:p.master_gain p (reader st) r.rstart r.rend (fun buf n ->
+                Mix.render_range ~master:p.master_gain p (reader st) a b (fun buf n ->
                     Meter.feed m buf 0 n; doneb := !doneb + n; k (float !doneb /. float (max 1 len)));
                 before := !before + len;
                 let l = Meter.integrated m and tp = Meter.true_peak_db m in
@@ -4003,19 +4061,14 @@ let export_with st =
                   let d = if tp +. d > -1. then (incr capped; -1. -. tp) else d in
                   gain_of_db d
                 end in
-            (* (numbered by its place among all the regions: a song keeps its number) *)
-            let num = match List.find_index (fun x -> x.rid = r.rid) p.regions with Some k -> k + 1 | None -> i + 1 in
-            let base = (if ex.numbered then Printf.sprintf "%02d-" num else "") ^ safe_name r.rname in
-            let name = Printf.sprintf "%s/%s.%s" dir base (if mp3 then "mp3" else "wav") in
-            (match ex.fmt with
-             | 3 -> render_mp3 ~gain st ~name ~title:r.rname r.rstart r.rend k
-             | 1 -> render_file ~depth:Wav.Pcm16 ~gain st ~name r.rstart r.rend k
-             | 2 -> render_file ~depth:Wav.Float32 ~gain st ~name r.rstart r.rend k
-             | _ -> render_file ~gain st ~name r.rstart r.rend k);
+            render_to ~gain ~fmt:ex.fmt ~depth:(snd render_depths.(ex.depth)) ~mp3q:(snd render_mp3q.(ex.mp3q))
+              ~rate ~title st ~name a b k;
             before := !before + len)
-          rs;
-        st.status <- Printf.sprintf "%d regions exported to %s%s" (List.length rs) dir
-            (if !capped > 0 then Printf.sprintf " (%d short of the target: true peak kept at -1 dBTP)" !capped else ""))
+          jobs;
+        st.status <- (match jobs with
+            | [ (name, _, _, _) ] -> "Rendered " ^ name
+            | _ -> Printf.sprintf "%d regions rendered to %s" (List.length jobs) dir)
+                     ^ (if !capped > 0 then " (short of the loudness target: true peak kept at -1 dBTP)" else ""))
   end
 
 (* ---- the effect picker ---- *)
@@ -4662,49 +4715,91 @@ let gesture_undo (ui : Gui.ui) st =
   st.was_down <- down
 
 (* the export box: the format, the folder, numbers, a loudness, the regions *)
+let ex_was_shown = ref false
 let draw_export_box ui st =
   let ex = st.ex in
+  (* (the key that opened it, R, typed into no field) *)
+  if ex.shown && not !ex_was_shown then ui.Gui.keys <- [];
+  ex_was_shown := ex.shown;
   if ex.shown then begin
     let p = project st in
     let g = ui.Gui.g and w = Gui.width ui and h = Gui.height ui in
     let rs = p.regions in
-    let rows = min 12 (List.length rs) in
-    let bw = 620 and bh = 210 + 22 * rows in
+    let rows = if ex.what = 1 then min 10 (List.length rs) else 0 in
+    let bw = 680 and bh = 300 + (if ex.what = 1 then 22 * rows + 10 else 0) in
     let x = (w - bw) / 2 and y = max 30 ((h - bh) / 2) in
     Gfx.fill g (x + 4) (y + 4) bw bh 0x0A0C0E;
     Gfx.fill g x y bw bh c_panel_hi;
     Gfx.rect g x y bw bh c_text;
-    text ~bold:true g (x + 14) (y + 10) "Export regions";
-    let row k label = text ~c:c_dim g (x + 14) (y + 42 + 30 * k) label in
-    row 0 "Format";
-    if button ui (x + 130) (y + 38) 240 22 export_formats.(ex.fmt) then ex.fmt <- (ex.fmt + 1) mod Array.length export_formats;
-    row 1 "Loudness";
-    if button ui (x + 130) (y + 68) 240 22 (snd export_targets.(ex.loud)) then ex.loud <- (ex.loud + 1) mod Array.length export_targets;
-    if ex.loud > 0 then text ~c:c_dim g (x + 380) (y + 72) "true peak -1 dBTP at most";
-    row 2 "Folder";
-    ui.field <- (if ui.field = 0 then 70 else ui.field);
-    ex.dir <- Gui.text_field ui 70 (x + 130) (y + 98) (bw - 144) ex.dir;
-    row 3 "Names";
-    if button ~on:ex.numbered ui (x + 130) (y + 128) 240 22 (if ex.numbered then "numbered: 01-Song-1" else "the regions' names") then ex.numbered <- not ex.numbered;
-    (* the regions: a box each *)
-    List.iteri (fun i r ->
-        if i < rows then begin
-          let yy = y + 164 + 22 * i in
-          let on = List.mem r.rid ex.chosen in
-          Gfx.fill g (x + 14) yy 14 14 (if on then c_clip_head else c_bg);
-          Gfx.rect g (x + 14) yy 14 14 c_line;
-          if on then text ~bold:true g (x + 17) (yy - 2) "x";
-          text g (x + 36) (yy - 1) r.rname;
-          text ~c:c_dim g (x + 300) (yy - 1) (Printf.sprintf "%s  (%s)" (short_time p.rate r.rstart) (short_time p.rate (r.rend - r.rstart)));
-          if ui.clicked && Gui.hovered ui (x + 10) yy (bw - 20) 18 then
-            ex.chosen <- (if on then List.filter (( <> ) r.rid) ex.chosen else r.rid :: ex.chosen)
-        end)
-      rs;
-    if List.length rs > rows then text ~c:c_dim g (x + 36) (y + 164 + 22 * rows) (Printf.sprintf "(%d more, all exported if chosen with All)" (List.length rs - rows));
+    text ~bold:true g (x + 14) (y + 10) "Render";
+    let row k label = text ~c:c_dim g (x + 14) (y + 44 + 30 * k) label in
+    (* a row of choices: the one on lit *)
+    let choices k items cur set =
+      let cx = ref (x + 130) in
+      Array.iteri (fun i lbl ->
+          let bw' = Gfx.label_width lbl + 20 in
+          if button ~on:(i = cur) ui !cx (y + 40 + 30 * k) bw' 22 lbl then set i;
+          cx := !cx + bw' + 6) items in
+    row 0 "What";
+    let sel_label = match st.sel with
+      | Some (a, b) -> Printf.sprintf "the selection (%s)" (short_time p.rate (b - a))
+      | None -> Printf.sprintf "the whole song (%s)" (short_time p.rate (length p)) in
+    choices 0 [| sel_label; Printf.sprintf "regions (%d)" (List.length rs) |] ex.what (fun i -> ex.what <- i);
+    row 1 "Format";
+    choices 1 (Array.map fst render_formats) ex.fmt (fun i -> ex.fmt <- i);
+    if ex.fmt = 0 then begin
+      row 2 "Depth";
+      choices 2 (Array.map fst render_depths) ex.depth (fun i -> ex.depth <- i)
+    end else begin
+      row 2 "Quality";
+      choices 2 (Array.map fst render_mp3q) ex.mp3q (fun i -> ex.mp3q <- i)
+    end;
+    row 3 "Rate";
+    (* (a rate the project's already: not twice) *)
+    if render_rates.(ex.rate_i) = p.rate then ex.rate_i <- 0;
+    let cx = ref (x + 130) in
+    Array.iteri (fun i r ->
+        if i = 0 || r <> p.rate then begin
+          let lbl = if r = 0 then Printf.sprintf "%g kHz (the project's)" (float p.rate /. 1000.) else Printf.sprintf "%g kHz" (float r /. 1000.) in
+          let bw' = Gfx.label_width lbl + 20 in
+          if button ~on:(i = ex.rate_i) ui !cx (y + 130) bw' 22 lbl then ex.rate_i <- i;
+          cx := !cx + bw' + 6
+        end) render_rates;
+    row 4 "Loudness";
+    if button ui (x + 130) (y + 160) 240 22 (snd export_targets.(ex.loud)) then ex.loud <- (ex.loud + 1) mod Array.length export_targets;
+    if ex.loud > 0 then text ~c:c_dim g (x + 380) (y + 164) "true peak -1 dBTP at most";
+    row 5 "Folder";
+    if ui.field <> 70 && ui.field <> 71 then ui.field <- 70;
+    ex.dir <- Gui.text_field ui 70 (x + 130) (y + 190) (bw - 144) ex.dir;
+    if ex.what = 0 then begin
+      row 6 "Name";
+      ex.fname <- Gui.text_field ui 71 (x + 130) (y + 220) (bw - 220) ex.fname;
+      text ~c:c_dim g (x + bw - 80) (y + 224) ("." ^ snd render_formats.(ex.fmt))
+    end else begin
+      row 6 "Names";
+      if button ~on:ex.numbered ui (x + 130) (y + 220) 240 22 (if ex.numbered then "numbered: 01-Song-1" else "the regions' names") then ex.numbered <- not ex.numbered;
+      (* the regions: a box each *)
+      List.iteri (fun i r ->
+          if i < rows then begin
+            let yy = y + 254 + 22 * i in
+            let on = List.mem r.rid ex.chosen in
+            Gfx.fill g (x + 14) yy 14 14 (if on then c_clip_head else c_bg);
+            Gfx.rect g (x + 14) yy 14 14 c_line;
+            if on then text ~bold:true g (x + 17) (yy - 2) "x";
+            text g (x + 36) (yy - 1) r.rname;
+            text ~c:c_dim g (x + 300) (yy - 1) (Printf.sprintf "%s  (%s)" (short_time p.rate r.rstart) (short_time p.rate (r.rend - r.rstart)));
+            if ui.clicked && Gui.hovered ui (x + 10) yy (bw - 20) 18 then
+              ex.chosen <- (if on then List.filter (( <> ) r.rid) ex.chosen else r.rid :: ex.chosen)
+          end)
+        rs;
+      if List.length rs > rows then text ~c:c_dim g (x + 36) (y + 254 + 22 * rows) (Printf.sprintf "(%d more, all exported if chosen with All)" (List.length rs - rows))
+    end;
     let by = y + bh - 34 in
-    if button ui (x + 14) by 60 24 "All" then ex.chosen <- List.map (fun r -> r.rid) rs;
-    if button ui (x + 80) by 60 24 "None" then ex.chosen <- [];
-    if button ui (x + bw - 196) by 86 24 "Export" || List.mem "\r" ui.keys then begin
+    if ex.what = 1 then begin
+      if button ui (x + 14) by 60 24 "All" then ex.chosen <- List.map (fun r -> r.rid) rs;
+      if button ui (x + 80) by 60 24 "None" then ex.chosen <- []
+    end;
+    if button ui (x + bw - 196) by 86 24 "Render" || List.mem "\r" ui.keys then begin
       ex.shown <- false; ui.field <- 0; export_with st
     end;
     if button ui (x + bw - 100) by 86 24 "Cancel" || List.mem "\027" ui.keys then (ex.shown <- false; ui.field <- 0)
@@ -4718,7 +4813,8 @@ let open_export ?(mp3 = false) st =
     (* the regions chosen: those still there, else all *)
     let still = List.filter (fun rid -> List.exists (fun r -> r.rid = rid) p.regions) ex.chosen in
     ex.chosen <- (if still = [] then List.map (fun r -> r.rid) p.regions else still);
-    if mp3 then ex.fmt <- 3 else if ex.fmt = 3 then ex.fmt <- 0;
+    ex.what <- 1;
+    if mp3 then ex.fmt <- 1;
     (match st.path with Some f when ex.dir = Source.home -> ex.dir <- Filename.dirname f | _ -> ());
     ex.shown <- true
   end
@@ -4987,8 +5083,8 @@ let options_menu st =
     "     Sound input...  (" ^ (match fst !dev_choice with "" -> "automatic" | n -> n) ^ ")";
     "     Sound output...  (" ^ (match snd !dev_choice with "" -> "automatic" | n -> n) ^ ")" ]
 
-let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export regions..."; "Quit"; "-";
-                         "Render selection as MP3"; "Export regions as MP3..."; "-";
+let menus_static = [ ("File", [ "Open audio..."; "Render...  R"; "Export regions..."; "Quit"; "-";
+                         "Render as MP3..."; "Export regions as MP3..."; "-";
                          "New project"; "Open project..."; "Save project  Ctrl+S"; "Save project as..."; "-";
                          "Export MIDI" ]);
               ("Edit", [ "Undo  Ctrl+Z"; "Redo  Ctrl+Y"; "Cut  Ctrl+X"; "Copy  Ctrl+C"; "Paste  Ctrl+V"; "Delete"; "Split at playhead  S";
@@ -5232,7 +5328,8 @@ let () =
              rta_on = true; mask_on = false; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8; gx = Hashtbl.create 8;
              fx_plugins = []; picker = None; saving = None; stretching = None; riding = None; instr_pick = None; font_for = None; roll = None; steps = None; preset_menu = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
-             ex = { fmt = 0; dir = Source.home; numbered = true; loud = 0; chosen = []; shown = false } } in
+             ex = { fmt = 0; depth = 0; mp3q = 0; rate_i = 0; what = 0; fname = ""; dir = Source.home; numbered = true; loud = 0;
+                    chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
   let fitted = ref (args = [] || args = [ "--demo" ]) in

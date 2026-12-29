@@ -132,6 +132,14 @@ certificate of an https server is checked against Mozilla's authorities
 (`/share/cacert.pem`). git over ssh, curl, make and a `./configure` script
 are in `systems/mynox/README.md`.
 
+For C++, and the C TinyCC does not know, there is GCC, MyNOS's package `gcc`:
+
+```
+~ $ pkg install gcc
+~ $ g++ -std=c++20 -o hello hello.cc && ./hello
+~ $ make CC=gcc
+```
+
 **Check:** `./hello` prints its line; `ls Hello-World` shows `README`.
 
 ## 5. X

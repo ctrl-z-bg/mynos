@@ -213,6 +213,32 @@ static void numbers(void)
   check("  and 0, a pipe's", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 7);
 }
 
+/* an empty path names nothing: ENOENT, never the current directory (rmdir("")
+   and what removes trees took it away; mynos-7wqy.51) */
+static void empty_path(void)
+{
+  struct stat st;
+  struct timespec now[2] = { { 0, UTIME_NOW }, { 0, UTIME_NOW } };
+  char was[PATH_MAX], b[8];
+  DIR * d;
+  int fd;
+  getcwd(was, sizeof was);
+  mkdir(F("empty"), 0755); mkdir(F("empty/in"), 0755);
+  check("an empty path: in a folder", chdir(F("empty/in")) == 0);
+#define NONE(E) (errno = 0, (E) == -1 && errno == ENOENT)
+  check("  rmdir, unlink: ENOENT", NONE(rmdir("")) && NONE(unlink("")) && NONE(remove("")));
+  check("  rename, link, symlink: ENOENT", NONE(rename("", "x")) && NONE(rename("../in", "")) && NONE(link("", "x")) && NONE(symlink("x", "")));
+  check("  stat, lstat, access, readlink: ENOENT", NONE(stat("", &st)) && NONE(lstat("", &st)) && NONE(access("", F_OK)) && NONE(readlink("", b, sizeof b)));
+  check("  open, mkdir, chdir: ENOENT", NONE(open("", O_RDONLY)) && NONE(open("", O_CREAT | O_WRONLY, 0644)) && NONE(mkdir("", 0755)) && NONE(chdir("")));
+  check("  chmod, chown, truncate, utimensat: ENOENT", NONE(chmod("", 0755)) && NONE(chown("", getuid(), getgid())) && NONE(truncate("", 0)) && NONE(utimensat(AT_FDCWD, "", now, 0)));
+  errno = 0; d = opendir("");
+  check("  opendir: ENOENT", !d && errno == ENOENT);
+  check("  the folder is still there", stat(".", &st) == 0 && S_ISDIR(st.st_mode));
+  fd = open(".", O_RDONLY);
+  check("  AT_EMPTY_PATH: the descriptor's own", fd >= 0 && fstatat(fd, "", &st, AT_EMPTY_PATH) == 0 && S_ISDIR(st.st_mode) && close(fd) == 0);
+  check("  back", chdir(was) == 0 && rmdir(F("empty/in")) == 0 && rmdir(F("empty")) == 0);
+}
+
 static void names(void)
 {
   struct stat st;
@@ -2674,6 +2700,9 @@ static int became(char ** argv)
     kill(getpid(), SIGTERM);
     return 7;
   }
+  if (!strcmp(what, "bare"))
+    return argv[2] && !strcmp(argv[2], "one") && argv[3] && !strcmp(argv[3], "two")
+      && argv[4] && !strcmp(argv[4], "arg") && !argv[5] ? 7 : 1;
   if (!strcmp(what, "script")) return argv[2] && argv[3] && !argv[4] && strstr(argv[2], "px-s") && !strcmp(argv[3], "arg") ? 7 : 1;
   if (!strcmp(what, "pair")) return write(n[0], "over", 4) == 4 && read(n[0], b, 9) == 4 && !memcmp(b, "back", 4) ? 7 : 1;
   if (!strcmp(what, "again")) {         /* itself, n times, with threads at work */
@@ -3008,6 +3037,11 @@ static void execs(void)
   a = file(F("s")); write(a, "#!/posix --x-script\n", 20); close(a);
   if ((pid = fork()) == 0) { execl(F("s"), "s", "arg", (char *)NULL); _exit(1); }
   check("  a script, by its interpreter", SEVEN(pid));
+  a = file(F("s")); write(a, "#!!/posix --x-bare one two\n", 27); close(a);
+  if ((pid = fork()) == 0) { execl(F("s"), "s", "arg", (char *)NULL); _exit(1); }
+  check("  a package's command (#!!): its arguments, not its path", SEVEN(pid));
+  { char * sv[] = { (char *)"s", (char *)"arg", NULL };
+    check("  and by posix_spawn", posix_spawn(&pid, F("s"), NULL, NULL, sv, environ) == 0 && SEVEN(pid)); }
   a = file(F("s")); write(a, "no program", 10); close(a);
   check("  not a program: ENOEXEC", execve(F("s"), none, none) == -1 && errno == ENOEXEC);
   {
@@ -4323,6 +4357,7 @@ int main(int argc, char ** argv)
   dups();
   numbers();
   names();
+  empty_path();
   pipes();
   poll_speed();
   files();
