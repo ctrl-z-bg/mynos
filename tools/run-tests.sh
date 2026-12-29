@@ -2353,7 +2353,9 @@ PY
     # seconds; the System window under it has a header where Files has its)
     waitpx 30 'px(500, 59) == 0x2D6CA2 and sum(1 for x in range(52, 212, 4) if px(x, 174) == 0x2D6CA2) > 20'; sleep 1
     mon "screendump $tmp/gui18.ppm"
-    click 100 199; sleep $((2 * slow)); click 324 201; sleep $slow; click 642 125; sleep $slow
+    # (on a PC /tmp has hwinfo's folder too, before the files: hwinfo.c)
+    aw_row=201; [ -n "$pc" ] && aw_row=223
+    click 100 199; sleep $((2 * slow)); click 324 $aw_row; sleep $slow; click 642 125; sleep $slow
     click 100 151; sleep $((2 * slow)); click 762 125; sleep $((2 * slow)); click 310 125; sleep $((2 * slow))
     mon "screendump $tmp/gui19.ppm"
     click 848 161; sleep $slow; click 400 125; sleep $slow
