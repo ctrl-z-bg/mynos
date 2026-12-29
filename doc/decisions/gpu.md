@@ -226,6 +226,52 @@ strings were not reset at their end; now they are, and hwround says
 `/home/user/uvd`, which mynos_switch took for the switch in its old place;
 a folder of the name is no switch now.
 
+### Round 30: the CB's linear target
+
+On the 305U the ladder said "B wrong, C right: the linear modes; D wrong;
+G wrong; E right (displayable); F wrong: the target's (CB's) linear mode
+is wrong": C (both sides 1D-tiled) and E (the texture linear aligned, the
+target 1D-tiled, displayable) copied exactly in 27-28 us; every variant
+with a linear target (A, B, D, F, G: aligned or general) came out alike,
+in each 8 pixels of a row `aa0000..`: pixels 0-1 the texels 4-5, 2-5
+never written, 6-7 right (16 right in every 8x8 tile). The texture unit
+reads linear memory right; the CB writes it wrong.
+
+gpud's CB words against Mesa's r600 (evergreen_set_color_surface_common,
+_buffer) and Linux's evergreen_cs.c: CB_COLOR0_INFO's ARRAY_MODE is bits
+8-11 (linear general 0, aligned 1, 1D 2), FORMAT 2-7 (8_8_8_8 0x1A),
+NUMBER_TYPE 12-14 (UNORM 0), COMP_SWAP 15-16 (standard: the copy is
+exact in C), BLEND_CLAMP 19, SOURCE_FORMAT 24-25 (1: Mesa's
+EXPORT_4C_16BPC for 8-bit UNORM), all as Mesa's; PITCH's TILE_MAX
+(pitch / 8 - 1), SLICE's (pitch x height / 64 - 1) and VIEW 0 as Mesa's;
+the base 256-byte aligned and the pitch a multiple of 64 pixels (Linux's
+linear aligned rules: max(64, 256 / 4), the group size), both met. The
+difference is CB_COLOR0_ATTRIB: gpud wrote 0; Mesa sets its
+NON_DISP_TILING_ORDER (bit 4) on every linear render target
+(`non_disp_tiling = 1` for LINEAR_ALIGNED; `_buffer`'s targets too),
+and leaves the 2D tiles' fields (TILE_SPLIT, NUM_BANKS, BANK_WIDTH and
+HEIGHT, MACRO_TILE_ASPECT) unused there. For 1D tiles the bit is the
+tiles' order (0 displayable: E's right order says so); for a linear
+target the documentation is silent, Mesa's choice is the evidence.
+Mesa's other differences: SIMPLE_FLOAT 1, DIM 0 (a RAT's only), CMASK and
+FMASK at the target's base, FMASK_SLICE its slice.
+
+The picture's law: x's bit 2 taken from its bit 1 within each 8 pixels
+(x 0-1 and 4-5 at 0-1, 2-3 and 6-7 at 6-7, the later 4-7 kept, 2-5 never
+written): rows intact, half the pixels lost. No pure reordering of a
+tile's bits gives it (a bit used twice, one dropped): an address the CB
+builds wrong, not a wrong order of whole pixels; why the bit mends it is
+not documented (Mesa's practice). r3d-sim models it so (a linear target without the bit) and
+reproduces the round's lines to the pixel.
+
+So rung 5 tries H first: B with NON_DISP_TILING_ORDER 1 on the linear
+target, the default now; right, then B, I and J once each for the
+verdict ("H right: B wrong: the CB's linear target needs CB_COLOR0_ATTRIB's
+NON_DISP_TILING_ORDER (Mesa's); I ... ; J ..."); wrong, round 29c's ladder
+A-G, then I (H and Mesa's other CB words) and J (H with the target linear
+general), its verdict beginning "H wrong; I ..; J ..". The engine's
+copies use the first of H, A, B, D, G, I, J that is right.
+
 ## What a Linux on the same machine would settle
 
 The 305U has Lubuntu on its disk. Read-only, as root, twice: booted with

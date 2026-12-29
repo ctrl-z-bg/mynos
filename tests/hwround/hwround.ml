@@ -739,10 +739,12 @@ let brcms_each () =
    before), mediad's figures for the whole video; at the end the switches
    taken away and the GPU given back (gpud again: "gpud: given back: yes"
    when its status says every engine off), the session as before. The 3D
-   engine's rung 5 tries the 3D state's variants A-G in turn (gpud's lines
-   "3D: rung 5 [X]": right, or the wrong pixels' count, the texels they
-   hold by offset, a map of the first 16 rows; "rung 5's ladder:" the
-   verdict); /etc/drivers/gpu3dvariant takes one at once *)
+   engine's rung 5 tries the 3D state's variants (gpud's lines "3D: rung 5
+   [X]": right, or the wrong pixels' count, the texels they hold by
+   offset, a map of the first 16 rows; "rung 5's ladder:" the verdict): H
+   first (round 30: the CB's linear target with Mesa's
+   NON_DISP_TILING_ORDER), then B, I, J; H wrong, A-G and I, J;
+   /etc/drivers/gpu3dvariant (A-J) takes one at once *)
 let gpud_rungs = [ "the DMA engine unpadded (round 15's way)", [ "gpudma"; "gpunopad" ];
                    "the DMA engine", [ "gpudma" ];
                    "the CP", [ "gpudma"; "gpucp" ];
