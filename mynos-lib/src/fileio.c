@@ -1592,18 +1592,17 @@ static int pipes_look(struct pollfd * fds, int np, int * pslot, int * pidx, int 
   return count;
 }
 
-/* (run: __mynos_signals_run when the wait began, for the caller) */
-static int poll_wait(struct pollfd * fds, nfds_t nfds, int timeout, unsigned int run)
+/* (run: __mynos_signals_run when the wait began, for the caller; sfd, sidx,
+   sev, srev: room for nfds, the sockets' part) */
+static int poll_in(struct pollfd * fds, nfds_t nfds, int timeout, unsigned int run,
+                   int * sfd, int * sidx, short * sev, short * srev)
 {
   long deadline = timeout > 0 ? now_ms() + timeout : 0;
-  int sfd[POLL_MAX], sidx[POLL_MAX];
-  short sev[POLL_MAX], srev[POLL_MAX];
   long slice = 1;
   /* poll's pipes, asked together after the look at the rest: their slots,
      which of fds (pidx), which side (0 a pipe; a local socket's: 1 its
      reading pipe, 2 its writing one), what is waited for, their Ready */
   int pslot[PIPES_MAX], pidx[PIPES_MAX], pside[PIPES_MAX], pwant[PIPES_MAX], pval[PIPES_MAX];
-  if (nfds > POLL_MAX) { errno = EINVAL; return -1; }
   for (;;) {
     int count = 0, nsock = 0, console = 0, event = 0, pipes = 0, i, np = 0, together = 1;
     long due = -1;                      /* a timerfd's */
@@ -1741,6 +1740,22 @@ static int poll_wait(struct pollfd * fds, nfds_t nfds, int timeout, unsigned int
   }
 }
 
+/* up to POLL_MAX descriptors, the sockets' part on the stack; more (up to
+   as many as a process may have open, as Linux's RLIMIT_NOFILE) on the heap:
+   wineserver polls all its clients' pipes (mynos-m3mx.20) */
+static int poll_wait(struct pollfd * fds, nfds_t nfds, int timeout, unsigned int run)
+{
+  int sfd[POLL_MAX], sidx[POLL_MAX], r;
+  short sev[POLL_MAX], srev[POLL_MAX];
+  int * h;
+  if (nfds <= POLL_MAX) return poll_in(fds, nfds, timeout, run, sfd, sidx, sev, srev);
+  if (nfds > FD_MAX) { errno = EINVAL; return -1; }
+  if ((h = malloc(nfds * (2 * sizeof(int) + 2 * sizeof(short)))) == NULL) { errno = ENOMEM; return -1; }
+  r = poll_in(fds, nfds, timeout, run, h, h + nfds, (short *)(h + 2 * nfds), (short *)(h + 2 * nfds) + nfds);
+  free(h);
+  return r;
+}
+
 /* (a handler that comes meanwhile is run here: signals.c) */
 int __mynos_poll_since(struct pollfd * fds, nfds_t nfds, int timeout, unsigned int run)
 {
@@ -1787,7 +1802,7 @@ int ppoll(struct pollfd * fds, nfds_t nfds, const struct timespec * ts,
 /* select, over poll */
 static int select_ms(int n, fd_set * rd, fd_set * wr, fd_set * ex, int ms, unsigned int run)
 {
-  struct pollfd p[POLL_MAX];
+  struct pollfd p[FD_SETSIZE];
   int i, k = 0, count = 0;
   if (n < 0 || n > FD_SETSIZE) { errno = EINVAL; return -1; }
   for (i = 0; i < n; i++) {
@@ -1796,7 +1811,6 @@ static int select_ms(int n, fd_set * rd, fd_set * wr, fd_set * ex, int ms, unsig
     if (wr && FD_ISSET(i, wr)) ev |= POLLOUT;
     if (ex && FD_ISSET(i, ex)) ev |= POLLPRI;
     if (!ev) continue;
-    if (k == POLL_MAX) { errno = EINVAL; return -1; }
     p[k].fd = i;
     p[k].events = ev;
     k++;
@@ -4490,7 +4504,12 @@ extern int __munmap(void *, size_t);
 extern int __mprotect(void *, size_t, int);
 
 #define PAGER_PROTOCOL "pager/1"
-#define PAGER_MAPS 256
+/* a process's mappings through pagerd: up to PAGER_MAPS, looked at up to
+   pmaps_top, the highest taken yet (a program that maps a few files touches
+   a page of the table, not its 56 KB; mynos-m3mx.20: a Windows program's
+   DLLs, each a mapping a section) */
+#define PAGER_MAPS 1024
+static int pmaps_top;
 static struct svc pager_cache = { -2, 0 };
 static struct {
   char * at;
@@ -4517,12 +4536,22 @@ __attribute__((constructor)) static void loader_maps(void)
   }
 }
 
+/* a free entry of pmaps (pmaps_top past it), or -1 */
+static int free_pmap(void)
+{
+  int i;
+  for (i = 0; i < pmaps_top && pmaps[i].at != NULL; i++) ;
+  if (i == PAGER_MAPS) return -1;
+  if (i == pmaps_top) pmaps_top++;
+  return i;
+}
+
 /* whether pagerd has regions of ours */
 static int pager_mapped(void)
 {
   int i;
   if (loader_mapped) return 1;
-  for (i = 0; i < PAGER_MAPS; i++) if (pmaps[i].at != NULL) return 1;
+  for (i = 0; i < pmaps_top; i++) if (pmaps[i].at != NULL) return 1;
   return 0;
 }
 
@@ -4533,7 +4562,7 @@ void __mynos_mapping_changed(const void * addr, size_t len)
 {
   const char * from = addr, * to = from + PAGES_UP(len);
   int i;
-  for (i = 0; i < PAGER_MAPS; i++) {
+  for (i = 0; i < pmaps_top; i++) {
     if (pmaps[i].at == NULL || to <= pmaps[i].at || from >= pmaps[i].at + PAGES_UP(pmaps[i].len)) continue;
     if (pmaps[i].from == NULL || from < pmaps[i].from) pmaps[i].from = from;
     if (pmaps[i].to == NULL || to > pmaps[i].to) pmaps[i].to = to;
@@ -4547,7 +4576,7 @@ void __mynos_mapping_changed(const void * addr, size_t len)
 static int mapped_already(const char * addr, size_t len, int serial, long long off)
 {
   int i;
-  for (i = 0; i < PAGER_MAPS; i++) {
+  for (i = 0; i < pmaps_top; i++) {
     const char * at = pmaps[i].at;
     if (at == NULL || pmaps[i].serial != serial || addr < at ||
         addr + PAGES_UP(len) > at + PAGES_UP(pmaps[i].len)) continue;
@@ -4761,10 +4790,27 @@ static int pager_page_call(int kind, long page)
 static int pager_map_of(const void * a)
 {
   int i;
-  for (i = 0; i < PAGER_MAPS; i++)
+  for (i = 0; i < pmaps_top; i++)
     if (pmaps[i].at != NULL && (const char *)a >= pmaps[i].at && (const char *)a < pmaps[i].at + pmaps[i].len)
       return i;
   return -1;
+}
+
+/* the mappings all inside [addr, addr + len) go, for pagerd too (a shared
+   one's changes written first); of one that is there in part, that part
+   only, and pagerd keeps the rest until the program ends. munmap's, and
+   MAP_FIXED's, which replaces what was there: Wine gives a DLL's view back
+   with an anonymous PROT_NONE mmap over it, and each left pagerd a region
+   and pmaps an entry until the program ended (mynos-m3mx.20) */
+static void pager_unmap_inside(void * addr, size_t len)
+{
+  const char * from = addr, * to = from + PAGES_UP(len);
+  int i;
+  for (i = 0; i < pmaps_top; i++)
+    if (pmaps[i].at != NULL && pmaps[i].at >= from && pmaps[i].at + pmaps[i].len <= to) {
+      pager_page_call(1, pmaps[i].page);
+      pmaps[i].at = NULL;
+    }
 }
 
 /* MAP_SHARED | MAP_ANONYMOUS: memory a fork leaves to both, pagerd's */
@@ -4775,8 +4821,7 @@ static void * shared_memory(size_t len)
   mynos_msg_t * msg;
   int i;
   long page;
-  for (i = 0; i < PAGER_MAPS && pmaps[i].at != NULL; i++) ;
-  if (i == PAGER_MAPS) { errno = ENOMEM; return MAP_FAILED; }
+  if ((i = free_pmap()) < 0) { errno = ENOMEM; return MAP_FAILED; }
   wire_writer_init(&w);
   wire_put_cstring(&w, PAGER_PROTOCOL);
   wire_put_int(&w, 6);                               /* shared_memory */
@@ -4896,7 +4941,10 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
     if (p != MAP_FAILED) return p;
   }
   if ((flags & MAP_ANONYMOUS) || fd < 0) {
-    if (flags & MAP_FIXED) __mynos_mapping_changed(addr, len);
+    if (flags & MAP_FIXED) {
+      pager_unmap_inside(addr, len);
+      __mynos_mapping_changed(addr, len);
+    }
     return __mmap(addr, len, prot, flags, fd, off);
   }
   if ((slot = file_slot(std_fd(fd))) < 0) { errno = EBADF; return MAP_FAILED; }
@@ -4909,8 +4957,7 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
   if (!files[slot].serial) files[slot].serial = __atomic_add_fetch(&serials, 1, __ATOMIC_RELAXED);
   if ((flags & MAP_FIXED) && !shared && mapped_already(addr, len, files[slot].serial, off))
     return mprotect(addr, len, prot) < 0 ? MAP_FAILED : addr;
-  for (i = 0; i < PAGER_MAPS && pmaps[i].at != NULL; i++) ;
-  if (i == PAGER_MAPS) { errno = ENOMEM; return MAP_FAILED; }
+  if ((i = free_pmap()) < 0) { errno = ENOMEM; return MAP_FAILED; }
   {
     /* lent, a descriptor for this mapping alone (pagerd's then): what we may
        do with the file, in whatever namespace; pagerd knows the file by the
@@ -4926,6 +4973,7 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
     }
     if (n < 0 && files[slot].path == NULL) { errno = EINVAL; return MAP_FAILED; }
     if (flags & MAP_FIXED) {
+      pager_unmap_inside(addr, len);
       __mynos_mapping_changed(addr, len);
       if (__munmap(addr, len) < 0) return MAP_FAILED;
     }
@@ -4957,16 +5005,7 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
 
 int munmap(void * addr, size_t len)
 {
-  const char * from = addr, * to = from + PAGES_UP(len);
-  int i;
-  /* the mappings all inside go, for pagerd too (a shared one's changes
-     written first); of one that is there in part, that part only, and pagerd
-     keeps the rest until the program ends */
-  for (i = 0; i < PAGER_MAPS; i++)
-    if (pmaps[i].at != NULL && pmaps[i].at >= from && pmaps[i].at + pmaps[i].len <= to) {
-      pager_page_call(1, pmaps[i].page);
-      pmaps[i].at = NULL;
-    }
+  pager_unmap_inside(addr, len);
   __mynos_mapping_changed(addr, len);
   return __munmap(addr, len);
 }

@@ -11,11 +11,14 @@ with `/t` the trial's folder and `/mynos` MyNOS's tree.
 |---|---|
 | `mk/platform/MyNOS.mk` | pkgsrc's platform file for MyNOS: shared libraries (`ELF`, MyNOS's loader: the default, mynos-7wqy.39), or with `MYNOS_SHARED=no` static programs only (`_OPSYS_SHLIB_TYPE=none`, as FreeMiNT); no rpath, the run-time tools the target has (`_OPSYS_CROSS_RUN_TOOLS`) |
 | `mk/tools/cross.MyNOS.mk` | the cross toolchain: `TOOLDIR/bin/x86_64-pc-linux-musl-*` |
+| `mk/tools/tools.MyNOS.mk` | the tools MyNOX has, for builds inside it (mynos-7wqy.51): BusyBox's, GNU make, curl, gcc's strip |
 | `tooldir.sh` | makes `TOOLDIR` (the compilers with MyNOS's flags, from `ports/target.sh`; `MYNOS_ARCH`: x86_64, i386, aarch64) and the cross root; and `/t/native`, the build machine's compilers with its own linker first |
 | `mk.conf.mynos` | appended to the bootstrap's `mk.conf`: the cross settings (pkgsrc sees MyNOS, configure sees `x86_64-pc-linux-musl`), and the settings of the packages that need their own |
 | `pkgsrc.patch` | the changes to pkgsrc's own files (`patch -p1` in pkgsrc's tree): five of the trial, Python's dbm and gdbm_compat's cross link (mynos-7wqy.40), ScummVM's and DOSBox-X's dependencies on MyNOS and SDL2's buildlink3 without libsamplerate (mynos-7wqy.41) |
 | `localpatches.sh` | pkgsrc's local patches for MyNOS (`LOCALPATCHES` in `mk.conf.mynos`), made from the ports they come from: SDL3 with `ports/sdl3`'s patches and drivers, fribidi's man page, DOSBox-X on musl (mynos-7wqy.41) |
 | `pkgs/` | packages of MyNOS's, copied into pkgsrc's tree: `devel/sdl2-compat`, SDL2's interface on SDL3, which SDL2 programs take on MyNOS (`BUILDLINK_PKGSRCDIR.SDL2`) |
+| `native-tree.sh` | pkgsrc's tree made ready to build inside MyNOX with its own gcc (`ports/gcc`; mynos-7wqy.51) |
+| `mk.conf.native` | the settings of the builds inside MyNOX, appended to the bootstrap's `mk.conf` (mynos-7wqy.51) |
 | `full.sh` | the trial from scratch, timed: bootstrap, then zlib, Lua, less, git |
 | `trydisk.sh`, `tryboot.sh` | an ext2 MyNOX disk with the packages in `/usr/local`, and the checks typed at MyNOX's console (in the mynos-test container) |
 | `emacs.sh`, `emacs-dump.sh` | Emacs, whose build runs what it builds: this machine's Emacs does that part, MyNOS's temacs is the package's emacs, its dump made in MyNOX (`doc/guides/pkgsrc.md`, 7) |

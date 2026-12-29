@@ -205,6 +205,42 @@ itself, copied to its disk (`tryboot-arch.sh`: Lua on the FAT32 test disk,
 `-e ARCH=i386` with `/mynos` the sources' tree, `-e ARCH=aarch64` with
 `build/aarch64/tree`).
 
+## 9. Inside MyNOX, with its own compiler (x86-64)
+
+Perl's and Emacs's builds run the programs they have just compiled, which
+Linux cannot. In MyNOX they run: pkgsrc builds there without any of the steps
+of 7. You need MyNOX on a disk of 20 GB with ext2, 4 GB of memory, the `gcc`
+package, and pkgsrc's folder made ready on Linux:
+
+```
+$ tar xf pkgsrc.tar.xz && ports/pkgsrc/native-tree.sh pkgsrc
+```
+
+Copy `pkgsrc` and `ports/pkgsrc/mk.conf.native` to `/home/user` of the disk.
+In MyNOX, `pkg install gcc`, then as root (`sudo sh`), in `/home/user`:
+
+```
+# mkdir cc; for l in cc:gcc c++:g++ gcc:gcc g++:g++ cpp:cpp; do
+>   ln -s /usr/local/pkg/gcc/bin/${l#*:} cc/${l%:*}; done
+# export PATH=/home/user/cc:/usr/local/pkg/gcc/bin:/usr/local/bin:/usr/local/sbin:$PATH
+# cd pkgsrc/bootstrap && CC=gcc SH=/bin/sh sh ./bootstrap --prefix /usr/local \
+>   --pkgdbdir /usr/local/pkgdb --sysconfbase /etc --varbase /var --workdir /home/user/bw --make-jobs 4
+# cat /home/user/mk.conf.native >> /usr/local/etc/mk.conf
+# cd ../lang/perl5 && bmake package-install
+```
+
+The folder `cc` is there because MyNOX's own `cc` is tcc, and because a
+compiler inside `/usr/local` is, for pkgsrc, one of its packages and not the
+system's: it would build another. The bootstrap takes five minutes on four
+processors; the packages made are in `pkgsrc/packages/All`.
+
+| What you see | Why, and what to do |
+|---|---|
+| "I/O error", or a write that fails, in `/tmp` | `/tmp` is memory: the work folders belong on the disk (`WRKOBJDIR` in `mk.conf.native`, `--workdir`) |
+| a program just built ends with 127, "Error loading shared library" | MyNOS ignores `LD_LIBRARY_PATH`: link it with `-Wl,--rpath=$ORIGIN` (Python, in `mk.conf.native`), or its library inside it (Perl, in `pkgsrc.patch`) |
+| "unable to guess system type" | a `config.guess` that is not GNU's: name the system, `--build=${MACHINE_GNU_PLATFORM}` (SQLite) |
+| pkg_add: "was built for a different platform", 2.0 and 2.0.1 | a warning only |
+
 ## How to check
 
 In MyNOX, with the package and `ncurses` unpacked in `local`:

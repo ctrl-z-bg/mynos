@@ -6747,3 +6747,94 @@ after. i386 and AArch64 build.
 - **Also:** `gcc -static` apart, a `specs` file made the i386's gcc fail at
   each link ("unrecognised emulation mode"): with one, gcc skips the settings
   it makes as it starts. The loader's name is in gcc itself now.
+
+## 2026-12-29 — 256 at most in poll, epoll, select and a process's file mappings (mynos-m3mx.20)
+
+- **Symptom:** none broke a run yet, but Wine went past all four. wineserver
+  keeps every client's pipe in one epoll and polls them; a Wine process
+  filled libmynos's table of mappings through pagerd (256) three times in
+  wineboot, and then read its DLLs in instead of mapping them.
+- **Cause:** fixed arrays of 256 on the stack (poll's sockets part, epoll's
+  wait, select's descriptors set) and in libmynos (`PAGER_MAPS`). The
+  mappings also leaked: Wine gives a DLL's view back with an anonymous
+  `PROT_NONE` `MAP_FIXED` mmap over it, not with munmap, and that path only
+  noted the range changed; the entry stayed, and pagerd kept the region and
+  its pages until the program ended. A file `MAP_FIXED` over another left
+  the one under it the same way.
+- **Fix:** poll and epoll on the stack up to 256, on the heap past it, up to
+  `FD_MAX` (1024, as `RLIMIT_NOFILE`); select up to `FD_SETSIZE`.
+  `PAGER_MAPS` 1024, looked at up to the highest entry taken (a program with
+  a few mappings reads a page of the table, not all of it). A `MAP_FIXED`,
+  anonymous or of a file, gives up the mappings wholly under it as munmap
+  does, pagerd's regions too. Merged with Cesare's ppoll/pselect/epoll_pwait
+  masks (mynos-7wqy.49): the inner functions take his `run`.
+- **Checked:** tests/posix, once a boot on /tmp: poll, epoll and select of
+  300 descriptors (an empty pipe's ends, each a number 149 times, and one
+  pipe with a byte); a file's view given up by an anonymous `MAP_FIXED` 300
+  times, one replaced by another 300 times, 300 mappings at once. With the
+  old libmynos all six fail (the views refused at 256 and 255), with the
+  change they pass. Wine's cmd: no fault in a call. The posix boot alone,
+  alternating: 139 and 139 s with next's libmynos, 145 and 137 s with the
+  change; 12 restarts each, every boot at the shell, none not asked for.
+- **Its cost:** wineboot (KVM, 4 processors, alternating) 33.0 and 33.3 s
+  with next's libmynos, 36.8 and 36.8 s with the change. Before, a Wine
+  process's table filled at 256 and Wine read its DLLs in; now they stay
+  mapped through pagerd, whose pages come one fault at a time. Taken as
+  it is (the owner, 2026-12-29); pagerd taking more than a page a fault
+  would be the way to win it back.
+- **The checks' cost:** written first with 150 pipes and 1,600 mmaps, twice
+  a boot, they added 21 to 25 s to the posix boot (152-158 s, without them
+  131-133 s, no KVM), and in the suite the boot passed its 300 s. Timed
+  inside: the pipes 5.7 s, the mmaps 4.2 s, poll of 300 74 ms. As they are
+  now, the boot takes 133 s with them, 131 s without.
+- **Seen on the way:** in suites on a host shared with others (up to 32 of
+  their QEMUs, load up to 89) the posix boot runs out at 300 s with next's
+  libmynos as well; dyn's 60 s, thsig's stall check, ipcagents' board after
+  A's agent fell and fsdirect's typed commands failed there and passed in
+  the other runs, with the old libmynos and the new. Measured against the
+  old libmynos in the same conditions before blaming the change.
+- **Lesson:** a check that makes many of something costs what making each
+  costs on an emulated machine: time it inside before adding it to a boot
+  with a limit.
+
+## 2026-12-29 — tmpfs kept its files' doubling room after they were written
+
+- **Symptom:** with Wine's prefix in /tmp (about 320 MB of files), tmpfs
+  held 427 MB of storage and 456-462 MB resident.
+- **Cause:** a file is one buffer that doubles as it grows; nothing gave
+  the room back when writing stopped, so a file just past a power of two
+  kept almost twice its size.
+- **Fix:** when a file open for writing is closed, its buffer is cut to its
+  size and an eighth (room for an append), if that frees more than a page.
+- **Measured:** Wine's wineboot with the prefix in /tmp, 3 each, alternating:
+  storage 427 to 353-360 MB, the heap's live data 429 to 355-361 MB, its
+  peak 827-850 to 731-742 MB, resident after the bench 456-462 to 384-391
+  MB; wineboot 36.3-37.3 s before, 34.6-37.0 s after. tmpfs's own
+  bench-files (two each, alternating): the same within their spread. The
+  peak left comes from the copies made while a file doubles; storing a file
+  in pieces would take it away.
+## 2026-12-29 — pkgsrc builds inside MyNOX: Perl, Python, Emacs (mynos-7wqy.51)
+
+What stopped it, after gcc (mynos-7wqy.49), and what it took:
+
+- pkgsrc did not know where MyNOX's tools are, nor MyNOS's name:
+  `tools.MyNOS.mk`, `config.guess`, Linux's makefiles as MyNOS's too (NetBSD's
+  want `tsort -q`, and gave an empty library).
+- A gcc inside `/usr/local` is a package of pkgsrc's to it: it began building
+  gcc 6. The same compiler by other names, from a folder outside.
+- A chain of packages filled `/tmp`, which is memory, and db4 failed with "I/O
+  error": the work folders are on the disk.
+- SQLite's configure is autosetup's, with a `config.guess` of its own: told the
+  system. (The first try, pkgsrc's CONFIG_GUESS_OVERRIDE, does nothing there.)
+- Python: `ac_sys_system=Linux` was enough when cross-building; natively
+  configure asks `uname` and writes over it, unless `MACHDEP` is given. Its
+  modules were linked by a bare `ld`.
+- Python again, 127 from the program just built: it looks for its libpython
+  with `LD_LIBRARY_PATH`, which `ld-mynos` ignores. pkgsrc's wrappers drop
+  `-Wl,-rpath,$ORIGIN` and `-Wl,-R$ORIGIN`, a path that is not absolute; they
+  let `-Wl,--rpath=$ORIGIN` pass.
+- Emacs was built and not installed: its games want a user games and a set-gid
+  program. With root as that user pkg_delete proposed to remove root; so no
+  games group at all on MyNOS.
+- **Lesson:** a cross build answers for the target, a native one asks it: what
+  was told to one must be told to the other in another way.
