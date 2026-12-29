@@ -4835,6 +4835,10 @@ user may have left a link. Tried with two users, each writing a file on their C:
   (frames, places over the edges, turned, one hidden) on the MSX1 and MSX2 with the
   model: none different. No VRAM access too fast. Three of them kept in `figpix.zt`.
   The Spectrum's knossos, dueltrial, figtest, isowalk: the same bytes as next's.
+- **Found by a second emulator:** openMSX (no window, its callback for accesses too
+  fast) gives the same picture, and told of one access ours did not: `backdrop`'s
+  first read 25 T after its address, where the TMS9918 wants 29. Given its time.
+  Ours checks the writes; a port's timing is to be tried in both.
 - **Not tried:** a real MSX; the music, the texts and the fight's logic beside it;
   its RAM (7 KB, 6 of them the backdrop) beside Knossos's.
 - **Lesson:** where writing is what costs, keep the data in the order it is written

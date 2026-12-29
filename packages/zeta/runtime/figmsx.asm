@@ -122,7 +122,8 @@ zf_backdrop:
     ld a,c
     out (VDP_CTRL),a
     ld b,0
-    nop
+    push hl                 ; (the VDP reads the first byte ahead: 29 T)
+    pop hl
 .b:
     in a,(VDP_DATA)
     ld (hl),a
