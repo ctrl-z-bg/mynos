@@ -10,7 +10,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe song.eut             a project saved before
     euterpe --plugins            the plugins found (and what failed), no window
 
-## What it does (version 0.5.6)
+## What it does (version 0.5.7)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
@@ -132,8 +132,9 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   taken into account. + Track under the tracks (or Mix, Add track)
   gives an empty track, armed. A microphone alone (a USB one, the
   sound going out through HDMI: no one clock) records too, against the
-  ordinary playing: no metronome or monitoring then, the take placed
-  where the playing was when its first sound came. Options, Sound
+  ordinary playing: no metronome or monitoring then, the microphone
+  started first, the take placed from where recording began. While it
+  records, the take shows on its tracks, its waveform as it comes. Options, Sound
   input and Sound output: which device records and which plays
   (soundd's devices; Automatic, the last plugged in), kept in
   ~/.euterpe/devices; the output is every program's (soundd has one
