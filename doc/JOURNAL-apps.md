@@ -4751,3 +4751,28 @@ user may have left a link. Tried with two users, each writing a file on their C:
   the same before.
 - **Lesson:** a port's name for the platform is an interface: compare it with
   what programs test, not with what builds.
+
+## 2026-12-29 — Zeta's isometric rooms on the MSX1: the VDP's port is not the obstacle (mynos-3rsx.54)
+
+- **Question** (the owner's): could Knossos, made for the Spectrum 128K, go to
+  the MSX? SPEC C14 said "the MSX1 not": its video memory is behind a port, and
+  the engine (`iso.asm`) draws in software. Tried with `isoroom.zt`.
+- **Found:** the engine touches the screen in three places: the room's first
+  drawing, its colours, the copy of a rectangle composed in RAM. On the MSX the
+  first goes through the compositor too, in three bands of 2 KB, so the video
+  memory is never read; the copy is new (`zi_vout`): screen 2 keeps a cell's 8
+  lines together, so a cell at a time, `outi` and `add hl,de`, 30 T a byte (the
+  TMS9918 takes 29 while it shows the screen).
+- **Measured** (our emulators, 80 steps with no waits): 170,000 T a step on the
+  MSX1, 148,000 on the 48K: 47 ms and 42. The VDP's writes are 3% of it; the rest
+  is the composing, the same code, slower by the MSX's wait state at each
+  instruction. Our Spectrum has no contention (mynos-frmu): a real one is slower
+  than that. A room: 0.8 s and 0.4, the Spectrum's drawn by a shorter way.
+- **Checked:** the picture, pixel by pixel: 76 differ from the Spectrum's, none
+  from the Spectrum's drawn through its compositor. They are the Spectrum's own:
+  its first drawing lays the floor's slabs in the blocks' order, the compositor
+  before them all, so a few pixels at the walls' feet change where something has
+  walked. Left as it is.
+- **Not tried:** a real MSX; Knossos; its duel, which has another engine
+  (`zxfig.asm`).
+- **Lesson:** measure where the time goes before naming the obstacle.

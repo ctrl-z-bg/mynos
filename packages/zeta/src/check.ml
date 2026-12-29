@@ -1129,6 +1129,8 @@ let iso_rom (_, i) =
   (* each block's flags: bit 0 flat, bits 1 to 3 its inset *)
   Buffer.add_string b (Printf.sprintf "zi_bflags:\n    db 0%s\n"
                          (String.concat "" (List.map2 (fun f k -> Printf.sprintf ",%d" ((if f then 1 else 0) lor (k lsl 1))) i.i_flat i.i_inset)));
+  (* (the MSX's zi_draw goes through zi_rect, which names zi_pics) *)
+  if i.i_pics = [] && not (String.starts_with ~prefix:"zx" !build_target) then Buffer.add_string b "zi_pics:\n";
   if i.i_pics <> [] then begin
     Buffer.add_string b "zi_pics:\n";
     (* (once: a mirror's entry its picture's, its width's top bit set) *)
@@ -2090,8 +2092,13 @@ and call sc want line f args =
 and iso_call sc line w m args =
   let u8 e = convert line U8 (elab sc (Some U8) e) in
   let pos = List.map (function Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" w m n) args in
-  if not (String.starts_with ~prefix:"zx" !build_target) then err line "%s: an iso world is the Spectrum's, for now (SPEC C14)" w;
   let i = List.assoc w !iso_worlds in
+  (* the MSX (screen 2, a trial: mynos-3rsx.54): the pictures in the home,
+     shifted by the compiler; what writes in its pictures or colours a
+     room by the game's byte is the Spectrum's *)
+  if not (String.starts_with ~prefix:"zx" !build_target)
+  && (i.i_once || i.i_dark || i.i_faces <> [] || List.exists (fun (t, _) -> t <> 255) i.i_tops) then
+    err line "%s: once, flip, dark, painted blocks and figures in two parts are the Spectrum's, for now (SPEC C14)" w;
   let objs () = if i.i_pics = [] then err line "%s.%s: the world has no objects (objects \"FILE\")" w m in
   (* a picture: its name in the objects' file, or a number; or an
      expression with pictures' names in it, their numbers (theseus + look:
@@ -3849,7 +3856,12 @@ let load_iso line (w : Syntax.world) =
   let nx = opt "cols" 7 and ny = opt "rows" 7 and nz = opt "layers" 5 in
   if nx < 1 || ny < 1 || nx + ny > 16 then err line "world %s = iso: cols + rows at most 16 (the screen's width)" w.wname;
   if nz < 1 || 8 * (nx + ny) + 12 * nz > 192 then err line "world %s = iso: the room is higher than the screen (8 (cols + rows) + 12 layers > 192)" w.wname;
-  let attr = opt "ink" 7 + 8 * opt "paper" 0 + 64 * opt "bright" 0 in
+  (* the Spectrum's attribute; the MSX's colour byte, the TMS9918's nearest *)
+  let attr = if String.starts_with ~prefix:"zx" !build_target then opt "ink" 7 + 8 * opt "paper" 0 + 64 * opt "bright" 0
+    else begin
+      let tms c = List.nth (if opt "bright" 0 = 0 then [ 1; 4; 6; 13; 12; 7; 10; 14 ] else [ 1; 5; 8; 13; 3; 7; 11; 15 ]) (c land 7) in
+      16 * tms (opt "ink" 7) + tms (opt "paper" 0)
+    end in
   (* the blocks: "block NAME", then up to 28 lines of up to 32
      characters: X (or #) ink, - paper, . or a space: nothing *)
   let blocks = ref [] in

@@ -1856,6 +1856,18 @@ table), a labrys in each, larnakes, spikes; Theseus facing the way he
 walks, two steps each way; the blocks drawn along the isometric faces
 (`knossos/art/*.py` make the pictures). To come: the Minotaur, the
 fight, Ariadne's thread, the escape, music (128K).
+**On the MSX, a trial** (2026-12-29, mynos-3rsx.54; `isoroom.zt` on the
+MSX1 and the MSX2): screen 2, whose bitmap is 256 x 192 with two colours
+as the Spectrum's. The room and the objects are composed in RAM by the
+same code (`zi_rect`); `zi_vout` writes the rectangle to the VDP, 30 T a
+byte; `zi_draw` draws a room through `zi_rect` too, in three bands. The
+same pixels as the Spectrum's compositor; a step 170,000 T (47 ms) for
+the 48K's 148,000 (42 ms, without the ULA's contention), of which the
+VDP's writes 3%; a room 0.8 s (the Spectrum's 0.4: its own, one pass).
+`ink`, `paper`, `bright`: the TMS9918's nearest colours. Not there:
+`once`, `flip`, `dark`, painted blocks, figures in two parts (`top`),
+the pictures in a MegaROM's banks.
+
 **Not yet:** `pushable`,
 `carryable`, `moves patrol`, objects standing on objects, exits, the
 MSX2. The worlds of
@@ -1863,7 +1875,8 @@ Ultimate's Filmation (Knight Lore, Alien 8, 1984) and Filmation II (Head
 over Heels, 1987): rooms of blocks in three dimensions, seen from a
 fixed corner, objects that walk, fall, are stood on, pushed and carried.
 The Spectrum first: it draws everything in software, and so do these
-worlds; the MSX2 later, through its VDP's commands; the MSX1 not.
+worlds; the MSX in screen 2, the same way (above); the MSX2's bitmap
+screens later, through its VDP's commands.
 
 ```
 game "Lore" for zx48, zx128

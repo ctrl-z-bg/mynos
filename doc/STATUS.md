@@ -6037,6 +6037,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   pymynos's wheel and sdist (license-files) and in py313-mynos (share/doc/py313-mynos/LICENSE); pyproject's
   urls (the repository, the guide, the reference) and classifiers, no person named. Both rebuilt, not
   published.
+- **2026-12-29** — Zeta's isometric rooms on the MSX1 and MSX2, a trial (branch `iso-msx`, mynos-3rsx.54):
+  `isoroom.zt` runs in screen 2, the same pixels, a step 47 ms for the Spectrum's 42; not Knossos.
 - **2026-12-29** — sh: Tab completes the programs of PATH whose names have a dot, such as pkgsrc's
   python3.13 and pydoc3.13. Before, only `.byte`/`.opt` files and names without a dot were in the list
   (mynos-mfyx). Lane e's seventh boot checks it with a copy of hello.byte named hello3.13.

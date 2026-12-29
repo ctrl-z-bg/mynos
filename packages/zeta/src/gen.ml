@@ -86,6 +86,11 @@ let tone_flags (g : Check.game) =
   @ (if List.mem_assoc "ZT_SONGZ" g.equates then [ "SONGZ" ] else [])
   @ (if List.mem_assoc "ZT_MUSRES" g.equates then [ "RESUME" ] else [])
 
+(* an isometric world's options (iso.asm, SPEC C14), on every machine *)
+let iso_flags (g : Check.game) =
+  List.filter_map (fun (e, f) -> if List.mem_assoc e g.equates then Some f else None)
+    [ "ZI_RBUF", "ZIRBUF"; "ZI_SH4", "ZISH4" ]
+
 (* an instruction's words: ";@scr K" after it, K a number *)
 let rec scr_offset = function
   | ";@scr" :: k :: _ when k <> "" && String.for_all (fun c -> c >= '0' && c <= '9') k && k <> "" -> Some k
@@ -116,7 +121,7 @@ let library machine features =
   let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm") (Array.to_list (Sys.readdir dir))) in
   let ay = [ "music.asm"; "sfx.asm"; "ayfx.asm"; "pt3.asm" ] in
   let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm"; "hscroll.asm"; "iso.asm" ] @ "zxbeam.asm" :: (if !target = "zx128" then "zxpix.asm" :: "zxfig.asm" :: ay else []))) files
-    else List.filter (fun f -> f <> "zx.asm" && f <> "iso.asm") files in   (* (iso.asm: the Spectrum's, SPEC C14) *)
+    else List.filter (fun f -> f <> "zx.asm") files in
   (* the AY's ports on the Spectrum: 16-bit, through zx.asm's zx_ay_* *)
   let ay_line ln =
     let code = match String.index_opt ln ';' with Some k -> String.sub ln 0 k | None -> ln in
@@ -1725,6 +1730,7 @@ let build (g : game) =
          @ (if world || scroll then [] else [ "KEEP" ]))
     else library (String.uppercase_ascii !target)
         ((if List.mem_assoc "ZSX_SMOOTH" g.equates then [ "SMOOTH" ] else [])
+         @ iso_flags g
          @ (if g.scc then [ "SCC" ] else [])
          @ (if List.mem_assoc "ZSX_FAR" g.equates then [ "FAR" ] else [])
          @ (if List.mem_assoc "ZS_ONEBANK" g.equates then [ "ONEBANK" ] else [])
