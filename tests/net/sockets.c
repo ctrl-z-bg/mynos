@@ -19,6 +19,10 @@
 #include <stdlib.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <net/if.h>
+#include <ifaddrs.h>
+#include <netpacket/packet.h>
+#include <sys/ioctl.h>
 
 static int failures;
 
@@ -305,6 +309,48 @@ int main(int argc, char ** argv)
     close(s);
     pthread_join(t, NULL);
     close(server_fd);
+  }
+
+  /* netd's interfaces through if_nameindex, if_nametoindex and getifaddrs:
+     the numbers SIOCGIFINDEX gives (mynos-m3mx.22: musl's asked netlink,
+     if_nameindex said NULL) */
+  {
+    struct if_nameindex * l = if_nameindex(), * p;
+    struct ifaddrs * all = NULL, * x;
+    struct ifreq ifr;
+    unsigned int eth = 0, lo = 0, n = 0, inorder = 1;
+    char name[IF_NAMESIZE];
+    int inet = 0, packet = 0, loopback = 0;
+    for (p = l; p && p->if_index; p++, n++) {
+      if (p->if_index != n + 1) inorder = 0;
+      if (!strcmp(p->if_name, "eth0")) eth = p->if_index;
+      if (!strcmp(p->if_name, "lo")) lo = p->if_index;
+    }
+    check("if_nameindex: lo and eth0, numbered from 1", l && eth && lo && inorder);
+    if (l) if_freenameindex(l);
+    s = socket(AF_INET, SOCK_DGRAM, 0);
+    memset(&ifr, 0, sizeof ifr);
+    strcpy(ifr.ifr_name, "eth0");
+    check("if_nametoindex: eth0's, as SIOCGIFINDEX's", eth && if_nametoindex("eth0") == eth &&
+          ioctl(s, SIOCGIFINDEX, &ifr) == 0 && (unsigned int)ifr.ifr_ifindex == eth);
+    close(s);
+    check("if_indextoname: back to eth0", eth && if_indextoname(eth, name) == name && !strcmp(name, "eth0"));
+    errno = 0;
+    r = (int)if_nametoindex("nosuch0");
+    e = errno;
+    check("an unknown name: 0, ENODEV", r == 0 && e == ENODEV);
+    r = getifaddrs(&all);
+    for (x = r == 0 ? all : NULL; x; x = x->ifa_next) {
+      if (!x->ifa_addr) continue;
+      if (!strcmp(x->ifa_name, "eth0") && x->ifa_addr->sa_family == AF_INET && x->ifa_netmask &&
+          ((struct sockaddr_in *)x->ifa_addr)->sin_addr.s_addr == inet_addr("10.0.2.15")) inet = 1;
+      if (!strcmp(x->ifa_name, "eth0") && x->ifa_addr->sa_family == AF_PACKET &&
+          ((struct sockaddr_ll *)x->ifa_addr)->sll_halen == 6 &&
+          (unsigned int)((struct sockaddr_ll *)x->ifa_addr)->sll_ifindex == eth) packet = 1;
+      if (!strcmp(x->ifa_name, "lo") && (x->ifa_flags & IFF_LOOPBACK)) loopback = 1;
+    }
+    check("getifaddrs: eth0's address, its hardware's, lo", r == 0 && inet && packet && loopback);
+    if (r == 0) freeifaddrs(all);
   }
 
   printf(failures ? "sockets: FAIL\n" : "sockets: all checks passed\n");

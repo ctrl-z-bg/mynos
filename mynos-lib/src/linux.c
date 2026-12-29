@@ -61,8 +61,9 @@ const char __mynos_linux_calls[] = "MyNOS native generation 2.1";
    that have them are taken with this one; what a program does not reach is
    left out again (--gc-sections: nothing names this table). Not socket: its
    object has a constructor, which nothing leaves out, 21 KB in each program;
-   syslog, getpwnam and if_nametoindex find nobody here either way
-   (mynos-hrgj) */
+   syslog and getpwnam find nobody here either way (mynos-hrgj);
+   if_nametoindex and its kind are socket's, netd's interfaces
+   (mynos-m3mx.22) */
 static const void * const for_the_c_library[] __attribute__((used)) = {
   (const void *)readlink, (const void *)execve, (const void *)setuid,
 };
