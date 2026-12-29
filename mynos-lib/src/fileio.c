@@ -466,6 +466,9 @@ const char * mynos_cwd(void)
 static int absolute(const char * path, char * out, int size)
 {
   char full[2 * CWD_MAX];
+  /* (an empty one names nothing, POSIX: taken for the current directory, an
+     rmdir("") removed it; mynos-ge0l) */
+  if (!path[0]) { errno = ENOENT; return -1; }
   if (path[0] != '/') {
     int n, m = strlen(path);
     cwd_init();

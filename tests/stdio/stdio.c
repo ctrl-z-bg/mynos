@@ -22,6 +22,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <poll.h>
+#include <dirent.h>
 #include <sys/resource.h>
 
 static int failures = 0;
@@ -105,6 +106,36 @@ int main(void)
   check("mkdir: a folder made on /disk, then EEXIST",
         mkdir("/disk/stdio-dir", 0755) == 0 &&
         mkdir("/disk/stdio-dir", 0755) < 0 && errno == EEXIST && rmdir("/disk/stdio-dir") == 0);
+
+  /* an empty path names nothing: ENOENT, never the current directory, which
+     an rmdir("") removed (mynos-ge0l) */
+  {
+    struct stat st;
+    char was[256];
+    int in = getcwd(was, sizeof was) != NULL && mkdir("/disk/stdio-empty", 0755) == 0 &&
+             chdir("/disk/stdio-empty") == 0;
+    check("in a folder of its own", in);
+    if (in) {
+#define EMPTY(call) check("an empty path, " #call ": ENOENT", (errno = 0, (call)) && errno == ENOENT)
+      EMPTY(stat("", &st) < 0);
+      EMPTY(lstat("", &st) < 0);
+      EMPTY(access("", F_OK) < 0);
+      EMPTY(open("", O_RDONLY) < 0);
+      EMPTY(open("", O_WRONLY | O_CREAT, 0644) < 0);
+      EMPTY(opendir("") == NULL);
+      EMPTY(chdir("") < 0);
+      EMPTY(mkdir("", 0755) < 0);
+      EMPTY(unlink("") < 0);
+      EMPTY(rename("", "x") < 0);
+      EMPTY(rename("/disk/stdio-empty", "") < 0);
+      EMPTY(rmdir("") < 0);
+#undef EMPTY
+      check("an empty path: the folder it ran in is there still",
+            stat("/disk/stdio-empty", &st) == 0 && stat(".", &st) == 0);
+      chdir(was);
+      rmdir("/disk/stdio-empty");
+    }
+  }
 
   /* isatty follows the shell's redirections: 1 on the console, 0 in a
      file */

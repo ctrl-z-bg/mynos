@@ -4042,3 +4042,24 @@ both: 25 ms a file, as for 1000.
 **Lesson.** A test with 1000 files did not show what 5000 did: when a cost
 grows faster than the input, measure at the size that hurt.
 
+
+## 2026-12-29 — An empty path was the current directory: rmdir("") removed it
+
+**Symptom.** On next, a test of Perl's File::Path, `remove_tree('')`, deleted
+the folder it was running in (mynos-ge0l).
+
+**Cause.** libmynos's `absolute()` joins a relative path to the current
+directory, and joined "" too: what came out was the current directory itself.
+So `rmdir("")` removed it, `stat("")` and `opendir("")` found it. POSIX wants
+ENOENT for an empty path, from every call. A program that builds a path from
+a variable left empty is enough to meet it. The same code is on v1.x.
+
+**Fix.** ENOENT in `absolute()`, where every call that takes a path passes.
+Nothing in libmynos, the shell, the window programs or the packages counted
+on the old answer: where "" means "here" (the shell's completion, `ls`, sftp)
+they say "." or the home themselves. The one thing that changes for who
+types: `cd` with HOME unset, or `cd ""`, is now an error and no longer does
+nothing.
+
+**Lesson.** A path that is empty is not a relative path: check it before
+joining, not after, when it can no longer be told from ".".

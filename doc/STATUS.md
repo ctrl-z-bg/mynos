@@ -12,7 +12,7 @@ Actionable work is tracked in beads (`bd list`); this document refers to
 issues by ID instead of keeping its own TODO lists. The story of what was
 found along the way, bug by bug, is in `doc/JOURNAL.md`.
 
-Last updated: 2026-12-27
+Last updated: 2026-12-29
 
 ---
 
@@ -2087,3 +2087,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   BASIS~1 to ~4 then a hash of the long name as Windows does (mynos-35jc).
   5000 long names in one folder under KVM: 1076 s, then 393 s with the
   aliases, 124 s with both (25 ms a file, as for 1000).
+- **2026-12-29** — libmynos: an empty path is ENOENT for every call; it was
+  taken for the current directory, and rmdir("") removed it (mynos-ge0l,
+  found on next). Checked by tests/stdio.
