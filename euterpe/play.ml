@@ -40,7 +40,10 @@ let to_pcm16 (a : float array) n =
 
 (* playing from [from]: [project ()] read at every block (an edit heard at
    once), [read] the sources, [meter] fed (under [meter_lock]) *)
-let start t ~(project : unit -> Edit.project) ~(read : Mix.reader) ~meter ~meter_lock ~master ~from =
+(* (~endless: past the project's end, silence, until stopped: recording
+   from a microphone against it; else it ends with the project's last clip,
+   what it holds played out, mynos-dchy.58) *)
+let start ?(endless = false) t ~(project : unit -> Edit.project) ~(read : Mix.reader) ~meter ~meter_lock ~master ~from =
   (* (a playing that ended by itself: its thread joined first) *)
   if t.stop then begin
     (match t.thread with Some join -> join () | None -> ());
@@ -57,14 +60,14 @@ let start t ~(project : unit -> Edit.project) ~(read : Mix.reader) ~meter ~meter
       let fx_state = Mix.state ~live:true rate in              (* (its effects' tails and memories, its own) *)
       let ahead = rate / 8 in
       let body () =
+        let finish = ref false in
         (try
-           let finish = ref false in
            while not t.stop && not !finish do
              let _, queued = Sound.position st in
              if queued < ahead then begin
                let p = project () in
                let pos = from + t.rendered in
-               if pos >= Edit.length p + rate then finish := true
+               if not endless && pos >= Edit.length p then finish := true
                else begin
                  Mix.render ~master:(master ()) ~measure:true ~st:fx_state p read pos block buf;
                  Mutex.protect meter_lock (fun () -> Meter.feed meter buf 0 block);
@@ -74,7 +77,8 @@ let start t ~(project : unit -> Edit.project) ~(read : Mix.reader) ~meter ~meter
              end else Unix.sleepf 0.01
            done
          with e -> t.failed <- Printexc.to_string e);
-        (try Sound.stop st with _ -> ());
+        (* (at the end: what is queued heard first; stopped: at once) *)
+        (try if !finish && not t.stop then Sound.close st else Sound.stop st with _ -> ());
         Mix.close fx_state;
         t.stream <- None;
         t.stop <- true in

@@ -57,6 +57,8 @@
 #define HANG_US     200000
 #define FENCE_DW    0x40                       /* (the status page's dwords: the CSB's mirror is 0x10-0x1F) */
 #define FLUSH_DW    0x42
+#define STAMP0_DW   0x48                       /* the probe's GT stamps (RING_TIMESTAMP): the batch begun, */
+#define STAMP1_DW   0x4A                       /* its jobs and the barrier's flush done */
 #define TEST_BYTES  (2ul << 20)
 
 static struct ig_mem ring, hws, ctx, ta, tb;
@@ -68,7 +70,8 @@ static unsigned int seq, submitted;
 static long long t_submit;
 static unsigned long long desc;
 static unsigned int csb_rp;
-static int csb_idle, csb_quiet_said, trace_csb;
+static int csb_idle, csb_active, csb_quiet_said, trace_csb;
+static int stamps, fw_held;
 static unsigned long batches, jobs;
 static unsigned long long bytes_moved;
 static long long worst_us, sum_us;
@@ -123,6 +126,7 @@ static void csb_poll(void)
                             lo & GEN8_CTX_STATUS_ELEMENT_SWITCH ? " element-switch" : "", lo & GEN8_CTX_STATUS_COMPLETE ? " complete" : "",
                             lo & GEN8_CTX_STATUS_ACTIVE_IDLE ? " active-to-idle" : "", lo & GEN8_CTX_STATUS_PREEMPTED ? " preempted" : "");
     if (lo & GEN8_CTX_STATUS_ACTIVE_IDLE) csb_idle = 1;
+    if (lo & GEN8_CTX_STATUS_IDLE_ACTIVE) csb_active = 1;
     moved = 1;
   }
   if (moved) ig_wreg_pulse(RING_CONTEXT_STATUS_PTR(B), 0x700u << 16 | csb_rp << 8);
@@ -283,24 +287,31 @@ static void hang(const char * why)
   if (busy) { busy = 0; ig_fw_put(); }
 }
 
-static int fence_reached(unsigned int s) { return (int)(hws_rd(FENCE_DW) - s) >= 0; }
+/* the fence's word, or the barrier's post-sync word before it (written
+   once the flush is done: the jobs' writes out, i915's own breadcrumb),
+   whichever the processor sees first; both only grow (a batch's first
+   flush writes the fence before) */
+static int fence_reached(unsigned int s)
+{
+  return (int)(hws_rd(FENCE_DW) - s) >= 0 || (int)(hws_rd(FLUSH_DW) - s) >= 0;
+}
 
 /* the batch handed over last, ended (its fence, Gen9 its context out):
    1; not yet 0 (block: waited for, else a hang: -1) */
 static int retire(int block)
 {
-  long long end = t_submit + HANG_US, quiet;
-  int spins = 0;
+  long long end = t_submit + HANG_US, quiet, t0 = ig_now_us();
   if (!busy) return 1;
   for (;;) {
     if (fence_reached(submitted)) break;
     if (!block) return 0;
     if (ig_now_us() > end) { if (fence_reached(submitted)) break; hang("a batch not done in 200 ms"); return -1; }
-    if (++spins < 200) ig_udelay(2); else mynos_sleep(1000);
+    ig_pause(t0);
   }
   if (gen9()) {
-    quiet = ig_now_us() + 20000;
-    for (spins = 0;;) {
+    t0 = ig_now_us();
+    quiet = t0 + 20000;
+    for (;;) {
       csb_poll();
       if (csb_idle) break;
       if (!block) return 0;
@@ -308,7 +319,7 @@ static int retire(int block)
         if (!csb_quiet_said++) state("the fence reached, no idle event in 20 ms: on regardless");
         break;
       }
-      if (++spins < 200) ig_udelay(2); else mynos_sleep(1000);
+      ig_pause(t0);
     }
   }
   {
@@ -321,6 +332,15 @@ static int retire(int block)
   return 1;
 }
 
+/* the GT's RING_TIMESTAMP into the status page (the probe's): 4 dwords */
+static void stamp(int dw)
+{
+  emit((MI_STORE_REGISTER_MEM + (gen9() ? 1u : 0u)) | MI_USE_GGTT);
+  emit(RING_TIMESTAMP(B));
+  emit((unsigned int)(hws.gpu + (unsigned int)dw * 4));
+  emit(gen9() ? 0 : MI_NOOP);                   /* (Gen8+: the address's top; Gen7: an even count) */
+}
+
 static int batch_begin(void)
 {
   if (!live || hung) return -1;
@@ -329,19 +349,21 @@ static int batch_begin(void)
   if (ig_fw_get() < 0) return -1;
   batch_open = 1;
   batch_start = wpos;
-  /* the TLBs (the PPGTT's after a mapping) invalidated, a barrier */
-  room(4);
+  /* the TLBs (the PPGTT's after a mapping) invalidated, a barrier (its
+     post-sync word the fence before: the flush's word only grows) */
+  room(stamps ? 8 : 4);
   if (gen9()) {
     emit((MI_FLUSH_DW + 1) | MI_INVALIDATE_TLB | MI_FLUSH_DW_OP_STOREDW);
     emit((unsigned int)(hws.gpu + FLUSH_DW * 4) | MI_FLUSH_DW_USE_GTT);
     emit(0);
-    emit(0);
+    emit(submitted);
   } else {
     emit(MI_FLUSH_DW | MI_INVALIDATE_TLB | MI_FLUSH_DW_OP_STOREDW);
     emit((unsigned int)(hws.gpu + FLUSH_DW * 4) | MI_FLUSH_DW_USE_GTT);
-    emit(0);
+    emit(submitted);
     emit(MI_NOOP);
   }
+  if (stamps) stamp(STAMP0_DW);
   return 0;
 }
 
@@ -404,7 +426,7 @@ unsigned int ig_fence(void)
   unsigned int s;
   if (!batch_open) return submitted;
   s = ++seq;
-  room(8);
+  room(stamps ? 12 : 8);
   /* the barrier: the blitter's writes out of its caches, its post-sync
      write; then the fence */
   if (gen9()) {
@@ -412,6 +434,7 @@ unsigned int ig_fence(void)
     emit((unsigned int)(hws.gpu + FLUSH_DW * 4) | MI_FLUSH_DW_USE_GTT);
     emit(0);
     emit(s);
+    if (stamps) stamp(STAMP1_DW);
     emit(MI_STORE_DWORD_IMM_GEN4 | MI_USE_GGTT);
     emit((unsigned int)(hws.gpu + FENCE_DW * 4));
     emit(0);
@@ -420,6 +443,7 @@ unsigned int ig_fence(void)
     emit(MI_FLUSH_DW | MI_FLUSH_DW_OP_STOREDW);
     emit((unsigned int)(hws.gpu + FLUSH_DW * 4) | MI_FLUSH_DW_USE_GTT);
     emit(s);
+    if (stamps) stamp(STAMP1_DW);
     emit(MI_STORE_DWORD_IMM_GEN4 | MI_USE_GGTT);
     emit(0);
     emit((unsigned int)(hws.gpu + FENCE_DW * 4));
@@ -431,6 +455,7 @@ unsigned int ig_fence(void)
     ST[CTX_RING_TAIL + 1] = wpos;
     ig_clflush(&ST[CTX_RING_TAIL], 8);
     csb_idle = 0;
+    csb_active = 0;
     ig_wreg_pulse(RING_ELSP(B), 0);           /* (element 1: none) */
     ig_wreg_pulse(RING_ELSP(B), 0);
     ig_wreg_pulse(RING_ELSP(B), (unsigned int)(desc >> 32));
@@ -458,12 +483,11 @@ int ig_done(unsigned int s)
 
 int ig_wait(unsigned int s, unsigned int us)
 {
-  long long end = ig_now_us() + us;
-  int spins = 0;
+  long long t0 = ig_now_us(), end = t0 + us;
   for (;;) {
     if (ig_done(s)) return 0;
     if (hung || ig_now_us() > end) return -1;
-    if (++spins < 200) ig_udelay(2); else mynos_sleep(1000);
+    ig_pause(t0);
   }
 }
 
@@ -596,7 +620,7 @@ int ig_blt_up(void)
 {
   long long t0 = ig_now_us();
   why_not[0] = 0;
-  hung = 0; live = 0; batch_open = 0; busy = 0; coherent = -1; csb_quiet_said = 0; trace_csb = 0;
+  hung = 0; live = 0; batch_open = 0; busy = 0; coherent = -1; csb_quiet_said = 0; trace_csb = 0; stamps = 0;
   batches = jobs = 0; bytes_moved = 0; worst_us = sum_us = 0;
   if (ig_alloc(RING_BYTES, "the blitter's ring", &ring) < 0 || ig_alloc(4096, "the blitter's status page", &hws) < 0 ||
       (gen9() && ig_alloc(4 * 4096, "the blitter's context", &ctx) < 0) ||
@@ -628,9 +652,177 @@ int ig_blt_up(void)
     ig_blt_down();
     return -1;
   }
-  ig_free(&ta); ig_free(&tb);
   rc_say("the blitter: up in %lld ms (%s)\n", (ig_now_us() - t0) / 1000, gen9() ? "execlists" : "its legacy ring");
+  /* gpubltfw: forcewake held from here to the blitter's end (the GT
+     never in RC6 between batches) */
+  if (mynos_switch("gpubltfw", NULL, 0) && ig_fw_get() == 0) {
+    fw_held = 1;
+    rc_say("gpubltfw: forcewake held while the blitter is up\n");
+  }
   return 0;
+}
+
+/* ---- the probe: a batch's phases (round 29c: ~7 ms a batch on the Y11,
+   4 us on the TravelMate). Each phase timed on the cycle counter, and on
+   the GT's RING_TIMESTAMP: read by the processor at its points, stored by
+   the GT itself (MI_STORE_REGISTER_MEM) when the batch begins and when its
+   job and barrier are done. Six batches of a 4 KB fill, 20 ms apart (the
+   GT may sleep between, as between displayd's frames): three watched by
+   the processor spinning, three sleeping 1 ms between looks (gpud's
+   waits after their spin). Then the service path, gpu/1's own ---- */
+
+static long long ts_per_ms;                     /* the GT's timestamp's ticks a ms (0: it does not run) */
+
+static unsigned int ts_rd(void) { return ig_rreg(RING_TIMESTAMP(B)); }
+
+static void ts_calibrate(void)
+{
+  unsigned int a, b;
+  long long t0, t1;
+  ts_per_ms = 0;
+  if (ig_fw_get() < 0) return;
+  t0 = ig_now_us(); a = ts_rd();
+  mynos_sleep(10000);
+  t1 = ig_now_us(); b = ts_rd();
+  ig_fw_put();
+  if (t1 > t0 && b != a) ts_per_ms = (long long)(b - a) * 1000 / (t1 - t0);
+}
+
+struct phases {
+  unsigned int rc, ts_elsp, ts_fence, g0, g1;
+  long long fw0, fw1, elsp, active, flush, fence, idle;
+};
+
+/* us after ELSP, or "never" */
+static const char * cpu_at(char * b, long long t, long long elsp)
+{
+  if (t < 0) snprintf(b, 24, "never");
+  else snprintf(b, 24, "+%lld", t - elsp);
+  return b;
+}
+
+/* the GT's ticks from the processor's read after ELSP, in us */
+static const char * gt_at(char * b, unsigned int ts, unsigned int ts_elsp)
+{
+  long long t;
+  if (!ts_per_ms) snprintf(b, 24, "?");
+  else if (!ts) snprintf(b, 24, "never");
+  else {
+    t = (long long)(int)(ts - ts_elsp) * 10000 / ts_per_ms;
+    snprintf(b, 24, "%s%lld.%lld", t < 0 ? "-" : "+", (t < 0 ? -t : t) / 10, (t < 0 ? -t : t) % 10);
+  }
+  return b;
+}
+
+static int probe_batch(int sleepy, struct phases * p)
+{
+  unsigned int s, head0;
+  long long end, t;
+  memset(p, 0, sizeof *p);
+  p->active = p->flush = p->fence = p->idle = -1;
+  if (retire(1) < 0) return -1;
+  p->rc = ig_rc_state();
+  p->fw0 = ig_now_us();
+  if (ig_fw_get() < 0) return -1;
+  p->fw1 = ig_now_us();
+  H[STAMP0_DW] = 0; H[STAMP1_DW] = 0;
+  ig_clflush(&H[STAMP0_DW], 16);
+  stamps = 1;
+  if (ig_fill(ta.gpu, 128, 128, 32, 0xFF00FF00u) < 0) { stamps = 0; ig_fw_put(); return -1; }
+  head0 = batch_start;
+  s = ig_fence();
+  p->elsp = ig_now_us();
+  p->ts_elsp = ts_rd();
+  stamps = 0;
+  end = p->elsp + 50000;
+  for (;;) {
+    t = ig_now_us();
+    if (p->active < 0) {
+      if (gen9()) csb_poll();
+      if ((gen9() && (csb_active || csb_idle)) || (ig_rreg(RING_HEAD(B)) & HEAD_ADDR) != head0) p->active = t;
+    }
+    if (p->flush < 0 && (int)(hws_rd(FLUSH_DW) - s) >= 0) p->flush = t;
+    if (p->fence < 0 && (int)(hws_rd(FENCE_DW) - s) >= 0) { p->fence = t; p->ts_fence = ts_rd(); }
+    if (p->idle < 0) {
+      if (gen9()) { csb_poll(); if (csb_idle) p->idle = t; }
+      else if ((ig_rreg(RING_HEAD(B)) & HEAD_ADDR) == wpos) p->idle = t;
+    }
+    if ((p->active >= 0 && p->flush >= 0 && p->fence >= 0 && p->idle >= 0) || t > end) break;
+    if (sleepy) mynos_sleep(1000);
+  }
+  p->g0 = hws_rd(STAMP0_DW);
+  p->g1 = hws_rd(STAMP1_DW);
+  if (retire(1) < 0) { ig_fw_put(); return -1; }
+  ig_fw_put();
+  return 0;
+}
+
+/* gpu/1's own path, as displayd's submits take it: from the job's call
+   (forcewake from none, the batch before ended) to gpud's wait seeing
+   the fence */
+static void probe_service(const char * v)
+{
+  long long f[3], c[3], t0, best;
+  unsigned int s;
+  int k;
+  for (k = 0; k < 3; k++) {
+    if (!k) mynos_sleep(20000);
+    t0 = ig_now_us();
+    if (ig_fill(ta.gpu, 128, 128, 32, 0xFF112233u) < 0) return;
+    s = ig_fence();
+    if (ig_wait(s, HANG_US + 50000) < 0) { rc_say("the blitter's service path (%s): a fill's fence not reached\n", v); return; }
+    f[k] = ig_now_us() - t0;
+  }
+  for (k = 0; k < 3; k++) {
+    mynos_sleep(20000);
+    t0 = ig_now_us();
+    if (ig_copy(tb.gpu, 4096, ta.gpu, 4096, 4096, (unsigned)(TEST_BYTES / 4096)) < 0) return;
+    s = ig_fence();
+    if (ig_wait(s, HANG_US + 50000) < 0) { rc_say("the blitter's service path (%s): a copy's fence not reached\n", v); return; }
+    c[k] = ig_now_us() - t0;
+  }
+  best = c[0] < c[1] ? c[0] : c[1];
+  if (c[2] < best) best = c[2];
+  rc_say("the blitter's service path (%s): a 4 KB fill after 20 ms idle in %lld us, then two back to back in %lld and %lld us; "
+         "2 MB copies, each after 20 ms idle, in %lld, %lld, %lld us (the best %lld MB/s); each from the job's call to gpud's "
+         "wait seeing the fence\n", v, f[0], f[1], f[2], c[0], c[1], c[2], best > 0 ? 2000000ll / best : 0);
+}
+
+void ig_blt_probe(void)
+{
+  struct phases p;
+  char a[7][24];
+  unsigned int rc6a;
+  int k;
+  const char * v = ig_variant()[0] ? ig_variant() : "the default";
+  if (!live || hung || !ta.cpu || !tb.cpu) return;
+  ts_calibrate();
+  rc6a = ig_rreg(GEN6_GT_GFX_RC6);
+  if (ts_per_ms) rc_say("the blitter's probe (%s): the GT's RING_TIMESTAMP at %lld.%03lld MHz (against the cycle counter); "
+                        "waits spun for %u us before sleeping\n", v, ts_per_ms / 1000, ts_per_ms % 1000, ig_spin_us);
+  else rc_say("the blitter's probe (%s): the GT's RING_TIMESTAMP does not run: its stamps left out; waits spun for %u us\n",
+              v, ig_spin_us);
+  for (k = 0; k < 6 && !hung; k++) {
+    int sleepy = k >= 3;
+    mynos_sleep(20000);
+    if (probe_batch(sleepy, &p) < 0) { rc_say("the blitter's phases (%s): batch %d not done\n", v, k + 1); break; }
+    rc_say("the blitter's phases (%s; %s, batch %d): the GT in %s before; forcewake asked to acked %lld us, ELSP %lld us "
+           "after; on the GT's clock: begun %s, its fill and barrier done %s us after ELSP; seen by the processor: %s %s, "
+           "the barrier's word %s, the fence %s, %s %s us (the GT's clock then %s)\n",
+           v, sleepy ? "watched sleeping 1 ms between looks" : "watched spinning", k % 3 + 1, ig_rc_name(p.rc),
+           p.fw1 - p.fw0, p.elsp - p.fw1, gt_at(a[0], p.g0, p.ts_elsp), gt_at(a[1], p.g1, p.ts_elsp),
+           gen9() ? "active (the CSB)" : "begun (its head moved)", cpu_at(a[2], p.active, p.elsp),
+           cpu_at(a[3], p.flush, p.elsp), cpu_at(a[4], p.fence, p.elsp), gen9() ? "idle (the CSB)" : "the head at the tail",
+           cpu_at(a[5], p.idle, p.elsp), p.fence >= 0 ? gt_at(a[6], p.ts_fence, p.ts_elsp) : "-");
+  }
+  if (!hung) probe_service(v);
+  if (!hung && ig_fw_get() == 0) {
+    ig_power_log("after the probe");
+    ig_fw_put();
+  }
+  rc_say("the blitter's probe (%s): RC6's residency counter %u more over it\n", v, ig_rreg(GEN6_GT_GFX_RC6) - rc6a);
+  ig_free(&ta);
+  ig_free(&tb);
 }
 
 void ig_blt_down(void)
@@ -639,6 +831,7 @@ void ig_blt_down(void)
     if (busy && !hung) retire(1);
     if (!hung) engine_stop(0);
     if (busy) { busy = 0; ig_fw_put(); }
+    if (fw_held) { fw_held = 0; ig_fw_put(); }
     started = 0;
     rc_say("the blitter: stopped (%lu batches, %lu jobs, %llu MB; a batch's end at most %lld us after its hand-over)\n",
            batches, jobs, bytes_moved >> 20, worst_us);
@@ -676,5 +869,6 @@ int ig_fill(unsigned long long dst, unsigned int pitch, unsigned int row_bytes, 
 unsigned int ig_fence(void) { return 0; }
 int ig_done(unsigned int s) { (void)s; return 1; }
 int ig_wait(unsigned int s, unsigned int us) { (void)s; (void)us; return 0; }
+void ig_blt_probe(void) { }
 
 #endif

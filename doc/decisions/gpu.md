@@ -290,7 +290,7 @@ Not yet tried on the machines (QEMU has no Intel GPU: the rounds decide).
 | Who | Registers (BAR0) | The global GTT |
 |---|---|---|
 | displayd (`services/display/igfx.c`) | the display engine: the pipes, planes, cursors, sprites and scalers 0x60000-0x7FFFF (PIPESRC 0x6001C, PIPECONF 0x70008, the cursors 0x70080-, the planes 0x70180- and their watermarks and display buffer shares, Gen7's sprite 0x70280-, the pipe scalers 0x68000-0x68FFF, the transcoders and DDI 0x6F000-0x6F8FF, 0x7F000-), the display's interrupts 0x44000-0x444FF (DE_PIPE_IMR/IIR, ERR_INT), the watermarks 0x45000-0x452FF, FBC_CTL 0x43208, CDCLK 0x46000 and the DE PLL 0x46070 (read), the clock gating 0x46520-, the panel's power 0xC7200-, the backlight's PWM 0x48250-0x48254 and 0xC8250-0xC8358, the pcode mailbox 0x138124-0x13812C | from igfx_first to the top: the cursor (the last 4 entries), the video's 8 slots, the windows' slots, the second screen buffer's (Gen9: from (N - 512 - 8192 - 24576 - 4096 - 512) & ~511; Gen7: 13312 entries under the top); the firmware's screen (its entries in the aperture's bottom: igfx and gpud only read them) |
-| gpud (`services/gpud/intel_*.c`) | PCI command's bus mastering (only if off); forcewake (Gen7 FORCEWAKE_MT 0xA188 or FORCEWAKE 0xA18C; Gen9 render 0xA278, GT 0xA188, media 0xA270; their acks read: 0x130040, 0x130090, 0x0D84, 0x130044, 0x0D88; ECOBUS 0xA180 and the GT's thread status 0x13805C read); Gen9 Atom's PPAT entry 0 (GEN8_PRIVATE_PAT_LO 0x40E0: its snoop bit); the blitter 0x22000-0x223FF (its ring, MI_MODE, HWSTAM, INSTPM, RING_MODE, Gen9's ELSP, CSB, CONTEXT_CONTROL, RESET_CTL, HWS_PGA); Gen7's blitter status page BLT_HWS_PGA_GEN7 0x4280; GDRST 0x941C (the blitter's bit only: its reset); the faults' registers 0x4094/0x4294 and 0x4B10 (read); later the video engine 0x12000-0x123FF and BSD_HWS_PGA_GEN7 0x4180 (MFX, below) | its window: 32768 entries (128 MB) from the GTT's half (at least 512 MB: above any aperture), entries 262144-294911 on the TravelMate (1-1.125 GB), 524288-557055 on the Y11 if its GTT is 8 MB (2-2.125 GB; its probe logs it); saved at its start, every entry the dummy page, given back at the end. And, for the GTT's test only, one aperture entry 2 MB above the screen's end, given back at once |
+| gpud (`services/gpud/intel_*.c`) | PCI command's bus mastering (only if off); forcewake (Gen7 FORCEWAKE_MT 0xA188 or FORCEWAKE 0xA18C; Gen9 render 0xA278, GT 0xA188, media 0xA270; their acks read: 0x130040, 0x130090, 0x0D84, 0x130044, 0x0D88; ECOBUS 0xA180 and the GT's thread status 0x13805C read); Gen9 Atom's PPAT entry 0 (GEN8_PRIVATE_PAT_LO 0x40E0: its snoop bit); the blitter 0x22000-0x223FF (its ring, MI_MODE, HWSTAM, INSTPM, RING_MODE, Gen9's ELSP, CSB, CONTEXT_CONTROL, RESET_CTL, HWS_PGA); Gen7's blitter status page BLT_HWS_PGA_GEN7 0x4280; GDRST 0x941C (the blitter's bit only: its reset); the faults' registers 0x4094/0x4294 and 0x4B10 (read); the GT's power and clock, read (RPNSWREQ 0xA008, RPSTAT1 0xA01C, RP_CONTROL 0xA024, RC_STATE 0xA094, Gen9's PG_ENABLE 0xA210 and power wells' status 0xA2A0, GT_CORE_STATUS 0x138060, RC6's residency 0x138108, RP_STATE_CAP 0x145998 or Atom's 0x138170), written only under the round's switches, journaled: RC_CONTROL 0xA090 (gpubltrc6), PG_ENABLE (gpubltpg); later the video engine 0x12000-0x123FF and BSD_HWS_PGA_GEN7 0x4180 (MFX, below) | its window: 32768 entries (128 MB) from the GTT's half (at least 512 MB: above any aperture), entries 262144-294911 on the TravelMate (1-1.125 GB), 524288-557055 on the Y11 if its GTT is 8 MB (2-2.125 GB; its probe logs it); saved at its start, every entry the dummy page, given back at the end. And, for the GTT's test only, one aperture entry 2 MB above the screen's end, given back at once |
 
 Both write GFX_FLSH_CNTL (0x101008, the GTT's TLBs flushed: a trigger).
 gpud reads displayd's plane registers (DSPCNTR, DSPSURF, DSPSTRIDE,
@@ -356,8 +356,11 @@ igfx_first as igfx.c does).
   its jobs (XY_SRC_COPY_BLT, XY_COLOR_BLT: 32 bits, linear, 8 or 10
   dwords; a 4 KB aligned base and x, y from it, pitches under 32 KB), an
   MI_FLUSH_DW whose post-sync write is the barrier, then the fence, an
-  MI_STORE_DATA_IMM through the global GTT into the status page; the
-  ring's bytes flushed from the caches; the tail (Gen7's register, Gen9's
+  MI_STORE_DATA_IMM through the global GTT into the status page (the
+  wait takes the barrier's post-sync word too, whichever the processor
+  sees first: both are written once the flush is done, as i915's
+  breadcrumb; a batch's first flush writes the fence before, so both
+  only grow); the ring's bytes flushed from the caches; the tail (Gen7's register, Gen9's
   context image then the ELSP). A batch is handed over only when the one
   before has ended (its fence, Gen9 the CSB's active-to-idle event): no
   lite restore, so the context's tail is never raced by its own save.
@@ -372,6 +375,32 @@ igfx_first as igfx.c does).
   the GT sees the processor's caches (a source in the cache only, a
   destination's stale lines; caps' bit 64 if not); 2 MB copied four times,
   the best time, against the processor's memcpy of the same.
+- **The waits** (a fence, the CSB's idle event, a register): spun on the
+  cycle counter for their first 400 us, then the 1 ms clock's sleeps
+  (`ig_pause`).
+- **The probe** (after the ladder, forcewake let go; round 29c's ~7 ms a
+  batch on the Y11, against 4 us on the TravelMate): six batches of a 4
+  KB fill, 20 ms apart (the GT may sleep between, as between displayd's
+  frames), each phase on the cycle counter and on the GT's
+  RING_TIMESTAMP (calibrated against it; read by the processor at its
+  points, and stored by the GT itself with MI_STORE_REGISTER_MEM when the
+  batch begins and when its job and barrier are done): the GT's RC state
+  before, forcewake asked to acked, ELSP (Gen7: the tail), the GT's
+  stamps, then what the processor saw when (active: the CSB, Gen7 the head
+  moved; the barrier's word; the fence; idle: the CSB, Gen7 the head at
+  the tail); three batches watched spinning, three sleeping 1 ms between
+  looks. A line each. Then the service path, gpu/1's own (from the job's
+  call to gpud's wait seeing the fence): a 4 KB fill after 20 ms idle,
+  two back to back, three 2 MB copies after 20 ms idle each. The GT's
+  power and clock logged before and after (read only: the RC state and
+  RC6's residency, the power gating, CAGF and RP_STATE_CAP in MHz).
+- **The variants**, each its own switch so one round compares them,
+  everything given back at gpud's end: `gpubltspin` (a word: us, 5000 if
+  none: every wait spun that long before sleeping), `gpubltfw` (forcewake
+  held from the blitter's up to its end: the GT never in RC6 between
+  batches), `gpubltrc6` (RC6 off, RC_CONTROL 0, while gpud's engines are
+  up), `gpubltpg` (Gen9: the render's and media's power gating off,
+  PG_ENABLE 0). None is on by default until a round says which helps.
 - **caps**: copy and fill. The blitter does not scale, convert YUV nor
   blend: those bits stay off (the 3D engine would be another backend's
   work).
@@ -413,7 +442,10 @@ Where gpud's status says "Intel" (the Radeon's rungs and the UVD's step
 left out there): the probe; gpugtt; gpugtt and gpublt; each `gpud again`
 and gpud's lines in round.txt ("the GTT's test: ... right", "the
 blitter's ring: a batch's fence ... in N us", the fill's, the copies',
-the caches' and the 2 MB copy's lines with MB/s against memcpy). With the
+the caches' and the 2 MB copy's lines with MB/s against memcpy; the
+probe's phases and service path). Then the variants' rungs, each with
+the blitter's lines: gpubltspin, gpubltfw, gpubltrc6, gpubltpg (Gen9
+only: "not applicable" on Gen7), all of them at once. With the
 blitter up and displaytimes on the stick: two sessions with igfxvideo
 "off", without the GPU and with gpuscreen, displayd's "times (10 s)"
 lines in each (and its "gpud:" lines: the imports, "its copies by the

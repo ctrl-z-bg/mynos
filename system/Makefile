@@ -141,7 +141,22 @@ FONTS = ../third_party/fonts/terminus16.psf ../third_party/fonts/terminus16-bold
 # the dynamic loader and the shared libc (doc/decisions/loader.md), in /lib
 LOADER = ../loader/ld-mynos ../loader/out/libc.mynos.2.so
 
-FILES = $(SBIN) $(BIN) $(LIB) $(LOADER) $(SHARE) $(FONTS)
+# The native Mynos library of this very system (mynos-m6di), in
+# /lib/ocaml-native, where a build has a native compiler (MYNOS_OCAMLOPT):
+# the Mynos, Num and Graphics libraries' .cmxa, .a, .cmx and .cmi, and the C
+# libraries they link with (libmynosrt.a, libmynos.a). pkg optimize compiles
+# against these, not the ocamlopt package's copies, which are as old as the
+# package: a package built on this tree always finds the modules it uses
+# (three times the package's were older: Keysym, Users, Fs.Wait).
+NATIVE_LIB = $(if $(MYNOS_OCAMLOPT),\
+	$(wildcard ../mynos-lib/ocaml/*.cmx ../mynos-lib/ocaml/*.cmi) \
+	../mynos-lib/ocaml/mynos.cmxa ../mynos-lib/ocaml/mynos.a \
+	$(wildcard ../third_party/num/*.cmx ../third_party/num/*.cmi) \
+	../third_party/num/nums.cmxa ../third_party/num/nums.a \
+	../graphics/graphics.cmx ../graphics/graphics.cmi ../graphics/graphics.cmxa ../graphics/graphics.a \
+	../mynos-runtime/libmynosrt.a ../mynos-lib/lib/libmynos.a)
+
+FILES = $(SBIN) $(BIN) $(LIB) $(LOADER) $(SHARE) $(FONTS) $(NATIVE_LIB)
 
 # (/etc/fstab: a file in a folder, NAME=FILE: mynos-ewyy.1; each file in
 # its folder the same way: mynos-ewyy.9)
@@ -151,6 +166,7 @@ ramdisk.dsk: $(FILES) fstab profiles/task profiles/task-offline
 	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(LIB),lib/ocaml/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(LOADER),lib/$(notdir $(f))=$(f)) \
+	  $(foreach f,$(NATIVE_LIB),lib/ocaml-native/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(SHARE),share/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(FONTS),share/fonts/$(notdir $(f))=$(f)) \
 	  etc/fstab=fstab etc/profiles/task=profiles/task etc/profiles/task-offline=profiles/task-offline >/dev/null
