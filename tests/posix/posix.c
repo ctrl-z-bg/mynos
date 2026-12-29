@@ -21,8 +21,11 @@
 #include <sys/timerfd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <netinet/in.h>
 #include <stddef.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/xattr.h>
 #include <sys/file.h>
 #include <ucontext.h>
 #include <sys/mman.h>
@@ -238,6 +241,109 @@ static void empty_path(void)
   fd = open(".", O_RDONLY);
   check("  AT_EMPTY_PATH: the descriptor's own", fd >= 0 && fstatat(fd, "", &st, AT_EMPTY_PATH) == 0 && S_ISDIR(st.st_mode) && close(fd) == 0);
   check("  back", chdir(was) == 0 && rmdir(F("empty/in")) == 0 && rmdir(F("empty")) == 0);
+}
+
+/* a client that connects, writes and ends before accept: a connection all the
+   same, its bytes, then its end (accept waited for ever; mynos-7wqy.51); and
+   the options said back */
+static void gone_client(void)
+{
+  struct sockaddr_un u = { AF_UNIX, "" };
+  char b[16];
+  int l = socket(AF_UNIX, SOCK_STREAM, 0), c, st, i, v = 0, ok = 1;
+  socklen_t n = sizeof v;
+  pid_t pid;
+  snprintf(u.sun_path, sizeof u.sun_path, "/tmp/px-gone-%d", (int)getpid());
+  check("a client gone before accept: a socket", bind(l, (void *)&u, sizeof u) == 0 && listen(l, 4) == 0);
+  for (i = 0; i < 2; i++) {
+    if ((pid = fork()) == 0) {
+      c = socket(AF_UNIX, SOCK_STREAM, 0);
+      _exit(connect(c, (void *)&u, sizeof u) == 0 && write(c, "bye", 3) == 3 ? 0 : 1);
+    }
+    ok &= waitpid(pid, &st, 0) == pid && st == 0;
+    if (i) mynos_sleep(1500000);          /* (looked for among the gone meanwhile) */
+    c = accept(l, NULL, NULL);
+    check(i ? "  and a while after" : "  accepted: its bytes, then its end", ok && c >= 0 && read(c, b, sizeof b) == 3 && !memcmp(b, "bye", 3)
+          && read(c, b, sizeof b) == 0);
+    close(c);
+  }
+  check("  SO_ACCEPTCONN, SO_DOMAIN, SO_PROTOCOL, SO_TYPE", getsockopt(l, SOL_SOCKET, SO_ACCEPTCONN, &v, &n) == 0 && v == 1
+        && getsockopt(l, SOL_SOCKET, SO_DOMAIN, &v, &n) == 0 && v == AF_UNIX
+        && getsockopt(l, SOL_SOCKET, SO_PROTOCOL, &v, &n) == 0 && v == 0
+        && getsockopt(l, SOL_SOCKET, SO_TYPE, &v, &n) == 0 && v == SOCK_STREAM);
+  check("  SO_REUSEADDR as it was set", getsockopt(l, SOL_SOCKET, SO_REUSEADDR, &v, &n) == 0 && v == 0
+        && (v = 1, setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &v, sizeof v)) == 0
+        && (v = 0, getsockopt(l, SOL_SOCKET, SO_REUSEADDR, &v, &n)) == 0 && v == 1);
+  close(l); unlink(u.sun_path);
+}
+
+/* what Perl's own tests found (mynos-7wqy.51): dirfd; a file opened to append
+   cut and made longer; an orphan's parent; a TCP port nobody chose */
+static void small_ones(void)
+{
+  struct sockaddr_in in = { AF_INET, 0, { htonl(INADDR_LOOPBACK) }, { 0 } };
+  socklen_t n = sizeof in;
+  struct stat st, here;
+  char was[PATH_MAX];
+  int fd, p[2], s, c, parent = -1;
+  DIR * d;
+  {
+    struct timespec t = { 1, 0 };
+    check("clock_getres: a tick, each clock's; no such clock: EINVAL", clock_getres(CLOCK_MONOTONIC, &t) == 0 && t.tv_sec == 0
+          && t.tv_nsec > 0 && t.tv_nsec <= 10000000 && clock_getres(CLOCK_REALTIME, &t) == 0 && clock_getres(CLOCK_THREAD_CPUTIME_ID, NULL) == 0
+          && clock_getres(99, &t) == -1 && errno == EINVAL);
+  }
+  {
+    int q[2], on = 1, off = 0;
+    char b[4];
+    check("ioctl FIONBIO on a pipe: O_NONBLOCK, and not", pipe(q) == 0 && ioctl(q[0], FIONBIO, &on) == 0 && (fcntl(q[0], F_GETFL) & O_NONBLOCK)
+          && read(q[0], b, 1) == -1 && errno == EAGAIN && ioctl(q[0], FIONBIO, &off) == 0 && !(fcntl(q[0], F_GETFL) & O_NONBLOCK)
+          && ioctl(9999, FIONBIO, &on) == -1 && errno == EBADF);
+    close(q[0]); close(q[1]);
+  }
+  {
+    int q[2]; char b[4];
+    check("syscall(2): a pipe made, written and closed by number", syscall(SYS_pipe2, q, O_CLOEXEC) == 0 && syscall(SYS_write, q[1], "ab", 2L) == 2
+          && syscall(SYS_close, q[1]) == 0 && syscall(SYS_read, q[0], b, 4L) == 2 && b[1] == 'b' && read(q[0], b, 4) == 0
+          && close(q[0]) == 0 && syscall(SYS_close, q[0]) == -1 && errno == EBADF);
+    check("  the kernel's own, and none", syscall(SYS_getpid) == getpid() && syscall(100000L) == -1 && errno == ENOSYS);
+  }
+  {
+    char b[16];
+    fd = open(F("noattr"), O_RDWR | O_CREAT, 0600);
+    check("extended attributes: ENOTSUP; no such file: ENOENT", fd >= 0 && listxattr(F("noattr"), b, sizeof b) == -1 && errno == ENOTSUP
+          && fgetxattr(fd, "user.a", b, sizeof b) == -1 && errno == ENOTSUP && setxattr(F("noattr"), "user.a", "b", 1, 0) == -1 && errno == ENOTSUP
+          && listxattr(F("nothing"), b, sizeof b) == -1 && errno == ENOENT && flistxattr(-1, b, sizeof b) == -1 && errno == EBADF);
+    close(fd); unlink(F("noattr"));
+  }
+  getcwd(was, sizeof was);
+  mkdir(F("dfd"), 0755);
+  d = opendir(F("dfd"));
+  check("dirfd: a folder's descriptor", d && (fd = dirfd(d)) >= 0 && dirfd(d) == fd && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode));
+  check("  fchdir to it, and back", d && chdir("/") == 0 && fchdir(dirfd(d)) == 0 && stat(".", &here) == 0 && stat(F("dfd"), &st) == 0 && here.st_ino == st.st_ino && chdir(was) == 0);
+  check("  closedir closes it", d && closedir(d) == 0 && fstat(fd, &st) == -1 && errno == EBADF && rmdir(F("dfd")) == 0);
+  fd = open(F("app"), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
+  write(fd, "0123456789", 10);
+  check("ftruncate of a file opened to append", ftruncate(fd, 4) == 0 && fstat(fd, &st) == 0 && st.st_size == 4
+        && write(fd, "ab", 2) == 2 && holds(F("app"), "0123ab") && ftruncate(fd, 5000) == 0 && fstat(fd, &st) == 0 && st.st_size == 5000);
+  close(fd); unlink(F("app"));
+  pipe(p);
+  if (fork() == 0) {
+    if (fork() == 0) { mynos_sleep(400000); parent = getppid(); write(p[1], &parent, sizeof parent); _exit(0); }
+    _exit(0);
+  }
+  wait(NULL);
+  check("an orphan's parent is 1", read(p[0], &parent, sizeof parent) == sizeof parent && parent == 1);
+  close(p[0]); close(p[1]);
+  s = socket(AF_INET, SOCK_STREAM, 0);
+  if (bind(s, (void *)&in, sizeof in) == 0 && listen(s, 2) == 0) {     /* (without netd: not here) */
+    check("listen with port 0: a port of its own", getsockname(s, (void *)&in, &n) == 0 && ntohs(in.sin_port) >= 49152);
+    in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    c = socket(AF_INET, SOCK_STREAM, 0);
+    check("  reached there", connect(c, (void *)&in, sizeof in) == 0);
+    close(c);
+  }
+  close(s);
 }
 
 static void names(void)
@@ -4443,6 +4549,8 @@ int main(int argc, char ** argv)
   numbers();
   names();
   empty_path();
+  gone_client();
+  small_ones();
   pipes();
   poll_speed();
   files();
