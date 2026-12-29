@@ -3462,7 +3462,7 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
         # what starts at boot (doc/decisions/service-management.md): iwmd
         # off, the last of init.rc's
         printf 'off iwmd\n' > "tests/fat/run-services$p7"
-        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/etc/secrets/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/home/user/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $img tests/stdio/stdio ::/home/user/stdio-test && mcopy -i $img tests/sound/ringtest ::/home/user/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/home/user/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/home/user/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/home/user/a880.wav && mmd -i $img ::/home/user/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/home/user/media/ && mcopy -i $img services/media/obj/mediatool ::/home/user/mediatool && mcopy -i $img services/media/obj/watest ::/home/user/watest && mcopy -i $img services/media/obj/vtest ::/home/user/vtest && mmd -i $img ::/var/www && mcopy -i $img tests/greeter/greeter.byte ::/var/www/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/var/www/llm.env && mcopy -i $img tests/fat/run-approvals$p7.key ::/etc/secrets/approvals.key && mcopy -i $img tests/fat/run-ntp$p7 ::/etc/ntp && mcopy -i $img tests/fat/run-services$p7 ::/etc/services"
+        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/etc/secrets/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/home/user/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $img tests/stdio/stdio ::/home/user/stdio-test && mcopy -i $img tests/sound/ringtest ::/home/user/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/home/user/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/home/user/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/home/user/a880.wav && mmd -i $img ::/home/user/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/home/user/media/ && mcopy -i $img services/media/obj/mediatool ::/home/user/mediatool && mcopy -i $img services/media/obj/watest ::/home/user/watest && mcopy -i $img services/media/obj/vtest ::/home/user/vtest && mcopy -i $img services/media/obj/vdectest ::/home/user/vdectest && mmd -i $img ::/var/www && mcopy -i $img tests/greeter/greeter.byte ::/var/www/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/var/www/llm.env && mcopy -i $img tests/fat/run-approvals$p7.key ::/etc/secrets/approvals.key && mcopy -i $img tests/fat/run-ntp$p7 ::/etc/ntp && mcopy -i $img tests/fat/run-services$p7 ::/etc/services"
         rm -f tests/fat/run-services$p7 tests/fat/run-ntp$p7 tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env tests/fat/run-approvals$p7.key
     fi
     tools/net-peer.py llm $llm_port & llm7_pid=$!
@@ -3959,6 +3959,13 @@ s7_packages() {
     # these took more than 90, and the boot ended before ringtest's and
     # the sound's)
     shcmd "$ariadne_checks"'orpheus --check /home/user/media/video-vp9.webm; orpheus --check /home/user/media/tone-740.flac; orpheus --check /home/user/media/tags.mp3; /home/user/mediatool /home/user/media/tags.mp3; /home/user/mediatool /home/user/media/tags.ogg; /home/user/mediatool /home/user/media/tags.opus; /home/user/mediatool /home/user/media/tags.flac; /home/user/mediatool /home/user/media/tags.m4a; /home/user/mediatool /home/user/media/tags.webm; /home/user/mediatool /home/user/media/tags.wav; /home/user/mediatool /home/user/media/tone-500.mp3; /home/user/mediatool /home/user/media/tone-560.ogg; /home/user/mediatool /home/user/media/tone-620.opus; /home/user/mediatool /home/user/media/tone-740.flac; /home/user/mediatool /home/user/media/tone-800.m4a; /home/user/mediatool /home/user/media/tone-1000.webm; MEDIATOOL_LIVE=1 /home/user/mediatool /home/user/media/tone-chain.ogg; /home/user/mediatool /home/user/media/video-vp9.webm; /home/user/mediatool /home/user/media/video-vp8.webm; /home/user/mediatool /home/user/media/video-av1.webm; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/mediatool /home/user/media/mse-h264.mp4; /home/user/mediatool --mse video/webm /home/user/media/mse-vp9.webm audio/webm /home/user/media/mse-opus.webm; /home/user/mediatool --mse video/mp4 /home/user/media/mse-h264.mp4 audio/mp4 /home/user/media/mse-aac.mp4; /home/user/mediatool --mse video/mp4 /home/user/media/mse-av1.mp4 audio/mp4 /home/user/media/mse-opus.mp4; /home/user/watest; /home/user/vtest /home/user/media/video-vp9.webm; /home/user/vtest /home/user/media/video-vp9.webm 100; play check; encode -t "title=$(cat /home/user/utf8.txt)" -t artist=Euterpe -t album=Prove /home/user/a880.wav /tmp/vbr.mp3; encode -b 320 /home/user/a880.wav /tmp/cbr.mp3; /home/user/mediatool /tmp/vbr.mp3; /home/user/mediatool /tmp/cbr.mp3; encode -b 100 /home/user/a880.wav /tmp/no.mp3; ls /tmp/no.mp3; play /home/user/a440.wav; play /home/user/a880.wav; /home/user/ringtest; play -t 1320 300; play /home/user/media/tone-500.mp3; play /home/user/media/tone-560.ogg; play /home/user/media/tone-620.opus; play /home/user/media/tone-740.flac; play /home/user/media/tone-800.m4a; play /home/user/media/tone-1000.webm' 240
+    # decode/1 (mynos-rawl): a hardware decoder's protocol, served by
+    # vdectest (mediad's openh264 behind it) as no QEMU has one: mediatool's
+    # H.264 through it in I420, each picture compared with openh264's in
+    # NV12 (MEDIATOOL_CHECK), then its failure mid-stream taken over by
+    # openh264 with the packets since the key frame: an error, then no
+    # answer (2 s); each vdectest ends with its session (or in 5 s)
+    shcmd '/home/user/vdectest --once --for 30 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/vdectest --once --for 30 --nv12 & sleep 1; MEDIATOOL_CHECK=1 /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/vdectest --once --for 30 --fail-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/vdectest --once --for 30 --hang-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 6' 120
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -4672,6 +4679,21 @@ if [ -f system/ramdisk.dsk ]; then
     expect "video: vp8 160x120: red@0ms green@250ms blue@500ms white@750ms"
     expect "video: av1 160x120: red@0ms green@250ms blue@500ms white@750ms"
     expect "video: h264 160x120: red@0ms green@250ms blue@500ms white@750ms"
+    # decode/1 (mynos-rawl), through vdectest: a session in I420, one in
+    # NV12 whose pictures are openh264's; an error mid-stream, then a
+    # silence, each taken over by openh264 with the packets since the key
+    # frame; the video's colours at their times each time (its line 4 times:
+    # mediatool's own, then through vdectest, after its error, after its
+    # silence)
+    expect "mediad: H.264 160x120 on vdectest (I420 pictures, 4 slots)"
+    expect "mediad: H.264 160x120 on vdectest (NV12 pictures, 4 slots)"
+    expect "pictures the same as openh264's"
+    expect "mediad: vdectest failed (vdectest: a failure, as asked (--fail-after)): H.264 in software from here, the packets since the key frame again"
+    expect "mediad: vdectest failed (vdectest: no answer in 2000 ms): H.264 in software from here, the packets since the key frame again"
+    n=$(grep -acF "video: h264 160x120: red@0ms green@250ms blue@500ms white@750ms" "$log")
+    if [ "$n" -ge 4 ]; then echo "ok    the H.264 video's colours at their times through decode/1, its failures too ($n times)"
+    else bad "the H.264 video's colours at their times through decode/1, its failures too ($n times of 4)"; fi
+    grep -aE '^check: ' "$log" | tr -d '\r' | sed 's/^/note  /'
     # a fragmented MP4 file (MSE's kind) played as a file: through mse.c
     expect "mp4 - 1000 Hz 2 ch, duration 1166, decoded 0, tone 0 Hz"
     # Media Source Extensions (V2): each stream appended to a SourceBuffer

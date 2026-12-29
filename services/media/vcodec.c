@@ -23,12 +23,19 @@
  * SPS and PPS of avcC first; its pictures in their display order (it
  * reorders), each with its packet's time. Its colours as browsers take
  * them when a stream does not say: BT.709 from 720 lines up, else BT.601.
- * On a Raspberry Pi, H.264 goes to the VideoCore's decoder when vchiqd
- * offers it (decode/1, up to 1920x1088, one session at a time; MyNOS's
- * mediad only, not the host's mediatool): the same Annex B packets, the
- * pictures in a ring of slots shared with vchiqd; openh264 otherwise, or
- * once vchiqd is gone (MEDIA_HW=0: openh264 always).
- * MEDIA_PATENTED=0 leaves it out (choice 9).
+ * H.264 goes to a hardware decoder when a driver offers one (decode/1,
+ * decode1.h: a Raspberry Pi's VideoCore through vchiqd, a Radeon's UVD
+ * through gpud's UVD module; in MyNOS only, not the host's mediatool) and it
+ * takes the stream (its size, profile and level): the same Annex B
+ * packets, the pictures in a ring of slots shared with the driver, I420
+ * or NV12 (its chroma made two planes here). openh264 otherwise, and from
+ * the moment the driver fails, mid-stream too: an error, a request not
+ * answered in 2 s, no picture for 48 packets, the driver gone. The packets
+ * since the last IDR are kept (up to 300, 16 MB) and decoded again by
+ * openh264, the pictures already shown left out: the video goes on where
+ * it was; past the bound, from the next key frame (MEDIA_HW=0, or
+ * vcodec_hw(0): openh264 always). MEDIA_PATENTED=0 leaves it all out
+ * (choice 9).
  */
 
 #include <stdio.h>
@@ -52,6 +59,7 @@
 #include <mynos.h>
 #include <mynos_registry.h>
 #include <mynos_wire.h>
+#include "decode1.h"
 #else
 #define MEDIA_HW 0
 #endif
@@ -80,12 +88,29 @@ struct vdec {
   SBufferInfo info;
   int have, flushing;
 #endif
+#if MEDIA_PATENTED
+  long long skip_upto;          /* (after a hardware decoder failed: its pictures up to this time shown already) */
+  int skipping;
+  /* openh264's pictures while the packets since the IDR were decoded
+     again (one send after another): copies, given out first */
+  struct { unsigned char * b; struct vpicture pic; } st[8];
+  int st_n, st_out;             /* kept; given out (the last one's buffer held until the next receive) */
+#endif
 #if MEDIA_HW
-  int hw, hw_ch;                /* the VideoCore's (vchiqd's decode/1), its channel */
+  int hw, hw_ch;                /* a driver's decoder (decode/1), its channel */
   unsigned char * hw_mem, * hw_ring;
   size_t hw_slot;               /* a slot's bytes */
+  int hw_layout, hw_slots;      /* its pictures' layout (D1_I420, D1_NV12), the ring's slots */
   long long hw_pts, hw_step;    /* the last picture's time, the step between two */
-  char hw_err[160];
+  int hw_quiet;                 /* packets sent since its last picture */
+  unsigned char * hw_uv;        /* (NV12: the chroma as two planes) */
+  size_t hw_uv_cap;
+  char hw_name[48];             /* its name (the open's reply; vchiqd's: the VideoCore) */
+  char hw_err[200];
+  /* the packets since the last IDR, as given (for openh264 if it fails) */
+  struct { unsigned char * p; size_t n; long long pts; } * gop;
+  int gop_n, gop_cap, gop_lost;
+  size_t gop_bytes;
 #endif
 };
 
@@ -290,6 +315,10 @@ static long h264_annexb(struct vdec * d, const unsigned char * p, size_t n, cons
   }
   if (!d->ps_sent && d->ps_len) { memcpy(d->annexb, d->ps, d->ps_len); out = d->ps_len; }
   d->ps_sent = 1;
+  if (d->nal_len == 0) {                        /* (vdec_annexb: already Annex B) */
+    memcpy(d->annexb + out, p, n);
+    return (long)(out + n);
+  }
   /* each NAL unit after a start code (its length's place) */
   while (at + (size_t)d->nal_len <= n) {
     size_t l = 0;
@@ -351,23 +380,28 @@ static int h264_receive(struct vdec * d, struct vpicture * pic)
 }
 #endif
 
+static int hw_mode = 1;                        /* vcodec_hw: 0 never, 1 if offered, 2 only */
+void vcodec_hw(int mode) { hw_mode = mode; }
+
 #if MEDIA_HW
-/* ---- H.264 on the VideoCore: vchiqd's decode/1 ---- */
+/* ---- H.264 on a driver's decoder: decode/1 (decode1.h) ---- */
 
-#define HW_SERVICE "decode/1"
-#define HW_SLOTS   4
+#define HW_WAIT_MS   2000                       /* a request's answer, at most */
+#define HW_QUIET_MAX 48                         /* packets without a picture: it failed */
+#define GOP_MAX      300                        /* packets kept since the last IDR */
+#define GOP_BYTES    (16u << 20)
 
-/* a request (its kind, then w's arguments), its reply read into r (*m:
-   the caller frees it): 0, or -1 with *err (the channel broken: hw_gone
-   then); with ring, that memory shared after the request */
+/* a request (its kind, then a's arguments), its reply read into r (*m:
+   the caller frees it): 0; -1 with *err (its error); -2 (no answer: the
+   driver gone or hung); with ring, that memory shared after the request */
 static int hw_call(struct vdec * d, int kind, wire_writer * a, wire_reader * r, mynos_msg_t ** m,
-                   const void * ring, size_t ring_len, const char ** err)
+                   const void * ring, size_t ring_len, int wait_ms, const char ** err)
 {
   wire_writer w;
   int bad;
   *m = NULL;
   wire_writer_init(&w);
-  wire_put_cstring(&w, HW_SERVICE);
+  wire_put_cstring(&w, D1_SERVICE);
   wire_put_int(&w, kind);
   if (a && a->len) {
     if (w.len + a->len > w.cap) {
@@ -379,10 +413,11 @@ static int hw_call(struct vdec * d, int kind, wire_writer * a, wire_reader * r, 
   bad = w.error || (a && a->error);
   if (!bad && (mynos_send(d->hw_ch, w.buf, w.len, 0) < 0 ||
                (ring && mynos_send(d->hw_ch, (void *)ring, (unsigned int)ring_len, MYNOS_IPC_SHARED) < 0) ||
-               mynos_recv(d->hw_ch, m, 0, 5000) < 0)) {
+               mynos_recv(d->hw_ch, m, 0, (unsigned int)wait_ms) < 0)) {
     wire_writer_free(&w);
     *m = NULL;
-    *err = "the VideoCore's decoder is gone";
+    snprintf(d->hw_err, sizeof d->hw_err, "%s: no answer in %d ms", d->hw_name, wait_ms);
+    *err = d->hw_err;
     return -2;
   }
   wire_writer_free(&w);
@@ -397,38 +432,66 @@ static int hw_call(struct vdec * d, int kind, wire_writer * a, wire_reader * r, 
   return 0;
 }
 
-static void hw_close(struct vdec * d)
+static void gop_clear(struct vdec * d)
+{
+  int i;
+  for (i = 0; i < d->gop_n; i++) free(d->gop[i].p);
+  d->gop_n = 0;
+  d->gop_bytes = 0;
+}
+
+/* the driver's session let go: its channel, the ring (a request of
+   close first, if it still answers) */
+static void hw_drop(struct vdec * d, int say_close)
 {
   wire_reader r;
   mynos_msg_t * m;
   const char * err;
   if (!d->hw) return;
-  if (hw_call(d, 6, NULL, &r, &m, NULL, 0, &err) == 0) mynos_freeMsg(&m);
+  if (say_close && hw_call(d, D1_CLOSE, NULL, &r, &m, NULL, 0, HW_WAIT_MS, &err) == 0) mynos_freeMsg(&m);
   mynos_freeChannel(d->hw_ch);
   free(d->hw_mem);
   d->hw = 0;
   d->hw_mem = d->hw_ring = NULL;
 }
 
-/* the VideoCore's decoder, if vchiqd offers it for w x h: 0, or -1
-   (openh264 then) */
-static int hw_open(struct vdec * d, int w, int h)
+static void hw_close(struct vdec * d)
+{
+  hw_drop(d, 1);
+  gop_clear(d);
+  free(d->gop);
+  d->gop = NULL;
+  d->gop_cap = 0;
+  free(d->hw_uv);
+  d->hw_uv = NULL;
+  d->hw_uv_cap = 0;
+}
+
+/* a driver's decoder for this stream, if one is registered and takes it:
+   0, or -1 (openh264 then) */
+static int hw_open(struct vdec * d, int w, int h, const unsigned char * config, size_t len)
 {
   const char * e = getenv("MEDIA_HW"), * err;
   wire_writer a;
   wire_reader r;
   mynos_msg_t * m;
   long long slot;
-  size_t len;
-  int port, rc;
-  if ((e && !strcmp(e, "0")) || w <= 0 || h <= 0 || w > 1920 || h > 1088) return -1;
-  if ((port = mynos_registryLookUp(HW_SERVICE)) < 0) return -1;     /* (not a Pi: no vchiqd) */
+  size_t ring_len;
+  int port, rc, profile = 0, level = 0;
+  if (hw_mode == 0 || (e && !strcmp(e, "0")) || w <= 0 || h <= 0) return -1;
+  if ((port = mynos_registryLookUp(D1_SERVICE)) < 0) return -1;     /* (no driver offers one) */
   if ((d->hw_ch = mynos_connectToPort(port)) < 0) return -1;
   d->hw = 1;
+  snprintf(d->hw_name, sizeof d->hw_name, "the hardware decoder");
+  if (config && len >= 4 && config[0] == 1) { profile = config[1]; level = config[3]; }
   wire_writer_init(&a);
   wire_put_int(&a, w);
   wire_put_int(&a, h);
-  rc = hw_call(d, 0, &a, &r, &m, NULL, 0, &err);
+  wire_put_cstring(&a, "h264");
+  wire_put_int(&a, profile);
+  wire_put_int(&a, level);
+  wire_put_int(&a, 1 << D1_I420 | 1 << D1_NV12);
+  rc = hw_call(d, D1_OPEN, &a, &r, &m, NULL, 0, 5000, &err);
   wire_writer_free(&a);
   if (rc < 0) {
     mynos_log("mediad: H.264 %dx%d in software: %s\n", w, h, err);
@@ -437,56 +500,185 @@ static int hw_open(struct vdec * d, int w, int h)
     return -1;
   }
   slot = wire_get_int(&r);
+  /* (vchiqd's reply ends there: I420, 4 slots, the VideoCore) */
+  d->hw_layout = D1_I420;
+  d->hw_slots = 4;
+  snprintf(d->hw_name, sizeof d->hw_name, "the VideoCore");
+  if (!wire_at_end(&r)) {
+    int layout = (int)wire_get_int(&r), slots = (int)wire_get_int(&r);
+    char name[48];
+    wire_get_cstring(&r, name, sizeof name);
+    if (!r.error) {
+      d->hw_layout = layout;
+      d->hw_slots = slots < 2 ? 2 : slots > D1_SLOTS_MAX ? D1_SLOTS_MAX : slots;
+      snprintf(d->hw_name, sizeof d->hw_name, "%s", name);
+    }
+  }
   mynos_freeMsg(&m);
-  if (slot <= 0 || slot > (64 << 20)) { hw_close(d); return -1; }
+  if (slot <= 0 || slot > (64 << 20) || (d->hw_layout != D1_I420 && d->hw_layout != D1_NV12)) { hw_close(d); return -1; }
   /* the ring: whole pages of its own (the pages are what is shared) */
   d->hw_slot = (size_t)slot;
-  len = ((size_t)HW_SLOTS * d->hw_slot + 4095) & ~(size_t)4095;
-  if (!(d->hw_mem = malloc(len + 4096))) { hw_close(d); return -1; }
+  ring_len = ((size_t)d->hw_slots * d->hw_slot + 4095) & ~(size_t)4095;
+  if (!(d->hw_mem = malloc(ring_len + 4096))) { hw_close(d); return -1; }
   d->hw_ring = (unsigned char *)(((unsigned long)d->hw_mem + 4095) & ~4095UL);
   wire_writer_init(&a);
-  wire_put_int(&a, HW_SLOTS);
-  rc = hw_call(d, 1, &a, &r, &m, d->hw_ring, len, &err);
+  wire_put_int(&a, d->hw_slots);
+  rc = hw_call(d, D1_RING, &a, &r, &m, d->hw_ring, ring_len, HW_WAIT_MS, &err);
   wire_writer_free(&a);
   if (rc < 0) { mynos_log("mediad: H.264 in software: %s\n", err); hw_close(d); return -1; }
   mynos_freeMsg(&m);
   d->hw_pts = -1;
   d->hw_step = 33333;
-  mynos_log("mediad: H.264 %dx%d on the VideoCore\n", w, h);
+  d->hw_quiet = 0;
+  d->gop_lost = 1;                              /* (until the first IDR) */
+  mynos_log("mediad: H.264 %dx%d on %s (%s pictures, %d slots)\n", w, h, d->hw_name,
+            d->hw_layout == D1_NV12 ? "NV12" : "I420", d->hw_slots);
   return 0;
 }
 
-/* vchiqd gone: openh264 from the next key frame */
-static void hw_lost(struct vdec * d)
+/* a packet's NAL units (as given: lengths before them, or Annex B): 1 if
+   one is an IDR's slice */
+static int has_idr(const struct vdec * d, const unsigned char * p, size_t n)
+{
+  size_t at = 0;
+  if (d->nal_len == 0) {                        /* (Annex B) */
+    for (at = 0; at + 3 < n; at++)
+      if (p[at] == 0 && p[at + 1] == 0 && p[at + 2] == 1 && (p[at + 3] & 31) == 5) return 1;
+    return 0;
+  }
+  while (at + (size_t)d->nal_len < n) {
+    size_t l = 0;
+    int i;
+    for (i = 0; i < d->nal_len; i++) l = l << 8 | p[at + i];
+    at += (size_t)d->nal_len;
+    if (l > n - at || l == 0) return 0;
+    if ((p[at] & 31) == 5) return 1;
+    at += l;
+  }
+  return 0;
+}
+
+/* a packet kept for openh264, in case the driver fails before the next IDR */
+static void gop_keep(struct vdec * d, const unsigned char * p, size_t n, long long pts)
+{
+  if (has_idr(d, p, n)) { gop_clear(d); d->gop_lost = 0; }
+  if (d->gop_lost) return;
+  if (d->gop_n == GOP_MAX || d->gop_bytes + n > GOP_BYTES) { gop_clear(d); d->gop_lost = 1; return; }
+  if (d->gop_n == d->gop_cap) {
+    int cap = d->gop_cap ? d->gop_cap * 2 : 32;
+    void * g = realloc(d->gop, (size_t)cap * sizeof *d->gop);
+    if (!g) { gop_clear(d); d->gop_lost = 1; return; }
+    d->gop = g;
+    d->gop_cap = cap;
+  }
+  if (!(d->gop[d->gop_n].p = malloc(n))) { gop_clear(d); d->gop_lost = 1; return; }
+  memcpy(d->gop[d->gop_n].p, p, n);
+  d->gop[d->gop_n].n = n;
+  d->gop[d->gop_n].pts = pts;
+  d->gop_n++;
+  d->gop_bytes += n;
+}
+
+/* a copy of a picture of openh264's, given out before its next ones */
+static void stash(struct vdec * d, const struct vpicture * pic)
+{
+  int cw = (pic->width + 1) / 2, ch = (pic->height + 1) / 2, y;
+  unsigned char * b, * o;
+  if (d->st_n == (int)(sizeof d->st / sizeof d->st[0])) return;
+  if (!(b = malloc((size_t)pic->width * pic->height + 2 * (size_t)cw * ch))) return;
+  o = b;
+  for (y = 0; y < pic->height; y++, o += pic->width) memcpy(o, pic->plane[0] + (size_t)y * pic->stride[0], (size_t)pic->width);
+  for (y = 0; y < ch; y++, o += cw) memcpy(o, pic->plane[1] + (size_t)y * pic->stride[1], (size_t)cw);
+  for (y = 0; y < ch; y++, o += cw) memcpy(o, pic->plane[2] + (size_t)y * pic->stride[2], (size_t)cw);
+  d->st[d->st_n].b = b;
+  d->st[d->st_n].pic = *pic;
+  d->st[d->st_n].pic.plane[0] = b;
+  d->st[d->st_n].pic.plane[1] = b + (size_t)pic->width * pic->height;
+  d->st[d->st_n].pic.plane[2] = d->st[d->st_n].pic.plane[1] + (size_t)cw * ch;
+  d->st[d->st_n].pic.stride[0] = pic->width;
+  d->st[d->st_n].pic.stride[1] = d->st[d->st_n].pic.stride[2] = cw;
+  d->st_n++;
+}
+
+/* the driver failed: openh264 from here, the packets since the IDR
+   decoded again (their pictures already shown left out): 0; -1 if they
+   were not kept (openh264 from the next key frame) */
+static int hw_fail(struct vdec * d, const char * why, int answered)
 {
   const char * err;
-  mynos_log("mediad: the VideoCore's decoder is gone: H.264 in software\n");
-  mynos_freeChannel(d->hw_ch);
-  free(d->hw_mem);
-  d->hw = 0;
-  d->hw_mem = d->hw_ring = NULL;
+  int i, n = d->gop_n, kept = !d->gop_lost;
+  mynos_log("mediad: %s failed (%s): H.264 in software from here%s\n", d->hw_name, why,
+            kept ? ", the packets since the key frame again" : ", from the next key frame");
+  hw_drop(d, answered);
   d->ps_sent = 0;
-  if (h264_start(d, &err) < 0) d->h264 = NULL;
+  d->flushing = 0;
+  if (h264_start(d, &err) < 0) { d->h264 = NULL; gop_clear(d); return -1; }
+  d->skip_upto = d->hw_pts;                     /* (shown already) */
+  d->skipping = d->hw_pts >= 0;
+  if (!kept) { gop_clear(d); return -1; }
+  for (i = 0; i < n; i++) {
+    const char * e2;
+    struct vpicture pic;
+    if (h264_send(d, d->gop[i].p, d->gop[i].n, d->gop[i].pts, &e2) < 0) continue;
+    /* (a picture not shown yet: kept, the next send would write over it) */
+    if (i + 1 < n && h264_receive(d, &pic) && pic.pts > d->skip_upto) stash(d, &pic);
+  }
+  gop_clear(d);
+  return 0;
 }
 
 static int hw_send(struct vdec * d, const unsigned char * p, size_t n, long long pts, const char ** err)
 {
-  long out = h264_annexb(d, p, n, err);
+  long out;
   wire_writer a;
   wire_reader r;
   mynos_msg_t * m;
   int rc;
-  if (out < 0) return -1;
+  gop_keep(d, p, n, pts);
+  if ((out = h264_annexb(d, p, n, err)) < 0) return -1;
   wire_writer_init(&a);
   wire_put_int(&a, pts);
   wire_put_string(&a, d->annexb, (unsigned int)out);
-  rc = hw_call(d, 2, &a, &r, &m, NULL, 0, err);
+  rc = hw_call(d, D1_SEND, &a, &r, &m, NULL, 0, HW_WAIT_MS, err);
   wire_writer_free(&a);
-  if (rc == -2) { hw_lost(d); return -1; }
-  if (rc < 0) return -1;
-  mynos_freeMsg(&m);
+  if (rc == 0) {
+    mynos_freeMsg(&m);
+    if (++d->hw_quiet <= HW_QUIET_MAX) return 0;
+    *err = "no picture for 48 packets";
+    rc = -1;
+  }
+  /* (the packet failed is the last one kept: decoded again with the others) */
+  if (hw_fail(d, *err, rc == -1) == 0) return 0;
+  *err = "the hardware decoder failed: from the next key frame in software";
+  return -1;
+}
+
+/* NV12's chroma (interleaved) as two planes, into hw_uv */
+static int nv12_split(struct vdec * d, const unsigned char * uv, int pitch, int w, int h, struct vpicture * pic)
+{
+  int cw = (w + 1) / 2, ch = (h + 1) / 2, x, y;
+  size_t need = (size_t)cw * ch * 2;
+  unsigned char * u, * v;
+  if (need > d->hw_uv_cap) {
+    unsigned char * b = realloc(d->hw_uv, need);
+    if (!b) return -1;
+    d->hw_uv = b;
+    d->hw_uv_cap = need;
+  }
+  u = d->hw_uv;
+  v = d->hw_uv + (size_t)cw * ch;
+  for (y = 0; y < ch; y++) {
+    const unsigned char * s = uv + (size_t)y * pitch;
+    unsigned char * du = u + (size_t)y * cw, * dv = v + (size_t)y * cw;
+    for (x = 0; x < cw; x++) { du[x] = s[2 * x]; dv[x] = s[2 * x + 1]; }
+  }
+  pic->plane[1] = u;
+  pic->plane[2] = v;
+  pic->stride[1] = pic->stride[2] = cw;
   return 0;
 }
+
+static int h264_receive_after(struct vdec * d, struct vpicture * pic);
 
 static int hw_receive(struct vdec * d, struct vpicture * pic)
 {
@@ -498,10 +690,12 @@ static int hw_receive(struct vdec * d, struct vpicture * pic)
   int rc, i;
   wire_writer_init(&a);
   wire_put_bool(&a, d->flushing);
-  rc = hw_call(d, 3, &a, &r, &m, NULL, 0, &err);
+  rc = hw_call(d, D1_RECEIVE, &a, &r, &m, NULL, 0, HW_WAIT_MS, &err);
   wire_writer_free(&a);
-  if (rc == -2) { hw_lost(d); return 0; }
-  if (rc < 0) return 0;
+  if (rc < 0) {
+    if (hw_fail(d, err, rc == -1) == 0) return h264_receive_after(d, pic);
+    return 0;
+  }
   if (!wire_get_bool(&r)) {
     mynos_freeMsg(&m);
     d->flushing = 0;                            /* (flushing: all out) */
@@ -509,16 +703,21 @@ static int hw_receive(struct vdec * d, struct vpicture * pic)
   }
   for (i = 0; i < 10; i++) v[i] = wire_get_int(&r);
   mynos_freeMsg(&m);
-  if (r.error || v[0] < 0 || v[0] >= HW_SLOTS || v[2] <= 0 || v[3] <= 0) return 0;
+  if (r.error || v[0] < 0 || v[0] >= d->hw_slots || v[2] <= 0 || v[3] <= 0) return 0;
   for (i = 4; i < 7; i++) if (v[i] < 0 || (size_t)v[i] >= d->hw_slot) return 0;
+  d->hw_quiet = 0;
   pic->plane[0] = d->hw_ring + (size_t)v[0] * d->hw_slot + v[4];
-  pic->plane[1] = d->hw_ring + (size_t)v[0] * d->hw_slot + v[5];
-  pic->plane[2] = d->hw_ring + (size_t)v[0] * d->hw_slot + v[6];
   pic->stride[0] = (int)v[7];
-  pic->stride[1] = (int)v[8];
-  pic->stride[2] = (int)v[9];
   pic->width = (int)v[2];
   pic->height = (int)v[3];
+  if (d->hw_layout == D1_NV12) {
+    if (nv12_split(d, d->hw_ring + (size_t)v[0] * d->hw_slot + v[5], (int)v[8], pic->width, pic->height, pic) < 0) return 0;
+  } else {
+    pic->plane[1] = d->hw_ring + (size_t)v[0] * d->hw_slot + v[5];
+    pic->plane[2] = d->hw_ring + (size_t)v[0] * d->hw_slot + v[6];
+    pic->stride[1] = (int)v[8];
+    pic->stride[2] = (int)v[9];
+  }
   pic->xs = pic->ys = 1;
   pic->bt709 = pic->height >= 720;
   pic->full_range = 0;
@@ -530,15 +729,41 @@ static int hw_receive(struct vdec * d, struct vpicture * pic)
   return 1;
 }
 
-static void hw_simple(struct vdec * d, int kind)
+/* 0: done; -1: it failed (openh264 now) */
+static int hw_simple(struct vdec * d, int kind)
 {
   wire_reader r;
   mynos_msg_t * m;
   const char * err;
-  int rc = hw_call(d, kind, NULL, &r, &m, NULL, 0, &err);
-  if (rc == -2) { hw_lost(d); return; }
-  if (rc == 0) mynos_freeMsg(&m);
-  else mynos_log("mediad: the VideoCore's decoder: %s\n", err);
+  int rc = hw_call(d, kind, NULL, &r, &m, NULL, 0, HW_WAIT_MS, &err);
+  if (rc == 0) { mynos_freeMsg(&m); return 0; }
+  hw_fail(d, err, rc == -1);
+  return -1;
+}
+#endif
+
+#if MEDIA_PATENTED
+static void stash_clear(struct vdec * d)
+{
+  int i;
+  for (i = 0; i < d->st_n; i++) free(d->st[i].b);
+  d->st_n = d->st_out = 0;
+}
+
+/* openh264's next picture, those a failed driver showed already left out,
+   those kept while its packets were decoded again first */
+static int h264_receive_after(struct vdec * d, struct vpicture * pic)
+{
+  if (d->st_n) {
+    if (d->st_out < d->st_n) { *pic = d->st[d->st_out++].pic; d->skip_upto = pic->pts; return 1; }
+    stash_clear(d);                             /* (all given out: the last one's buffer no longer read) */
+  }
+  while (d->h264 && h264_receive(d, pic)) {
+    if (d->skipping && pic->pts <= d->skip_upto) continue;
+    d->skipping = 0;
+    return 1;
+  }
+  return 0;
 }
 #endif
 
@@ -567,8 +792,9 @@ struct vdec * vdec_open(int codec, const unsigned char * config, size_t len, int
   else if (codec == VCODEC_H264) {
     if (avcc(d, config, len) < 0) { *err = "mediad: out of memory"; r = -1; }
 #if MEDIA_HW
-    else if (hw_open(d, width, height) == 0) r = 0;
+    else if (hw_open(d, width, height, config, len) == 0) r = 0;
 #endif
+    else if (hw_mode == 2) { *err = "no hardware decoder takes this stream (vcodec_hw(2))"; r = -1; }
     else r = h264_start(d, err);
   }
 #endif
@@ -690,7 +916,7 @@ int vdec_receive(struct vdec * d, struct vpicture * pic)
   if (d->codec == VCODEC_H264 && d->hw) return hw_receive(d, pic);
 #endif
 #if MEDIA_PATENTED
-  if (d->codec == VCODEC_H264) return d->h264 ? h264_receive(d, pic) : 0;
+  if (d->codec == VCODEC_H264) return h264_receive_after(d, pic);
 #endif
   img = vpx_codec_get_frame(&d->vpx, &d->iter);
   if (!img) return 0;
@@ -714,7 +940,7 @@ int vdec_receive(struct vdec * d, struct vpicture * pic)
 void vdec_flush(struct vdec * d)
 {
 #if MEDIA_HW
-  if (d->codec == VCODEC_H264 && d->hw) { hw_simple(d, 4); if (d->hw) d->flushing = 1; return; }
+  if (d->codec == VCODEC_H264 && d->hw) { hw_simple(d, D1_FLUSH); d->flushing = 1; return; }
 #endif
 #if MEDIA_PATENTED
   if (d->codec == VCODEC_H264 && d->h264) d->flushing = 1;
@@ -728,7 +954,17 @@ void vdec_reset(struct vdec * d)
   if (d->codec == VCODEC_RAW) { d->raw = NULL; return; }
   if (d->codec == VCODEC_AV1) { dav1d_release(d); dav1d_drop_queue(d); dav1d_flush(d->dav1d); return; }
 #if MEDIA_HW
-  if (d->codec == VCODEC_H264 && d->hw) { d->flushing = 0; d->ps_sent = 0; d->hw_pts = -1; hw_simple(d, 5); return; }
+  if (d->codec == VCODEC_H264 && d->hw) {
+    d->flushing = 0; d->ps_sent = 0; d->hw_pts = -1; d->hw_quiet = 0;
+    gop_clear(d);
+    d->gop_lost = 1;
+    if (hw_simple(d, D1_RESET) == 0) return;
+    /* (it failed: openh264 from the key frame the seek goes to) */
+  }
+#endif
+#if MEDIA_PATENTED
+  d->skipping = 0;
+  if (d->codec == VCODEC_H264) stash_clear(d);
 #endif
 #if MEDIA_PATENTED
   if (d->codec == VCODEC_H264) { h264_stop(d); if (h264_start(d, &err) < 0) d->h264 = NULL; return; }
@@ -737,10 +973,23 @@ void vdec_reset(struct vdec * d)
   if (vpx_start(d, &err) < 0) memset(&d->vpx, 0, sizeof d->vpx);
 }
 
+void vdec_annexb(struct vdec * d)
+{
+#if MEDIA_PATENTED
+  if (d && d->codec == VCODEC_H264) d->nal_len = 0;
+#else
+  (void)d;
+#endif
+}
+
 const char * vdec_name(const struct vdec * d)
 {
 #if MEDIA_HW
-  if (d && d->codec == VCODEC_H264 && d->hw) return "h264 (the VideoCore's)";
+  if (d && d->codec == VCODEC_H264 && d->hw) {
+    static char n[64];                          /* (one at a time is said: the logs') */
+    snprintf(n, sizeof n, "h264 (%s)", d->hw_name);
+    return n;
+  }
 #endif
   return d ? vcodec_name(d->codec) : "";
 }
@@ -756,6 +1005,7 @@ void vdec_close(struct vdec * d)
     hw_close(d);
 #endif
     h264_stop(d);
+    stash_clear(d);
     free(d->ps);
     free(d->annexb);
   }

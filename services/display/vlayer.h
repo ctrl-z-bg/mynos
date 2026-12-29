@@ -119,6 +119,14 @@ struct vl_ops {
      at most), before displayd draws into the ones they left (lifted
      windows in two buffers: mynos-tpsh); NULL: none to wait for */
   void (*lift_wait)(void);
+  /* 1: no plane under the screen: the backend draws the layers into the
+     screen itself (a GPU: gpuc.c), keyed on back's holes (HOLE: what is
+     drawn over the video stays); displayd's copy into the screen leaves
+     the layers' rectangles (rects) to it, and present draws their part of
+     each rectangle copied (mynos-rawl.1) */
+  int into_screen;
+  void (*present)(int x0, int y0, int x1, int y1);
+  int (*rects)(int (*r)[4], int max);
 };
 
 /* the backend now in use (its init succeeded), or NULL: none */
@@ -195,5 +203,12 @@ unsigned int vl_shown(unsigned int * asked);
 
 /* whether the controller in use has a writeback (vl_capture) */
 int vl_has_capture(void);
+
+/* the backend draws the layers into the screen (vl_ops.into_screen): 1;
+   their rectangles on the screen (x0, y0, x1, y1), how many; their part
+   of a rectangle just copied into the screen drawn */
+int vl_into_screen(void);
+int vl_rects(int (*r)[4], int max);
+void vl_present(int x0, int y0, int x1, int y1);
 
 #endif

@@ -75,6 +75,7 @@ static int fb_rows_skipped;              /* rows of FB_SKIP, rounded up */
 #include "igfx.h"
 #include "nvdisp.h"
 #include "radeon.h"
+#include "gpuc.h"
 #include "hvs6.h"
 #include "hvs5.h"
 #include "vlayer.h"
@@ -1124,6 +1125,9 @@ static int ipc_shown(void)
 #define TABS_END (IPC_X - 8)
 static void compose(int x0, int y0, int x1, int y1);
 static int alpha_screen(void);
+static void screen_copy(int x0, int y0, int x1, int y1);
+static void gpu_lost_drop(void);
+static int gpu_lost_now;
 static void viewers_damage(int x0, int y0, int x1, int y1);
 #define NET_CHANGED() compose(NP_X < NET_X ? NP_X : NET_X, 0, NET_X + NET_W + 1, TOP + NP_H + 2)
 /* the top bar's tabs, a window each, by age. No narrower than TAB_MIN: of
@@ -3725,7 +3729,7 @@ static void compose(int x0, int y0, int x1, int y1)
    log: where a frame's time goes, before a GPU's copy engine takes the
    copy; the ASUS X501U's, mynos-6hp8) */
 static int dtimes = -1;
-static long long dt_compose, dt_copy, dt_bytes, dt_since;
+static long long dt_compose, dt_copy, dt_bytes, dt_since, dt_gpu;
 static int dt_frames;
 static long long now_us(void)
 {
@@ -3738,9 +3742,11 @@ static void dtimes_say(long long t)
   if (!dt_since) { dt_since = t; return; }
   if (t - dt_since < 10000000LL) return;
   if (dt_frames)
-    mynos_log("displayd: times (%lld s): %d frames, composing %lld ms, copying into the screen %lld ms (%lld KB)\n",
-              (t - dt_since) / 1000000LL, dt_frames, dt_compose / 1000, dt_copy / 1000, dt_bytes / 1024);
-  dt_compose = dt_copy = dt_bytes = 0; dt_frames = 0; dt_since = t;
+    mynos_log("displayd: times (%lld s): %d frames, composing %lld ms, copying into the screen %lld ms (%lld KB)%s%lld%s\n",
+              (t - dt_since) / 1000000LL, dt_frames, dt_compose / 1000, dt_copy / 1000, dt_bytes / 1024,
+              gscreen_live() ? ", waiting for the GPU " : "", gscreen_live() ? dt_gpu / 1000 : 0LL,
+              gscreen_live() ? (gscreen_copies() ? " ms (its copies)" : " ms") : "");
+  dt_compose = dt_copy = dt_bytes = dt_gpu = 0; dt_frames = 0; dt_since = t;
 }
 
 /* (with /etc/drivers/displaytimes, at a session's start: 4 MB of ordinary
@@ -3786,7 +3792,13 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   if (x0 >= x1 || y0 >= y1) return;
   if (dtimes < 0) { dtimes = mynos_switch("displaytimes", NULL, 0) != NULL; if (dtimes) mem_bench(); }
   if (dtimes) t0 = now_us();
-  radeon_dma_wait();                     /* (back read by a Radeon's DMA engine: its last copies done first) */
+  gscreen_wait();                        /* (back read by the GPU, gpud: its last jobs done first) */
+  if (dtimes) { long long wv = gscreen_waited(); dt_gpu += wv; t0 += wv; }
+  if (gpu_lost_now) {                    /* (the GPU given up: its layers dropped, all composed again) */
+    gpu_lost_now = 0;
+    gpu_lost_drop();
+    x0 = 0; y0 = 0; x1 = W; y1 = H;
+  }
   cx0 = x0; cy0 = y0; cx1 = x1; cy1 = y1;
   if (cur_desk == DESK_GATE) {           /* who is at the screen: nobody's windows */
     draw_gate();
@@ -3940,7 +3952,9 @@ static void compose_inner(int x0, int y0, int x1, int y1)
     }
     if (vgpu) vgpu_flush(x0, y0, x1, y1);   /* (a test's layers only) */
   } else if (!screen_dark) {
-    if (!(radeon_dma_live() && dst == fb && radeon_dma_copy(cx0, cy0, cx1, cy1) == 0))   /* (a Radeon's DMA engine) */
+    if (dst == fb && (gscreen_copies() || vl_into_screen()))   /* (the GPU's copies, its layers: gpud) */
+      screen_copy(cx0, cy0, cx1, cy1);
+    else
       for (y = cy0; y < cy1; y++)
         memcpy(dst + y * FBW + cx0, back + y * W + cx0, (cx1 - cx0) * 4);
     if (vgpu) vgpu_flush(x0, y0, x1, y1);
@@ -3968,7 +3982,55 @@ static int alpha_screen(void)
 #ifdef __aarch64__
   if (fb == pifb_map) return 1;
 #endif
-  return vl_ready();
+  return vl_ready() && !vl_into_screen();   /* (a GPU's layers drawn into the screen: no alpha, gpuc.c) */
+}
+
+/* ---- the screen's copies and video layers by the GPU (gpud: gpuc.c,
+   mynos-rawl.1) ---- */
+
+/* a rectangle of back into the screen: the GPU's job, or the processor's */
+static void copy_part(int x0, int y0, int x1, int y1)
+{
+  int y;
+  if (x0 >= x1 || y0 >= y1) return;
+  if (gscreen_copies() && gscreen_copy(x0, y0, x1, y1) == 0) return;
+  for (y = y0; y < y1; y++) memcpy(fb + y * FBW + x0, back + y * W + x0, (size_t)(x1 - x0) * 4);
+}
+
+/* the same less the layers' rectangles r[0..n) (the GPU draws them) */
+static void copy_minus(int x0, int y0, int x1, int y1, int (*r)[4], int n)
+{
+  int a, b, c, d;
+  if (x0 >= x1 || y0 >= y1) return;
+  if (!n) { copy_part(x0, y0, x1, y1); return; }
+  a = x0 > r[0][0] ? x0 : r[0][0]; b = y0 > r[0][1] ? y0 : r[0][1];
+  c = x1 < r[0][2] ? x1 : r[0][2]; d = y1 < r[0][3] ? y1 : r[0][3];
+  if (a >= c || b >= d) { copy_minus(x0, y0, x1, y1, r + 1, n - 1); return; }
+  copy_minus(x0, y0, x1, b, r + 1, n - 1);              /* (above) */
+  copy_minus(x0, d, x1, y1, r + 1, n - 1);              /* (below) */
+  copy_minus(x0, b, a, d, r + 1, n - 1);                /* (left) */
+  copy_minus(c, b, x1, d, r + 1, n - 1);                /* (right) */
+}
+
+static void screen_copy(int x0, int y0, int x1, int y1)
+{
+  int r[VL_LAYERS][4], n = vl_rects(r, VL_LAYERS);
+  copy_minus(x0, y0, x1, y1, r, n);
+  if (n) vl_present(x0, y0, x1, y1);
+  gscreen_flush();
+}
+
+/* the GPU given up mid-session (gpuc.c): its layers dropped (mediad's
+   pictures then in software, its ring), at the next frame, which is
+   composed whole */
+static void gpu_lost(void) { gpu_lost_now = 1; }
+
+static void gpu_lost_drop(void)
+{
+  int i;
+  if (!vl_into_screen()) return;
+  for (i = 0; i < VL_LAYERS; i++) if (vls[i].used) video_drop(i, "the GPU given up");
+  vl_release();
 }
 
 static void set_dark(int on)
@@ -3976,6 +4038,7 @@ static void set_dark(int on)
   if (!active || on == screen_dark) return;
   screen_dark = on;
   if (mem_screen) return;
+  gscreen_dark(on);                      /* (the GPU's layers not drawn into a dark screen) */
   if (on) { igfx_cursor_hide(); radeon_cursor_hide(); }
   igfx_flip_hold(on);                    /* (dark: the firmware's buffer; lit: flipping again, all of it) */
   igfx_backlight_dark(on);               /* (a laptop's panel dark too) */
@@ -5408,16 +5471,17 @@ static int screen_make(int w, int h)
     }
   }
   {
-    /* (with a Radeon's DMA engine copying the screen, /etc/drivers/radeondma:
-       back in one physical piece, the GART maps it; kept for the next
-       sessions, as the process's DMA memory is never freed; else
-       ordinary memory, back's own, grown or shrunk in place) */
+    /* (with the GPU copying the screen or drawing its video layers,
+       /etc/drivers/gpuscreen or gpuvideo: back in one physical piece,
+       gpud's GART maps it; kept for the next sessions, as the process's
+       DMA memory is never freed; else ordinary memory, back's own, grown
+       or shrunk in place) */
     static unsigned int * dback;
     static unsigned long dback_bus;
     static size_t dback_bytes;
     size_t need = (size_t)w * h * 4;
     int dmaback = mynos_switch("dmaback", NULL, 0) != NULL;   /* (a test: back in DMA memory on any machine) */
-    if (((radeon_native() && radeon_dma_wanted()) || dmaback) && (dback_bytes >= need ||
+    if (((pifb && gscreen_wanted()) || dmaback) && (dback_bytes >= need ||
         ((dback = mynos_dmaAlloc((int)((need + 4095) / 4096), &dback_bus)) && (dback_bytes = need)))) {
       if (back && back != dback) free(back);
       back = dback; back_bus = dback_bus; back_dma_bytes = dback_bytes;
@@ -5475,7 +5539,11 @@ static int screen_make(int w, int h)
     fb = pifb_map;
     FBW = pifb_stride;
     if (FBW != W) mynos_log("displayd: the firmware's framebuffer: rows of %d pixels for %d\n", FBW, W);
-    if (back_bus && radeon_native()) radeon_dma_up(back_bus, back_dma_bytes, W, H, FBW);   /* (mynos-6hp8) */
+    /* (the GPU's copies and video layers, gpud: mynos-rawl.1) */
+    if (back_bus && gscreen_wanted() && gscreen_up(back_bus, back_dma_bytes, W, H, pifb_phys, pifb_bytes, FBW) == 0) {
+      gscreen_on_lost(gpu_lost);
+      gvl_init();
+    }
     /* a Pi 5's display controller: video layers (32 bits a pixel only) */
     if (!pifb16 && pi5_screenless()) hvs6_init(pifb_phys, W, H);
     else if (!pifb16) hvs5_init(pifb_phys, W, H);      /* (a Pi 4's: hvs5 says if it is one) */
@@ -5565,6 +5633,7 @@ static void screen_unmake(const char * why)
   wplanes = 0; nplanes = 0; nwins_told = -1; wplanes_session = 0;
   dma_put(dbuf_blk); dbuf = NULL; dbuf_blk = -1;
   vl_release();
+  gscreen_down();                        /* (gpud's imports let go, before the screen is given back) */
   if (mem_screen) ;
   else if (vgpu) vgpu_off();
   else if (own_screen) { own_up(0); pifb_off(); }   /* (its list again, the console drawn there) */
@@ -7615,9 +7684,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       unsigned long phys;
       unsigned char * m = mynos_dmaAlloc((int)(need / 4096) | MYNOS_DMA_UNCACHED, &phys);
       if (m) { v->frames = m; v->phys = phys; v->bytes = need; }
+      if (m && vl_into_screen()) gvl_memory(phys, need);
       else mynos_log("displayd: video_frames: no %lu bytes of DMA memory\n", need);
     }
     if (!v->frames || need > v->bytes) { reply_error(ch, "video_frames: no memory for the pictures"); return; }
+    if (vl_into_screen()) gvl_memory(v->phys, v->bytes);   /* (the GPU reads them: imported once, gpuc.c) */
     memset(v->frames, 0, need);
     v->pw = pw; v->ph = ph; v->pitch = pitch; v->frame = frame; v->slots = slots;
     v->slot = -1;
@@ -7653,6 +7724,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       if (!m) { reply_error(ch, "video_pool: no memory"); return; }
       v->pool[k] = m; v->pool_phys[k] = phys; v->pool_bytes[k] = need;
     }
+    if (vl_into_screen()) gvl_memory(v->pool_phys[k], v->pool_bytes[k]);
     memset(v->pool[k], 0, need);
     v->pools_given++;
     wire_writer_init(&o);
@@ -8334,7 +8406,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   }
   case 51: {                                       /* backend */
     static const char * const switches[] = {
-      "nowinplanes", "hvs5noscale", "igfxwindows", "igfxflip", "igfxvideo", "noradeon", "radeoncursor", NULL };
+      "nowinplanes", "hvs5noscale", "igfxwindows", "igfxflip", "igfxvideo", "noradeon", "radeoncursor",
+      "gpuscreen", "gpuvideo", NULL };
     const char * can[12];
     char lift[64];
     int nc = 0, i, ns = 0;
@@ -8351,6 +8424,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (vl_has_capture()) can[nc++] = "the screen captured as shown (viewers)";
     if (igfx_flipping()) can[nc++] = "the screen in two buffers, flipped (tear-free)";
     if (radeon_native()) can[nc++] = "the screen's own mode (its controller's scaler off: mynos-6hp8)";
+    if (gscreen_copies()) can[nc++] = "the screen's copies by the GPU (gpud: mynos-rawl.1)";
+    if (vl_into_screen()) can[nc++] = "video converted and scaled by the GPU into the screen (gpud: mynos-rawl.1)";
     if (vl_has_lift() && vl_lift_opaque()) can[nc++] = "planes without alpha (opaque content only)";
     wire_writer_init(&o);
     wire_reply_ok(&o);
