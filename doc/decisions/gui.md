@@ -112,6 +112,21 @@ cells. Programs move their labels over one by one (Euterpe first: its
 numbers right-aligned by measure, a proportional face's spaces not being
 its digits). displayd's titles and bar stay monospaced.
 
+**The terminal's font, at any size** (the owner's, 2026-12-29,
+mynos-qmih: screens of many densities): the Terminal draws its cells in
+Liberation Mono at a size the user chooses, Ctrl+= (Ctrl++) larger,
+Ctrl+- smaller, Ctrl+0 the default (13 pixels to the em: the 8x16
+cells), whatever the program's mode; the size is kept in `~/.terminal`
+(`font N`) for the next terminals. `Uifont.cells` makes the cells of a
+size: the face's advance rounded for the width, the default's line
+(16/13 of the size) for the height. Terminus's bitmaps, scaled to the
+cell, draw what the face has not, box drawing and block elements
+(U+2500 to U+259F, which must fill the cell for their lines to join),
+and everything without fontd. A size keeps the grid the user wants (80
+x 25, or the last resize) as far as the screen has room, and resizes
+the window; the program is told (SIGWINCH) when the grid changes.
+Ctrl+Shift+- stays the program's (Ctrl-_, as xterm sends it).
+
 ### 8. Tests
 
 The drawing primitives are tested in MyNOS (pixels read back). The

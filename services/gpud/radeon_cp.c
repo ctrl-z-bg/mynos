@@ -260,6 +260,11 @@ static void gpu_init(void)
   rc_wreg(SQ_STACK_RESOURCE_MGMT_2, 42u | 42u << 16);
   rc_wreg(SQ_STACK_RESOURCE_MGMT_3, 42u | 42u << 16);
   rc_wreg(SQ_DYN_GPR_CNTL_PS_FLUSH_REQ, 0);
+  /* (journaled as found: the 3D state's variants B-F write them through
+     the ring, as Linux's blit did, which the journal does not see) */
+  rc_wreg(SQ_LDS_RESOURCE_MGMT, rc_rreg(SQ_LDS_RESOURCE_MGMT));
+  rc_wreg(SQ_GLOBAL_GPR_RESOURCE_MGMT_1, rc_rreg(SQ_GLOBAL_GPR_RESOURCE_MGMT_1));
+  rc_wreg(SQ_GLOBAL_GPR_RESOURCE_MGMT_2, rc_rreg(SQ_GLOBAL_GPR_RESOURCE_MGMT_2));
   rc_wreg(PA_SC_FORCE_EOV_MAX_CNTS, 4095u | 255u << 16);
   rc_wreg(VGT_CACHE_INVALIDATION, 1u | 3u << 6);                  /* (TC_ONLY, ES_AND_GS_AUTO) */
   rc_wreg(VGT_GS_VERTEX_REUSE, 16);
@@ -267,7 +272,8 @@ static void gpu_init(void)
   rc_wreg(PA_SC_LINE_STIPPLE_STATE, 0);
   rc_wreg(0x28C58, 14);                                            /* (VGT_VERTEX_REUSE_BLOCK_CNTL) */
   rc_wreg(0x28C5C, 16);                                            /* (VGT_OUT_DEALLOC_CNTL) */
-  for (i = 0; i < 12; i++) rc_wreg(CB_COLOR0_BASE + 0x3C * i, 0);
+  for (i = 0; i < 8; i++) rc_wreg(CB_COLOR0_BASE + 0x3C * i, 0);
+  for (i = 0; i < 4; i++) rc_wreg(CB_COLOR8_BASE + 0x1C * i, 0);  /* (8-11 have no CMASK, FMASK: 7 registers apart) */
   for (i = 0x28140; i < 0x28200; i += 4) rc_wreg(i, 0);           /* (the constant buffers' sizes) */
   for (i = 0x28F80; i < 0x29000; i += 4) rc_wreg(i, 0);
   rc_wreg(HDP_MISC_CNTL, rc_rreg(HDP_MISC_CNTL) | 1u);             /* (HDP_FLUSH_INVALIDATE_CACHE) */
@@ -354,8 +360,8 @@ int rcp_up(void)
   if (cp_on) return hung ? -1 : 0;
   result[0] = 0; hung = 0;
 #define FAIL(...) do { rc_say("cp: " __VA_ARGS__); cp_regs("failed"); rc_state("cp failed"); \
-                       snprintf(result, sizeof result, "the CP: not up (rung %d)", rung); free(pfp); free(me); \
-                       rcp_down(); return -1; } while (0)
+                       free(pfp); free(me); rcp_down(); \
+                       snprintf(result, sizeof result, "the CP: not up (rung %d)", rung); return -1; } while (0)
   if (!rc_gart_live()) FAIL("no GART\n");
   /* rung 1: the microcode */
   rung = 1;
@@ -440,6 +446,7 @@ void rcp_down(void)
     rc_wreg(CP_RB_CNTL, rc_rreg(CP_RB_CNTL) | RB_NO_UPDATE);
   }
   cp_on = td_on = yuv_on = 0;
+  result[0] = 0;                                   /* (its status "off" until up again: round 29c's "up" after again) */
   ring = NULL;
   fence = NULL;
   npsc = 0;
@@ -458,20 +465,24 @@ void rcp_down(void)
 
 struct tx { unsigned long long gpu; unsigned int pitch, w, h, fmt, bpp; };
 
+/* the textures' and the render target's array modes: the 3D state's
+   variant's (rung 5's ladder; linear aligned unless a variant says) */
+static unsigned int tex_mode = ARRAY_LINEAR_ALIGNED, cb_mode = ARRAY_LINEAR_ALIGNED, tex_w4;   /* (tex_w4: variant G's) */
+
 static unsigned int fbits(float f) { unsigned int u; memcpy(&u, &f, 4); return u; }
 
 /* a texture's resource (SET_RESOURCE's 8 words) at slot */
 static void texture(int slot, const struct tx * t)
 {
   unsigned int align = 256 / t->bpp < 64 ? 64 : 256 / t->bpp;
-  unsigned int mode = t->pitch % align ? ARRAY_LINEAR_GENERAL : ARRAY_LINEAR_ALIGNED;
+  unsigned int mode = tex_mode == ARRAY_LINEAR_ALIGNED && t->pitch % align ? ARRAY_LINEAR_GENERAL : tex_mode;
   out(PACKET3(PACKET3_SET_RESOURCE, 8));
   out((unsigned int)slot * 8);
   out(TEX_DIM_2D | TEX_PITCH(t->pitch) | TEX_WIDTH(t->w));
   out(TEX_HEIGHT(t->h) | TEX_ARRAY_MODE(mode));
   out((unsigned int)(t->gpu >> 8));
   out((unsigned int)(t->gpu >> 8));
-  out(TEX_DST_SEL(SEL_X, SEL_Y, SEL_Z, SEL_W));
+  out(TEX_DST_SEL(SEL_X, SEL_Y, SEL_Z, SEL_W) | tex_w4);
   out(0);
   out(0);
   out(t->fmt | TEX_TYPE_VALID_TEXTURE);
@@ -526,7 +537,7 @@ static int draw(unsigned long long ps, unsigned int ps_gprs, int vs6, const stru
   v[1] = d->pitch / 8 - 1;
   v[2] = d->pitch * d->height / 64 - 1;
   v[3] = 0;
-  v[4] = CB_COLOR0_INFO_FORMAT(COLOR_8_8_8_8) | CB_COLOR0_INFO_ARRAY_MODE(ARRAY_LINEAR_ALIGNED) |
+  v[4] = CB_COLOR0_INFO_FORMAT(COLOR_8_8_8_8) | CB_COLOR0_INFO_ARRAY_MODE(cb_mode) |
          CB_COLOR0_INFO_SOURCE_FORMAT(CB_SF_EXPORT_NORM) | 1u << 19;   /* (BLEND_CLAMP) */
   v[5] = 0;
   v[6] = (d->width - 1) | (d->height - 1) << 16;
@@ -820,6 +831,11 @@ refused:
 
 static unsigned int pat(unsigned int x, unsigned int y) { return (x * 0x01030507u) ^ (y * 0x0B0D1113u) ^ 0x00A55A00u; }
 
+static unsigned int got_px[64 * 64];
+static unsigned int shape(const char * what, unsigned int w, unsigned int h, unsigned int (*want)(unsigned int, unsigned int),
+                          int full);
+static unsigned int want_copy(unsigned int x, unsigned int y);
+
 static int compare(const char * what, volatile unsigned int * d, unsigned int pitch, unsigned int w, unsigned int h,
                    unsigned int (*want)(unsigned int, unsigned int), int tol)
 {
@@ -838,6 +854,10 @@ static int compare(const char * what, volatile unsigned int * d, unsigned int pi
       if (!ok && !bad++) { fx = x; fy = y; got = a; exp = b; }
     }
   if (bad) rc_say("3D: %s: %u of %u pixels wrong, the first at %u,%u: %08x, not %08x\n", what, bad, w * h, fx, fy, got, exp);
+  if (bad && want == want_copy && w <= 64 && h <= 64) {   /* (its shape, as rung 5's) */
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) got_px[y * w + x] = d[y * pitch + x];
+    shape(what, w, h, want, 1);
+  }
   return bad ? -1 : 0;
 }
 
@@ -875,6 +895,241 @@ static unsigned int want_yuv(unsigned int x, unsigned int y)
 static unsigned int under_px(unsigned int x, unsigned int y) { return (x + y) % 3 == 0 ? HOLE_KEY : 0x00112233u + x * 0x10101u; }
 static unsigned int want_keyed(unsigned int x, unsigned int y) { return (x + y) % 3 == 0 ? want_yuv(x, y) : under_px(x, y); }
 
+/* ---- the 3D state's variants (round 29c: a copy 1 pixel in 4 right) ----
+
+   Each is tried by rung 5 in turn until one copies right, each logged: A
+   is round 29c's (the default state only in the CP's preamble, CLEAR_STATE
+   trusted to give it back; textures and the target linear aligned); B
+   emits after CLEAR_STATE what Linux 3.9's blit did (evergreen_blit_kms.c's
+   set_default_state: the SQ's resources, CONTEXT_CONTROL, a sampler, DX10
+   mode, the default state); C is B with Linux's blit's own array mode,
+   1D-tiled on both sides (a copy of whole tiles is then a copy of the
+   memory: right whatever the tiles' order); D B linear general; E and F
+   only one side 1D-tiled (which of the texture's or the target's linear
+   mode is wrong), checked against the 8x8 tiles' two orders (Evergreen's
+   displayable and thin, 32 bits); G B with the texture's request size of
+   Mesa's r600 (word 4's bits 14-15: reserved on Evergreen, if they are,
+   harmless). The engine's copies use the first of A, B, D, G that is right; /etc/drivers/gpu3dvariant (a letter) takes one at
+   once, without the ladder. */
+struct v3d { char name; int linux_state; unsigned int tex, cb, w4; const char * what; };
+static const struct v3d v3ds[] = {
+  { 'A', 0, ARRAY_LINEAR_ALIGNED, ARRAY_LINEAR_ALIGNED, 0, "round 29c's: the default state only in the preamble, linear aligned" },
+  { 'B', 1, ARRAY_LINEAR_ALIGNED, ARRAY_LINEAR_ALIGNED, 0, "Linux's blit state after CLEAR_STATE, linear aligned" },
+  { 'C', 1, ARRAY_1D_TILED_THIN1, ARRAY_1D_TILED_THIN1, 0, "B, texture and target 1D-tiled (Linux's blit exactly)" },
+  { 'D', 1, ARRAY_LINEAR_GENERAL, ARRAY_LINEAR_GENERAL, 0, "B, texture and target linear general" },
+  { 'E', 1, ARRAY_LINEAR_ALIGNED, ARRAY_1D_TILED_THIN1, 0, "B, the texture linear aligned, the target 1D-tiled" },
+  { 'F', 1, ARRAY_1D_TILED_THIN1, ARRAY_LINEAR_ALIGNED, 0, "B, the texture 1D-tiled, the target linear aligned" },
+  { 'G', 1, ARRAY_LINEAR_ALIGNED, ARRAY_LINEAR_ALIGNED, 1u << 14, "B, the texture's word 4 REQUEST_SIZE 1 (Mesa's r600 textures)" },
+};
+#define NV3D ((int)(sizeof v3ds / sizeof v3ds[0]))
+static const struct v3d * v3d_on = &v3ds[1];
+
+/* the 3D engine's state from CLEAR_STATE (under clk) */
+static int state_3d(const struct v3d * v)
+{
+  int i;
+  if (need(64 + (unsigned)rsh_default_size) < 0) return -1;
+  out(PACKET3(PACKET3_CLEAR_STATE, 0)); out(0);
+  if (v->linux_state) {                                         /* (set_default_state, Palm's values) */
+    cfg(SQ_DYN_GPR_CNTL_PS_FLUSH_REQ, 0);
+    cfg(SQ_LDS_RESOURCE_MGMT, 0x10001000u);
+    out(PACKET3(PACKET3_SET_CONFIG_REG, 11));
+    out((SQ_CONFIG - CONFIG_REG_START) >> 2);
+    out(1u << 1 | 1u << 26 | 2u << 28 | 3u << 30);                /* (EXPORT_SRC_C, VS 1, GS 2, ES 3: no vertex cache) */
+    out(93u | 46u << 16 | 4u << 28); out(31u | 31u << 16); out(23u | 23u << 16);
+    out(0); out(0);
+    out(96u | 16u << 8 | 16u << 16 | 16u << 24); out(16u | 16u << 8);
+    out(42u | 42u << 16); out(42u | 42u << 16); out(42u | 42u << 16);
+  }
+  out(0xc0012800); out(0x80000000u); out(0x80000000u);           /* (CONTEXT_CONTROL) */
+  out(0xc0026f00); out(0); out(0); out(0);                         /* (SQ_VTX_BASE_VTX_LOC) */
+  if (v->linux_state) { out(0xc0036e00); out(0); out(0x12); out(0); out(0); }   /* (SET_SAMPLER) */
+  out(PACKET3(PACKET3_MODE_CONTROL, 0)); out(1);                   /* (DX10/11) */
+  if (v->linux_state) for (i = 0; i < rsh_default_size; i++) out(rsh_default_state[i]);
+  surface_sync(SYNC_SH_ACTION_ENA, 65536 >> 8, sh.gpu);
+  commit();
+  tex_mode = v->tex; cb_mode = v->cb; tex_w4 = v->w4;
+  return 0;
+}
+
+/* a pixel's place in a 1D-tiled 32-bit picture (pitch pixels): its 8x8
+   tile's, then within it (addrlib's ComputePixelIndexWithinMicroTile:
+   displayable x0 x1 y0 x2 y1 y2, thin x0 y0 x1 y1 x2 y2) */
+static unsigned int t1d(unsigned int x, unsigned int y, unsigned int pitch, int thin)
+{
+  unsigned int b[6] = { x & 1, x >> 1 & 1, y & 1, x >> 2 & 1, y >> 1 & 1, y >> 2 & 1 }, p;
+  if (thin) p = b[0] | b[2] << 1 | b[1] << 2 | b[4] << 3 | b[3] << 4 | b[5] << 5;
+  else p = b[0] | b[1] << 1 | b[2] << 2 | b[3] << 3 | b[4] << 4 | b[5] << 5;
+  return ((y / 8) * (pitch / 8) + x / 8) * 64 + p;
+}
+
+/* ---- a wrong picture's shape, for the round: which pixels are right,
+   which texel each wrong one holds ---- */
+
+#define SH 64                                           /* (the test pictures: 64x64 at most here) */
+static struct pv { unsigned int v; unsigned short x, y; } ptab[SH * SH];
+static int ptab_n;
+static int pv_cmp(const void * a, const void * b)
+{
+  unsigned int x = ((const struct pv *)a)->v, y = ((const struct pv *)b)->v;
+  return x < y ? -1 : x > y;
+}
+/* the source texel holding v: 0 and where, or -1 */
+static int texel_of(unsigned int v, unsigned int * sx, unsigned int * sy)
+{
+  int lo = 0, hi = ptab_n - 1;
+  if (!ptab_n) {
+    unsigned int x, y;
+    for (y = 0; y < SH; y++) for (x = 0; x < SH; x++) { ptab[ptab_n].v = pat(x, y); ptab[ptab_n].x = (unsigned short)x; ptab[ptab_n].y = (unsigned short)y; ptab_n++; }
+    qsort(ptab, (size_t)ptab_n, sizeof ptab[0], pv_cmp);
+    hi = ptab_n - 1;
+  }
+  while (lo <= hi) {
+    int m = (lo + hi) / 2;
+    if (ptab[m].v == v) { *sx = ptab[m].x; *sy = ptab[m].y; return 0; }
+    if (ptab[m].v < v) lo = m + 1; else hi = m - 1;
+  }
+  return -1;
+}
+
+/* (got_px: the picture read back, by its pixels) */
+
+/* got_px (w x h, at most SH) against want: logged as one line, and with
+   full the right/wrong map of the first 16 rows and 32 columns, the 8x8
+   tiles' right pixels and the first pixels' values. Its wrong pixels */
+static unsigned int shape(const char * what, unsigned int w, unsigned int h, unsigned int (*want)(unsigned int, unsigned int),
+                          int full)
+{
+  struct { int dx, dy; unsigned int n; } d[64];
+  int nd = 0, i, k;
+  unsigned int x, y, bad = 0, zero = 0, moved = 0, swapped = 0, other = 0, fx = 0, fy = 0;
+  char line[200];
+  for (y = 0; y < h; y++)
+    for (x = 0; x < w; x++) {
+      unsigned int g = got_px[y * w + x], sx, sy;
+      if (g == want(x, y)) continue;
+      if (!bad++) { fx = x; fy = y; }
+      if (g == 0) { zero++; continue; }
+      if (texel_of(g, &sx, &sy) == 0) {
+        int dx = (int)sx - (int)x, dy = (int)sy - (int)y;
+        moved++;
+        for (i = 0; i < nd; i++) if (d[i].dx == dx && d[i].dy == dy) { d[i].n++; break; }
+        if (i == nd && nd < 64) { d[nd].dx = dx; d[nd].dy = dy; d[nd].n = 1; nd++; }
+        continue;
+      }
+      {
+        unsigned int rb = (g & 0xFF00FF00u) | (g >> 16 & 0xFF) | (g & 0xFF) << 16;
+        unsigned int rev = g >> 24 | (g >> 8 & 0xFF00) | (g << 8 & 0xFF0000) | g << 24;
+        if (texel_of(rb, &sx, &sy) == 0 || texel_of(rev, &sx, &sy) == 0) swapped++; else other++;
+      }
+    }
+  if (!bad) { rc_say("3D: %s: right\n", what); return 0; }
+  /* (the deltas, the commonest first) */
+  for (i = 0; i < nd; i++)
+    for (k = i + 1; k < nd; k++)
+      if (d[k].n > d[i].n) { int tx = d[i].dx, ty = d[i].dy; unsigned int tn = d[i].n; d[i] = d[k]; d[k].dx = tx; d[k].dy = ty; d[k].n = tn; }
+  {
+    int len = 0;
+    line[0] = 0;
+    for (i = 0; i < nd && i < 6; i++)
+      len += snprintf(line + len, sizeof line - (size_t)len, "%s%c (%+d,%+d) x%u", i ? ", " : "", 'a' + i, d[i].dx, d[i].dy, d[i].n);
+    if (nd > 6) snprintf(line + len, sizeof line - (size_t)len, ", %d more offsets", nd - 6);
+  }
+  rc_say("3D: %s: %u of %u pixels wrong (%u never written, %u another texel's, %u a texel's bytes swapped, %u no texel's), "
+         "the first at %u,%u: %08x, not %08x; the texels taken, by offset (source - pixel): %s\n", what, bad, w * h, zero,
+         moved, swapped, other, fx, fy, got_px[fy * w + fx], want(fx, fy), nd ? line : "none");
+  if (!full) return bad;
+  rc_say("3D: %s: the map, rows 0-15, columns 0-31 ('.' right, '0' never written, a-f the offsets above, '+' another offset, "
+         "'s' bytes swapped, '?' no texel's):\n", what);
+  for (y = 0; y < 16 && y < h; y++) {
+    int n = 0;
+    for (x = 0; x < 32 && x < w; x++) {
+      unsigned int g = got_px[y * w + x], sx, sy;
+      char c = '.';
+      if (g != want(x, y)) {
+        if (g == 0) c = '0';
+        else if (texel_of(g, &sx, &sy) == 0) {
+          c = '+';
+          for (i = 0; i < nd && i < 6; i++) if (d[i].dx == (int)sx - (int)x && d[i].dy == (int)sy - (int)y) { c = (char)('a' + i); break; }
+        } else c = '?';
+        if (c == '?') {
+          unsigned int rb = (g & 0xFF00FF00u) | (g >> 16 & 0xFF) | (g & 0xFF) << 16;
+          unsigned int rev = g >> 24 | (g >> 8 & 0xFF00) | (g << 8 & 0xFF0000) | g << 24;
+          if (texel_of(rb, &sx, &sy) == 0 || texel_of(rev, &sx, &sy) == 0) c = 's';
+        }
+      }
+      line[n++] = c;
+      if ((x & 7) == 7) line[n++] = ' ';
+    }
+    line[n] = 0;
+    rc_say("3D: %s: row %2u: %s\n", what, y, line);
+  }
+  {
+    int len = 0;
+    unsigned int tx, ty;
+    for (ty = 0; ty < h / 8; ty++) {
+      len = 0;
+      for (tx = 0; tx < w / 8; tx++) {
+        unsigned int r = 0;
+        for (y = ty * 8; y < ty * 8 + 8; y++) for (x = tx * 8; x < tx * 8 + 8; x++) r += got_px[y * w + x] == want(x, y);
+        len += snprintf(line + len, sizeof line - (size_t)len, " %2u", r);
+      }
+      rc_say("3D: %s: the 8x8 tiles' right pixels, tile row %u:%s\n", what, ty, line);
+    }
+  }
+  {
+    int len = 0;
+    for (y = 0; y < 2; y++) {
+      len = 0;
+      for (x = 0; x < 8; x++) {
+        unsigned int g = got_px[y * w + x], sx, sy;
+        if (texel_of(g, &sx, &sy) == 0) len += snprintf(line + len, sizeof line - (size_t)len, " %08x(%u,%u)", g, sx, sy);
+        else len += snprintf(line + len, sizeof line - (size_t)len, " %08x(-)", g);
+      }
+      rc_say("3D: %s: row %u's first pixels (and the texel each is):%s\n", what, y, line);
+    }
+  }
+  return bad;
+}
+
+/* rung 5's copy under variant v: 64x64 from tv to tv + 64 KB, read back
+   (a 1D-tiled side in the tiles' order thin): 0 right, -1 wrong, -2 not
+   done (the engine hung) */
+static int copy_try(const struct v3d * v, const char * label, int thin, int full)
+{
+  volatile unsigned int * a = tv.cpu, * b = (volatile unsigned int *)((volatile char *)tv.cpu + 65536);
+  struct r3d_surf sa = { tv.gpu, 64, 64, 64 }, sb = { tv.gpu + 65536, 64, 64, 64 };
+  unsigned int x, y, s;
+  char what[120];
+  long long t0;
+  int r;
+  /* (C: both tiled: a copy of the memory, compared as memory) */
+  int memcopy = v->tex == ARRAY_1D_TILED_THIN1 && v->cb == ARRAY_1D_TILED_THIN1;
+  pthread_mutex_lock(&clk);
+  r = state_3d(v);
+  pthread_mutex_unlock(&clk);
+  if (r < 0) return -2;
+  for (y = 0; y < 64; y++)
+    for (x = 0; x < 64; x++) {
+      unsigned int at = v->tex == ARRAY_1D_TILED_THIN1 && !memcopy ? t1d(x, y, 64, thin) : y * 64 + x;
+      a[at] = pat(x, y); b[y * 64 + x] = 0;
+    }
+  __sync_synchronize(); (void)a[0]; rc_hdp_flush();
+  t0 = rc_now_us();
+  if (r3d_blit(&sa, 0, 0, 64, 64, &sb, 0, 0, 64, 64, 0) < 0) return -2;
+  s = rcp_fence();
+  if (rcp_wait(s, 200000) < 0) return -2;
+  t0 = rc_now_us() - t0;
+  rc_hdp_flush();
+  for (y = 0; y < 64; y++)
+    for (x = 0; x < 64; x++)
+      got_px[y * 64 + x] = b[v->cb == ARRAY_1D_TILED_THIN1 && !memcopy ? t1d(x, y, 64, thin) : y * 64 + x];
+  snprintf(what, sizeof what, "rung 5 [%s]", label);
+  r = shape(what, 64, 64, want_copy, full) ? -1 : 0;
+  if (r == 0) rc_say("3D: rung 5 [%s] (%s): 64x64 copied in video memory, exact, in %lld us\n", label, v->what, t0);
+  return r;
+}
+
 int r3d_up(int yuv)
 {
   int rung = 4;
@@ -900,29 +1155,68 @@ int r3d_up(int yuv)
     __sync_synchronize(); (void)d[0]; rc_hdp_flush();
     vs_gpu = sh.gpu; ps_gpu = sh.gpu + 256; vs6_gpu = sh.gpu + 512;
   }
-  pthread_mutex_lock(&clk);
-  if (need(32) < 0) { pthread_mutex_unlock(&clk); FAIL("no room in the ring\n"); }
-  out(PACKET3(PACKET3_CLEAR_STATE, 0)); out(0);
-  out(0xc0012800); out(0x80000000u); out(0x80000000u);           /* (CONTEXT_CONTROL) */
-  out(0xc0026f00); out(0); out(0); out(0);                         /* (SQ_VTX_BASE_VTX_LOC) */
-  out(PACKET3(PACKET3_MODE_CONTROL, 0)); out(1);                   /* (DX10/11) */
-  surface_sync(SYNC_SH_ACTION_ENA, 65536 >> 8, sh.gpu);
-  commit();
-  pthread_mutex_unlock(&clk);
   td_on = 1;
-  /* rung 5: a copy in video memory, texel for texel */
+  /* rung 5: a copy in video memory, texel for texel: the 3D state's
+     variants in turn until one is right (round 29c: 1 pixel in 4) */
   rung = 5;
   {
-    volatile unsigned int * a = tv.cpu, * b = (volatile unsigned int *)((volatile char *)tv.cpu + 65536);
-    struct r3d_surf sa = { tv.gpu, 64, 64, 64 }, sb = { tv.gpu + 65536, 64, 64, 64 };
-    for (y = 0; y < 64; y++) for (x = 0; x < 64; x++) { a[y * 64 + x] = pat(x, y); b[y * 64 + x] = 0; }
-    __sync_synchronize(); (void)a[0]; rc_hdp_flush();
-    t0 = rc_now_us();
-    if (r3d_blit(&sa, 0, 0, 64, 64, &sb, 0, 0, 64, 64, 0) < 0) FAIL("rung 5: the copy not asked\n");
-    s = rcp_fence();
-    if (rcp_wait(s, 200000) < 0) FAIL("rung 5: the copy's fence not reached in 200 ms\n");
-    if (compare("rung 5, a copy in video memory", b, 64, 64, 64, want_copy, 0) < 0) FAIL("rung 5: the copy is wrong\n");
-    rc_say("3D: rung 5: 64x64 copied in video memory, exact, in %lld us\n", rc_now_us() - t0);
+    char word[8], verdict[300];
+    const struct v3d * use = NULL;
+    int r, i, res[NV3D + 2], vl = 0;                 /* (res: A-F, E and F with thin tiles, G) */
+    for (i = 0; i < NV3D + 2; i++) res[i] = 9;
+    verdict[0] = 0;
+    if (mynos_switch("gpu3dvariant", word, sizeof word) && word[0]) {
+      for (i = 0; i < NV3D; i++) if (word[0] == v3ds[i].name) use = &v3ds[i];
+      if (!use) FAIL("/etc/drivers/gpu3dvariant: \"%s\" is no variant (A-G)\n", word);
+      rc_say("3D: rung 5: variant %c (%s), as /etc/drivers/gpu3dvariant says\n", use->name, use->what);
+      r = copy_try(use, (char[2]){ use->name, 0 }, 0, 1);
+      if (r == -2) FAIL("rung 5: the copy's fence not reached in 200 ms\n");
+      if (r < 0) FAIL("rung 5: the copy is wrong\n");
+    } else {
+      for (i = 0; i < NV3D; i++) rc_say("3D: rung 5's variant %c: %s\n", v3ds[i].name, v3ds[i].what);
+#define TRY(k, label, thin, full) do { res[k] = copy_try(&v3ds[(k) == 8 ? 6 : (k) > 5 ? (k) - 2 : (k)], label, thin, full); \
+                                       if (res[k] == -2) FAIL("rung 5 [%s]: the copy's fence not reached in 200 ms\n", label); } while (0)
+      TRY(0, "A", 0, 1);
+      if (res[0] == 0) use = &v3ds[0];
+      else {
+        int again = copy_try(&v3ds[0], "A again", 0, 0);
+        if (again == -2) FAIL("rung 5 [A again]: the copy's fence not reached in 200 ms\n");
+        TRY(1, "B", 0, 1);
+        if (res[1] == 0) use = &v3ds[1];
+        else {
+          TRY(2, "C", 0, 0);
+          TRY(3, "D", 0, 0);
+          if (res[3] == 0) use = &v3ds[3];
+          TRY(4, "E, displayable tiles", 0, 0);
+          TRY(6, "E, thin tiles", 1, 0);
+          TRY(5, "F, displayable tiles", 0, 0);
+          TRY(7, "F, thin tiles", 1, 0);
+          TRY(8, "G", 0, 0);
+          if (!use && res[8] == 0) use = &v3ds[6];
+        }
+        vl = snprintf(verdict, sizeof verdict, "A wrong, again %s", again == 0 ? "right (only the first draw wrong)" : "wrong");
+        if (res[1] == 0) snprintf(verdict + vl, sizeof verdict - (size_t)vl, "; B right: CLEAR_STATE does not give back the "
+                                  "preamble's state, Linux's blit state is needed");
+        else if (res[2] != 0) snprintf(verdict + vl, sizeof verdict - (size_t)vl, "; B wrong, C (Linux's blit exactly) wrong: "
+                                       "not the array modes, the state or the shaders%s%s", res[3] == 0 ? "; D right" : "",
+                                       res[8] == 0 ? "; G right" : "");
+        else snprintf(verdict + vl, sizeof verdict - (size_t)vl, "; B wrong, C right: the linear modes; D %s; G %s; E %s; F %s: %s",
+                      res[3] == 0 ? "right" : "wrong", res[8] == 0 ? "right" : "wrong", res[4] == 0 ? "right (displayable)" : res[6] == 0 ? "right (thin)" : "wrong",
+                      res[5] == 0 ? "right (displayable)" : res[7] == 0 ? "right (thin)" : "wrong",
+                      (res[4] == 0 || res[6] == 0) && res[5] != 0 && res[7] != 0 ? "the target's (CB's) linear mode is wrong" :
+                      (res[5] == 0 || res[7] == 0) && res[4] != 0 && res[6] != 0 ? "the texture's (TA's) linear mode is wrong" :
+                      "both sides' linear modes, or the tiles' order unknown");
+        rc_say("3D: rung 5's ladder: %s\n", verdict);
+      }
+#undef TRY
+    }
+    if (!use) FAIL("rung 5: no variant copies right into linear memory (the ladder above)\n");
+    pthread_mutex_lock(&clk);
+    r = state_3d(use);
+    pthread_mutex_unlock(&clk);
+    if (r < 0) FAIL("no room in the ring\n");
+    v3d_on = use;
+    rc_say("3D: rung 5: the engine's copies with variant %c (%s)\n", use->name, use->what);
   }
   /* rung 6: from system memory, into system memory */
   rung = 6;
@@ -968,7 +1262,8 @@ int r3d_up(int yuv)
     tc = rc_now_us() - t0;
     rc_say("3D: speed: 512x512 (1 MB) copied in video memory, smooth, in %lld us (%lld MB/s)\n", tc, tc ? 1000000 / tc : 0);
   }
-  snprintf(result + strlen(result), sizeof result - strlen(result), "; the 3D engine: up (copies, blits, blends)");
+  snprintf(result + strlen(result), sizeof result - strlen(result), "; the 3D engine: up (copies, blits, blends; variant %c)",
+           v3d_on->name);
   if (!yuv) return 0;
   /* rung 8: the converter, against the processor's sums: three planes and
      NV12, BT.601 and 709 (studio range), then keyed */
