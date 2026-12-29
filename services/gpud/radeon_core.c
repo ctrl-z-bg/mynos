@@ -494,7 +494,7 @@ int rc_aperture_gpu(unsigned long phys, unsigned long bytes, unsigned long long 
 
 /* ---- the GART ---- */
 
-#define GTT_PAGES 16384                          /* 64 MB */
+#define GTT_PAGES 32768                          /* 128 MB: the screen, back, a video's pictures and pools */
 static struct rc_mem pt_mem;                     /* the page table, in gpud's video memory */
 static volatile unsigned long long * pt;
 static unsigned char gtt_used[GTT_PAGES / 8];

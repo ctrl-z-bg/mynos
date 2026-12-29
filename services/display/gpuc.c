@@ -296,9 +296,8 @@ static void convert(int i, int x0, int y0, int x1, int y1)
   unsigned long off[3];
   int h, nv12;
   if (!lay[i].on || !gscreen_live() || dark) return;
-  if ((h = mem_of(&lay[i].p, off)) < 0) {
-    static int said;
-    if (said++ < 4) mynos_log("displayd: gpud: a layer's picture in memory not imported: not shown\n");
+  if ((h = mem_of(&lay[i].p, off)) < 0) {        /* (not mapped: the layer would stay a hole) */
+    give_up("a layer's picture in memory gpud has not mapped");
     return;
   }
   if (x0 < lay[i].dx) x0 = lay[i].dx;

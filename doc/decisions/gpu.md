@@ -27,7 +27,7 @@ are the one PCI device, so each register range has one owner:
 | Who | Registers (byte offsets in the registers' BAR) | Memory |
 |---|---|---|
 | displayd (`services/display/radeon.c`) | VGA 0x0300-0x033F, the display FIFO 0x0BF0-0x0CBF, CRTC0's blocks 0x6800-0x6FFF, CRTC1's 0x7400-0x7BFF (surface, cursor, line buffer, scaler, viewport, timing) | the video memory from the firmware's picture to 16 MB after it (its picture at the panel's size, its cursor) |
-| gpud (`services/gpud`) | PCI config's command register (bus mastering only); the memory controller's VM 0x1400-0x15FF and its apertures and L1 TLBs in 0x2000-0x2FFF; the host data path 0x2C00-0x2FFF and its flush 0x5480; SRBM 0x0E00-0x0EFF; the graphics block 0x8000-0xAFFF and its context registers 0x28000-0x28FFF; the RLC 0x3F00-0x3FFF; the CP 0xC000-0xC1FF; the DMA engine 0xD000-0xD0FF; UVD 0xEF00-0xF7FF (its module's) | the video memory after displayd's, to the aperture's end; the GART's window (64 MB after the video memory's, VM context 0) |
+| gpud (`services/gpud`) | PCI config's command register (bus mastering only); the memory controller's VM 0x1400-0x15FF and its apertures and L1 TLBs in 0x2000-0x2FFF; the host data path 0x2C00-0x2FFF and its flush 0x5480; SRBM 0x0E00-0x0EFF; the graphics block 0x8000-0xAFFF and its context registers 0x28000-0x28FFF; the RLC 0x3F00-0x3FFF; the CP 0xC000-0xC1FF; the DMA engine 0xD000-0xD0FF; UVD 0xEF00-0xF7FF (its module's) | the video memory after displayd's, to the aperture's end; the GART's window (128 MB after the video memory's, VM context 0) |
 
 Read only by gpud from displayd's: the CRTCs' surface addresses and
 enables, to find where displayd's part starts. Read only by displayd from
@@ -46,10 +46,10 @@ One driver process (`services/gpud`, started by init after displayd)
 owning a GPU's shared parts; for the Radeon:
 
 - **The core** (`radeon_core.c`): the GPU found, its registers mapped
-  (256 KB), what the firmware left logged; a journal of registers (each
+  (64 KB; those past it through MM_INDEX, as Linux does), what the firmware left logged; a journal of registers (each
   one's value before gpud's first write, given back at gpud's end, the
   last written first; bus mastering as found); the GART (a page table of
-  16384 entries in gpud's video memory, the dummy page for the rest); an
+  32768 entries in gpud's video memory, the dummy page for the rest); an
   allocator of video memory and of system memory mapped in the GART; waits
   on a calibrated cycle counter (MyNOS's clock has 1 ms ticks:
   mynos-7pzz), every one bounded; firmware from
