@@ -425,7 +425,10 @@ program that never asks: today's behaviour.
   and the sender's pid in `error`. A record that cannot be written: the
   process's signal, as `kill`. `MYNOS_FAULTS_KILL` (native 51, 3) does the
   same for the caller's own thread whose thread pointer is given:
-  `pthread_kill` has musl's `pthread_t`, not a tid. Not copied by fork,
+  `pthread_kill` has musl's `pthread_t`, not a tid; a thread that has
+  ended is `MYNOS_ERR_BROKEN`, and pthread_kill says ESRCH, as Linux's
+  tgkill: sent to the process it ran on another thread (libmynos's signal
+  thread), a flood's last signal as its target ended (mynos-m3mx.27). Not copied by fork,
   emptied by exec. The i386 and AArch64 keep the process's signal for now
   (no `ARCH_FAULT_DIVERT`).
 - **libmynos**: faults.c's entry gives such a record to signals.c, which

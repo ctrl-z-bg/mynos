@@ -168,10 +168,13 @@ long fault_call(struct frame * f, uint32_t op, vaddr_t a, vaddr_t b)
   case 3: {
     /* MYNOS_FAULTS_KILL: the caller's thread whose thread pointer is a,
        signal b (pthread_kill: musl's pthread_t is where the thread's
-       pointer is, not its tid) */
+       pointer is, not its tid). No such thread (one that has ended):
+       MYNOS_ERR_BROKEN, for libmynos to say ESRCH and not to send it to the
+       process, where another thread would run its handler (mynos-m3mx.27) */
     tss_t * t;
+    if (!processTable[currProcess]->sigByThread) return MYNOS_ERR_INVALID;
     for (t = processTable[currProcess]->tss; t && t->fs_base != a; t = t->next) ;
-    if (t == NULL || !processTable[currProcess]->sigByThread) return MYNOS_ERR_INVALID;
+    if (t == NULL) return MYNOS_ERR_BROKEN;
     return fault_signal_thread(CURRPID, t->tid, (int)b) < 0 ? MYNOS_ERR_INVALID : 0;
   }
   case 4:

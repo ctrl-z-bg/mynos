@@ -978,10 +978,15 @@ int pthread_kill(pthread_t t, int sig)
   if (sig < 0 || sig >= _NSIG) return EINVAL;
   if (sig >= NSIG_) return ESRCH;
   if (pthread_equal(t, pthread_self())) return raise(sig) < 0 ? errno : 0;
-  /* to that thread, there (a kernel that cannot: as before) */
+  /* to that thread, there (a kernel that cannot: as before). One that has
+     ended: ESRCH, as Linux's tgkill; never the process's, where another
+     thread would run the handler (mynos-m3mx.27: a sender's last one, as
+     its target ended, ran on libmynos's signal thread) */
   if ((handlers & BIT(sig)) && !(ignored & BIT(sig))) {
     uintptr_t tp = thread_pointer(t);
-    if (tp && mynos_faultCall(MYNOS_FAULTS_KILL, tp, (unsigned long)sig) == 0) return 0;
+    long r = tp ? mynos_faultCall(MYNOS_FAULTS_KILL, tp, (unsigned long)sig) : MYNOS_ERR_INVALID;
+    if (r == 0) return 0;
+    if (r == MYNOS_ERR_BROKEN) return ESRCH;
   }
   if (!(handlers & BIT(sig)) && !(holding() & BIT(sig)) && !(ignored & BIT(sig)))
     return mynos_signal(getpid(), sig) < 0 ? EINVAL : 0;

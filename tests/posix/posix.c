@@ -3699,18 +3699,43 @@ static void * ts_read_jump(void * a)
    time); the deepest the handler found, in a forked child, which a stack
    run out ends */
 static char * volatile fl_top;   /* (the pointer volatile, not what it points to) */
-static volatile unsigned long fl_deepest, fl_runs;
+static volatile unsigned long fl_deepest, fl_runs, fl_else;
 static volatile int fl_stop;
 static pthread_t fl_target;
 static void fl_handler(int sig)
 {
   char here;
   (void)sig;
+  /* (on another thread: a sender's last one as the target ended went to
+     the process, whose signal thread ran it, mynos-m3mx.27) */
+  if (!pthread_equal(pthread_self(), fl_target)) { fl_else++; return; }
   fl_runs++;
   if (fl_top && (unsigned long)(fl_top - &here) > fl_deepest) fl_deepest = fl_top - &here;
 }
 static void * fl_spin(void * a) { char top; (void)a; fl_top = &top; while (!fl_stop) ; return NULL; }
 static void * fl_send(void * a) { (void)a; while (!fl_stop) pthread_kill(fl_target, rand() & 1 ? SIGUSR1 : SIGUSR2); return NULL; }
+/* pthread_kill to a thread that has ended, not yet joined: no handler
+   anywhere (mynos-m3mx.27) */
+static volatile int gone_runs, gone_ended;
+static void gone_handler(int sig) { (void)sig; gone_runs++; }
+static void * gone_thread(void * a) { (void)a; gone_ended = 1; return NULL; }
+static int gone_child(void)
+{
+  struct sigaction b;
+  pthread_t t;
+  int r;
+  memset(&b, 0, sizeof b);
+  b.sa_handler = gone_handler;
+  sigaction(SIGUSR1, &b, NULL);
+  if (pthread_create(&t, NULL, gone_thread, NULL) != 0) return 2;
+  while (!gone_ended) ;
+  usleep(200000);                       /* (ended by now) */
+  r = pthread_kill(t, SIGUSR1);
+  usleep(200000);
+  pthread_join(t, NULL);
+  if (gone_runs || (r != 0 && r != ESRCH)) printf("posix: (pthread_kill to an ended thread: %d, handler run %d times)\n", r, gone_runs);
+  return gone_runs || (r != 0 && r != ESRCH);
+}
 static int fl_child(void)
 {
   struct sigaction b;
@@ -3728,11 +3753,11 @@ static int fl_child(void)
   fl_stop = 1;
   for (i = 0; i < 3; i++) pthread_join(s[i], NULL);
   pthread_join(fl_target, NULL);
-  printf("posix: (a flood to one thread: %lu handled, the deepest %lu bytes)\n", fl_runs, fl_deepest);
+  printf("posix: (a flood to one thread: %lu handled, the deepest %lu bytes, %lu on another thread)\n", fl_runs, fl_deepest, fl_else);
   fflush(stdout);
   /* (how many: three threads sending flat out starve the target of the
      big lock, a matter of throughput, mynos-m3mx.11; the stack is the check) */
-  return fl_runs > 0 && fl_deepest < 65536 ? 0 : 1;
+  return fl_runs > 0 && fl_deepest < 65536 && fl_else == 0 ? 0 : 1;
 }
 
 /* a thread waiting, in kind's way (tw_run): a signal sent to it either
@@ -4071,6 +4096,12 @@ static void thread_signals(void)
   check("  from another process (tgkill), on that thread", WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
         ts_hits == 1 && ts_on_target == 1 && ts_from == child);
 
+  {
+    pid_t c;
+    fflush(stdout);
+    if ((c = fork()) == 0) _exit(gone_child());
+    check("  pthread_kill to a thread that has ended: no handler runs", status_of(c) == 0);
+  }
   /* a flood to one thread: the stack stays shallow (mynos-m3mx.9) */
   {
     pid_t c;
