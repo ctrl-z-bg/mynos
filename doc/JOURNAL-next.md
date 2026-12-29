@@ -6652,3 +6652,21 @@ these fail (sockets 5, posix 2 of 3), with the change lanes a and e pass (89 ok)
 pyoffer, users' lock, spawn's limit and sh's job control only, as before. Wine's cmd /c echo: no
 fault in a call. wineboot (KVM, 4 processors, alternating, 3 each): 33.9-36.4 s before, 31.7-34.2
 after. i386 and AArch64 build.
+## 2026-12-29 — Tab did not complete python3.13 (mynos-mfyx)
+
+- **Symptom:** with python313 installed from pkgsrc, `python<Tab>` in
+  MyNOS's terminal completed nothing; `python3.13` typed whole ran.
+- **Cause:** sh's list of commands for completion took from PATH only
+  `NAME.byte`, `NAME.opt` and names without a dot, so that the RAM disk's
+  data files would not be offered. pkgsrc's programs carry their version
+  in their name (python3.13, pydoc3.13, idle3.13).
+- **Fix:** every file of PATH that `is_command` recognizes (ELF, OCaml
+  bytecode, a script with `#!`) is offered by its whole name; data files
+  are still left out by that test, not by their name.
+- **Checked:** lane e, the seventh boot: hello.byte copied as
+  `/home/user/dot/hello3.13`, `/home/user/dot` put in PATH, `hello3<Tab>`
+  completes and runs it.
+- **Lesson:** a test on a file's name stood in for a test on its content
+  that already existed; when Unix programs arrive, names with dots are
+  ordinary.
+

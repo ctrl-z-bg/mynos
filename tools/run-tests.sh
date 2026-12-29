@@ -3462,7 +3462,7 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
         # what starts at boot (doc/decisions/service-management.md): iwmd
         # off, the last of init.rc's
         printf 'off iwmd\n' > "tests/fat/run-services$p7"
-        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/etc/secrets/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/home/user/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $img tests/stdio/stdio ::/home/user/stdio-test && mcopy -i $img tests/sound/ringtest ::/home/user/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/home/user/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/home/user/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/home/user/a880.wav && mmd -i $img ::/home/user/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/home/user/media/ && mcopy -i $img services/media/obj/mediatool ::/home/user/mediatool && mcopy -i $img services/media/obj/watest ::/home/user/watest && mcopy -i $img services/media/obj/vtest ::/home/user/vtest && mmd -i $img ::/var/www && mcopy -i $img tests/greeter/greeter.byte ::/var/www/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/var/www/llm.env && mcopy -i $img tests/fat/run-approvals$p7.key ::/etc/secrets/approvals.key && mcopy -i $img tests/fat/run-ntp$p7 ::/etc/ntp && mcopy -i $img tests/fat/run-services$p7 ::/etc/services"
+        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/etc/secrets/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/home/user/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/home/user/greeter.byte && mmd -i $img ::/home/user/dot && mcopy -i $img tests/hello/hello.byte ::/home/user/dot/hello3.13 && mcopy -i $img tests/stdio/stdio ::/home/user/stdio-test && mcopy -i $img tests/sound/ringtest ::/home/user/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/home/user/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/home/user/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/home/user/a880.wav && mmd -i $img ::/home/user/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/home/user/media/ && mcopy -i $img services/media/obj/mediatool ::/home/user/mediatool && mcopy -i $img services/media/obj/watest ::/home/user/watest && mcopy -i $img services/media/obj/vtest ::/home/user/vtest && mmd -i $img ::/var/www && mcopy -i $img tests/greeter/greeter.byte ::/var/www/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/var/www/llm.env && mcopy -i $img tests/fat/run-approvals$p7.key ::/etc/secrets/approvals.key && mcopy -i $img tests/fat/run-ntp$p7 ::/etc/ntp && mcopy -i $img tests/fat/run-services$p7 ::/etc/services"
         rm -f tests/fat/run-services$p7 tests/fat/run-ntp$p7 tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env tests/fat/run-approvals$p7.key
     fi
     tools/net-peer.py llm $llm_port & llm7_pid=$!
@@ -3592,6 +3592,11 @@ fi
 s7_shell() {
     step 7.1-toplevel-editors
     tools/type-keys.py "$mon7" 'ec{tab}completed by tab\n'; sleep 2
+    # a program of PATH with a dot in its name completes too (pkgsrc's
+    # python3.13)
+    tools/type-keys.py "$mon7" 'PATH=/home/user/dot:/usr/local/bin:/bin:/sbin\n'; sleep 1
+    tools/type-keys.py "$mon7" 'hello3{tab}\n'; sleep 3
+    tools/type-keys.py "$mon7" 'PATH=/usr/local/bin:/bin:/sbin\n'; sleep 1
     tools/type-keys.py "$mon7" 'ocaml\n'
     i=0
     while [ $i -lt 60 ] && ! grep -aq 'Enter #help;; for help.' "$log7"; do
@@ -4788,6 +4793,11 @@ if [ -f system/ramdisk.dsk ]; then
         echo "ok    sh: Tab completes a command"
     else
         bad "sh: Tab completes a command"
+    fi
+    if grep -aqx 'Hello from OCaml on MyNOS!' "$log7"; then
+        echo "ok    sh: Tab completes a command with a dot (python3.13)"
+    else
+        bad "sh: Tab completes a command with a dot (python3.13)"
     fi
     if [ -n "$sh_saved" ] || [ ! -f tests/fat/fat16.img ]; then
         echo "ok    sh: variables, redirections, a pipe, on /home/user"
