@@ -1162,20 +1162,32 @@ let disk_install () =
                     (Array.to_list (Sys.readdir "/home/user")) with Sys_error _ -> [])) in
       let keep = List.filter exists [ "/etc/autostart"; "/etc/services"; "/home/user/viewer"; "/home/user/long2.html";
                                       "/home/user/camwatch" ]
-                 @ switches @ [ "/etc/secrets/ssh" ] in
+                 @ switches @ [ "/etc/secrets/ssh" ]
+                 (* (the stick's Wi-Fi settings on the disk only with
+                    /etc/drivers/roundwifi: the owner's word, the
+                    passphrase then on that machine's disk) *)
+                 @ (if exists "/etc/drivers/roundwifi" then List.filter exists [ "/etc/secrets/wifi.env" ] else []) in
       (* (the first user named, as on the round's stick: nothing asked at
          the disk's first start) *)
       let first = "/tmp/round-firstuser" in
       Out_channel.with_open_bin first (fun oc -> output_string oc "user\n");
+      (* (the disk's round once: its first start from the disk runs the
+         round and turns off; at that round's end roundonce takes the
+         round away, and the disk is an ordinary MyNOS from then on: the
+         TravelMate, 12-29, ran the round at every start and fought the
+         owner's own use of it) *)
+      let once = "/tmp/round-once" in
+      Out_channel.with_open_bin once (fun oc -> output_string oc "the disk's round runs once (hwround)\n");
       Out_channel.with_open_bin prof (fun oc ->
           output_string oc "machine pc\n";
           output_string oc ("file " ^ first ^ " /etc/firstuser\n");
+          output_string oc ("file " ^ once ^ " /home/user/roundonce\n");
           List.iter (fun k -> output_string oc ("keep " ^ k ^ "\n")) keep);
       log "install: %s, ahci0: imager --yes, --from self, keeping %s" me (String.concat " " keep);
       let t0 = Mynos.uptime () in
       let c = sh_run_for 3600. ("imager --yes " ^ prof ^ " ahci0 --from self > " ^ out ^ " 2>&1") in
       List.iter (fun l -> if String.trim l <> "" then log "install: %s" l) (lines out);
-      List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) [ out; prof; first ];
+      List.iter (fun f -> try Sys.remove f with Sys_error _ -> ()) [ out; prof; first; once ];
       log "install: %s in %.0f s (code %d)" (if c = 0 then "done" else "FAILED") (Mynos.uptime () -. t0) c
   end
 
@@ -1340,7 +1352,16 @@ let () =
   end;
   close_viewer ();                  (* (the top bar no more REMOTE) *)
   step "MyNOS onto the disk" disk_install;
-  if exists "/home/user/roundauto" then begin
+  let auto = exists "/home/user/roundauto" in
+  if exists "/home/user/roundonce" then begin
+    (* (a disk the imager installed: its one round done, the round taken
+       away; the shutdown below still this once) *)
+    List.iter (fun f -> try Sys.remove f with Sys_error _ -> ())
+      [ "/etc/autostart"; "/home/user/roundauto"; "/etc/drivers/displaytimes"; "/home/user/displaytimes";
+        "/home/user/roundonce" ];
+    log "roundonce: the round taken away from this disk (autostart, roundauto): the next start is an ordinary one"
+  end;
+  if auto then begin
     (* the owner's (2026-12-22): a round with nothing to answer, which
        turns the machine off by itself, as the menu's Shut down would *)
     log "done: no questions (roundauto): the machine turned off by the round in 15 s";
