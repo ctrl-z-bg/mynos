@@ -48,4 +48,14 @@ int hdmi6_choose(struct hdmi6_mode * m);
    on. */
 int hdmi6_up(const struct hdmi6_mode * m);
 
+/* an EDID's block 0: the screen's picture size in millimetres, from its
+   first detailed timing, else from its size in centimetres (mynos-qmih,
+   for the text's size): 1 and *w, *h set, or 0 when it gives none (a
+   projector, a TV giving only its aspect ratio) or a size no screen has */
+int edid_physical(const unsigned char * e, int * w, int * h);
+
+/* the size hdmi6_choose read from the display's EDID: 1 and *w, *h set
+   (millimetres), or 0 */
+int hdmi6_physical(int * w, int * h);
+
 #endif

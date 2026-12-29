@@ -725,7 +725,16 @@ let clusters_of (f : file) =
   end
 
 let descs : (int, desc) Hashtbl.t = Hashtbl.create 16
-let next_fd = ref 3
+(* a descriptor's number: below Fs.pipe_fd, from where libmynos takes one for
+   a pipe's; the numbers go round, those in use passed over. (They only grew:
+   after 100,000 files opened no program could seek in one, nor a shared
+   program start, until the next boot; mynos-7wqy.51.) They begin 200 below
+   the end, so that every boot goes round *)
+let next_fd = ref (Fs.pipe_fd - 200)
+let rec new_fd () =
+  let n = !next_fd in
+  next_fd := if n + 1 >= Fs.pipe_fd then 3 else n + 1;
+  if Hashtbl.mem descs n then new_fd () else n
 
 (* the file of an entry, if someone has it open. A descriptor of a process
    that ended without closing it (killed while it had the file open) is
@@ -862,8 +871,7 @@ let do_open r name =
     | None -> raise (Status not_found) in
   let f = { client = r.(1); file; whose = 0; pos = ref 0; writable; append = r.(3) land o_append <> 0;
             look = r.(3) land Fs.o_look <> 0; mapped = r.(3) land Fs.o_mapped <> 0; lender = 0; holds = false } in
-  let fd = !next_fd in
-  incr next_fd;
+  let fd = new_fd () in
   Hashtbl.replace descs fd f;
   fd
 
@@ -1288,8 +1296,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
       | Fs.Wait _ -> raise (Status invalid)               (* (tmpfs's pipes') *)
       | Fs.Share (fd, own) ->
         let f = owned (r ~fd ()) in
-        let n = !next_fd in
-        incr next_fd;
+        let n = new_fd () in
         Hashtbl.replace descs n { f with holds = false; pos = if own then ref !(f.pos) else f.pos };
         n
       | Fs.Take (fd, pid) ->
@@ -1321,8 +1328,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (q : a Fs.request)
         let f = owned (r ~fd ()) in
         let client = Fsguard.pager () in
         if client < 0 then raise (Status invalid);
-        let n = !next_fd in
-        incr next_fd;
+        let n = new_fd () in
         Hashtbl.replace descs n { f with client; lender = me; mapped = false; append = false; look = true;
                                          holds = false; pos = ref 0 };
         n

@@ -241,11 +241,14 @@ programs such as `edit` run in it too.
   brings the view to the bottom again.
 - **Ctrl-C** ends the program `sh` is waiting for; **Ctrl-Z** stops it,
   and `fg` goes on with it (chapter 6, 6.10).
-- **The font's size.** **Ctrl+=** (or Ctrl++) makes the text larger,
-  **Ctrl+-** smaller, **Ctrl+0** brings back the usual size (8 by 16
-  pixels a character), from 8 to 64 pixels to the em. The window
+- **The font's size.** It starts at a size chosen from the screen:
+  larger on a dense one (from the size the screen reports, its EDID),
+  the usual 8 by 16 pixels a character elsewhere. **Ctrl+=** (or Ctrl++)
+  makes the text larger, **Ctrl+-** smaller, **Ctrl+0** goes back to the
+  screen's size; Settings has the same under Terminal. The window
   follows, keeping its columns and lines as far as the screen has room.
-  The size is kept in `~/.terminal`: the next terminals open with it.
+  The choice is kept in `~/.terminal` (`font auto`, or `font 18`): new
+  terminals open with it, and open ones take it when they get the focus.
 - **Leaving.** `exit` in the terminal ends `sh` and closes the window.
   Closing the window while `sh` runs is a hang-up: `sh`, and what it
   started, end with it. A program that has left `sh`'s family (a service

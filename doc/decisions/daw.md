@@ -486,3 +486,22 @@ Named for the muse of music, as MyNOS's programs are for the myths
 ## Not now
 
 Recording with monitoring, MIDI, instruments and a piano roll, video.
+
+## The tempo map (mynos-dchy.62, 2026-12-29)
+
+The owner: BPM, beats per bar, shortened bars, and tempo changes. The
+project keeps its start's tempo and meter and a list of changes, each at
+a bar's start (`tchange`: bar, BPM, meter); a shortened (or longer) bar
+is a meter for one bar and the next bar's change back. Everything that
+counts beats goes through the map's segments (each from a change: where
+it begins in frames and in MIDI ticks): the grid on the time bar and over
+the tracks, snapping to beats, the metronome (its count-in before 0 at
+the start's tempo), the count-in bar, and MIDI notes (ticks from a clip's
+start converted through the map, so a change inside a clip moves the
+notes after it). Edited by a right-click on the time bar in bars: tempo
+and meter from that bar, that bar alone in another meter, the change
+taken away; the Grid fields set the start's. The piano roll's grid, the
+step editor's pattern and a new drum clip go by the meter where their
+clip is; a MIDI file's tempos and time signatures come in with it (into
+an empty project: each change at the nearest bar's start) and go out
+with an export (mynos-dchy.63).

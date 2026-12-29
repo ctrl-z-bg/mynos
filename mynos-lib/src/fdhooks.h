@@ -21,6 +21,7 @@
 #ifndef __MYNOS_FDHOOKS_H__
 #define __MYNOS_FDHOOKS_H__
 
+#include <signal.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 
@@ -101,6 +102,13 @@ extern unsigned int __mynos_signals_run;
 void __mynos_wait_begin(int how) __attribute__((weak));
 void __mynos_wait_look(void) __attribute__((weak));
 void __mynos_wait_end(void) __attribute__((weak));
+/* the calling thread's mask of signals (pthread_sigmask's, signals.c): weak,
+   so that ppoll and pselect do not bring signals.c to every program */
+void __mynos_mask_set(const sigset_t * set, sigset_t * old) __attribute__((weak));
+/* poll (fileio.c), which ends with EINTR if a handler has run since run, a
+   __mynos_signals_run read before */
+struct pollfd;
+int __mynos_poll_since(struct pollfd * fds, unsigned long nfds, int timeout, unsigned int run);
 
 /* a descriptor of another file's (signalfd), kept with the eventfds:
    poll's events now; a read, -1 with EAGAIN if it would wait; moved: poll

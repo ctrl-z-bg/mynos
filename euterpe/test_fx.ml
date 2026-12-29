@@ -247,11 +247,22 @@ let () =
 let () =
   let notes = [ { Smf.ch = 0; key = 60; vel = 100; start = 0; len = 480 }; { ch = 0; key = 64; vel = 90; start = 480; len = 960 };
                 { ch = 0; key = 64; vel = 80; start = 1440; len = 240 } ] in
-  let m = { Smf.tempo = 97.; parts = [ { Smf.name = "Lead"; channel = 0; program = 5; notes } ] } in
+  let m = { Smf.tempo = 97.; parts = [ { Smf.name = "Lead"; channel = 0; program = 5; notes } ]; tempos = []; meters = [] } in
   let back = Smf.read_string (Smf.to_string m) in
   check (Printf.sprintf "smf: written and read back (%d notes, tempo %.1f)" (List.length (List.concat_map (fun p -> p.Smf.notes) back.Smf.parts)) back.Smf.tempo)
     (Float.abs (back.Smf.tempo -. 97.) < 0.01
      && (match back.Smf.parts with [ p ] -> p.Smf.notes = notes && p.Smf.program = 5 && p.Smf.name = "Lead" | _ -> false));
+  (* tempo and meter changes through a file and back into a map (mynos-dchy.63):
+     120 4/4, from bar 3 90 BPM 3/4, bar 5 alone 2/4 *)
+  (let open Edit in
+   let pm = set_tchange (set_tchange (set_tchange (empty 48000) 2 90. (3, 4)) 4 90. (2, 4)) 5 90. (3, 4) in
+   let tempos, meters = midi_of_tmap pm in
+   let back = Smf.read_string (Smf.to_string { Smf.tempo = pm.tempo; parts = []; tempos; meters }) in
+   let t0, m0, map = tmap_of_midi ~tempo:back.Smf.tempo back.Smf.tempos back.Smf.meters in
+   check (Printf.sprintf "smf: the tempo map through a file (%d tempos, %d meters; %d changes back)"
+            (List.length back.Smf.tempos) (List.length back.Smf.meters) (List.length map))
+     (t0 = 120. && m0 = (4, 4) && List.map (fun c -> (c.tbar, c.tmeter)) map = [ (2, (3, 4)); (4, (2, 4)); (5, (3, 4)) ]
+      && List.for_all (fun c -> Float.abs (c.bpm -. 90.) < 0.01) map));
   let font = Sf2.load_string (sf2_test_font ()) in
   Mix.add_font "test.sf2" font;
   let open Edit in

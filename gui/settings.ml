@@ -9,6 +9,8 @@
      mode).
    - Workspaces: how many (display/1's set_workspaces, at once), kept
      for the next sessions (~/.workspaces; gui applies it).
+   - Terminal: its text's size (~/.terminal: Termfont), automatic from
+     the screen's density or chosen; the terminals follow at their focus.
    - Screensaver: when the Labyrinth starts and when the screen goes dark
      (~/.screensaver, as screensaver X Y), or off.
    - The display's backend: its switch files in ~, each with
@@ -26,6 +28,8 @@ type st = {
   mutable out : Display.output option;
   mutable saver : (float * float) option;           (* None: off *)
   mutable desks : int * int;                         (* the current workspace, how many *)
+  mutable term : Termfont.t;                         (* the Terminal's font size *)
+  mutable auto : int * float option;                 (* the size from the screen, its density *)
   mutable message : string;
   mutable looked : float;                            (* when the display was last asked *)
 }
@@ -72,15 +76,18 @@ let look d st =
   st.size <- (try Display.screen_size d with _ -> (0, 0));
   st.out <- (try Some (Display.output ~display:d ()) with _ -> None);
   st.desks <- (try Display.workspaces ~display:d () with _ -> (0, 0));
+  st.term <- Termfont.read ();
+  st.auto <- Termfont.auto ~display:d ();
   st.looked <- Mynos.time ()
 
 let size_text (w, h) = Printf.sprintf "%dx%d" w h
 
 let () =
   let d = Display.connect () in
-  let st = { sizes = []; size = (0, 0); out = None; saver = saver_read (); desks = (0, 0); message = ""; looked = 0. } in
+  let st = { sizes = []; size = (0, 0); out = None; saver = saver_read (); desks = (0, 0);
+             term = Termfont.Auto; auto = (Uifont.default_size, None); message = ""; looked = 0. } in
   look d st;
-  Gui.run ~title:"Settings" ~tick:2.0 ~resizable:(560, 520) 640 640 () (fun ui () ->
+  Gui.run ~title:"Settings" ~tick:2.0 ~resizable:(560, 520) 640 700 () (fun ui () ->
       if Mynos.time () -. st.looked > 2. then look d st;
       let g = ui.Gui.g in
       let w = Gui.width ui in
@@ -151,6 +158,23 @@ let () =
          if Gui.button ~h:22 ui 50 (!y - 3) 30 "+" && n < 8 then set (n + 1);
          Gui.label ~colour:Gui.muted ui 92 !y "from 1 to 8, kept for the next sessions";
          y := !y + 34);
+      (* the Terminal's font size (mynos-qmih) *)
+      section "Terminal";
+      let auto_n, dpi = st.auto in
+      let now = match st.term with Termfont.Auto -> auto_n | Termfont.Size n -> n in
+      Gui.label ui 16 !y
+        (match st.term, dpi with
+         | Termfont.Auto, Some dpi ->
+           Printf.sprintf "Its text's size: %d, from the screen (%.0f pixels an inch)" auto_n dpi
+         | Termfont.Auto, None -> Printf.sprintf "Its text's size: %d (the screen's size is not known)" auto_n
+         | Termfont.Size n, _ -> Printf.sprintf "Its text's size: %d (from the screen: %d)" n auto_n);
+      let set v = st.term <- v; Termfont.write v; st.message <- "" in
+      y := !y + 26;
+      if Gui.button ~h:22 ui 16 (!y - 3) 30 "-" then set (Termfont.Size (Termfont.smaller now));
+      if Gui.button ~h:22 ui 50 (!y - 3) 30 "+" then set (Termfont.Size (Termfont.larger now));
+      if Gui.button ~h:22 ui 92 (!y - 3) 100 "Automatic" then set Termfont.Auto;
+      Gui.label ~colour:Gui.muted ui 204 !y "in a terminal: Ctrl+= Ctrl+- Ctrl+0";
+      y := !y + 34;
       section "Screensaver";
       (match st.saver with
        | None ->

@@ -6670,3 +6670,53 @@ after. i386 and AArch64 build.
   that already existed; when Unix programs arrive, names with dots are
   ordinary.
 
+## 2026-12-29 — gcc in MyNOX: 0.7 s for a file of one line (mynos-7wqy.49)
+
+- **Symptom:** GCC 14.2 built for MyNOS ran in MyNOX at once, C++ too, but
+  `gcc -c` of one line took 0.7 s (Linux: some 10 ms), and GNU hello's
+  configure did not end in a minute.
+- **Diagnosis:** `cc1` alone 0.55 s from the ext2 disk, 0.16 from `/tmp`,
+  static 0.32 and 0.06; `mapcat -s`: 137,564 pages given for 25 starts of the compiler,
+  1893 in memory of 2048.
+- **Cause:** pagerd's budget, 2048 pages on any machine: 8 MB. `cc1` (39 MB)
+  touches more, so each start took back the pages of the one before and read
+  the disk again.
+- **Fix:** the budget is an eighth of the memory free when pagerd starts,
+  from 8 to 256 MB. `gcc -c`: 0.05 s; `g++ -c` of iostream 1.1 to 0.25 s.
+- **Lesson:** a cache's size chosen when programs were small is a limit
+  nobody sees; its own counters say it at once.
+
+## 2026-12-29 — make -j waited for ever: pselect without its mask (mynos-7wqy.49)
+
+- **Symptom:** `make -j4` in MyNOX never ended, its first jobs done; one
+  processor or four.
+- **Diagnosis:** six rules of `echo` are enough. GNU make blocks SIGCHLD and
+  waits for a job's token in `pselect`, whose mask lets it in.
+- **Cause:** libmynos's `ppoll`, `pselect` and `epoll_pwait` ignored the mask
+  ("no signals are delivered", true when it was written): SIGCHLD stayed
+  blocked, and nothing else would come.
+- **Fix:** they put the mask, and give the old one back; how many handlers
+  have run is read before the mask is put, so a signal that was waiting ends
+  the wait with EINTR too. `epoll_wait` keeps that count across its polls:
+  a handler that ran between two of them was missed.
+- **Checked:** tests/posix (`masked_waits`, the three calls); lane c's
+  `mynox-makej-42`.
+- **Lesson:** an argument ignored with a comment is right until what the
+  comment says changes: grep `(void)` when a feature arrives.
+
+## 2026-12-29 — After 100,000 files opened, a disk's files were pipes (mynos-0ikw)
+
+- **Symptom:** pkgsrc's bootstrap in MyNOX, some minutes in: no shared
+  program on the ext2 disk started any more ("gcc: cut short", ld-mynos's),
+  while a copy of the same file in `/tmp` did. The files were whole.
+- **Diagnosis:** a program of ten lines: on ext2 `read` worked, `pread` gave
+  ESPIPE and `fstat` a size of 0; on tmpfs all was well.
+- **Cause:** ext2fs and fatfs numbered the files opened without end, and from
+  `Fs.pipe_fd`, 100,000, libmynos takes a number for a pipe's. tmpfs, whose
+  the pipes are, goes round at 8192. A machine up for long enough met it too.
+- **Fix:** the numbers go round below `pipe_fd`, those in use passed over.
+  They begin 200 below the end: each boot goes round in its first minute, so
+  the path is always tried. tests/posix opens a file 400 times and seeks.
+- **Lesson:** a number that carries a meaning (this one a kind) has a range,
+  and every service that gives such numbers must keep to it. What only a
+  long day reaches should be made to happen at each start.

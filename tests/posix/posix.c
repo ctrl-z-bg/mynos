@@ -179,6 +179,18 @@ static void numbers(void)
   check("  all closed: the first again", (i = dup(0)) == first && close(i) == 0);
   for (i = 0; i < 400; i++) if ((p[0] = eventfd(0, 0)) != first || close(p[0])) break;
   check("  400 times", i == 400);
+  /* the service's numbers go round below a pipe's (they begin 200 below the
+     end: mynos-7wqy.51): each a file still, that seeks */
+  i = open(F("round"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  ok = write(i, "0123456789", 10) == 10 && close(i) == 0;
+  for (i = 0; i < 400; i++) {
+    char at[4] = "";
+    int r = open(F("round"), O_RDONLY);
+    if (r < 0 || pread(r, at, 3, 5) != 3 || memcmp(at, "567", 3) || lseek(r, 0, SEEK_END) != 10) { if (r >= 0) close(r); break; }
+    close(r);
+  }
+  unlink(F("round"));
+  check("  a file opened 400 times: it seeks each time", ok && i == 400);
   for (n = 0; (i = dup(0)) >= 0; n++) ;
   check("  as many as there are, then EMFILE", errno == EMFILE && n == 1024 - first);
   for (i = first; i < 1024; i++) close(i);
@@ -2267,6 +2279,57 @@ static void wrong(void)
   munmap(page, 8192);
 }
 
+/* ppoll, pselect and epoll_pwait wait with the mask they are given: one
+   blocked but there ends the wait, waiting already or come later (GNU
+   make's SIGCHLD: make -j waited for ever, mynos-7wqy.49) */
+static int masked_wait(int how, int fd, int ep, const sigset_t * mask)
+{
+  struct timespec ts = { 3, 0 };
+  struct pollfd f = { fd, POLLIN, 0 };
+  struct epoll_event e;
+  fd_set r;
+  FD_ZERO(&r); FD_SET(fd, &r);
+  return how == 0 ? ppoll(&f, 1, &ts, mask) : how == 1 ? pselect(fd + 1, &r, NULL, NULL, &ts, mask)
+       : epoll_pwait(ep, &e, 1, 3000, mask);
+}
+
+static void masked_waits(void)
+{
+  static const char * names[] = { "ppoll", "pselect", "epoll_pwait" };
+  struct sigaction a, was_chld, was_usr;
+  struct epoll_event e = { EPOLLIN, { 0 } };
+  sigset_t set, was, now, none;
+  int p[2], ep = epoll_create1(0), how, r, st;
+  char what[80], b[1];
+  long t0;
+  pid_t pid;
+  memset(&a, 0, sizeof a);
+  a.sa_handler = on_child; sigaction(SIGCHLD, &a, &was_chld);
+  a.sa_sigaction = on_info; a.sa_flags = SA_SIGINFO; sigaction(SIGUSR1, &a, &was_usr);
+  sigemptyset(&none); sigemptyset(&set); sigaddset(&set, SIGCHLD); sigaddset(&set, SIGUSR1);
+  sigprocmask(SIG_BLOCK, &set, &was);
+  if (pipe(p) < 0 || epoll_ctl(ep, EPOLL_CTL_ADD, p[0], &e) < 0) { check("masked waits: a pipe", 0); return; }
+  for (how = 0; how < 3; how++) {
+    came = 0; raise(SIGUSR1); t0 = ms_now();
+    r = came == 0 ? masked_wait(how, p[0], ep, &none) : 9;
+    snprintf(what, sizeof what, "%s: a blocked signal that waits ends it", names[how]);
+    check(what, r == -1 && errno == EINTR && came == SIGUSR1 && ms_now() - t0 < 1000);
+    chld = 0; t0 = ms_now();
+    if ((pid = fork()) == 0) { mynos_sleep(200000); _exit(0); }
+    r = masked_wait(how, p[0], ep, &none);
+    snprintf(what, sizeof what, "  %s: a child's end, blocked but there", names[how]);
+    check(what, r == -1 && errno == EINTR && chld == 1 && ms_now() - t0 < 2000);
+    waitpid(pid, &st, 0);
+    sigprocmask(SIG_SETMASK, NULL, &now);
+    snprintf(what, sizeof what, "  %s: the mask back after it, and ready is ready", names[how]);
+    r = sigismember(&now, SIGCHLD) && sigismember(&now, SIGUSR1) && write(p[1], "x", 1) == 1;
+    check(what, r && masked_wait(how, p[0], ep, &none) == 1 && read(p[0], b, 1) == 1);
+  }
+  close(p[0]); close(p[1]); close(ep);
+  sigprocmask(SIG_SETMASK, &was, NULL);
+  sigaction(SIGCHLD, &was_chld, NULL); sigaction(SIGUSR1, &was_usr, NULL);
+}
+
 static void signals(void)
 {
   struct sigaction a, old;
@@ -4283,6 +4346,7 @@ int main(int argc, char ** argv)
   waits();
   others();
   signals();
+  masked_waits();
   handler_masks();
   thread_signals();
   self_stops();

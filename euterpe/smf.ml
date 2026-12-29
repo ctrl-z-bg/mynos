@@ -1,7 +1,8 @@
 (* Euterpe's Standard MIDI Files (mynos-dchy.23): read (formats 0 and 1:
-   notes paired by channel and key, program changes, the first tempo,
-   tracks' names; running status, sysex and other events skipped) and
-   written (format 1: a tempo track, then a track a part). Ticks are
+   notes paired by channel and key, program changes, the tempo and the
+   time signature with their changes (mynos-dchy.63), tracks' names;
+   running status, sysex and other events skipped) and written (format 1:
+   a tempo track with the changes, then a track a part). Ticks are
    Euterpe's, 960 a quarter note. *)
 
 exception Bad of string
@@ -11,7 +12,9 @@ let ppq = 960
 type note = { ch : int; key : int; vel : int; start : int; len : int }   (* ticks *)
 (* a part: what a track and a channel played; its name, its first program *)
 type part = { name : string; channel : int; program : int; notes : note list }
-type t = { tempo : float; parts : part list }
+(* the first tempo; every tempo (tick, BPM) and time signature (tick,
+   beats, note) by tick *)
+type t = { tempo : float; parts : part list; tempos : (int * float) list; meters : (int * int * int) list }
 
 let read_string s =
   let len = String.length s in
@@ -34,6 +37,7 @@ let read_string s =
   if division land 0x8000 <> 0 then raise (Bad "a MIDI file timed in SMPTE frames: not read");
   let scale t = t * ppq / max 1 division in
   let tempo = ref 0. in
+  let tempos = ref [] and meters = ref [] in
   let parts = ref [] in
   for _ = 1 to ntrks do
     if !pos + 8 <= len then begin
@@ -72,8 +76,12 @@ let read_string s =
               let d = String.sub s !pos l in
               pos := !pos + l;
               if ty = 0x03 && !name = "" then name := d
-              else if ty = 0x51 && l = 3 && !tempo = 0. then
-                tempo := 60_000_000. /. float ((Char.code d.[0] lsl 16) lor (Char.code d.[1] lsl 8) lor Char.code d.[2])
+              else if ty = 0x51 && l = 3 then begin
+                let bpm = 60_000_000. /. float (max 1 ((Char.code d.[0] lsl 16) lor (Char.code d.[1] lsl 8) lor Char.code d.[2])) in
+                if !tempo = 0. then tempo := bpm;
+                tempos := (scale !t, bpm) :: !tempos
+              end else if ty = 0x58 && l >= 2 then
+                meters := (scale !t, max 1 (Char.code d.[0]), 1 lsl min 5 (Char.code d.[1])) :: !meters
             end else if st = 0xF0 || st = 0xF7 then (let l = vlq () in need l; pos := !pos + l)
             else raise (Bad (Printf.sprintf "an event unknown (%02x)" st))
         done;
@@ -87,7 +95,13 @@ let read_string s =
       pos := stop
     end
   done;
-  { tempo = (if !tempo > 0. then !tempo else 120.); parts = List.rev !parts }
+  (* (by tick; at one tick, the last said) *)
+  let fst3 (a, _, _) = a in
+  let by_tick l = List.rev (List.fold_left (fun acc x -> match acc with
+      | y :: rest when fst3 y = fst3 x -> x :: rest | _ -> x :: acc) [] (List.stable_sort (fun a b -> compare (fst3 a) (fst3 b)) l)) in
+  let tempos = List.map (fun (t, b) -> (t, b, 0)) (List.rev !tempos) |> by_tick |> List.map (fun (t, b, _) -> (t, b)) in
+  { tempo = (if !tempo > 0. then !tempo else 120.); parts = List.rev !parts;
+    tempos; meters = by_tick (List.rev !meters) }
 
 let read path =
   match In_channel.with_open_bin path In_channel.input_all with
@@ -95,7 +109,7 @@ let read path =
   | s -> (try Ok (read_string s) with Bad e -> Error e)
 
 (* ---- writing ---- *)
-let to_string { tempo; parts } =
+let to_string { tempo; parts; tempos; meters } =
   let b = Buffer.create 4096 in
   let add_u16 v = Buffer.add_char b (Char.chr ((v lsr 8) land 255)); Buffer.add_char b (Char.chr (v land 255)) in
   let add_u32 v = add_u16 ((v lsr 16) land 0xFFFF); add_u16 (v land 0xFFFF) in
@@ -112,8 +126,13 @@ let to_string { tempo; parts } =
     vlq t 0; Buffer.add_string t "\xFF\x2F\x00";
     Buffer.add_string b "MTrk"; add_u32 (Buffer.length t); Buffer.add_buffer b t in
   Buffer.add_string b "MThd"; add_u32 6; add_u16 1; add_u16 (1 + List.length parts); add_u16 ppq;
-  let us = int_of_float (Float.round (60_000_000. /. Float.max 1. tempo)) in
-  track [ (0, Printf.sprintf "\xFF\x51\x03%c%c%c" (Char.chr ((us lsr 16) land 255)) (Char.chr ((us lsr 8) land 255)) (Char.chr (us land 255))) ];
+  let tempo_ev (t, bpm) =
+    let us = int_of_float (Float.round (60_000_000. /. Float.max 1. bpm)) in
+    (t, Printf.sprintf "\xFF\x51\x03%c%c%c" (Char.chr ((us lsr 16) land 255)) (Char.chr ((us lsr 8) land 255)) (Char.chr (us land 255))) in
+  let log2 n = let rec go k = if 1 lsl k >= n then k else go (k + 1) in go 0 in
+  let meter_ev (t, a, d) = (t, Printf.sprintf "\xFF\x58\x04%c%c\x18\x08" (Char.chr (a land 255)) (Char.chr (log2 d))) in
+  let tempos = if List.exists (fun (t, _) -> t = 0) tempos then tempos else (0, tempo) :: tempos in
+  track (List.stable_sort (fun (a, _) (b, _) -> compare a b) (List.map tempo_ev tempos @ List.map meter_ev meters));
   List.iter (fun p ->
       let ch = p.channel land 15 in
       let ev = ref [ (0, Printf.sprintf "\xFF\x03%c%s" (Char.chr (min 127 (String.length p.name))) (String.sub p.name 0 (min 127 (String.length p.name))));

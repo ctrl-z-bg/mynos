@@ -89,7 +89,12 @@ first (cross), x86-64 first, then the i386 and AArch64 if there is time.
    MyNOS. **A later choice for Cesare:** a patch to config.guess sent
    upstream, or uname saying Linux. Until then config.site answers for
    configure scripts run in MyNOX. GNU hello 2.12.1 configures (about a
-   minute and a half) and builds.
+   minute and a half; 13 s on 2026-12-29) and builds.
+
+9. **GCC 14.2 and binutils** (2026-12-29, mynos-7wqy.49, on Cesare's word):
+   `ports/gcc`, built on the PC, a folder of the disk (`/usr/local/gcc`, 144
+   MB), not the RAM disk's. For what tcc cannot do: C++, all of C11,
+   pkgsrc's own builds in MyNOX. tcc stays `cc`.
 
 ## What is built where
 

@@ -1005,7 +1005,8 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
                  printf "int twice(int x) { return 2 * x; }\n" > u.c
                  printf "#include <stdio.h>\nint twice(int);\nint main(void) { printf(\"mynox-make-%%d\\\\n\", twice(21)); return 0; }\n" > m.c
                  printf "p: m.o u.o\n\t\$(CC) -o \$@ m.o u.o\n%%.o: %%.c\n\t\$(CC) -c \$<\n" > Makefile
-                 make CC=cc > /dev/null && ./p' < /dev/null >> "$tmp/logmx-ssh" 2>&1 || true
+                 make CC=cc > /dev/null && ./p
+                 rm -f p *.o; timeout -s KILL 20 make -j4 CC=cc > /dev/null; ./p | sed s/make/makej/' < /dev/null >> "$tmp/logmx-ssh" 2>&1 || true
     fi
     if [ -x build/mynox-tools/usr/bin/git ] && grep -aq 'mynox-ssh-ok' "$tmp/logmx-ssh" 2>/dev/null; then
         SSH_ASKPASS="$tmp/mx-askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
@@ -3979,8 +3980,9 @@ s7_packages() {
     # H.264 through it in I420, each picture compared with openh264's in
     # NV12 (MEDIATOOL_CHECK), then its failure mid-stream taken over by
     # openh264 with the packets since the key frame: an error, then no
-    # answer (2 s); each vdectest ends with its session (or in 5 s)
-    shcmd '/home/user/vdectest --once --for 30 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/vdectest --once --for 30 --nv12 & sleep 1; MEDIATOOL_CHECK=1 /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/vdectest --once --for 30 --fail-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/vdectest --once --for 30 --hang-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 6' 120
+    # answer (2 s); each vdectest ends with its session (or in 5 s): 0.3 s
+    # after it, and the next waits a second, or finds the name decode/1 taken
+    shcmd '/home/user/vdectest --once --for 30 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --nv12 & sleep 1; MEDIATOOL_CHECK=1 /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --fail-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --hang-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 6' 120
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -4173,6 +4175,7 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     if [ -x build/mynox-tools/usr/bin/tcc ]; then
         expect "mynox: ssh: mynox-cc-ok-2"
         expect "mynox: ssh: mynox-make-42"
+        expect "mynox: ssh: mynox-makej-42"                  # make -j: pselect's mask (mynos-7wqy.49)
     fi
     [ -x build/mynox-tools/usr/bin/git ] && expect "mynox: ssh: mynox-git-2-1"
     if [ -x build/mynox-tools/usr/bin/Xmynos ]; then
