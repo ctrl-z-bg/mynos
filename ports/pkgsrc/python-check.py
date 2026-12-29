@@ -4,6 +4,7 @@ import sys, os, time, faulthandler
 faulthandler.dump_traceback_later(60, exit=True)
 t0 = time.time()
 print("try-py", sys.version.split()[0], sys.platform, os.uname().sysname)
+print("try-platform", sys.platform == "linux")   # (mynos-7wqy.53)
 for m in ["hashlib", "ssl", "sqlite3", "dbm.ndbm", "ctypes", "decimal", "lzma", "bz2", "zlib", "json", "threading", "subprocess"]:
     print("try-import", m, flush=True); __import__(m)
 import hashlib, ssl, sqlite3, dbm.ndbm, ctypes, decimal, lzma, bz2, zlib, json, threading, subprocess

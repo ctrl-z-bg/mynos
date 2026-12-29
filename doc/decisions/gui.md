@@ -139,6 +139,50 @@ so large that 80 x 24 cells do not fit. The setting is `~/.terminal`
 and by Settings (its Terminal section: -, +, Automatic), read by a
 terminal when it opens and when it gets the focus (`gui/termfont.ml`).
 
+**Every program's text and controls at a scale** (the owner's,
+2026-12-29, mynos-69ff: "the gui in general to have options for
+upping/shrinking the fonts... on all apps using gui.ml"; both ways, sharp
+in Gui and displayd's window zoom in fractions, "they're different
+things"; Ariadne's page untouched; no slowdown at 1x). Programs lay out
+in fixed pixels, so the text cannot grow alone: the whole window does,
+sharp. Gfx draws a buffer at a scale (75 to 200%, steps of 25, so that a
+cell of 8 x 16 is whole pixels: 10 x 20, 12 x 24, 14 x 28, 16 x 32):
+fill, rect, line, get, blit and the clips scale their coordinates; text
+and labels are drawn at the real size (fontd's Liberation faces at 13 x
+the scale, the baseline 12 x it: `Uifont`'s scaled hooks); masks and
+pictures are resampled once and kept. The scale is kept beside the
+buffers (the record is the C stubs' and the runtime's, four fields), so
+no new primitive and no new runtime. `Gui.run` makes its windows at the
+scale, gives the program its own pixels (sizes, the pointer, `width`,
+`height`), presents and compares frames in the window's; it reads the
+setting (`~/.gui-scale`: `scale auto`, the default, or `scale N`;
+`Guiscale`) at its start and when its window gets the focus, and made
+again at a new scale. Automatic: 100% at 96 pixels an inch, as much more
+as the screen is denser (the EDID's size, as the terminal's), to the
+nearest step, never below 100% and never so large that the screen holds
+less than 1024 x 720 of programs' pixels. Settings: "Text and controls",
+-, +, Automatic, applied to itself at once. Programs that draw pixels
+themselves ask for none (`Gui.run ~scale:false`): Ariadne (its page as
+it is), Euterpe, Orpheus (its video layer), Paint, the emulators, PDF,
+View, Bench. At 100%, each primitive asks one test more (a bytecode call:
++0.16 us a fill, +2.5% a text run, +11% a blit in MyNOS on QEMU x86-64);
+`Gfx.Raw` gives the primitives as before, for a program that asks for no
+scale and draws much (Ariadne). Packages link the library into their
+bytecode: they scale once rebuilt. displayd's title bars and top bar are
+its own (not scaled by this).
+
+**displayd's window zoom in quarters** (mynos-69ff.4, the other way the
+owner asked for): the zoom a window's title button and Ctrl-Alt-PgUp/PgDn
+give went 1x to 4x by whole factors; it now steps 1x, 1¼, 1½, 1¾, 2x,
+3x, 4x (kept in quarters, `zq`). Whole factors stay as they were (each
+pixel k x k, copied); the quarters blend the four source pixels round
+each screen pixel's centre (bilinear, 1/256ths), smooth and a little
+soft: a magnifier for any program, packages and emulators too, where the
+Gui scale draws sharp text for Gui programs. The pointer, the resize
+limits, the video and program layers, popups and the fullscreen fit
+(now the largest step that fits) follow the fraction; what a window
+damages is composed one pixel wider at a fraction (the blend's reach).
+
 ### 8. Tests
 
 The drawing primitives are tested in MyNOS (pixels read back). The

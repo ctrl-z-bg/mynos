@@ -107,7 +107,24 @@
  .include "../../mk/bsd.pkg.mk"
 --- a/lang/python313/Makefile
 +++ b/lang/python313/Makefile
-@@ -208,7 +208,9 @@
+@@ -3,6 +3,7 @@
+ .include "dist.mk"
+ 
+ PKGNAME=	python313-${PY_DISTVERSION}
++PKGREVISION=	1
+ CATEGORIES=	lang python
+ 
+ MAINTAINER=	pkgsrc-users@NetBSD.org
+@@ -63,7 +64,7 @@
+ .endif
+ 
+ .if ${USE_CROSS_COMPILE:tl} == yes
+-TOOL_DEPENDS+=		${PKGNAME}:../../${PKGPATH}
++TOOL_DEPENDS+=		python313-${PY_DISTVERSION}{,nb[0-9]*}:../../${PKGPATH}
+ CONFIGURE_ARGS+=	\
+ 	--with-build-python=${TOOLBASE:Q}/bin/python${PY_VER_SUFFIX}
+ CONFIGURE_ARGS+=	MACHDEP=${PY_PLATNAME}
+@@ -208,7 +209,9 @@
  # as of 3.13.8
  # Total test files: run=498/480 failed=7 env_changed=2 skipped=30 resource_denied=2 rerun=20
  
@@ -118,6 +135,18 @@
  .include "../../databases/gdbm_compat/buildlink3.mk"
  .endif
  .include "../../archivers/bzip2/buildlink3.mk"
+--- a/lang/python313/platname.mk
++++ b/lang/python313/platname.mk
+@@ -8,7 +8,8 @@
+ PY_PLATNAME=	sunos${OS_VERSION:C/\..*//}
+ .elif ${OPSYS} == "HPUX"
+ PY_PLATNAME=	hp-ux11
+-.elif ${OPSYS} == "Linux"
++.elif ${OPSYS} == "Linux" || ${OPSYS} == "MyNOS"
++# (MyNOS: Linux names, and programs compare with == "linux": mynos-7wqy.53)
+ PY_PLATNAME=	linux
+ .else
+ PY_PLATNAME=	${LOWER_OPSYS}${OS_VERSION:C/\..*//}
 --- a/databases/gdbm_compat/Makefile
 +++ b/databases/gdbm_compat/Makefile
 @@ -13,7 +13,8 @@

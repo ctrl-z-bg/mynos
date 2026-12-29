@@ -631,7 +631,7 @@ let () =
       | s -> st.screen <- Waiting (new_game ~server:s st.places sprites)
       | exception e -> ignore ui; prerr_endline ("gavml: network: " ^ Printexc.to_string e)
     end else st.screen <- Playing (new_game st.places sprites) in
-  Gui.run ~title:"GavML" ~tick:0.02 sw sh st (fun ui st ->
+  Gui.run ~scale:false ~title:"GavML" ~tick:0.02 sw sh st (fun ui st ->
       let g = ui.Gui.g in
       Gfx.blit back 0 0 g 0 0 sw sh;
       (match st.screen with

@@ -161,7 +161,7 @@ let () =
   let st = { canvas; tool = Pencil; colour = 0; size = 3; undo = []; changed = false; start = None; last = None;
              file = (home ^ "/picture.png"); message = "" } in
   (match List.tl (Array.to_list Sys.argv) with f :: _ -> load st f; st.undo <- [] | [] -> ());
-  Gui.run ~title:"Paint" ~unsaved:(fun () -> st.changed) width height st (fun ui st ->
+  Gui.run ~scale:false ~title:"Paint" ~unsaved:(fun () -> st.changed) width height st (fun ui st ->
       let g = ui.Gui.g in
       Gfx.fill g 0 0 width height 0xDDE3E8;
       (* the pointer on the canvas, in the canvas's pixels *)

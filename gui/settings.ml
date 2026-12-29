@@ -9,6 +9,8 @@
      mode).
    - Workspaces: how many (display/1's set_workspaces, at once), kept
      for the next sessions (~/.workspaces; gui applies it).
+   - Text and controls: every Gui window's scale (~/.gui-scale:
+     Guiscale), automatic from the screen's density or chosen.
    - Terminal: its text's size (~/.terminal: Termfont), automatic from
      the screen's density or chosen; the terminals follow at their focus.
    - Screensaver: when the Labyrinth starts and when the screen goes dark
@@ -29,6 +31,8 @@ type st = {
   mutable saver : (float * float) option;           (* None: off *)
   mutable desks : int * int;                         (* the current workspace, how many *)
   mutable term : Termfont.t;                         (* the Terminal's font size *)
+  mutable scale : Guiscale.t;                        (* the windows' text and controls *)
+  mutable scale_auto : int * float option;
   mutable auto : int * float option;                 (* the size from the screen, its density *)
   mutable message : string;
   mutable looked : float;                            (* when the display was last asked *)
@@ -77,6 +81,8 @@ let look d st =
   st.out <- (try Some (Display.output ~display:d ()) with _ -> None);
   st.desks <- (try Display.workspaces ~display:d () with _ -> (0, 0));
   st.term <- Termfont.read ();
+  st.scale <- Guiscale.read ();
+  st.scale_auto <- Guiscale.auto ~display:d ();
   st.auto <- Termfont.auto ~display:d ();
   st.looked <- Mynos.time ()
 
@@ -85,9 +91,10 @@ let size_text (w, h) = Printf.sprintf "%dx%d" w h
 let () =
   let d = Display.connect () in
   let st = { sizes = []; size = (0, 0); out = None; saver = saver_read (); desks = (0, 0);
-             term = Termfont.Auto; auto = (Uifont.default_size, None); message = ""; looked = 0. } in
+             term = Termfont.Auto; auto = (Uifont.default_size, None);
+             scale = Guiscale.Auto; scale_auto = (100, None); message = ""; looked = 0. } in
   look d st;
-  Gui.run ~title:"Settings" ~tick:2.0 ~resizable:(560, 520) 640 700 () (fun ui () ->
+  Gui.run ~title:"Settings" ~tick:2.0 ~resizable:(560, 520) 640 720 () (fun ui () ->
       if Mynos.time () -. st.looked > 2. then look d st;
       let g = ui.Gui.g in
       let w = Gui.width ui in
@@ -158,6 +165,22 @@ let () =
          if Gui.button ~h:22 ui 50 (!y - 3) 30 "+" && n < 8 then set (n + 1);
          Gui.label ~colour:Gui.muted ui 92 !y "from 1 to 8, kept for the next sessions";
          y := !y + 34);
+      (* the windows' text and controls (mynos-69ff) *)
+      section "Text and controls";
+      let sauto, sdpi = st.scale_auto in
+      let snow = match st.scale with Guiscale.Auto -> sauto | Guiscale.Percent p -> p in
+      Gui.label ui 16 !y
+        (match st.scale, sdpi with
+         | Guiscale.Auto, Some dpi -> Printf.sprintf "Their size: %d%%, from the screen (%.0f pixels an inch)" sauto dpi
+         | Guiscale.Auto, None -> Printf.sprintf "Their size: %d%% (the screen's size is not known)" sauto
+         | Guiscale.Percent p, _ -> Printf.sprintf "Their size: %d%% (from the screen: %d%%)" p sauto);
+      let set v = st.scale <- v; Guiscale.write v; Gui.follow_scale (); st.message <- "" in
+      y := !y + 26;
+      if Gui.button ~h:22 ui 16 (!y - 3) 30 "-" then set (Guiscale.Percent (Guiscale.smaller snow));
+      if Gui.button ~h:22 ui 50 (!y - 3) 30 "+" then set (Guiscale.Percent (Guiscale.larger snow));
+      if Gui.button ~h:22 ui 92 (!y - 3) 100 "Automatic" then set Guiscale.Auto;
+      Gui.label ~colour:Gui.muted ui 204 !y "every window, as it gets the focus";
+      y := !y + 34;
       (* the Terminal's font size (mynos-qmih) *)
       section "Terminal";
       let auto_n, dpi = st.auto in

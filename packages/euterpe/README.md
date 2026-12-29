@@ -10,7 +10,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe song.eut             a project saved before
     euterpe --plugins            the plugins found (and what failed), no window
 
-## What it does (version 0.5.5)
+## What it does (version 0.5.6)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
@@ -59,6 +59,11 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   has; plugins come after the built-in ones. `euterpe --plugins` lists
   the plugins found and what failed; ~/.euterpe/scan.log says what the
   last scan did (found ones are kept: the next start lists them at once).
+- **The mixer's strips:** FX green while an effect of the channel is
+  heard, grey else (its effects window on a click); Sends green while the
+  track sends to an FX return; a return's In green while something comes
+  in, its window saying who sends it (a knob a track, pre- or post-fader).
+  Mix, Add FX return opens that window at once.
 - **Rendering** in a box of its own (File, Render..., or R; Export
   regions): the selection (or the whole song) or chosen regions; WAV
   (24 bits, 16 dithered, 32-bit float), MP3 (VBR or 128 to 320 kbps),

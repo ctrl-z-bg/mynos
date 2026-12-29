@@ -26,6 +26,7 @@
 #include <sys/file.h>
 #include <ucontext.h>
 #include <sys/mman.h>
+#include <sys/select.h>
 #include <sys/resource.h>
 #include <sys/sendfile.h>
 #include <sys/statvfs.h>
@@ -3342,6 +3343,90 @@ static void interfaces(void)
   check("if_nametoindex of none: 0", if_nametoindex("nosuch0") == 0);
 }
 
+/* past 256 (mynos-m3mx.20): poll, epoll and select of 300 descriptors (an
+   empty pipe's ends, each a number 149 times, and one with something to
+   read: pipes made one by one took seconds without KVM); a file's views
+   given up by an anonymous MAP_FIXED, or replaced by another, as Wine
+   does, 300 times (each kept an entry of libmynos's and pagerd's region:
+   the 257th refused); 300 mappings at once. Once, on /tmp (nothing here
+   is of the folder tested) */
+#define MANY_PIPES 150
+#define MANY_MAPS 300
+static void many(void)
+{
+  static int p[MANY_PIPES][2];
+  static char * kept[MANY_MAPS];
+  struct pollfd * f = calloc(2 * MANY_PIPES, sizeof *f);
+  struct epoll_event * out = calloc(2 * MANY_PIPES, sizeof *out);
+  fd_set rd;
+  struct timeval tv;
+  int n, i, r, ok, ep, top = 0, found = 0, fd, empty[2], full[2];
+  if (pipe(empty) < 0) return;
+  if (pipe(full) < 0) { close(empty[0]); close(empty[1]); return; }
+  for (n = 0; n < MANY_PIPES - 1 && (p[n][0] = dup(empty[0])) >= 0; n++)
+    if ((p[n][1] = dup(empty[1])) < 0) { close(p[n][0]); break; }
+  if (n == MANY_PIPES - 1) { p[n][0] = full[0]; p[n][1] = full[1]; n++; }
+  ok = n == MANY_PIPES && f && out;
+  if (ok) {
+    if (write(full[1], "x", 1) != 1) ok = 0;
+    for (i = 0; i < n; i++) {
+      f[2 * i].fd = p[i][0]; f[2 * i].events = POLLIN;
+      f[2 * i + 1].fd = p[i][1]; f[2 * i + 1].events = POLLOUT;
+      if (p[i][0] > top) top = p[i][0];
+      if (p[i][1] > top) top = p[i][1];
+    }
+    r = poll(f, 2 * n, 2000);
+    check("poll of 300 descriptors: the one readable, the writable ends",
+          r == n + 1 && (f[2 * (n - 1)].revents & POLLIN) && !(f[0].revents & POLLIN) && (f[1].revents & POLLOUT));
+    ep = epoll_create1(0);
+    for (i = 0; i < 2 * n && ep >= 0; i++) {
+      struct epoll_event e = { .events = (uint32_t)(i % 2 ? EPOLLOUT : EPOLLIN), .data.u32 = (uint32_t)i };
+      if (epoll_ctl(ep, EPOLL_CTL_ADD, f[i].fd, &e) < 0) break;
+    }
+    r = i == 2 * n ? epoll_wait(ep, out, 2 * n, 2000) : -1;
+    for (i = 0; i < r; i++) if (out[i].data.u32 == (uint32_t)(2 * (n - 1)) && (out[i].events & EPOLLIN)) found = 1;
+    check("epoll of 300 descriptors: the one readable, the writable ends", r == n + 1 && found);
+    if (ep >= 0) close(ep);
+    FD_ZERO(&rd);                           /* (300 asked: 256 were the most) */
+    for (i = 0; i < n; i++) { FD_SET(p[i][0], &rd); FD_SET(p[i][1], &rd); }
+    tv.tv_sec = 2; tv.tv_usec = 0;
+    r = select(top + 1, &rd, NULL, NULL, &tv);
+    check("select of 300, past descriptor 256: the one readable", top > 256 && r == 1 && FD_ISSET(p[n - 1][0], &rd));
+  } else check("300 descriptors of two pipes", 0);
+  for (i = 0; i < n && i < MANY_PIPES - 1; i++) { close(p[i][0]); close(p[i][1]); }
+  close(empty[0]); close(empty[1]); close(full[0]); close(full[1]);
+  free(f); free(out);
+
+  fd = again_file();
+  ok = fd >= 0;
+  for (i = 0; ok && i < MANY_MAPS; i++) {
+    char * at = mmap(NULL, 4 * 4096, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (at == MAP_FAILED || *(volatile uint64_t *)at != 0xF11E) { ok = 0; break; }
+    if (mmap(at, 4 * 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != at) ok = 0;
+    kept[i] = at;                         /* (kept reserved, as Wine's) */
+  }
+  if (!ok) printf("posix: (a view given up: refused at %d, errno %d)\n", i, errno);
+  check("a file's view given up by an anonymous MAP_FIXED, 300 times", ok);
+  while (i > 0) munmap(kept[--i], 4 * 4096);
+  {
+    char * at = fd >= 0 ? mmap(NULL, 4 * 4096, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    for (i = 0; at != MAP_FAILED && i < MANY_MAPS; i++) {
+      long page = i % 2 ? 4 : 8;            /* (another part each time: not the same view) */
+      if (mmap(at, 4 * 4096, PROT_READ, MAP_PRIVATE | MAP_FIXED, fd, page * 4096) != at ||
+          *(volatile uint64_t *)at != (uint64_t)(0xF11E + page)) break;
+    }
+    if (i < MANY_MAPS) printf("posix: (a view replaced: refused at %d, errno %d)\n", i, errno);
+    check("a file's view replaced by another (MAP_FIXED), 300 times", at != MAP_FAILED && i == MANY_MAPS);
+    if (at != MAP_FAILED) munmap(at, 4 * 4096);
+  }
+  for (i = 0; fd >= 0 && i < MANY_MAPS; i++)
+    if ((kept[i] = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, (i % 8) * 4096)) == MAP_FAILED ||
+        *(volatile uint64_t *)kept[i] != (uint64_t)(0xF11E + i % 8)) break;
+  check("300 mappings of a file at once", fd >= 0 && i == MANY_MAPS);
+  while (i > 0) { --i; if (kept[i] != MAP_FAILED) munmap(kept[i], 4096); }
+  if (fd >= 0) close(fd);
+}
+
 static void folders(void)
 {
   struct stat st;
@@ -4392,6 +4477,7 @@ int main(int argc, char ** argv)
   nameless();
   folders();
   interfaces();
+  if (tmpfs()) many();
   remove(F("a")); remove(F("b")); remove(F("c"));
   fprintf(stderr, failures ? "posix: SOME CHECKS FAILED (%s)\n" : "posix: all checks passed (%s)\n", dir);
   return failures != 0;

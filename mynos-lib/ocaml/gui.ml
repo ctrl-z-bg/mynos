@@ -20,8 +20,24 @@ type ui = {
   mutable pointer : Display.pointer;  (* this frame's pointer shape (Arrow unless set) *)
 }
 
-let width ui = ui.g.Gfx.width
-let height ui = ui.g.Gfx.height
+(* the scale this program's windows are drawn at (mynos-69ff): Guiscale's
+   setting, read by run (100 with ~scale:false); its windows' sizes, the
+   pointer and everything drawn are in the program's pixels, Gfx scales *)
+let pct = ref 100
+
+let width ui = Gfx.width_of ui.g
+let height ui = Gfx.height_of ui.g
+
+(* a size or a place in the program's pixels as the window's, and back *)
+let to_window v = if !pct = 100 then v else Gfx.sc !pct v
+let of_window v = if !pct = 100 then v else v * 100 / !pct
+
+(* the setting read again at the next frame (Settings, which changed it) *)
+let rescale_asked = ref false
+let follow_scale () = rescale_asked := true
+
+(* a buffer drawn at this program's scale *)
+let scaled g = if !pct <> 100 || Gfx.scale_of g <> 100 then Gfx.set_scale g !pct
 
 let background = 0xF4F6F8
 let foreground = 0x1A2228
@@ -162,6 +178,9 @@ let selection_text ps =
 
 (* the selection colour, mixed into what was drawn *)
 let highlight g x y w h =
+  let p = Gfx.scale_of g in
+  let x, y, w, h = if p = 100 then (x, y, w, h)
+    else let x0 = Gfx.sc p x and y0 = Gfx.sc p y in (x0, y0, Gfx.sc p (x + w) - x0, Gfx.sc p (y + h) - y0) in
   let x0 = max 0 x and y0 = max 0 y in
   let x1 = min g.Gfx.width (x + w) and y1 = min g.Gfx.height (y + h) in
   for yy = y0 to y1 - 1 do
@@ -631,8 +650,8 @@ let rec present (window : Display.window) (g : Gfx.t) last =
   if rects <> [] then
     Mutex.protect present_lock (fun () ->
         List.iter (fun (x, y, rw, n) ->
-            Gfx.blit g x y window.pixels x y rw n;
-            Gfx.blit g x y prev x y rw n) rects;
+            Gfx.blit_raw g x y window.pixels x y rw n;
+            Gfx.blit_raw g x y prev x y rw n) rects;
         !present_hook window);
   List.iter (fun (x, y, rw, n) -> Display.damage ~x ~y ~w:rw ~h:n window) rects;
   if !frame_entries <> [] then Mutex.protect present_lock (fun () -> flush_entries window);
@@ -721,7 +740,7 @@ let present_buffers (window : Display.window) (b : Gfx.t array) k =
         !present_hook window;
         flush_entries ~show:(k, Some (x0, y0, x1 - x0, y1 - y0)) window);
     (* (the other is the program's again: the changes copied into it) *)
-    List.iter (fun (x, y, rw, n) -> Gfx.blit g x y prev x y rw n) rects
+    List.iter (fun (x, y, rw, n) -> Gfx.blit_raw g x y prev x y rw n) rects
   end else if !frame_entries <> [] then Mutex.protect present_lock (fun () -> flush_entries window);
   rects <> [] || not (!frame_entries = [])
 
@@ -778,15 +797,19 @@ let buffers_hook : (Display.window -> Gfx.t array option) ref = ref (fun _ -> No
 
 
 let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizable ?unsaved ?(back = false)
-    ?(direct = false) w h state frame =
+    ?(direct = false) ?(scale = true) w h state frame =
   (* (~settle: the tick as spaced after frames that showed nothing new,
      0. when not; an event since the last frame) *)
   let spaced = ref 0. and stirred = ref false in
   (* (its text in an antialiased face, when fontd is there: mynos-uqow) *)
   Uifont.install ();
+  (* (the user's scale: mynos-69ff; a program that draws pixels itself asks
+     for none) *)
+  let setting = ref (if scale then Guiscale.read () else Guiscale.Percent 100) in
+  pct := (if scale then (try Guiscale.percent !setting with _ -> 100) else 100);
   let tick () = match !tick_asked with Some t -> t | None -> if !spaced > 0. then !spaced else tick0 in
   let window =
-    try Display.window ~title w h with
+    try Display.window ~title (to_window w) (to_window h) with
     | Ipc.Remote_error (_, m) | Failure m ->
       (* outside the graphical session: say where it runs, and end *)
       Printf.eprintf "%s: %s.\nA graphical program: start the graphical session (gui), then \
@@ -809,16 +832,17 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
     match !bufs with
     | Some b -> b.(!next_buf)
     | None -> if back then Gfx.create win.pixels.Gfx.width win.pixels.Gfx.height else win.pixels in
-  let ui = { window; g = pixels_of window; mx = -1; my = -1; buttons = 0;
+  let ui = { window; g = (let g = pixels_of window in scaled g; g); mx = -1; my = -1; buttons = 0;
              clicked = false; press = (-1, -1); presses = 0; clicks = 0; keys = []; focused = true; tick = false;
              field = -1; wheel = 0; released = []; held = []; pointer = Display.Arrow } in
   (* the shape displayd shows: told only when a frame wants another *)
   let shown_pointer = ref Display.Arrow in
   (* the window may be gone already (the session ended: displayd closed
      every window), so its end is quiet *)
-  (match resizable with
-   | Some (mw, mh) -> (try Display.set_resizable window mw mh with Ipc.Remote_error _ -> ())
-   | None -> ());
+  let set_resizable win = match resizable with
+    | Some (mw, mh) -> (try Display.set_resizable win (to_window mw) (to_window mh) with Ipc.Remote_error _ -> ())
+    | None -> () in
+  set_resizable window;
   let destroy () = try Display.destroy ui.window with Ipc.Remote_error _ | Mynos.Error _ -> () in
   (* ticks keep their pace: the wait for the next one is what is left until
      it is due, not a whole period after every event (moving the mouse over
@@ -845,14 +869,35 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
         if cancel && not close then begin closing := false; decr modals end;
         close) in
   let last = ref None in
+  (* the scale changed meanwhile (Settings): the window made again at the
+     new one, its size in the program's pixels kept *)
+  let rescale () =
+    rescale_asked := false;
+    if scale then begin
+      let v = Guiscale.read () in
+      if v <> !setting then begin
+        setting := v;
+        let p = try Guiscale.percent v with _ -> !pct in
+        if p <> !pct then begin
+          let lw = width ui and lh = height ui in
+          pct := p;
+          (match Display.resize ui.window (to_window lw) (to_window lh) with
+           | win -> ui.window <- win; get_buffers win; ui.g <- pixels_of win; scaled ui.g; last := None;
+             set_resizable win
+           | exception (Ipc.Remote_error _ | Mynos.Error _) -> ())
+        end
+      end
+    end in
   let first_broken = ref 0. and last_broken = ref neg_infinity in
   let rec loop state =
+    if !rescale_asked then rescale ();
     if tick () > 0. && Mynos.uptime () >= !next_tick then begin
       ui.tick <- true;
       next_tick := Mynos.uptime () +. tick ()
     end;
     (match !bufs with Some b -> ui.g <- b.(!next_buf) | None -> ());
-    if clear then Gfx.fill ui.g 0 0 (width ui) (height ui) background;
+    if !pct <> 100 then (scaled ui.g; Gfx.set_clip_scale !pct);
+    if clear then Gfx.fill_raw ui.g 0 0 ui.g.Gfx.width ui.g.Gfx.height background;
     pieces := [];
     ui.pointer <- Display.Arrow;
     let wheeled = ui.wheel <> 0 and tf0 = Mynos.uptime () in
@@ -872,7 +917,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
             if shown then next_buf := 1 - k;
             shown
           | Some b ->
-            Display.show ui.window !next_buf ~x:0 ~y:0 ~w:(width ui) ~h:(height ui);
+            Display.show ui.window !next_buf ~x:0 ~y:0 ~w:ui.g.Gfx.width ~h:ui.g.Gfx.height;
             next_buf := (!next_buf + 1) mod Array.length b;
             true
           | None -> if back then present ui.window ui.g last else (Display.damage ui.window; true)) with
@@ -904,6 +949,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
             loop state
           | _ -> destroy ())
        | Display.Mouse { x; y; buttons } ->
+         let x = of_window x and y = of_window y in
          if buttons land 1 <> 0 && ui.buttons land 1 = 0 then begin
            (* a press: the presses in a row at one place (a double click) *)
            let now = Mynos.uptime () and (lx, ly) = ui.press in
@@ -929,6 +975,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
          (* the keys held go with the focus: their releases come to
             another window *)
          ui.focused <- f;
+         if f then rescale ();
          if not f then begin
            ui.released <- ui.held; ui.held <- [];
            shift_held := false; ctrl_held := false
@@ -938,7 +985,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
        | Display.Resize (nw, nh) ->
          (* the user's size: new pixels, drawn at once *)
          (match Display.resize ui.window nw nh with
-          | win -> ui.window <- win; get_buffers win; ui.g <- pixels_of win; last := None
+          | win -> ui.window <- win; get_buffers win; ui.g <- pixels_of win; scaled ui.g; last := None
           | exception (Ipc.Remote_error _ | Mynos.Error _) -> ());
          loop state
        | Display.Scan c -> scan_code c; loop state        (* (asked for by modifiers) *)
@@ -1031,7 +1078,7 @@ let file_picker ui id =
   | Some p ->
     in_modal := true;
     Fun.protect ~finally:(fun () -> in_modal := false) (fun () ->
-        let ww = ui.g.Gfx.width and wh = ui.g.Gfx.height in
+        let ww = width ui and wh = height ui in
         let w = min (ww - 24) 600 and h = min (wh - 24) 440 in
         let x = (ww - w) / 2 and y = (wh - h) / 2 in
         let result = ref None in
@@ -1133,7 +1180,12 @@ let menu_layer_drop id =
   Hashtbl.remove menu_layers id
 
 let menu_layer_sync ui id x y w h =
-  let w = min w (ui.g.Gfx.width - x) and h = min h (ui.g.Gfx.height - y) in
+  let w = min w (width ui - x) and h = min h (height ui - y) in
+  (* (the layer's in the window's pixels) *)
+  let x, y, w, h =
+    if !pct = 100 then (x, y, w, h)
+    else let x0 = to_window x and y0 = to_window y in
+      (x0, y0, min (to_window (x + w) - x0) (ui.g.Gfx.width - x0), min (to_window (y + h) - y0) (ui.g.Gfx.height - y0)) in
   if !menus_over_layers && w > 0 && h > 0 then begin
     let l = match Hashtbl.find_opt menu_layers id with
       | Some (l, r) when r = (x, y, w, h) -> Some l
@@ -1144,7 +1196,7 @@ let menu_layer_sync ui id x y w h =
         | None -> menus_over_layers := false; None
         | exception _ -> menus_over_layers := false; None in
     Option.iter (fun l ->
-        Gfx.blit ui.g x y l.Display.layer_buffers.(0) 0 0 w h;
+        Gfx.blit_raw ui.g x y l.Display.layer_buffers.(0) 0 0 w h;
         try Display.layer_show l 0 ~ox:0 ~oy:0 ~w ~h () with _ -> ()) l
   end
 
@@ -1159,8 +1211,8 @@ let menu ui id =
         let w = 24 + List.fold_left (fun n l -> max n (Gfx.label_width l)) 64 m.labels in
         let h = 4 + List.fold_left (fun n l -> n + height_of l) 0 m.labels in
         (* within the window *)
-        let x = max 0 (min m.mx0 (ui.g.Gfx.width - w - 4))
-        and y = max 0 (min m.my0 (ui.g.Gfx.height - h - 4)) in
+        let x = max 0 (min m.mx0 (width ui - w - 4))
+        and y = max 0 (min m.my0 (height ui - h - 4)) in
         Gfx.fill ui.g (x + 3) (y + 3) w h 0x55606A;
         Gfx.fill ui.g x y w h 0xFFFFFF;
         Gfx.rect ui.g x y w h 0x1B3A57;
@@ -1192,7 +1244,7 @@ let menu_bar_open id =
   Hashtbl.fold (fun k _ found -> found || (k < 0 && (- k - 1) / 64 = id)) menus false
 
 let menu_bar ui id bar =
-  let h = menu_bar_height and w = ui.g.Gfx.width in
+  let h = menu_bar_height and w = width ui in
   Gfx.fill ui.g 0 0 w h 0xF1F3F5;
   Gfx.fill ui.g 0 (h - 1) w 1 0xD5DBE1;
   let x = ref 4 in
@@ -1237,11 +1289,13 @@ let menu_bar ui id bar =
    the main one's waits, every 50 ms while one is open. *)
 
 let open_window ?(title = "") ?resizable w h =
-  let window = Display.window ~title w h in
+  let window = Display.window ~title (to_window w) (to_window h) in
   (match resizable with
-   | Some (mw, mh) -> (try Display.set_resizable window mw mh with Ipc.Remote_error _ -> ())
+   | Some (mw, mh) -> (try Display.set_resizable window (to_window mw) (to_window mh) with Ipc.Remote_error _ -> ())
    | None -> ());
-  let sui = { window; g = Gfx.create w h; mx = -1; my = -1; buttons = 0; clicked = false; press = (-1, -1); presses = 0;
+  let g = Gfx.create (to_window w) (to_window h) in
+  scaled g;
+  let sui = { window; g; mx = -1; my = -1; buttons = 0; clicked = false; press = (-1, -1); presses = 0;
               clicks = 0; keys = []; focused = true; tick = false; field = -1; wheel = 0; released = []; held = [];
               pointer = Display.Arrow } in
   let s = { sui; q = []; slast = ref None; alive = true; sright = false; spointer = Display.Arrow; closing = false } in
@@ -1264,6 +1318,7 @@ let sub_events s =
   let ui = s.sui in
   List.iter (function
       | Display.Mouse { x; y; buttons } ->
+        let x = of_window x and y = of_window y in
         if buttons land 1 <> 0 && ui.buttons land 1 = 0 then begin
           let now = Mynos.uptime () and (lx, ly) = ui.press in
           ui.clicks <- (if now -. !last_press_time < 0.4 && abs (x - lx) < 5 && abs (y - ly) < 5 then ui.clicks + 1 else 1);
@@ -1280,7 +1335,7 @@ let sub_events s =
       | Display.Close -> s.closing <- true
       | Display.Resize (nw, nh) ->
         (match Display.resize ui.window nw nh with
-         | win -> ui.window <- win; ui.g <- Gfx.create nw nh; s.slast := None
+         | win -> ui.window <- win; ui.g <- Gfx.create nw nh; scaled ui.g; s.slast := None
          | exception (Ipc.Remote_error _ | Mynos.Error _) -> ())
       | Display.Tick | Display.Scan _ | Display.Animation_ended _ | Display.Moved _ -> ())
     s.q;
@@ -1294,7 +1349,8 @@ let window_frame s draw =
   else begin
     sub_events s;
     let ui = s.sui in
-    Gfx.fill ui.g 0 0 (width ui) (height ui) background;
+    if !pct <> 100 then scaled ui.g;
+    Gfx.fill_raw ui.g 0 0 ui.g.Gfx.width ui.g.Gfx.height background;
     ui.pointer <- Display.Arrow;
     (* (the main frame's selection, right press and promise kept aside) *)
     (* (and the hook that draws into the main window's pixels: another

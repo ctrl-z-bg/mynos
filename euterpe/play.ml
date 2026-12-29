@@ -12,9 +12,10 @@ type t = {
   mutable rendered : int;              (* frames written so far *)
   mutable thread : (unit -> unit) option;   (* its join: a domain of its own where there are cores to spare *)
   mutable failed : string;
+  mutable ended : int option;          (* it played to the project's end there (not stopped): the playhead's place *)
 }
 
-let make () = { stream = None; stop = false; from = 0; rendered = 0; thread = None; failed = "" }
+let make () = { stream = None; stop = false; from = 0; rendered = 0; thread = None; failed = ""; ended = None }
 
 let playing t = t.thread <> None && not t.stop
 
@@ -50,7 +51,7 @@ let start ?(endless = false) t ~(project : unit -> Edit.project) ~(read : Mix.re
     t.thread <- None
   end;
   if t.thread = None then begin
-    t.stop <- false; t.from <- from; t.rendered <- 0; t.failed <- "";
+    t.stop <- false; t.from <- from; t.rendered <- 0; t.failed <- ""; t.ended <- None;
     let rate = (project ()).Edit.rate in
     match Sound.open_stream ~rate () with
     | exception e -> t.failed <- "no sound: " ^ Printexc.to_string e
@@ -79,6 +80,9 @@ let start ?(endless = false) t ~(project : unit -> Edit.project) ~(read : Mix.re
          with e -> t.failed <- Printexc.to_string e);
         (* (at the end: what is queued heard first; stopped: at once) *)
         (try if !finish && not t.stop then Sound.close st else Sound.stop st with _ -> ());
+        (* (played to the end: the playhead there, not where the card's count
+           last was, a little short of it) *)
+        if !finish && not t.stop then t.ended <- Some (max from (Edit.length (project ())));
         Mix.close fx_state;
         t.stream <- None;
         t.stop <- true in

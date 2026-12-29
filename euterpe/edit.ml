@@ -300,7 +300,9 @@ let add_bus ?(name = "") p =
 let set_send ?(pre = false) p tid bus level =
   map_track p tid (fun t ->
       let others = List.filter (fun s -> s.to_bus <> bus) t.sends in
-      { t with sends = (if level <= 0. then others else others @ [ { to_bus = bus; level; pre } ]) })
+      (* (off and after the fader: no send kept; off but before it: kept,
+         its choice remembered for when it is turned up, mynos-dchy.69) *)
+      { t with sends = (if level <= 0. && not pre then others else others @ [ { to_bus = bus; level = Float.max 0. level; pre } ]) })
 
 let remove_track p tid =
   { p with tracks = List.filter_map (fun t -> if t.tid = tid then None else Some { t with sends = List.filter (fun s -> s.to_bus <> tid) t.sends }) p.tracks }
