@@ -184,7 +184,15 @@ let () =
        for k = a to b do Printf.printf " %02X" (Msx.peek m Emu_proto.Cpu k) done;
        print_newline ()
      | _ -> ());
-    Buffer.add_string dbg (Msx.debug_output m);
+    let said = Msx.debug_output m in
+    Buffer.add_string dbg said;
+    (* "vram NAME" logged by the game: the sum of screen 2's tables (the
+       patterns, names and colours) after that frame, "vram: NAME MD5" *)
+    String.split_on_char '\n' said |> List.iter (fun l ->
+        let l = String.trim l in
+        if String.starts_with ~prefix:"vram " l then
+          Printf.printf "vram: %s %s\n" (String.sub l 5 (String.length l - 5))
+            (Digest.to_hex (Digest.string (String.init 0x3800 (fun i -> Char.chr (Msx.peek m Emu_proto.Vram i))))));
     if List.mem (f - offset) pngs then snap (f - offset)
   done;
   (* PNG=file: the last frame's picture *)

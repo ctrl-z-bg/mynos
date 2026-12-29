@@ -643,12 +643,7 @@ zi_bpic:
     ret
 
 ;@@ zi_rect
-;@deps zi_vars zi_ovars zi_cell zi_bpic zi_blit zi_robjs zi_mul
-;@if ZX
-;@deps zx_ula_addr
-;@else
-;@deps zi_vout
-;@endif
+;@deps zi_vars zi_ovars zi_cell zi_bpic zi_blit zi_robjs zi_mul zx_ula_addr
 ;@if ZIFACE
 ;@deps zi_fsel zi_fpaint
 ;@endif
@@ -895,7 +890,6 @@ zi_rect:
     ld (zi_pass),a
     cp 2
     jp c,.pass
-;@if ZX
     ; the buffer to the screen, line by line
     ld hl,zi_buf
     ld a,(zi_rl0)
@@ -919,123 +913,6 @@ zi_rect:
     ld a,b
     jr nz,.copy
     ret
-;@else
-    jp zi_vout
-
-;@@ zi_vout
-;@deps zi_ovars zi_mul
-;@ram zi_vsrc 2
-;@ram zi_vl 1
-;@ram zi_vn 1
-; the MSX: zi_buf, the rectangle [zi_rc0, zi_rc1) x [zi_rl0, zi_rl1), to
-; screen 2's patterns (at 0; the names 0 to 255 three times, as the BIOS
-; leaves them). A cell's 8 lines follow each other in the VRAM: a row of
-; cells at a time, each cell's lines down the buffer (30 T a byte: what
-; the TMS9918 takes while it shows the screen), the address set once a
-; cell, the interrupts off meanwhile. Clobbers IX, the other set
-zi_vout:
-    ld hl,zi_buf
-    ld a,(zi_rl0)
-.row:                       ; A = the line, HL = its bytes
-    ld (zi_vl),a
-    ld (zi_vsrc),hl
-    ld b,a
-    and 7
-    ld c,a
-    ld a,8
-    sub c
-    ld c,a                  ; C = the lines to the cell's end
-    ld a,(zi_rl1)
-    sub b
-    ret z
-    cp c
-    jr nc,.n
-    ld c,a
-.n:
-    ld a,c
-    ld (zi_vn),a
-    ld a,8                  ; the way in: 3 bytes a line left out
-    sub c
-    ld e,a
-    add a,a
-    add a,e
-    ld e,a
-    ld d,0
-    ld ix,.u
-    add ix,de
-    ld a,(zi_pitch)
-    ld b,a                  ; B' = the cells
-    ld a,(zi_vl)            ; HL' = the address: line / 8, column x 8 + line & 7
-    ld d,a
-    rrca
-    rrca
-    rrca
-    and 31
-    or 0x40                 ; (to write)
-    ld h,a
-    ld a,(zi_rc0)
-    add a,a
-    add a,a
-    add a,a
-    ld l,a
-    ld a,d
-    and 7
-    or l
-    ld l,a
-    exx
-    ld hl,(zi_vsrc)
-    ld a,(zi_pitch)
-    dec a
-    ld e,a
-    ld d,0                  ; DE = the pitch - 1 (outi steps HL)
-    ld c,VDP_DATA
-    exx
-.cell:
-    di
-    ld a,l
-    out (VDP_CTRL),a
-    ld a,h
-    out (VDP_CTRL),a
-    ld a,l
-    add a,8
-    ld l,a
-    exx
-    push hl
-    jp (ix)
-.u:
-    outi
-    add hl,de
-    outi
-    add hl,de
-    outi
-    add hl,de
-    outi
-    add hl,de
-    outi
-    add hl,de
-    outi
-    add hl,de
-    outi
-    add hl,de
-    outi
-    add hl,de
-    ei
-    pop hl
-    inc hl
-    exx
-    djnz .cell
-    ld a,(zi_pitch)         ; the next row of cells
-    ld e,a
-    ld a,(zi_vn)
-    call zi_mul
-    ld de,(zi_vsrc)
-    add hl,de
-    ld a,(zi_vn)
-    ld b,a
-    ld a,(zi_vl)
-    add a,b
-    jp .row
-;@endif
 
 ;@@ zi_robjs
 ;@deps zi_vars zi_ovars zi_blit

@@ -1858,12 +1858,14 @@ walks, two steps each way; the blocks drawn along the isometric faces
 fight, Ariadne's thread, the escape, music (128K).
 **On the MSX, a trial** (2026-12-29, mynos-3rsx.54; `isoroom.zt` on the
 MSX1 and the MSX2): screen 2, whose bitmap is 256 x 192 with two colours
-as the Spectrum's. The room and the objects are composed in RAM by the
-same code (`zi_rect`); `zi_vout` writes the rectangle to the VDP, 30 T a
-byte; `zi_draw` draws a room through `zi_rect` too, in three bands. The
-same pixels as the Spectrum's compositor; a step 170,000 T (47 ms) for
-the 48K's 148,000 (42 ms, without the ULA's contention), of which the
-VDP's writes 3%; a room 0.8 s (the Spectrum's 0.4: its own, one pass).
+as the Spectrum's. The room and the objects are composed in RAM by a
+compositor of the MSX's own (`runtime/isomsx.asm`: `zi_rect`, in place of
+`iso.asm`'s); `zi_vout` writes the rectangle to the VDP, 30 T a byte;
+`zi_draw` draws a room through `zi_rect` too, in three bands. The same
+pixels as `iso.asm`'s compositor (`isopix.zt`); a step 52,000 T (14.5 ms:
+within a frame), a room 1.17 million T (0.33 s). With `iso.asm`'s, as at
+first: 172,000 T and 2.6 million. The interrupts wait for a picture at a
+time, 10,000 T at most (14,000 as a whole room is cleared).
 `ink`, `paper`, `bright`: the TMS9918's nearest colours. Not there:
 `once`, `flip`, `dark`, painted blocks, figures in two parts (`top`),
 the pictures in a MegaROM's banks.

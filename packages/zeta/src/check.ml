@@ -1106,6 +1106,16 @@ let iso_rom (_, i) =
      Buffer.add_string b "zi_blocks:\n";
      List.iter bytes i.i_blocks
    end);
+  (* the MSX's compositor (isomsx.asm): each block's lines with something
+     in them (not a mask of ones and nothing over it): the first, how many,
+     their bytes *)
+  if not (String.starts_with ~prefix:"zx" !build_target) then begin
+    Buffer.add_string b "zi_btrim:\n";
+    List.iteri (fun k d ->
+        let full = List.filter (fun r -> String.sub d (8 * r) 8 <> "\255\000\255\000\255\000\255\000") (List.init 28 Fun.id) in
+        let r0, n = match full with [] -> 0, 0 | r :: _ -> r, List.nth full (List.length full - 1) - r + 1 in
+        Buffer.add_string b (Printf.sprintf "    db %d,%d\n    dw zi_blocks+%d\n" r0 n ((224 * k) + (8 * r0)))) i.i_blocks
+  end;
   (* once: the shift tables (zi_srow's), page-aligned: on the 128K in
      the bank of the pictures stored once (mapped as they are drawn), else
      in the home *)

@@ -4776,3 +4776,37 @@ user may have left a link. Tried with two users, each writing a file on their C:
 - **Not tried:** a real MSX; Knossos; its duel, which has another engine
   (`zxfig.asm`).
 - **Lesson:** measure where the time goes before naming the obstacle.
+
+## 2026-12-29 — The MSX's isometric compositor: a step in a third of the time (mynos-3rsx.54)
+
+- **Symptom:** a step of isoroom's figure took 172,000 T on the MSX1, almost
+  three frames. Asked by the owner to bring it down, on the MSX only.
+- **Diagnosis:** Codex, asked for advice, counted the loops: the time is in
+  choosing the blocks and in composing them, not in the VDP. Measured then to the
+  T-state, by label (80 steps): choosing 70,000, drawing 61,000, looking for the
+  objects 14,000 (8 records on each of 14 diagonals), products by repeated sums
+  6,400, the VDP 5,400. Its estimates were close to that.
+- **Fix:** `runtime/isomsx.asm`, read after `iso.asm` on the MSX only, whose
+  `zi_rect` and `zi_robjs` replace that file's:
+  - each diagonal's layers and columns bounded before a cell is read, the
+    diagonals out of the rectangle not visited;
+  - one traversal for two: the flat blocks drawn as found, the others listed in
+    the end of `zi_buf`, free when the rectangle is small (no RAM; a whole room's
+    bands still in two passes);
+  - the empty lines at a block's top and bottom left out (`zi_btrim`, by zt;
+    a floor's slab has 12 of 28);
+  - the pictures read with `pop` (44 T a byte for 77), a loop for each width, the
+    interrupts off for a picture at a time;
+  - the next diagonal with an object known, not looked for at each.
+- **Measured** (our emulator, MSX1): a step 52,000 T (14.5 ms), a room 1.17
+  million T for 2.6. 390 bytes more of ROM, 19 of RAM.
+- **Checked:** 885 pictures at pseudo-random places, 12 rooms of two shapes, MSX1
+  and MSX2, against the engine of before: at first 9 differed. A block cut on the
+  left was not cut on the right too, in a rectangle narrower than what was left of
+  it: a byte written on the next line. A model written apart said which engine was
+  right. Fixed, all 885 the same; that case is in `isopix.zt` (a new expect,
+  `vram: NAME MD5`), which fails with the mistake put back. Isoroom, isowalk and
+  Knossos for the Spectrum: the same bytes as before.
+- **Not tried:** a real MSX; a game with music or raster effects beside it.
+- **Lesson:** the game's own tests (positions, no crash) passed with the mistake
+  in: a compositor needs its picture compared, at many places, narrow ones too.

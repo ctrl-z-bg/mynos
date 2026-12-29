@@ -3,7 +3,7 @@
 # stick among them, drawn in depth order, only what moved drawn again; it
 # does not walk through blocks (free), falls to what is under it (floor),
 # jumps (fire).
-# (On the MSX a step takes 4 frames of 1/60 s, on the Spectrum 3 of 1/50:
+# (On the MSX a step takes less than on the Spectrum, 3 frames of 1/50 s,
 # and its frames count from the switch-on, the BIOS's 2 seconds too: the
 # scenarios leave time for both, or are each machine's own; mynos-3rsx.54.)
 # frames: 220

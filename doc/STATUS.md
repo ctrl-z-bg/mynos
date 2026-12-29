@@ -6039,6 +6039,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   published.
 - **2026-12-29** — Zeta's isometric rooms on the MSX1 and MSX2, a trial (branch `iso-msx`, mynos-3rsx.54):
   `isoroom.zt` runs in screen 2, the same pixels, a step 47 ms for the Spectrum's 42; not Knossos.
+- **2026-12-29** — The MSX's isometric compositor (`runtime/isomsx.asm`, branch `iso-msx`, mynos-3rsx.54):
+  isoroom's step 52,000 T for 172,000 (14.5 ms, within a frame), a room 0.33 s for 0.73, the same pixels
+  (`isopix.zt`, new); 390 bytes of ROM, 19 of RAM. The Spectrum's engine as it was.
 - **2026-12-29** — sh: Tab completes the programs of PATH whose names have a dot, such as pkgsrc's
   python3.13 and pydoc3.13. Before, only `.byte`/`.opt` files and names without a dot were in the list
   (mynos-mfyx). Lane e's seventh boot checks it with a copy of hello.byte named hello3.13.
