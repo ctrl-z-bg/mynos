@@ -28,6 +28,13 @@
 #define GIC_SPI_BASE 32             /* line n: the GIC's interrupt 32 + n */
 #define GIC_TIMER    27             /* the generic timer's virtual timer (a PPI) */
 
+#ifndef MYNOS_RASPI
+/* set from the device tree (dtb.c): the machine's interrupt controller
+   is a GICv3 rather than a GICv2 */
+extern int gicv3;
+char *gic_pic_name(void);
+#endif
+
 void init_pics();
 void enable_irq(ushort16_t irq_num);
 void disable_irq(ushort16_t irq_num);

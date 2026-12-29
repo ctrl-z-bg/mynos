@@ -22,6 +22,15 @@ class Emu:
             raise RuntimeError(f'{line}: {r or "the emulator stopped"}')
         return r
 
+    def log(self):
+        """the game's log (the debug port's) since the last asked, its lines joined by |; empty: none"""
+        self.p.stdin.write('log\n')
+        self.p.stdin.flush()
+        r = self.p.stdout.readline()
+        if r == '':
+            raise RuntimeError('log: the emulator stopped')
+        return r.rstrip('\n')
+
     def many(self, lines):
         """several commands at once (one round trip)"""
         self.p.stdin.write(''.join(l + '\n' for l in lines))
