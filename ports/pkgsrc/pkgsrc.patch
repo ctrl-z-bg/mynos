@@ -70,7 +70,7 @@
  .include "../../mk/bsd.pkg.mk"
 --- a/editors/emacs30/Makefile
 +++ b/editors/emacs30/Makefile
-@@ -14,7 +14,13 @@
+@@ -14,7 +14,15 @@
  .endif
  
  .include "../../graphics/hicolor-icon-theme/buildlink3.mk"
@@ -82,6 +82,8 @@
  .include "../../graphics/cairo/buildlink3.mk"
 +.else
 +CONFIGURE_ARGS+=	--without-cairo --without-harfbuzz
++# (Emacs takes SQLite where it finds it: said, so that it is there)
++.include "../../databases/sqlite3/buildlink3.mk"
 +.endif
  .include "../../mk/bsd.pkg.mk"
 --- a/editors/emacs30/Makefile.common
