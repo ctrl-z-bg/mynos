@@ -824,6 +824,7 @@ static int compare(const char * what, volatile unsigned int * d, unsigned int pi
                    unsigned int (*want)(unsigned int, unsigned int), int tol)
 {
   unsigned int x, y, bad = 0, fx = 0, fy = 0, got = 0, exp = 0;
+  rc_hdp_flush();                                     /* (the host path's read cache) */
   for (y = 0; y < h; y++)
     for (x = 0; x < w; x++) {
       unsigned int a = d[y * pitch + x], b = want(x, y);

@@ -721,7 +721,7 @@ let brcms_each () =
    connection's window held it (more than one alone) or not (the
    processor, the radio). No address logged *)
 (* gpud's engines on a Radeon Palm (mynos-rawl.1, doc/decisions/gpu.md):
-   only where displayd's backend is the Radeon's (mynos-6hp8). Each rung
+   only where gpud runs (a Radeon Palm: elsewhere it ends at once). Each rung
    of gpud's switches in turn, gpud asked to read them again (gpud again:
    all given back, then up with them): the DMA engine, the CP, the 3D
    engine's copies, its converter; each logs its probe, its self-tests
@@ -1004,8 +1004,11 @@ let () =
        only with /home/user/roundbacks) *)
     if exists "/home/user/roundbacks" then again_with "dmaback"
   end;
-  (* (the Radeon's DMA engine is gpud's now, its step this one: mynos-rawl.1) *)
-  if radeon then step "gpud's engines" gpud_round;
+  (* (the Radeon's DMA engine is gpud's now, its step this one, where gpud
+     runs: it ends at once without a GPU it drives; mynos-rawl.1) *)
+  let gpud_here = try List.exists (fun p -> p.Mynos.name = "gpud") (Mynos.processes ()) with _ -> false in
+  if gpud_here then step "gpud's engines" gpud_round
+  else if radeon then log "gpud: not running on this Radeon: its step left out";
   step "the dark" (fun () -> dark (); describe "after the dark");
   let gemini = try let name, _, _ = Display.backend ~display:(disp ()) () in contains name "Gemini"
     with _ -> false in

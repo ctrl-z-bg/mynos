@@ -137,7 +137,7 @@ static int write_test(unsigned long long gpu, volatile unsigned int * cpu, unsig
   t0 = rc_now_us();
   kick();
   while (rc_now_us() - t0 < 100000) {
-    __sync_synchronize();
+    rc_hdp_flush();                               /* (the host path's read cache: video memory's word read again) */
     if (*cpu == v) { *us = rc_now_us() - t0; return 0; }
     rc_udelay(2);
   }
@@ -229,6 +229,7 @@ static int copy_test(const char * what, struct rc_mem * dst, struct rc_mem * src
   s = rdma_fence();
   if (rdma_wait(s, 100000) < 0) { rc_say("dma: copy %s: its fence not reached in 100 ms (%08x, asked %08x)\n", what, *fence, s); return -1; }
   *us = rc_now_us() - t0;
+  rc_hdp_flush();
   for (i = 0; i < bytes / 4; i++)
     if (d[i] != (0x5A000000u ^ (i * 2654435761u))) { if (!bad++) first = i; }
   if (bad) {
@@ -275,6 +276,10 @@ int rdma_up(void)
     regs("reset");
   }
   if (!mynos_switch("gpudmanogolden", NULL, 0)) rc_wreg(DMA_CNTL, 0x08421000u);   /* (Linux's golden value for Palm) */
+  /* (the host path's flushes invalidate its read cache too: what an
+     engine wrote into video memory read right through the aperture;
+     evergreen_gpu_init's HDP_FLUSH_INVALIDATE_CACHE) */
+  rc_wreg(HDP_MISC_CNTL, rc_rreg(HDP_MISC_CNTL) | 1u);
   nopad = mynos_switch("gpunopad", NULL, 0) != NULL;
   if (nopad) rc_say("dma: /etc/drivers/gpunopad: the ring's writes not padded to 16 dwords (round 15's way)\n");
   /* rung 2: its ring in video memory, a word into video memory: the

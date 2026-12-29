@@ -377,6 +377,10 @@ int gvl_init(void)
     mynos_log("displayd: /etc/drivers/gpuvideo, but gpud does not convert keyed here: video in software\n");
     return -1;
   }
+  if (fbw % 64) {                                /* (a 3D engine's render target: rows a multiple of 64 pixels) */
+    mynos_log("displayd: /etc/drivers/gpuvideo, but the screen's rows (%d pixels) are not the GPU's: video in software\n", fbw);
+    return -1;
+  }
   gvl_release();
   vl_use(&gvl_ops);
   mynos_log("displayd: video layers by the GPU's converter (gpud), keyed into the screen\n");
