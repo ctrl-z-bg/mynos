@@ -316,6 +316,11 @@ let rec kb_of p =
   | { Unix.st_size; _ } -> st_size / 1024 + 1
   | exception Unix.Unix_error _ -> 0
 
+(* what is run has its x, where files have modes (ext2: MyNOX's shell looks
+   at it; mynos-t6ra.11) *)
+let runs path = try Unix.chmod path 0o755 with Unix.Unix_error _ -> ()
+let write_command path s = write path s; runs path
+
 let unpack (e : entry) archive dir =
   Archive.iter ~compression:e.compression archive (fun t c ->
       let parts = Archive.parts t.name in
@@ -324,7 +329,8 @@ let unpack (e : entry) archive dir =
       | '5' -> mkdir_p path
       | '0' | '\000' when parts <> [] ->
         mkdir_p (Filename.dirname path);
-        Save.with_open_bin path (Archive.copy c)
+        Save.with_open_bin path (Archive.copy c);
+        if t.mode land 0o111 <> 0 then runs path
       | _ -> ())   (* links, devices: packages have none *)
 
 (* {1 pkgsrc's binary packages} (mynos-7wqy.37, doc/decisions/pkgsrc.md)
@@ -845,7 +851,7 @@ let mark_native name on =
 
 (* the commands' scripts: the program they run *)
 let point_commands m prog =
-  List.iter (fun c -> write (Filename.concat bin c) (Printf.sprintf "#!%s\n" prog)) m.commands
+  List.iter (fun c -> write_command (Filename.concat bin c) (Printf.sprintf "#!%s\n" prog)) m.commands
 
 (* optimized already: marked native for this generation (an install, an
    upgrade write the installed file again: the mark goes), every program's
@@ -1199,7 +1205,7 @@ let install_native name pkgsrc dir m =
          command's, not the script's path; "#!", with the script's path
          too (a program that tells its commands apart by it) *)
       claim_bin name pkgsrc (Filename.concat bin c);
-      write (Filename.concat bin c)
+      write_command (Filename.concat bin c)
         (Printf.sprintf "%s%s\n" (if script then "#!" else "#!!")
            (String.concat " " (path :: args)))) m.binaries;
   (* a configuration: where its programs look, if not there yet (the
@@ -1232,6 +1238,9 @@ let check_runs name =
     else begin
       let e = find name in
       Option.iter (fun why -> fail "%s %s %s" name e.version why) e.refused;
+      (* (MyNOX has pkg, and none of MyNOS's OCaml, which compiles these) *)
+      if not e.native && not e.pkgsrc && e.programs <> [] && not (Sys.file_exists "/bin/ocamlc.byte") then
+        fail "%s is one of MyNOS's own programs, in OCaml: install it in MyNOS (MyNOX runs the native packages, and pkgsrc's)" name;
       List.fold_left go (name :: seen) e.depends
     end in
   ignore (go [] name)
@@ -1412,7 +1421,7 @@ and put_in_place ~source ~why (e : entry) archive hash =
       List.iter (fun c ->
           if Filename.basename c <> c then fail "%s: a bad command name" name;
           claim_bin name pkgsrc (Filename.concat bin c);
-          write (Filename.concat bin c) (Printf.sprintf "#!%s\n" line)) m.commands) interpreter;
+          write_command (Filename.concat bin c) (Printf.sprintf "#!%s\n" line)) m.commands) interpreter;
   let how =
     if m.native_kind then "native, " ^ machine ()
     else if m.progs = [] then "data"
