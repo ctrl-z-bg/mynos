@@ -707,6 +707,15 @@ split decided for Intel (one PCI device, two protocols). Parked: on the
 ASUS (round 15) the engine's first write was never done, and the
 session after it could not set the panel's mode.
 
+**The Radeon's engines are gpud's (2026-12-29, mynos-rawl.1;
+doc/decisions/gpu.md).** The DMA engine moved out of radeon.c into gpud,
+which owns the GPU but for the display controller (the registers'
+split is in gpu.md), with the CP and the 3D engine; displayd is its
+client: `/etc/drivers/gpuscreen` (the screen's copies by the GPU, in
+place of radeondma) and `/etc/drivers/gpuvideo` (video layers on a
+controller without planes: the pictures converted and scaled by the GPU
+into the screen, keyed on displayd's holes).
+
 ## Settings (2026-12-23, the owner's choices)
 
 A Settings window in the MyNOS menu, where what is now typed in a

@@ -44,18 +44,7 @@ void radeon_cursor(int x, int y, int serial, const unsigned int * px, int pw, in
 void radeon_cursor_hide(void);
 /* the hardware cursor is the pointer: displayd draws none */
 int radeon_cursor_live(void);
-/* the GPU's async DMA engine copying the screen (/etc/drivers/radeondma,
-   the panel's own mode up, mynos-6hp8): wanted; set up for displayd's
-   back buffer (one physical piece back_phys, back_bytes; w x h, rows w
-   apart; the screen's rows fbw pixels apart): 0, or -1 (displayd copies
-   as before); live; a rectangle's rows copied, a fence after (0, or -1:
-   displayd copies it); waited for before back is drawn in again; given
-   back (radeon_down does it too) */
-int radeon_dma_wanted(void);
-int radeon_dma_up(unsigned long back_phys, unsigned long back_bytes, int w, int h, int fbw);
-int radeon_dma_live(void);
-int radeon_dma_copy(int x0, int y0, int x1, int y1);
-void radeon_dma_wait(void);
-void radeon_dma_down(void);
+/* (the GPU's engines are gpud's: services/gpud, displayd's client gpuc.h;
+   the display controller's registers stay here: doc/decisions/gpu.md) */
 
 #endif

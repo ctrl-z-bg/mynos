@@ -184,6 +184,40 @@ if [ -n "$brcmfw" ]; then
 else
   echo "make-usb-pc.sh: no brcm/bcm43xx-0.fw here (linux-firmware): no Wi-Fi for a Broadcom BCM4313" >&2
 fi
+# AMD's Radeon microcode for gpud (mynos-rawl.1: the Samsung 305U's and
+# the ASUS X501U's Radeon Palm): linux-firmware's radeon/PALM_pfp.bin and
+# PALM_me.bin (the command processor's), SUMO_rlc.bin (its RLC's) and
+# SUMO_uvd.bin (the video decoder's, gpud's UVD module), from this machine
+# (RADEON_FW, a folder with them, or /lib/firmware/radeon, as they are or
+# compressed), with their licence (AMD's LICENSE.radeon: redistributed in
+# binary form, its notice beside them; not in MyNOS's repository nor its
+# packages); without them, gpud's DMA engine only (no microcode)
+radfw=
+for n in PALM_pfp.bin PALM_me.bin SUMO_rlc.bin SUMO_uvd.bin; do
+  for f in ${RADEON_FW:+$RADEON_FW/$n} /lib/firmware/radeon/$n /lib/firmware/radeon/$n.zst /lib/firmware/radeon/$n.xz; do
+    [ -f "$f" ] || continue
+    case $f in
+      *.zst) zstd -q -d -c < "$f" > "$w/$n" || continue ;;   # (stdin: zstd skips a link given by name)
+      *.xz) xz -d -c < "$f" > "$w/$n" || continue ;;
+      *) cp "$f" "$w/$n" ;;
+    esac
+    radfw="$radfw $n"
+    break
+  done
+done
+if [ -n "$radfw" ]; then
+  lic=/usr/share/doc/linux-firmware-amd-graphics/copyright
+  [ -f "$lic" ] || lic=/usr/share/doc/linux-firmware/copyright
+  [ -n "${RADEON_FW:-}" ] && [ -f "$RADEON_FW/LICENSE.radeon" ] && lic=$RADEON_FW/LICENSE.radeon
+  case $lic in
+    *LICENSE.radeon) cp "$lic" "$w/LICENSE.radeon.txt" ;;
+    *) awk '/^License: Redistributable-radeon$/{c++} c==2&&/^License:/&&!/radeon$/{exit} c==2' "$lic" \
+         2>/dev/null | sed 's/^ //; s/^\.$//' > "$w/LICENSE.radeon.txt" ;;
+  esac
+  [ -s "$w/LICENSE.radeon.txt" ] || printf 'AMD radeon firmware: see LICENSE.radeon in linux-firmware.\n' > "$w/LICENSE.radeon.txt"
+else
+  echo "make-usb-pc.sh: no radeon/PALM_pfp.bin here (linux-firmware): gpud without a Radeon's command processor" >&2
+fi
 # GRUB's own configuration, built into BOOTX64.EFI: the partition with
 # MyNOS, then its grub.cfg (which can be edited on the stick). Under UEFI
 # GRUB's root is the partition it was loaded from (its prefix names no
@@ -398,6 +432,12 @@ PY
   for n in $brcmfw; do mcopy -i \$img $w/\$n ::/local/firmware/wifi/; done
   if [ -n '$brcmfw' ]; then
     mcopy -i \$img $w/LICENCE.broadcom_bcm43xx.txt ::/local/firmware/wifi/
+  fi
+  if [ -n '$radfw' ]; then
+    [ -n '$iwlfw$ralfw$brcmfw' ] || mmd -i \$img ::/local/firmware
+    mmd -i \$img ::/local/firmware/radeon
+    for n in $radfw; do mcopy -i \$img $w/\$n ::/local/firmware/radeon/; done
+    mcopy -i \$img $w/LICENSE.radeon.txt ::/local/firmware/radeon/
   fi
 "
 if [ -n "${EXT2:-}" ]; then
