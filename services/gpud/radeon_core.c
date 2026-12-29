@@ -52,6 +52,32 @@ void pci_write16(int bus, int dev, int fn, int reg, unsigned int v);
 
 static volatile unsigned int * mmio;
 static unsigned int mmio_bytes;
+#define MM_INDEX 0x0000                      /* (registers past the mapped 64 KB, as Linux's radeon_mm_rreg) */
+#define MM_DATA  0x0004
+static pthread_mutex_t mm_lk = PTHREAD_MUTEX_INITIALIZER;
+
+/* a register: directly in the first 64 KB, else through MM_INDEX and
+   MM_DATA (the context registers, 0x28000-: Linux does the same past
+   its BAR's size, RADEON_MIN_MMIO_SIZE) */
+static unsigned int raw_r(unsigned int reg)
+{
+  unsigned int v;
+  if (reg < mmio_bytes) return mmio[reg / 4];
+  pthread_mutex_lock(&mm_lk);
+  mmio[MM_INDEX / 4] = reg;
+  v = mmio[MM_DATA / 4];
+  pthread_mutex_unlock(&mm_lk);
+  return v;
+}
+
+static void raw_w(unsigned int reg, unsigned int v)
+{
+  if (reg < mmio_bytes) { mmio[reg / 4] = v; return; }
+  pthread_mutex_lock(&mm_lk);
+  mmio[MM_INDEX / 4] = reg;
+  mmio[MM_DATA / 4] = v;
+  pthread_mutex_unlock(&mm_lk);
+}
 static struct rc_info info;
 static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;     /* the journal, the allocators, the log */
 static pthread_mutex_t seq_lk;                             /* rc_lock's (recursive) */
@@ -108,10 +134,10 @@ void rc_dump(unsigned int a, unsigned int bytes, const char * what)
   char line[256];
   int n = 0, len = 0;
   unsigned int e = a + bytes;
-  if (!mmio || e > mmio_bytes) return;
+  if (!mmio) return;
   rc_trace("%s, %05x-%05x (nonzero words):\n", what, a, e - 1);
   for (; a < e; a += 4) {
-    unsigned int v = mmio[a / 4];
+    unsigned int v = raw_r(a);
     if (!v) continue;
     len += snprintf(line + len, sizeof line - (size_t)len, " %05x=%08x", a, v);
     if (++n == 6) { rc_trace("%s\n", line); n = 0; len = 0; }
@@ -168,8 +194,8 @@ int rc_wait_reg(unsigned int reg, unsigned int mask, unsigned int value, unsigne
   long long end = rc_now_us() + us;
   int spins = 0;
   for (;;) {
-    if ((mmio[reg / 4] & mask) == value) return 0;
-    if (rc_now_us() > end) return (mmio[reg / 4] & mask) == value ? 0 : -1;
+    if ((raw_r(reg) & mask) == value) return 0;
+    if (rc_now_us() > end) return (raw_r(reg) & mask) == value ? 0 : -1;
     if (++spins < 64) rc_udelay(1); else mynos_sleep(1000);
   }
 }
@@ -202,38 +228,40 @@ static void journal_add(unsigned int reg)
   if (njournal >= JMAX) { if (!jfull) { jfull = 1; rc_say("the registers' journal is full: some not given back\n"); } return; }
   seen[i / 8] |= (unsigned char)(1u << (i % 8));
   journal[njournal].reg = reg;
-  journal[njournal].was = mmio[reg / 4];
+  journal[njournal].was = raw_r(reg);
   njournal++;
 }
 
+#define REG_OK(r) (mmio && (r) < 0x40000 && !((r) & 3))
+
 unsigned int rc_rreg(unsigned int reg)
 {
-  if (!mmio || reg + 4 > mmio_bytes) return 0xFFFFFFFFu;
-  return mmio[reg / 4];
+  if (!REG_OK(reg)) return 0xFFFFFFFFu;
+  return raw_r(reg);
 }
 
 void rc_wreg_hot(unsigned int reg, unsigned int v)
 {
-  if (!mmio || reg + 4 > mmio_bytes) return;
+  if (!REG_OK(reg)) return;
   pthread_mutex_lock(&lk);
   journal_add(reg);
   pthread_mutex_unlock(&lk);
-  mmio[reg / 4] = v;
+  raw_w(reg, v);
 }
 
 void rc_wreg(unsigned int reg, unsigned int v)
 {
   unsigned int old;
-  if (!mmio || reg + 4 > mmio_bytes) return;
-  old = mmio[reg / 4];
+  if (!REG_OK(reg)) return;
+  old = raw_r(reg);
   rc_wreg_hot(reg, v);
-  rc_trace("  write %05x: %08x -> %08x (reads %08x)\n", reg, old, v, mmio[reg / 4]);
+  rc_trace("  write %05x: %08x -> %08x (reads %08x)\n", reg, old, v, raw_r(reg));
 }
 
 void rc_wreg_pulse(unsigned int reg, unsigned int v)
 {
-  if (!mmio || reg + 4 > mmio_bytes) return;
-  mmio[reg / 4] = v;
+  if (!REG_OK(reg)) return;
+  raw_w(reg, v);
 }
 
 void rc_wreg_restore(unsigned int reg)
@@ -241,7 +269,7 @@ void rc_wreg_restore(unsigned int reg)
   int i;
   pthread_mutex_lock(&lk);
   for (i = njournal - 1; i >= 0; i--)
-    if (journal[i].reg == reg) { mmio[reg / 4] = journal[i].was; break; }
+    if (journal[i].reg == reg) { raw_w(reg, journal[i].was); break; }
   pthread_mutex_unlock(&lk);
 }
 
@@ -328,14 +356,11 @@ int rc_probe(void)
     rc_say("the registers' BAR (config 0x18) %08x not a 32-bit memory BAR, or memory decoding off: nothing done\n", b[2]);
     return -1;
   }
-  /* 256 KB: the context registers (0x28000-0x28FFF) too, as Linux's
-     evergreen_gpu_init writes them */
-  mmio_bytes = 0x40000;
-  if (!(mmio = mynos_mapPhysical(mm, (int)(mmio_bytes / 4096)))) {
-    mmio_bytes = 0x10000;
-    if (!(mmio = mynos_mapPhysical(mm, 16))) { rc_say("its registers at %lx not mapped\n", mm); return -1; }
-    rc_say("only 64 KB of its registers mapped: no 3D engine\n");
-  }
+  /* 64 KB mapped (as displayd's radeon.c), the registers past it (the
+     context registers, 0x28000-0x28FFF) through MM_INDEX: the BAR's size
+     is not sized here (that moves the BAR while displayd draws) */
+  mmio_bytes = 0x10000;
+  if (!(mmio = mynos_mapPhysical(mm, 16))) { rc_say("its registers at %lx not mapped\n", mm); return -1; }
   if (rc_rreg(GRBM_STATUS) == 0xFFFFFFFFu && rc_rreg(MC_VM_FB_LOCATION) == 0xFFFFFFFFu) {
     rc_say("its registers read all ones: nothing done\n");
     return -1;
@@ -669,15 +694,15 @@ void rc_give_back(void)
   if (njournal) rc_trace("giving back %d registers (the last written first):\n", njournal);
   for (i = njournal - 1; i >= 0; i--) {
     unsigned int r = journal[i].reg;
-    if (mmio[r / 4] != journal[i].was) {
-      mmio[r / 4] = journal[i].was;
+    if (raw_r(r) != journal[i].was) {
+      raw_w(r, journal[i].was);
       n++;
     }
   }
   for (i = 0; i < njournal; i++) {
     unsigned int r = journal[i].reg;
     char line[80];
-    snprintf(line, sizeof line, "  back %05x: %08x (reads %08x)\n", r, journal[i].was, mmio[r / 4]);
+    snprintf(line, sizeof line, "  back %05x: %08x (reads %08x)\n", r, journal[i].was, raw_r(r));
     file_line(line);
     seen[(r / 4) / 8] &= (unsigned char)~(1u << ((r / 4) % 8));
   }

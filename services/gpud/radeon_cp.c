@@ -100,6 +100,7 @@ static int need(unsigned int n)
 {
   long long end;
   if (hung) return -1;
+  n += 16;                                            /* (the padding) */
   if (room() >= n) return 0;
   end = rc_now_us() + 200000;
   while (room() < n) {
@@ -109,8 +110,11 @@ static int need(unsigned int n)
   return 0;
 }
 
+/* the new dwords handed to the CP, padded with NOPs to 16 dwords
+   (radeon_ring_commit's fetch size, r600_ring_init's align_mask) */
 static void commit(void)
 {
+  while (wptr & 15) out(PACKET2);
   __sync_synchronize();
   if (ring_vram) { (void)ring[0]; rc_hdp_flush(); }
   rc_wreg_hot(CP_RB_WPTR, wptr % CP_DW);

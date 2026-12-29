@@ -25,9 +25,14 @@
  * place); copies between the two, compared; then the copy's speed. The
  * ring stays where the ladder got highest. Waits bounded (100 ms a rung).
  *
+ * Every hand-over of the ring padded with NOPs to 16 dwords, as Linux's
+ * (radeon_ring_commit: the fetch's size): round 15's first write, a packet
+ * of 4 dwords, was not, a first suspect.
+ *
  * Switches (/etc/drivers): gpudma brings it up; gpudmanoreset leaves out
  * the engine's soft reset; gpudmanogolden leaves DMA_CNTL as the firmware
- * left it (else Linux's golden value for Palm).
+ * left it (else Linux's golden value for Palm); gpunopad leaves the ring
+ * unpadded (round 15's way, to tell whether that was it).
  */
 #include <stdio.h>
 #include <string.h>
@@ -55,8 +60,14 @@ const volatile unsigned int * rdma_fence_page(unsigned long long * gpu) { if (!l
 
 static void put(unsigned int v) { ring[wptr % RING_DW] = v; wptr++; }
 
+static int nopad;                               /* (/etc/drivers/gpunopad: round 15's way, unpadded) */
+
+/* the new dwords handed to the engine: padded with NOPs to 16 dwords
+   first (Linux's radeon_ring_commit: "we pad to match fetch size", the
+   DMA ring's align_mask 15; round 15's first write, 4 dwords, was not) */
 static void kick(void)
 {
+  if (!nopad) while (wptr & 15) put(DMA_PACKET(DMA_PACKET_NOP, 0, 0));
   __sync_synchronize();
   if (ring_in_vram) { (void)ring[0]; rc_hdp_flush(); }   /* (the write-combining buffers out, the host path flushed) */
   rc_wreg_hot(DMA_RB_WPTR, (wptr % RING_DW) << 2);
@@ -72,6 +83,7 @@ static unsigned int room(void)
 static int wait_room(unsigned int n)
 {
   long long end = rc_now_us() + 200000;
+  n += 16;                                            /* (the padding) */
   while (room() < n) {
     if (rc_now_us() > end) return -1;
     rc_udelay(20);
@@ -263,6 +275,8 @@ int rdma_up(void)
     regs("reset");
   }
   if (!mynos_switch("gpudmanogolden", NULL, 0)) rc_wreg(DMA_CNTL, 0x08421000u);   /* (Linux's golden value for Palm) */
+  nopad = mynos_switch("gpunopad", NULL, 0) != NULL;
+  if (nopad) rc_say("dma: /etc/drivers/gpunopad: the ring's writes not padded to 16 dwords (round 15's way)\n");
   /* rung 2: its ring in video memory, a word into video memory: the
      engine and the memory controller alone */
   rung = 2;

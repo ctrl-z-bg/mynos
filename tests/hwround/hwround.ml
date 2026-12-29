@@ -732,11 +732,12 @@ let brcms_each () =
    displayd's frame times with them (the round's own, without, measured
    before), mediad's figures for the whole video; at the end the switches
    taken away and the GPU given back (gpud again), the session as before *)
-let gpud_rungs = [ "the DMA engine", [ "gpudma" ];
+let gpud_rungs = [ "the DMA engine unpadded (round 15's way)", [ "gpudma"; "gpunopad" ];
+                   "the DMA engine", [ "gpudma" ];
                    "the CP", [ "gpudma"; "gpucp" ];
                    "the 3D engine's copies", [ "gpudma"; "gpucp"; "gpu3d" ];
                    "the converter", [ "gpudma"; "gpucp"; "gpu3d"; "gpuyuv" ] ]
-let gpud_switches = [ "gpudma"; "gpucp"; "gpu3d"; "gpuyuv"; "gpuscreen"; "gpuvideo" ]
+let gpud_switches = [ "gpudma"; "gpunopad"; "gpucp"; "gpu3d"; "gpuyuv"; "gpuscreen"; "gpuvideo" ]
 let set_gpud on =
   List.iter (fun s ->
       let f = "/etc/drivers/" ^ s in
@@ -763,13 +764,14 @@ let gpud_round () =
         set_gpud on;
         let s = gpud_again what in
         (* (the rung up: its line in gpud's status) *)
-        let up = match on with
-          | [ _ ] -> contains s "DMA engine: up"
-          | [ _; _ ] -> contains s "CP: up"
-          | [ _; _; _ ] -> contains s "3D engine: up"
-          | _ -> contains s "the converter" in
+        let up =
+          if List.mem "gpuyuv" on then contains s "the converter"
+          else if List.mem "gpu3d" on then contains s "3D engine: up"
+          else if List.mem "gpucp" on then contains s "CP: up"
+          else contains s "DMA engine: up" in
         log "gpud: %s: %s" what (if up then "up" else "not up");
-        if up then best := on)
+        (* (the unpadded rung only tells; displayd's sessions use the padded) *)
+        if up && not (List.mem "gpunopad" on) then best := on)
       gpud_rungs;
     let session_with what extra f =
       log "gpud: displayd's %s, a session" what;
