@@ -5,12 +5,13 @@ log; an administrator's to change.
 Lines "users: ... ok" or "FAIL". The machine: machine.py."""
 from machine import *
 m = Machine(disk({"etc/drivers/onlynew": "on\n", "home/user/onlyold": "  off now\n", "etc/drivers/both": "new\n", "home/user/both": "old\n",
-                  "etc/drivers/empty": "", "etc/drivers/long": "abcdefghijkl\n", "home/user/nowinplanes": "", "local/bin/switches": Path("tests/users/switches")}, ["etc/drivers"]), 1)
-t = m.type("switches onlynew onlyold both empty long nothere nowinplanes")
+                  "etc/drivers/empty": "", "etc/drivers/long": "abcdefghijkl\n", "home/user/nowinplanes": "", "home/user/clips/a.mp4": "x", "etc/drivers/afolder/x": "", "local/bin/switches": Path("tests/users/switches")}, ["etc/drivers", "etc/drivers/afolder", "home/user/clips"]), 1)
+t = m.type("switches onlynew onlyold both empty long nothere nowinplanes clips afolder")
 def at(name, place, word): return re.search(r"^switch %s: %s \[%s\]$" % (name, place, word), t, re.M) is not None
 say("one in /etc/drivers, its word", at("onlynew", "/etc/drivers/onlynew", "on"), t)
 say("one in its old place, its first word", at("onlyold", "/home/user/onlyold", "off"), t)
 say("of two, the one in /etc/drivers", at("both", "/etc/drivers/both", "new"), t)
+say("a folder of the name is none, in either place (round 29c's /home/user/uvd)", at("clips", "none", "") and at("afolder", "none", ""), t)
 say("empty; none; a word too long is cut", at("empty", "/etc/drivers/empty", "") and at("nothere", "none", "") and at("long", "/etc/drivers/long", "abcdefg") and "FAIL" not in t, t)
 said = m.type("log") + m.said()
 say("the old place is said, once, and only that", len(set(re.findall(r"/home/user/onlyold: a driver's switch in its old place: move it to /etc/drivers/onlyold", said))) == 1

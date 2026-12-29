@@ -81,7 +81,8 @@ owning a GPU's shared parts; for the Radeon:
     scratch register after the 3D engine is idle).
   - `gpu3d`, the 3D engine: Linux 3.9's blit shaders and default state
     (its removed evergreen_blit_kms.c), a textured RECTLIST: a copy in
-    video memory compared texel by texel, from and into system memory,
+    video memory compared texel by texel (the 3D state's variants in turn:
+    "Round 29c's 3D copy" below), from and into system memory,
     scaled, blended at a constant alpha.
   - `gpuyuv`, its converter: a pixel shader of gpud's own, assembled word
     by word in the R800 ISA (`radeon_shaders.c`; Mesa's eg_sq.h and
@@ -176,6 +177,54 @@ logged:
 4. **The engine's soft reset** first, and Palm's golden DMA_CNTL.
 5. **The ladder**: the ring and the word in video memory first, so a
    failure says whether the engine or the GART's path is at fault.
+
+## Round 29c's 3D copy
+
+On both Palms (the 305U, 1002:9806, and the ASUS, 1002:9807, with other
+memory sizes and GART bases) the DMA engine and the CP passed, and the 3D
+engine's first copy (rung 5, 64x64 in video memory) came out with "3072
+of 4096 pixels wrong, the first at 0,0: 04a94e1c, not 00a55a00":
+04a94e1c is the source's texel (4,0). Deterministic, so a setting, not
+the hardware. gpud's state is Linux 3.9's blit's (its default state,
+shaders, texture, render target, vertex buffer, scissors, evergreen_gpu_init's
+values for Palm: compared word by word) but for two things:
+
+- **The array modes.** Linux's blit drew 1D-tiled on both sides (a copy
+  of whole tiles is a copy of the memory, whatever the tiles' order);
+  gpud draws linear aligned on both, as displayd's pictures are. In a
+  linear-to-linear copy a texture unit and a colour buffer that agreed on
+  any address function would still copy the memory exactly: so the two
+  disagree on linear addressing, one of them (or both) off.
+- **The state after CLEAR_STATE.** gpud gave the default state only in
+  the CP's preamble (evergreen_cp_start), trusting CLEAR_STATE to give it
+  back; Linux's blit emitted it again after its CLEAR_STATE
+  (set_default_state).
+
+Rung 5 is now a ladder of the 3D state's variants, each logged, until one
+copies right: A as round 29c; B Linux's blit state after CLEAR_STATE; C B
+1D-tiled on both sides (Linux's blit exactly); D linear general; E only
+the target 1D-tiled, F only the texture (each checked against the 8x8
+tiles' two orders, displayable and thin): which side's linear mode is
+wrong; G the texture's request size of Mesa's r600 (word 4's bits 14-15).
+Each wrong one logs its pixels: how many never written, how many hold
+another texel and by which offsets, a map of the first 16 rows and 32
+columns, the 8x8 tiles' right pixels, the first pixels with the texel
+each holds; then "rung 5's ladder:" the verdict. The engine's copies use
+the first of A, B, D, G that is right (displayd's pictures are linear);
+with none, the 3D engine is not up, the lines say why.
+`/etc/drivers/gpu3dvariant` (a letter) takes one at once. A host
+simulator (`tests/gpud3d`, r3d-sim) runs gpud's CP and 3D code against a
+reference of the engine: every packet decoded, the copy's words checked
+against evergreen_cs.c's rules, and round 29c's picture reproduced to
+check the ladder and its lines.
+
+Also from round 29c: gpud's status said the DMA engine and the CP "up"
+after `gpud again` with no switches (gpud had brought nothing up: their
+strings were not reset at their end; now they are, and hwround says
+"gpud: given back: yes"). And the UVD module came up at every gpud start
+(4 s) with no `/etc/drivers/uvd`: the round's clips are in the folder
+`/home/user/uvd`, which mynos_switch took for the switch in its old place;
+a folder of the name is no switch now.
 
 ## What a Linux on the same machine would settle
 
