@@ -356,9 +356,9 @@ static const wire_request_doc docs[] = {
     "Memory the GPU reads and writes, by its physical pages (one piece, on pages: a driver's DMA memory, or the "
     "screen's video memory): a handle. Drivers only (the io privilege)." },
   { 0, "release", "I", "U", "A handle let go." },
-  { 0, "submit", "L V(0:copy=((I,I,I,I,I),(I,I,I,I),(I,I,I,I,I),(I,I)),1:blit=((I,I,I,I,I),(I,I,I,I),(I,I,I,I,I),(I,I,I,I),I),"
-    "2:convert=((I,I,I,I,I,I,I,I,I,I),(I,I,I,I),(I,I,I,I,I),(I,I,I,I),I,(I,I,I,I),O((I,I,I,I,I),I,I,I)),"
-    "3:blend=((I,I,I,I,I),(I,I,I,I),(I,I,I,I,I),(I,I),I,I))", "I",
+  { 0, "submit", "L<V(0:copy=((I,I,I,I,I),(I,I,I,I),(I,I,I,I,I),(I,I)),1:blit=((I,I,I,I,I),(I,I,I,I),(I,I,I,I,I),(I,I,I,I),I),"
+    "2:convert=((I,I,I,I,I,I,I,I,I,I),(I,I,I,I),(I,I,I,I,I),(I,I,I,I),I,(I,I,I,I),O<((I,I,I,I,I),I,I,I)>),"
+    "3:blend=((I,I,I,I,I),(I,I,I,I),(I,I,I,I,I),(I,I),I,I))>", "I",
     "Jobs done in order; a fence. A picture is (handle, offset, pitch in bytes, width, height), 32 bits a pixel, "
     "0xAARRGGBB. copy: (src, (x, y, w, h), dst, (x, y)). blit: (src, rect, dst, rect, filter 0 nearest 1 smooth). "
     "convert: (YUV 4:2:0 picture: handle, offsets of Y Cb Cr, pitches of Y and of the chroma, width, height, "

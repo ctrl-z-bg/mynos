@@ -168,6 +168,34 @@ logged:
 5. **The ladder**: the ring and the word in video memory first, so a
    failure says whether the engine or the GART's path is at fault.
 
+## What a Linux on the same machine would settle
+
+The 305U has Lubuntu on its disk. Read-only, as root, twice: booted with
+`nomodeset` on the kernel's line (the radeon driver not loaded: the
+registers as the firmware leaves them, what gpud finds) and booted
+normally (Linux's radeon running: what works):
+
+    lspci -nn -vvv -s 00:01.0              # the BARs' sizes, the command register (BusMaster)
+    setpci -s 00:01.0 COMMAND
+    python3 -c '
+    import mmap, os
+    f = os.open("/sys/bus/pci/devices/0000:00:01.0/resource2", os.O_RDONLY | os.O_SYNC)
+    r = memoryview(mmap.mmap(f, 0x10000, mmap.MAP_SHARED, mmap.PROT_READ)).cast("I")   # (32-bit reads)
+    for a in (0x2024, 0x2028, 0x202c, 0x2030, 0x2034, 0x2038, 0x203c, 0x2898, 0x5428, 0x2c04,
+              0x1400, 0x1404, 0x1408, 0x140c, 0x1410, 0x1414, 0x153c, 0x155c, 0x157c, 0x1518,
+              0x2234, 0x2238, 0x223c, 0x2240, 0x265c, 0x2660, 0x2664, 0x2f4c,
+              0xd000, 0xd004, 0xd008, 0xd00c, 0xd024, 0xd02c, 0xd034, 0xd0b8, 0xd0bc, 0x0e50, 0x0ec4,
+              0x98f4, 0x98f8, 0x98fc, 0x8950, 0x8c00, 0x86d8, 0xc104, 0x3f00, 0x6810, 0x6818, 0x6e70):
+        print(hex(a), hex(r[a // 4]))'
+
+(the device's address from `lspci -nn | grep 1002`). With radeon loaded,
+also `cat /sys/kernel/debug/dri/0/radeon_ring_dma` and
+`radeon_ring_gfx` (the rings' pointers and contents), `radeon_fence_info`,
+and `dmesg | grep -i -E "radeon|drm"` (the GART's place, the rings'
+tests). Those say: whether the firmware leaves bus mastering off, the
+system aperture and AGP's as gpud found them, the TLBs' and VM's values
+that work, DMA_CNTL's and GB_ADDR_CONFIG's, and the BAR's size.
+
 ## Not done (yet)
 
 - Window composition by the GPU (blends of faded windows, shadows):

@@ -642,10 +642,12 @@ int rc_gart_up(void)
      stuck after the DMA engine's try) */
   lo = (unsigned long long)rc_rreg(MC_VM_SYSTEM_APERTURE_LOW_ADDR) << 12;
   hi = (unsigned long long)rc_rreg(MC_VM_SYSTEM_APERTURE_HIGH_ADDR) << 12 | 0xFFF;
-  if (!(lo <= fb_start && hi >= fb_end) || mynos_switch("gpuaperture", NULL, 0)) {
-    rc_say("the system aperture %llx-%llx does not cover the video memory %llx-%llx%s: made it (Linux's "
-           "evergreen_mc_program)\n", lo, hi, fb_start, fb_end,
-           mynos_switch("gpuaperture", NULL, 0) ? " (or /etc/drivers/gpuaperture)" : "");
+  if (!(lo <= fb_start && hi >= fb_end) || !(info.gtt_start + info.gtt_size <= lo || info.gtt_start > hi)) {
+    /* (not the video memory's whole window, or over the GART's: the
+       video memory's exactly, Linux's value) */
+    rc_say("the system aperture %llx-%llx %s: made the video memory's %llx-%llx (Linux's evergreen_mc_program)\n",
+           lo, hi, !(lo <= fb_start && hi >= fb_end) ? "does not cover the video memory" : "covers the GART's window",
+           fb_start, fb_end);
     rc_wreg(MC_VM_SYSTEM_APERTURE_LOW_ADDR, (unsigned int)(fb_start >> 12));
     rc_wreg(MC_VM_SYSTEM_APERTURE_HIGH_ADDR, (unsigned int)(fb_end >> 12));
     rc_wreg(MC_VM_SYSTEM_APERTURE_DEFAULT_ADDR, (unsigned int)(vram_scratch.gpu >> 12));
