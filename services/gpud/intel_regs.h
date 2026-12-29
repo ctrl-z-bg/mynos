@@ -45,6 +45,21 @@
 #define FORCEWAKE_MT_ENABLE    (1u << 5)
 #define GEN6_GT_THREAD_STATUS  0x13805C        /* 2:0: the GT's threads not yet awake */
 
+/* ---- the GT's power and clock: read (the probe of a batch's phases);
+   GEN6_RC_CONTROL and GEN9_PG_ENABLE written only by the gpubltrc6 and
+   gpubltpg switches, journaled, given back at the end ---- */
+#define GEN6_RPNSWREQ          0xA008          /* the frequency asked (Gen9: 31:23; Gen6/7: 31:25) */
+#define GEN6_RPSTAT1           0xA01C          /* CAGF, the actual (Gen9: 31:23 x 50/3 MHz; Gen7: 14:8 x 50 MHz) */
+#define GEN6_RP_CONTROL        0xA024
+#define GEN6_RC_CONTROL        0xA090          /* RC6's enables (0: off) */
+#define GEN6_RC_STATE          0xA094
+#define GEN9_PG_ENABLE         0xA210          /* the render's (0) and media's (1) power gating */
+#define GEN9_PWRGT_DOMAIN_STATUS 0xA2A0
+#define GEN6_GT_CORE_STATUS    0x138060        /* 2:0 the GT's state: 0 RC0, 2 RC3, 3 RC6, 4 RC7 (no forcewake needed) */
+#define GEN6_GT_GFX_RC6        0x138108        /* RC6's residency (a counter) */
+#define GEN6_RP_STATE_CAP      0x145998        /* Gen6-9 (not Atom's): RP0 7:0, RP1 15:8, RPn 23:16, x 50 MHz */
+#define BXT_RP_STATE_CAP       0x138170        /* Apollo and Gemini Lake: RP0 23:16, RP1 15:8, RPn 7:0, x 50/3 MHz */
+
 /* ---- the GT's memory ---- */
 #define GFX_FLSH_CNTL_GEN6     0x101008        /* 1: the GTT's TLBs invalidated */
 #define GEN8_PRIVATE_PAT_LO    0x40E0          /* the PPAT's entries 0-3, a byte each */
@@ -171,6 +186,7 @@
 #define MI_STORE_DWORD_IMM_GEN4 MI_INSTR(0x20, 2)       /* 4 dwords: Gen4-7 (0, address), Gen8+ (address lo, hi) */
 #define MI_USE_GGTT            (1u << 22)
 #define MI_LOAD_REGISTER_IMM(n) MI_INSTR(0x22, 2 * (n) - 1)
+#define MI_STORE_REGISTER_MEM  MI_INSTR(0x24, 1)        /* Gen7: 3 dwords (register, address); Gen8+ + 1 (4: address lo, hi) */
 #define MI_LRI_FORCE_POSTED    (1u << 12)
 #define XY_SRC_COPY_BLT        (2u << 29 | 0x53u << 22) /* + 6 (8 dwords), Gen8+ + 8 (10) */
 #define XY_COLOR_BLT           (2u << 29 | 0x50u << 22) /* + 4 (6 dwords), Gen8+ + 5 (7) */

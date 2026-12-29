@@ -816,38 +816,60 @@ let gpud_round () =
    of the aperture's entries, written through it and read back, both ways);
    the blitter (gpublt: its ring's fence, a 4 KB fill and copy compared, a
    copy between pitches, whether the GT sees the processor's caches, 2 MB
-   copied against the processor's memcpy). Then, with the blitter up,
+   copied against the processor's memcpy), then its probe: six batches'
+   phases (forcewake asked to acked, ELSP, the GT's own stamps of the
+   batch's begin and end, what the processor saw when: active, the
+   barrier's word, the fence, idle), a line each, and the service path's
+   4 KB fills and 2 MB copies. Then a rung for each variant of round 29c's
+   ~7 ms a batch on the Y11 (mynos-rawl.5), the same lines under it:
+   gpubltspin (waits spun 5 ms before sleeping), gpubltfw (forcewake held
+   while the blitter is up), gpubltrc6 (RC6 off), gpubltpg (Gen9's power
+   gating off: not applicable on Gen7), and all of them at once. Then, with
+   the blitter up,
    displayd's frame times in two sessions, without the GPU and with
    gpuscreen; both with igfxvideo "off" (with Intel's planes ready
    displayd's copy keeps the screen's alpha and the video's key colour,
    which the blitter's copy does not: gpuscreen is used only where
    displayd copies plainly), igfxvideo given back after. At the end the
    switches taken away, gpud again: the GPU as the firmware left it *)
-let gpud_intel_switches = [ "gpugtt"; "gpublt"; "gpuscreen" ]
+let gpud_intel_switches = [ "gpugtt"; "gpublt"; "gpuscreen"; "gpubltspin"; "gpubltfw"; "gpubltrc6"; "gpubltpg" ]
 let set_gpud_intel on =
   List.iter (fun s ->
       let f = "/etc/drivers/" ^ s in
       if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
       else (try Sys.remove f with Sys_error _ -> ())) gpud_intel_switches
 
-let gpud_intel () =
+let gpud_status () =
   let out = "/tmp/round-gpud-status.txt" in
   ignore (sh_run_for 30. ("gpud status > " ^ out ^ " 2>&1"));
   let s = try In_channel.with_open_bin out In_channel.input_all with _ -> "" in
   (try Sys.remove out with Sys_error _ -> ());
-  String.starts_with ~prefix:"Intel" s
+  s
+
+let gpud_intel () = String.starts_with ~prefix:"Intel" (gpud_status ())
 
 let gpud_intel_round () =
   let blt = ref false in
-  List.iter (fun (what, on) ->
-      log "gpud: Intel: %s (%s)" what (if on = [] then "no switch" else String.concat ", " on);
-      set_gpud_intel on;
-      let s = gpud_again ("Intel, " ^ what) in
-      let up = if List.mem "gpublt" on then contains s "the blitter: up"
-        else if on <> [] then contains s "GTT: up" else true in
-      log "gpud: Intel: %s: %s" what (if up then "up" else "not up");
-      if up && List.mem "gpublt" on then blt := true)
-    [ "the probe", []; "the GTT", [ "gpugtt" ]; "the blitter", [ "gpugtt"; "gpublt" ] ];
+  let gen7 = contains (gpud_status ()) "Gen7" in
+  let b = [ "gpugtt"; "gpublt" ] in
+  List.iter (fun (what, on, gen9_only) ->
+      if gen9_only && gen7 then log "gpud: Intel: %s: not applicable (Gen7)" what
+      else begin
+        log "gpud: Intel: %s (%s)" what (if on = [] then "no switch" else String.concat ", " on);
+        set_gpud_intel on;
+        let s = gpud_again ("Intel, " ^ what) in
+        let up = if List.mem "gpublt" on then contains s "the blitter: up"
+          else if on <> [] then contains s "GTT: up" else true in
+        log "gpud: Intel: %s: %s" what (if up then "up" else "not up");
+        if up && on = b then blt := true
+      end)
+    [ "the probe", [], false; "the GTT", [ "gpugtt" ], false; "the blitter", b, false;
+      "the blitter, waits spun 5 ms (gpubltspin)", b @ [ "gpubltspin" ], false;
+      "the blitter, forcewake held (gpubltfw)", b @ [ "gpubltfw" ], false;
+      "the blitter, RC6 off (gpubltrc6)", b @ [ "gpubltrc6" ], false;
+      "the blitter, the power gating off (gpubltpg)", b @ [ "gpubltpg" ], true;
+      "the blitter, all the variants", b @ (if gen7 then [ "gpubltspin"; "gpubltfw"; "gpubltrc6" ]
+                                             else [ "gpubltspin"; "gpubltfw"; "gpubltrc6"; "gpubltpg" ]), false ];
   let session_with what on =
     log "gpud: Intel: displayd %s, a session" what;
     set_gpud_intel on;
