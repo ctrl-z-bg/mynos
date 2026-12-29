@@ -2550,7 +2550,7 @@ static int on_a_tty(const char * what, char ** argv)
     return 7;
   }
   if (!strcmp(what, "wait")) { write(1, "ready", 5); n = read(0, b, 1); return n == 0 ? 7 : 4; }
-  if (!strcmp(what, "nowait")) {        /* O_NONBLOCK: a program's keys, as JOE looks for them */
+  if (!strcmp(what, "nowait")) {        /* O_NONBLOCK: a program's keys, as editors look for them */
     struct termios t;
     int tty = open("/dev/tty", O_RDWR);
     tcgetattr(0, &t); cfmakeraw(&t); tcsetattr(0, TCSANOW, &t);
