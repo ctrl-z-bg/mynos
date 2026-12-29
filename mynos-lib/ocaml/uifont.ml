@@ -15,8 +15,12 @@ let lock = Mutex.create ()
 
 let face_of bold = match faces.(if bold then 1 else 0) with Some f -> Some f | None -> faces.(0)
 
-(* the glyphs of [cps] not kept yet, asked for at once *)
-let fetch fc cps =
+(* the glyphs of [cps] not kept yet in [cache], asked for at once, at
+   [size] pixels to the em *)
+let rec fetch fc cps = fetch_at fc ~size ~cache:fc.cache cps
+
+and fetch_at fc ~size ~cache cps =
+  let fc = { fc with cache } in
   let want = List.sort_uniq compare (List.filter (fun cp -> not (Hashtbl.mem fc.cache cp)) cps) in
   if want <> [] then begin
     let with_glyph = List.filter_map (fun cp ->
@@ -57,7 +61,7 @@ let draw g x y s colour bold max =
         let gx = x + i * Gfx.char_w in
         match Hashtbl.find_opt fc.cache cp with
         | Some (Glyph { left; top; mask }) ->
-          if mask.Gfx.mask_width > 0 then Gfx.draw_mask g (gx + left) (y + baseline - top) mask colour
+          if mask.Gfx.mask_width > 0 then Gfx.draw_mask_unscaled g (gx + left) (y + baseline - top) mask colour
         | Some Missing | None ->
           if cp > 32 then ignore (Gfx.bitmap_text ~bold g gx y (Uchar.(let b = Buffer.create 4 in Buffer.add_utf_8_uchar b (of_int cp); Buffer.contents b)) colour))
       cps;
@@ -67,7 +71,7 @@ let draw g x y s colour bold max =
    kerning (no call to fontd), drawn glyph by glyph at their pens ---- *)
 let sans_of bold = match sans.(if bold then 1 else 0) with Some f -> Some f | None -> sans.(0)
 
-let pens fc cps =
+let pens ?(size = size) fc cps =
   let scale = float size /. float fc.f.Fontd.upem in
   let pen = ref 0. and prev = ref 0 and l = ref [] in
   List.iter (fun cp ->
@@ -100,7 +104,7 @@ let label_draw g x y s colour bold max_w =
         let gx = x + int_of_float (Float.round p0) in
         match Hashtbl.find_opt fc.cache cp with
         | Some (Glyph { left; top; mask }) ->
-          if mask.Gfx.mask_width > 0 then Gfx.draw_mask g (gx + left) (y + baseline - top) mask colour
+          if mask.Gfx.mask_width > 0 then Gfx.draw_mask_unscaled g (gx + left) (y + baseline - top) mask colour
         | Some Missing | None -> ())
       ps;
     (match List.rev ps with (_, _, e) :: _ -> int_of_float (Float.ceil e) | [] -> 0)
@@ -234,8 +238,9 @@ let fill_cells c bold cps =
 
 let size c = c.size
 
-let draw_cells ?(bold = false) ?(max = max_int / 2) c g x y s colour =
-  if not c.ttf && c.cell_w = Gfx.char_w && c.cell_h = Gfx.char_h then Gfx.bitmap_text ~bold ~max g x y s colour
+let draw_cells ?(bold = false) ?(max = max_int / 2) ?base ?cw c g x y s colour =
+  let base = Option.value ~default:c.base base and cw = Option.value ~default:c.cell_w cw in
+  if not c.ttf && c.cell_w = Gfx.char_w && c.cell_h = Gfx.char_h && cw = Gfx.char_w then Gfx.bitmap_text ~bold ~max g x y s colour
   else begin
     let cps = code_points s in
     let cps = if List.compare_length_with cps max > 0 then List.filteri (fun i _ -> i < max) cps else cps in
@@ -247,8 +252,51 @@ let draw_cells ?(bold = false) ?(max = max_int / 2) c g x y s colour =
         if cp > 32 then
           match Hashtbl.find_opt kept cp with
           | Some (Glyph { left; top; mask }) when mask.Gfx.mask_width > 0 ->
-            Gfx.draw_mask g (x + i * c.cell_w + left) (y + c.base - top) mask colour
+            Gfx.draw_mask_unscaled g (x + i * cw + left) (y + base - top) mask colour
           | _ -> ())
       cps;
     List.length cps
   end
+
+(* ---- a program's windows at a scale (mynos-69ff): Gfx's scaled hooks.
+   The cells 8 x 16 times pct / 100 (whole pixels at steps of 25), the
+   glyphs of the size that fills them, the baseline 12 times pct / 100 ---- *)
+
+let ui_size pct = Gfx.sc pct default_size
+
+let scaled_text pct g x y s colour bold max =
+  let c = cells (ui_size pct) in
+  draw_cells ~bold ~max ~base:(Gfx.sc pct baseline) ~cw:(Gfx.char_w * pct / 100) c g x y s colour
+
+(* labels' glyphs at a size: a cache for each (bold, size) *)
+let sized : (bool * int, (int, glyph) Hashtbl.t) Hashtbl.t = Hashtbl.create 4
+
+let scaled_label pct g x y s colour bold max_w =
+  match sans_of bold with
+  | None -> Gfx.char_w * scaled_text pct g x y s colour bold (max_w / Gfx.char_w)
+  | Some fc ->
+    let size = ui_size pct in
+    let cache = match Hashtbl.find_opt sized (bold, size) with
+      | Some c -> c
+      | None -> let c = Hashtbl.create 128 in Hashtbl.replace sized (bold, size) c; c in
+    let ps, _ = pens ~size fc (code_points s) in
+    let limit = float (Gfx.sc pct max_w) +. 0.5 in
+    let ps = List.filter (fun (_, _, e) -> e <= limit) ps in
+    let cps = List.map (fun (cp, _, _) -> cp) ps in
+    if not (List.for_all (Hashtbl.mem cache) cps) then
+      (try Mutex.protect lock (fun () -> fetch_at fc ~size ~cache cps) with _ -> ());
+    let base = Gfx.sc pct baseline in
+    List.iter (fun (cp, p0, _) ->
+        let gx = x + int_of_float (Float.round p0) in
+        match Hashtbl.find_opt cache cp with
+        | Some (Glyph { left; top; mask }) ->
+          if mask.Gfx.mask_width > 0 then Gfx.draw_mask_unscaled g (gx + left) (y + base - top) mask colour
+        | Some Missing | None -> ())
+      ps;
+    (match List.rev ps with
+     | (_, _, e) :: _ -> int_of_float (Float.ceil (e *. 100. /. float pct))
+     | [] -> 0)
+
+let () =
+  Gfx.scaled_text_hook := Some scaled_text;
+  Gfx.scaled_label_hook := Some scaled_label

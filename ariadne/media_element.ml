@@ -13,6 +13,10 @@
    ring this side shares with it (Media.vring: a Gfx buffer at the size
    of the element's box); the window blits the one shown (video_ring). *)
 
+(* Gfx's primitives as before the scale (mynos-69ff): Ariadne asks for none,
+   and its pages draw much *)
+module Gfx = struct include Gfx include Gfx.Raw end
+
 type res = {
   m : Mutex.t;
   cv : Condition.t;

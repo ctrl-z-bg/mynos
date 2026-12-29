@@ -88,7 +88,7 @@ let () =
   (match List.tl (Array.to_list Sys.argv) with
    | f :: _ -> load st f
    | [] -> ());
-  Gui.run ~title:"View" ~resizable:(400, 300) width height st (fun ui st ->
+  Gui.run ~scale:false ~title:"View" ~resizable:(400, 300) width height st (fun ui st ->
       (* resizable: the size as it is now *)
       let width = Gui.width ui and height = Gui.height ui in
       let g = ui.Gui.g in

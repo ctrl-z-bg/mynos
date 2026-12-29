@@ -32,6 +32,8 @@ val default_size : int
 val cells : int -> cells
 (** The cells at this size (6 to 96 pixels to the em), made once. *)
 
-val draw_cells : ?bold:bool -> ?max:int -> cells -> Gfx.t -> int -> int -> string -> int -> int
+val draw_cells : ?bold:bool -> ?max:int -> ?base:int -> ?cw:int -> cells -> Gfx.t -> int -> int -> string -> int -> int
 (** [draw_cells c g x y s colour]: as {!Gfx.text} (no tabs expanded), in
-    [c]'s cells: the cells written. *)
+    [c]'s cells: the cells written. [base], [cw]: another baseline (from
+    the cell's top) and cell width than [c]'s (a program's window at a
+    scale, mynos-69ff). *)

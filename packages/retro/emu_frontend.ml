@@ -782,7 +782,7 @@ module Make (M : MACHINE) = struct
                         with Failure m -> say m)) ])) (M.drives st.m))
       @ [ "-", ignore;
           "Reset", (fun () -> M.reset st.m; if not M.reset_keeps_loaded then st.loaded <- ""; say "reset") ] in
-    Gui.run ~title ~tick:(1. /. !rate) ~back:layered width (bar + pic_h + 24) ()
+    Gui.run ~scale:false ~title ~tick:(1. /. !rate) ~back:layered width (bar + pic_h + 24) ()
       (fun ui () ->
          let now = Mynos.uptime () in
          if layered && not !rs_tried then begin

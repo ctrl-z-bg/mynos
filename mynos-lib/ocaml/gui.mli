@@ -215,7 +215,7 @@ val buffers_hook : (Display.window -> Gfx.t array option) ref
     Display_buffers when a program links it (the system's programs). *)
 
 val run : ?title:string -> ?tick:float -> ?settle:float -> ?clear:bool -> ?resizable:int * int -> ?unsaved:(unit -> bool) ->
-  ?back:bool -> ?direct:bool -> int -> int -> 'a -> (ui -> 'a -> 'a) -> unit
+  ?back:bool -> ?direct:bool -> ?scale:bool -> int -> int -> 'a -> (ui -> 'a -> 'a) -> unit
 (** [run width height state frame]: a window, drawn by [frame] at every
     event (and every [tick] seconds, if given), until it is closed (its
     close box, or [frame] raising {!Quit}). Outside the graphical session
@@ -239,7 +239,15 @@ val run : ?title:string -> ?tick:float -> ?settle:float -> ?clear:bool -> ?resiz
     whole ([~clear]); with [~back:true], only what changed is shown and
     kept in both buffers, as [~back] keeps its own (see {!present_hook}).
     Without the buffers (Display_buffers not linked, an older displayd),
-    as without it. *)
+    as without it.
+
+    The window is drawn at the user's scale ({!Guiscale}, mynos-69ff): the
+    program's sizes, its drawing and the pointer are in its own pixels,
+    each [pct / 100] of the window's ({!Gfx.scale_of}); a change of the
+    setting is followed when the window gets the focus (made again at the
+    new scale, its frame drawn). [~scale:false]: none, for a program
+    that draws into [ui.g]'s pixels itself (an emulator, a canvas, a web
+    page). *)
 
 val unchanged : ((int * int * int * int) * (int * int * int * int) list) option ref
 (** Set by [frame] ([run ~back:true]): [Some (r, parts)], in rectangle
@@ -330,6 +338,10 @@ val next_event : (timeout:float -> Display.window -> Display.event) ref
     program may put its own in its place, one that its other threads cut
     short, answering [Display.Tick]: a frame when they have something to
     show, not at the next tick (Ariadne's pages). *)
+
+val follow_scale : unit -> unit
+(** The scale's setting ({!Guiscale}) read again at the next frame, the
+    window made again if it changed (Settings, which changes it). *)
 
 val width : ui -> int
 val height : ui -> int

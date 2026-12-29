@@ -5380,7 +5380,7 @@ let () =
      not: mynos-dchy.38); ~settle: with nothing new to show, the ticks
      spaced out to a quarter of a second (an event or a change brings the
      0.05 back at once) *)
-  Gui.run ~title:"Euterpe" ~tick:0.05 ~settle:0.25 ~back:true ~resizable:(min 960 win_w, min 640 win_h) ~unsaved:(fun () -> project st != st.saved && (project st).tracks <> [])
+  Gui.run ~scale:false ~title:"Euterpe" ~tick:0.05 ~settle:0.25 ~back:true ~resizable:(min 960 win_w, min 640 win_h) ~unsaved:(fun () -> project st != st.saved && (project st).tracks <> [])
     win_w win_h st (fun ui st ->
       gesture_begin ui st;                    (* (before anything the press moves) *)
       (* (the mixer's edge dragged: its press is no widget's, the strips

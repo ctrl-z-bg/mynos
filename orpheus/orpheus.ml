@@ -303,5 +303,5 @@ let () =
          load_folder st "/usr/local/pkg/orpheus/samples"
      | _ -> prerr_endline "usage: orpheus [FILE | FOLDER] | orpheus --check FILE"; exit 2);
     if far then Gui.frame_hook := Some (fun _ _ shown -> Media.vrings_seen shown);
-    Gui.run ~title:"Orpheus" ~tick:0.25 ~resizable:(460, 260) width height st frame;
+    Gui.run ~scale:false ~title:"Orpheus" ~tick:0.25 ~resizable:(460, 260) width height st frame;
     Player.close p

@@ -565,7 +565,7 @@ let window ~save:keep =
     quick := q; st.queue <- all; st.results <- []; st.previous <- last_values ();
     st.running <- true; st.saved <- false in
   let (cx, cy, cw, ch) = canvas in
-  Gui.run ~title:"Benchmark" ~tick:0.05 win_w win_h ()
+  Gui.run ~scale:false ~title:"Benchmark" ~tick:0.05 win_w win_h ()
     (fun ui () ->
        List.iter (function "\027" -> raise Gui.Quit | _ -> ()) ui.Gui.keys;
        let g = ui.Gui.g in
