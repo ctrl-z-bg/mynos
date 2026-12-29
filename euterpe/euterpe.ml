@@ -961,6 +961,13 @@ let open_fx_menu (ui : Gui.ui) st where =
 
 (* a chain's inserts in a strip: as many as [rows] (past them, a row that
    says how many more and shows the next), then + FX *)
+(* a strip's FX button (the owner's, 2026-12-29): green while an effect of
+   its chain is heard (not bypassed, the chain not off), grey else; it opens
+   the chain's window *)
+let fx_button ui st x y w h where (l : insert list) off =
+  let live = not off && List.exists (fun e -> not e.bypass) l in
+  if button ~on:live ~on_colour:c_solo ui x y w h "FX" then !open_chain_r where None
+
 let draw_inserts ?(in_window = false) ?(first = 0) ui st x y w rows where (l : insert list) =
   let g = ui.Gui.g in
   (* (rows: a strip's 16 pixels; a chain window's 26, to take and drag) *)
@@ -2138,9 +2145,8 @@ let draw_mixer ui st =
         Hashtbl.replace st.strip_levels tr.tid (l *. 0.85, r *. 0.85);
         let dt = if d <= -60. then "-inf" else Printf.sprintf "%+.1f" d in
         text ~c:c_dim g (x + 41) (y + 64) dt;
-        (* its effects: + FX, or how many (its first's panel opened) *)
-        let fl = if tr.fx = [] then "FX" else Printf.sprintf "%d FX" (List.length tr.fx) in
-        if button ui (x + strip_w - 40) (y + 49) 34 16 fl then !open_chain_r (Some tr.tid) None;
+        (* its effects: FX, green while one is heard; its chain's window *)
+        fx_button ui st (x + strip_w - 40) (y + 49) 34 16 (Some tr.tid) tr.fx tr.fx_off;
         if auto_vol <> None then text ~bold:true ~c:c_auto g (x + strip_w - 14) (y + 9) "A"
       end
       else if i >= !mix_first && x + strip_w < 6 + room then begin
@@ -2165,7 +2171,7 @@ let draw_mixer ui st =
         let tr = { tr with pan = pan_now } in
         let pan_text = if Float.abs tr.pan < 0.01 then "C" else if tr.pan < 0. then Printf.sprintf "L%d" (int_of_float (-. tr.pan *. 100.)) else Printf.sprintf "R%d" (int_of_float (tr.pan *. 100.)) in
         text ~c:c_dim g (x + (strip_w - Gfx.label_width pan_text) / 2) (y + 70) pan_text;
-        draw_inserts ui st (x + 4) (y + 82) (strip_w - 8) 2 (Some tr.tid) tr.fx;
+        fx_button ui st (x + 4) (y + 82) (strip_w - 8) 18 (Some tr.tid) tr.fx tr.fx_off;
         let fy = y + 150 in
         let fh = !mixer_h_r - 34 - (fy - y) in
         let d = match auto_vol with Some a -> Float.max (-60.) (value_at a.points st.playhead) | None -> Float.max (-60.) (db_of tr.volume) in
@@ -2252,7 +2258,7 @@ let draw_mixer ui st =
   text ~c:c_dim g lx (ly + 118) "True peak";
   num ~c:(if tp > -1. then c_meter_clip else c_text) (ly + 118) tp;
   text ~c:c_dim g lx (ly + 146) "Effects";
-  draw_inserts ui st lx (ly + 166) 136 (max 1 (min 4 ((y + !mixer_h_r - 10 - (ly + 166)) / 16))) None p.master_fx;
+  fx_button ui st lx (ly + 166) 136 18 None p.master_fx p.master_fx_off;
   end;
   draw_fx_panel ui st (6 + min fits (n - !mix_first) * per + 4) (if master_shown then x - 8 else w - 8)
   end
