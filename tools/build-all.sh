@@ -78,6 +78,7 @@
 #   services/rtc/rtcd                calls (WebRTC): ICE, DTLS-SRTP, Opus
 #   screenshot/screenshot.byte       the graphical session's screen into a PNG
 #   displayinfo/displayinfo.byte     how the display shows things: hardware or displayd, and why
+#   hwsupport/hwsupport.byte         which of this machine's hardware MyNOS supports (and hardware.byte, its window)
 #   vncd/vncd.byte                   the screen over VNC (RFB), for ssh -L
 set -eu
 
@@ -193,6 +194,8 @@ make -C usb
 make -C mounts
 make -C screenshot
 make -C displayinfo
+make -C hwsupport
+make -C tests/hwsupport
 make -C vncd
 make -C services/llm
 make -C services/approvals

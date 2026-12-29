@@ -17,8 +17,9 @@
      (~/.screensaver, as screensaver X Y), or off.
    - The display's backend: its switch files in ~, each with
      what it does, at the next session's start.
-   - The others: Wi-Fi and Services, their windows; the sound, in the top
-     bar. *)
+   - The others: Wi-Fi, Services and Hardware (hwsupport's report:
+     which of this machine's devices MyNOS supports), their windows; the
+     sound, in the top bar. *)
 
 let display_file = Users.home () ^ "/.display"
 let saver_file = Users.home () ^ "/.screensaver"
@@ -245,7 +246,8 @@ let () =
       section "Elsewhere";
       if Gui.button ~h:24 ui 16 !y 110 "Wi-Fi" then Gui.spawn "/bin/wifi_window.byte";
       if Gui.button ~h:24 ui 134 !y 110 "Services" then Gui.spawn "/bin/services.byte";
-      Gui.label ~colour:Gui.muted ui 256 (!y + 4) "The sound: the speaker in the top bar";
+      if Gui.button ~h:24 ui 252 !y 110 "Hardware" then Gui.spawn "/bin/hardware.byte";
+      Gui.label ~colour:Gui.muted ui 374 (!y + 4) "The sound: in the top bar";
       y := !y + 36;
       if st.message <> "" then ignore (Gui.paragraph ~colour:Gui.accent ui 12 !y (w - 24) st.message);
       ())

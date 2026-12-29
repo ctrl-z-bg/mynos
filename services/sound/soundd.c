@@ -232,6 +232,8 @@ static int lag = 2;                  /* buffers mixed, the one the card plays th
 static long half_began;              /* when the card began the half it plays (ms) */
 static int nocard;                   /* no card of our own: sinks only (USB) */
 static char card_name[32];           /* the card's, in sound/1's devices */
+static char card_what[160];          /* what was set up, as the log says it (sound/1's card) */
+static int card_hda;                 /* the card a PC's HD Audio: its codec driven, hda_codecs's last */
 /* the input and output preferred (sound.md's 10), by name: the card's, or
    a USB device's; "": the last offered, as before. Not there: the same */
 static char pref_in[32], pref_out[32];
@@ -1323,6 +1325,11 @@ static const wire_request_doc requests[] = {
     "The input and the output preferred, by name (devices's; \"\": the last offered, as "
     "before; one not there: the same): the output followed at once, the input from the "
     "next recording or duplex stream." },
+  { 1, "card", "U", "(name:S,what:S,codecs:L<(vendor:I,device:I,driven:B)>)",
+    "The card: its name (devices's), what was set up on it as the log says it (\"HD Audio, "
+    "codec 10ec:0269: speaker 14 (DAC 02)\"), and an HD Audio controller's codecs that were "
+    "asked, their vendor and device (0x10ec, 0x0269), and whether it is the one driven "
+    "(hwsupport)." },
 };
 
 static void describe(int ch)
@@ -2004,6 +2011,24 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     reply_unit(ch);
     break;
   }
+  case 28: {                                       /* card (hwsupport) */
+    wire_writer o;
+    unsigned int codecs[8];
+    int n = hda_codecs(codecs, 8), j;
+    END();
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_cstring(&o, nocard ? "" : card_name);
+    wire_put_cstring(&o, card_what);
+    wire_put_int(&o, n);
+    for (j = 0; j < n; j++) {
+      wire_put_int(&o, codecs[j] >> 16);
+      wire_put_int(&o, codecs[j] & 0xFFFF);
+      wire_put_bool(&o, card_hda && j == n - 1);
+    }
+    send_reply(ch, &o);
+    break;
+  }
   default:
     reply_error(ch, "unknown request");
   }
@@ -2071,6 +2096,7 @@ int main(void)
   case 1:
     hdmi = 1;
     snprintf(card_name, sizeof card_name, "HD Audio");
+    card_hda = 1;
     pthread_create(&t, NULL, buffer_thread, (void *)&hda_out);
     goto serve;
   case -1:
@@ -2111,6 +2137,7 @@ serve:
     mynos_log("soundd: cannot register (%d)\n", port);
     return 1;
   }
+  snprintf(card_what, sizeof card_what, "%s", what);
   mynos_log("soundd: %s, %d Hz stereo, service %s\n", what, RATE, SERVICE);
   if (nocard) out_start();
 
