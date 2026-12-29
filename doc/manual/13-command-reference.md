@@ -893,6 +893,55 @@ example.com has address 104.20.23.154
 
 ---
 
+### HWSUPPORT
+
+**Purpose** Says which of this machine's hardware MyNOS supports, partly
+supports, or does not, and whether each driver runs.
+
+**Syntax** `hwsupport [--all] [--pci FILE] [--table FILE] [--check]`
+
+**Type** Program (`/bin/hwsupport.byte`).
+
+**Description** `hwsupport` lists the machine's devices, grouped by kind
+(display, network, Wi-Fi, storage, sound, USB, input, power, other): the
+PCI functions (the list `hwinfo` writes at boot in `/tmp/hwinfo/pci.txt`),
+the USB devices (`usbd`'s), the HD Audio codecs (`soundd`'s), the ACPI
+parts (battery, lid, buttons, the embedded controller: `acpid`'s). Each is
+looked up in MyNOS's table, `/share/hwsupport.txt`: *supported*,
+*partial* (what works and what is missing, with the issues that plan the
+rest), *unsupported* (no driver), or *unsupported (not in the table)*: a
+device MyNOS does not know, its ids and class shown to report it. A
+device's driver is said running this boot or not, and why not (`service
+log NAME` tells more). Each kind ends with what its services say: the
+display's backend and mode, the network's interfaces, the disks. The first
+line counts them.
+
+`--all` shows the bridges and the other parts that need no driver too,
+hidden otherwise. `--pci FILE` classifies another list of PCI functions,
+a `pci.txt` from a stick's `/var/hwinfo` (another machine's), and only
+those. `--table FILE` uses another table; `--check` says its faults.
+Settings' **Hardware** button shows the same in a window.
+
+**Example**
+
+```
+mynos:/home/user$ hwsupport
+hwsupport: 9 supported, 3 partial, 2 unsupported (1 not in the table); 5 internal not shown (hwsupport --all)
+
+network
+  pci 00:03.0   1af4:1000  supported: Virtio network card
+      netd: 32 receive and 16 send buffers, its interrupt; no checksum offload
+      driver: netd running
+  pci 00:05.0   8086:100e  unsupported: Intel 82540EM Gigabit (e1000)
+      no e1000 driver: netd drives virtio, the RTL8111/8168 and RTL810x, an NE2000 (QEMU: virtio-net-pci)
+  * eth0: the card virtio, up
+...
+```
+
+**See also** SERVICE, USB, DISPLAYINFO.
+
+---
+
 ### IFCONFIG
 
 **Purpose** Shows the network's configuration.

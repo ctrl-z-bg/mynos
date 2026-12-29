@@ -20,9 +20,14 @@
                64 KB: the kernel's)
     round.txt  hwround's lines ("round: ..."), all of them since boot
 
-  Without /var/hwinfo it does nothing: write the folder on a stick to
-  have its machine described. Run again: hwinfo DIR (a driver's
+  Without /var/hwinfo it does nothing more: write the folder on a stick
+  to have its machine described. Run again: hwinfo DIR (a driver's
   privilege only: from init).
+
+  At every boot, first, the PCI functions in /tmp/hwinfo/pci.txt
+  (mynos-ypwd), the same lines as pci.txt's: what hwsupport reads (which
+  of this machine's hardware MyNOS supports), as a program without the io
+  privilege cannot read the PCI's configuration itself.
 */
 
 #include <stdio.h>
@@ -46,10 +51,9 @@ static FILE * out(const char * name)
   return fopen(path, "w");
 }
 
-static void pci(void)
+static void pci_into(FILE * f, int quiet)
 {
 #if defined __x86_64__ || defined __i386__        /* (a PC's port I/O: call 103) */
-  FILE * f = out("pci.txt");
   int bus, dev, fn, n = 0;
   if (!f) return;
   fprintf(f, "# bus:dev.fn vendor:device class.subclass.progif subsys irq-line pin BAR0 BAR1\n");
@@ -70,7 +74,23 @@ static void pci(void)
         if (fn == 0 && !(hdr & 0x80)) break;        /* not multi-function */
       }
   fclose(f);
-  printf("hwinfo: %d PCI functions\n", n);
+  if (!quiet) printf("hwinfo: %d PCI functions\n", n);
+#else
+  if (f) fclose(f);
+  (void)quiet;
+#endif
+}
+
+static void pci(void) { pci_into(out("pci.txt"), 0); }
+
+/* this boot's PCI functions for hwsupport, in /tmp/hwinfo/pci.txt (whole
+   or not there: written beside it, then renamed) */
+static void pci_now(void)
+{
+#if defined __x86_64__ || defined __i386__
+  mkdir("/tmp/hwinfo", 0755);
+  pci_into(fopen("/tmp/hwinfo/pci.new", "w"), 1);
+  rename("/tmp/hwinfo/pci.new", "/tmp/hwinfo/pci.txt");
 #endif
 }
 
@@ -509,6 +529,7 @@ int main(int argc, char ** argv)
   struct stat st;
   int i;
   if (argc > 1) dir = argv[1];
+  if (argc == 1) pci_now();
   /* /home/user comes some seconds after boot (a USB stick): waited for, a
      minute at most; there without the folder, nothing asked */
   for (i = 0; i < 60 && argc == 1 && (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)); i++) {

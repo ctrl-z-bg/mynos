@@ -6067,3 +6067,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-29** — pkgsrc's Python is 3.13.15nb1: `sys.platform` is `linux`, not `linux2` (mynos-7wqy.53; `ports/pkgsrc/pkgsrc.patch`).
   Installed from the public index and upgraded with `pkg upgrade` on MyNOS (FAT); its modules tried before and after, the same.
   Still missing in libmynos, found by it: `clock_getres` (so `asyncio` does not start) and `sem_open`'s `/dev/shm` (`multiprocessing.Pool`).
+- **2026-12-29** — `hwsupport` (mynos-ypwd; doc/decisions/hwsupport.md): which of this machine's hardware MyNOS supports,
+  partly or not, by kind, each driver running this boot or not; the Hardware window from Settings. Its table,
+  `system/hwsupport.txt` (`/share/hwsupport.txt`, about 190 lines): **a new driver changes its lines there in the same
+  change**. hwinfo writes `/tmp/hwinfo/pci.txt` at every boot; sound/1's `card` (the codecs) and acpi/1's `parts` are new.
