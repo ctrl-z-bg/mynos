@@ -3980,8 +3980,9 @@ s7_packages() {
     # H.264 through it in I420, each picture compared with openh264's in
     # NV12 (MEDIATOOL_CHECK), then its failure mid-stream taken over by
     # openh264 with the packets since the key frame: an error, then no
-    # answer (2 s); each vdectest ends with its session (or in 5 s)
-    shcmd '/home/user/vdectest --once --for 30 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/vdectest --once --for 30 --nv12 & sleep 1; MEDIATOOL_CHECK=1 /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/vdectest --once --for 30 --fail-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/vdectest --once --for 30 --hang-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 6' 120
+    # answer (2 s); each vdectest ends with its session (or in 5 s): 0.3 s
+    # after it, and the next waits a second, or finds the name decode/1 taken
+    shcmd '/home/user/vdectest --once --for 30 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --nv12 & sleep 1; MEDIATOOL_CHECK=1 /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --fail-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 1; /home/user/vdectest --once --for 30 --hang-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 6' 120
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
