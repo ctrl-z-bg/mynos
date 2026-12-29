@@ -8,8 +8,9 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe                      an empty project (File, Open audio)
     euterpe gig.wav ...          those files, a track each
     euterpe song.eut             a project saved before
+    euterpe --plugins            the plugins found (and what failed), no window
 
-## What it does (version 0.5.3)
+## What it does (version 0.5.4)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
@@ -44,6 +45,20 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   fader, meter, its effects, its sends), buses, and the master (fader,
   its effects, peak, true peak, momentary, short-term and integrated
   LUFS as EBU R 128 measures them).
+- **Tracks and clips by the mouse:** a click on a track's header
+  chooses it (Shift or Ctrl: several), a chosen track's name clicked
+  again renames it; dragged up or down it moves (the mixer too); its
+  lower edge dragged sizes it. Its right-click menu: rename, duplicate,
+  split a stereo track into two mono ones, join two chosen into one
+  stereo track, remove. A clip's right-click menu (for all the chosen
+  clips, across tracks): normalize, gain, stretch, split, remove.
+- **Each channel's effects in a window of their own:** its FX button
+  opens the chain, in order (a dot bypasses one, a click shows its
+  settings beside the list, a drag moves it), Add effect opens the
+  picker (a window too). The picker says how many effects each format
+  has; plugins come after the built-in ones. `euterpe --plugins` lists
+  the plugins found and what failed; ~/.euterpe/scan.log says what the
+  last scan did (found ones are kept: the next start lists them at once).
 - **Effects** on tracks, buses and the master, heard as they are
   changed, rendered the same: a six-band EQ (its graph: a dot a band,
   dragged for frequency and gain, the wheel for Q, an analyser behind

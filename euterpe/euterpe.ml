@@ -908,34 +908,39 @@ let open_fx_menu (ui : Gui.ui) st where =
    says how many more and shows the next), then + FX *)
 let draw_inserts ?(in_window = false) ui st x y w rows where (l : insert list) =
   let g = ui.Gui.g in
+  (* (rows: a strip's 16 pixels; a chain window's 26, to take and drag) *)
+  let rh = if in_window then 26 else 16 in
+  let mid = (rh - 16) / 2 in
   let n = List.length l in
   let shown = if n <= rows then n else rows - 1 in
   List.iteri (fun i e ->
       if i < shown then begin
-        let yy = y + 16 * i in
+        let yy = y + rh * i in
         let on = st.sel_fx = Some e.eid in
         let off = e.bypass || (match where with Some tid -> (match find_track (project st) tid with Some t -> t.fx_off | None -> false)
                                                 | None -> (project st).master_fx_off) in
-        Gfx.fill g x yy w 15 (if on then c_clip_head else c_bg);
-        disc g (x + 6) (yy + 7) 3 (if off then 0x4A525C else c_solo);
-        Gfx.with_clip x yy (w - 4) 15 (fun () -> text ~c:(if off then c_dim else c_text) g (x + 13) (yy - 1) (Fx.name e.kind));
+        Gfx.fill g x yy w (rh - 1) (if on then c_clip_head else c_bg);
+        disc g (x + 6) (yy + rh / 2 - 1) (if in_window then 4 else 3) (if off then 0x4A525C else c_solo);
+        Gfx.with_clip x yy (w - 4) (rh - 1) (fun () -> text ~c:(if off then c_dim else c_text) g (x + 14) (yy - 1 + mid) (Fx.name e.kind));
         (* (its dot clicked: bypassed or back) *)
-        let dot = ui.clicked && Gui.hovered ui x yy 12 15 && (let px, py = ui.press in px >= x && px < x + 12 && py >= yy && py < yy + 15) in
+        let dot = ui.clicked && Gui.hovered ui x yy 12 (rh - 1) && (let px, py = ui.press in px >= x && px < x + 12 && py >= yy && py < yy + rh - 1) in
         if dot then edit st (fun p -> toggle_bypass p e.eid);
         (* what it takes away, a bar at the row's right (12 dB the most) *)
         (match Hashtbl.find_opt st.gr e.eid with
          | Some d when d > 0.1 && not e.bypass ->
            let bw = max 1 (int_of_float (Float.min 1. (d /. 12.) *. 30.)) in
-           Gfx.fill g (x + w - 2 - bw) (yy + 4) bw 7 c_auto
+           Gfx.fill g (x + w - 2 - bw) (yy + 4 + mid) bw 7 c_auto
          | _ -> ());
         (* a press on it: a click chooses it; dragged up or down, it moves in the chain *)
         let px, py = ui.press in
-        let here = px >= x && px < x + w && py >= yy && py < yy + 15 in
+        let here = px >= x && px < x + w && py >= yy && py < yy + rh - 1 in
         let moved = abs (ui.my - py) > 5 in
-        let k = max 0 (min (shown - 1) ((ui.my - y) / 16)) in
+        let k = max 0 (min (shown - 1) ((ui.my - y) / rh)) in
+        (* (dragged: where it goes, a line; the row itself faded) *)
         if here && moved && ui.buttons land 1 <> 0 then begin
-          Gfx.rect g x (y + 16 * k) w 15 c_auto;
-          Gfx.fill g x (if k > i then y + 16 * k + 14 else y + 16 * k) w 2 c_auto
+          Gfx.rect g x yy w (rh - 1) c_dim;
+          Gfx.fill g x (if k > i then y + rh * k + rh - 2 else y + rh * k - 1) w 3 c_play;
+          if in_window then st.status <- "Moving the effect: let go where it goes"
         end;
         if here && ui.clicked && not dot then begin
           if moved then (if k <> i then edit st (fun p -> move_effect p e.eid k))
@@ -945,18 +950,18 @@ let draw_inserts ?(in_window = false) ui st x y w rows where (l : insert list) =
       end)
     l;
   if n > shown then begin
-    let yy = y + 16 * shown in
+    let yy = y + rh * shown in
     let label = Printf.sprintf "+ %d more" (n - shown) in
-    Gfx.fill g x yy w 15 c_bg;
-    text ~c:c_dim g (x + 4) (yy - 1) label;
+    Gfx.fill g x yy w (rh - 1) c_bg;
+    text ~c:c_dim g (x + 4) (yy - 1 + mid) label;
     (* (a click: the first not shown, and the panel's chain shows them all) *)
-    if ui.clicked && Gui.hovered ui x yy w 15 then
+    if ui.clicked && Gui.hovered ui x yy w (rh - 1) then
       (match List.nth_opt l shown with
        | Some e -> if in_window then st.sel_fx <- Some e.eid else !open_chain_r where (Some e.eid)
        | None -> ())
   end;
   (* (a strip's: its chain's window; in that window, Add effect is above) *)
-  let yy = y + 16 * (if n > shown then shown + 1 else shown) in
+  let yy = y + rh * (if n > shown then shown + 1 else shown) in
   if not in_window && button ui x yy w 16 "FX" then !open_chain_r where None
 
 (* a setting's slider: log or linear over its range *)
@@ -4461,7 +4466,11 @@ let draw_picker ui st =
     text ~c:c_dim g (x + 14) (y + 39) "Search";
     if q <> pk.q then (pk.q <- q; pk.psel <- 0; pk.ptop <- 0);
     let changed v f = if v <> f then (pk.psel <- 0; pk.ptop <- 0) in
-    let v = chips ui (x + 14) (y + 66) "Format" [ ("Built-in", "Built-in"); ("Chain", "Chains"); ("CLAP", "CLAP"); ("LV2", "LV2"); ("VST3", "VST3") ] pk.f_format in
+    (* (each format with how many it has: plugins come after the built-in
+       effects and the chains, past the first page) *)
+    let count f = List.length (List.filter (fun p -> p.pformat = f) all) in
+    let fchip f label = (f, match count f with 0 -> label | n -> Printf.sprintf "%s %d" label n) in
+    let v = chips ui (x + 14) (y + 66) "Format" [ fchip "Built-in" "Built-in"; fchip "Chain" "Chains"; fchip "CLAP" "CLAP"; fchip "LV2" "LV2"; fchip "VST3" "VST3" ] pk.f_format in
     changed v pk.f_format; pk.f_format <- v;
     let v = chips ui (x + 14) (y + 92) "Kind"
         (List.map (fun c -> (c, c)) [ "EQ"; "Dynamics"; "Reverb"; "Delay"; "Modulation"; "Distortion/Amp"; "Utility"; "Other" ]) pk.f_cat in
@@ -4997,7 +5006,7 @@ let draw_chain_window st where w (ui : Gui.ui) =
     let main_sel = st.sel_fx in
     st.sel_fx <- (match w.wsel with Some e when List.exists (fun i -> i.eid = e) chain -> Some e | _ -> None);
     Gfx.fill g 8 38 224 (wh - 46) c_panel;
-    draw_inserts ~in_window:true ui st 12 42 216 (max 1 ((wh - 56) / 16)) where chain;
+    draw_inserts ~in_window:true ui st 12 42 216 (max 1 ((wh - 56) / 26)) where chain;
     (match st.sel_fx with
      | Some _ ->
        panel_box := Some (36, wh - 42);
@@ -5037,8 +5046,21 @@ let chain_windows st =
 let fit ui st =
   st.zoom <- float (max 1 (length (project st))) /. float (max 100 (Gui.width ui - header_w - 20)); st.first <- 0
 
+(* euterpe --plugins: the plugin scan without a window, what it found and
+   what failed, one a line (the folders it looked in first) *)
+let list_plugins () =
+  List.iter (fun d -> Printf.printf "looking in %s%s\n" d (if Sys.file_exists d then "" else " (none)")) (Clap.plugin_dirs ());
+  let t0 = Unix.gettimeofday () in
+  Clap.scan ();
+  List.iter (fun (e : Clap.entry) -> Printf.printf "found  %s  (%s, %s, %d > %d)  %s\n" e.name e.format e.category e.ins e.outs e.key)
+    (Clap.plugins ());
+  List.iter (fun f -> Printf.printf "failed %s\n" f) (Clap.take_failures ());
+  Printf.printf "%d plugins in %.1f s\n" (List.length (Clap.plugins ())) (Unix.gettimeofday () -. t0);
+  exit 0
+
 let () =
   let args = List.tl (Array.to_list Sys.argv) in
+  if args = [ "--plugins" ] then list_plugins ();
   let p, sources = if args = [ "--demo" ] then demo () else (empty 48000, Hashtbl.create 8) in
   let st = { hist = start p; sources; zoom = 1.; first = 0; sel = None; sel_tracks = []; selecting = None;
              playhead = 0; playing = None; play_from = 0; status = (if args = [ "--demo" ] then "demo: no sound" else "");

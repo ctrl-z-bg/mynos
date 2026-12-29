@@ -335,9 +335,17 @@ let scan () =
         Atomic.incr progress;
         go () in
     go () in
+  let t0 = Unix.gettimeofday () in
   let ts = List.init (min 4 (max 1 (List.length todo))) (fun _ -> Thread.create worker ()) in
   List.iter Thread.join ts;
-  if todo <> [] || Hashtbl.length old <> Hashtbl.length fresh then write_cache fresh
+  if todo <> [] || Hashtbl.length old <> Hashtbl.length fresh then write_cache fresh;
+  (* (what it did, for who wonders why a plugin is missing: ~/.euterpe/scan.log) *)
+  (try Out_channel.with_open_bin (Source.home ^ "/.euterpe/scan.log") (fun oc ->
+       Printf.fprintf oc "%d plugin files: %d known, %d asked in %.1f s; %d plugins\n" (List.length files)
+         (List.length files - List.length todo) (List.length todo) (Unix.gettimeofday () -. t0)
+         (Mutex.protect found_lock (fun () -> List.length !found));
+       List.iter (fun f -> Printf.fprintf oc "failed: %s\n" f) (Mutex.protect failures_lock (fun () -> List.rev !failures)))
+   with Sys_error _ -> ())
 
 let plugins () = Mutex.protect found_lock (fun () -> !found)
 
