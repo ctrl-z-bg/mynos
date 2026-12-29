@@ -131,7 +131,10 @@ for spec in "$@"; do
             [ "$p" != "$rest" ] && a=$(echo "${rest#*:}" | tr , ' ')
             [ "$(elf_arch "$d/$p")" = "$ARCH" ] ||
                 { echo "pkg-build-native: $NAME: $p is not an ELF for $ARCH" >&2; exit 1; }
-            [ -z "$marker" ] || grep -qaF "$marker" "$d/$p" ||
+            # (a shared program takes libmynos, and with it the generation's
+            # ways, from the system's libc.mynos.2.so at each start: the
+            # mark is there, not in it; gcc, Wine)
+            [ -z "$marker" ] || grep -qaF "$marker" "$d/$p" || grep -qaF /lib/libc.mynos.2.so "$d/$p" ||
                 { echo "pkg-build-native: $NAME: $p ($ARCH) was not built for MyNOS $generation (no \"$marker\" in it): build it again" >&2; exit 1; }
             sc=false
             case " $SCRIPT_COMMANDS " in *" $c "*) sc=true ;; esac
