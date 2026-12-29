@@ -21,4 +21,10 @@ print("try-threads", len(r))
 print("try-sub", subprocess.run([sys.executable, "-c", "print(\"from-a-child\")"], capture_output=True, text=True).stdout.strip())
 d = dbm.ndbm.open("/tmp/try-ndbm", "c"); d[b"k"] = b"v"; d.close()
 print("try-ndbm", dbm.ndbm.open("/tmp/try-ndbm", "r")[b"k"].decode())
+import asyncio, shutil
+open("/tmp/try-a", "w").write("copied"); shutil.copy2("/tmp/try-a", "/tmp/try-b"); print("try-copy2", open("/tmp/try-b").read())
+async def child():
+    p = await asyncio.create_subprocess_exec(sys.executable, "-c", "print(5)", stdout=asyncio.subprocess.PIPE)
+    return (await p.communicate())[0].decode().strip()
+print("try-asyncio", asyncio.run(asyncio.wait_for(child(), 30)))
 print("try-time %.2f" % (time.time() - t0))

@@ -118,9 +118,15 @@ let generation = "2.1"
 (* what this system has beyond its generation's first: a package built with it
    asks for it (MIN_MYNOS), and a system of the same generation without it, whose
    version says only how many commits it has, refuses the package and keeps the
-   one it has. Raised when bytecode built here no longer starts there.
-   2.1.1: the users (mynos-t6ra: native 52, and the primitives over it) *)
-let level = "2.1.1"
+   one it has. Raised when bytecode built here no longer starts there, or when a
+   package cannot do without what is new here ("2.0.1+N" stops no system of 2.1:
+   at_least).
+   2.1.1: the users (mynos-t6ra: native 52, and the primitives over it)
+   2.1.2: what gcc, make and Perl need of libmynos and pkg (mynos-7wqy.49, .51):
+   ppoll's and pselect's masks, an empty path an error, packages' commands from
+   any program, dirfd, a library loaded beside other threads, a server at the
+   address it was bound to *)
+let level = "2.1.2"
 
 (* the index of its packages: index-1.0.json, index-2.0.json, index-2.1.json *)
 let index_name = "index-" ^ generation ^ ".json"

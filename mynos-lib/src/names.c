@@ -36,13 +36,53 @@
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
+#include <sys/xattr.h>
+#include <time.h>
 #include <utime.h>
 
 /* (the memory copied, not lent: a child may do more than POSIX lets it) */
 pid_t vfork(void)
 {
   return fork();
+}
+
+/* an orphan's parent is init, 1 (the kernel says 0: gone), as elsewhere */
+pid_t getppid(void)
+{
+  long p = syscall(SYS_getppid);
+  return p > 0 || getpid() == 1 ? (pid_t)p : 1;
+}
+
+/* extended attributes: no file system here has any, which is ENOTSUP. (musl's
+   ask the kernel, which has no such calls: ENOSYS, and Python's shutil.copy2,
+   which passes over ENOTSUP only, copied nothing: mynos-7wqy.55) */
+static int no_xattrs(int found) { if (found == 0) errno = ENOTSUP; return -1; }
+static int at_path(const char * p) { struct stat st; return stat(p, &st); }
+static int at_link(const char * p) { struct stat st; return lstat(p, &st); }
+static int at_fd(int fd) { struct stat st; return fstat(fd, &st); }
+ssize_t getxattr(const char * p, const char * n, void * v, size_t l) { return no_xattrs(at_path(p)); }
+ssize_t lgetxattr(const char * p, const char * n, void * v, size_t l) { return no_xattrs(at_link(p)); }
+ssize_t fgetxattr(int fd, const char * n, void * v, size_t l) { return no_xattrs(at_fd(fd)); }
+ssize_t listxattr(const char * p, char * b, size_t l) { return no_xattrs(at_path(p)); }
+ssize_t llistxattr(const char * p, char * b, size_t l) { return no_xattrs(at_link(p)); }
+ssize_t flistxattr(int fd, char * b, size_t l) { return no_xattrs(at_fd(fd)); }
+int setxattr(const char * p, const char * n, const void * v, size_t l, int f) { return no_xattrs(at_path(p)); }
+int lsetxattr(const char * p, const char * n, const void * v, size_t l, int f) { return no_xattrs(at_link(p)); }
+int fsetxattr(int fd, const char * n, const void * v, size_t l, int f) { return no_xattrs(at_fd(fd)); }
+int removexattr(const char * p, const char * n) { return no_xattrs(at_path(p)); }
+int lremovexattr(const char * p, const char * n) { return no_xattrs(at_link(p)); }
+int fremovexattr(int fd, const char * n) { return no_xattrs(at_fd(fd)); }
+
+/* each clock moves by the kernel's tick, a millisecond (time.c's PIT_FREQ);
+   the clocks clock_gettime has. (musl's asks the kernel, which has no such
+   call: Python's asyncio did not start, mynos-7wqy.54) */
+int clock_getres(clockid_t clock, struct timespec * res)
+{
+  if (clock < CLOCK_REALTIME || clock > CLOCK_BOOTTIME) { errno = EINVAL; return -1; }
+  if (res) { res->tv_sec = 0; res->tv_nsec = 1000000; }
+  return 0;
 }
 
 int remove(const char * path)

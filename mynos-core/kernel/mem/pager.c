@@ -160,13 +160,15 @@ static int pagerRegister(void) {
 
 /* npages of pid's linear space, from token on: the first page's number. how:
    MYNOS_PAGER_WRITE, MYNOS_PAGER_EXEC, and the page it must begin at, all of
-   it free (MYNOS_PAGER_AT: a library's segments), or anywhere */
+   it free, or all of it reserved, which becomes the region at once
+   (MYNOS_PAGER_AT: a library's segments. A range set free first was another
+   thread's by then: its malloc's, mynos-7wqy.51), or anywhere */
 static int pagerRegion(pid_t pid, uint32_t npages, uint32_t token, unsigned long how) {
   const int writable = (how & MYNOS_PAGER_WRITE) != 0;
   const int prot = RG_READ | (writable ? RG_WRITE : 0) | ((how & MYNOS_PAGER_EXEC) ? RG_EXEC : 0);
   const uint32_t flags = RG_MAPPED | (writable ? 0 : RG_NOWRITE), at = (uint32_t)(how >> 3);
   process_descriptor_t * p = proc(pid);
-  uint32_t first, i;
+  uint32_t first, i, had, states;
   if (pagerPid != CURRPID) return MYNOS_ERR_DENY;
   if (!p || !p->isAlive || p->pid != pid || npages == 0 ||
       token >= PAGER_TOKENS || npages > PAGER_TOKENS - token)
@@ -174,6 +176,8 @@ static int pagerRegion(pid_t pid, uint32_t npages, uint32_t token, unsigned long
   if (at) {
     if (at < (USER_AREA_START >> 12) || at >= (USER_AREA_END >> 12) ||
         npages > (USER_AREA_END >> 12) - at) return MYNOS_ERR_INVALID;
+    if (rg_covered(&p->regions, at, npages, &had, &states) && states == (1u << RG_RESERVED) &&
+        !(had & (RG_KERNEL | RG_MAPPED)) && rg_cut(&p->regions, at, npages) < 0) return MYNOS_ERR_FULL;
     if (rg_insert(&p->regions, at, npages, RG_COMMITTED, prot, flags) < 0) return MYNOS_ERR_BUSY;
     first = at;
   } else first = rg_alloc(&p->regions, npages, RG_COMMITTED, prot, flags);

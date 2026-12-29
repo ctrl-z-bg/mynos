@@ -6074,3 +6074,11 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   session, was at a quarter of its place since the zoom in quarters (mynos-69ff.4: one division left in
   whole factors). Corrected; a small window zoomed to the whole screen goes past 4x again (an emulator's
   on a large screen). tests/viewer follows the quarters.
+- **2026-12-29** — a server bound to 127.0.0.1 is reached from this machine only (mynos-v4my: from the network too, before):
+  net/1's `listen_at`, `udp_bind_at`. A library loaded by a thread no longer takes another thread's memory (mynos-94i8: a file
+  mapped with MAP_FIXED left its range free for a moment). And what Perl's own test suite, run in MyNOX, found in libmynos:
+  `dirfd`, `accept` of a client already gone, `ftruncate` on O_APPEND, `listen` on port 0, an orphan's parent (mynos-7wqy.51);
+  and `clock_getres`, without which Python's `asyncio` did not start (mynos-7wqy.54).
+- **2026-12-29** — Python's `shutil.copy2` and `asyncio`'s child processes work, the published python313's too (mynos-7wqy.55, .54):
+  extended attributes answer ENOTSUP, not ENOSYS; `ioctl(FIONBIO)` works on pipes and files. Still missing: `multiprocessing.Pool`
+  (named semaphores).

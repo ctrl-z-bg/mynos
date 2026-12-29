@@ -417,8 +417,8 @@ let () =
             && List.exists (fun (i : Net.iface) -> i.name = "eth0" && i.inet = "10.0.2.15" && i.up
                                                    && i.rx_packets > 0. && i.tx_packets > 0.) l
      | exception e -> print_endline (error e); false);
-  ok &&& check "tools: 34 requests of 2 services, as tools"
-    (List.length tools = 34
+  ok &&& check "tools: 36 requests of 2 services, as tools"
+    (List.length tools = 36
      && (Tools.find tools "net_ping").tool.Llm.schema
         = {|{"type":"object","properties":{"address":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["address","timeout_ms"]}|});
   ok &&& check "tools: net_config from JSON"
