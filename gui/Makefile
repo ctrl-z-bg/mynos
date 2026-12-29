@@ -30,8 +30,9 @@ screensaver.byte: labyrinth.ml screensaver.ml $(MYNOS)
 	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo -o $@ labyrinth.ml screensaver.ml
 
 # Files: what a file is, the work on files (tests/clipboard tests it)
-files.byte: kinds.ml fileops.ml files.ml $(MYNOS)
-	$(OCAMLC) -I +unix -noautolink mynos.cma unix.cma caps.cmo display_buffers.cmo -o $@ kinds.ml fileops.ml files.ml
+# its Network place: services/smb's client (smb.cma) and Netbrowse (mynos-iydl.7)
+files.byte: kinds.ml fileops.ml netplace.ml files.ml ../services/smb/smb.cma $(MYNOS)
+	$(OCAMLC) -I +unix -I ../services/smb -noautolink mynos.cma unix.cma ../services/smb/smb.cma caps.cmo display_buffers.cmo -o $@ kinds.ml fileops.ml netplace.ml files.ml
 
 # the Terminal, its terminal emulator apart (tests/vt tests it)
 terminal.byte: vt.ml termfont.ml terminal.ml $(MYNOS)

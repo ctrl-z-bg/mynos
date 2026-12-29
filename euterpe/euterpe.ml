@@ -135,7 +135,9 @@ type ir_picker = { ieid : int; mutable iq : string; mutable isel : int; mutable 
 
 (* ---- the export box's settings (kept from one opening to the next) ---- *)
 type export = {
-  mutable fmt : int;                 (* render_formats': 0 WAV, 1 MP3 *)
+  mutable fmt : int;                 (* render_formats': 0 WAV, 1 MP3, 2 FLAC, 3 Opus *)
+  mutable fdepth : int;              (* a FLAC's: render_fdepths' *)
+  mutable opusq : int;               (* an Opus's: render_opusq's *)
   mutable depth : int;               (* a WAV's: render_depths' *)
   mutable mp3q : int;                (* an MP3's: render_mp3q's *)
   mutable rate_i : int;              (* render_rates': 0 the project's *)
@@ -149,7 +151,9 @@ type export = {
 }
 
 (* the render box's choices (the owner's, 2026-12-29, mynos-dchy.64) *)
-let render_formats = [| ("WAV", "wav"); ("MP3", "mp3") |]
+let render_formats = [| ("WAV", "wav"); ("MP3", "mp3"); ("FLAC", "flac"); ("Opus", "opus") |]
+let render_fdepths = [| ("24 bits", Wav.Float32); ("16 bits, dithered", Wav.Pcm16) |]
+let render_opusq = [| ("64 kbps", 64); ("96 kbps", 96); ("128 kbps", 128); ("160 kbps", 160); ("192 kbps", 192); ("256 kbps", 256) |]
 let render_depths = [| ("24 bits", Wav.Pcm24); ("16 bits, dithered", Wav.Pcm16); ("32-bit float", Wav.Float32) |]
 let render_mp3q = [| ("best (VBR ~245 kbps)", Media.Variable 0); ("high (VBR ~190)", Media.Variable 2);
                      ("good (VBR ~165)", Media.Variable 4); ("320 kbps", Media.Constant 320); ("256 kbps", Media.Constant 256);
@@ -957,6 +961,17 @@ let open_fx_menu (ui : Gui.ui) st where =
 
 (* a chain's inserts in a strip: as many as [rows] (past them, a row that
    says how many more and shows the next), then + FX *)
+(* a strip's FX button (the owner's, 2026-12-29): green while an effect of
+   its chain is heard (not bypassed, the chain not off), grey else; it opens
+   the chain's window *)
+(* the chain window opened on its sends (a track's: to the returns; a
+   return's: who sends it), set where those windows are *)
+let open_sends_r : (int -> unit) ref = ref (fun _ -> ())
+
+let fx_button ui st x y w h where (l : insert list) off =
+  let live = not off && List.exists (fun e -> not e.bypass) l in
+  if button ~on:live ~on_colour:c_solo ui x y w h "FX" then !open_chain_r where None
+
 let draw_inserts ?(in_window = false) ?(first = 0) ui st x y w rows where (l : insert list) =
   let g = ui.Gui.g in
   (* (rows: a strip's 16 pixels; a chain window's 26, to take and drag) *)
@@ -2134,9 +2149,8 @@ let draw_mixer ui st =
         Hashtbl.replace st.strip_levels tr.tid (l *. 0.85, r *. 0.85);
         let dt = if d <= -60. then "-inf" else Printf.sprintf "%+.1f" d in
         text ~c:c_dim g (x + 41) (y + 64) dt;
-        (* its effects: + FX, or how many (its first's panel opened) *)
-        let fl = if tr.fx = [] then "FX" else Printf.sprintf "%d FX" (List.length tr.fx) in
-        if button ui (x + strip_w - 40) (y + 49) 34 16 fl then !open_chain_r (Some tr.tid) None;
+        (* its effects: FX, green while one is heard; its chain's window *)
+        fx_button ui st (x + strip_w - 40) (y + 49) 34 16 (Some tr.tid) tr.fx tr.fx_off;
         if auto_vol <> None then text ~bold:true ~c:c_auto g (x + strip_w - 14) (y + 9) "A"
       end
       else if i >= !mix_first && x + strip_w < 6 + room then begin
@@ -2161,7 +2175,12 @@ let draw_mixer ui st =
         let tr = { tr with pan = pan_now } in
         let pan_text = if Float.abs tr.pan < 0.01 then "C" else if tr.pan < 0. then Printf.sprintf "L%d" (int_of_float (-. tr.pan *. 100.)) else Printf.sprintf "R%d" (int_of_float (tr.pan *. 100.)) in
         text ~c:c_dim g (x + (strip_w - Gfx.label_width pan_text) / 2) (y + 70) pan_text;
-        draw_inserts ui st (x + 4) (y + 82) (strip_w - 8) 2 (Some tr.tid) tr.fx;
+        fx_button ui st (x + 4) (y + 82) (strip_w - 8) 18 (Some tr.tid) tr.fx tr.fx_off;
+        (* its sends (a return: what comes in): green while some are up *)
+        (let live = if tr.bus then List.exists (fun t -> List.exists (fun sd -> sd.to_bus = tr.tid && sd.level > 0.) t.sends) p.tracks
+           else List.exists (fun sd -> sd.level > 0.) tr.sends in
+         if button ~on:live ~on_colour:c_solo ui (x + 4) (y + 104) (strip_w - 8) 18 (if tr.bus then "In" else "Sends")
+         then !open_sends_r tr.tid);
         let fy = y + 150 in
         let fh = !mixer_h_r - 34 - (fy - y) in
         let d = match auto_vol with Some a -> Float.max (-60.) (value_at a.points st.playhead) | None -> Float.max (-60.) (db_of tr.volume) in
@@ -2248,7 +2267,7 @@ let draw_mixer ui st =
   text ~c:c_dim g lx (ly + 118) "True peak";
   num ~c:(if tp > -1. then c_meter_clip else c_text) (ly + 118) tp;
   text ~c:c_dim g lx (ly + 146) "Effects";
-  draw_inserts ui st lx (ly + 166) 136 (max 1 (min 4 ((y + !mixer_h_r - 10 - (ly + 166)) / 16))) None p.master_fx;
+  fx_button ui st lx (ly + 166) 136 18 None p.master_fx p.master_fx_off;
   end;
   draw_fx_panel ui st (6 + min fits (n - !mix_first) * per + 4) (if master_shown then x - 8 else w - 8)
   end
@@ -3648,18 +3667,26 @@ let find_songs st =
    window of it in memory, never the whole); [k] told how far *)
 let render_to ?(gain = 1.) ?(fmt = 0) ?(depth = Wav.Pcm24) ?(mp3q = Media.Variable 0) ?(rate = 0) ?(title = "") st ~name a b k =
   let p = project st and read = reader st in
-  let rate = if rate = 0 then p.rate else rate in
+  (* (Opus: 48 kHz, its only one) *)
+  let rate = if fmt = 3 then 48000 else if rate = 0 then p.rate else rate in
   let frames = b - a in
   let total = if rate = p.rate then frames else Resample.frames_out ~from_rate:p.rate ~to_rate:rate frames in
   let oc = Out_channel.open_bin name in
   Fun.protect ~finally:(fun () -> Out_channel.close oc) (fun () ->
-      let enc = if fmt = 1 then Some (Media.encoder ~format:"mp3" ~quality:mp3q ~tags:(if title = "" then [] else [ ("title", title) ])
-                                        ~sample:Media.F32 ~rate ~channels:2 oc) else None in
+      (* (mediad's encoders: MP3 at its quality; FLAC 24 bits from floats,
+         16 from dithered integers; Opus at a bit rate, mp3q's Constant) *)
+      let tags = if title = "" then [] else [ ("title", title) ] in
+      let enc = match fmt with
+        | 1 -> Some (Media.encoder ~format:"mp3" ~quality:mp3q ~tags ~sample:Media.F32 ~rate ~channels:2 oc)
+        | 2 -> Some (Media.encoder ~format:"flac" ~tags ~sample:(if depth = Wav.Pcm16 then Media.S16 else Media.F32) ~rate ~channels:2 oc)
+        | 3 -> Some (Media.encoder ~format:"opus" ~quality:mp3q ~tags ~sample:Media.F32 ~rate ~channels:2 oc)
+        | _ -> None in
       if enc = None then output_string oc (Wav.header ~depth ~channels:2 ~rate ~frames:total ());
       let dither () = Random.float 1. in
       let put (buf : float array) n =
         match enc with
-        | Some e -> Media.encode e (Wav.encode Wav.Float32 buf 0 (2 * n))
+        | Some e -> Media.encode e (if fmt = 2 && depth = Wav.Pcm16 then Wav.encode ~dither Wav.Pcm16 buf 0 (2 * n)
+                                   else Wav.encode Wav.Float32 buf 0 (2 * n))
         | None -> output_string oc (Wav.encode ~dither depth buf 0 (2 * n)) in
       let doneb = ref 0 in
       (try
@@ -3716,7 +3743,7 @@ let start_job st what work =
     st.job <- Some (what, prog, finished);
     (* (in a domain of its own where there are cores to spare: playing goes on beside it) *)
     Play.detach (fun () ->
-        (try work prog with e -> st.status <- what ^ ": " ^ Printexc.to_string e);
+        (try work prog with Failure m -> st.status <- what ^ ": " ^ m | e -> st.status <- what ^ ": " ^ Printexc.to_string e);
         finished := true)
 
 (* ---- tracks aligned (mynos-dchy.27): what a track alone sounds like (its
@@ -4061,8 +4088,14 @@ let export_with st =
                   let d = if tp +. d > -1. then (incr capped; -1. -. tp) else d in
                   gain_of_db d
                 end in
-            render_to ~gain ~fmt:ex.fmt ~depth:(snd render_depths.(ex.depth)) ~mp3q:(snd render_mp3q.(ex.mp3q))
-              ~rate ~title st ~name a b k;
+            let depth = if ex.fmt = 2 then snd render_fdepths.(ex.fdepth) else snd render_depths.(ex.depth) in
+            let mp3q = if ex.fmt = 3 then Media.Constant (snd render_opusq.(ex.opusq)) else snd render_mp3q.(ex.mp3q) in
+            (try render_to ~gain ~fmt:ex.fmt ~depth ~mp3q ~rate ~title st ~name a b k
+             with Ipc.Remote_error (_, why) ->
+               (try Sys.remove name with Sys_error _ -> ());
+               failwith (if String.length why >= 15 && String.sub why 0 15 = "encode: formats" then
+                           Printf.sprintf "this MyNOS's mediad does not encode %s yet (%s)" (fst render_formats.(ex.fmt)) why
+                         else why));
             before := !before + len)
           jobs;
         st.status <- (match jobs with
@@ -4747,16 +4780,15 @@ let draw_export_box ui st =
     choices 0 [| sel_label; Printf.sprintf "regions (%d)" (List.length rs) |] ex.what (fun i -> ex.what <- i);
     row 1 "Format";
     choices 1 (Array.map fst render_formats) ex.fmt (fun i -> ex.fmt <- i);
-    if ex.fmt = 0 then begin
-      row 2 "Depth";
-      choices 2 (Array.map fst render_depths) ex.depth (fun i -> ex.depth <- i)
-    end else begin
-      row 2 "Quality";
-      choices 2 (Array.map fst render_mp3q) ex.mp3q (fun i -> ex.mp3q <- i)
-    end;
+    (match ex.fmt with
+     | 0 -> row 2 "Depth"; choices 2 (Array.map fst render_depths) ex.depth (fun i -> ex.depth <- i)
+     | 2 -> row 2 "Depth"; choices 2 (Array.map fst render_fdepths) ex.fdepth (fun i -> ex.fdepth <- i)
+     | 3 -> row 2 "Bit rate"; choices 2 (Array.map fst render_opusq) ex.opusq (fun i -> ex.opusq <- i)
+     | _ -> row 2 "Quality"; choices 2 (Array.map fst render_mp3q) ex.mp3q (fun i -> ex.mp3q <- i));
     row 3 "Rate";
-    (* (a rate the project's already: not twice) *)
+    (* (a rate the project's already: not twice; Opus: 48 kHz alone) *)
     if render_rates.(ex.rate_i) = p.rate then ex.rate_i <- 0;
+    if ex.fmt = 3 then text ~c:c_dim g (x + 130) (y + 134) "48 kHz (Opus's own rate: the mix resampled to it)" else begin
     let cx = ref (x + 130) in
     Array.iteri (fun i r ->
         if i = 0 || r <> p.rate then begin
@@ -4764,7 +4796,8 @@ let draw_export_box ui st =
           let bw' = Gfx.label_width lbl + 20 in
           if button ~on:(i = ex.rate_i) ui !cx (y + 130) bw' 22 lbl then ex.rate_i <- i;
           cx := !cx + bw' + 6
-        end) render_rates;
+        end) render_rates
+    end;
     row 4 "Loudness";
     if button ui (x + 130) (y + 160) 240 22 (snd export_targets.(ex.loud)) then ex.loud <- (ex.loud + 1) mod Array.length export_targets;
     if ex.loud > 0 then text ~c:c_dim g (x + 380) (y + 164) "true peak -1 dBTP at most";
@@ -5153,6 +5186,45 @@ let draw_tempo_dialog (ui : Gui.ui) st =
       | _ -> st.status <- "The tempo: 20 to 400 BPM; the meter: beats/note, the note 1, 2, 4, 8, 16 or 32"
     end
 
+(* a return's window, who sends it: a knob for each track (how much of it
+   this return gets), before or after its fader. False: closed *)
+let draw_sends_in (ui : Gui.ui) st bus x0 x1 =
+  let p = project st in
+  match find_track p bus with
+  | None -> false
+  | Some b ->
+    let g = ui.Gui.g in
+    let y, h = match !panel_box with Some bx -> bx | None -> (mixer_y ui + 6, !mixer_h_r - 12) in
+    let w = x1 - x0 in
+    Gfx.fill g x0 y w h c_panel_hi;
+    Gfx.rect g x0 y w h c_line;
+    text ~bold:true g (x0 + 10) (y + 8) (b.name ^ ": who sends here");
+    let closed = button ui (x1 - 64) (y + 4) 56 20 "Close" in
+    let srcs = List.filter (fun t -> not t.bus) p.tracks in
+    if srcs = [] then text ~c:c_dim g (x0 + 10) (y + 44) "No tracks yet"
+    else begin
+      text ~c:c_dim g (x0 + 10) (y + 36) "How much of each track goes to this return (its fader: how much of the return you hear)";
+      let cw = 110 in
+      List.iteri (fun k t ->
+          let per_row = max 1 ((w - 20) / cw) in
+          let cx = x0 + 10 + (k mod per_row) * cw + cw / 2 and top = y + 60 + (k / per_row) * 150 in
+          if top + 130 < y + h then begin
+            let cur = List.find_opt (fun sd -> sd.to_bus = bus) t.sends in
+            let lvl = match cur with Some sd -> sd.level | None -> 0. and pre = match cur with Some sd -> sd.pre | None -> false in
+            let nm = if Gfx.label_width t.name > cw - 6 then String.sub t.name 0 (max 1 ((cw - 6) / Gfx.char_w)) else t.name in
+            centred g cx top nm;
+            let d = Float.max (-60.) (db_of lvl) in
+            let q = { Fx.pname = "send"; lo = -60.; hi = 6.; def = 0.; unit_ = "dB"; log = false; stepped = false } in
+            let d' = knob ui cx (top + 50) 26 ~from_low:true ~colour:c_solo q d in
+            if d' <> d then
+              st.hist <- { st.hist with now = set_send ~pre st.hist.now t.tid bus (if d' <= -59.5 then 0. else gain_of_db d') };
+            centred g cx (top + 80) (if lvl <= 0. then "off" else Printf.sprintf "%+.1f dB" (db_of lvl));
+            if button ~on:pre ui (cx - 30) (top + 104) 60 20 (if pre then "Pre" else "Post") && lvl > 0. then
+              edit st (fun p -> set_send ~pre:(not pre) p t.tid bus lvl)
+          end) srcs
+    end;
+    not closed
+
 (* ---- effect chains in windows of their own (the owner's, 2026-12-29,
    mynos-dchy.50): a channel's FX opens its chain's window, its effects
    listed (a dot bypasses one, a click chooses it, a drag moves it), the
@@ -5239,7 +5311,8 @@ let draw_chain_window st where w (ui : Gui.ui) =
     Gfx.fill g 8 38 224 (wh - 46) c_panel;
     (* (a long list: the wheel and its bar scroll it; under it, a track's
        sends to the FX returns) *)
-    let sends_row = where <> None && (match where with Some tid -> (match find_track (project st) tid with Some t -> not t.bus | None -> false) | None -> false) in
+    let is_bus = match where with Some tid -> (match find_track (project st) tid with Some t -> t.bus | None -> false) | None -> false in
+    let sends_row = where <> None in
     let rows = max 1 ((wh - 56 - (if sends_row then 36 else 0)) / 26) in
     let top, _, lw = long_list ~keys:false ui ~x:12 ~y:42 ~w:216 ~rowh:26 ~rows ~n:(List.length chain) ~top:w.wtop ~sel:(-1) in
     w.wtop <- top;
@@ -5248,11 +5321,19 @@ let draw_chain_window st where w (ui : Gui.ui) =
     if st.sel_fx <> before && st.sel_fx <> None then w.wsends <- false;
     if sends_row then begin
       let p = project st in
-      let n = match where with Some tid -> (match find_track p tid with Some t -> List.length (List.filter (fun sd -> sd.level > 0.) t.sends) | None -> 0) | None -> 0 in
-      if button ~on:w.wsends ui 12 (wh - 40) 216 28 (if n > 0 then Printf.sprintf "Sends (%d on)" n else "Sends") then
+      let n = match where with
+        | Some tid when is_bus -> List.length (List.filter (fun t -> List.exists (fun sd -> sd.to_bus = tid && sd.level > 0.) t.sends) p.tracks)
+        | Some tid -> (match find_track p tid with Some t -> List.length (List.filter (fun sd -> sd.level > 0.) t.sends) | None -> 0)
+        | None -> 0 in
+      let label = if is_bus then (if n > 0 then Printf.sprintf "Who sends here (%d)" n else "Who sends here")
+        else if n > 0 then Printf.sprintf "Sends (%d on)" n else "Sends" in
+      if button ~on:w.wsends ui 12 (wh - 40) 216 28 label then
         (w.wsends <- not w.wsends; if w.wsends then st.sel_fx <- None)
     end;
     (match st.sel_fx, where with
+     | _, Some tid when w.wsends && is_bus ->
+       panel_box := Some (36, wh - 42);
+       Fun.protect ~finally:(fun () -> panel_box := None) (fun () -> if not (draw_sends_in ui st tid 240 (ww - 6)) then w.wsends <- false)
      | _, Some tid when w.wsends ->
        let main_sends = st.sends_for in
        st.sends_for <- Some tid;
@@ -5266,7 +5347,9 @@ let draw_chain_window st where w (ui : Gui.ui) =
      | None, _ ->
        text ~c:c_dim g 252 52 (if chain = [] then "No effects yet: Add effect..., top right"
                                else "Click an effect on the left: its settings show here. Its dot bypasses it; drag it to move it.");
-       if sends_row then text ~c:c_dim g 252 74 "Sends, below the list: how much of this track each FX return gets (Mix, Add FX return makes one).");
+       if sends_row then text ~c:c_dim g 252 74
+           (if is_bus then "Who sends here, below the list: how much of each track this return gets."
+            else "Sends, below the list: how much of this track each FX return gets (Mix, Add FX return makes one)."));
     if popup_where st = Some where then fx_popups ui st;
     w.wsel <- st.sel_fx;
     st.sel_fx <- main_sel
@@ -5328,7 +5411,7 @@ let () =
              rta_on = true; mask_on = false; rta_pre = [||]; rta_post = [||]; rta_seen = 0;
              rta_at = 0.; rta_map = [||]; gr = Hashtbl.create 8; gin = Hashtbl.create 8; gx = Hashtbl.create 8;
              fx_plugins = []; picker = None; saving = None; stretching = None; riding = None; instr_pick = None; font_for = None; roll = None; steps = None; preset_menu = None; fx_page = 0; ir_for = None; ir_pick = None; win_quiet = 0.; press_proj = p; press_seen = 0; was_down = false;
-             ex = { fmt = 0; depth = 0; mp3q = 0; rate_i = 0; what = 0; fname = ""; dir = Source.home; numbered = true; loud = 0;
+             ex = { fmt = 0; fdepth = 0; opusq = 2; depth = 0; mp3q = 0; rate_i = 0; what = 0; fname = ""; dir = Source.home; numbered = true; loud = 0;
                     chosen = []; shown = false } } in
   st.zoom <- float (max 48000 (length p)) /. 1050.;
   List.iter (fun a -> if a = "--demo" then () else if Filename.check_suffix a ".eut" then open_project st a else open_file st a) args;
@@ -5341,6 +5424,9 @@ let () =
                        else Mutex.protect st.lock (fun () -> match Hashtbl.find_opt made (made_key c) with Some (Made id) -> id | _ -> -1));
   load_options st;
   open_chain_r := (fun where sel -> open_chain st where sel);
+  open_sends_r := (fun tid ->
+      open_chain st (Some tid) None;
+      match Hashtbl.find_opt chain_wins (Some tid) with Some w -> w.wsends <- true; w.wsel <- None | None -> ());
   devices_load st;
   Fx.ir_file := read_ir;
   Fx.ir_failed := (fun f -> Clap.failed (Filename.basename f ^ ": not a response Euterpe can read (WAV); a space made instead"));
@@ -5620,7 +5706,8 @@ let () =
             let p, b = add_bus ~name (project st) in
             let p = List.fold_left (fun p (k, set) -> fst (add_effect_with p (Some b) k set)) p fx in
             st.hist <- apply st.hist p;
-            st.status <- Printf.sprintf "FX return %s: a channel sends it some from its effects window (its FX, then Sends)" name
+            !open_sends_r b;
+            st.status <- Printf.sprintf "FX return %s: turn up the tracks that should go to it (its window, or a strip's Sends)" name
           | None -> ())
        | None -> ());
       (* an insert's presets: save one, or one loaded (its settings; a

@@ -1806,6 +1806,38 @@ minutes (6.14).
 
 ---
 
+### SMBFS
+
+**Purpose** A NAS's or a Windows machine's shared folder (SMB) at
+`/net/NAME`.
+
+**Syntax** `smbfs [-U USER] [-W DOMAIN] //HOST[:PORT]/SHARE NAME`,
+`smbfs -l [-U USER] [-W DOMAIN] HOST[:PORT]`, `smbfs -u NAME`
+
+**Type** Program (`/bin/smbfs.byte`).
+
+**Description** Logs in to HOST (a name netd resolves or an address)
+and serves SHARE as the file service `smbfs-NAME`, mounted at
+`/net/NAME` while it runs (start it with `&`); every program reads and
+writes it as its own files. `-l` lists HOST's shared folders, a line
+each: the name, its kind (disk, printer), its comment. `-u` unmounts
+`/net/NAME` and ends its `smbfs`. Without `-U`: the login Files kept for
+HOST (`/etc/secrets/smb/`), else anonymous (a guest). The password:
+`MYNOS_SMB_PASSWORD` in the environment, the one kept, else asked on the
+terminal, not shown. SMB 2 (2.0.2, 2.1; signed when the server
+requires it); SMB1 only with a server that offers nothing newer. Files'
+Network place (10.9) does all this with a click.
+
+**Example**
+
+```
+mynos:/home/user$ smbfs -l 192.168.1.99
+dialect SMB1 (NT LM 0.12) guest
+Volume_1	disk
+mynos:/home/user$ smbfs //192.168.1.99/Volume_1 nas &
+smbfs: //192.168.1.99/Volume_1 (SMB1 (NT LM 0.12), as a guest) at /net/nas
+```
+
 ### SOURCE
 
 **Purpose** Runs the commands of a file in this shell.

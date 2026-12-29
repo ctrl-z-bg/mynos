@@ -2,7 +2,8 @@
 
 **What you get:** a USB stick's files at `/mnt/usb0` as soon as you put
 it in; a folder of another computer (any with an SSH server: Linux, a
-Mac, another MyNOS) at `/net/NAME`; another MyNOS's disk at
+Mac, another MyNOS) at `/net/NAME`; a NAS's or a Windows machine's shared
+folder (SMB) at `/net/NAME`, from Files' Network place; another MyNOS's disk at
 `/net/NAME/disk`. Every program reads and writes them as its own files.
 
 **What you need:**
@@ -63,6 +64,29 @@ mynos:/home/user$ edit /net/work/notes.txt
 `sshfs` serves the folder while it runs (hence the `&`). Its options are
 ssh's: `-P` another port, `-i` another key. Without a folder after the
 colon, the account's home.
+
+## 2b. A NAS, or a Windows machine's shared folder
+
+In Files, the place **Network**: the machines that share files on your
+network are listed (a NAS, a Windows PC, a Samba server). Click one, then
+a folder; give the user and the password if it asks. The folder is at
+`/net/MACHINE-FOLDER` from then on, for every program.
+
+From a terminal:
+
+```
+mynos:/home/user$ smbfs -l 192.168.1.100
+dialect SMB 2.1
+photos	disk
+home	disk
+mynos:/home/user$ smbfs -U alice //192.168.1.100/photos nas &
+alice's password on 192.168.1.100:
+smbfs: //192.168.1.100/photos (SMB 2.1, as alice) at /net/nas
+mynos:/home/user$ ls /net/nas
+```
+
+`smbfs -u nas` unmounts it. A NAS that speaks only SMB1 (old ones) is
+opened with SMB1, an old protocol with known weaknesses, used only then.
 
 ## 3. Unmount it
 

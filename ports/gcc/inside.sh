@@ -60,6 +60,16 @@ echo 'GROUP ( libgcc_eh.a libgcc.a )' > $G/libgcc_s.so
 # structures some programs name: GNU m4's linux/fs.h), libmynos's over them
 I=$R/$P/include; mkdir -p $I
 (cd $X/$XT/include && for f in *; do [ "$f" = c++ ] || cp -a "$f" $I/; done)
+# (Linux's are the container's, Debian's linux-libc-dev, as the cross builds
+# have them: musl-cross-make's are 4.19's, older than the calls musl names:
+# util-linux wanted linux/openat2.h, for SYS_openat2)
+for d in linux asm-generic mtd misc rdma sound video drm xen; do
+    [ -d /usr/include/$d ] && { rm -rf $I/$d; cp -rL /usr/include/$d $I/; }
+done
+case $MYNOS_ARCH in i386) A=i386 ;; *) A=$MYNOS_ARCH ;; esac
+rm -rf $I/asm; cp -rL /usr/include/$A-linux-gnu/asm $I/
+[ -f $I/linux/openat2.h ] && [ -f $I/asm/unistd.h ] || { echo "inside.sh: no Linux headers for $A in the container" >&2; exit 1; }
+sed -n '/^Package: linux-libc-dev$/,/^$/s/^Version: //p' /var/lib/dpkg/status | head -1 > linux-headers.version
 cp -r $T/mynos-lib/include/. $I/
 rm -rf $R/share $R/lib/bfd-plugins $G/plugin $G/install-tools $R/libexec/gcc/$P/$V/install-tools
 # (a package holds no links: one copy of each program, the names with the
