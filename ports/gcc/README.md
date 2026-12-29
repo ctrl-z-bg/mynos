@@ -16,6 +16,8 @@ from `/usr/local/pkg/gcc/bin`, for a long build put first in PATH.
 **On a MyNOS of before 2.0.1+2331** (29 December 2026; `version` says it) it
 works from `sh`, but `make -j` stops for ever, `make` and MyNOX do not find
 the commands, and each compilation takes most of a second: update MyNOS.
+`pkg` installs it from the system's level 2.1.2 on (the index says so; the
+package's first index entry said 2.1.1).
 
 Built from MyNOS's sources (the folder; `ports/gcc/package` makes the
 package):
