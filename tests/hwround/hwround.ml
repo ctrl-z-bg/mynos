@@ -24,6 +24,9 @@
    - where the display is a Radeon Palm's: gpud's engines rung by rung
      (each switch, its self-tests), then displayd's copies and video by
      the GPU, their frame times (mynos-rawl.1);
+   - where gpud runs on an Intel GPU: its probe, its GTT's test, its
+     blitter's, then displayd's frame times with gpuscreen and without
+     (mynos-rawl.5);
    - the network's speed: a 9.5 MB file fetched twice, timed; with athd,
      its refinements one by one; with brcmsd, its variants, each joining;
    - vncd, and sshd (nettools) for the keys the stick has (a way in);
@@ -804,6 +807,82 @@ let gpud_round () =
     step "the session, after gpud" (fun () -> ignore (session ()); describe "after gpud")
   end
 
+(* gpud's engines on an Intel GPU (mynos-rawl.5, gpu.md's "Intel"): the
+   TravelMate's Ivy Bridge (legacy rings), the Y11's Gemini Lake
+   (execlists). Only where gpud runs on one (its status says "Intel"), apart
+   from the Radeon's rungs. Each rung's switches, gpud again, its lines
+   into round.txt: the probe (no switch: GMCH_CTRL, the GTT's size, stolen
+   memory, the window, the engine as found); the GTT (gpugtt: a page in one
+   of the aperture's entries, written through it and read back, both ways);
+   the blitter (gpublt: its ring's fence, a 4 KB fill and copy compared, a
+   copy between pitches, whether the GT sees the processor's caches, 2 MB
+   copied against the processor's memcpy). Then, with the blitter up,
+   displayd's frame times in two sessions, without the GPU and with
+   gpuscreen; both with igfxvideo "off" (with Intel's planes ready
+   displayd's copy keeps the screen's alpha and the video's key colour,
+   which the blitter's copy does not: gpuscreen is used only where
+   displayd copies plainly), igfxvideo given back after. At the end the
+   switches taken away, gpud again: the GPU as the firmware left it *)
+let gpud_intel_switches = [ "gpugtt"; "gpublt"; "gpuscreen" ]
+let set_gpud_intel on =
+  List.iter (fun s ->
+      let f = "/etc/drivers/" ^ s in
+      if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
+      else (try Sys.remove f with Sys_error _ -> ())) gpud_intel_switches
+
+let gpud_intel () =
+  let out = "/tmp/round-gpud-status.txt" in
+  ignore (sh_run_for 30. ("gpud status > " ^ out ^ " 2>&1"));
+  let s = try In_channel.with_open_bin out In_channel.input_all with _ -> "" in
+  (try Sys.remove out with Sys_error _ -> ());
+  String.starts_with ~prefix:"Intel" s
+
+let gpud_intel_round () =
+  let blt = ref false in
+  List.iter (fun (what, on) ->
+      log "gpud: Intel: %s (%s)" what (if on = [] then "no switch" else String.concat ", " on);
+      set_gpud_intel on;
+      let s = gpud_again ("Intel, " ^ what) in
+      let up = if List.mem "gpublt" on then contains s "the blitter: up"
+        else if on <> [] then contains s "GTT: up" else true in
+      log "gpud: Intel: %s: %s" what (if up then "up" else "not up");
+      if up && List.mem "gpublt" on then blt := true)
+    [ "the probe", []; "the GTT", [ "gpugtt" ]; "the blitter", [ "gpugtt"; "gpublt" ] ];
+  let session_with what on =
+    log "gpud: Intel: displayd %s, a session" what;
+    set_gpud_intel on;
+    close_viewer ();
+    (try Display.call (disp ()) Display.Stop with _ -> ());
+    Mynos.sleep 3.;
+    ignore (gpud_again what);
+    let from = Mynos.log_position () in
+    ignore (sh_spawn "gui");
+    step ("the session, " ^ what) (fun () -> ignore (session ()); describe what);
+    List.iter (fun l -> log "gpud: Intel [%s]: %s" what (String.trim l)) (log_lines_from from "displayd: gpud");
+    step ("displayd's frame times, " ^ what) (fun () -> display_times ~label:what ()) in
+  if not !blt then log "gpud: Intel: the blitter not up: displayd's use left out"
+  else if not (exists "/etc/drivers/displaytimes" || exists "/home/user/displaytimes") then
+    log "gpud: Intel: no displaytimes on this stick: the frame times left out"
+  else begin
+    let vf = "/etc/drivers/igfxvideo" in
+    let was = try Some (In_channel.with_open_bin vf In_channel.input_all) with Sys_error _ -> None in
+    Out_channel.with_open_bin vf (fun oc -> output_string oc "off\n");
+    session_with "without the GPU (igfxvideo off)" [ "gpugtt"; "gpublt" ];
+    session_with "gpuscreen (igfxvideo off)" [ "gpugtt"; "gpublt"; "gpuscreen" ];
+    (match was with
+     | Some t -> Out_channel.with_open_bin vf (fun oc -> output_string oc t)
+     | None -> (try Sys.remove vf with Sys_error _ -> ()));
+    log "gpud: Intel: igfxvideo given back"
+  end;
+  log "gpud: Intel: the switches taken away, the GPU given back, the session again";
+  set_gpud_intel [];
+  close_viewer ();
+  (try Display.call (disp ()) Display.Stop with _ -> ());
+  Mynos.sleep 3.;
+  ignore (gpud_again "Intel, none");
+  ignore (sh_spawn "gui");
+  step "the session, after gpud (Intel)" (fun () -> ignore (session ()); describe "after gpud")
+
 let kill_tree pid =
   let rec tree p =
     List.iter (fun q -> if q.Mynos.parent = p then tree q.Mynos.p_pid)
@@ -1235,9 +1314,11 @@ let () =
   (* (the Radeon's DMA engine is gpud's now, its step this one, where gpud
      runs: it ends at once without a GPU it drives; mynos-rawl.1) *)
   let gpud_here = try List.exists (fun p -> p.Mynos.name = "gpud") (Mynos.processes ()) with _ -> false in
-  if gpud_here then step "gpud's engines" gpud_round
+  let intel = gpud_here && gpud_intel () in
+  if intel then step "gpud's engines (Intel)" gpud_intel_round
+  else if gpud_here then step "gpud's engines" gpud_round
   else if radeon then log "gpud: not running on this Radeon: its step left out";
-  if gpud_here then step "the UVD" uvd;
+  if gpud_here && not intel then step "the UVD" uvd;
   step "the dark" (fun () -> dark (); describe "after the dark");
   let gemini = try let name, _, _ = Display.backend ~display:(disp ()) () in contains name "Gemini"
     with _ -> false in

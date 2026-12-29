@@ -1,5 +1,6 @@
 # gpud: a GPU's engines in one service (mynos-rawl.1, doc/decisions/gpu.md),
-# a driver: the Radeon Palm's core, DMA engine, CP and 3D engine, and the
+# a driver: the Radeon Palm's core, DMA engine, CP and 3D engine, the
+# Intel backend (intel_core.c, intel_blt.c: Ivy Bridge, Gen9), and the
 # modules written against radeon_core.h (each radeon_*.c here is linked:
 # the UVD decoder's module comes as one more). Needs pthreads: dev
 # toolchain only (musl), built by tools/build-all.sh.
@@ -11,7 +12,7 @@ MEDIA_PATENTED ?= 1
 CFLAGS = -Wall -O2 -I../../mynos-lib/include -DMEDIA_PATENTED=$(MEDIA_PATENTED)
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-SRCS = gpud.c $(sort $(wildcard radeon_*.c))
+SRCS = gpud.c $(sort $(wildcard radeon_*.c)) intel_core.c intel_blt.c
 OBJS = $(SRCS:.c=.o)
 
 all: gpud
