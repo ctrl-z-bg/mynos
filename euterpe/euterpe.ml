@@ -111,6 +111,7 @@ type drag =
 (* ---- the effect picker: what it lists, how it filters ---- *)
 type pick_kind = P_builtin of Fx.kind | P_chain of int | P_plugin of string
                | P_user of string               (* a chain of yours: its file *)
+               | P_send of int option           (* a send to this FX return; None: to a new one *)
 
 (* a chain or a preset being saved: its name typed *)
 type save_job = { sj_where : int option;      (* the chain: a track's, or the master's *)
@@ -119,6 +120,8 @@ type save_job = { sj_where : int option;      (* the chain: a track's, or the ma
 type pick = { pk : pick_kind; pname : string; pcat : string; pvendor : string; pformat : string; pch : string }
 type picker = {
   pwhere : int option;               (* the chain: a track's, or the master's (None) *)
+  preturn : bool;                    (* a new FX return's first effect, not an insert (mynos-dchy.71) *)
+  psend_from : int option;           (* (a new return) the track that will send to it *)
   mutable q : string;                (* the search *)
   mutable f_format : string;         (* "" all, else "Built-in", "Chain", "CLAP", "LV2", "VST3" *)
   mutable f_cat : string;
@@ -965,15 +968,6 @@ let disc g cx cy rad c =
   done
 
 (* the FX bank's returns ready made: a bus each, its effect wet only *)
-let returns = [
-  ("Hall", [ (Fx.Convolution "", [ (0, 0.); (7, 1.) ]) ]);
-  ("Plate", [ (Fx.Convolution "", [ (0, 2.); (7, 1.) ]) ]);
-  ("Room", [ (Fx.Convolution "", [ (0, 1.); (7, 1.) ]) ]);
-  ("Cathedral", [ (Fx.Convolution "", [ (0, 4.); (7, 1.) ]) ]);
-  ("Delay", [ (Fx.Delay, [ (3, 1.) ]) ]);
-  ("Chorus", [ (Fx.Chorus, [ (3, 1.) ]) ]);
-  ("Verb", [ (Fx.Reverb, [ (3, 1.) ]) ]);
-  ("Return", []) ]
 
 (* a chain's window opened (or raised), an effect chosen there: set where
    those windows are (mynos-dchy.50) *)
@@ -981,8 +975,9 @@ let open_chain_r : (int option -> int option -> unit) ref = ref (fun _ _ -> ())
 (* the settings panel's place in a chain's window: its top and height *)
 let panel_box : (int * int) option ref = ref None
 
-let open_fx_menu (ui : Gui.ui) st where =
-  st.picker <- Some { pwhere = where; q = ""; f_format = ""; f_cat = ""; f_ch = ""; f_vendor = ""; psel = 0; ptop = 0 };
+let open_fx_menu ?(return = false) ?send_from (ui : Gui.ui) st where =
+  st.picker <- Some { pwhere = where; preturn = return; psend_from = send_from;
+                      q = ""; f_format = ""; f_cat = ""; f_ch = ""; f_vendor = ""; psel = 0; ptop = 0 };
   ui.field <- 80;
   ui.clicked <- false
 
@@ -1206,7 +1201,7 @@ let draw_sends_panel ui st x0 x1 =
       if button ui (x1 - 64) (y + 4) 56 20 "Close" then st.sends_for <- None;
       let returns = List.filter (fun t -> t.bus) p.tracks in
       if tr.bus then text ~c:c_dim g (x0 + 10) (y + 44) "A return: what channels send it comes here."
-      else if returns = [] then text ~c:c_dim g (x0 + 10) (y + 44) "No FX returns yet: Mix, Add FX return (a hall, a plate, a delay...)"
+      else if returns = [] then text ~c:c_dim g (x0 + 10) (y + 44) "No FX returns yet: Mix, Add FX return, or a chain's Add effect, Send to a new FX return"
       else begin
         text ~c:c_dim g (x0 + 10) (y + 36) "Sends to the FX returns. Post-fader: the track's fader moves what it sends; Pre-fader: it does not";
         let cw = 110 in
@@ -4164,8 +4159,19 @@ let builtin_cat = function
   | Fx.Reverb | Fx.Convolution _ -> "Reverb" | Fx.Delay -> "Delay"
   | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width | Fx.Imager -> "Utility" | Fx.Exciter -> "Saturation" | Fx.Cabinet _ -> "Guitar" | Fx.Denoise | Fx.Dehum -> "Restoration" | Fx.Plugin _ -> "Other"
 
-let all_picks () =
-  List.map (fun k -> { pk = P_builtin k; pname = Fx.name k; pcat = builtin_cat k; pvendor = "Euterpe"; pformat = "Built-in"; pch = "stereo" }) Fx.kinds
+(* what the picker offers: for a track's chain, its sends to the FX returns
+   first (a send is placed like an insert, the owner's 2026-12-29); for a
+   new return, the effects alone *)
+let all_picks ?(sends_of : (Edit.project * int) option) () =
+  (match sends_of with
+   | Some (p, tid) when (match find_track p tid with Some t -> not t.bus | None -> false) ->
+     List.map (fun (b : track) -> { pk = P_send (Some b.tid); pname = "Send to " ^ b.name; pcat = "Send"; pvendor = "Euterpe";
+                                    pformat = "Send"; pch = String.concat ", " (List.map (fun e -> Fx.name e.kind) b.fx) })
+       (List.filter (fun (t : track) -> t.bus) p.tracks)
+     @ [ { pk = P_send None; pname = "Send to a new FX return..."; pcat = "Send"; pvendor = "Euterpe"; pformat = "Send";
+           pch = "its effect chosen next" } ]
+   | _ -> [])
+  @ List.map (fun k -> { pk = P_builtin k; pname = Fx.name k; pcat = builtin_cat k; pvendor = "Euterpe"; pformat = "Built-in"; pch = "stereo" }) Fx.kinds
   @ List.mapi (fun i (n, chain) ->
       { pk = P_chain i; pname = n ^ " chain"; pcat = "Chain"; pvendor = "Euterpe";
         pformat = "Chain"; pch = String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain) }) presets
@@ -4213,6 +4219,7 @@ let add_pick st where p =
        st.status <- Printf.sprintf "%s: %s" (Filename.chop_suffix (Filename.basename path) ".chain")
            (String.concat ", " (List.map (fun e -> Fx.name e.Project.skind) l))
      | None -> st.status <- "That chain cannot be read: " ^ path)
+  | P_send _ -> ()                    (* (the picker does it) *)
   | P_chain i ->
     (match List.nth_opt presets i with
      | Some (name, chain) ->
@@ -4220,6 +4227,43 @@ let add_pick st where p =
        st.hist <- apply st.hist pr; st.sel_fx <- last; st.sends_for <- None;
        st.status <- name ^ ": " ^ String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain)
      | None -> ())
+
+(* a new FX return: its name (the effect's, numbered when taken) *)
+let return_name p base =
+  let taken n = List.exists (fun (t : track) -> t.name = n) p.tracks in
+  if not (taken base) then base
+  else let rec go k = let n = Printf.sprintf "%s %d" base k in if taken n then go (k + 1) else n in go 2
+
+(* a new FX return with a pick's effects (or none), all wet: its "mix" at
+   1, the dry sound being the track's own; sent to from a track when it was
+   chosen there (at 0 dB), else its window of who sends it opened *)
+let make_return st (pick : pick option) send_from =
+  let base = match pick with
+    | None -> "Return"
+    | Some it -> (match it.pk with P_chain _ | P_user _ -> (let n = it.pname in if String.ends_with ~suffix:" chain" n then String.sub n 0 (String.length n - 6) else n) | _ -> it.pname) in
+  let pr, b = add_bus ~name:(return_name (project st) base) (project st) in
+  st.hist <- apply st.hist pr;
+  (* (its effects added, not shown: the window opened below says who sends) *)
+  (match pick with Some it -> add_pick st (Some b) it; st.sel_fx <- None | None -> ());
+  let pr = project st in
+  let pr = match find_track pr b with
+    | Some t -> List.fold_left (fun pr (e : insert) ->
+        match e.kind with
+        | Fx.Plugin _ -> pr
+        | k -> (match List.find_index (fun (q : Fx.param) -> q.Fx.pname = "mix") (Fx.params k) with
+            | Some i -> set_param pr e.eid i 1. | None -> pr)) pr t.fx
+    | None -> pr in
+  let pr = match send_from with Some tid -> set_send pr tid b 1. | None -> pr in
+  st.hist <- apply st.hist pr;
+  let name = match find_track pr b with Some t -> t.name | None -> "" in
+  (match send_from with
+   | Some tid ->
+     !open_sends_r tid;
+     st.status <- Printf.sprintf "FX return %s: %s sends to it at 0 dB (its knob in Sends)" name
+         (match find_track pr tid with Some t -> t.name | None -> "the track")
+   | None ->
+     !open_sends_r b;
+     st.status <- Printf.sprintf "FX return %s: turn up the tracks that should go to it (here, or a strip's Sends)" name)
 
 (* chips: a row of choices, one on ("" : All) *)
 let chips ui x y label (choices : (string * string) list) cur =
@@ -4684,13 +4728,16 @@ let draw_picker ui st =
     Gfx.rect g x y bw bh c_text;
     let p = project st in
     let owner = match pk.pwhere with None -> "the master" | Some tid -> (match find_track p tid with Some t -> t.name | None -> "") in
-    text ~bold:true g (x + 14) (y + 10) ("Add an effect to " ^ owner);
+    text ~bold:true g (x + 14) (y + 10)
+      (if pk.preturn then "A new FX return: its effect (all wet; the tracks' sends set how much of each goes in)"
+       else "Add an effect or a send to " ^ owner);
     (* the plugins still being looked for: more come (mynos-dchy.53) *)
     if Clap.scanning () then begin
       let m = Printf.sprintf "Looking for plugins: %d of %d files..." (Atomic.get Clap.progress) (Atomic.get Clap.progress_of) in
       text ~c:c_meter_clip g (x + bw - 14 - Gfx.label_width m) (y + 10) m
     end;
-    let all = all_picks () in
+    let all = if pk.preturn then all_picks () else match pk.pwhere with
+      | Some tid -> all_picks ~sends_of:(p, tid) () | None -> all_picks () in
     (* the search: what is typed goes there *)
     ui.field <- 80;
     let q = Gui.text_field ui 80 (x + 100) (y + 36) (bw - 114) pk.q in
@@ -4701,7 +4748,9 @@ let draw_picker ui st =
        effects and the chains, past the first page) *)
     let count f = List.length (List.filter (fun p -> p.pformat = f) all) in
     let fchip f label = (f, match count f with 0 -> label | n -> Printf.sprintf "%s %d" label n) in
-    let v = chips ui (x + 14) (y + 66) "Format" [ fchip "Built-in" "Built-in"; fchip "Chain" "Chains"; fchip "CLAP" "CLAP"; fchip "LV2" "LV2"; fchip "VST3" "VST3" ] pk.f_format in
+    let v = chips ui (x + 14) (y + 66) "Format"
+        ((if count "Send" > 0 then [ fchip "Send" "Sends" ] else [])
+         @ [ fchip "Built-in" "Built-in"; fchip "Chain" "Chains"; fchip "CLAP" "CLAP"; fchip "LV2" "LV2"; fchip "VST3" "VST3" ]) pk.f_format in
     changed v pk.f_format; pk.f_format <- v;
     let v = chips ui (x + 14) (y + 92) "Kind"
         (List.map (fun c -> (c, c)) [ "EQ"; "Dynamics"; "Reverb"; "Delay"; "Modulation"; "Distortion/Amp"; "Utility"; "Other" ]) pk.f_cat in
@@ -4733,7 +4782,7 @@ let draw_picker ui st =
         let cell k s c = Gfx.with_clip (x + cols.(k)) ry ((if k + 1 < Array.length cols then cols.(k + 1) else bw - 10) - cols.(k) - 8) rowh
             (fun () -> text ~c g (x + cols.(k)) (ry + 2) s) in
         cell 0 it.pname c_text; cell 1 it.pcat c_dim; cell 2 it.pvendor c_dim;
-        cell 3 it.pformat (match it.pformat with "LV2" -> 0x9FD37A | "CLAP" -> 0xC9A8F0 | "VST3" -> 0x7FC4E8 | "Chain" -> c_auto | _ -> c_dim);
+        cell 3 it.pformat (match it.pformat with "LV2" -> 0x9FD37A | "CLAP" -> 0xC9A8F0 | "VST3" -> 0x7FC4E8 | "Chain" -> c_auto | "Send" -> c_play | _ -> c_dim);
         cell 4 it.pch c_dim;
         if clicked_in ui (x + 8) ry lw rowh then begin
           if ui.clicks >= 2 && pk.psel = i then add := Some it;
@@ -4744,7 +4793,9 @@ let draw_picker ui st =
     let by = y + bh - 36 in
     text ~c:c_dim g (x + 14) (by + 4)
       (Printf.sprintf "%d of %d   the wheel scrolls; Up/Down chooses, Enter adds; Esc closes" n (List.length all));
-    if button ui (x + bw - 372) by 166 26 "Save this chain..." then begin
+    if pk.preturn then begin
+      if button ui (x + bw - 372) by 166 26 "Empty return" then (st.picker <- None; ui.field <- 0; make_return st None pk.psend_from)
+    end else if button ui (x + bw - 372) by 166 26 "Save this chain..." then begin
       let owner = match pk.pwhere with Some tid -> (match find_track (project st) tid with Some t -> t.name | None -> "Track") | None -> "Master" in
       st.picker <- None; st.saving <- Some { sj_where = pk.pwhere; sj_eid = None; sj_name = owner ^ " chain" }; ui.field <- 91
     end;
@@ -4752,7 +4803,24 @@ let draw_picker ui st =
       add := Some shown.(max 0 (min (n - 1) pk.psel));
     if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.picker <- None; ui.field <- 0)
     else match !add with
-      | Some it -> st.picker <- None; ui.field <- 0; add_pick st pk.pwhere it
+      | Some it ->
+        st.picker <- None; ui.field <- 0;
+        (match it.pk, pk.pwhere with
+         | _ when pk.preturn -> make_return st (Some it) pk.psend_from
+         | P_send None, Some tid -> open_fx_menu ~return:true ~send_from:tid ui st None
+         | P_send (Some b), Some tid ->
+           let pr = project st in
+           let had = match find_track pr tid with
+             | Some t -> (match List.find_opt (fun sd -> sd.to_bus = b) t.sends with Some sd when sd.level > 0. -> Some sd | _ -> None)
+             | None -> None in
+           (match had with
+            | Some _ -> ()
+            | None -> st.hist <- apply st.hist (set_send pr tid b 1.));
+           !open_sends_r tid;
+           st.status <- (match find_track pr b with
+               | Some r -> Printf.sprintf "%s to %s (its knob in Sends)" (if had <> None then "Already sending" else "Sending at 0 dB") r.name
+               | None -> "")
+         | _ -> add_pick st pk.pwhere it)
       | None -> ()
 
 (* the project as the frame began; when the last step for changes made
@@ -5361,7 +5429,8 @@ let draw_chain_window st where w (ui : Gui.ui) =
     if button ~on:off ~on_colour:c_mute ui (ww - 262) 6 104 24 "Chain off" then edit st (fun p -> toggle_chain p where);
     (* (its list chooses in this window: the panel's choice is its own) *)
     let main_sel = st.sel_fx in
-    st.sel_fx <- (match w.wsel with Some e when List.exists (fun i -> i.eid = e) chain -> Some e | _ -> None);
+    (* (the sends shown: no effect marked chosen, a click on any shows it) *)
+    st.sel_fx <- (match w.wsel with Some e when not w.wsends && List.exists (fun i -> i.eid = e) chain -> Some e | _ -> None);
     Gfx.fill g 8 38 224 (wh - 46) c_panel;
     (* (a long list: the wheel and its bar scroll it; under it, a track's
        sends to the FX returns) *)
@@ -5403,7 +5472,7 @@ let draw_chain_window st where w (ui : Gui.ui) =
                                else "Click an effect on the left: its settings show here. Its dot bypasses it; drag it to move it.");
        if sends_row then text ~c:c_dim g 252 74
            (if is_bus then "Who sends here, below the list: how much of each track this return gets."
-            else "Sends, below the list: how much of this track each FX return gets (Mix, Add FX return makes one)."));
+            else "Sends, below the list: how much of this track each FX return gets (Add effect..., Send to a new FX return makes one)."));
     if popup_where st = Some where then fx_popups ui st;
     w.wsel <- st.sel_fx;
     st.sel_fx <- main_sel
@@ -5757,17 +5826,6 @@ let () =
          track_menu := None
        | _ -> ());
       (match Gui.menu ui 13 with Some i -> devices_chosen st false i | None -> ());
-      (match Gui.menu ui 8 with
-       | Some i ->
-         (match List.nth_opt returns i with
-          | Some (name, fx) ->
-            let p, b = add_bus ~name (project st) in
-            let p = List.fold_left (fun p (k, set) -> fst (add_effect_with p (Some b) k set)) p fx in
-            st.hist <- apply st.hist p;
-            !open_sends_r b;
-            st.status <- Printf.sprintf "FX return %s: turn up the tracks that should go to it (its window, or a strip's Sends)" name
-          | None -> ())
-       | None -> ());
       (* an insert's presets: save one, or one loaded (its settings; a
          plugin's state, the plugin started again to take it) *)
       (match Gui.menu ui 3, st.region_menu with
@@ -5831,7 +5889,7 @@ let () =
        | Some (2, 5) -> edit st (fun p -> { p with markers = [] })
        | Some (2, 6) -> jump st (-1)
        | Some (2, 7) -> jump st 1
-       | Some (3, 0) -> Gui.open_menu ui 8 (List.map fst returns); ui.clicked <- false
+       | Some (3, 0) -> open_fx_menu ~return:true ui st None
        | Some (3, 1) -> let p, b = add_bus (project st) in st.hist <- apply st.hist p; st.status <- "A bus: send to it from a strip (click its name)"; ignore b
        | Some (3, 7) -> align_tracks st
        | Some (3, 8) -> gain_stage st
