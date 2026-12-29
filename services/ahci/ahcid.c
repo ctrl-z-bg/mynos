@@ -332,6 +332,20 @@ static int start(void)
               "read only unless " SWITCH " names it, as " SERVICE "\n",
               bus, dev, fn, n, model[0] ? model : "(no model)", serial[0] ? serial : "(none)",
               capacity, capacity / 2048);
+    /* the drive's own security (ATA's, IDENTIFY word 128), only said:
+       MyNOS sends it no security command (the TravelMate's firmware asked
+       for a SATA password at each start, 2026-12-29: a password set in its
+       setup, or none) */
+    {
+      unsigned int sec = id[128];
+      if (sec & 1)
+        mynos_log("ahcid: the drive's security: %s%s%s%s\n",
+                  sec & 2 ? "a password set (enabled)" : "no password set",
+                  sec & 4 ? ", LOCKED (reads refused until the firmware unlocks it)" : "",
+                  sec & 8 ? ", frozen (no security command taken until a power cycle)" : ", not frozen",
+                  sec & 16 ? ", its tries used up" : "");
+      else mynos_log("ahcid: the drive's security: not supported\n");
+    }
     snprintf(summary, sizeof summary,
              "A SATA disk through AHCI: %s, serial %s; sectors of 512 bytes, numbered from 0 (LBA). "
              "Read only unless " SWITCH " names this serial.",

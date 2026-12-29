@@ -136,7 +136,7 @@ FAAD_FLAGS = -DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1 -DHAVE_STRING_H=1 -DHAVE_STRING
 	-DHAVE_LRINTF=1 -ffloat-store -I$(TP)/faad2/libfaad -I$(TP)/faad2/include
 
 MEDIA_OBJ = media.o codec.o raw.o ogg.o mkv.o mp4.o mse.o decoders.o vcodec.o
-HEADERS = media.h farsound.h webaudio.h camera.h encode.h decode1.h h264parse.h ../rtc/rtc_ring.h ../rtc/rtc_vring.h ../../mynos-lib/include/mynos_camera.h
+HEADERS = media.h farsound.h webaudio.h camera.h encode.h flacenc.h opusenc.h decode1.h h264parse.h ../rtc/rtc_ring.h ../rtc/rtc_vring.h ../../mynos-lib/include/mynos_camera.h
 
 all: mediad obj/mediatool obj/watest obj/vtest obj/vdectest
 
@@ -221,8 +221,14 @@ $(eval $(call LIBRARIES,host,cc,$(CXX_HOST)))
 # (and the Web Audio API's graph: webaudio.c, webaudio/1)
 # (and the camera: camera.c, camera/1's client)
 # (and the encoder: encode.c, LAME)
-mediad: obj/mediad.o obj/farsound.o obj/webaudio.o obj/camera.o obj/encode.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a obj/liblame.a ../../mynos-lib/lib/libmynos.a
-	$(CC) obj/mediad.o obj/farsound.o obj/webaudio.o obj/camera.o obj/encode.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a obj/liblame.a -o $@ -lm $(LDFLAGS)
+# (and FLAC's and Opus's: flacenc.c, opusenc.c, mynos-dchy.65)
+mediad: obj/mediad.o obj/farsound.o obj/webaudio.o obj/camera.o obj/encode.o obj/flacenc.o obj/opusenc.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a obj/liblame.a ../../mynos-lib/lib/libmynos.a
+	$(CC) obj/mediad.o obj/farsound.o obj/webaudio.o obj/camera.o obj/encode.o obj/flacenc.o obj/opusenc.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a obj/liblame.a -o $@ -lm $(LDFLAGS)
+
+# FLAC and Opus encoded on the host, then decoded by mediad's own decoders
+# (enctest.c: the encoders' check, mynos-dchy.65)
+enctest: host/enctest.o host/flacenc.o host/opusenc.o host/libdecoders.a
+	cc $^ -o $@ -lm
 
 # a media decoded to a WAV file, as mediad decodes it: MyNOS's, the host's
 obj/mediatool: obj/mediatool.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a

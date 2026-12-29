@@ -250,7 +250,7 @@ int rdma_up(void)
   if (live) return 0;
   result[0] = 0;
 #define FAIL(...) do { rc_say("dma: " __VA_ARGS__); regs("failed"); rc_state("dma failed"); \
-                       snprintf(result, sizeof result, "the DMA engine: not up (rung %d)", rung); rdma_down(); return -1; } while (0)
+                       rdma_down(); snprintf(result, sizeof result, "the DMA engine: not up (rung %d)", rung); return -1; } while (0)
   if (!rc_gart_live()) FAIL("no GART\n");
   if (!ring_v.cpu && rc_vram_alloc(RING_DW * 4, 4096, "the DMA ring (video memory)", &ring_v) < 0) FAIL("no video memory\n");
   if (!test_v.cpu && rc_vram_alloc(1 << 22, 4096, "the DMA tests (video memory)", &test_v) < 0) FAIL("no video memory\n");
@@ -358,6 +358,7 @@ void rdma_down(void)
 {
   if (live && fence) rdma_wait(seq, 100000);
   live = 0;
+  result[0] = 0;                                   /* (its status "off" until up again: round 29c's "up" after again) */
   if (rc_rreg(DMA_RB_CNTL) & DMA_RB_ENABLE) {
     rc_wreg(DMA_RB_CNTL, rc_rreg(DMA_RB_CNTL) & ~DMA_RB_ENABLE);
     if (rc_wait_reg(SRBM_STATUS2, DMA_BUSY, 0, 100000) < 0) regs("still busy after its stop");

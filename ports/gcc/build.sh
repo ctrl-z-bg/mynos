@@ -7,7 +7,7 @@
 # are fetched by musl-cross-make with its hashes, none kept here.
 #
 # Usage: ports/gcc/build.sh [ARCH]     (x86_64, the default; i386; aarch64:
-#                                       only x86_64 tried, MyNOX's)
+#                                       in MyNOX, x86_64 only)
 # Output: build/gcc-ARCH/root/usr/local/gcc. About 4 minutes on 32 processors
 # (JOBS=N: so many at once).
 set -eu
