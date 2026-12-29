@@ -126,6 +126,7 @@ let () =
        (event_until win (function Display.Mouse { x = 80; y = 40; buttons = 1 } -> true | _ -> false) <> None)
    | None -> check "zoom: a click at the window's coordinates, at 1¼" false);
   for _ = 1 to 3 do Display.inject_keys v "\027[5;7~" done;
+  Display.inject_pointer v 5 5 0;              (* (off the window: it hides some of its pixels) *)
   let s2 = screen () in
   check "zoom: Ctrl-Alt-PgUp four times, the window's pixels 2 x 2"
     (before >= 200 * 100 && before < 2 * 200 * 100 && count s2 w h 0xFF0000 >= 4 * 200 * 100);
