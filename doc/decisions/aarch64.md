@@ -94,6 +94,19 @@ interrupts, since 2026-12-07: mynos-rver); the kernel's log
 on the PL011 (the PC's COM2: the suite reads it). One processor first;
 SMP (PSCI's `CPU_ON`, SGIs as IPIs) after the system runs.
 
+  GICv3 (2026-12-28, Tommaso Schiavinotto's pull request #1): `virt` can
+  have one instead, and must with Apple's processors under macOS's
+  Hypervisor.framework. `dtb.c` reads which from the device tree
+  (`arm,gic-v3`), and `pic.c` has both: the GICv3's distributor, a
+  redistributor for each processor (at the addresses of `virt`, 128 KB
+  apart, not read from the tree), the processor's interface in the
+  `ICC_*` system registers, IPIs through `ICC_SGI1R_EL1` (one group of
+  affinity: up to 16 processors). `tools/run-qemu.sh` asks for a GICv3
+  whenever QEMU has it, but under KVM, where it is the host's (a Pi 4's is
+  a GICv2); `GIC=2` asks for the other, and the suite boots with both
+  (lane a, `sec_smp`). The Raspberry Pis' kernel has its own controllers,
+  as before.
+
   SMP (2026-11-26), as x86-64's (doc/decisions/smp.md): four processors
   by default (`SMP=N`), started by PSCI's `CPU_ON` before the first
   process (`_start_secondary` in start.S, `ap_main` in smp.c). Each has

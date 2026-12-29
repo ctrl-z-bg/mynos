@@ -529,6 +529,16 @@ if [ -f tests/smp/smp ]; then
     timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/smp \
         -- -display none -serial null -serial "file:$tmp/logp" || true
     cat "$tmp/logp" >> "$part"
+    # AArch64's virt has a GICv3 here (run-qemu.sh), KVM on a Pi 4 a GICv2:
+    # the same with that one (mynos-6qe2)
+    if [ "${ARCH:-i386}" = aarch64 ]; then
+        GIC=2 timeout "${WAIT:-40}" tools/run-qemu.sh tests/smp/smp \
+            -- -display none -serial null -serial "file:$tmp/logp2" || true
+        if grep -aq "Initializing the GICv3" "$tmp/logp" && grep -aq "Initializing the GICv2" "$tmp/logp2" &&
+           grep -aq "smp: all checks passed" "$tmp/logp2"
+        then echo "gic: a GICv3, and the same with a GICv2" >> "$part"
+        else { echo "== smp with a GICv2"; grep -a "Initializing the GIC\|smp:" "$tmp/logp" "$tmp/logp2"; } >> "$part"; fi
+    fi
 fi
 # malloc and IPC at once (mynos-m1hr): threads allocating, checking and
 # freeing blocks while others send long messages from heap buffers (their
@@ -4197,6 +4207,7 @@ if [ -f tests/smp/smp ]; then
     expect "smp: all checks passed"
     case ${ARCH:-i386} in x86_64|aarch64) n=${SMP:-4} ;; *) n=1 ;; esac
     expect "smp: $n processors"                 # sched_getaffinity
+    [ "${ARCH:-i386}" != aarch64 ] || expect "gic: a GICv3, and the same with a GICv2"
 fi
 if [ -f tests/smp/heap ]; then
     expect "argrace: ok"                        # spawn: arguments that change meanwhile

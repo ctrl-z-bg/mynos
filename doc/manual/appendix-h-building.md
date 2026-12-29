@@ -228,6 +228,15 @@ machine's one UART (which plays COM2: the log and a terminal's keys);
 `gui` starts. QEMU's AArch64 emulator is the host's if it has one
 (Debian and Ubuntu: the package `qemu-system-arm`), else the
 `dev-aarch64` container's (without a window).
+`virt`'s interrupt controller is a GICv3 where QEMU has it, and under KVM
+the host's; `GIC=2` asks for the older one.
+
+**On a Mac.** With QEMU installed there and the trees built (on Linux:
+the build wants an x86-64 PC), `run-demo.sh` uses macOS's
+Hypervisor.framework (`-accel hvf`) when the guest's processor is the
+Mac's: `ARCH=aarch64` on Apple's own, `ARCH=x86_64` on an Intel one.
+`HVF=` emulates the processor instead. It comes from a contribution and
+has not been tried by the test suite, which has no Mac.
 
 **A Raspberry Pi.** `ARCH=aarch64 MACHINE=raspi3b tools/run-demo.sh`
 runs `kernel8.img` on QEMU's Raspberry Pi 3 (`MACHINE=raspi4b`: its Pi

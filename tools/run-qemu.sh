@@ -27,6 +27,8 @@
 #            (-accel hvf, -cpu host); automatic on macOS when QEMU has hvf
 #            and the host's processor matches the guest's (arm64/aarch64 or
 #            x86_64/x86_64); HVF= emulates the processor
+#   GIC      aarch64's virt: 2 or 3, the interrupt controller (GICv2, GICv3);
+#            3 if QEMU has it, but under KVM the host's
 #   MACHINE  aarch64: virt (the default), raspi3b, QEMU's Raspberry Pi 3,
 #            raspi3ap, its Pi 3 A+ (512 MB, the nearest to a Zero 2 W:
 #            mynos-b66o.1), or raspi4b, its Pi 4 (the same kernel8.img; 2 GB: its device
@@ -256,7 +258,9 @@ if [ "${ARCH:-i386}" = aarch64 ]; then
     # runs it too); the kernel detects GICv2 or GICv3 from the device tree.
     # KVM uses its host's GIC (a Pi 4's is a GICv2).
     virt_machine=virt
-    if [ "$accel" != kvm ] && command -v "$qemu" >/dev/null 2>&1 &&
+    if [ -n "${GIC:-}" ]; then
+        virt_machine=virt,gic-version=$GIC
+    elif [ "$accel" != kvm ] && command -v "$qemu" >/dev/null 2>&1 &&
        "$qemu" -M virt,help 2>/dev/null | grep -q 'gic-version'; then
         virt_machine=virt,gic-version=3
     fi

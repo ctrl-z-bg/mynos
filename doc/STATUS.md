@@ -6040,3 +6040,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-29** — sh: Tab completes the programs of PATH whose names have a dot, such as pkgsrc's
   python3.13 and pydoc3.13. Before, only `.byte`/`.opt` files and names without a dot were in the list
   (mynos-mfyx). Lane e's seventh boot checks it with a copy of hello.byte named hello3.13.
+- **2026-12-29** — AArch64: a GICv3 beside the GICv2, and macOS's HVF in run-demo.sh and run-qemu.sh
+  (Tommaso Schiavinotto's pull request #1). run-qemu.sh now gives `virt` a GICv3, so the suite had
+  stopped booting with the GICv2, that KVM on a Pi 4 uses: `GIC=2` asks for it, and lane a boots
+  tests/smp with both (mynos-6qe2). No Mac to try HVF on here.
