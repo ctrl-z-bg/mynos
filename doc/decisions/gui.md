@@ -777,3 +777,35 @@ windows shown. Four by default, from 1 to 8 in Settings (kept in
 - Transparency, animations, window decorations drawn by programs.
 - Copy and paste between windows (the host's: `SERIAL=1`, see
   `doc/decisions/console.md`).
+
+## Second windows (mynos-dchy.50, 2026-12-29)
+
+The owner: "We don't have windows, just the one, we should" (Euterpe's
+effect chains, which were a section of its main window).
+
+- **A program opens more windows from inside `run`:** `Gui.open_window`
+  gives a `sub`, a window with a `ui` of its own (pointer, keys, fields,
+  presses); the program draws it at each of its frames with
+  `Gui.window_frame sub draw`, with the same widgets. `window_frame` is
+  false in the frame after the user clicked its close box: the program
+  closes it (`close_window`) or keeps it.
+- **Shown as the main window is with `~back`:** a buffer and a last frame
+  of its own, through `present` (only the bands and rectangles that
+  changed): a second window that does not change sends nothing, a moving
+  meter a few small rectangles. The main frame's promise (`unchanged`),
+  its layer entries, its selection and its right press are put aside
+  meanwhile.
+- **One wait for all of them:** display/1's `next_events (windows,
+  timeout)` (66) waits on several of a program's windows and says whose
+  event came. Gui.run's one wait goes through `wait_all`, which calls the
+  program's own `next_event` hook (read at each call: a program may set
+  it any time) when no second window is open. An event of a second
+  window is kept for its next `window_frame`, and the main loop runs a
+  frame. A click or a key in a second window gives one more frame at
+  once, as in the main one. A displayd without `next_events`: the second
+  windows polled, the main wait 50 ms at most while one is open.
+- **Shared state stays shared:** a menu open in one window holds the
+  pointer in the others (Gui's modals count all of them). A popup belongs
+  to the window that draws it: Euterpe draws an effect's popups (its
+  impulse-response picker, its presets' menu and box) in that effect's
+  chain window.

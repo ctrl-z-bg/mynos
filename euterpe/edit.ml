@@ -15,6 +15,8 @@ type clip = {
   stretch : float;         (* its length to its source's (1: as it was), the pitch kept *)
   pitch : float;           (* semitones up (0: as it was), the length kept; with either,
                               src_start and len count the source made so (mynos-dchy.21) *)
+  chan : int;              (* what of its source it plays: 0 all, 1 the left alone,
+                              2 the right alone, in the middle (a stereo track split) *)
 }
 
 (* an effect in a chain: its kind and settings (Fx's); bypassed: heard
@@ -172,6 +174,37 @@ let set_send ?(pre = false) p tid bus level =
 let remove_track p tid =
   { p with tracks = List.filter_map (fun t -> if t.tid = tid then None else Some { t with sends = List.filter (fun s -> s.to_bus <> tid) t.sends }) p.tracks }
 
+let rename_track p tid name = map_track p tid (fun t -> { t with name })
+
+(* the track [tid] moved to place [i] among the tracks (0: the first; past
+   the last: the last): the mixer's strips follow their order *)
+let move_track p tid i =
+  match List.partition (fun t -> t.tid = tid) p.tracks with
+  | [ t ], rest ->
+    let i = max 0 (min i (List.length rest)) in
+    { p with tracks = List.filteri (fun k _ -> k < i) rest @ [ t ] @ List.filteri (fun k _ -> k >= i) rest }
+  | _ -> p
+
+(* a copy of the track [tid] under it: its clips, effects and automation
+   with numbers of their own; its name with " copy" *)
+let duplicate_track p tid =
+  match find_track p tid with
+  | None -> (p, None)
+  | Some t ->
+    let p = ref p in
+    let next () = let n, p' = fresh !p in p := p'; n in
+    let ntid = next () in
+    let clips = List.map (fun c -> { c with cid = next () }) t.clips in
+    let eids = List.map (fun e -> (e.eid, next ())) t.fx in
+    let fx = List.map (fun e -> { e with eid = List.assoc e.eid eids }) t.fx in
+    let auto = List.map (fun l -> match l.target with
+        | Param (e, k) -> { l with target = Param ((match List.assoc_opt e eids with Some e' -> e' | None -> e), k) }
+        | _ -> l) t.auto in
+    let mclips = List.map (fun c -> { c with mcid = next () }) t.mclips in
+    let copy = { t with tid = ntid; name = t.name ^ " copy"; clips; fx; auto; mclips } in
+    let rec ins = function [] -> [] | x :: r when x.tid = tid -> x :: copy :: r | x :: r -> x :: ins r in
+    ({ !p with tracks = ins !p.tracks }, Some ntid)
+
 let set_volume p tid v = map_track p tid (fun t -> { t with volume = Float.max 0. v })
 let set_pan p tid v = map_track p tid (fun t -> { t with pan = Float.max (-1.) (Float.min 1. v) })
 let toggle_invert p tid = map_track p tid (fun t -> { t with invert = not t.invert })
@@ -191,7 +224,7 @@ let toggle_solo p tid = map_track p tid (fun t -> { t with solo = not t.solo })
 (* a source's whole length placed on a track at [at] *)
 let add_clip p tid ~source ~src_start ~len ~at =
   let cid, p = fresh p in
-  let c = { cid; source; src_start; len; at; gain = 1.; fade_in = 0; fade_out = 0; stretch = 1.; pitch = 0. } in
+  let c = { cid; source; src_start; len; at; gain = 1.; fade_in = 0; fade_out = 0; stretch = 1.; pitch = 0.; chan = 0 } in
   (map_track p tid (fun t -> { t with clips = sort_clips (c :: t.clips) }), cid)
 
 (* ---- the pieces of a clip ---- *)

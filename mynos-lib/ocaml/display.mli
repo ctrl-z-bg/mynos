@@ -120,6 +120,8 @@ type _ request =
   | Seat : int * int * int -> unit request   (** the main displayd's port, its screen's size *)
   | Sitter : int request                     (** who is at the screen; 0 no session, -1 being asked *)
   | Lock : unit request                      (** the gate at the next key: the screensaver's *)
+  | Next_events : int list * int -> (int * event) request
+      (** [(windows, timeout_ms)]: next_event over several windows: whose event, and it *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -160,6 +162,12 @@ val next_event : ?timeout:float -> window -> event
     wait forever, the default). *)
 
 val poll : window -> event
+
+val next_events : ?timeout:float -> window list -> int * event
+(** The next event of any of these windows (of one display; the first's
+    queue first): its window's number, and the event. A program with a
+    second window waits on them all. [Ipc.Remote_error] from a displayd
+    without it. *)
 (** The next event if one is waiting, [Tick] at once if none. *)
 
 val set_title : window -> string -> unit

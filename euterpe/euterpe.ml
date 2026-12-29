@@ -52,6 +52,7 @@ open Edit
 let c_bg = 0x16191D
 let c_panel = 0x22272E
 let c_panel_hi = 0x2C323A
+let c_track_sel = 0x2B4560          (* a chosen track's header *)
 let c_line = 0x0E1013
 let c_text = 0xD8DEE6
 let c_dim = 0x8A95A3
@@ -154,6 +155,7 @@ type recording = {
   d : Duplex.t option;
   mic : Sound.stream option;
   rrate : int;                     (* the take's rate *)
+  mono : bool;                     (* the microphone has one channel: a mono take (mynos-dchy.54) *)
   mutable lost : int;              (* the microphone's frames lost (silence in their place) *)
   rec_at : int;                    (* the timeline's frame where it began *)
   t0 : int;                        (* where what it plays began: a bar earlier with a count-in *)
@@ -311,6 +313,12 @@ let toggle_play st =
 let rec_period = 256
 let rec_preroll = 20                       (* periods while the lead settles: silence *)
 
+(* the left channel alone of [n] stereo frames: a mono microphone's take *)
+let write_left oc (m : Duplex.floats) at n =
+  let b = Bytes.create (4 * n) in
+  for k = 0 to n - 1 do Bytes.set_int32_le b (4 * k) (Int32.bits_of_float (Bigarray.Array1.unsafe_get m (at + 2 * k))) done;
+  output_bytes oc b
+
 let write_floats oc (m : Duplex.floats) at n =
   let b = Bytes.create (4 * n) in
   for k = 0 to n - 1 do Bytes.set_int32_le b (4 * k) (Int32.bits_of_float (Bigarray.Array1.unsafe_get m (at + k))) done;
@@ -352,7 +360,8 @@ let record_loop st (rc : recording) d =
            | None -> for f = 0 to 2 * per - 1 do Bigarray.Array1.unsafe_set d.Duplex.mem (o + f) 0. done
            | Some i0 ->
              let ia = Duplex.input_at d i in
-             write_floats rc.oc d.Duplex.mem ia (2 * per);
+             if rc.mono then write_left rc.oc d.Duplex.mem ia per
+             else write_floats rc.oc d.Duplex.mem ia (2 * per);
              rc.frames <- rc.frames + per;
              let p = project st in
              (* (output slot i + lead plays the timeline from rstart + (i - i0) periods) *)
@@ -394,11 +403,13 @@ let record_loop st (rc : recording) d =
    few tens of ms, no one clock to measure them by) *)
 let mic_loop st (rc : recording) s =
   let per = rc.rrate / 100 in
-  let silence = Bytes.make (8 * per) '\000' in
+  let fb = if rc.mono then 4 else 8 in              (* (a frame's bytes in the take) *)
+  let silence = Bytes.make (fb * per) '\000' in
   let write_pcm data n =
-    let b = Bytes.create (8 * n) in
-    for k = 0 to 2 * n - 1 do
-      let v = Bytes.get_int16_le (Bytes.unsafe_of_string data) (2 * k) in
+    let b = Bytes.create (fb * n) in
+    let step = if rc.mono then 2 else 1 in         (* (mono: the left of each frame) *)
+    for k = 0 to (if rc.mono then n else 2 * n) - 1 do
+      let v = Bytes.get_int16_le (Bytes.unsafe_of_string data) (2 * k * step) in
       Bytes.set_int32_le b (4 * k) (Int32.bits_of_float (float v /. 32768.))
     done;
     output_bytes rc.oc b in
@@ -418,7 +429,7 @@ let mic_loop st (rc : recording) s =
          let lost = min lost (10 * rc.rrate) in
          rc.lost <- rc.lost + lost;
          for _ = 1 to lost / per do output_bytes rc.oc silence done;
-         output_bytes rc.oc (Bytes.sub silence 0 (8 * (lost mod per)));
+         output_bytes rc.oc (Bytes.sub silence 0 (fb * (lost mod per)));
          write_pcm data n;
          rc.frames <- rc.frames + lost + n;
          (* (the take's frames on the timeline: on past the project's end, where the playing stops) *)
@@ -454,6 +465,8 @@ let record_start st =
     | Ok (d, mic) ->
       let close () = Option.iter Duplex.close d; Option.iter (fun s -> try Sound.stop s with _ -> ()) mic in
       let rate = match d with Some d -> d.Duplex.rate | None -> p.rate in
+      (* (the microphone in use: one channel, a mono take) *)
+      let mono = match Sound.input () with _, 1, _ -> true | _ | exception _ -> false in
       let dir = takes_dir st in
       (try Unix.mkdir Source.cache_dir 0o755 with _ -> ());
       (try Unix.mkdir dir 0o755 with _ -> ());
@@ -461,7 +474,7 @@ let record_start st =
       match Out_channel.open_bin path with
       | exception Sys_error e -> close (); st.status <- "Not recording: " ^ e
       | oc ->
-        output_string oc (Wav.header ~depth:Wav.Float32 ~channels:2 ~rate ~frames:0 ());
+        output_string oc (Wav.header ~depth:Wav.Float32 ~channels:(if mono then 1 else 2) ~rate ~frames:0 ());
         let bar = int_of_float (bar_frames p) in
         let punch = match st.sel with Some (a, b) when st.punch && b > a -> Some (a, b) | _ -> None in
         (* (punched: from the playhead if it is before the punch, else a bar before it) *)
@@ -469,7 +482,7 @@ let record_start st =
         (* (a count-in: the duplex stream's, it plays the clicks) *)
         let t0 = if st.count_in && d <> None then rec_at - bar else rec_at in
         let place = match punch with Some (a, _) -> a | None -> rec_at in
-        let rc = { d; mic; rrate = rate; lost = 0; rec_at; t0; place; punch; beat = beat_frames p; beats = max 1 (fst p.meter);
+        let rc = { d; mic; rrate = rate; mono; lost = 0; rec_at; t0; place; punch; beat = beat_frames p; beats = max 1 (fst p.meter);
                    tids = armed; path; oc;
                    i0 = None; trip0 = 0; frames = 0; pos = st.playhead; stopping = false; failed = ""; thread = None } in
         st.recording <- Some rc;
@@ -584,7 +597,7 @@ let record_stop st =
     if rc.mic <> None then stop_play st;
     let rate = rc.rrate in
     Out_channel.seek rc.oc 0L;
-    output_string rc.oc (Wav.header ~depth:Wav.Float32 ~channels:2 ~rate ~frames:rc.frames ());
+    output_string rc.oc (Wav.header ~depth:Wav.Float32 ~channels:(if rc.mono then 1 else 2) ~rate ~frames:rc.frames ());
     Out_channel.close rc.oc;
     st.recording <- None;
     st.playhead <- rc.rec_at;
@@ -606,6 +619,13 @@ let transport_h = 44
 let ruler_h = 22
 let regions_h = 22
 let track_h_r = ref 84                (* the tracks' height: [ and ] *)
+(* a track's own height, dragged at its header's lower edge (mynos-dchy.48),
+   by its number; the others [track_h_r]. The rows' order this frame's *)
+let heights : (int, int) Hashtbl.t = Hashtbl.create 8
+let row_tids : int array ref = ref [||]
+let row_h i = if i < 0 || i >= Array.length !row_tids then !track_h_r
+  else Option.value (Hashtbl.find_opt heights (!row_tids).(i)) ~default:!track_h_r
+let min_track_h = 48 and max_track_h = 600
 let amp = ref 1.                      (* the waveforms' vertical zoom: Shift+wheel, Up, Down *)
 let scroll_h = 12                     (* the scroll bar under the tracks *)
 let status_h = 20
@@ -712,7 +732,9 @@ let zoom_to st w a b =
   end
 
 let amp_by k = amp := Float.max 0.25 (Float.min 64. (!amp *. k))
-let height_by d = track_h_r := max 48 (min 320 (!track_h_r + d))
+let height_by d =
+  track_h_r := max min_track_h (min 320 (!track_h_r + d));
+  Hashtbl.filter_map_inplace (fun _ h -> Some (max min_track_h (min max_track_h (h + d)))) heights
 
 (* ---- the transport, at the bottom ---- *)
 let draw_transport ui st =
@@ -871,6 +893,12 @@ let returns = [
   ("Verb", [ (Fx.Reverb, [ (3, 1.) ]) ]);
   ("Return", []) ]
 
+(* a chain's window opened (or raised), an effect chosen there: set where
+   those windows are (mynos-dchy.50) *)
+let open_chain_r : (int option -> int option -> unit) ref = ref (fun _ _ -> ())
+(* the settings panel's place in a chain's window: its top and height *)
+let panel_box : (int * int) option ref = ref None
+
 let open_fx_menu (ui : Gui.ui) st where =
   st.picker <- Some { pwhere = where; q = ""; f_format = ""; f_cat = ""; f_ch = ""; f_vendor = ""; psel = 0; ptop = 0 };
   ui.field <- 80;
@@ -878,7 +906,7 @@ let open_fx_menu (ui : Gui.ui) st where =
 
 (* a chain's inserts in a strip: as many as [rows] (past them, a row that
    says how many more and shows the next), then + FX *)
-let draw_inserts ui st x y w rows where (l : insert list) =
+let draw_inserts ?(in_window = false) ui st x y w rows where (l : insert list) =
   let g = ui.Gui.g in
   let n = List.length l in
   let shown = if n <= rows then n else rows - 1 in
@@ -911,7 +939,8 @@ let draw_inserts ui st x y w rows where (l : insert list) =
         end;
         if here && ui.clicked && not dot then begin
           if moved then (if k <> i then edit st (fun p -> move_effect p e.eid k))
-          else (st.sel_fx <- (if on then None else Some e.eid); st.sends_for <- None)
+          else if in_window then st.sel_fx <- (if on then None else Some e.eid)
+          else !open_chain_r where (Some e.eid)
         end
       end)
     l;
@@ -922,10 +951,13 @@ let draw_inserts ui st x y w rows where (l : insert list) =
     text ~c:c_dim g (x + 4) (yy - 1) label;
     (* (a click: the first not shown, and the panel's chain shows them all) *)
     if ui.clicked && Gui.hovered ui x yy w 15 then
-      (match List.nth_opt l shown with Some e -> st.sel_fx <- Some e.eid; st.sends_for <- None | None -> ())
+      (match List.nth_opt l shown with
+       | Some e -> if in_window then st.sel_fx <- Some e.eid else !open_chain_r where (Some e.eid)
+       | None -> ())
   end;
+  (* (a strip's: its chain's window; in that window, Add effect is above) *)
   let yy = y + 16 * (if n > shown then shown + 1 else shown) in
-  if button ui x yy w 16 "+ FX" then open_fx_menu ui st where
+  if not in_window && button ui x yy w 16 "FX" then !open_chain_r where None
 
 (* a setting's slider: log or linear over its range *)
 let param_slider ui x y w (q : Fx.param) v =
@@ -1379,7 +1411,8 @@ let draw_fx_panel ui st x0 x1 =
     match find_effect (project st) eid with
     | None -> st.sel_fx <- None
     | Some (where, e) ->
-      let g = ui.Gui.g and y = mixer_y ui + 6 and h = !mixer_h_r - 12 in
+      let y, h = match !panel_box with Some b -> b | None -> (mixer_y ui + 6, !mixer_h_r - 12) in
+      let g = ui.Gui.g in
       let x0 = if x1 - x0 < 520 then max 6 (x1 - 620) else x0 in
       (* (the dynamics: as wide as their curve, meter and knobs) *)
       (* (built-in effects but the EQ: as wide as their knobs, or their
@@ -2045,12 +2078,8 @@ let draw_mixer ui st =
         let dt = if d <= -60. then "-inf" else Printf.sprintf "%+.1f" d in
         text ~c:c_dim g (x + 41) (y + 64) dt;
         (* its effects: + FX, or how many (its first's panel opened) *)
-        let fl = if tr.fx = [] then "+ FX" else Printf.sprintf "%d FX" (List.length tr.fx) in
-        if button ~on:(match st.sel_fx with Some e -> List.exists (fun i -> i.eid = e) tr.fx | None -> false)
-            ui (x + strip_w - 40) (y + 49) 34 16 fl then
-          (match tr.fx with
-           | [] -> open_fx_menu ui st (Some tr.tid)
-           | e :: _ -> st.sel_fx <- Some e.eid; st.sends_for <- None);
+        let fl = if tr.fx = [] then "FX" else Printf.sprintf "%d FX" (List.length tr.fx) in
+        if button ui (x + strip_w - 40) (y + 49) 34 16 fl then !open_chain_r (Some tr.tid) None;
         if auto_vol <> None then text ~bold:true ~c:c_auto g (x + strip_w - 14) (y + 9) "A"
       end
       else if i >= !mix_first && x + strip_w < 6 + room then begin
@@ -2355,7 +2384,9 @@ type wave_lines = { w_clip : clip; w_peaks : Peaks.t; w_x0 : int; w_x1 : int; w_
 let wave_lines : (int, wave_lines) Hashtbl.t = Hashtbl.create 32
 
 let draw_waveform g st (src : source) (c : clip) x0 x1 top h selected_cols =
-  let chans = min 2 src.schannels in
+  (* (a split track's clip: the one channel it plays) *)
+  let chans = if c.chan <> 0 then 1 else min 2 src.schannels in
+  let pch ch = if c.chan = 2 && src.schannels > 1 then 1 else ch in
   let lane_h = h / chans in
   let lines = match Hashtbl.find_opt wave_lines c.cid with
     | Some w when w.w_clip == c && w.w_peaks == src.peaks && w.w_x0 = x0 && w.w_x1 = x1 && w.w_top = top && w.w_h = h
@@ -2368,7 +2399,7 @@ let draw_waveform g st (src : source) (c : clip) x0 x1 top h selected_cols =
         (* (the clip's gain through its fades, as the mix applies it) *)
         let k = Mix.clip_gain c (max 0 (min (c.len - 1) (fa - c.at))) *. !amp in
         for ch = 0 to chans - 1 do
-          let lo, hi = Peaks.range src.peaks ch a (max b (a + 1)) in
+          let lo, hi = Peaks.range src.peaks (pch ch) a (max b (a + 1)) in
           let lo = lo *. k and hi = hi *. k in
           let mid = top + ch * lane_h + lane_h / 2 and half = float (lane_h / 2 - 1) in
           let clampf v = Float.max (-1.) (Float.min 1. v) in
@@ -2444,14 +2475,30 @@ let targets_of tr =
 let shown_lane st tid = List.assoc_opt tid st.auto_shown
 
 (* a lane's area on its track: the y of a value, the value of a y *)
-let row_y i = tracks_y () + (i - !vfirst) * !track_h_r      (* (a track's row: the tracks scrolled) *)
-let lane_box i = let y = row_y i in (y + 3, !track_h_r - 7)
+(* a track's row: the tracks scrolled, each its own height *)
+let row_y i =
+  let y = ref (tracks_y ()) in
+  if i >= !vfirst then for k = !vfirst to i - 1 do y := !y + row_h k done
+  else for k = i to !vfirst - 1 do y := !y - row_h k done;
+  !y
+let lane_box i = let y = row_y i in (y + 3, row_h i - 7)
+let sync_rows p = row_tids := Array.of_list (List.map (fun t -> t.tid) p.tracks)
+(* the row at [y] (from the first shown; past the last: the count) *)
+let row_index y =
+  let n = Array.length !row_tids in
+  let rec go i top = if i >= n then n else if y < top + row_h i then i else go (i + 1) (top + row_h i) in
+  if y < tracks_y () then !vfirst - 1 else go !vfirst (tracks_y ())
+(* the first row from which the last ones fill [room] *)
+let last_first n room =
+  let rec go k room = if k < 0 then 0 else let h = row_h k in if h > room then k + 1 else go (k - 1) (room - h) in
+  max 0 (min (n - 1) (go (n - 1) room))
 let y_of_value i range v = let top, h = lane_box i in top + h - 1 - int_of_float (norm range v *. float (h - 1))
 let value_of_y i range y = let top, h = lane_box i in denorm range (float (top + h - 1 - y) /. float (h - 1))
 
 (* the track under a y, by its index, or None *)
 let track_at p y =
-  let i = !vfirst + (y - tracks_y ()) / !track_h_r in
+  sync_rows p;
+  let i = row_index y in
   if y < tracks_y () || i < 0 || i >= List.length p.tracks then None else Some (i, List.nth p.tracks i)
 
 let source_len st c = match Hashtbl.find_opt st.sources c.source with Some s -> s.sframes | None -> c.src_start + c.len
@@ -2549,7 +2596,7 @@ let drag_at st (ui : Gui.ui) p px py =
       else if abs (px - x0) <= 5 then (st.sel_clips <- [ c.cid ]; Trim_left c.cid)
       else if abs (px - x1) <= 5 then (st.sel_clips <- [ c.cid ];
                                          if fst (Gui.modifiers ui) then Stretch_right c.cid else Trim_right c.cid)
-      else if abs (py - gain_line_y (top + 14) (!track_h_r - 7 - 14) c.gain) <= 3 then (st.sel_clips <- [ c.cid ]; Gain (c.cid, i))
+      else if abs (py - gain_line_y (top + 14) (row_h i - 7 - 14) c.gain) <= 3 then (st.sel_clips <- [ c.cid ]; Gain (c.cid, i))
       else Select
 
 (* the project as the drag going on would leave it *)
@@ -2597,7 +2644,7 @@ let dragged st (ui : Gui.ui) p =
           set_stretch p cid ~stretch:(c.stretch *. float len /. float c.len) ~pitch:c.pitch
         | None -> p)
     | Gain (cid, i) ->
-      let bt = row_y i + 3 + 14 and bh = !track_h_r - 7 - 14 in
+      let bt = row_y i + 3 + 14 and bh = row_h i - 7 - 14 in
       set_gain p cid (gain_of_line_y bt bh (max bt (min (bt + bh - 1) ui.my)))
     | Point (tid, target, f0, fresh) ->
       (match List.find_index (fun t -> t.tid = tid) p.tracks with
@@ -2608,11 +2655,104 @@ let dragged st (ui : Gui.ui) p =
          move_point p tid target f0 (max 0 (f0 + df)) v
        | None -> p)
 
+(* a track header taken by the mouse: its lower edge (its height), or
+   itself (a click chooses it, a drag moves it: mynos-dchy.48, .51, .52) *)
+type header_drag = Resize of int * int * int | Grab of int * int * int   (* tid, the press's y (x), its height *)
+let header_drag : header_drag option ref = ref None
+let track_renaming : (int * string) option ref = ref None
+let track_menu : int option ref = ref None             (* the track whose menu is open *)
+let clip_menu_at : (int * int) option ref = ref None   (* the clip menu's track and frame *)
+
 (* a track to record into (Mix, Add track; the button under the tracks):
    armed at once *)
 let add_audio_track st =
   let p, t = add_track ~name:(Printf.sprintf "Track %d" (List.length (project st).tracks + 1)) (project st) in
   st.hist <- apply st.hist p; st.armed <- [ t ]; st.status <- "A track, armed to record (Rec, or Shift+R)"
+
+(* a stereo track split: itself the left channel, a copy under it the
+   right, each in the middle (its clips' chan: no file written) *)
+let split_stereo st tid =
+  let p = project st in
+  match find_track p tid with
+  | None -> ()
+  | Some t ->
+    let stereo c = match Mutex.protect st.lock (fun () -> Hashtbl.find_opt st.sources c.source) with
+      | Some src -> src.schannels > 1 | None -> false in
+    if t.bus || t.instr <> None || not (List.exists stereo t.clips) then st.status <- "Nothing stereo on that track to split"
+    else begin
+      let p, copy = duplicate_track p tid in
+      let only ch t = { t with clips = List.map (fun c -> { c with chan = ch }) t.clips } in
+      let p = map_track p tid (fun t -> { (only 1 t) with name = t.name ^ " L" }) in
+      let p = match copy with Some c -> map_track p c (fun t' -> { (only 2 t') with name = t.name ^ " R" }) | None -> p in
+      st.hist <- apply st.hist p;
+      st.sel_tracks <- tid :: Option.to_list copy;
+      st.status <- "Split: the left and the right channel, a mono track each"
+    end
+
+(* the two chosen tracks joined into one stereo track: the first's sound
+   (its clips as they play, before its effects and fader) on the left,
+   the second's on the right, rendered to a file in a thread; the new track
+   in the first's place, its settings, the two gone *)
+let join_stereo st =
+  let p = project st in
+  match List.filter (fun t -> List.mem t.tid st.sel_tracks && not t.bus && t.instr = None) p.tracks with
+  | [ a; b ] ->
+    (* (a split pair: its left channel's track on the left again, whichever
+       is above; its name as before the split) *)
+    let all_chan n t = t.clips <> [] && List.for_all (fun c -> c.chan = n) t.clips in
+    let a, b = if all_chan 2 a && all_chan 1 b then (b, a) else (a, b) in
+    let base n = if String.ends_with ~suffix:" L" n || String.ends_with ~suffix:" R" n then String.sub n 0 (String.length n - 2) else n in
+    let name = if base a.name = base b.name && base a.name <> a.name then base a.name else a.name ^ " + " ^ b.name in
+    let ends = List.concat_map (fun t -> List.map clip_end t.clips) [ a; b ] in
+    let starts = List.concat_map (fun t -> List.map (fun c -> c.at) t.clips) [ a; b ] in
+    if starts = [] then st.status <- "Nothing on those tracks to join"
+    else begin
+      let t0 = List.fold_left min max_int starts and t1 = List.fold_left max 0 ends in
+      let p1, nt = duplicate_track p a.tid in
+      match nt with
+      | None -> ()
+      | Some nt ->
+        let p1 = map_track p1 nt (fun t -> { t with clips = []; name }) in
+        let p1 = remove_track (remove_track p1 a.tid) b.tid in
+        st.hist <- apply st.hist p1;
+        st.sel_tracks <- [ nt ];
+        st.status <- "Joining into one stereo track...";
+        let dir = takes_dir st in
+        (try Unix.mkdir Source.cache_dir 0o755 with _ -> ());
+        (try Unix.mkdir dir 0o755 with _ -> ());
+        let path = Printf.sprintf "%s/joined-%d.wav" dir (int_of_float (Unix.gettimeofday ())) in
+        let rate = p.rate and read = reader st in
+        let alone t = { p with tracks = [ { t with fx = []; sends = []; auto = []; volume = 1.; pan = 0.; mute = false; solo = false;
+                                                 invert = false; fx_off = false } ];
+                               master_fx = []; master_fx_off = false; master_gain = 1. } in
+        let pa = alone a and pb = alone b in
+        ignore (Thread.create (fun () ->
+            let r = try
+                let oc = Out_channel.open_bin path in
+                Fun.protect ~finally:(fun () -> Out_channel.close oc) (fun () ->
+                    output_string oc (Wav.header ~depth:Wav.Float32 ~channels:2 ~rate ~frames:(t1 - t0) ());
+                    let sa = Mix.state rate and sb = Mix.state rate in
+                    let blk = 4096 in
+                    let oa = Array.make (2 * blk) 0. and ob = Array.make (2 * blk) 0. in
+                    let buf = Bytes.create (8 * blk) in
+                    let t = ref t0 in
+                    while !t < t1 do
+                      let n = min blk (t1 - !t) in
+                      Mix.render ~master:1. ~st:sa pa read !t n oa;
+                      Mix.render ~master:1. ~st:sb pb read !t n ob;
+                      for f = 0 to n - 1 do
+                        Bytes.set_int32_le buf (8 * f) (Int32.bits_of_float ((oa.(2 * f) +. oa.(2 * f + 1)) /. 2.));
+                        Bytes.set_int32_le buf (8 * f + 4) (Int32.bits_of_float ((ob.(2 * f) +. ob.(2 * f + 1)) /. 2.))
+                      done;
+                      Out_channel.output oc buf 0 (8 * n);
+                      t := !t + n
+                    done;
+                    Mix.close sa; Mix.close sb);
+                Source.open_file ~rate path
+              with e -> Error (Printexc.to_string e) in
+            Mutex.protect st.lock (fun () -> st.takes_done <- st.takes_done @ [ (path, r, [ nt ], t0, 0, None) ])) ())
+    end
+  | _ -> st.status <- "Choose two audio tracks first (click one's name, Ctrl+click the other's)"
 
 let draw_tracks ui st =
   let g = ui.Gui.g and w = Gui.width ui in
@@ -2629,7 +2769,19 @@ let draw_tracks ui st =
       let d = if d = Select && snd (Gui.modifiers ui) then Box else d in
       if d = Select then st.sel_clips <- [];
       st.drag <- Some (d, px, py)
-    end else st.drag <- None
+    end else st.drag <- None;
+    (* a track's header: its lower edge sizes it; its name, or the room
+       under its buttons, takes it *)
+    if px < header_w && py >= y0 && py < bottom && not (Gui.menu_bar_open 1) then begin
+      sync_rows p;
+      let i = row_index py in
+      if i >= !vfirst && i < List.length p.tracks then begin
+        let tr = List.nth p.tracks i and top = row_y i and h = row_h i in
+        let renaming = match !track_renaming with Some (t, _) -> t = tr.tid | None -> false in
+        if py >= top + h - 5 then header_drag := Some (Resize (tr.tid, py, h))
+        else if not renaming && (py < top + 30 || py >= top + 82) then header_drag := Some (Grab (tr.tid, px, py))
+      end
+    end
   end;
   let vp = dragged st ui p in
   (* what the drag does, said while it goes on *)
@@ -2658,17 +2810,38 @@ let draw_tracks ui st =
    | _ -> ());
   let hist = ref st.hist in
   (* (the first shown kept within reach: tracks removed, rows taller) *)
-  let fits = max 1 ((bottom - y0) / !track_h_r) in
-  vfirst := max 0 (min !vfirst (List.length p.tracks - fits));
+  sync_rows p;
+  vfirst := max 0 (min !vfirst (last_first (List.length p.tracks) (bottom - y0)));
   List.iteri (fun i tr ->
-      let y = row_y i in
-      if i >= !vfirst && y + !track_h_r <= bottom then begin
-        Gfx.fill g header_w y (w - header_w) !track_h_r (if i mod 2 = 0 then c_lane else c_lane_alt);
+      let y = row_y i and th = row_h i in
+      if i >= !vfirst && y + th <= bottom then begin
+        Gfx.fill g header_w y (w - header_w) th (if i mod 2 = 0 then c_lane else c_lane_alt);
         (* its header *)
-        Gfx.fill g 0 y header_w !track_h_r c_panel;
-        Gfx.fill g (header_w - 1) y 1 !track_h_r c_line;
-        Gfx.fill g 0 (y + !track_h_r - 1) w 1 c_line;
-        Gfx.with_clip 0 y (header_w - 8) !track_h_r (fun () -> text ~bold:true g 10 (y + 8) tr.name);
+        Gfx.fill g 0 y header_w th (if List.mem tr.tid st.sel_tracks then c_track_sel else c_panel);
+        Gfx.fill g (header_w - 1) y 1 th c_line;
+        Gfx.fill g 0 (y + th - 1) w 1 c_line;
+        (* (its lower edge, under the pointer: a grip to size it) *)
+        if ui.mx < header_w && ui.my >= y + th - 5 && ui.my < y + th + 1 && !header_drag = None then
+          Gfx.fill g (header_w / 2 - 20) (y + th - 4) 40 2 c_dim;
+        (match !track_renaming with
+         | Some (tid, t) when tid = tr.tid ->
+           let t' = Gui.text_field ui 52 6 (y + 4) (header_w - 14) t in
+           track_renaming := Some (tid, t');
+           if List.mem "\r" ui.keys || List.mem "\n" ui.keys then begin
+             if String.trim t' <> "" then hist := apply !hist (rename_track (!hist).now tid (String.trim t'));
+             track_renaming := None; ui.field <- 0
+           end else if List.mem "\027" ui.keys then (track_renaming := None; ui.field <- 0)
+         | _ -> Gfx.with_clip 0 y (header_w - 8) th (fun () -> text ~bold:true g 10 (y + 8) tr.name));
+        (* the right button on it: its menu (the chosen tracks') *)
+        if Gui.right_clicked ui 0 y header_w th then begin
+          if not (List.mem tr.tid st.sel_tracks) then st.sel_tracks <- [ tr.tid ];
+          track_menu := Some tr.tid;
+          let n = List.length st.sel_tracks in
+          Gui.open_menu ui 15 [ "Rename"; "Duplicate"; "Split into two mono tracks (left, right)";
+                                "Join the two chosen into one stereo track"; "-";
+                                (if n > 1 then Printf.sprintf "Remove the %d chosen tracks" n else "Remove") ];
+          ui.clicked <- false
+        end;
         let set p' = hist := apply !hist p' in
         if button ~on:tr.mute ~on_colour:c_mute ui 10 (y + 32) 26 22 "M" then set (toggle_mute (!hist).now tr.tid);
         if button ~on:tr.solo ~on_colour:c_solo ui 40 (y + 32) 26 22 "S" then set (toggle_solo (!hist).now tr.tid);
@@ -2680,7 +2853,7 @@ let draw_tracks ui st =
           st.armed <- (if armed then List.filter (( <> ) tr.tid) st.armed else tr.tid :: st.armed);
         let shown = shown_lane st tr.tid in
         (match tr.instr with
-         | Some ins when shown = None && !track_h_r >= 80 ->
+         | Some ins when shown = None && th >= 80 ->
            let label = instrument_name ins in
            let label = if Gfx.label_width label > header_w - 26 then String.sub label 0 (min (String.length label) ((header_w - 26) / Gfx.char_w)) else label in
            if button ui 10 (y + 58) (header_w - 20) 20 label then (st.instr_pick <- Some (tr.tid, "", 0); ui.field <- 95)
@@ -2688,7 +2861,7 @@ let draw_tracks ui st =
         if button ~on:(shown <> None) ~on_colour:c_auto ui (header_w - 34) (y + 32) 26 22 "A" then
           st.auto_shown <- (if shown <> None then List.remove_assoc tr.tid st.auto_shown else (tr.tid, Volume) :: st.auto_shown);
         (match shown with
-         | Some target when !track_h_r >= 80 ->
+         | Some target when th >= 80 ->
            let label = target_name tr target in
            let label = if String.length label > 18 then String.sub label 0 18 else label in
            if button ui 10 (y + 58) (header_w - 20) 20 label then begin
@@ -2703,11 +2876,11 @@ let draw_tracks ui st =
            end
          | _ -> ());
         (* its clips *)
-        Gfx.with_clip header_w y (w - header_w) (!track_h_r - 1) (fun () ->
+        Gfx.with_clip header_w y (w - header_w) (th - 1) (fun () ->
             List.iter (fun c ->
                 let x0 = max header_w (x_of st c.at) and x1 = min w (x_of st (clip_end c)) in
                 if x1 > x0 then begin
-                  let top = y + 3 and h = !track_h_r - 7 in
+                  let top = y + 3 and h = th - 7 in
                   let chosen = List.mem c.cid st.sel_clips in
                   Gfx.fill g x0 top (x1 - x0) h c_clip;
                   Gfx.fill g x0 top (x1 - x0) 14 (if chosen then c_play else c_clip_head);
@@ -2747,7 +2920,7 @@ let draw_tracks ui st =
             List.iter (fun c ->
                 let x0 = max header_w (x_of st c.m_at) and x1 = min w (x_of st (c.m_at + c.m_len)) in
                 if x1 > x0 then begin
-                  let top = y + 3 and h = !track_h_r - 7 in
+                  let top = y + 3 and h = th - 7 in
                   Gfx.fill g x0 top (x1 - x0) h 0x24382C;
                   Gfx.fill g x0 top (x1 - x0) 14 0x3E6B4E;
                   Gfx.with_clip x0 top (max 0 (x1 - x0 - 4)) 14 (fun () ->
@@ -2778,7 +2951,7 @@ let draw_tracks ui st =
                 end)
               tr.mclips;
             (* a double click on a MIDI track: a clip of a bar where empty; on a clip, its notes *)
-            if tr.instr <> None && ui.clicked && ui.clicks >= 2 && Gui.hovered ui header_w y (w - header_w) !track_h_r then begin
+            if tr.instr <> None && ui.clicked && ui.clicks >= 2 && Gui.hovered ui header_w y (w - header_w) th then begin
               let f = frame_at st ui.mx in
               match List.find_opt (fun c -> f >= c.m_at && f < c.m_at + c.m_len) tr.mclips with
               | Some c -> open_clip st tr c.mcid
@@ -2797,10 +2970,10 @@ let draw_tracks ui st =
               while x_of st (int_of_float (float !k *. b)) < w do
                 let x = x_of st (int_of_float (float !k *. b)) in
                 if x >= header_w then begin
-                  if !k mod per = 0 then Gfx.fill g x y 1 (!track_h_r - 1) 0x8A96A3
+                  if !k mod per = 0 then Gfx.fill g x y 1 (th - 1) 0x8A96A3
                   else begin
                     let yy = ref (y + 1) in
-                    while !yy < y + !track_h_r - 1 do Gfx.fill g x !yy 1 1 0x5E6975; yy := !yy + 3 done
+                    while !yy < y + th - 1 do Gfx.fill g x !yy 1 1 0x5E6975; yy := !yy + 3 done
                   end
                 end;
                 k := !k + (if beats then 1 else per)
@@ -2809,7 +2982,7 @@ let draw_tracks ui st =
             (* the crossfades where clips overlap: an X over each *)
             if List.length tr.clips > 1 then
               List.iter (fun (f0, f1, _, _) ->
-                  let xa = x_of st f0 and xb = x_of st f1 and top = y + 17 and bot = y + !track_h_r - 5 in
+                  let xa = x_of st f0 and xb = x_of st f1 and top = y + 17 and bot = y + th - 5 in
                   if xb > header_w && xa < w then begin
                     Gfx.fill g xa top (max 1 (xb - xa)) (bot - top) 0x3A2F14;
                     Gfx.line g xa top xb bot 0xF2B33D;
@@ -2859,6 +3032,61 @@ let draw_tracks ui st =
       end)
     vp.tracks;
   st.hist <- !hist;
+  (* a header taken: sized, or moved (a line where it goes), or clicked *)
+  (match !header_drag with
+   | Some (Resize (tid, py0, h0)) ->
+     if ui.buttons land 1 <> 0 then Hashtbl.replace heights tid (max min_track_h (min max_track_h (h0 + ui.my - py0)))
+     else header_drag := None
+   | Some (Grab (tid, _, py0)) ->
+     let p = project st in
+     sync_rows p;
+     let moved = abs (ui.my - py0) > 5 and n = List.length p.tracks in
+     let place () = max 0 (min n (row_index ui.my)) in
+     if ui.buttons land 1 <> 0 then begin
+       if moved then begin
+         let ly = row_y (place ()) in
+         Gfx.fill g 0 (ly - 1) w 3 c_play;
+         st.status <- "Moving the track: let go where it goes"
+       end
+     end else begin
+       header_drag := None;
+       match List.find_index (fun t -> t.tid = tid) p.tracks with
+       | None -> ()
+       | Some cur ->
+         if moved then begin
+           let t = place () in
+           let t = if t > cur then t - 1 else t in
+           if t <> cur then (edit st (fun p -> move_track p tid t); st.status <- "Track moved (the mixer too)")
+         end else begin
+           (* a click: on a chosen track's name (or twice), renaming it;
+              else it chosen (Shift or Ctrl: one more, or one less) *)
+           let shift, ctrl = Gui.modifiers ui in
+           let on_name = py0 < row_y cur + 30 in
+           if on_name && (ui.clicks >= 2 || st.sel_tracks = [ tid ]) then begin
+             (match find_track p tid with Some t -> track_renaming := Some (tid, t.name); Gui.field_select_all ui 52 t.name | None -> ())
+           end else if shift || ctrl then
+             st.sel_tracks <- (if List.mem tid st.sel_tracks then List.filter (( <> ) tid) st.sel_tracks else st.sel_tracks @ [ tid ])
+           else (st.sel_tracks <- [ tid ]; st.sel <- None)
+         end
+     end
+   | None -> ());
+  (* the right button on a clip: its menu, for the chosen clips (this one
+     chosen first if it was not: mynos-dchy.47) *)
+  (if Gui.right_clicked ui header_w y0 (w - header_w) (bottom - y0) then
+     let p = project st in
+     match track_at p ui.my with
+     | Some (_, tr) when shown_lane st tr.tid = None && tr.instr = None ->
+       (match List.find_opt (fun c -> ui.mx >= x_of st c.at && ui.mx < x_of st (clip_end c)) (List.rev tr.clips) with
+        | Some c ->
+          if not (List.mem c.cid st.sel_clips) then st.sel_clips <- [ c.cid ];
+          clip_menu_at := Some (tr.tid, max 0 (frame_at st ui.mx));
+          let n = List.length st.sel_clips in
+          let s = if n > 1 then Printf.sprintf " (%d clips)" n else "" in
+          Gui.open_menu ui 14 [ "Normalize: peak to -1 dB" ^ s; "Normalize to -14 LUFS" ^ s; "Gain +1 dB" ^ s; "Gain -1 dB" ^ s;
+                                "Stretch and transpose..."; "-"; "Split here"; "-"; "Remove" ^ s ];
+          ui.clicked <- false
+        | None -> ())
+     | _ -> ());
   (* under the last track: one more, to record into *)
   (let y = row_y (List.length (project st).tracks) + 6 in
    if y >= y0 && y + 24 <= bottom && button ui 10 y (header_w - 20) 24 "+ Track" then add_audio_track st);
@@ -2871,7 +3099,7 @@ let draw_tracks ui st =
      Gfx.rect g x0 yt (max 1 (x1 - x0)) (max 1 (yb - yt)) c_play
    | Some (Box, px, py) when ui.buttons land 1 = 0 ->
      let a = frame_at st (min px ui.mx) and b = frame_at st (max px ui.mx) in
-     let t0 = max 0 (min (n - 1) ((min py ui.my - y0) / !track_h_r)) and t1 = max 0 (min (n - 1) ((max py ui.my - y0) / !track_h_r)) in
+     let t0 = max 0 (min (n - 1) (row_index (min py ui.my))) and t1 = max 0 (min (n - 1) (row_index (max py ui.my))) in
      st.sel_clips <- List.concat (List.filteri (fun i _ -> i >= t0 && i <= t1) p.tracks
                                   |> List.map (fun t -> List.filter_map (fun c -> if c.at < b && clip_end c > a then Some c.cid else None) t.clips));
      st.status <- Printf.sprintf "%d clip%s chosen" (List.length st.sel_clips) (if List.length st.sel_clips = 1 then "" else "s");
@@ -2879,7 +3107,7 @@ let draw_tracks ui st =
    | Some (Select, px, py) when ui.buttons land 1 <> 0 && abs (ui.mx - px) > 1 ->
      let a = snap_frame st ui p (max 0 (frame_at st px)) in
      let b = snap_frame st ui p (max 0 (frame_at st ui.mx)) in
-     let t0 = max 0 (min (n - 1) ((py - y0) / !track_h_r)) and t1 = max 0 (min (n - 1) ((ui.my - y0) / !track_h_r)) in
+     let t0 = max 0 (min (n - 1) (row_index py)) and t1 = max 0 (min (n - 1) (row_index ui.my)) in
      let lo = min t0 t1 and hi = max t0 t1 in
      st.sel <- Some (min a b, max a b);
      st.sel_tracks <- List.filteri (fun i _ -> i >= lo && i <= hi) p.tracks |> List.map (fun t -> t.tid);
@@ -2921,7 +3149,7 @@ let draw_tracks ui st =
   (* the tracks scrolled: a bar at the right where they do not all fit;
      the wheel over their names *)
   let n = List.length p.tracks in
-  let fits = max 1 ((bottom - y0) / !track_h_r) in
+  let fits = max 1 (n - last_first n (bottom - y0)) in
   if n > fits then begin
     let bx = w - 8 and bh = bottom - y0 in
     Gfx.fill g bx y0 8 bh c_panel;
@@ -3229,7 +3457,8 @@ let take_takes st =
         let len = match len with Some l -> min l (src.sframes - skip) | None -> src.sframes - skip in
         let p = List.fold_left (fun p tid -> fst (add_clip p tid ~source:id ~src_start:skip ~len ~at)) p tids in
         st.hist <- apply st.hist p;
-        st.status <- Printf.sprintf "The take placed on %d track%s" (List.length tids) (if List.length tids = 1 then "" else "s"))
+        st.status <- (if String.starts_with ~prefix:"joined-" (Filename.basename s.Source.path) then "Joined: one stereo track"
+                      else Printf.sprintf "The take placed on %d track%s" (List.length tids) (if List.length tids = 1 then "" else "s")))
     l
 
 (* ---- editing ---- *)
@@ -4220,6 +4449,11 @@ let draw_picker ui st =
     let p = project st in
     let owner = match pk.pwhere with None -> "the master" | Some tid -> (match find_track p tid with Some t -> t.name | None -> "") in
     text ~bold:true g (x + 14) (y + 10) ("Add an effect to " ^ owner);
+    (* the plugins still being looked for: more come (mynos-dchy.53) *)
+    if Clap.scanning () then begin
+      let m = Printf.sprintf "Looking for plugins: %d of %d files..." (Atomic.get Clap.progress) (Atomic.get Clap.progress_of) in
+      text ~c:c_meter_clip g (x + bw - 14 - Gfx.label_width m) (y + 10) m
+    end;
     let all = all_picks () in
     (* the search: what is typed goes there *)
     ui.field <- 80;
@@ -4678,6 +4912,127 @@ let menus_static = [ ("File", [ "Open audio..."; "Render selection  R"; "Export 
 
 let menus st = menus_static @ [ ("Options", options_menu st) ]
 let options_sign = ref ""
+let last_playhead = ref 0
+
+(* ---- effect chains in windows of their own (the owner's, 2026-12-29,
+   mynos-dchy.50): a channel's FX opens its chain's window, its effects
+   listed (a dot bypasses one, a click chooses it, a drag moves it), the
+   chosen one's settings beside them, Add effect at the top (the picker,
+   a window of its own too). What an effect's panel opens (an impulse
+   response's picker, its presets' menu and box) in that window ---- *)
+type chain_win = { cw : Gui.sub; mutable wsel : int option }
+let chain_wins : (int option, chain_win) Hashtbl.t = Hashtbl.create 4
+let picker_win : Gui.sub option ref = ref None
+
+let chain_owner st where = match where with
+  | None -> Some ("Master", (project st).master_fx, (project st).master_fx_off)
+  | Some tid -> Option.map (fun t -> (t.name, t.fx, t.fx_off)) (find_track (project st) tid)
+
+let open_chain st where sel =
+  match Hashtbl.find_opt chain_wins where with
+  | Some w when Gui.window_open w.cw ->
+    (match sel with Some _ -> w.wsel <- sel | None -> ());
+    Gui.raise_sub w.cw
+  | _ ->
+    match chain_owner st where with
+    | None -> ()
+    | Some (name, fx, _) ->
+      let sel = match sel, fx with Some _, _ -> sel | None, e :: _ -> Some e.eid | None, [] -> None in
+      (match Gui.open_window ~title:("Euterpe: " ^ name ^ ", effects") ~resizable:(640, 300) 1040 460 with
+       | cw -> Hashtbl.replace chain_wins where { cw; wsel = sel }
+       | exception e -> st.status <- "No window for the effects: " ^ Printexc.to_string e)
+
+(* the effect a popup of the panels is for: in which chain's window it shows *)
+let popup_where st =
+  let eid = match st.ir_pick, st.ir_for, st.preset_menu, st.saving with
+    | Some ip, _, _, _ -> Some ip.ieid
+    | None, Some eid, _, _ -> Some eid
+    | None, None, Some (eid, _), _ -> Some eid
+    | None, None, None, Some { sj_eid = Some eid; _ } -> Some eid
+    | _ -> None in
+  match eid with
+  | Some eid -> (match find_effect (project st) eid with
+      | Some (where, _) when Hashtbl.mem chain_wins where -> Some where
+      | _ -> None)
+  | None -> None
+
+(* the panels' popups, drawn in [ui]'s window *)
+let fx_popups (ui : Gui.ui) st =
+  (match Gui.file_picker ui 7, st.ir_for with
+   | Some (Gui.Picked path), Some eid ->
+     let cab = is_cabinet st eid in
+     edit st (fun p -> set_kind p eid (if cab then Fx.Cabinet path else Fx.Convolution path)); st.ir_for <- None
+   | Some _, _ -> st.ir_for <- None
+   | None, _ -> ());
+  draw_ir_picker ui st;
+  draw_save_dialog ui st;
+  (match Gui.menu ui 9, st.preset_menu with
+   | Some 0, Some (eid, _) ->
+     let name = match find_effect (project st) eid with Some (_, e) -> Fx.name e.kind ^ " preset" | None -> "Preset" in
+     st.saving <- Some { sj_where = None; sj_eid = Some eid; sj_name = name }; ui.field <- 91;
+     st.preset_menu <- None
+   | Some i, Some (eid, paths) ->
+     (match List.nth_opt paths (i - 2), find_effect (project st) eid with
+      | Some path, Some (_, e) ->
+        (match read_chain path with
+         | Some (x :: _) when Fx.key x.Project.skind = Fx.key e.kind ->
+           edit st (fun p -> map_effect p eid (fun ie -> { ie with values = Array.copy x.svalues }));
+           (match x.sstate with Some s -> give_state eid s; Mix.restart_insert eid | None -> ());
+           st.status <- "Preset: " ^ Filename.chop_suffix (Filename.basename path) ".chain"
+         | _ -> st.status <- "That preset cannot be read: " ^ path)
+      | _ -> ());
+     st.preset_menu <- None
+   | _ -> ())
+
+let draw_chain_window st where w (ui : Gui.ui) =
+  let g = ui.Gui.g and ww = Gui.width ui and wh = Gui.height ui in
+  Gfx.fill g 0 0 ww wh c_bg;
+  match chain_owner st where with
+  | None -> ()
+  | Some (name, chain, off) ->
+    text ~bold:true g 12 10 (name ^ ": effects, in order");
+    if button ui (ww - 150) 6 140 24 "Add effect..." then open_fx_menu ui st where;
+    if button ~on:off ~on_colour:c_mute ui (ww - 262) 6 104 24 "Chain off" then edit st (fun p -> toggle_chain p where);
+    (* (its list chooses in this window: the panel's choice is its own) *)
+    let main_sel = st.sel_fx in
+    st.sel_fx <- (match w.wsel with Some e when List.exists (fun i -> i.eid = e) chain -> Some e | _ -> None);
+    Gfx.fill g 8 38 224 (wh - 46) c_panel;
+    draw_inserts ~in_window:true ui st 12 42 216 (max 1 ((wh - 56) / 16)) where chain;
+    (match st.sel_fx with
+     | Some _ ->
+       panel_box := Some (36, wh - 42);
+       Fun.protect ~finally:(fun () -> panel_box := None) (fun () -> draw_fx_panel ui st 240 (ww - 6))
+     | None ->
+       text ~c:c_dim g 252 52 (if chain = [] then "No effects yet: Add effect..., top right"
+                               else "Click an effect on the left: its settings show here. Its dot bypasses it; drag it to move it."));
+    if popup_where st = Some where then fx_popups ui st;
+    w.wsel <- st.sel_fx;
+    st.sel_fx <- main_sel
+
+(* each frame: an effect chosen elsewhere (added, a key) shown in its
+   chain's window; the windows drawn, closed with their channel or their
+   close box; the picker's window while it is open *)
+let chain_windows st =
+  (match st.sel_fx with
+   | Some eid ->
+     (match find_effect (project st) eid with Some (where, _) -> open_chain st where (Some eid) | None -> ());
+     st.sel_fx <- None
+   | None -> ());
+  Atomic.set Mix.tap_eid (-1);
+  let gone = Hashtbl.fold (fun where w acc ->
+      if not (Gui.window_open w.cw) || chain_owner st where = None
+         || not (Gui.window_frame w.cw (draw_chain_window st where w)) then where :: acc else acc) chain_wins [] in
+  List.iter (fun where ->
+      (match Hashtbl.find_opt chain_wins where with Some w -> Gui.close_window w.cw | None -> ());
+      Hashtbl.remove chain_wins where) gone;
+  match st.picker with
+  | Some _ ->
+    let s = match !picker_win with
+      | Some s when Gui.window_open s -> s
+      | _ -> let s = Gui.open_window ~title:"Euterpe: add an effect" ~resizable:(600, 420) 900 660 in picker_win := Some s; s in
+    if not (Gui.window_frame s (fun ui -> Gfx.fill ui.Gui.g 0 0 (Gui.width ui) (Gui.height ui) c_bg; draw_picker ui st)) then
+      st.picker <- None
+  | None -> (match !picker_win with Some s -> Gui.close_window s; picker_win := None | None -> ())
 
 let fit ui st =
   st.zoom <- float (max 1 (length (project st))) /. float (max 100 (Gui.width ui - header_w - 20)); st.first <- 0
@@ -4709,6 +5064,7 @@ let () =
   Mix.clip_source := (fun c -> if plain c then c.source
                        else Mutex.protect st.lock (fun () -> match Hashtbl.find_opt made (made_key c) with Some (Made id) -> id | _ -> -1));
   load_options st;
+  open_chain_r := (fun where sel -> open_chain st where sel);
   devices_load st;
   Fx.ir_file := read_ir;
   Fx.ir_failed := (fun f -> Clap.failed (Filename.basename f ^ ": not a response Euterpe can read (WAV); a space made instead"));
@@ -4745,7 +5101,7 @@ let () =
        mixer_h_r := (if not panel && h > 0 && h < mixer_full_min then min h mixer_compact_h else h));
       (* a box of ours open (the picker, export, save as): the mouse is its
          alone; what is drawn under it does not see it *)
-      let boxed = st.picker <> None || st.ir_pick <> None || st.ex.shown || st.save_as <> None
+      let boxed = st.ir_pick <> None || st.ex.shown || st.save_as <> None
                   || st.saving <> None || st.stretching <> None || st.riding <> None || st.instr_pick <> None || st.roll <> None || st.steps <> None
                   || Gui.modal_open () (* Gui's file pickers and menus: the tracks under them do not see a press *) in
       let mouse = (ui.mx, ui.my, ui.press, ui.clicked, ui.wheel) in
@@ -4807,7 +5163,15 @@ let () =
         let seen = max 1 (int_of_float (float (Gui.width ui - header_w) *. st.zoom)) in
         if st.playhead >= st.first + seen - seen / 50 || st.playhead < st.first then
           st.first <- max 0 (st.playhead - seen / 50)
+      end
+      (* stopped, the playhead moved out of view (rewound, a marker, the
+         end): the view brought to it (mynos-dchy.49) *)
+      else if st.playhead <> !last_playhead && ui.buttons land 1 = 0 && st.drag = None then begin
+        let seen = max 1 (int_of_float (float (Gui.width ui - header_w) *. st.zoom)) in
+        if st.playhead >= st.first + seen || st.playhead < st.first then
+          st.first <- max 0 (st.playhead - seen / 10)
       end;
+      last_playhead := st.playhead;
       (match st.job with
        | Some (_, _, f) when !f -> st.job <- None
        | _ -> ());
@@ -4817,7 +5181,7 @@ let () =
         else if shift then amp_by (if ui.wheel < 0 then 1.25 else 0.8)
         else st.first <- max 0 (st.first + int_of_float (float (ui.wheel * 60) *. st.zoom))
       end;
-      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && not (Gui.menu_open 12) && not (Gui.menu_open 13) && st.saving = None && st.stretching = None && st.riding = None && st.instr_pick = None && st.roll = None && st.steps = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
+      if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && not (Gui.menu_open 12) && not (Gui.menu_open 13) && not (Gui.menu_open 14) && not (Gui.menu_open 15) && !track_renaming = None && st.saving = None && st.stretching = None && st.riding = None && st.instr_pick = None && st.roll = None && st.steps = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
          && ui.field <> 61 && ui.field <> 62 then
         List.iter (function
             | " " -> toggle_play st
@@ -4901,17 +5265,10 @@ let () =
       (match Gui.file_picker ui 5 with
        | Some (Gui.Picked path) -> open_project st path
        | _ -> ());
-      (match Gui.file_picker ui 7, st.ir_for with
-       | Some (Gui.Picked path), Some eid ->
-         let cab = is_cabinet st eid in
-         edit st (fun p -> set_kind p eid (if cab then Fx.Cabinet path else Fx.Convolution path)); st.ir_for <- None
-       | Some _, _ -> st.ir_for <- None
-       | None, _ -> ());
       draw_save_as ui st;
       draw_export_box ui st;
-      draw_picker ui st;
-      draw_ir_picker ui st;
-      draw_save_dialog ui st;
+      if popup_where st = None then fx_popups ui st;
+      chain_windows st;
       draw_stretch_dialog ui st;
       draw_ride_dialog ui st;
       draw_instr_pick ui st;
@@ -4926,6 +5283,35 @@ let () =
          st.auto_menu <- None
        | _ -> ());
       (match Gui.menu ui 12 with Some i -> devices_chosen st true i | None -> ());
+      (match Gui.menu ui 14, !clip_menu_at with
+       | Some i, Some (tid, f) ->
+         (match i with
+          | 0 -> normalize_clip st
+          | 1 -> normalize_clip_lufs st
+          | 2 -> clip_gain st 1.
+          | 3 -> clip_gain st (-1.)
+          | 4 -> open_stretch st
+          | 6 -> edit st (fun p -> split p tid f)
+          | 8 -> remove_chosen st
+          | _ -> ());
+         clip_menu_at := None
+       | _ -> ());
+      (match Gui.menu ui 15, !track_menu with
+       | Some i, Some tid ->
+         (match i with
+          | 0 -> (match find_track (project st) tid with Some t -> track_renaming := Some (tid, t.name); Gui.field_select_all ui 52 t.name | None -> ())
+          | 1 -> let p, t = duplicate_track (project st) tid in
+            st.hist <- apply st.hist p;
+            (match t with Some t -> st.sel_tracks <- [ t ]; st.status <- "Track duplicated" | None -> ())
+          | 2 -> split_stereo st tid
+          | 3 -> join_stereo st
+          | 5 -> let gone = if List.mem tid st.sel_tracks then st.sel_tracks else [ tid ] in
+            edit st (fun p -> List.fold_left remove_track p gone);
+            st.sel_tracks <- []; st.armed <- List.filter (fun t -> not (List.mem t gone)) st.armed;
+            st.status <- Printf.sprintf "%d track%s removed (Ctrl+Z brings back)" (List.length gone) (if List.length gone = 1 then "" else "s")
+          | _ -> ());
+         track_menu := None
+       | _ -> ());
       (match Gui.menu ui 13 with Some i -> devices_chosen st false i | None -> ());
       (match Gui.menu ui 8 with
        | Some i ->
@@ -4939,23 +5325,6 @@ let () =
        | None -> ());
       (* an insert's presets: save one, or one loaded (its settings; a
          plugin's state, the plugin started again to take it) *)
-      (match Gui.menu ui 9, st.preset_menu with
-       | Some 0, Some (eid, _) ->
-         let name = match find_effect (project st) eid with Some (_, e) -> Fx.name e.kind ^ " preset" | None -> "Preset" in
-         st.saving <- Some { sj_where = None; sj_eid = Some eid; sj_name = name }; ui.field <- 91;
-         st.preset_menu <- None
-       | Some i, Some (eid, paths) ->
-         (match List.nth_opt paths (i - 2), find_effect (project st) eid with
-          | Some path, Some (_, e) ->
-            (match read_chain path with
-             | Some (x :: _) when Fx.key x.Project.skind = Fx.key e.kind ->
-               edit st (fun p -> map_effect p eid (fun ie -> { ie with values = Array.copy x.svalues }));
-               (match x.sstate with Some s -> give_state eid s; Mix.restart_insert eid | None -> ());
-               st.status <- "Preset: " ^ Filename.chop_suffix (Filename.basename path) ".chain"
-             | _ -> st.status <- "That preset cannot be read: " ^ path)
-          | _ -> ());
-         st.preset_menu <- None
-       | _ -> ());
       (match Gui.menu ui 3, st.region_menu with
        | Some i, Some rid ->
          (match List.find_opt (fun r -> r.rid = rid) (project st).regions with

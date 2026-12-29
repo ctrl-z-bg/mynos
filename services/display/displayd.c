@@ -702,6 +702,8 @@ struct window {
   struct event q[MAXEV];
   int qh, qn;
   int waiting;                         /* a next_event's channel, or -1 */
+  int grouped;                         /* that wait a next_events' (several windows'): the
+                                          window's number goes before its event */
   long deadline;                       /* its timeout, in ms (0: none) */
   int resizable, min_w, min_h;         /* a grip, a double click on the title */
   int maximized, rx, ry, rw, rh;       /* maximized: where and how big it was */
@@ -4213,11 +4215,13 @@ static void reply_int(int ch, int v)
   send_reply(ch, &w);
 }
 
-static void reply_event(int ch, const struct event * e)
+#define reply_event(ch, e) reply_event_for(ch, -1, e)
+static void reply_event_for(int ch, int id, const struct event * e)
 {
   wire_writer w;
   wire_writer_init(&w);
   wire_reply_ok(&w);
+  if (id >= 0) wire_put_int(&w, id);           /* (next_events: whose event) */
   wire_put_int(&w, e->kind);
   switch (e->kind) {
   case EV_KEY: case EV_KEY_UP: wire_put_cstring(&w, e->text); break;
@@ -4240,12 +4244,28 @@ static void reply_event(int ch, const struct event * e)
   send_reply(ch, &w);
 }
 
+/* a window's waiting next_event answered; a next_events' (several
+   windows of one program waiting on one channel): the window's number
+   first, the others let go */
+static void answer(struct window * w, const struct event * e)
+{
+  int ch = w->waiting, i;
+  if (ch < 0) return;
+  if (w->grouped) {
+    for (i = 0; i < nwin; i++)
+      if (win[i].used && win[i].waiting == ch && win[i].grouped) { win[i].waiting = -1; win[i].grouped = 0; }
+    reply_event_for(ch, w->id, e);
+  } else {
+    w->waiting = -1;
+    reply_event(ch, e);
+  }
+}
+
 /* an event for a window: to its waiting next_event, or queued */
 static void post(struct window * w, const struct event * e)
 {
   if (w->waiting >= 0) {
-    reply_event(w->waiting, e);
-    w->waiting = -1;
+    answer(w, e);
     return;
   }
   if (e->kind == EV_MOUSE && w->qn > 0) {   /* moves: only the last one */
@@ -5241,7 +5261,7 @@ static void remove_window(int slot)
     struct event e;
     memset(&e, 0, sizeof e);
     e.kind = EV_CLOSE;
-    reply_event(w->waiting, &e);
+    answer(w, &e);
   }
   if (w->video >= 0) video_drop(w->video, "its window removed");
   w->used = 0;
@@ -6583,8 +6603,7 @@ static void * timer_thread(void * arg)
 	struct event e;
 	memset(&e, 0, sizeof e);
 	e.kind = EV_TICK;
-	reply_event(w->waiting, &e);
-	w->waiting = -1;
+	answer(w, &e);
       }
     }
     /* a window with the whole screen (a video, a game) is looked at */
@@ -6891,6 +6910,11 @@ static const wire_request_doc requests[] = {
     "The next key, or the pointer moved, finds the gate, which asks the password: the "
     "screensaver's. Nothing where the first user has none. From another user's desktop at the "
     "screen (its menu's Switch user): the gate at once." },
+  { 0, "next_events", "(windows:L<I>,timeout_ms:I)",
+    "(window:I,event:V(0:key=S,1:mouse=(x:I,y:I,buttons:I),2:close=U,3:tick=U,4:focus=B,5:wheel=I,"
+    "6:key_up=S,7:resize=(width:I,height:I),8:scan=I,9:animation_ended=(layer:I,iterations:I),10:moved=(x:I,y:I)))",
+    "next_event over several of the caller's windows (1 to 16), the first's queue first: whose "
+    "event it is, and the event. A program with a second window (Gui's) waits on them all." },
 };
 
 static void describe(int ch)
@@ -6935,6 +6959,7 @@ static struct window * new_window(int ch, int caller, int ww, int hh)
   w->owner = caller;
   w->w = ww; w->h = hh;
   w->waiting = -1;
+  w->grouped = 0;
   w->parent = -1;
   {
     int k = seat_of(caller);
@@ -7000,6 +7025,42 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (first < 0 && active && cur_desk < MAXDESKS) first = getuid() ? (int)getuid() : mynos_firstUser();
     reply_int(ch, !active ? 0 : cur_desk == DESK_GATE ? -1 : cur_desk >= MAXDESKS ? seats[cur_desk - MAXDESKS].user
                   : first < 0 ? 0 : first);
+    break;
+  }
+  case 66: {                                       /* next_events */
+    /* the next event of any of the caller's windows listed: a program with
+       a second window (Gui's) waits on them all, told whose it is */
+    int ids[16], n = wire_get_int(&r), k, timeout;
+    struct window * ws[16];
+    if (n < 1 || n > 16) { reply_error(ch, "1 to 16 windows"); return; }
+    for (k = 0; k < n; k++) ids[k] = wire_get_int(&r);
+    timeout = wire_get_int(&r);
+    END();
+    for (k = 0; k < n; k++) {
+      if (!(ws[k] = owned(ch, ids[k], caller))) return;
+      if (ws[k]->waiting >= 0) { reply_error(ch, "already waiting"); return; }
+    }
+    for (k = 0; k < n; k++)
+      if (ws[k]->qn > 0) {
+        struct event e = ws[k]->q[ws[k]->qh];
+        ws[k]->qh = (ws[k]->qh + 1) % MAXEV;
+        ws[k]->qn--;
+        reply_event_for(ch, ws[k]->id, &e);
+        return;
+      }
+    if (timeout < 0) {                             /* a poll: tick at once */
+      struct event e;
+      memset(&e, 0, sizeof e);
+      e.kind = EV_TICK;
+      reply_event_for(ch, ws[0]->id, &e);
+      return;
+    }
+    for (k = 0; k < n; k++) {
+      ws[k]->waiting = ch;
+      ws[k]->grouped = 1;
+      ws[k]->deadline = timeout > 0 ? now_ms() + timeout : 0;
+    }
+    if (timeout > 0 && timeout < 100) fast_until = now_ms() + 2000;
     break;
   }
   case 0: {                                        /* info */
@@ -7114,6 +7175,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       reply_event(ch, &e);
     } else {
       w->waiting = ch;
+      w->grouped = 0;
       w->deadline = timeout > 0 ? now_ms() + timeout : 0;
       if (timeout > 0 && timeout < 100) fast_until = now_ms() + 2000;
     }

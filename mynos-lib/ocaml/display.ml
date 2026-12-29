@@ -88,12 +88,14 @@ type _ request =
   | Seat : int * int * int -> unit request
   | Sitter : int request
   | Lock : unit request
+  | Next_events : int list * int -> (int * event) request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
 let create_args = Wire.(triple (field "title" string) (field "width" int) (field "height" int))
 let damage_args = Wire.(pair (triple window_f (field "x" int) (field "y" int)) size_codec)
 let event_args = Wire.(pair window_f (field "timeout_ms" int))
+let events_args = Wire.(pair (field "windows" (list int)) (field "timeout_ms" int))
 let title_args = Wire.(pair window_f (field "title" string))
 let move_args = Wire.(triple window_f (field "x" int) (field "y" int))
 let resize_args = Wire.(triple window_f (field "width" int) (field "height" int))
@@ -451,7 +453,11 @@ module Protocol = struct
         "The next key, or the pointer moved, finds the gate, which asks the password: the \
          screensaver's. Nothing where the first user has none. From another user's desktop at \
          the screen (its menu's Switch user): the gate at once."
-        Wire.unit Wire.unit ]
+        Wire.unit Wire.unit;
+      request 66 "next_events"
+        "next_event over several of the caller's windows (1 to 16), the first's queue first: whose \
+         event it is, and the event. A program with a second window (Gui's) waits on them all."
+        events_args Wire.(pair (field "window" int) (field "event" event_codec)) ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -525,6 +531,7 @@ module Protocol = struct
     | Seat (p, a, b) -> case 63; Wire.write w seat_args (p, a, b)
     | Sitter -> case 64; Wire.write w Wire.unit ()
     | Lock -> case 65; Wire.write w Wire.unit ()
+    | Next_events (ws, t) -> case 66; Wire.write w events_args (ws, t)
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -596,6 +603,7 @@ module Protocol = struct
     | 63 -> let p, a, b = Wire.read r seat_args in Request (Seat (p, a, b))
     | 64 -> Wire.read r Wire.unit; Request Sitter
     | 65 -> Wire.read r Wire.unit; Request Lock
+    | 66 -> let ws, t = Wire.read r events_args in Request (Next_events (ws, t))
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -665,6 +673,7 @@ module Protocol = struct
     | Seat _ -> Wire.unit
     | Sitter -> Wire.int
     | Lock -> Wire.unit
+    | Next_events _ -> Wire.(pair (field "window" int) (field "event" event_codec))
 end
 
 module I = Ipc.Make (Protocol)
@@ -911,6 +920,11 @@ let next_event ?(timeout = 0.) win =
   call win.display (Next_event (win.id, int_of_float (timeout *. 1000.)))
 
 let poll win = call win.display (Next_event (win.id, -1))
+
+(* the next event of any of these windows (one display's): whose, and it *)
+let next_events ?(timeout = 0.) = function
+  | [] -> invalid_arg "Display.next_events"
+  | (w :: _) as ws -> call w.display (Next_events (List.map (fun w -> w.id) ws, int_of_float (timeout *. 1000.)))
 
 let set_title win t = call win.display (Set_title (win.id, t))
 let move win x y = call win.display (Move (win.id, x, y))

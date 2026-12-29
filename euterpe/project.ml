@@ -72,8 +72,8 @@ let to_string ?(master = 1.) ?(states = fun _ -> None) (p : project) (sources : 
           line "mclip %d %d %d %d %d %d" t.tid c.mcid c.m_at c.m_len c.loop c.swing;
           List.iter (fun n -> line "note %d %d %d %d %d %d" t.tid c.mcid n.key n.vel n.tick n.dur) c.notes) t.mclips;
       List.iter (fun c ->
-          line "clip %d %d %d %d %d %d %s %d %d %s %s" t.tid c.cid c.source c.src_start c.len c.at (f c.gain) c.fade_in c.fade_out
-            (f c.stretch) (f c.pitch)) t.clips;
+          line "clip %d %d %d %d %d %d %s %d %d %s %s %d" t.tid c.cid c.source c.src_start c.len c.at (f c.gain) c.fade_in c.fade_out
+            (f c.stretch) (f c.pitch) c.chan) t.clips;
       inserts t.tid t.fx;
       List.iter (fun s -> line "send %d %d %s %d" t.tid s.to_bus (f s.level) (Bool.to_int s.pre)) t.sends;
       List.iter (fun a ->
@@ -145,11 +145,12 @@ let of_string s =
                 upd tid (fun t -> { t with mclips = List.map (fun c -> if c.mcid = mcid then { c with notes = c.notes @ [ { key; vel; tick; dur } ] } else c) t.mclips }))
           | "clip" ->
             Scanf.sscanf l "clip %d %d %d %d %d %d %f %d %d%[^\n]" (fun tid cid source src_start len at gain fade_in fade_out rest ->
-                (* (stretch and pitch: none in projects before them) *)
-                let stretch, pitch = match String.split_on_char ' ' (String.trim rest) |> List.filter (( <> ) "") with
-                  | [ s; p ] -> (try (float_of_string s, float_of_string p) with _ -> (1., 0.))
-                  | _ -> (1., 0.) in
-                upd tid (fun t -> { t with clips = t.clips @ [ { cid; source; src_start; len; at; gain; fade_in; fade_out; stretch; pitch } ] }))
+                (* (stretch and pitch, the channel: none in projects before them) *)
+                let stretch, pitch, chan = match String.split_on_char ' ' (String.trim rest) |> List.filter (( <> ) "") with
+                  | [ s; p ] -> (try (float_of_string s, float_of_string p, 0) with _ -> (1., 0., 0))
+                  | [ s; p; c ] -> (try (float_of_string s, float_of_string p, int_of_string c) with _ -> (1., 0., 0))
+                  | _ -> (1., 0., 0) in
+                upd tid (fun t -> { t with clips = t.clips @ [ { cid; source; src_start; len; at; gain; fade_in; fade_out; stretch; pitch; chan } ] }))
           | "insert" ->
             Scanf.sscanf l "insert %d %d %S %d %[^\n]" (fun owner eid name bypass rest ->
                 let kind = kind_of name in
