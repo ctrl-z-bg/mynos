@@ -6836,5 +6836,10 @@ What stopped it, after gcc (mynos-7wqy.49), and what it took:
 - Emacs was built and not installed: its games want a user games and a set-gid
   program. With root as that user pkg_delete proposed to remove root; so no
   games group at all on MyNOS.
+- CMake looked for libraries nowhere, `/usr/local/lib` neither: it knows no
+  system MyNOS. A platform of that name, which is Linux's, was not enough: its
+  own sources ask the compiler (`__linux__`), its CMakeLists.txt the name
+  ("Linux"), and a part was used and not compiled. Here it says Linux
+  (`localpatches.sh`), as Python does.
 - **Lesson:** a cross build answers for the target, a native one asks it: what
   was told to one must be told to the other in another way.

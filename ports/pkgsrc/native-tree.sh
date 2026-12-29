@@ -18,5 +18,6 @@ here=$(cd "$(dirname "$0")" && pwd)
 cd "${1:?usage: native-tree.sh PKGSRC}"
 cp -r "$here/mk" .
 patch -s -p1 < "$here/pkgsrc.patch"
+sh "$here/localpatches.sh" "$PWD/localpatches" > /dev/null
 cd pkgtools/bootstrap-mk-files/files/mods
 for f in Linux.*; do cp "$f" "MyNOS.${f#Linux.}"; done
