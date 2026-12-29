@@ -36,6 +36,8 @@ for a; do
     # (where pkgsrc says none: read from the package's own sources)
     if [ -z "$licence" ]; then
         case $path in
+            x11/libICE|x11/libSM|x11/libXaw|x11/libXdmcp|x11/libXext|x11/libXmu|x11/libXpm)
+                licence="X11's, as MIT's (from its COPYING: pkgsrc says none)" ;;
             multimedia/libmpeg2) licence="gnu-gpl-v2 or later (from its COPYING and its files' headers: pkgsrc says none)" ;;
         esac
     fi
