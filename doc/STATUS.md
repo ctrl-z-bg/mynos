@@ -6057,3 +6057,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (`ports/gcc/sources.sh`). On the way: an empty path is ENOENT, not the current directory (mynos-ge0l: `rmdir("")` removed it);
   `#!!` commands start from any program; pkg gives programs their x on ext2.
   MyNOX has `pkg` (Cesare): the native packages and pkgsrc's; MyNOS's own, in OCaml, it says to install in MyNOS.
+- **2026-12-29** — pkgsrc's Python is 3.13.15nb1: `sys.platform` is `linux`, not `linux2` (mynos-7wqy.53; `ports/pkgsrc/pkgsrc.patch`).
+  Installed from the public index and upgraded with `pkg upgrade` on MyNOS (FAT); its modules tried before and after, the same.
+  Still missing in libmynos, found by it: `clock_getres` (so `asyncio` does not start) and `sem_open`'s `/dev/shm` (`multiprocessing.Pool`).

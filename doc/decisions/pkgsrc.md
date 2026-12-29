@@ -366,8 +366,10 @@ In MyNOX (`trydisk-python.sh`, `tryboot-python.sh`): pkg installs it and
 its 16 from a local repository; `python3.13 -c pass` under a second;
 `python-check.py`: OpenSSL (a SHA-256, its version), sqlite3, ctypes
 (libffi: `CDLL(None).strlen`), decimal, lzma, bz2, zlib, four threads, a
-child process, ndbm; 0.4 s. `sys.platform` is `linux2` (pkgsrc's
-`MACHDEP`). Twice, in the first two boots, `import ssl` hung the process
+child process, ndbm; 0.4 s. `sys.platform` is `linux` since 3.13.15nb1
+(mynos-7wqy.53): pkgsrc's `platname.mk` gives the name alone to Linux, and
+the name and the version, `linux2`, to a system it does not know, where
+programs compare with `== "linux"`. Twice, in the first two boots, `import ssl` hung the process
 whole; never again in 60 tries: mynos-7wqy.43.
 For the i386 and AArch64 the same recipe builds it (4 min 27 s, 4 min
 44 s). On MyNOS itself: the i386's, installed by pkg (its archive by pieces
