@@ -3414,10 +3414,10 @@ let add_drums st =
   | Some f ->
     let p = project st in
     let p, t = add_midi_track ~name:"Drums" p { font = f; bank = 128; program = 0 } in
-    let bar = ppq * 4 * fst p.meter / max 1 (snd p.meter) in
-    let bf = frames_of_ticks p bar in
-    let at = st.playhead / max 1 bf * bf in
-    let p, mc = add_mclip p t ~at ~len:(4 * bf) [] in
+    (* (a bar in the meter where the playhead is: the tempo map's) *)
+    let bar = bar_ticks_at p st.playhead in
+    let at = int_of_float (frame_of_bar p (fst (bar_beat p st.playhead) - 1)) in
+    let p, mc = add_mclip p t ~at ~len:(frames_of_ticks_at p at (4 * bar)) [] in
     let p = update_mclip p mc (fun c -> { c with loop = bar }) in
     st.hist <- apply st.hist p;
     open_steps st mc;
@@ -3425,9 +3425,9 @@ let add_drums st =
   | None ->
     let p = project st in
     let p, t = add_midi_track ~name:"Drums" p { font = ""; bank = 128; program = 0 } in
-    let bar = ppq * 4 * fst p.meter / max 1 (snd p.meter) in
-    let bf = frames_of_ticks p bar in
-    let p, mc = add_mclip p t ~at:(st.playhead / max 1 bf * bf) ~len:(4 * bf) [] in
+    let bar = bar_ticks_at p st.playhead in
+    let at = int_of_float (frame_of_bar p (fst (bar_beat p st.playhead) - 1)) in
+    let p, mc = add_mclip p t ~at ~len:(frames_of_ticks_at p at (4 * bar)) [] in
     st.hist <- apply st.hist (update_mclip p mc (fun c -> { c with loop = bar }));
     st.instr_pick <- Some (t, "", 0)
 
@@ -3439,7 +3439,10 @@ let import_midi st path =
   | Error e -> st.status <- Filename.basename path ^ ": " ^ e
   | Ok m ->
     let p = project st in
-    let p = if p.tracks = [] then { p with tempo = m.Smf.tempo } else p in
+    (* (into an empty project: its tempo map too, mynos-dchy.63) *)
+    let p = if p.tracks = [] then
+        (let tempo, meter, tmap = tmap_of_midi ~tempo:m.Smf.tempo m.Smf.tempos m.Smf.meters in
+         { p with tempo; meter; tmap }) else p in
     let font = Option.value (default_font ()) ~default:"" in
     let p = List.fold_left (fun p (part : Smf.part) ->
         let drums = part.channel = 9 in
@@ -3447,7 +3450,7 @@ let import_midi st path =
         let p, tid = add_midi_track ~name p { font; bank = (if drums then 128 else 0); program = (if drums then 0 else part.program) } in
         let notes = List.map (fun (n : Smf.note) -> { key = n.key; vel = n.vel; tick = n.start; dur = n.len }) part.notes in
         let last = List.fold_left (fun m (n : note) -> max m (n.tick + n.dur)) 0 notes in
-        let bar = Edit.ppq * fst p.meter in
+        let bar = Edit.ppq * 4 * max 1 (fst p.meter) / max 1 (snd p.meter) in
         let len_ticks = (last + bar - 1) / bar * bar in
         fst (add_mclip p tid ~at:0 ~len:(frames_of_ticks p (max bar len_ticks)) notes)) p m.Smf.parts in
     st.hist <- apply st.hist p;
@@ -3468,14 +3471,14 @@ let export_midi st =
         let ins = Option.get t.instr in
         let ch = if ins.bank = 128 then 9 else (let c = !next in incr next; if c >= 9 then c + 1 else c) land 15 in
         let notes = List.concat_map (fun c ->
-            let off = ticks_of_frames p c.m_at and stop = ticks_of_frames p c.m_len in
+            let off = ticks_of_frames p c.m_at and stop = ticks_of_frames_at p c.m_at c.m_len in
             List.filter_map (fun (n : note) ->
                 if n.tick >= stop then None
                 else Some { Smf.ch; key = n.key; vel = n.vel; start = off + n.tick; len = max 1 (min n.dur (stop - n.tick)) }) c.notes) t.mclips in
         { Smf.name = t.name; channel = ch; program = ins.program; notes = List.sort (fun a b -> compare a.Smf.start b.Smf.start) notes }) midi in
     let base = match st.path with Some f -> Filename.remove_extension f | None -> (Source.home ^ "/euterpe") in
     let path = base ^ ".mid" in
-    match Out_channel.with_open_bin path (fun oc -> output_string oc (Smf.to_string { Smf.tempo = p.tempo; parts })) with
+    match Out_channel.with_open_bin path (fun oc -> output_string oc (let tempos, meters = midi_of_tmap p in Smf.to_string { Smf.tempo = p.tempo; parts; tempos; meters })) with
     | () -> st.status <- Printf.sprintf "Exported %s (%d part%s)" path (List.length parts) (if List.length parts = 1 then "" else "s")
     | exception Sys_error e -> st.status <- "Not exported: " ^ e
   end
@@ -4182,7 +4185,9 @@ let draw_roll ui st =
       let close = button ui (bw - 108) (by + 6) 96 22 "Close" || List.mem "\027" ui.keys in
       if List.mem " " ui.keys then toggle_play st;
       (* the ruler: bars and beats *)
-      let beat = ppq * 4 / max 1 (snd p.meter) and per = max 1 (fst p.meter) in
+      (* (the tempo map's bars and beats where the clip is: its ticks from the
+         start of the song, c0 on) *)
+      let c0 = int_of_float (Float.round (tick_of_frame p c.m_at)) in
       let ry = gy - 18 in
       Gfx.fill g gx ry gw 18 c_panel;
       Gfx.with_clip gx (ry - 2) gw (gh + 20) (fun () ->
@@ -4199,10 +4204,12 @@ let draw_roll ui st =
           let tk = ref first in
           while x_of_tick !tk < gx + gw do
             let x = x_of_tick !tk in
-            let colour = if !tk mod (beat * per) = 0 then 0x8A96A3 else if !tk mod beat = 0 then 0x4A535D else 0x2C333A in
+            let is_bar, is_beat = tick_kind p (c0 + !tk) in
+            let colour = if is_bar then 0x8A96A3 else if is_beat then 0x4A535D else 0x2C333A in
             if x >= gx then begin
               Gfx.fill g x gy 1 gh colour;
-              if !tk mod (beat * per) = 0 then text ~c:c_dim g (x + 3) (ry + 1) (string_of_int (!tk / (beat * per) + 1))
+              if is_bar then text ~c:c_dim g (x + 3) (ry + 1)
+                  (string_of_int (fst (bar_beat p (int_of_float (frame_of_tick p (float (c0 + !tk))))) - fst (bar_beat p c.m_at) + 1))
             end;
             tk := !tk + rv.grid
           done;
@@ -4322,7 +4329,8 @@ let draw_steps ui st =
       Gfx.fill g (bx + 4) (by + 4) bw bh 0x0A0C0E;
       Gfx.fill g bx by bw bh c_panel_hi;
       Gfx.rect g bx by bw bh c_text;
-      let bar = ppq * 4 * fst p.meter / max 1 (snd p.meter) in
+      (* (the bar of the meter where the clip begins: the tempo map's) *)
+      let bar = bar_ticks_at p c.m_at in
       let loop = if c.loop > 0 then c.loop else bar in
       let bars = max 1 (loop / bar) in
       let step = bar / sv.per_bar in
@@ -4367,7 +4375,7 @@ let draw_steps ui st =
               let x = gx + k * cw in
               let t0 = k * step in
               let here = List.filter (fun n -> n.key = key && n.tick >= t0 && n.tick < t0 + step) c.notes in
-              let beat = (t0 / (ppq * 4 / max 1 (snd p.meter))) mod 2 = 0 in
+              let beat = (t0 / (ppq * 4 / max 1 (snd (meter_at p c.m_at)))) mod 2 = 0 in
               let bg = if now = Some k then 0x3A3020 else if beat then 0x262B31 else 0x1E2227 in
               Gfx.fill g (x + 1) (y + 1) (cw - 2) (rh - 2) bg;
               (match here with

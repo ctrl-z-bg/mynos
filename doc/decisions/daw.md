@@ -500,6 +500,8 @@ the start's tempo), the count-in bar, and MIDI notes (ticks from a clip's
 start converted through the map, so a change inside a clip moves the
 notes after it). Edited by a right-click on the time bar in bars: tempo
 and meter from that bar, that bar alone in another meter, the change
-taken away; the Grid fields set the start's. Not yet: the piano roll's
-and the step editor's bars use the start's meter; a MIDI file's tempo
-changes are not read (its first tempo is).
+taken away; the Grid fields set the start's. The piano roll's grid, the
+step editor's pattern and a new drum clip go by the meter where their
+clip is; a MIDI file's tempos and time signatures come in with it (into
+an empty project: each change at the nearest bar's start) and go out
+with an export (mynos-dchy.63).
