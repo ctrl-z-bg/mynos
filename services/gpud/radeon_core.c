@@ -693,7 +693,13 @@ void rc_give_back(void)
 {
   int i, n = 0;
   pthread_mutex_lock(&lk);
-  if (njournal) rc_trace("giving back %d registers (the last written first):\n", njournal);
+  /* (file_line, not rc_trace: rc_trace takes lk, held here; the 305U's
+     gpud slept for good at its first "again", round 29b) */
+  if (njournal) {
+    char line[80];
+    snprintf(line, sizeof line, "giving back %d registers (the last written first):\n", njournal);
+    file_line(line);
+  }
   for (i = njournal - 1; i >= 0; i--) {
     unsigned int r = journal[i].reg;
     if (raw_r(r) != journal[i].was) {
