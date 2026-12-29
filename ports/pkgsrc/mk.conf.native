@@ -35,4 +35,8 @@ CONFIGURE_ARGS.MyNOS+=	ac_cv_file__dev_ptmx=yes ac_cv_file__dev_ptc=no
 # (autosetup, not GNU's configure: its own config.guess does not know MyNOS)
 CONFIGURE_ARGS+=	--build=${MACHINE_GNU_PLATFORM}
 .endif
+.if ${PKGPATH:U} == "archivers/zstd"
+# (its programs' Makefile has an install only for the systems it names)
+MAKE_FLAGS.MyNOS+=	UNAME=Linux
+.endif
 .endif
