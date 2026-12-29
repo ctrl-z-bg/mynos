@@ -22,7 +22,7 @@ mkdir -p "$out/pkgsrc"
 S=$out/pkgsrc/SOURCES.txt
 branch=$(sed -n 's/^T//p' "$P/CVS/Tag" 2>/dev/null | head -1); branch=${branch:-pkgsrc-current}
 commit=${MYNOS_COMMIT:-$(git -C "$M" rev-parse HEAD 2>/dev/null || echo unknown)}
-mynos="ports/pkgsrc (pkgsrc.patch, localpatches.sh, mk.conf.mynos, mk/, pkgs/) of MyNOS, https://github.com/ctrl-z-bg/mynos, commit $commit"
+mynos="ports/pkgsrc (pkgsrc.patch, localpatches.sh, mk.conf.mynos or, built inside MyNOX, mk.conf.native, mk/, pkgs/) of MyNOS, https://github.com/ctrl-z-bg/mynos, commit $commit"
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir "$t/sec"
 for a; do
@@ -36,6 +36,8 @@ for a; do
     # (where pkgsrc says none: read from the package's own sources)
     if [ -z "$licence" ]; then
         case $path in
+            x11/libICE|x11/libSM|x11/libXaw|x11/libXdmcp|x11/libXext|x11/libXmu|x11/libXpm)
+                licence="X11's, as MIT's (from its COPYING: pkgsrc says none)" ;;
             multimedia/libmpeg2) licence="gnu-gpl-v2 or later (from its COPYING and its files' headers: pkgsrc says none)" ;;
         esac
     fi

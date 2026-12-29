@@ -15,5 +15,5 @@ BINARIES='gcc:bin/gcc g++:bin/g++ cpp:bin/cpp as:bin/as ld:bin/ld ar:bin/ar nm:b
 DOC=ports/gcc/README.md
 # (a level, Pkgdb.level: "2.0.1+N" stops no system of generation 2.1, which
 # is later than that to pkg. README.md says what an earlier 2.1.1 lacks)
-MIN_MYNOS=2.1.1
+MIN_MYNOS=2.1.2
 SOURCE="$(ports/gcc/sources.sh text)"

@@ -6073,7 +6073,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   change**. hwinfo writes `/tmp/hwinfo/pci.txt` at every boot; sound/1's `card` (the codecs) and acpi/1's `parts` are new.
 - **2026-12-29** — pkgsrc builds packages inside MyNOX on x86-64 (mynos-7wqy.51): its bootstrap, then Perl 5.44, Python 3.13 and
   Emacs 30.2 without X, which runs, edits, compiles its Lisp and starts programs. `ports/pkgsrc/native-tree.sh`, `mk.conf.native`;
-  the steps in doc/guides/pkgsrc.md, 9. Not published yet. Emacs with X: being built.
+  the steps in doc/guides/pkgsrc.md, 9.
 - **2026-12-29** — displayd: the pointer over a window with the whole screen, and in the second user's
   session, was at a quarter of its place since the zoom in quarters (mynos-69ff.4: one division left in
   whole factors). Corrected; a small window zoomed to the whole screen goes past 4x again (an emulator's
@@ -6088,3 +6088,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (named semaphores).
 - **2026-12-29** — `syscall(2)` with a call about descriptors or files is libmynos's (mynos-7wqy.56): programs on libuv, CMake the
   first, waited for ever, their closes lost.
+- **2026-12-29** — Emacs 30.2 published, x86-64: `emacs30` (X with Athena, images, XML, SQLite, threads in Lisp) and `emacs30-nox11`,
+  built inside MyNOX by pkgsrc, with fifteen libraries (X's, tiff) that they need. Installed from the public index on a clean MyNOX,
+  `startx`, a window, a file saved; and in the terminal on MyNOS itself. Perl is ready (it asks for the level 2.1.2: `ports/pkgsrc/levels`).

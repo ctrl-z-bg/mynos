@@ -6841,6 +6841,10 @@ What stopped it, after gcc (mynos-7wqy.49), and what it took:
   own sources ask the compiler (`__linux__`), its CMakeLists.txt the name
   ("Linux"), and a part was used and not compiled. Here it says Linux
   (`localpatches.sh`), as Python does.
+- Emacs with X fell at its start, `--version` too: it had found libexecinfo,
+  installed for CMake, and tries its `backtrace` first of all; that one follows
+  frame pointers, which gcc -O2 does not keep. Told that there is none; and it
+  was a library its package did not say it needs.
 - **Lesson:** a cross build answers for the target, a native one asks it: what
   was told to one must be told to the other in another way.
 

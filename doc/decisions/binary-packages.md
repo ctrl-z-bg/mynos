@@ -266,6 +266,9 @@ published, 2026-12-29).
   (`make -j`), an empty path an error, packages' commands from any program, `dirfd`
   (`perl -i`), a library loaded beside other threads.
 
+A pkgsrc package has a `min_mynos` too, where it needs one: `ports/pkgsrc/levels`
+(Perl: 2.1.2). pkg reads it; pkgin does not.
+
 ## The room, said before (mynos-k760, 2026-12-28)
 
 `pkg install python313` on a disk of 256 MB stopped at the twelfth of its sixteen

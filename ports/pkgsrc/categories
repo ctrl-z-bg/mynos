@@ -15,6 +15,9 @@
 name python313    programming
 name lua54        programming
 name git-base     programming
+name perl         programming
+name emacs30      productivity
+name emacs30-nox11 productivity
 name sqlite3      programming
 name curl         internet
 name lame         multimedia

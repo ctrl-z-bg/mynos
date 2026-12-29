@@ -34,6 +34,7 @@ with `/t` the trial's folder and `/mynos` MyNOS's tree.
 | `tryboot-set.sh` | on MyNOS itself, a processor: pkg installs each package of the set from a local repository, each says its version (before a publication) |
 | `set` | the packages asked for by name, one PKGPATH a line: what `build-set.sh` builds, and what `categories` files under ours; a package to publish later (Euterpe's LV2 plugins, say) needs its line here, else it goes to Libraries |
 | `categories` | the index's category of each of pkgsrc's packages (mynos-uu03): by name, else by pkgsrc's category for the set's, else Libraries; `tools/pkg-build-pkgsrc.sh` reads it (through `tools/pkgsrc-category.sh`) |
+| `levels` | the oldest MyNOS a package runs on, where it needs one (Perl: 2.1.2) |
 | `tryboot-categories.sh` | on MyNOS itself (x86-64): a pkg of before and this tree's read an index with the categories from a local repository; the Packages window's screens |
 | `sources.sh` | `SOURCES.txt` of pkgsrc's packages, what their licences ask (mynos-7wqy.48): pkgsrc's branch and folder, the distfiles (where, SHA512), MyNOS's changes at a commit; `tools/pkg-publish.sh` (PKGSRC) publishes it |
 | `tryboot-pkgin.sh` | in MyNOX under KVM: pkg and pkgin on one registry (mynos-bn2u.3): pkg installs pkgin, each installs a package the other then lists, each removes the other's, pkgin upgrades one of pkg's; pkgsrc's install scripts run by pkg (four stages; a failing PRE-INSTALL leaves nothing) |
