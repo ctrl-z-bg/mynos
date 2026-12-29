@@ -8,6 +8,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe                      an empty project (File, Open audio)
     euterpe gig.wav ...          those files, a track each
     euterpe song.eut             a project saved before
+    euterpe --plugins            the plugins found (and what failed), no window
 
 ## What it does (version 0.5.3)
 
