@@ -6,7 +6,9 @@
 
 include ../../mynos.mk
 CC = $(MYNOS_CC)
-CFLAGS = -Wall -O2 -I../../mynos-lib/include
+# MEDIA_PATENTED=0 (services/media's switch): no UVD module (H.264 only)
+MEDIA_PATENTED ?= 1
+CFLAGS = -Wall -O2 -I../../mynos-lib/include -DMEDIA_PATENTED=$(MEDIA_PATENTED)
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
 SRCS = gpud.c $(sort $(wildcard radeon_*.c))
@@ -16,6 +18,10 @@ all: gpud
 
 %.o: %.c $(wildcard *.h) Makefile
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# (the UVD module takes mediad's H.264 parser and decode/1's server in as
+# sources: a change to them rebuilds it)
+radeon_uvd.o: ../media/h264parse.c ../media/h264parse.h ../media/decode1srv.c ../media/decode1.h
 
 gpud: $(OBJS) ../../mynos-lib/lib/libmynos.a
 	$(CC) $(OBJS) -o $@ -lpthread $(LDFLAGS)
