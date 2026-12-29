@@ -893,6 +893,12 @@ let returns = [
   ("Verb", [ (Fx.Reverb, [ (3, 1.) ]) ]);
   ("Return", []) ]
 
+(* a chain's window opened (or raised), an effect chosen there: set where
+   those windows are (mynos-dchy.50) *)
+let open_chain_r : (int option -> int option -> unit) ref = ref (fun _ _ -> ())
+(* the settings panel's place in a chain's window: its top and height *)
+let panel_box : (int * int) option ref = ref None
+
 let open_fx_menu (ui : Gui.ui) st where =
   st.picker <- Some { pwhere = where; q = ""; f_format = ""; f_cat = ""; f_ch = ""; f_vendor = ""; psel = 0; ptop = 0 };
   ui.field <- 80;
@@ -900,7 +906,7 @@ let open_fx_menu (ui : Gui.ui) st where =
 
 (* a chain's inserts in a strip: as many as [rows] (past them, a row that
    says how many more and shows the next), then + FX *)
-let draw_inserts ui st x y w rows where (l : insert list) =
+let draw_inserts ?(in_window = false) ui st x y w rows where (l : insert list) =
   let g = ui.Gui.g in
   let n = List.length l in
   let shown = if n <= rows then n else rows - 1 in
@@ -933,7 +939,8 @@ let draw_inserts ui st x y w rows where (l : insert list) =
         end;
         if here && ui.clicked && not dot then begin
           if moved then (if k <> i then edit st (fun p -> move_effect p e.eid k))
-          else (st.sel_fx <- (if on then None else Some e.eid); st.sends_for <- None)
+          else if in_window then st.sel_fx <- (if on then None else Some e.eid)
+          else !open_chain_r where (Some e.eid)
         end
       end)
     l;
@@ -944,10 +951,13 @@ let draw_inserts ui st x y w rows where (l : insert list) =
     text ~c:c_dim g (x + 4) (yy - 1) label;
     (* (a click: the first not shown, and the panel's chain shows them all) *)
     if ui.clicked && Gui.hovered ui x yy w 15 then
-      (match List.nth_opt l shown with Some e -> st.sel_fx <- Some e.eid; st.sends_for <- None | None -> ())
+      (match List.nth_opt l shown with
+       | Some e -> if in_window then st.sel_fx <- Some e.eid else !open_chain_r where (Some e.eid)
+       | None -> ())
   end;
+  (* (a strip's: its chain's window; in that window, Add effect is above) *)
   let yy = y + 16 * (if n > shown then shown + 1 else shown) in
-  if button ui x yy w 16 "+ FX" then open_fx_menu ui st where
+  if not in_window && button ui x yy w 16 "FX" then !open_chain_r where None
 
 (* a setting's slider: log or linear over its range *)
 let param_slider ui x y w (q : Fx.param) v =
@@ -1401,7 +1411,8 @@ let draw_fx_panel ui st x0 x1 =
     match find_effect (project st) eid with
     | None -> st.sel_fx <- None
     | Some (where, e) ->
-      let g = ui.Gui.g and y = mixer_y ui + 6 and h = !mixer_h_r - 12 in
+      let y, h = match !panel_box with Some b -> b | None -> (mixer_y ui + 6, !mixer_h_r - 12) in
+      let g = ui.Gui.g in
       let x0 = if x1 - x0 < 520 then max 6 (x1 - 620) else x0 in
       (* (the dynamics: as wide as their curve, meter and knobs) *)
       (* (built-in effects but the EQ: as wide as their knobs, or their
@@ -2067,12 +2078,8 @@ let draw_mixer ui st =
         let dt = if d <= -60. then "-inf" else Printf.sprintf "%+.1f" d in
         text ~c:c_dim g (x + 41) (y + 64) dt;
         (* its effects: + FX, or how many (its first's panel opened) *)
-        let fl = if tr.fx = [] then "+ FX" else Printf.sprintf "%d FX" (List.length tr.fx) in
-        if button ~on:(match st.sel_fx with Some e -> List.exists (fun i -> i.eid = e) tr.fx | None -> false)
-            ui (x + strip_w - 40) (y + 49) 34 16 fl then
-          (match tr.fx with
-           | [] -> open_fx_menu ui st (Some tr.tid)
-           | e :: _ -> st.sel_fx <- Some e.eid; st.sends_for <- None);
+        let fl = if tr.fx = [] then "FX" else Printf.sprintf "%d FX" (List.length tr.fx) in
+        if button ui (x + strip_w - 40) (y + 49) 34 16 fl then !open_chain_r (Some tr.tid) None;
         if auto_vol <> None then text ~bold:true ~c:c_auto g (x + strip_w - 14) (y + 9) "A"
       end
       else if i >= !mix_first && x + strip_w < 6 + room then begin
@@ -4907,6 +4914,126 @@ let menus st = menus_static @ [ ("Options", options_menu st) ]
 let options_sign = ref ""
 let last_playhead = ref 0
 
+(* ---- effect chains in windows of their own (the owner's, 2026-12-29,
+   mynos-dchy.50): a channel's FX opens its chain's window, its effects
+   listed (a dot bypasses one, a click chooses it, a drag moves it), the
+   chosen one's settings beside them, Add effect at the top (the picker,
+   a window of its own too). What an effect's panel opens (an impulse
+   response's picker, its presets' menu and box) in that window ---- *)
+type chain_win = { cw : Gui.sub; mutable wsel : int option }
+let chain_wins : (int option, chain_win) Hashtbl.t = Hashtbl.create 4
+let picker_win : Gui.sub option ref = ref None
+
+let chain_owner st where = match where with
+  | None -> Some ("Master", (project st).master_fx, (project st).master_fx_off)
+  | Some tid -> Option.map (fun t -> (t.name, t.fx, t.fx_off)) (find_track (project st) tid)
+
+let open_chain st where sel =
+  match Hashtbl.find_opt chain_wins where with
+  | Some w when Gui.window_open w.cw ->
+    (match sel with Some _ -> w.wsel <- sel | None -> ());
+    Gui.raise_sub w.cw
+  | _ ->
+    match chain_owner st where with
+    | None -> ()
+    | Some (name, fx, _) ->
+      let sel = match sel, fx with Some _, _ -> sel | None, e :: _ -> Some e.eid | None, [] -> None in
+      (match Gui.open_window ~title:("Euterpe: " ^ name ^ ", effects") ~resizable:(640, 300) 1040 460 with
+       | cw -> Hashtbl.replace chain_wins where { cw; wsel = sel }
+       | exception e -> st.status <- "No window for the effects: " ^ Printexc.to_string e)
+
+(* the effect a popup of the panels is for: in which chain's window it shows *)
+let popup_where st =
+  let eid = match st.ir_pick, st.ir_for, st.preset_menu, st.saving with
+    | Some ip, _, _, _ -> Some ip.ieid
+    | None, Some eid, _, _ -> Some eid
+    | None, None, Some (eid, _), _ -> Some eid
+    | None, None, None, Some { sj_eid = Some eid; _ } -> Some eid
+    | _ -> None in
+  match eid with
+  | Some eid -> (match find_effect (project st) eid with
+      | Some (where, _) when Hashtbl.mem chain_wins where -> Some where
+      | _ -> None)
+  | None -> None
+
+(* the panels' popups, drawn in [ui]'s window *)
+let fx_popups (ui : Gui.ui) st =
+  (match Gui.file_picker ui 7, st.ir_for with
+   | Some (Gui.Picked path), Some eid ->
+     let cab = is_cabinet st eid in
+     edit st (fun p -> set_kind p eid (if cab then Fx.Cabinet path else Fx.Convolution path)); st.ir_for <- None
+   | Some _, _ -> st.ir_for <- None
+   | None, _ -> ());
+  draw_ir_picker ui st;
+  draw_save_dialog ui st;
+  (match Gui.menu ui 9, st.preset_menu with
+   | Some 0, Some (eid, _) ->
+     let name = match find_effect (project st) eid with Some (_, e) -> Fx.name e.kind ^ " preset" | None -> "Preset" in
+     st.saving <- Some { sj_where = None; sj_eid = Some eid; sj_name = name }; ui.field <- 91;
+     st.preset_menu <- None
+   | Some i, Some (eid, paths) ->
+     (match List.nth_opt paths (i - 2), find_effect (project st) eid with
+      | Some path, Some (_, e) ->
+        (match read_chain path with
+         | Some (x :: _) when Fx.key x.Project.skind = Fx.key e.kind ->
+           edit st (fun p -> map_effect p eid (fun ie -> { ie with values = Array.copy x.svalues }));
+           (match x.sstate with Some s -> give_state eid s; Mix.restart_insert eid | None -> ());
+           st.status <- "Preset: " ^ Filename.chop_suffix (Filename.basename path) ".chain"
+         | _ -> st.status <- "That preset cannot be read: " ^ path)
+      | _ -> ());
+     st.preset_menu <- None
+   | _ -> ())
+
+let draw_chain_window st where w (ui : Gui.ui) =
+  let g = ui.Gui.g and ww = Gui.width ui and wh = Gui.height ui in
+  Gfx.fill g 0 0 ww wh c_bg;
+  match chain_owner st where with
+  | None -> ()
+  | Some (name, chain, off) ->
+    text ~bold:true g 12 10 (name ^ ": effects, in order");
+    if button ui (ww - 150) 6 140 24 "Add effect..." then open_fx_menu ui st where;
+    if button ~on:off ~on_colour:c_mute ui (ww - 262) 6 104 24 "Chain off" then edit st (fun p -> toggle_chain p where);
+    (* (its list chooses in this window: the panel's choice is its own) *)
+    let main_sel = st.sel_fx in
+    st.sel_fx <- (match w.wsel with Some e when List.exists (fun i -> i.eid = e) chain -> Some e | _ -> None);
+    Gfx.fill g 8 38 224 (wh - 46) c_panel;
+    draw_inserts ~in_window:true ui st 12 42 216 (max 1 ((wh - 56) / 16)) where chain;
+    (match st.sel_fx with
+     | Some _ ->
+       panel_box := Some (36, wh - 42);
+       Fun.protect ~finally:(fun () -> panel_box := None) (fun () -> draw_fx_panel ui st 240 (ww - 6))
+     | None ->
+       text ~c:c_dim g 252 52 (if chain = [] then "No effects yet: Add effect..., top right"
+                               else "Click an effect on the left: its settings show here. Its dot bypasses it; drag it to move it."));
+    if popup_where st = Some where then fx_popups ui st;
+    w.wsel <- st.sel_fx;
+    st.sel_fx <- main_sel
+
+(* each frame: an effect chosen elsewhere (added, a key) shown in its
+   chain's window; the windows drawn, closed with their channel or their
+   close box; the picker's window while it is open *)
+let chain_windows st =
+  (match st.sel_fx with
+   | Some eid ->
+     (match find_effect (project st) eid with Some (where, _) -> open_chain st where (Some eid) | None -> ());
+     st.sel_fx <- None
+   | None -> ());
+  Atomic.set Mix.tap_eid (-1);
+  let gone = Hashtbl.fold (fun where w acc ->
+      if not (Gui.window_open w.cw) || chain_owner st where = None
+         || not (Gui.window_frame w.cw (draw_chain_window st where w)) then where :: acc else acc) chain_wins [] in
+  List.iter (fun where ->
+      (match Hashtbl.find_opt chain_wins where with Some w -> Gui.close_window w.cw | None -> ());
+      Hashtbl.remove chain_wins where) gone;
+  match st.picker with
+  | Some _ ->
+    let s = match !picker_win with
+      | Some s when Gui.window_open s -> s
+      | _ -> let s = Gui.open_window ~title:"Euterpe: add an effect" ~resizable:(600, 420) 900 660 in picker_win := Some s; s in
+    if not (Gui.window_frame s (fun ui -> Gfx.fill ui.Gui.g 0 0 (Gui.width ui) (Gui.height ui) c_bg; draw_picker ui st)) then
+      st.picker <- None
+  | None -> (match !picker_win with Some s -> Gui.close_window s; picker_win := None | None -> ())
+
 let fit ui st =
   st.zoom <- float (max 1 (length (project st))) /. float (max 100 (Gui.width ui - header_w - 20)); st.first <- 0
 
@@ -4937,6 +5064,7 @@ let () =
   Mix.clip_source := (fun c -> if plain c then c.source
                        else Mutex.protect st.lock (fun () -> match Hashtbl.find_opt made (made_key c) with Some (Made id) -> id | _ -> -1));
   load_options st;
+  open_chain_r := (fun where sel -> open_chain st where sel);
   devices_load st;
   Fx.ir_file := read_ir;
   Fx.ir_failed := (fun f -> Clap.failed (Filename.basename f ^ ": not a response Euterpe can read (WAV); a space made instead"));
@@ -4973,7 +5101,7 @@ let () =
        mixer_h_r := (if not panel && h > 0 && h < mixer_full_min then min h mixer_compact_h else h));
       (* a box of ours open (the picker, export, save as): the mouse is its
          alone; what is drawn under it does not see it *)
-      let boxed = st.picker <> None || st.ir_pick <> None || st.ex.shown || st.save_as <> None
+      let boxed = st.ir_pick <> None || st.ex.shown || st.save_as <> None
                   || st.saving <> None || st.stretching <> None || st.riding <> None || st.instr_pick <> None || st.roll <> None || st.steps <> None
                   || Gui.modal_open () (* Gui's file pickers and menus: the tracks under them do not see a press *) in
       let mouse = (ui.mx, ui.my, ui.press, ui.clicked, ui.wheel) in
@@ -5137,17 +5265,10 @@ let () =
       (match Gui.file_picker ui 5 with
        | Some (Gui.Picked path) -> open_project st path
        | _ -> ());
-      (match Gui.file_picker ui 7, st.ir_for with
-       | Some (Gui.Picked path), Some eid ->
-         let cab = is_cabinet st eid in
-         edit st (fun p -> set_kind p eid (if cab then Fx.Cabinet path else Fx.Convolution path)); st.ir_for <- None
-       | Some _, _ -> st.ir_for <- None
-       | None, _ -> ());
       draw_save_as ui st;
       draw_export_box ui st;
-      draw_picker ui st;
-      draw_ir_picker ui st;
-      draw_save_dialog ui st;
+      if popup_where st = None then fx_popups ui st;
+      chain_windows st;
       draw_stretch_dialog ui st;
       draw_ride_dialog ui st;
       draw_instr_pick ui st;
@@ -5204,23 +5325,6 @@ let () =
        | None -> ());
       (* an insert's presets: save one, or one loaded (its settings; a
          plugin's state, the plugin started again to take it) *)
-      (match Gui.menu ui 9, st.preset_menu with
-       | Some 0, Some (eid, _) ->
-         let name = match find_effect (project st) eid with Some (_, e) -> Fx.name e.kind ^ " preset" | None -> "Preset" in
-         st.saving <- Some { sj_where = None; sj_eid = Some eid; sj_name = name }; ui.field <- 91;
-         st.preset_menu <- None
-       | Some i, Some (eid, paths) ->
-         (match List.nth_opt paths (i - 2), find_effect (project st) eid with
-          | Some path, Some (_, e) ->
-            (match read_chain path with
-             | Some (x :: _) when Fx.key x.Project.skind = Fx.key e.kind ->
-               edit st (fun p -> map_effect p eid (fun ie -> { ie with values = Array.copy x.svalues }));
-               (match x.sstate with Some s -> give_state eid s; Mix.restart_insert eid | None -> ());
-               st.status <- "Preset: " ^ Filename.chop_suffix (Filename.basename path) ".chain"
-             | _ -> st.status <- "That preset cannot be read: " ^ path)
-          | _ -> ());
-         st.preset_menu <- None
-       | _ -> ());
       (match Gui.menu ui 3, st.region_menu with
        | Some i, Some rid ->
          (match List.find_opt (fun r -> r.rid = rid) (project st).regions with

@@ -731,6 +731,47 @@ let present_buffers (window : Display.window) (b : Gfx.t array) k =
 let next_event : (timeout:float -> Display.window -> Display.event) ref =
   ref (fun ~timeout w -> Display.next_event ~timeout w)
 
+(* ---- the second windows' state (their functions after run): see
+   open_window ---- *)
+type sub = {
+  sui : ui;
+  mutable q : Display.event list;            (* its events, for its next frame *)
+  slast : Gfx.t option ref;                  (* what it showed last *)
+  mutable alive : bool;
+  mutable sright : bool;                     (* the right button pressed since its last frame *)
+  mutable spointer : Display.pointer;        (* the shape displayd shows over it *)
+  mutable closing : bool;                    (* its close box clicked *)
+}
+
+let subs : sub list ref = ref []
+let again = ref false                        (* a second window's frame changed something: one more frame *)
+let can_wait_all = ref true                  (* displayd has next_events *)
+
+(* run's wait: the program's own ([next_event], read at each call), and
+   with second windows open, all of them at once *)
+let wait_all ~timeout (main : Display.window) =
+  let base = !next_event in
+  let ss = List.filter (fun s -> s.alive) !subs in
+  let keep s e = s.q <- s.q @ [ e ] in
+  if !again then (again := false; Display.Tick)
+  else if ss = [] then base ~timeout main
+  else if !can_wait_all then
+    match Display.next_events ~timeout (main :: List.map (fun s -> s.sui.window) ss) with
+    | (id, e) when id = main.Display.id -> e
+    | (id, e) -> (match List.find_opt (fun s -> s.sui.window.Display.id = id) ss with Some s -> keep s e | None -> ()); Display.Tick
+    | exception Ipc.Remote_error _ -> can_wait_all := false; Display.Tick
+  else begin
+    (* (an older displayd: each second window asked, the main one waited on
+       50 ms at most) *)
+    List.iter (fun s -> match Display.poll s.sui.window with
+        | Display.Tick -> ()
+        | e -> keep s e
+        | exception (Ipc.Remote_error _ | Mynos.Error _) -> ()) ss;
+    if List.exists (fun s -> s.q <> []) ss then Display.Tick
+    else base ~timeout:(if timeout <= 0. then 0.05 else Float.min timeout 0.05) main
+  end
+
+
 (* a window's buffers from displayd (Display_buffers sets it, linked by the
    system's programs: its primitive is not in 2.0's runtime) *)
 let buffers_hook : (Display.window -> Gfx.t array option) ref = ref (fun _ -> None)
@@ -854,7 +895,7 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
       (* (a faster tick asked: due sooner) *)
       if tick () > 0. && !next_tick -. Mynos.uptime () > tick () then next_tick := Mynos.uptime () +. tick ();
       let timeout = if tick () > 0. then max 0.001 (!next_tick -. Mynos.uptime ()) else tick () in
-      (match (let e = !next_event ~timeout ui.window in (match e with Display.Tick -> () | _ -> stirred := true); e) with
+      (match (let e = wait_all ~timeout ui.window in (match e with Display.Tick -> () | _ -> stirred := true); e) with
        | Display.Close ->
          (match unsaved with
           | Some f when f () ->
@@ -1182,3 +1223,100 @@ let menu_bar ui id bar =
   let answer = ref None in
   List.iteri (fun m _ -> match menu ui (bar_menu id m) with Some i -> answer := Some (m, i) | None -> ()) bar;
   !answer
+
+(* ---- second windows (the owner's, 2026-12-29: Euterpe's effect chains in
+   windows of their own, mynos-dchy.50) ----
+   A program in [run] opens one, and draws it at each of its frames with
+   [window_frame]: a [ui] of its own (its pointer, keys, fields), a buffer
+   of its own, shown as [run ~back] shows the main one (only the rows and
+   rectangles that changed: one not changing sends nothing). The main
+   loop waits on all of a program's windows (display/1's next_events,
+   wait_all above, around the program's own next_event): an event of a
+   second window is kept for it and the main frame runs. A
+   displayd without next_events: the second windows looked at between
+   the main one's waits, every 50 ms while one is open. *)
+
+let open_window ?(title = "") ?resizable w h =
+  let window = Display.window ~title w h in
+  (match resizable with
+   | Some (mw, mh) -> (try Display.set_resizable window mw mh with Ipc.Remote_error _ -> ())
+   | None -> ());
+  let sui = { window; g = Gfx.create w h; mx = -1; my = -1; buttons = 0; clicked = false; press = (-1, -1); presses = 0;
+              clicks = 0; keys = []; focused = true; tick = false; field = -1; wheel = 0; released = []; held = [];
+              pointer = Display.Arrow } in
+  let s = { sui; q = []; slast = ref None; alive = true; sright = false; spointer = Display.Arrow; closing = false } in
+  subs := s :: List.filter (fun s -> s.alive) !subs;
+  s
+
+let window_open s = s.alive
+
+let close_window s =
+  if s.alive then begin
+    s.alive <- false;
+    subs := List.filter (fun x -> x != s) !subs;
+    try Display.destroy s.sui.window with Ipc.Remote_error _ | Mynos.Error _ -> ()
+  end
+
+let raise_sub s = try Display.raise_window ~focus:true s.sui.window with Ipc.Remote_error _ | Mynos.Error _ -> ()
+
+(* its kept events into its ui (as run's loop does the main one's) *)
+let sub_events s =
+  let ui = s.sui in
+  List.iter (function
+      | Display.Mouse { x; y; buttons } ->
+        if buttons land 1 <> 0 && ui.buttons land 1 = 0 then begin
+          let now = Mynos.uptime () and (lx, ly) = ui.press in
+          ui.clicks <- (if now -. !last_press_time < 0.4 && abs (x - lx) < 5 && abs (y - ly) < 5 then ui.clicks + 1 else 1);
+          last_press_time := now;
+          ui.press <- (x, y); ui.presses <- ui.presses + 1
+        end;
+        if buttons land 1 = 0 && ui.buttons land 1 <> 0 then ui.clicked <- true;
+        if buttons land 2 <> 0 && ui.buttons land 2 = 0 then s.sright <- true;
+        ui.mx <- x; ui.my <- y; ui.buttons <- buttons
+      | Display.Key k -> ui.keys <- ui.keys @ [ k ]; if not (List.mem k ui.held) then ui.held <- ui.held @ [ k ]
+      | Display.Key_up k -> ui.released <- ui.released @ [ k ]; ui.held <- List.filter (( <> ) k) ui.held
+      | Display.Focus f -> ui.focused <- f; if not f then (ui.released <- ui.held; ui.held <- [])
+      | Display.Wheel n -> ui.wheel <- ui.wheel + n
+      | Display.Close -> s.closing <- true
+      | Display.Resize (nw, nh) ->
+        (match Display.resize ui.window nw nh with
+         | win -> ui.window <- win; ui.g <- Gfx.create nw nh; s.slast := None
+         | exception (Ipc.Remote_error _ | Mynos.Error _) -> ())
+      | Display.Tick | Display.Scan _ | Display.Animation_ended _ | Display.Moved _ -> ())
+    s.q;
+  s.q <- []
+
+(* a second window's frame: [draw] given its ui (Gui's widgets on it as on
+   the main one's), then what changed shown. False once the user has
+   closed it (its close box: the program closes it, or keeps it open) *)
+let window_frame s draw =
+  if not s.alive then false
+  else begin
+    sub_events s;
+    let ui = s.sui in
+    Gfx.fill ui.g 0 0 (width ui) (height ui) background;
+    ui.pointer <- Display.Arrow;
+    (* (the main frame's selection, right press and promise kept aside) *)
+    (* (and the hook that draws into the main window's pixels: another
+       domain's, Ariadne's videos) *)
+    let main_pieces = !pieces and main_right = !right and main_unchanged = !unchanged
+    and main_whole = !whole and main_entries = !frame_entries and main_hook = !present_hook in
+    pieces := []; right := s.sright; unchanged := None; whole := false; frame_entries := [];
+    present_hook := (fun _ -> ());
+    Fun.protect ~finally:(fun () ->
+        pieces := main_pieces; right := main_right; unchanged := main_unchanged; whole := main_whole;
+        frame_entries := main_entries; present_hook := main_hook) (fun () ->
+        draw ui;
+        finish_selection ui !pieces;
+        (try ignore (present ui.window ui.g s.slast) with Ipc.Remote_error _ | Mynos.Error _ -> ()));
+    if ui.pointer <> s.spointer then begin
+      s.spointer <- ui.pointer;
+      try Display.set_pointer ui.window ui.pointer with Ipc.Remote_error _ | Mynos.Error _ -> ()
+    end;
+    (* (a click or a key may have changed what was drawn before it: once more) *)
+    if ui.clicked || ui.keys <> [] || s.sright then again := true;
+    ui.clicked <- false; ui.keys <- []; ui.wheel <- 0; ui.released <- []; ui.tick <- false; s.sright <- false;
+    let closed = s.closing in
+    s.closing <- false;
+    not closed
+  end

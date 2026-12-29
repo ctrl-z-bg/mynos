@@ -339,3 +339,28 @@ val spawn : ?args:string list -> string -> unit
 (** Start a program with these arguments: bytecode (a .byte, of the RAM
     disk or /usr/local/bin) on ocamlrun, a native program (an ELF: pkg
     optimize's PROG.opt) by itself. *)
+
+(** {1 Second windows}
+
+    A program in {!run} may open more windows (an effect chain beside the
+    main one, say), each drawn at its frames with Gui's widgets on a [ui]
+    of its own, shown as [run ~back] shows the main window: only what
+    changed. The main loop waits on all of them (display/1's next_events;
+    on an older displayd, the second windows looked at every 50 ms while
+    one is open). *)
+
+type sub
+
+val open_window : ?title:string -> ?resizable:int * int -> int -> int -> sub
+(** A second window of that size (resizable down to the size given). *)
+
+val window_frame : sub -> (ui -> unit) -> bool
+(** [window_frame s draw], at each of the main window's frames: its events
+    taken, [draw] given its ui, what changed shown. [false] in the frame
+    after the user clicked its close box: the program closes it with
+    {!close_window} (or keeps it open). *)
+
+val window_open : sub -> bool
+val close_window : sub -> unit
+val raise_sub : sub -> unit
+(** Brought over the others, given the keys. *)
