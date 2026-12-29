@@ -6838,3 +6838,18 @@ What stopped it, after gcc (mynos-7wqy.49), and what it took:
   games group at all on MyNOS.
 - **Lesson:** a cross build answers for the target, a native one asks it: what
   was told to one must be told to the other in another way.
+
+## 2026-12-29 — A click in full screen landed at a quarter of its place
+
+- **Symptom:** on next, tests/viewer's click in full screen and, in the users'
+  tests, everything clicked in the second user's session (Switch user, Shut
+  down, the video) failed; the ordinary desktop was right.
+- **Cause:** the window's zoom went from whole factors to quarters
+  (mynos-69ff.4), and `full_geometry` with it: 4 now means none.
+  `pointer_move`'s own branch for the full screen still divided by it. The
+  name (`int k`) and the type were the same, so nothing complained.
+- **Fix:** `ZD(x - fox, q)`, as `mouse_tell`. The fit to the whole screen also
+  takes a whole factor past 4x again, as before the quarters.
+- **Lesson:** when a value changes its unit, change the name of the function
+  or its type too: the compiler then finds the callers left behind. And a
+  change to displayd wants lanes c and l, not only a look at the desktop.
