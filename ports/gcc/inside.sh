@@ -19,6 +19,13 @@ if [ ! -f mcm/extracted ]; then
     printf 'TARGET = %s\nGCC_VER = %s\nMUSL_VER = 1.2.5\nBINUTILS_VER = 2.44\n' $XT $V > mcm/config.mak
     make -C mcm extract_all > extract.log 2>&1
     for l in gmp:gmp-6.3.0 mpfr:mpfr-4.2.2 mpc:mpc-1.3.1; do ln -sfn ../${l#*:} mcm/gcc-$V/${l%:*}; done
+    # a program's loader: MyNOS's (loader.md), which is its C library too. In
+    # gcc itself, not a specs file: with one, gcc leaves out its own settings
+    # that are made as it starts (the i386's linker emulation)
+    sed -i 's|"/lib/ld-musl-[^\n]*$|"/lib/libc.mynos.2.so"|' mcm/gcc-$V/gcc/config/i386/linux.h mcm/gcc-$V/gcc/config/i386/linux64.h \
+        mcm/gcc-$V/gcc/config/aarch64/aarch64-linux.h
+    [ "$(cat mcm/gcc-$V/gcc/config/i386/linux.h mcm/gcc-$V/gcc/config/i386/linux64.h mcm/gcc-$V/gcc/config/aarch64/aarch64-linux.h |
+         grep -c '"/lib/libc.mynos.2.so"')" -ge 4 ] || { echo "inside.sh: the loader's name not found in gcc" >&2; exit 1; }
     touch mcm/extracted
 fi
 MYNOS_SHARED=yes sh /mynos/ports/pkgsrc/tooldir.sh $W/tools $W/cross
@@ -34,7 +41,7 @@ rm -rf b-bin b-gcc stage root; mkdir b-bin b-gcc stage root
 # the target's libraries are musl-cross-make's, the same version's)
 (cd b-gcc && ../mcm/gcc-$V/configure $common $E --enable-languages=c,c++ --disable-multilib --disable-libsanitizer \
     --disable-lto --disable-plugin --disable-bootstrap --enable-host-pie --enable-default-pie \
-    --with-native-system-header-dir=/usr/include &&
+    --with-native-system-header-dir=/usr/include --with-linker-hash-style=gnu &&
  make -j$j MAKEINFO=true all-gcc && make MAKEINFO=true DESTDIR=$W/stage install-gcc) > gcc.log 2>&1 & g=$!
 wait $b || { tail -20 binutils.log; echo "inside.sh: binutils failed (binutils.log)" >&2; exit 1; }
 wait $g || { tail -20 gcc.log; echo "inside.sh: gcc failed (gcc.log)" >&2; exit 1; }
@@ -45,16 +52,25 @@ cp -a $X/lib/gcc/$XT/$V/*.[ao] $G/
 cp -a $X/$XT/include/c++/$V $R/include/c++/; mv $R/include/c++/$V/$XT $R/include/c++/$V/$P
 for l in stdc++ supc++ atomic ssp_nonshared m pthread dl rt crypt util resolv; do cp -L $X/$XT/lib/lib$l.a $R/lib/; done
 cp $L/Scrt1.o $L/crti.o $L/crtn.o $R/lib/; cp $L/libc.mynos.2.so $R/lib/libc.so
-# a program of MyNOS's: its loader; libgcc and exceptions linked in (no libgcc_s)
-cat > $G/specs <<'SPECS'
-*link:
-+ %{!static:%{!static-pie:%{!shared:-dynamic-linker /lib/libc.mynos.2.so}}} -z max-page-size=4096 --hash-style=gnu
-
-*libgcc:
--lgcc -lgcc_eh
-
-SPECS
-rm -rf $R/share/info $R/share/man $R/lib/bfd-plugins $G/plugin
+# (libgcc_s, which g++ and a shared link ask for: MyNOS has none; libgcc's own
+# archives in its place, exceptions with them)
+echo 'GROUP ( libgcc_eh.a libgcc.a )' > $G/libgcc_s.so
+# the C headers, one set, in the folder: MyNOS has none, and MyNOX's
+# (/usr/include, tcc's) are not looked at then. musl's, Linux's (constants and
+# structures some programs name: GNU m4's linux/fs.h), libmynos's over them
+I=$R/$P/include; mkdir -p $I
+(cd $X/$XT/include && for f in *; do [ "$f" = c++ ] || cp -a "$f" $I/; done)
+cp -r $T/mynos-lib/include/. $I/
+rm -rf $R/share $R/lib/bfd-plugins $G/plugin $G/install-tools $R/libexec/gcc/$P/$V/install-tools
+# (a package holds no links: one copy of each program, the names with the
+# triple and LTO's programs left out; $P/bin has what gcc itself starts)
+rm -f $R/bin/$P-* $R/bin/c++ $R/bin/ld.bfd $R/bin/gcc-ar $R/bin/gcc-nm $R/bin/gcc-ranlib $R/libexec/gcc/$P/$V/lto-wrapper
+for f in $R/$P/bin/*; do case ${f##*/} in as|ld) ;; *) rm -f $f ;; esac; done
+# the licences: GPL v3 (the programs), the runtime exception (libgcc,
+# libstdc++: what they are linked into is not under the GPL), LGPL v3 (GMP,
+# MPFR, MPC, in cc1), musl's
+D=$R/licenses; mkdir -p $D
+cp mcm/gcc-$V/COPYING3 $D/GPL-3.txt; cp mcm/gcc-$V/COPYING.RUNTIME $D/GCC-RUNTIME-EXCEPTION.txt
+cp mcm/gcc-$V/COPYING3.LIB $D/LGPL-3.txt; cp mcm/musl-1.2.5/COPYRIGHT $D/musl.txt
 find $R/bin $R/libexec $R/$P/bin -type f -exec $STRIP {} + 2>/dev/null || true
-ln -sf gcc $R/bin/cc
 du -sh $R

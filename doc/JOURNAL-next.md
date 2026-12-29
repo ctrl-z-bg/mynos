@@ -6720,3 +6720,30 @@ after. i386 and AArch64 build.
 - **Lesson:** a number that carries a meaning (this one a kind) has a range,
   and every service that gives such numbers must keep to it. What only a
   long day reaches should be made to happen at each start.
+
+## 2026-12-29 — An empty path was the current directory: rmdir("") removed it (mynos-ge0l)
+
+- **Symptom:** Perl's own tests in MyNOX stopped, a folder of theirs gone:
+  `File::Path`'s `remove_tree('')` had removed the one it ran in, 11 files.
+- **Diagnosis:** ten calls with `""`: on Linux ENOENT each; on MyNOS `stat`,
+  `opendir`, `chdir`, `rmdir` and the others took it for the current folder.
+- **Cause:** libmynos's `absolute` joined every path that does not begin with
+  "/" to the current directory, an empty one too.
+- **Fix:** `absolute` answers ENOENT, for every call that has a path;
+  `AT_EMPTY_PATH`, the descriptor's own, is as before. tests/posix, `empty_path`.
+- **Lesson:** a program's empty variable is ordinary; what the system makes
+  of "nothing" must be an error, above all where it deletes.
+
+## 2026-12-29 — A package's commands, from MyNOS's sh only (mynos-7wqy.49)
+
+- **Symptom:** gcc as a native package: `gcc` "not found" in MyNOX's shell and
+  from `make`, though `/usr/local/bin/gcc` was there.
+- **Cause, two:** a native package's command is a script `#!!PROGRAM ARGS`,
+  which only MyNOS's sh knew: libmynos took `!/usr/local/...` for the
+  interpreter. And pkg wrote programs and commands without their x, which
+  BusyBox's ash looks at where the disk has modes (ext2).
+- **Fix:** `__mynos_command` (execve, posix_spawn) runs `#!!` as sh does; pkg
+  gives its x to what is run. tests/posix; the suite's `x-bits`.
+- **Also:** `gcc -static` apart, a `specs` file made the i386's gcc fail at
+  each link ("unrecognised emulation mode"): with one, gcc skips the settings
+  it makes as it starts. The loader's name is in gcc itself now.

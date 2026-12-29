@@ -6051,3 +6051,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   A third by pkgsrc's bootstrap there: after 100,000 files opened since the boot, ext2fs's and fatfs's
   descriptors were taken for pipes' and no shared program of that disk started (mynos-0ikw, fixed).
   Next: pkgsrc's bootstrap in MyNOX. MyNOX on the other processors: mynos-7wqy.50.
+- **2026-12-29** — gcc as a native package for the three processors (`ports/gcc/package`, mynos-7wqy.49):
+  installed from a local index, C and C++ (exceptions, threads) compiled and run on MyNOS (FAT, its sh) on each, on MyNOX
+  (ext2, `make -j`) on x86-64, there with 512 MB too; `pkg remove` leaves nothing. Its sources in one archive beside it
+  (`ports/gcc/sources.sh`). On the way: an empty path is ENOENT, not the current directory (mynos-ge0l: `rmdir("")` removed it);
+  `#!!` commands start from any program; pkg gives programs their x on ext2.
+  MyNOX has `pkg` (Cesare): the native packages and pkgsrc's; MyNOS's own, in OCaml, it says to install in MyNOS.

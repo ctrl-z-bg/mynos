@@ -1,0 +1,4 @@
+#!/bin/sh
+# pkg: MyNOS's packages (pkg/pkg.ml): the native ones (gcc) and pkgsrc's,
+# beside pkgin, on one registry; those in OCaml's bytecode are MyNOS's own
+exec /bin/ocamlrun /bin/pkg.byte "$@"

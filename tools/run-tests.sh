@@ -1006,6 +1006,7 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
                  printf "#include <stdio.h>\nint twice(int);\nint main(void) { printf(\"mynox-make-%%d\\\\n\", twice(21)); return 0; }\n" > m.c
                  printf "p: m.o u.o\n\t\$(CC) -o \$@ m.o u.o\n%%.o: %%.c\n\t\$(CC) -c \$<\n" > Makefile
                  make CC=cc > /dev/null && ./p
+                 pkg list -i > /dev/null && echo mynox-pkg-0
                  rm -f p *.o; timeout -s KILL 20 make -j4 CC=cc > /dev/null; ./p | sed s/make/makej/' < /dev/null >> "$tmp/logmx-ssh" 2>&1 || true
     fi
     if [ -x build/mynox-tools/usr/bin/git ] && grep -aq 'mynox-ssh-ok' "$tmp/logmx-ssh" 2>/dev/null; then
@@ -3824,6 +3825,10 @@ s7_packages() {
     # is pkghello's command, a command of MyNOS's package that is pkgtwo's
     # file; both refused, before anything changed
     shcmd 'pkg install pkgclash; echo clash-$?; pkg install pkgtwoclash; echo clash2-$?; cat /usr/local/bin/pkghello' 30
+    # what pkg installs to be run has its x, where the disk has modes (ext2,
+    # EXT2DISK=1: MyNOX's shell looks at it), its other files not; FAT has
+    # none, and shows all as before (mynos-7wqy.49)
+    shcmd 'echo x-bits; ls -l /usr/local/pkg/pkghello/bin; ls -l /usr/local/bin/pkghello; ls -l /usr/local/pkg/pkghello/pkghello.conf; echo x-bits-end' 20
     # pkgsrc's registry (mynos-bn2u.2): a record of each in /usr/local/pkgdb,
     # pkgone's saying that pkgtwo needs it and that it was installed for it
     shcmd 'cat /usr/local/pkgdb/pkgone-1.0/+REQUIRED_BY /usr/local/pkgdb/pkgone-1.0/+INSTALLED_INFO /usr/local/pkgdb/pkgtwo-1.0/+COMMENT' 20
@@ -4175,6 +4180,7 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     if [ -x build/mynox-tools/usr/bin/tcc ]; then
         expect "mynox: ssh: mynox-cc-ok-2"
         expect "mynox: ssh: mynox-make-42"
+        expect "mynox: ssh: mynox-pkg-0"                     # pkg, MyNOS's (Cesare, 2026-12-29)
         expect "mynox: ssh: mynox-makej-42"                  # make -j: pselect's mask (mynos-7wqy.49)
     fi
     [ -x build/mynox-tools/usr/bin/git ] && expect "mynox: ssh: mynox-git-2-1"
@@ -4498,6 +4504,13 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pkg: pkgtwoclash: /usr/local/bin/pkgtwo is pkgtwo's"
     expect "clash2-1"
     expect "#!!/usr/local/pkg/pkghello/bin/pkghello"   # ... pkghello's command as it was
+    xbits=$(sed -n '/^x-bits$/,/^x-bits-end$/p' "$log" | tr -d "\r" | sed 's/\x1b\[[0-9;]*m//g')     # (ls's colours)
+    if [ "$(printf '%s\n' "$xbits" | grep -c 'rwxr-xr-x.*pkghello$')" = 2 ] &&
+       { [ -z "${EXT2DISK:-}" ] || printf '%s\n' "$xbits" | grep -q 'rw-r.*pkghello\.conf$'; }; then
+        echo "ok    pkg: a program and its command have their x${EXT2DISK:+, a configuration not (ext2)}"
+    else
+        bad "pkg: a program and its command have their x${EXT2DISK:+, a configuration not (ext2)}"
+    fi
     reject "pkgclash   1.0      pkgsrc"
     reject "pkgtwoclash 1.0      native"
     expect "pkgtwo     1.0      pkgsrc, "              # pkg list -i

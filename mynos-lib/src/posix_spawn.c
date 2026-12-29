@@ -66,7 +66,6 @@ struct fdop {
 enum { FDOP_CLOSE = 1, FDOP_DUP2, FDOP_OPEN, FDOP_CHDIR, FDOP_FCHDIR };
 
 #define GIVEN 32
-#define ARGS  4                         /* most an interpreter adds */
 
 struct given {
   int fd;                               /* the child's number */
@@ -160,6 +159,22 @@ int __mynos_command(char * path, int size, char ** argv, int depth)
   if ((p = strchr(line, '\n')) == NULL) return ENOEXEC;
   while (p > line && (p[-1] == ' ' || p[-1] == '\r')) p--;
   *p = 0;
+  /* "#!!PROGRAM ARGS" (a native package's command, pkg's): the program with
+     those arguments, then the command's; not the script's path, as "#!" */
+  if (line[2] == '!') {
+    char * w[COMMAND_ARGS + 1];
+    for (k = 0, p = strtok_r(line + 3, " ", &arg); p; p = strtok_r(NULL, " ", &arg)) {
+      if (k > COMMAND_ARGS) return E2BIG;
+      w[k++] = p;
+    }
+    if (!k) return ENOEXEC;
+    for (n = 0; argv[n]; n++) ;
+    for (i = n; i >= 1; i--) argv[i + k - 1] = argv[i];
+    if (n == 0) argv[k] = NULL;
+    for (i = 0; i < k; i++) argv[i] = strdup(w[i]);
+    snprintf(path, size, "%s", w[0]);
+    return __mynos_command(path, size, argv, depth + 1);
+  }
   for (p = line + 2; *p == ' '; p++) ;
   if ((arg = strchr(p, ' ')) != NULL) { *arg++ = 0; while (*arg == ' ') arg++; }
   if (!*p) return ENOEXEC;
@@ -188,7 +203,7 @@ static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_
   if (!envp) envp = environ;
   while (argv && argv[argc]) argc++;
   while (envp[envc]) envc++;
-  av = calloc(argc + 1 + 3 * ARGS, sizeof *av);
+  av = calloc(argc + 1 + COMMAND_ROOM, sizeof *av);
   ev = calloc(envc + 7, sizeof *ev);
   fds = malloc(GIVEN * 112 + 16);
   if (!g || !av || !ev || !dir || !fds) { e = ENOMEM; goto out; }

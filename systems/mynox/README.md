@@ -73,9 +73,15 @@ A program `cc` makes is a MyNOS program like any other (static, libmynos's).
 `ar`, `ranlib` and `ld` are TinyCC's too, and `/usr/share/config.site`
 (CONFIG_SITE) tells configure scripts the build, which config.guess
 cannot guess from `uname -s` (MyNOS): GNU hello 2.12.1's `./configure &&
-make` works, in some 13 s and 4 s (x86-64, KVM,
-2026-12-29; a minute and a half on the 25th). GCC, for the disk:
-`ports/gcc`.
+make` works, in some 13 s and 4 s (x86-64, KVM). GCC, for C++ and what
+TinyCC does not know: `pkg install gcc` (`ports/gcc`).
+
+## Packages
+
+`pkg`, MyNOS's (Cesare, 2026-12-29), installs the native packages (gcc) and
+pkgsrc's, in `/usr/local`, on the same registry as `pkgin`, itself a package
+(`pkg install pkgin`). MyNOS's own programs, in OCaml, are compiled where
+they are installed: pkg says to install those in MyNOS.
 
 ## ext2 as MyNOX's disk (by choice)
 
