@@ -276,7 +276,9 @@ void mynos_main(multiboot_info_t *boot_info) {
   initProcessTable();
   initScheduler();
 
-  printk("Initializing " ARCH_PIC_NAME "... ");
+  printk("Initializing ");
+  printk(ARCH_PIC_NAME);
+  printk("... ");
   init_pics();
   printk("done.\n");
 
