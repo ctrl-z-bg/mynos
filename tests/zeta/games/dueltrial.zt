@@ -21,12 +21,173 @@
 # expect peek: g_duel_sword 1
 # expect peek: g_counter 1
 # expect log: fight
+#
+# The fight's own tests (the stand-alone duel's, duel.zt, gone: the
+# owner's, 2026-12-29): SPACE first, the fight with nothing brought
+# (health 48, no scrolls: Knossos's windows), then as they were
+# scenario: slash
+# Theseus walks in and thrusts at the Minotaur's chest, not after a
+# parry: he guards it.
+# frames: 414
+# poke: 44:g_ai:0
+# input: 20:SPACE 24: 74:RIGHT 174: 178:SPACE 182:
+# expect log: m parry
+# scenario: struck
+# Theseus stands still: the Minotaur comes and strikes him.
+# frames: 1214
+# input: 20:SPACE 24:
+# expect log: t hit
+# expect sound: yes
+# scenario: early
+# Theseus holds his shield high from the start: raised too early, it
+# breaks (a parry stops a blow only raised in time, TIMELY).
+# frames: 1214
+# input: 20:SPACE 24: 74:UP
+# expect log: early
+# scenario: parry
+# Theseus raises his shield again and again (held 12 frames, 4 down): one
+# of them is in time for the Minotaur's charge or his fist.
+# frames: 1214
+# input: 20:SPACE 24: 74:UP 86: 90:UP 102: 106:UP 118: 122:UP 134: 138:UP 150: 154:UP 166: 170:UP 182: 186:UP 198: 202:UP 214: 218:UP 230: 234:UP 246: 250:UP 262: 266:UP 278: 282:UP 294: 298:UP 310: 314:UP 326: 330:UP 342: 346:UP 358: 362:UP 374: 378:UP 390: 394:UP 406: 410:UP 422: 426:UP 438: 442:UP 454: 458:UP 470: 474:UP 486: 490:UP 502: 506:UP 518: 522:UP 534: 538:UP 550: 554:UP 566: 570:UP 582: 586:UP 598: 602:UP 614: 618:UP 630: 634:UP 646: 650:UP 662: 666:UP 678: 682:UP 694: 698:UP 710: 714:UP 726: 730:UP 742: 746:UP 758: 762:UP 774: 778:UP 790: 794:UP 806: 810:UP 822: 826:UP 838: 842:UP 854: 858:UP 870: 874:UP 886: 890:UP 902: 906:UP 918: 922:UP 934: 938:UP 950: 954:UP 966: 970:UP 982: 986:UP 998: 1002:UP 1014: 1018:UP 1030: 1034:UP 1046: 1050:UP 1062: 1066:UP 1078: 1082:UP 1094: 1098:UP 1110: 1114:UP 1126: 1130:UP 1142: 1146:UP 1158: 1162:UP 1174: 1178:UP 1190:
+# expect log: t parry
+# scenario: guard
+# In close, the high blow, not after a parry: he guards it.
+# frames: 414
+# poke: 44:g_ai:0
+# input: 20:SPACE 24: 74:RIGHT 174: 178:SPACE+UP 182:
+# expect log: m parry
+# scenario: aim
+# In close, DOWN held (the shield low) a while, then SPACE: the low blow,
+# the shield's height (the owner's: before, SPACE did nothing past a
+# parry's first 4 steps, the low blow hard to land); he guards it low.
+# frames: 414
+# poke: 44:g_ai:0
+# input: 20:SPACE 24: 74:RIGHT 174: 178:DOWN 214:DOWN+SPACE 218:DOWN 254:
+# expect log: m parry
+# expect peek: f_Beast_st 5
+# scenario: fist
+# His fist only (g_ai 2), the shield raised again and again (held 14
+# frames, 2 down: one in time): parried, he is open low; the low blow then lands.
+# frames: 914
+# poke: 44:g_ai:2
+# input: 20:SPACE 24: 74:UP 88: 90:UP 104: 106:UP 120: 122:UP 136: 138:UP 152: 154:UP 168: 170:UP 184: 186:UP 200: 202:UP 216: 218:UP 232: 234:UP 248: 250:UP 264: 266:UP 280: 282:UP 296: 298:UP 312: 314:UP 328: 330:UP 344: 346:UP 360: 362:UP 376: 378:UP 392: 394:UP 408: 410:UP 424: 426:UP 440: 442:UP 456: 458:UP 472: 474:UP 488: 490:UP 504: 506:UP 520: 522:UP 536: 538:UP 552: 554:UP 568: 570:UP 584: 586:UP 600: 602:UP 616: 618:UP 632: 634:UP 648: 650:UP 664: 666:UP 680: 682:UP 696: 698:UP 712: 714:UP 728: 730:UP 744: 746:UP 760: 762:UP 776: 778:UP 792: 794:UP 808: 810:UP 824: 826:UP 840: 842:UP 856: 858:UP 872: 874:UP 888: 890:UP 904:
+# expect log: t parry 3
+# scenario: parryscroll
+# Knossos's scrolls (the owner's, 2026-12-20: they change Theseus, not
+# the beast): the fist's parry scroll held alone (scroll_bits 1, poked):
+# his fist (g_ai 2) comes with its window wide, half his wind-up
+# (b_share 8: PARRY_YES), the stagger the base one (b_open 18: no strike
+# scroll held).
+# frames: 414
+# poke: 44:g_ai:2
+# poke: 44:g_scroll_bits:1
+# input: 20:SPACE 24:
+# expect peek: g_b_share 8
+# expect peek: g_b_open 18
+# scenario: strikescroll
+# Its strike scroll alone (scroll_bits 2, open low after the fist): the
+# fist's window narrow (b_share 6: PARRY_NO), the stagger after a parried
+# fist 4 steps more (b_open 22).
+# frames: 414
+# poke: 44:g_ai:2
+# poke: 44:g_scroll_bits:2
+# input: 20:SPACE 24:
+# expect peek: g_b_share 6
+# expect peek: g_b_open 22
+# scenario: strikescrolls
+# Both strike scrolls naming the same height (scroll_bits 10; open low
+# after the fist and after the kick, open_kick poked LOW): their 4 steps
+# added, after a parried fist 26 (b_open).
+# frames: 414
+# poke: 44:g_ai:2
+# poke: 44:g_scroll_bits:10
+# poke: 44:g_open_kick:3
+# input: 20:SPACE 24:
+# expect peek: g_b_share 6
+# expect peek: g_b_open 26
+# scenario: athenacounter
+# Athena's teaching (counter, poked; Knossos's seventh captive home): his
+# fist only (g_ai 2); Theseus's low blow as he holds the fist's pose (216;
+# any from 204 to 218): it lands (his health 96 to 87), his blow broken off.
+# frames: 314
+# poke: 44:g_ai:2
+# poke: 44:g_counter:1
+# input: 20:SPACE 24: 216:DOWN+SPACE 222:
+# expect peek: f_Beast_hp 87
+# expect log: counter
+# scenario: nocounter
+# The same low blow without Athena's teaching: he guards it.
+# frames: 314
+# poke: 44:g_ai:2
+# input: 20:SPACE 24: 216:DOWN+SPACE 222:
+# expect no peek: f_Beast_hp 87
+# scenario: counter
+# Open low (poked: f_Beast_st 11, the stagger, f_Beast_open 3, f_Beast_t
+# 200): the low blow lands; the high one would not.
+# frames: 514
+# poke: 44:g_ai:0
+# poke: 234:f_Beast_st:11
+# poke: 234:f_Beast_open:3
+# poke: 234:f_Beast_t:200
+# input: 20:SPACE 24: 74:RIGHT 234: 244:SPACE+DOWN 248:
+# expect log: m hit 9
+# scenario: wrong
+# Open low (the stagger after a parried fist), but the high blow: he
+# guards it.
+# frames: 514
+# poke: 44:g_ai:0
+# poke: 234:f_Beast_st:11
+# poke: 234:f_Beast_open:3
+# poke: 234:f_Beast_t:200
+# input: 20:SPACE 24: 74:RIGHT 234: 244:SPACE+UP 248:
+# expect log: m parry
+# scenario: hint
+# The same, his third strike at the wrong height in a stagger (two before
+# it, poked): HE'S BLOCKING... WHERE'S THE OPENING? just over their heads,
+# till the fight's end (the owner's, 2026-12-22: a Minotaur of another kind
+# than the player thought seemed to block everything)
+# frames: 514
+# poke: 44:g_ai:0
+# poke: 234:f_Beast_st:11
+# poke: 234:f_Beast_open:3
+# poke: 234:f_Beast_t:200
+# poke: 234:g_wrong:2
+# input: 20:SPACE 24: 74:RIGHT 234: 244:SPACE+UP 248:
+# expect log: m parry
+# expect peek: g_wrong 3
+# scenario: far
+# Out of reach, the thrust does not land.
+# frames: 314
+# poke: 44:g_ai:0
+# input: 20:SPACE 24: 78:SPACE 82:
+# expect log: fight
+# scenario: leap
+# Theseus springs at the horns again and again (SPACE with RIGHT): one
+# spring meets the charge: he vaults over the bull and lands behind him,
+# the sides changed; the Minotaur, his back turned, then turns round.
+# poke: 44:g_ai:4
+# frames: 1514
+# input: 20:SPACE 24: 72:SPACE+RIGHT 76: 92:SPACE+RIGHT 96: 112:SPACE+RIGHT 116: 132:SPACE+RIGHT 136: 152:SPACE+RIGHT 156: 172:SPACE+RIGHT 176: 192:SPACE+RIGHT 196: 212:SPACE+RIGHT 216: 232:SPACE+RIGHT 236: 252:SPACE+RIGHT 256: 272:SPACE+RIGHT 276: 292:SPACE+RIGHT 296: 312:SPACE+RIGHT 316: 332:SPACE+RIGHT 336: 352:SPACE+RIGHT 356: 372:SPACE+RIGHT 376: 392:SPACE+RIGHT 396: 412:SPACE+RIGHT 416: 432:SPACE+RIGHT 436: 452:SPACE+RIGHT 456: 472:SPACE+RIGHT 476: 492:SPACE+RIGHT 496: 512:SPACE+RIGHT 516: 532:SPACE+RIGHT 536: 552:SPACE+RIGHT 556: 572:SPACE+RIGHT 576: 592:SPACE+RIGHT 596: 612:SPACE+RIGHT 616: 632:SPACE+RIGHT 636: 652:SPACE+RIGHT 656: 672:SPACE+RIGHT 676: 692:SPACE+RIGHT 696: 712:SPACE+RIGHT 716: 732:SPACE+RIGHT 736: 752:SPACE+RIGHT 756: 772:SPACE+RIGHT 776: 792:SPACE+RIGHT 796: 812:SPACE+RIGHT 816: 832:SPACE+RIGHT 836: 852:SPACE+RIGHT 856: 872:SPACE+RIGHT 876: 892:SPACE+RIGHT 896: 912:SPACE+RIGHT 916: 932:SPACE+RIGHT 936: 952:SPACE+RIGHT 956: 972:SPACE+RIGHT 976: 992:SPACE+RIGHT 996: 1012:SPACE+RIGHT 1016: 1032:SPACE+RIGHT 1036: 1052:SPACE+RIGHT 1056: 1072:SPACE+RIGHT 1076: 1092:SPACE+RIGHT 1096: 1112:SPACE+RIGHT 1116: 1132:SPACE+RIGHT 1136: 1152:SPACE+RIGHT 1156: 1172:SPACE+RIGHT 1176: 1192:SPACE+RIGHT 1196: 1212:SPACE+RIGHT 1216: 1232:SPACE+RIGHT 1236: 1252:SPACE+RIGHT 1256: 1272:SPACE+RIGHT 1276: 1292:SPACE+RIGHT 1296: 1312:SPACE+RIGHT 1316: 1332:SPACE+RIGHT 1336: 1352:SPACE+RIGHT 1356: 1372:SPACE+RIGHT 1376: 1392:SPACE+RIGHT 1396:
+# expect log: vault
+# expect log: behind
+# expect log: m turn
+# scenario: behind
+# The leap, then (the sides changed) LEFT up to his turned back and SPACE:
+# the blow lands, whatever its height (LEFT at once: he skids on to where
+# his head was, the owner's; with Knossos's quicker wind-up a spring from
+# 178 to 192 meets his charge: 184; LEFT once Theseus is free, before the
+# bull has turned round).
+# poke: 44:g_ai:4
+# frames: 1114
+# input: 20:SPACE 24: 184:SPACE+RIGHT 188: 296:LEFT 334: 336:SPACE 340:
+# expect log: behind
+# expect log: struck
 game "Duel Trial" for zx128
 
 use "duel"
 
-const DUEL_LOG = true                       # (its test reads the fight begun)
-const DUEL_ALONE = false                    # (the scrolls always set, as in Knossos)
+const DUEL_LOG = true                       # (its tests read the blows)
+const DUEL_TESTS = true                     # (the fight's test modes: g_ai 2 the fist only, 3 the kick only)
 
 # the letters (mynos-4zav.11): angular capitals, as painted on the vases
 # (knossos/art/font.py), not the Spectrum's

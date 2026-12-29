@@ -1,6 +1,7 @@
 """The duel played as a person would (the owner's, 2026-12-19: autonomous
-players for the game's balance, mynos-4zav.73): on the duel's own game
-(duel.zt: Knossos's fight, again when it ends), on the native emulator.
+players for the game's balance, mynos-4zav.73): on the Duel Trial
+(dueltrial.zt: Knossos's fight, set on its screen as the labyrinth would
+have; again when it ends), on the native emulator.
    python3 fighter.py RUN_ZX DIR AXES SCROLLS FOE REACT SIGMA FIGHTS SEED
    AXES      the double axes found (his health 48 + 4 a axe, 96 at most)
    SCROLLS   the scrolls held, a bit each (Knossos's scroll_bits: 1 the
@@ -40,21 +41,26 @@ KEYS_PARRY = {HIGH: '7', LOW: '6', MID: '7'}
 KEYS_STRIKE = {HIGH: 'SPACE+7', LOW: 'SPACE+6', MID: 'SPACE'}
 W = ['f_Beast_st', 'f_Beast_blow', 'f_Beast_hp', 'f_Beast_open', 'f_Beast_u', 'f_Fighter_u', 'f_Fighter_hp', 'f_Fighter_st', 'g_side']
 
-def main():
-    env = dict(os.environ, SERVE='1', MODEL='128', SYM='duel.sym')
-    e = Emu([run_zx, os.environ.get('MYNOS_ROOT', here), 'duel.z80', '0'], env=env, cwd=here)
-    e.run(20)                       # (the game begun, the fighters not yet spawned: at 40)
-    hp0 = min(FULL, 48 + 4 * axes)
-    e.poke('g_duel_hp', hp0)
-    e.poke('g_scroll_bits', scrolls)
-    e.poke('g_wise', bin(scrolls).count('1'))
-    e.poke('g_open_fist', HIGH if foe & 1 else LOW)
-    e.poke('g_open_kick', LOW if foe & 2 else HIGH)
-    e.poke('g_ai', 1)
+def begin(e, hp0):
+    """the trial's screen: SPACE, the fight set as it shows; on till the fighters stand"""
+    e.run(4, 'SPACE')
+    e.run(4, '-')
     for _ in range(400):
         e.run(4, '-')
         s = e.peeks(W)
-        if s['f_Fighter_hp'] == hp0 and s['f_Beast_hp'] == FULL: break
+        if s['f_Fighter_hp'] == hp0 and s['f_Beast_hp'] == FULL: return
+    raise RuntimeError('the fight did not begin')
+
+def main():
+    env = dict(os.environ, SERVE='1', MODEL='128', SYM='dueltrial.sym')
+    e = Emu([run_zx, os.environ.get('MYNOS_ROOT', here), 'dueltrial.z80', '0'], env=env, cwd=here)
+    e.run(20)                       # (its screen shown)
+    a = min(12, axes)               # (the trial's: 12 axes at most, his health 96)
+    hp0 = 48 + 4 * a
+    e.poke('g_t_axes', a)           # (the trial's settings, as its keys set them)
+    e.poke('g_t_bits', scrolls)
+    e.poke('g_t_foe', foe & 3)
+    begin(e, hp0)
     known = {}                      # blow: the height he is open at after its parry (learned)
     if scrolls & 2: known[HIGH] = HIGH if foe & 1 else LOW
     if scrolls & 8: known[LOW] = LOW if foe & 2 else HIGH
@@ -94,10 +100,11 @@ def fight(e, hp0, scrolls, known, stats):
         if s['f_Beast_hp'] == 0 or s['f_Fighter_hp'] == 0:
             won = s['f_Beast_hp'] == 0
             left = s['f_Fighter_hp']
-            for _ in range(600):    # (its end, the next fight)
+            for _ in range(600):    # (its end: the trial's screen again, logged won or lost)
                 e.run(4, '-')
-                t = e.peeks(W)
-                if t['f_Fighter_hp'] == hp0 and t['f_Beast_hp'] == FULL: break
+                if any(w in e.log() for w in ('won', 'lost')): break
+            e.run(8, '-')
+            begin(e, hp0)           # (the next fight, the same set)
             return won, left
         st, blow = s['f_Beast_st'], s['f_Beast_blow']
         toward = '8' if s['g_side'] == 0 else '5'
