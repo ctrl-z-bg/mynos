@@ -147,16 +147,19 @@ right:
 - **Closing.** Press the close box and release on it: the window closes.
   If you slip off it before releasing, nothing happens.
 - **Zoom.** The button left of the close box shows each of the window's
-  pixels 2 x 2, then 3 x 3, 4 x 4, and back to 1 x 1, as far as the
-  window still fits on the screen; Ctrl-Alt-Page Up and Ctrl-Alt-Page
-  Down do the same for the window that has the keyboard. The pixels stay
-  sharp (each one becomes a square: no blur), and nothing is asked of
-  the processor's graphics: displayd copies them. The program does not
-  know: it draws at its own size and gets the clicks at its own
-  coordinates, so every program zooms, an emulator, a game, an old
-  package. A window zoomed when it takes the whole screen (an emulator's
-  fullscreen) is shown as large as fits, by a whole factor, in the
-  middle: an MSX's 256 x 192 on 1024 x 768 is 4 x 4, the screen exactly.
+  pixels a quarter larger (1¼), then 1½, 1¾, 2 x 2, 3 x 3, 4 x 4, and
+  back to 1 x 1, as far as the window still fits on the screen;
+  Ctrl-Alt-Page Up and Ctrl-Alt-Page Down do the same for the window that
+  has the keyboard. At 2, 3 and 4 the pixels stay sharp (each one becomes
+  a square: no blur); at the quarters between they are blended, smooth,
+  a little soft. Nothing is asked of the processor's graphics: displayd
+  draws them. The program does not know: it draws at its own size and
+  gets the clicks at its own coordinates, so every program zooms, an
+  emulator, a game, an old package. (Settings' Text and controls, below,
+  makes a Gui program's own text larger instead: sharp at any size.) A
+  window zoomed when it takes the whole screen (an emulator's fullscreen)
+  is shown as large as fits, in the middle: an MSX's 256 x 192 on 1024 x
+  768 is 4 x 4, the screen exactly.
 - **Copy and paste.** One clipboard for every window and the console:
   a service (`clipboard`), so what Text copies Studio pastes, and back.
   Ctrl-C, Ctrl-X, Ctrl-V in the text boxes and fields; in a Terminal a
