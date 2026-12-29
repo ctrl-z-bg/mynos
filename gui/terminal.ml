@@ -15,18 +15,11 @@
 open Vt
 
 let margin = 4
-(* the font: Liberation Mono at the size chosen (Ctrl+= larger, Ctrl+-
-   smaller, Ctrl+0 the default), kept in ~/.terminal for the next
-   terminals (mynos-qmih); its cells' size in pixels *)
-let font_file = Filename.concat (Users.home ()) ".terminal"
-let sizes = [| 8; 9; 10; 11; 12; 13; 14; 15; 16; 17; 18; 20; 22; 24; 26; 28; 32; 36; 40; 48; 56; 64 |]
-let saved_size () =
-  match In_channel.with_open_bin font_file In_channel.input_all with
-  | exception Sys_error _ -> Uifont.default_size
-  | s -> (match Scanf.sscanf_opt (String.trim s) "font %d%!" Fun.id with
-      | Some n when n >= sizes.(0) && n <= sizes.(Array.length sizes - 1) -> n
-      | _ -> Uifont.default_size)
-let font = ref (Uifont.cells (saved_size ()))
+(* the font: Liberation Mono at the size set (Termfont: ~/.terminal,
+   automatic from the screen's density unless chosen; Ctrl+= larger,
+   Ctrl+- smaller, Ctrl+0 automatic again), mynos-qmih; its cells' size in
+   pixels *)
+let font = ref (Uifont.cells Uifont.default_size)
 let cw = ref (Uifont.cell_w !font)
 let ch = ref (Uifont.cell_h !font)
 
@@ -505,6 +498,11 @@ let () =
   let name = Printf.sprintf "term%d" me in
   let port = Mynos.register name in
   let display = Display.connect () in
+  let setting = ref (Termfont.read ()) in
+  let set_font n =
+    font := Uifont.cells n;
+    cw := Uifont.cell_w !font; ch := Uifont.cell_h !font in
+  set_font (Termfont.size ~display !setting);
   (* the grid, as much of 80 x 25 as the screen has room for in this font *)
   let room () = match Display.screen_size display with
     | sw, sh -> ((sw - 2 * margin - bar_w) / !cw, (sh - 46 - 2 * margin) / !ch)
@@ -556,24 +554,25 @@ let () =
       drawn_cursor := (-1, -1);
       all_dirty := true
     | exception (Ipc.Remote_error _ | Mynos.Error _) -> () in
-  (* the font a size larger (1), smaller (-1), the default (0): the grid
-     wanted, as far as the screen allows, the window resized; kept for the
-     next terminals *)
-  let zoom dir =
-    let now = Uifont.size !font in
-    let target =
-      if dir = 0 then Uifont.default_size
-      else if dir > 0 then Option.value ~default:now (Array.find_opt (fun s -> s > now) sizes)
-      else Option.value ~default:now (List.find_opt (fun s -> s < now) (List.rev (Array.to_list sizes))) in
-    if target <> now then begin
-      font := Uifont.cells target;
-      cw := Uifont.cell_w !font; ch := Uifont.cell_h !font;
+  (* the font at size n: the grid wanted, as far as the screen allows,
+     the window resized *)
+  let apply n =
+    if n <> Uifont.size !font then begin
+      set_font n;
       (try Display.set_resizable (current ()) (20 * !cw + 2 * margin + bar_w) (5 * !ch + 2 * margin)
        with Ipc.Remote_error _ | Mynos.Error _ -> ());
       let rc, rr = room () and wc, wr = !wanted in
-      refit (min wc rc) (min wr rr);
-      (try Save.file font_file (fun oc -> Printf.fprintf oc "font %d\n" target) with Sys_error _ -> ())
+      refit (min wc rc) (min wr rr)
     end in
+  (* a size larger (1), smaller (-1), automatic again (0): the setting
+     written, for the next terminals and the others at their focus *)
+  let zoom dir =
+    let now = Uifont.size !font in
+    let v = if dir > 0 then Termfont.Size (Termfont.larger now)
+      else if dir < 0 then Termfont.Size (Termfont.smaller now) else Termfont.Auto in
+    setting := v;
+    Termfont.write v;
+    apply (Termfont.size ~display v) in
   let right_was = ref false in
   (* the left button: a drag selects, a double click a word; copied when
      let go *)
@@ -657,7 +656,13 @@ let () =
        | Display.Key "\027[48;5u" -> zoom 0
        | Display.Key "\027[45;6u" -> set_view 0; key "\031"    (* Ctrl+Shift+-: Ctrl-_, as xterm's *)
        | Display.Key k -> set_view 0; key k
-       | Display.Focus f -> focused := f
+       | Display.Focus f ->
+         focused := f;
+         (* the setting changed elsewhere (Settings, another terminal) *)
+         if f then begin
+           let v = Termfont.read () in
+           if v <> !setting then (setting := v; apply (Termfont.size ~display v))
+         end
        | Display.Wheel n when to_program () ->
          (* the wheel's notches, to the program: buttons 64 (up) and 65 *)
          let r, c = (!row, !col) in
