@@ -651,6 +651,22 @@ closed at first). An older pkg ignores the field and shows Libraries as
 any category; the index alone brings the categories, with Update index,
 and the rest comes with the system.
 
+## Inside MyNOX (mynos-7wqy.51, 2026-12-29)
+
+With gcc as a package (`ports/gcc`), pkgsrc bootstraps in MyNOX on x86-64 (5
+min 17 s, four processors, KVM) and builds there what runs its own programs
+while it is built: Perl 5.44 (4 min), Python 3.13, Emacs 30.2. The steps:
+doc/guides/pkgsrc.md, 9. gcc stays out of pkgsrc, as the system's compiler.
+
+- The packages are as those cross-built: same prefix, same names, same triplet
+  (`x86_64-pc-linux-musl`), and pkg installs them. Both ways are kept: the
+  cross build for the three processors and for what does not run itself, this
+  one for the rest.
+- `LD_LIBRARY_PATH` stays ignored (loader.md). A program that runs before it is
+  installed finds its library by `$ORIGIN`, after `/usr/local/lib`, or has it
+  inside.
+- Emacs's scores: no user games, no set-gid program.
+
 ## The choice
 
 **Decided (Cesare, 2026-12-26): pkgsrc**, the way Unix programs reach
