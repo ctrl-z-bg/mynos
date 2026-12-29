@@ -9,6 +9,9 @@
 #   emulators/dosbox-x: musl's C++ NULL is nullptr, not glibc's __null
 #   (NULL compared with an enum, passed for an integer), and its ioperm is
 #   in sys/io.h, not glibc's sys/perm.h
+#   devel/cmake: on MyNOS it says Linux, as Python does (mynos-7wqy.53):
+#   its modules, and programs' CMakeLists.txt, ask for that name, while the
+#   compiler has __linux__ (mynos-7wqy.51)
 # pkgsrc applies a package's local patches with patch -p0 in its source
 # folder; the ports' are -p1 (a/, b/).
 # Usage: localpatches.sh OUTDIR    (in mk.conf: LOCALPATCHES=OUTDIR)
@@ -70,5 +73,21 @@ cat > "$d/patch-mynos-musl" <<'PATCH'
 -    RunCfgTool(NULL);
 +    RunCfgTool(0);
  }
+PATCH
+ls "$d"
+d=$out/devel/cmake; rm -rf "$d"; mkdir -p "$d"
+cat > "$d/patch-mynos-name" <<'PATCH'
+--- Source/cmSystemTools.cxx.orig
++++ Source/cmSystemTools.cxx
+@@ -4273,6 +4273,9 @@
+     if (bsdOsRegex.find(uts_name.sysname, match)) {
+       systemName = "BSDOS";
+     }
++    if (systemName == "MyNOS") {
++      systemName = "Linux";
++    }
+ 
+     return systemName;
+   }
 PATCH
 ls "$d"

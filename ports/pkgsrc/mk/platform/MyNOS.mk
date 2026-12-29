@@ -1,6 +1,7 @@
 # Variable definitions for MyNOS (a microkernel with a POSIX library,
-# libmynos, over musl). Programs are static: no shared libraries, no
-# rpath. Only cross-built so far, from Linux (USE_CROSS_COMPILE).
+# libmynos, over musl). Programs are shared, or static with MYNOS_SHARED=no.
+# Cross-built from Linux (USE_CROSS_COMPILE, mk.conf.mynos), or built inside
+# MyNOX on x86-64 (mk.conf.native).
 
 ECHO_N?=	${ECHO} -n
 PKGLOCALEDIR?=	share

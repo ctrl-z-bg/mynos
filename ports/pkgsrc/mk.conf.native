@@ -18,6 +18,8 @@ GAMES_USER=	${ROOT_USER}
 GAMES_GROUP=	${ROOT_GROUP}
 GAMEMODE=	0555
 READLINE_DEFAULT=	editline
+# (localpatches.sh's, which native-tree.sh put in pkgsrc's tree)
+LOCALPATCHES=	${PKGSRCDIR}/localpatches
 # OpenSSL's own name for the target; no AF_ALG (Linux's kernel crypto sockets)
 OPENSSL_HOST.MyNOS-x86_64=	linux-x86_64 no-afalgeng
 .if !empty(PKGPATH:Mlang/python3*)
@@ -34,5 +36,9 @@ CONFIGURE_ARGS.MyNOS+=	ac_cv_file__dev_ptmx=yes ac_cv_file__dev_ptc=no
 .if ${PKGPATH:U} == "databases/sqlite3"
 # (autosetup, not GNU's configure: its own config.guess does not know MyNOS)
 CONFIGURE_ARGS+=	--build=${MACHINE_GNU_PLATFORM}
+.endif
+.if ${PKGPATH:U} == "archivers/zstd"
+# (its programs' Makefile has an install only for the systems it names)
+MAKE_FLAGS.MyNOS+=	UNAME=Linux
 .endif
 .endif

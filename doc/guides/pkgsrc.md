@@ -239,6 +239,7 @@ processors; the packages made are in `pkgsrc/packages/All`.
 | "I/O error", or a write that fails, in `/tmp` | `/tmp` is memory: the work folders belong on the disk (`WRKOBJDIR` in `mk.conf.native`, `--workdir`) |
 | a program just built ends with 127, "Error loading shared library" | MyNOS ignores `LD_LIBRARY_PATH`: link it with `-Wl,--rpath=$ORIGIN` (Python, in `mk.conf.native`), or its library inside it (Perl, in `pkgsrc.patch`) |
 | "unable to guess system type" | a `config.guess` that is not GNU's: name the system, `--build=${MACHINE_GNU_PLATFORM}` (SQLite) |
+| "requires a working dlopen()", or `pth` being built | pkgsrc finds no `/usr/include`: it is there where MyNOX was built with its C compiler (`ports/tcc`, before `tools/build-mynox.sh`) |
 | pkg_add: "was built for a different platform", 2.0 and 2.0.1 | a warning only |
 
 ## How to check
