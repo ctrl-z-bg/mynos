@@ -5361,6 +5361,7 @@ static void * keys_thread(void * arg);
    EDID itself (own_mode); a PC's firmware's mode is its panel's */
 static struct {
   int asked, w, h, hz;                 /* 0 x 0: not known */
+  int mm_w, mm_h;                      /* its picture's size (0: not known) */
   char name[14];
 } edid;
 
@@ -5384,6 +5385,7 @@ static void edid_ask(void)
     mynos_log("displayd: the screen's EDID: the firmware has none\n");
     return;
   }
+  if (!edid_physical(e, &edid.mm_w, &edid.mm_h)) edid.mm_w = edid.mm_h = 0;
   for (k = 0; k < 4; k++) {
     const unsigned char * d = e + 54 + 18 * k;
     unsigned int clk = (unsigned)(d[0] | d[1] << 8) * 10000u;    /* Hz */
@@ -5435,6 +5437,19 @@ static int screen_own(int * w, int * h, int * hz)
   edid_ask();
   if (!edid.w || !edid.h) return -1;
   *w = edid.w; *h = edid.h; *hz = edid.hz;
+  return 0;
+}
+
+/* the screen's picture size in millimetres, from its EDID (mynos-qmih):
+   0, or -1 if not known */
+static int screen_physical(int * w, int * h)
+{
+#ifdef __aarch64__
+  if (own_screen || pifb_late) return hdmi6_physical(w, h) ? 0 : -1;
+#endif
+  edid_ask();
+  if (!edid.mm_w || !edid.mm_h) return -1;
+  *w = edid.mm_w; *h = edid.mm_h;
   return 0;
 }
 
@@ -6915,6 +6930,10 @@ static const wire_request_doc requests[] = {
     "6:key_up=S,7:resize=(width:I,height:I),8:scan=I,9:animation_ended=(layer:I,iterations:I),10:moved=(x:I,y:I)))",
     "next_event over several of the caller's windows (1 to 16), the first's queue first: whose "
     "event it is, and the event. A program with a second window (Gui's) waits on them all." },
+  { 1, "physical", "U", "(width_mm:I,height_mm:I)",
+    "The screen's picture size in millimetres, from its EDID (its first detailed timing, else its "
+    "size in centimetres); 0 x 0 where not known (no EDID read here, a projector, a TV giving only "
+    "its aspect ratio). With the session's size, its pixels' density: what text's size follows." },
 };
 
 static void describe(int ch)
@@ -8543,6 +8562,17 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     wire_put_int(&o, dw); wire_put_int(&o, dh);
     wire_put_cstring(&o, edid.name);
     wire_put_int(&o, ow); wire_put_int(&o, oh); wire_put_int(&o, hz);
+    send_reply(ch, &o);
+    break;
+  }
+  case 67: {                                       /* physical (mynos-qmih) */
+    int mw = 0, mh = 0;
+    wire_writer o;
+    END();
+    if (screen_physical(&mw, &mh) < 0) mw = mh = 0;
+    wire_writer_init(&o);
+    wire_reply_ok(&o);
+    wire_put_int(&o, mw); wire_put_int(&o, mh);
     send_reply(ch, &o);
     break;
   }

@@ -122,6 +122,8 @@ type _ request =
   | Lock : unit request                      (** the gate at the next key: the screensaver's *)
   | Next_events : int list * int -> (int * event) request
       (** [(windows, timeout_ms)]: next_event over several windows: whose event, and it *)
+  | Physical : (int * int) request
+      (** the screen's picture size in millimetres, from its EDID; (0, 0) not known *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 
@@ -419,6 +421,14 @@ val output : ?display:t -> unit -> output
     its name, size and refresh rate in Hz); None where not known. A
     screen driven at another mode than its own shows a scaled picture
     (mynos-1fj6). *)
+
+val physical : ?display:t -> unit -> (int * int) option
+(** The screen's picture size in millimetres (width, height), from its
+    EDID (mynos-qmih): with the session's size ({!screen_size}), the
+    density of its pixels, what text's size can follow. None where it is
+    not known: no EDID read there (the PC's firmware's screens), a
+    projector or a TV that gives only its aspect ratio, a displayd from
+    before. *)
 
 val set_size : ?display:t -> int -> int -> unit
 (** [set_size w h]: the screen's size changed while the session runs, its

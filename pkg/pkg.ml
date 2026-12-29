@@ -811,7 +811,13 @@ let native_libraries names =
 let compile_native dir sources libs target =
   let ocamlopt = match ocamlopt () with Some c -> c | None -> fail "no native compiler" in
   let tmp = Filename.concat "/tmp" ("pkg-" ^ Filename.basename target) in
-  let argv = [ ocamlopt; "mynos.cmxa" ] @ native_libraries libs @ [ "-o"; tmp ] @ sources in
+  (* the system's own native library first (Pkgdb.native_lib): its -I is
+     searched before the compiler's library for the .cmi and .cmx, and
+     ocamlopt makes it a -L ahead of the compiler's c/ for libmynosrt.a and
+     libmynos.a. A system without it (older than mynos-m6di): the
+     compiler's copies, as before *)
+  let system = if Sys.file_exists native_lib then [ "-I"; native_lib ] else [] in
+  let argv = [ ocamlopt ] @ system @ [ "mynos.cmxa" ] @ native_libraries libs @ [ "-o"; tmp ] @ sources in
   let here = Sys.getcwd () in
   Sys.chdir dir;
   let status =

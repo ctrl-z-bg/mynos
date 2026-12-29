@@ -34,8 +34,12 @@ files.byte: kinds.ml fileops.ml files.ml $(MYNOS)
 	$(OCAMLC) -I +unix -noautolink mynos.cma unix.cma caps.cmo display_buffers.cmo -o $@ kinds.ml fileops.ml files.ml
 
 # the Terminal, its terminal emulator apart (tests/vt tests it)
-terminal.byte: vt.ml terminal.ml $(MYNOS)
-	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo -o $@ vt.ml terminal.ml
+terminal.byte: vt.ml termfont.ml terminal.ml $(MYNOS)
+	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo -o $@ vt.ml termfont.ml terminal.ml
+
+# Settings, with the Terminal's font size (termfont.ml: mynos-qmih)
+settings.byte: termfont.ml settings.ml $(MYNOS)
+	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo -o $@ termfont.ml settings.ml
 
 # the Approvals window (mynos-hhmr.7)
 approvals.byte: approvals_window.ml $(MYNOS)

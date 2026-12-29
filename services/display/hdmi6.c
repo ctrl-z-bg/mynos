@@ -164,6 +164,30 @@ static int from_dtd(const unsigned char * x, struct hdmi6_mode * m)
   return 1;
 }
 
+int edid_physical(const unsigned char * e, int * w, int * h)
+{
+  const unsigned char * d = e + 54;
+  int mw = 0, mh = 0;
+  if (d[0] | d[1]) {                             /* a detailed timing */
+    mw = d[12] | (d[14] >> 4) << 8;
+    mh = d[13] | (d[14] & 15) << 8;
+  }
+  if (mw < 50 || mh < 30) { mw = e[21] * 10; mh = e[22] * 10; }
+  /* (an aspect ratio in the timing's size, 16 x 9; a size no screen has) */
+  if (mw < 50 || mh < 30 || mw > 4000 || mh > 3000) return 0;
+  *w = mw; *h = mh;
+  return 1;
+}
+
+static int phys_w, phys_h;
+
+int hdmi6_physical(int * w, int * h)
+{
+  if (!phys_w) return 0;
+  *w = phys_w; *h = phys_h;
+  return 1;
+}
+
 int hdmi6_choose(struct hdmi6_mode * m)
 {
   unsigned char e[128], x[128];
@@ -176,6 +200,7 @@ int hdmi6_choose(struct hdmi6_mode * m)
     mynos_log("displayd: HDMI 0: no EDID (no display answered)\n");
     return 0;
   }
+  if (!edid_physical(e, &phys_w, &phys_h)) phys_w = phys_h = 0;
   for (i = 0; i < 4; i++) {                      /* its name */
     const unsigned char * d = e + 54 + 18 * i;
     if (d[0] == 0 && d[1] == 0 && d[3] == 0xfc) {
