@@ -64,6 +64,9 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   track sends to an FX return; a return's In green while something comes
   in, its window saying who sends it (a knob a track, pre- or post-fader).
   Mix, Add FX return opens that window at once.
+- **Opening audio:** File, Open audio picks one file or several (Ctrl
+  and a click: one more or one less; Shift: a run; Ctrl+A: all), a track
+  each, placed at the playhead.
 - **Rendering** in a box of its own (File, Render..., or R; Export
   regions): the selection (or the whole song) or chosen regions; WAV
   (24 bits, 16 dithered, 32-bit float), MP3 (VBR or 128 to 320 kbps),
