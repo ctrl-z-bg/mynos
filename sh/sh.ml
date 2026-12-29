@@ -324,14 +324,15 @@ let is_builtin name = List.mem name builtins
 let long name = List.mem name [ "ping"; "host"; "wifi"; "cat"; "cp"; "sleep" ]
 
 (* every command: built-ins, and the programs of PATH (NAME.byte and
-   NAME.opt as NAME, and files without an extension) *)
+   NAME.opt as NAME, and the other programs and scripts by their whole
+   name, dots too: pkgsrc's python3.13) *)
 let commands () =
   let progs = List.concat_map (fun d ->
       match Sys.readdir d with
       | names -> Array.to_list names |> List.filter_map (fun f ->
           if Filename.check_suffix f ".byte" then Some (Filename.chop_suffix f ".byte")
           else if Filename.check_suffix f ".opt" then Some (Filename.chop_suffix f ".opt")
-          else if not (String.contains f '.') && is_command (Filename.concat d f) then Some f
+          else if is_command (Filename.concat d f) then Some f
           else None)
       | exception Sys_error _ -> []) (path_dirs ()) in
   List.sort_uniq compare ("ocaml" :: builtins @ Script.language_builtins @ progs)
