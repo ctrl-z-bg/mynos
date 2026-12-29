@@ -4466,7 +4466,11 @@ let draw_picker ui st =
     text ~c:c_dim g (x + 14) (y + 39) "Search";
     if q <> pk.q then (pk.q <- q; pk.psel <- 0; pk.ptop <- 0);
     let changed v f = if v <> f then (pk.psel <- 0; pk.ptop <- 0) in
-    let v = chips ui (x + 14) (y + 66) "Format" [ ("Built-in", "Built-in"); ("Chain", "Chains"); ("CLAP", "CLAP"); ("LV2", "LV2"); ("VST3", "VST3") ] pk.f_format in
+    (* (each format with how many it has: plugins come after the built-in
+       effects and the chains, past the first page) *)
+    let count f = List.length (List.filter (fun p -> p.pformat = f) all) in
+    let fchip f label = (f, match count f with 0 -> label | n -> Printf.sprintf "%s %d" label n) in
+    let v = chips ui (x + 14) (y + 66) "Format" [ fchip "Built-in" "Built-in"; fchip "Chain" "Chains"; fchip "CLAP" "CLAP"; fchip "LV2" "LV2"; fchip "VST3" "VST3" ] pk.f_format in
     changed v pk.f_format; pk.f_format <- v;
     let v = chips ui (x + 14) (y + 92) "Kind"
         (List.map (fun c -> (c, c)) [ "EQ"; "Dynamics"; "Reverb"; "Delay"; "Modulation"; "Distortion/Amp"; "Utility"; "Other" ]) pk.f_cat in
