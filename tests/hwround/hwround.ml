@@ -737,7 +737,12 @@ let brcms_each () =
    screen (gpuscreen), then the video converted by the GPU too (gpuvideo):
    displayd's frame times with them (the round's own, without, measured
    before), mediad's figures for the whole video; at the end the switches
-   taken away and the GPU given back (gpud again), the session as before *)
+   taken away and the GPU given back (gpud again: "gpud: given back: yes"
+   when its status says every engine off), the session as before. The 3D
+   engine's rung 5 tries the 3D state's variants A-G in turn (gpud's lines
+   "3D: rung 5 [X]": right, or the wrong pixels' count, the texels they
+   hold by offset, a map of the first 16 rows; "rung 5's ladder:" the
+   verdict); /etc/drivers/gpu3dvariant takes one at once *)
 let gpud_rungs = [ "the DMA engine unpadded (round 15's way)", [ "gpudma"; "gpunopad" ];
                    "the DMA engine", [ "gpudma" ];
                    "the CP", [ "gpudma"; "gpucp" ];
@@ -802,7 +807,10 @@ let gpud_round () =
     close_viewer ();
     (try Display.call (disp ()) Display.Stop with _ -> ());
     Mynos.sleep 3.;
-    ignore (gpud_again "none");
+    (* (round 29c's status still said the DMA engine and the CP up here,
+       though gpud had brought nothing up: its strings were not reset) *)
+    let s = gpud_again "none" in
+    log "gpud: given back: %s" (if contains s ": up" then "NO: its status still says an engine up" else "yes, every engine off");
     ignore (sh_spawn "gui");
     step "the session, after gpud" (fun () -> ignore (session ()); describe "after gpud")
   end
