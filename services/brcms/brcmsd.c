@@ -144,7 +144,9 @@
  *   brcmsnotone  a sample play found running stopped (each 200 ms), the
  *                TX powered down at each join's step
  *   brcmsnocal   no periodic calibration (the LCN watchdog's)
- *   brcmsed      the CRS energy threshold 20 dB up
+ *   brcmsed      the CRS energy threshold 20 dB up: the default since
+ *                round 26 (the 305U joined with it alone, in 3 s, 8 to 11
+ *                Mb/s; never without it); /etc/drivers/brcmsnoed: Linux's
  *   brcmsslow    every delay 4 times longer (the start too)
  *   brcmsepa     the plain ePA path in place of the BT combo's
  *   brcmsswbt    the older (before P250) BT combo switch table
@@ -1170,7 +1172,7 @@ static void read_variant(void)
   v_best = switch_on("brcmsbest");
   v_notone = switch_on("brcmsnotone");
   v_nocal = switch_on("brcmsnocal");
-  v_ed = switch_on("brcmsed");
+  v_ed = !switch_on("brcmsnoed");           /* (round 26: the default) */
   v_slow = switch_on("brcmsslow");
   v_epa = switch_on("brcmsepa");
   v_swbt = switch_on("brcmsswbt");
@@ -1178,9 +1180,9 @@ static void read_variant(void)
   v_ant1 = !v_ant0 && switch_on("brcmsant1");
   snprintf(v, sizeof v, "%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s", v_btc ? " brcmsbtc" : v_gpio56 ? " brcmsgpio56" : "", v_btpull ? " brcmsbtpull" : "",
            v_awake ? " brcmsawake" : "", v_kick ? " brcmskick" : "", v_fresh ? " brcmsfresh" : "", v_best ? " brcmsbest" : "",
-           v_notone ? " brcmsnotone" : "", v_nocal ? " brcmsnocal" : "", v_ed ? " brcmsed" : "", v_slow ? " brcmsslow" : "",
+           v_notone ? " brcmsnotone" : "", v_nocal ? " brcmsnocal" : "", v_ed ? "" : " brcmsnoed", v_slow ? " brcmsslow" : "",
            v_epa ? " brcmsepa" : "", v_swbt ? " brcmsswbt" : "", v_ant0 ? " brcmsant0" : "", v_ant1 ? " brcmsant1" : "",
-           v_btc || v_gpio56 || v_btpull || v_awake || v_kick || v_fresh || v_best || v_notone || v_nocal || v_ed || v_slow ||
+           v_btc || v_gpio56 || v_btpull || v_awake || v_kick || v_fresh || v_best || v_notone || v_nocal || !v_ed || v_slow ||
            v_epa || v_swbt || v_ant0 || v_ant1 ? "" : " the default");
   if (strcmp(v, variant)) {
     snprintf(variant, sizeof variant, "%s", v);

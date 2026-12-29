@@ -661,7 +661,7 @@ let rt2860_each () =
    (brcmsbtpull, brcmsgpio56, brcmsbtc, brcmsawake, brcmskick) are left
    out of the cycle: none changed carrier sense *)
 let brcms_switches = [ "brcmsbtpull"; "brcmsgpio56"; "brcmsbtc"; "brcmsawake"; "brcmskick"; "brcmsfresh";
-                       "brcmsbest"; "brcmsnotone"; "brcmsnocal"; "brcmsed"; "brcmsslow"; "brcmsepa"; "brcmsswbt";
+                       "brcmsbest"; "brcmsnotone"; "brcmsnocal"; "brcmsnoed"; "brcmsslow"; "brcmsepa"; "brcmsswbt";
                        "brcmsant0"; "brcmsant1" ]
 let set_brcms on =
   List.iter (fun s ->
@@ -699,7 +699,7 @@ let brcms_each () =
         "brcmsbest (the probe's best experiment kept)", [ "brcmsbest" ];
         "brcmsnotone (any sample play stopped)", [ "brcmsnotone" ];
         "brcmsnocal (no periodic calibration)", [ "brcmsnocal" ];
-        "brcmsed (the energy threshold 20 dB up)", [ "brcmsed" ];
+        "brcmsnoed (Linux's energy threshold, 20 dB lower)", [ "brcmsnoed" ];
         "brcmsslow (every delay 4 times longer)", [ "brcmsslow" ];
         "brcmsepa (the plain ePA path)", [ "brcmsepa" ];
         "brcmsswbt (the older BT combo switch table)", [ "brcmsswbt" ];
