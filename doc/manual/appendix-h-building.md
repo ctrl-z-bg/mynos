@@ -527,7 +527,7 @@ recording of appendix G.10.
 | `KEEP` | keep the temporary directory (logs, screens, monitor sockets) and print its name |
 | `SHOTS` | a directory where lane d's screens are copied (PPM) |
 | `WAIT` | how long, in seconds, the boots that run unattended are left running before QEMU is stopped; the default is 10, 15 or 20 depending on the boot |
-| `WAIT_STRESS`, `WAIT_NET` | the same for the stress test (120) and the network (40); both end earlier when their result line appears |
+| `WAIT_STRESS`, `WAIT_NET` | the same for the stress test (120) and the network (240); both end earlier when their result line appears |
 
 The boots driven through the keyboard wait for the shell on the log
 (its prompt `mynos:/`, or its banner) or for a fixed time, then pace

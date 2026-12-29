@@ -6057,3 +6057,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (`ports/gcc/sources.sh`). On the way: an empty path is ENOENT, not the current directory (mynos-ge0l: `rmdir("")` removed it);
   `#!!` commands start from any program; pkg gives programs their x on ext2.
   MyNOX has `pkg` (Cesare): the native packages and pkgsrc's; MyNOS's own, in OCaml, it says to install in MyNOS.
+- **2026-12-29** — libmynos: an empty path is ENOENT for every call; it was
+  taken for the current directory, and rmdir("") removed it (mynos-ge0l,
+  found on next). Checked by tests/stdio.
+- **2026-12-29** — The suite: main's two corrections of its waits (mynos-biip).
+  The network's boot has 240 s (under KVM it was cut at 40, before the
+  agent's last checks), and the System window's Next is pressed until a
+  call's arrow shows.
