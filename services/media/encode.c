@@ -11,7 +11,7 @@
 
 /*
  * encode.c: sound encoded (doc/decisions/media.md, "Encoding"): MP3, by
- * LAME. A program opens an encoding (format, rate, channels, quality,
+ * LAME; FLAC (flacenc.c) and Opus in Ogg (opusenc.c, libopus), mynos-dchy.65. A program opens an encoding (format, rate, channels, quality,
  * tags), sends its samples in pieces, each answered with the bytes that
  * came out, and writes its file itself; the end's answer has the last
  * bytes, and those to write again near the file's start (MP3's Info
@@ -31,6 +31,8 @@
 #include <mynos_wire.h>
 #include <lame.h>
 #include "encode.h"
+#include "flacenc.h"
+#include "opusenc.h"
 
 #define PROTOCOL "media/1"
 #define MAXENC   16
@@ -45,7 +47,9 @@ struct encoding {
   int kind, ch;                  /* the request to do, its message NULL: none */
   mynos_msg_t * msg;
   /* (its thread's alone) */
-  lame_t gf;
+  lame_t gf;                     /* MP3's */
+  struct flacenc * fl;           /* FLAC's */
+  struct opusenc * op;           /* Opus's */
   int channels, floats;          /* floats: 32-bit, else 16-bit integers */
   size_t head;                   /* the ID3v2 tag's size: the Info frame's place */
 };
@@ -127,6 +131,66 @@ static int one_of(const int * l, int v)
   return 0;
 }
 
+/* FLAC and Opus: their tags as Vorbis comments (a cover left out) */
+static const char * comment_key(const char * name, unsigned nn)
+{
+  static const struct { const char * name, * key; } keys[] = {
+    { "title", "TITLE" }, { "artist", "ARTIST" }, { "album", "ALBUM" }, { "album_artist", "ALBUMARTIST" },
+    { "track", "TRACKNUMBER" }, { "date", "DATE" }, { "genre", "GENRE" }, { "composer", "COMPOSER" },
+    { "comment", "COMMENT" },
+  };
+  for (size_t i = 0; i < sizeof keys / sizeof keys[0]; i++) if (is(name, nn, keys[i].name)) return keys[i].key;
+  return NULL;
+}
+
+static void answer_head(struct encoding * e, int ch, unsigned char * head, size_t n)
+{
+  wire_writer w;
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_int(&w, e->id);
+  wire_put_string(&w, head ? (const char *)head : "", (unsigned int)n);
+  send_reply(ch, &w);
+}
+
+static int open_other(struct encoding * e, int ch, wire_reader * r, int flac, const char * sample, unsigned ns,
+                      long long rate, long long channels, long long bitrate, long long ntags)
+{
+  const char * keys[64], * values[64];
+  unsigned lens[64], nn, nv;
+  int k = 0;
+  unsigned char * head = NULL;
+  size_t nhead = 0;
+  const char * err = NULL;
+  if (!is(sample, ns, "s16") && !is(sample, ns, "f32")) err = "encode: samples: s16, f32";
+  else if (channels != 1 && channels != 2) err = "encode: 1 or 2 channels";
+  else if (flac && (rate < 1 || rate > 655350)) err = "encode: FLAC's rates: 1 to 655350";
+  else if (!flac && rate != 48000) err = "encode: Opus at 48000 Hz";
+  else if (!flac && bitrate != 0 && (bitrate < 6 || bitrate > 510)) err = "encode: Opus from 6 to 510 kbit/s";
+  for (; ntags > 0 && !err; ntags--) {
+    const char * name = wire_get_string(r, &nn), * v = wire_get_string(r, &nv);
+    const char * key = r->error ? NULL : comment_key(name, nn);
+    if (r->error) err = "malformed request";
+    else if (nv > MAXTAG) err = "encode: a tag over 4 MB";
+    else if (key && nv > 0 && !memchr(v, 0, nv)) { keys[k] = key; values[k] = v; lens[k] = nv; k++; }
+  }
+  if (!err && !wire_at_end(r)) err = "malformed request";
+  if (err) { reply_error(ch, err); return -1; }
+  e->channels = (int)channels;
+  e->floats = is(sample, ns, "f32");
+  if (flac) {
+    if (!(e->fl = flacenc_new((int)rate, e->channels, e->floats)) || flacenc_head(e->fl, k, keys, values, lens, &head, &nhead) < 0)
+      err = "mediad: out of memory";
+  } else {
+    if (!(e->op = opusenc_new(e->channels, e->floats, (int)bitrate)) || opusenc_head(e->op, k, keys, values, lens, &head, &nhead) < 0)
+      err = "encode: the Opus encoder refuses these settings";
+  }
+  if (err) { free(head); reply_error(ch, err); return -1; }
+  answer_head(e, ch, head, nhead);
+  free(head);
+  return 0;
+}
+
 /* the encoder made, and its answer (the encoding's number, the file's
    first bytes): 0, or -1 (answered) */
 static int do_open(struct encoding * e, int ch, wire_reader * r)
@@ -143,7 +207,8 @@ static int do_open(struct encoding * e, int ch, wire_reader * r)
   unsigned char * head = NULL;
   wire_writer w;
   if (r->error || ntags < 0 || ntags > 64) { reply_error(ch, "malformed request"); return -1; }
-  if (!is(format, nf, "mp3")) err = "encode: formats: mp3";
+  if (is(format, nf, "flac") || is(format, nf, "opus")) return open_other(e, ch, r, is(format, nf, "flac"), sample, ns, rate, channels, bitrate, ntags);
+  if (!is(format, nf, "mp3")) err = "encode: formats: mp3, flac, opus";
   else if (!is(sample, ns, "s16") && !is(sample, ns, "f32")) err = "encode: samples: s16, f32";
   else if (channels != 1 && channels != 2) err = "encode: 1 or 2 channels";
   else if (rate < 1 || rate > 48000 || !one_of(rates, (int)rate))
@@ -210,6 +275,27 @@ static void do_samples(struct encoding * e, int ch, wire_reader * r)
     return;
   }
   frames = n / frame;
+  if (e->fl || e->op) {                    /* (FLAC, Opus: their own) */
+    unsigned char * bytes = NULL;
+    size_t nb = 0;
+    void * al = malloc(n ? n : 1);
+    int bad = !al;
+    if (al) {
+      memcpy(al, b, n);
+      bad = (e->fl ? flacenc_samples(e->fl, al, frames, &bytes, &nb) : opusenc_samples(e->op, al, frames, &bytes, &nb)) < 0;
+      free(al);
+    }
+    if (bad) reply_error(ch, "encode: the encoder failed, or out of memory");
+    else {
+      wire_writer w;
+      wire_writer_init(&w);
+      wire_reply_ok(&w);
+      wire_put_string(&w, bytes ? (const char *)bytes : "", (unsigned int)nb);
+      send_reply(ch, &w);
+    }
+    free(bytes);
+    return;
+  }
   size = frames + frames / 4 + 7200;       /* (lame.h's worst case) */
   pcm = malloc(n ? n : 1);
   out = malloc(size);
@@ -244,6 +330,22 @@ static void do_end(struct encoding * e, int ch)
   size_t ninfo;
   wire_writer w;
   if (!out || !info) { free(out); free(info); reply_error(ch, "mediad: out of memory"); return; }
+  if (e->fl || e->op) {                    /* (FLAC: its STREAMINFO again at 8; Opus: nothing) */
+    unsigned char * bytes = NULL, si[34];
+    size_t nb = 0, at = 0;
+    int bad = e->fl ? flacenc_end(e->fl, &bytes, &nb, si, &at) < 0 : opusenc_end(e->op, &bytes, &nb) < 0;
+    if (bad) reply_error(ch, "encode: the encoder failed at the end");
+    else {
+      wire_writer_init(&w);
+      wire_reply_ok(&w);
+      wire_put_string(&w, bytes ? (const char *)bytes : "", (unsigned int)nb);
+      wire_put_int(&w, (long long)at);
+      wire_put_string(&w, e->fl ? (const char *)si : "", e->fl ? 34u : 0u);
+      send_reply(ch, &w);
+    }
+    free(bytes); free(out); free(info);
+    return;
+  }
   got = lame_encode_flush(e->gf, out, size);
   if (got < 0) reply_error(ch, "encode: LAME failed at the end");
   else {
@@ -311,6 +413,8 @@ static void * encoder(void * arg)
   }
   if (e->gf) lame_close(e->gf);
   e->gf = NULL;
+  flacenc_free(e->fl); e->fl = NULL;
+  opusenc_free(e->op); e->op = NULL;
   e->over = 1;
   pthread_mutex_unlock(&mx);
   return NULL;
