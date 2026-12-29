@@ -165,6 +165,8 @@
 #define SQ_GPR_RESOURCE_MGMT_3      0x8C0C
 #define SQ_THREAD_RESOURCE_MGMT     0x8C18
 #define SQ_THREAD_RESOURCE_MGMT_2   0x8C1C
+#define SQ_GLOBAL_GPR_RESOURCE_MGMT_1 0x8C10
+#define SQ_GLOBAL_GPR_RESOURCE_MGMT_2 0x8C14
 #define SQ_STACK_RESOURCE_MGMT_1    0x8C20
 #define SQ_STACK_RESOURCE_MGMT_2    0x8C24
 #define SQ_STACK_RESOURCE_MGMT_3    0x8C28
@@ -282,7 +284,8 @@
 #define SQ_PGM_START_PS             0x28840      /* then RESOURCES, RESOURCES_2, EXPORTS */
 #define SQ_PGM_START_VS             0x2885C      /* then RESOURCES, RESOURCES_2 */
 #define SPI_PS_IN_CONTROL_0         0x286CC
-#define CB_COLOR0_BASE              0x28C60
+#define CB_COLOR0_BASE              0x28C60      /* (0-7 0x3C apart) */
+#define CB_COLOR8_BASE              0x28E40      /* (8-11 0x1C apart) */
 #define CB_COLOR0_INFO_FORMAT(x)    ((unsigned)(x) << 2)
 #define CB_COLOR0_INFO_ARRAY_MODE(x) ((unsigned)(x) << 8)
 #define CB_COLOR0_INFO_SOURCE_FORMAT(x) ((unsigned)(x) << 24)
@@ -290,6 +293,7 @@
 #define COLOR_8_8_8_8               0x1A
 #define ARRAY_LINEAR_GENERAL        0
 #define ARRAY_LINEAR_ALIGNED        1
+#define ARRAY_1D_TILED_THIN1        2
 /* resources and samplers (SET_RESOURCE, SET_SAMPLER: 8 and 3 dwords
    each; a pixel shader's textures from 0, the vertex shader's fetch
    buffers from 176: Linux's 0x580) */

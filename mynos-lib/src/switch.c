@@ -16,7 +16,7 @@
  * something of a driver on or off. They are the machine's, so an
  * administrator's: /etc/drivers/NAME. They were in the first user's home,
  * and a disk may still have them there: looked at second, and said once in
- * the log.
+ * the log. A folder of the name is none (a program's data may be one).
  */
 #include <stdio.h>
 #include <string.h>
@@ -35,11 +35,13 @@ const char * mynos_switch(const char * name, char * word, int size)
   int old = 0;
 
   if (word && size > 0) word[0] = 0;
+  /* (a folder of the name is no switch: the round's clips in /home/user/uvd
+     turned gpud's UVD module on at every start, round 29c) */
   snprintf(path, sizeof path, "/etc/drivers/%s", name);
-  if (stat(path, &st) != 0) {
+  if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) {
     old = 1;
     snprintf(path, sizeof path, OLD_PLACE "/%s", name);
-    if (stat(path, &st) != 0) return NULL;
+    if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) return NULL;
   }
   if (old) {
     char key[64];

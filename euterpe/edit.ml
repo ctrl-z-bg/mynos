@@ -170,6 +170,54 @@ let set_tchange p b bpm meter =
                     ({ tbar = b; bpm; tmeter = meter } :: List.filter (fun c -> c.tbar <> b) p.tmap) }
 let remove_tchange p b = { p with tmap = List.filter (fun c -> c.tbar <> b) p.tmap }
 
+(* the meter where frame [f] is, its bar in ticks; whether tick [t] (from
+   the start) begins a bar, a beat (the MIDI editors' grids, mynos-dchy.63) *)
+let meter_at p f = (seg_at p f).s_meter
+let bar_ticks_at p f = let a, d = meter_at p f in ppq * 4 * max 1 a / max 1 d
+let tick_kind p t =
+  let s = seg_at_tick p (float t) in
+  let a, d = s.s_meter in
+  let beat = ppq * 4 / max 1 d and rel = t - int_of_float (Float.round s.s_tick) in
+  (rel >= 0 && rel mod (beat * max 1 a) = 0, rel mod beat = 0)
+
+(* a MIDI file's tempos (tick, BPM) and time signatures (tick, beats,
+   note) as the start's tempo and meter and the map's changes: each at the
+   bar its tick falls in (the nearest bar's start: the map's changes are
+   at bars' starts), the meter's bars counted as they change
+   (mynos-dchy.63) *)
+let tmap_of_midi ~tempo tempos meters =
+  let bar_ticks (a, d) = float (ppq * 4 * max 1 a) /. float (max 1 d) in
+  let evs = List.stable_sort (fun (a, _) (b, _) -> compare a b)
+      (List.map (fun (t, a, d) -> (t, `M (a, d))) meters @ List.map (fun (t, b) -> (t, `T b)) tempos) in
+  let seg_tick = ref 0. and seg_bar = ref 0 and meter = ref (4, 4) and bpm = ref tempo in
+  let at = Hashtbl.create 8 in            (* bar -> (BPM, meter) in force from it *)
+  List.iter (fun (t, e) ->
+      let b = !seg_bar + int_of_float (Float.round ((float t -. !seg_tick) /. bar_ticks !meter)) in
+      (match e with
+       | `M m -> seg_tick := !seg_tick +. float (b - !seg_bar) *. bar_ticks !meter; seg_bar := b; meter := m
+       | `T x -> bpm := x);
+      Hashtbl.replace at b (!bpm, !meter)) evs;
+  let bars = List.sort_uniq compare (Hashtbl.fold (fun b _ acc -> b :: acc) at []) in
+  let start_bpm, start_meter = match Hashtbl.find_opt at 0 with Some x -> x | None -> (tempo, (4, 4)) in
+  let _, changes = List.fold_left (fun ((pb, pm), acc) b ->
+      if b = 0 then ((pb, pm), acc)
+      else let x, m = Hashtbl.find at b in
+        if x = pb && m = pm then ((pb, pm), acc) else ((x, m), { tbar = b; bpm = x; tmeter = m } :: acc))
+      ((start_bpm, start_meter), []) bars in
+  (start_bpm, start_meter, List.rev changes)
+
+(* the map as a MIDI file's tempos and time signatures, by tick *)
+let midi_of_tmap p =
+  let tick_of_bar b = int_of_float (Float.round (tick_of_frame p (int_of_float (Float.round (frame_of_bar p b))))) in
+  let tempos = ref [ (0, p.tempo) ] and meters = ref [ (0, fst p.meter, snd p.meter) ] in
+  let cur = ref (p.tempo, p.meter) in
+  List.iter (fun c ->
+      let t = tick_of_bar c.tbar in
+      if c.bpm <> fst !cur then tempos := (t, c.bpm) :: !tempos;
+      if c.tmeter <> snd !cur then meters := (t, fst c.tmeter, snd c.tmeter) :: !meters;
+      cur := (c.bpm, c.tmeter)) (List.sort (fun a b -> compare a.tbar b.tbar) p.tmap);
+  (List.rev !tempos, List.rev !meters)
+
 let fresh p = (p.next, { p with next = p.next + 1 })
 
 let clip_end c = c.at + c.len
