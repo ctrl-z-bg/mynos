@@ -5,7 +5,8 @@
    libmynos then sends the shell's (and its programs') reads, terminal
    modes and output here instead of to consoled and the kernel's screen.
    The output goes through a VT100 emulator (as the kernel's terminal, in
-   OCaml) onto an 80 x 25 grid, drawn with Gfx. Typed keys come from the
+   OCaml) onto an 80 x 25 grid, drawn with Gfx in Liberation Mono at a
+   size the user chooses (Ctrl+=, Ctrl+-, Ctrl+0; Uifont.cells). Typed keys come from the
    display: edited into lines here in line mode, passed on in raw mode.
 
    Two domains: the service (requests; never waits for input: a read with
@@ -14,8 +15,20 @@
 open Vt
 
 let margin = 4
-let cw = Gfx.char_w
-let ch = Gfx.char_h
+(* the font: Liberation Mono at the size chosen (Ctrl+= larger, Ctrl+-
+   smaller, Ctrl+0 the default), kept in ~/.terminal for the next
+   terminals (mynos-qmih); its cells' size in pixels *)
+let font_file = Filename.concat (Users.home ()) ".terminal"
+let sizes = [| 8; 9; 10; 11; 12; 13; 14; 15; 16; 17; 18; 20; 22; 24; 26; 28; 32; 36; 40; 48; 56; 64 |]
+let saved_size () =
+  match In_channel.with_open_bin font_file In_channel.input_all with
+  | exception Sys_error _ -> Uifont.default_size
+  | s -> (match Scanf.sscanf_opt (String.trim s) "font %d%!" Fun.id with
+      | Some n when n >= sizes.(0) && n <= sizes.(Array.length sizes - 1) -> n
+      | _ -> Uifont.default_size)
+let font = ref (Uifont.cells (saved_size ()))
+let cw = ref (Uifont.cell_w !font)
+let ch = ref (Uifont.cell_h !font)
 
 (* ---- colours ---- *)
 
@@ -45,7 +58,7 @@ let drawn_cursor = ref (-1, -1)
 
 
 let draw_row g r =
-  let y = margin + r * ch in
+  let y = margin + r * !ch in
   let k = r - !view in                 (* < 0: a line of the scrollback *)
   let line = if k >= 0 then !screen.(k) else history_line (- k) in
   let id = !scrolled + k in
@@ -54,7 +67,7 @@ let draw_row g r =
   let c = ref 0 in
   (* a line of the scrollback keeps the width it had: the rest is blank *)
   let n = min !cols (Array.length line) in
-  if n < !cols then Gfx.fill g (margin + n * cw) y ((!cols - n) * cw) ch default_bg;
+  if n < !cols then Gfx.fill g (margin + n * !cw) y ((!cols - n) * !cw) !ch default_bg;
   while !c < n do
     (* a run of cells of the same attributes *)
     let x0 = !c in
@@ -74,20 +87,21 @@ let draw_row g r =
     let fg = if a.attrs land Vt.dim <> 0 then Gfx.mix fg bg 0.45 else fg in
     let bg = if sel x0 then 0x2F5F96 else bg in          (* selected *)
     let fg, bg = if is_cursor x0 && !focused then (bg, 0xE8EEF2) else (fg, bg) in
-    let x = margin + x0 * cw and w = (!c - x0) * cw in
-    Gfx.fill g x y w ch bg;
-    if is_cursor x0 && not !focused then Gfx.rect g x y cw ch 0xE8EEF2;
+    let x = margin + x0 * !cw and w = (!c - x0) * !cw in
+    Gfx.fill g x y w !ch bg;
+    if is_cursor x0 && not !focused then Gfx.rect g x y !cw !ch 0xE8EEF2;
     if a.attrs land Vt.invisible = 0 then begin
-      ignore (Gfx.text ~bold:(a.attrs land Vt.bold <> 0) g x y (Buffer.contents b) fg);
-      if a.attrs land Vt.underline <> 0 then Gfx.fill g x (y + ch - 2) w 1 fg;
-      if a.attrs land Vt.crossed <> 0 then Gfx.fill g x (y + ch / 2) w 1 fg
+      ignore (Uifont.draw_cells ~bold:(a.attrs land Vt.bold <> 0) !font g x y (Buffer.contents b) fg);
+      let t = max 1 (!ch / 16) in                       (* a line's thickness *)
+      if a.attrs land Vt.underline <> 0 then Gfx.fill g x (y + !ch - 2 * t) w t fg;
+      if a.attrs land Vt.crossed <> 0 then Gfx.fill g x (y + !ch / 2) w t fg
     end
   done
 
 (* the scrollbar, right of the grid *)
-let bar_x () = !cols * cw + 2 * margin
+let bar_x () = !cols * !cw + 2 * margin
 let bar_w = 12
-let height () = !rows * ch + 2 * margin
+let height () = !rows * !ch + 2 * margin
 let drawn_bar = ref (-1, -1)
 
 let draw_bar g =
@@ -126,7 +140,7 @@ let render () =
     (try
        if bar then Display.damage w
        else if !bottom >= 0 then
-         Display.damage ~y:(margin + !top * ch) ~h:((!bottom - !top + 1) * ch) w
+         Display.damage ~y:(margin + !top * !ch) ~h:((!bottom - !top + 1) * !ch) w
      with _ -> ())
 
 (* ---- the console service ---- *)
@@ -490,10 +504,19 @@ let () =
   let me = Mynos.getpid () in
   let name = Printf.sprintf "term%d" me in
   let port = Mynos.register name in
-  let w = Display.window ~title:"Terminal" (!cols * cw + 2 * margin + bar_w) (height ()) in
+  let display = Display.connect () in
+  (* the grid, as much of 80 x 25 as the screen has room for in this font *)
+  let room () = match Display.screen_size display with
+    | sw, sh -> ((sw - 2 * margin - bar_w) / !cw, (sh - 46 - 2 * margin) / !ch)
+    | exception _ -> (max_int / 4, max_int / 4) in
+  (* the grid wanted (80 x 25, or the user's last resize): given back when
+     a smaller font makes room again *)
+  let wanted = ref (!cols, !rows) in
+  (let rc, rr = room () in resize (min !cols rc) (min !rows rr));
+  let w = Display.window ~display ~title:"Terminal" (!cols * !cw + 2 * margin + bar_w) (height ()) in
   window := Some w;
   (* resizable, down to 20 x 5 *)
-  (try Display.set_resizable w (20 * cw + 2 * margin + bar_w) (5 * ch + 2 * margin)
+  (try Display.set_resizable w (20 * !cw + 2 * margin + bar_w) (5 * !ch + 2 * margin)
    with Ipc.Remote_error _ -> ());
   Gfx.fill w.Display.pixels 0 0 w.pixels.Gfx.width w.pixels.Gfx.height default_bg;
   (* the terminal's answers (DSR, DA) are the program's input; OSC 0 and 2
@@ -519,20 +542,52 @@ let () =
   let alive () = match Mynos.process_info child with
     | Some i -> i.Mynos.alive | None -> false | exception Mynos.Error _ -> false in
   let current () = match !window with Some w -> w | None -> w in
+  (* the window made the grid's size again; the program in front, and all
+     it started, told if the grid changed (SIGWINCH) *)
+  let refit nc nr =
+    let before = (!cols, !rows) in
+    resize nc nr;
+    if (!cols, !rows) <> before && !foreground <> 0 then (try Jobs.resized !foreground with Mynos.Error _ -> ());
+    match Display.resize (current ()) (!cols * !cw + 2 * margin + bar_w) (height ()) with
+    | w' ->
+      window := Some w';
+      Gfx.fill w'.Display.pixels 0 0 w'.pixels.Gfx.width w'.pixels.Gfx.height default_bg;
+      drawn_bar := (-1, -1);
+      drawn_cursor := (-1, -1);
+      all_dirty := true
+    | exception (Ipc.Remote_error _ | Mynos.Error _) -> () in
+  (* the font a size larger (1), smaller (-1), the default (0): the grid
+     wanted, as far as the screen allows, the window resized; kept for the
+     next terminals *)
+  let zoom dir =
+    let now = Uifont.size !font in
+    let target =
+      if dir = 0 then Uifont.default_size
+      else if dir > 0 then Option.value ~default:now (Array.find_opt (fun s -> s > now) sizes)
+      else Option.value ~default:now (List.find_opt (fun s -> s < now) (List.rev (Array.to_list sizes))) in
+    if target <> now then begin
+      font := Uifont.cells target;
+      cw := Uifont.cell_w !font; ch := Uifont.cell_h !font;
+      (try Display.set_resizable (current ()) (20 * !cw + 2 * margin + bar_w) (5 * !ch + 2 * margin)
+       with Ipc.Remote_error _ | Mynos.Error _ -> ());
+      let rc, rr = room () and wc, wr = !wanted in
+      refit (min wc rc) (min wr rr);
+      (try Save.file font_file (fun oc -> Printf.fprintf oc "font %d\n" target) with Sys_error _ -> ())
+    end in
   let right_was = ref false in
   (* the left button: a drag selects, a double click a word; copied when
      let go *)
   let left_was = ref false and dragging = ref false and word = ref false in
   let press_xy = ref (0, 0) and last_press = ref 0. in
   let point x y =
-    let r = max 0 (min (!rows - 1) ((y - margin) / ch)) in
-    let c = max 0 (min !cols ((x - margin + cw / 2) / cw)) in
+    let r = max 0 (min (!rows - 1) ((y - margin) / !ch)) in
+    let c = max 0 (min !cols ((x - margin + !cw / 2) / !cw)) in
     (!scrolled + r - !view, c) in
   (* a program that asked for the mouse (Vt.mouse_mode) gets it: presses,
      releases, drags, the wheel; selecting is then not ours *)
   let reported = ref 0 in
   let to_program () = !mouse_mode > 0 && not !canon && !view = 0 in
-  let cell x y = (max 0 (min (!rows - 1) ((y - margin) / ch)), max 0 (min (!cols - 1) ((x - margin) / cw))) in
+  let cell x y = (max 0 (min (!rows - 1) ((y - margin) / !ch)), max 0 (min (!cols - 1) ((x - margin) / !cw))) in
   let report x y buttons =
     let r, c = cell x y in
     let send ~button ~release ~motion =
@@ -559,7 +614,7 @@ let () =
       if double then begin
         (* the word under the pointer: what is not a space nor a bracket *)
         let line = line_of id in
-        let i = max 0 ((x - margin) / cw) in
+        let i = max 0 ((x - margin) / !cw) in
         let is_word j = j < Array.length line
                         && not (List.mem line.(j).c [ " "; "("; ")"; "["; "]"; "{"; "}"; "<"; ">";
                                                       "\""; "'"; ","; ";"; "`" ]) in
@@ -595,6 +650,12 @@ let () =
     | ev ->
       Mutex.lock lock;
       (match ev with
+       (* Ctrl+= (Ctrl++), Ctrl+-, Ctrl+0, as consoled sends them (CSI u):
+          the font's size, whatever the program's mode *)
+       | Display.Key ("\027[61;5u" | "\027[61;6u" | "\027[43;5u" | "\027[43;6u") -> zoom 1
+       | Display.Key "\027[45;5u" -> zoom (-1)
+       | Display.Key "\027[48;5u" -> zoom 0
+       | Display.Key "\027[45;6u" -> set_view 0; key "\031"    (* Ctrl+Shift+-: Ctrl-_, as xterm's *)
        | Display.Key k -> set_view 0; key k
        | Display.Focus f -> focused := f
        | Display.Wheel n when to_program () ->
@@ -616,17 +677,8 @@ let () =
          end
        | Display.Resize (nw, nh) ->
          (* the grid that fits, and the window at its exact size *)
-         resize ((nw - 2 * margin - bar_w) / cw) ((nh - 2 * margin) / ch);
-         (* the program in front, and all it started, told (SIGWINCH) *)
-         if !foreground <> 0 then (try Jobs.resized !foreground with Mynos.Error _ -> ());
-         (match Display.resize (current ()) (!cols * cw + 2 * margin + bar_w) (height ()) with
-          | w' ->
-            window := Some w';
-            Gfx.fill w'.Display.pixels 0 0 w'.pixels.Gfx.width w'.pixels.Gfx.height default_bg;
-            drawn_bar := (-1, -1);
-            drawn_cursor := (-1, -1);
-            all_dirty := true
-          | exception (Ipc.Remote_error _ | Mynos.Error _) -> ())
+         refit ((nw - 2 * margin - bar_w) / !cw) ((nh - 2 * margin) / !ch);
+         wanted := (!cols, !rows)
        | Display.Mouse { x; y; buttons } when buttons land 1 <> 0 && x >= bar_x () && !hist_len > 0 ->
          (* the bar: the thumb follows the pointer *)
          let th = max 24 (height () * !rows / (!rows + !hist_len)) in
