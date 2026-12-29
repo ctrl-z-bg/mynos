@@ -3511,7 +3511,7 @@ let add_drums st =
 (* a Standard MIDI File: a MIDI track a part (channel 10: drums), its notes
    in a clip from the start; the project's tempo its, if nothing else is
    there yet *)
-let import_midi st path =
+let import_midi ?(at = 0) st path =
   match Smf.read path with
   | Error e -> st.status <- Filename.basename path ^ ": " ^ e
   | Ok m ->
@@ -3529,7 +3529,7 @@ let import_midi st path =
         let last = List.fold_left (fun m (n : note) -> max m (n.tick + n.dur)) 0 notes in
         let bar = Edit.ppq * 4 * max 1 (fst p.meter) / max 1 (snd p.meter) in
         let len_ticks = (last + bar - 1) / bar * bar in
-        fst (add_mclip p tid ~at:0 ~len:(frames_of_ticks p (max bar len_ticks)) notes)) p m.Smf.parts in
+        fst (add_mclip p tid ~at ~len:(frames_of_ticks p (max bar len_ticks)) notes)) p m.Smf.parts in
     st.hist <- apply st.hist p;
     st.status <- Printf.sprintf "%s: %d part%s%s" (Filename.basename path) (List.length m.Smf.parts)
         (if List.length m.Smf.parts = 1 then "" else "s")
@@ -3561,9 +3561,14 @@ let export_midi st =
   end
 
 (* a file opened in a thread of its own (its waveform computed once) *)
-let open_file st path =
-  if List.exists (Filename.check_suffix (String.lowercase_ascii path)) [ ".mid"; ".midi" ] then import_midi st path else
+(* where each file being opened goes on the timeline (the playhead when
+   it was chosen: the owner's, 2026-12-29) *)
+let import_at : (string, int) Hashtbl.t = Hashtbl.create 4
+
+let open_file ?(at = 0) st path =
+  if List.exists (Filename.check_suffix (String.lowercase_ascii path)) [ ".mid"; ".midi" ] then import_midi ~at st path else
   let prog = ref 0. in
+  Hashtbl.replace import_at path at;
   Mutex.protect st.lock (fun () -> st.importing <- (path, prog) :: st.importing);
   ignore (Thread.create (fun () ->
       (* (the first file gives the project its rate; the others resampled to it) *)
@@ -3598,7 +3603,9 @@ let take_imports st =
         let id, p = fresh p in
         Mutex.protect st.lock (fun () -> Hashtbl.replace st.sources id src);
         let p, tid = add_track ~name:(Filename.remove_extension src.sname) p in
-        let p, _ = add_clip p tid ~source:id ~src_start:0 ~len:src.sframes ~at:0 in
+        let at = Option.value ~default:0 (Hashtbl.find_opt import_at path) in
+        Hashtbl.remove import_at path;
+        let p, _ = add_clip p tid ~source:id ~src_start:0 ~len:src.sframes ~at in
         st.hist <- apply st.hist p;
         if src.srate <> p.rate then
           st.status <- Printf.sprintf "%s: %d Hz, the project %d Hz: not resampled" src.sname src.srate p.rate
@@ -5738,7 +5745,7 @@ let () =
         ui.mx <- mx; ui.my <- my; ui.press <- press; ui.clicked <- clicked; ui.wheel <- wheel
       end;
       (match Gui.file_picker ui 2 with
-       | Some (Gui.Picked path) -> open_file st path
+       | Some (Gui.Picked _) -> List.iter (open_file ~at:st.playhead st) (Gui.picked_files ())
        | _ -> ());
       (match Gui.file_picker ui 10, st.font_for with
        | Some (Gui.Picked path), Some tid ->
@@ -5845,7 +5852,7 @@ let () =
          st.region_menu <- None
        | _ -> ());
       (match Gui.menu_bar ui 1 (menus st) with
-       | Some (0, 0) -> Gui.open_file_picker ~title:"Open audio" ~dir:Source.home ~filter:(fun n -> let l = String.lowercase_ascii n in Filename.check_suffix l ".wav" || Filename.check_suffix l ".flac" || Filename.check_suffix l ".mid" || Filename.check_suffix l ".midi" || Source.is_compressed n) 2
+       | Some (0, 0) -> Gui.open_file_picker ~multi:true ~title:"Open audio (Ctrl or Shift: several, a track each, at the playhead)" ~dir:Source.home ~filter:(fun n -> let l = String.lowercase_ascii n in Filename.check_suffix l ".wav" || Filename.check_suffix l ".flac" || Filename.check_suffix l ".mid" || Filename.check_suffix l ".midi" || Source.is_compressed n) 2
        | Some (0, 1) -> render_selection st
        | Some (0, 2) -> open_export st
        | Some (0, 3) -> stop_play st; raise Gui.Quit

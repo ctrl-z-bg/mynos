@@ -10,7 +10,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe song.eut             a project saved before
     euterpe --plugins            the plugins found (and what failed), no window
 
-## What it does (version 0.5.7)
+## What it does (version 0.5.8)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
@@ -64,6 +64,9 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   track sends to an FX return; a return's In green while something comes
   in, its window saying who sends it (a knob a track, pre- or post-fader).
   Mix, Add FX return opens that window at once.
+- **Opening audio:** File, Open audio picks one file or several (Ctrl
+  and a click: one more or one less; Shift: a run; Ctrl+A: all), a track
+  each, placed at the playhead.
 - **Rendering** in a box of its own (File, Render..., or R; Export
   regions): the selection (or the whole song) or chosen regions; WAV
   (24 bits, 16 dithered, 32-bit float), MP3 (VBR or 128 to 320 kbps),

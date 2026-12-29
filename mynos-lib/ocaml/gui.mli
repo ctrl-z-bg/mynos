@@ -153,9 +153,15 @@ val join : string -> string -> string
 type picked = Picked of string | Cancelled
 
 val open_file_picker :
-  ?title:string -> ?dir:string -> ?filter:(string -> bool) -> int -> unit
+  ?title:string -> ?dir:string -> ?filter:(string -> bool) -> ?multi:bool -> int -> unit
 (** Open the picker [id] at [dir] (a directory, or a file: chosen in its
-    directory). *)
+    directory). [~multi:true]: several files of a directory may be picked
+    (Ctrl and a click: one more or one less; Shift: a run; Ctrl+A: all
+    shown); [Picked] gives the first, {!picked_files} all of them. *)
+
+val picked_files : unit -> string list
+(** The files of the last [Picked]: all those chosen (in the listing's
+    order) when the picker was opened [~multi:true], else the one. *)
 
 val file_picker : ui -> int -> picked option
 (** Draw the picker [id] if it is open: [Some] once it is answered (it is

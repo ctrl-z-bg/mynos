@@ -1052,20 +1052,27 @@ type picker = {
   mutable listing : entry list;
   mutable chosen : string option;
   mutable all : bool;               (* the files the filter hides, too *)
+  multi : bool;                     (* several files may be picked *)
+  mutable marked : string list;     (* (multi) the files chosen, in the listing's order *)
 }
+
+(* the files of the last answer: several when the picker was opened ~multi *)
+let last_picked = ref []
+let picked_files () = !last_picked
 
 let pickers : (int, picker) Hashtbl.t = Hashtbl.create 2
 
-let go p dir = p.dir <- dir; p.listing <- entries dir; p.chosen <- None
+let go p dir = p.dir <- dir; p.listing <- entries dir; p.chosen <- None; p.marked <- []
 
-let open_file_picker ?(title = "Open a file") ?(dir = "/") ?(filter = fun _ -> true) id =
+let open_file_picker ?(title = "Open a file") ?(dir = "/") ?(filter = fun _ -> true) ?(multi = false) id =
   let dir, chosen =
     if (try Sys.is_directory dir with Sys_error _ -> false) then dir, None
     else if Sys.file_exists dir then parent dir, Some (Filename.basename dir)
     else "/", None in
-  let p = { title; filter; dir; listing = []; chosen = None; all = false } in
+  let p = { title; filter; dir; listing = []; chosen = None; all = false; multi; marked = [] } in
   go p dir;
   p.chosen <- chosen;
+  p.marked <- Option.to_list chosen;
   if not (Hashtbl.mem pickers id) then incr modals;
   Hashtbl.replace pickers id p
 
@@ -1082,7 +1089,11 @@ let file_picker ui id =
         let w = min (ww - 24) 600 and h = min (wh - 24) 440 in
         let x = (ww - w) / 2 and y = (wh - h) / 2 in
         let result = ref None in
-        let pick n = result := Some (Picked (join p.dir n)) in
+        let pick n =
+          (* (multi: the files marked, the one clicked among them; else it alone) *)
+          let names = if p.multi && List.mem n p.marked then p.marked else [ n ] in
+          last_picked := List.map (join p.dir) names;
+          result := Some (Picked (join p.dir (List.hd names))) in
         (* the panel, its shadow, its title *)
         Gfx.fill ui.g (x + 5) (y + 5) w h 0x55606A;
         Gfx.fill ui.g x y w h 0xFFFFFF;
@@ -1119,15 +1130,28 @@ let file_picker ui id =
         (* the entries *)
         let ly = cy + 28 and lh = h - (cy + 28 - y) - 48 in
         let shown = List.filter (fun e -> e.is_dir || p.all || p.filter e.name) p.listing in
+        let files = List.filter_map (fun e -> if e.is_dir then None else Some e.name) shown in
+        let shift, ctrl = if p.multi then modifiers ui else (false, false) in
+        (* (multi: marked kept in the listing's order) *)
+        let mark l = p.marked <- List.filter (fun n -> List.mem n l) files in
         scroll ui (-1000 - id) (x + 10) ly (w - 20) lh (fun top ->
             List.iteri (fun i e ->
                 let ry = top + i * 22 in
-                let selected = p.chosen = Some e.name in
+                let selected = if p.multi then List.mem e.name p.marked else p.chosen = Some e.name in
                 let label = if e.is_dir then e.name ^ "/" else e.name in
                 if list_item ui (x + 11) ry (w - 34) ~selected label then begin
                   if e.is_dir then go p (join p.dir e.name)
-                  else if selected then pick e.name           (* a second click *)
-                  else p.chosen <- Some e.name
+                  else if p.multi && ctrl then begin       (* Ctrl: one more, or one less *)
+                    mark (if selected then List.filter (( <> ) e.name) p.marked else e.name :: p.marked);
+                    p.chosen <- Some e.name
+                  end else if p.multi && shift then begin  (* Shift: from the last chosen to this *)
+                    let idx n = let rec f i = function [] -> -1 | x :: r -> if x = n then i else f (i + 1) r in f 0 files in
+                    let a = match p.chosen with Some c -> idx c | None -> -1 in
+                    let a = if a < 0 then idx e.name else a and b = idx e.name in
+                    mark (List.filteri (fun i _ -> i >= min a b && i <= max a b) files)
+                  end
+                  else if selected && p.chosen = Some e.name then pick e.name   (* a second click *)
+                  else (p.chosen <- Some e.name; if p.multi then mark [ e.name ])
                 end;
                 if not e.is_dir then begin
                   let s = size_text e.size in
@@ -1141,16 +1165,26 @@ let file_picker ui id =
             22 * List.length shown + 4);
         (* the choice, and the answer *)
         let fy = y + h - 38 in
+        let n_marked = List.length p.marked in
         ignore (Gfx.label ~max_w:(w - 260) ui.g (x + 12) (fy + 5)
-                  (match p.chosen with Some n -> join p.dir n | None -> p.dir)
-                  (if p.chosen = None then muted else foreground));
-        if button ui (x + w - 236) fy 110 "Cancel" then result := Some Cancelled;
-        if button ui (x + w - 120) fy 110 "Open" then
-          (match p.chosen with Some n -> pick n | None -> ());
-        (* keys: Enter opens, Escape cancels, Backspace goes up *)
+                  (if p.multi then
+                     (match p.marked with
+                      | [] -> "Ctrl or Shift and a click: several files"
+                      | [ n ] -> join p.dir n
+                      | _ -> Printf.sprintf "%d files chosen" n_marked)
+                   else match p.chosen with Some n -> join p.dir n | None -> p.dir)
+                  (if (p.multi && n_marked = 0) || (not p.multi && p.chosen = None) then muted else foreground));
+        let pick_chosen () =
+          if p.multi && p.marked <> [] then pick (List.hd p.marked)
+          else match p.chosen with Some n -> pick n | None -> () in
+        if button ui (x + w - 236) fy 110 "Cancel" then (last_picked := []; result := Some Cancelled);
+        if button ui (x + w - 120) fy 110 "Open" then pick_chosen ();
+        (* keys: Enter opens, Escape cancels, Backspace goes up; (multi)
+           Ctrl+A chooses all the files shown *)
         List.iter (function
-            | "\r" | "\n" -> (match p.chosen with Some n -> pick n | None -> ())
-            | "\027" -> result := Some Cancelled
+            | "\r" | "\n" -> pick_chosen ()
+            | "\001" when p.multi -> mark files
+            | "\027" -> last_picked := []; result := Some Cancelled
             | "\127" | "\b" -> go p (parent p.dir)
             | _ -> ()) ui.keys;
         (match !result with Some _ -> close id | None -> ());
