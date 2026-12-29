@@ -10,7 +10,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe song.eut             a project saved before
     euterpe --plugins            the plugins found (and what failed), no window
 
-## What it does (version 0.5.4)
+## What it does (version 0.5.5)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
@@ -59,6 +59,21 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   has; plugins come after the built-in ones. `euterpe --plugins` lists
   the plugins found and what failed; ~/.euterpe/scan.log says what the
   last scan did (found ones are kept: the next start lists them at once).
+- **Rendering** in a box of its own (File, Render..., or R; Export
+  regions): the selection (or the whole song) or chosen regions; WAV
+  (24 bits, 16 dithered, 32-bit float), MP3 (VBR or 128 to 320 kbps),
+  FLAC (24 or 16 bits) or Opus (64 to 256 kbps; FLAC and Opus need a
+  MyNOS whose mediad encodes them, from next of 2026-12-29); the
+  project's rate or 44.1, 48, 88.2, 96 kHz; a loudness target; folder
+  and name.
+- **Bars and tempo:** the time bar in time or bars and beats (its label);
+  a drag on it selects across all tracks; a tempo map: a right-click on
+  a bar sets the tempo and meter from there, or one bar alone in another
+  meter (a shortened bar); the grid, snapping, metronome and MIDI follow
+  it, and MIDI files bring and take their tempo and meter changes. A
+  clip's menu also splits at the selection's edges and removes splits.
+  Lists scroll as lists do (the wheel, a bar, the keys); playback stops
+  with the last clip; a channel's sends are in its effects window.
 - **Effects** on tracks, buses and the master, heard as they are
   changed, rendered the same: a six-band EQ (its graph: a dot a band,
   dragged for frequency and gain, the wheel for Q, an analyser behind
