@@ -4732,3 +4732,22 @@ itself. pkg does not do it for all: as the system it would write in homes where 
 user may have left a link. Tried with two users, each writing a file on their C:.
 
 **Lesson.** An installation is the machine's; what is a person's is made at that person's first start.
+
+## 2026-12-29 — Python said it ran on "linux2" (mynos-7wqy.53)
+
+- **Symptom:** pkgsrc's Python 3.13 on MyNOS: `sys.platform` is `linux2`, which
+  Python 3 has not said since 3.3. `sys.platform == "linux"` is false: in the
+  standard library `uuid` and `multiprocessing`, outside it many packages.
+- **Cause:** `lang/python313/platname.mk` gives `linux` to Linux; for a system
+  it does not name, its lower case name and its version: MyNOS's are `linux`
+  (what its GNU triplet says) and 2.
+- **Fix:** MyNOS beside Linux there, revision nb1. The build machine's Python,
+  which a cross build asks for, may be of another revision: it was asked for
+  with the same one, and would have been built again.
+- **Checked:** the packages of the three processors beside those of before: the
+  names of `_sysconfigdata`, and `lchmod`, which Python avoids on Linux.
+- **Found on the way, not Python's:** `asyncio` does not start (`clock_getres`
+  is not there), nor `multiprocessing`'s `Pool` (`sem_open` wants `/dev/shm`):
+  the same before.
+- **Lesson:** a port's name for the platform is an interface: compare it with
+  what programs test, not with what builds.

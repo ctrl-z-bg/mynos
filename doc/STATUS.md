@@ -6064,3 +6064,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   The network's boot has 240 s (under KVM it was cut at 40, before the
   agent's last checks), and the System window's Next is pressed until a
   call's arrow shows.
+- **2026-12-29** — pkgsrc's Python is 3.13.15nb1: `sys.platform` is `linux`, not `linux2` (mynos-7wqy.53; `ports/pkgsrc/pkgsrc.patch`).
+  Installed from the public index and upgraded with `pkg upgrade` on MyNOS (FAT); its modules tried before and after, the same.
+  Still missing in libmynos, found by it: `clock_getres` (so `asyncio` does not start) and `sem_open`'s `/dev/shm` (`multiprocessing.Pool`).
