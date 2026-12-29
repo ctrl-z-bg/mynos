@@ -401,7 +401,7 @@ let () =
   let do_sound () = muted := not !muted; C.set_audio !gb (audio_on ()) in
   (* (with a layer, the window's own pixels change only with the status
      line: ~back, only the rows that changed go to the display) *)
-  Gui.run ~title:("Game Boy: " ^ Filename.basename rom) ~tick:(1. /. 60.) ~back:layered width height ()
+  Gui.run ~scale:false ~title:("Game Boy: " ^ Filename.basename rom) ~tick:(1. /. 60.) ~back:layered width height ()
     (fun ui () ->
        let now = Mynos.uptime () in
        if layered && not !rs_tried then begin

@@ -14,6 +14,10 @@
    (Style), and layout (Layout) turns them into a display list, which the
    window paints. *)
 
+(* Gfx's primitives as before the scale (mynos-69ff): Ariadne asks for none,
+   and its pages draw much *)
+module Gfx = struct include Gfx include Gfx.Raw end
+
 let usage () =
   prerr_endline "usage: ariadne [URL] | ariadne --dump URL | ariadne --layout URL [WIDTH] | ariadne --time URL | ariadne --version";
   exit 2
@@ -5158,7 +5162,7 @@ let window first =
     let before = !Gui.frame_hook in
     Gui.frame_hook := Some (fun wheeled t0 t1 -> Media.vrings_seen t1; Option.iter (fun f -> f wheeled t0 t1) before)
   end;
-  Gui.run ~title:"Ariadne" ~tick:0.1 ~settle:1. ~clear:false ~resizable:(400, 300) ~back:video_domain ~direct:layers_wanted win_w win_h st0 @@ guarded (fun ui _ ->
+  Gui.run ~scale:false ~title:"Ariadne" ~tick:0.1 ~settle:1. ~clear:false ~resizable:(400, 300) ~back:video_domain ~direct:layers_wanted win_w win_h st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
       (* (its tab's, then the trees') *)

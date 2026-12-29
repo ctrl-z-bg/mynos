@@ -240,7 +240,7 @@ let () =
   let title = match st.doc with
     | Some d -> (match Doc.title d with Some t -> t | None -> Option.fold ~none:"PDF" ~some:Filename.basename st.path)
     | None -> "PDF" in
-  Gui.run ~title ~tick:0.1 ~resizable:(400, 300) 900 700 st (fun ui st ->
+  Gui.run ~scale:false ~title ~tick:0.1 ~resizable:(400, 300) 900 700 st (fun ui st ->
       let width = Gui.width ui and height = Gui.height ui in
       let g = ui.Gui.g in
       let view_h = height - bar in
