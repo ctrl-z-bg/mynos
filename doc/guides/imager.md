@@ -70,6 +70,7 @@ service on sshd
 | `filesystem fat` or `ext2` | MyNOS's disk FAT (the default) or ext2 (doc/decisions/ext2-system-disk.md) |
 | `verbose yes` | the kernel's and the services' messages on the screen while it starts |
 | `ocaml-native yes` | a Pi: OCaml's native compiler on the card (`pkg optimize`; 35 MB) |
+| `keep PATH` | MyNOS's imager, `--from self`: a file or folder of that MyNOS kept on the copy (From MyNOS itself, below) |
 
 ## 2. The plan, first
 
@@ -173,6 +174,32 @@ mynos:/home/user$ imager study.profile usb1
   writes the device. `filesystem ext2` and a Pi's `verbose` are the PC's
   only, for now.
 - `tests/imager/inside.sh` runs it under QEMU.
+
+### Installing MyNOS on a PC's own disk
+
+The device can be the PC's own disk (`ahci0`: its SATA disk): MyNOS is then
+**installed** on it, and the PC starts from it without the stick.
+
+```
+mynos:/home/user$ echo SERIAL > /etc/drivers/ahciwrite   # (imager devices, log | grep ahcid: its serial)
+mynos:/home/user$ imager -n pc.profile ahci0
+mynos:/home/user$ imager pc.profile ahci0
+```
+
+- **Everything on that disk is lost** (Windows, Linux, their files): the
+  whole disk becomes MyNOS's, a GPT with one EFI system partition of 4 GB
+  (`size MB` in the profile for another), the rest left free.
+- The disk's driver writes it only when `/etc/drivers/ahciwrite` names its
+  serial number: a stick that installs on one machine never writes
+  another's disk. The installed MyNOS gets an `ahciwrite` naming its own
+  disk.
+- A UEFI PC (not an old BIOS one). Its firmware finds MyNOS on the disk by
+  itself (`\EFI\BOOT\BOOTX64.EFI`); if it does not, choose the disk in its
+  boot menu or setup. Secure Boot off, as for the stick.
+- The stick and the disk both in: each starts its own system (the
+  firmware's choice); the other disk is seen at `/mnt/usb0` (the stick) or
+  read only at `/mnt/ahci0` (the disk).
+- `tests/imager/install.sh` runs it under QEMU.
 
 ## When it did not
 

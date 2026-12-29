@@ -127,7 +127,7 @@ let serve () =
           ignore (Domain.spawn (fun () ->
               match Engine.run ~say job with
               | summary -> finish 1 summary
-              | exception (Engine.Bad m | Profile.Bad m | Disks.Bad m | Repo.Bad m | Xz.Bad m | Failure m | Sys_error m) ->
+              | exception (Engine.Bad m | Profile.Bad m | Disks.Bad m | Repo.Bad m | Xz.Bad m | Install.Bad m | Failure m | Sys_error m) ->
                 finish 2 m
               | exception e -> finish 2 (Printexc.to_string e)));
           w.number)

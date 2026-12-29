@@ -566,20 +566,24 @@ pi400                192.168.1.40:22       new
 
 A machine heard is *new*: nothing of it can be called yet. Anybody can
 announce a name; what counts is the key. `ipc trust` pairs the two
-machines, as Bluetooth does, with a code made from both keys:
+machines, as Bluetooth does, with a code on both screens. It is typed on both,
+each with the other's name:
 
 ```
 mynos:/home/user$ ipc trust pi400
-pi400: key SHA256:0E8YylUA...
+Waiting for pi400, two minutes at most. There, type: ipc trust pc
 code: 845 438
-On pi400, ipc trust pc must show the same code.
-The same (yes/no)? yes
+pi400 must show the same code. The same (yes/no)? yes
 pi400 trusted (/etc/ipc/peers)
 ```
 
 `ipcd` on the Pi says `pc (192.168.1.41) asks to pair: here, ipc trust
-pc`. There, `ipc trust pc` shows the same code; answer yes if it is.
-If the codes differ, answer no: another machine is in the middle. Until
+pc`. The code comes on both once it is typed there too; answer yes on
+both if it is the same. If the codes differ, answer no: another machine
+is in the middle. (Each side binds itself to a number before it sees the
+other's: nobody can make the two codes agree. Before nettools 1.24 they could: with a
+machine of an older version `ipc trust` shows no digits, but the two whole keys, to be
+compared with what that machine says; or bring it up to date first.) Until
 the Pi trusts the PC, the PC's calls are refused (`pi400 does not trust
 this machine yet`). Each machine's key is now in the other's
 `/etc/ipc/peers`, with the address it was heard at; when it is heard
@@ -611,7 +615,10 @@ its line leaves `/etc/ipc/imports`. `ipc peers`, `ipc exports` and
 program of ale's here is ale's there: the same name is the same person, and it
 reaches what ale may reach there, within the exports. The first users of the two
 machines are the same person too while one of them is still called `user`. A name
-the other machine does not have is refused, and the message says so.
+the other machine does not have is refused, and the message says so. A service
+that a user other than the first serves there is reached by that same user's
+programs from here; its line in the other machine's `/etc/ipc/exports` must say
+`full`.
 
 To let a machine of yours do everything, open it, on the machine that is called:
 

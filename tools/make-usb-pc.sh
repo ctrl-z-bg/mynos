@@ -16,7 +16,9 @@
 # I386=0 leaves the i386's out.
 # ROUND=1 makes a stick that does a hardware round by itself at each boot
 # (tests/hwround/hwround.ml; ROUND_SWITCHES="igfxwindows ..." for
-# /home/user): build with tools/build-all.sh first.
+# /home/user): build with tools/build-all.sh first. With it, UVD_CLIPS (a
+# folder: tests/hwround/uvd-clips.sh's, tmp/uvd-clips by default) the
+# Radeon Palm's video decoder's clips, ROUND_UVDCLK its clock dividers.
 #
 # EXT2=1: two partitions (doc/decisions/ext2-system-disk.md): GRUB and the
 # kernels on a small FAT one, BOOT; MyNOS's own disk ext2, MYNOS. Needs
@@ -88,6 +90,13 @@ if [ "${ROUND:-0}" = 1 ]; then
   mkdir -p "$w/round"
   printf '/home/user/round/vncd.byte\n' > "$w/round/autostart"
   for s in ${ROUND_SWITCHES:-}; do : > "$w/round/$s"; done
+  # (ROUND_UVDCLK="V:D": the UVD's clock dividers, /etc/drivers/uvdclk (gpud's UVD module),
+  # read off a Linux on the same machine: the round tries them after the
+  # firmware's clocks)
+  if [ -n "${ROUND_UVDCLK:-}" ]; then
+    printf '%s\n' "$ROUND_UVDCLK" > "$w/round/uvdclk"
+    ROUND_SWITCHES="${ROUND_SWITCHES:-} uvdclk"
+  fi
 fi
 # Intel's Wi-Fi firmware for iwmd (mynos-gx3x.8: the Wireless-AC 3165's),
 # linux-firmware's, from this machine (IWLWIFI_FW, or /lib/firmware, as
@@ -184,12 +193,63 @@ if [ -n "$brcmfw" ]; then
 else
   echo "make-usb-pc.sh: no brcm/bcm43xx-0.fw here (linux-firmware): no Wi-Fi for a Broadcom BCM4313" >&2
 fi
+# AMD's Radeon microcode for gpud (mynos-rawl.1: the Samsung 305U's and
+# the ASUS X501U's Radeon Palm): linux-firmware's radeon/PALM_pfp.bin and
+# PALM_me.bin (the command processor's), SUMO_rlc.bin (its RLC's) and
+# SUMO_uvd.bin (the video decoder's, gpud's UVD module), from this machine
+# (RADEON_FW, a folder with them, or /lib/firmware/radeon, as they are or
+# compressed), with their licence (AMD's LICENSE.radeon: redistributed in
+# binary form, its notice beside them; not in MyNOS's repository nor its
+# packages); without them, gpud's DMA engine only (no microcode)
+radfw=
+for n in PALM_pfp.bin PALM_me.bin SUMO_rlc.bin SUMO_uvd.bin; do
+  for f in ${RADEON_FW:+$RADEON_FW/$n} /lib/firmware/radeon/$n /lib/firmware/radeon/$n.zst /lib/firmware/radeon/$n.xz; do
+    [ -f "$f" ] || continue
+    case $f in
+      *.zst) zstd -q -d -c < "$f" > "$w/$n" || continue ;;   # (stdin: zstd skips a link given by name)
+      *.xz) xz -d -c < "$f" > "$w/$n" || continue ;;
+      *) cp "$f" "$w/$n" ;;
+    esac
+    radfw="$radfw $n"
+    break
+  done
+done
+if [ -n "$radfw" ]; then
+  lic=/usr/share/doc/linux-firmware-amd-graphics/copyright
+  [ -f "$lic" ] || lic=/usr/share/doc/linux-firmware/copyright
+  [ -n "${RADEON_FW:-}" ] && [ -f "$RADEON_FW/LICENSE.radeon" ] && lic=$RADEON_FW/LICENSE.radeon
+  case $lic in
+    *LICENSE.radeon) cp "$lic" "$w/LICENSE.radeon.txt" ;;
+    *) awk '/^License: Redistributable-radeon$/{c++} c==2&&/^License:/&&!/radeon$/{exit} c==2' "$lic" \
+         2>/dev/null | sed 's/^ //; s/^\.$//' > "$w/LICENSE.radeon.txt" ;;
+  esac
+  [ -s "$w/LICENSE.radeon.txt" ] || printf 'AMD radeon firmware: see LICENSE.radeon in linux-firmware.\n' > "$w/LICENSE.radeon.txt"
+else
+  echo "make-usb-pc.sh: no radeon/PALM_pfp.bin here (linux-firmware): gpud without a Radeon's command processor" >&2
+fi
+# the round's H.264 clips for the UVD (ROUND=1; UVD_CLIPS, a folder of
+# tests/hwround/uvd-clips.sh's, made where ffmpeg has libx264): in
+# /home/user/uvd, with mediatool (MEDIATOOL_CHECK: the UVD against
+# openh264), the x86-64's and the i386's
+uvdclips=
+if [ -n "$round" ] && [ -d "${UVD_CLIPS:-tmp/uvd-clips}" ] && ls "${UVD_CLIPS:-tmp/uvd-clips}"/*.mp4 >/dev/null 2>&1; then
+  uvdclips=${UVD_CLIPS:-tmp/uvd-clips}
+  case $uvdclips in /*|../*) echo "make-usb-pc.sh: UVD_CLIPS must be inside the repository" >&2; exit 1 ;; esac
+fi
 # GRUB's own configuration, built into BOOTX64.EFI: the partition with
-# MyNOS, then its grub.cfg (which can be edited on the stick)
+# MyNOS, then its grub.cfg (which can be edited on the stick). Under UEFI
+# GRUB's root is the partition it was loaded from (its prefix names no
+# device: grub-mkimage's -p /boot/grub; a standalone image's $cmdpath is
+# empty), the search's first, its hint: a machine with two MyNOS disks
+# (this stick and its own disk, where the imager installed MyNOS on a GPT:
+# mynos-85gq) starts the one its firmware started; else, and under a
+# BIOS, the first partition with MyNOS's kernel. (Not test -f: GRUB 2.12's
+# says no to the kernel on a GPT's FAT partition that ls lists, 12-29)
 cat > "$w/embedded.cfg" <<'CFG'
 insmod part_msdos
+insmod part_gpt
 insmod fat
-search --no-floppy --set=root --file /boot/mynos/kernel.elf
+search --no-floppy --set=root --hint="$root" --file /boot/mynos/kernel.elf
 set prefix=($root)/boot/grub
 configfile /boot/grub/grub.cfg
 CFG
@@ -205,6 +265,12 @@ cat > "$w/grub.cfg" <<CFG
 set timeout=3
 set default=0
 insmod all_video
+# the volume GRUB started from, for MyNOS: disk= on init's line (ocamlrun's
+# module), so that fatfs takes the same disk for /mnt/disk0 when there are
+# two (a stick, a disk with MyNOS installed: mynos-85gq). Its serial is the
+# FAT volume's, new at each copy the imager makes
+probe --set=mynos_disk --fs-uuid (\$root)
+export mynos_disk
 # The x86-64's screen, UEFI's (GOP) or a BIOS's (VBE): a mode of 32 bits,
 # the common panels' first, set after the multiboot2 line. Not 'keep'
 # under UEFI: the menu is on the firmware's text console, GRUB's video
@@ -220,7 +286,7 @@ if [ "\$grub_platform" = pc ]; then
 fi
 menuentry "MyNOS $version (x86-64)" {
     multiboot2 /boot/mynos/kernel.elf
-    module2 /boot/mynos/ocamlrun ocamlrun $c_run
+    module2 /boot/mynos/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk $c_run
     module2 /boot/mynos/registry registry $c_reg
     module2 /boot/mynos/memrofsd memrofsd $c_mem
     module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
@@ -229,7 +295,7 @@ menuentry "MyNOS $version (x86-64)" {
 }
 menuentry "MyNOS $version (x86-64), its messages on the screen" {
     multiboot2 /boot/mynos/kernel.elf verbose
-    module2 /boot/mynos/ocamlrun ocamlrun $c_run
+    module2 /boot/mynos/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk $c_run
     module2 /boot/mynos/registry registry $c_reg
     module2 /boot/mynos/memrofsd memrofsd $c_mem
     module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
@@ -238,7 +304,7 @@ menuentry "MyNOS $version (x86-64), its messages on the screen" {
 }
 menuentry "MyNOS $version (x86-64, 800x600, its messages on the screen)" {
     multiboot2 /boot/mynos/kernel.elf verbose
-    module2 /boot/mynos/ocamlrun ocamlrun $c_run
+    module2 /boot/mynos/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk $c_run
     module2 /boot/mynos/registry registry $c_reg
     module2 /boot/mynos/memrofsd memrofsd $c_mem
     module2 /boot/mynos/ramdisk.dsk ramdisk.dsk $c_rd
@@ -275,7 +341,7 @@ menuentry "MyNOS $version (${e%%|*})" {
         915resolution -q 5c 1024 600 32
     fi
     multiboot /boot/mynos/i386/kernel.elf
-    module /boot/mynos/i386/ocamlrun ocamlrun $c_run32
+    module /boot/mynos/i386/ocamlrun ocamlrun /sbin/init.byte disk=\$mynos_disk $c_run32
     module /boot/mynos/i386/registry registry $c_reg32
     module /boot/mynos/i386/memrofsd memrofsd $c_mem32
     module /boot/mynos/i386/ramdisk.dsk ramdisk.dsk $c_rd32
@@ -286,15 +352,18 @@ CFG
     done
 fi
 firstuser=${FIRSTUSER:-ask}; [ -z "${round:-}" ] || firstuser=${FIRSTUSER:-user}
+serial=$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')
 tools/in-container.sh dev-x86_64 sh -euc "
-  grub-mkstandalone -O x86_64-efi -o $w/BOOTX64.EFI \
-    --modules='part_msdos part_gpt fat multiboot2 normal search search_fs_file configfile efi_gop efi_uga all_video test cpuid' \
-    --locales= --fonts= 'boot/grub/grub.cfg=$w/embedded.cfg'
+  # UEFI's GRUB: its modules in it (the others in boot/grub/x86_64-efi,
+  # loaded by name), the prefix without a device: the partition it came from
+  grub-mkimage -O x86_64-efi -o $w/BOOTX64.EFI -c $w/embedded.cfg -p /boot/grub \
+    part_msdos part_gpt fat multiboot2 normal search search_fs_file search_fs_uuid configfile \
+    efi_gop efi_uga all_video test cpuid probe echo sleep
   # a BIOS's GRUB: its core (the modules it needs in it, the same
   # embedded configuration) for the gap before the partition
   grub-mkimage -O i386-pc -o $w/core.img -c $w/embedded.cfg -p '(hd0,msdos1)/boot/grub' \
-    biosdisk part_msdos fat multiboot multiboot2 normal search search_fs_file configfile \
-    cpuid test all_video
+    biosdisk part_msdos part_gpt fat multiboot multiboot2 normal search search_fs_file configfile \
+    cpuid test all_video probe
   rm -f $out
   truncate -s ${size}M $out
   # the MBR: GRUB's boot.img (it loads the core from sector 1: what
@@ -319,7 +388,9 @@ with open(path, 'r+b') as f:
     f.seek(512); f.write(c)
 PY
   img=$out@@1M
-  mformat -i \$img -F -T $(( size * 2048 - 2048 )) -v MYNOS ::
+  # (a serial of its own: mformat's is the same for volumes made alike,
+  # and GRUB's disk= tells MyNOS's disks by it)
+  mformat -i \$img -F -T $(( size * 2048 - 2048 )) -v MYNOS -N $serial ::
   mmd -i \$img ::/EFI ::/EFI/BOOT ::/boot ::/boot/grub ::/boot/mynos
   # MyNOS's folders (tools/disk-folders.sh's: mynos-ewyy.2); hwinfo writes
   # its machine's description only into /var/hwinfo
@@ -335,8 +406,9 @@ PY
   # a BIOS's GRUB, its other modules (its core has only what booting
   # needs): its command line loads them by name (videoinfo, to see the
   # VBE modes a BIOS offers: the N510's)
-  mmd -i \$img ::/boot/grub/i386-pc
+  mmd -i \$img ::/boot/grub/i386-pc ::/boot/grub/x86_64-efi
   mcopy -i \$img /usr/lib/grub/i386-pc/*.mod /usr/lib/grub/i386-pc/*.lst ::/boot/grub/i386-pc/
+  mcopy -i \$img /usr/lib/grub/x86_64-efi/*.mod /usr/lib/grub/x86_64-efi/*.lst ::/boot/grub/x86_64-efi/
   mcopy -i \$img $kernel ::/boot/mynos/kernel.elf
   mcopy -i \$img $t/system/ocamlrun $t/services/registry/registry \
     $t/services/fs/memrofs/memrofsd $t/system/ramdisk.dsk ::/boot/mynos/
@@ -357,6 +429,15 @@ PY
     mcopy -i \$img tests/hwround/long2.html ::/home/user/
     # (the camera's check: camwatch, the x86-64's, if built)
     [ -f $t/tests/camera/camwatch ] && mcopy -i \$img $t/tests/camera/camwatch ::/home/user/camwatch
+    # (for a Linux on the same machine, from the stick's root: the UVD's
+    # registers there, read only; tests/hwround/uvd-linux-dump.sh)
+    mcopy -i \$img tests/hwround/uvd-linux-dump.sh ::/uvd-linux-dump.sh
+    if [ -n '$uvdclips' ]; then
+      mmd -i \$img ::/home/user/uvd
+      mcopy -i \$img $uvdclips/*.mp4 ::/home/user/uvd/
+      [ -f $t/services/media/obj/mediatool ] && mcopy -i \$img $t/services/media/obj/mediatool ::/home/user/uvd/mediatool
+      [ -n '$i386' ] && [ -f services/media/obj/mediatool ] && mcopy -i \$img services/media/obj/mediatool ::/home/user/uvd/mediatool-i386
+    fi
     for s in ${ROUND_SWITCHES:-}; do      # (round...: the round's own; the others the drivers')
       case \$s in round*) to=home/user ;; *) to=etc/drivers ;; esac
       mcopy -i \$img $w/round/\$s ::/\$to/\$s
@@ -378,6 +459,12 @@ PY
   for n in $brcmfw; do mcopy -i \$img $w/\$n ::/local/firmware/wifi/; done
   if [ -n '$brcmfw' ]; then
     mcopy -i \$img $w/LICENCE.broadcom_bcm43xx.txt ::/local/firmware/wifi/
+  fi
+  if [ -n '$radfw' ]; then
+    [ -n '$iwlfw$ralfw$brcmfw' ] || mmd -i \$img ::/local/firmware
+    mmd -i \$img ::/local/firmware/radeon
+    for n in $radfw; do mcopy -i \$img $w/\$n ::/local/firmware/radeon/; done
+    mcopy -i \$img $w/LICENSE.radeon.txt ::/local/firmware/radeon/
   fi
 "
 if [ -n "${EXT2:-}" ]; then

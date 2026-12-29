@@ -55,6 +55,7 @@ tests/bench/bench
 tests/bench/disk
 tests/bench/maps
 tests/bench/pipes
+tests/bench/files
 tests/bench/ocamlrun
 tests/bench/vblkd
 tests/bench/lib.so
@@ -88,6 +89,7 @@ services/rtc/rtcd
 services/rtc/obj/
 services/media/mediatool
 services/media/watest
+services/media/h264parse-test
 services/media/obj/
 services/media/host/
 system/jsd
@@ -240,3 +242,4 @@ tests/usb/usbdev
 tests/dyn/notls
 tests/dyn/thdyn
 tests/dyn/thsig
+tests/uvd/uvd-sim

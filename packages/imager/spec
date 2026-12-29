@@ -10,7 +10,7 @@ DESCRIPTION='The MyNOS Imager: a card or a USB stick of MyNOS written from this 
 CATEGORY=system
 LICENSE=MIT
 SRC=packages/imager
-SOURCES='../../pkg/pkgdb.ml sha256.ml xz.ml profile.ml repo.ml disks.ml engine.ml imager.ml'
+SOURCES='../../pkg/pkgdb.ml sha256.ml xz.ml profile.ml repo.ml disks.ml install.ml engine.ml imager.ml'
 EXTRA='tools/imager/machines:machines'
 DOC=packages/imager/README.md
 # its service: the system's rights (a disk's sectors are the system's),

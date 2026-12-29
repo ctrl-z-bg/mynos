@@ -1,0 +1,146 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/*
+ * intel_int.h: gpud's Intel backend (mynos-rawl.5; doc/decisions/gpu.md,
+ * "Intel"): what gpud.c calls, and what the Intel files share. Ivy Bridge
+ * (Gen7: HD 2500/4000, 8086:015x/016x, legacy ring buffers) and Gen9's
+ * family (Gemini Lake's UHD 600/605, 8086:3184/3185, first; execlists),
+ * x86_64 only, as displayd's igfx.c: elsewhere ig_probe finds nothing.
+ *
+ * Who touches what on the one PCI device (00:02.0), igfx.c (displayd)
+ * the display engine, gpud the GT: see intel_core.c's head and gpu.md.
+ */
+#ifndef INTEL_INT_H
+#define INTEL_INT_H
+
+/* ---- for gpud.c ---- */
+
+/* the GPU found (00:02.0, Intel, VGA class, Ivy Bridge or Gen9), BAR0's
+   registers and the GTT mapped, what the firmware left logged; nothing
+   written: 0, or -1 (gpud has nothing to do) */
+int ig_probe(void);
+/* the switches read (/etc/drivers: gpugtt, the GTT window and its test;
+   gpublt, the blitter, with the window), each up as a ladder of
+   self-tests, logged */
+void ig_up(void);
+/* the engines stopped, the GTT's entries and every register written
+   given back, forcewake let go: the GPU as the firmware left it */
+void ig_down(void);
+/* gpu/1's caps bits (gpud.c's CAN_*) */
+unsigned int ig_can(void);
+void ig_name(char * out, int n);
+void ig_engines(char * out, int n);
+void ig_status(char * out, int n);
+/* memory imported: RAM's pages, or the aperture's (the screen: its pages
+   as the firmware's GTT entries say), mapped in gpud's window: 0 and its
+   GPU address, or -1 */
+int ig_import(unsigned long phys, unsigned long bytes, unsigned long long * gpu);
+void ig_release(unsigned long long gpu, unsigned long bytes);
+/* the blitter's jobs, in this submit's batch (handed to the engine at
+   ig_fence): rows of 32-bit pixels copied; filled with a colour.
+   Addresses are gpud's window's, 4 bytes aligned; pitches in bytes */
+int ig_copy(unsigned long long dst, unsigned int dpitch, unsigned long long src, unsigned int spitch,
+            unsigned int row_bytes, unsigned int rows);
+int ig_fill(unsigned long long dst, unsigned int pitch, unsigned int row_bytes, unsigned int rows,
+            unsigned int colour);
+int ig_blt_live(void);
+/* the batch handed over: its fence; ig_done, ig_wait (us at most: past
+   200 ms after its hand-over the engine is hung, stopped, no more jobs) */
+unsigned int ig_fence(void);
+int ig_done(unsigned int seq);
+int ig_wait(unsigned int seq, unsigned int us);
+
+/* ---- shared by the Intel files ---- */
+
+struct ig_info {
+  unsigned short device;
+  unsigned char revision;
+  int gen;                              /* 7 (Ivy Bridge) or 9 (Gen9's family; 95: Gemini Lake's 9.5) */
+  int lp;                               /* Apollo or Gemini Lake: no LLC */
+  int llc;                              /* the GT shares the processor's last level cache */
+  const char * family;
+  unsigned long bar0, gmadr;            /* registers and GTT; the aperture */
+  unsigned int ggc;                     /* GMCH_CTRL as found */
+  unsigned int gtt_entries;             /* the global GTT's */
+  unsigned int pte_bytes;               /* 4 (Gen7) or 8 */
+  unsigned long gtt_phys;               /* the GTT's entries (BAR0 + 2 MB, or + 8 MB) */
+  unsigned long stolen, stolen_bytes;   /* BDSM, GMCH_CTRL's size */
+  unsigned int win_first, win_entries;  /* gpud's window of the GTT */
+  unsigned int igfx_first;              /* the lowest entry igfx.c may take */
+  unsigned long fb_gtt, fb_bytes;       /* the screen's surface (the shown plane's) in the GTT */
+};
+const struct ig_info * ig_info(void);
+
+/* the log (radeon_core.c's: one gpud.txt, the kernel's log) */
+void rc_say(const char * fmt, ...) __attribute__((format(printf, 1, 2)));
+void rc_trace(const char * fmt, ...) __attribute__((format(printf, 1, 2)));
+
+/* registers: reads; writes journaled (the value before gpud's first,
+   given back at the end, the last written first), logged or not (hot);
+   masked registers (the bits' mask in the top 16) journaled by their
+   bits; pulses never given back (triggers, a handshake) */
+unsigned int ig_rreg(unsigned int reg);
+void ig_wreg(unsigned int reg, unsigned int v);
+void ig_wreg_hot(unsigned int reg, unsigned int v);
+void ig_wmasked(unsigned int reg, unsigned int mask, unsigned int bits);
+void ig_wreg_pulse(unsigned int reg, unsigned int v);
+
+/* forcewake (every domain: render, GT, media): held while counted */
+int ig_fw_get(void);
+void ig_fw_put(void);
+
+/* time: the calibrated cycle counter (CLOCK_MONOTONIC's ticks are 1 ms,
+   mynos-7pzz) */
+long long ig_now_us(void);
+void ig_udelay(unsigned int us);
+/* until (reg & mask) == value, us at most: 0, or -1 */
+int ig_wait_reg(unsigned int reg, unsigned int mask, unsigned int value, unsigned int us);
+
+/* the processor's caches written back and dropped over [p, p + n) (the
+   GT does not see them on a Gemini Lake unless snooped) */
+void ig_clflush(const volatile void * p, unsigned long n);
+
+/* gpud's window: up (its entries saved, the dummy page in each; Gen9's
+   page tables, a PPGTT aliasing it), its pages mapped (the GTT's and the
+   PPGTT's entries), down (the entries given back) */
+int ig_win_up(void);
+int ig_win_live(void);
+void ig_win_down(void);
+/* npages of physical pages from phys (RAM: cached = 1, the GT's caches
+   coherent with the processor's; 0, the screen's stolen memory: uncached
+   on Gen7) mapped: 0 and their GPU address, or -1 */
+int ig_win_map(unsigned long phys, unsigned int npages, int cached, unsigned long long * gpu);
+void ig_win_unmap(unsigned long long gpu, unsigned int npages);
+/* the PPGTT's 4 page directories' physical addresses (Gen9) */
+void ig_ppgtt_pdps(unsigned long long pd[4]);
+/* the GT's TLBs: the GTT's (GFX_FLSH_CNTL) */
+void ig_gtt_flush(void);
+
+/* system memory for gpud (rings, contexts, tests): zeroed, one piece,
+   mapped in the window */
+struct ig_mem { volatile void * cpu; unsigned long phys, bytes; unsigned long long gpu; };
+int ig_alloc(unsigned long bytes, const char * who, struct ig_mem * m);
+void ig_free(struct ig_mem * m);
+
+/* the GTT's test through the aperture (gpugtt): 0 right, 1 left out (no
+   aperture entry above the screen), -1 wrong */
+int ig_gtt_test(void);
+
+/* the blitter (intel_blt.c) */
+int ig_blt_up(void);
+void ig_blt_down(void);
+void ig_blt_status(char * out, int n);
+/* whether the GT sees the processor's caches (the blitter's test): 1, 0,
+   -1 not known */
+int ig_coherent(void);
+
+#endif

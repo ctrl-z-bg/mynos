@@ -6478,3 +6478,177 @@ a fence's check still comes after.
 
 **Lesson.** The tests of the users ran static programs and bytecode only. What a user can start is
 part of what a user has: `two.py` now starts a shared one for each.
+
+## 2026-12-28 — A program that does not read its answer stops a whole link (mynos-r0g0.2)
+
+**Symptom.** The new test for services offered from Linux asks 257 times at once and reads the last answer first: nothing
+moved any more, then "nothing heard for 45 s: the link has fallen".
+
+**Cause.** In MyNOS a send waits until its message is taken. The thread of ipcd's that reads a link gave each answer to its
+program itself: at the first one that did not read, it stood there, and with it every other channel of the link. So it was since phase 1,
+for imports, and for exports with a service that is busy; the new pings made of a slow service a fallen link.
+
+**Repair.** Each channel has a line and a thread that gives what is in it, there only while there is something. Lines and calls have
+a limit, and who is past it is told or closed.
+
+**A cause that was not one.** With 230 calls the machine crawls. I took it for the threads: 300 idle ones, in a program made to see,
+change nothing. Not understood, and written so (mynos-q0gq).
+
+**Lesson.** Where a send can wait, who reads for many must not send.
+
+## 2026-12-28 — The pairing's code, bound (mynos-cog0)
+
+**What was wrong** is above ("six digits that prove nothing"). **What it is now**: commit, reveal, a code from the two
+keys and two numbers. The rules are a module without I/O on each side (`Ipc_disc.pairing`, `mynos._pair.Pairing`), so that the tests can
+play the one in the middle: a commit changed, a second one, a number that does not match, commits withheld, a machine on each side.
+
+**Found by the tests with the published version.** One of before asks to pair once, with one datagram. If its person types first,
+the new side's person comes after it, and waited for ever: now who asked and never bound itself is remembered.
+What is written is the key that the person was asked about, and not the last one heard: between the
+question and the yes another may come.
+
+**In QEMU's user network** a datagram sent to a forwarded port from 127.0.0.1 has that very address for MyNOS, that
+answers to itself: the test uses another address of the host's.
+
+## 2026-12-28 — Done, and said not to be: the count of a line that is full (mynos-r0g0.2)
+
+**Symptom.** Found by the next session reading, then by a test: 200 messages to a service busy with another call. The line fills at
+64, ipcd closes the channel and says "0 taken"; when the service is free, the first one is given to it all the same: done 1, said 0. Who asked
+may send it again.
+
+**Cause.** The thread that feeds the service had taken the message out of the line and was waiting in connect. "Counted before
+it is given" says nothing about a message that is given after the count was said.
+
+**Fix.** `told`, set under the link's lock where the count is read, looked at under the same lock where a message is counted: after it, the message
+is dropped. Not `closed`: a caller that closes has what it sent given still. And a service connected after the channel's end is freed
+(it stayed connected, without a word, for ever). With a pause of 0.3 s between taking and counting and a service that is free: before, done 1, said 0 through a
+user's helper, twice out of twice (by the bridge itself the channel was freed in time); now 0 and 0, in both ways.
+
+**Lesson.** A number told to somebody ends something: what may still change it must look whether it was told.
+
+## 2026-12-28 — A guide that the suite reads (mynos-r0g0.6)
+
+**What.** `doc/guides/python.md` is read by its test, block by block: files put on the disk, commands typed at the console, Python's sessions run and compared, the
+pairing done on both sides, a window drawn from the PC looked for on the screen by its colour, and moved by a click. Until now a guide's steps were written twice, on the
+page and in a section of the suite, and only the second was checked.
+
+**What it found on the first day.** Not defects, but five lines of mine that MyNOS does not say so: the words of an offer that waits, a refusal's name
+without the machine, the program's name in Python's prompt. Nobody would have seen them by reading.
+
+**Lesson.** The answers on a page are to be taken from a run, not from the code that prints them.
+
+## 2026-12-28 — A no, and again at once: taken for the one in the middle (mynos-cog0)
+
+**Symptom.** Looked for after a failure on AArch64 (which had another cause: below): both say no, both begin again, no code on either side.
+
+**Cause.** A datagram of a's first attempt was still on its way (a slow machine takes a second to sign one). b's second attempt took it for a's
+part and revealed its number; a's good commit came after it, and a commit that comes after the number is out ends the pairing, as
+it must. The same when one begins again while the other is still asked about the first. Not a matter of slow machines: of people in a hurry.
+
+**Fix.** A commit says also the hash that it answers; the number is revealed only to one that answers ours, made for this pairing. What is left over
+answers a hash that is no more. No attempt is made by itself, which would have given the one in the middle more chances.
+
+**Tests.** The two cases without machines, on both sides (they fail on the rules of before); two MyNOS, plain and with a second of delay for each datagram.
+
+**Lesson.** A rule that ends everything at the first oddity needs that honest people make none: play them in a hurry too, not only the one in the middle.
+
+## 2026-12-28 — The second time, nobody is told (mynos-cog0)
+
+**Symptom.** AArch64, emulated, in the round: the first pairing is right, the second gives no code. i386 and x86-64 pass. With the defect above
+corrected it failed still, twice out of twice: that one was real, and not this.
+
+**Cause.** The console says "b asks to pair: here, ipc trust b" only the first time. The test waits for those words before it types on the
+other side: 40 seconds on a fast machine, 120 on a slow one, and a pairing lasts 120. It was over when the other began. On the fast ones the words
+were missing as well, and the test went on without saying so.
+
+**Fix.** They are said for each time that somebody types `ipc trust` there, at most every ten seconds. The test wants them.
+
+**Lesson.** The first explanation that fits, even proved possible, is not yet the cause: the failing run has to be made to say what it saw. And a wait
+in a test that ends with nothing must say so.
+
+## 2026-12-28 — A service of ale's, not found from another machine (mynos-65bf)
+
+ipcd looked a name up when a channel was opened, by itself; whose the call is comes just after, and only a program of ale's finds the names that ale registered.
+Now, with several users, a name not found is left to the first request, made by that user's program. For exports `read-only` the
+rules are the service's description, which ipcd cannot ask for: such a line for a user's own name is refused, and says why.
+
+## 2026-12-28 — tmpfs: a folder's work cost every file of /tmp (mynos-wkfo)
+
+**Symptom.** In Wine's prefix, a listing of a folder of /tmp took 1.4 ms, and tmpfs was the busiest
+process of a wineboot. A measure of tmpfs's own (`tools/bench-files.sh`, x86-64 under KVM) found it
+for every program: with 10000 files elsewhere in /tmp, a listing of a folder of 20 files went from
+62 us to 3.4 ms, a folder's stat from 18 us to 0.7 ms, mkdir and rmdir 1.7 ms, a pipe() 1.5 ms,
+statvfs 1 ms. A file's stat, open and create did not change.
+
+**Cause.** tmpfs keeps its files in one table by whole path, and found a folder's entries by
+looking at every name: a listing, a folder's link count (each stat of a folder), rmdir and a
+folder's rename. pipe() and the close of a memfd swept every file for the dead pipes; statvfs added
+up every file, and the ticker asked for it ten times a second while anybody waited at a pipe.
+
+**Fix.** Each folder has the names of its entries and how many are folders; a name is put and
+dropped through one pair of functions that keep them. The sweep looks at the pipes and nameless
+files only. statvfs's total is counted again only after a change, and the ticker asks for nothing
+that counts. With 10000 files the cases cost what they cost with few; a rename costs some 2 us more
+(about 10%), the index's upkeep, and the rest the same or less.
+
+**Lesson.** A measure with few files hides what grows with the files: the bench has both.
+
+## 2026-12-29 — A signal for a thread that had ended ran on another thread (mynos-m3mx.27)
+
+**Symptom.** Once in the x86-64 suite, posix's flood to one thread failed: "the deepest 144752
+bytes", its limit 64 KB. Never seen with KVM, nor in m3mx.13's stress: only under load, the suite's
+emulated machines all at once.
+
+**Diagnosis.** The depth was not handlers nested: 144752 bytes is the distance between two
+threads' stacks. With the handler told to say on which thread it ran, six loaded boots, 30 floods
+each: in 10 of 300 one handler had run on another thread, with SI_USER. With the senders calling
+MYNOS_FAULTS_KILL themselves: no handler elsewhere, but one or two refusals in those floods, never
+more than the three senders.
+
+**Cause.** As the flood ended its target returned, and a sender's last pthread_kill found no such
+thread: the kernel said MYNOS_ERR_INVALID, as for a process without signals by thread, and
+pthread_kill sent the signal to the process instead, whose signal thread ran the handler. Under
+load the window between the target's end and the senders' stop is wider.
+
+**Fix.** MYNOS_FAULTS_KILL says MYNOS_ERR_BROKEN for a thread that is not there; pthread_kill says
+ESRCH then, as Linux's tgkill, and keeps the process's signal for a kernel that cannot. posix: a
+pthread_kill to a thread that has ended and is not joined runs no handler (it failed on the old
+code at each run), and the flood fails if any handler runs off its target.
+
+**Checks.** Six loaded boots, 60 floods each: 0 of 360 with a handler elsewhere (10 of 300 before).
+Three 300 s thsig runs with KVM, some 32 million sends each, 372-391 of them to threads gone: all
+checks passed; ten posix runs: all passed. The posix boot alone without KVM: 128 s before, 128-130
+after (the new check's two sleeps). In the suite it took 181 s, and the 180 s limit cut
+/home/user's run short twice, alone, links and secrets with it: 300 s now (276 s taken in
+the next suite, load 52 on 16 processors). That suite's other failures: posix's "goes on after
+SIGCONT" (50 ms for the continued process's thread, at that load), spawn's own 200 s limit, and
+pyoffer and users' calls, as before. i386 and AArch64 build.
+
+**Lesson.** A fallback for "the kernel cannot" must not catch "the thread is gone": one error code
+for two reasons let the second take the first's way.
+
+## 2026-12-29 — Wine read through a NULL inside a system call: if_nameindex had no list (mynos-m3mx.22)
+
+**Symptom.** In every Wine run, one thread's system call ended in an access violation (Wine's
+handle_syscall_fault, at 0x41118733, a read): Wine made it the call's error, and the output went on.
+
+**Diagnosis.** In Wine's report the address is the instruction's, info[1] (0) the address read: a
+NULL read in the Unix half. dladdr in the handler (a patched ntdll.so, for this only): nsiproxy.so,
+update_if_table+0x13, right after `call if_nameindex`: `mov (%rax),%ebx`, rax 0.
+
+**Cause.** musl's if_nameindex and getifaddrs ask Linux's netlink, and libmynos's socket takes
+AF_INET only: NULL. POSIX allows it (ENOBUFS), Linux never says it, and Wine does not look.
+
+**Fix.** if_nameindex, if_freenameindex, if_nametoindex, if_indextoname, getifaddrs and freeifaddrs
+in libmynos, from netd's list (the one of the SIOCGIF ioctls, mynos-7wqy.16), numbered as
+SIOCGIFINDEX; getifaddrs as Linux's, each interface's AF_PACKET entry, then the AF_INET ones. No
+netd (no network card): no interfaces, an empty list. musl's objects drop out of the shared libc
+by themselves (build-libc.sh leaves out those that define one of ours).
+
+**Checks.** sockets (lane e, with netd): lo and eth0 numbered from 1, if_nametoindex as
+SIOCGIFINDEX, back by if_indextoname, ENODEV for an unknown name, getifaddrs with eth0's
+10.0.2.15, its MAC entry and lo; posix (no netd): an empty list, getifaddrs 0. On the old libmynos
+these fail (sockets 5, posix 2 of 3), with the change lanes a and e pass (89 ok); the x86-64 suite:
+pyoffer, users' lock, spawn's limit and sh's job control only, as before. Wine's cmd /c echo: no
+fault in a call. wineboot (KVM, 4 processors, alternating, 3 each): 33.9-36.4 s before, 31.7-34.2
+after. i386 and AArch64 build.

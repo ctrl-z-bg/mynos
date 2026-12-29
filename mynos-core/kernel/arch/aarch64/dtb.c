@@ -27,6 +27,7 @@
 #include "multiboot.h"
 #include "mem/mem.h"
 #include "kutils.h"
+#include "pic.h"
 #ifdef MYNOS_RASPI
 extern int raspi_pcie_present, raspi_genet_present, raspi_wifi_present, raspi_usb_boot,
            raspi_bcm2712d0, raspi_tryboot;
@@ -95,6 +96,11 @@ static void read_fdt(const uint8_t * fdt, uint64_t * mem, uint64_t * rd_start,
       const uint8_t * v = s + 8;
       if (depth == 1 && streq(pname, "#address-cells") && len == 4) acells = be32(v);
       if (depth == 1 && streq(pname, "#size-cells") && len == 4) scells = be32(v);
+#ifndef MYNOS_RASPI
+      if (streq(pname, "compatible") && len >= 11 &&
+          !kmemcmp((char *)v, "arm,gic-v3", 10) && v[10] == 0)
+        gicv3 = 1;
+#endif
       /* the first region's size: after its address, in the root's cells
          (virt: 2 and 2; a Pi 3: 1 and 1; a Pi 4: 2 and 1); on a Pi
          every region (a Pi 4's RAM past its first GB: btq.13) */

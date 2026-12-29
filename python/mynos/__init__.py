@@ -52,12 +52,86 @@ def services():
     return here().services()
 
 
-def serve(name, obj, protocol=None, open=False, to=None, workers=None):
+def serve(name, obj, protocol=None, open=False, to=None, workers=None, channels=None):
     """Offer obj's public methods as the service name, their annotations
     its protocol (by default "NAME/1"); open: other users find it too
     (name@user). Served by threads of this process until close() or its
-    end, at most workers requests at once (16), the others waiting."""
-    return here().serve(name, obj, protocol=protocol, open=open, to=to, workers=workers)
+    end, at most workers requests at once (16), the others waiting; at
+    most channels open (256), past it the one idle longest closed. to:
+    names of machines this one is paired with ("pi400"): the service is
+    offered to those, as THIS-MACHINE/NAME there, once a person has said
+    yes (ipc import THIS-MACHINE NAME)."""
+    if to is not None:
+        from ._ssh import ServedThere
+        return ServedThere(name, obj, to, protocol=protocol, workers=workers)
+    return here().serve(name, obj, protocol=protocol, open=open, to=to, workers=workers, channels=channels)
+
+
+def trace(seconds=None):
+    """Record what this machine's programs and services say to each other
+    (the kernel's recorder; an administrator's has everybody's, another
+    user's its own programs'): a context manager, the Recording within.
+
+        with mynos.trace() as t:
+            ...
+        for c in t.calls(): print(c.client, "->", c.service, c.request, c.ms)
+        t.save("/tmp/x.trace")                 # trace calls /tmp/x.trace
+
+    trace.load(path) reads one back; trace.mark(label) labels this moment
+    of a recording that is on. Another machine's: mynos.connect(m).trace()."""
+    from ._trace import Recorder
+    return Recorder(here(), seconds)
+
+
+def window(title, width, height, resizable=False):
+    """A window of the graphical session, its pixels Python's to draw
+    (w.pixels, w.show(...)), its events (w.events()): a context manager.
+
+        with mynos.window("Temperature", 400, 260) as w:
+            w.fill(0x2266aa); w.show()
+            for e in w.events():
+                if e.kind == "close": break"""
+    return here().window(title, width, height, resizable=resizable)
+
+
+def clipboard(text=None):
+    """The clipboard's text; given text, it is copied."""
+    return here().clipboard(text)
+
+
+def agent(tools=(), **how):
+    """A language model with tools, in this program (mynos.ai.Agent): a
+    tool that changes something is called only once a person said yes;
+    a budget of tokens always.
+
+        a = mynos.agent(tools=["net", "notes"], budget_tokens=20000)
+        print(a.run("Is the network up? Keep a note of the address."))"""
+    return here().ai.Agent(tools, **how)
+
+
+def _load(path):
+    from ._trace import load
+    return load(path)
+
+
+def _mark(label):
+    here().transport.trace("mark", label)
+
+
+trace.load = _load
+trace.mark = _mark
+
+
+def __getattr__(name):
+    """mynos.system: this machine's processes, services, users and log
+    (here().system), made at its first use."""
+    if name == "system":
+        return here().system
+    if name == "media":
+        return here().media
+    if name == "ai":
+        return here().ai
+    raise AttributeError("module 'mynos' has no attribute %r" % name)
 
 
 def connect(machine, host=None, port=None, user=None, key=None, options=(), timeout=30.0):

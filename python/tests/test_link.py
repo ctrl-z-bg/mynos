@@ -128,6 +128,46 @@ class Links(unittest.TestCase):
         for t in ts: t.join()
         self.assertEqual(len(out), 400); self.assertTrue(all(out.values())); self.assertEqual(l._channels, {})
 
+    # ---- the other way: services offered here (section 8)
+    def served(self, act, names=("s",)):
+        """a link that offers; act(side) after it is up. The other side opens R, R+1..."""
+        class Serving:
+            def __init__(me): me.got, me.said = [], []
+            def has(me, n): return n in names
+            def accept(me, c): me.got.append(c)
+            def offered(me, link, *a): me.said.append(a)
+        s, me = Side(lambda k, c, p: []), Serving(); l = s.link(serving=me); act(s); return s, me, l
+
+    def test_a_call_from_there(self):
+        R = L.REVERSE
+        def act(s): s.theirs.sendall(L.frame(L.OPEN, R, b"s") + L.frame(L.FROM, R, b"12 prog") + L.frame(L.USER, R, b"ale first") + L.frame(L.MESSAGE, R, b"q1") + L.frame(L.MESSAGE, R, b"q2") + L.frame(L.OPEN, R + 1, b"t"))
+        s, me, l = self.served(act); self.assertTrue(soon(lambda: me.got and s.of(L.REFUSED))); c = me.got[0]
+        self.assertEqual((c.pid, c.program, c.user), (12, "prog", "ale")); self.assertEqual(c.recv(5), b"q1"); c.send(b"a1"); self.assertEqual(c.recv(5), b"q2"); c.close()
+        self.assertTrue(soon(lambda: s.of(L.CLOSE))); self.assertEqual(s.of(L.CLOSE), [(L.CLOSE, R, struct.pack(">I", 2))]); self.assertEqual(s.of(L.MESSAGE), [(L.MESSAGE, R, b"a1")])
+        self.assertEqual(s.of(L.REFUSED)[0][1], R + 1); self.assertEqual(l._served, {}); self.assertEqual(len(me.got), 1)
+
+    def test_what_is_not_taken_is_not_kept(self):
+        R = L.REVERSE
+        s, me, l = self.served(lambda s: s.theirs.sendall(L.frame(L.OPEN, R, b"s") + b"".join(L.frame(L.MESSAGE, R, b"%d" % i) for i in range(L.WAITING + 1))))
+        self.assertTrue(soon(lambda: s.of(L.CLOSE))); self.assertEqual(s.of(L.CLOSE)[0][2], bytes(4)); self.assertRaises(Closed, me.got[0].recv, 1)
+        s, me, l = self.served(lambda s: s.theirs.sendall(b"".join(L.frame(L.OPEN, R + i, b"s") for i in range(L.CHANNELS + 1))))
+        self.assertTrue(soon(lambda: s.of(L.REFUSED))); self.assertEqual(s.of(L.REFUSED)[0][1], R + L.CHANNELS); self.assertIn(b"busy: ", s.of(L.REFUSED)[0][2])
+
+    def test_a_client_that_goes(self):
+        R = L.REVERSE
+        s, me, l = self.served(lambda s: s.theirs.sendall(L.frame(L.OPEN, R, b"s") + L.frame(L.MESSAGE, R, b"q") + L.frame(L.CLOSE, R)))
+        self.assertTrue(soon(lambda: me.got)); c = me.got[0]; time.sleep(0.1); self.assertEqual(c.recv(5), b"q"); self.assertRaises(Closed, c.send, b"a"); self.assertRaises(Closed, c.recv, 5)
+
+    def test_silence(self):
+        was = L.SILENCE, L.DEAD
+        try:
+            L.SILENCE, L.DEAD = 0.5, 4
+            s = Side(lambda k, c, p: [], can=b"ping"); l = s.link(); c = L.LinkChannel(l, "s"); c.send(b"q"); t = time.time(); self.assertRaises(Lost, c.recv, 20)
+            self.assertLess(time.time() - t, 12); self.assertTrue(s.of(L.PING)); self.assertIn("nothing heard", str(l.down))
+            s = Side(lambda k, c, p: [L.frame(L.PONG, 0)] if k == L.PING else [], can=b"ping"); l = s.link()
+            t = Side(lambda k, c, p: [], can=b""); m = t.link(); time.sleep(7); self.assertIsNone(l.down); self.assertIsNone(m.down)      # one of before is not asked, nor judged
+        finally: L.SILENCE, L.DEAD = was
+
     def test_the_first_words(self):
         with self.assertRaises(Error) as e: Side(lambda *a: [], hello=b"mynos-ipc/9").link()
         self.assertIn("mynos-ipc/9", str(e.exception))

@@ -2,9 +2,10 @@
 """A caller from another machine, as a Python service sees it
 (mynos-r0g0.1): two MyNOS, A and B, trusting each other, each with
 several users, so that A's ipcd makes the calls of each user of B by a
-child of its own (remote-users.md); A's first user serves pykv in Python
-(exported), and B's first user calls it as a/pykv, with python -m mynos:
-the call comes through a child of ipcd's, the first user's.
+child of its own (remote-users.md); A's first user serves pykv in Python and
+ale alekv (both exported); B's first user and ale call them as a/pykv
+and a/alekv, with python -m mynos: each call comes through a child of
+ipcd's, that user's.
 mynos.caller() on A must say: bridged, machine b, B's program. Lines
 "pymynos: bridge: ok/FAIL ...", then "pymynos: bridge: done, N failed".
 
@@ -13,6 +14,7 @@ container; USERS_PORT and the next one free)"""
 import glob
 import os
 import shutil
+import subprocess
 import sys
 import tarfile
 import time
@@ -83,12 +85,26 @@ ok = common.install_library(a) and common.install_library(b)
 if ok:
     a.keys("python3.13 /usr/local/bin/pyserve.py pykv &\\n")
     say(a.wait("served pykv", 120), "A's first user serves pykv", a.said()[-600:])
+    # (ale serves hers, from her own session on A: a name of ale's, which only
+    # her calls from B find)
+    # (in a session kept open: a session's programs end with it)
+    ale_out = open(D + "/alekv.txt", "w")
+    ale = subprocess.Popen(["ssh", *machine.OPTS, "-p", str(PA), "ale@127.0.0.1",
+                            "/usr/local/bin/python3.13 /usr/local/bin/pyserve.py alekv"],
+                           env=machine.env("cesare-demo"), stdin=subprocess.DEVNULL, stdout=ale_out,
+                           stderr=subprocess.STDOUT, start_new_session=True)
+    for _ in range(60):
+        if "served alekv" in open(D + "/alekv.txt").read():
+            break
+        time.sleep(1)
+    say("served alekv" in open(D + "/alekv.txt").read(), "A's ale serves alekv, from her session",
+        open(D + "/alekv.txt").read()[-400:])
     say(a.wait("ipcd: this machine: a", 60) and b.wait("ipcd: imported a/pykv", 90), "ipcd: B imported a/pykv",
         a.said()[-600:] + b.said()[-600:])
-    # (B's first user's calls come through a program of ipcd's for A's first
-    # user, its child: remote-users.md. Another user, ale, too once her
-    # shared programs start: mynos-8gdj)
-    for who, name in (("user", "pykv"),):
+    # (each user's calls come through a program of ipcd's for that user, its
+    # child: remote-users.md)
+    # (ale's own name, that ipcd by itself does not find: mynos-65bf)
+    for who, name in (("user", "pykv"), ("ale", "alekv")):
         machine.port = PB
         rc, t = machine.ssh(who, "cesare-demo", "python3.13 -m mynos a/%s who" % name, 120)
         line = next((l for l in t.splitlines() if l.startswith("who ")), "")
@@ -96,6 +112,10 @@ if ok:
         say(len(f) >= 6 and f[4] == "b" and f[5] == "bridged=True",
             "%s of B calls a/%s: on A, mynos.caller() says %r (bridged, machine b; never local)" % (who, name, line),
             t + a.said()[-900:])
+try:
+    ale.kill()
+except NameError:
+    pass
 for m in (a, b):
     m.end()
 print("pymynos: bridge: done, %d failed" % failed, flush=True)

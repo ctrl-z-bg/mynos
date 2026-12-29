@@ -136,9 +136,9 @@ FAAD_FLAGS = -DHAVE_INTTYPES_H=1 -DHAVE_MEMCPY=1 -DHAVE_STRING_H=1 -DHAVE_STRING
 	-DHAVE_LRINTF=1 -ffloat-store -I$(TP)/faad2/libfaad -I$(TP)/faad2/include
 
 MEDIA_OBJ = media.o codec.o raw.o ogg.o mkv.o mp4.o mse.o decoders.o vcodec.o
-HEADERS = media.h farsound.h webaudio.h camera.h encode.h ../rtc/rtc_ring.h ../rtc/rtc_vring.h ../../mynos-lib/include/mynos_camera.h
+HEADERS = media.h farsound.h webaudio.h camera.h encode.h decode1.h h264parse.h ../rtc/rtc_ring.h ../rtc/rtc_vring.h ../../mynos-lib/include/mynos_camera.h
 
-all: mediad obj/mediatool obj/watest obj/vtest
+all: mediad obj/mediatool obj/watest obj/vtest obj/vdectest
 
 # the libraries' objects, in obj/ for MyNOS and host/ for mediatool (each
 # depending on this Makefile too: its flags and lists made them)
@@ -235,6 +235,16 @@ mediatool: host/mediatool.o $(addprefix host/,$(MEDIA_OBJ)) host/libdecoders.a
 obj/vtest: obj/vtest.o ../../mynos-lib/lib/libmynos.a
 	$(CC) obj/vtest.o -o $@ $(LDFLAGS)
 
+# a decode/1 service for the tests (vdectest.c, decode1srv.c: mediad's
+# own openh264 behind the protocol; lane g, mynos-rawl)
+obj/vdectest: obj/vdectest.o obj/decode1srv.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a
+	$(CC) obj/vdectest.o obj/decode1srv.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a -o $@ -lm $(LDFLAGS)
+
+# the H.264 parser for stateless hardware decoders (h264parse.c, gpud's
+# UVD), checked on the host against FFmpeg: tests/media/h264parse-check.py
+h264parse-test: h264parse_test.c h264parse.c h264parse.h
+	cc -O2 -Wall -Wextra -o $@ h264parse_test.c h264parse.c
+
 # webaudio.c's graphs checked (watest.c): MyNOS's (lane g), the host's
 obj/watest: obj/watest.o obj/webaudio.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a ../../mynos-lib/lib/libmynos.a
 	$(CC) obj/watest.o obj/webaudio.o $(addprefix obj/,$(MEDIA_OBJ)) obj/libdecoders.a -o $@ -lm $(LDFLAGS)
@@ -242,4 +252,4 @@ watest: host/watest.o host/webaudio.o $(addprefix host/,$(MEDIA_OBJ)) host/libde
 	cc $^ -o $@ -lm -lpthread
 
 clean:
-	rm -rf obj host mediad mediatool watest
+	rm -rf obj host mediad mediatool watest h264parse-test

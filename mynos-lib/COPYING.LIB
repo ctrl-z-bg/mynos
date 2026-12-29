@@ -1,6 +1,7 @@
 The libraries of MyNOS that go inside programs, mynos-lib/ (its OCaml
-modules and libmynos), mynos-runtime/ (ocamlrun and libmynosrt.a) and
-graphics/ (the Graphics module), "the Library" below, are distributed
+modules and libmynos), mynos-runtime/ (ocamlrun and libmynosrt.a),
+graphics/ (the Graphics module) and python/mynos/ (the Python library,
+py313-mynos and pymynos), "the Library" below, are distributed
 under the terms of the GNU Lesser General Public License (LGPL)
 version 2.1 (included below), with this exception, OCaml's:
 

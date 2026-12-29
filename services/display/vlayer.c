@@ -55,6 +55,12 @@ void vl_commit(void) { if (in_use && in_use->commit) in_use->commit(); }
 
 int vl_has_capture(void) { return in_use && in_use->capture; }
 
+int vl_into_screen(void) { return in_use && in_use->into_screen; }
+
+int vl_rects(int (*r)[4], int max) { return in_use && in_use->into_screen && in_use->rects ? in_use->rects(r, max) : 0; }
+
+void vl_present(int x0, int y0, int x1, int y1) { if (in_use && in_use->present) in_use->present(x0, y0, x1, y1); }
+
 unsigned int vl_hole(void) { return in_use ? in_use->hole : 0; }
 
 int vl_has_windows(void) { return in_use && in_use->windows; }

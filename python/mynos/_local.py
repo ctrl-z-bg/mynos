@@ -13,6 +13,7 @@ FULL, BUSY, INVALID, DENY, BROKEN, EXPIRED, INTR = -1, -2, -3, -4, -5, -6, -7
 USER_CALLER = 1
 GROUPS_MAX = 32
 IDENTITY_CONFINED = 0x100
+SHARED = 0x1          # (MYNOS_IPC_SHARED)
 
 
 class _Msg(C.Structure):
@@ -90,6 +91,17 @@ class LocalChannel(Channel):
             return C.string_at(p.contents.start, p.contents.size)
         finally:
             lib().mynos_freeMsg(C.byref(p))
+
+    def send_shared(self, address, size):
+        """Send memory as a shared message (MYNOS_IPC_SHARED): it stays
+        shared with the receiver (a window's pixels, displayd's). address
+        page-aligned."""
+        ch = self.ch
+        if ch < 0:
+            raise Closed(self.what)
+        f = lib().mynos_send
+        r = C.CFUNCTYPE(C.c_int, C.c_int, C.c_void_p, C.c_uint, C.c_uint)(C.cast(f, C.c_void_p).value)(ch, address, size, SHARED)
+        _check(r, self.what)
 
     def close(self):
         with self._lock:
@@ -171,9 +183,8 @@ class LocalListener(Listener):
         if pid >= 0 and bridge >= 0 and (pid == bridge or (p is not None and p.ppid == bridge)):
             bridged = True
             rem = _remote(ch)
-            if rem is not None:
-                (machine, _key), (rpid, prog) = rem
-                pid, program = rpid, prog
+            if rem is not None:            # (a record: machine, key, pid, program)
+                machine, pid, program = rem.machine, rem.pid, rem.program
             else:
                 pid, program = None, None       # (the bridge's, not the caller's: not said)
         return LocalChannel(ch, self.name), Caller(pid if pid is None or pid >= 0 else None, uid, gids, machine,
@@ -200,8 +211,48 @@ class LocalListener(Listener):
         lib().mynos_freePort(port)
 
 
+_TRACE_START, _TRACE_STOP, _TRACE_READ, _TRACE_INFO, _TRACE_FREE, _TRACE_MARK = 0, 1, 2, 3, 4, 5
+_EVENT = 96
+
+
 class LocalTransport(Transport):
     name = ""
+    shares_memory = True        # (its channels send shared messages: a window's pixels)
+
+    def trace(self, what, label=b""):
+        """The kernel's recorder (native call 32, as Tracer): "start";
+        "stop": (raw events, the clock's kHz, events lost), the recorder
+        freed; "mark": a label in the recording, if one is on."""
+        l = lib()
+        l.mynos_trace.argtypes = [C.c_int, C.c_void_p, C.c_uint]
+        if what == "start":
+            n = l.mynos_trace(_TRACE_START, None, 0)
+            if n == BUSY:
+                raise Error("trace: the recorder is busy: another program is recording")
+            _check(n, "trace")
+            return None
+        if what == "mark":
+            b = label if isinstance(label, bytes) else label.encode()
+            l.mynos_trace(_TRACE_MARK, C.c_char_p(b), len(b))
+            return None
+        l.mynos_trace(_TRACE_STOP, None, 0)
+        parts, buf = [], C.create_string_buffer(512 * _EVENT)
+        while True:
+            n = l.mynos_trace(_TRACE_READ, buf, 512)
+            if n <= 0:
+                break
+            parts.append(buf.raw[:n * _EVENT])
+            if n < 512:
+                break
+        w = (C.c_uint * 10)()
+        got = l.mynos_trace(_TRACE_INFO, w, 10)
+        word = list(w)
+        tsc0, tsc1 = word[3] + word[4] * 4294967296, word[6] + word[7] * 4294967296
+        ticks = word[8] - word[5]
+        measured = word[9] if got >= 0 else 0
+        khz = measured if measured > 0 else ((tsc1 - tsc0) / (ticks * 10.0) if ticks > 0 else 1e6)
+        l.mynos_trace(_TRACE_FREE, None, 0)
+        return b"".join(parts), float(khz), word[2]
 
     def connect(self, service):
         port = lib().mynos_registryLookUp(service.encode())
@@ -214,6 +265,18 @@ class LocalTransport(Transport):
 
     def services(self):
         return sorted((n, o) for n, _, o in _registered())
+
+    def processes(self):
+        """(pid, ppid, name, threads, uid, privileges) of each live process."""
+        out = []
+        for p in sorted(_processes().values(), key=lambda p: p.pid):
+            ident = _Identity()
+            uid = ident.user if lib().mynos_user(0, p.pid, C.byref(ident)) >= 0 else None
+            out.append((p.pid, p.ppid, p.name.decode(errors="replace"), p.threads, uid, p.privileges))
+        return out
+
+    def kill(self, pid):
+        _check(lib().mynos_kill(pid), "kill %d" % pid)
 
     def listen(self, name, open=False):
         port = lib().mynos_registryRegister(name.encode())

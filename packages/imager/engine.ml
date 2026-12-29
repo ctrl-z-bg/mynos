@@ -209,6 +209,56 @@ let pieces sectors put =
     done in
   (feed, emit)
 
+(* a FAT volume's serial made new on a stick's copy (a GRUB's disk= and
+   fatfs's MYNOS_DISK tell two MyNOS disks by it, mynos-85gq): [put]'s
+   pieces patched where the volume's boot sector and its copy are; [base]
+   the volume's first sector, else read from piece 0's MBR (a stream's
+   pieces come in order) *)
+let renew_serial ?base put =
+  let base = ref base in
+  let lo, hi = let r = Disks.random_bytes 4 in (Disks.u16 r 0, Disks.u16 r 2) in
+  let patch b off =
+    let fat32 = Disks.u16 (Bytes.sub_string b off 512) 22 = 0 in
+    let o = off + if fat32 then 67 else 39 in
+    Bytes.set b o (Char.chr (lo land 0xFF)); Bytes.set b (o + 1) (Char.chr (lo lsr 8));
+    Bytes.set b (o + 2) (Char.chr (hi land 0xFF)); Bytes.set b (o + 3) (Char.chr (hi lsr 8)) in
+  fun i data ->
+    if !base = None && i = 0 && String.length data >= 512 then
+      base := List.find_map (fun (t, start, _) -> if List.mem t Disks.fat_types then Some start else None)
+          (Disks.partitions (String.sub data 0 512));
+    match !base with
+    | Some b when b >= i * piece && (b - i * piece + 1) * 512 <= String.length data
+                  && Disks.is_bpb (String.sub data ((b - i * piece) * 512) 512) ->
+      let bytes = Bytes.of_string data in
+      let off = (b - i * piece) * 512 in
+      patch bytes off;
+      let backup = Disks.u16 data (off + 50) in
+      let boff = off + backup * 512 in
+      if backup > 0 && backup < 32 && boff + 512 <= String.length data
+         && Disks.is_bpb (String.sub data boff 512) then patch bytes boff;
+      put i (Bytes.to_string bytes)
+    | _ -> put i data
+
+(* the first [n] bytes an xz holds, decompressed *)
+exception Enough of string
+let xz_head xz n =
+  let buf = Buffer.create n in
+  try
+    In_channel.with_open_bin xz (fun ic ->
+        Xz.decode ic (fun b o len ->
+            Buffer.add_subbytes buf b o (min len (n - Buffer.length buf));
+            if Buffer.length buf >= n then raise (Enough (Buffer.contents buf))));
+    Buffer.contents buf
+  with Enough s -> s
+
+(* a stick's image: where its FAT volume starts (its MBR's first FAT
+   partition), from its first sector *)
+let image_base s0 =
+  match List.find_map (fun (t, start, _) -> if List.mem t Disks.fat_types then Some start else None)
+          (Disks.partitions s0) with
+  | Some b -> b
+  | None -> bad "the image has no FAT partition: not a PC's stick"
+
 (* {1 The clean-up of a copy of this MyNOS}: nothing of this machine's own on
    the device, unless the profile puts it there (mynos-36y6.2) *)
 
@@ -216,7 +266,22 @@ let emptied = [ "etc/secrets"; "var/log"; "var/trace"; "var/cache"; "var/hwinfo"
 let removed = [ "etc/ipc/name"; "etc/ipc/peers"; "etc/keymap"; "etc/ntp"; "etc/hosts"; "etc/services";
                 "etc/users"; "etc/autostart"; "etc/drivers"; "local/pkg/firstboot"; "local/pkg/.part" ]
 
-let clean ~say at =
+(* what [keep] names on the copy: its files' bytes, by their paths there *)
+let rec kept_files f =
+  if not (Sys.file_exists f) then []
+  else if Sys.is_directory f then
+    List.concat_map (fun n -> kept_files (Filename.concat f n)) (Array.to_list (Sys.readdir f))
+  else [ (f, In_channel.with_open_bin f In_channel.input_all) ]
+
+let clean ?(keep = []) ~say at =
+  let kept = List.concat_map (fun path ->
+      match Profile.on_disk path with
+      | Some rel ->
+        let f = Filename.concat at rel in
+        (match kept_files f with
+         | [] -> say (Printf.sprintf "keep %s: not on this MyNOS" path); []
+         | l -> l)
+      | None -> []) keep in
   List.iter (fun d -> empty_dir (Filename.concat at d)) emptied;
   List.iter (fun f -> rm_rf (Filename.concat at f)) removed;
   mkdir_p (Filename.concat at "home/user");
@@ -224,7 +289,10 @@ let clean ~say at =
   write_file (Filename.concat at "etc/firstuser") "ask\n";
   say (Printf.sprintf "this machine's own taken off it: %s emptied; %s removed"
          (String.concat ", " (List.map (fun d -> "/" ^ d) emptied))
-         (String.concat ", " (List.map (fun f -> "/" ^ f) removed)))
+         (String.concat ", " (List.map (fun f -> "/" ^ f) removed)));
+  List.iter (fun (f, text) -> write_file f text) kept;
+  if keep <> [] then
+    say (Printf.sprintf "kept, as this MyNOS has them: %s (%d files)" (String.concat " " keep) (List.length kept))
 
 (* {1 The job} *)
 
@@ -261,6 +329,19 @@ let run ~say job =
   (match Disks.writable (Disks.connect t.name) with
    | Ok () -> ()
    | Error e -> bad "%s: its driver does not take writes: %s" t.name e);
+  (* a machine's own disk (ahci0...): MyNOS installed on it, a GPT
+     (Install); a stick or a card: written as one *)
+  let install = Install.internal t.name in
+  if install && m.kind <> "pc" then
+    bad "%s is %s: MyNOS is installed on a PC's own disk only (UEFI), not for %s" t.name (Disks.kind_name t.name)
+      m.description;
+  let target_serial =
+    if install && String.starts_with ~prefix:"ahci" t.name then
+      (match Disks.serial t.name with
+       | Some s -> Some s
+       | None -> bad "%s: its serial number is not known: the MyNOS installed could not write its own disk (/etc/drivers/ahciwrite)" t.name)
+    else None in
+  if p.keep <> [] && job.source <> Self then bad "keep: only with --from self (a file of this MyNOS kept on the copy)";
   (* the source: its kind, its size if known now *)
   let src_kind, src_sectors, src_text =
     match job.source with
@@ -272,8 +353,13 @@ let run ~say job =
           | ("fatfs", _, _) -> ()
           | (s, _, _) -> bad "--from self: the system's disk is %s's: only a FAT one is copied yet" s
           | exception _ -> bad "--from self: no system's disk");
-         let used = match Disks.used_sectors (Disks.connect b.name) with
-           | Some u -> u | None -> bad "--from self: %s has no partition table" b.name in
+         let src = Disks.connect b.name in
+         let used = match Disks.used_sectors src, Disks.fat_volume src with
+           | Some u, _ when not install -> u
+           | _, Some (base, total) when install -> base + total
+           | None, Some _ when Disks.gpt_partitions src <> [] ->
+             bad "--from self: %s has a GPT (MyNOS installed on a disk): a stick is made --from release TAG" b.name
+           | _ -> bad "--from self: %s has no partition table" b.name in
          (kind_of_arch (), Some (used, b.name), Printf.sprintf "this MyNOS's own disk (%s, its first %d MB)" b.name (used / 2048))
        | _ -> bad "--from self: the system's disk is not one device")
     | Release tag -> (m.kind, None, Printf.sprintf "release %s's image" tag)
@@ -288,8 +374,9 @@ let run ~say job =
     bad "%s is %s, %s %s's: refused (--from release TAG gives the right kind)" src_text (kind_text src_kind) m.m_name
       (kind_text m.kind);
   (match src_sectors with
-   | Some (s, _) when s > t.sectors -> bad "%s: %d MB, the image %d MB" t.name (t.sectors / 2048) (s / 2048)
+   | Some (s, _) when s > t.sectors && not install -> bad "%s: %d MB, the image %d MB" t.name (t.sectors / 2048) (s / 2048)
    | _ -> ());
+  let install_mb = Option.value p.size ~default:Install.default_mb in
   (* the packages *)
   let pkgs = if p.packages = [] then None else begin
       let index = try Repo.read_index p.packages_from with Repo.Bad e -> bad "%s" e in
@@ -302,6 +389,10 @@ let run ~say job =
   if job.show_plan then begin
     say (Printf.sprintf "%s (%s) onto %s" m.m_name m.description summary);
     say ("its system: " ^ src_text);
+    if install then
+      say (Printf.sprintf "%s: MyNOS installed on it, as a UEFI PC starts it: a GPT, an EFI system partition of %d MB at most (FAT32, the system's files), the rest unallocated; all it holds lost%s"
+             t.name (min install_mb ((t.sectors - 34 - Install.start) / 2048))
+             (match target_serial with Some _ -> "; /etc/drivers/ahciwrite naming its serial on it" | None -> ""));
     say (Printf.sprintf "its name %s; keymap %s; Wi-Fi %s; ssh keys %d; services %s; filesystem %s%s"
            (Option.value p.name ~default:"(none: mynos)") (Option.value p.keymap ~default:"(the default)")
            (if Profile.wifi p then "on" else "none") (List.length p.ssh_keys)
@@ -323,6 +414,7 @@ let run ~say job =
     let got = match pkgs with
       | None -> []
       | Some (_, _, archives) -> (try Repo.download ~say archives with Repo.Bad e -> bad "%s" e) in
+    let release_xz = ref None in
     let produce, sectors = match job.source, src_sectors with
       | Self, Some (used, boot) ->
         let src = Disks.connect boot in
@@ -352,6 +444,7 @@ let run ~say job =
             finish ()), s)
       | Release tag, _ ->
         let xz = release_image ~say ~releases:job.releases tag m.kind in
+        release_xz := Some xz;
         let bytes = try In_channel.with_open_bin xz Xz.size with Xz.Bad e -> bad "%s: %s" xz e in
         let s = (bytes + 511) / 512 in
         if s > t.sectors then bad "%s: %d MB, the image %d MB" t.name (t.sectors / 2048) (mb_of_bytes bytes);
@@ -363,11 +456,61 @@ let run ~say job =
             finish ()), s)
       | _ -> bad "no source" in
     Disks.stop_services ~say t.name;
-    write_image ~say t.name sectors produce;
+    if install then begin
+      (* the source's FAT volume, as Install takes it: its boot sector, its
+         sectors by their numbers in it (from self: its clusters first, its
+         FATs last, as for a stick) *)
+      let bs, produce_volume = match job.source, src_sectors with
+        | Self, Some (_, boot) ->
+          let src = Disks.connect boot in
+          let base, total = match Disks.fat_volume src with Some v -> v | None -> bad "%s: no FAT volume" boot in
+          let bs = Block.read src base 1 in
+          let fat_end = min total (Disks.u16 bs 14 + Disks.u8 bs 16 * Disks.u32 bs 36) in
+          let chunks a b = List.init ((b - a + piece - 1) / piece) (fun k -> (a + k * piece, min piece (b - a - k * piece))) in
+          (bs, fun emit ->
+              List.iter (fun (v, k) -> emit v (try Block.read src (base + v) k with Failure e -> bad "%s: %s" boot e))
+                (chunks fat_end total @ chunks 0 fat_end))
+        | Image f, _ ->
+          let s0 = In_channel.with_open_bin f (fun ic -> really_input_string ic 512) in
+          let base = image_base s0 in
+          let bs = In_channel.with_open_bin f (fun ic -> In_channel.seek ic (Int64.of_int (base * 512)); really_input_string ic 512) in
+          (bs, fun emit ->
+              In_channel.with_open_bin f (fun ic ->
+                  In_channel.seek ic (Int64.of_int (base * 512));
+                  let b = Bytes.create (piece * 512) in
+                  let rec go v = match In_channel.really_input ic b 0 (piece * 512) with
+                    | Some () -> emit v (Bytes.to_string b); go (v + piece)
+                    | None ->
+                      (* the end: what is there, in whole sectors *)
+                      let rest = In_channel.input ic b 0 (piece * 512) in
+                      if rest > 0 then emit v (Bytes.sub_string b 0 (rest / 512 * 512)) in
+                  go 0))
+        | Release _, _ ->
+          (* produce: the stick's image, in pieces: the volume's from them *)
+          let head = match !release_xz with
+            | Some xz -> (try xz_head xz (4 lsl 20) with Xz.Bad e -> bad "%s: %s: damaged, or not xz's" xz e)
+            | None -> bad "no release" in
+          let base = image_base (String.sub head 0 512) in
+          if String.length head < (base + 1) * 512 then bad "the release's image is shorter than its first partition";
+          (String.sub head (base * 512) 512, fun emit ->
+              produce (fun i data ->
+                  let first = i * piece and k = String.length data / 512 in
+                  if first + k > base then begin
+                    let skip = max 0 (base - first) in
+                    emit (first + skip - base) (String.sub data (skip * 512) ((k - skip) * 512))
+                  end))
+        | _ -> bad "no source" in
+      let total = try Install.size_for (Disks.connect t.name) ~mb:install_mb bs with Install.Bad e -> bad "%s" e in
+      ignore (try Install.run ~say ~dev:t.name ~bs ~total produce_volume with Install.Bad e -> bad "%s" e)
+    end else
+      write_image ~say t.name sectors
+        (match job.source, src_sectors with
+         | Self, Some (_, boot) -> (fun put -> produce (renew_serial ?base:(Disks.fat_base (Disks.connect boot)) put))
+         | _ -> (fun put -> produce (renew_serial put)));
     let at = try Disks.mount_fat ~say t.name with Disks.Bad e -> bad "%s" e in
     if not (Sys.file_exists (Filename.concat at "etc")) then
       bad "%s: no MyNOS disk on its FAT volume (an ext2 one: not from MyNOS yet)" t.name;
-    if job.source = Self then clean ~say at;
+    if job.source = Self then clean ~keep:p.keep ~say at;
     if m.kind = "raspi" && not p.ocaml_native && Sys.file_exists (Filename.concat at "local/ocaml") then begin
       rm_rf (Filename.concat at "local/ocaml");
       say "OCaml's native compiler taken off (ocaml-native no)"
@@ -396,6 +539,21 @@ let run ~say job =
         | Some f -> write_file (Filename.concat at f) text
         | None -> bad "%s: not a place on MyNOS's disk" dest) files;
     say (Printf.sprintf "the profile's settings on it: %d files" (List.length files));
+    (* the installed MyNOS writes its own disk: its driver's switch, naming
+       this disk alone (the clean-up took this machine's off) *)
+    Option.iter (fun serial ->
+        let f = Filename.concat at "etc/drivers/ahciwrite" in
+        let had = try In_channel.with_open_bin f In_channel.input_all with Sys_error _ -> "" in
+        let lines = List.map String.trim (String.split_on_char '\n' had) in
+        if not (List.mem serial lines) then
+          write_file f (had ^ (if had = "" || had.[String.length had - 1] = '\n' then "" else "\n") ^ serial ^ "\n");
+        say (Printf.sprintf "/etc/drivers/ahciwrite on it: %s, its own disk, writable by it" serial)) target_serial;
+    if install then begin
+      let cfg = try In_channel.with_open_bin (Filename.concat at "boot/grub/grub.cfg") In_channel.input_all with Sys_error _ -> "" in
+      let rec has i sub = i + String.length sub <= String.length cfg && (String.sub cfg i (String.length sub) = sub || has (i + 1) sub) in
+      if not (has 0 "disk=$mynos_disk") then
+        say "note: its GRUB does not say which disk it started (a stick made before 2026-12-29): with a stick of MyNOS beside it, the machine may take the stick's system"
+    end;
     (match pkgs with
      | None -> ()
      | Some (index, chosen, archives) ->

@@ -32,6 +32,11 @@
  * MEDIATOOL_FRAME=N:FILE.ppm the Nth picture written as a PPM.
  * MEDIATOOL_THREADS=N the video decoder's threads, and the conversion's
  *   bands (mediad's: the processors, vcodec_cpus()).
+ * MEDIATOOL_CHECK=1: H.264 decoded twice at once, by a hardware decoder
+ *   (decode/1, vcodec_hw(2)) and by openh264, each picture's planes
+ *   compared (the same time's): "check: ..." lines, the pictures alike,
+ *   the largest difference, each one's time a picture (mynos-rawl: the
+ *   UVD's against software; vdectest's in the lanes).
  * For mediad's tests (tests/media) and fuzzing, on the host,
  * and in MyNOS (obj/mediatool), where its decoding is mediad's on each
  * architecture, sound card or not (tools/run-tests.sh, lane g).
@@ -121,6 +126,118 @@ static int feed_more(struct source * src, const unsigned char * file, long size,
   if (*fed >= size) source_end(src);
   if (source_held(src) > most_held) most_held = source_held(src);
   return 0;
+}
+
+/* ---- MEDIATOOL_CHECK: a hardware decoder against openh264 ---- */
+
+struct kept { long long pts; int w, h; unsigned char * yuv; };   /* (I420, unpadded) */
+
+static unsigned char * plain(const struct vpicture * p)
+{
+  int cw = (p->width + 1) / 2, ch = (p->height + 1) / 2, y;
+  unsigned char * b = malloc((size_t)p->width * p->height + 2 * (size_t)cw * ch), * o = b;
+  if (!b || p->xs != 1 || p->ys != 1) { free(b); return NULL; }
+  for (y = 0; y < p->height; y++, o += p->width) memcpy(o, p->plane[0] + (size_t)y * p->stride[0], (size_t)p->width);
+  for (y = 0; y < ch; y++, o += cw) memcpy(o, p->plane[1] + (size_t)y * p->stride[1], (size_t)cw);
+  for (y = 0; y < ch; y++, o += cw) memcpy(o, p->plane[2] + (size_t)y * p->stride[2], (size_t)cw);
+  return b;
+}
+
+static int check_video(struct media * m, struct source * src, const unsigned char * file, long size, long * fed)
+{
+  struct vdec * hw, * sw;
+  struct vpacket p;
+  struct vpicture pic;
+  const char * err = NULL;
+  struct kept q[32];
+  int qn = 0, r, i, bad = 0;
+  long long hw_us = 0, sw_us = 0, t0, hw_n = 0, sw_n = 0, same = 0, differ = 0, unmatched = 0, packets = 0;
+  int worst = 0;
+  long long worst_pts = -1;
+  char hw_name[64];
+  if (m->vcodec != VCODEC_H264) { printf("check: %s: not H.264\n", vcodec_name(m->vcodec)); return 1; }
+  vcodec_hw(2);
+  hw = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, m->vwidth, m->vheight, 1, &err);
+  vcodec_hw(0);
+  if (!hw) { printf("check: h264 %dx%d: no hardware decoder: %s\n", m->vwidth, m->vheight, err ? err : "?"); return 1; }
+  snprintf(hw_name, sizeof hw_name, "%s", vdec_name(hw));
+  if (!(sw = vdec_open(m->vcodec, m->vconfig, m->vconfig_len, m->vwidth, m->vheight, 1, &err))) {
+    printf("check: openh264: %s\n", err ? err : "?");
+    vdec_close(hw);
+    return 1;
+  }
+  for (;;) {
+    int end;
+    r = m->fmt->video(m, &p);
+    if (r == MEDIA_MORE) {
+      int f = src->ended ? 0 : feed_more(src, file, size, fed, 1 << 20);
+      if (f != 0) { bad = 1; break; }
+      continue;
+    }
+    end = r != MEDIA_OK;
+    if (end) { vdec_flush(sw); vdec_flush(hw); }
+    else {
+      packets++;
+      t0 = tool_us();
+      if (vdec_send(sw, p.data, p.len, p.pts, &err) < 0) printf("check: openh264: %s\n", err);
+      sw_us += tool_us() - t0;
+      t0 = tool_us();
+      if (vdec_send(hw, p.data, p.len, p.pts, &err) < 0) printf("check: %s: %s\n", hw_name, err);
+      hw_us += tool_us() - t0;
+    }
+    /* (openh264's pictures kept until the hardware's of the same time come) */
+    for (;;) {
+      unsigned char * b;
+      t0 = tool_us();
+      if (!vdec_receive(sw, &pic)) { sw_us += tool_us() - t0; break; }
+      sw_us += tool_us() - t0;
+      sw_n++;
+      if (qn == (int)(sizeof q / sizeof q[0])) { free(q[0].yuv); memmove(q, q + 1, (size_t)--qn * sizeof q[0]); unmatched++; }
+      if (!(b = plain(&pic))) continue;
+      q[qn].pts = pic.pts; q[qn].w = pic.width; q[qn].h = pic.height; q[qn].yuv = b;
+      qn++;
+    }
+    for (;;) {
+      unsigned char * b;
+      t0 = tool_us();
+      if (!vdec_receive(hw, &pic)) { hw_us += tool_us() - t0; break; }
+      hw_us += tool_us() - t0;
+      hw_n++;
+      b = plain(&pic);
+      for (i = 0; i < qn && q[i].pts != pic.pts; i++) ;
+      if (!b || i == qn) { free(b); unmatched++; continue; }
+      if (q[i].w != pic.width || q[i].h != pic.height) differ++;
+      else {
+        size_t k, n = (size_t)pic.width * pic.height + 2 * (size_t)((pic.width + 1) / 2) * ((pic.height + 1) / 2);
+        int most = 0;
+        for (k = 0; k < n; k++) {
+          int dd = b[k] > q[i].yuv[k] ? b[k] - q[i].yuv[k] : q[i].yuv[k] - b[k];
+          if (dd > most) most = dd;
+        }
+        if (most == 0) same++;
+        else {
+          if (!differ) printf("check: the first picture that differs: %lld ms, by up to %d\n", pic.pts / 1000, most);
+          differ++;
+          if (most > worst) { worst = most; worst_pts = pic.pts; }
+        }
+      }
+      free(b);
+      /* (that one, and openh264's before it, done with) */
+      for (; i >= 0; i--) { free(q[0].yuv); memmove(q, q + 1, (size_t)--qn * sizeof q[0]); }
+    }
+    if (end) break;
+  }
+  printf("check: h264 %dx%d: %lld packets; %s: %lld pictures, openh264: %lld; %lld the same, %lld differ%s",
+         m->vwidth, m->vheight, packets, hw_name, hw_n, sw_n, same, differ, unmatched ? "" : "\n");
+  if (unmatched) printf(", %lld without the other's\n", unmatched);
+  if (worst) printf("check: the largest difference %d, at %lld ms\n", worst, worst_pts / 1000);
+  printf("check: time a picture: %s %.2f ms, openh264 %.2f ms (by the end: %s)\n", hw_name,
+         hw_n ? hw_us / 1000.0 / (double)hw_n : 0.0, sw_n ? sw_us / 1000.0 / (double)sw_n : 0.0, vdec_name(hw));
+  if (same == hw_n && hw_n == sw_n && hw_n > 0) printf("check: all %lld pictures the same as openh264's\n", hw_n);
+  for (i = 0; i < qn; i++) free(q[i].yuv);
+  vdec_close(hw);
+  vdec_close(sw);
+  return bad || differ || unmatched || hw_n != sw_n;
 }
 
 /* the media's video decoded (all its bytes fed by then, or fed here):
@@ -416,7 +533,9 @@ int main(int argc, char ** argv)
   /* MEDIATOOL_HELD set: the most bytes held (a long media's window) */
   if (getenv("MEDIATOOL_HELD")) printf("held: at most %zu MB\n", (most > most_held ? most : most_held) >> 20);
   if (out) { wav_header(out, m.rate, bytes); fclose(out); }
-  if (m.opened && m.vcodec && m.fmt->video && video(&m, &src, file, size, &fed)) r = MEDIA_ERROR;
+  if (m.opened && m.vcodec && m.fmt->video &&
+      (getenv("MEDIATOOL_CHECK") ? check_video(&m, &src, file, size, &fed) : video(&m, &src, file, size, &fed)))
+    r = MEDIA_ERROR;
   /* its tags, if it has some (Orpheus 2) */
   if (m.tag[0] || m.tag[1] || m.tag[2])
     printf("tags: %s: %s / %s / %s\n", m.fmt ? m.fmt->name : "-", m.tag[0] ? m.tag[0] : "-", m.tag[1] ? m.tag[1] : "-", m.tag[2] ? m.tag[2] : "-");

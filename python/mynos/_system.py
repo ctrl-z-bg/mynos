@@ -48,12 +48,23 @@ def shape_text(s):
     return "object"           # (var: the recursive type)
 
 
+class _Type(str):
+    """A type as a signature shows it: its text, not its repr in quotes
+    (add(text: str) -> int, not add(text: 'str') -> 'int')."""
+    __slots__ = ()
+
+    def __repr__(self):
+        return str(self)
+
+
 def parts_of(args):
     """A request's arguments: [(python name, shape to write)]."""
     if args == _wire.UNIT:
         return []
     if args[0] == "tuple":
-        parts = args[1]
+        # (named all the way down, through the unnamed tuples between:
+        # each leaf a parameter, written in the same order, the same bytes)
+        parts = _wire.flat(args) or args[1]
     else:
         parts = [args]
     raw = [p[1] if p[0] == "named" else "arg%d" % i for i, p in enumerate(parts)]
@@ -77,8 +88,8 @@ class Request:
             import inspect
             P = inspect.Parameter
             self._sig = inspect.Signature(
-                [P(n, P.POSITIONAL_OR_KEYWORD, annotation=shape_text(s)) for n, s in self.parts],
-                return_annotation=shape_text(self.reply))
+                [P(n, P.POSITIONAL_OR_KEYWORD, annotation=_Type(shape_text(s))) for n, s in self.parts],
+                return_annotation=_Type(shape_text(self.reply)))
         return self._sig
 
     def bind(self, a, k):
@@ -267,15 +278,56 @@ class System:
         """The services' names (and who registered each)."""
         return self.transport.services()
 
-    def serve(self, name, obj, protocol=None, open=False, to=None, workers=None):
+    def serve(self, name, obj, protocol=None, open=False, to=None, workers=None, channels=None):
         """Offer obj's public methods as the service name (mynos._serve);
-        workers: the requests served at once (16), the others waiting."""
+        workers: the requests served at once (16), the others waiting;
+        channels: the channels open at once (256), past it the one idle
+        longest closed."""
         from ._serve import WORKERS, Served
         if to is not None:
-            raise Error("serve(to=...): from another machine, step 2 (mynos-r0g0.2)")
-        s = Served(self.transport, name, obj, protocol=protocol, open=open, workers=workers or WORKERS)
+            from ._ssh import ServedThere
+            s = ServedThere(name, obj, to, protocol=protocol, workers=workers)
+            self._served.append(s)
+            return s
+        from ._serve import CHANNELS
+        s = Served(self.transport, name, obj, protocol=protocol, open=open, workers=workers or WORKERS,
+                   channels=channels or CHANNELS)
         self._served.append(s)
         return s
+
+    def window(self, title, width, height, resizable=False):
+        """A window of this machine's graphical session (mynos._window)."""
+        from ._window import Window
+        return Window(self, title, width, height, resizable=resizable)
+
+    def clipboard(self, text=None):
+        """The clipboard's text; given text, copied."""
+        from ._window import clipboard
+        return clipboard(self, text)
+
+    @property
+    def ai(self):
+        """The machine's language models, its agents' tools, a person's yes (mynos._ai)."""
+        from ._ai import AI
+        return AI(self)
+
+    @property
+    def media(self):
+        """The machine's sound and pictures (mynos._media)."""
+        from ._media import Media
+        return Media(self)
+
+    @property
+    def system(self):
+        """The machine's processes, services, users and log (mynos._admin)."""
+        from ._admin import Machine
+        return Machine(self)
+
+    def trace(self, seconds=None):
+        """A recording of this machine (mynos.trace's): the kernel's here,
+        another machine's traced (its service "trace") through mynos.connect."""
+        from ._trace import Recorder
+        return Recorder(self, seconds)
 
     def close(self):
         for s in self._served:

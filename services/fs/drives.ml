@@ -19,31 +19,80 @@ let first_partition s0 types =
   if u16 s0 510 <> 0xAA55 then None
   else Option.map (fun i -> 446 + 16 * i + 8) (List.find_opt (fun i -> List.mem (u8 s0 (446 + 16 * i + 4)) types) [ 0; 1; 2; 3 ])
 
-(* a FAT volume on it: the whole disk, or a FAT partition of its MBR (a
-   laptop's own disk, NTFS, before the USB stick in the list: the Samsung
-   N510's, mynos-gx3x.11) *)
-let has_fat d =
+let is_bpb b = u16 b 11 = 512 && List.mem (u8 b 13) [1; 2; 4; 8; 16; 32; 64; 128] && (u8 b 16 = 1 || u8 b 16 = 2)
+
+(* a GPT's FAT partition (mynos-85gq: a machine's own disk as the imager
+   installs MyNOS on it, its EFI system partition): the protective MBR's
+   0xEE, the primary header at sector 1, the first entry that is an EFI
+   system partition or Microsoft's basic data and holds a FAT boot sector.
+   (Sector numbers below 2^30 on an i386: disks of 512 GB) *)
+let esp_type = "\x28\x73\x2A\xC1\x1F\xF8\xD2\x11\xBA\x4B\x00\xA0\xC9\x3E\xC9\x3B"
+let data_type = "\xA2\xA0\xD0\xEB\xE5\xB9\x33\x44\x87\xC0\x68\xB6\xB7\x26\x99\xC7"
+
+let gpt_fat d s0 =
+  if first_partition s0 [ 0xEE ] = None then None
+  else
+    let h = Bytes.of_string (Block.read d 1 1) in
+    if Bytes.sub_string h 0 8 <> "EFI PART" then None
+    else
+      let at = u32 h 72 and n = min (u32 h 80) 128 and size = u32 h 84 in
+      if size < 128 || size > 512 || 512 mod size <> 0 || at < 2 then None
+      else
+        let per = 512 / size in
+        let entries = Bytes.of_string (Block.read d at ((n + per - 1) / per)) in
+        let rec find i =
+          if i >= n then None
+          else
+            let e = i * size in
+            let t = Bytes.sub_string entries e 16 in
+            let first = u32 entries (e + 32) in
+            if (t = esp_type || t = data_type) && first > 0
+               && (try is_bpb (Bytes.of_string (Block.read d first 1)) with _ -> false) then Some first
+            else find (i + 1) in
+        find 0
+
+(* where the disk's FAT volume starts: the whole disk (0), its MBR's first
+   FAT partition, or (~gpt, the default) its GPT's *)
+let fat_start ?(gpt = true) d =
   match Bytes.of_string (Block.read d 0 1) with
   | s0 ->
-    (u16 s0 11 = 512 && List.mem (u8 s0 13) [1; 2; 4; 8; 16; 32; 64; 128]
-     && (u8 s0 16 = 1 || u8 s0 16 = 2))
-    || first_partition s0 fat_types <> None
-  | exception _ -> false
+    if is_bpb s0 then Some 0
+    else (match first_partition s0 fat_types with
+        | Some e -> Some (u32 s0 e)
+        | None -> if gpt then (try gpt_fat d s0 with _ -> None) else None)
+  | exception _ -> None
+
+(* a FAT volume on it: the whole disk, or a FAT partition of its MBR (a
+   laptop's own disk, NTFS, before the USB stick in the list: the Samsung
+   N510's, mynos-gx3x.11), or of its GPT (not with ~gpt:false: a laptop's
+   own EFI system partition is never taken for MyNOS's at the last try,
+   mynos-gqdz) *)
+let has_fat ?gpt d = fat_start ?gpt d <> None
+
+(* the boot sector of the disk's FAT volume *)
+let fat_boot d =
+  match fat_start d with
+  | Some at -> (try Some (Bytes.of_string (Block.read d at 1)) with _ -> None)
+  | None -> None
 
 (* the label of the disk's FAT volume (the whole disk's, or its first FAT
    partition's): MyNOS's disks say MYNOS (tools/make-usb-pc.sh,
    make-sd-raspi.sh, grow-disk.sh, the tests' images) *)
 let fat_label d =
-  try
-    let s0 = Bytes.of_string (Block.read d 0 1) in
-    let whole = u16 s0 11 = 512 && (u8 s0 16 = 1 || u8 s0 16 = 2) in
-    let at = if whole then 0 else match first_partition s0 fat_types with Some e -> u32 s0 e | None -> -1 in
-    if at < 0 then ""
-    else
-      let b = Bytes.of_string (Block.read d at 1) in
-      let fat32 = u16 b 22 = 0 in            (* (sectors per FAT 0: FAT32's place) *)
-      String.trim (Bytes.sub_string b (if fat32 then 71 else 43) 11)
-  with _ -> ""
+  match fat_boot d with
+  | Some b ->
+    let fat32 = u16 b 22 = 0 in            (* (sectors per FAT 0: FAT32's place) *)
+    String.trim (Bytes.sub_string b (if fat32 then 71 else 43) 11)
+  | None -> ""
+
+(* its volume's serial number as GRUB's probe --fs-uuid says it, 1a2b-3c4d
+   (the boot's disk=, below) *)
+let volume_id d =
+  match fat_boot d with
+  | Some b ->
+    let o = if u16 b 22 = 0 then 67 else 39 in
+    Printf.sprintf "%02x%02x-%02x%02x" (u8 b (o + 3)) (u8 b (o + 2)) (u8 b (o + 1)) (u8 b o)
+  | None -> ""
 
 (* its ext2 file system that ext2fs knows (services/ext2: its magic number, no
    "incompat" feature but the one it has), on the whole drive or on its first
@@ -98,14 +147,48 @@ let rec labelled ?(any = false) tries =
   match List.find_map ours named with
   | Some x -> Some x
   | None ->
-    match List.find_opt (fun (_, d) -> has_fat d) named with
+    match List.find_opt (fun (_, d) -> has_fat ~gpt:false d) named with
     | Some (s, d) when any || not (usb_may_come ()) -> Some (Fat, s, d)
     | _ -> if tries > 0 then (Mynos.sleep 0.1; labelled ~any (tries - 1)) else None
+
+(* the boot's disk (mynos-85gq): GRUB says which volume it started from
+   (grub.cfg's disk=, its probe --fs-uuid: init gives it to the programs it
+   starts as MYNOS_DISK), so that a machine with two MyNOS disks, a stick
+   and its own disk where the imager installed MyNOS, takes the one it
+   started from. The device whose FAT volume has that serial, among the
+   disks and a PC's SATA disk (ahci0: only so, never by its label alone),
+   that holds MyNOS: its FAT volume labelled MYNOS, or an ext2 MYNOS beside
+   a FAT BOOT one *)
+let wanted () =
+  match Sys.getenv_opt "MYNOS_DISK" with
+  | Some v when String.length v = 9 && v.[4] = '-' -> Some (String.lowercase_ascii v)
+  | _ -> None
+
+let rec booted id tries =
+  (* (a serial is not unique: mformat gives the same to two volumes made
+     alike, a disk may be a clone; only one of MyNOS's is taken) *)
+  let ours (s, d) =
+    if volume_id d <> id then None
+    else if fat_label d = "MYNOS" then Some (Fat, s, d)
+    else if ext2_label d = Some "MYNOS" then Some (Ext2, s, d) else None in
+  match List.find_map ours (connected (disks @ [ "ahci0" ])) with
+  | Some x -> Some x
+  | None -> if tries > 0 then (Mynos.sleep 0.1; booted id (tries - 1)) else None
 
 (* no block service after 10 s, 30 s if there is USB (a drive's medium is
    found a few seconds after usbd starts, later for a card reader's slots):
    no disk (ata found none, or is not there) *)
 let system () =
+  match (match wanted () with
+      | Some id ->
+        (match booted id (if usb_may_come () then 300 else 100) with
+         | Some x -> Some x
+         | None ->
+           Mynos.log (Printf.sprintf "fatfs: the disk the boot names (its volume %s) is not here: the first MYNOS one\n" id);
+           None)
+      | None -> None) with
+  | Some x -> Some x
+  | None ->
   match labelled 100 with
   | Some x -> Some x
   | None ->
@@ -135,7 +218,17 @@ let mount ~say at service ~ro =
    two seconds too: gone (umsd: "the drive was removed"), it unmounts it and
    ends; another is started when it is back. *)
 
-let others = [ "usb0"; "usb1"; "usb2"; "usb3"; "sd1" ]
+let others = [ "usb0"; "usb1"; "usb2"; "usb3"; "sd1"; "ahci0" ]
+
+(* what is started for a drive: a FAT volume's fatfs, an ext2 one's ext2fs.
+   A PC's SATA disk (ahci0) only when it holds MyNOS (the imager's install,
+   its FAT volume labelled MYNOS), read only (fatfs.byte ahci0 ro): a stick
+   reads the installed system's files (a hardware round's), never writes
+   them; a laptop's own system (Windows', Linux's) is left alone *)
+let program_for s d =
+  if s = "ahci0" then (if has_fat d && fat_label d = "MYNOS" then Some ("fatfs", "FAT", [ "ro" ]) else None)
+  else if has_fat d then Some ("fatfs", "FAT", [])
+  else if ext2_label d <> None then Some ("ext2fs", "ext2", []) else None
 
 let watch ~say ~taken =
   let started = Hashtbl.create 4 in
@@ -146,14 +239,15 @@ let watch ~say ~taken =
            && (match Hashtbl.find_opt started s with
                | Some t -> Mynos.uptime () -. t > 30. | None -> true) then
           match (match Block.connect ~service:s () with
-              | d -> if has_fat d then Some ("fatfs", "FAT") else if ext2_label d <> None then Some ("ext2fs", "ext2") else None
+              | d -> program_for s d
               | exception _ -> None) with        (* (gone: umsd's own error, not Mynos.Error) *)
           | None -> ()
-          | Some (program, kind) ->
+          | Some (program, kind, args) ->
             Hashtbl.replace started s (Mynos.uptime ());
             let name = (if kind = "FAT" then "fatfs-" else "ext2-") ^ s in
-            match Mynos.spawn "ocamlrun" [| "ocamlrun"; "/sbin/" ^ program ^ ".byte"; s |] with
-            | pid -> say (Printf.sprintf "%s, %s %s volume: %s (pid %d) at /mnt/%s" s
-                            (if kind = "FAT" then "a" else "an") kind name pid s)
+            match Mynos.spawn "ocamlrun" (Array.of_list ([ "ocamlrun"; "/sbin/" ^ program ^ ".byte"; s ] @ args)) with
+            | pid -> say (Printf.sprintf "%s, %s %s volume: %s (pid %d) at /mnt/%s%s" s
+                            (if kind = "FAT" then "a" else "an") kind name pid s
+                            (if args = [ "ro" ] then ", read only" else ""))
             | exception Mynos.Error (_, c) -> say (s ^ ": not started: " ^ Mynos.error_name c)) others
   done

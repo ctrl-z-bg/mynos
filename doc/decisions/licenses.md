@@ -39,7 +39,7 @@ potrebbe essere MIT."
    microkernel almost everything is a service's message, so the note
    names IPC, not only system calls.
 2. **The libraries that go inside programs** (`mynos-lib/`,
-   `mynos-runtime/`, `graphics/`): **LGPL-2.1 with OCaml's static
+   `mynos-runtime/`, `graphics/`, `python/mynos/`, 2026-12-28): **LGPL-2.1 with OCaml's static
    linking exception** (SPDX: `LGPL-2.1-only WITH
    OCaml-LGPL-linking-exception`), `mynos-lib/COPYING.LIB`. Plain LGPL
    asks a program linked statically to be relinkable (its clause 6),
@@ -79,7 +79,11 @@ potrebbe essere MIT."
   linux/): written again it would have been a second, untried copy of
   the code the card runs under on Linux, so brcmsd as built is GPL-2.0
   (COPYING says so; accepted by the owner, 2026-12-28: "GPL v2 only is
-  fine"); the rest of the system is unchanged.
+  fine"); the rest of the system is unchanged. gpud's Radeon files
+  (services/gpud: mynos-rawl.1) port Linux's radeon and Mesa's r600 code,
+  both MIT, their notices kept (radeon_regs.h, radeon_shaders.c); AMD's
+  microcode travels only on the stick, beside its LICENSE.radeon
+  (doc/decisions/gpu.md).
 - Each spec's `LICENSE`, in the index and in `pkg info`. An archive
   without a `LICENSE` file gets its licence's text (`tools/pkg-build.sh`).
 - A release's `licenses/` (`tools/make-release.sh`).

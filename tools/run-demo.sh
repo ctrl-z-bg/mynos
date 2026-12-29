@@ -61,8 +61,10 @@ if [ "${ARCH:-i386}" = aarch64 ]; then
     fi
     [ -d "$root/build/aarch64/tree/tools" ] && cd "$root/build/aarch64/tree" && exec tools/run-demo.sh "$@"
     # AArch64 (doc/decisions/aarch64.md): no text screen: the console on
-    # this terminal; no Sound Blaster; the host's processor is not ARM
-    export SERIAL=${SERIAL-1} SOUND= KVM=
+    # this terminal; no Sound Blaster. On a Mac HVF is used (run-qemu.sh);
+    # elsewhere a PC host cannot run it with KVM.
+    export SERIAL=${SERIAL-1} SOUND=
+    [ "$(uname -s)" = Darwin ] || KVM=
     # (QEMU's Raspberry Pis, MACHINE=raspi3b or raspi4b: no network yet)
     case ${MACHINE:-virt} in raspi*) export NET= ;; esac
 fi
@@ -156,10 +158,29 @@ fi
 if [ "${SOUND:-}" = pipewire ] && [ "${ARCH:-i386}" = x86_64 ] && [ -n "$VIRTIO" ]; then MIC=${MIC-1}; fi
 if [ "${MIC:-}" = 0 ]; then MIC=; fi
 export MIC="${MIC:-}"
-# KVM: the host's processor, if /dev/kvm is there and ours
-if [ -z "${KVM+set}" ]; then
+# acceleration: KVM (Linux), or HVF (macOS): the host's processor
+hvf_qemu=
+case "${ARCH:-i386}" in
+    aarch64) hvf_qemu=qemu-system-aarch64 ;;
+    x86_64) hvf_qemu=qemu-system-x86_64 ;;
+esac
+hvf_ok() {
+    [ -n "$hvf_qemu" ] && [ "$(uname -s)" = Darwin ] || return 1
+    case "$(uname -m):${ARCH:-i386}" in
+        arm64:aarch64|aarch64:aarch64|x86_64:x86_64) ;;
+        *) return 1 ;;
+    esac
+    case " ${MACHINE:-virt} " in *" raspi"*) return 1 ;; esac
+    command -v "$hvf_qemu" >/dev/null 2>&1 || return 1
+    "$hvf_qemu" -accel help 2>/dev/null | grep -qx hvf
+}
+if [ -z "${KVM+set}" ] && [ -z "${HVF+set}" ]; then
     if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
         export KVM=1; echo "run-demo.sh: KVM on (KVM= to emulate the processor)" >&2
+    elif hvf_ok; then
+        export HVF=1; echo "run-demo.sh: HVF on (HVF= to emulate the processor)" >&2
+    elif [ "$(uname -s)" = Darwin ]; then
+        echo "run-demo.sh: no HVF to use: the processor is emulated (slower)" >&2
     else
         echo "run-demo.sh: no /dev/kvm to use: the processor is emulated (slower)" >&2
     fi

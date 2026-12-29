@@ -68,6 +68,8 @@ class Channel:
 
 
 class Listener:
+    over = False       # nobody will come any more, though who serves has not closed it (an offer refused)
+
     def accept(self) -> "tuple[Channel, Caller]":
         """The next client's channel, and who it is."""
         raise NotImplementedError

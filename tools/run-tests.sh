@@ -268,10 +268,16 @@ if [ -d tmp/packages/packages ] && command -v ssh >/dev/null; then
     USERS_PORT=47450 timeout $((280 * slow)) python3 tests/ipc/link.py > "$tmp/ipclink" 2>&1 & t1=$!
     # (and by the Python library, from Linux: python/mynos/_ssh.py)
     USERS_PORT=47460 timeout $((280 * slow)) python3 tests/ipc/pylink.py > "$tmp/pylink" 2>&1 & t2=$!
-    wait $t1 $t2 || true
-    cat "$tmp/ipclink" "$tmp/pylink" >> "$part"
-    if python3 python/tests/test_link.py > "$tmp/testlink" 2>&1; then echo "pylink: the link's rules: ok" >> "$part"
-    else { echo "pylink: the link's rules: FAIL"; tail -20 "$tmp/testlink"; } >> "$part"; fi
+    # (and Linux's services offered to MyNOS)
+    USERS_PORT=47470 timeout $((400 * slow)) python3 tests/ipc/pyoffer.py > "$tmp/pyoffer" 2>&1 & t3=$!
+    # (two MyNOS that pair, as two persons do)
+    USERS_PORT=47480 timeout $((300 * slow)) python3 tests/ipc/pairing.py > "$tmp/pairing" 2>&1 & t4=$!
+    wait $t1 $t2 $t3 $t4 || true
+    cat "$tmp/ipclink" "$tmp/pylink" "$tmp/pyoffer" "$tmp/pairing" >> "$part"
+    for t in link core pair; do                    # (their rules, with no MyNOS)
+        if python3 python/tests/test_$t.py > "$tmp/test$t" 2>&1; then echo "pylink: test_$t: ok" >> "$part"
+        else { echo "pylink: test_$t: FAIL"; tail -20 "$tmp/test$t"; } >> "$part"; fi
+    done
 else echo "ipclink: NOT RUN: no packages built, or no ssh" >> "$part"; fi
 }
 
@@ -294,17 +300,31 @@ sec_pymynos() {
 # served and called from another process, the times. x86-64; without the
 # release's archives, skipped, said
 echo >> "$part"
+if cmp -s mynos-lib/COPYING.LIB python/LICENSE; then
+    echo "pymynos: ok    python/LICENSE is mynos-lib/COPYING.LIB, the same bytes" >> "$part"
+else
+    echo "pymynos: FAIL  python/LICENSE is mynos-lib/COPYING.LIB, the same bytes (cp mynos-lib/COPYING.LIB python/LICENSE)" >> "$part"
+fi
 if (cd python && timeout 300 python3 -m unittest -q tests.test_core > "$tmp/pyunit" 2>&1); then
     echo "pymynos: ok    the library's own tests ($(grep -a '^Ran' "$tmp/pyunit"))" >> "$part"
 else
     echo "pymynos: FAIL  the library's own tests: $(grep -a -m3 '^FAIL:\|^ERROR:' "$tmp/pyunit" | tr '\n' ' ')" >> "$part"
 fi
-USERS_PORT=47470 SLOW=$slow timeout $((1800 * slow)) python3 tests/pymynos/run.py > "$tmp/pymynos.out" 2>&1 || true
+# (on MyNOS with KVM only: the x86-64's round on the ext2 disk is emulated on purpose)
+if [ -w /dev/kvm ]; then
+    USERS_PORT=47470 SLOW=$slow timeout $((1800 * slow)) python3 tests/pymynos/run.py > "$tmp/pymynos.out" 2>&1 || true
+else echo "pymynos: skipped: on MyNOS, no KVM here" > "$tmp/pymynos.out"; fi
 grep -a "^pymynos: \|^  " "$tmp/pymynos.out" >> "$part" || true
 grep -aq "^pymynos: done\|^pymynos: skipped" "$tmp/pymynos.out" || echo "pymynos: done, 1 failed (cut off: $(tail -1 "$tmp/pymynos.out"))" >> "$part"
 # (a caller from another machine, through a user's child of ipcd: two machines)
 if ! grep -aq "^pymynos: skipped" "$tmp/pymynos.out"; then
+    # (and the guide, doc/guides/python.md: its blocks run as they are on the page; beside it, a machine of its own)
+    USERS_PORT=47474 SLOW=$slow timeout $((600 * slow)) python3 tests/guides/python.py > "$tmp/pyguide.out" 2>&1 &
+    pyguide=$!
     USERS_PORT=47472 SLOW=$slow timeout $((900 * slow)) python3 tests/pymynos/bridge.py > "$tmp/pybridge.out" 2>&1 || true
+    wait $pyguide || true
+    grep -a "^guide: " "$tmp/pyguide.out" >> "$part" || true
+    grep -aq "^guide: python.md: done" "$tmp/pyguide.out" || echo "guide: python.md: done, 1 failed (cut off: $(tail -1 "$tmp/pyguide.out"))" >> "$part"
     grep -a "^pymynos: bridge: " "$tmp/pybridge.out" >> "$part" || true
     grep -aq "^pymynos: bridge: done" "$tmp/pybridge.out" || echo "pymynos: bridge: done, 1 failed (cut off: $(tail -1 "$tmp/pybridge.out"))" >> "$part"
 fi
@@ -589,11 +609,14 @@ fi
 sec_posix() {
 # POSIX in libmynos (mynos-otuj.2): init.byte from the RAM disk starts
 # mountd, tmpfs and fatfs, then runs tests/posix/posix on /tmp and on a
-# FAT disk, which fsck.fat must then find consistent
+# FAT disk, which fsck.fat must then find consistent. 300 s: the boot takes
+# 128 s alone without KVM, 181 s in the whole suite (load 53 on 16
+# processors, 2026-12-29), where 180 s cut /home/user's run short; the loop
+# below ends at "ended with", so a boot that passes waits no longer
 if [ -f tests/posix/ramdisk.dsk ]; then
     : > "$tmp/logpx"
     cp tests/fat/fat16.img tests/posix/run-disk.img
-    DISK=tests/posix/run-disk.img MEM=128 timeout $((180 * slow)) tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/posix/run-disk.img MEM=128 timeout $((300 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/posix/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logpx" &
@@ -2417,7 +2440,10 @@ assert len(m10) >= 2 and m10[0][1] <= 2 and m10[1][0] - m10[0][0] > 600, \
 # text is indented by its depth)
 # (at the row's upper edge: across its letters a long call left 599 of blue)
 assert any(sum(1 for x in range(90, 990) if px(g9, x, y) == 0x2D6CA2) > 800 for y in range(226, 520, 22)), "a call selected in the list"
-assert sum(1 for x in range(98, 900) if px(g9, x, 606) == 0x1A2228) > 20, "its details"
+# (the second line, the reply, is dark there; grey in the help shown with no call
+# selected. Not the title's row: a call of few letters left under 20 of it)
+def dark(img): return sum(1 for x in range(98, 900) for y in range(619, 636) if px(img, x, y) >> 16 < 0x48)
+assert dark(g9) > 20 and dark(g8) == 0, "its details"
 # the System window (content at 20,64): its layers, live
 def count(img, colour, x0, y0, x1, y1, step=2):
     return sum(1 for x in range(x0, x1, step) for y in range(y0, y1, step) if px(img, x, y) == colour)
@@ -2962,17 +2988,19 @@ if [ -f system/ramdisk.dsk ] && [ -n "$nt" ] && [ -f tests/ipc/ipctest.byte ] \
     # is busy may be lost: "ipc trust" without its " a" only listed the
     # machines, B never trusted A, and every later step waited out its
     # limit, 40 minutes and more, mynos-bi6o)
-    trust_on() {
+    # Both ask before either sees the code (mynos-cog0); B says yes, A only later
+    ask_on() {
         for try in 1 2; do
-            tk "$1" "/home/user/nettools.byte ipc trust $2\\n"; upto "$1" 60 'The same \(yes/no\)'
-            seen "$1" 'The same \(yes/no\)' && break
+            tk "$1" "/home/user/nettools.byte ipc trust $2\\n"; upto "$1" 30 "^Waiting for $2,"
+            seen "$1" "^Waiting for $2," && break
         done
-        tk "$1" 'yes\n'; upto "$1" 20 "^$2 trusted"
     }
-    trust_on b a
+    ask_on b a; upto a 30 'b .*asks to pair'; ask_on a b
+    for m in a b; do upto $m 60 'The same \(yes/no\)'; done
+    tk b 'yes\n'; upto b 20 '^a trusted'
     tk b '/home/user/nettools.byte ipc import a '$fs' tmpfs\n'; upto b 30 '^a/tmpfs$'
     tk b '/home/user/ipctest.byte a untrusted\n'; upto b 120 'ipctest: (ok|FAIL) refused'
-    trust_on a b
+    tk a 'yes\n'; upto a 20 '^b trusted'
     ca=$(tr -d '\r' < "$tmp/logipc-a" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     cb=$(tr -d '\r' < "$tmp/logipc-b" | grep -ao 'code: [0-9]* [0-9]*' | tail -1)
     [ -n "$ca" ] && [ "$ca" = "$cb" ] && echo "ipcpair: ok the same code on both" >> "$part"
@@ -3434,7 +3462,7 @@ w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2
         # what starts at boot (doc/decisions/service-management.md): iwmd
         # off, the last of init.rc's
         printf 'off iwmd\n' > "tests/fat/run-services$p7"
-        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/etc/secrets/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/home/user/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $img tests/stdio/stdio ::/home/user/stdio-test && mcopy -i $img tests/sound/ringtest ::/home/user/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/home/user/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/home/user/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/home/user/a880.wav && mmd -i $img ::/home/user/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/home/user/media/ && mcopy -i $img services/media/obj/mediatool ::/home/user/mediatool && mcopy -i $img services/media/obj/watest ::/home/user/watest && mcopy -i $img services/media/obj/vtest ::/home/user/vtest && mmd -i $img ::/var/www && mcopy -i $img tests/greeter/greeter.byte ::/var/www/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/var/www/llm.env && mcopy -i $img tests/fat/run-approvals$p7.key ::/etc/secrets/approvals.key && mcopy -i $img tests/fat/run-ntp$p7 ::/etc/ntp && mcopy -i $img tests/fat/run-services$p7 ::/etc/services"
+        tools/in-container.sh dev sh -c "mcopy -i $img tests/fat/run-llm$p7.env ::/etc/secrets/llm.env && mcopy -i $img tests/fat/run-utf8$p7.txt ::/home/user/utf8.txt && mcopy -i $img tests/greeter/greeter.byte ::/home/user/greeter.byte && mcopy -i $img tests/stdio/stdio ::/home/user/stdio-test && mcopy -i $img tests/sound/ringtest ::/home/user/ringtest && mcopy -i $img tests/zmachine/czech.z5 ::/home/user/czech.z5 && mcopy -i $img tests/fat/run-a440$p7.wav ::/home/user/a440.wav && mcopy -i $img tests/fat/run-a880$p7.wav ::/home/user/a880.wav && mmd -i $img ::/home/user/media && mcopy -i $img tests/media/tone-* tests/media/video-* tests/media/mse-* tests/media/tags.* ::/home/user/media/ && mcopy -i $img services/media/obj/mediatool ::/home/user/mediatool && mcopy -i $img services/media/obj/watest ::/home/user/watest && mcopy -i $img services/media/obj/vtest ::/home/user/vtest && mcopy -i $img services/media/obj/vdectest ::/home/user/vdectest && mmd -i $img ::/var/www && mcopy -i $img tests/greeter/greeter.byte ::/var/www/greeter.byte && mcopy -i $img tests/fat/run-llm$p7.env ::/var/www/llm.env && mcopy -i $img tests/fat/run-approvals$p7.key ::/etc/secrets/approvals.key && mcopy -i $img tests/fat/run-ntp$p7 ::/etc/ntp && mcopy -i $img tests/fat/run-services$p7 ::/etc/services"
         rm -f tests/fat/run-services$p7 tests/fat/run-ntp$p7 tests/fat/run-utf8$p7.txt tests/fat/run-a440$p7.wav tests/fat/run-a880$p7.wav tests/fat/run-llm$p7.env tests/fat/run-approvals$p7.key
     fi
     tools/net-peer.py llm $llm_port & llm7_pid=$!
@@ -3931,6 +3959,13 @@ s7_packages() {
     # these took more than 90, and the boot ended before ringtest's and
     # the sound's)
     shcmd "$ariadne_checks"'orpheus --check /home/user/media/video-vp9.webm; orpheus --check /home/user/media/tone-740.flac; orpheus --check /home/user/media/tags.mp3; /home/user/mediatool /home/user/media/tags.mp3; /home/user/mediatool /home/user/media/tags.ogg; /home/user/mediatool /home/user/media/tags.opus; /home/user/mediatool /home/user/media/tags.flac; /home/user/mediatool /home/user/media/tags.m4a; /home/user/mediatool /home/user/media/tags.webm; /home/user/mediatool /home/user/media/tags.wav; /home/user/mediatool /home/user/media/tone-500.mp3; /home/user/mediatool /home/user/media/tone-560.ogg; /home/user/mediatool /home/user/media/tone-620.opus; /home/user/mediatool /home/user/media/tone-740.flac; /home/user/mediatool /home/user/media/tone-800.m4a; /home/user/mediatool /home/user/media/tone-1000.webm; MEDIATOOL_LIVE=1 /home/user/mediatool /home/user/media/tone-chain.ogg; /home/user/mediatool /home/user/media/video-vp9.webm; /home/user/mediatool /home/user/media/video-vp8.webm; /home/user/mediatool /home/user/media/video-av1.webm; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/mediatool /home/user/media/mse-h264.mp4; /home/user/mediatool --mse video/webm /home/user/media/mse-vp9.webm audio/webm /home/user/media/mse-opus.webm; /home/user/mediatool --mse video/mp4 /home/user/media/mse-h264.mp4 audio/mp4 /home/user/media/mse-aac.mp4; /home/user/mediatool --mse video/mp4 /home/user/media/mse-av1.mp4 audio/mp4 /home/user/media/mse-opus.mp4; /home/user/watest; /home/user/vtest /home/user/media/video-vp9.webm; /home/user/vtest /home/user/media/video-vp9.webm 100; play check; encode -t "title=$(cat /home/user/utf8.txt)" -t artist=Euterpe -t album=Prove /home/user/a880.wav /tmp/vbr.mp3; encode -b 320 /home/user/a880.wav /tmp/cbr.mp3; /home/user/mediatool /tmp/vbr.mp3; /home/user/mediatool /tmp/cbr.mp3; encode -b 100 /home/user/a880.wav /tmp/no.mp3; ls /tmp/no.mp3; play /home/user/a440.wav; play /home/user/a880.wav; /home/user/ringtest; play -t 1320 300; play /home/user/media/tone-500.mp3; play /home/user/media/tone-560.ogg; play /home/user/media/tone-620.opus; play /home/user/media/tone-740.flac; play /home/user/media/tone-800.m4a; play /home/user/media/tone-1000.webm' 240
+    # decode/1 (mynos-rawl): a hardware decoder's protocol, served by
+    # vdectest (mediad's openh264 behind it) as no QEMU has one: mediatool's
+    # H.264 through it in I420, each picture compared with openh264's in
+    # NV12 (MEDIATOOL_CHECK), then its failure mid-stream taken over by
+    # openh264 with the packets since the key frame: an error, then no
+    # answer (2 s); each vdectest ends with its session (or in 5 s)
+    shcmd '/home/user/vdectest --once --for 30 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/vdectest --once --for 30 --nv12 & sleep 1; MEDIATOOL_CHECK=1 /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/vdectest --once --for 30 --fail-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; /home/user/vdectest --once --for 30 --hang-after 3 & sleep 1; /home/user/mediatool /home/user/media/video-h264.mp4; sleep 6' 120
     sleep 1        # (the card's last samples into the WAV before QEMU quits:
                    # under load the tone's end was cut, mynos-cea)
     waitfor "Directions: north, south" 60
@@ -4203,8 +4238,12 @@ done
 of f
 expect "ipclink: done, 0 failed"           # the bridge from outside (mynos-r0g0.2)
 expect "pylink: done, 0 failed"            # the Python library from Linux
-expect "pylink: the link's rules: ok"
-grep -aE "^(ipc|py)link: .*FAIL" "$log" 2>/dev/null | head -5 || true
+expect "pyoffer: done, 0 failed"           # Linux's services offered to MyNOS
+expect "pairing: done, 0 failed"           # two MyNOS pair (mynos-cog0)
+expect "pylink: test_pair: ok"
+expect "pylink: test_link: ok"
+expect "pylink: test_core: ok"
+grep -aE "^(ipclink|pylink|pyoffer|pairing): .*FAIL" "$log" 2>/dev/null | head -5 || true
 of l
 if [ -n "$homes_ok" ]; then echo "ok    no new /home/user in the code (tools/check-homes.sh)"
 else bad "no new /home/user in the code (tools/check-homes.sh)"; grep -a -A9 '^check-homes.sh: ' "$log" | head -10 || true; fi
@@ -4640,6 +4679,21 @@ if [ -f system/ramdisk.dsk ]; then
     expect "video: vp8 160x120: red@0ms green@250ms blue@500ms white@750ms"
     expect "video: av1 160x120: red@0ms green@250ms blue@500ms white@750ms"
     expect "video: h264 160x120: red@0ms green@250ms blue@500ms white@750ms"
+    # decode/1 (mynos-rawl), through vdectest: a session in I420, one in
+    # NV12 whose pictures are openh264's; an error mid-stream, then a
+    # silence, each taken over by openh264 with the packets since the key
+    # frame; the video's colours at their times each time (its line 4 times:
+    # mediatool's own, then through vdectest, after its error, after its
+    # silence)
+    expect "mediad: H.264 160x120 on vdectest (I420 pictures, 4 slots)"
+    expect "mediad: H.264 160x120 on vdectest (NV12 pictures, 4 slots)"
+    expect "pictures the same as openh264's"
+    expect "mediad: vdectest failed (vdectest: a failure, as asked (--fail-after)): H.264 in software from here, the packets since the key frame again"
+    expect "mediad: vdectest failed (vdectest: no answer in 2000 ms): H.264 in software from here, the packets since the key frame again"
+    n=$(grep -acF "video: h264 160x120: red@0ms green@250ms blue@500ms white@750ms" "$log" || true)
+    if [ "$n" -ge 4 ]; then echo "ok    the H.264 video's colours at their times through decode/1, its failures too ($n times)"
+    else bad "the H.264 video's colours at their times through decode/1, its failures too ($n times of 4)"; fi
+    grep -aE '^check: ' "$log" | tr -d '\r' | sed 's/^/note  /'
     # a fragmented MP4 file (MSE's kind) played as a file: through mse.c
     expect "mp4 - 1000 Hz 2 ch, duration 1166, decoded 0, tone 0 Hz"
     # Media Source Extensions (V2): each stream appended to a SourceBuffer
@@ -5125,9 +5179,11 @@ PY
     of f
     if [ "${ARCH:-i386}" = x86_64 ]; then    # the Python library (mynos-r0g0.1)
         expect "pymynos: ok    the library's own tests"
+        expect "pymynos: ok    python/LICENSE is mynos-lib/COPYING.LIB, the same bytes"
         if grep -aq "^pymynos: skipped" "$log"; then grep -a "^pymynos: skipped" "$log" | sed 's/^pymynos: skipped: /skip  pymynos: /'
         else expect "pymynos: done, 0 failed"; grep -a "^pymynos: FAIL" "$log" | head -5 || true
-             expect "pymynos: bridge: done, 0 failed"; grep -a "^pymynos: bridge: FAIL" "$log" | head -5 || true; fi
+             expect "pymynos: bridge: done, 0 failed"; grep -a "^pymynos: bridge: FAIL" "$log" | head -5 || true
+             expect "guide: python.md: done, 0 failed"; grep -a "^guide: python.md: .*FAIL" "$log" | head -5 || true; fi
     fi
     if [ "${ARCH:-i386}" = x86_64 ]; then    # SDL 3 on the surface (mynos-7wqy.46)
         if grep -aq "^sdl3: skipped" "$log"; then grep -a "^sdl3: skipped" "$log" | sed 's/^sdl3: skipped: /skip  sdl3: /'

@@ -1,5 +1,5 @@
 # fight.zt: the duel of Knossos, Theseus and the Minotaur (mynos-4zav.5),
-# shared by knossos.zt and duel.zt (use "duel"; no game line: part of
+# shared by knossos.zt and dueltrial.zt (use "duel"; no game line: part of
 # theirs). A fight in the manner of Mortal Kombat, drawn as a black-figure
 # vase: black figures on terracotta (bright red until ULA+, mynos-4zav.10),
 # the Greek key along the top, rays along the bottom; the fighters are
@@ -117,15 +117,14 @@ const FAR = 96                          # the distance he charges from (backing 
 const MFAR = 208                         # the farthest he goes (his frame on the screen)
 const MIRROR = 240                       # a leap's landing: the places u mirrored, MIRROR - u (poses.zt's M_BACKN)
 const HOLD = 12                          # steps his tell's pose is held before the blow (wise 2)
-# Theseus's knowledge (Knossos's scrolls found, 0 to 4; the duel on its
-# own: 2, the Minotaur as he was): the more, the slower his tells (their
-# frames, their last pose held) and the longer he staggers after a block
+# Theseus's knowledge: the scrolls found, 0 to 4 (set by the games; the
+# fight goes by the scrolls themselves, scroll_bits)
 var wise: u8 = 2
 # the scrolls held, a bit each (Knossos's, the owner's 2026-12-19): 0 the
 # fist's parry, 1 where he is open after it, 2 the kick's parry, 3 after
-# it; each eases its own: the parry's wind-up and window (WIDE more), the
-# stagger after; 255: none set, every blow by wise (the duel's own game)
-var scroll_bits: u8 = 255
+# it; each eases its own: the parry's window, the stagger after (set by
+# the games before the fight)
+var scroll_bits: u8 = 0
 var counter: bool = false                # Athena's teaching (Knossos's, the owner's: seven captives home): as he holds his fist's pose a low blow lands, his kick's a high one, his own broken off
 var b_tm: u8 = TIMELY                    # the blow coming: its parry's window (steps; b_share 0)
 var b_share: u8 = 0                      # or its share of his wind-up, in 16ths (Knossos's: PARRY_NO, PARRY_YES)
@@ -149,8 +148,6 @@ const DAZE = 9                           # (and Theseus's, the blow taken on his
 var daze: u8 = 0
 const TELLS: rom u8[] = [6, 7, 8, 9, 10]          # steps a frame of his wind-up
 const HOLDS: rom u8[] = [6, 9, 12, 15, 18]        # its last pose held
-const OPENS: rom u8[] = [21, 35, 45, 55, 72]      # staggering, open (the owner's, 2026-12-19: 25 and 65 at the ends, before)
-const PARRIES: rom u8[] = [12, 14, 16, 24, 32]    # a parry's window by ease (16, TIMELY, at wise 2: the duel's own; Knossos's 0 or 4, its scroll)
 # this Minotaur (Knossos: each game's, its scrolls showing it): where he is
 # open after a blocked fist (high), after a blocked kick (low)
 var open_fist: u8 = LOW
@@ -565,8 +562,8 @@ actor Beast bank 4:
             m_turn_some(2 * M_ALL, 2 * M_ALL)
             if DUEL_LOG: log "m turn"
 
-    # his wind-ups slow (their tells: 8 steps a frame, as Theseus knows
-    # him: wise; the player sees what comes), quicker as he weakens
+    # his wind-ups (their tells: TELLS' steps a frame; the player sees
+    # what comes), quicker as he weakens
     proc tell(l: u8) -> u8:
         return TELLS[l] - ((FULL - hp) >> 5)
 
@@ -576,17 +573,17 @@ actor Beast bank 4:
         wt += 1                          # (a blow's steps: its wind-up's start to its landing, well under 256)
         if st == S_READY:
             tick()
-            # (tests: g_ai 0 he only walks in, 2 the fist only, 3 the kick;
-            # Knossos: 0, its cheat, or 1)
-            if DUEL_ALONE:
-                if ai != 1 and ai != 4:
+            # (g_ai 0, Knossos's cheat: he only walks in; 1 the fight; the
+            # Duel Trial's tests, DUEL_TESTS: 2 the fist only, 3 the kick
+            # only, 4 the charge only)
+            if ai == 0:
+                if d > NEAR + 8: walk(S_WALKF)
+                return
+            if DUEL_TESTS:
+                if ai == 2 or ai == 3:
                     if rest > 0: rest -= 1
                     if d > NEAR + 8: walk(S_WALKF)
-                    elif ai != 0 and rest == 0: strike_at(HIGH if ai == 2 else LOW)
-                    return
-            else:
-                if ai == 0:
-                    if d > NEAR + 8: walk(S_WALKF)
+                    elif rest == 0: strike_at(HIGH if ai == 2 else LOW)
                     return
             if rest > 0:
                 rest -= 1
@@ -716,7 +713,7 @@ actor Beast bank 4:
         st = S_WIND
         blow = h
         # (his wind-up's ease, TELLS, HOLDS' index: 0, whatever the
-        # scrolls; the duel on its own, wise)
+        # scrolls)
         let l: u8 = 0
         wt = 0
         # Knossos's scrolls (in assembly: bank 4 full): the blow's parry
@@ -765,14 +762,6 @@ actor Beast bank 4:
             .e5:
             ld a,e
             ld ({&b_open}),a
-        if DUEL_ALONE:
-            if scroll_bits == 255:
-                # the duel on its own (no scrolls set): by wise, its window
-                # in steps
-                l = wise
-                b_share = 0
-                b_tm = PARRIES[l]
-                b_open = OPENS[l]
         t = HOLDS[l]
         sound grunt priority 1
         if h == HIGH:
@@ -794,10 +783,6 @@ actor Beast bank 4:
         wind = 3
         let l: u8 = 0
         b_open = CHARGE_OPEN
-        if DUEL_ALONE:
-            if scroll_bits == 255:
-                l = wise
-                b_open = OPENS[wise]
         t = HOLDS[l]
         sound snort priority 1
         border magenta
@@ -864,7 +849,7 @@ actor Beast bank 4:
             let c: u8 = PARRY_B
             if blow == MID:
                 c = PARRY_C
-                if not DUEL_ALONE: daze = DAZE       # (Knossos's: the charge's shock, the owner's)
+                daze = DAZE                         # (the charge's shock, the owner's)
             fighter.hp = fighter.hp - c if fighter.hp > c else 1
             bars()
             st = S_STUN

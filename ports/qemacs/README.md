@@ -11,7 +11,7 @@ games (`.zt`).
 `ports/qemacs/build.sh [ARCH]` fetches its source (a commit, its hash
 fixed) and builds the terminal version (no X11, HTML, PNG, plugins) with
 MyNOS's own compilers (musl-gcc in the dev containers), linked with
-libmynos, as JOE (ports/joe). Nothing of MyNOS's changed for it.
+libmynos. Nothing of MyNOS's changed for it.
 
 Its commands that run programs work since revision 8, on libmynos's
 `execve` and pseudo-terminals (doc/decisions/exec.md, pty.md): `M-!`

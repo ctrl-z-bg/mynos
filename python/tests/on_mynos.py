@@ -5,6 +5,7 @@ called from another process, the import's and the calls' times. One line
 "pymynos: ok ..." or "pymynos: FAIL ..." for each check, and
 "pymynos: done, N failed" at the end."""
 import os
+import struct
 import subprocess
 import sys
 import time
@@ -100,8 +101,11 @@ for n in names:
                 w = _wire.Writer(); _wire.write_shape(w, sh)
                 assert _wire.read_shape(_wire.Reader(w.bytes())) == sh, "its shape again"
                 v = sample(sh)
-                back = _wire.decode(sh, _wire.encode(sh, v))
-                assert same(back, v), "%r read back as %r" % (v, back)
+                b = _wire.encode(sh, v)
+                back = _wire.decode(sh, b)
+                # (the value read back writes the same bytes: a record of
+                # nested pairs is read flat, mynos-r0g0.3)
+                assert _wire.encode(sh, back) == b, "%r read back as %r" % (v, back)
                 shapes += 1
             except Exception as e:
                 bad.append("%s.%s %s: %s" % (n, q.name, what, e))
@@ -195,7 +199,121 @@ r = subprocess.run([py, "-m", "mynos", "stubs", "/tmp/stubs"], capture_output=Tr
 st = open("/tmp/stubs/mynos/_services.pyi").read() if os.path.exists("/tmp/stubs/mynos/_services.pyi") else ""
 say("class NetService" in st and "def resolve(self" in st, "stubs: %s (%d lines)" % (r.stdout.strip(), st.count("\n")))
 
-# 4. times
+# 4. the recorder (mynos.trace, mynos-r0g0.3)
+try:
+    with mynos.trace() as t:
+        net.config()
+        kv.get("a")
+        mynos.trace.mark("pymynos mark")
+    cs = t.calls()
+    seen = [(c.service, c.request, c.reply) for c in cs]
+    netc = [c for c in cs if c.service == "net" and c.request == "net/1 config"]
+    say(bool(netc) and netc[0].reply == "Ok" and netc[0].ms > 0,
+        "trace: net.config's call, named from net's description: %s" % (netc[:1] or seen[:6]))
+    say(any(c.service == "pykv" and c.request == "pykv/1 get" for c in cs), "trace: a call to a Python service too")
+    say("pymynos mark" in [m[2] for m in t.marks()], "trace.mark: in the recording")
+    t.save("/tmp/py.trace")
+    r = subprocess.run("trace calls /tmp/py.trace", shell=True, capture_output=True, text=True, timeout=120)
+    say("net/1" in r.stdout and "pymynos mark" in r.stdout,
+        "the trace program reads its file (trace calls): %d lines %s" % (r.stdout.count("\n"), r.stderr.strip()[-160:]))
+    back = mynos.trace.load("/tmp/py.trace")
+    say(len(back.events) == len(t.events) and back.khz == t.khz, "trace.load: %d events, %.0f kHz" % (len(back.events), back.khz))
+    m = t.measure()
+    say(any(row[0] == "net" for row in m), "trace: measures by service and request: %s" % (m[:2],))
+except Exception as e:
+    say(False, "trace: %r" % e)
+
+# 5. the system (mynos.system)
+try:
+    ps = mynos.system.processes()
+    me = [p for p in ps if p.pid == os.getpid()]
+    say(bool(me) and me[0].name.startswith("python"), "system.processes(): %d, this one %r" % (len(ps), me[:1]))
+    sv = mynos.system.services()
+    say(len(sv) > 3, "system.services(): %d, the first %r" % (len(sv), sv[:1]))
+    logged = mynos.system.logged()
+    first = logged[0] if logged else None
+    lines = mynos.system.log(first, 3) if first else []
+    say(bool(logged) and isinstance(lines, list), "system.log(%r, 3): %r" % (first, lines[-1:]))
+    us = mynos.system.users()
+    say(isinstance(us, list), "system.users(): %d %r" % (len(us), us[:1]))
+except Exception as e:
+    say(False, "system: %r" % e)
+
+# 6. a window and sound (mynos.window, mynos.media: mynos-r0g0.4)
+try:
+    d = mynos.service("display")
+    d.start()
+    time.sleep(4)                       # (the graphical session)
+    with mynos.window("pymynos", 320, 200) as w:
+        w.fill(0x2266AA)
+        w.fill(0xFFCC00, (100, 60, 120, 80))
+        w.show()
+        say(len(w.pixels) == 320 * 200 * 4 and w._shared, "window: 320x200, its pixels shared with the display")
+        print("pymynos: window-shown", flush=True)
+        time.sleep(5)                   # (the host reads the screen meanwhile: tests/pymynos/run.py)
+        png = mynos.media.encode(w, "png")
+        p = mynos.media.picture(png)
+        say(png[:8] == b"\x89PNG\r\n\x1a\n" and (p.width, p.height) == (320, 200)
+            and p.pixel(110, 70) == 0xFFCC00 and p.pixel(10, 10) == 0x2266AA,
+            "media: the window's pixels encoded as PNG and decoded back: %r, %06x" % (p, p.pixel(110, 70)))
+        small = mynos.media.picture(png, 160, 100)
+        say((small.width, small.height, small.natural_width) == (160, 100, 320), "media: a picture decoded smaller: %r" % small)
+        w.show(small.__class__(320, 200, bytes(p.pixels), (320, 200)))
+        e = w.next_event(0.5)
+        say(e is None or hasattr(e, "kind"), "window: next_event, in time: %r" % (e,))
+    # (the example, mynos.talkers, while another program calls net; the
+    # host reads the screen after "talkers-shown": tests/pymynos/run.py)
+    caller = subprocess.Popen([py, "-c", "import mynos, time; n = mynos.service('net')\n"
+                               "for _ in range(400): n.config(); time.sleep(0.05)"])
+    print("pymynos: talkers-shown", flush=True)
+    r = subprocess.run([py, "-m", "mynos.talkers", "10"], capture_output=True, text=True, timeout=300)
+    caller.kill()
+    line = next((l for l in r.stdout.splitlines() if l.startswith("talkers:")), "")
+    say("python3->net" in line, "example: who talks to whom, the calls seen live: %s %s" % (line[:200], r.stderr.strip()[-200:]))
+    mynos.media.tone(440, 150)
+    say(True, "media: a tone")
+    import math
+    rate = 22050
+    tone = [int(8000 * math.sin(2 * math.pi * 330 * i / rate)) for i in range(rate // 5)]
+    t1 = time.time()
+    mynos.media.play_samples(tone, rate)
+    say(time.time() - t1 >= 0.1, "media: 0.2 s of samples played (%.2f s)" % (time.time() - t1))
+    wav = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(tone) * 2, b"WAVE", b"fmt ", 16, 1, 1, rate,
+                      rate * 2, 2, 16, b"data", len(tone) * 2) + struct.pack("<%dh" % len(tone), *tone)
+    st = mynos.media.play(wav, hint="tone.wav")
+    say(not st.error, "media: a WAV played by mediad: %r" % (st,))
+except Exception as e:
+    import traceback
+    traceback.print_exc()
+    say(False, "window and media: %r" % e)
+
+# 7. a model and its tools (mynos.ai, mynos-r0g0.5; the fake model of
+# tests/ipc/fakellm.ml: it calls the tool named "[name] " in the text)
+try:
+    ms = mynos.ai.models()
+    say(any(getattr(m, "name", None) == "fake" for m in ms), "ai.models(): %s" % [getattr(m, "name", m) for m in ms])
+    said = mynos.ai.ask("hello from Python")
+    say("hello from Python" in said, "ai.ask: %r" % said[:120])
+    kv.set("q", "the answer")
+    a = mynos.agent(tools=["pykv"], budget_tokens=5000)
+    out = a.run("[pykv_get] q")
+    say("the answer" in out and not any(l[0] == "asked" for l in a.log),
+        "agent: a tool that only reads, called without asking: %r" % out[:120])
+    b = mynos.agent(tools=["pykv"], budget_tokens=5000, approve_timeout=3)
+    before = kv.keys()
+    out = b.run("[pykv_set] x")
+    say(kv.keys() == before and any(l[0] == "asked" and l[2] == "no" for l in b.log),
+        "agent: a tool that changes, no answer from a person: not called (%s)" % [l[:3] for l in b.log])
+    c = mynos.agent(tools=["pykv"], confirm=False, budget_tokens=5000)
+    say(all(t.safe for t in c.tools) and "pykv_set" not in [t.name for t in c.tools],
+        "agent: confirm=False offers only what reads: %s" % [t.name for t in c.tools])
+    say(a.tokens > 0, "agent: tokens counted against its budget: %d" % a.tokens)
+except Exception as e:
+    import traceback
+    traceback.print_exc()
+    say(False, "ai: %r" % e)
+
+# 8. times
 for name, f in (("pykv.get", lambda: kv.get("a")), ("net.config", net.config),
                 ("registry list", lambda: mynos.service("registry").list())):
     f()

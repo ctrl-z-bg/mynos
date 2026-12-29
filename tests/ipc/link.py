@@ -128,6 +128,11 @@ if not old:
     l = Link(can=b"known"); l.nonce(); l.send(OPEN, 1, b"clipboard"); t0 = time.time(); l.send(MSG, 1, s_("describe")); f = l.get(MSG)
     say("no proof: refused when its time is over", b"not_allowed: " in f[2] and time.time() - t0 > 2 and (KNOWN, 0, b"") in l.seen, (time.time() - t0, l.seen)); l.end()
     l = Link(hello=b"mynos-ipc/9"); f = l.get(REFUSED); say("another version: told why, then the end", f == (REFUSED, 0, b"this side speaks mynos-ipc/1") and l.get() is None, l.seen); l.end()
+    # a service that is busy holds who asks it, not the link (a send waits until it is taken)
+    l = Link(can=b"known"); l.nonce(); l.send(OPEN, 1, b"deed"); l.send(MSG, 1, s_("deed/1") + b"\4"); time.sleep(slow)
+    for i in 2, 3: l.send(OPEN, i, b"deed"); l.send(MSG, i, s_("deed/1") + b"\0")
+    t0 = time.time(); l.send(OPEN, 4, b"time"); l.send(MSG, 4, s_("describe")); f = l.get(MSG); took = time.time() - t0
+    say("a service that is busy does not hold the others", f[1] == 4 and took < 4 * slow, (took, f)); l.end(); time.sleep(8)
     # what was done is never said not to have been taken: it would be done twice
     def deeds(l, n): l.send(OPEN, n, b"deed"); l.send(MSG, n, s_("deed/1") + b"\2"); return int(l.get(MSG)[2][2:])
     for way, user in (("by the bridge itself", None), ("through a user's helper", b"ale")):
@@ -141,6 +146,17 @@ if not old:
                 if not isinstance(f, tuple) or f[1] == i: break
             few += f == (CLOSE, i, b"\0\0\0\0")
         n = deeds(l, N + 2) - n0; say("%d deeds without an answer, %s: none said not to be taken" % (N, way), n == N and few == 0, "done %d, said not taken %d, last %r" % (n, few, f)); l.end()
+    # a channel cut because its line is full, with the service alive and busy: what it takes later is not said not to be taken
+    for way, user in (("by the bridge itself", None), ("through a user's helper", b"ale")):
+        l = Link(can=b"known"); l.send(PROOF, 0, pc.pub + sign(pc.seed, l.nonce())); l.get(KNOWN); n0 = deeds(l, 1)
+        l.send(OPEN, 2, b"deed"); l.send(MSG, 2, s_("deed/1") + b"\4"); time.sleep(slow); l.send(OPEN, 3, b"deed")
+        if user: l.send(USER, 3, user)
+        for i in range(200): l.send(MSG, 3, s_("deed/1") + b"\0")
+        while True:
+            f = l.get(CLOSE, 20)
+            if not isinstance(f, tuple) or f[1] == 3: break
+        time.sleep(1); n = deeds(l, 4) - n0; said = int.from_bytes(f[2], "big") if isinstance(f, tuple) else -1
+        say("a line that is full, %s: what was done was said to be taken" % way, 0 <= n <= said, "done %d, said taken %d" % (n, said)); print("ipclink: (done %d, said taken %d)" % (n, said), flush=True); l.end()
 l = Link(key=other); say("ipc's door: a key that is in no peers does not enter", l.get() is None, l.seen); l.end()
 l = Link(); l.nonce(); l.p.stdin.write(b"\0\0\0\2xx"); l.p.stdin.flush(); say("a malformed frame ends the link", l.get(s=10) is None, l.seen); l.end()
 l = Link(); l.nonce(); say("and only that one", True); l.end(); m.end()

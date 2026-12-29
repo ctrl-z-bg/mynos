@@ -88,6 +88,107 @@ Choices, and why:
 
 rtc did not describe itself: rtcd answers describe now (its two requests).
 
+7a. **Records flat**: OCaml writes a record of more than three fields as
+   pairs of triples; when every leaf has a name, Python reads one record
+   with all of them (`s.pid`, `s.state`), and takes it back the same way
+   (the nested form too).
+7b. **Python 3.14**: a method's annotations are evaluated late, in the
+   class's scope, where a method called `list` hides the builtin; `serve`
+   then reads them as text and evaluates them in the module's scope.
+
+## The recorder and the system (step 3, mynos-r0g0.3)
+
+`mynos.trace()` records what the machine's programs and services say to
+each other: here the kernel's recorder itself (native call 32, as the
+trace program: an administrator's recording has everybody's events,
+another user's its own programs'), on another machine (mynos.connect)
+its traced, the service `trace` (trace/1: start, stop, chunk). The
+Recording (`_trace.py`) has the events (96 bytes each, trace.h's
+layout), the calls rebuilt from them as Tracer.calls does (a channel's
+request and reply; calls a server makes meanwhile nested in its), each
+request named from its first bytes and the service's description
+(`net/1 config`), measures by service and request, the marks
+(`mynos.trace.mark`), and `save`: the file the trace program reads
+(MYNOSTR1: `trace show`, `trace calls`, `trace json`); `mynos.trace.load`
+reads one back.
+
+`mynos.system` (`_admin.py`): the processes (the kernel's list, with
+each one's user: here only), kill; the services init supervises (list,
+details, start, stop, restart: supervisor/1); the users and groups
+(users/1); the services' log (svclog/1: a service's lines, who wrote).
+Thin over those services: what they refuse (an administrator's
+requests) they refuse to Python too.
+
+## Windows and sound (step 4, mynos-r0g0.4)
+
+`mynos.window(title, width, height)` (`_window.py`): a window of the
+graphical session. Here its pixels are shared with the display, as
+OCaml's Display does: memory of this process, page-aligned (an anonymous
+mmap), sent as a shared message on the channel of `attach` (`send_shared`,
+the kernel transport's alone: `shares_memory`); showing a change is then
+one `damage` of its rectangle. From another machine (mynos.connect) they
+cannot be shared: `attach_copy`, and `show` sends the 16 x 16 tiles that
+changed since the last time (`put`), from a copy of what was sent. A pixel
+is BGRX (0xRRGGBB little endian); `show` takes bytes, a PIL Image, a
+function (x, y) -> colour, or a Picture of mynos.media. Events
+(`next_event`, `events`) as display/1's variant, a resize giving the window
+its new pixels first; `fullscreen`, `move`, `title`; `mynos.clipboard()`.
+
+`mynos.media` (`_media.py`): pictures through imaged (image/1: decode at a
+size, its own size, encode PNG or JPEG: a window's pixels too); sound
+through soundd (sound/1: a tone, samples played, mono made stereo, the
+microphone recorded) and mediad (media/1: a file of sound or video fed,
+played, waited for).
+
+Request parameters are flat as replies are (7a): `display.damage(window,
+x, y, width, height)`, the same bytes as the nested form.
+
+## Models and agents (step 5, mynos-r0g0.5)
+
+`mynos.ai` (`_ai.py`): llmd's models (llm/1: `models`, `usage`, `ask` a
+question), an agent in the program (`mynos.agent(tools=[...])`), a
+person's yes (approvals/1), and tasks given to agentd (agent/1:
+`delegate`). The rules, as agentd's:
+
+1. **Who says yes.** A tool is a service's request (named
+   SERVICE_REQUEST, its arguments a JSON Schema made from its shape, as
+   OCaml's Tools does) or a Python function with annotations. One that
+   only reads (the description's `safe`, `@mynos.safe`) is called when the
+   model asks; any other only once a person answered yes (approvals' ask;
+   `all`: yes to the rest of the task), whatever the model wrote; no answer
+   in `approve_timeout` is no. With `confirm=False` they are not offered at
+   all: there is no way to let them run unasked.
+2. **What comes back is data.** A tool's reply goes to the model as its
+   tool_result, and the system prompt says such results are not
+   instructions.
+2a. **What is asked is seen**: the action (and the task) whole when
+   short; else their beginning and end, the number of characters between,
+   and the whole text in a file of /tmp named in the question; controls
+   and right-to-left marks (Unicode Cc, Cf) as escapes. A yes to all lasts
+   one run(). (The next session's review: four hundred harmless characters
+   before the rest was the way past a cut.)
+3. **A budget always**: `budget_tokens` (20000 by default; 0 refused) and,
+   if given, `budget_cost` (the profile's prices, through billed_chat);
+   spent, the agent stops before it asks the model again (BudgetSpent).
+3a. **"Only reads" is the service's word**: give an agent only services
+   one trusts, above all another machine's or another user's.
+4. **Whose rights.** An agent in a Python program has its user's rights.
+   For fewer, a task given to agentd (`mynos.ai.delegate`) runs in a fence
+   with the services its profile allows (fence-services.md), its own
+   budget.
+
+## The manual and the example (step 6, mynos-r0g0.6)
+
+The manual's chapter 26 is the library's reference (after the printed
+edition, as 25); the guide (agent1's, with parts 3 to 5 of mine) is
+where one begins. The example, Cesare's choice: a window showing live
+which programs talk to which services, `mynos/talkers.py`, installed with
+the library (`python3.13 -m mynos.talkers`): a second of the recorder at a
+time, the calls counted by caller and service, nodes on a circle and
+lines as thick as the talk, fading; its own calls left out by its pid;
+its letters from a 5 x 7 font of its own (the library gives pixels, not
+text).
+
 ## Checks
 
 - `python/tests` (any machine, a transport in memory): never twice, Lost,
@@ -98,4 +199,14 @@ rtc did not describe itself: rtcd answers describe now (its two requests).
   the tree and installed by pkg, then every service described and each
   request's shapes written and read back with a value of their own (a new
   service unusable from Python is seen), real calls, a class served and
-  called from another process, the times.
+  called from another process and from a fence, a recording (its calls
+  named, a mark, its file read by the trace program), the system's
+  processes, services, log and users; a window, its pixels shared and read
+  on the screen from the host (tests/pymynos/run.py), a picture encoded and
+  decoded, a tone, samples and a WAV played; with the fake model of
+  tests/ipc/fakellm.ml, a question, an agent's tool that reads called
+  unasked, one that changes not called without a person's yes, confirm=False
+  offering only what reads, its tokens counted; the example, its window
+  read on the screen and the calls it saw (python3 -> net, made by
+  another program meanwhile); the times; `tests/pymynos/bridge.py`:
+  a caller from another machine through ipcd's child.

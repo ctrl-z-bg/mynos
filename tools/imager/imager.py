@@ -135,6 +135,7 @@ class Profile:
                 if self.filesystem not in ("fat", "ext2"): bad("fat or ext2")
             elif key == "verbose": self.verbose = yes_no()
             elif key == "ocaml-native": self.ocaml_native = yes_no()
+            elif key == "keep": bad("MyNOS's imager only (imager --from self: a file of that MyNOS kept on the copy)")
             else: die("%s:%d: %s: not a word of a profile (doc/guides/imager.md)" % (path, n, key))
         if not self.machine: die("%s: no machine" % path)
         if self.wifi_env and (self.wifi_ssid or self.wifi_pass):

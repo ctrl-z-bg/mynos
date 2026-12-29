@@ -5969,7 +5969,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-28** — (branch `pymynos-remote`) The Python library's transport from Linux
   (mynos-r0g0.2): `python/mynos/_link.py`, the connecting side of mynos-ipc/1, and `_ssh.py`,
   through the user's own ssh; keys never read if ssh-keygen can sign with them. 3 ms a call on
-  super6k, a MyNOS in QEMU (i386, KVM). Pairing from Linux too (`_pair.py`: the code compared on
+  super6k, a MyNOS in QEMU (i386, KVM). `mynos.connect("pi400")` gives that machine's services as
+  objects, by the core's System. Pairing from Linux too (`_pair.py`: the code compared on
   the two screens; ipcd takes ssh-keygen's signature in the datagrams). Tried between Linux and
   QEMU only, by address; a broadcast on a real network not yet. python/tests/test_link.py,
   tests/ipc/pylink.py (lane f).
@@ -5985,3 +5986,55 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   their annotations all the way down; a silent client freed after 1 s; at most 16 requests served at
   once; a failed accept does not end a service. Found: a shared program does not start for a user
   other than the first (mynos-8gdj).
+- **2026-12-28** — (branch `pymynos-remote`) A program on Linux lends MyNOS a service (mynos-r0g0.2,
+  doc/decisions/ipc-link.md, 8): `mynos.serve("visione", obj, to=["pi400"])` there, `ipc import pc visione` once
+  here, then `pc/visione`, also after either starts again. ipcd pings its links, and a busy service or a program that does not
+  read no longer holds the others of a link. Open: some 230 calls at once slow the whole system (mynos-q0gq); ipcd
+  takes 96. tests/ipc/pyoffer.py (lane f). i386, KVM.
+- **2026-12-28** — (branch `pymynos-remote`) `ipc trust` cannot be deceived by who stands between two machines
+  (mynos-cog0, accepted by Cesare): each side binds itself to a number before it sees the other's; typed on both. With an
+  ipcd of before (nettools 1.23) the whole keys are compared, no digits. nettools 1.24, not published yet.
+  Machines paired before go on. tests/ipc/pairing.py, tests/nettools/disctest.ml, python/tests/test_pair.py;
+  mixed with the published 1.23 by hand, both ways. i386, KVM.
+- **2026-12-28** — (branch `pymynos-remote`) ipcd: a channel cut because its line is full gives nothing to its service
+  after the count of the messages taken was said (tests/ipc/link.py, a busy service, by the bridge and through a user's helper).
+- **2026-12-28** — Python library, step 3 (mynos-r0g0.3): `mynos.trace()` (the kernel's recorder here,
+  traced's trace/1 elsewhere: the events, the calls rebuilt and named from the services'
+  descriptions, measures, marks, the MYNOSTR1 file the trace program reads) and `mynos.system`
+  (processes, kill, supervisor's services, users, the services' log); records of more than three
+  fields read flat. On MyNOS x86-64: net.config's call recorded as "net/1 config", 0.039 ms.
+- **2026-12-28** — (branch `pymynos-remote`) A guide, `doc/guides/python.md`: MyNOS from Python, inside it and from a Linux PC (mynos-r0g0.6). Its blocks
+  are run as they are on the page by `tests/guides/python.py` (lane f, x86-64): a block with no mark is an error. The
+  library as a package and on PyPI is not published yet: the page says how to do without.
+- **2026-12-28** — Python library, step 4 (mynos-r0g0.4): `mynos.window` (pixels shared with displayd
+  through attach's shared message here; attach_copy and the changed tiles put from another machine;
+  events, fullscreen, the clipboard) and `mynos.media` (pictures through imaged, a tone, samples and
+  the microphone through soundd, files through mediad); request parameters flat as replies. With
+  the next session's two: at most 256 channels open (the one idle longest closed), a recording's
+  nesting by pid (ten thousand calls in 80 ms). On MyNOS x86-64 a window's pixels read on the screen.
+- **2026-12-28** — Python library, step 5 (mynos-r0g0.5): `mynos.ai` and `mynos.agent`: llmd's models, an
+  agent whose tools are services' requests and Python functions; a tool that changes something called
+  only after a person's yes (approvals), with confirm=False not offered; a tool's reply data, not
+  orders; a budget always (tokens, money); agentd's fence for fewer rights (mynos.ai.delegate). The
+  Python guide (agent1's doc/guides/python.md) has parts 3, 4 and 5 (trace and system, window and
+  media, models), run by tests/guides/python.py with the fake model. With the next session's two: a
+  window whose attach fails is destroyed; no channel taken past the limit while all are busy. Types
+  in signatures without quotes.
+- **2026-12-28** — (branch `pymynos-remote`) Pairing: who says no and begins again at once is not taken for another machine (mynos-cog0), and the other
+  side is told of each attempt, not only of the first (found by the round on AArch64): the number is revealed only to a commit that answers ours of this pairing. nettools 1.24, not published
+  before, has it. ipcd: the services of a user other than the first are reached by that user from another machine (mynos-65bf).
+- **2026-12-28** — Python library, step 6 (mynos-r0g0.6): the manual's chapter 26, Python (the library's
+  reference); the example application, `python3.13 -m mynos.talkers`: a live window of which programs
+  call which services (the recorder a second at a time, nodes on a circle, lines as thick as the talk),
+  checked on MyNOS by its window on the screen and the calls it saw.
+- **2026-12-28** — mynos.talkers: one node a process, named by the service it registered (display, not
+  displayd beside it), else its program (Recording.label); the manual says the recorder is one for the
+  machine (while talkers runs, trace finds it busy). py313-mynos (dry run on mynos-packages d38d371: one
+  entry added, nothing else) and pymynos's sdist and wheel (installed and tested with Python 3.10 and
+  3.13) are ready, not published.
+- **2026-12-28** — The Python library's licence: python/mynos/ named in mynos-lib/COPYING.LIB's "the Library"
+  (and in COPYING, README, licenses.md); python/LICENSE its copy, the same bytes (sec_pymynos checks it), in
+  pymynos's wheel and sdist (license-files) and in py313-mynos (share/doc/py313-mynos/LICENSE); pyproject's
+  urls (the repository, the guide, the reference) and classifiers, no person named. Both rebuilt, not
+  published.
+

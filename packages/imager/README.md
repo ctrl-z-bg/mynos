@@ -29,5 +29,31 @@ installed at its first start. The device MyNOS started from is never written;
 a SATA disk (`ahci0`) only if its driver takes writes. Without `--yes`, the
 device's name is typed to write it; `-n` shows the plan and writes nothing.
 
+**A machine's own disk** (`ahci0`, `ata0`, `nvme0`...: not a stick nor a card)
+gets MyNOS **installed**, as a UEFI PC starts it (mynos-85gq, `install.ml`):
+
+- a GPT: a protective MBR, the primary table, one EFI system partition from
+  1 MB, the backup table at the disk's end; the rest unallocated. New disk
+  and partition GUIDs, a new FAT serial, at each install;
+- the partition holds MyNOS's FAT32 volume, the system's (its files where
+  they were, its FATs grown): 4 GB, or the profile's `size MB` (the system's
+  size at least, the disk's at most). The firmware starts
+  `\EFI\BOOT\BOOTX64.EFI` (GRUB), the path it tries on any disk when no boot
+  entry names another: MyNOS sets no EFI variable. Not for a BIOS;
+- all the disk held is lost: before anything its tables are made invalid;
+  the first and last MB of each old partition are zeroed (their file
+  systems' signatures), everything written is read back, the tables last;
+- a SATA disk is written only when ahcid takes it (`/etc/drivers/ahciwrite`
+  names its serial); the installed MyNOS gets an `ahciwrite` naming that
+  disk alone, so it writes its own disk;
+- with a stick of MyNOS beside it, each starts its own system: GRUB takes
+  the partition the firmware loaded it from (`$cmdpath`), and tells MyNOS
+  which volume (`disk=`, the FAT serial: fatfs's `MYNOS_DISK`). Started
+  from the stick, the disk is mounted read only at `/mnt/ahci0`.
+
+`keep PATH` (a profile's word, `--from self` only): a file or folder of this
+MyNOS kept on the copy, which the clean-up would take off (a hardware round's
+program, switches and ssh keys: `tests/hwround`).
+
 The command reads the profile and the files it names; its service (`imager`,
 started when an administrator asks) writes the device.

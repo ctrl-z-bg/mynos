@@ -265,7 +265,9 @@ The frames, the proof and what lets two versions talk are written down in
   sftp, and may forward a channel only to 127.0.0.1:7419. sshd starts
   for a machine that only exports (`/disk/ipc/exports`), with nobody in
   `passwd` or `authorized_keys`.
-- **Pairing is two halves on each side.** `ipc trust NAME` asks the
+- **Pairing is two halves on each side.** (Changed on 2026-12-28, mynos-cog0: the
+  code came from the two keys alone, and proved nothing against who chose them;
+  `ipc-link.md`, 7.) `ipc trust NAME` asks the
   other machine to pair (a datagram to it: so a machine that exports
   nothing, and is never announced, is heard by the one it pairs with),
   shows the code, and, on yes, writes the other's key and address into

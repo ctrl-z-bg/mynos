@@ -43,6 +43,8 @@
 #include <sys/uio.h>
 #include <termios.h>
 #include <utmp.h>
+#include <net/if.h>
+#include <ifaddrs.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 
@@ -2550,7 +2552,7 @@ static int on_a_tty(const char * what, char ** argv)
     return 7;
   }
   if (!strcmp(what, "wait")) { write(1, "ready", 5); n = read(0, b, 1); return n == 0 ? 7 : 4; }
-  if (!strcmp(what, "nowait")) {        /* O_NONBLOCK: a program's keys, as JOE looks for them */
+  if (!strcmp(what, "nowait")) {        /* O_NONBLOCK: a program's keys, as editors look for them */
     struct termios t;
     int tty = open("/dev/tty", O_RDWR);
     tcgetattr(0, &t); cfmakeraw(&t); tcsetattr(0, TCSANOW, &t);
@@ -3204,6 +3206,78 @@ static int filled(const char * path, char with, int pages)
   return ok ? fd : -1;
 }
 static int tmpfs(void) { return !strcmp(dir, "/tmp"); }
+
+/* a folder's entries, sorted, between commas: ",a,x," */
+static const char * listed(const char * path)
+{
+  static char out[256];
+  char names[16][64];
+  int n = 0, i, j;
+  struct dirent * e;
+  DIR * d = opendir(path);
+  if (!d) return "none";
+  while ((e = readdir(d)) && n < 16)
+    if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) snprintf(names[n++], 64, "%s", e->d_name);
+  closedir(d);
+  for (i = 0; i < n; i++)
+    for (j = i + 1; j < n; j++)
+      if (strcmp(names[j], names[i]) < 0) { char t[64]; memcpy(t, names[i], 64); memcpy(names[i], names[j], 64); memcpy(names[j], t, 64); }
+  strcpy(out, ",");
+  for (i = 0; i < n; i++) { strcat(out, names[i]); strcat(out, ","); }
+  return out;
+}
+
+/* a folder's entries where a tree was renamed, made, removed: tmpfs keeps
+   each folder's (mynos-wkfo), and its link count (2 and its folders) */
+/* the interfaces without netd (no network card): a list all the same,
+   empty; never NULL, which Wine's nsiproxy.so read through (mynos-m3mx.22) */
+static void interfaces(void)
+{
+  struct if_nameindex * l = if_nameindex(), * p;
+  struct ifaddrs * all = (struct ifaddrs *)1;
+  int n = 0, r, netd = mynos_registryLookUp((char *)"net") >= 0;
+  for (p = l; p && p->if_index; p++) n++;
+  check("if_nameindex: a list (empty without netd)", l != NULL && (netd || n == 0));
+  if (l) if_freenameindex(l);
+  r = getifaddrs(&all);
+  check("getifaddrs: 0 (none without netd)", r == 0 && (netd || all == NULL));
+  if (r == 0 && all) freeifaddrs(all);
+  check("if_nametoindex of none: 0", if_nametoindex("nosuch0") == 0);
+}
+
+static void folders(void)
+{
+  struct stat st;
+  struct statvfs v0, v1;
+  int fd;
+  char top[128];
+  mkdir(F("t"), 0755); mkdir(F("t/a"), 0755); mkdir(F("t/a/b"), 0755);
+  close(open(F("t/x"), O_CREAT | O_WRONLY, 0644));
+  close(open(F("t/a/y"), O_CREAT | O_WRONLY, 0644));
+  close(open(F("t/a/b/z"), O_CREAT | O_WRONLY, 0644));
+  check("folders: a tree renamed", rename(F("t"), F("t2")) == 0 && stat(F("t"), &st) < 0 && errno == ENOENT
+        && !strcmp(listed(F("t2")), ",a,x,") && !strcmp(listed(F("t2/a")), ",b,y,") && !strcmp(listed(F("t2/a/b")), ",z,"));
+  check("  its folders' links", !tmpfs() || (stat(F("t2"), &st) == 0 && st.st_nlink == 3
+        && stat(F("t2/a"), &st) == 0 && st.st_nlink == 3 && stat(F("t2/a/b"), &st) == 0 && st.st_nlink == 2));
+  check("  one of its old name is empty", mkdir(F("t"), 0755) == 0 && !strcmp(listed(F("t")), ",")
+        && mkdir(F("t/a"), 0755) == 0 && !strcmp(listed(F("t/a")), ",") && rmdir(F("t/a")) == 0 && rmdir(F("t")) == 0);
+  check("  a file of its old name", (fd = open(F("t"), O_CREAT | O_WRONLY, 0644)) >= 0 && close(fd) == 0
+        && stat(F("t"), &st) == 0 && S_ISREG(st.st_mode) && unlink(F("t")) == 0);
+  snprintf(top, sizeof top, "%s", F("ta"));
+  check("  a folder of it moved out", rename(F("t2/a"), top) == 0 && !strcmp(listed(F("t2")), ",x,")
+        && !strcmp(listed(top), ",b,y,") && (!tmpfs() || (stat(F("t2"), &st) == 0 && st.st_nlink == 2)));
+  check("  not removed with something in it", rmdir(F("t2")) < 0 && errno == ENOTEMPTY && rmdir(F("ta/b")) < 0 && errno == ENOTEMPTY);
+  check("  emptied, removed", unlink(F("t2/x")) == 0 && rmdir(F("t2")) == 0 && unlink(F("ta/b/z")) == 0 && rmdir(F("ta/b")) == 0
+        && unlink(F("ta/y")) == 0 && rmdir(F("ta")) == 0 && stat(F("ta"), &st) < 0 && errno == ENOENT);
+  check("  made again where it was: empty", mkdir(F("ta"), 0755) == 0 && !strcmp(listed(F("ta")), ",")
+        && (!tmpfs() || (stat(F("ta"), &st) == 0 && st.st_nlink == 2)) && rmdir(F("ta")) == 0);
+  /* (tmpfs counts its files' room again after a change) */
+  statvfs(dir, &v0); statvfs(dir, &v0);
+  close(filled(F("room"), 'r', 32));
+  check("  statvfs: a file written counts", statvfs(dir, &v1) == 0
+        && (!tmpfs() || (v1.f_blocks - v1.f_bfree) * v1.f_frsize >= (v0.f_blocks - v0.f_bfree) * v0.f_frsize + 32 * 4096));
+  unlink(F("room"));
+}
 static void nameless(void)
 {
   struct statvfs v0, v1, v2;
@@ -3643,18 +3717,43 @@ static void * ts_read_jump(void * a)
    time); the deepest the handler found, in a forked child, which a stack
    run out ends */
 static char * volatile fl_top;   /* (the pointer volatile, not what it points to) */
-static volatile unsigned long fl_deepest, fl_runs;
+static volatile unsigned long fl_deepest, fl_runs, fl_else;
 static volatile int fl_stop;
 static pthread_t fl_target;
 static void fl_handler(int sig)
 {
   char here;
   (void)sig;
+  /* (on another thread: a sender's last one as the target ended went to
+     the process, whose signal thread ran it, mynos-m3mx.27) */
+  if (!pthread_equal(pthread_self(), fl_target)) { fl_else++; return; }
   fl_runs++;
   if (fl_top && (unsigned long)(fl_top - &here) > fl_deepest) fl_deepest = fl_top - &here;
 }
 static void * fl_spin(void * a) { char top; (void)a; fl_top = &top; while (!fl_stop) ; return NULL; }
 static void * fl_send(void * a) { (void)a; while (!fl_stop) pthread_kill(fl_target, rand() & 1 ? SIGUSR1 : SIGUSR2); return NULL; }
+/* pthread_kill to a thread that has ended, not yet joined: no handler
+   anywhere (mynos-m3mx.27) */
+static volatile int gone_runs, gone_ended;
+static void gone_handler(int sig) { (void)sig; gone_runs++; }
+static void * gone_thread(void * a) { (void)a; gone_ended = 1; return NULL; }
+static int gone_child(void)
+{
+  struct sigaction b;
+  pthread_t t;
+  int r;
+  memset(&b, 0, sizeof b);
+  b.sa_handler = gone_handler;
+  sigaction(SIGUSR1, &b, NULL);
+  if (pthread_create(&t, NULL, gone_thread, NULL) != 0) return 2;
+  while (!gone_ended) ;
+  usleep(200000);                       /* (ended by now) */
+  r = pthread_kill(t, SIGUSR1);
+  usleep(200000);
+  pthread_join(t, NULL);
+  if (gone_runs || (r != 0 && r != ESRCH)) printf("posix: (pthread_kill to an ended thread: %d, handler run %d times)\n", r, gone_runs);
+  return gone_runs || (r != 0 && r != ESRCH);
+}
 static int fl_child(void)
 {
   struct sigaction b;
@@ -3672,11 +3771,11 @@ static int fl_child(void)
   fl_stop = 1;
   for (i = 0; i < 3; i++) pthread_join(s[i], NULL);
   pthread_join(fl_target, NULL);
-  printf("posix: (a flood to one thread: %lu handled, the deepest %lu bytes)\n", fl_runs, fl_deepest);
+  printf("posix: (a flood to one thread: %lu handled, the deepest %lu bytes, %lu on another thread)\n", fl_runs, fl_deepest, fl_else);
   fflush(stdout);
   /* (how many: three threads sending flat out starve the target of the
      big lock, a matter of throughput, mynos-m3mx.11; the stack is the check) */
-  return fl_runs > 0 && fl_deepest < 65536 ? 0 : 1;
+  return fl_runs > 0 && fl_deepest < 65536 && fl_else == 0 ? 0 : 1;
 }
 
 /* a thread waiting, in kind's way (tw_run): a signal sent to it either
@@ -4015,6 +4114,12 @@ static void thread_signals(void)
   check("  from another process (tgkill), on that thread", WIFEXITED(st) && WEXITSTATUS(st) == 0 &&
         ts_hits == 1 && ts_on_target == 1 && ts_from == child);
 
+  {
+    pid_t c;
+    fflush(stdout);
+    if ((c = fork()) == 0) _exit(gone_child());
+    check("  pthread_kill to a thread that has ended: no handler runs", status_of(c) == 0);
+  }
   /* a flood to one thread: the stack stays shallow (mynos-m3mx.9) */
   {
     pid_t c;
@@ -4186,6 +4291,8 @@ int main(int argc, char ** argv)
   shared();
   memfds_left();
   nameless();
+  folders();
+  interfaces();
   remove(F("a")); remove(F("b")); remove(F("c"));
   fprintf(stderr, failures ? "posix: SOME CHECKS FAILED (%s)\n" : "posix: all checks passed (%s)\n", dir);
   return failures != 0;

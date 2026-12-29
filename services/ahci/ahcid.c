@@ -14,8 +14,10 @@
  * the block service "ahci0", protocol block/1 (mynos-lib/ocaml/block.mli).
  * Most PCs' disks are SATA behind AHCI, a standard interface (the BMAX
  * Y11's SSD: PCI 00:12.0, 8086:31e3); the disk often holds another system
- * (Windows), which MyNOS reads. fatfs does not look for ahci0: the SSD is
- * never /home/user.
+ * (Windows), which MyNOS reads. fatfs takes ahci0 for the system's disk
+ * only when the boot names its volume (GRUB's disk=, a disk the imager
+ * installed MyNOS on: mynos-85gq), and mounts it read only at /mnt/ahci0
+ * where it holds MyNOS (its FAT volume labelled MYNOS); else never.
  *
  * READ ONLY UNLESS THE ADMINISTRATOR NAMES THE DISK (mynos-85gq, the
  * installer): a write is refused ("denied: ahci0 is read only: ...")
@@ -25,9 +27,17 @@
  * The file is the administrator's (/etc/drivers, mynos_switch's place:
  * doc/decisions/users.md); unlike the other switches its old place in the
  * first user's home does not count, and a disk without a serial number
- * cannot be named. It is read at each write; an allowance is kept for one
- * second (a refusal is not kept: the file is read again at the next
- * write), so removing the file closes the disk within a second. The model
+ * cannot be named. The file is read by a thread of its own, never by the
+ * thread that answers (the disk may be the system's: the file is then on
+ * it, and its file service waits on this driver's write while reading it,
+ * mynos-85gq): while writes come, every half second; a write is allowed by
+ * a reading begun less than a second ago, else it asks for a new one and
+ * waits for it, 1.5 s at most (the reader stuck meanwhile in a reading,
+ * the file's service waiting for this very write: by the last one); at start the reader reads the file as soon as it is there. A
+ * refusal is not kept: the file is read again for the next write. So
+ * removing the file closes the disk within a second (after the write its
+ * file service is busy with, if that one keeps the reader waiting).
+ * The model
  * and serial are in the start-up log line and in the description
  * (describe) an app shows; the first write of a boot is said in the log.
  * Until a write is allowed no command but IDENTIFY DEVICE and READ DMA
@@ -45,6 +55,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <time.h>
+#include <pthread.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include <mynos_virtio.h>
@@ -85,7 +96,14 @@ static unsigned long long capacity;
 static char model[41], serial[21];             /* IDENTIFY DEVICE's, trimmed */
 static char summary[320];                      /* the description's, with them */
 static int written;                            /* a write was done (and said) */
-static long long allowed_until;                /* ms: an allowance, kept a second */
+
+/* the switch's reading (the reader thread's; under lock): its verdict
+   (NULL: allowed, else why not), when, and how many there were */
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static const char * verdict = "no reading of " "/etc/drivers/ahciwrite" " yet";
+static long long verdict_at, verdict_from, reading_since, last_write, started_at;
+static unsigned long readings;
+static int asked;
 
 #define R(b, o) (*(volatile unsigned int *)((b) + (o)))
 
@@ -177,17 +195,20 @@ static long long now_ms(void)
   return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-/* may this disk be written? NULL, or why not. /etc/drivers/ahciwrite: a
-   serial a line, blanks around it ignored; a line longer than any serial,
-   or with a NUL, names none */
-static const char * why_not(void)
+static void pause_ms(long ms)
+{
+  struct timespec t = { ms / 1000, (ms % 1000) * 1000000L };
+  nanosleep(&t, NULL);
+}
+
+/* the file read: NULL if it names this disk, else why not.
+   /etc/drivers/ahciwrite: a serial a line, blanks around it ignored; a
+   line longer than any serial, or with a NUL, names none */
+static const char * read_switch(void)
 {
   FILE * f;
   char line[64];
   int c, n = 0, over = 0, found = 0;
-  if (!serial[0]) return "this disk has no serial number, which " SWITCH " would name";
-  if (allowed_until && now_ms() < allowed_until) return NULL;
-  allowed_until = 0;
   f = fopen(SWITCH, "r");
   if (!f) return "no " SWITCH;
   do {
@@ -203,9 +224,60 @@ static const char * why_not(void)
     else over = 1;
   } while (c != EOF);
   fclose(f);
-  if (!found) return "this disk's serial is not in " SWITCH;
-  allowed_until = now_ms() + 1000;
+  return found ? NULL : "this disk's serial is not in " SWITCH;
+}
+
+/* the reader: when asked, every half second for 5 s after a write, and
+   at start every 0.2 s for a minute till the file allows (the system's
+   disk: the file there as soon as its file service is, before the first
+   write comes) */
+static void * reader(void * unused)
+{
+  (void)unused;
+  for (;;) {
+    long long now;
+    int go;
+    const char * v;
+    pthread_mutex_lock(&lock);
+    now = now_ms();                   /* (under the lock: after an asking's time) */
+    go = asked || (last_write && now - last_write < 5000 && now - verdict_at >= 500)
+      || (verdict && now - started_at < 60000 && now - verdict_at >= 200);
+    asked = 0;
+    if (go) reading_since = now;
+    pthread_mutex_unlock(&lock);
+    if (!go) { pause_ms(50); continue; }
+    v = read_switch();
+    pthread_mutex_lock(&lock);
+    verdict = v; verdict_at = now_ms(); verdict_from = now; reading_since = 0; readings++;
+    pthread_mutex_unlock(&lock);
+  }
   return NULL;
+}
+
+/* may this disk be written? NULL, or why not: by a reading begun less
+   than a second ago, else by one begun after this asked (1.5 s at most);
+   the reader stuck meanwhile in a reading (its file service waiting for
+   this very write: the system's disk), by the last one */
+static const char * why_not(void)
+{
+  const char * v;
+  long long now = now_ms(), until;
+  if (!serial[0]) return "this disk has no serial number, which " SWITCH " would name";
+  pthread_mutex_lock(&lock);
+  last_write = now;
+  if (!verdict && now - verdict_from < 1000) { pthread_mutex_unlock(&lock); return NULL; }
+  asked = 1;
+  until = now + 1500;
+  while (!(readings && verdict_from >= now) && now_ms() < until) {
+    pthread_mutex_unlock(&lock);
+    pause_ms(10);
+    pthread_mutex_lock(&lock);
+  }
+  if (readings && verdict_from >= now) v = verdict;
+  else if (!verdict && reading_since) v = NULL;   /* (a reading 1.5 s long: stuck) */
+  else v = "its reading did not come in time (the file's service busy)";
+  pthread_mutex_unlock(&lock);
+  return v;
 }
 
 static int start(void)
@@ -351,6 +423,11 @@ int main(void)
     int r = start();
     if (r == -2) return MYNOS_EXIT_NO_DEVICE;         /* (no AHCI controller) */
     if (r < 0) return 0;
+  }
+  {
+    pthread_t t;
+    started_at = now_ms();
+    if (pthread_create(&t, NULL, reader, NULL) != 0) { mynos_log("ahcid: no reader thread: read only\n"); serial[0] = 0; }
   }
   sport = mynos_registryRegister(SERVICE);
   if (sport < 0) { mynos_log("ahcid: cannot register (%d)\n", sport); return 1; }
