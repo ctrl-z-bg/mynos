@@ -487,7 +487,25 @@ if [ -f system/ramdisk.dsk ] && [ -f gui/gui.byte ]; then
     tools/type-keys.py "$tmp/mon-g" '/tmp/agent.trc'; sleep 1
     click 364 117; sleep 8
     for k in 1 2 3; do click 580 117; sleep 1; done; sleep 1
-    mon "screendump $tmp/gui12.ppm"
+    # (the recording's first steps may be interrupts, not calls: on AArch64
+    # the virtio card's. Next again until a call's arrow shows, at most 12)
+    k=0
+    while :; do
+        mon "screendump $tmp/gui12.ppm"
+        [ $k -ge 12 ] && break
+        python3 - "$tmp/gui12.ppm" <<'PY' && break
+import sys
+d = open(sys.argv[1], "rb").read()
+parts = d.split(b"\n", 3)
+w, h = map(int, parts[1].split())
+pix = parts[3]
+red = bytes((0xD9, 0x53, 0x4F))
+n = sum(1 for y in range(140, 520) for x in range(132, 1010)
+        if pix[(y * w + x) * 3:(y * w + x) * 3 + 3] == red)
+sys.exit(0 if n > 60 else 1)
+PY
+        click 580 117; sleep 1; k=$((k + 1))
+    done
     click 20 10; sleep 1; click 40 83; sleep 4
     mon "screendump $tmp/gui13.ppm"
     # the clock's close box (at 474,255): pressed, slipped off, released:
@@ -707,13 +725,15 @@ if [ -f tests/net/ramdisk.dsk ]; then
     tools/net-peer.py https 47444 $tls/untrusted.pem $tls/untrusted.key & https2_pid=$!
     tools/net-peer.py https 47445 $tls/wrongname.pem $tls/wrongname.key & https3_pid=$!
     tools/net-peer.py llm 47090 & llm_pid=$!
-    NET=1 HTTP=47080 timeout "${WAIT_NET:-40}" tools/run-qemu.sh "$ocamlrun" \
+    # 240 s at most (waited for only as long as it runs): under KVM the
+    # agent's last checks came after 40 (mynos-biip)
+    NET=1 HTTP=47080 timeout $((${WAIT_NET:-240} + 20)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/net/ramdisk.dsk \
         -- -display none -serial null -serial "file:$logn" &
     qemu=$!
     i=0
-    while [ $i -lt "${WAIT_NET:-40}" ] &&
+    while [ $i -lt "${WAIT_NET:-240}" ] &&
           ! grep -aq 'net: all checks passed\|net: FAIL\|PANIC' "$logn" 2>/dev/null; do
         sleep 1; i=$((i + 1))
     done

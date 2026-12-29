@@ -2090,3 +2090,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-29** — libmynos: an empty path is ENOENT for every call; it was
   taken for the current directory, and rmdir("") removed it (mynos-ge0l,
   found on next). Checked by tests/stdio.
+- **2026-12-29** — The suite: main's two corrections of its waits (mynos-biip).
+  The network's boot has 240 s (under KVM it was cut at 40, before the
+  agent's last checks), and the System window's Next is pressed until a
+  call's arrow shows.
