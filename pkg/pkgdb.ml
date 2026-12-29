@@ -11,6 +11,13 @@ let bin = "/usr/local/bin"
    paths are in their programs) *)
 let prefix = "/usr/local"
 
+(* the native Mynos library of the running system (its RAM disk's: the
+   Mynos, Num and Graphics libraries, libmynosrt.a, libmynos.a), which pkg
+   optimize compiles against before the compiler's own copies: those are
+   as old as the ocamlopt package, the system's are as new as the packages
+   built with it (mynos-m6di) *)
+let native_lib = "/lib/ocaml-native"
+
 (* MyNOS's native compiler, for pkg optimize: the package ocamlopt's
    (mynos-gbwv), else a card's or a disk's /usr/local/ocaml
    (make-sd-raspi.sh, toolchain-to-disk.sh) *)

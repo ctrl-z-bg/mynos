@@ -653,7 +653,8 @@ is the pager of MyNOS (appendix E.16). It gives:
 - **memory** (`Pager.alloc`): pages of zeros, which may go to the disk.
 
 It keeps at most a **budget** of its pages in memory, all its regions
-together (2048 by default, `Pager.set_budget`). To give one more, it
+together (an eighth of the memory free when it starts, from 2048 pages
+to 65536, 8 to 256 MB; `Pager.set_budget`). To give one more, it
 takes one back, chosen by the **clock**: the pages in the order they
 were given; one used since the last look (`query`) gets a second chance
 and goes to the back. A page taken back goes where it can be read

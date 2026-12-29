@@ -314,6 +314,31 @@ let () =
   (match Project.of_string (Project.to_string (only 2 p) []) with
    | (r, _, _) -> check "split: the channel kept in the project"
                     (match find_track r t2 with Some t -> List.for_all (fun c -> c.chan = 2) t.clips && t.clips <> [] | None -> false));
+  (* the tempo map (mynos-dchy.62): 120 4/4, then from bar 2 (the third)
+     60 BPM, bar 4 alone 2/4 *)
+  let pt = set_tchange (set_tchange (set_tchange (empty 48000) 2 60. (4, 4)) 4 60. (2, 4)) 5 60. (4, 4) in
+  check "tempo map: bar 3 begins at 4 s (two bars of 2 s)" (frame_of_bar pt 2 = 192000.);
+  check "tempo map: bar 4 4 s long at 60" (frame_of_bar pt 3 = 384000.);
+  check "tempo map: the short bar 2 s" (frame_of_bar pt 5 -. frame_of_bar pt 4 = 96000.);
+  check "tempo map: bar.beat after the change" (bar_beat pt 192000 = (3, 1) && bar_beat pt 240000 = (3, 2));
+  check "tempo map: ticks follow it" (frames_of_ticks_at pt 0 (8 * ppq) = 192000 && frames_of_ticks_at pt 0 (9 * ppq) = 240000);
+  check "tempo map: beats across a change" (List.map (fun (f, b, _) -> (f, b)) (beats_between pt 168000 264000)
+                                            = [ (168000, false); (192000, true); (240000, false) ]);
+  (match Project.of_string (Project.to_string pt []) with
+   | (r, _, _) -> check "tempo map: kept in the project" (List.length r.tmap = 3 && frame_of_bar r 5 = frame_of_bar pt 5));
+  (* a split removed: the clip as it was (the owner's, 2026-12-29) *)
+  let p0, tj = add_track (empty 1000) in
+  let p0, cj = add_clip p0 tj ~source:1 ~src_start:0 ~len:100 ~at:10 in
+  let ps = split p0 tj 60 in
+  let cids = match find_track ps tj with Some t -> List.map (fun c -> c.cid) t.clips | None -> [] in
+  let pj, nj = join_clips ps cids in
+  check "join: two clips, one again, as before" (List.length cids = 2 && nj = 1
+    && (match find_track pj tj, find_track p0 tj with
+        | Some a, Some b -> List.map (fun c -> (c.at, c.len, c.src_start)) a.clips = List.map (fun c -> (c.at, c.len, c.src_start)) b.clips
+        | _ -> false));
+  let pm = move_many ps [ List.nth cids 1 ] 5 in
+  check "join: not when moved apart" (snd (join_clips pm cids) = 0);
+  ignore cj;
   (* tracks moved and duplicated (mynos-dchy.51, .52) *)
   let order p = List.map (fun t -> t.tid) p.tracks in
   check "move: the first last" (order (move_track p t1 5) = [ t2; t1 ]);

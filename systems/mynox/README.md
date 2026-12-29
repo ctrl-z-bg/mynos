@@ -73,7 +73,9 @@ A program `cc` makes is a MyNOS program like any other (static, libmynos's).
 `ar`, `ranlib` and `ld` are TinyCC's too, and `/usr/share/config.site`
 (CONFIG_SITE) tells configure scripts the build, which config.guess
 cannot guess from `uname -s` (MyNOS): GNU hello 2.12.1's `./configure &&
-make` works, in about a minute and a half.
+make` works, in some 13 s and 4 s (x86-64, KVM,
+2026-12-29; a minute and a half on the 25th). GCC, for the disk:
+`ports/gcc`.
 
 ## ext2 as MyNOX's disk (by choice)
 

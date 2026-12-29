@@ -504,7 +504,9 @@ int epoll_ctl(int ep, int op, int fd, struct epoll_event * ev)
 /* (EPOLLIN... are POLLIN... by value) */
 #define EVENTS (EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDNORM | EPOLLWRNORM | EPOLLRDHUP)
 
-int epoll_wait(int ep, struct epoll_event * out, int max, int timeout)
+/* (run: __mynos_signals_run when the wait began: a handler that runs between
+   two of its polls ends it too) */
+static int epoll_since(int ep, struct epoll_event * out, int max, int timeout, unsigned int run)
 {
   int64_t end = timeout > 0 ? ns_now(CLOCK_MONOTONIC) / 1000000 + timeout : 0;
   if (max <= 0) { errno = EINVAL; return -1; }
@@ -534,7 +536,7 @@ int epoll_wait(int ep, struct epoll_event * out, int max, int timeout)
     }
     pthread_mutex_unlock(&lock);
     if (timeout > 0 && (left = end - ns_now(CLOCK_MONOTONIC) / 1000000) < 0) left = 0;
-    if (poll(fds, n, left < 0 || left > 100 ? 100 : (int)left) < 0) return -1;
+    if (__mynos_poll_since(fds, n, left < 0 || left > 100 ? 100 : (int)left, run) < 0) return -1;
     pthread_mutex_lock(&lock);
     if ((e = of_kind(ep, EPOLL)) == NULL) { pthread_mutex_unlock(&lock); return -1; }
     for (i = 0; i < n && got < max; i++) {
@@ -561,8 +563,18 @@ int epoll_wait(int ep, struct epoll_event * out, int max, int timeout)
 
 int epoll_pwait(int ep, struct epoll_event * out, int max, int timeout, const sigset_t * mask)
 {
-  (void)mask;                             /* (as ppoll's) */
-  return epoll_wait(ep, out, max, timeout);
+  sigset_t old;
+  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  int r;
+  if (mask && __mynos_mask_set) __mynos_mask_set(mask, &old);
+  r = epoll_since(ep, out, max, timeout, run);
+  if (mask && __mynos_mask_set) __mynos_mask_set(&old, NULL);
+  return r;
+}
+
+int epoll_wait(int ep, struct epoll_event * out, int max, int timeout)
+{
+  return epoll_since(ep, out, max, timeout, __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE));
 }
 
 int eventfd_read(int fd, eventfd_t * v)

@@ -6044,3 +6044,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   (Tommaso Schiavinotto's pull request #1). run-qemu.sh now gives `virt` a GICv3, so the suite had
   stopped booting with the GICv2, that KVM on a Pi 4 uses: `GIC=2` asks for it, and lane a boots
   tests/smp with both (mynos-6qe2). No Mac to try HVF on here.
+- **2026-12-29** — gcc and g++ 14.2 with binutils run in MyNOX, x86-64 (`ports/gcc`, mynos-7wqy.49; not
+  published): hello in C and C++, GNU hello's configure 19 s, make 5.5 s, `-j4` 3.8 s. Two defects it found:
+  pagerd kept 8 MB on any machine (now an eighth of the free memory, 8 to 256 MB: `gcc -c` 0.7 to 0.05 s),
+  and `ppoll`, `pselect`, `epoll_pwait` ignored the mask of signals (`make -j` waited for ever).
+  A third by pkgsrc's bootstrap there: after 100,000 files opened since the boot, ext2fs's and fatfs's
+  descriptors were taken for pipes' and no shared program of that disk started (mynos-0ikw, fixed).
+  Next: pkgsrc's bootstrap in MyNOX. MyNOX on the other processors: mynos-7wqy.50.
