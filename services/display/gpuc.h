@@ -27,6 +27,9 @@ int gscreen_wanted(void);
    fbw pixels apart) imported into gpud: 0, or -1 (nothing changed) */
 int gscreen_up(unsigned long back_phys, unsigned long back_bytes, int w, int h,
                unsigned long fb_phys, unsigned long fb_bytes, int fbw);
+/* back's mapping in displayd (its rows written back from the caches
+   before a copy, where gpud says the GPU does not see them) */
+void gscreen_back_cpu(const unsigned int * p);
 /* the screen imported (for either use) */
 int gscreen_live(void);
 /* the screen's copies by the GPU (gpuscreen) */

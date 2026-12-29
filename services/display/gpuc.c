@@ -27,6 +27,7 @@
 #define CAN_COPY 1
 #define CAN_CONVERT 4
 #define CAN_KEYED 16
+#define CAN_NONCOHERENT 64                     /* (the GPU does not see the processor's caches: back written back first) */
 #define KEY 0xFE000000u                        /* (displayd's HOLE: a back buffer's pixel that is a layer's) */
 
 static int port = -1, lost, copies, live, dark;
@@ -36,6 +37,27 @@ static void (*on_lost)(void);
 static int h_back = -1, h_fb = -1;
 static int bw, bh, fbw;
 static unsigned long fb_bytes_;
+static const unsigned int * back_cpu;          /* (back, displayd's mapping: its rows written back for a GPU that
+                                                  does not see the caches) */
+
+void gscreen_back_cpu(const unsigned int * p) { back_cpu = p; }
+
+/* rows y0..y1, columns x0..x1 of back out of the processor's caches, into
+   memory (an Intel Atom's GT reads memory unless the GTT snoops) */
+static void clean_rows(int x0, int y0, int x1, int y1)
+{
+#if defined __x86_64__ || defined __i386__
+  int y;
+  if (!back_cpu || !(can & CAN_NONCOHERENT)) return;
+  for (y = y0; y < y1; y++) {
+    unsigned long a = (unsigned long)(back_cpu + (long)y * bw + x0) & ~63ul, e = (unsigned long)(back_cpu + (long)y * bw + x1);
+    for (; a < e; a += 64) __asm__ volatile ("clflush (%0)" : : "r"(a) : "memory");
+  }
+  __asm__ volatile ("mfence" : : : "memory");
+#else
+  (void)x0; (void)y0; (void)x1; (void)y1;
+#endif
+}
 
 static long long now_us(void)
 {
@@ -191,6 +213,7 @@ int gscreen_copy(int x0, int y0, int x1, int y1)
   long long * v;
   if (!gscreen_copies() || x0 >= x1 || y0 >= y1 || x0 < 0 || y0 < 0 || x1 > bw || y1 > bh) return -1;
   if (!(v = job(0, 16))) return -1;
+  clean_rows(x0, y0, x1, y1);
   surf(v, h_back, 0, bw * 4, bw, bh);
   v[5] = x0; v[6] = y0; v[7] = x1 - x0; v[8] = y1 - y0;
   surf(v + 9, h_fb, 0, fbw * 4, fbw, (int)(fb_bytes_ / ((unsigned long)fbw * 4)));
@@ -251,8 +274,8 @@ int gscreen_up(unsigned long back_phys, unsigned long back_bytes, int w, int h,
   bw = w; bh = h; fbw = fbw_; fb_bytes_ = fb_bytes;
   live = 1;
   copies = mynos_switch("gpuscreen", NULL, 0) && (can & CAN_COPY);
-  mynos_log("displayd: gpud: the screen imported (back %d, screen %d)%s\n", h_back, h_fb,
-            copies ? ": its copies by the GPU" : "");
+  mynos_log("displayd: gpud: the screen imported (back %d, screen %d)%s%s\n", h_back, h_fb,
+            copies ? ": its copies by the GPU" : "", copies && (can & CAN_NONCOHERENT) ? " (back's rows written back first)" : "");
   return 0;
 }
 

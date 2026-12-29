@@ -1,7 +1,8 @@
 # Decision: a GPU's engines in one service (gpud), displayd its client
 
 - **Issues:** mynos-rawl.1, in the epic mynos-rawl (gpud and gpu/1); from
-  mynos-6hp8 (the Radeon backend, its DMA engine parked after round 15)
+  mynos-6hp8 (the Radeon backend, its DMA engine parked after round 15);
+  mynos-rawl.5 (the Intel backend: "Intel" below)
 - **Date:** 2026-12-29
 - **Status:** built on the worktree branch of mynos-rawl.1, not yet tried
   on the machines (QEMU has no Radeon: a hardware round decides). The
@@ -103,7 +104,12 @@ virtio-gpu's Venus, the Pis' V3D, Intel's): memory and rectangles, a
 capability query; WebGPU's objects (mynos-rawl) come as later requests.
 
 - `caps`: what is in hardware here: copy, scaled blit, YUV 4:2:0 to RGB
-  convert-and-scale, blend, keyed convert; the engines up.
+  convert-and-scale, blend, keyed convert, fill (bit 32); the engines up.
+  Bit 64 says the GPU does not see the processor's caches: a client writes
+  back (cleans) what it wrote before a submit that reads it, and drops its
+  cached lines of what the GPU wrote before reading them. Added for the
+  Intel backend (an Atom's GT where snooping is not on), general (the Pis'
+  V3D sees no caches either); a GPU that does not set it is coherent.
 - `import (phys, bytes)`: memory the GPU reads and writes by its
   physical pages (one piece: a driver's DMA memory, or the screen's video
   memory, which needs no GART): a handle. Drivers only for now (the io
@@ -112,7 +118,10 @@ capability query; WebGPU's objects (mynos-rawl) come as later requests.
 - `release`, `submit (jobs)`: jobs in order, a fence; a picture is
   (handle, offset, pitch, width, height) at 32 bits; jobs: copy, blit,
   convert (with a clip, and keyed on an under picture), blend (a constant
-  alpha over an opaque source, the source's alpha, or premultiplied).
+  alpha over an opaque source, the source's alpha, or premultiplied), fill
+  (a rectangle in one colour: job 4, Intel's blitter's; the Radeon's caps
+  do not have it yet). Each job only where caps has its bit: a backend
+  refuses the others, the client does them in software.
 - `wait (fence, ms)`: bounded (2 s at most). `status`, `again`, `stop`.
 
 Every request a connection of its own, as MyNOS's other services; a
@@ -208,7 +217,235 @@ that work, DMA_CNTL's and GB_ADDR_CONFIG's, and the BAR's size.
 - The UVD decoder: its module, another session's (decode/1, mediad as its
   client), on this core.
 
+## Intel (mynos-rawl.5)
+
+A second backend in the same gpud, serving the same gpu/1
+(`services/gpud/intel_core.c`, `intel_blt.c`, `intel_regs.h`,
+`intel_int.h`; x86_64 only, as displayd's igfx.c). gpud.c picks it when
+there is no Radeon Palm: `ig_probe` after `rc_probe`, and a flag
+(`intel`) in gpud.c's up, down, can, import, release, submit, the fences
+and the status: one branch each, nothing of the Radeon's path changed.
+Not yet tried on the machines (QEMU has no Intel GPU: the rounds decide).
+
+- **The Acer TravelMate P253-M:** i3-3110M, HD 4000, 8086:0166, Ivy
+  Bridge (Gen7): legacy ring buffers, the GT in the processor's LLC.
+  GMCH_CTRL 0221: a GTT of 2 MB (512K 32-bit entries, 2 GB of addresses),
+  128 MB stolen.
+- **The BMAX Y11:** Celeron N4120, UHD 600, 8086:3185, Gemini Lake
+  (Gen9.5): execlists (no GuC: none is needed for them), no LLC (an
+  Atom's GT snoops the processor's caches only as the PPAT's entry 0
+  says), 64-bit GTT entries.
+
+### The split with igfx.c: one PCI device (00:02.0), two owners
+
+| Who | Registers (BAR0) | The global GTT |
+|---|---|---|
+| displayd (`services/display/igfx.c`) | the display engine: the pipes, planes, cursors, sprites and scalers 0x60000-0x7FFFF (PIPESRC 0x6001C, PIPECONF 0x70008, the cursors 0x70080-, the planes 0x70180- and their watermarks and display buffer shares, Gen7's sprite 0x70280-, the pipe scalers 0x68000-0x68FFF, the transcoders and DDI 0x6F000-0x6F8FF, 0x7F000-), the display's interrupts 0x44000-0x444FF (DE_PIPE_IMR/IIR, ERR_INT), the watermarks 0x45000-0x452FF, FBC_CTL 0x43208, CDCLK 0x46000 and the DE PLL 0x46070 (read), the clock gating 0x46520-, the panel's power 0xC7200-, the backlight's PWM 0x48250-0x48254 and 0xC8250-0xC8358, the pcode mailbox 0x138124-0x13812C | from igfx_first to the top: the cursor (the last 4 entries), the video's 8 slots, the windows' slots, the second screen buffer's (Gen9: from (N - 512 - 8192 - 24576 - 4096 - 512) & ~511; Gen7: 13312 entries under the top); the firmware's screen (its entries in the aperture's bottom: igfx and gpud only read them) |
+| gpud (`services/gpud/intel_*.c`) | PCI command's bus mastering (only if off); forcewake (Gen7 FORCEWAKE_MT 0xA188 or FORCEWAKE 0xA18C; Gen9 render 0xA278, GT 0xA188, media 0xA270; their acks read: 0x130040, 0x130090, 0x0D84, 0x130044, 0x0D88; ECOBUS 0xA180 and the GT's thread status 0x13805C read); Gen9 Atom's PPAT entry 0 (GEN8_PRIVATE_PAT_LO 0x40E0: its snoop bit); the blitter 0x22000-0x223FF (its ring, MI_MODE, HWSTAM, INSTPM, RING_MODE, Gen9's ELSP, CSB, CONTEXT_CONTROL, RESET_CTL, HWS_PGA); Gen7's blitter status page BLT_HWS_PGA_GEN7 0x4280; GDRST 0x941C (the blitter's bit only: its reset); the faults' registers 0x4094/0x4294 and 0x4B10 (read); later the video engine 0x12000-0x123FF and BSD_HWS_PGA_GEN7 0x4180 (MFX, below) | its window: 32768 entries (128 MB) from the GTT's half (at least 512 MB: above any aperture), entries 262144-294911 on the TravelMate (1-1.125 GB), 524288-557055 on the Y11 if its GTT is 8 MB (2-2.125 GB; its probe logs it); saved at its start, every entry the dummy page, given back at the end. And, for the GTT's test only, one aperture entry 2 MB above the screen's end, given back at once |
+
+Both write GFX_FLSH_CNTL (0x101008, the GTT's TLBs flushed: a trigger).
+gpud reads displayd's plane registers (DSPCNTR, DSPSURF, DSPSTRIDE,
+PIPESRC) only to find the screen in the GTT. igfx.c needs no change:
+neither reaches the other's range. If igfx's slots ever grow downwards,
+gpud's probe refuses a window that would reach them (it computes
+igfx_first as igfx.c does).
+
+### gpud's Intel core
+
+- **The probe** (no switch: nothing written): the device, BAR0 (registers
+  in its first 2 MB, the GTT at +2 MB on Gen7, +8 MB on Gen9), BAR2 (the
+  aperture), GMCH_CTRL decoded (Gen6/7: GTT 9:8 in MB, stolen 7:3 x 32 MB;
+  Gen8+: GTT 7:6 as 1 << n MB, stolen 15:8), BDSM (the stolen memory's
+  base), the shown planes' surfaces (where the screen is in the GTT, its
+  first entry: valid, in stolen memory), the window and igfx's part, the
+  window's entries as found, forcewake's registers and the blitter's as
+  found (read without forcewake: their values may read 0 under RC6).
+- **Forcewake** for every register of the GT, held only from a batch's
+  hand-over to its end (the GT may sleep in RC6 between): Gen7 the
+  multi-threaded register when the firmware set it up (ECOBUS' bit 5),
+  else the single one (i915's intel_uncore_fw_domains_init); Gen9 its
+  three domains, i915's fallback pulse if an ack does not come; every wait
+  50 ms at most.
+- **The journal**: each register's value before gpud's first write, given
+  back at the end, the last written first; masked registers (the bits'
+  mask in their top half) by their bits, written back as masked writes.
+- **The window**: its entries saved, then each the dummy page. A page is
+  mapped as Gen7's 32-bit entry (address 31:12, 39:32 in 11:4; LLC-cached
+  for RAM, the GT coherent with the processor through the LLC; uncached
+  for the screen's stolen memory, which the display reads from memory) or
+  Gen8+'s 64-bit (address | present: the global GTT has no cache bits,
+  the PPAT's entry 0 applies, Atom's made snooped). On Gen9 a PPGTT
+  aliases the window (execlists run in one: i915's legacy 32-bit layout,
+  4 directories, every other entry a scratch table onto the dummy page,
+  the tables flushed from the caches: page walks never snoop).
+- **Imports**: RAM by its pages; the aperture (the screen) through the
+  firmware's entries (each must be valid), its physical pages mapped again
+  in the window with gpud's own cache bits (so the firmware's choice for
+  the screen does not matter).
+- **The GTT's test** (`gpugtt`): a page of RAM in one aperture entry above
+  the screen, written through the aperture and read in RAM, then the
+  other way; the entry given back at once. It says the entries' format is
+  right before any engine reads one.
+- Waits on the cycle counter calibrated against the 1 ms clock
+  (mynos-7pzz); the log is radeon_core.c's (one gpud.txt).
+
+### The blitter (`gpublt`)
+
+- **Gen7**: its legacy ring (256 KB of RAM in the window: RING_START,
+  RING_CTL, HEAD, TAIL; xcs_resume's sequence: stopped, the status page at
+  BLT_HWS_PGA_GEN7, HWSTAM masked, INSTPM's sync flush, the ring taken,
+  STOP_RING cleared). Refused if the firmware left its PPGTT on.
+- **Gen9**: execlists: reset first if not as after one (RESET_CTL's
+  handshake, GDRST's blitter bit), RING_MODE's run list on, the status page
+  at RING_HWS_PGA, the CSB's pointers reset (entry 0 next); a context of 4
+  pages (its status page, then its register state as i915's
+  gen8_xcs_offsets: the ring's head, tail, start and control, the batch
+  buffers' state, the PPGTT's four directories; CONTEXT_CONTROL with the
+  engine context's restore inhibited), its descriptor (valid, privileged,
+  legacy 32-bit addressing, its address, id 1) written to the ELSP.
+- **A batch** is one gpu/1 submit: an MI_FLUSH_DW invalidating the TLBs,
+  its jobs (XY_SRC_COPY_BLT, XY_COLOR_BLT: 32 bits, linear, 8 or 10
+  dwords; a 4 KB aligned base and x, y from it, pitches under 32 KB), an
+  MI_FLUSH_DW whose post-sync write is the barrier, then the fence, an
+  MI_STORE_DATA_IMM through the global GTT into the status page; the
+  ring's bytes flushed from the caches; the tail (Gen7's register, Gen9's
+  context image then the ELSP). A batch is handed over only when the one
+  before has ended (its fence, Gen9 the CSB's active-to-idle event): no
+  lite restore, so the context's tail is never raced by its own save.
+- **A hang**: a batch not done in 200 ms: its state logged, the engine
+  stopped and reset, no more jobs; gpu/1's submits refused, waits false:
+  displayd gives the GPU up for the session (its own waits are bounded: a
+  second) and copies in software.
+- **The ladder** (each step logged; a failure stops it, the engine reset,
+  nothing offered): the ring (a batch of the barrier and the fence); a 4
+  KB fill compared; a 4 KB copy compared; a 100x20 copy between pitches
+  512 and 1024, off the pages' starts, compared in and around it; whether
+  the GT sees the processor's caches (a source in the cache only, a
+  destination's stale lines; caps' bit 64 if not); 2 MB copied four times,
+  the best time, against the processor's memcpy of the same.
+- **caps**: copy and fill. The blitter does not scale, convert YUV nor
+  blend: those bits stay off (the 3D engine would be another backend's
+  work).
+- At gpud's end (`again`, `stop`): the engine stopped (Gen9: reset, which
+  alone leaves execlists' mode), the window's entries given back, every
+  register as found, forcewake let go, bus mastering as found.
+
+### displayd's gpuscreen on Intel
+
+gpuc.c needs nothing Intel's: it imports back (RAM) and the screen (the
+aperture: gpud maps the firmware's pages), and copies with job 0. Two
+differences, both measured by the round before anything is on by
+default:
+
+- **What it saves.** On the Radeon the processor's copy crossed the
+  aperture to video memory; on Intel the screen is stolen RAM, written
+  through the aperture write-combining: the processor's copy is a memcpy
+  into RAM at the memory's speed, so the blitter frees the processor's
+  time (displayd's "copying into the screen" in displaytimes) but may not
+  make the frame much shorter. The round measures both sessions.
+- **Where it applies.** With Intel's planes ready (igfx's video layers,
+  the Y11's NV12 plane, the TravelMate's sprite) displayd's copy into the
+  screen sets the alpha (the desktop on an alpha plane) or the sprite's
+  key colour: not a plain copy, so it stays the processor's and gpuscreen
+  changes nothing there. gpuscreen copies only where displayd copies
+  plainly (no planes backend: igfxvideo "off", noigfx). The round compares
+  the two sessions so.
+- On a GT that does not see the caches (bit 64), displayd writes back the
+  rows it asks copied (clflush) first: `gscreen_back_cpu`, gpuc.c's
+  clean_rows.
+
+Without gpud, without the switches, on a failure or a hang, displayd
+copies as before; in QEMU there is no Intel GPU: gpud ends at once, and
+displayd's behaviour there does not change.
+
+### The round (tests/hwround/hwround.ml, `gpud_intel_round`)
+
+Where gpud's status says "Intel" (the Radeon's rungs and the UVD's step
+left out there): the probe; gpugtt; gpugtt and gpublt; each `gpud again`
+and gpud's lines in round.txt ("the GTT's test: ... right", "the
+blitter's ring: a batch's fence ... in N us", the fill's, the copies',
+the caches' and the 2 MB copy's lines with MB/s against memcpy). With the
+blitter up and displaytimes on the stick: two sessions with igfxvideo
+"off", without the GPU and with gpuscreen, displayd's "times (10 s)"
+lines in each (and its "gpud:" lines: the imports, "its copies by the
+GPU"); igfxvideo given back; then no switch, gpud again, a session.
+
+### The media engine: H.264 decode (MFX) for mediad (the plan)
+
+decode/1 (services/media/decode1.h, its server decode1srv.c) and the
+H.264 parser (h264parse.c) are mediad's session's (media.md, choice 11);
+the Radeon's UVD is their first hardware backend (radeon_uvd.c, a gpud
+module). Intel's MFX is a second, on this core, after the blitter's round:
+
+- **A module of the Intel backend**, `intel_mfx.c` (switch `gpumfx`), as
+  radeon_uvd.c is the Radeon's: gpud.c's Intel branch gets a module table
+  like the Radeon's (`ig_module_mfx`, weak), up after the blitter, down
+  before the core gives back. It serves decode/1 from its own thread
+  (decode1srv.c's d1_serve), includes h264parse.c, and is left out with
+  MEDIA_PATENTED=0 (as the UVD's module). Layout NV12, Baseline (the
+  constrained one), Main and High, 8 bits, 4:2:0, progressive frames,
+  1920x1088 at most on both.
+- **The engine**: the video command streamer (VCS, 0x12000), as the
+  blitter's code with the engine's base and status page a parameter
+  (Gen7: its legacy ring, BSD_HWS_PGA_GEN7 0x4180; Gen9: execlists, a VCS
+  context in the same layout, the media forcewake domain), MI_FLUSH_DW
+  with MI_INVALIDATE_BSD. First rung: its ring's fence alone, as the
+  blitter's.
+- **A picture** (intel-vaapi-driver's gen7_mfd.c and gen9_mfd.c, MIT, and
+  the Ivy Bridge Vol. 2 part 3 "MFX", Kaby Lake's Vol. 2a and Vol. 8
+  media: the same commands, Gen9's longer, 64-bit addresses and their
+  MOCS): in VLD (long) mode, MFX_PIPE_MODE_SELECT; MFX_SURFACE_STATE (the
+  target NV12, Y-major tiled: the MFX writes no linear surface; pitch on
+  128 bytes, the chroma's rows on 32); MFX_PIPE_BUF_ADDR_STATE (the
+  target as the post-deblocking output, the intra and deblocking row
+  stores, the 16 references' surfaces); MFX_IND_OBJ_BASE_ADDR_STATE (the
+  bitstream); MFX_BSP_BUF_BASE_ADDR_STATE (the BSD/MPC and MPR row
+  stores); MFX_QM_STATE (the SPS's and PPS's scaling lists, h264parse's
+  sl4, sl8); MFX_AVC_IMG_STATE (the frame's size in macroblocks, the
+  PPS's flags); MFX_AVC_DIRECTMODE_STATE (each reference's direct
+  motion-vector buffer, the POCs); then for each slice MFX_AVC_REF_IDX_STATE
+  (lists 0 and 1, from the slice header and h264_references),
+  MFX_AVC_WEIGHTOFFSET_STATE (explicit weighted prediction),
+  MFX_AVC_SLICE_STATE, MFD_AVC_BSD_OBJECT (the slice's data, the first
+  macroblock's bit offset); the barrier and the fence, 500 ms at most.
+- **The DPB** in gpud's memory (the window: 17 surfaces of NV12 tiled
+  plus their direct-MV buffers, ~3.2 MB each at 1080p: 56 MB, which the
+  128 MB window holds beside displayd's ~16 MB), the parser's references
+  mapped to them; pictures out in display order as the UVD's module does
+  (its reorder logic reused: the same parser, the same server).
+- **Into the client's slot**: the tiled NV12 detiled into the slot
+  (linear NV12, decode/1's) by the blitter, which reads Y-major tiles on
+  Gen6+ (BCS_SWCTRL's source-tiling bit, 0x22200: one more register of
+  gpud's), the Y plane at 8 bits, the chroma at 16; by the processor where
+  the blitter is not up. Then mediad shows it: the Y11's NV12 plane takes
+  it as it is; the TravelMate's sprite takes YUYV (mediad converts, as
+  today).
+- **Checked** as the UVD's: mediatool's MEDIATOOL_CHECK picture by
+  picture against openh264 on the round's clips, then Orpheus through
+  mediad; a hang or a wrong picture: decode/1's error, mediad back to
+  openh264 for the stream.
+- Its own bead, after the blitter's round says the engines' common path
+  (forcewake, the window, the ring or execlists, the fences) works on both
+  machines.
+
+### What a round may say first
+
+The least sure, in order: Gen9's execlists without a lite restore (that
+the CSB says idle after each batch, and that the context image's ring
+registers load with the engine context's restore inhibited); the PPGTT
+(that the directories in the image are loaded, and the scratch tables);
+whether Atom's GT snoops with the PPAT's entry 0 so (the caches' test
+says); forcewake on the TravelMate (multi-threaded or not); the
+blitter's 4 KB aligned bases with x, y offsets. Each has its line in
+gpud.txt.
+
 ## Licences
+
+The Intel backend from Intel's public PRMs (Ivy Bridge, Skylake, Kaby
+Lake) and Linux's i915 (MIT): the registers' and commands' names and
+values (`intel_regs.h`), forcewake's sequence, the PTE encodings, the
+private PPAT's snoop bit, the legacy ring's and execlists' bring-up, the
+context image's layout; no firmware.
 
 Ported from Linux's radeon (MIT, AMD's and Red Hat's): the registers
 (`radeon_regs.h`), evergreen_gpu_init's values, the GART's and the CP's

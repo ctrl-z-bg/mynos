@@ -5542,6 +5542,7 @@ static int screen_make(int w, int h)
     /* (the GPU's copies and video layers, gpud: mynos-rawl.1) */
     if (back_bus && gscreen_wanted() && gscreen_up(back_bus, back_dma_bytes, W, H, pifb_phys, pifb_bytes, FBW) == 0) {
       gscreen_on_lost(gpu_lost);
+      gscreen_back_cpu(back);
       gvl_init();
     }
     /* a Pi 5's display controller: video layers (32 bits a pixel only) */

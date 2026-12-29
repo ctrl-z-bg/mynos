@@ -64,6 +64,8 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <net/if_arp.h>
+#include <ifaddrs.h>
+#include <netpacket/packet.h>
 #include <sys/ioctl.h>
 #include <mynos.h>
 #include <mynos_fs.h>
@@ -2138,3 +2140,114 @@ static int s_ifreq(unsigned long req, void * arg)
   }
   return 1;
 }
+
+/* The same list for if_nameindex, if_nametoindex, if_indextoname and
+   getifaddrs, the index SIOCGIFINDEX's (its place, from 1). musl's ask
+   Linux's netlink, which nobody answers here: if_nameindex said NULL, and
+   Wine's nsiproxy.so, which takes it for a list, read through it inside
+   a system call (mynos-m3mx.22). No netd (no network card): no
+   interfaces, an empty list, not an error */
+static int known_ifaces(struct iface * out, int max)
+{
+  int n = ifaces(out, max);
+  if (n < 0 && errno == ENETDOWN) return 0;
+  return n;
+}
+
+struct if_nameindex * if_nameindex(void)
+{
+  struct iface f[IFACES_MAX];
+  struct if_nameindex * l;
+  char * names;
+  int n = known_ifaces(f, IFACES_MAX), i;
+  if (n < 0) return NULL;
+  /* (one block: the entries, the end's, then the names) */
+  l = malloc((n + 1) * sizeof *l + n * IFNAMSIZ);
+  if (!l) { errno = ENOBUFS; return NULL; }
+  names = (char *)(l + n + 1);
+  for (i = 0; i < n; i++) {
+    l[i].if_index = i + 1;
+    l[i].if_name = names + i * IFNAMSIZ;
+    snprintf(l[i].if_name, IFNAMSIZ, "%s", f[i].name);
+  }
+  l[n].if_index = 0;
+  l[n].if_name = NULL;
+  return l;
+}
+
+void if_freenameindex(struct if_nameindex * l) { free(l); }
+
+unsigned int if_nametoindex(const char * name)
+{
+  struct iface f[IFACES_MAX];
+  int n = known_ifaces(f, IFACES_MAX), i;
+  for (i = 0; i < n; i++)
+    if (!strncmp(f[i].name, name, IFNAMSIZ)) return i + 1;
+  if (n >= 0) errno = ENODEV;
+  return 0;
+}
+
+char * if_indextoname(unsigned int index, char * name)
+{
+  struct iface f[IFACES_MAX];
+  int n = known_ifaces(f, IFACES_MAX);
+  if (n < 0) return NULL;
+  if (index < 1 || index > (unsigned int)n) { errno = ENXIO; return NULL; }
+  snprintf(name, IFNAMSIZ, "%s", f[index - 1].name);
+  return name;
+}
+
+/* getifaddrs as Linux's: each interface's AF_PACKET entry (its hardware
+   address), then an AF_INET one for each with an address; one block,
+   freeifaddrs's to free */
+struct ifaddrs_mynos {
+  struct ifaddrs ifa;
+  union { struct sockaddr_ll ll; struct sockaddr_in in; } addr;
+  struct sockaddr_in mask, broad;
+  char name[IFNAMSIZ];
+};
+
+int getifaddrs(struct ifaddrs ** out)
+{
+  struct iface f[IFACES_MAX];
+  struct ifaddrs_mynos * e;
+  int n = known_ifaces(f, IFACES_MAX), i, k = 0;
+  if (n < 0) return -1;
+  *out = NULL;
+  if (n == 0) return 0;
+  if (!(e = calloc(2 * n, sizeof *e))) { errno = ENOMEM; return -1; }
+  for (i = 0; i < 2 * n; i++) {
+    const struct iface * x = &f[i % n];
+    unsigned int flags = (x->up ? IFF_UP | IFF_RUNNING : 0) |
+      (x->loopback ? IFF_LOOPBACK : x->p2p ? IFF_POINTOPOINT | IFF_NOARP : IFF_BROADCAST | IFF_MULTICAST);
+    struct ifaddrs_mynos * m = &e[k];
+    if (i >= n && x->addr.s_addr == 0) continue;     /* (no address: no AF_INET entry) */
+    snprintf(m->name, IFNAMSIZ, "%s", x->name);
+    m->ifa.ifa_name = m->name;
+    m->ifa.ifa_flags = flags;
+    m->ifa.ifa_addr = (struct sockaddr *)&m->addr;
+    if (i < n) {
+      m->addr.ll.sll_family = AF_PACKET;
+      m->addr.ll.sll_ifindex = i + 1;
+      m->addr.ll.sll_hatype = x->loopback ? ARPHRD_LOOPBACK : x->p2p ? ARPHRD_NONE : ARPHRD_ETHER;
+      m->addr.ll.sll_halen = x->p2p ? 0 : 6;
+      memcpy(m->addr.ll.sll_addr, x->mac, 6);
+    } else {
+      put_inet((struct sockaddr *)&m->addr.in, x->addr);
+      put_inet((struct sockaddr *)&m->mask, x->mask);
+      m->ifa.ifa_netmask = (struct sockaddr *)&m->mask;
+      if (!x->loopback && !x->p2p) {
+        struct in_addr b;
+        b.s_addr = x->addr.s_addr | ~x->mask.s_addr;
+        put_inet((struct sockaddr *)&m->broad, b);
+        m->ifa.ifa_broadaddr = (struct sockaddr *)&m->broad;
+      }
+    }
+    if (k > 0) e[k - 1].ifa.ifa_next = &m->ifa;
+    k++;
+  }
+  *out = &e[0].ifa;
+  return 0;
+}
+
+void freeifaddrs(struct ifaddrs * l) { free(l); }

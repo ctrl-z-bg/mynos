@@ -6626,3 +6626,29 @@ pyoffer and users' calls, as before. i386 and AArch64 build.
 
 **Lesson.** A fallback for "the kernel cannot" must not catch "the thread is gone": one error code
 for two reasons let the second take the first's way.
+
+## 2026-12-29 — Wine read through a NULL inside a system call: if_nameindex had no list (mynos-m3mx.22)
+
+**Symptom.** In every Wine run, one thread's system call ended in an access violation (Wine's
+handle_syscall_fault, at 0x41118733, a read): Wine made it the call's error, and the output went on.
+
+**Diagnosis.** In Wine's report the address is the instruction's, info[1] (0) the address read: a
+NULL read in the Unix half. dladdr in the handler (a patched ntdll.so, for this only): nsiproxy.so,
+update_if_table+0x13, right after `call if_nameindex`: `mov (%rax),%ebx`, rax 0.
+
+**Cause.** musl's if_nameindex and getifaddrs ask Linux's netlink, and libmynos's socket takes
+AF_INET only: NULL. POSIX allows it (ENOBUFS), Linux never says it, and Wine does not look.
+
+**Fix.** if_nameindex, if_freenameindex, if_nametoindex, if_indextoname, getifaddrs and freeifaddrs
+in libmynos, from netd's list (the one of the SIOCGIF ioctls, mynos-7wqy.16), numbered as
+SIOCGIFINDEX; getifaddrs as Linux's, each interface's AF_PACKET entry, then the AF_INET ones. No
+netd (no network card): no interfaces, an empty list. musl's objects drop out of the shared libc
+by themselves (build-libc.sh leaves out those that define one of ours).
+
+**Checks.** sockets (lane e, with netd): lo and eth0 numbered from 1, if_nametoindex as
+SIOCGIFINDEX, back by if_indextoname, ENODEV for an unknown name, getifaddrs with eth0's
+10.0.2.15, its MAC entry and lo; posix (no netd): an empty list, getifaddrs 0. On the old libmynos
+these fail (sockets 5, posix 2 of 3), with the change lanes a and e pass (89 ok); the x86-64 suite:
+pyoffer, users' lock, spawn's limit and sh's job control only, as before. Wine's cmd /c echo: no
+fault in a call. wineboot (KVM, 4 processors, alternating, 3 each): 33.9-36.4 s before, 31.7-34.2
+after. i386 and AArch64 build.

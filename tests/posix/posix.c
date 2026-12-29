@@ -43,6 +43,8 @@
 #include <sys/uio.h>
 #include <termios.h>
 #include <utmp.h>
+#include <net/if.h>
+#include <ifaddrs.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 
@@ -3227,6 +3229,22 @@ static const char * listed(const char * path)
 
 /* a folder's entries where a tree was renamed, made, removed: tmpfs keeps
    each folder's (mynos-wkfo), and its link count (2 and its folders) */
+/* the interfaces without netd (no network card): a list all the same,
+   empty; never NULL, which Wine's nsiproxy.so read through (mynos-m3mx.22) */
+static void interfaces(void)
+{
+  struct if_nameindex * l = if_nameindex(), * p;
+  struct ifaddrs * all = (struct ifaddrs *)1;
+  int n = 0, r, netd = mynos_registryLookUp((char *)"net") >= 0;
+  for (p = l; p && p->if_index; p++) n++;
+  check("if_nameindex: a list (empty without netd)", l != NULL && (netd || n == 0));
+  if (l) if_freenameindex(l);
+  r = getifaddrs(&all);
+  check("getifaddrs: 0 (none without netd)", r == 0 && (netd || all == NULL));
+  if (r == 0 && all) freeifaddrs(all);
+  check("if_nametoindex of none: 0", if_nametoindex("nosuch0") == 0);
+}
+
 static void folders(void)
 {
   struct stat st;
@@ -4274,6 +4292,7 @@ int main(int argc, char ** argv)
   memfds_left();
   nameless();
   folders();
+  interfaces();
   remove(F("a")); remove(F("b")); remove(F("c"));
   fprintf(stderr, failures ? "posix: SOME CHECKS FAILED (%s)\n" : "posix: all checks passed (%s)\n", dir);
   return failures != 0;

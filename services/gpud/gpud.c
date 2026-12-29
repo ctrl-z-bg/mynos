@@ -30,13 +30,15 @@
  *
  * Hardware-neutral: buffers are memory, jobs are rectangles, the backend
  * (radeon_*.c, the Radeon Palm's: the async DMA engine, the CP and the 3D
- * engine) says what it does in hardware; what it does not, the client does
+ * engine; intel_*.c, an Ivy Bridge's or a Gen9's blitter: copies and
+ * fills) says what it does in hardware; what it does not, the client does
  * in software. A program's display/1 buffers by a token displayd confirms,
  * WebGPU's objects (gpu/1 proper, mynos-rawl): later requests.
  *
- * Its switches in /etc/drivers, read at its start and at again: gpudma
- * (the DMA engine), gpucp (the CP), gpu3d (the 3D engine's copies, blits,
- * blends), gpuyuv (its converter); none: the GPU found and logged only.
+ * Its switches in /etc/drivers, read at its start and at again: on a
+ * Radeon gpudma (the DMA engine), gpucp (the CP), gpu3d (the 3D engine's
+ * copies, blits, blends), gpuyuv (its converter); on an Intel gpugtt (the
+ * GTT's window), gpublt (the blitter); none: the GPU found and logged only.
  *
  *   gpud            the service (init starts it: a driver)
  *   gpud status     its status, printed
@@ -49,6 +51,7 @@
 #include <mynos.h>
 #include <mynos_wire.h>
 #include "radeon_int.h"
+#include "intel_int.h"
 
 #define SERVICE "gpu"
 #define PROTOCOL "gpu/1"
@@ -58,6 +61,11 @@
 #define CAN_CONVERT 4
 #define CAN_BLEND  8
 #define CAN_KEYED  16
+#define CAN_FILL   32
+#define CAN_NONCOHERENT 64                     /* (the client writes back the caches the GPU reads) */
+
+/* the backend: the Radeon's (radeon_*.c), or Intel's (intel_*.c) */
+static int intel;
 
 /* ---- buffers ---- */
 
@@ -74,7 +82,8 @@ static struct buf * buf_of(int id, int pid)
 
 static void buf_drop(struct buf * b)
 {
-  if (!b->vram) rc_gart_unmap(b->gpu, b->bytes);
+  if (intel) ig_release(b->gpu, b->bytes);
+  else if (!b->vram) rc_gart_unmap(b->gpu, b->bytes);
   b->used = 0;
 }
 
@@ -97,6 +106,7 @@ static int module_up[sizeof modules / sizeof modules[0]];
 static unsigned int can(void)
 {
   unsigned int c = 0;
+  if (intel) return ig_can();
   if (rdma_live() || rcp_live()) c |= CAN_COPY;
   if (r3d_live()) c |= CAN_BLIT | CAN_BLEND;
   if (r3d_yuv_live()) c |= CAN_CONVERT | CAN_KEYED;
@@ -110,6 +120,7 @@ static void up(void)
   unsigned int i;
   long long t0 = rc_now_us();
   up_dma = up_cp = up_3d = up_yuv = 0;
+  if (intel) { ig_up(); return; }
   if (td || yuv) cp = 1;
   rc_say("switches: gpudma %s, gpucp %s, gpu3d %s, gpuyuv %s\n", dma ? "on" : "off", cp ? "on" : "off",
          td ? "on" : "off", yuv ? "on" : "off");
@@ -138,6 +149,11 @@ static void up(void)
 static void down(void)
 {
   unsigned int i;
+  if (intel) {
+    for (i = 0; i < NBUF; i++) if (bufs[i].used) buf_drop(&bufs[i]);
+    ig_down();
+    return;
+  }
   for (i = 0; i < sizeof modules / sizeof modules[0]; i++)
     if (module_up[i] && modules[i]->down) { modules[i]->down(); module_up[i] = 0; }
   for (i = 0; i < NBUF; i++) if (bufs[i].used) buf_drop(&bufs[i]);
@@ -149,7 +165,7 @@ static void down(void)
 /* ---- fences: gpud's, over the engines' ---- */
 
 #define NFENCE 256
-static struct { long long id; unsigned int dma, cp; int has_dma, has_cp; } fences[NFENCE];
+static struct { long long id; unsigned int dma, cp, ig; int has_dma, has_cp, has_ig; } fences[NFENCE];
 static long long fence_id;
 
 static int fence_done(long long f)
@@ -157,7 +173,8 @@ static int fence_done(long long f)
   int k = (int)(f % NFENCE);
   if (f <= 0 || f > fence_id) return 1;
   if (fences[k].id != f) return 1;                    /* (long past) */
-  return (!fences[k].has_dma || rdma_done(fences[k].dma)) && (!fences[k].has_cp || rcp_done(fences[k].cp));
+  return (!fences[k].has_dma || rdma_done(fences[k].dma)) && (!fences[k].has_cp || rcp_done(fences[k].cp)) &&
+         (!fences[k].has_ig || ig_done(fences[k].ig));
 }
 
 static int fence_wait(long long f, int ms)
@@ -167,6 +184,7 @@ static int fence_wait(long long f, int ms)
   if (fence_done(f)) return 1;
   if (fences[k].has_dma && rdma_wait(fences[k].dma, us) < 0) return 0;
   if (fences[k].has_cp && rcp_wait(fences[k].cp, us) < 0) return 0;
+  if (fences[k].has_ig && ig_wait(fences[k].ig, us) < 0) return 0;
   return 1;
 }
 
@@ -206,7 +224,7 @@ static unsigned int dma_seq_seen;      /* (the DMA engine's last fence a CP job 
 static long long submit(wire_reader * r, int pid, char * why)
 {
   long long n = wire_get_int(r), i, f;
-  int used_dma = 0, used_cp = 0;
+  int used_dma = 0, used_cp = 0, used_ig = 0;
   unsigned int dma_pending = 0;
   if (r->error || n < 0 || n > 4096) { strcpy(why, "malformed"); return -1; }
   for (i = 0; i < n; i++) {
@@ -224,10 +242,22 @@ static long long submit(wire_reader * r, int pid, char * why)
       {
         unsigned long long src = s.b->gpu + s.offset + (unsigned long long)sy * s.pitch + (unsigned long long)sx * 4;
         unsigned long long dst = d.b->gpu + d.offset + (unsigned long long)dy * d.pitch + (unsigned long long)dx * 4;
-        if (rdma_live()) { ok = rdma_copy(dst, d.pitch, src, s.pitch, (unsigned)w * 4, (unsigned)h) == 0; used_dma = 1; dma_pending = 1; }
+        if (intel) { ok = ig_copy(dst, d.pitch, src, s.pitch, (unsigned)w * 4, (unsigned)h) == 0; used_ig = 1; }
+        else if (rdma_live()) { ok = rdma_copy(dst, d.pitch, src, s.pitch, (unsigned)w * 4, (unsigned)h) == 0; used_dma = 1; dma_pending = 1; }
         else { ok = rcp_copy(dst, d.pitch, src, s.pitch, (unsigned)w * 4, (unsigned)h) == 0; used_cp = 1; }
       }
       if (!ok) { strcpy(why, "copy: the engine refused (hung?)"); return -1; }
+      continue;
+    }
+    if (kind == 4) {                                   /* fill */
+      long long x, y, w, h, colour;
+      if (get_surf(r, pid, &d, why) < 0) return -1;
+      x = wire_get_int(r); y = wire_get_int(r); w = wire_get_int(r); h = wire_get_int(r); colour = wire_get_int(r);
+      if (r->error || !in_rect(x, y, w, h, &d)) { strcpy(why, "fill: a rectangle outside"); return -1; }
+      if (!(can() & CAN_FILL)) { strcpy(why, "no fill here (caps)"); return -1; }
+      if (ig_fill(d.b->gpu + d.offset + (unsigned long long)y * d.pitch + (unsigned long long)x * 4, d.pitch,
+                  (unsigned)w * 4, (unsigned)h, (unsigned int)colour) < 0) { strcpy(why, "fill: the engine refused (hung?)"); return -1; }
+      used_ig = 1;
       continue;
     }
     /* (a 3D job after the DMA engine's copies of this submit: the CP
@@ -330,6 +360,8 @@ static long long submit(wire_reader * r, int pid, char * why)
     fences[k].has_dma = used_dma; fences[k].has_cp = used_cp;
     fences[k].dma = used_dma ? rdma_fence() : 0;
     fences[k].cp = used_cp ? rcp_fence() : 0;
+    fences[k].has_ig = used_ig;
+    fences[k].ig = used_ig ? ig_fence() : 0;
   }
   (void)dma_seq_seen;
   return f;
@@ -341,6 +373,7 @@ static void status_text(char * o, int n)
 {
   const struct rc_info * in = rc_info();
   char a[800], b[800];
+  if (intel) { ig_status(o, n); return; }
   rdma_status(a, sizeof a);
   rcp_status(b, sizeof b);
   snprintf(o, (size_t)n, "Radeon %s 1002:%04x, video memory %llu MB (%llx), GART %llu MB (%llx)\n%s\n%s\n",
@@ -351,21 +384,24 @@ static void status_text(char * o, int n)
 static const wire_request_doc docs[] = {
   { 1, "caps", "U", "(name:S,can:I,engines:S)",
     "What the GPU does in hardware here: can's bits 1 copy, 2 scaled blit, 4 YUV 4:2:0 to RGB convert-and-scale, "
-    "8 blend, 16 keyed convert; the engines up, in words." },
+    "8 blend, 16 keyed convert, 32 fill; 64: the GPU does not see the processor's caches (the client writes back "
+    "what it wrote before a submit, and drops its cached lines of what the GPU wrote before reading it); the "
+    "engines up, in words." },
   { 0, "import", "(phys:I,bytes:I)", "I",
     "Memory the GPU reads and writes, by its physical pages (one piece, on pages: a driver's DMA memory, or the "
     "screen's video memory): a handle. Drivers only (the io privilege)." },
   { 0, "release", "I", "U", "A handle let go." },
   { 0, "submit", "L<V(0:copy=((I,I,I,I,I),(I,I,I,I),(I,I,I,I,I),(I,I)),1:blit=((I,I,I,I,I),(I,I,I,I),(I,I,I,I,I),(I,I,I,I),I),"
     "2:convert=((I,I,I,I,I,I,I,I,I,I),(I,I,I,I),(I,I,I,I,I),(I,I,I,I),I,(I,I,I,I),O<((I,I,I,I,I),I,I,I)>),"
-    "3:blend=((I,I,I,I,I),(I,I,I,I),(I,I,I,I,I),(I,I),I,I))>", "I",
+    "3:blend=((I,I,I,I,I),(I,I,I,I),(I,I,I,I,I),(I,I),I,I),4:fill=((I,I,I,I,I),(I,I,I,I),I))>", "I",
     "Jobs done in order; a fence. A picture is (handle, offset, pitch in bytes, width, height), 32 bits a pixel, "
     "0xAARRGGBB. copy: (src, (x, y, w, h), dst, (x, y)). blit: (src, rect, dst, rect, filter 0 nearest 1 smooth). "
     "convert: (YUV 4:2:0 picture: handle, offsets of Y Cb Cr, pitches of Y and of the chroma, width, height, "
     "layout 0 three planes 1 NV12, colours 0 BT.601 1 BT.709 2 BT.2020 + 3 full range; its rect; dst; dst rect; "
     "filter; the clip, in dst; keyed: the under picture, its pixel under dst rect's corner, the key: the under "
     "picture's pixels where they are not the key). blend: (src, rect, dst, (x, y), mode 0 the alpha over an opaque "
-    "source 1 the source's alpha 2 premultiplied, alpha 0-255). Drivers only." },
+    "source 1 the source's alpha 2 premultiplied, alpha 0-255). fill: (dst, rect, colour). Each kind only where caps "
+    "has its bit. Drivers only." },
   { 1, "wait", "(fence:I,ms:I)", "B", "Whether the fence's jobs are done, waiting so many ms at most (2000)." },
   { 1, "status", "U", "S", "What is up and what the self-tests said." },
   { 0, "again", "U", "S", "Everything given back, the switches read again, up again; its status. (The switches "
@@ -411,6 +447,7 @@ static void serve(int port)
       snprintf(name, sizeof name, "Radeon %s (1002:%04x)", in->family ? in->family : "?", in->device);
       snprintf(eng, sizeof eng, "%s%s%s%s", rdma_live() ? "the DMA engine; " : "", rcp_live() ? "the CP; " : "",
                r3d_live() ? "the 3D engine; " : "", r3d_yuv_live() ? "its converter" : "");
+      if (intel) { ig_name(name, sizeof name); ig_engines(eng, sizeof eng); }
       if (!wire_at_end(&r)) { wire_reply_error(&w, "caps: no arguments"); break; }
       wire_reply_ok(&w);
       wire_put_cstring(&w, name);
@@ -429,14 +466,16 @@ static void serve(int port)
       bufs_sweep();
       for (i = 0; i < NBUF; i++) if (!bufs[i].used) { k = i; break; }
       if (k < 0) { wire_reply_error(&w, "import: too many buffers"); break; }
-      if (rc_aperture_gpu((unsigned long)phys, (unsigned long)bytes, &g) == 0) vram = 1;
+      if (intel) {
+        if (ig_import((unsigned long)phys, (unsigned long)bytes, &g) < 0) { wire_reply_error(&w, "import: not mapped (no GTT window, or no room)"); break; }
+      } else if (rc_aperture_gpu((unsigned long)phys, (unsigned long)bytes, &g) == 0) vram = 1;
       else if (!rc_gart_live() || rc_gart_map((unsigned long)phys, (unsigned long)bytes, &g) < 0) {
         wire_reply_error(&w, "import: not mapped (no GART, or no room)"); break;
       }
       bufs[k].used = 1; bufs[k].id = next_id++; bufs[k].pid = pid; bufs[k].vram = vram;
       bufs[k].phys = (unsigned long)phys; bufs[k].bytes = (unsigned long)bytes; bufs[k].gpu = g;
       rc_trace("buffer %d: pid %d's %lld KB at %llx (%s %llx)\n", bufs[k].id, pid, bytes >> 10, phys,
-               vram ? "video memory" : "GART", g);
+               vram ? "video memory" : intel ? "GTT" : "GART", g);
       wire_reply_ok(&w);
       wire_put_int(&w, bufs[k].id);
       break;
@@ -529,9 +568,12 @@ int main(int argc, char ** argv)
   if (argc > 1 && !strcmp(argv[1], "again")) return ask(6);
   if (argc > 1 && !strcmp(argv[1], "stop")) return ask(7);
   if (argc > 1) { fprintf(stderr, "usage: gpud [status | again | stop]\n"); return 2; }
-  if (rc_probe() < 0) return MYNOS_EXIT_NO_DEVICE;
+  if (rc_probe() < 0) {
+    if (ig_probe() < 0) return MYNOS_EXIT_NO_DEVICE;
+    intel = 1;
+  }
   port = mynos_registryRegister(SERVICE);
-  if (port < 0) { rc_say("cannot register %s (%d)\n", SERVICE, port); rc_give_back(); return 1; }
+  if (port < 0) { rc_say("cannot register %s (%d)\n", SERVICE, port); if (!intel) rc_give_back(); return 1; }
   up();
   serve(port);
   return 0;
