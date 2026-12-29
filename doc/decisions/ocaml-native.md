@@ -279,3 +279,31 @@ packages are not published, and the RAM disk's services stay bytecode.
 ocamlopt inside MyNOS too: `ARCH=i386 tools/build-toolchain-mynos.sh`, the
 package ocamlopt for the i386; in QEMU `pkg optimize msx` compiles it there
 (msx's benchmark from 145 to 2429 frames a second).
+
+## The Mynos library comes with the system (2026-12-29, mynos-m6di)
+
+`pkg optimize` failed three times in four days the same way: a package
+built on a newer tree used a Mynos module the published ocamlopt package
+did not have (Keysym, Users, then nettools 1.24's `Fs.Wait`). The package
+carried the native Mynos library of the day it was built, and its version
+moves on its own; the system and the packages move with the tree. Each time
+the answer was a new ocamlopt, and until it came the device lost the
+optimized program at its next `pkg upgrade` (the owner: "That must *NOT*
+happen").
+
+Now the system carries its own native library: the RAM disk's
+`/lib/ocaml-native` holds the Mynos, Num and Graphics libraries' `.cmxa`,
+`.a`, `.cmx` and `.cmi`, and `libmynosrt.a` and `libmynos.a`, from the same
+build as the system (system/Makefile, where the build has MYNOS_OCAMLOPT),
+about 3 MB. `pkg optimize` (and `pkg upgrade`, `pkg check -o`) passes
+`-I /lib/ocaml-native` first: ocamlopt finds those `.cmi` and `.cmx` before
+its own, and links those C libraries (its `-L` comes before the compiler's
+`c/`). The ocamlopt package is then only the compiler, as, ld, OCaml's
+standard library and the C start files, which change with OCaml, binutils
+and musl, not with MyNOS. Its own copy of the Mynos library is used only on a
+system older than this one, which has no `/lib/ocaml-native`.
+
+What remains tied to the package: OCaml's standard library. The system's
+`.cmx` were compiled against the dev image's OCaml 5.5.2; a different OCaml
+in the package would give "inconsistent assumptions" errors. That changes
+only with OCaml's version, when both move together.
