@@ -432,7 +432,11 @@ int timerfd_gettime(int fd, struct itimerspec * v)
 
 /* ---- epoll ---- */
 
-#define EPOLL_ITEMS 256                   /* (poll's most) */
+/* as many as a process may have open (each an fd's number); poll's
+   array on the stack up to EPOLL_STACK, then on the heap: wineserver keeps
+   all its clients' pipes in one epoll (mynos-m3mx.20) */
+#define EPOLL_ITEMS FD_MAX
+#define EPOLL_STACK 256
 
 static void forget(int fd)
 {
@@ -505,19 +509,31 @@ int epoll_ctl(int ep, int op, int fd, struct epoll_event * ev)
 #define EVENTS (EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDNORM | EPOLLWRNORM | EPOLLRDHUP)
 
 /* (run: __mynos_signals_run when the wait began: a handler that runs between
-   two of its polls ends it too) */
-static int epoll_since(int ep, struct epoll_event * out, int max, int timeout, unsigned int run)
+   two of its polls ends it too; *heap, *room: the array past EPOLL_STACK,
+   the caller's to free) */
+static int epoll_since_in(int ep, struct epoll_event * out, int max, int timeout, unsigned int run,
+                          struct pollfd ** heap, int * room)
 {
   int64_t end = timeout > 0 ? ns_now(CLOCK_MONOTONIC) / 1000000 + timeout : 0;
+  struct pollfd on_stack[EPOLL_STACK];
   if (max <= 0) { errno = EINVAL; return -1; }
   for (;;) {
-    struct pollfd fds[EPOLL_ITEMS];
+    struct pollfd * fds = on_stack;
     struct event * e;
     int i, k, n, got = 0;
     long left = timeout;
     pthread_mutex_lock(&lock);
     if ((e = of_kind(ep, EPOLL)) == NULL) { pthread_mutex_unlock(&lock); return -1; }
     n = e->epoll->n;
+    if (n > EPOLL_STACK) {
+      if (n > *room) {
+        struct pollfd * more = realloc(*heap, n * sizeof *more);
+        if (more == NULL) { pthread_mutex_unlock(&lock); errno = ENOMEM; return -1; }
+        *heap = more;
+        *room = n;
+      }
+      fds = *heap;
+    }
     for (i = 0; i < n; i++) {
       struct item * t = &e->epoll->items[i];
       int of = __mynos_dup_of(t->fd);
@@ -559,6 +575,14 @@ static int epoll_since(int ep, struct epoll_event * out, int max, int timeout, u
     if (got || timeout == 0 || (timeout > 0 && left <= 100 && ns_now(CLOCK_MONOTONIC) / 1000000 >= end))
       return got;
   }
+}
+
+static int epoll_since(int ep, struct epoll_event * out, int max, int timeout, unsigned int run)
+{
+  struct pollfd * heap = NULL;
+  int room = 0, r = epoll_since_in(ep, out, max, timeout, run, &heap, &room);
+  free(heap);
+  return r;
 }
 
 int epoll_pwait(int ep, struct epoll_event * out, int max, int timeout, const sigset_t * mask)

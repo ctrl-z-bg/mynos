@@ -175,6 +175,9 @@ type recording = {
   mic : Sound.stream option;
   rrate : int;                     (* the take's rate *)
   mono : bool;                     (* the microphone has one channel: a mono take (mynos-dchy.54) *)
+  mutable peaks : float array;     (* the take's loudest sample every [peak_frames] (from its frame 0): drawn as it records *)
+  mutable npeaks : int;
+  peak_frames : int;
   mutable lost : int;              (* the microphone's frames lost (silence in their place) *)
   rec_at : int;                    (* the timeline's frame where it began *)
   t0 : int;                        (* where what it plays began: a bar earlier with a count-in *)
@@ -338,6 +341,12 @@ let write_left oc (m : Duplex.floats) at n =
   for k = 0 to n - 1 do Bytes.set_int32_le b (4 * k) (Int32.bits_of_float (Bigarray.Array1.unsafe_get m (at + 2 * k))) done;
   output_bytes oc b
 
+(* the take's next peak (its loudest sample), kept for the tracks' drawing *)
+let add_peak (rc : recording) v =
+  if rc.npeaks = Array.length rc.peaks then rc.peaks <- Array.append rc.peaks (Array.make (Array.length rc.peaks) 0.);
+  rc.peaks.(rc.npeaks) <- v;
+  rc.npeaks <- rc.npeaks + 1
+
 let write_floats oc (m : Duplex.floats) at n =
   let b = Bytes.create (4 * n) in
   for k = 0 to n - 1 do Bytes.set_int32_le b (4 * k) (Int32.bits_of_float (Bigarray.Array1.unsafe_get m (at + k))) done;
@@ -388,6 +397,9 @@ let record_loop st (rc : recording) d =
              let ia = Duplex.input_at d i in
              if rc.mono then write_left rc.oc d.Duplex.mem ia per
              else write_floats rc.oc d.Duplex.mem ia (2 * per);
+             (let m = ref 0. in
+              for f = 0 to 2 * per - 1 do m := Float.max !m (Float.abs (Bigarray.Array1.unsafe_get d.Duplex.mem (ia + f))) done;
+              add_peak rc !m);
              rc.frames <- rc.frames + per;
              let p = project st in
              (* (output slot i + lead plays the timeline from rstart + (i - i0) periods) *)
@@ -427,39 +439,48 @@ let record_loop st (rc : recording) d =
    begins with the first input read once the playing is heard, placed where
    the playing is then (the input's queues and the card's not counted: a
    few tens of ms, no one clock to measure them by) *)
-let mic_loop st (rc : recording) s =
+let mic_loop st (rc : recording) s ~start_play =
   let per = rc.rrate / 100 in
   let fb = if rc.mono then 4 else 8 in              (* (a frame's bytes in the take) *)
   let silence = Bytes.make (fb * per) '\000' in
   let write_pcm data n =
     let b = Bytes.create (fb * n) in
     let step = if rc.mono then 2 else 1 in         (* (mono: the left of each frame) *)
+    let m = ref 0 in
     for k = 0 to (if rc.mono then n else 2 * n) - 1 do
       let v = Bytes.get_int16_le (Bytes.unsafe_of_string data) (2 * k * step) in
+      if abs v > !m then m := abs v;
       Bytes.set_int32_le b (4 * k) (Int32.bits_of_float (float v /. 32768.))
     done;
+    add_peak rc (float !m /. 32768.);
     output_bytes rc.oc b in
+  (* (the microphone first: its first sound read, the playing begins; from
+     then every frame kept, the take placed when the playing is first heard:
+     its frames from before the start too, the clip from the start) *)
+  let started = ref false in
   (try
      while not rc.stopping do
        let data, lost = Sound.read s per in
        let n = String.length data / 4 in
-       let heard = Play.position st.player in
-       match rc.i0 with
-       | None ->
-         if heard > rc.t0 then begin           (* (the playing heard: or over, an empty project's second) *)
-           rc.i0 <- Some 0;
-           rc.trip0 <- rc.t0 - (heard - n);      (* (take frame 0 heard against heard - n) *)
-           write_pcm data n; rc.frames <- n
-         end
-       | Some _ ->
+       if not !started then begin
+         if n > 0 then (start_play (); started := true)
+       end else begin
          let lost = min lost (10 * rc.rrate) in
          rc.lost <- rc.lost + lost;
-         for _ = 1 to lost / per do output_bytes rc.oc silence done;
+         for _ = 1 to lost / per do output_bytes rc.oc silence; add_peak rc 0. done;
          output_bytes rc.oc (Bytes.sub silence 0 (fb * (lost mod per)));
          write_pcm data n;
          rc.frames <- rc.frames + lost + n;
-         (* (the take's frames on the timeline: on past the project's end, where the playing stops) *)
-         rc.pos <- rc.t0 - rc.trip0 + rc.frames
+         let heard = Play.position st.player in
+         match rc.i0 with
+         | None ->
+           (* (the playing heard: take frame 0 against heard - the frames so far;
+              or over, an empty project's second) *)
+           if heard > rc.t0 then (rc.i0 <- Some 0; rc.trip0 <- rc.t0 - (heard - rc.frames))
+         | Some _ ->
+           (* (the take's frames on the timeline: on past the project's end, where the playing stops) *)
+           rc.pos <- rc.t0 - rc.trip0 + rc.frames
+       end
      done
    with e -> rc.failed <- Printexc.to_string e)
 
@@ -508,7 +529,8 @@ let record_start st =
         (* (a count-in: the duplex stream's, it plays the clicks) *)
         let t0 = if st.count_in && d <> None then rec_at - bar else rec_at in
         let place = match punch with Some (a, _) -> a | None -> rec_at in
-        let rc = { d; mic; rrate = rate; mono; lost = 0; rec_at; t0; place; punch; beat = beat_frames p; beats = max 1 (fst p.meter);
+        let rc = { d; mic; rrate = rate; mono; peaks = Array.make 1024 0.; npeaks = 0;
+                   peak_frames = (match d with Some d -> d.Duplex.period | None -> rate / 100); lost = 0; rec_at; t0; place; punch; beat = beat_frames p; beats = max 1 (fst p.meter);
                    tids = armed; path; oc;
                    i0 = None; trip0 = 0; frames = 0; pos = st.playhead; stopping = false; failed = ""; thread = None } in
         st.recording <- Some rc;
@@ -519,9 +541,10 @@ let record_start st =
            rc.thread <- Some (Play.apart (fun () -> record_loop st rc d));
            st.status <- Printf.sprintf "%s (round trip %.1f ms)" what (float (Duplex.round_trip d) *. 1000. /. float rate)
          | None, Some s ->
-           Play.start ~endless:true st.player ~project:(fun () -> st.hist.now) ~read:(reader st) ~meter:st.meter
-             ~meter_lock:st.meter_lock ~master:(fun () -> (project st).master_gain) ~from:t0;
-           rc.thread <- Some (Play.apart (fun () -> mic_loop st rc s));
+           let start_play () =
+             Play.start ~endless:true st.player ~project:(fun () -> st.hist.now) ~read:(reader st) ~meter:st.meter
+               ~meter_lock:st.meter_lock ~master:(fun () -> (project st).master_gain) ~from:t0 in
+           rc.thread <- Some (Play.apart (fun () -> mic_loop st rc s ~start_play));
            st.status <- what ^ " from the microphone (no card records and plays on one clock: no metronome, the input not heard)"
          | None, None -> ())
   end
@@ -3082,6 +3105,30 @@ let draw_tracks ui st =
                 hist := apply !hist (fst (add_mclip (!hist).now tr.tid ~at ~len:bar []));
                 st.status <- "A MIDI clip of a bar: double-click it for its notes"
             end;
+            (* a take being recorded on it: a box from where it goes to the
+               playhead, its waveform as it comes (the owner's, 2026-12-29) *)
+            (match st.recording with
+             | Some rc when List.mem tr.tid rc.tids ->
+               let x0 = max header_w (x_of st rc.place) and x1 = min w (x_of st (max rc.place rc.pos)) in
+               if x1 > x0 then begin
+                 let top = y + 3 and h = th - 7 in
+                 Gfx.fill g x0 top (x1 - x0) h 0x4A1E22;
+                 Gfx.rect g x0 top (x1 - x0) h c_meter_clip;
+                 Gfx.with_clip x0 top (x1 - x0) 14 (fun () -> text ~bold:true ~c:c_text g (x0 + 4) (top - 1) "Recording");
+                 if rc.i0 <> None && rc.npeaks > 0 then begin
+                   let origin = rc.t0 - rc.trip0 and pf = max 1 rc.peak_frames in
+                   let mid = top + 14 + (h - 14) / 2 and half = float ((h - 14) / 2 - 1) in
+                   for x = x0 to x1 - 1 do
+                     let fa = frame_at st x - origin and fb = frame_at st (x + 1) - origin in
+                     let ka = max 0 (fa / pf) and kb = min (rc.npeaks - 1) (max (fa / pf) (fb / pf)) in
+                     let m = ref 0. in
+                     for k = ka to kb do if rc.peaks.(k) > !m then m := rc.peaks.(k) done;
+                     let hh = int_of_float (Float.min 1. !m *. half) in
+                     if hh > 0 then Gfx.fill g x (mid - hh) 1 (2 * hh) 0xE8A0A0
+                   done
+                 end
+               end
+             | _ -> ());
             (* the grid's lines, over the clips (the owner's): bars solid,
                beats dotted when they are far enough apart *)
             if st.grid then begin
@@ -3578,6 +3625,8 @@ let take_takes st =
         let p = project st in
         let id, p = fresh p in
         Mutex.protect st.lock (fun () -> Hashtbl.replace st.sources id src);
+        (* (a take beginning after its place: later there, not cut) *)
+        let at, skip = if skip < 0 then (at - skip, 0) else (at, skip) in
         let skip = min skip (src.sframes - 1) in
         let len = match len with Some l -> min l (src.sframes - skip) | None -> src.sframes - skip in
         let p = List.fold_left (fun p tid -> fst (add_clip p tid ~source:id ~src_start:skip ~len ~at)) p tids in

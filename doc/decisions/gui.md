@@ -171,6 +171,18 @@ scale and draws much (Ariadne). Packages link the library into their
 bytecode: they scale once rebuilt. displayd's title bars and top bar are
 its own (not scaled by this).
 
+**displayd's window zoom in quarters** (mynos-69ff.4, the other way the
+owner asked for): the zoom a window's title button and Ctrl-Alt-PgUp/PgDn
+give went 1x to 4x by whole factors; it now steps 1x, 1¼, 1½, 1¾, 2x,
+3x, 4x (kept in quarters, `zq`). Whole factors stay as they were (each
+pixel k x k, copied); the quarters blend the four source pixels round
+each screen pixel's centre (bilinear, 1/256ths), smooth and a little
+soft: a magnifier for any program, packages and emulators too, where the
+Gui scale draws sharp text for Gui programs. The pointer, the resize
+limits, the video and program layers, popups and the fullscreen fit
+(now the largest step that fits) follow the fraction; what a window
+damages is composed one pixel wider at a fraction (the blend's reach).
+
 ### 8. Tests
 
 The drawing primitives are tested in MyNOS (pixels read back). The

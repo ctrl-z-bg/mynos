@@ -711,10 +711,12 @@ struct window {
   long title_click;                    /* the last click on its title (ms) */
   int raw_keys;                        /* scan codes too (raw_keys: EV_SCAN) */
   int pointer;                         /* the pointer's shape over its content (pointer_shapes) */
-  /* the zoom (mynos-1jx1): its pixels k x k on the screen, k from its
-     title's button or Ctrl-Alt-PgUp/PgDn; the program draws, and gets
-     the pointer, at its own size. 0 or 1: none */
-  int zoom;
+  /* the zoom (mynos-1jx1; in fractions, mynos-69ff.4): in quarters, 4
+     (or 0) none, 5 to 7 a quarter more each, 8, 12, 16 twice to four
+     times, from its title's button or Ctrl-Alt-PgUp/PgDn; the program
+     draws, and gets the pointer, at its own size. Whole factors: each
+     pixel k x k; the others smooth (four pixels blended) */
+  int zq;
   int fit;                             /* fullscreen without a resize: zoomed to fit */
   int video;                           /* its video layer (vls[]), or -1 */
   /* its copy in DMA memory (a block of displayd's arenas: mynos-glat), for the controller
@@ -786,10 +788,18 @@ struct pimage { int w, h, hx, hy, serial; unsigned int px[]; };
 
 #define TT(w) ((w)->bare ? 0 : TITLE)  /* its title bar's height */
 
-#define ZK(w) ((w)->zoom > 1 ? (w)->zoom : 1)
-#define SW(w) ((w)->w * ZK(w))         /* its content's size on the screen */
-#define SH(w) ((w)->h * ZK(w))
-#define ZOOM_MAX 4
+#define ZQ(w) ((w)->zq > 4 ? (w)->zq : 4)
+#define ZM(v, q) ((v) * (q) / 4)       /* the window's pixels to the screen's, at q */
+#define ZD(v, q) ((v) * 4 / (q))       /* and back */
+#define ZE(q) ((q) % 4 ? 1 : 0)        /* a fraction's blend reaches a pixel further */
+#define SW(win) ZM((win)->w, ZQ(win))  /* its content's size on the screen */
+#define SH(win) ZM((win)->h, ZQ(win))
+#define ZOOM_MAX 16                     /* (quarters: four times) */
+static const int zoom_steps[] = { 4, 5, 6, 7, 8, 12, 16 };
+#define NZSTEPS 7
+#define ZOOM_NEXT (-3)                  /* set_zoom's: the next step (the button) */
+#define ZOOM_LESS (-1)                  /* one less, one more (the keys) */
+#define ZOOM_MORE (-2)
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -1699,7 +1709,7 @@ static int next_token = 0x5a17;
 static int holes_live;                 /* a layer shows: the copy to the screen looks for HOLE */
 
 static struct window * find(int id);
-static void full_geometry(struct window * w, int * k, int * ox, int * oy);
+static void full_geometry(struct window * w, int * q, int * ox, int * oy);
 
 /* the windows (bottom to top) for the controller (mynos-6acg): told
    when they changed. 1 if told; 2 if refused (then no windows as
@@ -1719,7 +1729,7 @@ static unsigned int * dma_get_cached(int pages, int * blk, unsigned long * phys)
 static void dma_put(int blk);
 static int kern_split(struct dlayer * l);
 static void eb_free(struct window * w);
-static void layers_draw(struct window * w, int ox, int oy, int k, int which);
+static void layers_draw(struct window * w, int ox, int oy, int q, int which);
 
 /* the windows as elements: displayd's, this session, unless one has the
    whole screen (then composed by displayd, as before) */
@@ -1809,7 +1819,7 @@ static unsigned int eb_signature(const struct window * w)
   const char * t;
   h = (h ^ (unsigned)(w == &win[focus])) * 16777619u;
   h = (h ^ (unsigned)(closing >= 0 && w == &win[closing])) * 16777619u;
-  h = (h ^ (unsigned)ZK(w)) * 16777619u;
+  h = (h ^ (unsigned)ZQ(w)) * 16777619u;
   h = (h ^ (unsigned)SW(w)) * 16777619u;
   h = (h ^ (unsigned)SH(w)) * 16777619u;
   h = (h ^ (unsigned)w->resizable) * 16777619u;
@@ -1892,7 +1902,7 @@ static int windows_list(struct vl_window * ws, int full, int content, int * plan
       ws[n].w = w->eb_w; ws[n].h = w->eb_h; ws[n].x = w->x - 1; ws[n].y = w->y - TT(w) - 1;
       ws[n].alpha = w->op;
       (*planes)++;
-      if (content && ZK(w) == 1 && !(closing >= 0 && w == &win[closing])) {
+      if (content && ZQ(w) == 4 && !(closing >= 0 && w == &win[closing])) {
         /* its content, then its layers, elements of their own: all, room
            allowing (else displayd draws them in its frame's) */
         struct dlayer * ls[MAXLAYERS];
@@ -2079,7 +2089,7 @@ static void lift_sync(void)
     struct window * t = &win[order[norder - 1]];
     struct dlayer * ls[MAXLAYERS];
     int nl = t->used ? layers_of(t, ls) : 0, fits = 1;
-    if (t->used && t->shown && !(closing >= 0 && t == &win[closing]) && ZK(t) == 1 &&
+    if (t->used && t->shown && !(closing >= 0 && t == &win[closing]) && ZQ(t) == 4 &&
         t->nbuf && t->buf_shown >= 0 && t->pix == t->buf[t->buf_shown] && t->buf_phys[t->buf_shown]) {
       /* (a scaled one by the backend's scaler, if it has one free: it
          says; with a kernel, displayd's) */
@@ -2124,7 +2134,7 @@ static void lift_sync(void)
     if (vl_lift_opaque() && w->op < 255) break;   /* (planes without alpha: no fade there) */
     if (vl_lift_opaque() && w->bare) break;       /* (nor the room of a frame that is not drawn) */
     if (f) {                             /* (its frame and shadow, 16 pixels round, against f's) */
-      int fx1 = f->x + f->w * ZK(f) + 16, fy1 = f->y + f->h * ZK(f) + 16;
+      int fx1 = f->x + SW(f) + 16, fy1 = f->y + SH(f) + 16;
       int wx1 = w->x + SW(w) + 16, wy1 = w->y + SH(w) + 16;
       if (w->x - 17 < fx1 && f->x - 17 < wx1 && w->y - TT(w) - 17 < fy1 && f->y - TT(f) - 17 < wy1) break;
     }
@@ -2287,10 +2297,10 @@ static void video_sync_inner(void)
     struct window * w = v->used ? find(v->window) : NULL;
     int now[8] = { 0 };
     if (w && w->shown && v->slot >= 0 && (fullscreen < 0 || &win[fullscreen] == w)) {
-      int k = w->zoom > 1 ? w->zoom : 1, ox = w->x, oy = w->y;
-      if (fullscreen >= 0) full_geometry(w, &k, &ox, &oy);
+      int q = ZQ(w), ox = w->x, oy = w->y;
+      if (fullscreen >= 0) full_geometry(w, &q, &ox, &oy);
       now[0] = 1; now[1] = v->slot == VL_AT ? VL_AT + (v->at_seq & 0xffff) : v->slot; now[6] = v->colours;
-      now[2] = ox + v->x * k; now[3] = oy + v->y * k; now[4] = v->w * k; now[5] = v->h * k;
+      now[2] = ox + ZM(v->x, q); now[3] = oy + ZM(v->y, q); now[4] = ZM(v->w, q); now[5] = ZM(v->h, q);
     }
     if (memcmp(now, v->set, sizeof now)) {
       memcpy(v->set, now, sizeof now);
@@ -2335,8 +2345,8 @@ static void video_sync_inner(void)
 }
 
 /* a window's video rectangle: holes in the back buffer, within the clip
-   (screen coordinates: x0, y0 the content's top left, k its zoom) */
-static void video_holes(struct window * w, int x0, int y0, int k)
+   (screen coordinates: x0, y0 the content's top left, q its zoom) */
+static void video_holes(struct window * w, int x0, int y0, int q)
 {
   struct vlayer * v;
   int y, x, a, b, c, d;
@@ -2345,7 +2355,7 @@ static void video_holes(struct window * w, int x0, int y0, int k)
   if (w->video < 0 || !(vl_ready() || vls[w->video].far)) return;
   v = &vls[w->video];
   if (v->slot < 0) return;
-  a = x0 + v->x * k; b = y0 + v->y * k; c = a + v->w * k; d = b + v->h * k;
+  a = x0 + ZM(v->x, q); b = y0 + ZM(v->y, q); c = a + ZM(v->w, q); d = b + ZM(v->h, q);
   if (a < cx0) a = cx0;
   if (b < cy0) b = cy0;
   if (c > cx1) c = cx1;
@@ -2906,6 +2916,53 @@ static void zoom_row(unsigned int * dst, const unsigned int * row, int x, int n,
   }
 }
 
+/* n pixels of a row at a fractional zoom q (quarters), from the
+   window's column dx and row dy (the screen's, from its top left): each
+   the four source pixels round it blended, by where its centre falls
+   (1/256ths), as the source's edges hold it */
+static void zoom_frac_row(unsigned int * dst, const unsigned int * src, int ss, int sw, int sh,
+                          int dx, int dy, int n, int q)
+{
+  int sy = ((2 * dy + 1) * 512) / q - 128, i;
+  int y0, y1, wy;
+  const unsigned int * r0, * r1;
+  if (sy < 0) sy = 0;
+  y0 = sy >> 8; wy = sy & 255;
+  if (y0 > sh - 1) { y0 = sh - 1; wy = 0; }
+  y1 = y0 + 1 < sh ? y0 + 1 : y0;
+  r0 = src + (size_t)y0 * ss; r1 = src + (size_t)y1 * ss;
+  for (i = 0; i < n; i++) {
+    int sx = ((2 * (dx + i) + 1) * 512) / q - 128, x0, x1, wx;
+    unsigned int a, b, c, d, o = 0;
+    int ch;
+    if (sx < 0) sx = 0;
+    x0 = sx >> 8; wx = sx & 255;
+    if (x0 > sw - 1) { x0 = sw - 1; wx = 0; }
+    x1 = x0 + 1 < sw ? x0 + 1 : x0;
+    a = r0[x0]; b = r0[x1]; c = r1[x0]; d = r1[x1];
+    for (ch = 0; ch < 24; ch += 8) {
+      unsigned int top = ((a >> ch) & 255) * (256 - wx) + ((b >> ch) & 255) * wx;
+      unsigned int bot = ((c >> ch) & 255) * (256 - wx) + ((d >> ch) & 255) * wx;
+      o |= ((top * (256 - wy) + bot * wy + 32768) >> 16) << ch;
+    }
+    dst[i] = o;
+  }
+}
+
+/* the zoom's label: "1x" to "4x", the quarters between */
+static const char * zoom_label(int q)
+{
+  switch (q) {
+  case 5: return "1\xc2\xbc";             /* 1¼ */
+  case 6: return "1\xc2\xbd";             /* 1½ */
+  case 7: return "1\xc2\xbe";             /* 1¾ */
+  case 8: return "2x";
+  case 12: return "3x";
+  case 16: return "4x";
+  default: return "1x";
+  }
+}
+
 /* the zoom's button, left of the close box: "1x" to "4x" */
 #define ZB_W 22
 static int zoom_box_x(struct window * w) { return w->x + SW(w) - 24 - ZB_W; }
@@ -2921,7 +2978,7 @@ static void draw_shadow(struct window * w)
 
 static void draw_window(struct window * w, int focused)
 {
-  int k = ZK(w), sw = SW(w), sh = SH(w);
+  int q = ZQ(w), k = q / 4, sw = SW(w), sh = SH(w);
   int fx0 = w->x - 1, fy0 = w->y - TT(w) - 1, fx1 = w->x + sw + 1, fy1 = w->y + sh + 1;
   int y, ix0, ix1;
   if (fx1 <= cx0 || fx0 >= cx1 || fy1 <= cy0 || fy0 >= cy1) return;
@@ -2933,10 +2990,9 @@ static void draw_window(struct window * w, int focused)
   fill(w->x, w->y - TT(w), w->x + sw, w->y, focused ? C_TITLE_ON : C_TITLE_OFF);
   text(w->x + 8, w->y - TT(w) + 3, w->title, (sw - 40 - ZB_W) / 8, 0xFFFFFF, focused);
   if (sw >= 80) {
-    char z[3] = { (char)('0' + k), 'x', 0 };
     int bx = zoom_box_x(w);
-    fill(bx, w->y - TT(w) + 4, bx + ZB_W, w->y - 4, k > 1 ? C_ACCENT : focused ? 0x5A6B7C : 0x4A5560);
-    text(bx + 3, w->y - TT(w) + 3, z, 2, 0xFFFFFF, k > 1);
+    fill(bx, w->y - TT(w) + 4, bx + ZB_W, w->y - 4, q > 4 ? C_ACCENT : focused ? 0x5A6B7C : 0x4A5560);
+    text(bx + 3, w->y - TT(w) + 3, zoom_label(q), 2, 0xFFFFFF, q > 4);
   }
   fill(w->x + sw - 20, w->y - TT(w) + 4, w->x + sw - 6, w->y - 4,
        closing >= 0 && w == &win[closing] ? 0x9A2A26 : focused ? 0xD9534F : 0x7A8590);
@@ -2960,8 +3016,10 @@ content:                                 /* each pixel k x k (the nearest one) *
       int x;
       if (!src)
         for (x = 0; x < n; x++) dst[x] = 0xFFFFFF | tgt_a;
-      else if (k == 1)
+      else if (q == 4)
         memcpy(dst, src + (y - w->y) * ss + (ix0 - w->x), (size_t)n * 4);
+      else if (q % 4)                    /* a fraction: smooth */
+        zoom_frac_row(dst, src, ss, w->w, w->h, ix0 - w->x, y - w->y, n, q);
       else if (y > y0 && (y - w->y) % k != 0)  /* the row above, again */
         memcpy(dst, tpx(ix0, y - 1), (size_t)n * 4);
       else
@@ -2969,8 +3027,8 @@ content:                                 /* each pixel k x k (the nearest one) *
       if (tgt_a) for (x = 0; x < n; x++) dst[x] |= tgt_a;
     }
   }
-  video_holes(w, w->x, w->y, k);
-  layers_draw(w, w->x, w->y, k, tgt && tgt == w->eb ? 1 : 0);   /* (an element's own not in its frame's) */
+  video_holes(w, w->x, w->y, q);
+  layers_draw(w, w->x, w->y, q, tgt && tgt == w->eb ? 1 : 0);   /* (an element's own not in its frame's) */
   if (w->resizable && !w->bare) {      /* the grip: three short diagonals */
     int i, gx = w->x + sw, gy = w->y + sh;
     for (i = 0; i < GRIP - 2; i++) {
@@ -3111,7 +3169,7 @@ static int ktap_n[KTAPS_W], ktap_i[KTAPS_W][4], ktap_w[KTAPS_W][4];
    k x k, within the clip, into the target (tpx): which 0, all; 1, those
    not the controller's elements; 2, those only. A video's hole under an
    opaque one is covered (the layer over the video) */
-static void layers_draw(struct window * w, int ox, int oy, int k, int which)
+static void layers_draw(struct window * w, int ox, int oy, int q, int which)
 {
   struct dlayer * ls[MAXLAYERS];
   int i, n = layers_of(w, ls);
@@ -3120,7 +3178,7 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
     int lx0, ly0, lx1, ly1, x0, y0, x1, y1, x, y, kern;
     if ((which == 1 && l->elem) || (which == 2 && !l->elem)) continue;
     if (!layer_clip(l, w, &lx0, &ly0, &lx1, &ly1)) continue;
-    x0 = ox + lx0 * k; y0 = oy + ly0 * k; x1 = ox + lx1 * k; y1 = oy + ly1 * k;
+    x0 = ox + ZM(lx0, q); y0 = oy + ZM(ly0, q); x1 = ox + ZM(lx1, q); y1 = oy + ZM(ly1, q);
     if (x0 < cx0) x0 = cx0;
     if (y0 < cy0) y0 = cy0;
     if (x1 > cx1) x1 = cx1;
@@ -3129,7 +3187,7 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
     if (kern) {                          /* (its taps across, once a draw) */
       if (x1 - x0 > KTAPS_W) x1 = x0 + KTAPS_W;
       for (x = x0; x < x1; x++) {
-        int lx = (x - ox) / k - l->x, vw = LVW(l);
+        int lx = ZD(x - ox, q) - l->x, vw = LVW(l);
         ktap_n[x - x0] = l->has_kern[0] ? layer_taps(l, 0, lx, l->w, vw, ktap_i[x - x0], ktap_w[x - x0])
                                         : layer_taps_plain(l, lx, l->w, vw, ktap_i[x - x0], ktap_w[x - x0]);
       }
@@ -3137,7 +3195,7 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
     for (y = y0; y < y1; y++) {
       /* (the view scaled to the rectangle: the nearest pixel, or smooth,
          from four in 1/256ths; or by its kernels) */
-      int vw = LVW(l), vh = LVH(l), ly = (y - oy) / k - l->y;
+      int vw = LVW(l), vh = LVH(l), ly = ZD(y - oy, q) - l->y;
       long long fy = l->h > 0 ? ((long long)(2 * ly + 1) * vh * 256 / (2 * l->h)) - 128 : 0;
       int sy0 = (int)(l->smooth ? (fy < 0 ? 0 : fy >> 8) : (long long)ly * vh / (l->h > 0 ? l->h : 1));
       int sy1 = sy0 + 1 < vh ? sy0 + 1 : vh - 1;
@@ -3152,7 +3210,7 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
          scrolling band 20 times slower than it copied the same rows into
          the screen: 6.7 s of 10 s, mynos-6hp8, 2026-12-23. The same
          pixels as below) */
-      if (!kern && k == 1 && vw == l->w && vh == l->h && l->op >= 255) {
+      if (!kern && q == 4 && vw == l->w && vh == l->h && l->op >= 255) {
         const unsigned int * s = src + (x0 - ox - l->x);
         int nx = x1 - x0, i;
         if (!l->alpha)
@@ -3183,7 +3241,7 @@ static void layers_draw(struct window * w, int ox, int oy, int k, int which)
         continue;
       }
       for (x = x0; x < x1; x++, d++) {
-        int lx = (x - ox) / k - l->x;
+        int lx = ZD(x - ox, q) - l->x;
         unsigned int p, a;
         if (kern) {                      /* (by its kernels: the taps down times those across) */
           long long acc[4] = { 0, 0, 0, 0 };
@@ -3251,7 +3309,7 @@ static void anim_set(struct window * w, struct dlayer * l, int flags, int x, int
       compose_window(w);
     }
   } else {
-    int had, now, px0, py0, px1, py1, nx0, ny0, nx1, ny1, kz = ZK(w);
+    int had, now, px0, py0, px1, py1, nx0, ny0, nx1, ny1, kz = ZQ(w);
     had = l->shown >= 0 && layer_clip(l, w, &px0, &py0, &px1, &py1);
     if (flags & 1) { l->x = x; l->y = y; }
     if (flags & 2) l->op = op;
@@ -3267,8 +3325,8 @@ static void anim_set(struct window * w, struct dlayer * l, int flags, int x, int
     }
     if ((emode() || w->lifted) && w->eb && w->eb_sig) {
       video_sync();
-      if (!l->elem) eb_draw(w, w->x + px0 * kz, w->y + py0 * kz, w->x + px1 * kz, w->y + py1 * kz, 0);
-      viewers_damage(w->x + px0 * kz, w->y + py0 * kz, w->x + px1 * kz, w->y + py1 * kz);
+      if (!l->elem) eb_draw(w, w->x + ZM(px0, kz) - ZE(kz), w->y + ZM(py0, kz) - ZE(kz), w->x + ZM(px1, kz) + 2 * ZE(kz), w->y + ZM(py1, kz) + 2 * ZE(kz), 0);
+      viewers_damage(w->x + ZM(px0, kz) - ZE(kz), w->y + ZM(py0, kz) - ZE(kz), w->x + ZM(px1, kz) + 2 * ZE(kz), w->y + ZM(py1, kz) + 2 * ZE(kz));
     } else compose_content(w, px0, py0, px1 - px0, py1 - py0);
   }
 }
@@ -3659,18 +3717,19 @@ static void pointer_redraw(void)
   compose(prect[0], prect[1], prect[2], prect[3]);
 }
 
-/* the window that has the whole screen: its zoom and where its pixels
-   start. Zoomed to fit (entered with a zoom), the largest whole factor
+/* the window that has the whole screen: its zoom (quarters) and where its
+   pixels start. Zoomed to fit (entered with a zoom), the largest step
    that fits, in the middle; else at its size, at the top left */
-static void full_geometry(struct window * w, int * k, int * ox, int * oy)
+static void full_geometry(struct window * w, int * q, int * ox, int * oy)
 {
-  *k = 1; *ox = 0; *oy = 0;
+  *q = 4; *ox = 0; *oy = 0;
   if (w->fit && w->w > 0 && w->h > 0) {
-    int kx = W / w->w, ky = H / w->h;
-    *k = kx < ky ? kx : ky;
-    if (*k < 1) *k = 1;
-    *ox = (W - w->w * *k) / 2;
-    *oy = (H - w->h * *k) / 2;
+    int i;
+    for (i = NZSTEPS - 1; i > 0; i--)
+      if (ZM(w->w, zoom_steps[i]) <= W && ZM(w->h, zoom_steps[i]) <= H) break;
+    *q = zoom_steps[i];
+    *ox = (W - ZM(w->w, *q)) / 2;
+    *oy = (H - ZM(w->h, *q)) / 2;
     if (*ox < 0) *ox = 0;
     if (*oy < 0) *oy = 0;
   }
@@ -3808,23 +3867,24 @@ static void compose_inner(int x0, int y0, int x1, int y1)
   } else if (fullscreen >= 0 && win[fullscreen].used) {
     struct window * w = &win[fullscreen];
     unsigned int * src = w->copy ? w->copy : w->pix;
-    int k, ox, oy;
+    int k, q, ox, oy;
     if (!w->pimg) {                      /* (its own pointer, if any) */
       igfx_cursor_hide();
       radeon_cursor_hide();
     }
-    full_geometry(w, &k, &ox, &oy);
+    full_geometry(w, &q, &ox, &oy);
+    k = q / 4;
     /* its pixels where it has them (it may still be smaller than the
        screen, before it answers the resize; or zoomed to fit), black
        elsewhere */
     for (y = y0; y < y1; y++) {
       int x;
       unsigned int * dst = back + y * W;
-      if (!src || y < oy || y >= oy + w->h * k) {
+      if (!src || y < oy || y >= oy + ZM(w->h, q)) {
         for (x = x0; x < x1; x++) dst[x] = 0;
         continue;
       }
-      if (k == 1) {                      /* (a row's piece at once) */
+      if (q == 4) {                      /* (a row's piece at once) */
         int xs = x0 > ox ? x0 : ox, xe = x1 < ox + w->w ? x1 : ox + w->w;
         for (x = x0; x < xs && x < x1; x++) dst[x] = 0;
         if (xe > xs) memcpy(dst + xs, src + (y - oy) * (w->copy ? w->cs : w->ps) + (xs - ox), (xe - xs) * 4);
@@ -3832,10 +3892,12 @@ static void compose_inner(int x0, int y0, int x1, int y1)
         continue;
       }
       {
-        int xs = x0 > ox ? x0 : ox, xe = x1 < ox + w->w * k ? x1 : ox + w->w * k;
+        int xs = x0 > ox ? x0 : ox, xe = x1 < ox + ZM(w->w, q) ? x1 : ox + ZM(w->w, q);
         for (x = x0; x < xs && x < x1; x++) dst[x] = 0;
         if (xe > xs) {
-          if (y > y0 && y > oy && (y - oy) % k != 0)   /* the row above, again */
+          if (q % 4)                     /* a fraction: smooth */
+            zoom_frac_row(dst + xs, src, w->copy ? w->cs : w->ps, w->w, w->h, xs - ox, y - oy, xe - xs, q);
+          else if (y > y0 && y > oy && (y - oy) % k != 0)   /* the row above, again */
             memcpy(dst + xs, dst - W + xs, (xe - xs) * 4);
           else
             zoom_row(dst + xs, src + ((y - oy) / k) * (w->copy ? w->cs : w->ps), xs - ox, xe - xs, k);
@@ -3843,8 +3905,8 @@ static void compose_inner(int x0, int y0, int x1, int y1)
         for (x = xe > xs ? xe : xs; x < x1; x++) dst[x] = 0;
       }
     }
-    video_holes(w, ox, oy, k);
-    layers_draw(w, ox, oy, k, 0);
+    video_holes(w, ox, oy, q);
+    layers_draw(w, ox, oy, q, 0);
     for (i = 0; i < norder; i++) {       /* (its menus) */
       struct window * m = &win[order[i]];
       if (m->used && m->shown && m->popup && m->parent == fullscreen) draw_window(m, 0);
@@ -4072,10 +4134,11 @@ static void compose_window(struct window * w)
    where it is on the screen */
 static void compose_content(struct window * w, int x, int y, int cw, int chh)
 {
-  int k = ZK(w), ox = w->x, oy = w->y;
+  int q = ZQ(w), ox = w->x, oy = w->y, e;
   if (w->drawn && !w->shown) return;   /* (on another workspace) */
-  if (fullscreen >= 0 && w == &win[fullscreen]) full_geometry(w, &k, &ox, &oy);
-  compose(ox + x * k, oy + y * k, ox + (x + cw) * k, oy + (y + chh) * k);
+  if (fullscreen >= 0 && w == &win[fullscreen]) full_geometry(w, &q, &ox, &oy);
+  e = ZE(q);
+  compose(ox + ZM(x, q) - e, oy + ZM(y, q) - e, ox + ZM(x + cw, q) + 2 * e, oy + ZM(y + chh, q) + 2 * e);
 }
 
 /* ---- how things are shown (display/1's how, how_all, backend;
@@ -4105,7 +4168,7 @@ static void how_window(wire_writer * o, struct window * w)
   const char * wy = NULL;
   wire_put_int(o, 1 + nl);
   why[0] = 0;
-  if (ZK(w) > 1) wy = "zoomed (displayd enlarges it)";
+  if (ZQ(w) > 4) wy = "zoomed (displayd enlarges it)";
   else if (w->clifted) wy = NULL;
   else if (!w->lifted && !(emode() && w->celem))
     wy = w->why ? w->why : emode() && contents_why[0] ? contents_why : how_session_why(why, sizeof why);
@@ -4821,9 +4884,9 @@ static void gate_ask(void) { if (my_seat.on) main_ask(65, NULL, NULL, 0, NULL, 0
 /* its rectangle on the screen */
 static void far_place(struct vlayer * v, struct window * w, int * now)
 {
-  int k = w->zoom > 1 ? w->zoom : 1, ox = w->x, oy = w->y;
-  if (fullscreen >= 0 && w == &win[fullscreen]) full_geometry(w, &k, &ox, &oy);
-  now[0] = 1; now[1] = ox + v->x * k; now[2] = oy + v->y * k; now[3] = v->w * k; now[4] = v->h * k;
+  int q = ZQ(w), ox = w->x, oy = w->y;
+  if (fullscreen >= 0 && w == &win[fullscreen]) full_geometry(w, &q, &ox, &oy);
+  now[0] = 1; now[1] = ox + ZM(v->x, q); now[2] = oy + ZM(v->y, q); now[3] = ZM(v->w, q); now[4] = ZM(v->h, q);
 }
 
 /* the layer where the window is now (not shown: where it was, behind our
@@ -5062,7 +5125,7 @@ static int deliver_key(const unsigned char * k, int len)
   /* Ctrl-Alt-PgUp, PgDn (ESC [ 5 ; 7 ~, ESC [ 6 ; 7 ~): the focused
      window's zoom, one more, one less (mynos-1jx1) */
   if (len == 6 && (!memcmp(k, "\033[5;7~", 6) || !memcmp(k, "\033[6;7~", 6))) {
-    set_zoom(&win[focus], k[2] == '5' ? -2 : -1);
+    set_zoom(&win[focus], k[2] == '5' ? ZOOM_MORE : ZOOM_LESS);
     return 0;
   }
   memset(&e, 0, sizeof e);
@@ -5730,7 +5793,7 @@ static void toggle_maximize(struct window * w)
     w->x = 1;
     w->y = TOP + TT(w) + 1;
     w->maximized = 1;
-    post_resize(w, (W - 2) / ZK(w), (H - TOP - TT(w) - 2) / ZK(w));
+    post_resize(w, ZD(W - 2, ZQ(w)), ZD(H - TOP - TT(w) - 2, ZQ(w)));
   } else {
     w->x = w->rx;
     w->y = w->ry;
@@ -5774,7 +5837,7 @@ static const char * set_size(int nw, int nh)
     if (fullscreen == i) post_resize(w, W, H);
     else if (w->maximized) {
       w->x = 1; w->y = TOP + TT(w) + 1;
-      post_resize(w, (W - 2) / ZK(w), (H - TOP - TT(w) - 2) / ZK(w));
+      post_resize(w, ZD(W - 2, ZQ(w)), ZD(H - TOP - TT(w) - 2, ZQ(w)));
     } else {
       if (w->x + SW(w) > W - 1) w->x = W - 1 - SW(w);
       if (w->y + SH(w) > H - 1) w->y = H - 1 - SH(w);
@@ -5788,22 +5851,31 @@ static const char * set_size(int nw, int nh)
   return why;
 }
 
-/* the zoom: k (1 to ZOOM_MAX); 0: the next one, round from the largest
-   that fits to 1 (the button); -1 one less, -2 one more (the keys). The
-   window stays where it is if it fits, else moves up and left; the
-   program is not told */
+/* a zoom's step (zoom_steps) */
+static int zoom_step_of(int q)
+{
+  int i;
+  for (i = NZSTEPS - 1; i > 0 && zoom_steps[i] > q; i--) ;
+  return i;
+}
+
+/* the zoom: k a step's number (0: none ... NZSTEPS - 1); ZOOM_NEXT the
+   next one, round from the largest that fits to none (the button);
+   ZOOM_LESS one less, ZOOM_MORE one more (the keys). The window stays
+   where it is if it fits, else moves up and left; the program is not
+   told */
 static void set_zoom(struct window * w, int k)
 {
-  int ox = w->x, oy = w->y, ow = SW(w), oh = SH(w), most;
+  int ox = w->x, oy = w->y, ow = SW(w), oh = SH(w), most, now = zoom_step_of(ZQ(w));
   int room_w = W - 2, room_h = H - TOP - TT(w) - 2;
-  for (most = ZOOM_MAX; most > 1 && (w->w * most > room_w || w->h * most > room_h); most--) ;
-  if (k == 0) k = ZK(w) + 1 > most ? 1 : ZK(w) + 1;
-  else if (k == -1) k = ZK(w) - 1;
-  else if (k == -2) k = ZK(w) + 1;
+  for (most = NZSTEPS - 1; most > 0 && (ZM(w->w, zoom_steps[most]) > room_w || ZM(w->h, zoom_steps[most]) > room_h); most--) ;
+  if (k == ZOOM_NEXT) k = now + 1 > most ? 0 : now + 1;
+  else if (k == ZOOM_LESS) k = now - 1;
+  else if (k == ZOOM_MORE) k = now + 1;
   if (k > most) k = most;
-  if (k < 1) k = 1;
-  if (k == ZK(w)) return;
-  w->zoom = k;
+  if (k < 0) k = 0;
+  if (k == now) return;
+  w->zq = zoom_steps[k];
   if (fullscreen >= 0 && w == &win[fullscreen]) { compose(0, 0, W, H); return; }
   if (w->x + SW(w) > W - 1) w->x = W - 1 - SW(w);
   if (w->y + SH(w) > H - 1) w->y = H - 1 - SH(w);
@@ -5856,15 +5928,15 @@ static void settle(void)
     if (!w->used) continue;
     if (w->popup) {
       struct window * p = w->parent >= 0 ? &win[w->parent] : NULL;
-      int k = 1, ox = 0, oy = 0, nx, ny, shown;
-      if (p && fullscreen == w->parent) full_geometry(p, &k, &ox, &oy);
-      else if (p) { k = ZK(p); ox = p->x; oy = p->y; }
-      nx = ox + w->rel_x * k; ny = oy + w->rel_y * k;
+      int q = 4, ox = 0, oy = 0, nx, ny, shown;
+      if (p && fullscreen == w->parent) full_geometry(p, &q, &ox, &oy);
+      else if (p) { q = ZQ(p); ox = p->x; oy = p->y; }
+      nx = ox + ZM(w->rel_x, q); ny = oy + ZM(w->rel_y, q);
       if (p) w->desk = p->desk;
       shown = w->drawn && w->desk == cur_desk;
-      if (nx != w->x || ny != w->y || k != ZK(w) || shown != w->shown) {
+      if (nx != w->x || ny != w->y || q != ZQ(w) || shown != w->shown) {
         int x0 = w->x, y0 = w->y, x1 = w->x + SW(w), y1 = w->y + SH(w), was = w->shown;
-        w->x = nx; w->y = ny; w->zoom = k; w->shown = shown;
+        w->x = nx; w->y = ny; w->zq = q; w->shown = shown;
         if (was) compose(x0 - 1, y0 - 1, x1 + 5, y1 + 5);
         if (shown) compose_window(w);
       }
@@ -5881,18 +5953,18 @@ static void settle(void)
 
 /* ---- the pointer ---- */
 
-/* the pointer for a window, in its own pixels (zoomed: the screen's / k;
-   outside, below 0 or past its size) */
+/* the pointer for a window, in its own pixels (zoomed: the screen's /
+   the zoom; outside, below 0 or past its size) */
 static void mouse_tell(int slot, int x, int y, int buttons)
 {
   struct window * w = &win[slot];
   struct event e;
-  int k = ZK(w), ox = w->x, oy = w->y;
-  if (slot == fullscreen) full_geometry(w, &k, &ox, &oy);
+  int q = ZQ(w), ox = w->x, oy = w->y;
+  if (slot == fullscreen) full_geometry(w, &q, &ox, &oy);
   memset(&e, 0, sizeof e);
   e.kind = EV_MOUSE;
-  e.x = x >= ox ? (x - ox) / k : x - ox;
-  e.y = y >= oy ? (y - oy) / k : y - oy;
+  e.x = x >= ox ? ZD(x - ox, q) : x - ox;
+  e.y = y >= oy ? ZD(y - oy, q) : y - oy;
   e.buttons = buttons;
   post(w, &e);
 }
@@ -6004,8 +6076,8 @@ static void pointer_move(int x, int y, int buttons)
     if (buttons & 1) {
       rs_w = x - w->x + rs_dx;
       rs_h = y - w->y + rs_dy;
-      if (rs_w < w->min_w * ZK(w)) rs_w = w->min_w * ZK(w);
-      if (rs_h < w->min_h * ZK(w)) rs_h = w->min_h * ZK(w);
+      if (rs_w < ZM(w->min_w, ZQ(w))) rs_w = ZM(w->min_w, ZQ(w));
+      if (rs_h < ZM(w->min_h, ZQ(w))) rs_h = ZM(w->min_h, ZQ(w));
       if (rs_w > max_w(w)) rs_w = max_w(w);
       if (rs_h > max_h(w)) rs_h = max_h(w);
       if (rs_w != ow || rs_h != oh) {
@@ -6013,11 +6085,11 @@ static void pointer_move(int x, int y, int buttons)
         compose(w->x - 1, w->y - TT(w) - 1, w->x + bw + 5, w->y + bh + 5);
       }
     } else {                                       /* let go: the program is told */
-      int k = ZK(w);                               /* (its size: the screen's / k) */
+      int q = ZQ(w);                               /* (its size: the screen's / the zoom) */
       resizing = -1;
-      if (rs_w / k != w->w || rs_h / k != w->h) {
+      if (ZD(rs_w, q) != w->w || ZD(rs_h, q) != w->h) {
         w->maximized = 0;
-        post_resize(w, rs_w / k, rs_h / k);
+        post_resize(w, ZD(rs_w, q), ZD(rs_h, q));
       }
       compose(w->x - 1, w->y - TT(w) - 1, w->x + (rs_w > SW(w) ? rs_w : SW(w)) + 5,
               w->y + (rs_h > SH(w) ? rs_h : SH(w)) + 5);
@@ -6124,7 +6196,7 @@ static void pointer_move(int x, int y, int buttons)
 	  closing = slot;
 	  compose(w->x + SW(w) - 20, w->y - TT(w), w->x + SW(w), w->y);
 	} else if (SW(w) >= 80 && x >= zoom_box_x(w) && x < zoom_box_x(w) + ZB_W) {
-	  set_zoom(w, 0);                          /* the zoom's button */
+	  set_zoom(w, ZOOM_NEXT);                  /* the zoom's button */
 	} else if (w->resizable && now_ms() - w->title_click < 400) {
 	  w->title_click = 0;                      /* a double click */
 	  toggle_maximize(w);
@@ -7171,9 +7243,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     }
     reply_unit(ch);
     if ((emode() || w->lifted) && w->eb && w->eb_sig) { /* (an element: its buffer only, the controller shows it) */
-      int k = ZK(w), ax = w->x + (x > 0 ? x : 0) * k, ay = w->y + (y > 0 ? y : 0) * k;
-      eb_draw(w, ax, ay, w->x + (x + dw) * k, w->y + (y + dh) * k, 0);
-      viewers_damage(ax, ay, w->x + (x + dw) * k, w->y + (y + dh) * k);
+      int q = ZQ(w), e = ZE(q), ax = w->x + ZM(x > 0 ? x : 0, q) - e, ay = w->y + ZM(y > 0 ? y : 0, q) - e;
+      eb_draw(w, ax, ay, w->x + ZM(x + dw, q) + 2 * e, w->y + ZM(y + dh, q) + 2 * e, 0);
+      viewers_damage(ax, ay, w->x + ZM(x + dw, q) + 2 * e, w->y + ZM(y + dh, q) + 2 * e);
     } else compose_content(w, x, y, dw, dh);
     break;
   }
@@ -7324,7 +7396,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (full) { w->x = 0; w->y = 0; }
     else if (!w->popup) {
       /* zoomed: as much as still fits */
-      while (ZK(w) > 1 && (SW(w) > W - 2 || SH(w) > H - TOP - TT(w) - 2)) w->zoom--;
+      while (ZQ(w) > 4 && (SW(w) > W - 2 || SH(w) > H - TOP - TT(w) - 2)) w->zq = zoom_steps[zoom_step_of(ZQ(w)) - 1];
       if (w->x + SW(w) > W - 1) w->x = W - 1 - SW(w);
       if (w->y + SH(w) > H - 1) w->y = H - 1 - SH(w);
       if (w->x < 1) w->x = 1;
@@ -7538,7 +7610,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         w->fx = w->x; w->fy = w->y; w->fw = w->w; w->fh = w->h;
         *fs = slot;
         w->x = 0; w->y = 0;
-        w->fit = w->zoom > 1;
+        w->fit = ZQ(w) > 4;
         if (!w->fit) post_resize(w, W, H);
       } else if (!on && *fs == slot) {
         *fs = -1;
@@ -7559,7 +7631,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       if (bat_open == 1) bat_open = 0;           /* (the warning stays) */
       /* zoomed: its size kept, as large as fits (no resize); else the
          screen's size */
-      w->fit = w->zoom > 1;
+      w->fit = ZQ(w) > 4;
       if (!w->fit) post_resize(w, W, H);
     } else if (!on && fullscreen == slot) {
       fullscreen = -1;
@@ -7657,7 +7729,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (full) { w->x = 0; w->y = 0; }
     else {
       /* zoomed: as much as still fits */
-      while (ZK(w) > 1 && (SW(w) > W - 2 || SH(w) > H - TOP - TT(w) - 2)) w->zoom--;
+      while (ZQ(w) > 4 && (SW(w) > W - 2 || SH(w) > H - TOP - TT(w) - 2)) w->zq = zoom_steps[zoom_step_of(ZQ(w)) - 1];
       if (w->x + SW(w) > W - 1) w->x = W - 1 - SW(w);
       if (w->y + SH(w) > H - 1) w->y = H - 1 - SH(w);
       if (w->x < 1) w->x = 1;
@@ -7729,10 +7801,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       break;
     }
     {                                  /* where it was too: its holes gone */
-      int k = ZK(w), ox = v->x, oy = v->y, ow = v->w, oh = v->h;
+      int q = ZQ(w), ox = v->x, oy = v->y, ow = v->w, oh = v->h;
       v->x = x; v->y = y; v->w = vw; v->h = vh;
       reply_int(ch, v->token);
-      if (ow > 0 && oh > 0) compose(w->x + ox * k, w->y + oy * k, w->x + (ox + ow) * k, w->y + (oy + oh) * k);
+      if (ow > 0 && oh > 0) compose(w->x + ZM(ox, q), w->y + ZM(oy, q), w->x + ZM(ox + ow, q) + ZE(q), w->y + ZM(oy + oh, q) + ZE(q));
     }
     compose_window(w);
     break;
@@ -7956,7 +8028,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       break;
     }
     if ((emode() || w->lifted) && w->eb && w->eb_sig) {
-      int kz = ZK(w), ax = w->x + (x > 0 ? x : 0) * kz, ay = w->y + (y > 0 ? y : 0) * kz;
+      int kz = ZQ(w), ax = w->x + ZM(x > 0 ? x : 0, kz) - ZE(kz), ay = w->y + ZM(y > 0 ? y : 0, kz) - ZE(kz);
       video_sync();                      /* (its content's element: this buffer) */
       buf_clean_rest(w);
       if (shows_stalled) {               /* (shown again: no longer stalled?) */
@@ -7973,9 +8045,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         pthread_cond_signal(&shows_wake);
       } else {
         reply_unit(ch);
-        eb_draw(w, ax, ay, w->x + (x + dw) * kz, w->y + (y + dh) * kz, 0);
+        eb_draw(w, ax, ay, w->x + ZM((x + dw), kz) + 2 * ZE(kz), w->y + ZM((y + dh), kz) + 2 * ZE(kz), 0);
       }
-      viewers_damage(ax, ay, w->x + (x + dw) * kz, w->y + (y + dh) * kz);
+      viewers_damage(ax, ay, w->x + ZM((x + dw), kz) + 2 * ZE(kz), w->y + ZM((y + dh), kz) + 2 * ZE(kz));
     } else {
       reply_unit(ch);                    /* (the other buffer no longer read) */
       compose_content(w, x, y, dw, dh);
@@ -8087,7 +8159,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     /* then the screen: the controller's elements told; what displayd
        draws, drawn where it was and where it is */
     {
-      int kz = ZK(w), nx0, ny0, nx1, ny1, now = op != 43 && l->shown >= 0 && layer_clip(l, w, &nx0, &ny0, &nx1, &ny1);
+      int kz = ZQ(w), nx0, ny0, nx1, ny1, now = op != 43 && l->shown >= 0 && layer_clip(l, w, &nx0, &ny0, &nx1, &ny1);
       int ax0 = had ? px0 : nx0, ay0 = had ? py0 : ny0, ax1 = had ? px1 : nx1, ay1 = had ? py1 : ny1;
       if (now && had) {
         if (nx0 < ax0) ax0 = nx0;
@@ -8117,9 +8189,9 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
           pthread_cond_signal(&shows_wake);
         } else {
           if (op == 41) reply_unit(ch);
-          eb_draw(w, w->x + ax0 * kz, w->y + ay0 * kz, w->x + ax1 * kz, w->y + ay1 * kz, 0);
+          eb_draw(w, w->x + ZM(ax0, kz) - ZE(kz), w->y + ZM(ay0, kz) - ZE(kz), w->x + ZM(ax1, kz) + 2 * ZE(kz), w->y + ZM(ay1, kz) + 2 * ZE(kz), 0);
         }
-        viewers_damage(w->x + ax0 * kz, w->y + ay0 * kz, w->x + ax1 * kz, w->y + ay1 * kz);
+        viewers_damage(w->x + ZM(ax0, kz) - ZE(kz), w->y + ZM(ay0, kz) - ZE(kz), w->x + ZM(ax1, kz) + 2 * ZE(kz), w->y + ZM(ay1, kz) + 2 * ZE(kz));
       } else {
         if (op == 41) reply_unit(ch);
         compose_content(w, ax0, ay0, ax1 - ax0, ay1 - ay0);
@@ -8228,7 +8300,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (first) { reply_unit(ch); compose_window(w); break; }
     if (!w->shown) { reply_unit(ch); break; }
     if (w->clifted) { reply_unit(ch); video_sync(); break; }   /* (on planes: as they are now, mynos-tpsh) */
-    kz = ZK(w);
+    kz = ZQ(w);
     if ((emode() || w->lifted) && w->eb && w->eb_sig) {
       video_sync();                      /* (one list, all of it) */
       if (sk >= 0) buf_clean_rest(w);
@@ -8258,8 +8330,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
         if (sy0 < 0) sy0 = 0;
         if (sx1 > w->w) sx1 = w->w;
         if (sy1 > w->h) sy1 = w->h;
-        if (sx0 < sx1 && sy0 < sy1) eb_draw(w, w->x + sx0 * kz, w->y + sy0 * kz, w->x + sx1 * kz, w->y + sy1 * kz, 0);
-        viewers_damage(w->x + ux0 * kz, w->y + uy0 * kz, w->x + ux1 * kz, w->y + uy1 * kz);
+        if (sx0 < sx1 && sy0 < sy1) eb_draw(w, w->x + ZM(sx0, kz) - ZE(kz), w->y + ZM(sy0, kz) - ZE(kz), w->x + ZM(sx1, kz) + 2 * ZE(kz), w->y + ZM(sy1, kz) + 2 * ZE(kz), 0);
+        viewers_damage(w->x + ZM(ux0, kz) - ZE(kz), w->y + ZM(uy0, kz) - ZE(kz), w->x + ZM(ux1, kz) + 2 * ZE(kz), w->y + ZM(uy1, kz) + 2 * ZE(kz));
       }
     } else {
       reply_unit(ch);

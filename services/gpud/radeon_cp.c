@@ -1328,7 +1328,13 @@ int r3d_up(int yuv)
   if (!yuv) return 0;
   /* rung 8: the converter, against the processor's sums: three planes and
      NV12, BT.601 and 709 (studio range), then keyed */
+  /* (a converter's failure leaves the 3D engine's copies, blits and blends up) */
+#define YFAIL(...) do { rc_say("3D: " __VA_ARGS__); cp_regs("3D converter failed"); \
+                        snprintf(result + strlen(result), sizeof result - strlen(result), "; the converter: not up (rung 8)"); \
+                        yuv_on = 0; return 0; } while (0)
   rung = 8;
+  yuv_on = 1;            /* (r3d_convert takes only a live converter: on for its own test, FAIL turns it off;
+                            round 32 on the 305U: "rung 8: not asked", never tried) */
   {
     volatile unsigned char * pic = (volatile unsigned char *)ts.cpu;   /* (64x64: Y 4 KB, Cb, Cr 1 KB each; NV12's CbCr 2 KB) */
     volatile unsigned int * d = (volatile unsigned int *)((volatile char *)tv.cpu + 327680);
@@ -1353,13 +1359,13 @@ int r3d_up(int yuv)
         for (i = 0; i < 64 * 64; i++) d[i] = 0;
         __sync_synchronize(); (void)d[0]; rc_hdp_flush();
         t0 = rc_now_us();
-        if (r3d_convert(&p, 0, 0, 64, 64, &sd, 0, 0, 64, 64, 0, 0, 0, 64, 64, NULL, 0, 0, 0, 0) < 0) FAIL("rung 8: not asked\n");
+        if (r3d_convert(&p, 0, 0, 64, 64, &sd, 0, 0, 64, 64, 0, 0, 0, 64, 64, NULL, 0, 0, 0, 0) < 0) YFAIL("rung 8: not asked\n");
         s = rcp_fence();
-        if (rcp_wait(s, 200000) < 0) FAIL("rung 8: its fence not reached in 200 ms\n");
+        if (rcp_wait(s, 200000) < 0) YFAIL("rung 8: its fence not reached in 200 ms\n");
         test_colours = col;
         if (compare(lay ? (col ? "rung 8, NV12, BT.709" : "rung 8, NV12, BT.601") : (col ? "rung 8, three planes, BT.709" :
                     "rung 8, three planes, BT.601"), d, 64, 64, 64, want_yuv, 3) < 0)
-          FAIL("rung 8: the converter is wrong (%s, %s)\n", lay ? "NV12" : "three planes", col ? "BT.709" : "BT.601");
+          YFAIL("rung 8: the converter is wrong (%s, %s)\n", lay ? "NV12" : "three planes", col ? "BT.709" : "BT.601");
         rc_say("3D: rung 8: 64x64 %s, %s: within 3 of the processor's, in %lld us\n", lay ? "NV12" : "three planes",
                col ? "BT.709" : "BT.601", rc_now_us() - t0);
       }
@@ -1375,11 +1381,11 @@ int r3d_up(int yuv)
       memset(&p, 0, sizeof p);
       p.width = 64; p.height = 64; p.colours = 0;
       p.plane[0] = ts.gpu; p.pitch[0] = 64; p.plane[1] = ts.gpu + 4096; p.plane[2] = ts.gpu + 5120; p.pitch[1] = p.pitch[2] = 32;
-      if (r3d_convert(&p, 0, 0, 64, 64, &sd, 0, 0, 64, 64, 0, 0, 0, 64, 64, &su, 0, 0, 1, HOLE_KEY) < 0) FAIL("rung 9: not asked\n");
+      if (r3d_convert(&p, 0, 0, 64, 64, &sd, 0, 0, 64, 64, 0, 0, 0, 64, 64, &su, 0, 0, 1, HOLE_KEY) < 0) YFAIL("rung 9: not asked\n");
       s = rcp_fence();
-      if (rcp_wait(s, 200000) < 0) FAIL("rung 9: its fence not reached in 200 ms\n");
+      if (rcp_wait(s, 200000) < 0) YFAIL("rung 9: its fence not reached in 200 ms\n");
       test_colours = 0;
-      if (compare("rung 9, keyed", d, 64, 64, 64, want_keyed, 3) < 0) FAIL("rung 9: the keyed converter is wrong\n");
+      if (compare("rung 9, keyed", d, 64, 64, 64, want_keyed, 3) < 0) YFAIL("rung 9: the keyed converter is wrong\n");
       rc_say("3D: rung 9: keyed (the under picture staged, its holes the video's): right\n");
     }
     /* the speed: 640x360 (three planes) to 1280x720, smooth */
@@ -1391,9 +1397,9 @@ int r3d_up(int yuv)
       p.plane[2] = ts.gpu + 5120; p.pitch[1] = p.pitch[2] = 32;
       if (tv.bytes < (1u << 20) + 1280u * 720 * 4) big.height = 400;
       t0 = rc_now_us();
-      if (r3d_convert(&p, 0, 0, 64, 64, &big, 0, 0, 1280, (int)big.height, 1, 0, 0, 1280, (int)big.height, NULL, 0, 0, 0, 0) < 0) FAIL("the speed test not asked\n");
+      if (r3d_convert(&p, 0, 0, 64, 64, &big, 0, 0, 1280, (int)big.height, 1, 0, 0, 1280, (int)big.height, NULL, 0, 0, 0, 0) < 0) YFAIL("the speed test not asked\n");
       s = rcp_fence();
-      if (rcp_wait(s, 200000) < 0) FAIL("the speed test's fence not reached\n");
+      if (rcp_wait(s, 200000) < 0) YFAIL("the speed test's fence not reached\n");
       tc = rc_now_us() - t0;
       rc_say("3D: speed: a picture converted and scaled to 1280x%u in %lld us\n", big.height, tc);
     }
