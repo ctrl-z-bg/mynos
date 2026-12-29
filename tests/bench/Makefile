@@ -14,7 +14,7 @@ disk: disk.o ../../mynos-lib/lib/libmynos.a
 	$(CC) disk.o -o disk $(LDFLAGS)
 
 clean:
-	rm -f *~ *.o *.cm[io] *.byte bench disk maps pipes files ramdisk.dsk maps.dsk pipes.dsk files.dsk lib.so ocamlrun vblkd
+	rm -f *~ *.o *.cm[io] *.byte bench disk maps turns pipes files ramdisk.dsk maps.dsk turns.dsk pipes.dsk files.dsk lib.so ocamlrun vblkd
 
 # a RAM disk with bench itself, for its spawn's measure (run as a module
 # beside it: tools/run-qemu.sh services/registry/registry
@@ -47,6 +47,17 @@ lib.so:
 
 maps.dsk: init.byte ocamlrun maps vblkd lib.so $(SERVICES) ../../services/mount/mountd ../../system/fstab
 	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun maps vblkd lib.so $(SERVICES) \
+	  ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
+	mv ramdisk.dsk $@
+	$(MAKE) ramdisk.dsk
+
+# what waits for threads that only compute (mynos-5c35): tools/bench-turns.sh,
+# maps' boot with another program in its place
+turns: turns.c ../../mynos-lib/lib/libmynos.a
+	$(CC) $(CFLAGS) turns.c -o turns -lpthread $(LDFLAGS)
+
+turns.dsk: init.byte ocamlrun turns vblkd lib.so $(SERVICES) ../../services/mount/mountd ../../system/fstab
+	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun maps=turns vblkd lib.so $(SERVICES) \
 	  ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
 	mv ramdisk.dsk $@
 	$(MAKE) ramdisk.dsk

@@ -51,8 +51,11 @@ void readyQueueInsert(tss_t * t) {
      blocks, as on one processor, instead of on another processor that
      idles and an IPI to wake it, at each message (an IPC round trip
      twice as slow on four processors: mynos-ccl7). If the sender goes
-     on running, the next tick (1 ms) gives it to an idle processor */
-  if (c->sync_wake && ncpus > 1 && c->thread != c->idle && !c->wakee) {
+     on running, the next tick (1 ms) gives it to an idle processor. On
+     one processor too: left at the queue's end, the receiver waited for
+     the turn, 10 ms, of each thread that only computes, and the answer
+     as much again: 98 ms a request beside four, now 3 (mynos-5c35) */
+  if (c->sync_wake && c->thread != c->idle && !c->wakee) {
     c->wakee = t;
     c->wakee_idle = 1;
     return;
