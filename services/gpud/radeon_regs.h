@@ -289,7 +289,15 @@
 #define CB_COLOR0_INFO_FORMAT(x)    ((unsigned)(x) << 2)
 #define CB_COLOR0_INFO_ARRAY_MODE(x) ((unsigned)(x) << 8)
 #define CB_COLOR0_INFO_SOURCE_FORMAT(x) ((unsigned)(x) << 24)
-#define CB_SF_EXPORT_NORM           1
+#define CB_COLOR0_INFO_BLEND_CLAMP  (1u << 19)
+#define CB_COLOR0_INFO_SIMPLE_FLOAT (1u << 21)
+#define CB_SF_EXPORT_NORM           1            /* (Mesa's EXPORT_4C_16BPC) */
+/* CB_COLOR0_ATTRIB (BASE + 0x14): bit 4 the 8x8 tiles' order, 0
+   displayable (x0 x1 y0 x2 y1 y2), 1 thin; Mesa sets it for every linear
+   render target (evergreen_set_color_surface_common, _buffer); then
+   TILE_SPLIT 5-8, NUM_BANKS 10-11, BANK_WIDTH 13-14, BANK_HEIGHT 16-17,
+   MACRO_TILE_ASPECT 19-20, FMASK_BANK_HEIGHT 22-23: 2D tiles' only */
+#define CB_ATTRIB_NON_DISP_TILING_ORDER (1u << 4)
 #define COLOR_8_8_8_8               0x1A
 #define ARRAY_LINEAR_GENERAL        0
 #define ARRAY_LINEAR_ALIGNED        1
