@@ -1181,7 +1181,7 @@ let draw_sends_panel ui st x0 x1 =
       if tr.bus then text ~c:c_dim g (x0 + 10) (y + 44) "A return: what channels send it comes here."
       else if returns = [] then text ~c:c_dim g (x0 + 10) (y + 44) "No FX returns yet: Mix, Add FX return (a hall, a plate, a delay...)"
       else begin
-        text ~c:c_dim g (x0 + 10) (y + 36) "Sends to the FX returns";
+        text ~c:c_dim g (x0 + 10) (y + 36) "Sends to the FX returns. Post-fader: the track's fader moves what it sends; Pre-fader: it does not";
         let cw = 110 in
         List.iteri (fun k b ->
             let cx = x0 + 10 + k * cw + cw / 2 in
@@ -1198,7 +1198,8 @@ let draw_sends_panel ui st x0 x1 =
               if d' <> d then
                 st.hist <- { st.hist with now = set_send ~pre st.hist.now tid b.tid (if d' <= -59.5 then 0. else gain_of_db d') };
               centred g cx (top + 80) (if lvl <= 0. then "off" else Printf.sprintf "%+.1f dB" (db_of lvl));
-              if button ~on:pre ui (cx - 30) (top + 104) 60 20 (if pre then "Pre" else "Post") && lvl > 0. then
+              (* (before or after the track's fader, whatever its level) *)
+              if button ~on:pre ui (cx - 42) (top + 104) 84 20 (if pre then "Pre-fader" else "Post-fader") then
                 edit st (fun p -> set_send ~pre:(not pre) p tid b.tid lvl)
             end)
           returns
@@ -5203,7 +5204,7 @@ let draw_sends_in (ui : Gui.ui) st bus x0 x1 =
     let srcs = List.filter (fun t -> not t.bus) p.tracks in
     if srcs = [] then text ~c:c_dim g (x0 + 10) (y + 44) "No tracks yet"
     else begin
-      text ~c:c_dim g (x0 + 10) (y + 36) "How much of each track goes to this return (its fader: how much of the return you hear)";
+      text ~c:c_dim g (x0 + 10) (y + 36) "How much of each track goes to this return (its fader: how much of the return you hear). Pre-fader: the track's fader leaves it alone";
       let cw = 110 in
       List.iteri (fun k t ->
           let per_row = max 1 ((w - 20) / cw) in
@@ -5219,7 +5220,7 @@ let draw_sends_in (ui : Gui.ui) st bus x0 x1 =
             if d' <> d then
               st.hist <- { st.hist with now = set_send ~pre st.hist.now t.tid bus (if d' <= -59.5 then 0. else gain_of_db d') };
             centred g cx (top + 80) (if lvl <= 0. then "off" else Printf.sprintf "%+.1f dB" (db_of lvl));
-            if button ~on:pre ui (cx - 30) (top + 104) 60 20 (if pre then "Pre" else "Post") && lvl > 0. then
+            if button ~on:pre ui (cx - 42) (top + 104) 84 20 (if pre then "Pre-fader" else "Post-fader") then
               edit st (fun p -> set_send ~pre:(not pre) p t.tid bus lvl)
           end) srcs
     end;
@@ -5518,6 +5519,10 @@ let () =
       if not !fitted && Mutex.protect st.lock (fun () -> st.importing = []) && (project st).tracks <> [] then (fit ui st; fitted := true);
       if Play.playing st.player then st.playhead <- Play.position st.player
       else if st.player.Play.failed <> "" then (st.status <- st.player.Play.failed; st.player.Play.failed <- "");
+      (* (played to the end by itself: the playhead at the end exactly) *)
+      (match st.player.Play.ended with
+       | Some e when not (Play.playing st.player) -> st.playhead <- e; st.player.Play.ended <- None
+       | _ -> ());
       (* the view following the playhead while playing or recording: a page
          on when it reaches the right edge, back to it if it is out of view
          (Options; not while a drag goes on) *)
