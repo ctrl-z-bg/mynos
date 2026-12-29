@@ -1,0 +1,38 @@
+# MyNOS: packages built inside MyNOX (mynos-7wqy.51), as those cross-built
+# (mk.conf.mynos) are: in /usr/local, their configuration in /etc, their
+# state in /var. Appended to the bootstrap's mk.conf (native-tree.sh)
+.ifdef BSD_PKG_MK
+ALLOW_VULNERABLE_PACKAGES=	yes
+ACCEPTABLE_LICENSES+=
+MAKE_JOBS?=		4
+# the work on the disk: in /tmp, which is memory, a long chain of packages fills it
+WRKOBJDIR?=		/home/user/wrk
+# Emacs with X: X's own toolkit (Athena); no GTK, D-Bus, OTF, WebP,
+# tree-sitter (glib2, and what comes with it)
+PKG_OPTIONS.emacs=	-dbus -gnutls -gtk3 -libotf -libwebp -tree-sitter xaw xml x11
+PKG_OPTIONS.emacs30-nox11=	-dbus -gnutls -libotf -libwebp -tree-sitter xml
+PKG_OPTIONS.curl=	-idn
+# Emacs's games keep their scores as a user games, through a set-gid program:
+# MyNOS has neither, the files are root's and the program is as any other
+GAMES_USER=	${ROOT_USER}
+GAMES_GROUP=	${ROOT_GROUP}
+GAMEMODE=	0555
+READLINE_DEFAULT=	editline
+# OpenSSL's own name for the target; no AF_ALG (Linux's kernel crypto sockets)
+OPENSSL_HOST.MyNOS-x86_64=	linux-x86_64 no-afalgeng
+.if !empty(PKGPATH:Mlang/python3*)
+# Python's configure does not know MyNOS; Linux's ways are MyNOS's
+# (mynos-7wqy.40). configure asks uname for ac_sys_system, unless MACHDEP is
+# said: as in the cross-built package (platname.mk: linux, mynos-7wqy.53)
+CONFIGURE_ARGS.MyNOS+=	MACHDEP=${PY_PLATNAME} ac_sys_system=Linux ac_sys_release=
+# The python just built runs before it is installed: its library is beside it.
+# MyNOS ignores LD_LIBRARY_PATH (loader.md), and pkgsrc's wrappers drop -rpath
+# and -R with a path that is not absolute, not this spelling
+CONFIGURE_ENV+=	LDFLAGS_NODIST=-Wl,--rpath=\''$$$$ORIGIN'\'
+CONFIGURE_ARGS.MyNOS+=	ac_cv_file__dev_ptmx=yes ac_cv_file__dev_ptc=no
+.endif
+.if ${PKGPATH:U} == "databases/sqlite3"
+# (autosetup, not GNU's configure: its own config.guess does not know MyNOS)
+CONFIGURE_ARGS+=	--build=${MACHINE_GNU_PLATFORM}
+.endif
+.endif

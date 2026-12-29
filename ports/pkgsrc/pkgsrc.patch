@@ -1,70 +1,47 @@
---- a/mk/bsd.prefs.mk
-+++ b/mk/bsd.prefs.mk
-@@ -90,7 +90,8 @@
- .if !defined(NATIVE_OPSYS)
- NATIVE_OPSYS:=		${:!${UNAME} -s!:S/-//g:S/\///g:C/^CYGWIN_.*$/Cygwin/}
- MAKEFLAGS+=		NATIVE_OPSYS=${NATIVE_OPSYS:Q}
--MAKEFLAGS+=		OPSYS=${OPSYS:Q} # defined in crossvars
-+# (not OPSYS: crossvars computes it, native or the target as the build is;
-+# on the command line it won over a native build inside a cross one)
+--- a/bootstrap/bootstrap
++++ b/bootstrap/bootstrap
+@@ -693,6 +693,16 @@
+ 		need_mkdir=yes
+ 	fi
+ 	;;
++MyNOS)
++	# MyNOX (mynos-7wqy.51): BusyBox's awk and sed lack what pkgsrc/mk uses
++	root_group=root
++	need_awk=yes
++	need_sed=yes
++	machine_arch=`uname -m`
++	# (the build's name, for what configures before pkgsrc's own
++	# config.guess; sudo does not pass it)
++	CONFIG_SITE=${CONFIG_SITE:-/usr/share/config.site}; export CONFIG_SITE
++	;;
+ Linux)
+ 	# XXX This was added in 2010 to handle Linux distros that use "wheel"
+ 	# for root's group. It's a hack, since it only supports (apparently
+--- a/databases/gdbm_compat/Makefile
++++ b/databases/gdbm_compat/Makefile
+@@ -13,7 +13,8 @@
+ BUILD_DIRS=		compat
+ 
+ post-extract:
+-	${LN} -s ${BUILDLINK_PREFIX.gdbm}/lib/libgdbm.la ${WRKSRC}/src
++	# (cross-building, the library is in the cross root: mynos-7wqy.40)
++	${LN} -s ${_CROSS_DESTDIR}${BUILDLINK_PREFIX.gdbm}/lib/libgdbm.la ${WRKSRC}/src
+ 
+ .include "../../databases/gdbm/buildlink3.mk"
+ .include "../../mk/bsd.pkg.mk"
+--- a/devel/SDL2/buildlink3.mk
++++ b/devel/SDL2/buildlink3.mk
+@@ -66,7 +66,10 @@
+ .include "../../x11/libXScrnSaver/buildlink3.mk"
  .endif
  
- # OS_VARIANT is used to differentiate operating systems which have a common
-@@ -105,7 +106,8 @@
- _NATIVE_OS_VERSION_CMD=	${UNAME} -r
- NATIVE_OS_VERSION=	${_NATIVE_OS_VERSION_CMD:sh}
- MAKEFLAGS+=		NATIVE_OS_VERSION=${NATIVE_OS_VERSION:Q}
--MAKEFLAGS+=		OS_VERSION=${OS_VERSION:Q} # defined in crossvars
-+# (not OS_VERSION: crossvars computes it, native or the target as the build is;
-+# on the command line it won over a native build inside a cross one)
- .endif
- 
- #
-@@ -119,7 +121,8 @@
- 			awk -F. '{major=int($$1); minor=int($$2); if (minor>=100) minor=99; patch=int($$3); if (patch>=100) patch=99; printf "%02d%02d%02d", major, minor, patch}'
- NATIVE_OPSYS_VERSION=	${_NATIVE_OPSYS_VERSION_CMD:sh}
- MAKEFLAGS+=		NATIVE_OPSYS_VERSION=${NATIVE_OPSYS_VERSION:Q}
--MAKEFLAGS+=		OPSYS_VERSION=${OPSYS_VERSION:Q} # defined in crossvars
-+# (not OPSYS_VERSION: crossvars computes it, native or the target as the build is;
-+# on the command line it won over a native build inside a cross one)
- .endif
- 
- # Preload these for architectures not in all variations of bsd.own.mk,
---- a/mk/tools/replace.mk
-+++ b/mk/tools/replace.mk
-@@ -140,7 +140,8 @@
- _TOOLS_DEPMETHOD.${_t_:C/:.*//}=	TOOL_DEPENDS
- .endfor
- .for _t_ in ${USE_TOOLS:M*\:run}
--.  if ${USE_CROSS_COMPILE:tl} == "yes" && ${OPSYS} != ${NATIVE_OPSYS}
-+.  if ${USE_CROSS_COMPILE:tl} == "yes" && ${OPSYS} != ${NATIVE_OPSYS} && \
-+      empty(_OPSYS_CROSS_RUN_TOOLS:U:M${_t_:C/:.*//})
- PKG_FAIL_REASON+=	"USE_TOOLS+=${_t_} not supported in cross-compilation"
- .  endif
- _TOOLS_DEPMETHOD.${_t_:C/:.*//}=	DEPENDS
---- a/mk/plist/shlib-none.awk
-+++ b/mk/plist/shlib-none.awk
-@@ -35,9 +35,19 @@
- ###
- ### Comment out shared library entries.
- ###
--/^[^@]/ && /.*\/lib[^\/]+\.so(\.[0-9]+)*$/ {
-+# (a static library in its place, the one a system without shared ones
-+# has: lib/libfoo.so is lib/libfoo.a; CMake's packages, MyNOS)
-+/^lib\/lib[^\/]*\.so$/ {
-+	sub(/\.so$/, ".a")
-+}
-+/^[^@]/ && /\.so(\.[0-9]+)*$/ {
- 	$0 = "@comment No shared objects - " $0
- }
-+# (once: a package may list the static library too)
-+/^lib\/lib[^\/]*\.a$/ {
-+	if ($0 in seen) next
-+	seen[$0] = 1
-+}
- 
- ###
- ### All other entries are output verbatim.
++# (MyNOS's SDL2 is sdl2-compat, which does not use it; mynos-7wqy.41)
++.if ${OPSYS} != "MyNOS"
+ .include "../../audio/libsamplerate/buildlink3.mk"
++.endif
+ .include "../../converters/libiconv/buildlink3.mk"
+ .include "../../mk/dlopen.buildlink3.mk"
+ .include "../../mk/pthread.buildlink3.mk"
 --- a/devel/editline/builtin.mk
 +++ b/devel/editline/builtin.mk
 @@ -43,8 +43,8 @@
@@ -78,17 +55,19 @@
  .  endif
  
  .  if ${USE_BUILTIN.editline:tl} == yes
---- a/www/curl/Makefile
-+++ b/www/curl/Makefile
-@@ -2,7 +2,7 @@
+--- a/devel/zix/Makefile
++++ b/devel/zix/Makefile
+@@ -26,7 +26,9 @@
  
- .include "Makefile.common"
+ .include "options.mk"
  
--CONFIGURE_ARGS+=	--with-ssl=${BUILDLINK_PREFIX.openssl}
-+CONFIGURE_ARGS+=	--with-ssl=${_CROSS_DESTDIR:U}${BUILDLINK_PREFIX.openssl}
- 
- SUBST_CLASSES+=		rpath
- SUBST_FILES.rpath+=	curl-config.in
+-.include "../../devel/glib2/buildlink3.mk"
++# (MyNOS: glib is for the benchmarks alone, and glib2 does not cross-build
++# here yet: without them, no glib2; mynos-dchy.42)
++MESON_ARGS+=	-Dbenchmarks=disabled
+ .include "../../devel/meson/build.mk"
+ .include "../../lang/python/tool.mk"
+ .include "../../mk/bsd.pkg.mk"
 --- a/editors/emacs30/Makefile
 +++ b/editors/emacs30/Makefile
 @@ -14,7 +14,13 @@
@@ -105,6 +84,107 @@
 +CONFIGURE_ARGS+=	--without-cairo --without-harfbuzz
 +.endif
  .include "../../mk/bsd.pkg.mk"
+--- a/editors/emacs30/Makefile.common
++++ b/editors/emacs30/Makefile.common
+@@ -33,7 +33,10 @@
+ CONFIGURE_ARGS+=	--disable-autodepend
+ CONFIGURE_ENV+=		GAMEOWN=${GAMES_USER}
+ 
++# (MyNOS has no user games and no set-gid programs: the scores are root's)
++.if ${OPSYS} != "MyNOS"
+ USE_GAMESGROUP=		yes
++.endif
+ 
+ BUILD_DEFS+=		VARBASE
+ BUILD_DEFS+=		GAMEDATAMODE
+--- a/emulators/dosbox-x/Makefile
++++ b/emulators/dosbox-x/Makefile
+@@ -35,7 +35,7 @@
+ .endif
+ 
+ # avoid text relocations
+-.if ${MACHINE_PLATFORM:MNetBSD-*-i386}
++.if ${MACHINE_PLATFORM:MNetBSD-*-i386} || ${MACHINE_PLATFORM:MMyNOS-*-i386}
+ CONFIGURE_ARGS+=	--disable-fpu-x86
+ CONFIGURE_ARGS+=	--disable-dynamic-x86
+ .endif
+@@ -91,8 +91,15 @@
+ .include "../../devel/physfs/buildlink3.mk"
+ .include "../../graphics/png/buildlink3.mk"
+ .include "../../net/SDL2_net/buildlink3.mk"
++.include "../../mk/bsd.fast.prefs.mk"
++.if ${OPSYS} == "MyNOS"
++# (no Ethernet passthrough or user-space TCP/IP: libpcap needs flex, which
++# does not cross-build, and libslirp glib2; mynos-7wqy.41)
++CONFIGURE_ARGS+=	--disable-libslirp
++.else
+ .include "../../net/libpcap/buildlink3.mk"
+ .include "../../net/libslirp/buildlink3.mk"
++.endif
+ .include "../../sysutils/desktop-file-utils/desktopdb.mk"
+ .include "../../mk/atomic64.mk"
+ .include "../../mk/curses.buildlink3.mk"
+--- a/games/scummvm/Makefile
++++ b/games/scummvm/Makefile
+@@ -32,14 +32,27 @@
+ .include "../../audio/faad2/buildlink3.mk"
+ .include "../../audio/flac/buildlink3.mk"
+ .include "../../audio/fluidsynth/buildlink3.mk"
++.include "../../mk/bsd.fast.prefs.mk"
++.if ${OPSYS} == "MyNOS"
++# (no OpenGL on MyNOS: SDL's software renderer; no liba52, whose configure
++# of 2002 hangs in pkgsrc's environment; mynos-7wqy.41)
++CONFIGURE_ARGS+=	--opengl-mode=none --disable-a52
++# (and so none of its shaders: a PLIST without them)
++PLIST_SRC=	${WRKDIR}/PLIST.MyNOS
++post-extract:
++	${GREP} -v '^share/scummvm/shaders/' ${PKGDIR}/PLIST > ${WRKDIR}/PLIST.MyNOS
++.else
+ .include "../../audio/liba52/buildlink3.mk"
++.endif
+ .include "../../audio/libmad/buildlink3.mk"
+ .include "../../audio/libvorbis/buildlink3.mk"
+ .include "../../converters/fribidi/buildlink3.mk"
+ .include "../../devel/SDL2/buildlink3.mk"
+ .include "../../devel/zlib/buildlink3.mk"
+ .include "../../graphics/giflib/buildlink3.mk"
++.if ${OPSYS} != "MyNOS"
+ .include "../../graphics/glew/buildlink3.mk"
++.endif
+ .include "../../graphics/freetype2/buildlink3.mk"
+ .include "../../graphics/hicolor-icon-theme/buildlink3.mk"
+ .include "../../graphics/png/buildlink3.mk"
+--- a/lang/perl5/Makefile
++++ b/lang/perl5/Makefile
+@@ -58,6 +58,17 @@
+ LDFLAGS.QNX+=		-lm
+ 
+ CONFIGURE_ARGS.SunOS+=	-Aundef:csh
++# MyNOS (mynos-7wqy.51; perl has no hints for it): its functions tried, not
++# looked for in libc.a (tcc's linker script there); its shared libraries' flags
++CONFIGURE_ARGS.MyNOS+=	-Dosname=mynos -Accflags=-D_GNU_SOURCE
++CONFIGURE_ARGS.MyNOS+=	-Dusenm=n -Dlibc=/lib/libc.mynos.2.so
++CONFIGURE_ARGS.MyNOS+=	-Ddlsrc=dl_dlopen.xs -Dcccdlflags=-fPIC
++CONFIGURE_ARGS.MyNOS+=	-Dlddlflags=-shared -Dccdlflags=-Wl,-E
++# (and mynos is a Unix to Perl::OSType, which Module::Build and others ask)
++SUBST_CLASSES+=		mynosos
++SUBST_STAGE.mynosos=	pre-configure
++SUBST_FILES.mynosos=	cpan/Perl-OSType/lib/Perl/OSType.pm
++SUBST_SED.mynosos=	-e "s,^\\( *\\)linux\\(  *\\)Unix,&\\1 mynos\\2Unix,"
+ 
+ # As of 5.44.0: All tests successful.
+ .if make(test)
+@@ -117,7 +128,9 @@
+ # work around until the actual problem can be fixed as this worked for
+ # Darwin < 9.0.
+ #
+-.if !${MACHINE_PLATFORM:MDarwin-9.*-*}
++# (nor on MyNOS: the build runs perl with LD_LIBRARY_PATH, which its loader
++# leaves out on purpose, doc/decisions/loader.md; mynos-7wqy.51)
++.if !${MACHINE_PLATFORM:MDarwin-9.*-*} && ${OPSYS} != "MyNOS"
+ CONFIGURE_ARGS+=	-Duseshrplib
+ .endif
+ 
 --- a/lang/python313/Makefile
 +++ b/lang/python313/Makefile
 @@ -3,6 +3,7 @@
@@ -147,91 +227,114 @@
  PY_PLATNAME=	linux
  .else
  PY_PLATNAME=	${LOWER_OPSYS}${OS_VERSION:C/\..*//}
---- a/databases/gdbm_compat/Makefile
-+++ b/databases/gdbm_compat/Makefile
-@@ -13,7 +13,8 @@
- BUILD_DIRS=		compat
- 
- post-extract:
--	${LN} -s ${BUILDLINK_PREFIX.gdbm}/lib/libgdbm.la ${WRKSRC}/src
-+	# (cross-building, the library is in the cross root: mynos-7wqy.40)
-+	${LN} -s ${_CROSS_DESTDIR}${BUILDLINK_PREFIX.gdbm}/lib/libgdbm.la ${WRKSRC}/src
- 
- .include "../../databases/gdbm/buildlink3.mk"
- .include "../../mk/bsd.pkg.mk"
---- a/games/scummvm/Makefile
-+++ b/games/scummvm/Makefile
-@@ -32,14 +32,27 @@
- .include "../../audio/faad2/buildlink3.mk"
- .include "../../audio/flac/buildlink3.mk"
- .include "../../audio/fluidsynth/buildlink3.mk"
-+.include "../../mk/bsd.fast.prefs.mk"
-+.if ${OPSYS} == "MyNOS"
-+# (no OpenGL on MyNOS: SDL's software renderer; no liba52, whose configure
-+# of 2002 hangs in pkgsrc's environment; mynos-7wqy.41)
-+CONFIGURE_ARGS+=	--opengl-mode=none --disable-a52
-+# (and so none of its shaders: a PLIST without them)
-+PLIST_SRC=	${WRKDIR}/PLIST.MyNOS
-+post-extract:
-+	${GREP} -v '^share/scummvm/shaders/' ${PKGDIR}/PLIST > ${WRKDIR}/PLIST.MyNOS
-+.else
- .include "../../audio/liba52/buildlink3.mk"
-+.endif
- .include "../../audio/libmad/buildlink3.mk"
- .include "../../audio/libvorbis/buildlink3.mk"
- .include "../../converters/fribidi/buildlink3.mk"
- .include "../../devel/SDL2/buildlink3.mk"
- .include "../../devel/zlib/buildlink3.mk"
- .include "../../graphics/giflib/buildlink3.mk"
-+.if ${OPSYS} != "MyNOS"
- .include "../../graphics/glew/buildlink3.mk"
-+.endif
- .include "../../graphics/freetype2/buildlink3.mk"
- .include "../../graphics/hicolor-icon-theme/buildlink3.mk"
- .include "../../graphics/png/buildlink3.mk"
---- a/devel/SDL2/buildlink3.mk
-+++ b/devel/SDL2/buildlink3.mk
-@@ -66,7 +66,10 @@
- .include "../../x11/libXScrnSaver/buildlink3.mk"
+--- a/mk/bsd.prefs.mk
++++ b/mk/bsd.prefs.mk
+@@ -90,7 +90,8 @@
+ .if !defined(NATIVE_OPSYS)
+ NATIVE_OPSYS:=		${:!${UNAME} -s!:S/-//g:S/\///g:C/^CYGWIN_.*$/Cygwin/}
+ MAKEFLAGS+=		NATIVE_OPSYS=${NATIVE_OPSYS:Q}
+-MAKEFLAGS+=		OPSYS=${OPSYS:Q} # defined in crossvars
++# (not OPSYS: crossvars computes it, native or the target as the build is;
++# on the command line it won over a native build inside a cross one)
  .endif
  
-+# (MyNOS's SDL2 is sdl2-compat, which does not use it; mynos-7wqy.41)
-+.if ${OPSYS} != "MyNOS"
- .include "../../audio/libsamplerate/buildlink3.mk"
-+.endif
- .include "../../converters/libiconv/buildlink3.mk"
- .include "../../mk/dlopen.buildlink3.mk"
- .include "../../mk/pthread.buildlink3.mk"
---- a/emulators/dosbox-x/Makefile
-+++ b/emulators/dosbox-x/Makefile
-@@ -35,7 +35,7 @@
+ # OS_VARIANT is used to differentiate operating systems which have a common
+@@ -105,7 +106,8 @@
+ _NATIVE_OS_VERSION_CMD=	${UNAME} -r
+ NATIVE_OS_VERSION=	${_NATIVE_OS_VERSION_CMD:sh}
+ MAKEFLAGS+=		NATIVE_OS_VERSION=${NATIVE_OS_VERSION:Q}
+-MAKEFLAGS+=		OS_VERSION=${OS_VERSION:Q} # defined in crossvars
++# (not OS_VERSION: crossvars computes it, native or the target as the build is;
++# on the command line it won over a native build inside a cross one)
  .endif
  
- # avoid text relocations
--.if ${MACHINE_PLATFORM:MNetBSD-*-i386}
-+.if ${MACHINE_PLATFORM:MNetBSD-*-i386} || ${MACHINE_PLATFORM:MMyNOS-*-i386}
- CONFIGURE_ARGS+=	--disable-fpu-x86
- CONFIGURE_ARGS+=	--disable-dynamic-x86
+ #
+@@ -119,7 +121,8 @@
+ 			awk -F. '{major=int($$1); minor=int($$2); if (minor>=100) minor=99; patch=int($$3); if (patch>=100) patch=99; printf "%02d%02d%02d", major, minor, patch}'
+ NATIVE_OPSYS_VERSION=	${_NATIVE_OPSYS_VERSION_CMD:sh}
+ MAKEFLAGS+=		NATIVE_OPSYS_VERSION=${NATIVE_OPSYS_VERSION:Q}
+-MAKEFLAGS+=		OPSYS_VERSION=${OPSYS_VERSION:Q} # defined in crossvars
++# (not OPSYS_VERSION: crossvars computes it, native or the target as the build is;
++# on the command line it won over a native build inside a cross one)
  .endif
-@@ -91,8 +91,15 @@
- .include "../../devel/physfs/buildlink3.mk"
- .include "../../graphics/png/buildlink3.mk"
- .include "../../net/SDL2_net/buildlink3.mk"
-+.include "../../mk/bsd.fast.prefs.mk"
-+.if ${OPSYS} == "MyNOS"
-+# (no Ethernet passthrough or user-space TCP/IP: libpcap needs flex, which
-+# does not cross-build, and libslirp glib2; mynos-7wqy.41)
-+CONFIGURE_ARGS+=	--disable-libslirp
-+.else
- .include "../../net/libpcap/buildlink3.mk"
- .include "../../net/libslirp/buildlink3.mk"
-+.endif
- .include "../../sysutils/desktop-file-utils/desktopdb.mk"
- .include "../../mk/atomic64.mk"
- .include "../../mk/curses.buildlink3.mk"
+ 
+ # Preload these for architectures not in all variations of bsd.own.mk,
+@@ -220,6 +223,13 @@
+ NATIVE_LOWER_OPSYS_VERSUFFIX?=	${NATIVE_OS_VERSION}
+ NATIVE_LOWER_VENDOR?=		sgi
+ 
++.elif ${NATIVE_OPSYS} == "MyNOS"
++# (inside MyNOX: configure sees gcc's triple, x86_64-pc-linux-musl, as the
++# cross builds do; mynos-7wqy.51)
++NATIVE_OS_VERSION:=		${NATIVE_OS_VERSION:C/^([0-9]+\.[0-9]+).*$/\1/}
++NATIVE_LOWER_OPSYS?=		linux
++NATIVE_LOWER_OPSYS_VERSUFFIX?=	-musl
++NATIVE_LOWER_VENDOR?=		pc
+ .elif ${NATIVE_OPSYS} == "Linux"
+ NATIVE_OS_VERSION:=		${NATIVE_OS_VERSION:C/-.*$//}
+ NATIVE_LOWER_OPSYS?=		linux
+@@ -507,6 +517,8 @@
+ OBJECT_FMT=	ELF
+ .elif ${OPSYS} == "Minix"
+ OBJECT_FMT=	ELF
++.elif ${OPSYS} == "MyNOS"
++OBJECT_FMT=	ELF
+ .elif ${OPSYS} == "Linux"
+ OBJECT_FMT=	ELF
+ .elif ${OPSYS} == "AIX"
+--- a/mk/gnu-config/config.guess
++++ b/mk/gnu-config/config.guess
+@@ -970,6 +970,12 @@
+     *:Minix:*:*)
+ 	GUESS=$UNAME_MACHINE-unknown-minix
+ 	;;
++    x86_64:MyNOS:*:* | aarch64:MyNOS:*:*)	# gcc's own name (mynos-7wqy.51)
++	GUESS=$UNAME_MACHINE-pc-linux-musl
++	;;
++    i?86:MyNOS:*:*)
++	GUESS=i486-pc-linux-musl
++	;;
+     aarch64:Linux:*:*)
+ 	GUESS=$UNAME_MACHINE-unknown-linux-$LIBC
+ 	;;
+--- a/mk/plist/shlib-none.awk
++++ b/mk/plist/shlib-none.awk
+@@ -35,9 +35,19 @@
+ ###
+ ### Comment out shared library entries.
+ ###
+-/^[^@]/ && /.*\/lib[^\/]+\.so(\.[0-9]+)*$/ {
++# (a static library in its place, the one a system without shared ones
++# has: lib/libfoo.so is lib/libfoo.a; CMake's packages, MyNOS)
++/^lib\/lib[^\/]*\.so$/ {
++	sub(/\.so$/, ".a")
++}
++/^[^@]/ && /\.so(\.[0-9]+)*$/ {
+ 	$0 = "@comment No shared objects - " $0
+ }
++# (once: a package may list the static library too)
++/^lib\/lib[^\/]*\.a$/ {
++	if ($0 in seen) next
++	seen[$0] = 1
++}
+ 
+ ###
+ ### All other entries are output verbatim.
+--- a/mk/tools/replace.mk
++++ b/mk/tools/replace.mk
+@@ -140,7 +140,8 @@
+ _TOOLS_DEPMETHOD.${_t_:C/:.*//}=	TOOL_DEPENDS
+ .endfor
+ .for _t_ in ${USE_TOOLS:M*\:run}
+-.  if ${USE_CROSS_COMPILE:tl} == "yes" && ${OPSYS} != ${NATIVE_OPSYS}
++.  if ${USE_CROSS_COMPILE:tl} == "yes" && ${OPSYS} != ${NATIVE_OPSYS} && \
++      empty(_OPSYS_CROSS_RUN_TOOLS:U:M${_t_:C/:.*//})
+ PKG_FAIL_REASON+=	"USE_TOOLS+=${_t_} not supported in cross-compilation"
+ .  endif
+ _TOOLS_DEPMETHOD.${_t_:C/:.*//}=	DEPENDS
 --- a/pkgtools/pkg_install/Makefile
 +++ b/pkgtools/pkg_install/Makefile
-@@ -197,6 +197,12 @@
+@@ -197,6 +197,14 @@
  	@${CP} -R ${FILESDIR.libfetch} ${WRKDIR}/libfetch
  	@${CP} -R ${FILESDIR.netpgpverify} ${WRKDIR}/netpgp
  
@@ -239,12 +342,14 @@
 +# cross build: they ran what they compiled; MyNOS, mynos-bn2u.3)
 +.if !empty(USE_CROSS_COMPILE:M[yY][eE][sS])
 +_MYNOS_CROSS_HOST=	--host=${MACHINE_GNU_PLATFORM} --build=${NATIVE_MACHINE_GNU_PLATFORM}
++.elif ${OPSYS} == "MyNOS"
++_MYNOS_CROSS_HOST=	--build=${MACHINE_GNU_PLATFORM}	# (inside MyNOX)
 +.endif
 +
  pre-configure:
  .if empty(USE_BUILTIN.bzip2:M[yY][eE][sS])
  	cd ${WRKDIR}/bzip2 && ${BUILD_MAKE_CMD} libbz2.a
-@@ -212,7 +218,7 @@
+@@ -212,7 +220,7 @@
  		--disable-dependency-tracking --disable-maintainer-mode	\
  		--without-expat --without-xml2 --without-lz4 --without-lzo2 \
  		--without-iconv --without-nettle --without-zstd --without-cng \
@@ -253,7 +358,7 @@
  	cd ${WRKDIR}/libarchive && ${BUILD_MAKE_CMD}
  .endif
  	cd ${WRKDIR}/libfetch && ${TOUCH} fetch.cat3 &&			\
-@@ -220,7 +226,7 @@
+@@ -220,7 +228,7 @@
  		${MAKE_PROGRAM} ${MAKE_FLAGS} ${BUILD_MAKE_FLAGS}	\
  			-f ${MAKE_FILE} depend all
  	cd ${WRKDIR}/netpgp && ${CP} Makefile.lib.in Makefile.in &&	\
@@ -262,16 +367,14 @@
  	${SETENV} ${MAKE_ENV} ${BSD_MAKE_ENV} ${MAKE_PROGRAM}		\
  		${MAKE_FLAGS} ${BUILD_MAKE_FLAGS} -f ${MAKE_FILE} all
  
---- a/devel/zix/Makefile
-+++ b/devel/zix/Makefile
-@@ -26,7 +26,9 @@
-
- .include "options.mk"
-
--.include "../../devel/glib2/buildlink3.mk"
-+# (MyNOS: glib is for the benchmarks alone, and glib2 does not cross-build
-+# here yet: without them, no glib2; mynos-dchy.42)
-+MESON_ARGS+=	-Dbenchmarks=disabled
- .include "../../devel/meson/build.mk"
- .include "../../lang/python/tool.mk"
- .include "../../mk/bsd.pkg.mk"
+--- a/www/curl/Makefile
++++ b/www/curl/Makefile
+@@ -2,7 +2,7 @@
+ 
+ .include "Makefile.common"
+ 
+-CONFIGURE_ARGS+=	--with-ssl=${BUILDLINK_PREFIX.openssl}
++CONFIGURE_ARGS+=	--with-ssl=${_CROSS_DESTDIR:U}${BUILDLINK_PREFIX.openssl}
+ 
+ SUBST_CLASSES+=		rpath
+ SUBST_FILES.rpath+=	curl-config.in
