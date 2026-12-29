@@ -788,8 +788,47 @@ let hand_bytes b =
           | GRom s when s.label = l -> size s.sty
           | _ -> acc) globals 0) 0 (List.sort_uniq compare !banked)
 
+(* the MSX's (figmsx.asm, mynos-3rsx.55): the frames by columns, each its
+   first line with ink and how many to its last, in a MegaROM's banks;
+   with S.turn() the mirrored ones too (the ROM is not turned in place) *)
+let fig_layout_msx () =
+  let nb = !megarom / 16 in
+  if nb = 0 then err 0 "large sprites (figure … shifts 1 nomask) on the MSX: their frames go in a MegaROM's banks (game … megarom N)";
+  let texts = Hashtbl.create 8 and seen = Hashtbl.create 64 and entries = Buffer.create 1024 in
+  let rev v = List.fold_left (fun a k -> if v land (1 lsl k) <> 0 then a lor (1 lsl (7 - k)) else a) 0 (List.init 8 Fun.id) in
+  List.iteri (fun k (wb, h, _, copies, x0, y0, xm) ->
+      let d = List.hd copies in
+      let at y c = Char.code d.[2 * (y * wb + c) + 1] in
+      let sides = if !fig_turn then [ false; true ] else [ false ] in
+      let bank, label = match Hashtbl.find_opt seen (wb, h, d) with
+        | Some r -> r                              (* (a pose shown again: kept once) *)
+        | None ->
+          let cols = List.concat_map (fun turned ->
+              List.init wb (fun c ->
+                  let get y = if turned then rev (at y (wb - 1 - c)) else at y c in
+                  match List.filter (fun y -> get y <> 0) (List.init h Fun.id) with
+                  | [] -> 0, []
+                  | y :: _ as l -> let last = List.fold_left max y l in y, List.init (last - y + 1) (fun i -> get (y + i)))) sides in
+          let size = List.fold_left (fun a (_, l) -> a + 4 + List.length l) 0 cols in
+          let bank = alloc_bank 0 "the large sprites' frames" size in
+          let t = match Hashtbl.find_opt texts bank with Some t -> t | None -> let t = Buffer.create 16384 in Hashtbl.replace texts bank t; t in
+          let label = Printf.sprintf "zf_fr_%d" k in
+          Printf.bprintf t "%s:\n" label;
+          List.iteri (fun i (y, l) -> Printf.bprintf t "    db %d,%d\n    dw %s\n" y (List.length l)
+                         (if l = [] then "0" else Printf.sprintf "%s_%d" label i)) cols;
+          List.iteri (fun i (_, l) -> if l <> [] then
+                         Printf.bprintf t "%s_%d:\n    db %s\n" label i (String.concat "," (List.map string_of_int l))) cols;
+          Hashtbl.replace seen (wb, h, d) (bank, label); (bank, label) in
+      Printf.bprintf entries "    db %d\n    dw %s\n    db %d,%d,%d,%d,0\n" bank label wb x0 xm y0) !fig_frames;
+  let slots = max 1 (List.fold_left (fun acc (_, (b, m)) -> max acc (b + m)) 0 !fig_slots) in
+  Printf.sprintf "ZF_N equ %d\n%szf_frames:\n%s" slots
+    (match !fig_clip with Some m -> Printf.sprintf "ZF_CLIP equ %d\n" m | None -> "") (Buffer.contents entries),
+  Hashtbl.fold (fun b t acc -> (b, Buffer.contents t) :: acc) texts []
+
 let fig_layout ~second_screen =
-  if !figs = [] then "", [] else begin
+  if !figs = [] then "", []
+  else if not (String.starts_with ~prefix:"zx" !build_target) then fig_layout_msx ()
+  else begin
     let free = List.filter (fun b -> not (List.mem b !reserved_banks)) ((if second_screen then [] else [ 7 ]) @ [ 6; 4; 3; 1 ]) in
     (* the shift tables only for frames shifted as drawn (no shifts N):
        else the banks are the frames' up to the interrupt's table *)
@@ -3376,6 +3415,7 @@ and stmt sc (st : Syntax.stmt) : st list =
     if !figs = [] then err line "backdrop: the large sprites' (sprite … figure (w, h), the Spectrum 128K)";
     (match opts with
      | [] -> fig_copy := true
+     | [ ("tiles", None) ] when not (String.starts_with ~prefix:"zx" !build_target) -> err line "backdrop tiles: the Spectrum's; on the MSX backdrop, for now"
      | [ ("tiles", None) ] -> fig_tiles := true
      | _ -> err line "backdrop, or backdrop tiles");
     if !fig_copy && !fig_tiles then err line "backdrop and backdrop tiles in one game: one or the other";
@@ -5597,8 +5637,11 @@ let check (decls : Syntax.decl list) : game =
         if List.mem_assoc n !sheets || List.mem_assoc n !figs then err line "a second sprite %s" n;
         (* figure (w, h) on the Spectrum: a large sprite, drawn whole
            (zxfig.asm): X (or #) ink, - paper, . nothing; frames side by side *)
-        if String.starts_with ~prefix:"zx" !build_target && List.mem_assoc "figure" opts then begin
-          if !build_target <> "zx128" then err line "sprite %s … figure: the Spectrum's large sprites are the 128K's (for zx128)" n;
+        let on_zx = String.starts_with ~prefix:"zx" !build_target in
+        (* on the MSX too with shifts 1 nomask, drawn on screen 2 in
+           software (figmsx.asm); else a figure of hardware sprites *)
+        if (on_zx || List.mem_assoc "shifts" opts) && List.mem_assoc "figure" opts then begin
+          if on_zx && !build_target <> "zx128" then err line "sprite %s … figure: the Spectrum's large sprites are the 128K's (for zx128)" n;
           let w, h = match List.assoc_opt "figure" opts with
             | Some (Some e) -> (match eval [] e with VList [ a; b ] -> int_of line a, int_of line b | _ -> err line "sprite … figure (w, h)")
             | _ -> err line "sprite … figure (w, h)" in
@@ -5620,12 +5663,14 @@ let check (decls : Syntax.decl list) : game =
              shifts N only *)
           let nomask = List.mem_assoc "nomask" opts in
           if nomask && shifts = 0 then err line "sprite %s … nomask: with shifts N" n;
+          if not on_zx && not (nomask && shifts = 1) then
+            err line "sprite %s … figure … shifts N on the MSX: shifts 1 and nomask, for now" n;
           (* runs (nomask, shifts 1): the lines kept in runs, each a run of
              lines with the same first byte and count, said once (a byte:
              first << 4 | count - 1, 0xFF none; a byte: its lines), not a
              line (2 bytes): Knossos's duel, a quarter of its frames' bytes;
              drawn as fast (zxfig.asm, ZFRUNS) *)
-          let runs = List.mem_assoc "runs" opts in
+          let runs = List.mem_assoc "runs" opts && on_zx in     (* (the MSX's are kept by columns) *)
           if runs && not (nomask && shifts = 1) then err line "sprite %s … runs: with shifts 1 and nomask" n;
           if runs then fig_runs := true;
           (* clip N (shifts 1): its x biased by 64 (0 to 255 for -64 to
@@ -5735,7 +5780,7 @@ let check (decls : Syntax.decl list) : game =
                     else Buffer.add_string b (String.sub data (2 * (y * wb + k0)) (2 * (k1 - k0 + 1)))
                 done;
                 Buffer.contents b in
-              let copies = if shifts = 0 then [ bytes 0 rows ] else List.init shifts (fun c -> spans (bytes (c * 8 / shifts) rows)) in
+              let copies = if shifts = 0 || not on_zx then [ bytes 0 rows ] else List.init shifts (fun c -> spans (bytes (c * 8 / shifts) rows)) in
               (wb, ch, (if nomask then 128 else 0) lor (if runs then 64 else 0) lor shifts, copies, x0, y0, max 0 (w - x0 - cw))) all;
           figs := (n, { fg_first = first; fg_frames = List.length frames; fg_w = w; fg_h = h; fg_mirrored = mirrored; fg_shifts = shifts }) :: !figs;
           raise_notrace Exit

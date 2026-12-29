@@ -6042,6 +6042,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-29** — The MSX's isometric compositor (`runtime/isomsx.asm`, branch `iso-msx`, mynos-3rsx.54):
   isoroom's step 52,000 T for 172,000 (14.5 ms, within a frame), a room 0.33 s for 0.73, the same pixels
   (`isopix.zt`, new); 390 bytes of ROM, 19 of RAM. The Spectrum's engine as it was.
+- **2026-12-29** — Large sprites on the MSX's screen 2, a trial (`runtime/figmsx.asm`, branch `duel-msx` from
+  `iso-msx`, mynos-3rsx.55): Knossos's Theseus and Minotaur over their vase on an MSX1, moved with the keys
+  (`figduel.zt`), none of the fight's rules; the Spectrum's pixels (`figpix.zt`); both redrawn in 32 ms (the
+  Spectrum 61), one in 15 (27). A MegaROM: 47 KB of frames, 7 KB of RAM.
 - **2026-12-29** — sh: Tab completes the programs of PATH whose names have a dot, such as pkgsrc's
   python3.13 and pydoc3.13. Before, only `.byte`/`.opt` files and names without a dot were in the list
   (mynos-mfyx). Lane e's seventh boot checks it with a copy of hello.byte named hello3.13.

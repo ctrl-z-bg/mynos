@@ -872,6 +872,19 @@ sprites masked                                          # ZX: masked, timed agai
   the next flush. Cost, two 48 x
   64 figures both moving every frame: about 3 frames a step with
   `shifts`, 4 shifted as drawn. 8 figures at most, 255 frames.
+  **On the MSX, a trial** (2026-12-29, mynos-3rsx.55; `figduel.zt`, Knossos's
+  two fighters on the MSX1 and the MSX2): `figure (w, h) shifts 1 nomask
+  [clip N]` (`runs` taken, of no use), `draw`, `flush sprites`, `backdrop`,
+  `S.turn()`, the same pixels (`figpix.zt`), drawn in software on screen 2
+  (`runtime/figmsx.asm`), which the game sets as a bitmap (names 0 to 255
+  three times), its cells' first colour the ink. The frames by columns in a
+  MegaROM's banks (`megarom N`, ASCII16), with `S.turn()` the mirrored ones
+  too (the ROM is not turned in place); `backdrop` a copy of the patterns in
+  RAM (7 KB in all). Only the cells with ink, before or now, are written.
+  The duel's fighters (112 and 128 x 96), a new frame each time: one 52,000
+  T (15 ms), both 114,000 (32 ms); the Spectrum 128K's 27 ms and 61. Without
+  `shifts`, a figure on the MSX is of hardware sprites, as before. Not there:
+  masks, other `shifts`, `backdrop tiles`; `mirror` not tried.
 - **`sprites clash`** and **`sprites mono`** act only on the ZX; on the
   other machines they do nothing. With `clash` a sheet of several colours
   gives the cell the frame's most frequent ink.

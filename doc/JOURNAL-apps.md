@@ -4810,3 +4810,32 @@ user may have left a link. Tried with two users, each writing a file on their C:
 - **Not tried:** a real MSX; a game with music or raster effects beside it.
 - **Lesson:** the game's own tests (positions, no crash) passed with the mistake
   in: a compositor needs its picture compared, at many places, narrow ones too.
+
+## 2026-12-29 — The duel's fighters on the MSX1: write only the cells with ink (mynos-3rsx.55)
+
+- **Question** (the owner's): after the isometric rooms, could Knossos's duel go
+  to the MSX? Its engine (`zxfig.asm`) is the 128K's: two figures of 112 and 128
+  by 96, composed in a buffer and copied to the screen. Tried: the two fighters,
+  Alessandro's frames, over their vase, no rules.
+- **Diagnosis:** here the VDP is the obstacle, unlike the rooms: the rectangles of
+  both figures are some 2,200 bytes, 29 T each at least, more than a frame to write
+  alone. But a frame has ink in 242 (Theseus) or 310 (the Minotaur) bytes of the
+  1,100: most of the rectangle is the backdrop, there already.
+- **Made:** `runtime/figmsx.asm`: a flush takes, for each column of the screen, the
+  rows with ink of the changed figures' old and new frames, composes them in a
+  column of RAM and writes those cells only, ORed with the backdrop as they go out
+  (38 T a byte: the VDP's wait put to use). The frames kept by columns, so that a
+  cell's 8 lines follow each other as in the VRAM. `S.turn()`, which on the
+  Spectrum mirrors the frames in RAM, chooses the mirrored copy, in the ROM too.
+- **Measured** (our emulators; every pose in turn, a new one each time): one figure
+  0.8 to 0.9 of a frame on the MSX1, both 1.8 to 1.9, 2.14 at worst; in time 15 ms
+  and 32, for the Spectrum 128K's 27 and 61 (without the ULA's contention).
+- **Checked:** a model (the vase, each frame ORed at its place) first compared with
+  the duel's screen on the Spectrum: no pixel different; then 780 pictures at random
+  (frames, places over the edges, turned, one hidden) on the MSX1 and MSX2 with the
+  model: none different. No VRAM access too fast. Three of them kept in `figpix.zt`.
+  The Spectrum's knossos, dueltrial, figtest, isowalk: the same bytes as next's.
+- **Not tried:** a real MSX; the music, the texts and the fight's logic beside it;
+  its RAM (7 KB, 6 of them the backdrop) beside Knossos's.
+- **Lesson:** where writing is what costs, keep the data in the order it is written
+  in, and write only what can have changed.

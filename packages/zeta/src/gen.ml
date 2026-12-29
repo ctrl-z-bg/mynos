@@ -121,7 +121,7 @@ let library machine features =
   let files = List.sort compare (List.filter (fun f -> Filename.check_suffix f ".asm") (Array.to_list (Sys.readdir dir))) in
   let ay = [ "music.asm"; "sfx.asm"; "ayfx.asm"; "pt3.asm" ] in
   let files = if zx () then List.filter (fun f -> List.mem f ([ "math.asm"; "zeta.asm"; "zx.asm"; "hscroll.asm"; "iso.asm" ] @ "zxbeam.asm" :: (if !target = "zx128" then "zxpix.asm" :: "zxfig.asm" :: ay else []))) files
-    else List.filter (fun f -> f <> "zx.asm") files in
+    else List.filter (fun f -> not (List.mem f [ "zx.asm"; "zxfig.asm" ])) files in
   (* the AY's ports on the Spectrum: 16-bit, through zx.asm's zx_ay_* *)
   let ay_line ln =
     let code = match String.index_opt ln ';' with Some k -> String.sub ln 0 k | None -> ln in
@@ -1731,6 +1731,7 @@ let build (g : game) =
     else library (String.uppercase_ascii !target)
         ((if List.mem_assoc "ZSX_SMOOTH" g.equates then [ "SMOOTH" ] else [])
          @ iso_flags g
+         @ (if List.exists (fun l -> String.starts_with ~prefix:"ZF_CLIP equ" l) (String.split_on_char '\n' g.fig_rom) then [ "ZFCLIP" ] else [])
          @ (if g.scc then [ "SCC" ] else [])
          @ (if List.mem_assoc "ZSX_FAR" g.equates then [ "FAR" ] else [])
          @ (if List.mem_assoc "ZS_ONEBANK" g.equates then [ "ONEBANK" ] else [])
@@ -1919,9 +1920,9 @@ let build (g : game) =
     pr "; the frame interrupt (H.TIMI): the frame counter, the handler\nrt_isr:\n    push af\n    ld hl,(sys_frame)\n    inc hl\n    ld (sys_frame),hl\n";
     (* code banks: the home's bank 1 in page 2 while the handler runs *)
     (* (rv_bank too: a wrapper the handler calls maps back what it finds there) *)
-    if code_banks || !audio_bank > 0 then pr "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (rv_bank),a\n%s" p2;
+    if code_banks || !audio_bank > 0 || g.fig_banks <> [] then pr "    ld a,(rv_bank)\n    push af\n    ld a,1\n    ld (rv_bank),a\n%s" p2;
     (match g.vblank with Some v -> pr "    call %s\n" v.plabel | None -> ());
-    if code_banks || !audio_bank > 0 then pr "    pop af\n    ld (rv_bank),a\n%s" p2;
+    if code_banks || !audio_bank > 0 || g.fig_banks <> [] then pr "    pop af\n    ld (rv_bank),a\n%s" p2;
     pr "    pop af\n    ret\n\n"
   end;
   (match g.line_irq with
@@ -1975,6 +1976,8 @@ let build (g : game) =
                                       (* the SCC's flush maps the SCC over page 2 *)
                                       @ (if g.scc then [ "rt_scc_flush" ] else [])
                                       @ (if g.sprite_group_banks <> [] then [ "zt_spr_load_b"; "zt_spr_load"; "rt_vcopy" ] else [])
+                                      (* the large sprites' (figmsx.asm) *)
+                                      @ (if g.fig_banks <> [] then [ "zf_flush" ] else [])
                                       @ audio_rts
     else direct @ audio_rts in
   (* (and what they call: page 2 is the bank they read while they run) *)
@@ -2478,6 +2481,7 @@ let build (g : game) =
     for b = 2 to max (g.megarom / 16) !Check.auto_top - 1 do
       pr "; ---- bank %d\n    org 0x8000\n" b;
       (match List.assoc_opt b bank_texts with Some t -> pr "%s" t | None -> ());
+      (match List.assoc_opt b g.fig_banks with Some t -> pr "%s" t | None -> ());
       List.iter (fun (gname, gb) -> if gb = b then pr "%s" (group_text gname (List.assoc gname g.sprite_groups))) g.sprite_group_banks;
       List.iter (fun (b', (s : Check.sym)) ->
           if b' = b then begin
