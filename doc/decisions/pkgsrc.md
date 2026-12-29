@@ -220,6 +220,12 @@ where pkgsrc's packages are published (a release beside the native
 ones', `pkgsrc-GEN`?), and building the index from a real pkgsrc run:
 the publisher's, Cesare's.
 
+**Looked at again (2026-12-29, mynos-7wqy.49):** gcc and g++ 14.2 run in
+MyNOX (`ports/gcc`), and GNU hello's configure takes 19 s with gcc, 13 with
+tcc (Linux: 4.6 on the same machine). Building there is worth trying: next,
+pkgsrc's bootstrap in MyNOX, zlib and less; then Perl, Emacs and git. The
+packages published stay cross-built: MyNOX is x86-64 only.
+
 ## What was not tried
 
 The i386 and AArch64 (the same files, another `CROSS_MACHINE_ARCH` and

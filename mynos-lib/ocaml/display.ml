@@ -89,6 +89,7 @@ type _ request =
   | Sitter : int request
   | Lock : unit request
   | Next_events : int list * int -> (int * event) request
+  | Physical : (int * int) request
 
 let window_f = Wire.(field "window" int)
 let size_codec = Wire.(pair (field "width" int) (field "height" int))
@@ -132,6 +133,7 @@ let how_item = Wire.(triple (field "what" string) (field "how" string) (field "w
 let how_r = Wire.list how_item
 let how_all_r = Wire.(list (pair (pair window_f (field "title" string)) (field "items" (list how_item))))
 let backend_r = Wire.(pair (pair (field "name" string) (field "can" (list string))) (field "switches" (list string)))
+let physical_r = Wire.(pair (field "width_mm" int) (field "height_mm" int))
 let output_r = Wire.(pair (field "driven" size_codec) (triple (field "name" string) (field "own" size_codec) (field "hz" int)))
 let workspaces_r = Wire.(pair (field "current" int) (field "count" int))
 let layer_kernel_args = Wire.(pair (pair layer_f (field "axis" int)) (field "weights" (list int)))
@@ -457,7 +459,12 @@ module Protocol = struct
       request 66 "next_events"
         "next_event over several of the caller's windows (1 to 16), the first's queue first: whose \
          event it is, and the event. A program with a second window (Gui's) waits on them all."
-        events_args Wire.(pair (field "window" int) (field "event" event_codec)) ]
+        events_args Wire.(pair (field "window" int) (field "event" event_codec));
+      request ~safe:true 67 "physical"
+        "The screen's picture size in millimetres, from its EDID (its first detailed timing, else its \
+         size in centimetres); 0 x 0 where not known (no EDID read here, a projector, a TV giving only \
+         its aspect ratio). With the session's size, its pixels' density: what text's size follows."
+        Wire.unit physical_r ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -532,6 +539,7 @@ module Protocol = struct
     | Sitter -> case 64; Wire.write w Wire.unit ()
     | Lock -> case 65; Wire.write w Wire.unit ()
     | Next_events (ws, t) -> case 66; Wire.write w events_args (ws, t)
+    | Physical -> case 67
 
   let read_request r =
     match Wire.read r Wire.int with
@@ -604,6 +612,7 @@ module Protocol = struct
     | 64 -> Wire.read r Wire.unit; Request Sitter
     | 65 -> Wire.read r Wire.unit; Request Lock
     | 66 -> let ws, t = Wire.read r events_args in Request (Next_events (ws, t))
+    | 67 -> Request Physical
     | n -> raise (Wire.Error (Printf.sprintf "display: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -674,6 +683,7 @@ module Protocol = struct
     | Sitter -> Wire.int
     | Lock -> Wire.unit
     | Next_events _ -> Wire.(pair (field "window" int) (field "event" event_codec))
+    | Physical -> physical_r
 end
 
 module I = Ipc.Make (Protocol)
@@ -1005,6 +1015,13 @@ let output ?display () =
   let known (w, h) = if w > 0 && h > 0 then Some (w, h) else None in
   let driven, (name, own, hz) = call d Output in
   { driven = known driven; name; own = known own; hz }
+
+let physical ?display () =
+  let d = match display with Some d -> d | None -> connect () in
+  match call d Physical with
+  | w, h when w > 0 && h > 0 -> Some (w, h)
+  | _ -> None
+  | exception (Ipc.Remote_error _ | Wire.Error _) -> None
 
 let set_size ?display w h =
   let d = match display with Some d -> d | None -> connect () in

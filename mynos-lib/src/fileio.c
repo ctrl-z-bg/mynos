@@ -1589,13 +1589,13 @@ static int pipes_look(struct pollfd * fds, int np, int * pslot, int * pidx, int 
   return count;
 }
 
-static int poll_wait(struct pollfd * fds, nfds_t nfds, int timeout)
+/* (run: __mynos_signals_run when the wait began, for the caller) */
+static int poll_wait(struct pollfd * fds, nfds_t nfds, int timeout, unsigned int run)
 {
   long deadline = timeout > 0 ? now_ms() + timeout : 0;
   int sfd[POLL_MAX], sidx[POLL_MAX];
   short sev[POLL_MAX], srev[POLL_MAX];
   long slice = 1;
-  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
   /* poll's pipes, asked together after the look at the rest: their slots,
      which of fds (pidx), which side (0 a pipe; a local socket's: 1 its
      reading pipe, 2 its writing one), what is waited for, their Ready */
@@ -1739,25 +1739,50 @@ static int poll_wait(struct pollfd * fds, nfds_t nfds, int timeout)
 }
 
 /* (a handler that comes meanwhile is run here: signals.c) */
-int poll(struct pollfd * fds, nfds_t nfds, int timeout)
+int __mynos_poll_since(struct pollfd * fds, nfds_t nfds, int timeout, unsigned int run)
 {
   int r;
-  if (timeout == 0 || !__mynos_signals_on) return poll_wait(fds, nfds, timeout);
+  if (timeout == 0 || !__mynos_signals_on) return poll_wait(fds, nfds, timeout, run);
   __mynos_wait_begin(1);
-  r = poll_wait(fds, nfds, timeout);
+  r = poll_wait(fds, nfds, timeout, run);
   __mynos_wait_end();
   return r;
+}
+
+static unsigned int runs(void) { return __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE); }
+
+int poll(struct pollfd * fds, nfds_t nfds, int timeout)
+{
+  return __mynos_poll_since(fds, nfds, timeout, runs());
+}
+
+/* ppoll and pselect: the wait with another mask of signals. What was blocked
+   and is waiting runs when the mask is put (GNU make's SIGCHLD, which it
+   blocks but here: make -j waited for ever, mynos-7wqy.49): the count of
+   the handlers run is read before, so the wait ends with EINTR */
+static unsigned int mask_put(const sigset_t * mask, sigset_t * old)
+{
+  unsigned int run = runs();
+  if (mask && __mynos_mask_set) __mynos_mask_set(mask, old);
+  return run;
+}
+static void mask_back(const sigset_t * mask, const sigset_t * old)
+{
+  if (mask && __mynos_mask_set) __mynos_mask_set(old, NULL);
 }
 
 int ppoll(struct pollfd * fds, nfds_t nfds, const struct timespec * ts,
           const sigset_t * mask)
 {
-  (void)mask;                           /* no signals are delivered */
-  return poll(fds, nfds, ts ? (int)(ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000) : -1);
+  sigset_t old;
+  unsigned int run = mask_put(mask, &old);
+  int r = __mynos_poll_since(fds, nfds, ts ? (int)(ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000) : -1, run);
+  mask_back(mask, &old);
+  return r;
 }
 
 /* select, over poll */
-static int select_ms(int n, fd_set * rd, fd_set * wr, fd_set * ex, int ms)
+static int select_ms(int n, fd_set * rd, fd_set * wr, fd_set * ex, int ms, unsigned int run)
 {
   struct pollfd p[POLL_MAX];
   int i, k = 0, count = 0;
@@ -1773,7 +1798,7 @@ static int select_ms(int n, fd_set * rd, fd_set * wr, fd_set * ex, int ms)
     p[k].events = ev;
     k++;
   }
-  if (poll(p, k, ms) < 0) return -1;
+  if (__mynos_poll_since(p, k, ms, run) < 0) return -1;
   for (i = 0; i < k; i++)
     if (p[i].revents & POLLNVAL) { errno = EBADF; return -1; }
   if (rd) FD_ZERO(rd);
@@ -1794,15 +1819,18 @@ static int select_ms(int n, fd_set * rd, fd_set * wr, fd_set * ex, int ms)
 int select(int n, fd_set * rd, fd_set * wr, fd_set * ex, struct timeval * tv)
 {
   return select_ms(n, rd, wr, ex,
-                   tv ? (int)(tv->tv_sec * 1000 + (tv->tv_usec + 999) / 1000) : -1);
+                   tv ? (int)(tv->tv_sec * 1000 + (tv->tv_usec + 999) / 1000) : -1, runs());
 }
 
 int pselect(int n, fd_set * rd, fd_set * wr, fd_set * ex,
             const struct timespec * ts, const sigset_t * mask)
 {
-  (void)mask;
-  return select_ms(n, rd, wr, ex,
-                   ts ? (int)(ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000) : -1);
+  sigset_t old;
+  unsigned int run = mask_put(mask, &old);
+  int r = select_ms(n, rd, wr, ex,
+                    ts ? (int)(ts->tv_sec * 1000 + (ts->tv_nsec + 999999) / 1000000) : -1, run);
+  mask_back(mask, &old);
+  return r;
 }
 
 /* ---- locks: the file's service keeps them (fs/1's lock: tmpfs and fatfs;

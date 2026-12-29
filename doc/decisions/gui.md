@@ -115,17 +115,29 @@ its digits). displayd's titles and bar stay monospaced.
 **The terminal's font, at any size** (the owner's, 2026-12-29,
 mynos-qmih: screens of many densities): the Terminal draws its cells in
 Liberation Mono at a size the user chooses, Ctrl+= (Ctrl++) larger,
-Ctrl+- smaller, Ctrl+0 the default (13 pixels to the em: the 8x16
-cells), whatever the program's mode; the size is kept in `~/.terminal`
-(`font N`) for the next terminals. `Uifont.cells` makes the cells of a
-size: the face's advance rounded for the width, the default's line
-(16/13 of the size) for the height. Terminus's bitmaps, scaled to the
-cell, draw what the face has not, box drawing and block elements
-(U+2500 to U+259F, which must fill the cell for their lines to join),
-and everything without fontd. A size keeps the grid the user wants (80
-x 25, or the last resize) as far as the screen has room, and resizes
-the window; the program is told (SIGWINCH) when the grid changes.
-Ctrl+Shift+- stays the program's (Ctrl-_, as xterm sends it).
+Ctrl+- smaller, Ctrl+0 automatic again, whatever the program's mode.
+`Uifont.cells` makes the cells of a size: the face's advance rounded for
+the width, the default's line (16/13 of the size) for the height.
+Terminus's bitmaps, scaled to the cell, draw what the face has not, box
+drawing and block elements (U+2500 to U+259F, which must fill the cell
+for their lines to join), and everything without fontd. A size keeps the
+grid the user wants (80 x 25, or the last resize) as far as the screen
+has room, and resizes the window; the program is told (SIGWINCH) when
+the grid changes. Ctrl+Shift+- stays the program's (Ctrl-_, as xterm
+sends it).
+
+**Its size from the screen, or the user's** (the owner's: "starting size
+for the screen size, modifiable via settings"): displayd tells the
+screen's picture size in millimetres from its EDID (display/1's
+`physical`: its first detailed timing, else its size in centimetres; 0
+where not known: the PC's firmware screens, read by no EDID here, a
+projector, a TV giving only its aspect ratio). Automatic, the size is the
+default's 13 pixels at 96 pixels an inch, as many more as the screen is
+denser (the session's width over the picture's), never below 13 and never
+so large that 80 x 24 cells do not fit. The setting is `~/.terminal`
+(`font auto`, the default, or `font N`), written by the Terminal's keys
+and by Settings (its Terminal section: -, +, Automatic), read by a
+terminal when it opens and when it gets the focus (`gui/termfont.ml`).
 
 ### 8. Tests
 
