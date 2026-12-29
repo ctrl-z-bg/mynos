@@ -258,6 +258,9 @@ which knows the users, on a 2.1 of before them. The version does not tell the tw
 level before; the package's `MIN_MYNOS` is that. The `pkg` of a system without it
 compares 2.1.1 with its own 2.1, refuses the package, and keeps the one it has.
 
+A pkgsrc package has a `min_mynos` too, where it needs one: `ports/pkgsrc/levels`
+(Perl: 2.1.2). pkg reads it; pkgin does not.
+
 ## The room, said before (mynos-k760, 2026-12-28)
 
 `pkg install python313` on a disk of 256 MB stopped at the twelfth of its sixteen
