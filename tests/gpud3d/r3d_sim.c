@@ -26,10 +26,14 @@
  * answer is the round's.
  *
  * Scenarios, each a fresh CP: the hardware as the reference says (variant
- * A right); CLEAR_STATE clearing to zeros (variant B needed); the
- * texture's linear modes or the render target's shuffled as round 29c's
- * picture (the ladder's verdict, its map); /etc/drivers/gpu3dvariant; the
- * status after the engines' end (round 29c's "up" after again).
+ * H right at once); CLEAR_STATE clearing to zeros (A writes nothing, H
+ * right); the texture's linear modes or the render target's shuffled as
+ * round 29c's picture (the ladder's verdict, its map);
+ * /etc/drivers/gpu3dvariant; round 30's CB (a linear target written wrong
+ * unless CB_COLOR0_ATTRIB's NON_DISP_TILING_ORDER is set: A's picture as
+ * the round's to the pixel, H chosen), and the same whatever the bit (the
+ * ladder down to round 30's own verdict); the status after the engines'
+ * end (round 29c's "up" after again).
  *
  *   r3d-sim [-v]      (-v: gpud's lines too)
  * Prints "r3d-sim: ok, N checks" or what is wrong; exit 1 then.
@@ -55,7 +59,11 @@ static unsigned long vram_used, sys_used;
 static uint32_t regs[0x40000 / 4];
 static uint32_t clear_ctx[0x1000 / 4];                 /* (the preamble's state: CLEAR_STATE's) */
 static uint32_t res[512 * 8], samp[64 * 3];
-static int preamble, bad, verbose, checks, clear_zero, fault;   /* (fault 1: the TA's linear modes, 2: the CB's) */
+static int preamble, bad, verbose, checks, clear_zero, fault;
+/* (fault 1: the TA's linear modes shuffled as round 29c's picture, 2: the
+   CB's; 3: the CB as round 30 found it, a linear target written wrong
+   unless CB_COLOR0_ATTRIB's NON_DISP_TILING_ORDER is set (Mesa's); 4: the
+   same whatever the bit: the ladder's way down when H is not the cure) */
 static char logbuf[1 << 17];
 static size_t loglen;
 static const char * switches = "";
@@ -170,14 +178,23 @@ int rc_wait_reg(unsigned int reg, unsigned int mask, unsigned int value, unsigne
 static float f32(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 static uint32_t sctx(unsigned int reg) { return regs[reg / 4]; }
 
-struct surf { uint64_t base; unsigned int pitch, w, h, mode; };
+struct surf { uint64_t base; unsigned int pitch, w, h, mode, thin; };
 
-/* a pixel's address in a surface; the faults shuffle round 29c's way:
-   in each 8 pixels of a row, 0-1 and 4-7 take the pixel 4 on (mod 8) */
+/* a pixel's address in a surface (thin: a 1D-tiled one's 8x8 tiles in the
+   thin order, CB_COLOR0_ATTRIB's NON_DISP_TILING_ORDER); the faults:
+   1 and 2 shuffle round 29c's way (in each 8 pixels of a row, 0-1 and 4-7
+   take the pixel 4 on, mod 8); 3 and 4 write a linear target as round 30's
+   305U did: in each 8 pixels of a row, x's bit 2 taken from its bit 1 (x
+   0-1 and 4-5 at 0-1, 2-3 and 6-7 at 6-7: the later pixels, 4-7, kept; 2-5
+   never written). The law reproduces the round's picture exactly (its map,
+   16 right in each 8x8 tile, the first pixels' texels); the hardware's
+   reason is not known: Mesa's NON_DISP_TILING_ORDER on every linear
+   target is the candidate (fault 3) */
 static uint64_t px_at(const struct surf * s, unsigned int x, unsigned int y, int is_tex)
 {
-  if (s->mode == ARRAY_1D_TILED_THIN1) return s->base + 4ull * t1d(x, y, s->pitch, 0);
+  if (s->mode == ARRAY_1D_TILED_THIN1) return s->base + 4ull * t1d(x, y, s->pitch, (int)s->thin);
   if (fault == (is_tex ? 1 : 2) && (x & 7) != 2 && (x & 7) != 3) x = (x & ~7u) | ((x + 4) & 7);
+  if (!is_tex && (fault == 4 || (fault == 3 && !s->thin))) x = (x & ~7u) | (x & 3) | (x & 2) << 1;
   return s->base + 4ull * ((uint64_t)y * s->pitch + x);
 }
 
@@ -254,7 +271,7 @@ static void sim_draw(unsigned int count, unsigned int src_sel)
   if (tr[7] >> 30 != 2) { sim_fail("a draw: no texture at resource 0\n"); return; }
   w0 = tr[0]; w1 = tr[1];
   t.base = (uint64_t)tr[2] << 8; t.pitch = (((w0 >> 6) & 0xFFF) + 1) * 8; t.w = ((w0 >> 18) & 0x3FFF) + 1;
-  t.h = (w1 & 0x3FFF) + 1; t.mode = w1 >> 28;
+  t.h = (w1 & 0x3FFF) + 1; t.mode = w1 >> 28; t.thin = 0;
   if ((w0 & 7) != TEX_DIM_2D || (tr[7] & 0x3F) != FMT_8_8_8_8 || ((tr[4] >> 16) & 0xFFF) != 0x688 || (tr[4] & 0x3FFF) || tr[3] != tr[2])
     sim_fail("a draw: the texture's words %08x %08x %08x %08x %08x .. %08x (dim, format 8_8_8_8, swizzle xyzw, no endian swap)\n",
              tr[0], tr[1], tr[2], tr[3], tr[4], tr[7]);
@@ -267,10 +284,26 @@ static void sim_draw(unsigned int count, unsigned int src_sel)
   /* the render target: CB_COLOR0 */
   cbinfo = sctx(CB_COLOR0_BASE + 16);
   d.base = (uint64_t)sctx(CB_COLOR0_BASE) << 8; d.pitch = (sctx(CB_COLOR0_BASE + 4) + 1) * 8; d.mode = (cbinfo >> 8) & 0xF;
-  d.w = (sctx(CB_COLOR0_BASE + 24) & 0xFFFF) + 1; d.h = (sctx(CB_COLOR0_BASE + 24) >> 16) + 1;
+  /* (the size: the pitch and the slice; CB_COLOR0_DIM is a RAT's only:
+     Mesa's targets have it 0; gpud's, if not 0, within them) */
+  d.w = d.pitch; d.h = (sctx(CB_COLOR0_BASE + 8) + 1) * 64 / d.pitch;
+  d.thin = (sctx(CB_COLOR0_BASE + 20) & CB_ATTRIB_NON_DISP_TILING_ORDER) != 0;
+  checks++;
+  if (sctx(CB_COLOR0_BASE + 20) & ~CB_ATTRIB_NON_DISP_TILING_ORDER)
+    sim_fail("a draw: CB_COLOR0_ATTRIB %08x (2D tiles' fields on a linear or 1D-tiled target)\n", sctx(CB_COLOR0_BASE + 20));
+  if (sctx(CB_COLOR0_BASE + 24) && ((sctx(CB_COLOR0_BASE + 24) & 0xFFFF) >= d.pitch || (sctx(CB_COLOR0_BASE + 24) >> 16) >= d.h))
+    sim_fail("a draw: CB_COLOR0_DIM %08x past the pitch %u and the slice's rows %u\n", sctx(CB_COLOR0_BASE + 24), d.pitch, d.h);
+  if (cbinfo & 1u << 26) sim_fail("a draw: CB_COLOR0_INFO %08x: a RAT\n", cbinfo);
+  {                                                             /* (CMASK, FMASK: 0, or the base and its slice, as Mesa's) */
+    uint32_t cm = sctx(CB_COLOR0_BASE + 28), fm = sctx(CB_COLOR0_BASE + 36), fs = sctx(CB_COLOR0_BASE + 40);
+    if ((cm && cm != sctx(CB_COLOR0_BASE)) || (fm && fm != sctx(CB_COLOR0_BASE)) || (fs && fs != sctx(CB_COLOR0_BASE + 8)) ||
+        (cbinfo & (1u << 17 | 1u << 18)))
+      sim_fail("a draw: CMASK %08x, FMASK %08x, FMASK_SLICE %08x, INFO %08x: no fast clear nor compression, the masks' bases the target's\n",
+               cm, fm, fs, cbinfo);
+  }
   if (((cbinfo >> 2) & 0x3F) != COLOR_8_8_8_8 || (cbinfo & 3) || ((cbinfo >> 12) & 7) || ((cbinfo >> 15) & 3) || ((cbinfo >> 24) & 3) != CB_SF_EXPORT_NORM)
     sim_fail("a draw: CB_COLOR0_INFO %08x (8_8_8_8, unorm, the standard swap, no endian swap, exported normalized)\n", cbinfo);
-  if ((sctx(CB_COLOR0_BASE + 8) + 1) * 64 != d.pitch * d.h) sim_fail("a draw: CB_COLOR0_SLICE %u for %ux%u\n", sctx(CB_COLOR0_BASE + 8), d.pitch, d.h);
+  if (((sctx(CB_COLOR0_BASE + 8) + 1) * 64) % d.pitch) sim_fail("a draw: CB_COLOR0_SLICE %u for the pitch %u\n", sctx(CB_COLOR0_BASE + 8), d.pitch);
   if (d.pitch < d.w) sim_fail("a draw: the target's pitch %u under its width %u\n", d.pitch, d.w);
   if (!mode_ok("the render target", &d)) return;
   /* what writes at all: the default state */
@@ -443,34 +476,42 @@ int main(int argc, char ** argv)
   vram = malloc(VRAM_SIZE); sysm = malloc(SYS_SIZE);
   if (!vram || !sysm) return 2;
 
-  /* 1. as the reference says: A right, every rung, the status */
+  /* 1. as the reference says: H right at once (B, I, J right too: "not
+     the bit"), every rung, the status */
   fresh("", 0, 0);
   expect("the CP up", rcp_up() == 0);
-  expect("the 3D engine up (the reference: variant A right)", r3d_up(0) == 0);
+  expect("the 3D engine up (the reference: variant H right)", r3d_up(0) == 0 && v3d_on->name == 'H');
   rcp_status(st, sizeof st);
-  expect("the status: the 3D engine up with variant A", strstr(st, "the 3D engine: up") && strstr(st, "variant A"));
-  expect("rungs 5-7 right", said("rung 5 [A]: right") && said("rung 6: from and into system memory (the GART), exact") &&
+  expect("the status: the 3D engine up with variant H", strstr(st, "the 3D engine: up") && strstr(st, "variant H"));
+  expect("rungs 5-7 right", said("rung 5 [H]: right") && said("rung 6: from and into system memory (the GART), exact") &&
          said("rung 7: scaled twice (exact) and blended"));
+  expect("the reference's verdict: B right too", said("rung 5's ladder: H right: B right too: not the bit") &&
+         said("I (Mesa's CB words) right; J (H linear general) right") && !said("rung 5 [A]"));
   rcp_down();
   rcp_status(st, sizeof st);
   expect("the status after the CP's end: off (round 29c's \"up\" after again)", !strcmp(st, "the CP: off"));
 
-  /* 2. CLEAR_STATE clears to zeros: A writes nothing, B right */
-  fresh("", 1, 0);
+  /* 2. CLEAR_STATE clears to zeros: A writes nothing (its switch), H (with
+     Linux's blit state) right */
+  fresh("gpu3dvariant=A", 1, 0);
   expect("the CP up (2)", rcp_up() == 0);
-  expect("the 3D engine up with B where CLEAR_STATE clears", r3d_up(0) == 0 && v3d_on->name == 'B');
-  expect("A's pixels all never written, B right, the verdict", said("4096 never written") && said("rung 5 [B]: right") &&
-         said("B right: CLEAR_STATE does not give back"));
+  expect("A not up where CLEAR_STATE clears", r3d_up(0) < 0 && said("4096 never written"));
+  rcp_down();
+  fresh("", 1, 0);
+  expect("the CP up (2b)", rcp_up() == 0);
+  expect("the 3D engine up with H where CLEAR_STATE clears", r3d_up(0) == 0 && v3d_on->name == 'H');
   rcp_down();
 
-  /* 3. round 29c's picture from the texture's linear modes */
+  /* 3. round 29c's picture from the texture's linear modes: H wrong, the
+     ladder down to G, then I and J */
   fresh("", 0, 1);
   expect("the CP up (3)", rcp_up() == 0);
   expect("the 3D engine not up when no linear variant copies right", r3d_up(0) < 0);
   expect("3072 of 4096 wrong, the first 04a94e1c at 0,0 (round 29c's)", said("rung 5 [A]: 3072 of 4096 pixels wrong") &&
          said("the first at 0,0: 04a94e1c, not 00a55a00"));
   expect("the map's first row", said("row  0: aa..bbbb aa..bbbb aa..bbbb aa..bbbb") || said("row  0: bb..aaaa bb..aaaa bb..aaaa bb..aaaa"));
-  expect("the verdict: the texture's linear mode", said("the texture's (TA's) linear mode is wrong") && said("rung 5 [C]: right"));
+  expect("the verdict: the texture's linear mode", said("H wrong; I wrong; J wrong; A wrong, again wrong; B wrong, C right") &&
+         said("the texture's (TA's) linear mode is wrong") && said("rung 5 [C]: right"));
   printf("r3d-sim: the texture's linear modes shuffled, gpud's lines:\n");
   lines("rung 5");
   rcp_down();
@@ -486,11 +527,53 @@ int main(int argc, char ** argv)
   fresh("gpu3dvariant=B", 0, 0);
   expect("the CP up (5)", rcp_up() == 0);
   expect("variant B by its switch, no ladder", r3d_up(0) == 0 && v3d_on->name == 'B' && !said("rung 5 [A]") &&
-         said("as /etc/drivers/gpu3dvariant says"));
+         !said("rung 5 [H]") && said("as /etc/drivers/gpu3dvariant says"));
   rcp_down();
   fresh("gpu3dvariant=Q", 0, 0);
   expect("the CP up (6)", rcp_up() == 0);
   expect("no variant Q", r3d_up(0) < 0 && said("is no variant"));
+  rcp_down();
+
+  /* 6. round 30's CB (the 305U): A's picture as the round's, to the pixel */
+  fresh("gpu3dvariant=A", 0, 3);
+  expect("the CP up (7)", rcp_up() == 0);
+  expect("A wrong under round 30's CB", r3d_up(0) < 0);
+  expect("round 30's picture: 3072 wrong, 2048 never written, 1024 the texel 4 on",
+         said("rung 5 [A]: 3072 of 4096 pixels wrong (2048 never written, 1024 another texel's, 0 a texel's bytes swapped, 0 no "
+              "texel's), the first at 0,0: 04a94e1c, not 00a55a00; the texels taken, by offset (source - pixel): a (+4,+0) x1024"));
+  expect("round 30's map and tiles", said("rung 5 [A]: row  0: aa0000.. aa0000.. aa0000.. aa0000..") &&
+         said("rung 5 [A]: row 15: aa0000.. aa0000.. aa0000.. aa0000..") &&
+         said("the 8x8 tiles' right pixels, tile row 7: 16 16 16 16 16 16 16 16"));
+  expect("round 30's first pixels", said("row 0's first pixels (and the texel each is): 04a94e1c(4,0) 05aa4323(5,0) 00000000(-) "
+         "00000000(-) 00000000(-) 00000000(-) 06b7442a(6,0) 07b07931(7,0)") &&
+         said("row 1's first pixels (and the texel each is): 0fa45f0f(4,1) 0ea75230(5,1) 00000000(-) 00000000(-) 00000000(-) "
+              "00000000(-) 0dba5539(6,1) 0cbd6822(7,1)"));
+  rcp_down();
+
+  /* 7. round 30's CB, the ladder: H right, B wrong (the bit is the cause),
+     I and J right; the engine up with H, rungs 6-7 right */
+  fresh("", 0, 3);
+  expect("the CP up (8)", rcp_up() == 0);
+  expect("the 3D engine up with H under round 30's CB", r3d_up(0) == 0 && v3d_on->name == 'H');
+  expect("the verdict: the bit", said("rung 5's ladder: H right: B wrong: the CB's linear target needs CB_COLOR0_ATTRIB's "
+         "NON_DISP_TILING_ORDER (Mesa's); I (Mesa's CB words) right; J (H linear general) right") &&
+         said("rung 6: from and into system memory (the GART), exact") && said("rung 7: scaled twice"));
+  printf("r3d-sim: round 30's CB, gpud's lines:\n");
+  lines("rung 5");
+  rcp_down();
+  fresh("gpu3dvariant=I", 0, 3);
+  expect("the CP up (9)", rcp_up() == 0);
+  expect("variant I (Mesa's CB words: DIM 0) right under round 30's CB", r3d_up(0) == 0 && v3d_on->name == 'I');
+  rcp_down();
+
+  /* 8. round 30's CB whatever the bit: H, I, J wrong, the ladder down as
+     round 30's own verdict, the engine not up */
+  fresh("", 0, 4);
+  expect("the CP up (10)", rcp_up() == 0);
+  expect("the 3D engine not up (10)", r3d_up(0) < 0);
+  expect("round 30's verdict again", said("rung 5's ladder: H wrong; I wrong; J wrong; A wrong, again wrong; B wrong, C right: "
+         "the linear modes; D wrong; G wrong; E right (displayable); F wrong: the target's (CB's) linear mode is wrong") &&
+         said("rung 5 [E, displayable tiles]: right") && said("rung 5 [H]: 3072 of 4096 pixels wrong"));
   rcp_down();
 
   if (bad) return 1;

@@ -961,6 +961,17 @@ let open_fx_menu (ui : Gui.ui) st where =
 
 (* a chain's inserts in a strip: as many as [rows] (past them, a row that
    says how many more and shows the next), then + FX *)
+(* a strip's FX button (the owner's, 2026-12-29): green while an effect of
+   its chain is heard (not bypassed, the chain not off), grey else; it opens
+   the chain's window *)
+(* the chain window opened on its sends (a track's: to the returns; a
+   return's: who sends it), set where those windows are *)
+let open_sends_r : (int -> unit) ref = ref (fun _ -> ())
+
+let fx_button ui st x y w h where (l : insert list) off =
+  let live = not off && List.exists (fun e -> not e.bypass) l in
+  if button ~on:live ~on_colour:c_solo ui x y w h "FX" then !open_chain_r where None
+
 let draw_inserts ?(in_window = false) ?(first = 0) ui st x y w rows where (l : insert list) =
   let g = ui.Gui.g in
   (* (rows: a strip's 16 pixels; a chain window's 26, to take and drag) *)
@@ -1170,7 +1181,7 @@ let draw_sends_panel ui st x0 x1 =
       if tr.bus then text ~c:c_dim g (x0 + 10) (y + 44) "A return: what channels send it comes here."
       else if returns = [] then text ~c:c_dim g (x0 + 10) (y + 44) "No FX returns yet: Mix, Add FX return (a hall, a plate, a delay...)"
       else begin
-        text ~c:c_dim g (x0 + 10) (y + 36) "Sends to the FX returns";
+        text ~c:c_dim g (x0 + 10) (y + 36) "Sends to the FX returns. Post-fader: the track's fader moves what it sends; Pre-fader: it does not";
         let cw = 110 in
         List.iteri (fun k b ->
             let cx = x0 + 10 + k * cw + cw / 2 in
@@ -1187,7 +1198,8 @@ let draw_sends_panel ui st x0 x1 =
               if d' <> d then
                 st.hist <- { st.hist with now = set_send ~pre st.hist.now tid b.tid (if d' <= -59.5 then 0. else gain_of_db d') };
               centred g cx (top + 80) (if lvl <= 0. then "off" else Printf.sprintf "%+.1f dB" (db_of lvl));
-              if button ~on:pre ui (cx - 30) (top + 104) 60 20 (if pre then "Pre" else "Post") && lvl > 0. then
+              (* (before or after the track's fader, whatever its level) *)
+              if button ~on:pre ui (cx - 42) (top + 104) 84 20 (if pre then "Pre-fader" else "Post-fader") then
                 edit st (fun p -> set_send ~pre:(not pre) p tid b.tid lvl)
             end)
           returns
@@ -2138,9 +2150,8 @@ let draw_mixer ui st =
         Hashtbl.replace st.strip_levels tr.tid (l *. 0.85, r *. 0.85);
         let dt = if d <= -60. then "-inf" else Printf.sprintf "%+.1f" d in
         text ~c:c_dim g (x + 41) (y + 64) dt;
-        (* its effects: + FX, or how many (its first's panel opened) *)
-        let fl = if tr.fx = [] then "FX" else Printf.sprintf "%d FX" (List.length tr.fx) in
-        if button ui (x + strip_w - 40) (y + 49) 34 16 fl then !open_chain_r (Some tr.tid) None;
+        (* its effects: FX, green while one is heard; its chain's window *)
+        fx_button ui st (x + strip_w - 40) (y + 49) 34 16 (Some tr.tid) tr.fx tr.fx_off;
         if auto_vol <> None then text ~bold:true ~c:c_auto g (x + strip_w - 14) (y + 9) "A"
       end
       else if i >= !mix_first && x + strip_w < 6 + room then begin
@@ -2165,7 +2176,12 @@ let draw_mixer ui st =
         let tr = { tr with pan = pan_now } in
         let pan_text = if Float.abs tr.pan < 0.01 then "C" else if tr.pan < 0. then Printf.sprintf "L%d" (int_of_float (-. tr.pan *. 100.)) else Printf.sprintf "R%d" (int_of_float (tr.pan *. 100.)) in
         text ~c:c_dim g (x + (strip_w - Gfx.label_width pan_text) / 2) (y + 70) pan_text;
-        draw_inserts ui st (x + 4) (y + 82) (strip_w - 8) 2 (Some tr.tid) tr.fx;
+        fx_button ui st (x + 4) (y + 82) (strip_w - 8) 18 (Some tr.tid) tr.fx tr.fx_off;
+        (* its sends (a return: what comes in): green while some are up *)
+        (let live = if tr.bus then List.exists (fun t -> List.exists (fun sd -> sd.to_bus = tr.tid && sd.level > 0.) t.sends) p.tracks
+           else List.exists (fun sd -> sd.level > 0.) tr.sends in
+         if button ~on:live ~on_colour:c_solo ui (x + 4) (y + 104) (strip_w - 8) 18 (if tr.bus then "In" else "Sends")
+         then !open_sends_r tr.tid);
         let fy = y + 150 in
         let fh = !mixer_h_r - 34 - (fy - y) in
         let d = match auto_vol with Some a -> Float.max (-60.) (value_at a.points st.playhead) | None -> Float.max (-60.) (db_of tr.volume) in
@@ -2252,7 +2268,7 @@ let draw_mixer ui st =
   text ~c:c_dim g lx (ly + 118) "True peak";
   num ~c:(if tp > -1. then c_meter_clip else c_text) (ly + 118) tp;
   text ~c:c_dim g lx (ly + 146) "Effects";
-  draw_inserts ui st lx (ly + 166) 136 (max 1 (min 4 ((y + !mixer_h_r - 10 - (ly + 166)) / 16))) None p.master_fx;
+  fx_button ui st lx (ly + 166) 136 18 None p.master_fx p.master_fx_off;
   end;
   draw_fx_panel ui st (6 + min fits (n - !mix_first) * per + 4) (if master_shown then x - 8 else w - 8)
   end
@@ -5171,6 +5187,45 @@ let draw_tempo_dialog (ui : Gui.ui) st =
       | _ -> st.status <- "The tempo: 20 to 400 BPM; the meter: beats/note, the note 1, 2, 4, 8, 16 or 32"
     end
 
+(* a return's window, who sends it: a knob for each track (how much of it
+   this return gets), before or after its fader. False: closed *)
+let draw_sends_in (ui : Gui.ui) st bus x0 x1 =
+  let p = project st in
+  match find_track p bus with
+  | None -> false
+  | Some b ->
+    let g = ui.Gui.g in
+    let y, h = match !panel_box with Some bx -> bx | None -> (mixer_y ui + 6, !mixer_h_r - 12) in
+    let w = x1 - x0 in
+    Gfx.fill g x0 y w h c_panel_hi;
+    Gfx.rect g x0 y w h c_line;
+    text ~bold:true g (x0 + 10) (y + 8) (b.name ^ ": who sends here");
+    let closed = button ui (x1 - 64) (y + 4) 56 20 "Close" in
+    let srcs = List.filter (fun t -> not t.bus) p.tracks in
+    if srcs = [] then text ~c:c_dim g (x0 + 10) (y + 44) "No tracks yet"
+    else begin
+      text ~c:c_dim g (x0 + 10) (y + 36) "How much of each track goes to this return (its fader: how much of the return you hear). Pre-fader: the track's fader leaves it alone";
+      let cw = 110 in
+      List.iteri (fun k t ->
+          let per_row = max 1 ((w - 20) / cw) in
+          let cx = x0 + 10 + (k mod per_row) * cw + cw / 2 and top = y + 60 + (k / per_row) * 150 in
+          if top + 130 < y + h then begin
+            let cur = List.find_opt (fun sd -> sd.to_bus = bus) t.sends in
+            let lvl = match cur with Some sd -> sd.level | None -> 0. and pre = match cur with Some sd -> sd.pre | None -> false in
+            let nm = if Gfx.label_width t.name > cw - 6 then String.sub t.name 0 (max 1 ((cw - 6) / Gfx.char_w)) else t.name in
+            centred g cx top nm;
+            let d = Float.max (-60.) (db_of lvl) in
+            let q = { Fx.pname = "send"; lo = -60.; hi = 6.; def = 0.; unit_ = "dB"; log = false; stepped = false } in
+            let d' = knob ui cx (top + 50) 26 ~from_low:true ~colour:c_solo q d in
+            if d' <> d then
+              st.hist <- { st.hist with now = set_send ~pre st.hist.now t.tid bus (if d' <= -59.5 then 0. else gain_of_db d') };
+            centred g cx (top + 80) (if lvl <= 0. then "off" else Printf.sprintf "%+.1f dB" (db_of lvl));
+            if button ~on:pre ui (cx - 42) (top + 104) 84 20 (if pre then "Pre-fader" else "Post-fader") then
+              edit st (fun p -> set_send ~pre:(not pre) p t.tid bus lvl)
+          end) srcs
+    end;
+    not closed
+
 (* ---- effect chains in windows of their own (the owner's, 2026-12-29,
    mynos-dchy.50): a channel's FX opens its chain's window, its effects
    listed (a dot bypasses one, a click chooses it, a drag moves it), the
@@ -5257,7 +5312,8 @@ let draw_chain_window st where w (ui : Gui.ui) =
     Gfx.fill g 8 38 224 (wh - 46) c_panel;
     (* (a long list: the wheel and its bar scroll it; under it, a track's
        sends to the FX returns) *)
-    let sends_row = where <> None && (match where with Some tid -> (match find_track (project st) tid with Some t -> not t.bus | None -> false) | None -> false) in
+    let is_bus = match where with Some tid -> (match find_track (project st) tid with Some t -> t.bus | None -> false) | None -> false in
+    let sends_row = where <> None in
     let rows = max 1 ((wh - 56 - (if sends_row then 36 else 0)) / 26) in
     let top, _, lw = long_list ~keys:false ui ~x:12 ~y:42 ~w:216 ~rowh:26 ~rows ~n:(List.length chain) ~top:w.wtop ~sel:(-1) in
     w.wtop <- top;
@@ -5266,11 +5322,19 @@ let draw_chain_window st where w (ui : Gui.ui) =
     if st.sel_fx <> before && st.sel_fx <> None then w.wsends <- false;
     if sends_row then begin
       let p = project st in
-      let n = match where with Some tid -> (match find_track p tid with Some t -> List.length (List.filter (fun sd -> sd.level > 0.) t.sends) | None -> 0) | None -> 0 in
-      if button ~on:w.wsends ui 12 (wh - 40) 216 28 (if n > 0 then Printf.sprintf "Sends (%d on)" n else "Sends") then
+      let n = match where with
+        | Some tid when is_bus -> List.length (List.filter (fun t -> List.exists (fun sd -> sd.to_bus = tid && sd.level > 0.) t.sends) p.tracks)
+        | Some tid -> (match find_track p tid with Some t -> List.length (List.filter (fun sd -> sd.level > 0.) t.sends) | None -> 0)
+        | None -> 0 in
+      let label = if is_bus then (if n > 0 then Printf.sprintf "Who sends here (%d)" n else "Who sends here")
+        else if n > 0 then Printf.sprintf "Sends (%d on)" n else "Sends" in
+      if button ~on:w.wsends ui 12 (wh - 40) 216 28 label then
         (w.wsends <- not w.wsends; if w.wsends then st.sel_fx <- None)
     end;
     (match st.sel_fx, where with
+     | _, Some tid when w.wsends && is_bus ->
+       panel_box := Some (36, wh - 42);
+       Fun.protect ~finally:(fun () -> panel_box := None) (fun () -> if not (draw_sends_in ui st tid 240 (ww - 6)) then w.wsends <- false)
      | _, Some tid when w.wsends ->
        let main_sends = st.sends_for in
        st.sends_for <- Some tid;
@@ -5284,7 +5348,9 @@ let draw_chain_window st where w (ui : Gui.ui) =
      | None, _ ->
        text ~c:c_dim g 252 52 (if chain = [] then "No effects yet: Add effect..., top right"
                                else "Click an effect on the left: its settings show here. Its dot bypasses it; drag it to move it.");
-       if sends_row then text ~c:c_dim g 252 74 "Sends, below the list: how much of this track each FX return gets (Mix, Add FX return makes one).");
+       if sends_row then text ~c:c_dim g 252 74
+           (if is_bus then "Who sends here, below the list: how much of each track this return gets."
+            else "Sends, below the list: how much of this track each FX return gets (Mix, Add FX return makes one)."));
     if popup_where st = Some where then fx_popups ui st;
     w.wsel <- st.sel_fx;
     st.sel_fx <- main_sel
@@ -5359,6 +5425,9 @@ let () =
                        else Mutex.protect st.lock (fun () -> match Hashtbl.find_opt made (made_key c) with Some (Made id) -> id | _ -> -1));
   load_options st;
   open_chain_r := (fun where sel -> open_chain st where sel);
+  open_sends_r := (fun tid ->
+      open_chain st (Some tid) None;
+      match Hashtbl.find_opt chain_wins (Some tid) with Some w -> w.wsends <- true; w.wsel <- None | None -> ());
   devices_load st;
   Fx.ir_file := read_ir;
   Fx.ir_failed := (fun f -> Clap.failed (Filename.basename f ^ ": not a response Euterpe can read (WAV); a space made instead"));
@@ -5450,6 +5519,10 @@ let () =
       if not !fitted && Mutex.protect st.lock (fun () -> st.importing = []) && (project st).tracks <> [] then (fit ui st; fitted := true);
       if Play.playing st.player then st.playhead <- Play.position st.player
       else if st.player.Play.failed <> "" then (st.status <- st.player.Play.failed; st.player.Play.failed <- "");
+      (* (played to the end by itself: the playhead at the end exactly) *)
+      (match st.player.Play.ended with
+       | Some e when not (Play.playing st.player) -> st.playhead <- e; st.player.Play.ended <- None
+       | _ -> ());
       (* the view following the playhead while playing or recording: a page
          on when it reaches the right edge, back to it if it is out of view
          (Options; not while a drag goes on) *)
@@ -5638,7 +5711,8 @@ let () =
             let p, b = add_bus ~name (project st) in
             let p = List.fold_left (fun p (k, set) -> fst (add_effect_with p (Some b) k set)) p fx in
             st.hist <- apply st.hist p;
-            st.status <- Printf.sprintf "FX return %s: a channel sends it some from its effects window (its FX, then Sends)" name
+            !open_sends_r b;
+            st.status <- Printf.sprintf "FX return %s: turn up the tracks that should go to it (its window, or a strip's Sends)" name
           | None -> ())
        | None -> ());
       (* an insert's presets: save one, or one loaded (its settings; a

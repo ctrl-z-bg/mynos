@@ -326,6 +326,15 @@ let () =
                                             = [ (168000, false); (192000, true); (240000, false) ]);
   (match Project.of_string (Project.to_string pt []) with
    | (r, _, _) -> check "tempo map: kept in the project" (List.length r.tmap = 3 && frame_of_bar r 5 = frame_of_bar pt 5));
+  (* a send's pre/post chosen while it is off, kept when it is turned up (mynos-dchy.69) *)
+  let ps, ts = add_track (empty 48000) in
+  let ps, bs = add_bus ps in
+  let send p = match find_track p ts with Some t -> List.find_opt (fun sd -> sd.to_bus = bs) t.sends | None -> None in
+  let ps = set_send ~pre:true ps ts bs 0. in
+  check "send: pre chosen while off" (match send ps with Some sd -> sd.pre && sd.level = 0. | None -> false);
+  let ps = set_send ~pre:true ps ts bs 0.5 in
+  check "send: turned up, still pre" (match send ps with Some sd -> sd.pre && sd.level = 0.5 | None -> false);
+  check "send: off and post, none kept" (send (set_send ~pre:false ps ts bs 0.) = None);
   (* a split removed: the clip as it was (the owner's, 2026-12-29) *)
   let p0, tj = add_track (empty 1000) in
   let p0, cj = add_clip p0 tj ~source:1 ~src_start:0 ~len:100 ~at:10 in

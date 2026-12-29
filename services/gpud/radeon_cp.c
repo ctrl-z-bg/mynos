@@ -466,8 +466,13 @@ void rcp_down(void)
 struct tx { unsigned long long gpu; unsigned int pitch, w, h, fmt, bpp; };
 
 /* the textures' and the render target's array modes: the 3D state's
-   variant's (rung 5's ladder; linear aligned unless a variant says) */
-static unsigned int tex_mode = ARRAY_LINEAR_ALIGNED, cb_mode = ARRAY_LINEAR_ALIGNED, tex_w4;   /* (tex_w4: variant G's) */
+   variant's (rung 5's ladder; linear aligned unless a variant says), and
+   the target's CB_COLOR0_ATTRIB (H's: the tiles' order thin, as Mesa's
+   linear targets; round 30: displayable, a linear target is written
+   wrong); cb_mesa: Mesa's other CB words (variant I's) */
+static unsigned int tex_mode = ARRAY_LINEAR_ALIGNED, cb_mode = ARRAY_LINEAR_ALIGNED, tex_w4,   /* (tex_w4: variant G's) */
+                    cb_attrib = CB_ATTRIB_NON_DISP_TILING_ORDER;
+static int cb_mesa;
 
 static unsigned int fbits(float f) { unsigned int u; memcpy(&u, &f, 4); return u; }
 
@@ -531,16 +536,23 @@ static int draw(unsigned long long ps, unsigned int ps_gprs, int vs6, const stru
   ctx(SQ_PGM_START_VS, 3, v);
   v[0] = (unsigned int)(ps >> 8); v[1] = ps_gprs; v[2] = 0; v[3] = 2;
   ctx(SQ_PGM_START_PS, 4, v);
-  /* the render target (linear, 32 bits) */
+  /* the render target (linear, 32 bits): BASE, PITCH, SLICE, VIEW, INFO,
+     ATTRIB, DIM, CMASK, CMASK_SLICE, FMASK, FMASK_SLICE, CLEAR_WORD0-3 */
   memset(v, 0, sizeof v);
   v[0] = (unsigned int)(d->gpu >> 8);
   v[1] = d->pitch / 8 - 1;
   v[2] = d->pitch * d->height / 64 - 1;
   v[3] = 0;
   v[4] = CB_COLOR0_INFO_FORMAT(COLOR_8_8_8_8) | CB_COLOR0_INFO_ARRAY_MODE(cb_mode) |
-         CB_COLOR0_INFO_SOURCE_FORMAT(CB_SF_EXPORT_NORM) | 1u << 19;   /* (BLEND_CLAMP) */
-  v[5] = 0;
+         CB_COLOR0_INFO_SOURCE_FORMAT(CB_SF_EXPORT_NORM) | CB_COLOR0_INFO_BLEND_CLAMP;
+  v[5] = cb_attrib;
   v[6] = (d->width - 1) | (d->height - 1) << 16;
+  if (cb_mesa) {                                                  /* (evergreen_set_color_surface_common's) */
+    v[4] |= CB_COLOR0_INFO_SIMPLE_FLOAT;
+    v[6] = 0;
+    v[7] = v[0];                                                  /* (no CMASK: the base, as r600_texture's) */
+    v[9] = v[0]; v[10] = v[2];                                    /* (no FMASK: the base and the slice) */
+  }
   ctx(CB_COLOR0_BASE, 15, v);
   for (i = 0; i < (unsigned)nt; i++) texture((int)i, &t[i]);
   out(PACKET3(PACKET3_SET_SAMPLER, 3));                           /* (0: the job's filter, 1: the nearest) */
@@ -909,20 +921,49 @@ static unsigned int want_keyed(unsigned int x, unsigned int y) { return (x + y) 
    mode is wrong), checked against the 8x8 tiles' two orders (Evergreen's
    displayable and thin, 32 bits); G B with the texture's request size of
    Mesa's r600 (word 4's bits 14-15: reserved on Evergreen, if they are,
-   harmless). The engine's copies use the first of A, B, D, G that is right; /etc/drivers/gpu3dvariant (a letter) takes one at
-   once, without the ladder. */
-struct v3d { char name; int linux_state; unsigned int tex, cb, w4; const char * what; };
+   harmless). A-G with CB_COLOR0_ATTRIB 0: the 8x8 tiles' order
+   displayable.
+
+   Round 30 (the 305U): every linear target wrong alike (A, B, D, F, G: in
+   each 8 pixels of a row, 0-1 hold the texels 4-5, 2-5 never written, 6-7
+   right), C and E (the target 1D-tiled, displayable) right: the TA reads
+   linear memory right, the CB writes it wrong. Mesa sets
+   CB_COLOR0_ATTRIB's NON_DISP_TILING_ORDER for every linear render target
+   (evergreen_set_color_surface_common: "non_disp_tiling = 1" for
+   LINEAR_ALIGNED; _buffer's too); gpud left it 0. So H: B with it; I: H
+   and Mesa's other CB words (SIMPLE_FLOAT, DIM 0, CMASK and FMASK at the
+   base, FMASK_SLICE the slice); J: H with the target linear general.
+
+   The ladder tries H first: right, then B, I and J once each (one line:
+   whether the bit alone is the cause); wrong, A-G as round 29c's, then I
+   and J. The engine's copies use the first of H, A, B, D, G, I, J that is
+   right (a linear target: displayd's pictures); /etc/drivers/gpu3dvariant
+   (a letter) takes one at once, without the ladder. */
+struct v3d { char name; int linux_state; unsigned int tex, cb, w4, attrib; int mesa; const char * what; };
 static const struct v3d v3ds[] = {
-  { 'A', 0, ARRAY_LINEAR_ALIGNED, ARRAY_LINEAR_ALIGNED, 0, "round 29c's: the default state only in the preamble, linear aligned" },
-  { 'B', 1, ARRAY_LINEAR_ALIGNED, ARRAY_LINEAR_ALIGNED, 0, "Linux's blit state after CLEAR_STATE, linear aligned" },
-  { 'C', 1, ARRAY_1D_TILED_THIN1, ARRAY_1D_TILED_THIN1, 0, "B, texture and target 1D-tiled (Linux's blit exactly)" },
-  { 'D', 1, ARRAY_LINEAR_GENERAL, ARRAY_LINEAR_GENERAL, 0, "B, texture and target linear general" },
-  { 'E', 1, ARRAY_LINEAR_ALIGNED, ARRAY_1D_TILED_THIN1, 0, "B, the texture linear aligned, the target 1D-tiled" },
-  { 'F', 1, ARRAY_1D_TILED_THIN1, ARRAY_LINEAR_ALIGNED, 0, "B, the texture 1D-tiled, the target linear aligned" },
-  { 'G', 1, ARRAY_LINEAR_ALIGNED, ARRAY_LINEAR_ALIGNED, 1u << 14, "B, the texture's word 4 REQUEST_SIZE 1 (Mesa's r600 textures)" },
+  { 'A', 0, ARRAY_LINEAR_ALIGNED, ARRAY_LINEAR_ALIGNED, 0, 0, 0, "round 29c's: the default state only in the preamble, linear aligned" },
+  { 'B', 1, ARRAY_LINEAR_ALIGNED, ARRAY_LINEAR_ALIGNED, 0, 0, 0, "Linux's blit state after CLEAR_STATE, linear aligned" },
+  { 'C', 1, ARRAY_1D_TILED_THIN1, ARRAY_1D_TILED_THIN1, 0, 0, 0, "B, texture and target 1D-tiled (Linux's blit exactly)" },
+  { 'D', 1, ARRAY_LINEAR_GENERAL, ARRAY_LINEAR_GENERAL, 0, 0, 0, "B, texture and target linear general" },
+  { 'E', 1, ARRAY_LINEAR_ALIGNED, ARRAY_1D_TILED_THIN1, 0, 0, 0, "B, the texture linear aligned, the target 1D-tiled" },
+  { 'F', 1, ARRAY_1D_TILED_THIN1, ARRAY_LINEAR_ALIGNED, 0, 0, 0, "B, the texture 1D-tiled, the target linear aligned" },
+  { 'G', 1, ARRAY_LINEAR_ALIGNED, ARRAY_LINEAR_ALIGNED, 1u << 14, 0, 0, "B, the texture's word 4 REQUEST_SIZE 1 (Mesa's r600 textures)" },
+  { 'H', 1, ARRAY_LINEAR_ALIGNED, ARRAY_LINEAR_ALIGNED, 0, CB_ATTRIB_NON_DISP_TILING_ORDER, 0,
+    "B, the target's CB_COLOR0_ATTRIB NON_DISP_TILING_ORDER 1 (Mesa's linear render targets)" },
+  { 'I', 1, ARRAY_LINEAR_ALIGNED, ARRAY_LINEAR_ALIGNED, 0, CB_ATTRIB_NON_DISP_TILING_ORDER, 1,
+    "H and Mesa's other CB words: SIMPLE_FLOAT, DIM 0, CMASK and FMASK at the base, FMASK_SLICE the slice" },
+  { 'J', 1, ARRAY_LINEAR_ALIGNED, ARRAY_LINEAR_GENERAL, 0, CB_ATTRIB_NON_DISP_TILING_ORDER, 0,
+    "H, the target linear general" },
 };
 #define NV3D ((int)(sizeof v3ds / sizeof v3ds[0]))
-static const struct v3d * v3d_on = &v3ds[1];
+static const struct v3d * v3d_on = &v3ds[7];                     /* (H) */
+
+static const struct v3d * vz(char c)
+{
+  int i;
+  for (i = 0; i < NV3D; i++) if (v3ds[i].name == c) return &v3ds[i];
+  return &v3ds[1];
+}
 
 /* the 3D engine's state from CLEAR_STATE (under clk) */
 static int state_3d(const struct v3d * v)
@@ -948,7 +989,7 @@ static int state_3d(const struct v3d * v)
   if (v->linux_state) for (i = 0; i < rsh_default_size; i++) out(rsh_default_state[i]);
   surface_sync(SYNC_SH_ACTION_ENA, 65536 >> 8, sh.gpu);
   commit();
-  tex_mode = v->tex; cb_mode = v->cb; tex_w4 = v->w4;
+  tex_mode = v->tex; cb_mode = v->cb; tex_w4 = v->w4; cb_attrib = v->attrib; cb_mesa = v->mesa;
   return 0;
 }
 
@@ -1160,54 +1201,74 @@ int r3d_up(int yuv)
      variants in turn until one is right (round 29c: 1 pixel in 4) */
   rung = 5;
   {
-    char word[8], verdict[300];
+    char word[8], verdict[560];
     const struct v3d * use = NULL;
-    int r, i, res[NV3D + 2], vl = 0;                 /* (res: A-F, E and F with thin tiles, G) */
-    for (i = 0; i < NV3D + 2; i++) res[i] = 9;
+    int r, i, res[12], vl = 0;              /* (res: A-D, E and F displayable, E and F thin, G, H, I, J) */
+    for (i = 0; i < 12; i++) res[i] = 9;
     verdict[0] = 0;
     if (mynos_switch("gpu3dvariant", word, sizeof word) && word[0]) {
       for (i = 0; i < NV3D; i++) if (word[0] == v3ds[i].name) use = &v3ds[i];
-      if (!use) FAIL("/etc/drivers/gpu3dvariant: \"%s\" is no variant (A-G)\n", word);
+      if (!use) FAIL("/etc/drivers/gpu3dvariant: \"%s\" is no variant (A-J)\n", word);
       rc_say("3D: rung 5: variant %c (%s), as /etc/drivers/gpu3dvariant says\n", use->name, use->what);
       r = copy_try(use, (char[2]){ use->name, 0 }, 0, 1);
       if (r == -2) FAIL("rung 5: the copy's fence not reached in 200 ms\n");
       if (r < 0) FAIL("rung 5: the copy is wrong\n");
     } else {
       for (i = 0; i < NV3D; i++) rc_say("3D: rung 5's variant %c: %s\n", v3ds[i].name, v3ds[i].what);
-#define TRY(k, label, thin, full) do { res[k] = copy_try(&v3ds[(k) == 8 ? 6 : (k) > 5 ? (k) - 2 : (k)], label, thin, full); \
-                                       if (res[k] == -2) FAIL("rung 5 [%s]: the copy's fence not reached in 200 ms\n", label); } while (0)
-      TRY(0, "A", 0, 1);
-      if (res[0] == 0) use = &v3ds[0];
-      else {
-        int again = copy_try(&v3ds[0], "A again", 0, 0);
+#define TRY(k, c, label, thin, full) do { res[k] = copy_try(vz(c), label, thin, full); \
+                                          if (res[k] == -2) FAIL("rung 5 [%s]: the copy's fence not reached in 200 ms\n", label); } while (0)
+#define RW(k) (res[k] == 0 ? "right" : "wrong")
+      TRY(9, 'H', "H", 0, 1);
+      if (res[9] == 0) {
+        /* (the others once, a line each: whether the bit alone is the cause) */
+        use = vz('H');
+        TRY(1, 'B', "B", 0, 0);
+        TRY(10, 'I', "I", 0, 0);
+        TRY(11, 'J', "J", 0, 0);
+        snprintf(verdict, sizeof verdict, "H right: %s; I (Mesa's CB words) %s; J (H linear general) %s",
+                 res[1] != 0 ? "B wrong: the CB's linear target needs CB_COLOR0_ATTRIB's NON_DISP_TILING_ORDER (Mesa's)" :
+                 "B right too: not the bit (round 30's B was wrong)", RW(10), RW(11));
+      } else {
+        int again;
+        TRY(0, 'A', "A", 0, 1);
+        if (res[0] == 0) use = vz('A');
+        again = res[0] == 0 ? 0 : copy_try(vz('A'), "A again", 0, 0);
         if (again == -2) FAIL("rung 5 [A again]: the copy's fence not reached in 200 ms\n");
-        TRY(1, "B", 0, 1);
-        if (res[1] == 0) use = &v3ds[1];
-        else {
-          TRY(2, "C", 0, 0);
-          TRY(3, "D", 0, 0);
-          if (res[3] == 0) use = &v3ds[3];
-          TRY(4, "E, displayable tiles", 0, 0);
-          TRY(6, "E, thin tiles", 1, 0);
-          TRY(5, "F, displayable tiles", 0, 0);
-          TRY(7, "F, thin tiles", 1, 0);
-          TRY(8, "G", 0, 0);
-          if (!use && res[8] == 0) use = &v3ds[6];
+        if (res[0] != 0) {
+          TRY(1, 'B', "B", 0, 1);
+          if (res[1] == 0) use = vz('B');
+          else {
+            TRY(2, 'C', "C", 0, 0);
+            TRY(3, 'D', "D", 0, 0);
+            if (res[3] == 0) use = vz('D');
+            TRY(4, 'E', "E, displayable tiles", 0, 0);
+            TRY(6, 'E', "E, thin tiles", 1, 0);
+            TRY(5, 'F', "F, displayable tiles", 0, 0);
+            TRY(7, 'F', "F, thin tiles", 1, 0);
+            TRY(8, 'G', "G", 0, 0);
+            if (!use && res[8] == 0) use = vz('G');
+          }
         }
-        vl = snprintf(verdict, sizeof verdict, "A wrong, again %s", again == 0 ? "right (only the first draw wrong)" : "wrong");
-        if (res[1] == 0) snprintf(verdict + vl, sizeof verdict - (size_t)vl, "; B right: CLEAR_STATE does not give back the "
-                                  "preamble's state, Linux's blit state is needed");
-        else if (res[2] != 0) snprintf(verdict + vl, sizeof verdict - (size_t)vl, "; B wrong, C (Linux's blit exactly) wrong: "
+        TRY(10, 'I', "I", 0, 1);
+        if (!use && res[10] == 0) use = vz('I');
+        TRY(11, 'J', "J", 0, 0);
+        if (!use && res[11] == 0) use = vz('J');
+        vl = snprintf(verdict, sizeof verdict, "H wrong; I %s; J %s; A %s", RW(10), RW(11),
+                      res[0] == 0 ? "right" : again == 0 ? "wrong, again right (only the first draw wrong)" : "wrong, again wrong");
+        if (res[0] != 0 && res[1] == 0) snprintf(verdict + vl, sizeof verdict - (size_t)vl, "; B right: CLEAR_STATE does not give back the "
+                                       "preamble's state, Linux's blit state is needed");
+        else if (res[0] != 0 && res[2] != 0) snprintf(verdict + vl, sizeof verdict - (size_t)vl, "; B wrong, C (Linux's blit exactly) wrong: "
                                        "not the array modes, the state or the shaders%s%s", res[3] == 0 ? "; D right" : "",
                                        res[8] == 0 ? "; G right" : "");
-        else snprintf(verdict + vl, sizeof verdict - (size_t)vl, "; B wrong, C right: the linear modes; D %s; G %s; E %s; F %s: %s",
-                      res[3] == 0 ? "right" : "wrong", res[8] == 0 ? "right" : "wrong", res[4] == 0 ? "right (displayable)" : res[6] == 0 ? "right (thin)" : "wrong",
+        else if (res[0] != 0) snprintf(verdict + vl, sizeof verdict - (size_t)vl, "; B wrong, C right: the linear modes; D %s; G %s; E %s; F %s: %s",
+                      RW(3), RW(8), res[4] == 0 ? "right (displayable)" : res[6] == 0 ? "right (thin)" : "wrong",
                       res[5] == 0 ? "right (displayable)" : res[7] == 0 ? "right (thin)" : "wrong",
                       (res[4] == 0 || res[6] == 0) && res[5] != 0 && res[7] != 0 ? "the target's (CB's) linear mode is wrong" :
                       (res[5] == 0 || res[7] == 0) && res[4] != 0 && res[6] != 0 ? "the texture's (TA's) linear mode is wrong" :
                       "both sides' linear modes, or the tiles' order unknown");
-        rc_say("3D: rung 5's ladder: %s\n", verdict);
       }
+      rc_say("3D: rung 5's ladder: %s\n", verdict);
+#undef RW
 #undef TRY
     }
     if (!use) FAIL("rung 5: no variant copies right into linear memory (the ladder above)\n");
