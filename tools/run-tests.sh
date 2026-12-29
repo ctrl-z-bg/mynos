@@ -609,11 +609,14 @@ fi
 sec_posix() {
 # POSIX in libmynos (mynos-otuj.2): init.byte from the RAM disk starts
 # mountd, tmpfs and fatfs, then runs tests/posix/posix on /tmp and on a
-# FAT disk, which fsck.fat must then find consistent
+# FAT disk, which fsck.fat must then find consistent. 300 s: the boot takes
+# 128 s alone without KVM, 181 s in the whole suite (load 53 on 16
+# processors, 2026-12-29), where 180 s cut /home/user's run short; the loop
+# below ends at "ended with", so a boot that passes waits no longer
 if [ -f tests/posix/ramdisk.dsk ]; then
     : > "$tmp/logpx"
     cp tests/fat/fat16.img tests/posix/run-disk.img
-    DISK=tests/posix/run-disk.img MEM=128 timeout $((180 * slow)) tools/run-qemu.sh "$ocamlrun" \
+    DISK=tests/posix/run-disk.img MEM=128 timeout $((300 * slow)) tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         tests/posix/ramdisk.dsk \
         -- -display none -serial null -serial "file:$tmp/logpx" &
