@@ -483,6 +483,14 @@ let do_write d (f : file) data =
   touched f;
   n
 
+(* written and closed: what doubling left beyond an eighth more is given
+   back (Wine's prefix: 190 MB of DLLs, each up to twice its size). An
+   eighth stays, for a file opened again to be added to (a log a line at a
+   time is not copied at each) *)
+let trim (f : file) =
+  let room = f.size + f.size / 8 in
+  if Bytes.length f.data > room + 4096 then f.data <- Bytes.sub f.data 0 (Stdlib.max room 256)
+
 let do_seek d (f : file) offset whence =
   let base = match whence with
     | 0 -> 0 | 1 -> !(d.pos) | 2 -> f.size | _ -> Fs.fail Fs.invalid in
@@ -623,6 +631,7 @@ let handle = { Fs.handle = fun (type a) (caller : Ipc.caller) (r : a Fs.request)
          then drop p.anonymous;
          serve_pipe d.node p
        | File { unnamed = true; _ } -> sweep ()
+       | File f when d.writable -> trim f
        | _ -> ())
     | Fs.Read (fd, max) ->
       let d = owned me fd in

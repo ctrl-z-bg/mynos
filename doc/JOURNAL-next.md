@@ -6796,3 +6796,20 @@ after. i386 and AArch64 build.
 - **Lesson:** a check that makes many of something costs what making each
   costs on an emulated machine: time it inside before adding it to a boot
   with a limit.
+
+## 2026-12-29 — tmpfs kept its files' doubling room after they were written
+
+- **Symptom:** with Wine's prefix in /tmp (about 320 MB of files), tmpfs
+  held 427 MB of storage and 456-462 MB resident.
+- **Cause:** a file is one buffer that doubles as it grows; nothing gave
+  the room back when writing stopped, so a file just past a power of two
+  kept almost twice its size.
+- **Fix:** when a file open for writing is closed, its buffer is cut to its
+  size and an eighth (room for an append), if that frees more than a page.
+- **Measured:** Wine's wineboot with the prefix in /tmp, 3 each, alternating:
+  storage 427 to 353-360 MB, the heap's live data 429 to 355-361 MB, its
+  peak 827-850 to 731-742 MB, resident after the bench 456-462 to 384-391
+  MB; wineboot 36.3-37.3 s before, 34.6-37.0 s after. tmpfs's own
+  bench-files (two each, alternating): the same within their spread. The
+  peak left comes from the copies made while a file doubles; storing a file
+  in pieces would take it away.
