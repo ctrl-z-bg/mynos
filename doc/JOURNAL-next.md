@@ -6953,3 +6953,31 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
   its own functions, the rest to the kernel. tests/posix.
 - **Lesson:** where the library is the system, every door to the kernel is
   part of the library.
+
+## 2026-12-29 — posix_fadvise and posix_fallocate answered ENOSYS (mynos-m3mx.6)
+
+- **Symptom:** tools/posix-gaps.py, crossed with what Wine's Unix files
+  import: wineserver's posix_fadvise (each file it maps) and ntdll's
+  posix_fallocate (SetFileValidData) were musl's, which make Linux's calls;
+  MyNOS's kernel has neither, so ENOSYS.
+- **Fix:** both in libmynos (linux.c), and Linux's fallocate for mode 0 (its
+  other modes EOPNOTSUPP, as a file system without them). posix_fadvise makes
+  Linux's checks (EBADF, ESPIPE, EINVAL) and takes the advice as none.
+  posix_fallocate is glibc's own emulation, for file systems without the call:
+  inside the file one byte of each block read and a zero written over a zero
+  (ext2's holes get their blocks), zeros written past its end. Both return the
+  error and leave errno.
+- **Checked:** tests/posix's six new checks fail with next's libmynos (/tmp and
+  FAT), pass with the new one there and on ext2, whose e2fsck afterwards finds
+  only the blocks and counts it always does. Wine's `cmd /c echo`: 0 faults;
+  the kernel's report of calls it has not is call 203 alone now
+  (sched_setaffinity), the xattr calls and clock_getres being libmynos's since
+  this morning. i386 and AArch64 built.
+- **Left as ENOSYS, on purpose:** sched_setaffinity (the scheduler pins no
+  thread; wineserver passes over the failure at a thread's start, only
+  SetThreadAffinityMask reports it), sched_getcpu, membarrier and userfaultfd
+  (Wine has its ways without each), ptrace and process_vm_readv (another
+  process's memory: a design of its own).
+- **Lesson:** cross the gaps list with the program's imports, after a pull:
+  the xattr calls and clock_getres, on .6's list, had been answered by another
+  session the same day.

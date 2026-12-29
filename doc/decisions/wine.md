@@ -239,7 +239,9 @@ the imports): the `*xattr` family (Wine keeps DOS attributes there, and
 does without), `process_vm_readv`/`writev` and `ptrace` (wineserver's
 `ReadProcessMemory` of another process, the debugger), `sched_setaffinity`,
 `sched_getcpu`, `mlock`, `posix_fallocate`, `posix_fadvise`,
-`clock_getres`. Raw `syscall()`s in Wine's Unix code: `futex`, `gettid`,
+`clock_getres` (2026-12-29: the *xattr family, `clock_getres`,
+`posix_fadvise` and `posix_fallocate` are libmynos's now; the others stay
+ENOSYS, mynos-m3mx.6). Raw `syscall()`s in Wine's Unix code: `futex`, `gettid`,
 `tgkill`, `tkill` are in the kernel's table; `membarrier`, `userfaultfd`
 (write watches) and `utimensat` are not; `arch_prctl` answers ARCH_SET_FS
 only.

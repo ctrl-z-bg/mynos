@@ -1785,6 +1785,41 @@ static void null_paths(void)
   check("a NULL path: EFAULT, every call that takes one", null_failed == 0);
 }
 
+/* posix_fadvise and posix_fallocate: libmynos's, Linux's calls not in the
+   kernel (ENOSYS before: Wine's wineserver and SetFileValidData,
+   mynos-m3mx.6). On each file system: ext2's file has holes */
+static void allocated(void)
+{
+  struct stat st;
+  int fd = open(F("alloc"), O_CREAT | O_TRUNC | O_RDWR, 0644), ro, p[2], e;
+  char b[4];
+  e = fd >= 0 && pipe(p) == 0;
+  errno = EDOM;
+  check("posix_fadvise: taken, and its errors", e && posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL) == 0
+        && posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM) == 0 && posix_fadvise(fd, 0, 0, 99) == EINVAL
+        && posix_fadvise(fd, 0, -1, POSIX_FADV_NORMAL) == EINVAL && posix_fadvise(p[0], 0, 0, POSIX_FADV_NORMAL) == ESPIPE
+        && posix_fadvise(-1, 0, 0, POSIX_FADV_NORMAL) == EBADF && errno == EDOM);
+  /* "abc" at 0, "xyz" at 20000, holes between and up to 40000 */
+  e = e && pwrite(fd, "abc", 3, 0) == 3 && ftruncate(fd, 40000) == 0 && pwrite(fd, "xyz", 3, 20000) == 3;
+  errno = EDOM;
+  check("posix_fallocate: past the end, the file made longer", e && posix_fallocate(fd, 0, 70000) == 0
+        && errno == EDOM && fstat(fd, &st) == 0 && st.st_size == 70000);
+  check("  what was there kept, zeros elsewhere", pread(fd, b, 3, 0) == 3 && !memcmp(b, "abc", 3)
+        && pread(fd, b, 3, 20000) == 3 && !memcmp(b, "xyz", 3) && pread(fd, b, 4, 4096) == 4 && !memcmp(b, "\0\0\0\0", 4)
+        && pread(fd, b, 1, 39999) == 1 && !b[0] && pread(fd, b, 1, 69999) == 1 && !b[0]);
+  check("  inside, the size as it was", posix_fallocate(fd, 100, 50000) == 0 && fstat(fd, &st) == 0
+        && st.st_size == 70000 && pread(fd, b, 3, 20000) == 3 && !memcmp(b, "xyz", 3));
+  ro = open(F("alloc"), O_RDONLY);
+  check("  errors: a length 0, read only, a pipe, no descriptor", posix_fallocate(fd, 0, 0) == EINVAL
+        && posix_fallocate(fd, -1, 10) == EINVAL && posix_fallocate(ro, 0, 10) == EBADF
+        && posix_fallocate(p[1], 0, 10) == ESPIPE && posix_fallocate(-1, 0, 10) == EBADF);
+  check("fallocate: mode 0, the same; keeping the size, EOPNOTSUPP", fallocate(fd, 0, 0, 80000) == 0
+        && fstat(fd, &st) == 0 && st.st_size == 80000
+        && fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, 90000) == -1 && errno == EOPNOTSUPP);
+  close(ro); close(fd); close(p[0]); close(p[1]);
+  unlink(F("alloc"));
+}
+
 static void others(void)
 {
   struct stat st;
@@ -1792,6 +1827,7 @@ static void others(void)
   char b[PATH_MAX], c[16];
   null_paths();
   small_calls();
+  allocated();
   int n = open("/dev/null", O_RDWR), z = open("/dev/zero", O_RDONLY), r = open("/dev/urandom", O_RDONLY), t, a, saved;
   FILE * f;
   check("/dev/null, /dev/zero", write(n, "x", 1) == 1 && read(n, b, 1) == 0 && (b[0] = 1, read(z, b, 8) == 8) && b[0] == 0

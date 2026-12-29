@@ -26,6 +26,7 @@
 #define _GNU_SOURCE
 #include <stdarg.h>
 #include <string.h>
+#include <stdlib.h>
 #include <errno.h>
 #include <unistd.h>
 #include <sys/syscall.h>
@@ -542,6 +543,80 @@ ssize_t sendfile(int out, int in, off_t * offset, size_t count)
   return done;
 }
 ssize_t sendfile64(int out, int in, off_t * offset, size_t count) __attribute__((alias("sendfile")));
+
+/* posix_fadvise: advice, which MyNOS's file servers take none of; what it
+   checks is Linux's (wineserver's for each file it maps, mynos-m3mx.6).
+   Returns the error, errno left as it was */
+int posix_fadvise(int fd, off_t off, off_t len, int advice)
+{
+  struct stat st;
+  int was = errno, e = 0;
+  (void)off;
+  if (fstat(fd, &st) < 0) e = EBADF;
+  else if (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)) e = ESPIPE;
+  else if (len < 0 || advice < POSIX_FADV_NORMAL || advice > POSIX_FADV_NOREUSE) e = EINVAL;
+  errno = was;
+  return e;
+}
+
+/* posix_fallocate: the file's blocks from off to off + len made, so that
+   writing there does not find the disk full. Without Linux's call, as
+   glibc's own where the file system has none: where the file was, one byte
+   of each block read, and a zero written over a zero (a hole, ext2's, gets
+   its block; a block written already is left as it was); past its end,
+   zeros written, which make it longer. As glibc's, not atomic: a byte
+   another program writes at that moment, in a block of zeros, may be lost.
+   Wine's SetFileValidData (mynos-m3mx.6). Returns the error */
+static int allocate(int fd, off_t off, off_t len)
+{
+  struct stat st;
+  off_t end, at, step;
+  int fl;
+  if (off < 0 || len <= 0) return EINVAL;
+  if ((fl = fcntl(fd, F_GETFL)) < 0 || fstat(fd, &st) < 0) return EBADF;
+  if ((fl & O_ACCMODE) == O_RDONLY) return EBADF;
+  if (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)) return ESPIPE;
+  if (S_ISDIR(st.st_mode)) return EISDIR;
+  if (!S_ISREG(st.st_mode)) return ENODEV;
+  if (off > (off_t)(((uint64_t)1 << 63) - 1) - len) return EFBIG;
+  end = off + len;
+  step = st.st_blksize >= 512 && st.st_blksize <= 65536 ? st.st_blksize : 4096;
+  /* (O_APPEND: every write goes to the end, a probe's too; only the end's) */
+  for (at = off; !(fl & O_APPEND) && at < end && at < st.st_size; at = (at / step + 1) * step) {
+    unsigned char c;
+    ssize_t n = pread(fd, &c, 1, at);
+    if (n < 0) return errno;
+    if (n == 1 && c != 0) continue;
+    if (pwrite(fd, "", 1, at) != 1) return errno ? errno : EIO;
+  }
+  if (end > st.st_size) {
+    size_t room = 65536;
+    char * zeros = calloc(1, room);
+    if (!zeros) return ENOMEM;
+    for (at = st.st_size; at < end; ) {
+      size_t want = end - at < (off_t)room ? (size_t)(end - at) : room;
+      ssize_t w = pwrite(fd, zeros, want, at);
+      if (w <= 0) { int e = w < 0 ? errno : EIO; free(zeros); return e; }
+      at += w;
+    }
+    free(zeros);
+  }
+  return 0;
+}
+int posix_fallocate(int fd, off_t off, off_t len)
+{
+  int was = errno, e = allocate(fd, off, len);
+  errno = was;
+  return e;
+}
+/* fallocate, Linux's: mode 0 is posix_fallocate; the others (keeping the
+   size, punching holes) EOPNOTSUPP, as a file system that has them not */
+int fallocate(int fd, int mode, off_t off, off_t len)
+{
+  int e = mode ? EOPNOTSUPP : allocate(fd, off, len);
+  if (e) { errno = e; return -1; }
+  return 0;
+}
 
 /* getrusage: this process's processor time, the kernel's (its clock's
    ticks of 10 ms that found it running: native 38), all as user time;
