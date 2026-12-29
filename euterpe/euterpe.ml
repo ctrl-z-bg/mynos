@@ -493,7 +493,7 @@ let record_start st =
            rc.thread <- Some (Play.apart (fun () -> record_loop st rc d));
            st.status <- Printf.sprintf "%s (round trip %.1f ms)" what (float (Duplex.round_trip d) *. 1000. /. float rate)
          | None, Some s ->
-           Play.start st.player ~project:(fun () -> st.hist.now) ~read:(reader st) ~meter:st.meter
+           Play.start ~endless:true st.player ~project:(fun () -> st.hist.now) ~read:(reader st) ~meter:st.meter
              ~meter_lock:st.meter_lock ~master:(fun () -> (project st).master_gain) ~from:t0;
            rc.thread <- Some (Play.apart (fun () -> mic_loop st rc s));
            st.status <- what ^ " from the microphone (no card records and plays on one clock: no metronome, the input not heard)"
@@ -1134,12 +1134,15 @@ let draw_sends_panel ui st x0 x1 =
     match find_track p tid with
     | None -> st.sends_for <- None
     | Some tr ->
-      let g = ui.Gui.g and y = mixer_y ui + 6 and h = !mixer_h_r - 12 in
+      let y, h = match !panel_box with Some b -> b | None -> (mixer_y ui + 6, !mixer_h_r - 12) in
+      let g = ui.Gui.g in
       let x0 = if x1 - x0 < 620 then max 6 (x1 - 720) else x0 in
       let w = x1 - x0 in
       Gfx.fill g x0 y w h c_panel_hi;
       Gfx.rect g x0 y w h c_line;
-      draw_chain_bar ui st x0 x1 y (Some tid) None;
+      (* (in a chain's window: its own title, the list beside it) *)
+      if !panel_box = None then draw_chain_bar ui st x0 x1 y (Some tid) None
+      else text ~bold:true g (x0 + 10) (y + 8) (tr.name ^ ": sends");
       if button ui (x1 - 64) (y + 4) 56 20 "Close" then st.sends_for <- None;
       let returns = List.filter (fun t -> t.bus) p.tracks in
       if tr.bus then text ~c:c_dim g (x0 + 10) (y + 44) "A return: what channels send it comes here."
@@ -1468,7 +1471,9 @@ let draw_fx_panel ui st x0 x1 =
         | Fx.Multiband | Fx.Imager -> 240    (* (a band's knobs: no pages) *)
         | Fx.Plugin _ -> if List.length (Fx.params e.kind) > 8 then 470 else 330
         | _ -> if List.length (Fx.params e.kind) > 8 then 384 else 240 in
-      draw_chain_bar ~right ui st x0 x1 y where (Some eid);
+      (* (in a chain's window the list is beside it: the effect's name only, mynos-dchy.55) *)
+      if !panel_box = None then draw_chain_bar ~right ui st x0 x1 y where (Some eid)
+      else text ~bold:true g (x0 + 10) (y + 8) (Fx.name e.kind);
       (* a plugin's own window (through X: claphost and lv2host, mynos-coe7) *)
       (match e.kind with
        | Fx.Plugin key ->
@@ -4951,7 +4956,8 @@ let last_playhead = ref 0
    chosen one's settings beside them, Add effect at the top (the picker,
    a window of its own too). What an effect's panel opens (an impulse
    response's picker, its presets' menu and box) in that window ---- *)
-type chain_win = { cw : Gui.sub; mutable wsel : int option; mutable wtop : int }
+type chain_win = { cw : Gui.sub; mutable wsel : int option; mutable wtop : int;
+                   mutable wsends : bool }      (* its sends shown, not an effect *)
 let chain_wins : (int option, chain_win) Hashtbl.t = Hashtbl.create 4
 let picker_win : Gui.sub option ref = ref None
 
@@ -4970,7 +4976,7 @@ let open_chain st where sel =
     | Some (name, fx, _) ->
       let sel = match sel, fx with Some _, _ -> sel | None, e :: _ -> Some e.eid | None, [] -> None in
       (match Gui.open_window ~title:("Euterpe: " ^ name ^ ", effects") ~resizable:(640, 300) 1040 460 with
-       | cw -> Hashtbl.replace chain_wins where { cw; wsel = sel; wtop = 0 }
+       | cw -> Hashtbl.replace chain_wins where { cw; wsel = sel; wtop = 0; wsends = false }
        | exception e -> st.status <- "No window for the effects: " ^ Printexc.to_string e)
 
 (* the effect a popup of the panels is for: in which chain's window it shows *)
@@ -5028,18 +5034,36 @@ let draw_chain_window st where w (ui : Gui.ui) =
     let main_sel = st.sel_fx in
     st.sel_fx <- (match w.wsel with Some e when List.exists (fun i -> i.eid = e) chain -> Some e | _ -> None);
     Gfx.fill g 8 38 224 (wh - 46) c_panel;
-    (* (a long list: the wheel and its bar scroll it) *)
-    let rows = max 1 ((wh - 56) / 26) in
+    (* (a long list: the wheel and its bar scroll it; under it, a track's
+       sends to the FX returns) *)
+    let sends_row = where <> None && (match where with Some tid -> (match find_track (project st) tid with Some t -> not t.bus | None -> false) | None -> false) in
+    let rows = max 1 ((wh - 56 - (if sends_row then 36 else 0)) / 26) in
     let top, _, lw = long_list ~keys:false ui ~x:12 ~y:42 ~w:216 ~rowh:26 ~rows ~n:(List.length chain) ~top:w.wtop ~sel:(-1) in
     w.wtop <- top;
+    let before = st.sel_fx in
     draw_inserts ~in_window:true ~first:top ui st 12 42 lw rows where chain;
-    (match st.sel_fx with
-     | Some _ ->
+    if st.sel_fx <> before && st.sel_fx <> None then w.wsends <- false;
+    if sends_row then begin
+      let p = project st in
+      let n = match where with Some tid -> (match find_track p tid with Some t -> List.length (List.filter (fun sd -> sd.level > 0.) t.sends) | None -> 0) | None -> 0 in
+      if button ~on:w.wsends ui 12 (wh - 40) 216 28 (if n > 0 then Printf.sprintf "Sends (%d on)" n else "Sends") then
+        (w.wsends <- not w.wsends; if w.wsends then st.sel_fx <- None)
+    end;
+    (match st.sel_fx, where with
+     | _, Some tid when w.wsends ->
+       let main_sends = st.sends_for in
+       st.sends_for <- Some tid;
+       panel_box := Some (36, wh - 42);
+       Fun.protect ~finally:(fun () -> panel_box := None) (fun () -> draw_sends_panel ui st 240 (ww - 6));
+       if st.sends_for = None then w.wsends <- false;     (* (its Close) *)
+       st.sends_for <- main_sends
+     | Some _, _ ->
        panel_box := Some (36, wh - 42);
        Fun.protect ~finally:(fun () -> panel_box := None) (fun () -> draw_fx_panel ui st 240 (ww - 6))
-     | None ->
+     | None, _ ->
        text ~c:c_dim g 252 52 (if chain = [] then "No effects yet: Add effect..., top right"
-                               else "Click an effect on the left: its settings show here. Its dot bypasses it; drag it to move it."));
+                               else "Click an effect on the left: its settings show here. Its dot bypasses it; drag it to move it.");
+       if sends_row then text ~c:c_dim g 252 74 "Sends, below the list: how much of this track each FX return gets (Mix, Add FX return makes one).");
     if popup_where st = Some where then fx_popups ui st;
     w.wsel <- st.sel_fx;
     st.sel_fx <- main_sel
@@ -5368,7 +5392,7 @@ let () =
             let p, b = add_bus ~name (project st) in
             let p = List.fold_left (fun p (k, set) -> fst (add_effect_with p (Some b) k set)) p fx in
             st.hist <- apply st.hist p;
-            st.status <- Printf.sprintf "FX return %s: a channel sends it some from its page (click the channel's name, Sends)" name
+            st.status <- Printf.sprintf "FX return %s: a channel sends it some from its effects window (its FX, then Sends)" name
           | None -> ())
        | None -> ());
       (* an insert's presets: save one, or one loaded (its settings; a
