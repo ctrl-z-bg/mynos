@@ -26,7 +26,10 @@
      the GPU, their frame times (mynos-rawl.1);
    - the network's speed: a 9.5 MB file fetched twice, timed; with athd,
      its refinements one by one; with brcmsd, its variants, each joining;
-   - vncd, and sshd (nettools) for the keys the stick has (a way in).
+   - vncd, and sshd (nettools) for the keys the stick has (a way in);
+   - where gpud runs (a Radeon Palm), its UVD module: up in each
+     variant of its switches, the clips of /home/user/uvd decoded by it
+     and by openh264, compared, timed; a video played through it.
 
    Each step is a line "round: ..." in the kernel's log, which hwinfo
    writes into /var/hwinfo/MACHINE/log.txt every 10 s (all of them
@@ -953,6 +956,77 @@ let remote () =
     end else log "ssh: no sshd (nettools not installed)"
   end
 
+(* the Radeon Palm's video decoder (mynos-rawl.2): gpud's UVD module,
+   decoding H.264 for mediad through decode/1, up with /etc/drivers/uvd.
+   Only where gpud runs (a Palm: the Samsung 305U, the ASUS X501U), after
+   gpud's own step. For each variant (the firmware's clocks; the dividers
+   of /etc/drivers/uvdclk if the stick brought one, ROUND_UVDCLK): the
+   switches set, gpud again (the module's probe, its firmware, clocks,
+   VCPU, ring and message test: gpud's lines "gpud: uvd: ..."); each clip
+   of /home/user/uvd decoded by the UVD and by openh264, each picture
+   compared, each one's time a picture (mediatool's MEDIATOOL_CHECK).
+   Once, with the first variant up: play.mp4 in Orpheus through mediad and
+   the UVD, mediad's figures and displayd's frame times (with
+   displaytimes). At the end the switches taken away and gpud again: the
+   UVD as the firmware left it. Its own lines "uvd: ..." *)
+let uvd () =
+  let out = "/tmp/round-uvd.txt" in
+  let run ?(secs = 30.) what line =
+    let code = sh_run_for secs (line ^ " > " ^ out ^ " 2>&1") in
+    let said = try In_channel.with_open_bin out In_channel.input_all with _ -> "" in
+    List.iter (fun l -> if String.trim l <> "" then log "uvd: %s%s" what (String.trim l))
+      (String.split_on_char '\n' said);
+    (try Sys.remove out with Sys_error _ -> ());
+    if code = -2 then log "uvd: %snot done in %.0f s, ended" what secs;
+    code in
+  let clips = [ "high"; "main"; "base"; "cqm" ] in
+  let clip c = "/home/user/uvd/" ^ c ^ ".mp4" in
+  let mediatool = if Sys.word_size = 64 then "/home/user/uvd/mediatool" else "/home/user/uvd/mediatool-i386" in
+  let sw n = "/etc/drivers/" ^ n in
+  let clk = try Some (In_channel.with_open_bin (sw "uvdclk") In_channel.input_all) with Sys_error _ -> None in
+  let set n v = match v with
+    | None -> (try Sys.remove (sw n) with Sys_error _ -> ())
+    | Some text -> Out_channel.with_open_bin (sw n) (fun oc -> output_string oc text) in
+  let variants =
+    [ ("the firmware's clocks", None) ]
+    @ (match clk with Some t -> [ ("uvdclk " ^ String.trim t, clk) ] | None -> []) in
+  let played = ref false in
+  List.iter (fun (name, c) ->
+      set "uvd" (Some "");
+      set "uvdclk" c;
+      let from = Mynos.log_position () in
+      ignore (gpud_again ("uvd, " ^ name));
+      let up = List.exists (fun l -> contains l "module uvd: up") (log_lines_from from "module uvd") in
+      if not up then log "uvd: [%s] the module not up: its steps in gpud.txt" name
+      else begin
+        if exists mediatool then
+          List.iter (fun c ->
+              if exists (clip c) then
+                ignore (run (c ^ ": ") ~secs:120. ("MEDIATOOL_CHECK=1 " ^ mediatool ^ " " ^ clip c)))
+            clips
+        else log "uvd: no %s on the stick: no comparison with openh264" mediatool;
+        let o = "/home/user/orpheus.byte" and v = clip "play" in
+        if not !played && exists o && exists v then begin
+          played := true;
+          log "uvd: [%s] play.mp4 in Orpheus, through mediad and the UVD" name;
+          let from = Mynos.log_position () in
+          let p = Mynos.spawn "ocamlrun" [| "ocamlrun"; o; v |] in
+          let t0 = Mynos.uptime () in
+          let ended () = List.exists (fun l -> contains l "(ended)") (log_lines_from from "pictures shown") in
+          while not (ended ()) && Mynos.uptime () -. t0 < 45. do Mynos.sleep 1. done;
+          (try Mynos.kill p with _ -> ());
+          ignore (Mynos.wait p);
+          Mynos.sleep 2.;
+          List.iter (fun l -> log "uvd: play: %s" (String.trim l))
+            (List.filter (fun l -> contains l "mediad: " || contains l "decode/1 (" || contains l "uvd: session"
+                                   || contains l "displayd: times")
+               (log_lines_from from ""))
+        end
+      end) variants;
+  set "uvd" None;
+  set "uvdclk" clk;
+  ignore (gpud_again "uvd, taken away")
+
 let () =
   log "started (hwround, mynos-eblt)";
   (try Sys.mkdir "/etc/drivers" 0o755 with Sys_error _ -> ());       (* (the switches' place) *)
@@ -1009,6 +1083,7 @@ let () =
   let gpud_here = try List.exists (fun p -> p.Mynos.name = "gpud") (Mynos.processes ()) with _ -> false in
   if gpud_here then step "gpud's engines" gpud_round
   else if radeon then log "gpud: not running on this Radeon: its step left out";
+  if gpud_here then step "the UVD" uvd;
   step "the dark" (fun () -> dark (); describe "after the dark");
   let gemini = try let name, _, _ = Display.backend ~display:(disp ()) () in contains name "Gemini"
     with _ -> false in

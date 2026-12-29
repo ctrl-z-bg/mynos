@@ -666,6 +666,54 @@ exists, as of 2026-12-02:
   pictures' buffers stay cached, kept right by hand (cleaned before the
   firmware reads, invalidated before we do).
 
+**decode/1, hardware-neutral (2026-12-29, mynos-rawl.2).** Its messages
+in `services/media/decode1.h`; the service's side, for any decoder, in
+`decode1srv.c`. vchiqd's first form still holds (the fields added are at
+the messages' ends):
+- open carries the codec (`h264`), its profile and level (avcC's) and
+  the layouts the client takes (I420, NV12); the reply the layout, the
+  slots the service wants (2 to 8) and its name for the logs. A caps
+  request (what it decodes, up to what size) and a quit (its hardware
+  given back) are a connection's first request, as open is;
+- mediad (vcodec.c) leaves the service at any failure, mid-stream too:
+  an error, a request without an answer in 2 s, 48 packets without a
+  picture, the service gone. The packets since the last IDR are kept (up
+  to 300, 16 MB) and decoded again by openh264, the pictures already
+  shown left out: the video goes on where it was (past the bound, from
+  the next key frame). NV12's chroma is made two planes in mediad;
+- `vdectest` serves it with mediad's own openh264 (I420 or NV12, an
+  error, a silence or its end on request): the lanes prove the client,
+  the fallback and decode1srv.c without hardware (lane g;
+  `MEDIATOOL_CHECK=1 mediatool FILE` compares a hardware decoder's
+  pictures with openh264's, picture by picture, and times both).
+
+**The Radeon Palm (2026-12-29, mynos-rawl.2): UVD 2.2**, the Samsung
+305U's and the ASUS X501U's video decoder, a module of gpud
+(`services/gpud/uvd.c`; mynos-rawl's principle: one service owns the
+GPU's engines). Linux's radeon (uvd_v2_2, uvd_v1_0, radeon_uvd.c) for
+the hardware, Mesa's r600 legacy path for the messages, both MIT. The
+UVD is stateless as far as the stream goes: it takes the slices, but
+the SPS, PPS, the picture order counts and the reference frames come in
+its decode message, as VA-API's drivers get them from FFmpeg:
+`services/media/h264parse.c` parses them (SPS, PPS, slice header, 8.2.1,
+8.2.5's marking, frame_num gaps), checked against FFmpeg (trace_headers
+and its decoder's DPB) on 113 JVT conformance streams and 16 x264 clips
+(`tests/media/h264parse-check.py`; interlaced and FMO streams refused, the
+caller decodes them in software). The module (`radeon_uvd.c`,
+`rc_module_uvd`) sees the GPU through gpud's core only
+(`radeon_core.h`: registers journaled and given back, video memory for
+the VCPU and the DPB, system pages in the GART for the bitstream and the
+decoded picture, which the processor then reads cached) and serves
+decode/1 from gpud; up with `/etc/drivers/uvd` (gpud again cycles it).
+`tests/uvd/uvd-sim` runs it on the host against a simulated UVD that
+checks its commands as Linux's radeon_uvd_cs_parse would, and the
+pictures' display order: 115 streams, 16335 pictures. Its unknown: the
+UVD's clocks, which Linux sets through AtomBIOS (the DFS dividers in
+CG_VCLK_CNTL and CG_DCLK_CNTL); MyNOS keeps the firmware's, or takes
+`/etc/drivers/uvdclk`'s, read off a Linux on the same machine
+(`tests/hwround/uvd-linux-dump.sh`). MEDIA_PATENTED=0 builds leave it
+out.
+
 ### 12. Orpheus: the media player (the owner's, 2026-12-03)
 
 MyNOS's media player, for the files on its disks: music first, and the

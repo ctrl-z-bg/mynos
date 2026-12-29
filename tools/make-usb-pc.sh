@@ -16,7 +16,9 @@
 # I386=0 leaves the i386's out.
 # ROUND=1 makes a stick that does a hardware round by itself at each boot
 # (tests/hwround/hwround.ml; ROUND_SWITCHES="igfxwindows ..." for
-# /home/user): build with tools/build-all.sh first.
+# /home/user): build with tools/build-all.sh first. With it, UVD_CLIPS (a
+# folder: tests/hwround/uvd-clips.sh's, tmp/uvd-clips by default) the
+# Radeon Palm's video decoder's clips, ROUND_UVDCLK its clock dividers.
 #
 # EXT2=1: two partitions (doc/decisions/ext2-system-disk.md): GRUB and the
 # kernels on a small FAT one, BOOT; MyNOS's own disk ext2, MYNOS. Needs
@@ -88,6 +90,13 @@ if [ "${ROUND:-0}" = 1 ]; then
   mkdir -p "$w/round"
   printf '/home/user/round/vncd.byte\n' > "$w/round/autostart"
   for s in ${ROUND_SWITCHES:-}; do : > "$w/round/$s"; done
+  # (ROUND_UVDCLK="V:D": the UVD's clock dividers, /etc/drivers/uvdclk (gpud's UVD module),
+  # read off a Linux on the same machine: the round tries them after the
+  # firmware's clocks)
+  if [ -n "${ROUND_UVDCLK:-}" ]; then
+    printf '%s\n' "$ROUND_UVDCLK" > "$w/round/uvdclk"
+    ROUND_SWITCHES="${ROUND_SWITCHES:-} uvdclk"
+  fi
 fi
 # Intel's Wi-Fi firmware for iwmd (mynos-gx3x.8: the Wireless-AC 3165's),
 # linux-firmware's, from this machine (IWLWIFI_FW, or /lib/firmware, as
@@ -217,6 +226,15 @@ if [ -n "$radfw" ]; then
   [ -s "$w/LICENSE.radeon.txt" ] || printf 'AMD radeon firmware: see LICENSE.radeon in linux-firmware.\n' > "$w/LICENSE.radeon.txt"
 else
   echo "make-usb-pc.sh: no radeon/PALM_pfp.bin here (linux-firmware): gpud without a Radeon's command processor" >&2
+fi
+# the round's H.264 clips for the UVD (ROUND=1; UVD_CLIPS, a folder of
+# tests/hwround/uvd-clips.sh's, made where ffmpeg has libx264): in
+# /home/user/uvd, with mediatool (MEDIATOOL_CHECK: the UVD against
+# openh264), the x86-64's and the i386's
+uvdclips=
+if [ -n "$round" ] && [ -d "${UVD_CLIPS:-tmp/uvd-clips}" ] && ls "${UVD_CLIPS:-tmp/uvd-clips}"/*.mp4 >/dev/null 2>&1; then
+  uvdclips=${UVD_CLIPS:-tmp/uvd-clips}
+  case $uvdclips in /*|../*) echo "make-usb-pc.sh: UVD_CLIPS must be inside the repository" >&2; exit 1 ;; esac
 fi
 # GRUB's own configuration, built into BOOTX64.EFI: the partition with
 # MyNOS, then its grub.cfg (which can be edited on the stick)
@@ -391,6 +409,15 @@ PY
     mcopy -i \$img tests/hwround/long2.html ::/home/user/
     # (the camera's check: camwatch, the x86-64's, if built)
     [ -f $t/tests/camera/camwatch ] && mcopy -i \$img $t/tests/camera/camwatch ::/home/user/camwatch
+    # (for a Linux on the same machine, from the stick's root: the UVD's
+    # registers there, read only; tests/hwround/uvd-linux-dump.sh)
+    mcopy -i \$img tests/hwround/uvd-linux-dump.sh ::/uvd-linux-dump.sh
+    if [ -n '$uvdclips' ]; then
+      mmd -i \$img ::/home/user/uvd
+      mcopy -i \$img $uvdclips/*.mp4 ::/home/user/uvd/
+      [ -f $t/services/media/obj/mediatool ] && mcopy -i \$img $t/services/media/obj/mediatool ::/home/user/uvd/mediatool
+      [ -n '$i386' ] && [ -f services/media/obj/mediatool ] && mcopy -i \$img services/media/obj/mediatool ::/home/user/uvd/mediatool-i386
+    fi
     for s in ${ROUND_SWITCHES:-}; do      # (round...: the round's own; the others the drivers')
       case \$s in round*) to=home/user ;; *) to=etc/drivers ;; esac
       mcopy -i \$img $w/round/\$s ::/\$to/\$s
