@@ -96,6 +96,10 @@ val scroll_to : ?content:int -> ui -> int -> int -> unit
 (** The box [id], scrolled to its end at the next frame (a log, a
     conversation). *)
 
+val field_select_all : ui -> int -> string -> unit
+(** [field_select_all ui id value]: the field [id] given the keys, [value]
+    in it all selected, so that typing replaces it (a name renamed). *)
+
 val text_field : ?select_on_focus:bool -> ?secret:bool -> ui -> int -> int -> int -> int -> string -> string
 (** [text_field ui id x y width value]: an editable line; [id] tells the
     fields of a window apart (a press gives the keys to one, and puts the

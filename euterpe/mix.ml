@@ -70,7 +70,7 @@ let edges rate (clips : clip list) =
         (* its start *)
         if c.fade_in = 0 && not (inside c c.at) then begin
           match List.find_opt (fun d -> d.cid <> c.cid && clip_end d = c.at && d.at < c.at) clips with
-          | Some d when d.source = c.source && d.src_start + d.len = c.src_start && d.stretch = c.stretch && d.pitch = c.pitch -> ()
+          | Some d when d.source = c.source && d.src_start + d.len = c.src_start && d.stretch = c.stretch && d.pitch = c.pitch && d.chan = c.chan -> ()
           | Some d when d.fade_out = 0 ->
             let h = min half (min c.src_start (min (c.len / 2) (d.len / 2))) in
             if h >= 8 then begin
@@ -458,8 +458,8 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
             let g = (if k < 0 || k >= c.len then c.gain else clip_gain c k) in
             let g = if e == no_edges then g else g *. edge_gain e c k in
             let g = if trs = [] then g else g *. xfade_gain trs (a + f) in
-            let l = s.(f * ch) in
-            let r = if ch > 1 then s.(f * ch + 1) else l in
+            let l = if c.chan = 2 && ch > 1 then s.(f * ch + 1) else s.(f * ch) in
+            let r = if ch > 1 && c.chan = 0 then s.(f * ch + 1) else l in
             let o = 2 * (a - t + f) in
             tb.(o) <- tb.(o) +. l *. g;
             tb.(o + 1) <- tb.(o + 1) +. r *. g

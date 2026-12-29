@@ -1,0 +1,190 @@
+/*
+  MyNOS
+  Copyright (C) 2026
+  MyNOS team
+
+  This program is free software; you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation; either version 2 of the License, or
+  (at your option) any later version.
+*/
+
+/*
+ * intel_regs.h: the GT's registers and commands gpud's Intel backend uses
+ * (mynos-rawl.5). From Intel's public Programmer's Reference Manuals (Ivy
+ * Bridge Vol. 1 parts 3-4, the blitter and the memory interface; Skylake's
+ * and Kaby Lake's Vol. 2 command and register references, Vol. 7 the
+ * execlists) and Linux's i915 (MIT: i915_reg.h, intel_gpu_commands.h,
+ * intel_lrc_reg.h), whose names are kept.
+ */
+#ifndef INTEL_REGS_H
+#define INTEL_REGS_H
+
+/* ---- PCI configuration of 00:02.0 ---- */
+#define PCI_GMCH_CTRL          0x50            /* (16 bits) Gen6/7: GTT 9:8 (MB), stolen 7:3 (x 32 MB);
+                                                  Gen8+: GTT 7:6 (1 << n MB), stolen 15:8 */
+#define PCI_BDSM               0x5C            /* the stolen memory's base, 31:20 */
+
+/* ---- masked registers: the bits' mask in 31:16 ---- */
+#define MASKED_ON(b)           ((b) << 16 | (b))
+#define MASKED_OFF(b)          ((b) << 16)
+
+/* ---- forcewake ---- */
+#define FORCEWAKE              0xA18C          /* Gen6/7, single-threaded: 1 */
+#define FORCEWAKE_ACK          0x130090
+#define FORCEWAKE_MT           0xA188          /* Gen7 multi-threaded (masked); Gen9: the GT's (blitter's) */
+#define FORCEWAKE_MT_ACK       0x130040
+#define FORCEWAKE_ACK_GT_GEN9  0x130044
+#define FORCEWAKE_RENDER_GEN9  0xA278
+#define FORCEWAKE_ACK_RENDER_GEN9 0x0D84
+#define FORCEWAKE_MEDIA_GEN9   0xA270
+#define FORCEWAKE_ACK_MEDIA_GEN9 0x0D88
+#define FORCEWAKE_KERNEL       (1u << 0)
+#define FORCEWAKE_KERNEL_FALLBACK (1u << 15)
+#define ECOBUS                 0xA180
+#define FORCEWAKE_MT_ENABLE    (1u << 5)
+#define GEN6_GT_THREAD_STATUS  0x13805C        /* 2:0: the GT's threads not yet awake */
+
+/* ---- the GT's memory ---- */
+#define GFX_FLSH_CNTL_GEN6     0x101008        /* 1: the GTT's TLBs invalidated */
+#define GEN8_PRIVATE_PAT_LO    0x40E0          /* the PPAT's entries 0-3, a byte each */
+#define GEN8_PRIVATE_PAT_HI    0x40E4
+#define CHV_PPAT_SNOOP         (1u << 6)       /* Atom's (Cherryview, Apollo and Gemini Lake): snooped */
+#define GEN6_GDRST             0x941C
+#define GEN6_GRDOM_BLT         (1u << 3)
+#define GEN7_ERR_INT           0x44040         /* (the display's: read only here) */
+#define GEN6_RING_FAULT_BCS    0x4294          /* Gen6/7: the blitter's faults */
+#define GEN8_RING_FAULT_REG    0x4094          /* Gen8+: all engines' */
+#define GEN8_FAULT_TLB_DATA0   0x4B10
+#define GEN8_FAULT_TLB_DATA1   0x4B14
+#define GEN6_PTE_VALID         1u
+#define GEN6_PTE_UNCACHED      (1u << 1)
+#define GEN6_PTE_CACHE_LLC     (2u << 1)
+#define GEN8_PAGE_PRESENT      1ull
+#define GEN8_PAGE_RW           2ull
+
+/* ---- an engine's registers: the blitter's at 0x22000 ---- */
+#define BLT_RING_BASE          0x22000
+#define RING_TAIL(b)           ((b) + 0x30)
+#define RING_HEAD(b)           ((b) + 0x34)
+#define RING_START(b)          ((b) + 0x38)
+#define RING_CTL(b)            ((b) + 0x3C)
+#define RING_ACTHD_UDW(b)      ((b) + 0x5C)
+#define RING_IPEIR(b)          ((b) + 0x64)
+#define RING_IPEHR(b)          ((b) + 0x68)
+#define RING_INSTDONE(b)       ((b) + 0x6C)
+#define RING_INSTPS(b)         ((b) + 0x70)
+#define RING_ACTHD(b)          ((b) + 0x74)
+#define RING_HWS_PGA(b)        ((b) + 0x80)    /* Gen8+ */
+#define RING_HWSTAM(b)         ((b) + 0x98)
+#define RING_MI_MODE(b)        ((b) + 0x9C)
+#define RING_IMR(b)            ((b) + 0xA8)
+#define RING_EIR(b)            ((b) + 0xB0)
+#define RING_ESR(b)            ((b) + 0xB8)
+#define RING_INSTPM(b)         ((b) + 0xC0)
+#define RING_RESET_CTL(b)      ((b) + 0xD0)    /* Gen8+ */
+#define RING_BBSTATE(b)        ((b) + 0x110)
+#define RING_SBBADDR(b)        ((b) + 0x114)
+#define RING_SBBSTATE(b)       ((b) + 0x118)
+#define RING_SBBADDR_UDW(b)    ((b) + 0x11C)
+#define RING_BBADDR(b)         ((b) + 0x140)
+#define RING_BBADDR_UDW(b)     ((b) + 0x168)
+#define RING_ELSP(b)           ((b) + 0x230)
+#define RING_EXECLIST_STATUS_LO(b) ((b) + 0x234)
+#define RING_EXECLIST_STATUS_HI(b) ((b) + 0x238)
+#define RING_CONTEXT_CONTROL(b) ((b) + 0x244)
+#define GEN8_RING_PDP_LDW(b, n) ((b) + 0x270 + (n) * 8)
+#define GEN8_RING_PDP_UDW(b, n) ((b) + 0x270 + (n) * 8 + 4)
+#define RING_MODE_GEN7(b)      ((b) + 0x29C)
+#define RING_TIMESTAMP(b)      ((b) + 0x358)
+#define RING_CONTEXT_STATUS_BUF_LO(b, i) ((b) + 0x370 + (i) * 8)
+#define RING_CONTEXT_STATUS_BUF_HI(b, i) ((b) + 0x370 + (i) * 8 + 4)
+#define RING_CONTEXT_STATUS_PTR(b) ((b) + 0x3A0)
+#define RING_CTX_TIMESTAMP(b)  ((b) + 0x3A8)
+#define BLT_HWS_PGA_GEN7       0x4280
+
+#define RING_VALID             1u
+#define RING_NR_PAGES          0x001FF000u
+#define TAIL_ADDR              0x001FFFF8u
+#define HEAD_ADDR              0x001FFFFCu
+#define STOP_RING              (1u << 8)
+#define MODE_IDLE              (1u << 9)
+#define INSTPM_TLB_INVALIDATE  (1u << 9)
+#define INSTPM_SYNC_FLUSH      (1u << 5)
+#define GFX_RUN_LIST_ENABLE    (1u << 15)
+#define GFX_PPGTT_ENABLE       (1u << 9)
+#define RESET_CTL_REQUEST_RESET (1u << 0)
+#define RESET_CTL_READY_TO_RESET (1u << 1)
+#define RESET_CTL_CAT_ERROR    (1u << 2)
+#define RING_BB_PPGTT          (1u << 5)
+#define CTX_CTRL_INHIBIT_SYN_CTX_SWITCH (1u << 3)
+#define CTX_CTRL_ENGINE_CTX_RESTORE_INHIBIT (1u << 0)
+#define GEN8_CSB_ENTRIES       6
+#define GEN8_CSB_PTR_MASK      0x7u
+#define GEN8_CTX_STATUS_IDLE_ACTIVE (1u << 0)
+#define GEN8_CTX_STATUS_PREEMPTED   (1u << 1)
+#define GEN8_CTX_STATUS_ELEMENT_SWITCH (1u << 2)
+#define GEN8_CTX_STATUS_ACTIVE_IDLE (1u << 3)
+#define GEN8_CTX_STATUS_COMPLETE    (1u << 4)
+#define GEN8_CTX_STATUS_LITE_RESTORE (1u << 15)
+
+/* the context descriptor (Gen8+) */
+#define GEN8_CTX_VALID         (1ull << 0)
+#define GEN8_CTX_ADDRESSING_LEGACY_32B (1ull << 3)
+#define GEN8_CTX_PRIVILEGE     (1ull << 8)
+#define GEN8_CTX_ID_SHIFT      32
+
+/* the logical ring context's register state (Gen8/9's offsets in dwords,
+   i915's intel_lrc_reg.h for an engine other than the render's) */
+#define LRC_STATE_PAGE         1               /* (page 0: the per-process status page) */
+#define CTX_LRI_HEADER_0       0x01
+#define CTX_CONTEXT_CONTROL    0x02
+#define CTX_RING_HEAD          0x04
+#define CTX_RING_TAIL          0x06
+#define CTX_RING_BUFFER_START  0x08
+#define CTX_RING_BUFFER_CONTROL 0x0A
+#define CTX_BB_HEAD_U          0x0C
+#define CTX_BB_HEAD_L          0x0E
+#define CTX_BB_STATE           0x10
+#define CTX_SECOND_BB_HEAD_U   0x12
+#define CTX_SECOND_BB_HEAD_L   0x14
+#define CTX_SECOND_BB_STATE    0x16
+#define CTX_LRI_HEADER_1       0x21
+#define CTX_CTX_TIMESTAMP      0x22
+#define CTX_PDP3_UDW           0x24
+#define CTX_PDP3_LDW           0x26
+#define CTX_PDP2_UDW           0x28
+#define CTX_PDP2_LDW           0x2A
+#define CTX_PDP1_UDW           0x2C
+#define CTX_PDP1_LDW           0x2E
+#define CTX_PDP0_UDW           0x30
+#define CTX_PDP0_LDW           0x32
+
+/* ---- commands ---- */
+#define MI_INSTR(op, flags)    ((unsigned int)(op) << 23 | (flags))
+#define MI_NOOP                0u
+#define MI_FLUSH_DW            MI_INSTR(0x26, 1)        /* Gen6/7: 3 dwords; Gen8+: + 1 (4) */
+#define MI_FLUSH_DW_STORE_INDEX (1u << 21)
+#define MI_INVALIDATE_TLB      (1u << 18)
+#define MI_FLUSH_DW_OP_STOREDW (1u << 14)
+#define MI_FLUSH_DW_USE_GTT    (1u << 2)
+#define MI_STORE_DWORD_IMM_GEN4 MI_INSTR(0x20, 2)       /* 4 dwords: Gen4-7 (0, address), Gen8+ (address lo, hi) */
+#define MI_USE_GGTT            (1u << 22)
+#define MI_LOAD_REGISTER_IMM(n) MI_INSTR(0x22, 2 * (n) - 1)
+#define MI_LRI_FORCE_POSTED    (1u << 12)
+#define XY_SRC_COPY_BLT        (2u << 29 | 0x53u << 22) /* + 6 (8 dwords), Gen8+ + 8 (10) */
+#define XY_COLOR_BLT           (2u << 29 | 0x50u << 22) /* + 4 (6 dwords), Gen8+ + 5 (7) */
+#define BLT_WRITE_ALPHA        (1u << 21)
+#define BLT_WRITE_RGB          (1u << 20)
+#define BLT_DEPTH_32           (3u << 24)
+#define BLT_ROP_SRC_COPY       (0xCCu << 16)
+#define BLT_ROP_COLOR_COPY     (0xF0u << 16)
+
+/* ---- the display engine's, read only by gpud (where the screen is) ---- */
+#define PIPESRC(p)             (0x6001C + (p) * 0x1000)
+#define PIPECONF(p)            (0x70008 + (p) * 0x1000)
+#define DSPCNTR(p)             (0x70180 + (p) * 0x1000)    /* (Gen9: PLANE_CTL) */
+#define DSPSTRIDE(p)           (0x70188 + (p) * 0x1000)
+#define DSPSURF(p)             (0x7019C + (p) * 0x1000)
+
+#endif

@@ -21,9 +21,18 @@
      taken away after;
    - what the display says it shows (displayinfo's: the backend, each
      window and layer) at each stage;
+   - where the display is a Radeon Palm's: gpud's engines rung by rung
+     (each switch, its self-tests), then displayd's copies and video by
+     the GPU, their frame times (mynos-rawl.1);
+   - where gpud runs on an Intel GPU: its probe, its GTT's test, its
+     blitter's, then displayd's frame times with gpuscreen and without
+     (mynos-rawl.5);
    - the network's speed: a 9.5 MB file fetched twice, timed; with athd,
      its refinements one by one; with brcmsd, its variants, each joining;
-   - vncd, and sshd (nettools) for the keys the stick has (a way in).
+   - vncd, and sshd (nettools) for the keys the stick has (a way in);
+   - where gpud runs (a Radeon Palm), its UVD module: up in each
+     variant of its switches, the clips of /home/user/uvd decoded by it
+     and by openh264, compared, timed; a video played through it.
 
    Each step is a line "round: ..." in the kernel's log, which hwinfo
    writes into /var/hwinfo/MACHINE/log.txt every 10 s (all of them
@@ -717,6 +726,163 @@ let brcms_each () =
    programs); two fetches at once, whose sum says whether one
    connection's window held it (more than one alone) or not (the
    processor, the radio). No address logged *)
+(* gpud's engines on a Radeon Palm (mynos-rawl.1, doc/decisions/gpu.md):
+   only where gpud runs (a Radeon Palm: elsewhere it ends at once). Each rung
+   of gpud's switches in turn, gpud asked to read them again (gpud again:
+   all given back, then up with them): the DMA engine, the CP, the 3D
+   engine's copies, its converter; each logs its probe, its self-tests
+   (a pattern written, copied, read back and compared) and its speed,
+   gpud's lines ("gpud: ...") copied into round.txt. Then displayd's use,
+   a session each, with the highest rung that came up: its copies into the
+   screen (gpuscreen), then the video converted by the GPU too (gpuvideo):
+   displayd's frame times with them (the round's own, without, measured
+   before), mediad's figures for the whole video; at the end the switches
+   taken away and the GPU given back (gpud again), the session as before *)
+let gpud_rungs = [ "the DMA engine unpadded (round 15's way)", [ "gpudma"; "gpunopad" ];
+                   "the DMA engine", [ "gpudma" ];
+                   "the CP", [ "gpudma"; "gpucp" ];
+                   "the 3D engine's copies", [ "gpudma"; "gpucp"; "gpu3d" ];
+                   "the converter", [ "gpudma"; "gpucp"; "gpu3d"; "gpuyuv" ] ]
+let gpud_switches = [ "gpudma"; "gpunopad"; "gpucp"; "gpu3d"; "gpuyuv"; "gpuscreen"; "gpuvideo" ]
+let set_gpud on =
+  List.iter (fun s ->
+      let f = "/etc/drivers/" ^ s in
+      if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
+      else (try Sys.remove f with Sys_error _ -> ())) gpud_switches
+
+(* gpud again, its status and its new lines in the kernel's log *)
+let gpud_again what =
+  let from = Mynos.log_position () in
+  let out = "/tmp/round-gpud.txt" in
+  let code = sh_run_for 90. ("gpud again > " ^ out ^ " 2>&1") in
+  let said = try String.trim (In_channel.with_open_bin out In_channel.input_all) with _ -> "" in
+  (try Sys.remove out with Sys_error _ -> ());
+  List.iter (fun l -> log "gpud [%s]: %s" what (String.trim l)) (log_lines_from from "gpud: ");
+  log "gpud [%s]: again: %s (%d)" what (String.concat " / " (String.split_on_char '\n' said)) code;
+  said
+
+let gpud_round () =
+  if not (exists "/sbin/gpud") then log "gpud: not on this system: left out"
+  else begin
+    let best = ref [] in
+    List.iter (fun (what, on) ->
+        log "gpud: %s (%s)" what (String.concat ", " on);
+        set_gpud on;
+        let s = gpud_again what in
+        (* (the rung up: its line in gpud's status) *)
+        let up =
+          if List.mem "gpuyuv" on then contains s "the converter"
+          else if List.mem "gpu3d" on then contains s "3D engine: up"
+          else if List.mem "gpucp" on then contains s "CP: up"
+          else contains s "DMA engine: up" in
+        log "gpud: %s: %s" what (if up then "up" else "not up");
+        (* (the unpadded rung only tells; displayd's sessions use the padded) *)
+        if up && not (List.mem "gpunopad" on) then best := on)
+      gpud_rungs;
+    let session_with what extra f =
+      log "gpud: displayd's %s, a session" what;
+      set_gpud (!best @ extra);
+      close_viewer ();
+      (try Display.call (disp ()) Display.Stop with _ -> ());
+      Mynos.sleep 3.;
+      ignore (gpud_again what);
+      ignore (sh_spawn "gui");
+      step ("the session, " ^ what) (fun () -> ignore (session ()); describe what);
+      step ("displayd's frame times, " ^ what) (fun () -> display_times ~label:what ());
+      f () in
+    if !best = [] then log "gpud: no engine up: displayd's use left out"
+    else begin
+      session_with "gpuscreen" [ "gpuscreen" ] (fun () -> ());
+      if List.mem "gpuyuv" !best then
+        session_with "gpuvideo" [ "gpuscreen"; "gpuvideo" ] (fun () ->
+            step "the whole video, gpuvideo" video_whole)
+    end;
+    log "gpud: the switches taken away, the GPU given back, the session again";
+    set_gpud [];
+    close_viewer ();
+    (try Display.call (disp ()) Display.Stop with _ -> ());
+    Mynos.sleep 3.;
+    ignore (gpud_again "none");
+    ignore (sh_spawn "gui");
+    step "the session, after gpud" (fun () -> ignore (session ()); describe "after gpud")
+  end
+
+(* gpud's engines on an Intel GPU (mynos-rawl.5, gpu.md's "Intel"): the
+   TravelMate's Ivy Bridge (legacy rings), the Y11's Gemini Lake
+   (execlists). Only where gpud runs on one (its status says "Intel"), apart
+   from the Radeon's rungs. Each rung's switches, gpud again, its lines
+   into round.txt: the probe (no switch: GMCH_CTRL, the GTT's size, stolen
+   memory, the window, the engine as found); the GTT (gpugtt: a page in one
+   of the aperture's entries, written through it and read back, both ways);
+   the blitter (gpublt: its ring's fence, a 4 KB fill and copy compared, a
+   copy between pitches, whether the GT sees the processor's caches, 2 MB
+   copied against the processor's memcpy). Then, with the blitter up,
+   displayd's frame times in two sessions, without the GPU and with
+   gpuscreen; both with igfxvideo "off" (with Intel's planes ready
+   displayd's copy keeps the screen's alpha and the video's key colour,
+   which the blitter's copy does not: gpuscreen is used only where
+   displayd copies plainly), igfxvideo given back after. At the end the
+   switches taken away, gpud again: the GPU as the firmware left it *)
+let gpud_intel_switches = [ "gpugtt"; "gpublt"; "gpuscreen" ]
+let set_gpud_intel on =
+  List.iter (fun s ->
+      let f = "/etc/drivers/" ^ s in
+      if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
+      else (try Sys.remove f with Sys_error _ -> ())) gpud_intel_switches
+
+let gpud_intel () =
+  let out = "/tmp/round-gpud-status.txt" in
+  ignore (sh_run_for 30. ("gpud status > " ^ out ^ " 2>&1"));
+  let s = try In_channel.with_open_bin out In_channel.input_all with _ -> "" in
+  (try Sys.remove out with Sys_error _ -> ());
+  String.starts_with ~prefix:"Intel" s
+
+let gpud_intel_round () =
+  let blt = ref false in
+  List.iter (fun (what, on) ->
+      log "gpud: Intel: %s (%s)" what (if on = [] then "no switch" else String.concat ", " on);
+      set_gpud_intel on;
+      let s = gpud_again ("Intel, " ^ what) in
+      let up = if List.mem "gpublt" on then contains s "the blitter: up"
+        else if on <> [] then contains s "GTT: up" else true in
+      log "gpud: Intel: %s: %s" what (if up then "up" else "not up");
+      if up && List.mem "gpublt" on then blt := true)
+    [ "the probe", []; "the GTT", [ "gpugtt" ]; "the blitter", [ "gpugtt"; "gpublt" ] ];
+  let session_with what on =
+    log "gpud: Intel: displayd %s, a session" what;
+    set_gpud_intel on;
+    close_viewer ();
+    (try Display.call (disp ()) Display.Stop with _ -> ());
+    Mynos.sleep 3.;
+    ignore (gpud_again what);
+    let from = Mynos.log_position () in
+    ignore (sh_spawn "gui");
+    step ("the session, " ^ what) (fun () -> ignore (session ()); describe what);
+    List.iter (fun l -> log "gpud: Intel [%s]: %s" what (String.trim l)) (log_lines_from from "displayd: gpud");
+    step ("displayd's frame times, " ^ what) (fun () -> display_times ~label:what ()) in
+  if not !blt then log "gpud: Intel: the blitter not up: displayd's use left out"
+  else if not (exists "/etc/drivers/displaytimes" || exists "/home/user/displaytimes") then
+    log "gpud: Intel: no displaytimes on this stick: the frame times left out"
+  else begin
+    let vf = "/etc/drivers/igfxvideo" in
+    let was = try Some (In_channel.with_open_bin vf In_channel.input_all) with Sys_error _ -> None in
+    Out_channel.with_open_bin vf (fun oc -> output_string oc "off\n");
+    session_with "without the GPU (igfxvideo off)" [ "gpugtt"; "gpublt" ];
+    session_with "gpuscreen (igfxvideo off)" [ "gpugtt"; "gpublt"; "gpuscreen" ];
+    (match was with
+     | Some t -> Out_channel.with_open_bin vf (fun oc -> output_string oc t)
+     | None -> (try Sys.remove vf with Sys_error _ -> ()));
+    log "gpud: Intel: igfxvideo given back"
+  end;
+  log "gpud: Intel: the switches taken away, the GPU given back, the session again";
+  set_gpud_intel [];
+  close_viewer ();
+  (try Display.call (disp ()) Display.Stop with _ -> ());
+  Mynos.sleep 3.;
+  ignore (gpud_again "Intel, none");
+  ignore (sh_spawn "gui");
+  step "the session, after gpud (Intel)" (fun () -> ignore (session ()); describe "after gpud")
+
 let kill_tree pid =
   let rec tree p =
     List.iter (fun q -> if q.Mynos.parent = p then tree q.Mynos.p_pid)
@@ -1021,6 +1187,77 @@ let () =
     exit 0
   end
 
+(* the Radeon Palm's video decoder (mynos-rawl.2): gpud's UVD module,
+   decoding H.264 for mediad through decode/1, up with /etc/drivers/uvd.
+   Only where gpud runs (a Palm: the Samsung 305U, the ASUS X501U), after
+   gpud's own step. For each variant (the firmware's clocks; the dividers
+   of /etc/drivers/uvdclk if the stick brought one, ROUND_UVDCLK): the
+   switches set, gpud again (the module's probe, its firmware, clocks,
+   VCPU, ring and message test: gpud's lines "gpud: uvd: ..."); each clip
+   of /home/user/uvd decoded by the UVD and by openh264, each picture
+   compared, each one's time a picture (mediatool's MEDIATOOL_CHECK).
+   Once, with the first variant up: play.mp4 in Orpheus through mediad and
+   the UVD, mediad's figures and displayd's frame times (with
+   displaytimes). At the end the switches taken away and gpud again: the
+   UVD as the firmware left it. Its own lines "uvd: ..." *)
+let uvd () =
+  let out = "/tmp/round-uvd.txt" in
+  let run ?(secs = 30.) what line =
+    let code = sh_run_for secs (line ^ " > " ^ out ^ " 2>&1") in
+    let said = try In_channel.with_open_bin out In_channel.input_all with _ -> "" in
+    List.iter (fun l -> if String.trim l <> "" then log "uvd: %s%s" what (String.trim l))
+      (String.split_on_char '\n' said);
+    (try Sys.remove out with Sys_error _ -> ());
+    if code = -2 then log "uvd: %snot done in %.0f s, ended" what secs;
+    code in
+  let clips = [ "high"; "main"; "base"; "cqm" ] in
+  let clip c = "/home/user/uvd/" ^ c ^ ".mp4" in
+  let mediatool = if Sys.word_size = 64 then "/home/user/uvd/mediatool" else "/home/user/uvd/mediatool-i386" in
+  let sw n = "/etc/drivers/" ^ n in
+  let clk = try Some (In_channel.with_open_bin (sw "uvdclk") In_channel.input_all) with Sys_error _ -> None in
+  let set n v = match v with
+    | None -> (try Sys.remove (sw n) with Sys_error _ -> ())
+    | Some text -> Out_channel.with_open_bin (sw n) (fun oc -> output_string oc text) in
+  let variants =
+    [ ("the firmware's clocks", None) ]
+    @ (match clk with Some t -> [ ("uvdclk " ^ String.trim t, clk) ] | None -> []) in
+  let played = ref false in
+  List.iter (fun (name, c) ->
+      set "uvd" (Some "");
+      set "uvdclk" c;
+      let from = Mynos.log_position () in
+      ignore (gpud_again ("uvd, " ^ name));
+      let up = List.exists (fun l -> contains l "module uvd: up") (log_lines_from from "module uvd") in
+      if not up then log "uvd: [%s] the module not up: its steps in gpud.txt" name
+      else begin
+        if exists mediatool then
+          List.iter (fun c ->
+              if exists (clip c) then
+                ignore (run (c ^ ": ") ~secs:120. ("MEDIATOOL_CHECK=1 " ^ mediatool ^ " " ^ clip c)))
+            clips
+        else log "uvd: no %s on the stick: no comparison with openh264" mediatool;
+        let o = "/home/user/orpheus.byte" and v = clip "play" in
+        if not !played && exists o && exists v then begin
+          played := true;
+          log "uvd: [%s] play.mp4 in Orpheus, through mediad and the UVD" name;
+          let from = Mynos.log_position () in
+          let p = Mynos.spawn "ocamlrun" [| "ocamlrun"; o; v |] in
+          let t0 = Mynos.uptime () in
+          let ended () = List.exists (fun l -> contains l "(ended)") (log_lines_from from "pictures shown") in
+          while not (ended ()) && Mynos.uptime () -. t0 < 45. do Mynos.sleep 1. done;
+          (try Mynos.kill p with _ -> ());
+          ignore (Mynos.wait p);
+          Mynos.sleep 2.;
+          List.iter (fun l -> log "uvd: play: %s" (String.trim l))
+            (List.filter (fun l -> contains l "mediad: " || contains l "decode/1 (" || contains l "uvd: session"
+                                   || contains l "displayd: times")
+               (log_lines_from from ""))
+        end
+      end) variants;
+  set "uvd" None;
+  set "uvdclk" clk;
+  ignore (gpud_again "uvd, taken away")
+
 let () =
   log "started (hwround, mynos-eblt)";
   (try Sys.mkdir "/etc/drivers" 0o755 with Sys_error _ -> ());       (* (the switches' place) *)
@@ -1028,6 +1265,10 @@ let () =
   step "the disk's hwinfo" disk_hwinfo;
   step "viewer.byte" viewer_test;
   step "the disks (imager devices)" disks;
+  (* (ahcid's start-up line has the serial, but log.txt keeps its last
+     64 KB only: round 27b lost it on the TravelMate) *)
+  step "ahci0's serial" (fun () -> match ahci_serial () with
+      | Some v -> log "ahci0: serial %s (for /etc/drivers/ahciwrite)" v | None -> ());
   (* then gui's session, Ariadne installed while it opens *)
   ignore (sh_spawn "gui");
   step "athd: athlegacy" athd_legacy;
@@ -1048,10 +1289,9 @@ let () =
   (* the media session's: displayd's frame times again in a second
      session with a switch file (read at a session's start), then a
      session without it: /etc/drivers/dmaback (displayd's back buffer in
-     DMA memory: the ASUS's drag 5x faster with it, round 15), and the
-     Radeon's DMA engine (/etc/drivers/radeondma: parked after round 15,
-     the engine never fetched and the display's updates stayed stuck;
-     only with /home/user/roundradeondma) *)
+     DMA memory: the ASUS's drag 5x faster with it, round 15); the
+     Radeon's engines are gpud's step's (mynos-rawl.1: round 15's DMA
+     engine, which never fetched, is its first rung) *)
   let again_with sw =
     log "%s: on, a second session" sw;
     Out_channel.with_open_bin ("/etc/drivers/" ^ sw) (fun _ -> ());
@@ -1073,9 +1313,16 @@ let () =
   if (exists "/etc/drivers/displaytimes" || exists "/home/user/displaytimes") then begin
     (* (the back buffer's memory: noise, the QEMU checks of 2026-12-23;
        only with /home/user/roundbacks) *)
-    if exists "/home/user/roundbacks" then again_with "dmaback";
-    if radeon && exists "/home/user/roundradeondma" then again_with "radeondma"
+    if exists "/home/user/roundbacks" then again_with "dmaback"
   end;
+  (* (the Radeon's DMA engine is gpud's now, its step this one, where gpud
+     runs: it ends at once without a GPU it drives; mynos-rawl.1) *)
+  let gpud_here = try List.exists (fun p -> p.Mynos.name = "gpud") (Mynos.processes ()) with _ -> false in
+  let intel = gpud_here && gpud_intel () in
+  if intel then step "gpud's engines (Intel)" gpud_intel_round
+  else if gpud_here then step "gpud's engines" gpud_round
+  else if radeon then log "gpud: not running on this Radeon: its step left out";
+  if gpud_here && not intel then step "the UVD" uvd;
   step "the dark" (fun () -> dark (); describe "after the dark");
   let gemini = try let name, _, _ = Display.backend ~display:(disp ()) () in contains name "Gemini"
     with _ -> false in

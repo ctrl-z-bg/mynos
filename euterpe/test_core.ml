@@ -304,6 +304,25 @@ let () =
   check "pan: balance" (near out.(0) 0.25 && near out.(1) 0.5);
   Mix.render (toggle_mute p t1) read 0 1 out;
   check "mute" (near out.(0) 0.);
+  (* a stereo track split: its clips' channel (mynos-dchy.52) *)
+  let only ch p = map_track p t2 (fun t -> { t with clips = List.map (fun c -> { c with chan = ch }) t.clips }) in
+  let alone = toggle_mute p t1 in
+  Mix.render (only 1 alone) read 5 1 out;
+  check "split: the left alone, in the middle" (near out.(0) 0.25 && near out.(1) 0.25);
+  Mix.render (only 2 alone) read 5 1 out;
+  check "split: the right alone, in the middle" (near out.(0) (-0.25) && near out.(1) (-0.25));
+  (match Project.of_string (Project.to_string (only 2 p) []) with
+   | (r, _, _) -> check "split: the channel kept in the project"
+                    (match find_track r t2 with Some t -> List.for_all (fun c -> c.chan = 2) t.clips && t.clips <> [] | None -> false));
+  (* tracks moved and duplicated (mynos-dchy.51, .52) *)
+  let order p = List.map (fun t -> t.tid) p.tracks in
+  check "move: the first last" (order (move_track p t1 5) = [ t2; t1 ]);
+  check "move: back first" (order (move_track (move_track p t1 5) t1 0) = [ t1; t2 ]);
+  (match duplicate_track p t2 with
+   | q, Some d ->
+     let cids t = match find_track q t with Some t -> List.map (fun c -> c.cid) t.clips | None -> [] in
+     check "duplicate: under it, clips of its own" (order q = [ t1; t2; d ] && cids d <> [] && cids d <> cids t2)
+   | _ -> check "duplicate" false);
   Mix.render (toggle_solo p t2) read 5 1 out;
   check "solo" (near out.(0) 0.25 && near out.(1) (-0.25));
   Mix.render (set_volume p t1 0.5) read 0 1 out;
