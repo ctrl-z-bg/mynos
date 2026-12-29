@@ -204,6 +204,7 @@ make -C services/board
 make -C llm
 make -C agent
 make -C services/display
+make -C services/gpud
 make -C services/sound
 make -C services/image
 make -C services/media

@@ -77,6 +77,11 @@ start logd.byte
 await disk
 driver netd
 driver displayd
+# a GPU's engines (gpud: a Radeon Palm's DMA engine, command processor and
+# 3D engine, each behind its switch in /etc/drivers; displayd its client
+# for copies and video, gpu/1; doc/decisions/gpu.md, mynos-rawl.1): with
+# no switch, the GPU only found and logged; without one it ends at once
+driver gpud
 driver soundd
 start imaged
 provide js jsd

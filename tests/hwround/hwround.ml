@@ -21,6 +21,9 @@
      taken away after;
    - what the display says it shows (displayinfo's: the backend, each
      window and layer) at each stage;
+   - where the display is a Radeon Palm's: gpud's engines rung by rung
+     (each switch, its self-tests), then displayd's copies and video by
+     the GPU, their frame times (mynos-rawl.1);
    - the network's speed: a 9.5 MB file fetched twice, timed; with athd,
      its refinements one by one; with brcmsd, its variants, each joining;
    - vncd, and sshd (nettools) for the keys the stick has (a way in).
@@ -717,6 +720,85 @@ let brcms_each () =
    programs); two fetches at once, whose sum says whether one
    connection's window held it (more than one alone) or not (the
    processor, the radio). No address logged *)
+(* gpud's engines on a Radeon Palm (mynos-rawl.1, doc/decisions/gpu.md):
+   only where displayd's backend is the Radeon's (mynos-6hp8). Each rung
+   of gpud's switches in turn, gpud asked to read them again (gpud again:
+   all given back, then up with them): the DMA engine, the CP, the 3D
+   engine's copies, its converter; each logs its probe, its self-tests
+   (a pattern written, copied, read back and compared) and its speed,
+   gpud's lines ("gpud: ...") copied into round.txt. Then displayd's use,
+   a session each, with the highest rung that came up: its copies into the
+   screen (gpuscreen), then the video converted by the GPU too (gpuvideo):
+   displayd's frame times with them (the round's own, without, measured
+   before), mediad's figures for the whole video; at the end the switches
+   taken away and the GPU given back (gpud again), the session as before *)
+let gpud_rungs = [ "the DMA engine", [ "gpudma" ];
+                   "the CP", [ "gpudma"; "gpucp" ];
+                   "the 3D engine's copies", [ "gpudma"; "gpucp"; "gpu3d" ];
+                   "the converter", [ "gpudma"; "gpucp"; "gpu3d"; "gpuyuv" ] ]
+let gpud_switches = [ "gpudma"; "gpucp"; "gpu3d"; "gpuyuv"; "gpuscreen"; "gpuvideo" ]
+let set_gpud on =
+  List.iter (fun s ->
+      let f = "/etc/drivers/" ^ s in
+      if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
+      else (try Sys.remove f with Sys_error _ -> ())) gpud_switches
+
+(* gpud again, its status and its new lines in the kernel's log *)
+let gpud_again what =
+  let from = Mynos.log_position () in
+  let out = "/tmp/round-gpud.txt" in
+  let code = sh_run_for 90. ("gpud again > " ^ out ^ " 2>&1") in
+  let said = try String.trim (In_channel.with_open_bin out In_channel.input_all) with _ -> "" in
+  (try Sys.remove out with Sys_error _ -> ());
+  List.iter (fun l -> log "gpud [%s]: %s" what (String.trim l)) (log_lines_from from "gpud: ");
+  log "gpud [%s]: again: %s (%d)" what (String.concat " / " (String.split_on_char '\n' said)) code;
+  said
+
+let gpud_round () =
+  if not (exists "/sbin/gpud") then log "gpud: not on this system: left out"
+  else begin
+    let best = ref [] in
+    List.iter (fun (what, on) ->
+        log "gpud: %s (%s)" what (String.concat ", " on);
+        set_gpud on;
+        let s = gpud_again what in
+        (* (the rung up: its line in gpud's status) *)
+        let up = match on with
+          | [ _ ] -> contains s "DMA engine: up"
+          | [ _; _ ] -> contains s "CP: up"
+          | [ _; _; _ ] -> contains s "3D engine: up"
+          | _ -> contains s "the converter" in
+        log "gpud: %s: %s" what (if up then "up" else "not up");
+        if up then best := on)
+      gpud_rungs;
+    let session_with what extra f =
+      log "gpud: displayd's %s, a session" what;
+      set_gpud (!best @ extra);
+      close_viewer ();
+      (try Display.call (disp ()) Display.Stop with _ -> ());
+      Mynos.sleep 3.;
+      ignore (gpud_again what);
+      ignore (sh_spawn "gui");
+      step ("the session, " ^ what) (fun () -> ignore (session ()); describe what);
+      step ("displayd's frame times, " ^ what) (fun () -> display_times ~label:what ());
+      f () in
+    if !best = [] then log "gpud: no engine up: displayd's use left out"
+    else begin
+      session_with "gpuscreen" [ "gpuscreen" ] (fun () -> ());
+      if List.mem "gpuyuv" !best then
+        session_with "gpuvideo" [ "gpuscreen"; "gpuvideo" ] (fun () ->
+            step "the whole video, gpuvideo" video_whole)
+    end;
+    log "gpud: the switches taken away, the GPU given back, the session again";
+    set_gpud [];
+    close_viewer ();
+    (try Display.call (disp ()) Display.Stop with _ -> ());
+    Mynos.sleep 3.;
+    ignore (gpud_again "none");
+    ignore (sh_spawn "gui");
+    step "the session, after gpud" (fun () -> ignore (session ()); describe "after gpud")
+  end
+
 let kill_tree pid =
   let rec tree p =
     List.iter (fun q -> if q.Mynos.parent = p then tree q.Mynos.p_pid)
@@ -894,10 +976,9 @@ let () =
   (* the media session's: displayd's frame times again in a second
      session with a switch file (read at a session's start), then a
      session without it: /etc/drivers/dmaback (displayd's back buffer in
-     DMA memory: the ASUS's drag 5x faster with it, round 15), and the
-     Radeon's DMA engine (/etc/drivers/radeondma: parked after round 15,
-     the engine never fetched and the display's updates stayed stuck;
-     only with /home/user/roundradeondma) *)
+     DMA memory: the ASUS's drag 5x faster with it, round 15); the
+     Radeon's engines are gpud's step's (mynos-rawl.1: round 15's DMA
+     engine, which never fetched, is its first rung) *)
   let again_with sw =
     log "%s: on, a second session" sw;
     Out_channel.with_open_bin ("/etc/drivers/" ^ sw) (fun _ -> ());
@@ -919,9 +1000,10 @@ let () =
   if (exists "/etc/drivers/displaytimes" || exists "/home/user/displaytimes") then begin
     (* (the back buffer's memory: noise, the QEMU checks of 2026-12-23;
        only with /home/user/roundbacks) *)
-    if exists "/home/user/roundbacks" then again_with "dmaback";
-    if radeon && exists "/home/user/roundradeondma" then again_with "radeondma"
+    if exists "/home/user/roundbacks" then again_with "dmaback"
   end;
+  (* (the Radeon's DMA engine is gpud's now, its step this one: mynos-rawl.1) *)
+  if radeon then step "gpud's engines" gpud_round;
   step "the dark" (fun () -> dark (); describe "after the dark");
   let gemini = try let name, _, _ = Display.backend ~display:(disp ()) () in contains name "Gemini"
     with _ -> false in

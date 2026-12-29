@@ -61,6 +61,9 @@ void rc_wreg(unsigned int reg, unsigned int v);
 void rc_wreg_hot(unsigned int reg, unsigned int v);
 /* a register given back now as it was before gpud's first write */
 void rc_wreg_restore(unsigned int reg);
+/* a register written and never given back: a trigger (a flush, a
+   request), a data port or a FIFO (microcode streamed into an engine) */
+void rc_wreg_pulse(unsigned int reg, unsigned int v);
 
 /* around a sequence of registers the core touches too (SRBM_SOFT_RESET,
    clocks, the memory controller's): no other thread's in between */
