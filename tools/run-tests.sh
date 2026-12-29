@@ -4690,7 +4690,7 @@ if [ -f system/ramdisk.dsk ]; then
     expect "pictures the same as openh264's"
     expect "mediad: vdectest failed (vdectest: a failure, as asked (--fail-after)): H.264 in software from here, the packets since the key frame again"
     expect "mediad: vdectest failed (vdectest: no answer in 2000 ms): H.264 in software from here, the packets since the key frame again"
-    n=$(grep -acF "video: h264 160x120: red@0ms green@250ms blue@500ms white@750ms" "$log")
+    n=$(grep -acF "video: h264 160x120: red@0ms green@250ms blue@500ms white@750ms" "$log" || true)
     if [ "$n" -ge 4 ]; then echo "ok    the H.264 video's colours at their times through decode/1, its failures too ($n times)"
     else bad "the H.264 video's colours at their times through decode/1, its failures too ($n times of 4)"; fi
     grep -aE '^check: ' "$log" | tr -d '\r' | sed 's/^/note  /'
