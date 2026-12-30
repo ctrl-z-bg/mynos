@@ -3986,6 +3986,14 @@ static void * ts_flooder(void * a)
   return NULL;
 }
 
+/* one every 2 ms or so, till ts_flood_stop (mynos-m3mx.11) */
+static void * ts_pacer(void * a)
+{
+  (void)a;
+  while (!ts_flood_stop) { pthread_kill(ts_target, SIGUSR1); usleep(2000); }
+  return NULL;
+}
+
 /* the stream written in pieces of 1 to 100 bytes while the reader is
    flooded: 1 if every byte came, in order, within 60 s */
 static int ts_stream(void)
@@ -4559,6 +4567,40 @@ static void thread_signals(void)
   ts_done = 1;
   pthread_join(ts_target, NULL);
   check("  fork in a handler: the child's status, the thread goes on", ts_forked == 7 && i);
+
+  /* another thread's handlers end no wait here (mynos-m3mx.11): signals
+     sent to a computing thread, its handlers run there, while this thread
+     sleeps, polls and sleeps again; on Linux none of these is cut short */
+  {
+    pthread_t snd;
+    struct pollfd p;
+    struct timespec t = { 0, 200000000 };
+    int pf[2], u, pl, ns;
+    long t0, t1, t2, t3;
+    ts_phase = 1; ts_hits = ts_on_target = 0; ts_flood_stop = 0;
+    ts_start(ts_count, NULL);
+    pthread_create(&snd, NULL, ts_pacer, NULL);
+    i = pipe(pf);
+    p.fd = pf[0]; p.events = POLLIN;
+    t0 = ms_now();
+    u = usleep(400000);
+    t1 = ms_now();
+    pl = poll(&p, 1, 300);
+    t2 = ms_now();
+    ns = nanosleep(&t, NULL);
+    t3 = ms_now();
+    ts_flood_stop = 1;
+    pthread_join(snd, NULL);
+    ts_done = 1;
+    pthread_join(ts_target, NULL);
+    if (i == 0) { close(pf[0]); close(pf[1]); }
+    if (!(u == 0 && pl == 0 && ns == 0 && ts_on_target > 10))
+      fprintf(stderr, "posix: (others' handlers: usleep %d in %ld ms, poll %d in %ld ms, nanosleep %d in %ld ms, %d run there)\n",
+              u, t1 - t0, pl, t2 - t1, ns, t3 - t2, (int)ts_on_target);
+    check("  another thread's handlers cut no usleep, poll, nanosleep here",
+          i == 0 && u == 0 && t1 - t0 >= 390 && pl == 0 && t2 - t1 >= 290 && ns == 0 && t3 - t2 >= 190 &&
+          ts_on_target > 10);
+  }
 
   /* one while another's handler runs, on the same thread */
   {

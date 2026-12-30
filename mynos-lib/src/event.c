@@ -508,7 +508,7 @@ int epoll_ctl(int ep, int op, int fd, struct epoll_event * ev)
 /* (EPOLLIN... are POLLIN... by value) */
 #define EVENTS (EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDNORM | EPOLLWRNORM | EPOLLRDHUP)
 
-/* (run: __mynos_signals_run when the wait began: a handler that runs between
+/* (run: __mynos_runs() when the wait began: a handler that runs between
    two of its polls ends it too; *heap, *room: the array past EPOLL_STACK,
    the caller's to free) */
 static int epoll_since_in(int ep, struct epoll_event * out, int max, int timeout, unsigned int run,
@@ -588,7 +588,7 @@ static int epoll_since(int ep, struct epoll_event * out, int max, int timeout, u
 int epoll_pwait(int ep, struct epoll_event * out, int max, int timeout, const sigset_t * mask)
 {
   sigset_t old;
-  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  unsigned int run = __mynos_runs();
   int r;
   if (mask && __mynos_mask_set) __mynos_mask_set(mask, &old);
   r = epoll_since(ep, out, max, timeout, run);
@@ -598,7 +598,7 @@ int epoll_pwait(int ep, struct epoll_event * out, int max, int timeout, const si
 
 int epoll_wait(int ep, struct epoll_event * out, int max, int timeout)
 {
-  return epoll_since(ep, out, max, timeout, __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE));
+  return epoll_since(ep, out, max, timeout, __mynos_runs());
 }
 
 int eventfd_read(int fd, eventfd_t * v)

@@ -267,7 +267,10 @@ static void act_in(int sig, int pid, int how, union sigval v, ucontext_t * given
   }
   pthread_mutex_lock(&lock);
   if (!(a.sa_flags & SA_RESTART)) __atomic_fetch_add(&cutting, 1, __ATOMIC_RELEASE);
-  __atomic_fetch_add(&__mynos_signals_run, 1, __ATOMIC_RELEASE);
+  /* (one sent to this thread ran on it: its own waits end, not the
+     others' threads', as on Linux: mynos-m3mx.11) */
+  if (to_thread) __mynos_own_runs++;
+  else __atomic_fetch_add(&__mynos_signals_run, 1, __ATOMIC_RELEASE);
   pthread_cond_broadcast(&changed);
   pthread_mutex_unlock(&lock);
   if (__mynos_event_ops) __mynos_events_moved();        /* (poll's wait) */
@@ -780,7 +783,7 @@ static int wait_run(unsigned int run)
 {
   __mynos_wait_begin(1);
   pthread_mutex_lock(&lock);
-  while (__mynos_signals_run == run && !__mynos_thread_due()) {   /* (one for this thread: run at the unlock) */
+  while (__mynos_runs() == run && !__mynos_thread_due()) {   /* (one for this thread: run at the unlock) */
     if (offer.sig && waiting && gettid() == getpid()) {
       pthread_mutex_unlock(&lock);
       __mynos_wait_look();
@@ -814,13 +817,13 @@ pid_t waitpid(pid_t pid, int * st, int options)
     pid_t r;
     pthread_mutex_lock(&lock);
     seen = children;
-    run = __mynos_signals_run;
+    run = __mynos_runs();
     cut = cutting;
     pthread_mutex_unlock(&lock);
     if ((r = (pid_t)syscall(SYS_wait4, (long)pid, st, (long)(options | WNOHANG), NULL)) != 0) return r;
     __mynos_wait_begin(1);
     pthread_mutex_lock(&lock);
-    while (children == seen && __mynos_signals_run == run && !__mynos_thread_due()) {
+    while (children == seen && __mynos_runs() == run && !__mynos_thread_due()) {
       if (offer.sig && waiting) {
         pthread_mutex_unlock(&lock);
         __mynos_wait_look();
@@ -847,14 +850,14 @@ int __mynos_handlers_here(void) { return handlers && gettid() == getpid(); }
 
 int pause(void)
 {
-  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  unsigned int run = __mynos_runs();
   start();
   return wait_run(run);
 }
 
 int sigsuspend(const sigset_t * set)
 {
-  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  unsigned int run = __mynos_runs();
   sigset_t old;
   start();
   pthread_sigmask(SIG_SETMASK, set, &old);
@@ -941,7 +944,7 @@ int sigwait(const sigset_t * restrict set, int * restrict sig)
 /* nanosleep, which a handler ends (sleep and usleep are over it) */
 int nanosleep(const struct timespec * t, struct timespec * left)
 {
-  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  unsigned int run = __mynos_runs();
   struct timespec now, end;
   if (!__mynos_signals_on) return clock_nanosleep(CLOCK_REALTIME, 0, t, left) ? -1 : 0;
   if (t->tv_nsec < 0 || t->tv_nsec >= 1000000000 || t->tv_sec < 0) { errno = EINVAL; return -1; }
@@ -955,7 +958,7 @@ int nanosleep(const struct timespec * t, struct timespec * left)
     clock_gettime(CLOCK_MONOTONIC, &now);
     ns = (end.tv_sec - now.tv_sec) * 1000000000LL + end.tv_nsec - now.tv_nsec;
     if (ns <= 0) { __mynos_wait_end(); return 0; }
-    if (__atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) != run) {
+    if (__mynos_runs() != run) {
       if (left) { left->tv_sec = ns / 1000000000; left->tv_nsec = ns % 1000000000; }
       __mynos_wait_end();
       errno = EINTR;
@@ -964,7 +967,7 @@ int nanosleep(const struct timespec * t, struct timespec * left)
     if (ns > 30000000) {                /* an offer, a handler run, wake it */
       struct timespec soon = in_ms(ns > 1020000000 ? 1000 : (int)(ns / 1000000) - 20);
       pthread_mutex_lock(&lock);
-      if (!(offer.sig && waiting) && __mynos_signals_run == run && !__mynos_thread_due())
+      if (!(offer.sig && waiting) && __mynos_runs() == run && !__mynos_thread_due())
         pthread_cond_timedwait(&changed, &lock, &soon);
       pthread_mutex_unlock(&lock);
     } else mynos_sleep(ns > 20000000 ? 20000 : (int)((ns + 999) / 1000));

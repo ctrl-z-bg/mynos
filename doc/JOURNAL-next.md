@@ -7402,3 +7402,28 @@ in 12 minutes; 28 files with failures and two that never ended.
 - Lanes a and b on an emulated A76, a on an A72, j: passed, but b's spawn,
   still going at its limit of 400 s; by itself 400 s, 388 without the second
   TLBI.
+
+## 2026-12-30 — A thread flooded with signals (mynos-m3mx.11)
+
+- **Measured first:** `tests/smp/sigflood` (new), the kernel's counters
+  per processor. One sender alone got 0 to 24 handlers in 2 s: an IPI to
+  the target at each send (137,000 in 2 s), each waiting for the big lock,
+  so the target ran almost nothing of its own. The bead's guess (the big
+  lock taken by three senders) was not it.
+- **Kernel (fault.c):** a signal already pending for a thread is not
+  kicked or woken again, as Linux's, unless the thread holds a record: it
+  may have jumped out of that handler and compute, and only processor 0 has
+  a timer. Without that exception sends were 12 times cheaper (one sender
+  150 to 320 handlers in 2 s), but thsig's workers waited seconds; with it a
+  flood gains little (14 to 33). Flooded threads still get few: left, the
+  owner's word (doc/decisions/signals.md, "A flood, measured").
+- **The suite, read with care:** two runs failed 119 and 43 checks while
+  another session's suite loaded aleforce2; next's own commit, run at a
+  quiet moment, failed 10. Lane l alone (next, kernel only, libmynos only,
+  both, the commit): all passed. thsig beside three flooding machines
+  stalled over 2 s with next's kernel too. The failures were the host's.
+- **libmynos, a bug it showed:** a handler of a signal sent to one thread
+  ended every other thread's usleep, poll, nanosleep, select and epoll with
+  EINTR (one process-wide count). Now each thread counts its own. tests/posix
+  "another thread's handlers cut no usleep, poll, nanosleep here": the old
+  libmynos failed it 4 times in 4, a 400 ms usleep cut after 3 ms.

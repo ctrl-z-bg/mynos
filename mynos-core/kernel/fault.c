@@ -99,8 +99,21 @@ long fault_signal_thread(pid_t pid, pid_t tid, int sig)
   if (sig < 1 || sig >= NSIGNALS) return -22;                      /* EINVAL */
 #ifdef ARCH_FAULT_DIVERT
   if (p->sigByThread && p->faultEntry && sig != SIGKILL && sig != SIGSTOP) {
-    t->sigDivert |= 1u << sig;
-    t->sigDivertFrom = CURRPID;
+    /* already there, not handed yet: one of each kind waits (POSIX), the
+       first sender's, as Linux's. With no record in hand the thread has not
+       been back to its program since that one came (fault_divert would
+       have handed it), and was kicked or woken then: nothing more. Kicked
+       again at each send, a thread flooded by others went in and out of
+       the kernel for their IPIs and ran no handler at all (mynos-m3mx.11).
+       In a record it may have jumped out of it since (siglongjmp) and
+       compute without a call: kicked again, so that its next way back
+       looks (without, thsig's workers waited seconds for their handlers) */
+    if (t->sigDivert & (1u << sig)) {
+      if (!t->sigRecordAt) return 0;
+    } else {
+      t->sigDivert |= 1u << sig;
+      t->sigDivertFrom = CURRPID;
+    }
     /* waiting on a futex: woken (-EINTR); in a receive that a signal may
        end (MYNOS_IPC_INTR): woken, the request abandoned (ipc.c); running
        elsewhere: made to go in and out; waiting for a service's answer

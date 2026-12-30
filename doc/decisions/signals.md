@@ -613,6 +613,45 @@ the mask, and blocks the signal as it builds the frame.
   each send, made it none at all, not understood, reverted: mynos-m3mx.11.
   thsig's senders, in bursts, get 360,000 handled in 15 s.
 
+### A flood, measured (2026-12-30, mynos-m3mx.11)
+
+`tests/smp/sigflood` floods one computing thread and prints, for each
+processor, its ways into the kernel, its waits for the big lock and its
+IPIs.
+- **Even one sender got 0 to 24 handlers in 2 s.** Each send kicked the
+  target's processor, about 137,000 IPIs in 2 s, each waiting for the big
+  lock. The thread went in and out of the kernel and ran almost none of its
+  own code: a livelock, not the lock taken from it.
+- **The kernel: a signal already pending is not sent again** (fault.c).
+  One of each kind waits, the first sender's, as Linux's `legacy_queue`
+  has it; the first send already kicked or woke the thread, and the futex's
+  and the receive's own looks find it pending. But not while the thread
+  holds a record: it may have jumped out of that handler (siglongjmp) and
+  compute without a call, and on x86-64 only processor 0 has a timer, so
+  nothing else brings it back into the kernel. That one is kicked again, as
+  before. A first version without that kick made sends 12 times cheaper and
+  got one sender 150 to 320 handlers in 2 s, and could leave such a thread
+  without its signal. As kept, a flood mostly finds the thread holding a
+  record (each one libmynos holds, blocked in the handler): one sender 14 to
+  33 handlers in 2 s (the host at load 21; 2 to 24 before, at load 3).
+- **libmynos: another thread's handlers ended this thread's waits.**
+  `act_in` counted every handler in `__mynos_signals_run`, which poll,
+  select, epoll, nanosleep, pause and the console's read compare to end
+  with EINTR. A signal sent to one thread, run there, cut every other
+  thread's wait short (Wine: each `SuspendThread`). Now a handler of one
+  sent to a thread counts in that thread's own count, and a wait looks at
+  the process's plus its own (fdhooks.h, `__mynos_runs`). tests/posix: a
+  thread's usleep, poll and nanosleep while another is sent signals every
+  2 ms (the old libmynos cut a 400 ms usleep after 3 ms).
+- **Left as it is: three senders flat out still get few.** The kernel's
+  pending bit goes when it hands the record; libmynos holds the signal (the
+  thread is in that signal's handler, which blocks it), so the next send is
+  new to the kernel and kicks again. Linux's kernel knows the mask. Telling
+  the kernel what libmynos holds would take a set kept right on every path
+  (a handler's start, sigwait, SIG_IGN, exec), and one left set would lose
+  that thread's signal for good: not worth it for a flood no program sends
+  (the owner, the same day).
+
 ## A thread waiting for a service (2026-12-28, mynos-m3mx.13)
 
 **Why.** mynos-m3mx.9 left a thread that waits for a service's answer (a
