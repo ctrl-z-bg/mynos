@@ -882,12 +882,29 @@ let asm_data_to_ram suffix lines =
   let n = Array.length lines in
   (* the runs: a local label alone on its line, then db / dw / ds of numbers *)
   let num w = int_of_string_opt (tr w) in
+  (* (a line's items: commas outside quotes; a string its characters) *)
+  let items t =
+    let out = ref [] and cur = Buffer.create 16 and q = ref false in
+    String.iter (fun ch ->
+        if ch = '"' then (q := not !q; Buffer.add_char cur ch)
+        else if ch = ',' && not !q then (out := tr (Buffer.contents cur) :: !out; Buffer.clear cur)
+        else Buffer.add_char cur ch) t;
+    List.rev (tr (Buffer.contents cur) :: !out) in
   let data_bytes ln =
-    let c = code ln in
+    let c = (* a string's semicolon is not a comment *)
+      let t = tr ln in
+      let q = ref false and k = ref (-1) in
+      String.iteri (fun i ch -> if !k < 0 then (if ch = '"' then q := not !q else if ch = ';' && not !q then k := i)) t;
+      tr (if !k >= 0 then String.sub t 0 !k else t) in
     let words k = List.map tr (String.split_on_char ',' (String.sub c k (String.length c - k))) in
     if String.starts_with ~prefix:"db " c then
-      let ws = words 3 in
-      if List.for_all (fun w -> num w <> None) ws then Some (List.map (fun w -> Option.get (num w) land 0xFF) ws) else None
+      let ws = items (String.sub c 3 (String.length c - 3)) in
+      let one w =
+        let n = String.length w in
+        if n >= 2 && w.[0] = '"' && w.[n - 1] = '"' then Some (List.init (n - 2) (fun i -> Char.code w.[i + 1]))
+        else Option.map (fun v -> [ v land 0xFF ]) (num w) in
+      let bs = List.map one ws in
+      if List.for_all Option.is_some bs then Some (List.concat_map Option.get bs) else None
     else if String.starts_with ~prefix:"dw " c then
       let ws = words 3 in
       if List.for_all (fun w -> num w <> None) ws then
@@ -918,7 +935,14 @@ let asm_data_to_ram suffix lines =
   let written lab =
     has ("ld (" ^ lab ^ ")") || has ("ld (" ^ lab ^ "+") || has ("ld (" ^ lab ^ " +")
     || (ptr_writes && List.exists (fun r -> has (Printf.sprintf "ld %s,%s" r lab)) [ "hl"; "de"; "bc"; "ix"; "iy" ]) in
-  let moved = List.filter (fun (lab, _, _, _) -> written lab) !runs in
+  (* (runs one after another, nothing between: moved together, in their
+     order, if one of them is written: a text read on from its first) *)
+  let runs = List.rev !runs in
+  let groups = List.fold_left (fun acc ((_, a, _, _) as r) ->
+      match acc with
+      | ((_, _, b, _) :: _ as g) :: rest when b = a -> (r :: g) :: rest
+      | _ -> [ r ] :: acc) [] runs |> List.rev_map List.rev in
+  let moved = List.concat (List.filter (List.exists (fun (lab, _, _, _) -> written lab)) groups) in
   if moved = [] then Array.to_list lines
   else begin
     let rename = List.map (fun (lab, _, _, bytes) ->
@@ -1997,6 +2021,7 @@ let build (g : game) =
       init_bytes := List.rev_append bytes !init_bytes) (List.rev !init_items);
   let zero_start = !addr in
   List.iter (fun (l, sz) -> Printf.bprintf equs "%s equ 0x%04X\n" l !addr; addr := !addr + sz) (List.rev !zero_items);
+  let zero_end = !addr in
   (* the frames (SPEC §A6): a procedure's starts after its callers' ends,
      so procedures never active together share the RAM; the interrupt's
      world after the main world's whole *)
@@ -2024,11 +2049,16 @@ let build (g : game) =
   addr := frames_end;
   let ram_end = !addr in
   let stack = if zx () then 0x5C00 else 0xF380 in
+  (* (the RAM full: its largest parts named, as the ROM's) *)
+  let largest () =
+    let parts = List.map (fun (l, sz, _) -> l, sz) !init_items @ !zero_items @ [ "(the procedures' frames)", ram_end - zero_end ] in
+    let parts = List.sort (fun (_, a) (_, b) -> Stdlib.compare b a) parts in
+    String.concat ", " (List.map (fun (l, sz) -> Printf.sprintf "%s %d" l sz) (List.filteri (fun i _ -> i < 10) parts)) in
   if zx () then begin
     if ram_end > 0x7700 then fail "the RAM is full: %d bytes from 0x5C00, 0x7700 at most (the glyph pages')" (ram_end - 0x5C00)
   end else
-  if !cells && ram_end > 0xE900 then fail "the RAM is full: %d bytes from 0x%04X, 0xE900 at most (the cells' glyph pages, msxcell.asm)" (ram_end - ram_base) ram_base
-  else if ram_end > stack - 256 then fail "the RAM is full: %d bytes from 0x%04X, the stack needs 0x%04X" (ram_end - ram_base) ram_base (stack - 256);
+  if !cells && ram_end > 0xE900 then fail "the RAM is full: %d bytes from 0x%04X, 0xE900 at most (the cells' glyph pages, msxcell.asm); the largest: %s" (ram_end - ram_base) ram_base (largest ())
+  else if ram_end > stack - 256 then fail "the RAM is full: %d bytes from 0x%04X, the stack needs 0x%04X; the largest: %s" (ram_end - ram_base) ram_base (stack - 256) (largest ());
   let init_bytes = List.rev !init_bytes in
   (* the assembly *)
   let out = Buffer.create 65536 in

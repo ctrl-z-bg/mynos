@@ -6,8 +6,10 @@
 ; r * 256 + c * 8, its colours 0x2000 further, the same byte 8 times.
 ;
 ; The same memory as the Spectrum's, so that a game's assembly reads and
-; writes it alike: zx_map and zx_amap, what each cell shows (its character
-; or tile, its attribute: the Spectrum's, FLASH BRIGHT PAPER INK); the glyph
+; writes it alike: zx_amap, each cell's attribute (the Spectrum's, FLASH
+; BRIGHT PAPER INK; not zx_map, its character: none of a game's assembly on
+; the MSX reads it, and the RAM is short: Knossos's duel and labyrinth
+; together); the glyph
 ; pages ZX_GL (row k of code c at ZX_GL + 256 k + c: the characters 32-127,
 ; the BIOS's font or the game's, the tiles from 128) and ZX_AT (the tiles'
 ; attributes), at the top of the RAM (gen.ml keeps the program's under
@@ -24,7 +26,6 @@
 ;@ram rv_txty 1
 ;@ram rv_attr 1 7
 ;@ram rv_attr3 3 0x070707
-;@ram zx_map 768
 ;@ram zx_amap 768
 ; the cursor (column, row); the attribute text is written in, a third of
 ; the screen each (white on black: 7); what each cell shows
@@ -84,7 +85,7 @@ zc_putc:
 ;@@ zc_glyph
 ;@deps zc_vars zc_draw
 ; A = a character or a tile, HL = its cell (zc_cell's): drawn, and
-; remembered in zx_map, zx_amap
+; remembered in zx_amap
 zc_glyph:
     ld c,a
     cp 128
@@ -129,10 +130,7 @@ zc_glyph:
     ld a,d
     and 3
     ld d,a
-    ld hl,zx_map
-    add hl,de
-    ld (hl),c
-    ld de,768
+    ld hl,zx_amap
     add hl,de
     ld (hl),b
     pop hl
@@ -335,11 +333,6 @@ zc_reset_maps:
     ld de,zx_amap + 1
     ld bc,767
     ld (hl),a
-    ldir
-    ld hl,zx_map
-    ld de,zx_map + 1
-    ld bc,767
-    ld (hl),32
     ldir
     jp zc_home
 

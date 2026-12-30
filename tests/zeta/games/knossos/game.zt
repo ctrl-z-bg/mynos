@@ -4206,7 +4206,7 @@ screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
     color light_yellow on black
     # the rooms he walked into (the owner's: how much of the labyrinth he
     # saw): seen_r's bits, set as each was entered (enter_room); the time
-    # it took (the speedrunner's, the owner's): the frames, 50 a second, the
+    # it took (the speedrunner's, the owner's): the frames, hz a second, the
     # seconds 60 a minute (99 minutes at most); the numbers written into
     # their lines as digits, the lines printed at once (bank 0 full)
     asm:
@@ -4232,7 +4232,7 @@ screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
         ld de,0
         .q:
         ld a,l
-        sub 50
+        sub {hz}                ; (a second's frames: the MSX's 60)
         ld l,a
         ld a,h
         sbc a,0

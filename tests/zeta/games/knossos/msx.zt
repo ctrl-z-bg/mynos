@@ -1060,43 +1060,43 @@ when msx: proc glint(a: u8) bank 0:
 when zx: const MSX_PACE = false
 when msx:
     const MSX_PACE = true
-    const PACE_STILL = 6                    # 21 ms: 1.05 frames of the 128K (x 6/5)
-    const PACE_MOVED = 36                   # 121 ms: 6.05 frames
-    var pace_c: u8 = 0
-    var pace_t: u8 = 0
-    var pace_p: u8 = 0
-    var pace_owed: u8 = 0
-    var pace_t0: u16 = 0
+    const LP_STILL = 6                    # 21 ms: 1.05 frames of the 128K (x 6/5)
+    const LP_MOVED = 36                   # 121 ms: 6.05 frames
+    var lp_c: u8 = 0
+    var lp_t: u8 = 0
+    var lp_p: u8 = 0
+    var lp_owed: u8 = 0
+    var lp_t0: u16 = 0
     proc esc_pace() bank 0:
         asm:
             push ix
             ld ix,zi_objs + 4 * ZIO_SIZE
-            ld c,{PACE_STILL}
+            ld c,{LP_STILL}
             ld a,(ix+ZIO_COL)
-            ld hl,{&pace_c}
+            ld hl,{&lp_c}
             cp (hl)
             jr nz,.mv
             ld a,(ix+ZIO_PIC)
-            ld hl,{&pace_p}
+            ld hl,{&lp_p}
             cp (hl)
             jr nz,.mv
             ld a,(ix+ZIO_TOP)
-            ld hl,{&pace_t}
+            ld hl,{&lp_t}
             cp (hl)
             jr z,.st
             .mv:
-            ld c,{PACE_MOVED}
+            ld c,{LP_MOVED}
             .st:
             ld a,(ix+ZIO_COL)
-            ld ({&pace_c}),a
+            ld ({&lp_c}),a
             ld a,(ix+ZIO_PIC)
-            ld ({&pace_p}),a
+            ld ({&lp_p}),a
             ld a,(ix+ZIO_TOP)
-            ld ({&pace_t}),a
+            ld ({&lp_t}),a
             pop ix
-            ld a,({&pace_owed})
+            ld a,({&lp_owed})
             add a,c
-            ld ({&pace_owed}),a
+            ld ({&lp_owed}),a
             ld a,(0x002B)           ; the BIOS: bit 7, a machine at 50 Hz
             rlca
             ld b,5
@@ -1104,7 +1104,7 @@ when msx:
             inc b
             .w:
             ld hl,(sys_frame)
-            ld de,({&pace_t0})
+            ld de,({&lp_t0})
             or a
             sbc hl,de               ; the frames since the last step's wait
             ld a,h
@@ -1124,7 +1124,7 @@ when msx:
             jr nz,.m
             .z:
             ld e,a                  ; in fifths
-            ld a,({&pace_owed})
+            ld a,({&lp_owed})
             sub e
             jr c,.over
             jr z,.done
@@ -1143,7 +1143,7 @@ when msx:
             .done:
             xor a
             .set:
-            ld ({&pace_owed}),a
+            ld ({&lp_owed}),a
             ld hl,(sys_frame)
-            ld ({&pace_t0}),hl
+            ld ({&lp_t0}),hl
 
