@@ -372,6 +372,45 @@ dialog no longer in the way) and takes the keys ("Hello from MyNOS").
 published: Wine is not in `ports/pkgsrc/set`. `ports/wine` stays as phase
 0's record.
 
+## X's extensions (2026-12-30, mynos-m3mx.25)
+
+Wine's X11 driver loads an extension's library by name when configure
+found it, and goes without otherwise. Xmynos already answers four that
+Wine uses: RandR (one mode, its window's size), XInput 2 (the server's
+own), XFIXES and Render's ARGB cursors (handed to displayd as the
+window's pointer). What was missing were the client libraries, so the
+package now builds with pkgsrc's libXrandr, libXi, libXcursor and
+libXfixes, which become its dependencies too:
+- display modes and the monitor's size from RandR;
+- raw and relative pointer events (XInput 2; XInput 1 for tablets);
+- Windows' colour cursors (Xcursor);
+- clipboard owner changes (XFIXES).
+
+The Makefile stops the build if configure misses any of them, since
+configure only notes a missing one.
+
+Left out, each with its reason:
+- **XF86VidMode:** only Xorg's own server answers it, and it is Wine's
+  fallback when RandR is missing.
+- **Xinerama:** Xmynos is one screen, and the server's Xinerama is off
+  unless it is started with `+xinerama`.
+- **Xcomposite:** Wine uses it for OpenGL's child windows, which this
+  build has not.
+
+No change to Xmynos. Its RandR has only one mode, so a program asking for
+another (a game at 640x480) is refused; that would be Xmynos's work, with
+displayd's scaling.
+
+**Checked** (`PKGSRC=DIR ports/wine/check-x11.sh`, with Wine's traces
+for these extensions in notepad's log; the old package and the new one
+on the same MyNOS):
+- **Old package:** "XRandR support not compiled in".
+- **New package:** "Found XRandR 1.6", "XInput2 2.2 available", "xfixes
+  succesully initialized", and no "Xcursor failed to load"; notepad's
+  window took the keys as before, and its errors were the same four.
+
+Build 5 min 33 s, with the four libraries; the package is 23 kB larger.
+
 ## Speed: the first wineboot (2026-12-28, mynos-m3mx.26)
 
 The first `wineboot` took 113 s (console, x86-64 under KVM, 4
