@@ -7384,3 +7384,21 @@ in 12 minutes; 28 files with failures and two that never ended.
 - **probation went back at once** on that board: its limit was by the time of
   day, which the network set 16 minutes ahead (no clock on a Pi 4). By the
   time since boot now.
+
+## 2026-12-30 — A Cortex-A76's TLBI may end too early (mynos-5p8k)
+
+- **The erratum** (Arm's 4193800, CVE-2025-10263; every A76, and later cores):
+  after a TLBI to all the processors and its DSB, a write of another one by
+  the old translation may still be on its way; the frame freed then gets it.
+  Linux's way: one more TLBI, of any page, and one more DSB.
+- **Here:** arch_tlbi_done (arch.h) ends each of the kernel's four kinds of
+  broadcast flush. By the processor's part number at boot: not on an A53 or
+  an A72 (a Pi 3, a Pi 4).
+- **On the Pi 500**, before and after, the medians: a page's protection
+  changed 0.375 and 0.5 us, 4.1 to 4.9 and 8.1 to 8.4 with three threads
+  writing; 200 programs started 782 and 741 ms (ssh in it); four threads that
+  allocate 200 B to 40 KB without pause 3% fewer rounds (270,000, 261,000).
+- **Not shown:** the erratum itself, never seen here; the emulator has it not.
+- Lanes a and b on an emulated A76, a on an A72, j: passed, but b's spawn,
+  still going at its limit of 400 s; by itself 400 s, 388 without the second
+  TLBI.

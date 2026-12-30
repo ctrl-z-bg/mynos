@@ -237,7 +237,7 @@ void raspi_map_ram(void)
       a += 0x200000UL;
     }
   }
-  __asm__ volatile ("dsb ishst; tlbi vmalle1is; dsb ish; isb" ::: "memory");
+  arch_flush_all();
 }
 
 int raspi_fb_holds(unsigned long p, unsigned long end);

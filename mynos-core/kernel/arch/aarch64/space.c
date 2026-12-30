@@ -520,7 +520,7 @@ int arch_space_fork(paddr_t * pd, paddr_t * mirror)
   }
   /* the parent's entries changed: the TLBs forget them (every
      processor's: the inner shareable domain) */
-  __asm__ volatile ("dsb ishst; tlbi vmalle1is; dsb ish; isb" : : : "memory");
+  arch_flush_all();
   if (nomem) {
     /* out of memory (program-memory.md, step 4): the child's tables and
        its references go back; the parent's pages, now copy-on-write with
