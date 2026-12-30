@@ -2877,7 +2877,13 @@ static void eapol(const uint8_t * eth, int n)
   if (r & WPA_GTK) {
     if (k.gtk_len != 16) say("WPA2: a group key of %d bytes (not CCMP): broadcasts lost", k.gtk_len);
     else {
-      int chip = ccmp_ptk_entry >= 0 && k.gtk_idx >= 0 && k.gtk_idx < 4 && key_install(&hw, k.gtk_idx, k.gtk, NULL) == 0;
+      /* (on the host always: with the group key in the chip's key cache
+         its broadcasts still came undecrypted, some, ARP's questions
+         among them (the TravelMate, 12-30, mynos-em7s: unreachable by
+         its address while "connected"); without it they come with a key
+         miss, as athlegacy has it, and ccmp.c decrypts them all; a few a
+         second) */
+      int chip = 0;
       if (ccmp_gtk_entry >= 0 && ccmp_gtk_entry != (chip ? k.gtk_idx : -1)) ath_hw_keyreset(&hw, (u16)ccmp_gtk_entry, 0);
       ccmp_gtk_entry = chip ? k.gtk_idx : -1;
       memcpy(lk.gtk, k.gtk, 16); lk.gtk_idx = k.gtk_idx; lk.have_gtk = 1;
