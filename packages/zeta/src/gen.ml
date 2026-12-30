@@ -1732,6 +1732,7 @@ let build (g : game) =
         ((if List.mem_assoc "ZSX_SMOOTH" g.equates then [ "SMOOTH" ] else [])
          @ iso_flags g
          @ (if List.exists (fun l -> String.starts_with ~prefix:"ZF_CLIP equ" l) (String.split_on_char '\n' g.fig_rom) then [ "ZFCLIP" ] else [])
+         @ (if !Check.figs <> [] && !Check.fig_tiles then [ "FIGTEXT" ] else [])
          @ (if g.scc then [ "SCC" ] else [])
          @ (if List.mem_assoc "ZSX_FAR" g.equates then [ "FAR" ] else [])
          @ (if List.mem_assoc "ZS_ONEBANK" g.equates then [ "ONEBANK" ] else [])

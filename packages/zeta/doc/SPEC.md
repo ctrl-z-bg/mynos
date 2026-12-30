@@ -884,7 +884,17 @@ sprites masked                                          # ZX: masked, timed agai
   The duel's fighters (112 and 128 x 96), a new frame each time: one 52,000
   T (15 ms), both 114,000 (32 ms); the Spectrum 128K's 27 ms and 61. Without
   `shifts`, a figure on the MSX is of hardware sprites, as before. Not there:
-  masks, other `shifts`, `backdrop tiles`; `mirror` not tried.
+  masks, other `shifts`; `mirror` not tried.
+  **`backdrop tiles` on the MSX** (2026-12-30, mynos-3rsx.56; Knossos's whole
+  duel, `dueltrial.zt`, `duel/vase_msx.zt`): the first one after `screen tiles`
+  makes the screen a bitmap: its tiles and texts drawn in the RAM's copy (a
+  tile's line whose first colour is `color`'s paper turned over: the ink is the
+  figures'), the cells black on black, the program's to colour; the glyphs are
+  kept in the sprites' patterns, so a game with it has no hardware sprites. From
+  then on `text` and `number` write there and the next flush shows them, under
+  the figures; `cls` blacks the cells, a `screen` statement ends it, a further
+  `backdrop tiles` sends the whole copy, no figure on it. `bank 0` on a proc, an
+  actor or a scene is the home, as on the 128K.
 - **`sprites clash`** and **`sprites mono`** act only on the ZX; on the
   other machines they do nothing. With `clash` a sheet of several colours
   gives the cell the frame's most frequent ink.

@@ -35,6 +35,8 @@ fi
 # one (its frames, keys, cost and expect lines); all at once, each into
 # its own part, printed in order
 ns=$(grep -c "^# scenario: " "$g" || true)
+later=
+case $t in msx*) later=$(sed -n "/^# scenario: /q;s/^# msx: //p" "$g") ;; esac
 scenario() {   # K: the scenario's lines into part$K.txt
   k=$1
   h=hdr$k.txt
@@ -53,16 +55,26 @@ scenario() {   # K: the scenario's lines into part$K.txt
   keys=$(sed -n "s/^# keys: //p" $h)
   pokes=$(sed -n "s/^# poke: //p" $h | tr "\n" " ")
   input=$(sed -n "s/^# input: //p" $h | tr "\n" " ")
+  # "# msx: A B" (before the first scenario): a scenario written for the
+  # Spectrum, on the MSX: its frame F at A + B F / 100 (the BIOS's start, a
+  # step's frames at 60 Hz); not one kept to the MSX by its "# on:"
+  if [ -n "$later" ] && [ -z "$on" ]; then
+    late() { echo "$1" | awk -v a="${later% *}" -v b="${later#* }" '{ for (i = 1; i <= NF; i++) if (match($i, /^[0-9]+/))
+      $i = int(a + b * substr($i, 1, RLENGTH) / 100 + 0.5) substr($i, RLENGTH + 1); print }'; }
+    frames=$(late "$frames"); keys=$(late "$keys"); pokes=$(late "$pokes"); input=$(late "$input")
+    # ("# msx input: …": its keys at the MSX's own frames, where they matter)
+    mi=$(sed -n "s/^# msx input: //p" $h | tr "\n" " "); [ -z "$mi" ] || input=$mi
+  fi
   kempston=$(sed -n "s/^# kempston: //p" $h | tr "\n" " ")
-  # "# expect sound: yes" (on the Spectrum): the run counts the frames that sound
+  # "# expect sound: yes": the run counts the frames that sound
   sound=; grep -q "^# expect sound" $h && sound=1
   # "# expect torn: 0 cells" (on the Spectrum): the cells the beam caught
   # being drawn; "# expect beam: 0 clusters": sprites masked's clusters
   # drawn while the beam was on their lines
   torn=; grep -q "^# expect \(torn\|beam\)" $h && torn=1
-  # "# expect peek: SYMBOL[+N][&MASK] V" (on the Spectrum): that byte V at
+  # "# expect peek: SYMBOL[+N][&MASK] V": that byte V at
   # some frame of the run ("# expect no peek: …": at none); "# expect
-  # scene: NAME": that scene shown
+  # scene: NAME" (on the Spectrum): that scene shown
   peeks=$(sed -n "s/^# expect \(no \)\{0,1\}peek: \([^ ]*\) .*/\2/p" $h | sort -u | tr "\n" " ")
   grep -q "^# expect scene: " $h && peeks="$peeks g_zt_scene"
   PEEKS="$peeks" TORN="$torn" SOUND="$sound" MODEL="$model" REF="$ref" INPUT="$input" KEMPSTON="$kempston" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" \

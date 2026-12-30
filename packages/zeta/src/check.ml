@@ -3415,11 +3415,10 @@ and stmt sc (st : Syntax.stmt) : st list =
     if !figs = [] then err line "backdrop: the large sprites' (sprite … figure (w, h), the Spectrum 128K)";
     (match opts with
      | [] -> fig_copy := true
-     | [ ("tiles", None) ] when not (String.starts_with ~prefix:"zx" !build_target) -> err line "backdrop tiles: the Spectrum's; on the MSX backdrop, for now"
      | [ ("tiles", None) ] -> fig_tiles := true
      | _ -> err line "backdrop, or backdrop tiles");
     if !fig_copy && !fig_tiles then err line "backdrop and backdrop tiles in one game: one or the other";
-    [ SExpr (mk (Rt ("zf_backdrop", [])) Void) ]
+    [ SExpr (mk (Rt ((if !fig_tiles && not (String.starts_with ~prefix:"zx" !build_target) then "zf_tiles" else "zf_backdrop"), [])) Void) ]
   | Cmd ("sound", [ { e = Field ({ e = Name b; _ }, m); at } ], opts) when List.mem (b ^ "." ^ m) !sfxs ->
     stmt sc { st with s = Cmd ("sound", [ { e = Name (b ^ "." ^ m); at } ], opts) }
   | Cmd ("sound", [ { e = Name n; _ } ], opts) when List.mem n !afxs ->
@@ -4779,6 +4778,7 @@ let check_bank line what b =
     if not (List.mem b [ 0; 1; 3; 4; 6; 7; zx_bank0 ]) then err line "%s bank %d: the 128K's banks 0, 1, 3, 4, 6, 7" what b
   end
   else if String.starts_with ~prefix:"zx" !build_target then err line "%s bank %d: the 48K has no banks" what b
+  else if b = 0 then ()                               (* the home, as on the 128K *)
   else if !megarom = 0 then err line "%s bank %d: a MegaROM's (game … megarom N)" what b
   else if b >= auto_base && b < !auto_top then ()          (* bank auto's measuring build *)
   else if b < 2 || b >= !megarom / 16 then err line "%s bank %d: banks 2 to %d" what b (!megarom / 16 - 1)

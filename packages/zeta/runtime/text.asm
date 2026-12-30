@@ -38,8 +38,17 @@ rt_txt_at:
 ;@deps rt_vram_wr
 ;@ram rv_txtpos 2
 ; write char A at the cursor, advance
+;@if FIGTEXT
+;@deps zf_tvars zf_putc
+;@endif
 rt_txt_putc:
     ld c,a
+;@if FIGTEXT
+    ld a,(zf_on)            ; (over the large sprites' backdrop tiles: figmsx.asm)
+    or a
+    ld a,c
+    jp nz,zf_putc
+;@endif
     ld hl,(rv_txtpos)
     call rt_vram_wr
     inc hl
@@ -52,7 +61,23 @@ rt_txt_putc:
 ;@deps rt_vram_wr
 ;@ram rv_txtpos 2
 ; write zero-terminated string HL at the cursor, advance
+;@if FIGTEXT
+;@deps zf_tvars zf_putc
+;@endif
 rt_txt_puts:
+;@if FIGTEXT
+    ld a,(zf_on)
+    or a
+    jr z,.names
+.z:
+    ld a,(hl)
+    or a
+    ret z
+    call zf_putc
+    inc hl
+    jr .z
+.names:
+;@endif
     ex de,hl
     ld hl,(rv_txtpos)
     call rt_vram_wr
@@ -71,7 +96,22 @@ rt_txt_puts:
 ;@deps rt_vram_wr
 ;@ram rv_txtpos 2
 ; write B (>=1) bytes from HL at the cursor, advance
+;@if FIGTEXT
+;@deps zf_tvars zf_putc
+;@endif
 rt_txt_write:
+;@if FIGTEXT
+    ld a,(zf_on)
+    or a
+    jr z,.names
+.z:
+    ld a,(hl)
+    call zf_putc
+    inc hl
+    djnz .z
+    ret
+.names:
+;@endif
     push hl
     ld hl,(rv_txtpos)
     call rt_vram_wr
@@ -175,7 +215,15 @@ rt_txt_hex16:
 ;@@ rt_txt_clear
 ;@deps rt_vfill rt_txt_home
 ; fill the name table with spaces, cursor home
+;@if FIGTEXT
+;@deps zf_tvars zf_black
+;@endif
 rt_txt_clear:
+;@if FIGTEXT
+    ld a,(zf_on)
+    or a
+    jp nz,zf_black
+;@endif
     ld a,(SCRMOD)
     or a
     ld bc,960

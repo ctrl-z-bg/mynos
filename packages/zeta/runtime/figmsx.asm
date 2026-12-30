@@ -109,7 +109,7 @@ zf_turn:
     ret
 
 ;@@ zf_backdrop
-;@deps zf_vars
+;@deps zf_vars zf_clean
 ; backdrop: the screen's patterns as they are now (no figure on them), the
 ; figures' background; the figures are drawn again at the next flush
 zf_backdrop:
@@ -134,6 +134,12 @@ zf_backdrop:
     ld a,c
     cp 24
     jr c,.p
+    jp zf_clean
+
+;@@ zf_clean
+;@deps zf_vars
+; no figure shown (all drawn again at the next flush), no column to draw
+zf_clean:
     ld ix,zf_slots
     ld de,ZFS_SIZE
     ld b,ZF_N
@@ -247,8 +253,11 @@ zf_mark:
 zf_flush:
     ld a,(rv_bank)
     ld (zf_home),a
+;@if FIGTEXT
+;@else
     xor a
     ld (zf_any),a
+;@endif
     ld ix,zf_slots
     ld b,ZF_N
 .slot:
@@ -297,7 +306,13 @@ zf_flush:
     ld a,(zf_any)
     or a
     ret z
+;@if FIGTEXT
+    xor a                   ; (the texts' columns marked before the flush, the
+    ld (zf_any),a           ; clipped ones too)
+    ld c,a
+;@else
     ld c,ZF_CL              ; the columns, from the left
+;@endif
 .col:
     ld b,0
     ld hl,zf_d1
@@ -307,7 +322,11 @@ zf_flush:
     call nz,zf_column
     inc c
     ld a,c
+;@if FIGTEXT
+    cp 32
+;@else
     cp 32-ZF_CL
+;@endif
     jr c,.col
     ld a,(zf_home)
     jp zf_map
@@ -416,6 +435,12 @@ zf_column:
     ei
     xor a
     ld (zf_first),a
+;@if FIGTEXT
+    ld a,(zf_c)             ; (a clipped column: no figure in it)
+    sub ZF_CL
+    cp 32-2*ZF_CL
+    jr nc,.cells
+;@endif
     ; the figures, in their slots' order
     ld ix,zf_slots
     ld b,ZF_N
@@ -435,6 +460,7 @@ zf_column:
     add ix,de
     djnz .fig
     ; the cells: the column ORed with the backdrop
+.cells:
     ld a,(zf_r0)
     ld d,a
     add a,a
@@ -549,4 +575,274 @@ zf_column:
     inc hl
     inc e
     djnz .o
+    ret
+
+; ---- backdrop tiles (mynos-3rsx.56): the tiles and the texts of a tile
+; screen as the figures' background, and the texts written after it.
+; The first one makes the screen a bitmap: the 256 glyphs kept in the
+; sprites' patterns (0x3800: a game with it has no hardware sprites), 1s
+; for ink (a tile's line whose first colour is the paper, `color`'s second,
+; turned over); the RAM's copy drawn from the names; the names 0 to 255;
+; the colours all black, the program's to lay. From then on a text is drawn
+; in the RAM's copy, its cells marked: the next flush sends them, under the
+; figures. `cls` blacks the colours; a `screen` statement ends it.
+
+;@@ zf_tvars
+;@ram zf_on 1
+; 1: the screen is that bitmap
+zf_tvars:
+
+;@@ zf_tiles
+;@deps zf_vars zf_tvars zf_clean zf_show zf_draw zf_black rt_vram_rd rt_vram_wr
+zf_tiles:
+    ld a,(zf_on)
+    or a
+    jp nz,.again
+    inc a
+    ld (zf_on),a
+    ld a,(BAKCLR)
+    and 15
+    ld (zf_first),a         ; the paper
+    ld hl,0
+.g:                         ; a glyph: its lines, their colours
+    di
+    call rt_vram_rd
+    ld de,zf_cb
+    ld b,8
+    nop
+.r1:
+    in a,(VDP_DATA)
+    ld (de),a
+    inc e
+    djnz .r1
+    set 5,h
+    call rt_vram_rd
+    res 5,h
+    push hl
+    ld hl,zf_cb
+    ld b,8
+.r2:
+    in a,(VDP_DATA)
+    ld c,a
+    rrca
+    rrca
+    rrca
+    rrca
+    and 15
+    ld e,a
+    ld a,(zf_first)
+    cp e
+    jr nz,.k
+    ld a,c
+    and 15
+    cp e
+    jr z,.k                 ; (one colour: as it is)
+    ld a,(hl)
+    cpl
+    ld (hl),a
+.k:
+    inc l
+    djnz .r2
+    pop hl
+    push hl
+    ld a,h
+    or 0x38
+    ld h,a
+    call rt_vram_wr
+    ld hl,zf_cb
+    ld bc,0x0800+VDP_DATA
+.w:
+    outi
+    jp nz,.w
+    pop hl
+    ei
+    ld de,8
+    add hl,de
+    bit 3,h
+    jr z,.g
+    call zf_black
+    ld hl,(NAMBAS)          ; the cells
+    ld de,zf_bg
+.c:
+    di
+    call rt_vram_rd
+    inc hl
+    push hl
+    ex de,hl
+    push hl
+    in a,(VDP_DATA)
+    call zf_draw
+    ei
+    pop hl
+    ld de,8                 ; (32 cells of 8 bytes: a page a row)
+    add hl,de
+    ex de,hl
+    pop hl
+    ld a,d
+    cp zf_bg/256+24
+    jr c,.c
+    ld hl,(NAMBAS)
+    di
+    call rt_vram_wr
+    ld c,3
+    xor a
+    ld b,a
+.n:
+    out (VDP_DATA),a
+    inc a
+    nop
+    djnz .n
+    dec c
+    jr nz,.n
+    ei
+.again:
+    call zf_clean
+    jp zf_show
+
+;@@ zf_show
+;@deps zf_vars rt_vram_wr
+; the RAM's copy to the screen, all of it
+zf_show:
+    ld de,0
+    ld hl,zf_bg
+.p:
+    di
+    ex de,hl
+    call rt_vram_wr
+    ex de,hl
+    ld bc,VDP_DATA          ; (B 0: 256)
+.o:
+    outi
+    jp nz,.o
+    ei
+    inc d
+    ld a,d
+    cp 24
+    jr c,.p
+    ret
+
+;@@ zf_black
+;@deps rt_vfill
+; the cells' colours: black on black
+zf_black:
+    ld hl,0x2000
+.p:
+    push hl
+    ld bc,256
+    ld e,0x11
+    di
+    call rt_vfill
+    ei
+    pop hl
+    inc h
+    ld a,h
+    cp 0x38
+    jr c,.p
+    ret
+
+;@@ zf_draw
+;@deps zf_vars rt_vram_rd
+; glyph A into the RAM's copy, HL its first line (column by column of a
+; row, 8 lines a cell; it may begin at any line). DI. A, B, HL lost
+zf_draw:
+    push hl
+    ld l,a
+    ld h,7
+    add hl,hl
+    add hl,hl
+    add hl,hl               ; 0x3800 + 8 A
+    call rt_vram_rd
+    pop hl
+    ld b,8
+.l:
+    in a,(VDP_DATA)
+    ld (hl),a
+    inc l
+    ld a,l
+    and 7
+    jr nz,.n
+    ld a,l
+    sub 8
+    ld l,a
+    inc h
+.n:
+    djnz .l
+    ret
+
+;@@ zf_dirty
+;@deps zf_vars
+; the cell of row D, column E changed: drawn at the next flush. A lost
+zf_dirty:
+    push hl
+    ld a,1
+    ld (zf_any),a
+    ld hl,zf_d0
+    ld a,e
+    add a,l
+    ld l,a
+    jr nc,.a
+    inc h
+.a:
+    ld a,d
+    cp (hl)
+    jr nc,.b
+    ld (hl),a
+.b:
+    ld a,l
+    add a,32
+    ld l,a
+    jr nc,.c
+    inc h
+.c:
+    ld a,d
+    inc a
+    cp (hl)
+    jr c,.d
+    ld (hl),a
+.d:
+    pop hl
+    ret
+
+;@@ zf_putc
+;@deps zf_vars zf_draw zf_dirty
+;@ram rv_txtpos 2
+; the text cursor's cell shows A; the cursor on. DI
+zf_putc:
+    push hl
+    push de
+    push bc
+    ld c,a
+    ld hl,(rv_txtpos)
+    ld a,l
+    and 31
+    ld e,a
+    ld a,l
+    rlca
+    rlca
+    rlca
+    and 7
+    ld d,a
+    ld a,h
+    and 3
+    add a,a
+    add a,a
+    add a,a
+    or d
+    ld d,a
+    inc hl
+    ld (rv_txtpos),hl
+    call zf_dirty
+    ld a,d
+    add a,zf_bg/256
+    ld h,a
+    ld a,e
+    add a,a
+    add a,a
+    add a,a
+    ld l,a
+    ld a,c
+    call zf_draw
+    pop bc
+    pop de
+    pop hl
     ret

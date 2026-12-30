@@ -4843,3 +4843,35 @@ user may have left a link. Tried with two users, each writing a file on their C:
   its RAM (7 KB, 6 of them the backdrop) beside Knossos's.
 - **Lesson:** where writing is what costs, keep the data in the order it is written
   in, and write only what can have changed.
+
+## 2026-12-30 — Knossos's whole duel on the MSX: the vase made in the figures' backdrop (mynos-3rsx.56)
+
+- **Question** (the owner's, after Alessandro's yes to a Knossos for the MSX, the
+  duel first): the Duel Trial itself on the MSX1, one source, with rules, texts,
+  music. The doubt was the RAM.
+- **Diagnosis:** of the fight's 1,575 lines, five procedures in assembly (450
+  lines) write the Spectrum's screen: the curtain, the vase's cells, the puff, the
+  bands lowered, the frame. The rest compiles as it is.
+- **Made:** the five kept for the Spectrum (`when zx:`), the MSX's in
+  `duel/vase_msx.zt`. They draw in the RAM's copy of the screen the figures move
+  over, a cell's lines together, and mark the cells: the figures' flush sends
+  them. So nothing flickers, and a text under a fighter needs no care. Zeta's
+  `backdrop tiles` does the same with tiles and texts (figmsx.asm, text.asm).
+- **Pace:** a step takes the 128K 27 ms (its figures are slow to draw), the MSX 20:
+  the parries' windows, counted in steps, a quarter shorter. One step in three
+  waits a frame more on a 60 Hz machine: 26 ms.
+- **Measured:** 7.5 KB of RAM (6 the backdrop) of the 13 a 16 KB MSX leaves a
+  game; 9 KB of code, 47 of frames, a 128 KB cartridge. A step with music and
+  rules 1.22 frames of 60 Hz before the wait.
+- **Checked:** the same fight, blow by blow, on both machines; 445 of its steps
+  the same to the pixel (81 at first not: pictures taken while a machine was
+  drawing; none left with the frames beside them). The game's 19 scenarios on the
+  MSX1 and MSX2, their frames converted (`# msx: A B`, `# msx input:`), two with
+  keys of their own: a leap and a counter have windows of 14 and 17 frames.
+  openMSX: a fight and back to the menu, no VRAM access too fast. The Spectrum's
+  Knossos, Duel Trial, Escape Trial, figtest, isowalk: next's bytes.
+- **Not tried:** a real MSX, nor how the music and the effects sound; the rest of
+  Knossos, whose isometric world wants what the MSX's engine has not (`once`,
+  `flip`, `dark`, `top`).
+- **Lesson:** when a port draws faster, the rules counted in steps change too:
+  compare the time of a step, not only the picture.

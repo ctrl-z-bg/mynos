@@ -7,6 +7,9 @@
 # Theseus's health 48 and 4 an axe (96 at most), where this Minotaur is
 # open after a parried fist and kick (foe's bits), the scrolls a bit each
 # and their count (wise), duel_sword, counter.
+# On the MSX too (mynos-3rsx.56; duel/vase_msx.zt): the scenarios' frames
+# there 212 and 5 % later (the BIOS's start, the fight's pace at 60 Hz)
+# msx: 212 105
 #
 # scenario: trial
 # Each setting changed by its key (the type twice, scrolls 2 and 4, three
@@ -113,6 +116,7 @@
 # poke: 44:g_ai:2
 # poke: 44:g_counter:1
 # input: 20:SPACE 24: 216:DOWN+SPACE 222:
+# msx input: 233:SPACE 237: 464:DOWN+SPACE 471:
 # expect peek: f_Beast_hp 87
 # expect log: counter
 # scenario: nocounter
@@ -180,9 +184,17 @@
 # poke: 44:g_ai:4
 # frames: 1114
 # input: 20:SPACE 24: 184:SPACE+RIGHT 188: 296:LEFT 334: 336:SPACE 340:
+# msx input: 233:SPACE 237: 441:SPACE+RIGHT 445: 517:LEFT 547: 549:SPACE 554:
 # expect log: behind
 # expect log: struck
-game "Duel Trial" for zx128
+# scenario: picture
+# The MSX's screen as the clash begins, the Spectrum's to the pixel (445
+# steps of a fight compared with it once, mynos-3rsx.56).
+# on: msx1
+# frames: 420
+# input: 233:SPACE 237:
+# expect vram: clash df5fc46998b2d831da2767320a43489f
+game "Duel Trial" for zx128, msx1, msx2 megarom 128
 
 use "duel"
 
@@ -267,6 +279,7 @@ flow Setup
 
 scene Setup:
     enter:
+        if VDP: screen tiles                 # (the MSX's; after the fight, its bitmap ended)
         color white on black border black
         cls
         text 1, 1, "THE DUEL, AS FROM THE LABYRINTH"

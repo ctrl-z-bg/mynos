@@ -88,6 +88,25 @@ let () =
           Some (int_of_string f, addr, int_of_string v)
         | _ -> None) (String.split_on_char ' ' p)
     | None -> [] in
+  (* PEEKS="SYMBOL[+N][&MASK] …" (run_zx's): those bytes each time they
+     change, "peek: SYMBOL… V at FRAME"; SOUND=1: whether the PSG sounded *)
+  let peeks = match Sys.getenv_opt "PEEKS" with
+    | Some p -> List.filter (( <> ) "") (String.split_on_char ' ' p) |> List.map (fun w0 ->
+        let cut c w = match String.index_opt w c with
+          | Some i -> String.sub w 0 i, Some (int_of_string (String.sub w (i + 1) (String.length w - i - 1))) | None -> w, None in
+        let w, mask = cut '&' w0 in
+        let a, off = cut '+' w in
+        let a = match int_of_string_opt a, List.assoc_opt a syms with
+          | Some n, _ | None, Some n -> n | None, None -> failwith ("PEEKS: no symbol " ^ a) in
+        w0, a + Option.value off ~default:0, Option.value mask ~default:0xFF, ref (-1))
+    | None -> [] in
+  let sounded = ref false in
+  let watch f =
+    List.iter (fun (w, a, mask, last) ->
+        let v = Msx.peek m Emu_proto.Cpu a land mask in
+        if v <> !last then (last := v; Printf.printf "peek: %s %d at %d\n" w v f)) peeks;
+    let r = Msx.psg_registers m in
+    if List.exists (fun k -> r.(8 + k) land 15 > 0 && (r.(7) lsr k) land 9 <> 9) [ 0; 1; 2 ] then sounded := true in
   (* INPUT="F:KEY+KEY F: …": the keys held from frame F on, exactly (a
      recorded play: msx --record) *)
   let input = match Sys.getenv_opt "INPUT" with
@@ -184,6 +203,7 @@ let () =
        for k = a to b do Printf.printf " %02X" (Msx.peek m Emu_proto.Cpu k) done;
        print_newline ()
      | _ -> ());
+    watch f;
     let said = Msx.debug_output m in
     Buffer.add_string dbg said;
     (* "vram NAME" logged by the game: the sum of screen 2's tables (the
@@ -195,6 +215,7 @@ let () =
             (Digest.to_hex (Digest.string (String.init 0x3800 (fun i -> Char.chr (Msx.peek m Emu_proto.Vram i))))));
     if List.mem (f - offset) pngs then snap (f - offset)
   done;
+  if Sys.getenv_opt "SOUND" = Some "1" then print_endline (if !sounded then "sound: yes" else "sound: none");
   (* PNG=file: the last frame's picture *)
   (match Sys.getenv_opt "PNG" with
    | Some f when f <> "" && pngs = [] ->
