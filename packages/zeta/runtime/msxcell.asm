@@ -270,7 +270,7 @@ zc_num:
     jp zc_write
 
 ;@@ zc_clear
-;@deps zc_vars zc_home zc_tms rt_vram_wr rt_wrvdp rt_screen
+;@deps zc_vars zc_home zc_tms rt_vram_wr rt_wrvdp rt_screen zc_flash
 ;@if CELLFIG
 ;@deps zf_tvars
 ;@endif
@@ -371,6 +371,8 @@ zc_reset:
     jr nz,.n1
     djnz .n
 zc_reset_maps:
+    xor a                   ; (no cell flashing: zc_flash)
+    ld (zcf_n),a
     ld a,(rv_attr)
     ld hl,zx_amap
     ld de,zx_amap + 1
@@ -471,7 +473,7 @@ zc_tms:
     db 0x1B,0x5B,0x8B,0xDB,0x3B,0x7B,0xBB,0xFB,0x1F,0x5F,0x8F,0xDF,0x3F,0x7F,0xBF,0xFF
 
 ;@@ zx_ula_attr
-;@deps zc_tms zc_vars
+;@deps zc_tms zc_vars zc_flash
 ; D = column, E = row, A = an attribute (the Spectrum's): the cell's
 ; colours written, and zx_amap's (the screen's attributes on the MSX,
 ; every writer keeps them: a game's assembly reads them there, its
@@ -493,6 +495,17 @@ zx_ula_attr:
     add hl,bc
     pop af
     ld (hl),a
+    bit 7,a                 ; (FLASH: the cell flashed, zc_flash)
+    jr z,.nf
+    push de
+    push af
+    ld a,d                  ; (zc_flash_add: D the row, E the column)
+    ld d,e
+    ld e,a
+    call zc_flash_add
+    pop af
+    pop de
+.nf:
     ld hl,zc_tms
     add a,l
     ld l,a
@@ -854,7 +867,7 @@ zc_amap_at:
     ret
 
 ;@@ zc_attrs_show
-;@deps zc_vars zc_tms zc_amap_at
+;@deps zc_vars zc_tms zc_amap_at zc_flash
 ; D = row, E = column, B = rows, C = columns (1 on): their attributes in
 ; zx_amap shown (a game's assembly wrote them there: the Spectrum's
 ; writes to its screen); the interrupts as they were
@@ -878,6 +891,12 @@ zc_attrs_show:
     out (VDP_CTRL),a
 .c: push hl
     ld a,(hl)
+    bit 7,a                 ; (FLASH: the cell flashed, zc_flash; E its column)
+    jr z,.nf
+    push af
+    call zc_flash_add
+    pop af
+.nf:
     ld hl,zc_tms
     add a,l
     ld l,a
@@ -891,6 +910,7 @@ zc_attrs_show:
 .b: out (VDP_DATA),a
     nop
     djnz .b
+    inc e                   ; (the next cell's column: E the row's again after)
     dec c
     jr nz,.c
     pop de
@@ -1141,3 +1161,128 @@ zc_lines:
     jr nz,.l
     ei
     ret
+
+;@@ zc_flash
+;@deps zc_vars zc_tms zc_amap_at
+;@ram zcf_n 1
+;@ram zcf_cells 8
+;@ram zcf_t 1 1
+;@ram zcf_sw 1
+; the Spectrum's FLASH (an attribute's bit 7: ink and paper swapped every
+; 16 frames of its 50, 0.32 s; the MSX has none): the cells written with
+; it (zc_attrs_show, zx_ula_attr: up to 4) swapped as often, called each
+; frame by wait frame (gen.ml, the cells'), a cell dropped once its
+; attribute in zx_amap has it no more; cls forgets them. Knossos's: the
+; sword's glint among the bones
+zc_flash:
+    ld a,(zcf_n)
+    or a
+    ret z
+    ld hl,zcf_t
+    dec (hl)
+    ret nz
+    ld a,(0x002B)           ; the BIOS: bit 7, a machine at 50 Hz (16 frames, else 19)
+    rlca
+    ld a,19
+    jr nc,.t
+    ld a,16
+.t: ld (hl),a
+    ld a,(zcf_sw)
+    xor 1
+    ld (zcf_sw),a
+    ld a,(zcf_n)
+    ld b,a
+    ld hl,zcf_cells
+.c: push bc
+    ld d,(hl)               ; its row, its column
+    inc hl
+    ld e,(hl)
+    inc hl
+    push hl
+    call zc_amap_at
+    ld a,(hl)
+    bit 7,a
+    jr z,.next              ; (FLASH no more: left as it is, dropped by the next cls)
+    ld c,a
+    ld a,(zcf_sw)
+    or a
+    ld a,c
+    jr z,.col
+    and 7                   ; ink and paper swapped
+    rlca
+    rlca
+    rlca
+    ld b,a
+    ld a,c
+    rrca
+    rrca
+    rrca
+    and 7
+    or b
+    ld b,a
+    ld a,c
+    and 0xC0
+    or b
+.col:
+    ld hl,zc_tms
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld c,(hl)
+    ld a,e                  ; 0x2000 + D * 256 + E * 8
+    add a,a
+    add a,a
+    add a,a
+    di
+    out (VDP_CTRL),a
+    ld a,d
+    or 0x60
+    out (VDP_CTRL),a
+    ld a,c
+    ld b,8
+.o: out (VDP_DATA),a
+    nop
+    djnz .o
+    ei
+.next:
+    pop hl
+    pop bc
+    djnz .c
+    ret
+
+; D = a row, E = a column: flashed from now on (a cell already there, or
+; 4 already: as it is). BC, DE, HL kept
+zc_flash_add:
+    push bc
+    push hl
+    ld hl,zcf_cells
+    ld a,(zcf_n)
+    or a
+    jr z,.add
+    ld b,a
+.f: ld a,(hl)
+    inc hl
+    cp d
+    ld a,(hl)
+    inc hl
+    jr nz,.nf
+    cp e
+    jr z,.done
+.nf:
+    djnz .f
+    ld a,(zcf_n)
+    cp 4
+    jr nc,.done
+.add:
+    ld (hl),d
+    inc hl
+    ld (hl),e
+    ld hl,zcf_n
+    inc (hl)
+.done:
+    pop hl
+    pop bc
+    ret
+

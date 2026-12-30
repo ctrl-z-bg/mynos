@@ -5020,3 +5020,18 @@ user may have left a link. Tried with two users, each writing a file on their C:
   joysticks; 4 with keys and pokes of their own: the labyrinth made 13 % slower
   there, a step's input read as it begins); the 128K's builds the same bytes.
 - **Not yet:** the duel inside the game run; a long play in openMSX; FLASH.
+
+## 2026-12-30 — The Spectrum's FLASH on the MSX: the sword's glint (mynos-4zav.77)
+
+- **Question** (the owner's): "make the sword glint" (the bones' close-up, its cell
+  FLASH on the Spectrum; the MSX has none).
+- **Made:** msxcell.asm's zc_flash: a cell written with FLASH (zc_attrs_show,
+  zx_ula_attr) listed (4 at most), its ink and paper swapped every 19 frames at
+  60 Hz (16 at 50: the Spectrum's 0.32 s), called by wait frame with the cells,
+  dropped once zx_amap's attribute has it no more, forgotten by cls. 11 bytes of RAM.
+- **Checked:** the bones' close-up with the sword (run_rom, the scenario's room,
+  the sword's poked): the star yellow on black, then black on yellow, every 19
+  frames. Knossos's and the Escape Trial's scenarios ok (stone's poke given the
+  escape's start on the MSX: a few frames later it fell before it); the other
+  games' builds without the cells untouched.
+

@@ -287,6 +287,9 @@
 # poke: 240:rv_seed:1
 # poke: 240:rv_seed+1:1
 # input: 60:SPACE 66: 281:RIGHT 721:
+# msx frames: 1113
+# msx poke: 186:g_maze_seed:246 186:g_maze_seed+1:6 186:g_lair_at:35 186:g_start_escape:1 464:g_st_x:50 464:g_st_y:50 464:g_st_z:8 464:g_st_on:1 464:rv_seed:1 464:rv_seed+1:1
+# msx input: 222:SPACE 229: 513:RIGHT 1041:
 # expect peek: g_stars_t 1
 # expect peek: f_Hero_ko 0
 # expect peek: g_room 36

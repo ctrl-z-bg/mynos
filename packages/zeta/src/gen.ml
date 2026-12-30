@@ -1397,7 +1397,9 @@ and command = function
       emit "jr z,%s" w
     end else
     halt ();
-    if !has_input then ((if not !custom_input then use "zt_input_poll"); di (); emit "call zt_input_poll"; ei ())
+    if !has_input then ((if not !custom_input then use "zt_input_poll"); di (); emit "call zt_input_poll"; ei ());
+    (* the cells (msxcell.asm): the Spectrum's FLASH, its cells swapped each 16 of its frames *)
+    if !cells then (use "zc_flash"; emit "call zc_flash")
   | WaitTick n ->
     (* tick every N: the frames counted from the last step's start, so a
        step whose work passes a frame keeps its N frames (two halts after
