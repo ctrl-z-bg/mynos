@@ -7163,3 +7163,16 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
   (its traces). Old package: "XRandR support not compiled in"; new:
   RandR 1.6, XInput2 2.2, xfixes, no Xcursor failure; notepad took the
   keys, same errors as before.
+
+## 2026-12-30 — pagerd's faults in a wineboot (mynos-m3mx.29)
+
+- **Measured, nothing changed:** a counting pagerd (not committed) on a
+  fresh wineboot: 9510 faults (3141 first writes to private pages, 6369
+  lends, 2140 of them one page), about 1 s of pagerd's CPU. 16 pages read
+  and 64 mapped a fault: 17% fewer faults, 41% more pages kept, the same
+  time in alternating runs (doc/decisions/pager.md). wineboot on a quiet
+  host now takes 32.8 s, as before mynos-m3mx.20 (33.0).
+- **A dead end, noted:** making Wine read its DLLs in, to compare, by
+  refusing their mappings in libmynos (ENODEV, Wine's fallback) also
+  refused descriptors the loader uses: FreeType did not load and wineboot
+  waited 300 s. Not a comparison.

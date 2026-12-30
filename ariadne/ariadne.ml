@@ -1,6 +1,7 @@
 (* Ariadne, MyNOS's new browser (doc/decisions/browser.md, BROWSER-TODO.md).
 
      ariadne [URL]                  a window (the start page without a URL)
+     ariadne --private [URL]        a private window: no cookies or history kept
      ariadne --dump URL             the page as text, and its links
      ariadne --layout URL [WIDTH]   the page's display list, laid out WIDTH wide
      ariadne --time URL             the time of each stage
@@ -21,7 +22,7 @@ module Scaled_gfx = Gfx
 module Gfx = struct include Gfx include Gfx.Raw end
 
 let usage () =
-  prerr_endline "usage: ariadne [URL] | ariadne --dump URL | ariadne --layout URL [WIDTH] | ariadne --time URL | ariadne --version";
+  prerr_endline "usage: ariadne [--private] [URL] | ariadne --dump URL | ariadne --layout URL [WIDTH] | ariadne --time URL | ariadne --version";
   exit 2
 
 (* ---- pictures ---- *)
@@ -2009,6 +2010,8 @@ let places_loaded = lazy (
   Option.iter (fun f -> Option.iter Places.load_bookmarks (read_file f)) bookmarks_file)
 let in_background f = ignore (Thread.create (fun () -> Mutex.protect places_io (fun () -> try f () with _ -> ())) ())
 let history_add line =
+  (* (a private window's: none, mynos-v4g7) *)
+  if not !Loader.private_mode then
   Option.iter (fun f -> in_background (fun () ->
       Out_channel.with_open_gen [ Open_append; Open_creat; Open_binary; Open_wronly ] 0o644 f (fun oc -> output_string oc line);
       incr history_lines;
@@ -2053,6 +2056,27 @@ let in_chrome (ui : Gui.ui) f =
         ui.Gui.mx <- mx; ui.Gui.my <- my; ui.Gui.press <- press;
         Scaled_gfx.forget_scale g; Scaled_gfx.set_clip_scale 100)
   end
+
+(* a private window (mynos-v4g7): another Ariadne, ariadne --private [URL],
+   a process of its own (its jar, cache, storage its memory alone);
+   waited for by a thread of its own *)
+let open_private url =
+  (* (this program, when its name says so: not the runtime running it) *)
+  let ours f = String.starts_with ~prefix:"ariadne" (Filename.basename f) && Sys.file_exists f in
+  let exe = List.find_opt ours [ Sys.executable_name; "/usr/local/bin/ariadne.opt"; "/usr/local/bin/ariadne.byte" ] in
+  match exe with
+  | None -> Mynos.log "ariadne: no program for a private window\n"
+  | Some exe ->
+    let elf = try In_channel.with_open_bin exe (fun ic -> really_input_string ic 4 = "\x7fELF") with _ -> false in
+    let argv = (if elf then [ exe ] else [ "ocamlrun"; exe ]) @ [ "--private" ] @ (if url = "" then [] else [ url ]) in
+    match Mynos.spawn (List.hd argv) (Array.of_list argv) with
+    | pid -> ignore (Thread.create (fun () -> try ignore (Mynos.wait pid) with _ -> ()) ())
+    | exception Mynos.Error (m, _) -> Mynos.log (Printf.sprintf "ariadne: a private window did not start: %s\n" m)
+
+(* the toolbar's colours: a private window's purple *)
+let strip_colour () = if !Loader.private_mode then 0x26173A else 0x10263A
+let bar_colour () = if !Loader.private_mode then 0x3B2559 else 0x1B3A57
+let tab_off_colour () = if !Loader.private_mode then 0x47306A else 0x22405C
 
 (* the window's menu (the secondary button's): where it is, its entries
    (None: a line between), the one picked; asked by a page's pointer events
@@ -5192,7 +5216,7 @@ let window first =
     Gui.frame_hook := Some (fun wheeled t0 t1 -> Media.vrings_seen t1; Option.iter (fun f -> f wheeled t0 t1) before)
   end;
   chrome_read ();
-  Gui.run ~scale:false ~title:"Ariadne" ~tick:0.1 ~settle:1. ~clear:false ~resizable:(400, 300) ~back:video_domain ~direct:layers_wanted win_w win_h st0 @@ guarded (fun ui _ ->
+  Gui.run ~scale:false ~title:(if !Loader.private_mode then "Ariadne (private)" else "Ariadne") ~tick:0.1 ~settle:1. ~clear:false ~resizable:(400, 300) ~back:video_domain ~direct:layers_wanted win_w win_h st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
       (* (its tab's, then the trees') *)
@@ -5518,18 +5542,21 @@ let window first =
        Gfx.fill g (bx + bw) by (width - bx - bw) bh Gui.background);
       (* (the strip's and the bar's grounds in the window's pixels: to its
          edge whatever the scale's rounding) *)
-      Gfx.fill g 0 0 width (cs strip_h) 0x10263A;
-      Gfx.fill g 0 (cs strip_h) width (cs (strip_h + 40) - cs strip_h) 0x1B3A57;
+      Gfx.fill g 0 0 width (cs strip_h) (strip_colour ());
+      Gfx.fill g 0 (cs strip_h) width (cs (strip_h + 40) - cs strip_h) (bar_colour ());
       in_chrome ui (fun () ->
       let module Gfx = Scaled_gfx in
       let width = Gfx.width_of g in
       let n = List.length !tabs in
-      let tab_w = max 60 (min 220 ((width - 44) / max 1 n)) in
+      (* (a private window's word at the strip's end) *)
+      let badge = if !Loader.private_mode then 72 else 0 in
+      if badge > 0 then ignore (Gfx.text ~bold:true g (width - badge + 4) 9 "Private" 0xE2D3F7);
+      let tab_w = max 60 (min 220 ((width - 44 - badge) / max 1 n)) in
       List.iteri (fun i t ->
           let tx = 4 + i * tab_w in
-          if tx + tab_w <= width - 36 then begin
+          if tx + tab_w <= width - 36 - badge then begin
             let shown = t == !cur in
-            Gfx.fill g tx 4 (tab_w - 2) (strip_h - 4) (if shown then 0x1B3A57 else 0x22405C);
+            Gfx.fill g tx 4 (tab_w - 2) (strip_h - 4) (if shown then bar_colour () else tab_off_colour ());
             let title = match t.loading with
               | Some (u, _) -> "loading " ^ u
               | None -> match t.discarded with
@@ -5549,10 +5576,16 @@ let window first =
               else if px >= tx && px < tx + tab_w - 2 && py >= 4 && py < strip_h then show t
             end
           end) !tabs;
-      let plus_x = min (4 + n * tab_w + 4) (width - 32) in
+      let plus_x = min (4 + n * tab_w + 4) (width - 32 - badge) in
       if Gui.button ~h:20 ui plus_x 4 26 "+" then (ignore (open_tab "about:start"); ui.Gui.field <- 1));
       if List.mem "\020" ui.Gui.keys then (ignore (open_tab "about:start"); ui.Gui.field <- 1);
       if List.mem "\023" ui.Gui.keys then close_tab !cur;
+      (* Ctrl-Shift-N: a private window. (The keymap's Shift comes before
+         its Ctrl: the key is "N", Ctrl held, Gui's modifiers say) *)
+      if List.mem "N" ui.Gui.keys && snd (Gui.modifiers ui) then begin
+        ui.Gui.keys <- List.filter (fun k -> k <> "N") ui.Gui.keys;
+        open_private ""
+      end;
       (* a tab discarded, shown again: loaded again, where it was scrolled *)
       (match !cur.discarded with
        | Some (u, sc, _) -> !cur.discarded <- None; !cur.arrival_scroll <- Some sc; start ~tab:!cur u
@@ -5630,7 +5663,7 @@ let window first =
        let here = st.shown.response.url in
        let marked = Places.bookmarked here in
        let over = Gui.hovered ui sx sy (star_w - 4) 26 in
-       Gfx.fill g sx sy (star_w - 4) 26 (if over then 0x3A7DB8 else 0x1B3A57);
+       Gfx.fill g sx sy (star_w - 4) 26 (if over then 0x3A7DB8 else bar_colour ());
        (* (Ariadne's own glyphs, in the window's pixels) *)
        let font = Fonts.get ~family:Fonts.Sans ~bold:false ~italic:false ~size:(cs 18) in
        draw_string g (cs (sx + 4)) (cs (sy + 20)) (if marked then "\xe2\x98\x85" else "\xe2\x98\x86") (if marked then 0xFFD24A else 0xDCE6F0) font;
@@ -8799,6 +8832,7 @@ incr frames_painted;
               [ e "Back" (st.back <> [] || at > 0) (fun () -> pending_nav := Some `Back);
                e "Forward" (st.forward <> [] || at < len - 1) (fun () -> pending_nav := Some `Forward)])
            @ [ e "Reload" true (fun () -> pending_nav := Some `Reload);
+               e "New private window" true (fun () -> open_private "");
                None;
                e (if Places.bookmarked here then "Remove bookmark" else "Bookmark this page") (Places.kept here) (fun () ->
                    if Places.bookmarked here then Places.unbookmark here else Places.bookmark ~now:(now ()) here st.shown.title;
@@ -9078,4 +9112,8 @@ let () =
   | [ "--check-media" ] -> check_media ()
   | [ url ] when url <> "" && url.[0] <> '-' -> windowed (fun () -> window (Url.of_typed url))
   | [] -> windowed (fun () -> window "about:start")
+  (* a private window (mynos-v4g7): set before anything is loaded *)
+  | [ "--private" ] -> Loader.private_mode := true; windowed (fun () -> window "about:start")
+  | [ "--private"; url ] when url <> "" && url.[0] <> '-' ->
+    Loader.private_mode := true; windowed (fun () -> window (Url.of_typed url))
   | _ -> usage ()
