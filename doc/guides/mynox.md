@@ -214,7 +214,7 @@ checks the disk. The pkgsrc packages are not checked by the suite.
 - The Raspberry Pi: never tried.
 - `man`, `file`, `strace`.
 - Python, Perl, Emacs and others come with `pkg install` (`doc/guides/pkgsrc.md`);
-  Perl and Emacs for x86-64 only.
+  Perl, Emacs and SWI-Prolog for x86-64 and the i386, not yet for AArch64.
 - Several users: on `next` (not `main`), never tried on a real machine.
 - A fork costs some 3 ms (Linux: 0.04), and a `./configure` takes about
   4.5 times Linux's time (`systems/mynox/README.md`).

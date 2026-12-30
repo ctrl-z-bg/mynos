@@ -6136,4 +6136,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-30** — On a Pi 5 the kernel's TLB flushes wait for the other processors' last writes too: Arm's erratum 4193800 of the
   Cortex-A76 (mynos-5p8k), as Linux.
 - **2026-12-30** — Emacs (`emacs30-nox11`, and `emacs30` with X), Perl and SWI-Prolog built inside MyNOX i386 (mynos-7wqy.67), the versions
-  published for the x86-64; pkgsrc's Emacs without GMP, whatever the build machine has. Not published yet; the AArch64's are being built.
+  published for the x86-64; pkgsrc's Emacs without GMP, whatever the build machine has. Published with
+  their libraries, 12 packages (Cesare's yes; mynos-packages 7b79090); the AArch64's are being built.
