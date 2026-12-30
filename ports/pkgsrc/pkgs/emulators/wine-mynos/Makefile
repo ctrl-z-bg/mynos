@@ -51,15 +51,27 @@ CONFIGURE_ARGS+=	--with-wine-tools=${WINE_TOOLS}
 CONFIGURE_ARGS+=	--enable-archs=x86_64
 CONFIGURE_ARGS+=	--disable-tests --disable-win16
 CONFIGURE_ARGS+=	--with-x --with-freetype
+# X's extensions that Xmynos answers, each its library loaded by name
+# (mynos-m3mx.25): display modes (RandR), raw and relative pointer events
+# (XInput 2; XInput 1 for tablets), Windows' colour cursors (Xcursor, on
+# Render's ARGB cursors), clipboard owner changes (XFIXES). Without:
+# XF86VidMode (Xorg's own server only; Wine's fallback for RandR),
+# Xinerama (Xmynos is one screen), Xcomposite (for OpenGL's child windows).
+X_EXTS=			xrandr xinput xinput2 xcursor xfixes
+.for x in ${X_EXTS}
+CONFIGURE_ARGS+=	--with-${x}
+.endfor
 .for w in alsa capi coreaudio cups dbus ffmpeg fontconfig gettext gphoto \
 	gnutls gssapi gstreamer inotify krb5 netapi opencl opengl oss pcap \
-	pcsclite pulse sane sdl udev unwind usb v4l2 vulkan wayland
+	pcsclite pulse sane sdl udev unwind usb v4l2 vulkan wayland \
+	xcomposite xinerama xxf86vm
 CONFIGURE_ARGS+=	--without-${w}
 .endfor
 # The Unix libraries' own folder in their RPATH: each needs ntdll.so by
 # name, which wine loaded by its path; musl finds it only by a search
 # (mynos-m3mx.16, mynos-72g8). /usr/local/lib, pkgsrc's wrapper adds:
-# libX11 and libXext linked, libXrender and FreeType loaded by name.
+# libX11 and libXext linked, libXrender, FreeType and the extensions'
+# libraries loaded by name.
 LDFLAGS+=	-Wl,-rpath,${PREFIX}/lib/wine/x86_64-unix
 
 # Wine's tools for the build machine (with FreeType: sfnt2fon makes Wine's
@@ -79,6 +91,14 @@ pre-configure:
 	    || { ${TAIL} -30 configure.log; exit 1; }
 	cd ${WINE_TOOLS} && ${SETENV} PATH=${PATH:Q} ${GMAKE} -j${MAKE_JOBS:U1} \
 	    __tooldeps__ > make.log 2>&1 || { ${TAIL} -30 make.log; exit 1; }
+
+# configure only notes an extension it does not find: here that stops the build
+post-configure:
+	for d in SONAME_LIBXRANDR SONAME_LIBXI SONAME_LIBXCURSOR SONAME_LIBXFIXES \
+	    HAVE_X11_EXTENSIONS_XINPUT2_H; do \
+		${GREP} -q "^#define $$d " ${WRKSRC}/include/config.h || \
+		{ ${ECHO} "wine-mynos: configure found no $$d"; exit 1; }; \
+	done
 
 # What running programs does not need: the headers and import libraries
 # (for building with winegcc), its manual pages, the desktop's files; in
@@ -108,6 +128,10 @@ GENERATE_PLIST+=	cd ${DESTDIR}${PREFIX} && \
 .include "../../x11/libX11/buildlink3.mk"
 .include "../../x11/libXext/buildlink3.mk"
 .include "../../x11/libXrender/buildlink3.mk"
+.include "../../x11/libXcursor/buildlink3.mk"
+.include "../../x11/libXfixes/buildlink3.mk"
+.include "../../x11/libXi/buildlink3.mk"
+.include "../../x11/libXrandr/buildlink3.mk"
 .include "../../mk/dlopen.buildlink3.mk"
 .include "../../mk/pthread.buildlink3.mk"
 .include "../../mk/bsd.pkg.mk"

@@ -7150,3 +7150,16 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
 - **And the check:** Wine's Mono and Gecko off (`WINEDLLOVERRIDES`): their
   dialog had taken the keys meant for notepad (mynos-m3mx.30's run);
   notepad was up within 90 s.
+
+## 2026-12-30 — Wine's X extensions (mynos-m3mx.25)
+
+- **What:** `emulators/wine-mynos` builds with pkgsrc's libXrandr, libXi,
+  libXcursor and libXfixes (its dependencies now), the extensions Xmynos
+  already answers: display modes, XInput 2's pointer events, colour
+  cursors, clipboard owner changes. The build stops if configure misses
+  one. Xmynos unchanged. XF86VidMode, Xinerama and Xcomposite left out:
+  doc/decisions/wine.md, "X's extensions".
+- **Checked:** `check-x11.sh` now prints the extensions Wine reports
+  (its traces). Old package: "XRandR support not compiled in"; new:
+  RandR 1.6, XInput2 2.2, xfixes, no Xcursor failure; notepad took the
+  keys, same errors as before.

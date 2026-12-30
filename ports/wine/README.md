@@ -10,7 +10,10 @@ OpenGL and Direct3D.
 **Wine's package is pkgsrc's** (mynos-m3mx.8): MyNOS's own package in
 pkgsrc's tree, `ports/pkgsrc/pkgs/emulators/wine-mynos`, the same Wine,
 patch and files, with pkgsrc's X libraries and FreeType as its
-dependencies (doc/decisions/wine.md, "From pkgsrc"). This folder stays as
+dependencies (doc/decisions/wine.md, "From pkgsrc"). That package also has
+the X extensions Xmynos answers (RandR, XInput 2, Xcursor, XFIXES:
+mynos-m3mx.25, "X's extensions" there); this folder's build has none.
+This folder stays as
 the first build's record, and the way to try a change to Wine quickly.
 
 ## Building
