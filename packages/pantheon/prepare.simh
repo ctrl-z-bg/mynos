@@ -1,0 +1,31 @@
+; Unix V7 made ready for Pantheon: run in a folder with d (the kit's disk)
+; and x (the exchange disk: job.c from its first block, %1 blocks of it).
+; Leaves d changed and ready.sav, the machine waiting for a request.
+set cpu 11/45 256K
+set cpu idle
+set rl0 rl02
+attach -q rl0 d
+set rl1 rl02
+attach -q rl1 x
+expect "@"
+boot rl0
+send "boot\r"
+expect ": "
+continue
+send "rl(0,0)rl2unix\r"
+expect "# "
+continue
+send "stty -echo nl; cd /dev; /etc/mknod rl0 b 8 0; /etc/mknod rl1 b 8 1; /etc/mknod rrl0 c 18 0; /etc/mknod rrl1 c 18 1; mkdir /tmp; chmod 777 /tmp; echo P11-A\n"
+expect "\nP11-A"
+continue
+send "dd if=/dev/rrl1 of=/tmp/job.c count=%1; cc -O /tmp/job.c -o /etc/job; rm -f /tmp/job.*; sync; echo P11-B\n"
+expect "\nP11-B"
+continue
+detach rl1
+! cp empty x
+attach -q rl1 x
+expect "P11-READY"
+send "/etc/job\n"
+continue
+save -q ready.sav
+exit
