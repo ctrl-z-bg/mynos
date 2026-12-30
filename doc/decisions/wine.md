@@ -368,9 +368,16 @@ there 90 s after the script started (with Wine's Mono and Gecko off, its
 dialog no longer in the way) and takes the keys ("Hello from MyNOS").
 
 **Building:** `bmake package` in `emulators/wine-mynos` (doc/guides/pkgsrc.md),
-4 min 19 s on 16 processors once its dependencies are there. Not
-published: Wine is not in `ports/pkgsrc/set`. `ports/wine` stays as phase
-0's record.
+4 min 19 s on 16 processors once its dependencies are there.
+`ports/wine` stays as phase 0's record.
+
+**Published** (2026-12-31, the owner's word): `emulators/wine-mynos` in
+`ports/pkgsrc/set` (build-set.sh leaves it out for the i386 and AArch64,
+its ONLY_FOR_PLATFORM), wine 11.0 in the release pkgsrc-2.1 and
+index-2.1.json (mynos-packages 9f1dce8), alone: the X libraries it needs
+were published already for SDL, VICE and Emacs, at the versions it was
+built with. Its SOURCES.txt section names Wine's and llvm-mingw's
+tarballs (URLs, SHA512) and MyNOS's ports/pkgsrc at ebcb309f.
 
 ## X's extensions (2026-12-30, mynos-m3mx.25)
 

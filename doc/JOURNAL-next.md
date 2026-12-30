@@ -7445,3 +7445,19 @@ in 12 minutes; 28 files with failures and two that never ended.
   the fix (MYNOS_FAULTS_RESUME clears it).
 - **Checks:** x86-64 posix, dyn, thsig; i386 posix, dyn; AArch64 on the Pi
   4 under KVM: posix, dyn, thsig. Stress: 3 x thsig 300 s on x86-64, 1 x 300 s on AArch64, all passed.
+
+## 2026-12-31 — Wine published (pkgsrc, x86-64)
+
+- **What:** `emulators/wine-mynos` added to `ports/pkgsrc/set`; built again
+  from nothing by build-set.sh (463 s with its libraries), the archive
+  checked by `PKGSRC=… ports/wine/check-x11.sh` on next ebcb309f (pkg
+  install, wineboot, notepad's window, RandR, XInput 2, XFIXES), published
+  by `tools/pkg-publish.sh` with PKGSRC (a dry run first: index-2.1.json's
+  one change, wine added) to pkgsrc-2.1 and index-2.1.json, mynos-packages
+  9f1dce8. Its libraries were there already, the same versions.
+- **build-set.sh:** a package whose ONLY_FOR_PLATFORM leaves a processor
+  out is not built there ("not for this processor" in the times), so the
+  i386 and AArch64 set builds do not fail on Wine.
+- **sources.sh needs pkgsrc's bmake on the PATH** in the container: without
+  it a package's distfiles read as none ("the folder's own files"), which
+  for Wine would have left its tarballs out of SOURCES.txt.

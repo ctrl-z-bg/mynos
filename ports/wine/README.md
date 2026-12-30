@@ -68,7 +68,13 @@ prefix must be on a file system that has them:
 
 ## Trying it
 
-Not published. `ports/wine/check-x11.sh` boots MyNOS in QEMU with Wine,
+Published from pkgsrc (2026-12-31, x86-64, MyNOS 2.1): `pkg install wine`
+brings it with its X libraries; the X server is the package xserver
+(`pkg install xserver`). Then, in the graphical session, `Xmynos :0 &`,
+`export DISPLAY=:0`, and `wine notepad`, the prefix on an ext2 disk as
+above.
+
+`ports/wine/check-x11.sh` boots MyNOS in QEMU with Wine,
 the X server, X's libraries and FreeType on an ext2 disk of its own, starts
 the graphical session, Xmynos, `wineboot` and `notepad` (the prefix in
 `/home/user/.wine`), types into it, and keeps the screens
