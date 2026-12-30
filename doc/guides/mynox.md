@@ -165,8 +165,11 @@ later (`pkg list`). In X start Doom with `-window`: else it takes itself for
 a full-screen game, though twm keeps it in a window, and never lets the
 mouse go; with it, Esc (its menu) gives the mouse back. With the whole screen, from the console and without X:
 `fullscreen chocolate-doom`, `fullscreen x64sc -VICIIfull`, `fullscreen
-scummvm -f` (`fullscreen` starts MyNOS's display for the program; the last
-two open a window unless told). Not `dosbox-x`, for now.
+scummvm -f`, `fullscreen dosbox-x -fullscreen` (`fullscreen` starts MyNOS's
+display for the program; the last three open a window unless told).
+`dosbox-x` does it from 0.84.3nb17: F12+F goes to the full screen and back,
+`-set "render aspect=true"` gives the old monitors' 4:3, which fills a 4:3
+screen.
 
 VICE's package has no ROM images of the Commodore machines, whose copyright
 is not settled: `vice-roms` takes them from VICE's own sources on

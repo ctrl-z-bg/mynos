@@ -1,0 +1,148 @@
+--- src/output/output_surface.cpp.orig
++++ src/output/output_surface.cpp
+@@ -1,6 +1,8 @@
+ #include <sys/types.h>
+ #include <assert.h>
+ #include <math.h>
++#include <string.h>
++#include <vector>
+ 
+ #include "dosbox.h"
+ #include "logging.h"
+@@ -41,8 +43,64 @@
+ }
+ 
+ #if defined(C_SDL2)
++/* The picture enlarged to the full screen, or to the window that the user
++   made larger, in its own proportions: SDL2's window surface does not do it.
++   The renderer draws in stretch_buf; EndUpdate enlarges the changed lines. */
++static bool                  stretch_on = false;
++static std::vector<uint32_t> stretch_buf;   /* draw.width x draw.height */
++static std::vector<int>      stretch_col;   /* a column of clip's: which one of the picture's */
++
++static void stretch_setup(int x, int y, int w, int h)
++{
++    const int dw = (int)sdl.draw.width, dh = (int)sdl.draw.height;
++    if (w <= 0 || h <= 0 || dw <= 0 || dh <= 0 || sdl.surface->format->BytesPerPixel != 4) return;
++    int cw = w, ch = (int)((int64_t)w * dh / dw);
++    if (ch > h) {
++        ch = h;
++        cw = (int)((int64_t)h * dw / dh);
++    }
++    if (cw < 1 || ch < 1) return;
++    sdl.clip.x = x + (w - cw) / 2;
++    sdl.clip.y = y + (h - ch) / 2;
++    sdl.clip.w = cw;
++    sdl.clip.h = ch;
++    if (cw == dw && ch == dh) return;
++    stretch_buf.assign((size_t)dw * (size_t)dh, 0);
++    stretch_col.resize((size_t)cw);
++    for (int i = 0; i < cw; i++) stretch_col[(size_t)i] = (int)((int64_t)i * dw / cw);
++    stretch_on = true;
++}
++
++/* the picture's lines from y0 to y1 (not included), on the surface */
++static void stretch_lines(int y0, int y1, SDL_Rect &rect)
++{
++    const int dw = (int)sdl.draw.width, dh = (int)sdl.draw.height, cw = sdl.clip.w, ch = sdl.clip.h;
++    const int from = (int)(((int64_t)y0 * ch + dh - 1) / dh), to = (int)(((int64_t)y1 * ch + dh - 1) / dh);
++    const uint32_t *before = NULL;
++    int last = -1;
++    for (int y = from; y < to; y++) {
++        const int line = (int)((int64_t)y * dh / ch);
++        uint32_t *out = (uint32_t*)((uint8_t*)sdl.surface->pixels + (sdl.clip.y + y) * sdl.surface->pitch) + sdl.clip.x;
++        if (line == last) {
++            memcpy(out, before, (size_t)cw * 4);
++        } else {
++            const uint32_t *in = &stretch_buf[(size_t)line * (size_t)dw];
++            for (int i = 0; i < cw; i++) out[i] = in[stretch_col[(size_t)i]];
++        }
++        last = line;
++        before = out;
++    }
++    rect.x = sdl.clip.x;
++    rect.y = sdl.clip.y + from;
++    rect.w = cw;
++    rect.h = to - from;
++}
++
+ Bitu OUTPUT_SURFACE_SetSize()
+ {
++    bool stretch_window = false;
++    int stretch_top = 0;
++    stretch_on = false;
+     Bitu bpp = 0;
+     Bitu retFlags = 0;
+     (void)bpp;
+@@ -156,6 +214,8 @@
+             final_width += (int)sdl.overscan_width * 2;
+             final_height += (int)menuheight + (int)sdl.overscan_width * 2;
+             sdl.clip.y += (int)menuheight;
++            stretch_top = menuheight;
++            stretch_window = userResizeWindowWidth > 0 || userResizeWindowHeight > 0 || menu.maxwindow;
+ 
+             LOG_MSG("surface consider=%ux%u final=%ux%u",
+                 (unsigned int)consider_width,
+@@ -182,6 +242,16 @@
+     sdl.surface = SDL_GetWindowSurface(sdl.window);
+     if (sdl.surface == NULL)
+         E_Exit("Could not retrieve window surface: %s", SDL_GetError());
++#if C_XBRZ
++    if (!sdl_xbrz.enable)
++#endif
++    {
++        const int o = (int)sdl.overscan_width;
++        if (GFX_IsFullscreen())
++            stretch_setup(0, 0, sdl.surface->w, sdl.surface->h);
++        else if (stretch_window && sdl.surface->w >= sdl.clip.x + sdl.clip.w && sdl.surface->h >= sdl.clip.y + sdl.clip.h)
++            stretch_setup(o, stretch_top + o, sdl.surface->w - 2 * o, sdl.surface->h - stretch_top - 2 * o);
++    }
+     switch (sdl.surface->format->BitsPerPixel) {
+     case 8:
+         retFlags = GFX_CAN_8;
+@@ -604,6 +674,14 @@
+         else
+ #endif
+         {
++#if defined(C_SDL2)
++            if (stretch_on) {
++                pixels = (uint8_t *)&stretch_buf[0];
++                pitch = sdl.draw.width * sizeof(uint32_t);
++                sdl.updating = true;        /* (no border: it is drawn for the picture unenlarged) */
++                return true;
++            }
++#endif
+             if (sdl.blit.surface)
+             {
+                 if (SDL_MUSTLOCK(sdl.blit.surface) && SDL_LockSurface(sdl.blit.surface))
+@@ -708,6 +786,30 @@
+     else
+ #endif /*C_SURFACE_POSTRENDER_ASPECT*/
+     {
++#if defined(C_SDL2)
++        if (stretch_on) {
++            int rects = 0;
++            if (!changedLines || (!sdl.must_redraw_all && changedLines[0] == sdl.draw.height)) return;
++            if (SDL_MUSTLOCK(sdl.surface) && SDL_LockSurface(sdl.surface)) return;
++            if (sdl.must_redraw_all) {
++                stretch_lines(0, (int)sdl.draw.height, sdl.updateRects[rects++]);
++            } else {
++                Bitu y = 0;
++                for (Bitu index = 0; y < sdl.draw.height; index++) {
++                    if ((index & 1) && changedLines[index]) {
++                        stretch_lines((int)y, (int)(y + changedLines[index]), sdl.updateRects[rects]);
++                        if (sdl.updateRects[rects].h > 0) rects++;
++                    }
++                    y += changedLines[index];
++                }
++            }
++            if (SDL_MUSTLOCK(sdl.surface)) SDL_UnlockSurface(sdl.surface);
++            if (!menu.hidecycles && !sdl.desktop.fullscreen) frames++;
++            if (sdl.must_redraw_all) SDL_UpdateWindowSurface(sdl.window);
++            else if (rects) SDL_UpdateWindowSurfaceRects(sdl.window, sdl.updateRects, rects);
++            return;
++        }
++#endif
+         if (SDL_MUSTLOCK(sdl.surface)) {
+             if (sdl.blit.surface) {
+                 SDL_UnlockSurface(sdl.blit.surface);

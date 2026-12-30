@@ -6131,3 +6131,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   for the i386 and AArch64 as they are (cross, about two minutes each).
 - **2026-12-30** — A Pi 4's and 400's Wi-Fi bus at 41.7 MHz, 25 before (mynos-i1lk): 20 MB from a Pi 400 in about 3.3 s, 3.9 before;
   to it 10 s, as before: its limit is elsewhere (mynos-rcry).
+- **2026-12-30** — DOSBox-X goes to the full screen (mynos-7wqy.63): `dosbox-x` 0.84.3nb17 took a screen's size that it did not know, -1, for
+  65535 and drew past its surface; and its picture is now enlarged, there and in a window made larger. Three processors' packages built,
+  not published yet. No change to the system or to SDL.

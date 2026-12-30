@@ -8,7 +8,11 @@
 #   shipped page onto itself when built in its sources (cp: same file)
 #   emulators/dosbox-x: musl's C++ NULL is nullptr, not glibc's __null
 #   (NULL compared with an enum, passed for an integer), and its ioperm is
-#   in sys/io.h, not glibc's sys/perm.h
+#   in sys/io.h, not glibc's sys/perm.h; without X11 it does not know the
+#   screen's size, keeps -1 x -1 and took it for one, 65535, at the full
+#   screen: it drew far past its surface; and its picture is enlarged to the
+#   full screen, or to a window made larger (local/dosbox-x-stretch.patch:
+#   without OpenGL it stayed small in the middle; mynos-7wqy.63)
 #   devel/cmake: on MyNOS it says Linux, as Python does (mynos-7wqy.53):
 #   its modules, and programs' CMakeLists.txt, ask for that name, while the
 #   compiler has __linux__ (mynos-7wqy.51)
@@ -76,6 +80,29 @@ cat > "$d/patch-mynos-musl" <<'PATCH'
 -    RunCfgTool(NULL);
 +    RunCfgTool(0);
  }
+PATCH
+cp "$src/ports/pkgsrc/local/dosbox-x-stretch.patch" "$d/patch-mynos-stretch"
+cat > "$d/patch-mynos-fullscreen" <<'PATCH'
+--- src/gui/sdlmain.cpp.orig
++++ src/gui/sdlmain.cpp
+@@ -2623,7 +2623,7 @@
+     if (!sdl.desktop.fullscreen) {/*is GOING fullscreen*/
+         UpdateWindowDimensions();
+ 
+-        if (screen_size_info.screen_dimensions_pixels.width != 0 && screen_size_info.screen_dimensions_pixels.height != 0) {
++        if (screen_size_info.screen_dimensions_pixels.width > 0 && screen_size_info.screen_dimensions_pixels.height > 0) {	/* (-1: not known) */
+             if (sdl.desktop.full.width_auto)
+                 sdl.desktop.full.width = (unsigned int)screen_size_info.screen_dimensions_pixels.width;
+             if (sdl.desktop.full.height_auto)
+@@ -3955,7 +3955,7 @@
+     }
+ 
+     /* TODO: Only if FULLSCREEN_DESKTOP */
+-    if (screen_size_info.screen_dimensions_pixels.width != 0 && screen_size_info.screen_dimensions_pixels.height != 0) {
++    if (screen_size_info.screen_dimensions_pixels.width > 0 && screen_size_info.screen_dimensions_pixels.height > 0) {
+         sdl.desktop.full.width = (uint16_t)screen_size_info.screen_dimensions_pixels.width;
+         sdl.desktop.full.height = (uint16_t)screen_size_info.screen_dimensions_pixels.height;
+     }
 PATCH
 ls "$d"
 d=$out/devel/cmake; rm -rf "$d"; mkdir -p "$d"
