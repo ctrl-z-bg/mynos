@@ -566,7 +566,55 @@ says); forcewake on the TravelMate (multi-threaded or not); the
 blitter's 4 KB aligned bases with x, y offsets. Each has its line in
 gpud.txt.
 
+## The Pis' V3D (mynos-rawl.7)
+
+A Raspberry Pi's 3D engine is a part of its own: the V3D, 4.2 on a Pi 4
+or 400, 7.1 on a Pi 5 or 500, apart from the display's hardware (the HVS,
+displayd's), which scales and combines windows already. So gpu/1's copies
+and fills are worth little on a Pi: what the V3D is for is 3D. This is its
+first step, in gpud as the PCs' engines (one service owns a GPU), as its
+third backend: `v3d.c`, `v3d_cl.h`.
+
+**What it does now.** With the switch (`/etc/drivers/gpuv3d`), at gpud's
+start or `gpud again`, a ladder, each rung logged and every wait bounded:
+the clock and the power; its identity; its MMU; a tile filled; a picture
+whose edges are not tiles', in a wider one; one through the binner; a
+whole screen, timed; a write outside its memory, that must be caught, and
+a reset. Every pixel is compared, those around the picture too. Then it is
+off again: nothing uses it yet, and `caps` says no jobs. Without the
+switch it is only named: none of its registers is touched.
+
+**A filled picture, no shader.** The V3D draws tile by tile in a memory of
+its own: a clear is that memory filled and stored. The control lists are
+Mesa's for a clear; `v3d_cl.h` has no hardware in it, so a PC can build
+them and decode them against Mesa's `v3d_packet.xml`.
+
+**Its MMU is ours.** The V3D sees 4 GB of its own addresses by a table of
+4 KB pages: a job reaches only what was mapped for it. An address not
+mapped ends the job; a reset brings the V3D back. Programs' command lists,
+later, rest on this. Memory is shared uncached: it sees no processor's
+cache.
+
+**A board that would stop.** A register read without clock or power may
+never end, and the whole board with it. The ladder runs with the Pi's own
+watchdog set to 15 s: the board restarts by itself. With the switch on it
+would then try again at each start: try it from a one-time start
+(`pistatd tryboot`), or by `gpud again`, the switch removed after.
+
+**On a Pi 500** (2026-12-30): V3D 7.1, 12 QPUs, 1150 MHz; all the rungs
+passed; 1920 x 1080 filled in 1.57 ms, 5.3 GB/s. The Pi 4's path (4.2: other
+packets, the bus bridges) is written, its lists checked on a PC, and not
+yet run on a board. The interrupts are not used yet: the ladder polls.
+
+**Next**: Mesa's driver for it (v3d or v3dv), its kernel interface over
+gpu/1 or a protocol beside it, and a triangle in a window.
+
 ## Licences
+
+The V3D backend: the registers and the order of things from Linux's v3d
+and bcm2835-power (GPL-2.0-or-later), the packets from Mesa's
+src/broadcom (MIT); rewritten, no firmware of its own.
+
 
 The Intel backend from Intel's public PRMs (Ivy Bridge, Skylake, Kaby
 Lake) and Linux's i915 (MIT): the registers' and commands' names and

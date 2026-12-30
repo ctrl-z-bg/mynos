@@ -52,6 +52,7 @@
 #include <mynos_wire.h>
 #include "radeon_int.h"
 #include "intel_int.h"
+#include "v3d.h"
 
 #define SERVICE "gpu"
 #define PROTOCOL "gpu/1"
@@ -64,8 +65,9 @@
 #define CAN_FILL   32
 #define CAN_NONCOHERENT 64                     /* (the client writes back the caches the GPU reads) */
 
-/* the backend: the Radeon's (radeon_*.c), or Intel's (intel_*.c) */
+/* the backend: the Radeon's (radeon_*.c), Intel's (intel_*.c), or */
 static int intel;
+static int v3d;                          /* a Pi's (v3d.h): no jobs of gpu/1 yet */
 
 /* ---- buffers ---- */
 
@@ -107,6 +109,7 @@ static unsigned int can(void)
 {
   unsigned int c = 0;
   if (intel) return ig_can();
+  if (v3d) return 0;
   if (rdma_live() || rcp_live()) c |= CAN_COPY;
   if (r3d_live()) c |= CAN_BLIT | CAN_BLEND;
   if (r3d_yuv_live()) c |= CAN_CONVERT | CAN_KEYED;
@@ -121,6 +124,7 @@ static void up(void)
   long long t0 = rc_now_us();
   up_dma = up_cp = up_3d = up_yuv = 0;
   if (intel) { ig_up(); return; }
+  if (v3d) { v3_up(); return; }
   if (td || yuv) cp = 1;
   rc_say("switches: gpudma %s, gpucp %s, gpu3d %s, gpuyuv %s\n", dma ? "on" : "off", cp ? "on" : "off",
          td ? "on" : "off", yuv ? "on" : "off");
@@ -154,6 +158,7 @@ static void down(void)
     ig_down();
     return;
   }
+  if (v3d) { v3_down(); return; }
   for (i = 0; i < sizeof modules / sizeof modules[0]; i++)
     if (module_up[i] && modules[i]->down) { modules[i]->down(); module_up[i] = 0; }
   for (i = 0; i < NBUF; i++) if (bufs[i].used) buf_drop(&bufs[i]);
@@ -374,6 +379,7 @@ static void status_text(char * o, int n)
   const struct rc_info * in = rc_info();
   char a[800], b[800];
   if (intel) { ig_status(o, n); return; }
+  if (v3d) { v3_status(o, n); return; }
   rdma_status(a, sizeof a);
   rcp_status(b, sizeof b);
   snprintf(o, (size_t)n, "Radeon %s 1002:%04x, video memory %llu MB (%llx), GART %llu MB (%llx)\n%s\n%s\n",
@@ -448,6 +454,7 @@ static void serve(int port)
       snprintf(eng, sizeof eng, "%s%s%s%s", rdma_live() ? "the DMA engine; " : "", rcp_live() ? "the CP; " : "",
                r3d_live() ? "the 3D engine; " : "", r3d_yuv_live() ? "its converter" : "");
       if (intel) { ig_name(name, sizeof name); ig_engines(eng, sizeof eng); }
+      if (v3d) { v3_name(name, sizeof name); eng[0] = 0; }
       if (!wire_at_end(&r)) { wire_reply_error(&w, "caps: no arguments"); break; }
       wire_reply_ok(&w);
       wire_put_cstring(&w, name);
@@ -569,11 +576,12 @@ int main(int argc, char ** argv)
   if (argc > 1 && !strcmp(argv[1], "stop")) return ask(7);
   if (argc > 1) { fprintf(stderr, "usage: gpud [status | again | stop]\n"); return 2; }
   if (rc_probe() < 0) {
-    if (ig_probe() < 0) return MYNOS_EXIT_NO_DEVICE;
-    intel = 1;
+    if (ig_probe() == 0) intel = 1;
+    else if (v3_probe() == 0) v3d = 1;
+    else return MYNOS_EXIT_NO_DEVICE;
   }
   port = mynos_registryRegister(SERVICE);
-  if (port < 0) { rc_say("cannot register %s (%d)\n", SERVICE, port); if (!intel) rc_give_back(); return 1; }
+  if (port < 0) { rc_say("cannot register %s (%d)\n", SERVICE, port); if (!intel && !v3d) rc_give_back(); return 1; }
   up();
   serve(port);
   return 0;

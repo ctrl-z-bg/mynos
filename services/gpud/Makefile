@@ -12,7 +12,7 @@ MEDIA_PATENTED ?= 1
 CFLAGS = -Wall -O2 -I../../mynos-lib/include -DMEDIA_PATENTED=$(MEDIA_PATENTED)
 LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
-SRCS = gpud.c $(sort $(wildcard radeon_*.c)) intel_core.c intel_blt.c
+SRCS = gpud.c $(sort $(wildcard radeon_*.c)) intel_core.c intel_blt.c v3d.c
 OBJS = $(SRCS:.c=.o)
 
 all: gpud
