@@ -227,6 +227,7 @@ static void act_in(int sig, int pid, int how, union sigval v, ucontext_t * given
     si.si_signo = sig;
     si.si_code = how;
     si.si_pid = pid;
+    if (pid == getpid()) si.si_uid = getuid();
     si.si_value = v;
     /* none: zeros, but the segments as they are (Wine reads ss, faults.c) */
 #if defined(__x86_64__)

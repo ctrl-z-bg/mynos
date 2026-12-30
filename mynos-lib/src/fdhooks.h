@@ -182,6 +182,7 @@ extern int (*__mynos_pts_size)(const char * name, const void * winsize);
 /* how a program's file is run (posix_spawn.c): #!, /bin/sh; 0 or errno. argv
    has room for four more */
 int __mynos_command(char * path, int size, char ** argv, int depth);
+void __mynos_as_given(char ** argv, const char * whole, const char * path);
 /* the room argv must have beyond its own: a script's line adds so many at
    most, three times (a script whose interpreter is one) */
 #define COMMAND_ARGS 16

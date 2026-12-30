@@ -7054,3 +7054,33 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
   entry known, 75.
 - **A measure that measured nothing:** "wake, shared, 50 ns" was a page never
   touched, which the kernel refused at once.
+
+## 2026-12-30 — What Perl's own tests found in libmynos (mynos-7wqy.52)
+
+Perl 5.44 built inside MyNOX, its suite whole: 2934 files, 1,390,956 checks
+in 12 minutes; 28 files with failures and two that never ended.
+
+- **Each getservbyname closed a file of the program's.** *Symptom:* seven test
+  files ended half way, "Bad file descriptor", all after a name of a service.
+  *Diagnosis:* a program with 20 descriptors open that calls each function of
+  that kind and looks which are left: 5 gone. *Cause:* musl opens
+  /etc/services for itself (`__fopen_rb_ca`) with Linux's open call, which in
+  this kernel opens the boot's bytecode whatever the name, and answers 5; the
+  FILE is then closed with `close`, libmynos's, where 5 is another file.
+  *Fix:* libmynos's own `__fopen_rb_ca`. *Lesson:* a function of musl's that
+  makes a system call itself and shares a number with ours is wrong twice, and
+  the second time far from it.
+- **Ports nobody was told.** A datagram socket bound to port 0 said "0" when
+  asked its name, and nobody could answer it; one that had connected had no
+  port at all until it sent; the client's of a connection said 0. netd has a
+  new request, `local`.
+- **Folders:** `chdir` through a link kept the link's name (`..` went up from
+  the link); `getcwd` in a folder removed answered its old name.
+- **/dev/tty** was descriptor 0 even when that is no terminal: now whichever
+  of 0, 1, 2 is one, else ENXIO.
+- **Small ones:** `fopen` left ENOTTY in errno; a script run as `./x` had an
+  absolute $0; a signal sent to oneself said user 0.
+- **Left:** a signal does not interrupt `waitpid` nor a socket's wait
+  (mynos-7wqy.58): Perl's `alarm` around `system` waits the whole time.
+- **A mistake of mine:** the results of the files under `../` were written to
+  names that begin with a dot, and I looked for a full disk.

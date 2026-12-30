@@ -1503,6 +1503,22 @@ static void do_alpn(int ch, long long id) {
 /* Nagle's algorithm off (or on again): with it a small request waits for
    the acknowledgement of the bytes before it, which the other end may
    put off for a quarter of a second (a call through ipcd took 300 ms) */
+static void do_local(int ch, long long id) {
+  struct sock * s = get_sock(id, current_caller);
+  ip_addr_t at;
+  u16_t port;
+  char a[48];
+  wire_writer w;
+  if (s == NULL) { reply_error(ch, sock_error); return; }
+  if (s->udp != NULL) { at = s->udp->local_ip; port = s->udp->local_port; }
+  else if (s->pcb == NULL || altcp_get_tcp_addrinfo(s->pcb, 1, &at, &port) != ERR_OK) { reply_error(ch, "not a connected socket"); return; }
+  ipaddr_ntoa_r(&at, a, sizeof a);
+  wire_writer_init(&w);
+  wire_reply_ok(&w);
+  wire_put_cstring(&w, a);
+  wire_put_int(&w, port);
+  send_reply(ch, &w);
+}
 static void do_nodelay(int ch, long long id, int on) {
   struct sock * s = get_sock(id, current_caller);
   if (s == NULL) { reply_error(ch, sock_error); return; }
@@ -1857,6 +1873,9 @@ static const wire_request_doc requests[] = {
     "from this machine)." },
   { 0, "udp_bind_at", "(address:S,port:I)", "I",
     "udp_bind, reached at one of this machine's addresses only." },
+  { 1, "local", "socket:I", "(address:S,port:I)",
+    "This end of a TCP connection, or a UDP socket's: its address (0.0.0.0: "
+    "any of ours) and port." },
 };
 
 static void describe(int ch) {
@@ -1937,6 +1956,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 24: x = wire_get_int(&r); END(); do_peers(ch, x); break;
   case 25: x = wire_get_int(&r); y = wire_get_int(&r); END(); do_nodelay(ch, x, y != 0); break;
   case 26: END(); do_interfaces(ch); break;
+  case 29: x = wire_get_int(&r); END(); do_local(ch, x); break;
   case 27: wire_get_cstring(&r, a, sizeof a); x = wire_get_int(&r); END();
     do_listen_at(ch, a, x); break;
   case 28: wire_get_cstring(&r, a, sizeof a); x = wire_get_int(&r); END();

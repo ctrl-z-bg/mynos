@@ -23,6 +23,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <netinet/in.h>
+#include <netdb.h>
 #include <stddef.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -2891,6 +2892,7 @@ static int as_child(char ** argv)
   }
   if (!strcmp(argv[1], "--umask")) return (int)umask(0);
   if (!strcmp(argv[1], "--sem")) return sem_partner();
+  if (!strcmp(argv[1], "--args-of")) return argv[2] && !strcmp(argv[2], "./px-s") ? 7 : 1;
   /* (a socket kept across exec, its number given: a pipe passed over it, a
      byte back through that pipe: passed_socket) */
   /* (another program, as wineserver: connects to the path given, takes a
@@ -4735,6 +4737,58 @@ static void between_processes(void)
   close(fd);
 }
 
+/* what Perl's own tests found (mynos-7wqy.52), /tmp's */
+static void perls(void)
+{
+  int fds[24], i, k, ok, st;
+  char b[300], here[300];
+  struct sockaddr_in at = { 0 };
+  pid_t pid;
+  FILE * f;
+
+  for (i = 0; i < 24; i++) fds[i] = dup(1);
+  getservbyname("http", "tcp");
+  at.sin_family = AF_INET; at.sin_port = htons(80); at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  getnameinfo((void *)&at, sizeof at, b, sizeof b, here, sizeof here, 0);
+  for (ok = 1, i = 0; i < 24; i++) if (fcntl(fds[i], F_GETFD) < 0) ok = 0; else close(fds[i]);
+  check("getservbyname, getnameinfo: no file of ours closed", ok);
+
+  getcwd(here, sizeof here);
+  mkdir("/tmp/px-real", 0755); mkdir("/tmp/px-real/in", 0755); unlink("/tmp/px-way");
+  symlink("/tmp/px-real/in", "/tmp/px-way");
+  check("chdir through a link: getcwd, ..", chdir("/tmp/px-way") == 0 && getcwd(b, sizeof b) && !strcmp(b, "/tmp/px-real/in")
+        && chdir("..") == 0 && getcwd(b, sizeof b) && !strcmp(b, "/tmp/px-real"));
+  chdir("/tmp/px-real/in"); rmdir("/tmp/px-real/in"); errno = 0;
+  check("getcwd of a folder removed: ENOENT", getcwd(b, sizeof b) == NULL && errno == ENOENT);
+  chdir(here); unlink("/tmp/px-way"); rmdir("/tmp/px-real");
+
+  close(file(F("a"))); errno = 0;
+  f = fopen(F("a"), "r");
+  check("fopen of a file: errno as it was", f && errno == 0);
+  if (f) fclose(f);
+
+  /* a script by a relative path: its $0 as given */
+  k = file(F("s"));
+  dprintf(k, "#!/posix --args-of\n"); close(k); chmod(F("s"), 0755);
+  if ((pid = fork()) == 0) {
+    char * av[] = { "px-s", NULL };
+    chdir("/tmp");
+    execv("./px-s", av);
+    _exit(1);
+  }
+  check("execv of ./script: its path as given", status_of(pid) == 7);
+  remove(F("s"));
+
+  /* no terminal at all */
+  if ((pid = fork()) == 0) {
+    k = open("/dev/null", O_RDWR);
+    dup2(k, 0); dup2(k, 1); dup2(k, 2);
+    _exit(open("/dev/tty", O_RDWR) == -1 && errno == ENXIO ? 7 : 1);
+  }
+  st = status_of(pid);
+  check("/dev/tty with no terminal: ENXIO", st == 7);
+}
+
 int main(int argc, char ** argv)
 {
   if (argc > 1 && argv[1][0] == '-') return as_child(argv);
@@ -4777,6 +4831,7 @@ int main(int argc, char ** argv)
   shared();
   memfds_left();
   if (tmpfs()) between_processes();
+  if (tmpfs()) perls();
   nameless();
   folders();
   interfaces();

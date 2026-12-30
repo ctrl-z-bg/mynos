@@ -758,9 +758,13 @@ static int absolute(const char * path, char * out, int size)
 
 char * getcwd(char * buf, size_t size)
 {
-  int n;
+  struct stat st;
+  int n, e = errno;
   cwd_init();
   n = strlen(cwd) + 1;
+  /* (removed since: it has no name any more) */
+  if (stat(cwd, &st) < 0 && errno == ENOENT) return NULL;
+  errno = e;
   if (!buf) {
     if (size == 0) size = n;
     if ((buf = malloc(size)) == NULL) { errno = ENOMEM; return NULL; }
@@ -773,11 +777,18 @@ char * getcwd(char * buf, size_t size)
 int chdir(const char * path)
 {
   if (!path) { errno = EFAULT; return -1; }   /* (a NULL path, as Linux: EFAULT) */
-  char clean[CWD_MAX];
+  char clean[CWD_MAX], whole[CWD_MAX + 1], real[PATH_MAX];
   struct stat st;
+  int e = errno;
   if (absolute(path, clean, sizeof(clean)) < 0) return -1;
   if (stat(path, &st) < 0) return -1;
   if (!S_ISDIR(st.st_mode)) { errno = ENOTDIR; return -1; }
+  /* (through links, the folder they lead to: getcwd says that one, and ..
+     goes up from it) */
+  whole[0] = '/';
+  strcpy(whole + 1, clean);
+  if (realpath(whole, real) && strlen(real) < sizeof clean) strcpy(clean, real + 1);
+  errno = e;
   cwd[0] = '/';
   strcpy(cwd + 1, clean);
   cwd_ready = 1;
@@ -2139,7 +2150,15 @@ int open(const char * path, int flags, ...)
   }
   {
     int fd, n, dev = device(path, &n);
-    if (dev == DEV_NUMBER) return dup_from(0, n, (flags & O_CLOEXEC) != 0);
+    if (dev == DEV_NUMBER) {
+      /* the terminal: whichever of the three is one, or none (a program
+         with no terminal: Linux's ENXIO) */
+      if (!strcmp(path, "/dev/tty")) {
+        for (n = 0; n < 3 && !isatty(n); n++) ;
+        if (n == 3) { errno = ENXIO; return -1; }
+      }
+      return dup_from(0, n, (flags & O_CLOEXEC) != 0);
+    }
     if (!dev && (fd = __mynos_pts_open(path, flags)) != -2) return fd;
     /* O_PATH: a file named, neither read nor written. musl counts it in
        O_ACCMODE, and it was taken for a write: on a folder EISDIR, on the

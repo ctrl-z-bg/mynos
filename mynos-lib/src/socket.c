@@ -78,7 +78,7 @@ enum { N_CONFIG = 0, N_RESOLVE = 2, N_CONNECT = 3, N_LISTEN = 4,
        N_ACCEPT = 5, N_SEND = 6, N_RECV = 7, N_CLOSE = 8, N_TIMEOUT = 9,
        N_UDP_BIND = 11, N_SEND_TO = 12, N_RECV_FROM = 13, N_POLL = 14,
        N_SHUTDOWN = 16, N_TAKE = 22, N_HAS = 23, N_PING = 1, N_INTERFACES = 26,
-       N_LISTEN_AT = 27, N_UDP_BIND_AT = 28 };
+       N_LISTEN_AT = 27, N_UDP_BIND_AT = 28, N_LOCAL = 29 };
 
 /* netd's Poll flags */
 #define P_IN   1
@@ -990,6 +990,7 @@ int connect(int fd, const struct sockaddr * a, socklen_t len)
   }
   if (to_sin(a, len, &sin) < 0) return -1;
   if (s->type == SOCK_DGRAM) {            /* the default destination */
+    if (udp_open(s) < 0) return -1;       /* (and a port of its own from now on, Linux's) */
     s->peer = sin;
     s->has_peer = 1;
     return 0;
@@ -1944,6 +1945,28 @@ int getsockname(int fd, struct sockaddr * a, socklen_t * len)
   if (s->local) { put_un(a, len, s->local->path); return 0; }
   make_sin("0.0.0.0", s->port, &sin);
   sin.sin_addr = s->at;
+  /* (a datagram socket connected to this machine is at its own end of it) */
+  if (s->type == SOCK_DGRAM && s->has_peer && !s->at.s_addr && ntohl(s->peer.sin_addr.s_addr) >> 24 == 127)
+    sin.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  /* (netd chose the port of a connection, and of a datagram socket bound to
+     port 0; one older than 2026-12-30 does not know the request: 0) */
+  if (s->id >= 0 && !s->listening && (s->type == SOCK_STREAM || !s->port)) {
+    int port;
+    net_start(&w, N_LOCAL);
+    wire_put_int(&w, s->id);
+    if (net_call(&w, &r, &msg) == 0) {
+      wire_get_cstring(&r, addr, sizeof addr);
+      port = (int)wire_get_int(&r);
+      if (!r.error && s->type == SOCK_STREAM) {
+        make_sin(addr, port, &sin);
+        mynos_freeMsg(&msg);
+        put_sin(a, len, &sin);
+        return 0;
+      }
+      if (!r.error) { s->port = port; sin.sin_port = htons((uint16_t)port); }
+      mynos_freeMsg(&msg);
+    }
+  }
   if (s->id >= 0 && !s->listening && s->type == SOCK_STREAM && !s->at.s_addr) {
     net_start(&w, N_CONFIG);
     if (net_call(&w, &r, &msg) == 0) {

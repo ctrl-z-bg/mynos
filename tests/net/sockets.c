@@ -115,6 +115,42 @@ int main(int argc, char ** argv)
     check("getaddrinfo: localhost, http", ok);
   }
 
+  /* the ports netd chose (mynos-7wqy.52, Perl's tests): a datagram socket
+     bound to 0, and the client's of a connection, as its server sees it */
+  {
+    struct sockaddr_in at, me, seen;
+    struct pollfd p;
+    socklen_t n;
+    int u = socket(AF_INET, SOCK_DGRAM, 0), v = socket(AF_INET, SOCK_DGRAM, 0), l, c, k;
+    at = addr("127.0.0.1", 0);
+    r = bind(u, (struct sockaddr *)&at, sizeof at);
+    n = sizeof at;
+    r = r == 0 ? getsockname(u, (struct sockaddr *)&at, &n) : -1;
+    check("UDP bound to port 0: getsockname says which", r == 0 && ntohs(at.sin_port) > 0);
+    r = r == 0 && connect(v, (struct sockaddr *)&at, sizeof at) == 0 ? (int)send(v, "here", 4, 0) : -1;
+    p.fd = u; p.events = POLLIN;
+    check("  and a datagram finds it", r == 4 && poll(&p, 1, 3000) == 1 && recv(u, buf, 9, 0) == 4 && !memcmp(buf, "here", 4));
+    n = sizeof me;
+    check("  who sent it is at 127.0.0.1 too", getsockname(v, (struct sockaddr *)&me, &n) == 0
+          && me.sin_addr.s_addr == htonl(INADDR_LOOPBACK) && me.sin_port);
+    r = connect(u, (struct sockaddr *)&me, sizeof me) == 0 ? (int)send(u, "back", 4, 0) : -1;
+    p.fd = v;
+    check("  and it is answered there", r == 4 && poll(&p, 1, 3000) == 1 && recv(v, buf, 9, 0) == 4 && !memcmp(buf, "back", 4));
+    close(u); close(v);
+    l = socket(AF_INET, SOCK_STREAM, 0); c = socket(AF_INET, SOCK_STREAM, 0);
+    at = addr("127.0.0.1", 0);
+    n = sizeof at;
+    r = bind(l, (struct sockaddr *)&at, sizeof at) == 0 && listen(l, 2) == 0 && getsockname(l, (struct sockaddr *)&at, &n) == 0
+      ? connect(c, (struct sockaddr *)&at, sizeof at) : -1;
+    n = sizeof me;
+    r = r == 0 ? getsockname(c, (struct sockaddr *)&me, &n) : -1;
+    n = sizeof seen;
+    k = r == 0 ? accept(l, (struct sockaddr *)&seen, &n) : -1;
+    check("getsockname of a client: as its server sees it", k >= 0 && me.sin_port && me.sin_port == seen.sin_port
+          && me.sin_addr.s_addr == seen.sin_addr.s_addr);
+    close(k); close(l); close(c);
+  }
+
   /* TCP out: a line to the host, its answer until it closes */
   s = socket(AF_INET, SOCK_STREAM, 0);
   r = res ? connect(s, res->ai_addr, res->ai_addrlen) : -1;

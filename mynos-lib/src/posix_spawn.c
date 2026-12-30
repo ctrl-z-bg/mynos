@@ -135,6 +135,16 @@ static int act(const posix_spawn_file_actions_t * fa, struct given * g, int * n,
   return 0;
 }
 
+/* a script's path among its interpreter's arguments (whole), as its caller
+   wrote it (path): Linux gives it so, and it is the script's $0 */
+void __mynos_as_given(char ** argv, const char * whole, const char * path)
+{
+  int i;
+  if (!strchr(path, '/')) return;
+  for (i = 1; i < 6 && argv[i - 1] && argv[i]; i++)
+    if (!strcmp(argv[i], whole)) { argv[i] = strdup(path); return; }
+}
+
 /* how to run path: the program for mynos_spawn, and argv; 0 or errno */
 int __mynos_command(char * path, int size, char ** argv, int depth)
 {
@@ -213,7 +223,12 @@ static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_
   if (strchr(path, '/')) in_dir(dir, path, prog, sizeof prog);
   else snprintf(prog, sizeof prog, "%s", path);
   for (i = 0; i < argc; i++) av[i] = argv[i];
-  if ((e = __mynos_command(prog, sizeof prog, av, 0))) goto out;
+  {
+    char given[sizeof prog];
+    strcpy(given, prog);
+    if ((e = __mynos_command(prog, sizeof prog, av, 0))) goto out;
+    __mynos_as_given(av, given, path);
+  }
 
   /* the descriptors */
   k = sprintf(fds, "MYNOS_FDS=");
