@@ -62,6 +62,23 @@ press Enter.</p>
 <li><a href="https://news.ycombinator.com/">https://news.ycombinator.com/</a></li>
 </ul>|} version version Url.home Url.home
 
+(* a private window (ariadne --private, mynos-v4g7): set before anything
+   is loaded; its jar starts empty and is never written, its visits are
+   not added to the history; its cache and its pages' storage are this
+   process's memory, as every window's *)
+let private_mode = ref false
+
+(* what a private window keeps and does not, on its start page *)
+let private_note () =
+  if not !private_mode then ""
+  else "<div style=\"background:#EFE7FA;border:1px solid #B9A3DA;padding:4px 12px;margin:8px 0\">"
+       ^ "<h2>A private window</h2>"
+       ^ "<p>The pages you visit here are not added to the history. The cookies sites set here, "
+       ^ "the logins they keep with them, and what they store are forgotten when this window closes; "
+       ^ "the sites do not see those of your other windows here.</p>"
+       ^ "<p>Your bookmarks, and the files you download, are kept. The sites you visit, and your "
+       ^ "network, can still see that you visit them.</p></div>"
+
 (* the start page: the bookmarks first (the last added first, 30 at most),
    then the version's words and the pages to try *)
 let start_page () =
@@ -75,8 +92,9 @@ let start_page () =
   match String.index_opt start_page '\n' with
   | Some i ->
     let j = try String.index_from start_page (i + 1) '\n' with Not_found -> i in
-    String.sub start_page 0 (j + 1) ^ marks_html ^ String.sub start_page (j + 1) (String.length start_page - j - 1)
+    String.sub start_page 0 (j + 1) ^ private_note () ^ marks_html ^ String.sub start_page (j + 1) (String.length start_page - j - 1)
     ^ (if marks = [] then "<p><a href=\"about:bookmarks\">Bookmarks</a> \u{b7} <a href=\"about:history\">History</a> (Ctrl-D bookmarks the page shown)</p>" else "")
+    ^ (if !private_mode then "" else "<p>Ctrl-Shift-N opens a private window.</p>")
   | None -> marks_html ^ start_page
 
 (* a time as the history shows it: its day, its hour *)
@@ -190,13 +208,15 @@ let data_url url =
 
 (* ---- cookies: Ariadne's jar (Cookies), kept in a file across runs ---- *)
 
-let cookie_file = match Sys.getenv_opt "ARIADNE_COOKIES" with
-  | Some f -> Some f
-  | None -> if Sys.file_exists Url.home then Some (Url.home ^ "/ariadne-cookies.txt") else None
+let cookie_file () =
+  if !private_mode then None
+  else match Sys.getenv_opt "ARIADNE_COOKIES" with
+    | Some f -> Some f
+    | None -> if Sys.file_exists Url.home then Some (Url.home ^ "/ariadne-cookies.txt") else None
 
 let cookie_lock = Mutex.create ()
 let jar = lazy (
-  match cookie_file with
+  match cookie_file () with
   | Some f when Sys.file_exists f ->
     (try Cookies.of_string (In_channel.with_open_bin f In_channel.input_all) with _ -> Cookies.create ())
   | _ -> Cookies.create ())
@@ -221,7 +241,7 @@ let timing url = Mutex.protect timings_lock (fun () -> Hashtbl.find_opt timings 
    file's truncation and its writing left it empty or cut, and the next
    run's jar empty: signed out of every site, mynos-irm9) *)
 let save_cookies () =
-  match cookie_file with
+  match cookie_file () with
   | Some f ->
     let tmp = f ^ ".new" and text = Cookies.to_string (Lazy.force jar) ~now:(now ()) in
     let write f = Out_channel.with_open_bin f (fun oc -> output_string oc text) in

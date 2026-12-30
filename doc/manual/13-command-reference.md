@@ -328,7 +328,7 @@ it. **See also** PACKAGES, PKG; chapter 10, 10.14.
 **Syntax**
 
 ```
-ariadne [URL]
+ariadne [--private] [URL]
 ariadne --dump URL
 ariadne --layout URL [WIDTH]
 ariadne --time URL
@@ -357,12 +357,20 @@ Addresses: `http:`, `https:`, `file:` (a file, or a folder as a list),
 `about:start`, `about:tests` (the test pages built into Ariadne, as
 `about:test/NAME`). A typed `example.com` is `https://example.com`;
 `/home/user/page.html` is a file.
+`--private` opens a private window (as Ctrl-Shift-N, or "New private
+window" in the window's menu, does): a process of its own, its toolbar
+purple and marked Private, whose cookie jar starts empty and is never
+written (`~/ariadne-cookies.txt` is the other windows'), whose visits are
+not added to the history; its cache and its pages' storage, as every
+window's, are its memory and go with it. Its bookmarks and downloads are
+kept.
 
 **Examples**
 
 ```
 ariadne &
 ariadne en.wikipedia.org/wiki/Ariadne &
+ariadne --private &
 ariadne --dump about:test/basic
 ariadne --time https://en.wikipedia.org/wiki/Ariadne
 ```
