@@ -5,14 +5,20 @@ same kernel, init and services as MyNOS, fewer of them, and BusyBox for
 the commands. A second image of the same project: MyNOS's (`system/`)
 does not change.
 
-## Build and run (x86-64)
+## Build and run
 
     tools/build-x86_64.sh        # the kernel, init, the services
     ports/busybox/build.sh x86_64   # once: fetches BusyBox, checks its hash
     tools/build-mynox.sh         # the RAM disk: build/x86_64/tree/systems/mynox
     tools/run-mynox.sh           # QEMU; SERIAL=1: this terminal is the console
 
-Once BusyBox is built, `tools/build-x86_64.sh` makes MyNOX's image too, and
+On the i386 and AArch64 the same, with their name (mynos-7wqy.50):
+`tools/build-all.sh` or `tools/build-aarch64.sh`, `ports/busybox/build.sh
+i386`, `tools/build-mynox.sh i386`, `ARCH=i386 tools/run-mynox.sh`; the
+image is in `systems/mynox` for the i386, `build/aarch64/tree/systems/mynox`
+for AArch64. The tools below and X take the processor's name too.
+
+Once BusyBox is built, `tools/build-x86_64.sh` makes the x86-64's image too, and
 the suite's lane c boots it (`sec_mynox`: the prompt in `/home/user`, a
 pipe, awk, a file on the FAT disk, a script, `vi`, and an SSH login from
 the host, with and without a terminal).

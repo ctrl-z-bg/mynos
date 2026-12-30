@@ -32,6 +32,7 @@
 #include "physicalmem.h"
 #include "regions.h"
 #include "../process.h"
+#include "../linux_syscalls.h"
 #include "../sem.h"
 #include "../trace.h"
 #include "../video.h"
@@ -460,6 +461,7 @@ static int pagerRevoke(pid_t pid, vaddr_t addr, vaddr_t src, uint32_t token) {
     flushIn(pid, addr);
     pmem_unset(frame);
   }
+  futexPageGone(pid, addr);
   return bits;
 }
 

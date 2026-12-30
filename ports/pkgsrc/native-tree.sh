@@ -6,12 +6,13 @@
 # Then, in MyNOX, as root (what is made in /usr/local is root's), with the
 # gcc package (pkg install gcc) under other names than its own: a compiler
 # in /usr/local is one of pkgsrc's to it, not the system's, and MyNOX's cc
-# is tcc:
+# is tcc. CC is a whole path: the bootstrap puts /usr/local/bin, where pkg's
+# own gcc is, first in PATH. In /home/user (/tmp is memory):
 #   mkdir cc; for l in cc:gcc c++:g++ gcc:gcc g++:g++ cpp:cpp; do
 #       ln -s /usr/local/pkg/gcc/bin/${l#*:} cc/${l%:*}; done
-#   PATH=$PWD/cc:$PATH:/usr/local/pkg/gcc/bin
-#   cd PKGSRC/bootstrap && CC=gcc SH=/bin/sh sh ./bootstrap --prefix /usr/local \
-#       --pkgdbdir /usr/local/pkgdb --sysconfbase /etc --varbase /var --workdir /tmp/bw --make-jobs 4
+#   export PATH=$PWD/cc:/usr/local/pkg/gcc/bin:/usr/local/bin:/usr/local/sbin:$PATH
+#   cd PKGSRC/bootstrap && CC=/home/user/cc/gcc SH=/bin/sh sh ./bootstrap --prefix /usr/local \
+#       --pkgdbdir /usr/local/pkgdb --sysconfbase /etc --varbase /var --workdir /home/user/bw --make-jobs 4
 #   cat ports/pkgsrc/mk.conf.native >> /usr/local/etc/mk.conf
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)

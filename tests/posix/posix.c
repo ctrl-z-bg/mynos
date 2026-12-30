@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <poll.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <grp.h>
 #include <time.h>
 #include <sys/wait.h>
@@ -53,6 +54,7 @@
 #include <mynos_wire.h>
 
 static int job_shell(void);
+static int sem_partner(void);
 
 static int failures;
 static const char * dir = "/tmp";
@@ -292,6 +294,18 @@ static void small_ones(void)
     check("clock_getres: a tick, each clock's; no such clock: EINVAL", clock_getres(CLOCK_MONOTONIC, &t) == 0 && t.tv_sec == 0
           && t.tv_nsec > 0 && t.tv_nsec <= 10000000 && clock_getres(CLOCK_REALTIME, &t) == 0 && clock_getres(CLOCK_THREAD_CPUTIME_ID, NULL) == 0
           && clock_getres(99, &t) == -1 && errno == EINVAL);
+  }
+  {
+    /* the wall clock's other names are the wall clock (_COARSE was since
+       boot: Wine's system time 1970, its windows gone, mynos-m3mx.30) */
+    struct timespec r, c, a, tai, m;
+    check("clock_gettime: REALTIME_COARSE, _ALARM, TAI the wall clock; MONOTONIC_COARSE the monotonic",
+          clock_gettime(CLOCK_REALTIME, &r) == 0 && clock_gettime(CLOCK_REALTIME_COARSE, &c) == 0
+          && clock_gettime(CLOCK_REALTIME_ALARM, &a) == 0 && clock_gettime(CLOCK_TAI, &tai) == 0
+          && clock_gettime(CLOCK_MONOTONIC_COARSE, &m) == 0
+          && r.tv_sec > 1700000000 && c.tv_sec - r.tv_sec <= 1 && r.tv_sec - c.tv_sec <= 1
+          && a.tv_sec - r.tv_sec <= 1 && r.tv_sec - a.tv_sec <= 1 && tai.tv_sec - r.tv_sec <= 1 && r.tv_sec - tai.tv_sec <= 1
+          && m.tv_sec < 1000000000);
   }
   {
     int q[2], on = 1, off = 0;
@@ -2888,6 +2902,7 @@ static int as_child(char ** argv)
     return getpgrp() != getpid();
   }
   if (!strcmp(argv[1], "--umask")) return (int)umask(0);
+  if (!strcmp(argv[1], "--sem")) return sem_partner();
   /* (a socket kept across exec, its number given: a pipe passed over it, a
      byte back through that pipe: passed_socket) */
   /* (another program, as wineserver: connects to the path given, takes a
@@ -4577,6 +4592,161 @@ static void thread_signals(void)
 static void thread_signals(void) { }
 #endif
 
+/* ---- semaphores, locks and conditions between processes (mynos-7wqy.54) ---- */
+
+/* pid's status if it ends within ms, else -1, and it is no more */
+static int ends_in(pid_t pid, int ms)
+{
+  int st;
+  for (; ms > 0; ms -= 5) {
+    if (waitpid(pid, &st, WNOHANG) == pid) return WIFEXITED(st) ? WEXITSTATUS(st) : 256;
+    usleep(5000);
+  }
+  kill(pid, SIGKILL);
+  waitpid(pid, &st, 0);
+  return -1;
+}
+
+/* posix --sem: another program, which knows only the names */
+static int sem_partner(void)
+{
+  sem_t * a = sem_open("/px-a", 0), * b = sem_open("px-b", 0);
+  int i;
+  if (a == SEM_FAILED || b == SEM_FAILED) return 1;
+  for (i = 0; i < 200; i++) if (sem_wait(a) || sem_post(b)) return 2;
+  return sem_close(a) || sem_close(b) ? 3 : 7;
+}
+
+struct both { pthread_mutex_t m; pthread_cond_t c; sem_t s, t; volatile int turn, asleep; };
+
+static void * wait_word(void * p)
+{
+  volatile int * w = p;
+  syscall(SYS_futex, w, 0 /* FUTEX_WAIT */, 0, NULL, NULL, 0);
+  return NULL;
+}
+
+static void between_processes(void)
+{
+  struct both * p;
+  pthread_mutexattr_t ma;
+  pthread_condattr_t ca;
+  sem_t * a, * b;
+  pthread_t th;
+  pid_t pid, k[2];
+  int i, ok, fd, st;
+  long budget;
+  char * big;
+
+  /* by name */
+  sem_unlink("/px-a"); sem_unlink("/px-b");
+  check("sem_open: a name that is not there: ENOENT", sem_open("/px-a", 0) == SEM_FAILED && errno == ENOENT);
+  a = sem_open("/px-a", O_CREAT | O_EXCL, 0600, 0);
+  b = sem_open("/px-b", O_CREAT, 0600, 0);
+  check("  made", a != SEM_FAILED && b != SEM_FAILED);
+  if (a == SEM_FAILED || b == SEM_FAILED) return;
+  check("  O_EXCL, there already: EEXIST", sem_open("/px-a", O_CREAT | O_EXCL, 0600, 0) == SEM_FAILED && errno == EEXIST);
+  check("  opened again: the same", sem_open("/px-a", O_CREAT, 0600, 5) == a && sem_getvalue(a, &i) == 0 && i == 0
+        && sem_close(a) == 0);
+  if ((pid = fork()) == 0) {
+    for (i = 0; i < 200; i++) if (sem_wait(a) || sem_post(b)) _exit(1);
+    _exit(7);
+  }
+  for (i = 0; i < 200; i++) { sem_post(a); sem_wait(b); }
+  check("  200 turns with a fork's child", ends_in(pid, 5000) == 7);
+  if (started(NULL, "--sem", NULL, &pid) == 0) {
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_sec += 10;
+    for (i = 0; i < 200; i++) { sem_post(a); if (sem_timedwait(b, &t)) break; }
+    st = ends_in(pid, 2000);
+    check("  200 turns with another program", i == 200 && st == 7);
+  } else check("  200 turns with another program", 0);
+  check("  sem_unlink: the name gone, the semaphore not", sem_unlink("/px-a") == 0 && sem_unlink("/px-a") == -1 && errno == ENOENT
+        && sem_post(a) == 0 && sem_wait(a) == 0);
+  check("  sem_close, twice: EINVAL", sem_close(a) == 0 && sem_close(a) == -1 && errno == EINVAL);
+  sem_close(b); sem_unlink("/px-b");
+
+  /* in memory a fork leaves to both: a lock and a condition */
+  p = mmap(NULL, sizeof *p, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  pthread_mutexattr_init(&ma); pthread_mutexattr_setpshared(&ma, PTHREAD_PROCESS_SHARED);
+  pthread_condattr_init(&ca); pthread_condattr_setpshared(&ca, PTHREAD_PROCESS_SHARED);
+  pthread_mutex_init(&p->m, &ma); pthread_cond_init(&p->c, &ca);
+  if ((pid = fork()) == 0) {
+    for (i = 0; i < 100; i++) {
+      pthread_mutex_lock(&p->m);
+      while (p->turn != 1) pthread_cond_wait(&p->c, &p->m);
+      p->turn = 0;
+      pthread_cond_signal(&p->c);
+      pthread_mutex_unlock(&p->m);
+    }
+    _exit(7);
+  }
+  for (i = 0; i < 100; i++) {
+    pthread_mutex_lock(&p->m);
+    p->turn = 1;
+    pthread_cond_signal(&p->c);
+    while (p->turn != 0) {
+      struct timespec t;
+      clock_gettime(CLOCK_REALTIME, &t);
+      t.tv_sec += 5;
+      if (pthread_cond_timedwait(&p->c, &p->m, &t)) break;
+    }
+    pthread_mutex_unlock(&p->m);
+    if (p->turn) break;
+  }
+  check("a process-shared mutex and condition: 100 turns", i == 100 && ends_in(pid, 2000) == 7);
+
+  /* private memory: a wake in a child is not for its parent's thread, though
+     they have one copy of the page until one writes it (st 0); nor when the
+     parent has written, and the child kept the page the parent's thread
+     waited on (st 1) */
+  for (st = 0; st < 2; st++) {
+    static volatile int word[2][1024] __attribute__((aligned(4096)));
+    volatile int * w = word[st];
+    w[0] = 0;
+    pthread_create(&th, NULL, wait_word, (void *)w);
+    usleep(50000);
+    if ((pid = fork()) == 0) {
+      pthread_t mine;
+      usleep(100000);                        /* (the parent has written) */
+      pthread_create(&mine, NULL, wait_word, (void *)w);
+      usleep(50000);
+      ok = syscall(SYS_futex, w, 1 /* FUTEX_WAKE */, 1, NULL, NULL, 0) == 1;
+      ok = pthread_join(mine, NULL) == 0 && ok;
+      _exit(ok ? 7 : 1);
+    }
+    if (st) w[1] = 1;
+    check(st ? "  written by the parent" : "futex, not private, on a private page: each its own", ends_in(pid, 3000) == 7);
+    ok = syscall(SYS_futex, w, 1, 1, NULL, NULL, 0) == 1;
+    pthread_join(th, NULL);
+    check("  the parent's thread waited on", ok);
+  }
+
+  /* the page of a file that waits: taken back by pagerd, and come again
+     somewhere else, with a process asleep on it in each of two */
+  fd = file(F("a"));
+  ftruncate(fd, 64 * 4096);
+  big = mmap(NULL, 64 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  p = (struct both *)(big + 4096);          /* (its second page) */
+  sem_init(&p->s, 1, 0); sem_init(&p->t, 1, 0);
+  for (i = 0; i < 2; i++)
+    if ((k[i] = fork()) == 0) {
+      sem_post(&p->t);
+      _exit(sem_wait(&p->s) ? 1 : 7);
+    }
+  sem_wait(&p->t); sem_wait(&p->t);
+  usleep(50000);
+  budget = pager_budget(4);
+  for (st = 0; st < 6; st++) for (i = 2; i < 64; i++) big[i * 4096] = (char)(st + i);
+  sem_post(&p->s); sem_post(&p->s);
+  i = ends_in(k[0], 3000); st = ends_in(k[1], 3000);
+  check("sem_wait on a file's page that pagerd took away", budget > 0 && i == 7 && st == 7);
+  if (budget > 0) pager_budget(budget);
+  munmap(big, 64 * 4096);
+  close(fd);
+}
+
 int main(int argc, char ** argv)
 {
   if (argc > 1 && argv[1][0] == '-') return as_child(argv);
@@ -4618,6 +4788,7 @@ int main(int argc, char ** argv)
   groups();
   shared();
   memfds_left();
+  if (tmpfs()) between_processes();
   nameless();
   folders();
   interfaces();

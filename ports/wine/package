@@ -9,10 +9,12 @@
 # windows need the packages xlibs and xserver (DEPENDS) and pkgsrc's
 # freetype2 in /usr/local/lib (not a native package: how a native package
 # names a pkgsrc one is to be settled before it is published)
+# Its prefix (~/.wine) wants an ext2 disk: Wine makes symbolic links
+# there, which FAT has not (README.md, "Where the prefix goes")
 NAME=wine
 VERSION=11.0
 REVISION=0
-DESCRIPTION='Wine 11.0 for MyNOS: 64-bit Windows programs, console and windowed (X11 on Xmynos)'
+DESCRIPTION='Wine 11.0 for MyNOS: 64-bit Windows programs, console and windowed (X11 on Xmynos); its prefix on an ext2 disk'
 DEPENDS='xlibs xserver'
 CATEGORY=system
 LICENSE=LGPL-2.1-or-later

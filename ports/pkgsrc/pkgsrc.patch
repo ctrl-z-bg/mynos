@@ -380,3 +380,778 @@
  
  SUBST_CLASSES+=		rpath
  SUBST_FILES.rpath+=	curl-config.in
+--- a/games/chocolate-doom/Makefile
++++ b/games/chocolate-doom/Makefile
+@@ -12,6 +12,12 @@
+ LICENSE=	gnu-gpl-v2
+ 
+ GNU_CONFIGURE=	yes
++# (MyNOS: no libsamplerate, whose fftw is Fortran, which a cross build cannot make; an option, off by default)
++CONFIGURE_ARGS+=	--without-libsamplerate
++# (autoconf 2.73 asks for C23, where false is a word of the language and doomtype.h defines it)
++CONFIGURE_ENV+=	ac_cv_prog_cc_c23=no
++# (pkgconf looks for the libraries SDL2_mixer uses itself, which are not ours to link)
++CONFIGURE_ENV+=	SDLMIXER_CFLAGS=-I${BUILDLINK_PREFIX.SDL2_mixer}/include/SDL2 SDLMIXER_LIBS=-lSDL2_mixer
+ USE_TOOLS+=	autoconf automake autoreconf gmake pkg-config
+ 
+ .include "../../mk/bsd.prefs.mk"
+@@ -24,19 +30,17 @@
+ 
+ PYTHON_FOR_BUILD_ONLY=		yes
+ CONFIGURE_ENV+=			ac_cv_prog_HAVE_PYTHON=python${PYVERSSUFFIX}
+-REPLACE_PYTHON+=		data/convert-icon
+-REPLACE_PYTHON+=		man/docgen
+-REPLACE_PYTHON+=		man/simplecpp
+ 
+ INSTALLATION_DIRS+=	share/icons/hicolor/48x48/apps
+ INSTALLATION_DIRS+=	share/icons/hicolor/128x128/apps
+ 
+ pre-configure:
+ 	set -e; cd ${WRKSRC} && autoreconf -fi
++	# (scripts the build runs: the build machine's Python, not the package's)
++	cd ${WRKSRC} && ${SED} -i -e '1s,.*,#!/usr/bin/env python${PYVERSSUFFIX},' data/convert-icon man/docgen man/simplecpp
+ 
+ .include "../../lang/python/application.mk"
+ .include "../../audio/SDL2_mixer/buildlink3.mk"
+-.include "../../audio/libsamplerate/buildlink3.mk"
+ .include "../../devel/SDL2/buildlink3.mk"
+ .include "../../graphics/hicolor-icon-theme/buildlink3.mk"
+ .include "../../graphics/png/buildlink3.mk"
+--- a/emulators/vice/Makefile
++++ b/emulators/vice/Makefile
+@@ -10,18 +10,15 @@
+ COMMENT=	Emulator for C64, C128, CBM-II, PET, VIC20, Plus4 and C16
+ LICENSE=	gnu-gpl-v2
+ 
+-RESTRICTED=		ROM image copyright is questionable.
+-NO_BIN_ON_CDROM=	${RESTRICTED}
+-NO_SRC_ON_CDROM=	${RESTRICTED}
+-NO_BIN_ON_FTP=		${RESTRICTED}
+-NO_SRC_ON_FTP=		${RESTRICTED}
++# (MyNOS: the ROM images are left out, README.roms; so no RESTRICTED)
+ 
+ USE_PKGLOCALEDIR=	yes
+ USE_LANGUAGES=		c c++
+ USE_CXX_FEATURES+=	c++11
+-USE_TOOLS+=		bash gmake pkg-config perl flex yacc
++USE_TOOLS+=		bash gmake pkg-config perl yacc
+ GNU_CONFIGURE=		yes
+-CONFIGURE_ARGS+=	--enable-ethernet
++CONFIGURE_ARGS+=	--disable-ethernet
++CONFIGURE_ARGS+=	--disable-openmp
+ CONFIGURE_ARGS+=	--enable-ipv6
+ CONFIGURE_ARGS+=	--enable-new8580filter
+ CONFIGURE_ARGS+=	--enable-realdevice
+@@ -55,11 +52,11 @@
+ CONFIGURE_ARGS+=	--disable-pdf-docs
+ CONFIGURE_ARGS+=	--enable-html-docs
+ 
+-MAKE_ENV+=		BASH_SHELL=${PREFIX}/bin/bash
++MAKE_ENV+=		BASH_SHELL=/bin/bash
+ 
+ REQD_DIRS+=		${PREFIX}/share/vice
+ 
+-DEPENDS+=		dos2unix-[0-9]*:../../converters/dos2unix
++TOOL_DEPENDS+=		dos2unix-[0-9]*:../../converters/dos2unix
+ TOOL_DEPENDS+=		xa65-[0-9]*:../../devel/xa65
+ 
+ SUBST_CLASSES+=		prefix
+@@ -73,6 +70,8 @@
+ # Mess created by xdg-utils; clean it up.
+ # Install html equivalent of vice.pdf.
+ post-install:
++	cd ${DESTDIR}${PREFIX}/share/vice && ${RM} -f */*.bin C128/kernal[a-z][a-z] PET/chargen.de SCPU64/scpu64
++	${INSTALL_DATA} ${FILESDIR}/README.roms ${DESTDIR}${PREFIX}/share/doc/vice/
+ 	${RM} -f ${DESTDIR}${PREFIX}/share/applications/mimeinfo.cache
+ 	cd ${DESTDIR}${PREFIX} && ${RM} -rf etc || :
+ 	cd ${DESTDIR}${PREFIX}/share/ && chmod a+rX icons || :
+@@ -88,6 +87,5 @@
+ .include "../../devel/zlib/buildlink3.mk"
+ .include "../../graphics/giflib/buildlink3.mk"
+ .include "../../graphics/png/buildlink3.mk"
+-.include "../../net/libpcap/buildlink3.mk"
+ .include "../../www/curl/buildlink3.mk"
+ .include "../../mk/bsd.pkg.mk"
+--- a/emulators/vice/PLIST
++++ b/emulators/vice/PLIST
+@@ -146,18 +146,9 @@
+ ${PLIST.desktop}share/icons/hicolor/64x64/apps/vice-xplus4.png
+ ${PLIST.desktop}share/icons/hicolor/64x64/apps/vice-xscpu64.png
+ ${PLIST.desktop}share/icons/hicolor/64x64/apps/vice-xvic.png
+-share/vice/C128/basic64-901226-01.bin
+-share/vice/C128/basichi-318019-04.bin
+-share/vice/C128/basiclo-318018-04.bin
+ share/vice/C128/c64hq.vpl
+ share/vice/C128/c64s.vpl
+ share/vice/C128/ccs64.vpl
+-share/vice/C128/chargen-315079-01.bin
+-share/vice/C128/chargen-325078-02.bin
+-share/vice/C128/chargen-325167-02.bin
+-share/vice/C128/chargen-325173-01D.bin
+-share/vice/C128/chargen-325181-01.bin
+-share/vice/C128/chargen-390059-01.bin
+ share/vice/C128/cjam.vpl
+ share/vice/C128/colodore.vpl
+ share/vice/C128/community-colors.vpl
+@@ -174,17 +165,6 @@
+ ${PLIST.gtk}share/vice/C128/gtk3_sym_de.vkm
+ ${PLIST.gtk}share/vice/C128/gtk3_sym_fr.vkm
+ ${PLIST.gtk}share/vice/C128/gtk3_sym_se.vkm
+-share/vice/C128/kernal-315078-03.bin
+-share/vice/C128/kernal-318020-05.bin
+-share/vice/C128/kernal-318034-01.bin
+-share/vice/C128/kernal-325172-01.bin
+-share/vice/C128/kernal64-325179-01.bin
+-share/vice/C128/kernal64-325182-01.bin
+-share/vice/C128/kernal64-901227-03.bin
+-share/vice/C128/kernalfi
+-share/vice/C128/kernalfr
+-share/vice/C128/kernalit
+-share/vice/C128/kernalno
+ share/vice/C128/lemon64.vpl
+ share/vice/C128/palette.vpl
+ share/vice/C128/palette_6569R1_v1r.vpl
+@@ -212,13 +192,10 @@
+ share/vice/C128/vdc_deft.vpl
+ share/vice/C128/vdc_scart.vpl
+ share/vice/C128/vice.vpl
+-share/vice/C64/basic-901226-01.bin
+ share/vice/C64/c64hq.vpl
+ share/vice/C64/c64mem.sym
+ share/vice/C64/c64s.vpl
+ share/vice/C64/ccs64.vpl
+-share/vice/C64/chargen-901225-01.bin
+-share/vice/C64/chargen-906143-02.bin
+ share/vice/C64/cjam.vpl
+ share/vice/C64/colodore.vpl
+ share/vice/C64/community-colors.vpl
+@@ -247,13 +224,6 @@
+ ${PLIST.gtk}share/vice/C64/gtk3_sym_tr.vkm
+ ${PLIST.gtk}share/vice/C64/gtk3_sym_uk.vkm
+ ${PLIST.gtk}share/vice/C64/gtk3_the64_de.vkm
+-share/vice/C64/kernal-251104-04.bin
+-share/vice/C64/kernal-390852-01.bin
+-share/vice/C64/kernal-901227-01.bin
+-share/vice/C64/kernal-901227-02.bin
+-share/vice/C64/kernal-901227-03.bin
+-share/vice/C64/kernal-901246-01.bin
+-share/vice/C64/kernal-906145-02.bin
+ share/vice/C64/lemon64.vpl
+ share/vice/C64/palette.vpl
+ share/vice/C64/palette_6569R1_v1r.vpl
+@@ -302,11 +272,8 @@
+ ${PLIST.sdl}share/vice/C64/sdl_sym_us_pi_4-500_bmc64.vkm
+ share/vice/C64/the64.vpl
+ share/vice/C64/vice.vpl
+-share/vice/C64DTV/basic-901226-01.bin
+ share/vice/C64DTV/c64mem.sym
+-share/vice/C64DTV/chargen-901225-01.bin
+ share/vice/C64DTV/default.vrs
+-share/vice/C64DTV/dtvrom.bin
+ ${PLIST.gtk}share/vice/C64DTV/gtk3_keyrah.vkm
+ ${PLIST.gtk}share/vice/C64DTV/gtk3_keyrah_de.vkm
+ ${PLIST.gtk}share/vice/C64DTV/gtk3_pos.vkm
+@@ -328,7 +295,6 @@
+ ${PLIST.gtk}share/vice/C64DTV/gtk3_sym_tr.vkm
+ ${PLIST.gtk}share/vice/C64DTV/gtk3_sym_uk.vkm
+ ${PLIST.gtk}share/vice/C64DTV/gtk3_the64_de.vkm
+-share/vice/C64DTV/kernal-901227-03.bin
+ ${PLIST.sdl}share/vice/C64DTV/sdl_c64p.vkm
+ ${PLIST.sdl}share/vice/C64DTV/sdl_joymap_8bitdo_6b.vjm
+ ${PLIST.sdl}share/vice/C64DTV/sdl_keyrah.vkm
+@@ -356,15 +322,9 @@
+ ${PLIST.sdl}share/vice/C64DTV/sdl_sym_us_pi_4-500_bmc64.vkm
+ share/vice/C64DTV/spiff.vpl
+ share/vice/CBM-II/amber.vpl
+-share/vice/CBM-II/basic-901235+6-02.bin
+-share/vice/CBM-II/basic-901240+1-03.bin
+-share/vice/CBM-II/basic-901242+3-04a.bin
+ share/vice/CBM-II/c64hq.vpl
+ share/vice/CBM-II/c64s.vpl
+ share/vice/CBM-II/ccs64.vpl
+-share/vice/CBM-II/chargen-901225-01.bin
+-share/vice/CBM-II/chargen-901232-01.bin
+-share/vice/CBM-II/chargen-901237-01.bin
+ share/vice/CBM-II/cjam.vpl
+ share/vice/CBM-II/colodore.vpl
+ share/vice/CBM-II/community-colors.vpl
+@@ -376,8 +336,6 @@
+ ${PLIST.gtk}share/vice/CBM-II/gtk3_pos_de.vkm
+ ${PLIST.gtk}share/vice/CBM-II/gtk3_sym.vkm
+ ${PLIST.gtk}share/vice/CBM-II/gtk3_sym_de.vkm
+-share/vice/CBM-II/kernal-901234-02.bin
+-share/vice/CBM-II/kernal-901244-04a.bin
+ share/vice/CBM-II/palette.vpl
+ share/vice/CBM-II/palette_6569R1_v1r.vpl
+ share/vice/CBM-II/palette_6569R5_v1r.vpl
+@@ -404,20 +362,6 @@
+ share/vice/CBM-II/the64.vpl
+ share/vice/CBM-II/vice.vpl
+ share/vice/CBM-II/white.vpl
+-share/vice/DRIVES/dos1001-901887+8-01.bin
+-share/vice/DRIVES/dos1540-325302+3-01.bin
+-share/vice/DRIVES/dos1541-325302-01+901229-05.bin
+-share/vice/DRIVES/dos1541ii-251968-03.bin
+-share/vice/DRIVES/dos1551-318008-01.bin
+-share/vice/DRIVES/dos1570-315090-01.bin
+-share/vice/DRIVES/dos1571-310654-05.bin
+-share/vice/DRIVES/dos1571cr-318047-01.bin
+-share/vice/DRIVES/dos1581-318045-02.bin
+-share/vice/DRIVES/dos2031-901484-03+05.bin
+-share/vice/DRIVES/dos2040-901468-06+07.bin
+-share/vice/DRIVES/dos3040-901468-11-13.bin
+-share/vice/DRIVES/dos4040-901468-14-16.bin
+-share/vice/DRIVES/dos9000-300516+7-revC.bin
+ share/vice/GLSL/bicubic-interlaced.frag
+ share/vice/GLSL/bicubic.frag
+ share/vice/GLSL/builtin-interlaced.frag
+@@ -425,24 +369,6 @@
+ share/vice/GLSL/viewport.vert
+ share/vice/PET/2001-blueish.vpl
+ share/vice/PET/amber.vpl
+-share/vice/PET/basic-1.901439-09-05-02-06.bin
+-share/vice/PET/basic-2.901465-01-02.bin
+-share/vice/PET/basic-4.901465-23-20-21.bin
+-share/vice/PET/characters-1.901447-08.bin
+-share/vice/PET/characters-2.901447-10.bin
+-share/vice/PET/characters.901640-01.bin
+-share/vice/PET/chargen.de
+-share/vice/PET/edit-1-n.901439-03.bin
+-share/vice/PET/edit-2-b.901474-01.bin
+-share/vice/PET/edit-2-n.901447-24.bin
+-share/vice/PET/edit-4-40-b-50Hz.ts.bin
+-share/vice/PET/edit-4-40-b-60Hz.ts.bin
+-share/vice/PET/edit-4-40-n-50Hz.901498-01.bin
+-share/vice/PET/edit-4-40-n-60Hz.901499-01.bin
+-share/vice/PET/edit-4-80-b-50Hz.901474-04.bin
+-share/vice/PET/edit-4-80-b-50Hz.901474-04_.bin
+-share/vice/PET/edit-4-80-b-60Hz.901474-03.bin
+-share/vice/PET/edit-4-b-noCRTC.901474-02.bin
+ share/vice/PET/green.vpl
+ ${PLIST.gtk}share/vice/PET/gtk3_bude_pos.vkm
+ ${PLIST.gtk}share/vice/PET/gtk3_bude_pos_de.vkm
+@@ -458,12 +384,7 @@
+ ${PLIST.gtk}share/vice/PET/gtk3_grus_sym_de.vkm
+ ${PLIST.gtk}share/vice/PET/gtk3_pos.vkm
+ ${PLIST.gtk}share/vice/PET/gtk3_sym.vkm
+-share/vice/PET/hre-9000.324992-02.bin
+-share/vice/PET/hre-a000.324993-02.bin
+ share/vice/PET/hre.vrs
+-share/vice/PET/kernal-1.901439-04-07.bin
+-share/vice/PET/kernal-2.901465-03.bin
+-share/vice/PET/kernal-4.901465-22.bin
+ share/vice/PET/rom1g.vrs
+ share/vice/PET/rom2b.vrs
+ share/vice/PET/rom2g.vrs
+@@ -481,20 +402,10 @@
+ ${PLIST.sdl}share/vice/PET/sdl_grus_sym_de.vkm
+ ${PLIST.sdl}share/vice/PET/sdl_pos.vkm
+ ${PLIST.sdl}share/vice/PET/sdl_sym.vkm
+-share/vice/PET/waterloo-a000.901898-01.bin
+-share/vice/PET/waterloo-b000.901898-02.bin
+-share/vice/PET/waterloo-c000.901898-03.bin
+-share/vice/PET/waterloo-d000.901898-04.bin
+-share/vice/PET/waterloo-e000.901897-01.bin
+-share/vice/PET/waterloo-f000.901898-05.bin
+ share/vice/PET/white.vpl
+-share/vice/PLUS4/3plus1-317053-01.bin
+-share/vice/PLUS4/3plus1-317054-01.bin
+ share/vice/PLUS4/ITU-R_BT2020.vpl
+ share/vice/PLUS4/ITU-R_BT601_CRT.vpl
+ share/vice/PLUS4/ITU-R_BT709_HDTV.vpl
+-share/vice/PLUS4/basic-318006-01.bin
+-share/vice/PLUS4/c2lo-364.bin
+ share/vice/PLUS4/colodore_ted.vpl
+ share/vice/PLUS4/default.vrs
+ ${PLIST.gtk}share/vice/PLUS4/gtk3_c116_pos_it.vkm
+@@ -507,10 +418,6 @@
+ ${PLIST.gtk}share/vice/PLUS4/gtk3_sym_de.vkm
+ ${PLIST.gtk}share/vice/PLUS4/gtk3_sym_fr.vkm
+ ${PLIST.gtk}share/vice/PLUS4/gtk3_sym_it.vkm
+-share/vice/PLUS4/kernal-318004-01.bin
+-share/vice/PLUS4/kernal-318004-05.bin
+-share/vice/PLUS4/kernal-318005-05.bin
+-share/vice/PLUS4/kernal-364.bin
+ ${PLIST.sdl}share/vice/PLUS4/sdl_pos.vkm
+ ${PLIST.sdl}share/vice/PLUS4/sdl_pos_fr.vkm
+ ${PLIST.sdl}share/vice/PLUS4/sdl_sym.vkm
+@@ -518,21 +425,11 @@
+ share/vice/PLUS4/yape-ntsc.vpl
+ share/vice/PLUS4/yape-pal.vpl
+ share/vice/PRINTER/1520.vpl
+-share/vice/PRINTER/2022-901472-04.bin
+-share/vice/PRINTER/3022-901472-06.bin
+-share/vice/PRINTER/4023-325360-02.bin
+-share/vice/PRINTER/8023-325320-02.bin
+-share/vice/PRINTER/cbm1526-325341-08.bin
+-share/vice/PRINTER/mps801.bin
+-share/vice/PRINTER/mps803-D7811G-111-U32053A.bin
+ share/vice/PRINTER/mps803.vpl
+-share/vice/PRINTER/nl10.bin
+ share/vice/PRINTER/nl10.vpl
+ share/vice/SCPU64/c64hq.vpl
+ share/vice/SCPU64/c64s.vpl
+ share/vice/SCPU64/ccs64.vpl
+-share/vice/SCPU64/chargen-901225-01.bin
+-share/vice/SCPU64/chargen-906143-02.bin
+ share/vice/SCPU64/cjam.vpl
+ share/vice/SCPU64/colodore.vpl
+ share/vice/SCPU64/community-colors.vpl
+@@ -577,7 +474,6 @@
+ share/vice/SCPU64/pixcen.vpl
+ share/vice/SCPU64/ptoing.vpl
+ share/vice/SCPU64/rgb.vpl
+-share/vice/SCPU64/scpu64
+ share/vice/SCPU64/scpu64mem.sym
+ ${PLIST.sdl}share/vice/SCPU64/sdl_c64p.vkm
+ ${PLIST.sdl}share/vice/SCPU64/sdl_joymap_8bitdo_6b.vjm
+@@ -607,9 +503,6 @@
+ share/vice/SCPU64/the64.vpl
+ share/vice/SCPU64/vice.vpl
+ share/vice/VIC20/PALette.vpl
+-share/vice/VIC20/basic-901486-01.bin
+-share/vice/VIC20/chargen-901460-02.bin
+-share/vice/VIC20/chargen-901460-03.bin
+ share/vice/VIC20/colodore_vic.vpl
+ share/vice/VIC20/default.vrs
+ ${PLIST.gtk}share/vice/VIC20/gtk3_pos.vkm
+@@ -619,9 +512,6 @@
+ ${PLIST.gtk}share/vice/VIC20/gtk3_sym_de.vkm
+ ${PLIST.gtk}share/vice/VIC20/gtk3_sym_fr.vkm
+ ${PLIST.gtk}share/vice/VIC20/gtk3_sym_it.vkm
+-share/vice/VIC20/kernal.901486-02.bin
+-share/vice/VIC20/kernal.901486-06.bin
+-share/vice/VIC20/kernal.901486-07.bin
+ share/vice/VIC20/mike-ntsc.vpl
+ share/vice/VIC20/mike-pal.vpl
+ ${PLIST.sdl}share/vice/VIC20/sdl_pos.vkm
+@@ -664,3 +554,4 @@
+ ${PLIST.gui}share/vice/hotkeys/hotkeys-vsid.vhk
+ ${PLIST.gui}share/vice/hotkeys/hotkeys-winvice-legacy.vhk
+ ${PLIST.gui}share/vice/hotkeys/hotkeys.vhk
++share/doc/vice/README.roms
+--- /dev/null	2026-07-30 08:51:51.401328089 +0000
++++ b/emulators/vice/files/README.roms
+@@ -0,0 +1,17 @@
++VICE's ROM images are not in this package: they are Commodore's (and
++others'), and their copyright is not settled. Without them the emulators
++stop at the start, and say which file they looked for.
++
++Put yours, a folder for each machine, in ~/.local/share/vice (or, for every
++user, in /usr/local/share/vice). For the C64 (x64sc, x64):
++
++    ~/.local/share/vice/C64/kernal-901227-03.bin       8192 bytes
++    ~/.local/share/vice/C64/basic-901226-01.bin        8192 bytes
++    ~/.local/share/vice/C64/chargen-901225-01.bin      4096 bytes
++    ~/.local/share/vice/DRIVES/dos1541ii-251968-03.bin 16384 bytes
++
++(the last, the 1541-II drive's, for floppy images, and for a program given
++on the command line: x64sc hello.prg). The other machines' are looked
++for in C128, VIC20, PLUS4, PET, CBM-II, C64DTV and SCPU64, the printers'
++in PRINTER. Another name or place: the options -kernal, -basic, -chargen
++and -directory.
+--- a/lang/swi-prolog-lite/Makefile
++++ b/lang/swi-prolog-lite/Makefile
+@@ -11,11 +11,10 @@
+ CMAKE_CONFIGURE_ARGS+=		-DSWIPL_INSTALL_MANPAGES=${PKGMANDIR}/man1
+ CMAKE_CONFIGURE_ARGS+=		-DSWIPL_PACKAGES_BASIC=ON
+ CMAKE_CONFIGURE_ARGS+=		-DSWIPL_PACKAGES_ARCHIVE=ON
+-CMAKE_CONFIGURE_ARGS+=		-DSWIPL_PACKAGES_SSL=ON
++CMAKE_CONFIGURE_ARGS+=		-DSWIPL_PACKAGES_SSL=OFF
+ CMAKE_CONFIGURE_ARGS+=		-DSWIPL_PACKAGES_TERM=ON
+-CMAKE_CONFIGURE_ARGS+=		-DINSTALL_DOCUMENTATION=ON
++CMAKE_CONFIGURE_ARGS+=		-DINSTALL_DOCUMENTATION=OFF
+ 
+-BROKEN=				"Incompatible with recent OpenSSL releases"
+ 
+ # Part of swi-prolog-jpl
+ CMAKE_CONFIGURE_ARGS+=		-DSWIPL_PACKAGES_JAVA=OFF
+@@ -23,10 +22,21 @@
+ # Part of swi-prolog-packages
+ CMAKE_CONFIGURE_ARGS+=		-DSWIPL_PACKAGES_X=OFF
+ 
+-USE_TOOLS+=		bash:run
++# (http asks for the package ssl, which does not build with OpenSSL 3: https only is lost)
++SUBST_CLASSES+=		nossl
++SUBST_STAGE.nossl=	pre-configure
++SUBST_FILES.nossl=	cmake/PackageSelection.cmake
++SUBST_SED.nossl=		-e "s,clib sgml ssl),clib sgml),"
++
++USE_TOOLS+=		bash
+ 
+ MAKE_ENV+=		OPENSSL_CONF=/dev/null
+ 
++# (it runs what it has just built: its library is beside it; MyNOS ignores
++# LD_LIBRARY_PATH, and the wrappers drop another spelling)
++CMAKE_CONFIGURE_ARGS+=	-DCMAKE_EXE_LINKER_FLAGS=-Wl,--rpath=\\\$$ORIGIN:${PREFIX}/lib/swipl/lib/${MACHINE_GNU_PLATFORM}:${PREFIX}/lib
++CMAKE_CONFIGURE_ARGS+=	-DCMAKE_MODULE_LINKER_FLAGS=-Wl,--rpath=\\\$$ORIGIN/../../src:${PREFIX}/lib/swipl/lib/${MACHINE_GNU_PLATFORM}:${PREFIX}/lib
++
+ .include "../../mk/bsd.prefs.mk"
+ 
+ .if !empty(LP64PLATFORMS:@.PLAT.@${MACHINE_PLATFORM:M${.PLAT.}}@) || \
+@@ -55,7 +65,6 @@
+ .include "../../devel/ossp-uuid/buildlink3.mk"
+ .include "../../devel/readline/buildlink3.mk"
+ .include "../../devel/zlib/buildlink3.mk"
+-.include "../../security/openssl/buildlink3.mk"
+ .include "../../mk/curses.buildlink3.mk"
+ .include "../../mk/pthread.buildlink3.mk"
+ .include "../../mk/bsd.pkg.mk"
+--- a/lang/swi-prolog-lite/PLIST
++++ b/lang/swi-prolog-lite/PLIST
+@@ -35,246 +35,6 @@
+ lib/swipl/boot${BITS}.prc
+ lib/swipl/demo/README
+ lib/swipl/demo/likes.pl
+-lib/swipl/doc/Manual/64bits.html
+-lib/swipl/doc/Manual/Bibliography.html
+-lib/swipl/doc/Manual/Contents.html
+-lib/swipl/doc/Manual/DCG.html
+-lib/swipl/doc/Manual/DDE.html
+-lib/swipl/doc/Manual/DocIndex.html
+-lib/swipl/doc/Manual/IDE.html
+-lib/swipl/doc/Manual/IO.html
+-lib/swipl/doc/Manual/SyntaxAndSemantics.html
+-lib/swipl/doc/Manual/acknowledge.html
+-lib/swipl/doc/Manual/aggregate.html
+-lib/swipl/doc/Manual/allsolutions.html
+-lib/swipl/doc/Manual/altmoduleapi.html
+-lib/swipl/doc/Manual/ancestral-cut.html
+-lib/swipl/doc/Manual/ansiterm.html
+-lib/swipl/doc/Manual/apply.html
+-lib/swipl/doc/Manual/arith.html
+-lib/swipl/doc/Manual/assoc.html
+-lib/swipl/doc/Manual/attvar.html
+-lib/swipl/doc/Manual/autoload.html
+-lib/swipl/doc/Manual/basics.html
+-lib/swipl/doc/Manual/bidicts.html
+-lib/swipl/doc/Manual/breakpoint.html
+-lib/swipl/doc/Manual/broadcast.html
+-lib/swipl/doc/Manual/broadcast.png
+-lib/swipl/doc/Manual/builtin.html
+-lib/swipl/doc/Manual/builtinlist.html
+-lib/swipl/doc/Manual/by-sa.png
+-lib/swipl/doc/Manual/charconv.html
+-lib/swipl/doc/Manual/chario.html
+-lib/swipl/doc/Manual/chars.html
+-lib/swipl/doc/Manual/charsio.html
+-lib/swipl/doc/Manual/chartype.html
+-lib/swipl/doc/Manual/check.html
+-lib/swipl/doc/Manual/chr.html
+-lib/swipl/doc/Manual/chrintro.html
+-lib/swipl/doc/Manual/clp.html
+-lib/swipl/doc/Manual/clpb.html
+-lib/swipl/doc/Manual/clpfd.html
+-lib/swipl/doc/Manual/clpqr.html
+-lib/swipl/doc/Manual/cmdline.html
+-lib/swipl/doc/Manual/compare.html
+-lib/swipl/doc/Manual/compilation.html
+-lib/swipl/doc/Manual/consulting.html
+-lib/swipl/doc/Manual/contrib.html
+-lib/swipl/doc/Manual/control.html
+-lib/swipl/doc/Manual/coroutining.html
+-lib/swipl/doc/Manual/csv.html
+-lib/swipl/doc/Manual/ctxmodule.html
+-lib/swipl/doc/Manual/cyclic.html
+-lib/swipl/doc/Manual/db.html
+-lib/swipl/doc/Manual/debug-deployed-systems.html
+-lib/swipl/doc/Manual/debug.html
+-lib/swipl/doc/Manual/debugger.html
+-lib/swipl/doc/Manual/debugging.html
+-lib/swipl/doc/Manual/debugoverview.html
+-lib/swipl/doc/Manual/defmodule.html
+-lib/swipl/doc/Manual/delcont.html
+-lib/swipl/doc/Manual/deployment-options.html
+-lib/swipl/doc/Manual/dialect.html
+-lib/swipl/doc/Manual/dicts.html
+-lib/swipl/doc/Manual/dynamic-modules.html
+-lib/swipl/doc/Manual/dynamic.html
+-lib/swipl/doc/Manual/edit.html
+-lib/swipl/doc/Manual/editreload.html
+-lib/swipl/doc/Manual/engine-examples.html
+-lib/swipl/doc/Manual/engine-predicates.html
+-lib/swipl/doc/Manual/engine-resources.html
+-lib/swipl/doc/Manual/engines.html
+-lib/swipl/doc/Manual/error.html
+-lib/swipl/doc/Manual/errors.html
+-lib/swipl/doc/Manual/examineprog.html
+-lib/swipl/doc/Manual/examples.html
+-lib/swipl/doc/Manual/excepthook.html
+-lib/swipl/doc/Manual/exception.html
+-lib/swipl/doc/Manual/exception3.html
+-lib/swipl/doc/Manual/ext-integration.html
+-lib/swipl/doc/Manual/ext-issues.html
+-lib/swipl/doc/Manual/ext-lists.html
+-lib/swipl/doc/Manual/ext-syntax.html
+-lib/swipl/doc/Manual/extensions.html
+-lib/swipl/doc/Manual/files.html
+-lib/swipl/doc/Manual/findappfile.html
+-lib/swipl/doc/Manual/findhome.html
+-lib/swipl/doc/Manual/flags.html
+-lib/swipl/doc/Manual/forall2.html
+-lib/swipl/doc/Manual/foreign.html
+-lib/swipl/doc/Manual/foreigninclude.html
+-lib/swipl/doc/Manual/foreignlink.html
+-lib/swipl/doc/Manual/foreignnotes.html
+-lib/swipl/doc/Manual/foreignoverview.html
+-lib/swipl/doc/Manual/foreignthread.html
+-lib/swipl/doc/Manual/foreigntypes.html
+-lib/swipl/doc/Manual/foreignxmp.html
+-lib/swipl/doc/Manual/format.html
+-lib/swipl/doc/Manual/funcsummary.html
+-lib/swipl/doc/Manual/gc.html
+-lib/swipl/doc/Manual/gemacs.html
+-lib/swipl/doc/Manual/gensym.html
+-lib/swipl/doc/Manual/glossary.html
+-lib/swipl/doc/Manual/guidelines.html
+-lib/swipl/doc/Manual/guitracer.html
+-lib/swipl/doc/Manual/gvar.html
+-lib/swipl/doc/Manual/hack.html
+-lib/swipl/doc/Manual/highorder.html
+-lib/swipl/doc/Manual/history.html
+-lib/swipl/doc/Manual/home.gif
+-lib/swipl/doc/Manual/hooks.html
+-lib/swipl/doc/Manual/idepreds.html
+-lib/swipl/doc/Manual/idesummary.html
+-lib/swipl/doc/Manual/implhistory.html
+-lib/swipl/doc/Manual/import.html
+-lib/swipl/doc/Manual/importmodule.html
+-lib/swipl/doc/Manual/index.gif
+-lib/swipl/doc/Manual/index.html
+-lib/swipl/doc/Manual/info.gif
+-lib/swipl/doc/Manual/initfile.html
+-lib/swipl/doc/Manual/initgoal.html
+-lib/swipl/doc/Manual/intlibs.html
+-lib/swipl/doc/Manual/intro.html
+-lib/swipl/doc/Manual/iostream.html
+-lib/swipl/doc/Manual/jitindex.html
+-lib/swipl/doc/Manual/libpl.html
+-lib/swipl/doc/Manual/library.html
+-lib/swipl/doc/Manual/license.html
+-lib/swipl/doc/Manual/limits.html
+-lib/swipl/doc/Manual/listing.html
+-lib/swipl/doc/Manual/lists.html
+-lib/swipl/doc/Manual/loadfilehook.html
+-lib/swipl/doc/Manual/locale.html
+-lib/swipl/doc/Manual/main.html
+-lib/swipl/doc/Manual/manipatom.html
+-lib/swipl/doc/Manual/manipmodule.html
+-lib/swipl/doc/Manual/manipstack.html
+-lib/swipl/doc/Manual/manipterm.html
+-lib/swipl/doc/Manual/memory.html
+-lib/swipl/doc/Manual/metacall.html
+-lib/swipl/doc/Manual/metapred.html
+-lib/swipl/doc/Manual/miscarith.html
+-lib/swipl/doc/Manual/miscpreds.html
+-lib/swipl/doc/Manual/modulecompat.html
+-lib/swipl/doc/Manual/moduleop.html
+-lib/swipl/doc/Manual/modules.html
+-lib/swipl/doc/Manual/mt-xpce.html
+-lib/swipl/doc/Manual/mtoplevel.html
+-lib/swipl/doc/Manual/navigator.html
+-lib/swipl/doc/Manual/nb_set.html
+-lib/swipl/doc/Manual/next.gif
+-lib/swipl/doc/Manual/occurs.html
+-lib/swipl/doc/Manual/online-help.html
+-lib/swipl/doc/Manual/operators.html
+-lib/swipl/doc/Manual/opsummary.html
+-lib/swipl/doc/Manual/option.html
+-lib/swipl/doc/Manual/optparse.html
+-lib/swipl/doc/Manual/ordsets.html
+-lib/swipl/doc/Manual/otherlicenses.html
+-lib/swipl/doc/Manual/overrule.html
+-lib/swipl/doc/Manual/overview.html
+-lib/swipl/doc/Manual/packs.html
+-lib/swipl/doc/Manual/pairs.html
+-lib/swipl/doc/Manual/pceemacs.html
+-lib/swipl/doc/Manual/persistency.html
+-lib/swipl/doc/Manual/pio.html
+-lib/swipl/doc/Manual/plld.html
+-lib/swipl/doc/Manual/portabilitystrategies.html
+-lib/swipl/doc/Manual/practical.html
+-lib/swipl/doc/Manual/preddesc.html
+-lib/swipl/doc/Manual/predicate_options.html
+-lib/swipl/doc/Manual/predsummary.html
+-lib/swipl/doc/Manual/prev.gif
+-lib/swipl/doc/Manual/profile.html
+-lib/swipl/doc/Manual/profnode.png
+-lib/swipl/doc/Manual/program-resources.html
+-lib/swipl/doc/Manual/projectfiles.html
+-lib/swipl/doc/Manual/prolog_xref.html
+-lib/swipl/doc/Manual/prologpack.html
+-lib/swipl/doc/Manual/protect-code.html
+-lib/swipl/doc/Manual/protocol.html
+-lib/swipl/doc/Manual/quasiquotations.html
+-lib/swipl/doc/Manual/quickstart.html
+-lib/swipl/doc/Manual/random.html
+-lib/swipl/doc/Manual/readutil.html
+-lib/swipl/doc/Manual/record.html
+-lib/swipl/doc/Manual/reexport.html
+-lib/swipl/doc/Manual/registry.html
+-lib/swipl/doc/Manual/resmodules.html
+-lib/swipl/doc/Manual/runtime.html
+-lib/swipl/doc/Manual/saved-states.html
+-lib/swipl/doc/Manual/settings.html
+-lib/swipl/doc/Manual/sicstus-chr.html
+-lib/swipl/doc/Manual/signal.html
+-lib/swipl/doc/Manual/simplex.html
+-lib/swipl/doc/Manual/softlicense.html
+-lib/swipl/doc/Manual/solutionsequences.html
+-lib/swipl/doc/Manual/sponsor.html
+-lib/swipl/doc/Manual/state-initialization.html
+-lib/swipl/doc/Manual/statistics.html
+-lib/swipl/doc/Manual/status.html
+-lib/swipl/doc/Manual/streamstat.html
+-lib/swipl/doc/Manual/strings.html
+-lib/swipl/doc/Manual/summary.html
+-lib/swipl/doc/Manual/swiorother.html
+-lib/swipl/doc/Manual/swiprolog.html
+-lib/swipl/doc/Manual/syntax.html
+-lib/swipl/doc/Manual/system.html
+-lib/swipl/doc/Manual/tabling-about.html
+-lib/swipl/doc/Manual/tabling-memoize.html
+-lib/swipl/doc/Manual/tabling-mode-directed.html
+-lib/swipl/doc/Manual/tabling-non-termination.html
+-lib/swipl/doc/Manual/tabling-preds.html
+-lib/swipl/doc/Manual/tabling.html
+-lib/swipl/doc/Manual/termrw.html
+-lib/swipl/doc/Manual/thmonitor.html
+-lib/swipl/doc/Manual/threadcom.html
+-lib/swipl/doc/Manual/threadcreate.html
+-lib/swipl/doc/Manual/threadpool.html
+-lib/swipl/doc/Manual/threads.html
+-lib/swipl/doc/Manual/threadsync.html
+-lib/swipl/doc/Manual/thutil.html
+-lib/swipl/doc/Manual/toplevel.html
+-lib/swipl/doc/Manual/topvars.html
+-lib/swipl/doc/Manual/tracehook.html
+-lib/swipl/doc/Manual/tty.html
+-lib/swipl/doc/Manual/typetest.html
+-lib/swipl/doc/Manual/ugraphs.html
+-lib/swipl/doc/Manual/up.gif
+-lib/swipl/doc/Manual/url.html
+-lib/swipl/doc/Manual/usingmodules.html
+-lib/swipl/doc/Manual/varnumbers.html
+-lib/swipl/doc/Manual/whymodules.html
+-lib/swipl/doc/Manual/widechars.html
+-lib/swipl/doc/Manual/www_browser.html
+-lib/swipl/doc/Manual/xref.html
+-lib/swipl/doc/Manual/xrefchatdep.png
+-lib/swipl/doc/Manual/xrefchatfile.png
+-lib/swipl/doc/Manual/yall.html
+-lib/swipl/doc/Manual/yellow_pages.gif
+-lib/swipl/doc/manindex.db
+-lib/swipl/doc/packages/archive.html
+-lib/swipl/doc/packages/clib.html
+ lib/swipl/doc/packages/examples/chr/bool.chr
+ lib/swipl/doc/packages/examples/chr/chrdif.chr
+ lib/swipl/doc/packages/examples/chr/chrfreeze.chr
+@@ -336,43 +96,6 @@
+ lib/swipl/doc/packages/examples/protobufs/foo.cpp
+ lib/swipl/doc/packages/examples/protobufs/pb-vector.proto
+ lib/swipl/doc/packages/examples/protobufs/vector_demo.pl
+-lib/swipl/doc/packages/examples/ssl/client.pl
+-lib/swipl/doc/packages/examples/ssl/etc/README
+-lib/swipl/doc/packages/examples/ssl/etc/client/client-cert.p12
+-lib/swipl/doc/packages/examples/ssl/etc/client/client-cert.pem
+-lib/swipl/doc/packages/examples/ssl/etc/client/client-key.pem
+-lib/swipl/doc/packages/examples/ssl/etc/demoCA/cacert.pem
+-lib/swipl/doc/packages/examples/ssl/etc/demoCA/careq.pem
+-lib/swipl/doc/packages/examples/ssl/etc/demoCA/index.txt
+-lib/swipl/doc/packages/examples/ssl/etc/demoCA/index.txt.attr
+-lib/swipl/doc/packages/examples/ssl/etc/demoCA/newcerts/A611836B46298A71.pem
+-lib/swipl/doc/packages/examples/ssl/etc/demoCA/newcerts/A611836B46298A72.pem
+-lib/swipl/doc/packages/examples/ssl/etc/demoCA/private/cakey.pem
+-lib/swipl/doc/packages/examples/ssl/etc/demoCA/serial
+-lib/swipl/doc/packages/examples/ssl/etc/server/server-cert.pem
+-lib/swipl/doc/packages/examples/ssl/etc/server/server-key.pem
+-lib/swipl/doc/packages/examples/ssl/https.pl
+-lib/swipl/doc/packages/examples/ssl/server.pl
+-lib/swipl/doc/packages/http.html
+-lib/swipl/doc/packages/index.html
+-lib/swipl/doc/packages/nlp.html
+-lib/swipl/doc/packages/paxos.html
+-lib/swipl/doc/packages/penarch.png
+-lib/swipl/doc/packages/pengines.html
+-lib/swipl/doc/packages/pl2cpp.html
+-lib/swipl/doc/packages/pldoc.html
+-lib/swipl/doc/packages/pltpruncolour.png
+-lib/swipl/doc/packages/pltpsynch.png
+-lib/swipl/doc/packages/plunit.html
+-lib/swipl/doc/packages/protobufs.html
+-lib/swipl/doc/packages/rdf2pl.html
+-lib/swipl/doc/packages/readline.html
+-lib/swipl/doc/packages/semweb.html
+-lib/swipl/doc/packages/sgml.html
+-lib/swipl/doc/packages/ssl.html
+-lib/swipl/doc/packages/table.html
+-lib/swipl/doc/packages/utf8proc.html
+-lib/swipl/doc/packages/zlib.html
+ lib/swipl/include/SWI-Prolog.h
+ lib/swipl/include/SWI-Stream.h
+ lib/swipl/include/SWI-cpp.h
+@@ -381,7 +104,6 @@
+ lib/swipl/lib/${MACHINE_GNU_PLATFORM}/archive4pl.so
+ lib/swipl/lib/${MACHINE_GNU_PLATFORM}/cgi.so
+ lib/swipl/lib/${MACHINE_GNU_PLATFORM}/crypt.so
+-lib/swipl/lib/${MACHINE_GNU_PLATFORM}/crypto4pl.so
+ lib/swipl/lib/${MACHINE_GNU_PLATFORM}/double_metaphone.so
+ lib/swipl/lib/${MACHINE_GNU_PLATFORM}/files.so
+ lib/swipl/lib/${MACHINE_GNU_PLATFORM}/hashstream.so
+@@ -408,7 +130,6 @@
+ lib/swipl/lib/${MACHINE_GNU_PLATFORM}/sha4pl.so
+ lib/swipl/lib/${MACHINE_GNU_PLATFORM}/snowball.so
+ lib/swipl/lib/${MACHINE_GNU_PLATFORM}/socket.so
+-lib/swipl/lib/${MACHINE_GNU_PLATFORM}/ssl4pl.so
+ lib/swipl/lib/${MACHINE_GNU_PLATFORM}/streaminfo.so
+ lib/swipl/lib/${MACHINE_GNU_PLATFORM}/syslog.so
+ lib/swipl/lib/${MACHINE_GNU_PLATFORM}/table.so
+@@ -511,7 +232,6 @@
+ lib/swipl/library/coinduction.pl
+ lib/swipl/library/console_input.pl
+ lib/swipl/library/crypt.pl
+-lib/swipl/library/crypto.pl
+ lib/swipl/library/csv.pl
+ lib/swipl/library/ctypes.pl
+ lib/swipl/library/date.pl
+@@ -556,7 +276,6 @@
+ lib/swipl/library/git.pl
+ lib/swipl/library/hash_stream.pl
+ lib/swipl/library/heaps.pl
+-lib/swipl/library/help.pl
+ lib/swipl/library/hotfix.pl
+ lib/swipl/library/http/README.md
+ lib/swipl/library/http/ax.pl
+@@ -592,7 +311,6 @@
+ lib/swipl/library/http/http_server_files.pl
+ lib/swipl/library/http/http_session.pl
+ lib/swipl/library/http/http_sgml_plugin.pl
+-lib/swipl/library/http/http_ssl_plugin.pl
+ lib/swipl/library/http/http_stream.pl
+ lib/swipl/library/http/http_unix_daemon.pl
+ lib/swipl/library/http/http_wrapper.pl
+@@ -747,7 +465,6 @@
+ lib/swipl/library/record.pl
+ lib/swipl/library/rewrite.pl
+ lib/swipl/library/rlimit.pl
+-lib/swipl/library/saml.pl
+ lib/swipl/library/sandbox.pl
+ lib/swipl/library/semweb/dc.rdfs
+ lib/swipl/library/semweb/eor.rdfs
+@@ -785,7 +502,6 @@
+ lib/swipl/library/socket.pl
+ lib/swipl/library/solution_sequences.pl
+ lib/swipl/library/sort.pl
+-lib/swipl/library/ssl.pl
+ lib/swipl/library/statistics.pl
+ lib/swipl/library/streaminfo.pl
+ lib/swipl/library/streampool.pl
+@@ -819,8 +535,6 @@
+ lib/swipl/library/when.pl
+ lib/swipl/library/writef.pl
+ lib/swipl/library/www_browser.pl
+-lib/swipl/library/xmldsig.pl
+-lib/swipl/library/xmlenc.pl
+ lib/swipl/library/xpath.pl
+ lib/swipl/library/xsdp_types.pl
+ lib/swipl/library/yall.pl

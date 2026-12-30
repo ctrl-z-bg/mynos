@@ -52,6 +52,7 @@ int _linux_syscall_set_thread_area(struct user_desc * u_info);
 
 /* lthreads.c */
 void futexForget(pid_t pid);
+void futexPageGone(pid_t pid, vaddr_t addr);
 
 struct iovec {
   void * iov_base;

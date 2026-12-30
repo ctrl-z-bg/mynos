@@ -4,7 +4,7 @@
 # their hash checked, never kept here. Built with MyNOS's compilers (the
 # dev containers' musl-gcc, libmynos), configured as a cross build.
 #
-# Usage: ports/make/build.sh [ARCH]     (x86_64, the default; i386)
+# Usage: ports/make/build.sh [ARCH]     (x86_64, the default; i386; aarch64)
 # Output: build/make-ARCH/root/usr/bin/make (tools/build-mynox.sh puts it on
 # MyNOX's RAM disk)
 set -eu
@@ -13,7 +13,8 @@ arch=${1:-x86_64}
 case $arch in
     x86_64) tree=build/x86_64/tree; image=dev-x86_64; host=x86_64-linux-musl ;;
     i386)   tree=.;                 image=dev;        host=i386-linux-musl ;;
-    *) echo "build.sh: x86_64 or i386, not $arch" >&2; exit 2 ;;
+    aarch64) tree=build/aarch64/tree; image=dev-aarch64; host=aarch64-linux-musl ;;
+    *) echo "build.sh: x86_64, i386 or aarch64, not $arch" >&2; exit 2 ;;
 esac
 [ -f $tree/mynos-lib/lib/libmynos.a ] ||
     { echo "build.sh: build MyNOS (at least libmynos) for $arch first" >&2; exit 1; }
@@ -32,7 +33,7 @@ tools/in-container.sh $image sh -euc "
   . /mynos/ports/target.sh
   cd \$W/b
   ./configure --host=$host --disable-nls --without-guile --disable-load \
-    CC=\"\$TARGET_CC\" CPPFLAGS=\"\$TARGET_CPPFLAGS\" LDFLAGS=\"\$TARGET_LDFLAGS\" LIBS=\"\$TARGET_LIBS\" > ../configure.log 2>&1
+    AR=\$TARGET_AR RANLIB=\$TARGET_RANLIB CC=\"\$TARGET_CC\" CPPFLAGS=\"\$TARGET_CPPFLAGS\" LDFLAGS=\"\$TARGET_LDFLAGS\" LIBS=\"\$TARGET_LIBS\" > ../configure.log 2>&1
   make -j6 > ../make.log 2>&1
   \$TARGET_STRIP make
   cp make \$W/root/usr/bin/make

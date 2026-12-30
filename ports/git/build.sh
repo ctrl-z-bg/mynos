@@ -10,7 +10,7 @@
 # ssh with nettools' ssh: no perl, python, Tcl/Tk, gettext, expat (push
 # over WebDAV, http's old way).
 #
-# Usage: ports/git/build.sh [ARCH]     (x86_64, the default; i386)
+# Usage: ports/git/build.sh [ARCH]     (x86_64, the default; i386; aarch64)
 # Output: build/git-ARCH/root (usr/bin/git and its few others, usr/libexec,
 # usr/share/git-core's templates), for tools/build-mynox.sh
 set -eu
@@ -19,7 +19,8 @@ arch=${1:-x86_64}
 case $arch in
     x86_64) tree=build/x86_64/tree; image=dev-x86_64; m=x86_64 ;;
     i386)   tree=.;                 image=dev;        m=i686 ;;
-    *) echo "build.sh: x86_64 or i386, not $arch" >&2; exit 2 ;;
+    aarch64) tree=build/aarch64/tree; image=dev-aarch64; m=aarch64 ;;
+    *) echo "build.sh: x86_64, i386 or aarch64, not $arch" >&2; exit 2 ;;
 esac
 [ -f $tree/mynos-lib/lib/libmynos.a ] ||
     { echo "build.sh: build MyNOS (at least libmynos) for $arch first" >&2; exit 1; }
@@ -46,10 +47,10 @@ tools/in-container.sh $image sh -euc "
   . /mynos/ports/target.sh
   # zlib, static, for git alone
   cd \$W/zlib-src
-  CC=\"\$TARGET_CC\" CFLAGS=\"-O2 \$TARGET_CPPFLAGS\" ./configure --static --prefix=\$W/zlib > ../zlib.log 2>&1
+  AR=\$TARGET_AR RANLIB=\$TARGET_RANLIB CC=\"\$TARGET_CC\" CFLAGS=\"-O2 \$TARGET_CPPFLAGS\" ./configure --static --prefix=\$W/zlib > ../zlib.log 2>&1
   make -j6 install >> ../zlib.log 2>&1
   cd \$W/git
-  set -- CC=\"\$TARGET_CC\" AR=ar CFLAGS=\"-O2 \$TARGET_CPPFLAGS -I\$W/zlib/include\" \
+  set -- CC=\"\$TARGET_CC\" AR=\$TARGET_AR CFLAGS=\"-O2 \$TARGET_CPPFLAGS -I\$W/zlib/include\" \
     LDFLAGS=\"\$TARGET_LDFLAGS -L\$W/zlib/lib\" EXTLIBS=\"-lz \$TARGET_LIBS\" \
     uname_S=Linux uname_M=$m uname_O=GNU/Linux uname_R=6.0 uname_P=unknown uname_V=1 \
     prefix=/usr gitexecdir=/usr/libexec/git-core \
