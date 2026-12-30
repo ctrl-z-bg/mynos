@@ -7103,3 +7103,29 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
 - **Another machine's `ar` makes an archive without an index**, and the link
   fails far from there: `ports/target.sh` says TARGET_AR, TARGET_RANLIB and
   TARGET_LD.
+
+## 2026-12-30 — Wine's windows gone: CLOCK_REALTIME_COARSE was time since boot (mynos-m3mx.30)
+
+- **Symptom:** `ports/wine/check-x11.sh` on next: no notepad window, "no driver
+  could be loaded ... The explorer process failed to start", on FAT and on
+  ext2 alike.
+- **Bisected** (one build and check each, aleforce2): 16f4f6d6 (where it was
+  written), c2e4f6c8 (mynos-m3mx.20), 865167af: windows; 57dd5429, the merge
+  of net-threads: none. That merge with b1783ad6 undone: windows; with only its
+  fileio.c, or only its socket.c, undone: none.
+- **Cause:** the kernel's time_now added the wall clock's offset for
+  CLOCK_REALTIME only; CLOCK_REALTIME_COARSE, _ALARM and TAI fell to "any
+  other id", the time since boot: 1970. Nobody asked for them until libmynos's
+  clock_getres (b1783ad6, for Python's asyncio) said 1 ms for clocks 0 to 7:
+  Wine's NtQuerySystemTime then takes CLOCK_REALTIME_COARSE, Windows' system
+  time is 56 years behind, rpcss stops in its start (Wine's trace ends there,
+  nothing on the console), explorer finds no `\\.\pipe\lrpc\irpcss` and ends.
+- **Fix:** those three ids are the wall clock in time_now (kernel/time.c).
+  clock_getres is right and stays.
+- **Checked:** a new check in tests/posix (each of them within a second of
+  CLOCK_REALTIME, MONOTONIC_COARSE not) fails with next's kernel, passes with
+  the fix; posix's lane a 47 of 47; Wine on an ext2 disk, the prefix in
+  /home/user/.wine: notepad's window again, no error; i386 and AArch64 built.
+- **Lesson:** a call answered for the first time can wake a fault that sat in
+  what it leads programs to next; Wine's window check belongs to the round
+  after changes in libmynos or the kernel's clocks, not only after Wine's.

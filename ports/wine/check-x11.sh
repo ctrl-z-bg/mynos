@@ -1,15 +1,16 @@
 #!/bin/sh
 # Wine's X11 driver on Xmynos (mynos-m3mx.23): a Windows program's window
 # in MyNOS's graphical session. A clean disk of its own (never
-# system/disk.img) with what the packages would install: Wine
+# system/disk.img), ext2 as the README advises (Wine's prefix, ~/.wine, has
+# symbolic links: FAT has none), with what the packages would install: Wine
 # (build/wine-ARCH/stage) in /usr/local/pkg/wine, X's client libraries
 # (build/xlibs-ARCH/stage) in /usr/local/pkg/xlibs, the X server
 # (build/xserver-ARCH/stage) in /usr/local/pkg/xserver, FreeType and what
 # it needs (pkgsrc's, unpacked by ports/wine/build.sh in build/wine-ARCH/ft)
 # in /usr/local/lib under their sonames. MyNOS headless in QEMU, driven
 # through its monitor: the session started, a terminal opened, t.sh typed;
-# t.sh starts Xmynos, makes Wine's prefix (wineboot: over two minutes the
-# first time) and starts notepad; then keys are typed into notepad's window.
+# t.sh starts Xmynos, makes Wine's prefix in /home/user/.wine (wineboot:
+# over two minutes the first time) and starts notepad; then keys are typed into notepad's window.
 # The screens go to build/wine-ARCH/x11/shots (PNG): boot (wineboot's
 # window), typed (notepad with the text), end; with wineboot's output,
 # notepad's errors and X's log. Look at the screens: nothing here reads
@@ -35,9 +36,7 @@ for f in build/wine-$arch/ft/lib/*.so*; do
     [ -n "$so" ] && [ ! -f "$w/lib/$so" ] && cp -L "$f" "$w/lib/$so"
 done
 cat > $w/t.sh <<'X'
-mkdir /tmp/w
-mkdir /tmp/w/wp
-export WINEPREFIX=/tmp/w/wp WINESERVER=/usr/local/pkg/wine/bin/wineserver
+export WINESERVER=/usr/local/pkg/wine/bin/wineserver
 W=/usr/local/pkg/wine/lib/wine/x86_64-unix/wine
 /usr/local/pkg/xserver/bin/Xmynos :0 -ac > /home/user/x.log 2>&1 &
 sleep 4
@@ -47,14 +46,17 @@ echo rc $? >> /home/user/boot.txt
 sleep 15
 WINEDEBUG=err+all,fixme-all $W notepad > /home/user/np.txt 2> /home/user/np.err &
 X
-tools/in-container.sh dev sh -c "mkfs.fat -C -F 32 -n MYNOS $rel/disk.img $((768 * 1024)) >/dev/null && tools/disk-folders.sh $rel/disk.img &&
-    (mmd -i $rel/disk.img ::/local/pkg || :) && (mmd -i $rel/disk.img ::/local/lib || :) &&
-    mmd -i $rel/disk.img ::/local/pkg/wine ::/local/pkg/xlibs ::/local/pkg/xserver &&
-    mcopy -s -i $rel/disk.img build/wine-$arch/stage/usr/local/pkg/wine/* ::/local/pkg/wine/ &&
-    mcopy -s -i $rel/disk.img build/xlibs-$arch/stage/lib ::/local/pkg/xlibs/ &&
-    mcopy -s -i $rel/disk.img build/xserver-$arch/stage/bin build/xserver-$arch/stage/xkb ::/local/pkg/xserver/ &&
-    mcopy -i $rel/disk.img $rel/lib/* ::/local/lib/ &&
-    mcopy -i $rel/disk.img $rel/t.sh ::/home/user/"
+# the disk's files in a folder, then an ext2 volume made of it (1.5 GB:
+# 203 MB of Wine, the prefix's 350 MB and room)
+r=$w/root
+mkdir -p $r/local/pkg/wine $r/local/pkg/xlibs $r/local/pkg/xserver $r/local/lib $r/home/user
+cp -R build/wine-$arch/stage/usr/local/pkg/wine/. $r/local/pkg/wine/
+cp -R build/xlibs-$arch/stage/lib $r/local/pkg/xlibs/
+cp -R build/xserver-$arch/stage/bin build/xserver-$arch/stage/xkb $r/local/pkg/xserver/
+cp $w/lib/* $r/local/lib/
+cp $w/t.sh $r/home/user/
+tools/in-container.sh test tools/ext2-disk.py make $rel/disk.img 1536 $rel/root
+rm -rf "$r"
 qemu=
 trap '[ -n "$qemu" ] && kill $qemu 2>/dev/null; true' EXIT
 
@@ -96,7 +98,7 @@ sleep 20; shot end
 mon quit; qemu=; sleep 2
 cd "$root"
 for f in boot.txt np.err x.log; do
-    tools/in-container.sh dev mcopy -o -i $rel/disk.img ::/home/user/$f $rel/shots/$f >/dev/null 2>&1 || true
+    tools/in-container.sh test tools/ext2-disk.py mcopy -o -i $rel/disk.img ::/home/user/$f $rel/shots/$f >/dev/null 2>&1 || true
 done
 rm -f $w/disk.img
 echo "---- wineboot"; cat $out/boot.txt 2>/dev/null || echo "(none)"
