@@ -37,6 +37,19 @@ fi
 ns=$(grep -c "^# scenario: " "$g" || true)
 later=
 case $t in msx*) later=$(sed -n "/^# scenario: /q;s/^# msx: //p" "$g") ;; esac
+# "# expect bits: same" (on the MSX): the screens the game dumps ("dump
+# NAME" logged: run_zx's and run_rom's DUMP) the same bitmaps as its
+# Spectrum's build makes (the game line's first Spectrum), built once here
+# (mynos-4zav.77.1)
+zxm=
+case $t in msx*)
+  if grep -q "^# expect bits" "$g"; then
+    zxm=$(sed -n 's/^game "[^"]*" for //p' "$g" | tr ', ' '\n\n' | grep -m1 '^zx')
+    if [ -n "$zxm" ] && ! zt build "$g" --debug --target $zxm -o zxref.z80 --sym zxref.sym >zxref.txt 2>&1; then
+      echo "FAIL games/$n$sfx (its Spectrum's build): $(cat zxref.txt)"; zxm=
+    fi
+  fi ;;
+esac
 scenario() {   # K: the scenario's lines into part$K.txt
   k=$1
   h=hdr$k.txt
@@ -55,6 +68,7 @@ scenario() {   # K: the scenario's lines into part$K.txt
   keys=$(sed -n "s/^# keys: //p" $h)
   pokes=$(sed -n "s/^# poke: //p" $h | tr "\n" " ")
   input=$(sed -n "s/^# input: //p" $h | tr "\n" " ")
+  frames0=$frames; pokes0=$pokes; input0=$input
   # "# msx: A B" (before the first scenario): a scenario written for the
   # Spectrum, on the MSX: its frame F at A + B F / 100 (the BIOS's start, a
   # step's frames at 60 Hz); not one kept to the MSX by its "# on:"
@@ -77,14 +91,26 @@ scenario() {   # K: the scenario's lines into part$K.txt
   # scene: NAME" (on the Spectrum): that scene shown
   peeks=$(sed -n "s/^# expect \(no \)\{0,1\}peek: \([^ ]*\) .*/\2/p" $h | sort -u | tr "\n" " ")
   grep -q "^# expect scene: " $h && peeks="$peeks g_zt_scene"
-  PEEKS="$peeks" TORN="$torn" SOUND="$sound" MODEL="$model" REF="$ref" INPUT="$input" KEMPSTON="$kempston" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" \
+  dump=; [ -n "$zxm" ] && grep -q "^# expect bits" $h && { dump=$PWD/$o.msxd; rm -rf "$dump"; mkdir -p "$dump"; }
+  DUMP="$dump" PEEKS="$peeks" TORN="$torn" SOUND="$sound" MODEL="$model" REF="$ref" INPUT="$input" KEMPSTON="$kempston" KEYS="$keys" POKES="$pokes" SYM="$n$sfx.sym" PNG="$o.png" \
     ocamlrun "$T/$run" /mynos "$img" "$frames" $cost >"$o.out" 2>&1 || echo "the run stopped" >>"$o.out"
+  if [ -n "$dump" ]; then
+    zd=$PWD/$o.zxd; rm -rf "$zd"; mkdir -p "$zd"
+    DUMP="$zd" SYM=zxref.sym MODEL=$([ $zxm = zx128 ] && echo 128) INPUT="$input0" POKES="$pokes0" \
+      ocamlrun "$T/run_zx.byte" /mynos zxref.z80 "$frames0" >"$o.zxout" 2>&1
+    nz=0; bad=
+    for f in "$zd"/*.bits; do [ -e "$f" ] || continue; nz=$((nz + 1)); b=$(basename "$f"); cmp -s "$f" "$dump/$b" || bad="$bad ${b%.bits}"; done
+    nm=$(ls "$dump" | wc -l)
+    if [ -z "$bad" ] && [ $nz -gt 0 ] && [ $nz = $nm ]; then echo "bits: same" >>"$o.out"
+    else echo "bits: differ$bad ($nz on the Spectrum, $nm on the MSX)" >>"$o.out"; fi
+  fi
   grep "^cost:" "$o.out" | sed "s/^/     $r /"
   if grep -q "^vram too fast" "$o.out" && ! grep -q "^# expect vram too fast" "$g"; then
     echo "FAIL games/$r: $(grep "^vram too fast" "$o.out")"; return 0
   fi
   sed -n "s/^# expect //p" $h >"$o.want"
   [ $t = msx1 ] || { grep -v "^sprites:" "$o.want" >"$o.w2" || true; mv "$o.w2" "$o.want"; }
+  case $t in zx*) { grep -v "^bits:" "$o.want" >"$o.w2" || true; mv "$o.w2" "$o.want"; } ;; esac
   while IFS= read -r w; do
     # (a peek's value, a scene's name: whole, before " at FRAME")
     case "$w" in

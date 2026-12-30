@@ -1895,9 +1895,17 @@ pixels as `iso.asm`'s compositor (`isopix.zt`); a step 52,000 T (14.5 ms:
 within a frame), a room 1.17 million T (0.33 s). With `iso.asm`'s, as at
 first: 172,000 T and 2.6 million. The interrupts wait for a picture at a
 time, 10,000 T at most (14,000 as a whole room is cleared).
-`ink`, `paper`, `bright`: the TMS9918's nearest colours. Not there:
-`once`, `flip`, `dark`, painted blocks, figures in two parts (`top`),
-the pictures in a MegaROM's banks.
+`ink`, `paper`, `bright`: the TMS9918's nearest colours. **Knossos's
+world on the MSX** (2026-12-30, mynos-4zav.77.1; `isopalace.zt`, the 128K's
+bitmaps to the pixel at every tenth step, `# expect bits: same`): on a
+MegaROM the objects' pictures in its banks (each whole in one, mapped in
+page 2 as it is drawn or composed: zi_robjs and zi_comp in page 1);
+`once` and `flip`, which save the 128K's RAM by shifting and mirroring
+the pictures as they are drawn, in place, are there the compiler's
+copies, the same pixels (a cartridge's ROM has the room, and cannot be
+flipped in place); figures in two parts (`top`) composed in RAM
+(zi_cbuf); painted blocks painted in the compositor's buffer (zi_fpaint);
+`dark`: the room's colours `zi_attr`'s, a byte in the MSX's colours.
 
 **Not yet:** `pushable`,
 `carryable`, `moves patrol`, objects standing on objects, exits, the

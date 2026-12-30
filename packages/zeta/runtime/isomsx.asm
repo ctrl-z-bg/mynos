@@ -417,10 +417,47 @@ zi_rect:
 
 ;@@ zi_blk
 ;@deps zi_ovars zi_go
+;@if ZIFACE
+;@deps zi_fsel zi_fpaint zi_fvars
+;@endif
 ; a block, C (1 on), at the column zi_x of the rectangle, A its u (its
 ; first line + 28 - rl0): its lines with something (zi_btrim: db the
-; first, how many; dw where they are) drawn in zi_buf
+; first, how many; dw where they are) drawn in zi_buf. A painted one
+; (ZIFACE, mynos-4zav.77.1): its base, then its face painted over it in
+; the buffer (iso.asm's zi_fpaint, as the Spectrum's zi_rect)
 zi_blk:
+;@if ZIFACE
+    ld b,a
+    ld a,c
+    cp ZI_FACE1
+    ld a,b
+    jr c,.b
+    push af
+    ld a,c
+    call zi_fsel            ; A: its base
+    ld c,a
+    pop af
+    push af
+    call .b
+    pop af
+    ld l,a                  ; its top line: u - 28 + rl0 (signed)
+    ld h,0
+    ld de,-28
+    add hl,de
+    ld a,(zi_rl0)
+    ld e,a
+    ld d,0
+    add hl,de
+    ld (zi_ftop),hl
+    ld a,1
+    ld (zi_fmode),a
+    ld a,(zi_rc0)           ; its column on the screen
+    ld b,a
+    ld a,(zi_x)
+    add a,b
+    jp zi_fpaint
+.b:
+;@endif
     ld b,a
     ld l,c
     ld h,0
@@ -752,6 +789,11 @@ zi_rupto:
 
 ;@@ zi_robjs
 ;@deps zi_vars zi_ovars zi_go zi_mul
+;@if ZIBANKS
+;@deps zi_mapb
+;@ram zi_obank 1
+;@ram zi_ohome 1
+;@endif
 ;@ram zi_od 1
 ; the objects on the diagonal A (the last one: those past it too), into the
 ; buffer; zi_onx = the next diagonal with some (255: none). A 255: the
@@ -811,6 +853,14 @@ zi_robjs:
     ld (zi_bw),a
     inc hl
     ld c,(hl)               ; C = its lines
+;@if ZIBANKS
+    inc hl                  ; (its bank: the entry's eighth byte)
+    inc hl
+    inc hl
+    inc hl
+    ld a,(hl)
+    ld (zi_obank),a
+;@endif
     ld l,(ix+ZIO_TOP)       ; its first line in the rectangle
     ld h,(ix+ZIO_TOP+1)
     ld a,(zi_rl0)
@@ -860,7 +910,21 @@ zi_robjs:
     ld l,a
     ld a,(ix+ZIO_COL)
     sub l
+;@if ZIBANKS
+    ; (its bank in page 2 as it is drawn, then the one there before: this
+    ; runs in page 1, gen.ml; a figure in two parts composed in RAM)
+    push af
+    ld a,(rv_bank)
+    ld (zi_ohome),a
+    ld a,(zi_obank)
+    call zi_mapb
+    pop af
+    call zi_go
+    ld a,(zi_ohome)
+    jp zi_mapb
+;@else
     jp zi_go
+;@endif
 
 ;@@ zi_vout
 ;@deps zi_ovars zi_mul

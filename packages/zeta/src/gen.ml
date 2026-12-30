@@ -86,10 +86,12 @@ let tone_flags (g : Check.game) =
   @ (if List.mem_assoc "ZT_SONGZ" g.equates then [ "SONGZ" ] else [])
   @ (if List.mem_assoc "ZT_MUSRES" g.equates then [ "RESUME" ] else [])
 
-(* an isometric world's options (iso.asm, SPEC C14), on every machine *)
+(* an isometric world's options (iso.asm, SPEC C14), on the MSX (the
+   Spectrum's its own list): the pictures in a MegaROM's banks, figures in
+   two parts, painted blocks, dark rooms (mynos-4zav.77.1) *)
 let iso_flags (g : Check.game) =
   List.filter_map (fun (e, f) -> if List.mem_assoc e g.equates then Some f else None)
-    [ "ZI_RBUF", "ZIRBUF"; "ZI_SH4", "ZISH4" ]
+    [ "ZI_RBUF", "ZIRBUF"; "ZI_SH4", "ZISH4"; "ZI_BANKED", "ZIBANKS"; "ZI_COMP", "ZICOMP"; "ZI_FACE", "ZIFACE"; "ZI_DARK", "ZIDARK" ]
 
 (* an instruction's words: ";@scr K" after it, K a number *)
 let rec scr_offset = function
@@ -1979,6 +1981,8 @@ let build (g : game) =
                                       @ (if g.sprite_group_banks <> [] then [ "zt_spr_load_b"; "zt_spr_load"; "rt_vcopy" ] else [])
                                       (* the large sprites' (figmsx.asm) *)
                                       @ (if g.fig_banks <> [] then [ "zf_flush" ] else [])
+                                      (* an isometric world's pictures in banks: what maps them (isomsx.asm, iso.asm) *)
+                                      @ (if List.mem_assoc "ZI_BANKED" g.equates then [ "zi_robjs" ] @ (if List.mem_assoc "ZI_COMP" g.equates then [ "zi_comp" ] else []) else [])
                                       @ audio_rts
     else direct @ audio_rts in
   (* (and what they call: page 2 is the bank they read while they run) *)

@@ -4914,3 +4914,31 @@ user may have left a link. Tried with two users, each writing a file on their C:
 - **Lesson:** a time to be copied from a machine is measured where that machine is
   whole. And fetch before starting on a branch that others push to: the same fault was
   being mended twice.
+
+## 2026-12-30 — Knossos's isometric world on the MSX, to the Spectrum's pixel (mynos-4zav.77.1)
+
+- **Question** (the owner's): the four options of Knossos's palace the MSX's
+  isometric engine lacked (`once`, `flip`, `dark`, `top`), and with them the painted
+  blocks (the bull-leaping fresco) and the pictures in a MegaROM's banks.
+- **Made:** `once` and `flip` save the 128K's RAM by shifting and mirroring the
+  pictures as they are drawn, in place: a cartridge's ROM cannot be flipped and has
+  the room, so on the MSX they are the compiler's copies (the same pixels: once's
+  shifts are the copies' 2 pixels). The objects' pictures in the MegaROM's banks,
+  each whole in one (alloc_bank); zi_robjs (isomsx.asm) and zi_comp (iso.asm) map
+  it in page 2 as they draw or compose, from page 1 (gen.ml's pinned routines),
+  zi_mapb the MSX's mapper. Figures in two parts composed in RAM (zi_cbuf, a global
+  on the MSX: the Spectrum's is after its pictures, in RAM there). Painted blocks:
+  zi_blk draws the base, then iso.asm's zi_fpaint paints the face in the buffer, as
+  the Spectrum's zi_rect. `dark`: zi_draw colours the room with zi_attr.
+- **Checked:** `isopalace.zt` (new): Knossos's palace with its own options, a room
+  built by the game with the fresco, a column, a larnax, spikes, Theseus walked the
+  four ways, a labrys, a stone, Ariadne; at every tenth step the screen's bitmap
+  dumped on both machines and compared (run_zx's and run_rom's DUMP, game.sh's
+  `# expect bits: same`): 17 of 17 the same. Knossos, the Escape Trial, the Duel
+  Trial, isoroom, isowalk, isopix, figduel, figpix: the same bytes on every machine.
+  Zeta's suite: 615 ok.
+- **Measured:** a walking step of Theseus 2.63 frames at 60 Hz on the MSX (44 ms),
+  4.76 at 50 on the 128K in our emulator (95 ms; more in Fuse): the labyrinth twice
+  as quick, to be paced as the duel when the game is.
+- **Not yet:** Knossos itself on the MSX: its own assembly (about 80 places that
+  read the Spectrum's screen or the engine's memory), `data N` constants, its RAM.

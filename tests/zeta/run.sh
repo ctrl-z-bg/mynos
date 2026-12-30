@@ -34,6 +34,9 @@
 #   by run_rom as they change (periods, volumes, channels on, samples);
 #   "# expect vram: NAME MD5": on the MSX, the sum of screen 2's tables
 #   when the game logs "vram NAME" (isopix.zt: a picture to the pixel);
+#   "# expect bits: same": on the MSX, each screen the game dumps ("dump
+#   NAME" logged) the same bitmap as its Spectrum's build makes then
+#   (isopalace.zt: Knossos's world on both machines);
 # - games/arith/*.zt: the arithmetic of SPEC A3 (each one written by
 #   tests/zeta/arith/make.py, the expected values computed there): run as
 #   the games, "arith done fails 0";

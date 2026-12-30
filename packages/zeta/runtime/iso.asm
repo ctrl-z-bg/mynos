@@ -277,7 +277,12 @@ zi_draw:
 .col:                       ; (256 bytes at a time: the interrupts wait less)
     push af
     ld bc,256
+;@if ZIDARK
+    ld a,(zi_attr)          ; (dark: the game's colours, the MSX's byte)
+    ld e,a
+;@else
     ld e,ZI_ATTR
+;@endif
     di
     call rt_vfill
     ei
@@ -1334,19 +1339,32 @@ zi_mul16:
 ;@deps zt_bank_vars
 ;@ram zi_home 1
 ; A = a bank, mapped at 0xC000 (rv_bank first: the interrupt's wrappers
-; map back what they find there); not if it is there already. A lost
+; map back what they find there); not if it is there already. A lost.
+; The MSX (a MegaROM's, mynos-4zav.77.1): in page 2, 0x8000; 255 the
+; home, its bank 1 there
 zi_mapb:
+;@if ZX
+;@else
+    cp 255
+    jr nz,.msx
+    ld a,1
+.msx:
+;@endif
     push hl
     ld hl,rv_bank
     cp (hl)
     pop hl
     ret z
     ld (rv_bank),a
+;@if ZX
     or 0x10
     push bc
     ld bc,0x7FFD
     out (c),a
     pop bc
+;@else
+    ld (0x77FF),a
+;@endif
     ret
 
 ;@@ zi_place
@@ -2350,7 +2368,10 @@ zi_faceat:
 zi_fvars:
 
 ;@@ zi_fpaint
-;@deps zi_fvars zi_ovars zx_ula_addr zi_mul
+;@deps zi_fvars zi_ovars zi_mul
+;@if ZX
+;@deps zx_ula_addr
+;@endif
 ; a painted block's face (16 x 12 pixels, 2 bytes a line) over its base
 ; just drawn: on the screen (zi_fmode 0) or in zi_buf's rectangle (1); A
 ; its column (signed), zi_ftop its top line (signed). The face slopes as
@@ -2464,6 +2485,7 @@ zi_fpaint:
     ld d,0
     ld hl,(zi_fs)
     add hl,de
+;@if ZX
     ld a,(zi_fmode)
     or a
     jr nz,.ab
@@ -2471,6 +2493,7 @@ zi_fpaint:
     ld a,(zi_fx)
     call zx_ula_addr
     jr .ad
+;@endif
 .ab:
     ld a,(zi_rl0)
     ld d,a

@@ -1086,6 +1086,18 @@ let iso_oy i = (if i.i_top >= 0 then i.i_top else (192 - (8 * (i.i_x + i.i_y) + 
    one; zi_robjs maps its bank as it draws it (mynos-4zav.3). The table
    stays in the home: its eighth byte the picture's bank, 255 the home *)
 let iso_banks : (int * Buffer.t) list ref = ref []
+(* zi_comp's buffer (a figure in two parts composed): the largest whole;
+   flip: 2 more, a pair of nothing after a figure drawn from its second
+   pair. On the Spectrum after the pictures, on the MSX in RAM (iso_cbuf) *)
+let iso_cbuf_size i =
+  let most = List.fold_left2 (fun m (t, _) (_, (wb, h, _, _, _, _)) -> if t = 255 then m else max m (wb * h * 2)) 0 i.i_tops i.i_pics in
+  most + (if List.exists (fun k -> k >= 0) i.i_flip then 2 else 0)
+let iso_cbuf () =
+  if String.starts_with ~prefix:"zx" !build_target then []
+  else List.filter_map (fun (_, i) ->
+      if List.exists (fun (t, _) -> t <> 255) i.i_tops then
+        Some { sname = "zi_cbuf"; label = "zi_cbuf"; sty = Arr (U8, iso_cbuf_size i); owner = ""; init = None; rom = [] }
+      else None) !iso_worlds
 let iso_blk_bank : int option ref = ref None     (* the blocks' pictures' bank (the 128K) *)
 let iso_rom (_, i) =
   let b = Buffer.create 8192 in
@@ -1095,10 +1107,14 @@ let iso_rom (_, i) =
         Buffer.add_string b (string_of_int (Char.code c));
         if k mod 16 = 15 || k = String.length s - 1 then Buffer.add_char b '\n') s in
   let bytes = bytes_to b in
-  let banked = !build_target = "zx128" in
+  (* (the MSX: the objects' pictures in a MegaROM's banks, 2 on, each
+     whole in one at 0x8000; the blocks' in the home, as before) *)
+  let msxb = not (String.starts_with ~prefix:"zx" !build_target) && !megarom > 0 in
+  let zxb = !build_target = "zx128" in
+  let banked = zxb || msxb in
   (* (the large sprites' bank with room first: the pictures after its frames) *)
   let cur = ref (match !fig_spare with
-      | Some (bk, u) when banked ->
+      | Some (bk, u) when zxb ->
         fig_spare := None;
         if not (List.mem_assoc bk !iso_banks) then iso_banks := !iso_banks @ [ (bk, Buffer.create 16384) ];
         Some (bk, u - 0xC000)
@@ -1107,7 +1123,12 @@ let iso_rom (_, i) =
   let used_in = Hashtbl.create 8 in
   (match !cur with Some (bk, u) -> Hashtbl.replace used_in bk u | None -> ());
   let place size =
-    if not banked then 255 else begin
+    if not banked then 255
+    else if msxb then begin
+      let bk = alloc_bank 0 "an isometric picture" size in
+      if not (List.mem_assoc bk !iso_banks) then iso_banks := !iso_banks @ [ (bk, Buffer.create 16384) ];
+      bk
+    end else begin
       let fits = match !cur with Some (bk, used) when used + size <= 0xFDFD - 0xC000 -> Some bk | _ -> None in
       (* (in the audio bank, a bank filled before it first, if it has
          room: the songs, effects and players go in the audio bank after
@@ -1135,7 +1156,7 @@ let iso_rom (_, i) =
     end in
   (* the blocks' pictures: on the 128K in a bank (ZI_BLKB, mapped as they
      are drawn: zi_block, zi_rect), the home's room kept *)
-  (if banked then begin
+  (if zxb then begin
      let bk = place (224 * List.length i.i_blocks) in
      iso_blk_bank := Some bk;
      let out = List.assoc bk !iso_banks in
@@ -1219,10 +1240,9 @@ let iso_rom (_, i) =
       List.iteri (fun j (t, k) ->
           let t = if t <> 255 && flp j >= 0 && flp t >= 0 then flp t else t in
           Buffer.add_string b (Printf.sprintf "    db %d,%d\n" t k)) i.i_tops;
-      (* zi_comp's buffer: the largest whole *)
-      let most = List.fold_left2 (fun m (t, _) (_, (wb, h, _, _, _, _)) -> if t = 255 then m else max m (wb * h * 2)) 0 i.i_tops i.i_pics in
-      (* (flip: 2 more, a pair of nothing after a figure drawn from its second pair) *)
-      Buffer.add_string b (Printf.sprintf "zi_cbuf:\n    ds %d\n" (most + (if List.exists (fun k -> k >= 0) i.i_flip then 2 else 0)))
+      (* zi_comp's buffer: the largest whole (the MSX's in RAM: iso_cbuf) *)
+      if String.starts_with ~prefix:"zx" !build_target then
+        Buffer.add_string b (Printf.sprintf "zi_cbuf:\n    ds %d\n" (iso_cbuf_size i))
     end
   end;
   Buffer.add_string b "zi_rooms_addr:\n";
@@ -2142,12 +2162,12 @@ and iso_call sc line w m args =
   let u8 e = convert line U8 (elab sc (Some U8) e) in
   let pos = List.map (function Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" w m n) args in
   let i = List.assoc w !iso_worlds in
-  (* the MSX (screen 2, a trial: mynos-3rsx.54): the pictures in the home,
-     shifted by the compiler; what writes in its pictures or colours a
-     room by the game's byte is the Spectrum's *)
-  if not (String.starts_with ~prefix:"zx" !build_target)
-  && (i.i_once || i.i_dark || i.i_faces <> [] || List.exists (fun (t, _) -> t <> 255) i.i_tops) then
-    err line "%s: once, flip, dark, painted blocks and figures in two parts are the Spectrum's, for now (SPEC C14)" w;
+  (* the MSX (mynos-3rsx.54, mynos-4zav.77.1): once and flip the
+     Spectrum's (its pictures in RAM): there the pictures shifted and
+     mirrored by the compiler, in a MegaROM's banks *)
+  if not (String.starts_with ~prefix:"zx" !build_target) && !megarom = 0
+  && (i.i_dark || i.i_faces <> [] || List.exists (fun (t, _) -> t <> 255) i.i_tops) then
+    err line "%s: dark, painted blocks and figures in two parts on the MSX: a MegaROM's (game … megarom N)" w;
   let objs () = if i.i_pics = [] then err line "%s.%s: the world has no objects (objects \"FILE\")" w m in
   (* a picture: its name in the objects' file, or a number; or an
      expression with pictures' names in it, their numbers (theseus + look:
@@ -4047,6 +4067,12 @@ let load_iso line (w : Syntax.world) =
      shift tables' last page), as it is placed; Knossos's 16, 8.6 KB *)
   let flip = List.mem_assoc "flip" w.wopts in
   if flip && not once then err line "world %s = iso … flip: with once" w.wname;
+  (* the MSX: once and flip save the 128K's RAM, the pictures shifted and
+     mirrored as drawn, in place; a cartridge's ROM keeps them shifted and
+     mirrored by the compiler, in its banks (the same pixels: the copies 2
+     pixels apart, as once's shifts), mynos-4zav.77.1 *)
+  let msx = not (String.starts_with ~prefix:"zx" !build_target) in
+  let once = once && not msx and flip = flip && not msx in
   let pics = match List.assoc_opt "objects" w.wopts with
     | Some (Some { Syntax.e = Str f; _ }) ->
       let ps = ref [] and cur = ref None and widths = Hashtbl.create 8 and tops = Hashtbl.create 8 in
@@ -7497,7 +7523,7 @@ let check (decls : Syntax.decl list) : game =
   let globals_l = globals_l @ (if !scenes <> [] || !uses_freeze then [ zt_scene; zt_next; zt_timer; zt_frozen ] else [])
                   @ (if !uses_over_t then [ zt_over_t ] else []) in
   let globals_l = globals_l @ (if !scrollers <> [] then [ zs_auto_off; zs_moved; zs_autot; zs_carry_i ] else []) in
-  let globals_l = globals_l @ [ zt_draw_f ] in
+  let globals_l = globals_l @ [ zt_draw_f ] @ iso_cbuf () in
   let globals_l = globals_l @ List.concat_map (fun (_, im) -> [ im.im_page; im.im_y ]) !images in
   let globals_l = globals_l @ (if !canvas <> None then [ zc_front; zc_back; zc_posted ] else []) in
   let globals_l = globals_l @ List.concat_map (fun x -> List.map fst x.sc_vars) !scenes in

@@ -58,6 +58,7 @@ let () =
   print_endline ("loaded: " ^ Msx.load m rom);
   Msx.set_vram_check m true;
   let dbg = Buffer.create 256 in
+  let dpend = ref "" in
   (* KEYS="250:SPACE 420:SPACE": keys pressed at those frames *)
   let keys = match Sys.getenv_opt "KEYS" with
     | Some k -> List.filter_map (fun w ->
@@ -206,13 +207,27 @@ let () =
     watch f;
     let said = Msx.debug_output m in
     Buffer.add_string dbg said;
+    (* (whole lines: one a frame may end halfway) *)
+    let said = !dpend ^ said in
+    let said = match String.rindex_opt said '\n' with
+      | Some i -> dpend := String.sub said (i + 1) (String.length said - i - 1); String.sub said 0 i
+      | None -> dpend := said; "" in
     (* "vram NAME" logged by the game: the sum of screen 2's tables (the
        patterns, names and colours) after that frame, "vram: NAME MD5" *)
     String.split_on_char '\n' said |> List.iter (fun l ->
         let l = String.trim l in
         if String.starts_with ~prefix:"vram " l then
           Printf.printf "vram: %s %s\n" (String.sub l 5 (String.length l - 5))
-            (Digest.to_hex (Digest.string (String.init 0x3800 (fun i -> Char.chr (Msx.peek m Emu_proto.Vram i))))));
+            (Digest.to_hex (Digest.string (String.init 0x3800 (fun i -> Char.chr (Msx.peek m Emu_proto.Vram i)))));
+        (* "dump NAME" (DUMP=DIR): screen 2's bitmap in DIR/NAME.bits, its
+           lines in order (192 of 32 bytes), as run_zx's *)
+        match Sys.getenv_opt "DUMP" with
+        | Some dir when dir <> "" && String.starts_with ~prefix:"dump " l ->
+          Out_channel.with_open_bin (Filename.concat dir (String.sub l 5 (String.length l - 5) ^ ".bits")) (fun oc ->
+              output_string oc (String.init 6144 (fun i ->
+                  let y = i / 32 and c = i mod 32 in
+                  Char.chr (Msx.peek m Emu_proto.Vram ((y / 8) * 256 + c * 8 + y mod 8)))))
+        | _ -> ());
     if List.mem (f - offset) pngs then snap (f - offset)
   done;
   if Sys.getenv_opt "SOUND" = Some "1" then print_endline (if !sounded then "sound: yes" else "sound: none");
