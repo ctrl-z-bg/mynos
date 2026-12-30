@@ -242,6 +242,7 @@ tests/usb/usbdev
 /services/users/su
 /services/users/sudo
 tests/dyn/notls
+tests/dyn/bigtls
 tests/dyn/thdyn
 tests/dyn/thsig
 tests/uvd/uvd-sim

@@ -7281,3 +7281,21 @@ in 12 minutes; 28 files with failures and two that never ended.
 - **Lesson:** an error made right needs the case where there is none made
   right too. And lane c, the X session's, was not among the lanes run for a
   change in libmynos's `open`: a change there touches every lane.
+
+## 2026-12-30 — CMake fell before its main, on the i386 only (mynos-8724)
+
+- **Symptom:** CMake, just built inside MyNOX i386 for SWI-Prolog, ended at
+  0x4B4 even with `--version`. The same recipe worked on x86-64.
+- **Diagnosis:** a small program with the same libraries printed where each is
+  put (`dl_iterate_phdr`); the address was then in the libc, in libmynos's
+  `met_link`, at its `__thread` data: a symbolic link, met while the loader
+  opens the libraries.
+- **Cause:** the libc's own thread-local data is made a module by our part of
+  the loader (`loader/musl-ldso-tls.c`) before the libraries are opened, but
+  only if all of it fits musl's first place, 528 pointers: 2 KB on the i386.
+  CMake has 2.5 KB of its own, libstdc++ being inside it. Otherwise nothing was
+  done, and nothing said so. 64 bits have the same limit at 4 KB.
+- **Fix:** memory of its own then. `tests/dyn/bigtls`, 24 KB, a library that
+  is a link.
+- **Lesson:** a case left out on purpose needs a word where it is left out,
+  and something that stops.

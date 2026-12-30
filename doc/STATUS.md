@@ -6123,3 +6123,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   ours: `getservbyname` and `getnameinfo` closed a file of the program's, a datagram socket's port and a client's were not told (net/1
   `local`), `chdir` through links, `getcwd` in a removed folder, `/dev/tty` without a terminal. A handler ends `waitpid` and a
   socket's receive and accept with EINTR (mynos-7wqy.58). pkgsrc's bootstrap and Perl build inside MyNOX on the i386 too.
+- **2026-12-30** — A dynamic program with much thread-local data of its own (2 KB on the i386, 4 on 64 bits: CMake) starts too when its
+  libraries are symbolic links (mynos-8724): the loader gives it memory before it opens them. `chocolate-doom`, `freedoom` and `vice` build
+  for the i386 and AArch64 as they are (cross, about two minutes each).
