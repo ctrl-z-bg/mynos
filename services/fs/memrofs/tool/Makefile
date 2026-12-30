@@ -39,6 +39,11 @@ createDisk: $(OFILES) Makefile
 	$(CC) $(OFILES) -o createDisk $(LDFLAGS)
 
 
+# (and compiled again when how it is compiled changes: a tree built before
+# _FILE_OFFSET_BITS kept the old object, and MyNOX's image on the i386 was
+# 614 MB, which did not start)
+$(OFILES): Makefile
+
 clean:
 	rm -f *~ $(OFILES) createDisk RAMDISK.dsk $(DEPEND)
 

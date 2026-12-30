@@ -362,6 +362,9 @@ sec_pkgin() {
 # /usr/local is as before
 [ -f systems/mynox/ramdisk.dsk ] || return 0
 echo >> "$part"      # (a line of its own, as sec_sdl3)
+if [ "${ARCH:-i386}" != x86_64 ]; then
+    echo "pkgin: skipped: on x86-64 only (ports/pkgsrc/tryboot-pkgin.sh)" >> "$part"; return 0
+fi
 c=tmp/pkgsrc-cache/pkgsrc-2.1
 if ! python3 tests/pkgin/fetch.py "$c" pkgin lua54 less > "$tmp/pkgin-fetch" 2>&1; then
     echo "pkgin: skipped: the release's archives could not be had ($(tail -1 "$tmp/pkgin-fetch"))" >> "$part"; return 0
