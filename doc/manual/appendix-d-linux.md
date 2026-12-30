@@ -518,9 +518,16 @@ value", and "wake N sleepers on this word".
 | `FUTEX_CMP_REQUEUE` | the same, if the word still holds a given value (the two requeues serve musl's condition variables) |
 | anything else | `-ENOSYS` |
 
-Waiters are kept in a table of 256 entries, keyed by process and address
-(`FUTEX_PRIVATE_FLAG` makes no difference: a futex never crosses
-processes). A waiter sleeps on its private semaphore (appendix A.6),
+Waiters are kept in a table of 256 entries, keyed by process and address.
+Without `FUTEX_PRIVATE_FLAG`, a word in memory shared between processes
+(`MAP_SHARED`) is known by its place in the machine's memory too: a wake in
+one process finds who waits in another, which is how `sem_open`'s
+semaphores, `PTHREAD_PROCESS_SHARED` locks and Python's `multiprocessing`
+work (since 2026-12-30, mynos-7wqy.54). Private memory never has that
+second key: after a fork, parent and child have one copy of a page until
+one of them writes. When pagerd takes a shared file's page back, whoever
+waits on it is woken, and looks again: the page may come back elsewhere. A
+waiter sleeps on its private semaphore (appendix A.6),
 with a timer if it has a timeout, which is rounded up to whole
 milliseconds. One subtlety took a bug to find: a waiter whose timer has
 already woken it must not be woken again by a `FUTEX_WAKE` before it

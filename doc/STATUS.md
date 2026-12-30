@@ -6103,3 +6103,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   3.1.0 with `freedoom` 0.13.0 (a level played: keys, mouse, sound), `vice` 3.10 without the C64's ROMs (screen, keyboard, SID, a .prg,
   a .d64), `swi-prolog-lite` 8.0.2 (built inside MyNOX: a program from a file, line editing, Ctrl-C, threads). On MyNOS's desktop and in
   MyNOX, which has now `fullscreen PROGRAM` (a program of MyNOS's display without X) and sound (soundd in its init).
+- **2026-12-30** — A semaphore, a lock or a condition shared between processes works (mynos-7wqy.54): the kernel knows a futex in
+  shared memory by its place there, not by the process alone; `sem_open` in libmynos (`/tmp/.shm-NAME`), `PTHREAD_PROCESS_SHARED`
+  conditions. Python's `multiprocessing` (Pool, Queue, Lock) runs with the python313 already published. A wake nobody waits for costs
+  75 ns, 170 before (`tests/bench/futexes.c`): the table is searched only as far as it is used.

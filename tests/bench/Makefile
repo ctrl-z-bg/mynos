@@ -14,7 +14,11 @@ disk: disk.o ../../mynos-lib/lib/libmynos.a
 	$(CC) disk.o -o disk $(LDFLAGS)
 
 clean:
-	rm -f *~ *.o *.cm[io] *.byte bench disk maps turns pipes files ramdisk.dsk maps.dsk turns.dsk pipes.dsk files.dsk lib.so ocamlrun vblkd
+	rm -f *~ *.o *.cm[io] *.byte bench disk futexes maps turns pipes files ramdisk.dsk maps.dsk turns.dsk pipes.dsk files.dsk lib.so ocamlrun vblkd
+
+# the futex's times (mynos-7wqy.54): tests/bench/futexes.c says how; not by all
+futexes: futexes.o ../../mynos-lib/lib/libmynos.a
+	$(CC) futexes.o -o futexes $(LDFLAGS)
 
 # a RAM disk with bench itself, for its spawn's measure (run as a module
 # beside it: tools/run-qemu.sh services/registry/registry
@@ -87,3 +91,9 @@ files.dsk: files.byte ocamlrun files ../../services/tmpfs/tmpfs.byte ../../servi
 	  ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
 	mv ramdisk.dsk $@
 	$(MAKE) ramdisk.dsk
+
+futexes.dsk: futexesinit.ml ../../mynos-lib/ocaml/mynos.cma ocamlrun futexes ../../services/tmpfs/tmpfs.byte ../../services/pager/pagerd.byte ../../services/mount/mountd
+	$(OCAMLC) mynos.cma -o futexesinit.byte futexesinit.ml
+	../../services/fs/memrofs/tool/createDisk init.byte=futexesinit.byte ocamlrun futexes ../../services/tmpfs/tmpfs.byte \
+	  ../../services/pager/pagerd.byte ../../services/mount/mountd >/dev/null
+	mv ramdisk.dsk $@

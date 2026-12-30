@@ -53,7 +53,11 @@ struct mcond {
   volatile int seq;
   volatile int waiters;
   int clock;
+  int shared;                /* between processes: its futex not private (mynos-7wqy.54);
+                                0 in PTHREAD_COND_INITIALIZER's */
 };
+
+#define PRIVATE_IF(m) ((m)->shared ? 0 : FUTEX_PRIVATE)
 
 __thread volatile int __mynos_held_new;               /* inside.h */
 __thread volatile int * volatile __mynos_waits_on;
@@ -64,9 +68,11 @@ int __mynos_cond_init(pthread_cond_t * c, const pthread_condattr_t * a)
 {
   struct mcond * m = (struct mcond *)c;
   clockid_t k = CLOCK_REALTIME;
+  int shared = PTHREAD_PROCESS_PRIVATE;
   memset(c, 0, sizeof *c);
-  if (a) pthread_condattr_getclock(a, &k);
+  if (a) { pthread_condattr_getclock(a, &k); pthread_condattr_getpshared(a, &shared); }
   m->clock = (int)k;
+  m->shared = shared == PTHREAD_PROCESS_SHARED;
   return 0;
 }
 
@@ -81,7 +87,7 @@ static int wake(pthread_cond_t * c, int n)
   struct mcond * m = (struct mcond *)c;
   __atomic_fetch_add(&m->seq, 1, __ATOMIC_SEQ_CST);
   if (__atomic_load_n(&m->waiters, __ATOMIC_SEQ_CST))
-    syscall(SYS_futex, &m->seq, FUTEX_WAKE | FUTEX_PRIVATE, n, 0, 0, 0);
+    syscall(SYS_futex, &m->seq, FUTEX_WAKE | PRIVATE_IF(m), n, 0, 0, 0);
   return 0;
 }
 
@@ -112,12 +118,12 @@ int __mynos_cond_timedwait(pthread_cond_t * restrict c, pthread_mutex_t * restri
   pthread_mutex_unlock(mx);
   if (at) {
     if (syscall(SYS_FUTEX_TIMED, &m->seq,
-                FUTEX_WAIT_BITSET | FUTEX_PRIVATE |
+                FUTEX_WAIT_BITSET | PRIVATE_IF(m) |
                 (m->clock == CLOCK_REALTIME ? FUTEX_CLOCK_REALTIME : 0),
                 s, at, 0, -1) < 0 && errno == ETIMEDOUT)
       r = ETIMEDOUT;
   } else
-    syscall(SYS_futex, &m->seq, FUTEX_WAIT | FUTEX_PRIVATE, s, 0, 0, 0);
+    syscall(SYS_futex, &m->seq, FUTEX_WAIT | PRIVATE_IF(m), s, 0, 0, 0);
   __mynos_waits_on = NULL;
   __atomic_fetch_sub(&m->waiters, 1, __ATOMIC_SEQ_CST);
   pthread_mutex_lock(mx);
