@@ -8,8 +8,9 @@
 # open after a parried fist and kick (foe's bits), the scrolls a bit each
 # and their count (wise), duel_sword, counter.
 # On the MSX too (mynos-3rsx.56; duel/vase_msx.zt): the scenarios' frames
-# there 208 and 25 % later (the BIOS's start, a step's frames at 60 Hz)
-# msx: 208 125
+# there 209 and 20 % later (the BIOS's start; the fight's steps the 128K's
+# times, mynos-4zav.77, in frames of 60 Hz)
+# msx: 209 120
 #
 # scenario: trial
 # Each setting changed by its key (the type twice, scrolls 2 and 4, three
@@ -112,11 +113,13 @@
 # Athena's teaching (counter, poked; Knossos's seventh captive home): his
 # fist only (g_ai 2); Theseus's low blow as he holds the fist's pose (216;
 # any from 204 to 218): it lands (his health 96 to 87), his blow broken off.
+# On the MSX at the 128K's pace a window as long, 472 to 492 (350 ms; the
+# Spectrum's 300): its middle.
 # frames: 314
 # poke: 44:g_ai:2
 # poke: 44:g_counter:1
 # input: 20:SPACE 24: 216:DOWN+SPACE 222:
-# msx input: 233:SPACE 237: 503:DOWN+SPACE 511:
+# msx input: 233:SPACE 237: 482:DOWN+SPACE 489:
 # expect peek: f_Beast_hp 87
 # expect log: counter
 # scenario: nocounter
@@ -180,11 +183,12 @@
 # the blow lands, whatever its height (LEFT at once: he skids on to where
 # his head was, the owner's; with Knossos's quicker wind-up a spring from
 # 178 to 192 meets his charge: 184; LEFT once Theseus is free, before the
-# bull has turned round).
+# bull has turned round). On the MSX the spring from 446 to 466 (350 ms,
+# as the Spectrum's 300); the whole from 446 to 452: 449.
 # poke: 44:g_ai:4
 # frames: 1114
 # input: 20:SPACE 24: 184:SPACE+RIGHT 188: 296:LEFT 334: 336:SPACE 340:
-# msx input: 233:SPACE 237: 470:SPACE+RIGHT 475: 554:LEFT 588: 590:SPACE 596:
+# msx input: 233:SPACE 237: 449:SPACE+RIGHT 454: 583:LEFT 629: 631:SPACE 636:
 # expect log: behind
 # expect log: struck
 # scenario: picture

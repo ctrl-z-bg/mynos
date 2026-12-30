@@ -4876,24 +4876,41 @@ user may have left a link. Tried with two users, each writing a file on their C:
 - **Lesson:** when a port draws faster, the rules counted in steps change too:
   compare the time of a step, not only the picture.
 
-## 2026-12-30 — The duel faster on the MSX than on the Spectrum: a pace measured without contention (mynos-3rsx.56)
+## 2026-12-30 — The MSX's duel at the 128K's pace, step by step (mynos-4zav.77)
 
-- **Symptom** (Alessandro, trying the ROM): the duel is faster than on the Spectrum,
-  the rest about the same.
-- **Diagnosis:** the MSX's wait had been set for a 128K's step of 27 ms, taken from
-  our emulator, which has no memory contention (mynos-frmu). In Fuse, the same
-  snapshot of the fight: 29.6 ms a step. A throwaway copy of our emulator with the
-  ULA's delays on each access gives 29.5; without, 28.3. The MSX: 25.2 at 60 Hz, and
-  21.8 at 50 Hz (openMSX, C-BIOS_MSX1_EU), where there was no wait at all: the
-  comment said 24, never measured.
-- **Fix:** `pace()` (vase_msx.zt) counts by fifths: of five steps three wait a frame
-  more at 60 Hz, two at 50. In openMSX: 28.9 to 29.5 ms at 60 Hz, 29.5 to 30.1 at
-  50, on the MSX1 and the MSX2; Fuse, over the same steps, 29.0 to 30.7.
-- **Tests:** the scenarios' frames on the MSX by the new pace (`# msx: 208 125`); the
-  back blow's keys and the counter's of their own again.
-- **How to measure in Fuse:** `--debugger-command` with a breakpoint on the scene's
-  update that prints a counter, `spectrum:frames` and `ula:tstates`, and goes on; in
-  Xvnc (a socket for its only door), no window.
+- **Question** (the owner's): the MSX's fight as close to the Spectrum's as
+  possible. One step in three a frame longer gave the 128K's mean (26 ms for 27),
+  but the 128K is not even: its slow steps are the ones the player watches.
+- **Measured** (two fights, a step's frames by what it drew again): nothing 1.05
+  frames of the 128K (21 ms), Theseus 2.6 (52), the Minotaur 3 (60), both 4.3 (85);
+  the MSX 17, 32, 33 and 49 ms. The poses, the tells and the parries' windows the
+  MSX's a third shorter.
+- **Made:** `pace()` (`duel/vase_msx.zt`) gives each step the 128K's time for what
+  it drew, from the figures' poses and places, in fifths of a 60 Hz frame (a 50 Hz
+  frame six), what a wait passes by taken off the next. The Spectrum's procedures
+  on one line, `when zx: proc …` (Zeta, syntax.ml): `fight.zt` differs from next
+  by five prefixes and two lines.
+- **Measured after:** 21, 51-54, 59-62 and 85-89 ms. The counter's window 350 ms
+  (the 128K's 300), the leap's the same. The scenarios on the MSX at 1.2 frames for
+  each of the Spectrum's (`# msx: 209 120`), two with their keys of their own.
+- **Checked:** the Duel Trial's scenarios on the 128K, MSX1 and MSX2 (20, 21, 20);
+  the 128K's Duel Trial and Knossos the same bytes.
+- **Lesson:** to keep a game's feel on a quicker machine, match each kind of
+  step's time, not the mean.
+
+## 2026-12-30 — The MSX duel's pace against Fuse, contention counted (mynos-3rsx.56)
+
+- **Question:** Alessandro found the duel's first ROM faster than the Spectrum's. Its
+  pace had been set by our emulator, which has no memory contention (mynos-frmu).
+- **Measured** (a fight without keys, steps 60 to 440): the 128K in Fuse 29.8 ms a
+  step; our emulator 28.3, and 29.5 with the ULA's delays in a throwaway copy. The
+  first ROM 25.2 at 60 Hz, 21.8 at 50, where it had no wait at all. With `pace()` step
+  by step (mynos-4zav.77), in openMSX: 28.7 and 28.5, the slow steps where they were:
+  4 % quicker than Fuse, about what the contention adds.
+- **How, in Fuse:** `--debugger-command` with a breakpoint on the scene's update that
+  prints a counter, `spectrum:frames` and `ula:tstates` and goes on; in Xvnc with a
+  socket for its only door, no window. On the MSX time a step from where its counter
+  is written, after the wait: at the update's start two steps are mixed.
 - **Lesson:** a time to be copied from a machine is measured where that machine is
-  whole. What an emulator leaves out was written in its README, and in this diary
-  beside the very number.
+  whole. And fetch before starting on a branch that others push to: the same fault was
+  being mended twice.
