@@ -6105,5 +6105,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   75 ns, 170 before (`tests/bench/futexes.c`): the table is searched only as far as it is used.
 - **2026-12-30** — Perl's own test suite in MyNOX (mynos-7wqy.52): of 2934 files 30 had problems; corrected in libmynos and netd what was
   ours: `getservbyname` and `getnameinfo` closed a file of the program's, a datagram socket's port and a client's were not told (net/1
-  `local`), `chdir` through links, `getcwd` in a removed folder, `/dev/tty` without a terminal. A signal still does not interrupt `waitpid`
-  nor sockets (mynos-7wqy.58). pkgsrc's bootstrap and Perl build inside MyNOX on the i386 too.
+  `local`), `chdir` through links, `getcwd` in a removed folder, `/dev/tty` without a terminal. A handler ends `waitpid` and a
+  socket's receive and accept with EINTR (mynos-7wqy.58). pkgsrc's bootstrap and Perl build inside MyNOX on the i386 too.

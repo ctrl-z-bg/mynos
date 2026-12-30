@@ -884,6 +884,25 @@ int listen(int fd, int backlog)
   return 0;
 }
 
+/* before a request that waits at netd (a receive, an accept), in a program
+   whose handlers may come meanwhile: the wait is poll's, which a handler
+   ends; then the request finds what it wants. 0, or -1: EINTR (a handler
+   without SA_RESTART), EAGAIN (SO_RCVTIMEO). (A request cut short would be
+   netd's to undo; mynos-7wqy.58) */
+static int wait_cut(int fd, struct msock * s)
+{
+  struct pollfd p = { fd, POLLIN, 0 };
+  unsigned int cut = __mynos_handlers_cut();
+  if (!__mynos_handlers_here()) return 0;
+  for (;;) {
+    int r = poll(&p, 1, s->timeout_ms ? s->timeout_ms : -1);
+    if (r > 0) return 0;
+    if (r == 0) { errno = EAGAIN; return -1; }
+    if (errno != EINTR) return 0;        /* (the request says what is wrong) */
+    if (__mynos_handlers_cut() != cut) { errno = EINTR; return -1; }
+  }
+}
+
 int accept4(int fd, struct sockaddr * a, socklen_t * len, int flags)
 {
   struct msock * s = sock_of(fd);
@@ -897,6 +916,7 @@ int accept4(int fd, struct sockaddr * a, socklen_t * len, int flags)
   if (!s->listening) { errno = EINVAL; return -1; }
   if (s->local) return __mynos_number((int)went(fd, local_accept(s, a, len, flags), 0, POLLIN));
   if (s->nonblock && would_wait(s->id, P_IN)) return (int)went(fd, -1, 0, POLLIN);
+  if (!s->nonblock && wait_cut(fd, s) < 0) return -1;
   net_start(&w, N_ACCEPT);
   wire_put_int(&w, s->id);
   if (shared_call(s, P_IN, &w, &r, &msg) < 0) {
@@ -1207,7 +1227,7 @@ static ssize_t tcp_peek(struct msock * s, char * buf, size_t len)
   return len;
 }
 
-static ssize_t from_sock(struct msock * s, void * buf, size_t len, int flags,
+static ssize_t from_sock(int fd, struct msock * s, void * buf, size_t len, int flags,
                          struct sockaddr * a, socklen_t * alen)
 {
   if (s == NULL) return -1;
@@ -1225,6 +1245,7 @@ static ssize_t from_sock(struct msock * s, void * buf, size_t len, int flags,
     if ((s->nonblock || (flags & MSG_DONTWAIT)) && !s->npeeked &&
         would_wait(s->id, P_IN))
       return -1;
+    if (!s->nonblock && !(flags & MSG_DONTWAIT) && !s->npeeked && len && wait_cut(fd, s) < 0) return -1;
     if (flags & MSG_PEEK) n = tcp_peek(s, buf, len);
     else do {                             /* MSG_WAITALL: all of it */
       n = tcp_recv(s, (char *)buf + done, len - done);
@@ -1246,6 +1267,7 @@ static ssize_t from_sock(struct msock * s, void * buf, size_t len, int flags,
     if (flags & MSG_PEEK) { errno = EOPNOTSUPP; return -1; }
     if ((s->nonblock || (flags & MSG_DONTWAIT)) && would_wait(s->id, P_IN))
       return -1;
+    if (!s->nonblock && !(flags & MSG_DONTWAIT) && wait_cut(fd, s) < 0) return -1;
     net_start(&w, N_RECV_FROM);
     wire_put_int(&w, s->id);
     wire_put_int(&w, len ? (len > MAXRECV ? MAXRECV : len) : 1);
@@ -1268,7 +1290,7 @@ static ssize_t from_sock(struct msock * s, void * buf, size_t len, int flags,
 ssize_t recvfrom(int fd, void * buf, size_t len, int flags,
                  struct sockaddr * a, socklen_t * alen)
 {
-  return went(fd, from_sock(sock_of(fd), buf, len, flags, a, alen), len, POLLIN);
+  return went(fd, from_sock(fd, sock_of(fd), buf, len, flags, a, alen), len, POLLIN);
 }
 
 ssize_t recv(int fd, void * buf, size_t len, int flags)
@@ -1486,7 +1508,7 @@ ssize_t recvmsg(int fd, struct msghdr * m, int flags)
 /* read, write and close on a socket (fileio.c) */
 static ssize_t s_read(int fd, void * buf, size_t count)
 {
-  return from_sock(opened_sock(fd), buf, count, 0, NULL, NULL);
+  return from_sock(fd, opened_sock(fd), buf, count, 0, NULL, NULL);
 }
 
 static ssize_t s_write(int fd, const void * buf, size_t count)

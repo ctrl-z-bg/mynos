@@ -7084,3 +7084,27 @@ in 12 minutes; 28 files with failures and two that never ended.
   (mynos-7wqy.58): Perl's `alarm` around `system` waits the whole time.
 - **A mistake of mine:** the results of the files under `../` were written to
   names that begin with a dot, and I looked for a full disk.
+
+## 2026-12-30 — waitpid and a socket's receive, ended by a handler (mynos-7wqy.58)
+
+- **Symptom:** Perl's op/alarm.t: "waited 6 secs for 3-sec alarm", around
+  `system`; two of its network files never ended.
+- **Diagnosis:** a C program that sets `alarm(1)` with a handler and waits in
+  each call in turn: the handler runs after one second, waitpid returns after
+  three, with the child; recvfrom never.
+- **Cause:** known and written in doc/decisions/signals.md: the handler is
+  the signal thread's there, and the wait is the kernel's, or netd's.
+- **Fix:** no kernel change, which the issue had asked for: libmynos has
+  already a wait that handlers end (`pause`'s), and the kernel already says
+  when a child ends (SIGCHLD). waitpid is the two together; sockets wait in
+  `poll`, which had it.
+- **Lesson:** before asking the kernel for a way to end a wait, look whether
+  what one waits for is told some other way too.
+- **And a correction that was worse than its fault** (the same day): a
+  script's path as its caller wrote it was put in place afterwards, by
+  looking for it among the arguments. It could find the caller's own
+  argument instead, changed it, and in its second form freed it: `/bin/sh
+  /bin/sh` ended the program (general protection in free). Found by the next
+  session's review, twice, by reading. Now it is written where the arguments
+  are made. *Lesson:* do not look for a thing by its value when the place
+  that made it knows where it is.

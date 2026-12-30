@@ -135,18 +135,10 @@ static int act(const posix_spawn_file_actions_t * fa, struct given * g, int * n,
   return 0;
 }
 
-/* a script's path among its interpreter's arguments (whole), as its caller
-   wrote it (path): Linux gives it so, and it is the script's $0 */
-void __mynos_as_given(char ** argv, const char * whole, const char * path)
-{
-  int i;
-  if (!strchr(path, '/')) return;
-  for (i = 1; i < 6 && argv[i - 1] && argv[i]; i++)
-    if (!strcmp(argv[i], whole)) { argv[i] = strdup(path); return; }
-}
-
-/* how to run path: the program for mynos_spawn, and argv; 0 or errno */
-int __mynos_command(char * path, int size, char ** argv, int depth)
+/* how to run path: the program for mynos_spawn, and argv; 0 or errno.
+   given: path as its caller wrote it, or NULL: a script's interpreter is
+   given that one, as Linux does (it is the script's $0) */
+int __mynos_command(char * path, int size, char ** argv, const char * given, int depth)
 {
   char line[256], * p, * arg;
   int fd, n, k, i;
@@ -183,7 +175,7 @@ int __mynos_command(char * path, int size, char ** argv, int depth)
     if (n == 0) argv[k] = NULL;
     for (i = 0; i < k; i++) argv[i] = strdup(w[i]);
     snprintf(path, size, "%s", w[0]);
-    return __mynos_command(path, size, argv, depth + 1);
+    return __mynos_command(path, size, argv, NULL, depth + 1);
   }
   for (p = line + 2; *p == ' '; p++) ;
   if ((arg = strchr(p, ' ')) != NULL) { *arg++ = 0; while (*arg == ' ') arg++; }
@@ -192,13 +184,13 @@ int __mynos_command(char * path, int size, char ** argv, int depth)
   k = arg && *arg ? 2 : 1;
   for (i = n; i >= 1; i--) argv[i + k] = argv[i];
   if (n == 0) argv[1 + k] = NULL;
-  argv[k] = strdup(path);
+  argv[k] = strdup(given && strchr(given, '/') ? given : path);
   if (k == 2) argv[1] = strdup(arg);
   argv[0] = strdup(p);
   /* (an interpreter of another system's path: ours of that name) */
   if (access(p, F_OK) < 0 && strcmp(p, "/bin/sh") && strrchr(p, '/')) p = strrchr(p, '/') + 1;
   snprintf(path, size, "%s", p);
-  return __mynos_command(path, size, argv, depth + 1);
+  return __mynos_command(path, size, argv, NULL, depth + 1);
 }
 
 static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_t * fa,
@@ -223,12 +215,7 @@ static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_
   if (strchr(path, '/')) in_dir(dir, path, prog, sizeof prog);
   else snprintf(prog, sizeof prog, "%s", path);
   for (i = 0; i < argc; i++) av[i] = argv[i];
-  {
-    char given[sizeof prog];
-    strcpy(given, prog);
-    if ((e = __mynos_command(prog, sizeof prog, av, 0))) goto out;
-    __mynos_as_given(av, given, path);
-  }
+  if ((e = __mynos_command(prog, sizeof prog, av, path, 0))) goto out;
 
   /* the descriptors */
   k = sprintf(fds, "MYNOS_FDS=");
@@ -333,7 +320,8 @@ int system(const char * cmd)
   if (!cmd) return 1;                   /* a shell there is */
   fflush(NULL);
   if ((e = shell(&pid, cmd, NULL))) { errno = e; return -1; }
-  return waitpid(pid, &st, 0) < 0 ? -1 : st;
+  while ((e = waitpid(pid, &st, 0)) < 0 && errno == EINTR) ;
+  return e < 0 ? -1 : st;
 }
 
 static struct piped { struct piped * next; FILE * f; pid_t pid; } * pipes;
@@ -380,5 +368,5 @@ int pclose(FILE * f)
   pid = q->pid;
   free(q);
   fclose(f);
-  return waitpid(pid, &st, 0) < 0 ? -1 : st;
+  { int e; while ((e = waitpid(pid, &st, 0)) < 0 && errno == EINTR) ; return e < 0 ? -1 : st; }
 }

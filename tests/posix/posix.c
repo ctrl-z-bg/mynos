@@ -2892,6 +2892,8 @@ static int as_child(char ** argv)
   }
   if (!strcmp(argv[1], "--umask")) return (int)umask(0);
   if (!strcmp(argv[1], "--sem")) return sem_partner();
+  if (!strcmp(argv[1], "--args-cmd")) return argv[2] && !strcmp(argv[2], "one") && argv[3] && !strcmp(argv[3], "/tmp/px-cmd") && !argv[4] ? 7 : 1;
+  if (!strcmp(argv[1], "--args-is")) return argv[2] && !strcmp(argv[2], "/posix") ? 7 : 1;
   if (!strcmp(argv[1], "--args-of")) return argv[2] && !strcmp(argv[2], "./px-s") ? 7 : 1;
   /* (a socket kept across exec, its number given: a pipe passed over it, a
      byte back through that pipe: passed_socket) */
@@ -4737,6 +4739,75 @@ static void between_processes(void)
   close(fd);
 }
 
+/* a handler ends waitpid, or not (mynos-7wqy.58) */
+static volatile int rung;
+static void ring(int s) { (void)s; rung++; }
+static int took(struct timespec * t)
+{
+  struct timespec n;
+  clock_gettime(CLOCK_MONOTONIC, &n);
+  return (int)((n.tv_sec - t->tv_sec) * 1000 + (n.tv_nsec - t->tv_nsec) / 1000000);
+}
+static void waits_cut(void)
+{
+  struct sigaction a = { 0 }, old, oldc;
+  struct itimerval in = { { 0, 0 }, { 0, 200000 } };
+  struct timespec t;
+  int st, r, i, ms, e;
+  pid_t pid, k[8];
+  a.sa_handler = ring;
+  sigaction(SIGALRM, &a, &old);
+  if ((pid = fork()) == 0) { usleep(800000); _exit(5); }
+  rung = 0; clock_gettime(CLOCK_MONOTONIC, &t); setitimer(ITIMER_REAL, &in, NULL);
+  r = waitpid(pid, &st, 0); e = errno; ms = took(&t);
+  check("waitpid: a handler ends it, EINTR", r == -1 && e == EINTR && rung == 1 && ms >= 150 && ms < 700);
+  check("  then the child, as ever", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 5);
+  a.sa_flags = SA_RESTART; sigaction(SIGALRM, &a, NULL);
+  if ((pid = fork()) == 0) { usleep(500000); _exit(6); }
+  rung = 0; setitimer(ITIMER_REAL, &in, NULL);
+  check("  with SA_RESTART it goes on", waitpid(pid, &st, 0) == pid && WEXITSTATUS(st) == 6 && rung == 1);
+  /* a program with handlers waits for many, none lost */
+  for (i = 0; i < 8; i++) if ((k[i] = fork()) == 0) { usleep(1000 * (i % 3)); _exit(10 + i); }
+  for (r = 1, i = 7; i >= 0; i--) if (waitpid(k[i], &st, 0) != k[i] || WEXITSTATUS(st) != 10 + i) r = 0;
+  check("  eight children, each with its status", r);
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  for (r = 1, i = 0; i < 200; i++) { if ((pid = fork()) == 0) _exit(3); if (waitpid(pid, &st, 0) != pid || WEXITSTATUS(st) != 3) r = 0; }
+  fprintf(stderr, "posix:   (200 forks and waits with a handler: %d ms)\n", took(&t));
+  check("  two hundred, one after the other", r);
+  /* and SIGCHLD's own handler, that takes the child: ECHILD */
+  a.sa_flags = 0; sigaction(SIGCHLD, &a, &oldc);
+  if ((pid = fork()) == 0) { usleep(100000); _exit(4); }
+  rung = 0;
+  check("  a handler of SIGCHLD: the child all the same", waitpid(pid, &st, 0) == pid && WEXITSTATUS(st) == 4);
+  sigaction(SIGCHLD, &oldc, NULL);
+  /* two handlers in one wait, the last with SA_RESTART: cut all the same */
+  a.sa_flags = 0; sigaction(SIGALRM, &a, NULL);
+  a.sa_flags = SA_RESTART; sigaction(SIGUSR1, &a, NULL);
+  if ((pid = fork()) == 0) { usleep(100000); kill(getppid(), SIGALRM); usleep(1000); kill(getppid(), SIGUSR1); usleep(400000); _exit(0); }
+  r = waitpid(pid, &st, 0); e = errno;
+  check("  two handlers, one of them without SA_RESTART: EINTR", r == -1 && e == EINTR);
+  while (waitpid(pid, &st, 0) == -1 && errno == EINTR) ;
+  signal(SIGUSR1, SIG_DFL);
+  /* a child's end, with no handler of SIGCHLD, cuts nothing */
+  {
+    struct timespec z = { 0, 400000000 };
+    char c = 0;
+    int p[2];
+    pipe(p);
+    if ((k[0] = fork()) == 0) { usleep(100000); _exit(0); }
+    if ((k[1] = fork()) == 0) { usleep(300000); write(p[1], "x", 1); _exit(0); }
+    r = (int)read(p[0], &c, 1);
+    check("a child's end, SIGCHLD not handled: a read goes on", r == 1 && c == 'x');
+    close(p[0]); close(p[1]);
+    if ((k[2] = fork()) == 0) { usleep(100000); _exit(0); }
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    r = nanosleep(&z, NULL); ms = took(&t);
+    check("  and nanosleep, to its end", r == 0 && ms >= 390);
+    for (i = 0; i < 3; i++) waitpid(k[i], &st, 0);
+  }
+  sigaction(SIGALRM, &old, NULL);
+}
+
 /* what Perl's own tests found (mynos-7wqy.52), /tmp's */
 static void perls(void)
 {
@@ -4778,6 +4849,39 @@ static void perls(void)
   }
   check("execv of ./script: its path as given", status_of(pid) == 7);
   remove(F("s"));
+
+  /* and a program's argument that is its own whole path stays so */
+  if ((pid = fork()) == 0) {
+    char * av[] = { "posix", "--args-is", "/posix", NULL };
+    chdir("/");
+    execv("./posix", av);
+    _exit(1);
+  }
+  check("  a program's own path as its argument: as it was", status_of(pid) == 7);
+  /* the same of a native package's command ("#!!PROGRAM ARGS"), and of the
+     shell with no file: the caller's strings are the caller's, and their
+     addresses too (static ones, not malloc's) */
+  {
+    static char cmd[] = "/tmp/px-cmd", sh[] = "/bin/sh";
+    char * av[] = { cmd, cmd, NULL }, * sv[] = { sh, sh, NULL }, out[64] = "";
+    posix_spawn_file_actions_t fa;
+    int p[2];
+    k = open(cmd, O_CREAT | O_TRUNC | O_WRONLY, 0755);
+    dprintf(k, "#!!/posix --args-cmd one\n"); close(k); chmod(cmd, 0755);
+    ok = posix_spawn(&pid, cmd, NULL, NULL, av, environ) == 0 && status_of(pid) == 7;
+    check("  a package's command given its own path: as it was", ok && av[1] == cmd && !strcmp(cmd, "/tmp/px-cmd"));
+    if ((pid = fork()) == 0) { execv(cmd, av); _exit(1); }
+    check("  the same through execv", status_of(pid) == 7);
+    remove(cmd);
+    /* sh, told to read a file called /bin/sh: whatever it answers, it ends */
+    pipe(p); posix_spawn_file_actions_init(&fa); posix_spawn_file_actions_adddup2(&fa, p[1], 1); posix_spawn_file_actions_adddup2(&fa, p[1], 2);
+    ok = posix_spawn(&pid, sh, &fa, NULL, sv, environ) == 0; close(p[1]);
+    while (ok && read(p[0], out, sizeof out) > 0) ;
+    close(p[0]); if (ok) waitpid(pid, &st, 0);
+    check("  sh given /bin/sh: our string as it was", ok && sv[1] == sh && !strcmp(sh, "/bin/sh"));
+    { char * m = malloc(40), * q = malloc(40); ok = m && q && m != q; free(q); free(m); }
+    check("  and malloc's lists whole", ok);
+  }
 
   /* no terminal at all */
   if ((pid = fork()) == 0) {
@@ -4832,6 +4936,7 @@ int main(int argc, char ** argv)
   memfds_left();
   if (tmpfs()) between_processes();
   if (tmpfs()) perls();
+  if (tmpfs()) waits_cut();
   nameless();
   folders();
   interfaces();

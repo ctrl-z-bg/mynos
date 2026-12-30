@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <signal.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <poll.h>
@@ -61,6 +62,9 @@ static int read_all(int fd, char * buf, int max)
 /* the server end of the local check: one connection, its line back
    reversed */
 static int server_fd;
+static volatile int rung;
+static void rang(int sig) { (void)sig; rung++; }
+
 static void * server(void * unused)
 {
   struct sockaddr_in peer;
@@ -149,6 +153,35 @@ int main(int argc, char ** argv)
     check("getsockname of a client: as its server sees it", k >= 0 && me.sin_port && me.sin_port == seen.sin_port
           && me.sin_addr.s_addr == seen.sin_addr.s_addr);
     close(k); close(l); close(c);
+  }
+
+  /* a handler ends a wait (mynos-7wqy.58), or not with SA_RESTART */
+  {
+    struct sigaction h = { 0 }, old;
+    struct itimerval in = { { 0, 0 }, { 0, 200000 } };
+    struct sockaddr_in at = addr("127.0.0.1", 0);
+    socklen_t n = sizeof at;
+    int u = socket(AF_INET, SOCK_DGRAM, 0), v = socket(AF_INET, SOCK_DGRAM, 0), l = socket(AF_INET, SOCK_STREAM, 0);
+    h.sa_handler = rang;
+    sigaction(SIGALRM, &h, &old);
+    bind(u, (struct sockaddr *)&at, sizeof at); getsockname(u, (struct sockaddr *)&at, &n);
+    setitimer(ITIMER_REAL, &in, NULL);
+    r = recv(u, buf, 9, 0); e = errno;
+    check("recv of a datagram: a handler ends it, EINTR", r == -1 && e == EINTR && rung == 1);
+    at = addr("127.0.0.1", 0);
+    bind(l, (struct sockaddr *)&at, sizeof at); listen(l, 1);
+    setitimer(ITIMER_REAL, &in, NULL);
+    r = accept(l, NULL, NULL); e = errno;
+    check("  accept: the same", r == -1 && e == EINTR && rung == 2);
+    h.sa_flags = SA_RESTART; sigaction(SIGALRM, &h, NULL);
+    n = sizeof at; getsockname(u, (struct sockaddr *)&at, &n);
+    setitimer(ITIMER_REAL, &in, NULL);
+    if (fork() == 0) { usleep(500000); sendto(v, "late", 4, 0, (struct sockaddr *)&at, sizeof at); _exit(0); }
+    r = recv(u, buf, 9, 0);
+    check("  with SA_RESTART it goes on", r == 4 && !memcmp(buf, "late", 4) && rung == 3);
+    wait(NULL);
+    sigaction(SIGALRM, &old, NULL);
+    close(u); close(v); close(l);
   }
 
   /* TCP out: a line to the host, its answer until it closes */

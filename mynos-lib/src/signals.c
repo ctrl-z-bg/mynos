@@ -48,6 +48,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/signalfd.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <sys/time.h>
 #include <mynos.h>
 #include "fdhooks.h"
@@ -71,6 +73,8 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;   /* held, or a handler run */
 static uint32_t told_handled, told_ignored;
 static int started, sem = -1;
+static unsigned int children;             /* the SIGCHLD that came (waitpid) */
+static unsigned int cutting;              /* the handlers run without SA_RESTART: they end a wait */
 
 static uint32_t of_set(const sigset_t * s)
 {
@@ -96,6 +100,8 @@ static uint32_t holding(void) { return blocked | during_mask; }
 static void tell(void)
 {
   uint32_t h = (handlers | holding()) & ~SYNC, i = ignored & ~holding() & ~SYNC;
+  /* (a child's end too, handler or not: waitpid waits for it, below) */
+  if (started && !(i & BIT(SIGCHLD))) h |= BIT(SIGCHLD);
   if (h == told_handled && i == told_ignored) return;
   if (sem < 0 && h) sem = (int)__mynos_syscall(48, 0, 0, 0, 0, 0);
   told_handled = h;
@@ -260,6 +266,7 @@ static void act_in(int sig, int pid, int how, union sigval v, ucontext_t * given
     if (more && !to_thread && during_add(more, -1)) release();
   }
   pthread_mutex_lock(&lock);
+  if (!(a.sa_flags & SA_RESTART)) __atomic_fetch_add(&cutting, 1, __ATOMIC_RELEASE);
   __atomic_fetch_add(&__mynos_signals_run, 1, __ATOMIC_RELEASE);
   pthread_cond_broadcast(&changed);
   pthread_mutex_unlock(&lock);
@@ -541,6 +548,7 @@ static void arrive(int sig, int pid, int how, union sigval v, int hand)
 {
   int keep;
   pthread_mutex_lock(&lock);
+  if (sig == SIGCHLD) { children++; pthread_cond_broadcast(&changed); }
   if ((keep = (holding() & BIT(sig)) != 0)) {
     held |= BIT(sig);
     from[sig] = pid;
@@ -549,6 +557,7 @@ static void arrive(int sig, int pid, int how, union sigval v, int hand)
     pthread_cond_broadcast(&changed);
   }
   pthread_mutex_unlock(&lock);
+  if (!keep && sig == SIGCHLD && !(handlers & BIT(sig))) return;      /* (counted, no more) */
   if (!keep) { if (!hand || !offered(sig, pid, how, v)) act(sig, pid, how, v); }
   else if (__mynos_event_ops) __mynos_events_moved();   /* (a signalfd's) */
 }
@@ -579,7 +588,7 @@ static void start(void)
   pthread_mutex_lock(&lock);
   if (sem < 0) sem = (int)__mynos_syscall(48, 0, 0, 0, 0, 0);
   go = !started && sem >= 0;
-  if (go) started = 1;
+  if (go) { started = 1; tell(); }
   __mynos_signals_on = 1;
   if (!fork_told) { fork_told = 1; pthread_atfork(NULL, NULL, forked); }
   pthread_mutex_unlock(&lock);
@@ -783,6 +792,58 @@ static int wait_run(unsigned int run)
   errno = EINTR;
   return -1;
 }
+
+/* the handlers that ran without SA_RESTART: read before a wait, compared after */
+unsigned int __mynos_handlers_cut(void) { return __atomic_load_n(&cutting, __ATOMIC_ACQUIRE); }
+
+/* waitpid, and what is made of it (wait, wait4, system): the kernel's wait
+   for a child ends with a child's end only. In the main thread of a program
+   that has handlers it is this one, which a handler ends too (EINTR, or it
+   goes on with SA_RESTART), as Linux's: Perl's alarm around system waited
+   the whole time (mynos-7wqy.58). The signal thread has SIGCHLD whether it
+   is handled or not, and counts them; who waits looks again at each. Another
+   thread's wait is the kernel's: a signal to the process does not end it */
+pid_t waitpid(pid_t pid, int * st, int options)
+{
+  pthread_testcancel();
+  if (!(options & WNOHANG) && handlers && !started) start();
+  if ((options & WNOHANG) || !handlers || !started || gettid() != getpid() || (ignored & BIT(SIGCHLD)))
+    return (pid_t)syscall(SYS_wait4, (long)pid, st, (long)options, NULL);
+  for (;;) {
+    unsigned int seen, run, cut;
+    pid_t r;
+    pthread_mutex_lock(&lock);
+    seen = children;
+    run = __mynos_signals_run;
+    cut = cutting;
+    pthread_mutex_unlock(&lock);
+    if ((r = (pid_t)syscall(SYS_wait4, (long)pid, st, (long)(options | WNOHANG), NULL)) != 0) return r;
+    __mynos_wait_begin(1);
+    pthread_mutex_lock(&lock);
+    while (children == seen && __mynos_signals_run == run && !__mynos_thread_due()) {
+      if (offer.sig && waiting) {
+        pthread_mutex_unlock(&lock);
+        __mynos_wait_look();
+        pthread_mutex_lock(&lock);
+      } else pthread_cond_wait(&changed, &lock);
+    }
+    pthread_mutex_unlock(&lock);
+    __mynos_wait_end();
+    /* (counted, not the last one's flag: of two that ran, one without
+       SA_RESTART is enough) */
+    if (__mynos_handlers_cut() != cut) {
+      /* (a child that ended meanwhile comes first, as Linux's) */
+      if ((r = (pid_t)syscall(SYS_wait4, (long)pid, st, (long)(options | WNOHANG), NULL)) != 0) return r;
+      errno = EINTR;
+      return -1;
+    }
+  }
+}
+
+/* whether a signal's handler may run here, in this thread, while it waits
+   (the main one, of a program that has any): for the waits of others'
+   (socket.c) */
+int __mynos_handlers_here(void) { return handlers && gettid() == getpid(); }
 
 int pause(void)
 {
