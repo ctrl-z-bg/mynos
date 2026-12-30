@@ -139,6 +139,9 @@ zc_glyph:
 
 ;@@ zc_draw
 ;@deps zc_vars zc_tms
+;@if CELLFIG
+;@deps zf_vars zf_tvars zf_dirty
+;@endif
 ; A = a character or a tile, B = its attribute, HL = its cell (zc_cell's):
 ; drawn from the glyph pages (not remembered): its 8 patterns' bytes (43 T
 ; a byte: the TMS9918's 29 kept), its colours 8 times. HL kept
@@ -155,6 +158,38 @@ zc_draw:
     ld b,(hl)
     pop hl
     ld d,ZX_GL >> 8
+;@if CELLFIG
+    ; (the large sprites' backdrop on, backdrop tiles: the glyph drawn in
+    ; it, its cell marked for the next flush, figmsx.asm; its colour as ever)
+    ld a,(zf_on)
+    or a
+    jr z,.vram
+    push hl
+    push de
+    ld d,h                  ; (zf_dirty: D the row, E the column)
+    ld a,l
+    rrca
+    rrca
+    rrca
+    and 31
+    ld e,a
+    call zf_dirty
+    pop de
+    ld a,h
+    add a,zf_bg >> 8
+    ld h,a
+    ld c,8
+.bg:
+    ld a,(de)
+    ld (hl),a
+    inc l
+    inc d
+    dec c
+    jr nz,.bg
+    pop hl
+    jr .col
+.vram:
+;@endif
     ld a,l
     out (VDP_CTRL),a
     ld a,h
@@ -166,6 +201,7 @@ zc_draw:
     inc d
     dec c
     jr nz,.p
+.col:
     ld a,l
     out (VDP_CTRL),a
     ld a,h
@@ -235,12 +271,19 @@ zc_num:
 
 ;@@ zc_clear
 ;@deps zc_vars zc_home zc_tms rt_vram_wr rt_wrvdp rt_screen
+;@if CELLFIG
+;@deps zf_tvars
+;@endif
 ; cls: screen 2 (set if another is shown: the BIOS's names), the patterns
 ; 0, every colour rv_attr's (and so the maps: spaces in it); the cursor
 ; home. The display off while the VRAM
 ; is filled (the TMS9918 then takes a byte at any pace: 14 T a byte, not
 ; 29), on again after if it was
 zc_clear:
+;@if CELLFIG
+    xor a                   ; (the large sprites' backdrop no more the screen)
+    ld (zf_on),a
+;@endif
     ld a,(SCRMOD)
     cp 2
     jr z,.s2
@@ -913,4 +956,188 @@ zc_or8:
 zt_map:
     ld (rv_bank),a
     ld (0x77FF),a
+    ret
+
+;@@ zc_backdrop
+;@deps zf_vars zf_tvars zf_clean zf_show rt_vram_rd
+; backdrop tiles with the cells (game … cells and large sprites: Knossos's
+; duel): the screen already a bitmap, its patterns copied into the large
+; sprites' backdrop (zf_bg: 6144 bytes read, 29 T each), the text from now
+; on drawn there (zc_draw); again: the copy shown whole, no figure on it
+; (figmsx.asm's zf_tiles, the screen of tiles its own)
+zc_backdrop:
+    ld a,(zf_on)
+    or a
+    jr nz,.again
+    inc a
+    ld (zf_on),a
+    ld hl,0
+    ld de,zf_bg
+.p:
+    di
+    call rt_vram_rd
+    ld b,0
+.r:
+    in a,(VDP_DATA)         ; (37 T a byte)
+    ld (de),a
+    inc de
+    djnz .r
+    ei
+    inc h
+    ld a,h
+    cp 24
+    jr c,.p
+.again:
+    call zf_clean
+    jp zf_show
+
+
+;@@ zt_color
+;@deps zc_color
+; A = ink, B = paper (colours of the game): the Spectrum's routine's name,
+; for a game's assembly (Knossos's): zc_color's
+zt_color:
+    jp zc_color
+
+;@@ zc_fig_get
+;@deps zf_vars zt_bank_vars
+; A = a large sprite's frame (figmsx.asm's: zf_frames, 8 bytes each): its
+; columns copied out of its bank into zi_buf (the isometric world's
+; buffer, free off its screen: Knossos's chamber card draws the
+; Minotaur's shade from it, as the Spectrum's shade_copy): db its columns,
+; its first line; then each column: db its first line with ink, how many;
+; those bytes. HL = zi_buf. Maps the frame's bank in page 2 (gen.ml keeps
+; this in page 1), the one there before put back
+zc_fig_get:
+    ld l,a                  ; its entry: zf_frames + 8 A
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld de,zf_frames
+    add hl,de
+    ld a,(rv_bank)
+    push af
+    ld a,(hl)               ; its bank
+    inc hl
+    ld e,(hl)               ; its header
+    inc hl
+    ld d,(hl)
+    inc hl
+    ld b,(hl)               ; its columns
+    inc hl
+    inc hl
+    inc hl
+    ld c,(hl)               ; its first line
+    ld (rv_bank),a
+    ld (0x77FF),a
+    ex de,hl                ; HL: the header (a column's db first, count; dw its bytes)
+    ld de,zi_buf
+    ld a,b
+    ld (de),a
+    inc de
+    ld a,c
+    ld (de),a
+    inc de
+.c: ld a,(hl)               ; its first line with ink
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(hl)               ; how many
+    ld (de),a
+    inc hl
+    inc de
+    ld c,(hl)               ; its bytes
+    inc hl
+    push hl
+    ld h,(hl)
+    ld l,c
+    ld c,a
+    or a
+    jr z,.n
+    push bc
+    ld b,0
+    ldir
+    pop bc
+.n: pop hl
+    inc hl
+    djnz .c
+    pop af
+    ld (rv_bank),a
+    ld (0x77FF),a
+    ld hl,zi_buf
+    ret
+
+;@@ zc_orbyte
+; A = a byte, D = a pixel line (0-191), E = a byte column (0-31): ORed
+; into screen 2's bitmap there (read, then written: the cells' screen);
+; the interrupts as they were. BC, DE, HL kept
+zc_orbyte:
+    push bc
+    push hl
+    ld c,a
+    ld a,d                  ; D / 8 * 256 + E * 8 + D % 8
+    and 7
+    ld l,a
+    ld a,e
+    add a,a
+    add a,a
+    add a,a
+    or l
+    ld l,a
+    ld a,d
+    rrca
+    rrca
+    rrca
+    and 31
+    ld h,a
+    ld a,i                  ; (read again if off: an NMOS Z80's, msxcell's others)
+    jp pe,.on
+    ld a,i
+.on:
+    push af
+    di
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    out (VDP_CTRL),a
+    ex (sp),hl              ; (the read's 29 T)
+    ex (sp),hl
+    in a,(VDP_DATA)
+    or c
+    ld c,a
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    or 0x40
+    out (VDP_CTRL),a
+    ld a,c
+    out (VDP_DATA),a
+    pop af
+    pop hl
+    pop bc
+    ret po
+    ei
+    ret
+
+;@@ zc_lines
+;@deps zc_vars zc_puts
+; lines of text from a table, HL: each its column, its row, its words and a
+; 0; a 255 after the last (Knossos's txt_lines, the cells'). In page 1
+; (gen.ml) and called straight from a bank, no trampoline: the table in
+; its caller's bank read there. DI meanwhile, EI after
+zc_lines:
+    di
+.l: ld a,(hl)
+    inc hl
+    ld (rv_txtx),a
+    ld a,(hl)
+    inc hl
+    ld (rv_txty),a
+    call zc_puts
+    inc hl
+    ld a,(hl)
+    inc a
+    jr nz,.l
+    ei
     ret

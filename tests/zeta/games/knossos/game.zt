@@ -3087,7 +3087,7 @@ proc land(k: u8) bank 4:
 # lines of text from a table (hl): each its column, its row, its words
 # and a 0; a 255 after the last (the compiler's text: 19 bytes a line,
 # here 2). The chamber's card, its words the owner's, each line centred
-proc chamber_lines():
+when zx: proc chamber_lines():
     asm:
         ld hl,chamber_t
         txt_lines:

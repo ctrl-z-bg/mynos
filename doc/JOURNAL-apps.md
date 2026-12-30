@@ -4994,3 +4994,29 @@ user may have left a link. Tried with two users, each writing a file on their C:
   both trials the same bytes; the Escape Trial's scenarios ok on both machines.
 - **Not yet:** the Spectrum's figures from Fuse itself (here our emulator's and the
   duel's 5 %).
+
+## 2026-12-30 — Knossos, the whole game, on the MSX1 (mynos-4zav.77)
+
+- **Question** (the owner's): on with Knossos's own assembly, the whole game.
+- **Made:** `knossos.zt` for zx128, msx1 megarom 256 cells. The RAM (13.3 KB of
+  10.2): the labyrinth's compositor's buffers in the duel's backdrop (never on the
+  screen together), zx_amap kept but not zx_map (no game's assembly reads it on the
+  MSX), two read-only tables marked `;@rom`. The home (1.5 KB over): `bank 0`'s
+  code in the MegaROM's last bank, its tables in the home. The duel with the cells:
+  `backdrop tiles` copies the bitmap into the figures' backdrop, the text drawn
+  there meanwhile, their glyphs from the cells' pages (zf_draw); the chamber card's
+  shade from the figure's columns (zc_fig_get, zc_orbyte); the menu's keys none on
+  the MSX, its lines "CURSOR KEYS AND SPACE, OR A JOYSTICK IN PORT 1" instead (the
+  owner's: its cursor keys and joystick read alike, nothing to choose).
+- **Bugs found, all of one kind** (the Spectrum's code in RAM, the MSX's in ROM,
+  a ROM write between 0x6000 and 0x7FFF the mapper's): txt_lines, home code given
+  its caller's table, read it with the home mapped (the title's red stripes: a text
+  run off the screen into the VDP's registers); paint_sign painted a sign's face in
+  the ROM (the bank under the running code switched: the Chamber with no key);
+  THESEUS FALLS's digit (a global label: moved too now); a call into data bank 3.
+  run_rom's WATCH (a byte's writer, the last PCs and their bank) found the second.
+- **Checked:** the title, Daedalus, the courtyard, the labyrinth on the MSX1;
+  Knossos's scenarios 93 of 93 on the 128K, 88 of 88 on the MSX (5 the Spectrum's
+  joysticks; 4 with keys and pokes of their own: the labyrinth made 13 % slower
+  there, a step's input read as it begins); the 128K's builds the same bytes.
+- **Not yet:** the duel inside the game run; a long play in openMSX; FLASH.

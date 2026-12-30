@@ -86,7 +86,9 @@ let () =
             | Some n, _ -> n
             | None, Some i -> sym (String.sub a 0 i) + int_of_string (String.sub a (i + 1) (String.length a - i - 1))
             | None, None -> sym a in
-          Some (int_of_string f, addr, int_of_string v)
+          (* (the byte a number, or a symbol's value: a scene's, zt_scene_NAME, as run_zx's) *)
+          let v = match int_of_string_opt v with Some n -> n | None -> sym v in
+          Some (int_of_string f, addr, v)
         | _ -> None) (String.split_on_char ' ' p)
     | None -> [] in
   (* PEEKS="SYMBOL[+N][&MASK] …" (run_zx's): those bytes each time they
@@ -156,7 +158,26 @@ let () =
     List.iter (fun (at, a, v) -> if at + offset = f then Msx.poke m Emu_proto.Cpu a v) pokes;
     (* HITS=FILE.sym:l1,l2,…: the frames where those labels run (two ROMs'
        timings compared, a step at a time) *)
-    (match Sys.getenv_opt "HITS" with
+    (* WATCH=ADDR[:FROM] (hex): each change of that byte, "watch: V at FRAME pc
+       PC", from frame FROM (a stray write found) *)
+    (match Option.map (String.split_on_char ':') (Sys.getenv_opt "WATCH") with
+     | Some (a :: rest) when a <> "" && f >= (match rest with fr :: _ -> int_of_string fr | [] -> 0) ->
+       let addr = int_of_string ("0x" ^ a) in
+       let last = ref (Msx.peek m Emu_proto.Cpu addr) and prev = ref 0 in
+       (* (WATCHBANK=ADDR: the bank byte shown with the last 48 PCs before it) *)
+       let bk = Option.map (fun b -> int_of_string ("0x" ^ b)) (Sys.getenv_opt "WATCHBANK") in
+       let ring = Array.make 48 (0, 0) and ri = ref 0 in
+       ignore (Msx.run_checked m ~check:(fun pc ->
+           let v = Msx.peek m Emu_proto.Cpu addr in
+           if v <> !last then begin
+             Printf.printf "watch: %d at %d pc %04X\n" v f !prev; last := v;
+             if bk <> None then
+               for k = 0 to 47 do let (p, b) = ring.((!ri + k) mod 48) in Printf.printf "  %04X b%d\n" p b done
+           end;
+           ring.(!ri) <- (pc, (match bk with Some b -> Msx.peek m Emu_proto.Cpu b | None -> 0)); ri := (!ri + 1) mod 48;
+           prev := pc; false))
+     | _ ->
+    match Sys.getenv_opt "HITS" with
      | Some h when h <> "" ->
        let f_sym, ls = match String.split_on_char ':' h with [ a; b ] -> a, String.split_on_char ',' b | _ -> failwith "HITS=FILE:labels" in
        let syms = In_channel.with_open_bin f_sym In_channel.input_lines |> List.filter_map (fun l ->

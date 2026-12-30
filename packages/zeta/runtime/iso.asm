@@ -180,6 +180,9 @@ zi_block:
 ;@if ZCELLS
 ;@deps zc_tms zc_vars
 ;@endif
+;@if CELLFIG
+;@deps zf_tvars
+;@endif
 ;@endif
 ;@if ZIRBUF
 ;@deps zi_rvars
@@ -285,6 +288,10 @@ zi_draw:
     call CHGCLR
     ei
 .scr:
+;@if CELLFIG
+    xor a                   ; (the large sprites' backdrop no more the screen)
+    ld (zf_on),a
+;@endif
 ;@if ZCELLS
 ;@if ZIDARK
     ld a,(zi_attr)          ; (cells: the room's attribute in zx_amap, the

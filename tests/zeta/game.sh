@@ -76,8 +76,11 @@ scenario() {   # K: the scenario's lines into part$K.txt
     late() { echo "$1" | awk -v a="${later% *}" -v b="${later#* }" '{ for (i = 1; i <= NF; i++) if (match($i, /^[0-9]+/))
       $i = int(a + b * substr($i, 1, RLENGTH) / 100 + 0.5) substr($i, RLENGTH + 1); print }'; }
     frames=$(late "$frames"); keys=$(late "$keys"); pokes=$(late "$pokes"); input=$(late "$input")
-    # ("# msx input: …": its keys at the MSX's own frames, where they matter)
+    # ("# msx input: …", "# msx poke: …", "# msx frames: N": its keys, its
+    # pokes, its length in the MSX's own frames, where they matter)
     mi=$(sed -n "s/^# msx input: //p" $h | tr "\n" " "); [ -z "$mi" ] || input=$mi
+    mp=$(sed -n "s/^# msx poke: //p" $h | tr "\n" " "); [ -z "$mp" ] || pokes=$mp
+    mf=$(sed -n "s/^# msx frames: //p" $h); [ -z "$mf" ] || frames=$mf
   fi
   kempston=$(sed -n "s/^# kempston: //p" $h | tr "\n" " ")
   # "# expect sound: yes": the run counts the frames that sound

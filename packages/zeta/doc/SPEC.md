@@ -647,6 +647,20 @@ game "Castle" for msx1 megarom 128
   uncompressed in a MegaROM's bank (no room in the RAM to decompress a
   screen), `dark N`, `tint T` as the Spectrum's; `data N` (the 128K's
   data banks) puts tables in the home. The Spectrum's build ignores it.
+- **A whole Spectrum game with `cells` on a MegaROM** (2026-12-30,
+  Knossos): a procedure's or a scene's `bank 0` (the 128K's code bank of
+  the home's second half) is the MegaROM's last bank, a table's `bank 0`
+  the home (read from every bank); `NAME@N` (the 128K's data bank N
+  mapped) a call as any, data N's tables in the home; zc_lines (a table
+  of lines of text, Knossos's txt_lines) in page 1 and called straight
+  from a bank, its table in its caller's bank, as are the names a game's
+  assembly gives it (`NAME equ zc_lines`); the painted blocks `face_at`
+  reaches (its constants, else all) in RAM, the game paints them; with
+  large sprites, `backdrop tiles` copies the bitmap into their backdrop
+  (zc_backdrop), the text drawn there while it is the screen, `cls` and a
+  room drawn ending it, and an isometric world's compositor's buffers
+  (zi_buf, zi_cbuf) in their backdrop (zf_area), never on the screen
+  together.
 - **An assembly block's data in RAM on the MSX** (2026-12-30): the MSX's
   code is in ROM, so a block's data the code writes (`.x: db 0` with `ld
   (.x),a`, or its address taken where the block writes through a
@@ -654,8 +668,12 @@ game "Castle" for msx1 megarom 128
   and an instruction whose operand the block writes (`.x: sub 99` with
   `ld (.x+1),a`: `ld r,n` and the operations on A with n) reads it from
   RAM instead, its registers and flags as they were (gen.ml's
-  asm_data_to_ram, asm_smc_to_ram). The Spectrum's code is in RAM: its
-  bytes as they were.
+  asm_data_to_ram, asm_smc_to_ram); a `db` line's strings too, labelled
+  runs one after another moved together (a text read on from its first);
+  a block's own global label moves only when stored to (`ld (NAME),…`),
+  keeping its name; a label marked `;@rom` on its line stays in the ROM
+  (read only, the RAM short). The Spectrum's code is in RAM: its bytes as
+  they were.
 - **A loading screen** (the Spectrum's): `game "Knossos" for zx128 loading
   "f.png"`, a picture 256 pixels wide and 8 to 192 high (a multiple of 8),
   in the Spectrum's colours (0xD7, or 0xFF for BRIGHT, a component), two

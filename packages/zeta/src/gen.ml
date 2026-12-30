@@ -920,7 +920,8 @@ let asm_data_to_ram suffix lines =
   while !i < n do
     let c = code lines.(!i) in
     let l = String.length c in
-    if l > 2 && c.[0] = '.' && c.[l - 1] = ':' && not (String.contains c ' ') then begin
+    let is_lab_start ch = ch = '.' || ch = '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') in
+    if l > 2 && is_lab_start c.[0] && c.[l - 1] = ':' && not (String.contains c ' ') then begin
       let lab = String.sub c 0 (l - 1) in
       let j = ref (!i + 1) and bytes = ref [] and ok = ref true in
       while !ok && !j < n && (match data_bytes lines.(!j) with Some b -> bytes := !bytes @ b; true | None -> false) do incr j done;
@@ -932,9 +933,10 @@ let asm_data_to_ram suffix lines =
   let has sub = let ls = String.length sub and la = String.length all in
     let rec go k = k + ls <= la && (String.sub all k ls = sub || go (k + 1)) in go 0 in
   let ptr_writes = List.exists has [ "ld (hl),"; "ld (de),"; "ld (bc),"; "ld (ix"; "ld (iy"; "inc (hl)"; "dec (hl)"; "ldir"; "lddr"; "ldi"; "ldd"; "rld"; "rrd"; "set "; "res " ] in
+  (* (a global label: written only by a store to it, the RAM short) *)
   let written lab =
     has ("ld (" ^ lab ^ ")") || has ("ld (" ^ lab ^ "+") || has ("ld (" ^ lab ^ " +")
-    || (ptr_writes && List.exists (fun r -> has (Printf.sprintf "ld %s,%s" r lab)) [ "hl"; "de"; "bc"; "ix"; "iy" ]) in
+    || (lab.[0] = '.' && ptr_writes && List.exists (fun r -> has (Printf.sprintf "ld %s,%s" r lab)) [ "hl"; "de"; "bc"; "ix"; "iy" ]) in
   (* (runs one after another, nothing between: moved together, in their
      order, if one of them is written: a text read on from its first) *)
   let runs = List.rev !runs in
@@ -942,11 +944,17 @@ let asm_data_to_ram suffix lines =
       match acc with
       | ((_, _, b, _) :: _ as g) :: rest when b = a -> (r :: g) :: rest
       | _ -> [ r ] :: acc) [] runs |> List.rev_map List.rev in
+  (* (a label marked ";@rom" on its line: read only, kept in the ROM) *)
+  let rom_marked i = let ln = lines.(i) in
+    let n = String.length ln in
+    let rec has k = k + 4 <= n && (String.sub ln k 4 = "@rom" || has (k + 1)) in has 0 in
+  let groups = List.filter (fun g -> not (List.exists (fun (_, a, _, _) -> rom_marked a) g)) groups in
   let moved = List.concat (List.filter (List.exists (fun (lab, _, _, _) -> written lab)) groups) in
   if moved = [] then Array.to_list lines
   else begin
+    (* (a block's own global label keeps its name, in RAM) *)
     let rename = List.map (fun (lab, _, _, bytes) ->
-        let g = Printf.sprintf "za%s_%s" suffix (String.sub lab 1 (String.length lab - 1)) in
+        let g = if lab.[0] = '.' then Printf.sprintf "za%s_%s" suffix (String.sub lab 1 (String.length lab - 1)) else lab in
         asm_ram := (g, bytes) :: !asm_ram; lab, g) moved in
     let drop k = List.exists (fun (_, a, b, _) -> k >= a && k < b) moved in
     let is_id c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' in
@@ -1025,6 +1033,8 @@ let asm_text (p : proc) text =
       let first = match String.index_opt first ';' with Some i -> String.sub first 0 i | None -> first in
       if t = "" || t.[0] = ';' then t
       else if String.length first > 1 && first.[String.length first - 1] = ':' then t
+      (* (NAME equ X: a definition, at column 0 as a label) *)
+      else if (match List.filter (( <> ) "") (String.split_on_char ' ' t) with _ :: "equ" :: _ -> true | _ -> false) then t
       else "    " ^ t)
   |> String.concat "\n"
 
@@ -1044,7 +1054,7 @@ let cells_names text =
         let w' = if String.starts_with ~prefix:"rt_txt_" w then t5r w else w in
         if w' <> w then use w';
         (* (msxcell.asm's routines a game's assembly calls: linked) *)
-        if (String.starts_with ~prefix:"zc_" w' && not (String.ends_with ~suffix:"_buf" w')) || w' = "zx_ula_attr" || w' = "zt_border" || w' = "zt_map" then use w';
+        if (String.starts_with ~prefix:"zc_" w' && not (String.ends_with ~suffix:"_buf" w')) || w' = "zx_ula_attr" || w' = "zt_border" || w' = "zt_map" || w' = "zt_color" || w' = "zf_draw" || w' = "zf_dirty" then use w';
         Buffer.add_string b w'; i := !j
       end else (Buffer.add_char b text.[!i]; incr i)
     done;
@@ -1938,6 +1948,9 @@ let build (g : game) =
          (* game … cells: msxcell.asm's (the isometric rooms' colours
             through its table) *)
          @ (if g.cells then [ "ZCELLS" ] else [])
+         (* (and large sprites: the cells drawn in their backdrop while it
+            is the screen, msxcell.asm) *)
+         @ (if g.cells && g.fig_rom <> "" then [ "CELLFIG" ] else [])
          @ (if List.exists (fun l -> String.starts_with ~prefix:"ZF_CLIP equ" l) (String.split_on_char '\n' g.fig_rom) then [ "ZFCLIP" ] else [])
          @ (if !Check.figs <> [] && !Check.fig_tiles then [ "FIGTEXT" ] else [])
          @ (if g.scc then [ "SCC" ] else [])
@@ -1979,6 +1992,12 @@ let build (g : game) =
        | [] -> "    ret\n" in
      Hashtbl.replace lib "zt_splits" { rname = "zt_splits"; text = "zt_splits:\n" ^ body l; deps = l; ram = []; provides = [] });
   let routines = resolve lib (Hashtbl.fold (fun k () acc -> k :: acc) used []) in
+  (* the MSX with large sprites and an isometric world (Knossos's duel and
+     labyrinth, never on the screen together, mynos-4zav.77): the world's
+     compositor's buffers in the figures' backdrop (zf_area, 6655 bytes:
+     zi_buf, then zi_cbuf), each the other's scratch; 2352 bytes kept *)
+  let has_ram n = List.exists (fun r -> List.exists (fun (m, _, _) -> m = n) r.ram) routines in
+  let overlay = not (zx ()) && has_ram "zf_area" && has_ram "zi_buf" in
   (* the RAM: values first (copied from the ROM at boot), zeros after *)
   let init_items = ref [] and zero_items = ref [] in
   let add_init label sz bytes = init_items := (label, sz, bytes) :: !init_items in
@@ -1989,16 +2008,21 @@ let build (g : game) =
   List.iter (fun s ->
       match s.init, s.sty with
       | _ when Hashtbl.mem columns s.label -> ()
+      | _ when overlay && s.label = "zi_cbuf" -> ()
       | Some (VList l), Arr (et, _) -> add_init s.label (size s.sty) (List.concat_map (raw_bytes et) l)
       | Some v, t -> add_init s.label (size t) (raw_bytes t v)
       | None, t -> add_zero s.label (size t)) g.globals;
   List.iter (fun (l, bytes) -> add_init l (List.length bytes) bytes) (List.rev !asm_ram);
+  (* (ZT_ASMRAM=1: what the assembly's moved to RAM, the MSX's) *)
+  if Sys.getenv_opt "ZT_ASMRAM" <> None then
+    List.iter (fun (l, bytes) -> Printf.eprintf "asm ram: %s %d\n" l (List.length bytes)) (List.rev !asm_ram);
   if hook then add_zero "sys_frame" 2;
   if !Lib.tick > 1 || g.masked then add_zero "zt_tick0" 2;
   if !custom_input then (add_zero "zt_in_cur" (Controls.bytes ()); add_zero "zt_in_prev" (Controls.bytes ()));
   let rt_ram = Hashtbl.create 16 in
   List.iter (fun r -> List.iter (fun (n, sz, init) ->
-      if not (Hashtbl.mem rt_ram n) then begin
+      if overlay && n = "zi_buf" then ()
+      else if not (Hashtbl.mem rt_ram n) then begin
         Hashtbl.add rt_ram n ();
         match init with
         | Some v ->
@@ -2008,6 +2032,7 @@ let build (g : game) =
         | None -> add_zero n sz
       end) r.ram) routines;
   let equs = Buffer.create 1024 in
+  if overlay then Printf.bprintf equs "zi_buf equ zf_area\nzi_cbuf equ zf_area + ZI_BUF\n";
   Hashtbl.iter (fun l a -> Printf.bprintf equs "%s equ 0x%04X\n" l a) columns;
   List.iter (fun (l, v) -> Printf.bprintf equs "%s equ %d\n" l v) g.equates;
   (* each scene's number in zt_scene, named (no bytes: a test reads the
@@ -2200,7 +2225,7 @@ let build (g : game) =
                                       (* the large sprites' (figmsx.asm) *)
                                       @ (if g.fig_banks <> [] then [ "zf_flush" ] else [])
                                       (* game … cells: a picture drawn from its bank (msxcell.asm) *)
-                                      @ (if g.cells then [ "zc_pic" ] else [])
+                                      @ (if g.cells then [ "zc_pic"; "zc_lines" ] @ (if g.fig_rom <> "" then [ "zc_fig_get" ] else []) else [])
                                       (* an isometric world's pictures in banks: what maps them (isomsx.asm, iso.asm) *)
                                       @ (if List.mem_assoc "ZI_BANKED" g.equates then [ "zi_robjs" ] @ (if List.mem_assoc "ZI_COMP" g.equates then [ "zi_comp" ] else []) else [])
                                       @ (if List.mem_assoc "ZI_BLKB" g.equates then [ "zi_blk" ] else [])
@@ -2276,6 +2301,20 @@ let build (g : game) =
                       @ (if g.sbank > 0 then [ "zh_rowproc", g.sbank ] else [])
                       @ (if g.sbank_b > 0 then [ "zhb_rowproc", g.sbank_b ] else []) in
   let tramps = Hashtbl.create 16 in
+  (* the MSX's cells: zc_lines (page 1) called straight from a bank, no
+     trampoline (its table in its caller's bank), and the names a game's
+     assembly gives it ("txt_lines equ zc_lines", Knossos's) *)
+  let msx_direct =
+    if zx () || not g.cells then []
+    else begin
+      let names = ref [ "zc_lines" ] in
+      let scan text = List.iter (fun l ->
+          match List.filter (( <> ) "") (String.split_on_char ' ' (String.trim l)) with
+          | [ n; "equ"; "zc_lines" ] -> names := n :: !names
+          | _ -> ()) (String.split_on_char '\n' text) in
+      scan code; Hashtbl.iter (fun _ b -> scan (Buffer.contents b)) bank_code;
+      !names
+    end in
   let rewrite own text =
     if not code_banks then begin
       if List.exists (fun l ->
@@ -2299,7 +2338,14 @@ let build (g : game) =
             let cc, target = match String.index_opt rest ',' with
               | Some i -> String.sub rest 0 (i + 1), String.sub rest (i + 1) (String.length rest - i - 1)
               | None -> "", rest in
-            if target = "" || target.[0] = '.' || target.[0] = '(' || target.[0] = '$' || List.mem target direct then line
+            (* (the MSX's cells: data N's tables in the home, NAME@N a call
+               as any, mynos-4zav.77) *)
+            let line, target =
+              if !cells && String.contains target '@' then
+                let t = String.sub target 0 (String.index target '@') in
+                Printf.sprintf "    %s %s%s%s" op cc t comment, t
+              else line, target in
+            if target = "" || target.[0] = '.' || target.[0] = '(' || target.[0] = '$' || List.mem target direct || List.mem target msx_direct then line
             else if String.contains target '@' then begin
               (* NAME@N (tiles … data N): NAME with data bank N mapped *)
               let i = String.index target '@' in

@@ -6042,6 +6042,9 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-29** — The MSX's isometric compositor (`runtime/isomsx.asm`, branch `iso-msx`, mynos-3rsx.54):
   isoroom's step 52,000 T for 172,000 (14.5 ms, within a frame), a room 0.33 s for 0.73, the same pixels
   (`isopix.zt`, new); 390 bytes of ROM, 19 of RAM. The Spectrum's engine as it was.
+- **2026-12-30** — Knossos, the whole game, on the MSX1 (branch `knossos-msx`, mynos-4zav.77): a 256 KB
+  MegaROM, the labyrinth's buffers in the duel's backdrop, bank 0's code in its last bank; four ROM-write bugs
+  found (run_rom's WATCH); its scenarios 93 of 93 on the 128K, 88 of 88 on the MSX; the 128K's builds the same bytes.
 - **2026-12-30** — The Escape Trial on the MSX1 (branch `knossos-msx`, mynos-4zav.77): `game … cells`, the
   Spectrum's cells on screen 2 (runtime/msxcell.asm); an asm block's written data and operands in RAM on the MSX
   (gen.ml); knossos/msx.zt's seven procedures; the 128K's builds the same bytes; Zeta's suite 619 ok.

@@ -743,8 +743,31 @@ zf_black:
 ;@@ zf_draw
 ;@deps zf_vars rt_vram_rd
 ; glyph A into the RAM's copy, HL its first line (column by column of a
-; row, 8 lines a cell; it may begin at any line). DI. A, B, HL lost
+; row, 8 lines a cell; it may begin at any line). DI. A, B, HL lost.
+; With the cells (game … cells, msxcell.asm: Knossos's duel) the glyph
+; from their glyph pages (ZX_GL), the tiles loaded there
 zf_draw:
+;@if CELLFIG
+    push de
+    ld e,a
+    ld d,ZX_GL >> 8
+    ld b,8
+.g: ld a,(de)
+    ld (hl),a
+    inc d
+    inc l
+    ld a,l
+    and 7
+    jr nz,.gn
+    ld a,l
+    sub 8
+    ld l,a
+    inc h
+.gn:
+    djnz .g
+    pop de
+    ret
+;@endif
     push hl
     ld l,a
     ld h,7

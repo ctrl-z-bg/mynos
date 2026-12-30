@@ -764,6 +764,7 @@ let images : (string * image_info) list ref = ref []
    TMS9918's as written; a game for the Spectrum first, whose own assembly
    reads them (Knossos) *)
 let msx_cells = ref false
+let msx_bank0 () = !megarom / 16 - 1
 
 (* large sprites on the Spectrum (sprite S = … figure (w, h), SPEC B2,
    zxfig.asm, mynos-4zav.9): a sheet's frames in fig_frames, from its first;
@@ -1093,6 +1094,27 @@ let iso_oy i = (if i.i_top >= 0 then i.i_top else (192 - (8 * (i.i_x + i.i_y) + 
    one; zi_robjs maps its bank as it draws it (mynos-4zav.3). The table
    stays in the home: its eighth byte the picture's bank, 255 the home *)
 let iso_banks : (int * Buffer.t) list ref = ref []
+(* the painted blocks face_at reaches (their block numbers; None: all): on
+   the MSX their faces in RAM, the game paints them (Knossos's signs) *)
+let iso_face_ram : int list option ref = ref (Some [])
+(* a painted block's face index k the same bytes as an earlier one's: that one *)
+let iso_face_canon (i : iso_info) k =
+  let (_, _, d) = List.nth i.i_faces k in
+  match List.find_index (fun (_, _, d') -> d' = d) i.i_faces with Some j -> j | None -> k
+(* face k (its canonical one) in RAM on the MSX *)
+let iso_face_in_ram (i : iso_info) k =
+  not (String.starts_with ~prefix:"zx" !build_target)
+  && (let c = iso_face_canon i k and nb = List.length i.i_blocks in
+      match !iso_face_ram with
+      | None -> true
+      | Some l -> List.exists (fun b -> b > nb && iso_face_canon i (b - nb - 1) = c) l)
+let iso_face_globals () =
+  List.concat_map (fun (_, i) ->
+      List.concat (List.mapi (fun k (_, _, d) ->
+          if iso_face_canon i k = k && iso_face_in_ram i k then
+            [ { sname = Printf.sprintf "zi_face_%d" k; label = Printf.sprintf "zi_face_%d" k; sty = Arr (U8, String.length d); owner = "";
+                init = Some (VList (List.init (String.length d) (fun n -> VInt (Char.code d.[n])))); rom = [] } ]
+          else []) i.i_faces)) !iso_worlds
 (* zi_comp's buffer (a figure in two parts composed): the largest whole;
    flip: 2 more, a pair of nothing after a figure drawn from its second
    pair. On the Spectrum after the pictures, on the MSX in RAM (iso_cbuf) *)
@@ -1203,6 +1225,7 @@ let iso_rom (_, i) =
     List.iteri (fun k (_, _, d) ->
         match List.find_index (fun (_, _, d') -> d' = d) i.i_faces with
         | Some j when j < k -> Buffer.add_string b (Printf.sprintf "zi_face_%d equ zi_face_%d\n" k j)
+        | _ when iso_face_in_ram i k -> ()          (* (the MSX: in RAM, iso_face_globals) *)
         | _ -> Buffer.add_string b (Printf.sprintf "zi_face_%d:\n" k); bytes d) i.i_faces
   end;
   (* each block's flags: bit 0 flat, bits 1 to 3 its inset *)
@@ -2212,7 +2235,17 @@ and iso_call sc line w m args =
   (* face_at(b): where painted block b's face is (24 bytes: line k / 2's
      two, the leftmost pixel the top bit), drawn so the next time its
      block is: a face the game paints (a sign drawn from its state) *)
-  | "face_at", [ bk ] -> mk (Rt ("zi_faceat", [ "a", u8 bk ])) U16
+  | "face_at", [ bk ] ->
+    (* (the MSX: the faces face_at reaches written by the game, so in RAM:
+       its constants, a choice of two; else all, mynos-4zav.77) *)
+    if not (String.starts_with ~prefix:"zx" !build_target) then begin
+      let rec consts (e : Syntax.expr) = match e.e with
+        | Syntax.Cond (_, a, b) -> (match consts a, consts b with Some x, Some y -> Some (x @ y) | _ -> None)
+        | _ -> (match eval [] e with VInt n -> Some [ n ] | _ -> None | exception _ -> None) in
+      iso_face_ram := (match !iso_face_ram, consts bk with
+          | Some l, Some c -> Some (l @ c) | _ -> None)
+    end;
+    mk (Rt ("zi_faceat", [ "a", u8 bk ])) U16
   (* blocked(k): the solid square the last free found in the way (a block's
      cell, or less if it is inset): x from, x to, y from, y to (k 0 to 3) *)
   | "blocked", [ k ] -> mk (Rt ("zi_hitat", [ "a", u8 k ])) U8
@@ -3449,7 +3482,7 @@ and stmt sc (st : Syntax.stmt) : st list =
      | [ ("tiles", None) ] -> fig_tiles := true
      | _ -> err line "backdrop, or backdrop tiles");
     if !fig_copy && !fig_tiles then err line "backdrop and backdrop tiles in one game: one or the other";
-    [ SExpr (mk (Rt ((if !fig_tiles && not (String.starts_with ~prefix:"zx" !build_target) then "zf_tiles" else "zf_backdrop"), [])) Void) ]
+    [ SExpr (mk (Rt ((if !fig_tiles && not (String.starts_with ~prefix:"zx" !build_target) then (if !msx_cells then "zc_backdrop" else "zf_tiles") else "zf_backdrop"), [])) Void) ]
   | Cmd ("sound", [ { e = Field ({ e = Name b; _ }, m); at } ], opts) when List.mem (b ^ "." ^ m) !sfxs ->
     stmt sc { st with s = Cmd ("sound", [ { e = Name (b ^ "." ^ m); at } ], opts) }
   | Cmd ("sound", [ { e = Name n; _ } ], opts) when List.mem n !afxs ->
@@ -4803,6 +4836,13 @@ let hw_split (s : scroller) =
 let zx_bank0 = 8
 let phys_bank b = if b = zx_bank0 then 0 else b    (* (the 128K's only: an MSX MegaROM has a bank 8) *)
 let bank_in line b = if b = 0 && !build_target = "zx128" then (ignore line; zx_bank0) else b
+(* a procedure's, an actor's or a scene's bank: 0, the 128K's code bank of
+   the home's second half, on the MSX with the cells (a game for the
+   Spectrum first: Knossos's, its home too small for it, mynos-4zav.77) a
+   MegaROM's last bank; a table's bank 0 the home there (bank_in), read
+   from every bank *)
+let bank_code line b =
+  if b = 0 && !msx_cells && !megarom > 0 then msx_bank0 () else bank_in line b
 
 (* bank N on a proc, an actor or a scene: a bank of the machine built *)
 let check_bank line what b =
@@ -5455,7 +5495,7 @@ let check (decls : Syntax.decl list) : game =
           find toks) w.legend
       | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; scc := false; msx_cells := false; strings_bank0 := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_runs := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; tile_data := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; loading_tape := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; scc := false; msx_cells := false; iso_face_ram := Some []; strings_bank0 := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_runs := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; tile_data := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; loading_tape := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -5618,7 +5658,11 @@ let check (decls : Syntax.decl list) : game =
                  picture) *)
               if not (List.mem_assoc "loading" opts) then err line "title \"t.png\": with loading \"f.png\" (the picture the tape ends on)";
               if String.starts_with ~prefix:"zx" !build_target then loading := zx_loading_screen line f
-            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N, scc, loading \"f.png\" [title \"t.png\"], strings 0, cells)" o) opts
+            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N, scc, loading \"f.png\" [title \"t.png\"], strings 0, cells)" o) opts;
+        (* (the cells on a MegaROM: a procedure's or a scene's bank 0, the
+           128K's code bank of the home's second half, a MegaROM's last
+           bank: no picture there) *)
+        if !msx_cells && !megarom > 0 then reserved_banks := msx_bank0 () :: !reserved_banks
       | Const (names, None, values) ->
         List.iter2 (fun n v -> define n (GConst (v, ref None, ref false)) line) names values
       | Const ([ n ], Some (TyRom (TyArr (TyName r, len))), [ v ]) when Hashtbl.mem records r ->
@@ -5674,7 +5718,7 @@ let check (decls : Syntax.decl list) : game =
       | Proc p ->
         let pr = new_proc p.name ("p_" ^ p.name) (Some p) line in
         (match p.bank with Some b -> check_bank line ("proc " ^ p.name) b | None -> ());
-        define p.name (GProc { pr with inline = p.inline; budget = p.budget; pbank = (match p.bank with Some b -> bank_in line b | None -> 0) }) line
+        define p.name (GProc { pr with inline = p.inline; budget = p.budget; pbank = (match p.bank with Some b -> bank_code line b | None -> 0) }) line
       | Sprite (n, opts, src) -> (try
         if List.mem_assoc n !sheets || List.mem_assoc n !figs then err line "a second sprite %s" n;
         (* figure (w, h) on the Spectrum: a large sprite, drawn whole
@@ -6998,7 +7042,7 @@ let check (decls : Syntax.decl list) : game =
                       err 0 "%s %s … %s: not yet (music M, bank N, picture \"f.png\" [data N] are)" (if sd.screen_ then "screen" else "scene") sd.scname k) sd.sopts;
         (* scene S … bank N: its enter, update and timers in bank N *)
         let sbank = match List.assoc_opt "bank" sd.sopts with
-          | Some (Some e) -> let b = int_of 0 (eval [] e) in check_bank 0 ("scene " ^ sd.scname) b; bank_in 0 b
+          | Some (Some e) -> let b = int_of 0 (eval [] e) in check_bank 0 ("scene " ^ sd.scname) b; bank_code 0 b
           | _ -> 0 in
         (* screen S … picture "f.png" (the Spectrum's): its lines and
            attributes, compressed, in the screen's bank (data N: in bank N,
@@ -7583,7 +7627,7 @@ let check (decls : Syntax.decl list) : game =
   let globals_l = globals_l @ (if !scenes <> [] || !uses_freeze then [ zt_scene; zt_next; zt_timer; zt_frozen ] else [])
                   @ (if !uses_over_t then [ zt_over_t ] else []) in
   let globals_l = globals_l @ (if !scrollers <> [] then [ zs_auto_off; zs_moved; zs_autot; zs_carry_i ] else []) in
-  let globals_l = globals_l @ [ zt_draw_f ] @ iso_cbuf () in
+  let globals_l = globals_l @ [ zt_draw_f ] @ iso_cbuf () @ iso_face_globals () in
   let globals_l = globals_l @ List.concat_map (fun (_, im) -> [ im.im_page; im.im_y ]) !images in
   let globals_l = globals_l @ (if !canvas <> None then [ zc_front; zc_back; zc_posted ] else []) in
   let globals_l = globals_l @ List.concat_map (fun x -> List.map fst x.sc_vars) !scenes in

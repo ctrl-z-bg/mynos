@@ -930,7 +930,7 @@ when msx: proc light(k: u8) bank 0:
         ; each row's room: its columns [first, end) (the HUD's above, the
         ; caduceus's and the slot's, the crown's and the sword's below it, the scrolls' and the
         ; message's at the bottom: none of the room's)
-        .room:
+        .room:          ; ;@rom (read only: the ROM's, gen.ml)
         db 11,21, 11,21, 0,32, 6,29, 6,29, 6,32, 6,31, 3,31, 3,31
         db 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32
         db 8,24, 8,22, 8,20, 8,18, 8,18, 8,18
@@ -941,7 +941,7 @@ when msx: proc light(k: u8) bank 0:
         ; 17 x 13 the largest, its red fringe still in the room; each step
         ; two more columns or rows): 9 x 7, 11 x 9, 13 x 9, 13 x 11,
         ; 15 x 11, 17 x 13
-        .lt:
+        .lt:            ; ;@rom (read only: the ROM's, gen.ml)
         db 5,5,4,3,0,0,0
         db 6,6,5,4,2,0,0
         db 7,6,6,5,4,0,0
@@ -1146,4 +1146,22 @@ when msx:
             ld ({&lp_owed}),a
             ld hl,(sys_frame)
             ld ({&lp_t0}),hl
+
+# lines of text from a table (hl): the MSX's (mynos-4zav.77), msxcell.asm's
+# zc_lines, in page 1 and called straight from a bank (its table in its
+# caller's bank: Knossos's cards and screens from banks 0 and 4), the
+# Spectrum's txt_lines its name for them
+when msx: proc chamber_lines():
+    asm:
+        ld hl,chamber_t
+        jp zc_lines
+        txt_lines equ zc_lines
+        chamber_t:
+        db 7,13,"AS THESEUS CROSSES",0
+        db 1,14,"THE THRESHOLD OF THE CHAMBER,",0
+        db 1,15,"THE NOISE, THE SMELL, THE FEAR",0
+        db 6,16,"BECOME OVERWHELMING.",0
+        db 0,18,"THIS IS THE DOMAIN OF ASTERION,",0
+        db 4,19,"THE MINOTAUR OF KNOSSOS!",0
+        db 255
 
