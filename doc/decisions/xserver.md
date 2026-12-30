@@ -142,7 +142,8 @@ the pointer goes; from a Linux PC over the test's own forwarded port, `xterm`
   in QEMU to the letter in the screen's pixels: through X to the PC's `xterm`
   and back. A screen read by the test takes 6 of them.
 - **Not there yet:** the pointer is always displayd's arrow; no GLX (GTK 4
-  says so and draws by itself); no MIT-SHM; no clipboard; no window manager,
+  says so and draws by itself); no MIT-SHM (there since 2026-12-30, below);
+  no clipboard; no window manager,
   so windows have no title and cannot be moved. Only the x86-64 is built and
   tried.
 
@@ -290,3 +291,31 @@ what those need (the owner: no Linux clone):
   opened from Euterpe, with its settings in step both ways (daw.md).
 - **Not done:** Xcursor, Xrandr, Xi, libXdmcp, FreeType (nothing that uses
   them yet); sshd's X11 forwarding (the rest of 1vvg.4).
+
+## MIT-SHM, and a program that hides the pointer (2026-12-30, mynos-7wqy.60)
+
+Doom inside X, with SDL's X11 driver, was slow, 20 frames a second or so: a
+frame of 800x600 is 1.9 MB, sent to the server through a local socket (two
+of tmpfs's pipes), 16 KB a request. The server is now built with
+**MIT-SHM** (`-Dmitshm=true`), and libmynos has the calls it is made of,
+`shmget` and the rest (`mynos-lib/src/sysvshm.c`): the program draws in
+memory that the server sees, and sends 40 bytes. Measured in MyNOX under
+KVM, four processors, an image and an `XSync`:
+
+| | milliseconds |
+|---|---|
+| 800x600 through the socket (`XPutImage`) | 43 to 58 |
+| 800x600 in shared memory (`XShmPutImage`) | 0.65 |
+| `XSync` alone | 0.5 |
+
+Doom's `-timedemo demo1`: 418 frames a second inside X, 509 with SDL's own
+MyNOS driver. A program from far away, or without MIT-SHM, still pays the
+socket: its reads (`recvmsg`, which looks for passed descriptors each time)
+cost twice a plain `recv` (mynos-7wqy.61).
+
+**A hidden pointer.** A program hides it with a cursor all transparent,
+which X's pointer code gives to the display part as *no cursor*. Xmynos did
+nothing then, and the arrow stayed over the game: now it gives displayd a
+picture of one clear pixel. X still cannot move displayd's pointer
+(`XWarpPointer`): after a program that does (Doom, leaving the mouse), the
+arrow is where X thinks only at the mouse's next motion.

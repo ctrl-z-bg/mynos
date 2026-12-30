@@ -151,7 +151,7 @@ logs=$tmp/logs logn=$tmp/logn
 # files, monitor sockets and host ports); within a lane, one after the
 # other. Each lane appends its logs to its own part of the log, and writes
 # the results the checks need to a file; the checks run once all are done.
-results="homes_ok pc_disk pc_net pc_off virtio_disk virtio_net virtio_gui raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown ws_keys_ok"
+results="homes_ok pc_disk pc_net pc_off virtio_disk virtio_net virtio_gui sound_restart raspi_disk raspi_fb raspi_gui raspi_text raspi_off raspi3ap_disk raspi3ap_fb raspi3ap_gui raspi3ap_text raspi3ap_off raspi4_disk raspi4_off usb_gui usb_spoke disk_reads files_ok net_fetched disk_written fat_checks nocom2 rebooted reboots_ok jobs_ok script_ok saver_ok bgsession_ok filewin_ok gui_ok powered_off gui_hangup pkgwin_ok pkgsearch_ok history_saved kilo_saved edit_saved sh_saved trace_calls trace_json agent_marks serial_same_sh httpd_private httpd_upload httpd_approvals sound_ok edit_utf8 log_shown ws_keys_ok"
 save_results() {
     for v in $results; do
         eval "x=\${$v:-}"            # only what the lane found: an empty
@@ -1180,6 +1180,41 @@ if [ -n "$pc" ] && [ -f system/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
     cat "$tmp/logpc" >> "$part"
     rm -f tests/fat/run-pc.img
 fi
+}
+
+# the machine restarted while its virtio sound card plays (mynos-2hd3): QEMU
+# gives the new system's soundd the periods the old one had offered, which it
+# must leave out; it ended at the first sound of the second start (with the
+# sound into a file: QEMU's "none" gives nothing back)
+sec_sound_restart() {
+sound_restart=
+[ "${ARCH:-i386}" != aarch64 ] && [ -f system/ramdisk.dsk ] || return 0
+: > "$tmp/logsr"
+MEM=512 SOUND="wav:$tmp/sr.wav" SOUNDCARD=virtio tools/run-qemu.sh "$ocamlrun" \
+    services/registry/registry services/fs/memrofs/memrofsd \
+    system/ramdisk.dsk \
+    -- -display none -serial null -serial "file:$tmp/logsr" \
+       -monitor "unix:$tmp/mon-sr,server,nowait" &
+qemu=$!
+for n in 1 2 3; do
+    # (the prompt of this start: the console writes it again at each key)
+    i=0
+    while [ $i -lt 120 ] && ! awk -v n=$n '/Welcome to MyNOS/ { k++; s = p = 0 }
+            /soundd: virtio sound/ { s = 1 } /mynos:\// { p = 1 }
+            END { exit !(k == n && s && p) }' "$tmp/logsr"; do
+        sleep 0.5; i=$((i + 1))
+    done
+    sleep 2
+    tools/type-keys.py "$tmp/mon-sr" 'play -t 440 6000\n'; sleep 3
+    [ $n = 3 ] || printf 'system_reset\n' | socat - "UNIX-CONNECT:$tmp/mon-sr" >/dev/null || true
+done
+printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-sr" >/dev/null || true
+wait $qemu || true
+[ "$(grep -ac 'soundd: virtio sound' "$tmp/logsr")" = 3 ] && ! grep -aq 'soundd (pid [0-9]*) ended' "$tmp/logsr" &&
+    python3 -c 'import array, sys
+b = open(sys.argv[1], "rb").read()[44:]; a = array.array("h", b[:len(b) // 2 * 2])
+sys.exit(max(a[-88200:], default=0) < 1000)' "$tmp/sr.wav" &&
+    sound_restart=yes
 }
 
 sec_virtio() {
@@ -4145,7 +4180,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_users; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; VIRTIO= timed sec_storage; VIRTIO= timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_virtio; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_usbhub; timed sec_hwsupport ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_virtio; timed sec_sound_restart; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_usbhub; timed sec_hwsupport ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
@@ -5201,6 +5236,13 @@ PY
         echo "ok    virtio: a file written on a virtio disk, read by the host"
     else
         bad "virtio: a file written on a virtio disk, read by the host"
+    fi
+    if [ "${ARCH:-i386}" != aarch64 ]; then
+        if [ -n "$sound_restart" ]; then
+            echo "ok    virtio: the machine restarted twice while it played: soundd plays on"
+        else
+            bad "virtio: the machine restarted twice while it played: soundd plays on"
+        fi
     fi
     of d
     if [ -n "$files_ok" ]; then

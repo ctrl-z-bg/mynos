@@ -127,8 +127,9 @@ CONFIGURE_ARGS.MyNOS+=	ac_cv_file__dev_ptmx=yes ac_cv_file__dev_ptc=no
 LOCALPATCHES=	/t/localpatches
 .if ${PKGPATH:U} == "devel/SDL3"
 # MyNOS's display and sound drivers (ports/sdl3, doc/decisions/sdl3.md), none
-# of Linux's or X's
-PKG_OPTIONS.SDL3=	-alsa -dbus -jack -opengl -libusb -pulseaudio -x11 -libdrm -wayland
+# of Linux's; and X's (mynos-7wqy.60), taken when DISPLAY names a server that
+# answers: in MyNOX's X session a program's window is among the others
+PKG_OPTIONS.SDL3=	-alsa -dbus -jack -opengl -libusb -pulseaudio x11 -libdrm -wayland
 CMAKE_CONFIGURE_ARGS+=	-DSDL_MYNOS=ON -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_OFFSCREEN=OFF
 CMAKE_CONFIGURE_ARGS+=	-DSDL_OSS=OFF -DSDL_DISKAUDIO=OFF -DSDL_SNDIO=OFF -DSDL_PIPEWIRE=OFF
 CMAKE_CONFIGURE_ARGS+=	-DSDL_CAMERA=OFF -DSDL_HIDAPI=OFF -DSDL_LIBUDEV=OFF -DSDL_IBUS=OFF

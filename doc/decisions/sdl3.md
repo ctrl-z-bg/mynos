@@ -209,3 +209,24 @@ tests on x86-64 only; i386 and AArch64 built):
 `libSDL2.a` is 0.9 MB on x86-64; a program with SDL 2 and SDL 3 is about
 3 MB. Nothing in MyNOS or SDL 3's drivers changed.
 
+## X11 too, for MyNOX's X session (2026-12-30, mynos-7wqy.60)
+
+Cesare: "prova a compilare sdl con X11". Under `startx` X has the whole
+screen, and a window of displayd's own, as this driver makes, stayed behind
+it: Doom was heard and not seen. pkgsrc's SDL3 (3.4.16nb1) has now both
+drivers. In SDL's list **X11 comes first, MyNOS's next**: X11's opens the
+server that `DISPLAY` names, and where there is none (MyNOS's desktop,
+MyNOX's console, a `DISPLAY` left over) SDL goes on to ours, as before.
+`SDL_VIDEO_DRIVER=mynos` asks for ours inside X. The sound is MyNOS's in
+both. SDL2's programs take it through sdl2-compat; Doom, VICE, DOSBox-X and
+ScummVM, already published, need not be built again: only `SDL3` changes.
+
+- It costs eleven more packages to who installs an SDL program, X's client
+  libraries: 3.7 MB of archives, used on MyNOS's desktop too only to find
+  that there is no server.
+- Frames go through MIT-SHM, which came with this (xserver.md): on a MyNOS
+  before it, they go through the socket, 20 times slower.
+- Inside X a window does not take the whole screen (Alt-Enter in Doom): SDL
+  asks the window manager for it (`_NET_WM_STATE`), and twm knows nothing of
+  that. `fullscreen PROGRAM`, from the console, is the way.
+- `ports/sdl3`'s own static library, for MyNOS's packages, stays without X11.

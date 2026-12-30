@@ -6110,6 +6110,15 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-30** — MyNOX on the i386 and AArch64 too (mynos-7wqy.50): `tools/build-mynox.sh ARCH`, `ARCH=... tools/run-mynox.sh`,
   with tcc, make, curl, git and X, as on x86-64. tcc's own linker learnt what gcc's libmynos needs there (`ports/tcc/patches`). Where
   the image is built, lane c checks it, X too (its 41 checks pass on both; AArch64 emulated). Perl, Emacs and pkgsrc's own build stay x86-64's.
+- **2026-12-30** — Doom, Freedoom, VICE without ROMs, SWI-Prolog and their nine libraries published for the x86-64 (Cesare's yes;
+  mynos-packages 9262bc9, release pkgsrc-2.1; mynos-6m7x): installed from the public index and run on MyNOS and MyNOX.
+- **2026-12-30** — SDL programs inside MyNOX's X session (mynos-7wqy.60): pkgsrc's SDL3 3.4.16nb1 has X11's driver before MyNOS's;
+  Doom, VICE, DOSBox-X and ScummVM are windows of twm's, not built again. With it MIT-SHM in Xmynos and System V's shared memory in
+  libmynos: a frame of 800x600 in 0.65 ms, 43 or more before; Doom 418 frames a second in X, 509 outside. A pointer that a program hides
+  is hidden. A virtio queue leaves out answers to requests it never made: soundd ended after a restart of QEMU's machine that was playing.
+- **2026-12-30** — `vice-roms` (mynos-7wqy.62), in `vice` 3.10nb7: the C64's ROM images, and the other machines', taken from VICE's own
+  sources by who uses them, checked by their hash, put in `~/.local/share/vice`; tried on MyNOS and MyNOX, x86-64. Not published yet, nor
+  is SDL3 3.4.16nb1. DOSBox-X falls when it goes to the full screen (mynos-7wqy.63).
 - **2026-12-30** — Perl's own test suite in MyNOX (mynos-7wqy.52): of 2934 files 30 had problems; corrected in libmynos and netd what was
   ours: `getservbyname` and `getnameinfo` closed a file of the program's, a datagram socket's port and a client's were not told (net/1
   `local`), `chdir` through links, `getcwd` in a removed folder, `/dev/tty` without a terminal. A handler ends `waitpid` and a

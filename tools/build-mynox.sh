@@ -36,8 +36,20 @@ fi
 # with the round before's; ports/curl before ports/git, which links it;
 # ports/mynox-x too, X's programs: an xterm of the week before had musl's
 # setuid, refused once MyNOX had users)
+# (first the X server, which ports/mynox-x copies: built again when the
+# library or its own recipe is newer, not only when it is not there; then
+# ports/mynox-x when the server is newer than its copy, mynos-7wqy.60)
+x=build/xserver-$arch/stage/bin/Xmynos
+if [ -d build/mynox-x-$arch/root ] && [ -f $x ] &&
+   [ -n "$(find $tree/mynos-lib/lib/libmynos.a ports/xserver -type f -newer $x | head -1)" ]; then
+    ports/xserver/build.sh $arch > build/xserver-$arch.rebuild.log 2>&1 ||
+        { echo "build-mynox.sh: ports/xserver/build.sh failed (build/xserver-$arch.rebuild.log)" >&2; exit 1; }
+    touch $x
+fi
 for t in tcc make curl git mynox-x; do
-    if [ -d build/$t-$arch/root ] && [ $tree/mynos-lib/lib/libmynos.a -nt build/$t-$arch/root ]; then
+    if [ -d build/$t-$arch/root ] &&
+       { [ $tree/mynos-lib/lib/libmynos.a -nt build/$t-$arch/root ] ||
+         { [ $t = mynox-x ] && [ $x -nt build/$t-$arch/root ]; }; }; then
         ports/$t/build.sh $arch > build/$t-$arch.rebuild.log 2>&1 ||
             { echo "build-mynox.sh: ports/$t/build.sh failed (build/$t-$arch.rebuild.log)" >&2; exit 1; }
         touch build/$t-$arch/root

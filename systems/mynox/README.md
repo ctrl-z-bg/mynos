@@ -128,6 +128,11 @@ run instead of the three. `XARGS="-layout it"` sets the keyboard;
 `WINDOW=1 startx` puts X in a window of displayd's instead, with its top
 bar (`GEOMETRY=WxH` its size).
 
+pkgsrc's SDL programs (`chocolate-doom`, `vice`, `dosbox-x`, `scummvm`) open
+a window in it like X's own, with SDL3 3.4.16nb1 or later. With all the
+screen for one of them: `fullscreen chocolate-doom`, from the text console,
+without X.
+
 **To leave:** `exit` in the first xterm, or twm's menu (the left button on
 the background) and Exit, or Ctrl-Alt-End. The text console comes back;
 it does too if X or twm ends by itself.

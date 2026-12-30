@@ -159,6 +159,20 @@ The whole screen is X's: twm, an xclock, an xterm (no MyNOS top bar).
 `exit` in the first xterm, twm's menu (left button on the background)
 and Exit, or Ctrl-Alt-End: the console comes back.
 
+Programs of pkgsrc's that use SDL (`pkg install chocolate-doom freedoom`,
+`vice`, `dosbox-x`, `scummvm`) open a window here, with `SDL3` 3.4.16nb1 or
+later (`pkg list`). In X start Doom with `-window`: else it takes itself for
+a full-screen game, though twm keeps it in a window, and never lets the
+mouse go; with it, Esc (its menu) gives the mouse back. With the whole screen, from the console and without X:
+`fullscreen chocolate-doom`, `fullscreen x64sc -VICIIfull`, `fullscreen
+scummvm -f` (`fullscreen` starts MyNOS's display for the program; the last
+two open a window unless told). Not `dosbox-x`, for now.
+
+VICE's package has no ROM images of the Commodore machines, whose copyright
+is not settled: `vice-roms` takes them from VICE's own sources on
+SourceForge, after a question, and puts them in `~/.local/share/vice`
+(`vice` 3.10nb7 or later). Then `x64sc game.prg` or `x64sc disk.d64`.
+
 ![MyNOX's X session: an xterm, and Emacs from pkgsrc in a window of its own](images/mynox-x.png)
 
 **Check:** `exit` in the xterm brings back the console's prompt.

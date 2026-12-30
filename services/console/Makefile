@@ -31,6 +31,8 @@ LDFLAGS = -L../../mynos-lib/lib/ -lmynos $(MYNOS_LDFLAGS)
 
 all: consoled
 
+# (the virtio keyboard's queue is a structure of its: its size may change)
+consoled.o: ../../mynos-lib/include/mynos_virtio.h
 consoled: $(OFILES) ../../mynos-lib/lib/libmynos.a
 	$(CC) $(OFILES) -o consoled $(LDFLAGS)
 
