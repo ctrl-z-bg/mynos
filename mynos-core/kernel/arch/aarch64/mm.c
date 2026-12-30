@@ -20,6 +20,8 @@
 #include "video.h"
 #include "kutils.h"
 
+/* the kernel's TTBR0 table (empty: the low half is the processes'), its
+   page directory (TTBR1's, at KERNEL_VBASE) */
 paddr_t kernel_pml4, kernel_pd;
 
 /* a table entry: the next table's real address, valid, a table */
@@ -41,7 +43,7 @@ static paddr_t new_table(void)
    NULL if a table could not be (no free frame) */
 pte_t * arch_pte_make_in(paddr_t top, vaddr_t va)
 {
-  pte_t * t = PHYS_TO_VIRT(top & ~0xFFFUL);
+  pte_t * t = PHYS_TO_VIRT(((va >> 63) ? ARCH_KERNEL_TOP : top) & ~0xFFFUL);   /* (TTBR1's: paging.h) */
   int shift;
   for (shift = 39; shift > 12; shift -= 9) {
     pte_t * e = &t[(va >> shift) & 511];
@@ -69,33 +71,47 @@ void arch_switch_space(paddr_t top)
                     : : "r"(top | ARCH_RAM_BIT) : "memory");
 }
 
+/* a boot page at BOOT_VA in the kernel's page directory [pd] (whose 511
+   page tables exist), written through the directory itself: TTBR1's
+   entry for the kernel's gigabyte still leads to start.S's 2 MB blocks */
+static void map_boot_page(pte_t * pd, paddr_t page)
+{
+  vaddr_t va = BOOT_VA(page << 12);
+  pte_t * pt;
+  if (((va >> 21) & 511) >= 511) return;           /* (past the kernel's pages: none) */
+  pt = PHYS_TO_VIRT(PTE_FRAME(pd[(va >> 21) & 511]));
+  pte_set(&pt[(va >> 12) & 511], (page << 12) | PF_PRESENT | PF_READWRITE);
+}
+
+/* the kernel's space at boot (doc/decisions/higher-half.md): its page
+   directory and all its page tables, the boot's pages and the modules
+   mapped at BOOT_VA; then TTBR1's entry for the kernel's gigabyte
+   (pt_l1_dev's 510) given to it, and TTBR0 an empty table of the
+   kernel's own: nothing of the low half mapped (start.S's identity map,
+   pt_l0_lo, kept for the other processors' first instructions) */
 void arch_init_kernel_space(uint32_t first_free_phy_page, const paddr_t * start,
 			    const uint32_t * len, int n)
 {
-  paddr_t pdpt, page;
-  pte_t * pd, * pml4;
+  extern pte_t pt_l1_dev[];
+  paddr_t page;
+  pte_t * pd, entry;
   int i;
-
   kernel_pml4 = new_table();
-  pdpt = new_table();
   kernel_pd = new_table();
-  pml4 = PHYS_TO_VIRT(kernel_pml4);
-  pml4[0] = arch_table_entry(pdpt);
-  ((pte_t *)PHYS_TO_VIRT(pdpt))[0] = arch_table_entry(kernel_pd);
   pd = PHYS_TO_VIRT(kernel_pd);
   printk("Allocating the kernel's 511 page tables...");
   for (i = 0; i < 511; i++)                      /* the last: unused */
     pd[i] = arch_table_entry(new_table());
   printk(" done\n");
-
-  for (page = 0; page < first_free_phy_page; page++)
-    pte_set(arch_pte_make_in(kernel_pml4, page << 12),
-	    (page << 12) | PF_PRESENT | PF_READWRITE);
+  for (page = 0; page < first_free_phy_page; page++) map_boot_page(pd, page);
   for (i = 0; i < n; i++)
     for (page = start[i] >> 12; page <= (start[i] + len[i] - 1) >> 12; page++)
-      pte_set(arch_pte_make_in(kernel_pml4, page << 12),
-	      (page << 12) | PF_PRESENT | PF_READWRITE);
-
+      map_boot_page(pd, page);
+  /* the same pages, now by 4 KB: the entry and the TLB's forgetting in one
+     sequence, as the switch of TTBR0 just below (and before this move) */
+  entry = arch_table_entry(kernel_pd);
+  __asm__ volatile ("dsb ishst; str %0, [%1]; dsb ish; tlbi vmalle1; dsb ish; isb"
+                    : : "r"(entry), "r"(&pt_l1_dev[(KERNEL_VBASE >> 30) & 511]) : "memory");
   arch_switch_space(kernel_pml4);
 }
 

@@ -142,11 +142,11 @@ void arch_smp_start(void)
     /* a Pi's four, from the firmware's spin tables (a Pi 5's: PSCI,
        raspi.c) */
     if (n >= 4) break;
-    r = raspi_start_cpu(n, (uint64_t)_start_secondary + ARCH_RAM_BASE);
+    r = raspi_start_cpu(n, (uint64_t)BOOT_PA(_start_secondary) + ARCH_RAM_BASE);   /* (its real address) */
 #else
     /* its MPIDR (QEMU virt: affinity 0 is its number, up to 8), where to
        start (a physical address), its number in x0 */
-    r = psci(PSCI_CPU_ON, n, (uint64_t)_start_secondary + ARCH_RAM_BASE, n);
+    r = psci(PSCI_CPU_ON, n, (uint64_t)BOOT_PA(_start_secondary) + ARCH_RAM_BASE, n);
 #endif
     if (r != 0) break;                  /* no such processor: the last one (its
                                            stack, 16 KB, left: once, at boot) */

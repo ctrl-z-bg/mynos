@@ -237,8 +237,9 @@ void arch_boot(uint64_t dtb)
   _asm_global_mem_size = mem >> 20;
 
   mbi.flags = 4;                                  /* a command line */
-  mbi.cmdline = (uint32_t)(vaddr_t)cmdline;
-  mbi.mods_addr = (uint32_t)(vaddr_t)mods;
+  /* (physical, as Multiboot's: main.c reads them through BOOT_VA) */
+  mbi.cmdline = (uint32_t)BOOT_PA(cmdline);
+  mbi.mods_addr = (uint32_t)BOOT_PA(mods);
   mbi.mods_count = 0;
   {
     paddr_t base = rd_start && rd_end > rd_start ? rd_start - ARCH_RAM_BASE : ARCHIVE_AT;

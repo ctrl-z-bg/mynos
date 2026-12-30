@@ -69,8 +69,17 @@ extern int raspi_pi5;
 #define PHYS_TO_VIRT(P)  ((void *)((paddr_t)(P) + DIRECT_MAP))
 
 /* the kernel's pages: its gigabyte but the last 2 MB (the windows', as
-   on x86-64); the processes' from 1 GB */
-#define ARCH_KERNEL_LAST_PAGE  ((0x40000000UL - 0x200000UL - 0x1000UL) >> 12)
+   on x86-64), numbered from the top of the 32-bit range (LP_ADDR
+   sign-extends them into KERNEL_VBASE's gigabyte: mem/mem.h); the
+   processes' from 64 KB */
+#define ARCH_KERNEL_FIRST_PAGE 0xFFF80000UL
+#define ARCH_KERNEL_LAST_PAGE  (ARCH_KERNEL_FIRST_PAGE + \
+                                ((0x40000000UL - 0x200000UL - 0x1000UL) >> 12))
+/* TTBR1's top table (start.S's pt_l0_hi), MyNOS's physical address: the
+   one every address of the top half is found in, whatever the process
+   (its TTBR0 table has nothing of the kernel's) */
+extern pte_t pt_l0_hi[];
+#define ARCH_KERNEL_TOP  ((paddr_t)BOOT_PA(pt_l0_hi))
 #define ARCH_USER_FIRST_PAGE   USERMINPAGE
 
 /* the current address space's top table (TTBR0), MyNOS's physical
@@ -146,8 +155,9 @@ static inline void pte_fault_fixup(pte_t * p, int write)
    if a table on the way does not exist */
 static inline pte_t * arch_pte_in(paddr_t top, vaddr_t va)
 {
-  /* (level by level, not a loop: several walks in each message and fault) */
-  pte_t * t = PHYS_TO_VIRT(top & ~0xFFFUL), e;
+  /* (level by level, not a loop: several walks in each message and fault;
+     the top half's in TTBR1's tables) */
+  pte_t * t = PHYS_TO_VIRT(((va >> 63) ? ARCH_KERNEL_TOP : top) & ~0xFFFUL), e;
   if (!((e = t[(va >> 39) & 511]) & 1)) return NULL;
   t = PHYS_TO_VIRT(PTE_FRAME(e));
   if (!((e = t[(va >> 30) & 511]) & 1)) return NULL;

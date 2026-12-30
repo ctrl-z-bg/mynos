@@ -29,7 +29,12 @@
 #define PDPT_ENTRIES     512
 #define LAST_PDPT_INDEX  511
 
-#define USERMINPAGE      0x40000UL              /* 1 GB */
+#define USERMINPAGE      0x10UL                 /* 64 KB */
+#define USER_DEFAULT_PAGE 0x40000UL             /* 1 GB: placement unasked */
+/* the kernel's gigabyte, at the top (doc/decisions/higher-half.md): in
+   TTBR1, whose level-1 table under entry 511 (pt_l1_dev, the devices')
+   has it at its entry 510; TTBR0 is the process's alone */
+#define KERNEL_VBASE     0xFFFFFFFF80000000UL
 #define USERMAXPAGE      0x7FFFFFFUL            /* 512 GB - 4 KB */
 #define __LAST_LINEAR_PAGE USERMAXPAGE
 #define USER_SPACE_TOP   0x8000000000UL

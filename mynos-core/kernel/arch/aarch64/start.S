@@ -27,6 +27,8 @@
 #define RAM_BASE      0x40000000
 #define RAM_BLOCKS    512
 #endif
+/* the image's link address less its MyNOS physical one (kernel.ld) */
+#define KOFF          0xFFFFFFFF80000000
 #define BLOCK_NORMAL  0x701                     /* valid, normal, inner shareable, AF */
 #define BLOCK_DEVICE  (0x405 | (3 << 53))       /* valid, device nGnRE, AF, never run */
 #define TABLE         3
@@ -60,10 +62,10 @@ _start:
 	   (from its end if below, from its start if above: the two may
 	   overlap), and goes on there */
 	adr	x1, _start
-	ldr	x2, =_start                 /* 2 MB: RAM_BASE 0, linked == real */
+	ldr	x2, =(_start - KOFF)        /* 2 MB: RAM_BASE 0, physical == real */
 	cmp	x1, x2
 	b.eq	moved
-	ldr	x3, =__bss_start            /* the image's end at 2 MB */
+	ldr	x3, =(__bss_start - KOFF)   /* the image's end at 2 MB */
 	b.lo	6f
 	mov	x4, x1                      /* above (a Pi 5's firmware?): forwards */
 	mov	x7, x2
@@ -195,6 +197,15 @@ el1:
 	ldr	x1, =(0x4000000000 | BLOCK_DEVICE)
 	str	x1, [x0, #(256 * 8)]
 #endif
+	/* the kernel's gigabyte at the top (KOFF: entry 510 of the same
+	   level-1 table), by the 2 MB blocks of its gigabyte at the bottom,
+	   pt_l2_kern, until mm.c gives it its own tables */
+	adrp	x0, pt_l1_dev
+	add	x0, x0, :lo12:pt_l1_dev
+	adrp	x1, pt_l2_kern
+	add	x1, x1, :lo12:pt_l2_kern
+	orr	x1, x1, #TABLE
+	str	x1, [x0, #(510 * 8)]
 	adrp	x0, pt_l0_hi
 	add	x0, x0, :lo12:pt_l0_hi
 	adrp	x1, pt_l1_dev

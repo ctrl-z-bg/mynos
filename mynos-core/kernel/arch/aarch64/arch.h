@@ -36,6 +36,10 @@
 #define ARCH_NO_ISA_DMA
 /* a device's view of RAM (DMA, mem.c's allocDma): the real address */
 #define ARCH_BUS_ADDR(P) ((P) + ARCH_RAM_BASE)
+
+/* the boot's pages in the kernel's gigabyte, at the top (global.h's
+   BOOT_VA; layout.h's KERNEL_VBASE) */
+#define ARCH_KERNEL_IMAGE_BASE 0xFFFFFFFF80000000UL
 /* mapPhysical's devices: real addresses, outside the real RAM, where
    the platform has its devices, so that a driver looking for another
    platform's (PCI on a Pi) is told no rather than faulting (mem.c).
