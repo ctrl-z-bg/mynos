@@ -6135,3 +6135,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   a Pi 400 in about 2.4 s, 9 to 12 before, with the bus at 41.7 MHz.
 - **2026-12-30** — On a Pi 5 the kernel's TLB flushes wait for the other processors' last writes too: Arm's erratum 4193800 of the
   Cortex-A76 (mynos-5p8k), as Linux.
+- **2026-12-30** — Ariadne 0.20 published for MyNOS 2.1 (mynos-packages 376769e, from next ff05457d; bytecode, native for x86-64,
+  AArch64 and i386): its tabs, address bar and suggestions at the GUI scale of Settings, the page untouched (mynos-pl2x); private
+  windows, Ctrl-Shift-N, the window's menu or `ariadne --private`: no cookies nor history kept (mynos-v4g7). Installed and tried on
+  the three. The bytecode needs a runtime of 2.1 with the users' and floats' primitives (as the Pis' next 2de78d5d).
