@@ -1,6 +1,6 @@
 #!/bin/sh
 # OpenGL for MyNOS's programs (ports/mesa, doc/decisions/gpu.md "render/1",
-# mynos-rawl.13, .15): Mesa's OpenGL, OpenGL ES and EGL, unmodified, as
+# mynos-rawl.13, .15): Mesa's OpenGL, OpenGL ES and EGL as
 # shared libraries, over gpud (mynos_drm.c, in the place of libdrm); and
 # libGL, GLX for X programs (VirtualGL, over the same Mesa; Xmynos has no
 # GLX). Then glxgears (Mesa's demos', as it is) and tests/render's programs.

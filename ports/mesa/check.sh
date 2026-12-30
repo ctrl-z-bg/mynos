@@ -73,7 +73,7 @@ except Exception as e: is_("triangle without X (%s)" % e, False)
 # (more's third, a scene of 2 million triangles, is wrong with softpipe on
 # Linux too, at the same pixels: Mesa's, not judged here)
 is_("textures, compute", len(re.findall(r"^texture, level \d: 0 pixels wrong", text("a.log"), re.M)) == 2 and "compute: 0 of 65536 wrong" in text("a.log"))
-is_("a window without X", re.search(r"[1-9]\d* frames", text("w.log")) is not None and "error" not in text("w.log"))
+is_("a window without X, resized", re.search(r"[1-9]\d* frames", text("w.log")) is not None and "resized: right" in text("w.log") and "error" not in text("w.log"))
 is_("glxgears counts its frames", re.search(r"[1-9]\d* frames in 5", text("g.log")) is not None)
 a, b = ppm("gears1.ppm"), ppm("gears2.ppm")
 n = sum(1 for i in range(0, len(a[2]), 3) if a[2][i:i + 3] != b[2][i:i + 3])

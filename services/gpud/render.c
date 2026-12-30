@@ -270,13 +270,14 @@ static struct session * session_open(int pid, wire_writer * w)
   static unsigned int id[32];
   static int nid;
   struct session * s = NULL;
-  int i;
+  int i, ready;
   pthread_mutex_lock(&hw);
-  if (!nid && !held && engine_ready() == 0) nid = be->identity(id, 32);
+  ready = engine_ready() == 0;                /* (each time: it may be turned off since) */
+  if (ready && !nid) nid = be->identity(id, 32);
   pthread_mutex_unlock(&hw);
   pthread_mutex_lock(&lk);
   for (i = 0; i < SESSIONS && !s; i++) if (!sessions[i].used) s = &sessions[i];
-  if (!nid) wire_reply_error(w, "open: the GPU does not start (the kernel's log says how)");
+  if (!ready || !nid) { s = NULL; wire_reply_error(w, "open: the GPU is off, or does not start (gpud status, the kernel's log)"); }
   else if (!s) wire_reply_error(w, "open: too many programs use the GPU");
   else {
     memset(s, 0, sizeof *s);

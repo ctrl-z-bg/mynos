@@ -40,7 +40,8 @@ $t-gcc -O2 -fPIC -Wall -shared $WRAP $SO -Wl,-soname,libdrm.so.2 -I$L/include -I
     -o $I/lib/libdrm.so ports/mesa/mynos_drm.c $DYN/libc.mynos.2.so
 cp $I/lib/libdrm.so $ld/libdrm.so.2
 
-# 2. Mesa
+# 2. Mesa (mynos_egl.h: its windows)
+cp ports/mesa/mynos_egl.h $w/mesa/include/
 if [ ! -f $w/b-mesa/build.ninja ]; then
     o=; for d in llvm shader-cache zstd expat xmlconfig gbm glx glvnd spirv-tools valgrind libunwind gles1; do o="$o -D$d=disabled"; done
     quiet meson setup $w/b-mesa $w/mesa --cross-file $w/cross.txt -Dprefix=$I -Dlibdir=lib -Dbuildtype=release -Ddefault_library=shared \
@@ -48,6 +49,7 @@ if [ ! -f $w/b-mesa/build.ninja ]; then
 fi
 quiet ninja -j $jobs -C $w/b-mesa install
 quiet ninja -C $w/b-mesa src/mesa/glapi/glapi/libglapi_bridge.a
+cp ports/mesa/mynos_egl.h $I/include/
 cp $w/mesa/include/GL/glx.h $w/mesa/include/GL/glxext.h $I/include/GL/
 
 # 3. libOpenGL: Mesa's OpenGL functions under their names
@@ -83,6 +85,10 @@ cp $o/lib/* $s/lib/; cp $I/lib/libdrm.so $s/lib/libdrm.so.2
 cp -L $I/lib/libEGL.so.1 $I/lib/libGLESv2.so.2 $I/lib/libz.so.1 $I/lib/libgallium-*.so $s/lib/
 for l in libstdc++.so.6 libgcc_s.so.1; do cp -L $($t-g++ -print-file-name=$l) $s/lib/; done
 $t-strip --strip-unneeded $s/lib/*
+mkdir -p $s/include; cp -r $I/include/EGL $I/include/GL $I/include/GLES2 $I/include/GLES3 $I/include/KHR $I/include/mynos_egl.h $s/include/
+{ echo "Mesa (libEGL, libGLESv2, libOpenGL, libgallium): MIT, parts SGI-B-2.0 and BSL-1.0; libGL is VirtualGL: the wxWindows Library Licence; libz: zlib's;"
+  echo "libstdc++, libgcc_s: GCC's, GPL 3 or later with the GCC Runtime Library Exception; libdrm.so.2: MyNOS's (LGPL 2.1 with its exception)"
+  for f in mesa/licenses/MIT mesa/licenses/SGI-B-2.0 mesa/licenses/BSL-1.0 virtualgl/LICENSE.txt virtualgl/LGPL.txt mesa/subprojects/zlib-1.3.1/LICENSE; do echo; echo "==== $f"; cat $w/$f; done; } > $s/COPYING
 
 # 6. programs, MyNOS's dynamic ones (mynos-dynamic.mk)
 program() {   # out source libraries

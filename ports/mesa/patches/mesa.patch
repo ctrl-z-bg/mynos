@@ -1,0 +1,209 @@
+diff -urN a/src/egl/drivers/dri2/egl_dri2.c b/src/egl/drivers/dri2/egl_dri2.c
+--- a/src/egl/drivers/dri2/egl_dri2.c	2026-12-21 23:04:18.000000000 +0100
++++ b/src/egl/drivers/dri2/egl_dri2.c	2026-12-30 22:56:40.490220594 +0100
+@@ -518,8 +518,14 @@
+          EGL_NONE,
+       };
+ 
++      /* (MyNOS: a window's pixels are 0xAARRGGBB) */
++      EGLint window = disp->Platform == _EGL_PLATFORM_SURFACELESS &&
++                      (gl_config->color_format == PIPE_FORMAT_BGRA8888_UNORM ||
++                       gl_config->color_format == PIPE_FORMAT_BGRX8888_UNORM)
++                         ? EGL_WINDOW_BIT : 0;
++
+       dri2_conf = dri2_add_config(disp, dri2_dpy->driver_configs[i],
+-                                  EGL_PBUFFER_BIT, attr_list);
++                                  EGL_PBUFFER_BIT | window, attr_list);
+       if (dri2_conf)
+          format_count[idx]++;
+    }
+diff -urN a/src/egl/drivers/dri2/egl_dri2.h b/src/egl/drivers/dri2/egl_dri2.h
+--- a/src/egl/drivers/dri2/egl_dri2.h	2026-12-21 23:04:18.000000000 +0100
++++ b/src/egl/drivers/dri2/egl_dri2.h	2026-12-30 22:56:40.489136903 +0100
+@@ -381,6 +381,10 @@
+    struct dri_image *front;
+    enum pipe_format visual;
+ 
++   /* MyNOS: a window, and what is drawn for it */
++   struct mynos_egl_window *mynos;
++   struct dri_image *mynos_back;
++
+    int out_fence_fd;
+    EGLBoolean enable_out_fence;
+ 
+diff -urN a/src/egl/drivers/dri2/platform_surfaceless.c b/src/egl/drivers/dri2/platform_surfaceless.c
+--- a/src/egl/drivers/dri2/platform_surfaceless.c	2026-12-21 23:04:18.000000000 +0100
++++ b/src/egl/drivers/dri2/platform_surfaceless.c	2026-12-30 23:03:05.954774669 +0100
+@@ -41,6 +41,7 @@
+ #include "loader_dri_helper.h"
+ #include "dri_util.h"
+ #include "dri_screen.h"
++#include "mynos_egl.h"
+ 
+ static struct dri_image *
+ surfaceless_alloc_image(struct dri2_egl_display *dri2_dpy,
+@@ -59,10 +60,76 @@
+       dri2_surf->front = NULL;
+    }
+ 
++   if (dri2_surf->mynos_back) {
++      dri2_destroy_image(dri2_surf->mynos_back);
++      dri2_surf->mynos_back = NULL;
++   }
++
+    free(dri2_surf->swrast_device_buffer);
+    dri2_surf->swrast_device_buffer = NULL;
+ }
+ 
++/* MyNOS: the window's size, if the program changed it */
++static void
++mynos_resize(struct dri2_egl_surface *dri2_surf)
++{
++   struct mynos_egl_window *win = dri2_surf->mynos;
++
++   if (!win || win->width <= 0 || win->height <= 0 ||
++       (win->width == dri2_surf->base.Width &&
++        win->height == dri2_surf->base.Height))
++      return;
++
++   dri2_surf->base.Width = win->width;
++   dri2_surf->base.Height = win->height;
++   surfaceless_free_images(dri2_surf);
++}
++
++/* the frame copied to the window's pixels, and shown */
++static EGLBoolean
++mynos_swap_buffers(_EGLDisplay *disp, _EGLSurface *surf, const EGLint *rects,
++                   EGLint n_rects)
++{
++   struct dri2_egl_surface *dri2_surf = dri2_egl_surface(surf);
++   struct mynos_egl_window *win = dri2_surf->mynos;
++   struct dri_context *ctx;
++   void *map = NULL;
++   const char *from = NULL;
++   int stride = surf->Width * 4;
++
++   if (!win)
++      return EGL_TRUE; /* (a pbuffer: nothing to swap) */
++
++   /* (the processor's driver draws in the same image as a GPU's) */
++   ctx = dri2_egl_context(_eglGetCurrentContext())->dri_context;
++   dri_flush(ctx, dri2_surf->dri_drawable,
++             __DRI2_FLUSH_DRAWABLE | __DRI2_FLUSH_INVALIDATE_ANCILLARY,
++             __DRI2_THROTTLE_SWAPBUFFER);
++   if (dri2_surf->mynos_back)
++      from = dri2_map_image(ctx, dri2_surf->mynos_back, 0, 0, surf->Width,
++                            surf->Height, __DRI_IMAGE_TRANSFER_READ, &stride,
++                            &map);
++
++   /* (the program may have changed its size since: what is in both) */
++   if (from) {
++      const int w = MIN2(surf->Width, win->width) * 4;
++      const int h = MIN2(surf->Height, win->height);
++
++      for (int y = 0; y < h; y++)
++         memcpy((char *)win->pixels + (size_t)y * win->pitch,
++                from + (size_t)y * stride, w);
++   }
++   if (map)
++      dri2_unmap_image(ctx, dri2_surf->mynos_back, map);
++
++   if (win->show(win) < 0)
++      return _eglError(EGL_BAD_NATIVE_WINDOW, "eglSwapBuffers");
++
++   mynos_resize(dri2_surf);
++   dri_invalidate_drawable(dri2_surf->dri_drawable);
++   return EGL_TRUE;
++}
++
+ static int
+ surfaceless_image_get_buffers(struct dri_drawable *driDrawable, unsigned int format,
+                               uint32_t *stamp, void *loaderPrivate,
+@@ -103,12 +170,25 @@
+       buffers->front = dri2_surf->front;
+    }
+ 
++   if (dri2_surf->mynos && (buffer_mask & __DRI_IMAGE_BUFFER_BACK)) {
++
++      if (!dri2_surf->mynos_back) {
++         dri2_surf->mynos_back = surfaceless_alloc_image(dri2_dpy, dri2_surf);
++         if (!dri2_surf->mynos_back)
++            return 0;
++      }
++
++      buffers->image_mask |= __DRI_IMAGE_BUFFER_BACK;
++      buffers->back = dri2_surf->mynos_back;
++   }
++
+    return 1;
+ }
+ 
+ static _EGLSurface *
+ dri2_surfaceless_create_surface(_EGLDisplay *disp, EGLint type,
+-                                _EGLConfig *conf, const EGLint *attrib_list)
++                                _EGLConfig *conf, const EGLint *attrib_list,
++                                struct mynos_egl_window *win)
+ {
+    struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
+    struct dri2_egl_config *dri2_conf = dri2_egl_config(conf);
+@@ -126,9 +206,15 @@
+    }
+ 
+    if (!dri2_init_surface(&dri2_surf->base, disp, type, conf, attrib_list,
+-                          false, NULL))
++                          false, win))
+       goto cleanup_surface;
+ 
++   if (win) {
++      dri2_surf->mynos = win;
++      dri2_surf->base.Width = win->width;
++      dri2_surf->base.Height = win->height;
++   }
++
+    config = dri2_get_dri_config(dri2_conf, type, dri2_surf->base.GLColorspace);
+ 
+    if (!config) {
+@@ -170,11 +256,28 @@
+                                         const EGLint *attrib_list)
+ {
+    return dri2_surfaceless_create_surface(disp, EGL_PBUFFER_BIT, conf,
+-                                          attrib_list);
++                                          attrib_list, NULL);
++}
++
++static _EGLSurface *
++mynos_create_window_surface(_EGLDisplay *disp, _EGLConfig *conf,
++                            void *native_window, const EGLint *attrib_list)
++{
++   struct mynos_egl_window *win = native_window;
++
++   if (win->size < sizeof *win || win->width <= 0 || win->height <= 0 ||
++       win->pitch < win->width * 4 || !win->pixels || !win->show) {
++      _eglError(EGL_BAD_NATIVE_WINDOW, "eglCreateWindowSurface");
++      return NULL;
++   }
++   return dri2_surfaceless_create_surface(disp, EGL_WINDOW_BIT, conf,
++                                          attrib_list, win);
+ }
+ 
+ static const struct dri2_egl_display_vtbl dri2_surfaceless_display_vtbl = {
++   .create_window_surface = mynos_create_window_surface,
+    .create_pbuffer_surface = dri2_surfaceless_create_pbuffer_surface,
++   .swap_buffers = mynos_swap_buffers,
+    .destroy_surface = surfaceless_destroy_surface,
+    .create_image = dri2_create_image_khr,
+ };
+diff -urN a/src/egl/main/eglapi.c b/src/egl/main/eglapi.c
+--- a/src/egl/main/eglapi.c	2026-12-21 23:04:18.000000000 +0100
++++ b/src/egl/main/eglapi.c	2026-12-30 22:56:40.488145553 +0100
+@@ -1043,8 +1043,8 @@
+    if (native_window == NULL)
+       RETURN_EGL_ERROR(disp, EGL_BAD_NATIVE_WINDOW, EGL_NO_SURFACE);
+ 
+-   if (disp && (disp->Platform == _EGL_PLATFORM_SURFACELESS ||
+-                disp->Platform == _EGL_PLATFORM_DEVICE)) {
++   /* (MyNOS: the surfaceless platform has windows, mynos_egl.h) */
++   if (disp && disp->Platform == _EGL_PLATFORM_DEVICE) {
+       /* From the EGL_MESA_platform_surfaceless spec (v1):
+        *
+        *    eglCreatePlatformWindowSurface fails when called with a <display>

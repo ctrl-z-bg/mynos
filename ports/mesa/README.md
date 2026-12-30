@@ -1,6 +1,6 @@
 # mesa: OpenGL on MyNOS
 
-Mesa 26.3.3, unmodified, as shared libraries: OpenGL, OpenGL ES 3.1 and
+Mesa 26.3.3 as shared libraries: OpenGL, OpenGL ES 3.1 and
 EGL. On a Raspberry Pi 5 or 500 the graphics chip draws, through gpud's
 `render/1` (`doc/decisions/gpu.md`); elsewhere the processor does, slowly
 (Mesa's softpipe).
@@ -26,12 +26,18 @@ A program links the libraries of `build/mesa-ARCH/stage/lib` with an rpath,
 `-Wl,-rpath,/usr/local/pkg/mesa/lib` (`inside.sh`, 6); an X program names
 `libGL.so.1` before `libX11.so.6`: it takes some of X's calls too.
 
-Not a package yet, and no EGL window of MyNOS's (mynos-rawl.13): a program
-draws in a framebuffer object (`EGL_PLATFORM_SURFACELESS_MESA`) and copies
-the picture into its window, as `tests/render/window.c`.
+**A window without X**: `mynos_egl.h`. The program makes its window with
+display/1, and gives EGL its size, its pixels and a call that shows them;
+`eglSwapBuffers` does the rest (`tests/render/window.c`). Without a window,
+`EGL_PLATFORM_SURFACELESS_MESA` and a framebuffer object
+(`tests/render/triangle.c`). It is Mesa's one patch
+(`patches/mesa.patch`).
 
-On a Pi 5 or 500, with `/etc/drivers/gpuv3d` on and after `gpud again`,
-`tests/render`:
+The package is `mesa` (`package`): these libraries, their headers and
+`glxgears`; it needs `xlibs` (libGL's), and `xserver` only for X programs.
+
+`tests/render`, on a Pi 5 or 500 (`/etc/drivers/gpuv3d` with the word `off`
+turns the chip off: then the processor draws):
 
 - `rendertest`: requests and jobs that must be refused or contained.
 - `triangle OUT.ppm [SIZE [FRAMES]]`: at size 256 the picture's MD5 is
@@ -39,4 +45,5 @@ On a Pi 5 or 500, with `/etc/drivers/gpuv3d` on and after `gpud again`,
 - `more`: a texture and its smaller copies, a compute shader, 2 million
   triangles, each result checked (softpipe gets the last wrong, on Linux
   too).
-- `window SECONDS [SIZE]`: the triangle turning in a window.
+- `window SECONDS [SIZE]`: the triangle turning in a window, resized half
+  way, the new size's corners checked.

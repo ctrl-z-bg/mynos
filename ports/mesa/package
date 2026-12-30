@@ -1,0 +1,19 @@
+# OpenGL's native package (tools/pkg-build-native.sh, doc/decisions/
+# binary-packages.md, mynos-rawl.13): ports/mesa/build.sh ARCH first, for
+# each processor. Programs reach it by an rpath to /usr/local/pkg/mesa/lib.
+# xlibs is libGL's (GLX, X programs); the X server only they want, so it is
+# no dependency.
+NAME=mesa
+VERSION=26.3.3
+REVISION=1
+DESCRIPTION="OpenGL, OpenGL ES 3.1 and EGL (Mesa): drawn by the graphics chip on a Raspberry Pi 5 or 500, by the processor elsewhere; in MyNOS's own windows, or X programs' (GLX, VirtualGL; with the xserver package: glxgears)"
+CATEGORY=system
+LICENSE="MIT AND LicenseRef-wxWindows-3.1 AND Zlib AND GPL-3.0-or-later WITH GCC-exception-3.1"
+ARCHS='x86_64 aarch64'
+MIN_MYNOS=2.0.1+1296              # (the dynamic loader; the Pis' chip: from render/1's on)
+DEPENDS=xlibs
+TREES='build/mesa-$ARCH/stage/lib:lib build/mesa-$ARCH/stage/include:include'
+FILES='build/mesa-$ARCH/stage/bin/glxgears:bin/glxgears build/mesa-$ARCH/stage/COPYING:COPYING'
+BINARIES='glxgears:bin/glxgears'
+DOC=ports/mesa/README.md
+SOURCE="mesa: https://archive.mesa3d.org/mesa-26.3.3.tar.xz (sha256 36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025); libdrm: https://dri.freedesktop.org/libdrm/libdrm-2.4.133.tar.xz (sha256 fc68f9d0ba2ea63c9432a299e14fea09fad7a8a66e8039fcd7802ca59f77b4f5); virtualgl: https://github.com/VirtualGL/virtualgl/releases/download/3.1.5/VirtualGL-3.1.5.tar.gz (sha256 8a3249c4fa8eea928362ca97b8fe16e5b356e3a18cd16d87e3efa72a870750b6); libjpeg-turbo: https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.2/libjpeg-turbo-3.2.2.tar.gz (sha256 6d47c2b56790451c118a7a5d6a905c7a0f0ca51ba7adeaf5321f576d95ed385a); mesa-demos: https://archive.mesa3d.org/demos/mesa-demos-9.0.0.tar.xz (sha256 3046a3d26a7b051af7ebdd257a5f23bfeb160cad6ed952329cdff1e9f1ed496b); zlib as Mesa's build takes it (subprojects/zlib.wrap); libstdc++ and libgcc: GCC 14.2.0's; MyNOS's part, patches and build: ports/mesa in MyNOS (https://github.com/ctrl-z-bg/mynos)"

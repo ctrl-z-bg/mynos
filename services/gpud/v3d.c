@@ -46,7 +46,7 @@
 
 static volatile unsigned int * hub, * core, * sms, * pm, * asb;
 static int pi5, ver;
-static char state_text[400] = "off (/etc/drivers/gpuv3d)";
+static char state_text[400] = "not used yet: its tests at the first program";
 
 #define HUB(o)  hub[(o) / 4]
 #define CORE(o) core[(o) / 4]
@@ -461,10 +461,37 @@ enum { ENGINE_CL, ENGINE_TFU, ENGINE_CSD };
    IOS COEF0-3 ICFG. CSD: its seven words. Every address in them goes
    through the session's table. */
 
+/* On for a Pi 5; a Pi 4's, not yet run on a board (mynos-rawl.9), only
+   with the switch. /etc/drivers/gpuv3d: "off" turns it off, anything else
+   on. Read at each use: the disk is not there yet when gpud starts */
+static int allowed(void)
+{
+  char word[8];
+  return mynos_switch("gpuv3d", word, sizeof word) ? strcmp(word, "off") != 0 : pi5;
+}
+
+/* the ladder, once: at the first program's use, not at gpud's start, so
+   that a V3D that stops the board cannot do it at every start */
+static int tested;                         /* 1: passed; -1: not */
+static void test(void)
+{
+  int r;
+  long long t0 = now_us();
+  watchdog(1);
+  r = ladder();
+  watchdog(0);
+  if (r) snprintf(state_text, sizeof state_text, "not up: stopped at rung %d (the log says how)", r);
+  off();
+  tested = r ? -1 : 1;
+  say("%s (%d ms)\n", state_text, (int)((now_us() - t0) / 1000));
+}
+
 static int r_up(void)
 {
   int r;
-  if (registers() < 0) return -1;
+  if (!allowed() || registers() < 0) return -1;
+  if (!tested) test();
+  if (tested < 0) return -1;
   watchdog(1);
   if ((r = power_up(1)) == 0) {
     HUB(HUB_INT_MSK_SET) = ~0u; HUB(HUB_INT_CLR) = ~0u;
@@ -608,24 +635,17 @@ int v3_probe(void)
   return -1;
 }
 
+/* at gpud's start only served, nothing of the V3D touched; by "gpud again"
+   its tests, now */
 void v3_up(void)
 {
-  int r;
-  if (!mynos_switch("gpuv3d", NULL, 0)) {
-    snprintf(state_text, sizeof state_text, "off (/etc/drivers/gpuv3d)");
-    say("a Pi %d's: %s\n", pi5 ? 5 : 4, state_text);
-    return;
+  static int started;
+  if (started++ && allowed() && registers() == 0) {
+    render_hold();
+    test();
+    render_free();
   }
-  if (registers() < 0) return;
-  render_hold();
-  watchdog(1);
-  r = ladder();
-  watchdog(0);
-  if (r) snprintf(state_text, sizeof state_text, "not up: stopped at rung %d (the log says how)", r);
-  off();                             /* (no clock, no heat, until a program wants it) */
-  render_free();
-  say("%s\n", state_text);
-  if (r == 0) render_serve(&backend);
+  render_serve(&backend);
 }
 
 static void off(void)
@@ -648,7 +668,7 @@ void v3_status(char * out, int n)
 {
   char a[80];
   v3_name(a, sizeof a);
-  snprintf(out, (size_t)n, "%s: %s\n", a, state_text);
+  snprintf(out, (size_t)n, "%s: %s\n", a, allowed() ? state_text : "off (/etc/drivers/gpuv3d)");
   { int k = (int)strlen(out); if (k < n) render_status(out + k, n - k); }
 }
 
