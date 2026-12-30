@@ -1,7 +1,7 @@
 /* dav1d's config.h for MyNOS (meson's, written by hand: README.mynos):
    8-bit pictures only; the architecture's own code (its assembly: x86's
-   SSE, AVX2 and AVX-512, chosen at run time; AArch64's NEON, without the
-   dot product, i8mm and SVE: MyNOS has no getauxval to tell) where the
+   SSE, AVX2 and AVX-512, AArch64's NEON and the dot product and i8mm
+   ones, chosen at run time; not SVE, which MyNOS does not keep) where the
    build gives DAV1D_ASM (services/media/Makefile), plain C elsewhere */
 #if defined(DAV1D_ASM) && defined(__x86_64__)
 #define DAV1D_X86_64_ASM 1
@@ -39,19 +39,19 @@
 #define HAVE_ASM (DAV1D_X86_64_ASM || DAV1D_X86_32_ASM || DAV1D_AARCH64_ASM)
 #define HAVE_AS_FUNC 0
 #define HAVE_AS_ARCH_DIRECTIVE 0
-#define HAVE_AS_ARCHEXT_DOTPROD_DIRECTIVE 0
-#define HAVE_AS_ARCHEXT_I8MM_DIRECTIVE 0
+#define HAVE_AS_ARCHEXT_DOTPROD_DIRECTIVE DAV1D_AARCH64_ASM
+#define HAVE_AS_ARCHEXT_I8MM_DIRECTIVE DAV1D_AARCH64_ASM
 #define HAVE_AS_ARCHEXT_SVE_DIRECTIVE 0
 #define HAVE_AS_ARCHEXT_SVE2_DIRECTIVE 0
-#define HAVE_DOTPROD 0
-#define HAVE_I8MM 0
+#define HAVE_DOTPROD DAV1D_AARCH64_ASM
+#define HAVE_I8MM DAV1D_AARCH64_ASM
 #define HAVE_SVE 0
 #define HAVE_SVE2 0
 #define HAVE_C11_GENERIC 1
 #define HAVE_CLOCK_GETTIME 1
 #define HAVE_DLSYM 0
 #define HAVE_ELF_AUX_INFO 0
-#define HAVE_GETAUXVAL 0
+#define HAVE_GETAUXVAL DAV1D_AARCH64_ASM
 #define HAVE_IO_H 0
 #define HAVE_MEMALIGN 0
 #define HAVE_POSIX_MEMALIGN 1

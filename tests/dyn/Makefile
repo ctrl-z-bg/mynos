@@ -32,6 +32,12 @@ notls: notls.c $(DYN)/libc.mynos.2.so
 	$(DYN_CC) $(DYN_CFLAGS) -Wall -c notls.c -o notls.o
 	$(DYN_CC) $(DYN_LDFLAGS) -o $@ $(DYN_START) notls.o $(DYN_END)
 
+# (much thread-local data of its own, and its library a symbolic link that
+# dyn makes: mynos-8724)
+bigtls: bigtls.c libgreet.so
+	$(DYN_CC) $(DYN_CFLAGS) -Wall -c bigtls.c -o bigtls.o
+	$(DYN_CC) $(DYN_LDFLAGS) -Wl,-rpath,/tmp/dyn-lib -o $@ $(DYN_START) bigtls.o libgreet.so $(DYN_END)
+
 thdyn: thdyn.c $(DYN)/libc.mynos.2.so
 	$(DYN_CC) $(DYN_CFLAGS) -Wall -c thdyn.c -o thdyn.o
 	$(DYN_CC) $(DYN_LDFLAGS) -o $@ $(DYN_START) thdyn.o $(DYN_END)
@@ -55,11 +61,11 @@ init.byte: init.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitive
 ocamlrun: ../../mynos-runtime/ocamlrun
 	$(STRIP) -o $@ $<
 
-ramdisk.dsk: init.byte ocamlrun dyn orphan notls thdyn thsig plain $(DRIVERS) ../../services/mount/mountd ../../loader/ld-mynos
+ramdisk.dsk: init.byte ocamlrun dyn orphan notls bigtls thdyn thsig plain $(DRIVERS) ../../services/mount/mountd ../../loader/ld-mynos
 	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun plain \
-	  dyn/dyn=dyn dyn/orphan=orphan dyn/notls=notls dyn/thdyn=thdyn dyn/thsig=thsig dyn/libgreet.so=libgreet.so dyn/libmore.so=libmore.so \
+	  dyn/dyn=dyn dyn/orphan=orphan dyn/notls=notls dyn/bigtls=bigtls dyn/thdyn=thdyn dyn/thsig=thsig dyn/libgreet.so=libgreet.so dyn/libmore.so=libmore.so \
 	  lib/ld-mynos=../../loader/ld-mynos lib/libc.mynos.2.so=$(DYN)/libc.mynos.2.so \
 	  $(DRIVERS) ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
 
 clean:
-	rm -f *~ *.o *.so *.cm[io] *.byte dyn orphan notls thdyn thsig plain ocamlrun ramdisk.dsk
+	rm -f *~ *.o *.so *.cm[io] *.byte dyn orphan notls bigtls thdyn thsig plain ocamlrun ramdisk.dsk

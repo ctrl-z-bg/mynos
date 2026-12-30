@@ -31,6 +31,8 @@
 #include <sys/file.h>
 #include <ucontext.h>
 #include <sys/mman.h>
+#include <sys/ipc.h>
+#include <sys/shm.h>
 #include <sys/select.h>
 #include <sys/resource.h>
 #include <sys/sendfile.h>
@@ -4611,6 +4613,49 @@ static int ends_in(pid_t pid, int ms)
   return -1;
 }
 
+/* System V's shared memory (mynos-7wqy.60): X's MIT-SHM is made of it */
+static void test_sysvshm(void)
+{
+  key_t key = 0x4D790000 + (getpid() & 0xFFFF);
+  struct shmid_ds ds;
+  int id, id2, i, st;
+  char * p, * q;
+  pid_t pid;
+  id = shmget(IPC_PRIVATE, 10000, IPC_CREAT | 0600);
+  p = id < 0 ? (void *)-1 : shmat(id, NULL, 0);
+  check("shmget, shmat: a private segment, zeroed", id >= 0 && p != (void *)-1 && p[0] == 0 && p[9999] == 0);
+  if (p == (void *)-1) return;
+  check("  IPC_STAT: its size as asked, one attached, its mode, its maker",
+        shmctl(id, IPC_STAT, &ds) == 0 && ds.shm_segsz == 10000 && ds.shm_nattch == 1 &&
+        (ds.shm_perm.mode & 0777) == 0600 && ds.shm_cpid == getpid() && ds.shm_perm.uid == geteuid());
+  if ((pid = fork()) == 0) {               /* by its id, as X's server does */
+    char * c = shmat(id, NULL, 0), * r = shmat(id, NULL, SHM_RDONLY);
+    if (c == (void *)-1 || r == (void *)-1) _exit(1);
+    for (i = 0; i < 10000; i++) c[i] = (char)(i * 7);
+    if (r[9999] != (char)(9999 * 7) || shmctl(id, IPC_STAT, &ds) || ds.shm_nattch != 3) _exit(2);
+    _exit(shmdt(c) || shmdt(r) ? 3 : 7);
+  }
+  waitpid(pid, &st, 0);
+  for (i = 0; i < 10000 && p[i] == (char)(i * 7); i++) ;
+  check("  what another process writes in it is here", WIFEXITED(st) && WEXITSTATUS(st) == 7 && i == 10000);
+  check("  IPC_RMID with it attached: still here, and nobody attaches it again",
+        shmctl(id, IPC_RMID, NULL) == 0 && p[5000] == (char)(5000 * 7) && (p[1] = 3) == 3 &&
+        shmat(id, NULL, 0) == (void *)-1 && errno == EINVAL && shmctl(id, IPC_STAT, &ds) < 0 && errno == EINVAL);
+  check("  shmdt, and twice: EINVAL", shmdt(p) == 0 && shmdt(p) < 0 && errno == EINVAL);
+  check("shmget by key: not there, ENOENT", shmget(key, 100, 0) < 0 && errno == ENOENT);
+  id = shmget(key, 100, IPC_CREAT | IPC_EXCL | 0600);
+  id2 = shmget(key, 100, IPC_CREAT | 0600);
+  check("  made, then found: one id", id >= 0 && id2 == id && shmget(key, 0, 0) == id);
+  check("  IPC_EXCL, there already: EEXIST; larger than it is: EINVAL",
+        shmget(key, 100, IPC_CREAT | IPC_EXCL) < 0 && errno == EEXIST && shmget(key, 101, 0) < 0 && errno == EINVAL);
+  p = shmat(id, NULL, 0); q = shmat(id2, NULL, 0);
+  check("  attached twice: two places, one memory", p != (void *)-1 && q != (void *)-1 && p != q && (p[7] = 42) && q[7] == 42);
+  shmdt(p); shmdt(q);
+  check("  taken away, the key too", shmctl(id, IPC_RMID, NULL) == 0 && shmget(key, 100, 0) < 0 && errno == ENOENT);
+  check("  size 0, no such id, an odd address: EINVAL", shmget(IPC_PRIVATE, 0, IPC_CREAT) < 0 && errno == EINVAL &&
+        shmat(-1, NULL, 0) == (void *)-1 && errno == EINVAL && shmctl(0x7FFFFFFF, IPC_STAT, &ds) < 0 && errno == EINVAL);
+}
+
 /* posix --sem: another program, which knows only the names */
 static int sem_partner(void)
 {
@@ -4970,6 +5015,7 @@ int main(int argc, char ** argv)
   shared();
   memfds_left();
   if (tmpfs()) between_processes();
+  if (tmpfs()) test_sysvshm();
   if (tmpfs()) perls();
   if (tmpfs()) waits_cut();
   nameless();

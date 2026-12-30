@@ -97,6 +97,9 @@ static inline void arch_cycles(unsigned int * lo, unsigned int * hi) {
   *hi = (unsigned int)(v >> 32);
 }
 
+/* what the processor has, in Linux's bits, for a new program (hwcap.c) */
+unsigned long arch_hwcap(unsigned long * hwcap2);
+
 /* no CPUID: nothing to report */
 static inline void arch_cpuid(unsigned int leaf, unsigned int * b, unsigned int * c) {
   (void)leaf; *b = 0; *c = 0;

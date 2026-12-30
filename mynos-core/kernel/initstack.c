@@ -28,7 +28,7 @@
 #include "kutils.h"
 #include "random.h"
 
-#define AUX_WORDS (2 * 6)      /* PHDR PHENT PHNUM PAGESZ ENTRY RANDOM */
+#define AUX_WORDS (2 * 8)      /* PHDR PHENT PHNUM PAGESZ ENTRY HWCAP RANDOM HWCAP2 */
 
 static char * default_argv[] = { "mynos", NULL };
 
@@ -121,6 +121,8 @@ int fillInitialStack(struct initial_stack * s, vaddr_t topUser, const struct aux
   }
   WORD(6);  WORD(PAGE_SIZE);                        /* AT_PAGESZ */
   WORD(9);  WORD(aux->entry);                       /* AT_ENTRY */
+  WORD(16); WORD(aux->hwcap);                       /* AT_HWCAP */
   WORD(25); WORD(random);                           /* AT_RANDOM */
+  WORD(26); WORD(aux->hwcap2);                      /* AT_HWCAP2 */
   return 1;                                         /* (AT_NULL: zeros) */
 }

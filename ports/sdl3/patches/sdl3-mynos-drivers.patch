@@ -87,13 +87,13 @@ diff -ru a/src/video/SDL_sysvideo.h b/src/video/SDL_sysvideo.h
 diff -ru a/src/video/SDL_video.c b/src/video/SDL_video.c
 --- a/src/video/SDL_video.c	2026-11-24 17:39:48.000000000 +0100
 +++ b/src/video/SDL_video.c	2026-12-24 17:12:36.259257473 +0100
-@@ -89,6 +89,9 @@
- #ifdef SDL_VIDEO_DRIVER_PRIVATE
-     &PRIVATE_bootstrap,
+@@ -98,6 +98,9 @@
+ #endif
+     &X11_bootstrap,
  #endif
 +#ifdef SDL_VIDEO_DRIVER_MYNOS
 +    &MYNOS_bootstrap,
 +#endif
- #ifdef SDL_VIDEO_DRIVER_COCOA
-     &COCOA_bootstrap,
+ #ifdef SDL_VIDEO_DRIVER_WAYLAND
+     &Wayland_bootstrap,
  #endif

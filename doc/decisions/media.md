@@ -1348,8 +1348,9 @@ decoding thread, the conversion to a 1280x720 window:
   - openh264's (SSE2, AVX2): H.264 1080p 76 -> 97 (its CABAC parsing,
     C, the rest).
 - **AArch64:** the three libraries' NEON (dav1d's arm/64 assembly,
-  libvpx's NEON intrinsics, openh264's arm64 assembly), plain NEON: MyNOS
-  has no getauxval for the dot product, i8mm and SVE. In MyNOS on the Pi
+  libvpx's NEON intrinsics, openh264's arm64 assembly), plain NEON (since
+  2026-12-30 dav1d's dot product and i8mm too, by AT_HWCAP: mynos-3709;
+  libvpx is still built without). In MyNOS on the Pi
   (KVM), every checksum equal to the plain C's:
   VP8 128/92/55 -> 273/181/114 fps (480p/720p/1080p), VP9 86/44/20 ->
   157/85/41, AV1 68/27/10 -> 110/55/25, H.264 92/47/22 -> 105/50/23

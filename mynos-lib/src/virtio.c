@@ -15,6 +15,7 @@
    1.2: 4.1 for PCI, 2.7 for the queues). */
 
 #include <stddef.h>
+#include <string.h>
 #include "../include/mynos.h"
 #include "../include/mynos_virtio.h"
 
@@ -301,7 +302,7 @@ int virtq_setup(virtio_dev_t * d, int index, int max, virtq_t * q)
   R16(c, C_QSELECT) = index;
   size = R16(c, C_QSIZE);
   if (size == 0) return -1;
-  while (size > (unsigned)max) size /= 2;
+  while (size > (unsigned)max || size > VIRTQ_MAX) size /= 2;
   R16(c, C_QSIZE) = size;
   /* descriptors, then the driver's ring, then (aligned to 4) the
      device's ring: one piece of memory */
@@ -320,6 +321,7 @@ int virtq_setup(virtio_dev_t * d, int index, int max, virtq_t * q)
   q->free_head = 0;
   q->num_free = size;
   q->last_used = 0;
+  memset(q->offered, 0, sizeof q->offered);
   write64(c, C_QDESC, phys);
   write64(c, C_QDRIVER, phys + desc_bytes);
   write64(c, C_QDEVICE, phys + used_off);
@@ -343,6 +345,7 @@ int virtq_add(virtq_t * q, const virtq_buf_t * bufs, int n)
   }
   q->free_head = q->desc[d].next;
   q->num_free -= n;
+  q->offered[head] = 1;
   q->avail->ring[q->avail->idx % q->size] = head;
   mb();                                  /* the entry, then the index */
   q->avail->idx++;
@@ -357,16 +360,24 @@ void virtq_kick(virtq_t * q)
 
 int virtq_get(virtq_t * q, unsigned int * len)
 {
-  int id, d, n = 1;
-  if (q->last_used == q->used->idx) return -1;
-  mb();                                  /* the index, then the entry */
-  id = q->used->ring[q->last_used % q->size].id;
-  if (len) *len = q->used->ring[q->last_used % q->size].len;
-  q->last_used++;
+  unsigned int id;
+  int d, n = 1;
+  /* (an answer to a request never made is left out: QEMU's sound card does
+     not empty its streams when the machine restarts, and gives the new
+     system's queue what the one before had offered; put back on the free
+     list, such a descriptor would be there twice) */
+  do {
+    if (q->last_used == q->used->idx) return -1;
+    mb();                                /* the index, then the entry */
+    id = q->used->ring[q->last_used % q->size].id;
+    if (len) *len = q->used->ring[q->last_used % q->size].len;
+    q->last_used++;
+  } while (id >= (unsigned int)q->size || !q->offered[id]);
+  q->offered[id] = 0;
   /* its descriptors back on the free list */
-  for (d = id; q->desc[d].flags & VIRTQ_DESC_F_NEXT; d = q->desc[d].next) n++;
+  for (d = (int)id; q->desc[d].flags & VIRTQ_DESC_F_NEXT; d = q->desc[d].next) n++;
   q->desc[d].next = q->free_head;
-  q->free_head = id;
+  q->free_head = (unsigned short)id;
   q->num_free += n;
-  return id;
+  return (int)id;
 }

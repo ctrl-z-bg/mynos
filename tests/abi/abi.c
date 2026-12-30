@@ -25,6 +25,52 @@ static int failures = 0;
    TLS block as empty: a new thread's TLS lay on its stack's top, where
    pthread_create writes (Gfx's clip, read as on, drew nothing) */
 static __thread long tls_zeros[16];
+#ifdef __aarch64__
+/* what AT_HWCAP tells must run here: each told group used once, its result
+   known (one told wrongly is an illegal instruction) (mynos-3709) */
+static int features_work(void)
+{
+  unsigned long cap = getauxval(AT_HWCAP);
+  int ok = (cap & 3) == 3;                              /* FP, ASIMD: always */
+  if (cap & (1ul << 3)) {                               /* AES: SubBytes(0) */
+    unsigned long v;
+    __asm__ (".arch_extension crypto\n movi v0.16b, #0\n movi v1.16b, #0\n"
+             "aese v0.16b, v1.16b\n mov %0, v0.d[0]" : "=r"(v) : : "v0", "v1");
+    ok = ok && v == 0x6363636363636363ul;
+  }
+  if (cap & (1ul << 4)) {                               /* PMULL: 3 x 3, no carries */
+    unsigned long v;
+    __asm__ (".arch_extension crypto\n movi v0.2d, #0\n mov v0.d[0], %1\n"
+             "pmull v0.1q, v0.1d, v0.1d\n mov %0, v0.d[0]" : "=r"(v) : "r"(3ul) : "v0");
+    ok = ok && v == 5;
+  }
+  if (cap & (1ul << 6)) {                               /* SHA-256: the schedule of zeros */
+    unsigned long v;
+    __asm__ (".arch_extension crypto\n movi v0.16b, #0\n movi v1.16b, #0\n"
+             "sha256su0 v0.4s, v1.4s\n mov %0, v0.d[0]" : "=r"(v) : : "v0", "v1");
+    ok = ok && v == 0;
+  }
+  if (cap & (1ul << 7)) {                               /* CRC32 of a 0 byte from ~0 */
+    unsigned int v;
+    __asm__ (".arch_extension crc\n crc32b %w0, %w1, wzr" : "=r"(v) : "r"(~0u));
+    ok = ok && v == 0x2DFD1072u;
+  }
+  if (cap & (1ul << 8)) {                               /* LSE */
+    unsigned long m = 40, was;
+    __asm__ (".arch_extension lse\n ldaddal %2, %0, %1" : "=&r"(was), "+Q"(m) : "r"(2ul) : "memory");
+    ok = ok && was == 40 && m == 42;
+  }
+  if (cap & (1ul << 20)) {                              /* the dot product: 4 of 2 x 3 */
+    unsigned int v;
+    __asm__ (".arch_extension dotprod\n movi v0.4s, #0\n movi v1.16b, #2\n movi v2.16b, #3\n"
+             "udot v0.4s, v1.16b, v2.16b\n mov %w0, v0.s[0]" : "=r"(v) : : "v0", "v1", "v2");
+    ok = ok && v == 24;
+  }
+  printf("abi: AT_HWCAP %lx, AT_HWCAP2 %lx\n", cap, getauxval(AT_HWCAP2));
+  return ok;
+}
+#endif
+
 static void * tls_reader(void * unused) {
   long n = 0;
   int i;
@@ -1191,6 +1237,9 @@ int main(int argc, char ** argv) {
     for (i = 0; i < 16; i++) tls_zeros[i] = 0x5A5A;
     check("the auxiliary vector: the program's headers, random bytes",
           getauxval(AT_PHDR) != 0 && getauxval(AT_PHNUM) != 0 && getauxval(AT_RANDOM) != 0);
+#ifdef __aarch64__
+    check("the processor's features are told (AT_HWCAP), and those told work", features_work());
+#endif
     if (pthread_create(&t, NULL, tls_reader, NULL) == 0) pthread_join(t, &nonzero);
     check("a new thread's TLS starts at zero", nonzero == NULL);
   }
