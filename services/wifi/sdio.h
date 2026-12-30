@@ -37,6 +37,8 @@ int sdio_enable(int fn, int ms);
 /* the bus at 50 MHz (on 1) or back at 25 (on 0): 1 done, 0 not for this
    card or controller, -1 refused */
 int sdio_high_speed(int on);
+/* the bus's clock now, in Hz (a Pi 4's fastest is 41.7 MHz) */
+unsigned int sdio_clock(void);
 
 /* the commands and transfers that failed (the controller reset after
    each) */

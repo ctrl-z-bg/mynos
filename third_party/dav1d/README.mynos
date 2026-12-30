@@ -19,9 +19,10 @@ for x86-64 ELF, by hand); config.h turns ARCH_X86_64 and HAVE_ASM on when
 the build gives DAV1D_ASM (services/media/Makefile, on the x86-64 only).
 SSE2 to AVX-512, chosen at run time; pictures bit-exact with the C code.
 
-On AArch64 (the same day): its arm/64 NEON assembly (8-bit; not the
-dot-product, i8mm and SVE variants), src/arm's cpu.c and headers; config.h
-turns ARCH_AARCH64 on with DAV1D_ASM. Pictures bit-exact.
+On AArch64 (the same day): its arm/64 NEON assembly (8-bit), src/arm's
+cpu.c and headers; config.h turns ARCH_AARCH64 on with DAV1D_ASM. Pictures
+bit-exact. Since 2026-12-30 the dot product and i8mm variants too, chosen
+at run time by AT_HWCAP (mynos-3709); not SVE's.
 
 On i386 (the same day): the same src/x86 files (their 32-bit parts: SSE2
 to SSSE3), x86_32/config.asm (ARCH_X86_32, nasm -f elf32). Bit-exact.

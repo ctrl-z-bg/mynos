@@ -96,7 +96,7 @@ int sdio_bcm2837;
 static volatile unsigned int * mmc, * gpio;
 static volatile unsigned int * gio;       /* a Pi 5's GPIO (bank 0) */
 static int pi5;
-static unsigned int base_hz, rca;
+static unsigned int base_hz, bus_hz, rca;
 static int blksz[3] = { 64, 64, 512 };
 
 #define R(OFF) mmc[(OFF) / 4]
@@ -234,6 +234,7 @@ static int set_clock(unsigned int hz)
   if (wait_reg(CONTROL1, 2u, 2u, 100) < 0) return -1;
   W(CONTROL1, c1 | 4u);
   udelay(100);
+  bus_hz = n ? base_hz / (2 * n) : base_hz;
   return 0;
 }
 
@@ -298,11 +299,12 @@ static void pins5(void)
    GPFSEL4's bits 9-11) */
 static int wl_on(int on)
 {
-  unsigned int in[2] = { 128 + 1, on ? 1u : 0u }, out[2];
+  unsigned int b[8] __attribute__((aligned(16))) =
+    { sizeof b, 0, 0x00038041, 8, 8, 128 + 1, on ? 1u : 0u, 0 };
   if (pi5) {
-    volatile unsigned int * b = gio + 0x500 / 4;
-    b[1] = on ? b[1] | 1u << 28 : b[1] & ~(1u << 28);
-    b[2] &= ~(1u << 28);
+    volatile unsigned int * g = gio + 0x500 / 4;
+    g[1] = on ? g[1] | 1u << 28 : g[1] & ~(1u << 28);
+    g[2] &= ~(1u << 28);
     return 0;
   }
   if (sdio_bcm2837) {
@@ -317,7 +319,9 @@ static int wl_on(int on)
     gpio[(on ? 0x20 : 0x2C) / 4] = 1u << (41 - 32);
     return 0;
   }
-  return pi_property(0x00038041, in, 2, out, 2);
+  /* (the firmware answers 0 in the line's place, and leaves the tag's
+     response bit, which pi_property wants, clear: seen on a Pi 400) */
+  return mynos_piFirmware(b, sizeof b) == 0 && b[5] == 0 ? 0 : -1;
 }
 
 /* ---- the card's commands ---- */
@@ -452,27 +456,35 @@ int sdio_init(void)
   return 0;
 }
 
-/* high speed: 50 MHz, the card told by its CCCR's bus speed select
-   (0x13: SHS it can, EHS on), the controller by CONTROL0's high speed bit,
-   as Linux's mmc core does for a card that can; a Pi 5's controller only
-   (the SD card's, the same controller, runs so: mynos-yd80). on 0: back
-   to 25 MHz. 1 done, 0 not for this card or controller, -1 refused */
+/* high speed: 50 MHz at most, the card told by its CCCR's bus speed select
+   (0x13: SHS it can, EHS on), as Linux's mmc core does for a card that can.
+   A Pi 5's controller has a high speed bit (CONTROL0's bit 2: the SD
+   card's, the same controller, runs so: mynos-yd80); a Pi 4's here is the
+   older one, not its SD card's, and has none: Linux's bcm2835-mmc.c leaves
+   the bit 0 (NO_HISPD_BIT), only the clock faster, 250 MHz / 6 = 41.7
+   (mynos-i1lk). The BCM2837's is the same one, not tried. on 0: back to
+   25 MHz. 1 done, 0 not for this card or controller, -1 refused */
 int sdio_high_speed(int on)
 {
   int v;
-  if (!pi5) return 0;
+  if (sdio_bcm2837) return 0;
   v = sdio_byte(0, 0x13, -1);
   if (v < 0 || !(v & 1)) return 0;
   if (on) {
     if (sdio_byte(0, 0x13, v | 2) < 0) return -1;
-    W(CONTROL0, R(CONTROL0) | 4u);
+    if (pi5) W(CONTROL0, R(CONTROL0) | 4u);
     if (set_clock(50000000) < 0) return -1;
   } else {
     set_clock(25000000);
-    W(CONTROL0, R(CONTROL0) & ~4u);
+    if (pi5) W(CONTROL0, R(CONTROL0) & ~4u);
     sdio_byte(0, 0x13, v & ~2);
   }
   return 1;
+}
+
+unsigned int sdio_clock(void)
+{
+  return bus_hz;
 }
 
 /* ---- the backplane ---- */

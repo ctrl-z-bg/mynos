@@ -74,6 +74,16 @@ static void mynos_ldso_tls(void)
 		libc.tls_size = sizeof builtin_tls;
 		if (__copy_tls((void*)builtin_tls) != self) a_crash();
 		libc.tls_size = keep;
+	} else {
+		/* a program with much of its own (a C++ one with its library
+		 * inside: CMake, 2.5 KB, too much for the i386's builtin_tls):
+		 * memory of its own, till the loader makes the last one, once
+		 * the libraries are known. Left as it was, the libc's module
+		 * had no place, and the first library that was a symbolic link
+		 * ended the program (mynos-8724) */
+		void *m = mmap(0, libc.tls_size, PROT_READ|PROT_WRITE,
+			MAP_ANONYMOUS|MAP_PRIVATE, -1, 0);
+		if (m == MAP_FAILED || __init_tp(__copy_tls(m)) < 0) a_crash();
 	}
 }
 

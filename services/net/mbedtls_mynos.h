@@ -20,6 +20,12 @@
 #undef MBEDTLS_SSL_DTLS_CONNECTION_ID
 #undef MBEDTLS_SSL_COOKIE_C
 
+/* SHA-256 by the processor's instructions where an ARMv8 one has them
+   (AT_HWCAP; AES and GCM are so by default): mynos-3709 */
+#ifdef __aarch64__
+#define MBEDTLS_SHA256_USE_ARMV8_A_CRYPTO_IF_PRESENT
+#endif
+
 /* entropy: the platform's source is Linux's getrandom (355), which MyNOS's
    kernel serves (mynos-core/kernel/random.c) */
 

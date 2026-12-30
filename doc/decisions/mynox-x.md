@@ -49,6 +49,8 @@ ends, the text console comes back.
    or twm, xclock and an xterm. It ends when twm ends (its menu's Exit),
    or the first xterm ends, or X ends; Ctrl-Alt-End ends displayd's
    session and so X. Then `displayctl stop` gives the console back.
+   twm places new windows by itself (`RandomPlacement`, since 2026-12-30):
+   as it comes it asks where, with a grid that follows the pointer.
 
 ## What it costs, what is missing
 

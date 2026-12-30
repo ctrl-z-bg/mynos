@@ -2,9 +2,9 @@
 # fullscreen COMMAND...: a program that draws on MyNOS's display (the SDL
 # ones of pkgsrc: chocolate-doom, scummvm, dosbox-x, vice) from MyNOX's text
 # console, with no X: displayd's graphical session on, the program, the
-# console again when it ends (mynos-6m7x). In X's session started by startx
-# such a program has no place, X having the whole screen: WINDOW=1 startx
-# keeps X in a window, and leaves room for it.
+# console again when it ends (mynos-6m7x). Inside X's session it is not
+# needed: SDL opens an X window there (mynos-7wqy.60), if its package is
+# SDL3 3.4.16nb1 or later; with an older one, WINDOW=1 startx leaves room.
 [ $# -gt 0 ] || { echo "usage: fullscreen COMMAND [ARGUMENTS]" >&2; exit 2; }
 command -v "$1" > /dev/null || { echo "fullscreen: $1: not found" >&2; exit 127; }
 displayctl start || exit 1

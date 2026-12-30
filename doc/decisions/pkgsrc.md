@@ -459,6 +459,14 @@ Cesare, 2026-12-30: a Doom, a Prolog and VICE from pkgsrc. On x86-64.
   (`~/.local/share/vice/C64`, `share/doc/vice/README.roms`). To check a
   package: the images of VICE's sources looked for by their contents in
   every file of it.
+- **`vice-roms`** (Cesare, the same day: "uno script che scarica quelle rom e
+  le mette nel posto giusto"; mynos-7wqy.62, `vice` 3.10nb7): the user's
+  machine fetches VICE's sources, 14 MB, from its authors' place, and writes
+  the 110 images alone in `~/.local/share/vice` (`-s`: for every user). A C
+  program, not a script: MyNOS has no `tar` nor `sha512sum`, and libcurl,
+  zlib and OpenSSL come with VICE's package anyway; the same on MyNOX. It
+  says whose they are and asks first; it writes nothing unless the archive
+  has the SHA-512 of pkgsrc's `distinfo`. We distribute none of them.
 - **Prolog: `lang/swi-prolog-lite` 8.0.2** (LGPL 2.1), built inside MyNOX: the
   build runs the Prolog it has made. gprolog compiles to machine code of its
   own, for few processors. pkgsrc marks SWI-Prolog BROKEN with today's
@@ -468,6 +476,8 @@ Cesare, 2026-12-30: a Doom, a Prolog and VICE from pkgsrc. On x86-64.
   `startx`, where X has the whole screen (displayd: "another window has the
   whole screen"). `fullscreen PROGRAM`, from the text console, turns the
   display's session on for it and off at its end; or `WINDOW=1 startx`.
+  Since SDL3 3.4.16nb1, of the same day, SDL has X11's driver too, and such a
+  program is a window of X's session (sdl3.md, mynos-7wqy.60).
 
 ## pkgin (mynos-bn2u)
 
