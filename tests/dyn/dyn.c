@@ -337,6 +337,24 @@ int main(int argc, char ** argv)
       check("a program with no TLS of its own: a link, a handler, sigaltstack", WIFEXITED(st2) && WEXITSTATUS(st2) == 0);
       if (!WIFEXITED(st2) || WEXITSTATUS(st2) != 0) printf("dyn: (notls: %x)\n", st2);
     }
+    {
+      /* the same built for fixed addresses (ET_EXEC at 0x400000): mapped
+         there by ld-mynos where the low half is the programs' (x86-64:
+         doc/decisions/higher-half.md), refused cleanly where it is the
+         kernel's (mynos-n1kt.1) */
+      char * av[] = { "/dyn/fixed", "/tmp/dyn-link", NULL };
+#if defined(__x86_64__)
+      int want = 0;
+#else
+      int want = 127;
+#endif
+      st2 = -1;
+      if (posix_spawn(&pid, av[0], NULL, NULL, av, NULL) == 0) waitpid(pid, &st2, 0);
+      check(want ? "a fixed-address program (ET_EXEC): refused, its addresses the kernel's"
+                 : "a fixed-address program (ET_EXEC at 0x400000): a link, a handler, sigaltstack",
+            WIFEXITED(st2) && WEXITSTATUS(st2) == want);
+      if (!WIFEXITED(st2) || WEXITSTATUS(st2) != want) printf("dyn: (fixed: %x)\n", st2);
+    }
     unlink("/tmp/dyn-link");
     {
       char * av[] = { "/dyn/bigtls", NULL };
