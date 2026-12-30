@@ -6099,3 +6099,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-30** — `py313-mynos` 0.1.0 published for the three processors (Cesare's yes; mynos-packages b871c4f, release pkgsrc-2.1),
   the archives built from python/ at 54872d87. It asks for no level: tried on 2.1.1 (bc818393) and 2.1.2. From the public index
   on new FAT disks, the three processors (AArch64 emulated): the guide's first example, every service described, a recording. `pymynos` is not on PyPI, on purpose.
+- **2026-12-30** — A semaphore, a lock or a condition shared between processes works (mynos-7wqy.54): the kernel knows a futex in
+  shared memory by its place there, not by the process alone; `sem_open` in libmynos (`/tmp/.shm-NAME`), `PTHREAD_PROCESS_SHARED`
+  conditions. Python's `multiprocessing` (Pool, Queue, Lock) runs with the python313 already published. A wake nobody waits for costs
+  75 ns, 170 before (`tests/bench/futexes.c`): the table is searched only as far as it is used.

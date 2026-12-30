@@ -25,6 +25,7 @@
 #include "global.h"
 #include "video.h"
 #include "mem/mem.h"
+#include "mem/externalmem.h"
 #include "gdt.h"
 #include "tss.h"
 #include "process.h"
@@ -65,36 +66,88 @@ int fault_handling(tss_t * t, vaddr_t sp);     /* fault.c: one record at a time 
 #define FUTEX_WAIT_BITSET  9
 #define FUTEX_WAKE_BITSET  10
 #define FUTEX_CMD_MASK     0x7F   /* without PRIVATE (128), CLOCK_REALTIME */
+#define FUTEX_PRIVATE      128
 #define FUTEX_CLOCK_REALTIME 256
 
-/* threads waiting on a futex word: (process, address) */
+/* threads waiting on a futex word: (process, address), and, for a word in
+   memory shared between processes waited for without FUTEX_PRIVATE, where it
+   is in the machine's memory: a wake from another process finds it by that
+   (a semaphore of sem_open, a process-shared lock; mynos-7wqy.54). Only a
+   shared page has it: a private one is copied after a fork, and the frame
+   the parent's waiter had would be its child's */
 #define MAXFUTEXWAITERS 256
 static struct {
   tss_t * thread;          /* NULL: free entry */
   pid_t pid;
   int32_t * addr;
+  paddr_t phys;            /* 0: none (private) */
   int timed;               /* waiting with a timeout */
 } waiters[MAXFUTEXWAITERS];
+static int waitersTop;         /* the used ones are before it: a wake looks no further */
+
+#define SHARED_THERE (PF_PRESENT | PF_SHARED)
+
+/* where the word at addr, the running process's, is in the machine's memory,
+   if its page is there and shared with others; else 0. (Its entry read, not
+   arch_virt_to_phys: one that is not there holds the pager's token) */
+static paddr_t sharedWord(int32_t * addr) {
+  pte_t * e = arch_pte((vaddr_t)addr);
+  if (e == NULL || (*e & SHARED_THERE) != SHARED_THERE) return 0;
+  return PTE_FRAME(*e) | ((vaddr_t)addr & 0xFFF);
+}
+
+/* is waiter i one of the running process's at addr, or, given phys, anybody's
+   at that place? (Its process may have unmapped the page since, and the frame
+   be somebody else's: then it is not) */
+static __attribute__((noinline)) int waitsThere(int i, paddr_t phys) {
+  pte_t * e;
+  e = __mem_externalPTE(waiters[i].pid, (vaddr_t)waiters[i].addr);
+  return e != NULL && (*e & SHARED_THERE) == SHARED_THERE &&
+         PTE_FRAME(*e) == (phys & ~(paddr_t)0xFFF);
+}
+
+static inline int waitsAt(int i, int32_t * addr, paddr_t phys) {
+  if (!waiters[i].thread) return 0;
+  if (waiters[i].addr == addr && waiters[i].pid == CURRPID) return 1;
+  return phys != 0 && waiters[i].phys == phys && waitsThere(i, phys);
+}
 
 static tss_t * firstWoken;      /* futexWake's first, for the handoff */
 
-static int futexWake(int32_t * addr, int n) {
+/* waiter i waits no more, and runs */
+static void rouse(int i) {
+  tss_t * t = waiters[i].thread;
+  waiters[i].thread = NULL;
+  /* a waiter whose timeout expired was woken by the timer already:
+     waking it twice would leave its private semaphore at 1 */
+  if (!waiters[i].timed || timerQueueExtractThread(t) != NULL) {
+    KSTAT_WAKE(KSTAT_FUTEX, privV(t));
+    if (!firstWoken) firstWoken = t;
+  }
+}
+
+static int futexWake(int32_t * addr, paddr_t phys, int n) {
   int i, woken = 0;
   firstWoken = NULL;
-  for (i = 0; i < MAXFUTEXWAITERS && woken < n; i++)
-    if (waiters[i].thread && waiters[i].pid == CURRPID &&
-	waiters[i].addr == addr) {
-      tss_t * t = waiters[i].thread;
-      waiters[i].thread = NULL;
+  while (waitersTop > 0 && !waiters[waitersTop - 1].thread) waitersTop--;
+  for (i = 0; i < waitersTop && woken < n; i++)
+    if (waitsAt(i, addr, phys)) {
+      rouse(i);
       woken++;
-      /* a waiter whose timeout expired was woken by the timer already:
-	 waking it twice would leave its private semaphore at 1 */
-      if (!waiters[i].timed || timerQueueExtractThread(t) != NULL) {
-	KSTAT_WAKE(KSTAT_FUTEX, privV(t));
-	if (!firstWoken) firstWoken = t;
-      }
     }
   return woken;
+}
+
+/* the pager took a shared page away from a process (pagerRevoke): who waits
+   there by its place is woken, since the page may come back elsewhere; it
+   looks at the word again, and waits again */
+void futexPageGone(pid_t pid, vaddr_t addr) {
+  int i;
+  for (i = 0; i < waitersTop; i++)
+    if (waiters[i].thread && waiters[i].phys && waiters[i].pid == pid &&
+	(vaddr_t)waiters[i].addr >> 12 == addr >> 12)
+      rouse(i);
+  firstWoken = NULL;
 }
 
 /* forget the waiters of a process that ended */
@@ -106,7 +159,7 @@ void futexForget(pid_t pid) {
 }
 
 /* timeout in milliseconds, rounded up; -1 for none */
-static int32_t futexWait(int32_t * addr, int32_t val, int32_t ms) {
+static int32_t futexWait(int32_t * addr, paddr_t phys, int32_t val, int32_t ms) {
   int i;
   if (*addr != val) return -EAGAIN;
   if (ms == 0) return -ETIMEDOUT;
@@ -122,9 +175,11 @@ static int32_t futexWait(int32_t * addr, int32_t val, int32_t ms) {
 #endif
   for (i = 0; i < MAXFUTEXWAITERS && waiters[i].thread; i++) ;
   if (i == MAXFUTEXWAITERS) return -ENOMEM;
+  if (i >= waitersTop) waitersTop = i + 1;
   waiters[i].thread = currThread;
   waiters[i].pid = CURRPID;
   waiters[i].addr = addr;
+  waiters[i].phys = phys;
   waiters[i].timed = ms > 0;
   if (ms > 0) timerQueueInsert(currThread, ms);
   privP();
@@ -164,24 +219,43 @@ int futexInterrupt(tss_t * t) {
   return 0;
 }
 
-static int32_t futexRequeue(int32_t * addr, int n, int nmove,
-			    int32_t * addr2) {
-  int i, woken = futexWake(addr, n), moved = 0;
-  for (i = 0; i < MAXFUTEXWAITERS && moved < nmove; i++)
-    if (waiters[i].thread && waiters[i].pid == CURRPID &&
-	waiters[i].addr == addr) {
-      waiters[i].addr = addr2;
+static int32_t futexRequeue(int32_t * addr, paddr_t phys, int n, int nmove,
+			    int32_t * addr2, paddr_t phys2) {
+  int i, woken = futexWake(addr, phys, n), moved = 0;
+  tss_t * first = firstWoken;
+  for (i = 0; i < waitersTop && moved < nmove; i++)
+    if (waitsAt(i, addr, phys)) {
+      if (waiters[i].pid == CURRPID) {
+	waiters[i].addr = addr2;
+	waiters[i].phys = phys2;
+      }
+      else rouse(i);     /* where addr2 is in its process, we do not know: it looks again */
       moved++;
     }
+  firstWoken = first;
   return woken + moved;
+}
+
+/* the word's page is the pager's now, not in memory: it went between the
+   program's look and its call */
+static int pageAway(int32_t * addr) {
+  pte_t * e = arch_pte((vaddr_t)addr);
+  return e != NULL && (*e & PF_USER) && IS_PAGER_ENTRY(*e);
 }
 
 static int32_t futex(int32_t * addr, int op, int32_t val, vaddr_t arg4,
 		     int32_t * addr2, int32_t val3, int ts64) {
   int32_t ms = -1;
   int cmd = op & FUTEX_CMD_MASK;
+  paddr_t phys;
 
-  if (!__mem_userArea(addr, sizeof *addr)) return -EFAULT;
+  if (!__mem_userArea(addr, sizeof *addr)) {
+    if (((vaddr_t)addr & 3) || !pageAway(addr)) return -EFAULT;
+    /* (who waited there was woken when it went; who comes to wait looks
+       again, and the page comes back) */
+    return cmd == FUTEX_WAKE || cmd == FUTEX_WAKE_BITSET ? 0 : -EAGAIN;
+  }
+  phys = (op & FUTEX_PRIVATE) ? 0 : sharedWord(addr);
   if (addr2 && (cmd == FUTEX_REQUEUE || cmd == FUTEX_CMP_REQUEUE) &&
       !__mem_userArea(addr2, sizeof *addr2))
     return -EFAULT;
@@ -207,13 +281,13 @@ static int32_t futex(int32_t * addr, int op, int32_t val, vaddr_t arg4,
       if (sec < 0 || nsec < 0) return -EINVAL;
       ms = sec > 1000000 ? 1000000000 : sec * 1000 + (nsec + 999999) / 1000000;
     }
-    return futexWait(addr, val, ms);
+    return futexWait(addr, phys, val, ms);
   case FUTEX_WAKE:
   case FUTEX_WAKE_BITSET: {
     /* the woken thread runs next, or at the next tick if its waker goes
        on running, if no other processor takes it (sched_wake_soon:
        mynos-c6a, mynos-ofy3) */
-    int n = futexWake(addr, val);
+    int n = futexWake(addr, phys, val);
     if (firstWoken) sched_wake_soon(firstWoken);
     return n;
   }
@@ -221,7 +295,8 @@ static int32_t futex(int32_t * addr, int op, int32_t val, vaddr_t arg4,
     if (*addr != val3) return -EAGAIN;
     /* fall through */
   case FUTEX_REQUEUE:
-    return futexRequeue(addr, val, (int)arg4, addr2);
+    return futexRequeue(addr, phys, val, (int)arg4, addr2,
+			(op & FUTEX_PRIVATE) || !addr2 ? 0 : sharedWord(addr2));
   default:
     return -ENOSYS;
   }
@@ -251,7 +326,7 @@ void _linux_syscall_exit_thread(int status) {
   if (currThread->clearTid &&          /* pthread_join waits on it */
       __mem_userArea(currThread->clearTid, sizeof(int32_t))) {
     *currThread->clearTid = 0;
-    futexWake(currThread->clearTid, 0x7FFFFFFF);
+    futexWake(currThread->clearTid, 0, 0x7FFFFFFF);
   }
   __OS_threadExit((void *)(long)status);
 }

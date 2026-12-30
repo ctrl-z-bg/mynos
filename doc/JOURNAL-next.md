@@ -7026,3 +7026,31 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
 - **Lesson:** a recipe is what a new disk can follow, not what was typed on
   the day: the workarounds of the first time are in one's scripts, and only
   doing it again finds them.
+
+## 2026-12-30 — A futex between processes (mynos-7wqy.54)
+
+- **Symptom:** Python's `multiprocessing.Pool`: "Read-only file system" (musl's
+  `sem_open` in /dev/shm); past that, workers asleep for ever.
+- **Cause:** a waiter was known by (process, address), and a wake looked only
+  among its own process's.
+- **Fix, as the next session's review made it:** a wait without FUTEX_PRIVATE
+  on a page present and shared (PF_SHARED) keeps also the word's place in the
+  machine's memory, and such a wake matches either. The first draft had three
+  faults, seen by reading, before a line was written:
+  - the place kept for private pages too: after a fork parent and child have
+    one copy, and the child's wake would take the parent's thread, its own left
+    asleep;
+  - the wrong call of the pager's: `evict` is for a process's own pages, a
+    shared file's go by `revoke`, once for each process; whoever waits there is
+    woken at each, and looks again;
+  - a waiter whose process unmapped the page since: its entry is read again
+    when it is found by place.
+- **The tests fail when the fix is broken.** Two kernels spoiled on purpose
+  (nobody woken at a revoke; the place kept for private pages): the second
+  passed at first, for the third point covered it when the parent had written.
+  The case where nobody has written yet was missing, and was added.
+- **Measured, it was slower:** a wake with no waiter went from 170 to 355 ns,
+  the 256 entries looked at one by one with a longer test. With the last used
+  entry known, 75.
+- **A measure that measured nothing:** "wake, shared, 50 ns" was a page never
+  touched, which the kernel refused at once.
