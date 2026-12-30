@@ -7348,9 +7348,9 @@ in 12 minutes; 28 files with failures and two that never ended.
   - to it: 10.2 to 11.2 s (4 runs); at 25 MHz 9.6 to 11.9 and 9.8 to 10.4:
     no gain, its limit is elsewhere (mynos-rcry).
   Both ways at once for 40 s: the checksums right, no way back taken (wifid
-  logs no single bus error). Not tried: its own way back to 25
-  MHz there; but the system before, started after it, took the chip as the
-  high speed had left it.
+  logs no single bus error). Its own way back to 25 MHz was
+  seen the same evening, 81 errors made by a probe: started again at 25,
+  on the network.
 - **WL_ON was set all along:** "the firmware did not set WL_ON" was our
   check: the firmware answers 0 for the line and leaves the tag's response
   bit clear. Read back, the line goes to 0 and to 1.
@@ -7359,3 +7359,20 @@ in 12 minutes; 28 files with failures and two that never ended.
   probation that puts the old one back: tried in QEMU with an SD card, it
   did not on the board, whose disk is a USB stick, there only later.
 - **Lesson:** a way back is tried with the board's own kind of disk.
+
+## 2026-12-30 — A Pi 400 receives at 2 MB/s: it is the radio (mynos-rcry)
+
+- **Measured** from a wired machine, 20 MB with nc: to the Pi 400 about 2.2
+  MB/s, from it 5.7; to the Pi 500, by the same access point, 9 to 11.
+- **Not the board:** no segment sent again, the processors idle, the same to
+  /dev/null. A wifid with counters and switches, its bus at 41.7 MHz: 88% of
+  the time asleep, 10% reading; never asleep, it finds the frames one by one,
+  about 1500 a second: no faster. Nor the bus's clock (the same at 25 MHz),
+  the chip's Bluetooth coexistence, its sleep (mpc) nor its power saving (off).
+- **What is left:** the air. The chip is on a 40 MHz channel (chanspec d826)
+  of an access point that shows channel 42, an 80 MHz one's centre. We give
+  it no country. The Pi 500's width is not known. Next: the rate received
+  (sta_info), the country and the width, on both.
+- **probation went back at once** on that board: its limit was by the time of
+  day, which the network set 16 minutes ahead (no clock on a Pi 4). By the
+  time since boot now.

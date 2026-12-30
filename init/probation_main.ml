@@ -41,8 +41,10 @@ let () =
       let m = minutes () in
       say "this system (%s) is on trial (the firmware's tryboot): back to the one before in %d minutes unless confirmed (probation ok)"
         (Mynos.version ()) m;
-      let until = Mynos.time () +. 60. *. float m in
-      while not (Sys.file_exists ok_file) && Mynos.time () < until do Mynos.sleep 5. done;
+      (* (since boot: a Pi 4 has no clock of its own, and the network's time,
+         set meanwhile, was past the ten minutes at once: mynos-rcry) *)
+      let until = Mynos.uptime () +. 60. *. float m in
+      while not (Sys.file_exists ok_file) && Mynos.uptime () < until do Mynos.sleep 5. done;
       if Sys.file_exists ok_file then say "confirmed"
       else begin
         say "not confirmed in %d minutes: restarting (the firmware's config.txt: the system before)" m;
