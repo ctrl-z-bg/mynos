@@ -473,6 +473,11 @@ struct tx { unsigned long long gpu; unsigned int pitch, w, h, fmt, bpp; };
 static unsigned int tex_mode = ARRAY_LINEAR_ALIGNED, cb_mode = ARRAY_LINEAR_ALIGNED, tex_w4,   /* (tex_w4: variant G's) */
                     cb_attrib = CB_ATTRIB_NON_DISP_TILING_ORDER;
 static int cb_mesa;
+/* rung 8 found the texture unit reading a linear general texture wrong
+   (planes whose rows are not 256 bytes apart: round 34 on the 305U, the
+   chroma a row off) and right linear aligned: such planes staged at an
+   aligned pitch instead (tex_ok) */
+static int tex_no_general;
 
 static unsigned int fbits(float f) { unsigned int u; memcpy(&u, &f, 4); return u; }
 
@@ -495,6 +500,8 @@ static void texture(int slot, const struct tx * t)
 
 static int tex_ok(const struct tx * t)
 {
+  unsigned int align = 256 / t->bpp < 64 ? 64 : 256 / t->bpp;
+  if (tex_no_general && tex_mode == ARRAY_LINEAR_ALIGNED && t->pitch % align) return 0;
   return !(t->gpu & 255) && t->pitch && !(t->pitch & 7) && t->pitch >= t->w && t->w && t->h && t->w <= 16384 && t->h <= 16384;
 }
 
@@ -889,9 +896,11 @@ static unsigned int want_blend(unsigned int x, unsigned int y)
 }
 
 static int test_colours;
-static unsigned int ty(unsigned int x, unsigned int y) { return 16 + (x * 3 + y * 2) % 220; }
-static unsigned int tu(unsigned int x, unsigned int y) { return 40 + (x * 5 + y) % 180; }
-static unsigned int tvv(unsigned int x, unsigned int y) { return 200 - (x + y * 3) % 170; }
+/* (round 35: the channels kept off 0 and 255, so a wrong chroma shows in
+   each and the one used can be told: explain) */
+static unsigned int ty(unsigned int x, unsigned int y) { return 64 + (x * 3 + y * 2) % 128; }
+static unsigned int tu(unsigned int x, unsigned int y) { return 100 + (x * 5 + y) % 56; }
+static unsigned int tvv(unsigned int x, unsigned int y) { return 156 - (x + y * 3) % 56; }
 static unsigned int clampb(float f) { return f <= 0 ? 0 : f >= 255 ? 255 : (unsigned int)(f + 0.5f); }
 /* the chroma at pixel (x, y) of a 2x2-subsampled plane: the nearest sample
    (displayd's video_fill), or bilinear with centred siting and the edges
@@ -924,6 +933,32 @@ static unsigned int want_yuv(unsigned int x, unsigned int y)
   else { kvr = 1.402f; kug = -0.344136f; kvg = -0.714136f; kub = 1.772f; }
   Y = (Y - 16.0f) * ky;
   return 0xFF000000u | clampb(Y + kvr * c * V) << 16 | clampb(Y + (kug * U + kvg * V) * c) << 8 | clampb(Y + kub * c * U);
+}
+/* which chroma sample the converter used at the pixels of the top left
+   8x8, from its R and B (Cr and Cb back from them): the nearest of the
+   plane's, "cx,cy", a row of the log each */
+static void explain(volatile unsigned int * d)
+{
+  unsigned int x, y;
+  float ky = 255.0f / 219.0f, c = 255.0f / 224.0f, kvr = test_colours == 1 ? 1.5748f : 1.402f,
+        kub = test_colours == 1 ? 1.8556f : 1.772f;
+  for (y = 0; y < 8; y++) {
+    char line[200];
+    int n = 0;
+    for (x = 0; x < 8; x++) {
+      unsigned int px = d[y * 64 + x], cx, cy, bx = 0, by = 0;
+      float Y = ((float)ty(x, y) - 16.0f) * ky, best = 1e9f;
+      float V = ((float)((px >> 16) & 0xFF) - Y) / (kvr * c) + 128.0f, U = ((float)(px & 0xFF) - Y) / (kub * c) + 128.0f;
+      for (cy = 0; cy < 32; cy++)
+        for (cx = 0; cx < 32; cx++) {
+          float e = (float)tu(cx, cy) - U, f = (float)tvv(cx, cy) - V;
+          e = (e < 0 ? -e : e) + (f < 0 ? -f : f);
+          if (e < best) { best = e; bx = cx; by = cy; }
+        }
+      n += snprintf(line + n, sizeof line - (size_t)n, " %u,%u%s", bx, by, best > 3.0f ? "?" : "");
+    }
+    rc_say("3D: rung 8: the chroma it used, row %u (the nearest's: x/2,%u):%s\n", y, y / 2, line);
+  }
 }
 #define HOLE_KEY 0xFE000000u
 static unsigned int under_px(unsigned int x, unsigned int y) { return (x + y) % 3 == 0 ? HOLE_KEY : 0x00112233u + x * 0x10101u; }
@@ -1370,14 +1405,31 @@ int r3d_up(int yuv)
       pic[8192 + y * 64 + 2 * x] = (unsigned char)tu(x, y);
       pic[8192 + y * 64 + 2 * x + 1] = (unsigned char)tvv(x, y);
     }
+    /* (the same planes, rows 256 bytes apart: textures linear aligned, at
+       64 KB: Y 16 KB, Cb and Cr 8 KB each, NV12's CbCr 8 KB) */
+    for (y = 0; y < 64; y++) for (x = 0; x < 64; x++) pic[65536 + y * 256 + x] = (unsigned char)ty(x, y);
+    for (y = 0; y < 32; y++) for (x = 0; x < 32; x++) {
+      pic[81920 + y * 256 + x] = (unsigned char)tu(x, y);
+      pic[90112 + y * 256 + x] = (unsigned char)tvv(x, y);
+      pic[98304 + y * 256 + 2 * x] = (unsigned char)tu(x, y);
+      pic[98304 + y * 256 + 2 * x + 1] = (unsigned char)tvv(x, y);
+    }
     __sync_synchronize();
     for (lay = 0; lay < 2; lay++)
       for (col = 0; col < 2; col++) {
+        int wide;
+        for (wide = 0; wide < 2; wide++) {
         memset(&p, 0, sizeof p);
         p.width = 64; p.height = 64; p.nv12 = lay; p.colours = col;
+        if (wide) {
+          p.plane[0] = ts.gpu + 65536; p.pitch[0] = 256;
+          if (lay) { p.plane[1] = ts.gpu + 98304; p.pitch[1] = 256; }
+          else { p.plane[1] = ts.gpu + 81920; p.plane[2] = ts.gpu + 90112; p.pitch[1] = p.pitch[2] = 256; }
+        } else {
         p.plane[0] = ts.gpu; p.pitch[0] = 64;
         if (lay) { p.plane[1] = ts.gpu + 8192; p.pitch[1] = 64; }
         else { p.plane[1] = ts.gpu + 4096; p.plane[2] = ts.gpu + 5120; p.pitch[1] = p.pitch[2] = 32; }
+        }
         for (i = 0; i < 64 * 64; i++) d[i] = 0;
         __sync_synchronize(); (void)d[0]; rc_hdp_flush();
         t0 = rc_now_us();
@@ -1392,13 +1444,27 @@ int r3d_up(int yuv)
           chroma_bil = 0;
           if (compare(what, d, 64, 64, 64, want_yuv, 3) < 0) {
             chroma_bil = 1;
-            if (compare(what, d, 64, 64, 64, want_yuv, 3) < 0)
-              YFAIL("rung 8: the converter is wrong (%s, %s): neither the nearest chroma nor the bilinear one\n",
-                    lay ? "NV12" : "three planes", col ? "BT.709" : "BT.601");
+            if (compare(what, d, 64, 64, 64, want_yuv, 3) < 0) {
+              explain(d);
+              if (!wide && !tex_no_general) {
+                rc_say("3D: rung 8: wrong with the planes' rows %s apart (linear general textures): again 256 bytes apart\n",
+                       lay ? "64 bytes" : "64 and 32 bytes");
+                continue;
+              }
+              YFAIL("rung 8: the converter is wrong (%s, %s, rows %s): neither the nearest chroma nor the bilinear one\n",
+                    lay ? "NV12" : "three planes", col ? "BT.709" : "BT.601", wide ? "256 bytes apart" : "as given");
+            }
           }
         }
-        rc_say("3D: rung 8: 64x64 %s, %s: within 3 of the processor's (%s chroma), in %lld us\n", lay ? "NV12" : "three planes",
-               col ? "BT.709" : "BT.601", chroma_bil ? "bilinear" : "nearest", rc_now_us() - t0);
+        if (wide && !tex_no_general) {
+          tex_no_general = 1;
+          rc_say("3D: rung 8: right with rows 256 bytes apart, wrong linear general: planes not 256 bytes a row are staged from here on\n");
+        }
+        rc_say("3D: rung 8: 64x64 %s, %s%s: within 3 of the processor's (%s chroma), in %lld us\n", lay ? "NV12" : "three planes",
+               col ? "BT.709" : "BT.601", wide ? " (rows 256 bytes apart)" : tex_no_general ? " (staged)" : "",
+               chroma_bil ? "bilinear" : "nearest", rc_now_us() - t0);
+        break;
+        }
       }
     /* keyed: the under picture in system memory, rows 70 pixels apart
        (staged as displayd's back buffer is) */
