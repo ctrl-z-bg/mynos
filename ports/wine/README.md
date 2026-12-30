@@ -39,23 +39,38 @@ Linux calls) and the programs are position-independent.
 What the package takes is in `build/wine-x86_64/stage`: 203 MB (187 MB of
 PE files), 65 MB compressed.
 
+## Where the prefix goes: an ext2 disk
+
+Wine keeps a Windows machine's files in its prefix, `~/.wine`
+(`/home/user/.wine`): `C:` and the registry, about 350 MB once `wineboot`
+has made it. It makes symbolic links there (`dosdevices/c:`, `z:`), so the
+prefix must be on a file system that has them:
+
+- **ext2: the one to use.** A MyNOS whose disk is ext2 (a stick made with
+  `EXT2=1 tools/make-usb-pc.sh`, doc/decisions/ext2-system-disk.md) has
+  `/home` on it, and Wine's default prefix works as it is. Another ext2
+  disk does as well: `export WINEPREFIX=/mnt/usb0/wine`.
+- **FAT** (MyNOS's default disk) has no symbolic links: Wine cannot make
+  its prefix there.
+- **/tmp** (tmpfs) has them, but keeps the prefix in memory (about 360 MB)
+  and loses it at every start: for a try only, in a folder of one's own
+  (Wine makes a prefix only in a folder its user owns, and /tmp is the
+  system's): `mkdir /tmp/w; export WINEPREFIX=/tmp/w/wine`.
+
 ## Trying it
 
 Not published. `ports/wine/check-x11.sh` boots MyNOS in QEMU with Wine,
-the X server, X's libraries and FreeType on a disk of its own, starts the
-graphical session, Xmynos, `wineboot` and `notepad`, types into it, and
-keeps the screens (`build/wine-x86_64/x11/shots`). By hand, on a MyNOS with
-the stage in /usr/local/pkg/wine, the packages xlibs and xserver, and
+the X server, X's libraries and FreeType on an ext2 disk of its own, starts
+the graphical session, Xmynos, `wineboot` and `notepad` (the prefix in
+`/home/user/.wine`), types into it, and keeps the screens
+(`build/wine-x86_64/x11/shots`). By hand, on a MyNOS whose `/home` is ext2,
+with the stage in /usr/local/pkg/wine, the packages xlibs and xserver, and
 pkgsrc's freetype2:
 
-    mkdir /tmp/w
-    export WINEPREFIX=/tmp/w/wp
     export WINESERVER=/usr/local/pkg/wine/bin/wineserver
     /usr/local/pkg/wine/lib/wine/x86_64-unix/wine --version     # wine-11.0
 
-The prefix goes in /tmp: Wine makes symbolic links in it (dosdevices),
-which tmpfs has and fatfs does not. For windows, in the graphical
-session's terminal:
+For windows, in the graphical session's terminal:
 
     /usr/local/pkg/xserver/bin/Xmynos :0 -ac &
     export DISPLAY=:0
