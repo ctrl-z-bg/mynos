@@ -6096,3 +6096,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-30** — pkgsrc inside MyNOX done again from an empty disk, on main's e47fdfb1: 92 packages, up to Perl and both Emacs,
   the published ones the same but for the binaries' `.eh_frame_hdr` (mynos-7wqy.51). Two steps were missing in doc/guides/pkgsrc.md, 9:
   `user password` before `sudo`, and gcc by its whole path for the bootstrap.
+- **2026-12-30** — `py313-mynos` 0.1.0 published for the three processors (Cesare's yes; mynos-packages b871c4f, release pkgsrc-2.1),
+  the archives built from python/ at 54872d87. It asks for no level: tried on 2.1.1 (bc818393) and 2.1.2. From the public index
+  on new FAT disks, the three processors (AArch64 emulated): the guide's first example, every service described, a recording. `pymynos` is not on PyPI, on purpose.
