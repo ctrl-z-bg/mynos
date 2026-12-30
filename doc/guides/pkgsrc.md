@@ -140,6 +140,11 @@ and in the output of `bmake`. What was met, and what did it:
 | `checking for *printf() support for %lld... cannot run test program` (libnbcompat) | its configure runs what it compiles | its answers in `CONFIGURE_ENV` (`mk.conf.mynos`) |
 | `cannot run C compiled programs` in a package's own sub-configure (pkg_install's libarchive) | the package runs it without `--host` | pass it, in a cross build only (`pkgsrc.patch`, pkg_install's) |
 | `Cannot execute /t/pkg/sbin/...` in MyNOS (pkgin) | a path of the build machine's tools built in | the package's option for MyNOS's: `CONFIGURE_ARGS.MyNOS` (pkgin's `--with-pkg-install`) |
+| `Cross-compiling Fortran with libtool NYI` | a dependency's dependency (libsamplerate's fftw) | the package's option without it, and its line out of the Makefile (chocolate-doom's, `pkgsrc.patch`); then `bmake clean`: the old list of dependencies stays in the work folder |
+| `Package 'libxmp', required by 'SDL2_mixer', not found` | pkgconf asks for what a library uses itself | say its flags in `CONFIGURE_ENV` (`SDLMIXER_CFLAGS`, `SDLMIXER_LIBS`: chocolate-doom's) |
+| `expected identifier before 'false'` | autoconf 2.73 asks for C23 | `CONFIGURE_ENV+= ac_cv_prog_cc_c23=no` |
+| `/usr/local/bin/python3.13: not found`, `/usr/local/bin/bash` while it builds | a script of the build with MyNOS's interpreter | the build machine's in its first line, or in `MAKE_ENV` (chocolate-doom's, vice's) |
+| `/t/pkg/bin/nawk: not found` when MyNOX installs it | the package's scripts name the build machine's tools | `FILES_SUBST` in `mk.conf.mynos` and `mk.conf.native`; build it again |
 | a program of SDL2 wants X11 or ALSA | pkgsrc's `devel/SDL2` | sdl2-compat on MyNOS's SDL3 is taken instead (`BUILDLINK_PKGSRCDIR.SDL2`, `pkgs/devel/sdl2-compat`) |
 | a library's functions missing although it is named (`xcb_*` from libX11, `Xmu*` from libXaw), or configure finding no X | a static library needs others, which a shared one would bring, and the order counts | name them all, as a group: Emacs's `LIBS` and `LIBS_SYSTEM` in `mk.conf.mynos` |
 | `files in ... but not in the PLIST: lib/libfoo.a` | a CMake package with only its shared library listed | `MyNOS.mk` makes `lib/libfoo.so` into `.a`; a switch of its own (libjpeg-turbo's `ENABLE_SHARED`) |

@@ -44,7 +44,7 @@ The diaries tell each case (`doc/JOURNAL-next.md`); the design is in
   (`tools/containers/build-image.sh dev`, and `dev-x86_64`);
 - the network, once, to fetch BusyBox's and the tools' sources (their
   hashes are checked; none is kept in the repository);
-- `next`: x86-64 only.
+- x86-64 here; the i386 and AArch64 at the end of step 1.
 
 **How long:** about ten minutes to build the first time, a few seconds to
 start.
@@ -65,6 +65,12 @@ $ tools/build-mynox.sh             # MyNOX's image: build/x86_64/tree/systems/my
 `tools/build-mynox.sh` links the ports again whenever MyNOS's library
 is newer than they are, so a later `tools/build-x86_64.sh` and this one
 are enough to bring everything up to date.
+
+For the i386 or AArch64 put its name in place of x86_64 (`ports/tcc/build.sh
+aarch64`...), after `tools/build-all.sh` (i386) or `tools/build-aarch64.sh`;
+then `tools/build-mynox.sh aarch64`, and `ARCH=aarch64` before
+`tools/run-mynox.sh` in step 2. Everything of this guide is there on the
+three; on a PC AArch64 is emulated, and slow (a minute to X's first window).
 
 ## 2. Start it
 
@@ -191,10 +197,10 @@ checks the disk. The pkgsrc packages are not checked by the suite.
 
 ## What is not there yet
 
-- Only x86-64: no i386, no AArch64, no Raspberry Pi.
-- `python3`, `perl`, `man`, `file`, `strace`.
-- Programs from pkgsrc (Emacs, tmux, SQLite, git): a trial, whose choice
-  is still open (`doc/decisions/pkgsrc.md`); `pkg` does not install them.
+- The Raspberry Pi: never tried.
+- `man`, `file`, `strace`.
+- Python, Perl, Emacs and others come with `pkg install` (`doc/guides/pkgsrc.md`);
+  Perl and Emacs for x86-64 only.
 - Several users: on `next` (not `main`), never tried on a real machine.
 - A fork costs some 3 ms (Linux: 0.04), and a `./configure` takes about
   4.5 times Linux's time (`systems/mynox/README.md`).

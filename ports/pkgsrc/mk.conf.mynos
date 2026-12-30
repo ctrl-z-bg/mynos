@@ -142,6 +142,8 @@ BUILDLINK_PKGSRCDIR.SDL2=	../../devel/sdl2-compat
 # DOSBox-X on MyNOS's SDL: no X11, OpenGL or ALSA; no ffmpeg (video capture
 # only, and the biggest of its dependencies); mynos-7wqy.41
 PKG_OPTIONS.dosbox-x=	-x11 -opengl -alsa -ffmpeg
+# VICE on MyNOS's SDL: its other interface is GTK 3's (mynos-6m7x.3)
+PKG_OPTIONS.vice=	-gtk3 sdl2
 # ScummVM's configure runs the program it compiles unless --host says it is
 # a cross build; mynos-7wqy.41
 .if ${PKGPATH:U} == "games/scummvm"
@@ -159,6 +161,11 @@ LIBS+=		-liconv	# (its configure finds GNU libiconv, lame's, and links it only i
 .if ${PKGPATH:U} == "audio/fluidsynth"
 CMAKE_CONFIGURE_ARGS+=	-Denable-openmp=OFF
 .endif
+
+# the packages' own scripts (+INSTALL, +FILES: run by pkg in MyNOX) with
+# MyNOX's awk and sort, not the build machine's: with /t/pkg/bin/nawk they
+# left OpenSSL's openssl.cnf out (mynos-6m7x). First here, first replaced
+FILES_SUBST+=	AWK=/usr/bin/awk SORT=/usr/bin/sort
 
 # libnbcompat (pkg_install's, pkgin's): its tests that run what they compile
 # answered for musl (mynos-bn2u.3)

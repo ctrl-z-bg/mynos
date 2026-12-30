@@ -7027,6 +7027,34 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
   the day: the workarounds of the first time are in one's scripts, and only
   doing it again finds them.
 
+## 2026-12-30 — Doom, VICE and a Prolog from pkgsrc (mynos-6m7x)
+
+- **ROMs that were not called so.** VICE's recipe without `*.bin` still had
+  six ROM images in the package: `C128/kernalfi`, `kernalfr`, `kernalit`,
+  `kernalno`, `PET/chargen.de`, `SCPU64/scpu64`. Found by listing the data
+  files that are not text; the finished package is checked by looking for the
+  contents of each of the 104 images in all its files. **Lesson:** what must
+  not be in a package is looked for by its contents, not by its name.
+- **A trial that proved nothing, twice.** VICE "without ROMs" started: it
+  looks in the current folder too, and mine were there; then again, for
+  MyNOS's `mv` takes two names, and had refused to move them.
+- **The build machine's tools in the packages' scripts.** Installed by
+  MyNOX's pkg, packages said `/t/pkg/bin/nawk: not found` (cross-built) or
+  `/usr/local/bin/nbsed` (built inside), and OpenSSL's `openssl.cnf` was not
+  put in its place. pkgsrc writes into `+INSTALL` the tools it was built with:
+  `FILES_SUBST`, first in mk.conf, names MyNOX's. The packages published
+  before have it still, until they are built again.
+- **SWI-Prolog's program found its library while it was built and not once
+  installed:** `CMAKE_EXE_LINKER_FLAGS` takes the place of `LDFLAGS`, where the
+  prefix's rpath was. Both are said now. `$ORIGIN` goes through make, the
+  shell, CMake and the shell again: `\\\$$ORIGIN`.
+- **Two builds of one package at once** in one work folder (a script killed
+  goes on with its next line when only its child is) looked like a build that
+  went backwards, 70% then 23%.
+- **MyNOX under X:** Doom ran and was not seen: displayd gives the whole
+  screen to one window, X's. `fullscreen` runs such a program from the
+  console, with no X.
+
 ## 2026-12-30 — A futex between processes (mynos-7wqy.54)
 
 - **Symptom:** Python's `multiprocessing.Pool`: "Read-only file system" (musl's
@@ -7054,6 +7082,27 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
   entry known, 75.
 - **A measure that measured nothing:** "wake, shared, 50 ns" was a page never
   touched, which the kernel refused at once.
+
+## 2026-12-30 — MyNOX on the i386 and AArch64 (mynos-7wqy.50)
+
+- **A RAM disk of 617 MB.** The i386's image stopped at "RAM disk too large,
+  not mapped"; x86-64's is 47 MB. `createDisk` gives the names of one file one
+  copy of its contents, by `stat`'s inode. Built for the i386 with 32-bit
+  offsets, `stat` refuses a file whose inode's number is larger (EOVERFLOW),
+  and the function took a refusal for "another file": BusyBox some 400 times.
+  With `_FILE_OFFSET_BITS=64`, 35 MB. **Lesson:** it depends on the disk one
+  builds on: a new checkout on a large file system, not the PC's.
+- **tcc could not link with libmynos.** gcc compiles a thread's variable
+  through the GOT (initial exec), and tcc's linker has not those relocations
+  for the i386 (R_386_TLS_IE, GOTIE) nor AArch64 (TLSIE_ADR_GOTTPREL_PAGE21,
+  LD64_GOTTPREL_LO12_NC; TLSLE_ADD_TPREL_LO12_NC missed too): "Unknown
+  relocation type for got". In a static program the offset is known: the load
+  is made the load of a constant, as GNU ld does (`ports/tcc/patches`). And
+  gcc's own functions (AArch64's atomic operations out of line, the i386's
+  64-bit divisions) come from its libgcc.a, now in tcc's libc.a there.
+- **Another machine's `ar` makes an archive without an index**, and the link
+  fails far from there: `ports/target.sh` says TARGET_AR, TARGET_RANLIB and
+  TARGET_LD.
 
 ## 2026-12-30 — What Perl's own tests found in libmynos (mynos-7wqy.52)
 

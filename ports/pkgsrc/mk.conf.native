@@ -18,6 +18,8 @@ GAMES_USER=	${ROOT_USER}
 GAMES_GROUP=	${ROOT_GROUP}
 GAMEMODE=	0555
 READLINE_DEFAULT=	editline
+# the packages' own scripts with MyNOX's tools, not the bootstrap's (nbsed)
+FILES_SUBST+=	AWK=/usr/bin/awk SED=/bin/sed SORT=/usr/bin/sort
 # (localpatches.sh's, which native-tree.sh put in pkgsrc's tree)
 LOCALPATCHES=	${PKGSRCDIR}/localpatches
 # OpenSSL's own name for the target; no AF_ALG (Linux's kernel crypto sockets)

@@ -12,6 +12,9 @@
 #   devel/cmake: on MyNOS it says Linux, as Python does (mynos-7wqy.53):
 #   its modules, and programs' CMakeLists.txt, ask for that name, while the
 #   compiler has __linux__ (mynos-7wqy.51)
+#   emulators/vice: a ROM image not found says where to put one (the package
+#   has none: README.roms), and the log's folder is made before the log is
+#   opened (mynos-6m7x.3)
 # pkgsrc applies a package's local patches with patch -p0 in its source
 # folder; the ports' are -p1 (a/, b/).
 # Usage: localpatches.sh OUTDIR    (in mk.conf: LOCALPATCHES=OUTDIR)
@@ -89,5 +92,41 @@ cat > "$d/patch-mynos-name" <<'PATCH'
  
      return systemName;
    }
+PATCH
+ls "$d"
+d=$out/emulators/vice; rm -rf "$d"; mkdir -p "$d"
+cat > "$d/patch-mynos-roms" <<'PATCH'
+--- src/sysfile.c.orig
++++ src/sysfile.c
+@@ -270,6 +270,10 @@
+         local_name = NULL;
+ 
+         if (fp == NULL) {
++            /* (MyNOS's package has no ROM images: README.roms) */
++            log_error(sysfile_log, "%s/%s: not found. The ROM images are not in this package: "
++                      "put yours in ~/.local/share/vice/%s (/usr/local/share/doc/vice/README.roms).",
++                      subpath ? subpath : ".", name, subpath ? subpath : "");
+             goto fail;
+         }
+     }
+--- src/arch/shared/archdep_default_logfile.c.orig
++++ src/arch/shared/archdep_default_logfile.c
+@@ -26,6 +26,7 @@
+  */
+ 
+ #include "vice.h"
++#include "archdep_mkdir.h"
+ #include "archdep_user_state_path.h"
+ #include "util.h"
+ 
+@@ -38,5 +39,8 @@
+  */
+ char *archdep_default_logfile(void)
+ {
++    /* (the log is opened before main makes this folder: the first start with
++       no terminal ended here) */
++    archdep_mkdir_recursive(archdep_user_state_path(), 0755);
+     return util_join_paths(archdep_user_state_path(), "vice.log", NULL);
+ }
 PATCH
 ls "$d"

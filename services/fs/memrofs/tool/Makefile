@@ -25,7 +25,9 @@ CC = gcc
 SRC     =       $(wildcard *.c)
 OFILES  =       $(SRC:%.c=%.o)
 
-CFLAGS = -O2 -I../../../../mynos-lib/include -I..
+# (_FILE_OFFSET_BITS: on the i386 stat refuses a large inode's number, and the
+# names of one file were as many copies of it: MyNOX's 620 MB for 50)
+CFLAGS = -O2 -D_FILE_OFFSET_BITS=64 -I../../../../mynos-lib/include -I..
 LDFLAGS = -static
 
 DEPEND = Makefile.depend
@@ -36,6 +38,11 @@ all: createDisk
 createDisk: $(OFILES) Makefile
 	$(CC) $(OFILES) -o createDisk $(LDFLAGS)
 
+
+# (and compiled again when how it is compiled changes: a tree built before
+# _FILE_OFFSET_BITS kept the old object, and MyNOX's image on the i386 was
+# 614 MB, which did not start)
+$(OFILES): Makefile
 
 clean:
 	rm -f *~ $(OFILES) createDisk RAMDISK.dsk $(DEPEND)

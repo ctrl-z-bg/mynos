@@ -63,7 +63,7 @@ What it needed went into MyNOS for both: BusyBox's testsuite found
 defects of the POSIX layer, `ps` made `/proc` a service, Emacs and tmux
 (trials from pkgsrc) brought descriptors passed between programs.
 
-It runs on x86-64, on `next`. Start with the
+It runs on x86-64, the i386 and AArch64. Start with the
 [MyNOX guide](doc/guides/mynox.md); the design is in
 [`systems/mynox/README.md`](systems/mynox/README.md).
 

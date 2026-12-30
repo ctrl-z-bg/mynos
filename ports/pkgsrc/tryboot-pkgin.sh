@@ -85,7 +85,10 @@ ARCH=x86_64 KVM=$kvm MEM=1024 VIRTIO=1 DISK=$O/disk.img tools/run-qemu.sh mynos-
   services/registry/registry services/fs/memrofs/memrofsd systems/mynox/ramdisk.dsk \
   -- -display none -serial null -serial "file:$log" -monitor "unix:$mon,server,nowait" > "$O/qemu.err" 2>&1 &
 q=$!
-i=0; while [ $i -lt $((240 * slow)) ] && ! grep -aq "init: started /bin/sh" "$log"; do sleep 1; i=$((i+1)); done; sleep $((15 * slow))
+i=0; while [ $i -lt $((240 * slow)) ] && kill -0 $q 2>/dev/null && ! grep -aq "init: started /bin/sh" "$log"; do sleep 1; i=$((i+1)); done
+# (no machine: said at once, not after every wait below)
+kill -0 $q 2>/dev/null || { echo "tryboot-pkgin.sh: QEMU ended: $(tail -n 1 "$O/qemu.err")" >&2; exit 1; }
+sleep $((15 * slow))
 say() { tools/type-keys.py "$mon" "$1\\n"; i=0; while [ $i -lt $(( ${3:-120} * slow )) ] && ! grep -aq "$2" "$log"; do sleep 1; i=$((i+1)); done; }
 say 'export PATH=/usr/local/sbin:/usr/local/bin:$PATH MYNOS_PKG_URL=/usr/local/repo; alias pkg="ocamlrun /usr/local/repo/pkg.byte"; find /usr/local -path /usr/local/repo -prune -o -path /usr/local/repo2 -prune -o -print | sort > /tmp/before.txt; echo try-ready-$((1 + 1))' 'try-ready-2' 60
 # 1. pkg installs pkgin (and pkg_install); its record seen by pkg_info
