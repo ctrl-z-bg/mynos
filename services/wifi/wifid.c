@@ -1547,8 +1547,9 @@ int main(void)
   mynos_log("wifid: chip %04x revision %u (%s)\n", id & 0xFFFF, (id >> 16) & 0xF,
             chip ? chip : "not known");
   if (!chip) return 0;
-  /* the bus at 50 MHz where it can be (a Pi 5's): kept if the chip's id
-     and capabilities read the same, else back at 25 (mynos-lm9z.14) */
+  /* the bus at 50 MHz where it can be (a Pi 5's; a Pi 4's at 41.7): kept
+     if the chip's id and capabilities read the same, else back at 25
+     (mynos-lm9z.14, mynos-i1lk) */
   if (access(HS_FAILED, F_OK) == 0)
     mynos_log("wifid: SDIO at 25 MHz (50 failed before: %s)\n", HS_FAILED);
   else {
@@ -1556,7 +1557,8 @@ int main(void)
     int hs = sdio_high_speed(1);
     if (hs > 0 && bp_read32(CHIPCOMMON, &id2) == 0 && id2 == id &&
         bp_read32(CHIPCOMMON + 4, &caps2) == 0 && caps2 == caps) {
-      mynos_log("wifid: SDIO at 50 MHz (high speed)\n");
+      mynos_log("wifid: SDIO at %u.%u MHz (high speed)\n", (sdio_clock() + 50000) / 1000000,
+                (sdio_clock() + 50000) / 100000 % 10);
       hs_on = 1;
       hs_since = secs();
       hs_errors = sdio_errors;

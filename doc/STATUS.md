@@ -6129,3 +6129,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-30** — A dynamic program with much thread-local data of its own (2 KB on the i386, 4 on 64 bits: CMake) starts too when its
   libraries are symbolic links (mynos-8724): the loader gives it memory before it opens them. `chocolate-doom`, `freedoom` and `vice` build
   for the i386 and AArch64 as they are (cross, about two minutes each).
+- **2026-12-30** — A Pi 4's and 400's Wi-Fi bus at 41.7 MHz, 25 before (mynos-i1lk): 20 MB from a Pi 400 in about 3.3 s, 3.9 before;
+  to it 10 s, as before: its limit is elsewhere (mynos-rcry).

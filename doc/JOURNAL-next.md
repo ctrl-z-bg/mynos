@@ -7335,3 +7335,27 @@ in 12 minutes; 28 files with failures and two that never ended.
   look slower by a fifth; twelve runs of the old one showed it was that run.
   And abi started from ssh is no boot module: its RAM disk check fails and
   it stops at the pager's, on any kernel.
+
+## 2026-12-30 — A Pi 4's Wi-Fi at 41.7 MHz (mynos-i1lk)
+
+- **Done:** wifid's SDIO bus in high speed on a Pi 4 and 400 too, 41.7 MHz
+  (25 before). The bead meant to set the host's high speed bit, as on a Pi
+  5: a Pi 4's Wi-Fi is on the older controller, which has none (Linux's
+  bcm2835-mmc.c clears it always); only the card's and the clock change.
+- **Measured on the owner's Pi 400**, 20 MB with nc, each checksum right:
+  - from it: 3.14 to 3.37 s and once 9.93 (5 runs); at 25 MHz 3.48 to 4.32
+    (3 runs before), 3.58 to 3.96 and 5.96 and 10.13 (5 runs after);
+  - to it: 10.2 to 11.2 s (4 runs); at 25 MHz 9.6 to 11.9 and 9.8 to 10.4:
+    no gain, its limit is elsewhere (mynos-rcry).
+  Both ways at once for 40 s: the checksums right, no way back taken (wifid
+  logs no single bus error). Not tried: its own way back to 25
+  MHz there; but the system before, started after it, took the chip as the
+  high speed had left it.
+- **WL_ON was set all along:** "the firmware did not set WL_ON" was our
+  check: the firmware answers 0 for the line and leaves the tag's response
+  bit clear. Read back, the line goes to 0 and to 1.
+- **tryboot is ignored on that Pi 400:** the firmware takes the flag, and
+  config.txt starts all the same. The trial went by config.txt, with a
+  probation that puts the old one back: tried in QEMU with an SD card, it
+  did not on the board, whose disk is a USB stick, there only later.
+- **Lesson:** a way back is tried with the board's own kind of disk.
