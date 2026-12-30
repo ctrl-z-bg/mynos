@@ -25,7 +25,9 @@ CC = gcc
 SRC     =       $(wildcard *.c)
 OFILES  =       $(SRC:%.c=%.o)
 
-CFLAGS = -O2 -I../../../../mynos-lib/include -I..
+# (_FILE_OFFSET_BITS: on the i386 stat refuses a large inode's number, and the
+# names of one file were as many copies of it: MyNOX's 620 MB for 50)
+CFLAGS = -O2 -D_FILE_OFFSET_BITS=64 -I../../../../mynos-lib/include -I..
 LDFLAGS = -static
 
 DEPEND = Makefile.depend

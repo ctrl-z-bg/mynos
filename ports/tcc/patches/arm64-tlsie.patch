@@ -1,0 +1,53 @@
+--- a/arm64-link.c
++++ b/arm64-link.c
+@@ -45,6 +45,9 @@
+         case R_AARCH64_LDST8_ABS_LO12_NC:
+         case R_AARCH64_TLSLE_ADD_TPREL_HI12:
+         case R_AARCH64_TLSLE_ADD_TPREL_LO12:
++        case R_AARCH64_TLSLE_ADD_TPREL_LO12_NC:
++        case R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
++        case R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
+         case R_AARCH64_GLOB_DAT:
+         case R_AARCH64_COPY:
+             return 0;
+@@ -84,6 +87,9 @@
+         case R_AARCH64_TSTBR14:
+         case R_AARCH64_TLSLE_ADD_TPREL_HI12:
+         case R_AARCH64_TLSLE_ADD_TPREL_LO12:
++        case R_AARCH64_TLSLE_ADD_TPREL_LO12_NC:
++        case R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21:
++        case R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC:
+             return NO_GOTPLT_ENTRY;
+ 
+         case R_AARCH64_ABS32:
+@@ -370,6 +376,7 @@
+             write64le(ptr, val - rel->r_addend);
+             return;
+         case R_AARCH64_TLSLE_ADD_TPREL_HI12:
++        case R_AARCH64_TLSLE_ADD_TPREL_LO12_NC:
+         case R_AARCH64_TLSLE_ADD_TPREL_LO12: {
+ #if TCC_TARGET_PE
+             int64_t tp_offset = val - s1->tls_start;
+@@ -385,6 +392,22 @@
+             write32le(ptr, ((read32le(ptr) & 0xffc003ff) | (imm << 10)));
+             return;
+         }
++        /* (MyNOS: a thread's variable reached through the GOT, as gcc compiles
++           libmynos; in a static program its offset is known here: adrp and ldr
++           of the same register become movz and movk, GNU ld's relaxation) */
++        case R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21: {
++            int64_t tp_offset = val - s1->tls_start + 16;
++            write32le(ptr, 0xd2a00000 | ((tp_offset >> 16) & 0xffff) << 5 | (read32le(ptr) & 0x1f));
++            return;
++        }
++        case R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC: {
++            int64_t tp_offset = val - s1->tls_start + 16;
++            uint32_t ldr = read32le(ptr);
++            if ((ldr & 0x1f) != (ldr >> 5 & 0x1f))
++                tcc_error_noabort("R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC with two registers");
++            write32le(ptr, 0xf2800000 | (tp_offset & 0xffff) << 5 | (ldr & 0x1f));
++            return;
++        }
+         case R_AARCH64_RELATIVE:
+ #ifdef TCC_TARGET_PE
+             add32le(ptr, val - s1->pe_imagebase);

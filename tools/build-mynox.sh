@@ -2,23 +2,31 @@
 # Build MyNOX's image (systems/mynox, mynos-7wqy.2): BusyBox
 # (ports/busybox/build.sh: fetched once, its hash checked; linked again
 # with the tree's libmynos), then
-# the RAM disk, in the tree of tools/build-x86_64.sh (which must have run:
-# the kernel, init and the services are MyNOS's).
+# the RAM disk, in the architecture's tree (tools/build-x86_64.sh,
+# build-aarch64.sh or build-all.sh must have run: the kernel, init and the
+# services are MyNOS's).
 #
-# Usage: tools/build-mynox.sh          (x86-64 only, for now)
-# Then:  tools/run-mynox.sh
+# Usage: tools/build-mynox.sh [ARCH]     (x86_64, the default; i386; aarch64)
+# Then:  ARCH=... tools/run-mynox.sh
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-arch=x86_64
-tree=build/$arch/tree
-[ -f $tree/system/ramdisk.dsk ] || { echo "build-mynox.sh: tools/build-x86_64.sh first" >&2; exit 1; }
+arch=${1:-x86_64}
+case $arch in
+    x86_64)  tree=build/x86_64/tree  build=tools/build-x86_64.sh ;;
+    aarch64) tree=build/aarch64/tree build=tools/build-aarch64.sh ;;
+    i386)    tree=.                  build=tools/build-all.sh ;;
+    *) echo "build-mynox.sh: x86_64, i386 or aarch64, not $arch" >&2; exit 2 ;;
+esac
+[ -f $tree/system/ramdisk.dsk ] || { echo "build-mynox.sh: $build first" >&2; exit 1; }
 # (linked again each time: with the libmynos just built; its sources are
 # fetched once)
 ports/busybox/build.sh $arch > /dev/null
 # (BusyBox into the tree, where its container sees it)
-mkdir -p $tree/build/busybox-$arch
-cp build/busybox-$arch/busybox build/busybox-$arch/busybox.links $tree/build/busybox-$arch/
+if [ $tree != . ]; then
+    mkdir -p $tree/build/busybox-$arch
+    cp build/busybox-$arch/busybox build/busybox-$arch/busybox.links $tree/build/busybox-$arch/
+fi
 # (MyNOX 1's tools, those built: ports/tcc, ports/make, ports/curl, ports/git,
 # and MyNOX 2's X session, ports/mynox-x, each its
 # build/NAME-ARCH/root; together into the tree, where its RAM disk takes them)
@@ -46,5 +54,10 @@ if [ -f $tree/build/mynox-tools/usr/lib/libmynos.a ]; then
     cp -r $tree/mynos-lib/include/. $tree/build/mynox-tools/usr/include/
 fi
 rm -f $tree/systems/mynox/ramdisk.dsk      # (its tools may have changed)
-tools/build-x86_64.sh "make -s -C systems/mynox BUSYBOX=/mynos/build/busybox-$arch"
+m="make -s -C systems/mynox BUSYBOX=/mynos/build/busybox-$arch"
+case $arch in
+    x86_64)  tools/build-x86_64.sh "$m" ;;
+    aarch64) tools/build-aarch64.sh "export STRIP=aarch64-linux-gnu-strip; $m" ;;
+    i386)    tools/in-container.sh dev sh -euc "$m" ;;
+esac
 echo "build-mynox.sh: $tree/systems/mynox/ramdisk.dsk"
