@@ -118,6 +118,7 @@ type _ request =
       (** a socket of the caller's parent is the caller's too (a fork): closed
           when each has closed it *)
   | Has : int * int -> bool request
+  | Local : int -> (string * int) request   (** this end of a TCP connection, or a UDP socket's: its address and port *)
       (** whether a process has this socket of ours too *)
   | Peers : int -> int list request
       (** the processes at the other end of a connection, if that end is on

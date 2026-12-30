@@ -6127,3 +6127,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-30** — MyNOX on the i386 and AArch64 too (mynos-7wqy.50): `tools/build-mynox.sh ARCH`, `ARCH=... tools/run-mynox.sh`,
   with tcc, make, curl, git and X, as on x86-64. tcc's own linker learnt what gcc's libmynos needs there (`ports/tcc/patches`). Where
   the image is built, lane c checks it, X too (its 41 checks pass on both; AArch64 emulated). Perl, Emacs and pkgsrc's own build stay x86-64's.
+- **2026-12-30** — Perl's own test suite in MyNOX (mynos-7wqy.52): of 2934 files 30 had problems; corrected in libmynos and netd what was
+  ours: `getservbyname` and `getnameinfo` closed a file of the program's, a datagram socket's port and a client's were not told (net/1
+  `local`), `chdir` through links, `getcwd` in a removed folder, `/dev/tty` without a terminal. A handler ends `waitpid` and a
+  socket's receive and accept with EINTR (mynos-7wqy.58). pkgsrc's bootstrap and Perl build inside MyNOX on the i386 too.

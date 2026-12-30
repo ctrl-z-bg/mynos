@@ -20,6 +20,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <unistd.h>
+#include "fdhooks.h"
 #include <mynos.h>
 #include "syscall.h"
 
@@ -38,7 +39,12 @@ static int said(int r, int invalid)
 pid_t getpgid(pid_t pid) { return pid < 0 ? said(MYNOS_ERR_INVALID, ESRCH) : said(mynos_group(MYNOS_GROUP_OF, pid, 0), ESRCH); }
 pid_t getpgrp(void) { return getpgid(0); }
 pid_t getsid(pid_t pid) { return pid < 0 ? said(MYNOS_ERR_INVALID, ESRCH) : said(mynos_group(MYNOS_SESSION_OF, pid, 0), ESRCH); }
-pid_t setsid(void) { return said(mynos_group(MYNOS_SESSION_NEW, 0, 0), EPERM); }
+pid_t setsid(void)
+{
+  pid_t s = said(mynos_group(MYNOS_SESSION_NEW, 0, 0), EPERM);
+  if (s >= 0) __mynos_session_begins(); /* (with no controlling terminal: pts.c) */
+  return s;
+}
 
 int setpgid(pid_t pid, pid_t group)
 {

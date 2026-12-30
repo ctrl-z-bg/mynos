@@ -69,7 +69,7 @@ int execve(const char * path, char * const argv[], char * const envp[])
   if (path[0] == '/') strcpy(prog, path);
   else strcat(strcat(strcpy(prog, mynos_cwd()), "/"), path);
   memcpy(av, argv, argc * sizeof *av);
-  if ((e = __mynos_command(prog, PATH_MAX, av, 0))) { if (e == EISDIR) e = EACCES; goto out; }
+  if ((e = __mynos_command(prog, PATH_MAX, av, path, 0))) { if (e == EISDIR) e = EACCES; goto out; }
 
   if (__mynos_exec_fds(&x) < 0) { e = errno; goto out; }
   own = __mynos_console_for(envp, x.console, console, sizeof console);

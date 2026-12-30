@@ -101,6 +101,7 @@ services/virtio/vblkd
 services/sd/sdhcid
 system/sdhcid
 services/usb/usbd
+services/gpud/gpud
 services/uaudio/uaudiod
 services/uvc/uvcd
 services/umsd/umsd
@@ -114,6 +115,7 @@ services/ath5k/mbedtls/
 services/rt2860/mbedtls/
 services/brcms/mbedtls/
 system/usbd
+system/gpud
 system/uaudiod
 system/uvcd
 system/umsd

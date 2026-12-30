@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <signal.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <poll.h>
@@ -61,6 +62,9 @@ static int read_all(int fd, char * buf, int max)
 /* the server end of the local check: one connection, its line back
    reversed */
 static int server_fd;
+static volatile int rung;
+static void rang(int sig) { (void)sig; rung++; }
+
 static void * server(void * unused)
 {
   struct sockaddr_in peer;
@@ -113,6 +117,71 @@ int main(int argc, char ** argv)
              ntohs(((struct sockaddr_in *)h->ai_addr)->sin_port) == 80;
     if (h) freeaddrinfo(h);
     check("getaddrinfo: localhost, http", ok);
+  }
+
+  /* the ports netd chose (mynos-7wqy.52, Perl's tests): a datagram socket
+     bound to 0, and the client's of a connection, as its server sees it */
+  {
+    struct sockaddr_in at, me, seen;
+    struct pollfd p;
+    socklen_t n;
+    int u = socket(AF_INET, SOCK_DGRAM, 0), v = socket(AF_INET, SOCK_DGRAM, 0), l, c, k;
+    at = addr("127.0.0.1", 0);
+    r = bind(u, (struct sockaddr *)&at, sizeof at);
+    n = sizeof at;
+    r = r == 0 ? getsockname(u, (struct sockaddr *)&at, &n) : -1;
+    check("UDP bound to port 0: getsockname says which", r == 0 && ntohs(at.sin_port) > 0);
+    r = r == 0 && connect(v, (struct sockaddr *)&at, sizeof at) == 0 ? (int)send(v, "here", 4, 0) : -1;
+    p.fd = u; p.events = POLLIN;
+    check("  and a datagram finds it", r == 4 && poll(&p, 1, 3000) == 1 && recv(u, buf, 9, 0) == 4 && !memcmp(buf, "here", 4));
+    n = sizeof me;
+    check("  who sent it is at 127.0.0.1 too", getsockname(v, (struct sockaddr *)&me, &n) == 0
+          && me.sin_addr.s_addr == htonl(INADDR_LOOPBACK) && me.sin_port);
+    r = connect(u, (struct sockaddr *)&me, sizeof me) == 0 ? (int)send(u, "back", 4, 0) : -1;
+    p.fd = v;
+    check("  and it is answered there", r == 4 && poll(&p, 1, 3000) == 1 && recv(v, buf, 9, 0) == 4 && !memcmp(buf, "back", 4));
+    close(u); close(v);
+    l = socket(AF_INET, SOCK_STREAM, 0); c = socket(AF_INET, SOCK_STREAM, 0);
+    at = addr("127.0.0.1", 0);
+    n = sizeof at;
+    r = bind(l, (struct sockaddr *)&at, sizeof at) == 0 && listen(l, 2) == 0 && getsockname(l, (struct sockaddr *)&at, &n) == 0
+      ? connect(c, (struct sockaddr *)&at, sizeof at) : -1;
+    n = sizeof me;
+    r = r == 0 ? getsockname(c, (struct sockaddr *)&me, &n) : -1;
+    n = sizeof seen;
+    k = r == 0 ? accept(l, (struct sockaddr *)&seen, &n) : -1;
+    check("getsockname of a client: as its server sees it", k >= 0 && me.sin_port && me.sin_port == seen.sin_port
+          && me.sin_addr.s_addr == seen.sin_addr.s_addr);
+    close(k); close(l); close(c);
+  }
+
+  /* a handler ends a wait (mynos-7wqy.58), or not with SA_RESTART */
+  {
+    struct sigaction h = { 0 }, old;
+    struct itimerval in = { { 0, 0 }, { 0, 200000 } };
+    struct sockaddr_in at = addr("127.0.0.1", 0);
+    socklen_t n = sizeof at;
+    int u = socket(AF_INET, SOCK_DGRAM, 0), v = socket(AF_INET, SOCK_DGRAM, 0), l = socket(AF_INET, SOCK_STREAM, 0);
+    h.sa_handler = rang;
+    sigaction(SIGALRM, &h, &old);
+    bind(u, (struct sockaddr *)&at, sizeof at); getsockname(u, (struct sockaddr *)&at, &n);
+    setitimer(ITIMER_REAL, &in, NULL);
+    r = recv(u, buf, 9, 0); e = errno;
+    check("recv of a datagram: a handler ends it, EINTR", r == -1 && e == EINTR && rung == 1);
+    at = addr("127.0.0.1", 0);
+    bind(l, (struct sockaddr *)&at, sizeof at); listen(l, 1);
+    setitimer(ITIMER_REAL, &in, NULL);
+    r = accept(l, NULL, NULL); e = errno;
+    check("  accept: the same", r == -1 && e == EINTR && rung == 2);
+    h.sa_flags = SA_RESTART; sigaction(SIGALRM, &h, NULL);
+    n = sizeof at; getsockname(u, (struct sockaddr *)&at, &n);
+    setitimer(ITIMER_REAL, &in, NULL);
+    if (fork() == 0) { usleep(500000); sendto(v, "late", 4, 0, (struct sockaddr *)&at, sizeof at); _exit(0); }
+    r = recv(u, buf, 9, 0);
+    check("  with SA_RESTART it goes on", r == 4 && !memcmp(buf, "late", 4) && rung == 3);
+    wait(NULL);
+    sigaction(SIGALRM, &old, NULL);
+    close(u); close(v); close(l);
   }
 
   /* TCP out: a line to the host, its answer until it closes */

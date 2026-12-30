@@ -1545,6 +1545,30 @@ if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then
 fi
 }
 
+sec_usbhub() {
+# A hub made of a script (tests/usb/fakedev.py hub, on xHCI): its port 2
+# with an over-current for 2.5 s, its port 3 for good, each cutting its
+# port's power; usbd powers port 2 again once it is over, port 3 tried
+# later and later, then every 30 s (mynos-cp8r: a mixer on a Pi 400 cut
+# its internal hub's ports, the keyboard's too, until a restart)
+if [ -f system/usbd ]; then
+    : > "$tmp/loguhub"; rm -f "$tmp/uhub"
+    python3 tests/usb/fakedev.py "$tmp/uhub" 120 hub > "$tmp/uhub.out" 2>&1 & uhd=$!
+    i=0; while [ $i -lt 20 ] && [ ! -S "$tmp/uhub" ]; do sleep 0.5; i=$((i + 1)); done
+    MEM=512 tools/run-qemu.sh "$ocamlrun" services/registry/registry services/fs/memrofs/memrofsd \
+        system/ramdisk.dsk \
+        -- -display none -serial null -serial "file:$tmp/loguhub" -monitor "unix:$tmp/mon-uhub,server,nowait" \
+           -device qemu-xhci,id=uhh -chardev socket,id=urh,path=$tmp/uhub -device usb-redir,bus=uhh.0,chardev=urh &
+    qemu=$!
+    i=0; while [ $i -lt 90 ] && ! grep -aq 'over-current again and again' "$tmp/loguhub"; do sleep 1; i=$((i + 1)); done
+    printf 'quit\n' | socat - "UNIX-CONNECT:$tmp/mon-uhub" >/dev/null || true
+    wait $qemu || true
+    kill $uhd 2>/dev/null || true; wait $uhd 2>/dev/null || true
+    sed 's/^/fakehub /' "$tmp/uhub.out" >> "$tmp/loguhub"
+    cat "$tmp/loguhub" >> "$part"
+fi
+}
+
 sec_usb() {
 # the USB (usbd, mynos-btq.8.2-3; AArch64's virt, as a Pi 4's VL805 is
 # one more xHCI): QEMU's qemu-xhci with a USB keyboard behind a USB hub
@@ -4121,7 +4145,7 @@ for lane in ${LANES:-$lanes_all}; do
         case $lane in
             a) timed sec_first; timed sec_users; timed sec_mounts; timed sec_posix; timed sec_dyn; timed sec_effects; VIRTIO= timed sec_storage; VIRTIO= timed sec_fat; timed sec_domains; timed sec_threads; timed sec_fpu; timed sec_smp ;;
             b) timed sec_mlib; timed sec_files; timed sec_libs; timed sec_ariadne; timed sec_stress; timed sec_spawn; timed sec_console; timed sec_ipc ;;
-            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_virtio; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_hwsupport ;;
+            c) timed sec_nocom2; timed sec_reboots; timed sec_jobs; timed sec_script; VIRTIO= timed sec_pcdevices; timed sec_virtio; timed sec_mynox; timed sec_mynox_ext2; timed sec_emu; timed sec_viewer; timed sec_vnc; timed sec_wg; timed sec_ohci; timed sec_usbdev; timed sec_usbhub; timed sec_hwsupport ;;
             d) timed sec_gui ;;
             i) timed sec_gui2; timed sec_saver; timed sec_files_window ;;
             e) VIRTIO= timed sec_net; timed sec_seventh_a ;;
@@ -5401,6 +5425,15 @@ if [ -n "$pc" ] && [ -f system/usbd ]; then                       # hwsupport (m
     [ "${ARCH:-i386}" = x86_64 ] && expect "supported: Power button (ACPI's fixed one)"
     expect "but: nosuchd: not a service of this system"
     expect "but: athd found nothing it drives: see service log athd"
+fi
+if [ -f system/usbd ] && grep -aq '^fakehub ' "$log"; then        # a hub's over-current (mynos-cp8r)
+    of c
+    if grep -aqE "^usbd: port [0-9.]+\.2: powered again" "$log" && grep -aq "^fakehub .* hub: port 2 powered again" "$log"
+    then echo "ok    usbhub: a port's over-current over: powered again"
+    else bad "usbhub: a port's over-current over: powered again"; fi
+    if grep -aqE "^usbd: port [0-9.]+\.3: over-current again and again" "$log"
+    then echo "ok    usbhub: a lasting over-current: the port off, tried every 30 s"
+    else bad "usbhub: a lasting over-current: the port off, tried every 30 s"; fi
 fi
 if [ -f system/usbd ] && [ -x tests/usb/usbdev ]; then           # a script's device, borrowed (mynos-z9hq)
     for n in 1 ${pc:+2 3}; do

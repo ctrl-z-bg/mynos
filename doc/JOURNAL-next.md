@@ -6652,6 +6652,7 @@ these fail (sockets 5, posix 2 of 3), with the change lanes a and e pass (89 ok)
 pyoffer, users' lock, spawn's limit and sh's job control only, as before. Wine's cmd /c echo: no
 fault in a call. wineboot (KVM, 4 processors, alternating, 3 each): 33.9-36.4 s before, 31.7-34.2
 after. i386 and AArch64 build.
+
 ## 2026-12-29 — Tab did not complete python3.13 (mynos-mfyx)
 
 - **Symptom:** with python313 installed from pkgsrc, `python<Tab>` in
@@ -6813,6 +6814,7 @@ after. i386 and AArch64 build.
   bench-files (two each, alternating): the same within their spread. The
   peak left comes from the copies made while a file doubles; storing a file
   in pieces would take it away.
+
 ## 2026-12-29 — pkgsrc builds inside MyNOX: Perl, Python, Emacs (mynos-7wqy.51)
 
 What stopped it, after gcc (mynos-7wqy.49), and what it took:
@@ -7104,6 +7106,60 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
   fails far from there: `ports/target.sh` says TARGET_AR, TARGET_RANLIB and
   TARGET_LD.
 
+## 2026-12-30 — What Perl's own tests found in libmynos (mynos-7wqy.52)
+
+Perl 5.44 built inside MyNOX, its suite whole: 2934 files, 1,390,956 checks
+in 12 minutes; 28 files with failures and two that never ended.
+
+- **Each getservbyname closed a file of the program's.** *Symptom:* seven test
+  files ended half way, "Bad file descriptor", all after a name of a service.
+  *Diagnosis:* a program with 20 descriptors open that calls each function of
+  that kind and looks which are left: 5 gone. *Cause:* musl opens
+  /etc/services for itself (`__fopen_rb_ca`) with Linux's open call, which in
+  this kernel opens the boot's bytecode whatever the name, and answers 5; the
+  FILE is then closed with `close`, libmynos's, where 5 is another file.
+  *Fix:* libmynos's own `__fopen_rb_ca`. *Lesson:* a function of musl's that
+  makes a system call itself and shares a number with ours is wrong twice, and
+  the second time far from it.
+- **Ports nobody was told.** A datagram socket bound to port 0 said "0" when
+  asked its name, and nobody could answer it; one that had connected had no
+  port at all until it sent; the client's of a connection said 0. netd has a
+  new request, `local`.
+- **Folders:** `chdir` through a link kept the link's name (`..` went up from
+  the link); `getcwd` in a folder removed answered its old name.
+- **/dev/tty** was descriptor 0 even when that is no terminal: now whichever
+  of 0, 1, 2 is one, else ENXIO.
+- **Small ones:** `fopen` left ENOTTY in errno; a script run as `./x` had an
+  absolute $0; a signal sent to oneself said user 0.
+- **Left:** a signal does not interrupt `waitpid` nor a socket's wait
+  (mynos-7wqy.58): Perl's `alarm` around `system` waits the whole time.
+- **A mistake of mine:** the results of the files under `../` were written to
+  names that begin with a dot, and I looked for a full disk.
+
+## 2026-12-30 — waitpid and a socket's receive, ended by a handler (mynos-7wqy.58)
+
+- **Symptom:** Perl's op/alarm.t: "waited 6 secs for 3-sec alarm", around
+  `system`; two of its network files never ended.
+- **Diagnosis:** a C program that sets `alarm(1)` with a handler and waits in
+  each call in turn: the handler runs after one second, waitpid returns after
+  three, with the child; recvfrom never.
+- **Cause:** known and written in doc/decisions/signals.md: the handler is
+  the signal thread's there, and the wait is the kernel's, or netd's.
+- **Fix:** no kernel change, which the issue had asked for: libmynos has
+  already a wait that handlers end (`pause`'s), and the kernel already says
+  when a child ends (SIGCHLD). waitpid is the two together; sockets wait in
+  `poll`, which had it.
+- **Lesson:** before asking the kernel for a way to end a wait, look whether
+  what one waits for is told some other way too.
+- **And a correction that was worse than its fault** (the same day): a
+  script's path as its caller wrote it was put in place afterwards, by
+  looking for it among the arguments. It could find the caller's own
+  argument instead, changed it, and in its second form freed it: `/bin/sh
+  /bin/sh` ended the program (general protection in free). Found by the next
+  session's review, twice, by reading. Now it is written where the arguments
+  are made. *Lesson:* do not look for a thing by its value when the place
+  that made it knows where it is.
+
 ## 2026-12-30 — Wine's windows gone: CLOCK_REALTIME_COARSE was time since boot (mynos-m3mx.30)
 
 - **Symptom:** `ports/wine/check-x11.sh` on next: no notepad window, "no driver
@@ -7163,3 +7219,50 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
   (its traces). Old package: "XRandR support not compiled in"; new:
   RandR 1.6, XInput2 2.2, xfixes, no Xcursor failure; notepad took the
   keys, same errors as before.
+
+## 2026-12-30 — pagerd's faults in a wineboot (mynos-m3mx.29)
+
+- **Measured, nothing changed:** a counting pagerd (not committed) on a
+  fresh wineboot: 9510 faults (3141 first writes to private pages, 6369
+  lends, 2140 of them one page), about 1 s of pagerd's CPU. 16 pages read
+  and 64 mapped a fault: 17% fewer faults, 41% more pages kept, the same
+  time in alternating runs (doc/decisions/pager.md). wineboot on a quiet
+  host now takes 32.8 s, as before mynos-m3mx.20 (33.0).
+- **A dead end, noted:** making Wine read its DLLs in, to compare, by
+  refusing their mappings in libmynos (ENODEV, Wine's fallback) also
+  refused descriptors the loader uses: FreeType did not load and wineboot
+  waited 300 s. Not a comparison.
+
+## 2026-12-30 — X's session ended at once: /dev/tty's other half (mynos-7wqy.52)
+
+- **Symptom:** in the round on wait-signal MyNOX's `startx`, started with its
+  output to a file, ended as it began, on the three architectures: xterm
+  killed its child and left. `startx` alone, at the console, worked.
+- **Cause:** `/dev/tty` had just learnt to answer ENXIO where 0, 1 and 2 are
+  no terminal, for Perl's tests. xterm's child is such a program for a moment:
+  it begins a session, opens its pseudo-terminal, and opens `/dev/tty` to see
+  that it is now its own, before it puts it on 0, 1 and 2. On Linux it is: a
+  terminal opened by a session's leader that has none becomes its controlling
+  one. Before, `/dev/tty` was descriptor 0 whatever that was, and xterm took
+  `/dev/null` for its terminal without a word.
+- **Fix:** libmynos keeps the name of the controlling terminal (pts.c): that
+  opening (not with `O_NOCTTY`) and `TIOCSCTTY` give it, `setsid` takes it
+  away, a fork's child has it. `/dev/tty` is that one first, then 0, 1 or 2.
+  After an exec it is 0, 1 or 2 again.
+- **Lesson:** an error made right needs the case where there is none made
+  right too. And lane c, the X session's, was not among the lanes run for a
+  change in libmynos's `open`: a change there touches every lane.
+
+## 2026-12-30 — tmpfs since mynos-wkfo, measured again (mynos-m3mx.28)
+
+- **Not reproduced, nothing changed:** tmpfs from before mynos-wkfo against
+  next's (with 939128d4's doubling room given back), alternating, 3 each,
+  aleforce2's load 1.7 to 5.4, Wine's bench.exe after wineboot:
+  - SetEvent: old 304.5 / 319 / 509.5 us, new 317.5 / 315 / 314.5 us;
+  - wineboot: old 40.1 / 40.4 / 44.2 s, new 36.9 / 37.0 / 37.1 s;
+  - tmpfs's CPU over both: old 32.7 to 36.9 s, new 27.6 to 28.1 s;
+  - tmpfs resident at the end: old 707 to 759 MB, new 687 to 696 MB;
+  - GetFileAttributes of a missing file: old 3.5 to 3.9 ms, new 1.2 to 1.3 ms.
+- **What the 2026-12-29 spikes were:** the host. This time the old tmpfs
+  had the 500 us round (old3, load 4.2); the new one was within 1% in all
+  three.
