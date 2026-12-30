@@ -421,6 +421,48 @@ let () =
     (froms = [ max_int; max_int; 2; 4; 0; 2 ]);
   if !failures = 0 then Printf.printf "ok   mono tracks: the samples of stereo chains (%.1e), stereo from %s\n" !diff show
 
+(* a silent track's effects skipped once their tails are over
+   (mynos-dchy.74): the same sound as run all the time, a clip, a long
+   silence, a clip again, through chains with long tails; blocks skipped *)
+let () =
+  let open Edit in
+  let p = ref (empty 48000) in
+  let chains = [ [ Fx.Eq; Fx.Compressor; Fx.Reverb ]; [ Fx.Delay; Fx.Chorus; Fx.Limiter ];
+                 [ Fx.Gate; Fx.Convolution ""; Fx.Maximizer ]; [ Fx.Multiband; Fx.Flanger; Fx.DeEsser; Fx.Denoise ] ] in
+  List.iteri (fun i kinds ->
+      let q, t = add_track !p in
+      let q, _ = add_clip q t ~source:(i + 1) ~src_start:0 ~len:24000 ~at:0 in
+      let q, _ = add_clip q t ~source:(i + 1) ~src_start:24000 ~len:24000 ~at:(48000 * 14) in
+      p := q;
+      List.iter (fun k -> let q, e = add_effect !p (Some t) k in
+                  p := (if k = Fx.Delay then set_param (set_param q e 1 0.7) e 0 300. else q)) kinds) chains;
+  let p = !p in
+  let read src start k = (Array.init (2 * k) (fun i -> let f = start + i / 2 in
+      0.5 *. sin (float (f * (src + 2)) *. 0.002 +. float (i land 1))), 2) in
+  let render skip =
+    Mix.skip_silent := skip;
+    let st = Mix.state 48000 and total = 48000 * 16 and block = 2048 in
+    let out = Array.make (2 * total) 0. and buf = Array.make (2 * block) 0. in
+    let k = ref 0 in
+    while !k < total do
+      let n = min block (total - !k) in
+      Mix.render ~st p read !k n buf; Array.blit buf 0 out (2 * !k) (2 * n); k := !k + n
+    done;
+    Mix.close st; Mix.skip_silent := true; out in
+  let full = render false in
+  let before = Atomic.get Mix.skipped in
+  let skipping = render true in
+  let skipped = Atomic.get Mix.skipped - before in
+  let diff = ref 0. and loud = ref 0. in
+  Array.iteri (fun i v -> diff := Float.max !diff (Float.abs (v -. full.(i))); loud := Float.max !loud (Float.abs full.(i))) skipping;
+  let late = ref 0. in
+  for i = 2 * 48000 * 14 to 2 * 48000 * 15 - 1 do late := Float.max !late (Float.abs full.(i)) done;
+  let what = Printf.sprintf "silent tracks: the sound as run all the time (%.1e off, peak %.2f, the second clip %.2f), %d of %d blocks skipped"
+      !diff !loud !late skipped (4 * (48000 * 16 / 2048 + 1)) in
+  let ok = !diff < 1e-5 && !loud > 0.1 && !late > 0.1 && skipped > 100 in
+  check what ok;
+  if ok then Printf.printf "ok   %s\n" what
+
 (* ping-pong (mynos-dchy.73): a mono click's first repeat on the left
    alone, the next on the right alone *)
 let () =

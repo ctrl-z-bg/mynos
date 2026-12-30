@@ -10,6 +10,7 @@ type t = {
   peaks : Peaks.t;
   ic : In_channel.t;
   lock : Mutex.t;
+  same : bool;          (* two channels, every sample the same: played as one (mynos-dchy.74) *)
 }
 
 (* the home of who runs this program (login's HOME); /home/user on a MyNOS
@@ -69,9 +70,20 @@ let read s start n =
   end;
   (out, ch)
 
+(* its two channels the same in [n] frames of [buf] (interleaved) *)
+let same_in (buf : float array) n =
+  let rec go f = f >= n || (Float.equal buf.(2 * f) buf.(2 * f + 1) && go (f + 1)) in go 0
+
+(* the mono source's frames: [read], and for two channels the same, the
+   left alone *)
+let read_play s start n =
+  if not s.same then read s start n
+  else let a, _ = read s start n in (Array.init n (fun f -> a.(2 * f)), 1)
+
 (* the waveform computed: the whole file read once, [progress] told the
-   fraction done *)
+   fraction done; and whether its two channels are the same *)
 let compute_peaks ic info progress =
+  let same = ref (info.Wav.channels = 2) in
   let b = Peaks.builder ~channels:info.Wav.channels ~frames:info.Wav.frames in
   let chunk = 1 lsl 16 in
   let bpf = Wav.bytes_per_frame info in
@@ -83,13 +95,28 @@ let compute_peaks ic info progress =
       let n = String.length bytes / bpf in
       if n > 0 then begin
         Wav.decode info bytes 0 n buf 0;
+        if !same then same := same_in buf n;
         Peaks.feed b buf 0 n;
         progress (float (f + n) /. float info.Wav.frames);
         go (f + n)
       end
     end in
   go 0;
-  Peaks.finish b
+  (Peaks.finish b, !same)
+
+(* whether its two channels are the same, the file read (a waveform kept
+   from before this was known) *)
+let check_same ic info =
+  info.Wav.channels = 2 &&
+  let chunk = 1 lsl 16 and bpf = Wav.bytes_per_frame info in
+  let buf = Array.make (chunk * 2) 0. in
+  let rec go f =
+    f >= info.Wav.frames ||
+    (let n = min chunk (info.Wav.frames - f) in
+     let bytes = read_at64 ic (frame_at info f) (n * bpf) in
+     let n = String.length bytes / bpf in
+     n = 0 || (Wav.decode info bytes 0 n buf 0; same_in buf n && go (f + n))) in
+  go 0
 
 (* a WAV file opened: its waveform from the cache, else computed and kept *)
 let open_wav ?(progress = fun _ -> ()) path =
@@ -105,16 +132,24 @@ let open_wav ?(progress = fun _ -> ()) path =
         | Some p when p.Peaks.frames = info.Wav.frames && p.Peaks.channels = info.Wav.channels -> Some p
         | _ -> None
         | exception Sys_error _ -> None in
-      let peaks = match cached with
-        | Some p -> p
+      (* (whether its channels are the same: kept beside the waveform, "1" or "0") *)
+      let same_path = pp ^ ".same" in
+      let keep_same v = try Out_channel.with_open_bin same_path (fun oc -> output_string oc (if v then "1" else "0")) with Sys_error _ -> () in
+      let peaks, same = match cached with
+        | Some p ->
+          let same = match In_channel.with_open_bin same_path In_channel.input_all with
+            | "1" -> true | "0" -> false
+            | _ | exception Sys_error _ -> let v = check_same ic info in keep_same v; v in
+          (p, same)
         | None ->
-          let p = compute_peaks ic info progress in
+          let p, same = compute_peaks ic info progress in
           (try
              (try Unix.mkdir cache_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
-             Out_channel.with_open_bin pp (fun oc -> Peaks.save oc p)
+             Out_channel.with_open_bin pp (fun oc -> Peaks.save oc p);
+             keep_same same
            with Sys_error _ | Unix.Unix_error _ -> ());
-          p in
-      Ok { path; name = Filename.basename path; info; peaks; ic; lock = Mutex.create () }
+          (p, same) in
+      Ok { path; name = Filename.basename path; info; peaks; ic; lock = Mutex.create (); same }
 
 (* a FLAC file: decoded once into a WAV in the cache (16 or 24 bits, as
    its stream; 32: floats), then opened as one; [progress] told the

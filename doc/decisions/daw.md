@@ -314,6 +314,15 @@ Named for the muse of music, as MyNOS's programs are for the myths
   ping-pong puts its input on the left alone, its repeats crossing
   (before, each side took its own input: a mono signal got no
   ping-pong).
+- **No work for silence** (mynos-dchy.74): a track with nothing to play
+  skips its effects once their tails are over (each effect's: a delay's
+  repeats to -120 dB, a reverb's decay, a convolution's response, the
+  dynamics' release; their sum along the chain), their states kept as
+  they were (a chorus's wave turning on): within 3e-6 of running them
+  all along (test_fx). A track with a plugin always runs (its tail not
+  known). A stereo file whose two channels are the same in every sample
+  (found as its waveform is made, kept beside it) is a mono source: one
+  waveform, a mono track.
 - **MIDI tracks and a SoundFont player** (the owner's, 2026-12-26,
   mynos-dchy.23, .24): a track may have an instrument (a SoundFont's
   preset) and MIDI clips: on the timeline in frames as audio clips,

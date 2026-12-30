@@ -71,6 +71,8 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   until one makes it stereo (a reverb, a chorus, a ping-pong delay...):
   less work, the same sound. Its chain window marks each effect's output
   mono or stereo, and "to mono" where a one-input plugin sums stereo.
+  A silent track's effects stop once their tails have died away; a
+  stereo file whose two channels are the same plays as mono.
 - **Rendering** in a box of its own (File, Render..., or R; Export
   regions): the selection (or the whole song) or chosen regions; WAV
   (24 bits, 16 dithered, 32-bit float), MP3 (VBR or 128 to 320 kbps),

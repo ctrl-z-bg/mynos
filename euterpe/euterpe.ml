@@ -3441,8 +3441,9 @@ let demo () =
 
 (* ---- sources opened ---- *)
 let of_source (s : Source.t) =
-  { sname = s.Source.name; schannels = s.Source.info.Wav.channels; srate = s.Source.info.Wav.rate;
-    sframes = s.Source.info.Wav.frames; peaks = s.Source.peaks; read = Source.read s; spath = s.Source.path }
+  (* (two channels the same: a mono source, mynos-dchy.74) *)
+  { sname = s.Source.name; schannels = (if s.Source.same then 1 else s.Source.info.Wav.channels); srate = s.Source.info.Wav.rate;
+    sframes = s.Source.info.Wav.frames; peaks = s.Source.peaks; read = Source.read_play s; spath = s.Source.path }
 
 (* ---- clips stretched and transposed (mynos-dchy.21): the source made
    once from the clip's own, stretched by Stretch (by the pitch's ratio
@@ -3665,7 +3666,7 @@ let take_imports st =
         if src.srate <> p.rate then
           st.status <- Printf.sprintf "%s: %d Hz, the project %d Hz: not resampled" src.sname src.srate p.rate
         else st.status <- Printf.sprintf "%s: %s, %d Hz, %d channel%s" src.sname (time_text src.srate src.sframes) src.srate
-              src.schannels (if src.schannels = 1 then "" else "s");
+              src.schannels (if src.schannels = 1 then (if s.Source.same then " (its two the same: played as one)" else "") else "s");
         ignore path)
     done_
 

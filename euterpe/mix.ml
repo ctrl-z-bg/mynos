@@ -177,7 +177,8 @@ and bufs = { mutable tb : float array; mutable ob : float array; sends : (int, f
                 which insert on it is stereo (for good in this mixing: max_int
                 none; 0 its clips); the inserts run on one channel since
                 their right half was last the left's *)
-             mutable mb : float array; mutable stereo_from : int; mono_ran : (int, unit) Hashtbl.t }
+             mutable mb : float array; mutable stereo_from : int; mono_ran : (int, unit) Hashtbl.t;
+             mutable quiet : int }    (* frames since its clips last gave something (mynos-dchy.74) *)
 
 let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live; delays = Hashtbl.create 8; lead = 0; synths = Hashtbl.create 4;
                                    bufs = Hashtbl.create 16; lock = Mutex.create () }
@@ -186,7 +187,7 @@ let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live; delays = 
 let bufs_of st tid n =
   let b = match Hashtbl.find_opt st.bufs tid with
     | Some b -> b
-    | None -> let b = { tb = [||]; ob = [||]; sends = Hashtbl.create 2; mb = [||]; stereo_from = max_int; mono_ran = Hashtbl.create 4 } in
+    | None -> let b = { tb = [||]; ob = [||]; sends = Hashtbl.create 2; mb = [||]; stereo_from = max_int; mono_ran = Hashtbl.create 4; quiet = 0 } in
       Hashtbl.replace st.bufs tid b; b in
   if Array.length b.tb < 2 * n then (b.tb <- Array.make (2 * n) 0.; b.ob <- Array.make (2 * n) 0.; b.mb <- Array.make n 0.; Hashtbl.reset b.sends);
   b
@@ -387,6 +388,14 @@ let to_stereo (m : float array) (a : float array) n = for f = 0 to n - 1 do let 
    tail kept); an insert run on one channel has its right half made its
    left's first. [tb] stereo after, as ever *)
 let mono_chains = ref true          (* (false: every chain in stereo, as before: tests, benches) *)
+let skip_silent = ref true          (* (false: a silent track's chain run all the same) *)
+let skipped = Atomic.make 0         (* blocks of a track skipped, ever (tests, benches) *)
+
+(* a chain's tail: its inserts' one after the other (max_int: a plugin) *)
+let chain_tail st (l : insert list) =
+  List.fold_left (fun acc e ->
+      if e.bypass || acc = max_int then acc
+      else let t = Fx.tail st.rate e.kind e.values (fx_state st e) in if t = max_int then max_int else acc + t) 0 l
 let chain_track st b tid (l : insert list) (tb : float array) n ~mono_src =
   if not (mono_src && !mono_chains) then b.stereo_from <- 0;
   let mono = ref (b.stereo_from > 0) in
@@ -528,7 +537,16 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
     (* (its effects, also where it has no clip now: a reverb's tail) *)
     let midi = render_midi st p tr tb t n in
     if tr.invert then for i = 0 to 2 * n - 1 do tb.(i) <- -. tb.(i) done;
-    if (tr.fx <> [] || any || midi) && not tr.fx_off then chain_track st b tr.tid tr.fx tb n ~mono_src:(!mono_src && not midi);
+    (* (nothing to play, its effects' tails over: they are not run, silence
+       in, silence out; a chorus's wave kept turning; mynos-dchy.74) *)
+    let quiet = not (any || midi) in
+    b.quiet <- (if quiet then b.quiet + n else 0);
+    let skip = quiet && !skip_silent && (tr.fx = [] || b.quiet - n > chain_tail st tr.fx) in
+    if skip then begin
+      if tr.fx <> [] then Atomic.incr skipped;
+      List.iter (fun e -> if not e.bypass then Fx.skip st.rate e.kind e.values (fx_state st e) n) tr.fx
+    end
+    else if (tr.fx <> [] || any || midi) && not tr.fx_off then chain_track st b tr.tid tr.fx tb n ~mono_src:(!mono_src && not midi);
     finish tr in
   Pool.run (Array.of_list (List.map track tracks));
   List.iter (fun tr -> add_sends tr (fun _ -> true); add_out tr) tracks;

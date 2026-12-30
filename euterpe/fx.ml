@@ -256,6 +256,7 @@ type state =
   | S_plugin of handle option            (* None: it could not be started (the sound passes) *)
   | S_conv of { mutable ckey : string * int * float * float;   (* the response it has: file, space, size, damping *)
                 mutable eng : Conv.t option;
+                mutable irlen : int;                          (* its frames *)
                 pbuf : float array; mutable pw : int;         (* the pre-delay *)
                 mutable xs : float array; mutable wl : float array; mutable wr : float array;
                 mutable hp_l : float; mutable hp_r : float; mutable hx_l : float; mutable hx_r : float;
@@ -375,7 +376,7 @@ let make ?(eid = -1) rate k =
   | Chorus | Flanger -> let n = int_of_float (0.05 *. r) in S_mod { ml = (line n, line n); phase = 0.; fb_l = 0.; fb_r = 0. }
   | Gate -> S_gate { genv = 0.; g = 0.; held = 0 }
   | DeEsser -> S_dess { dl = bq (); dr = bq (); sl = bq (); sr = bq (); dfreq = 0.; denv = 0.; dgr = 0.; sg = 1. }
-  | Cabinet _ | Convolution _ -> S_conv { ckey = ("", -1, 0., 0.); eng = None; pbuf = Array.make (int_of_float (0.21 *. r) + 2) 0.; pw = 0;
+  | Cabinet _ | Convolution _ -> S_conv { ckey = ("", -1, 0., 0.); eng = None; irlen = 0; pbuf = Array.make (int_of_float (0.21 *. r) + 2) 0.; pw = 0;
                               xs = [||]; wl = [||]; wr = [||];
                               hp_l = 0.; hp_r = 0.; hx_l = 0.; hx_r = 0.; lp_l = 0.; lp_r = 0. }
   | Width -> S_none
@@ -772,6 +773,7 @@ let process rate k (v : float array) s (a : float array) n =
         else match !ir_file file rate with
           | Some (l, rr) when Array.length l > 0 -> Conv.normalize l rr
           | _ -> !ir_failed file; made () in
+      c.irlen <- Array.length l;
       c.eng <- Some (Conv.create l rr)
     end;
     (match c.eng with
@@ -815,6 +817,7 @@ let process rate k (v : float array) s (a : float array) n =
           | _ -> !ir_failed file; made () in
       (* (unity for a flat spectrum: its energy one) *)
       let l, rr = Conv.normalize l rr in
+      c.irlen <- Array.length l;
       c.eng <- Some (Conv.create l rr)
     end;
     (match c.eng with
@@ -1096,6 +1099,39 @@ let process_mono rate k (v : float array) s (a : float array) n =
         a.(f) <- (if d.sg > -0.05 then l else run d.sl l)
       end
     done
+  | _ -> ()
+
+(* ---- a silent track's effects skipped (mynos-dchy.74): how long each
+   still sounds after its input has gone silent, in frames (to a millionth,
+   -120 dB, its envelopes settled); [max_int]: never known (a plugin) ----
+   [skip]: what an effect skipped [n] frames keeps moving (a chorus's
+   wave), so that it goes on as if it had run *)
+let tail rate k (v : float array) s =
+  let r = float rate in
+  let ms x = int_of_float (x *. 0.001 *. r) in
+  let decays per_round gain =
+    if gain <= 1e-6 then per_round else int_of_float (Float.ceil (log 1e-6 /. log (Float.min 0.9999 gain))) * per_round + per_round in
+  match k, s with
+  | Plugin _, _ -> max_int
+  | Eq, _ -> ms 2500.
+  | Compressor, _ -> ms (5. *. v.(4) +. 50.)
+  | Limiter, _ -> ms (v.(3) +. 5. *. v.(2) +. 20.)
+  | Gate, _ -> 30000 + ms (v.(2) +. 5. *. v.(3))
+  | DeEsser, _ -> ms (5. *. v.(3) +. 50.)
+  | Multiband, _ -> ms (5. *. List.fold_left Float.max 0. [ v.(5); v.(10); v.(15) ] +. 200.)
+  | Maximizer, _ -> ms (5. *. 4. *. (20. +. 480. *. v.(2)) +. 5000.)
+  | (Exciter | Imager | Dehum | Width), _ -> ms 1000.
+  | Denoise, _ -> 3 * dn_n
+  | Reverb, _ -> decays (int_of_float (1700. *. r /. 44100.)) (0.7 +. 0.28 *. v.(0)) + ms 100.
+  | Delay, _ -> decays (ms v.(0) + 1) v.(1) + ms 50.
+  | Chorus, _ -> ms 60.
+  | Flanger, _ -> decays (ms 50.) (Float.abs v.(2))
+  | (Convolution _ | Cabinet _), S_conv c -> (if c.eng = None then 0 else c.irlen) + ms 250. + ms 50.
+  | _ -> ms 1000.
+
+let skip rate k (v : float array) s n = match k, s with
+  | (Chorus | Flanger), S_mod m ->
+    m.phase <- Float.rem (m.phase +. 2. *. Float.pi *. v.(0) /. float rate *. float n) (2. *. Float.pi)
   | _ -> ()
 
 (* the dynamics' static curves, as their panels draw them: the output's
