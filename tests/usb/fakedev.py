@@ -19,6 +19,11 @@ whose own ports take no full-speed device (mynos-3a9g.116.3.1.1); with
                    samples came, and how often the count jumped
   interface 3      a HID of the vendor's: a 64-byte report sent (interrupt
                    OUT 04) comes back (interrupt IN 84) with each byte + 1
+With "hub", a hub of 4 ports and nothing else (mynos-cp8r): 6 s after
+its ports are powered, port 2 has an over-current for 2.5 s and port 3
+for good, each cutting its port's power as a hub does; it tells when the
+host powers them again (port 3: each time, the over-current cutting it
+again).
 With "stereomic", the microphone has two channels: left the count, right
 its negative (a card's two inputs told apart: Euterpe's tracks' inputs,
 mynos-dchy.75).
@@ -30,6 +35,7 @@ HIGH = 'high' in sys.argv[3:]
 LOOP = 'loop' in sys.argv[3:]            # its microphone sends what its speaker got: a cable from out to in
 MICONLY = 'miconly' in sys.argv[3:]      # interfaces 0, 1 only: a USB microphone, no speaker, no HID (a Pi's K38)
 STEREOMIC = 'stereomic' in sys.argv[3:]  # its microphone two channels: the count, its negative
+HUB = 'hub' in sys.argv[3:]              # a hub of 4 ports whose ports 2 and 3 have an over-current
 MIC_CH = 2 if STEREOMIC else 1
 MIC_MPS = 196 if STEREOMIC else 100
 IV = 4 if HIGH else 1                   # an isochronous endpoint's bInterval: a packet a ms
@@ -63,6 +69,11 @@ if not MICONLY:
     body += desc(5, 0x84, 3, 64, 0, 4) + desc(5, 0x04, 3, 64, 0, 4)
 CONFIG = desc(2, *u16(9 + len(body)), 2 if MICONLY else 4, 1, 0, 0x80, 50) + body
 DEVICE = desc(1, 0, 2, 0, 0, 0, 64, *u16(0x1209), *u16(2 if HIGH else 1), 0, 1, 1, 2, 0, 1)
+if HUB:
+    body = desc(4, 0, 0, 1, 9, 0, 0, 0) + desc(5, 0x81, 3, 1, 0, 1)
+    CONFIG = desc(2, *u16(9 + len(body)), 1, 1, 0, 0xE0, 50) + body
+    DEVICE = desc(1, 0, 2, 9, 0, 0, 64, *u16(0x1209), *u16(3), 0, 1, 1, 2, 0, 1)
+    HUB_DESC = desc(0x29, 4, 0x09, 0, 50, 100, 0, 0xFF)    # 4 ports, each its power and over-current; 100 ms to power good
 STRINGS = [None, 'MyNOS', 'MyNOS test device' + (' (high speed)' if HIGH else '')]
 
 def say(*a): print('%.3f' % (time.time() - t0), *a, flush=True)
@@ -79,11 +90,22 @@ class Device:
         self.back = []; self.asked = False; self.hid = 0
         self.seq = 1
         self.head = '<III'
+        # (hub) each port's status and changes; its change bitmap not yet read
+        self.ps = [0] * 5; self.pc = [0] * 5; self.bitmap = 0
+        self.oc = [False] * 5; self.oc_at = None; self.oc_end = None; self.asked_power = [0] * 5
     def put(self, kind, body, ident=0):
         self.s.sendall(struct.pack('<III' if kind == HELLO else '<IIQ', kind, len(body), ident) + body)
     def hello(self):
         self.put(HELLO, b'fakedev'.ljust(64, b'\0') + struct.pack('<I', 1 << 1 | 7 << 4))    # (QEMU's xHCI wants all of these; 64-bit ids after the hellos)
     def tell(self):
+        if HUB:
+            self.put(IFACES, struct.pack('<I', 1) + bytes([0]).ljust(32, b'\0') + bytes([9]).ljust(32, b'\0') +
+                     bytes(32) + bytes(32))
+            t, iv, itf, mps = [255] * 32, [0] * 32, [0] * 32, [0] * 32
+            t[0] = t[16] = 0; mps[0] = mps[16] = 64
+            t[epi(0x81)], mps[epi(0x81)], iv[epi(0x81)] = 3, 1, 1
+            self.put(EPS, bytes(t) + bytes(iv) + bytes(itf) + struct.pack('<32H', *mps))
+            return
         n = 4
         self.put(IFACES, struct.pack('<I', n) + bytes([0, 1, 2, 3]).ljust(32, b'\0') +
                  bytes([1, 1, 1, 3]).ljust(32, b'\0') + bytes([1, 2, 2, 0]).ljust(32, b'\0') + bytes(32))
@@ -99,10 +121,40 @@ class Device:
     def connect(self):
         self.tell()
         self.put(CONNECT, struct.pack('<BBBBHHH', 2 if HIGH else 1, 0, 0, 0, 0x1209, 2 if HIGH else 1, 0x100))
+    def hub_control(self, typ, req, val, idx, ln):
+        """a hub's class requests (USB 2.0, 11.24): its descriptor, its
+        ports' status, their power and changes"""
+        if typ == 0xA0 and req == 6: return HUB_DESC
+        if typ == 0xA0 and req == 0: return b'\0\0\0\0'
+        if typ == 0x20: return b''
+        if typ == 0xA3 and req == 0 and 1 <= idx <= 4: return struct.pack('<HH', self.ps[idx], self.pc[idx])
+        if typ == 0x23 and 1 <= idx <= 4:
+            if req == 3 and val == 8:                          # SET_FEATURE PORT_POWER
+                if self.oc[idx]:
+                    self.asked_power[idx] += 1
+                    say('hub: port %d powered during its over-current (%d): cut again' % (idx, self.asked_power[idx]))
+                    self.pc[idx] |= 8; self.notify(idx)
+                else:
+                    if not self.ps[idx] & 0x100 and self.oc_at is not None and idx in (2, 3): say('hub: port %d powered again' % idx)
+                    self.ps[idx] |= 0x100
+                    if self.oc_at is None and all(self.ps[k] & 0x100 for k in range(1, 5)): self.oc_at = time.time() + 6
+            elif req == 3 and val == 4: self.pc[idx] |= 0x10                # (a reset: nothing there)
+            elif req == 1 and val == 8: self.ps[idx] &= ~0x100
+            elif req == 1 and 16 <= val <= 20: self.pc[idx] &= ~(1 << (val - 16))
+            return b''
+        return None
+    def notify(self, n):
+        self.bitmap |= 1 << n; self.hub_report()
+    def hub_report(self):
+        if self.asked and self.bitmap:
+            self.put(INT, struct.pack('<BBH', 0x81, 0, 1) + bytes([self.bitmap & 0xFF]), self.seq); self.seq += 1
+            self.bitmap = 0                 # (usbredir keeps the endpoint read: no new start awaited)
     def control(self, ident, h, data):
         ep, req, typ, st, val, idx, ln = h
         out, st = b'', 0
-        if typ == 0x80 and req == 6:
+        hub = self.hub_control(typ, req, val, idx, ln) if HUB and typ & 0x60 == 0x20 else None
+        if hub is not None: out = hub
+        elif typ == 0x80 and req == 6:
             k, i = val >> 8, val & 255
             if k == 1: out = DEVICE
             elif k == 2: out = CONFIG
@@ -174,7 +226,9 @@ class Device:
             self.put(ISO_ST, bytes([0, b[0]]), ident)
         elif kind in (INT_START, INT_STOP):
             self.put(INT_ST, bytes([0, b[0]]), ident)
-            self.asked = kind == INT_START; self.reports()
+            self.asked = kind == INT_START
+            if HUB: self.hub_report()
+            else: self.reports()
         elif kind == CONTROL: self.control(ident, struct.unpack('<BBBBHHH', b[:10]), b[10:])
         elif kind == ISO and b[0] == 0x02: self.played(b[4:])
         elif kind == INT and b[0] == 0x04:
@@ -192,6 +246,16 @@ class Device:
             self.put(INT, struct.pack('<BBH', 0x84, 0, len(d)) + d, self.seq); self.seq += 1
     def due(self):
         now = time.time()
+        if HUB and self.oc_at is not None and now >= self.oc_at:
+            self.oc_at = float('inf')
+            for n in (2, 3):
+                say('hub: port %d: over-current, its power cut' % n)
+                self.oc[n] = True; self.ps[n] = (self.ps[n] & ~0x100) | 8; self.pc[n] |= 8; self.notify(n)
+            self.oc_end = now + 2.5
+        if HUB and self.oc_end is not None and now >= self.oc_end:
+            self.oc_end = None
+            say('hub: port 2: the over-current over')
+            self.oc[2] = False; self.ps[2] &= ~8; self.pc[2] |= 8; self.notify(2)
         while self.mic is not None and self.mic <= now:
             if LOOP:
                 k = min(48, len(self.fifo))
@@ -230,3 +294,5 @@ d = Device(c)
 try: d.run(end)
 except ConnectionError: pass         # (QEMU ended)
 d.tally()
+if HUB: say('hub: port 2 %s; port 3 powered %d times during its over-current' %
+            ('powered' if d.ps[2] & 0x100 else 'unpowered', d.asked_power[3]))
