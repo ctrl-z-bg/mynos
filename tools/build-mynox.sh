@@ -38,7 +38,8 @@ fi
 # setuid, refused once MyNOX had users)
 # (first the X server, which ports/mynox-x copies: built again when the
 # library or its own recipe is newer, not only when it is not there; then
-# ports/mynox-x when the server is newer than its copy, mynos-7wqy.60)
+# ports/mynox-x when the server is newer than its copy, or its own recipe is,
+# mynos-7wqy.60)
 x=build/xserver-$arch/stage/bin/Xmynos
 if [ -d build/mynox-x-$arch/root ] && [ -f $x ] &&
    [ -n "$(find $tree/mynos-lib/lib/libmynos.a ports/xserver -type f -newer $x | head -1)" ]; then
@@ -49,7 +50,8 @@ fi
 for t in tcc make curl git mynox-x; do
     if [ -d build/$t-$arch/root ] &&
        { [ $tree/mynos-lib/lib/libmynos.a -nt build/$t-$arch/root ] ||
-         { [ $t = mynox-x ] && [ $x -nt build/$t-$arch/root ]; }; }; then
+         { [ $t = mynox-x ] && { [ $x -nt build/$t-$arch/root ] ||
+             [ -n "$(find ports/mynox-x -type f -newer build/$t-$arch/root | head -1)" ]; }; }; }; then
         ports/$t/build.sh $arch > build/$t-$arch.rebuild.log 2>&1 ||
             { echo "build-mynox.sh: ports/$t/build.sh failed (build/$t-$arch.rebuild.log)" >&2; exit 1; }
         touch build/$t-$arch/root
