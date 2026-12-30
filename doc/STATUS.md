@@ -6131,3 +6131,5 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   for the i386 and AArch64 as they are (cross, about two minutes each).
 - **2026-12-30** — A Pi 4's and 400's Wi-Fi bus at 41.7 MHz, 25 before (mynos-i1lk): 20 MB from a Pi 400 in about 3.3 s, 3.9 before;
   to it 10 s, as before: its limit is elsewhere (mynos-rcry).
+- **2026-12-30** — wifid takes the country from the network it joins (802.11d), when `wifi.env` has no `COUNTRY=` (mynos-rcry): 20 MB to
+  a Pi 400 in about 2.4 s, 9 to 12 before, with the bus at 41.7 MHz.

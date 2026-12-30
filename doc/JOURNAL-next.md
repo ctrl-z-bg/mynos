@@ -7360,7 +7360,7 @@ in 12 minutes; 28 files with failures and two that never ended.
   did not on the board, whose disk is a USB stick, there only later.
 - **Lesson:** a way back is tried with the board's own kind of disk.
 
-## 2026-12-30 — A Pi 400 receives at 2 MB/s: it is the radio (mynos-rcry)
+## 2026-12-30 — A Pi 400 received at 2 MB/s: its Wi-Fi had no country (mynos-rcry)
 
 - **Measured** from a wired machine, 20 MB with nc: to the Pi 400 about 2.2
   MB/s, from it 5.7; to the Pi 500, by the same access point, 9 to 11.
@@ -7369,10 +7369,16 @@ in 12 minutes; 28 files with failures and two that never ended.
   the time asleep, 10% reading; never asleep, it finds the frames one by one,
   about 1500 a second: no faster. Nor the bus's clock (the same at 25 MHz),
   the chip's Bluetooth coexistence, its sleep (mpc) nor its power saving (off).
-- **What is left:** the air. The chip is on a 40 MHz channel (chanspec d826)
-  of an access point that shows channel 42, an 80 MHz one's centre. We give
-  it no country. The Pi 500's width is not known. Next: the rate received
-  (sta_info), the country and the width, on both.
+- **It was the country.** We gave the chip none: `COUNTRY=IT` in wifi.env and
+  a restart, 9.1 s before, 3.1 to 6.3 after (13 runs, 11 of them within 4.1).
+  The Pi 500's CYW43455 has none either and does not mind. (The CYW43456 was
+  on a 40 MHz channel of an 80 MHz access point; its width after was not read.)
+- **wifid finds it by itself now:** the country that the network to join
+  announces, unless wifi.env has one. On the Pi 400, no COUNTRY=, bus at 41.7
+  MHz: to it 2.3 to 2.6 s (8 to 9 MB/s, 11 runs); from it 2.8 to 3.5 (15
+  runs), and one of 7.9, not explained, not seen again.
+- **An old bug by the way:** a scan result cut short was read past its end;
+  found by a test of broken ones under ASan.
 - **probation went back at once** on that board: its limit was by the time of
   day, which the network set 16 minutes ahead (no clock on a Pi 4). By the
   time since boot now.

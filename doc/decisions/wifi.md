@@ -67,6 +67,12 @@ wants the Wi-Fi.
   radio's rules by country) from RPi-Distro's `firmware-nonfree` at a
   fixed commit, checks their sums and puts them in the card's `/wifi`
   (`/disk/wifi`). The Pi 4's CYW43455 files: later.
+- **The country** (mynos-rcry): `COUNTRY=` in `wifi.env`, if it is there;
+  else the one the network to join announces (802.11d's element, in the
+  scan), given to the chip before joining. Only that network's: a
+  neighbour's may be wrong. With none, a Pi 400 received at 2.3 MB/s; with
+  IT, at about 6, and 8 to 9 with the bus at 41.7 MHz. It is not written to
+  `wifi.env`.
 - **WPA2 on the host** (`wpa.c`). First chosen in the firmware (its own
   supplicant, the passphrase given as a PMK: no EAPOL in MyNOS), but the
   Pi 400's firmware answers `sup_wpa` with -23, unsupported: it
