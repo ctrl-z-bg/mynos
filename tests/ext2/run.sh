@@ -137,7 +137,7 @@ case $part in
         $t/judge.py left "$disk" ;;
     programs)
         for i in "/mnt/" /tmp; do
-            tr -d '\r' < "$log" | sed -n "\\|^programs: in $i|,/^programs: ended/p" | sed "1d;/^process [0-9]* exited/d" > "$out/said"
+            tr -d '\r' < "$log" | sed -n "\\|^programs: in $i|,/^programs: ended/p" | sed "1d;/^process [0-9]* exited/d;/^ata: /d" > "$out/said"
             if cmp -s "$out/said" $t/programs.out; then say "programs: ls -l, cp -r, ln and the others, in $i:" ok
             else say "programs: ls -l, cp -r, ln and the others, in $i:" FAIL; diff "$out/said" $t/programs.out | head -n 20; fi
         done
