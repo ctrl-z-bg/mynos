@@ -72,7 +72,7 @@ extern void _mynos_syscalls_trap_TRAP();  /* see linux_syscalls.c */
    "   addl $8, %esp     \n" \
    "   popal             \n" \
    "   addl $4, %esp     \n" \
-   "   iret              \n" \
+   "   jmp i386_return_user\n" \
    ".popsection\n")
 #define NO_ERROR "   pushl $0          \n"
 EXCEPTION(0, NO_ERROR);

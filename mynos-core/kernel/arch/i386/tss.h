@@ -130,6 +130,9 @@ typedef struct {
      (0: none; fault.c, fault_handling), and its stack pointer as its futex
      wait, or a receive a signal may end, began (lthreads.c, ipc.c) */
   vaddr_t sigRecordAt, futexUserSp;
+  /* the program's stack pointer as its last system call came in (entry.c:
+     i386 has no frame of every register there; arch_user_sp) */
+  vaddr_t userSp;
   /* a receive a signal may end (ipc.c, MYNOS_IPC_INTR): the channel's end it
      waits at (NULL: none) and that channel's id (the end looked at through
      it: freed meanwhile, it is not); 1 once a signal ended that wait; 1 once

@@ -218,11 +218,10 @@ int32_t __OS_ipc_recv(int32_t c, mynos_msg_t * mmsg,
   /* (one that a signal may end, in a program that takes signals by thread:
      what libmynos held for it is for this receive, whatever it finds) */
   if ((flags & MYNOS_IPC_INTR) && processTable[currProcess]->sigByThread) {
-    extern struct frame * current_frame;
     intr = 1;
     held = currThread->sigHeld;
     currThread->sigHeld = 0;
-    currThread->futexUserSp = current_frame ? FRAME_SP(current_frame) : 0;
+    currThread->futexUserSp = arch_user_sp();
   }
 #endif
 

@@ -3746,7 +3746,19 @@ static int job_shell(void)
 /* ---- signals sent to a thread (doc/decisions/signals.md, "A signal to a
    given thread", mynos-m3mx.9): run on that thread, with its registers.
    x86-64 for now ---- */
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__i386__)
+/* (a register the handler changes, the context's stack pointer: mynos-m3mx.12
+   brought these to AArch64 and the i386) */
 #if defined(__x86_64__)
+#define TS_SET_REG(u, v) ((u)->uc_mcontext.gregs[REG_R12] = (v))
+#define TS_SP(u) ((char *)(u)->uc_mcontext.gregs[REG_RSP])
+#elif defined(__i386__)
+#define TS_SET_REG(u, v) ((u)->uc_mcontext.gregs[REG_ESI] = (v))
+#define TS_SP(u) ((char *)(u)->uc_mcontext.gregs[REG_ESP])
+#else
+#define TS_SET_REG(u, v) ((u)->uc_mcontext.regs[19] = (v))
+#define TS_SP(u) ((char *)(u)->uc_mcontext.sp)
+#endif
 #include <sys/ioctl.h>
 #include <semaphore.h>
 static volatile sig_atomic_t ts_hits, ts_on_target, ts_phase, ts_suspended, ts_resume, ts_hw;
@@ -3772,13 +3784,18 @@ static void ts_handler(int sig, siginfo_t * si, void * ctx)
   if (pthread_equal(pthread_self(), ts_target) && si->si_code == SI_TKILL) ts_on_target++;
   ts_from = si->si_pid;
   switch (ts_phase) {
-  case 2: u->uc_mcontext.gregs[REG_R12] = 42; segs_got = SEGS(u); break;   /* a register changed */
+  case 2:                                                         /* a register changed */
+    TS_SET_REG(u, 42);
+#if defined(__x86_64__)
+    segs_got = SEGS(u);
+#endif
+    break;
   case 3: ts_suspended = 1; while (!ts_resume) ; ts_suspended = 0; break;   /* SuspendThread's way */
   case 4: case 8: siglongjmp(ts_jump, 1);
   case 7: if (write(ts_pipe[1], "y", 1) == 1) ts_hw++; break;     /* the same descriptor */
   case 16: {                            /* Wine's SIGUSR1 in a call: a CONTEXT below the stack pointer */
     char here;
-    char * sp = (char *)u->uc_mcontext.gregs[REG_RSP];
+    char * sp = TS_SP(u);
     ts_on_alt = &here >= ts_alt && &here < ts_alt + 65536 ? 1 : 2;
     if (ts_on_alt == 1 && sp) memset(sp - 128 - 4096, 0xAA, 4096);
     break;
@@ -3833,7 +3850,13 @@ static void * ts_register(void * a)
   long r12;
   (void)a;
   ts_ready = 1;
+#if defined(__x86_64__)
   __asm__ volatile ("xor %%r12d, %%r12d\n1: test %%r12, %%r12\n jz 1b\n mov %%r12, %0" : "=r"(r12) : : "r12");
+#elif defined(__i386__)
+  __asm__ volatile ("xorl %%esi, %%esi\n1: testl %%esi, %%esi\n jz 1b\n movl %%esi, %0" : "=r"(r12) : : "esi");
+#else
+  __asm__ volatile ("mov x19, xzr\n1: cbz x19, 1b\n mov %0, x19" : "=r"(r12) : : "x19");
+#endif
   ts_result = (unsigned long)r12;
   return NULL;
 }
@@ -4268,7 +4291,9 @@ static void thread_signals(void)
   pthread_kill(ts_target, SIGUSR1);
   pthread_join(ts_target, NULL);
   check("  a register changed by the handler", ts_result == 42);
+#if defined(__x86_64__)
   check("  its context's cs and ss, the processor's", segs_got == segs_now());
+#endif
 
   /* SuspendThread's way: the handler waits, the thread is stopped */
   ts_phase = 3; ts_suspended = ts_resume = 0; ts_counter = 0; ts_hits = ts_on_target = 0;
@@ -4457,7 +4482,16 @@ static void thread_signals(void)
   ts_start(ts_count, NULL);
   if ((child = fork()) == 0) {
     long r;
+#if defined(__x86_64__)
     __asm__ volatile ("syscall" : "=a"(r) : "a"(234L), "D"((long)getppid()), "S"((long)ts_tid), "d"((long)SIGUSR1) : "rcx", "r11", "memory");
+#elif defined(__i386__)
+    __asm__ volatile ("int $0x80" : "=a"(r) : "a"(270L), "b"((long)getppid()), "c"((long)ts_tid), "d"((long)SIGUSR1) : "memory");
+#else
+    long pp = getppid(), tid = ts_tid;      /* (first: a call may change x8) */
+    register long x8 __asm__("x8") = 131, x0 __asm__("x0") = pp, x1 __asm__("x1") = tid, x2 __asm__("x2") = SIGUSR1;
+    __asm__ volatile ("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+    r = x0;
+#endif
     _exit(r == 0 ? 0 : 1);
   }
   waitpid(child, &st, 0);

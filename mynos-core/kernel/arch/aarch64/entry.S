@@ -70,7 +70,12 @@ exception_common:
    here first, its depth 1 */
 	.global trap_return
 trap_return:
-	bl	kernel_exit
+	ldr	x1, [sp, #264]          /* back to a process (SPSR's M, EL0t): */
+	tst	x1, #0xf
+	b.ne	1f
+	mov	x0, sp                  /* a signal sent to this thread: handed to */
+	bl	fault_divert            /* it here, as a fault record (fault.c) */
+1:	bl	kernel_exit
 	ldp	x1, x2, [sp, #256]
 	msr	elr_el1, x1
 	msr	spsr_el1, x2

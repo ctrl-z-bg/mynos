@@ -7427,3 +7427,21 @@ in 12 minutes; 28 files with failures and two that never ended.
   EINTR (one process-wide count). Now each thread counts its own. tests/posix
   "another thread's handlers cut no usleep, poll, nanosleep here": the old
   libmynos failed it 4 times in 4, a 400 ms usleep cut after 3 ms.
+
+## 2026-12-30 — Signals to a thread on the i386 and AArch64 (mynos-m3mx.12)
+
+- **What:** the kernel hands a signal sent to a thread as a fault record on
+  the three architectures (doc/decisions/signals.md, "The i386 and
+  AArch64"): AArch64's trap_return and an SGI to the processor running the
+  thread; every i386 way back to ring 3 through one `i386_return_user`. The
+  program's stack pointer at a wait by `arch_user_sp()` (the i386's noted
+  at its system call gates), a thread by `ARCH_THREAD_POINTER`. libmynos's
+  held handlers on the alternate stack on all three. posix's thread
+  signals, thdyn and thsig (not the i386: one processor) run everywhere.
+- **A bug found on the way, all architectures:** the kernel's "handling a
+  record" mark stayed set after a record taken without a handler
+  (sigwait); a thread sleeping a little deeper then was never woken again
+  for any signal. thsig hung on AArch64 one run in five; 25 in a row after
+  the fix (MYNOS_FAULTS_RESUME clears it).
+- **Checks:** x86-64 posix, dyn, thsig; i386 posix, dyn; AArch64 on the Pi
+  4 under KVM: posix, dyn, thsig. Stress: 3 x thsig 300 s on x86-64, 1 x 300 s on AArch64, all passed.

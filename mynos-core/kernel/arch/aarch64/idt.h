@@ -33,6 +33,13 @@ struct frame {
 /* faults handed to the program (fault.c): there, the record in x0; and a
    record's registers put back, of the flags N, Z, C and V */
 #define FRAME_RED_ZONE 0
+/* the way back to a process looks for signals sent to the thread (entry.S's
+   trap_return: fault.c's fault_divert, mynos-m3mx.12) */
+#define ARCH_FAULT_DIVERT 1
+/* (as x86-64's) */
+extern struct frame * current_frame;
+#define arch_user_sp() (current_frame ? FRAME_SP(current_frame) : 0)
+#define ARCH_THREAD_POINTER(t) ((t)->fs_base)
 #define FRAME_SP(f) ((f)->sp)
 #define FRAME_PC(f) ((f)->pc)
 #define FRAME_RESULT(f) ((f)->x[0])

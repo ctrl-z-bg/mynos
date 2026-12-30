@@ -365,6 +365,12 @@ static __attribute__((noinline)) void here(ucontext_t * uc)
   }
   uc->uc_mcontext.gregs[REG_RBP] = (greg_t)__builtin_frame_address(0);
   uc->uc_mcontext.gregs[REG_RIP] = (greg_t)__builtin_return_address(0);
+#elif defined(__aarch64__)
+  uc->uc_mcontext.regs[29] = (unsigned long)__builtin_frame_address(0);
+  uc->uc_mcontext.pc = (unsigned long)__builtin_return_address(0);
+#elif defined(__i386__)
+  uc->uc_mcontext.gregs[REG_EBP] = (greg_t)__builtin_frame_address(0);
+  uc->uc_mcontext.gregs[REG_EIP] = (greg_t)__builtin_return_address(0);
 #endif
   to_set(thread_mask(), &uc->uc_sigmask);
 }
@@ -374,11 +380,13 @@ void * __mynos_other_top(stack_t * u);                 /* faults.c */
 struct held_run { int sig, from; ucontext_t * uc; };
 static void held_act(struct held_run * h) { __mynos_thread_act(h->sig, h->from, h->uc); }
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__i386__)
 /* f(arg) on the stack whose top is top (NULL: this one), the stack pointer
    at the call written at *sp first: f's handler may use what is below it */
-void __mynos_on_stack(void (*f)(struct held_run *), struct held_run * arg, void * top, greg_t * sp)
+void __mynos_on_stack(void (*f)(struct held_run *), struct held_run * arg, void * top, void * sp)
   __attribute__((visibility("hidden")));
+#endif
+#if defined(__x86_64__)
 __asm__ (".pushsection .text\n.hidden __mynos_on_stack\n.globl __mynos_on_stack\n"
          "__mynos_on_stack:\n"
          "  movq %rsp, (%rcx)\n"          /* (its return address there, the caller's above) */
@@ -395,6 +403,49 @@ __asm__ (".pushsection .text\n.hidden __mynos_on_stack\n.globl __mynos_on_stack\
          "  movq %rbp, %rsp\n"
          "  popq %rbp\n"
          "  retq\n.popsection");
+#elif defined(__aarch64__)
+/* (the same: x0 f, x1 arg, x2 top, x3 sp; mynos-m3mx.12) */
+__asm__ (".pushsection .text\n.hidden __mynos_on_stack\n.globl __mynos_on_stack\n"
+         ".type __mynos_on_stack, %function\n"
+         "__mynos_on_stack:\n"
+         "  mov x9, sp\n"
+         "  str x9, [x3]\n"
+         "  stp x29, x30, [sp, #-16]!\n"
+         "  mov x29, sp\n"
+         "  cbz x2, 1f\n"
+         "  mov x9, x2\n"
+         "  b 2f\n"
+         "1:\n"
+         "  mov x9, sp\n"
+         "2:\n"
+         "  and x9, x9, #-16\n"
+         "  mov sp, x9\n"
+         "  mov x9, x0\n"
+         "  mov x0, x1\n"
+         "  blr x9\n"
+         "  mov sp, x29\n"
+         "  ldp x29, x30, [sp], #16\n"
+         "  ret\n.popsection");
+#elif defined(__i386__)
+/* (the same, its arguments on the stack: f, arg, top, sp; mynos-m3mx.12) */
+__asm__ (".pushsection .text\n.hidden __mynos_on_stack\n.globl __mynos_on_stack\n"
+         "__mynos_on_stack:\n"
+         "  movl 16(%esp), %ecx\n"
+         "  movl %esp, (%ecx)\n"
+         "  pushl %ebp\n"
+         "  movl %esp, %ebp\n"
+         "  movl 16(%ebp), %eax\n"
+         "  testl %eax, %eax\n"
+         "  jz 1f\n"
+         "  movl %eax, %esp\n"
+         "1:\n"
+         "  andl $-16, %esp\n"
+         "  subl $12, %esp\n"
+         "  pushl 12(%ebp)\n"
+         "  call *8(%ebp)\n"
+         "  movl %ebp, %esp\n"
+         "  popl %ebp\n"
+         "  ret\n.popsection");
 #endif
 
 /* one held signal's handler: on the thread's alternate stack if it has one,
@@ -409,6 +460,10 @@ static void run_held(int sig, int from)
   h.sig = sig; h.from = from; h.uc = &uc;
 #if defined(__x86_64__)
   __mynos_on_stack(held_act, &h, top, &uc.uc_mcontext.gregs[REG_RSP]);
+#elif defined(__aarch64__)
+  __mynos_on_stack(held_act, &h, top, &uc.uc_mcontext.sp);
+#elif defined(__i386__)
+  __mynos_on_stack(held_act, &h, top, &uc.uc_mcontext.gregs[REG_ESP]);
 #else
   (void)top;
   held_act(&h);
@@ -446,6 +501,8 @@ static uintptr_t thread_pointer(pthread_t t)
   __asm__ ("movq %%fs:0, %0" : "=r"(mine));
 #elif defined(__aarch64__)
   __asm__ ("mrs %0, tpidr_el0" : "=r"(mine));
+#elif defined(__i386__)
+  __asm__ ("movl %%gs:0, %0" : "=r"(mine));       /* (its TLS segment's base, mynos-m3mx.12) */
 #else
   return 0;
 #endif

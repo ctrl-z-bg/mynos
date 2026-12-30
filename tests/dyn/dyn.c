@@ -357,8 +357,9 @@ int main(int argc, char ** argv)
   }
   {
     /* signals sent to a thread in a dynamic program (thdyn.c), and under
-       load (tests/smp/thsig.c built dynamically, 8 s): mynos-m3mx.9, x86-64
-       (elsewhere they say so and pass) */
+       load (tests/smp/thsig.c built dynamically, 8 s): mynos-m3mx.9, x86-64;
+       AArch64 and thdyn on the i386 too, mynos-m3mx.12 (where one does not
+       run it says so and passes) */
     char * a1[] = { "/dyn/thdyn", NULL }, * a2[] = { "/dyn/thsig", "8", NULL };
     int pid, st2 = -1;
     if (posix_spawn(&pid, a1[0], NULL, NULL, a1, NULL) == 0) waitpid(pid, &st2, 0);

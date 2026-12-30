@@ -652,6 +652,52 @@ IPIs.
   that thread's signal for good: not worth it for a flood no program sends
   (the owner, the same day).
 
+### The i386 and AArch64 (2026-12-30, mynos-m3mx.12)
+
+The three architectures now hand a signal sent to a thread the same way:
+- **AArch64** has one way back to the program, `trap_return` (entry.S). It
+  calls `fault_divert` when the frame goes back to EL0, and a thread
+  running on another processor is kicked with an SGI (smp.c,
+  `arch_smp_kick_thread`), as x86-64's IPI.
+- **The i386** has many ways back, each its own `iret` (the two system call
+  gates, the page fault, the exceptions, the timer and every interrupt).
+  They all go through `i386_return_user` (entry.c): to ring 3, it makes a
+  frame of every register (pushal) and calls `fault_divert`, as x86-64's
+  trap_return. It runs on one processor, so a thread sent a signal is never
+  running elsewhere and nothing is kicked.
+- **The program's stack pointer at a wait** (futexWait, a receive a signal
+  may end: `fault_handling`'s look) comes from `arch_user_sp()`: the
+  frame of the call on x86-64 and AArch64; on the i386, which has no frame
+  of every register at a call, its system call gates note it in the thread
+  (`userSp`, from the processor's iret frame).
+- **A thread by its thread pointer** (`MYNOS_FAULTS_KILL`, pthread_kill):
+  `ARCH_THREAD_POINTER`, `fs_base` on the 64-bit ones, the TLS segment's
+  base on the i386; libmynos reads its own from `%gs:0` there.
+- **libmynos**: a held signal's handler runs on the thread's alternate stack
+  on the three (`__mynos_on_stack`, in each one's assembly), with the
+  frame's address and the return address in its context, as x86-64's.
+
+Checks: tests/posix's thread signals, tests/dyn's thdyn and tests/smp's
+thsig (several processors: not the i386) now run on all of them, each with
+its own registers (r12, x19, esi) and Linux's tgkill (234, 131, 270).
+- **A mark left set lost a waiting thread's signals for good.** thsig hung
+  on AArch64 in about one run of five: its thread in sigwait stopped
+  getting signals (8 lost in a row, then the two that end it), and the
+  test waited in pthread_join forever. `sigRecordAt` (fault_handling's
+  "handling a record") stayed set after a record taken without a handler
+  (sigwait's: libmynos holds it and resumes the record, no
+  MYNOS_FAULTS_ACCEPT); the thread then slept in its futex a little deeper on
+  its stack than that record, seemed still in it, and futexInterrupt left it
+  asleep; each later send found the signal pending and did the same.
+  AArch64 has no red zone, so its records lie right under the stack pointer;
+  x86-64's 128 bytes made it rarer, not impossible. Now
+  MYNOS_FAULTS_RESUME of the last record handed clears the mark.
+- **Runs:** x86-64 (aleforce2, KVM): posix, dyn and thsig, twice; i386:
+  posix (its thread signals, 99 to 101 sent, all run there) and dyn (thdyn),
+  four times; AArch64 (the Pi 4, KVM, four processors): posix and dyn
+  twice, thsig 25 times in a row without a hang (one hang in 4 to 9 runs
+  before the mark's fix). Stress: three thsig of 300 s at once on x86-64 beside six posix boots (all passed; posix's known SIGCONT race and once a poll's 1 s bound, under that load), one of 300 s on AArch64 (28.7 million sent, 14.6 million handled, no stall), then posix there.
+
 ## A thread waiting for a service (2026-12-28, mynos-m3mx.13)
 
 **Why.** mynos-m3mx.9 left a thread that waits for a service's answer (a

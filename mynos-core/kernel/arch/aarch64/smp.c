@@ -228,6 +228,21 @@ void arch_smp_kick_cpu(uint32_t i)
   if (i < ncpus) { gic_sgi(i, 0); kstat.cpu[arch_cpu()->id].ipi_sent++; }
 }
 
+/* a signal sent to thread t (fault.c): the processor running it, if
+   another, goes into the kernel and out at once, where it is handed */
+void arch_smp_kick_thread(tss_t * t)
+{
+  struct cpu * me = arch_cpu();
+  uint32_t i;
+  if (ncpus < 2) return;
+  for (i = 0; i < ncpus; i++)
+    if (&cpus[i] != me && cpus[i].thread == t) {
+      gic_sgi(i, 0);
+      kstat.cpu[me->id].ipi_sent++;
+      return;
+    }
+}
+
 /* a process ended: the processors running its threads leave them */
 void arch_smp_kick_process(pid_t pid)
 {

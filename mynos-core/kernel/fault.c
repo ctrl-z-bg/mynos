@@ -175,6 +175,13 @@ long fault_call(struct frame * f, uint32_t op, vaddr_t a, vaddr_t b)
     if (copy_from_user(&r, (void *)a, sizeof r) < 0) return MYNOS_ERR_INVALID;
     /* (an address no program has would fault on the way out, in the kernel) */
     if (FRAME_PC(&r.regs) < USER_AREA_START || FRAME_PC(&r.regs) >= USER_AREA_END) return MYNOS_ERR_INVALID;
+    /* the last signal record handed, resumed: handled. Left set, a thread
+       that took it without a handler (sigwait: no MYNOS_FAULTS_ACCEPT)
+       and later slept a little deeper on its stack seemed still in it to
+       fault_handling: its futex was not woken for the next signal, nor for
+       any after, and it slept for good (thsig on AArch64, whose records lie
+       right under the stack pointer: no red zone; mynos-m3mx.12) */
+    if (a == currThread->sigRecordAt) currThread->sigRecordAt = 0;
     arch_fault_resume(f, &r.regs);
     return FRAME_RESULT(f);
 #ifdef ARCH_FAULT_DIVERT
@@ -186,7 +193,7 @@ long fault_call(struct frame * f, uint32_t op, vaddr_t a, vaddr_t b)
        process, where another thread would run its handler (mynos-m3mx.27) */
     tss_t * t;
     if (!processTable[currProcess]->sigByThread) return MYNOS_ERR_INVALID;
-    for (t = processTable[currProcess]->tss; t && t->fs_base != a; t = t->next) ;
+    for (t = processTable[currProcess]->tss; t && ARCH_THREAD_POINTER(t) != a; t = t->next) ;
     if (t == NULL) return MYNOS_ERR_BROKEN;
     return fault_signal_thread(CURRPID, t->tid, (int)b) < 0 ? MYNOS_ERR_INVALID : 0;
   }
