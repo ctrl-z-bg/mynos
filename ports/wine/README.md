@@ -7,6 +7,12 @@ X11 driver on Xmynos, each Windows window a MyNOS window (`notepad`, typed
 into: mynos-m3mx.23). Not yet: 32-bit programs (mynos-m3mx.10), sound,
 OpenGL and Direct3D.
 
+**Wine's package is pkgsrc's** (mynos-m3mx.8): MyNOS's own package in
+pkgsrc's tree, `ports/pkgsrc/pkgs/emulators/wine-mynos`, the same Wine,
+patch and files, with pkgsrc's X libraries and FreeType as its
+dependencies (doc/decisions/wine.md, "From pkgsrc"). This folder stays as
+the first build's record, and the way to try a change to Wine quickly.
+
 ## Building
 
     tools/build-x86_64.sh          # MyNOS for x86-64 first (its loader's libc)
@@ -63,7 +69,9 @@ Not published. `ports/wine/check-x11.sh` boots MyNOS in QEMU with Wine,
 the X server, X's libraries and FreeType on an ext2 disk of its own, starts
 the graphical session, Xmynos, `wineboot` and `notepad` (the prefix in
 `/home/user/.wine`), types into it, and keeps the screens
-(`build/wine-x86_64/x11/shots`). By hand, on a MyNOS whose `/home` is ext2,
+(`build/wine-x86_64/x11/shots`). With `PKGSRC=DIR` (a folder of pkgsrc's
+archives: `wine-11.0.tgz` and what it needs) Wine is installed by
+`pkg install wine` from a repository on that disk instead. By hand, on a MyNOS whose `/home` is ext2,
 with the stage in /usr/local/pkg/wine, the packages xlibs and xserver, and
 pkgsrc's freetype2:
 

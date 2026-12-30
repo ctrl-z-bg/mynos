@@ -7129,3 +7129,24 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
 - **Lesson:** a call answered for the first time can wake a fault that sat in
   what it leads programs to next; Wine's window check belongs to the round
   after changes in libmynos or the kernel's clocks, not only after Wine's.
+
+## 2026-12-30 — Wine from pkgsrc (mynos-m3mx.8)
+
+- **What:** `ports/pkgsrc/pkgs/emulators/wine-mynos`, Wine 11.0 as a pkgsrc
+  package of MyNOS's own; pkgsrc's `emulators/wine` is 9.0, builds its
+  Windows half with the host's compiler and cannot cross-build. The build
+  is `ports/wine`'s in pkgsrc's form (doc/decisions/wine.md, "From
+  pkgsrc"). Its dependencies are pkgsrc's libX11, libXext, libXrender and
+  freetype2, so `pkg install wine` brings them; the X server stays
+  MyNOS's package.
+- **Checked:** `PKGSRC=DIR ports/wine/check-x11.sh` (new): the build's 18
+  archives a repository on an ext2 disk, `pkg install wine` at the console
+  (0), then the session: `wineboot` made `/home/user/.wine`, notepad's
+  window took the keys. The same 928 files as `ports/wine`'s stage.
+- **Two of pkgsrc's ways met in a cross build** (doc/guides/pkgsrc.md's
+  table): the tool `flex` wants flex's library for MyNOS too (it does not
+  cross-build): a `TOOL_DEPENDS` instead; llvm-mingw's tools run `clang`
+  and got pkgsrc's wrapper, MyNOS's gcc: the wrappers named clang removed.
+- **And the check:** Wine's Mono and Gecko off (`WINEDLLOVERRIDES`): their
+  dialog had taken the keys meant for notepad (mynos-m3mx.30's run);
+  notepad was up within 90 s.

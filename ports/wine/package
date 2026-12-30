@@ -1,3 +1,5 @@
+# (Replaced by pkgsrc's: ports/pkgsrc/pkgs/emulators/wine-mynos, mynos-m3mx.8;
+# kept as the first build's.)
 # Wine's native package (tools/pkg-build-native.sh,
 # doc/decisions/binary-packages.md): ports/wine/build.sh first. x86-64 only
 # (doc/decisions/wine.md, choice 1).

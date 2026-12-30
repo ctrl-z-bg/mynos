@@ -150,6 +150,8 @@ and in the output of `bmake`. What was met, and what did it:
 | `files in ... but not in the PLIST: lib/libfoo.a` | a CMake package with only its shared library listed | `MyNOS.mk` makes `lib/libfoo.so` into `.a`; a switch of its own (libjpeg-turbo's `ENABLE_SHARED`) |
 | `missing required library` at `pkg_add` | a name listed twice in the PLIST | look at the package's `+BUILD_INFO`, `REQUIRES=` |
 | a dependency you do not want (glib2, Python for MyNOS) | an option, or the package's Makefile | turn off the option; or a change in `pkgsrc.patch` for MyNOS alone (emacs30's) |
+| `USE_TOOLS+=gm4:run not supported in cross-compilation` for flex, which the program only runs while it builds | pkgsrc's tool `flex` brings flex's library for MyNOS too | `TOOL_DEPENDS+= flex>=2.5.4a:../../devel/flex` and its path to configure (`FLEX=${TOOLBASE}/bin/flex`); then `bmake clean` (wine-mynos's) |
+| a compiler for another machine (llvm-mingw's) runs `clang` and gets MyNOS's gcc: `unrecognized command-line option '--no-default-config'` | pkgsrc's wrappers, first in `PATH`, have a `clang` | remove them in `pre-configure` (`${WRKDIR}/.cwrapper/bin/clang*`), the other compiler's folder in `PREPEND_PATH` (wine-mynos's) |
 | `cannot find -lmynos` | MyNOS's tree is not at `/mynos`, or not built | section 2 |
 | `Segmentation fault` while it builds | the build runs a program it has just made, MyNOS's | section 7 |
 
