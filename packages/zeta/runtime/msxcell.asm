@@ -257,6 +257,8 @@ zc_clear:
     ld b,a
     ld c,1
     call rt_wrvdp
+    ld b,20                 ; (the blanking taken at the line's end: a line's
+    djnz $                  ; 228 T waited before the VRAM at any pace, openMSX's check)
     ld hl,ZC_PAT
     ld e,0
     call .fill
@@ -470,7 +472,10 @@ zx_ula_attr:
     ld a,e
     or 0x60
     ld h,a
-    ld a,i                  ; (P/V: the interrupts were on)
+    ld a,i                  ; (P/V: the interrupts were on; read again if off: an
+    jp pe,.iff1             ; interrupt taken during it clears P/V on an NMOS Z80,
+    ld a,i                  ; the MSX's, and the second read is true)
+.iff1:
     di
     ld a,l
     out (VDP_CTRL),a
@@ -498,7 +503,10 @@ zt_border:
     or b
     ld b,a
     ld c,7
-    ld a,i
+    ld a,i                  ; (P/V: the interrupts were on; read again if off: an
+    jp pe,.iff2             ; interrupt taken during it clears P/V on an NMOS Z80,
+    ld a,i                  ; the MSX's, and the second read is true)
+.iff2:
     di
     push af
     call rt_wrvdp
@@ -612,6 +620,8 @@ zc_pic:
     ld b,a
     ld c,1
     call rt_wrvdp
+    ld b,20                 ; (the blanking taken at the line's end: a line's
+    djnz $                  ; 228 T waited before the VRAM at any pace, openMSX's check)
     pop af
     pop hl
     push af
@@ -813,7 +823,10 @@ zc_amap_at:
 ; zx_amap shown (a game's assembly wrote them there: the Spectrum's
 ; writes to its screen); the interrupts as they were
 zc_attrs_show:
-    ld a,i
+    ld a,i                  ; (P/V: the interrupts were on; read again if off: an
+    jp pe,.iff3             ; interrupt taken during it clears P/V on an NMOS Z80,
+    ld a,i                  ; the MSX's, and the second read is true)
+.iff3:
     push af
     di
 .r: push bc
@@ -859,7 +872,10 @@ zc_attrs_show:
 ; from the VRAM, written back: the Spectrum's "or (hl)" down a cell); the
 ; interrupts as they were. Clobbers BC, DE, HL
 zc_or8:
-    ld a,i
+    ld a,i                  ; (P/V: the interrupts were on; read again if off: an
+    jp pe,.iff4             ; interrupt taken during it clears P/V on an NMOS Z80,
+    ld a,i                  ; the MSX's, and the second read is true)
+.iff4:
     push af
     di
     ld a,e                  ; BC: the cell's patterns, D * 256 + E * 8

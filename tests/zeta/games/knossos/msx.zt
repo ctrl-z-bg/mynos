@@ -1128,6 +1128,7 @@ when msx:
             sub e
             jr c,.over
             jr z,.done
+            ei                      ; (its frame's interrupt to come whatever left them off)
             halt                    ; the 128K would still be at it
             jr .w
             .over:
