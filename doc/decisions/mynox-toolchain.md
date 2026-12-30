@@ -9,7 +9,8 @@ confirm or change. mynos-7wqy.4.
 
 In the morning, in MyNOX: write `hello.c` in vi, compile it and run it;
 `make` a small project; `git init`, commit, `git log`. Built on the PC
-first (cross), x86-64 first, then the i386 and AArch64 if there is time.
+first (cross), x86-64 first, then the i386 and AArch64 if there is time (done
+2026-12-30: mynos-7wqy.50; tcc's own linker needed `ports/tcc/patches`).
 
 ## The choices
 

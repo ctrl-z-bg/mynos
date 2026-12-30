@@ -15,6 +15,9 @@
 name python313    programming
 name lua54        programming
 name git-base     programming
+name perl         programming
+name emacs30      productivity
+name emacs30-nox11 productivity
 name sqlite3      programming
 name curl         internet
 name lame         multimedia
@@ -25,6 +28,7 @@ name pkgin        system
 name pkg_install  system
 name zlib         libraries
 name py313-mynos  programming
+name swi-prolog-lite programming
 
 # 2. pkgsrc's categories, all of them (pkgsrc-2026Q3)
 pkgsrc lang         programming

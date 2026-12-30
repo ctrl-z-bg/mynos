@@ -924,8 +924,21 @@ Programs that write media files (Euterpe's exports, `record`, a page's
 - **The samples are encoded as they are given.** Another rate, or the
   dither from more bits to 16, is a choice of who masters: the program's.
   A rate the format has not is refused, not converted.
-- Next: Opus (its encoder's source is in `third_party/opus`), FLAC
-  (`dr_flac` only decodes).
+- **FLAC and Opus** (mynos-dchy.65, 2026-12-29, the owner: Euterpe's render
+  box): the same requests, `format` "flac" or "opus". FLAC by an encoder
+  of mediad's own (`flacenc.c`): blocks of 4096 frames, each channel the
+  best of FLAC's fixed predictors (orders 0 to 4) or verbatim, its
+  residual Rice coded in up to 64 partitions, stereo as left/right,
+  left/side, side/right or mid/side, whichever costs least; 16 bits from
+  `s16`, 24 from `f32`; the tags as Vorbis comments (no cover); the end
+  writes STREAMINFO again (its length, frame sizes; its MD5 zeros: "not
+  known"). Opus by libopus (`opusenc.c`): 48000 Hz only, 20 ms packets,
+  `Constant` kbit/s (6 to 510) or libopus' own, in Ogg pages (RFC 7845:
+  OpusHead, OpusTags, the last granule trimming the padding). Checked by
+  `enctest` (host: FLAC back bit for bit through dr_flac, Opus through
+  libopus by length and likeness) and by ffmpeg reading Euterpe's renders.
+- Next: Ogg Vorbis (libvorbis' encoder is not in `third_party`: only its
+  decoder).
 
 The command `encode` makes an MP3 file of a WAV file.
 

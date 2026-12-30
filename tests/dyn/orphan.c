@@ -22,7 +22,7 @@ int main(void)
   char line[64];
   int i, fd, lib, pages = 0, wrong = 0;
   if (fork() != 0) _exit(0);
-  for (i = 0; i < 5000 && getppid() != 0; i++) usleep(1000);    /* (its parent gone) */
+  for (i = 0; i < 5000 && getppid() != 1; i++) usleep(1000);    /* (its parent gone: init's) */
   fd = open("/tmp/orphan-mem", O_RDWR | O_CREAT | O_TRUNC, 0600);
   if (fd < 0 || ftruncate(fd, 4 * 4096) < 0) return 1;
   for (i = 0; i < 120; i++)

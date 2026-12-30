@@ -239,7 +239,9 @@ the imports): the `*xattr` family (Wine keeps DOS attributes there, and
 does without), `process_vm_readv`/`writev` and `ptrace` (wineserver's
 `ReadProcessMemory` of another process, the debugger), `sched_setaffinity`,
 `sched_getcpu`, `mlock`, `posix_fallocate`, `posix_fadvise`,
-`clock_getres`. Raw `syscall()`s in Wine's Unix code: `futex`, `gettid`,
+`clock_getres` (2026-12-29: the *xattr family, `clock_getres`,
+`posix_fadvise` and `posix_fallocate` are libmynos's now; the others stay
+ENOSYS, mynos-m3mx.6). Raw `syscall()`s in Wine's Unix code: `futex`, `gettid`,
 `tgkill`, `tkill` are in the kernel's table; `membarrier`, `userfaultfd`
 (write watches) and `utimensat` are not; `arch_prctl` answers ARCH_SET_FS
 only.
@@ -333,6 +335,42 @@ and the alternate stack of mynos-m3mx.21 (a thread suspended in a wait).
 - fontconfig: only Wine's own fonts;
 - the package: Wine's dynamic programs (mynos-m3mx.7), and how a native
   package depends on a pkgsrc one (freetype2).
+
+## From pkgsrc (2026-12-30, mynos-m3mx.8)
+
+**Done:** Wine is built by pkgsrc: `ports/pkgsrc/pkgs/emulators/wine-mynos`,
+a package of MyNOS's own copied into pkgsrc's tree (as `devel/sdl2-compat`),
+Wine 11.0, `wine-11.0.tgz`. pkgsrc's `emulators/wine` was not taken: it is
+9.0, builds its Windows half with the host's compiler, and cannot
+cross-build (no Wine tools for the build machine). Its Makefile is
+`ports/wine`'s build in pkgsrc's form: Wine's tools for the build machine
+first, with `NATIVE_CC` and pkgsrc's own FreeType (a `TOOL_DEPENDS`); the
+Unix half with MyNOS's compiler; the PE half with llvm-mingw, a second
+distfile; `patches/patch-configure` is `ports/wine`'s patch, keyed on
+`wine_mynos=yes` (pkgsrc names the host `x86_64-pc-linux-musl`).
+
+**What it changes:** X's libraries and FreeType are pkgsrc's (libX11,
+libXext, libXrender, freetype2: already published for Emacs), and the
+package depends on them (`@pkgdep`): `pkg install wine` installs them
+with it. That ends two of the package's problems above: how a native
+package names a pkgsrc one, and the native package's check of dynamic
+programs (mynos-m3mx.7: pkgsrc's archives do not go through
+`pkg-build-native.sh`). The files are `ports/wine`'s, the same 928 (192 MB
+in `lib`, 12 MB in `share`), in `/usr/local`: `/usr/local/bin/wine` (a link
+to the loader) and `wineserver`. The X server stays MyNOS's package
+xserver, which a pkgsrc package cannot name: the README says it.
+
+**Results** (`PKGSRC=DIR ports/wine/check-x11.sh`, x86-64 under KVM, the
+18 archives of the build as a repository on the disk): `pkg install wine`
+ends 0, installing Wine with libXrender, libX11, libXext, freetype2 and
+what they need; `wineboot` makes `/home/user/.wine`; notepad's window is
+there 90 s after the script started (with Wine's Mono and Gecko off, its
+dialog no longer in the way) and takes the keys ("Hello from MyNOS").
+
+**Building:** `bmake package` in `emulators/wine-mynos` (doc/guides/pkgsrc.md),
+4 min 19 s on 16 processors once its dependencies are there. Not
+published: Wine is not in `ports/pkgsrc/set`. `ports/wine` stays as phase
+0's record.
 
 ## Speed: the first wineboot (2026-12-28, mynos-m3mx.26)
 

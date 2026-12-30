@@ -493,6 +493,8 @@ struct sock {
   unsigned int tx_len, tx_off;
   /* a listener: connections not accepted yet */
   int backlog[MAXBACKLOG], nbacklog;
+  ip_addr_t at;                 /* and where it listens */
+  u16_t at_port;
   ip_addr_t peer;
   u16_t peer_port;
   /* UDP */
@@ -1233,9 +1235,36 @@ static void do_connect_tls(int ch, const char * host, long long port, int h2) {
    found its port still held for up to OWNER_CHECK ms and ended:
    mynos-prqf) */
 static void owner_checks_now(int now);
-static void do_listen_try(int ch, long long port, int again);
-static void do_listen(int ch, long long port) { do_listen_try(ch, port, 1); }
-static void do_listen_try(int ch, long long port, int again) {
+/* the address a socket is to be reached at (Listen_at, Udp_bind_at): one of
+   this machine's, or 0.0.0.0, all of them; 0 if it is neither (mynos-v4my) */
+static int own_address(const char * host, ip_addr_t * at) {
+  struct netif * n;
+  if (!ipaddr_aton(host, at)) return 0;
+  if (ip_addr_isany(at)) { *at = *IP_ANY_TYPE; return 1; }
+  if (ip_addr_isloopback(at)) return 1;
+  NETIF_FOREACH(n) if (ip_addr_cmp(at, netif_ip_addr4(n))) return 1;
+  return 0;
+}
+
+/* whether a port is listened on at that address, or one of the two at all
+   of them: lwIP lets both be, and gives the connections to the narrower, so
+   that a program could take another's on 127.0.0.1 */
+static int listened(const ip_addr_t * at, long long port) {
+  int i;
+  for (i = 0; i < MAXSOCK; i++)
+    if (socks[i].state == S_LISTEN && socks[i].at_port == port &&
+        (ip_addr_isany(at) || ip_addr_isany(&socks[i].at) || ip_addr_cmp(at, &socks[i].at))) return 1;
+  return 0;
+}
+
+static void do_listen_try(int ch, const ip_addr_t * at, long long port, int again);
+static void do_listen(int ch, long long port) { do_listen_try(ch, IP_ANY_TYPE, port, 1); }
+static void do_listen_at(int ch, const char * host, long long port) {
+  ip_addr_t at;
+  if (!own_address(host, &at)) { reply_error(ch, "not an address of this machine"); return; }
+  do_listen_try(ch, &at, port, 1);
+}
+static void do_listen_try(int ch, const ip_addr_t * at, long long port, int again) {
   struct altcp_pcb * pcb, * lpcb;
   struct tcp_pcb * tpcb;
   struct sock * s;
@@ -1244,6 +1273,11 @@ static void do_listen_try(int ch, long long port, int again) {
   if (port <= 0 || port > 65535) { reply_error(ch, "bad port"); return; }
   /* (22, 80: a server that others take for the machine's) */
   if (again && port < 1024 && !mynos_mayManage(ch)) { reply_error(ch, "denied: a port below 1024 is an administrator's"); return; }
+  if (listened(at, port)) {
+    if (again) { owner_checks_now(1); do_listen_try(ch, at, port, 0); return; }
+    reply_error(ch, err_text(ERR_USE));
+    return;
+  }
   if ((id = alloc_sock()) < 0) { reply_error(ch, "too many sockets"); return; }
   if ((tpcb = tcp_new()) == NULL) { reply_error(ch, "out of memory"); return; }
   ip_set_option(tpcb, SOF_REUSEADDR);
@@ -1252,20 +1286,22 @@ static void do_listen_try(int ch, long long port, int again) {
     reply_error(ch, "out of memory");
     return;
   }
-  if ((e = altcp_bind(pcb, IP_ANY_TYPE, (u16_t)port)) != ERR_OK) {
+  if ((e = altcp_bind(pcb, at, (u16_t)port)) != ERR_OK) {
     altcp_close(pcb);
-    if (e == ERR_USE && again) { owner_checks_now(1); do_listen_try(ch, port, 0); return; }
+    if (e == ERR_USE && again) { owner_checks_now(1); do_listen_try(ch, at, port, 0); return; }
     reply_error(ch, err_text(e));
     return;
   }
   if ((lpcb = altcp_listen_with_backlog_and_err(pcb, TCP_DEFAULT_LISTEN_BACKLOG, &e)) == NULL) {
     altcp_close(pcb);
-    if (e == ERR_USE && again) { owner_checks_now(1); do_listen_try(ch, port, 0); return; }
+    if (e == ERR_USE && again) { owner_checks_now(1); do_listen_try(ch, at, port, 0); return; }
     reply_error(ch, err_text(e));
     return;
   }
   s = &socks[id];
   s->state = S_LISTEN;
+  s->at = *at;
+  s->at_port = (u16_t)port;
   s->pcb = lpcb;
   altcp_arg(lpcb, ARG(id));
   altcp_accept(lpcb, on_accept);
@@ -1678,15 +1714,17 @@ static void on_udp(void * arg, struct udp_pcb * pcb, struct pbuf * p,
   serve_recvfrom(s);
 }
 
-static void do_udp_bind(int ch, long long port) {
+static void do_udp_bind(int ch, const char * host, long long port) {
+  ip_addr_t at;
   struct sock * s;
   int id;
   err_t e;
   if (port < 0 || port > 65535) { reply_error(ch, "bad port"); return; }
+  if (!own_address(host, &at)) { reply_error(ch, "not an address of this machine"); return; }
   if ((id = alloc_sock()) < 0) { reply_error(ch, "too many sockets"); return; }
   s = &socks[id];
   if ((s->udp = udp_new()) == NULL) { reply_error(ch, "out of memory"); return; }
-  if ((e = udp_bind(s->udp, IP_ANY_TYPE, (u16_t)port)) != ERR_OK) {
+  if ((e = udp_bind(s->udp, &at, (u16_t)port)) != ERR_OK) {
     udp_remove(s->udp);
     s->udp = NULL;
     reply_error(ch, err_text(e));
@@ -1814,6 +1852,11 @@ static const wire_request_doc requests[] = {
     "each one's card, whether it is up, MAC, address, netmask, gateway, MTU, "
     "and the bytes and packets received and sent since netd started (lo's "
     "not counted: 0)." },
+  { 0, "listen_at", "(address:S,port:I)", "I",
+    "listen, reached at one of this machine's addresses only (127.0.0.1: "
+    "from this machine)." },
+  { 0, "udp_bind_at", "(address:S,port:I)", "I",
+    "udp_bind, reached at one of this machine's addresses only." },
 };
 
 static void describe(int ch) {
@@ -1870,7 +1913,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
     do_set_timeout(ch, x, y); break;
   case 10: wire_get_cstring(&r, a, sizeof a); x = wire_get_int(&r); END();
     do_connect_tls(ch, a, x, 0); break;
-  case 11: x = wire_get_int(&r); END(); do_udp_bind(ch, x); break;
+  case 11: x = wire_get_int(&r); END(); do_udp_bind(ch, "0.0.0.0", x); break;
   case 12: x = wire_get_int(&r); wire_get_cstring(&r, a, sizeof a);
     y = wire_get_int(&r); data = wire_get_string(&r, &n); END();
     do_send_to(ch, x, a, y, data, n); break;
@@ -1894,6 +1937,10 @@ static void handle(int ch, int caller, const char * msg, unsigned int len) {
   case 24: x = wire_get_int(&r); END(); do_peers(ch, x); break;
   case 25: x = wire_get_int(&r); y = wire_get_int(&r); END(); do_nodelay(ch, x, y != 0); break;
   case 26: END(); do_interfaces(ch); break;
+  case 27: wire_get_cstring(&r, a, sizeof a); x = wire_get_int(&r); END();
+    do_listen_at(ch, a, x); break;
+  case 28: wire_get_cstring(&r, a, sizeof a); x = wire_get_int(&r); END();
+    do_udp_bind(ch, a, x); break;
   default: reply_error(ch, "unknown request"); break;
   }
 #undef END

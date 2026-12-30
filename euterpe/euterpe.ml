@@ -111,6 +111,7 @@ type drag =
 (* ---- the effect picker: what it lists, how it filters ---- *)
 type pick_kind = P_builtin of Fx.kind | P_chain of int | P_plugin of string
                | P_user of string               (* a chain of yours: its file *)
+               | P_send of int option           (* a send to this FX return; None: to a new one *)
 
 (* a chain or a preset being saved: its name typed *)
 type save_job = { sj_where : int option;      (* the chain: a track's, or the master's *)
@@ -119,6 +120,8 @@ type save_job = { sj_where : int option;      (* the chain: a track's, or the ma
 type pick = { pk : pick_kind; pname : string; pcat : string; pvendor : string; pformat : string; pch : string }
 type picker = {
   pwhere : int option;               (* the chain: a track's, or the master's (None) *)
+  preturn : bool;                    (* a new FX return's first effect, not an insert (mynos-dchy.71) *)
+  psend_from : int option;           (* (a new return) the track that will send to it *)
   mutable q : string;                (* the search *)
   mutable f_format : string;         (* "" all, else "Built-in", "Chain", "CLAP", "LV2", "VST3" *)
   mutable f_cat : string;
@@ -170,13 +173,19 @@ let export_targets = [| (None, "as mixed"); (Some (-14.), "-14 LUFS (streaming)"
 (* a recording going on (mynos-nxp9.3): soundd's duplex stream, or where
    there is none (a USB microphone and another card: no one clock), the
    microphone's recording against the ordinary playing; the take *)
-type recording = {
+type take = {
+  ttid : int;                      (* its track *)
+  tin : int;                       (* the input's channel (0, 1), or -1: both (stereo) *)
+  tpath : string;                  (* a float WAV *)
+  toc : out_channel;
+  mutable tpeaks : float array;    (* its loudest sample every [peak_frames] (from its frame 0): drawn as it records *)
+  mutable tnpeaks : int;
+}
+and recording = {
   d : Duplex.t option;
   mic : Sound.stream option;
   rrate : int;                     (* the take's rate *)
-  mono : bool;                     (* the microphone has one channel: a mono take (mynos-dchy.54) *)
-  mutable peaks : float array;     (* the take's loudest sample every [peak_frames] (from its frame 0): drawn as it records *)
-  mutable npeaks : int;
+  takes : take list;               (* an armed track's each, from its own input (mynos-dchy.75) *)
   peak_frames : int;
   mutable lost : int;              (* the microphone's frames lost (silence in their place) *)
   rec_at : int;                    (* the timeline's frame where it began *)
@@ -186,8 +195,6 @@ type recording = {
   beat : float;                    (* the metronome's beat and bar, frames *)
   beats : int;
   tids : int list;                 (* the armed tracks it records into *)
-  path : string;                   (* the take: a float WAV *)
-  oc : out_channel;
   mutable i0 : int option;         (* the input period it began with (after the pre-roll) *)
   mutable trip0 : int;             (* the round trip then, frames: the take's first ones are before rec_at *)
   mutable frames : int;            (* frames written *)
@@ -335,17 +342,18 @@ let toggle_play st =
 let rec_period = 256
 let rec_preroll = 20                       (* periods while the lead settles: silence *)
 
-(* the left channel alone of [n] stereo frames: a mono microphone's take *)
-let write_left oc (m : Duplex.floats) at n =
+(* one channel ([c]: 0, 1) of [n] stereo frames: a mono take *)
+let write_chan oc (m : Duplex.floats) at c n =
   let b = Bytes.create (4 * n) in
-  for k = 0 to n - 1 do Bytes.set_int32_le b (4 * k) (Int32.bits_of_float (Bigarray.Array1.unsafe_get m (at + 2 * k))) done;
+  for k = 0 to n - 1 do Bytes.set_int32_le b (4 * k) (Int32.bits_of_float (Bigarray.Array1.unsafe_get m (at + 2 * k + c))) done;
   output_bytes oc b
 
-(* the take's next peak (its loudest sample), kept for the tracks' drawing *)
-let add_peak (rc : recording) v =
-  if rc.npeaks = Array.length rc.peaks then rc.peaks <- Array.append rc.peaks (Array.make (Array.length rc.peaks) 0.);
-  rc.peaks.(rc.npeaks) <- v;
-  rc.npeaks <- rc.npeaks + 1
+(* a take's next peak (its loudest sample), kept for its track's drawing *)
+let add_peak (tk : take) v =
+  if tk.tnpeaks = Array.length tk.tpeaks then tk.tpeaks <- Array.append tk.tpeaks (Array.make (Array.length tk.tpeaks) 0.);
+  tk.tpeaks.(tk.tnpeaks) <- v;
+  tk.tnpeaks <- tk.tnpeaks + 1
+let take_channels tk = if tk.tin < 0 then 2 else 1
 
 let write_floats oc (m : Duplex.floats) at n =
   let b = Bytes.create (4 * n) in
@@ -395,11 +403,18 @@ let record_loop st (rc : recording) d =
            | None -> for f = 0 to 2 * per - 1 do Bigarray.Array1.unsafe_set d.Duplex.mem (o + f) 0. done
            | Some i0 ->
              let ia = Duplex.input_at d i in
-             if rc.mono then write_left rc.oc d.Duplex.mem ia per
-             else write_floats rc.oc d.Duplex.mem ia (2 * per);
-             (let m = ref 0. in
-              for f = 0 to 2 * per - 1 do m := Float.max !m (Float.abs (Bigarray.Array1.unsafe_get d.Duplex.mem (ia + f))) done;
-              add_peak rc !m);
+             (* (each armed track's take, from its input) *)
+             List.iter (fun tk ->
+                 if tk.tin < 0 then write_floats tk.toc d.Duplex.mem ia (2 * per)
+                 else write_chan tk.toc d.Duplex.mem ia tk.tin per;
+                 let m = ref 0. in
+                 for f = 0 to per - 1 do
+                   let at = ia + 2 * f in
+                   let v = if tk.tin < 0 then Float.max (Float.abs (Bigarray.Array1.unsafe_get d.Duplex.mem at)) (Float.abs (Bigarray.Array1.unsafe_get d.Duplex.mem (at + 1)))
+                     else Float.abs (Bigarray.Array1.unsafe_get d.Duplex.mem (at + tk.tin)) in
+                   if v > !m then m := v
+                 done;
+                 add_peak tk !m) rc.takes;
              rc.frames <- rc.frames + per;
              let p = project st in
              (* (output slot i + lead plays the timeline from rstart + (i - i0) periods) *)
@@ -416,16 +431,21 @@ let record_loop st (rc : recording) d =
              end;
              if st.click || t < rc.rec_at then click_into p rc t per out;
              if st.monitor then
-               List.iter (fun tid -> match find_track p tid with
+               List.iter (fun tk -> match find_track p tk.ttid with
                    | Some tr when not tr.mute ->
-                     for f = 0 to 2 * per - 1 do mon.(f) <- Bigarray.Array1.unsafe_get d.Duplex.mem (ia + f) done;
+                     (* (its input: one channel on both sides, or the pair) *)
+                     for f = 0 to per - 1 do
+                       let l = Bigarray.Array1.unsafe_get d.Duplex.mem (ia + 2 * f) and r = Bigarray.Array1.unsafe_get d.Duplex.mem (ia + 2 * f + 1) in
+                       let l, r = if tk.tin = 0 then (l, l) else if tk.tin = 1 then (r, r) else (l, r) in
+                       mon.(2 * f) <- l; mon.(2 * f + 1) <- r
+                     done;
                      if not tr.fx_off then Mix.chain monst tr.fx mon per;
                      let gl, gr = Mix.pan_gains tr.pan in
                      for f = 0 to per - 1 do
                        out.(2 * f) <- out.(2 * f) +. mon.(2 * f) *. gl *. tr.volume;
                        out.(2 * f + 1) <- out.(2 * f + 1) +. mon.(2 * f + 1) *. gr *. tr.volume
                      done
-                   | _ -> ()) rc.tids;
+                   | _ -> ()) rc.takes;
              for f = 0 to 2 * per - 1 do Bigarray.Array1.unsafe_set d.Duplex.mem (o + f) out.(f) done;
              rc.pos <- rc.t0 + (i - i0 - Duplex.lead d) * per);
           Duplex.answer d i;
@@ -441,19 +461,25 @@ let record_loop st (rc : recording) d =
    few tens of ms, no one clock to measure them by) *)
 let mic_loop st (rc : recording) s ~start_play =
   let per = rc.rrate / 100 in
-  let fb = if rc.mono then 4 else 8 in              (* (a frame's bytes in the take) *)
-  let silence = Bytes.make (fb * per) '\000' in
+  (* (each take its input: a channel of the stereo frames read, or both) *)
   let write_pcm data n =
-    let b = Bytes.create (fb * n) in
-    let step = if rc.mono then 2 else 1 in         (* (mono: the left of each frame) *)
-    let m = ref 0 in
-    for k = 0 to (if rc.mono then n else 2 * n) - 1 do
-      let v = Bytes.get_int16_le (Bytes.unsafe_of_string data) (2 * k * step) in
-      if abs v > !m then m := abs v;
-      Bytes.set_int32_le b (4 * k) (Int32.bits_of_float (float v /. 32768.))
-    done;
-    add_peak rc (float !m /. 32768.);
-    output_bytes rc.oc b in
+    List.iter (fun tk ->
+        let tch = take_channels tk in
+        let b = Bytes.create (4 * tch * n) in
+        let m = ref 0 in
+        for k = 0 to n - 1 do
+          for c = 0 to tch - 1 do
+            let src = if tk.tin < 0 then c else tk.tin in
+            let v = Bytes.get_int16_le (Bytes.unsafe_of_string data) (2 * (2 * k + src)) in
+            if abs v > !m then m := abs v;
+            Bytes.set_int32_le b (4 * (k * tch + c)) (Int32.bits_of_float (float v /. 32768.))
+          done
+        done;
+        add_peak tk (float !m /. 32768.);
+        output_bytes tk.toc b) rc.takes in
+  let silence frames = List.iter (fun tk ->
+      output_bytes tk.toc (Bytes.make (4 * take_channels tk * frames) '\000');
+      for _ = 1 to frames / per do add_peak tk 0. done) rc.takes in
   (* (the microphone first: its first sound read, the playing begins; from
      then every frame kept, the take placed when the playing is first heard:
      its frames from before the start too, the clip from the start) *)
@@ -467,8 +493,7 @@ let mic_loop st (rc : recording) s ~start_play =
        end else begin
          let lost = min lost (10 * rc.rrate) in
          rc.lost <- rc.lost + lost;
-         for _ = 1 to lost / per do output_bytes rc.oc silence; add_peak rc 0. done;
-         output_bytes rc.oc (Bytes.sub silence 0 (fb * (lost mod per)));
+         if lost > 0 then silence lost;
          write_pcm data n;
          rc.frames <- rc.frames + lost + n;
          let heard = Play.position st.player in
@@ -512,16 +537,26 @@ let record_start st =
     | Ok (d, mic) ->
       let close () = Option.iter Duplex.close d; Option.iter (fun s -> try Sound.stop s with _ -> ()) mic in
       let rate = match d with Some d -> d.Duplex.rate | None -> p.rate in
-      (* (the microphone in use: one channel, a mono take) *)
-      let mono = match Sound.input () with _, 1, _ -> true | _ | exception _ -> false in
+      (* (the input in use: one channel, every take mono from it) *)
+      let one = match Sound.input () with _, 1, _ -> true | _ | exception _ -> false in
       let dir = takes_dir st in
       (try Unix.mkdir Source.cache_dir 0o755 with _ -> ());
       (try Unix.mkdir dir 0o755 with _ -> ());
-      let path = Printf.sprintf "%s/take-%d.wav" dir (int_of_float (Unix.gettimeofday ())) in
-      match Out_channel.open_bin path with
+      let now = int_of_float (Unix.gettimeofday ()) in
+      (* an armed track's take: its own file, from its input (mynos-dchy.75) *)
+      let open_take tid =
+        let tr = find_track p tid in
+        let tin = match tr with Some t when not one -> (match t.input with 2 -> 1 | 3 -> -1 | _ -> 0) | _ -> 0 in
+        let nm = match tr with
+          | Some t -> String.map (fun c -> if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '-' then c else '_') t.name
+          | None -> string_of_int tid in
+        let tpath = Printf.sprintf "%s/take-%d-%s.wav" dir now nm in
+        let toc = Out_channel.open_bin tpath in
+        output_string toc (Wav.header ~depth:Wav.Float32 ~channels:(if tin < 0 then 2 else 1) ~rate ~frames:0 ());
+        { ttid = tid; tin; tpath; toc; tpeaks = Array.make 1024 0.; tnpeaks = 0 } in
+      match List.map open_take armed with
       | exception Sys_error e -> close (); st.status <- "Not recording: " ^ e
-      | oc ->
-        output_string oc (Wav.header ~depth:Wav.Float32 ~channels:(if mono then 1 else 2) ~rate ~frames:0 ());
+      | takes ->
         let bar = int_of_float (bar_frames ~at:st.playhead p) in
         let punch = match st.sel with Some (a, b) when st.punch && b > a -> Some (a, b) | _ -> None in
         (* (punched: from the playhead if it is before the punch, else a bar before it) *)
@@ -529,9 +564,9 @@ let record_start st =
         (* (a count-in: the duplex stream's, it plays the clicks) *)
         let t0 = if st.count_in && d <> None then rec_at - bar else rec_at in
         let place = match punch with Some (a, _) -> a | None -> rec_at in
-        let rc = { d; mic; rrate = rate; mono; peaks = Array.make 1024 0.; npeaks = 0;
+        let rc = { d; mic; rrate = rate; takes;
                    peak_frames = (match d with Some d -> d.Duplex.period | None -> rate / 100); lost = 0; rec_at; t0; place; punch; beat = beat_frames p; beats = max 1 (fst p.meter);
-                   tids = armed; path; oc;
+                   tids = armed;
                    i0 = None; trip0 = 0; frames = 0; pos = st.playhead; stopping = false; failed = ""; thread = None } in
         st.recording <- Some rc;
         let what = Printf.sprintf "Recording into %d track%s%s" (List.length armed)
@@ -645,9 +680,10 @@ let record_stop st =
     Option.iter (fun s -> try Sound.stop s with _ -> ()) rc.mic;
     if rc.mic <> None then stop_play st;
     let rate = rc.rrate in
-    Out_channel.seek rc.oc 0L;
-    output_string rc.oc (Wav.header ~depth:Wav.Float32 ~channels:(if rc.mono then 1 else 2) ~rate ~frames:rc.frames ());
-    Out_channel.close rc.oc;
+    List.iter (fun tk ->
+        Out_channel.seek tk.toc 0L;
+        output_string tk.toc (Wav.header ~depth:Wav.Float32 ~channels:(take_channels tk) ~rate ~frames:rc.frames ());
+        Out_channel.close tk.toc) rc.takes;
     st.recording <- None;
     st.playhead <- rc.rec_at;
     (* (take frame j was played against timeline frame t0 + j - the round
@@ -659,8 +695,25 @@ let record_stop st =
         (match rc.d with Some d -> Duplex.xruns d | None -> if rc.lost > 0 then 1 else 0);
     let prate = (project st).rate in
     ignore (Thread.create (fun () ->
-        let r = Source.open_file ~rate:prate rc.path in
-        Mutex.protect st.lock (fun () -> st.takes_done <- st.takes_done @ [ (rc.path, r, rc.tids, rc.place, skip, len) ])) ())
+        List.iter (fun tk ->
+            let r = Source.open_file ~rate:prate tk.tpath in
+            Mutex.protect st.lock (fun () -> st.takes_done <- st.takes_done @ [ (tk.tpath, r, [ tk.ttid ], rc.place, skip, len) ])) rc.takes) ())
+
+(* ---- a track's input (mynos-dchy.75): its R held or right-clicked, a
+   menu of the card's inputs ---- *)
+let input_name = function 2 -> "In 2" | 3 -> "In 1+2 (stereo)" | _ -> "In 1"
+let r_hold : (int * float) option ref = ref None     (* R pressed: its track, since when *)
+let r_long = ref false                               (* (that press opened the menu: its release no toggle) *)
+let input_menu_for : (int * int) option ref = ref None   (* the menu's track and the card's input channels *)
+let open_input_menu (ui : Gui.ui) st tid =
+  let ch = match Sound.input () with _, c, _ -> c | exception _ -> 0 in
+  let cur = match find_track (project st) tid with Some t -> t.input | None -> 1 in
+  let mark i = if cur = i then "* " else "   " in
+  input_menu_for := Some (tid, ch);
+  Gui.open_menu ui 17
+    (if ch <= 0 then [ "No input: no microphone, no card that records" ]
+     else if ch = 1 then [ "* In 1 (the microphone has one channel)" ]
+     else [ mark 1 ^ "In 1 (mono)"; mark 2 ^ "In 2 (mono)"; mark 3 ^ "In 1+2 (stereo)" ])
 
 (* ---- layout ---- *)
 let header_w = 170
@@ -965,15 +1018,6 @@ let disc g cx cy rad c =
   done
 
 (* the FX bank's returns ready made: a bus each, its effect wet only *)
-let returns = [
-  ("Hall", [ (Fx.Convolution "", [ (0, 0.); (7, 1.) ]) ]);
-  ("Plate", [ (Fx.Convolution "", [ (0, 2.); (7, 1.) ]) ]);
-  ("Room", [ (Fx.Convolution "", [ (0, 1.); (7, 1.) ]) ]);
-  ("Cathedral", [ (Fx.Convolution "", [ (0, 4.); (7, 1.) ]) ]);
-  ("Delay", [ (Fx.Delay, [ (3, 1.) ]) ]);
-  ("Chorus", [ (Fx.Chorus, [ (3, 1.) ]) ]);
-  ("Verb", [ (Fx.Reverb, [ (3, 1.) ]) ]);
-  ("Return", []) ]
 
 (* a chain's window opened (or raised), an effect chosen there: set where
    those windows are (mynos-dchy.50) *)
@@ -981,8 +1025,9 @@ let open_chain_r : (int option -> int option -> unit) ref = ref (fun _ _ -> ())
 (* the settings panel's place in a chain's window: its top and height *)
 let panel_box : (int * int) option ref = ref None
 
-let open_fx_menu (ui : Gui.ui) st where =
-  st.picker <- Some { pwhere = where; q = ""; f_format = ""; f_cat = ""; f_ch = ""; f_vendor = ""; psel = 0; ptop = 0 };
+let open_fx_menu ?(return = false) ?send_from (ui : Gui.ui) st where =
+  st.picker <- Some { pwhere = where; preturn = return; psend_from = send_from;
+                      q = ""; f_format = ""; f_cat = ""; f_ch = ""; f_vendor = ""; psel = 0; ptop = 0 };
   ui.field <- 80;
   ui.clicked <- false
 
@@ -999,6 +1044,42 @@ let fx_button ui st x y w h where (l : insert list) off =
   let live = not off && List.exists (fun e -> not e.bypass) l in
   if button ~on:live ~on_colour:c_solo ui x y w h "FX" then !open_chain_r where None
 
+(* ---- mono or stereo along a track's chain (mynos-dchy.73), as the mix
+   runs it: its clips stereo (a stereo clip played whole, a MIDI track's
+   instrument) or mono; each insert's output: an effect that makes a mono
+   signal stereo (a reverb, a chorus, a convolution, a ping-pong delay, a
+   stereo cabinet, a plugin with one input and two outputs), one that sums stereo to mono
+   (a plugin with one input; the cabinet, all wet). A stereo plugin: as it
+   was heard last, else stereo ---- *)
+let plugin_io key = match List.find_opt (fun (e : Clap.entry) -> e.key = key) (Clap.plugins ()) with
+  | Some e -> Some (e.ins, e.outs) | None -> None
+
+let clips_stereo st (t : track) =
+  t.instr <> None
+  || List.exists (fun c -> c.chan = 0 && (match Mutex.protect st.lock (fun () -> Hashtbl.find_opt st.sources c.source) with
+      | Some s -> s.schannels > 1 | None -> false)) t.clips
+
+(* the clips' and each insert's: (stereo, it sums a stereo input to mono) *)
+let chain_channels st (t : track) =
+  let heard = Mix.stereo_seen () in
+  let src = clips_stereo st t in
+  let stereo = ref src in
+  let tags = List.map (fun (e : insert) ->
+      let sums = ref false in
+      if not e.bypass then begin
+        if !stereo then
+          (match e.kind with
+           | Fx.Plugin k -> (match plugin_io k with Some (1, o) -> sums := true; stereo := o > 1 | _ -> ())
+           | Fx.Cabinet "" when e.values.(3) >= 0.999 -> sums := true; stereo := false
+           | _ -> ())
+        else
+          stereo := (match Fx.widens e.kind e.values ~plugin_io with
+              | Some w -> w
+              | None -> Option.value (Hashtbl.find_opt heard e.eid) ~default:true)
+      end;
+      (e.eid, (!stereo, !sums))) t.fx in
+  (src, tags)
+
 let draw_inserts ?(in_window = false) ?(first = 0) ui st x y w rows where (l : insert list) =
   let g = ui.Gui.g in
   (* (rows: a strip's 16 pixels; a chain window's 26, to take and drag) *)
@@ -1008,6 +1089,11 @@ let draw_inserts ?(in_window = false) ?(first = 0) ui st x y w rows where (l : i
   (* (a window's list scrolls from [first]: all of it reached; a strip's
      shows the first ones and how many more) *)
   let shown = if in_window then min rows (n - first) else if n <= rows then n else rows - 1 in
+  (* (a track's chain window: each row's output, mono or stereo) *)
+  let chans = match where with
+    | Some tid when in_window -> (match find_track (project st) tid with
+        | Some t when not t.bus -> Some (snd (chain_channels st t)) | _ -> None)
+    | _ -> None in
   List.iteri (fun i e ->
       if i >= first && i < first + shown then begin
         let yy = y + rh * (i - first) in
@@ -1020,11 +1106,25 @@ let draw_inserts ?(in_window = false) ?(first = 0) ui st x y w rows where (l : i
         (* (its dot clicked: bypassed or back) *)
         let dot = ui.clicked && Gui.hovered ui x yy 12 (rh - 1) && (let px, py = ui.press in px >= x && px < x + 12 && py >= yy && py < yy + rh - 1) in
         if dot then edit st (fun p -> toggle_bypass p e.eid);
+        let tag_w = match chans with
+          | Some cl ->
+            (match List.assoc_opt e.eid cl with
+             | Some (stereo, sums) ->
+               let label, c, says =
+                 if sums then ("to mono", 0xE8A040, Fx.name e.kind ^ ": it sums the stereo it gets to mono (one input)")
+                 else if stereo then ("stereo", 0x7FC4E8, Fx.name e.kind ^ ": stereo after it (what follows runs on two channels)")
+                 else ("mono", c_dim, Fx.name e.kind ^ ": mono after it (it runs on one channel)") in
+               let lw = Gfx.label_width label in
+               text ~c g (x + w - 4 - lw) (yy - 1 + mid) label;
+               if Gui.hovered ui (x + w - 6 - lw) yy (lw + 4) (rh - 1) then st.status <- says;
+               lw + 8
+             | None -> 0)
+          | None -> 0 in
         (* what it takes away, a bar at the row's right (12 dB the most) *)
         (match Hashtbl.find_opt st.gr e.eid with
          | Some d when d > 0.1 && not e.bypass ->
            let bw = max 1 (int_of_float (Float.min 1. (d /. 12.) *. 30.)) in
-           Gfx.fill g (x + w - 2 - bw) (yy + 4 + mid) bw 7 c_auto
+           Gfx.fill g (x + w - 2 - tag_w - bw) (yy + 4 + mid) bw 7 c_auto
          | _ -> ());
         (* a press on it: a click chooses it; dragged up or down, it moves in the chain *)
         let px, py = ui.press in
@@ -1206,7 +1306,7 @@ let draw_sends_panel ui st x0 x1 =
       if button ui (x1 - 64) (y + 4) 56 20 "Close" then st.sends_for <- None;
       let returns = List.filter (fun t -> t.bus) p.tracks in
       if tr.bus then text ~c:c_dim g (x0 + 10) (y + 44) "A return: what channels send it comes here."
-      else if returns = [] then text ~c:c_dim g (x0 + 10) (y + 44) "No FX returns yet: Mix, Add FX return (a hall, a plate, a delay...)"
+      else if returns = [] then text ~c:c_dim g (x0 + 10) (y + 44) "No FX returns yet: Mix, Add FX return, or a chain's Add effect, Send to a new FX return"
       else begin
         text ~c:c_dim g (x0 + 10) (y + 36) "Sends to the FX returns. Post-fader: the track's fader moves what it sends; Pre-fader: it does not";
         let cw = 110 in
@@ -2977,7 +3077,9 @@ let draw_tracks ui st =
            end else if List.mem "\027" ui.keys then (track_renaming := None; ui.field <- 0)
          | _ -> Gfx.with_clip 0 y (header_w - 8) th (fun () -> text ~bold:true g 10 (y + 8) tr.name));
         (* the right button on it: its menu (the chosen tracks') *)
-        if Gui.right_clicked ui 0 y header_w th then begin
+        (* (not on its R: the inputs' menu there) *)
+        let on_r = tr.instr = None && Gui.hovered ui (header_w - 62) (y + 32) 26 22 in
+        if Gui.right_clicked ui 0 y header_w th && not on_r then begin
           if not (List.mem tr.tid st.sel_tracks) then st.sel_tracks <- [ tr.tid ];
           track_menu := Some tr.tid;
           let n = List.length st.sel_tracks in
@@ -2991,10 +3093,27 @@ let draw_tracks ui st =
         if button ~on:tr.solo ~on_colour:c_solo ui 40 (y + 32) 26 22 "S" then set (toggle_solo (!hist).now tr.tid);
         let d = db_of tr.volume in
         text ~c:c_dim g 72 (y + 36) (if d = neg_infinity then "-inf" else Printf.sprintf "%+.1f" d);
-        (* armed to record (R); a MIDI track: its instrument *)
+        (* armed to record (R); a MIDI track: its instrument. R held (or
+           right-clicked): what it records, the card's inputs (mynos-dchy.75) *)
         let armed = List.mem tr.tid st.armed in
-        if tr.instr = None && button ~on:armed ~on_colour:c_meter_clip ui (header_w - 62) (y + 32) 26 22 "R" then
-          st.armed <- (if armed then List.filter (( <> ) tr.tid) st.armed else tr.tid :: st.armed);
+        if tr.instr = None then begin
+          let rx = header_w - 62 and ry = y + 32 in
+          let px, py = ui.press in
+          let pressed = ui.buttons land 1 <> 0 && px >= rx && px < rx + 26 && py >= ry && py < ry + 22 in
+          (match !r_hold with
+           | Some (t, t0) when t = tr.tid ->
+             if not pressed then r_hold := None
+             else if not !r_long && Unix.gettimeofday () -. t0 > 0.45 then (r_long := true; open_input_menu ui st tr.tid)
+           | _ -> if pressed then (r_hold := Some (tr.tid, Unix.gettimeofday ()); r_long := false));
+          let clicked = button ~on:armed ~on_colour:c_meter_clip ui rx ry 26 22 "R" in
+          if clicked && not !r_long then
+            st.armed <- (if armed then List.filter (( <> ) tr.tid) st.armed else tr.tid :: st.armed);
+          if clicked then r_long := false;
+          if Gui.right_clicked ui rx ry 26 22 then open_input_menu ui st tr.tid;
+          if Gui.hovered ui rx ry 26 22 && not (Gui.modal_open ()) then
+            st.status <- Printf.sprintf "R: %s to record from %s (held, or right-clicked: which input)"
+                (if armed then "armed" else "arm it") (input_name tr.input)
+        end;
         let shown = shown_lane st tr.tid in
         (match tr.instr with
          | Some ins when shown = None && th >= 80 ->
@@ -3108,21 +3227,22 @@ let draw_tracks ui st =
             (* a take being recorded on it: a box from where it goes to the
                playhead, its waveform as it comes (the owner's, 2026-12-29) *)
             (match st.recording with
-             | Some rc when List.mem tr.tid rc.tids ->
+             | Some rc when List.exists (fun tk -> tk.ttid = tr.tid) rc.takes ->
+               let tk = List.find (fun tk -> tk.ttid = tr.tid) rc.takes in
                let x0 = max header_w (x_of st rc.place) and x1 = min w (x_of st (max rc.place rc.pos)) in
                if x1 > x0 then begin
                  let top = y + 3 and h = th - 7 in
                  Gfx.fill g x0 top (x1 - x0) h 0x4A1E22;
                  Gfx.rect g x0 top (x1 - x0) h c_meter_clip;
                  Gfx.with_clip x0 top (x1 - x0) 14 (fun () -> text ~bold:true ~c:c_text g (x0 + 4) (top - 1) "Recording");
-                 if rc.i0 <> None && rc.npeaks > 0 then begin
+                 if rc.i0 <> None && tk.tnpeaks > 0 then begin
                    let origin = rc.t0 - rc.trip0 and pf = max 1 rc.peak_frames in
                    let mid = top + 14 + (h - 14) / 2 and half = float ((h - 14) / 2 - 1) in
                    for x = x0 to x1 - 1 do
                      let fa = frame_at st x - origin and fb = frame_at st (x + 1) - origin in
-                     let ka = max 0 (fa / pf) and kb = min (rc.npeaks - 1) (max (fa / pf) (fb / pf)) in
+                     let ka = max 0 (fa / pf) and kb = min (tk.tnpeaks - 1) (max (fa / pf) (fb / pf)) in
                      let m = ref 0. in
-                     for k = ka to kb do if rc.peaks.(k) > !m then m := rc.peaks.(k) done;
+                     for k = ka to kb do if tk.tpeaks.(k) > !m then m := tk.tpeaks.(k) done;
                      let hh = int_of_float (Float.min 1. !m *. half) in
                      if hh > 0 then Gfx.fill g x (mid - hh) 1 (2 * hh) 0xE8A0A0
                    done
@@ -3391,8 +3511,9 @@ let demo () =
 
 (* ---- sources opened ---- *)
 let of_source (s : Source.t) =
-  { sname = s.Source.name; schannels = s.Source.info.Wav.channels; srate = s.Source.info.Wav.rate;
-    sframes = s.Source.info.Wav.frames; peaks = s.Source.peaks; read = Source.read s; spath = s.Source.path }
+  (* (two channels the same: a mono source, mynos-dchy.74) *)
+  { sname = s.Source.name; schannels = (if s.Source.same then 1 else s.Source.info.Wav.channels); srate = s.Source.info.Wav.rate;
+    sframes = s.Source.info.Wav.frames; peaks = s.Source.peaks; read = Source.read_play s; spath = s.Source.path }
 
 (* ---- clips stretched and transposed (mynos-dchy.21): the source made
    once from the clip's own, stretched by Stretch (by the pitch's ratio
@@ -3516,7 +3637,7 @@ let add_drums st =
 (* a Standard MIDI File: a MIDI track a part (channel 10: drums), its notes
    in a clip from the start; the project's tempo its, if nothing else is
    there yet *)
-let import_midi st path =
+let import_midi ?(at = 0) st path =
   match Smf.read path with
   | Error e -> st.status <- Filename.basename path ^ ": " ^ e
   | Ok m ->
@@ -3534,7 +3655,7 @@ let import_midi st path =
         let last = List.fold_left (fun m (n : note) -> max m (n.tick + n.dur)) 0 notes in
         let bar = Edit.ppq * 4 * max 1 (fst p.meter) / max 1 (snd p.meter) in
         let len_ticks = (last + bar - 1) / bar * bar in
-        fst (add_mclip p tid ~at:0 ~len:(frames_of_ticks p (max bar len_ticks)) notes)) p m.Smf.parts in
+        fst (add_mclip p tid ~at ~len:(frames_of_ticks p (max bar len_ticks)) notes)) p m.Smf.parts in
     st.hist <- apply st.hist p;
     st.status <- Printf.sprintf "%s: %d part%s%s" (Filename.basename path) (List.length m.Smf.parts)
         (if List.length m.Smf.parts = 1 then "" else "s")
@@ -3566,9 +3687,14 @@ let export_midi st =
   end
 
 (* a file opened in a thread of its own (its waveform computed once) *)
-let open_file st path =
-  if List.exists (Filename.check_suffix (String.lowercase_ascii path)) [ ".mid"; ".midi" ] then import_midi st path else
+(* where each file being opened goes on the timeline (the playhead when
+   it was chosen: the owner's, 2026-12-29) *)
+let import_at : (string, int) Hashtbl.t = Hashtbl.create 4
+
+let open_file ?(at = 0) st path =
+  if List.exists (Filename.check_suffix (String.lowercase_ascii path)) [ ".mid"; ".midi" ] then import_midi ~at st path else
   let prog = ref 0. in
+  Hashtbl.replace import_at path at;
   Mutex.protect st.lock (fun () -> st.importing <- (path, prog) :: st.importing);
   ignore (Thread.create (fun () ->
       (* (the first file gives the project its rate; the others resampled to it) *)
@@ -3603,12 +3729,14 @@ let take_imports st =
         let id, p = fresh p in
         Mutex.protect st.lock (fun () -> Hashtbl.replace st.sources id src);
         let p, tid = add_track ~name:(Filename.remove_extension src.sname) p in
-        let p, _ = add_clip p tid ~source:id ~src_start:0 ~len:src.sframes ~at:0 in
+        let at = Option.value ~default:0 (Hashtbl.find_opt import_at path) in
+        Hashtbl.remove import_at path;
+        let p, _ = add_clip p tid ~source:id ~src_start:0 ~len:src.sframes ~at in
         st.hist <- apply st.hist p;
         if src.srate <> p.rate then
           st.status <- Printf.sprintf "%s: %d Hz, the project %d Hz: not resampled" src.sname src.srate p.rate
         else st.status <- Printf.sprintf "%s: %s, %d Hz, %d channel%s" src.sname (time_text src.srate src.sframes) src.srate
-              src.schannels (if src.schannels = 1 then "" else "s");
+              src.schannels (if src.schannels = 1 then (if s.Source.same then " (its two the same: played as one)" else "") else "s");
         ignore path)
     done_
 
@@ -4164,8 +4292,19 @@ let builtin_cat = function
   | Fx.Reverb | Fx.Convolution _ -> "Reverb" | Fx.Delay -> "Delay"
   | Fx.Chorus | Fx.Flanger -> "Modulation" | Fx.Width | Fx.Imager -> "Utility" | Fx.Exciter -> "Saturation" | Fx.Cabinet _ -> "Guitar" | Fx.Denoise | Fx.Dehum -> "Restoration" | Fx.Plugin _ -> "Other"
 
-let all_picks () =
-  List.map (fun k -> { pk = P_builtin k; pname = Fx.name k; pcat = builtin_cat k; pvendor = "Euterpe"; pformat = "Built-in"; pch = "stereo" }) Fx.kinds
+(* what the picker offers: for a track's chain, its sends to the FX returns
+   first (a send is placed like an insert, the owner's 2026-12-29); for a
+   new return, the effects alone *)
+let all_picks ?(sends_of : (Edit.project * int) option) () =
+  (match sends_of with
+   | Some (p, tid) when (match find_track p tid with Some t -> not t.bus | None -> false) ->
+     List.map (fun (b : track) -> { pk = P_send (Some b.tid); pname = "Send to " ^ b.name; pcat = "Send"; pvendor = "Euterpe";
+                                    pformat = "Send"; pch = String.concat ", " (List.map (fun e -> Fx.name e.kind) b.fx) })
+       (List.filter (fun (t : track) -> t.bus) p.tracks)
+     @ [ { pk = P_send None; pname = "Send to a new FX return..."; pcat = "Send"; pvendor = "Euterpe"; pformat = "Send";
+           pch = "its effect chosen next" } ]
+   | _ -> [])
+  @ List.map (fun k -> { pk = P_builtin k; pname = Fx.name k; pcat = builtin_cat k; pvendor = "Euterpe"; pformat = "Built-in"; pch = "stereo" }) Fx.kinds
   @ List.mapi (fun i (n, chain) ->
       { pk = P_chain i; pname = n ^ " chain"; pcat = "Chain"; pvendor = "Euterpe";
         pformat = "Chain"; pch = String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain) }) presets
@@ -4213,6 +4352,7 @@ let add_pick st where p =
        st.status <- Printf.sprintf "%s: %s" (Filename.chop_suffix (Filename.basename path) ".chain")
            (String.concat ", " (List.map (fun e -> Fx.name e.Project.skind) l))
      | None -> st.status <- "That chain cannot be read: " ^ path)
+  | P_send _ -> ()                    (* (the picker does it) *)
   | P_chain i ->
     (match List.nth_opt presets i with
      | Some (name, chain) ->
@@ -4220,6 +4360,43 @@ let add_pick st where p =
        st.hist <- apply st.hist pr; st.sel_fx <- last; st.sends_for <- None;
        st.status <- name ^ ": " ^ String.concat ", " (List.map (fun (k, _) -> Fx.name k) chain)
      | None -> ())
+
+(* a new FX return: its name (the effect's, numbered when taken) *)
+let return_name p base =
+  let taken n = List.exists (fun (t : track) -> t.name = n) p.tracks in
+  if not (taken base) then base
+  else let rec go k = let n = Printf.sprintf "%s %d" base k in if taken n then go (k + 1) else n in go 2
+
+(* a new FX return with a pick's effects (or none), all wet: its "mix" at
+   1, the dry sound being the track's own; sent to from a track when it was
+   chosen there (at 0 dB), else its window of who sends it opened *)
+let make_return st (pick : pick option) send_from =
+  let base = match pick with
+    | None -> "Return"
+    | Some it -> (match it.pk with P_chain _ | P_user _ -> (let n = it.pname in if String.ends_with ~suffix:" chain" n then String.sub n 0 (String.length n - 6) else n) | _ -> it.pname) in
+  let pr, b = add_bus ~name:(return_name (project st) base) (project st) in
+  st.hist <- apply st.hist pr;
+  (* (its effects added, not shown: the window opened below says who sends) *)
+  (match pick with Some it -> add_pick st (Some b) it; st.sel_fx <- None | None -> ());
+  let pr = project st in
+  let pr = match find_track pr b with
+    | Some t -> List.fold_left (fun pr (e : insert) ->
+        match e.kind with
+        | Fx.Plugin _ -> pr
+        | k -> (match List.find_index (fun (q : Fx.param) -> q.Fx.pname = "mix") (Fx.params k) with
+            | Some i -> set_param pr e.eid i 1. | None -> pr)) pr t.fx
+    | None -> pr in
+  let pr = match send_from with Some tid -> set_send pr tid b 1. | None -> pr in
+  st.hist <- apply st.hist pr;
+  let name = match find_track pr b with Some t -> t.name | None -> "" in
+  (match send_from with
+   | Some tid ->
+     !open_sends_r tid;
+     st.status <- Printf.sprintf "FX return %s: %s sends to it at 0 dB (its knob in Sends)" name
+         (match find_track pr tid with Some t -> t.name | None -> "the track")
+   | None ->
+     !open_sends_r b;
+     st.status <- Printf.sprintf "FX return %s: turn up the tracks that should go to it (here, or a strip's Sends)" name)
 
 (* chips: a row of choices, one on ("" : All) *)
 let chips ui x y label (choices : (string * string) list) cur =
@@ -4684,13 +4861,16 @@ let draw_picker ui st =
     Gfx.rect g x y bw bh c_text;
     let p = project st in
     let owner = match pk.pwhere with None -> "the master" | Some tid -> (match find_track p tid with Some t -> t.name | None -> "") in
-    text ~bold:true g (x + 14) (y + 10) ("Add an effect to " ^ owner);
+    text ~bold:true g (x + 14) (y + 10)
+      (if pk.preturn then "A new FX return: its effect (all wet; the tracks' sends set how much of each goes in)"
+       else "Add an effect or a send to " ^ owner);
     (* the plugins still being looked for: more come (mynos-dchy.53) *)
     if Clap.scanning () then begin
       let m = Printf.sprintf "Looking for plugins: %d of %d files..." (Atomic.get Clap.progress) (Atomic.get Clap.progress_of) in
       text ~c:c_meter_clip g (x + bw - 14 - Gfx.label_width m) (y + 10) m
     end;
-    let all = all_picks () in
+    let all = if pk.preturn then all_picks () else match pk.pwhere with
+      | Some tid -> all_picks ~sends_of:(p, tid) () | None -> all_picks () in
     (* the search: what is typed goes there *)
     ui.field <- 80;
     let q = Gui.text_field ui 80 (x + 100) (y + 36) (bw - 114) pk.q in
@@ -4701,7 +4881,9 @@ let draw_picker ui st =
        effects and the chains, past the first page) *)
     let count f = List.length (List.filter (fun p -> p.pformat = f) all) in
     let fchip f label = (f, match count f with 0 -> label | n -> Printf.sprintf "%s %d" label n) in
-    let v = chips ui (x + 14) (y + 66) "Format" [ fchip "Built-in" "Built-in"; fchip "Chain" "Chains"; fchip "CLAP" "CLAP"; fchip "LV2" "LV2"; fchip "VST3" "VST3" ] pk.f_format in
+    let v = chips ui (x + 14) (y + 66) "Format"
+        ((if count "Send" > 0 then [ fchip "Send" "Sends" ] else [])
+         @ [ fchip "Built-in" "Built-in"; fchip "Chain" "Chains"; fchip "CLAP" "CLAP"; fchip "LV2" "LV2"; fchip "VST3" "VST3" ]) pk.f_format in
     changed v pk.f_format; pk.f_format <- v;
     let v = chips ui (x + 14) (y + 92) "Kind"
         (List.map (fun c -> (c, c)) [ "EQ"; "Dynamics"; "Reverb"; "Delay"; "Modulation"; "Distortion/Amp"; "Utility"; "Other" ]) pk.f_cat in
@@ -4733,7 +4915,7 @@ let draw_picker ui st =
         let cell k s c = Gfx.with_clip (x + cols.(k)) ry ((if k + 1 < Array.length cols then cols.(k + 1) else bw - 10) - cols.(k) - 8) rowh
             (fun () -> text ~c g (x + cols.(k)) (ry + 2) s) in
         cell 0 it.pname c_text; cell 1 it.pcat c_dim; cell 2 it.pvendor c_dim;
-        cell 3 it.pformat (match it.pformat with "LV2" -> 0x9FD37A | "CLAP" -> 0xC9A8F0 | "VST3" -> 0x7FC4E8 | "Chain" -> c_auto | _ -> c_dim);
+        cell 3 it.pformat (match it.pformat with "LV2" -> 0x9FD37A | "CLAP" -> 0xC9A8F0 | "VST3" -> 0x7FC4E8 | "Chain" -> c_auto | "Send" -> c_play | _ -> c_dim);
         cell 4 it.pch c_dim;
         if clicked_in ui (x + 8) ry lw rowh then begin
           if ui.clicks >= 2 && pk.psel = i then add := Some it;
@@ -4744,7 +4926,9 @@ let draw_picker ui st =
     let by = y + bh - 36 in
     text ~c:c_dim g (x + 14) (by + 4)
       (Printf.sprintf "%d of %d   the wheel scrolls; Up/Down chooses, Enter adds; Esc closes" n (List.length all));
-    if button ui (x + bw - 372) by 166 26 "Save this chain..." then begin
+    if pk.preturn then begin
+      if button ui (x + bw - 372) by 166 26 "Empty return" then (st.picker <- None; ui.field <- 0; make_return st None pk.psend_from)
+    end else if button ui (x + bw - 372) by 166 26 "Save this chain..." then begin
       let owner = match pk.pwhere with Some tid -> (match find_track (project st) tid with Some t -> t.name | None -> "Track") | None -> "Master" in
       st.picker <- None; st.saving <- Some { sj_where = pk.pwhere; sj_eid = None; sj_name = owner ^ " chain" }; ui.field <- 91
     end;
@@ -4752,7 +4936,24 @@ let draw_picker ui st =
       add := Some shown.(max 0 (min (n - 1) pk.psel));
     if button ui (x + bw - 100) by 86 26 "Cancel" || List.mem "\027" ui.keys then (st.picker <- None; ui.field <- 0)
     else match !add with
-      | Some it -> st.picker <- None; ui.field <- 0; add_pick st pk.pwhere it
+      | Some it ->
+        st.picker <- None; ui.field <- 0;
+        (match it.pk, pk.pwhere with
+         | _ when pk.preturn -> make_return st (Some it) pk.psend_from
+         | P_send None, Some tid -> open_fx_menu ~return:true ~send_from:tid ui st None
+         | P_send (Some b), Some tid ->
+           let pr = project st in
+           let had = match find_track pr tid with
+             | Some t -> (match List.find_opt (fun sd -> sd.to_bus = b) t.sends with Some sd when sd.level > 0. -> Some sd | _ -> None)
+             | None -> None in
+           (match had with
+            | Some _ -> ()
+            | None -> st.hist <- apply st.hist (set_send pr tid b 1.));
+           !open_sends_r tid;
+           st.status <- (match find_track pr b with
+               | Some r -> Printf.sprintf "%s to %s (its knob in Sends)" (if had <> None then "Already sending" else "Sending at 0 dB") r.name
+               | None -> "")
+         | _ -> add_pick st pk.pwhere it)
       | None -> ()
 
 (* the project as the frame began; when the last step for changes made
@@ -5357,11 +5558,21 @@ let draw_chain_window st where w (ui : Gui.ui) =
   | None -> ()
   | Some (name, chain, off) ->
     text ~bold:true g 12 10 (name ^ ": effects, in order");
+    (* (a track's: what its clips give, mono or stereo) *)
+    (match where with
+     | Some tid -> (match find_track (project st) tid with
+         | Some t when not t.bus ->
+           let src = clips_stereo st t in
+           text ~c:(if src then 0x7FC4E8 else c_dim) g (18 + Gfx.label_width ~bold:true (name ^ ": effects, in order")) 10
+             (if src then "(its clips stereo)" else "(its clips mono: one channel until an effect makes it stereo)")
+         | _ -> ())
+     | None -> ());
     if button ui (ww - 150) 6 140 24 "Add effect..." then open_fx_menu ui st where;
     if button ~on:off ~on_colour:c_mute ui (ww - 262) 6 104 24 "Chain off" then edit st (fun p -> toggle_chain p where);
     (* (its list chooses in this window: the panel's choice is its own) *)
     let main_sel = st.sel_fx in
-    st.sel_fx <- (match w.wsel with Some e when List.exists (fun i -> i.eid = e) chain -> Some e | _ -> None);
+    (* (the sends shown: no effect marked chosen, a click on any shows it) *)
+    st.sel_fx <- (match w.wsel with Some e when not w.wsends && List.exists (fun i -> i.eid = e) chain -> Some e | _ -> None);
     Gfx.fill g 8 38 224 (wh - 46) c_panel;
     (* (a long list: the wheel and its bar scroll it; under it, a track's
        sends to the FX returns) *)
@@ -5403,7 +5614,7 @@ let draw_chain_window st where w (ui : Gui.ui) =
                                else "Click an effect on the left: its settings show here. Its dot bypasses it; drag it to move it.");
        if sends_row then text ~c:c_dim g 252 74
            (if is_bus then "Who sends here, below the list: how much of each track this return gets."
-            else "Sends, below the list: how much of this track each FX return gets (Mix, Add FX return makes one)."));
+            else "Sends, below the list: how much of this track each FX return gets (Add effect..., Send to a new FX return makes one)."));
     if popup_where st = Some where then fx_popups ui st;
     w.wsel <- st.sel_fx;
     st.sel_fx <- main_sel
@@ -5669,7 +5880,7 @@ let () =
         ui.mx <- mx; ui.my <- my; ui.press <- press; ui.clicked <- clicked; ui.wheel <- wheel
       end;
       (match Gui.file_picker ui 2 with
-       | Some (Gui.Picked path) -> open_file st path
+       | Some (Gui.Picked _) -> List.iter (open_file ~at:st.playhead st) (Gui.picked_files ())
        | _ -> ());
       (match Gui.file_picker ui 10, st.font_for with
        | Some (Gui.Picked path), Some tid ->
@@ -5757,17 +5968,14 @@ let () =
          track_menu := None
        | _ -> ());
       (match Gui.menu ui 13 with Some i -> devices_chosen st false i | None -> ());
-      (match Gui.menu ui 8 with
-       | Some i ->
-         (match List.nth_opt returns i with
-          | Some (name, fx) ->
-            let p, b = add_bus ~name (project st) in
-            let p = List.fold_left (fun p (k, set) -> fst (add_effect_with p (Some b) k set)) p fx in
-            st.hist <- apply st.hist p;
-            !open_sends_r b;
-            st.status <- Printf.sprintf "FX return %s: turn up the tracks that should go to it (its window, or a strip's Sends)" name
-          | None -> ())
-       | None -> ());
+      (match Gui.menu ui 17, !input_menu_for with
+       | Some i, Some (tid, ch) ->
+         if ch >= 2 then begin
+           edit st (fun p -> set_input p tid (i + 1));
+           st.status <- Printf.sprintf "%s records from %s" (match find_track (project st) tid with Some t -> t.name | None -> "The track") (input_name (i + 1))
+         end;
+         input_menu_for := None
+       | _ -> ());
       (* an insert's presets: save one, or one loaded (its settings; a
          plugin's state, the plugin started again to take it) *)
       (match Gui.menu ui 3, st.region_menu with
@@ -5787,7 +5995,7 @@ let () =
          st.region_menu <- None
        | _ -> ());
       (match Gui.menu_bar ui 1 (menus st) with
-       | Some (0, 0) -> Gui.open_file_picker ~title:"Open audio" ~dir:Source.home ~filter:(fun n -> let l = String.lowercase_ascii n in Filename.check_suffix l ".wav" || Filename.check_suffix l ".flac" || Filename.check_suffix l ".mid" || Filename.check_suffix l ".midi" || Source.is_compressed n) 2
+       | Some (0, 0) -> Gui.open_file_picker ~multi:true ~title:"Open audio (Ctrl or Shift: several, a track each, at the playhead)" ~dir:Source.home ~filter:(fun n -> let l = String.lowercase_ascii n in Filename.check_suffix l ".wav" || Filename.check_suffix l ".flac" || Filename.check_suffix l ".mid" || Filename.check_suffix l ".midi" || Source.is_compressed n) 2
        | Some (0, 1) -> render_selection st
        | Some (0, 2) -> open_export st
        | Some (0, 3) -> stop_play st; raise Gui.Quit
@@ -5831,7 +6039,7 @@ let () =
        | Some (2, 5) -> edit st (fun p -> { p with markers = [] })
        | Some (2, 6) -> jump st (-1)
        | Some (2, 7) -> jump st 1
-       | Some (3, 0) -> Gui.open_menu ui 8 (List.map fst returns); ui.clicked <- false
+       | Some (3, 0) -> open_fx_menu ~return:true ui st None
        | Some (3, 1) -> let p, b = add_bus (project st) in st.hist <- apply st.hist p; st.status <- "A bus: send to it from a strip (click its name)"; ignore b
        | Some (3, 7) -> align_tracks st
        | Some (3, 8) -> gain_stage st

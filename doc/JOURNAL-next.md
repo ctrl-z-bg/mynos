@@ -6836,6 +6836,15 @@ What stopped it, after gcc (mynos-7wqy.49), and what it took:
 - Emacs was built and not installed: its games want a user games and a set-gid
   program. With root as that user pkg_delete proposed to remove root; so no
   games group at all on MyNOS.
+- CMake looked for libraries nowhere, `/usr/local/lib` neither: it knows no
+  system MyNOS. A platform of that name, which is Linux's, was not enough: its
+  own sources ask the compiler (`__linux__`), its CMakeLists.txt the name
+  ("Linux"), and a part was used and not compiled. Here it says Linux
+  (`localpatches.sh`), as Python does.
+- Emacs with X fell at its start, `--version` too: it had found libexecinfo,
+  installed for CMake, and tries its `backtrace` first of all; that one follows
+  frame pointers, which gcc -O2 does not keep. Told that there is none; and it
+  was a library its package did not say it needs.
 - **Lesson:** a cross build answers for the target, a native one asks it: what
   was told to one must be told to the other in another way.
 
@@ -6853,3 +6862,291 @@ What stopped it, after gcc (mynos-7wqy.49), and what it took:
 - **Lesson:** when a value changes its unit, change the name of the function
   or its type too: the compiler then finds the callers left behind. And a
   change to displayd wants lanes c and l, not only a look at the desktop.
+
+
+## 2026-12-29 — A server at 127.0.0.1, reached from the network (mynos-v4my)
+
+- **Symptom:** none seen: read in libmynos's `bind` while looking at Perl's
+  socket tests, then tried: a server bound to 127.0.0.1:7777 answered a
+  connection from another machine (10.0.2.2).
+- **Cause:** net/1's `listen` and `udp_bind` take a port and no address;
+  libmynos kept the port and dropped the address, and netd listened at all.
+- **Fix:** net/1's `listen_at` and `udp_bind_at` (27, 28) take the address, one
+  of the machine's; `bind` sends it, refuses one that is not ours
+  (EADDRNOTAVAIL), and `getsockname` says it. netd refuses a port listened on
+  already at that address or at all of them: lwIP allows both and gives the
+  connections to the narrower, so a program could have taken another's.
+- **Checked:** tests/net/forksock's `bound`; from outside, by hand.
+- **Lesson:** an argument that cannot be passed on must be an error, not
+  forgotten: this one was somebody's only door lock.
+
+## 2026-12-29 — A library loaded, another thread's memory gone (mynos-94i8)
+
+- **Symptom:** Perl's op/threads.t crashed now and then; ten threads that each
+  `require IO` crashed 17 times in 25, at addresses of their own heap.
+- **Not it:** the threads' stacks (128 KB with musl): with 2 MB the same.
+- **Diagnosis:** a SIGSEGV handler that names the place: malloc's memory, in
+  several threads at once, while one was in `dlopen`.
+- **Cause:** `mmap` of a file with MAP_FIXED, each segment of a library,
+  unmapped the range and then asked pagerd for it: between the two the kernel
+  gave it to another thread's `mmap`. Also two threads mapping files at once
+  took the same place in `pmaps`.
+- **Fix:** the range is made reserved in one call of the kernel's, so it is
+  never free, and a region of the pager's takes a range that is all reserved.
+  The places in `pmaps` are taken by compare-and-swap. 0 crashes in 50.
+- **Checked:** tests/dyn's `fixed_race`: four threads use their memory while a
+  file is mapped 400 times in one place, four seconds at most. (400 took over
+  four minutes on the i386's one processor and looked like a deadlock: each
+  message to pagerd waits for the four busy threads' turns, 0.7 s a mapping.)
+- **Lesson:** "unmap, then map there" is two steps for the other threads too.
+
+## 2026-12-29 — What Perl's own tests said of libmynos (mynos-7wqy.51)
+
+Perl 5.44 built in MyNOX by pkgsrc, its suite run there: 2934 files, 1.3
+million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
+
+- `dirfd` was musl's, on a DIR of ours: a number out of our structure. `perl
+  -i` failed ("Bad file descriptor"). Ours opens the folder when asked.
+- `accept` passed over a client that had connected, written and ended: the
+  server waited for ever. It is a connection, its bytes there (tmpfs keeps a
+  gone program's named pipes five seconds).
+- `ftruncate` of a file opened to append: EINVAL. `listen` with port 0:
+  EINVAL, now a free port of 49152 to 65535. An orphan's `getppid` 0, now 1.
+  Socket options taken and not said back; SO_DOMAIN, SO_PROTOCOL,
+  SO_ACCEPTCONN.
+- `clock_getres` was musl's, a call the kernel has not: Python's `asyncio` did
+  not start (mynos-7wqy.54). A millisecond, the kernel's tick.
+- An orphan's parent being 1, tests/dyn's `orphan`, which waited for 0, took
+  its whole limit, ten seconds more, and passed: seen only by comparing times.
+- **Lesson:** a big program's own suite is a test suite for the system: it
+  asks what nobody here thought to.
+
+## 2026-12-29 — "No such call" where a program expects "not here" (mynos-7wqy.55, .54)
+
+- **Symptom:** pkgsrc's setuptools did not install in MyNOX: "Function not
+  implemented" on a file that was there. Then, the same: Python's
+  `shutil.copy2`, any copy of a file with its times, the published python313's
+  too. And `asyncio` could not read what a child process writes: "Not a tty".
+- **Cause:** `listxattr` was musl's, a call the kernel has not: ENOSYS. Python,
+  as other programs, passes over ENOTSUP, no attributes on this file system,
+  and takes the rest for a failure. `ioctl(FIONBIO)`, by which Python makes a
+  descriptor not wait, was known on sockets only.
+- **Fix:** the twelve calls of extended attributes in libmynos: ENOTSUP for a
+  file that is there, its own error for one that is not. FIONBIO on any
+  descriptor is `fcntl`'s O_NONBLOCK. tests/posix.
+- **Lesson:** a call that is missing is an interface too: programs have a way
+  round "not supported here", seldom round "no such call". python-check.py had
+  tried a dozen modules and copied no file.
+
+## 2026-12-29 — A close made by number closed nothing (mynos-7wqy.56)
+
+- **Symptom:** CMake, built inside MyNOX, stopped for ever at the first program
+  it started; the program had run and ended.
+- **Diagnosis:** a C program that waits for a child as libuv does was well in
+  every variant. libuv itself was not: its calls written down one by one, by
+  functions of the same names in the program, had a `pipe2` and no `close`. It
+  waits for the end of a pipe that it still holds open itself.
+- **Cause:** libuv closes with `syscall(SYS_close, fd)`. The descriptors are
+  libmynos's; the kernel, asked directly, knows none and says so, and libuv
+  does not look.
+- **Fix:** `syscall` is libmynos's: the calls about descriptors and files go to
+  its own functions, the rest to the kernel. tests/posix.
+- **Lesson:** where the library is the system, every door to the kernel is
+  part of the library.
+
+## 2026-12-29 — posix_fadvise and posix_fallocate answered ENOSYS (mynos-m3mx.6)
+
+- **Symptom:** tools/posix-gaps.py, crossed with what Wine's Unix files
+  import: wineserver's posix_fadvise (each file it maps) and ntdll's
+  posix_fallocate (SetFileValidData) were musl's, which make Linux's calls;
+  MyNOS's kernel has neither, so ENOSYS.
+- **Fix:** both in libmynos (linux.c), and Linux's fallocate for mode 0 (its
+  other modes EOPNOTSUPP, as a file system without them). posix_fadvise makes
+  Linux's checks (EBADF, ESPIPE, EINVAL) and takes the advice as none.
+  posix_fallocate is glibc's own emulation, for file systems without the call:
+  inside the file one byte of each block read and a zero written over a zero
+  (ext2's holes get their blocks), zeros written past its end. Both return the
+  error and leave errno.
+- **Checked:** tests/posix's six new checks fail with next's libmynos (/tmp and
+  FAT), pass with the new one there and on ext2, whose e2fsck afterwards finds
+  only the blocks and counts it always does. Wine's `cmd /c echo`: 0 faults;
+  the kernel's report of calls it has not is call 203 alone now
+  (sched_setaffinity), the xattr calls and clock_getres being libmynos's since
+  this morning. i386 and AArch64 built.
+- **Left as ENOSYS, on purpose:** sched_setaffinity (the scheduler pins no
+  thread; wineserver passes over the failure at a thread's start, only
+  SetThreadAffinityMask reports it), sched_getcpu, membarrier and userfaultfd
+  (Wine has its ways without each), ptrace and process_vm_readv (another
+  process's memory: a design of its own).
+- **Lesson:** cross the gaps list with the program's imports, after a pull:
+  the xattr calls and clock_getres, on .6's list, had been answered by another
+  session the same day.
+
+## 2026-12-30 — On one processor a request waited for everyone who computes (mynos-5c35)
+
+- **Symptom:** on the i386, or on x86-64 with one processor, everything that
+  asks a service slows down a great deal while other threads compute: with
+  four of them a `stat` on /tmp took 98 ms, a file mapped at a fixed address
+  590 ms.
+- **Diagnosis:** `tests/bench/turns` (new) times a request, a mapping, a pipe
+  and a fault beside 0 to 4 threads that only compute: some 12 ms more for
+  each thread and each hop of a message, that is the 10 ms quantum.
+- **Cause:** `readyQueueInsert` keeps a message's receiver to run next on its
+  sender's processor (mynos-ccl7), but only if there were several processors.
+  On one it went to the end of the ready queue, behind each busy thread, and
+  the answer did the same.
+- **Fix:** the condition `ncpus > 1` taken out. A request 2.9 ms, a mapping
+  7.8; the busy threads keep 91% or more; the idle machine as before.
+- **Left:** pipes (305 to 47 ms only: one thread can be next, and tmpfs wakes
+  two) and faults (the kernel's message to pagerd is no `sync_wake`).
+- **Lesson:** ccl7 was measured on an idle machine, where one processor needed
+  nothing. A scheduler's change is measured beside busy threads too.
+
+## 2026-12-30 — pkgsrc's steps, followed from an empty disk, stopped at the bootstrap (mynos-7wqy.51)
+
+- **Symptom:** the guide's section 9 done again to the letter on a new ext2
+  disk: `sudo` denied; then, 156 s into the bootstrap, "Build dependency
+  gcc14>=14.2.0: NOT found" and "Circular dependency detected".
+- **Cause:** a new system's user has no password, and sudo wants one. And the
+  bootstrap puts `$prefix/bin` first in PATH: with `CC=gcc` it finds
+  `/usr/local/bin/gcc`, pkg's command, and a compiler under `/usr/local` is
+  one of pkgsrc's own packages to it, to be built with another. The first time
+  `/usr/local/bin` had been emptied by the script that ran it, a step nobody
+  had written down.
+- **Fix:** `user password` first, and `CC=/home/user/cc/gcc`, the whole path,
+  in the guide and in `native-tree.sh`.
+- **Result:** the rest went through without a stop, the sources downloaded
+  from inside MyNOX: Perl, `emacs30`, `emacs30-nox11`, 92 packages in 2 hours
+  50. The 18 published ones have the same files, dependencies (libxcb was
+  built with an older Python) and libraries. The binaries differ, all of them
+  having now an `.eh_frame_hdr` that the first build's had not, and so do the
+  files that hold the build's date. C++ exceptions through the published lerc
+  were tried, since that section is for them: they work as in the new one, so
+  nothing is published again.
+- **Lesson:** a recipe is what a new disk can follow, not what was typed on
+  the day: the workarounds of the first time are in one's scripts, and only
+  doing it again finds them.
+
+## 2026-12-30 — Doom, VICE and a Prolog from pkgsrc (mynos-6m7x)
+
+- **ROMs that were not called so.** VICE's recipe without `*.bin` still had
+  six ROM images in the package: `C128/kernalfi`, `kernalfr`, `kernalit`,
+  `kernalno`, `PET/chargen.de`, `SCPU64/scpu64`. Found by listing the data
+  files that are not text; the finished package is checked by looking for the
+  contents of each of the 104 images in all its files. **Lesson:** what must
+  not be in a package is looked for by its contents, not by its name.
+- **A trial that proved nothing, twice.** VICE "without ROMs" started: it
+  looks in the current folder too, and mine were there; then again, for
+  MyNOS's `mv` takes two names, and had refused to move them.
+- **The build machine's tools in the packages' scripts.** Installed by
+  MyNOX's pkg, packages said `/t/pkg/bin/nawk: not found` (cross-built) or
+  `/usr/local/bin/nbsed` (built inside), and OpenSSL's `openssl.cnf` was not
+  put in its place. pkgsrc writes into `+INSTALL` the tools it was built with:
+  `FILES_SUBST`, first in mk.conf, names MyNOX's. The packages published
+  before have it still, until they are built again.
+- **SWI-Prolog's program found its library while it was built and not once
+  installed:** `CMAKE_EXE_LINKER_FLAGS` takes the place of `LDFLAGS`, where the
+  prefix's rpath was. Both are said now. `$ORIGIN` goes through make, the
+  shell, CMake and the shell again: `\\\$$ORIGIN`.
+- **Two builds of one package at once** in one work folder (a script killed
+  goes on with its next line when only its child is) looked like a build that
+  went backwards, 70% then 23%.
+- **MyNOX under X:** Doom ran and was not seen: displayd gives the whole
+  screen to one window, X's. `fullscreen` runs such a program from the
+  console, with no X.
+
+## 2026-12-30 — A futex between processes (mynos-7wqy.54)
+
+- **Symptom:** Python's `multiprocessing.Pool`: "Read-only file system" (musl's
+  `sem_open` in /dev/shm); past that, workers asleep for ever.
+- **Cause:** a waiter was known by (process, address), and a wake looked only
+  among its own process's.
+- **Fix, as the next session's review made it:** a wait without FUTEX_PRIVATE
+  on a page present and shared (PF_SHARED) keeps also the word's place in the
+  machine's memory, and such a wake matches either. The first draft had three
+  faults, seen by reading, before a line was written:
+  - the place kept for private pages too: after a fork parent and child have
+    one copy, and the child's wake would take the parent's thread, its own left
+    asleep;
+  - the wrong call of the pager's: `evict` is for a process's own pages, a
+    shared file's go by `revoke`, once for each process; whoever waits there is
+    woken at each, and looks again;
+  - a waiter whose process unmapped the page since: its entry is read again
+    when it is found by place.
+- **The tests fail when the fix is broken.** Two kernels spoiled on purpose
+  (nobody woken at a revoke; the place kept for private pages): the second
+  passed at first, for the third point covered it when the parent had written.
+  The case where nobody has written yet was missing, and was added.
+- **Measured, it was slower:** a wake with no waiter went from 170 to 355 ns,
+  the 256 entries looked at one by one with a longer test. With the last used
+  entry known, 75.
+- **A measure that measured nothing:** "wake, shared, 50 ns" was a page never
+  touched, which the kernel refused at once.
+
+## 2026-12-30 — MyNOX on the i386 and AArch64 (mynos-7wqy.50)
+
+- **A RAM disk of 617 MB.** The i386's image stopped at "RAM disk too large,
+  not mapped"; x86-64's is 47 MB. `createDisk` gives the names of one file one
+  copy of its contents, by `stat`'s inode. Built for the i386 with 32-bit
+  offsets, `stat` refuses a file whose inode's number is larger (EOVERFLOW),
+  and the function took a refusal for "another file": BusyBox some 400 times.
+  With `_FILE_OFFSET_BITS=64`, 35 MB. **Lesson:** it depends on the disk one
+  builds on: a new checkout on a large file system, not the PC's.
+- **tcc could not link with libmynos.** gcc compiles a thread's variable
+  through the GOT (initial exec), and tcc's linker has not those relocations
+  for the i386 (R_386_TLS_IE, GOTIE) nor AArch64 (TLSIE_ADR_GOTTPREL_PAGE21,
+  LD64_GOTTPREL_LO12_NC; TLSLE_ADD_TPREL_LO12_NC missed too): "Unknown
+  relocation type for got". In a static program the offset is known: the load
+  is made the load of a constant, as GNU ld does (`ports/tcc/patches`). And
+  gcc's own functions (AArch64's atomic operations out of line, the i386's
+  64-bit divisions) come from its libgcc.a, now in tcc's libc.a there.
+- **Another machine's `ar` makes an archive without an index**, and the link
+  fails far from there: `ports/target.sh` says TARGET_AR, TARGET_RANLIB and
+  TARGET_LD.
+
+## 2026-12-30 — Wine's windows gone: CLOCK_REALTIME_COARSE was time since boot (mynos-m3mx.30)
+
+- **Symptom:** `ports/wine/check-x11.sh` on next: no notepad window, "no driver
+  could be loaded ... The explorer process failed to start", on FAT and on
+  ext2 alike.
+- **Bisected** (one build and check each, aleforce2): 16f4f6d6 (where it was
+  written), c2e4f6c8 (mynos-m3mx.20), 865167af: windows; 57dd5429, the merge
+  of net-threads: none. That merge with b1783ad6 undone: windows; with only its
+  fileio.c, or only its socket.c, undone: none.
+- **Cause:** the kernel's time_now added the wall clock's offset for
+  CLOCK_REALTIME only; CLOCK_REALTIME_COARSE, _ALARM and TAI fell to "any
+  other id", the time since boot: 1970. Nobody asked for them until libmynos's
+  clock_getres (b1783ad6, for Python's asyncio) said 1 ms for clocks 0 to 7:
+  Wine's NtQuerySystemTime then takes CLOCK_REALTIME_COARSE, Windows' system
+  time is 56 years behind, rpcss stops in its start (Wine's trace ends there,
+  nothing on the console), explorer finds no `\\.\pipe\lrpc\irpcss` and ends.
+- **Fix:** those three ids are the wall clock in time_now (kernel/time.c).
+  clock_getres is right and stays.
+- **Checked:** a new check in tests/posix (each of them within a second of
+  CLOCK_REALTIME, MONOTONIC_COARSE not) fails with next's kernel, passes with
+  the fix; posix's lane a 47 of 47; Wine on an ext2 disk, the prefix in
+  /home/user/.wine: notepad's window again, no error; i386 and AArch64 built.
+- **Lesson:** a call answered for the first time can wake a fault that sat in
+  what it leads programs to next; Wine's window check belongs to the round
+  after changes in libmynos or the kernel's clocks, not only after Wine's.
+
+## 2026-12-30 — Wine from pkgsrc (mynos-m3mx.8)
+
+- **What:** `ports/pkgsrc/pkgs/emulators/wine-mynos`, Wine 11.0 as a pkgsrc
+  package of MyNOS's own; pkgsrc's `emulators/wine` is 9.0, builds its
+  Windows half with the host's compiler and cannot cross-build. The build
+  is `ports/wine`'s in pkgsrc's form (doc/decisions/wine.md, "From
+  pkgsrc"). Its dependencies are pkgsrc's libX11, libXext, libXrender and
+  freetype2, so `pkg install wine` brings them; the X server stays
+  MyNOS's package.
+- **Checked:** `PKGSRC=DIR ports/wine/check-x11.sh` (new): the build's 18
+  archives a repository on an ext2 disk, `pkg install wine` at the console
+  (0), then the session: `wineboot` made `/home/user/.wine`, notepad's
+  window took the keys. The same 928 files as `ports/wine`'s stage.
+- **Two of pkgsrc's ways met in a cross build** (doc/guides/pkgsrc.md's
+  table): the tool `flex` wants flex's library for MyNOS too (it does not
+  cross-build): a `TOOL_DEPENDS` instead; llvm-mingw's tools run `clang`
+  and got pkgsrc's wrapper, MyNOS's gcc: the wrappers named clang removed.
+- **And the check:** Wine's Mono and Gecko off (`WINEDLLOVERRIDES`): their
+  dialog had taken the keys meant for notepad (mynos-m3mx.30's run);
+  notepad was up within 90 s.

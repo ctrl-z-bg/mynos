@@ -31,9 +31,16 @@ let () =
   done;
   let p = !p in
   if Sys.getenv_opt "EUTERPE_HEAP" <> Some "default" then Pool.small_heap ();
-  let read src start k = (Array.init (2 * k) (fun i -> let f = start + i / 2 in
+  (* EUTERPE_MONO=1: the tracks' sources mono (mynos-dchy.73); and
+     EUTERPE_STEREO_CHAINS=1 their chains run in stereo all the same, as before *)
+  let mono = Sys.getenv_opt "EUTERPE_MONO" = Some "1" in
+  if Sys.getenv_opt "EUTERPE_STEREO_CHAINS" = Some "1" then Mix.mono_chains := false;
+  let read src start k =
+    if mono then (Array.init k (fun i -> 0.5 *. sin (float ((start + i) * (src + 3)) *. 0.0011)), 1)
+    else (Array.init (2 * k) (fun i -> let f = start + i / 2 in
       0.5 *. sin (float (f * (src + 3)) *. 0.0011 +. float (i land 1))), 2) in
-  Printf.printf "mixbench: %d tracks (EQ, compressor, one more), 2 FX returns, a bus; %.0f s; %d domains\n%!" tracks secs Pool.size;
+  Printf.printf "mixbench: %d tracks (EQ, compressor, one more)%s, 2 FX returns, a bus; %.0f s; %d domains\n%!" tracks
+    (if not mono then "" else if !Mix.mono_chains then ", mono" else ", mono in stereo chains") secs Pool.size;
   List.iter (fun block ->
       let t0 = Unix.gettimeofday () in
       let sum = ref 0. in

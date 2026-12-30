@@ -254,9 +254,20 @@ A generation is of the native programs. Bytecode may stop starting on an older s
 of the same generation, when it names a primitive that system has not: nettools 1.22,
 which knows the users, on a 2.1 of before them. The version does not tell the two apart
 (2.0.1 and a number of commits, below 2.1). So a system also says its level,
-`Pkgdb.level`, now 2.1.1, raised when bytecode built there no longer starts on the
-level before; the package's `MIN_MYNOS` is that. The `pkg` of a system without it
-compares 2.1.1 with its own 2.1, refuses the package, and keeps the one it has.
+`Pkgdb.level`, raised when bytecode built there no longer starts on the level before,
+or when a native package cannot do without what is new there; the package's `MIN_MYNOS`
+is that. The `pkg` of a system without it compares, say, 2.1.1 with its own 2.1, refuses
+the package, and keeps the one it has. A `MIN_MYNOS` of "2.0.1+N", a number of commits,
+stops no system of generation 2.1: that is later than any 2.0.1 (found when gcc was
+published, 2026-12-29).
+
+- 2.1.1: the users (nettools 1.22).
+- 2.1.2 (2026-12-29): what gcc, make and Perl need: `ppoll`'s and `pselect`'s masks
+  (`make -j`), an empty path an error, packages' commands from any program, `dirfd`
+  (`perl -i`), a library loaded beside other threads.
+
+A pkgsrc package has a `min_mynos` too, where it needs one: `ports/pkgsrc/levels`
+(Perl: 2.1.2). pkg reads it; pkgin does not.
 
 ## The room, said before (mynos-k760, 2026-12-28)
 

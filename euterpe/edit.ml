@@ -39,6 +39,7 @@ type track = {
   instr : instrument option;   (* a MIDI track's: what plays its notes (mynos-dchy.23) *)
   mclips : mclip list;     (* its MIDI clips, by [m_at] *)
   invert : bool;           (* its polarity inverted (before its inserts) *)
+  input : int;             (* what it records (mynos-dchy.75): 1 the card's input 1, 2 its input 2, 3 both (stereo) *)
 }
 
 (* a MIDI clip: on the timeline in frames, as an audio clip; its notes in
@@ -239,7 +240,7 @@ let add_track ?(name = "") p =
   let tid, p = fresh p in
   let name = if name = "" then Printf.sprintf "Track %d" (List.length p.tracks + 1) else name in
   ({ p with tracks = p.tracks @ [ { tid; name; clips = []; volume = 1.; pan = 0.; mute = false; solo = false; fx = [];
-                                    bus = false; sends = []; auto = []; fx_off = false; instr = None; mclips = []; invert = false } ] }, tid)
+                                    bus = false; sends = []; auto = []; fx_off = false; instr = None; mclips = []; invert = false; input = 1 } ] }, tid)
 
 (* ---- MIDI ---- *)
 (* frames of [ticks] (and back) from the start, through the tempo map *)
@@ -341,6 +342,7 @@ let duplicate_track p tid =
 let set_volume p tid v = map_track p tid (fun t -> { t with volume = Float.max 0. v })
 let set_pan p tid v = map_track p tid (fun t -> { t with pan = Float.max (-1.) (Float.min 1. v) })
 let toggle_invert p tid = map_track p tid (fun t -> { t with invert = not t.invert })
+let set_input p tid i = map_track p tid (fun t -> { t with input = (if i = 2 || i = 3 then i else 1) })
 
 (* a track's clips moved by [d] frames (later if above 0): those that would
    begin before 0 cut there *)

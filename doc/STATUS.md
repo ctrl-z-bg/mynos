@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
 ---
 
@@ -6073,8 +6073,40 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   change**. hwinfo writes `/tmp/hwinfo/pci.txt` at every boot; sound/1's `card` (the codecs) and acpi/1's `parts` are new.
 - **2026-12-29** — pkgsrc builds packages inside MyNOX on x86-64 (mynos-7wqy.51): its bootstrap, then Perl 5.44, Python 3.13 and
   Emacs 30.2 without X, which runs, edits, compiles its Lisp and starts programs. `ports/pkgsrc/native-tree.sh`, `mk.conf.native`;
-  the steps in doc/guides/pkgsrc.md, 9. Not published yet. Emacs with X: being built.
+  the steps in doc/guides/pkgsrc.md, 9.
 - **2026-12-29** — displayd: the pointer over a window with the whole screen, and in the second user's
   session, was at a quarter of its place since the zoom in quarters (mynos-69ff.4: one division left in
   whole factors). Corrected; a small window zoomed to the whole screen goes past 4x again (an emulator's
   on a large screen). tests/viewer follows the quarters.
+- **2026-12-29** — a server bound to 127.0.0.1 is reached from this machine only (mynos-v4my: from the network too, before):
+  net/1's `listen_at`, `udp_bind_at`. A library loaded by a thread no longer takes another thread's memory (mynos-94i8: a file
+  mapped with MAP_FIXED left its range free for a moment). And what Perl's own test suite, run in MyNOX, found in libmynos:
+  `dirfd`, `accept` of a client already gone, `ftruncate` on O_APPEND, `listen` on port 0, an orphan's parent (mynos-7wqy.51);
+  and `clock_getres`, without which Python's `asyncio` did not start (mynos-7wqy.54).
+- **2026-12-29** — Python's `shutil.copy2` and `asyncio`'s child processes work, the published python313's too (mynos-7wqy.55, .54):
+  extended attributes answer ENOTSUP, not ENOSYS; `ioctl(FIONBIO)` works on pipes and files. Still missing: `multiprocessing.Pool`
+  (named semaphores).
+- **2026-12-29** — `syscall(2)` with a call about descriptors or files is libmynos's (mynos-7wqy.56): programs on libuv, CMake the
+  first, waited for ever, their closes lost.
+- **2026-12-29** — Emacs 30.2 published, x86-64: `emacs30` (X with Athena, images, XML, SQLite, threads in Lisp) and `emacs30-nox11`,
+  built inside MyNOX by pkgsrc, with fifteen libraries (X's, tiff) that they need. Installed from the public index on a clean MyNOX,
+  `startx`, a window, a file saved; and in the terminal on MyNOS itself. Perl is ready (it asks for the level 2.1.2: `ports/pkgsrc/levels`).
+- **2026-12-30** — On one processor (the i386) a message's receiver runs next, as on several since November: beside four threads
+  that only compute a request takes 2.9 ms, 98 before, a file mapped 7.8, 590 before (mynos-5c35; `tools/bench-turns.sh`).
+- **2026-12-30** — pkgsrc inside MyNOX done again from an empty disk, on main's e47fdfb1: 92 packages, up to Perl and both Emacs,
+  the published ones the same but for the binaries' `.eh_frame_hdr` (mynos-7wqy.51). Two steps were missing in doc/guides/pkgsrc.md, 9:
+  `user password` before `sudo`, and gcc by its whole path for the bootstrap.
+- **2026-12-30** — `py313-mynos` 0.1.0 published for the three processors (Cesare's yes; mynos-packages b871c4f, release pkgsrc-2.1),
+  the archives built from python/ at 54872d87. It asks for no level: tried on 2.1.1 (bc818393) and 2.1.2. From the public index
+  on new FAT disks, the three processors (AArch64 emulated): the guide's first example, every service described, a recording. `pymynos` is not on PyPI, on purpose.
+- **2026-12-30** — Doom, a Prolog and VICE from pkgsrc (mynos-6m7x), x86-64, packaged and tried, not published: `chocolate-doom`
+  3.1.0 with `freedoom` 0.13.0 (a level played: keys, mouse, sound), `vice` 3.10 without the C64's ROMs (screen, keyboard, SID, a .prg,
+  a .d64), `swi-prolog-lite` 8.0.2 (built inside MyNOX: a program from a file, line editing, Ctrl-C, threads). On MyNOS's desktop and in
+  MyNOX, which has now `fullscreen PROGRAM` (a program of MyNOS's display without X) and sound (soundd in its init).
+- **2026-12-30** — A semaphore, a lock or a condition shared between processes works (mynos-7wqy.54): the kernel knows a futex in
+  shared memory by its place there, not by the process alone; `sem_open` in libmynos (`/tmp/.shm-NAME`), `PTHREAD_PROCESS_SHARED`
+  conditions. Python's `multiprocessing` (Pool, Queue, Lock) runs with the python313 already published. A wake nobody waits for costs
+  75 ns, 170 before (`tests/bench/futexes.c`): the table is searched only as far as it is used.
+- **2026-12-30** — MyNOX on the i386 and AArch64 too (mynos-7wqy.50): `tools/build-mynox.sh ARCH`, `ARCH=... tools/run-mynox.sh`,
+  with tcc, make, curl, git and X, as on x86-64. tcc's own linker learnt what gcc's libmynos needs there (`ports/tcc/patches`). Where
+  the image is built, lane c checks it, X too (its 41 checks pass on both; AArch64 emulated). Perl, Emacs and pkgsrc's own build stay x86-64's.

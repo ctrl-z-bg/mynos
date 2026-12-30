@@ -1,0 +1,8 @@
+# The oldest MyNOS a pkgsrc package runs on, "min_mynos" in the index
+# (tools/pkg-build-pkgsrc.sh): a level (pkg/pkgdb.ml, Pkgdb.level;
+# doc/decisions/binary-packages.md), for the packages that need one. pkg
+# refuses the package on an earlier system, and keeps the one it has; pkgin
+# does not know of it.
+# NAME            LEVEL
+# perl -i, threads that load modules, accept of a client already gone
+perl              2.1.2

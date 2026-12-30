@@ -21,4 +21,23 @@ print("try-threads", len(r))
 print("try-sub", subprocess.run([sys.executable, "-c", "print(\"from-a-child\")"], capture_output=True, text=True).stdout.strip())
 d = dbm.ndbm.open("/tmp/try-ndbm", "c"); d[b"k"] = b"v"; d.close()
 print("try-ndbm", dbm.ndbm.open("/tmp/try-ndbm", "r")[b"k"].decode())
+import asyncio, shutil
+open("/tmp/try-a", "w").write("copied"); shutil.copy2("/tmp/try-a", "/tmp/try-b"); print("try-copy2", open("/tmp/try-b").read())
+async def child():
+    p = await asyncio.create_subprocess_exec(sys.executable, "-c", "print(5)", stdout=asyncio.subprocess.PIPE)
+    return (await p.communicate())[0].decode().strip()
+print("try-asyncio", asyncio.run(asyncio.wait_for(child(), 30)))
+# processes that share a semaphore and a pipe's lock (mynos-7wqy.54)
+import multiprocessing
+def square(x): return x * x
+def add(q, lock, total, n):
+    for i in range(n):
+        with lock: total.value += 1
+    q.put(n)
+mp = multiprocessing.get_context("fork")
+with mp.Pool(4) as pool: print("try-pool", sum(pool.map(square, range(200))))
+q, lock, total = mp.Queue(), mp.Lock(), mp.Value("i", 0, lock=False)
+ps = [mp.Process(target=add, args=(q, lock, total, 500)) for i in range(4)]
+[p.start() for p in ps]; got = sum(q.get(timeout=30) for p in ps); [p.join() for p in ps]
+print("try-mp", got, total.value)
 print("try-time %.2f" % (time.time() - t0))

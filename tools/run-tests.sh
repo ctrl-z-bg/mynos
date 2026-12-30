@@ -50,6 +50,10 @@ case ${ARCH:-i386} in
         fi ;;
 esac
 
+# AArch64's archives of modules (run-qemu.sh, 80 MB each) that machines killed
+# with their container left behind: 96 GB in four days on a build machine
+find tmp -maxdepth 1 -type f -name 'modules-??????' -mmin +60 -delete 2>/dev/null || true
+
 ocamlrun=$(tools/ocamlrun-path.sh)
 tomorrow=$(LC_ALL=C date -u -d '+1 day' '+%a %Y-%m-%d')
 # the machine: the PC's devices (PS/2 keyboard, COM1, IDE and ata, the
@@ -359,6 +363,9 @@ sec_pkgin() {
 # /usr/local is as before
 [ -f systems/mynox/ramdisk.dsk ] || return 0
 echo >> "$part"      # (a line of its own, as sec_sdl3)
+if [ "${ARCH:-i386}" != x86_64 ]; then
+    echo "pkgin: skipped: on x86-64 only (ports/pkgsrc/tryboot-pkgin.sh)" >> "$part"; return 0
+fi
 c=tmp/pkgsrc-cache/pkgsrc-2.1
 if ! python3 tests/pkgin/fetch.py "$c" pkgin lua54 less > "$tmp/pkgin-fetch" 2>&1; then
     echo "pkgin: skipped: the release's archives could not be had ($(tail -1 "$tmp/pkgin-fetch"))" >> "$part"; return 0
@@ -869,8 +876,8 @@ fi
 }
 
 sec_mynox() {
-# MyNOX (systems/mynox, mynos-7wqy.2), where it is built (the x86-64's
-# tree, after tools/build-mynox.sh): it boots to BusyBox's ash in
+# MyNOX (systems/mynox, mynos-7wqy.2), where it is built (after
+# tools/build-mynox.sh ARCH): it boots to BusyBox's ash in
 # /home/user, and commands typed at its console run: a pipe, awk, a file
 # on the FAT disk, a script, vi; and the host logs in through SSH
 # (nettools' sshd, a password in /etc/secrets/ssh/passwd; host port 47622),
@@ -893,7 +900,9 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
         gs=$!
     fi
     : > "$tmp/logmx"
-    MEM=512 VIRTIO=1 NET=1 NETDEV=user,id=n0,hostfwd=tcp:127.0.0.1:47622-:22 \
+    # (POINTER: the AArch64's is a tablet, which the monitor's mouse_move does
+    # not move; the others have a PS/2 mouse)
+    POINTER=mouse MEM=512 VIRTIO=1 NET=1 NETDEV=user,id=n0,hostfwd=tcp:127.0.0.1:47622-:22 \
         DISK=tests/fat/run-mynox.img tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         systems/mynox/ramdisk.dsk \
@@ -2354,7 +2363,9 @@ PY
     # seconds; the System window under it has a header where Files has its)
     waitpx 30 'px(500, 59) == 0x2D6CA2 and sum(1 for x in range(52, 212, 4) if px(x, 174) == 0x2D6CA2) > 20'; sleep 1
     mon "screendump $tmp/gui18.ppm"
-    click 100 199; sleep $((2 * slow)); click 324 201; sleep $slow; click 642 125; sleep $slow
+    # (on a PC /tmp has hwinfo's folder too, before the files: hwinfo.c)
+    aw_row=201; [ -n "$pc" ] && aw_row=223
+    click 100 199; sleep $((2 * slow)); click 324 $aw_row; sleep $slow; click 642 125; sleep $slow
     click 100 151; sleep $((2 * slow)); click 762 125; sleep $((2 * slow)); click 310 125; sleep $((2 * slow))
     mon "screendump $tmp/gui19.ppm"
     click 848 161; sleep $slow; click 400 125; sleep $slow

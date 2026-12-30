@@ -47,6 +47,8 @@ for a in "$@"; do
     license=$(sed -n 's/^LICENSE=//p' "$t/+BUILD_INFO" | head -1)
     # (its category, and pkgsrc's: ports/pkgsrc/categories, mynos-uu03)
     cats=$(tools/pkgsrc-category.sh "${full%-*}" "$(sed -n 's/^PKGPATH=//p' "$t/+BUILD_INFO" | head -1)") || exit 1
+    # (the oldest system it runs on, if it needs one: ports/pkgsrc/levels)
+    min=$(awk -v n="$name" '$1 == n { print $2 }' ports/pkgsrc/levels)
     comment=$(head -1 "$t/+COMMENT")
     deps=$(sed -n 's/^@pkgdep //p' "$t/+CONTENTS" | sed 's/[<>=].*//; s/-\[.*//; s/-[0-9][^-]*{.*//; s/^{\([^,}]*\).*/\1/' | sort -u | tr '\n' ' ')
     progs=$(grep '^bin/[^/]*$' "$t/+CONTENTS" | sed 's|^bin/||' | tr '\n' ' ')
@@ -74,9 +76,9 @@ for a in "$@"; do
     mkdir -p "$t/by/$name"
     printf '       "%s": {"url": "%s", "size": %s, %s, "blake2b-256": "%s", "compression": "gzip"}' \
         "$arch" "$(json "$url$file")" "$size" "$room" "$hash" > "$t/by/$name/$arch"
-    printf '    {"name": "%s", "version": "%s", "description": "%s",\n     "license": "%s", "kind": "pkgsrc", "mynos": "", "category": "%s", "pkgsrc_category": "%s",\n     "generation": "%s", "min_mynos": "",\n     "depends": [%s], "programs": [%s],\n     "archives": {\n' \
+    printf '    {"name": "%s", "version": "%s", "description": "%s",\n     "license": "%s", "kind": "pkgsrc", "mynos": "", "category": "%s", "pkgsrc_category": "%s",\n     "generation": "%s", "min_mynos": "%s",\n     "depends": [%s], "programs": [%s],\n     "archives": {\n' \
         "$(json "$name")" "$(json "$version")" "$(json "$comment")" "$(json "$license")" "${cats% *}" "${cats#* }" \
-        "$generation" "$(jlist "$deps")" "$(jlist "$progs")" > "$t/by/$name/.head"
+        "$generation" "$min" "$(jlist "$deps")" "$(jlist "$progs")" > "$t/by/$name/.head"
     rm -f "$t/+CONTENTS" "$t/+COMMENT" "$t/+BUILD_INFO" "$t/+DESC" "$t/+SIZE_PKG"
 done
 entries=

@@ -1,0 +1,5 @@
+Wine runs Windows programs on MyNOS: 64-bit ones, console and windowed
+(through X11, on Xmynos). Wine 11.0, its Windows half built with
+llvm-mingw. Its prefix (~/.wine) wants an ext2 disk: Wine makes symbolic
+links there, which FAT has not. MyNOS's own notes: ports/wine/README.md in
+MyNOS's tree.

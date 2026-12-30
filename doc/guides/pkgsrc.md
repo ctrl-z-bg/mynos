@@ -140,11 +140,18 @@ and in the output of `bmake`. What was met, and what did it:
 | `checking for *printf() support for %lld... cannot run test program` (libnbcompat) | its configure runs what it compiles | its answers in `CONFIGURE_ENV` (`mk.conf.mynos`) |
 | `cannot run C compiled programs` in a package's own sub-configure (pkg_install's libarchive) | the package runs it without `--host` | pass it, in a cross build only (`pkgsrc.patch`, pkg_install's) |
 | `Cannot execute /t/pkg/sbin/...` in MyNOS (pkgin) | a path of the build machine's tools built in | the package's option for MyNOS's: `CONFIGURE_ARGS.MyNOS` (pkgin's `--with-pkg-install`) |
+| `Cross-compiling Fortran with libtool NYI` | a dependency's dependency (libsamplerate's fftw) | the package's option without it, and its line out of the Makefile (chocolate-doom's, `pkgsrc.patch`); then `bmake clean`: the old list of dependencies stays in the work folder |
+| `Package 'libxmp', required by 'SDL2_mixer', not found` | pkgconf asks for what a library uses itself | say its flags in `CONFIGURE_ENV` (`SDLMIXER_CFLAGS`, `SDLMIXER_LIBS`: chocolate-doom's) |
+| `expected identifier before 'false'` | autoconf 2.73 asks for C23 | `CONFIGURE_ENV+= ac_cv_prog_cc_c23=no` |
+| `/usr/local/bin/python3.13: not found`, `/usr/local/bin/bash` while it builds | a script of the build with MyNOS's interpreter | the build machine's in its first line, or in `MAKE_ENV` (chocolate-doom's, vice's) |
+| `/t/pkg/bin/nawk: not found` when MyNOX installs it | the package's scripts name the build machine's tools | `FILES_SUBST` in `mk.conf.mynos` and `mk.conf.native`; build it again |
 | a program of SDL2 wants X11 or ALSA | pkgsrc's `devel/SDL2` | sdl2-compat on MyNOS's SDL3 is taken instead (`BUILDLINK_PKGSRCDIR.SDL2`, `pkgs/devel/sdl2-compat`) |
 | a library's functions missing although it is named (`xcb_*` from libX11, `Xmu*` from libXaw), or configure finding no X | a static library needs others, which a shared one would bring, and the order counts | name them all, as a group: Emacs's `LIBS` and `LIBS_SYSTEM` in `mk.conf.mynos` |
 | `files in ... but not in the PLIST: lib/libfoo.a` | a CMake package with only its shared library listed | `MyNOS.mk` makes `lib/libfoo.so` into `.a`; a switch of its own (libjpeg-turbo's `ENABLE_SHARED`) |
 | `missing required library` at `pkg_add` | a name listed twice in the PLIST | look at the package's `+BUILD_INFO`, `REQUIRES=` |
 | a dependency you do not want (glib2, Python for MyNOS) | an option, or the package's Makefile | turn off the option; or a change in `pkgsrc.patch` for MyNOS alone (emacs30's) |
+| `USE_TOOLS+=gm4:run not supported in cross-compilation` for flex, which the program only runs while it builds | pkgsrc's tool `flex` brings flex's library for MyNOS too | `TOOL_DEPENDS+= flex>=2.5.4a:../../devel/flex` and its path to configure (`FLEX=${TOOLBASE}/bin/flex`); then `bmake clean` (wine-mynos's) |
+| a compiler for another machine (llvm-mingw's) runs `clang` and gets MyNOS's gcc: `unrecognized command-line option '--no-default-config'` | pkgsrc's wrappers, first in `PATH`, have a `clang` | remove them in `pre-configure` (`${WRKDIR}/.cwrapper/bin/clang*`), the other compiler's folder in `PREPEND_PATH` (wine-mynos's) |
 | `cannot find -lmynos` | MyNOS's tree is not at `/mynos`, or not built | section 2 |
 | `Segmentation fault` while it builds | the build runs a program it has just made, MyNOS's | section 7 |
 
@@ -217,13 +224,14 @@ $ tar xf pkgsrc.tar.xz && ports/pkgsrc/native-tree.sh pkgsrc
 ```
 
 Copy `pkgsrc` and `ports/pkgsrc/mk.conf.native` to `/home/user` of the disk.
-In MyNOX, `pkg install gcc`, then as root (`sudo sh`), in `/home/user`:
+In MyNOX, `pkg install gcc`, then as root (`sudo sh`; on a new system `sudo`
+is denied until you have a password: `user password` first), in `/home/user`:
 
 ```
 # mkdir cc; for l in cc:gcc c++:g++ gcc:gcc g++:g++ cpp:cpp; do
 >   ln -s /usr/local/pkg/gcc/bin/${l#*:} cc/${l%:*}; done
 # export PATH=/home/user/cc:/usr/local/pkg/gcc/bin:/usr/local/bin:/usr/local/sbin:$PATH
-# cd pkgsrc/bootstrap && CC=gcc SH=/bin/sh sh ./bootstrap --prefix /usr/local \
+# cd pkgsrc/bootstrap && CC=/home/user/cc/gcc SH=/bin/sh sh ./bootstrap --prefix /usr/local \
 >   --pkgdbdir /usr/local/pkgdb --sysconfbase /etc --varbase /var --workdir /home/user/bw --make-jobs 4
 # cat /home/user/mk.conf.native >> /usr/local/etc/mk.conf
 # cd ../lang/perl5 && bmake package-install
@@ -231,14 +239,22 @@ In MyNOX, `pkg install gcc`, then as root (`sudo sh`), in `/home/user`:
 
 The folder `cc` is there because MyNOX's own `cc` is tcc, and because a
 compiler inside `/usr/local` is, for pkgsrc, one of its packages and not the
-system's: it would build another. The bootstrap takes five minutes on four
-processors; the packages made are in `pkgsrc/packages/All`.
+system's: it would build another. `CC` is a whole path for the same reason:
+the bootstrap puts `/usr/local/bin` first in `PATH`, and a bare `gcc` would be
+the one `pkg` put there. The bootstrap takes five to seven minutes, Perl as
+long; `emacs30` from an empty disk two hours and a half on eight processors,
+nearly all of it for the seventy packages it wants first (Emacs itself six
+minutes). The sources are downloaded from inside MyNOX; the packages made are
+in `pkgsrc/packages/All`.
 
 | What you see | Why, and what to do |
 |---|---|
+| "sudo: denied" | the user has no password yet: `user password` |
+| "Build dependency gcc14 ... NOT found", "Circular dependency detected" | pkgsrc found the compiler in `/usr/local/bin`: `CC=/home/user/cc/gcc`, the whole path |
 | "I/O error", or a write that fails, in `/tmp` | `/tmp` is memory: the work folders belong on the disk (`WRKOBJDIR` in `mk.conf.native`, `--workdir`) |
 | a program just built ends with 127, "Error loading shared library" | MyNOS ignores `LD_LIBRARY_PATH`: link it with `-Wl,--rpath=$ORIGIN` (Python, in `mk.conf.native`), or its library inside it (Perl, in `pkgsrc.patch`) |
 | "unable to guess system type" | a `config.guess` that is not GNU's: name the system, `--build=${MACHINE_GNU_PLATFORM}` (SQLite) |
+| "requires a working dlopen()", or `pth` being built | pkgsrc finds no `/usr/include`: it is there where MyNOX was built with its C compiler (`ports/tcc`, before `tools/build-mynox.sh`) |
 | pkg_add: "was built for a different platform", 2.0 and 2.0.1 | a warning only |
 
 ## How to check

@@ -293,7 +293,44 @@ Named for the muse of music, as MyNOS's programs are for the myths
   a chorus...), each channel choosing which of them it feeds and how much
   (a send knob a return, before or after its fader). Any effect is both:
   an insert in a chain, or a return's. A channel's page (its name
-  clicked) shows its chain as tabs and its send knobs.
+  clicked) shows its chain as tabs and its send knobs. One picker for
+  both (the owner's, 2026-12-29): Add FX return opens the effects'
+  picker, the chosen effect made all wet (its "mix" at 1; a plugin keeps
+  its own), and a track's picker lists its sends first (to each return,
+  to a new one), a send placed where an insert is.
+- **Mono tracks stay mono** (the owner's, 2026-12-30, mynos-dchy.73): a
+  track whose clips are mono runs its chain on one channel until
+  something makes it stereo: an effect treating both channels alike
+  (EQ, dynamics, delay, exciter, imager...) runs its left half alone;
+  Width passes; the others (a reverb, a chorus, a convolution, a
+  ping-pong delay, a plugin) get the signal doubled, the track mono after
+  them while their left and right are the same. Where it turns stereo it
+  stays so for that playing or render, the inserts that ran on one
+  channel given their right half first (no click). The same samples as
+  every chain in stereo (test_fx); a third less work for 16 mono tracks
+  with three effects each (mixbench, EUTERPE_MONO=1). A track's chain
+  window marks each effect's output mono or stereo, and "to mono" where
+  a one-input plugin (or the cabinet, all wet) sums stereo. The delay's
+  ping-pong puts its input on the left alone, its repeats crossing
+  (before, each side took its own input: a mono signal got no
+  ping-pong).
+- **No work for silence** (mynos-dchy.74): a track with nothing to play
+  skips its effects once their tails are over (each effect's: a delay's
+  repeats to -120 dB, a reverb's decay, a convolution's response, the
+  dynamics' release; their sum along the chain), their states kept as
+  they were (a chorus's wave turning on): within 3e-6 of running them
+  all along (test_fx). A track with a plugin always runs (its tail not
+  known). A stereo file whose two channels are the same in every sample
+  (found as its waveform is made, kept beside it) is a mono source: one
+  waveform, a mono track.
+- **A track's input** (the owner's, 2026-12-30, mynos-dchy.75): each
+  armed track records its own take from its own input: In 1, In 2 (mono)
+  or In 1+2 (stereo), chosen by holding its R or with the right button
+  (a menu of the card's inputs); new tracks In 1; kept in the project
+  ("input TID N"). A microphone with one channel: every take from it.
+  Monitoring hears each track's own input. Before, one take (stereo from
+  a card with two inputs) went to every armed track. soundd carries two
+  input channels: an interface with more is a further step.
 - **MIDI tracks and a SoundFont player** (the owner's, 2026-12-26,
   mynos-dchy.23, .24): a track may have an instrument (a SoundFont's
   preset) and MIDI clips: on the timeline in frames as audio clips,

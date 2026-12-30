@@ -614,6 +614,12 @@ int ioctl(int fd, IOCTL_REQ req, ...)
     if (r <= 0) return r;
   }
   if (EVENT(fd)) return __mynos_event_ops->ioctl(fd, req, arg);
+  /* not to wait, a pipe or a file: fcntl's O_NONBLOCK by another name
+     (Python's os.set_blocking: asyncio's child processes, mynos-7wqy.54) */
+  if (req == FIONBIO) {
+    int fl = fcntl(fd, F_GETFL);
+    return fl < 0 ? -1 : fcntl(fd, F_SETFL, *(int *)arg ? fl | O_NONBLOCK : fl & ~O_NONBLOCK);
+  }
   if (fd >= 0 && fd <= 2 && std_of(fd) != fd) {   /* redirected to a file */
     errno = ENOTTY;
     return -1;
@@ -3693,8 +3699,8 @@ int ftruncate(int fd, off_t size)
   int slot = file_slot(std_fd(fd));
   long long end;
   if (slot < 0) { errno = EBADF; return -1; }
-  if (size < 0 || files[slot].ro || files[slot].pipe ||
-      (!files[slot].track && !files[slot].shared)) { errno = EINVAL; return -1; }
+  /* (one opened to append too: its position is the service's) */
+  if (size < 0 || files[slot].ro || files[slot].pipe || files[slot].dev) { errno = EINVAL; return -1; }
   if ((end = file_size(slot)) < 0) return -1;
   if (end == size) return 0;
   if (end > size) {
@@ -3708,6 +3714,15 @@ int ftruncate(int fd, off_t size)
     if (r < 0 && errno == ESTALE) r = cut_by_pager(slot, size);
     pthread_mutex_unlock(FILE_LOCK(slot));
     return r < 0 ? -1 : 0;
+  }
+  if (files[slot].oflags & O_APPEND) {      /* (what is written goes at its end) */
+    static const char zeros[4096];
+    while (end < size) {
+      ssize_t n = write(fd, zeros, size - end > (long long)sizeof zeros ? sizeof zeros : (size_t)(size - end));
+      if (n <= 0) return -1;
+      end += n;
+    }
+    return 0;
   }
   return pwrite(fd, "", 1, size - 1) == 1 ? 0 : -1;
 }
@@ -4312,6 +4327,7 @@ struct __dirstream {
                               entries: the next of the table to look at, + 1 */
   int loaded;              /* the entries came (one List request) */
   int count;
+  int fd;                  /* dirfd's descriptor + 1, once asked for */
   char * names;            /* count names, each with its final 0 */
   char * dirs;             /* count flags: a directory */
   struct dirent entry;
@@ -4482,8 +4498,23 @@ void rewinddir(DIR * d)
   free(d->dirs); d->dirs = NULL;
 }
 
+/* the folder's descriptor (fchdir, fstatat...), opened when first asked for;
+   closedir's to close */
+int dirfd(DIR * d)
+{
+  char whole[CWD_MAX + 1];
+  if (!d->fd) {
+    int fd;
+    snprintf(whole, sizeof whole, "/%s", d->path);
+    if ((fd = open(whole, O_RDONLY | O_DIRECTORY | O_CLOEXEC)) < 0) return -1;
+    d->fd = fd + 1;
+  }
+  return d->fd - 1;
+}
+
 int closedir(DIR * d)
 {
+  if (d->fd) close(d->fd - 1);
   free(d->names);
   free(d->dirs);
   free(d);
@@ -4534,16 +4565,6 @@ __attribute__((constructor)) static void loader_maps(void)
     loader_mapped = 1;
     __mynos_fork_ready();
   }
-}
-
-/* a free entry of pmaps (pmaps_top past it), or -1 */
-static int free_pmap(void)
-{
-  int i;
-  for (i = 0; i < pmaps_top && pmaps[i].at != NULL; i++) ;
-  if (i == PAGER_MAPS) return -1;
-  if (i == pmaps_top) pmaps_top++;
-  return i;
 }
 
 /* whether pagerd has regions of ours */
@@ -4796,21 +4817,45 @@ static int pager_map_of(const void * a)
   return -1;
 }
 
+/* a place for a mapping, taken at once (two threads mapping at the same time
+   had the same one), nowhere until it is written; -1 (ENOMEM): none.
+   pmaps_top goes past it. pmap_leave: not used after all */
+#define NOWHERE ((char *)1)
+static int pmap_take(void)
+{
+  int i;
+  for (i = 0; i < PAGER_MAPS; i++) {
+    char * none = NULL;
+    if (__atomic_compare_exchange_n(&pmaps[i].at, &none, NOWHERE, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+      int top = __atomic_load_n(&pmaps_top, __ATOMIC_RELAXED);
+      pmaps[i].len = 0;
+      while (top <= i && !__atomic_compare_exchange_n(&pmaps_top, &top, i + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) ;
+      return i;
+    }
+  }
+  errno = ENOMEM;
+  return -1;
+}
+static void * pmap_leave(int i) { pmaps[i].at = NULL; return MAP_FAILED; }
+
 /* the mappings all inside [addr, addr + len) go, for pagerd too (a shared
    one's changes written first); of one that is there in part, that part
    only, and pagerd keeps the rest until the program ends. munmap's, and
    MAP_FIXED's, which replaces what was there: Wine gives a DLL's view back
    with an anonymous PROT_NONE mmap over it, and each left pagerd a region
-   and pmaps an entry until the program ended (mynos-m3mx.20) */
-static void pager_unmap_inside(void * addr, size_t len)
+   and pmaps an entry until the program ended (mynos-m3mx.20). (The range
+   itself stays taken: pagerd forgets it, the kernel does not free it) */
+static void pager_unmap_inside(const void * addr, size_t len)
 {
   const char * from = addr, * to = from + PAGES_UP(len);
   int i;
-  for (i = 0; i < pmaps_top; i++)
-    if (pmaps[i].at != NULL && pmaps[i].at >= from && pmaps[i].at + pmaps[i].len <= to) {
+  for (i = 0; i < pmaps_top; i++) {
+    char * at = pmaps[i].at;
+    if (at != NULL && at != NOWHERE && at >= from && at + pmaps[i].len <= to) {
       pager_page_call(1, pmaps[i].page);
       pmaps[i].at = NULL;
     }
+  }
 }
 
 /* MAP_SHARED | MAP_ANONYMOUS: memory a fork leaves to both, pagerd's */
@@ -4821,18 +4866,21 @@ static void * shared_memory(size_t len)
   mynos_msg_t * msg;
   int i;
   long page;
-  if ((i = free_pmap()) < 0) { errno = ENOMEM; return MAP_FAILED; }
+  if ((i = pmap_take()) < 0) return MAP_FAILED;
   wire_writer_init(&w);
   wire_put_cstring(&w, PAGER_PROTOCOL);
   wire_put_int(&w, 6);                               /* shared_memory */
   wire_put_int(&w, (len + 4095) / 4096);
-  if (pager_request(&w, &r, &msg) < 0) return MAP_FAILED;
+  if (pager_request(&w, &r, &msg) < 0) return pmap_leave(i);
   page = wire_get_int(&r);
   mynos_freeMsg(&msg);
-  if (r.error) { errno = EIO; return MAP_FAILED; }
-  pmaps[i].at = (char *)((unsigned long)page << 12);
+  if (r.error) { errno = EIO; return pmap_leave(i); }
+  pmaps[i].serial = 0;
+  pmaps[i].off = 0;
+  pmaps[i].from = pmaps[i].to = NULL;
   pmaps[i].len = len;
   pmaps[i].page = page;
+  __atomic_store_n(&pmaps[i].at, (char *)((unsigned long)page << 12), __ATOMIC_RELEASE);
   __mynos_fork_ready();
   return pmaps[i].at;
 }
@@ -4957,7 +5005,7 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
   if (!files[slot].serial) files[slot].serial = __atomic_add_fetch(&serials, 1, __ATOMIC_RELAXED);
   if ((flags & MAP_FIXED) && !shared && mapped_already(addr, len, files[slot].serial, off))
     return mprotect(addr, len, prot) < 0 ? MAP_FAILED : addr;
-  if ((i = free_pmap()) < 0) { errno = ENOMEM; return MAP_FAILED; }
+  if ((i = pmap_take()) < 0) return MAP_FAILED;
   {
     /* lent, a descriptor for this mapping alone (pagerd's then): what we may
        do with the file, in whatever namespace; pagerd knows the file by the
@@ -4971,11 +5019,14 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
       wire_put_int(&l, files[slot].fd);
       n = fs_simple(files[slot].service, &l, 1);
     }
-    if (n < 0 && files[slot].path == NULL) { errno = EINVAL; return MAP_FAILED; }
+    if (n < 0 && files[slot].path == NULL) { errno = EINVAL; return pmap_leave(i); }
+    /* what is there goes, and the range stays ours, reserved, till pagerd
+       fills it: free for a moment, it was given to another thread's malloc
+       (ten threads loading Perl's IO.so: memory gone under them) */
     if (flags & MAP_FIXED) {
       pager_unmap_inside(addr, len);
       __mynos_mapping_changed(addr, len);
-      if (__munmap(addr, len) < 0) return MAP_FAILED;
+      if (__mmap(addr, len, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) return pmap_leave(i);
     }
     if (n >= 0) lent_start(&w, 9, slot, (int)n);      /* map_lent */
     else pager_start(&w, 8);                          /* map_at */
@@ -4986,21 +5037,25 @@ void * mmap(void * addr, size_t len, int prot, int flags, int fd, off_t off)
   wire_put_int(&w, !shared ? 2 : (prot & PROT_WRITE) ? 1 : 0);
   wire_put_bool(&w, (prot & PROT_EXEC) != 0);
   wire_put_int(&w, fixed ? (long)((uintptr_t)addr >> 12) : 0);
-  if (pager_request(&w, &r, &msg) < 0) return MAP_FAILED;
+  if (pager_request(&w, &r, &msg) < 0) goto failed;
   page = wire_get_int(&r);
   mynos_freeMsg(&msg);
-  if (r.error) { errno = EIO; return MAP_FAILED; }
+  if (r.error) { errno = EIO; goto failed; }
   addr = (void *)((unsigned long)page << 12);
-  memset(&pmaps[i], 0, sizeof pmaps[i]);
+  pmaps[i].from = pmaps[i].to = NULL;
   pmaps[i].len = len;
   pmaps[i].page = page;
   pmaps[i].serial = shared ? 0 : files[slot].serial;
   pmaps[i].off = off;
-  pmaps[i].at = addr;
+  __atomic_store_n(&pmaps[i].at, (char *)addr, __ATOMIC_RELEASE);
   __mynos_fork_ready();
   if (!shared && (prot & PROT_WRITE)) __mynos_mapping_changed(addr, len);
   else if (!shared && __mprotect(addr, len, prot) < 0) { munmap(addr, len); return MAP_FAILED; }
   return addr;
+failed:
+  /* (the range it was to fill, let go) */
+  if (flags & MAP_FIXED) { int e = errno; __munmap(addr, len); errno = e; }
+  return pmap_leave(i);
 }
 
 int munmap(void * addr, size_t len)
