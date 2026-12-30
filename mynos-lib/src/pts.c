@@ -38,6 +38,12 @@ void (*__mynos_pts_local)(const char * name, int more);
 void (*__mynos_pts_child)(const char * name, int pid);
 int (*__mynos_pts_size)(const char * name, const void * winsize);
 char __mynos_tty[16];
+/* this process's controlling terminal, the one it opened as the leader of a
+   session with none (as on Linux) or took with TIOCSCTTY: a console's name,
+   or "" (then /dev/tty is whichever of 0, 1, 2 is a terminal). A fork's
+   child has it too, setsid leaves it (__mynos_session_begins) */
+static char ctty[64];
+static int new_session;
 
 struct slave {
   char name[64];                        /* its service */
@@ -77,6 +83,7 @@ static int s_ioctl(void * of, int req, void * arg)
   switch (req) {
   case TIOCSCTTY:                       /* this process's console from now on */
     strcpy(__mynos_tty, s->name);
+    strcpy(ctty, s->name);
     __mynos_console_is(s->name, &s->tio);
     mynos_consoleForeground(getpid());
     return 0;
@@ -128,6 +135,25 @@ int __mynos_pts_open(const char * path, int flags)
   if ((fd = __mynos_source_fd(&slave_source, s, (flags & O_NONBLOCK) != 0)) < 0) { free(s); return -1; }
   if (__mynos_pts_local) __mynos_pts_local(name, 1);
   fcntl(fd, F_SETFD, flags & O_CLOEXEC ? FD_CLOEXEC : 0);
+  if (!(flags & O_NOCTTY) && !ctty[0] && getsid(0) == getpid() &&
+      (new_session || !(isatty(0) || isatty(1) || isatty(2))))
+    strcpy(ctty, name);
+  return fd;
+}
+
+void __mynos_session_begins(void)
+{
+  ctty[0] = 0;
+  new_session = 1;
+}
+
+/* /dev/tty: a descriptor of the controlling terminal; -2 if there is none
+   that we know, -1 with errno */
+int __mynos_ctty_open(int flags)
+{
+  int fd;
+  if (!ctty[0]) return -2;
+  if ((fd = __mynos_console_fd(ctty, flags)) < 0 && errno == ENOENT) errno = ENXIO;   /* (gone) */
   return fd;
 }
 

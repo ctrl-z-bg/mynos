@@ -7157,3 +7157,23 @@ in 12 minutes; 28 files with failures and two that never ended.
   session's review, twice, by reading. Now it is written where the arguments
   are made. *Lesson:* do not look for a thing by its value when the place
   that made it knows where it is.
+
+## 2026-12-30 — X's session ended at once: /dev/tty's other half (mynos-7wqy.52)
+
+- **Symptom:** in the round on wait-signal MyNOX's `startx`, started with its
+  output to a file, ended as it began, on the three architectures: xterm
+  killed its child and left. `startx` alone, at the console, worked.
+- **Cause:** `/dev/tty` had just learnt to answer ENXIO where 0, 1 and 2 are
+  no terminal, for Perl's tests. xterm's child is such a program for a moment:
+  it begins a session, opens its pseudo-terminal, and opens `/dev/tty` to see
+  that it is now its own, before it puts it on 0, 1 and 2. On Linux it is: a
+  terminal opened by a session's leader that has none becomes its controlling
+  one. Before, `/dev/tty` was descriptor 0 whatever that was, and xterm took
+  `/dev/null` for its terminal without a word.
+- **Fix:** libmynos keeps the name of the controlling terminal (pts.c): that
+  opening (not with `O_NOCTTY`) and `TIOCSCTTY` give it, `setsid` takes it
+  away, a fork's child has it. `/dev/tty` is that one first, then 0, 1 or 2.
+  After an exec it is 0, 1 or 2 again.
+- **Lesson:** an error made right needs the case where there is none made
+  right too. And lane c, the X session's, was not among the lanes run for a
+  change in libmynos's `open`: a change there touches every lane.

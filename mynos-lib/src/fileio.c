@@ -2151,9 +2151,12 @@ int open(const char * path, int flags, ...)
   {
     int fd, n, dev = device(path, &n);
     if (dev == DEV_NUMBER) {
-      /* the terminal: whichever of the three is one, or none (a program
-         with no terminal: Linux's ENXIO) */
+      /* the terminal: the controlling one, if we know it (xterm's child
+         opens its pseudo-terminal, then this, before it has it on 0, 1 and
+         2); else whichever of the three is one, or none (a program with no
+         terminal: Linux's ENXIO) */
       if (!strcmp(path, "/dev/tty")) {
+        if ((fd = __mynos_ctty_open(flags)) != -2) return fd;
         for (n = 0; n < 3 && !isatty(n); n++) ;
         if (n == 3) { errno = ENXIO; return -1; }
       }
