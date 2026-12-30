@@ -270,8 +270,18 @@ zi_draw:
     ; each): composed in RAM, the VRAM never read
     ld a,(SCRMOD)
     cp 2
+    jr z,.scr
+    ld a,15                 ; (the colours a screen statement sets, SPEC
+    ld (FORCLR),a           ; B1: white on black, a black border; not the
+    ld a,1                  ; BIOS's blue, the owner's: mynos-4zav.77.1)
+    ld (BAKCLR),a
+    ld (BDRCLR),a
     ld a,2
-    call nz,rt_screen
+    call rt_screen
+    di
+    call CHGCLR
+    ei
+.scr:
     ld hl,(GRPCOL)
     ld a,24
 .col:                       ; (256 bytes at a time: the interrupts wait less)
