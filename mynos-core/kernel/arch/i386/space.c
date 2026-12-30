@@ -263,6 +263,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   aux.phent = sizeof(Elf32_Phdr);
   aux.phnum = elf_ex.e_phnum;
   aux.entry = elf_ex.e_entry;
+  aux.hwcap = aux.hwcap2 = 0;
   /* the headers in memory: inside the loaded segment that holds them */
   for (i = 0; i < elf_ex.e_phnum; i++)
     if (elf_phdata[i].p_type == PT_LOAD &&

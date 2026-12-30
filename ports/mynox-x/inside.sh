@@ -86,7 +86,9 @@ done
 printf '\n! MyNOX: Alt sends Esc first (Emacs'"'"'s Meta)\n*metaSendsEscape: true\n' >> $root/usr/share/X11/app-defaults/XTerm
 run twm app twm src/twm YACC="bison -y"
 mkdir -p $root/usr/share/X11/twm
-cp $w/twm/src/system.twmrc $root/usr/share/X11/twm/system.twmrc
+# (a new window placed by twm: without the first line it asks where, a grid that
+# follows the pointer until a click, and a program that opens a window waits)
+{ echo RandomPlacement; cat $w/twm/src/system.twmrc; } > $root/usr/share/X11/twm/system.twmrc
 run xclock app xclock xclock --without-xft --without-xkb
 [ ! -f $w/xclock/app-defaults/XClock ] || cp $w/xclock/app-defaults/XClock $root/usr/share/X11/app-defaults/
 

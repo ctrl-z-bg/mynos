@@ -7233,6 +7233,35 @@ in 12 minutes; 28 files with failures and two that never ended.
   refused descriptors the loader uses: FreeType did not load and wineboot
   waited 300 s. Not a comparison.
 
+## 2026-12-30 — SDL inside X, and what it showed (mynos-7wqy.60)
+
+- **soundd ended at 0x0, one start in two.** Seen in a trial that restarted
+  the machine (`system_reset`) while Doom played: soundd died at the next
+  program that played. Six machines, three restarts each: two deaths each,
+  always the second and the fourth start. A trace: the output taken for a
+  Sound Blaster's, `vsnd` 0, with **8** free periods of 4. QEMU's virtio
+  sound does not empty its streams when the machine restarts: the periods of
+  the system before came back in the new one's queue, soundd kept them as
+  free ones, past its array's end, over the variable beside it. Fixed in
+  `virtq_get` (libmynos), for every virtio device: a queue knows what it has
+  offered, and an answer to anything else is left out; such a descriptor put
+  back on the free list would also have been there twice. **Lesson:** what a
+  device writes is input: an index from it is checked before it is used.
+- **netd then ended at every start.** `virtq_t` had grown, and netd's and
+  consoled's objects were not compiled again: their Makefiles did not name
+  `mynos_virtio.h`. **Lesson:** a structure in a header that a program
+  allocates is that program's too; the header is a dependency.
+- **A correction that did nothing, twice.** The hidden pointer, then MIT-SHM,
+  were in the X server just built, and not in the machine: the RAM disk takes
+  `ports/mynox-x`'s copy, made before. `build-mynox.sh` builds the server
+  again now when the library or its recipe is newer, and copies it after.
+  **Lesson:** when a fix changes nothing, first look at whether it is there
+  (the extension's list said "no MIT-SHM" at once).
+- **Slow frames, lost keys.** VICE lost keys typed fast inside X: it reads
+  them once a frame, and frames were slow. A small X program told the frame's
+  43 ms (the socket) from the drawing's 0.7 (a fill). With shared memory,
+  0.65 ms, and no key lost at 30 ms each.
+
 ## 2026-12-30 — X's session ended at once: /dev/tty's other half (mynos-7wqy.52)
 
 - **Symptom:** in the round on wait-signal MyNOX's `startx`, started with its
@@ -7253,6 +7282,24 @@ in 12 minutes; 28 files with failures and two that never ended.
   right too. And lane c, the X session's, was not among the lanes run for a
   change in libmynos's `open`: a change there touches every lane.
 
+## 2026-12-30 — CMake fell before its main, on the i386 only (mynos-8724)
+
+- **Symptom:** CMake, just built inside MyNOX i386 for SWI-Prolog, ended at
+  0x4B4 even with `--version`. The same recipe worked on x86-64.
+- **Diagnosis:** a small program with the same libraries printed where each is
+  put (`dl_iterate_phdr`); the address was then in the libc, in libmynos's
+  `met_link`, at its `__thread` data: a symbolic link, met while the loader
+  opens the libraries.
+- **Cause:** the libc's own thread-local data is made a module by our part of
+  the loader (`loader/musl-ldso-tls.c`) before the libraries are opened, but
+  only if all of it fits musl's first place, 528 pointers: 2 KB on the i386.
+  CMake has 2.5 KB of its own, libstdc++ being inside it. Otherwise nothing was
+  done, and nothing said so. 64 bits have the same limit at 4 KB.
+- **Fix:** memory of its own then. `tests/dyn/bigtls`, 24 KB, a library that
+  is a link.
+- **Lesson:** a case left out on purpose needs a word where it is left out,
+  and something that stops.
+
 ## 2026-12-30 — tmpfs since mynos-wkfo, measured again (mynos-m3mx.28)
 
 - **Not reproduced, nothing changed:** tmpfs from before mynos-wkfo against
@@ -7266,3 +7313,72 @@ in 12 minutes; 28 files with failures and two that never ended.
 - **What the 2026-12-29 spikes were:** the host. This time the old tmpfs
   had the 500 us round (old3, load 4.2); the new one was within 1% in all
   three.
+
+## 2026-12-30 — The processor's features told to programs (mynos-3709)
+
+- **Found:** in an assessment of the Pi 4's and 5's hardware: the initial
+  stack had no AT_HWCAP, so `getauxval` gave 0 and every library that
+  chooses its code at run time took the plainest. A Pi 5's AES, SHA-2, LSE
+  atomics and dot product were never used.
+- **Done:** `arch/aarch64/hwcap.c` reads the ID registers, Linux's bits in
+  AT_HWCAP and AT_HWCAP2; 0 on the x86, where programs have cpuid. SHA-256
+  by instructions in mbedTLS (netd's configuration, jsd's); dav1d built with
+  its dot product and i8mm code, chosen at run time.
+- **Measured on the Pi 500**, the same programs, alone:
+  - AES-128-GCM 91 MB/s, now 490 to 527; SHA-256 227, now 1163;
+  - an atomic addition 7.8 ns, now 5.7; four threads on one word 28.4, the same;
+  - AV1 1080p, one thread: 69.4 pictures a second, now 73.4 (one run each);
+    four threads: 118 to 132 (12 runs), now 125 to 131 and once 167 (8
+    runs); the pictures the same, by their checksum.
+  Not measured: a download or a page. A Pi 4 has neither AES nor LSE.
+- **Lesson:** one run of four threads (155 a second) made the new system
+  look slower by a fifth; twelve runs of the old one showed it was that run.
+  And abi started from ssh is no boot module: its RAM disk check fails and
+  it stops at the pager's, on any kernel.
+
+## 2026-12-30 — A Pi 4's Wi-Fi at 41.7 MHz (mynos-i1lk)
+
+- **Done:** wifid's SDIO bus in high speed on a Pi 4 and 400 too, 41.7 MHz
+  (25 before). The bead meant to set the host's high speed bit, as on a Pi
+  5: a Pi 4's Wi-Fi is on the older controller, which has none (Linux's
+  bcm2835-mmc.c clears it always); only the card's and the clock change.
+- **Measured on the owner's Pi 400**, 20 MB with nc, each checksum right:
+  - from it: 3.14 to 3.37 s and once 9.93 (5 runs); at 25 MHz 3.48 to 4.32
+    (3 runs before), 3.58 to 3.96 and 5.96 and 10.13 (5 runs after);
+  - to it: 10.2 to 11.2 s (4 runs); at 25 MHz 9.6 to 11.9 and 9.8 to 10.4:
+    no gain, its limit is elsewhere (mynos-rcry).
+  Both ways at once for 40 s: the checksums right, no way back taken (wifid
+  logs no single bus error). Its own way back to 25 MHz was
+  seen the same evening, 81 errors made by a probe: started again at 25,
+  on the network.
+- **WL_ON was set all along:** "the firmware did not set WL_ON" was our
+  check: the firmware answers 0 for the line and leaves the tag's response
+  bit clear. Read back, the line goes to 0 and to 1.
+- **tryboot is ignored on that Pi 400:** the firmware takes the flag, and
+  config.txt starts all the same. The trial went by config.txt, with a
+  probation that puts the old one back: tried in QEMU with an SD card, it
+  did not on the board, whose disk is a USB stick, there only later.
+- **Lesson:** a way back is tried with the board's own kind of disk.
+
+## 2026-12-30 — A Pi 400 received at 2 MB/s: its Wi-Fi had no country (mynos-rcry)
+
+- **Measured** from a wired machine, 20 MB with nc: to the Pi 400 about 2.2
+  MB/s, from it 5.7; to the Pi 500, by the same access point, 9 to 11.
+- **Not the board:** no segment sent again, the processors idle, the same to
+  /dev/null. A wifid with counters and switches, its bus at 41.7 MHz: 88% of
+  the time asleep, 10% reading; never asleep, it finds the frames one by one,
+  about 1500 a second: no faster. Nor the bus's clock (the same at 25 MHz),
+  the chip's Bluetooth coexistence, its sleep (mpc) nor its power saving (off).
+- **It was the country.** We gave the chip none: `COUNTRY=IT` in wifi.env and
+  a restart, 9.1 s before, 3.1 to 6.3 after (13 runs, 11 of them within 4.1).
+  The Pi 500's CYW43455 has none either and does not mind. (The CYW43456 was
+  on a 40 MHz channel of an 80 MHz access point; its width after was not read.)
+- **wifid finds it by itself now:** the country that the network to join
+  announces, unless wifi.env has one. On the Pi 400, no COUNTRY=, bus at 41.7
+  MHz: to it 2.3 to 2.6 s (8 to 9 MB/s, 11 runs); from it 2.8 to 3.5 (15
+  runs), and one of 7.9, not explained, not seen again.
+- **An old bug by the way:** a scan result cut short was read past its end;
+  found by a test of broken ones under ASan.
+- **probation went back at once** on that board: its limit was by the time of
+  day, which the network set 16 minutes ahead (no clock on a Pi 4). By the
+  time since boot now.

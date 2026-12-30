@@ -6110,7 +6110,26 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-30** — MyNOX on the i386 and AArch64 too (mynos-7wqy.50): `tools/build-mynox.sh ARCH`, `ARCH=... tools/run-mynox.sh`,
   with tcc, make, curl, git and X, as on x86-64. tcc's own linker learnt what gcc's libmynos needs there (`ports/tcc/patches`). Where
   the image is built, lane c checks it, X too (its 41 checks pass on both; AArch64 emulated). Perl, Emacs and pkgsrc's own build stay x86-64's.
+- **2026-12-30** — Doom, Freedoom, VICE without ROMs, SWI-Prolog and their nine libraries published for the x86-64 (Cesare's yes;
+  mynos-packages 9262bc9, release pkgsrc-2.1; mynos-6m7x): installed from the public index and run on MyNOS and MyNOX.
+- **2026-12-30** — SDL programs inside MyNOX's X session (mynos-7wqy.60): pkgsrc's SDL3 3.4.16nb1 has X11's driver before MyNOS's;
+  Doom, VICE, DOSBox-X and ScummVM are windows of twm's, not built again. With it MIT-SHM in Xmynos and System V's shared memory in
+  libmynos: a frame of 800x600 in 0.65 ms, 43 or more before; Doom 418 frames a second in X, 509 outside. A pointer that a program hides
+  is hidden. A virtio queue leaves out answers to requests it never made: soundd ended after a restart of QEMU's machine that was playing.
+- **2026-12-30** — `vice-roms` (mynos-7wqy.62), in `vice` 3.10nb7: the C64's ROM images, and the other machines', taken from VICE's own
+  sources by who uses them, checked by their hash, put in `~/.local/share/vice`; tried on MyNOS and MyNOX, x86-64. Not published yet, nor
+  is SDL3 3.4.16nb1. DOSBox-X falls when it goes to the full screen (mynos-7wqy.63).
 - **2026-12-30** — Perl's own test suite in MyNOX (mynos-7wqy.52): of 2934 files 30 had problems; corrected in libmynos and netd what was
   ours: `getservbyname` and `getnameinfo` closed a file of the program's, a datagram socket's port and a client's were not told (net/1
   `local`), `chdir` through links, `getcwd` in a removed folder, `/dev/tty` without a terminal. A handler ends `waitpid` and a
   socket's receive and accept with EINTR (mynos-7wqy.58). pkgsrc's bootstrap and Perl build inside MyNOX on the i386 too.
+- **2026-12-30** — Programs on AArch64 know what the processor has (mynos-3709): AT_HWCAP and AT_HWCAP2, Linux's bits. A Pi 5's
+  AES, SHA-2, LSE atomics and dot product are used at last: AES-128-GCM about 510 MB/s, 91 before; SHA-256 1163, 227 before
+  (Pi 500, the code alone). A Pi 4's processor has no AES nor LSE.
+- **2026-12-30** — A dynamic program with much thread-local data of its own (2 KB on the i386, 4 on 64 bits: CMake) starts too when its
+  libraries are symbolic links (mynos-8724): the loader gives it memory before it opens them. `chocolate-doom`, `freedoom` and `vice` build
+  for the i386 and AArch64 as they are (cross, about two minutes each).
+- **2026-12-30** — A Pi 4's and 400's Wi-Fi bus at 41.7 MHz, 25 before (mynos-i1lk): 20 MB from a Pi 400 in about 3.3 s, 3.9 before;
+  to it 10 s, as before: its limit is elsewhere (mynos-rcry).
+- **2026-12-30** — wifid takes the country from the network it joins (802.11d), when `wifi.env` has no `COUNTRY=` (mynos-rcry): 20 MB to
+  a Pi 400 in about 2.4 s, 9 to 12 before, with the bus at 41.7 MHz.

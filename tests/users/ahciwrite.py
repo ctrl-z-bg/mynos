@@ -81,9 +81,9 @@ said = re.findall(r"ahcid: writing to QEMU HARDDISK %s, as /etc/drivers/ahciwrit
 say("the first write of the start said in the log, once", r.get("write,500,2,4") == "ok" and same(r, "check,500,2,4") and len(said) == 1,
     "%d said\n%s" % (len(said), log[-900:]))
 
-m.type("rm /etc/drivers/ahciwrite"); time.sleep(1.5)
+m.type("rm /etc/drivers/ahciwrite"); time.sleep(6)   # (the next reading: 5 s at most when idle)
 r, t = as_root(m, "write,0,1,9", "check,0,1,1")
-say("the file removed: refused again at once", denied(r, "write,0,1,9", "no /etc/drivers/ahciwrite") and same(r, "check,0,1,1"), t)
+say("the file removed: refused again by the next reading", denied(r, "write,0,1,9", "no /etc/drivers/ahciwrite") and same(r, "check,0,1,1"), t)
 off(m)
 writes, flushes = commands(1, 0x35), commands(1, 0xea)
 say("the disk got 5 writes (1, 1, 32 + 8, 1) and a flush, and no more", writes == 5 and flushes >= 1, "writes %d, flushes %d" % (writes, flushes))

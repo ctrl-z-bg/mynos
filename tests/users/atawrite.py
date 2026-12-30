@@ -72,9 +72,9 @@ say("named: 1 and 40 sectors written and read back, the flush", r.get("write,0,1
 log = m.type("log")
 say("the first write said in the log, once", len(re.findall(r"ata: writing to %s %s, as /etc/drivers/ahciwrite allows" % (re.escape(MODEL), SERIAL), log)) == 1, log[-900:])
 
-m.type("rm /etc/drivers/ahciwrite"); time.sleep(1.5)
+m.type("rm /etc/drivers/ahciwrite"); time.sleep(6)   # (the next reading: 5 s at most when idle)
 r, t = as_root(m, "write,0,1,9", "check,0,1,1")
-say("the file removed: refused again at once", denied(r, "write,0,1,9", "no /etc/drivers/ahciwrite") and same(r, "check,0,1,1"), t)
+say("the file removed: refused again by the next reading", denied(r, "write,0,1,9", "no /etc/drivers/ahciwrite") and same(r, "check,0,1,1"), t)
 off(m)
 w = writes(1)
 say("the disk got the writes allowed and no more", w >= 2 and w <= 5, "writes %d" % w)

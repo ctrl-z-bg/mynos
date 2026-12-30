@@ -34,6 +34,12 @@ wants the Wi-Fi.
   (`mmcnr`, 0xFE300000, the one a Pi 3's SD card uses), wired by GPIO
   34-39 (function ALT3, CMD and DAT0-3 pulled up). The SD card is on the
   other controller, EMMC2.
+- **The bus's clock** (mynos-i1lk): 25 MHz until the chip has answered, then
+  high speed, where the card says it can (its CCCR's 0x13): 50 MHz on a Pi
+  5, 41.7 on a Pi 4 (250 MHz / 6: the divisor is even). A Pi 4's `mmcnr` has
+  no high speed bit in the host's control register, as Linux's
+  bcm2835-mmc.c says: only the card's and the clock are set. Back to 25 MHz
+  as on a Pi 5 (mynos-lm9z.14). A Zero 2 W stays at 25: not tried.
 - **The power**: `WL_ON`, line 1 of the GPIO expander that the board's
   firmware drives: the mailbox's tag `SET_GPIO_STATE` (0x00038041) for
   GPIO 129. Hence the native call 105, `mynos_piFirmware`.
@@ -61,6 +67,12 @@ wants the Wi-Fi.
   radio's rules by country) from RPi-Distro's `firmware-nonfree` at a
   fixed commit, checks their sums and puts them in the card's `/wifi`
   (`/disk/wifi`). The Pi 4's CYW43455 files: later.
+- **The country** (mynos-rcry): `COUNTRY=` in `wifi.env`, if it is there;
+  else the one the network to join announces (802.11d's element, in the
+  scan), given to the chip before joining. Only that network's: a
+  neighbour's may be wrong. With none, a Pi 400 received at 2.3 MB/s; with
+  IT, at about 6, and 8 to 9 with the bus at 41.7 MHz. It is not written to
+  `wifi.env`.
 - **WPA2 on the host** (`wpa.c`). First chosen in the firmware (its own
   supplicant, the passphrase given as a PMK: no EAPOL in MyNOS), but the
   Pi 400's firmware answers `sup_wpa` with -23, unsupported: it

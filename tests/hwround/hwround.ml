@@ -1198,7 +1198,11 @@ let disk_install () =
                  (* (the stick's Wi-Fi settings on the disk only with
                     /etc/drivers/roundwifi: the owner's word, the
                     passphrase then on that machine's disk) *)
-                 @ (if exists "/etc/drivers/roundwifi" then List.filter exists [ "/etc/secrets/wifi.env" ] else []) in
+                 (* (named without looking: secretsd shows wifi.env to
+                    no round, the imager takes it from the disk's copy,
+                    and says if it is not there: the TravelMate's
+                    install, 12-30, went without it) *)
+                 @ (if exists "/etc/drivers/roundwifi" then [ "/etc/secrets/wifi.env" ] else []) in
       (* (the first user named, as on the round's stick: nothing asked at
          the disk's first start) *)
       let first = "/tmp/round-firstuser" in
