@@ -356,7 +356,10 @@ serial=$(od -An -N4 -tx4 /dev/urandom | tr -d ' ')
 tools/in-container.sh dev-x86_64 sh -euc "
   # UEFI's GRUB: its modules in it (the others in boot/grub/x86_64-efi,
   # loaded by name), the prefix without a device: the partition it came from
-  grub-mkimage -O x86_64-efi -o $w/BOOTX64.EFI -c $w/embedded.cfg -p /boot/grub \
+  # (--disable-shim-lock: with Secure Boot on and the loader enrolled as
+  # trusted, GRUB 2.12 asked for shim to check the kernel: 'shim_lock
+  # protocol not found'; there is no shim, mynos-emck)
+  grub-mkimage -O x86_64-efi -o $w/BOOTX64.EFI -c $w/embedded.cfg -p /boot/grub --disable-shim-lock \
     part_msdos part_gpt fat multiboot2 normal search search_fs_file search_fs_uuid configfile \
     efi_gop efi_uga all_video test cpuid probe echo sleep
   # a BIOS's GRUB: its core (the modules it needs in it, the same

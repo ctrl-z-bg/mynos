@@ -335,6 +335,12 @@ let run ~say job =
   if install && m.kind <> "pc" then
     bad "%s is %s: MyNOS is installed on a PC's own disk only (UEFI), not for %s" t.name (Disks.kind_name t.name)
       m.description;
+  (* (ata: a SATA controller in IDE mode, or an old IDE disk; its driver
+     writes it only when ahciwrite names its serial, which its description
+     does not say yet: the MyNOS installed could not write its own disk,
+     mynos-gqdz) *)
+  if install && String.starts_with ~prefix:"ata" t.name then
+    bad "%s: a disk seen in IDE mode: MyNOS is not installed on one yet (in the firmware's setup, the SATA controller in AHCI mode shows it as ahci0)" t.name;
   let target_serial =
     if install && String.starts_with ~prefix:"ahci" t.name then
       (match Disks.serial t.name with
