@@ -7376,7 +7376,9 @@ in 12 minutes; 28 files with failures and two that never ended.
 - **wifid finds it by itself now:** the country that the network to join
   announces, unless wifi.env has one. On the Pi 400, no COUNTRY=, bus at 41.7
   MHz: to it 2.3 to 2.6 s (8 to 9 MB/s, 11 runs); from it 2.8 to 3.5 (15
-  runs), and one of 7.9, not explained, not seen again.
+  runs), and one of 7.9, not
+  explained; the first one after receiving, and so again (6.9) on the regular
+  system of the same evening.
 - **An old bug by the way:** a scan result cut short was read past its end;
   found by a test of broken ones under ASan.
 - **probation went back at once** on that board: its limit was by the time of
