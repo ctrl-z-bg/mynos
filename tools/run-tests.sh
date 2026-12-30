@@ -872,8 +872,8 @@ fi
 }
 
 sec_mynox() {
-# MyNOX (systems/mynox, mynos-7wqy.2), where it is built (the x86-64's
-# tree, after tools/build-mynox.sh): it boots to BusyBox's ash in
+# MyNOX (systems/mynox, mynos-7wqy.2), where it is built (after
+# tools/build-mynox.sh ARCH): it boots to BusyBox's ash in
 # /home/user, and commands typed at its console run: a pipe, awk, a file
 # on the FAT disk, a script, vi; and the host logs in through SSH
 # (nettools' sshd, a password in /etc/secrets/ssh/passwd; host port 47622),
@@ -896,7 +896,9 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
         gs=$!
     fi
     : > "$tmp/logmx"
-    MEM=512 VIRTIO=1 NET=1 NETDEV=user,id=n0,hostfwd=tcp:127.0.0.1:47622-:22 \
+    # (POINTER: the AArch64's is a tablet, which the monitor's mouse_move does
+    # not move; the others have a PS/2 mouse)
+    POINTER=mouse MEM=512 VIRTIO=1 NET=1 NETDEV=user,id=n0,hostfwd=tcp:127.0.0.1:47622-:22 \
         DISK=tests/fat/run-mynox.img tools/run-qemu.sh "$ocamlrun" \
         services/registry/registry services/fs/memrofs/memrofsd \
         systems/mynox/ramdisk.dsk \

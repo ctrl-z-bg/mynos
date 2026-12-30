@@ -9,7 +9,7 @@
 # as /share/cacert.pem (netd's too): curl verifies a server by them
 # unless told another file (GIT_SSL_CAINFO, curl --cacert).
 #
-# Usage: ports/curl/build.sh [ARCH]     (x86_64, the default; i386)
+# Usage: ports/curl/build.sh [ARCH]     (x86_64, the default; i386; aarch64)
 # Output: build/curl-ARCH/prefix (lib/libcurl.a, libmbed*.a, include/: for
 # ports/git) and build/curl-ARCH/root/usr/bin/curl
 set -eu
@@ -18,7 +18,8 @@ arch=${1:-x86_64}
 case $arch in
     x86_64) tree=build/x86_64/tree; image=dev-x86_64; host=x86_64-linux-musl ;;
     i386)   tree=.;                 image=dev;        host=i386-linux-musl ;;
-    *) echo "build.sh: x86_64 or i386, not $arch" >&2; exit 2 ;;
+    aarch64) tree=build/aarch64/tree; image=dev-aarch64; host=aarch64-linux-musl ;;
+    *) echo "build.sh: x86_64, i386 or aarch64, not $arch" >&2; exit 2 ;;
 esac
 [ -f $tree/mynos-lib/lib/libmynos.a ] ||
     { echo "build.sh: build MyNOS (at least libmynos) for $arch first" >&2; exit 1; }
@@ -42,7 +43,7 @@ tools/in-container.sh $image sh -euc "
   for f in \$M/library/*.c; do
     \$TARGET_CC -O2 -w \$TARGET_CPPFLAGS -I\$M/include -I\$M/library -c \$f -o \$(basename \$f .c).o
   done
-  ar rcs \$W/prefix/lib/libmbedcrypto.a *.o
+  \$TARGET_AR rcs \$W/prefix/lib/libmbedcrypto.a *.o
   cp \$W/prefix/lib/libmbedcrypto.a \$W/prefix/lib/libmbedx509.a
   cp \$W/prefix/lib/libmbedcrypto.a \$W/prefix/lib/libmbedtls.a
   cp -r \$M/include/mbedtls \$M/include/psa \$W/prefix/include/
@@ -57,7 +58,7 @@ tools/in-container.sh $image sh -euc "
     --disable-dict --disable-telnet --disable-tftp --disable-pop3 --disable-imap \
     --disable-smtp --disable-gopher --disable-mqtt --disable-smb --disable-docs \
     --disable-manual \
-    CC=\"\$TARGET_CC\" CPPFLAGS=\"\$TARGET_CPPFLAGS\" LDFLAGS=\"\$TARGET_LDFLAGS\" LIBS=\"\$TARGET_LIBS\" > ../configure.log 2>&1
+    AR=\$TARGET_AR RANLIB=\$TARGET_RANLIB CC=\"\$TARGET_CC\" CPPFLAGS=\"\$TARGET_CPPFLAGS\" LDFLAGS=\"\$TARGET_LDFLAGS\" LIBS=\"\$TARGET_LIBS\" > ../configure.log 2>&1
   # (libtool drops -static from a program's link: -all-static is its own)
   make -j6 LDFLAGS=\"\$TARGET_LDFLAGS -L\$W/prefix/lib -all-static\" > ../make.log 2>&1
   cp lib/.libs/libcurl.a \$W/prefix/lib/

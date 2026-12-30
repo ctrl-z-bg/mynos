@@ -7026,3 +7026,24 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
 - **Lesson:** a recipe is what a new disk can follow, not what was typed on
   the day: the workarounds of the first time are in one's scripts, and only
   doing it again finds them.
+
+## 2026-12-30 — MyNOX on the i386 and AArch64 (mynos-7wqy.50)
+
+- **A RAM disk of 617 MB.** The i386's image stopped at "RAM disk too large,
+  not mapped"; x86-64's is 47 MB. `createDisk` gives the names of one file one
+  copy of its contents, by `stat`'s inode. Built for the i386 with 32-bit
+  offsets, `stat` refuses a file whose inode's number is larger (EOVERFLOW),
+  and the function took a refusal for "another file": BusyBox some 400 times.
+  With `_FILE_OFFSET_BITS=64`, 35 MB. **Lesson:** it depends on the disk one
+  builds on: a new checkout on a large file system, not the PC's.
+- **tcc could not link with libmynos.** gcc compiles a thread's variable
+  through the GOT (initial exec), and tcc's linker has not those relocations
+  for the i386 (R_386_TLS_IE, GOTIE) nor AArch64 (TLSIE_ADR_GOTTPREL_PAGE21,
+  LD64_GOTTPREL_LO12_NC; TLSLE_ADD_TPREL_LO12_NC missed too): "Unknown
+  relocation type for got". In a static program the offset is known: the load
+  is made the load of a constant, as GNU ld does (`ports/tcc/patches`). And
+  gcc's own functions (AArch64's atomic operations out of line, the i386's
+  64-bit divisions) come from its libgcc.a, now in tcc's libc.a there.
+- **Another machine's `ar` makes an archive without an index**, and the link
+  fails far from there: `ports/target.sh` says TARGET_AR, TARGET_RANLIB and
+  TARGET_LD.

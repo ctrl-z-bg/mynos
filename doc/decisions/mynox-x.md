@@ -63,7 +63,8 @@ ends, the text console comes back.
   keeps vmmouse, the absolute pointer of a person's QEMU window: for
   Cesare to try.
 - **Not there:** FreeType and fontconfig (xterm without Xft), xinit's
-  own programs, xrandr, a display manager; only the x86-64 is built.
+  own programs, xrandr, a display manager. (Built and started on the i386
+  and AArch64 too since 2026-12-30: mynos-7wqy.50.)
 
 ## Licences
 

@@ -7,7 +7,7 @@
 # it and checks its hash): ports/busybox/build.sh ARCH first, then
 #   make -C systems/mynox BUSYBOX=$PWD/build/busybox-ARCH
 # from the tree that built the kernel (build/x86_64/tree for x86-64).
-# tools/build-mynox.sh does both. Only x86-64 for now.
+# tools/build-mynox.sh does both.
 #
 # Every BusyBox command is a name of /bin/busybox on the RAM disk
 # (busybox.links, less init and linuxrc: the boot is init.byte's): the
