@@ -38,6 +38,7 @@
 #ifdef __aarch64__
 
 #include "v3d_cl.h"
+#include "render.h"
 
 #define say(...) mynos_log("gpud: V3D: " __VA_ARGS__)
 
@@ -67,6 +68,9 @@ static char state_text[400] = "off (/etc/drivers/gpuv3d)";
 #define HUB_INT_STS    0x0050
 #define HUB_INT_CLR    0x0058
 #define HUB_INT_MSK_SET 0x0060
+#define HUB_UIFCFG     0x0004
+#define HUB_INT_TFUC   2u                    /* a texture's layout done */
+#define HUB_INT_FAULTS 0x38u                 /* the MMU's */
 #define MMUC_CONTROL   0x1000
 #define MMU_CTL        0x1200
 #define MMU_PT_PA_BASE 0x1204
@@ -87,6 +91,10 @@ static char state_text[400] = "off (/etc/drivers/gpuv3d)";
 #define INT_FRDONE     1u                    /* a render list done */
 #define INT_FLDONE     2u                    /* a binning list done */
 #define INT_OUTOMEM    4u
+#define CTL_IDENT2     0x0008
+#define CLE_CT0RA      0x0118
+#define CLE_CT1RA      0x011C
+#define PTB_BPOA       0x0308
 #define CLE_CT0CS      0x0100
 #define CLE_CT1CS      0x0104
 #define CLE_CT0CA      0x0110
@@ -170,6 +178,7 @@ static int bridge(unsigned int reg, int on)
   return wait_for(&ASB(reg), 2, on ? 0 : 2, 100);
 }
 
+static void off(void);
 static int reset_off(void)
 {
   if (!pi5 && (PM(grafx()) & PM_V3DRSTN)) { bridge(0x08, 0); bridge(0x0C, 0); }
@@ -192,7 +201,7 @@ static void sms_reset(void)
     do s = SMS(SMS_REE_CS) & 15; while ((s == 10 || s == 11) && now_us() < t); }   /* (isolating; resetting) */
 }
 
-static int power_up(void)
+static int power_up(int quiet)
 {
   unsigned int v = 0, max = 0;
   if (!found) {
@@ -206,7 +215,7 @@ static int power_up(void)
   if (property(TAG_SET_STATE, CLOCK_V3D, 1, 0, &v) < 0 || !(v & 1)) { say("rung 1: its clock not on (%x)\n", v); return -1; }
   clocked = 1;
   property(TAG_SET_RATE, CLOCK_V3D, max, 0, &v);
-  say("rung 1: found: power %08x, clock %s at %u MHz; now %u MHz\n", grafx_was, clock_was & 1 ? "on" : "off",
+  if (!quiet) say("rung 1: found: power %08x, clock %s at %u MHz; now %u MHz\n", grafx_was, clock_was & 1 ? "on" : "off",
       rate_was / 1000000, v / 1000000);
   if (!pi5 && ASB(0x20) != 0x62726467) { say("rung 1: no bus bridge (%08x)\n", ASB(0x20)); return -1; }
   if (reset_off() < 0) { say("rung 1: the bus bridge does not open\n"); return -1; }
@@ -225,6 +234,7 @@ struct mem { volatile unsigned char * cpu; unsigned long phys, bytes; unsigned i
 #define PTE_WRITE (1u << 29)
 #define PTE_VALID (1u << 28)
 static struct mem table, scratch, lists, bins, picture;
+static unsigned long table_now;             /* the page table in use: its physical address */
 static unsigned int next_page = 256;         /* (from 1 MB: 0 means none to it) */
 
 static int mmu_flush(void)
@@ -269,7 +279,7 @@ static int core_up(void)
   HUB(HUB_INT_MSK_SET) = ~0u; HUB(HUB_INT_CLR) = ~0u;     /* (polled: no interrupts) */
   CORE(CTL_INT_MSK_SET) = ~0u; CORE(CTL_INT_CLR) = ~0u;
   CORE(CTL_L2TFLSTA) = 0; CORE(CTL_L2TFLEND) = ~0u;
-  HUB(MMU_PT_PA_BASE) = (unsigned int)(table.phys >> 12);
+  HUB(MMU_PT_PA_BASE) = (unsigned int)(table_now >> 12);
   /* (on; an entry not valid, a write to a read-only page, an address past
      the end: stopped, and said) */
   HUB(MMU_CTL) = 1 | 1u << 16 | 1u << 19 | 1u << 18 | 1u << 11 | 1u << 10 | 1u << 26 | 1u << 25;
@@ -303,7 +313,7 @@ static int wait_done(unsigned int bit, long long t0, int * us)
   faulted = 0;
   for (;;) {
     unsigned int s = CORE(CTL_INT_STS), h = HUB(HUB_INT_STS);
-    if (h & 0x38) { faulted = 1; return -1; }
+    if (h & HUB_INT_FAULTS) { faulted = 1; return -1; }
     if (s & bit) { *us = (int)(now_us() - t0); return 0; }
     if (s & INT_OUTOMEM) return -1;
     if (now_us() > end) return -1;
@@ -379,7 +389,7 @@ static int ladder(void)
 {
   unsigned int i1, i2, i3, c0, c1;
   int us, k, best = 1 << 30;
-  if (power_up() < 0) return 1;
+  if (power_up(0) < 0) return 1;
   watchdog(1);
   i1 = HUB(HUB_IDENT1); i2 = HUB(HUB_IDENT2); i3 = HUB(HUB_IDENT3);
   c0 = CORE(CTL_IDENT0); c1 = CORE(CTL_IDENT1);
@@ -389,6 +399,7 @@ static int ladder(void)
   if (ver != (pi5 ? 71 : 42) || (c0 & 0xFFFFFF) != 0x443356) { say("rung 2: not the V3D expected\n"); return 2; }
   if (ram(&table, 4 << 20) < 0 || ram(&scratch, 4096) < 0 || ram(&lists, 16384) < 0 || ram(&bins, 512 << 10) < 0 ||
       ram(&picture, 9 << 20) < 0) { say("rung 3: no memory\n"); return 3; }
+  table_now = table.phys;
   if (map(&lists) < 0 || map(&bins) < 0 || map(&picture) < 0 || core_up() < 0) { failure("rung 3: the MMU"); return 3; }
   say("rung 3: its MMU on: 4 GB of its own addresses\n");
   watchdog(1);
@@ -415,10 +426,174 @@ static int ladder(void)
     say("rung 8: a write outside its memory caught: MMU %08x at %08x\n", HUB(MMU_CTL), HUB(MMU_VIO_ADDR));
     if (again() < 0 || fill("rung 8: reset, then a tile", 4096, 256, 64, 64, 0xFFCC6633, 0, 1) < 0) return 8;
   }
-  snprintf(state_text, sizeof state_text, "V3D %d.%d: its tests passed, 1920 x 1080 filled in %d us; off again (nothing uses it yet)",
+  snprintf(state_text, sizeof state_text, "V3D %d.%d: its tests passed, 1920 x 1080 filled in %d us",
            ver / 10, ver % 10, best);
   return 0;
 }
+
+/* ---- its registers mapped ---- */
+
+static int registers(void)
+{
+  if (!hub) {
+    pm = mynos_mapPhysical(pi5 ? 0x107D200000UL : 0xFE100000UL, 1);
+    if (pi5) {
+      hub = mynos_mapPhysical(0x1002000000UL, 4);
+      core = mynos_mapPhysical(0x1002008000UL, 6);
+      sms = mynos_mapPhysical(0x1002030000UL, 1);
+      if (sms) sms += 0x800 / 4;
+    } else {
+      hub = mynos_mapPhysical(0xFEC00000UL, 4);
+      core = mynos_mapPhysical(0xFEC04000UL, 4);
+      asb = mynos_mapPhysical(0xFEC11000UL, 1);
+    }
+    if (!pm || !hub || !core || !(pi5 ? sms : asb)) { say("its registers not mapped\n"); hub = NULL; return -1; }
+  }
+  return 0;
+}
+
+/* ---- render/1's backend: programs' jobs ---- */
+
+enum { ENGINE_CL, ENGINE_TFU, ENGINE_CSD };
+/* a job's words. CL: the binning list's start and end (none: equal), the
+   render list's, the tiles' memory, its size, the tiles' state, flags
+   (1: what shaders wrote reaches memory). TFU: IIA IIS ICA IUA IOA IOC
+   IOS COEF0-3 ICFG. CSD: its seven words. Every address in them goes
+   through the session's table. */
+
+static int r_up(void)
+{
+  int r;
+  if (registers() < 0) return -1;
+  watchdog(1);
+  if ((r = power_up(1)) == 0) {
+    HUB(HUB_INT_MSK_SET) = ~0u; HUB(HUB_INT_CLR) = ~0u;
+    CORE(CTL_INT_MSK_SET) = ~0u; CORE(CTL_INT_CLR) = ~0u;
+    barrier();
+  }
+  watchdog(0);
+  table_now = 0;
+  if (r < 0) off();
+  return r;
+}
+
+static int r_identity(unsigned int * out, int max)
+{
+  if (max < 7) return 0;
+  out[0] = HUB(HUB_UIFCFG); out[1] = HUB(HUB_IDENT1); out[2] = HUB(HUB_IDENT2); out[3] = HUB(HUB_IDENT3);
+  out[4] = CORE(CTL_IDENT0); out[5] = CORE(CTL_IDENT1); out[6] = CORE(CTL_IDENT2);
+  return 7;
+}
+
+static void r_map(volatile void * t, unsigned long long gpu, unsigned long phys, unsigned int n)
+{
+  volatile unsigned int * p = (volatile unsigned int *)t + (gpu >> 12);
+  unsigned int i;
+  for (i = 0; i < n; i++) p[i] = phys ? PTE_WRITE | PTE_VALID | (unsigned int)((phys >> 12) + i) : 0;
+  barrier();
+}
+
+/* what the shaders wrote, out of the caches: 0, or -1 */
+static int cleaned(void)
+{
+  CORE(CTL_L2TCACTL) = 1u << 8;
+  barrier();
+  if (wait_for(&CORE(CTL_L2TCACTL), 1u << 8, 0, 100000) < 0) return -1;
+  CORE(CTL_L2TCACTL) = 1 | 2u << 1;
+  barrier();
+  return wait_for(&CORE(CTL_L2TCACTL), 1, 0, 100000);
+}
+
+/* an interrupt's bit: 0; -1: a fault, or a second without progress (ten in
+   all). Spinning first (a job is short), then asleep between looks */
+static int r_wait(volatile unsigned int * sts, unsigned int bit, volatile unsigned int * at, volatile unsigned int * ret,
+                  unsigned int (*more)(void *, int, unsigned int *), void * session, int * k)
+{
+  long long t0 = now_us(), look = t0;
+  unsigned int a = at ? *at : 0, b = ret ? *ret : 0;
+  for (;;) {
+    long long t = now_us();
+    if (HUB(HUB_INT_STS) & HUB_INT_FAULTS) return -1;
+    if (*sts & bit) return 0;
+    if (more && (CORE(CTL_INT_STS) & INT_OUTOMEM)) {
+      unsigned int bytes = 0, gpu = more(session, (*k)++, &bytes);
+      if (!gpu || mmu_flush() < 0) return -1;
+      CORE(CTL_INT_CLR) = INT_OUTOMEM;
+      CORE(PTB_BPOA) = gpu; barrier();
+      CORE(PTB_BPOS) = bytes; barrier();
+    }
+    if (t - look > 1000000) {
+      if (t - t0 > 10000000 || !at || (*at == a && *ret == b)) return -1;
+      a = *at; b = *ret; look = t;
+    }
+    if (t - t0 > 1000) mynos_sleep(1000);
+  }
+}
+
+static int r_job(int engine, const unsigned int * w, int n, unsigned int (*more)(void *, int, unsigned int *), void * session)
+{
+  int k = 0, i;
+  CORE(CTL_INT_CLR) = ~0u; HUB(HUB_INT_CLR) = ~0u;
+  caches_dropped();
+  if (engine == ENGINE_CL && n == 8) {
+    if (w[0] != w[1]) {
+      CORE(PTB_BPOS) = 0;
+      CORE(CLE_CT0QMA) = w[4]; CORE(CLE_CT0QMS) = w[5];
+      CORE(CLE_CT0QTS) = w[6] | 2;
+      CORE(CLE_CT0QBA) = w[0]; barrier();
+      CORE(CLE_CT0QEA) = w[1]; barrier();
+      if (r_wait(&CORE(CTL_INT_STS), INT_FLDONE, &CORE(CLE_CT0CA), &CORE(CLE_CT0RA), more, session, &k) < 0) return -1;
+      caches_dropped();
+    }
+    CORE(CLE_CT1QBA) = w[2]; barrier();
+    CORE(CLE_CT1QEA) = w[3]; barrier();
+    if (r_wait(&CORE(CTL_INT_STS), INT_FRDONE, &CORE(CLE_CT1CA), &CORE(CLE_CT1RA), NULL, NULL, NULL) < 0) return -1;
+    return w[7] & 1 ? cleaned() : 0;
+  }
+  if (engine == ENGINE_TFU && n == 12) {
+    static const unsigned short at71[] = { 0x70C, 0x714, 0x710, 0x718, 0x720, 0x71C, 0x724, 0x728, 0x72C, 0x730, 0x734, 0x708 };
+    static const unsigned short at42[] = { 0x40C, 0x414, 0x410, 0x418, 0x41C, 0, 0x420, 0x424, 0x428, 0x42C, 0x430, 0x408 };
+    for (i = 0; i < 12; i++) {
+      unsigned int o = pi5 ? at71[i] : at42[i];
+      if (i == 11) barrier();
+      if (o) HUB(o) = w[i] | (i == 11);           /* (ICFG last: it starts; its bit 0: say when done) */
+    }
+    barrier();
+    return r_wait(&HUB(HUB_INT_STS), HUB_INT_TFUC, NULL, NULL, NULL, NULL, NULL);
+  }
+  if (engine == ENGINE_CSD && n == 7) {
+    unsigned int q = pi5 ? 0x930 : 0x904, now = pi5 ? 0x968 : 0x930;
+    for (i = 1; i < 7; i++) CORE(q + 4 * i) = w[i];
+    if (pi5) CORE(0x94C) = 0;
+    barrier();
+    CORE(q) = w[0]; barrier();
+    if (r_wait(&CORE(CTL_INT_STS), pi5 ? 1u << 6 : 1u << 7, &CORE(now), &CORE(now), NULL, NULL, NULL) < 0) return -1;
+    return cleaned();
+  }
+  return -1;
+}
+
+static int r_run(unsigned long table, int dirty, int engine, const unsigned int * w, int n,
+                 unsigned int (*more)(void *, int, unsigned int *), void * session)
+{
+  static int said;
+  int r;
+  if (!scratch.cpu && ram(&scratch, 4096) < 0) return -1;
+  if (table != table_now) {
+    if (table_now && cleaned() < 0) say("its caches do not empty\n");   /* (another program's, by its own table) */
+    table_now = table;
+    r = core_up();
+  } else r = dirty ? mmu_flush() : 0;
+  if (r == 0) r = r_job(engine, w, n, more, session);
+  if (r == 0) return 0;
+  if (said++ < 20) failure(engine == ENGINE_CL ? "a drawing" : engine == ENGINE_TFU ? "a texture's layout" : "a computation");
+  if (again() < 0) say("it does not come back from its reset\n");
+  return -1;
+}
+
+static const struct render_backend backend = {
+  "v3d", 3, 4 << 20, 1ull << 32, r_up, off, r_identity, r_map, r_run
+};
 
 /* ---- for gpud.c ---- */
 
@@ -441,29 +616,19 @@ void v3_up(void)
     say("a Pi %d's: %s\n", pi5 ? 5 : 4, state_text);
     return;
   }
-  if (!hub) {
-    pm = mynos_mapPhysical(pi5 ? 0x107D200000UL : 0xFE100000UL, 1);
-    if (pi5) {
-      hub = mynos_mapPhysical(0x1002000000UL, 4);
-      core = mynos_mapPhysical(0x1002008000UL, 6);
-      sms = mynos_mapPhysical(0x1002030000UL, 1);
-      if (sms) sms += 0x800 / 4;
-    } else {
-      hub = mynos_mapPhysical(0xFEC00000UL, 4);
-      core = mynos_mapPhysical(0xFEC04000UL, 4);
-      asb = mynos_mapPhysical(0xFEC11000UL, 1);
-    }
-    if (!pm || !hub || !core || !(pi5 ? sms : asb)) { say("its registers not mapped\n"); hub = NULL; return; }
-  }
+  if (registers() < 0) return;
+  render_hold();
   watchdog(1);
   r = ladder();
   watchdog(0);
   if (r) snprintf(state_text, sizeof state_text, "not up: stopped at rung %d (the log says how)", r);
-  v3_down();                             /* (no jobs for it yet: no clock, no heat) */
+  off();                             /* (no clock, no heat, until a program wants it) */
+  render_free();
   say("%s\n", state_text);
+  if (r == 0) render_serve(&backend);
 }
 
-void v3_down(void)
+static void off(void)
 {
   if (!clocked) return;
   watchdog(1);
@@ -476,12 +641,15 @@ void v3_down(void)
   watchdog(0);
 }
 
+void v3_down(void) { render_hold(); off(); render_free(); }
+
 void v3_name(char * out, int n) { snprintf(out, (size_t)n, "VideoCore %s (a Pi %d's V3D)", pi5 ? "VII" : "VI", pi5 ? 5 : 4); }
 void v3_status(char * out, int n)
 {
   char a[80];
   v3_name(a, sizeof a);
   snprintf(out, (size_t)n, "%s: %s\n", a, state_text);
+  { int k = (int)strlen(out); if (k < n) render_status(out + k, n - k); }
 }
 
 #else

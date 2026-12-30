@@ -39,7 +39,8 @@ static void setExternal(pid_t pid, vaddr_t va, paddr_t frame, pte_t flags)
    (a read-only page of the sender's stays so: a write there is refused,
    a copy-on-write mark is a writable region's), a copy of a shared page,
    a page not touched yet as one; or (MYNOS_IPC_SHARED) the frame shared,
-   writable on both sides */
+   writable on both sides, cached for the receiver unless the sender asks
+   for its own (MYNOS_IPC_UNCACHED) */
 static int32_t mapPageTo(pid_t pid, vaddr_t sender, vaddr_t receiver, uint32_t mode)
 {
   pte_t * pte = arch_pte(sender);
@@ -71,6 +72,7 @@ static int32_t mapPageTo(pid_t pid, vaddr_t sender, vaddr_t receiver, uint32_t m
     }
     frame = PTE_FRAME(*pte);
     pmem_set(frame >> 12);
+    if (mode & MYNOS_IPC_UNCACHED) rw |= *pte & PF_UNCACHED;
     setExternal(pid, receiver, frame, rw | PF_SHARED | PF_PRESENT);
   }
   return 0;

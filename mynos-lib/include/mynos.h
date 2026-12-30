@@ -33,6 +33,11 @@
 /* recv: a signal sent to the receiving thread (tgkill) ends the wait,
    unless the message is there: MYNOS_ERR_INTR, the channel freed */
 #define MYNOS_IPC_INTR       0x4
+/* send, with MYNOS_IPC_SHARED: uncached memory (MYNOS_DMA_UNCACHED) is
+   uncached for the receiver too. Without it the receiver's pages are
+   cached, and it writes its caches back by hand (a video decoder reads
+   its pictures again: mediad). AArch64's only, as MYNOS_DMA_UNCACHED */
+#define MYNOS_IPC_UNCACHED   0x8
 
 /* PREDEFINED PORTS: the ones below MYNOS_FIRST_FREE_PORT are taken by
    number only (allocPortP), by privileged processes */
