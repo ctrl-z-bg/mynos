@@ -47,5 +47,5 @@ int main(int c,char**v){
  p=glCreateProgram();glAttachShader(p,sh(GL_VERTEX_SHADER,"#version 310 es\nflat out uint q;void main(){int s=gl_VertexID/6,k=gl_VertexID%6;ivec2 c=ivec2(k==1||k==3||k==4,k==2||k==4||k==5);ivec2 a=ivec2(s%512,(s/512)%512);q=uint(s);gl_Position=vec4(vec2(a+c)/256.-1.,0.,1.);}"));
  glAttachShader(p,sh(GL_FRAGMENT_SHADER,"#version 310 es\nprecision highp float;precision highp int;flat in uint q;out vec4 c;void main(){c=vec4(float(q&255u),float((q>>8)&255u),float(q>>16),255.)/255.;}"));glLinkProgram(p);glUseProgram(p);
  glClearColor(1,1,1,1);glClear(GL_COLOR_BUFFER_BIT);t1=ms();glDrawArrays(GL_TRIANGLES,0,512*512*6*4);glReadPixels(0,0,n,n,GL_RGBA,GL_UNSIGNED_BYTE,m);
- {int w=0;for(i=0;i<n*n;i++){unsigned s=i+3*n*n;w+=((unsigned*)m)[i]!=(0xFF000000|s);}printf("2 million triangles: %d pixels wrong, %.1f ms\n",w,ms()-t1);bad+=w;}
+ {int w=0;for(i=0;i<n*n;i++){unsigned s=i+3*n*n;if(((unsigned*)m)[i]!=(0xFF000000|s)&&!w++)printf("at %d: %08x, not %08x\n",i,((unsigned*)m)[i],0xFF000000|s);}printf("2 million triangles: %d pixels wrong, %.1f ms\n",w,ms()-t1);bad+=w;}
  printf("GL error %x; %s\n",glGetError(),bad?"WRONG":"all right");return bad!=0;}

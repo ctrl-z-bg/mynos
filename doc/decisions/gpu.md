@@ -661,7 +661,10 @@ generation, as far as known) cannot serve render/1 to every program: its
 commands would have to be checked, or its programs trusted.
 
 **The program's side**: `ports/mesa/mynos_drm.c` in the place of Linux's
-libdrm; Mesa itself is not changed. Its Vulkan driver asks more of the
+libdrm; Mesa itself is not changed. It is shared libraries, one Mesa for all programs. MyNOS's programs use it
+with no X; X programs have their GLX from `libGL` (VirtualGL, over the same
+Mesa), Xmynos unchanged: Mesa's `glxgears`, as it is, turns on a Pi 500 at
+some 240 frames a second, each copied to its window (2026-12-30). Its Vulkan driver asks more of the
 fences: later.
 
 **Now**: behind `/etc/drivers/gpuv3d`, after the self-tests; the engine has
