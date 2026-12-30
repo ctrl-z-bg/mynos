@@ -1394,6 +1394,17 @@ let () =
     log "igfxflip: taken away (the next boot without it)"
   end;
   close_viewer ();                  (* (the top bar no more REMOTE) *)
+  (* soundd's log: its codec's widgets at start (the microphones' paths
+     among them, mynos-y4eq), what it played *)
+  step "soundd's log" (fun () ->
+      match machine_name () with
+      | None -> log "soundd's log: this machine's name not known"
+      | Some me ->
+        let dst = Printf.sprintf "/var/hwinfo/%s/soundd.txt" me in
+        match In_channel.with_open_bin "/var/log/services/soundd.log" In_channel.input_all with
+        | exception Sys_error _ -> log "soundd's log: none"
+        | t -> Out_channel.with_open_bin dst (fun oc -> output_string oc t);
+          log "soundd's log: %d bytes in %s" (String.length t) dst);
   step "MyNOS onto the disk" disk_install;
   let auto = exists "/home/user/roundauto" in
   if exists "/home/user/roundonce" then begin
