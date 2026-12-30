@@ -85,6 +85,7 @@ type source = {
   sframes : int;
   peaks : Peaks.t;
   read : int -> int -> float array * int;
+  mread : int -> int -> float array * int;   (* the mix's: into its domain's buffer, used at once (mynos-dchy.77) *)
   spath : string;                    (* the file (a project names it) *)
 }
 
@@ -317,7 +318,7 @@ let project st = st.hist.now
    [st.lock]) *)
 let reader st : Mix.reader = fun src start n ->
   match Mutex.protect st.lock (fun () -> Hashtbl.find_opt st.sources src) with
-  | Some s -> s.read start n
+  | Some s -> s.mread start n
   | None -> (Array.make (2 * n) 0., 2)
 
 let stop_play st =
@@ -2624,7 +2625,8 @@ let draw_ruler ui st =
    source's waveform and the view are the same (playing, only the playhead
    moves: the lines not worked out again each frame, mynos-dchy.39) *)
 type wave_lines = { w_clip : clip; w_peaks : Peaks.t; w_x0 : int; w_x1 : int; w_top : int; w_h : int;
-                    w_first : int; w_zoom : float; w_amp : float; w_ys : int array }   (* y0, y1 a column a channel *)
+                    w_first : int; w_zoom : float; w_amp : float; w_ys : int array;   (* y0, y1 a column a channel *)
+                    w_built : int }                     (* (the waveform's frames in then: it is being made) *)
 let wave_lines : (int, wave_lines) Hashtbl.t = Hashtbl.create 32
 
 let draw_waveform g st (src : source) (c : clip) x0 x1 top h selected_cols =
@@ -2632,9 +2634,10 @@ let draw_waveform g st (src : source) (c : clip) x0 x1 top h selected_cols =
   let chans = if c.chan <> 0 then 1 else min 2 src.schannels in
   let pch ch = if c.chan = 2 && src.schannels > 1 then 1 else ch in
   let lane_h = h / chans in
+  let built = Atomic.get src.peaks.Peaks.built in
   let lines = match Hashtbl.find_opt wave_lines c.cid with
     | Some w when w.w_clip == c && w.w_peaks == src.peaks && w.w_x0 = x0 && w.w_x1 = x1 && w.w_top = top && w.w_h = h
-                  && w.w_first = st.first && w.w_zoom = st.zoom && w.w_amp = !amp -> w.w_ys
+                  && w.w_first = st.first && w.w_zoom = st.zoom && w.w_amp = !amp && w.w_built = built -> w.w_ys
     | _ ->
       let ys = Array.make (2 * chans * max 0 (x1 - x0)) 0 in
       for x = x0 to x1 - 1 do
@@ -2654,8 +2657,20 @@ let draw_waveform g st (src : source) (c : clip) x0 x1 top h selected_cols =
       done;
       if Hashtbl.length wave_lines > 512 then Hashtbl.reset wave_lines;
       Hashtbl.replace wave_lines c.cid { w_clip = c; w_peaks = src.peaks; w_x0 = x0; w_x1 = x1; w_top = top; w_h = h;
-                                         w_first = st.first; w_zoom = st.zoom; w_amp = !amp; w_ys = ys };
+                                         w_first = st.first; w_zoom = st.zoom; w_amp = !amp; w_ys = ys; w_built = built };
       ys in
+  (* (its waveform still being made: from the column where it is not yet,
+     nothing drawn but the words, as REAPER's, mynos-dchy.78) *)
+  let x_pending =
+    if built >= src.peaks.Peaks.frames then x1
+    else
+      let rec find x = if x >= x1 then x1
+        else if c.src_start + (frame_at st x - c.at) >= built then x else find (x + 1) in
+      find x0 in
+  if x_pending < x1 && x1 - x_pending > 130 then
+    Gfx.with_clip x_pending top (x1 - x_pending) h (fun () ->
+        text ~c:c_dim g (x_pending + 8) (top + h / 2 - 8) "Computing waveform...");
+  let x1 = x_pending in
   for x = x0 to x1 - 1 do
     let sel = selected_cols x in
     if sel then Gfx.fill g x top 1 h c_clip_sel;
@@ -3494,7 +3509,7 @@ let demo_source ~rate ~secs =
   done;
   let peaks = Peaks.of_fine ~channels:2 ~frames fine in
   { sname = "gig-2026-11-28.wav"; schannels = 2; srate = rate; sframes = frames; peaks; spath = "";
-    read = (fun _ n -> (Array.make (2 * n) 0., 2)) }
+    read = (fun _ n -> (Array.make (2 * n) 0., 2)); mread = (fun _ n -> (Array.make (2 * n) 0., 2)) }
 
 let demo () =
   let rate = 48000 in
@@ -3513,7 +3528,8 @@ let demo () =
 let of_source (s : Source.t) =
   (* (two channels the same: a mono source, mynos-dchy.74) *)
   { sname = s.Source.name; schannels = (if s.Source.same then 1 else s.Source.info.Wav.channels); srate = s.Source.info.Wav.rate;
-    sframes = s.Source.info.Wav.frames; peaks = s.Source.peaks; read = Source.read_play s; spath = s.Source.path }
+    sframes = s.Source.info.Wav.frames; peaks = s.Source.peaks; read = Source.read_play s; mread = Source.read_mix s;
+    spath = s.Source.path }
 
 (* ---- clips stretched and transposed (mynos-dchy.21): the source made
    once from the clip's own, stretched by Stretch (by the pitch's ratio
@@ -3690,23 +3706,71 @@ let export_midi st =
 (* where each file being opened goes on the timeline (the playhead when
    it was chosen: the owner's, 2026-12-29) *)
 let import_at : (string, int) Hashtbl.t = Hashtbl.create 4
+(* the files being opened, in the order they were asked for: their tracks
+   added in that order, whichever finishes first (a gig's channels 1 to
+   14 as 1 to 14, mynos-dchy.77); those finished early, waiting *)
+let import_order : string list ref = ref []
+(* the sources whose waveform is still being made: once made, two channels
+   found the same make the source mono (mynos-dchy.74) *)
+let waves_pending : (int * Source.t) list ref = ref []
+let import_ready : (string * (Source.t, string) result) list ref = ref []
+
+(* the files being opened (their waveforms made: a gig's 14 tracks of 2 h
+   read whole, mynos-dchy.77): on domains of their own, a core fewer than
+   the machine's (the window's and the playing's kept free; one at least),
+   each taking the next file. In threads they shared one core with the
+   window, which the native build drew only once the first files were done *)
+let import_jobs : (unit -> unit) Queue.t = Queue.create ()
+let import_lock = Mutex.create ()
+let import_workers = ref 0
+let import_job (job : unit -> unit) =
+  let most = max 1 (Pool.size - 1) in
+  let spawn = Mutex.protect import_lock (fun () ->
+      Queue.push job import_jobs;
+      if !import_workers < most then (incr import_workers; true) else false) in
+  if spawn then begin
+    let rec work () =
+      match Mutex.protect import_lock (fun () ->
+          if Queue.is_empty import_jobs then (decr import_workers; None) else Some (Queue.pop import_jobs)) with
+      | None -> ()
+      | Some j -> (try j () with _ -> ()); work () in
+    if Pool.size > 1 then ignore (Domain.spawn (fun () -> Pool.small_heap (); work ()))
+    else ignore (Thread.create work ())
+  end
 
 let open_file ?(at = 0) st path =
   if List.exists (Filename.check_suffix (String.lowercase_ascii path)) [ ".mid"; ".midi" ] then import_midi ~at st path else
   let prog = ref 0. in
   Hashtbl.replace import_at path at;
+  import_order := !import_order @ [ path ];
   Mutex.protect st.lock (fun () -> st.importing <- (path, prog) :: st.importing);
-  ignore (Thread.create (fun () ->
+  import_job (fun () ->
       (* (the first file gives the project its rate; the others resampled to it) *)
       let rate = if (project st).tracks = [] then None else Some (project st).rate in
-      let r = Source.open_file ?rate ~progress:(fun f -> prog := f) path in
+      let r = try Source.open_file ~background:import_job ?rate ~progress:(fun f -> prog := f) path
+        with e -> Error (Filename.basename path ^ ": " ^ Printexc.to_string e) in
       Mutex.protect st.lock (fun () ->
           st.importing <- List.filter (fun (p, _) -> p <> path) st.importing;
-          st.imported <- st.imported @ [ (path, r) ])) ())
+          st.imported <- st.imported @ [ (path, r) ]))
 
 (* those opened since the last frame: a track each *)
 let take_imports st =
-  let done_ = Mutex.protect st.lock (fun () -> let l = st.imported in st.imported <- []; l) in
+  let arrived = Mutex.protect st.lock (fun () -> let l = st.imported in st.imported <- []; l) in
+  (* (in the order asked for: the first's, then the next's once it is
+     here; one not in the order (a resampled one's second coming) at once) *)
+  let unordered, ordered = List.partition (fun (p, _) -> not (List.mem p !import_order)) arrived in
+  import_ready := !import_ready @ ordered;
+  let rec heads acc =
+    match !import_order with
+    | p :: rest ->
+      (match List.assoc_opt p !import_ready with
+       | Some r ->
+         import_order := rest;
+         import_ready := (let rec drop = function [] -> [] | (q, _) :: t when q = p -> t | x :: t -> x :: drop t in drop !import_ready);
+         heads ((p, r) :: acc)
+       | None -> List.rev acc)
+    | [] -> List.rev acc in
+  let done_ = unordered @ heads [] in
   List.iter (fun (path, r) ->
       match r with
       | Error e -> st.status <- e
@@ -3728,6 +3792,7 @@ let take_imports st =
         let p = if p.tracks = [] then { p with rate = src.srate } else p in
         let id, p = fresh p in
         Mutex.protect st.lock (fun () -> Hashtbl.replace st.sources id src);
+        if not (Peaks.whole s.Source.peaks) then waves_pending := (id, s) :: !waves_pending;
         let p, tid = add_track ~name:(Filename.remove_extension src.sname) p in
         let at = Option.value ~default:0 (Hashtbl.find_opt import_at path) in
         Hashtbl.remove import_at path;
@@ -5869,9 +5934,21 @@ let () =
       draw_status ui st;
       (* opening, rendering: their progress over the status line *)
       let busy = Mutex.protect st.lock (fun () -> st.importing) in
+      (* (the waveforms being made: done ones taken; two channels found the
+         same, the source mono from now) *)
+      let made, left = List.partition (fun (_, s) -> Peaks.whole s.Source.peaks) !waves_pending in
+      waves_pending := left;
+      List.iter (fun (id, s) -> if s.Source.same then
+                    Mutex.protect st.lock (fun () -> Hashtbl.replace st.sources id (of_source s))) made;
       (match busy, st.job with
        | (path, f) :: _, _ -> st.status <- Printf.sprintf "Opening %s: %d%%" (Filename.basename path) (int_of_float (!f *. 100.))
        | [], Some (what, f, _) -> st.status <- Printf.sprintf "%s: %d%%" what (int_of_float (!f *. 100.))
+       | [], None when left <> [] ->
+         (* (how far: the frames in of all of them) *)
+         let tot = List.fold_left (fun a (_, s) -> a + s.Source.peaks.Peaks.frames) 0 left
+         and got = List.fold_left (fun a (_, s) -> a + Atomic.get s.Source.peaks.Peaks.built) 0 left in
+         st.status <- Printf.sprintf "Computing waveforms: %d left (%d%%); the tracks play meanwhile" (List.length left)
+             (if tot = 0 then 0 else int_of_float (100. *. float got /. float tot))
        | _ -> ());
       take_reopened st;
       autosave st;

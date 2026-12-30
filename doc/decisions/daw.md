@@ -331,6 +331,21 @@ Named for the muse of music, as MyNOS's programs are for the myths
   Monitoring hears each track's own input. Before, one take (stereo from
   a card with two inputs) went to every armed track. soundd carries two
   input channels: an interface with more is a further step.
+- **A gig's size** (the owner's, 2026-12-30, mynos-dchy.77, .78): 14
+  tracks of 2 h, 48 kHz 24 bit (14.5 GB). Measured in QEMU (x86_64, 4
+  processors, 4 GB as a Pi 400, the native build): 182 MB held; playing in
+  real time. A WAV's track comes at once, in the order the files were
+  given, its clip saying "Computing waveform..." where its waveform is not
+  yet, drawn as it comes (REAPER's way): the waveforms made on domains of
+  their own, a processor fewer than the machine's, each its next file
+  (in threads they shared one processor with the window, which the native
+  build left blank for minutes); kept beside the recordings in a hidden
+  .peaks folder (where the drive goes), else in ~/.euterpe. A render of
+  the whole: 27x real time into /tmp, 12x onto FAT32 (2x before: a
+  clip's gain a frame boxed its float, and each read made an array, the
+  collectors stopping every domain all the time; and fatfs walked every
+  read file's chain again at each cluster the render's file took,
+  mynos-4ugm).
 - **MIDI tracks and a SoundFont player** (the owner's, 2026-12-26,
   mynos-dchy.23, .24): a track may have an instrument (a SoundFont's
   preset) and MIDI clips: on the timeline in frames as audio clips,
