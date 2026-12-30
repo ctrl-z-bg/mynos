@@ -7252,3 +7252,17 @@ in 12 minutes; 28 files with failures and two that never ended.
 - **Lesson:** an error made right needs the case where there is none made
   right too. And lane c, the X session's, was not among the lanes run for a
   change in libmynos's `open`: a change there touches every lane.
+
+## 2026-12-30 — tmpfs since mynos-wkfo, measured again (mynos-m3mx.28)
+
+- **Not reproduced, nothing changed:** tmpfs from before mynos-wkfo against
+  next's (with 939128d4's doubling room given back), alternating, 3 each,
+  aleforce2's load 1.7 to 5.4, Wine's bench.exe after wineboot:
+  - SetEvent: old 304.5 / 319 / 509.5 us, new 317.5 / 315 / 314.5 us;
+  - wineboot: old 40.1 / 40.4 / 44.2 s, new 36.9 / 37.0 / 37.1 s;
+  - tmpfs's CPU over both: old 32.7 to 36.9 s, new 27.6 to 28.1 s;
+  - tmpfs resident at the end: old 707 to 759 MB, new 687 to 696 MB;
+  - GetFileAttributes of a missing file: old 3.5 to 3.9 ms, new 1.2 to 1.3 ms.
+- **What the 2026-12-29 spikes were:** the host. This time the old tmpfs
+  had the 500 us round (old3, load 4.2); the new one was within 1% in all
+  three.
