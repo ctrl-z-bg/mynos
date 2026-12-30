@@ -105,7 +105,9 @@ the log says where to move them.
 One switch guards a disk: **a PC's own SATA disk** (`ahci0`, often another
 system's) is read only, unless `/etc/drivers/ahciwrite` names it by its
 serial number, a line of the file for each disk that may be written. The
-serial is in the log (`log | grep ahcid`):
+same holds for a SATA disk in IDE mode, or an old IDE disk (`ata0`): its
+driver reads the same file. The
+serial is in the log (`log | grep ahcid`, or `log | grep ata:`):
 
 ```
 echo S4EWNX0R123456 > /etc/drivers/ahciwrite

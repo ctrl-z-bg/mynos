@@ -19,6 +19,9 @@ whose own ports take no full-speed device (mynos-3a9g.116.3.1.1); with
                    samples came, and how often the count jumped
   interface 3      a HID of the vendor's: a 64-byte report sent (interrupt
                    OUT 04) comes back (interrupt IN 84) with each byte + 1
+With "stereomic", the microphone has two channels: left the count, right
+its negative (a card's two inputs told apart: Euterpe's tracks' inputs,
+mynos-dchy.75).
 What happened is told on standard output, a line at a time.
 """
 import socket, struct, sys, time, select
@@ -26,6 +29,9 @@ import socket, struct, sys, time, select
 HIGH = 'high' in sys.argv[3:]
 LOOP = 'loop' in sys.argv[3:]            # its microphone sends what its speaker got: a cable from out to in
 MICONLY = 'miconly' in sys.argv[3:]      # interfaces 0, 1 only: a USB microphone, no speaker, no HID (a Pi's K38)
+STEREOMIC = 'stereomic' in sys.argv[3:]  # its microphone two channels: the count, its negative
+MIC_CH = 2 if STEREOMIC else 1
+MIC_MPS = 196 if STEREOMIC else 100
 IV = 4 if HIGH else 1                   # an isochronous endpoint's bInterval: a packet a ms
 
 HELLO, CONNECT, _, RESET, IFACES, EPS, SET_CONF, GET_CONF, CONF_ST, SET_ALT, GET_ALT, ALT_ST, \
@@ -45,12 +51,12 @@ def audio_stream(iface, terminal, channels, ep, attr, mps, sync):
 
 HID_REPORT = bytes([6, 0, 0xFF, 9, 1, 0xA1, 1, 0x15, 0, 0x26, 0xFF, 0, 0x75, 8, 0x95, 64,
                     9, 1, 0x81, 2, 9, 1, 0x91, 2, 0xC0])
-ac = desc(0x24, 2, 1, 1, 2, 0, 1, 0, 0, 0, 0) + desc(0x24, 3, 2, 1, 1, 0, 1, 0)         # mic -> USB
+ac = desc(0x24, 2, 1, 1, 2, 0, MIC_CH, 3 if STEREOMIC else 0, 0, 0, 0) + desc(0x24, 3, 2, 1, 1, 0, 1, 0)         # mic -> USB
 if not MICONLY:
     ac += desc(0x24, 2, 3, 1, 1, 0, 2, 3, 0, 0, 0) + desc(0x24, 3, 4, 1, 3, 0, 3, 0)    # USB -> speaker
 if MICONLY: body = desc(4, 0, 0, 0, 1, 1, 0, 0) + desc(0x24, 1, 0, 1, *u16(9 + len(ac)), 1, 1) + ac
 else: body = desc(4, 0, 0, 0, 1, 1, 0, 0) + desc(0x24, 1, 0, 1, *u16(10 + len(ac)), 2, 1, 2) + ac
-body += audio_stream(1, 2, 1, 0x81, 0x05, 100, 0)
+body += audio_stream(1, 2, MIC_CH, 0x81, 0x05, MIC_MPS, 0)
 if not MICONLY:
     body += audio_stream(2, 3, 2, 0x02, 0x05, 196, 0x83)
     body += desc(4, 3, 0, 2, 3, 0, 0, 0) + desc(0x21, 0x11, 1, 0, 1, 0x22, *u16(len(HID_REPORT)))
@@ -87,7 +93,7 @@ class Device:
         ep(0, 0, 0, 64, 0); ep(0x80, 0, 0, 64, 0)
         ep(0x84, 3, 3, 64, 4); ep(0x04, 3, 3, 64, 4)
         n = 8 if HIGH else 1              # (QEMU's usb-redir takes it in microframes at high speed)
-        if self.alt.get(1): ep(0x81, 1, 1, 100, n)
+        if self.alt.get(1): ep(0x81, 1, 1, MIC_MPS, n)
         if self.alt.get(2): ep(0x02, 1, 2, 196, n); ep(0x83, 1, 2, 3, n)
         self.put(EPS, bytes(t) + bytes(iv) + bytes(itf) + struct.pack('<32H', *mps))
     def connect(self):
@@ -190,9 +196,10 @@ class Device:
             if LOOP:
                 k = min(48, len(self.fifo))
                 d = struct.pack('<48H', *(self.fifo[:k] + [0] * (48 - k))); del self.fifo[:k]
+            elif STEREOMIC: d = struct.pack('<96H', *(v for i in range(48) for v in ((self.n + i) & 0xFFFF, -(self.n + i) & 0xFFFF)))
             else: d = struct.pack('<48H', *((self.n + i) & 0xFFFF for i in range(48)))
             self.n += 48; self.mic += 0.001
-            self.put(ISO, struct.pack('<BBH', 0x81, 0, 96) + d, self.seq); self.seq += 1
+            self.put(ISO, struct.pack('<BBH', 0x81, 0, len(d)) + d, self.seq); self.seq += 1
         while self.fb is not None and self.fb <= now:
             self.fb += 0.004
             self.put(ISO, struct.pack('<BBH', 0x83, 0, 3) + (48 << 14).to_bytes(3, 'little'), self.seq); self.seq += 1

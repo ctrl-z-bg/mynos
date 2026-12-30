@@ -6652,6 +6652,7 @@ these fail (sockets 5, posix 2 of 3), with the change lanes a and e pass (89 ok)
 pyoffer, users' lock, spawn's limit and sh's job control only, as before. Wine's cmd /c echo: no
 fault in a call. wineboot (KVM, 4 processors, alternating, 3 each): 33.9-36.4 s before, 31.7-34.2
 after. i386 and AArch64 build.
+
 ## 2026-12-29 — Tab did not complete python3.13 (mynos-mfyx)
 
 - **Symptom:** with python313 installed from pkgsrc, `python<Tab>` in
@@ -6813,6 +6814,7 @@ after. i386 and AArch64 build.
   bench-files (two each, alternating): the same within their spread. The
   peak left comes from the copies made while a file doubles; storing a file
   in pieces would take it away.
+
 ## 2026-12-29 — pkgsrc builds inside MyNOX: Perl, Python, Emacs (mynos-7wqy.51)
 
 What stopped it, after gcc (mynos-7wqy.49), and what it took:
@@ -7157,3 +7159,63 @@ in 12 minutes; 28 files with failures and two that never ended.
   session's review, twice, by reading. Now it is written where the arguments
   are made. *Lesson:* do not look for a thing by its value when the place
   that made it knows where it is.
+
+## 2026-12-30 — Wine's windows gone: CLOCK_REALTIME_COARSE was time since boot (mynos-m3mx.30)
+
+- **Symptom:** `ports/wine/check-x11.sh` on next: no notepad window, "no driver
+  could be loaded ... The explorer process failed to start", on FAT and on
+  ext2 alike.
+- **Bisected** (one build and check each, aleforce2): 16f4f6d6 (where it was
+  written), c2e4f6c8 (mynos-m3mx.20), 865167af: windows; 57dd5429, the merge
+  of net-threads: none. That merge with b1783ad6 undone: windows; with only its
+  fileio.c, or only its socket.c, undone: none.
+- **Cause:** the kernel's time_now added the wall clock's offset for
+  CLOCK_REALTIME only; CLOCK_REALTIME_COARSE, _ALARM and TAI fell to "any
+  other id", the time since boot: 1970. Nobody asked for them until libmynos's
+  clock_getres (b1783ad6, for Python's asyncio) said 1 ms for clocks 0 to 7:
+  Wine's NtQuerySystemTime then takes CLOCK_REALTIME_COARSE, Windows' system
+  time is 56 years behind, rpcss stops in its start (Wine's trace ends there,
+  nothing on the console), explorer finds no `\\.\pipe\lrpc\irpcss` and ends.
+- **Fix:** those three ids are the wall clock in time_now (kernel/time.c).
+  clock_getres is right and stays.
+- **Checked:** a new check in tests/posix (each of them within a second of
+  CLOCK_REALTIME, MONOTONIC_COARSE not) fails with next's kernel, passes with
+  the fix; posix's lane a 47 of 47; Wine on an ext2 disk, the prefix in
+  /home/user/.wine: notepad's window again, no error; i386 and AArch64 built.
+- **Lesson:** a call answered for the first time can wake a fault that sat in
+  what it leads programs to next; Wine's window check belongs to the round
+  after changes in libmynos or the kernel's clocks, not only after Wine's.
+
+## 2026-12-30 — Wine from pkgsrc (mynos-m3mx.8)
+
+- **What:** `ports/pkgsrc/pkgs/emulators/wine-mynos`, Wine 11.0 as a pkgsrc
+  package of MyNOS's own; pkgsrc's `emulators/wine` is 9.0, builds its
+  Windows half with the host's compiler and cannot cross-build. The build
+  is `ports/wine`'s in pkgsrc's form (doc/decisions/wine.md, "From
+  pkgsrc"). Its dependencies are pkgsrc's libX11, libXext, libXrender and
+  freetype2, so `pkg install wine` brings them; the X server stays
+  MyNOS's package.
+- **Checked:** `PKGSRC=DIR ports/wine/check-x11.sh` (new): the build's 18
+  archives a repository on an ext2 disk, `pkg install wine` at the console
+  (0), then the session: `wineboot` made `/home/user/.wine`, notepad's
+  window took the keys. The same 928 files as `ports/wine`'s stage.
+- **Two of pkgsrc's ways met in a cross build** (doc/guides/pkgsrc.md's
+  table): the tool `flex` wants flex's library for MyNOS too (it does not
+  cross-build): a `TOOL_DEPENDS` instead; llvm-mingw's tools run `clang`
+  and got pkgsrc's wrapper, MyNOS's gcc: the wrappers named clang removed.
+- **And the check:** Wine's Mono and Gecko off (`WINEDLLOVERRIDES`): their
+  dialog had taken the keys meant for notepad (mynos-m3mx.30's run);
+  notepad was up within 90 s.
+
+## 2026-12-30 — Wine's X extensions (mynos-m3mx.25)
+
+- **What:** `emulators/wine-mynos` builds with pkgsrc's libXrandr, libXi,
+  libXcursor and libXfixes (its dependencies now), the extensions Xmynos
+  already answers: display modes, XInput 2's pointer events, colour
+  cursors, clipboard owner changes. The build stops if configure misses
+  one. Xmynos unchanged. XF86VidMode, Xinerama and Xcomposite left out:
+  doc/decisions/wine.md, "X's extensions".
+- **Checked:** `check-x11.sh` now prints the extensions Wine reports
+  (its traces). Old package: "XRandR support not compiled in"; new:
+  RandR 1.6, XInput2 2.2, xfixes, no Xcursor failure; notepad took the
+  keys, same errors as before.

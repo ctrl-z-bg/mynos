@@ -194,7 +194,7 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `console` | `services/console/consoled.c` | C | io | `driver` | console/1 |
 | `tmpfs` | `services/tmpfs/tmpfs.ml` | OCaml | — | `start` | fs/1 |
 | `clipboard` | `services/clipboard/clipboard_service.ml` | OCaml | — | `start` | clipboard/1: `get`, `set` (a text), `get_item`, `set_item` (a text, files or a PNG picture), `history`, `choose`, `forget` (what was copied before: 20 things, 8 MB) |
-| `ata0` | `services/ata/ata.ml` | OCaml | io | `driver` | block/1 |
+| `ata0` | `services/ata/ata.ml` | OCaml | io | `driver` | block/1 (read only unless `/etc/drivers/ahciwrite` names the disk; QEMU's disks writable) |
 | `vblk0` | `services/virtio/vblkd.c` | C | io | `driver` | block/1 (a virtio disk, E.8) |
 | `ahci0` | `services/ahci/ahcid.c` | C | io | `driver` | block/1 (a PC's SATA disk, read only unless `/etc/drivers/ahciwrite` names it, E.8) |
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |

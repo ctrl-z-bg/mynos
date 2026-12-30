@@ -1313,6 +1313,13 @@ let () =
      64 KB only: round 27b lost it on the TravelMate) *)
   step "ahci0's serial" (fun () -> match ahci_serial () with
       | Some v -> log "ahci0: serial %s (for /etc/drivers/ahciwrite)" v | None -> ());
+  (* hwsupport's report (mynos-ypwd): what of this machine MyNOS drives,
+     beside hwinfo's files; its summary line in the round's log *)
+  step "hwsupport" (fun () ->
+      let out = match machine_name () with
+        | Some me -> Printf.sprintf "/var/hwinfo/%s/hwsupport.txt" me | None -> "/tmp/round-hwsupport.txt" in
+      ignore (sh_run_for 60. ("hwsupport --all > " ^ out ^ " 2>&1"));
+      log "hwsupport: %s (all of it in %s)" (first_line out) out);
   (* then gui's session, Ariadne installed while it opens *)
   ignore (sh_spawn "gui");
   step "athd: athlegacy" athd_legacy;

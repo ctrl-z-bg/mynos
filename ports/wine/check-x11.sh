@@ -1,19 +1,28 @@
 #!/bin/sh
 # Wine's X11 driver on Xmynos (mynos-m3mx.23): a Windows program's window
 # in MyNOS's graphical session. A clean disk of its own (never
-# system/disk.img) with what the packages would install: Wine
+# system/disk.img), ext2 as the README advises (Wine's prefix, ~/.wine, has
+# symbolic links: FAT has none), with what the packages would install: Wine
 # (build/wine-ARCH/stage) in /usr/local/pkg/wine, X's client libraries
 # (build/xlibs-ARCH/stage) in /usr/local/pkg/xlibs, the X server
 # (build/xserver-ARCH/stage) in /usr/local/pkg/xserver, FreeType and what
 # it needs (pkgsrc's, unpacked by ports/wine/build.sh in build/wine-ARCH/ft)
 # in /usr/local/lib under their sonames. MyNOS headless in QEMU, driven
 # through its monitor: the session started, a terminal opened, t.sh typed;
-# t.sh starts Xmynos, makes Wine's prefix (wineboot: over two minutes the
-# first time) and starts notepad; then keys are typed into notepad's window.
+# t.sh starts Xmynos, makes Wine's prefix in /home/user/.wine (wineboot:
+# over two minutes the first time; mscoree and mshtml off: no dialog
+# offering Wine's Mono and Gecko, which took the keys, mynos-m3mx.30) and
+# starts notepad; then keys are typed into notepad's window.
 # The screens go to build/wine-ARCH/x11/shots (PNG): boot (wineboot's
 # window), typed (notepad with the text), end; with wineboot's output,
-# notepad's errors and X's log. Look at the screens: nothing here reads
-# what is on them.
+# notepad's errors, the X extensions Wine found (its traces) and X's log.
+# Look at the screens: nothing here reads what is on them.
+# PKGSRC=DIR: Wine as pkgsrc builds it instead (mynos-m3mx.8,
+# ports/pkgsrc/pkgs/emulators/wine-mynos): DIR's archives (wine-11.0.tgz
+# and the packages it needs: libX11, libXext, libXrender, freetype2...) made
+# a repository in /usr/local/repo (tools/pkg-build-pkgsrc.sh), and pkg
+# installs wine from it at the console before the session starts; its
+# output in shots/pkg.txt. X's server and its libraries stay as above.
 # Usage: ports/wine/check-x11.sh [ARCH]   (x86_64, the only one)
 # FIRST: seconds from t.sh to the keys (default 300: wineboot, then notepad)
 set -eu
@@ -21,7 +30,10 @@ cd "$(dirname "$0")/../.."
 root=$(pwd)
 arch=${1:-x86_64}
 tree=build/$arch/tree
-for d in build/wine-$arch/stage build/xlibs-$arch/stage build/xserver-$arch/stage build/wine-$arch/ft; do
+pk=${PKGSRC:+$(cd "$PKGSRC" && pwd)}
+need="build/xlibs-$arch/stage build/xserver-$arch/stage"
+[ -n "$pk" ] || need="build/wine-$arch/stage build/wine-$arch/ft $need"
+for d in $need; do
     [ -d $d ] || { echo "check-x11.sh: no $d: ports/wine/build.sh and ports/xserver/build.sh first" >&2; exit 1; }
 done
 rel=build/wine-$arch/x11
@@ -29,32 +41,43 @@ w=$root/$rel
 out=$w/shots
 rm -rf "$w"; mkdir -p "$w/lib" "$out"
 # FreeType and what it needs, each under its soname (no links on MyNOS's disks)
-for f in build/wine-$arch/ft/lib/*.so*; do
+for f in $( [ -n "$pk" ] || echo build/wine-$arch/ft/lib/*.so* ); do
     [ -f "$f" ] || continue
     so=$(readelf -d "$f" 2>/dev/null | sed -n 's/.*(SONAME).*\[\(.*\)\]/\1/p')
     [ -n "$so" ] && [ ! -f "$w/lib/$so" ] && cp -L "$f" "$w/lib/$so"
 done
-cat > $w/t.sh <<'X'
-mkdir /tmp/w
-mkdir /tmp/w/wp
-export WINEPREFIX=/tmp/w/wp WINESERVER=/usr/local/pkg/wine/bin/wineserver
-W=/usr/local/pkg/wine/lib/wine/x86_64-unix/wine
+if [ -n "$pk" ]; then
+    echo 'export WINESERVER=/usr/local/bin/wineserver; W=/usr/local/bin/wine' > $w/t.sh
+else
+    echo 'export WINESERVER=/usr/local/pkg/wine/bin/wineserver; W=/usr/local/pkg/wine/lib/wine/x86_64-unix/wine' > $w/t.sh
+fi
+cat >> $w/t.sh <<'X'
 /usr/local/pkg/xserver/bin/Xmynos :0 -ac > /home/user/x.log 2>&1 &
 sleep 4
 export DISPLAY=:0
+export WINEDLLOVERRIDES='mscoree,mshtml='
 WINEDEBUG=-all $W wineboot >> /home/user/boot.txt 2>&1
 echo rc $? >> /home/user/boot.txt
 sleep 15
-WINEDEBUG=err+all,fixme-all $W notepad > /home/user/np.txt 2> /home/user/np.err &
+WINEDEBUG=err+all,fixme-all,warn+cursor,trace+cursor,trace+xrandr,trace+clipboard $W notepad > /home/user/np.txt 2> /home/user/np.err &
 X
-tools/in-container.sh dev sh -c "mkfs.fat -C -F 32 -n MYNOS $rel/disk.img $((768 * 1024)) >/dev/null && tools/disk-folders.sh $rel/disk.img &&
-    (mmd -i $rel/disk.img ::/local/pkg || :) && (mmd -i $rel/disk.img ::/local/lib || :) &&
-    mmd -i $rel/disk.img ::/local/pkg/wine ::/local/pkg/xlibs ::/local/pkg/xserver &&
-    mcopy -s -i $rel/disk.img build/wine-$arch/stage/usr/local/pkg/wine/* ::/local/pkg/wine/ &&
-    mcopy -s -i $rel/disk.img build/xlibs-$arch/stage/lib ::/local/pkg/xlibs/ &&
-    mcopy -s -i $rel/disk.img build/xserver-$arch/stage/bin build/xserver-$arch/stage/xkb ::/local/pkg/xserver/ &&
-    mcopy -i $rel/disk.img $rel/lib/* ::/local/lib/ &&
-    mcopy -i $rel/disk.img $rel/t.sh ::/home/user/"
+# the disk's files in a folder, then an ext2 volume made of it (1.5 GB:
+# 203 MB of Wine, the prefix's 350 MB and room)
+r=$w/root
+mkdir -p $r/local/pkg/xlibs $r/local/pkg/xserver $r/local/lib $r/home/user
+if [ -n "$pk" ]; then
+    tools/pkg-build-pkgsrc.sh $r/local/repo "$pk"/*.tgz | tail -1
+    cp $r/local/repo/index-*.json $r/local/repo/index.json
+else
+    mkdir -p $r/local/pkg/wine
+    cp -R build/wine-$arch/stage/usr/local/pkg/wine/. $r/local/pkg/wine/
+fi
+cp -R build/xlibs-$arch/stage/lib $r/local/pkg/xlibs/
+cp -R build/xserver-$arch/stage/bin build/xserver-$arch/stage/xkb $r/local/pkg/xserver/
+cp $w/lib/* $r/local/lib/ 2>/dev/null || true
+cp $w/t.sh $r/home/user/
+tools/in-container.sh test tools/ext2-disk.py make $rel/disk.img 1536 $rel/root
+rm -rf "$r"
 qemu=
 trap '[ -n "$qemu" ] && kill $qemu 2>/dev/null; true' EXIT
 
@@ -85,6 +108,12 @@ keys() { python3 tools/type-keys.py "$w/mon" "$1"; }
 shot() { mon "screendump $w/$1.ppm"; sleep 1
          python3 tools/ppm2png.py "$w/$1.ppm" "$out/$1.png"; rm -f "$w/$1.ppm"; echo "$out/$1.png"; }
 
+if [ -n "$pk" ]; then                  # pkg installs Wine, as the administrator
+    keys 'export MYNOS_PKG_URL=/usr/local/repo\n'; sleep 1
+    keys 'pkg install wine > /tmp/pkg.txt 2>&1; echo pkg-ended-$?; tail -3 /tmp/pkg.txt\n'
+    i=0; while [ $i -lt 600 ] && ! grep -aq 'pkg-ended-[0-9]' "$w/log"; do sleep 1; i=$((i + 1)); done
+    grep -a -A3 'pkg-ended-[0-9]' "$w/log" | tr -d '\r' > $out/pkg.txt || echo "(pkg did not end)" > $out/pkg.txt
+fi
 keys 'gui\n'; sleep 12
 click 20 10; sleep 1; click 40 39; sleep 4      # a terminal
 keys 'sh /home/user/t.sh\n'
@@ -96,9 +125,13 @@ sleep 20; shot end
 mon quit; qemu=; sleep 2
 cd "$root"
 for f in boot.txt np.err x.log; do
-    tools/in-container.sh dev mcopy -o -i $rel/disk.img ::/home/user/$f $rel/shots/$f >/dev/null 2>&1 || true
+    tools/in-container.sh test tools/ext2-disk.py mcopy -o -i $rel/disk.img ::/home/user/$f $rel/shots/$f >/dev/null 2>&1 || true
 done
 rm -f $w/disk.img
+[ -z "$pk" ] || { echo "---- pkg install wine"; cat $out/pkg.txt; }
 echo "---- wineboot"; cat $out/boot.txt 2>/dev/null || echo "(none)"
-echo "---- notepad's errors"; grep -v menubuilder $out/np.err 2>/dev/null | head -20
+echo "---- notepad's errors"; grep -avE 'menubuilder|:(trace|warn):' $out/np.err 2>/dev/null | head -20
+echo "---- X extensions Wine uses (mynos-m3mx.25)"
+grep -aoE 'Found XRandR [0-9.]+|XRandR support not compiled in|XInput2 [0-9.]+ available|XInput 2.0 not available|XInput2 was not available at compile time|xfixes (succesully initialized|not supported)|Xcursor failed to load' \
+    $out/np.err 2>/dev/null | sort -u || echo "(none)"
 echo "---- X's log (the end)"; tail -5 $out/x.log 2>/dev/null || echo "(none)"

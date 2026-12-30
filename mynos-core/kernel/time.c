@@ -119,7 +119,10 @@ void time_now(uint32_t clock, uint32_t * sec, uint32_t * nsec) {
     t = currThread->cpuTicks;             /* the thread's own (mynos-85zk.5) */
   *sec = t / PIT_FREQ;
   *nsec = (t % PIT_FREQ) * NSEC_PER_TICK;
-  if (clock == CLOCK_REALTIME) {
+  /* (_COARSE was since boot, 1970 to who read it: Wine's system time from
+     the day clock_getres said 1 ms, its timeouts 56 years off, mynos-m3mx.30) */
+  if (clock == CLOCK_REALTIME || clock == CLOCK_REALTIME_COARSE ||
+      clock == CLOCK_REALTIME_ALARM || clock == CLOCK_TAI) {
     *sec += boot_epoch;
     *nsec += boot_nsec;
     if (*nsec >= 1000000000) { *nsec -= 1000000000; (*sec)++; }

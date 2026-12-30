@@ -297,6 +297,18 @@ static void small_ones(void)
           && clock_getres(99, &t) == -1 && errno == EINVAL);
   }
   {
+    /* the wall clock's other names are the wall clock (_COARSE was since
+       boot: Wine's system time 1970, its windows gone, mynos-m3mx.30) */
+    struct timespec r, c, a, tai, m;
+    check("clock_gettime: REALTIME_COARSE, _ALARM, TAI the wall clock; MONOTONIC_COARSE the monotonic",
+          clock_gettime(CLOCK_REALTIME, &r) == 0 && clock_gettime(CLOCK_REALTIME_COARSE, &c) == 0
+          && clock_gettime(CLOCK_REALTIME_ALARM, &a) == 0 && clock_gettime(CLOCK_TAI, &tai) == 0
+          && clock_gettime(CLOCK_MONOTONIC_COARSE, &m) == 0
+          && r.tv_sec > 1700000000 && c.tv_sec - r.tv_sec <= 1 && r.tv_sec - c.tv_sec <= 1
+          && a.tv_sec - r.tv_sec <= 1 && r.tv_sec - a.tv_sec <= 1 && tai.tv_sec - r.tv_sec <= 1 && r.tv_sec - tai.tv_sec <= 1
+          && m.tv_sec < 1000000000);
+  }
+  {
     int q[2], on = 1, off = 0;
     char b[4];
     check("ioctl FIONBIO on a pipe: O_NONBLOCK, and not", pipe(q) == 0 && ioctl(q[0], FIONBIO, &on) == 0 && (fcntl(q[0], F_GETFL) & O_NONBLOCK)

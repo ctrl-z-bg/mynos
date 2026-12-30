@@ -1,0 +1,26 @@
+$NetBSD$
+
+MyNOS: no preloader, position-independent programs (ports/wine/patches/wine-mynos.patch
+keyed on wine_mynos, which the Makefile sets).
+
+--- configure.orig
++++ configure
+@@ -11098,6 +11098,9 @@
+ 
+ LDEXECFLAGS=""
+ 
++# MyNOS (pkgsrc's wine-mynos sets wine_mynos): its dynamic programs are position-independent
++test "$wine_mynos" = yes && LDEXECFLAGS="-pie"
++
+ EXTRACFLAGS=""
+ 
+ UNIXDLLFLAGS="-fPIC"
+@@ -21167,6 +21170,8 @@
+     then
+       wine_use_preloader=yes
+     fi
++    # MyNOS: no preloader (a static program of raw Linux calls); ntdll reserves its areas itself
++    test "$wine_mynos" = yes && wine_use_preloader=no
+     ;;
+ esac
+ 

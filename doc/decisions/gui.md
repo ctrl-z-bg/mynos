@@ -167,8 +167,13 @@ it is), Euterpe, Orpheus (its video layer), Paint, the emulators, PDF,
 View, Bench. At 100%, each primitive asks one test more (a bytecode call:
 +0.16 us a fill, +2.5% a text run, +11% a blit in MyNOS on QEMU x86-64);
 `Gfx.Raw` gives the primitives as before, for a program that asks for no
-scale and draws much (Ariadne). Packages link the library into their
-bytecode: they scale once rebuilt. displayd's title bars and top bar are
+scale and draws much (Ariadne). Ariadne's toolbar (its tabs, the
+address bar and its suggestions) is drawn at the scale all the same
+(mynos-pl2x): the window's buffer given the scale while it draws them,
+the pointer in their pixels, with the primitives that scale; the page's
+box below them in the window's pixels, as before (re-read when the
+window gets the focus; at 100% nothing more is done). Packages link the
+library into their bytecode: they scale once rebuilt. displayd's title bars and top bar are
 its own (not scaled by this).
 
 **displayd's window zoom in quarters** (mynos-69ff.4, the other way the
