@@ -6,7 +6,7 @@ Linux PC, where the same lines reach a MyNOS through `ssh`, open a window on its
 
 **What you need:**
 
-- inside MyNOS (parts 1 to 5): some 320 MB free on the disk, for Python;
+- inside MyNOS (parts 1 to 5): some 440 MB free on the disk, for Python and what it needs;
 - from Linux (parts 6 and 7): Python 3.10 or later and OpenSSH on the PC; on MyNOS the package `nettools`,
   1.24 or later. MyNOS needs no Python for this.
 
@@ -24,9 +24,7 @@ mynos:/home/user$ pkg install python313
 mynos:/home/user$ pkg install py313-mynos
 ```
 
-*Today `py313-mynos` is not published yet. From a PC with MyNOS's sources, copy the library beside your programs:
-`scp -r python/mynos user@ADDRESS:` (MyNOS's `sshd` on). Python finds it when you start it in your home folder, or for a program that is there; for one elsewhere,
-`export PYTHONPATH=/home/user`.*
+The second needs the first, and `pkg` would bring it by itself. If it says "no such package", `pkg update` reads the index again.
 
 What is there, without writing a line:
 

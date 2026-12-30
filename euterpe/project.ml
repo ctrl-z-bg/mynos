@@ -69,6 +69,7 @@ let to_string ?(master = 1.) ?(states = fun _ -> None) (p : project) (sources : 
       line "track %d %S %s %s %d %d %d" t.tid t.name (f t.volume) (f t.pan) (Bool.to_int t.mute) (Bool.to_int t.solo) (Bool.to_int t.bus);
       (match t.instr with Some i -> line "instr %d %S %d %d" t.tid i.font i.bank i.program | None -> ());
       if t.invert then line "invert %d" t.tid;
+      if t.input <> 1 then line "input %d %d" t.tid t.input;
       List.iter (fun c ->
           line "mclip %d %d %d %d %d %d" t.tid c.mcid c.m_at c.m_len c.loop c.swing;
           List.iter (fun n -> line "note %d %d %d %d %d %d" t.tid c.mcid n.key n.vel n.tick n.dur) c.notes) t.mclips;
@@ -133,8 +134,9 @@ let of_string s =
           | "track" ->
             Scanf.sscanf l "track %d %S %f %f %d %d %d" (fun tid name volume pan mute solo bus ->
                 tracks := !tracks @ [ { tid; name; clips = []; volume; pan; mute = mute = 1; solo = solo = 1; fx = [];
-                                        bus = bus = 1; sends = []; auto = []; fx_off = false; instr = None; mclips = []; invert = false } ])
+                                        bus = bus = 1; sends = []; auto = []; fx_off = false; instr = None; mclips = []; invert = false; input = 1 } ])
           | "invert" -> Scanf.sscanf l "invert %d" (fun tid -> upd tid (fun t -> { t with invert = true }))
+          | "input" -> Scanf.sscanf l "input %d %d" (fun tid i -> upd tid (fun t -> { t with input = (if i = 2 || i = 3 then i else 1) }))
           | "instr" ->
             Scanf.sscanf l "instr %d %S %d %d" (fun tid font bank program -> upd tid (fun t -> { t with instr = Some { font; bank; program } }))
           | "mclip" ->

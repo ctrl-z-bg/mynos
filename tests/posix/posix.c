@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <poll.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <grp.h>
 #include <time.h>
 #include <sys/wait.h>
@@ -21,8 +22,11 @@
 #include <sys/timerfd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <netinet/in.h>
 #include <stddef.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/xattr.h>
 #include <sys/file.h>
 #include <ucontext.h>
 #include <sys/mman.h>
@@ -50,6 +54,7 @@
 #include <mynos_wire.h>
 
 static int job_shell(void);
+static int sem_partner(void);
 
 static int failures;
 static const char * dir = "/tmp";
@@ -238,6 +243,121 @@ static void empty_path(void)
   fd = open(".", O_RDONLY);
   check("  AT_EMPTY_PATH: the descriptor's own", fd >= 0 && fstatat(fd, "", &st, AT_EMPTY_PATH) == 0 && S_ISDIR(st.st_mode) && close(fd) == 0);
   check("  back", chdir(was) == 0 && rmdir(F("empty/in")) == 0 && rmdir(F("empty")) == 0);
+}
+
+/* a client that connects, writes and ends before accept: a connection all the
+   same, its bytes, then its end (accept waited for ever; mynos-7wqy.51); and
+   the options said back */
+static void gone_client(void)
+{
+  struct sockaddr_un u = { AF_UNIX, "" };
+  char b[16];
+  int l = socket(AF_UNIX, SOCK_STREAM, 0), c, st, i, v = 0, ok = 1;
+  socklen_t n = sizeof v;
+  pid_t pid;
+  snprintf(u.sun_path, sizeof u.sun_path, "/tmp/px-gone-%d", (int)getpid());
+  check("a client gone before accept: a socket", bind(l, (void *)&u, sizeof u) == 0 && listen(l, 4) == 0);
+  for (i = 0; i < 2; i++) {
+    if ((pid = fork()) == 0) {
+      c = socket(AF_UNIX, SOCK_STREAM, 0);
+      _exit(connect(c, (void *)&u, sizeof u) == 0 && write(c, "bye", 3) == 3 ? 0 : 1);
+    }
+    ok &= waitpid(pid, &st, 0) == pid && st == 0;
+    if (i) mynos_sleep(1500000);          /* (looked for among the gone meanwhile) */
+    c = accept(l, NULL, NULL);
+    check(i ? "  and a while after" : "  accepted: its bytes, then its end", ok && c >= 0 && read(c, b, sizeof b) == 3 && !memcmp(b, "bye", 3)
+          && read(c, b, sizeof b) == 0);
+    close(c);
+  }
+  check("  SO_ACCEPTCONN, SO_DOMAIN, SO_PROTOCOL, SO_TYPE", getsockopt(l, SOL_SOCKET, SO_ACCEPTCONN, &v, &n) == 0 && v == 1
+        && getsockopt(l, SOL_SOCKET, SO_DOMAIN, &v, &n) == 0 && v == AF_UNIX
+        && getsockopt(l, SOL_SOCKET, SO_PROTOCOL, &v, &n) == 0 && v == 0
+        && getsockopt(l, SOL_SOCKET, SO_TYPE, &v, &n) == 0 && v == SOCK_STREAM);
+  check("  SO_REUSEADDR as it was set", getsockopt(l, SOL_SOCKET, SO_REUSEADDR, &v, &n) == 0 && v == 0
+        && (v = 1, setsockopt(l, SOL_SOCKET, SO_REUSEADDR, &v, sizeof v)) == 0
+        && (v = 0, getsockopt(l, SOL_SOCKET, SO_REUSEADDR, &v, &n)) == 0 && v == 1);
+  close(l); unlink(u.sun_path);
+}
+
+/* what Perl's own tests found (mynos-7wqy.51): dirfd; a file opened to append
+   cut and made longer; an orphan's parent; a TCP port nobody chose */
+static void small_ones(void)
+{
+  struct sockaddr_in in = { AF_INET, 0, { htonl(INADDR_LOOPBACK) }, { 0 } };
+  socklen_t n = sizeof in;
+  struct stat st, here;
+  char was[PATH_MAX];
+  int fd, p[2], s, c, parent = -1;
+  DIR * d;
+  {
+    struct timespec t = { 1, 0 };
+    check("clock_getres: a tick, each clock's; no such clock: EINVAL", clock_getres(CLOCK_MONOTONIC, &t) == 0 && t.tv_sec == 0
+          && t.tv_nsec > 0 && t.tv_nsec <= 10000000 && clock_getres(CLOCK_REALTIME, &t) == 0 && clock_getres(CLOCK_THREAD_CPUTIME_ID, NULL) == 0
+          && clock_getres(99, &t) == -1 && errno == EINVAL);
+  }
+  {
+    /* the wall clock's other names are the wall clock (_COARSE was since
+       boot: Wine's system time 1970, its windows gone, mynos-m3mx.30) */
+    struct timespec r, c, a, tai, m;
+    check("clock_gettime: REALTIME_COARSE, _ALARM, TAI the wall clock; MONOTONIC_COARSE the monotonic",
+          clock_gettime(CLOCK_REALTIME, &r) == 0 && clock_gettime(CLOCK_REALTIME_COARSE, &c) == 0
+          && clock_gettime(CLOCK_REALTIME_ALARM, &a) == 0 && clock_gettime(CLOCK_TAI, &tai) == 0
+          && clock_gettime(CLOCK_MONOTONIC_COARSE, &m) == 0
+          && r.tv_sec > 1700000000 && c.tv_sec - r.tv_sec <= 1 && r.tv_sec - c.tv_sec <= 1
+          && a.tv_sec - r.tv_sec <= 1 && r.tv_sec - a.tv_sec <= 1 && tai.tv_sec - r.tv_sec <= 1 && r.tv_sec - tai.tv_sec <= 1
+          && m.tv_sec < 1000000000);
+  }
+  {
+    int q[2], on = 1, off = 0;
+    char b[4];
+    check("ioctl FIONBIO on a pipe: O_NONBLOCK, and not", pipe(q) == 0 && ioctl(q[0], FIONBIO, &on) == 0 && (fcntl(q[0], F_GETFL) & O_NONBLOCK)
+          && read(q[0], b, 1) == -1 && errno == EAGAIN && ioctl(q[0], FIONBIO, &off) == 0 && !(fcntl(q[0], F_GETFL) & O_NONBLOCK)
+          && ioctl(9999, FIONBIO, &on) == -1 && errno == EBADF);
+    close(q[0]); close(q[1]);
+  }
+  {
+    int q[2]; char b[4];
+    check("syscall(2): a pipe made, written and closed by number", syscall(SYS_pipe2, q, O_CLOEXEC) == 0 && syscall(SYS_write, q[1], "ab", 2L) == 2
+          && syscall(SYS_close, q[1]) == 0 && syscall(SYS_read, q[0], b, 4L) == 2 && b[1] == 'b' && read(q[0], b, 4) == 0
+          && close(q[0]) == 0 && syscall(SYS_close, q[0]) == -1 && errno == EBADF);
+    check("  the kernel's own, and none", syscall(SYS_getpid) == getpid() && syscall(100000L) == -1 && errno == ENOSYS);
+  }
+  {
+    char b[16];
+    fd = open(F("noattr"), O_RDWR | O_CREAT, 0600);
+    check("extended attributes: ENOTSUP; no such file: ENOENT", fd >= 0 && listxattr(F("noattr"), b, sizeof b) == -1 && errno == ENOTSUP
+          && fgetxattr(fd, "user.a", b, sizeof b) == -1 && errno == ENOTSUP && setxattr(F("noattr"), "user.a", "b", 1, 0) == -1 && errno == ENOTSUP
+          && listxattr(F("nothing"), b, sizeof b) == -1 && errno == ENOENT && flistxattr(-1, b, sizeof b) == -1 && errno == EBADF);
+    close(fd); unlink(F("noattr"));
+  }
+  getcwd(was, sizeof was);
+  mkdir(F("dfd"), 0755);
+  d = opendir(F("dfd"));
+  check("dirfd: a folder's descriptor", d && (fd = dirfd(d)) >= 0 && dirfd(d) == fd && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode));
+  check("  fchdir to it, and back", d && chdir("/") == 0 && fchdir(dirfd(d)) == 0 && stat(".", &here) == 0 && stat(F("dfd"), &st) == 0 && here.st_ino == st.st_ino && chdir(was) == 0);
+  check("  closedir closes it", d && closedir(d) == 0 && fstat(fd, &st) == -1 && errno == EBADF && rmdir(F("dfd")) == 0);
+  fd = open(F("app"), O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
+  write(fd, "0123456789", 10);
+  check("ftruncate of a file opened to append", ftruncate(fd, 4) == 0 && fstat(fd, &st) == 0 && st.st_size == 4
+        && write(fd, "ab", 2) == 2 && holds(F("app"), "0123ab") && ftruncate(fd, 5000) == 0 && fstat(fd, &st) == 0 && st.st_size == 5000);
+  close(fd); unlink(F("app"));
+  pipe(p);
+  if (fork() == 0) {
+    if (fork() == 0) { mynos_sleep(400000); parent = getppid(); write(p[1], &parent, sizeof parent); _exit(0); }
+    _exit(0);
+  }
+  wait(NULL);
+  check("an orphan's parent is 1", read(p[0], &parent, sizeof parent) == sizeof parent && parent == 1);
+  close(p[0]); close(p[1]);
+  s = socket(AF_INET, SOCK_STREAM, 0);
+  if (bind(s, (void *)&in, sizeof in) == 0 && listen(s, 2) == 0) {     /* (without netd: not here) */
+    check("listen with port 0: a port of its own", getsockname(s, (void *)&in, &n) == 0 && ntohs(in.sin_port) >= 49152);
+    in.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    c = socket(AF_INET, SOCK_STREAM, 0);
+    check("  reached there", connect(c, (void *)&in, sizeof in) == 0);
+    close(c);
+  }
+  close(s);
 }
 
 static void names(void)
@@ -1679,6 +1799,41 @@ static void null_paths(void)
   check("a NULL path: EFAULT, every call that takes one", null_failed == 0);
 }
 
+/* posix_fadvise and posix_fallocate: libmynos's, Linux's calls not in the
+   kernel (ENOSYS before: Wine's wineserver and SetFileValidData,
+   mynos-m3mx.6). On each file system: ext2's file has holes */
+static void allocated(void)
+{
+  struct stat st;
+  int fd = open(F("alloc"), O_CREAT | O_TRUNC | O_RDWR, 0644), ro, p[2], e;
+  char b[4];
+  e = fd >= 0 && pipe(p) == 0;
+  errno = EDOM;
+  check("posix_fadvise: taken, and its errors", e && posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL) == 0
+        && posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM) == 0 && posix_fadvise(fd, 0, 0, 99) == EINVAL
+        && posix_fadvise(fd, 0, -1, POSIX_FADV_NORMAL) == EINVAL && posix_fadvise(p[0], 0, 0, POSIX_FADV_NORMAL) == ESPIPE
+        && posix_fadvise(-1, 0, 0, POSIX_FADV_NORMAL) == EBADF && errno == EDOM);
+  /* "abc" at 0, "xyz" at 20000, holes between and up to 40000 */
+  e = e && pwrite(fd, "abc", 3, 0) == 3 && ftruncate(fd, 40000) == 0 && pwrite(fd, "xyz", 3, 20000) == 3;
+  errno = EDOM;
+  check("posix_fallocate: past the end, the file made longer", e && posix_fallocate(fd, 0, 70000) == 0
+        && errno == EDOM && fstat(fd, &st) == 0 && st.st_size == 70000);
+  check("  what was there kept, zeros elsewhere", pread(fd, b, 3, 0) == 3 && !memcmp(b, "abc", 3)
+        && pread(fd, b, 3, 20000) == 3 && !memcmp(b, "xyz", 3) && pread(fd, b, 4, 4096) == 4 && !memcmp(b, "\0\0\0\0", 4)
+        && pread(fd, b, 1, 39999) == 1 && !b[0] && pread(fd, b, 1, 69999) == 1 && !b[0]);
+  check("  inside, the size as it was", posix_fallocate(fd, 100, 50000) == 0 && fstat(fd, &st) == 0
+        && st.st_size == 70000 && pread(fd, b, 3, 20000) == 3 && !memcmp(b, "xyz", 3));
+  ro = open(F("alloc"), O_RDONLY);
+  check("  errors: a length 0, read only, a pipe, no descriptor", posix_fallocate(fd, 0, 0) == EINVAL
+        && posix_fallocate(fd, -1, 10) == EINVAL && posix_fallocate(ro, 0, 10) == EBADF
+        && posix_fallocate(p[1], 0, 10) == ESPIPE && posix_fallocate(-1, 0, 10) == EBADF);
+  check("fallocate: mode 0, the same; keeping the size, EOPNOTSUPP", fallocate(fd, 0, 0, 80000) == 0
+        && fstat(fd, &st) == 0 && st.st_size == 80000
+        && fallocate(fd, FALLOC_FL_KEEP_SIZE, 0, 90000) == -1 && errno == EOPNOTSUPP);
+  close(ro); close(fd); close(p[0]); close(p[1]);
+  unlink(F("alloc"));
+}
+
 static void others(void)
 {
   struct stat st;
@@ -1686,6 +1841,7 @@ static void others(void)
   char b[PATH_MAX], c[16];
   null_paths();
   small_calls();
+  allocated();
   int n = open("/dev/null", O_RDWR), z = open("/dev/zero", O_RDONLY), r = open("/dev/urandom", O_RDONLY), t, a, saved;
   FILE * f;
   check("/dev/null, /dev/zero", write(n, "x", 1) == 1 && read(n, b, 1) == 0 && (b[0] = 1, read(z, b, 8) == 8) && b[0] == 0
@@ -2746,6 +2902,7 @@ static int as_child(char ** argv)
     return getpgrp() != getpid();
   }
   if (!strcmp(argv[1], "--umask")) return (int)umask(0);
+  if (!strcmp(argv[1], "--sem")) return sem_partner();
   /* (a socket kept across exec, its number given: a pipe passed over it, a
      byte back through that pipe: passed_socket) */
   /* (another program, as wineserver: connects to the path given, takes a
@@ -4435,6 +4592,161 @@ static void thread_signals(void)
 static void thread_signals(void) { }
 #endif
 
+/* ---- semaphores, locks and conditions between processes (mynos-7wqy.54) ---- */
+
+/* pid's status if it ends within ms, else -1, and it is no more */
+static int ends_in(pid_t pid, int ms)
+{
+  int st;
+  for (; ms > 0; ms -= 5) {
+    if (waitpid(pid, &st, WNOHANG) == pid) return WIFEXITED(st) ? WEXITSTATUS(st) : 256;
+    usleep(5000);
+  }
+  kill(pid, SIGKILL);
+  waitpid(pid, &st, 0);
+  return -1;
+}
+
+/* posix --sem: another program, which knows only the names */
+static int sem_partner(void)
+{
+  sem_t * a = sem_open("/px-a", 0), * b = sem_open("px-b", 0);
+  int i;
+  if (a == SEM_FAILED || b == SEM_FAILED) return 1;
+  for (i = 0; i < 200; i++) if (sem_wait(a) || sem_post(b)) return 2;
+  return sem_close(a) || sem_close(b) ? 3 : 7;
+}
+
+struct both { pthread_mutex_t m; pthread_cond_t c; sem_t s, t; volatile int turn, asleep; };
+
+static void * wait_word(void * p)
+{
+  volatile int * w = p;
+  syscall(SYS_futex, w, 0 /* FUTEX_WAIT */, 0, NULL, NULL, 0);
+  return NULL;
+}
+
+static void between_processes(void)
+{
+  struct both * p;
+  pthread_mutexattr_t ma;
+  pthread_condattr_t ca;
+  sem_t * a, * b;
+  pthread_t th;
+  pid_t pid, k[2];
+  int i, ok, fd, st;
+  long budget;
+  char * big;
+
+  /* by name */
+  sem_unlink("/px-a"); sem_unlink("/px-b");
+  check("sem_open: a name that is not there: ENOENT", sem_open("/px-a", 0) == SEM_FAILED && errno == ENOENT);
+  a = sem_open("/px-a", O_CREAT | O_EXCL, 0600, 0);
+  b = sem_open("/px-b", O_CREAT, 0600, 0);
+  check("  made", a != SEM_FAILED && b != SEM_FAILED);
+  if (a == SEM_FAILED || b == SEM_FAILED) return;
+  check("  O_EXCL, there already: EEXIST", sem_open("/px-a", O_CREAT | O_EXCL, 0600, 0) == SEM_FAILED && errno == EEXIST);
+  check("  opened again: the same", sem_open("/px-a", O_CREAT, 0600, 5) == a && sem_getvalue(a, &i) == 0 && i == 0
+        && sem_close(a) == 0);
+  if ((pid = fork()) == 0) {
+    for (i = 0; i < 200; i++) if (sem_wait(a) || sem_post(b)) _exit(1);
+    _exit(7);
+  }
+  for (i = 0; i < 200; i++) { sem_post(a); sem_wait(b); }
+  check("  200 turns with a fork's child", ends_in(pid, 5000) == 7);
+  if (started(NULL, "--sem", NULL, &pid) == 0) {
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_sec += 10;
+    for (i = 0; i < 200; i++) { sem_post(a); if (sem_timedwait(b, &t)) break; }
+    st = ends_in(pid, 2000);
+    check("  200 turns with another program", i == 200 && st == 7);
+  } else check("  200 turns with another program", 0);
+  check("  sem_unlink: the name gone, the semaphore not", sem_unlink("/px-a") == 0 && sem_unlink("/px-a") == -1 && errno == ENOENT
+        && sem_post(a) == 0 && sem_wait(a) == 0);
+  check("  sem_close, twice: EINVAL", sem_close(a) == 0 && sem_close(a) == -1 && errno == EINVAL);
+  sem_close(b); sem_unlink("/px-b");
+
+  /* in memory a fork leaves to both: a lock and a condition */
+  p = mmap(NULL, sizeof *p, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  pthread_mutexattr_init(&ma); pthread_mutexattr_setpshared(&ma, PTHREAD_PROCESS_SHARED);
+  pthread_condattr_init(&ca); pthread_condattr_setpshared(&ca, PTHREAD_PROCESS_SHARED);
+  pthread_mutex_init(&p->m, &ma); pthread_cond_init(&p->c, &ca);
+  if ((pid = fork()) == 0) {
+    for (i = 0; i < 100; i++) {
+      pthread_mutex_lock(&p->m);
+      while (p->turn != 1) pthread_cond_wait(&p->c, &p->m);
+      p->turn = 0;
+      pthread_cond_signal(&p->c);
+      pthread_mutex_unlock(&p->m);
+    }
+    _exit(7);
+  }
+  for (i = 0; i < 100; i++) {
+    pthread_mutex_lock(&p->m);
+    p->turn = 1;
+    pthread_cond_signal(&p->c);
+    while (p->turn != 0) {
+      struct timespec t;
+      clock_gettime(CLOCK_REALTIME, &t);
+      t.tv_sec += 5;
+      if (pthread_cond_timedwait(&p->c, &p->m, &t)) break;
+    }
+    pthread_mutex_unlock(&p->m);
+    if (p->turn) break;
+  }
+  check("a process-shared mutex and condition: 100 turns", i == 100 && ends_in(pid, 2000) == 7);
+
+  /* private memory: a wake in a child is not for its parent's thread, though
+     they have one copy of the page until one writes it (st 0); nor when the
+     parent has written, and the child kept the page the parent's thread
+     waited on (st 1) */
+  for (st = 0; st < 2; st++) {
+    static volatile int word[2][1024] __attribute__((aligned(4096)));
+    volatile int * w = word[st];
+    w[0] = 0;
+    pthread_create(&th, NULL, wait_word, (void *)w);
+    usleep(50000);
+    if ((pid = fork()) == 0) {
+      pthread_t mine;
+      usleep(100000);                        /* (the parent has written) */
+      pthread_create(&mine, NULL, wait_word, (void *)w);
+      usleep(50000);
+      ok = syscall(SYS_futex, w, 1 /* FUTEX_WAKE */, 1, NULL, NULL, 0) == 1;
+      ok = pthread_join(mine, NULL) == 0 && ok;
+      _exit(ok ? 7 : 1);
+    }
+    if (st) w[1] = 1;
+    check(st ? "  written by the parent" : "futex, not private, on a private page: each its own", ends_in(pid, 3000) == 7);
+    ok = syscall(SYS_futex, w, 1, 1, NULL, NULL, 0) == 1;
+    pthread_join(th, NULL);
+    check("  the parent's thread waited on", ok);
+  }
+
+  /* the page of a file that waits: taken back by pagerd, and come again
+     somewhere else, with a process asleep on it in each of two */
+  fd = file(F("a"));
+  ftruncate(fd, 64 * 4096);
+  big = mmap(NULL, 64 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  p = (struct both *)(big + 4096);          /* (its second page) */
+  sem_init(&p->s, 1, 0); sem_init(&p->t, 1, 0);
+  for (i = 0; i < 2; i++)
+    if ((k[i] = fork()) == 0) {
+      sem_post(&p->t);
+      _exit(sem_wait(&p->s) ? 1 : 7);
+    }
+  sem_wait(&p->t); sem_wait(&p->t);
+  usleep(50000);
+  budget = pager_budget(4);
+  for (st = 0; st < 6; st++) for (i = 2; i < 64; i++) big[i * 4096] = (char)(st + i);
+  sem_post(&p->s); sem_post(&p->s);
+  i = ends_in(k[0], 3000); st = ends_in(k[1], 3000);
+  check("sem_wait on a file's page that pagerd took away", budget > 0 && i == 7 && st == 7);
+  if (budget > 0) pager_budget(budget);
+  munmap(big, 64 * 4096);
+  close(fd);
+}
+
 int main(int argc, char ** argv)
 {
   if (argc > 1 && argv[1][0] == '-') return as_child(argv);
@@ -4443,6 +4755,8 @@ int main(int argc, char ** argv)
   numbers();
   names();
   empty_path();
+  gone_client();
+  small_ones();
   pipes();
   poll_speed();
   files();
@@ -4474,6 +4788,7 @@ int main(int argc, char ** argv)
   groups();
   shared();
   memfds_left();
+  if (tmpfs()) between_processes();
   nameless();
   folders();
   interfaces();

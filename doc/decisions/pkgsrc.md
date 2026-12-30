@@ -440,6 +440,35 @@ What it took:
   boots, pkg installs the 35 packages (155 MB) and both print their
   versions in under 5 minutes.
 
+## Doom, a Prolog and VICE (mynos-6m7x)
+
+Cesare, 2026-12-30: a Doom, a Prolog and VICE from pkgsrc. On x86-64.
+
+- **Doom: `games/chocolate-doom` 3.1.0** (GPL 2) with `games/freedoom` 0.13.0
+  (modified BSD). Of pkgsrc's Dooms it is the one that asks for SDL2 and
+  nothing of OpenGL, and it makes the music itself (OPL); Freedoom's levels
+  keep to the original engine's limits and are tested with it. Started as
+  `chocolate-doom -iwad /usr/local/share/doom/freedoom1.wad`. Without
+  libsamplerate (fftw is Fortran), an option that is off by default.
+- **VICE: `emulators/vice` 3.10** (GPL 2) with its SDL2 interface, for GTK 3
+  is pkgsrc's default; no raw network (libpcap), no OpenMP. **Without the ROM
+  images**, whose copyright pkgsrc itself calls questionable (RESTRICTED: no
+  binary package on its servers): the recipe takes them out, those not
+  called `.bin` too (C128's `kernalfi`..., `chargen.de`, `scpu64`), and an
+  emulator that misses one says which file, and the folder for it
+  (`~/.local/share/vice/C64`, `share/doc/vice/README.roms`). To check a
+  package: the images of VICE's sources looked for by their contents in
+  every file of it.
+- **Prolog: `lang/swi-prolog-lite` 8.0.2** (LGPL 2.1), built inside MyNOX: the
+  build runs the Prolog it has made. gprolog compiles to machine code of its
+  own, for few processors. pkgsrc marks SWI-Prolog BROKEN with today's
+  OpenSSL: left out are its `ssl` package, which its `http` named too (https
+  only is lost), and the manual's pages.
+- **In MyNOX** a program that draws on MyNOS's display has no place under
+  `startx`, where X has the whole screen (displayd: "another window has the
+  whole screen"). `fullscreen PROGRAM`, from the text console, turns the
+  display's session on for it and off at its end; or `WINDOW=1 startx`.
+
 ## pkgin (mynos-bn2u)
 
 Cesare's decision, 2026-12-27, on an RFC ("RFC: pkgin su MyNOS",

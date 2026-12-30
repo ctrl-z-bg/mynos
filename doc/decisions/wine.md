@@ -239,7 +239,9 @@ the imports): the `*xattr` family (Wine keeps DOS attributes there, and
 does without), `process_vm_readv`/`writev` and `ptrace` (wineserver's
 `ReadProcessMemory` of another process, the debugger), `sched_setaffinity`,
 `sched_getcpu`, `mlock`, `posix_fallocate`, `posix_fadvise`,
-`clock_getres`. Raw `syscall()`s in Wine's Unix code: `futex`, `gettid`,
+`clock_getres` (2026-12-29: the *xattr family, `clock_getres`,
+`posix_fadvise` and `posix_fallocate` are libmynos's now; the others stay
+ENOSYS, mynos-m3mx.6). Raw `syscall()`s in Wine's Unix code: `futex`, `gettid`,
 `tgkill`, `tkill` are in the kernel's table; `membarrier`, `userfaultfd`
 (write watches) and `utimensat` are not; `arch_prctl` answers ARCH_SET_FS
 only.
@@ -333,6 +335,81 @@ and the alternate stack of mynos-m3mx.21 (a thread suspended in a wait).
 - fontconfig: only Wine's own fonts;
 - the package: Wine's dynamic programs (mynos-m3mx.7), and how a native
   package depends on a pkgsrc one (freetype2).
+
+## From pkgsrc (2026-12-30, mynos-m3mx.8)
+
+**Done:** Wine is built by pkgsrc: `ports/pkgsrc/pkgs/emulators/wine-mynos`,
+a package of MyNOS's own copied into pkgsrc's tree (as `devel/sdl2-compat`),
+Wine 11.0, `wine-11.0.tgz`. pkgsrc's `emulators/wine` was not taken: it is
+9.0, builds its Windows half with the host's compiler, and cannot
+cross-build (no Wine tools for the build machine). Its Makefile is
+`ports/wine`'s build in pkgsrc's form: Wine's tools for the build machine
+first, with `NATIVE_CC` and pkgsrc's own FreeType (a `TOOL_DEPENDS`); the
+Unix half with MyNOS's compiler; the PE half with llvm-mingw, a second
+distfile; `patches/patch-configure` is `ports/wine`'s patch, keyed on
+`wine_mynos=yes` (pkgsrc names the host `x86_64-pc-linux-musl`).
+
+**What it changes:** X's libraries and FreeType are pkgsrc's (libX11,
+libXext, libXrender, freetype2: already published for Emacs), and the
+package depends on them (`@pkgdep`): `pkg install wine` installs them
+with it. That ends two of the package's problems above: how a native
+package names a pkgsrc one, and the native package's check of dynamic
+programs (mynos-m3mx.7: pkgsrc's archives do not go through
+`pkg-build-native.sh`). The files are `ports/wine`'s, the same 928 (192 MB
+in `lib`, 12 MB in `share`), in `/usr/local`: `/usr/local/bin/wine` (a link
+to the loader) and `wineserver`. The X server stays MyNOS's package
+xserver, which a pkgsrc package cannot name: the README says it.
+
+**Results** (`PKGSRC=DIR ports/wine/check-x11.sh`, x86-64 under KVM, the
+18 archives of the build as a repository on the disk): `pkg install wine`
+ends 0, installing Wine with libXrender, libX11, libXext, freetype2 and
+what they need; `wineboot` makes `/home/user/.wine`; notepad's window is
+there 90 s after the script started (with Wine's Mono and Gecko off, its
+dialog no longer in the way) and takes the keys ("Hello from MyNOS").
+
+**Building:** `bmake package` in `emulators/wine-mynos` (doc/guides/pkgsrc.md),
+4 min 19 s on 16 processors once its dependencies are there. Not
+published: Wine is not in `ports/pkgsrc/set`. `ports/wine` stays as phase
+0's record.
+
+## X's extensions (2026-12-30, mynos-m3mx.25)
+
+Wine's X11 driver loads an extension's library by name when configure
+found it, and goes without otherwise. Xmynos already answers four that
+Wine uses: RandR (one mode, its window's size), XInput 2 (the server's
+own), XFIXES and Render's ARGB cursors (handed to displayd as the
+window's pointer). What was missing were the client libraries, so the
+package now builds with pkgsrc's libXrandr, libXi, libXcursor and
+libXfixes, which become its dependencies too:
+- display modes and the monitor's size from RandR;
+- raw and relative pointer events (XInput 2; XInput 1 for tablets);
+- Windows' colour cursors (Xcursor);
+- clipboard owner changes (XFIXES).
+
+The Makefile stops the build if configure misses any of them, since
+configure only notes a missing one.
+
+Left out, each with its reason:
+- **XF86VidMode:** only Xorg's own server answers it, and it is Wine's
+  fallback when RandR is missing.
+- **Xinerama:** Xmynos is one screen, and the server's Xinerama is off
+  unless it is started with `+xinerama`.
+- **Xcomposite:** Wine uses it for OpenGL's child windows, which this
+  build has not.
+
+No change to Xmynos. Its RandR has only one mode, so a program asking for
+another (a game at 640x480) is refused; that would be Xmynos's work, with
+displayd's scaling.
+
+**Checked** (`PKGSRC=DIR ports/wine/check-x11.sh`, with Wine's traces
+for these extensions in notepad's log; the old package and the new one
+on the same MyNOS):
+- **Old package:** "XRandR support not compiled in".
+- **New package:** "Found XRandR 1.6", "XInput2 2.2 available", "xfixes
+  succesully initialized", and no "Xcursor failed to load"; notepad's
+  window took the keys as before, and its errors were the same four.
+
+Build 5 min 33 s, with the four libraries; the package is 23 kB larger.
 
 ## Speed: the first wineboot (2026-12-28, mynos-m3mx.26)
 

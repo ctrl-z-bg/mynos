@@ -194,7 +194,7 @@ a service too: two of its domains serve **power/1** and **supervisor/1**
 | `console` | `services/console/consoled.c` | C | io | `driver` | console/1 |
 | `tmpfs` | `services/tmpfs/tmpfs.ml` | OCaml | — | `start` | fs/1 |
 | `clipboard` | `services/clipboard/clipboard_service.ml` | OCaml | — | `start` | clipboard/1: `get`, `set` (a text), `get_item`, `set_item` (a text, files or a PNG picture), `history`, `choose`, `forget` (what was copied before: 20 things, 8 MB) |
-| `ata0` | `services/ata/ata.ml` | OCaml | io | `driver` | block/1 |
+| `ata0` | `services/ata/ata.ml` | OCaml | io | `driver` | block/1 (read only unless `/etc/drivers/ahciwrite` names the disk; QEMU's disks writable) |
 | `vblk0` | `services/virtio/vblkd.c` | C | io | `driver` | block/1 (a virtio disk, E.8) |
 | `ahci0` | `services/ahci/ahcid.c` | C | io | `driver` | block/1 (a PC's SATA disk, read only unless `/etc/drivers/ahciwrite` names it, E.8) |
 | `fatfs` | `services/fatfs/fatfs.ml` | OCaml | — | `start` | fs/1 |
@@ -763,6 +763,8 @@ not connected. Protocol **net/1**
 | 24 | `peers` | `socket:I` | `L<pid:I>`: the processes at a connection's other end, if it is on this machine; empty: another machine's; an error once that end has closed (`vncd` and `httpd`'s `/screen` ask it) | yes |
 | 25 | `nodelay` | `(socket:I,on:I)` | `U`: a TCP socket's small sends go at once (1), or wait for the acknowledgement of those before, to go together (0, as sockets begin). SSH and `ipcd` ask it: a call through `ipcd` took 300 ms without | |
 | 26 | `interfaces` | `U` | `L<((name:S,card:S,up:B),(mac:S,address:S,netmask:S),(gateway:S,mtu:I,(rx_bytes:F,rx_packets:F,(tx_bytes:F,tx_packets:F))))>`: the interfaces, `lo`, the card as `eth0`, `wg0` when up; each one's card, whether it is up, MAC, address, netmask, gateway, MTU, and the bytes and packets in and out since netd started (`lo`'s 0). libmynos's `SIOCGIF*` ioctls and procfs's `/proc/net/dev` and `route` are made of it (`ifconfig`, `route`: mynos-7wqy.16) | safe |
+| 27 | `listen_at` | `(address:S,port:I)` | `I`: `listen`, reached at one of this machine's addresses only (127.0.0.1: from this machine): C's `bind` with an address. A port is one listener's at an address: 0.0.0.0 is all of them | |
+| 28 | `udp_bind_at` | `(address:S,port:I)`, 0 any | `I`: `udp_bind`, the same | |
 
 - *One thread runs lwIP* (its raw API, `NO_SYS`): the main loop, which
   wakes on a request, an interrupt or every 100 ms. A listener thread

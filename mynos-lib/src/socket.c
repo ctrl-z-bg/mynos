@@ -77,7 +77,8 @@
 enum { N_CONFIG = 0, N_RESOLVE = 2, N_CONNECT = 3, N_LISTEN = 4,
        N_ACCEPT = 5, N_SEND = 6, N_RECV = 7, N_CLOSE = 8, N_TIMEOUT = 9,
        N_UDP_BIND = 11, N_SEND_TO = 12, N_RECV_FROM = 13, N_POLL = 14,
-       N_SHUTDOWN = 16, N_TAKE = 22, N_HAS = 23, N_PING = 1, N_INTERFACES = 26 };
+       N_SHUTDOWN = 16, N_TAKE = 22, N_HAS = 23, N_PING = 1, N_INTERFACES = 26,
+       N_LISTEN_AT = 27, N_UDP_BIND_AT = 28 };
 
 /* netd's Poll flags */
 #define P_IN   1
@@ -94,6 +95,7 @@ struct msock {
   int type;                     /* SOCK_STREAM or SOCK_DGRAM */
   int id;                       /* netd's socket, -1 for none yet */
   int port;                     /* bound to (0: none) */
+  struct in_addr at;            /* and at which address (0: all) */
   int listening;
   int rd_shut;                  /* shutdown(SHUT_RD): reads give 0 */
   int wr_shut;                  /* shutdown(SHUT_WR): writes fail (EPIPE) */
@@ -106,6 +108,7 @@ struct msock {
   int connecting;               /* a non-blocking connect under way */
   int error;                    /* how it ended (SO_ERROR) */
   int shared;                   /* since a fork: another process has it too */
+  int options[8];               /* the options that do nothing, as they were set (kept_options) */
   struct local * local;         /* AF_UNIX's (below), or NULL */
 };
 
@@ -578,8 +581,22 @@ static int local_accept(struct msock * s, struct sockaddr * a, socklen_t * len, 
     snprintf(name, sizeof name, "%s-s", record);
     n->out = __mynos_pipe(name, O_WRONLY, 0);
     unlink(name);
-    /* (who connected has gone: the next) */
-    if (n->in < 0 || n->out < 0 || write(n->out, &me, sizeof me) != sizeof me) { free_local(n); continue; }
+    /* (who connected has gone already: a connection all the same, as on
+       Linux, what it wrote to be read, then its end. Its pipes gone too
+       (tmpfs keeps them some seconds): one with nothing in it. Going on to
+       the next, accept waited for ever for a client that had come; Perl's
+       IO::Socket tests, mynos-7wqy.51) */
+    if (n->in < 0 || n->out < 0) {
+      int p[2], q[2];
+      shut(&n->in); shut(&n->out);
+      if (pipe(p) < 0) { free_local(n); return -1; }
+      if (pipe(q) < 0) { close(p[0]); close(p[1]); free_local(n); return -1; }
+      close(p[1]); close(q[0]);
+      n->in = p[0]; n->out = q[1];
+    } else if (!(__mynos_pipe_ready(n->out) & FS_HUNG_UP) && write(n->out, &me, sizeof me) != sizeof me && errno != EPIPE) {
+      free_local(n);
+      return -1;
+    }
     n->pid = atoi(record + strlen("/tmp/.unix-"));
     strcpy(n->path, l->path);
     snprintf(n->fds_out, sizeof n->fds_out, "%s-s.fds", record);
@@ -788,13 +805,35 @@ static int adopt(struct msock * s, long long id)
 }
 
 /* a UDP socket's netd socket, bound to s->port (0: any) */
+/* a request that takes the socket's port, and its address if it has one */
+static void net_open(wire_writer * w, struct msock * s, int all, int at)
+{
+  char b[INET_ADDRSTRLEN];
+  net_start(w, s->at.s_addr ? at : all);
+  if (s->at.s_addr) wire_put_cstring(w, inet_ntop(AF_INET, &s->at, b, sizeof b));
+  wire_put_int(w, s->port);
+}
+
 static int udp_open(struct msock * s)
 {
   wire_writer w;
   if (s->id >= 0) return 0;
-  net_start(&w, N_UDP_BIND);
-  wire_put_int(&w, s->port);
+  net_open(&w, s, N_UDP_BIND, N_UDP_BIND_AT);
   return adopt(s, net_int(&w));
+}
+
+/* whether an address is one of this machine's: 0.0.0.0, 127.x, an interface's */
+static int own_address(struct in_addr a)
+{
+  struct ifaddrs * l, * i;
+  int own = 0;
+  if (a.s_addr == 0 || (ntohl(a.s_addr) >> 24) == 127) return 1;
+  if (getifaddrs(&l) < 0) return 0;
+  for (i = l; i && !own; i = i->ifa_next)
+    own = i->ifa_addr && i->ifa_addr->sa_family == AF_INET
+      && ((struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr == a.s_addr;
+  freeifaddrs(l);
+  return own;
 }
 
 int bind(int fd, const struct sockaddr * a, socklen_t len)
@@ -804,8 +843,10 @@ int bind(int fd, const struct sockaddr * a, socklen_t len)
   if (s && s->local) return local_bind(s, a, len);
   if (s == NULL || to_sin(a, len, &sin) < 0) return -1;
   if (s->port || s->id >= 0) { errno = EINVAL; return -1; }
+  if (!own_address(sin.sin_addr)) { errno = EADDRNOTAVAIL; return -1; }
   s->port = ntohs(sin.sin_port);
-  if (s->type == SOCK_DGRAM && udp_open(s) < 0) { s->port = 0; return -1; }
+  s->at = sin.sin_addr;
+  if (s->type == SOCK_DGRAM && udp_open(s) < 0) { s->port = 0; s->at.s_addr = 0; return -1; }
   return 0;
 }
 
@@ -813,6 +854,7 @@ int listen(int fd, int backlog)
 {
   struct msock * s = sock_of(fd);
   wire_writer w;
+  int tries, any;
   (void)backlog;                          /* netd keeps its own */
   if (s == NULL) return -1;
   if (s->local) {
@@ -823,12 +865,20 @@ int listen(int fd, int backlog)
   }
   if (s->type != SOCK_STREAM) { errno = EOPNOTSUPP; return -1; }
   if (s->listening) return 0;
-  if (s->id >= 0 || s->port == 0) { errno = EINVAL; return -1; }
-  net_start(&w, N_LISTEN);
-  wire_put_int(&w, s->port);
-  if (adopt(s, net_int(&w)) < 0) {
+  if (s->id >= 0) { errno = EINVAL; return -1; }
+  /* (port 0, or never bound: a free one of the dynamic ports, which
+     getsockname says) */
+  for (tries = any = s->port == 0 ? 64 : 0; ; tries--) {
+    if (any) {
+      struct timespec t;
+      clock_gettime(CLOCK_MONOTONIC, &t);
+      s->port = 49152 + ((unsigned int)t.tv_nsec / 7919 + (unsigned int)getpid() * 131 + (unsigned int)tries * 257) % 16384;
+    }
+    net_open(&w, s, N_LISTEN, N_LISTEN_AT);
+    if (adopt(s, net_int(&w)) >= 0) break;
     if (errno == EIO) errno = EADDRINUSE;
-    return -1;
+    if (any) s->port = 0;
+    if (errno != EADDRINUSE || tries <= 1) return -1;
   }
   s->listening = 1;
   return 0;
@@ -1788,9 +1838,25 @@ int shutdown(int fd, int how)
 
 /* ---- options ---- */
 
+/* the options taken that do nothing here: what was set is said again. {what
+   getsockopt says before, and is given back} */
+static const struct { int level, name, first; } kept_options[] = {
+  { SOL_SOCKET, SO_REUSEADDR, 0 }, { SOL_SOCKET, SO_KEEPALIVE, 0 }, { SOL_SOCKET, SO_BROADCAST, 0 },
+  { SOL_SOCKET, SO_REUSEPORT, 0 }, { SOL_SOCKET, SO_SNDBUF, 65536 }, { SOL_SOCKET, SO_RCVBUF, 65536 },
+  { IPPROTO_TCP, TCP_NODELAY, 0 },
+};
+static int kept_option(int level, int name)
+{
+  int i;
+  for (i = 0; i < (int)(sizeof kept_options / sizeof kept_options[0]); i++)
+    if (kept_options[i].level == level && kept_options[i].name == name) return i;
+  return -1;
+}
+
 int setsockopt(int fd, int level, int name, const void * v, socklen_t len)
 {
   struct msock * s = sock_of(fd);
+  int k = kept_option(level, name), i;
   if (s == NULL) return -1;
   if (level == SOL_SOCKET && name == SO_RCVTIMEO) {
     const struct timeval * tv = v;
@@ -1799,12 +1865,13 @@ int setsockopt(int fd, int level, int name, const void * v, socklen_t len)
     if (s->id >= 0) return net_set_timeout(s->id, s->timeout_ms);
     return 0;
   }
-  if (level == SOL_SOCKET &&
-      (name == SO_SNDTIMEO || name == SO_REUSEADDR || name == SO_KEEPALIVE ||
-       name == SO_BROADCAST || name == SO_LINGER || name == SO_RCVBUF ||
-       name == SO_SNDBUF || name == SO_REUSEPORT))
-    return 0;                             /* accepted, nothing to do */
-  if (level == IPPROTO_TCP && name == TCP_NODELAY) return 0;
+  if (k >= 0) {                           /* accepted, nothing to do: kept, less its first value */
+    if (len < sizeof i) { errno = EINVAL; return -1; }
+    memcpy(&i, v, sizeof i);
+    s->options[k] = i - kept_options[k].first;
+    return 0;
+  }
+  if (level == SOL_SOCKET && (name == SO_SNDTIMEO || name == SO_LINGER)) return 0;
   errno = ENOPROTOOPT;
   return -1;
 }
@@ -1812,7 +1879,7 @@ int setsockopt(int fd, int level, int name, const void * v, socklen_t len)
 int getsockopt(int fd, int level, int name, void * v, socklen_t * len)
 {
   struct msock * s = sock_of(fd);
-  int i;
+  int i, k;
   if (s == NULL) return -1;
   if (level == SOL_SOCKET && name == SO_RCVTIMEO && *len >= sizeof(struct timeval)) {
     struct timeval tv;
@@ -1830,12 +1897,17 @@ int getsockopt(int fd, int level, int name, void * v, socklen_t * len)
     *len = sizeof c;
     return 0;
   }
-  if (level != SOL_SOCKET || (name != SO_ERROR && name != SO_TYPE) ||
-      *len < sizeof(int)) {
-    errno = ENOPROTOOPT;
-    return -1;
+  if (*len < sizeof(int)) { errno = EINVAL; return -1; }
+  if ((k = kept_option(level, name)) >= 0) i = s->options[k] + kept_options[k].first;
+  else if (level != SOL_SOCKET) { errno = ENOPROTOOPT; return -1; }
+  else switch (name) {
+  case SO_TYPE: i = s->type; break;
+  case SO_ERROR: i = s->error; break;
+  case SO_DOMAIN: i = s->local ? AF_UNIX : AF_INET; break;
+  case SO_PROTOCOL: i = s->local ? 0 : s->type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP; break;
+  case SO_ACCEPTCONN: i = s->listening != 0; break;
+  default: errno = ENOPROTOOPT; return -1;
   }
-  i = name == SO_TYPE ? s->type : s->error;
   if (name == SO_ERROR) s->error = 0;
   memcpy(v, &i, sizeof i);
   *len = sizeof i;
@@ -1871,7 +1943,8 @@ int getsockname(int fd, struct sockaddr * a, socklen_t * len)
   if (s == NULL) return -1;
   if (s->local) { put_un(a, len, s->local->path); return 0; }
   make_sin("0.0.0.0", s->port, &sin);
-  if (s->id >= 0 && !s->listening && s->type == SOCK_STREAM) {
+  sin.sin_addr = s->at;
+  if (s->id >= 0 && !s->listening && s->type == SOCK_STREAM && !s->at.s_addr) {
     net_start(&w, N_CONFIG);
     if (net_call(&w, &r, &msg) == 0) {
       wire_get_cstring(&r, mac, sizeof mac);

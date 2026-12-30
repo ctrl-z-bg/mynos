@@ -58,6 +58,9 @@ type _ request =
       (* small sends at once (TCP_NODELAY) *)
   | Interfaces : iface list request
       (* lo, eth0, wg0 when up: each one's address, MTU, traffic *)
+  | Listen_at : string * int -> int request
+  | Udp_bind_at : string * int -> int request
+      (* Listen, Udp_bind at one of this machine's addresses *)
 
 let config_codec =
   Wire.(conv
@@ -196,7 +199,13 @@ module Protocol = struct
         "The network's interfaces: lo, the card as eth0, wg0 when it is up; each one's card, \
          whether it is up, MAC, address, netmask, gateway, MTU, and the bytes and packets \
          received and sent since netd started (lo's not counted: 0)."
-        Wire.unit Wire.(list iface_codec) ]
+        Wire.unit Wire.(list iface_codec);
+      request 27 "listen_at"
+        "listen, reached at one of this machine's addresses only (127.0.0.1: from this machine)."
+        Wire.(pair (field "address" string) (field "port" int)) Wire.int;
+      request 28 "udp_bind_at"
+        "udp_bind, reached at one of this machine's addresses only."
+        Wire.(pair (field "address" string) (field "port" int)) Wire.int ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -232,6 +241,8 @@ module Protocol = struct
     | Peers s -> case 24; int s
     | Nodelay (s, on) -> case 25; int s; int (if on then 1 else 0)
     | Interfaces -> case 26
+    | Listen_at (a, p) -> case 27; str a; int p
+    | Udp_bind_at (a, p) -> case 28; str a; int p
 
   let read_request r =
     let str () = Wire.read r Wire.string and int () = Wire.read r Wire.int in
@@ -265,6 +276,8 @@ module Protocol = struct
     | 24 -> Request (Peers (int ()))
     | 25 -> let s = int () in Request (Nodelay (s, int () <> 0))
     | 26 -> Request Interfaces
+    | 27 -> let a = str () in Request (Listen_at (a, int ()))
+    | 28 -> let a = str () in Request (Udp_bind_at (a, int ()))
     | n -> raise (Wire.Error (Printf.sprintf "net: unknown request %d" n))
 
   let reply : type a. a request -> a Wire.t = function
@@ -295,6 +308,8 @@ module Protocol = struct
     | Peers _ -> Wire.(list int)
     | Nodelay _ -> Wire.unit
     | Interfaces -> Wire.list iface_codec
+    | Listen_at _ -> Wire.int
+    | Udp_bind_at _ -> Wire.int
 end
 
 module I = Ipc.Make (Protocol)

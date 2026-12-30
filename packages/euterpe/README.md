@@ -10,7 +10,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe song.eut             a project saved before
     euterpe --plugins            the plugins found (and what failed), no window
 
-## What it does (version 0.5.7)
+## What it does (version 0.6.0)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
@@ -64,6 +64,18 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   track sends to an FX return; a return's In green while something comes
   in, its window saying who sends it (a knob a track, pre- or post-fader).
   Mix, Add FX return opens that window at once.
+- **Opening audio:** File, Open audio picks one file or several (Ctrl
+  and a click: one more or one less; Shift: a run; Ctrl+A: all), a track
+  each, placed at the playhead.
+- **Mono tracks stay mono:** a mono track's effects run on one channel
+  until one makes it stereo (a reverb, a chorus, a ping-pong delay...):
+  less work, the same sound. Its chain window marks each effect's output
+  mono or stereo, and "to mono" where a one-input plugin sums stereo.
+  A silent track's effects stop once their tails have died away; a
+  stereo file whose two channels are the same plays as mono.
+- **Each track its input:** hold a track's R (or right-click it) to
+  choose In 1, In 2 or In 1+2 (stereo); every armed track records its own
+  take, mono unless it takes the pair.
 - **Rendering** in a box of its own (File, Render..., or R; Export
   regions): the selection (or the whole song) or chosen regions; WAV
   (24 bits, 16 dithered, 32-bit float), MP3 (VBR or 128 to 320 kbps),
@@ -109,8 +121,10 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   settings or loads them (~/.euterpe/presets).
 - **A channel's effects:** a chain of inserts (any number; its page,
   the channel's name clicked, shows them as tabs) and an FX bank: Mix,
-  Add FX return (Hall, Plate, Room, Cathedral by convolution, Delay,
-  Chorus...); each channel's page has a send knob for each return.
+  Add FX return opens the same picker as the effects (any effect or
+  plugin, set all wet; or an empty return). A track's Add effect offers
+  its sends there too: Send to each return, or to a new one; each
+  channel's page has a send knob for each return.
 - **A convolution reverb** of its own, with no latency: spaces made
   (hall, room, plate, chamber, cathedral), real spaces that come with it
   (York Minster, Hamilton Mausoleum, Elveden Hall, a typing room, from

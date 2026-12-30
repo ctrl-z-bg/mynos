@@ -26,8 +26,11 @@
 #define _GNU_SOURCE
 #include <stdarg.h>
 #include <string.h>
+#include <stdlib.h>
 #include <errno.h>
 #include <unistd.h>
+#include <sys/syscall.h>
+#include <sys/ioctl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <sys/prctl.h>
@@ -541,6 +544,80 @@ ssize_t sendfile(int out, int in, off_t * offset, size_t count)
 }
 ssize_t sendfile64(int out, int in, off_t * offset, size_t count) __attribute__((alias("sendfile")));
 
+/* posix_fadvise: advice, which MyNOS's file servers take none of; what it
+   checks is Linux's (wineserver's for each file it maps, mynos-m3mx.6).
+   Returns the error, errno left as it was */
+int posix_fadvise(int fd, off_t off, off_t len, int advice)
+{
+  struct stat st;
+  int was = errno, e = 0;
+  (void)off;
+  if (fstat(fd, &st) < 0) e = EBADF;
+  else if (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)) e = ESPIPE;
+  else if (len < 0 || advice < POSIX_FADV_NORMAL || advice > POSIX_FADV_NOREUSE) e = EINVAL;
+  errno = was;
+  return e;
+}
+
+/* posix_fallocate: the file's blocks from off to off + len made, so that
+   writing there does not find the disk full. Without Linux's call, as
+   glibc's own where the file system has none: where the file was, one byte
+   of each block read, and a zero written over a zero (a hole, ext2's, gets
+   its block; a block written already is left as it was); past its end,
+   zeros written, which make it longer. As glibc's, not atomic: a byte
+   another program writes at that moment, in a block of zeros, may be lost.
+   Wine's SetFileValidData (mynos-m3mx.6). Returns the error */
+static int allocate(int fd, off_t off, off_t len)
+{
+  struct stat st;
+  off_t end, at, step;
+  int fl;
+  if (off < 0 || len <= 0) return EINVAL;
+  if ((fl = fcntl(fd, F_GETFL)) < 0 || fstat(fd, &st) < 0) return EBADF;
+  if ((fl & O_ACCMODE) == O_RDONLY) return EBADF;
+  if (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)) return ESPIPE;
+  if (S_ISDIR(st.st_mode)) return EISDIR;
+  if (!S_ISREG(st.st_mode)) return ENODEV;
+  if (off > (off_t)(((uint64_t)1 << 63) - 1) - len) return EFBIG;
+  end = off + len;
+  step = st.st_blksize >= 512 && st.st_blksize <= 65536 ? st.st_blksize : 4096;
+  /* (O_APPEND: every write goes to the end, a probe's too; only the end's) */
+  for (at = off; !(fl & O_APPEND) && at < end && at < st.st_size; at = (at / step + 1) * step) {
+    unsigned char c;
+    ssize_t n = pread(fd, &c, 1, at);
+    if (n < 0) return errno;
+    if (n == 1 && c != 0) continue;
+    if (pwrite(fd, "", 1, at) != 1) return errno ? errno : EIO;
+  }
+  if (end > st.st_size) {
+    size_t room = 65536;
+    char * zeros = calloc(1, room);
+    if (!zeros) return ENOMEM;
+    for (at = st.st_size; at < end; ) {
+      size_t want = end - at < (off_t)room ? (size_t)(end - at) : room;
+      ssize_t w = pwrite(fd, zeros, want, at);
+      if (w <= 0) { int e = w < 0 ? errno : EIO; free(zeros); return e; }
+      at += w;
+    }
+    free(zeros);
+  }
+  return 0;
+}
+int posix_fallocate(int fd, off_t off, off_t len)
+{
+  int was = errno, e = allocate(fd, off, len);
+  errno = was;
+  return e;
+}
+/* fallocate, Linux's: mode 0 is posix_fallocate; the others (keeping the
+   size, punching holes) EOPNOTSUPP, as a file system that has them not */
+int fallocate(int fd, int mode, off_t off, off_t len)
+{
+  int e = mode ? EOPNOTSUPP : allocate(fd, off, len);
+  if (e) { errno = e; return -1; }
+  return 0;
+}
+
 /* getrusage: this process's processor time, the kernel's (its clock's
    ticks of 10 ms that found it running: native 38), all as user time;
    its children's not kept (0), nor the rest */
@@ -588,3 +665,70 @@ int mlockall(int flags)
   return 0;
 }
 int munlockall(void) { return 0; }
+
+/* ---- syscall(2) ---- */
+
+static long raw_syscall(long n, long a, long b, long c, long d, long e, long f)
+{
+#if defined(__x86_64__)
+  register long r10 __asm__("r10") = d, r8 __asm__("r8") = e, r9 __asm__("r9") = f;
+  long r;
+  __asm__ volatile ("syscall" : "=a"(r) : "a"(n), "D"(a), "S"(b), "d"(c), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+  return r;
+#elif defined(__aarch64__)
+  register long x8 __asm__("x8") = n, x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c,
+    x3 __asm__("x3") = d, x4 __asm__("x4") = e, x5 __asm__("x5") = f;
+  __asm__ volatile ("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2), "r"(x3), "r"(x4), "r"(x5) : "memory");
+  return x0;
+#else
+  /* (ebx may hold the GOT, ebp the frame: both from memory, put back) */
+  long af[2] = { a, f }, r;
+  __asm__ volatile ("pushl %1; pushl %%ebx; pushl %%ebp; movl 8(%%esp), %%ebx; movl 4(%%ebx), %%ebp; movl (%%ebx), %%ebx; "
+                    "int $128; popl %%ebp; popl %%ebx; addl $4, %%esp"
+                    : "=a"(r) : "g"(&af), "a"(n), "c"(b), "d"(c), "S"(d), "D"(e) : "memory");
+  return r;
+#endif
+}
+
+/* a call made by its number, past the C library: what is about descriptors
+   and files is ours, the kernel has none of them. (libuv closes so, that a
+   thread be not cancelled there: the pipe stayed open and its reader, waiting
+   for the end, waited for ever: CMake, mynos-7wqy.56.) The rest to the kernel */
+long syscall(long n, ...)
+{
+  va_list ap;
+  long a, b, c, d, e, f, r;
+  va_start(ap, n);
+  a = va_arg(ap, long); b = va_arg(ap, long); c = va_arg(ap, long);
+  d = va_arg(ap, long); e = va_arg(ap, long); f = va_arg(ap, long);
+  va_end(ap);
+  switch (n) {
+  case SYS_close: return close((int)a);
+  case SYS_read: return read((int)a, (void *)b, (size_t)c);
+  case SYS_write: return write((int)a, (const void *)b, (size_t)c);
+  case SYS_openat: return openat((int)a, (const char *)b, (int)c, (mode_t)d);
+  case SYS_dup: return dup((int)a);
+  case SYS_dup3: return dup3((int)a, (int)b, (int)c);
+  case SYS_pipe2: return pipe2((int *)a, (int)b);
+  case SYS_ioctl: return ioctl((int)a, (int)b, (void *)c);
+#ifdef SYS_fcntl
+  case SYS_fcntl:
+#endif
+#ifdef SYS_fcntl64
+  case SYS_fcntl64:
+#endif
+    return fcntl((int)a, (int)b, c);
+#ifdef SYS_open
+  case SYS_open: return open((const char *)a, (int)b, (mode_t)c);
+#endif
+#ifdef SYS_dup2
+  case SYS_dup2: return dup2((int)a, (int)b);
+#endif
+#ifdef SYS_pipe
+  case SYS_pipe: return pipe((int *)a);
+#endif
+  }
+  r = raw_syscall(n, a, b, c, d, e, f);
+  if (r < 0 && r > -4096) { errno = (int)-r; return -1; }
+  return r;
+}

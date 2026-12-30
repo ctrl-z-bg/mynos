@@ -8,9 +8,11 @@
      check,LBA,COUNT,SEED     the sectors read back: "same", or where not
      zero,LBA,COUNT           they are all zeros: "same", or where not
      flush                    the disk's cache to its medium
+     service=NAME             the disk's service from here on, before the
+                              others (ata0: tests/users/atawrite.py)
    The pattern is ahciwrite.py's too: the host compares the image. *)
 
-let service = "ahci0"
+let service = ref "ahci0"
 
 let pattern lba seed =
   let b = Bytes.make Block.sector '\000' in
@@ -35,7 +37,7 @@ let error m = List.hd (String.split_on_char '\n' m)
 
 let run d arg =
   match String.split_on_char ',' arg with
-  | [ "describe" ] -> (Ipc.describe service).Ipc.summary
+  | [ "describe" ] -> (Ipc.describe !service).Ipc.summary
   | [ "write"; l; c; s ] ->
     let l = int_of_string l and c = int_of_string c and s = int_of_string s in
     Block.write (Lazy.force d) l (patterns l c s); "ok"
@@ -52,9 +54,11 @@ let run d arg =
   | _ -> "what?"
 
 let () =
-  let d = lazy (Block.connect ~service ()) in
+  let d = lazy (Block.connect ~service:!service ()) in
   Array.iteri (fun i arg ->
-      if i > 0 then begin
+      if i > 0 && String.starts_with ~prefix:"service=" arg then
+        service := String.sub arg 8 (String.length arg - 8)
+      else if i > 0 then begin
         let r = match run d arg with
           | r -> r
           | exception Ipc.Remote_error (_, m) -> error m

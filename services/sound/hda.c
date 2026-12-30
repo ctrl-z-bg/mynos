@@ -704,6 +704,7 @@ void hda_tick(void)
 
 #else                                           /* elsewhere: none */
 int hda_open(char * what, int len) { (void)what; (void)len; return 0; }
+int hda_codecs(unsigned int * out, int max) { (void)out; (void)max; return 0; }
 int hda_current(void) { return -1; }
 void hda_put(int h, const short * pcm) { (void)h; (void)pcm; }
 void hda_tick(void) {}

@@ -57,6 +57,7 @@ type pipe = {
   mutable reads : waiting_read list;          (* the first come first *)
   mutable writes : (int * int * string) list; (* channel, descriptor, data *)
   mutable fds : int list;                     (* its descriptors *)
+  mutable left : float;                       (* when its maker was found gone, 0.: not *)
 }
 and waiting_read = { ch : int; fd : int; max : int; all : bool }
 
@@ -221,7 +222,14 @@ let sweep () =
       Hashtbl.remove descs fd) dead;
   let used p = Hashtbl.fold (fun _ d u -> u || d.node == p) descs false in
   let gone = Hashtbl.fold (fun n () l -> match Hashtbl.find files n with
-      | Pipe p as f when not p.kept && (p.anonymous <> "" || not (alive p.maker)) && not (used f) -> n :: l
+      | Pipe p as f when not p.kept && p.anonymous <> "" && not (used f) -> n :: l
+      (* (a local socket's client's, /tmp/.unix-PID-N-c and -s, waits some
+         seconds for who is to open it: a client that connects, writes and ends
+         before accept. A server's name goes at once: nobody there) *)
+      | Pipe p as f when not p.kept && p.anonymous = "" && not (alive p.maker) && not (used f) ->
+        let now = Mynos.uptime () in
+        if p.left = 0. then p.left <- now;
+        if now -. p.left > 5. || not (String.starts_with ~prefix:".unix-" n) then n :: l else l
       | File { unnamed = true; _ } as f when is_unnamed n && not (used f) -> n :: l
       | _ -> l) special [] in
   List.iter drop gone;
@@ -265,7 +273,7 @@ let do_open me name flags =
           pipes := true;
           Pipe { pabout = new_about 0o600; maker = me; anonymous = (if String.starts_with ~prefix:".pipe-" name then name else "");
                  kept = flags land Fs.o_keep <> 0;
-                 held = []; more = []; size = 0; reads = []; writes = []; fds = [] }
+                 held = []; more = []; size = 0; reads = []; writes = []; fds = []; left = 0. }
         end else begin
           if is_unnamed name then unnamed := true;
           File { about = { (new_about (Fs.new_mode flags)) with names = if is_unnamed name then 0 else 1 }; data = Bytes.create 256; size = 0; locks = []; held = Fsguard.not_held (); id = 0; version = 0;

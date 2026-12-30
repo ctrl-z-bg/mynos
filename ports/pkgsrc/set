@@ -10,3 +10,6 @@ lang/python313
 games/scummvm
 emulators/dosbox-x
 pkgtools/pkgin
+games/chocolate-doom
+games/freedoom
+emulators/vice

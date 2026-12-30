@@ -130,6 +130,10 @@ type _ request =
       (** lo, the card as eth0, wg0 when it is up: each one's addresses, MTU
           and traffic, for ifconfig and route (libmynos's SIOCGIF* ioctls,
           /proc/net/dev and route; mynos-7wqy.16) *)
+  | Listen_at : string * int -> int request
+  | Udp_bind_at : string * int -> int request
+      (** [Listen] and [Udp_bind], reached at one of this machine's
+          addresses only ("127.0.0.1": from this machine) *)
 
 module Protocol : Ipc.PROTOCOL with type 'a request = 'a request
 

@@ -415,8 +415,10 @@ window's text, buttons and pictures larger or smaller, from 75% to 200%:
 sharp, as the text is drawn at the size it is shown. It starts at a size
 chosen from the screen (larger on a dense one, from the size the screen
 reports); **Automatic** goes back to it. Each window follows when you
-click into it. The browser's pages, the emulators, Paint and the music
-programs keep their own sizes (their pictures are their own).
+click into it. The browser's tabs and address bar follow too, but not
+its pages (Ctrl-plus and Ctrl-minus zoom those); the emulators, Paint
+and the music programs keep their own sizes (their pictures are their
+own).
 
 **The file picker.** Recordings and System have a **Files** button that
 opens a picker over their window, to choose a recording:
