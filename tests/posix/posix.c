@@ -4903,6 +4903,29 @@ static void perls(void)
   }
   st = status_of(pid);
   check("/dev/tty with no terminal: ENXIO", st == 7);
+
+  /* a session's leader opens one: it is its /dev/tty, before it is on 0, 1
+     or 2 (xterm's child, started with its output to a file: mynos-7wqy.58) */
+  if ((pid = fork()) == 0) {
+    int m = posix_openpt(O_RDWR | O_NOCTTY), t, u;
+    char name[32];
+    k = open("/dev/null", O_RDWR);
+    dup2(k, 0); dup2(k, 1); dup2(k, 2);
+    if (m < 0 || grantpt(m) || unlockpt(m) || !ptsname(m)) _exit(1);
+    strcpy(name, ptsname(m));
+    if (setsid() != getpid()) _exit(2);
+    if ((t = open(name, O_RDWR | O_NOCTTY)) < 0 || open("/dev/tty", O_RDWR) != -1 || errno != ENXIO) _exit(3);
+    if ((u = open(name, O_RDWR)) < 0 || (k = open("/dev/tty", O_RDWR)) < 0) _exit(4);
+    if (!isatty(k) || !ttyname(k) || strcmp(ttyname(k), name)) _exit(5);
+    if ((pid = fork()) == 0) {             /* a child's too, until a session of its own */
+      if (open("/dev/tty", O_RDWR) < 0) _exit(1);
+      _exit(setsid() == getpid() && open("/dev/tty", O_RDWR) == -1 && errno == ENXIO ? 7 : 2);
+    }
+    _exit(status_of(pid) == 7 ? 7 : 6);
+  }
+  st = status_of(pid);
+  check("  a terminal opened by a session's leader is its /dev/tty", st == 7);
+  if (st != 7) printf("posix: (%d: 3 O_NOCTTY, 4 /dev/tty not opened, 5 another, 6 a child's)\n", st);
 }
 
 int main(int argc, char ** argv)

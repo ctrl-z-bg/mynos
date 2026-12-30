@@ -165,6 +165,10 @@ void __mynos_console_is(const char * name, const struct termios * t);
 /* a slave opened by its path, -2: not such a path; the console service a
    descriptor (what a number opened) is a slave of, or NULL */
 int __mynos_pts_open(const char * path, int flags);
+/* /dev/tty's terminal, if the process has a controlling one that it opened or
+   took: a descriptor, -1 with errno, or -2; setsid's part (groups.c) */
+int __mynos_ctty_open(int flags);
+void __mynos_session_begins(void);
 int __mynos_console_fd(const char * name, int flags);   /* pts.c: a console service's descriptor */
 int __mynos_fd_offer(int fd, char * rec, int size);     /* fileio.c: SCM_RIGHTS */
 int __mynos_fd_take(const char * rec, int cloexec);
