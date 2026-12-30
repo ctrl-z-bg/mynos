@@ -323,6 +323,14 @@ Named for the muse of music, as MyNOS's programs are for the myths
   known). A stereo file whose two channels are the same in every sample
   (found as its waveform is made, kept beside it) is a mono source: one
   waveform, a mono track.
+- **A track's input** (the owner's, 2026-12-30, mynos-dchy.75): each
+  armed track records its own take from its own input: In 1, In 2 (mono)
+  or In 1+2 (stereo), chosen by holding its R or with the right button
+  (a menu of the card's inputs); new tracks In 1; kept in the project
+  ("input TID N"). A microphone with one channel: every take from it.
+  Monitoring hears each track's own input. Before, one take (stereo from
+  a card with two inputs) went to every armed track. soundd carries two
+  input channels: an interface with more is a further step.
 - **MIDI tracks and a SoundFont player** (the owner's, 2026-12-26,
   mynos-dchy.23, .24): a track may have an instrument (a SoundFont's
   preset) and MIDI clips: on the timeline in frames as audio clips,

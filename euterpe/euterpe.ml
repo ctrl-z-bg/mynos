@@ -173,13 +173,19 @@ let export_targets = [| (None, "as mixed"); (Some (-14.), "-14 LUFS (streaming)"
 (* a recording going on (mynos-nxp9.3): soundd's duplex stream, or where
    there is none (a USB microphone and another card: no one clock), the
    microphone's recording against the ordinary playing; the take *)
-type recording = {
+type take = {
+  ttid : int;                      (* its track *)
+  tin : int;                       (* the input's channel (0, 1), or -1: both (stereo) *)
+  tpath : string;                  (* a float WAV *)
+  toc : out_channel;
+  mutable tpeaks : float array;    (* its loudest sample every [peak_frames] (from its frame 0): drawn as it records *)
+  mutable tnpeaks : int;
+}
+and recording = {
   d : Duplex.t option;
   mic : Sound.stream option;
   rrate : int;                     (* the take's rate *)
-  mono : bool;                     (* the microphone has one channel: a mono take (mynos-dchy.54) *)
-  mutable peaks : float array;     (* the take's loudest sample every [peak_frames] (from its frame 0): drawn as it records *)
-  mutable npeaks : int;
+  takes : take list;               (* an armed track's each, from its own input (mynos-dchy.75) *)
   peak_frames : int;
   mutable lost : int;              (* the microphone's frames lost (silence in their place) *)
   rec_at : int;                    (* the timeline's frame where it began *)
@@ -189,8 +195,6 @@ type recording = {
   beat : float;                    (* the metronome's beat and bar, frames *)
   beats : int;
   tids : int list;                 (* the armed tracks it records into *)
-  path : string;                   (* the take: a float WAV *)
-  oc : out_channel;
   mutable i0 : int option;         (* the input period it began with (after the pre-roll) *)
   mutable trip0 : int;             (* the round trip then, frames: the take's first ones are before rec_at *)
   mutable frames : int;            (* frames written *)
@@ -338,17 +342,18 @@ let toggle_play st =
 let rec_period = 256
 let rec_preroll = 20                       (* periods while the lead settles: silence *)
 
-(* the left channel alone of [n] stereo frames: a mono microphone's take *)
-let write_left oc (m : Duplex.floats) at n =
+(* one channel ([c]: 0, 1) of [n] stereo frames: a mono take *)
+let write_chan oc (m : Duplex.floats) at c n =
   let b = Bytes.create (4 * n) in
-  for k = 0 to n - 1 do Bytes.set_int32_le b (4 * k) (Int32.bits_of_float (Bigarray.Array1.unsafe_get m (at + 2 * k))) done;
+  for k = 0 to n - 1 do Bytes.set_int32_le b (4 * k) (Int32.bits_of_float (Bigarray.Array1.unsafe_get m (at + 2 * k + c))) done;
   output_bytes oc b
 
-(* the take's next peak (its loudest sample), kept for the tracks' drawing *)
-let add_peak (rc : recording) v =
-  if rc.npeaks = Array.length rc.peaks then rc.peaks <- Array.append rc.peaks (Array.make (Array.length rc.peaks) 0.);
-  rc.peaks.(rc.npeaks) <- v;
-  rc.npeaks <- rc.npeaks + 1
+(* a take's next peak (its loudest sample), kept for its track's drawing *)
+let add_peak (tk : take) v =
+  if tk.tnpeaks = Array.length tk.tpeaks then tk.tpeaks <- Array.append tk.tpeaks (Array.make (Array.length tk.tpeaks) 0.);
+  tk.tpeaks.(tk.tnpeaks) <- v;
+  tk.tnpeaks <- tk.tnpeaks + 1
+let take_channels tk = if tk.tin < 0 then 2 else 1
 
 let write_floats oc (m : Duplex.floats) at n =
   let b = Bytes.create (4 * n) in
@@ -398,11 +403,18 @@ let record_loop st (rc : recording) d =
            | None -> for f = 0 to 2 * per - 1 do Bigarray.Array1.unsafe_set d.Duplex.mem (o + f) 0. done
            | Some i0 ->
              let ia = Duplex.input_at d i in
-             if rc.mono then write_left rc.oc d.Duplex.mem ia per
-             else write_floats rc.oc d.Duplex.mem ia (2 * per);
-             (let m = ref 0. in
-              for f = 0 to 2 * per - 1 do m := Float.max !m (Float.abs (Bigarray.Array1.unsafe_get d.Duplex.mem (ia + f))) done;
-              add_peak rc !m);
+             (* (each armed track's take, from its input) *)
+             List.iter (fun tk ->
+                 if tk.tin < 0 then write_floats tk.toc d.Duplex.mem ia (2 * per)
+                 else write_chan tk.toc d.Duplex.mem ia tk.tin per;
+                 let m = ref 0. in
+                 for f = 0 to per - 1 do
+                   let at = ia + 2 * f in
+                   let v = if tk.tin < 0 then Float.max (Float.abs (Bigarray.Array1.unsafe_get d.Duplex.mem at)) (Float.abs (Bigarray.Array1.unsafe_get d.Duplex.mem (at + 1)))
+                     else Float.abs (Bigarray.Array1.unsafe_get d.Duplex.mem (at + tk.tin)) in
+                   if v > !m then m := v
+                 done;
+                 add_peak tk !m) rc.takes;
              rc.frames <- rc.frames + per;
              let p = project st in
              (* (output slot i + lead plays the timeline from rstart + (i - i0) periods) *)
@@ -419,16 +431,21 @@ let record_loop st (rc : recording) d =
              end;
              if st.click || t < rc.rec_at then click_into p rc t per out;
              if st.monitor then
-               List.iter (fun tid -> match find_track p tid with
+               List.iter (fun tk -> match find_track p tk.ttid with
                    | Some tr when not tr.mute ->
-                     for f = 0 to 2 * per - 1 do mon.(f) <- Bigarray.Array1.unsafe_get d.Duplex.mem (ia + f) done;
+                     (* (its input: one channel on both sides, or the pair) *)
+                     for f = 0 to per - 1 do
+                       let l = Bigarray.Array1.unsafe_get d.Duplex.mem (ia + 2 * f) and r = Bigarray.Array1.unsafe_get d.Duplex.mem (ia + 2 * f + 1) in
+                       let l, r = if tk.tin = 0 then (l, l) else if tk.tin = 1 then (r, r) else (l, r) in
+                       mon.(2 * f) <- l; mon.(2 * f + 1) <- r
+                     done;
                      if not tr.fx_off then Mix.chain monst tr.fx mon per;
                      let gl, gr = Mix.pan_gains tr.pan in
                      for f = 0 to per - 1 do
                        out.(2 * f) <- out.(2 * f) +. mon.(2 * f) *. gl *. tr.volume;
                        out.(2 * f + 1) <- out.(2 * f + 1) +. mon.(2 * f + 1) *. gr *. tr.volume
                      done
-                   | _ -> ()) rc.tids;
+                   | _ -> ()) rc.takes;
              for f = 0 to 2 * per - 1 do Bigarray.Array1.unsafe_set d.Duplex.mem (o + f) out.(f) done;
              rc.pos <- rc.t0 + (i - i0 - Duplex.lead d) * per);
           Duplex.answer d i;
@@ -444,19 +461,25 @@ let record_loop st (rc : recording) d =
    few tens of ms, no one clock to measure them by) *)
 let mic_loop st (rc : recording) s ~start_play =
   let per = rc.rrate / 100 in
-  let fb = if rc.mono then 4 else 8 in              (* (a frame's bytes in the take) *)
-  let silence = Bytes.make (fb * per) '\000' in
+  (* (each take its input: a channel of the stereo frames read, or both) *)
   let write_pcm data n =
-    let b = Bytes.create (fb * n) in
-    let step = if rc.mono then 2 else 1 in         (* (mono: the left of each frame) *)
-    let m = ref 0 in
-    for k = 0 to (if rc.mono then n else 2 * n) - 1 do
-      let v = Bytes.get_int16_le (Bytes.unsafe_of_string data) (2 * k * step) in
-      if abs v > !m then m := abs v;
-      Bytes.set_int32_le b (4 * k) (Int32.bits_of_float (float v /. 32768.))
-    done;
-    add_peak rc (float !m /. 32768.);
-    output_bytes rc.oc b in
+    List.iter (fun tk ->
+        let tch = take_channels tk in
+        let b = Bytes.create (4 * tch * n) in
+        let m = ref 0 in
+        for k = 0 to n - 1 do
+          for c = 0 to tch - 1 do
+            let src = if tk.tin < 0 then c else tk.tin in
+            let v = Bytes.get_int16_le (Bytes.unsafe_of_string data) (2 * (2 * k + src)) in
+            if abs v > !m then m := abs v;
+            Bytes.set_int32_le b (4 * (k * tch + c)) (Int32.bits_of_float (float v /. 32768.))
+          done
+        done;
+        add_peak tk (float !m /. 32768.);
+        output_bytes tk.toc b) rc.takes in
+  let silence frames = List.iter (fun tk ->
+      output_bytes tk.toc (Bytes.make (4 * take_channels tk * frames) '\000');
+      for _ = 1 to frames / per do add_peak tk 0. done) rc.takes in
   (* (the microphone first: its first sound read, the playing begins; from
      then every frame kept, the take placed when the playing is first heard:
      its frames from before the start too, the clip from the start) *)
@@ -470,8 +493,7 @@ let mic_loop st (rc : recording) s ~start_play =
        end else begin
          let lost = min lost (10 * rc.rrate) in
          rc.lost <- rc.lost + lost;
-         for _ = 1 to lost / per do output_bytes rc.oc silence; add_peak rc 0. done;
-         output_bytes rc.oc (Bytes.sub silence 0 (fb * (lost mod per)));
+         if lost > 0 then silence lost;
          write_pcm data n;
          rc.frames <- rc.frames + lost + n;
          let heard = Play.position st.player in
@@ -515,16 +537,26 @@ let record_start st =
     | Ok (d, mic) ->
       let close () = Option.iter Duplex.close d; Option.iter (fun s -> try Sound.stop s with _ -> ()) mic in
       let rate = match d with Some d -> d.Duplex.rate | None -> p.rate in
-      (* (the microphone in use: one channel, a mono take) *)
-      let mono = match Sound.input () with _, 1, _ -> true | _ | exception _ -> false in
+      (* (the input in use: one channel, every take mono from it) *)
+      let one = match Sound.input () with _, 1, _ -> true | _ | exception _ -> false in
       let dir = takes_dir st in
       (try Unix.mkdir Source.cache_dir 0o755 with _ -> ());
       (try Unix.mkdir dir 0o755 with _ -> ());
-      let path = Printf.sprintf "%s/take-%d.wav" dir (int_of_float (Unix.gettimeofday ())) in
-      match Out_channel.open_bin path with
+      let now = int_of_float (Unix.gettimeofday ()) in
+      (* an armed track's take: its own file, from its input (mynos-dchy.75) *)
+      let open_take tid =
+        let tr = find_track p tid in
+        let tin = match tr with Some t when not one -> (match t.input with 2 -> 1 | 3 -> -1 | _ -> 0) | _ -> 0 in
+        let nm = match tr with
+          | Some t -> String.map (fun c -> if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '-' then c else '_') t.name
+          | None -> string_of_int tid in
+        let tpath = Printf.sprintf "%s/take-%d-%s.wav" dir now nm in
+        let toc = Out_channel.open_bin tpath in
+        output_string toc (Wav.header ~depth:Wav.Float32 ~channels:(if tin < 0 then 2 else 1) ~rate ~frames:0 ());
+        { ttid = tid; tin; tpath; toc; tpeaks = Array.make 1024 0.; tnpeaks = 0 } in
+      match List.map open_take armed with
       | exception Sys_error e -> close (); st.status <- "Not recording: " ^ e
-      | oc ->
-        output_string oc (Wav.header ~depth:Wav.Float32 ~channels:(if mono then 1 else 2) ~rate ~frames:0 ());
+      | takes ->
         let bar = int_of_float (bar_frames ~at:st.playhead p) in
         let punch = match st.sel with Some (a, b) when st.punch && b > a -> Some (a, b) | _ -> None in
         (* (punched: from the playhead if it is before the punch, else a bar before it) *)
@@ -532,9 +564,9 @@ let record_start st =
         (* (a count-in: the duplex stream's, it plays the clicks) *)
         let t0 = if st.count_in && d <> None then rec_at - bar else rec_at in
         let place = match punch with Some (a, _) -> a | None -> rec_at in
-        let rc = { d; mic; rrate = rate; mono; peaks = Array.make 1024 0.; npeaks = 0;
+        let rc = { d; mic; rrate = rate; takes;
                    peak_frames = (match d with Some d -> d.Duplex.period | None -> rate / 100); lost = 0; rec_at; t0; place; punch; beat = beat_frames p; beats = max 1 (fst p.meter);
-                   tids = armed; path; oc;
+                   tids = armed;
                    i0 = None; trip0 = 0; frames = 0; pos = st.playhead; stopping = false; failed = ""; thread = None } in
         st.recording <- Some rc;
         let what = Printf.sprintf "Recording into %d track%s%s" (List.length armed)
@@ -648,9 +680,10 @@ let record_stop st =
     Option.iter (fun s -> try Sound.stop s with _ -> ()) rc.mic;
     if rc.mic <> None then stop_play st;
     let rate = rc.rrate in
-    Out_channel.seek rc.oc 0L;
-    output_string rc.oc (Wav.header ~depth:Wav.Float32 ~channels:(if rc.mono then 1 else 2) ~rate ~frames:rc.frames ());
-    Out_channel.close rc.oc;
+    List.iter (fun tk ->
+        Out_channel.seek tk.toc 0L;
+        output_string tk.toc (Wav.header ~depth:Wav.Float32 ~channels:(take_channels tk) ~rate ~frames:rc.frames ());
+        Out_channel.close tk.toc) rc.takes;
     st.recording <- None;
     st.playhead <- rc.rec_at;
     (* (take frame j was played against timeline frame t0 + j - the round
@@ -662,8 +695,25 @@ let record_stop st =
         (match rc.d with Some d -> Duplex.xruns d | None -> if rc.lost > 0 then 1 else 0);
     let prate = (project st).rate in
     ignore (Thread.create (fun () ->
-        let r = Source.open_file ~rate:prate rc.path in
-        Mutex.protect st.lock (fun () -> st.takes_done <- st.takes_done @ [ (rc.path, r, rc.tids, rc.place, skip, len) ])) ())
+        List.iter (fun tk ->
+            let r = Source.open_file ~rate:prate tk.tpath in
+            Mutex.protect st.lock (fun () -> st.takes_done <- st.takes_done @ [ (tk.tpath, r, [ tk.ttid ], rc.place, skip, len) ])) rc.takes) ())
+
+(* ---- a track's input (mynos-dchy.75): its R held or right-clicked, a
+   menu of the card's inputs ---- *)
+let input_name = function 2 -> "In 2" | 3 -> "In 1+2 (stereo)" | _ -> "In 1"
+let r_hold : (int * float) option ref = ref None     (* R pressed: its track, since when *)
+let r_long = ref false                               (* (that press opened the menu: its release no toggle) *)
+let input_menu_for : (int * int) option ref = ref None   (* the menu's track and the card's input channels *)
+let open_input_menu (ui : Gui.ui) st tid =
+  let ch = match Sound.input () with _, c, _ -> c | exception _ -> 0 in
+  let cur = match find_track (project st) tid with Some t -> t.input | None -> 1 in
+  let mark i = if cur = i then "* " else "   " in
+  input_menu_for := Some (tid, ch);
+  Gui.open_menu ui 17
+    (if ch <= 0 then [ "No input: no microphone, no card that records" ]
+     else if ch = 1 then [ "* In 1 (the microphone has one channel)" ]
+     else [ mark 1 ^ "In 1 (mono)"; mark 2 ^ "In 2 (mono)"; mark 3 ^ "In 1+2 (stereo)" ])
 
 (* ---- layout ---- *)
 let header_w = 170
@@ -3027,7 +3077,9 @@ let draw_tracks ui st =
            end else if List.mem "\027" ui.keys then (track_renaming := None; ui.field <- 0)
          | _ -> Gfx.with_clip 0 y (header_w - 8) th (fun () -> text ~bold:true g 10 (y + 8) tr.name));
         (* the right button on it: its menu (the chosen tracks') *)
-        if Gui.right_clicked ui 0 y header_w th then begin
+        (* (not on its R: the inputs' menu there) *)
+        let on_r = tr.instr = None && Gui.hovered ui (header_w - 62) (y + 32) 26 22 in
+        if Gui.right_clicked ui 0 y header_w th && not on_r then begin
           if not (List.mem tr.tid st.sel_tracks) then st.sel_tracks <- [ tr.tid ];
           track_menu := Some tr.tid;
           let n = List.length st.sel_tracks in
@@ -3041,10 +3093,27 @@ let draw_tracks ui st =
         if button ~on:tr.solo ~on_colour:c_solo ui 40 (y + 32) 26 22 "S" then set (toggle_solo (!hist).now tr.tid);
         let d = db_of tr.volume in
         text ~c:c_dim g 72 (y + 36) (if d = neg_infinity then "-inf" else Printf.sprintf "%+.1f" d);
-        (* armed to record (R); a MIDI track: its instrument *)
+        (* armed to record (R); a MIDI track: its instrument. R held (or
+           right-clicked): what it records, the card's inputs (mynos-dchy.75) *)
         let armed = List.mem tr.tid st.armed in
-        if tr.instr = None && button ~on:armed ~on_colour:c_meter_clip ui (header_w - 62) (y + 32) 26 22 "R" then
-          st.armed <- (if armed then List.filter (( <> ) tr.tid) st.armed else tr.tid :: st.armed);
+        if tr.instr = None then begin
+          let rx = header_w - 62 and ry = y + 32 in
+          let px, py = ui.press in
+          let pressed = ui.buttons land 1 <> 0 && px >= rx && px < rx + 26 && py >= ry && py < ry + 22 in
+          (match !r_hold with
+           | Some (t, t0) when t = tr.tid ->
+             if not pressed then r_hold := None
+             else if not !r_long && Unix.gettimeofday () -. t0 > 0.45 then (r_long := true; open_input_menu ui st tr.tid)
+           | _ -> if pressed then (r_hold := Some (tr.tid, Unix.gettimeofday ()); r_long := false));
+          let clicked = button ~on:armed ~on_colour:c_meter_clip ui rx ry 26 22 "R" in
+          if clicked && not !r_long then
+            st.armed <- (if armed then List.filter (( <> ) tr.tid) st.armed else tr.tid :: st.armed);
+          if clicked then r_long := false;
+          if Gui.right_clicked ui rx ry 26 22 then open_input_menu ui st tr.tid;
+          if Gui.hovered ui rx ry 26 22 && not (Gui.modal_open ()) then
+            st.status <- Printf.sprintf "R: %s to record from %s (held, or right-clicked: which input)"
+                (if armed then "armed" else "arm it") (input_name tr.input)
+        end;
         let shown = shown_lane st tr.tid in
         (match tr.instr with
          | Some ins when shown = None && th >= 80 ->
@@ -3158,21 +3227,22 @@ let draw_tracks ui st =
             (* a take being recorded on it: a box from where it goes to the
                playhead, its waveform as it comes (the owner's, 2026-12-29) *)
             (match st.recording with
-             | Some rc when List.mem tr.tid rc.tids ->
+             | Some rc when List.exists (fun tk -> tk.ttid = tr.tid) rc.takes ->
+               let tk = List.find (fun tk -> tk.ttid = tr.tid) rc.takes in
                let x0 = max header_w (x_of st rc.place) and x1 = min w (x_of st (max rc.place rc.pos)) in
                if x1 > x0 then begin
                  let top = y + 3 and h = th - 7 in
                  Gfx.fill g x0 top (x1 - x0) h 0x4A1E22;
                  Gfx.rect g x0 top (x1 - x0) h c_meter_clip;
                  Gfx.with_clip x0 top (x1 - x0) 14 (fun () -> text ~bold:true ~c:c_text g (x0 + 4) (top - 1) "Recording");
-                 if rc.i0 <> None && rc.npeaks > 0 then begin
+                 if rc.i0 <> None && tk.tnpeaks > 0 then begin
                    let origin = rc.t0 - rc.trip0 and pf = max 1 rc.peak_frames in
                    let mid = top + 14 + (h - 14) / 2 and half = float ((h - 14) / 2 - 1) in
                    for x = x0 to x1 - 1 do
                      let fa = frame_at st x - origin and fb = frame_at st (x + 1) - origin in
-                     let ka = max 0 (fa / pf) and kb = min (rc.npeaks - 1) (max (fa / pf) (fb / pf)) in
+                     let ka = max 0 (fa / pf) and kb = min (tk.tnpeaks - 1) (max (fa / pf) (fb / pf)) in
                      let m = ref 0. in
-                     for k = ka to kb do if rc.peaks.(k) > !m then m := rc.peaks.(k) done;
+                     for k = ka to kb do if tk.tpeaks.(k) > !m then m := tk.tpeaks.(k) done;
                      let hh = int_of_float (Float.min 1. !m *. half) in
                      if hh > 0 then Gfx.fill g x (mid - hh) 1 (2 * hh) 0xE8A0A0
                    done
@@ -5898,6 +5968,14 @@ let () =
          track_menu := None
        | _ -> ());
       (match Gui.menu ui 13 with Some i -> devices_chosen st false i | None -> ());
+      (match Gui.menu ui 17, !input_menu_for with
+       | Some i, Some (tid, ch) ->
+         if ch >= 2 then begin
+           edit st (fun p -> set_input p tid (i + 1));
+           st.status <- Printf.sprintf "%s records from %s" (match find_track (project st) tid with Some t -> t.name | None -> "The track") (input_name (i + 1))
+         end;
+         input_menu_for := None
+       | _ -> ());
       (* an insert's presets: save one, or one loaded (its settings; a
          plugin's state, the plugin started again to take it) *)
       (match Gui.menu ui 3, st.region_menu with

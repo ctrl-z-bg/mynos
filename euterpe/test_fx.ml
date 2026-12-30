@@ -421,6 +421,18 @@ let () =
     (froms = [ max_int; max_int; 2; 4; 0; 2 ]);
   if !failures = 0 then Printf.printf "ok   mono tracks: the samples of stereo chains (%.1e), stereo from %s\n" !diff show
 
+(* a track's input kept with the project (mynos-dchy.75): In 2, In 1+2,
+   and In 1 as before (no line) *)
+let () =
+  let open Edit in
+  let p, a = add_track (empty 48000) in
+  let p, b = add_track p in
+  let p, c = add_track p in
+  let p = set_input (set_input p a 2) b 3 in
+  let q, _, _ = Project.of_string (Project.to_string p []) in
+  let inp t = match find_track q t with Some t -> t.input | None -> 0 in
+  check (Printf.sprintf "inputs kept: %d %d %d" (inp a) (inp b) (inp c)) (inp a = 2 && inp b = 3 && inp c = 1)
+
 (* a silent track's effects skipped once their tails are over
    (mynos-dchy.74): the same sound as run all the time, a clip, a long
    silence, a clip again, through chains with long tails; blocks skipped *)

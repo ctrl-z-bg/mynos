@@ -73,6 +73,9 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   mono or stereo, and "to mono" where a one-input plugin sums stereo.
   A silent track's effects stop once their tails have died away; a
   stereo file whose two channels are the same plays as mono.
+- **Each track its input:** hold a track's R (or right-click it) to
+  choose In 1, In 2 or In 1+2 (stereo); every armed track records its own
+  take, mono unless it takes the pair.
 - **Rendering** in a box of its own (File, Render..., or R; Export
   regions): the selection (or the whole song) or chosen regions; WAV
   (24 bits, 16 dithered, 32-bit float), MP3 (VBR or 128 to 320 kbps),
