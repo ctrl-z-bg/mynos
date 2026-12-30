@@ -114,11 +114,23 @@ ARCH_KERNEL_FIRST_PAGE, and the kernel/program line by address
    (pistatd tryboot: back to the previous system unless confirmed); the
    Pi 400 (no trial boot) last, with the owner's word.
 3. **The line between kernel and program.** Every check of the form
-   "below USER_AREA_START is the kernel's" (fault.c's resume, smp.c's
+   "below USER_AREA_START is the kernel's" (fault.c's resume, which
+   refuses a PC below USER_AREA_START: Wine's resumes into 32-bit code at
+   0x400000 would fail; smp.c's
    shootdown, the pager's bounds, __mem_userArea) is wrong once programs
    live below 1 GB. Each is read and rewritten for what it means: "the
    kernel's" becomes "at or above the kernel base".
-4. **mem/ shared with the i386.** The i386 keeps its layout, and the
+4. **Hints below 1 GB start to count.** Today the kernel ignores an
+   mmap hint below 1 GB and places from 1 GB; once the bound is 64 KB it
+   honours it, as Linux does. 64-bit Wine passes such hints (ntdll's
+   virtual.c reserves the low 2 GB for zero_bits allocations), so it will
+   start living low; V8 (jsd-v8), OCaml's runtime and any other caller
+   with a non-NULL address and no MAP_FIXED likewise. Probably better,
+   but a change: every such call in the tree and in the ports is listed
+   (grep), and Wine's check (ports/wine/check-x11.sh: wineboot and
+   Notepad's window, run by the Wine session), jsd-v8's tests and the
+   OCaml programs' suite run after x86-64 moves.
+5. **mem/ shared with the i386.** The i386 keeps its layout, and the
    macros are the identity there. The i386 suite runs to prove it.
 
 Checks written first (they fail before, pass after):
