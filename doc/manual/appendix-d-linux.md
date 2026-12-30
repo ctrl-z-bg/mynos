@@ -424,6 +424,8 @@ the new process's stack:
 - **The auxiliary vector** has the program's headers (`AT_PHDR`,
   `AT_PHENT`, `AT_PHNUM`: musl finds the TLS there), `AT_PAGESZ`,
   `AT_ENTRY` and `AT_RANDOM`, 16 random bytes for the stack protector.
+  On AArch64 `AT_HWCAP` and `AT_HWCAP2` too, what the processor has beyond
+  ARMv8.0 (AES, LSE atomics...), with Linux's bits: a program cannot ask it.
   Without `AT_SYSINFO`, musl makes its calls on the i386 with `int 0x80`.
 - **The user stack** is 2,048 pages (8 MB), below the kernel stack and the
   process information at the top of the address space. Only the pages that

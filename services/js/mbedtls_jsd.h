@@ -12,6 +12,12 @@
 #undef MBEDTLS_PSA_ITS_FILE_C
 #undef MBEDTLS_PSA_CRYPTO_STORAGE_C
 
+/* SHA-256 by the processor's instructions where an ARMv8 one has them
+   (AT_HWCAP; AES and GCM are so by default): mynos-3709 */
+#ifdef __aarch64__
+#define MBEDTLS_SHA256_USE_ARMV8_A_CRYPTO_IF_PRESENT
+#endif
+
 /* entropy (unused here: webcrypto.c's own generator is the kernel's
    getrandom, which the platform's source also is) */
 

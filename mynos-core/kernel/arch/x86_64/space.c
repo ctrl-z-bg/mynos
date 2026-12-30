@@ -200,6 +200,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   aux.phent = sizeof(Elf64_Phdr);
   aux.phnum = eh.phnum;
   aux.entry = eh.entry;
+  aux.hwcap = aux.hwcap2 = 0;
   /* the headers in memory: inside the loaded segment that holds them */
   for (i = 0; i < eh.phnum; i++)
     if (ph[i].type == PT_LOAD && ph[i].offset <= eh.phoff &&

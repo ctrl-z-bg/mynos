@@ -6114,3 +6114,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   ours: `getservbyname` and `getnameinfo` closed a file of the program's, a datagram socket's port and a client's were not told (net/1
   `local`), `chdir` through links, `getcwd` in a removed folder, `/dev/tty` without a terminal. A handler ends `waitpid` and a
   socket's receive and accept with EINTR (mynos-7wqy.58). pkgsrc's bootstrap and Perl build inside MyNOX on the i386 too.
+- **2026-12-30** — Programs on AArch64 know what the processor has (mynos-3709): AT_HWCAP and AT_HWCAP2, Linux's bits. A Pi 5's
+  AES, SHA-2, LSE atomics and dot product are used at last: AES-128-GCM about 510 MB/s, 91 before; SHA-256 1163, 227 before
+  (Pi 500, the code alone). A Pi 4's processor has no AES nor LSE.

@@ -7266,3 +7266,25 @@ in 12 minutes; 28 files with failures and two that never ended.
 - **What the 2026-12-29 spikes were:** the host. This time the old tmpfs
   had the 500 us round (old3, load 4.2); the new one was within 1% in all
   three.
+
+## 2026-12-30 — The processor's features told to programs (mynos-3709)
+
+- **Found:** in an assessment of the Pi 4's and 5's hardware: the initial
+  stack had no AT_HWCAP, so `getauxval` gave 0 and every library that
+  chooses its code at run time took the plainest. A Pi 5's AES, SHA-2, LSE
+  atomics and dot product were never used.
+- **Done:** `arch/aarch64/hwcap.c` reads the ID registers, Linux's bits in
+  AT_HWCAP and AT_HWCAP2; 0 on the x86, where programs have cpuid. SHA-256
+  by instructions in mbedTLS (netd's configuration, jsd's); dav1d built with
+  its dot product and i8mm code, chosen at run time.
+- **Measured on the Pi 500**, the same programs, alone:
+  - AES-128-GCM 91 MB/s, now 490 to 527; SHA-256 227, now 1163;
+  - an atomic addition 7.8 ns, now 5.7; four threads on one word 28.4, the same;
+  - AV1 1080p, one thread: 69.4 pictures a second, now 73.4 (one run each);
+    four threads: 118 to 132 (12 runs), now 125 to 131 and once 167 (8
+    runs); the pictures the same, by their checksum.
+  Not measured: a download or a page. A Pi 4 has neither AES nor LSE.
+- **Lesson:** one run of four threads (155 a second) made the new system
+  look slower by a fifth; twelve runs of the old one showed it was that run.
+  And abi started from ssh is no boot module: its RAM disk check fails and
+  it stops at the pager's, on any kernel.
