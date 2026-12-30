@@ -201,7 +201,11 @@ let network live =
    | Some ifs ->
      List.iter (fun (i : Net.iface) ->
          if i.name <> "lo" then
-           live := ("network", Printf.sprintf "%s: the card %s, %s" i.name i.card (if i.up then "up" else "down")) :: !live) ifs
+           (* (netd's eth0 on the Wi-Fi card goes with the Wi-Fi: under
+              the Ethernet it said "the card wifi" by a card MyNOS
+              does not drive, the TravelMate's round, 12-30) *)
+           live := ((if i.card = "wifi" then "wifi" else "network"),
+                   Printf.sprintf "%s: the card %s, %s" i.name i.card (if i.up then "up" else "down")) :: !live) ifs
    | None -> ());
   match try_ (fun () -> Wifi.call (Wifi.connect ()) Wifi.Status) with
   | Some (connected, _) -> live := ("wifi", if connected then "Wi-Fi: connected" else "Wi-Fi: not connected") :: !live
