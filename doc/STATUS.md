@@ -6099,3 +6099,7 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-30** — `py313-mynos` 0.1.0 published for the three processors (Cesare's yes; mynos-packages b871c4f, release pkgsrc-2.1),
   the archives built from python/ at 54872d87. It asks for no level: tried on 2.1.1 (bc818393) and 2.1.2. From the public index
   on new FAT disks, the three processors (AArch64 emulated): the guide's first example, every service described, a recording. `pymynos` is not on PyPI, on purpose.
+- **2026-12-30** — Doom, a Prolog and VICE from pkgsrc (mynos-6m7x), x86-64, packaged and tried, not published: `chocolate-doom`
+  3.1.0 with `freedoom` 0.13.0 (a level played: keys, mouse, sound), `vice` 3.10 without the C64's ROMs (screen, keyboard, SID, a .prg,
+  a .d64), `swi-prolog-lite` 8.0.2 (built inside MyNOX: a program from a file, line editing, Ctrl-C, threads). On MyNOS's desktop and in
+  MyNOX, which has now `fullscreen PROGRAM` (a program of MyNOS's display without X) and sound (soundd in its init).

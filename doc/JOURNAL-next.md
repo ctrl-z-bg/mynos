@@ -7026,3 +7026,31 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
 - **Lesson:** a recipe is what a new disk can follow, not what was typed on
   the day: the workarounds of the first time are in one's scripts, and only
   doing it again finds them.
+
+## 2026-12-30 — Doom, VICE and a Prolog from pkgsrc (mynos-6m7x)
+
+- **ROMs that were not called so.** VICE's recipe without `*.bin` still had
+  six ROM images in the package: `C128/kernalfi`, `kernalfr`, `kernalit`,
+  `kernalno`, `PET/chargen.de`, `SCPU64/scpu64`. Found by listing the data
+  files that are not text; the finished package is checked by looking for the
+  contents of each of the 104 images in all its files. **Lesson:** what must
+  not be in a package is looked for by its contents, not by its name.
+- **A trial that proved nothing, twice.** VICE "without ROMs" started: it
+  looks in the current folder too, and mine were there; then again, for
+  MyNOS's `mv` takes two names, and had refused to move them.
+- **The build machine's tools in the packages' scripts.** Installed by
+  MyNOX's pkg, packages said `/t/pkg/bin/nawk: not found` (cross-built) or
+  `/usr/local/bin/nbsed` (built inside), and OpenSSL's `openssl.cnf` was not
+  put in its place. pkgsrc writes into `+INSTALL` the tools it was built with:
+  `FILES_SUBST`, first in mk.conf, names MyNOX's. The packages published
+  before have it still, until they are built again.
+- **SWI-Prolog's program found its library while it was built and not once
+  installed:** `CMAKE_EXE_LINKER_FLAGS` takes the place of `LDFLAGS`, where the
+  prefix's rpath was. Both are said now. `$ORIGIN` goes through make, the
+  shell, CMake and the shell again: `\\\$$ORIGIN`.
+- **Two builds of one package at once** in one work folder (a script killed
+  goes on with its next line when only its child is) looked like a build that
+  went backwards, 70% then 23%.
+- **MyNOX under X:** Doom ran and was not seen: displayd gives the whole
+  screen to one window, X's. `fullscreen` runs such a program from the
+  console, with no X.

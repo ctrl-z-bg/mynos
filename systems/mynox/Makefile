@@ -49,7 +49,7 @@ SBIN = $(T)/init/init.byte init.rc mountd consoled netd vblkd \
 	$(T)/services/svcfs/svcfs.byte $(T)/services/procfs/procfs.byte $(T)/services/logd/logd.byte \
 	$(T)/services/time/timed.byte $(T)/services/secrets/secretsd.byte nettools.byte \
 	$(T)/services/users/userd.byte \
-	telinit shutdown mynox-etc $(T)/services/display/displayd
+	telinit shutdown mynox-etc $(T)/services/display/displayd $(T)/services/sound/soundd
 # the users' programs, MyNOS's (services/users): login, su, sudo; user is
 # user.byte, run by the script user, and pkg pkg.byte, by the script pkg
 BIN = ocamlrun $(T)/services/users/login $(T)/services/users/su $(T)/services/users/sudo $(T)/services/users/user.byte $(T)/pkg/pkg.byte
@@ -58,6 +58,11 @@ BIN = ocamlrun $(T)/services/users/login $(T)/services/users/su $(T)/services/us
 # and reboot among them: libmynos's reboot asks init; shutdown and telinit
 # are scripts of ours, for them)
 APPLETS = $(shell grep -v '^/linuxrc$$\|^/sbin/init$$' $(BUSYBOX)/busybox.links | sed 's,^/,,')
+
+# (some of usr/bin's in bin too, as where the two are one folder: the scripts
+# of pkgsrc's packages built on Linux say /bin/sort; mynos-6m7x. Not all: a
+# RAM disk has 1000 files at most, memrofs.h)
+BIN_TOO = $(addprefix bin/,basename cmp dirname env expr find head id sort touch tr xargs)
 
 # nettools' commands (BusyBox's nc stays): the script nettool under each name
 NETTOOLS_COMMANDS = ssh scp sshfs ssh-keygen dig sntp portscan ipc wg net
@@ -72,7 +77,7 @@ TOOLS_FILES = $(if $(wildcard $(TOOLS)/usr),$(shell cd $(TOOLS) && find . -type 
 # shared libraries need it (mynos-7wqy.39)
 LOADER = $(T)/loader/ld-mynos $(T)/loader/out/libc.mynos.2.so
 
-ramdisk.dsk: $(SBIN) $(BIN) $(LOADER) fstab telinit shutdown nettool displayctl startx user pkg ar ranlib ld config.site $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
+ramdisk.dsk: $(SBIN) $(BIN) $(LOADER) fstab telinit shutdown nettool displayctl startx fullscreen user pkg ar ranlib ld config.site $(BUSYBOX)/busybox $(BUSYBOX)/busybox.links
 	$(T)/services/fs/memrofs/tool/createDisk \
 	  $(foreach f,$(SBIN),sbin/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(BIN),bin/$(notdir $(f))=$(f)) \
@@ -81,12 +86,12 @@ ramdisk.dsk: $(SBIN) $(BIN) $(LOADER) fstab telinit shutdown nettool displayctl 
 	  $(foreach c,$(NETTOOLS_COMMANDS),usr/bin/$(c)=nettool) \
 	  $(foreach f,$(TOOLS_FILES),$(f)=$(TOOLS)/$(f)) \
 	  $(if $(wildcard $(TOOLS)/usr/bin/tcc),usr/bin/cc=$(TOOLS)/usr/bin/tcc usr/bin/ar=ar usr/bin/ranlib=ranlib usr/bin/ld=ld usr/share/config.site=config.site) \
-	  $(foreach a,$(APPLETS),$(a)=$(BUSYBOX)/busybox) \
+	  $(foreach a,$(APPLETS) $(BIN_TOO),$(a)=$(BUSYBOX)/busybox) \
 	  share/cacert.pem=$(T)/third_party/ca-certificates/cacert.pem \
 	  share/fonts/terminus16.psf=$(T)/third_party/fonts/terminus16.psf \
 	  share/fonts/terminus16-bold.psf=$(T)/third_party/fonts/terminus16-bold.psf \
 	  share/mynos-logo-2x.pgm=$(T)/gui/mynos-logo-2x.pgm \
-	  usr/bin/displayctl=displayctl \
+	  usr/bin/displayctl=displayctl usr/bin/fullscreen=fullscreen \
 	  $(if $(wildcard $(TOOLS)/usr/bin/Xmynos),usr/bin/startx=startx) \
 	  etc/fstab=fstab >/dev/null
 
