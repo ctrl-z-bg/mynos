@@ -29,9 +29,12 @@ extern pte_t arch_pte_nx;
 
 #define PHYS_TO_VIRT(P)  ((void *)((paddr_t)(P) + DIRECT_MAP))
 
-/* the kernel's pages: its gigabyte but the last 2 MB (the windows'); the
-   processes' from 1 GB */
-#define ARCH_KERNEL_LAST_PAGE  ((0x40000000UL - 0x200000UL - 0x1000UL) >> 12)
+/* the kernel's pages: its gigabyte but the last 2 MB (the windows'),
+   numbered from the top of the 32-bit range (LP_ADDR sign-extends them
+   into KERNEL_VBASE's gigabyte: mem/mem.h); the processes' from 64 KB */
+#define ARCH_KERNEL_FIRST_PAGE 0xFFF80000UL
+#define ARCH_KERNEL_LAST_PAGE  (ARCH_KERNEL_FIRST_PAGE + \
+                                ((0x40000000UL - 0x200000UL - 0x1000UL) >> 12))
 #define ARCH_USER_FIRST_PAGE   USERMINPAGE
 
 static inline paddr_t arch_cr3(void)

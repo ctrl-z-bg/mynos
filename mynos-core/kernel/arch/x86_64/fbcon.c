@@ -41,7 +41,7 @@ ulong32_t video_glyph_char(unsigned char slot);
 #define TEXT_H (ROWS * 16)
 
 /* video.c's cells: VGA's text memory, or here (a framebuffer) */
-unsigned long video_base = 0xB8000;
+unsigned long video_base = BOOT_VA(0xB8000);
 static unsigned char cells[ROWS * COLUMNS * 2];
 
 extern const unsigned char font_psf[], font_psf_end[];

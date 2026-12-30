@@ -98,7 +98,46 @@ ARCH_KERNEL_FIRST_PAGE, and the kernel/program line by address
   1 GB unless the program asks lower. Only a program that asks (Wine's
   32-bit reservations from 0x10000, a fixed-address ELF) sees the room.
   The default placement keeps its own constant (USER_DEFAULT_PAGE, 1 GB)
-  beside the bound (USERMINPAGE, 64 KB).
+  beside the bound (USERMINPAGE, 64 KB); unasked memory never goes below
+  it, even into room between regions a program placed low.
+
+## What the x86-64 move needed (2026-12-30, as built)
+
+- **The boot's pages** (the image, the pages' bitmap at 0x32000, the text
+  screen at 0xB8000 and its font at 0xA0000, Multiboot's information, the
+  modules) are mapped in the kernel's gigabyte at physical + the base:
+  `BOOT_VA(phys)`, and back, `BOOT_PA(va)` (global.h; the identity on the
+  i386 and, until it moves, AArch64). Every pointer that was a physical
+  address used as is goes through them.
+- **Multiboot's fields stay physical.** boot.c kept its own arrays'
+  addresses (the modules, the memory map, the modules' lines) in those
+  32-bit fields: harmless while the image was below 4 GB, truncated
+  kernel pointers after. It gives their physical addresses now, and
+  main.c reads every field through BOOT_VA. The audit by warnings could
+  not see these (explicit casts): the boot found them.
+- **The RAM disk's frames** were taken from the module's pointer
+  (`(paddr_t)ramdisk`): BOOT_PA now. The symptom: every process faulting
+  at the RAM disk's first page with a reserved bit set.
+- **The link.** A linker script (arch/x86_64/kernel.ld): virtual
+  addresses at the top, physical ones by AT(), two segments, no header
+  segment. The 32-bit copy that QEMU's -kernel and GRUB load is made
+  with `objcopy --change-section-vma '*-base' --change-start -base`, so
+  its segments carry the physical addresses only. (`--change-addresses`
+  on a default link left the headers' own segment at a truncated
+  0x801FF000, and `-z noseparate-code` gave the code segment a load
+  address 0xF00 off its virtual one.)
+- **start.asm** names its data by P(x) = x - base until it reaches the
+  top; its tables map the first gigabyte at both addresses (the same
+  page directory) until mm.c's switch.
+- **The other processors** start through a small table of their own
+  (the first 2 MB at their address, where the trampoline runs, and the
+  kernel's half); ap_main switches to the kernel's at once.
+- **Unasked placement never goes low.** rg_alloc's first fit considers
+  only room at or above USER_DEFAULT_PAGE, even between regions a program
+  placed low: as Linux's top-down placement, which keeps unasked mappings
+  high. (First built otherwise, filling low gaps: the posix check
+  "unasked memory still from 1 GB" failed, rightly: Wine reserves its low
+  areas as it goes, and a malloc there first would take one.)
 
 ## Risks, and how each is checked
 

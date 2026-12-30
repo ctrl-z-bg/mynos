@@ -5049,11 +5049,69 @@ static void perls(void)
   if (st != 7) printf("posix: (%d: 3 O_NOCTTY, 4 /dev/tty not opened, 5 another, 6 a child's)\n", st);
 }
 
+/* the bottom of the address space (doc/decisions/higher-half.md): NULL
+   and the first 64 KB never mapped, everywhere; on x86-64 (the kernel at
+   the top) a program's own from 64 KB, where it asks: MAP_FIXED, a hint,
+   kept by fork; unasked, memory still from 1 GB */
+static int faults_at(unsigned long a)
+{
+  int st;
+  pid_t c = fork();
+  if (c == 0) { volatile char x = *(volatile char *)a; (void)x; _exit(0); }
+  return c > 0 && waitpid(c, &st, 0) == c && WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV;
+}
+
+static void low_memory(void)
+{
+  check("low: a read of NULL faults (SIGSEGV)", faults_at(0));
+  check("low: a read at 0xFFF0 faults", faults_at(0xFFF0));
+#if defined(__x86_64__)
+  {
+    void * at = mmap((void *)0x10000, 4096, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    void * below = mmap((void *)0x8000, 4096, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    char * img = mmap((void *)0x400000, 16 * 4096, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    void * hinted = mmap((void *)0x800000, 4096, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void * any = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int st, i, kept = 1;
+    pid_t c;
+    check("low: MAP_FIXED at 64 KB, written and read",
+          at == (void *)0x10000 && (*(volatile int *)at = 0x5a5a, *(volatile int *)at == 0x5a5a));
+    check("low: MAP_FIXED below 64 KB refused", below == MAP_FAILED);
+    check("low: MAP_FIXED at 0x400000 (a 32-bit image's place)", img == (char *)0x400000);
+    check("low: a hint below 1 GB kept", hinted == (void *)0x800000);
+    check("low: unasked memory still from 1 GB",
+          any != MAP_FAILED && (unsigned long)any >= 0x40000000UL);
+    if (img == (char *)0x400000) {
+      for (i = 0; i < 16; i++) img[i * 4096] = (char)(i + 1);
+      c = fork();
+      if (c == 0) {
+        for (i = 0; i < 16; i++) if (img[i * 4096] != (char)(i + 1)) _exit(3);
+        img[0] = 99;                          /* its own copy */
+        _exit(7);
+      }
+      for (i = 0; i < 16; i++) if (img[i * 4096] != (char)(i + 1)) kept = 0;
+      check("low: fork: the child sees 0x400000's pages, its writes its own",
+            c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 7 && kept);
+      munmap(img, 16 * 4096);
+    }
+    if (at != MAP_FAILED) munmap(at, 4096);
+    if (hinted != MAP_FAILED) munmap(hinted, 4096);
+    if (any != MAP_FAILED) munmap(any, 4096);
+    if (below != MAP_FAILED) munmap(below, 4096);
+  }
+#endif
+}
+
 int main(int argc, char ** argv)
 {
   if (argc > 1 && argv[1][0] == '-') return as_child(argv);
   if (argc > 1) dir = argv[1];
   dups();
+  low_memory();
   numbers();
   names();
   empty_path();

@@ -100,7 +100,7 @@ void init_memory() {
 
   __total_phy_pages = (_asm_global_mem_size*256);
 
-  __memory_bitmap = (byte_t*)__MEMORY_BITMAP_PHY_ADDRESS;
+  __memory_bitmap = (byte_t*)BOOT_VA(__MEMORY_BITMAP_PHY_ADDRESS);
   __memory_bitmap_size = __total_phy_pages / 8;
 
   __number_of_free_physical_pages = __total_phy_pages;
@@ -150,7 +150,7 @@ void * __OS_askPages(unsigned int npages, int alloc_now, pte_t flags) {
     last_page = __LAST_LINEAR_PAGE;
     flags &= (~PF_SUPERVISOR_IN_USER_SPACE); // remove, if present
   } else {
-    page_addr = 0;
+    page_addr = ARCH_KERNEL_FIRST_PAGE;
     last_page = ARCH_KERNEL_LAST_PAGE;
   }
 #else
@@ -178,7 +178,7 @@ void * __OS_askPages(unsigned int npages, int alloc_now, pte_t flags) {
 
   /* the kernel's pages: below its last page directory entry, which stays
      empty (init_memory) */
-  page_addr = 0;
+  page_addr = ARCH_KERNEL_FIRST_PAGE;
   last_page = ARCH_KERNEL_LAST_PAGE;
   for (; page_addr + npages - 1 <= last_page; page_addr++) {
     if (__pg_free_pages_from_page(page_addr, npages, &not_used) == npages)

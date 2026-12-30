@@ -88,9 +88,13 @@ static void rise(rgmap_t * map, region_t * r, region_t * upto)
   }
 }
 
+/* the room before r that rg_alloc may give: only its part at or above
+   USER_DEFAULT_PAGE (regions.h) */
 static inline uint32_t gapOf(region_t * r)
 {
-  return r->bgn - (r->prev ? r->prev->end + 1 : USERMINPAGE);
+  uint32_t lo = r->prev ? r->prev->end + 1 : USER_DEFAULT_PAGE;
+  if (lo < USER_DEFAULT_PAGE) lo = USER_DEFAULT_PAGE;
+  return r->bgn > lo ? r->bgn - lo : 0;
 }
 
 /* r's gap again, its start or the end of the one before it moved (r NULL:
@@ -287,7 +291,8 @@ uint32_t rg_alloc(rgmap_t * map, uint32_t npages, int state, int prot, uint32_t 
       next = maxgap(next->left) >= npages ? next->left : next->right;
   }
   prev = next ? next->prev : map->last;
-  first = prev ? prev->end + 1 : USERMINPAGE;
+  first = prev ? prev->end + 1 : USER_DEFAULT_PAGE;
+  if (first < USER_DEFAULT_PAGE) first = USER_DEFAULT_PAGE;    /* (never in a low gap) */
   if (!next && (first > USERMAXPAGE || USERMAXPAGE - first + 1 < npages)) return RG_NOROOM;
   if ((r = newRegion(map, first, first + npages - 1, state, prot, flags)) == NULL) return RG_NOROOM;
   linkAfter(map, r, prev);
@@ -466,8 +471,8 @@ int rg_copy(rgmap_t * to, rgmap_t * source)
       rg_freeAll(to);
       return -1;
     }
-    r->gap = r->bgn - (to->last ? to->last->end + 1 : USERMINPAGE);
     r->prev = to->last;
+    r->gap = gapOf(r);
     if (to->last) to->last->next = r; else to->first = r;
     to->last = r;
     n++;
