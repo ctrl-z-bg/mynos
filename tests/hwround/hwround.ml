@@ -1401,7 +1401,9 @@ let () =
        away; the shutdown below still this once) *)
     List.iter (fun f -> try Sys.remove f with Sys_error _ -> ())
       [ "/etc/autostart"; "/home/user/roundauto"; "/etc/drivers/displaytimes"; "/home/user/displaytimes";
-        "/home/user/roundonce" ];
+        (* (the sprite's windows too: the round's to try, not the
+           owner's to use; their junk, mynos-cv6w) *)
+        "/etc/drivers/igfxwindows"; "/home/user/roundonce" ];
     log "roundonce: the round taken away from this disk (autostart, roundauto): the next start is an ordinary one"
   end;
   if auto then begin
