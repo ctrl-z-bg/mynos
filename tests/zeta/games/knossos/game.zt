@@ -637,7 +637,7 @@ proc thread_to(d: u8) bank 4:
 # duel's roar) now and then (not at each doorway: mynos-4zav.32): the
 # right way, louder; the wrong one, softer. far():
 # rooms from him (DIST; outside, farther than any)
-const CALL = 600                            # ticks between his calls
+const CALL = 12 * hz                        # ticks between his calls (12 s)
 proc far() -> u8 bank 4:
     # (the faintest: 48 rooms and more; outside farther than any. In
     # assembly: bank 4 full)
@@ -675,7 +675,7 @@ proc nearness() bank 4:
     music volume v channel 2
     # his call soon only if none is coming (the first rooms): not at each
     # doorway, a guide to him (the owner's)
-    if next_call - ticks > CALL + 200: next_call = ticks + 60
+    if next_call - ticks > CALL + 4 * hz: next_call = ticks + 6 * hz // 5
 
 proc call() bank 4:
     # (its loudness by roar_s, the slope new_game sets: 4 at the entrance
@@ -710,7 +710,7 @@ proc call() bank 4:
     # now and then, while he is still faint (FAINT rooms away or more):
     # what is it? (the player made to listen)
     if room != OUTSIDE and far() >= FAINT and msg == 0 and rand(2) == 0: say(M_SOUND)
-    next_call = ticks + CALL + u16(rand(200))
+    next_call = ticks + CALL + u16(rand(4 * hz))
 
 # the thread across a pit or through spikes on its way (no slab there to
 # lay it on: thread_cell left it out), drawn over them (objects 0 and 2,
@@ -816,7 +816,7 @@ proc bare(x: u8, y: u8) -> bool bank 4:
 # then a while (MSG_T ticks); a new one in its place; shown again when a
 # room is drawn
 const FAINT = 10                            # rooms away: his call faint (7 in the 64 rooms)
-const MSG_T = 250                           # (5 s whole: the owner's, 3 s before)
+const MSG_T = 5 * hz                        # (5 s whole: the owner's, 3 s before; hz: the MSX's 60 frames a second, mynos-4zav.77)
 var msg: u8 = 0
 var m_row: u8 = 24                          # its first row, its letters (msg_find: in ml_buf)
 var m_len: u8 = 0                           # its letters
@@ -2131,8 +2131,8 @@ proc enter_sec(s: u8, x: u8, y: u8, z: u8) bank 0:
 proc swim() -> bool bank 0:
     # his breath, a second at a time; spent, a life, and the water casts
     # him up in the pool's room
-    if ticks - air_t >= 50:
-        air_t += 50
+    if ticks - air_t >= hz:
+        air_t += hz
         air -= 1
         air_hud()
         if air == 0:
@@ -2324,13 +2324,14 @@ scene Play music keep bank 4:              # (its mix set again by the room, nea
     update:
         if diving: pose()
         palace.update()
+        if MSX_PACE: esc_pace()             # (the MSX's: msx.zt)
         light(1)
         msg_tick()
         if step(): return
         # his call, when due (ticks past next_call, within a while); not
         # under water, nor its message (the owner's: the water's tune alone;
         # out again, the room's nearness sets the next)
-        if ticks - next_call < 1000 and not diving: call()
+        if ticks - next_call < 20 * hz and not diving: call()
 
 # something found: its chime, the HUD drawn again (the things carried
 # there: one call here, not one beside each find in bank 0) (in the main
@@ -3001,6 +3002,7 @@ scene Escape music keep bank 4:            # (its music begun at its start: a cl
         else: enter_room(lair, 50, 50, 0)
     update:
         palace.update()
+        if MSX_PACE: esc_pace()             # (the MSX's: msx.zt)
         msg_tick()
         if step(): return
         if room == OUTSIDE:
@@ -3012,8 +3014,8 @@ scene Escape music keep bank 4:            # (its music begun at its start: a cl
 
 proc quake() bank 4:
     # the clock
-    if ticks - last_t >= 50:
-        last_t += 50
+    if ticks - last_t >= hz:
+        last_t += hz
         left -= 1
         number 5, 1, left digits 3
         if left == 0:

@@ -1047,3 +1047,102 @@ when msx: proc glint(a: u8) bank 0:
         .h0:
         db 0
         .end:
+
+# the labyrinth's pace, the 128K's step by step (mynos-4zav.77, the
+# owner's: "use those", the escape timed on the Spectrum): a step takes it
+# a frame (20 ms) when Theseus is not drawn again, 5.76 frames (115 ms)
+# when he is (his place or picture changed: slot 4); measured with run_zx's
+# bot, the escape's rooms, and 5% more for the ULA's delays (Fuse's, the
+# duel's: 29.8 ms to our emulator's 28.3). The MSX's steps 22 and 73 ms:
+# each waits for the 128K's time, in fifths of a 60 Hz frame (a 50 Hz
+# frame six), what a wait passes by (under a frame) taken off the next. A
+# room drawn (614 ms there, 583 here) and the others as a frame
+when zx: const MSX_PACE = false
+when msx:
+    const MSX_PACE = true
+    const PACE_STILL = 6                    # 21 ms: 1.05 frames of the 128K (x 6/5)
+    const PACE_MOVED = 36                   # 121 ms: 6.05 frames
+    var pace_c: u8 = 0
+    var pace_t: u8 = 0
+    var pace_p: u8 = 0
+    var pace_owed: u8 = 0
+    var pace_t0: u16 = 0
+    proc esc_pace() bank 0:
+        asm:
+            push ix
+            ld ix,zi_objs + 4 * ZIO_SIZE
+            ld c,{PACE_STILL}
+            ld a,(ix+ZIO_COL)
+            ld hl,{&pace_c}
+            cp (hl)
+            jr nz,.mv
+            ld a,(ix+ZIO_PIC)
+            ld hl,{&pace_p}
+            cp (hl)
+            jr nz,.mv
+            ld a,(ix+ZIO_TOP)
+            ld hl,{&pace_t}
+            cp (hl)
+            jr z,.st
+            .mv:
+            ld c,{PACE_MOVED}
+            .st:
+            ld a,(ix+ZIO_COL)
+            ld ({&pace_c}),a
+            ld a,(ix+ZIO_PIC)
+            ld ({&pace_p}),a
+            ld a,(ix+ZIO_TOP)
+            ld ({&pace_t}),a
+            pop ix
+            ld a,({&pace_owed})
+            add a,c
+            ld ({&pace_owed}),a
+            ld a,(0x002B)           ; the BIOS: bit 7, a machine at 50 Hz
+            rlca
+            ld b,5
+            jr nc,.w
+            inc b
+            .w:
+            ld hl,(sys_frame)
+            ld de,({&pace_t0})
+            or a
+            sbc hl,de               ; the frames since the last step's wait
+            ld a,h
+            or a
+            jr nz,.late
+            ld a,l
+            cp 40
+            jr nc,.late
+            ld c,a
+            xor a
+            inc c
+            dec c
+            jr z,.z
+            .m:
+            add a,b
+            dec c
+            jr nz,.m
+            .z:
+            ld e,a                  ; in fifths
+            ld a,({&pace_owed})
+            sub e
+            jr c,.over
+            jr z,.done
+            halt                    ; the 128K would still be at it
+            jr .w
+            .over:
+            neg                     ; past it: taken off the next (a frame at most)
+            cp b
+            jr c,.keep
+            .late:
+            ld a,b
+            .keep:
+            neg
+            jr .set
+            .done:
+            xor a
+            .set:
+            ld ({&pace_owed}),a
+            ld hl,(sys_frame)
+            ld ({&pace_t0}),hl
+

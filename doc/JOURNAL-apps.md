@@ -4975,3 +4975,22 @@ user may have left a link. Tried with two users, each writing a file on their C:
   game, its RAM together.
 - **Lesson:** to port a game written to one machine's memory, give the other the
   same memory where the game reads it (the attributes in RAM), and draw from there.
+
+## 2026-12-30 — The MSX's escape at the Spectrum's pace (mynos-4zav.77)
+
+- **Question** (the owner's, after playing it): "a touch faster" (20 % he guessed),
+  the escape timed on the Spectrum: its timings for the MSX.
+- **Diagnosis:** two things. The clock and the messages counted 50 frames a second
+  (`ticks`): the MSX's 60, 20 % quicker. And the steps: measured with run_zx's bot
+  (and HITS, new there) in the escape's rooms, a step that draws Theseus again took
+  the 128K 115 ms, one that does not 20, a room 614; the MSX 73, 22 and 583.
+- **Made:** Knossos's times in frames written with `hz` (the clock, the air, the
+  messages, the Minotaur's calls: the Spectrum's numbers the same). knossos/msx.zt's
+  esc_pace() after Play's and Escape's palace.update(): each step the 128K's time
+  for what it drew (slot 4's picture or place changed: 121 ms, else 21; 5 % more
+  than our emulator for the ULA's delays, Fuse's in the duel), as the duel's pace.
+- **Measured after:** 121.3 ms a step that draws him, 26.8 one that does not (the
+  MSX's own), a room 683; the clock a second each 61 frames. The 128K's Knossos and
+  both trials the same bytes; the Escape Trial's scenarios ok on both machines.
+- **Not yet:** the Spectrum's figures from Fuse itself (here our emulator's and the
+  duel's 5 %).
