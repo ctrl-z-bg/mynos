@@ -136,6 +136,10 @@ void pit_handler(uint32_t n) {
   /* (a round's first tick may be jumped over) */
   new_round = timerTicks / SCHED_TICKS != round;
   round = timerTicks / SCHED_TICKS;
+  /* the boot's ticks, before the first thread: nothing to schedule (this
+     read NULL's page, mapped while the kernel's gigabyte was the bottom of
+     the address space: doc/decisions/higher-half.md) */
+  if (!currThread) return;
   if (new_round || currThread->pid == 0 || timerQueueDue() || sched_tick_wakee())
     sched();
 }
