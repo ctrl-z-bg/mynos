@@ -6048,6 +6048,8 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `backdrop tiles` on the MSX. 445 steps of a fight the Spectrum's to the pixel; the game's 19 scenarios pass on
   both MSXs; 7.5 KB of RAM of the 13 there are. The Spectrum's builds, Knossos's too, the same bytes. Not in
   next: Alessandro's files change. Not tried on a real MSX.
+- **2026-12-30** — The MSX duel's pace is the Spectrum's as Fuse has it, 29.6 ms a step (branch `knossos-msx`,
+  mynos-3rsx.56): it was 25.2 at 60 Hz and 21.8 at 50, set by our emulator, which has no contention (mynos-frmu).
 - **2026-12-29** — Large sprites on the MSX's screen 2, a trial (`runtime/figmsx.asm`, branch `duel-msx` from
   `iso-msx`, mynos-3rsx.55): Knossos's Theseus and Minotaur over their vase on an MSX1, moved with the keys
   (`figduel.zt`), none of the fight's rules; the Spectrum's pixels (`figpix.zt`); both redrawn in 32 ms (the

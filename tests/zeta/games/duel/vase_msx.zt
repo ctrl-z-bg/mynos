@@ -12,24 +12,30 @@ when msx:
     const PUFF_MSX = 0xE6                    # his breath: gray on the clay
     var vase_low: bool = false               # the bands lowered: a cell drawn from now on lowered too
 
-    # the fight's pace: a step takes the 128K 27 ms (measured, its figures
-    # slower to draw), an MSX at 60 Hz 20: too quick for the parries' windows,
-    # counted in steps. There one step in PACE waits a frame more (26 ms); at
-    # 50 Hz none (24)
-    const PACE = 3
+    # the fight's pace: a step takes a 128K 29.6 ms (in Fuse, the ULA's
+    # contention counted), an MSX 19.5 at 60 Hz, 21.8 at 50: too quick for
+    # the parries' windows, counted in steps. Of five steps three wait a
+    # frame more at 60 Hz, two at 50 (29.5 and 29.8)
     var pace_n: u8 = 0
     proc pace():
         if DUEL_LOG:
             if age == 60: log "vram clash"   # (its picture's sum: a test's)
-        pace_n += 1
-        if pace_n >= PACE:
-            pace_n = 0
-            asm:
-                ld a,(0x002B)           ; the BIOS: bit 7, a machine at 50 Hz
-                rlca
-                jr c,.end
-                halt
-                .end:
+        asm:
+            ld a,(0x002B)           ; the BIOS: bit 7, a machine at 50 Hz
+            rlca
+            ld c,3
+            jr nc,.hz
+            dec c
+            .hz:
+            ld hl,{&pace_n}
+            ld a,(hl)
+            add a,c
+            cp 5
+            jr c,.go
+            sub 5
+            halt
+            .go:
+            ld (hl),a
 
     # the screen a bitmap, black on black, unseen until the curtain
     proc vase_screen() bank 0:

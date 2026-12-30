@@ -4875,3 +4875,25 @@ user may have left a link. Tried with two users, each writing a file on their C:
   `flip`, `dark`, `top`).
 - **Lesson:** when a port draws faster, the rules counted in steps change too:
   compare the time of a step, not only the picture.
+
+## 2026-12-30 — The duel faster on the MSX than on the Spectrum: a pace measured without contention (mynos-3rsx.56)
+
+- **Symptom** (Alessandro, trying the ROM): the duel is faster than on the Spectrum,
+  the rest about the same.
+- **Diagnosis:** the MSX's wait had been set for a 128K's step of 27 ms, taken from
+  our emulator, which has no memory contention (mynos-frmu). In Fuse, the same
+  snapshot of the fight: 29.6 ms a step. A throwaway copy of our emulator with the
+  ULA's delays on each access gives 29.5; without, 28.3. The MSX: 25.2 at 60 Hz, and
+  21.8 at 50 Hz (openMSX, C-BIOS_MSX1_EU), where there was no wait at all: the
+  comment said 24, never measured.
+- **Fix:** `pace()` (vase_msx.zt) counts by fifths: of five steps three wait a frame
+  more at 60 Hz, two at 50. In openMSX: 28.9 to 29.5 ms at 60 Hz, 29.5 to 30.1 at
+  50, on the MSX1 and the MSX2; Fuse, over the same steps, 29.0 to 30.7.
+- **Tests:** the scenarios' frames on the MSX by the new pace (`# msx: 208 125`); the
+  back blow's keys and the counter's of their own again.
+- **How to measure in Fuse:** `--debugger-command` with a breakpoint on the scene's
+  update that prints a counter, `spectrum:frames` and `ula:tstates`, and goes on; in
+  Xvnc (a socket for its only door), no window.
+- **Lesson:** a time to be copied from a machine is measured where that machine is
+  whole. What an emulator leaves out was written in its README, and in this diary
+  beside the very number.
