@@ -222,7 +222,8 @@ users_tests="switch:294 calls:245 window:225 power:212 lock:174 doors:144
     machines:27 convert:25 tasks:24 switches:21"
 # (ahciwrite: a SATA disk written only when /etc/drivers/ahciwrite names it,
 # mynos-85gq; ahcid is the PC's)
-if [ -n "$pc" ]; then users_tests="$users_tests ahciwrite:30"; fi
+# (atawrite: the same for an IDE disk, ata, mynos-gqdz)
+if [ -n "$pc" ]; then users_tests="$users_tests ahciwrite:30 atawrite:30"; fi
 # how many at a time: 3, more on a large machine, 8 at most. One is two
 # machines (FAT, ext2) of 512 MB or 1 GB each: 12 processors and 4 GB
 # free for each. USERS_AT_ONCE=N says it by hand (8 at most: the ports)

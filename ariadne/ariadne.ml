@@ -15,7 +15,9 @@
    window paints. *)
 
 (* Gfx's primitives as before the scale (mynos-69ff): Ariadne asks for none,
-   and its pages draw much *)
+   and its pages draw much. Its toolbar is drawn at the user's scale
+   (in_chrome), with the primitives that scale *)
+module Scaled_gfx = Gfx
 module Gfx = struct include Gfx include Gfx.Raw end
 
 let usage () =
@@ -2025,6 +2027,32 @@ let recorded : (int, string * string * float) Hashtbl.t = Hashtbl.create 8
    (-1: none), the text Escape closed them for; where they are drawn *)
 let suggest_for = ref "" and suggest_list : (string * string * bool) list ref = ref [] and suggest_sel = ref (-1)
 let suggest_closed = ref "" and suggest_rect : (int * int * int * int) option ref = ref None
+(* (and where, in the toolbar's pixels: x, y, width) *)
+let suggest_at = ref (0, 0, 0)
+
+(* the toolbar's scale (mynos-pl2x): the user's for programs' controls
+   (Settings' Text and controls, Guiscale), read at the start and when the
+   window gets the focus; the page's pixels are not touched by it *)
+let chrome_pct = ref 100
+let chrome_focused = ref false
+let chrome_read () = chrome_pct := (try Guiscale.percent (Guiscale.read ()) with _ -> 100)
+(* a length of the toolbar's in the window's pixels *)
+let cs v = if !chrome_pct = 100 then v else Gfx.sc !chrome_pct v
+(* f () drawing in the toolbar's pixels: the window's buffer at its scale,
+   the pointer in them, Gui's widgets drawn at it; all as it was after (at
+   100%, f () alone). Its drawing with Scaled_gfx's primitives *)
+let in_chrome (ui : Gui.ui) f =
+  let p = !chrome_pct in
+  if p = 100 then f ()
+  else begin
+    let g = ui.Gui.g and mx = ui.Gui.mx and my = ui.Gui.my and press = ui.Gui.press in
+    let lg v = if v < 0 then v else v * 100 / p in
+    ui.Gui.mx <- lg mx; ui.Gui.my <- lg my; ui.Gui.press <- (lg (fst press), lg (snd press));
+    Scaled_gfx.set_scale g p; Scaled_gfx.set_clip_scale p;
+    Fun.protect f ~finally:(fun () ->
+        ui.Gui.mx <- mx; ui.Gui.my <- my; ui.Gui.press <- press;
+        Scaled_gfx.forget_scale g; Scaled_gfx.set_clip_scale 100)
+  end
 
 (* the window's menu (the secondary button's): where it is, its entries
    (None: a line between), the one picked; asked by a page's pointer events
@@ -4722,8 +4750,9 @@ let frames_painted = ref 0 and frames_kept = ref 0 and frames_time = ref 0. and 
 let paint_time = ref 0.
 (* the page's box in the window (its frame, its bar): the whole window,
    just past its edges, in full screen *)
-let page_box ~full ~strip_h width height =
-  let x, y, h = if full then (-1, -1, height + 2) else (4, strip_h + 44, height - strip_h - 44 - 24) in
+(* (top: the toolbar's height, in the window's pixels) *)
+let page_box ~full ~top width height =
+  let x, y, h = if full then (-1, -1, height + 2) else (4, top, height - top - 24) in
   (x, y, (if full then width + 14 else width - 8), h)
 (* the text control with the keys: its node, its selection, its text; a
    count that grows when one changes, in the painting's key: a page the
@@ -5162,6 +5191,7 @@ let window first =
     let before = !Gui.frame_hook in
     Gui.frame_hook := Some (fun wheeled t0 t1 -> Media.vrings_seen t1; Option.iter (fun f -> f wheeled t0 t1) before)
   end;
+  chrome_read ();
   Gui.run ~scale:false ~title:"Ariadne" ~tick:0.1 ~settle:1. ~clear:false ~resizable:(400, 300) ~back:video_domain ~direct:layers_wanted win_w win_h st0 @@ guarded (fun ui _ ->
       (* the page's tree, unless its scripts have it now: then the page as
          last laid out, and nothing done to the tree this frame *)
@@ -5474,14 +5504,25 @@ let window first =
       if full then (ui.Gui.clicked <- false; ui.Gui.keys <- []);
       (* the tabs: a strip of their titles, each closed by its x; + opens
          one; Ctrl-T opens one (its address to type), Ctrl-W closes this *)
+      (* (the toolbar's scale, the user's: read again when the window gets
+         the focus, as Gui.run reads its programs') *)
+      if ui.Gui.focused && not !chrome_focused then chrome_read ();
+      chrome_focused := ui.Gui.focused;
       let strip_h = 28 in
+      let top = cs (strip_h + 44) in
       (* the window's background (Gui.run ~clear:false), but in the page's box *)
-      (let bx, by, bw, bh = page_box ~full ~strip_h width height in
+      (let bx, by, bw, bh = page_box ~full ~top width height in
        Gfx.fill g 0 0 width (max 0 by) Gui.background;
        Gfx.fill g 0 (by + bh) width (height - by - bh) Gui.background;
        Gfx.fill g 0 by (max 0 bx) bh Gui.background;
        Gfx.fill g (bx + bw) by (width - bx - bw) bh Gui.background);
-      Gfx.fill g 0 0 width strip_h 0x10263A;
+      (* (the strip's and the bar's grounds in the window's pixels: to its
+         edge whatever the scale's rounding) *)
+      Gfx.fill g 0 0 width (cs strip_h) 0x10263A;
+      Gfx.fill g 0 (cs strip_h) width (cs (strip_h + 40) - cs strip_h) 0x1B3A57;
+      in_chrome ui (fun () ->
+      let module Gfx = Scaled_gfx in
+      let width = Gfx.width_of g in
       let n = List.length !tabs in
       let tab_w = max 60 (min 220 ((width - 44) / max 1 n)) in
       List.iteri (fun i t ->
@@ -5509,7 +5550,7 @@ let window first =
             end
           end) !tabs;
       let plus_x = min (4 + n * tab_w + 4) (width - 32) in
-      if Gui.button ~h:20 ui plus_x 4 26 "+" then (ignore (open_tab "about:start"); ui.Gui.field <- 1);
+      if Gui.button ~h:20 ui plus_x 4 26 "+" then (ignore (open_tab "about:start"); ui.Gui.field <- 1));
       if List.mem "\020" ui.Gui.keys then (ignore (open_tab "about:start"); ui.Gui.field <- 1);
       if List.mem "\023" ui.Gui.keys then close_tab !cur;
       (* a tab discarded, shown again: loaded again, where it was scrolled *)
@@ -5522,7 +5563,6 @@ let window first =
       (* (the page's zoom: its CSS pixel's size in the window's) *)
       let z = page_zoom st.shown in
       (* the bar: Back, Forward, Reload or Stop, the address, Go *)
-      Gfx.fill g 0 strip_h width 40 0x1B3A57;
       (* the window's menu open: its keys and clicks (none the page's) *)
       (match !menu with
        | Some (mx0, my0, entries) ->
@@ -5553,6 +5593,9 @@ let window first =
            match row_at px py with Some i -> run i | None -> menu := None
          end
        | None -> ());
+      let busy = in_chrome ui (fun () ->
+      let module Gfx = Scaled_gfx in
+      let width = Gfx.width_of g in
       let back = Gui.button ui 6 (strip_h + 7) 34 "<" || take_nav `Back
       and fwd = Gui.button ui 44 (strip_h + 7) 34 ">" || take_nav `Forward in
       (* loading (the page coming, or the one shown until it settles): a
@@ -5588,8 +5631,9 @@ let window first =
        let marked = Places.bookmarked here in
        let over = Gui.hovered ui sx sy (star_w - 4) 26 in
        Gfx.fill g sx sy (star_w - 4) 26 (if over then 0x3A7DB8 else 0x1B3A57);
-       let font = Fonts.get ~family:Fonts.Sans ~bold:false ~italic:false ~size:18 in
-       draw_string g (sx + 4) (sy + 20) (if marked then "\xe2\x98\x85" else "\xe2\x98\x86") (if marked then 0xFFD24A else 0xDCE6F0) font;
+       (* (Ariadne's own glyphs, in the window's pixels) *)
+       let font = Fonts.get ~family:Fonts.Sans ~bold:false ~italic:false ~size:(cs 18) in
+       draw_string g (cs (sx + 4)) (cs (sy + 20)) (if marked then "\xe2\x98\x85" else "\xe2\x98\x86") (if marked then 0xFFD24A else 0xDCE6F0) font;
        let px, py = ui.Gui.press in
        let clicked = ui.Gui.clicked && px >= sx && px < sx + star_w - 4 && py >= sy && py < sy + 26 in
        if (clicked || List.mem "\004" ui.Gui.keys) && Places.kept here then begin
@@ -5622,7 +5666,8 @@ let window first =
          let n = List.length !suggest_list in
          if n > 0 then begin
            let x0 = 158 and y0 = strip_h + 9 + 23 and row = 24 in
-           suggest_rect := Some (x0, y0, field_w, n * row);
+           suggest_rect := Some (cs x0, cs y0, cs (x0 + field_w) - cs x0, cs (y0 + n * row) - cs y0);
+           suggest_at := (x0, y0, field_w);
            (* (a row under the pointer: picked; a click there: gone to) *)
            let mx, my = (ui.Gui.mx, ui.Gui.my) and px, py = ui.Gui.press in
            let row_at x y = if x >= x0 && x < x0 + field_w && y >= y0 && y < y0 + n * row then Some ((y - y0) / row) else None in
@@ -5675,10 +5720,11 @@ let window first =
         end
         else (st.arrival_scroll <- Some !offset; start st.shown.response.url)
       end;
+      busy) in
       if full then (ui.Gui.clicked <- fst chrome_input; ui.Gui.keys <- snd chrome_input);
       (* the page, laid out for the width it has (full screen: the
          window's, the view's frame and scroll bar just past its edges) *)
-      let box_x, box_y, box_w, box_h = page_box ~full ~strip_h width height in
+      let box_x, box_y, box_w, box_h = page_box ~full ~top width height in
       (* the page wider than the view (a site's fixed desktop width): its
          sideways scroll, kept within it; the page drawn from page_x *)
       let page_w = zoomv z (page_wide st.shown) in
@@ -8817,9 +8863,13 @@ incr frames_painted;
        | _ -> ());
       (* the address bar's suggestions, over the page: each its title and
          address, a star for a bookmark; the one picked lit *)
+      (* (the toolbar's: at its scale) *)
       (match !suggest_rect with
-       | Some (x0, y0, w, _) ->
-         let font = Fonts.get ~family:Fonts.Sans ~bold:false ~italic:false ~size:15 in
+       | Some _ ->
+         in_chrome ui @@ fun () ->
+         let module Gfx = Scaled_gfx in
+         let x0, y0, w = !suggest_at in
+         let font = Fonts.get ~family:Fonts.Sans ~bold:false ~italic:false ~size:(cs 15) in
          List.iteri (fun i (u, t, star) ->
              let y = y0 + i * 24 in
              Gfx.fill g x0 y w 24 (if i = !suggest_sel then 0xD6E6F7 else 0xFFFFFF);
@@ -8831,7 +8881,7 @@ incr frames_painted;
              ignore shown;
              if tw + 4 < cols - 2 then
                ignore (Gfx.text ~max:(cols - 2 - tw - 3) g (x0 + 22 + (tw + 3) * Gfx.char_w) (y + 4) u 0x5B7083);
-             if star then draw_string g (x0 + 4) (y + 18) "\xe2\x98\x85" 0xE0A800 font) !suggest_list;
+             if star then draw_string g (cs (x0 + 4)) (cs (y + 18)) "\xe2\x98\x85" 0xE0A800 font) !suggest_list;
          Gfx.rect g (x0 - 1) (y0 - 1) (w + 2) (List.length !suggest_list * 24 + 2) 0x8FA3B8
        | None -> ());
       (* the status line (none in full screen, nor under the find bar) *)

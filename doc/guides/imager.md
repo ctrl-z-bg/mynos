@@ -196,6 +196,16 @@ mynos:/home/user$ imager pc.profile ahci0
 - A UEFI PC (not an old BIOS one). Its firmware finds MyNOS on the disk by
   itself (`\EFI\BOOT\BOOTX64.EFI`); if it does not, choose the disk in its
   boot menu or setup. Secure Boot off, as for the stick.
+- **An Acer (InsydeH2O) says "no bootable device"**: it starts only the
+  loaders it was told of. In its setup: set a supervisor password, turn
+  Secure Boot on, then Security > *Select an UEFI file as trusted for
+  executing* > the disk > `EFI` > `BOOT` > `BOOTX64.EFI`; save, then turn
+  Secure Boot off again (the TravelMate P253-M, 2026-12). The password can
+  be cleared afterwards.
+- A disk in IDE mode (the firmware's SATA setting "IDE" or "compatibility",
+  or an old IDE disk) shows as `ata0`, not `ahci0`: MyNOS reads it, writes it
+  only when `/etc/drivers/ahciwrite` names its serial, and is not installed
+  on it yet. Set the controller to AHCI in the firmware's setup.
 - The stick and the disk both in: each starts its own system (the
   firmware's choice); the other disk is seen at `/mnt/usb0` (the stick) or
   read only at `/mnt/ahci0` (the disk).
