@@ -7001,3 +7001,28 @@ million checks, 18 minutes. Besides the two above and mynos-ge0l, fixed:
   two) and faults (the kernel's message to pagerd is no `sync_wake`).
 - **Lesson:** ccl7 was measured on an idle machine, where one processor needed
   nothing. A scheduler's change is measured beside busy threads too.
+
+## 2026-12-30 — pkgsrc's steps, followed from an empty disk, stopped at the bootstrap (mynos-7wqy.51)
+
+- **Symptom:** the guide's section 9 done again to the letter on a new ext2
+  disk: `sudo` denied; then, 156 s into the bootstrap, "Build dependency
+  gcc14>=14.2.0: NOT found" and "Circular dependency detected".
+- **Cause:** a new system's user has no password, and sudo wants one. And the
+  bootstrap puts `$prefix/bin` first in PATH: with `CC=gcc` it finds
+  `/usr/local/bin/gcc`, pkg's command, and a compiler under `/usr/local` is
+  one of pkgsrc's own packages to it, to be built with another. The first time
+  `/usr/local/bin` had been emptied by the script that ran it, a step nobody
+  had written down.
+- **Fix:** `user password` first, and `CC=/home/user/cc/gcc`, the whole path,
+  in the guide and in `native-tree.sh`.
+- **Result:** the rest went through without a stop, the sources downloaded
+  from inside MyNOX: Perl, `emacs30`, `emacs30-nox11`, 92 packages in 2 hours
+  50. The 18 published ones have the same files, dependencies (libxcb was
+  built with an older Python) and libraries. The binaries differ, all of them
+  having now an `.eh_frame_hdr` that the first build's had not, and so do the
+  files that hold the build's date. C++ exceptions through the published lerc
+  were tried, since that section is for them: they work as in the new one, so
+  nothing is published again.
+- **Lesson:** a recipe is what a new disk can follow, not what was typed on
+  the day: the workarounds of the first time are in one's scripts, and only
+  doing it again finds them.

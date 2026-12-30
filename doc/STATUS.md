@@ -6093,3 +6093,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   `startx`, a window, a file saved; and in the terminal on MyNOS itself. Perl is ready (it asks for the level 2.1.2: `ports/pkgsrc/levels`).
 - **2026-12-30** — On one processor (the i386) a message's receiver runs next, as on several since November: beside four threads
   that only compute a request takes 2.9 ms, 98 before, a file mapped 7.8, 590 before (mynos-5c35; `tools/bench-turns.sh`).
+- **2026-12-30** — pkgsrc inside MyNOX done again from an empty disk, on main's e47fdfb1: 92 packages, up to Perl and both Emacs,
+  the published ones the same but for the binaries' `.eh_frame_hdr` (mynos-7wqy.51). Two steps were missing in doc/guides/pkgsrc.md, 9:
+  `user password` before `sudo`, and gcc by its whole path for the bootstrap.

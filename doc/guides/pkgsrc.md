@@ -217,13 +217,14 @@ $ tar xf pkgsrc.tar.xz && ports/pkgsrc/native-tree.sh pkgsrc
 ```
 
 Copy `pkgsrc` and `ports/pkgsrc/mk.conf.native` to `/home/user` of the disk.
-In MyNOX, `pkg install gcc`, then as root (`sudo sh`), in `/home/user`:
+In MyNOX, `pkg install gcc`, then as root (`sudo sh`; on a new system `sudo`
+is denied until you have a password: `user password` first), in `/home/user`:
 
 ```
 # mkdir cc; for l in cc:gcc c++:g++ gcc:gcc g++:g++ cpp:cpp; do
 >   ln -s /usr/local/pkg/gcc/bin/${l#*:} cc/${l%:*}; done
 # export PATH=/home/user/cc:/usr/local/pkg/gcc/bin:/usr/local/bin:/usr/local/sbin:$PATH
-# cd pkgsrc/bootstrap && CC=gcc SH=/bin/sh sh ./bootstrap --prefix /usr/local \
+# cd pkgsrc/bootstrap && CC=/home/user/cc/gcc SH=/bin/sh sh ./bootstrap --prefix /usr/local \
 >   --pkgdbdir /usr/local/pkgdb --sysconfbase /etc --varbase /var --workdir /home/user/bw --make-jobs 4
 # cat /home/user/mk.conf.native >> /usr/local/etc/mk.conf
 # cd ../lang/perl5 && bmake package-install
@@ -231,11 +232,18 @@ In MyNOX, `pkg install gcc`, then as root (`sudo sh`), in `/home/user`:
 
 The folder `cc` is there because MyNOX's own `cc` is tcc, and because a
 compiler inside `/usr/local` is, for pkgsrc, one of its packages and not the
-system's: it would build another. The bootstrap takes five minutes on four
-processors; the packages made are in `pkgsrc/packages/All`.
+system's: it would build another. `CC` is a whole path for the same reason:
+the bootstrap puts `/usr/local/bin` first in `PATH`, and a bare `gcc` would be
+the one `pkg` put there. The bootstrap takes five to seven minutes, Perl as
+long; `emacs30` from an empty disk two hours and a half on eight processors,
+nearly all of it for the seventy packages it wants first (Emacs itself six
+minutes). The sources are downloaded from inside MyNOX; the packages made are
+in `pkgsrc/packages/All`.
 
 | What you see | Why, and what to do |
 |---|---|
+| "sudo: denied" | the user has no password yet: `user password` |
+| "Build dependency gcc14 ... NOT found", "Circular dependency detected" | pkgsrc found the compiler in `/usr/local/bin`: `CC=/home/user/cc/gcc`, the whole path |
 | "I/O error", or a write that fails, in `/tmp` | `/tmp` is memory: the work folders belong on the disk (`WRKOBJDIR` in `mk.conf.native`, `--workdir`) |
 | a program just built ends with 127, "Error loading shared library" | MyNOS ignores `LD_LIBRARY_PATH`: link it with `-Wl,--rpath=$ORIGIN` (Python, in `mk.conf.native`), or its library inside it (Perl, in `pkgsrc.patch`) |
 | "unable to guess system type" | a `config.guess` that is not GNU's: name the system, `--build=${MACHINE_GNU_PLATFORM}` (SQLite) |
