@@ -90,6 +90,8 @@ struct virtq_avail { unsigned short flags, idx, ring[]; };
 struct virtq_used_elem { unsigned int id, len; };
 struct virtq_used { unsigned short flags, idx; struct virtq_used_elem ring[]; };
 
+#define VIRTQ_MAX 256                /* a queue's entries, at most */
+
 typedef struct {
   int index, size;
   volatile struct virtq_desc * desc;
@@ -97,6 +99,7 @@ typedef struct {
   volatile struct virtq_used * used;
   volatile unsigned short * notify;
   unsigned short free_head, num_free, last_used;
+  unsigned char offered[VIRTQ_MAX];  /* by a request's first descriptor: the device has it */
 } virtq_t;
 
 /* a buffer of a request: its physical address, its length, and whether

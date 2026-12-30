@@ -102,13 +102,15 @@ level
 # ---- the server ----
 server() {
     cd $w/xserver
+    # (a tree set up before MIT-SHM was on: mynos-7wqy.60)
+    grep -q "^#define MITSHM" _b/include/dix-config.h 2>/dev/null || rm -rf _b
     [ -f _b/build.ninja ] || env -u CFLAGS meson setup _b --cross-file $deps/cross.ini \
         --prefix=/usr/local/pkg/xserver --default-library=static --buildtype=release \
         -Dc_link_args="-L$deps/lib $ldflags" \
         -Dxmynos=true -Dxvfb=false -Dxorg=false -Dxephyr=false -Dxnest=false -Dxwin=false -Dxquartz=false \
         -Dglamor=false -Dglx=false -Ddri1=false -Ddri2=false -Ddri3=false -Ddrm=false -Dudev=false -Dudev_kms=false \
         -Dhal=false -Dsystemd_notify=false -Dsystemd_logind=false -Dpciaccess=false -Dvgahw=false -Dint10=false \
-        -Dxdmcp=false -Dxdm-auth-1=false -Dinput_thread=false -Dmitshm=false -Ddga=false -Dlinux_apm=false \
+        -Dxdmcp=false -Dxdm-auth-1=false -Dinput_thread=false -Dmitshm=true -Ddga=false -Dlinux_apm=false \
         -Dlinux_acpi=false -Dagp=false -Dxselinux=false -Dxf86-input-inputtest=false -Dsha1=libmd \
         -Dipv6=false -Dlisten_tcp=false -Ddocs=false -Ddevel-docs=false \
         -Dxkb_dir=/usr/local/pkg/xserver/xkb -Dlog_dir=/tmp || return 1

@@ -338,6 +338,16 @@ int main(int argc, char ** argv)
       if (!WIFEXITED(st2) || WEXITSTATUS(st2) != 0) printf("dyn: (notls: %x)\n", st2);
     }
     unlink("/tmp/dyn-link");
+    {
+      char * av[] = { "/dyn/bigtls", NULL };
+      st2 = -1;
+      mkdir("/tmp/dyn-lib", 0755);
+      symlink("/dyn/libgreet.so", "/tmp/dyn-lib/libgreet.so");
+      if (posix_spawn(&pid, av[0], NULL, NULL, av, NULL) == 0) waitpid(pid, &st2, 0);
+      check("a program with much TLS of its own, its library a link", WIFEXITED(st2) && WEXITSTATUS(st2) == 0);
+      if (!WIFEXITED(st2) || WEXITSTATUS(st2) != 0) printf("dyn: (bigtls: %x)\n", st2);
+      unlink("/tmp/dyn-lib/libgreet.so"); rmdir("/tmp/dyn-lib");
+    }
     signal(SIGUSR1, on_usr1);
     if ((pid = fork()) == 0) { usleep(50000); kill(getppid(), SIGUSR1); _exit(0); }
     for (end = now() + 3000; !usr1 && now() < end; ) ;

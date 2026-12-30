@@ -362,6 +362,14 @@ are in:
 
 The kernel has no Linux memory call.
 
+System V's shared memory (`shmget`, `shmat`, `shmdt`, `shmctl`; since
+2026-12-30, mynos-7wqy.60) is made of files too, `/tmp/.shm-sysv-ID`, mapped
+shared, as `shm_open`'s are: X's MIT-SHM uses it. `IPC_RMID` leaves a segment
+to who has it attached; from then on nobody else attaches it (Linux lets one
+in until the last has gone). `shm_nattch` counts `shmat` and `shmdt`, not a
+fork nor a process that ends with one attached. System V's semaphores and
+message queues are not there.
+
 ## D.5 Unknown calls
 
 A call whose number is not in D.3 returns `-ENOSYS` (-38), as Linux does

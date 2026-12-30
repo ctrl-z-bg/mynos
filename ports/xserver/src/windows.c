@@ -561,13 +561,23 @@ make_picture(CursorPtr c)
 {
     int cw = c ? c->bits->width : 0, ch = c ? c->bits->height : 0, dx = 0, dy = 0, i, j;
 
+    if (!c) {
+        /* none: the program hides the pointer with a cursor all transparent
+           (SDL's, a game's), which X's pointer code gives as no cursor. One
+           clear pixel: with no picture displayd draws its arrow */
+        pic_w = pic_h = 1;
+        pic_x = pic_y = 0;
+        picture[0] = 0;
+        pic_serial++;
+        return;
+    }
     /* (a larger one: the part round where it points) */
     if (cw > 64 && c->bits->xhot > 40) dx = c->bits->xhot - 40 < cw - 64 ? c->bits->xhot - 40 : cw - 64;
     if (ch > 64 && c->bits->yhot > 40) dy = c->bits->yhot - 40 < ch - 64 ? c->bits->yhot - 40 : ch - 64;
     pic_w = cw > 64 ? 64 : cw;
     pic_h = ch > 64 ? 64 : ch;
-    pic_x = c ? c->bits->xhot - dx : 0;
-    pic_y = c ? c->bits->yhot - dy : 0;
+    pic_x = c->bits->xhot - dx;
+    pic_y = c->bits->yhot - dy;
     if (pic_x < 0 || pic_x > 63) pic_x = 0;
     if (pic_y < 0 || pic_y > 63) pic_y = 0;
     for (j = 0; j < pic_h; j++)
@@ -605,7 +615,7 @@ windows_cursor_to(int id, CursorPtr c)
 {
     wire_writer w;
 
-    if (!c || id < 0)
+    if (id < 0)
         return;
     make_picture(c);
     if (pic_w <= 0 || pic_h <= 0)

@@ -7233,6 +7233,35 @@ in 12 minutes; 28 files with failures and two that never ended.
   refused descriptors the loader uses: FreeType did not load and wineboot
   waited 300 s. Not a comparison.
 
+## 2026-12-30 — SDL inside X, and what it showed (mynos-7wqy.60)
+
+- **soundd ended at 0x0, one start in two.** Seen in a trial that restarted
+  the machine (`system_reset`) while Doom played: soundd died at the next
+  program that played. Six machines, three restarts each: two deaths each,
+  always the second and the fourth start. A trace: the output taken for a
+  Sound Blaster's, `vsnd` 0, with **8** free periods of 4. QEMU's virtio
+  sound does not empty its streams when the machine restarts: the periods of
+  the system before came back in the new one's queue, soundd kept them as
+  free ones, past its array's end, over the variable beside it. Fixed in
+  `virtq_get` (libmynos), for every virtio device: a queue knows what it has
+  offered, and an answer to anything else is left out; such a descriptor put
+  back on the free list would also have been there twice. **Lesson:** what a
+  device writes is input: an index from it is checked before it is used.
+- **netd then ended at every start.** `virtq_t` had grown, and netd's and
+  consoled's objects were not compiled again: their Makefiles did not name
+  `mynos_virtio.h`. **Lesson:** a structure in a header that a program
+  allocates is that program's too; the header is a dependency.
+- **A correction that did nothing, twice.** The hidden pointer, then MIT-SHM,
+  were in the X server just built, and not in the machine: the RAM disk takes
+  `ports/mynox-x`'s copy, made before. `build-mynox.sh` builds the server
+  again now when the library or its recipe is newer, and copies it after.
+  **Lesson:** when a fix changes nothing, first look at whether it is there
+  (the extension's list said "no MIT-SHM" at once).
+- **Slow frames, lost keys.** VICE lost keys typed fast inside X: it reads
+  them once a frame, and frames were slow. A small X program told the frame's
+  43 ms (the socket) from the drawing's 0.7 (a fill). With shared memory,
+  0.65 ms, and no key lost at 30 ms each.
+
 ## 2026-12-30 — X's session ended at once: /dev/tty's other half (mynos-7wqy.52)
 
 - **Symptom:** in the round on wait-signal MyNOX's `startx`, started with its
@@ -7252,6 +7281,24 @@ in 12 minutes; 28 files with failures and two that never ended.
 - **Lesson:** an error made right needs the case where there is none made
   right too. And lane c, the X session's, was not among the lanes run for a
   change in libmynos's `open`: a change there touches every lane.
+
+## 2026-12-30 — CMake fell before its main, on the i386 only (mynos-8724)
+
+- **Symptom:** CMake, just built inside MyNOX i386 for SWI-Prolog, ended at
+  0x4B4 even with `--version`. The same recipe worked on x86-64.
+- **Diagnosis:** a small program with the same libraries printed where each is
+  put (`dl_iterate_phdr`); the address was then in the libc, in libmynos's
+  `met_link`, at its `__thread` data: a symbolic link, met while the loader
+  opens the libraries.
+- **Cause:** the libc's own thread-local data is made a module by our part of
+  the loader (`loader/musl-ldso-tls.c`) before the libraries are opened, but
+  only if all of it fits musl's first place, 528 pointers: 2 KB on the i386.
+  CMake has 2.5 KB of its own, libstdc++ being inside it. Otherwise nothing was
+  done, and nothing said so. 64 bits have the same limit at 4 KB.
+- **Fix:** memory of its own then. `tests/dyn/bigtls`, 24 KB, a library that
+  is a link.
+- **Lesson:** a case left out on purpose needs a word where it is left out,
+  and something that stops.
 
 ## 2026-12-30 — tmpfs since mynos-wkfo, measured again (mynos-m3mx.28)
 

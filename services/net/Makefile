@@ -30,7 +30,7 @@ mbedtls/%.o: $(MBEDTLS)/library/%.c mbedtls_mynos.h
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -w $(MBEDTLS_CFLAGS) -c $< -o $@
 
-%.o: %.c ne2k.h vnet.h genet.h rtl8168.h wifinet.h wg.h wg_hook.h blake2s.h lwipopts.h mbedtls_mynos.h
+%.o: %.c ../../mynos-lib/include/mynos_virtio.h ne2k.h vnet.h genet.h rtl8168.h wifinet.h wg.h wg_hook.h blake2s.h lwipopts.h mbedtls_mynos.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 netd: netd.o ne2k.o vnet.o genet.o gem.o rtl8168.o wifinet.o wg.o blake2s.o $(LWIP_OBJ) $(MBEDTLS_OBJ) ../../mynos-lib/lib/libmynos.a
