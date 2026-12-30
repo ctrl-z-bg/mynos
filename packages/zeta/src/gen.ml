@@ -937,18 +937,18 @@ let asm_data_to_ram suffix lines =
   let written lab =
     has ("ld (" ^ lab ^ ")") || has ("ld (" ^ lab ^ "+") || has ("ld (" ^ lab ^ " +")
     || (lab.[0] = '.' && ptr_writes && List.exists (fun r -> has (Printf.sprintf "ld %s,%s" r lab)) [ "hl"; "de"; "bc"; "ix"; "iy" ]) in
+  (* (a label marked ";@rom" on its line: read only, kept in the ROM, its
+     neighbours as if it were not there) *)
+  let rom_marked i = let ln = lines.(i) in
+    let n = String.length ln in
+    let rec has k = k + 4 <= n && (String.sub ln k 4 = "@rom" || has (k + 1)) in has 0 in
   (* (runs one after another, nothing between: moved together, in their
      order, if one of them is written: a text read on from its first) *)
-  let runs = List.rev !runs in
+  let runs = List.filter (fun (_, a, _, _) -> not (rom_marked a)) (List.rev !runs) in
   let groups = List.fold_left (fun acc ((_, a, _, _) as r) ->
       match acc with
       | ((_, _, b, _) :: _ as g) :: rest when b = a -> (r :: g) :: rest
       | _ -> [ r ] :: acc) [] runs |> List.rev_map List.rev in
-  (* (a label marked ";@rom" on its line: read only, kept in the ROM) *)
-  let rom_marked i = let ln = lines.(i) in
-    let n = String.length ln in
-    let rec has k = k + 4 <= n && (String.sub ln k 4 = "@rom" || has (k + 1)) in has 0 in
-  let groups = List.filter (fun g -> not (List.exists (fun (_, a, _, _) -> rom_marked a) g)) groups in
   let moved = List.concat (List.filter (List.exists (fun (lab, _, _, _) -> written lab)) groups) in
   if moved = [] then Array.to_list lines
   else begin

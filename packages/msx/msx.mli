@@ -55,6 +55,10 @@ val hz : t -> float
 (** The frames a second: 60, or 50 while the V9938 makes PAL's. *)
 
 val set_vram_check : t -> bool -> unit
+(** A test's: each write into the cartridge's slot, its instruction's PC
+    (set while the VRAM check is on), its address, its value: a MegaROM's
+    registers and the stray writes a program in ROM makes alike *)
+val set_cart_hook : t -> (int -> int -> int -> unit) option -> unit
 (** Check the VRAM's timing from now on (off at first): an access through
     port 0x98 during the active display, sooner than 29 T-states after
     the last one on the TMS9918 (18 on the V9938), the MSX's M1 wait

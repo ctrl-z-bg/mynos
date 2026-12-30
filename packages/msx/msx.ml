@@ -78,6 +78,7 @@ type t = {
   mutable instr_pc : int;
   mutable last_vram : int;
   mutable too_fast : (int * int) list;  (* PC, frame; the latest first *)
+  mutable cart_hook : (int -> int -> int -> unit) option;   (* a write into the cartridge's slot: PC, address, value (a test's) *)
 }
 
 (* openMSX's debugdevice (port 0x2E the mode, 0x2F the data): ASCII mode
@@ -165,7 +166,9 @@ let make_bus t =
     | 2 when i = 4 && a >= 0x9800 && scc_on t ->
       Scc.write t.scc ~tstate:t.ft (a - 0x9800) v;
       if a land 0xFF < 0x80 then Bytes.blit (Scc.image t.scc) 0 t.scc_block 0x1800 0x800
-    | 2 -> (match t.cart with Some c -> if Cartridge.write c a v then remap t | None -> ())
+    | 2 ->
+      (match t.cart_hook with Some h -> h t.instr_pc a v | None -> ());
+      (match t.cart with Some c -> if Cartridge.write c a v then remap t | None -> ())
     | _ -> if a = 0xFFFF && at_ffff t then begin t.sslot <- v; remap t end in
   let input port =
     match port land 0xFF with
@@ -236,7 +239,7 @@ let create ?sub ?(clock = fun () -> 0.) ~bios ?logo () =
             direct = dummy_bus; kb = Msx_keys.create (); kq = Msx_keys.create ();
             keys_queue = Queue.create (); key_now = None; key_gap = 0; ft = 0; flen = frame_t; plen = frame_t; base = 0; line = 0; line_at = 0;
             frame = 0; watch_hit = -1; dbg_mode = 0; dbg_out = Buffer.create 256;
-            vcheck = false; m1 = 0; instr_at = 0; instr_pc = 0; last_vram = 0; too_fast = [] } in
+            vcheck = false; m1 = 0; instr_at = 0; instr_pc = 0; last_vram = 0; too_fast = []; cart_hook = None } in
   t.direct <- make_bus t;
   Z80.set_bus t.z t.direct;
   Vdp.set_clock t.vdp (fun () -> if t.line = 0 then 0 else t.ft - (t.line - 1) * line_t);
@@ -272,6 +275,7 @@ let hz t = if t.flen = frame_t then 60. else 50.
 let psg_registers t = Array.copy (Ay8910.registers t.psg)
 
 let set_vram_check t on = t.vcheck <- on; t.too_fast <- []
+let set_cart_hook t h = t.cart_hook <- h
 let vram_too_fast t = List.rev t.too_fast
 
 let debug_output t =

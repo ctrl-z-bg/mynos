@@ -111,6 +111,11 @@ scenario() {   # K: the scenario's lines into part$K.txt
   if grep -q "^vram too fast" "$o.out" && ! grep -q "^# expect vram too fast" "$g"; then
     echo "FAIL games/$r: $(grep "^vram too fast" "$o.out")"; return 0
   fi
+  # (a write into the cartridge: a program in ROM writing its own code or
+  # data, on a MegaROM perhaps a bank switched under it; run_rom's)
+  if grep -q "^rom write" "$o.out"; then
+    echo "FAIL games/$r: $(grep "^rom write" "$o.out")"; return 0
+  fi
   sed -n "s/^# expect //p" $h >"$o.want"
   [ $t = msx1 ] || { grep -v "^sprites:" "$o.want" >"$o.w2" || true; mv "$o.w2" "$o.want"; }
   case $t in zx*) { grep -v "^bits:" "$o.want" >"$o.w2" || true; mv "$o.w2" "$o.want"; } ;; esac

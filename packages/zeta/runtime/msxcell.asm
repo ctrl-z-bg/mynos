@@ -1286,3 +1286,133 @@ zc_flash_add:
     pop bc
     ret
 
+
+;@@ zc_pix_flush
+;@deps zc_pix_at
+; (zc_pix_at's: its label in that routine)
+
+;@@ zc_pix_at
+;@ram zcx_buf 3
+;@ram zcx_at 2
+;@ram zcx_on 1
+; D = a pixel line, E = a byte column: HL = 2 bytes in RAM, the bitmap's
+; there and the next column's (the next by inc l, as the Spectrum's
+; screen), read from the VRAM and written back at the next zc_pix_at or
+; zc_pix_flush (a game's assembly drawing in the Spectrum's bitmap:
+; Knossos's map, its thread and its marks). BC, DE kept; the interrupts as
+; they were
+zc_pix_at:
+    call zc_pix_flush
+    push bc
+    ld a,d                  ; the VRAM: D / 8 * 256 + E * 8 + D % 8
+    and 7
+    ld l,a
+    ld a,e
+    add a,a
+    add a,a
+    add a,a
+    or l
+    ld l,a
+    ld a,d
+    rrca
+    rrca
+    rrca
+    and 31
+    ld h,a
+    ld (zcx_at),hl
+    ld a,1
+    ld (zcx_on),a
+    call .ptr               ; BC: the buffer
+    call .rd
+    ld (bc),a
+    inc bc
+    ld a,e
+    cp 31
+    ld a,0
+    jr nc,.one
+    push hl
+    ld a,l
+    add a,8
+    ld l,a
+    call .rd
+    pop hl
+.one:
+    ld (bc),a
+    call .ptr
+    ld h,b
+    ld l,c
+    pop bc
+    ret
+.rd:                        ; A = the VRAM's byte at HL; BC, DE, HL kept
+    push bc
+    ld a,i                  ; (read again if off: an NMOS Z80's)
+    jp pe,.on
+    ld a,i
+.on:
+    push af
+    di
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    out (VDP_CTRL),a
+    ex (sp),hl              ; (the read's 29 T)
+    ex (sp),hl
+    in a,(VDP_DATA)
+    ld c,a
+    pop af
+    ld a,c
+    pop bc
+    ret po
+    ei
+    ret
+.ptr:                       ; BC: zcx_buf, or a byte on (inc l kept within its page)
+    ld bc,zcx_buf
+    ld a,c
+    inc a
+    ret nz
+    inc bc
+    ret
+
+; the bytes zc_pix_at gave written back (if any). BC, DE, HL kept
+zc_pix_flush:
+    ld a,(zcx_on)
+    or a
+    ret z
+    xor a
+    ld (zcx_on),a
+    push hl
+    push bc
+    call zc_pix_at.ptr
+    ld hl,(zcx_at)
+    call .wr
+    ld a,l                  ; (the next column: 8 on; not past the 32nd)
+    and 0xF8
+    cp 0xF8
+    jr z,.end
+    ld a,l
+    add a,8
+    ld l,a
+    inc bc
+    call .wr
+.end:
+    pop bc
+    pop hl
+    ret
+.wr:                        ; (BC) to the VRAM at HL
+    ld a,i
+    jp pe,.on
+    ld a,i
+.on:
+    push af
+    di
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    or 0x40
+    out (VDP_CTRL),a
+    ld a,(bc)
+    out (VDP_DATA),a
+    pop af
+    ret po
+    ei
+    ret

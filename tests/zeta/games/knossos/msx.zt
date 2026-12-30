@@ -598,25 +598,9 @@ when msx: proc pmap(h: u8) bank 0:
         ; HL the screen's byte at line D, column byte E (the screen at
         ; 0x4000: bank 0's code at 0xC000, here)
         .pa:
-        ld a,d
-        and 0xC0
-        rrca
-        rrca
-        rrca
-        or 0x40
-        ld h,a
-        ld a,d
-        and 7
-        or h
-        ld h,a
-        ld a,d
-        and 0x38
-        rlca
-        rlca
-        or e
-        ld l,a
-        ret
+        jp zc_pix_at            ; (the MSX's: the bitmap's 2 bytes in RAM, written back as the next are asked for)
         .sw:
+        call zc_pix_flush       ; (the thread's and the marks' last bytes to the screen)
         ld a,({&room})
         ld c,a
         call .at
@@ -669,6 +653,7 @@ when msx: proc pmap(h: u8) bank 0:
         call .g1
         .g1:
         push af
+        call zc_pix_flush       ; (a pending byte not to come back over the glyph)
         push de
         call zc_cell
         pop bc

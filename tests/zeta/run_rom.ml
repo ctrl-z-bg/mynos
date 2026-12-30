@@ -55,7 +55,25 @@ let () =
       | Some [ r; s ] -> diff (start true rom (Sys.getenv_opt "SYM")) (start false r (Some s))
       | _ -> diff (start true rom None) (start false rom None) in
   if Sys.getenv_opt "OFFSET" <> None then Printf.printf "offset %d\n" offset;
-  print_endline ("loaded: " ^ Msx.load m rom);
+  let loaded = Msx.load m rom in
+  print_endline ("loaded: " ^ loaded);
+  (* stray writes into the cartridge (a program in ROM writing its own
+     code or data: on a MegaROM a write between 0x6000 and 0x7FFF switches
+     a bank; Knossos's port, mynos-4zav.77): every write but Zeta's to an
+     ASCII16 MegaROM's page 2 register (0x7000-0x77FF); a Konami's not
+     looked at. "rom write: N writes, the first at PC … to … in frame …" *)
+  let romw = ref [] and romw_n = ref 0 and cur_frame = ref 0 and rvb = ref (-1) in
+  let has s sub = let n = String.length s and k = String.length sub in
+    let rec go i = i + k <= n && (String.sub s i k = sub || go (i + 1)) in go 0 in
+  if not (has loaded "Konami") then
+    Msx.set_cart_hook m (Some (fun pc a _ ->
+        (* (the BIOS's, below 0x4000: its RAM sought at the boot, in every slot) *)
+        let legit = pc < 0x4000 || (has loaded "ASCII16" && a >= 0x7000 && a < 0x7800) in
+        if not legit then begin
+          incr romw_n;
+          let bk = if !rvb >= 0 && pc >= 0x8000 then Printf.sprintf " (bank %d)" (Msx.peek m Emu_proto.Cpu !rvb) else "" in
+          if List.length !romw < 6 && not (List.exists (fun (p, b, _, _) -> p = pc && b = bk) !romw) then romw := (pc, bk, a, !cur_frame) :: !romw
+        end));
   Msx.set_vram_check m true;
   let dbg = Buffer.create 256 in
   let dpend = ref "" in
@@ -76,6 +94,8 @@ let () =
                        with _ -> None)
           | None -> None)
     | _ -> [] in
+  (* (page 2's code: its bank at a stray write, rv_bank, with SYM) *)
+  (match List.assoc_opt "rv_bank" syms with Some a -> rvb := a | None -> ());
   let pokes = match Sys.getenv_opt "POKES" with
     | Some p -> List.filter_map (fun w ->
         match String.split_on_char ':' w with
@@ -153,6 +173,7 @@ let () =
         end) input in
   let scc_last = ref None in
   for f = 1 to frames + offset do
+    cur_frame := f - offset;
     apply_input f;
     List.iter (fun (at, k) -> if at + offset = f then Msx.queue_keys m (Msx_keys.parse k)) keys;
     List.iter (fun (at, a, v) -> if at + offset = f then Msx.poke m Emu_proto.Cpu a v) pokes;
@@ -381,6 +402,10 @@ let () =
     if Sys.getenv_opt "COSTS" <> None then
       Printf.printf "costs: %s\n" (String.concat " " (List.map string_of_int costs))
   end;
+  if !romw_n > 0 then
+    Printf.printf "rom write: %d writes, at %s\n" !romw_n
+      (String.concat ", " (List.rev_map (fun (pc, bk, a, f) ->
+           Printf.sprintf "PC 0x%04X%s to 0x%04X in frame %d" pc bk a f) !romw));
   (match Msx.vram_too_fast m with
    | [] -> ()
    | (pc, f) :: _ as l -> Printf.printf "vram too fast: %d accesses, the first at PC 0x%04X in frame %d\n" (List.length l) pc f);
