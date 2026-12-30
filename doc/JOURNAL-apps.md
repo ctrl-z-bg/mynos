@@ -4875,3 +4875,25 @@ user may have left a link. Tried with two users, each writing a file on their C:
   `flip`, `dark`, `top`).
 - **Lesson:** when a port draws faster, the rules counted in steps change too:
   compare the time of a step, not only the picture.
+
+## 2026-12-30 — The MSX's duel at the 128K's pace, step by step (mynos-4zav.77)
+
+- **Question** (the owner's): the MSX's fight as close to the Spectrum's as
+  possible. One step in three a frame longer gave the 128K's mean (26 ms for 27),
+  but the 128K is not even: its slow steps are the ones the player watches.
+- **Measured** (two fights, a step's frames by what it drew again): nothing 1.05
+  frames of the 128K (21 ms), Theseus 2.6 (52), the Minotaur 3 (60), both 4.3 (85);
+  the MSX 17, 32, 33 and 49 ms. The poses, the tells and the parries' windows the
+  MSX's a third shorter.
+- **Made:** `pace()` (`duel/vase_msx.zt`) gives each step the 128K's time for what
+  it drew, from the figures' poses and places, in fifths of a 60 Hz frame (a 50 Hz
+  frame six), what a wait passes by taken off the next. The Spectrum's procedures
+  on one line, `when zx: proc …` (Zeta, syntax.ml): `fight.zt` differs from next
+  by five prefixes and two lines.
+- **Measured after:** 21, 51-54, 59-62 and 85-89 ms. The counter's window 350 ms
+  (the 128K's 300), the leap's the same. The scenarios on the MSX at 1.2 frames for
+  each of the Spectrum's (`# msx: 209 120`), two with their keys of their own.
+- **Checked:** the Duel Trial's scenarios on the 128K, MSX1 and MSX2 (20, 21, 20);
+  the 128K's Duel Trial and Knossos the same bytes.
+- **Lesson:** to keep a game's feel on a quicker machine, match each kind of
+  step's time, not the mean.

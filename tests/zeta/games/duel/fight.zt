@@ -977,34 +977,33 @@ proc bars():
 const VASE_ATTR = 0x10                   # paper red (not BRIGHT: fired clay), ink black
 const SHINE = 26
 const CURTAIN = 16                       # its steps
-when zx:
-    proc curtain(n: u8) bank 4:
-        asm:
-            ld a,{n}
-            ld c,a
-            ld a,{CURTAIN}
-            sub c
-            call .col
-            ld a,{CURTAIN} - 1
-            add a,c
-            call .col
-            jr .end
-            .col:
-            ld l,a
-            ld h,0x58
-            cp {SHINE}
-            ld a,{VASE_ATTR}
-            jr c,.d
-            ld a,{VASE_ATTR} + 0x40
-            .d:
-            ld de,32
-            ld b,24
-            .l:
-            ld (hl),a
-            add hl,de
-            djnz .l
-            ret
-            .end:
+when zx: proc curtain(n: u8) bank 4:
+    asm:
+        ld a,{n}
+        ld c,a
+        ld a,{CURTAIN}
+        sub c
+        call .col
+        ld a,{CURTAIN} - 1
+        add a,c
+        call .col
+        jr .end
+        .col:
+        ld l,a
+        ld h,0x58
+        cp {SHINE}
+        ld a,{VASE_ATTR}
+        jr c,.d
+        ld a,{VASE_ATTR} + 0x40
+        .d:
+        ld de,32
+        ld b,24
+        .l:
+        ld (hl),a
+        add hl,de
+        djnz .l
+        ret
+        .end:
 
 # the vase: the Greek key, the ground, the rays; its frame (vase_frame)
 proc vase_drawn() bank 0:
@@ -1048,25 +1047,24 @@ var vf_g: u8
 var vf_f: u8
 
 # cell (c, r)'s code t, not drawn (vase_lift draws it, lowered)
-when zx:
-    proc vase_cell(c: u8, r: u8, t: u8):
-        asm:
-            ld a,{r}
-            ld l,a
-            ld h,0
-            add hl,hl
-            add hl,hl
-            add hl,hl
-            add hl,hl
-            add hl,hl
-            ld a,{c}
-            ld e,a
-            ld d,0
-            add hl,de
-            ld de,zx_map
-            add hl,de
-            ld a,{t}
-            ld (hl),a
+when zx: proc vase_cell(c: u8, r: u8, t: u8):
+    asm:
+        ld a,{r}
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld a,{c}
+        ld e,a
+        ld d,0
+        add hl,de
+        ld de,zx_map
+        add hl,de
+        ld a,{t}
+        ld (hl),a
 
 # the charge's puff by his frame, and as its cloud forms (frame 1) the
 # roar (the snort heard with the puff: the owner's, 2026-12-15); in the
@@ -1084,66 +1082,65 @@ proc snorted() bank 4:                      # (in the Minotaur's bank: the home 
 # the clay's: the tile's own BRIGHT, one colour), 3 and up nothing; t the
 # vase's first tile (blank; puff_a, puff_b its 15th and 16th). Not shown
 # with Theseus near enough to reach that cell (nearer than FAR). In the screen's map: the figures redrawn over it keep it
-when zx:
-    proc puff(t: u8):
-        asm:
-            ld a,(f_Beast_puffed)
-            cp 3
-            jr nc,.end
-            ld c,a
-            ld a,(f_Beast_u)
-            ld b,a
-            ld a,({&side})
-            or a
-            ld a,b
-            jr nz,.r
-            sub 32                  ; (u - 32) >> 3: a cell before his muzzle (at u - 17 or so, row 35 of his frame: the owner's)
-            jr .y
-            .r:
-            ld a,255                ; facing right: (280 - u) >> 3, past it (mirrored; u 87 at least)
-            sub b
-            add a,25
-            .y:
-            rrca
-            rrca
-            rrca
-            and 31
-            ld e,a
-            ld a,c
-            cp 2
-            jr z,.gone
-            ld a,(f_Fighter_u)
-            ld b,a
-            ld a,(f_Beast_u)
-            sub b
-            cp {FAR}
-            jr c,.end
-            ld a,{t}
-            add a,14
-            add a,c
-            call .put
-            jr .end
-            .gone:
-            ld a,{t}
-            call .put
-            ld a,e
-            or 0x80
-            ld l,a
-            ld h,0x59
-            ld (hl),{VASE_ATTR}
-            jr .end
-            .put:
-            di
-            push de
-            push af
-            ld d,12
-            call zx_cell
-            pop af
-            call zx_glyph
-            pop de
-            ei
-            ret
-            .end:
+when zx: proc puff(t: u8):
+    asm:
+        ld a,(f_Beast_puffed)
+        cp 3
+        jr nc,.end
+        ld c,a
+        ld a,(f_Beast_u)
+        ld b,a
+        ld a,({&side})
+        or a
+        ld a,b
+        jr nz,.r
+        sub 32                  ; (u - 32) >> 3: a cell before his muzzle (at u - 17 or so, row 35 of his frame: the owner's)
+        jr .y
+        .r:
+        ld a,255                ; facing right: (280 - u) >> 3, past it (mirrored; u 87 at least)
+        sub b
+        add a,25
+        .y:
+        rrca
+        rrca
+        rrca
+        and 31
+        ld e,a
+        ld a,c
+        cp 2
+        jr z,.gone
+        ld a,(f_Fighter_u)
+        ld b,a
+        ld a,(f_Beast_u)
+        sub b
+        cp {FAR}
+        jr c,.end
+        ld a,{t}
+        add a,14
+        add a,c
+        call .put
+        jr .end
+        .gone:
+        ld a,{t}
+        call .put
+        ld a,e
+        or 0x80
+        ld l,a
+        ld h,0x59
+        ld (hl),{VASE_ATTR}
+        jr .end
+        .put:
+        di
+        push de
+        push af
+        ld d,12
+        call zx_cell
+        pop af
+        call zx_glyph
+        pop de
+        ei
+        ret
+        .end:
 
 # rows r0..r1 (r1 not) of columns c0..c1 (c1 not) drawn again from their
 # cells' codes, lowered by the column's sag, the lines it leaves above
@@ -1153,371 +1150,369 @@ when zx:
 # drawn the other way round (paper black: their commoner colour) turned
 # over, ink black on red as the others, so their pixels move alike; the
 # colours left as they are (the curtain's)
-when zx:
-    proc vase_lift(c0: u8, c1: u8, r0: u8, r1: u8, fill: u8):
-        asm:
-            ld a,{c0}
-            ld c,a
-            .col:
-            ld a,{c1}
-            cp c
-            jp z,.done
-            ld hl,t_VASE_SAG
-            ld a,c
-            add a,l
-            ld l,a
-            jr nc,.s1
-            inc h
-            .s1:
-            ld b,(hl)
-            ld a,{r0}
-            ld ({&vf_r}),a
-            add a,a
-            add a,a
-            add a,a
-            ld ({&vf_l}),a
-            ld e,a
-            ld a,c
-            push bc
-            call zx_ula_addr
-            pop bc
-            ld a,b
-            or a
-            jr z,.rows
-            .bl:
-            ld a,{fill}
-            cp 1
-            jr z,.bk
-            cp 255
-            jr nz,.bw
-            ld a,b
-            dec a
-            ld a,255
-            jr nz,.bw
-            xor a
-            .bw:
-            ld (hl),a
-            .bk:
-            call zf_down
-            ld a,({&vf_l})
-            inc a
-            ld ({&vf_l}),a
-            djnz .bl
-            .rows:
-            ld a,({&vf_r})
-            add a,a
-            add a,a
-            add a,a
-            add a,a
-            add a,a
-            ld e,a
-            ld a,({&vf_r})
-            rrca
-            rrca
-            rrca
-            and 3
-            ld d,a
-            ld a,e
-            add a,c
-            ld e,a
-            jr nc,.o1
-            inc d
-            .o1:
-            push hl
-            ld hl,zx_map
-            add hl,de
-            ld a,(hl)
-            ld ({&vf_q0}),a
-            ld b,0
-            cp 128
-            jr c,.ni
-            ld l,a
-            ld h,ZX_AT >> 8
-            ld a,(hl)
-            and 0x3F
-            cp 0x02
-            jr nz,.ni
-            dec b
-            .ni:
-            pop hl
-            ld e,0
-            .ln:
-            ld a,({&vf_l})
-            cp 192
-            jr nc,.next
-            push hl
-            ld a,e
-            add a,ZX_GL >> 8
-            ld h,a
-            ld a,({&vf_q0})
-            ld l,a
-            ld a,(hl)
-            xor b
-            pop hl
-            ld (hl),a
-            call zf_down
-            ld a,({&vf_l})
-            inc a
-            ld ({&vf_l}),a
-            inc e
-            ld a,e
-            cp 8
-            jr c,.ln
-            ld a,({&vf_r})
-            inc a
-            ld ({&vf_r}),a
-            ld e,a
-            ld a,{r1}
-            cp e
-            jr nz,.rows
-            .next:
-            inc c
-            jp .col
-            .done:
+when zx: proc vase_lift(c0: u8, c1: u8, r0: u8, r1: u8, fill: u8):
+    asm:
+        ld a,{c0}
+        ld c,a
+        .col:
+        ld a,{c1}
+        cp c
+        jp z,.done
+        ld hl,t_VASE_SAG
+        ld a,c
+        add a,l
+        ld l,a
+        jr nc,.s1
+        inc h
+        .s1:
+        ld b,(hl)
+        ld a,{r0}
+        ld ({&vf_r}),a
+        add a,a
+        add a,a
+        add a,a
+        ld ({&vf_l}),a
+        ld e,a
+        ld a,c
+        push bc
+        call zx_ula_addr
+        pop bc
+        ld a,b
+        or a
+        jr z,.rows
+        .bl:
+        ld a,{fill}
+        cp 1
+        jr z,.bk
+        cp 255
+        jr nz,.bw
+        ld a,b
+        dec a
+        ld a,255
+        jr nz,.bw
+        xor a
+        .bw:
+        ld (hl),a
+        .bk:
+        call zf_down
+        ld a,({&vf_l})
+        inc a
+        ld ({&vf_l}),a
+        djnz .bl
+        .rows:
+        ld a,({&vf_r})
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        add a,a
+        ld e,a
+        ld a,({&vf_r})
+        rrca
+        rrca
+        rrca
+        and 3
+        ld d,a
+        ld a,e
+        add a,c
+        ld e,a
+        jr nc,.o1
+        inc d
+        .o1:
+        push hl
+        ld hl,zx_map
+        add hl,de
+        ld a,(hl)
+        ld ({&vf_q0}),a
+        ld b,0
+        cp 128
+        jr c,.ni
+        ld l,a
+        ld h,ZX_AT >> 8
+        ld a,(hl)
+        and 0x3F
+        cp 0x02
+        jr nz,.ni
+        dec b
+        .ni:
+        pop hl
+        ld e,0
+        .ln:
+        ld a,({&vf_l})
+        cp 192
+        jr nc,.next
+        push hl
+        ld a,e
+        add a,ZX_GL >> 8
+        ld h,a
+        ld a,({&vf_q0})
+        ld l,a
+        ld a,(hl)
+        xor b
+        pop hl
+        ld (hl),a
+        call zf_down
+        ld a,({&vf_l})
+        inc a
+        ld ({&vf_l}),a
+        inc e
+        ld a,e
+        cp 8
+        jr c,.ln
+        ld a,({&vf_r})
+        inc a
+        ld ({&vf_r}),a
+        ld e,a
+        ld a,{r1}
+        cp e
+        jr nz,.rows
+        .next:
+        inc c
+        jp .col
+        .done:
 
 # drawn once, the bands lowered: the glaze under the foot's curve, the
 # sides' arcs, the cells the fighters draw over kept (first: the first
 # code free)
-when zx:
-    proc vase_frame(first: u8):
-        asm:
-            ld a,{first}
-            ld ({&vf_f}),a
-            ld c,0
-            .col:
-            ld hl,t_VASE_SAG
-            ld a,c
-            add a,l
-            ld l,a
-            jr nc,.c1
-            inc h
-            .c1:
-            ld a,{VASE_SAG_MAX}
-            sub (hl)
-            jr z,.cn
-            ld b,a
-            ld a,192
-            sub b
-            ld e,a
-            ld a,c
-            push bc
-            call zx_ula_addr
-            pop bc
-            .gl:
-            ld (hl),255
-            call zf_down
-            djnz .gl
-            .cn:
-            inc c
-            ld a,c
-            cp 32
-            jr c,.col
-            xor a
-            ld ({&vf_lo}),a
-            ld hl,.dith
-            ld c,0
-            .dl:
-            call .pair
-            ld a,c                  ; (lines 46 on: every 4 the same, rows 46-49 kept)
-            cp 49
-            jr c,.dn
-            and 3
-            cp 1
-            jr nz,.dn
-            ld de,-8
-            add hl,de
-            .dn:
-            inc c
-            ld a,c
-            cp 96
-            jr c,.dl
-            ld a,2
-            ld ({&vf_lo}),a
-            ld hl,.deep
-            ld c,0
-            .dd:
-            call .pair
-            inc c
-            ld a,c
-            cp 9                    ; (nothing past its line 8)
-            jr c,.dd
-            ld a,({&vf_f})
-            ld ({&vf_k}),a
-            ld d,4
-            call .row
-            ld d,19
-            call .row
-            ld d,20
-            call .row
-            ld d,5
-            .cc:
-            ld c,0
-            call .cap
-            ld c,1
-            call .cap
-            ld c,30
-            call .cap
-            ld c,31
-            call .cap
-            inc d
-            ld a,d
-            cp 19
-            jr c,.cc
-            jp .done
-            .pair:
-            ld a,(hl)
-            ld ({&vf_q0}),a
-            inc hl
-            ld a,(hl)
-            ld ({&vf_q1}),a
-            inc hl
-            push hl
-            ld e,c
-            call .four
-            ld a,191
-            sub c
-            ld e,a
-            call .four
-            pop hl
-            ret
-            .four:
-            push bc
-            push de
-            ld a,({&vf_lo})
-            call zx_ula_addr
-            ld a,({&vf_q0})
-            or (hl)
-            ld (hl),a
-            inc l
-            ld a,({&vf_q1})
-            or (hl)
-            ld (hl),a
-            ld a,({&vf_lo})
-            add a,a
-            cpl
-            add a,30
-            add a,l
-            ld l,a
-            ld a,({&vf_q1})
-            call .rev
-            or (hl)
-            ld (hl),a
-            inc l
-            ld a,({&vf_q0})
-            call .rev
-            or (hl)
-            ld (hl),a
-            pop de
-            pop bc
-            ret
-            .rev:
-            push bc
-            ld c,a
-            ld b,8
-            .rv:
-            rr c
-            rla
-            djnz .rv
-            pop bc
-            ret
-            .row:
-            ld c,0
-            .rw:
-            call .cap
-            inc c
-            ld a,c
-            cp 32
-            jr c,.rw
-            ret
-            .cap:
-            push bc
-            push de
-            ld a,d
-            add a,a
-            add a,a
-            add a,a
-            ld e,a
-            ld a,c
-            call zx_ula_addr
-            ld a,({&vf_f})
-            ld ({&vf_g}),a
-            .fg:
-            ld a,({&vf_k})
-            ld e,a
-            ld a,({&vf_g})
-            cp e
-            jr z,.new
-            push hl
-            ld e,a
-            ld d,ZX_GL >> 8
-            ld b,8
-            .fc:
-            ld a,(de)
-            cp (hl)
-            jr nz,.fn
-            inc h
-            inc d
-            djnz .fc
-            pop hl
-            jr .use
-            .fn:
-            pop hl
-            ld a,({&vf_g})
-            inc a
-            ld ({&vf_g}),a
-            jr .fg
-            .new:
-            ld a,({&vf_k})
-            or a
-            jr z,.full
-            ld e,a
-            ld d,ZX_GL >> 8
-            ld b,8
-            .cp:
-            ld a,(hl)
-            ld (de),a
-            inc h
-            inc d
-            djnz .cp
-            ld a,({&vf_k})
-            inc a
-            ld ({&vf_k}),a
-            .use:
-            pop de
-            pop bc
-            push de
-            ld l,d
-            ld h,0
-            add hl,hl
-            add hl,hl
-            add hl,hl
-            add hl,hl
-            add hl,hl
-            ld e,c
-            ld d,0
-            add hl,de
-            ld de,zx_map
-            add hl,de
-            ld a,({&vf_g})
-            ld (hl),a
-            pop de
-            ret
-            .full:
-            pop de
-            pop bc
-            ret
-            .dith:
-            db 255,255,255,255,255,255,255,255,255,255,255,253,255,254,255,245
-            db 255,254,255,212,255,250,255,80,255,232,255,64,255,168,255,64
-            db 255,168,253,64,255,160,245,0,254,128,253,0,250,128,245,0
-            db 254,128,244,0,250,128,244,0,250,128,212,0,250,0,208,0
-            db 250,128,212,0,250,0,208,0,234,0,212,0,234,0,80,0
-            db 234,0,212,0,234,0,80,0,234,0,212,0,234,0,80,0
-            db 232,0,208,0
-            .deep:
-            db 250,128,212,0,168,0,64,0,168,0,64,0,128,0,0,0
-            db 128,0
-            .done:
+when zx: proc vase_frame(first: u8):
+    asm:
+        ld a,{first}
+        ld ({&vf_f}),a
+        ld c,0
+        .col:
+        ld hl,t_VASE_SAG
+        ld a,c
+        add a,l
+        ld l,a
+        jr nc,.c1
+        inc h
+        .c1:
+        ld a,{VASE_SAG_MAX}
+        sub (hl)
+        jr z,.cn
+        ld b,a
+        ld a,192
+        sub b
+        ld e,a
+        ld a,c
+        push bc
+        call zx_ula_addr
+        pop bc
+        .gl:
+        ld (hl),255
+        call zf_down
+        djnz .gl
+        .cn:
+        inc c
+        ld a,c
+        cp 32
+        jr c,.col
+        xor a
+        ld ({&vf_lo}),a
+        ld hl,.dith
+        ld c,0
+        .dl:
+        call .pair
+        ld a,c                  ; (lines 46 on: every 4 the same, rows 46-49 kept)
+        cp 49
+        jr c,.dn
+        and 3
+        cp 1
+        jr nz,.dn
+        ld de,-8
+        add hl,de
+        .dn:
+        inc c
+        ld a,c
+        cp 96
+        jr c,.dl
+        ld a,2
+        ld ({&vf_lo}),a
+        ld hl,.deep
+        ld c,0
+        .dd:
+        call .pair
+        inc c
+        ld a,c
+        cp 9                    ; (nothing past its line 8)
+        jr c,.dd
+        ld a,({&vf_f})
+        ld ({&vf_k}),a
+        ld d,4
+        call .row
+        ld d,19
+        call .row
+        ld d,20
+        call .row
+        ld d,5
+        .cc:
+        ld c,0
+        call .cap
+        ld c,1
+        call .cap
+        ld c,30
+        call .cap
+        ld c,31
+        call .cap
+        inc d
+        ld a,d
+        cp 19
+        jr c,.cc
+        jp .done
+        .pair:
+        ld a,(hl)
+        ld ({&vf_q0}),a
+        inc hl
+        ld a,(hl)
+        ld ({&vf_q1}),a
+        inc hl
+        push hl
+        ld e,c
+        call .four
+        ld a,191
+        sub c
+        ld e,a
+        call .four
+        pop hl
+        ret
+        .four:
+        push bc
+        push de
+        ld a,({&vf_lo})
+        call zx_ula_addr
+        ld a,({&vf_q0})
+        or (hl)
+        ld (hl),a
+        inc l
+        ld a,({&vf_q1})
+        or (hl)
+        ld (hl),a
+        ld a,({&vf_lo})
+        add a,a
+        cpl
+        add a,30
+        add a,l
+        ld l,a
+        ld a,({&vf_q1})
+        call .rev
+        or (hl)
+        ld (hl),a
+        inc l
+        ld a,({&vf_q0})
+        call .rev
+        or (hl)
+        ld (hl),a
+        pop de
+        pop bc
+        ret
+        .rev:
+        push bc
+        ld c,a
+        ld b,8
+        .rv:
+        rr c
+        rla
+        djnz .rv
+        pop bc
+        ret
+        .row:
+        ld c,0
+        .rw:
+        call .cap
+        inc c
+        ld a,c
+        cp 32
+        jr c,.rw
+        ret
+        .cap:
+        push bc
+        push de
+        ld a,d
+        add a,a
+        add a,a
+        add a,a
+        ld e,a
+        ld a,c
+        call zx_ula_addr
+        ld a,({&vf_f})
+        ld ({&vf_g}),a
+        .fg:
+        ld a,({&vf_k})
+        ld e,a
+        ld a,({&vf_g})
+        cp e
+        jr z,.new
+        push hl
+        ld e,a
+        ld d,ZX_GL >> 8
+        ld b,8
+        .fc:
+        ld a,(de)
+        cp (hl)
+        jr nz,.fn
+        inc h
+        inc d
+        djnz .fc
+        pop hl
+        jr .use
+        .fn:
+        pop hl
+        ld a,({&vf_g})
+        inc a
+        ld ({&vf_g}),a
+        jr .fg
+        .new:
+        ld a,({&vf_k})
+        or a
+        jr z,.full
+        ld e,a
+        ld d,ZX_GL >> 8
+        ld b,8
+        .cp:
+        ld a,(hl)
+        ld (de),a
+        inc h
+        inc d
+        djnz .cp
+        ld a,({&vf_k})
+        inc a
+        ld ({&vf_k}),a
+        .use:
+        pop de
+        pop bc
+        push de
+        ld l,d
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld e,c
+        ld d,0
+        add hl,de
+        ld de,zx_map
+        add hl,de
+        ld a,({&vf_g})
+        ld (hl),a
+        pop de
+        ret
+        .full:
+        pop de
+        pop bc
+        ret
+        .dith:
+        db 255,255,255,255,255,255,255,255,255,255,255,253,255,254,255,245
+        db 255,254,255,212,255,250,255,80,255,232,255,64,255,168,255,64
+        db 255,168,253,64,255,160,245,0,254,128,253,0,250,128,245,0
+        db 254,128,244,0,250,128,244,0,250,128,212,0,250,0,208,0
+        db 250,128,212,0,250,0,208,0,234,0,212,0,234,0,80,0
+        db 234,0,212,0,234,0,80,0,234,0,212,0,234,0,80,0
+        db 232,0,208,0
+        .deep:
+        db 250,128,212,0,168,0,64,0,168,0,64,0,128,0,0,0
+        db 128,0
+        .done:
 
 scene Fight music duel_m bank 4:
     enter:

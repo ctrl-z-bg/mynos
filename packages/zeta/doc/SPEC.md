@@ -669,9 +669,15 @@ game "Castle" for msx1 megarom 128
 ```
 when msx2:
     scene Caves … line at 160: …       # line at: not yet
-when zx48, zx128: const MAX_SPRITES = 6     # not yet on one line (zt: the declarations below, indented)
-when not zx: const MAX_SPRITES = 12         # not yet (not, and on one line)
+when zx48, zx128: const MAX_SPRITES = 6     # on one line: built (2026-12-30)
+when not zx: const MAX_SPRITES = 12         # not yet (not)
 ```
+
+A procedure, an actor, a scene or a constant of one machine can be
+written on the `when` line itself, its body indented under it as usual
+(**Built** 2026-12-30, mynos-4zav.77: Knossos's duel, the Spectrum's
+procedures with their text as it was): `when zx: proc vase_lift(c0: u8,
+…):`, `when zx: const VASE_ATTR = 0x10`.
 
 `when … else:` is a pair; there are no chains. **zt today:** `else when
 …:` is accepted and read as `else:`.

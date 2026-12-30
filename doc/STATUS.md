@@ -6042,6 +6042,10 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
 - **2026-12-29** — The MSX's isometric compositor (`runtime/isomsx.asm`, branch `iso-msx`, mynos-3rsx.54):
   isoroom's step 52,000 T for 172,000 (14.5 ms, within a frame), a room 0.33 s for 0.73, the same pixels
   (`isopix.zt`, new); 390 bytes of ROM, 19 of RAM. The Spectrum's engine as it was.
+- **2026-12-30** — The MSX's duel at the 128K's pace, step by step (branch `knossos-msx`, mynos-4zav.77): each
+  step the Spectrum's time for what it draws (21, 52, 60, 85 ms: nothing, Theseus, the Minotaur, both), the
+  windows of the parries and the counter as long; `when zx: proc …` on one line, `fight.zt` five prefixes and
+  two lines from next's.
 - **2026-12-30** — Knossos's whole duel on the MSX1 and MSX2, a trial (branch `knossos-msx` from `duel-msx`,
   mynos-3rsx.56): the Duel Trial with its rules, texts, music and sounds, one source with the Spectrum's
   (`duel/fight.zt`: seven lines and an indentation; the vase's drawing for the MSX in `duel/vase_msx.zt`), Zeta's

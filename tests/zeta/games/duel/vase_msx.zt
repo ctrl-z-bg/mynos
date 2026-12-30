@@ -12,24 +12,95 @@ when msx:
     const PUFF_MSX = 0xE6                    # his breath: gray on the clay
     var vase_low: bool = false               # the bands lowered: a cell drawn from now on lowered too
 
-    # the fight's pace: a step takes the 128K 27 ms (measured, its figures
-    # slower to draw), an MSX at 60 Hz 20: too quick for the parries' windows,
-    # counted in steps. There one step in PACE waits a frame more (26 ms); at
-    # 50 Hz none (24)
-    const PACE = 3
-    var pace_n: u8 = 0
+    # the fight's pace, the 128K's step by step (mynos-4zav.77): a step
+    # takes it a frame of 20 ms, more when a figure is drawn again (its pose
+    # or place changed: Theseus 2.6 frames, the Minotaur 3, both 4.3;
+    # measured over two fights, mynos-3rsx.56's scenarios), the MSX less
+    # (its 60 Hz frames shorter, its figures quicker to draw): the
+    # parries' windows and the tells, counted in steps, kept. Here each
+    # step waits for the 128K's time, in fifths of a 60 Hz frame (a 50 Hz
+    # frame six), the drawing seen now the last step's; what a wait passes
+    # by (under a frame) taken off the next
+    const PACE_0 = 6                         # nothing drawn again: 1.05 frames of the 128K (×6/5)
+    const PACE_T = 16                        # Theseus: 2.6
+    const PACE_M = 18                        # the Minotaur: 3
+    const PACE_TM = 26                       # both: 4.3
+    var pace_tp: u8 = 0
+    var pace_tx: u8 = 0
+    var pace_mp: u8 = 0
+    var pace_mx: u8 = 0
+    var pace_owed: u8 = 0
+    var pace_t0: u16 = 0
     proc pace():
         if DUEL_LOG:
             if age == 60: log "vram clash"   # (its picture's sum: a test's)
-        pace_n += 1
-        if pace_n >= PACE:
-            pace_n = 0
+        let c: u8 = PACE_0
+        let t: bool = fighter.pose != pace_tp or fighter.x != pace_tx
+        if beast.pose != pace_mp or beast.x != pace_mx:
+            c = PACE_TM if t else PACE_M
+        elif t: c = PACE_T
+        pace_tp = fighter.pose
+        pace_tx = fighter.x
+        pace_mp = beast.pose
+        pace_mx = beast.x
+        if age == 0:                         # (the fight's first step: from now)
+            pace_owed = 0
             asm:
-                ld a,(0x002B)           ; the BIOS: bit 7, a machine at 50 Hz
-                rlca
-                jr c,.end
-                halt
-                .end:
+                ld hl,(sys_frame)
+                ld ({pace_t0}),hl
+            return
+        pace_owed += c
+        asm:
+            ld a,(0x002B)           ; the BIOS: bit 7, a machine at 50 Hz
+            rlca
+            ld b,5
+            jr nc,.w
+            inc b
+            .w:
+            ld hl,(sys_frame)
+            ld de,({pace_t0})
+            or a
+            sbc hl,de               ; the frames since the last step's wait
+            ld a,h
+            or a
+            jr nz,.late
+            ld a,l
+            cp 40
+            jr nc,.late
+            ld c,a
+            xor a
+            push bc
+            inc c
+            dec c
+            jr z,.z
+            .m:
+            add a,b
+            dec c
+            jr nz,.m
+            .z:
+            pop bc
+            ld e,a                  ; in fifths
+            ld a,({pace_owed})
+            sub e
+            jr c,.over
+            jr z,.done
+            halt                    ; the 128K would still be at it
+            jr .w
+            .over:
+            neg                     ; past it: taken off the next (a frame at most)
+            cp b
+            jr c,.keep
+            .late:
+            ld a,b
+            .keep:
+            neg
+            jr .set
+            .done:
+            xor a
+            .set:
+            ld ({pace_owed}),a      ; (0, or 256 less what was passed)
+            ld hl,(sys_frame)
+            ld ({pace_t0}),hl
 
     # the screen a bitmap, black on black, unseen until the curtain
     proc vase_screen() bank 0:
