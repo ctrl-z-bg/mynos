@@ -1,5 +1,6 @@
 ; Unix V7 made ready for Pantheon: run in a folder with d (the kit's disk)
 ; and x (the exchange disk: job.c from its first block, %1 blocks of it).
+; and empty (64 KB of zeros: an exchange disk with no request).
 ; Leaves d changed and ready.sav, the machine waiting for a request.
 set cpu 11/45 256K
 set cpu idle
