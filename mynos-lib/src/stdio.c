@@ -38,6 +38,8 @@
 #include <mynos_fs.h>
 
 #define F_EOF 16
+#define F_PERM 1
+#define F_NOWR 8
 #define F_ERR 32
 #define F_SVB 64
 
@@ -164,9 +166,11 @@ size_t __stdout_write(FILE * ff, const unsigned char * buf, size_t len)
 {
   struct mynos_file * f = F(ff);
   struct winsize wsz;
+  int e = errno;
   f->write = __stdio_write;
   if (!(f->flags & F_SVB) && ioctl(f->fd, TIOCGWINSZ, &wsz))
     f->lbf = -1;
+  errno = e;
   return __stdio_write(ff, buf, len);
 }
 
@@ -204,7 +208,7 @@ static FILE * fdopen_here(int fd, const char * mode)
 FILE * fopen(const char * restrict name, const char * restrict mode)
 {
   if (!name) { errno = EFAULT; return NULL; }   /* (a NULL path, as Linux: EFAULT) */
-  int flags, fd;
+  int flags, fd, tty, e;
   FILE * f;
   if (!strchr("rwa", *mode)) {
     errno = EINVAL;
@@ -220,7 +224,10 @@ FILE * fopen(const char * restrict name, const char * restrict mode)
     close(fd);
     return 0;
   }
-  if (!isatty(fd)) {                    /* a file: a bigger buffer */
+  e = errno;
+  tty = isatty(fd);
+  errno = e;                            /* (not a terminal: no error of the caller's) */
+  if (!tty) {                           /* a file: a bigger buffer */
     unsigned char * b = malloc(FILE_BUF);
     if (b && setvbuf(f, (char *)b, _IOFBF, FILE_BUF) == 0) F(f)->cookie = b;
     else free(b);
@@ -232,6 +239,26 @@ FILE * fopen64(const char * restrict name, const char * restrict mode)
 {
   if (!name) { errno = EFAULT; return NULL; }   /* (a NULL path, as Linux: EFAULT) */
   return fopen(name, mode);
+}
+
+/* a FILE of the caller's memory, to read: how musl opens /etc/services and
+   /etc/hosts for itself. Its own made Linux's open call, which in this kernel
+   opens the boot's bytecode whatever the name, and then closed that number
+   with close: libmynos's, another file of the program's. Each getservbyname
+   and getnameinfo closed one (mynos-7wqy.52, Perl's tests) */
+FILE * __fopen_rb_ca(const char * name, FILE * ff, unsigned char * buf, size_t len)
+{
+  struct mynos_file * f = F(ff);
+  memset(f, 0, sizeof *f);
+  if ((f->fd = open(name, O_RDONLY | O_CLOEXEC)) < 0) return NULL;
+  f->flags = F_NOWR | F_PERM;
+  f->read = __stdio_read;
+  f->seek = __stdio_seek;
+  f->close = __stdio_close;
+  f->buf = buf + 8;                     /* (ungetc's room) */
+  f->buf_size = len - 8;
+  f->lock = -1;
+  return ff;
 }
 
 /* isatty: musl's makes the ioctl system call itself, which knows nothing

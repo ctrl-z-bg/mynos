@@ -20,7 +20,9 @@ through the labyrinth and out again, as links and the Back button do.
   XMLHttpRequest, streams, custom elements and shadow DOM, IndexedDB,
   storage, the timing entries.
 - Tabs, Back and Forward, a progress bar and a spinner while a page
-  loads, downloads (saved in `~/Downloads`).
+  loads, downloads (saved in `~/Downloads`), bookmarks and the history.
+- Private windows (Ctrl-Shift-N, or `ariadne --private`): no cookies
+  kept, nothing added to the history.
 
 ## What it uses
 

@@ -15,8 +15,8 @@
 # starts notepad; then keys are typed into notepad's window.
 # The screens go to build/wine-ARCH/x11/shots (PNG): boot (wineboot's
 # window), typed (notepad with the text), end; with wineboot's output,
-# notepad's errors and X's log. Look at the screens: nothing here reads
-# what is on them.
+# notepad's errors, the X extensions Wine found (its traces) and X's log.
+# Look at the screens: nothing here reads what is on them.
 # PKGSRC=DIR: Wine as pkgsrc builds it instead (mynos-m3mx.8,
 # ports/pkgsrc/pkgs/emulators/wine-mynos): DIR's archives (wine-11.0.tgz
 # and the packages it needs: libX11, libXext, libXrender, freetype2...) made
@@ -59,7 +59,7 @@ export WINEDLLOVERRIDES='mscoree,mshtml='
 WINEDEBUG=-all $W wineboot >> /home/user/boot.txt 2>&1
 echo rc $? >> /home/user/boot.txt
 sleep 15
-WINEDEBUG=err+all,fixme-all $W notepad > /home/user/np.txt 2> /home/user/np.err &
+WINEDEBUG=err+all,fixme-all,warn+cursor,trace+cursor,trace+xrandr,trace+clipboard $W notepad > /home/user/np.txt 2> /home/user/np.err &
 X
 # the disk's files in a folder, then an ext2 volume made of it (1.5 GB:
 # 203 MB of Wine, the prefix's 350 MB and room)
@@ -130,5 +130,8 @@ done
 rm -f $w/disk.img
 [ -z "$pk" ] || { echo "---- pkg install wine"; cat $out/pkg.txt; }
 echo "---- wineboot"; cat $out/boot.txt 2>/dev/null || echo "(none)"
-echo "---- notepad's errors"; grep -v menubuilder $out/np.err 2>/dev/null | head -20
+echo "---- notepad's errors"; grep -avE 'menubuilder|:(trace|warn):' $out/np.err 2>/dev/null | head -20
+echo "---- X extensions Wine uses (mynos-m3mx.25)"
+grep -aoE 'Found XRandR [0-9.]+|XRandR support not compiled in|XInput2 [0-9.]+ available|XInput 2.0 not available|XInput2 was not available at compile time|xfixes (succesully initialized|not supported)|Xcursor failed to load' \
+    $out/np.err 2>/dev/null | sort -u || echo "(none)"
 echo "---- X's log (the end)"; tail -5 $out/x.log 2>/dev/null || echo "(none)"

@@ -51,6 +51,7 @@ type _ request =
       (* a socket of the caller's parent is the caller's too (a fork): closed
           when each has closed it *)
   | Has : int * int -> bool request
+  | Local : int -> (string * int) request
       (* whether a process has this socket of ours too *)
   | Peers : int -> int list request
       (* the processes at a connection's other end, if on this machine *)
@@ -205,7 +206,9 @@ module Protocol = struct
         Wire.(pair (field "address" string) (field "port" int)) Wire.int;
       request 28 "udp_bind_at"
         "udp_bind, reached at one of this machine's addresses only."
-        Wire.(pair (field "address" string) (field "port" int)) Wire.int ]
+        Wire.(pair (field "address" string) (field "port" int)) Wire.int;
+      request ~safe:true 29 "local" "This end of a TCP connection, or a UDP socket's: its address (0.0.0.0: any of ours) and port."
+        socket Wire.(pair (field "address" string) (field "port" int)) ]
   type 'a r = 'a request
   type 'a request = 'a r
   type packed = Request : 'a request -> packed
@@ -238,6 +241,7 @@ module Protocol = struct
     | Wg_down -> case 21
     | Take s -> case 22; int s
     | Has (s, p) -> case 23; int s; int p
+    | Local s -> case 29; int s
     | Peers s -> case 24; int s
     | Nodelay (s, on) -> case 25; int s; int (if on then 1 else 0)
     | Interfaces -> case 26
@@ -273,6 +277,7 @@ module Protocol = struct
     | 21 -> Request Wg_down
     | 22 -> Request (Take (int ()))
     | 23 -> let s = int () in Request (Has (s, int ()))
+    | 29 -> Request (Local (int ()))
     | 24 -> Request (Peers (int ()))
     | 25 -> let s = int () in Request (Nodelay (s, int () <> 0))
     | 26 -> Request Interfaces
@@ -305,6 +310,7 @@ module Protocol = struct
     | Wg_down -> Wire.unit
     | Take _ -> Wire.unit
     | Has _ -> Wire.bool
+    | Local _ -> Wire.(pair string int)
     | Peers _ -> Wire.(list int)
     | Nodelay _ -> Wire.unit
     | Interfaces -> Wire.list iface_codec

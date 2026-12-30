@@ -254,6 +254,20 @@ mapping's page written first was the process's own, and taken back it is
 in the swap, not the file's any more; mapped with the others from the file,
 what the program wrote was lost (Wine's relocations of a DLL's tables).
 
+**More pages a fault does not pay** (2026-12-30, mynos-m3mx.29). Since
+mynos-m3mx.20 Wine's DLLs stay mapped through pagerd, so wineboot (a fresh
+prefix, x86-64 under KVM, 4 processors) was counted in pagerd. It made 9510
+faults:
+- 3141 first writes to a private page, each a copy of its own;
+- 6369 lends, 2140 of them a single page;
+- 1682 reads from the file.
+
+pagerd's CPU over the whole run was about 1 s. Reading 16 pages a time and
+mapping up to 64 cut the faults to 7912 (17% fewer) and raised pagerd's
+pages from 6033 to 8496 (41% more). wineboot took 32.8, 34.6 and 34.2 s as
+it is, and 35.3, 34.7 and 33.3 s with the bigger numbers (alternating runs):
+no gain. So pagerd stays at 4 and 16, and its share of a wineboot is small.
+
 ### As implemented (2026-12-22)
 
 - **Four small operations in the kernel**, not one: `share`; `seen` (whether

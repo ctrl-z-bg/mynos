@@ -670,8 +670,38 @@ Now such a handler runs on the thread's alternate stack if it has one, as a
 record's does (faults.c: SA_ONSTACK or not), and its context's stack pointer
 is the thread's at the switch (`__mynos_on_stack`), with cs and ss.
 
-**Not in this:** writes to a full pipe, sockets, `waitpid` and the other
+**Not in this (sockets and `waitpid`: below, 2026-12-30):** writes to a full pipe, sockets, `waitpid` and the other
 services' waits still give the signal at their end; a signal sent to the
 process (`kill`, the signal thread runs it) does not cut a read short, as
 mynos-m3mx.9 left it. Each is the same kernel flag and a service that keeps
 what an abandoned request would have done.
+
+## waitpid and sockets (2026-12-30, mynos-7wqy.58)
+
+A handler without SA_RESTART ends them with EINTR, as on Linux; with it they
+go on. Before, Perl's `alarm` around `system`, and any limit of time put on a
+child or an answer that way, waited the whole time. All in libmynos, for the
+main thread of a program that has a handler (nobody else pays for it):
+
+- **waitpid** (signals.c; wait, wait4 and system are made of it): the
+  kernel's wait ends with a child's end only, and to end it for a signal
+  would be a kernel change. Not needed: the kernel posts SIGCHLD at each
+  child's end or stop, so the signal thread takes that signal always, handled
+  or not, and counts it. waitpid asks the kernel without waiting (WNOHANG),
+  and waits where `pause` does, for the count to move or for a handler to
+  have run. A child that ended meanwhile comes before EINTR. With SIGCHLD
+  ignored, or in another thread, it is the kernel's wait as before.
+- **A socket's receive and accept** (socket.c, `wait_cut`): the wait is
+  poll's, which a handler ends already, and the request to netd is made when
+  it finds what it wants: a request cut short would be netd's to undo. One
+  request more for each receive, in such a program only.
+
+Of two handlers that run during one wait, one without SA_RESTART is enough:
+they are counted (`__mynos_handlers_cut`), not the last one's flag looked at.
+SIGCHLD told to the kernel as ours cuts nothing where it has no handler: the
+kernel only wakes the signal thread, which counts it and stops there.
+
+Two processes that accept on one listening socket may both find it ready:
+who loses waits at netd, uncut, as before.
+
+Not in this: connect, a send that waits for room, another thread's waits.

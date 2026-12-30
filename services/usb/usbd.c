@@ -755,6 +755,38 @@ void usb_attach(struct usb_hc * hc, int port, unsigned int route, int speed,
   if (kind == 1) keyboard_pointer(d);
 }
 
+/* ---- a hub's port whose power went off (an over-current: a device
+   that draws too much, or shorts as it is plugged in; USB 2.0, 11.12.5):
+   powered again by the host once the over-current is over, its device
+   attached afresh; while it lasts, tried again later and later, then left
+   off (mynos-cp8r: a mixer on a Pi 400 cut its internal hub's ports, the
+   keyboard with them, until a restart) ---- */
+#define MAXREPOWER 16
+static struct { struct dev * h; int n; long due; int tries; } repower[MAXREPOWER];
+
+/* 1: now waiting; 0: it was already */
+static int repower_later(struct dev * h, int n, long after_ms)
+{
+  int i, free_ = -1;
+  for (i = 0; i < MAXREPOWER; i++) {
+    if (repower[i].h == h && repower[i].n == n) return 0;    /* (already waiting) */
+    if (!repower[i].h && free_ < 0) free_ = i;
+  }
+  if (free_ < 0) return 0;
+  repower[free_].h = h; repower[free_].n = n; repower[free_].tries = 0;
+  repower[free_].due = now_ms() + after_ms;
+  return 1;
+}
+
+
+/* the devices on a hub's port let go (its power gone: they are no more) */
+static void port_detach(struct dev * h, int n)
+{
+  int i;
+  for (i = 0; i < ndevs; i++)
+    if (!devs[i].gone && devs[i].hub == h && devs[i].hub_port == n) usb_detach(&devs[i]);
+}
+
 /* a hub's port's status (wPortStatus) and changes (wPortChange << 16),
    or -1 */
 static int hub_port_status(struct dev * h, int n)
@@ -804,6 +836,43 @@ static void hub_scan(struct dev * h)
     st = hub_port_status(h, n);
     if (st < 0 || !(st & 1)) continue;             /* nothing connected */
     hub_port_attach(h, n);
+  }
+}
+
+/* the ports waiting to be powered again, those due: the over-current
+   over, powered, a device there attached; still on, tried again later
+   (2, 4, 8, 16 s), then left off, said so */
+static void repower_due(void)
+{
+  int i, st;
+  long now = now_ms();
+  for (i = 0; i < MAXREPOWER; i++) {
+    struct dev * h = repower[i].h;
+    int n = repower[i].n;
+    if (!h || now < repower[i].due) continue;
+    if (h->gone) { repower[i].h = NULL; continue; }
+    st = hub_port_status(h, n);
+    if (st >= 0 && !(st & 8)) {
+      if (!(st & 0x100)) HUB_SET_FEATURE(h, F_PORT_POWER, n);
+      nap((h->power_ms < 100 ? 100 : h->power_ms) * 1000);
+      st = hub_port_status(h, n);
+      mynos_log("usbd: port %s.%d: powered again (status %04x)\n", h->loc, n, st < 0 ? 0 : st & 0xFFFF);
+      repower[i].h = NULL;
+      if (st >= 0 && (st & 1)) {
+        port_detach(h, n);
+        nap(100000);          /* (the connection settled) */
+        hub_port_attach(h, n);
+      }
+      continue;
+    }
+    /* (the over-current still on, or the hub not answering): tried
+       again, later and later; then every 30 s, quietly (the device
+       unplugged: the port back) */
+    if (++repower[i].tries == 5)
+      mynos_log("usbd: port %s.%d: over-current again and again: the port off, tried every 30 s (its device "
+                "draws too much: give it its own power, or a powered hub)\n", h->loc, n);
+    if (st >= 0 && !(st & 0x100)) HUB_SET_FEATURE(h, F_PORT_POWER, n);     /* (it may hold now) */
+    repower[i].due = now + (repower[i].tries >= 5 ? 30000L : 1000L << repower[i].tries);
   }
 }
 
@@ -892,7 +961,25 @@ static void recover(struct dev * d)
   int cc = d->halted;
   d->halted = 0;
   if (d->fails > 20) {                /* not there any more: until its port changes */
-    if (d->fails == 21) mynos_log("usbd: port %s: no answer, left alone\n", d->loc);
+    if (d->fails == 21) {
+      /* (on a hub: its port asked first. Unpowered: powered again later,
+         the device attached afresh; nothing there: gone) */
+      int st = d->hub ? hub_port_status(d->hub, d->hub_port) : -1;
+      struct dev * h = d->hub;
+      int n = d->hub_port;
+      if (st >= 0 && !(st & 0x100)) {
+        mynos_log("usbd: port %s: no answer, its port unpowered: powered again in a second\n", d->loc);
+        port_detach(h, n);
+        repower_later(h, n, 1000);
+        return;
+      }
+      if (st >= 0 && !(st & 1)) {
+        mynos_log("usbd: port %s: no answer, nothing on its port: gone\n", d->loc);
+        port_detach(h, n);
+        return;
+      }
+      mynos_log("usbd: port %s: no answer, left alone\n", d->loc);
+    }
     return;
   }
   d->hc->recover(d, d->ep_addr, cc);
@@ -918,6 +1005,18 @@ static void hub_changes(struct dev * h)
   unsigned int bits = h->report[0] | (h->intr_len > 1 ? h->report[1] << 8 : 0);
   int n, st, f;
   h->hub_change = 0;
+  /* the hub itself (bit 0): its over-current (a hub that switches its
+     ports' power together): every port let go, powered again later */
+  if ((bits & 1) && control(h, 0xA0, 0, 0, 0, 4) == 4) {
+    int hs = ctl_buf[0] | ctl_buf[1] << 8, hc = ctl_buf[2] | ctl_buf[3] << 8;
+    mynos_log("usbd: port %s: the hub changed (status %04x, changes %04x)\n", h->loc, hs, hc);
+    if (hc & 1) control(h, 0x20, 1, 0, 0, 0);      /* CLEAR_FEATURE C_HUB_LOCAL_POWER */
+    if (hc & 2) {
+      control(h, 0x20, 1, 1, 0, 0);                /* CLEAR_FEATURE C_HUB_OVER_CURRENT */
+      mynos_log("usbd: port %s: over-current on the hub: its ports powered again in a second\n", h->loc);
+      for (n = 1; n <= h->hub_ports; n++) { port_detach(h, n); repower_later(h, n, 1000); }
+    }
+  }
   for (n = 1; n <= h->hub_ports; n++) {
     if (!(bits & (1u << n))) continue;
     st = hub_port_status(h, n);
@@ -926,6 +1025,15 @@ static void hub_changes(struct dev * h)
               st & 0xFFFF, (st >> 16) & 0xFFFF);
     for (f = 0; f < 5; f++)          /* C_PORT_CONNECTION, ENABLE, SUSPEND, OVER_CURRENT, RESET */
       if (st & (1 << (16 + f))) HUB_CLEAR_FEATURE(h, 16 + f, n);
+    /* an over-current: its power off, its device gone with it; powered
+       again once it is over (repower_due) */
+    if ((st & (1 << 19)) && !(st & 0x100)) {
+      port_detach(h, n);
+      if (repower_later(h, n, 1000))
+        mynos_log("usbd: port %s.%d: over-current%s: its device let go, the port powered again in a second\n",
+                  h->loc, n, (st & 8) ? " (still on)" : "");
+      continue;
+    }
     /* a connection changed (unplugged, plugged, or a device that reset
        itself): the old one gone, the new one attached */
     if (st & (1 << 16)) {
@@ -1765,6 +1873,7 @@ int main(void)
       if (devs[n].halted2) recover2(&devs[n]);
       if (devs[n].hub_change) hub_changes(&devs[n]);
     }
+    repower_due();
     repeat_keys();
     tell_changes();
     if (++turns % 200 == 0) {         /* (every second: a stream's process ended?) */

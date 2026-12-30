@@ -165,6 +165,10 @@ void __mynos_console_is(const char * name, const struct termios * t);
 /* a slave opened by its path, -2: not such a path; the console service a
    descriptor (what a number opened) is a slave of, or NULL */
 int __mynos_pts_open(const char * path, int flags);
+/* /dev/tty's terminal, if the process has a controlling one that it opened or
+   took: a descriptor, -1 with errno, or -2; setsid's part (groups.c) */
+int __mynos_ctty_open(int flags);
+void __mynos_session_begins(void);
 int __mynos_console_fd(const char * name, int flags);   /* pts.c: a console service's descriptor */
 int __mynos_fd_offer(int fd, char * rec, int size);     /* fileio.c: SCM_RIGHTS */
 int __mynos_fd_take(const char * rec, int cloexec);
@@ -181,7 +185,9 @@ extern void (*__mynos_pts_child)(const char * name, int pid);   /* it has it */
 extern int (*__mynos_pts_size)(const char * name, const void * winsize);
 /* how a program's file is run (posix_spawn.c): #!, /bin/sh; 0 or errno. argv
    has room for four more */
-int __mynos_command(char * path, int size, char ** argv, int depth);
+int __mynos_command(char * path, int size, char ** argv, const char * given, int depth);
+int __mynos_handlers_here(void);          /* signals.c */
+unsigned int __mynos_handlers_cut(void);
 /* the room argv must have beyond its own: a script's line adds so many at
    most, three times (a script whose interpreter is one) */
 #define COMMAND_ARGS 16

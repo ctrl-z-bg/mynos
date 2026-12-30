@@ -23,6 +23,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <netinet/in.h>
+#include <netdb.h>
 #include <stddef.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -2903,6 +2904,9 @@ static int as_child(char ** argv)
   }
   if (!strcmp(argv[1], "--umask")) return (int)umask(0);
   if (!strcmp(argv[1], "--sem")) return sem_partner();
+  if (!strcmp(argv[1], "--args-cmd")) return argv[2] && !strcmp(argv[2], "one") && argv[3] && !strcmp(argv[3], "/tmp/px-cmd") && !argv[4] ? 7 : 1;
+  if (!strcmp(argv[1], "--args-is")) return argv[2] && !strcmp(argv[2], "/posix") ? 7 : 1;
+  if (!strcmp(argv[1], "--args-of")) return argv[2] && !strcmp(argv[2], "./px-s") ? 7 : 1;
   /* (a socket kept across exec, its number given: a pipe passed over it, a
      byte back through that pipe: passed_socket) */
   /* (another program, as wineserver: connects to the path given, takes a
@@ -4747,6 +4751,183 @@ static void between_processes(void)
   close(fd);
 }
 
+/* a handler ends waitpid, or not (mynos-7wqy.58) */
+static volatile int rung;
+static void ring(int s) { (void)s; rung++; }
+static int took(struct timespec * t)
+{
+  struct timespec n;
+  clock_gettime(CLOCK_MONOTONIC, &n);
+  return (int)((n.tv_sec - t->tv_sec) * 1000 + (n.tv_nsec - t->tv_nsec) / 1000000);
+}
+static void waits_cut(void)
+{
+  struct sigaction a = { 0 }, old, oldc;
+  struct itimerval in = { { 0, 0 }, { 0, 200000 } };
+  struct timespec t;
+  int st, r, i, ms, e;
+  pid_t pid, k[8];
+  a.sa_handler = ring;
+  sigaction(SIGALRM, &a, &old);
+  if ((pid = fork()) == 0) { usleep(800000); _exit(5); }
+  rung = 0; clock_gettime(CLOCK_MONOTONIC, &t); setitimer(ITIMER_REAL, &in, NULL);
+  r = waitpid(pid, &st, 0); e = errno; ms = took(&t);
+  check("waitpid: a handler ends it, EINTR", r == -1 && e == EINTR && rung == 1 && ms >= 150 && ms < 700);
+  check("  then the child, as ever", waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 5);
+  a.sa_flags = SA_RESTART; sigaction(SIGALRM, &a, NULL);
+  if ((pid = fork()) == 0) { usleep(500000); _exit(6); }
+  rung = 0; setitimer(ITIMER_REAL, &in, NULL);
+  check("  with SA_RESTART it goes on", waitpid(pid, &st, 0) == pid && WEXITSTATUS(st) == 6 && rung == 1);
+  /* a program with handlers waits for many, none lost */
+  for (i = 0; i < 8; i++) if ((k[i] = fork()) == 0) { usleep(1000 * (i % 3)); _exit(10 + i); }
+  for (r = 1, i = 7; i >= 0; i--) if (waitpid(k[i], &st, 0) != k[i] || WEXITSTATUS(st) != 10 + i) r = 0;
+  check("  eight children, each with its status", r);
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  for (r = 1, i = 0; i < 200; i++) { if ((pid = fork()) == 0) _exit(3); if (waitpid(pid, &st, 0) != pid || WEXITSTATUS(st) != 3) r = 0; }
+  fprintf(stderr, "posix:   (200 forks and waits with a handler: %d ms)\n", took(&t));
+  check("  two hundred, one after the other", r);
+  /* and SIGCHLD's own handler, that takes the child: ECHILD */
+  a.sa_flags = 0; sigaction(SIGCHLD, &a, &oldc);
+  if ((pid = fork()) == 0) { usleep(100000); _exit(4); }
+  rung = 0;
+  check("  a handler of SIGCHLD: the child all the same", waitpid(pid, &st, 0) == pid && WEXITSTATUS(st) == 4);
+  sigaction(SIGCHLD, &oldc, NULL);
+  /* two handlers in one wait, the last with SA_RESTART: cut all the same */
+  a.sa_flags = 0; sigaction(SIGALRM, &a, NULL);
+  a.sa_flags = SA_RESTART; sigaction(SIGUSR1, &a, NULL);
+  if ((pid = fork()) == 0) { usleep(100000); kill(getppid(), SIGALRM); usleep(1000); kill(getppid(), SIGUSR1); usleep(400000); _exit(0); }
+  r = waitpid(pid, &st, 0); e = errno;
+  check("  two handlers, one of them without SA_RESTART: EINTR", r == -1 && e == EINTR);
+  while (waitpid(pid, &st, 0) == -1 && errno == EINTR) ;
+  signal(SIGUSR1, SIG_DFL);
+  /* a child's end, with no handler of SIGCHLD, cuts nothing */
+  {
+    struct timespec z = { 0, 400000000 };
+    char c = 0;
+    int p[2];
+    pipe(p);
+    if ((k[0] = fork()) == 0) { usleep(100000); _exit(0); }
+    if ((k[1] = fork()) == 0) { usleep(300000); write(p[1], "x", 1); _exit(0); }
+    r = (int)read(p[0], &c, 1);
+    check("a child's end, SIGCHLD not handled: a read goes on", r == 1 && c == 'x');
+    close(p[0]); close(p[1]);
+    if ((k[2] = fork()) == 0) { usleep(100000); _exit(0); }
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    r = nanosleep(&z, NULL); ms = took(&t);
+    check("  and nanosleep, to its end", r == 0 && ms >= 390);
+    for (i = 0; i < 3; i++) waitpid(k[i], &st, 0);
+  }
+  sigaction(SIGALRM, &old, NULL);
+}
+
+/* what Perl's own tests found (mynos-7wqy.52), /tmp's */
+static void perls(void)
+{
+  int fds[24], i, k, ok, st;
+  char b[300], here[300];
+  struct sockaddr_in at = { 0 };
+  pid_t pid;
+  FILE * f;
+
+  for (i = 0; i < 24; i++) fds[i] = dup(1);
+  getservbyname("http", "tcp");
+  at.sin_family = AF_INET; at.sin_port = htons(80); at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  getnameinfo((void *)&at, sizeof at, b, sizeof b, here, sizeof here, 0);
+  for (ok = 1, i = 0; i < 24; i++) if (fcntl(fds[i], F_GETFD) < 0) ok = 0; else close(fds[i]);
+  check("getservbyname, getnameinfo: no file of ours closed", ok);
+
+  getcwd(here, sizeof here);
+  mkdir("/tmp/px-real", 0755); mkdir("/tmp/px-real/in", 0755); unlink("/tmp/px-way");
+  symlink("/tmp/px-real/in", "/tmp/px-way");
+  check("chdir through a link: getcwd, ..", chdir("/tmp/px-way") == 0 && getcwd(b, sizeof b) && !strcmp(b, "/tmp/px-real/in")
+        && chdir("..") == 0 && getcwd(b, sizeof b) && !strcmp(b, "/tmp/px-real"));
+  chdir("/tmp/px-real/in"); rmdir("/tmp/px-real/in"); errno = 0;
+  check("getcwd of a folder removed: ENOENT", getcwd(b, sizeof b) == NULL && errno == ENOENT);
+  chdir(here); unlink("/tmp/px-way"); rmdir("/tmp/px-real");
+
+  close(file(F("a"))); errno = 0;
+  f = fopen(F("a"), "r");
+  check("fopen of a file: errno as it was", f && errno == 0);
+  if (f) fclose(f);
+
+  /* a script by a relative path: its $0 as given */
+  k = file(F("s"));
+  dprintf(k, "#!/posix --args-of\n"); close(k); chmod(F("s"), 0755);
+  if ((pid = fork()) == 0) {
+    char * av[] = { "px-s", NULL };
+    chdir("/tmp");
+    execv("./px-s", av);
+    _exit(1);
+  }
+  check("execv of ./script: its path as given", status_of(pid) == 7);
+  remove(F("s"));
+
+  /* and a program's argument that is its own whole path stays so */
+  if ((pid = fork()) == 0) {
+    char * av[] = { "posix", "--args-is", "/posix", NULL };
+    chdir("/");
+    execv("./posix", av);
+    _exit(1);
+  }
+  check("  a program's own path as its argument: as it was", status_of(pid) == 7);
+  /* the same of a native package's command ("#!!PROGRAM ARGS"), and of the
+     shell with no file: the caller's strings are the caller's, and their
+     addresses too (static ones, not malloc's) */
+  {
+    static char cmd[] = "/tmp/px-cmd", sh[] = "/bin/sh";
+    char * av[] = { cmd, cmd, NULL }, * sv[] = { sh, sh, NULL }, out[64] = "";
+    posix_spawn_file_actions_t fa;
+    int p[2];
+    k = open(cmd, O_CREAT | O_TRUNC | O_WRONLY, 0755);
+    dprintf(k, "#!!/posix --args-cmd one\n"); close(k); chmod(cmd, 0755);
+    ok = posix_spawn(&pid, cmd, NULL, NULL, av, environ) == 0 && status_of(pid) == 7;
+    check("  a package's command given its own path: as it was", ok && av[1] == cmd && !strcmp(cmd, "/tmp/px-cmd"));
+    if ((pid = fork()) == 0) { execv(cmd, av); _exit(1); }
+    check("  the same through execv", status_of(pid) == 7);
+    remove(cmd);
+    /* sh, told to read a file called /bin/sh: whatever it answers, it ends */
+    pipe(p); posix_spawn_file_actions_init(&fa); posix_spawn_file_actions_adddup2(&fa, p[1], 1); posix_spawn_file_actions_adddup2(&fa, p[1], 2);
+    ok = posix_spawn(&pid, sh, &fa, NULL, sv, environ) == 0; close(p[1]);
+    while (ok && read(p[0], out, sizeof out) > 0) ;
+    close(p[0]); if (ok) waitpid(pid, &st, 0);
+    check("  sh given /bin/sh: our string as it was", ok && sv[1] == sh && !strcmp(sh, "/bin/sh"));
+    { char * m = malloc(40), * q = malloc(40); ok = m && q && m != q; free(q); free(m); }
+    check("  and malloc's lists whole", ok);
+  }
+
+  /* no terminal at all */
+  if ((pid = fork()) == 0) {
+    k = open("/dev/null", O_RDWR);
+    dup2(k, 0); dup2(k, 1); dup2(k, 2);
+    _exit(open("/dev/tty", O_RDWR) == -1 && errno == ENXIO ? 7 : 1);
+  }
+  st = status_of(pid);
+  check("/dev/tty with no terminal: ENXIO", st == 7);
+
+  /* a session's leader opens one: it is its /dev/tty, before it is on 0, 1
+     or 2 (xterm's child, started with its output to a file: mynos-7wqy.58) */
+  if ((pid = fork()) == 0) {
+    int m = posix_openpt(O_RDWR | O_NOCTTY), t, u;
+    char name[32];
+    k = open("/dev/null", O_RDWR);
+    dup2(k, 0); dup2(k, 1); dup2(k, 2);
+    if (m < 0 || grantpt(m) || unlockpt(m) || !ptsname(m)) _exit(1);
+    strcpy(name, ptsname(m));
+    if (setsid() != getpid()) _exit(2);
+    if ((t = open(name, O_RDWR | O_NOCTTY)) < 0 || open("/dev/tty", O_RDWR) != -1 || errno != ENXIO) _exit(3);
+    if ((u = open(name, O_RDWR)) < 0 || (k = open("/dev/tty", O_RDWR)) < 0) _exit(4);
+    if (!isatty(k) || !ttyname(k) || strcmp(ttyname(k), name)) _exit(5);
+    if ((pid = fork()) == 0) {             /* a child's too, until a session of its own */
+      if (open("/dev/tty", O_RDWR) < 0) _exit(1);
+      _exit(setsid() == getpid() && open("/dev/tty", O_RDWR) == -1 && errno == ENXIO ? 7 : 2);
+    }
+    _exit(status_of(pid) == 7 ? 7 : 6);
+  }
+  st = status_of(pid);
+  check("  a terminal opened by a session's leader is its /dev/tty", st == 7);
+  if (st != 7) printf("posix: (%d: 3 O_NOCTTY, 4 /dev/tty not opened, 5 another, 6 a child's)\n", st);
+}
+
 int main(int argc, char ** argv)
 {
   if (argc > 1 && argv[1][0] == '-') return as_child(argv);
@@ -4789,6 +4970,8 @@ int main(int argc, char ** argv)
   shared();
   memfds_left();
   if (tmpfs()) between_processes();
+  if (tmpfs()) perls();
+  if (tmpfs()) waits_cut();
   nameless();
   folders();
   interfaces();
