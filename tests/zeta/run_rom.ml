@@ -102,10 +102,19 @@ let () =
         w0, a + Option.value off ~default:0, Option.value mask ~default:0xFF, ref (-1))
     | None -> [] in
   let sounded = ref false in
+  (* (g_zt_scene: the scene's name, "scene: NAME at FRAME", as run_zx's:
+     the build's zt_scene_NAME) *)
+  let scene_names = List.filter_map (fun (n, v) ->
+      if String.length n > 9 && String.sub n 0 9 = "zt_scene_" then Some (v, String.sub n 9 (String.length n - 9)) else None) syms in
   let watch f =
     List.iter (fun (w, a, mask, last) ->
         let v = Msx.peek m Emu_proto.Cpu a land mask in
-        if v <> !last then (last := v; Printf.printf "peek: %s %d at %d\n" w v f)) peeks;
+        if v <> !last then begin
+          last := v;
+          if w = "g_zt_scene" then
+            Printf.printf "scene: %s at %d\n" (match List.assoc_opt v scene_names with Some n -> n | None -> string_of_int v) f
+          else Printf.printf "peek: %s %d at %d\n" w v f
+        end) peeks;
     let r = Msx.psg_registers m in
     if List.exists (fun k -> r.(8 + k) land 15 > 0 && (r.(7) lsr k) land 9 <> 9) [ 0; 1; 2 ] then sounded := true in
   (* INPUT="F:KEY+KEY F: …": the keys held from frame F on, exactly (a

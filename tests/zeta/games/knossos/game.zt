@@ -1004,7 +1004,7 @@ proc msg_tick() bank 0:
 # low, and where then): the pictures as this Minotaur fights (foe); each
 # scroll its piece
 const SCX = 52                              # a scroll's place: the room's middle
-proc draw_scrolls() bank 4:
+when zx: proc draw_scrolls() bank 4:
     # (each scroll held, k: its picture pic (block high, then strike: low
     # (1) or high (3), by foe), its 12 tiles from SC_TILE + 12 pic at
     # column (k & 1) 4, row 18 + (k >> 1) 3, 4 across, 3 down; the lower
@@ -1265,7 +1265,7 @@ proc tablet_on() bank 0:
 # the sword taken (the duel's blows a quarter
 # harder), its words
 const STAR: rom u8[] = [0x10, 0x54, 0x38, 0xFE, 0x38, 0x54, 0x10, 0x00] bank 0
-proc bones_m() -> u8 bank 0:
+when zx: proc bones_m() -> u8 bank 0:
     if room != sword_room or duel_sword: return M_RESPECT
     duel_sword = true
     taken()
@@ -1507,7 +1507,7 @@ proc dark_room(r: u8) bank 4:
 # others black; nothing drawn, nothing saved (the pixel chequer it was:
 # 1.4 KB, its bits saved, given back, chequered again as the frame drew)
 const LRING = 2                             # the ring's colour: red ink on black
-proc light(k: u8) bank 0:
+when zx: proc light(k: u8) bank 0:
     if k == 0 and has_crown and lr != 0:     # (Ariadne's crown, shining: two steps wider, the owner's; 8 the widest with its red ring)
         lr += 2
         if lr > 8: lr = 8
@@ -1796,7 +1796,7 @@ const GOLD = 0x46                           # the ring's cells while it lies the
 # screen's attributes, as light's. Four columns: the middle two only (the
 # owner's, 2026-12-23: fewer cells gold, the floor's lines in them less
 # yellow; the outer two hold the band's tips, 4 of its 20 pixels)
-proc glint(a: u8) bank 0:
+when zx: proc glint(a: u8) bank 0:
     asm:
         ld a,(zi_objs+11)
         ld c,a
@@ -3509,7 +3509,7 @@ proc paint_sign(k: u8) bank 0:
 # between): black stones (one of three by the room's number), the gate's
 # room its gate, the lever's its horn; a wave across or down for each way
 # there is between them (cell[]'s doors)
-proc draw_plan() bank 0:
+when zx: proc draw_plan() bank 0:
     asm:
         di
         ld d,2
@@ -3708,7 +3708,7 @@ screen Hermes picture "knossos/hermes.png" cells data 6 music mystery_m bank 4:
 # a captive yet painted red, Theseus's helmet in his own
 const P_RED = 0x55                          # a room walked with thread: red, the thread's (the stones are the glyphs' paper, the plaster their ink)
 const P_HELM = 0x69                         # Theseus's helmet: blue on it
-proc pmap(h: u8) bank 0:
+when zx: proc pmap(h: u8) bank 0:
     plan_a.load()                           # (its tiles here: bank 4 full)
     plan_b.load()
     icons.load()                            # (Theseus's helmet; the slot's tiles not under the plans')
@@ -4112,7 +4112,7 @@ const RINGS: rom u8[] = [0x00, 0x18, 0x24, 0x42, 0x42, 0x24, 0x18, 0x00,
                          0x00, 0x00, 0x18, 0x24, 0x24, 0x18, 0x00, 0x00,
                          0x00, 0x00, 0x00, 0x10, 0x28, 0x10, 0x00, 0x00] bank 0
 const BUBS: rom u8[] = [4, 16, 0, 3, 15, 8, 2, 16, 8, 1, 15, 16, 0, 16, 16] bank 0   # row, column, ring (scattered over columns 15 and 16, the owner's)
-proc bubbles() bank 0:
+when zx: proc bubbles() bank 0:
     asm:
         push ix
         ld ix,{&BUBS}

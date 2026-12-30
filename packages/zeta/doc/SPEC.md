@@ -631,6 +631,31 @@ game "Castle" for msx1 megarom 128
   0, not in page 1 (banked code prints them through its `tr_0_`
   trampolines, bank 0 mapped as the text routines run): Knossos's home
   521 bytes larger. A game without it keeps its bytes.
+- **The Spectrum's cells on the MSX** (`game … cells`, 2026-12-30,
+  mynos-4zav.77; runtime/msxcell.asm; the Escape Trial on the MSX1): a
+  game for the Spectrum first keeps its screen as the Spectrum's there:
+  screen 2 a bitmap of 8 x 8 cells, its text, numbers, tiles, `cls`,
+  `color` and `border` drawn in it as zx.asm draws them, the colours
+  Spectrum's attributes (zx_amap, the tiles' ZX_AT, the glyph pages
+  ZX_GL at the top of the RAM: the program's under 0xE900), each turned
+  into the TMS9918's nearest as it is written (FLASH none). zx_amap is
+  the screen's attributes there, every writer keeping it (a game's
+  assembly reads and writes them in it, then `zc_attrs_show`; a cell's
+  pixels `zc_or8`); `zx_ula_attr`, `zt_border` and `zt_map` are there
+  under their Spectrum names for a game's assembly, `rt_txt_*` called in
+  it are the cells'. A screen's picture (below) is drawn by zc_pic,
+  uncompressed in a MegaROM's bank (no room in the RAM to decompress a
+  screen), `dark N`, `tint T` as the Spectrum's; `data N` (the 128K's
+  data banks) puts tables in the home. The Spectrum's build ignores it.
+- **An assembly block's data in RAM on the MSX** (2026-12-30): the MSX's
+  code is in ROM, so a block's data the code writes (`.x: db 0` with `ld
+  (.x),a`, or its address taken where the block writes through a
+  pointer) is moved to RAM, its first values copied there at the boot,
+  and an instruction whose operand the block writes (`.x: sub 99` with
+  `ld (.x+1),a`: `ld r,n` and the operations on A with n) reads it from
+  RAM instead, its registers and flags as they were (gen.ml's
+  asm_data_to_ram, asm_smc_to_ram). The Spectrum's code is in RAM: its
+  bytes as they were.
 - **A loading screen** (the Spectrum's): `game "Knossos" for zx128 loading
   "f.png"`, a picture 256 pixels wide and 8 to 192 high (a multiple of 8),
   in the Spectrum's colours (0xD7, or 0xFF for BRIGHT, a component), two

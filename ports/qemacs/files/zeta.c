@@ -45,6 +45,7 @@ static char const zeta_commands[] = {
     "|walker|place|hide|refresh|turns|steps|stride|slide|fall|bound|blocked|face_at" /* isometric worlds (SPEC C14) */
     "|backdrop|turn"                 /* the large sprites' background, a sheet turned (SPEC B2) */
     "|loading|title"                 /* game … loading "f.png" [title "t.png"]: the Spectrum's loading screen, the screen it ends on (SPEC A1) */
+    "|cells"                         /* game … cells: the Spectrum's cells on the MSX's screen 2 (SPEC A1); a picture's cells */
     "|latch"                         /* controls: latch NAME = key K (SPEC B4) */
     "|"
 };

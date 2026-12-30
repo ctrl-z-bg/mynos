@@ -88,7 +88,7 @@ scenario() {   # K: the scenario's lines into part$K.txt
   torn=; grep -q "^# expect \(torn\|beam\)" $h && torn=1
   # "# expect peek: SYMBOL[+N][&MASK] V": that byte V at
   # some frame of the run ("# expect no peek: …": at none); "# expect
-  # scene: NAME" (on the Spectrum): that scene shown
+  # scene: NAME": that scene shown
   peeks=$(sed -n "s/^# expect \(no \)\{0,1\}peek: \([^ ]*\) .*/\2/p" $h | sort -u | tr "\n" " ")
   grep -q "^# expect scene: " $h && peeks="$peeks g_zt_scene"
   dump=; [ -n "$zxm" ] && grep -q "^# expect bits" $h && { dump=$PWD/$o.msxd; rm -rf "$dump"; mkdir -p "$dump"; }

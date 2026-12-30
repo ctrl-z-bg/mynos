@@ -177,6 +177,9 @@ zi_block:
 ;@deps zi_vars zi_cell zi_block
 ;@else
 ;@deps zi_vars zi_ovars zi_rect rt_screen rt_vfill
+;@if ZCELLS
+;@deps zc_tms zc_vars
+;@endif
 ;@endif
 ;@if ZIRBUF
 ;@deps zi_rvars
@@ -282,16 +285,45 @@ zi_draw:
     call CHGCLR
     ei
 .scr:
+;@if ZCELLS
+;@if ZIDARK
+    ld a,(zi_attr)          ; (cells: the room's attribute in zx_amap, the
+;@else
+    ld a,ZI_ATTR            ; screen's on the MSX, msxcell.asm)
+;@endif
+    ld hl,zx_amap
+    ld de,zx_amap + 1
+    ld bc,767
+    ld (hl),a
+    ldir
+;@endif
     ld hl,(GRPCOL)
     ld a,24
 .col:                       ; (256 bytes at a time: the interrupts wait less)
     push af
     ld bc,256
+;@if ZCELLS
+;@if ZIDARK
+    ld a,(zi_attr)          ; (cells, msxcell.asm: the Spectrum's attribute,
+;@else
+    ld a,ZI_ATTR            ; its colours through zc_tms)
+;@endif
+    push hl
+    ld hl,zc_tms
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld e,(hl)
+    pop hl
+;@else
 ;@if ZIDARK
     ld a,(zi_attr)          ; (dark: the game's colours, the MSX's byte)
     ld e,a
 ;@else
     ld e,ZI_ATTR
+;@endif
 ;@endif
     di
     call rt_vfill

@@ -1,0 +1,907 @@
+; msxcell.asm: the Spectrum's cells on the MSX's screen 2 (game … cells,
+; mynos-4zav.77: Knossos on the MSX1): a game written for the Spectrum
+; first keeps its screen as the Spectrum's, cells of 8 x 8 in a bitmap with
+; an attribute each: screen 2 with its names 0 to 255 three times (as the
+; BIOS leaves them), a cell (row r, column c) the patterns' 8 bytes at
+; r * 256 + c * 8, its colours 0x2000 further, the same byte 8 times.
+;
+; The same memory as the Spectrum's, so that a game's assembly reads and
+; writes it alike: zx_map and zx_amap, what each cell shows (its character
+; or tile, its attribute: the Spectrum's, FLASH BRIGHT PAPER INK); the glyph
+; pages ZX_GL (row k of code c at ZX_GL + 256 k + c: the characters 32-127,
+; the BIOS's font or the game's, the tiles from 128) and ZX_AT (the tiles'
+; attributes), at the top of the RAM (gen.ml keeps the program's under
+; them). An attribute becomes the TMS9918's colours as it is written
+; (zc_tms: the nearest, FLASH none). zx_ula_attr and zt_border are the
+; Spectrum's own (D, E, A; A), for a game's assembly.
+;
+; gen.ml calls these for text, number, cls, color, border, screen, the
+; font and a tiles' load (the rt_txt_* and zt_* of zx.asm, here zc_*),
+; each inside di.
+
+;@@ zc_vars
+;@ram rv_txtx 1
+;@ram rv_txty 1
+;@ram rv_attr 1 7
+;@ram rv_attr3 3 0x070707
+;@ram zx_map 768
+;@ram zx_amap 768
+; the cursor (column, row); the attribute text is written in, a third of
+; the screen each (white on black: 7); what each cell shows
+ZX_GL equ 0xE900            ; the glyph pages (8 of them)
+ZX_AT equ 0xF100            ; the tiles' colours (codes 128 up)
+ZC_PAT equ 0x0000           ; screen 2's patterns, its colours (the BIOS's)
+ZC_COL equ 0x2000
+ZC_NAM equ 0x1800
+zc_vars:
+
+;@@ zc_at
+;@deps zc_vars
+; E = column, C = row: the cursor
+zc_at:
+    ld a,e
+    ld (rv_txtx),a
+    ld a,c
+    ld (rv_txty),a
+    ret
+
+;@@ zc_home
+;@deps zc_vars
+zc_home:
+    xor a
+    ld (rv_txtx),a
+    ld (rv_txty),a
+    ret
+
+;@@ zc_cell
+; D = row (0-23), E = column (0-31): HL = the cell's patterns in the VRAM
+; (H the row, L the column * 8), DE kept
+zc_cell:
+    ld h,d
+    ld a,e
+    add a,a
+    add a,a
+    add a,a
+    ld l,a
+    ret
+
+;@@ zc_putc
+;@deps zc_vars zc_cell zc_glyph zc_glinit
+; A = a character (32-127; 128 up: a tile) at the cursor, in its third's
+; colour (a tile in its own); the cursor one column on
+zc_putc:
+    ld c,a
+    ld a,(rv_txty)
+    ld d,a
+    ld a,(rv_txtx)
+    ld e,a
+    inc a
+    ld (rv_txtx),a
+    call zc_cell
+    ld a,c
+    jp zc_glyph
+
+;@@ zc_glyph
+;@deps zc_vars zc_draw
+; A = a character or a tile, HL = its cell (zc_cell's): drawn, and
+; remembered in zx_map, zx_amap
+zc_glyph:
+    ld c,a
+    cp 128
+    jr nc,.tile
+    ld a,h                  ; the third's colour
+    rrca
+    rrca
+    rrca
+    and 3
+    push hl
+    ld hl,rv_attr3
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld b,(hl)
+    pop hl
+    jr .remember
+.tile:
+    push hl                 ; its own: ZX_AT's
+    ld h,ZX_AT >> 8
+    ld l,c
+    ld b,(hl)
+    pop hl
+.remember:
+    push hl                 ; its place in the maps: row * 32 + column
+    ld a,l
+    rrca
+    rrca
+    rrca
+    and 31
+    ld e,a
+    ld a,h
+    rrca
+    rrca
+    rrca
+    ld d,a
+    and 0xE0
+    or e
+    ld e,a
+    ld a,d
+    and 3
+    ld d,a
+    ld hl,zx_map
+    add hl,de
+    ld (hl),c
+    ld de,768
+    add hl,de
+    ld (hl),b
+    pop hl
+    ld a,c
+    jp zc_draw
+
+;@@ zc_draw
+;@deps zc_vars zc_tms
+; A = a character or a tile, B = its attribute, HL = its cell (zc_cell's):
+; drawn from the glyph pages (not remembered): its 8 patterns' bytes (43 T
+; a byte: the TMS9918's 29 kept), its colours 8 times. HL kept
+zc_draw:
+    push hl                 ; (the attribute's colours: zc_tms)
+    ld hl,zc_tms
+    ld e,a
+    ld a,b
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld b,(hl)
+    pop hl
+    ld d,ZX_GL >> 8
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    or 0x40 | (ZC_PAT >> 8)
+    out (VDP_CTRL),a
+    ld c,8
+.p: ld a,(de)
+    out (VDP_DATA),a
+    inc d
+    dec c
+    jr nz,.p
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    or 0x40 | (ZC_COL >> 8)
+    out (VDP_CTRL),a
+    ld a,b
+    ld c,8
+.c: out (VDP_DATA),a
+    dec c
+    jr nz,.c
+    ret
+
+;@@ zc_puts
+;@deps zc_putc
+; the zero-terminated string HL at the cursor
+zc_puts:
+    ld a,(hl)
+    or a
+    ret z
+    push hl
+    call zc_putc
+    pop hl
+    inc hl
+    jr zc_puts
+
+;@@ zc_write
+;@deps zc_putc
+; B (>= 1) characters from HL at the cursor
+zc_write:
+    ld a,(hl)
+    push hl
+    push bc
+    call zc_putc
+    pop bc
+    pop hl
+    inc hl
+    djnz zc_write
+    ret
+
+;@@ zc_num
+;@deps rt_utoa zc_write
+;@ram rv_numbuf 5
+; print HL (unsigned) in decimal; C = width (0 = no padding, 1..5 zero-padded)
+zc_num:
+    push bc
+    call rt_utoa
+    pop bc
+    ld hl,rv_numbuf
+    ld a,c
+    or a
+    jr nz,.w
+    ld b,4
+.z: ld a,(hl)
+    cp '0'
+    jr nz,.p
+    inc hl
+    djnz .z
+.p: inc b
+    jp zc_write
+.w: ld a,5
+    sub c
+    ld e,a
+    ld d,0
+    add hl,de
+    ld b,c
+    jp zc_write
+
+;@@ zc_clear
+;@deps zc_vars zc_home zc_tms rt_vram_wr rt_wrvdp rt_screen
+; cls: screen 2 (set if another is shown: the BIOS's names), the patterns
+; 0, every colour rv_attr's (and so the maps: spaces in it); the cursor
+; home. The display off while the VRAM
+; is filled (the TMS9918 then takes a byte at any pace: 14 T a byte, not
+; 29), on again after if it was
+zc_clear:
+    ld a,(SCRMOD)
+    cp 2
+    jr z,.s2
+    ld a,2
+    ei                      ; (CHGMOD waits for the frame)
+    call rt_screen
+    di
+.s2:
+    ld a,(RG1SAV)
+    push af
+    and 0xBF
+    ld b,a
+    ld c,1
+    call rt_wrvdp
+    ld hl,ZC_PAT
+    ld e,0
+    call .fill
+    ld hl,zc_tms            ; (rv_attr's colours)
+    ld a,(rv_attr)
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld e,(hl)
+    ld hl,ZC_COL
+    call .fill
+    pop af
+    ld b,a
+    ld c,1
+    call rt_wrvdp
+    jp zc_reset
+.fill:                      ; 6144 bytes E from HL
+    call rt_vram_wr
+    ld a,e
+    ld c,VDP_DATA
+    ld b,24 * 8
+.f: out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    out (c),a
+    djnz .f
+    ret
+; (the names, the maps)
+zc_reset:
+    ld hl,ZC_NAM            ; the names: 0 to 255, three times
+    call rt_vram_wr
+    ld b,3
+.n: xor a
+.n1:
+    out (VDP_DATA),a
+    nop
+    nop
+    inc a
+    jr nz,.n1
+    djnz .n
+zc_reset_maps:
+    ld a,(rv_attr)
+    ld hl,zx_amap
+    ld de,zx_amap + 1
+    ld bc,767
+    ld (hl),a
+    ldir
+    ld hl,zx_map
+    ld de,zx_map + 1
+    ld bc,767
+    ld (hl),32
+    ldir
+    jp zc_home
+
+;@@ zc_color
+;@deps zc_vars zc_coltab
+; A = ink, B = paper (colours of the game): the attribute text is written
+; in (BRIGHT if the ink is a light one), as zx.asm's zt_color
+zc_color:
+    ld c,a
+    ld a,b
+    call .map
+    and 7
+    rlca
+    rlca
+    rlca
+    ld b,a
+    ld a,c
+    call .map
+    bit 3,a
+    jr z,.d
+    or 0x40
+.d: and 0x47
+    or b
+    ld (rv_attr),a
+    ld (rv_attr3),a
+    ld (rv_attr3 + 1),a
+    ld (rv_attr3 + 2),a
+    ret
+.map:
+    and 15
+    ld hl,zc_coltab
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld a,(hl)
+    ret
+
+;@@ zc_screen
+;@deps zc_vars zc_clear rt_wrvdp
+; A = 0: screen 2, white on black, a black border, cleared; 1 (screen
+; keep): as it is, only the maps cleared (inside di)
+zc_screen:
+    or a
+    jr nz,.keep
+    ld a,7
+    ld (rv_attr),a
+    ld (rv_attr3),a
+    ld (rv_attr3 + 1),a
+    ld (rv_attr3 + 2),a
+    ld a,15
+    ld (FORCLR),a
+    ld a,1
+    ld (BAKCLR),a
+    ld (BDRCLR),a
+    ld a,(RG7SAV)
+    and 0xF0
+    or 1
+    ld b,a
+    ld c,7
+    call rt_wrvdp
+    jp zc_clear
+.keep:
+    jp zc_reset_maps
+
+;@@ zc_coltab
+; the colours of the game (the TMS9918's numbers) as the Spectrum's: ink
+; 0-7, bit 3 BRIGHT (zx.asm's zx_coltab)
+zc_coltab:
+    db 0, 0, 4, 12, 1, 9, 2, 13, 10, 10, 6, 14, 4, 3, 7, 15
+
+;@@ zc_tms
+; a Spectrum's attribute (FLASH BRIGHT PAPER INK) as the TMS9918's colours
+; (ink << 4 | paper, the nearest: the isometric worlds' ink and paper
+; alike, check.ml; FLASH none)
+zc_tms:
+    db 0x11,0x41,0x61,0xD1,0xC1,0x71,0xA1,0xE1,0x14,0x44,0x64,0xD4,0xC4,0x74,0xA4,0xE4
+    db 0x16,0x46,0x66,0xD6,0xC6,0x76,0xA6,0xE6,0x1D,0x4D,0x6D,0xDD,0xCD,0x7D,0xAD,0xED
+    db 0x1C,0x4C,0x6C,0xDC,0xCC,0x7C,0xAC,0xEC,0x17,0x47,0x67,0xD7,0xC7,0x77,0xA7,0xE7
+    db 0x1A,0x4A,0x6A,0xDA,0xCA,0x7A,0xAA,0xEA,0x1E,0x4E,0x6E,0xDE,0xCE,0x7E,0xAE,0xEE
+    db 0x11,0x51,0x81,0xD1,0x31,0x71,0xB1,0xF1,0x15,0x55,0x85,0xD5,0x35,0x75,0xB5,0xF5
+    db 0x18,0x58,0x88,0xD8,0x38,0x78,0xB8,0xF8,0x1D,0x5D,0x8D,0xDD,0x3D,0x7D,0xBD,0xFD
+    db 0x13,0x53,0x83,0xD3,0x33,0x73,0xB3,0xF3,0x17,0x57,0x87,0xD7,0x37,0x77,0xB7,0xF7
+    db 0x1B,0x5B,0x8B,0xDB,0x3B,0x7B,0xBB,0xFB,0x1F,0x5F,0x8F,0xDF,0x3F,0x7F,0xBF,0xFF
+    db 0x11,0x41,0x61,0xD1,0xC1,0x71,0xA1,0xE1,0x14,0x44,0x64,0xD4,0xC4,0x74,0xA4,0xE4
+    db 0x16,0x46,0x66,0xD6,0xC6,0x76,0xA6,0xE6,0x1D,0x4D,0x6D,0xDD,0xCD,0x7D,0xAD,0xED
+    db 0x1C,0x4C,0x6C,0xDC,0xCC,0x7C,0xAC,0xEC,0x17,0x47,0x67,0xD7,0xC7,0x77,0xA7,0xE7
+    db 0x1A,0x4A,0x6A,0xDA,0xCA,0x7A,0xAA,0xEA,0x1E,0x4E,0x6E,0xDE,0xCE,0x7E,0xAE,0xEE
+    db 0x11,0x51,0x81,0xD1,0x31,0x71,0xB1,0xF1,0x15,0x55,0x85,0xD5,0x35,0x75,0xB5,0xF5
+    db 0x18,0x58,0x88,0xD8,0x38,0x78,0xB8,0xF8,0x1D,0x5D,0x8D,0xDD,0x3D,0x7D,0xBD,0xFD
+    db 0x13,0x53,0x83,0xD3,0x33,0x73,0xB3,0xF3,0x17,0x57,0x87,0xD7,0x37,0x77,0xB7,0xF7
+    db 0x1B,0x5B,0x8B,0xDB,0x3B,0x7B,0xBB,0xFB,0x1F,0x5F,0x8F,0xDF,0x3F,0x7F,0xBF,0xFF
+
+;@@ zx_ula_attr
+;@deps zc_tms zc_vars
+; D = column, E = row, A = an attribute (the Spectrum's): the cell's
+; colours written, and zx_amap's (the screen's attributes on the MSX,
+; every writer keeps them: a game's assembly reads them there, its
+; screen's behind a port); the Spectrum's routine, for a game's assembly;
+; the interrupts as they were
+zx_ula_attr:
+    push af                 ; (zx_amap + 32 E + D)
+    ld l,e
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,l
+    or d
+    ld l,a
+    ld bc,zx_amap
+    add hl,bc
+    pop af
+    ld (hl),a
+    ld hl,zc_tms
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld c,(hl)
+    ld a,d                  ; 0x2000 + E * 256 + D * 8
+    add a,a
+    add a,a
+    add a,a
+    ld l,a
+    ld a,e
+    or 0x60
+    ld h,a
+    ld a,i                  ; (P/V: the interrupts were on)
+    di
+    ld a,l
+    out (VDP_CTRL),a
+    ld a,h
+    out (VDP_CTRL),a
+    ld a,c
+    ld b,8
+.c: out (VDP_DATA),a
+    nop
+    djnz .c
+    ret po
+    ei
+    ret
+
+;@@ zt_border
+;@deps rt_wrvdp
+; A = a colour (the game's): the border (the Spectrum's routine, for a
+; game's assembly: the TMS9918's R#7; the interrupts as they were)
+zt_border:
+    and 15
+    ld (BDRCLR),a
+    ld b,a
+    ld a,(RG7SAV)
+    and 0xF0
+    or b
+    ld b,a
+    ld c,7
+    ld a,i
+    di
+    push af
+    call rt_wrvdp
+    pop af
+    ret po
+    ei
+    ret
+
+;@@ zc_glinit
+;@deps zc_vars
+; the glyph pages: the BIOS's characters 32-127 (CGTABL, in the main ROM)
+zc_glinit:
+    ld hl,(CGTABL)
+    ld de,32 * 8
+    add hl,de
+    ld e,32
+.c: ld d,ZX_GL >> 8
+    ld b,8
+.k: ld a,(hl)
+    ld (de),a
+    inc hl
+    inc d
+    djnz .k
+    inc e
+    bit 7,e
+    jr z,.c
+    ret
+
+;@@ zc_font
+;@deps zc_glinit
+; font T (SPEC B1): HL = a font's table (a character's code, its 8 rows
+; ... 0) or 0 (none): the BIOS's characters again, then the font's
+zc_font:
+    push hl
+    call zc_glinit
+    pop hl
+    ld a,h
+    or l
+    ret z
+.c: ld a,(hl)
+    or a
+    ret z
+    inc hl
+    ld e,a
+    ld d,ZX_GL >> 8
+    ld b,8
+.k: ld a,(hl)
+    ld (de),a
+    inc hl
+    inc d
+    djnz .k
+    jr .c
+
+;@@ zc_tiles_load
+;@deps zc_vars
+; HL = the tiles' patterns (8 bytes each), DE = their colour bytes, C =
+; the first code, B = how many: into the glyph pages and ZX_AT
+zc_tiles_load:
+    push bc
+    push de
+    ld e,c
+.t: ld d,ZX_GL >> 8
+    push bc
+    ld b,8
+.k: ld a,(hl)
+    ld (de),a
+    inc hl
+    inc d
+    djnz .k
+    pop bc
+    inc e
+    djnz .t
+    pop hl
+    pop bc
+    ld e,c
+    ld d,ZX_AT >> 8
+    ld c,b
+    ld b,0
+    ldir
+    ret
+
+;@@ zc_pic
+;@deps zc_vars zc_tms rt_wrvdp zt_bank_vars
+;@ram zcp_rc 2
+;@ram zcp_dark 1
+;@ram zcp_tint 2
+;@ram zcp_home 1
+;@ram zcp_am 2
+; screen … picture (check.ml): HL = its data in bank A (its bytes cell by
+; cell, a row of cells after another, then its attributes, the Spectrum's),
+; B = its rows, C = its columns, D = its first columns not drawn (dark N:
+; never shown, left as cleared): drawn centred, from the top, the display
+; off meanwhile (18 T a byte), its attributes through zcp_tint's colours if
+; set (tint T, forgotten after). Maps bank A in page 2 (gen.ml keeps this
+; in page 1), the one there before put back
+zc_pic:
+    di
+    ld (zcp_rc),bc
+    ld e,a
+    ld a,d
+    ld (zcp_dark),a
+    ld a,(rv_bank)
+    ld (zcp_home),a
+    ld a,e
+    ld (rv_bank),a
+    ld (0x77FF),a
+    push hl
+    ld a,(RG1SAV)           ; the display off
+    push af
+    and 0xBF
+    ld b,a
+    ld c,1
+    call rt_wrvdp
+    pop af
+    pop hl
+    push af
+    ld bc,(zcp_rc)
+    ld a,32                 ; E: its first column drawn
+    sub c
+    srl a
+    ld e,a
+    ld a,(zcp_dark)
+    add a,e
+    ld e,a
+    ld d,0                  ; D: the row
+.prow:
+    push bc
+    call .skip              ; (the dark columns' bytes)
+    call .skip
+    call .skip
+    call .skip
+    call .skip
+    call .skip
+    call .skip
+    call .skip
+    ld a,e
+    add a,a
+    add a,a
+    add a,a
+    out (VDP_CTRL),a
+    ld a,d
+    or 0x40
+    out (VDP_CTRL),a
+    ld a,(zcp_dark)
+    neg
+    add a,c
+    add a,a
+    add a,a
+    add a,a
+    ld b,a                  ; (columns - dark) x 8 (0: 256)
+    ld c,VDP_DATA
+.po:
+    outi
+    jp nz,.po
+    pop bc
+    inc d
+    djnz .prow
+    ld bc,(zcp_rc)          ; its attributes
+    ld d,0
+.arow:
+    push bc
+    call .skip
+    push hl                 ; (its attributes in zx_amap too: zx_amap + 32 D + E)
+    ld l,d
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,l
+    or e
+    ld l,a
+    ld bc,zx_amap
+    add hl,bc
+    ld (zcp_am),hl
+    pop hl
+    pop bc
+    push bc
+    ld a,e
+    add a,a
+    add a,a
+    add a,a
+    out (VDP_CTRL),a
+    ld a,d
+    or 0x60
+    out (VDP_CTRL),a
+    ld a,(zcp_dark)
+    neg
+    add a,c
+    jr z,.anext
+    ld b,a
+.ac:
+    ld a,(hl)
+    inc hl
+    call .tint
+    push hl
+    ld hl,(zcp_am)
+    ld (hl),a
+    inc hl
+    ld (zcp_am),hl
+    ld hl,zc_tms
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld a,(hl)
+    pop hl
+    ld c,8
+.a8:
+    out (VDP_DATA),a
+    dec c
+    jr nz,.a8
+    djnz .ac
+.anext:
+    pop bc
+    inc d
+    djnz .arow
+    ld hl,0                 ; (tint forgotten)
+    ld (zcp_tint),hl
+    pop af                  ; the display as it was
+    ld b,a
+    ld c,1
+    call rt_wrvdp
+    ld a,(zcp_home)
+    ld (rv_bank),a
+    ld (0x77FF),a
+    ei
+    ret
+.skip:                      ; HL past the dark columns' bytes (dark N)
+    ld a,(zcp_dark)
+    add a,l
+    ld l,a
+    ret nc
+    inc h
+    ret
+.tint:                      ; A = an attribute: its ink and paper through zcp_tint's 8
+    push hl
+    push bc
+    ld c,a
+    ld hl,(zcp_tint)
+    ld a,h
+    or l
+    ld a,c
+    jr z,.tn
+    and 7
+    call .map
+    ld b,a
+    ld a,c
+    rrca
+    rrca
+    rrca
+    and 7
+    call .map
+    rlca
+    rlca
+    rlca
+    or b
+    ld b,a
+    ld a,c
+    and 0xC0
+    or b
+.tn:
+    pop bc
+    pop hl
+    ret
+.map:
+    push hl
+    ld hl,(zcp_tint)
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld a,(hl)
+    pop hl
+    ret
+
+;@@ zc_pic_tint
+;@deps zc_pic
+; HL = a table of 8 colours (the Spectrum's): the next picture's
+; attributes mapped through it (screen … picture … tint T)
+zc_pic_tint:
+    ld (zcp_tint),hl
+    ret
+
+;@@ zc_amap_at
+;@deps zc_vars
+; D = row, E = column: HL = its attribute in zx_amap (the screen's on the
+; MSX: zx_ula_attr), DE kept
+zc_amap_at:
+    ld l,d
+    ld h,0
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    add hl,hl
+    ld a,l
+    or e
+    ld l,a
+    push de
+    ld de,zx_amap
+    add hl,de
+    pop de
+    ret
+
+;@@ zc_attrs_show
+;@deps zc_vars zc_tms zc_amap_at
+; D = row, E = column, B = rows, C = columns (1 on): their attributes in
+; zx_amap shown (a game's assembly wrote them there: the Spectrum's
+; writes to its screen); the interrupts as they were
+zc_attrs_show:
+    ld a,i
+    push af
+    di
+.r: push bc
+    push de
+    call zc_amap_at
+    ld a,e                  ; 0x2000 + D * 256 + E * 8
+    add a,a
+    add a,a
+    add a,a
+    out (VDP_CTRL),a
+    ld a,d
+    or 0x60
+    out (VDP_CTRL),a
+.c: push hl
+    ld a,(hl)
+    ld hl,zc_tms
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld a,(hl)
+    pop hl
+    inc hl
+    ld b,8
+.b: out (VDP_DATA),a
+    nop
+    djnz .b
+    dec c
+    jr nz,.c
+    pop de
+    pop bc
+    inc d
+    djnz .r
+    pop af
+    ret po
+    ei
+    ret
+
+;@@ zc_or8
+;@ram zc_or8_buf 8
+; HL = 8 bytes, D = row, E = column: ORed into the cell's patterns (read
+; from the VRAM, written back: the Spectrum's "or (hl)" down a cell); the
+; interrupts as they were. Clobbers BC, DE, HL
+zc_or8:
+    ld a,i
+    push af
+    di
+    ld a,e                  ; BC: the cell's patterns, D * 256 + E * 8
+    add a,a
+    add a,a
+    add a,a
+    ld c,a
+    ld b,d
+    ld de,zc_or8_buf
+    out (VDP_CTRL),a        ; (to read)
+    ld a,b
+    out (VDP_CTRL),a
+    push bc
+    ld b,8
+    nop
+.i: in a,(VDP_DATA)         ; (56 T a byte: the TMS9918's 29 kept)
+    or (hl)
+    ld (de),a
+    inc hl
+    inc de
+    djnz .i
+    pop bc
+    ld a,c                  ; (to write)
+    out (VDP_CTRL),a
+    ld a,b
+    or 0x40
+    out (VDP_CTRL),a
+    ld hl,zc_or8_buf
+    ld bc,0x0800 | VDP_DATA
+.o: outi
+    jp nz,.o
+    pop af
+    ret po
+    ei
+    ret
+
+;@@ zt_map
+;@deps zt_bank_vars
+; A = a bank, mapped in page 2 (the 128K's trampolines' routine, for a
+; game's assembly: Knossos's messages map their tables' bank 1 with it; on
+; the MSX data N's tables are in the home, whose bank 1 is page 2's)
+zt_map:
+    ld (rv_bank),a
+    ld (0x77FF),a
+    ret

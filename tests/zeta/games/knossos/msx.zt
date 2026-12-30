@@ -1,0 +1,1049 @@
+# msx.zt: Knossos's procedures that write the Spectrum's screen, for the
+# MSX (mynos-4zav.77; game … cells): game.zt's, the same work, their
+# screen's the MSX's: its cells' attributes in zx_amap (the screen's there,
+# kept by every writer: msxcell.asm), shown by zc_attrs_show; a cell's
+# pixels ORed by zc_or8; its glyphs by zc_cell, zc_glyph. The Spectrum's
+# are game.zt's, "when zx:" (their text as it was). Their data written as
+# they run (".x: db 0") and their operands written (light's) are the
+# compiler's to move to RAM (gen.ml: the MSX's code is in ROM).
+
+when msx: proc bones_m() -> u8 bank 0:
+    if room != sword_room or duel_sword: return M_RESPECT
+    duel_sword = true
+    taken()
+    asm:
+        ld d,10
+        ld e,17
+        call zc_amap_at         ; (the cell's attribute: zx_amap, the screen's on the MSX)
+        ld a,(hl)
+        and 0x38
+        or 0xC6                 ; (FLASH: the MSX has none)
+        ld (hl),a
+        ld bc,0x0101
+        call zc_attrs_show
+        ld hl,{&STAR}           ; the star ORed into its patterns
+        ld d,10
+        ld e,17
+        call zc_or8
+    return M_SWORD
+
+when msx: proc bubbles() bank 0:
+    asm:
+        push ix
+        ld ix,{&BUBS}
+        ld b,5
+        .b:
+        push bc
+        ld d,(ix+0)
+        ld e,(ix+1)
+        call zc_amap_at         ; (zx_amap: the screen's attributes on the MSX)
+        ld (hl),0x45
+        ld bc,0x0101
+        call zc_attrs_show
+        ld hl,{&RINGS}
+        ld a,(ix+2)
+        add a,l
+        ld l,a
+        jr nc,.n
+        inc h
+        .n:
+        ld d,(ix+0)
+        ld e,(ix+1)
+        call zc_or8
+        inc ix
+        inc ix
+        inc ix
+        pop bc
+        djnz .b
+        pop ix
+
+when msx: proc draw_scrolls() bank 4:
+    # (each scroll held, k: its picture pic (block high, then strike: low
+    # (1) or high (3), by foe), its 12 tiles from SC_TILE + 12 pic at
+    # column (k & 1) 4, row 18 + (k >> 1) 3, 4 across, 3 down; the lower
+    # two greyed: a tile's yellow grey (white without BRIGHT), ink or
+    # paper, whichever the tile made it: bit 0 of each set where its bits
+    # 2 and 1 are, BRIGHT and FLASH dropped. In assembly: bank 4 full)
+    asm:
+        ld b,0
+        .k:
+        push bc
+        ld a,b
+        ld (.kk),a
+        ld a,({&scrolls_got})
+        ld c,b
+        inc c
+        .s1:
+        rrca
+        dec c
+        jr nz,.s1
+        jp nc,.nk
+        ld c,b                  ; (C: pic)
+        ld a,b
+        cp 1
+        jr nz,.p3
+        ld a,({&foe})
+        and 1
+        jr z,.pd
+        ld c,3
+        jr .pd
+        .p3:
+        cp 3
+        jr nz,.pd
+        ld c,3
+        ld a,({&foe})
+        and 2
+        jr z,.pd
+        ld c,1
+        .pd:
+        ld a,c
+        add a,a
+        add a,c
+        add a,a
+        add a,a
+        add a,{SC_TILE}
+        ld (.gb),a
+        ld a,b
+        and 1
+        add a,a
+        add a,a
+        ld (.c0),a
+        ld a,b
+        srl a
+        ld c,a
+        add a,a
+        add a,c
+        add a,18
+        ld (.y),a
+        ld c,3
+        .j:
+        push bc
+        ld a,(.c0)
+        ld (.x),a
+        ld b,4
+        .i:
+        push bc
+        ld a,(.x)
+        ld e,a
+        ld a,(.y)
+        ld c,a
+        di
+        call rt_txt_at
+        ld a,(.gb)
+        call rt_txt_putc
+        ei
+        ld a,(.kk)
+        cp 2
+        jr c,.ng
+        ld a,(.y)
+        ld d,a
+        ld a,(.x)
+        ld e,a
+        call zc_amap_at         ; (zx_amap: the screen's attributes on the MSX)
+        ld a,(hl)
+        ld b,a
+        rrca
+        ld c,a
+        rrca
+        and c
+        and 9
+        or b
+        and 63
+        ld (hl),a
+        ld bc,0x0101
+        call zc_attrs_show
+        .ng:
+        ld hl,.gb
+        inc (hl)
+        ld hl,.x
+        inc (hl)
+        pop bc
+        djnz .i
+        ld hl,.y
+        inc (hl)
+        pop bc
+        dec c
+        jr nz,.j
+        .nk:
+        pop bc
+        inc b
+        ld a,b
+        cp 4
+        jp c,.k
+        jr .end
+        .kk:
+        db 0
+        .gb:
+        db 0
+        .c0:
+        db 0
+        .x:
+        db 0
+        .y:
+        db 0
+        .end:
+
+when msx: proc draw_plan() bank 0:
+    asm:
+        di
+        ld d,2
+        ld e,8
+        call zc_amap_at         ; (zx_amap: the screen's attributes on the MSX)
+        ld b,14
+        .fr:
+        ld (hl),{PL_REDS}
+        inc hl
+        ld c,14
+        .fc:
+        ld (hl),{PL_CYAN}
+        inc hl
+        dec c
+        jr nz,.fc
+        ld (hl),{PL_REDS}
+        ld de,32 - 15
+        add hl,de
+        djnz .fr
+        ld d,2                  ; (shown: 14 rows of 16)
+        ld e,8
+        ld bc,0x0E10
+        call zc_attrs_show
+        ld e,8
+        .bd:
+        ld b,0
+        ld a,{PL_BAND}
+        call .put4
+        ld b,16
+        ld a,{PL_BAND}
+        call .put4
+        inc e
+        inc e
+        ld a,e
+        cp 24
+        jr nz,.bd
+        ld a,{pr0}
+        ld l,a
+        ld b,2
+        .rj:
+        ld e,9
+        .ri:
+        ld a,l
+        and 3
+        cp 3
+        jr nz,.st
+        ld a,1
+        .st:
+        add a,a
+        add a,a
+        add a,{PL_STONE}
+        ld d,a
+        ld a,{pa}
+        cp l
+        jr nz,.nl
+        ld d,{PL_GATE}
+        .nl:
+        ld a,{pl}
+        cp l
+        jr nz,.nh
+        ld d,{PL_HORN}
+        ld a,({&dance_room})
+        cp l
+        jr nz,.nh
+        ld d,{PL_CRANE}         ; (the dance its lever: a crane)
+        .nh:
+        ld a,d
+        call .put4
+        push hl
+        push de
+        ld h,0
+        ld de,{&cell}
+        add hl,de
+        ld a,(hl)
+        pop de
+        pop hl
+        ld d,a
+        ld a,e
+        cp 21
+        jr z,.ne
+        bit 6,d
+        jr z,.ne
+        push de
+        inc e
+        inc e
+        ld a,{PL_H}
+        call .put4
+        pop de
+        .ne:
+        ld a,b
+        cp 14
+        jr z,.ns
+        bit 7,d
+        jr z,.ns
+        push bc
+        inc b
+        inc b
+        ld a,{PL_V}
+        call .put4
+        pop bc
+        .ns:
+        inc l
+        ld a,e
+        add a,4
+        ld e,a
+        cp 25
+        jr nz,.ri
+        ld a,l
+        add a,{N} - 4
+        ld l,a
+        ld a,b
+        add a,4
+        ld b,a
+        cp 18
+        jr nz,.rj
+        ei
+        jr .end
+        .put4:
+        push hl
+        push de
+        push bc
+        ld c,b
+        push af
+        call rt_txt_at
+        pop af
+        call .two
+        pop bc
+        pop de
+        push de
+        push bc
+        ld c,b
+        inc c
+        push af
+        call rt_txt_at
+        pop af
+        call .two
+        pop bc
+        pop de
+        pop hl
+        ret
+        .two:
+        push af
+        call rt_txt_putc
+        pop af
+        inc a
+        push af
+        call rt_txt_putc
+        pop af
+        inc a
+        ret
+        .end:
+
+when msx: proc pmap(h: u8) bank 0:
+    plan_a.load()                           # (its tiles here: bank 4 full)
+    plan_b.load()
+    icons.load()                            # (Theseus's helmet; the slot's tiles not under the plans')
+    asm:
+        di
+        ld b,0
+        .bd:
+        push bc
+        ld e,b
+        ld d,0
+        ld a,{PL_BAND}
+        call .g4
+        pop bc
+        push bc
+        ld e,b
+        ld d,18
+        ld a,{PL_BAND}
+        call .g4
+        pop bc
+        inc b
+        inc b
+        ld a,b
+        cp 32
+        jr nz,.bd
+        ; the stones (the owner's, mynos-4zav.73): black, a room not
+        ; walked or walked with the thread spent; red, walked with thread
+        ; (came[]), the thread's colour
+        xor a
+        .rm:
+        push af
+        call .sn
+        pop af
+        push af
+        call .kc
+        jr z,.nx
+        pop af
+        push af
+        ld c,{P_RED}
+        call .st
+        .nx:
+        pop af
+        inc a
+        jp p,.rm
+        ; what a freed captive told of (bit 0), not dealt with (bit 1)
+        xor a
+        .tq:
+        push af
+        ld e,a
+        ld d,0
+        ld hl,{&mark_r}
+        add hl,de
+        ld a,(hl)
+        and 3                   ; (bit 2: one of the first four rooms, lit)
+        cp 1
+        jr nz,.tr
+        pop af
+        push af
+        call .mk
+        .tr:
+        pop af
+        inc a
+        jp p,.tq
+        ; Poseidon's (the ring set): the captives waiting, the sword's bones
+        ld a,({&ring_set})
+        or a
+        jp z,.ln
+        ld hl,({&cap_freed})
+        ld de,{&cap_room}
+        ld b,{CAPTIVES}
+        .cp:
+        srl h
+        rr l
+        ld a,(de)
+        inc de
+        push hl
+        push de
+        push bc
+        jr c,.fr
+        call .mk
+        .fr:
+        pop bc
+        pop de
+        pop hl
+        djnz .cp
+        ld a,({&duel_sword})    ; the sword's bones, not found yet: a sword (the owner's)
+        or a
+        jp nz,.ln               ; (found: on to the doors; .sw, the helmet after them, left the doors out: the owner's, 2026-12-22)
+        ld a,({&sword_room})
+        call .mk
+        ; the doors: a line from a room's stone to the next's (east: two
+        ; rows across the gap; south: two columns down it)
+        .ln:
+        ld c,0
+        .l1:
+        ld hl,{&cell}
+        ld a,c
+        add a,l
+        ld l,a
+        jr nc,.l2
+        inc h
+        .l2:
+        ld b,(hl)
+        ld a,c
+        and 15
+        add a,a
+        ld e,a                  ; (E: its first column's byte)
+        ld a,c
+        and 0xF0
+        add a,16
+        ld d,a                  ; (D: its first line, y)
+        bit 6,b
+        jr z,.l4
+        ld a,c
+        and 15
+        cp 15
+        jr z,.l4
+        push de                 ; (centre to centre, bytes e+1, e+2 at its lines 7, 8: each half its room's, shown)
+        inc e
+        ld a,d
+        add a,7
+        ld d,a
+        ld a,c
+        call .kn
+        call nz,.pe
+        inc e
+        ld a,c
+        inc a
+        call .kn
+        call nz,.pe
+        pop de
+        .l4:
+        bit 7,b
+        jr z,.l6
+        ld a,c
+        cp {NR - N}
+        jr nc,.l6
+        ld a,d                  ; (its lines 8 to 15 its own half, 16 to 23 the next's)
+        add a,8
+        ld d,a
+        ld a,c
+        call .kn
+        call nz,.p8
+        ld a,d
+        add a,8
+        ld d,a
+        ld a,c
+        add a,{N}
+        call .kn
+        call nz,.p8
+        .l6:
+        inc c
+        bit 7,c
+        jr z,.l1
+        jp .sw
+        ; byte E at lines D, D + 1: an east door's half (ink, the gaps'
+        ; colour, through the stones: paper)
+        .pe:
+        call .pa
+        ld (hl),0xFF
+        inc d
+        call .pa
+        ld (hl),0xFF
+        dec d
+        ret
+        ; a south door's half: columns 7, 8 at lines D to D + 7
+        .p8:
+        push de
+        ld b,8
+        .p9:
+        call .pa
+        ld a,(hl)
+        or 0x01
+        ld (hl),a
+        inc l
+        ld a,(hl)
+        or 0x80
+        ld (hl),a
+        inc d
+        djnz .p9
+        pop de
+        ret
+        ; room A shown (NZ): on Daedalus's plan, or walked with thread
+        .kn:
+        ld l,a
+        ld a,({&threaded})
+        or a
+        ret nz
+        ld a,l
+        ; room A walked with thread (NZ): came[] set
+        .kc:
+        ld hl,{&came}
+        add a,l
+        ld l,a
+        jr nc,.k0
+        inc h
+        .k0:
+        ld a,(hl)
+        or a
+        ret
+        ; room A's stone
+        .sn:
+        ld c,a
+        call .at
+        ld a,c
+        .m3:
+        sub 3
+        jr nc,.m3
+        add a,3
+        add a,a
+        add a,a
+        add a,{PL_STONE}
+        jp .g4
+        ; room A: something of interest (the owner's): a mark in its
+        ; stone's middle, 8 x 8, ink (the plaster's colour) on the stone
+        .mk:
+        ld c,a
+        and 15
+        add a,a
+        ld e,a
+        ld a,c
+        and 0xF0
+        add a,20
+        ld d,a                  ; (its line 4)
+        ld hl,.mg
+        ld b,8
+        .m1:
+        push bc
+        ld c,(hl)
+        push hl
+        call .pa
+        ld a,c
+        rrca
+        rrca
+        rrca
+        rrca
+        ld b,a
+        and 0x0F
+        ld c,a
+        ld a,(hl)
+        and 0xF0
+        or c
+        ld (hl),a
+        inc l
+        ld a,b
+        and 0xF0
+        ld c,a
+        ld a,(hl)
+        and 0x0F
+        or c
+        ld (hl),a
+        pop hl
+        inc hl
+        inc d
+        pop bc
+        djnz .m1
+        ret
+        .mg:
+        db 0x18,0x18,0x7E,0xFF,0xFF,0x7E,0x18,0x18
+        ; HL the screen's byte at line D, column byte E (the screen at
+        ; 0x4000: bank 0's code at 0xC000, here)
+        .pa:
+        ld a,d
+        and 0xC0
+        rrca
+        rrca
+        rrca
+        or 0x40
+        ld h,a
+        ld a,d
+        and 7
+        or h
+        ld h,a
+        ld a,d
+        and 0x38
+        rlca
+        rlca
+        or e
+        ld l,a
+        ret
+        .sw:
+        ld a,({&room})
+        ld c,a
+        call .at
+        ld a,{h}
+        call .g4
+        ld a,({&room})
+        ld c,{P_HELM}
+        call .st
+        ei
+        jr .end
+        .at:
+        and 15
+        add a,a
+        ld e,a
+        ld a,c
+        rrca
+        rrca
+        rrca
+        and 0x1E
+        add a,2
+        ld d,a
+        ret
+        .st:
+        push bc
+        ld c,a
+        call .at
+        call zc_amap_at         ; (zx_amap: the screen's attributes on the MSX)
+        pop bc
+        push de
+        ld (hl),c
+        inc hl
+        ld (hl),c
+        ld de,31
+        add hl,de
+        ld (hl),c
+        inc hl
+        ld (hl),c
+        pop de
+        push bc
+        ld bc,0x0202
+        call zc_attrs_show
+        pop bc
+        ret
+        .g4:
+        call .g2
+        inc d
+        dec e
+        dec e
+        .g2:
+        call .g1
+        .g1:
+        push af
+        push de
+        call zc_cell
+        pop bc
+        pop af
+        push af
+        push bc
+        call zc_glyph
+        pop de
+        pop af
+        inc e
+        inc a
+        ret
+        .end:
+
+when msx: proc light(k: u8) bank 0:
+    if k == 0 and has_crown and lr != 0:     # (Ariadne's crown, shining: two steps wider, the owner's; 8 the widest with its red ring)
+        lr += 2
+        if lr > 8: lr = 8
+    asm:
+        ld a,({&lr})
+        or a
+        jp z,.out
+        ld a,{k}
+        or a
+        jr nz,.post
+        ; the room's: each row's half widths, the light's (.lh, its size's
+        ; row of .lt) and the reach's (.lh + 10: the light one cell wider
+        ; all round, the red fringe never lost: a row's the one nearer the
+        ; middle's, one more): a row dy from the middle, its cells within
+        ; w - 1 of the middle's column (0: none)
+        ld a,({&lr})
+        sub 3
+        cp 6
+        jr c,.t0
+        ld a,5
+        .t0:
+        ld e,a
+        add a,a
+        add a,a
+        add a,a
+        sub e
+        ld e,a
+        ld d,0
+        ld hl,.lt
+        add hl,de
+        ld de,.lh
+        ld bc,7
+        ldir
+        xor a
+        ld (de),a
+        inc de
+        ld (de),a
+        inc de
+        ld (de),a
+        inc de                  ; (DE: the reach's)
+        ld hl,.lh
+        ld a,(hl)
+        inc a
+        ld (.rr),a              ; (R: its widest, the middle row's)
+        ld (de),a
+        inc de
+        ld b,9
+        .s1:
+        ld a,(hl)
+        inc hl
+        or a
+        jr z,.s2
+        inc a
+        .s2:
+        ld (de),a
+        inc de
+        djnz .s1
+        jp .out
+        ; his middle: its cell (slot 4's drawn rectangle)
+        .post:
+        push ix
+        ld ix,zi_objs + 4 * ZIO_SIZE
+        ld a,(ix+ZIO_C1)
+        sub (ix+ZIO_C0)
+        jp c,.end
+        jp z,.end
+        ld a,(ix+ZIO_C0)
+        add a,(ix+ZIO_C1)
+        rra
+        ld ({&lnx}),a
+        ld (.nx+1),a
+        ld a,(ix+ZIO_L0)
+        add a,(ix+ZIO_L1)
+        rra
+        rrca
+        rrca
+        rrca
+        and 31
+        ld ({&lny}),a
+        ld hl,({&lcx})          ; (lcx, lcy)
+        ld de,({&lnx})          ; (lnx, lny)
+        or a
+        sbc hl,de
+        jp z,.end
+        ; the box: within R of either middle (none before: the new alone)
+        ld a,({&lny})
+        ld b,a
+        ld c,a
+        ld a,({&lnx})
+        ld d,a
+        ld e,a
+        ld a,({&lcx})
+        cp 255
+        jr z,.b1
+        cp d
+        jr nc,.b2
+        ld d,a                  ; D the left, E the right
+        .b2:
+        cp e
+        jr c,.b3
+        ld e,a
+        .b3:
+        ld a,({&lcy})
+        cp b
+        jr nc,.b4
+        ld b,a                  ; B the top, C the bottom
+        .b4:
+        cp c
+        jr c,.b1
+        ld c,a
+        .b1:
+        ld a,(.rr)
+        ld h,a
+        ld a,d
+        sub h
+        jr nc,.b5
+        xor a
+        .b5:
+        ld (.xx),a
+        ld a,e
+        add a,h
+        inc a
+        ld (.xe),a
+        ld a,b
+        sub h
+        jr nc,.b6
+        xor a
+        .b6:
+        ld (.yy),a
+        ld a,c
+        add a,h
+        inc a
+        cp 24
+        jr c,.b7
+        ld a,24
+        .b7:
+        ld (.ye),a
+        ; row by row: its cells in the box and the room, each the room's
+        ; (black, yellow or red; not the HUD's, a message's, a scroll's)
+        ; lit, red or black by its distance from the new middle
+        .row:
+        ld a,(.yy)
+        ld e,a
+        ld a,({&lny})
+        sub e
+        jr nc,.r1
+        neg
+        .r1:
+        cp 10
+        jr c,.r0
+        xor a                   ; (10 rows off or more: none)
+        ld d,a
+        jr .r2
+        .r0:
+        ld hl,.lh
+        call .ix
+        ld d,(hl)               ; D the disc's w
+        ld a,10
+        call .ix
+        ld a,(hl)
+        .r2:
+        ld (.wo+1),a            ; the reach's (0 if D is)
+        ld a,e
+        add a,a
+        ld hl,.room
+        call .ix
+        ld a,(.xx)
+        cp (hl)
+        jr nc,.r3
+        ld a,(hl)
+        .r3:
+        ld b,a                  ; B its first column
+        inc hl
+        ld a,(.xe)
+        cp (hl)
+        jr c,.r4
+        ld a,(hl)
+        .r4:
+        sub b
+        jr c,.rn
+        jr z,.rn
+        ld c,a                  ; C its cells
+        push de                 ; HL its colours: zx_amap's, the screen's on the MSX
+        ld d,e
+        ld e,b
+        call zc_amap_at
+        pop de
+        push bc                 ; (its first column, its cells: shown after)
+        .cell:
+        ld a,(hl)
+        or a
+        jr z,.c1
+        cp ZI_ATTR
+        jr z,.c1
+        cp {LRING}
+        jr nz,.c4               ; (not the room's)
+        .c1:
+        ld a,b
+        .nx:
+        sub 99                  ; (the new middle's column)
+        jr nc,.c2
+        neg
+        .c2:
+        cp d
+        ld e,ZI_ATTR
+        jr c,.c3
+        .wo:
+        cp 99                   ; (the reach's w)
+        ld e,{LRING}
+        jr c,.c3
+        ld e,0
+        .c3:
+        ld (hl),e
+        .c4:
+        inc hl
+        inc b
+        dec c
+        jr nz,.cell
+        pop bc
+        ld a,(.yy)
+        ld d,a
+        ld e,b
+        ld b,1
+        call zc_attrs_show
+        .rn:
+        ld a,(.yy)
+        inc a
+        ld (.yy),a
+        ld hl,.ye
+        cp (hl)
+        jp c,.row
+        ld hl,({&lnx})
+        ld ({&lcx}),hl
+        .end:
+        pop ix
+        jp .out
+        .ix:
+        add a,l
+        ld l,a
+        adc a,h
+        sub l
+        ld h,a
+        ret
+        ; each row's room: its columns [first, end) (the HUD's above, the
+        ; caduceus's and the slot's, the crown's and the sword's below it, the scrolls' and the
+        ; message's at the bottom: none of the room's)
+        .room:
+        db 11,21, 11,21, 0,32, 6,29, 6,29, 6,32, 6,31, 3,31, 3,31
+        db 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32, 0,32
+        db 8,24, 8,22, 8,20, 8,18, 8,18, 8,18
+        ; the light's sizes (lr 3 to 8): its rows' half widths w, from the
+        ; middle row down (an ellipse 9 wide for 7 high: the room seen from
+        ; above at an angle, the owner's, 2026-12-21: wider than tall, the
+        ; width the measure, the height following it, 9 x 7 the smallest,
+        ; 17 x 13 the largest, its red fringe still in the room; each step
+        ; two more columns or rows): 9 x 7, 11 x 9, 13 x 9, 13 x 11,
+        ; 15 x 11, 17 x 13
+        .lt:
+        db 5,5,4,3,0,0,0
+        db 6,6,5,4,2,0,0
+        db 7,6,6,5,4,0,0
+        db 7,7,7,6,5,3,0
+        db 8,8,8,7,6,5,0
+        db 9,9,9,8,7,6,4
+        .rr:
+        db 0                    ; R, the reach's widest: the box about the middles
+        .yy:
+        db 0
+        .ye:
+        db 0
+        .xx:
+        db 0
+        .xe:
+        db 0
+        .lh:
+        ds 20
+        .out:
+
+when msx: proc glint(a: u8) bank 0:
+    asm:
+        ld a,(zi_objs+11)
+        ld c,a
+        ld a,(zi_objs+10)
+        cp c
+        ret nc
+        ld a,(zi_objs+13)
+        ld c,a
+        ld a,(zi_objs+12)
+        cp c
+        ret nc
+        ld a,(zi_objs+10)
+        ld e,a                  ; E: the first column
+        ld a,(zi_objs+11)
+        sub e                   ; the columns
+        cp 4
+        jr c,.w
+        inc e
+        sub 2
+        .w:
+        ld d,a                  ; D: the columns coloured
+        ld a,(zi_objs+12)       ; (zx_amap: the screen's attributes on the MSX)
+        rrca
+        rrca
+        rrca
+        and 31
+        push de
+        ld d,a
+        call zc_amap_at
+        pop de
+        ld a,e                  ; (the rectangle: shown after)
+        ld (.e0),a
+        ld a,d
+        ld (.w0),a
+        ld a,(zi_objs+13)
+        dec a
+        and 0xF8
+        ld b,a
+        ld a,(zi_objs+12)
+        and 0xF8
+        ld c,a
+        ld a,b
+        sub c
+        rrca
+        rrca
+        rrca
+        inc a
+        ld b,a
+        ld (.h0),a
+        .row:
+        push bc
+        push hl
+        ld b,d
+        ld a,{a}
+        .col:
+        ld (hl),a
+        inc hl
+        djnz .col
+        pop hl
+        ld bc,32
+        add hl,bc
+        pop bc
+        djnz .row
+        ld a,(zi_objs+12)
+        rrca
+        rrca
+        rrca
+        and 31
+        ld d,a
+        ld a,(.e0)
+        ld e,a
+        ld a,(.h0)
+        ld b,a
+        ld a,(.w0)
+        ld c,a
+        call zc_attrs_show
+        jr .end
+        .e0:
+        db 0
+        .w0:
+        db 0
+        .h0:
+        db 0
+        .end:

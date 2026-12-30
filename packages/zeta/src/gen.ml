@@ -91,7 +91,7 @@ let tone_flags (g : Check.game) =
    two parts, painted blocks, dark rooms (mynos-4zav.77.1) *)
 let iso_flags (g : Check.game) =
   List.filter_map (fun (e, f) -> if List.mem_assoc e g.equates then Some f else None)
-    [ "ZI_RBUF", "ZIRBUF"; "ZI_SH4", "ZISH4"; "ZI_BANKED", "ZIBANKS"; "ZI_COMP", "ZICOMP"; "ZI_FACE", "ZIFACE"; "ZI_DARK", "ZIDARK" ]
+    [ "ZI_RBUF", "ZIRBUF"; "ZI_SH4", "ZISH4"; "ZI_BANKED", "ZIBANKS"; "ZI_COMP", "ZICOMP"; "ZI_FACE", "ZIFACE"; "ZI_DARK", "ZIDARK"; "ZI_BLKB", "ZIBLK" ]
 
 (* an instruction's words: ";@scr K" after it, K a number *)
 let rec scr_offset = function
@@ -244,9 +244,15 @@ let rec light e =
 let has_sprites = ref false
 (* screen 5 in the program: the text commands through rt_t5_* *)
 let s5 = ref false
+(* game … cells, the MSX's screen 2 as the Spectrum's cells (msxcell.asm,
+   mynos-4zav.77): text, number, cls, color and border drawn there *)
+let cells = ref false
 let t5r r = if !s5 then (match r with
     | "rt_txt_at" -> "rt_t5_at" | "rt_txt_puts" -> "rt_t5_puts" | "rt_txt_putc" -> "rt_t5_putc"
-    | "rt_txt_clear" -> "rt_t5_clear" | r -> r) else r
+    | "rt_txt_clear" -> "rt_t5_clear" | r -> r) else if !cells then (match r with
+    | "rt_txt_at" -> "zc_at" | "rt_txt_puts" -> "zc_puts" | "rt_txt_putc" -> "zc_putc"
+    | "rt_txt_clear" -> "zc_clear" | "rt_txt_num" -> "zc_num" | "rt_txt_home" -> "zc_home"
+    | "rt_txt_write" -> "zc_write" | r -> r) else r
 let global_sprites = ref false
 let has_input = ref false
 let custom_input = ref false       (* a controls: block: zt_input_poll is the game's *)
@@ -801,6 +807,138 @@ and call p args =
 let asm_blocks = ref 0
 
 (* {name} and the block's .labels in an asm text *)
+(* the MSX (its code in ROM): an assembly block's data written as it runs
+   (".x: db 0" and "ld (.x),a", Knossos's scratch in its banks full) in
+   RAM, its first values copied there at the boot: label, bytes *)
+let asm_ram : (string * int list) list ref = ref []
+
+(* a block's lines (labels suffixed): an instruction whose operand the
+   code writes (".x: sub 99" and "ld (.x+1),a", Knossos's light and
+   labyrinth) reading it from RAM instead (asm_ram), its registers and
+   flags as they were: ld r,n through A (saved), an operation on A with n
+   through (hl) (HL saved) *)
+let asm_smc_to_ram suffix lines =
+  let tr = String.trim in
+  let code ln = tr (match String.index_opt ln ';' with Some i -> String.sub ln 0 i | None -> ln) in
+  let nospace t = String.concat "" (String.split_on_char ' ' t) in
+  let lines = Array.of_list lines in
+  let n = Array.length lines in
+  (* the labels written at +1 *)
+  let labs = ref [] in
+  Array.iter (fun ln ->
+      let c = nospace (code ln) in
+      if String.starts_with ~prefix:"ld(." c && String.ends_with ~suffix:"+1),a" c then begin
+        let lab = String.sub c 3 (String.length c - 3 - 5) in
+        if not (List.mem lab !labs) then labs := lab :: !labs
+      end) lines;
+  if !labs = [] then Array.to_list lines
+  else begin
+    let out = ref [] in
+    let rewrite = Hashtbl.create 4 in        (* the instruction's line: its new lines *)
+    List.iter (fun lab ->
+        let var = Printf.sprintf "za%s_%s_n" suffix (String.sub lab 1 (String.length lab - 1)) in
+        (* its line, then the next instruction *)
+        let li = ref (-1) in
+        Array.iteri (fun k ln -> if code ln = lab ^ ":" then li := k) lines;
+        if !li < 0 then fail "asm: %s written at +1, no such label alone on its line" lab;
+        let k = ref (!li + 1) in
+        while !k < n && code lines.(!k) = "" do incr k done;
+        if !k >= n then fail "asm: %s: no instruction after it" lab;
+        let ins = code lines.(!k) in
+        let mn, ops = match String.index_opt ins ' ' with
+          | Some i -> String.sub ins 0 i, tr (String.sub ins i (String.length ins - i))
+          | None -> ins, "" in
+        let imm v = match int_of_string_opt (tr v) with Some x -> x land 0xFF | None -> fail "asm: %s: its operand %s is not a number" lab v in
+        let new_lines, init =
+          match mn, List.map tr (String.split_on_char ',' ops) with
+          | "ld", [ "a"; v ] -> [ Printf.sprintf "ld a,(%s)" var ], imm v
+          | "ld", [ r; v ] when List.mem r [ "b"; "c"; "d"; "e"; "h"; "l" ] ->
+            [ "push af"; Printf.sprintf "ld a,(%s)" var; "ld " ^ r ^ ",a"; "pop af" ], imm v
+          | ("and" | "or" | "xor" | "cp" | "sub"), [ v ] ->
+            [ "push hl"; Printf.sprintf "ld hl,%s" var; mn ^ " (hl)"; "pop hl" ], imm v
+          | ("add" | "adc" | "sbc"), [ "a"; v ] ->
+            [ "push hl"; Printf.sprintf "ld hl,%s" var; mn ^ " a,(hl)"; "pop hl" ], imm v
+          | _ -> fail "asm: %s written at +1: %s not rewritten for the ROM (ld r,n or an operation on A with n)" lab ins in
+        asm_ram := (var, [ init ]) :: !asm_ram;
+        Hashtbl.replace rewrite !k new_lines;
+        out := (lab, var) :: !out) !labs;
+    Array.to_list (Array.mapi (fun k ln ->
+        match Hashtbl.find_opt rewrite k with
+        | Some ls -> String.concat "\n" ls
+        | None ->
+          let c = nospace (code ln) in
+          match List.find_opt (fun (lab, _) -> c = "ld(" ^ lab ^ "+1),a") !out with
+          | Some (_, var) -> Printf.sprintf "ld (%s),a" var
+          | None -> ln) lines)
+    |> List.concat_map (String.split_on_char '\n')
+  end
+
+(* a block's lines (labels suffixed): its data labels the code writes,
+   moved to RAM (asm_ram) and named there; the others as they were *)
+let asm_data_to_ram suffix lines =
+  let tr = String.trim in
+  let code ln = tr (match String.index_opt ln ';' with Some i -> String.sub ln 0 i | None -> ln) in
+  let lines = Array.of_list lines in
+  let n = Array.length lines in
+  (* the runs: a local label alone on its line, then db / dw / ds of numbers *)
+  let num w = int_of_string_opt (tr w) in
+  let data_bytes ln =
+    let c = code ln in
+    let words k = List.map tr (String.split_on_char ',' (String.sub c k (String.length c - k))) in
+    if String.starts_with ~prefix:"db " c then
+      let ws = words 3 in
+      if List.for_all (fun w -> num w <> None) ws then Some (List.map (fun w -> Option.get (num w) land 0xFF) ws) else None
+    else if String.starts_with ~prefix:"dw " c then
+      let ws = words 3 in
+      if List.for_all (fun w -> num w <> None) ws then
+        Some (List.concat_map (fun w -> let v = Option.get (num w) in [ v land 0xFF; (v lsr 8) land 0xFF ]) ws) else None
+    else if String.starts_with ~prefix:"ds " c then
+      (match words 3 with
+       | [ a ] -> Option.map (fun k -> List.init k (fun _ -> 0)) (num a)
+       | [ a; v ] -> (match num a, num v with Some k, Some v -> Some (List.init k (fun _ -> v land 0xFF)) | _ -> None)
+       | _ -> None)
+    else None in
+  let runs = ref [] in
+  let i = ref 0 in
+  while !i < n do
+    let c = code lines.(!i) in
+    let l = String.length c in
+    if l > 2 && c.[0] = '.' && c.[l - 1] = ':' && not (String.contains c ' ') then begin
+      let lab = String.sub c 0 (l - 1) in
+      let j = ref (!i + 1) and bytes = ref [] and ok = ref true in
+      while !ok && !j < n && (match data_bytes lines.(!j) with Some b -> bytes := !bytes @ b; true | None -> false) do incr j done;
+      if !j > !i + 1 then runs := (lab, !i, !j, !bytes) :: !runs;
+      i := max (!i + 1) !j
+    end else incr i
+  done;
+  let all = String.concat "\n" (Array.to_list lines) in
+  let has sub = let ls = String.length sub and la = String.length all in
+    let rec go k = k + ls <= la && (String.sub all k ls = sub || go (k + 1)) in go 0 in
+  let ptr_writes = List.exists has [ "ld (hl),"; "ld (de),"; "ld (bc),"; "ld (ix"; "ld (iy"; "inc (hl)"; "dec (hl)"; "ldir"; "lddr"; "ldi"; "ldd"; "rld"; "rrd"; "set "; "res " ] in
+  let written lab =
+    has ("ld (" ^ lab ^ ")") || has ("ld (" ^ lab ^ "+") || has ("ld (" ^ lab ^ " +")
+    || (ptr_writes && List.exists (fun r -> has (Printf.sprintf "ld %s,%s" r lab)) [ "hl"; "de"; "bc"; "ix"; "iy" ]) in
+  let moved = List.filter (fun (lab, _, _, _) -> written lab) !runs in
+  if moved = [] then Array.to_list lines
+  else begin
+    let rename = List.map (fun (lab, _, _, bytes) ->
+        let g = Printf.sprintf "za%s_%s" suffix (String.sub lab 1 (String.length lab - 1)) in
+        asm_ram := (g, bytes) :: !asm_ram; lab, g) moved in
+    let drop k = List.exists (fun (_, a, b, _) -> k >= a && k < b) moved in
+    let is_id c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' in
+    let subst ln =
+      List.fold_left (fun ln (lab, g) ->
+          let b = Buffer.create (String.length ln) and m = String.length ln and ll = String.length lab in
+          let k = ref 0 in
+          while !k < m do
+            if !k + ll <= m && String.sub ln !k ll = lab && (!k + ll = m || not (is_id ln.[!k + ll])) && (!k = 0 || not (is_id ln.[!k - 1]))
+            then (Buffer.add_string b g; k := !k + ll)
+            else (Buffer.add_char b ln.[!k]; incr k)
+          done;
+          Buffer.contents b) ln rename in
+    List.filteri (fun k _ -> not (drop k)) (Array.to_list lines) |> List.map subst
+  end
+
 let asm_text (p : proc) text =
   incr asm_blocks;
   let suffix = Printf.sprintf "_a%d" !asm_blocks in
@@ -856,6 +994,7 @@ let asm_text (p : proc) text =
   (* a line whose first word ends with ':' is a label (column 0); the
      others are instructions (indented) *)
   String.split_on_char '\n' (Buffer.contents b)
+  |> (fun ls -> if zx () then ls else asm_data_to_ram suffix (asm_smc_to_ram suffix ls))
   |> List.map (fun ln ->
       let t = String.trim ln in
       let first = match String.index_opt t ' ' with Some i -> String.sub t 0 i | None -> t in
@@ -864,6 +1003,29 @@ let asm_text (p : proc) text =
       else if String.length first > 1 && first.[String.length first - 1] = ':' then t
       else "    " ^ t)
   |> String.concat "\n"
+
+(* game … cells (msxcell.asm): a game's assembly calling the text's
+   routines (rt_txt_at, rt_txt_putc, …: Knossos's) calls the cells' *)
+let cells_names text =
+  if not !cells then text
+  else begin
+    let b = Buffer.create (String.length text) and n = String.length text in
+    let is_id c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_' in
+    let i = ref 0 in
+    while !i < n do
+      if is_id text.[!i] && (!i = 0 || not (is_id text.[!i - 1])) then begin
+        let j = ref !i in
+        while !j < n && is_id text.[!j] do incr j done;
+        let w = String.sub text !i (!j - !i) in
+        let w' = if String.starts_with ~prefix:"rt_txt_" w then t5r w else w in
+        if w' <> w then use w';
+        (* (msxcell.asm's routines a game's assembly calls: linked) *)
+        if (String.starts_with ~prefix:"zc_" w' && not (String.ends_with ~suffix:"_buf" w')) || w' = "zx_ula_attr" || w' = "zt_border" || w' = "zt_map" then use w';
+        Buffer.add_string b w'; i := !j
+      end else (Buffer.add_char b text.[!i]; incr i)
+    done;
+    Buffer.contents b
+  end
 
 (* an instruction that writes register [r] (b c d e); a call may *)
 let writes_reg r line =
@@ -1014,7 +1176,7 @@ and stmt = function
      | Some h, None -> gen16 h
      | None, Some a -> gen8 a
      | None, None -> ());
-    Buffer.add_string buf (asm_text p text); Buffer.add_char buf '\n'
+    Buffer.add_string buf (cells_names (asm_text p text)); Buffer.add_char buf '\n'
   | SCmd c -> command c
   | SResume k -> label (Printf.sprintf ".r%d" k)
   | SDispatch (pc, n) ->
@@ -1097,6 +1259,11 @@ and command = function
       emit "ld a,(RG14SA)"; emit "out (VDP_CTRL),a"; emit "ld a,0x8E"; emit "out (VDP_CTRL),a";
       ei ()
     end
+  | Screen m when !cells ->
+    (* the cells (msxcell.asm): screen 2 a bitmap, white on black, a black
+       border, cleared; keep: as it is, only the maps cleared *)
+    use "zc_screen";
+    emit "ld a,%d" (if m = "keep" then 1 else 0); di (); emit "call zc_screen"; ei ()
   | Screen m ->
     use "rt_screen";
     (* the MSX2: screen 4, screen 2 with sprite mode 2 (SPEC B1) *)
@@ -1133,24 +1300,30 @@ and command = function
     emit "push hl"; at x y; di (); emit "call rt_t5_at"; emit "pop hl";
     emit "ld c,%d" digits; emit "call rt_t5_num"; ei ()
   | Number (x, y, v, digits) ->
-    use "rt_txt_at"; use "rt_txt_num";
+    let at_r = t5r "rt_txt_at" and num = t5r "rt_txt_num" and putc = t5r "rt_txt_putc" in
+    use at_r; use num;
     gen v;
     if not (wide v.t) then (if signed v.t then (emit "ld l,a"; emit "rla"; emit "sbc a,a"; emit "ld h,a") else (emit "ld l,a"; emit "ld h,0"));
     emit "push hl";
     at x y;
     di ();
-    emit "call rt_txt_at";
+    emit "call %s" at_r;
     emit "pop hl";
     if signed v.t then begin
-      use "rt_txt_putc";
+      use putc;
       let pos = fresh () in
-      emit "bit 7,h"; jp_ "z" pos; emit "push hl"; emit "ld a,45"; emit "call rt_txt_putc"; emit "pop hl";
+      emit "bit 7,h"; jp_ "z" pos; emit "push hl"; emit "ld a,45"; emit "call %s" putc; emit "pop hl";
       neg16 (); label pos
     end;
     emit "ld c,%d" digits;
-    emit "call rt_txt_num";
+    emit "call %s" num;
     ei ()
-  | Border c when zx () -> use "zt_border"; gen8 c; emit "call zt_border"
+  | Border c when zx () || !cells -> use "zt_border"; gen8 c; emit "call zt_border"
+  | Color (ink, paper, border) when !cells ->
+    (* the cells (msxcell.asm): the Spectrum's attribute, as zt_color *)
+    use "zc_color";
+    gen8 paper; emit "push af"; gen8 ink; emit "pop bc"; emit "call zc_color";
+    (match border with Some b -> use "zt_border"; gen8 b; emit "call zt_border" | None -> ())
   | Color (ink, paper, border) when zx () ->
     use "zt_color";
     gen8 paper; emit "push af"; gen8 ink; emit "pop bc"; emit "call zt_color";
@@ -1551,10 +1724,11 @@ let prune labels text =
   end
 
 let build (g : game) =
-  Buffer.clear buf; Hashtbl.reset used; counter := 0; loops := []; asm_blocks := 0;
+  Buffer.clear buf; Hashtbl.reset used; counter := 0; loops := []; asm_blocks := 0; asm_ram := [];
   (* sprites: the size set by screen; the global patterns copied there,
      a group's by sprites.load *)
   s5 := g.uses_s5 && !target = "msx2";
+  cells := g.cells;
   masked := g.masked;
   has_sprites := g.sprite_bytes <> [] || g.sprite_groups <> []; global_sprites := g.sprite_bytes <> []; has_input := g.uses_input; custom_input := g.uses_input && g.controls;
   if g.uses_dl then (use "rt_dl_reset"; use "rt_dl_vars");
@@ -1690,6 +1864,10 @@ let build (g : game) =
         Buffer.add_string b text
       end) reachable;
   let code_banks = banked_labels <> [] || g.sbank > 0 || g.sbank_b > 0 in
+  (* (an isometric world's tables in page 1, with the strings: a MegaROM
+     with its pictures in banks and code banks, mynos-4zav.77) *)
+  let iso_low = code_banks && not (zx ()) && g.megarom > 0 && g.sbank = 0 && g.extra_rom <> ""
+                && (List.mem_assoc "ZI_BANKED" g.equates || List.mem_assoc "ZI_BLKB" g.equates) in
   if code_banks && zx () && (Hashtbl.mem used "zx_ula_shadow" || Hashtbl.mem used "zx_ula_bank") then
     fail "ula.shadow and ula.bank with code banks: both write port 0x7FFD (not yet together)";
   if !audio_bank > 0 && zx () && (Hashtbl.mem used "zx_ula_shadow" || Hashtbl.mem used "zx_ula_bank") then
@@ -1733,6 +1911,9 @@ let build (g : game) =
     else library (String.uppercase_ascii !target)
         ((if List.mem_assoc "ZSX_SMOOTH" g.equates then [ "SMOOTH" ] else [])
          @ iso_flags g
+         (* game … cells: msxcell.asm's (the isometric rooms' colours
+            through its table) *)
+         @ (if g.cells then [ "ZCELLS" ] else [])
          @ (if List.exists (fun l -> String.starts_with ~prefix:"ZF_CLIP equ" l) (String.split_on_char '\n' g.fig_rom) then [ "ZFCLIP" ] else [])
          @ (if !Check.figs <> [] && !Check.fig_tiles then [ "FIGTEXT" ] else [])
          @ (if g.scc then [ "SCC" ] else [])
@@ -1746,6 +1927,10 @@ let build (g : game) =
          @ (if List.mem ("ZH_ROAD", 1) g.equates || List.mem ("ZHB_ROAD", 1) g.equates then [ "ROAD" ] else [])
          @ (if List.mem ("ZS_ROAD", 1) g.equates then [ "CROAD" ] else [])
          @ (if g.tbtext then [ "TBX" ] @ (if g.sc8 then [] else [ "SC678" ]) else [])
+         (* the effects' and songs' volumes, an effect repeated, tone and
+            noise mixed: the AY's players are the PSG's (mynos-4zav.77) *)
+         @ List.filter_map (fun (e, f) -> if List.mem_assoc e g.equates then Some f else None)
+             [ "ZT_SNDATT", "SNDATT"; "ZT_SFXREP", "SFXREP"; "ZT_SFXMIX", "SFXMIX" ]
          @ tone_flags g) in
   (* a second Scroller hardware: a renamed copy of the scroller's routines
      (zh_ names become zhb_), and the line interrupt trying both splits *)
@@ -1783,6 +1968,7 @@ let build (g : game) =
       | Some (VList l), Arr (et, _) -> add_init s.label (size s.sty) (List.concat_map (raw_bytes et) l)
       | Some v, t -> add_init s.label (size t) (raw_bytes t v)
       | None, t -> add_zero s.label (size t)) g.globals;
+  List.iter (fun (l, bytes) -> add_init l (List.length bytes) bytes) (List.rev !asm_ram);
   if hook then add_zero "sys_frame" 2;
   if !Lib.tick > 1 || g.masked then add_zero "zt_tick0" 2;
   if !custom_input then (add_zero "zt_in_cur" (Controls.bytes ()); add_zero "zt_in_prev" (Controls.bytes ()));
@@ -1841,7 +2027,8 @@ let build (g : game) =
   if zx () then begin
     if ram_end > 0x7700 then fail "the RAM is full: %d bytes from 0x5C00, 0x7700 at most (the glyph pages')" (ram_end - 0x5C00)
   end else
-  if ram_end > stack - 256 then fail "the RAM is full: %d bytes from 0x%04X, the stack needs 0x%04X" (ram_end - ram_base) ram_base (stack - 256);
+  if !cells && ram_end > 0xE900 then fail "the RAM is full: %d bytes from 0x%04X, 0xE900 at most (the cells' glyph pages, msxcell.asm)" (ram_end - ram_base) ram_base
+  else if ram_end > stack - 256 then fail "the RAM is full: %d bytes from 0x%04X, the stack needs 0x%04X" (ram_end - ram_base) ram_base (stack - 256);
   let init_bytes = List.rev !init_bytes in
   (* the assembly *)
   let out = Buffer.create 65536 in
@@ -1900,6 +2087,7 @@ let build (g : game) =
   if g.stage_roms <> [] then pr "    ld a,%d\n    ld (rv_sbank),a\n" g.sbank;
   if g.uses_dl then pr "    call rt_dl_reset\n";
   if List.exists (fun r -> r.rname = "zx_glinit") routines then pr "    call zx_glinit\n";
+  if List.exists (fun r -> r.rname = "zc_glinit") routines then pr "    call zc_glinit\n";
   (* the line interrupt (msxdsl's @proc(line=N), SPEC §8): on H.KEYI;
      R#19 = N - 2 (FH rises a line after R#19, the BIOS and the hook take
      ~1.4 lines: the routine starts early in line N), IE1 *)
@@ -1981,8 +2169,11 @@ let build (g : game) =
                                       @ (if g.sprite_group_banks <> [] then [ "zt_spr_load_b"; "zt_spr_load"; "rt_vcopy" ] else [])
                                       (* the large sprites' (figmsx.asm) *)
                                       @ (if g.fig_banks <> [] then [ "zf_flush" ] else [])
+                                      (* game … cells: a picture drawn from its bank (msxcell.asm) *)
+                                      @ (if g.cells then [ "zc_pic" ] else [])
                                       (* an isometric world's pictures in banks: what maps them (isomsx.asm, iso.asm) *)
                                       @ (if List.mem_assoc "ZI_BANKED" g.equates then [ "zi_robjs" ] @ (if List.mem_assoc "ZI_COMP" g.equates then [ "zi_comp" ] else []) else [])
+                                      @ (if List.mem_assoc "ZI_BLKB" g.equates then [ "zi_blk" ] else [])
                                       @ audio_rts
     else direct @ audio_rts in
   (* (and what they call: page 2 is the bank they read while they run) *)
@@ -2196,6 +2387,10 @@ let build (g : game) =
     pr "; ---- strings (page 1)\npage1_data:\n";
     List.iter (fun (l, s) -> pr "%s:\n    db %s\n" l (string_db s)) strings_home;
     print_tables ();
+    (* an isometric world's tables on a MegaROM with its pictures in
+       banks: in page 1 too, zi_robjs, zi_comp and zi_blk reading them with
+       a bank in page 2 (mynos-4zav.77) *)
+    if iso_low then pr "; ---- the world (page 1: read with a bank in page 2)\n%s" g.extra_rom;
     if zx () then pr "page1_data_end:\n    ASSERT page1_data_end <= 0xC000, \"the tables do not fit under 0xC000 (the banked code reads them there)\"\n"
     else pr "page1_data_end:\n    ASSERT page1_data_end <= 0x8000, \"the tables do not fit in page 1 (the banked code reads them there)\"\n"
   end;
@@ -2370,7 +2565,9 @@ let build (g : game) =
     end
   end;
   if not code_banks then print_tables ();
-  if g.extra_rom <> "" && g.sbank = 0 then pr "; ---- the world\n%s" g.extra_rom;
+  if g.extra_rom <> "" && g.sbank = 0 && not iso_low then pr "; ---- the world\n%s" g.extra_rom;
+  if (List.mem_assoc "ZI_BANKED" g.equates || List.mem_assoc "ZI_BLKB" g.equates) && not (zx ()) && g.megarom > 0 then
+    pr "    ASSERT zi_rooms_addr < 0x8000, \"an isometric world's tables in page 1 (its pictures' banks are mapped in page 2): code banks for the rest\"\n";
   if g.extra_rom_b <> "" && g.sbank_b = 0 then pr "; ---- the second scroller\n%s" g.extra_rom_b;
   if g.fig_rom <> "" then pr "; ---- the large sprites' frames (zxfig.asm)\n%s" g.fig_rom;
   pr "; ---- runtime\n";

@@ -420,6 +420,10 @@ zi_rect:
 ;@if ZIFACE
 ;@deps zi_fsel zi_fpaint zi_fvars
 ;@endif
+;@if ZIBLK
+;@deps zi_mapb
+;@ram zi_kbank 1
+;@endif
 ; a block, C (1 on), at the column zi_x of the rectangle, A its u (its
 ; first line + 28 - rl0): its lines with something (zi_btrim: db the
 ; first, how many; dw where they are) drawn in zi_buf. A painted one
@@ -508,7 +512,21 @@ zi_blk:
     ret z                   ; (nothing in it)
     ld a,(zi_x)
     ld h,4
+;@if ZIBLK
+    ; (the blocks' bank in page 2 as it is drawn, then the one there
+    ; before: this runs in page 1, gen.ml)
+    push af
+    ld a,(rv_bank)
+    ld (zi_kbank),a
+    ld a,ZI_BLKB
+    call zi_mapb
+    pop af
+    call zi_go
+    ld a,(zi_kbank)
+    jp zi_mapb
+;@else
     jp zi_go
+;@endif
 
 ;@@ zi_go
 ;@deps zi_ovars zi_mul

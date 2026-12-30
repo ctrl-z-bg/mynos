@@ -4942,3 +4942,36 @@ user may have left a link. Tried with two users, each writing a file on their C:
   as quick, to be paced as the duel when the game is.
 - **Not yet:** Knossos itself on the MSX: its own assembly (about 80 places that
   read the Spectrum's screen or the engine's memory), `data N` constants, its RAM.
+
+## 2026-12-30 — Knossos's own assembly on the MSX: the Escape Trial on the MSX1 (mynos-4zav.77)
+
+- **Question** (the owner's): Knossos's own assembly for the MSX, the Escape Trial
+  first (the labyrinth, without the duel).
+- **Diagnosis:** few blocks touch the Spectrum's hardware (16 procedures; the
+  isometric engine's memory is the same on both machines), but they lean on its
+  screen model: text and tiles drawn into a bitmap of cells, Spectrum attributes
+  read and written by the game (zx_cell's pointers into the screen, light's rows of
+  attributes). And the code keeps its scratch inside itself (".x: db 0", ten
+  procedures, the labyrinth's generator among them) and writes its own operands
+  (light, labyrinth): on a cartridge, ROM.
+- **Made:** `game … cells` (runtime/msxcell.asm): the Spectrum's cells on screen 2,
+  its attributes kept as the Spectrum's (zx_amap the screen's there, every writer
+  keeping it), turned into the TMS9918's nearest as written; text, tiles, cls,
+  color, border, pictures (uncompressed in a bank, zc_pic); zx_ula_attr, zt_border,
+  zt_map under their Spectrum names. gen.ml moves an asm block's written data to RAM
+  and rewrites a written operand to read RAM, on the MSX only. knossos/msx.zt: seven
+  procedures' MSX versions (draw_scrolls, bones_m, light, glint, draw_plan, pmap,
+  bubbles), game.zt's prefixed `when zx:`. The palace's block pictures in a bank, its
+  tables in page 1 (a picture's bank mapped while they are read: the crash as
+  Theseus was first drawn). The sound effects' repeat, mixing and volumes on the
+  MSX (the AY's players are the PSG's); `data N` tables in the home.
+- **Checked:** the Escape Trial on the MSX1: the menu, Daedalus at work, the escape
+  in the dark room lit about Theseus, the thread, the time, the messages, the palace
+  shaking; its scenarios on both machines (rubble the Spectrum's: its labyrinths
+  the ticks'). Knossos, the Escape and Duel Trials for the 128K: the same bytes.
+  Zeta's suite: 619 ok.
+- **Not yet:** the escape's pace on the MSX (the walk about twice the 128K's), FLASH
+  (the sword's glint), knossos.zt's two (menu_key, shade_copy), the duel inside the
+  game, its RAM together.
+- **Lesson:** to port a game written to one machine's memory, give the other the
+  same memory where the game reads it (the attributes in RAM), and draw from there.
