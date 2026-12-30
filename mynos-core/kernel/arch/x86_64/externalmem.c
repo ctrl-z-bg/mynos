@@ -85,13 +85,13 @@ int32_t __OS_mapPagesTo(pid_t pid, uint32_t lpage, uint32_t npages, uint32_t mod
     if (!__mem_sendablePage(lpage + i, (mode & MYNOS_IPC_SHARED) != 0))
       return MYNOS_ERR_INVALID;
     /* (a committed page never touched: its entry made first) */
-    e = __mem_userPage((vaddr_t)(lpage + i) << 12);
+    e = __mem_userPage(LP_ADDR(lpage + i));
     if (e == NULL || *e == 0 || IS_PAGER_ENTRY(*e)) return MYNOS_ERR_INVALID;
   }
   newLPage = rg_alloc(&(proc(pid)->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE, 0);
   if (newLPage < USERMINPAGE) return MYNOS_ERR_FULL;
   for (i = 0; i < npages; i++)
-    mapPageTo(pid, (vaddr_t)(lpage + i) << 12, (vaddr_t)(newLPage + i) << 12, mode);
+    mapPageTo(pid, LP_ADDR(lpage + i), LP_ADDR(newLPage + i), mode);
   return newLPage;
 }
 
