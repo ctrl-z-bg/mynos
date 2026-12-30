@@ -102,6 +102,7 @@ services/sd/sdhcid
 system/sdhcid
 services/usb/usbd
 services/gpud/gpud
+gui/strip_debug
 services/uaudio/uaudiod
 services/uvc/uvcd
 services/umsd/umsd

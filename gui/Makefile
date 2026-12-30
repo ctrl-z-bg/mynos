@@ -9,7 +9,7 @@ PROGRAMS = gui.byte welcome.byte clock.byte services.byte terminal.byte recordin
 	tour.byte log_window.byte \
 	system.byte \
 	agent_window.byte ask.byte text.byte wifi_window.byte approvals.byte agents.byte \
-	screensaver.byte copied.byte settings.byte turnoff.byte
+	screensaver.byte copied.byte settings.byte turnoff.byte talo.byte
 
 all: $(PROGRAMS)
 
@@ -54,8 +54,25 @@ agents.byte: agents_window.ml $(MYNOS)
 ask.byte: agent_window.byte
 	cp agent_window.byte $@
 
+# Talo, the open hood (mynos-mnd8), with Studio's protocol (ide/1)
+talo.byte: bytefile.ml ../packages/studio/ide_proto.ml talo.ml $(MYNOS)
+	cp ../packages/studio/ide_proto.ml ide_proto.ml
+	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo -o $@ bytefile.ml ide_proto.ml talo.ml
+	rm -f ide_proto.ml
+
+# the programs whose source is in /share/src (talo.txt): built with -g, whose
+# code is Talo's own build's, then without the debug information
+strip_debug: bytefile.ml strip_debug.ml
+	ocamlc -o $@ bytefile.ml strip_debug.ml
+
+HOODS = clock.byte welcome.byte
+$(HOODS): %.byte: %.ml strip_debug $(MYNOS)
+	$(OCAMLC) -g mynos.cma caps.cmo display_buffers.cmo -o $*.debug $<
+	./strip_debug $*.debug $@
+	rm -f $*.debug
+
 %.byte: %.ml $(MYNOS)
 	$(OCAMLC) mynos.cma caps.cmo display_buffers.cmo -o $@ $<
 
 clean:
-	rm -f *.cm[io] *.byte
+	rm -f strip_debug *.debug *.cm[io] *.byte

@@ -105,7 +105,7 @@ SBIN = ../init/init.byte init.rc devices.rc ../services/dev/devd.byte mountd con
 BIN = ocamlrun kilo ../services/users/login ../services/users/su ../services/users/sudo ../services/users/user.byte ../init/shutdown.byte ../init/reboot ../init/probation.byte \
 	../gui/gui.byte ../gui/welcome.byte ../gui/clock.byte ../gui/services.byte ../gui/terminal.byte \
 	../gui/agent_window.byte ../gui/ask.byte ../gui/approvals.byte ../gui/agents.byte ../gui/text.byte ../gui/wifi_window.byte ../gui/recordings.byte ../gui/system.byte ../gui/files.byte \
-	../gui/tour.byte ../gui/screensaver.byte ../gui/copied.byte ../gui/settings.byte ../gui/turnoff.byte \
+	../gui/tour.byte ../gui/screensaver.byte ../gui/copied.byte ../gui/settings.byte ../gui/turnoff.byte ../gui/talo.byte \
 	../trace/trace.byte ../fetch/fetch.byte ../llm/llm.byte ../agent/agent.byte \
 	../log/log.byte ../gui/log_window.byte ../play/play.byte ../record/record.byte ../encode/encode.byte ../usb/usb.byte ../mounts/mount.byte ../mounts/umount ../mounts/bind ../mounts/ns ../mounts/df ../screenshot/screenshot.byte ../displayinfo/displayinfo.byte ../hwsupport/hwsupport.byte ../hwsupport/hardware.byte \
 	../services/approvals/approve.byte ../services/smb/smbfs.byte ../services/agentd/agentbench.byte ../services/board/board.byte \
@@ -122,6 +122,7 @@ LIB = ../shell/shell.cmi ../mynos-lib/ocaml/mynos.cmi \
 	../third_party/num/nums.cma $(NUM_CMI) \
 	../graphics/graphics.cma ../graphics/graphics.cmi \
 	../mynos-runtime/primitives \
+	../mynos-lib/ocaml/caps.cmo ../mynos-lib/ocaml/display_buffers.cmo \
 	../mynos-lib/ocaml/mynos.cma ../mynos-lib/ocaml/block.cmi ../mynos-lib/ocaml/fs.cmi \
 	../mynos-lib/ocaml/console.cmi ../mynos-lib/ocaml/registry.cmi ../mynos-lib/ocaml/mount.cmi ../mynos-lib/ocaml/save.cmi ../mynos-lib/ocaml/identity.cmi ../mynos-lib/ocaml/users.cmi \
 	../mynos-lib/ocaml/wire.cmi ../mynos-lib/ocaml/ipc.cmi ../mynos-lib/ocaml/net.cmi ../mynos-lib/ocaml/wifi.cmi ../mynos-lib/ocaml/usb.cmi \
@@ -156,7 +157,10 @@ NATIVE_LIB = $(if $(MYNOS_OCAMLOPT),\
 	../graphics/graphics.cmx ../graphics/graphics.cmi ../graphics/graphics.cmxa ../graphics/graphics.a \
 	../mynos-runtime/libmynosrt.a ../mynos-lib/lib/libmynos.a)
 
-FILES = $(SBIN) $(BIN) $(LIB) $(LOADER) $(SHARE) $(FONTS) $(NATIVE_LIB)
+# the sources Talo opens (mynos-mnd8), in /share/src
+HOOD = ../gui/talo.txt ../gui/clock.ml ../gui/welcome.ml
+
+FILES = $(HOOD) $(SBIN) $(BIN) $(LIB) $(LOADER) $(SHARE) $(FONTS) $(NATIVE_LIB)
 
 # (/etc/fstab: a file in a folder, NAME=FILE: mynos-ewyy.1; each file in
 # its folder the same way: mynos-ewyy.9)
@@ -168,6 +172,7 @@ ramdisk.dsk: $(FILES) fstab profiles/task profiles/task-offline
 	  $(foreach f,$(LOADER),lib/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(NATIVE_LIB),lib/ocaml-native/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(SHARE),share/$(notdir $(f))=$(f)) \
+	  $(foreach f,$(HOOD),share/src/$(notdir $(f))=$(f)) \
 	  $(foreach f,$(FONTS),share/fonts/$(notdir $(f))=$(f)) \
 	  etc/fstab=fstab etc/profiles/task=profiles/task etc/profiles/task-offline=profiles/task-offline >/dev/null
 

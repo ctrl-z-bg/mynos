@@ -796,6 +796,38 @@ let wait_all ~timeout (main : Display.window) =
 let buffers_hook : (Display.window -> Gfx.t array option) ref = ref (fun _ -> None)
 
 
+(* Talo, the open hood (mynos-mnd8): a Ctrl-Alt-click (displayd's
+   HOOD_BUTTON) asks who draws that point. A frame is drawn with Gfx.probe
+   there; what covered it, the last first, goes with its addresses in a file
+   for /bin/talo.byte. The addresses of a call through three functions of the
+   standard library go too: known in any build with debug information, they
+   say where the code begins in this process *)
+let hood_button = 0x100
+let hood : (int * int) option ref = ref None
+let open_hood title =
+  match !hood with
+  | None -> ()
+  | Some (x, y) ->
+    hood := None;
+    Gfx.probe := None;
+    let found = !Gfx.probed in
+    Gfx.probed := [];
+    let known = ref [||] in
+    let once = Sys.opaque_identity [ () ] in
+    List.iter (fun () -> Array.iter (fun () ->
+        List.fold_left (fun () () -> known := Gfx.addresses 10) () once) (Array.of_list once)) once;
+    let file = Printf.sprintf "/tmp/talo-%d" (Mynos.getpid ()) in
+    try
+      Out_channel.with_open_bin file (fun oc ->
+          let words a = String.concat " " (Array.to_list (Array.map string_of_int a)) in
+          Printf.fprintf oc "program %s\npid %d\ntitle %s\npoint %d %d\nknown %s\n"
+            (if Sys.file_exists Sys.executable_name && Filename.check_suffix Sys.executable_name ".byte"
+             then Sys.executable_name else Sys.argv.(0))
+            (Mynos.getpid ()) title x y (words !known);
+          List.iteri (fun i (what, a) -> if i < 12 then Printf.fprintf oc "drawn %s %s\n" what (words a)) found);
+      ignore (Mynos.spawn "ocamlrun" [| "ocamlrun"; "/bin/talo.byte"; file |])
+    with Sys_error _ | Mynos.Error _ -> ()
+
 let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizable ?unsaved ?(back = false)
     ?(direct = false) ?(scale = true) w h state frame =
   (* (~settle: the tick as spaced after frames that showed nothing new,
@@ -901,7 +933,8 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
     pieces := [];
     ui.pointer <- Display.Arrow;
     let wheeled = ui.wheel <> 0 and tf0 = Mynos.uptime () in
-    match frame ui state with
+    if !hood <> None then (Gfx.probed := []; Gfx.probe := !hood);
+    match (match frame ui state with s -> open_hood title; s) with
     | exception Quit -> destroy ()
     | state when !closing && ask_close () -> destroy ()
     | state ->
@@ -948,6 +981,9 @@ let run ?(title = "") ?tick:(tick0 = 0.) ?(settle = 0.) ?(clear = true) ?resizab
             if not !closing then begin closing := true; incr modals end;
             loop state
           | _ -> destroy ())
+       | Display.Mouse { x; y; buttons } when buttons land hood_button <> 0 ->
+         hood := Some (of_window x, of_window y);
+         loop state
        | Display.Mouse { x; y; buttons } ->
          let x = of_window x and y = of_window y in
          if buttons land 1 <> 0 && ui.buttons land 1 = 0 then begin

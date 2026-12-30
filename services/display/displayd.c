@@ -5039,6 +5039,21 @@ static int scan_of(const unsigned char * k, int len)
   return c;
 }
 
+/* Talo, the open hood (mynos-mnd8): Ctrl and Alt held, from their scan codes;
+   a left press with both is told to the window under it as a button of its
+   own, HOOD_BUTTON, and as no other: a program that knows nothing of it does
+   nothing. hood_held: until that press is let go the pointer is nobody's */
+#define HOOD_BUTTON 0x100
+static int ctrl_held, alt_held, hood_held;
+static void hood_keys(int scan)
+{
+  int down = !(scan & 0x80);
+  switch (scan & ~0x80) {
+  case 0x1D: case 0xE01D: ctrl_held = down; break;
+  case 0x38: case 0xE038: alt_held = down; break;
+  }
+}
+
 static int deliver_key(const unsigned char * k, int len)
 {
   static int waking = 0;                 /* the scan code of the key that found the gate */
@@ -5052,6 +5067,7 @@ static int deliver_key(const unsigned char * k, int len)
      code comes first and its text after: both, and those it repeats if held,
      until another code (its release) */
   scan = scan_of(k, len);
+  if (scan) hood_keys(scan);
   if (lock_due && cur_desk < MAXDESKS) {
     unlock_first();
     waking = scan;
@@ -6035,6 +6051,19 @@ static void pointer_move(int x, int y, int buttons)
   if (lock_due && cur_desk < MAXDESKS) { if (moved) unlock_first(); return; }
   if (cur_desk == DESK_GATE) {
     if ((changed & 1) && (buttons & 1)) gate_click(x, y);
+    pointer_redraw();
+    return;
+  }
+  if (hood_held) {
+    if (!(buttons & 1)) hood_held = 0;
+    pointer_redraw();
+    return;
+  }
+  if ((changed & 1) && (buttons & 1) && ctrl_held && alt_held && cur_desk < MAXDESKS &&
+      (slot = pointer_over(x, y)) >= 0 && in_content(&win[slot], x, y)) {
+    hood_held = 1;
+    mouse_tell(slot, x, y, HOOD_BUTTON);
+    mouse_tell(slot, x, y, 0);
     pointer_redraw();
     return;
   }
@@ -8700,7 +8729,7 @@ static int memory_session(int argc, char ** argv)
   if (!mem_screen) return 0;
   vram = 64UL << 20;
   if (mem_seat > 0 && one_already()) exit(0);
-  if (size_refused(W, H)) { fprintf(stderr, "displayd: %dx%d: %s\n", W, H, size_refused(W, H)); return -1; }
+  if (size_refused(W, H)) { mynos_log("displayd: %dx%d: %s\n", W, H, size_refused(W, H)); return -1; }
   if (mem_port > 0) {
     snprintf(port, sizeof port, "%d", mem_port);
     the_vncd = mynos_spawnPriv("/bin/ocamlrun", vnc, environ, 0);

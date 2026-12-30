@@ -92,9 +92,37 @@ let create width height = { pixels = alloc width height; width; height; stride =
 let width_of g = let p = scale_of g in if p = 100 then g.width else g.width * 100 / p
 let height_of g = let p = scale_of g in if p = 100 then g.height else g.height * 100 / p
 
+(* Talo, the open hood (mynos-mnd8): who draws a point. While [probe] is a
+   point (Gui.run's, for one frame) each call that covers it leaves its name
+   and the addresses it was called from; the last one is what is seen there.
+   Addresses only: the program needs no debug information, a build of the
+   same source with it says their lines *)
+let probe : (int * int) option ref = ref None
+let probed : (string * int array) list ref = ref []
+let addresses n : int array =
+  if Sys.backend_type = Sys.Bytecode then Obj.magic (Printexc.get_callstack n) else [||]
+let seen what x y w h = match !probe with
+  | None -> ()
+  | Some (px, py) ->
+    if px >= x && py >= y && px < x + w && py < y + h then
+      match clip () with
+      | Some (cx, cy, cw, ch) when px < cx || py < cy || px >= cx + cw || py >= cy + ch -> ()
+      | _ -> probed := (what, addresses 60) :: !probed
+(* (a line: within 3 pixels of it) *)
+let seen_line x0 y0 x1 y1 = match !probe with
+  | None -> ()
+  | Some (px, py) ->
+    let f = float in
+    let dx = f (x1 - x0) and dy = f (y1 - y0) in
+    let l = dx *. dx +. dy *. dy in
+    let t = if l = 0. then 0. else Float.max 0. (Float.min 1. ((f (px - x0) *. dx +. f (py - y0) *. dy) /. l)) in
+    let ex = f x0 +. t *. dx -. f px and ey = f y0 +. t *. dy -. f py in
+    if ex *. ex +. ey *. ey <= 9. then seen "line" px py 1 1
+
 (* (each first asks whether any buffer is scaled: at 100% the rest is
    skipped, the primitive called as before) *)
 let fill g x y w h c =
+  if !probe <> None then seen "fill" x y w h;
   if not !scaled then fill_raw g x y w h c
   else
     let p = scale_of g in
@@ -103,6 +131,7 @@ let fill g x y w h c =
 
 (* a line, as thick as a pixel is (2 at 200%) *)
 let line g x0 y0 x1 y1 c =
+  if !probe <> None then seen_line x0 y0 x1 y1;
   let p = if !scaled then scale_of g else 100 in
   if p = 100 then line_raw g x0 y0 x1 y1 c
   else begin
@@ -123,6 +152,7 @@ let get g x y =
    nearest in src (an image of a program's, unscaled, into a scaled
    window) *)
 let blit src sx sy dst dx dy w h =
+  if !probe <> None then seen "picture" dx dy w h;
   if not !scaled then blit_raw src sx sy dst dx dy w h else
   let ps = scale_of src and pd = scale_of dst in
   if ps = 100 && pd = 100 then blit_raw src sx sy dst dx dy w h
@@ -180,6 +210,7 @@ let bitmap_text ?(bold = false) ?(max = max_int / 2) g x y s colour = text_raw g
 
 let text ?(bold = false) ?(max = max_int / 2) g x y s colour =
   let s = expand_tabs s in
+  if !probe <> None then seen "text" x y (8 * min max (String.length s)) 16;
   let p = if !scaled then scale_of g else 100 in
   if p = 100 then
     match !text_hook with
@@ -299,6 +330,7 @@ let label_width ?(bold = false) s =
   | None -> cells s * char_w
 
 let label ?(bold = false) ?(max_w = max_int / 2) g x y s colour =
+  if !probe <> None then seen "text" x y (min max_w (8 * String.length s)) 16;
   let p = if !scaled then scale_of g else 100 in
   if p <> 100 && !scaled_label_hook <> None then
     match !scaled_label_hook with

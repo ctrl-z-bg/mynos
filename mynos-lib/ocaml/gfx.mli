@@ -190,3 +190,14 @@ module Raw : sig
   val line : t -> int -> int -> int -> int -> int -> unit
   val draw_mask : ?opacity:int -> t -> int -> int -> mask -> int -> unit
 end
+
+(** {1 The open hood (Talo, mynos-mnd8)}
+
+    While [probe] is a point, each call of this module that covers it leaves
+    in [probed], the last first, its kind and the code addresses it was
+    called from ({!addresses}: the callers', at most n; [[||]] in a native
+    program). Gui.run's, at a Ctrl-Alt-click. *)
+
+val probe : (int * int) option ref
+val probed : (string * int array) list ref
+val addresses : int -> int array
