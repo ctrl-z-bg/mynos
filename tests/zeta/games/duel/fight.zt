@@ -467,6 +467,7 @@ actor Fighter bank 4:
             flash = 1
             return
         beast.open = 0
+        hint_off()                            # (the hint's words gone with his first blow that lands: the owner's, 2026-12-30)
         if blow == HIGH: beast.wound(12)      # (a quarter less each, his too, from 16, 14, 12 and 12, 16, 10: a longer fight, the owner's)
         elif blow == MID: beast.wound(10)
         else: beast.wound(9)
@@ -1561,8 +1562,10 @@ scene Fight music duel_m bank 4:
             if over == 150: fight_end(fighter.st != S_DOWN)
 
 # hint(): the game's (as theseus_falls): HE'S BLOCKING... WHERE'S THE
-# OPENING? just over their heads (rows 9, 10: the words at the fall's on
-# 6 and 8), till the fight's end
+# OPENING? where the fight's words are (rows 7, 8: the clash's on 6, the
+# fall's on 6 and 8), till his next blow lands: hint_off(), the game's,
+# clears them (the owner's, 2026-12-30: over their heads till the end,
+# it covered the fighters on the MSX)
 
 # the fight's end: the fighters gone, the large sprites told the screen is
 # another's now, the colours the game's

@@ -1417,7 +1417,7 @@ zi_mapb:
     ret
 
 ;@@ zi_place
-;@deps zi_ovars zi_mul zi_clip zi_mark
+;@deps zi_vars zi_ovars zi_mul zi_clip zi_mark zi_floor
 ;@if ZIONCE
 ;@deps zi_srow
 ;@endif
@@ -1509,6 +1509,32 @@ zi_place:
     and 15
     add a,l
     ld (ix+ZIO_KEY),a
+    ; standing on a block (zi_floor's: the cell under its feet, B, C), that
+    ; block's diagonal if deeper: drawn after the block it stands on
+    ; (Theseus on a larnax's west edge, his back corner over the floor:
+    ; the larnax drawn over his feet, the owner's 2026-12-30). Its feet:
+    ; the footprint's middle, half as wide (f a side, from f / 2 in), not
+    ; the whole (a column beside him in a jump taken for what he stood on,
+    ; he drawn in front of it)
+    ld c,(ix+ZIO_Z)
+    ld a,(iy+5)
+    ld d,a
+    ld e,a
+    srl a
+    ld h,a
+    add a,(ix+ZIO_Y)
+    ld b,a
+    ld a,h
+    add a,(ix+ZIO_X)
+    call zi_floor
+    or a
+    jr z,.nk
+    ld a,b
+    add a,c
+    cp (ix+ZIO_KEY)
+    jr c,.nk
+    ld (ix+ZIO_KEY),a
+.nk:
     ; the picture's left: OXB*8 + x - y - width / 2 (16 bits)
     ld l,(ix+ZIO_X)
     ld h,0
@@ -1748,6 +1774,7 @@ zi_place:
     ld (ix+ZIO_USED),1
 ;@endif
     ret
+
 
 ;@@ zi_clip
 ; HL (signed): A = it within 0-192
@@ -2204,7 +2231,8 @@ zi_free:
 ;@@ zi_floor
 ;@deps zi_vars zi_cvars zi_feet zi_solid zi_div12
 ; A = x, B = y, C = z, D = width, E = depth: A = the highest top of a
-; solid block under the footprint at or below z (12 (cz + 1)), else 0
+; solid block under the footprint at or below z (12 (cz + 1)), B, C its
+; cell (zi_solid's), else 0
 zi_floor:
     push bc
     ld c,d
@@ -2233,11 +2261,11 @@ zi_floor:
 .found:
     ld a,(zi_cz2)           ; its top: 12 (cz + 1)
     inc a
-    ld b,a
-    xor a
-.t:
-    add a,12
-    djnz .t
+    ld e,a
+    add a,a
+    add a,e
+    add a,a
+    add a,a
     ret
 .ground:
     xor a

@@ -5480,7 +5480,7 @@ let check (decls : Syntax.decl list) : game =
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; fixed_top := 0; Controls.reset (); uses_freeze := false; uses_s5 := false;
   scenes := []; shared_pics := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; Mml.reset_tones (); packed_songs := []; music_resume := false; song_buf := 0; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
-  Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
+  Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Mml.frame_hz := (if !build_target = "msx1" || !build_target = "msx2" then 60 else 50); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
   tilesets := []; game_font := None; uses_volume := false; uses_repeat := false; uses_mixed := false; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] and iso_decls = ref [] in

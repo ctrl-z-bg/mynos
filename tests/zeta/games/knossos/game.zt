@@ -227,7 +227,7 @@ const DYING = 140                           # steps he stands, fallen, his messa
 # the air, 42 units walked at 3 a frame (the owner's quicker Theseus,
 # 2026-12-16: it was 20 high and 2 a frame down, 40 units at 2), a pit or
 # the spikes 16; a larnax's top (12) still reached. The front walls keep him off their tops (bound)
-actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 height 30 x 50 y 50 jump hjump fall hfall swim diving speed swift slot 4 slide 3 bound wall bank 4:
+actor Hero iso walker picture legs turns steps 7 stride 3 foot 14 stand 8 height 30 x 50 y 50 jump hjump fall hfall swim diving speed swift slot 4 slide 3 bound wall bank 4:
     ko: u8
     update:
         if dying != 0: return               # (fallen: still, till he is back)
@@ -669,10 +669,9 @@ proc nearness() bank 4:
     # 2026-12-15, heard at the entrance, the middle and deep in)
     let full: u16 = u16(dist[ENTRANCE]) + 1 + ROAM
     let d: u8 = u8((u16(7) * (full - u16(spool))) // full)
-    music volume 15 - ((d * 3) >> 2) channel 0
     let v: u8 = 12 + d if d < 3 else 15
-    music volume v channel 1
-    music volume v channel 2
+    music volume v                          # (the three, then the lyre its own: a call less, bank 4 full)
+    music volume 15 - ((d * 3) >> 2) channel 0
     # his call soon only if none is coming (the first rooms): not at each
     # doorway, a guide to him (the owner's)
     if next_call - ticks > CALL + 4 * hz: next_call = ticks + 6 * hz // 5
@@ -3019,8 +3018,7 @@ proc quake() bank 4:
         left -= 1
         number 5, 1, left digits 3
         if left == 0:
-            border black
-            go Collapse
+            go Collapse                     # (the border black there)
             return
     # the palace shaking: one in 16 loops the border red, one in 16 black
     # again (Zeta's colours: red 8, black 1), one in 128 a rumble. In
@@ -3152,10 +3150,34 @@ proc gates_in(r: u8) bank 4:
     k = ((g >> 2) & 3) - 1
     if k != 255 and pulled & BIT[k] == 0: gt(16 if g & 0x80 != 0 else 36, 1)
 proc gt(e: u8, n: u8) bank 4:
-    while n > 0:
-        palace.set(GT[e], GT[e + 1], GT[e + 2], GT[e + 3])
-        e += 4
-        n -= 1
+    # (n entries of GT from e: palace.set(GT[e], GT[e + 1], GT[e + 2],
+    # GT[e + 3]) each. In assembly: bank 4 full, the walker's stand under
+    # Theseus's feet, 2026-12-30)
+    asm:
+        ld a,(a_gt_n)
+        or a
+        ret z
+        ld b,a
+        ld a,(a_gt_e)
+        ld l,a
+        ld h,0
+        ld de,{&GT}
+        add hl,de
+        .l:
+        push bc
+        ld a,(hl)               ; x
+        inc hl
+        ld b,(hl)               ; y
+        inc hl
+        ld c,(hl)               ; z
+        inc hl
+        ld d,(hl)               ; the block
+        inc hl
+        push hl
+        call zi_set
+        pop hl
+        pop bc
+        djnz .l
 
 # room r's lever (255 none, nor in the escape): a gate's (0 to NLOCKS -
 # 1: bits 4-5), or NLOCKS and NLOCKS + 1, the false ones (0x40, 0x80 alone)
@@ -4319,6 +4341,7 @@ screen Escaped picture "knossos/victory.png" data 1 music victory_m bank 0:
 # owner's picture (Ariadne weeping by the fallen palace), a quarter of the
 # screen, kept in bank 4 (bank 1 has the songs)
 screen Collapse picture "knossos/collapse.png" cells data 1 music death_m bank 4:
+    border black                            # (the escape's shaking stopped: its clock out, or his last life on its spikes, the owner's 2026-12-30)
     color light_yellow on black            # (yellow, not red: readable, the owner's, 2026-12-23)
     text center 14, "THE BEAST IS SLAIN,"
     text center 16, "BUT NO ONE WINS"

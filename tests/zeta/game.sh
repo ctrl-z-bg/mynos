@@ -113,6 +113,9 @@ scenario() {   # K: the scenario's lines into part$K.txt
   fi
   # (a write into the cartridge: a program in ROM writing its own code or
   # data, on a MegaROM perhaps a bank switched under it; run_rom's)
+  if grep -q "^music muted" "$o.out" && ! grep -q "^# expect music muted" "$g"; then
+    echo "FAIL games/$r: $(grep "^music muted" "$o.out")"; return 0
+  fi
   if grep -q "^rom write" "$o.out"; then
     echo "FAIL games/$r: $(grep "^rom write" "$o.out")"; return 0
   fi

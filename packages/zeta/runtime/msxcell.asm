@@ -684,6 +684,9 @@ zc_pic:
     ld e,a
     ld d,0                  ; D: the row
 .prow:
+    ei                      ; (the frame's interrupt let in between rows: the music on,
+    nop                     ; as on the Spectrum; each row sets its address again)
+    di
     push bc
     call .skip              ; (the dark columns' bytes)
     call .skip
@@ -718,6 +721,9 @@ zc_pic:
     ld bc,(zcp_rc)          ; its attributes
     ld d,0
 .arow:
+    ei                      ; (the frame's interrupt let in between rows: the music on,
+    nop                     ; as on the Spectrum; each row sets its address again)
+    di
     push bc
     call .skip
     push hl                 ; (its attributes in zx_amap too: zx_amap + 32 D + E)

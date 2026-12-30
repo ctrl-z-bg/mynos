@@ -1862,7 +1862,7 @@ block) and `W.floor(x, y, z, w, d)` (the highest block top under the
 footprint at or below z, else 0): walking, falling, jumping onto blocks,
 written in the game (`isoroom.zt`); and the same by the vocabulary,
 `actor Hero iso walker picture P [height h] [foot f] [x X y Y z Z]
-[speed n] [jump j] [slot k] [turns] [steps n] [stride s] [slide n]:` (a singleton: its place `wx`, `wy`, `wz`;
+[speed n] [jump j] [slot k] [turns] [steps n] [stride s] [slide n] [stand n]:` (a singleton: its place `wx`, `wy`, `wz`;
 `speed`: units a frame, a number or a variable's name, the game's to change;
 `turns`: P is the first of four pictures, the way it faces, +y, +x, -x,
 -y (down-left, down-right, up-left, up-right on the screen); `steps n`:
@@ -1874,7 +1874,12 @@ walking straight into a block that overlaps its side by n units or less
 unit a frame, until it walks on, as Filmation's hero is sidestepped into
 a doorway (Knight Lore; 2026-12-12): the overlap a sum on its place and
 the square that blocked it (`W.blocked`), the box tested only when it is
-n or less; `place`'s
+n or less; `stand n` (1 to f; 2026-12-30): what it stands on is looked
+for under its feet only, a square n units wide in the middle of its
+foot, the foot still its box against the walls: once its feet are off a
+block's edge it is stepped off, a unit a frame (the block `W.blocked`
+gives the way), till its foot clears the block, then falls (Knossos's
+Theseus stood on a larnax with his feet beside its lid); `place`'s
 picture may be an expression with pictures' names in it, `P + look * 2
 + step`;
 `act_()`, its default update: the stick, `free`, fire jumps, it falls,

@@ -63,6 +63,7 @@ let () =
      ASCII16 MegaROM's page 2 register (0x7000-0x77FF); a Konami's not
      looked at. "rom write: N writes, the first at PC … to … in frame …" *)
   let romw = ref [] and romw_n = ref 0 and cur_frame = ref 0 and rvb = ref (-1) in
+  let musatt = ref None and sndch = ref None and mute = Array.make 3 0 and muted = ref [] in
   let has s sub = let n = String.length s and k = String.length sub in
     let rec go i = i + k <= n && (String.sub s i k = sub || go (i + 1)) in go 0 in
   if not (has loaded "Konami") then
@@ -96,6 +97,9 @@ let () =
     | _ -> [] in
   (* (page 2's code: its bank at a stray write, rv_bank, with SYM) *)
   (match List.assoc_opt "rv_bank" syms with Some a -> rvb := a | None -> ());
+  (match List.assoc_opt "rv_snd_ch" syms, List.assoc_opt "rv_mus_on" syms with
+   | Some c, Some o -> sndch := Some (c, o) | _ -> ());
+  musatt := List.assoc_opt "rv_mus_att" syms;
   let pokes = match Sys.getenv_opt "POKES" with
     | Some p -> List.filter_map (fun w ->
         match String.split_on_char ':' w with
@@ -214,6 +218,28 @@ let () =
               print_newline ()
             | None -> ()); false))
      | _ -> ignore (Msx.run_fast m));
+    (* the music muted: a channel no effect has (rv_snd_ch's +0 clear), the
+       music on, sounding there (its volume +1 past rv_mus_att's, a tone
+       +2, +3), the PSG's silent, or that tone off in the mixer, 25 frames
+       on end (a game's sound left wrong: Knossos's lyre silent after a
+       close-up). With SYM *)
+    (match !sndch with
+     | Some (ch, on) when Msx.peek m Emu_proto.Cpu on <> 0 ->
+       let r = Msx.psg_registers m in
+       for c = 0 to 2 do
+         let b = ch + 14 * c in
+         let pk o = Msx.peek m Emu_proto.Cpu (b + o) in
+         let att = match !musatt with Some a -> Msx.peek m Emu_proto.Cpu (a + c) | None -> 0 in
+         let v = pk 1 and per = (pk 2 lsl 8) lor pk 3 in
+         let pv = r.(8 + c) land 15 and toff = r.(7) land (1 lsl c) <> 0 in
+         if pk 0 = 0 && v > att && per <> 0 && (pv = 0 || toff) then begin
+           mute.(c) <- mute.(c) + 1;
+           if mute.(c) = 25 && List.length !muted < 6 then
+             muted := Printf.sprintf "channel %c from frame %d (the music's volume %d, the PSG's %d%s)"
+                 (Char.chr (65 + c)) (f - offset - 24) v pv (if toff then ", its tone off" else "") :: !muted
+         end else mute.(c) <- 0
+       done
+     | _ -> ());
     (* PSG=1: the PSG's tone periods, mixer and volumes after each frame *)
     if Sys.getenv_opt "PSG" <> None then begin
       let r = Msx.psg_registers m in
@@ -402,6 +428,7 @@ let () =
     if Sys.getenv_opt "COSTS" <> None then
       Printf.printf "costs: %s\n" (String.concat " " (List.map string_of_int costs))
   end;
+  if !muted <> [] then Printf.printf "music muted: %s\n" (String.concat "; " (List.rev !muted));
   if !romw_n > 0 then
     Printf.printf "rom write: %d writes, at %s\n" !romw_n
       (String.concat ", " (List.rev_map (fun (pc, bk, a, f) ->

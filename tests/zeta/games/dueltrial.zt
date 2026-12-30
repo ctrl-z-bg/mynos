@@ -150,9 +150,11 @@
 # expect log: m parry
 # scenario: hint
 # The same, his third strike at the wrong height in a stagger (two before
-# it, poked): HE'S BLOCKING... WHERE'S THE OPENING? just over their heads,
-# till the fight's end (the owner's, 2026-12-22: a Minotaur of another kind
-# than the player thought seemed to block everything)
+# it, poked): HE'S BLOCKING... WHERE'S THE OPENING? where the fight's
+# words are, rows 7 and 8, till his next blow lands (the owner's,
+# 2026-12-22: a Minotaur of another kind than the player thought seemed to
+# block everything; 2026-12-30: over their heads till the end, it covered
+# the fighters on the MSX)
 # frames: 514
 # poke: 44:g_ai:0
 # poke: 234:f_Beast_st:11
@@ -229,10 +231,14 @@ var t_axes: u8 = 0
 var t_sword: bool = false
 var t_athena: bool = false
 
-# the duel's hint (fight.zt's hint): just over their heads, till the end
+# the duel's hint (fight.zt's hint): where the fight's words are, till his
+# next blow lands
 proc hint():
-    text 8, 9, "HE'S BLOCKING..."
-    text 6, 10, "WHERE'S THE OPENING?"
+    text 8, 7, "HE'S BLOCKING..."
+    text 6, 8, "WHERE'S THE OPENING?"
+proc hint_off():
+    text 6, 7, "                    "
+    text 6, 8, "                    "
 
 proc theseus_falls():
     text 9, 6, "THESEUS FALLS"

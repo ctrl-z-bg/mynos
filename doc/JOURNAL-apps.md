@@ -5035,3 +5035,51 @@ user may have left a link. Tried with two users, each writing a file on their C:
   escape's start on the MSX: a few frames later it fell before it); the other
   games' builds without the cells untouched.
 
+
+## 2026-12-30 — Knossos playtest: the lament's pulses, the silent channel, the larnax, standing on feet (mynos-4zav.77)
+
+- **Questions** (the owner's playtest, the MSX ROM and then the 128K's): the bones'
+  lament, its first note repeated four times on the MSX, three on the Spectrum; a
+  channel silent after a close-up until the next room; Theseus's feet hidden behind
+  a larnax he stood on (the Spectrum's too); standing on a larnax with his feet
+  beside it ("the foot base is smaller than the whole character"); the border red
+  on the title after the last life lost on spikes in the escape.
+- **Made:**
+  - mml.ml: a tone's steps (its 50 Hz frames) resampled for a 60 Hz machine, its
+    loop repeated till a whole number of frames (the flute's 18 frames: five, 108
+    at 60 Hz): the pulses as long as on the Spectrum.
+  - music.asm (not the Spectrum's: its bytes kept): music resume writes the
+    channels' periods and volumes at once (rt_mus_out); the room's music volume
+    could come before the player took the resume, a held note left silent.
+  - msxcell.asm: zc_pic lets the frame's interrupt in between rows (the music
+    stopped 5 frames while a close-up's picture was drawn).
+  - iso.asm: zi_place raises a figure's depth to the diagonal of the block under
+    its feet (zi_floor's cell, the footprint's middle, half as wide): drawn after
+    the block it stands on; a block beside him in a jump no longer counts.
+  - lib.ml: the iso walker's `stand n`: what it stands on looked for under its
+    feet, a square n wide in the middle of its foot (walls still the whole foot);
+    off a block's edge it is sidestepped as at a doorway (slide_x_, slide_y_), the
+    place it would land tested first (it once sank a unit into a lid, stuck).
+    Knossos: `stand 8` (the least its `slide 3` can step off).
+  - Knossos: gt() and chamber_in() in assembly, nearness()'s volumes in a call
+    fewer (bank 4 of the 128K full: 19 bytes left in the release); the Collapse
+    screen sets the border black (its clock's path did, his last life's did not).
+  - The duel's hint (the owner's): where the fight's words are, rows 7 and 8,
+    till Theseus's next blow lands (hint_off(), the game's: Knossos's through
+    txt_lines, its tables moved to data bank 1 with its spaces' (data 3 is the
+    128K's isometric pictures' room: a table more there moved one into the
+    audio bank); the Duel Trial's text).
+  - Tests: run_rom's "music muted" (a channel the music sounds on, the PSG
+    silent 25 frames: found the plan's close-up), its "rom write" (earlier today).
+- **Checked:** every game on every machine built from the last commit and the work:
+  the changed ones' scenarios run (Knossos 180, the Escape Trial 9, the Duel
+  Trial 61, isoroom 20, isowalk 6, isopix 2, isopalace 2, tones 3); the lament's flute traced frame by frame (three pulses);
+  the larnax: Theseus walked along its west edge (the pictures equal to his drawn
+  over everything), 224 runs jumping onto it and off it from every side, none
+  inside it, none stuck but into the room's pit (as the release); the escape's
+  clock run out: the border black from Collapse on.
+- **Checked too:** the hint in the Duel Trial and Knossos, on the 128K and the MSX
+  (pictures before, with it, after the blow: gone, the wall clean); isopix's sums
+  7, 11, 15, 23 again (objects over blocks drawn after them, the compositor the same).
+- **Not yet:** the compiler's push/pop argument pairs (mynos-luds: room in every
+  bank); two scrolls in the HUD after one picked up (mynos-hai4).

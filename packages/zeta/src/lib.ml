@@ -416,7 +416,7 @@ let chance_text n = if is_pow2 n then Printf.sprintf "rand() & %d == 0" (n - 1) 
 let iso_actor decls dline (a : actor) =
   let w = match List.find_map (fun d -> match d.d with World w when w.wkind = "iso" -> Some w.wname | _ -> None) decls with
     | Some w -> w | None -> err dline "%s: an iso actor needs a world W = iso" a.aname in
-  let ours = [ "iso"; "walker"; "picture"; "height"; "foot"; "x"; "y"; "z"; "speed"; "jump"; "fall"; "swim"; "slot"; "turns"; "steps"; "stride"; "slide"; "bound" ] in
+  let ours = [ "iso"; "walker"; "picture"; "height"; "foot"; "stand"; "x"; "y"; "z"; "speed"; "jump"; "fall"; "swim"; "slot"; "turns"; "steps"; "stride"; "slide"; "bound" ] in
   let num k d = match List.assoc_opt k a.aopts with Some (Some e) -> int_of dline e | Some None -> err dline "%s: %s N" a.aname k | None -> d in
   (match List.assoc_opt "iso" a.aopts with
    | Some (Some { e = Name "walker"; _ }) -> ()
@@ -447,9 +447,40 @@ let iso_actor decls dline (a : actor) =
     | None -> None
     | Some (Some { e = Name v; _ }) -> Some v
     | _ -> err dline "%s: swim V (a bool variable)" a.aname in
+  let bound = match List.assoc_opt "bound" a.aopts with
+    | None -> None
+    | Some (Some { e = Name p; _ }) -> Some p
+    | _ -> err dline "%s: bound P (a proc P(x, y) -> bool)" a.aname in
+  (* (the world's blocks first: blocked() reads what free() found) *)
+  let free_at x y = Printf.sprintf "%s.free(%s, %s, wz, %d, %d, %d)%s" w x y f f h
+      (match bound with Some p -> Printf.sprintf " and not %s(%s, %s)" p x y | None -> "") in
+  (* stand N: what it stands on looked for under its feet, a square N
+     units wide in the middle of its foot (the foot, f, its box against
+     the walls): off a block's edge once they are, though its foot still
+     overlaps the block (Knossos's Theseus, his feet beside a larnax's
+     lid, the owner's 2026-12-30); stepped off it a unit a frame, as at
+     a doorway, till its foot clears it, then falling: never dropped into
+     a block (the place it would land tested, the fall's whole step: it
+     sank into a larnax's lid a unit, stuck there) *)
+  let stand = num "stand" f in
+  if stand < 1 || stand > f then err dline "%s: stand 1 to its foot (%d)" a.aname f;
+  let so = (f - stand) / 2 in
+  let under = if stand = f then Printf.sprintf "%s.floor(wx, wy, wz, %d, %d)" w f f
+    else Printf.sprintf "%s.floor(wx + %d, wy + %d, wz, %d, %d)" w so so stand stand in
   (* falling: a unit a frame onto the floor under it; more, not past it
      (its floor looked for once) *)
-  let falls = if fall = 1 then Printf.sprintf {|
+  let falls = if stand < f then Printf.sprintf {|
+        else:
+            let fl: u8 = %s
+            if wz > fl:
+                let t: u8 = fl
+                if wz > fl + %s: t = wz - %s
+                if %s.free(wx, wy, t, %d, %d, %d): wz = t
+                else:
+                    slide_x_(wy)
+                    slide_y_(wx)
+                moved = true|} under fall_s fall_s w f f h
+    else if fall = 1 then Printf.sprintf {|
         elif wz > %s.floor(wx, wy, wz, %d, %d):
             wz -= 1
             moved = true|} w f f
@@ -481,13 +512,10 @@ let iso_actor decls dline (a : actor) =
      for once a frame, not at a corner it walks diagonally into *)
   let slide = num "slide" 0 in
   if slide < 0 || slide > 15 then err dline "%s: slide 0 to 15" a.aname;
-  let bound = match List.assoc_opt "bound" a.aopts with
-    | None -> None
-    | Some (Some { e = Name p; _ }) -> Some p
-    | _ -> err dline "%s: bound P (a proc P(x, y) -> bool)" a.aname in
-  (* (the world's blocks first: blocked() reads what free() found) *)
-  let free_at x y = Printf.sprintf "%s.free(%s, %s, wz, %d, %d, %d)%s" w x y f f h
-      (match bound with Some p -> Printf.sprintf " and not %s(%s, %s)" p x y | None -> "") in
+  (* (stepped off by the doorways' sidestep: the foot past the feet no more
+     than slide units each side) *)
+  if stand < f && (slide = 0 || f - stand > 2 * slide) then
+    err dline "%s: stand n with slide s, n at least the foot less 2 s (%d)" a.aname (f - 2 * slide);
   (* a step along an axis (x or y, +1 or -1): the box free there, or, with
      slide, the sidestep looked for (once a frame) when it walks straight *)
   let go ax sg =
@@ -569,7 +597,7 @@ let iso_actor decls dline (a : actor) =
     proc act_():
         moved = not shown%s
         repeat %s:%s%s%s%s
-        if pressed fire and up == 0 and %s%s.floor(wx, wy, wz, %d, %d)%s: up = %s
+        if pressed fire and up == 0 and %s%s%s: up = %s
         if up > 0:
             up -= 1
             if %s.free(wx, wy, wz + 2, %d, %d, %d): wz += 2; moved = true
@@ -581,7 +609,7 @@ let iso_actor decls dline (a : actor) =
         act_()%s
 |} a.aname (num "x" 16) (num "y" 16) (num "z" 0)
       (if slide = 0 then "" else "\n        let slid: bool = false") speed (go "x" 1) (go "x" (-1)) (go "y" 1) (go "y" (-1))
-      (match swim with Some v -> "(" ^ v ^ " or wz == " | None -> "wz == ") w f f (if swim <> None then ")" else "") jump w f f h falls facing w slot picture
+      (match swim with Some v -> "(" ^ v ^ " or wz == " | None -> "wz == ") under (if swim <> None then ")" else "") jump w f f h falls facing w slot picture
       (if slide = 0 then "" else sidestep "x" ^ sidestep "y") in
   match parse_text text with
   | [ { d = Actor g; _ } ] ->

@@ -4,14 +4,17 @@
 # of the video memory (patterns, names, colours) as iso.asm's compositor,
 # the Spectrum's, leaves it on the MSX (the engine up to d18b909d): "vram N"
 # on the debug port makes run_rom print them. The last is a rectangle
-# narrower than what it shows of a block cut on its left.
+# narrower than what it shows of a block cut on its left. 7, 11, 15 and 23
+# again on 2026-12-30: an object over a block, at or above its top, drawn
+# after it (zi_place's depth from the block under its feet, both machines'
+# compositors' input), the compositor unchanged.
 # frames: 700
 # expect vram: 255 3f9c99b5b7d24d97de6e4fd9b923557d
-# expect vram: 7 5b8be1bbd6b6e35f337701c04e185eb6
-# expect vram: 11 050d0580ae2a3215b2212e6007abb462
-# expect vram: 15 791243963fa1a74310e88198a09b8e56
+# expect vram: 7 15cb3e15ec96b0a92a095ffe3ba46b04
+# expect vram: 11 616137e95d79590643c3129d56539c33
+# expect vram: 15 4b87a5cdb0aaac56ba1c8454039b1e61
 # expect vram: 20 ace708f27a9752e46833c6fd50eb50c8
-# expect vram: 23 1888f8de8890697b5efb9e0adde8d237
+# expect vram: 23 2d1173980df8439ddc51f733f2808d7b
 game "Isopix" for msx1, msx2
 
 world castle = iso "isopix/rooms.txt" blocks "isopix/blocks.txt" objects "isopix/objects.txt" cols 7 rows 7 layers 5 ink 6 paper 0:
