@@ -67,6 +67,10 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
 - **Opening audio:** File, Open audio picks one file or several (Ctrl
   and a click: one more or one less; Shift: a run; Ctrl+A: all), a track
   each, placed at the playhead.
+- **Mono tracks stay mono:** a mono track's effects run on one channel
+  until one makes it stereo (a reverb, a chorus, a ping-pong delay...):
+  less work, the same sound. Its chain window marks each effect's output
+  mono or stereo, and "to mono" where a one-input plugin sums stereo.
 - **Rendering** in a box of its own (File, Render..., or R; Export
   regions): the selection (or the whole song) or chosen regions; WAV
   (24 bits, 16 dithered, 32-bit float), MP3 (VBR or 128 to 320 kbps),

@@ -142,6 +142,10 @@ let take_inputs () =
 (* more an effect shows (Fx.extra): held ones the most since the window took
    them, the others the last *)
 let extras : (int, Fx.extra) Hashtbl.t = Hashtbl.create 8
+(* as played: each insert's output stereo (true) or mono, each track's
+   clips (its number, negated less one: -1 - tid) — for the chains' marks *)
+let stereo_out : (int, bool) Hashtbl.t = Hashtbl.create 16
+let stereo_seen () = Mutex.protect levels_lock (fun () -> Hashtbl.copy stereo_out)
 let take_extras () =
   Mutex.protect levels_lock (fun () -> let l = Hashtbl.fold (fun k v acc -> (k, v) :: acc) extras [] in Hashtbl.reset extras; l)
 
@@ -168,7 +172,12 @@ and slot = { syn : Sf2.synth; sfont : string; mutable sbank : int; mutable sprog
 and delay = { mutable d : int; mutable buf : float array; mutable pos : int }
 (* a track's (or bus's) block: after its inserts, then made to wait; after
    its fader and pan; what it sends, a buffer a bus *)
-and bufs = { mutable tb : float array; mutable ob : float array; sends : (int, float array) Hashtbl.t }
+and bufs = { mutable tb : float array; mutable ob : float array; sends : (int, float array) Hashtbl.t;
+             (* a mono track's (mynos-dchy.73): its block as one channel; from
+                which insert on it is stereo (for good in this mixing: max_int
+                none; 0 its clips); the inserts run on one channel since
+                their right half was last the left's *)
+             mutable mb : float array; mutable stereo_from : int; mono_ran : (int, unit) Hashtbl.t }
 
 let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live; delays = Hashtbl.create 8; lead = 0; synths = Hashtbl.create 4;
                                    bufs = Hashtbl.create 16; lock = Mutex.create () }
@@ -177,8 +186,9 @@ let state ?(live = false) rate = { rate; fx = Hashtbl.create 16; live; delays = 
 let bufs_of st tid n =
   let b = match Hashtbl.find_opt st.bufs tid with
     | Some b -> b
-    | None -> let b = { tb = [||]; ob = [||]; sends = Hashtbl.create 2 } in Hashtbl.replace st.bufs tid b; b in
-  if Array.length b.tb < 2 * n then (b.tb <- Array.make (2 * n) 0.; b.ob <- Array.make (2 * n) 0.; Hashtbl.reset b.sends);
+    | None -> let b = { tb = [||]; ob = [||]; sends = Hashtbl.create 2; mb = [||]; stereo_from = max_int; mono_ran = Hashtbl.create 4 } in
+      Hashtbl.replace st.bufs tid b; b in
+  if Array.length b.tb < 2 * n then (b.tb <- Array.make (2 * n) 0.; b.ob <- Array.make (2 * n) 0.; b.mb <- Array.make n 0.; Hashtbl.reset b.sends);
   b
 let send_buf b bus n =
   match Hashtbl.find_opt b.sends bus with
@@ -299,8 +309,9 @@ let tap_post = Array.make tap_n 0.
 let tap_w = ref 0                          (* frames written, ever *)
 let tap_lock = Mutex.create ()
 
-let tap_into buf w a n =
-  for f = 0 to n - 1 do buf.((w + f) land (tap_n - 1)) <- 0.5 *. (a.(2 * f) +. a.(2 * f + 1)) done
+let tap_into ?(ch = 2) buf w a n =
+  if ch = 1 then for f = 0 to n - 1 do buf.((w + f) land (tap_n - 1)) <- a.(f) done
+  else for f = 0 to n - 1 do buf.((w + f) land (tap_n - 1)) <- 0.5 *. (a.(2 * f) +. a.(2 * f + 1)) done
 
 (* the last [k] frames of the tap's input and output, oldest first; and
    how many frames it has had *)
@@ -331,33 +342,78 @@ let fx_state st e =
 let chain_latency st (l : insert list) =
   List.fold_left (fun acc e -> if e.bypass then acc else acc + Fx.latency st.rate e.kind e.values (fx_state st e)) 0 l
 
+(* one insert on [a]: stereo (2n floats), or one channel ([ch] 1: n);
+   what the panels show taken *)
+let run_insert ?(ch = 2) st e s (a : float array) n =
+  let tapped = st.live && e.eid = Atomic.get tap_eid in
+  if tapped then Mutex.protect tap_lock (fun () -> tap_into ~ch tap_pre !tap_w a n);
+  let curved = st.live && Fx.has_curve e.kind in
+  let pin = if curved then (let m = ref 0. in for i = 0 to ch * n - 1 do m := Float.max !m (Float.abs a.(i)) done; !m) else 0. in
+  if ch = 1 then Fx.process_mono st.rate e.kind e.values s a n else Fx.process st.rate e.kind e.values s a n;
+  (if st.live then match Fx.extra s with
+      | Some (Fx.Held x) -> Mutex.protect levels_lock (fun () ->
+          let prev = match Hashtbl.find_opt extras e.eid with Some (Fx.Held p) -> p | _ -> x in
+          Hashtbl.replace extras e.eid (Fx.Held (Array.mapi (fun i v -> Float.max v (if i < Array.length prev then prev.(i) else v)) x)))
+      | Some now -> Mutex.protect levels_lock (fun () -> Hashtbl.replace extras e.eid now)
+      | None -> ());
+  if curved then begin
+    let lv = match Fx.detector s with Some d -> d | None -> pin in
+    Mutex.protect levels_lock (fun () ->
+        Hashtbl.replace inputs e.eid (Float.max lv (Option.value (Hashtbl.find_opt inputs e.eid) ~default:0.)))
+  end;
+  if tapped then Mutex.protect tap_lock (fun () -> tap_into ~ch tap_post !tap_w a n; tap_w := !tap_w + n);
+  if st.live then
+    match Fx.reduction s with
+    | Some r -> Mutex.protect levels_lock (fun () ->
+        Hashtbl.replace reductions e.eid (Float.max r (Option.value (Hashtbl.find_opt reductions e.eid) ~default:0.)))
+    | None -> ()
+
 let chain st (l : insert list) (a : float array) n =
-  List.iter (fun e ->
+  List.iter (fun e -> if not e.bypass then run_insert st e (fx_state st e) a n) l
+
+(* left and right the same (within rounding: a packed FFT's two halves) *)
+let same_lr (a : float array) n =
+  let rec go f = f >= n || (let l = a.(2 * f) and r = a.(2 * f + 1) in
+                            Float.abs (l -. r) <= 1e-9 +. 1e-7 *. Float.abs l && go (f + 1)) in
+  go 0
+let to_mono (a : float array) (m : float array) n = for f = 0 to n - 1 do m.(f) <- a.(2 * f) done
+let to_stereo (m : float array) (a : float array) n = for f = 0 to n - 1 do let x = m.(f) in a.(2 * f) <- x; a.(2 * f + 1) <- x done
+
+(* a track's chain (mynos-dchy.73): its clips mono ([mono_src]), it runs
+   on one channel as far as it stays mono: each insert treating both
+   channels alike on the left alone, Width passed, the others given it
+   doubled and the track mono after them while their left and right come
+   out the same. Where it turns stereo it stays so, in this mixing (a
+   tail kept); an insert run on one channel has its right half made its
+   left's first. [tb] stereo after, as ever *)
+let mono_chains = ref true          (* (false: every chain in stereo, as before: tests, benches) *)
+let chain_track st b tid (l : insert list) (tb : float array) n ~mono_src =
+  if not (mono_src && !mono_chains) then b.stereo_from <- 0;
+  let mono = ref (b.stereo_from > 0) in
+  let mb = b.mb in
+  if !mono then to_mono tb mb n;
+  let seen = ref [ (-1 - tid, not !mono) ] in
+  List.iteri (fun i e ->
       if not e.bypass then begin
         let s = fx_state st e in
-        let tapped = st.live && e.eid = Atomic.get tap_eid in
-        if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_pre !tap_w a n);
-        let curved = st.live && Fx.has_curve e.kind in
-        let pin = if curved then (let m = ref 0. in for i = 0 to 2 * n - 1 do m := Float.max !m (Float.abs a.(i)) done; !m) else 0. in
-        Fx.process st.rate e.kind e.values s a n;
-        (if st.live then match Fx.extra s with
-            | Some (Fx.Held x) -> Mutex.protect levels_lock (fun () ->
-                let prev = match Hashtbl.find_opt extras e.eid with Some (Fx.Held p) -> p | _ -> x in
-                Hashtbl.replace extras e.eid (Fx.Held (Array.mapi (fun i v -> Float.max v (if i < Array.length prev then prev.(i) else v)) x)))
-            | Some now -> Mutex.protect levels_lock (fun () -> Hashtbl.replace extras e.eid now)
-            | None -> ());
-        if curved then begin
-          let lv = match Fx.detector s with Some d -> d | None -> pin in
-          Mutex.protect levels_lock (fun () ->
-              Hashtbl.replace inputs e.eid (Float.max lv (Option.value (Hashtbl.find_opt inputs e.eid) ~default:0.)))
+        if !mono && i < b.stereo_from then begin
+          (match Fx.mono_way e.kind e.values with
+           | Fx.Same -> ()
+           | Fx.Mono -> run_insert ~ch:1 st e s mb n; Hashtbl.replace b.mono_ran e.eid ()
+           | Fx.Stereo ->
+             to_stereo mb tb n;
+             run_insert st e s tb n;
+             if same_lr tb n then to_mono tb mb n
+             else (mono := false; b.stereo_from <- i + 1))
+        end else begin
+          if !mono then (to_stereo mb tb n; mono := false);
+          if Hashtbl.mem b.mono_ran e.eid then (Fx.mirror s; Hashtbl.remove b.mono_ran e.eid);
+          run_insert st e s tb n
         end;
-        if tapped then Mutex.protect tap_lock (fun () -> tap_into tap_post !tap_w a n; tap_w := !tap_w + n);
-        if st.live then
-          match Fx.reduction s with
-          | Some r -> Mutex.protect levels_lock (fun () ->
-              Hashtbl.replace reductions e.eid (Float.max r (Option.value (Hashtbl.find_opt reductions e.eid) ~default:0.)))
-          | None -> ()
-      end) l
+        seen := (e.eid, not !mono) :: !seen
+      end) l;
+  if !mono then to_stereo mb tb n;
+  if st.live then Mutex.protect levels_lock (fun () -> List.iter (fun (k, v) -> Hashtbl.replace stereo_out k v) !seen)
 
 (* [n] frames of the timeline from [t] into [out] (2n floats, L R),
    overwritten; [master]: the master's gain. Each track summed apart,
@@ -445,6 +501,7 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
     let tb = b.tb in
     Array.fill tb 0 (2 * n) 0.;
     let any = List.exists (fun c -> c.at < t + n && clip_end c > t) tr.clips in
+    let mono_src = ref true in
     let xs = if List.length tr.clips > 1 then crossfades st.rate tr.clips else [] in
     let ed = edges st.rate tr.clips in
     List.iter (fun c ->
@@ -452,6 +509,8 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
         let a = max t (c.at - e.pre) and b = min (t + n) (clip_end c + e.post) in
         if a < b then begin
           let s, ch = read (!clip_source c) (c.src_start + (a - c.at)) (b - a) in
+          (* (a stereo clip played as such: the track stereo) *)
+          if ch > 1 && c.chan = 0 then mono_src := false;
           let trs = transitions xs c.cid in
           for f = 0 to b - a - 1 do
             let k = a - c.at + f in
@@ -469,7 +528,7 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
     (* (its effects, also where it has no clip now: a reverb's tail) *)
     let midi = render_midi st p tr tb t n in
     if tr.invert then for i = 0 to 2 * n - 1 do tb.(i) <- -. tb.(i) done;
-    if (tr.fx <> [] || any || midi) && not tr.fx_off then chain st tr.fx tb n;
+    if (tr.fx <> [] || any || midi) && not tr.fx_off then chain_track st b tr.tid tr.fx tb n ~mono_src:(!mono_src && not midi);
     finish tr in
   Pool.run (Array.of_list (List.map track tracks));
   List.iter (fun tr -> add_sends tr (fun _ -> true); add_out tr) tracks;

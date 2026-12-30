@@ -994,6 +994,42 @@ let fx_button ui st x y w h where (l : insert list) off =
   let live = not off && List.exists (fun e -> not e.bypass) l in
   if button ~on:live ~on_colour:c_solo ui x y w h "FX" then !open_chain_r where None
 
+(* ---- mono or stereo along a track's chain (mynos-dchy.73), as the mix
+   runs it: its clips stereo (a stereo clip played whole, a MIDI track's
+   instrument) or mono; each insert's output: an effect that makes a mono
+   signal stereo (a reverb, a chorus, a convolution, a ping-pong delay, a
+   stereo cabinet, a plugin with one input and two outputs), one that sums stereo to mono
+   (a plugin with one input; the cabinet, all wet). A stereo plugin: as it
+   was heard last, else stereo ---- *)
+let plugin_io key = match List.find_opt (fun (e : Clap.entry) -> e.key = key) (Clap.plugins ()) with
+  | Some e -> Some (e.ins, e.outs) | None -> None
+
+let clips_stereo st (t : track) =
+  t.instr <> None
+  || List.exists (fun c -> c.chan = 0 && (match Mutex.protect st.lock (fun () -> Hashtbl.find_opt st.sources c.source) with
+      | Some s -> s.schannels > 1 | None -> false)) t.clips
+
+(* the clips' and each insert's: (stereo, it sums a stereo input to mono) *)
+let chain_channels st (t : track) =
+  let heard = Mix.stereo_seen () in
+  let src = clips_stereo st t in
+  let stereo = ref src in
+  let tags = List.map (fun (e : insert) ->
+      let sums = ref false in
+      if not e.bypass then begin
+        if !stereo then
+          (match e.kind with
+           | Fx.Plugin k -> (match plugin_io k with Some (1, o) -> sums := true; stereo := o > 1 | _ -> ())
+           | Fx.Cabinet "" when e.values.(3) >= 0.999 -> sums := true; stereo := false
+           | _ -> ())
+        else
+          stereo := (match Fx.widens e.kind e.values ~plugin_io with
+              | Some w -> w
+              | None -> Option.value (Hashtbl.find_opt heard e.eid) ~default:true)
+      end;
+      (e.eid, (!stereo, !sums))) t.fx in
+  (src, tags)
+
 let draw_inserts ?(in_window = false) ?(first = 0) ui st x y w rows where (l : insert list) =
   let g = ui.Gui.g in
   (* (rows: a strip's 16 pixels; a chain window's 26, to take and drag) *)
@@ -1003,6 +1039,11 @@ let draw_inserts ?(in_window = false) ?(first = 0) ui st x y w rows where (l : i
   (* (a window's list scrolls from [first]: all of it reached; a strip's
      shows the first ones and how many more) *)
   let shown = if in_window then min rows (n - first) else if n <= rows then n else rows - 1 in
+  (* (a track's chain window: each row's output, mono or stereo) *)
+  let chans = match where with
+    | Some tid when in_window -> (match find_track (project st) tid with
+        | Some t when not t.bus -> Some (snd (chain_channels st t)) | _ -> None)
+    | _ -> None in
   List.iteri (fun i e ->
       if i >= first && i < first + shown then begin
         let yy = y + rh * (i - first) in
@@ -1015,11 +1056,25 @@ let draw_inserts ?(in_window = false) ?(first = 0) ui st x y w rows where (l : i
         (* (its dot clicked: bypassed or back) *)
         let dot = ui.clicked && Gui.hovered ui x yy 12 (rh - 1) && (let px, py = ui.press in px >= x && px < x + 12 && py >= yy && py < yy + rh - 1) in
         if dot then edit st (fun p -> toggle_bypass p e.eid);
+        let tag_w = match chans with
+          | Some cl ->
+            (match List.assoc_opt e.eid cl with
+             | Some (stereo, sums) ->
+               let label, c, says =
+                 if sums then ("to mono", 0xE8A040, Fx.name e.kind ^ ": it sums the stereo it gets to mono (one input)")
+                 else if stereo then ("stereo", 0x7FC4E8, Fx.name e.kind ^ ": stereo after it (what follows runs on two channels)")
+                 else ("mono", c_dim, Fx.name e.kind ^ ": mono after it (it runs on one channel)") in
+               let lw = Gfx.label_width label in
+               text ~c g (x + w - 4 - lw) (yy - 1 + mid) label;
+               if Gui.hovered ui (x + w - 6 - lw) yy (lw + 4) (rh - 1) then st.status <- says;
+               lw + 8
+             | None -> 0)
+          | None -> 0 in
         (* what it takes away, a bar at the row's right (12 dB the most) *)
         (match Hashtbl.find_opt st.gr e.eid with
          | Some d when d > 0.1 && not e.bypass ->
            let bw = max 1 (int_of_float (Float.min 1. (d /. 12.) *. 30.)) in
-           Gfx.fill g (x + w - 2 - bw) (yy + 4 + mid) bw 7 c_auto
+           Gfx.fill g (x + w - 2 - tag_w - bw) (yy + 4 + mid) bw 7 c_auto
          | _ -> ());
         (* a press on it: a click chooses it; dragged up or down, it moves in the chain *)
         let px, py = ui.press in
@@ -5432,6 +5487,15 @@ let draw_chain_window st where w (ui : Gui.ui) =
   | None -> ()
   | Some (name, chain, off) ->
     text ~bold:true g 12 10 (name ^ ": effects, in order");
+    (* (a track's: what its clips give, mono or stereo) *)
+    (match where with
+     | Some tid -> (match find_track (project st) tid with
+         | Some t when not t.bus ->
+           let src = clips_stereo st t in
+           text ~c:(if src then 0x7FC4E8 else c_dim) g (18 + Gfx.label_width ~bold:true (name ^ ": effects, in order")) 10
+             (if src then "(its clips stereo)" else "(its clips mono: one channel until an effect makes it stereo)")
+         | _ -> ())
+     | None -> ());
     if button ui (ww - 150) 6 140 24 "Add effect..." then open_fx_menu ui st where;
     if button ~on:off ~on_colour:c_mute ui (ww - 262) 6 104 24 "Chain off" then edit st (fun p -> toggle_chain p where);
     (* (its list chooses in this window: the panel's choice is its own) *)

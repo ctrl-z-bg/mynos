@@ -367,6 +367,74 @@ let () =
   Printf.printf "%s parallel mix (%d domains): the very samples of one, blocks of 2048 and of 64 (peak %.2f)\n"
     (if ok then "ok  " else "FAIL") Pool.size loud
 
+(* mono tracks kept mono (mynos-dchy.73): the same samples as every chain
+   in stereo, while mono tracks run on one channel as far as they stay
+   mono: every effect, before and after one that makes it stereo; a
+   stereo clip coming later turns its track stereo, the inserts that ran
+   on one channel given their right half (no click) *)
+let () =
+  let open Edit in
+  let p = ref (empty 48000) in
+  let track kinds clips =
+    let q, t = add_track !p in
+    let q = List.fold_left (fun q (src, at, len) -> fst (add_clip q t ~source:src ~src_start:0 ~len ~at)) q clips in
+    p := q;
+    let eids = List.map (fun k -> let q, e = add_effect !p (Some t) k in p := q; e) kinds in
+    (* (an EQ that does something: band 2 a peak, +6 dB at 2 kHz) *)
+    List.iter2 (fun k e -> if k = Fx.Eq then
+                   p := set_param (set_param (set_param (set_param !p e 4 2.) e 5 2000.) e 6 6.) e 7 1.) kinds eids;
+    t in
+  let whole = [ (1, 0, 96000) ] in
+  let a = track [ Fx.Eq; Fx.Compressor; Fx.Delay; Fx.Gate; Fx.DeEsser; Fx.Multiband ] whole in
+  let b = track [ Fx.Dehum; Fx.Maximizer; Fx.Exciter; Fx.Imager; Fx.Width; Fx.Limiter ] [ (2, 0, 96000) ] in
+  let c = track [ Fx.Eq; Fx.Reverb; Fx.Compressor; Fx.Eq ] [ (3, 0, 96000) ] in
+  let d = track [ Fx.Denoise; Fx.Cabinet ""; Fx.Eq; Fx.Chorus; Fx.Limiter ] [ (4, 0, 96000) ] in
+  let e = track [ Fx.Eq; Fx.Delay; Fx.Limiter ] [ (5, 0, 40000); (100, 40000, 56000) ] in
+  let f = track [ Fx.Eq; Fx.Delay; Fx.Eq ] [ (6, 0, 96000) ] in
+  (match find_track !p f with
+   | Some t -> (match t.fx with _ :: dl :: _ -> p := set_param !p dl.eid 4 1. | _ -> ()) | None -> ());
+  let p = !p in
+  (* (sources under 100 mono, 100 stereo) *)
+  let read src start k =
+    if src >= 100 then (Array.init (2 * k) (fun i -> let f = start + i / 2 in 0.5 *. sin (float f *. 0.003 +. float (i land 1))), 2)
+    else (Array.init k (fun i -> let f = start + i in
+        0.6 *. sin (float (f * src) *. 0.0013) +. 0.2 *. sin (float f *. 0.00007 *. float src)), 1) in
+  let render mono =
+    Mix.mono_chains := mono;
+    let st = Mix.state 48000 and total = 96000 and block = 2048 in
+    let out = Array.make (2 * total) 0. and buf = Array.make (2 * block) 0. in
+    let k = ref 0 in
+    while !k < total do
+      let n = min block (total - !k) in
+      Mix.render ~st p read !k n buf; Array.blit buf 0 out (2 * !k) (2 * n); k := !k + n
+    done;
+    let from t = (Hashtbl.find st.Mix.bufs t).Mix.stereo_from in
+    let r = (out, List.map from [ a; b; c; d; e; f ]) in
+    Mix.close st; Mix.mono_chains := true; r in
+  let stereo, _ = render false and mono, froms = render true in
+  let diff = ref 0. in
+  Array.iteri (fun i v -> diff := Float.max !diff (Float.abs (v -. stereo.(i)))) mono;
+  let loud = Array.fold_left (fun m v -> Float.max m (Float.abs v)) 0. stereo in
+  check (Printf.sprintf "mono tracks: the samples of stereo chains (%.1e off, peak %.2f)" !diff loud) (!diff < 1e-6 && loud > 0.1);
+  let show = String.concat " " (List.map (fun x -> if x = max_int then "-" else string_of_int x) froms) in
+  check ("mono tracks: stereo from (mono through, from the reverb, the chorus, the stereo clip, ping-pong): " ^ show)
+    (froms = [ max_int; max_int; 2; 4; 0; 2 ]);
+  if !failures = 0 then Printf.printf "ok   mono tracks: the samples of stereo chains (%.1e), stereo from %s\n" !diff show
+
+(* ping-pong (mynos-dchy.73): a mono click's first repeat on the left
+   alone, the next on the right alone *)
+let () =
+  let n = 2000 in
+  let a = Array.make (2 * n) 0. in
+  a.(0) <- 1.; a.(1) <- 1.;
+  let v = Fx.defaults Fx.Delay in
+  v.(0) <- 10.; v.(1) <- 0.5; v.(2) <- 20000.; v.(3) <- 1.; v.(4) <- 1.;
+  Fx.process 48000 Fx.Delay v (Fx.make 48000 Fx.Delay) a n;
+  let peak ch lo hi = let m = ref 0. in for f = lo to hi do m := Float.max !m (Float.abs a.(2 * f + ch)) done; !m in
+  let l1 = peak 0 470 600 and r1 = peak 1 470 600 and l2 = peak 0 950 1080 and r2 = peak 1 950 1080 in
+  check (Printf.sprintf "ping-pong: first repeat L %.2f R %.3f, second L %.3f R %.2f" l1 r1 l2 r2)
+    (l1 > 0.3 && r1 < 0.01 && r2 > 0.1 && l2 < 0.01)
+
 (* vocal riding: phrases at -10 and -22 dBFS against music at -20 brought to
    3 dB over it (within 12); a steady vocal against music that rises
    followed; gaps not ridden; the moves as few points *)

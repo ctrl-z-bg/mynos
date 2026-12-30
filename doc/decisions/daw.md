@@ -298,6 +298,22 @@ Named for the muse of music, as MyNOS's programs are for the myths
   picker, the chosen effect made all wet (its "mix" at 1; a plugin keeps
   its own), and a track's picker lists its sends first (to each return,
   to a new one), a send placed where an insert is.
+- **Mono tracks stay mono** (the owner's, 2026-12-30, mynos-dchy.73): a
+  track whose clips are mono runs its chain on one channel until
+  something makes it stereo: an effect treating both channels alike
+  (EQ, dynamics, delay, exciter, imager...) runs its left half alone;
+  Width passes; the others (a reverb, a chorus, a convolution, a
+  ping-pong delay, a plugin) get the signal doubled, the track mono after
+  them while their left and right are the same. Where it turns stereo it
+  stays so for that playing or render, the inserts that ran on one
+  channel given their right half first (no click). The same samples as
+  every chain in stereo (test_fx); a third less work for 16 mono tracks
+  with three effects each (mixbench, EUTERPE_MONO=1). A track's chain
+  window marks each effect's output mono or stereo, and "to mono" where
+  a one-input plugin (or the cabinet, all wet) sums stereo. The delay's
+  ping-pong puts its input on the left alone, its repeats crossing
+  (before, each side took its own input: a mono signal got no
+  ping-pong).
 - **MIDI tracks and a SoundFont player** (the owner's, 2026-12-26,
   mynos-dchy.23, .24): a track may have an instrument (a SoundFont's
   preset) and MIDI clips: on the timeline in frames as audio clips,
