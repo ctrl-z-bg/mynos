@@ -4,8 +4,9 @@ Wine runs Windows programs by turning their calls into the host's
 (doc/decisions/wine.md). On MyNOS x86-64 it runs 64-bit Windows programs:
 console ones (`wine cmd /c echo hello`), and windowed ones through Wine's
 X11 driver on Xmynos, each Windows window a MyNOS window (`notepad`, typed
-into: mynos-m3mx.23), with sound on soundd (since 11.0nb2). Not yet:
-32-bit programs (mynos-m3mx.31), MIDI, OpenGL and Direct3D.
+into: mynos-m3mx.23), with sound on soundd (since 11.0nb2); and 32-bit
+ones too, through Wine's WoW64 (since 11.0nb3, mynos-m3mx.31). Not yet:
+MIDI, OpenGL and Direct3D, display mode changes.
 
 **Wine's package is pkgsrc's** (mynos-m3mx.8): MyNOS's own package in
 pkgsrc's tree, `ports/pkgsrc/pkgs/emulators/wine-mynos`, the same Wine,
@@ -92,6 +93,17 @@ Any rate from 8000 to 96000 Hz (soundd converts it), 8 to 32-bit and float
 samples, up to eight channels mixed down to two; a program's volumes
 apply. No MIDI devices (no synthesizer). No X needed for it.
 
+32-bit programs (since 11.0nb3, mynos-m3mx.31): Wine's WoW64, one 64-bit
+Unix half for both, the 32-bit Windows DLLs in `lib/wine/i386-windows`
+(`C:\windows\syswow64`). The 32-bit code runs in the processor's
+compatibility mode in the same process, its code segment and each
+thread's TEB segment (`%fs`) in the process's LDT, as Wine does on macOS
+(the kernel's `modify_ldt`, x86-64 only). Seen working: the 32-bit
+notepad, typed into; Cave Story (freeware, 2004: DirectDraw drawn without
+OpenGL, its DirectSound music, keys held). A program that asks for
+another display mode is refused (Xmynos has one) and stays at its own
+size in a corner.
+
 `ports/wine/check-x11.sh` boots MyNOS in QEMU with Wine,
 the X server, X's libraries and FreeType on an ext2 disk of its own, starts
 the graphical session, Xmynos, `wineboot` and `notepad` (the prefix in
@@ -101,13 +113,25 @@ archives: `wine-11.0nb1.tgz` and what it needs) Wine is installed by
 `pkg install wine` from a repository on that disk instead, the X server
 with it (its package); `tests/fonts.c` then lists the fonts a Windows
 program finds; with `NODISPLAY=1` too, no graphical session: `wine cmd`
-and `wine notepad` at the console, without X. `ports/wine/check-sound.sh`
+and `wine notepad` at the console, without X. `APP=PROGRAM` runs another
+program in notepad's place (the 32-bit notepad: the script's comment),
+`EXTRA=DIR` puts a program's files on the disk, in /home/user/extra;
+`KEYS`, `CLICK="X Y"` and `HOLD="K ..."` (keys held 300 ms, for games)
+drive it; `SOUND=wav:FILE` records the card. Cave Story was run so:
+
+    APP="Z:\home\user\extra\Doukutsu.exe" EXTRA=DIR CLICK="320 240" \
+    HOLD="z z right right right" SOUND=wav:card.wav PKGSRC=DIR \
+    sh ports/wine/check-x11.sh
+
+`ports/wine/check-sound.sh`
 (`PKGSRC=DIR` the same way) installs Wine from such a repository and runs
 `tests/sound.c` at the console, QEMU's sound card recorded into a WAV file
 and a test microphone (`tests/sound/tonemic`) as a service: the devices
 found; tones through waveOut, WASAPI, 5.1 and DirectSound, which
 `tests/tones.py` finds in the card's recording, in order and without a
-break; a recording through waveIn (`SOUNDCARD=sb16|virtio|hda`). By hand, on a MyNOS whose `/home` is ext2,
+break; a recording through waveIn (`SOUNDCARD=sb16|virtio|hda`); with
+`WOW64=1`, `tests/hello32.c` (a 32-bit program's TEB, threads,
+exceptions) and 32-bit waveOut and DirectSound tones. By hand, on a MyNOS whose `/home` is ext2,
 with the stage in /usr/local/pkg/wine, the packages xlibs and xserver, and
 pkgsrc's freetype2:
 

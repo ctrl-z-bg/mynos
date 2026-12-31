@@ -7661,3 +7661,23 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   kernel rightly refused their records); run-tests-all.sh's container has
   no KVM on aleforce2: run-tests.sh on the host there. Not tested: exec
   dropping the LDT (lane f boots no file system; Wine will).
+
+## 2026-12-31 — Wine 11.0nb3: 32-bit Windows programs, WoW64 (mynos-m3mx.31)
+
+- **What:** Wine's 32-bit half on the kernel's LDT (the entry above): built
+  `--enable-archs=i386,x86_64`, its segments in the LDT by Wine's macOS
+  path (patch `signal_x86_64.c`, `WINE_MYNOS`), WoW64 thunks in
+  `winesoundd.drv`. doc/decisions/wine.md, "11.0nb3". No `min_mynos`
+  (MyNOS installed nowhere yet: the owner).
+- **Checks:** `check-sound.sh WOW64=1` (`tests/hello32.c`: TEB through
+  %fs, 8 threads, exceptions; 32-bit waveOut and DirectSound tones on the
+  card); `check-x11.sh APP=` the 32-bit notepad, and Cave Story (freeware):
+  DirectDraw, its music, keys held (`HOLD`, new, with `EXTRA`, `KEYS`,
+  `CLICK`).
+- **Traps:** the first 32-bit processes died before their first DLL: Wine's
+  Unix side found its TLS through the 32-bit TEB, recorded on Linux only
+  when `fs32_sel` is set (0 on the macOS path); found with a kernel print of
+  the faulting region (libc's `gettid`, `__tls_get_addr`). A game reading
+  its keys once a frame misses QEMU's quick taps: keys held 300 ms.
+- **Left open:** mynos-m3mx.36 (threads not run for up to 1.7 s now and
+  then, a gap in the sound): measured on aleforce2 tonight.
