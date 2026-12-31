@@ -179,10 +179,22 @@ static unsigned fs_sel(void) { unsigned short s; __asm__ volatile ("movw %%fs, %
 
 /* ---- threads in 32-bit loops ---- */
 static long bad[THREADS], left[THREADS];
+static volatile long usr1[THREADS];
+static volatile int flooding;
+static __thread long me = -1;
+static void on_usr1(int s)
+{
+  (void)s;
+  if (me >= 0) usr1[me]++;              /* (its TLS: FS the 64-bit one in here) */
+}
+static char alts[THREADS][128 * 1024] __attribute__((aligned(16)));
 static void * thread(void * a)
 {
   long i = (long)a, base = 0;
   unsigned long r;
+  stack_t ss = { .ss_sp = alts[i], .ss_size = sizeof alts[i], .ss_flags = 0 };
+  sigaltstack(&ss, NULL);
+  me = i;
   prctl(ARCH_GET_FS, (long)&base);
   r = (unsigned long)run32(1 + (int)i, (unsigned)(uintptr_t)c32_loop, LOOPS, blocks[1 + i].magic, 0);
   fs_back(base);
@@ -319,11 +331,32 @@ int main(void)
   fs_back(tls);
   check("arch_prctl's FS: %fs cleared, the TLS back", fs_sel() == 0 && printf("%s", "") == 0);
 
-  /* threads: each its own %fs, all switched and preempted in 32-bit code */
+  /* threads: each its own %fs, all switched and preempted in 32-bit code,
+     and signals sent to them there all along (Wine's SuspendThread's way):
+     each handled in 64-bit code, resumed in 32-bit code */
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = on_usr1;
+  sa.sa_flags = SA_ONSTACK | SA_RESTART;
+  sigaction(SIGUSR1, &sa, NULL);
   for (i = 0; i < THREADS; i++) pthread_create(&t[i], NULL, thread, (void *)i);
+  {
+    long n = 0, k, sent = 0;
+    usleep(100000);
+    for (n = 0; n < 400; n++) {
+      for (k = 0; k < THREADS; k++) if (pthread_kill(t[k], SIGUSR1) == 0) sent++;
+      usleep(2000);
+    }
+    printf("compat32: %ld signals sent to the threads in 32-bit code\n", sent);
+  }
   for (i = 0; i < THREADS; i++) { pthread_join(t[i], NULL); sum += bad[i]; l += left[i]; }
-  printf("compat32: %d threads in 32-bit loops of %u rounds: %ld reads wrong\n", THREADS, LOOPS, sum);
-  check("each thread's %fs its own, kept across switches on all processors", sum == 0 && l == 0);
+  {
+    long got = 0;
+    for (i = 0; i < THREADS; i++) got += usr1[i];
+    printf("compat32: %d threads in 32-bit loops of %u rounds: %ld reads wrong, %ld signals handled\n",
+           THREADS, LOOPS, sum, got);
+    check("each thread's %fs its own, kept across switches on all processors", sum == 0 && l == 0);
+    check("signals in 32-bit code handled, the loops resumed right", got > 0);
+  }
 
   /* a fault in 32-bit code: the handler's context, then 32-bit again */
   /* (handlers on a stack of their own, as Wine's: the 32-bit code's is
