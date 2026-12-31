@@ -7633,3 +7633,31 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
 - **Trap:** glxgears at 105 frames a second after the change, 245 before:
   not the change, the game still running beside it. (Tux Racer does not
   listen to its window's close button; Esc, then Quit.)
+
+## 2026-12-31 — x86-64: a process's LDT, segment registers per thread, faults in 32-bit code (mynos-m3mx.31)
+
+- **What:** the kernel's part of Wine's 32-bit Windows programs (WoW64), by
+  Wine's macOS way (the owner's choice): its 32-bit code segment and each
+  thread's 32-bit TEB in the process's LDT. `arch/x86_64/ldt.c`: Linux's
+  `modify_ldt` (154), 8192 entries, user code and data only, a fork's
+  child a copy, exec and the end free it, each processor's LDT slot in the
+  GDT; FS, DS, ES kept per thread at each switch (checked before they are
+  loaded again), `arch_prctl`'s FS clearing %fs; a fault in 32-bit code
+  handed to 64-bit code with the thread's TLS in FS, the 32-bit FS in the
+  record's cs word (bits 32-47, Linux's sigcontext's place), a resumed
+  record's cs, ss, rip checked; a fault at the `iretq` back to a program
+  (its LDT changed under it) the program's, not the kernel's. libmynos's
+  contexts carry cs, fs, ss both ways. i386 and AArch64 unchanged.
+- **Checks:** `tests/smp/compat32` (lane f), failing first on next's kernel
+  (modify_ldt -38); x3: 8 threads in 32-bit loops, 3.2 billion reads
+  through %fs right, ~800 signals into them handled and resumed; a code
+  segment cleared under a running 32-bit thread: that thread's fault. bench
+  before/after: thread switch 7.6-7.8 us both, no slowdown. The x86-64
+  suite on aleforce2's host (tree in /dev/shm): its failures not the
+  branch's (users' ext2 convert fails on next too with the host's umask
+  0002; ipcunimport and one thsig stall passed again in their lanes).
+- **Traps:** a tree's programs keep the libmynos they were linked with: after
+  a libmynos fix, a partial rebuild left posix and dyn with the old one (the
+  kernel rightly refused their records); run-tests-all.sh's container has
+  no KVM on aleforce2: run-tests.sh on the host there. Not tested: exec
+  dropping the LDT (lane f boots no file system; Wine will).
