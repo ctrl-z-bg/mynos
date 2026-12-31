@@ -575,12 +575,11 @@ and fills are worth little on a Pi: what the V3D is for is 3D. This is its
 first step, in gpud as the PCs' engines (one service owns a GPU), as its
 third backend: `v3d.c`, `v3d_cl.h`.
 
-**On by default on a Pi 5 or 500** (the owner, 2026-12-30), its tests at
+**On by default** (the owner, 2026-12-30), on a Pi 4, 400, 5 or 500, its tests at
 the first program's use, not at gpud's start: a V3D that stopped the board
 would do it at every start otherwise, and the disk with the switch is not
 there yet then. `/etc/drivers/gpuv3d` with the word `off` turns it off,
-read at each use. On a Pi 4 or 400, not yet run on a board (mynos-rawl.9),
-it is off without the switch.
+read at each use.
 
 **Its tests** (`gpud again` runs them at once), 89 ms on a Pi 500: a
 ladder, each rung logged and every wait bounded:
@@ -609,9 +608,15 @@ when a program wants 3D again. A new board: from a one-time start
 (`pistatd tryboot`).
 
 **On a Pi 500** (2026-12-30): V3D 7.1, 12 QPUs, 1150 MHz; all the rungs
-passed; 1920 x 1080 filled in 1.57 ms, 5.3 GB/s. The Pi 4's path (4.2: other
-packets, the bus bridges) is written, its lists checked on a PC, and not
-yet run on a board. The interrupts are not used yet: the ladder polls.
+passed; 1920 x 1080 filled in 1.57 ms, 5.3 GB/s. The interrupts are not
+used yet: the ladder polls.
+
+**On a Pi 400** (2026-12-31): V3D 4.2, 8 QPUs, 500 MHz; all the rungs passed
+at the first try; 1920 x 1080 in 1.53 ms, 5.4 GB/s. Then, off after its tests
+and on again for the first program, it stopped the board, the watchdog off
+by then. A Pi 4's V3D is behind two bus bridges, and they must be closed
+before its power goes (as Linux does), not only before a reset. Now also the
+first reads after each start are done with the watchdog on.
 
 The interrupts are not used by programs' jobs either, yet (render/1 below).
 
@@ -693,8 +698,11 @@ last bit as Mesa's under Linux on a Pi 4 (V3D 4.2); a texture and its
 smaller copies, a compute shader, a scene of 2 million triangles, every
 result right; two programs' windows turning together, one alone at the
 screen's rate, its pictures copied to the window (2 ms at 480 x 480); a
-third program's jobs outside its memory lost, the two others going on. Not
-run: a Pi 4's V3D under MyNOS (mynos-rawl.9).
+third program's jobs outside its memory lost, the two others going on.
+
+**And on a Pi 400 (2026-12-31, V3D 4.2)**: the same triangle to the last bit,
+`more` and `rendertest` all right, a window at the screen's rate, glxgears at
+95 frames a second (a Pi 500: 225 to 247).
 
 **Uncached for the program too.** The first drawings were lost: the kernel
 gave the receiver of a shared page a cached mapping of the driver's

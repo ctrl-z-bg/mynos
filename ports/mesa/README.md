@@ -1,7 +1,7 @@
 # mesa: OpenGL on MyNOS
 
 Mesa 26.3.3 as shared libraries: OpenGL, OpenGL ES 3.1 and
-EGL. On a Raspberry Pi 5 or 500 the graphics chip draws, through gpud's
+EGL. On a Raspberry Pi 4, 400, 5 or 500 the graphics chip draws, through gpud's
 `render/1` (`doc/decisions/gpu.md`); elsewhere the processor does, slowly
 (Mesa's softpipe).
 
@@ -36,7 +36,7 @@ display/1, and gives EGL its size, its pixels and a call that shows them;
 The package is `mesa` (`package`): these libraries, their headers and
 `glxgears`; it needs `xlibs` (libGL's), and `xserver` only for X programs.
 
-`tests/render`, on a Pi 5 or 500 (`/etc/drivers/gpuv3d` with the word `off`
+`tests/render`, on a Pi 4, 400, 5 or 500 (`/etc/drivers/gpuv3d` with the word `off`
 turns the chip off: then the processor draws):
 
 - `rendertest`: requests and jobs that must be refused or contained.

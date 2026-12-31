@@ -21,8 +21,7 @@
    touched (it may be without power): 0, or -1 */
 int v3_probe(void);
 /* render/1 served; the V3D tested (a ladder, logged) at the first program's
-   use, and by "gpud again". On on a Pi 5; /etc/drivers/gpuv3d: "off", or
-   on for a Pi 4 */
+   use, and by "gpud again". /etc/drivers/gpuv3d: "off" */
 void v3_up(void);
 /* the V3D as it was found */
 void v3_down(void);

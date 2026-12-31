@@ -6,7 +6,7 @@
 NAME=mesa
 VERSION=26.3.3
 REVISION=1
-DESCRIPTION="OpenGL, OpenGL ES 3.1 and EGL (Mesa): drawn by the graphics chip on a Raspberry Pi 5 or 500, by the processor elsewhere; in MyNOS's own windows, or X programs' (GLX, VirtualGL; with the xserver package: glxgears)"
+DESCRIPTION="OpenGL, OpenGL ES 3.1 and EGL (Mesa): drawn by the graphics chip on a Raspberry Pi 4, 400, 5 or 500, by the processor elsewhere; in MyNOS's own windows, or X programs' (GLX, VirtualGL; with the xserver package: glxgears)"
 CATEGORY=system
 LICENSE="MIT AND LicenseRef-wxWindows-3.1 AND Zlib AND GPL-3.0-or-later WITH GCC-exception-3.1"
 ARCHS='x86_64 aarch64'

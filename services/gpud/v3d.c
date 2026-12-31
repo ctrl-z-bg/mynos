@@ -461,13 +461,12 @@ enum { ENGINE_CL, ENGINE_TFU, ENGINE_CSD };
    IOS COEF0-3 ICFG. CSD: its seven words. Every address in them goes
    through the session's table. */
 
-/* On for a Pi 5; a Pi 4's, not yet run on a board (mynos-rawl.9), only
-   with the switch. /etc/drivers/gpuv3d: "off" turns it off, anything else
-   on. Read at each use: the disk is not there yet when gpud starts */
+/* On, unless /etc/drivers/gpuv3d says "off". Read at each use: the disk is
+   not there yet when gpud starts */
 static int allowed(void)
 {
   char word[8];
-  return mynos_switch("gpuv3d", word, sizeof word) ? strcmp(word, "off") != 0 : pi5;
+  return !mynos_switch("gpuv3d", word, sizeof word) || strcmp(word, "off") != 0;
 }
 
 /* the ladder, once: at the first program's use, not at gpud's start, so
@@ -497,6 +496,7 @@ static int r_up(void)
     HUB(HUB_INT_MSK_SET) = ~0u; HUB(HUB_INT_CLR) = ~0u;
     CORE(CTL_INT_MSK_SET) = ~0u; CORE(CTL_INT_CLR) = ~0u;
     barrier();
+    (void)HUB(HUB_IDENT1); (void)CORE(CTL_IDENT0);   /* (one that never ends: the watchdog still on) */
   }
   watchdog(0);
   table_now = 0;
@@ -653,6 +653,8 @@ static void off(void)
   if (!clocked) return;
   watchdog(1);
   if (pi5) { SMS(SMS_TEE_CS) = 1u << 30; barrier(); wait_for(&SMS(SMS_TEE_CS), 15, 13, 100000); }
+  if (!pi5) { bridge(0x08, 0); bridge(0x0C, 0); }   /* (closed before the reset, as Linux does: left open, the
+                                                         next read of a register never ends) */
   PM(grafx()) = PM_PASSWORD | (grafx_was & 0xFFFFFFu);
   barrier();
   { unsigned int v; if (rate_was) property(TAG_SET_RATE, CLOCK_V3D, rate_was, 0, &v);
