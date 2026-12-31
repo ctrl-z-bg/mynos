@@ -11,7 +11,9 @@
    zbm_work), the clusters drawn while the beam was on their lines, the
    picture's own check (a cluster put off and redrawn in the next frame
    shows a whole, older picture, which TORN counts). CONTENTION=0: the
-   Spectrum without its contention (mynos-frmu), to compare. *)
+   Spectrum without its contention (mynos-frmu), to compare. With
+   ULAplus's palette on at the end, the colours shown ("ulaplus colour:
+   RRGGBB", mynos-4zav.10). *)
 
 let () =
   let root = Sys.argv.(1) and file = Sys.argv.(2) and frames = int_of_string Sys.argv.(3) in
@@ -444,6 +446,14 @@ let () =
       (* the cells that are not characters ("?"): blanks here *)
       let l = String.trim (String.map (fun c -> if c = '?' then ' ' else c) l) in
       if l <> "" then print_endline ("screen: " ^ l));
+  (* ULAplus's palette on (mynos-4zav.10): the colours the screen shows,
+     each once, 0xRRGGBB ("# expect ulaplus colour: c86432") *)
+  if Spectrum.ulaplus_palette m then begin
+    let seen = Hashtbl.create 16 in
+    Array.iter (fun c -> Hashtbl.replace seen c ()) (Spectrum.screen m);
+    Hashtbl.fold (fun c () acc -> c :: acc) seen [] |> List.sort compare
+    |> List.iter (fun c -> Printf.printf "ulaplus colour: %06x\n" c)
+  end;
   (* N more frames: each one's cost in T-states (the frame's 69888, a
      128K's 70908, less the time in halt) *)
   if Array.length Sys.argv > 4 then begin

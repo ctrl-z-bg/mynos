@@ -6,9 +6,12 @@
 # expect log: ready
 # scenario: blocked
 # On the pillar's row the hero walks right into the pillar: it stops with
-# its box against it, at x 52.
+# its box against it, at x 52. (Put on the row, y 48, not walked down to
+# it: a press timed to the frame missed it on the 128K with its
+# contention, mynos-frmu.)
 # frames: 300
-# input: 30:DOWN 120:RIGHT 290:
+# poke: 40:f_Hero_wy:48
+# input: 40:RIGHT 290:
 # expect log: at x 52 y 48 z 0
 # scenario: jump
 # Down to the step, blocked at y 52; a jump, moving on, onto it: z 12.

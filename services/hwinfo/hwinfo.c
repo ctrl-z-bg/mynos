@@ -35,6 +35,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <mynos.h>
 #include <mynos_wire.h>
 #include <mynos_registry.h>
@@ -110,21 +111,32 @@ static unsigned int hr16(int o) { return *(volatile unsigned short *)(hda + o); 
 static void hw32(int o, unsigned int v) { *(volatile unsigned int *)(hda + o) = v; }
 static void hw16(int o, unsigned int v) { *(volatile unsigned short *)(hda + o) = (unsigned short)v; }
 
-/* a verb to codec cad, node nid: its answer, or 0xFFFFFFFF (none) */
+static long hda_us(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000L + t.tv_nsec / 1000;
+}
+
+/* a verb to codec cad, node nid: its answer, or 0xFFFFFFFF (none). Each
+   wait 5 ms at most, by the clock: a codec answers in microseconds, and
+   1000 sleeps of 10 us were seconds where a sleep is a tick (the Y11,
+   12-31: hwinfo stuck in a dump whose verbs went unanswered) */
 static unsigned int verb(int cad, int nid, unsigned int v, unsigned int payload)
 {
   unsigned int cmd = (unsigned int)cad << 28 | (unsigned int)nid << 20 | v << 8 | (payload & 0xFF);   /* (a 12-bit verb) */
-  int i;
-  for (i = 0; i < 1000 && (hr16(0x68) & 1); i++) mynos_sleep(10);   /* ICIS: busy */
+  long t = hda_us();
+  while ((hr16(0x68) & 1) && hda_us() - t < 5000) mynos_sleep(10);   /* ICIS: busy */
   hw16(0x68, 2);                                  /* (IRV cleared) */
   hw32(0x60, cmd);                                /* ICOI */
   hw16(0x68, 1);                                  /* ICB: send */
-  for (i = 0; i < 1000; i++) {
+  t = hda_us();
+  for (;;) {
     unsigned int st = hr16(0x68);
     if (!(st & 1) && (st & 2)) return hr32(0x64);   /* ICII */
+    if (hda_us() - t >= 5000) return 0xFFFFFFFF;
     mynos_sleep(10);
   }
-  return 0xFFFFFFFF;
 }
 #define PARAM(cad, nid, p) verb(cad, nid, 0xF00, p)
 
@@ -178,6 +190,18 @@ static void hda_probe(void)
 {
   FILE * f = NULL;
   int bus, dev, fn, n = 0;
+  /* soundd sets its controller up meanwhile (its codec's verbs, a dump of
+     its widgets at start): both on the one immediate command interface
+     garbled each other's (the Y11, 12-31: half the answers 0xFFFFFFFF,
+     hwinfo stuck, no log.txt, soundd's recording held up seconds). While
+     soundd is there, waited for until it serves, 15 s at most: then its
+     stream runs, and its controller is not asked (below) */
+  {
+    mynos_process_t ps[128];
+    int np = mynos_processes(ps, 128), k, sd = 0;
+    for (k = 0; k < np; k++) if (!strcmp(ps[k].name, "soundd")) sd = 1;
+    for (k = 0; sd && k < 150 && mynos_registryLookUp("sound") < 0; k++) mynos_sleep(100000);
+  }
   for (bus = 0; bus < 256; bus++)
     for (dev = 0; dev < 32; dev++)
       for (fn = 0; fn < 8; fn++) {

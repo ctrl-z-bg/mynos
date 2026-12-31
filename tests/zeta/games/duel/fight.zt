@@ -44,7 +44,10 @@
 # border flashing. The art: art/make.py.
 #
 # The game: duel_hp, Theseus's health when it begins (go Fight); proc
-# duel_over(won: bool), called when it ends (the screen cleared); const
+# duel_over(won: bool), called when it ends (the screen cleared);
+# with const DUEL_ULAPLUS true, duel_colours(on: bool) (ULAplus's palette
+# for the vase on the Spectrum, on as it is drawn, off at the end:
+# mynos-4zav.10; false on the MSX and where the game has no room); const
 # DUEL_LOG, its blows logged (a test's; false: not even built).
 
 sprite th = txt "duel/theseus.txt" figure (112, 96) shifts 1 nomask clip 1 runs
@@ -1518,6 +1521,7 @@ when zx: proc vase_frame(first: u8):
 scene Fight music duel_m bank 4:
     enter:
         vase_drawn()
+        if DUEL_ULAPLUS: duel_colours(true)  # (the Spectrum's: ULAplus's terracotta, the game's duel_colours; mynos-4zav.10)
         backdrop tiles
         side = 0
         t_turn_some(T_ALL)                   # (a turn left half done: finished)
@@ -1575,5 +1579,6 @@ proc fight_end(won: bool) bank 4:
     backdrop tiles
     color white on black border black
     cls
+    if DUEL_ULAPLUS: duel_colours(false)     # (ULAplus's palette off: the game's own colours again)
     duel_over(won)
 

@@ -732,6 +732,9 @@ CG_VCLK_CNTL and CG_DCLK_CNTL); MyNOS keeps the firmware's, or takes
 (`tests/hwround/uvd-linux-dump.sh`). MEDIA_PATENTED=0 builds leave it
 out.
 
+**Intel's media engine (2026-12-31, mynos-rawl.6):** Ivy Bridge's and
+Gen9's, in gpud too, `/etc/drivers/gpumfx`: gpu.md, "The media engine".
+
 **The Raspberry Pi 4's and 5's HEVC block (2026-12-31, mynos-gyzz.25):**
 `hevcd` (services/vc), a driver of its own: the block is not the
 VideoCore's, the firmware only gives its clock. Programs talk to mediad
@@ -766,6 +769,9 @@ alone, as for H.264; mediad to hevcd through decode/1.
   picture, 3840x2160 in 18 ms. Its memory accesses pass an address
   translator (the IOMMU 2), found off: the driver reads its control
   register at the first session and decodes nothing if it is on.
+- **Its memory** (about 100 MB for a 3840x2160 stream) is a session's: given
+  back at its end by `munmap`, a DMA piece's mapping being its only
+  reference (mynos-gyzz.29). Kept if the block hangs: it may still write.
 - `hevcd --test FILE` sends a raw stream through the service;
   `tests/media/hevcd-check.py` compares its checksums with FFmpeg's.
   `/etc/drivers/hevc` with `off`: not offered.

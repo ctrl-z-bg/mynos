@@ -34,17 +34,18 @@
 # R (rubble always), SPACE: labyrinths made, each its seed the ticks,
 # till one has a passage caved in on the thread (laid along the shortest
 # way in; the caves chosen on it: made's esc_caves, as the escape's start):
-# the third, its room 84's door 1, 82 the room before its far side;
+# the first, its room 26's door 1, 24 the room before its far side;
 # the escape begun, the same chosen again (the labyrinths as the ticks
 # fall: new_game's time changed them, 2026-12-22: 76, 4, 108 the second
-# before)
+# before; the 128K's contention, mynos-frmu, 2026-12-31: the third's room
+# 84, door 1, 82 before)
 # frames: 1000
 # input: 40:R 44: 120:SPACE 124:
 # expect scene: Escape
 # expect peek: g_escaping 1
-# expect peek: g_cave 84
+# expect peek: g_cave 26
 # expect peek: g_cave+1 1
-# expect peek: g_cave+2 82
+# expect peek: g_cave+2 24
 # scenario: backon
 # Seed 259's labyrinth (N, the same again, its seed poked: rubble on
 # room 21's south door), the escape begun in room 21 (poked), on the

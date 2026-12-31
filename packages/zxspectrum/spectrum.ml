@@ -104,6 +104,7 @@ type t = {
   mutable rzx : rzx_play option;        (* a recording played (and played out: kept for rzx_report) *)
   mutable recording : rzx_rec option;   (* a recording being made *)
   mutable contended : bool;             (* memory and I/O contention (mynos-frmu): on by default *)
+  mutable ulaplus : bool;               (* ULAplus's ports answered (mynos-4zav.10): on by default *)
 }
 
 let peek_b t a = Char.code (Bytes.unsafe_get t.mem a)
@@ -224,6 +225,7 @@ let make_bus t_ref alias mem =
        | _ -> 0xFF)
     else if t.divide_on && port land 3 = 3 && port land 0xFF >= 0xA3 && port land 0xFF <= 0xBF then
       (match Divide.port_in t.divide (port land 0xFF) with Some v -> v | None -> 0xFF)
+    else if t.ulaplus && port = 0xFF3B then Ula.plus_read t.ula
     else
       (* the floating bus: the IN's read (with contention, its T-state;
          else ~8 T-states into it) *)
@@ -250,6 +252,8 @@ let make_bus t_ref alias mem =
        | _ -> ())
     else if t.divide_on && (port land 0xFF = 0xE3 || (port land 3 = 3 && port land 0xFF >= 0xA3 && port land 0xFF <= 0xBF)) then
       ignore (Divide.port_out t.divide (port land 0xFF) v ~remap:(fun () -> low t))
+    else if t.ulaplus && port = 0xBF3B then Ula.plus_select t.ula v
+    else if t.ulaplus && port = 0xFF3B then begin beam t; Ula.plus_write t.ula v end
     else if t.m128 && port land 0x8003 = 0x0001 then page t v
     else if t.m128 && port land 0xC003 = 0xC001 then Ay8910.select t.ay v
     else if t.m128 && port land 0xC003 = 0x8001 then Ay8910.write t.ay ~tstate:(at t) v in
@@ -323,6 +327,11 @@ let set_contention t on =
 
 let contention t = t.contended
 
+(* ULAplus (mynos-4zav.10): its ports answered, or not (the palette off) *)
+let set_ulaplus t on = t.ulaplus <- on; if not on then Ula.plus_reset t.ula
+let ulaplus t = t.ulaplus
+let ulaplus_palette t = Ula.plus_on t.ula
+
 let create ?if1 ?(divide = fun () -> "") ?(spectranet = ((fun () -> ""), (fun _ -> ()))) ~rom () =
   let m128 = String.length rom = 32768 in
   if String.length rom <> 16384 && not m128 then invalid_arg "Spectrum: a 48K's ROM is 16 KB, a 128K's 32";
@@ -342,7 +351,7 @@ let create ?if1 ?(divide = fun () -> "") ?(spectranet = ((fun () -> ""), (fun _ 
             divide = Divide.create ""; divide_fw = divide; divide_on = false; watch_hit = -1; font = font_of roms.(Array.length roms - 1); dbg = Buffer.create 256;
             m128; flen = (if m128 then 70908 else frame_t); ilen = (if m128 then 36 else int_len); roms;
             banks = Array.init (if m128 then 8 else 0) (fun _ -> Bytes.make 16384 '\000');
-            port_7ffd = 0; paged = 0; alias; rzx = None; recording = None; contended = false;
+            port_7ffd = 0; paged = 0; alias; rzx = None; recording = None; contended = false; ulaplus = true;
             ay = Ay8910.create ~clock:(if m128 then 1773400 else 1789772) ~cpu_clock:(if m128 then 3546900 else 3500000) } in
   t_ref := Some t;
   set_contention t true;
@@ -375,6 +384,7 @@ let reset t =
   snet_rebus t;
   Queue.clear t.keys_queue; t.key_now <- None; t.key_gap <- 0;
   Keyboard.clear t.kq;
+  Ula.plus_reset t.ula;
   Ula.invalidate t.ula
 
 let z80 t = t.z
@@ -720,7 +730,7 @@ let put_image t im =
     (* a 48K's on a 128K: its ROM, the paging locked *)
     if t.m128 then begin t.paged <- 0; t.port_7ffd <- 0; t.alias := 0; page t 0x30 end
   end;
-  Ula.set_border t.ula ~tstate:0 im.border; t.ft <- 0; rebase t; t.int_taken <- true;
+  Ula.set_border t.ula ~tstate:0 im.border; Ula.plus_reset t.ula; t.ft <- 0; rebase t; t.int_taken <- true;
   Ula.invalidate t.ula
 
 let rec load_data t name ext data =
@@ -751,7 +761,7 @@ and load_file_data t name ext data =
   match ext with
   | ".sna" ->
     let border = Snapshot.load_sna data t.z t.mem in
-    Ula.set_border t.ula ~tstate:0 border; t.ft <- 0; rebase t; t.int_taken <- true;
+    Ula.set_border t.ula ~tstate:0 border; Ula.plus_reset t.ula; t.ft <- 0; rebase t; t.int_taken <- true;
     Ula.invalidate t.ula;
     Printf.sprintf "snapshot %s (.sna)" (name)
   | ".z80" ->

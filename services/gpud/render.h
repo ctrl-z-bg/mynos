@@ -41,6 +41,11 @@ struct render_backend {
      of memory for it, the k-th, the size in *bytes: its address, or 0 */
   int (*run)(unsigned long table, int dirty, int engine, const unsigned int * words, int n,
              unsigned int (*more)(void * session, int k, unsigned int * bytes), void * session);
+  /* (either may be NULL) a session begins, its table made (zeroed, at the
+     processor's address table, its physical one phys): 0, or -1, no
+     session; it ends, its jobs all done */
+  int (*made)(volatile void * table, unsigned long phys);
+  void (*gone)(unsigned long phys);
 };
 
 /* render/1 served, by threads of its own; again: nothing. 0, or -1 */

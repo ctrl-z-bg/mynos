@@ -1,8 +1,12 @@
 # Mesa's build for MyNOS (ports/mesa, doc/decisions/gpu.md): the dosbox
 # container's musl toolchains (built first: tools/containers/build-image.sh
-# dosbox) and what Mesa's own build runs.
+# dosbox) and what Mesa's own build runs; LLVM and Clang for the two tools
+# that compile its Intel drivers' OpenCL C shaders (nothing of them goes on
+# MyNOS).
 FROM localhost/mynos-dosbox
 RUN apt-get update \
  && apt-get install -y --no-install-recommends meson ninja-build bison flex \
       python3-mako python3-yaml python3-packaging git \
+      llvm-19-dev libclang-19-dev libclang-cpp19-dev clang-19 libclc-19 libclc-19-dev \
+      libllvmspirvlib-19-dev spirv-tools zlib1g-dev libzstd-dev \
  && rm -rf /var/lib/apt/lists/*

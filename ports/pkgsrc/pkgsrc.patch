@@ -1443,7 +1443,47 @@
  # $NetBSD: Makefile,v 1.16 2026/09/03 04:54:44 adam Exp $
  
  DISTNAME=	SDL3-3.4.16
-+PKGREVISION=	1
++PKGREVISION=	2
  CATEGORIES=	devel
  MASTER_SITES=	${MASTER_SITE_GITHUB:=libsdl-org/}
  GITHUB_PROJECT=	SDL
+--- a/devel/SDL/buildlink3.mk
++++ b/devel/SDL/buildlink3.mk
+@@ -1,5 +1,7 @@
+ # $NetBSD: buildlink3.mk,v 1.36 2025/01/06 21:49:02 ktnb Exp $
+ 
++# (mk.conf's, read first; mynos-ysxl)
++.include "../../mk/bsd.fast.prefs.mk"
+ SDL12_TYPE?=		retro
+ 
+ .if ${SDL12_TYPE:tl} == "compat"
+--- a/graphics/MesaLib/buildlink3.mk
++++ b/graphics/MesaLib/buildlink3.mk
+@@ -1,5 +1,10 @@
+ # $NetBSD: buildlink3.mk,v 1.69 2025/03/07 07:00:33 wiz Exp $
+ 
++# (MyNOS's: its own package mesa, ports/mesa; mynos-rawl.19)
++.include "../../mk/bsd.fast.prefs.mk"
++.if ${OPSYS} == "MyNOS"
++.  include "../../graphics/mynos-mesa/buildlink3.mk"
++.else
+ BUILDLINK_TREE+=	MesaLib
+ 
+ .if !defined(MESALIB_BUILDLINK3_MK)
+@@ -41,3 +46,4 @@
+ .endif # MESALIB_BUILDLINK3_MK
+ 
+ BUILDLINK_TREE+=	-MesaLib
++.endif
+--- a/games/tuxracer/Makefile
++++ b/games/tuxracer/Makefile
+@@ -12,6 +12,9 @@
+ HOMEPAGE=	https://tuxracer.sourceforge.net/
+ COMMENT=	3D penguin racing game using OpenGL
+ 
++# (MyNOS's OpenGL, ports/mesa, is for these; mynos-ysxl)
++ONLY_FOR_PLATFORM=	MyNOS-*-x86_64 MyNOS-*-aarch64
++
+ GNU_CONFIGURE=	YES
+ 
+ CFLAGS+=		-DGLX_GLXEXT_PROTOTYPES

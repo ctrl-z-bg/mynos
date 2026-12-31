@@ -37,6 +37,13 @@
  *   compared (the same time's): "check: ..." lines, the pictures alike,
  *   the largest difference, each one's time a picture (mynos-rawl: the
  *   UVD's against software; vdectest's in the lanes).
+ *   "check: the hardware's pictures together: SUM": FFmpeg's of the same
+ *   file with tests/media/h264-sums.sh FILE (openh264 is not always right,
+ *   mynos-dfgr).
+ * MEDIATOOL_SUMS=1, with it: each picture's checksum too, the hardware's
+ *   and openh264's (tests/media/h264-sums.sh compares them with FFmpeg's).
+ * mediatool --annexb FILE.264 WIDTH HEIGHT: a raw stream by the hardware
+ *   decoder, each picture's checksum.
  * For mediad's tests (tests/media) and fuzzing, on the host,
  * and in MyNOS (obj/mediatool), where its decoding is mediad's on each
  * architecture, sound card or not (tools/run-tests.sh, lane g).
@@ -143,6 +150,15 @@ static unsigned char * plain(const struct vpicture * p)
   return b;
 }
 
+/* a picture's checksum: FNV-1a, 64 bits, over its I420 bytes (hevcd
+   --test's; tests/media/h264-sums.sh: FFmpeg's to compare with) */
+static unsigned long long sum_of(const unsigned char * b, size_t n)
+{
+  unsigned long long f = 0xcbf29ce484222325ull;
+  while (n--) f = (f ^ *b++) * 0x100000001b3ull;
+  return f;
+}
+
 static int check_video(struct media * m, struct source * src, const unsigned char * file, long size, long * fed)
 {
   struct vdec * hw, * sw;
@@ -155,6 +171,7 @@ static int check_video(struct media * m, struct source * src, const unsigned cha
   int worst = 0;
   long long worst_pts = -1;
   long long off[2] = { 0, 0 }, far[2] = { 0, 0 }, all[2] = { 0, 0 };   /* luma, chroma: the samples that differ, by more than 1, all */
+  unsigned long long whole = 0xcbf29ce484222325ull;   /* (the pictures' checksums, FNV-1a by 64-bit words) */
   char hw_name[64], where[48] = "";
   if (m->vcodec != VCODEC_H264) { printf("check: %s: not H.264\n", vcodec_name(m->vcodec)); return 1; }
   vcodec_hw(2);
@@ -227,6 +244,8 @@ static int check_video(struct media * m, struct source * src, const unsigned cha
           snprintf(where, sizeof where, "%s at %d,%d", at < luma ? "luma" : "chroma",
                    (int)(c % (size_t)(at < luma ? pic.width : cw)), (int)(c / (size_t)(at < luma ? pic.width : cw)));
         }
+        whole = (whole ^ sum_of(b, n)) * 0x100000001b3ull;
+        if (getenv("MEDIATOOL_SUMS")) printf("sum: %lld %016llx %016llx\n", hw_n - 1, sum_of(b, n), sum_of(q[i].yuv, n));
         if (most == 0) same++;
         else {
           if (!differ) printf("check: the first picture that differs: %lld ms, by up to %d\n", pic.pts / 1000, most);
@@ -247,6 +266,7 @@ static int check_video(struct media * m, struct source * src, const unsigned cha
   for (i = 0; i < 2 && all[i]; i++)
     printf("check: %s: %.3f%% of the samples differ, %.4f%% by more than 1\n", i ? "chroma" : "luma",
            100.0 * (double)off[i] / (double)all[i], 100.0 * (double)far[i] / (double)all[i]);
+  printf("check: the hardware's pictures together: %016llx\n", whole);
   printf("check: time a picture: %s %.2f ms, openh264 %.2f ms (by the end: %s)\n", hw_name,
          hw_n ? hw_us / 1000.0 / (double)hw_n : 0.0, sw_n ? sw_us / 1000.0 / (double)sw_n : 0.0, vdec_name(hw));
   if (same == hw_n && hw_n == sw_n && hw_n > 0) printf("check: all %lld pictures the same as openh264's\n", hw_n);
@@ -254,6 +274,59 @@ static int check_video(struct media * m, struct source * src, const unsigned cha
   vdec_close(hw);
   vdec_close(sw);
   return bad || differ || unmatched || hw_n != sw_n;
+}
+
+/* ---- --annexb FILE WIDTH HEIGHT: a raw H.264 stream (the JVT's
+   conformance streams) by the hardware decoder: "sum: N CHECKSUM" for each
+   picture, in its order ---- */
+
+static int sums_out(struct vdec * d, int * n)
+{
+  struct vpicture pic;
+  while (vdec_receive(d, &pic)) {
+    unsigned char * b = plain(&pic);
+    if (!b) return -1;
+    printf("sum: %d %016llx\n", (*n)++, sum_of(b, (size_t)pic.width * pic.height + 2 * (size_t)((pic.width + 1) / 2) * ((pic.height + 1) / 2)));
+    free(b);
+  }
+  return 0;
+}
+
+static int annexb_mode(int argc, char ** argv)
+{
+  FILE * in;
+  unsigned char * f;
+  size_t n, i, from = 0;
+  const char * err = NULL;
+  struct vdec * d;
+  int pictures = 0, vcl = 0, units = 0;
+  if (argc < 5 || !(in = fopen(argv[2], "rb"))) { fprintf(stderr, "usage: mediatool --annexb FILE.264 WIDTH HEIGHT\n"); return 2; }
+  fseek(in, 0, SEEK_END); n = (size_t)ftell(in); rewind(in);
+  if (!(f = malloc(n + 1)) || fread(f, 1, n, in) != n) { perror(argv[2]); return 1; }
+  fclose(in);
+  vcodec_hw(2);
+  if (!(d = vdec_open(VCODEC_H264, NULL, 0, atoi(argv[3]), atoi(argv[4]), 1, &err))) { printf("annexb: no hardware decoder: %s\n", err ? err : "?"); return 1; }
+  vdec_annexb(d);
+  for (i = 0; i <= n; i++) {
+    int end = i + 4 >= n, t;
+    if (!end && (f[i] || f[i + 1] || f[i + 2] != 1)) continue;
+    t = end ? 9 : f[i + 3] & 31;
+    if (vcl && (end || (t >= 6 && t <= 9) || ((t == 1 || t == 5) && (f[i + 4] & 0x80)))) {
+      size_t to = end ? n : i;
+      if (vdec_send(d, f + from, to - from, units++, &err) < 0) { printf("annexb: unit %d: %s\n", units - 1, err ? err : "?"); break; }
+      if (sums_out(d, &pictures) < 0) break;
+      from = to;
+      vcl = 0;
+    }
+    if (end) break;
+    if (t == 1 || t == 5) vcl = 1;
+  }
+  vdec_flush(d);
+  sums_out(d, &pictures);
+  printf("annexb: %d units, %d pictures (%s)\n", units, pictures, vdec_name(d));
+  vdec_close(d);
+  free(f);
+  return 0;
 }
 
 /* the media's video decoded (all its bytes fed by then, or fed here):
@@ -479,6 +552,7 @@ int main(int argc, char ** argv)
   size_t most = 0;
   int r, last = 0, seeking = seek_ms >= 0;
   if (argc > 1 && !strcmp(argv[1], "--mse")) return mse_mode(argc, argv);
+  if (argc > 1 && !strcmp(argv[1], "--annexb")) return annexb_mode(argc, argv);
   if (argc < 2 || piece < 1) {
     fprintf(stderr, "usage: mediatool FILE [OUT.wav [PIECE [SEEK_MS [AFTER_MS]]]]\n");
     return 2;

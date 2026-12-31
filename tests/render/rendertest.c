@@ -11,6 +11,7 @@
 
 static int port, ok, bad;
 static long long out[2];
+static int intel;                               /* crocus's jobs (three words: the batch, the context, 1: anew), not V3D's */
 
 static void is(const char * what, int yes) { if (yes) ok++; else { bad++; printf("rendertest: FAIL %s\n", what); } }
 
@@ -33,6 +34,7 @@ static int ask(int ch, int k, int n, const long long * v)
   st = (int)wire_get_int(&r);
   out[0] = out[1] = 0;
   if (st == 0 && k != 3) { out[0] = k == 5 ? wire_get_bool(&r) : wire_get_int(&r); if (k == 1 || k == 5) out[1] = wire_get_int(&r); }
+  if (st == 0 && k == 0) { char name[32]; wire_get_cstring(&r, name, sizeof name); intel = !strcmp(name, "crocus"); }
   mynos_freeMsg(&m);
   return st;
 }
@@ -70,15 +72,19 @@ int main(void)
   is("a fence to come refused", ASK(ch, 4, 0, 1, 77, 1, 0) != 0);
   /* drawings: their list where the session has nothing; then in a page of
      zeros (a list that ends at once, never done) */
-  is("a job outside its memory taken", ASK(ch, 4, 0, 0, 8, 0, 0, 0x70000000, 0x70000100, 0, 0, 0, 0) == 0);
+  is("a job outside its memory taken", intel ? ASK(ch, 4, 0, 0, 3, 0x70000000, 0, 1) == 0 : ASK(ch, 4, 0, 0, 8, 0, 0, 0x70000000, 0x70000100, 0, 0, 0, 0) == 0);
   f = out[0];
   is("waited for", ASK(ch, 5, token, f, 2000) == 0 && out[0] == 1);
   is("and lost", out[1] == 1 && p[0] == f && p[1] == 1);
-  is("an empty job taken", ASK(ch, 4, 0, 0, 8, 0, 0, at, at + 256, 0, 0, 0, 0) == 0);
+  is("an empty job taken", intel ? ASK(ch, 4, 0, 0, 3, at, 0, 1) == 0 : ASK(ch, 4, 0, 0, 8, 0, 0, at, at + 256, 0, 0, 0, 0) == 0);
   f = out[0];
   for (i = 0; i < 8; i++) if (ASK(ch, 5, token, f, 2000) != 0 || out[0]) break;
   is("and over in the end", out[0] == 1 && p[0] == f);
-  is("a texture's layout outside its memory", ASK(ch, 4, 1, 0, 12, 0x70000000, 64, 0, 0, 0x71000000, 0, 0x3f003f, 0, 0, 0, 0, 0x04000000) == 0);
+  if (intel) {
+    /* (what the empty job found: no end, stopped after its 2 s and lost) */
+    is("and lost too", p[1] == 2);
+    is("a context that is not there: a job", ASK(ch, 4, 0, 0, 3, at, 16, 1) == 0);
+  } else is("a texture's layout outside its memory", ASK(ch, 4, 1, 0, 12, 0x70000000, 64, 0, 0, 0x71000000, 0, 0x3f003f, 0, 0, 0, 0, 0x04000000) == 0);
   f = out[0];
   for (i = 0; i < 8; i++) if (ASK(ch, 5, token, f, 2000) != 0 || out[0]) break;
   is("over too", out[0] == 1 && p[0] == f);
