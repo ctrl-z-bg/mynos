@@ -18,9 +18,11 @@
 # pkg installs xserver with it: ports/pkgsrc/needs (mynos-m3mx.34).
 # Sound: soundd's driver, files/winesoundd.drv (mynos-m3mx.35), copied into
 # Wine's tree; patch-configure builds it, patch-dlls_mmdevapi_main.c tries it.
+# 32-bit programs (mynos-m3mx.31): patch-dlls_ntdll_unix_signal__x86__64.c,
+# their segments in the LDT as on macOS; the i386 PE half beside x86_64's.
 
 DISTNAME=	wine-11.0
-PKGREVISION=	2
+PKGREVISION=	3
 CATEGORIES=	emulators
 MASTER_SITES=	https://dl.winehq.org/wine/source/11.0/
 EXTRACT_SUFX=	.tar.xz
@@ -31,7 +33,7 @@ DISTFILES=	${DEFAULT_DISTFILES} ${LLVM_MINGW}.tar.xz
 
 MAINTAINER=	pkgsrc-users@NetBSD.org
 HOMEPAGE=	https://www.winehq.org/
-COMMENT=	Windows programs on MyNOS (Wine 11.0, 64-bit, X11, sound)
+COMMENT=	Windows programs on MyNOS (Wine 11.0, 64-bit and 32-bit, X11, sound)
 LICENSE=	gnu-lgpl-v2.1
 
 ONLY_FOR_PLATFORM=	MyNOS-*-x86_64
@@ -57,7 +59,9 @@ PREPEND_PATH+=	${WRKDIR}/${LLVM_MINGW}/bin
 CONFIGURE_ENV+=		wine_mynos=yes
 CPPFLAGS+=		-DWINE_MYNOS
 CONFIGURE_ARGS+=	--with-wine-tools=${WINE_TOOLS}
-CONFIGURE_ARGS+=	--enable-archs=x86_64
+# 32-bit programs too (WoW64: the i386 PE half, llvm-mingw's i686; one
+# 64-bit Unix half; mynos-m3mx.31)
+CONFIGURE_ARGS+=	--enable-archs=i386,x86_64
 CONFIGURE_ARGS+=	--disable-tests --disable-win16
 CONFIGURE_ARGS+=	--with-x --with-freetype
 # X's extensions that Xmynos answers, each its library loaded by name
@@ -132,7 +136,7 @@ post-install:
 	${FIND} ${DESTDIR}${PREFIX} -name '*.so' -exec ${STRIP} --strip-unneeded {} +
 	${STRIP} --strip-unneeded ${DESTDIR}${PREFIX}/lib/wine/x86_64-unix/wine \
 	    ${DESTDIR}${PREFIX}/bin/wineserver
-	${FIND} ${DESTDIR}${PREFIX}/lib/wine/x86_64-windows -type f \
+	${FIND} ${DESTDIR}${PREFIX}/lib/wine/x86_64-windows ${DESTDIR}${PREFIX}/lib/wine/i386-windows -type f \
 	    -exec ${WRKDIR}/${LLVM_MINGW}/bin/llvm-strip --strip-debug {} + \
 	    2>/dev/null || ${TRUE}
 
