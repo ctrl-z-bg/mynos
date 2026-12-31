@@ -496,15 +496,22 @@ let start ?program ~user ~env:more ~pty ~command ~output ~errors:_ ~exited () =
   Option.iter (fun d -> bridge ~user ~x11 d pid) display;
   if !verbose then log (Printf.sprintf "%s: session %s, sh %d" user c.name pid);
   let stopped = ref false in
+  (* its program ended (under the lock): the client may still send, until it
+     knows, and the console is another session's by then, maybe another
+     user's. What comes late is dropped (mynos-2sfy: its end of input, left
+     there, was the next session's, and so were its last bytes) *)
+  let over = ref false in
+  let live f = Mutex.protect c.lock (fun () -> if not !over then f ()) in
   ignore (Thread.create (fun () ->
       let code = match Mynos.wait pid with
         | Mynos.Exited n -> n | Mynos.Signaled _ -> 255
         | exception Mynos.Error _ -> 255 in
+      live (fun () -> over := true);
       release c;
       if not !stopped then exited code) ());
-  { Ssh_server.input = (fun d -> Mutex.lock c.lock; keys c d; Mutex.unlock c.lock);
-    input_eof = (fun () -> Mutex.lock c.lock; c.closed <- true; serve_reads c; Mutex.unlock c.lock);
-    resize = (fun cols rows -> Mutex.lock c.lock; c.size <- (cols, rows); Mutex.unlock c.lock);
+  { Ssh_server.input = (fun d -> live (fun () -> keys c d));
+    input_eof = (fun () -> live (fun () -> c.closed <- true; serve_reads c));
+    resize = (fun cols rows -> live (fun () -> c.size <- (cols, rows)));
     stop = (fun () -> stopped := true; kill_tree pid) }
 
 (* the "sftp" subsystem: SFTP over the files, from /home/user (scp, sftp) *)

@@ -15,7 +15,7 @@ found along the way, bug by bug, is in `doc/JOURNAL.md` (shared with
 ports, SMP, the Raspberry Pis) and `doc/JOURNAL-apps.md` (the
 applications, from `main`).
 
-Last updated: 2026-12-30
+Last updated: 2026-12-31
 
 ---
 
@@ -6167,3 +6167,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   AArch64 and i386): its tabs, address bar and suggestions at the GUI scale of Settings, the page untouched (mynos-pl2x); private
   windows, Ctrl-Shift-N, the window's menu or `ariadne --private`: no cookies nor history kept (mynos-v4g7). Installed and tried on
   the three. The bytecode needs a runtime of 2.1 with the users' and floats' primitives (as the Pis' next 2de78d5d).
+- **2026-12-31** — sshd: what a client sends after its command has ended is dropped; it was the next session's input, on the console
+  used again (mynos-2sfy): git push over ssh failed in 4 % of the turns, and one session's bytes could reach another's. nettools
+  1.25, not published yet.

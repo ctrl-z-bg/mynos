@@ -5099,3 +5099,29 @@ user may have left a link. Tried with two users, each writing a file on their C:
 - **Cost:** no code changed; the message table one byte shorter, so the audio
   bank's songs, effects and players sit one byte lower (the owner's go). Knossos's
   scenarios 191, the Escape Trial's 20, isopalace's 13, both machines.
+
+## 2026-12-31 — sshd: a session's last input was the next session's (mynos-2sfy)
+
+- **Symptom:** in MyNOX on the i386, `git push` over ssh to its own sshd failed in
+  about 4 % of the turns: the remote `git-receive-pack` found its input ended before
+  anything was sent (`fatal: the remote end hung up unexpectedly`). Pushes one after
+  the other never failed, only a clone and then a push.
+- **Suspected:** the ssh client's read of its input, the pipes around a fork.
+- **Cause:** neither. sshd gives each session a console and uses it again for a later
+  one. A session's command ended, its console was emptied and free; but the client,
+  who did not know yet, still sent its end of input (a clone's git does, at the
+  end), and `input_eof` marked the console, the next session's by then. Counted with
+  a line in sshd's log: 42 late ends, 42 sessions born with their input ended. In 16
+  more the late thing was data: 181 bytes of the push before, given to a clone.
+- **Worse than git:** what one client sent late was input to whoever logged in next,
+  whoever that was, a shell too. Seen between sessions of one user; between two
+  users it is the same code, not tried.
+- **Fix:** once its program has ended, a session does not touch its console any more
+  (`live`, sshd.ml, under the console's lock): what comes late is dropped.
+- **Checked:** the git loop, six MyNOX at once: 48 bad in 700 turns before, 0 in 1000
+  after. And without chance: `yes | ssh HOST true`, then `ssh HOST cat < /dev/null`:
+  2 MB of the first in the second, 8 times of 8, before; nothing after. That one is
+  in the suite, in MyNOX's section (`mynox-late-end`). nettools 1.25, not published.
+- **Lesson:** what is used again must be let go by everyone who held it, not only
+  emptied. And a fault in 4 % of the turns had a way to be made certain: ask what
+  would make the unlucky moment last.
