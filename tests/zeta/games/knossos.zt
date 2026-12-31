@@ -1342,6 +1342,20 @@
 # poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66:
 # expect peek: g_lair 83
+# scenario: ulaplus
+# on: zx
+# The duel's vase in ULAplus's terracotta (mynos-4zav.10, the owner's
+# colours of 2026-12-31): its red b64900, its bright band db4900 (the
+# minotaur scenario's way in; duel_colours, off when the fight ends).
+# frames: 600
+# poke: 30:g_maze_seed:246
+# poke: 30:g_maze_seed+1:6
+# poke: 30:g_lair_at:35
+# poke: 30:g_start_room:35
+# input: 60:SPACE 66: 310:SPACE 314:
+# expect scene: Fight
+# expect ulaplus colour: b64900
+# expect ulaplus colour: db4900
 game "Knossos" for zx128, msx1 megarom 256 strings 0 cells loading "knossos/palace.png"
 
 use "duel"
@@ -1510,10 +1524,59 @@ proc hint_off() bank 4:                       # (bank 4: the fight's; the home f
         ld hl,t_HINT_C
         jp txt_lines@1
 
-# the duel's ULAplus colours (mynos-4zav.10): not yet on the 128K, no
-# room (the home 13 bytes, bank 4 19; a procedure in bank 3 takes it from
-# the isometric pictures); the Duel Trial has them
-const DUEL_ULAPLUS = false
+when zx: const DUEL_ULAPLUS = true
+when msx: const DUEL_ULAPLUS = false
+
+# the duel's colours on the Spectrum (ULAplus, mynos-4zav.10; the owner's,
+# 2026-12-31): the vase's red terracotta, R5 G2 B0 (b64900 shown), its
+# bright band R6 G2 B0 (db4900); the rest the Spectrum's colours as near
+# as ULAplus has them (plain 6, BRIGHT 7; blue 2 and 3). Sixteen, the
+# Spectrum's order, spread over ULAplus's 64: entry e's colour the table's
+# (e's bit 4, BRIGHT's tables) * 8 + e's colour (bits 0-2); FLASH's tables
+# as the others. Off: the mode 0, the Spectrum's colours. A Spectrum
+# without ULAplus ignores the ports: its red stays. In assembly
+# (bank 4, the duel's: room since mynos-luds)
+when zx: proc duel_colours(on: bool) bank 4:
+    asm:
+        ld a,{on}
+        or a
+        jr z,.m                 ; (off: the mode 0)
+        ld e,0
+        .l:
+        ld bc,0xBF3B            ; (the register: entry E)
+        out (c),e
+        ld a,e
+        rra
+        and 8                   ; (bit 4: BRIGHT's tables)
+        ld d,a
+        ld a,e
+        and 7
+        or d
+        ld hl,.t
+        add a,l
+        ld l,a
+        adc a,h
+        sub l
+        ld h,a
+        ld a,(hl)
+        ld b,0xFF               ; (its value)
+        out (c),a
+        inc e
+        bit 6,e
+        jr z,.l
+        ld a,1                  ; (the palette on)
+        .m:
+        ld bc,0xBF3B
+        ld e,0x40               ; (the mode register)
+        out (c),e
+        ld b,0xFF
+        out (c),a
+        ret
+        .t:
+        db 0x00,0x02,0x54,0x1A,0xC0,0xC2,0xD8,0xDA
+        db 0x00,0x03,0x58,0x1F,0xE0,0xE3,0xFC,0xFF
+when msx: proc duel_colours(on: bool):
+    pass
 
 proc theseus_falls() bank 0:                  # (bank 0: the home full)
     asm:
