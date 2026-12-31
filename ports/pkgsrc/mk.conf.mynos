@@ -179,3 +179,12 @@ CONFIGURE_ENV+=	nb_cv_printf_lld=yes nb_cv_std_vsnprintf=yes
 CONFIGURE_ARGS.MyNOS+=	--with-pkg-install=${PREFIX}/sbin
 .endif
 
+# bash (Claude Code's Bash tool, mynos-n1kt.4): its helpers run while it
+# builds (mkbuiltins...) with the build machine's compiler (its recipe
+# gives CC_FOR_BUILD only when cross-building on NetBSD); the C library's
+# malloc, not its own on sbrk, which MyNOS's brk does not grow ("xmalloc:
+# cannot allocate 18 bytes" at its start; Alpine's too, for its own reasons)
+.if ${PKGPATH:U} == "shells/bash"
+CONFIGURE_ENV+=		CC_FOR_BUILD=${NATIVE_CC:Q}
+CONFIGURE_ARGS+=	--without-bash-malloc
+.endif
