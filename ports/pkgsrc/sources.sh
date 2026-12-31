@@ -53,13 +53,19 @@ for a; do
         v() { (cd "$d" && bmake show-var VARNAME="$1" 2>/dev/null) || true; }
         files=$(v DISTFILES) info=$(v DISTINFO_FILE) master=$(v MASTER_SITES) sub=$(v DIST_SUBDIR)
         [ -n "$files" ] || echo "  its sources: the folder's own files (files/)"
-        for f in $files; do
-            site=$(v "SITES.$f"); [ -n "$site" ] || site=${master%% *}
+        # (and the upstream patches pkgsrc applies, PATCHFILES: bash's
+        # bash53-001...; a file's sites: the first one said)
+        patches=$(v PATCHFILES) psites=$(v PATCH_SITES)
+        for f in $files $patches; do
+            site=$(v "SITES.$f")
+            case " $patches " in *" $f "*) def=$psites what=" (a patch)" ;; *) def=$master what= ;; esac
+            [ -n "$site" ] || site=$def
+            site=${site%% *}
             # (a site "-URL": the whole URL, the file renamed so; distinfo
             # names it in its DIST_SUBDIR)
             case $site in -*) url=${site#-} ;; *) url=$site$f ;; esac
             sum=$(awk -v f="(${sub:+$sub/}$f)" '$1 == "SHA512" && $2 == f { print $4 }' "$info" 2>/dev/null)
-            echo "  $f: $url (sha512 ${sum:-not in distinfo})"
+            echo "  $f$what: $url (sha512 ${sum:-not in distinfo})"
         done
         echo "MyNOS's changes: $mynos"
         echo
