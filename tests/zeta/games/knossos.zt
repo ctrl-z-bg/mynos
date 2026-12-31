@@ -10,6 +10,12 @@
 # (maze_seed's two bytes, 246 and 6: art/maze.py --find, which draws it),
 # his chamber room 35 (lair_at: its chamber as before the owner's chance
 # one, mynos-4zav.32; art/maze.py --chance the chance's).
+# On the MSX1 too (game … cells, mynos-4zav.77: knossos/msx.zt): the
+# scenarios' frames there 150 and 20 % later (the BIOS's start; the
+# labyrinth at the 128K's pace, in frames of 60 Hz; it is made 13 % slower
+# there: a few scenarios' keys and pokes their own, "# msx input:", "# msx
+# poke:")
+# msx: 150 120
 # frames: 316
 # poke: 30:g_maze_seed:246
 # poke: 30:g_maze_seed+1:6
@@ -52,6 +58,8 @@
 # expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: joystick
+# on: zx
+# (the Spectrum's joysticks: Kempston, Sinclair)
 # The Kempston joystick alone: fire starts, up walks north (as north).
 # frames: 816
 # poke: 30:g_maze_seed:246
@@ -62,6 +70,8 @@
 # expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: sinclair
+# on: zx
+# (the Spectrum's joysticks: Kempston, Sinclair)
 # The Sinclair joystick (a +2's own socket, keys 6-0): 2 on the title's
 # menu chooses it, its fire (0) starts, its up (9) walks north (as north).
 # frames: 816
@@ -74,6 +84,8 @@
 # expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: sinclairjamb
+# on: zx
+# (the Spectrum's joysticks: Kempston, Sinclair)
 # The jamb's way on the Sinclair joystick: right (7) a step, then up
 # (9), through the door (its 7 not the cursors' up).
 # frames: 816
@@ -84,6 +96,8 @@
 # expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: sinclairnotyet
+# on: zx
+# (the Spectrum's joysticks: Kempston, Sinclair)
 # Not yet on the Sinclair joystick: up (9), left (6) into his chamber,
 # the card, right (7) back out.
 # frames: 540
@@ -96,6 +110,8 @@
 # expect peek: g_room 36
 # expect peek: f_Hero_wx 32
 # scenario: sinclairagain
+# on: zx
+# (the Spectrum's joysticks: Kempston, Sinclair)
 # The escape's end on the Sinclair joystick (down 8, left 6, fire 0),
 # then the Title: the choice kept; a game begun with fire (0, the
 # escape's cheat let go once the first began: a game starts some 160
@@ -114,6 +130,8 @@
 # expect peek: g_room 111
 # expect peek: g_ey 96
 # scenario: menuback
+# on: zx
+# (the Spectrum's menu: none on the MSX)
 # 2 on the menu, then 1 (the keyboard): the cursor keys again, up (7)
 # walks north.
 # frames: 816
@@ -196,6 +214,9 @@
 # poke: 30:g_start_escape:1
 # poke: 240:g_came+36:1
 # input: 60:SPACE 66: 250:RIGHT 360:
+# msx frames: 632
+# msx poke: 186:g_maze_seed:246 186:g_maze_seed+1:6 186:g_lair_at:35 186:g_start_escape:1 464:g_came+36:1
+# msx input: 222:SPACE 229: 476:RIGHT 608:
 # expect peek: g_room 36
 # expect peek: g_msg 93
 # scenario: nogoback
@@ -266,6 +287,9 @@
 # poke: 240:rv_seed:1
 # poke: 240:rv_seed+1:1
 # input: 60:SPACE 66: 281:RIGHT 721:
+# msx frames: 1113
+# msx poke: 186:g_maze_seed:246 186:g_maze_seed+1:6 186:g_lair_at:35 186:g_start_escape:1 464:g_st_x:50 464:g_st_y:50 464:g_st_z:8 464:g_st_on:1 464:rv_seed:1 464:rv_seed+1:1
+# msx input: 222:SPACE 229: 513:RIGHT 1041:
 # expect peek: g_stars_t 1
 # expect peek: f_Hero_ko 0
 # expect peek: g_room 36
@@ -413,6 +437,10 @@
 # poke: 366:f_Hero_wx:20
 # poke: 366:f_Hero_wy:62
 # input: 60:SPACE 66: 376:LEFT 400: 404:DOWN 406: 410:SPACE 416:
+# msx frames: 716
+# msx poke: 186:g_maze_seed:246 186:g_maze_seed+1:6 186:g_lair_at:35 186:g_start_room:93 615:f_Hero_wx:20 615:f_Hero_wy:62
+# msx input: 222:SPACE 229: 627:LEFT 656: 661:DOWN 667: 670:SPACE 677:
+# (DOWN 6 frames there: the step after the walk a paced one, 7 frames, the stick read as the next begins)
 # expect peek: f_Hero_look 0
 # expect no peek: g_pulled 1
 # scenario: leverlow
@@ -897,6 +925,9 @@
 # poke: 366:f_Hero_look:0
 # poke: 366:f_Hero_shown:0
 # input: 60:SPACE 66: 386:SPACE 392: 420:UP 440: 500:SPACE 560:
+# msx frames: 930
+# msx poke: 186:g_maze_seed:246 186:g_maze_seed+1:6 186:g_lair_at:35 186:g_start_room:11 615:f_Hero_wx:33 615:f_Hero_wy:49 615:f_Hero_look:0 615:f_Hero_shown:0
+# msx input: 222:SPACE 229: 639:SPACE 646: 680:UP 704: 776:SPACE 848:
 # expect peek: g_lab_room+2 255
 # expect peek: g_sp_t 20
 # expect peek: f_Hero_wz 28
@@ -1310,7 +1341,7 @@
 # poke: 30:g_maze_seed+1:6
 # input: 60:SPACE 66:
 # expect peek: g_lair 83
-game "Knossos" for zx128 strings 0 loading "knossos/palace.png"
+game "Knossos" for zx128, msx1 megarom 256 strings 0 cells loading "knossos/palace.png"
 
 use "duel"
 use "knossos"
@@ -1371,7 +1402,24 @@ proc title_text() bank 0:
 # 6-0: the cursor keys' too), changes what the controls read (sinclair:
 # controls:); the keyboard and the Kempston are read whatever the choice
 var sinclair: bool = false                  # 2 chosen (controls:'s if, unless; the line shown, 0-1)
-proc menu_show() bank 0:
+# (the MSX: no menu, the controls told instead, the owner's, 2026-12-30;
+# gray as the menu's lines; the title's lines kept, title_text's)
+when msx: proc menu_show() bank 0:
+    asm:
+        ld b,1                              ; (color gray on black)
+        ld a,14
+        call zt_color
+        ld hl,mn
+        jp txt_lines
+        mn:
+        db 5,18,"CURSOR KEYS AND SPACE,",0
+        db 4,19,"OR A JOYSTICK IN PORT 1",0
+        db 255
+        ttk:                                ; (the title's lines, cyan; the owner's, 2026-12-23)
+        db 1,15,"EXPLORE AND FIND HOW TO FIGHT",0
+        db 3,16,"THE MINOTAUR AT ITS HEART",0
+        db 255
+when zx: proc menu_show() bank 0:
     asm:
         ld b,1                              ; (color gray on black)
         ld a,14
@@ -1404,7 +1452,7 @@ proc menu_show() bank 0:
 
 # the menu's keys, each frame of the title: 1 or 2 (the half-row 1 2 3
 # 4 5, bits 0-1), 1 if both; a choice other than the shown one shown
-proc menu_key() bank 0:
+when zx: proc menu_key() bank 0:
     asm:
         ld a,0xF7
         in a,(0xFE)
@@ -1418,6 +1466,10 @@ proc menu_key() bank 0:
         ret z
         ld (hl),a
     menu_show()
+# (the MSX: no menu, the owner's, 2026-12-30: its cursor keys and its
+# joystick in port 1 read alike, nothing to choose; mynos-4zav.77)
+when msx: proc menu_key() bank 0:
+    pass
 
 # the credits, bottom right, white (as PRESS FIRE after them) (in bank
 # 0, with the title screens that call it, since the messages' text went to
@@ -1439,15 +1491,23 @@ screen Title picture "knossos/welcome.png" data 1 music labyrinth_m bank 0:
         if start_escape != 0: go Escape
         else: go Play
 
-# the duel's hint (fight.zt's hint; the owner's, 2026-12-22): just over
-# their heads, till the fight's end, by txt_lines through a trampoline
-# mapping data bank 3, its lines there (the home full: HE'S BLOCKING... at
-# 8, 9; WHERE'S THE OPENING? at 6, 10)
-const HINT_L: rom u8[] = [8, 9, 72, 69, 39, 83, 32, 66, 76, 79, 67, 75, 73, 78, 71, 46, 46, 46, 0, 6, 10, 87, 72, 69, 82, 69, 39, 83, 32, 84, 72, 69, 32, 79, 80, 69, 78, 73, 78, 71, 63, 0, 255] data 3
+# the duel's hint (fight.zt's hint; the owner's, 2026-12-22): where the
+# fight's words are, till his next blow lands (the owner's, 2026-12-30), by
+# txt_lines through a trampoline mapping data bank 1, its lines there (the
+# home full: HE'S BLOCKING... at 8, 7; WHERE'S THE OPENING? at 6, 8);
+# hint_off: their spaces (HINT_C), through the same trampoline (data 1:
+# data 3 is the 128K's isometric pictures' room, a table more there moved
+# one into the audio bank)
+const HINT_L: rom u8[] = [8, 7, 72, 69, 39, 83, 32, 66, 76, 79, 67, 75, 73, 78, 71, 46, 46, 46, 0, 6, 8, 87, 72, 69, 82, 69, 39, 83, 32, 84, 72, 69, 32, 79, 80, 69, 78, 73, 78, 71, 63, 0, 255] data 1
+const HINT_C: rom u8[] = [6, 7, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 0, 6, 8, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 0, 255] data 1
 proc hint():
     asm:
         ld hl,t_HINT_L
-        jp txt_lines@3
+        jp txt_lines@1
+proc hint_off() bank 4:                       # (bank 4: the fight's; the home full)
+    asm:
+        ld hl,t_HINT_C
+        jp txt_lines@1
 
 proc theseus_falls() bank 0:                  # (bank 0: the home full)
     asm:
@@ -1546,7 +1606,7 @@ proc ch_tick() bank 0:
 # free while the card shows): its bank mapped from the home's code. From
 # shadow's own, in bank 0 at 0xC000, the mapping paged that code out: the
 # shade gone since it moved there (12-18; the owner's, 2026-12-22)
-proc shade_copy():
+when zx: proc shade_copy():
     asm:
         ld a,(rv_bank)
         push af
@@ -1560,7 +1620,7 @@ proc shade_copy():
         pop af
         jp zf_map
 
-proc shadow() bank 0:                          # (bank 0: the home full)
+when zx: proc shadow() bank 0:                          # (bank 0: the home full)
     asm:
         ld hl,0x5800 + 11
         ld b,13                 ; (row 12: his feet's line drawn a line lower)
@@ -1659,6 +1719,74 @@ proc shadow() bank 0:                          # (bank 0: the home full)
         djnz .ln
         ret
 
+# (the MSX's, mynos-4zav.77: the same shade, its frame's columns copied
+# out of its bank (zc_fig_get, figmsx.asm's frames by columns), each byte
+# ORed with itself a pixel either way, drawn twice, the second a line
+# lower, into the bitmap (zc_orbyte); its cells red on black in zx_amap)
+when msx: proc shadow() bank 0:
+    asm:
+        ld d,0
+        .ar:
+        ld e,11
+        .ac:
+        call zc_amap_at
+        ld (hl),0x02            ; (red on black, not bright: the owner's, 2026-12-17)
+        inc e
+        ld a,e
+        cp 21
+        jr c,.ac
+        inc d
+        ld a,d
+        cp 13
+        jr c,.ar
+        ld d,0
+        ld e,11
+        ld bc,0x0D0A
+        call zc_attrs_show
+        ld a,{T_ALL} + {M_IDLE_A} + 1
+        call zc_fig_get
+        xor a
+        call .pass
+        ld a,1
+        .pass:
+        ld hl,zi_buf
+        ld b,(hl)               ; its columns
+        inc hl
+        add a,(hl)              ; its first line (+ the pass's)
+        inc hl
+        ld c,a
+        ld a,32                 ; centred: (32 - its columns) / 2
+        sub b
+        srl a
+        ld e,a                  ; E: the column
+        .col:
+        push bc
+        ld a,c
+        add a,(hl)              ; its first line with ink
+        inc hl
+        ld d,a                  ; D: the line
+        ld b,(hl)               ; how many
+        inc hl
+        ld a,b
+        or a
+        jr z,.nc
+        .by:
+        ld a,(hl)
+        inc hl
+        ld c,a
+        add a,a
+        or c
+        srl c
+        or c
+        call zc_orbyte
+        inc d
+        djnz .by
+        .nc:
+        inc e
+        pop bc
+        djnz .col
+        ret
+
 screen Shaking picture "knossos/collapse.png" cells dark 8 data 1:
     # (the owner's, 2026-12-12: the Collapse's picture, kept once, its
     # right half shown, the palace falling; its left, Ariadne weeping,
@@ -1682,10 +1810,37 @@ screen Shaking picture "knossos/collapse.png" cells dark 8 data 1:
 # values as the labyrinth leaves them, then the Chamber (the Escape
 # Trial's: none, the escape its game)
 proc chamber_in() bank 4:
-    duel_hp = 48 + 4 * axes                 # (twelve axes: 96, as eight at 6 each were)
-    open_fist = HIGH if foe & 1 != 0 else LOW
-    open_kick = LOW if foe & 2 != 0 else HIGH
-    wise = wisdom
-    scroll_bits = scrolls_got           # (each scroll its own blow's ease: the owner's, 2026-12-19)
-    if duel_hp > FULL: duel_hp = FULL
+    # duel_hp = 48 + 4 * axes, FULL at most (twelve axes: 96, as eight at 6
+    # each were); open_fist = HIGH if foe & 1 != 0 else LOW; open_kick = LOW
+    # if foe & 2 != 0 else HIGH; wise = wisdom; scroll_bits = scrolls_got
+    # (each scroll its own blow's ease: the owner's, 2026-12-19). In
+    # assembly: bank 4 full, the duel's hint cleared, 2026-12-30
+    asm:
+        ld a,({&axes})
+        add a,a
+        add a,a
+        add a,48
+        cp {FULL}+1
+        jr c,.h
+        ld a,{FULL}
+        .h:
+        ld ({&duel_hp}),a
+        ld a,({&foe})
+        rrca
+        ld a,{LOW}
+        jr nc,.f
+        ld a,{HIGH}
+        .f:
+        ld ({&open_fist}),a
+        ld a,({&foe})
+        and 2
+        ld a,{HIGH}
+        jr z,.k
+        ld a,{LOW}
+        .k:
+        ld ({&open_kick}),a
+        ld a,({&wisdom})
+        ld ({&wise}),a
+        ld a,({&scrolls_got})
+        ld ({&scroll_bits}),a
     go Chamber

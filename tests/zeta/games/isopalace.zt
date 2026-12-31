@@ -1,0 +1,89 @@
+# isopalace.zt: Knossos's isometric world on the 128K and the MSX1, the
+# same pixels (mynos-4zav.77.1): its palace with Knossos's own options
+# (shifts 4 once flip dark top 12), a room built by the game (palace.set,
+# draw(255)) with the bull-leaping fresco (painted blocks), a column, a
+# larnax and spikes; Theseus in two parts (his top half over his legs,
+# composed as placed: top), walked each of the four ways (two of them
+# mirrored: on the 128K flipped as drawn, on the MSX by the compiler, in
+# a MegaROM's banks), a labrys, a stone and Ariadne beside him. The room
+# in the game's colours (dark: zi_attr). Every 10 steps "dump N": the
+# runners write the screen's bitmap, on the MSX compared with the 128K's
+# (game.sh: expect bits).
+# frames: 1300
+# expect log: dump 160
+# expect bits: same
+game "Isopalace" for zx128, msx1 megarom 128
+
+world palace = iso "knossos/rooms.txt" blocks "knossos/blocks.txt" objects "knossos/objects.txt" cols 7 rows 7 layers 4 ink 6 paper 0 shifts 4 once flip dark top 12:
+    '#': ashlar
+    'f': slab
+    '^': spikes
+    'c': larnax
+    'k': column
+    'K': capital
+
+const ASHLAR = 1                            # blocks.txt's
+const SLAB = 2
+const SPIKES = 3
+const LARNAX = 4
+const COLUMN = 5
+const CAPITAL = 6
+const FRESCO = 36                           # the painted ones: the fresco's top course, its lower
+
+var k: u8 = 0
+var x: u8 = 30
+var y: u8 = 30
+
+# the room: a floor of slabs, spikes in a corner; walls along x = 0 and
+# y = 0, three high, the fresco on the back one (Knossos's place: x 4 to
+# 6, layers 1 and 2); a column and its capital, a larnax
+proc build():
+    for cx in 0 .. 7:
+        for cy in 0 .. 7:
+            palace.set(cx, cy, 0, SLAB)
+    palace.set(6, 6, 0, SPIKES)
+    palace.set(5, 6, 0, SPIKES)
+    for c in 0 .. 7:
+        for z in 1 .. 4:
+            palace.set(c, 0, z, ASHLAR)
+            palace.set(0, c, z, ASHLAR)
+    for j in 0 .. 3:
+        palace.set(4 + j, 0, 2, FRESCO + j)
+        palace.set(4 + j, 0, 1, FRESCO + 3 + j)
+    palace.set(2, 4, 1, COLUMN)
+    palace.set(2, 4, 2, CAPITAL)
+    palace.set(5, 3, 1, LARNAX)
+
+main:
+    build()
+    asm:
+        ld a,ZI_ATTR                        ; (lit: the room's colours)
+        ld (zi_attr),a
+    palace.draw(255)
+    palace.place(1, labrys, 84, 24, 12)
+    palace.place(2, stone, 40, 84, 0)
+    palace.place(3, ariadne, 90, 90, 0)
+    palace.place(0, legs, x, y, 0)
+    palace.update()
+    loop:
+        if k % 10 == 0:
+            log "dump {}", k                # (two frames still: its picture whole)
+            wait frame
+            wait frame
+            if k == 160:
+                loop:
+                    wait frame
+        wait frame
+        if k < 40: x += 1
+        elif k < 80: y += 1
+        elif k < 120: x -= 1
+        elif k < 160: y -= 1
+        # (his picture: each way 40 steps, a picture each 3, his walk's six
+        # after the standing one; +x and -y mirrored)
+        let f: u8 = (k // 3) % 6 + 1
+        if k < 40: palace.place(0, legs_se0 + f, x, y, 0)
+        elif k < 80: palace.place(0, legs + f, x, y, 0)
+        elif k < 120: palace.place(0, legs_nw0 + f, x, y, 0)
+        else: palace.place(0, legs_ne0 + f, x, y, 0)
+        palace.update()
+        k += 1

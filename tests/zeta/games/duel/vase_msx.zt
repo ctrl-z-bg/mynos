@@ -1,0 +1,500 @@
+# vase_msx.zt: the vase of the duel on the MSX's screen 2 (mynos-3rsx.56):
+# fight.zt's procedures that write the Spectrum's screen, for the MSX, the
+# same pixels. There the video memory is behind a port: the vase is made in
+# the RAM's copy the large sprites move over (backdrop tiles, figmsx.asm:
+# zf_bg, a row of cells a page, a cell's 8 lines together), and a flush
+# sends the cells that changed (zf_dirty). What fight.zt lowers from the
+# cells' codes is lowered here from the pixels.
+when msx:
+    const VDP = true
+    const VASE_MSX = 0x16                    # black on dark red (fired clay)
+    const VASE_LIT = 0x18                    # on medium red: the light's side
+    const PUFF_MSX = 0xE6                    # his breath: gray on the clay
+    var vase_low: bool = false               # the bands lowered: a cell drawn from now on lowered too
+
+    # the fight's pace, the 128K's step by step (mynos-4zav.77): a step
+    # takes it a frame of 20 ms, more when a figure is drawn again (its pose
+    # or place changed: Theseus 2.6 frames, the Minotaur 3, both 4.3;
+    # measured over two fights, mynos-3rsx.56's scenarios), the MSX less
+    # (its 60 Hz frames shorter, its figures quicker to draw): the
+    # parries' windows and the tells, counted in steps, kept. Here each
+    # step waits for the 128K's time, in fifths of a 60 Hz frame (a 50 Hz
+    # frame six), the drawing seen now the last step's; what a wait passes
+    # by (under a frame) taken off the next
+    const PACE_0 = 6                         # nothing drawn again: 1.05 frames of the 128K (×6/5)
+    const PACE_T = 16                        # Theseus: 2.6
+    const PACE_M = 18                        # the Minotaur: 3
+    const PACE_TM = 26                       # both: 4.3
+    var pace_tp: u8 = 0
+    var pace_tx: u8 = 0
+    var pace_mp: u8 = 0
+    var pace_mx: u8 = 0
+    var pace_owed: u8 = 0
+    var pace_t0: u16 = 0
+    proc pace():
+        if DUEL_LOG:
+            if age == 60: log "vram clash"   # (its picture's sum: a test's)
+        let c: u8 = PACE_0
+        let t: bool = fighter.pose != pace_tp or fighter.x != pace_tx
+        if beast.pose != pace_mp or beast.x != pace_mx:
+            c = PACE_TM if t else PACE_M
+        elif t: c = PACE_T
+        pace_tp = fighter.pose
+        pace_tx = fighter.x
+        pace_mp = beast.pose
+        pace_mx = beast.x
+        if age == 0:                         # (the fight's first step: from now)
+            pace_owed = 0
+            asm:
+                ld hl,(sys_frame)
+                ld ({pace_t0}),hl
+            return
+        pace_owed += c
+        asm:
+            ld a,(0x002B)           ; the BIOS: bit 7, a machine at 50 Hz
+            rlca
+            ld b,5
+            jr nc,.w
+            inc b
+            .w:
+            ld hl,(sys_frame)
+            ld de,({pace_t0})
+            or a
+            sbc hl,de               ; the frames since the last step's wait
+            ld a,h
+            or a
+            jr nz,.late
+            ld a,l
+            cp 40
+            jr nc,.late
+            ld c,a
+            xor a
+            push bc
+            inc c
+            dec c
+            jr z,.z
+            .m:
+            add a,b
+            dec c
+            jr nz,.m
+            .z:
+            pop bc
+            ld e,a                  ; in fifths
+            ld a,({pace_owed})
+            sub e
+            jr c,.over
+            jr z,.done
+            halt                    ; the 128K would still be at it
+            jr .w
+            .over:
+            neg                     ; past it: taken off the next (a frame at most)
+            cp b
+            jr c,.keep
+            .late:
+            ld a,b
+            .keep:
+            neg
+            jr .set
+            .done:
+            xor a
+            .set:
+            ld ({pace_owed}),a      ; (0, or 256 less what was passed)
+            ld hl,(sys_frame)
+            ld ({pace_t0}),hl
+
+    # the screen a bitmap, black on black, unseen until the curtain
+    proc vase_screen() bank 0:
+        color black on dark_red border black # (the paper: which of a tile's colours is the ink)
+        backdrop tiles
+        vase_low = false
+
+    proc curtain(n: u8) bank 4:
+        asm:
+            ld a,{n}
+            ld c,a
+            ld a,{CURTAIN}
+            sub c
+            call .col
+            ld a,{CURTAIN} - 1
+            add a,c
+            call .col
+            jr .end
+            .col:
+            cp {SHINE}
+            ld d,{VASE_MSX}
+            jr c,.d
+            ld d,{VASE_LIT}
+            .d:
+            add a,a
+            add a,a
+            add a,a
+            ld e,a
+            ld h,0x60               ; (0x2000, to write)
+            .l:
+            di
+            ld a,e
+            out (0x99),a
+            ld a,h
+            out (0x99),a
+            ld b,8
+            .o:
+            ld a,d
+            out (0x98),a
+            djnz .o
+            ei
+            inc h
+            ld a,h
+            cp 0x78
+            jr c,.l
+            ret
+            .end:
+
+    # cell (c, r) shows tile t
+    proc vase_cell(c: u8, r: u8, t: u8):
+        asm:
+            ld a,{r}
+            ld d,a
+            ld a,{c}
+            ld e,a
+            call zf_dirty
+            ld a,d
+            add a,zf_bg/256
+            ld h,a
+            ld a,e
+            add a,a
+            add a,a
+            add a,a
+            ld l,a
+            ld a,({&vase_low})
+            or a
+            jr z,.put
+            inc d
+            call zf_dirty
+            push hl
+            ld hl,{&VASE_SAG}
+            ld d,0
+            add hl,de
+            ld a,(hl)
+            pop hl
+            add a,l                 ; (4 at most: the same cell)
+            ld l,a
+            .put:
+            ld a,{t}
+            di
+            call zf_draw
+            ei
+
+    # the charge's puff (fight.zt's, the same cell): its own colours
+    proc puff(t: u8):
+        asm:
+            ld a,(f_Beast_puffed)
+            cp 3
+            jr nc,.end
+            ld c,a
+            ld a,(f_Beast_u)
+            ld b,a
+            ld a,({&side})
+            or a
+            ld a,b
+            jr nz,.r
+            sub 32
+            jr .y
+            .r:
+            ld a,255
+            sub b
+            add a,25
+            .y:
+            rrca
+            rrca
+            rrca
+            and 31
+            ld e,a
+            ld a,c
+            cp 2
+            jr z,.gone
+            ld a,(f_Fighter_u)
+            ld b,a
+            ld a,(f_Beast_u)
+            sub b
+            cp {FAR}
+            jr c,.end
+            ld a,{t}
+            add a,14
+            add a,c
+            ld c,{PUFF_MSX}
+            jr .put
+            .gone:
+            ld a,{t}
+            ld c,{VASE_MSX}
+            .put:
+            push af
+            ld d,12
+            call zf_dirty
+            ld a,e
+            add a,a
+            add a,a
+            add a,a
+            ld l,a
+            ld h,zf_bg/256 + 12
+            pop af
+            ld d,l
+            di
+            call zf_draw
+            ld a,d
+            out (0x99),a
+            ld a,0x6C               ; (0x2000 + 12 rows, to write)
+            out (0x99),a
+            ld b,8
+            .o:
+            ld a,c
+            out (0x98),a
+            djnz .o
+            ei
+            .end:
+
+    # rows r0..r1 (r1 not) of columns c0..c1 (c1 not) lowered by the
+    # column's sag, the lines left above them fill (255: the last of them
+    # clay); 1: cells vase_cell drew lowered
+    proc vase_lift(c0: u8, c1: u8, r0: u8, r1: u8, fill: u8):
+        asm:
+            ld a,{fill}
+            dec a
+            jr z,.done
+            ld a,{c0}
+            ld c,a
+            .col:
+            ld a,{c1}
+            cp c
+            jr z,.done
+            ld hl,{&VASE_SAG}
+            ld b,0
+            add hl,bc
+            ld a,(hl)
+            or a
+            jr z,.next
+            push bc
+            ld b,a                  ; B = its lines
+            ld a,c
+            add a,a
+            add a,a
+            add a,a
+            ld c,a                  ; C = the column's bytes
+            ld a,{r1}               ; the last line it takes: 8 r1 + B - 1, 191 at most
+            add a,a
+            add a,a
+            add a,a
+            add a,b
+            dec a
+            cp 192
+            jr c,.in
+            ld a,191
+            .in:
+            ld e,a
+            call .addr
+            push hl                 ; there; from B lines above
+            ld a,e
+            sub b
+            ld e,a
+            call .addr
+            ex de,hl
+            ld a,{r0}               ; how many: from 8 r0's to that one
+            add a,a
+            add a,a
+            add a,a
+            neg
+            add a,l
+            inc a
+            pop hl
+            push bc
+            ld b,a
+            .mv:
+            ld a,(de)
+            ld (hl),a
+            ld a,e
+            and 7
+            jr nz,.e1
+            ld a,e
+            add a,8
+            ld e,a
+            dec d
+            .e1:
+            dec e
+            ld a,l
+            and 7
+            jr nz,.l1
+            ld a,l
+            add a,8
+            ld l,a
+            dec h
+            .l1:
+            dec l
+            djnz .mv
+            pop bc
+            xor a                   ; the last line left: the clay; then the fill, up
+            .fl:
+            ld (hl),a
+            dec l
+            ld a,{fill}
+            djnz .fl
+            pop bc
+            .next:
+            inc c
+            jr .col
+            .addr:                  ; line A of the column: HL (L = A's too)
+            ld l,a
+            rrca
+            rrca
+            rrca
+            and 31
+            add a,zf_bg/256
+            ld h,a
+            ld a,l
+            and 7
+            or c
+            ld l,a
+            ret
+            .done:
+
+    # the glaze under the foot's curve, the sides' arcs (fight.zt's, its
+    # glyphs for the redraw not needed: the RAM's copy is what is redrawn)
+    proc vase_frame(first: u8):
+        asm:
+            ld c,0
+            .col:
+            ld hl,{&VASE_SAG}
+            ld b,0
+            add hl,bc
+            ld a,{VASE_SAG_MAX}
+            sub (hl)
+            jr z,.cn
+            ld b,a
+            ld a,c
+            add a,a
+            add a,a
+            add a,a
+            add a,7                 ; (the last lines of the last row)
+            ld l,a
+            ld h,zf_bg/256 + 23
+            .gl:
+            ld (hl),255
+            dec l
+            djnz .gl
+            .cn:
+            inc c
+            ld a,c
+            cp 32
+            jr c,.col
+            xor a
+            ld ({&vf_lo}),a
+            ld hl,.dith
+            ld c,0
+            .dl:
+            call .pair
+            ld a,c                  ; (lines 46 on: every 4 the same)
+            cp 49
+            jr c,.dn
+            and 3
+            cp 1
+            jr nz,.dn
+            ld de,-8
+            add hl,de
+            .dn:
+            inc c
+            ld a,c
+            cp 96
+            jr c,.dl
+            ld a,2
+            ld ({&vf_lo}),a
+            ld hl,.deep
+            ld c,0
+            .dd:
+            call .pair
+            inc c
+            ld a,c
+            cp 9
+            jr c,.dd
+            jp .done
+            .pair:                  ; line C and its mirror from the foot
+            ld a,(hl)
+            ld ({&vf_q0}),a
+            inc hl
+            ld a,(hl)
+            ld ({&vf_q1}),a
+            inc hl
+            push hl
+            ld a,c
+            call .four
+            ld a,191
+            sub c
+            call .four
+            pop hl
+            ret
+            .four:                  ; line A: its columns lo, lo + 1, 30 - lo, 31 - lo
+            push bc
+            ld b,a
+            rrca
+            rrca
+            rrca
+            and 31
+            add a,zf_bg/256
+            ld h,a
+            ld a,b
+            and 7
+            ld b,a
+            ld a,({&vf_lo})
+            add a,a
+            add a,a
+            add a,a
+            ld c,a
+            or b
+            ld l,a
+            ld a,({&vf_q0})
+            or (hl)
+            ld (hl),a
+            ld a,l
+            add a,8
+            ld l,a
+            ld a,({&vf_q1})
+            or (hl)
+            ld (hl),a
+            ld a,240
+            sub c
+            or b
+            ld l,a
+            ld a,({&vf_q1})
+            call .rev
+            or (hl)
+            ld (hl),a
+            ld a,l
+            add a,8
+            ld l,a
+            ld a,({&vf_q0})
+            call .rev
+            or (hl)
+            ld (hl),a
+            pop bc
+            ret
+            .rev:
+            ld c,a
+            ld d,8
+            .rv:
+            rr c
+            rla
+            dec d
+            jr nz,.rv
+            ret
+            .dith:      ; ;@rom (read only: the ROM's, gen.ml)
+            db 255,255,255,255,255,255,255,255,255,255,255,253,255,254,255,245
+            db 255,254,255,212,255,250,255,80,255,232,255,64,255,168,255,64
+            db 255,168,253,64,255,160,245,0,254,128,253,0,250,128,245,0
+            db 254,128,244,0,250,128,244,0,250,128,212,0,250,0,208,0
+            db 250,128,212,0,250,0,208,0,234,0,212,0,234,0,80,0
+            db 234,0,212,0,234,0,80,0,234,0,212,0,234,0,80,0
+            db 232,0,208,0
+            .deep:      ; ;@rom (read only: the ROM's, gen.ml)
+            db 250,128,212,0,168,0,64,0,168,0,64,0,128,0,0,0
+            db 128,0
+            .done:
+        vase_low = true
+else:
+    const VDP = false

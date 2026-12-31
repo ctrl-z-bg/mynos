@@ -6037,6 +6037,34 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   pymynos's wheel and sdist (license-files) and in py313-mynos (share/doc/py313-mynos/LICENSE); pyproject's
   urls (the repository, the guide, the reference) and classifiers, no person named. Both rebuilt, not
   published.
+- **2026-12-29** — Zeta's isometric rooms on the MSX1 and MSX2, a trial (branch `iso-msx`, mynos-3rsx.54):
+  `isoroom.zt` runs in screen 2, the same pixels, a step 47 ms for the Spectrum's 42; not Knossos.
+- **2026-12-29** — The MSX's isometric compositor (`runtime/isomsx.asm`, branch `iso-msx`, mynos-3rsx.54):
+  isoroom's step 52,000 T for 172,000 (14.5 ms, within a frame), a room 0.33 s for 0.73, the same pixels
+  (`isopix.zt`, new); 390 bytes of ROM, 19 of RAM. The Spectrum's engine as it was.
+- **2026-12-30** — Knossos, the whole game, on the MSX1 (branch `knossos-msx`, mynos-4zav.77): a 256 KB
+  MegaROM, the labyrinth's buffers in the duel's backdrop, bank 0's code in its last bank; four ROM-write bugs
+  found (run_rom's WATCH); its scenarios 93 of 93 on the 128K, 88 of 88 on the MSX; the 128K's builds the same bytes.
+- **2026-12-30** — The Escape Trial on the MSX1 (branch `knossos-msx`, mynos-4zav.77): `game … cells`, the
+  Spectrum's cells on screen 2 (runtime/msxcell.asm); an asm block's written data and operands in RAM on the MSX
+  (gen.ml); knossos/msx.zt's seven procedures; the 128K's builds the same bytes; Zeta's suite 619 ok.
+- **2026-12-30** — Knossos's isometric world on the MSX1 (branch `knossos-msx`, mynos-4zav.77.1): `once`, `flip`,
+  `dark`, `top`, painted blocks and the pictures in a MegaROM's banks; `isopalace.zt`, the 128K's bitmaps to the
+  pixel at 17 steps (`# expect bits: same`); every other build the same bytes; Zeta's suite 615 ok.
+- **2026-12-30** — The MSX's duel at the 128K's pace, step by step (branch `knossos-msx`, mynos-4zav.77): each
+  step the Spectrum's time for what it draws (21, 52, 60, 85 ms: nothing, Theseus, the Minotaur, both), the
+  windows of the parries and the counter as long; `when zx: proc …` on one line, `fight.zt` five prefixes and
+  two lines from next's. Against Fuse, contention counted: 28.7 ms a step for 29.8 (mynos-3rsx.56).
+- **2026-12-30** — Knossos's whole duel on the MSX1 and MSX2, a trial (branch `knossos-msx` from `duel-msx`,
+  mynos-3rsx.56): the Duel Trial with its rules, texts, music and sounds, one source with the Spectrum's
+  (`duel/fight.zt`: seven lines and an indentation; the vase's drawing for the MSX in `duel/vase_msx.zt`), Zeta's
+  `backdrop tiles` on the MSX. 445 steps of a fight the Spectrum's to the pixel; the game's 19 scenarios pass on
+  both MSXs; 7.5 KB of RAM of the 13 there are. The Spectrum's builds, Knossos's too, the same bytes. Not in
+  next: Alessandro's files change. Not tried on a real MSX.
+- **2026-12-29** — Large sprites on the MSX's screen 2, a trial (`runtime/figmsx.asm`, branch `duel-msx` from
+  `iso-msx`, mynos-3rsx.55): Knossos's Theseus and Minotaur over their vase on an MSX1, moved with the keys
+  (`figduel.zt`), none of the fight's rules; the Spectrum's pixels (`figpix.zt`); both redrawn in 32 ms (the
+  Spectrum 61), one in 15 (27). A MegaROM: 47 KB of frames, 7 KB of RAM.
 - **2026-12-29** — sh: Tab completes the programs of PATH whose names have a dot, such as pkgsrc's
   python3.13 and pydoc3.13. Before, only `.byte`/`.opt` files and names without a dot were in the list
   (mynos-mfyx). Lane e's seventh boot checks it with a copy of hello.byte named hello3.13.

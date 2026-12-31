@@ -37,6 +37,9 @@ let tpq = 24
    3,546,900 / 2), and the CPU's for the beeper: the machine built's *)
 let psg_clock = ref 3579545.
 let cpu_clock = ref 3_500_000
+(* the machine's frames a second: a tone's steps, its samples' 50 Hz
+   frames, last as long on a 60 Hz MSX (its notes' lengths the player's) *)
+let frame_hz = ref 50
 
 let op_vol = 0x80 and op_rest = 0x90 and op_hold = 0x91 and op_len = 0x92 and op_rep = 0x93
 and op_endrep = 0x94 and op_loop = 0x95 and op_stop = 0x96 and op_tempo = 0x97 and op_release = 0x98
@@ -374,6 +377,21 @@ let tone_frames sm v =
 let tone_image (smp, v) =
   let sm = Hashtbl.find samples smp in
   let vols, loop = tone_frames sm v in
+  (* (at 60 Hz: each frame the 50 Hz frame then sounding; its start as
+     long, rounded to a frame; its loop repeated till a whole number of
+     frames, as long exactly: Knossos's flute pulsing three times in the
+     lament's first note, not four) *)
+  let vols, loop =
+    if !frame_hz = 50 then vols, loop else begin
+      let a = Array.of_list vols and n = List.length vols and hz = !frame_hz in
+      let rec gcd x y = if y = 0 then x else gcd y (x mod y) in
+      let lp = n - loop in
+      let u = 50 / gcd (lp * hz) 50 in
+      let loop' = (loop * hz + 25) / 50 and lp' = lp * u * hz / 50 in
+      List.init (loop' + lp') (fun j ->
+          if j < loop' then a.(min (loop - 1) (j * 50 / hz))
+          else a.(loop + ((j - loop') * 50 / hz) mod lp)), loop'
+    end in
   let steps = ref [] and loop_step = ref 0 in
   List.iteri (fun f vol ->
       if f = loop then loop_step := List.length !steps;

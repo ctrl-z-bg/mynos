@@ -1448,9 +1448,20 @@ let rec decl ?(at = 0) src =
         if is_op st "," then (advance st; targets (t :: acc)) else List.rev (t :: acc) in
       let ts = targets [] in
       finish st;
-      let block rest =
-        if rest <> [] then [ { d = Block ("inline", rest, []); dline = no } ]
-        else begin
+      let block (ln : line) rest =
+        match rest with
+        | TName ("proc" | "inline" | "actor" | "scene" | "const") :: _ ->
+          (* when T: proc …: on one line, its body indented under it (a
+             proc for each machine, its text as it was: Knossos's, the
+             128K's and the MSX's, mynos-4zav.77): the line read again as
+             that declaration *)
+          let k = String.index ln.text ':' in
+          let text = String.trim (String.sub ln.text (k + 1) (String.length ln.text - k - 1)) in
+          src.i <- src.i - 1;
+          src.lines.(src.i) <- { ln with text };
+          (match decl ~at:ln.indent src with Some d -> [ d ] | None -> [])
+        | _ :: _ -> [ { d = Block ("inline", rest, []); dline = no } ]
+        | [] -> begin
           skip_blank src;
           match cur src with
           | Some l2 when l2.indent > l.indent ->
@@ -1463,7 +1474,7 @@ let rec decl ?(at = 0) src =
             go []
           | _ -> err no "when …: its declarations below it, indented"
         end in
-      let yes = block rest in
+      let yes = block l rest in
       skip_blank src;
       let no_ = match cur src with
         | Some m when m.indent = l.indent ->
@@ -1473,7 +1484,7 @@ let rec decl ?(at = 0) src =
              let eh, erest = header src m et in
              (* else when X: (a chain) is not built: it was read as else *)
              if List.length eh > 1 then err m.no "else …: when chains are not built (else: only)";
-             block erest
+             block m erest
            | _ -> [])
         | _ -> [] in
       mk (When (ts, yes, no_))
