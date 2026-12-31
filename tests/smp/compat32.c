@@ -22,6 +22,7 @@
    clears %fs. Lines "compat32: ... ok" or "FAIL". Not on the other
    processors. */
 
+#define _GNU_SOURCE                     /* (REG_RIP, REG_CSGSFS) */
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>
@@ -289,9 +290,13 @@ int main(void)
   set_entry(12, 0, 0xFFFFF, 1, 1, 1);
   memset(rd, 0, sizeof rd);
   r = modify_ldt(0, rd, sizeof rd);
-  check("modify_ldt reads the entries back", r == 13 * 8 && ((uint64_t *)rd)[0] != 0 &&
-        ((((uint64_t *)rd)[0] >> 40) & 0xFF) == 0xFB &&            /* present, DPL 3, code, read, accessed */
-        ((((uint64_t *)rd)[0] >> 52) & 0xF) == 0xD);               /* 4 KB pages, 32-bit, avl */
+  {
+    uint64_t d0;
+    memcpy(&d0, rd, sizeof d0);
+    check("modify_ldt reads the entries back", r == 13 * 8 && d0 != 0 &&
+          ((d0 >> 40) & 0xFF) == 0xFB &&            /* present, DPL 3, code, read, accessed */
+          ((d0 >> 52) & 0xF) == 0xD);               /* 4 KB pages, 32-bit, avl */
+  }
   {
     struct user_desc d;
     memset(&d, 0, sizeof d);
@@ -309,7 +314,7 @@ int main(void)
   check("32-bit code at the LDT's selector, back by a far return", (r >> 32) == 1234 && blocks[0].seen == 1234);
   check("%fs still the 32-bit block's in 64-bit code, until arch_prctl", fs_sel() == LDT_SEL(1));
   fs_back(tls);
-  check("arch_prctl's FS: %fs cleared, the TLS back", fs_sel() == 0 && printf("") == 0);
+  check("arch_prctl's FS: %fs cleared, the TLS back", fs_sel() == 0 && printf("%s", "") == 0);
 
   /* threads: each its own %fs, all switched and preempted in 32-bit code */
   for (i = 0; i < THREADS; i++) pthread_create(&t[i], NULL, thread, (void *)i);
