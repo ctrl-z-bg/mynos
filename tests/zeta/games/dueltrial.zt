@@ -189,8 +189,10 @@
 # as the Spectrum's 300); the whole from 446 to 452: 449.
 # poke: 44:g_ai:4
 # frames: 1114
-# input: 20:SPACE 24: 184:SPACE+RIGHT 188: 296:LEFT 334: 336:SPACE 340:
+# input: 20:SPACE 24: 186:SPACE+RIGHT 190: 306:LEFT 344: 346:SPACE 350:
 # msx input: 233:SPACE 237: 449:SPACE+RIGHT 454: 583:LEFT 629: 631:SPACE 636:
+# (the 128K's: the spring at 186, LEFT from 306, with its contention,
+# mynos-frmu; it was 184 and 296, the steps then shorter)
 # expect log: behind
 # expect log: struck
 # scenario: picture

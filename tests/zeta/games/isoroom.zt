@@ -21,10 +21,13 @@
 # input: 60:RIGHT 150:
 # scenario: blocked
 # On the pillar's row (y 48) the figure walks right into the pillar (x 64
-# to 79): it stops with its box's right side against it, at x 52.
+# to 79): it stops with its box's right side against it, at x 52. (Put on
+# the row, not walked down to it: a press timed to the frame missed it on
+# the 128K with its contention, mynos-frmu.)
 # on: zx
 # frames: 400
-# input: 30:DOWN 120:RIGHT 340:
+# poke: 40:g_hy:48
+# input: 40:RIGHT 340:
 # expect log: at x 52 y 48 z 0
 # scenario: blocked_msx
 # The same on the MSX (the pillar's row: y from 37 to 63).

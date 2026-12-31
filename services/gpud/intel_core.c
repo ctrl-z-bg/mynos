@@ -280,11 +280,91 @@ static void fw_hw_put(void)
   else if (fw_mode == 2) raw_w(FORCEWAKE, 0);
 }
 
+/* The GT's clock: the firmware leaves its lowest asked for (350 of 1000
+   MHz on the TravelMate, 200 on the Y11). While there is work its highest
+   is asked, as i915's gen6_rps_set does; the one found, once idle. The
+   request counts only with RP_CONTROL's enable: i915's value if it was off
+   (fw_lk held, and forcewake, for both). */
+#define RP_CONTROL_I915 0x592u                 /* media with the GT, enabled, up by busy, down by idle averages */
+static unsigned int clk_was;
+static int clk_high, clk_off;                  /* clk_off: gpubltslow, or no highest known */
+
+static void clock_up(void)
+{
+  unsigned int top, req;
+  static int told;
+  if (clk_high || clk_off) return;
+  if (info.gen >= 9) {                         /* (in 50/3 MHz: Atom's caps too, the others' in 50) */
+    top = info.lp ? ig_rreg(BXT_RP_STATE_CAP) >> 16 & 0xFF : (ig_rreg(GEN6_RP_STATE_CAP) & 0xFF) * 3;
+    req = top << 23;
+  } else {
+    top = ig_rreg(GEN6_RP_STATE_CAP) & 0x7F;
+    req = top << 25;
+  }
+  if (!top) { clk_off = 1; rc_say("the GT's clock: its highest not known: left as found\n"); return; }
+  if (!(ig_rreg(GEN6_RP_CONTROL) & 0x80)) ig_wreg(GEN6_RP_CONTROL, RP_CONTROL_I915);
+  clk_was = raw_r(GEN6_RPNSWREQ);
+  raw_w(GEN6_RPNSWREQ, req);
+  clk_high = 1;
+  if (!told++) rc_say("the GT's clock: %u MHz asked while there is work (RPNSWREQ %08x, found %08x)\n",
+                      info.gen >= 9 ? top * 50 / 3 : top * 50, req, clk_was);
+}
+
+static void clock_down(void)
+{
+  if (clk_high) raw_w(GEN6_RPNSWREQ, clk_was);
+  clk_high = 0;
+}
+
+void ig_clock_up(void)
+{
+  pthread_mutex_lock(&fw_lk);
+  if (fw_count) clock_up();
+  pthread_mutex_unlock(&fw_lk);
+}
+
+/* Forcewake let go only FW_HOLD_US after its last use: waking the GT from
+   RC6 takes 225 to 350 us, a small batch 5 to 20 (rounds 31 and 42). Longer
+   than a frame at 60 Hz: awake while something moves, asleep on a still
+   screen. */
+#define FW_HOLD_US 25000
+static int fw_hold = FW_HOLD_US, fw_lingers, fw_holder_on;
+static long long fw_idle_since;
+static pthread_cond_t fw_cv = PTHREAD_COND_INITIALIZER;
+
+static void fw_let_go(void) { clock_down(); fw_hw_put(); fw_lingers = 0; }
+
+static void * fw_holder(void * arg)
+{
+  (void)arg;
+  mynos_threadName("gpud-idle");
+  pthread_mutex_lock(&fw_lk);
+  for (;;) {
+    long long left;
+    while (!fw_lingers) pthread_cond_wait(&fw_cv, &fw_lk);
+    left = fw_idle_since + fw_hold - ig_now_us();
+    if (left <= 0) { fw_let_go(); continue; }
+    pthread_mutex_unlock(&fw_lk);
+    mynos_sleep((unsigned int)left);
+    pthread_mutex_lock(&fw_lk);
+  }
+  return NULL;
+}
+
+void ig_fw_hold(int on)
+{
+  pthread_mutex_lock(&fw_lk);
+  fw_hold = on ? FW_HOLD_US : 0;
+  if (!on && fw_lingers) fw_let_go();
+  pthread_mutex_unlock(&fw_lk);
+}
+
 int ig_fw_get(void)
 {
   int r = 0;
   pthread_mutex_lock(&fw_lk);
-  if (!fw_count && (r = fw_hw_get()) < 0) { pthread_mutex_unlock(&fw_lk); return -1; }
+  if (fw_lingers) fw_lingers = 0;              /* (still awake) */
+  else if (!fw_count && (r = fw_hw_get()) < 0) { pthread_mutex_unlock(&fw_lk); return -1; }
   fw_count++;
   pthread_mutex_unlock(&fw_lk);
   return r;
@@ -293,14 +373,24 @@ int ig_fw_get(void)
 void ig_fw_put(void)
 {
   pthread_mutex_lock(&fw_lk);
-  if (fw_count > 0 && !--fw_count) fw_hw_put();
+  if (fw_count > 0 && !--fw_count) {
+    if (fw_hold && !fw_holder_on) {
+      pthread_t t;
+      if (pthread_create(&t, NULL, fw_holder, NULL) == 0) { pthread_detach(t); fw_holder_on = 1; }
+    }
+    if (fw_hold && fw_holder_on) {
+      fw_lingers = 1;
+      fw_idle_since = ig_now_us();
+      pthread_cond_signal(&fw_cv);
+    } else fw_let_go();
+  }
   pthread_mutex_unlock(&fw_lk);
 }
 
 static void fw_put_all(void)
 {
   pthread_mutex_lock(&fw_lk);
-  if (fw_count) { fw_count = 0; fw_hw_put(); }
+  if (fw_count || fw_lingers) { fw_count = 0; fw_let_go(); }
   pthread_mutex_unlock(&fw_lk);
 }
 
@@ -810,7 +900,8 @@ void ig_power_log(const char * when)
    each its own switch, so one round compares them: gpubltspin (waits spun
    longer), gpubltfw (forcewake held while the blitter is up: intel_blt.c),
    gpubltrc6 (RC6 off while gpud's engines are up), gpubltpg (Gen9: the
-   render's and media's power gating off) */
+   render's and media's power gating off), gpubltslow (as before the hold
+   and the clock: forcewake let go at once, the clock as found) */
 static char variant[160];
 
 const char * ig_variant(void) { return variant; }
@@ -819,13 +910,17 @@ static void variants_read(void)
 {
   char w[16];
   int n = 0;
+  int slow = mynos_switch("gpubltslow", NULL, 0) != NULL;
   ig_spin_us = 400;
+  ig_fw_hold(!slow);
+  clk_off = slow;
   variant[0] = 0;
   if (mynos_switch("gpubltspin", w, sizeof w)) {
     long v = strtol(w, NULL, 10);
     ig_spin_us = v > 0 && v <= 100000 ? (unsigned int)v : 5000;
     n += snprintf(variant + n, sizeof variant - (size_t)n, "gpubltspin %u us", ig_spin_us);
   }
+  if (slow) n += snprintf(variant + n, sizeof variant - (size_t)n, "%sgpubltslow", n ? ", " : "");
   if (mynos_switch("gpubltfw", NULL, 0)) n += snprintf(variant + n, sizeof variant - (size_t)n, "%sgpubltfw", n ? ", " : "");
   if (mynos_switch("gpubltrc6", NULL, 0)) n += snprintf(variant + n, sizeof variant - (size_t)n, "%sgpubltrc6", n ? ", " : "");
   if (mynos_switch("gpubltpg", NULL, 0)) n += snprintf(variant + n, sizeof variant - (size_t)n, "%sgpubltpg", n ? ", " : "");
@@ -894,7 +989,7 @@ void ig_up(void)
 void ig_down(void)
 {
   if (!mmio) return;
-  if (!njournal && !win_on && !bme_set && !fw_count) return;     /* (nothing written: the probe's alone) */
+  if (!njournal && !win_on && !bme_set && !fw_count && !fw_lingers) return;     /* (nothing written: the probe's alone) */
   ig_fw_get();
   ig_blt_down();
   ig_win_down();

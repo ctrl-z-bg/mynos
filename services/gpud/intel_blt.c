@@ -296,6 +296,22 @@ static int fence_reached(unsigned int s)
   return (int)(hws_rd(FENCE_DW) - s) >= 0 || (int)(hws_rd(FLUSH_DW) - s) >= 0;
 }
 
+/* The wait for a batch. A sleep ends on the 1 ms clock's tick, one or two
+   later: a 2 MB copy of 0.4 ms was seen after 3. So it is slept through
+   only up to a millisecond or two before it is due, by its bytes and the
+   speed the ladder measured, and spun from there; long overdue, slept
+   again (a hang's 200 ms). */
+static unsigned long long batch_bytes;
+static long long us_per_mb = 220;              /* (the TravelMate's; the ladder's own once measured) */
+
+static void batch_pause(void)
+{
+  long long t = ig_now_us() - t_submit, due = (long long)(batch_bytes >> 10) * us_per_mb >> 10;
+  if (due - t > 2500) mynos_sleep((unsigned long)(due - t - 2000));
+  else if (t < 2 * due + (long long)ig_spin_us) ig_udelay(2);
+  else mynos_sleep(1000);
+}
+
 /* the batch handed over last, ended (its fence, Gen9 its context out):
    1; not yet 0 (block: waited for, else a hang: -1) */
 static int retire(int block)
@@ -306,7 +322,7 @@ static int retire(int block)
     if (fence_reached(submitted)) break;
     if (!block) return 0;
     if (ig_now_us() > end) { if (fence_reached(submitted)) break; hang("a batch not done in 200 ms"); return -1; }
-    ig_pause(t0);
+    batch_pause();
   }
   if (gen9()) {
     t0 = ig_now_us();
@@ -347,7 +363,9 @@ static int batch_begin(void)
   if (batch_open) return 0;
   if (retire(1) < 0) return -1;
   if (ig_fw_get() < 0) return -1;
+  ig_clock_up();
   batch_open = 1;
+  batch_bytes = 0;
   batch_start = wpos;
   /* the TLBs (the PPGTT's after a mapping) invalidated, a barrier (its
      post-sync word the fence before: the flush's word only grows) */
@@ -399,6 +417,7 @@ int ig_copy(unsigned long long dst, unsigned int dpitch, unsigned long long src,
   if (gen9()) emit((unsigned int)(sb >> 32));
   jobs++;
   bytes_moved += (unsigned long long)row_bytes * rows;
+  batch_bytes += (unsigned long long)row_bytes * rows;
   return 0;
 }
 
@@ -418,6 +437,7 @@ int ig_fill(unsigned long long dst, unsigned int pitch, unsigned int row_bytes, 
   if (gen9()) emit(MI_NOOP);                    /* (7 dwords: an even count keeps the tail on 8 bytes) */
   jobs++;
   bytes_moved += (unsigned long long)row_bytes * rows;
+  batch_bytes += (unsigned long long)row_bytes * rows;
   return 0;
 }
 
@@ -487,7 +507,7 @@ int ig_wait(unsigned int s, unsigned int us)
   for (;;) {
     if (ig_done(s)) return 0;
     if (hung || ig_now_us() > end) return -1;
-    ig_pause(t0);
+    if (busy) batch_pause(); else ig_pause(t0);
   }
 }
 
@@ -599,6 +619,7 @@ static int ladder(void)
       ig_clflush(b, TEST_BYTES);
       if (ig_copy(tb.gpu, 4096, ta.gpu, 4096, 4096, (unsigned)(TEST_BYTES / 4096)) < 0 || (t = run("a 2 MB copy")) < 0) return -1;
       if (best < 0 || t < best) best = t;
+      us_per_mb = best >> 1 ? best >> 1 : 1;   /* (a wait that slept past it: the next is spun, and right) */
     }
     ig_clflush(b, TEST_BYTES);
     for (i = 0, bad = 0; i < TEST_BYTES / 4; i++) if (b[i] != pat(i, 5)) bad++;
@@ -765,16 +786,16 @@ static void probe_service(const char * v)
   long long f[3], c[3], t0, best;
   unsigned int s;
   int k;
-  for (k = 0; k < 3; k++) {
-    if (!k) mynos_sleep(20000);
+  for (k = -1; k < 3; k++) {                   /* (the first, from RC6, not counted: then as between frames) */
+    if (!k) mynos_sleep(15000);
     t0 = ig_now_us();
     if (ig_fill(ta.gpu, 128, 128, 32, 0xFF112233u) < 0) return;
     s = ig_fence();
     if (ig_wait(s, HANG_US + 50000) < 0) { rc_say("the blitter's service path (%s): a fill's fence not reached\n", v); return; }
-    f[k] = ig_now_us() - t0;
+    if (k >= 0) f[k] = ig_now_us() - t0;
   }
   for (k = 0; k < 3; k++) {
-    mynos_sleep(20000);
+    mynos_sleep(15000);
     t0 = ig_now_us();
     if (ig_copy(tb.gpu, 4096, ta.gpu, 4096, 4096, (unsigned)(TEST_BYTES / 4096)) < 0) return;
     s = ig_fence();
@@ -783,8 +804,8 @@ static void probe_service(const char * v)
   }
   best = c[0] < c[1] ? c[0] : c[1];
   if (c[2] < best) best = c[2];
-  rc_say("the blitter's service path (%s): a 4 KB fill after 20 ms idle in %lld us, then two back to back in %lld and %lld us; "
-         "2 MB copies, each after 20 ms idle, in %lld, %lld, %lld us (the best %lld MB/s); each from the job's call to gpud's "
+  rc_say("the blitter's service path (%s): a 4 KB fill after 15 ms idle in %lld us, then two back to back in %lld and %lld us; "
+         "2 MB copies, each after 15 ms idle, in %lld, %lld, %lld us (the best %lld MB/s); each from the job's call to gpud's "
          "wait seeing the fence\n", v, f[0], f[1], f[2], c[0], c[1], c[2], best > 0 ? 2000000ll / best : 0);
 }
 
@@ -802,6 +823,7 @@ void ig_blt_probe(void)
                         "waits spun for %u us before sleeping\n", v, ts_per_ms / 1000, ts_per_ms % 1000, ig_spin_us);
   else rc_say("the blitter's probe (%s): the GT's RING_TIMESTAMP does not run: its stamps left out; waits spun for %u us\n",
               v, ig_spin_us);
+  ig_fw_hold(0);                               /* (from RC6, each) */
   for (k = 0; k < 6 && !hung; k++) {
     int sleepy = k >= 3;
     mynos_sleep(20000);
@@ -815,6 +837,7 @@ void ig_blt_probe(void)
            cpu_at(a[3], p.flush, p.elsp), cpu_at(a[4], p.fence, p.elsp), gen9() ? "idle (the CSB)" : "the head at the tail",
            cpu_at(a[5], p.idle, p.elsp), p.fence >= 0 ? gt_at(a[6], p.ts_fence, p.ts_elsp) : "-");
   }
+  if (!mynos_switch("gpubltslow", NULL, 0)) ig_fw_hold(1);
   if (!hung) probe_service(v);
   if (!hung && ig_fw_get() == 0) {
     ig_power_log("after the probe");

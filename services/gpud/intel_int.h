@@ -97,6 +97,10 @@ void ig_wreg_pulse(unsigned int reg, unsigned int v);
 /* forcewake (every domain: render, GT, media): held while counted */
 int ig_fw_get(void);
 void ig_fw_put(void);
+/* let go at once (0), or 25 ms after its last use (1: the default) */
+void ig_fw_hold(int on);
+/* forcewake held: the GT's highest clock asked, until it is let go */
+void ig_clock_up(void);
 
 /* time: the calibrated cycle counter (CLOCK_MONOTONIC's ticks are 1 ms,
    mynos-7pzz) */

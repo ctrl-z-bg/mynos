@@ -7562,3 +7562,16 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
   after `uniq -c | sort -rn` hides warnings that differ by their numbers.
   Still open: Wine threads not run for up to 1.7 s now and then
   (mynos-m3mx.36).
+
+## 2026-12-31 — gpud on Intel: the GT awake and fast while there is work (mynos-rawl.5)
+
+- **What:** forcewake let go 25 ms after its last use, the GT's highest
+  clock asked for until then, a batch waited for by its expected length.
+  doc/decisions/gpu.md, Intel. TravelMate: a small job after a pause 351 us
+  -> 5, 2 MB copied in 1239 us -> 410. Still behind `/etc/drivers/gpublt`.
+- **Trap:** the first try measured no gain at all: the clock was up, but
+  gpud slept in 1 ms ticks past the copy's end, and the probe's "after a
+  pause" was the first wake-up of all.
+- **A PC's trial from its disk, once:** the files in `/boot/trial`, a menu
+  entry with `--id trial`, and GRUB's environment block (`load_env`,
+  `save_env`) with trial=1, which GRUB sets to 0 before it starts it.
