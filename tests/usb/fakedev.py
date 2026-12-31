@@ -24,17 +24,19 @@ its ports are powered, port 2 has an over-current for 2.5 s and port 3
 for good, each cutting its port's power as a hub does; it tells when the
 host powers them again (port 3: each time, the over-current cutting it
 again).
+With "quietmic", the microphone sends a 440 Hz tone at about -30 dB.
 With "stereomic", the microphone has two channels: left the count, right
 its negative (a card's two inputs told apart: Euterpe's tracks' inputs,
 mynos-dchy.75).
 What happened is told on standard output, a line at a time.
 """
-import socket, struct, sys, time, select
+import socket, struct, sys, time, select, math
 
 HIGH = 'high' in sys.argv[3:]
 LOOP = 'loop' in sys.argv[3:]            # its microphone sends what its speaker got: a cable from out to in
 MICONLY = 'miconly' in sys.argv[3:]      # interfaces 0, 1 only: a USB microphone, no speaker, no HID (a Pi's K38)
 STEREOMIC = 'stereomic' in sys.argv[3:]  # its microphone two channels: the count, its negative
+QUIETMIC = 'quietmic' in sys.argv[3:]    # its microphone a 440 Hz tone at about -30 dB (a quiet singer: Euterpe's normalize)
 HUB = 'hub' in sys.argv[3:]              # a hub of 4 ports whose ports 2 and 3 have an over-current
 MIC_CH = 2 if STEREOMIC else 1
 MIC_MPS = 196 if STEREOMIC else 100
@@ -260,6 +262,7 @@ class Device:
             if LOOP:
                 k = min(48, len(self.fifo))
                 d = struct.pack('<48H', *(self.fifo[:k] + [0] * (48 - k))); del self.fifo[:k]
+            elif QUIETMIC: d = struct.pack('<48h', *(int(1036 * math.sin(2 * math.pi * 440 * (self.n + i) / 48000)) for i in range(48)))
             elif STEREOMIC: d = struct.pack('<96H', *(v for i in range(48) for v in ((self.n + i) & 0xFFFF, -(self.n + i) & 0xFFFF)))
             else: d = struct.pack('<48H', *((self.n + i) & 0xFFFF for i in range(48)))
             self.n += 48; self.mic += 0.001

@@ -10,7 +10,7 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
     euterpe song.eut             a project saved before
     euterpe --plugins            the plugins found (and what failed), no window
 
-## What it does (version 0.6.1)
+## What it does (version 0.6.2)
 
 - **Recordings** of any length: WAV (RF64 past 4 GB; 16, 24, 32-bit or
   float, any channels) read where they are, never copied; FLAC decoded
@@ -77,6 +77,8 @@ OCaml (doc/decisions/daw.md). Named for the muse of music.
   tracks in order and playable while their waveforms fill in ("Computing
   waveform..."); the waveforms kept beside the recordings (a hidden .peaks
   folder), so the next opening is instant.
+- **Faders:** moved by their knob alone (a click on the track no jump),
+  Shift for fine moves; a double click, 0 dB.
 - **Each track its input:** hold a track's R (or right-click it) to
   choose In 1, In 2 or In 1+2 (stereo); every armed track records its own
   take, mono unless it takes the pair.
