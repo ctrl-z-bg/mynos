@@ -844,10 +844,12 @@ let gpud_round () =
    displayd copies plainly), igfxvideo given back after. At the end the
    switches taken away, gpud again: the GPU as the firmware left it *)
 let gpud_intel_switches = [ "gpugtt"; "gpublt"; "gpumfx"; "gpuscreen"; "gpubltspin"; "gpubltfw"; "gpubltrc6"; "gpubltpg"; "gpubltslow" ]
-let set_gpud_intel on =
+let set_gpud_intel ?(ended = false) on =
   List.iter (fun s ->
       let f = "/etc/drivers/" ^ s in
       if List.mem s on then Out_channel.with_open_bin f (fun _ -> ())
+      (* (the media engine is on by itself on Ivy Bridge: off in the rungs without it) *)
+      else if s = "gpumfx" && not ended then Out_channel.with_open_bin f (fun oc -> output_string oc "off")
       else (try Sys.remove f with Sys_error _ -> ())) gpud_intel_switches
 
 let gpud_status () =
@@ -937,7 +939,7 @@ let gpud_intel_round () =
     log "gpud: Intel: igfxvideo given back"
   end;
   log "gpud: Intel: the switches taken away, the GPU given back, the session again";
-  set_gpud_intel [];
+  set_gpud_intel ~ended:true [];
   close_viewer ();
   (try Display.call (disp ()) Display.Stop with _ -> ());
   Mynos.sleep 3.;

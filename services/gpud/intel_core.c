@@ -961,8 +961,12 @@ static void variants_apply(void)
 void ig_up(void)
 {
   int gtt = mynos_switch("gpugtt", NULL, 0) != NULL, blt = mynos_switch("gpublt", NULL, 0) != NULL,
-      mfx = mynos_switch("gpumfx", NULL, 0) != NULL;
+      mfx;
+  char w[16];
   long long t0 = ig_now_us();
+  /* the media engine: on Ivy Bridge by itself, unless its switch says
+     "off"; on Gen9 with its switch (not tried there yet, mynos-rawl.6) */
+  mfx = mynos_switch("gpumfx", w, sizeof w) ? strcmp(w, "off") != 0 : info.gen == 7;
   up_gtt = 0; gtt_tested = -2;
   if (blt || mfx) gtt = 1;
   variants_read();
@@ -1046,7 +1050,7 @@ void ig_status(char * out, int n)
   snprintf(out, (size_t)n, "Intel %s 8086:%04x, the GTT %u entries, stolen %lu MB, the window %u-%u\nGTT: %s\n%s\n%s\n",
            info.family, info.device, info.gtt_entries, info.stolen_bytes >> 20, info.win_first,
            info.win_first + info.win_entries - 1,
-           up_gtt ? (gtt_tested ? "up (its test left out)" : "up (its test right)") : gtt_tested == -1 ? "its test wrong" : "off (no /etc/drivers/gpugtt, gpublt nor gpumfx)", b, v);
+           up_gtt ? (gtt_tested ? "up (its test left out)" : "up (its test right)") : gtt_tested == -1 ? "its test wrong" : "off (no engine asked for: /etc/drivers/gpugtt, gpublt, gpumfx)", b, v);
 }
 
 #else   /* the Intel backend is x86_64's, as displayd's igfx.c */

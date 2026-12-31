@@ -522,7 +522,9 @@ Radeon's UVD was their first hardware backend, Intel's MFX is another, in
 gpud's Intel backend, up after the blitter, down before it, left out with
 MEDIA_PATENTED=0. Baseline (the constrained one), Main and High, 8 bits,
 4:2:0, progressive, up to 2048x1152; the rest refused at its first
-packet: mediad decodes it with openh264.
+packet: mediad decodes it with openh264. On by itself on Ivy Bridge (the
+owner, 2026-12-31), off with "off" in `/etc/drivers/gpumfx`; on Gen9 with
+that switch, until a round there says it is right.
 
 - **`intel_ring.c`**: the ring that was the blitter's, now any engine's
   (`struct ig_ring`: its registers' base, its status page, its reset bit):

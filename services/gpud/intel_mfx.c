@@ -12,7 +12,8 @@
 /*
  * intel_mfx.c: H.264 decoded by an Intel GPU's media engine (MFX), served
  * as decode/1 to mediad (mynos-rawl.6; doc/decisions/gpu.md, "The media
- * engine"): /etc/drivers/gpumfx (gpumfxhang, a test: each stream's 21st
+ * engine"): on by itself on Ivy Bridge, elsewhere with
+ * /etc/drivers/gpumfx ("off" in it: off; gpumfxhang, a test: each stream's 21st
  * picture hangs the engine). The engine's ring: intel_ring.c; the
  * commands, the references: intel_avc.c; here its memory, a picture's run,
  * its way out: read from its tiles by the processor into the client's
@@ -257,7 +258,7 @@ void ig_mfx_status(char * out, int n)
   else if (up) snprintf(out, (size_t)n, "the media engine: up: H.264 (decode/1); %lu batches, the longest %lld us%s", V.batches, V.worst_us,
                         U.on ? "; a stream now" : "");
   else if (V.why_not[0]) snprintf(out, (size_t)n, "the media engine: not up (%s)", V.why_not);
-  else snprintf(out, (size_t)n, "the media engine: off (no /etc/drivers/gpumfx)");
+  else snprintf(out, (size_t)n, "the media engine: off (/etc/drivers/gpumfx)");
 }
 
 #else
