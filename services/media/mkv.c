@@ -243,7 +243,7 @@ static int entry_child(struct media * m, void * u, unsigned long long id, const 
   return MEDIA_OK;
 }
 
-/* a video track (V1): the first that is VP8, VP9, AV1 or H.264 */
+/* a video track (V1): the first that is VP8, VP9, AV1, H.264 or HEVC */
 static int video_track(struct media * m, struct mkv * k, const struct entry * e)
 {
   int kind;
@@ -251,6 +251,7 @@ static int video_track(struct media * m, struct mkv * k, const struct entry * e)
   else if (!strcmp(e->codec, "V_VP9")) kind = VCODEC_VP9;
   else if (!strcmp(e->codec, "V_AV1")) kind = VCODEC_AV1;
   else if (!strcmp(e->codec, "V_MPEG4/ISO/AVC")) kind = VCODEC_H264;
+  else if (!strcmp(e->codec, "V_MPEGH/ISO/HEVC")) kind = VCODEC_HEVC;
   else return MEDIA_OK;                         /* one we do not play: the next */
   if (e->encoded) return MEDIA_OK;
   if (e->priv_len > (1u << 20)) return media_fail(m, "a Matroska video track's CodecPrivate is too large");
@@ -437,7 +438,7 @@ static int mkv_open(struct media * m)
     if (r != MEDIA_OK) return r;
     if (k->laces) k->laces = 0;                 /* before Tracks: no track's */
   }
-  if (!k->track && !k->vtrack) return media_fail(m, "no Opus, Vorbis, AAC or MP3 track, nor VP8, VP9, AV1 or H.264, in the Matroska file");
+  if (!k->track && !k->vtrack) return media_fail(m, "no Opus, Vorbis, AAC or MP3 track, nor VP8, VP9, AV1, H.264 or HEVC, in the Matroska file");
   if (k->vtrack) {                              /* the video's reader: from here */
     if (!(k->v = calloc(1, sizeof *k->v))) return media_fail(m, "mediad: out of memory");
     k->v->at = k->at;

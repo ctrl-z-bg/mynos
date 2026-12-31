@@ -1011,6 +1011,12 @@ static int m_video(struct sbuf * s, struct mtrack * t, unsigned int type, const 
     if ((p = child(entry + 78, el - 78, T('a','v','c','C'), &len))) return keep_config(s, c, p, (size_t)len);
     return 0;
   }
+  if (type == T('h','v','c','1') || type == T('h','e','v','1')) {
+    if (!vcodec_hevc()) return sb_fail(s, "HEVC: no decoder for it on this machine");
+    c->codec = VCODEC_HEVC;
+    if ((p = child(entry + 78, el - 78, T('h','v','c','C'), &len))) return keep_config(s, c, p, (size_t)len);
+    return 0;
+  }
   if (type == T('v','p','0','9')) { c->codec = VCODEC_VP9; return 0; }
   if (type == T('v','p','0','8')) { c->codec = VCODEC_VP8; return 0; }
   if (type == T('a','v','0','1')) { c->codec = VCODEC_AV1; return 0; }

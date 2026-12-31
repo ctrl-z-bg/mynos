@@ -309,8 +309,8 @@ int d1_serve(const struct d1_backend * be, void * cookie)
   S.be = be;
   S.cookie = cookie;
   S.held = -1;
-  if ((port = mynos_registryRegister(D1_SERVICE)) < 0) {
-    mynos_log("decode/1 (%s): the name %s is taken (%d): another decoder has it\n", be->name, D1_SERVICE, port);
+  if ((port = mynos_registryRegister((char *)(be->service ? be->service : D1_SERVICE))) < 0) {
+    mynos_log("decode/1 (%s): the name %s is taken (%d): another decoder has it\n", be->name, be->service ? be->service : D1_SERVICE, port);
     return -1;
   }
   mynos_log("decode/1 (%s): serving %s up to %dx%d\n", be->name, be->codecs, be->max_width, be->max_height);
@@ -380,7 +380,7 @@ int d1_serve(const struct d1_backend * be, void * cookie)
           s.layouts = (int)wire_get_int(&r);
           if (r.error) { e = "open: its parameters"; goto refused; }
         }
-        e = strcmp(s.codec, "h264") ? "open: a codec it does not decode" : be->open(cookie, &s, &slot, &layout, &slots);
+        e = strcmp(s.codec, be->codecs) ? "open: a codec it does not decode" : be->open(cookie, &s, &slot, &layout, &slots);
       }
     refused:
       if (e) reply_error(ch, e);

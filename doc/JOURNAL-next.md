@@ -7519,3 +7519,28 @@ twelve sizes said otherwise ten minutes later. And a test for a hazard is tried 
 - **Fix:** more than 20: enough to say that there was a flood.
 - **Lesson:** a count that grows with the time a test takes is a measure of the
   machine; ask of it only that the thing happened.
+
+## 2026-12-31 — HEVC on the Pi 4's hardware, and its H.264 decoder reliable (mynos-gyzz.25, mynos-rjgz)
+
+- **HEVC:** `hevcd` (services/vc), the driver of the Pi 4's and 5's HEVC
+  block, for mediad through decode/1 as `decode-hevc/1`; the parser
+  `services/media/hevcparse.c`; HEVC read from MP4, Matroska and MSE,
+  offered only where the driver is. doc/decisions/media.md, choice 11.
+- **H.264, three faults** found by feeding vchiqd at full speed:
+  mediad gave the decoder up after 48 packets without a picture, a fifth
+  of a second at that speed (now 1.5 s too, and the sends wait); at a
+  session's end vchiqd waited for the firmware's answer without serving
+  its transfers; the stream's end, an empty buffer, has an 8-byte bulk
+  transfer behind it (Linux: "dummy receive"), which was never asked: the
+  port was then never disabled and the decoder refused until a restart.
+- **mediad** closes a stream's decoder before it opens the next one's (a
+  quality change in MSE): a driver has one session, and the new one found
+  it busy: software from then on.
+- **Checks:** on a PC, before any board: the parser through the PC's own
+  GPU (`tests/media/hevcparse-check.sh`), the command lists against the
+  Linux driver's own code (`pihevc-check.py`), damaged streams
+  (`hevc-fuzz.c`). It then decoded right on the Pi 400 at the first try:
+  170 conformance streams (`hevcd-check.py`); the same on a Pi 500.
+- **Traps:** FFmpeg leaves pictures out of four conformance streams
+  (NUT_A, RPS_D): their own checksums say who is right. scp to the Pi 400
+  is cut now and then (mynos-bpot): compare the sums.

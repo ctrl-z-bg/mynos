@@ -162,6 +162,7 @@ int codec_vorbis_header(struct media * m, struct codec * c, const unsigned char 
 #define VCODEC_VP9  2
 #define VCODEC_AV1  3
 #define VCODEC_H264 4
+#define VCODEC_HEVC 6          /* (only where a driver decodes it: vcodec_hevc) */
 #define VCODEC_RAW  5          /* (a camera's pictures: I420, vwidth x vheight,
                                   rows unpadded, as mynos_camera.h's) */
 struct vpacket {

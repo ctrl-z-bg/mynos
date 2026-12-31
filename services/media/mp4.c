@@ -306,7 +306,7 @@ static int sample_table(struct media * m, struct mp4 * f, const unsigned char * 
   return 0;
 }
 
-/* a video track (V1): the first that is H.264, AV1, VP9 or VP8, its
+/* a video track (V1): the first that is H.264, HEVC, AV1, VP9 or VP8, its
    walk in f->v. 1 (taken), 0 (not one), -1 (failed) */
 static int vtrak(struct media * m, struct mp4 * f, const unsigned char * b, unsigned long long n)
 {
@@ -323,11 +323,13 @@ static int vtrak(struct media * m, struct mp4 * f, const unsigned char * b, unsi
   if (!box(p + 8, l - 8, &type, &entry, &el) || el < 78) return 0;
   /* the VisualSampleEntry (78 bytes), then its boxes */
   if (type == T('a','v','c','1') || type == T('a','v','c','3')) { kind = VCODEC_H264; cfg = child(entry + 78, el - 78, T('a','v','c','C'), &cl); }
+  else if (type == T('h','v','c','1') || type == T('h','e','v','1')) { kind = VCODEC_HEVC; cfg = child(entry + 78, el - 78, T('h','v','c','C'), &cl); }
   else if (type == T('a','v','0','1')) { kind = VCODEC_AV1; cfg = child(entry + 78, el - 78, T('a','v','1','C'), &cl); }
   else if (type == T('v','p','0','9')) kind = VCODEC_VP9;
   else if (type == T('v','p','0','8')) kind = VCODEC_VP8;
   else return 0;
   if (kind == VCODEC_H264 && !cfg) return media_fail(m, "an MP4 H.264 track without its avcC"), -1;
+  if (kind == VCODEC_HEVC && !cfg) return media_fail(m, "an MP4 HEVC track without its hvcC"), -1;
   if (!(v = f->v = calloc(1, sizeof *v))) return media_fail(m, "mediad: out of memory"), -1;
   if ((p = child(b, n, T('t','k','h','d'), &l)) && l >= 24) v->track_id = u32(p + (p[0] == 1 ? 20 : 12));
   if ((p = child(mdia, ml, T('m','d','h','d'), &l)) && l >= 24) v->scale = u32(p + (p[0] == 1 ? 20 : 12));
@@ -369,7 +371,7 @@ static int vtrak(struct media * m, struct mp4 * f, const unsigned char * b, unsi
     /* (the configuration: avcC's, av1C's, after their box's header) */
     m->vconfig = cfg;
     m->vconfig_len = (size_t)cl;
-    if (kind != VCODEC_H264 && kind != VCODEC_AV1) { m->vconfig = NULL; m->vconfig_len = 0; }
+    if (kind != VCODEC_H264 && kind != VCODEC_HEVC && kind != VCODEC_AV1) { m->vconfig = NULL; m->vconfig_len = 0; }
     v->duration_us = dur > 0 && v->scale ? dur * 1000000 / v->scale : -1;
   }
   v->sample = v->in_chunk = v->chunk_samples = 0;
@@ -429,7 +431,7 @@ static int moov(struct media * m, struct mp4 * f, const unsigned char * b, unsig
   m->skip = 0;
   m->limit = m->duration = -1;
   if (f->v) return MEDIA_OK;                     /* (a video without sound) */
-  return media_fail(m, "no AAC, MP3 or Opus track, nor H.264, AV1, VP9 or VP8, in the MP4 file");
+  return media_fail(m, "no AAC, MP3 or Opus track, nor H.264, HEVC, AV1, VP9 or VP8, in the MP4 file");
 }
 
 /* a moof's samples of our track, at moof (its offset in the file) */
