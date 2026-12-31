@@ -51,8 +51,8 @@
  * first; a microphone jack's sense looked at with the headphones': plugged
  * in, the path switched to it. The input stream (the first input stream
  * descriptor, its own tag) runs only while soundd records: NIBUF buffers
- * of HDA_FRAMES, cyclic, no interrupt; its position says which ones are
- * filled. The level heard, in the log every 5 s meanwhile (no sound kept).
+ * of HDA_FRAMES (743 ms in all), cyclic, no interrupt; its position says
+ * which ones are filled. The level heard, in the log every 5 s meanwhile (no sound kept).
  */
 
 #include <stdlib.h>
@@ -493,8 +493,11 @@ static void sd_run(int s, unsigned long list, int nbuf, int tag);
 
 /* the input stream (the first input stream descriptor): NIBUF buffers of
    HDA_FRAMES, cyclic, run only while soundd records; its position says
-   which ones the controller has filled */
-#define NIBUF 4
+   which ones the controller has filled. 16 (743 ms): the thread that
+   takes them is also hda_tick's, which a widget dump holds a while, and
+   under QEMU on a loaded host it was 159 ms late; with 4 (186 ms) a
+   later look found the position gone round, four buffers lost */
+#define NIBUF 16
 #define IN_TAG 2                                /* (its own tag: not the output's) */
 static int sdi = -1;
 static unsigned char * ibufs;
