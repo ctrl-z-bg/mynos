@@ -135,6 +135,45 @@ static int act(const posix_spawn_file_actions_t * fa, struct given * g, int * n,
   return 0;
 }
 
+/* A child given a socket (Bun gives its children socket pairs for their
+   stdio, mynos-n1kt.3): a new process cannot be given one (its state is the
+   parent's library's), but a fork keeps them and execve keeps what it has
+   (fileio.c's MYNOS_FDS, @N). So, as a program without posix_spawn would:
+   fork, the actions in the child in their order, execve; 127 if one fails,
+   as a shell's child */
+static int spawn_forked(pid_t * res, const char * path, const posix_spawn_file_actions_t * fa,
+                        char * const argv[], char * const envp[])
+{
+  pid_t pid = fork();
+  if (pid < 0) return errno;
+  if (pid == 0) {
+    struct fdop * op = fa ? fa->__actions : NULL;
+    int fd;
+    while (op && op->next) op = op->next;
+    for (; op; op = op->prev)
+      switch (op->cmd) {
+      case FDOP_CLOSE: close(op->fd); break;
+      case FDOP_DUP2:
+        if (op->srcfd == op->fd) {            /* (its close-on-exec taken off) */
+          int fl = fcntl(op->fd, F_GETFD);
+          if (fl < 0 || fcntl(op->fd, F_SETFD, fl & ~FD_CLOEXEC) < 0) _exit(127);
+        } else if (dup2(op->srcfd, op->fd) < 0) _exit(127);
+        break;
+      case FDOP_OPEN:
+        if ((fd = open(op->path, op->oflag, op->mode)) < 0) _exit(127);
+        if (fd != op->fd) { if (dup2(fd, op->fd) < 0) _exit(127); close(fd); }
+        break;
+      case FDOP_CHDIR: if (chdir(op->path) < 0) _exit(127); break;
+      case FDOP_FCHDIR: if (fchdir(op->fd) < 0) _exit(127); break;
+      }
+    execve(path, argv, envp ? envp : environ);
+    _exit(127);
+  }
+  if (res) *res = pid;
+  return 0;
+}
+#define BY_FORK (-1)                      /* (spawn's: a socket to give) */
+
 /* how to run path: the program for mynos_spawn, and argv; 0 or errno.
    given: path as its caller wrote it, or NULL: a script's interpreter is
    given that one, as Linux does (it is the script's $0) */
@@ -227,7 +266,8 @@ static int spawn(pid_t * res, const char * path, const posix_spawn_file_actions_
       continue;
     }
     if (g[i].from >= 0) r = __mynos_share_fd(g[i].from, g[i].what, sizeof g[i].what, g[i].path, sizeof g[i].path);
-    if (r < 0) { e = EBADF; goto out; }
+    /* (not a file, a pipe or the console: a socket, which a fork carries) */
+    if (r < 0) { e = BY_FORK; goto out; }
     if (g[i].from < 0) strcpy(g[i].path, "/tmp/.null");
     if (g[i].what[0]) k += sprintf(fds + k, "%s%d=%s", fds[k - 1] == '=' ? "" : ",", g[i].fd, g[i].what);
     if (g[i].fd <= 2 && g[i].path[0] &&
@@ -261,6 +301,7 @@ out:
   for (i = 0; i < 3; i++) free(std[i]);
   /* (av's few strings of an interpreter's line stay) */
   free(g); free(av); free(ev); free(fds); free(dir);
+  if (e == BY_FORK) return spawn_forked(res, path, fa, argv, envp);
   return e;
 }
 

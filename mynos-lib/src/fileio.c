@@ -53,6 +53,7 @@
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <link.h>
 #include <sys/random.h>
 #include <sys/uio.h>
 #include <sys/file.h>
@@ -3370,6 +3371,7 @@ static ssize_t tracked_read(int slot, char * buf, size_t count)
 }
 
 static ssize_t read_of(int fd, void * buf, size_t count);
+int __mynos_pager_backed(const void * p, size_t n);   /* (below) */
 static ssize_t write_of(int fd, const void * buf, size_t count, int std);
 
 ssize_t read(int fd, void * buf, size_t count)
@@ -3525,7 +3527,20 @@ static ssize_t write_of(int fd, const void * buf, size_t count, int std)
   if (CLOSED(fd, slot) || (slot < 0 && fd > 2)) { errno = EBADF; return -1; }
   /* (its terminal gone, as above: EIO, not the system console's screen) */
   if (slot < 0 && console_owns_output() && !(std && svcout[0])) { errno = EIO; return -1; }
-  if (slot < 0) return result(sys3(NR_write, fd, (long)buf, count));
+  if (slot < 0) {
+    /* (the kernel's screen: it refuses a buffer of pages pagerd has not
+       brought yet, and does not wait for them in a call: read here, where a
+       fault brings them, and again: mynos_send's, ipc.c) */
+    long r = sys3(NR_write, fd, (long)buf, count);
+    if (r == -EFAULT && count && __mynos_pager_backed(buf, count)) {
+      volatile const char * p = buf, * end = (const char *)buf + count;
+      unsigned long page;
+      for (page = (unsigned long)p & ~4095UL; page < (unsigned long)end; page += 4096)
+        (void)*(page < (unsigned long)p ? p : (volatile const char *)page);
+      r = sys3(NR_write, fd, (long)buf, count);
+    }
+    return result(r);
+  }
   if (files[slot].ro) { errno = EBADF; return -1; }
   if (files[slot].dev == DEV_FULL && count) { errno = ENOSPC; return -1; }
   if (files[slot].dev) return count;
@@ -3979,6 +3994,18 @@ int fstat(int fd, struct stat * st)
   int slot;
   fd = std_fd(fd);
   if (SOCKET(fd)) return __mynos_sock_ops->fstat(fd, st);
+  if (EVENT(fd)) {
+    /* an eventfd, epoll's, a timerfd, a signalfd: Linux's anonymous inode,
+       mode 0600 with no type, as programs that look see it (Bun's event
+       loop: a zeroed answer, blksize 0, was a division by zero) */
+    memset(st, 0, sizeof(*st));
+    st->st_mode = 0600;
+    st->st_nlink = 1;
+    st->st_blksize = 4096;
+    st->st_uid = getuid();
+    st->st_gid = getgid();
+    return 0;
+  }
   slot = file_slot(fd);
   memset(st, 0, sizeof(*st));
   if ((slot < 0 && fd >= 0 && fd <= 2) || __mynos_pts_name(fd)) {
@@ -4588,6 +4615,36 @@ __attribute__((constructor)) static void loader_maps(void)
     loader_mapped = 1;
     __mynos_fork_ready();
   }
+}
+
+/* whether [p, p + n) is all memory pagerd gives, page by page: a file this
+   program mapped (pmaps), or, a dynamic one, a segment ld-mynos and the
+   loader mapped (the program's, its libraries'). The kernel refuses such
+   pages in a call before they are there (it does not wait in one): read
+   then, they come, and the call is made again (mynos_send, write). Memory
+   that is neither, a bad pointer, is left as it is: its call's error
+   stands (tests/stress's "bad pointers are refused") */
+static int segment_has(struct dl_phdr_info * info, size_t size, void * range)
+{
+  const char * const * r = range;
+  int i;
+  (void)size;
+  for (i = 0; i < info->dlpi_phnum; i++) {
+    const ElfW(Phdr) * ph = &info->dlpi_phdr[i];
+    const char * lo = (const char *)(info->dlpi_addr + ph->p_vaddr);
+    if (ph->p_type == PT_LOAD && r[0] >= lo && r[1] <= lo + ph->p_memsz) return 1;
+  }
+  return 0;
+}
+
+int __mynos_pager_backed(const void * p, size_t n)
+{
+  const char * a = p, * range[2] = { a, a + n };
+  int i;
+  if (!p || a + n < a) return 0;
+  for (i = 0; i < pmaps_top; i++)
+    if (pmaps[i].at && a >= pmaps[i].at && a + n <= pmaps[i].at + ((pmaps[i].len + 4095) & ~(size_t)4095)) return 1;
+  return loader_mapped && dl_iterate_phdr(segment_has, range);
 }
 
 /* whether pagerd has regions of ours */

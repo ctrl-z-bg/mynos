@@ -1,10 +1,13 @@
 /*
- * enctest.c: the FLAC and Opus encoders' check (mynos-dchy.65), on the host:
+ * enctest.c: the FLAC, Opus and Vorbis encoders' check (mynos-dchy.65, .66), on the host:
  * a tone (440 Hz left, 660 Hz right, 3.1 s, 48000 Hz) through flacenc.c
  * at 24 bits (from floats) and 16 bits, decoded by dr_flac: the same
  * numbers, as many; through opusenc.c, decoded by libopus out of its Ogg
  * pages: as many frames once the pre-skip and the padding are trimmed,
- * and close to the tone (lossy: their correlation).
+ * and close to the tone (lossy: their correlation); through oggvorbis.c
+ * (mynos-dchy.66), at quality 3 (q7) and at 128 kbit/s, decoded by
+ * libvorbis out of its Ogg pages: as many frames, the comment read back,
+ * close to the tone.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +20,8 @@
 #include "dr_flac.h"
 #include "flacenc.h"
 #include "opusenc.h"
+#include "oggvorbis.h"
+#include <vorbis/codec.h>
 
 static int failures;
 static void check(const char * what, int ok) { printf("%s  %s\n", ok ? "ok  " : "FAIL", what); if (!ok) failures++; }
@@ -124,6 +129,67 @@ int main(void)
              frames_out, preskip, corr, f.n);
     check(what, frames_out == FRAMES && corr > 0.99 && err == OPUS_OK);
     opus_decoder_destroy(dec);
+    free(back); free(f.b);
+  }
+  /* ---- Vorbis: VBR quality 3 (Vorbis's q7), and 128 kbit/s; s16 the second ---- */
+  for (int run = 0; run < 2; run++) {
+    struct oggvorbis * e = oggvorbis_new(RATE, 2, run == 0, run == 0 ? 0 : 128, 3);
+    file_t f = { 0 };
+    unsigned char * p;
+    size_t n;
+    if (!e) { check("Vorbis: the encoder made", 0); continue; }
+    oggvorbis_head(e, 1, keys, values, lens, &p, &n); add(&f, p, n);
+    for (int i = 0; i < FRAMES; i += 1000) {
+      int k = FRAMES - i < 1000 ? FRAMES - i : 1000;
+      oggvorbis_samples(e, run == 0 ? (void *)(x + 2 * i) : (void *)(x16 + 2 * i), k, &p, &n); add(&f, p, n);
+    }
+    oggvorbis_end(e, &p, &n); add(&f, p, n);
+    oggvorbis_free(e);
+    /* (decoded: libvorbis's synthesis, out of its pages) */
+    ogg_sync_state oy; ogg_stream_state os; ogg_page og; ogg_packet op;
+    vorbis_info vi; vorbis_comment vc; vorbis_dsp_state vd; vorbis_block vb;
+    int packets = 0, got = 0, started = 0, ok = 1;
+    float * back = malloc(sizeof(float) * 2 * (FRAMES + 48000));
+    vorbis_info_init(&vi); vorbis_comment_init(&vc);
+    ogg_sync_init(&oy);
+    memcpy(ogg_sync_buffer(&oy, (long)f.n), f.b, f.n); ogg_sync_wrote(&oy, (long)f.n);
+    while (ogg_sync_pageout(&oy, &og) == 1) {
+      if (!started) { ogg_stream_init(&os, ogg_page_serialno(&og)); started = 1; }
+      ogg_stream_pagein(&os, &og);
+      while (ogg_stream_packetout(&os, &op) == 1) {
+        if (packets < 3) {
+          if (vorbis_synthesis_headerin(&vi, &vc, &op) != 0) ok = 0;
+          if (packets == 2 && ok) { vorbis_synthesis_init(&vd, &vi); vorbis_block_init(&vd, &vb); }
+        } else if (ok && vorbis_synthesis(&vb, &op) == 0) {
+          float ** pcm;
+          int k;
+          vorbis_synthesis_blockin(&vd, &vb);
+          while ((k = vorbis_synthesis_pcmout(&vd, &pcm)) > 0) {
+            for (int i = 0; i < k && got + i < FRAMES + 48000; i++) { back[2 * (got + i)] = pcm[0][i]; back[2 * (got + i) + 1] = pcm[1][i]; }
+            got += k;
+            vorbis_synthesis_read(&vd, k);
+          }
+        }
+        packets++;
+      }
+    }
+    const char * title = ok ? vorbis_comment_query(&vc, "TITLE", 0) : NULL;
+    double sxy = 0, sxx = 0, syy = 0;
+    for (int i = 0; i < FRAMES && i < got; i++)
+      for (int c = 0; c < 2; c++) {
+        double a = x[2 * i + c], b = back[2 * i + c];
+        sxy += a * b; sxx += a * a; syy += b * b;
+      }
+    double corr = sxy / sqrt(sxx * syy + 1e-30);
+    char what[220];
+    snprintf(what, sizeof what, "Vorbis %s: %d frames back, title %s, correlation %.4f, %zu bytes (%.0f kbit/s)",
+             run == 0 ? "quality 3 (q7), f32" : "128 kbit/s, s16", got, title ? title : "(none)", corr, f.n,
+             f.n * 8. / ((double)FRAMES / RATE) / 1000.);
+    check(what, ok && got == FRAMES && title && strcmp(title, "a tone") == 0 && corr > 0.99);
+    if (packets > 2 && ok) { vorbis_block_clear(&vb); vorbis_dsp_clear(&vd); }
+    if (started) ogg_stream_clear(&os);
+    ogg_sync_clear(&oy);
+    vorbis_comment_clear(&vc); vorbis_info_clear(&vi);
     free(back); free(f.b);
   }
   free(x); free(x16);

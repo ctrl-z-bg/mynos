@@ -1737,7 +1737,11 @@ static int s_take(const char * rec, int cloexec)
 __attribute__((constructor)) static void take_socks(void)
 {
   char * p = getenv("MYNOS_SOCKS");
-  if (!p) return;
+  /* (ld-mynos: the program's to take, as fileio.c's MYNOS_FDS: ld-mynos's
+     own copy of the library took them first, and the program found its
+     sockets gone: a Linux program's stdio given as a socket pair, Bun's
+     children, mynos-n1kt.3) */
+  if (!p || getenv("MYNOS_EXEC")) return;
   if (strtol(p, &p, 10) == getpid())
     while (*p == ';') {
       int f[FIELDS], k;

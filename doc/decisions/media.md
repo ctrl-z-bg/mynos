@@ -937,8 +937,16 @@ Programs that write media files (Euterpe's exports, `record`, a page's
   OpusHead, OpusTags, the last granule trimming the padding). Checked by
   `enctest` (host: FLAC back bit for bit through dr_flac, Opus through
   libopus by length and likeness) and by ffmpeg reading Euterpe's renders.
-- Next: Ogg Vorbis (libvorbis' encoder is not in `third_party`: only its
-  decoder).
+- **Ogg Vorbis** (mynos-dchy.66, 2026-12-31): `format` "vorbis", by
+  libvorbis 1.3.7's own encoder (its vorbisenc.c and mode and book
+  tables imported beside the decoder, the same commit, unchanged;
+  `oggvorbis.c`): `Variable q` its quality (q 0, the best, Vorbis's q10;
+  9, q1), `Constant` kbit/s an average bit rate (vorbis_encode_init, up
+  to 500); 8000 to 192000 Hz; the three header packets flushed to pages
+  of their own, then the audio as libvorbis gives its packets; the tags as
+  Vorbis comments. Checked by `enctest` (decoded by libvorbis out of its
+  pages: as many frames, the comment, the tone's likeness) and by ffmpeg
+  reading a render of Euterpe's.
 
 The command `encode` makes an MP3 file of a WAV file.
 

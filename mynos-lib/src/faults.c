@@ -332,6 +332,8 @@ ENTRY void __mynos_fault_begin(struct mynos_fault * r)
    the program's foreign calls */
 static int foreign;
 
+int __mynos_foreign_is_on(void) { return foreign; }
+
 void __mynos_foreign_on(void)
 {
   foreign = 1;
