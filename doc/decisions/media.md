@@ -766,6 +766,9 @@ alone, as for H.264; mediad to hevcd through decode/1.
   picture, 3840x2160 in 18 ms. Its memory accesses pass an address
   translator (the IOMMU 2), found off: the driver reads its control
   register at the first session and decodes nothing if it is on.
+- **Its memory** (about 100 MB for a 3840x2160 stream) is a session's: given
+  back at its end by `munmap`, a DMA piece's mapping being its only
+  reference (mynos-gyzz.29). Kept if the block hangs: it may still write.
 - `hevcd --test FILE` sends a raw stream through the service;
   `tests/media/hevcd-check.py` compares its checksums with FFmpeg's.
   `/etc/drivers/hevc` with `off`: not offered.
