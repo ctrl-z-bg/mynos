@@ -190,7 +190,7 @@ static void of_context(struct mynos_fault * r, const ucontext_t * u)
   r->rip = g[REG_RIP]; r->rflags = g[REG_EFL];
   /* cs, fs, ss as the handler left them (Wine's send a 32-bit thread to its
      64-bit code, and back: mynos-m3mx.31); the kernel checks them */
-  r->cs = (unsigned long)g[REG_CSGSFS] & 0xFFFF00000000FFFFUL;
+  r->cs = (unsigned long)g[REG_CSGSFS] & 0x0000FFFF0000FFFFUL;   /* cs, fs */
   r->ss = ((unsigned long)g[REG_CSGSFS] >> 48) & 0xFFFF;
 #elif defined(__aarch64__)
   const mcontext_t * m = &u->uc_mcontext;
