@@ -8,7 +8,9 @@
 # refused, and the microphone free again once its program has ended.
 # Run in a built tree, in the test container:
 #   podman run --rm -v TREE:/mynos:Z -w /mynos -e ARCH=x86_64 mynos-test tests/sound/record-check.sh
-# Environment: ARCH (x86_64, aarch64), KEEP=1 (the files kept in tmp/record-check)
+# Environment: ARCH (x86_64, aarch64), KEEP=1 (the files kept in tmp/record-check),
+# RECORD_CARD=hda (a PC's HD Audio and a codec with a microphone, hda-micro:
+# x86_64 only; mynos-y4eq)
 set -eu
 cd "$(dirname "$0")/../.."
 d=$PWD/tmp/record-check; rm -rf "$d"; mkdir -p "$d"
@@ -30,7 +32,7 @@ i=0; while [ $i -lt 20 ] && ! pactl info >/dev/null 2>&1; do sleep 0.5; i=$((i +
 paplay --device=mic "$d/tone.wav" & mic=$!
 if [ -n "${EXT2DISK:-}" ]; then tools/ext2-disk.py make "$d/disk.img" 64
 else truncate -s 64M "$d/disk.img" && mkfs.fat -F 16 "$d/disk.img" >/dev/null && tools/disk-folders.sh "$d/disk.img"; fi
-SOUND=alsa,in.dev=pulse,out.dev=pulse MIC=1 SOUNDCARD=virtio VIRTIO=1 DISK="$d/disk.img" MEM=256 \
+SOUND=alsa,in.dev=pulse,out.dev=pulse MIC=1 SOUNDCARD="${RECORD_CARD:-virtio}" VIRTIO=1 DISK="$d/disk.img" MEM=256 \
   tools/run-qemu.sh "$(tools/ocamlrun-path.sh)" services/registry/registry services/fs/memrofs/memrofsd system/ramdisk.dsk \
   -- -display none -serial null -serial "file:$d/log" -monitor "unix:$d/mon,server,nowait" > "$d/qemu.out" 2>&1 &
 qemu=$!
@@ -96,4 +98,4 @@ for f, want, secs in (("a.wav", 44100, 3), ("b.wav", 16000, 2), ("c.wav", 44100,
     bad |= not ok
 sys.exit(bad)
 PY
-echo "record-check: ok"
+echo "record-check: ok (${RECORD_CARD:-virtio})"

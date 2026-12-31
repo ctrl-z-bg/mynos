@@ -3015,6 +3015,8 @@ sec_record() {
 # without one, nor the i386, whose card is a Sound Blaster)
 if [ -f record/record.byte ] && command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
     tests/sound/record-check.sh >> "$part" 2>&1 || true
+    # the same through a PC's HD Audio, its codec's microphone (mynos-y4eq)
+    [ "${ARCH:-i386}" != x86_64 ] || RECORD_CARD=hda tests/sound/record-check.sh >> "$part" 2>&1 || true
 fi
 }
 
@@ -4859,7 +4861,8 @@ if [ -f system/ramdisk.dsk ]; then
     grep -aE '^vtest: (play answered|[0-9]+ shown)' "$log" | tr -d '\r' | sed 's/^/note  /'
     if command -v pulseaudio >/dev/null 2>&1 && [ "${ARCH:-i386}" != i386 ]; then
         of h
-        expect "record-check: ok"
+        expect "record-check: ok (virtio)"
+        [ "${ARCH:-i386}" != x86_64 ] || expect "record-check: ok (hda)"   # (HD Audio's microphone, mynos-y4eq)
     fi
     if wgnet_ok; then                                 # the MyNOS network (lane k)
         of k

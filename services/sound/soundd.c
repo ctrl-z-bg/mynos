@@ -38,7 +38,8 @@
  * mix reads the ring where soundd's own would be. A stream belongs to
  * the process that opened it, and goes when that process ends.
  *
- * Recording (mynos-o7p, sound.md's 8; a virtio card's input): one
+ * Recording (mynos-o7p, sound.md's 8; a virtio card's input, a PC's HD
+ * Audio's: its microphone, mynos-y4eq): one
  * program at a time, told to whoever asks (input); its samples wait here,
  * the last RECORD_SECONDS, resampled to its rate, until it reads them.
  * The card's input runs only meanwhile. A microphone may also be another
@@ -232,7 +233,7 @@ static int lag = 2;                  /* buffers mixed, the one the card plays th
 static long half_began;              /* when the card began the half it plays (ms) */
 static int nocard;                   /* no card of our own: sinks only (USB) */
 static char card_name[32];           /* the card's, in sound/1's devices */
-static char card_what[160];          /* what was set up, as the log says it (sound/1's card) */
+static char card_what[240];          /* what was set up, as the log says it (sound/1's card) */
 static int card_hda;                 /* the card a PC's HD Audio: its codec driven, hda_codecs's last */
 /* the input and output preferred (sound.md's 10), by name: the card's, or
    a USB device's; "": the last offered, as before. Not there: the same */
@@ -255,6 +256,10 @@ static int named(const struct mynos_sound_ring_header * h, const char * want)
 }
 
 static int card_preferred(const char * pref) { return pref[0] && !strcmp(pref, card_name); }
+
+/* the card has a microphone: a virtio card's input, a PC's HD Audio's
+   (hda.c: built in or a jack's, mynos-y4eq) */
+static int card_input(void) { return (vsnd && vsnd_has_input()) || (card_hda && hda_has_input()); }
 
 /* an output another process offers (a USB speaker's): a ring of stereo
    frames at RATE that its driver takes */
@@ -565,9 +570,11 @@ struct buffered {
   int (*current)(void);
   void (*put)(int h, const short * pcm);
   void (*tick)(void);                   /* (now and then: a jack looked at), or NULL */
+  void (*input)(void);                  /* (every turn, under the lock: what the input filled), or NULL */
 };
-static const struct buffered hdmi_out = { HDMI_FRAMES, hdmi_current, hdmi_put, NULL };
-static const struct buffered hda_out = { HDA_FRAMES, hda_current, hda_put, hda_tick };
+static void hda_input(void);
+static const struct buffered hdmi_out = { HDMI_FRAMES, hdmi_current, hdmi_put, NULL, NULL };
+static const struct buffered hda_out = { HDA_FRAMES, hda_current, hda_put, hda_tick, hda_input };
 
 static void * buffer_thread(void * arg)
 {
@@ -598,6 +605,7 @@ static void * buffer_thread(void * arg)
       window = t; gap_max = 0; missed = 0;
     }
     if (o->tick) o->tick();
+    if (o->input) { pthread_mutex_lock(&lock); o->input(); pthread_mutex_unlock(&lock); }
     h = o->current();
     if (h < 0 || h == cur) continue;
     pthread_mutex_lock(&lock);
@@ -735,7 +743,8 @@ static void rec_end_for(const char * why)
 {
   if (!rec.used) return;
   if (rec.src) source_want(rec.src, 0);
-  else vsnd_rec_stop();
+  else if (vsnd) vsnd_rec_stop();
+  else if (card_hda) hda_rec_stop();
   if (rec.waiting >= 0) reply_error(rec.waiting, why);
   rec_ended.id = rec.id;
   rec_ended.owner = rec.owner;
@@ -773,7 +782,7 @@ static struct source * source(void)
     if (pref_in[0] && named(s->hdr, pref_in)) chosen = s;
   }
   if (chosen) return chosen;
-  if (card_preferred(pref_in) && vsnd && vsnd_has_input()) return NULL;
+  if (card_preferred(pref_in) && card_input()) return NULL;
   return best;
 }
 
@@ -827,6 +836,19 @@ static void rec_take(const short * in, int frames)
     int ch = rec.waiting;
     rec.waiting = -1;
     reply_frames(ch, rec.want);
+  }
+}
+
+/* HD Audio's input buffers filled (every 10 ms, while it records): taken,
+   the first thrown away (it may hold the bias's settling) */
+static void hda_input(void)
+{
+  int b;
+  while ((b = hda_recorded()) >= 0) {
+    if (!rec.used || rec.src) continue;
+    if (rec.skip > 0) rec.skip--;
+    else rec_take(hda_rec_buffer(b), HDA_FRAMES);
+    if (++rec_blocks % 22 == 0) recording();       /* (every second: its program ended?) */
   }
 }
 
@@ -1767,7 +1789,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
   }
   case 14: {                                       /* input */
     wire_writer o;
-    int in = vsnd && vsnd_has_input();
+    int in = card_input();
     struct source * src;
     END();
     src = source();
@@ -1786,7 +1808,7 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     if (rate < MIN_RATE || rate > MAX_RATE) { reply_error(ch, "a rate of 8000 to 96000 Hz"); return; }
     if (mynos_inFront(caller) != 1) { reply_error(ch, "denied: the microphone is for who sits here"); return; }
     src = source();
-    if (!src && (!vsnd || !vsnd_has_input())) { reply_error(ch, "no microphone"); return; }
+    if (!src && !card_input()) { reply_error(ch, "no microphone"); return; }
     room_clear();
     if (room_watch() < 0) { reply_error(ch, "no thread"); return; }
     if (dx.used) {
@@ -1817,6 +1839,11 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
       source_want(src, 1);
       reply_int(ch, rec.id);
       return;
+    }
+    if (!vsnd) {                                   /* a PC's HD Audio: its input stream runs meanwhile */
+      if (hda_rec_start() < 0) { rec_end(); reply_error(ch, "the microphone does not start"); return; }
+      reply_int(ch, rec.id);
+      break;
     }
     while (rec_nfree > 0) vsnd_rec_offer(rec_free[--rec_nfree]);
     if (vsnd_rec_start() < 0) { rec_end(); reply_error(ch, "the microphone does not start"); return; }
@@ -1973,8 +2000,8 @@ static void handle(int ch, int caller, const char * msg, unsigned int len)
     wire_put_int(&o, nd + (nocard ? 0 : 1));
     if (!nocard) {
       wire_put_string(&o, card_name, (unsigned int)strlen(card_name));
-      wire_put_int(&o, 1 | (vsnd && vsnd_has_input() ? 2 : 0) | (!active_sink ? 4 : 0) |
-                       (!in && vsnd && vsnd_has_input() ? 8 : 0));
+      wire_put_int(&o, 1 | (card_input() ? 2 : 0) | (!active_sink ? 4 : 0) |
+                       (!in && card_input() ? 8 : 0));
     }
     for (j = 0; j < nd; j++) {
       char name[32] = "";
@@ -2050,7 +2077,7 @@ int main(void)
 {
   int major, minor, sem, port, irq, i;
   pthread_t t;
-  char what[160];
+  char what[240];
 
   rec.waiting = -1;
   /* a virtio sound card, if there is one (VIRTIO=1, AArch64's virt) */

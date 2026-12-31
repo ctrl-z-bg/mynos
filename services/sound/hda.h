@@ -22,5 +22,16 @@ void hda_put(int h, const short * pcm);
 /* now and then (the refilling thread's): the headphone jack looked at,
    the speaker off while headphones are plugged in */
 void hda_tick(void);
+/* recording (mynos-y4eq): whether the codec has an input (a microphone,
+   built in or a jack's; a line in) and the controller an input stream;
+   the stream started (from the jack's microphone while one is plugged
+   in, else the built-in one) or stopped: 0, or -1 */
+int hda_has_input(void);
+int hda_rec_start(void);
+int hda_rec_stop(void);
+/* the next buffer the input has filled (HDA_FRAMES at 44100 Hz, stereo),
+   or -1; its frames */
+int hda_recorded(void);
+const short * hda_rec_buffer(int b);
 
 #endif
