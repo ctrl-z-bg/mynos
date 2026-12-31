@@ -16,9 +16,11 @@
 # (X11 the only driver tried).
 # patches/patch-loader_wine.inf.in: Liberation for Arial, Times New Roman, Courier New.
 # pkg installs xserver with it: ports/pkgsrc/needs (mynos-m3mx.34).
+# Sound: soundd's driver, files/winesoundd.drv (mynos-m3mx.35), copied into
+# Wine's tree; patch-configure builds it, patch-dlls_mmdevapi_main.c tries it.
 
 DISTNAME=	wine-11.0
-PKGREVISION=	1
+PKGREVISION=	2
 CATEGORIES=	emulators
 MASTER_SITES=	https://dl.winehq.org/wine/source/11.0/
 EXTRACT_SUFX=	.tar.xz
@@ -29,7 +31,7 @@ DISTFILES=	${DEFAULT_DISTFILES} ${LLVM_MINGW}.tar.xz
 
 MAINTAINER=	pkgsrc-users@NetBSD.org
 HOMEPAGE=	https://www.winehq.org/
-COMMENT=	Windows programs on MyNOS (Wine 11.0, 64-bit, X11)
+COMMENT=	Windows programs on MyNOS (Wine 11.0, 64-bit, X11, sound)
 LICENSE=	gnu-lgpl-v2.1
 
 ONLY_FOR_PLATFORM=	MyNOS-*-x86_64
@@ -99,8 +101,15 @@ pre-configure:
 	cd ${WINE_TOOLS} && ${SETENV} PATH=${PATH:Q} ${GMAKE} -j${MAKE_JOBS:U1} \
 	    __tooldeps__ > make.log 2>&1 || { ${TAIL} -30 make.log; exit 1; }
 
+# soundd's sound driver: a folder of Wine's dlls, as Wine's own drivers are
+post-extract:
+	${CP} -R ${FILESDIR}/winesoundd.drv ${WRKSRC}/dlls/
+
 # configure only notes an extension it does not find: here that stops the build
+# (and the sound driver must be in the build)
 post-configure:
+	${GREP} -q 'dlls/winesoundd.drv' ${WRKSRC}/Makefile || \
+		{ ${ECHO} "wine-mynos: no dlls/winesoundd.drv in Wine's Makefile"; exit 1; }
 	for d in SONAME_LIBXRANDR SONAME_LIBXI SONAME_LIBXCURSOR SONAME_LIBXFIXES \
 	    HAVE_X11_EXTENSIONS_XINPUT2_H; do \
 		${GREP} -q "^#define $$d " ${WRKSRC}/include/config.h || \

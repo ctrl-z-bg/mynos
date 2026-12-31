@@ -7504,3 +7504,21 @@ in 12 minutes; 28 files with failures and two that never ended.
 - **Traps:** FFmpeg leaves pictures out of four conformance streams
   (NUT_A, RPS_D): their own checksums say who is right. scp to the Pi 400
   is cut now and then (mynos-bpot): compare the sums.
+
+## 2026-12-31 — Wine 11.0nb2: sound, winesoundd.drv on soundd (mynos-m3mx.35)
+
+- **What:** Wine's audio driver of MyNOS's own, `winesoundd.drv`
+  (`ports/pkgsrc/pkgs/emulators/wine-mynos/files`), on soundd's shared ring
+  and recordings; mmdevapi tries only it. waveOut, DirectSound, WASAPI,
+  waveIn. doc/decisions/wine.md, "11.0nb2". Not published.
+- **Checks, failing first on 11.0nb1:** `ports/wine/check-sound.sh`
+  (PKGSRC; SOUNDCARD, X=1, OUT, SCRIPT, TONES), the card recorded to a WAV
+  file, `tests/sound/tonemic` as the microphone; `tests/tones.py` finds the
+  tones and any dropout over 3 ms.
+- **Traps:** a test that waits for the event after its last buffer came
+  back waits forever (the "stall" was the test's); QEMU's virtio card takes
+  ~116 ms at its first start; the position asked of soundd while holding
+  the lock the timer needs couples the feed to soundd's answers; `head`
+  after `uniq -c | sort -rn` hides warnings that differ by their numbers.
+  Still open: Wine threads not run for up to 1.7 s now and then
+  (mynos-m3mx.36).
