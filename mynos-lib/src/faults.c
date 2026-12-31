@@ -420,10 +420,12 @@ ENTRY void __mynos_fault_begin(struct mynos_fault * r)
   for (i = 0; i < sizeof u / sizeof(long); i++) ((volatile long *)&u)[i] = 0;
   fp = (char *)(((uintptr_t)__builtin_alloca(FP_SIZE() + 64) + 63) & ~(uintptr_t)63);
   fp_keep(fp);
+#if defined(__x86_64__)
   if (r->what == MYNOS_FAULT_FOREIGN_CALL && on_other((unsigned long)r) && !on_other(r->rsp) && foreign_stack()) {
     struct foreign_moved m = { r, fp };
     __mynos_foreign_stack_call(&m, foreign_moved, foreign_top);
   }
+#endif
 #endif
   fault_end(r, &u, fp);
 }
