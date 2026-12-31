@@ -4751,3 +4751,351 @@ user may have left a link. Tried with two users, each writing a file on their C:
   the same before.
 - **Lesson:** a port's name for the platform is an interface: compare it with
   what programs test, not with what builds.
+
+## 2026-12-29 — Zeta's isometric rooms on the MSX1: the VDP's port is not the obstacle (mynos-3rsx.54)
+
+- **Question** (the owner's): could Knossos, made for the Spectrum 128K, go to
+  the MSX? SPEC C14 said "the MSX1 not": its video memory is behind a port, and
+  the engine (`iso.asm`) draws in software. Tried with `isoroom.zt`.
+- **Found:** the engine touches the screen in three places: the room's first
+  drawing, its colours, the copy of a rectangle composed in RAM. On the MSX the
+  first goes through the compositor too, in three bands of 2 KB, so the video
+  memory is never read; the copy is new (`zi_vout`): screen 2 keeps a cell's 8
+  lines together, so a cell at a time, `outi` and `add hl,de`, 30 T a byte (the
+  TMS9918 takes 29 while it shows the screen).
+- **Measured** (our emulators, 80 steps with no waits): 170,000 T a step on the
+  MSX1, 148,000 on the 48K: 47 ms and 42. The VDP's writes are 3% of it; the rest
+  is the composing, the same code, slower by the MSX's wait state at each
+  instruction. Our Spectrum has no contention (mynos-frmu): a real one is slower
+  than that. A room: 0.8 s and 0.4, the Spectrum's drawn by a shorter way.
+- **Checked:** the picture, pixel by pixel: 76 differ from the Spectrum's, none
+  from the Spectrum's drawn through its compositor. They are the Spectrum's own:
+  its first drawing lays the floor's slabs in the blocks' order, the compositor
+  before them all, so a few pixels at the walls' feet change where something has
+  walked. Left as it is.
+- **Not tried:** a real MSX; Knossos; its duel, which has another engine
+  (`zxfig.asm`).
+- **Lesson:** measure where the time goes before naming the obstacle.
+
+## 2026-12-29 — The MSX's isometric compositor: a step in a third of the time (mynos-3rsx.54)
+
+- **Symptom:** a step of isoroom's figure took 172,000 T on the MSX1, almost
+  three frames. Asked by the owner to bring it down, on the MSX only.
+- **Diagnosis:** Codex, asked for advice, counted the loops: the time is in
+  choosing the blocks and in composing them, not in the VDP. Measured then to the
+  T-state, by label (80 steps): choosing 70,000, drawing 61,000, looking for the
+  objects 14,000 (8 records on each of 14 diagonals), products by repeated sums
+  6,400, the VDP 5,400. Its estimates were close to that.
+- **Fix:** `runtime/isomsx.asm`, read after `iso.asm` on the MSX only, whose
+  `zi_rect` and `zi_robjs` replace that file's:
+  - each diagonal's layers and columns bounded before a cell is read, the
+    diagonals out of the rectangle not visited;
+  - one traversal for two: the flat blocks drawn as found, the others listed in
+    the end of `zi_buf`, free when the rectangle is small (no RAM; a whole room's
+    bands still in two passes);
+  - the empty lines at a block's top and bottom left out (`zi_btrim`, by zt;
+    a floor's slab has 12 of 28);
+  - the pictures read with `pop` (44 T a byte for 77), a loop for each width, the
+    interrupts off for a picture at a time;
+  - the next diagonal with an object known, not looked for at each.
+- **Measured** (our emulator, MSX1): a step 52,000 T (14.5 ms), a room 1.17
+  million T for 2.6. 390 bytes more of ROM, 19 of RAM.
+- **Checked:** 885 pictures at pseudo-random places, 12 rooms of two shapes, MSX1
+  and MSX2, against the engine of before: at first 9 differed. A block cut on the
+  left was not cut on the right too, in a rectangle narrower than what was left of
+  it: a byte written on the next line. A model written apart said which engine was
+  right. Fixed, all 885 the same; that case is in `isopix.zt` (a new expect,
+  `vram: NAME MD5`), which fails with the mistake put back. Isoroom, isowalk and
+  Knossos for the Spectrum: the same bytes as before.
+- **Not tried:** a real MSX; a game with music or raster effects beside it.
+- **Lesson:** the game's own tests (positions, no crash) passed with the mistake
+  in: a compositor needs its picture compared, at many places, narrow ones too.
+
+## 2026-12-29 — The duel's fighters on the MSX1: write only the cells with ink (mynos-3rsx.55)
+
+- **Question** (the owner's): after the isometric rooms, could Knossos's duel go
+  to the MSX? Its engine (`zxfig.asm`) is the 128K's: two figures of 112 and 128
+  by 96, composed in a buffer and copied to the screen. Tried: the two fighters,
+  Alessandro's frames, over their vase, no rules.
+- **Diagnosis:** here the VDP is the obstacle, unlike the rooms: the rectangles of
+  both figures are some 2,200 bytes, 29 T each at least, more than a frame to write
+  alone. But a frame has ink in 242 (Theseus) or 310 (the Minotaur) bytes of the
+  1,100: most of the rectangle is the backdrop, there already.
+- **Made:** `runtime/figmsx.asm`: a flush takes, for each column of the screen, the
+  rows with ink of the changed figures' old and new frames, composes them in a
+  column of RAM and writes those cells only, ORed with the backdrop as they go out
+  (38 T a byte: the VDP's wait put to use). The frames kept by columns, so that a
+  cell's 8 lines follow each other as in the VRAM. `S.turn()`, which on the
+  Spectrum mirrors the frames in RAM, chooses the mirrored copy, in the ROM too.
+- **Measured** (our emulators; every pose in turn, a new one each time): one figure
+  0.8 to 0.9 of a frame on the MSX1, both 1.8 to 1.9, 2.14 at worst; in time 15 ms
+  and 32, for the Spectrum 128K's 27 and 61 (without the ULA's contention).
+- **Checked:** a model (the vase, each frame ORed at its place) first compared with
+  the duel's screen on the Spectrum: no pixel different; then 780 pictures at random
+  (frames, places over the edges, turned, one hidden) on the MSX1 and MSX2 with the
+  model: none different. No VRAM access too fast. Three of them kept in `figpix.zt`.
+  The Spectrum's knossos, dueltrial, figtest, isowalk: the same bytes as next's.
+- **Found by a second emulator:** openMSX (no window, its callback for accesses too
+  fast) gives the same picture, and told of one access ours did not: `backdrop`'s
+  first read 25 T after its address, where the TMS9918 wants 29. Given its time.
+  Ours checks the writes; a port's timing is to be tried in both.
+- **Not tried:** a real MSX; the music, the texts and the fight's logic beside it;
+  its RAM (7 KB, 6 of them the backdrop) beside Knossos's.
+- **Lesson:** where writing is what costs, keep the data in the order it is written
+  in, and write only what can have changed.
+
+## 2026-12-30 — Knossos's whole duel on the MSX: the vase made in the figures' backdrop (mynos-3rsx.56)
+
+- **Question** (the owner's, after Alessandro's yes to a Knossos for the MSX, the
+  duel first): the Duel Trial itself on the MSX1, one source, with rules, texts,
+  music. The doubt was the RAM.
+- **Diagnosis:** of the fight's 1,575 lines, five procedures in assembly (450
+  lines) write the Spectrum's screen: the curtain, the vase's cells, the puff, the
+  bands lowered, the frame. The rest compiles as it is.
+- **Made:** the five kept for the Spectrum (`when zx:`), the MSX's in
+  `duel/vase_msx.zt`. They draw in the RAM's copy of the screen the figures move
+  over, a cell's lines together, and mark the cells: the figures' flush sends
+  them. So nothing flickers, and a text under a fighter needs no care. Zeta's
+  `backdrop tiles` does the same with tiles and texts (figmsx.asm, text.asm).
+- **Pace:** a step takes the 128K 27 ms (its figures are slow to draw), the MSX 20:
+  the parries' windows, counted in steps, a quarter shorter. One step in three
+  waits a frame more on a 60 Hz machine: 26 ms.
+- **Measured:** 7.5 KB of RAM (6 the backdrop) of the 13 a 16 KB MSX leaves a
+  game; 9 KB of code, 47 of frames, a 128 KB cartridge. A step with music and
+  rules 1.22 frames of 60 Hz before the wait.
+- **Checked:** the same fight, blow by blow, on both machines; 445 of its steps
+  the same to the pixel (81 at first not: pictures taken while a machine was
+  drawing; none left with the frames beside them). The game's 19 scenarios on the
+  MSX1 and MSX2, their frames converted (`# msx: A B`, `# msx input:`), two with
+  keys of their own: a leap and a counter have windows of 14 and 17 frames.
+  openMSX: a fight and back to the menu, no VRAM access too fast. The Spectrum's
+  Knossos, Duel Trial, Escape Trial, figtest, isowalk: next's bytes.
+- **Not tried:** a real MSX, nor how the music and the effects sound; the rest of
+  Knossos, whose isometric world wants what the MSX's engine has not (`once`,
+  `flip`, `dark`, `top`).
+- **Lesson:** when a port draws faster, the rules counted in steps change too:
+  compare the time of a step, not only the picture.
+
+## 2026-12-30 — The MSX's duel at the 128K's pace, step by step (mynos-4zav.77)
+
+- **Question** (the owner's): the MSX's fight as close to the Spectrum's as
+  possible. One step in three a frame longer gave the 128K's mean (26 ms for 27),
+  but the 128K is not even: its slow steps are the ones the player watches.
+- **Measured** (two fights, a step's frames by what it drew again): nothing 1.05
+  frames of the 128K (21 ms), Theseus 2.6 (52), the Minotaur 3 (60), both 4.3 (85);
+  the MSX 17, 32, 33 and 49 ms. The poses, the tells and the parries' windows the
+  MSX's a third shorter.
+- **Made:** `pace()` (`duel/vase_msx.zt`) gives each step the 128K's time for what
+  it drew, from the figures' poses and places, in fifths of a 60 Hz frame (a 50 Hz
+  frame six), what a wait passes by taken off the next. The Spectrum's procedures
+  on one line, `when zx: proc …` (Zeta, syntax.ml): `fight.zt` differs from next
+  by five prefixes and two lines.
+- **Measured after:** 21, 51-54, 59-62 and 85-89 ms. The counter's window 350 ms
+  (the 128K's 300), the leap's the same. The scenarios on the MSX at 1.2 frames for
+  each of the Spectrum's (`# msx: 209 120`), two with their keys of their own.
+- **Checked:** the Duel Trial's scenarios on the 128K, MSX1 and MSX2 (20, 21, 20);
+  the 128K's Duel Trial and Knossos the same bytes.
+- **Lesson:** to keep a game's feel on a quicker machine, match each kind of
+  step's time, not the mean.
+
+## 2026-12-30 — The MSX duel's pace against Fuse, contention counted (mynos-3rsx.56)
+
+- **Question:** Alessandro found the duel's first ROM faster than the Spectrum's. Its
+  pace had been set by our emulator, which has no memory contention (mynos-frmu).
+- **Measured** (a fight without keys, steps 60 to 440): the 128K in Fuse 29.8 ms a
+  step; our emulator 28.3, and 29.5 with the ULA's delays in a throwaway copy. The
+  first ROM 25.2 at 60 Hz, 21.8 at 50, where it had no wait at all. With `pace()` step
+  by step (mynos-4zav.77), in openMSX: 28.7 and 28.5, the slow steps where they were:
+  4 % quicker than Fuse, about what the contention adds.
+- **How, in Fuse:** `--debugger-command` with a breakpoint on the scene's update that
+  prints a counter, `spectrum:frames` and `ula:tstates` and goes on; in Xvnc with a
+  socket for its only door, no window. On the MSX time a step from where its counter
+  is written, after the wait: at the update's start two steps are mixed.
+- **Lesson:** a time to be copied from a machine is measured where that machine is
+  whole. And fetch before starting on a branch that others push to: the same fault was
+  being mended twice.
+
+## 2026-12-30 — Knossos's isometric world on the MSX, to the Spectrum's pixel (mynos-4zav.77.1)
+
+- **Question** (the owner's): the four options of Knossos's palace the MSX's
+  isometric engine lacked (`once`, `flip`, `dark`, `top`), and with them the painted
+  blocks (the bull-leaping fresco) and the pictures in a MegaROM's banks.
+- **Made:** `once` and `flip` save the 128K's RAM by shifting and mirroring the
+  pictures as they are drawn, in place: a cartridge's ROM cannot be flipped and has
+  the room, so on the MSX they are the compiler's copies (the same pixels: once's
+  shifts are the copies' 2 pixels). The objects' pictures in the MegaROM's banks,
+  each whole in one (alloc_bank); zi_robjs (isomsx.asm) and zi_comp (iso.asm) map
+  it in page 2 as they draw or compose, from page 1 (gen.ml's pinned routines),
+  zi_mapb the MSX's mapper. Figures in two parts composed in RAM (zi_cbuf, a global
+  on the MSX: the Spectrum's is after its pictures, in RAM there). Painted blocks:
+  zi_blk draws the base, then iso.asm's zi_fpaint paints the face in the buffer, as
+  the Spectrum's zi_rect. `dark`: zi_draw colours the room with zi_attr.
+- **Checked:** `isopalace.zt` (new): Knossos's palace with its own options, a room
+  built by the game with the fresco, a column, a larnax, spikes, Theseus walked the
+  four ways, a labrys, a stone, Ariadne; at every tenth step the screen's bitmap
+  dumped on both machines and compared (run_zx's and run_rom's DUMP, game.sh's
+  `# expect bits: same`): 17 of 17 the same. Knossos, the Escape Trial, the Duel
+  Trial, isoroom, isowalk, isopix, figduel, figpix: the same bytes on every machine.
+  Zeta's suite: 615 ok.
+- **Measured:** a walking step of Theseus 2.63 frames at 60 Hz on the MSX (44 ms),
+  4.76 at 50 on the 128K in our emulator (95 ms; more in Fuse): the labyrinth twice
+  as quick, to be paced as the duel when the game is.
+- **Not yet:** Knossos itself on the MSX: its own assembly (about 80 places that
+  read the Spectrum's screen or the engine's memory), `data N` constants, its RAM.
+
+## 2026-12-30 — Knossos's own assembly on the MSX: the Escape Trial on the MSX1 (mynos-4zav.77)
+
+- **Question** (the owner's): Knossos's own assembly for the MSX, the Escape Trial
+  first (the labyrinth, without the duel).
+- **Diagnosis:** few blocks touch the Spectrum's hardware (16 procedures; the
+  isometric engine's memory is the same on both machines), but they lean on its
+  screen model: text and tiles drawn into a bitmap of cells, Spectrum attributes
+  read and written by the game (zx_cell's pointers into the screen, light's rows of
+  attributes). And the code keeps its scratch inside itself (".x: db 0", ten
+  procedures, the labyrinth's generator among them) and writes its own operands
+  (light, labyrinth): on a cartridge, ROM.
+- **Made:** `game … cells` (runtime/msxcell.asm): the Spectrum's cells on screen 2,
+  its attributes kept as the Spectrum's (zx_amap the screen's there, every writer
+  keeping it), turned into the TMS9918's nearest as written; text, tiles, cls,
+  color, border, pictures (uncompressed in a bank, zc_pic); zx_ula_attr, zt_border,
+  zt_map under their Spectrum names. gen.ml moves an asm block's written data to RAM
+  and rewrites a written operand to read RAM, on the MSX only. knossos/msx.zt: seven
+  procedures' MSX versions (draw_scrolls, bones_m, light, glint, draw_plan, pmap,
+  bubbles), game.zt's prefixed `when zx:`. The palace's block pictures in a bank, its
+  tables in page 1 (a picture's bank mapped while they are read: the crash as
+  Theseus was first drawn). The sound effects' repeat, mixing and volumes on the
+  MSX (the AY's players are the PSG's); `data N` tables in the home.
+- **Checked:** the Escape Trial on the MSX1: the menu, Daedalus at work, the escape
+  in the dark room lit about Theseus, the thread, the time, the messages, the palace
+  shaking; its scenarios on both machines (rubble the Spectrum's: its labyrinths
+  the ticks'). Knossos, the Escape and Duel Trials for the 128K: the same bytes.
+  Zeta's suite: 619 ok.
+- **Not yet:** the escape's pace on the MSX (the walk about twice the 128K's), FLASH
+  (the sword's glint), knossos.zt's two (menu_key, shade_copy), the duel inside the
+  game, its RAM together.
+- **Lesson:** to port a game written to one machine's memory, give the other the
+  same memory where the game reads it (the attributes in RAM), and draw from there.
+
+## 2026-12-30 — The MSX's escape at the Spectrum's pace (mynos-4zav.77)
+
+- **Question** (the owner's, after playing it): "a touch faster" (20 % he guessed),
+  the escape timed on the Spectrum: its timings for the MSX.
+- **Diagnosis:** two things. The clock and the messages counted 50 frames a second
+  (`ticks`): the MSX's 60, 20 % quicker. And the steps: measured with run_zx's bot
+  (and HITS, new there) in the escape's rooms, a step that draws Theseus again took
+  the 128K 115 ms, one that does not 20, a room 614; the MSX 73, 22 and 583.
+- **Made:** Knossos's times in frames written with `hz` (the clock, the air, the
+  messages, the Minotaur's calls: the Spectrum's numbers the same). knossos/msx.zt's
+  esc_pace() after Play's and Escape's palace.update(): each step the 128K's time
+  for what it drew (slot 4's picture or place changed: 121 ms, else 21; 5 % more
+  than our emulator for the ULA's delays, Fuse's in the duel), as the duel's pace.
+- **Measured after:** 121.3 ms a step that draws him, 26.8 one that does not (the
+  MSX's own), a room 683; the clock a second each 61 frames. The 128K's Knossos and
+  both trials the same bytes; the Escape Trial's scenarios ok on both machines.
+- **Not yet:** the Spectrum's figures from Fuse itself (here our emulator's and the
+  duel's 5 %).
+
+## 2026-12-30 — Knossos, the whole game, on the MSX1 (mynos-4zav.77)
+
+- **Question** (the owner's): on with Knossos's own assembly, the whole game.
+- **Made:** `knossos.zt` for zx128, msx1 megarom 256 cells. The RAM (13.3 KB of
+  10.2): the labyrinth's compositor's buffers in the duel's backdrop (never on the
+  screen together), zx_amap kept but not zx_map (no game's assembly reads it on the
+  MSX), two read-only tables marked `;@rom`. The home (1.5 KB over): `bank 0`'s
+  code in the MegaROM's last bank, its tables in the home. The duel with the cells:
+  `backdrop tiles` copies the bitmap into the figures' backdrop, the text drawn
+  there meanwhile, their glyphs from the cells' pages (zf_draw); the chamber card's
+  shade from the figure's columns (zc_fig_get, zc_orbyte); the menu's keys none on
+  the MSX, its lines "CURSOR KEYS AND SPACE, OR A JOYSTICK IN PORT 1" instead (the
+  owner's: its cursor keys and joystick read alike, nothing to choose).
+- **Bugs found, all of one kind** (the Spectrum's code in RAM, the MSX's in ROM,
+  a ROM write between 0x6000 and 0x7FFF the mapper's): txt_lines, home code given
+  its caller's table, read it with the home mapped (the title's red stripes: a text
+  run off the screen into the VDP's registers); paint_sign painted a sign's face in
+  the ROM (the bank under the running code switched: the Chamber with no key);
+  THESEUS FALLS's digit (a global label: moved too now); a call into data bank 3.
+  run_rom's WATCH (a byte's writer, the last PCs and their bank) found the second.
+- **Checked:** the title, Daedalus, the courtyard, the labyrinth on the MSX1;
+  Knossos's scenarios 93 of 93 on the 128K, 88 of 88 on the MSX (5 the Spectrum's
+  joysticks; 4 with keys and pokes of their own: the labyrinth made 13 % slower
+  there, a step's input read as it begins); the 128K's builds the same bytes.
+- **Not yet:** the duel inside the game run; a long play in openMSX; FLASH.
+
+## 2026-12-30 — The Spectrum's FLASH on the MSX: the sword's glint (mynos-4zav.77)
+
+- **Question** (the owner's): "make the sword glint" (the bones' close-up, its cell
+  FLASH on the Spectrum; the MSX has none).
+- **Made:** msxcell.asm's zc_flash: a cell written with FLASH (zc_attrs_show,
+  zx_ula_attr) listed (4 at most), its ink and paper swapped every 19 frames at
+  60 Hz (16 at 50: the Spectrum's 0.32 s), called by wait frame with the cells,
+  dropped once zx_amap's attribute has it no more, forgotten by cls. 11 bytes of RAM.
+- **Checked:** the bones' close-up with the sword (run_rom, the scenario's room,
+  the sword's poked): the star yellow on black, then black on yellow, every 19
+  frames. Knossos's and the Escape Trial's scenarios ok (stone's poke given the
+  escape's start on the MSX: a few frames later it fell before it); the other
+  games' builds without the cells untouched.
+
+
+## 2026-12-30 — Knossos playtest: the lament's pulses, the silent channel, the larnax, standing on feet (mynos-4zav.77)
+
+- **Questions** (the owner's playtest, the MSX ROM and then the 128K's): the bones'
+  lament, its first note repeated four times on the MSX, three on the Spectrum; a
+  channel silent after a close-up until the next room; Theseus's feet hidden behind
+  a larnax he stood on (the Spectrum's too); standing on a larnax with his feet
+  beside it ("the foot base is smaller than the whole character"); the border red
+  on the title after the last life lost on spikes in the escape.
+- **Made:**
+  - mml.ml: a tone's steps (its 50 Hz frames) resampled for a 60 Hz machine, its
+    loop repeated till a whole number of frames (the flute's 18 frames: five, 108
+    at 60 Hz): the pulses as long as on the Spectrum.
+  - music.asm (not the Spectrum's: its bytes kept): music resume writes the
+    channels' periods and volumes at once (rt_mus_out); the room's music volume
+    could come before the player took the resume, a held note left silent.
+  - msxcell.asm: zc_pic lets the frame's interrupt in between rows (the music
+    stopped 5 frames while a close-up's picture was drawn).
+  - iso.asm: zi_place raises a figure's depth to the diagonal of the block under
+    its feet (zi_floor's cell, the footprint's middle, half as wide): drawn after
+    the block it stands on; a block beside him in a jump no longer counts.
+  - lib.ml: the iso walker's `stand n`: what it stands on looked for under its
+    feet, a square n wide in the middle of its foot (walls still the whole foot);
+    off a block's edge it is sidestepped as at a doorway (slide_x_, slide_y_), the
+    place it would land tested first (it once sank a unit into a lid, stuck).
+    Knossos: `stand 8` (the least its `slide 3` can step off).
+  - Knossos: gt() and chamber_in() in assembly, nearness()'s volumes in a call
+    fewer (bank 4 of the 128K full: 19 bytes left in the release); the Collapse
+    screen sets the border black (its clock's path did, his last life's did not).
+  - The duel's hint (the owner's): where the fight's words are, rows 7 and 8,
+    till Theseus's next blow lands (hint_off(), the game's: Knossos's through
+    txt_lines, its tables moved to data bank 1 with its spaces' (data 3 is the
+    128K's isometric pictures' room: a table more there moved one into the
+    audio bank); the Duel Trial's text).
+  - Tests: run_rom's "music muted" (a channel the music sounds on, the PSG
+    silent 25 frames: found the plan's close-up), its "rom write" (earlier today).
+- **Checked:** every game on every machine built from the last commit and the work:
+  the changed ones' scenarios run (Knossos 180, the Escape Trial 9, the Duel
+  Trial 61, isoroom 20, isowalk 6, isopix 2, isopalace 2, tones 3); the lament's flute traced frame by frame (three pulses);
+  the larnax: Theseus walked along its west edge (the pictures equal to his drawn
+  over everything), 224 runs jumping onto it and off it from every side, none
+  inside it, none stuck but into the room's pit (as the release); the escape's
+  clock run out: the border black from Collapse on.
+- **Checked too:** the hint in the Duel Trial and Knossos, on the 128K and the MSX
+  (pictures before, with it, after the blow: gone, the wall clean); isopix's sums
+  7, 11, 15, 23 again (objects over blocks drawn after them, the compositor the same).
+- **Not yet:** the compiler's push/pop argument pairs (mynos-luds: room in every
+  bank); two scrolls in the HUD after one picked up (mynos-hai4).
+
+## 2026-12-31 — Knossos: seals, not scrolls (mynos-4zav.77)
+
+- **Question** (the owner's): did Minoan Crete have scrolls? None found: its writing
+  survives on clay tablets (Linear A and B) and seals; papyrus was Egypt's. The
+  duel's four lessons become sealstones, which really showed fights, hunts and
+  bull-leaping.
+- **Done:** `art/scrolls.py` frames the same figures (pixel for pixel, checked) on
+  a cushion seal: its rim lit, a groove within, broken where a figure reaches it
+  (the owner chose it of three); the floor item a seal seen lying (the owner chose
+  it of four; it was the owner's rolled scroll, redrawn at the owner's word); the
+  message AN ANCIENT SEAL; the two cheats' names; the manual's "The seals", with
+  what the gem-cutters carved, and its quote from a clay tablet.
+- **Cost:** no code changed; the message table one byte shorter, so the audio
+  bank's songs, effects and players sit one byte lower (the owner's go). Knossos's
+  scenarios 191, the Escape Trial's 20, isopalace's 13, both machines.

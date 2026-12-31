@@ -55,9 +55,29 @@ let () =
       | Some [ r; s ] -> diff (start true rom (Sys.getenv_opt "SYM")) (start false r (Some s))
       | _ -> diff (start true rom None) (start false rom None) in
   if Sys.getenv_opt "OFFSET" <> None then Printf.printf "offset %d\n" offset;
-  print_endline ("loaded: " ^ Msx.load m rom);
+  let loaded = Msx.load m rom in
+  print_endline ("loaded: " ^ loaded);
+  (* stray writes into the cartridge (a program in ROM writing its own
+     code or data: on a MegaROM a write between 0x6000 and 0x7FFF switches
+     a bank; Knossos's port, mynos-4zav.77): every write but Zeta's to an
+     ASCII16 MegaROM's page 2 register (0x7000-0x77FF); a Konami's not
+     looked at. "rom write: N writes, the first at PC … to … in frame …" *)
+  let romw = ref [] and romw_n = ref 0 and cur_frame = ref 0 and rvb = ref (-1) in
+  let musatt = ref None and sndch = ref None and mute = Array.make 3 0 and muted = ref [] in
+  let has s sub = let n = String.length s and k = String.length sub in
+    let rec go i = i + k <= n && (String.sub s i k = sub || go (i + 1)) in go 0 in
+  if not (has loaded "Konami") then
+    Msx.set_cart_hook m (Some (fun pc a _ ->
+        (* (the BIOS's, below 0x4000: its RAM sought at the boot, in every slot) *)
+        let legit = pc < 0x4000 || (has loaded "ASCII16" && a >= 0x7000 && a < 0x7800) in
+        if not legit then begin
+          incr romw_n;
+          let bk = if !rvb >= 0 && pc >= 0x8000 then Printf.sprintf " (bank %d)" (Msx.peek m Emu_proto.Cpu !rvb) else "" in
+          if List.length !romw < 6 && not (List.exists (fun (p, b, _, _) -> p = pc && b = bk) !romw) then romw := (pc, bk, a, !cur_frame) :: !romw
+        end));
   Msx.set_vram_check m true;
   let dbg = Buffer.create 256 in
+  let dpend = ref "" in
   (* KEYS="250:SPACE 420:SPACE": keys pressed at those frames *)
   let keys = match Sys.getenv_opt "KEYS" with
     | Some k -> List.filter_map (fun w ->
@@ -75,6 +95,11 @@ let () =
                        with _ -> None)
           | None -> None)
     | _ -> [] in
+  (* (page 2's code: its bank at a stray write, rv_bank, with SYM) *)
+  (match List.assoc_opt "rv_bank" syms with Some a -> rvb := a | None -> ());
+  (match List.assoc_opt "rv_snd_ch" syms, List.assoc_opt "rv_mus_on" syms with
+   | Some c, Some o -> sndch := Some (c, o) | _ -> ());
+  musatt := List.assoc_opt "rv_mus_att" syms;
   let pokes = match Sys.getenv_opt "POKES" with
     | Some p -> List.filter_map (fun w ->
         match String.split_on_char ':' w with
@@ -85,9 +110,39 @@ let () =
             | Some n, _ -> n
             | None, Some i -> sym (String.sub a 0 i) + int_of_string (String.sub a (i + 1) (String.length a - i - 1))
             | None, None -> sym a in
-          Some (int_of_string f, addr, int_of_string v)
+          (* (the byte a number, or a symbol's value: a scene's, zt_scene_NAME, as run_zx's) *)
+          let v = match int_of_string_opt v with Some n -> n | None -> sym v in
+          Some (int_of_string f, addr, v)
         | _ -> None) (String.split_on_char ' ' p)
     | None -> [] in
+  (* PEEKS="SYMBOL[+N][&MASK] …" (run_zx's): those bytes each time they
+     change, "peek: SYMBOL… V at FRAME"; SOUND=1: whether the PSG sounded *)
+  let peeks = match Sys.getenv_opt "PEEKS" with
+    | Some p -> List.filter (( <> ) "") (String.split_on_char ' ' p) |> List.map (fun w0 ->
+        let cut c w = match String.index_opt w c with
+          | Some i -> String.sub w 0 i, Some (int_of_string (String.sub w (i + 1) (String.length w - i - 1))) | None -> w, None in
+        let w, mask = cut '&' w0 in
+        let a, off = cut '+' w in
+        let a = match int_of_string_opt a, List.assoc_opt a syms with
+          | Some n, _ | None, Some n -> n | None, None -> failwith ("PEEKS: no symbol " ^ a) in
+        w0, a + Option.value off ~default:0, Option.value mask ~default:0xFF, ref (-1))
+    | None -> [] in
+  let sounded = ref false in
+  (* (g_zt_scene: the scene's name, "scene: NAME at FRAME", as run_zx's:
+     the build's zt_scene_NAME) *)
+  let scene_names = List.filter_map (fun (n, v) ->
+      if String.length n > 9 && String.sub n 0 9 = "zt_scene_" then Some (v, String.sub n 9 (String.length n - 9)) else None) syms in
+  let watch f =
+    List.iter (fun (w, a, mask, last) ->
+        let v = Msx.peek m Emu_proto.Cpu a land mask in
+        if v <> !last then begin
+          last := v;
+          if w = "g_zt_scene" then
+            Printf.printf "scene: %s at %d\n" (match List.assoc_opt v scene_names with Some n -> n | None -> string_of_int v) f
+          else Printf.printf "peek: %s %d at %d\n" w v f
+        end) peeks;
+    let r = Msx.psg_registers m in
+    if List.exists (fun k -> r.(8 + k) land 15 > 0 && (r.(7) lsr k) land 9 <> 9) [ 0; 1; 2 ] then sounded := true in
   (* INPUT="F:KEY+KEY F: …": the keys held from frame F on, exactly (a
      recorded play: msx --record) *)
   let input = match Sys.getenv_opt "INPUT" with
@@ -122,12 +177,32 @@ let () =
         end) input in
   let scc_last = ref None in
   for f = 1 to frames + offset do
+    cur_frame := f - offset;
     apply_input f;
     List.iter (fun (at, k) -> if at + offset = f then Msx.queue_keys m (Msx_keys.parse k)) keys;
     List.iter (fun (at, a, v) -> if at + offset = f then Msx.poke m Emu_proto.Cpu a v) pokes;
     (* HITS=FILE.sym:l1,l2,…: the frames where those labels run (two ROMs'
        timings compared, a step at a time) *)
-    (match Sys.getenv_opt "HITS" with
+    (* WATCH=ADDR[:FROM] (hex): each change of that byte, "watch: V at FRAME pc
+       PC", from frame FROM (a stray write found) *)
+    (match Option.map (String.split_on_char ':') (Sys.getenv_opt "WATCH") with
+     | Some (a :: rest) when a <> "" && f >= (match rest with fr :: _ -> int_of_string fr | [] -> 0) ->
+       let addr = int_of_string ("0x" ^ a) in
+       let last = ref (Msx.peek m Emu_proto.Cpu addr) and prev = ref 0 in
+       (* (WATCHBANK=ADDR: the bank byte shown with the last 48 PCs before it) *)
+       let bk = Option.map (fun b -> int_of_string ("0x" ^ b)) (Sys.getenv_opt "WATCHBANK") in
+       let ring = Array.make 48 (0, 0) and ri = ref 0 in
+       ignore (Msx.run_checked m ~check:(fun pc ->
+           let v = Msx.peek m Emu_proto.Cpu addr in
+           if v <> !last then begin
+             Printf.printf "watch: %d at %d pc %04X\n" v f !prev; last := v;
+             if bk <> None then
+               for k = 0 to 47 do let (p, b) = ring.((!ri + k) mod 48) in Printf.printf "  %04X b%d\n" p b done
+           end;
+           ring.(!ri) <- (pc, (match bk with Some b -> Msx.peek m Emu_proto.Cpu b | None -> 0)); ri := (!ri + 1) mod 48;
+           prev := pc; false))
+     | _ ->
+    match Sys.getenv_opt "HITS" with
      | Some h when h <> "" ->
        let f_sym, ls = match String.split_on_char ':' h with [ a; b ] -> a, String.split_on_char ',' b | _ -> failwith "HITS=FILE:labels" in
        let syms = In_channel.with_open_bin f_sym In_channel.input_lines |> List.filter_map (fun l ->
@@ -143,6 +218,28 @@ let () =
               print_newline ()
             | None -> ()); false))
      | _ -> ignore (Msx.run_fast m));
+    (* the music muted: a channel no effect has (rv_snd_ch's +0 clear), the
+       music on, sounding there (its volume +1 past rv_mus_att's, a tone
+       +2, +3), the PSG's silent, or that tone off in the mixer, 25 frames
+       on end (a game's sound left wrong: Knossos's lyre silent after a
+       close-up). With SYM *)
+    (match !sndch with
+     | Some (ch, on) when Msx.peek m Emu_proto.Cpu on <> 0 ->
+       let r = Msx.psg_registers m in
+       for c = 0 to 2 do
+         let b = ch + 14 * c in
+         let pk o = Msx.peek m Emu_proto.Cpu (b + o) in
+         let att = match !musatt with Some a -> Msx.peek m Emu_proto.Cpu (a + c) | None -> 0 in
+         let v = pk 1 and per = (pk 2 lsl 8) lor pk 3 in
+         let pv = r.(8 + c) land 15 and toff = r.(7) land (1 lsl c) <> 0 in
+         if pk 0 = 0 && v > att && per <> 0 && (pv = 0 || toff) then begin
+           mute.(c) <- mute.(c) + 1;
+           if mute.(c) = 25 && List.length !muted < 6 then
+             muted := Printf.sprintf "channel %c from frame %d (the music's volume %d, the PSG's %d%s)"
+                 (Char.chr (65 + c)) (f - offset - 24) v pv (if toff then ", its tone off" else "") :: !muted
+         end else mute.(c) <- 0
+       done
+     | _ -> ());
     (* PSG=1: the PSG's tone periods, mixer and volumes after each frame *)
     if Sys.getenv_opt "PSG" <> None then begin
       let r = Msx.psg_registers m in
@@ -184,9 +281,33 @@ let () =
        for k = a to b do Printf.printf " %02X" (Msx.peek m Emu_proto.Cpu k) done;
        print_newline ()
      | _ -> ());
-    Buffer.add_string dbg (Msx.debug_output m);
+    watch f;
+    let said = Msx.debug_output m in
+    Buffer.add_string dbg said;
+    (* (whole lines: one a frame may end halfway) *)
+    let said = !dpend ^ said in
+    let said = match String.rindex_opt said '\n' with
+      | Some i -> dpend := String.sub said (i + 1) (String.length said - i - 1); String.sub said 0 i
+      | None -> dpend := said; "" in
+    (* "vram NAME" logged by the game: the sum of screen 2's tables (the
+       patterns, names and colours) after that frame, "vram: NAME MD5" *)
+    String.split_on_char '\n' said |> List.iter (fun l ->
+        let l = String.trim l in
+        if String.starts_with ~prefix:"vram " l then
+          Printf.printf "vram: %s %s\n" (String.sub l 5 (String.length l - 5))
+            (Digest.to_hex (Digest.string (String.init 0x3800 (fun i -> Char.chr (Msx.peek m Emu_proto.Vram i)))));
+        (* "dump NAME" (DUMP=DIR): screen 2's bitmap in DIR/NAME.bits, its
+           lines in order (192 of 32 bytes), as run_zx's *)
+        match Sys.getenv_opt "DUMP" with
+        | Some dir when dir <> "" && String.starts_with ~prefix:"dump " l ->
+          Out_channel.with_open_bin (Filename.concat dir (String.sub l 5 (String.length l - 5) ^ ".bits")) (fun oc ->
+              output_string oc (String.init 6144 (fun i ->
+                  let y = i / 32 and c = i mod 32 in
+                  Char.chr (Msx.peek m Emu_proto.Vram ((y / 8) * 256 + c * 8 + y mod 8)))))
+        | _ -> ());
     if List.mem (f - offset) pngs then snap (f - offset)
   done;
+  if Sys.getenv_opt "SOUND" = Some "1" then print_endline (if !sounded then "sound: yes" else "sound: none");
   (* PNG=file: the last frame's picture *)
   (match Sys.getenv_opt "PNG" with
    | Some f when f <> "" && pngs = [] ->
@@ -307,6 +428,11 @@ let () =
     if Sys.getenv_opt "COSTS" <> None then
       Printf.printf "costs: %s\n" (String.concat " " (List.map string_of_int costs))
   end;
+  if !muted <> [] then Printf.printf "music muted: %s\n" (String.concat "; " (List.rev !muted));
+  if !romw_n > 0 then
+    Printf.printf "rom write: %d writes, at %s\n" !romw_n
+      (String.concat ", " (List.rev_map (fun (pc, bk, a, f) ->
+           Printf.sprintf "PC 0x%04X%s to 0x%04X in frame %d" pc bk a f) !romw));
   (match Msx.vram_too_fast m with
    | [] -> ()
    | (pc, f) :: _ as l -> Printf.printf "vram too fast: %d accesses, the first at PC 0x%04X in frame %d\n" (List.length l) pc f);

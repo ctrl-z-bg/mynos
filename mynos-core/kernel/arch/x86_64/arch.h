@@ -35,6 +35,10 @@ void x86_64_reserve_holes(void);
 int x86_64_device_phys_ok(unsigned long phys, unsigned int npages);
 #define ARCH_DEVICE_PHYS_OK(P, N) x86_64_device_phys_ok((P), (N))
 
+/* the boot's pages in the kernel's gigabyte, at the top (global.h's
+   BOOT_VA; layout.h's KERNEL_VBASE) */
+#define ARCH_KERNEL_IMAGE_BASE 0xFFFFFFFF80000000UL
+
 /* ---- interrupts ---- */
 
 static inline void arch_irq_disable(void) { __asm__ volatile ("cli" ::: "memory"); }

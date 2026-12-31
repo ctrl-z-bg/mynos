@@ -219,6 +219,7 @@ tests/smp/argrace
 tests/smp/ipchigh
 tests/smp/gsbase
 tests/smp/thsig
+tests/smp/sigflood
 tests/smp/argchild
 tests/smp/argchild.h
 services/vc/vchiqd

@@ -100,7 +100,7 @@ void init_memory() {
 
   __total_phy_pages = (_asm_global_mem_size*256);
 
-  __memory_bitmap = (byte_t*)__MEMORY_BITMAP_PHY_ADDRESS;
+  __memory_bitmap = (byte_t*)BOOT_VA(__MEMORY_BITMAP_PHY_ADDRESS);
   __memory_bitmap_size = __total_phy_pages / 8;
 
   __number_of_free_physical_pages = __total_phy_pages;
@@ -150,7 +150,7 @@ void * __OS_askPages(unsigned int npages, int alloc_now, pte_t flags) {
     last_page = __LAST_LINEAR_PAGE;
     flags &= (~PF_SUPERVISOR_IN_USER_SPACE); // remove, if present
   } else {
-    page_addr = 0;
+    page_addr = ARCH_KERNEL_FIRST_PAGE;
     last_page = ARCH_KERNEL_LAST_PAGE;
   }
 #else
@@ -167,9 +167,9 @@ void * __OS_askPages(unsigned int npages, int alloc_now, pte_t flags) {
     /* the program's memory, not wanted at once: the region alone, its
        pages' entries made at their first touch (the fault handler reads
        the region: doc/decisions/address-space-regions.md) */
-    if (!alloc_now && (flags & PF_USER)) return (void *)((vaddr_t)start << 12);
+    if (!alloc_now && (flags & PF_USER)) return (void *)(LP_ADDR(start));
     //printk("====   "); print_uint_hex(start);
-    ret = __OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, alloc_now, flags);
+    ret = __OS_askPagesFrom((void *)(LP_ADDR(start)), npages, alloc_now, flags);
     if (ret == NULL)   /* give the linear area back */
       rg_remove(&(processTable[currProcess]->regions), start, npages);
     return ret;
@@ -178,11 +178,11 @@ void * __OS_askPages(unsigned int npages, int alloc_now, pte_t flags) {
 
   /* the kernel's pages: below its last page directory entry, which stays
      empty (init_memory) */
-  page_addr = 0;
+  page_addr = ARCH_KERNEL_FIRST_PAGE;
   last_page = ARCH_KERNEL_LAST_PAGE;
   for (; page_addr + npages - 1 <= last_page; page_addr++) {
     if (__pg_free_pages_from_page(page_addr, npages, &not_used) == npages)
-      return __OS_askPagesFrom((void *)((vaddr_t)page_addr << 12), npages, alloc_now,
+      return __OS_askPagesFrom((void *)(LP_ADDR(page_addr)), npages, alloc_now,
 			       flags);
   }
 
@@ -225,18 +225,18 @@ static void * map_physical(paddr_t phys, uint32_t npages, pte_t type) {
   start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE,
                    RG_MAPPED);
   if (start < USERMINPAGE) return NULL;
-  if (__OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, 0, PF_USER | PF_READWRITE) == NULL) {
+  if (__OS_askPagesFrom((void *)(LP_ADDR(start)), npages, 0, PF_USER | PF_READWRITE) == NULL) {
     rg_remove(&(processTable[currProcess]->regions), start, npages);
     return NULL;
   }
   for (i = 0; i < npages; i++) {
     uint32_t page = start + i;
-    pte_t * pte = arch_pte((vaddr_t)page << 12);
+    pte_t * pte = arch_pte(LP_ADDR(page));
     pte_set(pte, (phys + ((paddr_t)i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
             type | PF_NX);
-    INVALIDATE_THE_CACHE((vaddr_t)page << 12);
+    INVALIDATE_THE_CACHE(LP_ADDR(page));
   }
-  return (void *)((vaddr_t)start << 12);
+  return (void *)(LP_ADDR(start));
 }
 
 /* the DMA area, mapped into the current process (one reference to each
@@ -248,19 +248,19 @@ void * __OS_mapDmaArea(void) {
   start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE,
                    RG_MAPPED);
   if (start < USERMINPAGE) return NULL;
-  if (__OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, 0, PF_USER | PF_READWRITE) == NULL) {
+  if (__OS_askPagesFrom((void *)(LP_ADDR(start)), npages, 0, PF_USER | PF_READWRITE) == NULL) {
     rg_remove(&(processTable[currProcess]->regions), start, npages);
     return NULL;
   }
   for (i = 0; i < npages; i++) {
     uint32_t page = start + i;
-    pte_t * pte = arch_pte((vaddr_t)page << 12);
+    pte_t * pte = arch_pte(LP_ADDR(page));
     pmem_set((__dma_area >> 12) + i);
     pte_set(pte, (__dma_area + ((paddr_t)i << 12)) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
             PF_NX);
-    INVALIDATE_THE_CACHE((vaddr_t)page << 12);
+    INVALIDATE_THE_CACHE(LP_ADDR(page));
   }
-  return (void *)((vaddr_t)start << 12);
+  return (void *)(LP_ADDR(start));
 }
 
 /* npages of RAM in one physical piece, above 16 MB (ISA DMA keeps the
@@ -276,7 +276,7 @@ void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached) {
   start = rg_alloc(&(processTable[currProcess]->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE,
                    RG_MAPPED);
   if (start < USERMINPAGE) return NULL;
-  if (__OS_askPagesFrom((void *)((vaddr_t)start << 12), npages, 0, PF_USER | PF_READWRITE) == NULL) {
+  if (__OS_askPagesFrom((void *)(LP_ADDR(start)), npages, 0, PF_USER | PF_READWRITE) == NULL) {
     rg_remove(&(processTable[currProcess]->regions), start, npages);
     return NULL;
   }
@@ -309,15 +309,15 @@ void * __OS_allocDma(uint32_t npages, paddr_t * phys, int uncached) {
   first = page + 1 - npages;
   if (uncached) arch_dma_uncached((paddr_t)first << 12, (unsigned long)npages * PAGE_SIZE);
   for (i = 0; i < npages; i++) {
-    pte_t * pte = arch_pte((vaddr_t)(start + i) << 12);
+    pte_t * pte = arch_pte(LP_ADDR(start + i));
     pmem_set(first + i);
     pte_set(pte, ((paddr_t)(first + i) << 12) | PF_USER | PF_READWRITE | PF_PRESENT | PF_SHARED |
                  PF_NX | (uncached ? PF_UNCACHED : 0));
-    INVALIDATE_THE_CACHE((vaddr_t)(start + i) << 12);
+    INVALIDATE_THE_CACHE(LP_ADDR(start + i));
   }
-  kbzero((void *)((vaddr_t)start << 12), npages * PAGE_SIZE);
+  kbzero((void *)(LP_ADDR(start)), npages * PAGE_SIZE);
   *phys = ARCH_BUS_ADDR((paddr_t)first << 12);   /* as the device sees it */
-  return (void *)((vaddr_t)start << 12);
+  return (void *)(LP_ADDR(start));
 }
 
 void * __OS_askPagesFrom(void * pageaddr, unsigned int npages,
@@ -354,7 +354,7 @@ void * __OS_askPagesFrom(void * pageaddr, unsigned int npages,
   /* ok, now we're going to serve the request */
   for (page = first_page; page <= last_page; page++) {
     /* its page table made if there is none */
-    pte_t * pte = arch_pte_make((vaddr_t)page << 12);
+    pte_t * pte = arch_pte_make(LP_ADDR(page));
 
     if (alloc_now) {
       paddr_t frame = (paddr_t)pmem_findAFreePhysicalPage() << 12;
@@ -363,8 +363,8 @@ void * __OS_askPagesFrom(void * pageaddr, unsigned int npages,
       /* a fresh frame reads as zeros: after a reset (shutdown -r) memory
 	 holds the previous run's data, and it must not leak between
 	 processes either */
-      INVALIDATE_THE_CACHE((vaddr_t)page << 12);
-      kbzero((void *)((vaddr_t)page << 12), PAGE_SIZE);
+      INVALIDATE_THE_CACHE(LP_ADDR(page));
+      kbzero((void *)(LP_ADDR(page)), PAGE_SIZE);
     } else
       pte_set(pte, flags | PF_LOGICAL_PRESENT);
   }
@@ -380,7 +380,7 @@ void * __OS_releasePages(void *pageaddr, unsigned int npages,
   uint32_t i;
 
 #ifdef NEWMEM
-  if ((addr >> 12) >= USERMINPAGE) { // if it's user space
+  if (LP_OF(addr) >= USERMINPAGE && !LP_IS_KERNEL(LP_OF(addr))) { /* a program's page */
     /* (checked: every page in a region, or nothing done) */
     if (rg_remove(&(processTable[currProcess]->regions),
 		  (addr >> 12), npages) != 0) {
@@ -463,7 +463,7 @@ uint32_t __pg_free_pages_from_page(uint32_t first_page, uint32_t npages,
     last_page = __LAST_LINEAR_PAGE;
 
   for (page = first_page; page <= last_page; page++) {
-    pte_t * pte = arch_pte((vaddr_t)page << 12);
+    pte_t * pte = arch_pte(LP_ADDR(page));
     if (pte == NULL) {
       if (last_pt_required != page / PAGES_PER_TABLE) {  /* did I have already
 							    added this pt? */
@@ -640,7 +640,7 @@ int __mem_userArea(const void * start, uint32_t size) {
   end = a + size;
   if (end < a || a < USER_AREA_START || end > USER_AREA_END) return 0;
   for (page = a >> 12; page <= (end - 1) >> 12; page++) {
-    pte_t * e = arch_pte((vaddr_t)page << 12);
+    pte_t * e = arch_pte(LP_ADDR(page));
     /* (almost always: a page of the process's, there) */
     if (e && (*e & (PF_USER | PF_PRESENT)) == (PF_USER | PF_PRESENT)) continue;
     if (!userPageToCome(e ? *e : 0, (uint32_t)page)) return 0;

@@ -613,6 +613,91 @@ the mask, and blocks the signal as it builds the frame.
   each send, made it none at all, not understood, reverted: mynos-m3mx.11.
   thsig's senders, in bursts, get 360,000 handled in 15 s.
 
+### A flood, measured (2026-12-30, mynos-m3mx.11)
+
+`tests/smp/sigflood` floods one computing thread and prints, for each
+processor, its ways into the kernel, its waits for the big lock and its
+IPIs.
+- **Even one sender got 0 to 24 handlers in 2 s.** Each send kicked the
+  target's processor, about 137,000 IPIs in 2 s, each waiting for the big
+  lock. The thread went in and out of the kernel and ran almost none of its
+  own code: a livelock, not the lock taken from it.
+- **The kernel: a signal already pending is not sent again** (fault.c).
+  One of each kind waits, the first sender's, as Linux's `legacy_queue`
+  has it; the first send already kicked or woke the thread, and the futex's
+  and the receive's own looks find it pending. But not while the thread
+  holds a record: it may have jumped out of that handler (siglongjmp) and
+  compute without a call, and on x86-64 only processor 0 has a timer, so
+  nothing else brings it back into the kernel. That one is kicked again, as
+  before. A first version without that kick made sends 12 times cheaper and
+  got one sender 150 to 320 handlers in 2 s, and could leave such a thread
+  without its signal. As kept, a flood mostly finds the thread holding a
+  record (each one libmynos holds, blocked in the handler): one sender 14 to
+  33 handlers in 2 s (the host at load 21; 2 to 24 before, at load 3).
+- **libmynos: another thread's handlers ended this thread's waits.**
+  `act_in` counted every handler in `__mynos_signals_run`, which poll,
+  select, epoll, nanosleep, pause and the console's read compare to end
+  with EINTR. A signal sent to one thread, run there, cut every other
+  thread's wait short (Wine: each `SuspendThread`). Now a handler of one
+  sent to a thread counts in that thread's own count, and a wait looks at
+  the process's plus its own (fdhooks.h, `__mynos_runs`). tests/posix: a
+  thread's usleep, poll and nanosleep while another is sent signals every
+  2 ms (the old libmynos cut a 400 ms usleep after 3 ms).
+- **Left as it is: three senders flat out still get few.** The kernel's
+  pending bit goes when it hands the record; libmynos holds the signal (the
+  thread is in that signal's handler, which blocks it), so the next send is
+  new to the kernel and kicks again. Linux's kernel knows the mask. Telling
+  the kernel what libmynos holds would take a set kept right on every path
+  (a handler's start, sigwait, SIG_IGN, exec), and one left set would lose
+  that thread's signal for good: not worth it for a flood no program sends
+  (the owner, the same day).
+
+### The i386 and AArch64 (2026-12-30, mynos-m3mx.12)
+
+The three architectures now hand a signal sent to a thread the same way:
+- **AArch64** has one way back to the program, `trap_return` (entry.S). It
+  calls `fault_divert` when the frame goes back to EL0, and a thread
+  running on another processor is kicked with an SGI (smp.c,
+  `arch_smp_kick_thread`), as x86-64's IPI.
+- **The i386** has many ways back, each its own `iret` (the two system call
+  gates, the page fault, the exceptions, the timer and every interrupt).
+  They all go through `i386_return_user` (entry.c): to ring 3, it makes a
+  frame of every register (pushal) and calls `fault_divert`, as x86-64's
+  trap_return. It runs on one processor, so a thread sent a signal is never
+  running elsewhere and nothing is kicked.
+- **The program's stack pointer at a wait** (futexWait, a receive a signal
+  may end: `fault_handling`'s look) comes from `arch_user_sp()`: the
+  frame of the call on x86-64 and AArch64; on the i386, which has no frame
+  of every register at a call, its system call gates note it in the thread
+  (`userSp`, from the processor's iret frame).
+- **A thread by its thread pointer** (`MYNOS_FAULTS_KILL`, pthread_kill):
+  `ARCH_THREAD_POINTER`, `fs_base` on the 64-bit ones, the TLS segment's
+  base on the i386; libmynos reads its own from `%gs:0` there.
+- **libmynos**: a held signal's handler runs on the thread's alternate stack
+  on the three (`__mynos_on_stack`, in each one's assembly), with the
+  frame's address and the return address in its context, as x86-64's.
+
+Checks: tests/posix's thread signals, tests/dyn's thdyn and tests/smp's
+thsig (several processors: not the i386) now run on all of them, each with
+its own registers (r12, x19, esi) and Linux's tgkill (234, 131, 270).
+- **A mark left set lost a waiting thread's signals for good.** thsig hung
+  on AArch64 in about one run of five: its thread in sigwait stopped
+  getting signals (8 lost in a row, then the two that end it), and the
+  test waited in pthread_join forever. `sigRecordAt` (fault_handling's
+  "handling a record") stayed set after a record taken without a handler
+  (sigwait's: libmynos holds it and resumes the record, no
+  MYNOS_FAULTS_ACCEPT); the thread then slept in its futex a little deeper on
+  its stack than that record, seemed still in it, and futexInterrupt left it
+  asleep; each later send found the signal pending and did the same.
+  AArch64 has no red zone, so its records lie right under the stack pointer;
+  x86-64's 128 bytes made it rarer, not impossible. Now
+  MYNOS_FAULTS_RESUME of the last record handed clears the mark.
+- **Runs:** x86-64 (aleforce2, KVM): posix, dyn and thsig, twice; i386:
+  posix (its thread signals, 99 to 101 sent, all run there) and dyn (thdyn),
+  four times; AArch64 (the Pi 4, KVM, four processors): posix and dyn
+  twice, thsig 25 times in a row without a hang (one hang in 4 to 9 runs
+  before the mark's fix). Stress: three thsig of 300 s at once on x86-64 beside six posix boots (all passed; posix's known SIGCONT race and once a poll's 1 s bound, under that load), one of 300 s on AArch64 (28.7 million sent, 14.6 million handled, no stall), then posix there.
+
 ## A thread waiting for a service (2026-12-28, mynos-m3mx.13)
 
 **Why.** mynos-m3mx.9 left a thread that waits for a service's answer (a

@@ -187,7 +187,7 @@ void mynos_main(multiboot_info_t *boot_info) {
      reset the grub information
   */
   if (boot_info->flags & 0x4) {         /* a command line */
-    char * s = (char *)(vaddr_t)boot_info->cmdline;
+    char * s = (char *)BOOT_VA(boot_info->cmdline);
     for (i = 0; s[i] && i < (int)sizeof(kernel_cmdline) - 1; i++)
       kernel_cmdline[i] = s[i];
     kernel_cmdline[i] = 0;
@@ -195,7 +195,7 @@ void mynos_main(multiboot_info_t *boot_info) {
   /* where the RAM ends, above the first 4 GB too (multiboot's memory map):
      no device's memory is mapped for a driver there (__OS_mapPhysical) */
   if (boot_info->flags & 0x40) {
-    vaddr_t a = boot_info->mmap_addr, end = a + boot_info->mmap_length;
+    vaddr_t a = BOOT_VA(boot_info->mmap_addr), end = a + boot_info->mmap_length;
     while (a < end) {
       memory_map_t * m = (memory_map_t *)a;
       paddr_t top = (((paddr_t)m->base_addr_high << 16) << 16) + m->base_addr_low +
@@ -204,20 +204,20 @@ void mynos_main(multiboot_info_t *boot_info) {
       a += m->size + 4;
     }
   }
-  module = (module_t *)(vaddr_t)boot_info->mods_addr;
+  module = (module_t *)BOOT_VA(boot_info->mods_addr);   /* (Multiboot's addresses: physical) */
   nmodules = boot_info->mods_count;
   /* the bootloader's structures, read after init_memory: no DMA area
      (mem.c) on them */
-  mem_reserveAtBoot((paddr_t)boot_info, sizeof(multiboot_info_t));
-  mem_reserveAtBoot((paddr_t)module, nmodules * sizeof(module_t));
+  mem_reserveAtBoot((paddr_t)BOOT_PA(boot_info), sizeof(multiboot_info_t));
+  mem_reserveAtBoot((paddr_t)BOOT_PA(module), nmodules * sizeof(module_t));
   for (i = 0; i < boot_info->mods_count; i++) {
-    modinfo[i].start = (uint32_t*)(vaddr_t)module[i].mod_start;
+    modinfo[i].start = (uint32_t*)BOOT_VA(module[i].mod_start);
     modinfo[i].len = module[i].mod_end - module[i].mod_start;
     mem_reserveAtBoot(module[i].mod_start, modinfo[i].len);
     if (module[i].string)
       mem_reserveAtBoot(module[i].string, MODULE_CMDLINE);
     if (i < MAXMODULES && module[i].string) {
-      char * s = (char *)(vaddr_t)module[i].string;
+      char * s = (char *)BOOT_VA(module[i].string);
       int j;
       for (j = 0; s[j] && j < MODULE_CMDLINE - 1; j++)
 	module_cmdline[i][j] = s[j];
@@ -245,7 +245,7 @@ void mynos_main(multiboot_info_t *boot_info) {
     printk("Module ");
     print_uint(i);
     printk(" at ");
-    print_uint_hex((uint32_t)(vaddr_t)modinfo[i].start);
+    print_uint_hex(module[i].mod_start);   /* (physical) */
     printk(", ");
     print_uint(modinfo[i].len);
     printk(" bytes");
@@ -416,7 +416,7 @@ void mynos_main(multiboot_info_t *boot_info) {
     //for (i = 0; i < boot_info->mods_count; i++) {
     for (i = 0; i < nmodules; i++) {
       //module = (module_t*)((uint32_t*)(boot_info->mods_addr) + i);
-      modinfo[i].start = (uint32_t*)(vaddr_t)module[i].mod_start;
+      modinfo[i].start = (uint32_t*)BOOT_VA(module[i].mod_start);   /* (a boot page) */
       modinfo[i].len = module[i].mod_end - module[i].mod_start;
       if (i < MAXMODULES && module_cut[i]) {
 	printk("module command line cut at ");

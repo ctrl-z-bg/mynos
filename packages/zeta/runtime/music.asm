@@ -190,7 +190,12 @@ rt_music_play:
     xor a
     ld (rv_mus_svs),a
     inc a
+;@if ZX
     jp rt_mus_move
+;@else
+    call rt_mus_move
+    jp rt_mus_out
+;@endif
 .plain:
     ld hl,(rv_mus_cur)
     ld de,(rv_mus_res)
@@ -233,6 +238,9 @@ rt_music_stop:
 
 ;@@ rt_mus_keep
 ;@deps rt_music_vars rt_snd_vars
+;@if SNDATT
+;@deps rt_snd_att
+;@endif
 ;@ram rv_mus_cur 2
 ;@ram rv_mus_res 2
 ;@ram rv_mus_svs 1
@@ -305,6 +313,64 @@ rt_mus_move:
     ret
 .k: ldir
     ret
+
+;@if ZX
+;@else
+; (back from rv_mus_sv: the channels no effect has written again, their
+; periods and volumes, at once: a note held when the song was left sounds
+; on, not silent until its next; the room's music volume may have come
+; before the player took the resume, Knossos's lyre after a close-up).
+; The interrupts as they were
+rt_mus_out:
+    ld a,i                  ; (read again if off: an NMOS Z80's)
+    jp pe,.on
+    ld a,i
+.on:
+    push af
+    di
+    ld hl,rv_snd_ch
+    ld c,0
+.l: ld a,(hl)               ; +0 owned
+    or a
+    jr nz,.n
+    push hl
+    inc hl
+    ld b,(hl)               ; +1 output volume
+    inc hl
+    ld d,(hl)               ; +2 period high
+    inc hl
+    ld e,(hl)               ; +3 period low
+    ld a,c
+    add a,a
+    out (PSG_ADDR),a
+    ld l,a
+    ld a,e
+    out (PSG_WR),a
+    inc l
+    ld a,l
+    out (PSG_ADDR),a
+    ld a,d
+    out (PSG_WR),a
+    ld a,c
+    add a,8
+    out (PSG_ADDR),a
+    ld a,b
+;@if SNDATT
+    call rt_snd_att         ; (music volume n)
+;@endif
+    out (PSG_WR),a
+    pop hl
+.n: ld de,14
+    add hl,de
+    inc c
+    ld a,c
+    cp 3
+    jr nz,.l
+    pop af
+    ret po
+    ei
+    ret
+;@endif
 
 ;@@ rt_music_update
 ;@deps rt_music_vars rt_mus_eff

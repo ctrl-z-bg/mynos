@@ -1,6 +1,7 @@
 # Dynamic programs (doc/decisions/loader.md): dyn, on a library of its own
 # (libgreet.so, beside it) and one it loads itself (libmore.so); plain, the
 # same source static; orphan, on the libc alone, whose child outlives it; notls, with no TLS of its own;
+# fixed, notls built for fixed addresses (ET_EXEC);
 # thdyn and thsig (../smp's), signals sent to a thread (mynos-m3mx.9). Their RAM disk: init.byte starts mountd, tmpfs and
 # pagerd, then dyn. (make -C loader first)
 TOP = ../..
@@ -32,6 +33,12 @@ notls: notls.c $(DYN)/libc.mynos.2.so
 	$(DYN_CC) $(DYN_CFLAGS) -Wall -c notls.c -o notls.o
 	$(DYN_CC) $(DYN_LDFLAGS) -o $@ $(DYN_START) notls.o $(DYN_END)
 
+# (the same, built for fixed addresses: an ET_EXEC at 0x400000, as a Linux
+# program built without -pie: mynos-n1kt.1)
+fixed: notls.c $(DYN)/libc.mynos.2.so
+	$(DYN_CC) $(DYN_CFLAGS) -Wall -c notls.c -o fixed.o
+	$(DYN_CC) $(subst -pie,-no-pie,$(DYN_LDFLAGS)) -o $@ $(DYN_START) fixed.o $(DYN_END)
+
 # (much thread-local data of its own, and its library a symbolic link that
 # dyn makes: mynos-8724)
 bigtls: bigtls.c libgreet.so
@@ -61,11 +68,11 @@ init.byte: init.ml ../../mynos-lib/ocaml/mynos.cma ../../mynos-runtime/primitive
 ocamlrun: ../../mynos-runtime/ocamlrun
 	$(STRIP) -o $@ $<
 
-ramdisk.dsk: init.byte ocamlrun dyn orphan notls bigtls thdyn thsig plain $(DRIVERS) ../../services/mount/mountd ../../loader/ld-mynos
+ramdisk.dsk: init.byte ocamlrun dyn orphan notls fixed bigtls thdyn thsig plain $(DRIVERS) ../../services/mount/mountd ../../loader/ld-mynos
 	../../services/fs/memrofs/tool/createDisk init.byte ocamlrun plain \
-	  dyn/dyn=dyn dyn/orphan=orphan dyn/notls=notls dyn/bigtls=bigtls dyn/thdyn=thdyn dyn/thsig=thsig dyn/libgreet.so=libgreet.so dyn/libmore.so=libmore.so \
+	  dyn/dyn=dyn dyn/orphan=orphan dyn/notls=notls dyn/fixed=fixed dyn/bigtls=bigtls dyn/thdyn=thdyn dyn/thsig=thsig dyn/libgreet.so=libgreet.so dyn/libmore.so=libmore.so \
 	  lib/ld-mynos=../../loader/ld-mynos lib/libc.mynos.2.so=$(DYN)/libc.mynos.2.so \
 	  $(DRIVERS) ../../services/mount/mountd etc/fstab=../../system/fstab >/dev/null
 
 clean:
-	rm -f *~ *.o *.so *.cm[io] *.byte dyn orphan notls bigtls thdyn thsig plain ocamlrun ramdisk.dsk
+	rm -f *~ *.o *.so *.cm[io] *.byte dyn orphan notls fixed bigtls thdyn thsig plain ocamlrun ramdisk.dsk

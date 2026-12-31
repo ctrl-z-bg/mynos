@@ -27,7 +27,7 @@
 #include <ucontext.h>
 #include <sys/wait.h>
 
-#ifdef __x86_64__
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__i386__)
 static int failed;
 static void check(const char * what, int ok)
 {
@@ -54,7 +54,13 @@ static void handler(int sig, siginfo_t * si, void * ctx)
   (void)sig;
   hit_ms = ms_now();                    /* (before the count, which is waited for) */
   if (pthread_equal(pthread_self(), target) && si->si_code == SI_TKILL) on_target++;
+#if defined(__x86_64__)
   if (phase == 2) u->uc_mcontext.gregs[REG_R12] = 42;
+#elif defined(__i386__)
+  if (phase == 2) u->uc_mcontext.gregs[REG_ESI] = 42;     /* (esi: mynos-m3mx.12) */
+#else
+  if (phase == 2) u->uc_mcontext.regs[19] = 42;          /* (x19: mynos-m3mx.12) */
+#endif
   hits++;
 }
 
@@ -73,9 +79,19 @@ static void * looks_at_r12(void * a)
   long r12;
   (void)a;
   ready = 1;
+#if defined(__x86_64__)
   __asm__ volatile ("xor %%r12d, %%r12d\n mov $3000000000, %%rcx\n"
                     "1: test %%r12, %%r12\n jnz 2f\n dec %%rcx\n jnz 1b\n2: mov %%r12, %0"
                     : "=r"(r12) : : "r12", "rcx");
+#elif defined(__i386__)
+  __asm__ volatile ("xorl %%esi, %%esi\n movl $3000000000, %%ecx\n"
+                    "1: testl %%esi, %%esi\n jnz 2f\n decl %%ecx\n jnz 1b\n2: movl %%esi, %0"
+                    : "=r"(r12) : : "esi", "ecx");
+#else
+  __asm__ volatile ("mov x19, xzr\n ldr x9, =3000000000\n"
+                    "1: cbnz x19, 2f\n subs x9, x9, #1\n b.ne 1b\n2: mov %0, x19"
+                    : "=r"(r12) : : "x19", "x9", "cc");
+#endif
   result = r12;
   done = 1;
   return NULL;
@@ -196,8 +212,16 @@ int main(void)
   start(computes);
   if ((child = fork()) == 0) {
     long k;
+#if defined(__x86_64__)
     __asm__ volatile ("syscall" : "=a"(k) : "a"(234L), "D"((long)parent), "S"((long)tid), "d"((long)SIGUSR1)
                       : "rcx", "r11", "memory");
+#elif defined(__i386__)
+    __asm__ volatile ("int $0x80" : "=a"(k) : "a"(270L), "b"((long)parent), "c"((long)tid), "d"((long)SIGUSR1) : "memory");
+#else
+    register long x8 __asm__("x8") = 131, x0 __asm__("x0") = parent, x1 __asm__("x1") = tid, x2 __asm__("x2") = SIGUSR1;
+    __asm__ volatile ("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+    k = x0;
+#endif
     _exit(k == 0 ? 0 : 1);
   }
   waitpid(child, &st, 0);
@@ -211,5 +235,5 @@ int main(void)
   return failed != 0;
 }
 #else
-int main(void) { printf("thdyn: x86-64 only\n"); return 0; }
+int main(void) { printf("thdyn: not on this architecture\n"); return 0; }
 #endif

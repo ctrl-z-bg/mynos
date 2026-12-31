@@ -17,7 +17,8 @@
 # packages it needs, by their names: "zlib>=1.2", "zlib-[0-9]*" and
 # "zlib-1.3{,nb[0-9]*}" are zlib), its files in
 # bin/ (its commands), +COMMENT (its description), +BUILD_INFO's
-# MACHINE_ARCH and LICENSE.
+# MACHINE_ARCH and LICENSE; ports/pkgsrc/needs: MyNOS's own packages it
+# needs too, in its "depends" (pkg_summary keeps pkgsrc's @pkgdep only).
 #
 # And pkgsrc's own index of the repository, OUTDIR/pkgsrc/pkg_summary.gz
 # (pkg_summary(5), what pkgin reads; mynos-bn2u.1): an entry for each
@@ -50,7 +51,9 @@ for a in "$@"; do
     # (the oldest system it runs on, if it needs one: ports/pkgsrc/levels)
     min=$(awk -v n="$name" '$1 == n { print $2 }' ports/pkgsrc/levels)
     comment=$(head -1 "$t/+COMMENT")
-    deps=$(sed -n 's/^@pkgdep //p' "$t/+CONTENTS" | sed 's/[<>=].*//; s/-\[.*//; s/-[0-9][^-]*{.*//; s/^{\([^,}]*\).*/\1/' | sort -u | tr '\n' ' ')
+    # (and MyNOS's own packages it needs: ports/pkgsrc/needs)
+    deps=$( { sed -n 's/^@pkgdep //p' "$t/+CONTENTS" | sed 's/[<>=].*//; s/-\[.*//; s/-[0-9][^-]*{.*//; s/^{\([^,}]*\).*/\1/'
+              awk -v n="$name" '$1 == n { for (i = 2; i <= NF; i++) print $i }' ports/pkgsrc/needs; } | sort -u | tr '\n' ' ')
     progs=$(grep '^bin/[^/]*$' "$t/+CONTENTS" | sed 's|^bin/||' | tr '\n' ' ')
     [ -n "$name" ] && [ -n "$arch" ] || { echo "pkg-build-pkgsrc.sh: $a: no @name or MACHINE_ARCH" >&2; exit 1; }
     hash=$(b2sum -l 256 "$a" | cut -d' ' -f1)

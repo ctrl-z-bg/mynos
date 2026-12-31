@@ -1,0 +1,7 @@
+# MyNOS's own packages a pkgsrc package needs besides pkgsrc's (its
+# @pkgdep): added to its "depends" in the index (tools/pkg-build-pkgsrc.sh),
+# which pkg installs with it, by name, of whatever kind (mynos-m3mx.34).
+# pkgin does not know of them.
+# NAME            NEEDS...
+# Wine's windows are X's: the server, Xmynos
+wine              xserver

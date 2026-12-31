@@ -35,7 +35,7 @@ if ! command -v podman >/dev/null 2>&1 && [ "$name" = dev ] && [ $# -gt 0 ]; the
 fi
 
 # the image's architecture: dev-x86_64 is amd64, the others i386
-case $name in *x86_64*|*aarch64*|test|dosbox) platform=linux/amd64 ;; *) platform=linux/386 ;; esac
+case $name in *x86_64*|*aarch64*|test|dosbox|mesa) platform=linux/amd64 ;; *) platform=linux/386 ;; esac
 
 # (KERNEL_OPT, the kernel's optimization, -O2 by default: KERNEL_OPT=-O0
 # builds it as before mynos-gyzz.20, if ever needed)

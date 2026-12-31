@@ -73,8 +73,11 @@ struct image {
   char interp[256];
 };
 
-/* an ELF file of position-independent code, mapped: its segments where the
-   system finds room for all of them together */
+/* an ELF file, mapped: position-independent code's segments where the
+   system finds room for all of them together; a program's built for fixed
+   addresses (ET_EXEC: a Linux program built without -pie, as most are;
+   mynos-n1kt.1) at its own, which a 64-bit MyNOS gives from 64 KB
+   (doc/decisions/higher-half.md) */
 static void load(const char * path, struct image * im)
 {
   union { Ehdr h; char bytes[PAGE]; } head;
@@ -88,7 +91,7 @@ static void load(const char * path, struct image * im)
   if (n < (ssize_t)sizeof(Ehdr) || memcmp(head.h.e_ident, ELFMAG, SELFMAG) ||
       head.h.e_ident[EI_CLASS] != CLASS || head.h.e_machine != MACHINE)
     die(path, "not a program of this machine's");
-  if (head.h.e_type != ET_DYN) die(path, "not position-independent (built without -pie?)");
+  if (head.h.e_type != ET_DYN && head.h.e_type != ET_EXEC) die(path, "not a program nor a library");
   if (head.h.e_phentsize != sizeof(Phdr) || head.h.e_phoff > (unsigned long)n ||
       head.h.e_phnum * sizeof(Phdr) > (unsigned long)n - head.h.e_phoff)
     die(path, "its program headers are not in its first page");
@@ -110,8 +113,17 @@ static void load(const char * path, struct image * im)
      often it is where the others are too: libmynos's mmap then has only
      their protection to change); then each segment in its place */
   for (i = 0; i < head.h.e_phnum && !(ph[i].p_type == PT_LOAD && ph[i].p_memsz && DOWN(ph[i].p_vaddr) == low); i++) ;
-  at = mmap(NULL, high - low, PROT_READ, MAP_PRIVATE, fd, DOWN(ph[i].p_offset));
+  /* (fixed addresses: there or not at all, never over what is there, this
+     loader and its stack among them: MAP_FIXED_NOREPLACE, which a file's
+     mapping through pagerd keeps, a mere hint not) */
+  at = mmap(head.h.e_type == ET_EXEC ? (void *)low : NULL, high - low, PROT_READ,
+            MAP_PRIVATE | (head.h.e_type == ET_EXEC ? MAP_FIXED_NOREPLACE : 0), fd,
+            DOWN(ph[i].p_offset));
   if (at == MAP_FAILED) die(path, "no room in memory");
+  if (head.h.e_type == ET_EXEC && at != (char *)low) {
+    munmap(at, high - low);
+    die(path, "its fixed addresses are not free (a MyNOS before 2.1's higher half, or 32 bits?)");
+  }
   im->base = (unsigned long)at - low;
   im->entry = im->base + head.h.e_entry;
   im->phnum = head.h.e_phnum;
@@ -156,7 +168,7 @@ static void _Noreturn go(unsigned long * sp, unsigned long entry)
 
 static int drop(const char * v)
 {
-  return !strncmp(v, VAR, strlen(VAR)) || !strncmp(v, "LD_PRELOAD=", 11) || !strncmp(v, "LD_LIBRARY_PATH=", 16);
+  return !strncmp(v, VAR, strlen(VAR)) || !strncmp(v, "MYNOS_FOREIGN=", 14) || !strncmp(v, "LD_PRELOAD=", 11) || !strncmp(v, "LD_LIBRARY_PATH=", 16);
 }
 
 int main(int argc, char ** argv, char ** envp)
@@ -165,7 +177,7 @@ int main(int argc, char ** argv, char ** envp)
   const char * path = getenv("MYNOS_EXEC"), * name;
   char lib[300];
   unsigned long * aux, * start, * w, had[AUX];
-  int envc, i, n = 0;
+  int envc, i, n = 0, for_linux = 0;
   if (argc > 0) program = argv[0];
   if (!path) { fprintf(stderr, "ld-mynos: starts dynamic programs, for mynos_spawn\n"); return 127; }
   for (envc = 0; envp[envc]; envc++) ;
@@ -177,7 +189,12 @@ int main(int argc, char ** argv, char ** envp)
   load(path, &prog);
   if (!prog.interp[0]) die(path, "it names no interpreter");
   name = strrchr(prog.interp, '/');
-  snprintf(lib, sizeof lib, "/lib/%s", name ? name + 1 : prog.interp);
+  name = name ? name + 1 : prog.interp;
+  /* a Linux musl program's interpreter, ld-musl-ARCH.so.1: ours is the
+     same musl's loader, in our libc (its libc.musl-ARCH.so.1 too: musl
+     takes any libc.* for itself) */
+  if (!strncmp(name, "ld-musl-", 8)) { name = "libc.mynos.2.so"; for_linux = 1; }
+  snprintf(lib, sizeof lib, "/lib/%s", name);
   load(lib, &libc);
 
   had[n++] = AT_PHDR;  had[n++] = prog.phdr;
@@ -196,13 +213,17 @@ int main(int argc, char ** argv, char ** envp)
 
   /* argc, argv, envp, the auxiliary vector: below what the kernel put,
      whose strings stay where they are */
-  start = __builtin_alloca((1 + argc + 1 + envc + 1 + n + 2) * sizeof *start + 16);
+  start = __builtin_alloca((1 + argc + 1 + envc + 2 + n + 2) * sizeof *start + 16);
   start = (unsigned long *)(((unsigned long)start + 15) & ~15UL);
   w = start;
   *w++ = argc;
   for (i = 0; i < argc; i++) *w++ = (unsigned long)argv[i];
   *w++ = 0;
   for (i = 0; i < envc; i++) if (!drop(envp[i])) *w++ = (unsigned long)envp[i];
+  /* a program built for Linux: its own calls to Linux's kernel answered by
+     our libc's emulator (foreign.c; doc/decisions/foreign-calls.md), which
+     takes this away */
+  if (for_linux) *w++ = (unsigned long)"MYNOS_FOREIGN=linux";
   *w++ = 0;
   for (i = 0; i < n; i++) *w++ = had[i];
   *w++ = 0;

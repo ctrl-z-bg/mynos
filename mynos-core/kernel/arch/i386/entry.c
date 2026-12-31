@@ -22,6 +22,18 @@ __asm__ (".pushsection .text\n" \
 	 ".globl _mynos_syscalls_trap_TRAP         \n"\
 	 "_mynos_syscalls_trap_TRAP:               \n"\
 	 "   cld\n"  /* the caller may have DF = 1: the kernel's C needs 0 */\
+	 /* the program's stack pointer, kept (tss.h's userSp: a wait's, for
+	    fault_handling, mynos-m3mx.12) */\
+	 "   pushl %eax\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %edx\n"\
+	 "   leal 12(%esp), %eax\n"\
+	 "   pushl %eax\n"\
+	 "   call i386_entered\n"\
+	 "   addl $4, %esp\n"\
+	 "   popl %edx\n"\
+	 "   popl %ecx\n"\
+	 "   popl %eax\n"\
 	 /* the C functions may change ecx and edx: the caller gets them back
 	    (only eax, the result, changes) */
 	 "   pushl %edx\n"\
@@ -292,7 +304,7 @@ __asm__ (".pushsection .text\n" \
 	 "   addl $4, %esp\n"\
 	 "   popal\n"\
 	 "   addl $4, %esp\n"\
-	 "   iret\n"\
+	 "   jmp i386_return_user\n"\
 	 ".mynos_user:\n"\
 	 "   pushl %edx\n"\
 	 "   pushl %ecx\n"\
@@ -478,7 +490,7 @@ __asm__ (".pushsection .text\n" \
 	 ".exit_mynos_syscall:\n"\
 	 "   popl %ecx\n"\
 	 "   popl %edx\n"\
-	 "   iret                \n"\
+	 "   jmp i386_return_user\n"\
 	 ".popsection\n");
 
 /* Linux's calls (int 0x80): linux_syscalls.c's handlers, by i386 number. Linux preserves every register except
@@ -488,6 +500,18 @@ __asm__ (".pushsection .text\n" \
 	 ".globl _linux_syscalls_trap_TRAP\n"\
 	 "_linux_syscalls_trap_TRAP:\n"\
 	 "   cld\n"  /* the caller may have DF = 1: the kernel's C needs 0 */\
+	 /* the program's stack pointer, kept (tss.h's userSp: a wait's, for
+	    fault_handling, mynos-m3mx.12) */\
+	 "   pushl %eax\n"\
+	 "   pushl %ecx\n"\
+	 "   pushl %edx\n"\
+	 "   leal 12(%esp), %eax\n"\
+	 "   pushl %eax\n"\
+	 "   call i386_entered\n"\
+	 "   addl $4, %esp\n"\
+	 "   popl %edx\n"\
+	 "   popl %ecx\n"\
+	 "   popl %eax\n"\
 	 /* the caller's registers, saved: the iret restores them from here */\
 	 "   pushl %ebp\n"\
 	 "   pushl %edi\n"\
@@ -744,7 +768,7 @@ __asm__ (".pushsection .text\n" \
 	 "   popl %esi\n"\
 	 "   popl %edi\n"\
 	 "   popl %ebp\n"\
-	 "   iret\n"\
+	 "   jmp i386_return_user\n"\
 	 ".popsection\n");
 
 /* the page fault: _page_fault_handler (mem.c) with the faulting address,
@@ -763,7 +787,7 @@ __asm__ (".pushsection .text\n" \
 	 "   addl $12, %esp               \n"  /* address, error code, frame */\
 	 "   popal                        \n"\
 	 "   addl $4, %esp                \n"  /* the error code */\
-	 "   iret                         \n"\
+	 "   jmp i386_return_user         \n"\
 	 ".popsection\n");
 
 /* copy_user (mem.c): a copy whose fault resumes at copy_user_fault */
@@ -799,4 +823,39 @@ __asm__ (".pushsection .text\n" ".globl startClonedThread \n" \
 	 "  popw %ds\n"\
 	 "  popal\n"\
 	 "  iret\n" ".popsection\n");
+
+/* every way back to a process (mynos-m3mx.12): a signal sent to this
+   thread handed to it as a fault record (fault.c's fault_divert), with all
+   its registers as a frame, as x86-64's trap_return does; to the kernel,
+   the iret alone. The stack: the processor's iret frame, every register
+   as it goes back */
+__asm__ (".pushsection .text\n"
+	 ".globl i386_return_user\n"
+	 "i386_return_user:\n"
+	 "   testl $3, 4(%esp)\n"
+	 "   jz .i386_return_iret\n"
+	 "   pushl $0\n"
+	 "   pushal\n"
+	 "   movl %esp, %eax\n"
+	 "   pushl %eax\n"
+	 "   call fault_divert\n"
+	 "   addl $4, %esp\n"
+	 "   popal\n"
+	 "   addl $4, %esp\n"
+	 ".i386_return_iret:\n"
+	 "   iret\n"
+	 ".popsection\n");
+
+#include "global.h"
+#include "process.h"
+
+/* a system call came in: the program's stack pointer, from the processor's
+   iret frame (eip, cs, eflags, esp, ss) */
+__attribute__((used)) void i386_entered(uint32_t * iret)
+{
+  if (iret[1] & 3) currThread->userSp = iret[3];
+}
+
+/* one processor: a thread sent a signal never runs elsewhere (fault.c) */
+void arch_smp_kick_thread(tss_t * t) { (void)t; }
 

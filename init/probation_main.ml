@@ -31,18 +31,39 @@ let minutes () =
   | s -> (match int_of_string_opt (String.trim s) with Some k when k >= 2 && k <= 60 -> k | _ -> 10)
   | exception Sys_error _ -> 10
 
+(* A Pi whose firmware takes no tryboot (a Pi 400: mynos-vs3a): config.txt
+   names the new system, and config.back beside it is the config.txt to go
+   back to, put back as soon as the disk is there (a USB one: some seconds):
+   the next restart, whatever its cause, is of the system before. *)
+let read f = In_channel.with_open_bin f In_channel.input_all
+
+let given_back () =
+  let back = "/mnt/disk0/config.back" and conf = "/mnt/disk0/config.txt" in
+  let rec disk n = Sys.file_exists conf || (n > 0 && (Mynos.sleep 1.; disk (n - 1))) in
+  disk 60 && Sys.file_exists back
+  && (try
+        let old = read back in
+        Save.with_open_bin conf (fun oc -> output_string oc old);
+        if read conf <> old then failwith "config.txt is not what was written";
+        Sys.remove back;
+        say "config.txt is the one of the system before again";
+        true
+      with e -> say "config.back: %s" (Printexc.to_string e); true)
+
 let () =
   match Array.to_list Sys.argv with
   | [ _; "ok" ] ->
     Save.with_open_bin ok_file (fun oc -> output_string oc "ok\n");
     say "this system (%s) confirmed: no restart" (Mynos.version ())
   | [ _ ] ->
-    if on_trial 30 then begin
+    if on_trial 30 || given_back () then begin
       let m = minutes () in
-      say "this system (%s) is on trial (the firmware's tryboot): back to the one before in %d minutes unless confirmed (probation ok)"
+      say "this system (%s) is on trial: back to the one before in %d minutes unless confirmed (probation ok)"
         (Mynos.version ()) m;
-      let until = Mynos.time () +. 60. *. float m in
-      while not (Sys.file_exists ok_file) && Mynos.time () < until do Mynos.sleep 5. done;
+      (* (since boot: a Pi 4 has no clock of its own, and the network's time,
+         set meanwhile, was past the ten minutes at once: mynos-rcry) *)
+      let until = Mynos.uptime () +. 60. *. float m in
+      while not (Sys.file_exists ok_file) && Mynos.uptime () < until do Mynos.sleep 5. done;
       if Sys.file_exists ok_file then say "confirmed"
       else begin
         say "not confirmed in %d minutes: restarting (the firmware's config.txt: the system before)" m;

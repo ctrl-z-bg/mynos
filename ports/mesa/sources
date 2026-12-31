@@ -1,0 +1,6 @@
+# ports/mesa's sources: folder, URL, sha256
+mesa https://archive.mesa3d.org/mesa-26.3.3.tar.xz 36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025
+libdrm https://dri.freedesktop.org/libdrm/libdrm-2.4.133.tar.xz fc68f9d0ba2ea63c9432a299e14fea09fad7a8a66e8039fcd7802ca59f77b4f5
+virtualgl https://github.com/VirtualGL/virtualgl/releases/download/3.1.5/VirtualGL-3.1.5.tar.gz 8a3249c4fa8eea928362ca97b8fe16e5b356e3a18cd16d87e3efa72a870750b6
+libjpeg-turbo https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.2/libjpeg-turbo-3.2.2.tar.gz 6d47c2b56790451c118a7a5d6a905c7a0f0ca51ba7adeaf5321f576d95ed385a
+mesa-demos https://archive.mesa3d.org/demos/mesa-demos-9.0.0.tar.xz 3046a3d26a7b051af7ebdd257a5f23bfeb160cad6ed952329cdff1e9f1ed496b

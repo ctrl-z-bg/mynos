@@ -201,7 +201,7 @@ static void move_low_modules(uint32_t mbi, uint32_t mbi_len)
     const char * s = (const char *)(vaddr_t)modules[i].string;
     for (k = 0; s && s[k] && k < sizeof module_lines[i] - 1; k++) module_lines[i][k] = s[k];
     module_lines[i][k] = 0;
-    modules[i].string = (uint32_t)(vaddr_t)module_lines[i];
+    modules[i].string = (uint32_t)BOOT_PA(module_lines[i]);   /* (physical, as Multiboot's) */
   }
   for (i = 0; i < info.mods_count; i++) {
     uint32_t len = modules[i].mod_end - modules[i].mod_start, to;
@@ -227,7 +227,7 @@ static multiboot_info_t * from_multiboot2(uint32_t addr)
   int i;
 
   kmemset(&info, 0, sizeof info);
-  info.mods_addr = (uint32_t)(vaddr_t)modules;
+  info.mods_addr = (uint32_t)BOOT_PA(modules);   /* (physical, as Multiboot's) */
   info.flags = 0x8;                         /* modules (none, maybe) */
   for (p += 8; p + 8 <= end; p += (*(uint32_t *)(p + 4) + 7) & ~7u) {
     uint32_t type = *(uint32_t *)p, size = *(uint32_t *)(p + 4);
@@ -266,7 +266,7 @@ static multiboot_info_t * from_multiboot2(uint32_t addr)
         m->type = t;
         if (t == 1 && base + len > ram_top) ram_top = base + len;
       }
-      info.mmap_addr = (uint32_t)(vaddr_t)map;
+      info.mmap_addr = (uint32_t)BOOT_PA(map);
       info.mmap_length = map_n * sizeof(memory_map_t);
       info.flags |= 0x40;
       break;
@@ -323,7 +323,9 @@ static void options(const multiboot_info_t * mb)
    set */
 multiboot_info_t * x86_64_boot_info(uint32_t magic, uint32_t addr)
 {
-  multiboot_info_t * mb = (multiboot_info_t *)(vaddr_t)addr;
+  /* (Multiboot 1's information where the boot loader left it, in the
+     boot's pages: BOOT_VA, as main.c reads every address it gives) */
+  multiboot_info_t * mb = (multiboot_info_t *)BOOT_VA(addr);
   if (magic == MB2_MAGIC) {
     mb = from_multiboot2(addr);
     options(mb);

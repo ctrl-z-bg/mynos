@@ -1,0 +1,178 @@
+# figduel.zt: the fighters of Knossos's duel on the MSX (mynos-3rsx.55), a
+# trial of large sprites on screen 2 (sprite … figure … shifts 1 nomask,
+# runtime/figmsx.asm): Theseus and the Minotaur, Alessandro's frames, on
+# the vase, moved with the keys; none of the fight's rules.
+#
+# LEFT, RIGHT: Theseus steps. SPACE: the thrust (with UP the high blow,
+# with DOWN the low one). UP, DOWN: a parry. T: the two change sides, turned.
+# 1 the Minotaur's fist, 2 his kick, 3 his charge's wind-up, 4 hurt,
+# 5 fallen; else he walks up and down. Theseus's frames change every 2
+# frames, the Minotaur's every 6 (4 as he strikes), as in the duel.
+#
+# frames: 420
+# expect log: ready
+# scenario: turned
+# frames: 420
+# input: 330:T 334: 350:SPACE 354: 380:RIGHT 410:
+# expect log: side 1
+game "Figduel" for msx1, msx2 megarom 128
+
+use "figduel"
+
+sprite th = txt "duel/theseus.txt" figure (112, 96) shifts 1 nomask clip 1 runs
+sprite mi = txt "duel/minotaur.txt" figure (128, 96) shifts 1 nomask clip 1 runs
+
+controls:
+    stick move = cursors, joy 1
+    button fire = key space, joy 1 a
+    button k_turn = key t
+    button k_1 = key 1
+    button k_2 = key 2
+    button k_3 = key 3
+    button k_4 = key 4
+    button k_5 = key 5
+
+const LEFT_X = 48                           # (x biased by 64: clip)
+var side: u8 = 0                            # 1: changed sides, both turned
+var dir: u8 = 0                             # the Minotaur's walk: 1 back
+const GY = 65                               # the frames' first line: the feet on the ground
+
+# the vase on screen 2: each cell's 8 lines, their colour (A: the cell;
+# HL: where, in the patterns; the colours 0x2000 further)
+proc cell(k: u8, v: u16):
+    asm:
+        ld a,{k}
+        ld l,a
+        ld h,0
+        ld de,{&ARENA_COL}
+        add hl,de
+        ld a,(hl)               ; its colour, 8 times
+        push af
+        ld a,{k}
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,{&ARENA_PAT}
+        add hl,de
+        ld de,({&v})
+        ld bc,8
+        call 0x005C             ; LDIRVM
+        pop af
+        ld hl,({&v})
+        set 5,h
+        ld bc,8
+        call 0x0056             ; FILVRM
+
+proc arena():
+    asm:
+        ld a,2
+        call 0x005F             ; CHGMOD
+    let i: u16 = 0
+    while i < 768:
+        cell(ARENA_MAP[i], i << 3)
+        i += 1
+
+# a fighter's animation: frames a0 .. a0 + an - 1, each rate frames, then
+# again (cyc), or at rest
+actor Theseus:
+    u: u8                                   # his place, from his side
+    a0: u8 = 0
+    an: u8 = 2
+    fi: u8 = 0
+    ft: u8 = 0
+    rate: u8 = 14
+    cyc: bool = true
+    proc play(a: u8, n: u8, r: u8, lp: bool):
+        a0 = a
+        an = n
+        fi = 0
+        ft = 0
+        rate = r
+        cyc = lp
+    proc shown():
+        let pose: u8 = a0 + fi
+        x = u + LEFT_X
+        if pose >= 31: x -= 20
+        if side != 0: x = 16 - x
+        draw th frame pose
+    update:
+        ft += 1
+        if ft >= rate:
+            ft = 0
+            fi += 1
+            if fi >= an:
+                fi = 0
+                if a0 == 2 and u < 144: u += 8      # (a step: its four frames, then 8 pixels)
+                if a0 == 6 and u > 8: u -= 8
+                if not cyc or a0 == 2 or a0 == 6: play(0, 2, 14, true)
+        if a0 == 0:
+            if pressed fire:
+                if move.y < 0: play(10, 7, 2, false)
+                elif move.y > 0: play(21, 6, 2, false)
+                else: play(17, 4, 3, false)
+            elif move.y < 0: play(27, 2, 6, false)
+            elif move.y > 0: play(29, 2, 6, false)
+            elif move.x != 0:
+                if (move.x > 0) == (side == 0): play(2, 4, 2, false)
+                else: play(6, 4, 2, false)
+        shown()
+
+actor Beast:
+    u: u8
+    a0: u8 = 2
+    an: u8 = 4
+    fi: u8 = 0
+    ft: u8 = 0
+    rate: u8 = 6
+    proc play(a: u8, n: u8, r: u8):
+        a0 = a
+        an = n
+        fi = 0
+        ft = 0
+        rate = r
+    proc shown():
+        x = u + 64 - 87
+        if side != 0: x = 0 - x
+        draw mi frame a0 + fi
+    update:
+        ft += 1
+        if ft >= rate:
+            ft = 0
+            fi += 1
+            if fi >= an:
+                fi = 0
+                if a0 == 2:
+                    if dir == 0:
+                        u -= 8
+                        if u <= 136: dir = 1
+                    else:
+                        u += 8
+                        if u >= 208: dir = 0
+                else: play(2, 4, 6)
+        if a0 == 2:
+            if pressed k_1: play(6, 6, 4)
+            elif pressed k_2: play(17, 5, 4)
+            elif pressed k_3: play(12, 5, 8)
+            elif pressed k_4: play(24, 4, 4)
+            elif pressed k_5: play(28, 4, 8)
+        shown()
+
+main:
+    border black
+    arena()
+    backdrop
+    spawn Theseus(u = 40, y = GY)
+    spawn Beast(u = 200, y = GY + 1)
+    log "ready"
+    loop:
+        wait frame
+        if pressed k_turn:
+            side ^= 1
+            th.turn()
+            mi.turn()
+            log "side {}", side
+        update all Theseus
+        update all Beast
+        flush sprites

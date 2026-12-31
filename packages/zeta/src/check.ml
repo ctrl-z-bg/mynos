@@ -166,6 +166,7 @@ type game = {
   clash : bool;                         (* sprites clash (ZX) *)
   masked : bool;                        (* sprites masked (ZX: zxbeam.asm) *)
   uses_s5 : bool;                       (* screen 5 (bitmap16): text, tile, number and cls draw glyphs there *)
+  cells : bool;                         (* game … cells: the MSX's screen 2 as the Spectrum's cells (msxcell.asm, mynos-4zav.77) *)
 }
 
 (* ---------------------------------------------------------------- the environment *)
@@ -757,6 +758,13 @@ let alloc_bank line what size =
   find 2
 
 let images : (string * image_info) list ref = ref []
+(* game … cells (the MSX's, mynos-4zav.77): its screen 2 a bitmap with the
+   Spectrum's cells (msxcell.asm): text, tiles, cls, color drawn there, the
+   colours Spectrum's attributes (zx_amap, ZX_AT), turned into the
+   TMS9918's as written; a game for the Spectrum first, whose own assembly
+   reads them (Knossos) *)
+let msx_cells = ref false
+let msx_bank0 () = !megarom / 16 - 1
 
 (* large sprites on the Spectrum (sprite S = … figure (w, h), SPEC B2,
    zxfig.asm, mynos-4zav.9): a sheet's frames in fig_frames, from its first;
@@ -788,8 +796,47 @@ let hand_bytes b =
           | GRom s when s.label = l -> size s.sty
           | _ -> acc) globals 0) 0 (List.sort_uniq compare !banked)
 
+(* the MSX's (figmsx.asm, mynos-3rsx.55): the frames by columns, each its
+   first line with ink and how many to its last, in a MegaROM's banks;
+   with S.turn() the mirrored ones too (the ROM is not turned in place) *)
+let fig_layout_msx () =
+  let nb = !megarom / 16 in
+  if nb = 0 then err 0 "large sprites (figure … shifts 1 nomask) on the MSX: their frames go in a MegaROM's banks (game … megarom N)";
+  let texts = Hashtbl.create 8 and seen = Hashtbl.create 64 and entries = Buffer.create 1024 in
+  let rev v = List.fold_left (fun a k -> if v land (1 lsl k) <> 0 then a lor (1 lsl (7 - k)) else a) 0 (List.init 8 Fun.id) in
+  List.iteri (fun k (wb, h, _, copies, x0, y0, xm) ->
+      let d = List.hd copies in
+      let at y c = Char.code d.[2 * (y * wb + c) + 1] in
+      let sides = if !fig_turn then [ false; true ] else [ false ] in
+      let bank, label = match Hashtbl.find_opt seen (wb, h, d) with
+        | Some r -> r                              (* (a pose shown again: kept once) *)
+        | None ->
+          let cols = List.concat_map (fun turned ->
+              List.init wb (fun c ->
+                  let get y = if turned then rev (at y (wb - 1 - c)) else at y c in
+                  match List.filter (fun y -> get y <> 0) (List.init h Fun.id) with
+                  | [] -> 0, []
+                  | y :: _ as l -> let last = List.fold_left max y l in y, List.init (last - y + 1) (fun i -> get (y + i)))) sides in
+          let size = List.fold_left (fun a (_, l) -> a + 4 + List.length l) 0 cols in
+          let bank = alloc_bank 0 "the large sprites' frames" size in
+          let t = match Hashtbl.find_opt texts bank with Some t -> t | None -> let t = Buffer.create 16384 in Hashtbl.replace texts bank t; t in
+          let label = Printf.sprintf "zf_fr_%d" k in
+          Printf.bprintf t "%s:\n" label;
+          List.iteri (fun i (y, l) -> Printf.bprintf t "    db %d,%d\n    dw %s\n" y (List.length l)
+                         (if l = [] then "0" else Printf.sprintf "%s_%d" label i)) cols;
+          List.iteri (fun i (_, l) -> if l <> [] then
+                         Printf.bprintf t "%s_%d:\n    db %s\n" label i (String.concat "," (List.map string_of_int l))) cols;
+          Hashtbl.replace seen (wb, h, d) (bank, label); (bank, label) in
+      Printf.bprintf entries "    db %d\n    dw %s\n    db %d,%d,%d,%d,0\n" bank label wb x0 xm y0) !fig_frames;
+  let slots = max 1 (List.fold_left (fun acc (_, (b, m)) -> max acc (b + m)) 0 !fig_slots) in
+  Printf.sprintf "ZF_N equ %d\n%szf_frames:\n%s" slots
+    (match !fig_clip with Some m -> Printf.sprintf "ZF_CLIP equ %d\n" m | None -> "") (Buffer.contents entries),
+  Hashtbl.fold (fun b t acc -> (b, Buffer.contents t) :: acc) texts []
+
 let fig_layout ~second_screen =
-  if !figs = [] then "", [] else begin
+  if !figs = [] then "", []
+  else if not (String.starts_with ~prefix:"zx" !build_target) then fig_layout_msx ()
+  else begin
     let free = List.filter (fun b -> not (List.mem b !reserved_banks)) ((if second_screen then [] else [ 7 ]) @ [ 6; 4; 3; 1 ]) in
     (* the shift tables only for frames shifted as drawn (no shifts N):
        else the banks are the frames' up to the interrupt's table *)
@@ -1047,6 +1094,39 @@ let iso_oy i = (if i.i_top >= 0 then i.i_top else (192 - (8 * (i.i_x + i.i_y) + 
    one; zi_robjs maps its bank as it draws it (mynos-4zav.3). The table
    stays in the home: its eighth byte the picture's bank, 255 the home *)
 let iso_banks : (int * Buffer.t) list ref = ref []
+(* the painted blocks face_at reaches (their block numbers; None: all): on
+   the MSX their faces in RAM, the game paints them (Knossos's signs) *)
+let iso_face_ram : int list option ref = ref (Some [])
+(* a painted block's face index k the same bytes as an earlier one's: that one *)
+let iso_face_canon (i : iso_info) k =
+  let (_, _, d) = List.nth i.i_faces k in
+  match List.find_index (fun (_, _, d') -> d' = d) i.i_faces with Some j -> j | None -> k
+(* face k (its canonical one) in RAM on the MSX *)
+let iso_face_in_ram (i : iso_info) k =
+  not (String.starts_with ~prefix:"zx" !build_target)
+  && (let c = iso_face_canon i k and nb = List.length i.i_blocks in
+      match !iso_face_ram with
+      | None -> true
+      | Some l -> List.exists (fun b -> b > nb && iso_face_canon i (b - nb - 1) = c) l)
+let iso_face_globals () =
+  List.concat_map (fun (_, i) ->
+      List.concat (List.mapi (fun k (_, _, d) ->
+          if iso_face_canon i k = k && iso_face_in_ram i k then
+            [ { sname = Printf.sprintf "zi_face_%d" k; label = Printf.sprintf "zi_face_%d" k; sty = Arr (U8, String.length d); owner = "";
+                init = Some (VList (List.init (String.length d) (fun n -> VInt (Char.code d.[n])))); rom = [] } ]
+          else []) i.i_faces)) !iso_worlds
+(* zi_comp's buffer (a figure in two parts composed): the largest whole;
+   flip: 2 more, a pair of nothing after a figure drawn from its second
+   pair. On the Spectrum after the pictures, on the MSX in RAM (iso_cbuf) *)
+let iso_cbuf_size i =
+  let most = List.fold_left2 (fun m (t, _) (_, (wb, h, _, _, _, _)) -> if t = 255 then m else max m (wb * h * 2)) 0 i.i_tops i.i_pics in
+  most + (if List.exists (fun k -> k >= 0) i.i_flip then 2 else 0)
+let iso_cbuf () =
+  if String.starts_with ~prefix:"zx" !build_target then []
+  else List.filter_map (fun (_, i) ->
+      if List.exists (fun (t, _) -> t <> 255) i.i_tops then
+        Some { sname = "zi_cbuf"; label = "zi_cbuf"; sty = Arr (U8, iso_cbuf_size i); owner = ""; init = None; rom = [] }
+      else None) !iso_worlds
 let iso_blk_bank : int option ref = ref None     (* the blocks' pictures' bank (the 128K) *)
 let iso_rom (_, i) =
   let b = Buffer.create 8192 in
@@ -1056,10 +1136,14 @@ let iso_rom (_, i) =
         Buffer.add_string b (string_of_int (Char.code c));
         if k mod 16 = 15 || k = String.length s - 1 then Buffer.add_char b '\n') s in
   let bytes = bytes_to b in
-  let banked = !build_target = "zx128" in
+  (* (the MSX: the objects' pictures in a MegaROM's banks, 2 on, each
+     whole in one at 0x8000; the blocks' in the home, as before) *)
+  let msxb = not (String.starts_with ~prefix:"zx" !build_target) && !megarom > 0 in
+  let zxb = !build_target = "zx128" in
+  let banked = zxb || msxb in
   (* (the large sprites' bank with room first: the pictures after its frames) *)
   let cur = ref (match !fig_spare with
-      | Some (bk, u) when banked ->
+      | Some (bk, u) when zxb ->
         fig_spare := None;
         if not (List.mem_assoc bk !iso_banks) then iso_banks := !iso_banks @ [ (bk, Buffer.create 16384) ];
         Some (bk, u - 0xC000)
@@ -1068,7 +1152,12 @@ let iso_rom (_, i) =
   let used_in = Hashtbl.create 8 in
   (match !cur with Some (bk, u) -> Hashtbl.replace used_in bk u | None -> ());
   let place size =
-    if not banked then 255 else begin
+    if not banked then 255
+    else if msxb then begin
+      let bk = alloc_bank 0 "an isometric picture" size in
+      if not (List.mem_assoc bk !iso_banks) then iso_banks := !iso_banks @ [ (bk, Buffer.create 16384) ];
+      bk
+    end else begin
       let fits = match !cur with Some (bk, used) when used + size <= 0xFDFD - 0xC000 -> Some bk | _ -> None in
       (* (in the audio bank, a bank filled before it first, if it has
          room: the songs, effects and players go in the audio bank after
@@ -1096,7 +1185,9 @@ let iso_rom (_, i) =
     end in
   (* the blocks' pictures: on the 128K in a bank (ZI_BLKB, mapped as they
      are drawn: zi_block, zi_rect), the home's room kept *)
-  (if banked then begin
+  (* (the MSX: in a MegaROM's bank too, zi_blk mapping it as it draws a
+     block: the home's 32 KB kept, mynos-4zav.77) *)
+  (if zxb || msxb then begin
      let bk = place (224 * List.length i.i_blocks) in
      iso_blk_bank := Some bk;
      let out = List.assoc bk !iso_banks in
@@ -1106,6 +1197,16 @@ let iso_rom (_, i) =
      Buffer.add_string b "zi_blocks:\n";
      List.iter bytes i.i_blocks
    end);
+  (* the MSX's compositor (isomsx.asm): each block's lines with something
+     in them (not a mask of ones and nothing over it): the first, how many,
+     their bytes *)
+  if not (String.starts_with ~prefix:"zx" !build_target) then begin
+    Buffer.add_string b "zi_btrim:\n";
+    List.iteri (fun k d ->
+        let full = List.filter (fun r -> String.sub d (8 * r) 8 <> "\255\000\255\000\255\000\255\000") (List.init 28 Fun.id) in
+        let r0, n = match full with [] -> 0, 0 | r :: _ -> r, List.nth full (List.length full - 1) - r + 1 in
+        Buffer.add_string b (Printf.sprintf "    db %d,%d\n    dw zi_blocks+%d\n" r0 n ((224 * k) + (8 * r0)))) i.i_blocks
+  end;
   (* once: the shift tables (zi_srow's), page-aligned: on the 128K in
      the bank of the pictures stored once (mapped as they are drawn), else
      in the home *)
@@ -1124,11 +1225,14 @@ let iso_rom (_, i) =
     List.iteri (fun k (_, _, d) ->
         match List.find_index (fun (_, _, d') -> d' = d) i.i_faces with
         | Some j when j < k -> Buffer.add_string b (Printf.sprintf "zi_face_%d equ zi_face_%d\n" k j)
+        | _ when iso_face_in_ram i k -> ()          (* (the MSX: in RAM, iso_face_globals) *)
         | _ -> Buffer.add_string b (Printf.sprintf "zi_face_%d:\n" k); bytes d) i.i_faces
   end;
   (* each block's flags: bit 0 flat, bits 1 to 3 its inset *)
   Buffer.add_string b (Printf.sprintf "zi_bflags:\n    db 0%s\n"
                          (String.concat "" (List.map2 (fun f k -> Printf.sprintf ",%d" ((if f then 1 else 0) lor (k lsl 1))) i.i_flat i.i_inset)));
+  (* (the MSX's zi_draw goes through zi_rect, which names zi_pics) *)
+  if i.i_pics = [] && not (String.starts_with ~prefix:"zx" !build_target) then Buffer.add_string b "zi_pics:\n";
   if i.i_pics <> [] then begin
     Buffer.add_string b "zi_pics:\n";
     (* (once: a mirror's entry its picture's, its width's top bit set) *)
@@ -1168,10 +1272,9 @@ let iso_rom (_, i) =
       List.iteri (fun j (t, k) ->
           let t = if t <> 255 && flp j >= 0 && flp t >= 0 then flp t else t in
           Buffer.add_string b (Printf.sprintf "    db %d,%d\n" t k)) i.i_tops;
-      (* zi_comp's buffer: the largest whole *)
-      let most = List.fold_left2 (fun m (t, _) (_, (wb, h, _, _, _, _)) -> if t = 255 then m else max m (wb * h * 2)) 0 i.i_tops i.i_pics in
-      (* (flip: 2 more, a pair of nothing after a figure drawn from its second pair) *)
-      Buffer.add_string b (Printf.sprintf "zi_cbuf:\n    ds %d\n" (most + (if List.exists (fun k -> k >= 0) i.i_flip then 2 else 0)))
+      (* zi_comp's buffer: the largest whole (the MSX's in RAM: iso_cbuf) *)
+      if String.starts_with ~prefix:"zx" !build_target then
+        Buffer.add_string b (Printf.sprintf "zi_cbuf:\n    ds %d\n" (iso_cbuf_size i))
     end
   end;
   Buffer.add_string b "zi_rooms_addr:\n";
@@ -2090,8 +2193,13 @@ and call sc want line f args =
 and iso_call sc line w m args =
   let u8 e = convert line U8 (elab sc (Some U8) e) in
   let pos = List.map (function Pos a -> a | Named (n, _) -> err line "%s.%s: no named arguments (%s)" w m n) args in
-  if not (String.starts_with ~prefix:"zx" !build_target) then err line "%s: an iso world is the Spectrum's, for now (SPEC C14)" w;
   let i = List.assoc w !iso_worlds in
+  (* the MSX (mynos-3rsx.54, mynos-4zav.77.1): once and flip the
+     Spectrum's (its pictures in RAM): there the pictures shifted and
+     mirrored by the compiler, in a MegaROM's banks *)
+  if not (String.starts_with ~prefix:"zx" !build_target) && !megarom = 0
+  && (i.i_dark || i.i_faces <> [] || List.exists (fun (t, _) -> t <> 255) i.i_tops) then
+    err line "%s: dark, painted blocks and figures in two parts on the MSX: a MegaROM's (game … megarom N)" w;
   let objs () = if i.i_pics = [] then err line "%s.%s: the world has no objects (objects \"FILE\")" w m in
   (* a picture: its name in the objects' file, or a number; or an
      expression with pictures' names in it, their numbers (theseus + look:
@@ -2127,7 +2235,17 @@ and iso_call sc line w m args =
   (* face_at(b): where painted block b's face is (24 bytes: line k / 2's
      two, the leftmost pixel the top bit), drawn so the next time its
      block is: a face the game paints (a sign drawn from its state) *)
-  | "face_at", [ bk ] -> mk (Rt ("zi_faceat", [ "a", u8 bk ])) U16
+  | "face_at", [ bk ] ->
+    (* (the MSX: the faces face_at reaches written by the game, so in RAM:
+       its constants, a choice of two; else all, mynos-4zav.77) *)
+    if not (String.starts_with ~prefix:"zx" !build_target) then begin
+      let rec consts (e : Syntax.expr) = match e.e with
+        | Syntax.Cond (_, a, b) -> (match consts a, consts b with Some x, Some y -> Some (x @ y) | _ -> None)
+        | _ -> (match eval [] e with VInt n -> Some [ n ] | _ -> None | exception _ -> None) in
+      iso_face_ram := (match !iso_face_ram, consts bk with
+          | Some l, Some c -> Some (l @ c) | _ -> None)
+    end;
+    mk (Rt ("zi_faceat", [ "a", u8 bk ])) U16
   (* blocked(k): the solid square the last free found in the way (a block's
      cell, or less if it is inset): x from, x to, y from, y to (k 0 to 3) *)
   | "blocked", [ k ] -> mk (Rt ("zi_hitat", [ "a", u8 k ])) U8
@@ -2509,7 +2627,9 @@ and image_stmt sc line i m args =
   | _ -> err line "%s.%s: load(page, y), draw(i, x, y, page), draw_t(i, x, y, page)" i m
 
 and ula_call sc line m args =
-  if not (String.starts_with ~prefix:"zx" !build_target) then
+  (* (the MSX's cells, game … cells: ula.attr there, msxcell.asm's
+     zx_ula_attr, its attribute the Spectrum's) *)
+  if not (String.starts_with ~prefix:"zx" !build_target) && not (!msx_cells && m = "attr") then
     err line "ula.%s: the ZX Spectrum's (this build is for %s): put it under when zx:" m !build_target;
   let u8 e = convert line U8 (elab sc (Some U8) e) in
   let pos = List.map (function Pos a -> a | Named (n, _) -> err line "ula.%s: no named arguments (%s)" m n) args in
@@ -3100,7 +3220,7 @@ and stmt sc (st : Syntax.stmt) : st list =
        Spectrum into the glyph pages and the attributes' page (zw_tiles's,
        for a sheet that is not a world's): an ink and a paper a tile *)
     let ts = List.assoc t !tilesets in
-    if String.starts_with ~prefix:"zx" !build_target then begin
+    if String.starts_with ~prefix:"zx" !build_target || !msx_cells then begin
       let pats, attrs = zx_tiles ts in
       let rom nm l =
         let n = t ^ "." ^ nm in
@@ -3114,7 +3234,7 @@ and stmt sc (st : Syntax.stmt) : st list =
         | Some b ->
           List.iter (fun l -> if not (List.mem (b, l) !banked) then banked := (b, l) :: !banked) [ p.label; a.label ];
           Printf.sprintf "zt_tiles_load@%d" b
-        | None -> "zt_tiles_load" in
+        | None -> if !msx_cells then "zc_tiles_load" else "zt_tiles_load" in
       [ SExpr (mk (Rt (load, [ "hl", mk (KStr p.label) U16; "de", mk (KStr a.label) U16;
                                           "c", mk (K ts.ts_base) U8; "b", mk (K (List.length attrs)) U8 ])) Void) ]
     end else
@@ -3362,7 +3482,7 @@ and stmt sc (st : Syntax.stmt) : st list =
      | [ ("tiles", None) ] -> fig_tiles := true
      | _ -> err line "backdrop, or backdrop tiles");
     if !fig_copy && !fig_tiles then err line "backdrop and backdrop tiles in one game: one or the other";
-    [ SExpr (mk (Rt ("zf_backdrop", [])) Void) ]
+    [ SExpr (mk (Rt ((if !fig_tiles && not (String.starts_with ~prefix:"zx" !build_target) then (if !msx_cells then "zc_backdrop" else "zf_tiles") else "zf_backdrop"), [])) Void) ]
   | Cmd ("sound", [ { e = Field ({ e = Name b; _ }, m); at } ], opts) when List.mem (b ^ "." ^ m) !sfxs ->
     stmt sc { st with s = Cmd ("sound", [ { e = Name (b ^ "." ^ m); at } ], opts) }
   | Cmd ("sound", [ { e = Name n; _ } ], opts) when List.mem n !afxs ->
@@ -3849,7 +3969,12 @@ let load_iso line (w : Syntax.world) =
   let nx = opt "cols" 7 and ny = opt "rows" 7 and nz = opt "layers" 5 in
   if nx < 1 || ny < 1 || nx + ny > 16 then err line "world %s = iso: cols + rows at most 16 (the screen's width)" w.wname;
   if nz < 1 || 8 * (nx + ny) + 12 * nz > 192 then err line "world %s = iso: the room is higher than the screen (8 (cols + rows) + 12 layers > 192)" w.wname;
-  let attr = opt "ink" 7 + 8 * opt "paper" 0 + 64 * opt "bright" 0 in
+  (* the Spectrum's attribute; the MSX's colour byte, the TMS9918's nearest *)
+  let attr = if String.starts_with ~prefix:"zx" !build_target || !msx_cells then opt "ink" 7 + 8 * opt "paper" 0 + 64 * opt "bright" 0
+    else begin
+      let tms c = List.nth (if opt "bright" 0 = 0 then [ 1; 4; 6; 13; 12; 7; 10; 14 ] else [ 1; 5; 8; 13; 3; 7; 11; 15 ]) (c land 7) in
+      16 * tms (opt "ink" 7) + tms (opt "paper" 0)
+    end in
   (* the blocks: "block NAME", then up to 28 lines of up to 32
      characters: X (or #) ink, - paper, . or a space: nothing *)
   let blocks = ref [] in
@@ -3986,6 +4111,12 @@ let load_iso line (w : Syntax.world) =
      shift tables' last page), as it is placed; Knossos's 16, 8.6 KB *)
   let flip = List.mem_assoc "flip" w.wopts in
   if flip && not once then err line "world %s = iso … flip: with once" w.wname;
+  (* the MSX: once and flip save the 128K's RAM, the pictures shifted and
+     mirrored as drawn, in place; a cartridge's ROM keeps them shifted and
+     mirrored by the compiler, in its banks (the same pixels: the copies 2
+     pixels apart, as once's shifts), mynos-4zav.77.1 *)
+  let msx = not (String.starts_with ~prefix:"zx" !build_target) in
+  let once = once && not msx and flip = flip && not msx in
   let pics = match List.assoc_opt "objects" w.wopts with
     | Some (Some { Syntax.e = Str f; _ }) ->
       let ps = ref [] and cur = ref None and widths = Hashtbl.create 8 and tops = Hashtbl.create 8 in
@@ -4705,6 +4836,13 @@ let hw_split (s : scroller) =
 let zx_bank0 = 8
 let phys_bank b = if b = zx_bank0 then 0 else b    (* (the 128K's only: an MSX MegaROM has a bank 8) *)
 let bank_in line b = if b = 0 && !build_target = "zx128" then (ignore line; zx_bank0) else b
+(* a procedure's, an actor's or a scene's bank: 0, the 128K's code bank of
+   the home's second half, on the MSX with the cells (a game for the
+   Spectrum first: Knossos's, its home too small for it, mynos-4zav.77) a
+   MegaROM's last bank; a table's bank 0 the home there (bank_in), read
+   from every bank *)
+let bank_code line b =
+  if b = 0 && !msx_cells && !megarom > 0 then msx_bank0 () else bank_in line b
 
 (* bank N on a proc, an actor or a scene: a bank of the machine built *)
 let check_bank line what b =
@@ -4717,6 +4855,7 @@ let check_bank line what b =
     if not (List.mem b [ 0; 1; 3; 4; 6; 7; zx_bank0 ]) then err line "%s bank %d: the 128K's banks 0, 1, 3, 4, 6, 7" what b
   end
   else if String.starts_with ~prefix:"zx" !build_target then err line "%s bank %d: the 48K has no banks" what b
+  else if b = 0 then ()                               (* the home, as on the 128K *)
   else if !megarom = 0 then err line "%s bank %d: a MegaROM's (game … megarom N)" what b
   else if b >= auto_base && b < !auto_top then ()          (* bank auto's measuring build *)
   else if b < 2 || b >= !megarom / 16 then err line "%s bank %d: banks 2 to %d" what b (!megarom / 16 - 1)
@@ -5341,7 +5480,7 @@ let check (decls : Syntax.decl list) : game =
   actors := []; helpers := []; Hashtbl.reset pools; uses_input := false; uses_dl := false; fixed_top := 0; Controls.reset (); uses_freeze := false; uses_s5 := false;
   scenes := []; shared_pics := []; per_game := []; Hashtbl.reset helper_by_name; flow := None; uses_over_t := false; songs := []; scc_songs := []; waves := []; Mml.wave_max := -1; Mml.reset_tones (); packed_songs := []; music_resume := false; song_buf := 0; pt3s := []; sfxs := []; beeps := []; afxs := [];
   Mml.psg_clock := (if !build_target = "zx128" then 3546900. else 3579545.);
-  Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
+  Mml.cpu_clock := (if !build_target = "zx128" then 3546900 else 3_500_000); Mml.frame_hz := (if !build_target = "msx1" || !build_target = "msx2" then 60 else 50); Hashtbl.reset spawn_variants; Hashtbl.reset count_procs; every_syms := []; keep_bytes := 0; Hashtbl.reset movers;
   tilesets := []; game_font := None; uses_volume := false; uses_repeat := false; uses_mixed := false; tiles_at := []; palettes := []; images := []; canvas := None; worlds := []; iso_worlds := []; scrollers := []; spr2_blocks := []; Hashtbl.reset world_procs; sprite_mode := "mono"; beep_after_flush := false; beeper_songs := [];
   no_music := List.exists (fun (d : Syntax.decl) -> match d.d with Block ("nomusic", _, _) -> true | _ -> false) decls;
   let world_decls = ref [] and map_decls = ref [] and object_decls = ref [] and iso_decls = ref [] in
@@ -5356,7 +5495,7 @@ let check (decls : Syntax.decl list) : game =
           find toks) w.legend
       | _ -> []) decls in
   let title = ref "" and targets = ref [] and rom_size = ref 32 in
-  megarom := 0; scc := false; strings_bank0 := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_runs := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; tile_data := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; loading_tape := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
+  megarom := 0; scc := false; msx_cells := false; iso_face_ram := Some []; strings_bank0 := false; iso_built := false; fig_tiles := false; fig_copy := false; fig_turn := false; fig_runs := false; fig_clip := None; fig_spare := None; figs := []; fig_frames := []; fig_slots := []; banked := []; audio := []; audio_not := []; audio_bank := 0; audio_labels := []; tile_tables := []; tile_data := []; group_banks := []; bank_fill := []; screen_set := false; loading := ""; loading_tape := ""; ula_bank_used := false; world_tiles_by_game := false; hero_step_by_game := false; bank7 := false; zx_canvas_pages := 0; sc8 := false; tbtext := false;
   let mains = ref [] and handlers = ref [] in
   let define name d line =
     (match Hashtbl.find_opt globals name with
@@ -5411,6 +5550,7 @@ let check (decls : Syntax.decl list) : game =
   let font_call l =
     let hl = match l with Some l -> mk (KStr l) U16 | None -> mk (K 0) U16 in
     if String.starts_with ~prefix:"zx" !build_target then [ SExpr (mk (Rt ("zx_font", [ "hl", hl ])) Void) ]
+    else if !msx_cells then [ SExpr (mk (Rt ("zc_font", [ "hl", hl ])) Void) ]
     else [ SExpr (mk (Rt ("rt_font", [ "hl", hl; "de", mk (KStr "zt_font_codes") U16 ])) Void) ] in
   (* the game's font after a screen is set (the MSX's BIOS font loaded
      with it) and as main begins *)
@@ -5507,6 +5647,8 @@ let check (decls : Syntax.decl list) : game =
                 let s = zx_loading_screen line f in
                 if List.mem_assoc "title" opts then loading_tape := s else loading := s
               end
+            | "cells", None ->
+              if not (String.starts_with ~prefix:"zx" !build_target) then msx_cells := true
             | "strings", Some e ->
               if int_of line (eval [] e) <> 0 then err line "strings 0: the strings only banked code prints, in bank 0";
               if String.starts_with ~prefix:"zx" !build_target then strings_bank0 := true
@@ -5516,7 +5658,11 @@ let check (decls : Syntax.decl list) : game =
                  picture) *)
               if not (List.mem_assoc "loading" opts) then err line "title \"t.png\": with loading \"f.png\" (the picture the tape ends on)";
               if String.starts_with ~prefix:"zx" !build_target then loading := zx_loading_screen line f
-            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N, scc, loading \"f.png\" [title \"t.png\"], strings 0)" o) opts
+            | o, _ -> err line "%s: not a game option (rom16, rom32, megarom N, scc, loading \"f.png\" [title \"t.png\"], strings 0, cells)" o) opts;
+        (* (the cells on a MegaROM: a procedure's or a scene's bank 0, the
+           128K's code bank of the home's second half, a MegaROM's last
+           bank: no picture there) *)
+        if !msx_cells && !megarom > 0 then reserved_banks := msx_bank0 () :: !reserved_banks
       | Const (names, None, values) ->
         List.iter2 (fun n v -> define n (GConst (v, ref None, ref false)) line) names values
       | Const ([ n ], Some (TyRom (TyArr (TyName r, len))), [ v ]) when Hashtbl.mem records r ->
@@ -5552,9 +5698,11 @@ let check (decls : Syntax.decl list) : game =
               if !megarom = 0 && !build_target <> "zx128" then err line "const %s … bank %d: a MegaROM's" n b;
               if !build_target = "zx128" && b = 7 then err line "const %s … bank 7: the 128K's data banks are 1, 3, 4, 6 (7 holds the second screen)" n;
               check_bank line ("const " ^ n) b;
-              banked := (b, s.label) :: !banked
+              (* (bank 0 on a MegaROM: the home, its tables as ever) *)
+              if b <> 0 || String.starts_with ~prefix:"zx" !build_target then banked := (b, s.label) :: !banked
             | None -> ());
            (match Hashtbl.find_opt Syntax.const_data n with
+            | Some _ when String.starts_with ~prefix:"msx" !build_target -> ()   (* (the MSX: in the home, as tiles … data N) *)
             | Some (b, _) ->
               if !build_target <> "zx128" then err line "const %s … data %d: the 128K's" n b;
               if not (List.mem b [ 1; 3; 6 ]) then err line "const %s … data %d: the 128K's data banks are 1, 3, 6" n b;
@@ -5570,13 +5718,16 @@ let check (decls : Syntax.decl list) : game =
       | Proc p ->
         let pr = new_proc p.name ("p_" ^ p.name) (Some p) line in
         (match p.bank with Some b -> check_bank line ("proc " ^ p.name) b | None -> ());
-        define p.name (GProc { pr with inline = p.inline; budget = p.budget; pbank = (match p.bank with Some b -> bank_in line b | None -> 0) }) line
+        define p.name (GProc { pr with inline = p.inline; budget = p.budget; pbank = (match p.bank with Some b -> bank_code line b | None -> 0) }) line
       | Sprite (n, opts, src) -> (try
         if List.mem_assoc n !sheets || List.mem_assoc n !figs then err line "a second sprite %s" n;
         (* figure (w, h) on the Spectrum: a large sprite, drawn whole
            (zxfig.asm): X (or #) ink, - paper, . nothing; frames side by side *)
-        if String.starts_with ~prefix:"zx" !build_target && List.mem_assoc "figure" opts then begin
-          if !build_target <> "zx128" then err line "sprite %s … figure: the Spectrum's large sprites are the 128K's (for zx128)" n;
+        let on_zx = String.starts_with ~prefix:"zx" !build_target in
+        (* on the MSX too with shifts 1 nomask, drawn on screen 2 in
+           software (figmsx.asm); else a figure of hardware sprites *)
+        if (on_zx || List.mem_assoc "shifts" opts) && List.mem_assoc "figure" opts then begin
+          if on_zx && !build_target <> "zx128" then err line "sprite %s … figure: the Spectrum's large sprites are the 128K's (for zx128)" n;
           let w, h = match List.assoc_opt "figure" opts with
             | Some (Some e) -> (match eval [] e with VList [ a; b ] -> int_of line a, int_of line b | _ -> err line "sprite … figure (w, h)")
             | _ -> err line "sprite … figure (w, h)" in
@@ -5598,12 +5749,14 @@ let check (decls : Syntax.decl list) : game =
              shifts N only *)
           let nomask = List.mem_assoc "nomask" opts in
           if nomask && shifts = 0 then err line "sprite %s … nomask: with shifts N" n;
+          if not on_zx && not (nomask && shifts = 1) then
+            err line "sprite %s … figure … shifts N on the MSX: shifts 1 and nomask, for now" n;
           (* runs (nomask, shifts 1): the lines kept in runs, each a run of
              lines with the same first byte and count, said once (a byte:
              first << 4 | count - 1, 0xFF none; a byte: its lines), not a
              line (2 bytes): Knossos's duel, a quarter of its frames' bytes;
              drawn as fast (zxfig.asm, ZFRUNS) *)
-          let runs = List.mem_assoc "runs" opts in
+          let runs = List.mem_assoc "runs" opts && on_zx in     (* (the MSX's are kept by columns) *)
           if runs && not (nomask && shifts = 1) then err line "sprite %s … runs: with shifts 1 and nomask" n;
           if runs then fig_runs := true;
           (* clip N (shifts 1): its x biased by 64 (0 to 255 for -64 to
@@ -5713,7 +5866,7 @@ let check (decls : Syntax.decl list) : game =
                     else Buffer.add_string b (String.sub data (2 * (y * wb + k0)) (2 * (k1 - k0 + 1)))
                 done;
                 Buffer.contents b in
-              let copies = if shifts = 0 then [ bytes 0 rows ] else List.init shifts (fun c -> spans (bytes (c * 8 / shifts) rows)) in
+              let copies = if shifts = 0 || not on_zx then [ bytes 0 rows ] else List.init shifts (fun c -> spans (bytes (c * 8 / shifts) rows)) in
               (wb, ch, (if nomask then 128 else 0) lor (if runs then 64 else 0) lor shifts, copies, x0, y0, max 0 (w - x0 - cw))) all;
           figs := (n, { fg_first = first; fg_frames = List.length frames; fg_w = w; fg_h = h; fg_mirrored = mirrored; fg_shifts = shifts }) :: !figs;
           raise_notrace Exit
@@ -6173,9 +6326,14 @@ let check (decls : Syntax.decl list) : game =
         (match List.assoc_opt "data" opts with
          | Some (Some e) ->
            let b = int_of line (eval [] e) in
+           (* (the MSX: its tables in the home, page 1, seen from every
+              bank: data N the 128K's, mynos-4zav.77) *)
+           if String.starts_with ~prefix:"msx" !build_target then ()
+           else begin
            if !build_target <> "zx128" then err line "tiles %s … data %d: the 128K's" n b;
            if not (List.mem b [ 1; 3; 6 ]) then err line "tiles %s … data %d: the 128K's data banks are 1, 3, 6" n b;
            tile_data := (n, b) :: !tile_data
+           end
          | Some None -> err line "tiles … data N"
          | None -> ());
         let opts = List.remove_assoc "data" opts in
@@ -6518,9 +6676,9 @@ let check (decls : Syntax.decl list) : game =
            flags byte's bits 6-7: the times it plays again) *)
         let times = match ints "repeat" with [] -> 1 | [ t ] -> t | _ -> err line "sfx %s … repeat N: one number" n in
         if times < 1 || times > 4 then err line "sfx %s … repeat %d: 1 to 4 times" n times;
-        if times > 1 && !build_target <> "zx128" then err line "sfx %s … repeat: on the 128K only, for now" n;
+        if times > 1 && !build_target = "zx48" then err line "sfx %s … repeat: on the 128K and the MSX" n;
         if times > 1 then uses_repeat := true;
-        if mixed && !build_target <> "zx128" then err line "sfx %s … noise [ … ]: tone and noise mixed, on the 128K only, for now" n;
+        if mixed && !build_target = "zx48" then err line "sfx %s … noise [ … ]: tone and noise mixed, on the 128K and the MSX" n;
         if mixed then uses_mixed := true;
         let bytes = try (if mixed then Mml.sfx_mixed (ints "volume") periods (ints "noise")
                          else Mml.sfx ~noise:(opt "noise" <> None) (ints "volume") periods)
@@ -6884,7 +7042,7 @@ let check (decls : Syntax.decl list) : game =
                       err 0 "%s %s … %s: not yet (music M, bank N, picture \"f.png\" [data N] are)" (if sd.screen_ then "screen" else "scene") sd.scname k) sd.sopts;
         (* scene S … bank N: its enter, update and timers in bank N *)
         let sbank = match List.assoc_opt "bank" sd.sopts with
-          | Some (Some e) -> let b = int_of 0 (eval [] e) in check_bank 0 ("scene " ^ sd.scname) b; bank_in 0 b
+          | Some (Some e) -> let b = int_of 0 (eval [] e) in check_bank 0 ("scene " ^ sd.scname) b; bank_code 0 b
           | _ -> 0 in
         (* screen S … picture "f.png" (the Spectrum's): its lines and
            attributes, compressed, in the screen's bank (data N: in bank N,
@@ -6969,7 +7127,46 @@ let check (decls : Syntax.decl list) : game =
               if sbank > 0 && fresh then (banked := (sbank, label) :: !banked; tile_tables := (label, sbank) :: !tile_tables);
               [ SExpr (mk (Rt ("zx_dzx0", [ "hl", mk (KStr label) U16; "de", mk (K 0x4000) U16 ])) Void) ]
             end
-          | Some (Some { e = Str _; _ }) -> err 0 "screen %s … picture: the Spectrum's (not yet on %s)" sd.scname !build_target
+          | Some (Some { e = Str f; _ }) when !msx_cells && !megarom > 0 ->
+            (* the MSX's cells (game … cells, mynos-4zav.77): its bytes cell
+               by cell, then its attributes (the Spectrum's), as they are,
+               in a MegaROM's bank (no room in its RAM to decompress a
+               screen), drawn by zc_pic (msxcell.asm); dark N, tint T as
+               the Spectrum's; data N the 128K's *)
+            let key = (f ^ "#msx", 0) in
+            let lines, attrs, rows, cols = zx_picture 0 ("screen " ^ sd.scname ^ " picture") f in
+            let label, bank = match List.assoc_opt key !shared_pics with
+              | Some l -> l, (match List.find_opt (fun (_, l') -> l' = l) !banked with Some (b, _) -> b | None -> 0)
+              | None ->
+                let b = Buffer.create (rows * cols * 9) in
+                for cy = 0 to rows - 1 do
+                  for cx = 0 to cols - 1 do
+                    for y = 0 to 7 do Buffer.add_char b lines.[(cy * 8 + y) * cols + cx] done
+                  done
+                done;
+                Buffer.add_string b attrs;
+                let data = Buffer.contents b in
+                let label = "t_pic_" ^ sd.scname in
+                define ("pic_" ^ sd.scname) (GRom { sname = "pic_" ^ sd.scname; label; sty = Rom (U8, String.length data); owner = ""; init = None;
+                                                    rom = List.init (String.length data) (fun i -> VInt (Char.code data.[i])) }) 0;
+                let bank = alloc_bank 0 ("screen " ^ sd.scname ^ " picture") (String.length data) in
+                banked := (bank, label) :: !banked;
+                shared_pics := (key, label) :: !shared_pics;
+                label, bank in
+            let dark = match List.assoc_opt "dark" sd.sopts with
+              | Some (Some e) -> let n = int_of 0 (eval [] e) in
+                if n < 0 || n >= cols then err 0 "screen %s … dark %d: fewer than its %d columns" sd.scname n cols; n
+              | _ -> 0 in
+            let tint = match List.assoc_opt "tint" sd.sopts with
+              | Some (Some { e = Name t; _ }) ->
+                (match Hashtbl.find_opt globals t with
+                 | Some (GRom s, _) when s.sty = Rom (U8, 8) -> [ SExpr (mk (Rt ("zc_pic_tint", [ "hl", mk (KStr s.label) U16 ])) Void) ]
+                 | _ -> err 0 "screen %s … tint %s: a const %s: rom u8[] of 8 colours" sd.scname t t)
+              | Some _ -> err 0 "screen %s … tint: a table's name" sd.scname
+              | None -> [] in
+            tint @ [ SExpr (mk (Rt ("zc_pic", [ "hl", mk (KStr label) U16; "a", mk (K bank) U8;
+                                                 "bc", mk (K (rows * 256 + cols)) U16; "d", mk (K dark) U8 ])) Void) ]
+          | Some (Some { e = Str _; _ }) -> err 0 "screen %s … picture: the Spectrum's (not yet on %s; game … cells on a MegaROM)" sd.scname !build_target
           | Some _ -> err 0 "screen %s … picture \"f.png\"" sd.scname
           | None -> [] in
         let new_scene_proc suffix =
@@ -7430,7 +7627,7 @@ let check (decls : Syntax.decl list) : game =
   let globals_l = globals_l @ (if !scenes <> [] || !uses_freeze then [ zt_scene; zt_next; zt_timer; zt_frozen ] else [])
                   @ (if !uses_over_t then [ zt_over_t ] else []) in
   let globals_l = globals_l @ (if !scrollers <> [] then [ zs_auto_off; zs_moved; zs_autot; zs_carry_i ] else []) in
-  let globals_l = globals_l @ [ zt_draw_f ] in
+  let globals_l = globals_l @ [ zt_draw_f ] @ iso_cbuf () @ iso_face_globals () in
   let globals_l = globals_l @ List.concat_map (fun (_, im) -> [ im.im_page; im.im_y ]) !images in
   let globals_l = globals_l @ (if !canvas <> None then [ zc_front; zc_back; zc_posted ] else []) in
   let globals_l = globals_l @ List.concat_map (fun x -> List.map fst x.sc_vars) !scenes in
@@ -7574,4 +7771,5 @@ let check (decls : Syntax.decl list) : game =
       @ (if !packed_songs <> [] then [ "ZT_SONGZ", 1 ] else [])
       @ (if !music_resume then [ "ZT_MUSRES", 1 ] else [])
       @ (if !iso_built then [ "ZI_RBUF", 1 ] else []);
-    clash = !sprite_mode = "clash"; masked = !sprite_mode = "masked" && String.starts_with ~prefix:"zx" !build_target; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [] }
+    clash = !sprite_mode = "clash"; masked = !sprite_mode = "masked" && String.starts_with ~prefix:"zx" !build_target; uses_s5 = !uses_s5 || !Lib.bitmap_rooms <> [];
+    cells = !msx_cells }

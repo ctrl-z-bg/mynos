@@ -184,7 +184,7 @@ static int pagerRegion(pid_t pid, uint32_t npages, uint32_t token, unsigned long
   } else first = rg_alloc(&p->regions, npages, RG_COMMITTED, prot, flags);
   if (first < USERMINPAGE) return MYNOS_ERR_FULL;
   for (i = 0; i < npages; i++)
-    __mem_setExternalPTE(pid, (vaddr_t)(first + i) << 12,
+    __mem_setExternalPTE(pid, LP_ADDR(first + i),
                          ((token + i) << 12) | PF_PAGER | PF_USER |
                          (writable ? PF_READWRITE : 0));
   return (int)first;
@@ -389,7 +389,7 @@ static int pagerShare(vaddr_t buf) {
   p = proc(s.pid);
   if (!p || !p->isAlive || s.pid == CURRPID || s.n > MYNOS_PAGER_SHARE_MAX) return MYNOS_ERR_INVALID;
   for (i = 0; i < s.n; i++) {
-    vaddr_t addr = (vaddr_t)(s.page + i) << 12;
+    vaddr_t addr = LP_ADDR(s.page + i);
     region_t * r = rg_find(&p->regions, s.page + i);
     pager_wait_t * w = findWait(s.pid, s.page + i);
     uint32_t frame = cacheFrame((vaddr_t)s.src[i] << 12);

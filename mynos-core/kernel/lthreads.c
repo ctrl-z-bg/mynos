@@ -166,10 +166,7 @@ static int32_t futexWait(int32_t * addr, paddr_t phys, int32_t val, int32_t ms) 
   /* a signal sent to this thread, not handed to it yet (sent while it came
      in here): back to the program first, which runs it (fault.c) */
 #ifdef ARCH_FAULT_DIVERT
-  {
-    extern struct frame * current_frame;
-    currThread->futexUserSp = current_frame ? FRAME_SP(current_frame) : 0;
-  }
+  currThread->futexUserSp = arch_user_sp();
   if (currThread->sigDivert && processTable[currProcess]->sigByThread &&
       !fault_handling(currThread, currThread->futexUserSp)) return -EINTR;
 #endif

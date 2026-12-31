@@ -521,6 +521,27 @@ let render_plain ~master ~measure st (p : Edit.project) (read : reader) t n (out
           (* (a stereo clip played as such: the track stereo) *)
           if ch > 1 && c.chan = 0 then mono_src := false;
           let trs = transitions xs c.cid in
+          (* (no fade, edge or crossfade over these frames: one gain, the
+             loop without a call a frame (each one's float boxed: a gig's
+             14 tracks of 2 h collected a minor heap every few ms),
+             mynos-dchy.77) *)
+          let k0 = a - c.at and k1 = b - 1 - c.at in
+          let plain = e == no_edges && trs = [] && k0 >= 0 && k1 < c.len
+                      && (c.fade_in = 0 || k0 >= c.fade_in) && (c.fade_out = 0 || c.len - k1 > c.fade_out) in
+          if plain then begin
+            let g = c.gain and o0 = 2 * (a - t) in
+            if ch = 1 || c.chan <> 0 then begin
+              let off = if c.chan = 2 && ch > 1 then 1 else 0 in
+              for f = 0 to b - a - 1 do
+                let v = s.(f * ch + off) *. g and o = o0 + 2 * f in
+                tb.(o) <- tb.(o) +. v; tb.(o + 1) <- tb.(o + 1) +. v
+              done
+            end else
+              for f = 0 to b - a - 1 do
+                let o = o0 + 2 * f in
+                tb.(o) <- tb.(o) +. s.(f * ch) *. g; tb.(o + 1) <- tb.(o + 1) +. s.(f * ch + 1) *. g
+              done
+          end else
           for f = 0 to b - a - 1 do
             let k = a - c.at + f in
             let g = (if k < 0 || k >= c.len then c.gain else clip_gain c k) in

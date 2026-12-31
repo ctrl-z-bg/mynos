@@ -566,7 +566,157 @@ says); forcewake on the TravelMate (multi-threaded or not); the
 blitter's 4 KB aligned bases with x, y offsets. Each has its line in
 gpud.txt.
 
+## The Pis' V3D (mynos-rawl.7)
+
+A Raspberry Pi's 3D engine is a part of its own: the V3D, 4.2 on a Pi 4
+or 400, 7.1 on a Pi 5 or 500, apart from the display's hardware (the HVS,
+displayd's), which scales and combines windows already. So gpu/1's copies
+and fills are worth little on a Pi: what the V3D is for is 3D. This is its
+first step, in gpud as the PCs' engines (one service owns a GPU), as its
+third backend: `v3d.c`, `v3d_cl.h`.
+
+**On by default** (the owner, 2026-12-30), on a Pi 4, 400, 5 or 500, its tests at
+the first program's use, not at gpud's start: a V3D that stopped the board
+would do it at every start otherwise, and the disk with the switch is not
+there yet then. `/etc/drivers/gpuv3d` with the word `off` turns it off,
+read at each use.
+
+**Its tests** (`gpud again` runs them at once), 89 ms on a Pi 500: a
+ladder, each rung logged and every wait bounded:
+the clock and the power; its identity; its MMU; a tile filled; a picture
+whose edges are not tiles', in a wider one; one through the binner; a
+whole screen, timed; a write outside its memory, that must be caught, and
+a reset. Every pixel is compared, those around the picture too. Then it is
+off again, until a program's session; `caps` (gpu/1's) says no jobs. Until
+then it is only named: none of its registers is touched.
+
+**A filled picture, no shader.** The V3D draws tile by tile in a memory of
+its own: a clear is that memory filled and stored. The control lists are
+Mesa's for a clear; `v3d_cl.h` has no hardware in it, so a PC can build
+them and decode them against Mesa's `v3d_packet.xml`.
+
+**Its MMU is ours.** The V3D sees 4 GB of its own addresses by a table of
+4 KB pages: a job reaches only what was mapped for it. An address not
+mapped ends the job; a reset brings the V3D back. Programs' command lists,
+later, rest on this. Memory is shared uncached: it sees no processor's
+cache.
+
+**A board that would stop.** A register read without clock or power may
+never end, and the whole board with it. The ladder runs with the Pi's own
+watchdog set to 15 s: the board restarts by itself, and tries again only
+when a program wants 3D again. A new board: from a one-time start
+(`pistatd tryboot`).
+
+**On a Pi 500** (2026-12-30): V3D 7.1, 12 QPUs, 1150 MHz; all the rungs
+passed; 1920 x 1080 filled in 1.57 ms, 5.3 GB/s. The interrupts are not
+used yet: the ladder polls.
+
+**On a Pi 400** (2026-12-31): V3D 4.2, 8 QPUs, 500 MHz; all the rungs passed
+at the first try; 1920 x 1080 in 1.53 ms, 5.4 GB/s. Then, off after its tests
+and on again for the first program, it stopped the board, the watchdog off
+by then. A Pi 4's V3D is behind two bus bridges, and they must be closed
+before its power goes (as Linux does), not only before a reset. Now also the
+first reads after each start are done with the watchdog on.
+
+The interrupts are not used by programs' jobs either, yet (render/1 below).
+
+## render/1: a GPU's 3D engine for programs (mynos-rawl.8)
+
+gpu/1 is rectangles, for drivers. Programs draw in 3D through Mesa, whose
+driver for each GPU is user space: it compiles the shaders and writes the
+GPU's own commands. What it wants of the system is small: memory the GPU
+sees, jobs, fences. That is `render/1`, served by gpud (`render.c`) as
+`render`; a GPU gives it a backend (`render.h`), the V3D's is `v3d.c`.
+
+**What is common, what is the GPU's.** Common: sessions, buffers, addresses,
+jobs, fences. The GPU's own: a job's words, opaque here, and the identity
+numbers Mesa's driver asks for; `open` says the device's name, by which
+Mesa takes its driver. The common interface for programs is OpenGL (or
+Vulkan), above Mesa, never render/1.
+
+**The requests.** A connection is a session; its end gives all back.
+
+| | |
+|---|---|
+| 0 `open ()` | a token, the device, its identity, the addresses' end; then a shared page: the last fence done, the jobs lost |
+| 1 `create (bytes, address or 0)` | a buffer, zeroed, at the address asked or one chosen: a handle, its address |
+| 2 `map (handle)` | then its memory, shared and uncached (`MYNOS_IPC_SHARED`, `MYNOS_IPC_UNCACHED`) |
+| 3 `close (handle)` | once the jobs asked before are done |
+| 4 `submit (engine, fences to wait for, words)` | a fence: a number, rising |
+| 5 `wait (token, fence, ms)` | done or not, jobs lost; on any connection: one thread waits, another draws |
+
+**An address space each.** Every session has its own GPU page table: its
+jobs reach its buffers and nothing else, whatever their words say, so gpud
+checks no commands. (Linux's v3d has one table for all.) Between two
+sessions' jobs the caches are emptied by the first's table, then the table
+is changed.
+
+**Pages do not go from a program to another that lives.** What a program
+has mapped cannot be taken from it: the pages of a buffer it closed are
+its own to have again, and others' only after its end. (A child it forked
+keeps them mapped after it: known, not closed.)
+
+**A job that hangs** or faults (an address not its own; a second without
+progress; ten seconds in all): the engine is reset, the fence is done, the
+count of jobs lost rises: Mesa sees it as Linux's reset counter.
+
+**For other GPUs.** Checked against Mesa's Intel driver (iris: its
+`iris_kmd_backend`, whose newest kernel side, xe, is create, map, bind at
+an address the program chose, submit on a queue, fences): the same shape.
+What will be added when a backend needs it, not before: where a buffer
+lives (video memory or not) and whether it sees the processor's caches, as
+arguments of a new create; a buffer of several pieces of memory, over the
+16 MB one piece has now (inside gpud: the protocol says nothing of
+pieces); a queue for each engine, for which submit names the fences
+already. A GPU with no page table for each program (a Radeon Palm's
+generation, as far as known) cannot serve render/1 to every program: its
+commands would have to be checked, or its programs trusted.
+
+**The program's side**: `ports/mesa/mynos_drm.c` in the place of Linux's
+libdrm. The package `mesa` (`ports/mesa/package`) is shared libraries, one
+Mesa for all programs.
+
+**Windows without X.** `eglCreateWindowSurface` takes a `struct
+mynos_egl_window` (`mynos_egl.h`): the size, the pixels, a call that shows
+them. The window stays the program's or its toolkit's, made with display/1
+as any other; Mesa (a patch of its smallest platform, "surfaceless") knows
+nothing of display/1, and copies each picture to those pixels. Turning a
+triangle at the screen's rate on a Pi 500, resized (2026-12-30).
+
+**X programs** have their GLX from `libGL` (VirtualGL, over the same
+Mesa), Xmynos unchanged: Mesa's `glxgears`, as it is, turns on a Pi 500 at
+some 240 frames a second, each copied to its window (2026-12-30).
+Mesa's Vulkan driver asks more of the fences: later.
+
+**Now**: after the self-tests (above); the engine has its clock only while a program has a session. gpud looks at the V3D's
+registers for a job's end (spinning a millisecond, then each millisecond):
+its interrupts are to come (mynos-rawl.10).
+
+**Run on a Pi 500 (2026-12-30, V3D 7.1)**, Mesa 26.3.3 unmodified, OpenGL
+ES 3.1 (`tests/render`, `ports/mesa`): a triangle, the same picture to the
+last bit as Mesa's under Linux on a Pi 4 (V3D 4.2); a texture and its
+smaller copies, a compute shader, a scene of 2 million triangles, every
+result right; two programs' windows turning together, one alone at the
+screen's rate, its pictures copied to the window (2 ms at 480 x 480); a
+third program's jobs outside its memory lost, the two others going on.
+
+**And on a Pi 400 (2026-12-31, V3D 4.2)**: the same triangle to the last bit,
+`more` and `rendertest` all right, a window at the screen's rate, glxgears at
+95 frames a second (a Pi 500: 225 to 247).
+
+**Uncached for the program too.** The first drawings were lost: the kernel
+gave the receiver of a shared page a cached mapping of the driver's
+uncached one, and what Mesa wrote stayed in the processor's caches. mediad
+relies on that (a video decoder reads its pictures again, and writes the
+caches back itself), so it stays what `MYNOS_IPC_SHARED` does; a sender
+asks for the other with `MYNOS_IPC_UNCACHED`.
+
 ## Licences
+
+The V3D backend: the registers and the order of things from Linux's v3d
+and bcm2835-power (GPL-2.0-or-later), the packets from Mesa's
+src/broadcom (MIT); rewritten, no firmware of its own.
+
 
 The Intel backend from Intel's public PRMs (Ivy Bridge, Skylake, Kaby
 Lake) and Linux's i915 (MIT): the registers' and commands' names and

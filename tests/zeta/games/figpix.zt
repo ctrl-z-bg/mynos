@@ -1,0 +1,121 @@
+# figpix.zt: the MSX's large sprites (runtime/figmsx.asm, mynos-3rsx.55),
+# their picture to the pixel: the duel's two sheets over its vase, frames
+# and places at random (over the edges too), turned, one gone at times.
+# The sums of the video memory (run_rom's "vram N"): 780 such pictures,
+# these among them, were the same as a model of the Spectrum's engine's,
+# itself the same as the duel's screen on the Spectrum.
+# frames: 420
+# expect vram: 4 54f596ab1a6f30aed10a6b6dc5a99d45
+# expect vram: 8 8d5bb27cc1e822668b22606fcc84bb51
+# expect vram: 12 a66e226ca3ae01b03af0e938f41b0dad
+game "Figpix" for msx1, msx2 megarom 128
+
+use "figduel"
+
+sprite th = txt "duel/theseus.txt" figure (112, 96) shifts 1 nomask clip 1 runs
+sprite mi = txt "duel/minotaur.txt" figure (128, 96) shifts 1 nomask clip 1 runs
+
+# the vase on screen 2: each cell's 8 lines, their colour (A: the cell;
+# HL: where, in the patterns; the colours 0x2000 further)
+proc cell(k: u8, v: u16):
+    asm:
+        ld a,{k}
+        ld l,a
+        ld h,0
+        ld de,{&ARENA_COL}
+        add hl,de
+        ld a,(hl)               ; its colour, 8 times
+        push af
+        ld a,{k}
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,{&ARENA_PAT}
+        add hl,de
+        ld de,({&v})
+        ld bc,8
+        call 0x005C             ; LDIRVM
+        pop af
+        ld hl,({&v})
+        set 5,h
+        ld bc,8
+        call 0x0056             ; FILVRM
+
+proc arena():
+    asm:
+        ld a,2
+        call 0x005F             ; CHGMOD
+    let i: u16 = 0
+    while i < 768:
+        cell(ARENA_MAP[i], i << 3)
+        i += 1
+
+var fa: u8 = 0
+var xa: u8 = 0
+var ya: u8 = 65
+var fb: u8 = 0
+var xb: u8 = 0
+var yb: u8 = 66
+var ta: u8 = 0
+var tb: u8 = 0
+var va: bool = true
+var k: u16 = 0
+var s: u16 = 4321
+
+actor A:
+    q: u8
+    update:
+        x = xa
+        y = ya
+        if va: draw th frame fa
+actor B:
+    q: u8
+    update:
+        x = xb
+        y = yb
+        draw mi frame fb
+
+proc steps():
+    flush sprites
+proc stop():
+    k += 1
+proc one():
+    update all A
+    update all B
+    wait frame
+    steps()
+    stop()
+
+proc rnd() -> u8:
+    s = s * 25173 + 13849
+    return u8(s >> 8)
+
+main:
+    arena()
+    backdrop
+    spawn A(x = 0, y = 0)
+    spawn B(x = 0, y = 0)
+    while k < 12:
+        fa = rnd() % 50
+        xa = rnd()
+        ya = rnd() & 127
+        if rnd() < 128:
+            fb = rnd() % 34
+            xb = rnd()
+            yb = rnd() & 127
+        if rnd() < 60:
+            th.turn()
+            ta ^= 1
+        if rnd() < 60:
+            mi.turn()
+            tb ^= 1
+        va = rnd() > 30
+        one()
+        wait frame
+        if k & 3 == 0: log "vram {}", k
+        wait frame
+        wait frame
+    loop:
+        wait frame

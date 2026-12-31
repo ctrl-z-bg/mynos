@@ -34,6 +34,11 @@ struct frame {
 /* the way back to a process looks for signals sent to the thread (entry.asm's
    trap_return: fault.c's fault_divert) */
 #define ARCH_FAULT_DIVERT 1
+/* the program's stack pointer at the call being served (lthreads.c, ipc.c:
+   a wait's, for fault_handling); a thread's pointer (MYNOS_FAULTS_KILL) */
+extern struct frame * current_frame;
+#define arch_user_sp() (current_frame ? FRAME_SP(current_frame) : 0)
+#define ARCH_THREAD_POINTER(t) ((t)->fs_base)
 #define FRAME_SP(f) ((f)->rsp)
 #define FRAME_PC(f) ((f)->rip)
 #define FRAME_RESULT(f) ((f)->rax)

@@ -1,8 +1,10 @@
 # scrolls.py: the four scrolls' pieces (mynos-4zav.23): together, in the
-# bottom left corner (64 x 48, two by two), the Minotaur's lesson, drawn
-# on scrolls (the same for the four: a rolled end each side, the sheet
-# between, its edges uneven), dark figures on the sheet, bold, at its own
-# size (23 x 17), each the one thing to see:
+# bottom left corner (64 x 48, two by two), the Minotaur's lesson, carved on
+# sealstones (the owner's, 2026-12-31: seals, not scrolls, in Minoan Crete;
+# a cushion seal, a rounded square, its rim lit, a groove within it, broken
+# where a figure reaches it; the same figures as on the scrolls, pixel for
+# pixel), dark figures on the stone's face, bold, at its own size (23 x 17),
+# each the one thing to see:
 #   1 his fist raised high: the shield up      2 then strike low
 #   3 his knee raised: the shield down         4 then strike high
 # Theseus left, facing right (a round shield); the Minotaur right, facing
@@ -11,28 +13,22 @@
 W, H = 32, 24
 DARK = '-'
 
-def _scroll():
-    # each roll 3 wide, lines 0 to 22: its ends rounded with the spiral's
-    # dark turn, its length lit with a dark seam on the sheet's side; the
-    # sheet between, lines 2 to 20, a few notches in its edges; the last
-    # column and line dark (apart from the next piece)
-    L = [".XX", "X--", "X-X", "X--"] + ["X-X"] * 15 + ["X--", "X-X", "X--", ".XX"]
-    rows = []
-    for y in range(23):
-        left = L[y]
-        right = left[::-1]
-        if 2 <= y <= 20:
-            mid = ['X'] * 25
-            if y == 2:
-                for x in (5, 13, 19): mid[x] = '.'
-            if y == 20:
-                for x in (3, 11, 18): mid[x] = '.'
-        else:
-            mid = ['.'] * 25
-        rows.append(left + ''.join(mid) + right + '.')
-    rows.append('.' * 32)
-    return rows
-SCROLL = _scroll()
+def _seal():
+    # the stone: a superellipse (|x/a|^4 + |y/b|^4 <= 1, a cushion seal's
+    # outline) over columns 0-30 and lines 0-22, its rim the pixels with a
+    # neighbour outside, lit; the groove the next ring in (4-neighbours of
+    # the rim), dark; the face lit; the last column and line dark (apart
+    # from the next piece). Every figure pixel within the face
+    cx, cy, a, b = 15, 11, 15.45, 11.45
+    O = {(x, y) for y in range(23) for x in range(31)
+         if abs((x - cx) / a) ** 4 + abs((y - cy) / b) ** 4 <= 1}
+    n8 = [(i, j) for i in (-1, 0, 1) for j in (-1, 0, 1) if (i, j) != (0, 0)]
+    rim = {p for p in O if any((p[0] + i, p[1] + j) not in O for i, j in n8)}
+    groove = {p for p in O - rim
+              if any((p[0] + i, p[1] + j) in rim for i, j in ((1, 0), (-1, 0), (0, 1), (0, -1)))}
+    return [''.join('-' if (x, y) in groove else 'X' if (x, y) in O else '.' for x in range(32))
+            for y in range(24)]
+SCROLL = _seal()
 
 OX, OY = 4, 3                                # the drawing's corner on the sheet (23 x 17)
 def canvas():
@@ -126,7 +122,17 @@ def piece4():   # then strike high
     line((19, 6), (22, 9)); line((18, 6), (16, 9))
     return g
 
-PIECES = [piece1(), piece2(), piece3(), piece4()]
+def gap(g):
+    # the groove left out beside a figure (a lit pixel between them)
+    fig = [(x, y) for y in range(3, 20) for x in range(4, 27) if g[y][x] == DARK]
+    for x, y in fig:
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                if (x + i, y + j) not in fig and SCROLL[y + j][x + i] == '-':
+                    g[y + j][x + i] = 'X'
+    return g
+
+PIECES = [gap(piece1()), gap(piece2()), gap(piece3()), gap(piece4())]
 
 # the game's tiles (knossos/scrolls.txt: python3 art/scrolls.py > scrolls.txt):
 # the four pictures (block high, strike low, block low, strike high), each

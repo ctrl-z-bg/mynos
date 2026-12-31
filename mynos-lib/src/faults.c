@@ -249,11 +249,24 @@ static void what_signal(const struct mynos_fault * r, siginfo_t * si)
 
 /* 0: no handler will have it; 2: a signal sent to this thread run, the
    count raised by act_in till the record's end (signals.c) */
+long __mynos_foreign_call(long n, long a, long b, long c, long d, long e, long f);  /* foreign.c */
 static __attribute__((noinline)) int handle(struct mynos_fault * r, ucontext_t * u, char * fp)
 {
   struct sigaction a;
   siginfo_t si;
   int e = errno;
+#if defined(__x86_64__)
+  if (r->what == MYNOS_FAULT_FOREIGN_CALL) {
+    /* not a fault: a call of the program's own, for another system's kernel
+       (doc/decisions/foreign-calls.md): answered by the emulator (foreign.c)
+       as that kernel would, the answer where its caller looks; the thread
+       goes on after the instruction */
+    r->rax = (unsigned long)__mynos_foreign_call((long)r->rax, (long)r->rdi, (long)r->rsi, (long)r->rdx,
+                                                 (long)r->r10, (long)r->r8, (long)r->r9);
+    errno = e;
+    return 1;
+  }
+#endif
   if (r->what == MYNOS_FAULT_SIGNAL) {
     /* not a fault: a signal sent to this thread (mynos-m3mx.9), run here
        with these registers, or held for it (signals.c); the thread goes on
@@ -315,13 +328,23 @@ ENTRY void __mynos_fault_begin(struct mynos_fault * r)
   __builtin_trap();
 }
 
+/* the emulator's (foreign.c): records are wanted whatever the handlers, for
+   the program's foreign calls */
+static int foreign;
+
+void __mynos_foreign_on(void)
+{
+  foreign = 1;
+  __mynos_faults_handled(0, __mynos_thread_signals);
+}
+
 /* sigaction's: whether any of the five has a handler, and any other: the
    address for both, and for the others signals sent to a thread go to it */
 void __mynos_faults_handled(int faults, int others)
 {
   static int set = 0;
   int now;
-  now = (faults ? 1 : 0) | (others ? 2 : 0);
+  now = (faults || foreign ? 1 : 0) | (others ? 2 : 0);
   if (now == set) return;
 #if !defined(__aarch64__)
   if (now && !set) fp_ask();

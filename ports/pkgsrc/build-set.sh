@@ -18,6 +18,20 @@ cd /t
 export PATH=/t/pkg/bin:/t/pkg/sbin:$PATH TAR_OPTIONS=--no-same-owner
 t0=$(date +%s); stamp() { echo "$arch $1 $(( $(date +%s) - t0 )) s" >> /t/set-$arch.times; }
 : > /t/set-$arch.times
+# a package for some processors only (its ONLY_FOR_PLATFORM: wine-mynos,
+# x86_64) is left out for the others, said in the times
+for_arch() {
+    m=/mynos/ports/pkgsrc/pkgs/$1/Makefile; [ -f "$m" ] || m=/t/pkgsrc/$1/Makefile
+    o=$(sed -n 's/^ONLY_FOR_PLATFORM[+?]*=[[:space:]]*//p' "$m" 2>/dev/null)
+    [ -n "$o" ] || return 0
+    for w in $o; do case "MyNOS-2.0-$arch" in $w) return 0 ;; esac; done
+    return 1
+}
+s=
+for p in $set_; do
+    if for_arch "$p"; then s="$s $p"; else echo "$arch $p not for this processor" >> /t/set-$arch.times; fi
+done
+set_=$s
 if [ "$arch" = x86_64 ]; then
     # (as arch.sh does for the others: the settings as ports/pkgsrc has
     # them, a cross root, tool folder, packages and work folders of nothing)

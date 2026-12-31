@@ -267,7 +267,10 @@ static void act_in(int sig, int pid, int how, union sigval v, ucontext_t * given
   }
   pthread_mutex_lock(&lock);
   if (!(a.sa_flags & SA_RESTART)) __atomic_fetch_add(&cutting, 1, __ATOMIC_RELEASE);
-  __atomic_fetch_add(&__mynos_signals_run, 1, __ATOMIC_RELEASE);
+  /* (one sent to this thread ran on it: its own waits end, not the
+     others' threads', as on Linux: mynos-m3mx.11) */
+  if (to_thread) __mynos_own_runs++;
+  else __atomic_fetch_add(&__mynos_signals_run, 1, __ATOMIC_RELEASE);
   pthread_cond_broadcast(&changed);
   pthread_mutex_unlock(&lock);
   if (__mynos_event_ops) __mynos_events_moved();        /* (poll's wait) */
@@ -362,6 +365,12 @@ static __attribute__((noinline)) void here(ucontext_t * uc)
   }
   uc->uc_mcontext.gregs[REG_RBP] = (greg_t)__builtin_frame_address(0);
   uc->uc_mcontext.gregs[REG_RIP] = (greg_t)__builtin_return_address(0);
+#elif defined(__aarch64__)
+  uc->uc_mcontext.regs[29] = (unsigned long)__builtin_frame_address(0);
+  uc->uc_mcontext.pc = (unsigned long)__builtin_return_address(0);
+#elif defined(__i386__)
+  uc->uc_mcontext.gregs[REG_EBP] = (greg_t)__builtin_frame_address(0);
+  uc->uc_mcontext.gregs[REG_EIP] = (greg_t)__builtin_return_address(0);
 #endif
   to_set(thread_mask(), &uc->uc_sigmask);
 }
@@ -371,11 +380,13 @@ void * __mynos_other_top(stack_t * u);                 /* faults.c */
 struct held_run { int sig, from; ucontext_t * uc; };
 static void held_act(struct held_run * h) { __mynos_thread_act(h->sig, h->from, h->uc); }
 
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__i386__)
 /* f(arg) on the stack whose top is top (NULL: this one), the stack pointer
    at the call written at *sp first: f's handler may use what is below it */
-void __mynos_on_stack(void (*f)(struct held_run *), struct held_run * arg, void * top, greg_t * sp)
+void __mynos_on_stack(void (*f)(struct held_run *), struct held_run * arg, void * top, void * sp)
   __attribute__((visibility("hidden")));
+#endif
+#if defined(__x86_64__)
 __asm__ (".pushsection .text\n.hidden __mynos_on_stack\n.globl __mynos_on_stack\n"
          "__mynos_on_stack:\n"
          "  movq %rsp, (%rcx)\n"          /* (its return address there, the caller's above) */
@@ -392,6 +403,49 @@ __asm__ (".pushsection .text\n.hidden __mynos_on_stack\n.globl __mynos_on_stack\
          "  movq %rbp, %rsp\n"
          "  popq %rbp\n"
          "  retq\n.popsection");
+#elif defined(__aarch64__)
+/* (the same: x0 f, x1 arg, x2 top, x3 sp; mynos-m3mx.12) */
+__asm__ (".pushsection .text\n.hidden __mynos_on_stack\n.globl __mynos_on_stack\n"
+         ".type __mynos_on_stack, %function\n"
+         "__mynos_on_stack:\n"
+         "  mov x9, sp\n"
+         "  str x9, [x3]\n"
+         "  stp x29, x30, [sp, #-16]!\n"
+         "  mov x29, sp\n"
+         "  cbz x2, 1f\n"
+         "  mov x9, x2\n"
+         "  b 2f\n"
+         "1:\n"
+         "  mov x9, sp\n"
+         "2:\n"
+         "  and x9, x9, #-16\n"
+         "  mov sp, x9\n"
+         "  mov x9, x0\n"
+         "  mov x0, x1\n"
+         "  blr x9\n"
+         "  mov sp, x29\n"
+         "  ldp x29, x30, [sp], #16\n"
+         "  ret\n.popsection");
+#elif defined(__i386__)
+/* (the same, its arguments on the stack: f, arg, top, sp; mynos-m3mx.12) */
+__asm__ (".pushsection .text\n.hidden __mynos_on_stack\n.globl __mynos_on_stack\n"
+         "__mynos_on_stack:\n"
+         "  movl 16(%esp), %ecx\n"
+         "  movl %esp, (%ecx)\n"
+         "  pushl %ebp\n"
+         "  movl %esp, %ebp\n"
+         "  movl 16(%ebp), %eax\n"
+         "  testl %eax, %eax\n"
+         "  jz 1f\n"
+         "  movl %eax, %esp\n"
+         "1:\n"
+         "  andl $-16, %esp\n"
+         "  subl $12, %esp\n"
+         "  pushl 12(%ebp)\n"
+         "  call *8(%ebp)\n"
+         "  movl %ebp, %esp\n"
+         "  popl %ebp\n"
+         "  ret\n.popsection");
 #endif
 
 /* one held signal's handler: on the thread's alternate stack if it has one,
@@ -406,6 +460,10 @@ static void run_held(int sig, int from)
   h.sig = sig; h.from = from; h.uc = &uc;
 #if defined(__x86_64__)
   __mynos_on_stack(held_act, &h, top, &uc.uc_mcontext.gregs[REG_RSP]);
+#elif defined(__aarch64__)
+  __mynos_on_stack(held_act, &h, top, &uc.uc_mcontext.sp);
+#elif defined(__i386__)
+  __mynos_on_stack(held_act, &h, top, &uc.uc_mcontext.gregs[REG_ESP]);
 #else
   (void)top;
   held_act(&h);
@@ -443,6 +501,8 @@ static uintptr_t thread_pointer(pthread_t t)
   __asm__ ("movq %%fs:0, %0" : "=r"(mine));
 #elif defined(__aarch64__)
   __asm__ ("mrs %0, tpidr_el0" : "=r"(mine));
+#elif defined(__i386__)
+  __asm__ ("movl %%gs:0, %0" : "=r"(mine));       /* (its TLS segment's base, mynos-m3mx.12) */
 #else
   return 0;
 #endif
@@ -780,7 +840,7 @@ static int wait_run(unsigned int run)
 {
   __mynos_wait_begin(1);
   pthread_mutex_lock(&lock);
-  while (__mynos_signals_run == run && !__mynos_thread_due()) {   /* (one for this thread: run at the unlock) */
+  while (__mynos_runs() == run && !__mynos_thread_due()) {   /* (one for this thread: run at the unlock) */
     if (offer.sig && waiting && gettid() == getpid()) {
       pthread_mutex_unlock(&lock);
       __mynos_wait_look();
@@ -814,13 +874,13 @@ pid_t waitpid(pid_t pid, int * st, int options)
     pid_t r;
     pthread_mutex_lock(&lock);
     seen = children;
-    run = __mynos_signals_run;
+    run = __mynos_runs();
     cut = cutting;
     pthread_mutex_unlock(&lock);
     if ((r = (pid_t)syscall(SYS_wait4, (long)pid, st, (long)(options | WNOHANG), NULL)) != 0) return r;
     __mynos_wait_begin(1);
     pthread_mutex_lock(&lock);
-    while (children == seen && __mynos_signals_run == run && !__mynos_thread_due()) {
+    while (children == seen && __mynos_runs() == run && !__mynos_thread_due()) {
       if (offer.sig && waiting) {
         pthread_mutex_unlock(&lock);
         __mynos_wait_look();
@@ -847,14 +907,14 @@ int __mynos_handlers_here(void) { return handlers && gettid() == getpid(); }
 
 int pause(void)
 {
-  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  unsigned int run = __mynos_runs();
   start();
   return wait_run(run);
 }
 
 int sigsuspend(const sigset_t * set)
 {
-  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  unsigned int run = __mynos_runs();
   sigset_t old;
   start();
   pthread_sigmask(SIG_SETMASK, set, &old);
@@ -941,7 +1001,7 @@ int sigwait(const sigset_t * restrict set, int * restrict sig)
 /* nanosleep, which a handler ends (sleep and usleep are over it) */
 int nanosleep(const struct timespec * t, struct timespec * left)
 {
-  unsigned int run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  unsigned int run = __mynos_runs();
   struct timespec now, end;
   if (!__mynos_signals_on) return clock_nanosleep(CLOCK_REALTIME, 0, t, left) ? -1 : 0;
   if (t->tv_nsec < 0 || t->tv_nsec >= 1000000000 || t->tv_sec < 0) { errno = EINVAL; return -1; }
@@ -955,7 +1015,7 @@ int nanosleep(const struct timespec * t, struct timespec * left)
     clock_gettime(CLOCK_MONOTONIC, &now);
     ns = (end.tv_sec - now.tv_sec) * 1000000000LL + end.tv_nsec - now.tv_nsec;
     if (ns <= 0) { __mynos_wait_end(); return 0; }
-    if (__atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) != run) {
+    if (__mynos_runs() != run) {
       if (left) { left->tv_sec = ns / 1000000000; left->tv_nsec = ns % 1000000000; }
       __mynos_wait_end();
       errno = EINTR;
@@ -964,7 +1024,7 @@ int nanosleep(const struct timespec * t, struct timespec * left)
     if (ns > 30000000) {                /* an offer, a handler run, wake it */
       struct timespec soon = in_ms(ns > 1020000000 ? 1000 : (int)(ns / 1000000) - 20);
       pthread_mutex_lock(&lock);
-      if (!(offer.sig && waiting) && __mynos_signals_run == run && !__mynos_thread_due())
+      if (!(offer.sig && waiting) && __mynos_runs() == run && !__mynos_thread_due())
         pthread_cond_timedwait(&changed, &lock, &soon);
       pthread_mutex_unlock(&lock);
     } else mynos_sleep(ns > 20000000 ? 20000 : (int)((ns + 999) / 1000));

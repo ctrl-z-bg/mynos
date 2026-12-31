@@ -80,6 +80,28 @@
 /* the page tables' shape: the architecture's (arch/ARCH/paging.h) */
 #include "paging.h"
 
+/* Linear page numbers (doc/decisions/higher-half.md): an address shifted
+   right by 12, in 32 bits, for the kernel's pages and a process's alike.
+   A number's address is LP_ADDR: the number sign-extended from 32 bits,
+   then shifted, so that on a 64-bit architecture whose kernel lives at
+   the top of the address space its pages (numbers with the top bit set)
+   land there, and a program's (below 0x80000000) where they are. Where
+   the kernel's pages are numbered from 0 (the i386; the 64-bit ones
+   until the kernel moves) LP_ADDR is the plain shift. LP_OF is the
+   other way. ARCH_KERNEL_FIRST_PAGE: the kernel's first page number. */
+#define LP_ADDR(P)  ((vaddr_t)(long)(int32_t)(uint32_t)(P) << 12)
+#define LP_PTR(P)   ((void *)LP_ADDR(P))
+#define LP_OF(A)    ((uint32_t)((vaddr_t)(A) >> 12))
+#ifndef ARCH_KERNEL_FIRST_PAGE
+#define ARCH_KERNEL_FIRST_PAGE 0
+#endif
+/* a page number of the kernel's own pages (its gigabyte but the window
+   at its end): a test by number, not by "below the programs' first
+   page", which stops holding once programs may live low */
+#define LP_IS_KERNEL(P) \
+  ((uint32_t)(P) - (uint32_t)ARCH_KERNEL_FIRST_PAGE <= \
+   (uint32_t)ARCH_KERNEL_LAST_PAGE - (uint32_t)ARCH_KERNEL_FIRST_PAGE)
+
 /* the address a device uses for a page of RAM (DMA): the physical one,
    unless the architecture numbers RAM from its own base (aarch64) */
 #ifndef ARCH_BUS_ADDR

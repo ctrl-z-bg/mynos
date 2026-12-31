@@ -36,6 +36,18 @@
 
 #include "global.h"
 
+/* where a region nobody placed goes (rg_alloc's first fit): at or above
+   USER_DEFAULT_PAGE, always, though a process may place one lower, down to
+   USERMINPAGE (a hint, MAP_FIXED, a fixed-address program): the room
+   below stays the process's to place, as Linux's top-down placement
+   keeps unasked mappings high (Wine reserves its low areas as it goes: a
+   malloc in a low gap would take one). The same page but where the
+   architecture's processes may live below their default (x86-64's, from
+   64 KB: doc/decisions/higher-half.md). */
+#ifndef USER_DEFAULT_PAGE
+#define USER_DEFAULT_PAGE USERMINPAGE
+#endif
+
 /* a region's state */
 #define RG_RESERVED   0   /* addresses taken: no access, no memory */
 #define RG_COMMITTED  1   /* usable: its pages' memory there, or on first touch */

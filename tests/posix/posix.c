@@ -2886,6 +2886,9 @@ static int became(char ** argv)
   return 98;
 }
 
+#if defined(__x86_64__)
+static long foreign_raw(long n);                  /* (foreign_calls') */
+#endif
 static int as_child(char ** argv)
 {
   char b[256];
@@ -2898,6 +2901,9 @@ static int as_child(char ** argv)
     return 4;
   }
   if (!strcmp(argv[1], "--five")) return write(5, "five", 4) == 4 && write(6, "x", 1) == -1 ? 5 : 1;
+#if defined(__x86_64__)
+  if (!strcmp(argv[1], "--foreign")) return foreign_raw(999) == 4242 ? 1 : 7;   /* (a new program: none) */
+#endif
   if (!strcmp(argv[1], "--x-shell")) return job_shell();   /* (at the end) */
   if (!strncmp(argv[1], "--x-", 4)) return became(argv);
   if (!strcmp(argv[1], "--group")) {        /* (soon after it starts) */
@@ -3746,7 +3752,19 @@ static int job_shell(void)
 /* ---- signals sent to a thread (doc/decisions/signals.md, "A signal to a
    given thread", mynos-m3mx.9): run on that thread, with its registers.
    x86-64 for now ---- */
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__i386__)
+/* (a register the handler changes, the context's stack pointer: mynos-m3mx.12
+   brought these to AArch64 and the i386) */
 #if defined(__x86_64__)
+#define TS_SET_REG(u, v) ((u)->uc_mcontext.gregs[REG_R12] = (v))
+#define TS_SP(u) ((char *)(u)->uc_mcontext.gregs[REG_RSP])
+#elif defined(__i386__)
+#define TS_SET_REG(u, v) ((u)->uc_mcontext.gregs[REG_ESI] = (v))
+#define TS_SP(u) ((char *)(u)->uc_mcontext.gregs[REG_ESP])
+#else
+#define TS_SET_REG(u, v) ((u)->uc_mcontext.regs[19] = (v))
+#define TS_SP(u) ((char *)(u)->uc_mcontext.sp)
+#endif
 #include <sys/ioctl.h>
 #include <semaphore.h>
 static volatile sig_atomic_t ts_hits, ts_on_target, ts_phase, ts_suspended, ts_resume, ts_hw;
@@ -3772,13 +3790,18 @@ static void ts_handler(int sig, siginfo_t * si, void * ctx)
   if (pthread_equal(pthread_self(), ts_target) && si->si_code == SI_TKILL) ts_on_target++;
   ts_from = si->si_pid;
   switch (ts_phase) {
-  case 2: u->uc_mcontext.gregs[REG_R12] = 42; segs_got = SEGS(u); break;   /* a register changed */
+  case 2:                                                         /* a register changed */
+    TS_SET_REG(u, 42);
+#if defined(__x86_64__)
+    segs_got = SEGS(u);
+#endif
+    break;
   case 3: ts_suspended = 1; while (!ts_resume) ; ts_suspended = 0; break;   /* SuspendThread's way */
   case 4: case 8: siglongjmp(ts_jump, 1);
   case 7: if (write(ts_pipe[1], "y", 1) == 1) ts_hw++; break;     /* the same descriptor */
   case 16: {                            /* Wine's SIGUSR1 in a call: a CONTEXT below the stack pointer */
     char here;
-    char * sp = (char *)u->uc_mcontext.gregs[REG_RSP];
+    char * sp = TS_SP(u);
     ts_on_alt = &here >= ts_alt && &here < ts_alt + 65536 ? 1 : 2;
     if (ts_on_alt == 1 && sp) memset(sp - 128 - 4096, 0xAA, 4096);
     break;
@@ -3833,7 +3856,13 @@ static void * ts_register(void * a)
   long r12;
   (void)a;
   ts_ready = 1;
+#if defined(__x86_64__)
   __asm__ volatile ("xor %%r12d, %%r12d\n1: test %%r12, %%r12\n jz 1b\n mov %%r12, %0" : "=r"(r12) : : "r12");
+#elif defined(__i386__)
+  __asm__ volatile ("xorl %%esi, %%esi\n1: testl %%esi, %%esi\n jz 1b\n movl %%esi, %0" : "=r"(r12) : : "esi");
+#else
+  __asm__ volatile ("mov x19, xzr\n1: cbz x19, 1b\n mov %0, x19" : "=r"(r12) : : "x19");
+#endif
   ts_result = (unsigned long)r12;
   return NULL;
 }
@@ -3983,6 +4012,14 @@ static void * ts_flooder(void * a)
 {
   (void)a;
   while (!ts_flood_stop) { pthread_kill(ts_target, SIGUSR1); usleep(30); }
+  return NULL;
+}
+
+/* one every 2 ms or so, till ts_flood_stop (mynos-m3mx.11) */
+static void * ts_pacer(void * a)
+{
+  (void)a;
+  while (!ts_flood_stop) { pthread_kill(ts_target, SIGUSR1); usleep(2000); }
   return NULL;
 }
 
@@ -4260,7 +4297,9 @@ static void thread_signals(void)
   pthread_kill(ts_target, SIGUSR1);
   pthread_join(ts_target, NULL);
   check("  a register changed by the handler", ts_result == 42);
+#if defined(__x86_64__)
   check("  its context's cs and ss, the processor's", segs_got == segs_now());
+#endif
 
   /* SuspendThread's way: the handler waits, the thread is stopped */
   ts_phase = 3; ts_suspended = ts_resume = 0; ts_counter = 0; ts_hits = ts_on_target = 0;
@@ -4449,7 +4488,16 @@ static void thread_signals(void)
   ts_start(ts_count, NULL);
   if ((child = fork()) == 0) {
     long r;
+#if defined(__x86_64__)
     __asm__ volatile ("syscall" : "=a"(r) : "a"(234L), "D"((long)getppid()), "S"((long)ts_tid), "d"((long)SIGUSR1) : "rcx", "r11", "memory");
+#elif defined(__i386__)
+    __asm__ volatile ("int $0x80" : "=a"(r) : "a"(270L), "b"((long)getppid()), "c"((long)ts_tid), "d"((long)SIGUSR1) : "memory");
+#else
+    long pp = getppid(), tid = ts_tid;      /* (first: a call may change x8) */
+    register long x8 __asm__("x8") = 131, x0 __asm__("x0") = pp, x1 __asm__("x1") = tid, x2 __asm__("x2") = SIGUSR1;
+    __asm__ volatile ("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+    r = x0;
+#endif
     _exit(r == 0 ? 0 : 1);
   }
   waitpid(child, &st, 0);
@@ -4559,6 +4607,40 @@ static void thread_signals(void)
   ts_done = 1;
   pthread_join(ts_target, NULL);
   check("  fork in a handler: the child's status, the thread goes on", ts_forked == 7 && i);
+
+  /* another thread's handlers end no wait here (mynos-m3mx.11): signals
+     sent to a computing thread, its handlers run there, while this thread
+     sleeps, polls and sleeps again; on Linux none of these is cut short */
+  {
+    pthread_t snd;
+    struct pollfd p;
+    struct timespec t = { 0, 200000000 };
+    int pf[2], u, pl, ns;
+    long t0, t1, t2, t3;
+    ts_phase = 1; ts_hits = ts_on_target = 0; ts_flood_stop = 0;
+    ts_start(ts_count, NULL);
+    pthread_create(&snd, NULL, ts_pacer, NULL);
+    i = pipe(pf);
+    p.fd = pf[0]; p.events = POLLIN;
+    t0 = ms_now();
+    u = usleep(400000);
+    t1 = ms_now();
+    pl = poll(&p, 1, 300);
+    t2 = ms_now();
+    ns = nanosleep(&t, NULL);
+    t3 = ms_now();
+    ts_flood_stop = 1;
+    pthread_join(snd, NULL);
+    ts_done = 1;
+    pthread_join(ts_target, NULL);
+    if (i == 0) { close(pf[0]); close(pf[1]); }
+    if (!(u == 0 && pl == 0 && ns == 0 && ts_on_target > 10))
+      fprintf(stderr, "posix: (others' handlers: usleep %d in %ld ms, poll %d in %ld ms, nanosleep %d in %ld ms, %d run there)\n",
+              u, t1 - t0, pl, t2 - t1, ns, t3 - t2, (int)ts_on_target);
+    check("  another thread's handlers cut no usleep, poll, nanosleep here",
+          i == 0 && u == 0 && t1 - t0 >= 390 && pl == 0 && t2 - t1 >= 290 && ns == 0 && t3 - t2 >= 190 &&
+          ts_on_target > 10);
+  }
 
   /* one while another's handler runs, on the same thread */
   {
@@ -4973,11 +5055,167 @@ static void perls(void)
   if (st != 7) printf("posix: (%d: 3 O_NOCTTY, 4 /dev/tty not opened, 5 another, 6 a child's)\n", st);
 }
 
+/* foreign calls (doc/decisions/foreign-calls.md, mynos-n1kt.2): a process
+   that asks gets its syscall instructions from outside its range back as
+   records, which it answers and resumes; the kernel does not read them.
+   Each check in a forked child, whose fault handler is its own (not
+   libmynos's signals) */
+#if defined(__x86_64__)
+static long native51(long op, long a, long b)
+{
+  long r = 51;
+  __asm__ volatile ("int $0x90" : "+a"(r), "+D"(op), "+S"(a), "+d"(b) : : "rcx", "r11", "r8", "r9", "r10", "memory");
+  return r;
+}
+/* a raw Linux call, as Bun makes them: number n, no arguments; in a
+   section of its own, outside the program's text (where libmynos is: the
+   range a child sets), as Bun's code is outside our libc */
+__attribute__((noinline, section("fc_text"))) static long foreign_raw(long n)
+{
+  long r;
+  __asm__ volatile ("syscall" : "=a"(r) : "a"(n) : "rcx", "r11", "memory");
+  return r;
+}
+/* the same, a second copy, in the text: inside the range */
+__attribute__((noinline)) static long foreign_raw_in(long n)
+{
+  long r;
+  __asm__ volatile ("syscall" : "=a"(r) : "a"(n) : "rcx", "r11", "memory");
+  return r;
+}
+static volatile unsigned long fc_what, fc_number, fc_rax, fc_addr;
+static void fc_handler(struct mynos_fault * r)
+{
+  fc_what = r->what; fc_number = r->number; fc_rax = r->rax; fc_addr = r->addr;
+  r->rax = 4242;                                    /* the answer */
+  native51(MYNOS_FAULTS_RESUME, (long)r, 0);
+}
+/* the child's own: its handler, its range (the program's text, libmynos's
+   calls with it, up to fc_text, which the linker puts right after it: etext
+   comes after fc_text too); then ends without a foreign call of its own */
+extern char __executable_start[];
+static void fc_ask(void)
+{
+  native51(MYNOS_FAULTS_SET, (long)fc_handler, 0);
+  native51(MYNOS_FAULTS_FOREIGN, (long)__executable_start, (long)foreign_raw);
+}
+static void _Noreturn fc_end(int code)
+{
+  native51(MYNOS_FAULTS_FOREIGN, 0, 0);
+  _exit(code);
+}
+static int fc_child(int (*test)(void))
+{
+  int st;
+  pid_t c = fork();
+  if (c == 0) { fc_ask(); fc_end(test()); }
+  return c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+static int fc_handed(void)
+{
+  long r = foreign_raw(999);
+  return r == 4242 && fc_what == MYNOS_FAULT_FOREIGN_CALL && fc_number == MYNOS_FOREIGN_SYSCALL &&
+         fc_rax == 999 && fc_addr > (unsigned long)foreign_raw && fc_addr < (unsigned long)foreign_raw + 64 ? 7 : 1;
+}
+static int fc_inside(void)
+{
+  fc_what = 0;
+  return foreign_raw_in(999) != 4242 && fc_what == 0 ? 7 : 1;
+}
+static int fc_forked(void)
+{
+  int st;
+  pid_t c = fork();
+  if (c == 0) fc_end(foreign_raw(999) == 4242 ? 7 : 1);
+  return c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+}
+static int fc_spawned(void)
+{
+  char * av[] = { "/posix", "--foreign", NULL };
+  int st;
+  pid_t c;
+  if (posix_spawn(&c, "/posix", NULL, NULL, av, environ) != 0) return 1;
+  return waitpid(c, &st, 0) == c && WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+}
+#endif
+
+static void foreign_calls(void)
+{
+#if defined(__x86_64__)
+  check("foreign: one that did not ask: a syscall as before (not handed)", foreign_raw(999) != 4242);
+  check("foreign: from outside the range: a record (number, registers), answered", fc_child(fc_handed) == 7);
+  check("foreign: from inside the range: run as before", fc_child(fc_inside) == 7);
+  check("foreign: a fork keeps the range", fc_child(fc_forked) == 7);
+  check("foreign: a spawned program starts without", fc_child(fc_spawned) == 7);
+  check("foreign: a range not the caller's refused",
+        native51(MYNOS_FAULTS_FOREIGN, 0x10, 0x8) != 0 && native51(MYNOS_FAULTS_FOREIGN, 0, 0) == 0);
+#endif
+}
+
+/* the bottom of the address space (doc/decisions/higher-half.md): NULL
+   and the first 64 KB never mapped, everywhere; on x86-64 (the kernel at
+   the top) a program's own from 64 KB, where it asks: MAP_FIXED, a hint,
+   kept by fork; unasked, memory still from 1 GB */
+static int faults_at(unsigned long a)
+{
+  int st;
+  pid_t c = fork();
+  if (c == 0) { volatile char x = *(volatile char *)a; (void)x; _exit(0); }
+  return c > 0 && waitpid(c, &st, 0) == c && WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV;
+}
+
+static void low_memory(void)
+{
+  check("low: a read of NULL faults (SIGSEGV)", faults_at(0));
+  check("low: a read at 0xFFF0 faults", faults_at(0xFFF0));
+#if defined(__x86_64__)
+  {
+    void * at = mmap((void *)0x10000, 4096, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    void * below = mmap((void *)0x8000, 4096, PROT_READ | PROT_WRITE,
+                        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    char * img = mmap((void *)0x400000, 16 * 4096, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    void * hinted = mmap((void *)0x800000, 4096, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void * any = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int st, i, kept = 1;
+    pid_t c;
+    check("low: MAP_FIXED at 64 KB, written and read",
+          at == (void *)0x10000 && (*(volatile int *)at = 0x5a5a, *(volatile int *)at == 0x5a5a));
+    check("low: MAP_FIXED below 64 KB refused", below == MAP_FAILED);
+    check("low: MAP_FIXED at 0x400000 (a 32-bit image's place)", img == (char *)0x400000);
+    check("low: a hint below 1 GB kept", hinted == (void *)0x800000);
+    check("low: unasked memory still from 1 GB",
+          any != MAP_FAILED && (unsigned long)any >= 0x40000000UL);
+    if (img == (char *)0x400000) {
+      for (i = 0; i < 16; i++) img[i * 4096] = (char)(i + 1);
+      c = fork();
+      if (c == 0) {
+        for (i = 0; i < 16; i++) if (img[i * 4096] != (char)(i + 1)) _exit(3);
+        img[0] = 99;                          /* its own copy */
+        _exit(7);
+      }
+      for (i = 0; i < 16; i++) if (img[i * 4096] != (char)(i + 1)) kept = 0;
+      check("low: fork: the child sees 0x400000's pages, its writes its own",
+            c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) && WEXITSTATUS(st) == 7 && kept);
+      munmap(img, 16 * 4096);
+    }
+    if (at != MAP_FAILED) munmap(at, 4096);
+    if (hinted != MAP_FAILED) munmap(hinted, 4096);
+    if (any != MAP_FAILED) munmap(any, 4096);
+    if (below != MAP_FAILED) munmap(below, 4096);
+  }
+#endif
+}
+
 int main(int argc, char ** argv)
 {
   if (argc > 1 && argv[1][0] == '-') return as_child(argv);
   if (argc > 1) dir = argv[1];
   dups();
+  low_memory();
+  foreign_calls();
   numbers();
   names();
   empty_path();

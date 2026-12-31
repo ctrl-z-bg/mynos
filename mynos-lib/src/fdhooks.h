@@ -92,10 +92,19 @@ int __mynos_pipe_ready(int fd);
 int __mynos_share_fd(int fd, char * s, int size, char * path, int plen);
 void __mynos_give_fd(const char * s, int pid);
 /* signals (signals.c). on: the program has a handler for one; run: how many
-   times one has run: what waits in the library looks whether it moved, and
-   ends its wait with EINTR */
+   times one sent to the process has run, own_runs: one sent to this thread,
+   on it: what waits in the library looks whether their sum (runs) moved,
+   and ends its wait with EINTR. A handler run on another thread for a
+   signal sent to that thread ends no wait here (mynos-m3mx.11) */
 extern int __mynos_signals_on;
 extern unsigned int __mynos_signals_run;
+extern __thread volatile unsigned int __mynos_own_runs;
+extern volatile int __mynos_thread_signals;        /* (inside.h: no thread-local before) */
+static inline unsigned int __mynos_runs(void)
+{
+  return __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) +
+         (__mynos_thread_signals ? __mynos_own_runs : 0);
+}
 /* the main thread waits (how: 1, 2 in a read of the console), looks whether
    a handler is offered to it (it runs here, and may not return), waits no
    more. Only with __mynos_signals_on: signals.c is not in every program */
@@ -106,7 +115,7 @@ void __mynos_wait_end(void) __attribute__((weak));
    so that ppoll and pselect do not bring signals.c to every program */
 void __mynos_mask_set(const sigset_t * set, sigset_t * old) __attribute__((weak));
 /* poll (fileio.c), which ends with EINTR if a handler has run since run, a
-   __mynos_signals_run read before */
+   __mynos_runs() read before */
 struct pollfd;
 int __mynos_poll_since(struct pollfd * fds, unsigned long nfds, int timeout, unsigned int run);
 

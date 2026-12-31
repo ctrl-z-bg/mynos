@@ -11,8 +11,14 @@
 #   - its display driver X11's (winex11.drv on Xmynos), on pkgsrc's X
 #     libraries and FreeType, which become its dependencies.
 # patches/patch-configure: no preloader, PIE programs.
+# patches/patch-dlls_win32u_freetype.c: MyNOS's fonts, /share/fonts (WINE_MYNOS).
+# patches/patch-programs_explorer_desktop.c: no display: how to start Xmynos
+# (X11 the only driver tried).
+# patches/patch-loader_wine.inf.in: Liberation for Arial, Times New Roman, Courier New.
+# pkg installs xserver with it: ports/pkgsrc/needs (mynos-m3mx.34).
 
 DISTNAME=	wine-11.0
+PKGREVISION=	1
 CATEGORIES=	emulators
 MASTER_SITES=	https://dl.winehq.org/wine/source/11.0/
 EXTRACT_SUFX=	.tar.xz
@@ -47,6 +53,7 @@ PREPEND_PATH+=	${WRKDIR}/${LLVM_MINGW}/bin
 # (patch-configure's switch: pkgsrc names the host x86_64-pc-linux-musl,
 # ports/wine x86_64-mynos-linux-musl)
 CONFIGURE_ENV+=		wine_mynos=yes
+CPPFLAGS+=		-DWINE_MYNOS
 CONFIGURE_ARGS+=	--with-wine-tools=${WINE_TOOLS}
 CONFIGURE_ARGS+=	--enable-archs=x86_64
 CONFIGURE_ARGS+=	--disable-tests --disable-win16

@@ -196,12 +196,25 @@ unsigned long raspi_ram_size(void);
 void raspi_fb_init(void);
 #endif
 
+/* whether a TLBI is followed by another (arch_tlbi_done, arch.h). Arm's
+   cores before the Cortex-A76, part 0xD0B (a Pi 3's A53, a Pi 4's A72),
+   have not the erratum; of the later ones and the other makers' most have
+   it or are not known: one TLBI more does no harm */
+int tlbi_again;
+static void tlbi_erratum(void)
+{
+  uint64_t midr;
+  __asm__ volatile ("mrs %0, midr_el1" : "=r"(midr));
+  tlbi_again = !((midr >> 24 & 0xFF) == 0x41 && (midr >> 4 & 0xFFF) < 0xD0B);
+}
+
 /* [dtb]: x0 at the entry, the device tree's real address (a Pi's
    firmware; QEMU virt's is at RAM's start) */
 void arch_boot(uint64_t dtb)
 {
   const uint8_t * fdt = PHYS_TO_VIRT(0);
   uint64_t mem = 0, rd_start = 0, rd_end = 0;
+  tlbi_erratum();
 #ifdef MYNOS_RASPI
   raspi_detect();                           /* a Pi 3, 4 or 5 (raspi.c) */
   raspi_uart_init();

@@ -101,6 +101,7 @@ let () =
           else Printf.bprintf seen "peek: %s %d at %d\n" w v f
         end) peeks in
   let dbg = Buffer.create 256 in
+  let dpend = ref "" in
   let held = ref [] in
   let wav = Buffer.create (if env "WAV" <> "" then 1 lsl 20 else 0) in
   let sound = env "SOUND" <> "" || env "WAV" <> "" and loud = ref 0 in
@@ -125,8 +126,16 @@ let () =
   let flen = if Sys.getenv_opt "MODEL" = Some "128" then 70908 else 69888 in
   let lt, l0 = if flen = 70908 then 228, 63 else 224, 64 in
   let work = ref None in
+  (* HITS=l1,l2,… (with SYM): "hit FRAME LABEL" each time one runs, as
+     run_rom's (a step's frames, the two machines compared) *)
+  let hits = List.filter_map (fun n -> Option.map (fun a -> a, n) (List.assoc_opt n syms))
+      (List.filter (( <> ) "") (String.split_on_char ',' (env "HITS"))) in
+  let cur_f = ref 0 in
   let run_frame () =
     match zbm with
+    | None when hits <> [] ->
+      ignore (Spectrum.run_checked m ~check:(fun pc ->
+          (match List.assoc_opt pc hits with Some n -> Printf.printf "hit %d %s\n" !cur_f n | None -> ()); false))
     | None -> ignore (Spectrum.run_fast m)
     | Some w ->
       let pk a = Spectrum.peek m Emu_proto.Cpu a in
@@ -360,6 +369,7 @@ let () =
      (two builds' screens compared: maps, close-ups, cards) *)
   let shots = match env "SHOTS" with "" -> 0 | n -> int_of_string n in
   for f = 1 to frames do
+    cur_f := f;
     apply_input f;
     List.iter (fun (at, k) -> if at = f then Spectrum.queue_keys m (Keyboard.parse k)) keys;
     List.iter (fun (at, a, v) -> if at = f then Spectrum.poke m Emu_proto.Cpu a v) pokes;
@@ -379,7 +389,25 @@ let () =
       if !peak > 500 then incr loud;
       Buffer.add_string wav a
     end;
-    Buffer.add_string dbg (Spectrum.debug_output m)
+    let said = Spectrum.debug_output m in
+    Buffer.add_string dbg said;
+    (* (whole lines: one a frame may end halfway) *)
+    let said = !dpend ^ said in
+    let said = match String.rindex_opt said '\n' with
+      | Some i -> dpend := String.sub said (i + 1) (String.length said - i - 1); String.sub said 0 i
+      | None -> dpend := said; "" in
+    (* "dump NAME" logged by the game (DUMP=DIR): the screen's bitmap in
+       DIR/NAME.bits, its lines in order (192 of 32 bytes), as run_rom's
+       (two machines' pictures compared: tests/zeta/bits.py) *)
+    (match env "DUMP" with
+     | "" -> ()
+     | dir -> String.split_on_char '\n' said |> List.iter (fun l ->
+         let l = String.trim l in
+         if String.starts_with ~prefix:"dump " l then
+           Out_channel.with_open_bin (Filename.concat dir (String.sub l 5 (String.length l - 5) ^ ".bits")) (fun oc ->
+               output_string oc (String.init 6144 (fun i ->
+                   let y = i / 32 and c = i mod 32 in
+                   Char.chr (Spectrum.peek m Emu_proto.Cpu (0x4000 lor ((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2) lor c)))))))
   done;
   if tearing then
     Printf.printf "torn: %d cells in %d frames%s\n" !torn !torn_frames

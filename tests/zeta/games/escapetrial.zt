@@ -9,6 +9,10 @@
 # here, the same set. Knossos's own code (knossos/game.zt and the rest of
 # the folder), without its duel: the Chamber never reached (chamber_in),
 # the duel's flags stand-ins.
+# On the MSX1 too (game … cells, mynos-4zav.77: knossos/msx.zt): its
+# scenarios' frames there 150 later (the BIOS's start), the menu's frames
+# as the Spectrum's
+# msx: 150 100
 #
 # scenario: trial
 # Each setting changed by its key (the thread off and on again, the idol,
@@ -25,6 +29,8 @@
 # expect peek: g_lives 4
 # expect peek: g_cap_home 1
 # scenario: rubble
+# on: zx
+# (its labyrinths the ticks': the MSX's others)
 # R (rubble always), SPACE: labyrinths made, each its seed the ticks,
 # till one has a passage caved in on the thread (laid along the shortest
 # way in; the caves chosen on it: made's esc_caves, as the escape's start):
@@ -69,7 +75,7 @@
 # input: 40:N 44: 120:SPACE 124:
 # expect peek: g_room 21
 # expect peek: g_sp_k 1
-game "Escape Trial" for zx128 strings 0
+game "Escape Trial" for zx128, msx1 megarom 128 strings 0 cells
 
 use "knossos"
 
