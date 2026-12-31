@@ -51,7 +51,7 @@ __asm__ (".pushsection .text\n" \
 	 "   pushal              \n"\
 	 "   call pit_handler    \n"     /* call the ISR handler */\
 	 "   popal               \n"\
-	 "   iret                \n"\
+	 "   jmp i386_return_user\n"\
 	 ".popsection\n");
 
 

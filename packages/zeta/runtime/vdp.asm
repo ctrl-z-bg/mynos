@@ -173,7 +173,14 @@ rt_wrvdp:
 ; after it returns (~200..6,000 T: a pending frame interrupt's handler runs
 ; first on the NMS 8250). `;@if BLANK`: a program that can turn the display
 ; off (codegen runtime_features).
+;@if FIGTEXT
+;@deps zf_tvars
+;@endif
 rt_screen:
+;@if FIGTEXT
+    ld hl,zf_on             ; (no more the large sprites' bitmap: figmsx.asm)
+    ld (hl),0
+;@endif
 ;@if MSX2
     ld hl,rv_mchg
     ld (hl),1

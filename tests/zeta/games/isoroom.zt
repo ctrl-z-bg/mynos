@@ -3,13 +3,16 @@
 # stick among them, drawn in depth order, only what moved drawn again; it
 # does not walk through blocks (free), falls to what is under it (floor),
 # jumps (fire).
-# frames: 120
+# (On the MSX a step takes less than on the Spectrum, 3 frames of 1/50 s,
+# and its frames count from the switch-on, the BIOS's 2 seconds too: the
+# scenarios leave time for both, or are each machine's own; mynos-3rsx.54.)
+# frames: 220
 # expect log: drawn
 # scenario: walk
 # The figure walks to the right (along x) to the room's side, then down
 # (along y), its steps timed (a step in 3 to 4 frames, for now).
-# frames: 520
-# input: 60:RIGHT 330:DOWN 500:
+# frames: 800
+# input: 60:RIGHT 480:DOWN 700:
 # expect log: walked 100 steps
 # scenario: behind
 # The figure stops behind the pillar's right edge, at (50, 18): the pillar
@@ -19,17 +22,24 @@
 # scenario: blocked
 # On the pillar's row (y 48) the figure walks right into the pillar (x 64
 # to 79): it stops with its box's right side against it, at x 52.
-# frames: 300
-# input: 30:DOWN 120:RIGHT 290:
+# on: zx
+# frames: 400
+# input: 30:DOWN 120:RIGHT 340:
 # expect log: at x 52 y 48 z 0
+# scenario: blocked_msx
+# The same on the MSX (the pillar's row: y from 37 to 63).
+# on: msx
+# frames: 520
+# input: 30:DOWN 290:RIGHT 495:
+# expect log: at x 52
 # scenario: jump
 # Down to the step (the block at x 16-31, y 64-79, under the figure's
 # column): blocked at y 52; a jump, moving on, onto it: it stands on its
 # top, z 12.
-# frames: 400
-# input: 30:DOWN 300:SPACE+DOWN 306:DOWN 330:
+# frames: 540
+# input: 30:DOWN 300:SPACE+DOWN 306:DOWN 360:
 # expect log: z 12
-game "Isoroom" for zx48, zx128
+game "Isoroom" for zx48, zx128, msx1, msx2
 
 world castle = iso "isoroom/rooms.txt" blocks "isoroom/blocks.txt" objects "isoroom/objects.txt" cols 7 rows 7 layers 5 ink 6 paper 0:
     '#': stone
@@ -71,5 +81,5 @@ main:
             steps += 1
             if steps < 6 or steps % 20 == 0: log "step {} at {} x {} y {}", steps, ticks, hx, hy
             if steps == 100: log "walked {} steps in {} frames", steps, ticks
-        if ticks == 290: log "at x {} y {} z {}", hx, hy, hz
+        if ticks == 340: log "at x {} y {} z {}", hx, hy, hz
         if ticks == 390: log "z {}", hz

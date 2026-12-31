@@ -133,6 +133,7 @@ message travels one of two ways:
 | at most 8 bytes (`MYNOS_SHORT_MESSAGE_SIZE`), not shared | copied into the kernel's `msg_t`, and from there into the receiver's buffer |
 | longer than 8 bytes | its pages are mapped into the receiver (`__OS_mapPagesTo`), copy-on-write in both processes |
 | any size, with `MYNOS_IPC_SHARED` | its pages are mapped into the receiver shared: each sees the other's writes from then on |
+| the same, and `MYNOS_IPC_UNCACHED` | uncached memory (a driver's, `MYNOS_DMA_UNCACHED`) is uncached for the receiver too; without it, cached there. AArch64 only |
 | `buffer` NULL | no data: a pure synchronization (`mynos_signalSync`) |
 
 A long message is not copied: the receiver gets the same frames, at an

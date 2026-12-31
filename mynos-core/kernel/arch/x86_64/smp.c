@@ -437,6 +437,31 @@ static volatile int ap_started;
 
 void ap_main(uint64_t n);
 
+/* the trampoline's tables (doc/decisions/higher-half.md): the kernel's
+   top half, and the first 2 MB at their own address, where the trampoline
+   (TRAMP) runs when paging comes on; ap_main leaves them at once for the
+   kernel's own, where nothing of the low half is mapped. Below 4 GB: the
+   trampoline loads its CR3 in 32 bits. */
+static paddr_t ap_cr3_tables;
+static paddr_t ap_tables(void)
+{
+  paddr_t t[3];
+  pte_t * top, * k = PHYS_TO_VIRT(kernel_pml4);
+  int i;
+  for (i = 0; i < 3; i++) {
+    t[i] = (paddr_t)pmem_findAFreePhysicalPage() << 12;
+    if (t[i] == 0 || t[i] >= 0x100000000ULL) return 0;
+    pmem_set(t[i] >> 12);
+    kbzero(PHYS_TO_VIRT(t[i]), PAGE_SIZE);
+  }
+  top = PHYS_TO_VIRT(t[0]);
+  for (i = 256; i < 512; i++) top[i] = k[i];
+  top[0] = t[1] | PF_PRESENT | PF_READWRITE;
+  ((pte_t *)PHYS_TO_VIRT(t[1]))[0] = t[2] | PF_PRESENT | PF_READWRITE;
+  ((pte_t *)PHYS_TO_VIRT(t[2]))[0] = 0 | PF_PRESENT | PF_READWRITE | 0x80;   /* 2 MB */
+  return t[0];
+}
+
 /* the big lock for processor 0 while it starts the others, its interrupts
    on: masked as long as it holds it, as at every way into the kernel.
    kernel_exit says "not in the kernel" (depth 0), then frees the lock: the
@@ -475,6 +500,10 @@ void arch_smp_start(void)
   set_vector(lapic_timer_entry, VEC_TIMER, D_INT + D_PRESENT);
 
   kmemcpy(PHYS_TO_VIRT(TRAMP), ap_trampoline, ap_trampoline_end - ap_trampoline);
+  if ((ap_cr3_tables = ap_tables()) == 0) {
+    printk("smp: no frame below 4 GB for the trampoline's tables: one processor\n");
+    return;
+  }
   for (k = 0; k < count; k++) {
     void * stack;
     if (ids[k] == me) continue;
@@ -488,7 +517,7 @@ void arch_smp_start(void)
     if (!stack) break;
     cpus[i].id = i;
     cpus[i].apic_id = ids[k];
-    *AP_DATA(ap_cr3) = kernel_pml4;
+    *AP_DATA(ap_cr3) = ap_cr3_tables;
     /* EFER without LMA (bit 10, long mode active): the processor sets it
        itself when paging comes on. Written by the trampoline with paging
        off, Intel's ignore it; the ASUS X501U's AMD E-series faulted there
@@ -526,6 +555,8 @@ void x86_pat_init(void);
 void ap_main(uint64_t n)
 {
   struct cpu * c = &cpus[n];
+  /* the kernel's tables, the trampoline's left (ap_tables) */
+  __asm__ volatile ("movq %0, %%cr3" : : "r"(kernel_pml4) : "memory");
   arch_cpu_set(c);
   gdt_load_ap(n);
   x86_pat_init();                            /* as processor 0's (gdt.c) */

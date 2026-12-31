@@ -173,7 +173,17 @@ zi_block:
     ret
 
 ;@@ zi_draw
+;@if ZX
 ;@deps zi_vars zi_cell zi_block
+;@else
+;@deps zi_vars zi_ovars zi_rect rt_screen rt_vfill
+;@if ZCELLS
+;@deps zc_tms zc_vars
+;@endif
+;@if CELLFIG
+;@deps zf_tvars
+;@endif
+;@endif
 ;@if ZIRBUF
 ;@deps zi_rvars
 ;@endif
@@ -204,6 +214,7 @@ zi_draw:
     ld l,a
 .cells:
     ld (zi_cells),hl
+;@if ZX
     ld hl,0x4000            ; the bitmap cleared
     ld de,0x4001
     ld bc,6143
@@ -259,6 +270,88 @@ zi_draw:
     cp ZI_X+ZI_Y-1
     jr c,.s
     ret
+;@else
+    ; the MSX: screen 2 (set if another is shown), the room's colours, and
+    ; the room through zi_rect, three bands of 64 lines (the buffer's 2 KB
+    ; each): composed in RAM, the VRAM never read
+    ld a,(SCRMOD)
+    cp 2
+    jr z,.scr
+    ld a,15                 ; (the colours a screen statement sets, SPEC
+    ld (FORCLR),a           ; B1: white on black, a black border; not the
+    ld a,1                  ; BIOS's blue, the owner's: mynos-4zav.77.1)
+    ld (BAKCLR),a
+    ld (BDRCLR),a
+    ld a,2
+    call rt_screen
+    di
+    call CHGCLR
+    ei
+.scr:
+;@if CELLFIG
+    xor a                   ; (the large sprites' backdrop no more the screen)
+    ld (zf_on),a
+;@endif
+;@if ZCELLS
+;@if ZIDARK
+    ld a,(zi_attr)          ; (cells: the room's attribute in zx_amap, the
+;@else
+    ld a,ZI_ATTR            ; screen's on the MSX, msxcell.asm)
+;@endif
+    ld hl,zx_amap
+    ld de,zx_amap + 1
+    ld bc,767
+    ld (hl),a
+    ldir
+;@endif
+    ld hl,(GRPCOL)
+    ld a,24
+.col:                       ; (256 bytes at a time: the interrupts wait less)
+    push af
+    ld bc,256
+;@if ZCELLS
+;@if ZIDARK
+    ld a,(zi_attr)          ; (cells, msxcell.asm: the Spectrum's attribute,
+;@else
+    ld a,ZI_ATTR            ; its colours through zc_tms)
+;@endif
+    push hl
+    ld hl,zc_tms
+    add a,l
+    ld l,a
+    adc a,h
+    sub l
+    ld h,a
+    ld e,(hl)
+    pop hl
+;@else
+;@if ZIDARK
+    ld a,(zi_attr)          ; (dark: the game's colours, the MSX's byte)
+    ld e,a
+;@else
+    ld e,ZI_ATTR
+;@endif
+;@endif
+    di
+    call rt_vfill
+    ei
+    inc h
+    pop af
+    dec a
+    jr nz,.col
+    ld (zi_rc0),a           ; (0)
+.band:
+    ld (zi_rl0),a
+    add a,64
+    ld (zi_rl1),a
+    ld a,32
+    ld (zi_rc1),a
+    call zi_rect
+    ld a,(zi_rl1)
+    cp 192
+    jr c,.band
+    ret
+;@endif
 
 ; ---- objects: pictures that move among the blocks (SPEC C14) ----
 ;
@@ -1295,23 +1388,36 @@ zi_mul16:
 ;@deps zt_bank_vars
 ;@ram zi_home 1
 ; A = a bank, mapped at 0xC000 (rv_bank first: the interrupt's wrappers
-; map back what they find there); not if it is there already. A lost
+; map back what they find there); not if it is there already. A lost.
+; The MSX (a MegaROM's, mynos-4zav.77.1): in page 2, 0x8000; 255 the
+; home, its bank 1 there
 zi_mapb:
+;@if ZX
+;@else
+    cp 255
+    jr nz,.msx
+    ld a,1
+.msx:
+;@endif
     push hl
     ld hl,rv_bank
     cp (hl)
     pop hl
     ret z
     ld (rv_bank),a
+;@if ZX
     or 0x10
     push bc
     ld bc,0x7FFD
     out (c),a
     pop bc
+;@else
+    ld (0x77FF),a
+;@endif
     ret
 
 ;@@ zi_place
-;@deps zi_ovars zi_mul zi_clip zi_mark
+;@deps zi_vars zi_ovars zi_mul zi_clip zi_mark zi_floor
 ;@if ZIONCE
 ;@deps zi_srow
 ;@endif
@@ -1403,6 +1509,32 @@ zi_place:
     and 15
     add a,l
     ld (ix+ZIO_KEY),a
+    ; standing on a block (zi_floor's: the cell under its feet, B, C), that
+    ; block's diagonal if deeper: drawn after the block it stands on
+    ; (Theseus on a larnax's west edge, his back corner over the floor:
+    ; the larnax drawn over his feet, the owner's 2026-12-30). Its feet:
+    ; the footprint's middle, half as wide (f a side, from f / 2 in), not
+    ; the whole (a column beside him in a jump taken for what he stood on,
+    ; he drawn in front of it)
+    ld c,(ix+ZIO_Z)
+    ld a,(iy+5)
+    ld d,a
+    ld e,a
+    srl a
+    ld h,a
+    add a,(ix+ZIO_Y)
+    ld b,a
+    ld a,h
+    add a,(ix+ZIO_X)
+    call zi_floor
+    or a
+    jr z,.nk
+    ld a,b
+    add a,c
+    cp (ix+ZIO_KEY)
+    jr c,.nk
+    ld (ix+ZIO_KEY),a
+.nk:
     ; the picture's left: OXB*8 + x - y - width / 2 (16 bits)
     ld l,(ix+ZIO_X)
     ld h,0
@@ -1642,6 +1774,7 @@ zi_place:
     ld (ix+ZIO_USED),1
 ;@endif
     ret
+
 
 ;@@ zi_clip
 ; HL (signed): A = it within 0-192
@@ -2098,7 +2231,8 @@ zi_free:
 ;@@ zi_floor
 ;@deps zi_vars zi_cvars zi_feet zi_solid zi_div12
 ; A = x, B = y, C = z, D = width, E = depth: A = the highest top of a
-; solid block under the footprint at or below z (12 (cz + 1)), else 0
+; solid block under the footprint at or below z (12 (cz + 1)), B, C its
+; cell (zi_solid's), else 0
 zi_floor:
     push bc
     ld c,d
@@ -2127,11 +2261,11 @@ zi_floor:
 .found:
     ld a,(zi_cz2)           ; its top: 12 (cz + 1)
     inc a
-    ld b,a
-    xor a
-.t:
-    add a,12
-    djnz .t
+    ld e,a
+    add a,a
+    add a,e
+    add a,a
+    add a,a
     ret
 .ground:
     xor a
@@ -2311,7 +2445,10 @@ zi_faceat:
 zi_fvars:
 
 ;@@ zi_fpaint
-;@deps zi_fvars zi_ovars zx_ula_addr zi_mul
+;@deps zi_fvars zi_ovars zi_mul
+;@if ZX
+;@deps zx_ula_addr
+;@endif
 ; a painted block's face (16 x 12 pixels, 2 bytes a line) over its base
 ; just drawn: on the screen (zi_fmode 0) or in zi_buf's rectangle (1); A
 ; its column (signed), zi_ftop its top line (signed). The face slopes as
@@ -2425,6 +2562,7 @@ zi_fpaint:
     ld d,0
     ld hl,(zi_fs)
     add hl,de
+;@if ZX
     ld a,(zi_fmode)
     or a
     jr nz,.ab
@@ -2432,6 +2570,7 @@ zi_fpaint:
     ld a,(zi_fx)
     call zx_ula_addr
     jr .ad
+;@endif
 .ab:
     ld a,(zi_rl0)
     ld d,a

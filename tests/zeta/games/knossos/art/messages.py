@@ -26,14 +26,14 @@ MSGS = [
     ('M_SOUND', [['THIS SOUND...', 'THE BEAST?']]),
     ('M_QUIETER', [['THE SOUND IS QUIETER HERE']]),
     ('M_LOUDER', [['...IS IT GETTING LOUDER?']]),
-    ('M_SCROLL', [['AN ANCIENT SCROLL:', 'HOW THE BEAST FIGHTS']]),
+    ('M_SCROLL', [['AN ANCIENT SEAL:', 'HOW THE BEAST FIGHTS']]),                   # (a seal, not a scroll: the owner's, 2026-12-31)
     # the owner's (2026-12-11): Ariadne's, as he sets out
     ('M_ARIADNE', [['THESEUS, MY HERO,', 'GO AND FIND YOUR WAY BACK TO ME!']]),               # (white as the rest: her magenta read poorly, the owner's 2026-12-22)
     # a room with a hero's bones
     ('M_BONES', [['MANY HAVE TRIED...', 'YET NO ONE SURVIVED.'],
                  ['WILL I END UP LIKE THIS?'],
                  ['ANOTHER ONE...', 'BUT I PROMISED ARIADNE']]),
-    # a room with a scroll
+    # a room with a seal
     ('M_KNOWLEDGE', [['KNOWLEDGE IS POWER']]),
     # now and then, exploring, nothing else said
     ('M_ROAM', [['EVERY TURN TAKES ME FURTHER FROM THE SUN.'],

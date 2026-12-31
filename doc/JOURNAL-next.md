@@ -7313,3 +7313,169 @@ in 12 minutes; 28 files with failures and two that never ended.
 - **What the 2026-12-29 spikes were:** the host. This time the old tmpfs
   had the 500 us round (old3, load 4.2); the new one was within 1% in all
   three.
+
+## 2026-12-30 — The processor's features told to programs (mynos-3709)
+
+- **Found:** in an assessment of the Pi 4's and 5's hardware: the initial
+  stack had no AT_HWCAP, so `getauxval` gave 0 and every library that
+  chooses its code at run time took the plainest. A Pi 5's AES, SHA-2, LSE
+  atomics and dot product were never used.
+- **Done:** `arch/aarch64/hwcap.c` reads the ID registers, Linux's bits in
+  AT_HWCAP and AT_HWCAP2; 0 on the x86, where programs have cpuid. SHA-256
+  by instructions in mbedTLS (netd's configuration, jsd's); dav1d built with
+  its dot product and i8mm code, chosen at run time.
+- **Measured on the Pi 500**, the same programs, alone:
+  - AES-128-GCM 91 MB/s, now 490 to 527; SHA-256 227, now 1163;
+  - an atomic addition 7.8 ns, now 5.7; four threads on one word 28.4, the same;
+  - AV1 1080p, one thread: 69.4 pictures a second, now 73.4 (one run each);
+    four threads: 118 to 132 (12 runs), now 125 to 131 and once 167 (8
+    runs); the pictures the same, by their checksum.
+  Not measured: a download or a page. A Pi 4 has neither AES nor LSE.
+- **Lesson:** one run of four threads (155 a second) made the new system
+  look slower by a fifth; twelve runs of the old one showed it was that run.
+  And abi started from ssh is no boot module: its RAM disk check fails and
+  it stops at the pager's, on any kernel.
+
+## 2026-12-30 — A Pi 4's Wi-Fi at 41.7 MHz (mynos-i1lk)
+
+- **Done:** wifid's SDIO bus in high speed on a Pi 4 and 400 too, 41.7 MHz
+  (25 before). The bead meant to set the host's high speed bit, as on a Pi
+  5: a Pi 4's Wi-Fi is on the older controller, which has none (Linux's
+  bcm2835-mmc.c clears it always); only the card's and the clock change.
+- **Measured on the owner's Pi 400**, 20 MB with nc, each checksum right:
+  - from it: 3.14 to 3.37 s and once 9.93 (5 runs); at 25 MHz 3.48 to 4.32
+    (3 runs before), 3.58 to 3.96 and 5.96 and 10.13 (5 runs after);
+  - to it: 10.2 to 11.2 s (4 runs); at 25 MHz 9.6 to 11.9 and 9.8 to 10.4:
+    no gain, its limit is elsewhere (mynos-rcry).
+  Both ways at once for 40 s: the checksums right, no way back taken (wifid
+  logs no single bus error). Its own way back to 25 MHz was
+  seen the same evening, 81 errors made by a probe: started again at 25,
+  on the network.
+- **WL_ON was set all along:** "the firmware did not set WL_ON" was our
+  check: the firmware answers 0 for the line and leaves the tag's response
+  bit clear. Read back, the line goes to 0 and to 1.
+- **tryboot is ignored on that Pi 400:** the firmware takes the flag, and
+  config.txt starts all the same. The trial went by config.txt, with a
+  probation that puts the old one back: tried in QEMU with an SD card, it
+  did not on the board, whose disk is a USB stick, there only later.
+- **Lesson:** a way back is tried with the board's own kind of disk.
+
+## 2026-12-30 — A Pi 400 received at 2 MB/s: its Wi-Fi had no country (mynos-rcry)
+
+- **Measured** from a wired machine, 20 MB with nc: to the Pi 400 about 2.2
+  MB/s, from it 5.7; to the Pi 500, by the same access point, 9 to 11.
+- **Not the board:** no segment sent again, the processors idle, the same to
+  /dev/null. A wifid with counters and switches, its bus at 41.7 MHz: 88% of
+  the time asleep, 10% reading; never asleep, it finds the frames one by one,
+  about 1500 a second: no faster. Nor the bus's clock (the same at 25 MHz),
+  the chip's Bluetooth coexistence, its sleep (mpc) nor its power saving (off).
+- **It was the country.** We gave the chip none: `COUNTRY=IT` in wifi.env and
+  a restart, 9.1 s before, 3.1 to 6.3 after (13 runs, 11 of them within 4.1).
+  The Pi 500's CYW43455 has none either and does not mind. (The CYW43456 was
+  on a 40 MHz channel of an 80 MHz access point; its width after was not read.)
+- **wifid finds it by itself now:** the country that the network to join
+  announces, unless wifi.env has one. On the Pi 400, no COUNTRY=, bus at 41.7
+  MHz: to it 2.3 to 2.6 s (8 to 9 MB/s, 11 runs); from it 2.8 to 3.5 (15
+  runs), and one of 7.9, not
+  explained; the first one after receiving, and so again (6.9) on the regular
+  system of the same evening.
+- **An old bug by the way:** a scan result cut short was read past its end;
+  found by a test of broken ones under ASan.
+- **probation went back at once** on that board: its limit was by the time of
+  day, which the network set 16 minutes ahead (no clock on a Pi 4). By the
+  time since boot now.
+
+## 2026-12-30 — A Cortex-A76's TLBI may end too early (mynos-5p8k)
+
+- **The erratum** (Arm's 4193800, CVE-2025-10263; every A76, and later cores):
+  after a TLBI to all the processors and its DSB, a write of another one by
+  the old translation may still be on its way; the frame freed then gets it.
+  Linux's way: one more TLBI, of any page, and one more DSB.
+- **Here:** arch_tlbi_done (arch.h) ends each of the kernel's four kinds of
+  broadcast flush. By the processor's part number at boot: not on an A53 or
+  an A72 (a Pi 3, a Pi 4).
+- **On the Pi 500**, before and after, the medians: a page's protection
+  changed 0.375 and 0.5 us, 4.1 to 4.9 and 8.1 to 8.4 with three threads
+  writing; 200 programs started 782 and 741 ms (ssh in it); four threads that
+  allocate 200 B to 40 KB without pause 3% fewer rounds (270,000, 261,000).
+- **Not shown:** the erratum itself, never seen here; the emulator has it not.
+- Lanes a and b on an emulated A76, a on an A72, j: passed, but b's spawn,
+  still going at its limit of 400 s; by itself 400 s, 388 without the second
+  TLBI.
+
+## 2026-12-30 — A thread flooded with signals (mynos-m3mx.11)
+
+- **Measured first:** `tests/smp/sigflood` (new), the kernel's counters
+  per processor. One sender alone got 0 to 24 handlers in 2 s: an IPI to
+  the target at each send (137,000 in 2 s), each waiting for the big lock,
+  so the target ran almost nothing of its own. The bead's guess (the big
+  lock taken by three senders) was not it.
+- **Kernel (fault.c):** a signal already pending for a thread is not
+  kicked or woken again, as Linux's, unless the thread holds a record: it
+  may have jumped out of that handler and compute, and only processor 0 has
+  a timer. Without that exception sends were 12 times cheaper (one sender
+  150 to 320 handlers in 2 s), but thsig's workers waited seconds; with it a
+  flood gains little (14 to 33). Flooded threads still get few: left, the
+  owner's word (doc/decisions/signals.md, "A flood, measured").
+- **The suite, read with care:** two runs failed 119 and 43 checks while
+  another session's suite loaded aleforce2; next's own commit, run at a
+  quiet moment, failed 10. Lane l alone (next, kernel only, libmynos only,
+  both, the commit): all passed. thsig beside three flooding machines
+  stalled over 2 s with next's kernel too. The failures were the host's.
+- **libmynos, a bug it showed:** a handler of a signal sent to one thread
+  ended every other thread's usleep, poll, nanosleep, select and epoll with
+  EINTR (one process-wide count). Now each thread counts its own. tests/posix
+  "another thread's handlers cut no usleep, poll, nanosleep here": the old
+  libmynos failed it 4 times in 4, a 400 ms usleep cut after 3 ms.
+
+## 2026-12-30 — Signals to a thread on the i386 and AArch64 (mynos-m3mx.12)
+
+- **What:** the kernel hands a signal sent to a thread as a fault record on
+  the three architectures (doc/decisions/signals.md, "The i386 and
+  AArch64"): AArch64's trap_return and an SGI to the processor running the
+  thread; every i386 way back to ring 3 through one `i386_return_user`. The
+  program's stack pointer at a wait by `arch_user_sp()` (the i386's noted
+  at its system call gates), a thread by `ARCH_THREAD_POINTER`. libmynos's
+  held handlers on the alternate stack on all three. posix's thread
+  signals, thdyn and thsig (not the i386: one processor) run everywhere.
+- **A bug found on the way, all architectures:** the kernel's "handling a
+  record" mark stayed set after a record taken without a handler
+  (sigwait); a thread sleeping a little deeper then was never woken again
+  for any signal. thsig hung on AArch64 one run in five; 25 in a row after
+  the fix (MYNOS_FAULTS_RESUME clears it).
+- **Checks:** x86-64 posix, dyn, thsig; i386 posix, dyn; AArch64 on the Pi
+  4 under KVM: posix, dyn, thsig. Stress: 3 x thsig 300 s on x86-64, 1 x 300 s on AArch64, all passed.
+
+## 2026-12-31 — Wine published (pkgsrc, x86-64)
+
+- **What:** `emulators/wine-mynos` added to `ports/pkgsrc/set`; built again
+  from nothing by build-set.sh (463 s with its libraries), the archive
+  checked by `PKGSRC=… ports/wine/check-x11.sh` on next ebcb309f (pkg
+  install, wineboot, notepad's window, RandR, XInput 2, XFIXES), published
+  by `tools/pkg-publish.sh` with PKGSRC (a dry run first: index-2.1.json's
+  one change, wine added) to pkgsrc-2.1 and index-2.1.json, mynos-packages
+  9f1dce8. Its libraries were there already, the same versions.
+- **build-set.sh:** a package whose ONLY_FOR_PLATFORM leaves a processor
+  out is not built there ("not for this processor" in the times), so the
+  i386 and AArch64 set builds do not fail on Wine.
+- **sources.sh needs pkgsrc's bmake on the PATH** in the container: without
+  it a package's distfiles read as none ("the folder's own files"), which
+  for Wine would have left its tarballs out of SOURCES.txt.
+
+## 2026-12-31 — Wine 11.0nb1: MyNOS's fonts, an error that says how to start X, the X server with it (mynos-m3mx.34)
+
+- **What:** three pkgsrc patches of `emulators/wine-mynos` (fonts from
+  `/share/fonts`; X11 the only display driver, its error naming Xmynos and
+  DISPLAY; Liberation for Arial, Times New Roman, Courier New in
+  `wine.inf`) and `ports/pkgsrc/needs`, read by `tools/pkg-build-pkgsrc.sh`:
+  MyNOS's own packages in a pkgsrc package's `depends` (wine: xserver).
+  doc/decisions/wine.md, "11.0nb1".
+- **Checks, failing first on 11.0:** `ports/wine/check-x11.sh` with the X
+  server from its package (fonts: `ports/wine/tests/fonts.c`), and its new
+  `NODISPLAY=1`, at the console.
+- **Traps:** with Wine's default driver list the error shown is the last
+  driver's (wayland's, missing), not X11's; a replacement font reports the
+  name asked for, so the test prints its full name and kind too; the test's
+  package folder must not be symbolic links (pkg-build-pkgsrc.sh takes the
+  link's size); pkg-build-native.sh reads a spec by a path relative to the
+  tree.

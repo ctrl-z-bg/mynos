@@ -154,19 +154,25 @@ let fat_dirty c =
    and Wine asks it at many of the files it opens (mynos-m3mx.26) *)
 let free_count = ref (-1)
 
-(* FAT32 entries have 28 bits: the top 4 are kept *)
+(* FAT32 entries have 28 bits: the top 4 are kept. The open files' cluster
+   lists (clusters_of) kept until a change that can alter a chain: a used
+   cluster freed or linked elsewhere. A free cluster taken, or a chain's end
+   given a next cluster (a file growing: its writer keeps its own list), alter
+   none; counted as changes, every file written made each read of every other
+   file walk its whole chain again (a 2 h render beside 14 files of 1 GB ran
+   at 2x real time, 27x into /tmp; mynos-4ugm) *)
 let set_fat c v =
+  let was = get_fat c in
   if !free_count >= 0 && c >= 2 && c <= clusters + 1 then begin
-    let was = get_fat c in
     if was = 0 && v <> 0 then decr free_count
     else if was <> 0 && v = 0 then incr free_count
   end;
+  if was <> 0 && not (is_end was && v <> 0 && not (is_end v)) then incr fat_version;
   if fat32 then begin
     set_u16 fat (4 * c) (v land 0xFFFF);
     set_u16 fat (4 * c + 2)
       ((u16 fat (4 * c + 2) land 0xF000) lor ((v lsr 16) land 0x0FFF))
   end else set_u16 fat (2 * c) v;
-  incr fat_version;
   fat_dirty c
 
 (* the clusters of files removed while open (below): theirs in memory until

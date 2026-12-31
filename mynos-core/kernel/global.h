@@ -42,6 +42,20 @@
 /* the address space's shape: the architecture's (arch/ARCH/layout.h) */
 #include "layout.h"
 
+/* The boot's pages (the image, the boot's data, the pages' bitmap, the
+   text screen, the modules) are mapped in the kernel's gigabyte at their
+   physical address plus ARCH_KERNEL_IMAGE_BASE: 0 where the kernel's
+   gigabyte is the bottom of the address space, the kernel's base where it
+   lives at the top (doc/decisions/higher-half.md). BOOT_VA: such a page's
+   kernel address. */
+#ifndef ARCH_KERNEL_IMAGE_BASE
+#define ARCH_KERNEL_IMAGE_BASE 0UL
+#endif
+#define BOOT_VA(P) ((vaddr_t)(P) + ARCH_KERNEL_IMAGE_BASE)
+/* the other way: the physical address of a boot page's kernel address
+   (the image's own data: what Multiboot's fields, physical, name) */
+#define BOOT_PA(V) ((vaddr_t)(V) - ARCH_KERNEL_IMAGE_BASE)
+
 /* kernel messages go to the screen too (see video.c); a panic always does */
 extern int kernel_on_screen;
 /* a kernel error it cannot go on from: print it and stop the machine

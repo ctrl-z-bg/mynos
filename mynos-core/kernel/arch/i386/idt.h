@@ -35,7 +35,7 @@
    "   movb $0x20, %al     \n"     /* send the EOI to master PIC */\
    "   outb %al, $0x20     \n"\
    "   popal               \n"\
-   "   iret                \n"\
+   "   jmp i386_return_user\n"\
 ".popsection\n")
 
 #define TRAP_WRAPPER(NAME) \
@@ -47,7 +47,7 @@
    "   pushal              \n"\
    "   call "#NAME"_handler\n"     /* call the TRAP handler */\
    "   popal               \n"\
-   "   iret                \n"\
+   "   jmp i386_return_user\n"\
 ".popsection\n");
 
 void set_vector(void *handler, unsigned char interrupt, unsigned short control_major);
@@ -63,6 +63,13 @@ struct frame {
 /* faults handed to the program (fault.c): there, the record in eax; and a
    record's registers put back, of the flags what a program may set */
 #define FRAME_RED_ZONE 0
+/* every way back to a process looks for signals sent to the thread (entry.c's
+   i386_return_user: fault.c's fault_divert, mynos-m3mx.12); the program's
+   stack pointer as the call came in (entry.c, tss.h's userSp); a thread's
+   pointer, its TLS segment's base (MYNOS_FAULTS_KILL) */
+#define ARCH_FAULT_DIVERT 1
+#define arch_user_sp() (currThread->userSp)
+#define ARCH_THREAD_POINTER(t) ((t)->tls_base)
 #define FRAME_SP(f) ((f)->esp)
 #define FRAME_PC(f) ((f)->eip)
 #define FRAME_RESULT(f) ((f)->eax)

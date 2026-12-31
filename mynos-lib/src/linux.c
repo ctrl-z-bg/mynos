@@ -668,6 +668,9 @@ int munlockall(void) { return 0; }
 
 /* ---- syscall(2) ---- */
 
+/* (also the Linux emulator's, foreign.c: the kernel's own calls, from inside
+   the library's code) */
+__attribute__((visibility("hidden"))) long __mynos_raw_syscall(long n, long a, long b, long c, long d, long e, long f);
 static long raw_syscall(long n, long a, long b, long c, long d, long e, long f)
 {
 #if defined(__x86_64__)
@@ -688,6 +691,11 @@ static long raw_syscall(long n, long a, long b, long c, long d, long e, long f)
                     : "=a"(r) : "g"(&af), "a"(n), "c"(b), "d"(c), "S"(d), "D"(e) : "memory");
   return r;
 #endif
+}
+
+long __mynos_raw_syscall(long n, long a, long b, long c, long d, long e, long f)
+{
+  return raw_syscall(n, a, b, c, d, e, f);
 }
 
 /* a call made by its number, past the C library: what is about descriptors

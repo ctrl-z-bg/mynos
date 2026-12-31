@@ -22,7 +22,17 @@
 # and the packages it needs: libX11, libXext, libXrender, freetype2...) made
 # a repository in /usr/local/repo (tools/pkg-build-pkgsrc.sh), and pkg
 # installs wine from it at the console before the session starts; its
-# output in shots/pkg.txt. X's server and its libraries stay as above.
+# output in shots/pkg.txt. X's libraries stay as above; the X server is its
+# package (ports/xserver/package, this processor's only) in the same
+# repository, which pkg installs as wine needs it (ports/pkgsrc/needs,
+# mynos-m3mx.34).
+# Fonts (mynos-m3mx.34): ports/wine/tests/fonts.c, built with llvm-mingw
+# (build/wine-ARCH/llvm-mingw, ports/wine/build.sh's) if it is there, runs
+# after wineboot: the families a Windows program finds, the font it gets
+# for Arial, Times New Roman, Courier New, DejaVu Sans (shots/fonts.txt).
+# NODISPLAY=1 (with PKGSRC): no graphical session, no X: at the console,
+# after pkg, `wine cmd /c echo` (the prefix made there: minutes), then
+# `wine notepad`, which must say how to start X (shots/nd.txt).
 # Usage: ports/wine/check-x11.sh [ARCH]   (x86_64, the only one)
 # FIRST: seconds from t.sh to the keys (default 300: wineboot, then notepad)
 set -eu
@@ -48,6 +58,16 @@ for f in $( [ -n "$pk" ] || echo build/wine-$arch/ft/lib/*.so* ); do
 done
 if [ -n "$pk" ]; then
     echo 'export WINESERVER=/usr/local/bin/wineserver; W=/usr/local/bin/wine' > $w/t.sh
+    cat > $w/nd.sh <<'X'
+export WINESERVER=/usr/local/bin/wineserver WINEPREFIX=/home/user/.wine-nd
+export WINEDLLOVERRIDES='mscoree,mshtml='
+/usr/local/bin/wine cmd /c echo console-ok > /home/user/nd.txt 2>&1
+echo cmd-rc $? >> /home/user/nd.txt
+/usr/local/bin/wine notepad >> /home/user/nd.txt 2>&1 &
+sleep 40
+/usr/local/bin/wineserver -k
+echo nd-ended
+X
 else
     echo 'export WINESERVER=/usr/local/pkg/wine/bin/wineserver; W=/usr/local/pkg/wine/lib/wine/x86_64-unix/wine' > $w/t.sh
 fi
@@ -58,6 +78,7 @@ export DISPLAY=:0
 export WINEDLLOVERRIDES='mscoree,mshtml='
 WINEDEBUG=-all $W wineboot >> /home/user/boot.txt 2>&1
 echo rc $? >> /home/user/boot.txt
+[ ! -f /home/user/fonts.exe ] || $W /home/user/fonts.exe > /home/user/fonts.txt 2>&1
 sleep 15
 WINEDEBUG=err+all,fixme-all,warn+cursor,trace+cursor,trace+xrandr,trace+clipboard $W notepad > /home/user/np.txt 2> /home/user/np.err &
 X
@@ -66,6 +87,10 @@ X
 r=$w/root
 mkdir -p $r/local/pkg/xlibs $r/local/pkg/xserver $r/local/lib $r/home/user
 if [ -n "$pk" ]; then
+    # (the X server's package first: its index, which pkgsrc's entries join)
+    # (a spec's path relative to the tree: pkg-build-native.sh reads ./SPEC)
+    sed "s/^ARCHS=.*/ARCHS=$arch/" ports/xserver/package > $rel/xserver.package
+    tools/pkg-build-native.sh $r/local/repo $rel/xserver.package | tail -1
     tools/pkg-build-pkgsrc.sh $r/local/repo "$pk"/*.tgz | tail -1
     cp $r/local/repo/index-*.json $r/local/repo/index.json
 else
@@ -73,7 +98,10 @@ else
     cp -R build/wine-$arch/stage/usr/local/pkg/wine/. $r/local/pkg/wine/
 fi
 cp -R build/xlibs-$arch/stage/lib $r/local/pkg/xlibs/
-cp -R build/xserver-$arch/stage/bin build/xserver-$arch/stage/xkb $r/local/pkg/xserver/
+[ -n "$pk" ] || cp -R build/xserver-$arch/stage/bin build/xserver-$arch/stage/xkb $r/local/pkg/xserver/
+cc=build/wine-$arch/llvm-mingw/bin/$arch-w64-mingw32-clang
+[ ! -x $cc ] || $cc -O2 -o $r/home/user/fonts.exe ports/wine/tests/fonts.c -lgdi32
+[ ! -f $w/nd.sh ] || cp $w/nd.sh $r/home/user/
 cp $w/lib/* $r/local/lib/ 2>/dev/null || true
 cp $w/t.sh $r/home/user/
 tools/in-container.sh test tools/ext2-disk.py make $rel/disk.img 1536 $rel/root
@@ -114,6 +142,12 @@ if [ -n "$pk" ]; then                  # pkg installs Wine, as the administrator
     i=0; while [ $i -lt 600 ] && ! grep -aq 'pkg-ended-[0-9]' "$w/log"; do sleep 1; i=$((i + 1)); done
     grep -a -A3 'pkg-ended-[0-9]' "$w/log" | tr -d '\r' > $out/pkg.txt || echo "(pkg did not end)" > $out/pkg.txt
 fi
+if [ -n "${NODISPLAY:-}" ]; then               # no X: at the console
+    keys 'sh /home/user/nd.sh\n'
+    i=0; while [ $i -lt 900 ] && ! grep -aq '^nd-ended' "$w/log"; do sleep 1; i=$((i + 1)); done
+    [ $i -lt 900 ] || echo "(nd.sh did not end in 900 s)" > $out/nd-timeout.txt
+    shot nodisplay
+else
 keys 'gui\n'; sleep 12
 click 20 10; sleep 1; click 40 39; sleep 4      # a terminal
 keys 'sh /home/user/t.sh\n'
@@ -122,14 +156,23 @@ sleep $((${FIRST:-300} - 90))
 keys 'Hello from MyNOS'; sleep 3                # into notepad, which has the keys
 shot typed
 sleep 20; shot end
+fi
 mon quit; qemu=; sleep 2
 cd "$root"
-for f in boot.txt np.err x.log; do
+for f in boot.txt np.err x.log fonts.txt nd.txt; do
     tools/in-container.sh test tools/ext2-disk.py mcopy -o -i $rel/disk.img ::/home/user/$f $rel/shots/$f >/dev/null 2>&1 || true
 done
 rm -f $w/disk.img
 [ -z "$pk" ] || { echo "---- pkg install wine"; cat $out/pkg.txt; }
+if [ -n "${NODISPLAY:-}" ]; then
+    echo "---- without X (nd.sh)"; [ ! -f $out/nd-timeout.txt ] || cat $out/nd-timeout.txt
+    grep -avE ':(trace|warn|fixme):' $out/nd.txt 2>/dev/null | head -40 || echo "(none)"
+    exit 0
+fi
 echo "---- wineboot"; cat $out/boot.txt 2>/dev/null || echo "(none)"
+echo "---- fonts (ports/wine/tests/fonts.c)"
+{ grep -a '^families\|^asked' $out/fonts.txt; grep -ac '^family' $out/fonts.txt | sed 's/^/families listed: /'
+  grep -a '^family' $out/fonts.txt | grep -ai 'liberation\|dejavu' | head -12; } 2>/dev/null || echo "(none)"
 echo "---- notepad's errors"; grep -avE 'menubuilder|:(trace|warn):' $out/np.err 2>/dev/null | head -20
 echo "---- X extensions Wine uses (mynos-m3mx.25)"
 grep -aoE 'Found XRandR [0-9.]+|XRandR support not compiled in|XInput2 [0-9.]+ available|XInput 2.0 not available|XInput2 was not available at compile time|xfixes (succesully initialized|not supported)|Xcursor failed to load' \

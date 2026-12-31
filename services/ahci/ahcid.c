@@ -30,13 +30,16 @@
  * cannot be named. The file is read by a thread of its own, never by the
  * thread that answers (the disk may be the system's: the file is then on
  * it, and its file service waits on this driver's write while reading it,
- * mynos-85gq): while writes come, every half second; a write is allowed by
- * a reading begun less than a second ago, else it asks for a new one and
+ * mynos-85gq): every 5 s, and while writes come every half second; a
+ * write is allowed at once by a reading that allowed, begun less than 10 s
+ * ago (a new one asked, not waited for); else it asks for a new one and
  * waits for it, 1.5 s at most (the reader stuck meanwhile in a reading,
- * the file's service waiting for this very write: by the last one); at start the reader reads the file as soon as it is there. A
- * refusal is not kept: the file is read again for the next write. So
- * removing the file closes the disk within a second (after the write its
- * file service is busy with, if that one keeps the reader waiting).
+ * the file's service waiting for this very write: by the last one); at
+ * start the reader reads the file as soon as it is there. A refusal is
+ * not kept: the file is read again for the next write. So removing the
+ * file closes the disk within the next reading: half a second while
+ * writes come, 5 s at most when idle (after the writes its file service
+ * is busy with, if those keep the reader waiting).
  * The model
  * and serial are in the start-up log line and in the description
  * (describe) an app shows; the first write of a boot is said in the log.
@@ -68,6 +71,8 @@ void pci_write32(int bus, int dev, int fn, int reg, unsigned int v);
 #define SECTOR   512
 #define MAXCOUNT 32
 #define SWITCH   "/etc/drivers/ahciwrite"   /* the serials of the disks it may write */
+#define ALLOWED_FOR 10000   /* ms: a reading that allowed allows writes for so long */
+#define IDLE_READ    5000   /* ms: the file read again at least so often */
 
 /* the HBA's registers, and a port's (0x100 + 0x80 n) */
 #define CAP      0x00
@@ -227,8 +232,8 @@ static const char * read_switch(void)
   return found ? NULL : "this disk's serial is not in " SWITCH;
 }
 
-/* the reader: when asked, every half second for 5 s after a write, and
-   at start every 0.2 s for a minute till the file allows (the system's
+/* the reader: when asked, every 5 s, every half second for 5 s after a
+   write, and at start every 0.2 s for a minute till the file allows (the system's
    disk: the file there as soon as its file service is, before the first
    write comes) */
 static void * reader(void * unused)
@@ -241,7 +246,8 @@ static void * reader(void * unused)
     pthread_mutex_lock(&lock);
     now = now_ms();                   /* (under the lock: after an asking's time) */
     go = asked || (last_write && now - last_write < 5000 && now - verdict_at >= 500)
-      || (verdict && now - started_at < 60000 && now - verdict_at >= 200);
+      || (verdict && now - started_at < 60000 && now - verdict_at >= 200)
+      || now - verdict_at >= IDLE_READ;
     asked = 0;
     if (go) reading_since = now;
     pthread_mutex_unlock(&lock);
@@ -265,7 +271,19 @@ static const char * why_not(void)
   if (!serial[0]) return "this disk has no serial number, which " SWITCH " would name";
   pthread_mutex_lock(&lock);
   last_write = now;
-  if (!verdict && now - verdict_from < 1000) { pthread_mutex_unlock(&lock); return NULL; }
+  /* allowed by a reading begun less than ALLOWED_FOR ago: a new one
+     asked, never waited for (the system's disk: the reading goes
+     through its file service, which waits on this very thread's reads
+     and writes, so a write that waited for it always waited the whole
+     1.5 s; the log's writes one after another so, the TravelMate's disk
+     froze for minutes, 12-30, mynos-0dz4); a reading under way and the
+     last one allowed: allowed too (the file service busy with these very
+     writes, the reading waits for them) */
+  if (!verdict && (now - verdict_from < ALLOWED_FOR || reading_since)) {
+    if (now - verdict_from >= 500) asked = 1;
+    pthread_mutex_unlock(&lock);
+    return NULL;
+  }
   asked = 1;
   until = now + 1500;
   while (!(readings && verdict_from >= now) && now_ms() < until) {

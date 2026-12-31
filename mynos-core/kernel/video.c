@@ -278,7 +278,7 @@ static int utf8_left = 0;
 
 /* ---- the font: the six redrawn glyphs ---- */
 
-#define FONT ((volatile unsigned char *)0xA0000)   /* plane 2: 32 bytes a glyph */
+#define FONT ((volatile unsigned char *)BOOT_VA(0xA0000))   /* plane 2: 32 bytes a glyph */
 
 static void font_access(int on)
 {

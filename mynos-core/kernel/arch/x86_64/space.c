@@ -15,10 +15,11 @@
  * table and frame is reached through the direct map, whatever space is
  * current.
  *
- *   PML4[256..511]  the kernel's (the direct map), shared
- *   PML4[0]         the process's PDPT: entry 0, the kernel's gigabyte
- *                   (one page directory, shared); entries 1..511, the
- *                   process's own, from 1 GB to 512 GB
+ *   PML4[256..511]  the kernel's (the direct map; 511: the kernel's
+ *                   gigabyte, at the top), shared
+ *   PML4[0]         the process's PDPT, all its own: from 0 to 512 GB
+ *                   (doc/decisions/higher-half.md; below 1 GB only what
+ *                   the process asks for, from 64 KB)
  *
  * The program at 1 GB (at most 4 MB, as on the i386), the RAM disk right
  * after it, read-only, its frames shared and never counted; the user
@@ -96,14 +97,14 @@ static paddr_t new_frame(void)
 static int isRamdiskFrame(paddr_t f)
 {
 #ifdef RAMDISK
-  return ramdisk_present && f >= (paddr_t)ramdisk &&
-         f < (paddr_t)ramdisk + ramdisk_len;
+  return ramdisk_present && f >= (paddr_t)BOOT_PA(ramdisk) &&
+         f < (paddr_t)BOOT_PA(ramdisk) + ramdisk_len;
 #else
   return 0;
 #endif
 }
 
-/* a new space: the kernel's halves shared, the process's PDPT empty */
+/* a new space: the kernel's half shared, the process's PDPT empty */
 static paddr_t new_space(void)
 {
   paddr_t top = new_frame(), pdpt = new_frame();
@@ -117,7 +118,6 @@ static paddr_t new_space(void)
   t = PHYS_TO_VIRT(top);
   for (i = 256; i < 512; i++) t[i] = k[i];
   t[0] = pdpt | PF_PRESENT | PF_READWRITE | PF_USER;
-  ((pte_t *)PHYS_TO_VIRT(pdpt))[0] = kernel_pd | PF_PRESENT | PF_READWRITE | PF_USER;
   return top;
 }
 
@@ -200,6 +200,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   aux.phent = sizeof(Elf64_Phdr);
   aux.phnum = eh.phnum;
   aux.entry = eh.entry;
+  aux.hwcap = aux.hwcap2 = 0;
   /* the headers in memory: inside the loaded segment that holds them */
   for (i = 0; i < eh.phnum; i++)
     if (ph[i].type == PT_LOAD && ph[i].offset <= eh.phoff &&
@@ -362,7 +363,7 @@ static void freeSpace(paddr_t top)
   pte_t * pml4 = PHYS_TO_VIRT(top);
   pte_t * pdpt = PHYS_TO_VIRT(PTE_FRAME(pml4[0]));
   int i, j, k;
-  for (i = 1; i < 512; i++) {
+  for (i = 0; i < 512; i++) {
     pte_t * pd;
     if (!(pdpt[i] & PF_PRESENT)) continue;
     pd = PHYS_TO_VIRT(PTE_FRAME(pdpt[i]));
@@ -408,7 +409,7 @@ uint32_t __OS_residentPages(process_descriptor_t * p)
   if (p == NULL || !p->isAlive || p->tss == NULL) return 0;
   pml4 = PHYS_TO_VIRT(THREAD_SPACE(p->tss));
   pdpt = PHYS_TO_VIRT(PTE_FRAME(pml4[0]));
-  for (i = 1; i < 512; i++) {
+  for (i = 0; i < 512; i++) {
     pte_t * pd;
     if (!(pdpt[i] & PF_PRESENT)) continue;
     pd = PHYS_TO_VIRT(PTE_FRAME(pdpt[i]));
@@ -443,7 +444,7 @@ vaddr_t __OS_mapRamdisk(void)
   rg_insert(&(desc->regions), RAMDISK_BASE >> 12, npages, RG_COMMITTED, RG_READ, RG_KERNEL);
   for (i = 0; i < npages; i++) {
     vaddr_t va = RAMDISK_BASE + (vaddr_t)i * PAGE_SIZE;
-    paddr_t f = (paddr_t)ramdisk + (paddr_t)i * PAGE_SIZE;
+    paddr_t f = (paddr_t)BOOT_PA(ramdisk) + (paddr_t)i * PAGE_SIZE;
       *arch_pte_make_in(top, va) = f | PF_PRESENT | PF_USER | PF_SHARED | PF_NX;
   }
   return RAMDISK_BASE;
@@ -469,7 +470,7 @@ int arch_space_fork(paddr_t * pd, paddr_t * mirror)
   int i, j, k, nomem = 0;
   if (top == 0) return -12;               /* -ENOMEM */
   dst = PHYS_TO_VIRT(PTE_FRAME(((pte_t *)PHYS_TO_VIRT(top))[0]));
-  for (i = 1; i < 512; i++) {
+  for (i = 0; i < 512; i++) {
     pte_t * spd, * dpd;
     if (!(src[i] & PF_PRESENT)) continue;
     if ((dst[i] = new_frame()) == 0) { nomem = 1; break; }

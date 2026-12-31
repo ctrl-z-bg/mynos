@@ -1,0 +1,21 @@
+$NetBSD$
+
+MyNOS: Liberation Sans, Serif and Mono (/share/fonts, the same widths)
+for Arial, Times New Roman and Courier New, asked for by name (without
+fontconfig, which says so on other systems, Wine's own lists only go by
+the font's family, and gave Liberation Sans for all three). Replacements
+are used only where no font of that name is there: Microsoft's own, if
+installed in the prefix, come first.
+
+--- loader/wine.inf.in.orig
++++ loader/wine.inf.in
+@@ -516,6 +516,9 @@
+ HKLM,%FontSubStr%,"Times New Roman Greek,161",,"Times New Roman,161"
+ HKLM,%FontSubStr%,"Times New Roman TUR,162",,"Times New Roman,162"
+ HKLM,System\CurrentControlSet\Hardware Profiles\Current\Software\Fonts,"LogPixels",0x10003,0x00000060
++HKCU,Software\Wine\Fonts\Replacements,"Arial",,"Liberation Sans"
++HKCU,Software\Wine\Fonts\Replacements,"Times New Roman",,"Liberation Serif"
++HKCU,Software\Wine\Fonts\Replacements,"Courier New",,"Liberation Mono"
+ 
+ [MCI]
+ HKLM,%Mci32Str%,"AVIVideo",,"mciavi32.dll"

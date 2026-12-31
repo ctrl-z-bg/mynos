@@ -10,7 +10,7 @@
 */
 
 /* thsig: signals sent to threads, under load, on four processors
-   (mynos-m3mx.9; x86-64). For the given seconds (default 10):
+   (mynos-m3mx.9; x86-64, and AArch64: mynos-m3mx.12). For the given seconds (default 10):
    - 8 workers do, at random, what programs do: compute (twice, compared:
      registers a handler would have spoilt), allocate and check blocks,
      sleep, wait on a condition, take contended mutexes, read and write an
@@ -46,7 +46,7 @@
 #include <sys/wait.h>
 #include <mynos.h>
 
-#ifdef __x86_64__
+#if defined(__x86_64__) || defined(__aarch64__)
 #define NW 8                            /* workers */
 #define NC 2                            /* the spawner's threads at once */
 #define NS 3                            /* senders */
@@ -66,6 +66,7 @@ static long ms_now(void)
   return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+#if defined(__x86_64__)
 static long raw(long n, long a, long b, long c)
 {
   long r;
@@ -73,6 +74,15 @@ static long raw(long n, long a, long b, long c)
   return r;
 }
 #define tgkill(p, t, s) raw(234, (p), (t), (s))
+#else
+static long raw(long n, long a, long b, long c)
+{
+  register long x8 __asm__("x8") = n, x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c;
+  __asm__ volatile ("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+  return x0;
+}
+#define tgkill(p, t, s) raw(131, (p), (t), (s))  /* (AArch64's number, mynos-m3mx.12) */
+#endif
 
 static volatile int stop, spawn_stop;
 static int to_process;                  /* ("kill": every send the process's, the kernel's) */
@@ -480,5 +490,5 @@ static int run(int secs)
   return failed != 0;
 }
 #else
-int main(void) { printf("thsig: x86-64 only\n"); return 0; }
+int main(void) { printf("thsig: x86-64 and AArch64 only\n"); return 0; }
 #endif

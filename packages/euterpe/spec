@@ -3,7 +3,7 @@
 # are euterpe/, as Orpheus's are orpheus/. An application: it uses the
 # system's services as they are (soundd to play, imaged for its splash).
 NAME=euterpe
-VERSION=0.6.0
+VERSION=0.6.1
 DESCRIPTION='Euterpe, a digital audio workstation for mixing and mastering: WAV, FLAC, MP3 and other recordings on a timeline, non-destructive editing with undo, a mixer with buses, FX returns and send knobs, effects in chains (a parametric EQ with an analyser, compressor, multiband compressor, limiter, loudness maximizer with true peak, gate, de-esser, exciter, stereo imager, guitar cabinet, reverbs including a convolution reverb with real spaces or your own impulse responses, delay, modulation; the dynamics drawn as curves you drag), noise reduction and hum removal, clickless edits, clip volume, time stretch and transpose, recording with a metronome and punch in and out (low-latency duplex sound, USB interfaces too), MIDI tracks played by SoundFonts (SF2) with a piano roll and MIDI files, a drum sequencer, chains and presets of your own, automation, CLAP, LV2 and VST3 plugins (each in a process of its own, their own windows through X), loudness meters (LUFS, true peak), regions (a gig cut into its songs), projects, export to WAV or MP3 brought to a loudness'
 CATEGORY=multimedia
 LICENSE=MIT
@@ -25,4 +25,8 @@ EXTRA='packages/euterpe/splash.jpg:splash.jpg packages/euterpe/irs/CREDITS.txt:i
 # Gui's column search in the runtime (caml_gfx_band_columns, installed by
 # Display_buffers; mynos-dchy.41): on a Pi 500 playing, 0.75 ms a frame less
 NATIVE_LINKS="caps display_buffers"
+# the effects' inner loops: their small float helpers inlined (fewer floats
+# boxed a frame: 206 words a frame through every effect, 131 with it;
+# mynos-dchy.33)
+NATIVE_FLAGS="-inline 200"
 NATIVE_EXTRA='ports/clap/claphost:bin/claphost ports/lv2/lv2host:bin/lv2host ports/vst3/out/vst3host:bin/vst3host ports/vst3/out/libstdc++.so.6:bin/libstdc++.so.6 ports/vst3/out/libgcc_s.so.1:bin/libgcc_s.so.1'

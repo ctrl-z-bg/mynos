@@ -10,7 +10,8 @@ type t = {
   peaks : Peaks.t;
   ic : In_channel.t;
   lock : Mutex.t;
-  same : bool;          (* two channels, every sample the same: played as one (mynos-dchy.74) *)
+  mutable same : bool;  (* two channels, every sample the same: played as one (mynos-dchy.74);
+                           known once its waveform is made *)
 }
 
 (* the home of who runs this program (login's HOME); /home/user on a MyNOS
@@ -37,8 +38,14 @@ let mark path =
     with Sys_error _ | Invalid_argument _ -> "" in
   Printf.sprintf "%Ld.%d.%s" size (mtime path) (String.sub (Digest.to_hex (Digest.string ends)) 0 12)
 
-(* the waveform's file: by the source's name and mark *)
-let peaks_path path = Printf.sprintf "%s/%s.%s.peaks" cache_dir (Filename.basename path) (mark path)
+(* the waveform's file: by the source's name and mark; beside the
+   recording first (a hidden .peaks folder: it goes where the drive goes,
+   as REAPER's .reapeaks, mynos-dchy.78), else in ~/.euterpe (read-only
+   media, and the waveforms kept before) *)
+let peaks_paths path =
+  let name = Printf.sprintf "%s.%s.peaks" (Filename.basename path) (mark path) in
+  [ Filename.concat (Filename.concat (Filename.dirname path) ".peaks") name; Filename.concat cache_dir name ]
+let peaks_path path = List.nth (peaks_paths path) 1
 
 (* [len] bytes from [off] (an Int64), fewer at the end *)
 let read_at64 ic off len =
@@ -74,17 +81,53 @@ let read s start n =
 let same_in (buf : float array) n =
   let rec go f = f >= n || (Float.equal buf.(2 * f) buf.(2 * f + 1) && go (f + 1)) in go 0
 
+(* [read] into a buffer of the calling domain's, given back each time:
+   valid until that domain reads again (the mix, which uses each read at
+   once: no array of a block's frames allocated a read, a gig's 14 tracks
+   ran the major collector every 70 ms, mynos-dchy.77) *)
+let dls_out = Domain.DLS.new_key (fun () -> ref [||])
+let dls_bytes = Domain.DLS.new_key (fun () -> ref Bytes.empty)
+let dls_mono = Domain.DLS.new_key (fun () -> ref [||])
+let read_shared s start n =
+  let ch = s.info.Wav.channels in
+  let ob = Domain.DLS.get dls_out and bb = Domain.DLS.get dls_bytes in
+  if Array.length !ob < n * ch then ob := Array.make (n * ch) 0. else Array.fill !ob 0 (n * ch) 0.;
+  let out = !ob in
+  let a = max 0 start and b = min s.info.Wav.frames (start + n) in
+  if b > a then begin
+    let bpf = Wav.bytes_per_frame s.info in
+    let len = (b - a) * bpf in
+    if Bytes.length !bb < len then bb := Bytes.create len;
+    let got = Mutex.protect s.lock (fun () ->
+        In_channel.seek s.ic (frame_at s.info a);
+        let rec fill o = if o >= len then o else match In_channel.input s.ic !bb o (len - o) with 0 -> o | k -> fill (o + k) in
+        fill 0) in
+    Wav.decode s.info (Bytes.unsafe_to_string !bb) 0 (got / bpf) out ((a - start) * ch)
+  end;
+  (out, ch)
+
 (* the mono source's frames: [read], and for two channels the same, the
    left alone *)
 let read_play s start n =
   if not s.same then read s start n
   else let a, _ = read s start n in (Array.init n (fun f -> a.(2 * f)), 1)
 
-(* the waveform computed: the whole file read once, [progress] told the
-   fraction done; and whether its two channels are the same *)
-let compute_peaks ic info progress =
+(* the same into the domain's buffer (the mix's reader); two channels the
+   same: read as they are, ch said 2 (the mix takes the left of each frame
+   for a mono clip; the waveform's lanes are Euterpe's own) *)
+let read_mix s start n =
+  if not s.same then read_shared s start n
+  else
+    let a, _ = read_shared s start n in
+    let m = Domain.DLS.get dls_mono in
+    if Array.length !m < n then m := Array.make n 0.;
+    for f = 0 to n - 1 do !m.(f) <- a.(2 * f) done;
+    (!m, 1)
+
+(* the waveform computed into [b]: the whole file read once, [progress]
+   told the fraction done; whether its two channels are the same *)
+let fill_peaks ic info b progress =
   let same = ref (info.Wav.channels = 2) in
-  let b = Peaks.builder ~channels:info.Wav.channels ~frames:info.Wav.frames in
   let chunk = 1 lsl 16 in
   let bpf = Wav.bytes_per_frame info in
   let buf = Array.make (chunk * info.Wav.channels) 0. in
@@ -102,7 +145,13 @@ let compute_peaks ic info progress =
       end
     end in
   go 0;
-  (Peaks.finish b, !same)
+  ignore (Peaks.finish b);
+  !same
+
+let compute_peaks ic info progress =
+  let b = Peaks.builder ~channels:info.Wav.channels ~frames:info.Wav.frames in
+  let same = fill_peaks ic info b progress in
+  (Peaks.made b, same)
 
 (* whether its two channels are the same, the file read (a waveform kept
    from before this was known) *)
@@ -118,8 +167,25 @@ let check_same ic info =
      n = 0 || (Wav.decode info bytes 0 n buf 0; same_in buf n && go (f + n))) in
   go 0
 
-(* a WAV file opened: its waveform from the cache, else computed and kept *)
-let open_wav ?(progress = fun _ -> ()) path =
+(* the waveform kept: beside the recording if it can be written there,
+   else in ~/.euterpe; its channels' sameness beside it *)
+let keep_peaks path p same =
+  let rec go = function
+    | [] -> ()
+    | pp :: rest ->
+      (try
+         let dir = Filename.dirname pp in
+         (try Unix.mkdir dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+         Out_channel.with_open_bin pp (fun oc -> Peaks.save oc p);
+         Out_channel.with_open_bin (pp ^ ".same") (fun oc -> output_string oc (if same then "1" else "0"))
+       with Sys_error _ | Unix.Unix_error _ -> (try Sys.remove pp with Sys_error _ -> ()); go rest) in
+  go (peaks_paths path)
+
+(* a WAV file opened: its waveform from the cache, else computed and kept.
+   [background] given: not waited for: the source at once (played, placed,
+   its clip drawn as its waveform comes), the waveform made by the job
+   given to it, on its own reading of the file (mynos-dchy.78) *)
+let open_wav ?(progress = fun _ -> ()) ?background path =
   match In_channel.open_bin path with
   | exception Sys_error e -> Error e
   | ic ->
@@ -127,11 +193,12 @@ let open_wav ?(progress = fun _ -> ()) path =
     match Wav.parse ~read:(read_at ic) ~size with
     | Error e -> In_channel.close ic; Error (Filename.basename path ^ ": " ^ e)
     | Ok info ->
-      let pp = peaks_path path in
-      let cached = match In_channel.with_open_bin pp Peaks.load with
-        | Some p when p.Peaks.frames = info.Wav.frames && p.Peaks.channels = info.Wav.channels -> Some p
-        | _ -> None
-        | exception Sys_error _ -> None in
+      let found = List.find_map (fun pp ->
+          match In_channel.with_open_bin pp Peaks.load with
+          | Some p when p.Peaks.frames = info.Wav.frames && p.Peaks.channels = info.Wav.channels -> Some (pp, p)
+          | _ -> None
+          | exception Sys_error _ -> None) (peaks_paths path) in
+      let pp, cached = match found with Some (pp, p) -> (pp, Some p) | None -> (peaks_path path, None) in
       (* (whether its channels are the same: kept beside the waveform, "1" or "0") *)
       let same_path = pp ^ ".same" in
       let keep_same v = try Out_channel.with_open_bin same_path (fun oc -> output_string oc (if v then "1" else "0")) with Sys_error _ -> () in
@@ -141,22 +208,33 @@ let open_wav ?(progress = fun _ -> ()) path =
             | "1" -> true | "0" -> false
             | _ | exception Sys_error _ -> let v = check_same ic info in keep_same v; v in
           (p, same)
-        | None ->
+        | None when background = None ->
           let p, same = compute_peaks ic info progress in
-          (try
-             (try Unix.mkdir cache_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
-             Out_channel.with_open_bin pp (fun oc -> Peaks.save oc p);
-             keep_same same
-           with Sys_error _ | Unix.Unix_error _ -> ());
-          (p, same) in
-      Ok { path; name = Filename.basename path; info; peaks; ic; lock = Mutex.create (); same }
+          keep_peaks path p same;
+          (p, same)
+        | None -> (Peaks.made (Peaks.builder ~channels:info.Wav.channels ~frames:info.Wav.frames), false) in
+      let s = { path; name = Filename.basename path; info; peaks; ic; lock = Mutex.create (); same } in
+      (match background, cached with
+       | Some run, None ->
+         (* (the builder the source's waveform already is, filled) *)
+         let b = Peaks.builder_of peaks in
+         run (fun () ->
+             match In_channel.open_bin path with
+             | exception Sys_error _ -> ignore (Peaks.finish b)
+             | ic2 ->
+               Fun.protect ~finally:(fun () -> In_channel.close ic2) (fun () ->
+                   let same = fill_peaks ic2 info b (fun _ -> ()) in
+                   s.same <- same;
+                   keep_peaks path s.peaks same))
+       | _ -> ());
+      Ok s
 
 (* a FLAC file: decoded once into a WAV in the cache (16 or 24 bits, as
    its stream; 32: floats), then opened as one; [progress] told the
    fraction decoded, then the waveform's *)
 let flac_cache path = Printf.sprintf "%s/%s.%s.wav" cache_dir (Filename.basename path) (mark path)
 
-let open_flac ?(progress = fun _ -> ()) path =
+let open_flac ?(progress = fun _ -> ()) ?background path =
   let cached = flac_cache path in
   let decode () =
     (try Unix.mkdir cache_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
@@ -202,7 +280,7 @@ let open_flac ?(progress = fun _ -> ()) path =
   match (if Sys.file_exists cached then Ok () else (try decode (); Ok () with Flac.Bad e -> Error (Filename.basename path ^ ": " ^ e) | Sys_error e -> Error e)) with
   | Error e -> Error e
   | Ok () ->
-    match open_wav ~progress:(fun f -> progress (0.5 +. 0.5 *. f)) cached with
+    match open_wav ?background ~progress:(fun f -> progress (0.5 +. 0.5 *. f)) cached with
     | Ok s -> Ok { s with name = Filename.basename path }
     | Error e -> Error e
 
@@ -233,7 +311,7 @@ let webaudio op nums blobs =
 let compressed = [ ".mp3"; ".ogg"; ".oga"; ".opus"; ".m4a"; ".aac" ]
 let is_compressed path = List.exists (Filename.check_suffix (String.lowercase_ascii path)) compressed
 
-let open_decoded ?(progress = fun _ -> ()) ~rate path =
+let open_decoded ?(progress = fun _ -> ()) ?background ~rate path =
   let cached = Printf.sprintf "%s/%s.%s.%d.wav" cache_dir (Filename.basename path) (mark path) rate in
   let decode () =
     (try Unix.mkdir cache_dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ());
@@ -271,14 +349,14 @@ let open_decoded ?(progress = fun _ -> ()) ~rate path =
                                                                      | Mynos.Error _ -> Error "no media service (mediad)")) with
   | Error e -> Error e
   | Ok () ->
-    match open_wav ~progress:(fun f -> progress (0.5 +. 0.5 *. f)) cached with
+    match open_wav ?background ~progress:(fun f -> progress (0.5 +. 0.5 *. f)) cached with
     | Ok s -> Ok { s with name = Filename.basename path }
     | Error e -> Error e
 
 (* a source at another rate than [rate] resampled into the cache once (a
    float WAV at [rate]), then opened as one (mynos-dchy.12); [progress]
    told the fraction resampled, then the waveform's *)
-let resampled ?(progress = fun _ -> ()) (s : t) rate =
+let resampled ?(progress = fun _ -> ()) ?background (s : t) rate =
   let from_rate = s.info.Wav.rate and ch = s.info.Wav.channels and frames = s.info.Wav.frames in
   let cached = Printf.sprintf "%s/%s.%s.r%d.wav" cache_dir (Filename.basename s.path) (mark s.path) rate in
   let make () =
@@ -306,18 +384,24 @@ let resampled ?(progress = fun _ -> ()) (s : t) rate =
   match (if Sys.file_exists cached then Ok () else (try make (); Ok () with Sys_error e -> Error (s.name ^ ": " ^ e))) with
   | Error e -> Error e
   | Ok () ->
-    match open_wav ~progress:(fun f -> progress (0.6 +. 0.4 *. f)) cached with
+    match open_wav ?background ~progress:(fun f -> progress (0.6 +. 0.4 *. f)) cached with
     | Ok r -> Ok { r with name = s.name }
     | Error e -> Error e
 
 (* a file by its kind; the compressed ones decoded at [rate], the others
    resampled to it when at another (no [rate]: as they are) *)
-let open_file ?progress ?rate path =
+let open_file ?progress ?background ?rate path =
   let opened =
-    if Filename.check_suffix (String.lowercase_ascii path) ".flac" then open_flac ?progress path
-    else if is_compressed path then open_decoded ?progress ~rate:(Option.value rate ~default:48000) path
-    else open_wav ?progress path in
+    if Filename.check_suffix (String.lowercase_ascii path) ".flac" then open_flac ?progress ?background path
+    else if is_compressed path then open_decoded ?progress ?background ~rate:(Option.value rate ~default:48000) path
+    else
+      (* (at another rate: resampled first, its own waveform then; this one's not wanted) *)
+      let other = match rate with
+        | Some r -> (match In_channel.with_open_bin path (fun ic -> Wav.parse ~read:(read_at ic) ~size:(file_size path)) with
+            | Ok i -> i.Wav.rate <> r | Error _ -> false | exception Sys_error _ -> false)
+        | None -> false in
+      open_wav ?progress ?background:(if other then Some (fun _ -> ()) else background) path in
   match opened, rate with
-  | Ok s, Some r when s.info.Wav.rate <> r -> resampled ?progress s r
+  | Ok s, Some r when s.info.Wav.rate <> r -> resampled ?progress ?background s r
   | o, _ -> o
 

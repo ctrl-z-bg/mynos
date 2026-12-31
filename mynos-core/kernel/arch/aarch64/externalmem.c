@@ -39,7 +39,8 @@ static void setExternal(pid_t pid, vaddr_t va, paddr_t frame, pte_t flags)
    (a read-only page of the sender's stays so: a write there is refused,
    a copy-on-write mark is a writable region's), a copy of a shared page,
    a page not touched yet as one; or (MYNOS_IPC_SHARED) the frame shared,
-   writable on both sides */
+   writable on both sides, cached for the receiver unless the sender asks
+   for its own (MYNOS_IPC_UNCACHED) */
 static int32_t mapPageTo(pid_t pid, vaddr_t sender, vaddr_t receiver, uint32_t mode)
 {
   pte_t * pte = arch_pte(sender);
@@ -71,6 +72,7 @@ static int32_t mapPageTo(pid_t pid, vaddr_t sender, vaddr_t receiver, uint32_t m
     }
     frame = PTE_FRAME(*pte);
     pmem_set(frame >> 12);
+    if (mode & MYNOS_IPC_UNCACHED) rw |= *pte & PF_UNCACHED;
     setExternal(pid, receiver, frame, rw | PF_SHARED | PF_PRESENT);
   }
   return 0;
@@ -85,13 +87,13 @@ int32_t __OS_mapPagesTo(pid_t pid, uint32_t lpage, uint32_t npages, uint32_t mod
     if (!__mem_sendablePage(lpage + i, (mode & MYNOS_IPC_SHARED) != 0))
       return MYNOS_ERR_INVALID;
     /* (a committed page never touched: its entry made first) */
-    e = __mem_userPage((vaddr_t)(lpage + i) << 12);
+    e = __mem_userPage(LP_ADDR(lpage + i));
     if (e == NULL || *e == 0 || IS_PAGER_ENTRY(*e)) return MYNOS_ERR_INVALID;
   }
   newLPage = rg_alloc(&(proc(pid)->regions), npages, RG_COMMITTED, RG_READ | RG_WRITE, 0);
   if (newLPage < USERMINPAGE) return MYNOS_ERR_FULL;
   for (i = 0; i < npages; i++)
-    mapPageTo(pid, (vaddr_t)(lpage + i) << 12, (vaddr_t)(newLPage + i) << 12, mode);
+    mapPageTo(pid, LP_ADDR(lpage + i), LP_ADDR(newLPage + i), mode);
   return newLPage;
 }
 

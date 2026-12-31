@@ -12,9 +12,11 @@
 /*
  * x86-64's page tables, as generic memory code asks for them (paging.h;
  * doc/decisions/x86-64.md, choice 4). Every table is reached through the
- * direct map. The kernel's gigabyte has one page directory, whose 511
- * page tables are made at boot: every address space points at it
- * (PDPT[0]), so the kernel's mappings are the same in all of them.
+ * direct map. The kernel's gigabyte (KERNEL_VBASE, at the top:
+ * doc/decisions/higher-half.md) has one page directory, whose 511 page
+ * tables are made at boot, in one PDPT (entry 510) that every address
+ * space points at (PML4[511]), so the kernel's mappings are the same in
+ * all of them; a process's PML4[0] is all its own.
  */
 
 #include "mem/mem.h"
@@ -22,7 +24,7 @@
 #include "video.h"
 #include "kutils.h"
 
-paddr_t kernel_pml4, kernel_pd;
+paddr_t kernel_pml4, kernel_pd, kernel_pdpt;
 
 static paddr_t new_table(void)
 {
@@ -59,21 +61,24 @@ pte_t * arch_pte_make(vaddr_t va)
 void x86_pat_init(void);                       /* gdt.c */
 
 /* the kernel's space at boot: its page directory and all its page
-   tables, the boot's pages and the modules mapped at linear == physical,
-   the direct map kept (start.asm's), and the switch to these tables */
+   tables, the boot's pages and the modules mapped in its gigabyte at
+   their physical address plus KERNEL_VBASE (BOOT_VA), the direct map kept
+   (start.asm's), and the switch to these tables: nothing of the low half
+   is mapped any more (start.asm's identity map of the first gigabyte, the
+   boot's, gone) */
 void arch_init_kernel_space(uint32_t first_free_phy_page, const paddr_t * start,
 			    const uint32_t * len, int n)
 {
   paddr_t pdpt, page;
   extern char boot_pml4[];                       /* start.asm's */
-  pte_t * pd, * pml4, * boot = PHYS_TO_VIRT((paddr_t)(vaddr_t)boot_pml4);
+  pte_t * pd, * pml4, * boot = PHYS_TO_VIRT((paddr_t)((vaddr_t)boot_pml4 - KERNEL_VBASE));
   int i;
 
   kernel_pml4 = new_table();
-  pdpt = new_table();
+  pdpt = kernel_pdpt = new_table();
   kernel_pd = new_table();
   pml4 = PHYS_TO_VIRT(kernel_pml4);
-  pml4[0] = pdpt | PF_PRESENT | PF_READWRITE | PF_USER;
+  pml4[511] = pdpt | PF_PRESENT | PF_READWRITE | PF_USER;
   pml4[256] = boot[256];                         /* the direct map */
   /* the direct map past start.asm's first 4 GB, to the RAM's end (boot.c:
      a PC's memory map, mynos-gx3x.1): a page directory of 2 MB pages for
@@ -93,19 +98,21 @@ void arch_init_kernel_space(uint32_t first_free_phy_page, const paddr_t * start,
       dpdpt[gb] = t | PF_PRESENT | PF_READWRITE;
     }
   }
-  ((pte_t *)PHYS_TO_VIRT(pdpt))[0] = kernel_pd | PF_PRESENT | PF_READWRITE | PF_USER;
+  ((pte_t *)PHYS_TO_VIRT(pdpt))[(KERNEL_VBASE >> 30) & 511] = kernel_pd | PF_PRESENT | PF_READWRITE | PF_USER;
   pd = PHYS_TO_VIRT(kernel_pd);
   printk("Allocating the kernel's 511 page tables...");
   for (i = 0; i < 511; i++)                      /* the last: unused */
     pd[i] = new_table() | PF_PRESENT | PF_READWRITE;
   printk(" done\n");
 
-  /* the boot's pages, identity-mapped */
+  /* the boot's pages, at BOOT_VA (page 0 too: the BIOS's data, the
+     processors' trampoline; read through the direct map, but kept where
+     they were); the kernel's pages at those addresses are taken */
   for (page = 0; page < first_free_phy_page; page++)
-    *arch_pte_make_in(kernel_pml4, page << 12) = (page << 12) | PF_PRESENT | PF_READWRITE;
+    *arch_pte_make_in(kernel_pml4, BOOT_VA(page << 12)) = (page << 12) | PF_PRESENT | PF_READWRITE;
   for (i = 0; i < n; i++)
     for (page = start[i] >> 12; page <= (start[i] + len[i] - 1) >> 12; page++)
-      *arch_pte_make_in(kernel_pml4, page << 12) = (page << 12) | PF_PRESENT | PF_READWRITE;
+      *arch_pte_make_in(kernel_pml4, BOOT_VA(page << 12)) = (page << 12) | PF_PRESENT | PF_READWRITE;
 
   __asm__ volatile ("movq %0, %%cr3" : : "r"(kernel_pml4) : "memory");
   _init_gdt();

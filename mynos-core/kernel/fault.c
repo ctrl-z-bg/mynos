@@ -27,7 +27,9 @@
 #include "kutils.h"
 
 /* the record's address: handed, the thread goes on there; 0: the process did
-   not ask, or its stack has no room */
+   not ask, or its stack has no room. (Not a signal's: sigRecordAt is not set,
+   no signal waits for it: a foreign call's record, answered by a call that
+   may wait, must not hold them: doc/decisions/foreign-calls.md) */
 vaddr_t fault_hand(struct frame * f, uint32_t what, uint32_t number, uint32_t error, vaddr_t addr)
 {
   vaddr_t entry = processTable[currProcess]->faultEntry;
@@ -99,8 +101,21 @@ long fault_signal_thread(pid_t pid, pid_t tid, int sig)
   if (sig < 1 || sig >= NSIGNALS) return -22;                      /* EINVAL */
 #ifdef ARCH_FAULT_DIVERT
   if (p->sigByThread && p->faultEntry && sig != SIGKILL && sig != SIGSTOP) {
-    t->sigDivert |= 1u << sig;
-    t->sigDivertFrom = CURRPID;
+    /* already there, not handed yet: one of each kind waits (POSIX), the
+       first sender's, as Linux's. With no record in hand the thread has not
+       been back to its program since that one came (fault_divert would
+       have handed it), and was kicked or woken then: nothing more. Kicked
+       again at each send, a thread flooded by others went in and out of
+       the kernel for their IPIs and ran no handler at all (mynos-m3mx.11).
+       In a record it may have jumped out of it since (siglongjmp) and
+       compute without a call: kicked again, so that its next way back
+       looks (without, thsig's workers waited seconds for their handlers) */
+    if (t->sigDivert & (1u << sig)) {
+      if (!t->sigRecordAt) return 0;
+    } else {
+      t->sigDivert |= 1u << sig;
+      t->sigDivertFrom = CURRPID;
+    }
     /* waiting on a futex: woken (-EINTR); in a receive that a signal may
        end (MYNOS_IPC_INTR): woken, the request abandoned (ipc.c); running
        elsewhere: made to go in and out; waiting for a service's answer
@@ -141,8 +156,9 @@ void fault_divert(struct frame * f)
 
 /* native 51: MYNOS_FAULTS_SET, the process's address (0: none);
    MYNOS_FAULTS_STACK, the calling thread's stack for them, and its size (0,
-   0: its own); MYNOS_FAULTS_RESUME, the registers of the record at a. f:
-   the caller's */
+   0: its own); MYNOS_FAULTS_RESUME, the registers of the record at a;
+   MYNOS_FAULTS_FOREIGN, the code between a and b that may make foreign
+   calls itself (0, 0: none). f: the caller's */
 long fault_call(struct frame * f, uint32_t op, vaddr_t a, vaddr_t b)
 {
   struct fault_record r;
@@ -162,8 +178,25 @@ long fault_call(struct frame * f, uint32_t op, vaddr_t a, vaddr_t b)
     if (copy_from_user(&r, (void *)a, sizeof r) < 0) return MYNOS_ERR_INVALID;
     /* (an address no program has would fault on the way out, in the kernel) */
     if (FRAME_PC(&r.regs) < USER_AREA_START || FRAME_PC(&r.regs) >= USER_AREA_END) return MYNOS_ERR_INVALID;
+    /* the last signal record handed, resumed: handled. Left set, a thread
+       that took it without a handler (sigwait: no MYNOS_FAULTS_ACCEPT)
+       and later slept a little deeper on its stack seemed still in it to
+       fault_handling: its futex was not woken for the next signal, nor for
+       any after, and it slept for good (thsig on AArch64, whose records lie
+       right under the stack pointer: no red zone; mynos-m3mx.12) */
+    if (a == currThread->sigRecordAt) currThread->sigRecordAt = 0;
     arch_fault_resume(f, &r.regs);
     return FRAME_RESULT(f);
+  case 6:
+    /* MYNOS_FAULTS_FOREIGN (doc/decisions/foreign-calls.md): what the calls
+       are is not the kernel's to know, only where they came from. Addresses
+       only, compared with an instruction's: in the program's part of the
+       space, not necessarily there yet (a library's code mapped through
+       pagerd comes page by page: __mem_userArea refused it) */
+    if ((a || b) && (a >= b || a < USER_AREA_START || b > USER_AREA_END)) return MYNOS_ERR_INVALID;
+    processTable[currProcess]->foreignLo = a;
+    processTable[currProcess]->foreignHi = b;
+    return 0;
 #ifdef ARCH_FAULT_DIVERT
   case 3: {
     /* MYNOS_FAULTS_KILL: the caller's thread whose thread pointer is a,
@@ -173,7 +206,7 @@ long fault_call(struct frame * f, uint32_t op, vaddr_t a, vaddr_t b)
        process, where another thread would run its handler (mynos-m3mx.27) */
     tss_t * t;
     if (!processTable[currProcess]->sigByThread) return MYNOS_ERR_INVALID;
-    for (t = processTable[currProcess]->tss; t && t->fs_base != a; t = t->next) ;
+    for (t = processTable[currProcess]->tss; t && ARCH_THREAD_POINTER(t) != a; t = t->next) ;
     if (t == NULL) return MYNOS_ERR_BROKEN;
     return fault_signal_thread(CURRPID, t->tid, (int)b) < 0 ? MYNOS_ERR_INVALID : 0;
   }

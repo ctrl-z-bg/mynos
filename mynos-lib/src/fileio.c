@@ -352,7 +352,7 @@ static ssize_t console_read(int port, void * buf, size_t count)
   wire_reader r;
   mynos_msg_t * msg;
   const char * data;
-  unsigned int n, run = __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE);
+  unsigned int n, run = __mynos_runs();
   int i;
 
   console_start(&w, CONSOLE_READ);
@@ -367,7 +367,7 @@ static ssize_t console_read(int port, void * buf, size_t count)
        comes a moment after */
     for (i = 0; i < 200; i++) {
       if (__mynos_signals_on) __mynos_wait_look();
-      if (__atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) != run) break;
+      if (__mynos_runs() != run) break;
       mynos_sleep(1000);
     }
     if (__mynos_signals_on) __mynos_wait_end();
@@ -1349,6 +1349,7 @@ unsigned char __mynos_drained[FDS];
 unsigned char __mynos_cloexec[FDS];
 int __mynos_signals_on;
 unsigned int __mynos_signals_run;
+__thread volatile unsigned int __mynos_own_runs;   /* (fdhooks.h) */
 void (*__mynos_on_close)(int fd);
 
 /* what a read or a write of count did (epoll's edges) */
@@ -1609,7 +1610,7 @@ static int pipes_look(struct pollfd * fds, int np, int * pslot, int * pidx, int 
   return count;
 }
 
-/* (run: __mynos_signals_run when the wait began, for the caller; sfd, sidx,
+/* (run: __mynos_runs() when the wait began, for the caller; sfd, sidx,
    sev, srev: room for nfds, the sockets' part) */
 static int poll_in(struct pollfd * fds, nfds_t nfds, int timeout, unsigned int run,
                    int * sfd, int * sidx, short * sev, short * srev)
@@ -1719,7 +1720,7 @@ static int poll_in(struct pollfd * fds, nfds_t nfds, int timeout, unsigned int r
         if (waited == 2) mynos_sleep(1000);
         if (timeout > 0 && now_ms() >= deadline) return 0;
         if (__mynos_signals_on) __mynos_wait_look();
-        if (__atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) != run) { errno = EINTR; return -1; }
+        if (__mynos_runs() != run) { errno = EINTR; return -1; }
         continue;
       }
     }
@@ -1737,7 +1738,7 @@ static int poll_in(struct pollfd * fds, nfds_t nfds, int timeout, unsigned int r
     if (count || timeout == 0 || (timeout > 0 && now_ms() >= deadline))
       return count;
     if (__mynos_signals_on) __mynos_wait_look();
-    if (__atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE) != run) { errno = EINTR; return -1; }
+    if (__mynos_runs() != run) { errno = EINTR; return -1; }
     if (event) {
       long nap = timeout < 0 ? -1 : deadline - now_ms();
       if ((nsock || pipes) && (nap < 0 || nap > slice)) nap = slice;
@@ -1784,7 +1785,7 @@ int __mynos_poll_since(struct pollfd * fds, nfds_t nfds, int timeout, unsigned i
   return r;
 }
 
-static unsigned int runs(void) { return __atomic_load_n(&__mynos_signals_run, __ATOMIC_ACQUIRE); }
+static unsigned int runs(void) { return __mynos_runs(); }
 
 int poll(struct pollfd * fds, nfds_t nfds, int timeout)
 {

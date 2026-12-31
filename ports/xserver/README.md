@@ -50,6 +50,7 @@ the size it was started with. `ports/xserver/check.sh` checks it.
 
 ## Not there yet
 
-OpenGL through X (GLX); X's old bitmap fonts, but for `fixed`; a change of the
+GLX in the server, for programs of other machines (this machine's have OpenGL
+from `ports/mesa`'s libGL); X's old bitmap fonts, but for `fixed`; a change of the
 screen's size while the server runs; programs that move the pointer
 themselves.

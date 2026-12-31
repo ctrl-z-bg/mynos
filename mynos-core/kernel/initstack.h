@@ -25,8 +25,10 @@
 /* what the auxiliary vector tells the C library: where the program's
    headers are (musl finds PT_TLS there: without it a thread's TLS block
    was taken as empty, and new threads' TLS lay on their stacks' tops),
-   each one's size, how many, and the entry. phdr 0: not in memory */
-struct auxinfo { vaddr_t phdr, phent, phnum, entry; };
+   each one's size, how many, and the entry. phdr 0: not in memory. And
+   what the processor has that a program cannot ask it, in Linux's bits
+   (0 on the x86, whose programs have cpuid) */
+struct auxinfo { vaddr_t phdr, phent, phnum, entry, hwcap, hwcap2; };
 
 /* measured first (measureInitialStack: its size, how many pages), then
    written (fillInitialStack) straight into the process's own pages, page[0]

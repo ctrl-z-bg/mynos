@@ -15,36 +15,65 @@ type t = {
   channels : int;
   frames : int;
   data : level array;                 (* [levels] of them, the finest first *)
+  built : int Atomic.t;               (* the frames whose blocks are in, from 0: [frames] when whole;
+                                         less while it is made, drawn as it comes (mynos-dchy.78) *)
 }
 
 let blocks_of frames size = (frames + size - 1) / size
 let size_of k = block * int_of_float (float factor ** float k)
 
-(* ---- building, fed in order ---- *)
+(* ---- building, fed in order: every level filled as each block of
+   the finest ends, [built] moved on: read meanwhile (another domain may
+   draw it), the blocks not yet in, nothing ---- *)
 
 type builder = {
   bchannels : int;
   bframes : int;
-  fine : level;
+  p : t;
   mutable nblock : int;               (* the block being filled *)
   mutable in_block : int;             (* its frames so far *)
   mins : float array; maxs : float array;
 }
 
+let empty_level channels frames k =
+  let n = max 1 (blocks_of frames (block * int_of_float (float factor ** float k))) in
+  let l = Bigarray.Array1.create Bigarray.float32 Bigarray.c_layout (n * channels * 2) in
+  Bigarray.Array1.fill l 0.; l
+
 let builder ~channels ~frames =
-  let n = max 1 (blocks_of frames block) in
-  { bchannels = channels; bframes = frames;
-    fine = Bigarray.Array1.create Bigarray.float32 Bigarray.c_layout (n * channels * 2);
+  let p = { channels; frames; data = Array.init levels (empty_level channels frames); built = Atomic.make 0 } in
+  { bchannels = channels; bframes = frames; p;
     nblock = 0; in_block = 0; mins = Array.make channels infinity; maxs = Array.make channels neg_infinity }
 
+(* the waveform being made: drawn as it comes *)
+let made b = b.p
+(* a builder filling a waveform made empty (made by [builder] before) *)
+let builder_of (p : t) =
+  { bchannels = p.channels; bframes = p.frames; p; nblock = 0; in_block = 0;
+    mins = Array.make p.channels infinity; maxs = Array.make p.channels neg_infinity }
+
 let flush b =
-  if b.in_block > 0 && b.nblock * b.bchannels * 2 < Bigarray.Array1.dim b.fine then begin
+  let fine = b.p.data.(0) in
+  if b.in_block > 0 && b.nblock * b.bchannels * 2 < Bigarray.Array1.dim fine then begin
+    let j = b.nblock in
     for c = 0 to b.bchannels - 1 do
-      b.fine.{(b.nblock * b.bchannels + c) * 2} <- b.mins.(c);
-      b.fine.{(b.nblock * b.bchannels + c) * 2 + 1} <- b.maxs.(c);
+      let lo = b.mins.(c) and hi = b.maxs.(c) in
+      fine.{(j * b.bchannels + c) * 2} <- lo;
+      fine.{(j * b.bchannels + c) * 2 + 1} <- hi;
+      (* (each coarser level: its block's first part set, the others joined) *)
+      let span = ref 1 in
+      for k = 1 to levels - 1 do
+        span := !span * factor;
+        let l = b.p.data.(k) and i = j / !span in
+        let o = (i * b.bchannels + c) * 2 in
+        if o + 1 < Bigarray.Array1.dim l then
+          if j mod !span = 0 then (l.{o} <- lo; l.{o + 1} <- hi)
+          else (if lo < l.{o} then l.{o} <- lo; if hi > l.{o + 1} then l.{o + 1} <- hi)
+      done;
       b.mins.(c) <- infinity; b.maxs.(c) <- neg_infinity
     done;
-    b.nblock <- b.nblock + 1; b.in_block <- 0
+    b.nblock <- j + 1; b.in_block <- 0;
+    Atomic.set b.p.built (min b.bframes (b.nblock * block))
   end
 
 (* [n] frames of [a] (interleaved, [b.bchannels] channels, from [at]) *)
@@ -81,16 +110,19 @@ let coarser channels (l : level) =
 let of_fine ~channels ~frames fine =
   let data = Array.make levels fine in
   for k = 1 to levels - 1 do data.(k) <- coarser channels data.(k - 1) done;
-  { channels; frames; data }
+  { channels; frames; data; built = Atomic.make frames }
 
-let finish b = flush b; of_fine ~channels:b.bchannels ~frames:b.bframes b.fine
+let finish b = flush b; Atomic.set b.p.built b.bframes; b.p
+
+(* whole: every block in *)
+let whole p = Atomic.get p.built >= p.frames
 
 (* ---- reading ---- *)
 
 (* channel [c]'s min and max over the frames [a, b): from the coarsest
    level whose blocks fit (a pixel's span of frames) *)
 let range p c a b =
-  let a = max 0 a and b = min p.frames b in
+  let a = max 0 a and b = min (Atomic.get p.built) (min p.frames b) in
   if b <= a then (0., 0.)
   else begin
     let k = ref (levels - 1) in

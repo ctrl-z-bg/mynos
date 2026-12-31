@@ -426,6 +426,8 @@ static int find_controller(int skip, int * bus, int * dev, int * fn)
   return -1;
 }
 
+static void dump_widgets(const char * when);
+
 int hda_open(char * what, int len)
 {
   int bus, dev, fn, i, iss, k;
@@ -485,6 +487,7 @@ int hda_open(char * what, int len)
     if (states & (1u << i)) {
       cad = i;
       if (!setup_codec(what, len)) cad = -1;
+      else dump_widgets("at start");           /* (its inputs too: the microphones' paths, mynos-y4eq) */
     }
   if (cad >= 0) break;
   snprintf(what, (size_t)len, "HD Audio at %02x:%02x.%x: no analog codec with an output (codecs %04x)", bus, dev, fn, states);

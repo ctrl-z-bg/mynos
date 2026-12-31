@@ -13,7 +13,7 @@ out=/mynos/build/x86_64/kernel
 mkdir -p "$out"
 version=$(cat /mynos/VERSION 2>/dev/null || echo unknown)
 CFLAGS="-DMYNOS -nostdinc -Wall -fno-stack-protector -fno-pie -g -mgeneral-regs-only \
-  -m64 -mno-red-zone -mcmodel=small -ffreestanding ${KERNEL_OPT:--O2} -fno-strict-aliasing -fno-delete-null-pointer-checks \
+  -m64 -mno-red-zone -mcmodel=kernel -ffreestanding ${KERNEL_OPT:--O2} -fno-strict-aliasing -fno-delete-null-pointer-checks \
   -I$k -I$k/arch/x86_64 -I/mynos/mynos-lib/include -DMYNOS_VERSION=\"$version\""
 objs=
 fails=
@@ -28,6 +28,11 @@ nasm -f elf64 $k/arch/x86_64/start.asm -o $out/start.o
 nasm -f elf64 $k/arch/x86_64/entry.asm -o $out/entry.o
 nasm -f elf64 $k/arch/x86_64/ap.asm -o $out/ap.o
 nasm -f elf64 -i/mynos/third_party/fonts/ $k/arch/x86_64/font.asm -o $out/font.o
-ld -m elf_x86_64 -nostdlib $out/start.o $out/entry.o $out/ap.o $out/font.o $objs -Ttext 0x200000 -o $out/../kernel64.elf
-objcopy -O elf32-i386 $out/../kernel64.elf $out/../kernel.elf
+# linked in the kernel's gigabyte at the top (0xFFFFFFFF80000000 + its
+# physical 2 MB: arch/x86_64/kernel.ld, doc/decisions/higher-half.md), with
+# -mcmodel=kernel; in the 32-bit copy QEMU's -kernel and GRUB load every
+# section's address is its physical one (the bytes the same)
+ld -m elf_x86_64 -nostdlib -T $k/arch/x86_64/kernel.ld $out/start.o $out/entry.o $out/ap.o $out/font.o $objs -o $out/../kernel64.elf
+objcopy -O elf32-i386 --change-section-vma '*-0xFFFFFFFF80000000' --change-start -0xFFFFFFFF80000000 \
+    $out/../kernel64.elf $out/../kernel.elf
 echo "build/x86_64/kernel.elf"

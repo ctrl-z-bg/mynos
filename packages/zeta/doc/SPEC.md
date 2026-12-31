@@ -631,6 +631,49 @@ game "Castle" for msx1 megarom 128
   0, not in page 1 (banked code prints them through its `tr_0_`
   trampolines, bank 0 mapped as the text routines run): Knossos's home
   521 bytes larger. A game without it keeps its bytes.
+- **The Spectrum's cells on the MSX** (`game … cells`, 2026-12-30,
+  mynos-4zav.77; runtime/msxcell.asm; the Escape Trial on the MSX1): a
+  game for the Spectrum first keeps its screen as the Spectrum's there:
+  screen 2 a bitmap of 8 x 8 cells, its text, numbers, tiles, `cls`,
+  `color` and `border` drawn in it as zx.asm draws them, the colours
+  Spectrum's attributes (zx_amap, the tiles' ZX_AT, the glyph pages
+  ZX_GL at the top of the RAM: the program's under 0xE900), each turned
+  into the TMS9918's nearest as it is written (FLASH none). zx_amap is
+  the screen's attributes there, every writer keeping it (a game's
+  assembly reads and writes them in it, then `zc_attrs_show`; a cell's
+  pixels `zc_or8`); `zx_ula_attr`, `zt_border` and `zt_map` are there
+  under their Spectrum names for a game's assembly, `rt_txt_*` called in
+  it are the cells'. A screen's picture (below) is drawn by zc_pic,
+  uncompressed in a MegaROM's bank (no room in the RAM to decompress a
+  screen), `dark N`, `tint T` as the Spectrum's; `data N` (the 128K's
+  data banks) puts tables in the home. The Spectrum's build ignores it.
+- **A whole Spectrum game with `cells` on a MegaROM** (2026-12-30,
+  Knossos): a procedure's or a scene's `bank 0` (the 128K's code bank of
+  the home's second half) is the MegaROM's last bank, a table's `bank 0`
+  the home (read from every bank); `NAME@N` (the 128K's data bank N
+  mapped) a call as any, data N's tables in the home; zc_lines (a table
+  of lines of text, Knossos's txt_lines) in page 1 and called straight
+  from a bank, its table in its caller's bank, as are the names a game's
+  assembly gives it (`NAME equ zc_lines`); the painted blocks `face_at`
+  reaches (its constants, else all) in RAM, the game paints them; with
+  large sprites, `backdrop tiles` copies the bitmap into their backdrop
+  (zc_backdrop), the text drawn there while it is the screen, `cls` and a
+  room drawn ending it, and an isometric world's compositor's buffers
+  (zi_buf, zi_cbuf) in their backdrop (zf_area), never on the screen
+  together.
+- **An assembly block's data in RAM on the MSX** (2026-12-30): the MSX's
+  code is in ROM, so a block's data the code writes (`.x: db 0` with `ld
+  (.x),a`, or its address taken where the block writes through a
+  pointer) is moved to RAM, its first values copied there at the boot,
+  and an instruction whose operand the block writes (`.x: sub 99` with
+  `ld (.x+1),a`: `ld r,n` and the operations on A with n) reads it from
+  RAM instead, its registers and flags as they were (gen.ml's
+  asm_data_to_ram, asm_smc_to_ram); a `db` line's strings too, labelled
+  runs one after another moved together (a text read on from its first);
+  a block's own global label moves only when stored to (`ld (NAME),…`),
+  keeping its name; a label marked `;@rom` on its line stays in the ROM
+  (read only, the RAM short). The Spectrum's code is in RAM: its bytes as
+  they were.
 - **A loading screen** (the Spectrum's): `game "Knossos" for zx128 loading
   "f.png"`, a picture 256 pixels wide and 8 to 192 high (a multiple of 8),
   in the Spectrum's colours (0xD7, or 0xFF for BRIGHT, a component), two
@@ -669,9 +712,15 @@ game "Castle" for msx1 megarom 128
 ```
 when msx2:
     scene Caves … line at 160: …       # line at: not yet
-when zx48, zx128: const MAX_SPRITES = 6     # not yet on one line (zt: the declarations below, indented)
-when not zx: const MAX_SPRITES = 12         # not yet (not, and on one line)
+when zx48, zx128: const MAX_SPRITES = 6     # on one line: built (2026-12-30)
+when not zx: const MAX_SPRITES = 12         # not yet (not)
 ```
+
+A procedure, an actor, a scene or a constant of one machine can be
+written on the `when` line itself, its body indented under it as usual
+(**Built** 2026-12-30, mynos-4zav.77: Knossos's duel, the Spectrum's
+procedures with their text as it was): `when zx: proc vase_lift(c0: u8,
+…):`, `when zx: const VASE_ATTR = 0x10`.
 
 `when … else:` is a pair; there are no chains. **zt today:** `else when
 …:` is accepted and read as `else:`.
@@ -872,6 +921,29 @@ sprites masked                                          # ZX: masked, timed agai
   the next flush. Cost, two 48 x
   64 figures both moving every frame: about 3 frames a step with
   `shifts`, 4 shifted as drawn. 8 figures at most, 255 frames.
+  **On the MSX, a trial** (2026-12-29, mynos-3rsx.55; `figduel.zt`, Knossos's
+  two fighters on the MSX1 and the MSX2): `figure (w, h) shifts 1 nomask
+  [clip N]` (`runs` taken, of no use), `draw`, `flush sprites`, `backdrop`,
+  `S.turn()`, the same pixels (`figpix.zt`), drawn in software on screen 2
+  (`runtime/figmsx.asm`), which the game sets as a bitmap (names 0 to 255
+  three times), its cells' first colour the ink. The frames by columns in a
+  MegaROM's banks (`megarom N`, ASCII16), with `S.turn()` the mirrored ones
+  too (the ROM is not turned in place); `backdrop` a copy of the patterns in
+  RAM (7 KB in all). Only the cells with ink, before or now, are written.
+  The duel's fighters (112 and 128 x 96), a new frame each time: one 52,000
+  T (15 ms), both 114,000 (32 ms); the Spectrum 128K's 27 ms and 61. Without
+  `shifts`, a figure on the MSX is of hardware sprites, as before. Not there:
+  masks, other `shifts`; `mirror` not tried.
+  **`backdrop tiles` on the MSX** (2026-12-30, mynos-3rsx.56; Knossos's whole
+  duel, `dueltrial.zt`, `duel/vase_msx.zt`): the first one after `screen tiles`
+  makes the screen a bitmap: its tiles and texts drawn in the RAM's copy (a
+  tile's line whose first colour is `color`'s paper turned over: the ink is the
+  figures'), the cells black on black, the program's to colour; the glyphs are
+  kept in the sprites' patterns, so a game with it has no hardware sprites. From
+  then on `text` and `number` write there and the next flush shows them, under
+  the figures; `cls` blacks the cells, a `screen` statement ends it, a further
+  `backdrop tiles` sends the whole copy, no figure on it. `bank 0` on a proc, an
+  actor or a scene is the home, as on the 128K.
 - **`sprites clash`** and **`sprites mono`** act only on the ZX; on the
   other machines they do nothing. With `clash` a sheet of several colours
   gives the cell the frame's most frequent ink.
@@ -1790,7 +1862,7 @@ block) and `W.floor(x, y, z, w, d)` (the highest block top under the
 footprint at or below z, else 0): walking, falling, jumping onto blocks,
 written in the game (`isoroom.zt`); and the same by the vocabulary,
 `actor Hero iso walker picture P [height h] [foot f] [x X y Y z Z]
-[speed n] [jump j] [slot k] [turns] [steps n] [stride s] [slide n]:` (a singleton: its place `wx`, `wy`, `wz`;
+[speed n] [jump j] [slot k] [turns] [steps n] [stride s] [slide n] [stand n]:` (a singleton: its place `wx`, `wy`, `wz`;
 `speed`: units a frame, a number or a variable's name, the game's to change;
 `turns`: P is the first of four pictures, the way it faces, +y, +x, -x,
 -y (down-left, down-right, up-left, up-right on the screen); `steps n`:
@@ -1802,7 +1874,12 @@ walking straight into a block that overlaps its side by n units or less
 unit a frame, until it walks on, as Filmation's hero is sidestepped into
 a doorway (Knight Lore; 2026-12-12): the overlap a sum on its place and
 the square that blocked it (`W.blocked`), the box tested only when it is
-n or less; `place`'s
+n or less; `stand n` (1 to f; 2026-12-30): what it stands on is looked
+for under its feet only, a square n units wide in the middle of its
+foot, the foot still its box against the walls: once its feet are off a
+block's edge it is stepped off, a unit a frame (the block `W.blocked`
+gives the way), till its foot clears the block, then falls (Knossos's
+Theseus stood on a larnax with his feet beside its lid); `place`'s
 picture may be an expression with pictures' names in it, `P + look * 2
 + step`;
 `act_()`, its default update: the stick, `free`, fire jumps, it falls,
@@ -1856,6 +1933,28 @@ table), a labrys in each, larnakes, spikes; Theseus facing the way he
 walks, two steps each way; the blocks drawn along the isometric faces
 (`knossos/art/*.py` make the pictures). To come: the Minotaur, the
 fight, Ariadne's thread, the escape, music (128K).
+**On the MSX, a trial** (2026-12-29, mynos-3rsx.54; `isoroom.zt` on the
+MSX1 and the MSX2): screen 2, whose bitmap is 256 x 192 with two colours
+as the Spectrum's. The room and the objects are composed in RAM by a
+compositor of the MSX's own (`runtime/isomsx.asm`: `zi_rect`, in place of
+`iso.asm`'s); `zi_vout` writes the rectangle to the VDP, 30 T a byte;
+`zi_draw` draws a room through `zi_rect` too, in three bands. The same
+pixels as `iso.asm`'s compositor (`isopix.zt`); a step 52,000 T (14.5 ms:
+within a frame), a room 1.17 million T (0.33 s). With `iso.asm`'s, as at
+first: 172,000 T and 2.6 million. The interrupts wait for a picture at a
+time, 10,000 T at most (14,000 as a whole room is cleared).
+`ink`, `paper`, `bright`: the TMS9918's nearest colours. **Knossos's
+world on the MSX** (2026-12-30, mynos-4zav.77.1; `isopalace.zt`, the 128K's
+bitmaps to the pixel at every tenth step, `# expect bits: same`): on a
+MegaROM the objects' pictures in its banks (each whole in one, mapped in
+page 2 as it is drawn or composed: zi_robjs and zi_comp in page 1);
+`once` and `flip`, which save the 128K's RAM by shifting and mirroring
+the pictures as they are drawn, in place, are there the compiler's
+copies, the same pixels (a cartridge's ROM has the room, and cannot be
+flipped in place); figures in two parts (`top`) composed in RAM
+(zi_cbuf); painted blocks painted in the compositor's buffer (zi_fpaint);
+`dark`: the room's colours `zi_attr`'s, a byte in the MSX's colours.
+
 **Not yet:** `pushable`,
 `carryable`, `moves patrol`, objects standing on objects, exits, the
 MSX2. The worlds of
@@ -1863,7 +1962,8 @@ Ultimate's Filmation (Knight Lore, Alien 8, 1984) and Filmation II (Head
 over Heels, 1987): rooms of blocks in three dimensions, seen from a
 fixed corner, objects that walk, fall, are stood on, pushed and carried.
 The Spectrum first: it draws everything in software, and so do these
-worlds; the MSX2 later, through its VDP's commands; the MSX1 not.
+worlds; the MSX in screen 2, the same way (above); the MSX2's bitmap
+screens later, through its VDP's commands.
 
 ```
 game "Lore" for zx48, zx128

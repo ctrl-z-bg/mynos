@@ -96,8 +96,8 @@ static paddr_t new_frame(void)
 static int isRamdiskFrame(paddr_t f)
 {
 #ifdef RAMDISK
-  return ramdisk_present && f >= (paddr_t)ramdisk &&
-         f < (paddr_t)ramdisk + ramdisk_len;
+  return ramdisk_present && f >= (paddr_t)BOOT_PA(ramdisk) &&
+         f < (paddr_t)BOOT_PA(ramdisk) + ramdisk_len;
 #else
   return 0;
 #endif
@@ -202,6 +202,7 @@ process_descriptor_t * spawnProcess(process_descriptor_t * desc,
   aux.phent = sizeof(Elf64_Phdr);
   aux.phnum = eh.phnum;
   aux.entry = eh.entry;
+  aux.hwcap = arch_hwcap(&aux.hwcap2);
   /* the headers in memory: inside the loaded segment that holds them */
   for (i = 0; i < eh.phnum; i++)
     if (ph[i].type == PT_LOAD && ph[i].offset <= eh.phoff &&
@@ -451,7 +452,7 @@ vaddr_t __OS_mapRamdisk(void)
   rg_insert(&(desc->regions), RAMDISK_BASE >> 12, npages, RG_COMMITTED, RG_READ, RG_KERNEL);
   for (i = 0; i < npages; i++) {
     vaddr_t va = RAMDISK_BASE + (vaddr_t)i * PAGE_SIZE;
-    paddr_t f = (paddr_t)ramdisk + (paddr_t)i * PAGE_SIZE;
+    paddr_t f = (paddr_t)BOOT_PA(ramdisk) + (paddr_t)i * PAGE_SIZE;
       pte_set(arch_pte_make_in(top, va), f | PF_PRESENT | PF_USER | PF_SHARED | PF_NX);
   }
   return RAMDISK_BASE;
@@ -519,7 +520,7 @@ int arch_space_fork(paddr_t * pd, paddr_t * mirror)
   }
   /* the parent's entries changed: the TLBs forget them (every
      processor's: the inner shareable domain) */
-  __asm__ volatile ("dsb ishst; tlbi vmalle1is; dsb ish; isb" : : : "memory");
+  arch_flush_all();
   if (nomem) {
     /* out of memory (program-memory.md, step 4): the child's tables and
        its references go back; the parent's pages, now copy-on-write with

@@ -114,7 +114,10 @@ SMP (PSCI's `CPU_ON`, SGIs as IPIs) after the system runs.
   banked), its virtual timer (a slice every 10 ms; processor 0's keeps
   the time at 1000 Hz), its idle thread. Software interrupt 0 is the
   IPI (a thread ready, a process ended). No TLB shootdown: `TLBI ...IS`
-  reaches every processor. Device interrupts stay on processor 0. A
+  reaches every processor; on a Cortex-A76 (a Pi 5) and later cores a
+  second TLBI and DSB follow, or a frame freed could still get another
+  processor's late write (Arm's erratum 4193800, CVE-2025-10263;
+  mynos-5p8k). Device interrupts stay on processor 0. A
   processor started switches to the kernel's tables before it touches
   its stack: the stack is a page of those tables, elsewhere in the
   boot's.
@@ -141,6 +144,19 @@ Console and log on the UART; disk, network, keyboard and mouse, display
   PL011's interrupt is the GIC's 33, line 1 (free: no PS/2 keyboard),
   level-triggered: consoled registers it as a PCI line's, masked at each
   interrupt until it has read the bytes.
+
+**8b. What the processor has (2026-12-30, mynos-3709).** A program cannot
+read the ID registers (EL0 traps), so the kernel tells it, as Linux does:
+AT_HWCAP and AT_HWCAP2 in the initial stack's auxiliary vector, Linux's
+bits, read from the ID registers (`arch/aarch64/hwcap.c`). Only what needs
+nothing of the kernel is told: AES, PMULL, SHA, CRC32, LSE atomics, the dot
+product, half precision, i8mm and their like; not SVE, SME, pointer
+authentication, MTE nor DC CVAP. On the x86 both are 0: programs there have
+cpuid. Before, every library took its plainest code: a Pi 5's AES was
+never used. A Pi 4's Cortex-A72 has neither AES nor LSE nor the dot product.
+Since then libgcc's atomics are LSE's in every program on a Pi 5: **no
+read-modify-write atomic on uncached memory** (`MYNOS_DMA_UNCACHED`: a
+driver's rings), which the architecture lets fault; today's drivers do none.
 
 **9. Running.** `ARCH=aarch64` for `tools/run-qemu.sh`,
 `tools/run-demo.sh`: the modules made into one archive

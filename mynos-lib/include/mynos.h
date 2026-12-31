@@ -33,6 +33,11 @@
 /* recv: a signal sent to the receiving thread (tgkill) ends the wait,
    unless the message is there: MYNOS_ERR_INTR, the channel freed */
 #define MYNOS_IPC_INTR       0x4
+/* send, with MYNOS_IPC_SHARED: uncached memory (MYNOS_DMA_UNCACHED) is
+   uncached for the receiver too. Without it the receiver's pages are
+   cached, and it writes its caches back by hand (a video decoder reads
+   its pictures again: mediad). AArch64's only, as MYNOS_DMA_UNCACHED */
+#define MYNOS_IPC_UNCACHED   0x8
 
 /* PREDEFINED PORTS: the ones below MYNOS_FIRST_FREE_PORT are taken by
    number only (allocPortP), by privileged processes */
@@ -339,6 +344,13 @@ int mynos_inGroup(const struct mynos_identity * id, unsigned int group);
    thread was on its way to a receive with MYNOS_IPC_INTR: that receive ends
    at once (MYNOS_ERR_INTR) unless its message is there */
 #define MYNOS_FAULTS_HELD 5
+/* foreign calls (doc/decisions/foreign-calls.md): every way into the kernel
+   but its own gate (x86-64: syscall; the native calls are int $0x90),
+   taken from outside the caller's code between a and b, is not run but
+   handed to the process as a record whose what is MYNOS_FAULT_FOREIGN_CALL,
+   for it to answer and resume. a = b = 0: none (as at a program's start;
+   a fork keeps them) */
+#define MYNOS_FAULTS_FOREIGN 6
 #define MYNOS_FAULT_NOTHING_THERE 1     /* an access: no memory at addr */
 #define MYNOS_FAULT_NOT_ALLOWED   2     /* memory, but not for this */
 #define MYNOS_FAULT_PROTECTION    3     /* no address: a privileged instruction... */
@@ -348,6 +360,12 @@ int mynos_inGroup(const struct mynos_identity * id, unsigned int group);
 #define MYNOS_FAULT_ALIGNMENT     7
 #define MYNOS_FAULT_SIGNAL        8     /* not a fault: a signal sent to the thread
                                          (number), by error's pid (tgkill) */
+#define MYNOS_FAULT_FOREIGN_CALL  9     /* not a fault: a foreign call, not run
+                                         (MYNOS_FAULTS_FOREIGN): number, how it
+                                         came (MYNOS_FOREIGN_*), addr, the
+                                         instruction's; resumed, the thread goes
+                                         on after it */
+#define MYNOS_FOREIGN_SYSCALL     1     /* x86-64's syscall instruction */
 struct mynos_fault {
   unsigned int what, number, error, pad;  /* the processor's number and word for it */
   unsigned long addr, pad2;

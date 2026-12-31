@@ -75,7 +75,7 @@ static void dropEntries(uint32_t first, uint32_t npages, int keepShared)
   uint32_t page = first, end = first + npages, low = 0, high = 0, n = 0, nframes = 0, i;
   paddr_t frames[DROP_BATCH];
   while (page < end) {
-    vaddr_t addr = (vaddr_t)page << 12;
+    vaddr_t addr = LP_ADDR(page);
     pte_t * pte = arch_pte(addr), e;
     if (pte == NULL) {
       page = (page / PAGES_PER_TABLE + 1) * PAGES_PER_TABLE;
@@ -91,13 +91,13 @@ static void dropEntries(uint32_t first, uint32_t npages, int keepShared)
     page++;
     /* (a batch full, or the last page: flushed, then its frames freed) */
     if (n && (nframes == DROP_BATCH || page >= end)) {
-      arch_flush_range((vaddr_t)low << 12, high - low + 1);
+      arch_flush_range(LP_ADDR(low), high - low + 1);
       for (i = 0; i < nframes; i++) pmem_unset(frames[i] >> 12);
       n = nframes = 0;
     }
   }
   if (n) {                              /* (the end after a missing table) */
-    arch_flush_range((vaddr_t)low << 12, high - low + 1);
+    arch_flush_range(LP_ADDR(low), high - low + 1);
     for (i = 0; i < nframes; i++) pmem_unset(frames[i] >> 12);
   }
 }
@@ -120,7 +120,7 @@ static void applyProtection(uint32_t first, uint32_t npages, int prot)
      and written (the pager writes a written page back) */
   const pte_t keep = PF_SHARED | PF_DEVICE | PF_UNCACHED | PF_ACCESSED | PF_DIRTY;
   while (page < end) {
-    vaddr_t addr = (vaddr_t)page << 12;
+    vaddr_t addr = LP_ADDR(page);
     pte_t * pte = arch_pte(addr), e, n;
     if (pte == NULL) {
       page = (page / PAGES_PER_TABLE + 1) * PAGES_PER_TABLE;
@@ -157,7 +157,7 @@ static void applyProtection(uint32_t first, uint32_t npages, int prot)
     }
     page++;
   }
-  if (changed) arch_flush_range((vaddr_t)low << 12, high - low + 1);
+  if (changed) arch_flush_range(LP_ADDR(low), high - low + 1);
 }
 
 /* a range of the process's memory: addr on a page, size not 0 (rounded
@@ -201,7 +201,7 @@ long region_reserve(vaddr_t hint, vaddr_t size, int how, int state, int prot)
   if (hint && userRange(hint, size, &first, &npages) == 0 &&
       rg_insert(MAP, first, npages, state, prot, 0) == 0)
     return (long)first;
-  if (size > ((vaddr_t)USERMAXPAGE << 12)) return RC_ENOMEM;
+  if (size > (LP_ADDR(USERMAXPAGE))) return RC_ENOMEM;
   npages = (uint32_t)((size + PAGE_SIZE - 1) >> 12);
   first = rg_alloc(MAP, npages, state, prot, 0);
   if (first < USERMINPAGE) return RC_ENOMEM;
@@ -284,13 +284,13 @@ void region_forkDrop(pid_t child)
     uint32_t page;
     if (!(r->flags & RG_DONTFORK)) continue;
     for (page = r->bgn; page <= r->end; page++) {
-      pte_t * pte = __mem_externalPTE(child, (vaddr_t)page << 12), e;
+      pte_t * pte = __mem_externalPTE(child, LP_ADDR(page)), e;
       if (pte == NULL) {                /* no table: its pages skipped */
         page = (page / PAGES_PER_TABLE + 1) * PAGES_PER_TABLE - 1;
         continue;
       }
       if ((e = *pte) == 0) continue;
-      __mem_setExternalPTE(child, (vaddr_t)page << 12, 0);
+      __mem_setExternalPTE(child, LP_ADDR(page), 0);
       if (HAS_FRAME(e)) pmem_unset(PTE_FRAME(e) >> 12);
     }
   }

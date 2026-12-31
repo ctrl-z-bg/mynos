@@ -1,0 +1,11 @@
+--- a/server/fakerconfig.cpp
++++ b/server/fakerconfig.cpp
+@@ -183,7 +183,7 @@
+ 	fconfig.guikey = XK_F9;
+ 	fconfig.guimod = ShiftMask | ControlMask;
+ 	fconfig.interframe = 1;
+-	strncpy(fconfig.localdpystring, ":0", MAXSTR);
++	strncpy(fconfig.localdpystring, "egl", MAXSTR); fconfig.egl = true;
+ 	fconfig.np = 1;
+ 	fconfig.port = -1;
+ 	fconfig.probeglx = -1;

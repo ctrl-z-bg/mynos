@@ -362,8 +362,19 @@ static const struct call linux_calls[NCALLS] = {
 void x86_syscall(struct frame * f)
 {
   unsigned i = f->rax & (NCALLS - 1);
+  process_descriptor_t * p = processTable[currProcess];
   smp_leave_if_dead();
   current_frame = f;
+  /* a foreign call (doc/decisions/foreign-calls.md): a process that asked
+     gets its syscalls from outside its own code back, as a record, not run;
+     the kernel does not read them. (The instruction is the two bytes before
+     rip; resumed, the thread goes on after it.) No handler to take it: as
+     a call the kernel does not have */
+  if (p->foreignHi && (f->rip - 2 < p->foreignLo || f->rip - 2 >= p->foreignHi)) {
+    if (!fault_hand(f, MYNOS_FAULT_FOREIGN_CALL, MYNOS_FOREIGN_SYSCALL, 0, f->rip - 2))
+      f->rax = (unsigned long)-38;                 /* -ENOSYS */
+    return;
+  }
   if (f->rax < NCALLS && linux_calls[i].f) {
     long r = linux_calls[i].f(f->rdi, f->rsi, f->rdx, f->r10, f->r8, f->r9);
     f->rax = linux_calls[i].wide ? r : (long)(int)r;

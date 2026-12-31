@@ -1648,7 +1648,10 @@ static void rx_frame(struct ath_hw *ah, const struct ath_rx_status * rs, const u
   rx_cur.datalen = rs->rs_datalen;
   if (type == 0x08) {
     if (lk.state >= L_ASSOC && !memcmp(f + 10, lk.b.bssid, 6)) rx_rate_count(rs);
-    chip = (f[1] & 0x40) && rs->rs_keyix != ATH9K_RXKEYIX_INVALID && !(rs->rs_status & crypt);
+    /* (2: decrypted by a group key, maybe: the chip names no entry for
+       those, rx_data looks at the frame's key id, as
+       ath9k_cmn_rx_skb_postprocess's keymap does) */
+    chip = !(f[1] & 0x40) || (rs->rs_status & crypt) ? 0 : rs->rs_keyix != ATH9K_RXKEYIX_INVALID ? 1 : 2;
     rx_data(f, len, rssi, chip);
   } else if (type == 0x04) {
     if (sub == 0x80) rx_bar(f, len);           /* (a block ack request: ATH9K_RX_FILTER_COMP_BAR's) */
@@ -2874,7 +2877,13 @@ static void eapol(const uint8_t * eth, int n)
   if (r & WPA_GTK) {
     if (k.gtk_len != 16) say("WPA2: a group key of %d bytes (not CCMP): broadcasts lost", k.gtk_len);
     else {
-      int chip = ccmp_ptk_entry >= 0 && k.gtk_idx >= 0 && k.gtk_idx < 4 && key_install(&hw, k.gtk_idx, k.gtk, NULL) == 0;
+      /* (on the host always: with the group key in the chip's key cache
+         its broadcasts still came undecrypted, some, ARP's questions
+         among them (the TravelMate, 12-30, mynos-em7s: unreachable by
+         its address while "connected"); without it they come with a key
+         miss, as athlegacy has it, and ccmp.c decrypts them all; a few a
+         second) */
+      int chip = 0;
       if (ccmp_gtk_entry >= 0 && ccmp_gtk_entry != (chip ? k.gtk_idx : -1)) ath_hw_keyreset(&hw, (u16)ccmp_gtk_entry, 0);
       ccmp_gtk_entry = chip ? k.gtk_idx : -1;
       memcpy(lk.gtk, k.gtk, 16); lk.gtk_idx = k.gtk_idx; lk.have_gtk = 1;
@@ -3107,6 +3116,14 @@ static void rx_data(const uint8_t * f, int len, int rssi, int chip)
     rx_cur.pad = padded ? pad : 0;
   } else
     rx_cur.pad = 0;
+  /* a protected frame without the chip's error and no key entry named:
+     decrypted by the chip if its key id is the group key's the chip has
+     (ath9k: keymap); else the host's. Without this, every broadcast the
+     chip had decrypted went to ccmp.c and was lost: ARP's questions,
+     DHCP's offers; the TravelMate "connected" but unreachable, 12-30 */
+  if (chip == 2)
+    chip = (f[4] & 1) && ccmp_gtk_entry >= 0 && bl >= 8 && (body[3] & 0x20)   /* (ExtIV: CCMP's header) */
+           && (body[3] >> 6) == ccmp_gtk_entry ? 1 : 0;
   rx_cur.hl = hl;
   rx_cur.chip = chip;
   rx_cur.sn = seq >> 4;

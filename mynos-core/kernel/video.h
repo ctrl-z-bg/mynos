@@ -29,7 +29,7 @@
 extern unsigned long video_base;
 #define BASE_VIDEO video_base
 #else
-#define BASE_VIDEO 0xB8000
+#define BASE_VIDEO BOOT_VA(0xB8000)   /* (a boot page: global.h) */
 #endif
 #define END_VIDEO  0xB8F9E
 #define COLUMNS 80

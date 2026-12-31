@@ -267,7 +267,8 @@ let reader () =
     let now, go = Mutex.protect vlock (fun () ->
         let now = Mynos.uptime () in
         let go = !asked || (!last_try > 0. && now -. !last_try < 5. && now -. !verdict_at >= 0.5)
-                 || (!verdict <> None && now -. !started < 60. && now -. !verdict_at >= 0.2) in
+                 || (!verdict <> None && now -. !started < 60. && now -. !verdict_at >= 0.2)
+                 || now -. !verdict_at >= 5. in
         asked := false;
         if go then reading_since := now;
         now, go) in
@@ -280,8 +281,8 @@ let reader () =
     end
   done
 
-(* may this disk be written? None, or why not: by a reading begun less than
-   a second ago, else by one begun after this asked (1.5 s at most); the
+(* may this disk be written? None, or why not: by a reading that allowed,
+   begun less than 10 s ago (the reader reads every 5 s), else by one begun after this asked (1.5 s at most); the
    reader stuck meanwhile in a reading (its file service waiting for this
    very write: the system's disk), by the last one *)
 let why_not () =
@@ -292,7 +293,10 @@ let why_not () =
     let now = Mynos.uptime () in
     last_try := now;
     let v =
-      if !verdict = None && now -. !verdict_from < 1. then None
+      (* (a reading that allowed, begun less than 10 s ago, allows at once,
+         a new one asked, not waited for: ahcid's, mynos-0dz4) *)
+      if !verdict = None && (now -. !verdict_from < 10. || !reading_since > 0.) then begin
+        if now -. !verdict_from >= 0.5 then asked := true; None end
       else begin
         asked := true;
         let until = now +. 1.5 in

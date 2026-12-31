@@ -97,6 +97,9 @@ static inline void arch_cycles(unsigned int * lo, unsigned int * hi) {
   *hi = (unsigned int)(v >> 32);
 }
 
+/* what the processor has, in Linux's bits, for a new program (hwcap.c) */
+unsigned long arch_hwcap(unsigned long * hwcap2);
+
 /* no CPUID: nothing to report */
 static inline void arch_cpuid(unsigned int leaf, unsigned int * b, unsigned int * c) {
   (void)leaf; *b = 0; *c = 0;
@@ -118,12 +121,29 @@ static inline void arch_clear(unsigned int * m) {
 
 /* ---- memory ---- */
 
+/* the end of every TLBI that reaches the other processors: they have
+   forgotten the translations, and their writes made by them are done, so
+   that a frame can be freed. On a Cortex-A76 (a Pi 5) and later cores the
+   DSB may end before those writes (Arm's erratum 4193800, CVE-2025-10263):
+   there, as in Linux, one more TLBI, of any page (0: nothing is there),
+   and one more DSB (mynos-5p8k). tlbi_again: dtb.c, from the processor */
+extern int tlbi_again;
+static inline void arch_tlbi_done(void) {
+  __asm__ volatile ("dsb ish" : : : "memory");
+  if (tlbi_again) __asm__ volatile ("tlbi vale1is, xzr; dsb ish" : : : "memory");
+  __asm__ volatile ("isb" : : : "memory");
+}
 /* a page's translation out of the TLBs: TLBI VAAE1IS reaches every
    processor in the inner shareable domain (no IPI, unlike x86) */
 extern unsigned int ncpus;
 static inline void arch_flush_page(unsigned long laddr) {
-  __asm__ volatile ("dsb ishst; tlbi vaae1is, %0; dsb ish; isb"
-                    : : "r"(laddr >> 12) : "memory");
+  __asm__ volatile ("dsb ishst; tlbi vaae1is, %0" : : "r"(laddr >> 12) : "memory");
+  arch_tlbi_done();
+}
+/* every translation, out of every processor's */
+static inline void arch_flush_all(void) {
+  __asm__ volatile ("dsb ishst; tlbi vmalle1is" : : : "memory");
+  arch_tlbi_done();
 }
 /* a page of another address space (the pager changing a process's
    entries): tlbi vaae1is reaches every processor and every ASID */
@@ -143,7 +163,7 @@ static inline void arch_flush_range(unsigned long laddr, unsigned long npages) {
       __asm__ volatile ("tlbi vaae1is, %0" : : "r"((laddr >> 12) + i) : "memory");
   else
     __asm__ volatile ("tlbi vmalle1is" : : : "memory");
-  __asm__ volatile ("dsb ish; isb" : : : "memory");
+  arch_tlbi_done();
 }
 static inline void arch_flush_page_local(unsigned long laddr) {
   __asm__ volatile ("dsb nshst; tlbi vaae1, %0; dsb nsh; isb"

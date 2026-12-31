@@ -613,7 +613,7 @@ static unsigned int be32(const unsigned char * p)
   return (unsigned int)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
 }
 
-struct bss { unsigned char bssid[6], ssid[33]; int channel, rssi, secured, group; };
+struct bss { unsigned char bssid[6], ssid[33]; char country[3]; int channel, rssi, secured, group; };
 static struct bss bsses[48];
 static int nbss, scan_done, link_up, keyed, joined;
 static int assoc_ie_asked;              /* the association's RSN element asked (assoc_rsn) */
@@ -651,12 +651,17 @@ static void scan_result(const unsigned char * d, int n)
   x->rssi = (short)(b[78] | b[79] << 8);
   x->secured = (b[16] & 0x10) != 0;    /* the capability's privacy bit */
   x->group = 0;
-  {                                    /* its RSN element's group cipher */
+  memset(x->country, 0, sizeof x->country);
+  if (n >= 12 + 124) {                 /* its RSN element's group cipher, its country (802.11d) */
     int io = b[116] | b[117] << 8, il = (int)get32(b + 120), at = io;
+    if (il < 0 || il > n) il = n;
     while (io && at + 2 <= io + il && 12 + at + 2 <= n) {
       int t = b[at], l = b[at + 1];
       if (12 + at + 2 + l > n) break;
-      if (t == 0x30 && l >= 8) { x->group = b[at + 7]; x->secured = 2; break; }
+      if (t == 0x30 && l >= 8) { x->group = b[at + 7]; x->secured = 2; }
+      if (t == 7 && l >= 3 && b[at + 2] >= 'A' && b[at + 2] <= 'Z' &&
+          b[at + 3] >= 'A' && b[at + 3] <= 'Z')
+        memcpy(x->country, b + at + 2, 2);
       at += 2 + l;
     }
   }
@@ -945,12 +950,30 @@ static void write_env(void)
 
 static void set_country(const char * cc)
 {
+  static char now[3];
   unsigned char b[12];
+  if (!strcmp(cc, now)) return;
   memset(b, 0, sizeof b);
   b[0] = cc[0]; b[1] = cc[1];
   put32(b + 4, 0xFFFFFFFF);            /* (its revision: the firmware's) */
   b[8] = cc[0]; b[9] = cc[1];
-  if (set_var("country", b, sizeof b) == 0) mynos_log("wifid: country %s\n", cc);
+  if (set_var("country", b, sizeof b) < 0) { mynos_log("wifid: country %s refused\n", cc); return; }
+  mynos_log("wifid: country %s\n", cc);
+  snprintf(now, sizeof now, "%s", cc);
+}
+
+/* the country of the network to join, when wifi.env has no COUNTRY=: the
+   one its strongest access point announces, as Linux takes it (only that
+   network's: a neighbour's may be wrong). Without one the Pi 400's
+   CYW43456 received at 2.3 MB/s, with it at 6 (mynos-rcry) */
+static void learn_country(const char * ssid)
+{
+  int i, best = -1;
+  if (env_country[0]) return;
+  for (i = 0; i < nbss; i++)
+    if (bsses[i].country[0] && !strcmp((char *)bsses[i].ssid, ssid) &&
+        (best < 0 || bsses[i].rssi > bsses[best].rssi)) best = i;
+  if (best >= 0) set_country(bsses[best].country);
 }
 
 /* WPA2-PSK with AES: the handshake on the host (wpa.c: the firmware has
@@ -961,6 +984,7 @@ static int join(const char * ssid, const char * pass, char * err, int errlen)
   unsigned char s[36], dummy[4];
   const unsigned char * rsn;
   int n = (int)strlen(ssid), i, group = 4, rl, st;
+  learn_country(ssid);
   if (*pass) {
     for (i = 0; i < nbss; i++)
       if (!strcmp((char *)bsses[i].ssid, ssid) && bsses[i].group) { group = bsses[i].group; break; }
@@ -1547,8 +1571,9 @@ int main(void)
   mynos_log("wifid: chip %04x revision %u (%s)\n", id & 0xFFFF, (id >> 16) & 0xF,
             chip ? chip : "not known");
   if (!chip) return 0;
-  /* the bus at 50 MHz where it can be (a Pi 5's): kept if the chip's id
-     and capabilities read the same, else back at 25 (mynos-lm9z.14) */
+  /* the bus at 50 MHz where it can be (a Pi 5's; a Pi 4's at 41.7): kept
+     if the chip's id and capabilities read the same, else back at 25
+     (mynos-lm9z.14, mynos-i1lk) */
   if (access(HS_FAILED, F_OK) == 0)
     mynos_log("wifid: SDIO at 25 MHz (50 failed before: %s)\n", HS_FAILED);
   else {
@@ -1556,7 +1581,8 @@ int main(void)
     int hs = sdio_high_speed(1);
     if (hs > 0 && bp_read32(CHIPCOMMON, &id2) == 0 && id2 == id &&
         bp_read32(CHIPCOMMON + 4, &caps2) == 0 && caps2 == caps) {
-      mynos_log("wifid: SDIO at 50 MHz (high speed)\n");
+      mynos_log("wifid: SDIO at %u.%u MHz (high speed)\n", (sdio_clock() + 50000) / 1000000,
+                (sdio_clock() + 50000) / 100000 % 10);
       hs_on = 1;
       hs_since = secs();
       hs_errors = sdio_errors;

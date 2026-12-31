@@ -79,7 +79,7 @@ int32_t __OS_ipc_send(int32_t c, void * start, uint32_t size,
     /* (widened before the shift: a page at or above 2 GB, the receiver's
        heap grown that far, overflowed the int, its address sign-extended
        to 0xFFFFFFFF8...: the receiver killed reading it) */
-    destpageaddr = (vaddr_t)destpage << 12;
+    destpageaddr = LP_ADDR(destpage);
   }
 
   TRACE(TRACE_SEND, CURRPID, channel->receiver, TRACE_CHANNEL(c), size, 0,
@@ -218,11 +218,10 @@ int32_t __OS_ipc_recv(int32_t c, mynos_msg_t * mmsg,
   /* (one that a signal may end, in a program that takes signals by thread:
      what libmynos held for it is for this receive, whatever it finds) */
   if ((flags & MYNOS_IPC_INTR) && processTable[currProcess]->sigByThread) {
-    extern struct frame * current_frame;
     intr = 1;
     held = currThread->sigHeld;
     currThread->sigHeld = 0;
-    currThread->futexUserSp = current_frame ? FRAME_SP(current_frame) : 0;
+    currThread->futexUserSp = arch_user_sp();
   }
 #endif
 
