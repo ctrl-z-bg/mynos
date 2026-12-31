@@ -33,6 +33,9 @@
 # NODISPLAY=1 (with PKGSRC): no graphical session, no X: at the console,
 # after pkg, `wine cmd /c echo` (the prefix made there: minutes), then
 # `wine notepad`, which must say how to start X (shots/nd.txt).
+# APP=PROGRAM: another program in notepad's place, typed into the same way
+# (APP='C:\\windows\\syswow64\\notepad.exe': the 32-bit one, WoW64, with
+# a Wine that has its 32-bit half, 11.0nb3; mynos-m3mx.31).
 # Usage: ports/wine/check-x11.sh [ARCH]   (x86_64, the only one)
 # FIRST: seconds from t.sh to the keys (default 300: wineboot, then notepad)
 set -eu
@@ -71,6 +74,7 @@ X
 else
     echo 'export WINESERVER=/usr/local/pkg/wine/bin/wineserver; W=/usr/local/pkg/wine/lib/wine/x86_64-unix/wine' > $w/t.sh
 fi
+echo "APP='${APP:-notepad}'" >> $w/t.sh
 cat >> $w/t.sh <<'X'
 /usr/local/pkg/xserver/bin/Xmynos :0 -ac > /home/user/x.log 2>&1 &
 sleep 4
@@ -80,7 +84,7 @@ WINEDEBUG=-all $W wineboot >> /home/user/boot.txt 2>&1
 echo rc $? >> /home/user/boot.txt
 [ ! -f /home/user/fonts.exe ] || $W /home/user/fonts.exe > /home/user/fonts.txt 2>&1
 sleep 15
-WINEDEBUG=err+all,fixme-all,warn+cursor,trace+cursor,trace+xrandr,trace+clipboard $W notepad > /home/user/np.txt 2> /home/user/np.err &
+WINEDEBUG=err+all,fixme-all,warn+cursor,trace+cursor,trace+xrandr,trace+clipboard $W "$APP" > /home/user/np.txt 2> /home/user/np.err &
 X
 # the disk's files in a folder, then an ext2 volume made of it (1.5 GB:
 # 203 MB of Wine, the prefix's 350 MB and room)
