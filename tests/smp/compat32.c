@@ -244,7 +244,10 @@ static ucontext_t victim_uc;
 static void * victim(void * a)
 {
   long base = 0;
+  static char alt[256 * 1024] __attribute__((aligned(16)));
+  stack_t ss = { .ss_sp = alt, .ss_size = sizeof alt, .ss_flags = 0 };
   (void)a;
+  sigaltstack(&ss, NULL);
   prctl(ARCH_GET_FS, (long)&base);
   getcontext(&victim_uc);
   if (!victim_done) {
@@ -323,9 +326,16 @@ int main(void)
   check("each thread's %fs its own, kept across switches on all processors", sum == 0 && l == 0);
 
   /* a fault in 32-bit code: the handler's context, then 32-bit again */
+  /* (handlers on a stack of their own, as Wine's: the 32-bit code's is
+     small) */
+  {
+    static char alt[256 * 1024] __attribute__((aligned(16)));
+    stack_t ss = { .ss_sp = alt, .ss_size = sizeof alt, .ss_flags = 0 };
+    sigaltstack(&ss, NULL);
+  }
   memset(&sa, 0, sizeof sa);
   sa.sa_sigaction = on_ill;
-  sa.sa_flags = SA_SIGINFO;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
   sigaction(SIGILL, &sa, NULL);
   blocks[0].magic = 4321;
   r = run32(0, (unsigned)(uintptr_t)c32_ud2, 0, 0, 0);
@@ -349,7 +359,7 @@ int main(void)
   /* a code segment taken away under a running 32-bit thread */
   memset(&sa, 0, sizeof sa);
   sa.sa_sigaction = on_segv;
-  sa.sa_flags = SA_SIGINFO;
+  sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
   sigaction(SIGSEGV, &sa, NULL);
   back_to_64 = (void *)victim_landing;
   pthread_create(&v, NULL, victim, NULL);
