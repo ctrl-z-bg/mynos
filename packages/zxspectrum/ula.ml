@@ -20,6 +20,16 @@ let palette = [|
   0x000000; 0x0000D7; 0xD70000; 0xD700D7; 0x00D700; 0x00D7D7; 0xD7D700; 0xD7D7D7;
   0x000000; 0x0000FF; 0xFF0000; 0xFF00FF; 0x00FF00; 0x00FFFF; 0xFFFF00; 0xFFFFFF |]
 
+(* ULAplus (mynos-4zav.10): 64 colours, four tables of 16 (8 inks, then 8
+   papers) chosen by an attribute's FLASH and BRIGHT (bits 7 and 6), each
+   a byte G3 R3 B2; its blue's third bit the OR of its two (the ULAplus
+   specification's), each 3-bit level spread over 8 bits *)
+let grb332 v =
+  let g = (v lsr 5) land 7 and r = (v lsr 2) land 7 and b2 = v land 3 in
+  let b = (b2 lsl 1) lor (if b2 <> 0 then 1 else 0) in
+  let e x = (x lsl 5) lor (x lsl 2) lor (x lsr 1) in
+  (e r lsl 16) lor (e g lsl 8) lor e b
+
 type t = {
   pixels : int array;
   changed : bool array;
@@ -37,6 +47,11 @@ type t = {
   mutable composed : bool;              (* [done_pic] is the memory's: no load or poke since *)
   mutable tears : Bytes.t option;       (* counting the torn cells: the screen at the last frame's end *)
   mutable torn : int;                   (* the last frame's *)
+  mutable plus : bool;                  (* ULAplus's palette mode on *)
+  mutable preg : int;                   (* ULAplus: the register chosen (port 0xBF3B) *)
+  mutable pmode : int;                  (* its mode register (group 01): bit 0 the palette *)
+  pal : int array;                      (* its 64 entries, as written (G3 R3 B2) *)
+  prgb : int array;                     (* the same, 0xRRGGBB *)
 }
 
 let create ?(m128 = false) () =
@@ -45,7 +60,40 @@ let create ?(m128 = false) () =
     l_t = (if m128 then 228 else line_t); first = (if m128 then 39 else first_line);
     px0 = (if m128 then 63 * 228 else 64 * line_t);
     pic = Array.make (256 * 192) 0; done_pic = Array.make (256 * 192) 0; pos = 0; composed = false;
-    tears = None; torn = 0 }
+    tears = None; torn = 0; plus = false; preg = 0; pmode = 0; pal = Array.make 64 0; prgb = Array.make 64 0 }
+
+(* ULAplus's ports: 0xBF3B written, the register (bits 7-6 its group: 00
+   a palette entry, bits 5-0; 01 the mode); 0xFF3B written or read, its
+   value. The caller composes the picture up to now first (a colour
+   changed mid-frame shows from there on) *)
+let plus_select t v = t.preg <- v land 0xFF
+let plus_write t v =
+  let v = v land 0xFF in
+  match t.preg lsr 6 with
+  | 0 -> let i = t.preg land 63 in t.pal.(i) <- v; t.prgb.(i) <- grb332 v
+  | 1 -> t.pmode <- v; t.plus <- v land 1 <> 0
+  | _ -> ()
+let plus_read t =
+  match t.preg lsr 6 with
+  | 0 -> t.pal.(t.preg land 63)
+  | 1 -> t.pmode
+  | _ -> 0xFF
+let plus_on t = t.plus
+let plus_reset t =
+  t.plus <- false; t.preg <- 0; t.pmode <- 0;
+  Array.fill t.pal 0 64 0; Array.fill t.prgb 0 64 0
+
+(* a cell's ink and paper, 0xRRGGBB, from its attribute a: the Spectrum's
+   (FLASH swapping them on the frames it is on), or ULAplus's tables *)
+let colours t flash a =
+  if t.plus then begin
+    let c = (a lsr 2) land 0x30 in
+    Array.unsafe_get t.prgb (c lor (a land 7)), Array.unsafe_get t.prgb (c lor 8 lor ((a lsr 3) land 7))
+  end else begin
+    let bright = (a lsr 3) land 8 in
+    let ink = palette.(bright lor (a land 7)) and paper = palette.(bright lor ((a lsr 3) land 7)) in
+    if flash && a land 0x80 <> 0 then paper, ink else ink, paper
+  end
 
 let border t = t.border
 
@@ -62,7 +110,7 @@ let changed t = t.changed
 let row_border t y colour =
   let base = y * width in
   let before = ref false in
-  let c = palette.(colour) in
+  let c = if t.plus then t.prgb.(8 + colour) else palette.(colour) in   (* (ULAplus: table 0's paper) *)
   let fill a b = for i = base + a to base + b - 1 do
       if Array.unsafe_get t.pixels i <> c then begin Array.unsafe_set t.pixels i c; before := true end
     done in
@@ -74,9 +122,7 @@ let draw_cell t mem base flash k =
   let y = k lsr 5 and col = k land 31 in
   let bits = Char.code (Bytes.unsafe_get mem (base + (((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2)) + col)) in
   let a = Char.code (Bytes.unsafe_get mem (base + 0x1800 + (y lsr 3) * 32 + col)) in
-  let bright = (a lsr 3) land 8 in
-  let ink = palette.(bright lor (a land 7)) and paper = palette.(bright lor ((a lsr 3) land 7)) in
-  let ink, paper = if flash && a land 0x80 <> 0 then paper, ink else ink, paper in
+  let ink, paper = colours t flash a in
   let p = y * 256 + col * 8 in
   for b = 0 to 7 do
     Array.unsafe_set t.pic (p + b) (if bits land (0x80 lsr b) <> 0 then ink else paper)
@@ -84,12 +130,10 @@ let draw_cell t mem base flash k =
 
 (* whether a cell of [pic] (a line's 8 pixels: line * 32 + column) is
    the one the screen at [base] of [mem] shows *)
-let same_cell pic mem base flash k =
+let same_cell t pic mem base flash k =
   let y = k lsr 5 and col = k land 31 in
   let a = Char.code (Bytes.unsafe_get mem (base + 0x1800 + (y lsr 3) * 32 + col)) in
-  let bright = (a lsr 3) land 8 in
-  let ink = palette.(bright lor (a land 7)) and paper = palette.(bright lor ((a lsr 3) land 7)) in
-  let ink, paper = if flash && a land 0x80 <> 0 then paper, ink else ink, paper in
+  let ink, paper = colours t flash a in
   let bits = Char.code (Bytes.unsafe_get mem (base + (((y land 0xC0) lsl 5) lor ((y land 7) lsl 8) lor ((y land 0x38) lsl 2)) + col)) in
   let p = y * 256 + col * 8 in
   let ok = ref true in
@@ -149,7 +193,7 @@ let frame_done t mem ~base ~flash =
    | Some prev ->
      let n = ref 0 in
      for k = 0 to cells - 1 do
-       if not (same_cell t.pic mem base flash k) && not (same_cell t.pic prev 0 flash k) then incr n
+       if not (same_cell t t.pic mem base flash k) && not (same_cell t t.pic prev 0 flash k) then incr n
      done;
      t.torn <- !n;
      Bytes.blit mem base prev 0 6912);

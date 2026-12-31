@@ -547,6 +547,12 @@ scene Caves world view palette CAVE_PAL music caves_song fade 8 every 2:   # not
   `World`, from the first checkpoint of a scroller, §C6). Its interrupt
   halves are installed (L0, D2). **Not yet** (**zt today:** the scene's
   `enter` calls `W.start` itself).
+- **`proc entering()`**, if the game has one (without parameters): called
+  as each scene or screen begins, before anything of it, the scene's
+  number in `zt_scene` (`zt_scene_NAME` in assembly): what all the scenes
+  share at their start, such as each one's palette (Knossos: ULAplus's
+  sandstone for the labyrinth's scenes, the Spectrum's colours for the
+  others; mynos-4zav.10).
 - **`music M`** starts it (it repeats, §B3); **`music keep`** leaves the
   one that is playing; **without `music`** the scene stops it.
 - **`fade N [every k]`:** N steps, one every k frames (1). **Not yet.**
@@ -1285,7 +1291,7 @@ the vertical scrollers (`kind K`: **Not yet**). **zt today:** `poke(c, y,
 t)` at row y of the view shown, on the MSX only, not on axis x nor
 `Scroller smooth`; `view.blit`: **Not yet**.
 
-## B6. Palettes (MSX2)
+## B6. Palettes (MSX2, and the Spectrum's ULAplus)
 
 ```
 palette dusk = png "dusk.png"             # 16 of 512; not yet (pal is)
@@ -1296,13 +1302,24 @@ fade dusk -> night in 16                  # not yet (zt: the statement fade dusk
 - **Statements:** `palette p`; `fade in 8`; `fade out 8`; `fade to p in n`.
   `fade in`, `fade out`, `fade to`: **Not yet** (**zt today:** `fade A,
   B, n`, from palette A to B in n + 1 frames, the game waiting).
+- **The Spectrum** (mynos-4zav.10): ULAplus's 64 colours, four tables of
+  8 inks and 8 papers that an attribute's FLASH and BRIGHT choose.
+  `palette P = pal "F.pal"`: a JASC palette of 64 colours (ULAplus's
+  order: entries FLASH * 32 + BRIGHT * 16 + ink, + 8 + paper), or of 16
+  (the Spectrum's colours in its order, 0-7 plain and 8-15 BRIGHT: each
+  table's inks and papers alike); each colour kept as ULAplus's G3 R3 B2.
+  `palette P` writes its 64 entries to ports 0xBF3B and 0xFF3B and turns
+  the palette on; `palette off` turns it off, the Spectrum's colours
+  again. With the palette on FLASH no longer flashes (it chooses a table)
+  and the border is table 0's paper. A Spectrum without ULAplus ignores
+  the ports: its own colours stay (a game looks right on both if its
+  palette keeps their roles: tests/zeta/games/ulaplus.zt).
 - **On the other machines:** a palette is an error; `fade in/out` is
   allowed. On MSX1 and ZX it becomes a screen that turns on and off; on
   the Spectrum the attributes pass through BRIGHT and then through black.
   **zt today:** on the MSX1 a palette, `palette p` and `fade A, B, n` are
-  accepted and change nothing on the screen; on the ZX the declaration
-  is accepted and `palette p` fails at the link (`the runtime has no
-  routine zt_palette`). `fade in/out`: **Not yet** (as above).
+  accepted and change nothing on the screen; on the ZX, ULAplus's (above).
+  `fade` on the ZX: an error. `fade in/out`: **Not yet** (as above).
 
 ## B7. Direct hardware
 

@@ -90,21 +90,33 @@ static void w8(int o, unsigned int v) { r[o] = (unsigned char)v; }
 /* a verb through the Immediate Command interface: its answer, or
    0xFFFFFFFF (none). A 12-bit verb with an 8-bit payload (0x7xx, 0xFxx),
    or a 4-bit one with 16 (0x2, 0x3: the format, an amplifier) */
+static long verb_us(void)
+{
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1000000L + t.tv_nsec / 1000;
+}
+static unsigned int verbs_unanswered;           /* since the last said (hda_tick) */
+
+/* (each wait 5 ms at most, by the clock: a codec answers in microseconds,
+   and 1000 sleeps of 10 us were seconds where a sleep is a tick: the Y11,
+   12-31, its verbs garbled by hwinfo's, soundd held up 2 s at a time) */
 static unsigned int verb(int nid, unsigned int v, unsigned int payload)
 {
   unsigned int cmd = (unsigned int)cad << 28 | (unsigned int)nid << 20;
-  int i;
+  long t = verb_us();
   cmd |= v < 0x10 ? v << 16 | (payload & 0xFFFF) : v << 8 | (payload & 0xFF);
-  for (i = 0; i < 1000 && (r16(0x68) & 1); i++) mynos_sleep(10);   /* ICIS: busy */
+  while ((r16(0x68) & 1) && verb_us() - t < 5000) mynos_sleep(10);   /* ICIS: busy */
   w16(0x68, 2);                                 /* (its last answer's flag cleared) */
   w32(0x60, cmd);
   w16(0x68, 1);
-  for (i = 0; i < 1000; i++) {
+  t = verb_us();
+  for (;;) {
     unsigned int st = r16(0x68);
     if (!(st & 1) && (st & 2)) return r32(0x64);
+    if (verb_us() - t >= 5000) { verbs_unanswered++; return 0xFFFFFFFF; }
     mynos_sleep(10);
   }
-  return 0xFFFFFFFF;
 }
 #define PARAM(nid, p) verb(nid, 0xF00, p)
 
@@ -272,13 +284,18 @@ static void pin_out(const struct out * o, int on)
 /* ---- the inputs: the microphones (mynos-y4eq) ---- */
 
 /* the input pins (a microphone: built in, or a jack's; a line in where
-   there is no microphone) and a path to each from one input converter
-   (an ADC): node[0] the ADC ... node[n-1] the pin, sel[i] the input of
+   there is no microphone) and a path to each from an input converter (an
+   ADC): node[0] the ADC ... node[n-1] the pin, sel[i] the input of
    node[i] that node[i+1] is. Through mixers and selectors only, the
-   shortest (not through the loopback mixer, which hears every pin) */
+   shortest (not through the loopback mixer, which hears every pin). The
+   ADC that reaches most of them, and another for a pin it does not: the
+   Y11's built-in microphone is digital, pin 12 by ADC 11, its jack's 19
+   by ADC 08 (12-31: one ADC for all, the built-in one left out) */
 #define MAXIN 3
+#define IN_TAG 2                                /* the input stream's tag (its own: not the output's) */
+static int in_running;                          /* the input stream runs (soundd records) */
 static struct in { struct path p; int mic, jack; } ins[MAXIN];
-static int nins, in_now = -1, adc = -1;
+static int nins, in_now = -1, adc = -1;      /* adc: the input's now (its path's node[0]) */
 static int mic_was = -1;                    /* the microphone jack: plugged in (1), out (0), not looked at yet */
 /* the codec's verbs from two threads (soundd's requests: a recording
    started, stopped; its buffers' thread: hda_tick) */
@@ -335,10 +352,15 @@ static void find_inputs(void)
     if (n > best) { best = n; adc = wfirst + k; }
   }
   if (adc < 0) return;
-  for (i = 0; i < np; i++)
-    if (shortest(adc, pins[i], &ins[nins].p)) { ins[nins].mic = mic[i]; ins[nins].jack = jack[i]; nins++; }
+  for (i = 0; i < np; i++) {
+    int ok = shortest(adc, pins[i], &ins[nins].p);
+    for (k = 0; !ok && k < wcount; k++)              /* (another ADC for it) */
+      if (wd[k].type == 1 && !(wd[k].caps & 0x200)) ok = shortest(wfirst + k, pins[i], &ins[nins].p);
+    if (ok) { ins[nins].mic = mic[i]; ins[nins].jack = jack[i]; nins++; }
+  }
   for (i = 0; i < nins && in_now < 0; i++) if (!ins[i].jack) in_now = i;   /* the built-in one first */
   if (in_now < 0 && nins) in_now = 0;
+  adc = in_now >= 0 ? ins[in_now].p.node[0] : -1;
 }
 
 /* the pin's microphone bias (VREF), as Linux's snd_hda_get_default_vref:
@@ -358,6 +380,10 @@ static void in_set(int i)
   const struct path * p = &ins[i].p;
   int j, k, pin = p->node[p->n - 1];
   struct w * x;
+  /* its ADC on the input stream while it records (another input's off it) */
+  if (in_running && adc >= 0 && adc != p->node[0]) verb(adc, 0x706, 0);
+  adc = p->node[0];
+  if (in_running) { verb(adc, 0x2, FORMAT); verb(adc, 0x706, IN_TAG << 4); }
   for (j = 0; j < p->n; j++) {
     int nid = p->node[j];
     x = widget(nid);
@@ -479,9 +505,8 @@ static int setup_codec(char * what, int len)
       at += snprintf(what + at, (size_t)(len - at), "%s %s %02x (DAC %02x)", i ? "," : "", devname[outs[i].dev],
                      outs[i].p.node[0], outs[i].p.node[outs[i].p.n - 1]);
     for (i = 0; i < nins && at < len; i++)
-      at += snprintf(what + at, (size_t)(len - at), "%s %s %02x", i ? "," : ";", ins[i].mic ? (ins[i].jack ? "mic jack" : "microphone") : "line in",
-                     ins[i].p.node[ins[i].p.n - 1]);
-    if (nins && at < len) snprintf(what + at, (size_t)(len - at), " (ADC %02x)", adc);
+      at += snprintf(what + at, (size_t)(len - at), "%s %s %02x (ADC %02x)", i ? "," : ";", ins[i].mic ? (ins[i].jack ? "mic jack" : "microphone") : "line in",
+                     ins[i].p.node[ins[i].p.n - 1], ins[i].p.node[0]);
   }
   return 1;
 }
@@ -498,11 +523,10 @@ static void sd_run(int s, unsigned long list, int nbuf, int tag);
    under QEMU on a loaded host it was 159 ms late; with 4 (186 ms) a
    later look found the position gone round, four buffers lost */
 #define NIBUF 16
-#define IN_TAG 2                                /* (its own tag: not the output's) */
 static int sdi = -1;
 static unsigned char * ibufs;
 static unsigned long ibufs_phys;
-static int in_running, in_next, in_peak, in_says;
+static int in_next, in_peak, in_says;
 static int in_taken;                            /* buffers taken in the last 5 s (about 108 at 44.1 kHz) */
 static long in_looked, in_gap;                  /* when the input was last looked at; the longest gap (ms) */
 static int in_total;                            /* buffers taken in this recording */
@@ -963,6 +987,10 @@ static void tick(void)
     mynos_log("soundd: HD Audio: sound in from pin %02x in the last 5 s, peak %d; %d buffers taken, looked at %ld ms apart at most\n",
               ins[in_now].p.node[ins[in_now].p.n - 1], in_peak, in_taken, in_gap);
     in_peak = 0; in_taken = 0; in_gap = 0;
+  }
+  if (verbs_unanswered && ticks % 500 == 1) {   /* (every 5 s: verbs the codec did not answer) */
+    mynos_log("soundd: HD Audio: %u verbs unanswered in the last 5 s\n", verbs_unanswered);
+    verbs_unanswered = 0;
   }
   mic_jack();
   if (reports < 2 && (ticks == 1 + 50 * 4 || ticks == 1 + 50 * 60)) {   /* at 2 s and 30 s */

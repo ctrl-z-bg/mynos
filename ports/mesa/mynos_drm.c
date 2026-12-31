@@ -11,10 +11,10 @@
 */
 
 /*
- * mynos_drm.c: what Mesa's Raspberry Pi driver (v3d) calls of Linux's
- * libdrm and kernel, over gpud's render/1 (doc/decisions/gpu.md): linked
+ * mynos_drm.c: what Mesa's drivers (the Raspberry Pis' v3d; Intel's
+ * crocus, mynos_drm_i915.h) call of Linux's libdrm and kernel, over gpud's render/1 (doc/decisions/gpu.md): linked
  * in the place of libdrm, with the linker's
- *   --wrap=mmap --wrap=munmap --wrap=loader_open_device
+ *   --wrap=mmap --wrap=munmap --wrap=ioctl --wrap=loader_open_device
  * (a buffer is mapped with mmap on the device's file; there is no file
  * here). Mesa itself is not changed.
  *
@@ -25,6 +25,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -42,7 +43,7 @@
 #define FDS 1024
 
 static pthread_mutex_t lk = PTHREAD_MUTEX_INITIALIZER;
-static int channel = -1, port = -1, failed;
+static int channel = -1, port = -1, failed, intel;  /* (intel: the GPU is Intel's, else a V3D) */
 static long long token, last;                 /* the last fence asked for */
 static volatile long long * page;             /* [0] the last done, [1] jobs lost */
 static unsigned int identity[7];
@@ -83,7 +84,8 @@ static int start(void)                        /* (lk held) */
   wire_get_cstring(&r, name, sizeof name);
   n = (int)wire_get_int(&r);
   for (i = 0; i < n; i++) { long long v = wire_get_int(&r); if (i < 7) identity[i] = (unsigned int)v; }
-  i = r.error || strcmp(name, "v3d") || n < 7;
+  intel = !strcmp(name, "crocus");
+  i = r.error || (intel ? n < 3 : strcmp(name, "v3d") || n < 7);
   mynos_freeMsg(&m);
   if (i || mynos_recv(channel, &shared, 0, 2000) < 0) goto no;
   page = shared->start;                       /* (kept) */
@@ -241,10 +243,15 @@ static int request(unsigned long q, void * arg)
   return fail(EINVAL);
 }
 
+static void * buffer_at(uint32_t h);
+int drmSyncobjCreate(int fd, uint32_t flags, uint32_t * h);
+#include "mynos_drm_i915.h"
+
 int drmIoctl(int fd, unsigned long q, void * arg)
 {
   int r;
   (void)fd;
+  if (intel && (r = i915_waits(q, arg)) <= 0) return r;
   if (q == DRM_IOCTL_V3D_WAIT_BO) {
     struct drm_v3d_wait_bo * b = arg;
     long long now = now_ns(), until = b->timeout_ns > (uint64_t)(INT64_MAX - now) ? INT64_MAX : now + (long long)b->timeout_ns;
@@ -253,22 +260,32 @@ int drmIoctl(int fd, unsigned long q, void * arg)
     return r < 0 ? fail(-r) : 0;
   }
   pthread_mutex_lock(&lk);
-  r = start() < 0 ? fail(ENODEV) : request(q, arg);
+  r = start() < 0 ? fail(ENODEV) : intel ? i915_request(q, arg) : request(q, arg);
   pthread_mutex_unlock(&lk);
   return r;
+}
+
+/* (a program's own, but for the kernel's graphics calls: their type, 'd') */
+int __real_ioctl(int, int, ...);
+int __wrap_ioctl(int fd, int q, ...)
+{
+  va_list l;
+  void * arg;
+  va_start(l, q);
+  arg = va_arg(l, void *);
+  va_end(l);
+  return channel >= 0 && (q >> 8 & 0xFF) == DRM_IOCTL_BASE ? drmIoctl(fd, (unsigned int)q, arg) : __real_ioctl(fd, q, arg);
 }
 
 void * __real_mmap(void *, size_t, int, int, int, off_t);
 int __real_munmap(void *, size_t);
 
-void * __wrap_mmap(void * a, size_t n, int prot, int flags, int fd, off_t off)
+/* (lk held) buffer h's memory here, or MAP_FAILED */
+static void * buffer_at(uint32_t h)
 {
-  uint32_t h = (uint32_t)(off >> 12 & 0xFFFFFFF);
   wire_writer w;
   wire_reader r;
   mynos_msg_t * m;
-  if (fd < 0 || off >> 40 != 0x5D) return __real_mmap(a, n, prot, flags, fd, off);
-  pthread_mutex_lock(&lk);
   if (h < BUFFERS && buf[h].size && !buf[h].m) {
     begin(&w, 2);
     wire_put_int(&w, h);
@@ -277,8 +294,15 @@ void * __wrap_mmap(void * a, size_t n, int prot, int flags, int fd, off_t off)
       if (mynos_recv(channel, &buf[h].m, 0, 2000) < 0) buf[h].m = NULL;
     }
   }
-  a = h < BUFFERS && buf[h].m ? buf[h].m->start : MAP_FAILED;
-  if (a != MAP_FAILED) buf[h].at = a;
+  if (h >= BUFFERS || !buf[h].m) return MAP_FAILED;
+  return buf[h].at = buf[h].m->start;
+}
+
+void * __wrap_mmap(void * a, size_t n, int prot, int flags, int fd, off_t off)
+{
+  if (fd < 0 || off >> 40 != 0x5D) return __real_mmap(a, n, prot, flags, fd, off);
+  pthread_mutex_lock(&lk);
+  a = buffer_at((uint32_t)(off >> 12 & 0xFFFFFFF));
   pthread_mutex_unlock(&lk);
   if (a == MAP_FAILED) errno = ENOMEM;
   return a;
@@ -342,6 +366,8 @@ static drmPlatformBusInfo bus = { "v3d" };
 static char * compatible[] = { "brcm,v3d", NULL };
 static drmPlatformDeviceInfo info = { compatible };
 static drmDevice device;
+static drmPciBusInfo pci_bus = { 0, 0, 2, 0 };
+static drmPciDeviceInfo pci_info;
 
 static int found(void)
 {
@@ -352,6 +378,10 @@ static int found(void)
   nodes[DRM_NODE_RENDER] = node;
   device.nodes = nodes; device.available_nodes = 1 << DRM_NODE_RENDER;
   device.bustype = DRM_BUS_PLATFORM; device.businfo.platform = &bus; device.deviceinfo.platform = &info;
+  if (intel) {
+    pci_info.vendor_id = 0x8086; pci_info.device_id = (uint16_t)identity[0]; pci_info.revision_id = (uint8_t)identity[1];
+    device.bustype = DRM_BUS_PCI; device.businfo.pci = &pci_bus; device.deviceinfo.pci = &pci_info;
+  }
   return r;
 }
 int __wrap_loader_open_device(const char * name) { (void)name; return found() < 0 ? -1 : open("/dev/null", O_RDWR | O_CLOEXEC); }
@@ -366,7 +396,7 @@ drmVersionPtr drmGetVersion(int fd)
   drmVersionPtr v = calloc(1, sizeof *v);
   (void)fd;
   if (!v) return NULL;
-  v->version_major = 1; v->name = strdup("v3d"); v->name_len = 3; v->date = strdup(""); v->desc = strdup("MyNOS render/1");
+  v->version_major = 1; v->name = strdup(intel ? "i915" : "v3d"); v->name_len = (int)strlen(v->name); v->date = strdup(""); v->desc = strdup("MyNOS render/1");
   return v;
 }
 void drmFreeVersion(drmVersionPtr v) { if (v) { free(v->name); free(v->date); free(v->desc); free(v); } }

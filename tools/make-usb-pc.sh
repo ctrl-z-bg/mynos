@@ -438,6 +438,7 @@ PY
     if [ -n '$uvdclips' ]; then
       mmd -i \$img ::/home/user/uvd
       mcopy -i \$img $uvdclips/*.mp4 ::/home/user/uvd/
+      for s in $uvdclips/*.sum; do [ -f \$s ] && mcopy -i \$img \$s ::/home/user/uvd/; done
       [ -f $t/services/media/obj/mediatool ] && mcopy -i \$img $t/services/media/obj/mediatool ::/home/user/uvd/mediatool
       [ -n '$i386' ] && [ -f services/media/obj/mediatool ] && mcopy -i \$img services/media/obj/mediatool ::/home/user/uvd/mediatool-i386
     fi

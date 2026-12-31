@@ -283,8 +283,10 @@ static struct session * session_open(int pid, wire_writer * w)
     memset(s, 0, sizeof *s);
     s->pid = pid;
     s->b = calloc(BUFFERS + MORE, sizeof *s->b);
-    if (!s->b || piece_get((int)(be->table_bytes / 4096), pid, &s->table) < 0 || piece_get(1, pid, &s->page) < 0) {
+    if (!s->b || piece_get((int)(be->table_bytes / 4096), pid, &s->table) < 0 || piece_get(1, pid, &s->page) < 0 ||
+        (be->made && be->made(piece_cpu(s->table), piece_phys(s->table)) < 0)) {
       piece_put(&s->table, pid, 0);
+      piece_put(&s->page, pid, 0);
       free(s->b);
       s = NULL;
       wire_reply_error(w, "open: no memory");
@@ -312,6 +314,7 @@ static void session_close(struct session * s)
   pthread_mutex_lock(&lk);
   while (s->done < s->last) news_wait(1000);
   buffers_sweep(s, 1);
+  if (be->gone) be->gone(piece_phys(s->table));
   piece_put(&s->table, s->pid, 0);
   piece_put(&s->page, s->pid, 1);
   free(s->b);

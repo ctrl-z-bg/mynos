@@ -3794,9 +3794,18 @@ and stmt sc (st : Syntax.stmt) : st list =
           [ SFor (i, mk (K 0) U8, mk (K a.amax) (if a.amax > 255 then U16 else U8), 1, false,
                   erase @ [ SSetIx (a.alive, mk (V i) U8, mk (K 0) U8) ] @ hide_fixed a (mk (V i) U8)) ]
         | _ -> err line "clear A, B") pools
+  | Cmd ("palette", [ { e = Name "off"; _ } ], []) when String.starts_with ~prefix:"zx" !build_target && not (List.mem_assoc "off" !palettes) ->
+    (* palette off (the Spectrum, mynos-4zav.10): ULAplus's palette off,
+       the Spectrum's own colours again *)
+    [ SExpr (mk (Rt ("zt_palette_off", [])) Void) ]
+  | Cmd ("palette", [ { e = Name p; _ } ], []) when String.starts_with ~prefix:"zx" !build_target ->
+    (* palette P (the Spectrum, mynos-4zav.10): its 64 entries to ULAplus,
+       the palette on (a Spectrum without it: nothing, its colours stay) *)
+    if not (List.mem_assoc p !palettes) then err line "%s is not a palette" p;
+    [ SExpr (mk (Rt ("zt_palette", [ "hl", mk (KStr ("t_pal_" ^ p)) U16 ])) Void) ]
   | Cmd ("palette", [ { e = Name p; _ } ], []) ->
     (* palette P (SPEC B6): its 16 entries now *)
-    if !build_target <> "msx2" then err line "palette %s: the MSX2's (this build is for %s; put it under when msx2:)" p !build_target;
+    if !build_target <> "msx2" then err line "palette %s: the MSX2's and the Spectrum's (ULAplus) (this build is for %s; put it under when msx2:)" p !build_target;
     if not (List.mem_assoc p !palettes) then err line "%s is not a palette" p;
     [ SExpr (mk (Rt ("zt_palette", [ "hl", mk (KStr ("t_pal_" ^ p)) U16 ])) Void) ]
   | Cmd ("fade", [ { e = Name a; _ }; { e = Name b; _ }; n ], []) ->
@@ -6120,7 +6129,8 @@ let check (decls : Syntax.decl list) : game =
                                 sc_decl = sd; sc_enter = None; sc_update = None; sc_timers = None; sc_vblank = None; sc_over = None;
                                 sc_vars = vars @ counters } ]
       | Asset ("palette", n, kind, path, _) ->
-        if kind <> "pal" then err line "palette %s = pal \"FILE\" (a JASC .pal of 16 colours)" n;
+        let zxp = String.starts_with ~prefix:"zx" !build_target in
+        if kind <> "pal" then err line "palette %s = pal \"FILE\" (a JASC .pal of 16 colours%s)" n (if zxp then ", or ULAplus's 64" else "");
         let lines = String.split_on_char '\n' (read_rel line path) |> List.map String.trim |> List.filter (( <> ) "") in
         let rgb = match lines with
           | "JASC-PAL" :: _ :: _ :: rest ->
@@ -6128,10 +6138,25 @@ let check (decls : Syntax.decl list) : game =
                 | [ r; g; b ] -> r, g, b | _ -> err line "%s: %s is not R G B" path l) rest
           | _ -> err line "%s: not a JASC palette" path in
         if List.length rgb < 16 then err line "%s: %d colours, not 16" path (List.length rgb);
+        let all = Array.of_list rgb in
         let rgb = Array.of_list (List.filteri (fun i _ -> i < 16) rgb) in
         let three v = (v * 7 + 127) / 255 in
         let p3 = Array.map (fun (r, g, b) -> three r, three g, three b) rgb in
         palettes := (n, (p3, Array.map (fun (r, g, b) -> (r lsl 16) lor (g lsl 8) lor b) rgb)) :: !palettes;
+        if zxp then begin
+          (* the Spectrum's ULAplus (mynos-4zav.10): 64 entries, four tables
+             of 8 inks and 8 papers chosen by FLASH and BRIGHT, each a byte
+             G3 R3 B2. A .pal of 64: them; of 16 (its colours 0-7 plain,
+             8-15 BRIGHT, the Spectrum's order): each table's inks and
+             papers alike, FLASH's tables as the others (palette P writes
+             them: zx.asm's zt_palette) *)
+          let grb (r, g, b) = (((g * 7 + 127) / 255) lsl 5) lor (((r * 7 + 127) / 255) lsl 2) lor ((b * 3 + 127) / 255) in
+          let entries =
+            if Array.length all >= 64 then List.init 64 (fun i -> grb all.(i))
+            else List.init 64 (fun i -> grb rgb.(((i lsr 4) land 1) * 8 + (i land 7))) in
+          define n (GRom { sname = n; label = "t_pal_" ^ n; sty = Rom (U8, 64); owner = ""; init = None;
+                            rom = List.map (fun b -> VInt b) entries }) line
+        end else
         define n (GRom { sname = n; label = "t_pal_" ^ n; sty = Rom (U8, 32); owner = ""; init = None;
                           rom = List.map (fun b -> VInt b) (pal_bytes p3) }) line
       | Asset ("image", n, kind, path, opts) when String.starts_with ~prefix:"zx" !build_target ->
@@ -7367,9 +7392,17 @@ let check (decls : Syntax.decl list) : game =
             let c = mk (Cmp ("==", v zt_scene, mk (K (x.sc_index + 1)) U8)) Bool in
             match acc with None -> Some c | Some a -> Some (mk (Log ("or", a, c)) Bool)) None xs |> Option.get in
         [ SIf (c, List.map (fun s -> SExpr (mk (Rt (spre s "zh_leave", [])) Void)) hws, []) ] in
-    zenter.body <- offs @ leaves @ clears @ lib_calls zenter enter_o @ only_scenes (lib_calls zenter enter_w)
+    (* the game's proc entering(), if it has one: called as each scene
+       begins, before anything of it (zt_scene its number: zt_scene_NAME
+       in assembly); a palette for each, mynos-4zav.10 *)
+    let hook = match Hashtbl.find_opt globals "entering" with
+      | Some (GProc p, _) when p.params = [] -> Some p
+      | Some _ -> err 0 "entering: a proc without parameters (called as each scene begins)"
+      | None -> None in
+    zenter.body <- (match hook with Some p -> [ SExpr (mk (Callp (p, [])) Void) ] | None -> [])
+                   @ offs @ leaves @ clears @ lib_calls zenter enter_o @ only_scenes (lib_calls zenter enter_w)
                    @ dispatch (fun x -> x.sc_enter) @ hud_enter;
-    zenter.calls <- zenter.calls @ calls_of (fun x -> x.sc_enter);
+    zenter.calls <- zenter.calls @ (match hook with Some p -> [ p.pname ] | None -> []) @ calls_of (fun x -> x.sc_enter);
     let updates = List.filter_map (fun (_, a) ->
         match List.assoc_opt "update" a.amethods with
         | Some { decl = Some d; _ } when d.body <> [] && List.for_all (fun (st : Syntax.stmt) -> st.s = Pass) d.body ->
