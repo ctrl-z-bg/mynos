@@ -41,6 +41,7 @@
 #include <sys/xattr.h>
 #include <time.h>
 #include <utime.h>
+#include "own_alloc.h"
 
 /* (the memory copied, not lent: a child may do more than POSIX lets it) */
 pid_t vfork(void)

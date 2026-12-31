@@ -27,6 +27,7 @@
 #include <mynos.h>
 #include "fdhooks.h"
 #include "syscall.h"
+#include "own_alloc.h"
 
 int mynos_spawnImage(void * elf, unsigned int len, char ** argv, char ** envp)
 {
@@ -321,7 +322,11 @@ static char * path_var(const char * name, const char * path)
    its file to itself); NULL: *error */
 static char * load(const char * path, unsigned int * len, char ** exec_var, int * error)
 {
-  union { Ehdr align; char bytes[1024]; } head;
+  /* (the program headers where ld-mynos looks for them too: in the first
+     page. Claude Code's 21 end at byte 1904: with 1024 bytes read its
+     interpreter was not seen, and the kernel was given it as a static
+     program, which it refused: "cannot start (invalid)", mynos-n1kt.5) */
+  union { Ehdr align; char bytes[4096]; } head;
   char * image;
   char sys[256];
   int fd, n;

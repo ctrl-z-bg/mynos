@@ -39,6 +39,7 @@
 #include <mynos.h>
 #include "fdhooks.h"
 #include "inside.h"
+#include "own_alloc.h"
 
 extern char ** environ;
 
@@ -298,7 +299,7 @@ out:
       if (g[i].what[0]) __mynos_give_fd(g[i].what, pid < 0 ? -1 : pid);
       if (g[i].opened) close(g[i].opened - 1);
     }
-  for (i = 0; i < 3; i++) free(std[i]);
+  for (i = 0; i < 3; i++) (free)(std[i]);       /* (asprintf's: own_alloc.h) */
   /* (av's few strings of an interpreter's line stay) */
   free(g); free(av); free(ev); free(fds); free(dir);
   if (e == BY_FORK) return spawn_forked(res, path, fa, argv, envp);

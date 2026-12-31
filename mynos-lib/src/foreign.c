@@ -155,6 +155,14 @@ long __mynos_foreign_call(long n, long a, long b, long c, long d, long e, long f
   int saved = errno;
   long r;
   if (tracing < 0) tracing = getenv("MYNOS_FOREIGN_TRACE") != NULL;
+  /* (the call as it starts too: one that never returns is seen) */
+  if (tracing) {
+    char m[128];
+    int k = n == SYS_openat || n == SYS_openat2
+      ? snprintf(m, sizeof m, "foreign: %ld(%#lx, \"%.60s\", %#lx, %#lx) ...\n", n, a, (const char *)b, c, d)
+      : snprintf(m, sizeof m, "foreign: %ld(%#lx, %#lx, %#lx, %#lx) ...\n", n, a, b, c, d);
+    write(2, m, (size_t)k);
+  }
   switch (n) {
   case SYS_read: r = linux_answer(read((int)a, (void *)b, (size_t)c)); break;
   case SYS_write: r = linux_answer(write((int)a, (const void *)b, (size_t)c)); break;
