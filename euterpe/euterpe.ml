@@ -3713,6 +3713,7 @@ let import_order : string list ref = ref []
 (* the sources whose waveform is still being made: once made, two channels
    found the same make the source mono (mynos-dchy.74) *)
 let waves_pending : (int * Source.t) list ref = ref []
+let waves_done = ref 0                   (* (of those pending since the last time none were) *)
 let import_ready : (string * (Source.t, string) result) list ref = ref []
 
 (* the files being opened (their waveforms made: a gig's 14 tracks of 2 h
@@ -5938,6 +5939,10 @@ let () =
          same, the source mono from now) *)
       let made, left = List.partition (fun (_, s) -> Peaks.whole s.Source.peaks) !waves_pending in
       waves_pending := left;
+      (* (the last done: said so, not its last count left on the line) *)
+      if made <> [] && left = [] then
+        st.status <- Printf.sprintf "Waveforms done (%d): kept beside the recordings" (List.length made + !waves_done);
+      waves_done := (if left = [] then 0 else !waves_done + List.length made);
       List.iter (fun (id, s) -> if s.Source.same then
                     Mutex.protect st.lock (fun () -> Hashtbl.replace st.sources id (of_source s))) made;
       (match busy, st.job with
