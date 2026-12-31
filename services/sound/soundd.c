@@ -841,10 +841,12 @@ static void rec_take(const short * in, int frames)
 
 /* HD Audio's input buffers filled (every 10 ms, while it records): taken,
    the first thrown away (it may hold the bias's settling). An input that
-   fills none for 2 s ends the recording, with an error: its program does
+   fills none for 5 s ends the recording, with an error: its program does
    not wait for ever. Counted only while soundd looks: a gap between two
    looks counts 50 ms at most (soundd itself held up, the whole machine
-   under QEMU on a loaded host, is not a silent input) */
+   under QEMU on a loaded host, is not a silent input). 5 s, not 2: QEMU's
+   emulated input itself stalled 2 s and more on a host at a load of 15 to
+   20 (a laptop's controller does not) */
 static long hda_quiet, hda_looked;                 /* ms with nothing filled; the last look */
 static void hda_input(void)
 {
@@ -860,8 +862,8 @@ static void hda_input(void)
   }
   if (got) hda_quiet = 0;
   else hda_quiet += d < 0 ? 0 : d > 50 ? 50 : d;
-  if (rec.used && !rec.src && hda_quiet > 2000) {
-    mynos_log("soundd: HD Audio's input filled nothing in 2 s: the recording ended\n");
+  if (rec.used && !rec.src && hda_quiet > 5000) {
+    mynos_log("soundd: HD Audio's input filled nothing in 5 s: the recording ended\n");
     rec_end_for("the microphone gives nothing");
   }
 }
