@@ -85,11 +85,18 @@ r=$w/root
 mkdir -p $r/local/pkg/xlibs $r/local/pkg/tonemic $r/local/pkg/services $r/home/user
 if [ -n "$pk" ]; then
     sed "s/^ARCHS=.*/ARCHS=$arch/" ports/xserver/package > $rel/xserver.package
-    tools/pkg-build-native.sh $r/local/repo $rel/xserver.package | tail -1
+    # (mesa, which wine needs from 11.0nb4, and its xlibs, as check-x11.sh's)
+    specs=$rel/xserver.package
+    if [ -d build/mesa-$arch/stage ]; then
+        sed "s/^ARCHS=.*/ARCHS=$arch/" ports/xlibs/package > $rel/xlibs.package
+        sed "s/^ARCHS=.*/ARCHS=$arch/" ports/mesa/package > $rel/mesa.package
+        specs="$specs $rel/xlibs.package $rel/mesa.package"
+    fi
+    tools/pkg-build-native.sh $r/local/repo $specs | tail -3
     tools/pkg-build-pkgsrc.sh $r/local/repo "$pk"/*.tgz | tail -1
     cp $r/local/repo/index-*.json $r/local/repo/index.json
 fi
-cp -R build/xlibs-$arch/stage/lib $r/local/pkg/xlibs/
+[ -n "$pk" ] && [ -d build/mesa-$arch/stage ] || cp -R build/xlibs-$arch/stage/lib $r/local/pkg/xlibs/
 cp $tree/tests/sound/tonemic $r/local/pkg/tonemic/
 cp $tree/tests/sound/ringtest $r/home/user/       # (a native stream, for comparison)
 [ ! -x $tree/tests/smp/lateness ] || cp $tree/tests/smp/lateness $r/home/user/
@@ -132,7 +139,9 @@ to() {
 }
 click() { to "$1" "$2"; mon "mouse_button 1"; mon "mouse_button 0"; }
 [ -n "$pk" ] && { keys 'export MYNOS_PKG_URL=/usr/local/repo\n'; sleep 1; }
-keys 'pkg install wine > /tmp/pkg.txt 2>&1; echo pkg-ended-$?; tail -3 /tmp/pkg.txt\n'
+# (mesa too when the repository has it: its xlibs is then the package's)
+what=wine; [ -z "$pk" ] || [ ! -d $root/build/mesa-$arch/stage ] || what='mesa wine'
+keys "pkg install $what > /tmp/pkg.txt 2>&1; echo pkg-ended-\$?; tail -3 /tmp/pkg.txt\n"
 i=0; while [ $i -lt 600 ] && ! grep -aq 'pkg-ended-[0-9]' "$w/log"; do sleep 1; i=$((i + 1)); done
 grep -a -A3 'pkg-ended-[0-9]' "$w/log" | tr -d '\r' > $w/pkg.txt || echo "(pkg did not end)" > $w/pkg.txt
 if [ -n "${X:-}" ]; then

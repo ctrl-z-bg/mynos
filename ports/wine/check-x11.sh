@@ -110,14 +110,15 @@ if [ -n "$pk" ]; then
     # (the X server's package first: its index, which pkgsrc's entries join)
     # (a spec's path relative to the tree: pkg-build-native.sh reads ./SPEC)
     sed "s/^ARCHS=.*/ARCHS=$arch/" ports/xserver/package > $rel/xserver.package
-    tools/pkg-build-native.sh $r/local/repo $rel/xserver.package | tail -1
-    # (OpenGL's, which wine needs from 11.0nb4: and its xlibs, the package)
+    # (OpenGL's, which wine needs from 11.0nb4: and its xlibs, the package;
+    # in one call: each call writes the index anew)
+    specs=$rel/xserver.package
     if [ -d build/mesa-$arch/stage ]; then
         sed "s/^ARCHS=.*/ARCHS=$arch/" ports/xlibs/package > $rel/xlibs.package
         sed "s/^ARCHS=.*/ARCHS=$arch/" ports/mesa/package > $rel/mesa.package
-        tools/pkg-build-native.sh $r/local/repo $rel/xlibs.package | tail -1
-        tools/pkg-build-native.sh $r/local/repo $rel/mesa.package | tail -1
+        specs="$specs $rel/xlibs.package $rel/mesa.package"
     fi
+    tools/pkg-build-native.sh $r/local/repo $specs | tail -3
     tools/pkg-build-pkgsrc.sh $r/local/repo "$pk"/*.tgz | tail -1
     cp $r/local/repo/index-*.json $r/local/repo/index.json
 else
@@ -171,7 +172,9 @@ shot() { mon "screendump $w/$1.ppm"; sleep 1
 
 if [ -n "$pk" ]; then                  # pkg installs Wine, as the administrator
     keys 'export MYNOS_PKG_URL=/usr/local/repo\n'; sleep 1
-    keys 'pkg install wine > /tmp/pkg.txt 2>&1; echo pkg-ended-$?; tail -3 /tmp/pkg.txt\n'
+    # (mesa too when the repository has it: its xlibs is then the package's)
+    what=wine; [ -z "$pk" ] || [ ! -d $root/build/mesa-$arch/stage ] || what='mesa wine'
+    keys "pkg install $what > /tmp/pkg.txt 2>&1; echo pkg-ended-\$?; tail -3 /tmp/pkg.txt\n"
     i=0; while [ $i -lt 600 ] && ! grep -aq 'pkg-ended-[0-9]' "$w/log"; do sleep 1; i=$((i + 1)); done
     grep -a -A3 'pkg-ended-[0-9]' "$w/log" | tr -d '\r' > $out/pkg.txt || echo "(pkg did not end)" > $out/pkg.txt
 fi
