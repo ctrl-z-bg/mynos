@@ -470,6 +470,8 @@ static int h_quit(void * c) { (void)c; down(); return 0; }
 
 static const struct d1_backend backend = {
   .codecs = "hevc", .service = D1_SERVICE_HEVC, .max_width = MAX_DIM, .max_height = MAX_DIM, .profiles = 0, .layouts = 1 << D1_I420,
+  /* (3840x2160 at 30: a Pi 400 decodes a picture of it in 25 ms, a Pi 500 in 18; 1080p in 7 and 5) */
+  .rate = 3840LL * 2160 * 30,
   .name = "the Pi's HEVC decoder", .open = h_open, .send = h_send, .flush = h_flush, .reset = h_reset, .close = h_close, .quit = h_quit, .more = h_more };
 
 /* ---- --test: a raw stream through the service, as mediad does ---- */

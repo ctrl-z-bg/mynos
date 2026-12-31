@@ -10,7 +10,8 @@
 
    Keys: Space plays and stops; Ctrl+Z undo, Ctrl+Y redo; Ctrl+X, Ctrl+C,
    Ctrl+V cut, copy, paste (at the playhead); Delete; S splits at the
-   playhead; F finds the songs; Home to the start.
+   playhead; F finds the songs; Home to the start, End to the end,
+   Ctrl+Left and Ctrl+Right a bar back and on (in an effects window too).
    Zoom: time, Ctrl+wheel (at the pointer), + and - (at the playhead), Z
    the selection, 0 all; amplitude, Shift+wheel, Up and Down; the tracks'
    height, [ and ]. The wheel scrolls, as the scroll bar. Esc: no
@@ -5402,6 +5403,31 @@ let jump st dir =
   | Some f -> if Play.playing st.player then (stop_play st; st.playhead <- f; toggle_play st) else st.playhead <- f
   | None -> ()
 
+(* the transport's keys, in the main window and in an effect chain's
+   (adjusting effects while listening: the owner's, mynos-dchy.84): Space
+   plays, pauses, ends a recording; Home to the start, End to the end;
+   Ctrl+Left, Ctrl+Right a bar back, on (from a bar line's first tenth of
+   a second, the one before; playing goes on from there, mynos-dchy.85).
+   Whether it was one *)
+let transport_key st k =
+  let p = project st in
+  let go f = if Play.playing st.player then (stop_play st; st.playhead <- f; toggle_play st) else st.playhead <- f in
+  match k with
+  | " " -> if st.recording <> None then record_stop st else toggle_play st; true
+  | "\027[H" -> if st.recording = None then (stop_play st; st.playhead <- 0); true
+  | "\027[F" -> if st.recording = None then go (length p); true
+  | "\027[1;5D" ->
+    if st.recording = None then begin
+      let b = fst (bar_beat p (max 0 (st.playhead - p.rate / 10))) - 1 in
+      go (max 0 (int_of_float (frame_of_bar p b)))
+    end; true
+  | "\027[1;5C" ->
+    if st.recording = None then go (int_of_float (frame_of_bar p (fst (bar_beat p st.playhead)))); true
+  | _ -> false
+
+(* the main window's ui (an effect chain's window opened above it) *)
+let main_ui : Gui.ui option ref = ref None
+
 (* ---- the window ---- *)
 (* the options (the menu Options): kept in ~/.euterpe/options *)
 let options_path = Source.home ^ "/.euterpe/options"
@@ -5633,7 +5659,8 @@ let open_chain st where sel =
     | None -> ()
     | Some (name, fx, _) ->
       let sel = match sel, fx with Some _, _ -> sel | None, e :: _ -> Some e.eid | None, [] -> None in
-      (match Gui.open_window ~title:("Euterpe: " ^ name ^ ", effects") ~resizable:(640, 300) 1040 460 with
+      (* (kept above the main window: the owner's, mynos-dchy.83) *)
+      (match Gui.open_window ~title:("Euterpe: " ^ name ^ ", effects") ~resizable:(640, 300) ?above:!main_ui 1040 460 with
        | cw -> Hashtbl.replace chain_wins where { cw; wsel = sel; wtop = 0; wsends = false }
        | exception e -> st.status <- "No window for the effects: " ^ Printexc.to_string e)
 
@@ -5681,6 +5708,8 @@ let fx_popups (ui : Gui.ui) st =
 
 let draw_chain_window st where w (ui : Gui.ui) =
   let g = ui.Gui.g and ww = Gui.width ui and wh = Gui.height ui in
+  (* (the transport's keys here too, no text being typed) *)
+  if ui.Gui.field < 0 then List.iter (fun k -> ignore (transport_key st k)) ui.Gui.keys;
   Gfx.fill g 0 0 ww wh c_bg;
   match chain_owner st where with
   | None -> ()
@@ -5767,7 +5796,7 @@ let chain_windows st =
   | Some _ ->
     let s = match !picker_win with
       | Some s when Gui.window_open s -> s
-      | _ -> let s = Gui.open_window ~title:"Euterpe: add an effect" ~resizable:(600, 420) 900 660 in picker_win := Some s; s in
+      | _ -> let s = Gui.open_window ~title:"Euterpe: add an effect" ~resizable:(600, 420) ?above:!main_ui 900 660 in picker_win := Some s; s in
     if not (Gui.window_frame s (fun ui -> Gfx.fill ui.Gui.g 0 0 (Gui.width ui) (Gui.height ui) c_bg; draw_picker ui st)) then
       st.picker <- None
   | None -> (match !picker_win with Some s -> Gui.close_window s; picker_win := None | None -> ())
@@ -5949,7 +5978,7 @@ let () =
       if not (Gui.menu_bar_open 1) && not (Gui.menu_open 3) && not (Gui.menu_open 4) && not (Gui.menu_open 8) && not (Gui.menu_open 9) && not (Gui.menu_open 12) && not (Gui.menu_open 13) && not (Gui.menu_open 14) && not (Gui.menu_open 15) && not (Gui.menu_open 16) && !track_renaming = None && !tempo_dialog = None && st.saving = None && st.stretching = None && st.riding = None && st.instr_pick = None && st.roll = None && st.steps = None && st.renaming = None && st.save_as = None && not st.ex.shown && st.picker = None && st.ir_pick = None
          && ui.field <> 61 && ui.field <> 62 then
         List.iter (function
-            | " " -> if st.recording <> None then record_stop st else toggle_play st
+            | k when transport_key st k -> ()
             | "\026" -> st.hist <- undo st.hist
             | "\025" -> st.hist <- redo st.hist
             | "\024" -> cut st ~copy_only:false
@@ -5994,7 +6023,6 @@ let () =
             | "\027" -> st.sel <- None; st.sel_tracks <- []
             | "]" -> height_by 16
             | "[" -> height_by (-16)
-            | "\027[H" -> stop_play st; st.playhead <- 0
             | _ -> ()) ui.keys;
       draw_ruler ui st;
       draw_tracks ui st;
@@ -6050,6 +6078,7 @@ let () =
       draw_export_box ui st;
       draw_tempo_dialog ui st;
       if popup_where st = None then fx_popups ui st;
+      main_ui := Some ui;
       chain_windows st;
       draw_stretch_dialog ui st;
       draw_ride_dialog ui st;

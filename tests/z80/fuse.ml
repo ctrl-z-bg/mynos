@@ -41,6 +41,8 @@ let rec load_memory mem = function
 
 let regs = Z80.[ AF; BC; DE; HL; AF'; BC'; DE'; HL'; IX; IY; SP; PC; MEMPTR ]
 
+let evs = ref []
+
 let () =
   let ins = blocks Sys.argv.(1) and exps = blocks Sys.argv.(2) in
   let mem = Bytes.create 0x10000 in
@@ -50,6 +52,23 @@ let () =
                   input = (fun p -> p lsr 8);
                   output = (fun _ _ -> ()) } in
   let z = Z80.create bus in
+  (* FUSE's events, when CONTENTION=1: each cycle's contention (MC: its
+     T-state, its address) and a port's (PC), no delay, as coretest.c
+     marks them (the Spectrum's pattern: the first T-state when the
+     port's high byte is 0x40-0x7F; then an even port's last three, or
+     an odd port's three, one by one, when its high byte is); then
+     compared with tests.expected's *)
+  let cont = Sys.getenv_opt "CONTENTION" = Some "1" in
+  if cont then
+    Z80.set_contention z
+      ~mem:(fun now a -> evs := Printf.sprintf "%5d MC %04x" now a :: !evs; 0)
+      ~io_early:(fun now p ->
+          if p land 0xC000 = 0x4000 then evs := Printf.sprintf "%5d PC %04x" now p :: !evs; now + 1)
+      ~io_late:(fun now p ->
+          let ev n = evs := Printf.sprintf "%5d PC %04x" n p :: !evs in
+          if p land 1 = 0 then begin ev now; now + 3 end
+          else if p land 0xC000 = 0x4000 then begin ev now; ev (now + 1); ev (now + 2); now + 3 end
+          else now + 3);
   let exp_of = Hashtbl.create 2048 in
   List.iter (fun b -> match b with name :: rest -> Hashtbl.replace exp_of name rest | [] -> ()) exps;
   let passed = ref 0 and failed = ref [] in
@@ -70,13 +89,30 @@ let () =
         load_memory mem memlines;
         let before = Bytes.copy mem in
         Z80.set_tstates z 0;
+        evs := [];
         while Z80.tstates z < until do ignore (Z80.step z) done;
         (* what FUSE gave *)
         let exp = try Hashtbl.find exp_of name with Not_found -> failwith ("no result for " ^ name) in
+        let want_ev = List.filter_map (fun l ->
+            match words l with
+            | [ t; ("MC" | "PC") as k; a ] -> Some (Printf.sprintf "%5d %s %s" (int_of_string t) k a)
+            | _ -> None) exp in
+        let got_ev = List.rev !evs in
+        let ev_err =
+          if not cont || got_ev = want_ev then []
+          else begin
+            let rec first i g w = match g, w with
+              | x :: g', y :: w' when x = y -> first (i + 1) g' w'
+              | x :: _, y :: _ -> Printf.sprintf "event %d: %s (FUSE %s)" i (String.trim x) (String.trim y)
+              | x :: _, [] -> Printf.sprintf "event %d: %s (FUSE none)" i (String.trim x)
+              | [], y :: _ -> Printf.sprintf "event %d: none (FUSE %s)" i (String.trim y)
+              | [], [] -> "events" in
+            [ first 0 got_ev want_ev ]
+          end in
         let exp = List.filter (fun l -> l = "" || l.[0] <> ' ') exp in
         (match exp with
          | e1 :: e2 :: emem ->
-           let errs = ref [] in
+           let errs = ref ev_err in
            List.iter2 (fun reg v ->
                let got = Z80.get z reg in
                if got <> hex v then

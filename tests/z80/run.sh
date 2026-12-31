@@ -19,6 +19,8 @@ ocamlc z80.mli z80.ml fuse.ml -o fuse.byte
 ocamlc z80.mli z80.ml z80_disasm.mli z80_disasm.ml disasm.ml -o disasm.byte
 ocamlc -I +unix unix.cma z80.mli z80.ml cpm.ml -o cpm.byte
 ocamlrun fuse.byte ../tests.in ../tests.expected | tail -1
+# again with contention: every cycle at the T-state FUSE lists (mynos-frmu)
+CONTENTION=1 ocamlrun fuse.byte ../tests.in ../tests.expected | tail -1 | sed "s/^fuse:/fuse, cycle by cycle:/"
 ocamlrun disasm.byte | tail -1
 # the Spectrum 128K (Emu_proto: its type of space only)
 for f in ula beeper keyboard tape snapshot rzx spectrum; do cp ../../../packages/zxspectrum/$f.mli ../../../packages/zxspectrum/$f.ml .; done
@@ -34,6 +36,14 @@ ocamlc -I +unix -I +threads unix.cma threads.cma z80.mli z80.ml png.ml emu_proto
   keyboard.mli keyboard.ml if1.ml divide.ml net.ml w5100.ml spectranet.ml \
   tape.mli tape.ml inflate.ml snapshot.mli snapshot.ml rzx.mli rzx.ml spectrum.mli spectrum.ml m128.ml -o m128.byte
 ocamlrun m128.byte /mynos
+# contention against the counts FUSE gave (tests/z80/contention.ml)
+cp ../../../packages/zeta/asm/zasm.mli ../../../packages/zeta/asm/zasm.ml ../../../packages/zeta/asm/zasm_main.ml ../contention.ml .
+ocamlc zasm.mli zasm.ml zasm_main.ml -o zasm.byte
+for n in ct48 ct128a ct128b; do ocamlrun zasm.byte --raw=$n.bin ../contention/$n.asm >/dev/null; done
+ocamlc -I +unix -I +threads unix.cma threads.cma z80.mli z80.ml png.ml emu_proto.mli emu_proto.ml ay8910.mli ay8910.ml ula.mli ula.ml beeper.mli beeper.ml \
+  keyboard.mli keyboard.ml if1.ml divide.ml net.ml w5100.ml spectranet.ml \
+  tape.mli tape.ml inflate.ml snapshot.mli snapshot.ml rzx.mli rzx.ml spectrum.mli spectrum.ml contention.ml -o contention.byte
+ocamlrun contention.byte /mynos .
 if [ "${1:-}" = zex ]; then
   ocamlrun cpm.byte ../zexdoc.com > zexdoc.out 2>&1 &
   ocamlrun cpm.byte ../zexall.com > zexall.out 2>&1
