@@ -31,6 +31,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <ucontext.h>
 #include <mynos.h>
 #include "fdhooks.h"
@@ -253,9 +254,73 @@ static void what_signal(const struct mynos_fault * r, siginfo_t * si)
   si->si_addr = addr;
 }
 
+long __mynos_foreign_call(long n, long a, long b, long c, long d, long e, long f);  /* foreign.c */
+
+#if defined(__x86_64__)
+/* The emulator on a stack of its own, each thread's (mynos-n1kt.5): Linux's
+   kernel answers a call on its own stack, so a program may make one on a
+   stack of very little room. Its record comes on the sigaltstack if the
+   thread has one (fault_hand), where the record and fault_begin's context
+   (about 4 KB) were all that fitted: Bun's has 8 KB with a guard page under
+   it, the emulator's openat takes 50 KB, and Claude Code stalled in its
+   own fault handler at its first open. 256 KB, made at a thread's first
+   foreign call, freed as it ends (the key's destructor). A call made while
+   on it already (a handler's, in a call that waits) goes on below. */
+#define FOREIGN_STACK (256 * 1024)
+static __thread char * foreign_top;
+static pthread_key_t foreign_key;
+static pthread_once_t foreign_once = PTHREAD_ONCE_INIT;
+static void foreign_stack_free(void * top)
+{
+  munmap((char *)top - FOREIGN_STACK - 4096, FOREIGN_STACK + 4096);
+}
+static void foreign_key_make(void) { pthread_key_create(&foreign_key, foreign_stack_free); }
+
+long __mynos_foreign_stack_call(void * arg, long (*fn)(void *), void * top);
+__asm__(".text\n"
+        ".hidden __mynos_foreign_stack_call\n"
+        ".globl __mynos_foreign_stack_call\n"
+        "__mynos_foreign_stack_call:\n"
+        "  push %rbp\n"
+        "  mov %rsp, %rbp\n"
+        "  mov %rdx, %rsp\n"          /* (top: 16-aligned, as at a call) */
+        "  call *%rsi\n"              /* (arg still in rdi) */
+        "  mov %rbp, %rsp\n"
+        "  pop %rbp\n"
+        "  ret\n");
+
+static long foreign_run(void * p)
+{
+  struct mynos_fault * r = p;
+  return __mynos_foreign_call((long)r->rax, (long)r->rdi, (long)r->rsi, (long)r->rdx,
+                              (long)r->r10, (long)r->r8, (long)r->r9);
+}
+
+/* the thread's (0: none, no memory) */
+static int foreign_stack(void)
+{
+  if (!foreign_top) {
+    char * m = mmap(NULL, FOREIGN_STACK + 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) return 0;
+    mprotect(m, 4096, PROT_NONE);                   /* (a guard under it) */
+    foreign_top = m + 4096 + FOREIGN_STACK;
+    pthread_once(&foreign_once, foreign_key_make);
+    pthread_setspecific(foreign_key, foreign_top);
+  }
+  return 1;
+}
+
+static long foreign_call(struct mynos_fault * r)
+{
+  unsigned long sp = (unsigned long)__builtin_frame_address(0);
+  if (!foreign_stack()) return foreign_run(r);     /* (here, then, as before) */
+  if (sp > (unsigned long)foreign_top - FOREIGN_STACK && sp <= (unsigned long)foreign_top) return foreign_run(r);
+  return __mynos_foreign_stack_call(r, foreign_run, foreign_top);
+}
+#endif
+
 /* 0: no handler will have it; 2: a signal sent to this thread run, the
    count raised by act_in till the record's end (signals.c) */
-long __mynos_foreign_call(long n, long a, long b, long c, long d, long e, long f);  /* foreign.c */
 static __attribute__((noinline)) int handle(struct mynos_fault * r, ucontext_t * u, char * fp)
 {
   struct sigaction a;
@@ -267,8 +332,7 @@ static __attribute__((noinline)) int handle(struct mynos_fault * r, ucontext_t *
        (doc/decisions/foreign-calls.md): answered by the emulator (foreign.c)
        as that kernel would, the answer where its caller looks; the thread
        goes on after the instruction */
-    r->rax = (unsigned long)__mynos_foreign_call((long)r->rax, (long)r->rdi, (long)r->rsi, (long)r->rdx,
-                                                 (long)r->r10, (long)r->r8, (long)r->r9);
+    r->rax = (unsigned long)foreign_call(r);
     errno = e;
     return 1;
   }
@@ -301,22 +365,10 @@ static __attribute__((noinline)) int handle(struct mynos_fault * r, ucontext_t *
   return 1;
 }
 
-ENTRY void __mynos_fault_begin(struct mynos_fault * r)
+/* the record handled, the thread back where it said (or in its handler) */
+static ENTRY __attribute__((noreturn)) void fault_end(struct mynos_fault * r, ucontext_t * u, char * fp)
 {
-  ucontext_t u;
-  char * fp;
-  unsigned int i;
-#if defined(__aarch64__)
-  for (i = 0; i < offsetof(ucontext_t, uc_mcontext.__reserved) / sizeof(long); i++) ((volatile long *)&u)[i] = 0;
-  fp = (char *)u.uc_mcontext.__reserved;
-  fp_keep(fp);
-  ((volatile long *)(fp + FP_SIZE()))[0] = 0;          /* (the records' end) */
-#else
-  for (i = 0; i < sizeof u / sizeof(long); i++) ((volatile long *)&u)[i] = 0;
-  fp = (char *)(((uintptr_t)__builtin_alloca(FP_SIZE() + 64) + 63) & ~(uintptr_t)63);
-  fp_keep(fp);
-#endif
-  i = (unsigned int)handle(r, &u, fp);
+  unsigned int i = (unsigned int)handle(r, u, fp);
   if (!i) {
     mynos_faultCall(MYNOS_FAULTS_SET, 0, 0);
 #if !defined(__aarch64__)
@@ -332,6 +384,50 @@ ENTRY void __mynos_fault_begin(struct mynos_fault * r)
   /* an address no program has: it faults here instead, with nobody to ask */
   __mynos_syscall(51, MYNOS_FAULTS_SET, 0, 0, 0, 0);
   __builtin_trap();
+}
+
+#if defined(__x86_64__)
+/* a foreign call's record on the sigaltstack, the program not on it: the
+   record and the floating point kept go on the emulator's stack, and all
+   runs there. A signal while the call waits (its record then at the
+   sigaltstack's top: the thread is not on it) finds nothing of the call
+   there. (From a handler on the sigaltstack the call stays there, under
+   it, as Linux nests the next signal there) */
+struct foreign_moved { struct mynos_fault * r; char * fp; };
+static long foreign_moved(void * p)
+{
+  struct foreign_moved * m = p;
+  struct mynos_fault c = *m->r;
+  ucontext_t u;
+  char * fp = (char *)(((uintptr_t)__builtin_alloca(FP_SIZE() + 64) + 63) & ~(uintptr_t)63);
+  memset(&u, 0, sizeof u);
+  memcpy(fp, m->fp, FP_SIZE());
+  fault_end(&c, &u, fp);
+}
+#endif
+
+ENTRY void __mynos_fault_begin(struct mynos_fault * r)
+{
+  ucontext_t u;
+  char * fp;
+  unsigned int i;
+#if defined(__aarch64__)
+  for (i = 0; i < offsetof(ucontext_t, uc_mcontext.__reserved) / sizeof(long); i++) ((volatile long *)&u)[i] = 0;
+  fp = (char *)u.uc_mcontext.__reserved;
+  fp_keep(fp);
+  ((volatile long *)(fp + FP_SIZE()))[0] = 0;          /* (the records' end) */
+#else
+  for (i = 0; i < sizeof u / sizeof(long); i++) ((volatile long *)&u)[i] = 0;
+  fp = (char *)(((uintptr_t)__builtin_alloca(FP_SIZE() + 64) + 63) & ~(uintptr_t)63);
+  fp_keep(fp);
+#if defined(__x86_64__)
+  if (r->what == MYNOS_FAULT_FOREIGN_CALL && on_other((unsigned long)r) && !on_other(r->rsp) && foreign_stack()) {
+    struct foreign_moved m = { r, fp };
+    __mynos_foreign_stack_call(&m, foreign_moved, foreign_top);
+  }
+#endif
+#endif
+  fault_end(r, &u, fp);
 }
 
 /* the emulator's (foreign.c): records are wanted whatever the handlers, for

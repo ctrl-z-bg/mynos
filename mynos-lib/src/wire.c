@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <mynos_wire.h>
+#include "own_alloc.h"
 
 void wire_writer_init(wire_writer * w) {
   w->cap = 64;
