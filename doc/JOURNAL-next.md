@@ -7461,3 +7461,21 @@ in 12 minutes; 28 files with failures and two that never ended.
 - **sources.sh needs pkgsrc's bmake on the PATH** in the container: without
   it a package's distfiles read as none ("the folder's own files"), which
   for Wine would have left its tarballs out of SOURCES.txt.
+
+## 2026-12-31 — Wine 11.0nb1: MyNOS's fonts, an error that says how to start X, the X server with it (mynos-m3mx.34)
+
+- **What:** three pkgsrc patches of `emulators/wine-mynos` (fonts from
+  `/share/fonts`; X11 the only display driver, its error naming Xmynos and
+  DISPLAY; Liberation for Arial, Times New Roman, Courier New in
+  `wine.inf`) and `ports/pkgsrc/needs`, read by `tools/pkg-build-pkgsrc.sh`:
+  MyNOS's own packages in a pkgsrc package's `depends` (wine: xserver).
+  doc/decisions/wine.md, "11.0nb1".
+- **Checks, failing first on 11.0:** `ports/wine/check-x11.sh` with the X
+  server from its package (fonts: `ports/wine/tests/fonts.c`), and its new
+  `NODISPLAY=1`, at the console.
+- **Traps:** with Wine's default driver list the error shown is the last
+  driver's (wayland's, missing), not X11's; a replacement font reports the
+  name asked for, so the test prints its full name and kind too; the test's
+  package folder must not be symbolic links (pkg-build-pkgsrc.sh takes the
+  link's size); pkg-build-native.sh reads a spec by a path relative to the
+  tree.

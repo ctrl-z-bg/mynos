@@ -332,7 +332,7 @@ and the alternate stack of mynos-m3mx.21 (a thread suspended in a wait).
 - the X extensions Wine loads when they are there (Xrandr, XInput, Xcursor,
   Xfixes, Xcomposite, Xinerama, Xxf86vm): ports/xlibs has none of them, so
   no mode changes, X's own cursor, no raw input;
-- fontconfig: only Wine's own fonts;
+- fontconfig: only Wine's own fonts (MyNOS's since 11.0nb1, below);
 - the package: Wine's dynamic programs (mynos-m3mx.7), and how a native
   package depends on a pkgsrc one (freetype2).
 
@@ -378,6 +378,33 @@ index-2.1.json (mynos-packages 9f1dce8), alone: the X libraries it needs
 were published already for SDL, VICE and Emacs, at the versions it was
 built with. Its SOURCES.txt section names Wine's and llvm-mingw's
 tarballs (URLs, SHA512) and MyNOS's ports/pkgsrc at ebcb309f.
+
+**11.0nb1** (2026-12-31, mynos-m3mx.34, the owner's word): what a user
+meets first.
+
+- *Fonts.* Without fontconfig Wine 11 reads a Unix folder only on macOS and
+  Android: 14 families, Tahoma for whatever was asked. Now it reads
+  `/share/fonts` as Android's `/system/fonts` (WINE_MYNOS): Liberation and
+  DejaVu, 72 families. Wine's own lists, which go by the font's family,
+  gave Liberation Sans for Arial, Times New Roman and Courier New alike, as
+  a program that asks by name only; `wine.inf` now names Liberation Sans,
+  Serif and Mono for them (HKCU\Software\Wine\Fonts\Replacements: used
+  only where no font of that name is there). No fontconfig, no package more.
+- *No X.* Wine's error was "The graphics driver is missing. Check your
+  build!": it tries mac, x11, wayland, and the last missing one's error
+  stays. Only X11's driver is tried now, and its error says
+  `No X server: start one (Xmynos :0 &), then export DISPLAY=:0 (package
+  xserver)` (79 characters at most). Console programs run without X.
+- *The X server with it.* pkg finds a package's `depends` by name over the
+  whole index, of any kind; `ports/pkgsrc/needs` adds MyNOS's own packages
+  to a pkgsrc package's entry: wine needs xserver.
+- *Checks* (`check-x11.sh`, PKGSRC, the X server from its package): with
+  11.0, Tahoma for all four faces and the wrong error; with 11.0nb1,
+  `pkg install wine` installs xserver first, Liberation Sans, Serif and
+  Mono (fixed pitch) and DejaVu Sans, notepad's window and text as before;
+  `NODISPLAY=1`: `wine cmd` prints, `wine notepad` gives the new error
+  (the first explorer of a new prefix still says "The explorer process
+  failed to start.", before it has written the error).
 
 ## X's extensions (2026-12-30, mynos-m3mx.25)
 

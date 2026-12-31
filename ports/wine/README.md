@@ -35,7 +35,8 @@ libraries of `ports/xlibs` (libX11, libXext, libXrender: `build.sh`
 builds them first if they are not); FreeType comes from MyNOS's pkgsrc
 packages (pkgsrc-2.1: freetype2, brotli, bzip2, png, zlib, fetched with
 their hashes and unpacked in `build/wine-x86_64/ft` for the headers and the
-link). Without fontconfig Wine uses its own fonts. The X extensions Wine
+link). Without fontconfig Wine used only its own fonts (the pkgsrc package reads
+/share/fonts too, below). The X extensions Wine
 loads when they are there (Xrandr, XInput, Xcursor, Xfixes, Xcomposite,
 Xinerama, Xxf86vm) are not: no changes of the screen's mode, the cursor
 X's. The Unix libraries find X's and FreeType's through their RPATH
@@ -69,18 +70,28 @@ prefix must be on a file system that has them:
 ## Trying it
 
 Published from pkgsrc (2026-12-31, x86-64, MyNOS 2.1): `pkg install wine`
-brings it with its X libraries; the X server is the package xserver
-(`pkg install xserver`). Then, in the graphical session, `Xmynos :0 &`,
+brings it with its X libraries and the X server, the package xserver (since
+11.0nb1, `ports/pkgsrc/needs`). Then, in the graphical session, `Xmynos :0 &`,
 `export DISPLAY=:0`, and `wine notepad`, the prefix on an ext2 disk as
-above.
+above. Without X (no server, or no DISPLAY) a window cannot open, and Wine
+says so: `No X server: start one (Xmynos :0 &), then export DISPLAY=:0
+(package xserver)` (unless WINEDEBUG hides its errors). Console programs
+(`wine cmd`) run without X.
+
+Fonts: Windows programs find MyNOS's own, `/share/fonts` (Liberation,
+DejaVu), besides Wine's; Liberation Sans, Serif and Mono stand for Arial,
+Times New Roman and Courier New (the same widths). No fontconfig.
 
 `ports/wine/check-x11.sh` boots MyNOS in QEMU with Wine,
 the X server, X's libraries and FreeType on an ext2 disk of its own, starts
 the graphical session, Xmynos, `wineboot` and `notepad` (the prefix in
 `/home/user/.wine`), types into it, and keeps the screens
 (`build/wine-x86_64/x11/shots`). With `PKGSRC=DIR` (a folder of pkgsrc's
-archives: `wine-11.0.tgz` and what it needs) Wine is installed by
-`pkg install wine` from a repository on that disk instead. By hand, on a MyNOS whose `/home` is ext2,
+archives: `wine-11.0nb1.tgz` and what it needs) Wine is installed by
+`pkg install wine` from a repository on that disk instead, the X server
+with it (its package); `tests/fonts.c` then lists the fonts a Windows
+program finds; with `NODISPLAY=1` too, no graphical session: `wine cmd`
+and `wine notepad` at the console, without X. By hand, on a MyNOS whose `/home` is ext2,
 with the stage in /usr/local/pkg/wine, the packages xlibs and xserver, and
 pkgsrc's freetype2:
 
