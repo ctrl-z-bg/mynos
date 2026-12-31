@@ -1,7 +1,7 @@
 (** A ZX Spectrum 48K (doc/decisions/retro-emulators.md, section 4): 16 KB
     of ROM, 48 KB of RAM, the ULA's screen and border, the keyboard, the
-    beeper. Frames of 69,888 T-states, the interrupt at their start; no
-    memory contention. Or a 128K: its two ROMs, eight banks of RAM paged
+    beeper. Frames of 69,888 T-states, the interrupt at their start; the
+    memory's and the ports' contention (set_contention). Or a 128K: its two ROMs, eight banks of RAM paged
     through port 0x7FFD (and its second screen, bank 7), the AY on 0xFFFD
     and 0xBFFD, frames of 70,908 T-states. *)
 
@@ -31,6 +31,14 @@ val set_spectranet : t -> bool -> unit
 (** The Spectranet attached (its flash read again) or taken off (its flash
     kept, its sockets closed); the Interface 1 and the DivIDE off (all three
     take RST 8). The machine started again. *)
+
+val set_contention : t -> bool -> unit
+val contention : t -> bool
+(** Memory and I/O contention (mynos-frmu), on from [create]: the CPU's
+    cycles on 0x4000-0x7FFF (a 128K's banks 1, 3, 5, 7 at 0xC000 too), or
+    with such an address on its bus, and on the ULA's ports wait while
+    the ULA draws the picture, as on the machine (FUSE's timing); off,
+    every instruction its T-states alone (as before mynos-frmu). *)
 
 val reset : t -> unit
 val z80 : t -> Z80.t

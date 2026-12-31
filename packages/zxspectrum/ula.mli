@@ -4,7 +4,8 @@
     fetches it, two cells every 8 T-states of a line's first 128: a write
     to the screen first draws the cells fetched since the last one, so a
     picture changed while the beam passes it tears as on the real machine
-    (not the 48K's contention, nor effects within 8 pixels). *)
+    (not effects within 8 pixels; the CPU's contention is Spectrum's,
+    mynos-frmu). *)
 
 type t
 
