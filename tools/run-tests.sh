@@ -1003,6 +1003,16 @@ if [ -f systems/mynox/ramdisk.dsk ] && [ -f tests/fat/fat16.img ]; then
                 ssh -tt -p 47622 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
                     -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 2>&1 |
             tr -d '\r' >> "$tmp/logmx-ssh" || true
+        # what a client still sends when its command has ended is not the
+        # next session's input (mynos-2sfy): a client that never stops, then
+        # a session with no input, which must find none
+        mxssh() {
+            SSH_ASKPASS="$tmp/mx-askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=none setsid -w \
+                ssh -p 47622 -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                    -o PubkeyAuthentication=no -o ConnectTimeout=10 user@127.0.0.1 "$@"
+        }
+        yes late 2>/dev/null | mxssh true || true
+        echo "mynox-late-$(mxssh 'cat; echo end' < /dev/null 2>&1 | head -c 20)" >> "$tmp/logmx-ssh"
     fi
     # MyNOX 1's tools, where built (build/mynox-tools): a C program
     # compiled and run, a project made (mynos-7wqy.4)
@@ -4291,6 +4301,7 @@ if [ -f systems/mynox/ramdisk.dsk ]; then
     expect "mynox: ssh: mynox-int-130"
     expect "mynox: ssh: mynox-no-ok-tty"
     expect "mynox: ssh: mynox-is-a-tty"
+    expect "mynox: ssh: mynox-late-end"                  # nothing of the session before
     if [ -x build/mynox-tools/usr/bin/tcc ]; then
         expect "mynox: ssh: mynox-cc-ok-2"
         expect "mynox: ssh: mynox-make-42"

@@ -6180,3 +6180,6 @@ The old SourceForge site is archived in `doc/website/` (mynos-db2).
   of its blocks (mynos-h57l): a file made costs the same in any folder, 1.2 to 1.4 ms at 1000 as at 12000 names (x86-64, KVM; 5.5 at
   12000 before), a name not there 0.02 (2.3). Nothing changes on the disk. tests/ext2: the part `many`, a folder of 1500 names
   changed in every way; `EXT2FS_CHECK=1` compares each index with its folder.
+- **2026-12-31** — sshd: what a client sends after its command has ended is dropped; it was the next session's input, on the console
+  used again (mynos-2sfy): git push over ssh failed in 4 % of the turns, and one session's bytes could reach another's. nettools
+  1.25, not published yet.
