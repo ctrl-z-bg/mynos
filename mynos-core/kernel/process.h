@@ -133,6 +133,9 @@ typedef struct {
 #define NSIGNALS 32
   uint32_t sigHandled, sigIgnored, sigPending;
   vaddr_t faultEntry;         /* where its threads' faults go (fault.c; 0: they end it) */
+  vaddr_t foreignLo, foreignHi;  /* its code that may make foreign calls; from
+                                  elsewhere they are handed to it (fault.c,
+                                  doc/decisions/foreign-calls.md; 0, 0: none) */
   uint32_t sigByThread;       /* 1: a signal to one of its threads goes to that
                                  thread, as a fault record (fault.c, native 51's set) */
   pid_t sigFrom[NSIGNALS];

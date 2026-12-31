@@ -2,9 +2,10 @@
 
 - **Issue:** mynos-n1kt.2 (Claude Code on MyNOS, mynos-n1kt)
 - **Date:** 2026-12-31
-- **Status:** **proposed**, for the owner. The owner, 2026-12-31: "Changing
+- **Status:** accepted by the owner, 2026-12-31 ("Ok, go"), after: "Changing
   the kernel for something linux-specific I don't like, in terms of design.
   I could be sold if this mechanism was general." This is the general one.
+  Built the same day on x86-64 (steps 1 and 2: "As built", at the end).
 
 ## The question
 
@@ -154,3 +155,39 @@ code before it jumps to the program.
    Linux programs. Checked with a program built on Alpine that makes raw
    `syscall`s (files, a thread, a timer).
 3. Bun's official binary (mynos-n1kt.3).
+
+## As built (2026-12-31, x86-64)
+
+- **Kernel:** the range in the process descriptor (`foreignLo`,
+  `foreignHi`: kept by fork, none for a new program); `MYNOS_FAULTS_FOREIGN`
+  (native 51, operation 6) checks **addresses only**, in the program's part
+  of the space: a library's code mapped through pagerd is not there yet
+  when the library asks (the first build used `__mem_userArea`, which wants
+  the pages present, and refused our libc's range); `x86_syscall` hands a
+  `syscall` from outside the range as `MYNOS_FAULT_FOREIGN_CALL`
+  (`MYNOS_FOREIGN_SYSCALL`, the instruction's address), or answers
+  `-ENOSYS` if the process has no handler.
+- **No `MYNOS_FAULTS_ACCEPT`.** fault.c's `fault_hand` never sets
+  `sigRecordAt`, the signals' mark: a foreign call's record holds no
+  signal at all, so there is nothing to accept; the emulator's calls wait
+  and are cut by signals as the library's always are (checked below).
+- **libmynos:** foreign.c, the emulator (Linux's x86-64 numbers to the
+  library's functions, `-errno`; `clone3` and `pidfd_open` `-ENOSYS` for
+  now; the rest to the kernel from inside the range); faults.c hands it the
+  record and keeps its entry set whatever the program's handlers; a
+  constructor of the library turns it on, its own code found by
+  `dl_iterate_phdr`, when ld-mynos says (`MYNOS_FOREIGN=linux`, for a
+  program whose interpreter is `ld-musl-*`), and says why on stderr if it
+  cannot.
+- **Restarting** (`SA_RESTART`) is the library's own functions', as for
+  every program; not yet checked for a foreign call (Bun will show).
+
+Checks: tests/posix's foreign calls (a record with the call's number and
+registers, answered; from inside the range run as before; one that did not
+ask unchanged; kept by fork, none for a spawned program; a bad range
+refused): failing on the kernel before, passing. A program built on Alpine
+Linux making its own `syscall`s (openat, read, pread64, newfstatat, close,
+EBADF, ENOENT, getpid, epoll_pwait2 woken by another thread's eventfd, a
+futex wait cut by `pthread_kill` with -EINTR and its handler run, a raw
+write in a handler on sigaltstack): the same lines on MyNOS as on Alpine.
+The x86-64 suite: 704 ok, only mynos-3kc0 (known). i386 and AArch64 built.

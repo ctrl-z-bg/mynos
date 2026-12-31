@@ -27,7 +27,9 @@
 #include "kutils.h"
 
 /* the record's address: handed, the thread goes on there; 0: the process did
-   not ask, or its stack has no room */
+   not ask, or its stack has no room. (Not a signal's: sigRecordAt is not set,
+   no signal waits for it: a foreign call's record, answered by a call that
+   may wait, must not hold them: doc/decisions/foreign-calls.md) */
 vaddr_t fault_hand(struct frame * f, uint32_t what, uint32_t number, uint32_t error, vaddr_t addr)
 {
   vaddr_t entry = processTable[currProcess]->faultEntry;
@@ -154,8 +156,9 @@ void fault_divert(struct frame * f)
 
 /* native 51: MYNOS_FAULTS_SET, the process's address (0: none);
    MYNOS_FAULTS_STACK, the calling thread's stack for them, and its size (0,
-   0: its own); MYNOS_FAULTS_RESUME, the registers of the record at a. f:
-   the caller's */
+   0: its own); MYNOS_FAULTS_RESUME, the registers of the record at a;
+   MYNOS_FAULTS_FOREIGN, the code between a and b that may make foreign
+   calls itself (0, 0: none). f: the caller's */
 long fault_call(struct frame * f, uint32_t op, vaddr_t a, vaddr_t b)
 {
   struct fault_record r;
@@ -184,6 +187,16 @@ long fault_call(struct frame * f, uint32_t op, vaddr_t a, vaddr_t b)
     if (a == currThread->sigRecordAt) currThread->sigRecordAt = 0;
     arch_fault_resume(f, &r.regs);
     return FRAME_RESULT(f);
+  case 6:
+    /* MYNOS_FAULTS_FOREIGN (doc/decisions/foreign-calls.md): what the calls
+       are is not the kernel's to know, only where they came from. Addresses
+       only, compared with an instruction's: in the program's part of the
+       space, not necessarily there yet (a library's code mapped through
+       pagerd comes page by page: __mem_userArea refused it) */
+    if ((a || b) && (a >= b || a < USER_AREA_START || b > USER_AREA_END)) return MYNOS_ERR_INVALID;
+    processTable[currProcess]->foreignLo = a;
+    processTable[currProcess]->foreignHi = b;
+    return 0;
 #ifdef ARCH_FAULT_DIVERT
   case 3: {
     /* MYNOS_FAULTS_KILL: the caller's thread whose thread pointer is a,

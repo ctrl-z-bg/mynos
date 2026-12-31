@@ -168,7 +168,7 @@ static void _Noreturn go(unsigned long * sp, unsigned long entry)
 
 static int drop(const char * v)
 {
-  return !strncmp(v, VAR, strlen(VAR)) || !strncmp(v, "LD_PRELOAD=", 11) || !strncmp(v, "LD_LIBRARY_PATH=", 16);
+  return !strncmp(v, VAR, strlen(VAR)) || !strncmp(v, "MYNOS_FOREIGN=", 14) || !strncmp(v, "LD_PRELOAD=", 11) || !strncmp(v, "LD_LIBRARY_PATH=", 16);
 }
 
 int main(int argc, char ** argv, char ** envp)
@@ -177,7 +177,7 @@ int main(int argc, char ** argv, char ** envp)
   const char * path = getenv("MYNOS_EXEC"), * name;
   char lib[300];
   unsigned long * aux, * start, * w, had[AUX];
-  int envc, i, n = 0;
+  int envc, i, n = 0, for_linux = 0;
   if (argc > 0) program = argv[0];
   if (!path) { fprintf(stderr, "ld-mynos: starts dynamic programs, for mynos_spawn\n"); return 127; }
   for (envc = 0; envp[envc]; envc++) ;
@@ -193,7 +193,7 @@ int main(int argc, char ** argv, char ** envp)
   /* a Linux musl program's interpreter, ld-musl-ARCH.so.1: ours is the
      same musl's loader, in our libc (its libc.musl-ARCH.so.1 too: musl
      takes any libc.* for itself) */
-  if (!strncmp(name, "ld-musl-", 8)) name = "libc.mynos.2.so";
+  if (!strncmp(name, "ld-musl-", 8)) { name = "libc.mynos.2.so"; for_linux = 1; }
   snprintf(lib, sizeof lib, "/lib/%s", name);
   load(lib, &libc);
 
@@ -213,13 +213,17 @@ int main(int argc, char ** argv, char ** envp)
 
   /* argc, argv, envp, the auxiliary vector: below what the kernel put,
      whose strings stay where they are */
-  start = __builtin_alloca((1 + argc + 1 + envc + 1 + n + 2) * sizeof *start + 16);
+  start = __builtin_alloca((1 + argc + 1 + envc + 2 + n + 2) * sizeof *start + 16);
   start = (unsigned long *)(((unsigned long)start + 15) & ~15UL);
   w = start;
   *w++ = argc;
   for (i = 0; i < argc; i++) *w++ = (unsigned long)argv[i];
   *w++ = 0;
   for (i = 0; i < envc; i++) if (!drop(envp[i])) *w++ = (unsigned long)envp[i];
+  /* a program built for Linux: its own calls to Linux's kernel answered by
+     our libc's emulator (foreign.c; doc/decisions/foreign-calls.md), which
+     takes this away */
+  if (for_linux) *w++ = (unsigned long)"MYNOS_FOREIGN=linux";
   *w++ = 0;
   for (i = 0; i < n; i++) *w++ = had[i];
   *w++ = 0;

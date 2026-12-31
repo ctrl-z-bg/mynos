@@ -2886,6 +2886,9 @@ static int became(char ** argv)
   return 98;
 }
 
+#if defined(__x86_64__)
+static long foreign_raw(long n);                  /* (foreign_calls') */
+#endif
 static int as_child(char ** argv)
 {
   char b[256];
@@ -2898,6 +2901,9 @@ static int as_child(char ** argv)
     return 4;
   }
   if (!strcmp(argv[1], "--five")) return write(5, "five", 4) == 4 && write(6, "x", 1) == -1 ? 5 : 1;
+#if defined(__x86_64__)
+  if (!strcmp(argv[1], "--foreign")) return foreign_raw(999) == 4242 ? 1 : 7;   /* (a new program: none) */
+#endif
   if (!strcmp(argv[1], "--x-shell")) return job_shell();   /* (at the end) */
   if (!strncmp(argv[1], "--x-", 4)) return became(argv);
   if (!strcmp(argv[1], "--group")) {        /* (soon after it starts) */
@@ -5049,6 +5055,103 @@ static void perls(void)
   if (st != 7) printf("posix: (%d: 3 O_NOCTTY, 4 /dev/tty not opened, 5 another, 6 a child's)\n", st);
 }
 
+/* foreign calls (doc/decisions/foreign-calls.md, mynos-n1kt.2): a process
+   that asks gets its syscall instructions from outside its range back as
+   records, which it answers and resumes; the kernel does not read them.
+   Each check in a forked child, whose fault handler is its own (not
+   libmynos's signals) */
+#if defined(__x86_64__)
+static long native51(long op, long a, long b)
+{
+  long r = 51;
+  __asm__ volatile ("int $0x90" : "+a"(r), "+D"(op), "+S"(a), "+d"(b) : : "rcx", "r11", "r8", "r9", "r10", "memory");
+  return r;
+}
+/* a raw Linux call, as Bun makes them: number n, no arguments; in a
+   section of its own, outside the program's text (where libmynos is: the
+   range a child sets), as Bun's code is outside our libc */
+__attribute__((noinline, section("fc_text"))) static long foreign_raw(long n)
+{
+  long r;
+  __asm__ volatile ("syscall" : "=a"(r) : "a"(n) : "rcx", "r11", "memory");
+  return r;
+}
+/* the same, a second copy, in the text: inside the range */
+__attribute__((noinline)) static long foreign_raw_in(long n)
+{
+  long r;
+  __asm__ volatile ("syscall" : "=a"(r) : "a"(n) : "rcx", "r11", "memory");
+  return r;
+}
+static volatile unsigned long fc_what, fc_number, fc_rax, fc_addr;
+static void fc_handler(struct mynos_fault * r)
+{
+  fc_what = r->what; fc_number = r->number; fc_rax = r->rax; fc_addr = r->addr;
+  r->rax = 4242;                                    /* the answer */
+  native51(MYNOS_FAULTS_RESUME, (long)r, 0);
+}
+/* the child's own: its handler, its range (the program's text, libmynos's
+   calls with it, up to fc_text, which the linker puts right after it: etext
+   comes after fc_text too); then ends without a foreign call of its own */
+extern char __executable_start[];
+static void fc_ask(void)
+{
+  native51(MYNOS_FAULTS_SET, (long)fc_handler, 0);
+  native51(MYNOS_FAULTS_FOREIGN, (long)__executable_start, (long)foreign_raw);
+}
+static void _Noreturn fc_end(int code)
+{
+  native51(MYNOS_FAULTS_FOREIGN, 0, 0);
+  _exit(code);
+}
+static int fc_child(int (*test)(void))
+{
+  int st;
+  pid_t c = fork();
+  if (c == 0) { fc_ask(); fc_end(test()); }
+  return c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+static int fc_handed(void)
+{
+  long r = foreign_raw(999);
+  return r == 4242 && fc_what == MYNOS_FAULT_FOREIGN_CALL && fc_number == MYNOS_FOREIGN_SYSCALL &&
+         fc_rax == 999 && fc_addr > (unsigned long)foreign_raw && fc_addr < (unsigned long)foreign_raw + 64 ? 7 : 1;
+}
+static int fc_inside(void)
+{
+  fc_what = 0;
+  return foreign_raw_in(999) != 4242 && fc_what == 0 ? 7 : 1;
+}
+static int fc_forked(void)
+{
+  int st;
+  pid_t c = fork();
+  if (c == 0) fc_end(foreign_raw(999) == 4242 ? 7 : 1);
+  return c > 0 && waitpid(c, &st, 0) == c && WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+}
+static int fc_spawned(void)
+{
+  char * av[] = { "/posix", "--foreign", NULL };
+  int st;
+  pid_t c;
+  if (posix_spawn(&c, "/posix", NULL, NULL, av, environ) != 0) return 1;
+  return waitpid(c, &st, 0) == c && WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+}
+#endif
+
+static void foreign_calls(void)
+{
+#if defined(__x86_64__)
+  check("foreign: one that did not ask: a syscall as before (not handed)", foreign_raw(999) != 4242);
+  check("foreign: from outside the range: a record (number, registers), answered", fc_child(fc_handed) == 7);
+  check("foreign: from inside the range: run as before", fc_child(fc_inside) == 7);
+  check("foreign: a fork keeps the range", fc_child(fc_forked) == 7);
+  check("foreign: a spawned program starts without", fc_child(fc_spawned) == 7);
+  check("foreign: a range not the caller's refused",
+        native51(MYNOS_FAULTS_FOREIGN, 0x10, 0x8) != 0 && native51(MYNOS_FAULTS_FOREIGN, 0, 0) == 0);
+#endif
+}
+
 /* the bottom of the address space (doc/decisions/higher-half.md): NULL
    and the first 64 KB never mapped, everywhere; on x86-64 (the kernel at
    the top) a program's own from 64 KB, where it asks: MAP_FIXED, a hint,
@@ -5112,6 +5215,7 @@ int main(int argc, char ** argv)
   if (argc > 1) dir = argv[1];
   dups();
   low_memory();
+  foreign_calls();
   numbers();
   names();
   empty_path();
