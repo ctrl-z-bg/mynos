@@ -74,7 +74,7 @@ X
 else
     echo 'export WINESERVER=/usr/local/pkg/wine/bin/wineserver; W=/usr/local/pkg/wine/lib/wine/x86_64-unix/wine' > $w/t.sh
 fi
-echo "APP='${APP:-notepad}'" >> $w/t.sh
+printf "APP='%s'\n" "${APP:-notepad}" >> $w/t.sh
 cat >> $w/t.sh <<'X'
 /usr/local/pkg/xserver/bin/Xmynos :0 -ac > /home/user/x.log 2>&1 &
 sleep 4
